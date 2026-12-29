@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { KernelServer, openKernelDb, type KernelDb, type KernelServerOptions } from '../../../kernel/src/index.ts';
+import { resolveIpcEndpoint } from '../../../platform/src/index.ts';
 import { GatewayServer, type GatewayServerOptions } from '../../src/index.ts';
 import { makeTmpDir } from './tmp.ts';
 
@@ -49,7 +50,10 @@ export async function startGatewayStack(
   const uploadsDir = path.join(dir, 'uploads');
   const settingsPath = path.join(dir, opts.settingsName ?? 'settings.json');
   const workDir = path.join(dir, 'work');
-  const socketPath = path.join(dir, opts.socketName ?? 'kernel.sock');
+  const socketPath = resolveIpcEndpoint({
+    explicit: opts.kernelOptions?.socketPath ?? path.join(dir, opts.socketName ?? 'kernel.sock'),
+    dataDir: dir, role: 'kernel',
+  }).address;
 
   fs.mkdirSync(tracesDir, { recursive: true });
   if (opts.createWorkDir) {
@@ -78,7 +82,7 @@ export async function startGatewayStack(
     walCheckpointIntervalMs: 0,
     idleSweepIntervalMs: 0,
     ...opts.kernelOptions,
-    socketPath: opts.kernelOptions?.socketPath ?? socketPath,
+    socketPath,
   });
   await kernel.start();
 
@@ -92,7 +96,7 @@ export async function startGatewayStack(
     tracesDir,
     uploadsDir,
     settingsPath,
-    socketPath: opts.kernelOptions?.socketPath ?? socketPath,
+    socketPath,
     ...(opts.createWorkDir ? { workFileRoots: [workDir] } : {}),
     consoleDistDir: null,
     autoDiscoverPlugins: false,

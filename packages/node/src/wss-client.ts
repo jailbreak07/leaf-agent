@@ -658,7 +658,8 @@ export class LeafNodeClient {
   ): void {
     if (this.conn || this.connecting || this.completionDir) throw new Error('completion_recovery_already_started');
     const scope = crypto.createHash('sha256').update(JSON.stringify([this.opts.url, this.nodeId])).digest('hex');
-    const dir = path.join(root, 'pending-turns', scope);
+    // Keep the namespace prefix for every read, rename and removal below this directory.
+    const dir = path.toNamespacedPath(path.join(root, 'pending-turns', scope));
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.completionDir = dir;
     this.uploadOutput = upload;
@@ -713,16 +714,14 @@ export class LeafNodeClient {
       .catch(() => undefined)
       .then(async () => {
         if ((this.checkpointGen.get(frame.turnId) ?? 0) !== gen) return;
-        const temp = dest + '.' + crypto.randomUUID();
-        let fh: fs.promises.FileHandle | undefined;
+        const temp = path.join(path.dirname(dest), `.tmp-${crypto.randomBytes(8).toString('hex')}`);
+        const fh = await fs.promises.open(temp, 'wx', 0o600);
         try {
-          fh = await fs.promises.open(temp, 'wx', 0o600);
           await fh.writeFile(data, 'utf8');
           if (opts.durable) {
             await fh.datasync();
           }
           await fh.close();
-          fh = undefined;
           if ((this.checkpointGen.get(frame.turnId) ?? 0) !== gen) {
             await fs.promises.unlink(temp).catch(() => undefined);
             return;
@@ -730,9 +729,7 @@ export class LeafNodeClient {
           await fs.promises.rename(temp, dest);
           this.lastCheckpointPayload.set(frame.turnId, data);
         } catch (error) {
-          if (fh) {
-            await fh.close().catch(() => undefined);
-          }
+          await fh.close().catch(() => undefined);
           await fs.promises.unlink(temp).catch(() => undefined);
           throw error;
         }

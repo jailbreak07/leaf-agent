@@ -29,7 +29,7 @@ import {
   DEFAULT_WSS_ENV_READY_TIMEOUT_MS,
   DesktopNodeWssSupervisor,
 } from '../src/node-wss-supervisor.ts';
-import { makeTempDirSync } from './helpers/tmp.ts';
+import { makeTempDirSync, windowsTestEnv } from './helpers/tmp.ts';
 import { deferred, testCleanup, waitForCondition } from './helpers/async.ts';
 import { seedPersistedCodexCapabilities, startRealControlPlane } from './helpers/sidecar.ts';
 
@@ -46,12 +46,13 @@ function buildIsolatedChildEnv(
   fs.mkdirSync(tracesDir, { recursive: true });
   fs.mkdirSync(runDir, { recursive: true });
 
-  const clean: NodeJS.ProcessEnv = {};
+  const clean = windowsTestEnv(extra.HOME ?? rootDir, rootDir);
+  const overrides = new Set([...Object.keys(clean), ...Object.keys(extra)].map(k => k.toUpperCase()));
   for (const [key, val] of Object.entries(process.env)) {
     if (
       val !== undefined &&
-      !(process.platform === 'win32' && /^path$/i.test(key) && extra.PATH !== undefined) &&
-      !/^(LEAF_|MAGPIE_|PI_PLUS_|FEISHU_|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|NODE_TEST_CONTEXT)$/i.test(
+      !(process.platform === 'win32' && overrides.has(key.toUpperCase())) &&
+      !/^(LEAF_|MAGPIE_|PI_PLUS_|FEISHU_|HTTP_PROXY$|HTTPS_PROXY$|ALL_PROXY$|NO_PROXY$|NODE_TEST_CONTEXT$)/i.test(
         key,
       )
     ) {
@@ -84,7 +85,7 @@ function createFakeNvmCodexAndGitBinDir(rootDir: string): string {
     if (isWin) {
       fs.writeFileSync(
         path.join(binDir, `${baseName}.cmd`),
-        `@node "%~dp0${baseName}.mjs" %*\r\n`,
+        `@"${process.execPath}" "%~dp0${baseName}.mjs" %*\r\n`,
         { mode: 0o755 },
       );
     } else {

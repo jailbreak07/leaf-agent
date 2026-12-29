@@ -15,7 +15,6 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parentPort } from 'node:worker_threads';
 import type { Readable, Writable } from 'node:stream';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   hydrateProcessEnvIfNeeded,
   type HydrateUserEnvironmentOptions,
@@ -1221,16 +1220,9 @@ export async function runSidecarShutdown(targets: SidecarShutdownTargets): Promi
   return { forced };
 }
 
-const isMainModule = (() => {
-  if (typeof process.argv[1] !== 'string') return false;
-  try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
-  }
-})();
-
-if (isMainModule) {
+// Node 24 distinguishes a real script or Worker entry from an eval/print
+// import even when the first user argument points at this exact bundle.
+if (import.meta.main && !process.execArgv.some(arg => ['-e', '--eval', '-p', '--print'].includes(arg))) {
   // Capture and immediately strip the per-boot sidecar IPC auth token from process.env before
   // login-shell hydration or any child process spawn can observe it.
   const envAuthToken = process.env[SIDECAR_AUTH_TOKEN_ENV_VAR]?.trim() || undefined;

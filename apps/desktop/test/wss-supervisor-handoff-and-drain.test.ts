@@ -16,7 +16,7 @@ import {
   REMOTE_NODE_IDENTITY_FILENAME,
   REMOTE_NODE_IDENTITY_SCHEMA_VERSION,
 } from '../../../packages/node/src/index.ts';
-import { PolicyStore } from '../../../packages/platform/src/index.ts';
+import { PolicyStore, resolveIpcEndpoint } from '../../../packages/platform/src/index.ts';
 import { BoundaryClient } from '../../../packages/runner/src/index.ts';
 import {
   DEFAULT_WSS_DRAIN_GRACE_MS,
@@ -32,7 +32,7 @@ import {
   runSidecarShutdown,
 } from '../src/ipc-transport.ts';
 import { testCleanup, waitForCondition } from './helpers/async.ts';
-import { makeTempDirSync } from './helpers/tmp.ts';
+import { makeTempDirSync, windowsTestEnv } from './helpers/tmp.ts';
 
 function createDeferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -156,7 +156,7 @@ describe('Graceful local_identity_handoff drain between DesktopNodeWssSupervisor
     const dataDir = path.join(homeDir, '.leaf');
     const dbPath = path.join(cpDir, 'state.db');
     const tracesDir = path.join(cpDir, 'traces');
-    const socketPath = path.join(cpDir, 'kernel.sock');
+    const socketPath = resolveIpcEndpoint({ dataDir: cpDir, role: 'kernel' }).address;
     const policyFilePath = path.join(cpDir, 'policy.json');
     fs.mkdirSync(tracesDir, { recursive: true });
     fs.mkdirSync(hostWorkDir, { recursive: true });
@@ -164,6 +164,7 @@ describe('Graceful local_identity_handoff drain between DesktopNodeWssSupervisor
     fs.writeFileSync(path.join(hostWorkDir, 'seed.txt'), 'v0-seed\n', 'utf8');
 
     const env: NodeJS.ProcessEnv = {
+      ...windowsTestEnv(homeDir, root),
       PATH: process.env.PATH ?? '',
       HOME: homeDir,
       LEAF_DATA_DIR: dataDir,

@@ -15,7 +15,6 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   REPO_ROOT,
   SUPPORTED_PLATFORMS,
@@ -144,16 +143,7 @@ export async function generatePlatformReleaseManifest(opts = {}) {
   }
 }
 
-function isMainEntry(metaUrl) {
-  if (!process.argv[1]) return false;
-  try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(metaUrl));
-  } catch {
-    return fileURLToPath(metaUrl) === path.resolve(process.argv[1]);
-  }
-}
-
-if (isMainEntry(import.meta.url)) {
+if (import.meta.main) {
   const argv = process.argv.slice(2);
   const opts = { json: false };
   for (let i = 0; i < argv.length; i += 1) {

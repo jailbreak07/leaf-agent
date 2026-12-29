@@ -40,6 +40,7 @@ import {
   type NodeProtocolFrame,
   type TurnCompleteFrame,
 } from '../src/index.ts';
+import { resolveIpcEndpoint } from '../../platform/src/index.ts';
 import { mapKernelReconcileDirectives } from '../src/kernel-uds-rpc.ts';
 import { openNode24WebSocket, Rfc6455ServerConnection, upgradeHttpToWebSocket } from '../src/rfc6455.ts';
 import { createDeferred, sleep, waitFor, withTimeout } from './helpers/async.ts';
@@ -64,7 +65,7 @@ async function startKernelBridgeHarness(opts: {
 }) {
   const dir = makeTmpDir(opts.prefix);
   const db = openKernelDb(path.join(dir, 'state.db'));
-  const sockPath = path.join(dir, 'kernel.sock');
+  const sockPath = resolveIpcEndpoint({ dataDir: dir, role: 'kernel' }).address;
   const kernel = new KernelServer(db, {
     socketPath: sockPath,
     tracesDir: path.join(dir, 'traces'),
@@ -2643,8 +2644,11 @@ describe('WSS leaseEpoch ack fencing & reconnectTimer deduplication', () => {
     }
   });
 
-  it('persists completion checkpoints asynchronously without main-thread writeFileSync/renameSync, guarantees disk durability before turn.complete, and cleans up racing cancellations', async (t) => {
-    const tmpDir = makeTmpDir('leaf-node-async-ckpt-');
+  it('persists and restores durable async checkpoints beyond MAX_PATH before turn.complete and removes them on ack', async (t) => {
+    const parent = makeTmpDir('leaf-node-async-ckpt-');
+    const tmpDir = path.join(parent, 'nested-'.repeat(15), 'data-'.repeat(22), 'cas-blobs');
+    const pendingRoot = path.toNamespacedPath(path.join(tmpDir, 'pending-turns'));
+    const restored = createDeferred<number>();
     const receivedFrames: TurnCompleteFrame[] = [];
     let checkpointOnDiskWhenCompleteSent = false;
     const ackReceived = createDeferred<void>();
@@ -2653,11 +2657,14 @@ describe('WSS leaseEpoch ack fencing & reconnectTimer deduplication', () => {
       heartbeatIntervalMs: 30_000,
       idleTimeoutMs: 60_000,
       onTurnComplete: (frame) => {
-        const pendingRoot = path.join(tmpDir, 'pending-turns');
         const files = fs.existsSync(pendingRoot)
           ? (fs.readdirSync(pendingRoot, { recursive: true }) as string[]).filter((f) => f.endsWith('.json'))
           : [];
-        checkpointOnDiskWhenCompleteSent = files.length > 0;
+        checkpointOnDiskWhenCompleteSent = files.length === 1 && path.join(pendingRoot, files[0]!).length > 260;
+        const recovery = new LeafNodeClient({ nodeId: 'node-async-ckpt', url: addr.url });
+        recovery.enableCompletionRecovery(tmpDir);
+        restored.resolve(recovery.getPendingCompletionCount());
+        void recovery.close();
         receivedFrames.push(frame);
       },
     });
@@ -2714,16 +2721,20 @@ describe('WSS leaseEpoch ack fencing & reconnectTimer deduplication', () => {
       );
       assert.equal(writeFileSyncSpy.mock.callCount(), 0, 'checkpoint must not call blocking fs.writeFileSync');
       assert.equal(renameSyncSpy.mock.callCount(), 0, 'checkpoint must not call blocking fs.renameSync');
-      assert.ok(openAsyncSpy.mock.callCount() >= 1, 'checkpoint must use async fs.promises.open');
+      assert.equal(await restored.promise, 1, 'a new client must recover the on-disk completion before ack');
+      const temp = String(openAsyncSpy.mock.calls[0]?.arguments[0]);
+      assert.match(path.basename(temp), /^\.tmp-[a-f0-9]{16}$/);
+      assert.ok(temp.length > 260);
+      if (process.platform === 'win32') assert.equal(temp, path.toNamespacedPath(temp));
       assert.equal(client.getPendingCompletionCount(), 0);
 
-      const pendingAfterAck = (fs.readdirSync(path.join(tmpDir, 'pending-turns'), { recursive: true }) as string[])
+      const pendingAfterAck = (fs.readdirSync(pendingRoot, { recursive: true }) as string[])
         .filter((f) => f.endsWith('.json'));
       assert.equal(pendingAfterAck.length, 0, 'acknowledged completion checkpoint must be removed');
     } finally {
       await client.close();
       await server.close();
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(path.toNamespacedPath(parent), { recursive: true, force: true });
     }
   });
 });

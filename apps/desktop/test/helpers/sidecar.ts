@@ -4,7 +4,7 @@ import path from 'node:path';
 import { startGateway } from '../../../../packages/gateway/src/index.ts';
 import { KernelServer, openKernelDb } from '../../../../packages/kernel/src/index.ts';
 import { saveNodeCapabilitiesConfig, type NodeCapabilitiesConfig } from '../../../../packages/node/src/index.ts';
-import { resolveDesktopIpcEndpoint } from '../../src/index.ts';
+import { resolveIpcEndpoint } from '../../../../packages/platform/src/index.ts';
 import { makeTempDirSync } from './tmp.ts';
 
 export async function startRealControlPlane(opts?: {
@@ -22,10 +22,7 @@ export async function startRealControlPlane(opts?: {
   const v4Dir = path.join(dir, 'v4');
   const dbPath = path.join(v4Dir, 'state.db');
   const tracesDir = path.join(v4Dir, 'traces');
-  const socketPath = resolveDesktopIpcEndpoint({
-    explicit: path.join(dir, 'kernel.sock'),
-    role: 'sidecar',
-  }).address;
+  const socketPath = resolveIpcEndpoint({ dataDir: dir, role: 'kernel' }).address;
   fs.mkdirSync(tracesDir, { recursive: true });
 
   const db = openKernelDb(dbPath);

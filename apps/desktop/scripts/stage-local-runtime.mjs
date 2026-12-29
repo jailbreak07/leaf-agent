@@ -1513,13 +1513,13 @@ export function pruneStagedRuntime(outDir, opts = {}) {
   return { prunedFiles, prunedBytes, prunedDirs };
 }
 
-function measureStagedTree(outDir) {
-  let fileCount = 0;
-  let totalBytes = 0;
+function measureStagedTree(outDir, nodeModulesStats) {
+  // Reuse the validated counts instead of stat'ing every dependency twice.
+  let { fileCount, totalBytes } = nodeModulesStats;
   const walk = (dir, isRoot) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (entry.isSymbolicLink()) continue;
-      if (isRoot && PRESERVED_ROOT_FILES.has(entry.name)) continue;
+      if (isRoot && (entry.name === 'node_modules' || PRESERVED_ROOT_FILES.has(entry.name))) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(full, false);
@@ -2811,7 +2811,7 @@ export function stageLocalRuntime(outDir = RUNTIME_STAGE_OUT, opts = {}) {
 
   const realOutDir = fs.realpathSync(outDir);
   const nmStats = measureAndValidateNodeModules(nodeModulesDir, realOutDir);
-  const finalStats = measureStagedTree(outDir);
+  const finalStats = measureStagedTree(outDir, nmStats);
   fileCount = finalStats.fileCount;
   totalBytes = finalStats.totalBytes;
 
@@ -3116,16 +3116,7 @@ export function verifySharedDesktopResources(opts = {}) {
   };
 }
 
-function isMainEntry(metaUrl) {
-  if (!process.argv[1]) return false;
-  try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(metaUrl));
-  } catch {
-    return fileURLToPath(metaUrl) === path.resolve(process.argv[1]);
-  }
-}
-
-if (isMainEntry(import.meta.url)) {
+if (import.meta.main) {
   const argv = process.argv.slice(2);
   let prepareOnly = false;
   let autoBuild = false;

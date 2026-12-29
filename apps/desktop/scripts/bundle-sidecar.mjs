@@ -209,16 +209,7 @@ export async function bundleDesktopSidecar(outFile = SIDECAR_BUNDLE_OUT, opts = 
   return { outFile, bytes, elapsedMs, cleanedEntries };
 }
 
-function isMainEntry(metaUrl) {
-  if (!process.argv[1]) return false;
-  try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(metaUrl));
-  } catch {
-    return fileURLToPath(metaUrl) === path.resolve(process.argv[1]);
-  }
-}
-
-if (isMainEntry(import.meta.url)) {
+if (import.meta.main) {
   const res = await bundleDesktopSidecar();
   process.stdout.write(
     `build:sidecar: bundled ${path.relative(REPO_ROOT, res.outFile)} (${(res.bytes / 1024).toFixed(1)} KB) in ${res.elapsedMs}ms\n`,

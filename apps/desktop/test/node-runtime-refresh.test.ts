@@ -10,7 +10,7 @@ import {
 import { DesktopNodeWssSupervisor, DesktopSidecarHost } from '../src/index.ts';
 import { deferred, testCleanup, waitForCondition } from './helpers/async.ts';
 import { startRealControlPlane } from './helpers/sidecar.ts';
-import { makeTempDirSync, writeExecutable } from './helpers/tmp.ts';
+import { makeTempDirSync, windowsTestEnv, writeExecutable } from './helpers/tmp.ts';
 
 async function localModel(t: TestContext, ready: boolean) {
   const homeDir = makeTempDirSync('leaf-node-refresh-');
@@ -37,6 +37,7 @@ async function localModel(t: TestContext, ready: boolean) {
   const addr = server.address();
   assert.ok(addr && typeof addr !== 'string');
   const env = {
+    ...windowsTestEnv(homeDir, homeDir),
     HOME: homeDir, USERPROFILE: homeDir, PATH: homeDir, LEAF_SCAN_SKIP_SYSTEM_DIRS: '1',
     OLLAMA_HOST: `http://127.0.0.1:${addr.port}`, LMSTUDIO_HOST: 'http://127.0.0.1:1',
     LEAF_BUILD_ID: '0.1.4+build42',
@@ -46,7 +47,7 @@ async function localModel(t: TestContext, ready: boolean) {
 
 function installCli(dir: string, name: string) {
   if (process.platform === 'win32') {
-    writeExecutable(path.join(dir, name + '.cmd'), `@node "%~dp0${name}.cjs" %*\r\n`);
+    writeExecutable(path.join(dir, name + '.cmd'), `@"${process.execPath}" "%~dp0${name}.cjs" %*\r\n`);
     fs.writeFileSync(path.join(dir, name + '.cjs'), `console.log("${name}-cli 0.179.0");\n`);
   } else {
     writeExecutable(path.join(dir, name));
@@ -112,8 +113,14 @@ async function pairedDesktop(t: TestContext, ready: boolean) {
   const supervisor = new DesktopNodeWssSupervisor({
     homeDir, dataDir, env, useDefaultRemoteExecutor: true,
     remoteTurnCommandProbe: async (bin, args) => {
-      if (path.relative(homeDir, path.dirname(bin)) !== '') return { exitCode: 1, stdout: '', stderr: '' };
-      if (args[0] === '--version') return { exitCode: 0, stdout: 'codex-cli 0.179.0', stderr: '' };
+      // A Windows npm shim can become node.exe <script> ... or a quoted cmd /c invocation.
+      const command = [bin, ...args].join(' ').replaceAll('^', '').replaceAll('"', '');
+      const codex = path.join(homeDir, 'codex');
+      const normalized = process.platform === 'win32' ? command.toLowerCase() : command;
+      const fixture = process.platform === 'win32' ? codex.toLowerCase() : codex;
+      if (![fixture, fixture + '.cmd', fixture + '.cjs'].some(file => normalized.endsWith(file + ' --version') ||
+        normalized.endsWith(file + ' login status'))) return { exitCode: 1, stdout: '', stderr: '' };
+      if (command.endsWith(' --version')) return { exitCode: 0, stdout: 'codex-cli 0.179.0', stderr: '' };
       return cli.signedIn
         ? { exitCode: 0, stdout: 'Logged in', stderr: '' }
         : { exitCode: 1, stdout: '', stderr: 'Not logged in' };

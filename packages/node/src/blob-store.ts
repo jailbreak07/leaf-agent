@@ -1304,7 +1304,7 @@ export class LocalCasBlobStore implements BlobStore {
     }
 
     // 1. Protect blobs referenced by pending completion recovery checkpoints (`<root>/pending-turns/<scope>/*.json`).
-    const pendingRoot = path.join(this.resolvedRoot, 'pending-turns');
+    const pendingRoot = path.toNamespacedPath(path.join(this.resolvedRoot, 'pending-turns'));
     try {
       const st = fs.lstatSync(pendingRoot);
       if (!st.isSymbolicLink() && st.isDirectory()) {

@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process';
 import { makeTempDirSync as makeTmpDir } from './helpers/tmp.ts';
 import { waitForCondition } from './helpers/async.ts';
 import { seedPersistedCodexCapabilities, startRealControlPlane } from './helpers/sidecar.ts';
-import { DesktopIpcServer } from '../src/ipc-transport.ts';
+import { DesktopIpcServer, resolveDesktopIpcEndpoint } from '../src/ipc-transport.ts';
 
 function makeScope(goal: string): string {
   const text = `env: linux/x64 | cwd=/work/repo | branch=main | base=2999844\nwrite: apps/desktop/** | PORT=4123\ngoal: ${goal}`;
@@ -1000,7 +1000,7 @@ describe('DesktopNodeWssSupervisor workspace cleanup, TTL GC, wake reconnect & c
       });
       supervisor.attachHost(host);
 
-      const sockPath = path.join(tmpDir, 'sidecar.sock');
+      const sockPath = resolveDesktopIpcEndpoint({ explicit: path.join(tmpDir, 'sidecar.sock'), role: 'sidecar' }).address;
       const authToken = 'r57-ipc-token';
       ipcServer = new DesktopIpcServer({
         host,
@@ -1358,7 +1358,7 @@ describe('DesktopNodeWssSupervisor workspace cleanup, TTL GC, wake reconnect & c
       });
       supervisor.attachHost(host);
 
-      const sockPath = path.join(tmpDir, 'sidecar.sock');
+      const sockPath = resolveDesktopIpcEndpoint({ explicit: path.join(tmpDir, 'sidecar.sock'), role: 'sidecar' }).address;
       const authToken = 'i4841-unit-ipc-token';
       ipcServer = new DesktopIpcServer({
         host,

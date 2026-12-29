@@ -91,7 +91,10 @@ pub fn parse_ps_table(stdout: &str) -> Vec<MacosProcIdentity> {
 /// kill targets, while the root capture needs the zombie's `(pid, ppid, pgid, state)` identity
 /// until `Child::try_wait()` has reaped it.
 pub fn parse_single_root_identity(stdout: &str, pid: i32) -> Option<MacosProcIdentity> {
-    if let Some(identity) = parse_ps_table(stdout).into_iter().find(|row| row.pid == pid) {
+    if let Some(identity) = parse_ps_table(stdout)
+        .into_iter()
+        .find(|row| row.pid == pid)
+    {
         return Some(identity);
     }
     stdout.lines().find_map(|raw_line| {
@@ -395,7 +398,10 @@ mod tests {
         // remains live. Keep matching that PGID, but do not trust stale ppid == root_pid rows.
         let mut all_reaped_absent = HashMap::new();
         all_reaped_absent.insert(503, proc_row(503, 1, 500, "S", "Sat Dec 19 14:29:55 2026"));
-        all_reaped_absent.insert(504, proc_row(504, 500, 504, "S", "Sat Dec 19 14:29:55 2026"));
+        all_reaped_absent.insert(
+            504,
+            proc_row(504, 500, 504, "S", "Sat Dec 19 14:29:55 2026"),
+        );
         all_reaped_absent.insert(600, proc_row(600, 1, 600, "S", "Sat Dec 19 14:29:55 2026"));
         let mut tagged = HashSet::new();
         tagged.insert(600);

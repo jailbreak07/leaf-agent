@@ -1194,9 +1194,13 @@ export async function extractPlatformArtifactsAndManifest(archivePath, platformO
     : !relOutDir
       ? '.'
       : extractOutDir.split(path.sep).join('/');
-  // Darwin tar can try to restore AppleDouble metadata before the post-extraction cleanup.
+  // libarchive can unpack AppleDouble streams before applying pathname exclusions.
+  // Check the actual tar on PATH: even macOS builders may select GNU tar.
+  const version = await runAsyncCommand('tar', ['--version'], { cwd: extractCwd });
+  const isBsdTar = /^bsdtar\b/i.test(version.stdout.trimStart());
   const extractRes = await runAsyncCommand('tar', [
-    '-xzf', path.basename(archivePath), '--exclude=._*', '--exclude=.DS_Store', '-C', tarOutDir,
+    '-xzf', path.basename(archivePath), ...(isBsdTar ? ['--no-mac-metadata'] : []),
+    '--exclude=._*', '--exclude=*/._*', '--exclude=.DS_Store', '--exclude=*/.DS_Store', '-C', tarOutDir,
   ], { cwd: extractCwd, env: { ...process.env, COPYFILE_DISABLE: '1' } });
   if (!extractRes.ok) {
     return {
@@ -2116,11 +2120,7 @@ function printUsage() {
   );
 }
 
-const isMain =
-  typeof process.argv[1] === 'string' &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-
-if (isMain) {
+if (import.meta.main) {
   try {
     const opts = parseCliArgs(process.argv.slice(2));
     if (opts.help) {

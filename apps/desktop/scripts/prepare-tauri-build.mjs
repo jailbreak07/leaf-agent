@@ -27,7 +27,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { bundleDesktopSidecar, DESKTOP_ROOT, REPO_ROOT } from './bundle-sidecar.mjs';
 import {
   RUNTIME_STAGE_OUT,
@@ -595,16 +594,7 @@ export function runNpm(prefixDir, npmArgs, extraEnv = null, opts = {}) {
   }
 }
 
-function isMainEntry(metaUrl) {
-  if (!process.argv[1]) return false;
-  try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(metaUrl));
-  } catch {
-    return fileURLToPath(metaUrl) === path.resolve(process.argv[1]);
-  }
-}
-
-if (isMainEntry(import.meta.url)) {
+if (import.meta.main) {
   const cli = parsePrepareCliArgs(process.argv.slice(2));
   const skipNode = cli.devMode || cli.skipNodeBundle || shouldSkipNodeBundle(process.argv.slice(2), process.env);
   const skipLeafProc = cli.devMode || cli.skipLeafProc || shouldSkipLeafProc(process.argv.slice(2), process.env);

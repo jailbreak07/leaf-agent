@@ -7,6 +7,24 @@ export function makeTempDirSync(prefix = 'leaf-desktop-test-'): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
+// Keep a deliberately narrow PATH while allowing native Windows subprocesses
+// to find the system shell and write only inside the fixture.
+export function windowsTestEnv(homeDir: string, tmpDir: string): NodeJS.ProcessEnv {
+  if (process.platform !== 'win32') return {};
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  return {
+    SystemRoot: systemRoot,
+    WINDIR: process.env.WINDIR || systemRoot,
+    ComSpec: process.env.ComSpec || path.join(systemRoot, 'System32', 'cmd.exe'),
+    PATHEXT: process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD',
+    TEMP: tmpDir,
+    TMP: tmpDir,
+    USERPROFILE: homeDir,
+    APPDATA: path.join(homeDir, 'AppData', 'Roaming'),
+    LOCALAPPDATA: path.join(homeDir, 'AppData', 'Local'),
+  };
+}
+
 export function writeFixture(filePath: string, content: string, mode?: number): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, content, 'utf8');

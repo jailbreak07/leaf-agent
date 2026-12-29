@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -10,6 +11,7 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadLeafUpConfig } from '../../../packages/cli/src/config.ts';
 import { startLocalInlineStack } from '../../../packages/cli/src/local-inline.ts';
+import { probeKernelSocket } from '../../../packages/platform/src/index.ts';
 import { KernelClient } from '../../../packages/kernel/src/index.ts';
 import {
   DesktopIpcClient,
@@ -18,8 +20,10 @@ import {
   HOST_BRIDGE_COMMANDS,
   HostBridgeError,
   SIDECAR_SHELL_METHODS,
+  resolveDesktopIpcEndpoint,
   type DesktopUpdateStatus,
 } from '../src/index.ts';
+import { windowsTestEnv } from './helpers/tmp.ts';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = path.resolve(TEST_DIR, '..');
@@ -327,7 +331,7 @@ describe('Desktop update-drain handoff settling, Linux/macOS drain watchers, and
     const homeDir = path.join(tmpDir, 'home');
     const dataDir = path.join(tmpDir, 'data');
     const sidecarDir = path.join(tmpDir, 'sidecar');
-    const sockPath = path.join(tmpDir, 'sidecar.sock');
+    const sockPath = resolveDesktopIpcEndpoint({ explicit: path.join(tmpDir, 'sidecar.sock'), role: 'sidecar' }).address;
     fs.mkdirSync(homeDir, { recursive: true });
     fs.mkdirSync(dataDir, { recursive: true });
     fs.mkdirSync(sidecarDir, { recursive: true });
@@ -339,6 +343,8 @@ describe('Desktop update-drain handoff settling, Linux/macOS drain watchers, and
       LEAF_DATA_DIR: dataDir,
       LEAF_STATE_DB: path.join(dataDir, 'state.db'),
       LEAF_TRACES_DIR: path.join(dataDir, 'traces'),
+      // Exercise per-stack IPC authentication on POSIX too. Windows always provisions it.
+      LEAF_KERNEL_AUTH_TOKEN: randomUUID(),
       LEAF_KERNEL_SOCK: path.join(dataDir, 'kernel.sock'),
       LEAF_KERNEL_SOCKET: path.join(dataDir, 'kernel.sock'),
       LEAF_RUNNER_AUTO_DISPATCH: '1',
@@ -364,9 +370,12 @@ describe('Desktop update-drain handoff settling, Linux/macOS drain watchers, and
       enableHotReloadWatcher: false,
       scanOptions: { skipLocalModels: true },
     });
-    const server = new DesktopIpcServer({ host, socketPath: sockPath });
-    const client = new DesktopIpcClient({ socketPath: sockPath });
-    const kernelClient = new KernelClient(stack.ready.kernel.socketPath);
+    const authToken = randomUUID();
+    const server = new DesktopIpcServer({ host, socketPath: sockPath, authToken });
+    const client = new DesktopIpcClient({ socketPath: sockPath, authToken });
+    const kernelClient = new KernelClient(stack.ready.kernel.socketPath, {
+      authToken: stack.ready.kernel.authToken,
+    });
 
     t.after(async () => {
       await kernelClient.close().catch(() => {});
@@ -692,6 +701,7 @@ describe('Tauri local-inline shutdown budget', () => {
       { mode: 0o600 },
     );
     const env: NodeJS.ProcessEnv = {
+      ...windowsTestEnv(home, root),
       HOME: home,
       PATH: process.env.PATH ?? '',
       TMPDIR: root,
@@ -772,7 +782,9 @@ describe('Tauri local-inline shutdown budget', () => {
     assert.ok(running, 'the root turn must be running at shutdown');
 
     const shutdownStartedAt = performance.now();
-    child.stdin.end();
+    // Release the pipe handle after flushing, as the Tauri host does by dropping ChildStdin.
+    const stdin = child.stdin;
+    stdin.end(() => stdin.destroy());
     // Windows uses stdin EOF alone. Node's child.kill('SIGTERM') would terminate it immediately.
     if (process.platform !== 'win32') {
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -793,12 +805,12 @@ describe('Tauri local-inline shutdown budget', () => {
     t.diagnostic(`Inline shutdown took ${Math.round(elapsedMs)}ms of ${hostBudgetMs}ms host grace`);
     assert.equal(exit.signal, null, `local-inline must exit normally, got ${JSON.stringify(exit)}\n${stderr}`);
     assert.equal(exit.code, 0);
-    // Of 2,000 ms, the runner gets 1,440 ms to drain and 360 ms to abort. Allow for timer rounding.
-    assert.ok(elapsedMs >= 1_440 - 20, `shutdown skipped the drain window (${elapsedMs}ms)`);
+    // The 5s budget reserves 1s for teardown and 1.5s for abort after the drain.
+    assert.ok(elapsedMs >= 2_500 - 20, `shutdown skipped the drain window (${elapsedMs}ms)`);
     assert.ok(elapsedMs < hostBudgetMs, `shutdown took ${elapsedMs}ms, over ${hostBudgetMs}ms host budget`);
 
     assert.equal(fs.existsSync(path.join(dataDir, 'run', 'local-inline.json')), false);
-    assert.equal(fs.existsSync(ready!.kernel!.socketPath!), false);
+    assert.equal(await probeKernelSocket(ready!.kernel!.socketPath!), 'missing');
     const walPath = `${dbPath}-wal`;
     assert.equal(
       fs.existsSync(walPath) && fs.statSync(walPath).size > 0,

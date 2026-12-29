@@ -733,8 +733,8 @@ describe('Desktop Sidecar WASM externalization, state/window persistence, corrup
       'import fs from "node:fs";',
       'import path from "node:path";',
       'import { pathToFileURL } from "node:url";',
-      'const sidecarEntry = process.argv[1];',
-      'const cliSpec = process.argv[2];',
+      'const sidecarEntry = process.argv[2];',
+      'const cliSpec = process.argv[3];',
       'await import(pathToFileURL(sidecarEntry).href);',
       'const cliRemoteUrl = import.meta.resolve(cliSpec);',
       'if (!cliRemoteUrl.includes("/resources/runtime/packages/cli/dist/index.js")) {',
@@ -765,9 +765,25 @@ describe('Desktop Sidecar WASM externalization, state/window persistence, corrup
     ].join('\n');
 
     const probeCwd = fs.mkdtempSync(path.join(tmp, 'empty-cwd-'));
+    // A caller may still pass the imported file as argv[1]. Importing it must
+    // leave the boot token untouched, even if stdin EOF would stop a stray server.
+    const importOnly = spawnSync(process.execPath, [
+      '--input-type=module', '-e',
+      'import { pathToFileURL } from "node:url"; await import(pathToFileURL(process.argv[1])); ' +
+        'process.stdout.write(process.env.LEAF_DESKTOP_SIDECAR_AUTH_TOKEN ?? "started");',
+      outEntry,
+    ], {
+      cwd: probeCwd,
+      env: buildIsolatedEnv({ HOME: probeCwd, LEAF_DATA_DIR: probeCwd, LEAF_DESKTOP_SIDECAR_AUTH_TOKEN: 'untouched' }),
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+    assert.equal(importOnly.status, 0, importOnly.stderr);
+    assert.equal(importOnly.stdout, 'untouched');
+
     const probeRes = spawnSync(
       process.execPath,
-      ['--input-type=module', '-e', probeScript, outEntry, SIDECAR_CLI_REMOTE_SPECIFIER],
+      ['--input-type=module', '-e', probeScript, 'hook-probe', outEntry, SIDECAR_CLI_REMOTE_SPECIFIER],
       {
         cwd: probeCwd,
         env: buildIsolatedEnv({ HOME: probeCwd }),

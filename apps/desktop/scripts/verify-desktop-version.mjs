@@ -245,16 +245,7 @@ export function parseVerifyVersionCliArgs(argv = process.argv.slice(2)) {
   return { tag, requireTag, repoRoot, json };
 }
 
-function isMainEntry(metaUrl) {
-  if (!process.argv[1]) return false;
-  try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(metaUrl));
-  } catch {
-    return fileURLToPath(metaUrl) === path.resolve(process.argv[1]);
-  }
-}
-
-if (isMainEntry(import.meta.url)) {
+if (import.meta.main) {
   try {
     const cli = parseVerifyVersionCliArgs(process.argv.slice(2));
     const result = verifyDesktopVersionParity({

@@ -1388,7 +1388,7 @@ function writeSyntheticNpmPackage(
 }
 
 describe('Zero-network deterministic runtime node_modules staging, template caching & cross-target native addon guard', () => {
-  it('stages full local runtime offline (npm_config_offline=true + empty cache + bogus proxy) with zero npm spawns and < 5s template reuse', () => {
+  it('stages full local runtime offline (npm_config_offline=true + empty cache + bogus proxy) with zero npm spawns and bounded template reuse', (t) => {
     const tmp = makeTempDir('leaf-i5426-offline-full-');
     try {
       const isolatedCacheDir = path.join(tmp, 'stage-cache');
@@ -1413,6 +1413,7 @@ describe('Zero-network deterministic runtime node_modules staging, template cach
       };
 
       const coldDir = path.join(tmp, 'runtime-cold');
+      const tCold0 = performance.now();
       const coldRes = stageLocalRuntime(coldDir, {
         env: offlineEnv,
         cacheDir: isolatedCacheDir,
@@ -1420,6 +1421,7 @@ describe('Zero-network deterministic runtime node_modules staging, template cach
         spawnSyncImpl: forbidNpmSpawn,
       }) as Record<string, unknown>;
 
+      const coldWallMs = performance.now() - tCold0;
       const tWarm0 = performance.now();
       const warmDir = path.join(tmp, 'runtime-warm');
       const warmRes = stageLocalRuntime(warmDir, {
@@ -1433,7 +1435,11 @@ describe('Zero-network deterministic runtime node_modules staging, template cach
       assert.equal(npmSpawnCount, 0, 'Expected zero npm subprocess invocations');
       assert.equal(coldRes.nodeModulesSource, 'local-node-modules');
       assert.equal(warmRes.nodeModulesSource, 'cache');
-      assert.ok(warmWallMs < 5_000, `Expected warm stageLocalRuntime in < 5000ms, got ${Math.round(warmWallMs)}ms`);
+      // The warm path still copies all files. Account for NTFS scanning under concurrent CI load.
+      const budgetMs = process.platform === 'win32' ? Math.min(10_000, coldWallMs * 0.8) : 5_000;
+      const timings = `stageLocalRuntime cold=${Math.round(coldWallMs)}ms warm=${Math.round(warmWallMs)}ms`;
+      t.diagnostic(timings);
+      assert.ok(warmWallMs < budgetMs, `${timings}, expected warm < ${Math.round(budgetMs)}ms`);
 
       // Cold and warm template outputs must match in file count, payload bytes, and pruning metrics.
       assert.equal(warmRes.fileCount, coldRes.fileCount);
