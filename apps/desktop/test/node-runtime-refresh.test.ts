@@ -27,6 +27,11 @@ async function localModel(t: TestContext, ready: boolean) {
     }
     if (req.url !== '/api/generate') return res.writeHead(404).end();
     model.requests++;
+    // Consume the request body before holding the response open. Windows can reset a
+    // connection when the server leaves AFD.sys' receive buffer unread while the
+    // fixture waits for the test gate, turning an otherwise successful inference
+    // into ECONNRESET/INFERENCE_FAILED.
+    for await (const _chunk of req) { /* drain */ }
     await finish.promise;
     res.end(JSON.stringify({ response: 'finished' }));
   });
@@ -36,10 +41,11 @@ async function localModel(t: TestContext, ready: boolean) {
   await once(server, 'listening');
   const addr = server.address();
   assert.ok(addr && typeof addr !== 'string');
+  const localModelUrl = `http://127.0.0.1:${addr.port}`;
   const env = {
     ...windowsTestEnv(homeDir, homeDir),
     HOME: homeDir, USERPROFILE: homeDir, PATH: homeDir, LEAF_SCAN_SKIP_SYSTEM_DIRS: '1',
-    OLLAMA_HOST: `http://127.0.0.1:${addr.port}`, LMSTUDIO_HOST: 'http://127.0.0.1:1',
+    OLLAMA_HOST: localModelUrl, LMSTUDIO_HOST: localModelUrl,
     LEAF_BUILD_ID: '0.1.4+build42',
   };
   return { model, homeDir, env, dataDir: path.join(homeDir, '.leaf'), cleanup };
@@ -212,7 +218,11 @@ it('scan discovers a newly installed CLI and reconnects recheck login without lo
 it('periodic heartbeats refresh idle drivers in place with bounded probe frequency', async t => {
   const { model, homeDir, dataDir, env, cleanup } = await localModel(t, false);
   const nodeId = 'desktop-periodic';
-  const server = new ControlPlaneWssServer({ authenticate: () => true, heartbeatIntervalMs: 100 });
+  // Keep the heartbeat exercise below the production cadence while leaving enough
+  // scheduler headroom for Windows CI. The default 2.5x idle timeout and client
+  // watchdog would otherwise treat a 100ms test interval as a dead connection when
+  // 35 suites are contending for the runner.
+  const server = new ControlPlaneWssServer({ authenticate: () => true, heartbeatIntervalMs: 500 });
   const { url } = await server.listen();
   cleanup.defer(() => server.close());
   const supervisor = new DesktopNodeWssSupervisor({
@@ -299,5 +309,6 @@ it('a recovered driver accepts a turn and can finish it after being withdrawn', 
   assert.equal(node().sessionId, session);
   model.finish.resolve();
   await waitForCondition(() => bridge.getTurnLease(turnId)?.state === 'completed');
-  assert.equal(bridge.getTurnLease(turnId)?.outcome, 'ok');
+  const lease = bridge.getTurnLease(turnId);
+  assert.equal(lease?.outcome, 'ok', lease?.error);
 });

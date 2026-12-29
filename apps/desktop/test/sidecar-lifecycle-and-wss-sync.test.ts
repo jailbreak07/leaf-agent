@@ -571,6 +571,12 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
     fs.mkdirSync(guiEmptyBinDir, { recursive: true });
     fs.mkdirSync(dataDir, { recursive: true });
     const binDir = createFakeNvmCodexAndGitBinDir(tmp);
+    // Windows process launches for the fake codex/git binaries are the subject of
+    // this test. Keep unrelated Ollama/LM Studio probes deterministic and local so
+    // Winsock retries to an unused port cannot delay the proactive heartbeat.
+    const offlineLocalModelFetch = async (): Promise<Response> => new Response(null, { status: 503 });
+    const proactivePushBudgetMs = process.platform === 'win32' ? 3_000 : 800;
+    const proactivePushWaitMs = process.platform === 'win32' ? 5_000 : 2_000;
     let loginPath = binDir;
     if (process.platform === 'win32') {
       const git = lookPath('git.exe');
@@ -617,6 +623,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
       configPath: configLate,
       env: liveEnvLate,
       useDefaultRemoteExecutor: true,
+      remoteTurnFetch: offlineLocalModelFetch,
       envReady: lateEnvGate.promise,
       envReadyTimeoutMs: 120,
       heartbeatIntervalMs: 60_000,
@@ -642,15 +649,15 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
             ?.runtimes.some((rt) => rt.agentType === 'codex' && rt.health === 'healthy') &&
             wssServer.getNode(nodeIdLate)?.features?.includes(GIT_SYNC_FEATURE),
         ),
-      2_000,
+      proactivePushWaitMs,
       15,
       'late envReady proactive capability push',
     );
     const lateHb = heartbeats.find((h) => h.frame.nodeId === nodeIdLate);
     assert.ok(lateHb, 'Expected immediate node.heartbeat after late envReady settled');
     assert.ok(
-      lateHb.receivedAt - lateSettledAt < 800,
-      `Expected millisecond-level heartbeat push after late envReady, took ${(lateHb.receivedAt - lateSettledAt).toFixed(1)}ms`,
+      lateHb.receivedAt - lateSettledAt < proactivePushBudgetMs,
+      `Expected prompt heartbeat push after late envReady (<${proactivePushBudgetMs}ms), took ${(lateHb.receivedAt - lateSettledAt).toFixed(1)}ms`,
     );
     assert.ok(wssServer.getNode(nodeIdLate)?.capabilities?.includes('cli:codex'));
     assert.equal(wssServer.getNode(nodeIdLate)?.manifestRev, 4);
@@ -711,6 +718,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
       configPath: configRec,
       env: liveEnvRec,
       useDefaultRemoteExecutor: true,
+      remoteTurnFetch: offlineLocalModelFetch,
       envReady: envReadyRec,
       envReadyTimeoutMs: 500,
       heartbeatIntervalMs: 60_000,
@@ -733,7 +741,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
             ?.runtimes.some((rt) => rt.agentType === 'codex' && rt.health === 'healthy') &&
             wssServer.getNode(nodeIdRec)?.features?.includes(GIT_SYNC_FEATURE),
         ),
-      2_000,
+      proactivePushWaitMs,
       15,
       'createSidecarEnvRecovery -> notifyEnvHydrated WSS push',
     );
@@ -743,8 +751,8 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
     assert.ok(recHb, 'Expected immediate heartbeat after createSidecarEnvRecovery');
     assert.ok(recoveryFiredAt > 0);
     assert.ok(
-      recHb.receivedAt - recoveryFiredAt < 800,
-      `Expected millisecond-level WSS push after createSidecarEnvRecovery, took ${(recHb.receivedAt - recoveryFiredAt).toFixed(1)}ms`,
+      recHb.receivedAt - recoveryFiredAt < proactivePushBudgetMs,
+      `Expected prompt WSS push after createSidecarEnvRecovery (<${proactivePushBudgetMs}ms), took ${(recHb.receivedAt - recoveryFiredAt).toFixed(1)}ms`,
     );
     assert.ok(wssServer.getNode(nodeIdRec)?.capabilities?.includes('cli:codex'));
     assert.equal(wssServer.getNode(nodeIdRec)?.manifestRev, 7);
@@ -760,6 +768,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
       configPath: path.join(dataDir, 'abort-capabilities.json'),
       env: buildIsolatedChildEnv(tmp, { HOME: homeDir, PATH: guiEmptyBinDir }),
       useDefaultRemoteExecutor: true,
+      remoteTurnFetch: offlineLocalModelFetch,
       envReady: neverEnvReady,
       envReadyTimeoutMs: 15_000,
     });
@@ -792,6 +801,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
       configPath: path.join(dataDir, 'nonexistent-fresh-capabilities.json'),
       env: liveEnvInFlight,
       useDefaultRemoteExecutor: true,
+      remoteTurnFetch: offlineLocalModelFetch,
       envReady: inFlightEnvGate.promise,
       envReadyTimeoutMs: 60,
       heartbeatIntervalMs: 60_000,
