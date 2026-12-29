@@ -229,25 +229,31 @@ describe('macOS Desktop onboarding: agy readiness/locator & explicit primaryCodi
     assert.match(html, /<button id="cancel" autofocus>/);
   });
 
-  it('Bug 8: desktop app icons render the canonical Leaf warm-paper squircle + #141414 sprout mark across PNG, ICNS, and ICO', () => {
+  it('Bug 8: desktop app icons render the canonical Leaf Estuary teal squircle + #F6FBF8 sprout mark across PNG, ICNS, and ICO', () => {
     const icon512 = decodePngRgba(fs.readFileSync(path.join(ICONS_DIR, 'icon.png')));
     assert.equal(icon512.width, 512);
     assert.equal(icon512.height, 512);
     // Transparent rounded squircle corner at (0,0)
     assert.equal(icon512.rgba[3], 0, 'outer corner must be transparent');
-    // Warm paper tile interior at (140, 140) — NOT the legacy dark green oval
+    // Estuary VI v2 teal tile interior at (140, 140) (`#077662` -> `#045647`)
     const tileIdx = (140 * 512 + 140) * 4;
-    assert.ok(icon512.rgba[tileIdx]! >= 238, `expected warm paper R >= 238, got ${icon512.rgba[tileIdx]}`);
-    assert.ok(icon512.rgba[tileIdx + 1]! >= 234, `expected warm paper G >= 234, got ${icon512.rgba[tileIdx + 1]}`);
-    assert.ok(icon512.rgba[tileIdx + 2]! >= 220, `expected warm paper B >= 220, got ${icon512.rgba[tileIdx + 2]}`);
+    assert.ok(icon512.rgba[tileIdx]! <= 16, `expected Estuary teal R <= 16, got ${icon512.rgba[tileIdx]}`);
+    assert.ok(
+      icon512.rgba[tileIdx + 1]! >= 80 && icon512.rgba[tileIdx + 1]! <= 130,
+      `expected Estuary teal G in [80, 130], got ${icon512.rgba[tileIdx + 1]}`,
+    );
+    assert.ok(
+      icon512.rgba[tileIdx + 2]! >= 65 && icon512.rgba[tileIdx + 2]! <= 110,
+      `expected Estuary teal B in [65, 110], got ${icon512.rgba[tileIdx + 2]}`,
+    );
     assert.equal(icon512.rgba[tileIdx + 3], 255);
-    // Canonical charcoal sprout stem at center (256, 256)
+    // Canonical mist-white (`#F6FBF8`) sprout stem at center (256, 256)
     const stemIdx = (256 * 512 + 256) * 4;
-    assert.ok(icon512.rgba[stemIdx]! <= 32, `expected dark charcoal stem R <= 32, got ${icon512.rgba[stemIdx]}`);
-    assert.ok(icon512.rgba[stemIdx + 1]! <= 32);
-    assert.ok(icon512.rgba[stemIdx + 2]! <= 32);
+    assert.ok(icon512.rgba[stemIdx]! >= 240, `expected mist-white stem R >= 240, got ${icon512.rgba[stemIdx]}`);
+    assert.ok(icon512.rgba[stemIdx + 1]! >= 245, `expected mist-white stem G >= 245, got ${icon512.rgba[stemIdx + 1]}`);
+    assert.ok(icon512.rgba[stemIdx + 2]! >= 242, `expected mist-white stem B >= 242, got ${icon512.rgba[stemIdx + 2]}`);
 
-    // Verify macOS ICNS carries ic07/ic08/ic09 with valid macOS safe-margin warm-paper squircle PNGs
+    // Verify macOS ICNS carries ic07/ic08/ic09 with valid macOS safe-margin Estuary squircle PNGs
     const icns = fs.readFileSync(path.join(ICONS_DIR, 'icon.icns'));
     assert.equal(icns.subarray(0, 4).toString('ascii'), 'icns');
     assert.equal(icns.readUInt32BE(4), icns.length);
@@ -269,7 +275,7 @@ describe('macOS Desktop onboarding: agy readiness/locator & explicit primaryCodi
     const macMarginIdx = (20 * 512 + 20) * 4;
     assert.equal(ic09.rgba[macMarginIdx + 3], 0, 'macOS ICNS must keep HIG outer safe margin transparent');
     const macStemIdx = (256 * 512 + 256) * 4;
-    assert.ok(ic09.rgba[macStemIdx]! <= 32, 'macOS ICNS must render dark charcoal sprout stem');
+    assert.ok(ic09.rgba[macStemIdx]! >= 240, 'macOS ICNS must render mist-white canonical sprout stem');
 
     // Verify Windows ICO has 32x32 32-bpp BMP + 256x256 PNG
     const ico = fs.readFileSync(path.join(ICONS_DIR, 'icon.ico'));

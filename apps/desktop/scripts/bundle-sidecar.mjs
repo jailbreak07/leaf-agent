@@ -102,6 +102,7 @@ export async function bundleDesktopSidecar(outFile = SIDECAR_BUNDLE_OUT, opts = 
   }
 
   const outDir = path.dirname(outFile);
+  const entryPoint = opts.entryPoint ? path.resolve(opts.entryPoint) : SIDECAR_ENTRY_TS;
   const entryExt = path.extname(outFile) || '.mjs';
   const entryBase = path.basename(outFile, entryExt);
   fs.mkdirSync(outDir, { recursive: true });
@@ -112,10 +113,12 @@ export async function bundleDesktopSidecar(outFile = SIDECAR_BUNDLE_OUT, opts = 
   });
   const t0 = performance.now();
   await esbuild.build({
-    entryPoints: { [entryBase]: SIDECAR_ENTRY_TS },
+    entryPoints: { [entryBase]: entryPoint },
     outdir: outDir,
     bundle: true,
     splitting: true,
+    preserveSymlinks: true,
+    conditions: ['@leaf/source'],
     minifyWhitespace: true,
     minifySyntax: true,
     chunkNames: 'chunk-[name]-[hash]',

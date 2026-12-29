@@ -591,4 +591,44 @@ describe('Desktop standalone runtime: pure-local leaf up bundle, Rust launcher i
       fs.rmSync(tmpRuntime, { recursive: true, force: true });
     }
   });
+
+  it('bundleDesktopSidecar resolves @leaf/source exports directly without prebuilt workspace dist files', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-sidecar-source-cond-'));
+    try {
+      const pkgDir = path.join(tmpDir, 'node_modules', '@leaf', 'synthetic-source-only');
+      fs.mkdirSync(path.join(pkgDir, 'src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(pkgDir, 'package.json'),
+        JSON.stringify({
+          name: '@leaf/synthetic-source-only',
+          type: 'module',
+          exports: {
+            '.': {
+              '@leaf/source': './src/index.ts',
+              default: './dist/never-built.js',
+            },
+          },
+        }),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(pkgDir, 'src', 'index.ts'),
+        'export const SIDECAR_SOURCE_CONDITION_SENTINEL = "leaf-source-resolved";\n',
+        'utf8',
+      );
+      const entryTs = path.join(tmpDir, 'entry.ts');
+      fs.writeFileSync(
+        entryTs,
+        'import { SIDECAR_SOURCE_CONDITION_SENTINEL } from "@leaf/synthetic-source-only";\nexport const out = SIDECAR_SOURCE_CONDITION_SENTINEL;\n',
+        'utf8',
+      );
+      const outFile = path.join(tmpDir, 'out', 'ipc-transport.mjs');
+      const res = await bundleDesktopSidecar(outFile, { entryPoint: entryTs, cleanAll: false });
+      assert.ok(res.bytes > 0);
+      const bundledCode = fs.readFileSync(outFile, 'utf8');
+      assert.match(bundledCode, /leaf-source-resolved/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

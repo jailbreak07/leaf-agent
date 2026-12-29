@@ -6,7 +6,7 @@
  */
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { indexMessageMetaInTx } from '@leaf/kernel';
+import { indexMessageMetaInTx } from '../../../kernel/src/index.ts';
 import { normalizeSearchIndexText, redactSecrets } from '../../../platform/src/index.ts';
 import {
   MAX_TAKEOVER_MAX_BYTES,
