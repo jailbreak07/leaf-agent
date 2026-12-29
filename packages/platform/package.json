@@ -1,0 +1,184 @@
+{
+  "name": "@leaf/platform",
+  "version": "0.1.5",
+  "description": "Zero-side-effect shared contracts, security/path policies, model target parsing, and secret redaction for Leaf Agent.",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "exports": {
+    ".": {
+      "@leaf/source": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./ui-prefs": {
+      "@leaf/source": "./src/ui-prefs.ts",
+      "default": "./dist/ui-prefs.js"
+    },
+    "./desktop-contracts": {
+      "@leaf/source": "./src/desktop-contracts/contracts.ts",
+      "default": "./dist/desktop-contracts/contracts.js"
+    },
+    "./desktop-contracts/gateway-provider-probe": {
+      "@leaf/source": "./src/desktop-contracts/gateway-provider-probe.ts",
+      "default": "./dist/desktop-contracts/gateway-provider-probe.js"
+    },
+    "./desktop-contracts/invoke-bridge": {
+      "@leaf/source": "./src/desktop-contracts/invoke-bridge.ts",
+      "default": "./dist/desktop-contracts/invoke-bridge.js"
+    },
+    "./desktop-contracts/onboarding-probe": {
+      "@leaf/source": "./src/desktop-contracts/onboarding-probe.ts",
+      "default": "./dist/desktop-contracts/onboarding-probe.js"
+    },
+    "./desktop-contracts/official-provider-defaults": {
+      "@leaf/source": "./src/desktop-contracts/official-provider-defaults.ts",
+      "default": "./dist/desktop-contracts/official-provider-defaults.js"
+    },
+    "./desktop-contracts/secrets": {
+      "@leaf/source": "./src/desktop-contracts/secrets.ts",
+      "default": "./dist/desktop-contracts/secrets.js"
+    },
+    "./desktop-contracts/validate": {
+      "@leaf/source": "./src/desktop-contracts/validate.ts",
+      "default": "./dist/desktop-contracts/validate.js"
+    },
+    "./desktop-contracts/workspace-path": {
+      "@leaf/source": "./src/desktop-contracts/workspace-path.ts",
+      "default": "./dist/desktop-contracts/workspace-path.js"
+    },
+    "./model-effort": {
+      "@leaf/source": "./src/model-effort.ts",
+      "default": "./dist/model-effort.js"
+    },
+    "./onboarding-concurrency": {
+      "@leaf/source": "./src/onboarding-concurrency.ts",
+      "default": "./dist/onboarding-concurrency.js"
+    },
+    "./artifact-bridge": {
+      "@leaf/source": "./src/artifact-bridge.ts",
+      "default": "./dist/artifact-bridge.js"
+    },
+    "./artifact-base-css": {
+      "@leaf/source": "./src/artifact-base-css.ts",
+      "default": "./dist/artifact-base-css.js"
+    },
+    "./compact-policy": {
+      "@leaf/source": "./src/compact-policy.ts",
+      "default": "./dist/compact-policy.js"
+    },
+    "./deliverables-paths": {
+      "@leaf/source": "./src/deliverables-paths.ts",
+      "default": "./dist/deliverables-paths.js"
+    },
+    "./fetch-proxy": {
+      "@leaf/source": "./src/fetch-proxy.ts",
+      "default": "./dist/fetch-proxy.js"
+    },
+    "./fs-atomic-private": {
+      "@leaf/source": "./src/fs-atomic-private.ts",
+      "default": "./dist/fs-atomic-private.js"
+    },
+    "./inbox-attachments": {
+      "@leaf/source": "./src/inbox-attachments.ts",
+      "default": "./dist/inbox-attachments.js"
+    },
+    "./ipc-endpoint": {
+      "@leaf/source": "./src/ipc-endpoint.ts",
+      "default": "./dist/ipc-endpoint.js"
+    },
+    "./live-context-telemetry": {
+      "@leaf/source": "./src/live-context-telemetry.ts",
+      "default": "./dist/live-context-telemetry.js"
+    },
+    "./markdown-spans": {
+      "@leaf/source": "./src/markdown-spans.ts",
+      "default": "./dist/markdown-spans.js"
+    },
+    "./model-image": {
+      "@leaf/source": "./src/model-image.ts",
+      "default": "./dist/model-image.js"
+    },
+    "./owner-inbox": {
+      "@leaf/source": "./src/owner-inbox.ts",
+      "default": "./dist/owner-inbox.js"
+    },
+    "./paths": {
+      "@leaf/source": "./src/paths.ts",
+      "default": "./dist/paths.js"
+    },
+    "./pi-ai-entrypoint": {
+      "@leaf/source": "./src/pi-ai-entrypoint.ts",
+      "default": "./dist/pi-ai-entrypoint.js"
+    },
+    "./process-envelope": {
+      "@leaf/source": "./src/process-envelope.ts",
+      "default": "./dist/process-envelope.js"
+    },
+    "./provider-url": {
+      "@leaf/source": "./src/provider-url.ts",
+      "default": "./dist/provider-url.js"
+    },
+    "./screen-image": {
+      "@leaf/source": "./src/screen-image.ts",
+      "default": "./dist/screen-image.js"
+    },
+    "./secret-guard": {
+      "@leaf/source": "./src/secret-guard.ts",
+      "default": "./dist/secret-guard.js"
+    },
+    "./security-policy": {
+      "@leaf/source": "./src/security-policy.ts",
+      "default": "./dist/security-policy.js"
+    },
+    "./ssrf": {
+      "@leaf/source": "./src/ssrf.ts",
+      "default": "./dist/ssrf.js"
+    },
+    "./stream-lines": {
+      "@leaf/source": "./src/stream-lines.ts",
+      "default": "./dist/stream-lines.js"
+    },
+    "./test-guard": {
+      "@leaf/source": "./src/test-guard.ts",
+      "default": "./dist/test-guard.js"
+    },
+    "./time-parser": {
+      "@leaf/source": "./src/time-parser.ts",
+      "default": "./dist/time-parser.js"
+    },
+    "./timing-safe": {
+      "@leaf/source": "./src/timing-safe.ts",
+      "default": "./dist/timing-safe.js"
+    },
+    "./tool-output": {
+      "@leaf/source": "./src/tool-output.ts",
+      "default": "./dist/tool-output.js"
+    },
+    "./turn-target": {
+      "@leaf/source": "./src/turn-target.ts",
+      "default": "./dist/turn-target.js"
+    },
+    "./upload-paths": {
+      "@leaf/source": "./src/upload-paths.ts",
+      "default": "./dist/upload-paths.js"
+    },
+    "./workspace-path-policy": {
+      "@leaf/source": "./src/workspace-path-policy.ts",
+      "default": "./dist/workspace-path-policy.js"
+    },
+    "./write-scope": {
+      "@leaf/source": "./src/write-scope.ts",
+      "default": "./dist/write-scope.js"
+    }
+  },
+  "dependencies": {
+    "@imagemagick/magick-wasm": "0.0.47",
+    "@jsquash/webp": "1.5.0",
+    "@silvia-odwyer/photon-node": "0.3.4",
+    "undici": "8.14.1"
+  }
+}

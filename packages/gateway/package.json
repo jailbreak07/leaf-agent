@@ -1,0 +1,25 @@
+{
+  "name": "@leaf/gateway",
+  "version": "0.1.5",
+  "description": "Loopback-first HTTP, SSE, and WebSocket server powering the Leaf Agent Web Console, Desktop UI, and remote nodes.",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "exports": {
+    ".": {
+      "@leaf/source": "./src/index.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "builtinChannels": ["@leaf/adapter-feishu", "@leaf/adapter-dingtalk"],
+  "dependencies": {
+    "@leaf/kernel": "0.1.5",
+    "@leaf/node": "0.1.5",
+    "@leaf/platform": "0.1.5",
+    "@leaf/store": "0.1.5",
+    "marked": "18.0.11"
+  }
+}

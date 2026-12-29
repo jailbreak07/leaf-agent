@@ -1,0 +1,48 @@
+{
+  "$schema": "https://schema.tauri.app/capability/2",
+  "identifier": "default",
+  "description": "Least-privilege Tauri v2 capability set for Leaf Agent desktop shell across macOS, Windows, and Linux. Covers bundled local boot shell (tauri://localhost / http://tauri.localhost) and loopback Console (http://127.0.0.1:*/*, http://localhost:*/*, http://[::1]:*/* escaped per WHATWG URLPattern). Loopback HTTPS origins receive an exact-origin runtime capability; non-loopback HTTPS LEAF_DESKTOP_GATEWAY_URL origins receive a restricted window-helper-only capability, and local control-plane commands enforce loopback webview.url() checks.",
+  "windows": [
+    "main"
+  ],
+  "local": true,
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:*/*",
+      "http://localhost:*/*",
+      "http://[\\:\\:1]:*/*"
+    ]
+  },
+  "platforms": [
+    "macOS",
+    "windows",
+    "linux"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-set-focus",
+    "core:window:allow-start-dragging",
+    "core:window:allow-toggle-maximize",
+    "global-shortcut:allow-is-registered",
+    "allow-leaf-desktop-scan-local-tools",
+    "allow-leaf-desktop-get-capability-config",
+    "allow-leaf-desktop-save-capability-config",
+    "allow-leaf-desktop-pause-node",
+    "allow-leaf-desktop-panic-stop",
+    "allow-leaf-desktop-get-node-status",
+    "allow-leaf-desktop-open-quick-dispatch",
+    "allow-leaf-desktop-pick-workspace-directory",
+    "allow-leaf-desktop-get-local-runtime-status",
+    "allow-leaf-desktop-retry-local-runtime",
+    "allow-leaf-desktop-confirm-quit",
+    "allow-leaf-desktop-cancel-quit",
+    "allow-leaf-desktop-upgrade-pending",
+    "allow-leaf-desktop-restart-after-upgrade",
+    "allow-leaf-desktop-save-text-file",
+    "allow-leaf-desktop-send-notification",
+    "allow-leaf-desktop-focus-main-window",
+    "allow-leaf-desktop-take-pending-deep-links"
+  ]
+}

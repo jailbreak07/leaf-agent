@@ -1,0 +1,129 @@
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { computeSha256Async } from './blob-store.ts';
+import type { WorkspaceStore } from './remote-cas-workspace.ts';
+import {
+  PRODUCT_CONTEXT_BLOCK, isPortableAttachmentName, parseAttachmentDownloadUrl, portableUploadKey,
+  readFileSafelyAsync, resolveAttachmentUrlToLocalPath, resolveUpload,
+} from '../../platform/src/index.ts';
+import { DEFAULT_PINNED_NOTE_LIMIT, listPinnedNotesForActor } from '../../store/src/index.ts';
+import type { RunnableActorCandidate } from './node-turn-routing.ts';
+
+function remoteSystemPrompt(
+  candidate: RunnableActorCandidate,
+  db?: DatabaseSync,
+  deliverablesIssueId?: string,
+) {
+  const { actorId: id, kind, projectId, workspace } = candidate;
+  const notes = db ? listPinnedNotesForActor(db, { id, kind, projectId }, Infinity) : [];
+  const omitted = notes.length - DEFAULT_PINNED_NOTE_LIMIT;
+  return [
+    '<leaf-system-context>',
+    `You are ${id}, a remote ${kind}. Work in the supplied working directory and return your report in the final response.`,
+    'Remote `remote-cas` execution nodes have no local `ctx` control-plane channel: `ctx` commands are unavailable — never invoke `ctx`; return results directly in your final response.',
+    ...(candidate.sandboxMode ? [`Sandbox: ${candidate.sandboxMode}`] : []),
+    ...(workspace && workspace.kind !== 'none' && workspace.writeScope ? [`Write scope: ${JSON.stringify(workspace.writeScope)}`] : []),
+    ...(deliverablesIssueId ? [`Deliverables: write reports/HTML/artifacts for ${deliverablesIssueId} to $LEAF_DELIVERABLES_DIR (outside the code workspace) and cite them as deliverables/${deliverablesIssueId}/<filename>.`] : []),
+    PRODUCT_CONTEXT_BLOCK,
+    '<memory>',
+    ...notes.slice(0, DEFAULT_PINNED_NOTE_LIMIT).map(n => `- [${n.id}] ${n.topic}: ${n.content}`),
+    ...(omitted > 0 ? [`- ... (${omitted} more pinned note${omitted === 1 ? '' : 's'} omitted due to ${DEFAULT_PINNED_NOTE_LIMIT}-note limit)`] : []),
+    '</memory>',
+    '</leaf-system-context>', candidate.systemPrompt,
+  ].filter(Boolean).join('\n');
+}
+
+// Inbox routing projects the delegation goal into remotePrompt. Match local
+// references only, never a prefix of a longer path or a URL on another host.
+const PROMPT_UPLOAD = /(?:^|[\s([<"'`:：,，、])(\/api\/(?:images|files|attachments)\/[^\s()<>`"',，。!！；;、\]]+)/gu;
+
+// Only the IM attachments list supports legacy localPath entries. Reconstruct
+// their URL from a direct child of the configured store, never open a supplied path.
+function* attachmentSources(candidate: RunnableActorCandidate, store?: WorkspaceStore) {
+  let count = 0;
+  const seen = new Set<string>();
+  for (const [list, entries] of [['image', candidate.images], ['file', candidate.files], ['im', candidate.attachments]] as const) {
+    for (const entry of entries ?? []) {
+      const item = entry as { kind?: unknown; type?: unknown; url?: unknown; localPath?: unknown; sha256?: unknown } | null;
+      const type = item?.kind ?? item?.type;
+      if (list === 'im' && type === 'link') continue;
+      if (!store || ++count > 32) throw new Error('remote_cas_invalid_attachment');
+      let url = typeof entry === 'string' ? entry : item?.url;
+      const download = parseAttachmentDownloadUrl(url);
+      const expected = list === 'im' ? item?.sha256 : undefined;
+      if (download && expected !== undefined && expected !== download.sha256) throw new Error('remote_cas_invalid_attachment');
+      if (download) url = download.source;
+      if (list === 'im' && typeof item?.localPath === 'string') {
+        const id = path.basename(item.localPath);
+        if (!store.attachmentsDir || !isPortableAttachmentName(id) || item.localPath !== path.join(store.attachmentsDir, id)) {
+          throw new Error('remote_cas_invalid_attachment');
+        }
+        const source = '/api/attachments/' + encodeURIComponent(id);
+        if (url && url !== source) throw new Error('remote_cas_invalid_attachment');
+        url = source;
+      }
+      if (typeof url !== 'string') throw new Error('remote_cas_invalid_attachment');
+      const legacy = url.startsWith('/api/attachments/');
+      const root = legacy ? store.attachmentsDir : store.uploadsDir;
+      if (!root) throw new Error('remote_cas_invalid_attachment');
+      const inferredImage = !type && !download && (url.startsWith('/api/images/') || (legacy && portableUploadKey(url)));
+      const kind = list === 'im' ? (type === 'image' || inferredImage ? 'image' : 'file') : list;
+      seen.add(portableUploadKey(url)?.url ?? url);
+      yield { kind, url, legacy, root, expected: download?.sha256 ?? expected, cas: store.cas, inferred: false };
+    }
+  }
+  if (!store || !candidate.remotePrompt) return;
+  for (const match of candidate.remotePrompt.matchAll(PROMPT_UPLOAD)) {
+    const raw = match[1]!.replace(/\.$/, '');
+    if (raw.length > 1024) continue;
+    const download = parseAttachmentDownloadUrl(raw);
+    const key = portableUploadKey(raw);
+    let url = download?.source ?? key?.url ?? raw;
+    const legacy = url.startsWith('/api/attachments/');
+    const root = legacy ? store.attachmentsDir : store.uploadsDir;
+    if (!root || (!legacy && !key)) continue;
+    if (!download && legacy && !key) {
+      let id: string;
+      try { id = decodeURIComponent(url.slice('/api/attachments/'.length)); } catch { continue; }
+      if (!isPortableAttachmentName(id)) continue;
+      url = '/api/attachments/' + encodeURIComponent(id);
+    }
+    if (seen.has(url)) continue;
+    if (++count > 32) throw new Error('remote_cas_invalid_attachment');
+    seen.add(url);
+    const kind = key && key.kind !== 'files' ? 'image' : 'file';
+    yield { kind, url, legacy, root, expected: download?.sha256, cas: store.cas, inferred: true };
+  }
+}
+
+export async function remoteContextAsync(
+  candidate: RunnableActorCandidate,
+  db?: DatabaseSync,
+  store?: WorkspaceStore,
+  deliverablesIssueId?: string,
+) {
+  const systemPrompt = remoteSystemPrompt(candidate, db, deliverablesIssueId);
+  const attachments = [];
+  let remaining = 24 * 1024 * 1024;
+  for (const { kind, url, legacy, root, expected, cas, inferred } of attachmentSources(candidate, store)) {
+    try {
+      if ((legacy || inferred) && !(await fsp.lstat(root).catch(() => null))?.isDirectory()) {
+        if (inferred) continue;
+        throw new Error();
+      }
+      const upload = legacy ? null : resolveUpload(url, root);
+      const source = legacy ? resolveAttachmentUrlToLocalPath(url, await fsp.realpath(root)) : upload?.localPath;
+      // Examples and stale URLs in prose are not required attachment entries.
+      if (!source && inferred) continue;
+      if (!source) throw new Error();
+      const { buffer } = await readFileSafelyAsync(source, { allowRoots: [root], maxBytes: remaining });
+      remaining -= buffer.length;
+      if (expected !== undefined && expected !== await computeSha256Async(buffer)) throw new Error();
+      attachments.push({ kind, name: upload?.name ?? path.basename(source), sha256: (await cas.put(buffer)).sha256 });
+    } catch {
+      throw new Error('remote_cas_invalid_attachment');
+    }
+  }
+  return { systemPrompt, ...(attachments.length ? { attachments } : {}) };
+}

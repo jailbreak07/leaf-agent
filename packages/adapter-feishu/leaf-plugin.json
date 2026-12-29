@@ -1,0 +1,17 @@
+{
+  "id": "feishu",
+  "version": "1.0.0",
+  "name": "Feishu (Lark)",
+  "kind": "channel",
+  "entry": "./dist/index.js",
+  "envTriggers": [
+    "LEAF_FEISHU_APP_ID",
+    "LEAF_FEISHU_APP_SECRET",
+    "LEAF_FEISHU_VERIFICATION_TOKEN",
+    "LEAF_FEISHU_ENCRYPT_KEY",
+    "LEAF_FEISHU_ALERT_CHAT_ID",
+    "LEAF_FEISHU_ALERT_WEBHOOK_URL",
+    "LARKSUITE_CLI_APP_ID",
+    "LARKSUITE_CLI_APP_SECRET"
+  ]
+}

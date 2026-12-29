@@ -1,0 +1,284 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import { createServer } from 'node:http';
+import path from 'node:path';
+import { it, type TestContext } from 'node:test';
+import {
+  ControlPlaneWssServer, LocalCasBlobStore, pairRemoteNode, validateActionScopeText,
+} from '../../../packages/node/src/index.ts';
+import { DesktopNodeWssSupervisor, DesktopSidecarHost } from '../src/index.ts';
+import { deferred, waitForCondition } from './helpers/async.ts';
+import { startRealControlPlane } from './helpers/sidecar.ts';
+import { makeTempDirSync } from './helpers/tmp.ts';
+
+async function localModel(t: TestContext, ready: boolean) {
+  const homeDir = makeTempDirSync('leaf-node-refresh-');
+  const finish = deferred<void>();
+  const model = { ready, probes: 0, requests: 0, finish };
+  const server = createServer(async (req, res) => {
+    if (req.url === '/api/tags') {
+      model.probes++;
+      if (!model.ready) return res.writeHead(503).end();
+      return res.end(JSON.stringify({ models: [{ name: 'fixture' }] }));
+    }
+    if (req.url !== '/api/generate') return res.writeHead(404).end();
+    model.requests++;
+    await finish.promise;
+    res.end(JSON.stringify({ response: 'finished' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    finish.resolve();
+    server.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const env = {
+    HOME: homeDir, USERPROFILE: homeDir, PATH: homeDir, LEAF_SCAN_SKIP_SYSTEM_DIRS: '1',
+    OLLAMA_HOST: `http://127.0.0.1:${addr.port}`, LMSTUDIO_HOST: 'http://127.0.0.1:1',
+    LEAF_BUILD_ID: '0.1.4+build42',
+  };
+  return { model, homeDir, env, dataDir: path.join(homeDir, '.leaf') };
+}
+
+it('macOS first full scan uses per-CLI auth budgets and discards results from before recovery', async t => {
+  if (process.platform === 'win32') return t.skip('[PLATFORM_ONLY] POSIX executable paths');
+  const { env, homeDir } = await localModel(t, false);
+  const recovered = path.join(homeDir, 'login-bin');
+  fs.mkdirSync(recovered);
+  const budgets: Record<string, number> = {};
+  for (const name of ['claude', 'codex', 'agy', 'kimi']) {
+    fs.writeFileSync(path.join(homeDir, name), '', { mode: 0o755 });
+  }
+  fs.writeFileSync(path.join(recovered, 'codex'), '', { mode: 0o755 });
+  const started = deferred<void>();
+  const finish = deferred<void>();
+  const host = new DesktopSidecarHost({
+    env, homeDir, platform: 'darwin', enableHotReloadWatcher: false,
+    scanOptions: {
+      includeSystemDirs: false,
+      cliAuthProbe(req) {
+        if (path.dirname(req.binaryPath) === homeDir) budgets[req.cliId] = req.timeoutMs;
+        return { exitCode: 0, stdout: 'Logged in using ChatGPT', stderr: '' };
+      },
+      fetchFn: async () => {
+        if (env.PATH === homeDir) {
+          started.resolve();
+          await finish.promise;
+        }
+        return new Response(null, { status: 503 });
+      },
+    },
+  });
+  t.after(() => host.close());
+  const published: string[] = [];
+  host.subscribe(event => {
+    if (event.type === 'scan') published.push(event.snapshot.codingClis.find(c => c.id === 'cli-codex')!.binaryPath);
+  });
+  const first = host.scanLocalTools();
+  await started.promise;
+  env.PATH = recovered;
+  host.notifyEnvHydrated();
+  await waitForCondition(() => published.length > 0);
+  finish.resolve();
+  const result = await first;
+  assert.deepEqual(budgets, { claude: 6_000, codex: 6_000, agy: 8_000, kimi: 2_500 });
+  assert.deepEqual(published, [path.join(recovered, 'codex')]);
+  assert.equal(result.codingClis.find(c => c.id === 'cli-codex')?.binaryPath, published[0]);
+});
+
+async function pairedDesktop(t: TestContext, ready: boolean) {
+  const stack = await startRealControlPlane();
+  const { model, homeDir, dataDir, env } = await localModel(t, ready);
+  const nodeId = 'desktop-reprobe';
+  await pairRemoteNode({
+    url: stack.baseUrl, code: await stack.mintPairingCode(nodeId), nodeId, explicitNodeId: true, dataDir, env,
+  });
+  const cli = { signedIn: true };
+  const supervisor = new DesktopNodeWssSupervisor({
+    homeDir, dataDir, env, useDefaultRemoteExecutor: true,
+    remoteTurnCommandProbe: async (bin, args) => {
+      if (path.dirname(bin) !== homeDir) return { exitCode: 1, stdout: '', stderr: '' };
+      if (args[0] === '--version') return { exitCode: 0, stdout: 'codex-cli 0.179.0', stderr: '' };
+      return cli.signedIn
+        ? { exitCode: 0, stdout: 'Logged in', stderr: '' }
+        : { exitCode: 1, stdout: '', stderr: 'Not logged in' };
+    },
+  });
+  const host = new DesktopSidecarHost({
+    nodeId, homeDir, env, scanOptions: { skipCliAuthProbe: true }, wssClient: supervisor.wssClient,
+    enableHotReloadWatcher: true, hotReloadDebounceMs: 40,
+  });
+  t.after(async () => {
+    await supervisor.close();
+    await host.close();
+    await stack.close();
+  });
+  supervisor.attachHost(host);
+  await supervisor.waitUntilConnected();
+  const bridge = stack.gateway.nodeBridge;
+  const node = () => bridge.getNode(nodeId)!;
+  const selectKernelNode = (agentType: string) => {
+    const match = stack.kernel.nodeRegistry
+      .listNodes({ status: 'online' })
+      .nodes.find((n) =>
+        n.runtimes.some(
+          (rt) => rt.agentType === agentType && rt.health === 'healthy' && rt.availableConcurrency > 0,
+        ),
+      );
+    return match ? ({ ok: true as const, node: match }) : ({ ok: false as const, reason: 'no_eligible_node' as const });
+  };
+  const select = () => selectKernelNode('ollama');
+  const check = (expected: boolean) => {
+    const selected = select();
+    assert.deepEqual(selected.ok ? selected.node.nodeId : selected.reason, expected ? nodeId : 'no_eligible_node');
+    assert.equal(supervisor.executionStatus.canRunRemoteTurn, expected);
+    assert.equal(node().runtimes.some(rt => rt.agentType === 'ollama'), expected);
+    assert.equal(node().features?.includes('sandbox:ollama:read_only'), expected);
+    assert.equal(node().appVersion, '0.1.4');
+    assert.equal(node().nodeSha, 'build42');
+    const persisted = stack.kernel.nodeRegistry.getNode(nodeId)!;
+    assert.equal(persisted.appVersion, '0.1.4');
+    assert.equal(persisted.nodeSha, 'build42');
+  };
+  check(ready);
+  return { model, cli, homeDir, supervisor, host, node, nodeId, select, selectKernelNode, check, stack, bridge };
+}
+
+for (const initial of [false, true]) {
+  it(`scan and wake refresh scheduling after ${initial ? '200 → 503' : '503 → 200'} without restarting`, async t => {
+    const { model, supervisor, host, node, select, check } = await pairedDesktop(t, initial);
+    const session = node().sessionId;
+    model.ready = !initial;
+    const scan = await host.scanLocalTools();
+    assert.equal(scan.localModels.find(m => m.runtime === 'ollama')?.reachable, !initial);
+    await waitForCondition(() => select().ok === !initial && node().features?.includes('sandbox:ollama:read_only') === !initial,
+      2_500, 20, 'scan → Kernel node selection');
+    check(!initial);
+    assert.equal(node().capabilities?.includes('local-model:ollama:fixture'), !initial);
+    assert.equal(node().sessionId, session);
+
+    model.ready = initial;
+    assert.ok(supervisor.handleSystemWake(42_000).reconnecting);
+    await supervisor.waitUntilConnected();
+    assert.notEqual(node().sessionId, session);
+    check(initial);
+    assert.equal(node().capabilities?.includes('local-model:ollama:fixture'), initial);
+    assert.equal(model.requests, 0);
+  });
+}
+
+it('scan discovers a newly installed CLI and reconnects recheck login without losing its grants', async t => {
+  const { cli, homeDir, supervisor, host, node, nodeId, stack, selectKernelNode } = await pairedDesktop(t, false);
+  const select = () => selectKernelNode('codex');
+  assert.equal(select().ok, false);
+  fs.writeFileSync(path.join(homeDir, process.platform === 'win32' ? 'codex.cmd' : 'codex'), '', { mode: 0o755 });
+  await host.scanLocalTools();
+  await waitForCondition(() => node().features?.includes('sandbox:codex:workspace_write') === true);
+  const revision = node().manifestRev;
+  for (const signedIn of [true, false, true]) {
+    if (signedIn !== cli.signedIn) {
+      cli.signedIn = signedIn;
+      supervisor.handleSystemWake();
+      await supervisor.waitUntilConnected();
+    }
+    assert.equal(select().ok, signedIn);
+    assert.equal(node().capabilities?.includes('cli:codex'), signedIn);
+    assert.deepEqual(node().capabilityManifest?.turnCapabilities, signedIn ? { codex: ['cli:codex'] } : {});
+    assert.equal(node().manifestRev, revision);
+    assert.equal(stack.kernel.nodeRegistry.getNode(nodeId)?.capabilities.includes('cli:codex'), signedIn);
+  }
+});
+
+it('periodic heartbeats refresh idle drivers in place with bounded probe frequency', async t => {
+  const { model, homeDir, dataDir, env } = await localModel(t, false);
+  const nodeId = 'desktop-periodic';
+  const server = new ControlPlaneWssServer({ authenticate: () => true, heartbeatIntervalMs: 100 });
+  const { url } = await server.listen();
+  const supervisor = new DesktopNodeWssSupervisor({
+    url, nodeId, authToken: 'fixture-token', homeDir, dataDir, env, useDefaultRemoteExecutor: true,
+  });
+  const host = new DesktopSidecarHost({
+    nodeId, homeDir, env, wssClient: supervisor.wssClient,
+    enableHotReloadWatcher: false,
+  });
+  t.after(async () => { await supervisor.close(); await host.close(); await server.close(); });
+  supervisor.attachHost(host);
+  await host.scanLocalTools();
+  model.probes = 0;
+  const { sessionId } = await supervisor.waitUntilConnected();
+  const node = () => server.getNode(nodeId)!;
+  const revision = node().manifestRev;
+  for (const ready of [true, false]) {
+    model.ready = ready;
+    await waitForCondition(() => node().runtimes.some(rt => rt.agentType === 'ollama') === ready,
+      4_000, 20, 'heartbeat → runtime refresh');
+    assert.equal(node().features?.includes('sandbox:ollama:read_only'), ready);
+    assert.equal(node().capabilities?.includes('local-model:ollama:fixture'), ready);
+    assert.equal(node().manifestRev, revision);
+    assert.equal(node().sessionId, sessionId);
+  }
+  assert.ok(model.probes <= 5, `unexpected probe burst: ${model.probes}`);
+  assert.equal(model.requests, 0);
+});
+
+it('a slow CLI probe leaves heartbeats running and is cancelled on shutdown', async t => {
+  const { homeDir, dataDir, env } = await localModel(t, false);
+  const nodeId = 'desktop-slow';
+  let beats = 0;
+  const server = new ControlPlaneWssServer({
+    authenticate: () => true, heartbeatIntervalMs: 150, onNodeHeartbeat: () => { beats++; },
+  });
+  const { url } = await server.listen();
+  const probes: AbortSignal[] = [];
+  const supervisor = new DesktopNodeWssSupervisor({
+    url, nodeId, authToken: 'fixture-token', homeDir, dataDir, env, useDefaultRemoteExecutor: true,
+    remoteTurnCommandProbe: async (_bin, _args, { signal }) => {
+      assert.ok(signal);
+      probes.push(signal);
+      await once(signal, 'abort');
+      return { exitCode: null, aborted: true, stdout: '', stderr: '' };
+    },
+  });
+  t.after(async () => { await supervisor.close(); await server.close(); });
+  const { sessionId } = await supervisor.waitUntilConnected();
+  fs.writeFileSync(path.join(homeDir, process.platform === 'win32' ? 'codex.cmd' : 'codex'), '', { mode: 0o755 });
+  await waitForCondition(() => probes.length > 0);
+  const initial = beats;
+  await waitForCondition(() => beats >= initial + 8);
+  assert.equal(probes.length, 1);
+  assert.equal(server.getNode(nodeId)?.sessionId, sessionId);
+  await supervisor.close();
+  assert.ok(probes[0].aborted);
+});
+
+it('a recovered driver accepts a turn and can finish it after being withdrawn', async t => {
+  const { model, supervisor, host, node, nodeId, stack, bridge, select } = await pairedDesktop(t, false);
+  const session = node().sessionId;
+  model.ready = true;
+  await host.scanLocalTools();
+  await waitForCondition(() => select().ok);
+  const cas = new LocalCasBlobStore({ rootDir: path.join(stack.dir, 'v4', 'traces'), defaultCodec: 'raw' });
+  const inputManifestSha256 = cas.putSync(Buffer.from(JSON.stringify({
+    runtimeId: 'ollama', model: 'fixture', prompt: 'hold',
+  }))).sha256;
+  const turnId = 'i4842-active';
+  const actionScope = 'env: linux/x64 | cwd=/repo | branch=main | base=2999844\nwrite: apps/desktop/** | PORT=4123\ngoal: finish active turn';
+  validateActionScopeText(actionScope);
+  assert.ok(bridge.dispatchTurn(nodeId, {
+    turnId, agentType: 'ollama', sandboxMode: 'read_only', inputManifestSha256,
+    actionScope,
+  }).ok);
+  await waitForCondition(() => model.requests === 1);
+  model.ready = false;
+  await host.scanLocalTools();
+  await waitForCondition(() => !node().runtimes.some(rt => rt.agentType === 'ollama'), 2_500, 20, 'withdraw driver');
+  assert.equal(supervisor.client?.getActiveTurnCount(), 1);
+  assert.equal(node().sessionId, session);
+  model.finish.resolve();
+  await waitForCondition(() => bridge.getTurnLease(turnId)?.state === 'completed');
+  assert.equal(bridge.getTurnLease(turnId)?.outcome, 'ok');
+});

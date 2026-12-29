@@ -1,0 +1,361 @@
+name: Desktop Cross-Platform Build & Smoke (Linux / macOS / Windows)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Target desktop OS matrix slice'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - linux
+          - macos
+          - windows
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-cross-platform-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-time:
+    runs-on: ubuntu-24.04
+    outputs:
+      built-at: ${{ steps.clock.outputs.built-at }}
+      build-seq: ${{ steps.clock.outputs.build-seq }}
+    steps:
+      - id: clock
+        shell: bash
+        run: |
+          built_at="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
+          digits="${built_at//[^0-9]/}"
+          echo "built-at=$built_at" >> "$GITHUB_OUTPUT"
+          echo "build-seq=${digits:0:12}" >> "$GITHUB_OUTPUT"
+
+  desktop-build-and-smoke:
+    needs: build-time
+    name: Desktop Tauri v2 + Sidecar (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # jobs.<job>.if runs before matrix expansion. Filter the axis here.
+        platform: ${{ fromJSON((!inputs.platform || inputs.platform == 'all') && '["linux","macos","windows"]' || format('["{0}"]', inputs.platform)) }}
+    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","macos":"macos-15","windows":"windows-2022"}')[matrix.platform] }}
+    timeout-minutes: 45
+    env:
+      TAURI_TARGET: ${{ fromJSON('{"linux":"x86_64-unknown-linux-gnu","macos":"aarch64-apple-darwin","windows":"x86_64-pc-windows-msvc"}')[matrix.platform] }}
+      TAURI_BUNDLES: ${{ fromJSON('{"linux":"deb,appimage","macos":"app","windows":"nsis"}')[matrix.platform] }}
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: '1'
+      APPIMAGE_EXTRACT_AND_RUN: '1'
+      NO_STRIP: 'true'
+      COPYFILE_DISABLE: '1'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Verify Git release tag & desktop manifest version parity
+        shell: bash
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" || "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            node apps/desktop/scripts/verify-desktop-version.mjs --require-tag
+          else
+            node apps/desktop/scripts/verify-desktop-version.mjs
+          fi
+
+      - name: Install root workspace dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Linux Tauri v2 system dependencies (Ubuntu 24.04)
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libgtk-3-dev \
+            patchelf \
+            pkg-config \
+            desktop-file-utils \
+            xdg-utils \
+            squashfs-tools
+
+      - name: Verify macOS Xcode Command Line Tools
+        if: matrix.platform == 'macos'
+        run: |
+          xcode-select -p
+          xcrun --version
+
+      - name: Set up Python for Windows ZIP and workflow tests
+        if: matrix.platform == 'windows'
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Windows workflow test dependency
+        if: matrix.platform == 'windows'
+        run: |
+          python -m pip install --only-binary=:all: PyYAML==6.0.3
+
+      - name: Verify Windows MSVC & WebView2 environment
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue | Select-Object pv
+
+      - name: Install the toolchain from rust-toolchain.toml
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+          rustup target add "$TAURI_TARGET"
+
+      - name: Cache Cargo registry and Tauri target directory
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            apps/desktop/src-tauri -> target
+            crates/leaf-proc -> target
+          key: desktop-tauri-${{ matrix.platform }}-${{ env.TAURI_TARGET }}
+
+      - name: Install Tauri CLI v2 (prebuilt binary via taiki-e/install-action)
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+        with:
+          tool: tauri-cli
+
+      - name: Verify Tauri CLI v2 version
+        shell: bash
+        run: cargo tauri --version
+
+      - name: Check static boot page
+        shell: bash
+        run: test -s apps/desktop/boot/index.html
+
+      - name: Bundle standalone Node 24 sidecar resource (apps/desktop)
+        shell: bash
+        run: |
+          npm --prefix apps/desktop run build:sidecar
+          test -f apps/desktop/src-tauri/resources/sidecar/ipc-transport.mjs
+
+      - name: Build workspace JS dist
+        shell: bash
+        env:
+          LEAF_REQUIRE_CTX_BUNDLE: '1'
+        run: npm run build:dist
+
+      - name: Build Console UI & stage local runtime (apps/desktop)
+        shell: bash
+        run: |
+          npm --prefix apps/console run build
+          npm --prefix apps/desktop run stage:runtime
+          test -f apps/desktop/src-tauri/resources/runtime/apps/console/dist/index.html
+
+      - name: Check architecture and release workflow contracts once per tag
+        if: github.event_name == 'push' && matrix.platform == 'linux'
+        shell: bash
+        run: |
+          npm run check:arch
+          node --conditions=@leaf/source --test test/packaging/ci-gate.test.ts
+
+      - name: Typecheck & test @leaf/desktop Node 24 sidecar suite
+        shell: bash
+        run: |
+          npm --prefix apps/desktop run typecheck
+          node --test --test-timeout=60000 apps/desktop/test/*.test.ts
+
+      - name: Run live sidecar JSON-RPC 2.0 E2E smoke test
+        shell: bash
+        run: node scripts/ci-desktop-remote.mjs --smoke-only --json
+
+      - name: Set common build metadata for Cargo and release manifests
+        shell: bash
+        run: |
+          echo "LEAF_DESKTOP_BUILT_AT=${{ needs.build-time.outputs.built-at }}" >> "$GITHUB_ENV"
+          echo "LEAF_DESKTOP_BUILD_SEQ=${{ needs.build-time.outputs.build-seq }}" >> "$GITHUB_ENV"
+          echo "LEAF_DESKTOP_BUILD_SHA=${GITHUB_SHA:0:8}" >> "$GITHUB_ENV"
+
+      - name: Run Rust cargo check & unit tests (apps/desktop/src-tauri & crates/leaf-proc)
+        shell: bash
+        run: |
+          cargo check --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --target ${{ env.TAURI_TARGET }} --all-targets
+          cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --target ${{ env.TAURI_TARGET }} --lib
+          cargo check --locked --manifest-path crates/leaf-proc/Cargo.toml --target ${{ env.TAURI_TARGET }} --all-targets
+          cargo test --locked --manifest-path crates/leaf-proc/Cargo.toml --target ${{ env.TAURI_TARGET }}
+
+      - name: Build unsigned Tauri v2 desktop bundle (${{ env.TAURI_BUNDLES }})
+        shell: bash
+        working-directory: apps/desktop/src-tauri
+        run: |
+          set -euo pipefail
+          node -p "'LEAF_DESKTOP_VERSION=' + require('./tauri.conf.json').version" >> "$GITHUB_ENV"
+          export CI=true
+          trap 'rm -f .tauri-ci-config.json' EXIT
+          node --input-type=module -e "
+            import fs from 'node:fs';
+            import { buildTauriBuildConfigOverride } from '../../../scripts/lib/desktop-local-runner.mjs';
+            const cfg = buildTauriBuildConfigOverride(process.argv[1], {
+              buildSha: process.env.LEAF_DESKTOP_BUILD_SHA,
+              buildDate: new Date(process.env.LEAF_DESKTOP_BUILT_AT),
+            });
+            fs.writeFileSync('.tauri-ci-config.json', JSON.stringify(cfg), 'utf8');
+            console.log('Tauri --config override:', JSON.stringify(cfg));
+          " "${{ matrix.platform }}"
+          node ../scripts/prepare-tauri-build.mjs --node-only --target "${{ env.TAURI_TARGET }}"
+          rm -f resources/runtime/.gitignore resources/runtime/.gitkeep resources/sidecar/.gitkeep
+          rm -rf \
+            "target/${{ env.TAURI_TARGET }}/release/bundle/deb" \
+            "target/${{ env.TAURI_TARGET }}/release/bundle/appimage" \
+            "target/${{ env.TAURI_TARGET }}/release/bundle/dmg" \
+            "target/${{ env.TAURI_TARGET }}/release/bundle/macos" \
+            "target/${{ env.TAURI_TARGET }}/release/bundle/msi" \
+            "target/${{ env.TAURI_TARGET }}/release/bundle/nsis"
+          if [ "${{ matrix.platform }}" = "linux" ]; then
+            chmod -R a+rX resources icons
+          fi
+          if [ "${{ matrix.platform }}" = "macos" ]; then
+            export COPYFILE_DISABLE=1
+            package_script="$(node --input-type=module -e "
+              import { macosBundleLines } from '../scripts/macos-bundle.mjs';
+              import { readFileSync } from 'node:fs';
+              const version = JSON.parse(readFileSync('tauri.conf.json', 'utf8')).version;
+              const configJson = readFileSync('.tauri-ci-config.json', 'utf8');
+              console.log(macosBundleLines(version, configJson).join('\n'));
+            ")"
+            bash -eu -o pipefail -c "$package_script"
+          else
+            cargo tauri build --no-sign --target ${{ env.TAURI_TARGET }} --config .tauri-ci-config.json --bundles ${{ env.TAURI_BUNDLES }} -- --locked
+          fi
+
+      - name: Generate release manifest.json & SHA256SUMS.txt (${{ matrix.platform }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_DIR="leaf-trial-run/desktop-artifacts/${{ matrix.platform }}"
+          node apps/desktop/scripts/generate-release-manifest.mjs \
+            --platform "${{ matrix.platform }}" \
+            --target-dir "apps/desktop/src-tauri/target/${{ env.TAURI_TARGET }}" \
+            --out-dir "$OUT_DIR" \
+            --sha "$LEAF_DESKTOP_BUILD_SHA"
+          test -s "$OUT_DIR/manifest.json"
+          test -s "$OUT_DIR/SHA256SUMS.txt"
+
+      - name: Install Windows NSIS and verify cold start, Console and clean quit
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        timeout-minutes: 8
+        run: ./apps/desktop/scripts/smoke-windows-install.ps1
+
+      - name: Upload Linux desktop artifacts (.AppImage / .deb + manifest.json + SHA256SUMS.txt)
+        if: matrix.platform == 'linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: leaf-desktop-linux-${{ env.TAURI_TARGET }}
+          path: |
+            leaf-trial-run/desktop-artifacts/linux/*.AppImage
+            leaf-trial-run/desktop-artifacts/linux/*.deb
+            leaf-trial-run/desktop-artifacts/linux/manifest.json
+            leaf-trial-run/desktop-artifacts/linux/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload macOS desktop artifacts (.dmg / .app + manifest.json + SHA256SUMS.txt)
+        if: matrix.platform == 'macos'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: leaf-desktop-macos-${{ env.TAURI_TARGET }}
+          path: |
+            leaf-trial-run/desktop-artifacts/macos/*.dmg
+            leaf-trial-run/desktop-artifacts/macos/*.app
+            leaf-trial-run/desktop-artifacts/macos/manifest.json
+            leaf-trial-run/desktop-artifacts/macos/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload Windows desktop artifacts (NSIS -setup.exe + manifest.json + SHA256SUMS.txt)
+        if: matrix.platform == 'windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: leaf-desktop-windows-${{ env.TAURI_TARGET }}
+          path: |
+            leaf-trial-run/desktop-artifacts/windows/Leaf Agent_${{ env.LEAF_DESKTOP_VERSION }}_x64-setup.exe
+            leaf-trial-run/desktop-artifacts/windows/console.png
+            leaf-trial-run/desktop-artifacts/windows/manifest.json
+            leaf-trial-run/desktop-artifacts/windows/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error
+
+  release:
+    needs: desktop-build-and-smoke
+    # Manual builds can select a single platform, even when run on a tag.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.desktop-build-and-smoke.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: leaf-desktop-*
+          path: ${{ runner.temp }}/desktop-artifacts
+          merge-multiple: false
+
+      - name: Verify installers and generate checksums, latest.json and the first-launch guide
+        shell: bash
+        run: node apps/desktop/scripts/prepare-github-release.mjs "$RUNNER_TEMP/desktop-artifacts" "$RUNNER_TEMP/desktop-release"
+
+      - name: Publish desktop release
+        shell: bash
+        working-directory: ${{ runner.temp }}/desktop-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+          # Keep new releases unpublished until all assets are present.
+          if ! draft="$(gh release view "$TAG" --json isDraft --jq .isDraft)"; then
+            gh release create "$TAG" --verify-tag --draft --generate-notes --notes-file release-notes.md ${flags[@]+"${flags[@]}"}
+            draft=true
+          fi
+          gh release upload "$TAG" ./*.dmg ./*-setup.exe ./*.AppImage ./*.deb SHA256SUMS.txt latest.json --clobber
+          if [[ "$draft" == true ]]; then
+            gh release edit "$TAG" --draft=false ${flags[@]+"${flags[@]}"}
+          fi

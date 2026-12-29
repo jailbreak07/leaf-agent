@@ -1,0 +1,27 @@
+{
+  "name": "@leaf/execd",
+  "version": "0.1.5",
+  "description": "Isolated Git worktree manager, tool runner, OS sandbox drivers, and scoped ctx proxy for Leaf Agent.",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "exports": {
+    ".": {
+      "@leaf/source": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./daemon": {
+      "@leaf/source": "./src/daemon.ts",
+      "default": "./dist/daemon.js"
+    }
+  },
+  "dependencies": {
+    "@leaf/harness": "0.1.5",
+    "@leaf/kernel": "0.1.5",
+    "@leaf/platform": "0.1.5"
+  }
+}

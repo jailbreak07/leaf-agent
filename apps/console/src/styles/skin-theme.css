@@ -1,0 +1,168 @@
+/* Estuary is also the fallback before preferences load. */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source("../");
+@source not "../core";
+@source "../core/state/issue-classify.ts";
+@source not "../data";
+:root {
+  color-scheme:light dark;
+  --size-caption:12px; --size-meta:13px; --size-body:14px; --size-doc-body:15px;
+  --size-title:16px; --size-display:20px; --size-code:12px;
+  --weight-medium:500; --weight-bold:600;
+  --font-ui:-apple-system,BlinkMacSystemFont,"Segoe UI Variable","Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans","Liberation Sans","Noto Sans CJK SC","Noto Sans SC",system-ui,sans-serif;
+  --font-mono:ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;
+  --leading-body:1.55; --leading-read:1.7; --leading-heading:1.3;
+  --dur-fast:120ms; --dur-base:200ms; --ease-enter:cubic-bezier(.16,1,.3,1);
+  --font-display:var(--font-ui); --tracking-display:0;
+  --radius-sm:7px; --radius-md:12px; --radius-pill:999px;
+  --sig:var(--accent); --sig-ink:var(--accent-ink); --focus:var(--accent); --meter:var(--accent);
+  --inverse:var(--strong); --inverse-ink:var(--sheet); --link:var(--accent);
+  --link-hover:color-mix(in oklch,var(--link) 70%,var(--ink));
+  --input-surface:var(--sheet); --input-edge:var(--edge); --input-focus:var(--focus); --placeholder:var(--muted);
+  --reply-edge:var(--edge); --segment-on:var(--selected); --segment-track:var(--bg);
+  --ok-ink:var(--ok); --warn-ink:var(--warn); --danger-ink:var(--danger);
+  --live-ink:var(--live); --info-ink:var(--info);
+  --code-surface:var(--well); --code-ink:var(--ink-2);
+  --shadow-card:0 1px 2px rgb(0 0 0 / .06);
+  --shadow-menu:0 3px 12px -3px rgb(0 0 0 / .16);
+  --shadow-dialog:0 1px 2px rgb(0 0 0 / .1);
+  --hover:color-mix(in srgb,var(--ink) 6%,transparent); --active:color-mix(in srgb,var(--ink) 10%,transparent);
+  --selection:color-mix(in srgb,var(--accent) 22%,transparent);
+  --column:var(--well); --card-edge:var(--rule); --skeleton:var(--active);
+  --tone-base:var(--sheet); --tone-fill:10%; --tone-border:34%;
+  --ok-surface:color-mix(in oklch,var(--ok) var(--tone-fill),var(--tone-base)); --ok-edge:color-mix(in oklch,var(--ok) var(--tone-border),var(--tone-base));
+  --warn-surface:color-mix(in oklch,var(--warn) var(--tone-fill),var(--tone-base)); --warn-edge:color-mix(in oklch,var(--warn) var(--tone-border),var(--tone-base));
+  --danger-surface:color-mix(in oklch,var(--danger) var(--tone-fill),var(--tone-base)); --danger-edge:color-mix(in oklch,var(--danger) var(--tone-border),var(--tone-base));
+  --live-surface:color-mix(in oklch,var(--live) var(--tone-fill),var(--tone-base)); --live-edge:color-mix(in oklch,var(--live) var(--tone-border),var(--tone-base));
+  --info-surface:color-mix(in oklch,var(--info) var(--tone-fill),var(--tone-base)); --info-edge:color-mix(in oklch,var(--info) var(--tone-border),var(--tone-base));
+  --accent-surface:color-mix(in oklch,var(--accent) 10%,var(--sheet)); --accent-edge:color-mix(in oklch,var(--accent) 55%,var(--sheet));
+  --dock-tint:6%; --scrim:rgb(23 44 41 / .32); --chart-1:var(--info);
+  --priority-urgent:#8F2D22; --priority-urgent-bg:#FCEEEB;
+  --priority-high:#75470B; --priority-high-bg:#FCF3E3;
+  --diff-add-surface:#E1EFE7; --diff-del-surface:#F6E7E3; --diff-add-ink:#236446; --diff-del-ink:#973E31;
+}
+:root[data-font-size="sm"] { --size-caption:11.5px; --size-meta:12.5px; --size-body:13px; --size-doc-body:14px; }
+:root[data-font-size="lg"] { --size-caption:12.5px; --size-meta:14px; --size-body:15px; --size-doc-body:16px; }
+:root[data-theme="light"] { color-scheme:light; }
+
+/* Keep metadata readable even on the deeper selected row and user bubble. */
+:root, [data-skin-swatch="estuary"] {
+  --bg:#EDF2EF; --sheet:#FBFCFA; --well:#F4F7F5; --bubble:#E5EEE9;
+  --selected:#D6E7DF; --rule:#DFE5E2; --edge:#BFCAC6;
+  --strong:#172C29; --ink:#2E3937; --ink-2:#45524F; --muted:#4C5D58; --faint:#54645F;
+  --accent:#056957; --accent-ink:#F6FBF8; --sig-hover:#055A4B; --sig-active:#064D41;
+  --live:#35528A; --info:#35528A; --ok:#206952; --warn:#854D12; --danger:#A43926;
+}
+:root[data-skin="iris"], [data-skin-swatch="iris"] {
+  --bg:#EFF1F6; --sheet:#FCFCFD; --well:#F5F6F9; --bubble:#E7EBF6;
+  --selected:#DCE3F7; --rule:#DFE3EA; --edge:#C6CAD7;
+  --strong:#1C2742; --ink:#30394C; --ink-2:#434D64; --muted:#51596D; --faint:#595F74;
+  --accent:#3A51AE; --accent-ink:#FAFAFF; --sig-hover:#304799; --sig-active:#293D87;
+  --live:#365693; --info:#375480; --ok:#1E7157; --warn:#875011; --danger:#A63F39;
+}
+:root[data-theme="dark"], :root[data-theme="dark"] [data-skin-swatch="estuary"] {
+  color-scheme:dark; --dock-tint:8%; --project-tint:50%; --scrim:oklch(0 0 0 / .55);
+  --input-surface:var(--well); --tone-base:var(--bg); --tone-fill:16%; --tone-border:40%;
+  --priority-urgent:#F5B3AA; --priority-urgent-bg:#38211C;
+  --priority-high:#F2CA8D; --priority-high-bg:#36291A;
+  --diff-add-surface:#22352E; --diff-del-surface:#382B2A; --diff-add-ink:#90C7A9; --diff-del-ink:#E7A393;
+  --bg:#171C1D; --sheet:#202627; --well:#1B2122; --bubble:#293634;
+  --selected:#2C423E; --rule:#303939; --edge:#465353;
+  --strong:#E3ECEA; --ink:#BDC8C6; --ink-2:#ABB8B6; --muted:#A8B7B3; --faint:#A3B3AF;
+  --accent:#80C6AF; --accent-ink:#152820; --sig-hover:#95D2BD; --sig-active:#6AAF99;
+  --live:#A3B6D7; --info:#A3B6D7; --ok:#8EC4AB; --warn:#D9AE73; --danger:#EDA08D;
+}
+:root[data-skin="iris"][data-theme="dark"], :root[data-theme="dark"] [data-skin-swatch="iris"] {
+  --bg:#171A21; --sheet:#202530; --well:#1B202A; --bubble:#2A3347;
+  --selected:#343F5B; --rule:#313745; --edge:#444F60;
+  --strong:#E3E9F7; --ink:#BEC7D7; --ink-2:#A8B3C6; --muted:#A7B3CB; --faint:#A5B1C8;
+  --accent:#9EB1EC; --accent-ink:#1A2141; --sig-hover:#AFC0F5; --sig-active:#8EA2DE;
+  --live:#A3B6D7; --info:#A3B6D7; --ok:#90C9B0; --warn:#E0B372; --danger:#EFA08F;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]), :root:not([data-theme]) [data-skin-swatch="estuary"] {
+    color-scheme:dark; --dock-tint:8%; --project-tint:50%; --scrim:oklch(0 0 0 / .55);
+    --input-surface:var(--well); --tone-base:var(--bg); --tone-fill:16%; --tone-border:40%;
+    --priority-urgent:#F5B3AA; --priority-urgent-bg:#38211C;
+    --priority-high:#F2CA8D; --priority-high-bg:#36291A;
+    --diff-add-surface:#22352E; --diff-del-surface:#382B2A; --diff-add-ink:#90C7A9; --diff-del-ink:#E7A393;
+    --bg:#171C1D; --sheet:#202627; --well:#1B2122; --bubble:#293634;
+    --selected:#2C423E; --rule:#303939; --edge:#465353;
+    --strong:#E3ECEA; --ink:#BDC8C6; --ink-2:#ABB8B6; --muted:#A8B7B3; --faint:#A3B3AF;
+    --accent:#80C6AF; --accent-ink:#152820; --sig-hover:#95D2BD; --sig-active:#6AAF99;
+    --live:#A3B6D7; --info:#A3B6D7; --ok:#8EC4AB; --warn:#D9AE73; --danger:#EDA08D;
+  }
+  :root[data-skin="iris"]:not([data-theme]), :root:not([data-theme]) [data-skin-swatch="iris"] {
+    --bg:#171A21; --sheet:#202530; --well:#1B202A; --bubble:#2A3347;
+    --selected:#343F5B; --rule:#313745; --edge:#444F60;
+    --strong:#E3E9F7; --ink:#BEC7D7; --ink-2:#A8B3C6; --muted:#A7B3CB; --faint:#A5B1C8;
+    --accent:#9EB1EC; --accent-ink:#1A2141; --sig-hover:#AFC0F5; --sig-active:#8EA2DE;
+    --live:#A3B6D7; --info:#A3B6D7; --ok:#90C9B0; --warn:#E0B372; --danger:#EFA08F;
+  }
+}
+
+@media (prefers-contrast: more) { :root, :root[data-skin], :root[data-skin][data-theme] { --input-edge: var(--ink-2); --edge: var(--ink); --card-edge: var(--edge); } }
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) { @slot; }
+  @media (prefers-color-scheme: dark) { &:where(:root:not([data-theme]), :root:not([data-theme]) *) { @slot; } }
+}
+@theme { --color-*: initial; --radius-*: initial; --text-*: initial; }
+@theme inline {
+  --color-skeleton: var(--skeleton); --color-bg: var(--bg); --color-sheet: var(--sheet); --color-well: var(--well); --color-hover: var(--hover); --color-rule: var(--rule); --color-active: var(--active);
+  --color-sig: var(--sig); --color-sig-ink: var(--sig-ink); --color-sig-hover: var(--sig-hover); --color-sig-active: var(--sig-active);
+  --color-accent: var(--accent); --color-accent-ink: var(--accent-ink); --color-accent-surface: var(--accent-surface); --color-accent-edge: var(--accent-edge);
+  --color-bubble: var(--bubble); --color-focus: var(--focus); --color-inverse: var(--inverse); --color-inverse-ink: var(--inverse-ink);
+  --color-urgent:var(--priority-urgent); --color-urgent-soft:var(--priority-urgent-bg); --color-high:var(--priority-high); --color-high-soft:var(--priority-high-bg);
+  --color-selected: var(--selected); --color-faint: var(--faint); --color-muted: var(--muted); --color-ink-2: var(--ink-2); --color-ink: var(--ink);
+  --color-edge: var(--edge); --color-reply-edge: var(--reply-edge); --color-card-edge: var(--card-edge);
+  --color-ok: var(--ok); --color-ok-surface: var(--ok-surface); --color-ok-ink: var(--ok-ink); --color-ok-edge: var(--ok-edge);
+  --color-warn: var(--warn); --color-warn-surface: var(--warn-surface); --color-warn-ink: var(--warn-ink); --color-warn-edge: var(--warn-edge);
+  --color-danger: var(--danger); --color-danger-surface: var(--danger-surface); --color-danger-ink: var(--danger-ink); --color-danger-edge: var(--danger-edge);
+  --color-live: var(--live); --color-live-surface: var(--live-surface); --color-live-ink: var(--live-ink); --color-live-edge: var(--live-edge);
+  --color-info: var(--info); --color-info-surface: var(--info-surface); --color-info-ink: var(--info-ink); --color-info-edge: var(--info-edge);
+  --color-link: var(--link); --color-link-hover: var(--link-hover);
+  --color-input-surface: var(--input-surface); --color-input-edge: var(--input-edge); --color-input-focus: var(--input-focus); --color-placeholder: var(--placeholder);
+  --color-checked: var(--sig); --color-code-surface: var(--code-surface); --color-code-ink: var(--code-ink);
+  --color-diff-add-surface: var(--diff-add-surface); --color-diff-del-surface: var(--diff-del-surface); --color-diff-add-ink: var(--diff-add-ink); --color-diff-del-ink: var(--diff-del-ink);
+  --color-seg-1: var(--chart-1); --color-seg-2: color-mix(in oklch, var(--chart-1) 66%, var(--sheet)); --color-seg-3: color-mix(in oklch, var(--chart-1) 46%, var(--sheet));
+  --color-seg-4: color-mix(in oklch, var(--chart-1) 32%, var(--sheet)); --color-seg-5: color-mix(in oklch, var(--chart-1) 22%, var(--sheet));
+  --color-meter: var(--meter); --color-meter-low: var(--warn); --color-state-running: var(--live); --color-state-paused: var(--faint-mark, var(--faint)); --color-state-done: var(--ok);
+  --color-scrim: var(--scrim); --color-segment-track: var(--segment-track); --color-segment-on: var(--segment-on); --color-column: var(--column);
+  --font-weight-bold: 600; --default-transition-duration: var(--dur-fast);
+}
+
+@theme inline reference {
+  --radius: var(--radius-sm); --radius-xs: var(--radius-sm); --radius-sm: var(--radius-sm); --radius-md: var(--radius-sm);
+  --radius-lg: var(--radius-md); --radius-xl: var(--radius-md); --radius-2xl: calc(var(--radius-md) * 2); --radius-pill: var(--radius-pill);
+  --text-caption: var(--size-caption); --text-caption--line-height: 1.4;
+  --text-meta: var(--size-meta); --text-meta--line-height: 1.45;
+  --text-body: var(--size-body); --text-body--line-height: 1.6;
+  --text-title: var(--size-title); --text-title--line-height: var(--leading-heading);
+  --text-display: var(--size-display); --text-display--line-height: 1.3;
+  --font-sans: var(--font-ui); --font-mono: var(--font-mono); --font-display: var(--font-display);
+  --shadow-soft: var(--shadow-card); --shadow-float: var(--shadow-dialog);
+  --container-dialog: 28.75rem;
+}
+/* ── Shared component variables ──────────────────────────────────────────── */
+:root {
+  --ldk-hairline: 1px;
+  --ldk-accent-text: var(--accent);
+  --ldk-accent-ink: var(--accent-ink);
+  --ldk-inverse: var(--inverse);
+  --ldk-on-danger: var(--inverse-ink);
+  --ldk-surface-base: var(--tone-base);
+  --ldk-amber: var(--warn);
+  --ldk-amber-surface: color-mix(in oklch, var(--warn) 11%, var(--ldk-surface-base));
+  --ldk-amber-edge: color-mix(in oklch, var(--warn) 36%, var(--ldk-surface-base));
+  --ldk-red-surface: color-mix(in oklch, var(--danger) 10%, var(--ldk-surface-base));
+  --ldk-red-edge: color-mix(in oklch, var(--danger) 36%, var(--ldk-surface-base));
+  --ldk-ok-surface: color-mix(in oklch, var(--ok) 10%, var(--ldk-surface-base));
+  --ldk-ok-edge: color-mix(in oklch, var(--ok) 32%, var(--ldk-surface-base));
+  --ldk-info-surface: color-mix(in oklch, var(--info) 10%, var(--ldk-surface-base));
+}
+
+@media (min-resolution: 2dppx) {
+  :root { --ldk-hairline: .5px; }
+}

@@ -1,0 +1,43 @@
+# Set LEAF_AUTH_PASSPHRASE in .env before running docker compose up -d.
+# See docs/self-hosting.md for backups and reverse proxy configuration.
+services:
+  leaf:
+    build:
+      context: .
+      args:
+        LEAF_UID: ${LEAF_UID:-10001}
+        LEAF_GID: ${LEAF_GID:-10001}
+    image: ${LEAF_IMAGE:-leaf-agent:local}
+    restart: unless-stopped
+    init: true
+    # Set LEAF_UID and LEAF_GID before creating leaf_data. If changed later,
+    # restore the original IDs in .env and run docker compose up -d --build --force-recreate leaf.
+    user: "${LEAF_UID:-10001}:${LEAF_GID:-10001}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Linux counts threads too, including test and build worker pools.
+    pids_limit: 2048
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports:
+      # Loopback-only host bind by default; expose externally only behind a TLS reverse proxy.
+      - "127.0.0.1:${LEAF_HOST_PORT:-3140}:3140"
+    # Bridge peer addresses are non-loopback. Set LEAF_TRUST_PROXY=true in .env only
+    # behind a private TLS proxy that overwrites all forwarded headers.
+    env_file: .env
+    environment:
+      LEAF_AUTH_PASSPHRASE: ${LEAF_AUTH_PASSPHRASE:?Set a strong passphrase in .env}
+      # Optional: override GIT_AUTHOR_NAME / GIT_AUTHOR_EMAIL / GIT_COMMITTER_* in .env
+      # (defaults to "Leaf Agent <noreply@leafagent.app>" in Dockerfile for out-of-the-box commits).
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m
+    volumes:
+      - leaf_data:/var/lib/leaf
+      # Optional: mount a host project directory for coding tasks (add :Z on SELinux/Podman hosts;
+      # on standard non-rootless Docker, use the numeric output of id -u and id -g in .env before first start):
+      # - /path/to/your/workspace:/var/lib/leaf/workspaces/project:rw
+
+volumes:
+  leaf_data:

@@ -1,0 +1,37 @@
+{
+  "name": "@leaf/store",
+  "version": "0.1.5",
+  "description": "Shared read-only SQLite queries, full-text search index readers, and workspace backup/export for Leaf Agent.",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "exports": {
+    ".": {
+      "@leaf/source": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./cas-ro": {
+      "@leaf/source": "./src/cas-ro.ts",
+      "default": "./dist/cas-ro.js"
+    },
+    "./json": {
+      "@leaf/source": "./src/json.ts",
+      "default": "./dist/json.js"
+    },
+    "./owner-inbox": {
+      "@leaf/source": "./src/owner-inbox.ts",
+      "default": "./dist/owner-inbox.js"
+    },
+    "./turn-telemetry-ro": {
+      "@leaf/source": "./src/turn-telemetry-ro.ts",
+      "default": "./dist/turn-telemetry-ro.js"
+    }
+  },
+  "dependencies": {
+    "@leaf/platform": "0.1.5"
+  }
+}

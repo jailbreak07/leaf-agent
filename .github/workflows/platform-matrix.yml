@@ -1,0 +1,154 @@
+name: Platform Matrix (3-OS CI Gate)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/desktop/**'
+      - 'crates/leaf-proc/**'
+      - 'packages/platform/**'
+      - 'rust-toolchain.toml'
+      - 'scripts/verify-tap-no-unexpected-skip.mjs'
+      - '.github/workflows/platform-matrix.yml'
+      - '!**/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-matrix-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  matrix:
+    strategy: &platforms
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: >-
+              ${{ github.event_name == 'workflow_dispatch' &&
+                  github.ref_protected && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) &&
+                  vars.LEAF_LINUX_RUNNER || 'ubuntu-latest' }}
+          - name: macos
+            os: >-
+              ${{ github.event_name == 'workflow_dispatch' &&
+                  github.ref_protected && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) &&
+                  vars.LEAF_MACOS_RUNNER || 'macos-latest' }}
+          - name: windows
+            os: >-
+              ${{ github.event_name == 'workflow_dispatch' &&
+                  github.ref_protected && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) &&
+                  vars.LEAF_WINDOWS_RUNNER || 'windows-latest' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+      - name: Install root workspace dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Build Console and runtime before testing the desktop sidecar
+        shell: bash
+        env:
+          LEAF_REQUIRE_CTX_BUNDLE: '1'
+        run: |
+          npm run build
+          node apps/desktop/scripts/stage-local-runtime.mjs --prepare-only
+      - name: Architecture ratchets
+        run: npm run check:arch
+      - name: Cross-platform runtime, worktree & core engine suite (3-OS) with TAP skip gate
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p leaf-trial-run
+          node --test --test-timeout=90000 --test-reporter=tap \
+            packages/platform/test/*.test.ts \
+            packages/node/test/node-capabilities.test.ts \
+            packages/cli/test/local-inline-and-bins.test.ts \
+            packages/store/test/*.test.ts \
+            packages/kernel/test/schema-db.test.ts \
+            packages/kernel/test/turn-scheduler.test.ts \
+            packages/gateway/test/console-bridge-and-stream.test.ts \
+            2>&1 | tee "leaf-trial-run/${{ matrix.name }}-matrix.tap"
+          node scripts/verify-tap-no-unexpected-skip.mjs "leaf-trial-run/${{ matrix.name }}-matrix.tap"
+      - name: Desktop sidecar typecheck & test suite (3-OS) with TAP skip gate
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p leaf-trial-run
+          npm --prefix apps/desktop run typecheck
+          node --test --test-timeout=60000 --test-reporter=tap \
+            apps/desktop/test/*.test.ts \
+            2>&1 | tee "leaf-trial-run/${{ matrix.name }}-desktop.tap"
+          node scripts/verify-tap-no-unexpected-skip.mjs "leaf-trial-run/${{ matrix.name }}-desktop.tap"
+      - name: Check Console on each platform
+        run: |
+          npm --prefix apps/console run typecheck
+          npm --prefix apps/console test
+      - name: Linux full test:core & test:harness
+        if: github.event_name == 'workflow_dispatch' && matrix.name == 'linux'
+        run: |
+          npm run test:core
+          npm run test:harness
+      - name: Clean-install tarball smoke (3-OS)
+        run: node scripts/smoke-pack-install.mjs --ignore-scripts --require-full-build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: platform-matrix-${{ matrix.name }}-${{ github.run_id }}
+          path: leaf-trial-run/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  tauri-cargo-check:
+    name: Rust & Tauri v2 Cargo Check (${{ matrix.name }})
+    strategy: *platforms
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install Linux Tauri v2 system dependencies
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libxdo-dev \
+            patchelf \
+            pkg-config
+      - name: Install the toolchain from rust-toolchain.toml
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            apps/desktop/src-tauri -> target
+            crates/leaf-proc -> target
+      - name: Check static boot page
+        shell: bash
+        run: test -s apps/desktop/boot/index.html
+      - name: Cargo check & unit tests (apps/desktop/src-tauri)
+        shell: bash
+        run: |
+          cargo check --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets
+          cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
+      - name: Cargo check & unit tests (crates/leaf-proc)
+        shell: bash
+        run: |
+          cargo check --locked --manifest-path crates/leaf-proc/Cargo.toml --all-targets
+          cargo test --locked --manifest-path crates/leaf-proc/Cargo.toml

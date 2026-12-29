@@ -1,0 +1,13 @@
+{"type":"in","label":"turn1.prompt","scenario":"resume_turn1","frame":{"event":"user","message":{"role":"user","content":"<any>"}}}
+{"type":"out","label":"turn1.init","frame":{"event":"init","session_id":"sess-golden-resume-001","model":"mock-model-v1"}}
+{"type":"out","label":"turn1.delta","frame":{"event":"step_update","step_update":{"step_index":0,"step_type":"agent_response","state":"RUNNING","text_delta":"Turn 1 established session context."}}}
+{"type":"out","label":"turn1.result","frame":{"event":"result","result":{"session_id":"sess-golden-resume-001","response":"Turn 1 established session context.","usage":{"input_tokens":95,"output_tokens":24,"cache_read_tokens":0,"cache_write_tokens":1024}}}}
+{"type":"exit","label":"turn1.exit","code":0,"status":"success"}
+{"type":"in","label":"turn2.prompt","scenario":"resume_turn2_cancel","frame":{"event":"user","message":{"role":"user","content":"<any>"}}}
+{"type":"out","label":"turn2.init","frame":{"event":"init","session_id":"sess-golden-resume-001","resumed":true,"model":"mock-model-v1"}}
+{"type":"out","label":"turn2.delta_partial","frame":{"event":"step_update","step_update":{"step_index":0,"step_type":"agent_response","state":"RUNNING","text_delta":"Resuming session and starting long task..."}}}
+{"type":"out","label":"turn2.tool_running","frame":{"event":"step_update","step_update":{"step_index":1,"step_type":"tool","state":"RUNNING","call_id":"call-resume-001","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"command":"sleep 30"}}}}}
+{"type":"in","label":"turn2.sigterm","signal":"SIGTERM"}
+{"type":"stderr","label":"turn2.sigterm_stderr","text":"Received SIGTERM; cancelling active turn cleanly."}
+{"type":"out","label":"turn2.cancelled_result","frame":{"event":"result","result":{"session_id":"sess-golden-resume-001","stop_reason":"cancelled","cancelled":true,"usage":{"input_tokens":60,"output_tokens":14,"cache_read_tokens":1024}}}}
+{"type":"exit","label":"turn2.exit","code":0,"status":"cancelled","reason":"SIGTERM"}

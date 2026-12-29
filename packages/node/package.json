@@ -1,0 +1,22 @@
+{
+  "name": "@leaf/node",
+  "version": "0.1.5",
+  "description": "Local CLI/model discovery probes and LAN/VPN multi-node CAS execution daemon for Leaf Agent.",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "exports": {
+    ".": {
+      "@leaf/source": "./src/index.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@leaf/kernel": "0.1.5",
+    "@leaf/platform": "0.1.5",
+    "@leaf/store": "0.1.5"
+  }
+}

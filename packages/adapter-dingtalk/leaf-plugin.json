@@ -1,0 +1,14 @@
+{
+  "id": "dingtalk",
+  "version": "1.0.0",
+  "name": "DingTalk",
+  "displayName": "钉钉",
+  "kind": "channel",
+  "entry": "./dist/index.js",
+  "envTriggers": [
+    "LEAF_DINGTALK_CLIENT_ID",
+    "LEAF_DINGTALK_CLIENT_SECRET",
+    "DINGTALK_CLIENT_ID",
+    "DINGTALK_CLIENT_SECRET"
+  ]
+}

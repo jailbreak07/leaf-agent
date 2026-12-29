@@ -1,0 +1,16 @@
+export {
+  computeSlotCredentialCombinedHash,
+  snapshotSlotCredentialFiles,
+  validateCredentialPayload,
+  writebackSlotCredentialsFromActorHome,
+  writebackSlotCredentialsLocked,
+  type CredentialFileSnapshot,
+  type CredentialPayloadValidationFail,
+  type CredentialPayloadValidationOk,
+  type CredentialPayloadValidationResult,
+  type WritebackSlotCredentialsError,
+  type WritebackSlotCredentialsLockedOptions,
+  type WritebackSlotCredentialsOptions,
+  type WritebackSlotCredentialsResult,
+  type WritebackSlotCredentialsSkipped,
+} from '../../harness/src/index.ts';

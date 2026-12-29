@@ -1,0 +1,277 @@
+// 32k embed budget truncation + toolN cold read / expired silent placeholder.
+
+import { findFencedCodeLines, findInlineCodeSpans } from '../../platform/src/markdown-spans.ts';
+import { neutralizeHandoffBody } from '../../platform/src/index.ts';
+import { EXPIRED_TOOL_PLACEHOLDER } from './cas-ro.ts';
+
+/**
+ * Total embed budget per message: 32k tokens (128,000 UTF-8 bytes at 4 bytes/token).
+ */
+export const EMBED_MAX_TOKENS = 32_000;
+export const EMBED_MAX_BYTES = EMBED_MAX_TOKENS * 4;
+
+export interface EmbedTargetContent {
+  id: string;
+  kind: 'input' | 'user' | 'tool' | 'note' | 'message' | 'issue' | string;
+  text: string;
+  expired?: boolean;
+  trusted?: boolean;
+}
+
+export interface EmbedResolver {
+  resolve(id: string): EmbedTargetContent | undefined;
+}
+
+export interface EmbedReferenceStat {
+  id: string;
+  depth: number;
+  status: 'expanded' | 'truncated' | 'budget' | 'duplicate' | 'expired' | 'unresolved' | 'invalid_range';
+  originalChars: number;
+  expandedChars: number;
+  truncated: boolean;
+}
+
+export interface EmbedExpansionStats {
+  references: EmbedReferenceStat[];
+  expandedCount: number;
+  truncatedCount: number;
+  skippedBudgetCount: number;
+  deduplicatedCount: number;
+  expiredToolCount: number;
+  totalExpandedBytes: number;
+}
+
+export interface ExpandEmbedsResult {
+  text: string;
+  stats: EmbedExpansionStats;
+}
+
+export interface EmbedExpansionState {
+  seen: Set<string>;
+  remainingBytes: number;
+}
+
+export function createEmbedExpansionState(
+  opts: { maxTokens?: number; initialSeen?: Iterable<string> } = {},
+): EmbedExpansionState {
+  return {
+    seen: new Set(opts.initialSeen),
+    remainingBytes: (opts.maxTokens ?? EMBED_MAX_TOKENS) * 4,
+  };
+}
+
+export function escapeXmlAttr(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+const TOOL_ID_RE = /^tool\d+$/;
+// Matches ![[id]] or ![[id#L1-L10]]
+const WIKI_EMBED_RE = /!\[\[([A-Za-z0-9_.:-]+?)(?:#[Ll]?(\d+)(?:-[Ll]?(\d+))?)?\]\]/g;
+
+// Preserve the original line endings and match inline spans only within prose.
+function mapOutsideCode(text: string, transform: (part: string) => string): string {
+  if (!text.includes('![[')) return text;
+  if (!text.includes('`') && !text.includes('~~~')) return transform(text);
+  const lines = text.split('\n');
+  const fenced = findFencedCodeLines(lines);
+  const output: string[] = [];
+  for (let i = 0; i < lines.length;) {
+    const start = i;
+    const code = fenced[start];
+    do { i++; } while (i < lines.length && fenced[i] === code);
+    const block = lines.slice(start, i).join('\n');
+    if (code) { output.push(block); continue; }
+    let cursor = 0;
+    let result = '';
+    for (const [open, close] of findInlineCodeSpans(block)) {
+      result += transform(block.slice(cursor, open)) + block.slice(open, close);
+      cursor = close;
+    }
+    output.push(result + transform(block.slice(cursor)));
+  }
+  return output.join('\n');
+}
+
+/** Prefer whole lines, falling back to a UTF-8 prefix if the first line cannot fit. */
+export function truncateHeadLines(
+  text: string,
+  maxBytes: number,
+): { content: string; truncated: boolean; outputLines: number; totalLines: number; outputBytes: number } {
+  const lines = text.split('\n');
+  const totalBytes = Buffer.byteLength(text, 'utf8');
+  if (totalBytes <= maxBytes) {
+    return {
+      content: text,
+      truncated: false,
+      outputLines: lines.length,
+      totalLines: lines.length,
+      outputBytes: totalBytes,
+    };
+  }
+
+  const out: string[] = [];
+  let bytes = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const lineBytes = Buffer.byteLength(lines[i], 'utf8') + (i > 0 ? 1 : 0);
+    if (bytes + lineBytes > maxBytes) break;
+    out.push(lines[i]);
+    bytes += lineBytes;
+  }
+
+  if (!out.length && maxBytes > 0) {
+    const first = Buffer.from(lines[0]!, 'utf8');
+    let end = Math.floor(maxBytes);
+    while (end > 0 && (first[end]! & 0xc0) === 0x80) end--;
+    if (end) {
+      out.push(first.toString('utf8', 0, end));
+      bytes = end;
+    }
+  }
+  return {
+    content: out.join('\n'),
+    truncated: true,
+    outputLines: out.length,
+    totalLines: lines.length,
+    outputBytes: bytes,
+  };
+}
+
+/**
+ * Expand `![[id]]` and `![[id#Lstart-Lend]]` embeds under a strict 32k-token budget:
+ * - Enforces total budget across all embeds of one message (default 32,000 tokens = 128,000 bytes).
+ * - Deduplicates already-expanded targets and breaks cycles with `(already in your context)`.
+ * - Expired / GC'd / missing `toolN` silently renders EXPIRED_TOOL_PLACEHOLDER with zero error and zero warning.
+ */
+export function expandEmbeds(
+  text: string,
+  resolver: EmbedResolver,
+  opts: { maxTokens?: number; maxDepth?: number; state?: EmbedExpansionState } = {},
+): ExpandEmbedsResult {
+  const maxBytes = (opts.maxTokens ?? EMBED_MAX_TOKENS) * 4;
+  const maxDepth = opts.maxDepth ?? 4;
+
+  const stats: EmbedExpansionStats = {
+    references: [],
+    expandedCount: 0,
+    truncatedCount: 0,
+    skippedBudgetCount: 0,
+    deduplicatedCount: 0,
+    expiredToolCount: 0,
+    totalExpandedBytes: 0,
+  };
+
+  let remainingBytes = opts.state ? opts.state.remainingBytes : maxBytes;
+  const expandedKeys = opts.state ? opts.state.seen : new Set<string>();
+  const activeStack = new Set<string>();
+
+  const report = (id: string, depth: number, status: EmbedReferenceStat['status'], originalChars = 0, expandedChars = 0) => {
+    const ref = { id, depth, status, originalChars, expandedChars, truncated: status === 'truncated' || status === 'budget' };
+    stats.references.push(ref);
+    return ref;
+  };
+
+  const expandOne = (
+    target: EmbedTargetContent,
+    key: string,
+    lineRange: [number, number] | undefined,
+    depth: number,
+  ): string => {
+    if (expandedKeys.has(target.id) || expandedKeys.has(key) || activeStack.has(key)) {
+      report(key, depth, 'duplicate', target.text.length);
+      stats.deduplicatedCount += 1;
+      return `[${key}: already in your context]`;
+    }
+
+    if (target.expired === true) {
+      report(key, depth, 'expired');
+      stats.expiredToolCount += 1;
+      expandedKeys.add(key);
+      return EXPIRED_TOOL_PLACEHOLDER;
+    }
+
+    if (remainingBytes <= 0) {
+      report(key, depth, 'budget', target.text.length);
+      stats.skippedBudgetCount += 1;
+      return `[${key}: omitted, 32k embed budget reached; read with ctx show ${key}]`;
+    }
+
+    const source = lineRange ? target.text.split('\n').slice(lineRange[0] - 1, lineRange[1]).join('\n') : target.text;
+    const rawContent = neutralizeHandoffBody(source, target.trusted);
+    const isModelWritten = target.kind === 'note' || target.kind === 'message';
+    const perEmbedCap = isModelWritten ? remainingBytes : Math.min(remainingBytes, EMBED_MAX_BYTES);
+
+    const cut = truncateHeadLines(rawContent, perEmbedCap);
+    if (cut.truncated && cut.outputBytes === 0) {
+      report(key, depth, 'budget', target.text.length);
+      stats.skippedBudgetCount += 1;
+      return `[${key}: omitted, 32k embed budget reached; read with ctx show ${key}]`;
+    }
+
+    remainingBytes = cut.truncated && cut.outputLines > 0 ? 0 : Math.max(0, remainingBytes - cut.outputBytes);
+    stats.expandedCount += 1;
+    stats.totalExpandedBytes += cut.outputBytes;
+    if (cut.truncated) stats.truncatedCount += 1;
+    expandedKeys.add(key);
+
+    const ref = report(key, depth, cut.truncated ? 'truncated' : 'expanded', source.length);
+    let rendered = cut.content;
+    if (isModelWritten && depth < maxDepth && remainingBytes > 0) {
+      activeStack.add(key);
+      rendered = expandText(rendered, depth + 1);
+      activeStack.delete(key);
+    }
+
+    ref.expandedChars = rendered.length;
+    const kind = target.kind || 'unknown';
+    const openTag = `<embed id="${escapeXmlAttr(key)}" kind="${escapeXmlAttr(kind)}">`;
+    if (cut.truncated) {
+      const startLine = lineRange ? lineRange[0] : 1;
+      const nextLine = startLine + cut.outputLines;
+      const endLine = startLine + cut.totalLines - 1;
+      const readMore = cut.outputLines === 1 && cut.outputBytes < Buffer.byteLength(rawContent.split('\n', 1)[0]!)
+        ? target.id : `${target.id}#L${nextLine}-L${endLine}`;
+      return `${openTag}\n${rendered}\n[embed truncated at ${Math.ceil(perEmbedCap / 4)} tokens; read more: ctx show ${readMore}]\n</embed>`;
+    }
+    return `${openTag}\n${rendered}\n</embed>`;
+  };
+
+  const expandText = (input: string, depth: number): string => {
+    return mapOutsideCode(input, part => part.replace(
+      WIKI_EMBED_RE,
+      (full, id: string, lStart?: string, lEnd?: string) => {
+        const lineRange: [number, number] | undefined =
+          lStart !== undefined ? [Number(lStart), Number(lEnd ?? lStart)] : undefined;
+        if (lineRange && (!lineRange.every(Number.isSafeInteger) || lineRange[0] < 1 || lineRange[1] < lineRange[0])) {
+          report(full.slice(3, -2), depth, 'invalid_range');
+          return full;
+        }
+
+        const target = resolver.resolve(id);
+        if (!target) {
+          // Silent expired placeholder for missing toolN — zero error, zero warning
+          report(full.slice(3, -2), depth, TOOL_ID_RE.test(id) ? 'expired' : 'unresolved');
+          if (TOOL_ID_RE.test(id)) {
+            stats.expiredToolCount += 1;
+            return EXPIRED_TOOL_PLACEHOLDER;
+          }
+          return full;
+        }
+
+        if (lineRange && !target.expired && lineRange[0] > target.text.split('\n').length) {
+          report(full.slice(3, -2), depth, 'invalid_range');
+          return full;
+        }
+        const key = lineRange ? `${target.id}#L${lineRange[0]}-L${lineRange[1]}` : target.id;
+        return expandOne(target, key, lineRange, depth);
+      },
+    ));
+  };
+
+  const expanded = expandText(text, 0);
+  if (opts.state) opts.state.remainingBytes = remainingBytes;
+  return { text: expanded, stats };
+}

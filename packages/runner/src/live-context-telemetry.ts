@@ -1,0 +1,30 @@
+// Live in-flight actor context telemetry — canonical implementation lives in @leaf/platform
+// so @leaf/runner, @leaf/store, @leaf/kernel, and @leaf/gateway share one in-process map,
+// one sidecar protocol, and one directory-level sweeper.
+
+export {
+  DEFAULT_LIVE_TELEMETRY_FLUSH_INTERVAL_MS,
+  LIVE_TELEMETRY_AUTO_SWEEP_INTERVAL_MS,
+  LIVE_TELEMETRY_IN_FLIGHT_MAX_AGE_MS,
+  LIVE_TELEMETRY_SETTLED_MAX_AGE_MS,
+  LIVE_TELEMETRY_SIDECAR_DIRNAME,
+  LIVE_TELEMETRY_TMP_MAX_AGE_MS,
+  clearLiveActorContextTelemetry,
+  flushLiveActorContextTelemetry,
+  getLiveActorContextTelemetryFreshnessToken,
+  hasLiveActorContextTelemetryInMemory,
+  listLiveActorContextTelemetrySidecarFiles,
+  markLiveActorContextTelemetrySettled,
+  normalizeLiveTelemetryDbPath,
+  readLiveActorContextTelemetry,
+  recordLiveActorContextTelemetry,
+  resetLiveActorContextTelemetryMemoryForTests,
+  resolveLiveTelemetrySidecarDir,
+  resolveLiveTelemetrySidecarFilename,
+  sweepLiveActorContextTelemetrySidecars,
+  sweepLiveActorContextTelemetrySidecarsAsync,
+  type LiveActorContextTelemetry,
+  type RecordLiveActorContextTelemetryInput,
+  type SweepLiveContextTelemetryOptions,
+  type SweepLiveContextTelemetryResult,
+} from '../../platform/src/live-context-telemetry.ts';

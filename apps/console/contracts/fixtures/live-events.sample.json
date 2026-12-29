@@ -1,0 +1,62 @@
+[
+  {
+    "actorId": "agent4",
+    "turnId": "turn-8841",
+    "kind": "status",
+    "ts": 1796512600000,
+    "text": "running",
+    "meta": { "phase": "plan" }
+  },
+  {
+    "actorId": "agent4",
+    "turnId": "turn-8841",
+    "kind": "thinking",
+    "ts": 1796512600180,
+    "text": "Check the inbox on a phone, a tablet and a desktop."
+  },
+  {
+    "actorId": "agent4",
+    "turnId": "turn-8841",
+    "kind": "tool_start",
+    "ts": 1796512600420,
+    "toolName": "bash",
+    "text": "npm run test:layout"
+  },
+  {
+    "actorId": "agent4",
+    "turnId": "turn-8841",
+    "kind": "tool_stdout",
+    "ts": 1796512600690,
+    "toolName": "bash",
+    "text": "PASS phone\nPASS tablet\nPASS desktop\n"
+  },
+  {
+    "actorId": "agent4",
+    "turnId": "turn-8841",
+    "kind": "tool_end",
+    "ts": 1796512600810,
+    "toolName": "bash",
+    "exitCode": 0
+  },
+  {
+    "actorId": "agent4",
+    "turnId": "turn-8841",
+    "kind": "token",
+    "ts": 1796512600950,
+    "text": "The inbox layout passed "
+  },
+  {
+    "actorId": "agent4",
+    "turnId": "turn-8841",
+    "kind": "token",
+    "ts": 1796512601010,
+    "text": "at all three screen widths."
+  },
+  {
+    "actorId": "agent4",
+    "turnId": "turn-8841",
+    "kind": "status",
+    "ts": 1796512601120,
+    "text": "idle"
+  }
+]

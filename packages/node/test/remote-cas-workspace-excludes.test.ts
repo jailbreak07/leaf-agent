@@ -1,0 +1,496 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { LocalCasBlobStore, execGitAsync, formatRemoteCasUploadError } from '../src/index.ts';
+import { WORKSPACE_GENERATED_DIRS } from '../src/protocol.ts';
+import {
+  captureGitWorkspaceBefore,
+  collectGitWorkspaceChanges,
+  isExcludedBuildArtifactPath,
+  packageGitWorkspace,
+  packageWorkspaceAsync,
+  prepareDeliverablesApply,
+  prepareWorkspaceApply,
+  snapshotWorkspace,
+  uploadWorkspaceChanges,
+  type WorkspaceStore,
+  type WorkspaceSymlinkInfo,
+} from '../src/remote-cas-workspace.ts';
+
+function makeTempDir(prefix: string): string {
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+}
+
+describe('remote-cas workspace build-output exclusion and error detail preservation', () => {
+  it('excludes heavy build artifact directories unless explicitly requested as an output path', () => {
+    assert.equal(isExcludedBuildArtifactPath('target/debug/leaf'), true);
+    assert.equal(isExcludedBuildArtifactPath('apps/desktop/src-tauri/target/release/bundle/app'), true);
+    assert.equal(isExcludedBuildArtifactPath('node_modules/pkg/index.js'), true);
+    assert.equal(isExcludedBuildArtifactPath('.git/config'), true);
+    assert.equal(isExcludedBuildArtifactPath('.turbo/cache/abc.tar.zst'), true);
+    assert.equal(isExcludedBuildArtifactPath('.next/static/chunks/main.js'), true);
+
+    assert.equal(isExcludedBuildArtifactPath('src/target.ts'), false);
+    assert.equal(isExcludedBuildArtifactPath('Cargo.lock'), false);
+    assert.equal(isExcludedBuildArtifactPath('packages/node/src/wss-client.ts'), false);
+
+    // Broad catch-all patterns do NOT override heavy build directory exclusions
+    assert.equal(isExcludedBuildArtifactPath('target/debug/leaf', ['.', '**', '*']), true);
+    assert.equal(isExcludedBuildArtifactPath('.next/cache/chunk.js', ['**']), true);
+
+    // Explicit output paths override build-dir exclusion (except `.git`, which is never allowed)
+    assert.equal(isExcludedBuildArtifactPath('target/release/leaf-bin', ['target/release/leaf-bin']), false);
+    assert.equal(isExcludedBuildArtifactPath('target/release/bundle/app.dmg', ['target/release/**']), false);
+    assert.equal(isExcludedBuildArtifactPath('target/debug/leaf-bin', ['target/release/**']), true);
+    assert.equal(isExcludedBuildArtifactPath('.git/HEAD', ['.git/**']), true);
+  });
+
+  it('packageGitWorkspace skips unignored heavy build outputs while keeping normal untracked files and explicit outputs', async (t) => {
+    const tmp = makeTempDir('leaf-cas-excludes-');
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+    const repo = path.join(tmp, 'repo');
+    const casDir = path.join(tmp, 'cas');
+    fs.mkdirSync(repo, { recursive: true });
+    await execGitAsync(['init'], { cwd: repo });
+    await execGitAsync(['config', 'user.name', 'Test'], { cwd: repo });
+    await execGitAsync(['config', 'user.email', 'test@example.com'], { cwd: repo });
+    fs.writeFileSync(path.join(repo, 'README.md'), 'hello\n');
+    await execGitAsync(['add', 'README.md'], { cwd: repo });
+    await execGitAsync(['commit', '-m', 'init'], { cwd: repo });
+
+    // Create unignored build artifact files across heavy build dirs (no .gitignore!)
+    for (const rel of [
+      'target/debug/deps/libhuge.rlib',
+      'apps/desktop/src-tauri/target/debug/desktop',
+      '.turbo/cache/entry.json',
+      '.next/server/app.js',
+      'node_modules/left-pad/index.js',
+    ]) {
+      const abs = path.join(repo, rel);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, 'transient build output');
+    }
+    fs.writeFileSync(path.join(repo, 'Cargo.lock'), '# lockfile\n');
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'src/lib.rs'), 'pub fn ok() {}\n');
+
+    const store: WorkspaceStore = { cas: new LocalCasBlobStore({ rootDir: casDir }), excluded: [] };
+    const packaged = await packageGitWorkspace(store, repo);
+    assert.ok(packaged);
+    const untrackedPaths = (packaged.gitSync.untrackedFiles ?? []).map((f) => f.path);
+    assert.deepEqual(untrackedPaths, ['Cargo.lock', 'src/lib.rs']);
+
+    // Explicitly requested output inside target/ is included when requested
+    const packagedExplicit = await packageGitWorkspace(store, repo, {
+      explicitOutputPaths: ['target/debug/deps/libhuge.rlib'],
+    });
+    assert.ok(packagedExplicit);
+    const explicitPaths = (packagedExplicit.gitSync.untrackedFiles ?? []).map((f) => f.path);
+    assert.deepEqual(explicitPaths, ['Cargo.lock', 'src/lib.rs', 'target/debug/deps/libhuge.rlib']);
+  });
+
+  it('preserves size_mismatch / size_exceeded and HTTP/file_changed details in CAS errors', async (t) => {
+    const tmp = makeTempDir('leaf-cas-err-detail-');
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+    const root = path.join(tmp, 'ws');
+    const casDir = path.join(tmp, 'cas');
+    fs.mkdirSync(root, { recursive: true });
+    const cas = new LocalCasBlobStore({ rootDir: casDir });
+    const store: WorkspaceStore = { cas, excluded: [] };
+
+    const manifestBlob = await cas.put(Buffer.from(JSON.stringify({ schemaVersion: 1, files: [] })));
+    const payload = Buffer.from('hello world');
+    const payloadBlob = await cas.put(payload);
+
+    // 1. Workspace apply size_mismatch preserves path & byte counts
+    const mismatchOutput = await cas.put(Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      turnId: 't-1',
+      actorId: 'a-1',
+      nodeId: 'n-1',
+      inputBlobRefs: [manifestBlob.sha256],
+      artifacts: [
+        { path: 'src/app.ts', action: 'added', sha256: payloadBlob.sha256, sizeBytes: payload.length + 7 },
+      ],
+    })));
+    const st = fs.lstatSync(root, { bigint: true });
+    await assert.rejects(
+      () => prepareWorkspaceApply(
+        store,
+        { root, identity: `${st.dev}/${st.ino}`, manifest: manifestBlob.sha256 },
+        { turnId: 't-1', actorId: 'a-1', nodeId: 'n-1', outputSha256: mismatchOutput.sha256 },
+      ),
+      /remote_cas_invalid_size:size_mismatch:src\/app\.ts \(expected 18 bytes, blob has 11 bytes\)/,
+    );
+
+    // 2. Deliverables apply size_exceeded preserves path & limit
+    const delivDir = path.join(tmp, 'deliverables', 'I9999');
+    const oversizedOutput = await cas.put(Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      turnId: 't-2',
+      actorId: 'a-1',
+      nodeId: 'n-1',
+      inputBlobRefs: [manifestBlob.sha256],
+      deliverables: [
+        { path: 'huge.bin', sha256: payloadBlob.sha256, sizeBytes: 40 * 1024 * 1024 },
+      ],
+    })));
+    await assert.rejects(
+      () => prepareDeliverablesApply(
+        store,
+        { issueId: 'I9999', hostDir: delivDir, manifest: manifestBlob.sha256 },
+        { turnId: 't-2', actorId: 'a-1', nodeId: 'n-1', outputSha256: oversizedOutput.sha256 },
+      ),
+      /remote_cas_invalid_size:size_exceeded:huge\.bin/,
+    );
+
+    // 3. formatRemoteCasUploadError preserves file_changed and HTTP status causes
+    const sha = payloadBlob.sha256;
+    assert.match(
+      formatRemoteCasUploadError('artifact', sha, new Error('remote_cas_artifact_changed:file_changed:target/a.o')),
+      /remote_cas_artifact_changed:file_changed:target\/a\.o/,
+    );
+    assert.match(
+      formatRemoteCasUploadError('artifact', sha, { status: 413, method: 'PUT', detail: '{"code":"size_exceeded"}' }),
+      /HTTP PUT 413 \(size_exceeded\)/,
+    );
+  });
+
+  it('aligns isExcludedBuildArtifactPath and isSafeWorkspaceRelPath with all WORKSPACE_GENERATED_DIRS while respecting Git-tracked files', async (t) => {
+    for (const dirName of WORKSPACE_GENERATED_DIRS) {
+      assert.equal(
+        isExcludedBuildArtifactPath(`${dirName}/nested/file.bin`),
+        true,
+        `expected ${dirName}/ to be excluded`,
+      );
+      assert.equal(
+        isExcludedBuildArtifactPath(`packages/app/${dirName.toUpperCase()}/out.js`),
+        true,
+        `expected nested ${dirName}/ to be excluded case-insensitively`,
+      );
+      assert.equal(
+        isExcludedBuildArtifactPath(`src/${dirName}.ts`),
+        false,
+        `file named ${dirName}.ts must not be excluded`,
+      );
+    }
+
+    const tmp = makeTempDir('leaf-cas-safe-relpath-');
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    const root = path.join(tmp, 'ws');
+    const cas = new LocalCasBlobStore({ rootDir: path.join(tmp, 'cas') });
+    const store: WorkspaceStore = { cas, excluded: [] };
+    fs.mkdirSync(root, { recursive: true });
+    const manifestBlob = await cas.put(Buffer.from(JSON.stringify({ schemaVersion: 1, files: [] })));
+    const payload = Buffer.from('export const x = 1;\n');
+    const payloadBlob = await cas.put(payload);
+    const st = fs.lstatSync(root, { bigint: true });
+
+    // Non-Git mode rejects parent generated directories (isSafeWorkspaceRelPath passes directory=true for parent segments)
+    for (const badPath of ['dist/bundle.js', '.venv/bin/python', 'coverage/lcov.info', 'vendor/pkg/a.go']) {
+      const out = await cas.put(Buffer.from(JSON.stringify({
+        schemaVersion: 1,
+        turnId: `t-${badPath}`,
+        actorId: 'a-1',
+        nodeId: 'n-1',
+        inputBlobRefs: [manifestBlob.sha256],
+        artifacts: [{ path: badPath, action: 'added', sha256: payloadBlob.sha256, sizeBytes: payload.length }],
+      })));
+      await assert.rejects(
+        () => prepareWorkspaceApply(
+          store,
+          { root, identity: `${st.dev}/${st.ino}`, manifest: manifestBlob.sha256 },
+          { turnId: `t-${badPath}`, actorId: 'a-1', nodeId: 'n-1', outputSha256: out.sha256 },
+        ),
+        /remote_cas_invalid_path/,
+        `non-Git apply must reject ${badPath}`,
+      );
+    }
+
+    // Git-sync mode preserves writeback of legitimately Git-tracked files inside vendor/ or build/
+    const repo = path.join(tmp, 'repo');
+    fs.mkdirSync(path.join(repo, 'vendor', 'pkg'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'vendor', 'pkg', 'mod.go'), 'package pkg\n');
+    await execGitAsync(['init'], { cwd: repo });
+    await execGitAsync(['config', 'user.name', 'Test'], { cwd: repo });
+    await execGitAsync(['config', 'user.email', 'test@example.com'], { cwd: repo });
+    await execGitAsync(['add', 'vendor/pkg/mod.go'], { cwd: repo });
+    await execGitAsync(['commit', '-m', 'track vendor'], { cwd: repo });
+
+    const packaged = await packageGitWorkspace(store, repo);
+    assert.ok(packaged);
+    const gitManifest = await cas.put(Buffer.from(JSON.stringify({ schemaVersion: 1, gitSync: packaged.gitSync })));
+    const before = await captureGitWorkspaceBefore(repo, t.signal);
+    const updatedGo = Buffer.from('package pkg\nfunc Ok() bool { return true }\n');
+    fs.writeFileSync(path.join(repo, 'vendor', 'pkg', 'mod.go'), updatedGo);
+    const collected = await collectGitWorkspaceChanges(repo, before, cas, t.signal, true);
+    assert.deepEqual(collected.artifacts.map((a) => [a.path, a.action]), [['vendor/pkg/mod.go', 'modified']]);
+
+    // Revert host file and apply the collected Git-sync artifact back to host
+    await execGitAsync(['checkout', '--', 'vendor/pkg/mod.go'], { cwd: repo });
+    const applyOut = await cas.put(Buffer.from(JSON.stringify({
+      schemaVersion: 1,
+      turnId: 't-git-vendor',
+      actorId: 'a-1',
+      nodeId: 'n-1',
+      inputBlobRefs: [gitManifest.sha256],
+      artifacts: collected.artifacts,
+    })));
+    const plan = await prepareWorkspaceApply(
+      store,
+      { ...packaged.binding, manifest: gitManifest.sha256, gitSync: packaged.gitSync },
+      { turnId: 't-git-vendor', actorId: 'a-1', nodeId: 'n-1', outputSha256: applyOut.sha256 },
+    );
+    await plan.commit();
+    assert.equal(fs.readFileSync(path.join(repo, 'vendor', 'pkg', 'mod.go'), 'utf8'), updatedGo.toString('utf8'));
+  });
+
+  it('packageGitWorkspace skips >2,048 untracked files inside generated dirs (dist/, .venv/, build/) just like packageWorkspaceAsync', async (t) => {
+    const tmp = makeTempDir('leaf-cas-many-dist-');
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+    const repo = path.join(tmp, 'repo');
+    const cas = new LocalCasBlobStore({ rootDir: path.join(tmp, 'cas') });
+    const store: WorkspaceStore = { cas, excluded: [] };
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(repo, 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'README.md'), 'hello\n');
+    await execGitAsync(['init'], { cwd: repo });
+    await execGitAsync(['config', 'user.name', 'Test'], { cwd: repo });
+    await execGitAsync(['config', 'user.email', 'test@example.com'], { cwd: repo });
+    await execGitAsync(['add', 'README.md'], { cwd: repo });
+    await execGitAsync(['commit', '-m', 'init'], { cwd: repo });
+
+    // Create 2,050 tiny unignored files in dist/ (exceeds GIT_SYNC_MAX_UNTRACKED_FILES=2048) plus 1 real source file.
+    for (let i = 0; i < 2_050; i += 1) {
+      fs.writeFileSync(path.join(repo, 'dist', `chunk-${i}.js`), 'ok\n');
+    }
+    fs.writeFileSync(path.join(repo, 'src', 'index.ts'), 'export const ok = true;\n');
+
+    const gitPackaged = await packageGitWorkspace(store, repo);
+    assert.ok(gitPackaged);
+    assert.deepEqual((gitPackaged.gitSync.untrackedFiles ?? []).map((f) => f.path), ['src/index.ts']);
+
+    const nonGitPackaged = await packageWorkspaceAsync(store, repo);
+    assert.ok(nonGitPackaged);
+    assert.deepEqual(nonGitPackaged.files.map((f) => f.path), ['README.md', 'src/index.ts']);
+  });
+
+  it('collectGitWorkspaceChanges skips untracked .venv and custom symlinks without losing edits', { skip: process.platform === 'win32' }, async (t) => {
+    const tmp = makeTempDir('leaf-cas-venv-symlink-');
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+    const repo = path.join(tmp, 'repo');
+    const cas = new LocalCasBlobStore({ rootDir: path.join(tmp, 'cas') });
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'src', 'app.ts'), 'export const v = 1;\n');
+    await execGitAsync(['init'], { cwd: repo });
+    await execGitAsync(['config', 'user.name', 'Test'], { cwd: repo });
+    await execGitAsync(['config', 'user.email', 'test@example.com'], { cwd: repo });
+    await execGitAsync(['add', '.'], { cwd: repo });
+    await execGitAsync(['commit', '-m', 'init'], { cwd: repo });
+
+    const before = await captureGitWorkspaceBefore(repo, t.signal);
+    fs.writeFileSync(path.join(repo, 'src', 'app.ts'), 'export const v = 2;\n');
+
+    // Create an untracked .venv with a symlink pointing outside the workspace (classic python3 -m venv .venv).
+    const externalBin = path.join(tmp, 'fake-python');
+    fs.writeFileSync(externalBin, '#!/bin/sh\n');
+    fs.mkdirSync(path.join(repo, '.venv', 'bin'), { recursive: true });
+    fs.symlinkSync(externalBin, path.join(repo, '.venv', 'bin', 'python'));
+
+    // Also create an untracked symlink outside the 26 ignored generated dirs.
+    fs.mkdirSync(path.join(repo, 'custom_env', 'bin'), { recursive: true });
+    fs.symlinkSync(externalBin, path.join(repo, 'custom_env', 'bin', 'tool'));
+
+    const seenSymlinks: WorkspaceSymlinkInfo[] = [];
+    const collected = await collectGitWorkspaceChanges(repo, before, cas, t.signal, true, {
+      onSymlink: (info) => seenSymlinks.push(info),
+    });
+
+    assert.deepEqual(collected.artifacts.map((a) => [a.path, a.action]), [['src/app.ts', 'modified']]);
+    assert.equal(seenSymlinks.some((s) => s.path === 'custom_env/bin/tool'), true);
+    assert.equal(seenSymlinks.some((s) => s.path.startsWith('.venv/')), false, '.venv/ must be ignored before symlink inspection');
+  });
+
+  it('collectGitWorkspaceChanges preserves committed Git work when untracked files exceed 32 MiB (both dist/ and non-ignored dirs)', async (t) => {
+    const tmp = makeTempDir('leaf-cas-commit-preserve-');
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+    const repo = path.join(tmp, 'repo');
+    const cas = new LocalCasBlobStore({ rootDir: path.join(tmp, 'cas') });
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'src', 'app.ts'), 'export const v = 1;\n');
+    await execGitAsync(['init'], { cwd: repo });
+    await execGitAsync(['config', 'user.name', 'Test'], { cwd: repo });
+    await execGitAsync(['config', 'user.email', 'test@example.com'], { cwd: repo });
+    await execGitAsync(['add', '.'], { cwd: repo });
+    await execGitAsync(['commit', '-m', 'init'], { cwd: repo });
+
+    const before = await captureGitWorkspaceBefore(repo, t.signal);
+
+    // Commit valid code change
+    fs.writeFileSync(path.join(repo, 'src', 'app.ts'), 'export const v = 2;\n');
+    await execGitAsync(['add', 'src/app.ts'], { cwd: repo });
+    await execGitAsync(['commit', '-m', 'update app'], { cwd: repo });
+    const expectedHead = (await execGitAsync(['rev-parse', 'HEAD'], { cwd: repo })).trim().toLowerCase();
+
+    // Case 1: 36 MiB inside unignored dist/ is silently excluded with zero warning
+    fs.mkdirSync(path.join(repo, 'dist'), { recursive: true });
+    for (let i = 0; i < 4; i += 1) {
+      const f = path.join(repo, 'dist', `bundle-${i}.js.map`);
+      fs.writeFileSync(f, '');
+      fs.truncateSync(f, 9 * 1024 * 1024);
+    }
+    const resDistOnly = await collectGitWorkspaceChanges(repo, before, cas, t.signal, true);
+    assert.equal(resDistOnly.headCommit, expectedHead);
+    assert.deepEqual(resDistOnly.artifacts.map((a) => [a.path, a.action]), [['src/app.ts', 'modified']]);
+    assert.equal(resDistOnly.warning, undefined);
+
+    // Case 2: 36 MiB inside a NON-ignored directory must STILL preserve headCommit + committed src/app.ts with warning
+    fs.mkdirSync(path.join(repo, 'tmp_dumps'), { recursive: true });
+    const hugeSingle = path.join(repo, 'tmp_dumps', 'core-36m.bin');
+    fs.writeFileSync(hugeSingle, '');
+    fs.truncateSync(hugeSingle, 36 * 1024 * 1024);
+    fs.writeFileSync(path.join(repo, 'notes.txt'), 'small untracked note\n');
+
+    const resWithOversized = await collectGitWorkspaceChanges(repo, before, cas, t.signal, true);
+    assert.equal(resWithOversized.headCommit, expectedHead);
+    assert.deepEqual(
+      resWithOversized.artifacts.map((a) => [a.path, a.action]),
+      [['notes.txt', 'added'], ['src/app.ts', 'modified']],
+    );
+    assert.ok(resWithOversized.omittedUntracked?.some((entry) => entry.path === 'tmp_dumps/core-36m.bin'));
+    assert.match(resWithOversized.warning ?? '', /remote_cas_untracked_truncated/);
+    assert.match(resWithOversized.warning ?? '', /committed Git changes preserved/);
+  });
+
+  it('keeps the event loop responsive during multi-file uploadWorkspaceChanges and collectGitWorkspaceChanges', async (t) => {
+    const tmp = makeTempDir('leaf-cas-nonblocking-');
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+    const repo = path.join(tmp, 'repo');
+    const cas = new LocalCasBlobStore({ rootDir: path.join(tmp, 'cas') });
+    fs.mkdirSync(path.join(repo, 'files'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'README.md'), 'init\n');
+    await execGitAsync(['init'], { cwd: repo });
+    await execGitAsync(['config', 'user.name', 'Test'], { cwd: repo });
+    await execGitAsync(['config', 'user.email', 'test@example.com'], { cwd: repo });
+    await execGitAsync(['add', '.'], { cwd: repo });
+    await execGitAsync(['commit', '-m', 'init'], { cwd: repo });
+
+    const beforeSnap = snapshotWorkspace(repo);
+    const beforeGit = await captureGitWorkspaceBefore(repo, t.signal);
+
+    // 100 files x 200 KiB = ~20 MiB of compressible/semi-random data
+    const chunk = Buffer.alloc(200 * 1024);
+    for (let i = 0; i < 100; i += 1) {
+      chunk.writeUInt32LE(i, 0);
+      chunk.writeUInt32LE(i * 2654435761 >>> 0, chunk.length - 4);
+      fs.writeFileSync(path.join(repo, 'files', `f-${String(i).padStart(3, '0')}.bin`), chunk);
+    }
+
+    const measureWithTimerTicks = async <T>(fn: () => Promise<T>): Promise<{ result: T; ticks: number; maxGapMs: number }> => {
+      let ticks = 0;
+      let maxGapMs = 0;
+      let lastTick = performance.now();
+      const timer = setInterval(() => {
+        const now = performance.now();
+        ticks += 1;
+        maxGapMs = Math.max(maxGapMs, now - lastTick);
+        lastTick = now;
+      }, 5);
+      try {
+        const result = await fn();
+        return { result, ticks, maxGapMs };
+      } finally {
+        clearInterval(timer);
+      }
+    };
+
+    const nonGit = await measureWithTimerTicks(() => uploadWorkspaceChanges(repo, beforeSnap, cas, t.signal, true));
+    assert.equal(nonGit.result.length, 100);
+    assert.ok(nonGit.ticks > 0, `expected event-loop timer ticks during uploadWorkspaceChanges (got ${nonGit.ticks})`);
+
+    const cas2 = new LocalCasBlobStore({ rootDir: path.join(tmp, 'cas2') });
+    const gitRes = await measureWithTimerTicks(() => collectGitWorkspaceChanges(repo, beforeGit, cas2, t.signal, true));
+    assert.equal(gitRes.result.artifacts.length, 100);
+    assert.ok(gitRes.ticks > 0, `expected event-loop timer ticks during collectGitWorkspaceChanges (got ${gitRes.ticks})`);
+  });
+
+  it('rejects shared temp roots and filesystem roots before scanning while allowing dedicated temp subdirectories', async (t) => {
+    const outerTmp = makeTempDir('leaf-cas-temproot-guard-');
+    const cas = new LocalCasBlobStore({ rootDir: path.join(outerTmp, 'cas') });
+    const store: WorkspaceStore = { cas, excluded: [] };
+
+    // Simulate a shared temp root containing an unreadable 0000/0700 foreign subdirectory plus a valid dedicated task dir.
+    const fakeSharedTmp = path.join(outerTmp, 'shared-tmp');
+    const foreignRestrictedDir = path.join(fakeSharedTmp, 'foreign-daemon-0700');
+    const dedicatedSubdir = path.join(fakeSharedTmp, 'my-task-dir');
+    fs.mkdirSync(foreignRestrictedDir, { recursive: true });
+    fs.mkdirSync(dedicatedSubdir, { recursive: true });
+    fs.writeFileSync(path.join(dedicatedSubdir, 'hello.txt'), 'world\n');
+    if (process.platform !== 'win32') {
+      fs.chmodSync(foreignRestrictedDir, 0o000);
+    }
+
+    const prevTmpdir = process.env.TMPDIR;
+    const prevTmp = process.env.TMP;
+    const prevTemp = process.env.TEMP;
+    t.after(() => {
+      if (process.platform !== 'win32') {
+        try { fs.chmodSync(foreignRestrictedDir, 0o700); } catch { /* ignore */ }
+      }
+      if (prevTmpdir === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = prevTmpdir;
+      if (prevTmp === undefined) delete process.env.TMP; else process.env.TMP = prevTmp;
+      if (prevTemp === undefined) delete process.env.TEMP; else process.env.TEMP = prevTemp;
+      fs.rmSync(outerTmp, { recursive: true, force: true });
+    });
+
+    // Reject well-known bare temp roots and filesystem roots without scanning.
+    for (const unsafe of ['/tmp', '/private/tmp', '/var/tmp', '/', 'C:\\']) {
+      await assert.rejects(
+        () => packageWorkspaceAsync(store, unsafe),
+        /remote_cas_unsafe_root:.*dedicated subdirectory/i,
+        `packageWorkspaceAsync must reject ${unsafe}`,
+      );
+      await assert.rejects(
+        () => packageGitWorkspace(store, unsafe),
+        /remote_cas_unsafe_root:.*dedicated subdirectory/i,
+        `packageGitWorkspace must reject ${unsafe}`,
+      );
+    }
+
+    // Point os.tmpdir() at fakeSharedTmp (which has an unreadable subdir) and verify fast rejection without EACCES.
+    process.env.TMPDIR = fakeSharedTmp;
+    process.env.TMP = fakeSharedTmp;
+    process.env.TEMP = fakeSharedTmp;
+    const realFakeSharedTmp = fs.realpathSync(fakeSharedTmp);
+    await assert.rejects(
+      () => packageWorkspaceAsync(store, realFakeSharedTmp),
+      /remote_cas_unsafe_root:.*shared system temp root/i,
+    );
+    await assert.rejects(
+      () => packageGitWorkspace(store, realFakeSharedTmp),
+      /remote_cas_unsafe_root:.*shared system temp root/i,
+    );
+
+    if (process.platform !== 'win32') {
+      const linkToSharedTmp = path.join(outerTmp, 'link-to-shared-tmp');
+      fs.symlinkSync(realFakeSharedTmp, linkToSharedTmp);
+      await assert.rejects(
+        () => packageWorkspaceAsync(store, linkToSharedTmp),
+        /remote_cas_unsafe_root:.*shared system temp root/i,
+      );
+    }
+
+    // A dedicated subdirectory underneath the shared temp root must package cleanly and ignore sibling restricted dirs.
+    const packaged = await packageWorkspaceAsync(store, dedicatedSubdir);
+    assert.ok(packaged);
+    assert.deepEqual(packaged.files.map((f) => f.path), ['hello.txt']);
+  });
+});

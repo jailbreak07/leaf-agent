@@ -1,0 +1,35 @@
+name: Workflow feedback
+description: Share a real task you tried in Leaf Agent — what worked, where friction happened, or where manual rescue was needed.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Real workflows help us prioritize far more than abstract feature lists. English or 简体中文 are both welcome.
+        Please remove API keys, private paths, or proprietary code before posting.
+  - type: textarea
+    id: task
+    attributes:
+      label: What task were you trying to run?
+      description: Describe the real job (coding, research, multi-task execution, long-running follow-up, etc.) and which local CLI or model backend you used.
+      placeholder: "e.g. Refactoring a backend module while running a read-only audit in parallel using Claude Code and Codex"
+    validations:
+      required: true
+  - type: textarea
+    id: before_leaf
+    attributes:
+      label: How did you manage this across sessions before Leaf?
+      description: "For example: multiple terminal tabs, manual handoff notes, AGENTS.md rules, note apps, or re-explaining context in a fresh chat."
+    validations:
+      required: true
+  - type: textarea
+    id: friction
+    attributes:
+      label: Where did friction or manual rescue happen?
+      description: Tell us the exact step that felt confusing, slow, broken, or forced you to step in manually (first install, CLI detection, parallel tasks, context recall, etc.).
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Did you finish the task — and would you use Leaf again for it? (optional)
+      description: Honest verdicts help most. If you stopped halfway, let us know where you dropped off.

@@ -1,0 +1,424 @@
+{
+  "syncResponse": {
+    "epoch": "ep-20261206-01",
+    "minSeq": 1000,
+    "seq": 1212,
+    "hasMore": false,
+    "actions": [
+      {
+        "seq": 1201,
+        "ts": 1796512510000,
+        "entityType": "message",
+        "entityId": "inbox:1021",
+        "op": "upsert",
+        "clientMutationId": "mut-0193f7a2-7c01-7000-8000-000000000001",
+        "payload": {
+          "id": "inbox:1021",
+          "threadId": "I100",
+          "senderId": "user",
+          "senderName": "Owner",
+          "role": "user",
+          "text": "The read time fits on one line. Ready to try it?",
+          "issueId": "I100",
+          "createdAt": 1796512510000,
+          "clientMutationId": "mut-0193f7a2-7c01-7000-8000-000000000001",
+          "seenAt": 1796512510000,
+          "receipt": {
+            "replyId": "inbox:1021",
+            "deliveredAt": 1796512510000,
+            "readerId": "agent2",
+            "readerName": "support-inbox"
+          }
+        }
+      },
+      {
+        "seq": 1202,
+        "ts": 1796512510500,
+        "entityType": "issue",
+        "entityId": "I100",
+        "op": "upsert",
+        "clientMutationId": "mut-0193f7a2-7c01-7000-8000-000000000001",
+        "payload": {
+          "id": "I100",
+          "num": 100,
+          "title": "Show when a customer reads a reply",
+          "state": "doing",
+          "column": "doing",
+          "priority": 1,
+          "projectId": "agent2",
+          "assigneeId": "user",
+          "parentId": null,
+          "createdAt": 1796480000000,
+          "updatedAt": 1796512510500,
+          "bodyPreview": "Keep the read time next to the latest reply and allow a short undo window.",
+          "hasArtifacts": true,
+          "artifactCount": 1,
+          "artifactTabs": [
+            {
+              "id": "art-i100-md",
+              "label": "receipt-flow.md",
+              "kind": "md",
+              "path": "receipt-flow.md",
+              "mimeType": "text/markdown",
+              "sizeBytes": 4120,
+              "updatedAt": 1796480000000
+            }
+          ],
+          "meta": {
+            "bodyUpdatedAt": 1796480000000
+          },
+          "latestReceipt": {
+            "deliveredAt": 1796512510500,
+            "readerName": "support-inbox",
+            "readerId": "agent2",
+            "replyId": "inbox:1021"
+          },
+          "status": "doing",
+          "stage": null,
+          "projectStatus": "running",
+          "projectHeld": false,
+          "createdBy": "root",
+          "ownerExposedAt": 1796480000000,
+          "participants": [],
+          "deferUntil": null,
+          "blockedBy": [],
+          "ownerSignal": "needs_decision",
+          "notifyAt": 1796480000000,
+          "latestUnreadSeq": 0,
+          "lastReadSeq": 0,
+          "lastReadAt": 0,
+          "manualUnread": false,
+          "starred": false,
+          "tabSeenAt": {},
+          "openRequestCount": 1
+        }
+      },
+      {
+        "seq": 1203,
+        "ts": 1796512512000,
+        "entityType": "issue",
+        "entityId": "I100",
+        "op": "upsert",
+        "payload": {
+          "id": "I100",
+          "num": 100,
+          "title": "Show when a customer reads a reply",
+          "state": "doing",
+          "column": "doing",
+          "priority": 1,
+          "projectId": "agent2",
+          "assigneeId": "user",
+          "parentId": null,
+          "createdAt": 1796480000000,
+          "updatedAt": 1796512512000,
+          "bodyPreview": "Keep the read time next to the latest reply and allow a short undo window.",
+          "hasArtifacts": true,
+          "artifactCount": 1,
+          "artifactTabs": [
+            {
+              "id": "art-i100-md",
+              "label": "receipt-flow.md",
+              "kind": "md",
+              "path": "receipt-flow.md",
+              "mimeType": "text/markdown",
+              "sizeBytes": 4120,
+              "updatedAt": 1796480000000
+            }
+          ],
+          "meta": {
+            "bodyUpdatedAt": 1796480000000
+          },
+          "latestReceipt": {
+            "deliveredAt": 1796512510500,
+            "wokenAt": 1796512512000,
+            "readerName": "support-inbox",
+            "readerId": "agent2",
+            "replyId": "inbox:1021"
+          },
+          "status": "doing",
+          "stage": null,
+          "projectStatus": "running",
+          "projectHeld": false,
+          "createdBy": "root",
+          "ownerExposedAt": 1796480000000,
+          "participants": [],
+          "deferUntil": null,
+          "blockedBy": [],
+          "ownerSignal": "needs_decision",
+          "notifyAt": 1796480000000,
+          "latestUnreadSeq": 0,
+          "lastReadSeq": 0,
+          "lastReadAt": 0,
+          "manualUnread": false,
+          "starred": false,
+          "tabSeenAt": {},
+          "openRequestCount": 1
+        }
+      },
+      {
+        "seq": 1204,
+        "ts": 1796512518000,
+        "entityType": "issue",
+        "entityId": "I100",
+        "op": "upsert",
+        "payload": {
+          "id": "I100",
+          "num": 100,
+          "title": "Show when a customer reads a reply",
+          "state": "doing",
+          "column": "doing",
+          "priority": 1,
+          "projectId": "agent2",
+          "assigneeId": "user",
+          "parentId": null,
+          "createdAt": 1796480000000,
+          "updatedAt": 1796512518000,
+          "bodyPreview": "Keep the read time next to the latest reply and allow a short undo window.",
+          "hasArtifacts": true,
+          "artifactCount": 1,
+          "artifactTabs": [
+            {
+              "id": "art-i100-md",
+              "label": "receipt-flow.md",
+              "kind": "md",
+              "path": "receipt-flow.md",
+              "mimeType": "text/markdown",
+              "sizeBytes": 4120,
+              "updatedAt": 1796480000000
+            }
+          ],
+          "meta": {
+            "bodyUpdatedAt": 1796480000000
+          },
+          "latestReceipt": {
+            "deliveredAt": 1796512510500,
+            "wokenAt": 1796512512000,
+            "readAt": 1796512518000,
+            "readerName": "support-inbox",
+            "readerId": "agent2",
+            "replyId": "inbox:1021"
+          },
+          "status": "doing",
+          "stage": null,
+          "projectStatus": "running",
+          "projectHeld": false,
+          "createdBy": "root",
+          "ownerExposedAt": 1796480000000,
+          "participants": [],
+          "deferUntil": null,
+          "blockedBy": [],
+          "ownerSignal": "needs_decision",
+          "notifyAt": 1796480000000,
+          "latestUnreadSeq": 0,
+          "lastReadSeq": 0,
+          "lastReadAt": 0,
+          "manualUnread": false,
+          "starred": false,
+          "tabSeenAt": {},
+          "openRequestCount": 1
+        }
+      },
+      {
+        "seq": 1205,
+        "ts": 1796512520000,
+        "entityType": "actor",
+        "entityId": "agent4",
+        "op": "upsert",
+        "payload": {
+          "id": "agent4",
+          "kind": "worker",
+          "name": "layout-reviewer",
+          "parentId": "agent2",
+          "projectId": "agent2",
+          "status": "idle",
+          "model": "gemini-3-pro",
+          "workDir": "/workspace/leaf-agent/projects/support-inbox/preview",
+          "budgetCents": 2000,
+          "spentCents": 185,
+          "updatedAt": 1796512520000,
+          "delegatedAt": 1796500000000,
+          "issueId": "I101",
+          "statusLine": null,
+          "holdReason": null,
+          "runtimeState": null
+        }
+      },
+      {
+        "seq": 1206,
+        "ts": 1796512522000,
+        "entityType": "issueDep",
+        "entityId": "I101->I105",
+        "op": "upsert",
+        "payload": {
+          "id": "I101->I105",
+          "blockerId": "I101",
+          "blockedId": "I105",
+          "kind": "blocks",
+          "createdAt": 1796512522000
+        }
+      },
+      {
+        "seq": 1207,
+        "ts": 1796512528000,
+        "entityType": "message",
+        "entityId": "internal:wait:rem-04",
+        "op": "delete",
+        "payload": null
+      },
+      {
+        "seq": 1208,
+        "ts": 1796512530000,
+        "entityType": "issueDep",
+        "entityId": "I101->I105",
+        "op": "delete",
+        "payload": null
+      },
+      {
+        "seq": 1209,
+        "ts": 1796512532000,
+        "entityType": "message",
+        "entityId": "internal:wait:rem-03",
+        "op": "delete",
+        "payload": null
+      },
+      {
+        "seq": 1210,
+        "ts": 1796512538000,
+        "entityType": "message",
+        "entityId": "inbox:1021",
+        "op": "delete",
+        "payload": {
+          "reason": "recalled_within_3s"
+        }
+      },
+      {
+        "seq": 1211,
+        "ts": 1796512540000,
+        "entityType": "actor",
+        "entityId": "agent4",
+        "op": "delete",
+        "payload": {
+          "reason": "worker_closed"
+        }
+      },
+      {
+        "seq": 1212,
+        "ts": 1796512542000,
+        "entityType": "issue",
+        "entityId": "I102",
+        "op": "delete",
+        "payload": {
+          "reason": "archived"
+        }
+      }
+    ],
+    "dbEpoch": "a21fba24-e8bb-4af5-9d10-c8001fc54049"
+  },
+  "outOfOrderAndDuplicateActions": [
+    {
+      "seq": 1222,
+      "ts": 1796512562000,
+      "entityType": "message",
+      "entityId": "internal:inbox:1023",
+      "op": "delete",
+      "payload": null
+    },
+    {
+      "seq": 1220,
+      "ts": 1796512560000,
+      "entityType": "message",
+      "entityId": "inbox:1022",
+      "op": "upsert",
+      "clientMutationId": "mut-0193f7a2-7c01-7000-8000-000000000003",
+      "payload": {
+        "id": "inbox:1022",
+        "threadId": "main",
+        "senderId": "user",
+        "senderName": "Owner",
+        "role": "user",
+        "text": "I can see the reply on my phone now.",
+        "issueId": null,
+        "createdAt": 1796512560000,
+        "clientMutationId": "mut-0193f7a2-7c01-7000-8000-000000000003",
+        "seenAt": 1796512560000,
+        "receipt": {
+          "replyId": "inbox:1022",
+          "deliveredAt": 1796512560000,
+          "readerId": "root",
+          "readerName": "Leaf Root"
+        }
+      }
+    },
+    {
+      "seq": 1221,
+      "ts": 1796512561000,
+      "entityType": "message",
+      "entityId": "internal:wait:rem-02",
+      "op": "delete",
+      "payload": null
+    },
+    {
+      "seq": 1220,
+      "ts": 1796512560000,
+      "entityType": "message",
+      "entityId": "inbox:1022",
+      "op": "upsert",
+      "clientMutationId": "mut-0193f7a2-7c01-7000-8000-000000000003",
+      "payload": {
+        "id": "inbox:1022",
+        "threadId": "main",
+        "senderId": "user",
+        "senderName": "Owner",
+        "role": "user",
+        "text": "I can see the reply on my phone now.",
+        "issueId": null,
+        "createdAt": 1796512560000,
+        "clientMutationId": "mut-0193f7a2-7c01-7000-8000-000000000003",
+        "seenAt": 1796512560000,
+        "receipt": {
+          "replyId": "inbox:1022",
+          "deliveredAt": 1796512560000,
+          "readerId": "root",
+          "readerName": "Leaf Root"
+        }
+      }
+    }
+  ],
+  "mutationResponse": {
+    "ok": true,
+    "seq": 1201,
+    "clientMutationId": "mut-0193f7a2-7c01-7000-8000-000000000001",
+    "entity": {
+      "id": "inbox:1021",
+      "threadId": "I100",
+      "senderId": "user",
+      "senderName": "Owner",
+      "role": "user",
+      "text": "The read time fits on one line. Ready to try it?",
+      "issueId": "I100",
+      "createdAt": 1796512510000,
+      "clientMutationId": "mut-0193f7a2-7c01-7000-8000-000000000001",
+      "seenAt": 1796512510000,
+      "receipt": {
+        "replyId": "inbox:1021",
+        "deliveredAt": 1796512510000,
+        "readerId": "agent2",
+        "readerName": "support-inbox"
+      }
+    }
+  },
+  "resetHttp410": {
+    "ok": false,
+    "code": "reset_required",
+    "epoch": "ep-20261206-02",
+    "minSeq": 2000,
+    "error": "sync cursor behind minSeq or epoch mismatch; re-fetch /api/bootstrap",
+    "dbEpoch": "a21fba24-e8bb-4af5-9d10-c8001fc54049",
+    "reason": "sync_actions_compacted"
+  },
+  "resetSseEvent": {
+    "epoch": "ep-20261206-02",
+    "minSeq": 2000,
+    "reason": "sync_actions_compacted"
+  }
+}

@@ -1,0 +1,771 @@
+/** App owns one sync lifecycle. Tabs share SSE via leader election when available.
+ * Recover gaps via delta sync, reset on 410, and route live frames outside the durable sequence. */
+import type { UiSnapshot } from "@leaf/platform/ui-prefs";
+import { flushUi, hydrateUi, onUiEdit } from "../core/state/ui-prefs.ts";
+import { ApiError, type BootstrapResponse, type ConnectionStatus, type LiveEvent, type SyncAction, type SyncResponse, type WireMessage } from "../core/protocol/types.ts";
+import { hasPersistedWorkspaceDrafts, resetWorkspaceDrafts, suspendWorkspaceDrafts } from "../core/state/draft-attachments.ts";
+import { clearLocalBlobCache } from "../core/state/local-blob-cache.ts";
+import { flushReadingMemory, hasPersistedReadingMemory, resetReadingMemory } from "../core/state/reading-memory.ts";
+import { getApiBase, isLoopbackApiTarget } from "../core/state/utils.ts";
+import { recordRumSseDisconnect, recordRumSseOpen, recordRumUx, setRumAuthState, type SseCause } from "../core/telemetry/rum.ts";
+import { notifySettingsUpdated, publishActiveRuntimeConfig, refreshActiveRuntimeConfig } from "./runtime-config.ts";
+import { apiFetch, clearAuthRequiredHandler, resolveApiUrl, setAuthRequiredHandler } from "./api.ts";
+import { detectNativeDesktopHostBridge } from "./desktop/native-bridge-detect.ts";
+import { coldCache, type ColdCache } from "./cold-cache.ts";
+import { liveLane, type LiveLaneStore } from "./live-lane.ts";
+import { OWNER_RAIL_PATH, refreshOwnerRail, resetOwnerRailRuntime } from "./owner-rail.ts";
+import { syncEpoch, syncStore, type AutopilotSnapshot, type SyncStore } from "./sync-store.ts";
+import { parseActorRuntimeState } from "./sync-store-normalizers.ts";
+
+export interface EventSourceLike { addEventListener(type: string, listener: (ev: { data?: string }) => void): void; onopen: (() => void) | null; onerror: (() => void) | null; close(): void; readyState?: number; }
+interface BroadcastChannelLike { postMessage(message: unknown): void; addEventListener(type: "message", listener: (ev: { data: unknown }) => void): void; removeEventListener?(type: "message", listener: (ev: { data: unknown }) => void): void; close(): void; }
+interface SyncEngineDeps {
+	store?: SyncStore; live?: LiveLaneStore; cache?: ColdCache; fetchJson?: <T>(path: string, signal?: AbortSignal) => Promise<T>;
+	createEventSource?: (url: string) => EventSourceLike; createChannel?: (name: string) => BroadcastChannelLike | null;
+	channelName?: string; baseBackoffMs?: number; maxBackoffMs?: number; heartbeatTimeoutMs?: number; requestTimeoutMs?: number; leaderHeartbeatMs?: number; leaderTimeoutMs?: number;
+}
+type CatchUpResult = "ok" | "reset" | "auth_required" | "error" | "aborted";
+type TabRole = "standalone" | "leader" | "follower";
+type OptimisticChange =
+	| { kind: "add"; clientMutationId: string; message: WireMessage }
+	| { kind: "confirm"; clientMutationId: string; seq?: number; inboxSeq?: number }
+	| { kind: "remove"; clientMutationId: string };
+type SyncBusMsg =
+	| { type: "optimistic"; from: string; to?: string; epoch: string; change: OptimisticChange }
+	| { type: "hello" | "bye" | "ping" | "reset" | "live_sync" | "settings_updated"; from: string; epoch?: string }
+	| { type: "ui_prefs"; from: string; epoch: string; snapshot: UiSnapshot } | { type: "autopilot_updated"; from: string; epoch: string; status: AutopilotSnapshot }
+	| { type: "db_epoch"; from: string; epoch: string; dbEpoch?: string } | { type: "logout"; from: string; reason?: string; epoch?: string; clearUserData?: boolean }
+	| { type: "leader"; from: string; claim: string; status: ConnectionStatus; epoch: string; seq: number; open: boolean; to?: string; force?: boolean }
+	| { type: "leader_hb"; from: string; status: ConnectionStatus; epoch: string; seq: number } | { type: "status"; from: string; status: ConnectionStatus; epoch?: string }
+	| { type: "sync"; from: string; epoch: string; action: SyncAction } | { type: "sync_batch"; from: string; epoch: string; actions: SyncAction[] }
+	| { type: "live_batch"; from: string; epoch: string; events: LiveEvent[] }
+	| { type: "live"; from: string; epoch?: string; event: LiveEvent } | { type: "live_snapshot"; from: string; to?: string; epoch?: string; events: LiveEvent[] };
+
+const DEFAULT_BASE_BACKOFF_MS = 500, DEFAULT_MAX_BACKOFF_MS = 30_000, DEFAULT_HEARTBEAT_TIMEOUT_MS = 35_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000, DEFAULT_BOOTSTRAP_TIMEOUT_MS = 8_000, DEFAULT_LEADER_HEARTBEAT_MS = 2_000, DEFAULT_LEADER_TIMEOUT_MS = 15_000;
+const DEFAULT_CHANNEL_NAME = "leaf-console-sync-v1", MAX_CATCHUP_PAGES = 20;
+export const SESSION_EXPIRED_REASON = "会话已失效，请重新登录";
+const EXPLICIT_SIGN_OUT_REASON = "已退出登录，请重新输入口令";
+const GENERIC_SIGNIN_REASON_RE = /^(?:sign in required|请先登录(?:后继续)?)$/i;
+const isGenericSignInReason = (reason?: string): boolean => !reason?.trim() || GENERIC_SIGNIN_REASON_RE.test(reason.trim());
+const hasSavedWorkspaceContext = (): boolean => hasPersistedWorkspaceDrafts() || hasPersistedReadingMemory();
+let tabInstanceSeq = 0;
+
+function normalizeApiBaseScope(raw: string): string {
+	const trimmed = raw.trim().replace(/\/+$/, "");
+	if (!trimmed || trimmed.startsWith("/")) return trimmed;
+	try {
+		const parsed = new URL(trimmed), pathname = parsed.pathname.replace(/\/+$/, "");
+		const origin = typeof location !== "undefined" && (location.protocol === "http:" || location.protocol === "https:") ? location.origin : "";
+		return origin && parsed.origin === origin ? pathname : `${parsed.origin}${pathname}`;
+	} catch { return trimmed; }
+}
+export function resolveSyncChannelName(explicit?: string): string {
+	if (explicit) return explicit;
+	const scope = normalizeApiBaseScope(getApiBase());
+	return scope ? `${DEFAULT_CHANNEL_NAME}:${scope}` : DEFAULT_CHANNEL_NAME;
+}
+const posMs = (ms: number) => ms > 0 && Number.isFinite(ms);
+function defaultEventSourceFactory(url: string): EventSourceLike {
+	if (typeof EventSource === "undefined") throw new Error("EventSource unavailable");
+	return new EventSource(url, { withCredentials: true }) as unknown as EventSourceLike;
+}
+function syncProgress(actions: readonly SyncAction[], applied: number): [boolean, number] {
+	let gap = false, maxSeq = 0;
+	for (const { seq } of actions) { if (seq > Math.max(applied, maxSeq) + 1) gap = true; maxSeq = Math.max(seq, maxSeq); }
+	return [gap, maxSeq];
+}
+
+export class SyncEngine {
+	readonly #store: SyncStore; readonly #live: LiveLaneStore; readonly #cache: ColdCache;
+	readonly #fetchJson: Required<SyncEngineDeps>["fetchJson"];
+	readonly #createEventSource: Required<SyncEngineDeps>["createEventSource"];
+	readonly #createChannel: Required<SyncEngineDeps>["createChannel"];
+	readonly #explicitChannelName?: string; #activeChannelName = DEFAULT_CHANNEL_NAME;
+	readonly #baseBackoffMs: number; readonly #maxBackoffMs: number;
+	readonly #heartbeatTimeoutMs: number; readonly #requestTimeoutMs: number;
+	readonly #leaderHeartbeatMs: number; readonly #leaderTimeoutMs: number;
+	readonly #tabId: string; readonly #claim: string;
+
+	#running = false; #authed = true; #attempt = 0; #hasOpenedStream = false;
+	#highestSeenSseSeq = 0; #lastFrameAt = 0;
+	#gapCatchUpSource: EventSourceLike | null = null; #stream: EventSourceLike | null = null;
+	#streamTag = "";
+	#reconnectTimer: ReturnType<typeof setTimeout> | null = null; #heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+	#leaderHeartbeatTimer: ReturnType<typeof setInterval> | null = null; #leaderWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+	#abortController: AbortController | null = null;
+	#resyncPromise: Promise<void> | null = null; #catchUpPromise: Promise<CatchUpResult> | null = null;
+	#authHandler: ((reason?: string) => void) | null = null; #detachLifecycle: (() => void) | null = null;
+	#channel: BroadcastChannelLike | null = null; #channelListener: ((ev: { data: unknown }) => void) | null = null;
+	#queuedLive: LiveEvent[] = [];
+	#liveFrame: number | null = null;
+	#liveTimer: ReturnType<typeof setTimeout> | null = null;
+	readonly #localOptimistic = new Map<string, WireMessage>();
+	#offOptimistic: (() => void) | null = null;
+	#role: TabRole = "standalone"; #leaderId: string | null = null; #leaderClaim = "";
+	#leaderOpen = false; #leaderStatus: ConnectionStatus = "connecting"; #leaderEpoch = "";
+	#leaderSeq = 0; #recoverGen = 0; #followerGapGen = 0; #followerCatchingUp = false;
+	#pendingFullReset: boolean | string = false; #pendingRetryAfterMs = 0;
+
+	constructor(deps: SyncEngineDeps = {}) {
+		this.#store = deps.store ?? syncStore; this.#live = deps.live ?? liveLane; this.#cache = deps.cache ?? coldCache;
+		this.#fetchJson = deps.fetchJson ?? ((path, signal) => apiFetch(path, { signal }));
+		this.#createEventSource = deps.createEventSource ?? defaultEventSourceFactory;
+		this.#createChannel = deps.createChannel ?? (name => typeof window === "undefined" || typeof BroadcastChannel !== "function" ? null : new BroadcastChannel(name));
+		this.#explicitChannelName = deps.channelName;
+		this.#baseBackoffMs = deps.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS; this.#maxBackoffMs = deps.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
+		this.#heartbeatTimeoutMs = deps.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
+		this.#requestTimeoutMs = deps.requestTimeoutMs ?? (posMs(this.#heartbeatTimeoutMs) ? Math.min(this.#heartbeatTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS) : 0);
+		this.#leaderHeartbeatMs = deps.leaderHeartbeatMs ?? DEFAULT_LEADER_HEARTBEAT_MS; this.#leaderTimeoutMs = deps.leaderTimeoutMs ?? DEFAULT_LEADER_TIMEOUT_MS;
+		const seq = ++tabInstanceSeq, rand = Math.random().toString(36).slice(2, 8);
+		this.#tabId = `t-${seq}-${rand}`; this.#claim = `${String(Date.now()).padStart(14, "0")}:${String(seq).padStart(6, "0")}:${rand}`;
+	}
+
+	start(): void {
+		if (this.#running) return;
+		this.#running = true;
+		setAuthRequiredHandler((this.#authHandler = (reason?: string) => this.onAuthChange(false, reason, { clearUserData: false })));
+		this.#attachLifecycle();
+		if (this.#authed) { this.#openChannel(); void this.resync(); } else this.#store.setConnectionStatus("auth_required");
+	}
+
+	stop(): void {
+		this.#running = false; this.#authed = true; this.#hasOpenedStream = false; this.#streamTag = ""; this.#pendingFullReset = false; this.#pendingRetryAfterMs = 0;
+		clearAuthRequiredHandler(this.#authHandler); this.#authHandler = null;
+		this.#detachLifecycle?.(); this.#detachLifecycle = null;
+		this.#closeChannel(true); this.#teardownTransport(); this.#store.setConnectionStatus("idle");
+	}
+
+	onAuthChange(authed: boolean, reason?: string, opts?: { clearUserData?: boolean }): void {
+		if (!authed) {
+			const clearUserData = opts?.clearUserData ?? (reason?.trim() === EXPLICIT_SIGN_OUT_REASON);
+			this.#signOutLocal(reason, true, clearUserData);
+			return;
+		}
+		const wasAuthed = this.#authed;
+		this.#authed = true; setRumAuthState(true);
+		this.#store.setAuthState({ authenticated: true, checked: true });
+		if (wasAuthed && (this.#resyncPromise !== null || this.#store.appliedSeq > 0 || this.#stream !== null || this.#role === "follower")) return;
+		if (this.#running) { this.#openChannel(); void this.resync(); }
+	}
+
+	#signOutLocal(reason: string | undefined, broadcast: boolean, clearUserData: boolean): void {
+		const wasAuthed = this.#authed;
+		this.#authed = false; setRumAuthState(false);
+		if (!clearUserData) flushReadingMemory();
+		const prevAuth = this.#store.getAuthState(), incoming = reason?.trim();
+		const expired = prevAuth.authenticated || (!prevAuth.checked && hasSavedWorkspaceContext());
+		const nextReason = clearUserData
+			? (incoming || EXPLICIT_SIGN_OUT_REASON)
+			: isGenericSignInReason(incoming)
+				? (expired ? SESSION_EXPIRED_REASON : (!prevAuth.authenticated && prevAuth.reason ? prevAuth.reason : reason))
+				: (reason ?? (!prevAuth.authenticated ? prevAuth.reason : undefined));
+		if (broadcast && (wasAuthed || clearUserData)) {
+			const payload = { from: this.#tabId, clearUserData, ...(this.#store.epoch ? { epoch: this.#store.epoch } : {}), ...(nextReason !== undefined ? { reason: nextReason } : {}) };
+			this.#postBus({ type: "logout", ...payload });
+			try { if (typeof window !== "undefined") window.localStorage?.setItem(`${this.#getChannelName()}:logout`, JSON.stringify({ ...payload, ts: Date.now() })); } catch { /* ignore */ }
+		}
+		this.#closeChannel(false); this.#teardownTransport(); this.#streamTag = "";
+		this.#store.setAuthState({ authenticated: false, checked: true, ...(nextReason !== undefined ? { reason: nextReason } : {}) });
+		this.#store.setConnectionStatus("auth_required");
+		if (wasAuthed || prevAuth.authenticated || clearUserData) this.#clearLocalState(clearUserData);
+	}
+
+	// Either tab may complete a restore. Supersede older bootstraps, but coalesce HTTP and SSE for the same DB.
+	workspaceChanged(dbEpoch?: string, broadcast = true): void {
+		if (!this.#running || !this.#authed || (dbEpoch && (dbEpoch === this.#store.dbEpoch || dbEpoch === this.#pendingFullReset))) return;
+		if (broadcast) this.#emit("db_epoch", { dbEpoch });
+		this.#abortInflight(); resetOwnerRailRuntime(this.#store);
+		this.#prepareAtomicReset(dbEpoch || true); void this.resync();
+	}
+
+	async resync(opts?: { silent?: boolean }): Promise<void> {
+		if (!this.#authed) { this.#store.setConnectionStatus("auth_required"); return; }
+		const status = this.#store.getConnectionStatus();
+		const coldStart = this.#store.appliedSeq === 0 && !this.#store.epoch;
+
+		if (this.#resyncPromise) {
+			// A retry shown while reconnecting must supersede the previous request.
+			// Otherwise a half-open fetch keeps the button attached to its stale promise.
+			if (status === "reconnecting" || status === "offline") this.#abortInflight();
+			else return this.#resyncPromise;
+		}
+		let settled = false, run: Promise<void> | null = null;
+		run = (async () => {
+			this.#teardownTransport();
+			const controller = (this.#abortController = new AbortController());
+			const keepReconnecting = coldStart && (this.#attempt > 0 || status === "reconnecting" || status === "offline" || status === "resetting");
+			if (!opts?.silent || this.#store.getConnectionStatus() !== "open") this.#store.setConnectionStatus(coldStart ? (keepReconnecting ? "reconnecting" : "connecting") : "resetting");
+			try {
+				const bootT0 = typeof performance !== "undefined" ? performance.now() : 0;
+				let prefetchedOwnerRail: Promise<unknown> | null = this.#fetchJsonWithTimeout<unknown>(OWNER_RAIL_PATH, controller.signal); prefetchedOwnerRail.catch(() => {});
+				const bootstrapTimeoutMs = Math.min(DEFAULT_BOOTSTRAP_TIMEOUT_MS, this.#requestTimeoutMs);
+				const bootstrap = await this.#fetchJsonWithTimeout<BootstrapResponse>("/api/bootstrap", controller.signal, bootstrapTimeoutMs);
+				if (controller.signal.aborted) return;
+				this.#pendingFullReset = false;
+				this.#store.setAuthState({ authenticated: true, checked: true });
+				this.#store.hydrate(bootstrap); publishActiveRuntimeConfig({ managedRuntime: bootstrap.managedRuntime, managedQuota: bootstrap.managedQuota }); this.#syncUi(bootstrap);
+				if (bootT0 > 0) recordRumUx("bootstrap", performance.now() - bootT0, coldStart ? "cold" : "resync");
+				void refreshOwnerRail(this.#store, {
+					loadJson: (p, sig) => p === OWNER_RAIL_PATH && prefetchedOwnerRail ? ((hit => (prefetchedOwnerRail = null, hit))(prefetchedOwnerRail)) : this.#fetchJsonWithTimeout<unknown>(p, sig),
+					signal: controller.signal, bypassEtag: true,
+				});
+				this.#reconcileLiveLaneWithStore(); this.#attempt = 0; this.#pendingRetryAfterMs = 0;
+
+				if (this.#running && this.#authed) {
+					const leaderActive = !this.#isFrameStale() && ((this.#leaderOpen && this.#leaderStatus === "open") || this.#leaderStatus === "connecting" || this.#leaderStatus === "resetting");
+					const epochCompatible = !this.#isForeignEpoch(this.#leaderEpoch);
+					if (this.#role === "follower" && this.#leaderId && leaderActive && epochCompatible) {
+						this.#store.setConnectionStatus(this.#leaderStatus); this.#resetLeaderWatchdog();
+						if (this.#leaderOpen) this.#emit("live_sync");
+						if (this.#leaderSeq > this.#store.appliedSeq) void this.#triggerFollowerGapCatchUp();
+					} else {
+						const forcePromote = !epochCompatible || (this.#role === "follower" && Boolean(this.#leaderId));
+						if (!epochCompatible) { this.#clearLeaderWatchdog(); this.#resetFollowerGap(); this.#clearLeaderState(); }
+						this.#assumeLeaderAndOpenStream(forcePromote);
+					}
+				}
+			} catch (err) {
+				if (controller.signal.aborted) return;
+				if (err instanceof ApiError && err.status === 401) { this.onAuthChange(false, err.message, { clearUserData: false }); return; }
+				if (err instanceof ApiError && err.status === 429) this.#noteRateLimit(err.retryAfterMs);
+				this.#scheduleReconnect();
+			} finally { settled = true; if (this.#resyncPromise === run) this.#resyncPromise = null; }
+		})();
+		if (!settled) this.#resyncPromise = run;
+		return run;
+	}
+
+	async catchUpDelta(): Promise<CatchUpResult> {
+		if (!this.#authed) return "auth_required";
+		if (this.#catchUpPromise) return this.#catchUpPromise;
+		let settled = false, run: Promise<CatchUpResult> | null = null;
+		run = (async (): Promise<CatchUpResult> => {
+			let controller: AbortController | null = null;
+			try {
+				if (this.#store.appliedSeq <= 0) return await this.#resetAndResync();
+				if (!this.#abortController || this.#abortController.signal.aborted) this.#abortController = new AbortController();
+				controller = this.#abortController;
+				let hasMore = true, pages = 0;
+				while (hasMore && pages < MAX_CATCHUP_PAGES) {
+					pages += 1;
+					const prevSeq = this.#store.appliedSeq;
+					const res = await this.#fetchJsonWithTimeout<SyncResponse>(`/api/sync?${this.#store.syncQuery}&limit=500`, controller.signal);
+					if (controller.signal.aborted) return "aborted";
+					if ((this.#store.epoch && syncEpoch(res) !== this.#store.epoch) || (typeof res.seq === "number" && Number.isFinite(res.seq) && res.seq < prevSeq)) return await this.#resetAndResync();
+					if (res.actions.length > 0) this.#store.applyBatch(res.actions);
+					if (typeof res.seq === "number" && Number.isFinite(res.seq) && res.seq > this.#store.appliedSeq) this.#store.appliedSeq = res.seq;
+					hasMore = res.hasMore && this.#store.appliedSeq > prevSeq;
+				}
+				if (hasMore) return await this.#resetAndResync();
+				this.#reconcileLiveLaneWithStore(); this.#pendingRetryAfterMs = 0;
+				return "ok";
+			} catch (err) {
+				if (controller?.signal.aborted) return "aborted";
+				if (err instanceof ApiError) {
+					if (err.status === 401) { this.onAuthChange(false, err.message, { clearUserData: false }); return "auth_required"; }
+					if (err.status === 410 || err.code === "reset_required") return await this.#resetAndResync();
+					if (err.status === 429) this.#noteRateLimit(err.retryAfterMs);
+				}
+				return "error";
+			} finally { settled = true; if (this.#catchUpPromise === run) this.#catchUpPromise = null; }
+		})();
+		if (!settled) this.#catchUpPromise = run;
+		return run;
+	}
+
+	handleSyncBatch(actions: readonly SyncAction[]): number {
+		const applied = this.#store.applyBatch(actions);
+		if (applied > 0) for (const a of actions) if (a.entityType === "actor") this.#reconcileActorFromStore(a.entityId);
+		return applied;
+	}
+	computeBackoffMs(attempt: number): number { return Math.min(this.#maxBackoffMs, this.#baseBackoffMs * 2 ** Math.min(attempt, 10)); }
+
+	#openStream(): void {
+		if (this.#role === "follower") return;
+		this.#recoverGen += 1; this.#clearReconnectTimer(); this.#closeStream(); this.#highestSeenSseSeq = 0;
+		const reconnecting = this.#hasOpenedStream || this.#store.getConnectionStatus() === "reconnecting" || this.#store.getConnectionStatus() === "resetting";
+		if (this.#hasOpenedStream) this.#live.onStreamReconnect();
+		this.#hasOpenedStream = true;
+
+		let source: EventSourceLike;
+		// A delayed RUM batch must still identify the exact connection that closed.
+		this.#streamTag = Math.random().toString(36).slice(2, 14).padEnd(10, "0");
+		try { source = this.#createEventSource(resolveApiUrl(`/api/sync/stream?${this.#store.syncQuery}&batch=1&liveBatch=1&streamTag=${this.#streamTag}`)); }
+		catch { recordRumSseDisconnect(); this.#scheduleReconnect(); return; }
+		this.#stream = source; this.#noteFrameActivity(source);
+
+		source.onopen = () => {
+			if (this.#stream !== source) return;
+			this.#attempt = 0; this.#noteFrameActivity(source); recordRumSseOpen(); this.#syncUi();
+			if (reconnecting) this.#onSettingsUpdated(true);
+			this.#setAndBroadcastStatus("open");
+			if (this.#role === "leader") this.#announceLeader();
+		};
+		source.onerror = () => {
+			if (this.#stream !== source) return;
+			// Native EventSource reports CONNECTING/CLOSED for a dropped stream.
+			// Do not wait for the heartbeat watchdog when the transport already
+			// told us it is gone. Test doubles may omit readyState, so those still
+			// follow the same immediate recovery path.
+			if (source.readyState === undefined || source.readyState !== 1) this.#disconnectAndReconnect("transport");
+		};
+		const onFrame = (type: string, handler: (ev: { data?: string }) => void) => source.addEventListener(type, (ev) => {
+			if (this.#stream === source) { this.#noteFrameActivity(source); handler(ev); }
+		});
+		const onJsonEvent = <T,>(type: string, handler: (data: T) => void) => onFrame(type, ({ data }) => {
+			if (data) try { handler(JSON.parse(data) as T); } catch { /* Ignore malformed frame */ }
+		});
+		onFrame("server_drain", () => this.#disconnectAndReconnect("server_drain"));
+		onFrame("ping", () => { if (this.#role === "leader") this.#emit("ping"); });
+		onJsonEvent<UiSnapshot>("ui_prefs", snapshot => { this.#syncUi(snapshot); this.#emit("ui_prefs", { snapshot }); });
+		onFrame("settings_updated", () => this.#onSettingsUpdated(true));
+		onJsonEvent<AutopilotSnapshot>("autopilot_updated", status => { this.#store.setAutopilot(status); this.#emit("autopilot_updated", { status }); });
+		onJsonEvent<{ dbEpoch: string }>("db_epoch", ({ dbEpoch }) => this.workspaceChanged(dbEpoch));
+		const onSync = (actions: SyncAction[]) => {
+			if (!Array.isArray(actions) || actions.length === 0) return;
+			this.#flushLive(); // Keep durable updates behind earlier live frames.
+			const [gap, maxSeq] = syncProgress(actions, this.#store.appliedSeq);
+			if (this.#role === "leader") this.#emit(actions.length === 1 ? "sync" : "sync_batch", actions.length === 1 ? { action: actions[0]! } : { actions });
+			this.#highestSeenSseSeq = Math.max(this.#highestSeenSseSeq, maxSeq);
+			if (gap) void this.#triggerSseGapCatchUp(source); else this.handleSyncBatch(actions);
+		};
+		onJsonEvent<SyncAction>("sync", action => onSync([action]));
+		onJsonEvent<SyncAction[]>("sync_batch", onSync);
+		onFrame("reset", () => void this.#resetAndResync());
+		const onLive = (liveEvent: LiveEvent) => {
+			if (!liveEvent?.actorId || !liveEvent.kind) return;
+			if (this.#role === "leader") this.#queueLive(liveEvent);
+			this.#applyLiveEvent(liveEvent);
+		};
+		onJsonEvent<LiveEvent>("live", onLive);
+		onJsonEvent<LiveEvent[]>("live_batch", events => { if (Array.isArray(events)) events.forEach(onLive); });
+	}
+
+	// The leader batches sends. Followers batch delivery using their own frame clock.
+	#queueLive(event: LiveEvent): void {
+		this.#queuedLive.push(event);
+		if (this.#liveTimer !== null) return;
+		if (typeof requestAnimationFrame !== "function") { this.#flushLive(); return; }
+		// A background leader may not get another animation frame.
+		this.#liveTimer = setTimeout(() => this.#flushLive(), 100);
+		this.#liveFrame = requestAnimationFrame(() => this.#flushLive());
+	}
+
+	#flushLive(discard = false): void {
+		if (!this.#queuedLive.length) return;
+		if (this.#liveFrame !== null) cancelAnimationFrame(this.#liveFrame);
+		if (this.#liveTimer !== null) clearTimeout(this.#liveTimer);
+		this.#liveFrame = this.#liveTimer = null;
+		const events = this.#queuedLive;
+		this.#queuedLive = [];
+		if (discard) return;
+		if (this.#role === "leader") this.#emit("live_batch", { events });
+		else if (this.#role === "follower") for (const event of events) this.#applyLiveEvent(event);
+	}
+
+	#applyLiveEvent(liveEvent: LiveEvent): void {
+		this.#live.push(liveEvent); this.#syncLiveStatusToStore(liveEvent);
+		// A live start can arrive before (or without) its durable actor upsert. Recover from cursor without advancing seq.
+		if (liveEvent.kind === "status" && liveEvent.text === "running" && this.#store.epoch && this.#store.appliedSeq > 0 && this.#store.actors.get(liveEvent.actorId)?.status !== "running") {
+			void this.catchUpDelta();
+		}
+	}
+
+	#syncLiveStatusToStore(liveEvent: LiveEvent): void {
+		if (liveEvent.kind !== "status" || !liveEvent.actorId) return;
+		const rt = parseActorRuntimeState(liveEvent.meta?.runtimeState, liveEvent.ts);
+		if (rt) this.#store.patchActorRuntimeState(liveEvent.actorId, rt);
+		else if (/^(?:running|idle|completed|done|exited|killed)$/i.test((liveEvent.text ?? "").trim())) this.#store.patchActorRuntimeState(liveEvent.actorId, null);
+	}
+
+	#broadcastLiveSnapshot(to?: string): void {
+		this.#flushLive();
+		const events = this.#live.getActiveTurnEvents((id) => { const actor = this.#store.actors.get(id); return !actor || actor.status === "running"; });
+		if (events.length > 0) this.#emit("live_snapshot", { ...(to ? { to } : {}), events });
+	}
+
+	#noteFrameActivity(source: EventSourceLike): void {
+		this.#lastFrameAt = Date.now();
+		if (this.#heartbeatTimer !== null || !posMs(this.#heartbeatTimeoutMs)) return;
+		const intervalMs = Math.max(1, Math.min(2_000, Math.floor(this.#heartbeatTimeoutMs / 5)));
+		this.#heartbeatTimer = setInterval(() => {
+			if (this.#stream !== source || !this.#running || !this.#authed) return;
+			if (Date.now() - this.#lastFrameAt >= this.#heartbeatTimeoutMs) this.#disconnectAndReconnect("heartbeat_timeout");
+		}, intervalMs);
+	}
+
+	#attachLifecycle(): void {
+		this.#detachLifecycle?.();
+		const cleanups: Array<() => void> = [];
+		const on = (target: EventTarget | undefined, type: string, fn: (ev: Event) => void) => {
+			if (target && typeof target.addEventListener === "function") { target.addEventListener(type, fn); cleanups.push(() => target.removeEventListener(type, fn)); }
+		};
+		const win = typeof window !== "undefined" ? window : undefined, doc = typeof document !== "undefined" ? document : undefined;
+		on(win, "offline", () => {
+			if (!this.#running || !this.#authed || isLoopbackApiTarget()) return;
+			if (this.#stream) recordRumSseDisconnect(this.#streamTag, "offline");
+			this.#recoverGen += 1; this.#resetFollowerGap(); this.#closeStream(); this.#clearReconnectTimer(); this.#abortInflight();
+			this.#setAndBroadcastStatus("reconnecting");
+		});
+		const reconnect = () => this.#handleWake("force"), flush = () => this.#syncUi();
+		on(win, "online", reconnect); cleanups.push(onUiEdit(flush)); on(win, "online", flush);
+		const unsubscribeWake = detectNativeDesktopHostBridge()?.subscribeWake?.(reconnect);
+		if (unsubscribeWake) cleanups.push(unsubscribeWake);
+		on(doc, "visibilitychange", () => { if (doc?.visibilityState === "visible") this.#handleWake("visible"); });
+		on(win, "pageshow", (ev) => this.#handleWake((ev as PageTransitionEvent).persisted ? "force" : "pageshow"));
+		const onUnload = () => { this.#emit("bye"); };
+		on(win, "pagehide", onUnload); on(win, "beforeunload", onUnload);
+		on(win, "storage", (ev) => {
+			const se = ev as StorageEvent;
+			if (se.key !== `${this.#getChannelName()}:logout` || !se.newValue || !this.#running || !this.#authed) return;
+			try {
+				const data = JSON.parse(se.newValue) as { from?: string; reason?: string; epoch?: string; clearUserData?: boolean };
+				if (data?.from && data.from !== this.#tabId && !this.#isForeignEpoch(data.epoch)) {
+					this.#signOutLocal(data.reason, false, data.clearUserData ?? data.reason?.trim() === EXPLICIT_SIGN_OUT_REASON);
+				}
+			} catch { /* ignore */ }
+		});
+		this.#detachLifecycle = () => { for (const fn of cleanups) fn(); };
+	}
+
+	#handleWake(reason: "force" | "visible" | "pageshow"): void {
+		if (!this.#running || !this.#authed || (typeof navigator !== "undefined" && navigator.onLine === false && !isLoopbackApiTarget())) return;
+		const silentMs = Date.now() - this.#lastFrameAt;
+		const stale = this.#isFrameStale() || (this.#lastFrameAt > 0 && silentMs >= 5_000);
+		const leaderHeartbeatStale = this.#lastFrameAt > 0 && silentMs > 2_500;
+		const disconnected = this.#reconnectTimer !== null || this.#store.getConnectionStatus() !== "open";
+		if (reason === "pageshow" && (this.#resyncPromise !== null || (!disconnected && !stale))) return;
+		if (reason === "force" || stale || (this.#role === "follower" && leaderHeartbeatStale)) this.#abortInflight();
+		if (this.#role === "follower") {
+			this.#attempt = 0; this.#clearReconnectTimer();
+			if (reason === "force" || stale || disconnected || leaderHeartbeatStale) {
+				this.#leaderOpen = false;
+				if (stale || leaderHeartbeatStale) { this.#leaderId = null; this.#leaderClaim = ""; }
+				if (leaderHeartbeatStale) { this.#promoteToLeader(); return; }
+				this.#emit("hello");
+				this.#resetLeaderWatchdog();
+			}
+			void (this.#store.epoch && !this.#pendingFullReset ? this.catchUpDelta() : this.resync());
+			return;
+		}
+		if (reason === "force" || disconnected || stale) {
+			if (this.#stream) recordRumSseDisconnect(this.#streamTag, this.#isFrameStale() ? "heartbeat_timeout" : "wake");
+			this.#attempt = 0; this.#clearReconnectTimer(); this.#closeStream(); this.#recoverNow();
+		} else if (this.#store.epoch) {
+			const gen = this.#recoverGen;
+			void this.catchUpDelta().then((res) => {
+				if (gen === this.#recoverGen && res === "error" && this.#running && this.#authed && this.#role !== "follower") { this.#attempt = 0; this.#disconnectAndReconnect(); }
+			});
+		}
+	}
+
+	#recoverNow(): void {
+		if (!this.#running || !this.#authed || this.#role === "follower") return;
+		const gen = ++this.#recoverGen;
+		this.#setAndBroadcastStatus("reconnecting"); void this.#runRecovery(gen);
+	}
+	async #runRecovery(gen: number): Promise<void> {
+		if (!this.#store.epoch || this.#pendingFullReset) { await this.resync(); return; }
+		const result = await this.catchUpDelta();
+		if (gen !== this.#recoverGen || result === "aborted" || !this.#running || !this.#authed) return;
+		if (result === "ok") { if (this.#role === "follower") this.#store.setConnectionStatus(this.#leaderStatus); else this.#openStream(); }
+		else if (result === "error") this.#scheduleReconnect();
+	}
+
+	#fetchJsonWithTimeout<T>(path: string, parentSignal: AbortSignal, timeoutMs = this.#requestTimeoutMs): Promise<T> {
+		const reqCtrl = new AbortController(), onParentAbort = () => reqCtrl.abort(parentSignal.reason);
+		if (parentSignal.aborted) reqCtrl.abort(parentSignal.reason); else parentSignal.addEventListener("abort", onParentAbort, { once: true });
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const cleanup = () => { if (timer !== null) { clearTimeout(timer); timer = null; } parentSignal.removeEventListener("abort", onParentAbort); };
+		if (posMs(timeoutMs)) timer = setTimeout(() => { cleanup(); reqCtrl.abort(new Error("timeout")); }, timeoutMs);
+		const req = this.#fetchJson<T>(path, reqCtrl.signal);
+		req.then(cleanup, cleanup);
+		return req;
+	}
+
+	#getChannelName(): string { return this.#channel ? this.#activeChannelName : resolveSyncChannelName(this.#explicitChannelName); }
+	#isForeignEpoch(epoch?: string): boolean { return Boolean(epoch && this.#store.epoch && epoch !== this.#store.epoch); }
+
+	#openChannel(): void {
+		if (this.#channel) return;
+		this.#activeChannelName = resolveSyncChannelName(this.#explicitChannelName);
+		let ch: BroadcastChannelLike | null = null;
+		try { ch = this.#createChannel(this.#activeChannelName); } catch { ch = null; }
+		if (!ch) { this.#role = "standalone"; return; }
+		this.#channel = ch; this.#channelListener = (ev) => this.#handleBusMessage(ev.data);
+		ch.addEventListener("message", this.#channelListener);
+		this.#offOptimistic = this.#store.subscribeMessages(() => this.#broadcastOptimisticChanges());
+		this.#broadcastOptimisticChanges();
+		this.#emit("hello");
+	}
+
+	#clearLeaderState(): void { this.#role = "standalone"; this.#leaderId = null; this.#leaderClaim = ""; this.#leaderOpen = false; this.#leaderEpoch = ""; this.#leaderSeq = 0; }
+	#closeChannel(sendBye: boolean): void {
+		this.#flushLive(true);
+		this.#offOptimistic?.(); this.#offOptimistic = null; this.#localOptimistic.clear(); this.#clearPeerOptimistic();
+		if (sendBye) this.#emit("bye");
+		this.#clearLeaderHeartbeat(); this.#clearLeaderWatchdog();
+		if (this.#channel) {
+			if (this.#channelListener) this.#channel.removeEventListener?.("message", this.#channelListener);
+			try { this.#channel.close(); } catch { /* ignore */ }
+			this.#channel = null; this.#channelListener = null;
+		}
+		this.#clearLeaderState(); this.#resetFollowerGap();
+	}
+	#postBus(msg: SyncBusMsg): void { if (this.#channel) try { this.#channel.postMessage(msg); } catch { /* ignore */ } }
+	#emit(type: SyncBusMsg["type"], extra?: Record<string, unknown>): void {
+		this.#postBus({ type, from: this.#tabId, ...(this.#store.epoch ? { epoch: this.#store.epoch } : {}), ...extra } as SyncBusMsg);
+	}
+	#setAndBroadcastStatus(status: ConnectionStatus): void {
+		this.#store.setConnectionStatus(status);
+		if (this.#role === "leader") this.#emit("status", { status });
+	}
+	#becomeLeader(force = false): void {
+		this.#flushLive();
+		this.#role = "leader"; this.#leaderId = this.#tabId; this.#leaderClaim = this.#claim; this.#leaderOpen = false;
+		this.#clearLeaderWatchdog(); this.#startLeaderHeartbeat(); this.#announceLeader(undefined, force);
+	}
+	#assumeLeaderAndOpenStream(force = false): void {
+		if (this.#channel) this.#becomeLeader(force); else this.#role = "standalone";
+		this.#openStream();
+	}
+	#isFrameStale(): boolean { return this.#lastFrameAt > 0 && this.#heartbeatTimeoutMs > 0 && Date.now() - this.#lastFrameAt >= this.#heartbeatTimeoutMs; }
+	#hasOpenOwnStream(): boolean { return this.#stream !== null && this.#store.getConnectionStatus() === "open" && !this.#isFrameStale(); }
+
+	#announceLeader(to?: string, force = false): void {
+		this.#emit("leader", { claim: this.#claim, ...(to ? { to } : {}), ...(force ? { force: true } : {}), status: this.#store.getConnectionStatus(), epoch: this.#store.epoch, seq: this.#store.appliedSeq, open: this.#hasOpenOwnStream() });
+		if (to) this.#broadcastLiveSnapshot(to);
+	}
+	#startLeaderHeartbeat(): void {
+		this.#clearLeaderHeartbeat();
+		if (!posMs(this.#leaderHeartbeatMs)) return;
+		this.#leaderHeartbeatTimer = setInterval(() => {
+			if (this.#role === "leader" && this.#running && this.#authed) this.#emit("leader_hb", { status: this.#store.getConnectionStatus(), epoch: this.#store.epoch, seq: this.#store.appliedSeq });
+		}, this.#leaderHeartbeatMs);
+	}
+	#noteLeaderProgress(epoch: string, seq: number): void {
+		if (epoch && this.#leaderEpoch && epoch !== this.#leaderEpoch) { this.#leaderEpoch = epoch; this.#leaderSeq = seq; }
+		else { if (epoch) this.#leaderEpoch = epoch; if (seq > this.#leaderSeq) this.#leaderSeq = seq; }
+	}
+	#stepDownToFollower(leaderId: string, claim: string, open: boolean, status: ConnectionStatus, epoch: string, seq: number, snapshotImminent = false): void {
+		const switchedLeader = this.#role !== "follower" || this.#leaderId !== leaderId;
+		if (switchedLeader) this.#flushLive();
+		this.#recoverGen += 1; this.#clearLeaderHeartbeat(); this.#closeStream();
+		this.#role = "follower"; this.#leaderId = leaderId; this.#leaderClaim = claim; this.#leaderOpen = open; this.#leaderStatus = status;
+		this.#noteLeaderProgress(epoch, seq); this.#lastFrameAt = Date.now(); this.#resetLeaderWatchdog();
+		if (switchedLeader && open && !snapshotImminent && this.#store.epoch && (!epoch || epoch === this.#store.epoch)) this.#emit("live_sync");
+		if (this.#store.epoch) {
+			this.#clearReconnectTimer();
+			if (epoch && epoch !== this.#store.epoch) void this.#resetAndResync();
+			else { this.#store.setConnectionStatus(status); if (this.#leaderSeq > this.#store.appliedSeq) void this.#triggerFollowerGapCatchUp(); }
+		} else if (status === "open" && !this.#resyncPromise) { this.#clearReconnectTimer(); void this.resync(); }
+	}
+	#promoteToLeader(): void {
+		if (!this.#running || !this.#authed || this.#role === "leader") return;
+		this.#resetFollowerGap(); this.#store.setConnectionStatus("reconnecting"); this.#becomeLeader(); this.#attempt = 0; this.#recoverNow();
+	}
+	#resetLeaderWatchdog(): void {
+		this.#clearLeaderWatchdog();
+		if (this.#role !== "follower" || !posMs(this.#leaderTimeoutMs)) return;
+		this.#leaderWatchdogTimer = setTimeout(() => { this.#leaderWatchdogTimer = null; if (this.#role === "follower" && this.#running && this.#authed) this.#promoteToLeader(); }, this.#leaderTimeoutMs);
+	}
+	#syncUi(snapshot?: Partial<UiSnapshot>) {
+		if (!this.#authed || !this.#running) return;
+		// An uninitialized server has nothing to apply. Hydrating it would
+		// mark cached, non-default values as edits even on a read-only visit.
+		if (snapshot?.uiPrefsUpdatedAt) hydrateUi(snapshot);
+		void flushUi(async uiPrefs => (await apiFetch<{ settings: UiSnapshot }>("/api/settings", { method: "PUT", signal: AbortSignal.timeout(15_000), body: { settings: { uiPrefs } } })).settings);
+	}
+	#onSettingsUpdated(relay: boolean) { if (relay) this.#emit("settings_updated"); void refreshActiveRuntimeConfig(true); notifySettingsUpdated(true); }
+
+	#broadcastOptimisticChanges(): void {
+		const { epoch, optimisticMessages, messages } = this.#store;
+		if (!epoch || this.#pendingFullReset) { this.#localOptimistic.clear(); return; }
+		if (!optimisticMessages.size && !this.#localOptimistic.size) return;
+		const send = (change: OptimisticChange) => this.#emit("optimistic", { epoch, change });
+		for (const clientMutationId of this.#localOptimistic.keys()) {
+			if (optimisticMessages.has(clientMutationId)) continue;
+			this.#localOptimistic.delete(clientMutationId);
+			send({ kind: "remove", clientMutationId });
+		}
+		for (const [clientMutationId, pending] of optimisticMessages) {
+			if (pending.sourceTab) continue;
+			const message = messages.get(pending.tempId);
+			if (!message || message === this.#localOptimistic.get(clientMutationId)) continue;
+			this.#localOptimistic.set(clientMutationId, message);
+			if (message.pending) send({ kind: "add", clientMutationId, message });
+			else send({ kind: "confirm", clientMutationId, seq: pending.confirmedSeq, inboxSeq: Number(message.meta?.inboxSeq) || undefined });
+		}
+	}
+
+	#applyPeerOptimistic(change: OptimisticChange, sourceTab: string): void {
+		const id = change.clientMutationId;
+		if (!id || !sourceTab) return;
+		if (change.kind === "add") {
+			if (change.message?.role !== "user" || change.message.id !== `opt:${id}` || typeof change.message.text !== "string") return;
+			this.#store.addOptimisticMessage(id, change.message, sourceTab);
+			return;
+		}
+		if (this.#store.optimisticMessages.get(id)?.sourceTab !== sourceTab) return;
+		if (change.kind === "confirm") this.#store.confirmOptimistic(id, change.seq, change.inboxSeq);
+		else if (change.kind === "remove") this.#store.rollbackOptimistic(id);
+	}
+
+	#clearPeerOptimistic(sourceTab?: string): void {
+		for (const [id, pending] of this.#store.optimisticMessages) {
+			if (pending.sourceTab && (!sourceTab || sourceTab === pending.sourceTab)) this.#store.rollbackOptimistic(id);
+		}
+	}
+
+	#handleBusMessage(raw: unknown): void {
+		if (!this.#running || !this.#authed || !raw || typeof raw !== "object") return;
+		const msg = raw as SyncBusMsg;
+		if (msg.from === this.#tabId) return;
+		if (msg.type === "optimistic") {
+			if ((!msg.to || msg.to === this.#tabId) && this.#store.epoch && msg.epoch === this.#store.epoch && msg.change) this.#applyPeerOptimistic(msg.change, msg.from);
+			return;
+		}
+		if (msg.type === "ui_prefs") { if (!this.#isForeignEpoch(msg.epoch) && msg.snapshot?.uiPrefsUpdatedAt) hydrateUi(msg.snapshot); return; }
+		if (msg.type === "settings_updated") { if (!this.#isForeignEpoch(msg.epoch)) this.#onSettingsUpdated(false); return; }
+		if (msg.type === "autopilot_updated") { if (!this.#isForeignEpoch(msg.epoch) && msg.status) this.#store.setAutopilot(msg.status); return; }
+		if (msg.type === "db_epoch") { if (!this.#isForeignEpoch(msg.epoch)) this.workspaceChanged(msg.dbEpoch, false); return; }
+		if (msg.type === "logout") {
+			if (!this.#isForeignEpoch(msg.epoch)) this.#signOutLocal(msg.reason, false, msg.clearUserData ?? msg.reason?.trim() === EXPLICIT_SIGN_OUT_REASON);
+			return;
+		}
+		if (msg.type === "hello") { if (this.#role === "leader" && !this.#isForeignEpoch(msg.epoch)) this.#announceLeader(msg.from); return; }
+		if (msg.type === "live_sync") {
+			if (this.#role === "leader" && !this.#isForeignEpoch(msg.epoch)) this.#broadcastLiveSnapshot(msg.from);
+			// A new tab asks for a snapshot once it knows the workspace epoch.
+			if (msg.epoch && msg.epoch === this.#store.epoch) {
+				for (const [clientMutationId, message] of this.#localOptimistic) {
+					if (message.pending) this.#emit("optimistic", { to: msg.from, epoch: msg.epoch, change: { kind: "add", clientMutationId, message } });
+				}
+			}
+			return;
+		}
+		if (msg.type === "leader") {
+			if (this.#isForeignEpoch(msg.epoch) && (this.#role !== "follower" || msg.from !== this.#leaderId)) return;
+			const snapImminent = msg.to === this.#tabId;
+			const beats = (curOpen: boolean, curClaim: string) => (msg.open && !curOpen) || (!curOpen && msg.force) || (msg.open === curOpen && msg.claim < curClaim);
+			if (this.#role === "leader") {
+				if (beats(this.#hasOpenOwnStream(), this.#claim)) this.#stepDownToFollower(msg.from, msg.claim, msg.open, msg.status, msg.epoch, msg.seq, snapImminent);
+				else this.#announceLeader(msg.from);
+			} else {
+				const leaderSilent = this.#leaderHeartbeatMs > 0 && this.#lastFrameAt > 0 && Date.now() - this.#lastFrameAt >= this.#leaderHeartbeatMs * 2;
+				if (!this.#leaderId || msg.from === this.#leaderId || beats(this.#leaderOpen && !leaderSilent, this.#leaderClaim)) this.#stepDownToFollower(msg.from, msg.claim, msg.open, msg.status, msg.epoch, msg.seq, snapImminent);
+			}
+			return;
+		}
+		if (msg.type === "bye") {
+			this.#clearPeerOptimistic(msg.from);
+			if (this.#role === "follower" && msg.from === this.#leaderId) { this.#leaderId = null; this.#leaderClaim = ""; this.#leaderOpen = false; this.#promoteToLeader(); }
+			return;
+		}
+		if (this.#role !== "follower" || (this.#leaderId && msg.from !== this.#leaderId)) return;
+		if (msg.type === "ping") { if (!this.#isForeignEpoch(msg.epoch)) { this.#lastFrameAt = Date.now(); this.#resetLeaderWatchdog(); } return; }
+
+		this.#lastFrameAt = Date.now(); this.#resetLeaderWatchdog();
+		if (this.#pendingFullReset && (msg.type === "live" || msg.type === "live_batch" || msg.type === "live_snapshot")) return;
+		if (msg.type === "leader_hb" || msg.type === "status") {
+			if (msg.type === "status" && this.#isForeignEpoch(msg.epoch)) return;
+			this.#leaderStatus = msg.status; this.#leaderOpen = msg.status === "open";
+			if (msg.type === "leader_hb") this.#noteLeaderProgress(msg.epoch, msg.seq);
+			if (this.#store.epoch) {
+				if (msg.type === "leader_hb" && (this.#pendingFullReset || this.#isForeignEpoch(msg.epoch))) void this.#resetAndResync();
+				else { this.#store.setConnectionStatus(msg.status); if (msg.type === "leader_hb" && this.#leaderSeq > this.#store.appliedSeq) void this.#triggerFollowerGapCatchUp(); }
+			}
+		} else if (msg.type === "reset") {
+			if (!this.#isForeignEpoch(msg.epoch)) this.workspaceChanged(undefined, false);
+		} else if (msg.type === "live" || msg.type === "live_batch") {
+			if (!this.#store.epoch || this.#isForeignEpoch(msg.epoch)) return;
+			if (msg.type === "live") this.#queueLive(msg.event);
+			else if (Array.isArray(msg.events)) for (const event of msg.events) this.#queueLive(event);
+		} else if (msg.type === "live_snapshot" && (!msg.to || msg.to === this.#tabId) && Array.isArray(msg.events)) {
+			if (!this.#store.epoch || this.#isForeignEpoch(msg.epoch)) return;
+			this.#flushLive();
+			this.#live.mergeTurnSnapshot(msg.events);
+			for (const ev of msg.events) this.#syncLiveStatusToStore(ev);
+		} else if (msg.type === "sync" || (msg.type === "sync_batch" && Array.isArray(msg.actions) && msg.actions.length > 0)) {
+			const actions = msg.type === "sync" ? [msg.action] : msg.actions;
+			this.#flushLive(); // Keep durable updates behind earlier live frames.
+			const [gap, maxSeq] = syncProgress(actions, this.#store.appliedSeq);
+			this.#noteLeaderProgress(msg.epoch, maxSeq);
+			if (!this.#store.epoch || this.#pendingFullReset) return;
+			if (this.#isForeignEpoch(msg.epoch)) void this.#resetAndResync();
+			else if (gap) void this.#triggerFollowerGapCatchUp();
+			else this.handleSyncBatch(actions);
+		}
+	}
+
+	async #triggerFollowerGapCatchUp(): Promise<void> {
+		if (this.#followerCatchingUp) return;
+		const gen = ++this.#followerGapGen;
+		this.#followerCatchingUp = true;
+		try {
+			while (gen === this.#followerGapGen && this.#running && this.#authed && this.#role === "follower" && this.#store.epoch && this.#leaderSeq > this.#store.appliedSeq) {
+				const seqBefore = this.#store.appliedSeq;
+				if (await this.catchUpDelta() !== "ok" || this.#store.appliedSeq <= seqBefore) return;
+			}
+		} finally { if (gen === this.#followerGapGen) this.#followerCatchingUp = false; }
+	}
+
+	async #triggerSseGapCatchUp(source: EventSourceLike): Promise<void> {
+		if (this.#gapCatchUpSource === source) return;
+		this.#gapCatchUpSource = source;
+		try {
+			while (this.#running && this.#authed && this.#stream === source) {
+				const seqBefore = this.#store.appliedSeq, result = await this.catchUpDelta();
+				if (this.#stream !== source || !this.#running || !this.#authed) return;
+				if (result === "error") { this.#disconnectAndReconnect(); return; }
+				if (result !== "ok" || this.#highestSeenSseSeq <= this.#store.appliedSeq) return;
+				if (this.#store.appliedSeq <= seqBefore) { this.#disconnectAndReconnect(); return; }
+			}
+		} finally { if (this.#gapCatchUpSource === source) this.#gapCatchUpSource = null; }
+	}
+
+	#noteRateLimit(ms?: number): void {
+		if (typeof ms === "number" && ms > 0) this.#pendingRetryAfterMs = Math.max(this.#pendingRetryAfterMs, Math.min(ms, 120_000));
+	}
+	#scheduleReconnect(): void {
+		if (!this.#running || !this.#authed) return;
+		this.#clearReconnectTimer();
+		const delay = Math.max(this.computeBackoffMs(this.#attempt++), this.#pendingRetryAfterMs);
+		this.#pendingRetryAfterMs = 0;
+		this.#setAndBroadcastStatus("reconnecting");
+		this.#reconnectTimer = setTimeout(() => { this.#reconnectTimer = null; if (this.#running && this.#authed) void this.#runRecovery(++this.#recoverGen); }, delay);
+	}
+
+	#reconcileActorFromStore(actorId: string): void {
+		const actor = this.#store.actors.get(actorId);
+		if (!actor) this.#live.clearActor(actorId);
+		else if (actor.status !== "running") this.#live.settleActor(actorId, actor.status || "idle");
+	}
+	#reconcileLiveLaneWithStore(): void { for (const actorId of this.#live.getTrackedActors()) this.#reconcileActorFromStore(actorId); }
+	#clearLocalState(clearUserData: boolean): void {
+		this.#pendingFullReset = false; this.#highestSeenSseSeq = 0; this.#leaderEpoch = ""; this.#leaderSeq = 0;
+		this.#cache.clear(); resetOwnerRailRuntime(this.#store); this.#store.reset(); this.#live.clearAll(); clearLocalBlobCache();
+		if (clearUserData) { resetReadingMemory(true); resetWorkspaceDrafts(true); } else suspendWorkspaceDrafts();
+	}
+	#prepareAtomicReset(target?: string | true): void {
+		this.#flushLive(true);
+		this.#pendingFullReset = target ?? true; this.#highestSeenSseSeq = 0;
+		if (target || !this.#leaderEpoch || this.#leaderEpoch === this.#store.epoch) { this.#leaderEpoch = ""; this.#leaderSeq = 0; }
+		this.#cache.clear(); this.#live.clearAll();
+	}
+	#disconnectAndReconnect(cause?: SseCause): void { recordRumSseDisconnect(this.#streamTag, cause); this.#closeStream(); if (this.#running && this.#authed) this.#scheduleReconnect(); }
+	async #resetAndResync(): Promise<"reset"> { if (this.#role === "leader") this.#emit("reset"); this.#prepareAtomicReset(); await this.resync(); return "reset"; }
+	#resetFollowerGap(): void { this.#followerGapGen += 1; this.#followerCatchingUp = false; }
+	#abortInflight(): void { this.#abortController?.abort(); this.#abortController = null; this.#resyncPromise = null; this.#catchUpPromise = null; }
+	#teardownTransport(): void { this.#flushLive(); this.#recoverGen += 1; this.#resetFollowerGap(); this.#clearReconnectTimer(); this.#closeStream(); this.#highestSeenSseSeq = 0; this.#gapCatchUpSource = null; this.#abortInflight(); }
+	#closeStream(): void {
+		if (this.#heartbeatTimer !== null) { clearInterval(this.#heartbeatTimer); this.#heartbeatTimer = null; }
+		if (this.#stream) { this.#stream.close(); this.#stream = null; }
+	}
+	#clearReconnectTimer(): void { if (this.#reconnectTimer !== null) { clearTimeout(this.#reconnectTimer); this.#reconnectTimer = null; } }
+	#clearLeaderHeartbeat(): void { if (this.#leaderHeartbeatTimer !== null) { clearInterval(this.#leaderHeartbeatTimer); this.#leaderHeartbeatTimer = null; } }
+	#clearLeaderWatchdog(): void { if (this.#leaderWatchdogTimer !== null) { clearTimeout(this.#leaderWatchdogTimer); this.#leaderWatchdogTimer = null; } }
+}
+
+export const syncEngine = new SyncEngine();

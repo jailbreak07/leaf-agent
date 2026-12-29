@@ -1,0 +1,12 @@
+{"type":"in","label":"err429.prompt","scenario":"rate_limit_429","frame":{"event":"user","message":{"role":"user","content":"<any>"}}}
+{"type":"stderr","label":"err429.stderr","text":"HTTP 429 Too Many Requests: rate limit exceeded (Retry-After: 30s)"}
+{"type":"out","label":"err429.frame","frame":{"type":"error","status":429,"code":"RATE_LIMIT_EXCEEDED","message":"Rate limit exceeded. Retry-After: 30s","retry_after_seconds":30}}
+{"type":"exit","label":"err429.exit","code":1,"status":"error","reason":"rate_limit_429"}
+{"type":"in","label":"err403.prompt","scenario":"auth_403","frame":{"event":"user","message":{"role":"user","content":"<any>"}}}
+{"type":"stderr","label":"err403.stderr","text":"HTTP 403 Forbidden: authentication credentials rejected or permission denied"}
+{"type":"out","label":"err403.frame","frame":{"type":"error","status":403,"code":"PERMISSION_DENIED","message":"HTTP 403 Forbidden: credentials rejected or account not permitted"}}
+{"type":"exit","label":"err403.exit","code":1,"status":"error","reason":"auth_403"}
+{"type":"in","label":"errSession.prompt","scenario":"session_not_found","frame":{"event":"user","message":{"role":"user","content":"<any>"}}}
+{"type":"stderr","label":"errSession.stderr","text":"Error: session sess-missing-999 not found"}
+{"type":"out","label":"errSession.frame","frame":{"type":"error","status":404,"code":"SESSION_NOT_FOUND","message":"Session not found: sess-missing-999"}}
+{"type":"exit","label":"errSession.exit","code":1,"status":"error","reason":"session_not_found"}

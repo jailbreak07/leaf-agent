@@ -1,0 +1,121 @@
+#!/bin/sh
+set -eu
+
+resolve_script() {
+  target="$1"
+  if command -v readlink >/dev/null 2>&1; then
+    if resolved="$(readlink -f "$target" 2>/dev/null)"; then
+      printf '%s\n' "$resolved"
+      return 0
+    fi
+  fi
+  while [ -L "$target" ]; do
+    dir="$(cd -P "$(dirname "$target")" && pwd)"
+    target="$(readlink "$target")"
+    case "$target" in
+      /*) ;;
+      *) target="$dir/$target" ;;
+    esac
+  done
+  dir="$(cd -P "$(dirname "$target")" && pwd)"
+  printf '%s/%s\n' "$dir" "$(basename "$target")"
+}
+
+SCRIPT_PATH="$(resolve_script "$0")"
+# Desktop resources expose these launchers directly under runtime/bin.
+case "$SCRIPT_PATH" in
+  */packages/cli/bin/*) REPO_ROOT="${SCRIPT_PATH%/packages/cli/bin/*}" ;;
+  *) REPO_ROOT="${SCRIPT_PATH%/bin/*}" ;;
+esac
+
+BUNDLE_ENTRY="$REPO_ROOT/packages/cli/dist/ctx-bundle/index.js"
+DIST_ENTRY="$REPO_ROOT/packages/cli/dist/ctx/index.js"
+SRC_ENTRY="$REPO_ROOT/packages/cli/src/ctx/index.ts"
+CTX_MJS="${SCRIPT_PATH%/*}/ctx.mjs"
+
+if { [ "${LEAF_CTX_USE_SRC:-}" = "1" ] || [ "${LEAF_CTX_USE_SRC:-}" = "true" ]; } && [ -f "$SRC_ENTRY" ]; then
+  ENTRY="$SRC_ENTRY"
+elif [ -f "$BUNDLE_ENTRY" ] && [ ! -e "$REPO_ROOT/.git" ]; then
+  # Immutable release directory (no .git): run prebuilt bundle directly with zero mtime walk.
+  ENTRY="$BUNDLE_ENTRY"
+elif [ -f "$BUNDLE_ENTRY" ] && [ -f "$CTX_MJS" ]; then
+  # Dev git checkout/worktree: bin/ctx.mjs checks the bundle inputs before selecting bundle or source.
+  ENTRY="$CTX_MJS"
+elif [ -f "$SRC_ENTRY" ]; then
+  ENTRY="$SRC_ENTRY"
+elif [ -f "$DIST_ENTRY" ]; then
+  ENTRY="$DIST_ENTRY"
+else
+  ENTRY="$SRC_ENTRY"
+fi
+
+if [ -n "${LEAF_NODE_BIN:-}" ]; then
+  NODE_BIN="${LEAF_NODE_BIN}"
+  if [ ! -f "$NODE_BIN" ] || [ ! -x "$NODE_BIN" ]; then
+    printf 'ctx: LEAF_NODE_BIN is not executable: %s\n' "$NODE_BIN" >&2
+    exit 127
+  fi
+elif [ -x "${SCRIPT_PATH%/*}/../node/bin/node" ]; then
+  # Release resources are self-contained. Prefer the bundled Node 24 even when
+  # the host PATH has an older Node or no Node at all.
+  NODE_BIN="${SCRIPT_PATH%/*}/../node/bin/node"
+elif NODE_BIN="$(command -v node 2>/dev/null)" && [ -n "$NODE_BIN" ]; then
+  :
+elif [ -x "/opt/homebrew/opt/node@24/bin/node" ]; then
+  NODE_BIN="/opt/homebrew/opt/node@24/bin/node"
+elif [ -x "/usr/local/opt/node@24/bin/node" ]; then
+  NODE_BIN="/usr/local/opt/node@24/bin/node"
+elif [ -x "/opt/homebrew/bin/node" ]; then
+  NODE_BIN="/opt/homebrew/bin/node"
+elif [ -x "/usr/local/bin/node" ]; then
+  NODE_BIN="/usr/local/bin/node"
+else
+  printf 'ctx: node (>=24) not found in PATH (set LEAF_NODE_BIN or install Node.js 24+)\n' >&2
+  exit 127
+fi
+
+# User-private V8 compile cache only (never use predictable shared /tmp or $TMPDIR paths).
+if [ -z "${NODE_COMPILE_CACHE:-}" ] && [ -z "${NODE_DISABLE_COMPILE_CACHE:-}" ]; then
+  _leaf_cache_parent=""
+  if [ -n "${XDG_CACHE_HOME:-}" ]; then
+    case "$XDG_CACHE_HOME" in
+      /*)
+        if [ ! -e "$XDG_CACHE_HOME" ] && [ ! -L "$XDG_CACHE_HOME" ]; then
+          (umask 077 && mkdir -m 0700 -p "$XDG_CACHE_HOME") 2>/dev/null || true
+        fi
+        if [ -d "$XDG_CACHE_HOME" ] && [ ! -L "$XDG_CACHE_HOME" ] && [ -w "$XDG_CACHE_HOME" ]; then
+          _leaf_cache_parent="$XDG_CACHE_HOME"
+        fi
+        ;;
+    esac
+  elif [ -n "${HOME:-}" ] && [ -d "$HOME" ] && [ ! -L "$HOME" ]; then
+    if [ ! -L "$HOME/.cache" ]; then
+      if [ -d "$HOME/.cache" ] && [ -w "$HOME/.cache" ]; then
+        _leaf_cache_parent="$HOME/.cache"
+      elif [ ! -e "$HOME/.cache" ] && [ -w "$HOME" ]; then
+        (umask 077 && mkdir -m 0700 -p "$HOME/.cache") 2>/dev/null || true
+        if [ -d "$HOME/.cache" ] && [ ! -L "$HOME/.cache" ] && [ -w "$HOME/.cache" ]; then
+          _leaf_cache_parent="$HOME/.cache"
+        fi
+      fi
+    fi
+  fi
+  if [ -z "$_leaf_cache_parent" ] && [ -z "${XDG_CACHE_HOME:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    if [ -d "$XDG_RUNTIME_DIR" ] && [ ! -L "$XDG_RUNTIME_DIR" ] && [ -w "$XDG_RUNTIME_DIR" ]; then
+      _leaf_cache_parent="$XDG_RUNTIME_DIR"
+    fi
+  fi
+  if [ -n "$_leaf_cache_parent" ]; then
+    _leaf_cache_dir="${_leaf_cache_parent}/leaf-v8-cache"
+    if [ ! -L "$_leaf_cache_dir" ]; then
+      if [ ! -e "$_leaf_cache_dir" ]; then
+        (umask 077 && mkdir -m 0700 -p "$_leaf_cache_dir") 2>/dev/null || true
+      fi
+      if [ -d "$_leaf_cache_dir" ] && [ ! -L "$_leaf_cache_dir" ] && [ -w "$_leaf_cache_dir" ]; then
+        export NODE_COMPILE_CACHE="$_leaf_cache_dir"
+      fi
+    fi
+  fi
+fi
+
+exec "$NODE_BIN" "$ENTRY" "$@"

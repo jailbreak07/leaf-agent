@@ -1,0 +1,9 @@
+{
+  "name": "tool42",
+  "kind": "tool",
+  "text": "[tool42 output expired]",
+  "expired": true,
+  "from": 0,
+  "next": null,
+  "total": 28
+}

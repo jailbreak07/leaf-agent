@@ -1,0 +1,100 @@
+{
+  "name": "leaf-agent",
+  "version": "0.1.5",
+  "description": "Local-first parallel AI engineering workbench for coding, deep research, and multi-task execution.",
+  "license": "Apache-2.0",
+  "author": "Leaf Agent Team <team@leafagent.app>",
+  "homepage": "https://leafagent.app",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jailbreak07/leaf-agent.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jailbreak07/leaf-agent/issues"
+  },
+  "keywords": [
+    "ai",
+    "agent",
+    "coding-assistant",
+    "local-first",
+    "parallel-agents",
+    "git-worktree",
+    "cli",
+    "developer-tools"
+  ],
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "bin": {
+    "leaf": "./packages/cli/bin/leaf.mjs",
+    "leaf-agent": "./packages/cli/bin/leaf-agent.mjs",
+    "ctx": "./packages/cli/bin/ctx.mjs"
+  },
+  "files": [
+    "packages/*/package.json",
+    "packages/*/leaf-plugin.json",
+    "packages/*/bin/*",
+    "packages/*/dist/**/*.js",
+    "packages/runner/prompts/",
+    "packages/gateway/assets/",
+    "apps/console/dist/**/*",
+    "!apps/console/README.md",
+    "skills/",
+    "!skills/discovery/examples.md",
+    "!skills/.optional/**",
+    "docs/*.md",
+    ".github/SECURITY.md",
+    ".github/CONTRIBUTING.md",
+    "./README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24.15.0",
+    "npm": ">=10.0.0"
+  },
+  "dependencies": {
+    "@botiverse/oar": "^0.153.0",
+    "@silvia-odwyer/photon-node": "0.3.4",
+    "@imagemagick/magick-wasm": "0.0.47",
+    "@jsquash/webp": "1.5.0",
+    "marked": "18.0.11",
+    "undici": "8.14.1"
+  },
+  "optionalDependencies": {
+    "@earendil-works/pi-ai": "^1.4.0"
+  },
+  "scripts": {
+    "dev": "node ./packages/cli/bin/leaf.mjs up",
+    "dev:console": "npm --prefix apps/console run dev",
+    "start": "node ./packages/cli/bin/leaf.mjs up",
+    "build:dist": "node scripts/build-dist.mjs",
+    "build:console": "node scripts/build-console.mjs",
+    "build": "npm run build:console && npm run build:dist",
+    "check:dist": "node scripts/check-dist.mjs",
+    "prepack": "npm run build 1>&2",
+    "check:arch": "node scripts/run-ratchets.mjs",
+    "typecheck:packages": "tsc -p tsconfig.packages.json",
+    "typecheck": "npm run typecheck:packages && npm --prefix apps/console run typecheck && npm --prefix apps/desktop run typecheck:strict",
+    "lint": "npm --prefix apps/console run lint",
+    "test": "node scripts/run-tests.mjs --all",
+    "test:core": "node scripts/run-tests.mjs --core",
+    "test:harness": "node scripts/run-tests.mjs --harness",
+    "test:packaging": "npm run build && node scripts/run-tests.mjs test/packaging/*.test.ts",
+    "test:e2e:console": "node apps/console/e2e/run-e2e.mjs",
+    "test:ratchets": "npm run check:arch",
+    "loc": "node test/ratchets/loc-report.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.25.12",
+    "typescript": "^5.8.3"
+  },
+  "overrides": {
+    "undici": "8.14.1",
+    "@botiverse/bottega": {
+      "undici": "7.30.5"
+    }
+  }
+}

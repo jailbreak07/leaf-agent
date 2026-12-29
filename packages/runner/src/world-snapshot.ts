@@ -1,0 +1,1078 @@
+// Deterministic, zero-wall-clock <world> live runtime snapshot builder.
+// Enforces prompt snapshot visibility:
+// - NEVER exposes raw inbox seq, drained_at, owner_exposed_at, last_read_seq, manual_unread,
+//   starred, console_seen_at, or notify_at.
+// - Preserves trusted sender identity (`from`) and stable request refs (`Q1`, `Q2`, ...).
+// - XML-escapes all untrusted text and attributes.
+// - Injected strictly AFTER the stable <leaf-system-context> + <compact-handoff> prefix
+//   so high-frequency <world> mutations NEVER invalidate KV prefix cache.
+
+import crypto from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  DEFAULT_WORLD_READY_TODO_LIMIT,
+  queryRootCapacitySnapshot,
+  readEffectiveCapacityFromDb,
+  type RootCapacitySnapshot,
+} from '../../kernel/src/index.ts';
+import {
+  currentDiscoverySelection, readDiscoveryProjects, AUTOPILOT_CONTINUOUS, activeAutopilotRound, autopilotDirection, readAutopilotDiscovery, readAutopilotUntil,
+  VISIBLE_TIMER_SQL, nonCancelledInboxSqlPredicate, queryRunningRetries, safeParseJson,
+} from '../../store/src/index.ts';
+import { buildCapabilitySections, type WorldRuntimeContext } from './world-capabilities.ts';
+import { escapeXmlAttr } from './pi-core/embed.ts';
+import { asObj } from './runner-primitives.ts';
+import type { ActorRecord, ReadOnlyLocalStore } from './store-ro.ts';
+
+export interface WorldBackgroundCommandItem {
+  taskId: string;
+  status: string;
+  command: string;
+  startedAt?: number;
+  finishedAt?: number | null;
+  actorId?: string | null;
+}
+
+export type WorldBackgroundCommandsState =
+  | { status: 'ok'; tasks: readonly WorldBackgroundCommandItem[] }
+  | { status: 'unavailable'; reason?: string };
+
+export const DEFAULT_WORLD_WARM_IDLE_WINDOW_MS = 30 * 60 * 1000;
+export const DEFAULT_WORLD_MAX_WARM_IDLE_WORKERS = 6;
+export const DEFAULT_WORLD_RECENT_FINISHED_WINDOW_MS = 15 * 60 * 1000;
+export const DEFAULT_WORLD_MAX_RECENT_FINISHED_WORKERS = 4;
+
+export interface BuildWorldSnapshotOptions {
+  runtime?: WorldRuntimeContext;
+  maxOpenRequests?: number;
+  maxWorkers?: number;
+  maxWarmIdleWorkers?: number;
+  warmIdleWindowMs?: number;
+  maxRecentFinished?: number;
+  recentFinishedWindowMs?: number;
+  maxWaits?: number;
+  maxScheduledMessages?: number;
+  maxPeriodicCommands?: number;
+  maxBackgroundCommands?: number;
+  maxBackgroundCommandsChars?: number;
+  maxCommandChars?: number;
+  maxSummaryChars?: number;
+  nowMs?: number;
+  backgroundCommands?: WorldBackgroundCommandsState;
+}
+
+export interface WorldSnapshotResult {
+  block: string | null;
+  /** Change-detection digest covering BOTH rendered XML and any truncated overflow items. */
+  digest: string | null;
+  /** Total active registered waits for this actor (including any truncated beyond maxWaits). */
+  activeWaitsCount: number;
+  /** Total pending future scheduled messages involving this actor (including any truncated). */
+  scheduledMessagesCount: number;
+  /** Total live execd background commands for this actor (including any truncated). */
+  liveBackgroundCommandsCount: number;
+  /** True when execd background command lookup was attempted and failed/unavailable. */
+  backgroundCommandsUnavailable: boolean;
+}
+
+const WORLD_SECTION_BUDGET = 32768 - 128;
+
+function cleanXml(raw: string): string {
+  return raw.replace(/[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu, '');
+}
+
+function worldAttr(value: unknown): string {
+  return escapeXmlAttr(cleanXml(truncateClean(String(value ?? ''), 100)));
+}
+
+function escapeXmlText(raw: string): string {
+  return cleanXml(raw)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function truncateClean(raw: string, maxChars: number): string {
+  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  if (cleaned.length <= maxChars) return cleaned;
+  return `${cleaned.slice(0, Math.max(1, maxChars - 1))}…`;
+}
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+function pad3(n: number): string {
+  if (n < 10) return `00${n}`;
+  if (n < 100) return `0${n}`;
+  return String(n);
+}
+
+function pad4(n: number): string {
+  if (n < 0) return `-${String(-n).padStart(4, '0')}`;
+  return String(n).padStart(4, '0');
+}
+
+/**
+ * Pure integer Gregorian UTC ISO-8601 formatter (`YYYY-MM-DDTHH:MM:SSZ` or `.sssZ`).
+ * Uses zero wall-clock or JS time APIs so `world-snapshot.ts` remains 100% deterministic.
+ */
+export function formatEpochMsUtc(epochMs: number): string {
+  const totalMs = Math.trunc(epochMs);
+  const msInDay = 86_400_000;
+  const days = Math.floor(totalMs / msInDay);
+  const remDayMs = totalMs - days * msInDay;
+  const hour = Math.floor(remDayMs / 3_600_000);
+  const remHourMs = remDayMs - hour * 3_600_000;
+  const minute = Math.floor(remHourMs / 60_000);
+  const remMinMs = remHourMs - minute * 60_000;
+  const second = Math.floor(remMinMs / 1_000);
+  const millis = remMinMs - second * 1_000;
+
+  // Howard Hinnant civil_from_days (days since 1970-01-01 -> proleptic Gregorian Y-M-D)
+  const z = days + 719_468;
+  const era = Math.floor((z >= 0 ? z : z - 146_096) / 146_097);
+  const doe = z - era * 146_097;
+  const yoe = Math.floor(
+    (doe - Math.floor(doe / 1_460) + Math.floor(doe / 36_524) - Math.floor(doe / 146_096)) / 365,
+  );
+  let year = yoe + era * 400;
+  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  const mp = Math.floor((5 * doy + 2) / 153);
+  const day = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  const month = mp + (mp < 10 ? 3 : -9);
+  if (month <= 2) year += 1;
+
+  const base = `${pad4(year)}-${pad2(month)}-${pad2(day)}T${pad2(hour)}:${pad2(minute)}:${pad2(second)}`;
+  return millis > 0 ? `${base}.${pad3(millis)}Z` : `${base}Z`;
+}
+
+function formatScheduledInterval(everyMs: number): string {
+  const ms = Math.max(1, Math.trunc(everyMs));
+  if (ms % 3_600_000 === 0) return `every ${ms / 3_600_000}h`;
+  if (ms % 60_000 === 0) return `every ${ms / 60_000}m`;
+  if (ms % 1_000 === 0) return `every ${ms / 1_000}s`;
+  return `every ${ms}ms`;
+}
+
+const WORLD_ISSUE_ID_RE = /^I\d+$/i;
+
+function parseScheduledInboxRow(rawPayload: string | null | undefined, refId: string | null | undefined, dedupKey: string | null | undefined): {
+  summary: string;
+  issueId: string | null;
+  key: string | null;
+  every: string | null;
+} {
+  const obj = typeof rawPayload === 'string' && rawPayload.trim().startsWith('{')
+    ? asObj(safeParseJson(rawPayload))
+    : null;
+  const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  const summary =
+    str(obj?.text) ??
+    str(obj?.body) ??
+    str(obj?.goal) ??
+    str(obj?.message) ??
+    '';
+  const issueCandidates = [str(obj?.issueId), str(obj?.issue), str(refId)];
+  const issueId = issueCandidates.find((c) => Boolean(c && WORLD_ISSUE_ID_RE.test(c))) ?? null;
+  const key = str(obj?.key) ?? str(obj?.scheduleKey) ?? str(dedupKey);
+  let every: string | null = null;
+  const sched =
+    obj?._schedule && typeof obj._schedule === 'object' && !Array.isArray(obj._schedule)
+      ? (obj._schedule as Record<string, unknown>)
+      : null;
+  if (sched) {
+    const rawSpec = str(sched.raw);
+    if (rawSpec) {
+      every = rawSpec;
+    } else if (typeof sched.everyMs === 'number' && Number.isFinite(sched.everyMs) && sched.everyMs > 0) {
+      every = formatScheduledInterval(sched.everyMs);
+    }
+  }
+  return { summary, issueId, key, every };
+}
+
+function tableExists(db: DatabaseSync, name: string): boolean {
+  try {
+    return Boolean(
+      db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1`).get(name),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function parseWorkspaceInfo(rawJson: string | null | undefined): {
+  branch: string | null;
+  hasActiveWorktree: boolean;
+} {
+  const parsed = asObj(safeParseJson(rawJson));
+  if (!parsed) return { branch: null, hasActiveWorktree: false };
+  const branch =
+    typeof parsed.branch === 'string' && parsed.branch.trim() ? parsed.branch.trim() : null;
+  const isWorktreeKind = parsed.kind === 'worktree';
+  const isLegacyBranch = parsed.kind === undefined && branch !== null;
+  const hasActiveWorktree = isWorktreeKind || isLegacyBranch;
+  return { branch: hasActiveWorktree ? branch : null, hasActiveWorktree };
+}
+
+/**
+ * Builds a deterministic `<world>` XML block reflecting authoritative live kernel state
+ * for `actor`: bound `<issue>`, `<open_owner_requests>`, child/project `<workers>`, and
+ * active `<waits>`. Returns `null` when no live world entries apply.
+ */
+export function buildWorldSnapshotWithDigest(
+  store: Pick<ReadOnlyLocalStore, 'db'> | null | undefined,
+  actor: Pick<ActorRecord, 'id' | 'kind' | 'projectId' | 'issueId'> & {
+    issueIds?: readonly string[] | null;
+    workDir?: string | null;
+    model?: string | null;
+  },
+  opts: BuildWorldSnapshotOptions = {},
+): WorldSnapshotResult {
+  const db = store?.db;
+  const hasDb = Boolean(db && typeof db.prepare === 'function');
+  if (!hasDb && !opts.backgroundCommands) {
+    return {
+      block: null,
+      digest: null,
+      activeWaitsCount: 0,
+      scheduledMessagesCount: 0,
+      liveBackgroundCommandsCount: 0,
+      backgroundCommandsUnavailable: false,
+    };
+  }
+
+  const maxOpenRequests = Math.max(1, opts.maxOpenRequests ?? 20);
+  const maxWarmIdleWorkers = Math.max(
+    0,
+    opts.maxWarmIdleWorkers ?? DEFAULT_WORLD_MAX_WARM_IDLE_WORKERS,
+  );
+  const warmIdleWindowMs = Math.max(0, opts.warmIdleWindowMs ?? DEFAULT_WORLD_WARM_IDLE_WINDOW_MS);
+  const maxRecentFinished = Math.max(
+    0,
+    opts.maxRecentFinished ?? DEFAULT_WORLD_MAX_RECENT_FINISHED_WORKERS,
+  );
+  const recentFinishedWindowMs = Math.max(
+    0,
+    opts.recentFinishedWindowMs ?? DEFAULT_WORLD_RECENT_FINISHED_WINDOW_MS,
+  );
+  const maxWaits = Math.max(1, opts.maxWaits ?? 20);
+  const maxScheduledMessages = Math.max(1, opts.maxScheduledMessages ?? 12);
+  const maxPeriodicCommands = Math.max(1, opts.maxPeriodicCommands ?? 12);
+  const maxBackgroundCommands = Math.max(1, opts.maxBackgroundCommands ?? 8);
+  const maxBackgroundCommandsChars = Math.max(128, opts.maxBackgroundCommandsChars ?? 1_200);
+  const maxSummaryChars = Math.max(32, opts.maxSummaryChars ?? 160);
+  const maxCommandChars = Math.max(24, opts.maxCommandChars ?? Math.min(maxSummaryChars, 120));
+  const explicitNowMs =
+    typeof opts.nowMs === 'number' && Number.isFinite(opts.nowMs) ? Math.trunc(opts.nowMs) : null;
+
+  const sections: string[] = [];
+  // The kernel removes expired leases on timer delivery. Never sample the
+  // wall clock or expose a changing countdown in a model snapshot.
+  if (db && hasDb && actor.kind === 'root' && tableExists(db, 'kernel_meta')) {
+    const until = readAutopilotUntil(db, explicitNowMs ?? 0);
+    const allowDiscovery = readAutopilotDiscovery(db, until);
+    const once = !until && activeAutopilotRound(db);
+    const projects = readDiscoveryProjects(db, actor.id);
+    const selected = projects && currentDiscoverySelection(projects);
+    const coldstart = Boolean(!until && !once && projects?.seq && (() => {
+      try {
+        return db.prepare(`SELECT 1 FROM inbox i
+          WHERE i.seq = ? AND i.target_actor_id = ? AND (i.drained_at IS NULL OR EXISTS (
+            SELECT 1 FROM turn_attempt_inbox b JOIN turn_attempts t USING(actor_id, attempt_id)
+            WHERE b.actor_id = i.target_actor_id AND b.inbox_seq = i.seq AND t.status = 'running'
+          )) LIMIT 1`).get(projects.seq, actor.id);
+      } catch {
+        return false;
+      }
+    })());
+    if (projects?.turn?.reads && projects.workspace === actor.workDir) {
+      sections.push(`  <discovery_projects access="read-only">${escapeXmlText(JSON.stringify(projects.turn.reads))}</discovery_projects>`,
+        '  Use absolute paths for read and project cwd for git status --short. Create separate issues with the project directory name in each title. Delegate clean repos separately with explicit --work-dir and --worktree. Preserve dirty trees.');
+    } else if (selected && selected === actor.workDir) {
+      sections.push(`  <selected_project>${escapeXmlText(selected)}</selected_project>`,
+        '  Use this directory for the requested project. Check git status --short before delegating. Preserve local changes and work serially in place on dirty trees. Only use --worktree on clean repositories with explicit --work-dir.');
+    } else if ((once || allowDiscovery || coldstart) && projects?.roots.length && !projects.turn && !projects.selected && projects.workspace === actor.workDir) {
+      sections.push(`  <discovery_projects access="read-only">${escapeXmlText(JSON.stringify(projects.roots))}</discovery_projects>`,
+        '  Authorized for read-only inspection (direct tools or read-only discovery workers with explicit --work-dir). Do not modify project files before the Owner selects a project or approves changes, and keep most candidate issues in todo so the board does not imply unapproved work is already running.');
+    }
+    if (until) {
+      const mode = until === AUTOPILOT_CONTINUOUS ? 'continuous' : 'timed';
+      sections.push(`  <autopilot mode="${mode}" discovery="${allowDiscovery ? 'on' : 'off'}">${autopilotDirection(mode, allowDiscovery)}</autopilot>`);
+    } else if (once) {
+      // Only the kickoff authorizes dispatch. Reports and concurrent Owner
+      // messages must not start another wave while the round is in flight.
+      sections.push('  <autopilot mode="once">Owner authorized one round of proactive work and Discovery. Start only on the autopilot_once event. Collect results, report in main chat and stop.</autopilot>');
+    }
+  }
+  const overflowDigestParts: string[] = [];
+  let activeWaitsCount = 0;
+  let scheduledMessagesCount = 0;
+  let liveBackgroundCommandsCount = 0;
+  let backgroundCommandsUnavailable = false;
+
+  // 1. Actor's bound issue(s) (if any — primary issueId plus any secondary actor_issues bindings)
+  const boundIssueIds: string[] = [];
+  if (hasDb) {
+    const seenBoundIssues = new Set<string>();
+    const pushBoundIssue = (raw: string | null | undefined): void => {
+      const trimmed = typeof raw === 'string' ? raw.trim() : '';
+      if (trimmed && !seenBoundIssues.has(trimmed)) {
+        seenBoundIssues.add(trimmed);
+        boundIssueIds.push(trimmed);
+      }
+    };
+    pushBoundIssue(actor.issueId);
+    if (Array.isArray(actor.issueIds)) {
+      for (const raw of actor.issueIds) pushBoundIssue(raw);
+    }
+    if (tableExists(db!, 'actor_issues')) {
+      try {
+        const extraRows = db!
+          .prepare(
+            `SELECT issue_id FROM actor_issues
+             WHERE actor_id = ?
+             ORDER BY created_at ASC, issue_id ASC`,
+          )
+          .all(actor.id) as Array<{ issue_id: string | null }>;
+        for (const r of extraRows) pushBoundIssue(r.issue_id);
+      } catch {
+        // ignore if actor_issues unavailable
+      }
+    }
+    if (boundIssueIds.length > 0) {
+      try {
+        const stmtSelectBoundIssue = db!.prepare(
+          `SELECT id, title, status, assignee_id, CASE WHEN defer_until=-1 OR defer_until > COALESCE(?,unixepoch('subsec')*1000) THEN defer_until END AS defer_until
+           FROM issues
+           WHERE id = ?
+           LIMIT 1`,
+        );
+        for (const boundId of boundIssueIds) {
+          const issueRow = stmtSelectBoundIssue.get(explicitNowMs, boundId) as
+            | {
+                id: string;
+                title: string;
+                status: string;
+                assignee_id: string | null;
+                defer_until: number | null;
+              }
+            | undefined;
+          if (issueRow) {
+            const attrs = [
+              `id="${worldAttr(issueRow.id)}"`,
+              `status="${worldAttr(issueRow.status)}"`,
+              ...(issueRow.assignee_id ? [`assignee="${worldAttr(issueRow.assignee_id)}"`] : []),
+              ...(issueRow.defer_until !== null && issueRow.defer_until !== undefined
+                ? [`deferred="true"`]
+                : []),
+            ].join(' ');
+            const titleText = escapeXmlText(truncateClean(issueRow.title, Math.min(maxSummaryChars, 512)));
+            sections.push(`  <issue ${attrs}>${titleText}</issue>`);
+          }
+        }
+      } catch {
+        // ignore if issues table unavailable
+      }
+    }
+  }
+
+  // Only the root coordinator owns the global backlog. Count and bind in one SQLite snapshot.
+  let rootCapacitySnap: RootCapacitySnapshot | null = null;
+  if (hasDb && actor.kind === 'root' && tableExists(db!, 'issues')) {
+    try {
+      rootCapacitySnap = queryRootCapacitySnapshot(db!, {
+        rootId: actor.id,
+        nowMs: explicitNowMs,
+        readyTodoLimit: DEFAULT_WORLD_READY_TODO_LIMIT,
+        doingLimit: 30,
+      });
+      const {
+        doingCount,
+        readyTodoCount,
+        blockedTodoCount,
+        deferredCount,
+        readyTodos,
+        doingIssues,
+      } = rootCapacitySnap;
+      if (doingCount || readyTodoCount || blockedTodoCount || deferredCount) {
+        const items: string[] = [];
+        let remaining = 12000;
+        let renderedReadyCount = 0;
+        for (const row of readyTodos) {
+          const title = escapeXmlText(truncateClean(String(row.title), Math.min(maxSummaryChars, 160)));
+          const item = `    <ready_todo id="${worldAttr(row.id)}" priority="${row.priority}">${title}</ready_todo>`;
+          remaining -= item.length + 1;
+          if (remaining < 0) break;
+          items.push(item);
+          renderedReadyCount += 1;
+        }
+        let renderedDoingCount = 0;
+        if (remaining >= 0) {
+          for (const row of doingIssues) {
+            const title = escapeXmlText(truncateClean(String(row.title), Math.min(maxSummaryChars, 160)));
+            const item = `    <doing id="${worldAttr(row.id)}" priority="${row.priority}" assignee="${worldAttr(row.assigneeId)}" workers="${worldAttr(row.workers)}">${title}</doing>`;
+            remaining -= item.length + 1;
+            if (remaining < 0) break;
+            items.push(item);
+            renderedDoingCount += 1;
+          }
+        }
+        const omitted = (readyTodoCount - renderedReadyCount) + (doingCount - renderedDoingCount);
+        const backlogTotal = doingCount + readyTodoCount;
+        const hint =
+          omitted > 0
+            ? ` truncated="${omitted}" hint="ctx issue list --backlog --limit 500 --page 1" pages="${Math.max(1, Math.ceil(backlogTotal / 500))}"`
+            : '';
+        sections.push(
+          [
+            `  <active_issues doing="${doingCount}" ready_todo="${readyTodoCount}" blocked_todo="${blockedTodoCount}" deferred="${deferredCount}"${hint}>`,
+            ...items,
+            '  </active_issues>',
+          ].join('\n'),
+        );
+      }
+    } catch {
+      sections.push('  <active_issues unavailable="true" />');
+    }
+  }
+
+  // 2. Open Owner requests (stable [Q1] refs, NO raw inbox seq; delivered/non-cancelled gate; overflow observability)
+  if (hasDb && tableExists(db!, 'owner_requests')) {
+    try {
+      const hasInbox = tableExists(db!, 'inbox');
+      const inboxJoinSql = hasInbox ? 'LEFT JOIN inbox ib ON ib.seq = r.inbox_seq' : '';
+      const deliveredWhereSql = hasInbox
+        ? `AND (ib.seq IS NULL OR (ib.deliver_at <= COALESCE(?, CAST(unixepoch('subsec') * 1000 AS INTEGER)) AND ${nonCancelledInboxSqlPredicate('ib')}))`
+        : '';
+      const timeParams: Array<string | number | null> = hasInbox ? [explicitNowMs] : [];
+
+      let whereScopeSql = '';
+      let scopeParams: Array<string | number> = [];
+      let skipQuery = false;
+      if (actor.kind === 'worker') {
+        if (boundIssueIds.length === 1) {
+          whereScopeSql = 'AND r.issue_id = ?';
+          scopeParams = [boundIssueIds[0]!];
+        } else if (boundIssueIds.length > 1) {
+          whereScopeSql = 'AND r.issue_id IN (SELECT value FROM json_each(?))';
+          scopeParams = [JSON.stringify(boundIssueIds)];
+        } else {
+          skipQuery = true;
+        }
+      }
+
+      if (!skipQuery) {
+        const baseFromWhere = `
+          FROM owner_requests r
+          JOIN issues i ON i.id = r.issue_id
+          ${inboxJoinSql}
+          WHERE r.resolved_at IS NULL
+            AND i.status NOT IN ('done', 'cancelled')
+            ${deliveredWhereSql}
+            ${whereScopeSql}
+        `;
+        const allReqRows = db!
+          .prepare(
+            `SELECT r.issue_id, r.request_num, r.sender_id, r.summary
+             ${baseFromWhere}
+             ORDER BY r.issue_id ASC, r.request_num ASC`,
+          )
+          .all(...timeParams, ...scopeParams) as Array<{
+          issue_id: string;
+          request_num: number;
+          sender_id: string;
+          summary: string;
+        }>;
+        const totalOpenReqs = allReqRows.length;
+        if (totalOpenReqs > 0) {
+          // Reserve the header, closing tag and recovery query before fitting whole
+          // escaped requests. Later sections may be dropped, never the pending count.
+          let remaining = WORLD_SECTION_BUDGET - 384 - sections.reduce((n, section) => n + section.length + 1, 0);
+          const lines: string[] = [];
+          for (const r of allReqRows.slice(0, maxOpenRequests)) {
+            const summary = escapeXmlText(truncateClean(r.summary ?? '', Math.min(maxSummaryChars, 512)));
+            const line = `    <request issue="${worldAttr(r.issue_id)}" ref="Q${Number(r.request_num)}" from="${worldAttr(r.sender_id)}">${summary}</request>`;
+            remaining -= line.length + 1;
+            if (remaining < 0) break;
+            lines.push(line);
+          }
+          const truncatedReqs = totalOpenReqs - lines.length;
+          if (truncatedReqs > 0) {
+            overflowDigestParts.push(
+              `req_overflow:${allReqRows
+                .slice(lines.length)
+                .map((r) => `${r.issue_id}:Q${Number(r.request_num)}:${r.sender_id}:${truncateClean(r.summary ?? '', maxSummaryChars)}`)
+                .join('|')}`,
+            );
+            lines.push(`    <more total="${totalOpenReqs}" hint="ctx sql 'SELECT issue_id, request_num FROM owner_requests WHERE resolved_at IS NULL ORDER BY issue_id, request_num'" />`);
+          }
+          const openTag = truncatedReqs > 0
+            ? `  <open_owner_requests truncated="${truncatedReqs}">`
+            : '  <open_owner_requests>';
+          sections.push([openTag, ...lines, '  </open_owner_requests>'].join('\n'));
+        }
+      }
+    } catch {
+      sections.push('  <open_owner_requests unavailable="true" />');
+    }
+  }
+
+  if (db && hasDb && actor.kind === 'root') {
+    try {
+      sections.push(...buildCapabilitySections(db, opts.runtime, actor, rootCapacitySnap?.runnerSlots ?? null,
+        worldAttr, explicitNowMs ?? undefined));
+    } catch { /* Unreadable settings must not imply authorization. */ }
+  }
+
+  // 3. Child / project workers:
+  //    - Order by recency (`updated_at DESC, id ASC`) rather than arbitrary `id ASC`.
+  //    - Prefer held, waiting and unmerged workers under the XML budget.
+  //    - Keep worktree-less `idle` workers only within the 30m warm-reuse window (up to 6).
+  //    - Keep recently finished (`exited`/`closed`/`killed`) workers only within 15m (up to 4) for post-compact visibility.
+  //    - Drop stale historical `idle`/`closed`/`killed`/`exited` rows completely and NEVER hash invisible
+  //      overflow/historical workers into `digest` so background GC never triggers fake `<world>` re-injection.
+  const shownWorkerIds = new Set<string>();
+  if (hasDb && actor.kind === 'root') {
+    try {
+      const capSnap =
+        rootCapacitySnap ??
+        (() => {
+          try {
+            return queryRootCapacitySnapshot(db!, {
+              rootId: actor.id,
+              nowMs: explicitNowMs,
+              readyTodoLimit: 0,
+              doingLimit: 0,
+            });
+          } catch {
+            return null;
+          }
+        })();
+      const effectiveCapacity =
+        capSnap !== null ? capSnap.effectiveCapacity : readEffectiveCapacityFromDb(db!).effectiveCapacity;
+      const busyDirectWorkerIds = capSnap?.busyDirectWorkerIds ?? new Set<string>();
+
+      const nowRow = db!
+        .prepare(`SELECT COALESCE(?, CAST(unixepoch('subsec') * 1000 AS INTEGER)) AS now_ms`)
+        .get(explicitNowMs) as { now_ms: number } | undefined;
+      const effectiveNowMs = Number(nowRow?.now_ms ?? 0);
+      const warmIdleCutoffMs = effectiveNowMs - warmIdleWindowMs;
+      const recentFinishedCutoffMs = effectiveNowMs - recentFinishedWindowMs;
+      const minWindowCutoffMs = Math.min(warmIdleCutoffMs, recentFinishedCutoffMs);
+
+      const hasActorWaits = tableExists(db!, 'actor_waits');
+      const waitedWorkerIds = new Set<string>();
+      if (hasActorWaits) {
+        const waitedRows = db!
+          .prepare(
+            `SELECT target_id FROM actor_waits
+             WHERE actor_id = ? AND status = 'waiting' AND wait_kind = 'agent' AND target_id IS NOT NULL`,
+          )
+          .all(actor.id) as Array<{ target_id: string }>;
+        for (const r of waitedRows) {
+          if (r.target_id) waitedWorkerIds.add(r.target_id);
+        }
+      }
+
+      const hasWaitedWorkers = waitedWorkerIds.size > 0;
+      const waitedExistsSql = hasWaitedWorkers ? `OR id IN (SELECT value FROM json_each(?))` : '';
+      const hasBusyDirect = busyDirectWorkerIds.size > 0;
+      const busyExistsSql = hasBusyDirect ? `OR id IN (SELECT value FROM json_each(?))` : '';
+      const workerQueryParams: Array<string | number> = [actor.id, minWindowCutoffMs];
+      if (hasWaitedWorkers) workerQueryParams.push(JSON.stringify([...waitedWorkerIds]));
+      if (hasBusyDirect) workerQueryParams.push(JSON.stringify([...busyDirectWorkerIds]));
+
+      const candidateWorkerRows = db!
+        .prepare(
+          `SELECT id, name, status, issue_id, workspace_json, updated_at
+           FROM actors
+           WHERE kind = 'worker' AND parent_id = ?
+             AND (
+               status IN ('running', 'waiting', 'held')
+               OR updated_at >= ?
+               OR (
+                 status NOT IN ('killed', 'closed')
+                 AND workspace_json IS NOT NULL
+                 AND json_valid(workspace_json)
+                 AND (
+                   json_extract(workspace_json, '$.kind') = 'worktree'
+                   OR (
+                     json_extract(workspace_json, '$.kind') IS NULL
+                     AND typeof(json_extract(workspace_json, '$.branch')) = 'text'
+                     AND trim(json_extract(workspace_json, '$.branch')) != ''
+                   )
+                 )
+               )
+               ${waitedExistsSql}
+               ${busyExistsSql}
+             )
+           ORDER BY updated_at DESC, id ASC`,
+        )
+        .all(...workerQueryParams) as Array<{
+        id: string;
+        name: string;
+        status: string;
+        issue_id: string | null;
+        workspace_json: string | null;
+        updated_at: number;
+      }>;
+
+      type RenderWorkerEntry = {
+        row: (typeof candidateWorkerRows)[number];
+        branch: string | null;
+        waiting: boolean;
+      };
+      const runningLive: RenderWorkerEntry[] = [];
+      const otherLive: RenderWorkerEntry[] = [];
+      const warmIdle: RenderWorkerEntry[] = [];
+      const recentFinished: RenderWorkerEntry[] = [];
+
+      for (const w of candidateWorkerRows) {
+        const ws = parseWorkspaceInfo(w.workspace_json);
+        const isWaited = waitedWorkerIds.has(w.id);
+        const isBusy = w.status === 'running' || busyDirectWorkerIds.has(w.id);
+        const isUnmergedWorktree =
+          ws.hasActiveWorktree && w.status !== 'killed' && w.status !== 'closed';
+        if (isBusy && w.status !== 'held') {
+          runningLive.push({ row: w, branch: ws.branch, waiting: isWaited });
+        } else if (
+          w.status === 'waiting' ||
+          w.status === 'held' ||
+          isWaited ||
+          isUnmergedWorktree
+        ) {
+          otherLive.push({ row: w, branch: ws.branch, waiting: isWaited });
+        } else if (w.status === 'idle') {
+          if (w.updated_at >= warmIdleCutoffMs) {
+            warmIdle.push({ row: w, branch: ws.branch, waiting: false });
+          }
+        } else if (w.updated_at >= recentFinishedCutoffMs) {
+          recentFinished.push({ row: w, branch: ws.branch, waiting: false });
+        }
+      }
+
+      const workerStatusRank = (status: string): number => {
+        switch (status) {
+          case 'running':
+            return 0;
+          case 'held':
+            return 1;
+          case 'waiting':
+            return 2;
+          case 'idle':
+            return 3;
+          case 'exited':
+            return 4;
+          case 'killed':
+            return 5;
+          case 'closed':
+            return 6;
+          default:
+            return 7;
+        }
+      };
+      const compareRenderWorkers = (a: RenderWorkerEntry, b: RenderWorkerEntry): number => {
+        const rankDiff = workerStatusRank(a.row.status) - workerStatusRank(b.row.status);
+        if (rankDiff !== 0) return rankDiff;
+        return a.row.id < b.row.id ? -1 : a.row.id > b.row.id ? 1 : 0;
+      };
+
+      const runningCount = Math.max(runningLive.length, busyDirectWorkerIds.size);
+      const selectedWarmIdle = warmIdle.slice(0, maxWarmIdleWorkers);
+      const selectedFinished = recentFinished.slice(0, maxRecentFinished);
+      runningLive.sort(compareRenderWorkers);
+      otherLive.sort(compareRenderWorkers);
+      selectedWarmIdle.sort(compareRenderWorkers);
+      selectedFinished.sort(compareRenderWorkers);
+      // Reserve the bounded projection for actionable work before routine activity.
+      const shownWorkers = [...otherLive, ...selectedFinished, ...runningLive, ...selectedWarmIdle];
+      const truncatedCount =
+        Math.max(0, warmIdle.length - selectedWarmIdle.length) +
+        Math.max(0, recentFinished.length - selectedFinished.length);
+
+      const formatWorkersOpenTag = (extraTruncated = 0, withHint = false, selfClosing = false): string => {
+        const totalTruncated = truncatedCount + extraTruncated;
+        const attrs = [
+          `running="${runningCount}"`,
+          ...(effectiveCapacity !== null ? [`capacity="${effectiveCapacity}"`] : []),
+          ...(totalTruncated > 0 ? [`truncated="${totalTruncated}"`] : []),
+          ...(withHint ? ['hint="ctx ps"'] : []),
+        ].join(' ');
+        return selfClosing ? `  <workers ${attrs} />` : `  <workers ${attrs}>`;
+      };
+
+      if (shownWorkers.length > 0) {
+        const workerBoundIssues = new Map<string, string[]>();
+        if (tableExists(db!, 'actor_issues')) {
+          try {
+            const shownIdsJson = JSON.stringify(shownWorkers.map((e) => e.row.id));
+            const boundRows = db!
+              .prepare(
+                `SELECT actor_id, issue_id FROM actor_issues
+                 WHERE actor_id IN (SELECT value FROM json_each(?))
+                 ORDER BY created_at ASC, issue_id ASC`,
+              )
+              .all(shownIdsJson) as Array<{ actor_id: string; issue_id: string | null }>;
+            for (const row of boundRows) {
+              const issue = row.issue_id?.trim();
+              if (!issue) continue;
+              let list = workerBoundIssues.get(row.actor_id);
+              if (!list) {
+                list = [];
+                workerBoundIssues.set(row.actor_id, list);
+              }
+              if (!list.includes(issue)) list.push(issue);
+            }
+          } catch {
+            // ignore if actor_issues unavailable
+          }
+        }
+        const retries = queryRunningRetries(db!, runningLive.map(e => e.row.id));
+        const lines = [formatWorkersOpenTag()];
+        let remaining = 12000;
+        for (const entry of shownWorkers) {
+          const w = entry.row;
+          const retry = retries.get(w.id);
+          const issueList: string[] = [];
+          const primaryIssue = w.issue_id?.trim();
+          if (primaryIssue) issueList.push(primaryIssue);
+          for (const extra of workerBoundIssues.get(w.id) ?? []) {
+            if (!issueList.includes(extra)) issueList.push(extra);
+          }
+          const issueAttrValue = issueList.length > 0 ? issueList.join(',') : null;
+          const attrs = [
+            `id="${worldAttr(w.id)}"`,
+            `name="${worldAttr(w.name)}"`,
+            `status="${worldAttr(w.status)}"`,
+            ...(issueAttrValue ? [`issue="${worldAttr(issueAttrValue)}"`] : []),
+            ...(entry.branch ? [`branch="${worldAttr(entry.branch)}"`] : []),
+            ...(retry ? [`retry="${retry.attempt}/${retry.maxAttempts}"`, `last_err="${worldAttr(retry.lastError)}"`] : []),
+            ...(entry.waiting ? ['waiting="true"'] : []),
+          ].join(' ');
+          const line = `    <worker ${attrs} />`;
+          remaining -= line.length + 1;
+          if (remaining < 0) {
+            lines[0] = formatWorkersOpenTag(shownWorkers.length - lines.length + 1, true, false);
+            break;
+          }
+          shownWorkerIds.add(w.id);
+          lines.push(line);
+        }
+        lines.push('  </workers>');
+        sections.push(lines.join('\n'));
+      } else if (effectiveCapacity !== null) {
+        sections.push(formatWorkersOpenTag(0, false, true));
+      }
+    } catch {
+      // ignore if actors schema lacks workspace_json on older fixture
+    }
+  }
+
+  // 4. Active registered waits for this actor (overflow observability; render stable until expiry;
+  //    fold redundant hint-free agent waits already represented by `<worker waiting="true" />`)
+  if (hasDb && tableExists(db!, 'actor_waits')) {
+    try {
+      const allWaitRows = db!
+        .prepare(
+          `SELECT id, wait_kind, target_id, until_at, next_hint
+           FROM actor_waits
+           WHERE actor_id = ? AND status = 'waiting'
+           ORDER BY id ASC`,
+        )
+        .all(actor.id) as Array<{
+        id: string;
+        wait_kind: string;
+        target_id: string | null;
+        until_at: number | null;
+        next_hint: string;
+      }>;
+      const totalWaits = allWaitRows.length;
+      activeWaitsCount = totalWaits;
+      const visibleWaitRows = allWaitRows.filter((w) => {
+        const hasHint = typeof w.next_hint === 'string' && w.next_hint.trim().length > 0;
+        const hasUntil = typeof w.until_at === 'number' && Number.isFinite(w.until_at);
+        if (w.wait_kind === 'agent' && w.target_id && shownWorkerIds.has(w.target_id) && !hasHint && !hasUntil) {
+          return false;
+        }
+        return true;
+      });
+      const waitRows = visibleWaitRows.slice(0, maxWaits);
+      if (waitRows.length > 0) {
+        const truncatedWaits = Math.max(0, visibleWaitRows.length - waitRows.length);
+        if (truncatedWaits > 0) {
+          overflowDigestParts.push(
+            `wait_overflow:${visibleWaitRows
+              .slice(maxWaits)
+              .map((w) => `${w.id}:${w.wait_kind}:${w.target_id ?? ''}:${w.until_at ?? ''}:${truncateClean(w.next_hint ?? '', maxSummaryChars)}`)
+              .join('|')}`,
+          );
+        }
+        const openTag =
+          truncatedWaits > 0 ? `  <waits truncated="${truncatedWaits}">` : '  <waits>';
+        const lines = [openTag];
+        for (const w of waitRows) {
+          const untilIso =
+            typeof w.until_at === 'number' && Number.isFinite(w.until_at)
+              ? formatEpochMsUtc(w.until_at)
+              : null;
+          const attrs = [
+            `kind="${worldAttr(w.wait_kind)}"`,
+            ...(w.target_id ? [`target="${worldAttr(w.target_id)}"`] : []),
+            ...(untilIso ? [`until="${worldAttr(untilIso)}"`] : []),
+          ].join(' ');
+          const hint = w.next_hint ? escapeXmlText(truncateClean(w.next_hint, maxSummaryChars)) : '';
+          lines.push(hint ? `    <wait ${attrs}>${hint}</wait>` : `    <wait ${attrs} />`);
+        }
+        lines.push('  </waits>');
+        sections.push(lines.join('\n'));
+      }
+    } catch {
+      sections.push('  <waits unavailable="true" />');
+    }
+  }
+
+  // 4.5. Pending future scheduled messages involving this actor (prevents re-scheduling after compact;
+  //      enforces snapshot visibility: NEVER exposes raw inbox seq or drained_at)
+  if (hasDb && tableExists(db!, 'inbox')) {
+    try {
+      const allScheduledRows = db!
+        .prepare(
+          `SELECT ib.target_actor_id, ib.sender_id, ib.kind, ib.ref_id, ib.payload, ib.deliver_at, ib.dedup_key
+           FROM inbox ib
+           WHERE ib.drained_at IS NULL
+             AND ib.deliver_at > COALESCE(?, CAST(unixepoch('subsec') * 1000 AS INTEGER))
+             AND ${nonCancelledInboxSqlPredicate('ib')}
+             AND ${VISIBLE_TIMER_SQL}
+             AND (ib.target_actor_id = ? OR ib.sender_id = ?)
+           ORDER BY ib.deliver_at ASC, ib.target_actor_id ASC, ib.sender_id ASC, ib.kind ASC, ib.seq ASC`,
+        )
+        .all(explicitNowMs, actor.id, actor.id) as Array<{
+        target_actor_id: string;
+        sender_id: string;
+        kind: string;
+        ref_id: string | null;
+        payload: string;
+        deliver_at: number;
+        dedup_key: string | null;
+      }>;
+      const totalScheduled = allScheduledRows.length;
+      scheduledMessagesCount = totalScheduled;
+      const shownScheduled = allScheduledRows.slice(0, maxScheduledMessages);
+      if (shownScheduled.length > 0) {
+        const truncatedScheduled = Math.max(0, totalScheduled - shownScheduled.length);
+        if (truncatedScheduled > 0) {
+          overflowDigestParts.push(
+            `scheduled_overflow:${allScheduledRows
+              .slice(maxScheduledMessages)
+              .map((r) => {
+                const parsed = parseScheduledInboxRow(r.payload, r.ref_id, r.dedup_key);
+                return `${r.deliver_at}:${r.target_actor_id}:${r.sender_id}:${r.kind}:${parsed.issueId ?? ''}:${parsed.key ?? ''}:${parsed.every ?? ''}:${truncateClean(parsed.summary, maxSummaryChars)}`;
+              })
+              .join('|')}`,
+          );
+        }
+        const openTag =
+          truncatedScheduled > 0
+            ? `  <scheduled_messages truncated="${truncatedScheduled}">`
+            : '  <scheduled_messages>';
+        const lines = [openTag];
+        for (const r of shownScheduled) {
+          const parsed = parseScheduledInboxRow(r.payload, r.ref_id, r.dedup_key);
+          const atIso = formatEpochMsUtc(r.deliver_at);
+          const attrs = [
+            `at="${worldAttr(atIso)}"`,
+            `to="${worldAttr(r.target_actor_id)}"`,
+            `from="${worldAttr(r.sender_id)}"`,
+            ...(r.kind ? [`kind="${worldAttr(r.kind)}"`] : []),
+            ...(parsed.issueId ? [`issue="${worldAttr(parsed.issueId)}"`] : []),
+            ...(parsed.key ? [`key="${worldAttr(parsed.key)}"`] : []),
+            ...(parsed.every ? [`every="${worldAttr(parsed.every)}"`] : []),
+          ].join(' ');
+          const summaryText = parsed.summary
+            ? escapeXmlText(truncateClean(parsed.summary, maxSummaryChars))
+            : '';
+          lines.push(
+            summaryText ? `    <scheduled ${attrs}>${summaryText}</scheduled>` : `    <scheduled ${attrs} />`,
+          );
+        }
+        lines.push('  </scheduled_messages>');
+        sections.push(lines.join('\n'));
+      }
+    } catch {
+      sections.push('  <scheduled_messages unavailable="true" />');
+    }
+  }
+
+  // 5. Live execd background commands for this actor (bounded count + char/token cap + explicit unavailable)
+  if (opts.backgroundCommands) {
+    if (opts.backgroundCommands.status === 'unavailable') {
+      backgroundCommandsUnavailable = true;
+      sections.push('  <background_commands unavailable="true" />');
+    } else {
+      const liveTasks = opts.backgroundCommands.tasks
+        .filter((t) => {
+          if (!t || typeof t.taskId !== 'string' || !t.taskId.trim()) return false;
+          if (t.finishedAt !== undefined && t.finishedAt !== null) return false;
+          const statusNorm = (t.status || 'running').trim().toLowerCase();
+          if (statusNorm === 'exited' || statusNorm === 'killed') return false;
+          if (typeof t.actorId === 'string' && t.actorId.trim() && t.actorId.trim() !== actor.id) {
+            return false;
+          }
+          return true;
+        })
+        .sort((a, b) => {
+          const aOverdue = (a.status || '').trim().toLowerCase() === 'overdue' ? 0 : 1;
+          const bOverdue = (b.status || '').trim().toLowerCase() === 'overdue' ? 0 : 1;
+          if (aOverdue !== bOverdue) return aOverdue - bOverdue;
+          const aStart = typeof a.startedAt === 'number' && Number.isFinite(a.startedAt) ? a.startedAt : 0;
+          const bStart = typeof b.startedAt === 'number' && Number.isFinite(b.startedAt) ? b.startedAt : 0;
+          if (bStart !== aStart) return bStart - aStart;
+          return a.taskId.localeCompare(b.taskId);
+        });
+
+      liveBackgroundCommandsCount = liveTasks.length;
+      if (liveTasks.length > 0) {
+        const wrapperReserve = 96;
+        const innerBudget = Math.max(64, maxBackgroundCommandsChars - wrapperReserve);
+        const shownTasks: WorldBackgroundCommandItem[] = [];
+        const renderedLines: string[] = [];
+        let usedChars = 0;
+
+        for (const task of liveTasks) {
+          if (shownTasks.length >= maxBackgroundCommands) break;
+          const taskId = task.taskId.trim();
+          const status = (task.status || 'running').trim().toLowerCase() || 'running';
+          const attrs = `id="${worldAttr(taskId)}" status="${worldAttr(status)}"`;
+          const prefix = `    <command ${attrs}>`;
+          const suffix = '</command>';
+          const rawCmd = truncateClean(task.command ?? '', maxCommandChars);
+          let line = rawCmd ? `${prefix}${escapeXmlText(rawCmd)}${suffix}` : `    <command ${attrs} />`;
+          const nextCost = (renderedLines.length > 0 ? 1 : 0) + line.length;
+          if (renderedLines.length > 0 && usedChars + nextCost > innerBudget) {
+            break;
+          }
+          if (renderedLines.length === 0 && line.length > innerBudget && rawCmd) {
+            const maxCmdFit = Math.max(16, innerBudget - prefix.length - suffix.length);
+            const fittedCmd = truncateClean(rawCmd, maxCmdFit);
+            line = `${prefix}${escapeXmlText(fittedCmd)}${suffix}`;
+          }
+          shownTasks.push(task);
+          renderedLines.push(line);
+          usedChars += nextCost;
+        }
+
+        const truncatedBg = Math.max(0, liveTasks.length - shownTasks.length);
+        if (truncatedBg > 0) {
+          overflowDigestParts.push(
+            `bg_overflow:${liveTasks
+              .slice(shownTasks.length)
+              .map((t) => `${t.taskId.trim()}:${(t.status || 'running').trim().toLowerCase()}:${truncateClean(t.command ?? '', maxCommandChars)}`)
+              .join('|')}`,
+          );
+        }
+        const openTag =
+          truncatedBg > 0
+            ? `  <background_commands truncated="${truncatedBg}" hint="run ctx ps for full list">`
+            : '  <background_commands>';
+        sections.push([openTag, ...renderedLines, '  </background_commands>'].join('\n'));
+      }
+    }
+  }
+
+  if (sections.length === 0) {
+    return {
+      block: null,
+      digest: null,
+      activeWaitsCount,
+      scheduledMessagesCount,
+      liveBackgroundCommandsCount,
+      backgroundCommandsUnavailable,
+    };
+  }
+  // Budget escaped XML, keeping whole sections and recording omitted content in the digest.
+  const visible: string[] = [];
+  let remaining = WORLD_SECTION_BUDGET;
+  for (const section of sections) {
+    if (section.length + 1 > remaining) {
+      overflowDigestParts.push(section);
+      continue;
+    }
+    remaining -= section.length + 1;
+    visible.push(section);
+  }
+  if (visible.length < sections.length) {
+    visible.push(`  <truncated sections="${sections.length - visible.length}" hint="ctx status" />`);
+  }
+  const block = ['<world>', ...visible, '</world>'].join('\n');
+  const digestInput =
+    overflowDigestParts.length > 0 ? `${block}\n__overflow__\n${overflowDigestParts.join('\n')}` : block;
+  const digest = crypto.createHash('sha256').update(digestInput, 'utf8').digest('hex').slice(0, 16);
+  return {
+    block,
+    digest,
+    activeWaitsCount,
+    scheduledMessagesCount,
+    liveBackgroundCommandsCount,
+    backgroundCommandsUnavailable,
+  };
+}
+
+/**
+ * Formats a concise single-line English control-plane managed-state declaration for the
+ * compact recovery first screen. Returns `null` when no registered waits,
+ * scheduled future messages, active periodic commands, or live background commands exist so routine
+ * compacts have zero extra output.
+ */
+export function formatCompactBackgroundControlNotice(
+  snapshot:
+    | (Pick<WorldSnapshotResult, 'activeWaitsCount' | 'liveBackgroundCommandsCount'> & {
+        scheduledMessagesCount?: number;
+      })
+    | null
+    | undefined,
+): string | null {
+  if (!snapshot) return null;
+  const waits = Math.max(0, Math.trunc(snapshot.activeWaitsCount || 0));
+  const scheduled = Math.max(0, Math.trunc(snapshot.scheduledMessagesCount || 0));
+  const bg = Math.max(0, Math.trunc(snapshot.liveBackgroundCommandsCount || 0));
+  if (waits === 0 && scheduled === 0 && bg === 0) return null;
+  if (scheduled === 0) {
+    if (waits > 0 && bg > 0) {
+      return `<sys kind="compact_background_state">Control plane tracks live state in \`<world>\`: ${waits} registered wait${waits === 1 ? '' : 's'} (auto-wake when satisfied) and ${bg} live background command${bg === 1 ? '' : 's'} (auto-notifies on exit/overdue); no polling needed.</sys>`;
+    }
+    if (waits > 0) {
+      return `<sys kind="compact_background_state">Control plane tracks ${waits} registered wait${waits === 1 ? '' : 's'} in \`<world>\` (auto-wake when satisfied); no polling needed.</sys>`;
+    }
+    return `<sys kind="compact_background_state">Control plane tracks ${bg} live background command${bg === 1 ? '' : 's'} in \`<world>\` (auto-notifies on exit/overdue, separate from registered waits); no polling needed.</sys>`;
+  }
+  const parts: string[] = [];
+  if (waits > 0) {
+    parts.push(`${waits} registered wait${waits === 1 ? '' : 's'} (auto-wake when satisfied)`);
+  }
+  if (scheduled > 0) {
+    parts.push(`${scheduled} scheduled message${scheduled === 1 ? '' : 's'} (auto-delivers at scheduled time)`);
+  }
+  if (bg > 0) {
+    parts.push(`${bg} live background command${bg === 1 ? '' : 's'} (auto-notifies on exit/overdue)`);
+  }
+  return `<sys kind="compact_background_state">Control plane tracks live state in \`<world>\`: ${parts.join(', ')}; no polling or re-scheduling needed.</sys>`;
+}
+
+/**
+ * Builds a deterministic `<world>` XML block reflecting authoritative live kernel state
+ * for `actor`: bound `<issue>`, `<open_owner_requests>`, child/project `<workers>`, and
+ * active `<waits>`. Returns `null` when no live world entries apply.
+ */
+export function buildWorldSnapshot(
+  store: Pick<ReadOnlyLocalStore, 'db'> | null | undefined,
+  actor: Pick<ActorRecord, 'id' | 'kind' | 'projectId' | 'issueId'> & {
+    issueIds?: readonly string[] | null;
+    workDir?: string | null;
+    model?: string | null;
+  },
+  opts: BuildWorldSnapshotOptions = {},
+): string | null {
+  return buildWorldSnapshotWithDigest(store, actor, opts).block;
+}

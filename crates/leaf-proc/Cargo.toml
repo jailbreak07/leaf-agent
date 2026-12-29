@@ -1,0 +1,38 @@
+[package]
+name = "leaf-proc"
+version = "0.1.5"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+description = "Cross-platform OS kernel-level Process Envelope supervisor for Leaf Agent"
+publish = false
+
+[lib]
+name = "leaf_proc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "leaf-proc"
+path = "src/main.rs"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Console",
+  "Win32_System_JobObjects",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_System_IO"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

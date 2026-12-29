@@ -1,0 +1,638 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://leafagent.app/contracts/console-sync.schema.json",
+  "title": "Console vNext <-> Leaf vNext Sync & Live Wire Contract",
+  "description": "Gateway bootstrap, incremental sync and live events consumed by Console.",
+  "oneOf": [
+    { "$ref": "#/$defs/BootstrapResponse" },
+    { "$ref": "#/$defs/SyncResponse" },
+    { "$ref": "#/$defs/ResetError" },
+    { "$ref": "#/$defs/SseResetEvent" },
+    { "$ref": "#/$defs/SseDbEpochEvent" },
+    { "$ref": "#/$defs/MutationResponse" },
+    { "$ref": "#/$defs/SyncAction" },
+    { "$ref": "#/$defs/LiveEvent" },
+    { "$ref": "#/$defs/ExpiredToolRecord" }
+  ],
+  "$defs": {
+    "EntityType": {
+      "type": "string",
+      "description": "Normalized entities emitted by the Gateway.",
+      "enum": ["issue", "issueDep", "actor", "message"]
+    },
+    "SyncOp": {
+      "type": "string",
+      "description": "P0-1 closed enumeration of sync operations. Partial 'patch' is strictly forbidden.",
+      "enum": ["upsert", "delete"]
+    },
+    "WireReceipt": {
+      "type": "object",
+      "description": "Delivery/wake/read receipt attached to WireIssueSummary.latestReceipt.",
+      "additionalProperties": false,
+      "required": ["deliveredAt"],
+      "properties": {
+        "deliveredAt": { "type": ["integer", "null"], "minimum": 0 },
+        "wokenAt": { "type": ["integer", "null"], "minimum": 0 },
+        "readAt": { "type": ["integer", "null"], "minimum": 0 },
+        "readerName": { "type": ["string", "null"], "minLength": 1 },
+        "replyId": { "type": "string" },
+        "readerId": { "type": ["string", "null"] },
+        "repliedAt": { "type": ["integer", "null"], "minimum": 0 },
+        "failed": { "type": "boolean" }
+      }
+    },
+    "WireArtifactTab": {
+      "type": "object",
+      "description": "Lightweight artifact tab descriptor embedded in WireIssueSummary.",
+      "additionalProperties": false,
+      "required": ["id", "label", "kind"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "md",
+            "txt",
+            "html",
+            "csv",
+            "code",
+            "img",
+            "record",
+            "live",
+            "image",
+            "video",
+            "pdf",
+            "binary",
+            "diff"
+          ]
+        },
+        "path": { "type": "string", "minLength": 1 },
+        "url": { "type": "string", "minLength": 1 },
+        "mimeType": { "type": "string", "minLength": 1 },
+        "sizeBytes": { "type": "integer", "minimum": 0 },
+        "updatedAt": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "WireIssueSummary": {
+      "type": "object",
+      "description": "P0-1/P0-5 lightweight issue summary for /api/bootstrap and SyncAction(entityType='issue', op='upsert'). The body is limited to an 80-character preview.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "num",
+        "title",
+        "state",
+        "column",
+        "priority",
+        "assigneeId",
+        "parentId",
+        "createdAt",
+        "updatedAt",
+        "bodyPreview",
+        "hasArtifacts",
+        "artifactCount",
+        "artifactTabs",
+        "meta",
+        "latestReceipt",
+        "status",
+        "stage",
+        "participants",
+        "deferUntil",
+        "blockedBy",
+        "ownerSignal",
+        "notifyAt",
+        "latestUnreadSeq",
+        "lastReadSeq",
+        "lastReadAt",
+        "manualUnread",
+        "starred",
+        "tabSeenAt"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "num": { "type": "integer", "minimum": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "state": {
+          "type": "string",
+          "enum": ["open", "in_progress", "blocked", "closed", "todo", "doing", "done", "cancelled", "not_planned"]
+        },
+        "column": { "type": "string", "enum": ["doing", "queued", "done"] },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Numeric priority (0..100; real state.db includes 2..30 / legacy F3 10/20/30). UI maps ranges to P0-P4."
+        },
+        "projectId": { "type": ["string", "null"] },
+        "assigneeId": { "type": ["string", "null"] },
+        "parentId": { "type": ["string", "null"] },
+        "createdAt": { "type": "integer", "minimum": 0 },
+        "updatedAt": { "type": "integer", "minimum": 0 },
+        "bodyPreview": { "type": "string", "maxLength": 80 },
+        "hasArtifacts": { "type": "boolean" },
+        "artifactCount": { "type": "integer", "minimum": 0 },
+        "artifactTabs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/WireArtifactTab" }
+        },
+        "meta": { "type": "object" },
+        "latestReceipt": {
+          "anyOf": [
+            { "$ref": "#/$defs/WireReceipt" },
+            { "type": "null" }
+          ]
+        },
+        "clientMutationId": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "enum": ["todo", "doing", "done", "cancelled"] },
+        "stage": { "type": ["string", "null"] },
+        "projectStatus": { "type": ["string", "null"] },
+        "projectHeld": { "type": "boolean" },
+        "createdBy": { "type": "string" },
+        "ownerExposedAt": { "type": ["integer", "null"], "minimum": 0 },
+        "participants": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "deferUntil": { "type": ["integer", "null"], "minimum": 0 },
+        "blockedBy": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "ownerSignal": { "$ref": "#/$defs/OwnerSignal" },
+        "notifyAt": { "type": "integer", "minimum": 0 },
+        "latestUnreadSeq": { "type": "integer", "minimum": 0 },
+        "lastReadSeq": { "type": "integer", "minimum": 0 },
+        "lastReadAt": { "type": "integer", "minimum": 0 },
+        "manualUnread": { "type": "boolean" },
+        "starred": { "type": "boolean" },
+        "tabSeenAt": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "openRequestCount": { "type": "integer", "minimum": 1 },
+        "hasUnseenDelayed": { "const": true }
+      }
+    },
+    "WireIssueDep": {
+      "type": "object",
+      "description": "Directed dependency edge between issues (blockerId blocks blockedId).",
+      "additionalProperties": false,
+      "required": ["id", "blockerId", "blockedId", "createdAt"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "blockerId": { "type": "string", "minLength": 1 },
+        "blockedId": { "type": "string", "minLength": 1 },
+        "kind": { "const": "blocks" },
+        "createdAt": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "WireActor": {
+      "type": "object",
+      "description": "Canonical camelCase actor projection and optional sync event metadata.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "name",
+        "parentId",
+        "projectId",
+        "status",
+        "model",
+        "workDir",
+        "budgetCents",
+        "spentCents",
+        "updatedAt",
+        "delegatedAt",
+        "issueId",
+        "statusLine",
+        "holdReason",
+        "runtimeState"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "enum": ["root", "project", "worker", "command", "external", "user"] },
+        "name": { "type": "string", "minLength": 1 },
+        "parentId": { "type": ["string", "null"] },
+        "projectId": { "type": ["string", "null"] },
+        "status": {
+          "type": "string",
+          "enum": [
+            "idle",
+            "running",
+            "waiting",
+            "paused",
+            "held",
+            "stopped",
+            "exited",
+            "killed",
+            "closed",
+            "error",
+            "failed"
+          ]
+        },
+        "model": { "type": ["string", "null"] },
+        "workDir": { "type": ["string", "null"] },
+        "budgetCents": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Budget limit in cents; null means unlimited (gateway maps state.db -1 to null)."
+        },
+        "spentCents": { "type": "integer", "minimum": 0 },
+        "updatedAt": { "type": "integer", "minimum": 0 },
+        "delegatedAt": { "type": ["integer", "null"], "minimum": 0 },
+        "issueId": { "type": ["string", "null"] },
+        "statusLine": { "type": ["string", "null"] },
+        "holdReason": { "type": ["string", "null"] },
+        "runtimeState": {
+          "anyOf": [
+            { "$ref": "#/$defs/WireActorRuntimeState" },
+            { "type": "null" }
+          ]
+        },
+        "meta": { "type": "object" },
+        "description": { "type": ["string", "null"] },
+        "workerModel": { "type": ["string", "null"] },
+        "workspace": { "type": ["object", "null"] },
+        "issueIds": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "turnId": { "type": ["string", "null"] },
+        "costCents": { "type": "integer", "minimum": 0 },
+        "messages": { "type": "integer", "minimum": 0 },
+        "viewEntries": { "type": "integer", "minimum": 0 },
+        "drained": { "type": "integer", "minimum": 0 },
+        "recoverySource": { "type": "string" },
+        "circuitBroken": { "type": "boolean" },
+        "reason": { "type": "string" }
+      }
+    },
+    "WireMessage": {
+      "type": "object",
+      "description": "Main conversation or issue thread message with optional P0-4 clientMutationId RYOW echo.",
+      "additionalProperties": false,
+      "required": ["id", "threadId", "senderId", "senderName", "role", "text", "issueId", "createdAt"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "threadId": { "type": "string", "minLength": 1 },
+        "senderId": { "type": "string", "minLength": 1 },
+        "senderName": { "type": "string", "minLength": 1 },
+        "role": { "type": "string", "enum": ["user", "assistant", "system", "agent"] },
+        "text": { "type": "string" },
+        "issueId": { "type": ["string", "null"] },
+        "createdAt": { "type": "integer", "minimum": 0 },
+        "clientMutationId": { "type": "string", "minLength": 1 },
+        "receipt": {
+          "anyOf": [
+            { "$ref": "#/$defs/WireReceipt" },
+            { "type": "null" }
+          ]
+        },
+        "meta": { "type": "object" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "seenAt": { "type": ["integer", "null"], "minimum": 0 },
+        "signal": { "$ref": "#/$defs/OwnerSignal" },
+        "kind": { "type": "string", "enum": ["hook", "external", "system", "alert", "issue.closed"] }
+      }
+    },
+    "WireEntity": {
+      "description": "Union of normalized sync entities.",
+      "oneOf": [
+        { "$ref": "#/$defs/WireIssueSummary" },
+        { "$ref": "#/$defs/WireIssueDep" },
+        { "$ref": "#/$defs/WireActor" },
+        { "$ref": "#/$defs/WireMessage" }
+      ]
+    },
+    "DeletePayload": {
+      "description": "Optional tombstone metadata for op='delete' SyncActions.",
+      "anyOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "reason": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "SyncAction": {
+      "type": "object",
+      "description": "Normalized action. Internal changes advance the cursor with an empty message deletion.",
+      "additionalProperties": false,
+      "required": ["seq", "ts", "entityType", "entityId", "op", "payload"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 1 },
+        "ts": { "type": "integer", "minimum": 0 },
+        "entityType": { "$ref": "#/$defs/EntityType" },
+        "entityId": { "type": "string", "minLength": 1 },
+        "op": { "$ref": "#/$defs/SyncOp" },
+        "clientMutationId": { "type": "string", "minLength": 1 },
+        "payload": {}
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": { "const": "delete" }
+            },
+            "required": ["op"]
+          },
+          "then": {
+            "properties": {
+              "payload": { "$ref": "#/$defs/DeletePayload" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": { "const": "upsert" },
+              "entityType": { "const": "issue" }
+            },
+            "required": ["op", "entityType"]
+          },
+          "then": {
+            "properties": {
+              "payload": { "$ref": "#/$defs/WireIssueSummary" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": { "const": "upsert" },
+              "entityType": { "const": "issueDep" }
+            },
+            "required": ["op", "entityType"]
+          },
+          "then": {
+            "properties": {
+              "payload": { "$ref": "#/$defs/WireIssueDep" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": { "const": "upsert" },
+              "entityType": { "const": "actor" }
+            },
+            "required": ["op", "entityType"]
+          },
+          "then": {
+            "properties": {
+              "payload": { "$ref": "#/$defs/WireActor" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": { "const": "upsert" },
+              "entityType": { "const": "message" }
+            },
+            "required": ["op", "entityType"]
+          },
+          "then": {
+            "properties": {
+              "payload": { "$ref": "#/$defs/WireMessage" }
+            }
+          }
+        }
+      ]
+    },
+    "BootstrapResponse": {
+      "type": "object",
+      "description": "P0-2 lean first-paint snapshot returned by GET /api/bootstrap (target < 50 KB gzip).",
+      "additionalProperties": false,
+      "required": [
+        "epoch",
+        "dbEpoch",
+        "minSeq",
+        "seq",
+        "serverTime",
+        "build",
+        "actors",
+        "openIssues",
+        "issueDeps",
+        "recentMessages",
+        "unreadRepliesCount",
+        "hasOlderMessages",
+        "unreadCutoverAt",
+        "onboardingDone",
+        "uiPrefs",
+        "uiPrefsUpdatedAt"
+      ],
+      "properties": {
+        "epoch": { "type": "string", "minLength": 1 },
+        "dbEpoch": { "type": "string", "minLength": 1 },
+        "minSeq": { "type": "integer", "minimum": 0 },
+        "seq": { "type": "integer", "minimum": 0 },
+        "serverTime": { "type": "integer", "minimum": 0 },
+        "build": { "type": "string", "minLength": 1 },
+        "actors": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/WireActor" }
+        },
+        "openIssues": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/WireIssueSummary" }
+        },
+        "hasOlderIssues": { "type": "boolean" },
+        "issueDeps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/WireIssueDep" }
+        },
+        "recentMessages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WireMessage",
+            "type": "object",
+            "required": ["seq"],
+            "properties": {
+              "seq": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "unreadRepliesCount": { "type": "integer", "minimum": 0 },
+        "hasOlderMessages": { "type": "boolean" },
+        "unreadCutoverAt": { "type": "integer", "minimum": 0 },
+        "onboardingDone": { "type": "boolean" },
+        "uiPrefs": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sendShortcut": { "type": "string", "enum": ["enter", "mod-enter"] },
+            "theme": { "type": "string", "enum": ["system", "light", "dark"] },
+            "skin": { "type": "string", "enum": ["estuary", "iris"] },
+            "fontSize": { "type": "string", "enum": ["md", "sm", "lg"] },
+            "toastNotify": { "type": "boolean" },
+            "cmdKShortcut": { "type": "boolean" },
+            "desktopNotify": { "type": "boolean" },
+            "hints": { "type": "boolean" },
+            "railCollapsed": { "type": "boolean" }
+          }
+        },
+        "uiPrefsUpdatedAt": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "SyncResponse": {
+      "type": "object",
+      "description": "P0-3 incremental delta response from GET /api/sync?since=<seq>&epoch=<epoch>&dbEpoch=<dbEpoch>&limit=500.",
+      "additionalProperties": false,
+      "required": ["epoch", "dbEpoch", "minSeq", "seq", "hasMore", "actions"],
+      "properties": {
+        "epoch": { "type": "string", "minLength": 1 },
+        "dbEpoch": { "type": "string", "minLength": 1 },
+        "minSeq": { "type": "integer", "minimum": 0 },
+        "seq": { "type": "integer", "minimum": 0 },
+        "hasMore": { "type": "boolean" },
+        "actions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SyncAction" }
+        }
+      }
+    },
+    "ResetError": {
+      "type": "object",
+      "description": "P0-3 HTTP 410 Gone payload when epoch mismatches or since < minSeq - 1.",
+      "additionalProperties": false,
+      "required": ["ok", "code", "epoch", "dbEpoch", "minSeq"],
+      "properties": {
+        "ok": { "const": false },
+        "code": { "const": "reset_required" },
+        "epoch": { "type": "string", "minLength": 1 },
+        "dbEpoch": { "type": "string", "minLength": 1 },
+        "minSeq": { "type": "integer", "minimum": 0 },
+        "reason": { "type": "string" },
+        "error": { "type": "string" }
+      }
+    },
+    "SseDbEpochEvent": {
+      "type": "object",
+      "description": "Opening db_epoch event for a stream resumed with dbEpoch.",
+      "additionalProperties": false,
+      "required": ["dbEpoch"],
+      "properties": {
+        "dbEpoch": { "type": "string", "minLength": 1 }
+      }
+    },
+    "SseResetEvent": {
+      "type": "object",
+      "description": "P0-3 SSE 'event: reset' data payload instructing client to clear L1 store and re-bootstrap.",
+      "additionalProperties": false,
+      "required": ["epoch", "minSeq"],
+      "properties": {
+        "epoch": { "type": "string", "minLength": 1 },
+        "minSeq": { "type": "integer", "minimum": 0 },
+        "reason": { "type": "string" }
+      }
+    },
+    "MutationRequestMeta": {
+      "type": "object",
+      "description": "P0-4 optional clientMutationId accepted on write endpoints for RYOW deduplication.",
+      "properties": {
+        "clientMutationId": { "type": "string", "minLength": 1 }
+      }
+    },
+    "MutationResponse": {
+      "type": "object",
+      "description": "P0-4 standard HTTP 200 write response returning committed seq and optional authoritative entity.",
+      "additionalProperties": false,
+      "required": ["ok", "seq"],
+      "properties": {
+        "ok": { "const": true },
+        "seq": { "type": "integer", "minimum": 1 },
+        "clientMutationId": { "type": "string", "minLength": 1 },
+        "entity": { "$ref": "#/$defs/WireEntity" }
+      }
+    },
+    "LiveEvent": {
+      "type": "object",
+      "description": "Ephemeral live event sent on SSE 'event: live' without id: and without advancing seq.",
+      "additionalProperties": false,
+      "required": ["actorId", "kind", "ts"],
+      "properties": {
+        "actorId": { "type": "string", "minLength": 1 },
+        "turnId": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "enum": ["thinking", "token", "tool_start", "tool_stdout", "tool_end", "status"] },
+        "ts": { "type": "integer", "minimum": 0 },
+        "text": { "type": "string" },
+        "toolName": { "type": "string", "minLength": 1 },
+        "exitCode": { "type": "integer" },
+        "meta": { "type": "object" },
+        "liveSeq": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ExpiredToolRecord": {
+      "type": "object",
+      "description": "Compatibility contract for GET /api/record/toolN after retention GC: silent HTTP 200 placeholder.",
+      "additionalProperties": false,
+      "required": ["name", "kind", "text", "expired"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^tool[0-9]+$" },
+        "kind": { "const": "tool" },
+        "text": { "type": "string", "minLength": 1 },
+        "expired": { "const": true },
+        "from": { "type": "integer", "minimum": 0 },
+        "next": { "type": ["integer", "null"], "minimum": 0 },
+        "total": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "OwnerSignal": { "type": "string", "enum": ["quiet", "notify", "needs_decision"] },
+    "WireActorRuntimeState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "updatedAt"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["cooldown", "at_capacity", "retrying", "held", "waiting", "queued"] },
+        "reason": { "type": ["string", "null"] },
+        "retryAt": { "type": ["integer", "null"], "minimum": 0 },
+        "attempt": { "type": ["integer", "null"], "minimum": 0 },
+        "maxAttempts": { "type": ["integer", "null"], "minimum": 0 },
+        "waitingCount": { "type": ["integer", "null"], "minimum": 0 },
+        "waitingActors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "name"],
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "status": { "type": "string" }
+            }
+          }
+        },
+        "pendingInboxCount": { "type": ["integer", "null"], "minimum": 0 },
+        "updatedAt": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "SyncSample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "syncResponse",
+        "outOfOrderAndDuplicateActions",
+        "mutationResponse",
+        "resetHttp410",
+        "resetSseEvent"
+      ],
+      "properties": {
+        "syncResponse": { "$ref": "#/$defs/SyncResponse" },
+        "outOfOrderAndDuplicateActions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SyncAction" },
+          "minItems": 1
+        },
+        "mutationResponse": { "$ref": "#/$defs/MutationResponse" },
+        "resetHttp410": { "$ref": "#/$defs/ResetError" },
+        "resetSseEvent": { "$ref": "#/$defs/SseResetEvent" }
+      },
+      "description": "Fixture container only. Each field holds a separate wire example."
+    }
+  }
+}

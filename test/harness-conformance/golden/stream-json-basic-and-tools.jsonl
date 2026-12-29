@@ -1,0 +1,12 @@
+{"type":"in","label":"turn1.prompt","scenario":"basic_and_tools","frame":{"event":"user","message":{"role":"user","content":"<any>"}}}
+{"type":"out","label":"turn1.init","frame":{"event":"init","session_id":"sess-golden-stream-001","model":"mock-model-v1"}}
+{"type":"out","label":"turn1.thinking","frame":{"event":"step_update","step_update":{"step_index":0,"step_type":"thinking","state":"RUNNING","text_delta":"Inspecting workspace layout before answering."}}}
+{"type":"out","label":"turn1.step_tool_start","frame":{"event":"step_update","step_update":{"step_index":1,"step_type":"tool","state":"RUNNING","call_id":"call-step-001","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"path":"<workspace>/README.md"}}}}}
+{"type":"out","label":"turn1.step_tool_done","frame":{"event":"step_update","step_update":{"step_index":1,"step_type":"tool","state":"DONE","call_id":"call-step-001","tool_name":"read_file","tool_info":{"name":"read_file","output":"Leaf Agent Workspace Overview"}}}}
+{"type":"out","label":"turn1.tool_use","frame":{"type":"tool_use","id":"call-direct-002","name":"list_dir","input":{"path":"<workspace>"}}}
+{"type":"out","label":"turn1.tool_result","frame":{"type":"tool_result","tool_use_id":"call-direct-002","name":"list_dir","output":"packages/\ntest/\nscripts/","is_error":false}}
+{"type":"out","label":"turn1.cjk_delta_1","chunkSplitBytes":2,"frame":{"event":"step_update","step_update":{"step_index":2,"step_type":"agent_response","state":"RUNNING","text_delta":"检查完成：工作区核心模块状态正常 🚀，"}}}
+{"type":"out","label":"turn1.cjk_delta_2","chunkSplitBytes":2,"frame":{"event":"step_update","step_update":{"step_index":2,"step_type":"agent_response","state":"RUNNING","text_delta":"多字节中文与表情切分回放验证通过。"}}}
+{"type":"out","label":"turn1.step_done_usage","frame":{"event":"step_update","step_update":{"step_index":2,"step_type":"agent_response","state":"DONE","duration_seconds":0.42,"usage":{"input_tokens":180,"output_tokens":64,"cache_read_tokens":4096,"cache_write_tokens":128,"thinking_tokens":32}}}}
+{"type":"out","label":"turn1.result","frame":{"event":"result","result":{"session_id":"sess-golden-stream-001","response":"检查完成：工作区核心模块状态正常 🚀，多字节中文与表情切分回放验证通过。","usage":{"input_tokens":180,"output_tokens":64,"cache_read_tokens":4096,"cache_write_tokens":128}}}}
+{"type":"exit","label":"turn1.exit","code":0,"status":"success"}

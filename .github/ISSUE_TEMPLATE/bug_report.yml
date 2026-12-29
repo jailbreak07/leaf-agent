@@ -1,0 +1,46 @@
+name: Bug report
+description: Report broken setup, runtime behavior, or a UI issue in Leaf Agent.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For security vulnerabilities, please report privately via **[GitHub Security Advisories](https://github.com/jailbreak07/leaf-agent/security/advisories/new)** (see [`SECURITY.md`](../SECURITY.md)).
+        **Never paste API keys, OAuth tokens, or private paths** into issue text, logs, or screenshots.
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Run mode
+      options:
+        - Desktop app (macOS / Windows / Linux)
+        - From source / local CLI (`leaf up`)
+        - Self-hosted / multi-node (`leaf node`)
+    validations:
+      required: true
+  - type: input
+    id: os_version
+    attributes:
+      label: OS & Leaf version
+      description: Operating system, architecture, and Leaf version or commit (plus `node -v` if running from source).
+      placeholder: "e.g. macOS 15.4 arm64, v0.1.5 (or Ubuntu 24.04 x64, Node v24.x)"
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: Active local CLI or model backend
+      description: Which local CLI or provider was active when this happened?
+      placeholder: "e.g. claude, codex, agy, opencode, kimi, devin, pi, OpenAI/Anthropic API, Ollama"
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened vs. what you expected
+      description: Briefly describe what you did, what actually happened, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted log snippet (optional)
+      description: Relevant error lines, `leaf doctor` output, or `<data-dir>/logs/desktop-local-runtime.log` excerpt. Remove API keys, tokens, and private paths before posting.

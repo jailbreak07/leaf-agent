@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "${LEAF_OAR_NODE_BIN:-node}" "${LEAF_OAR_LAUNCHER_PATH}" "$@"

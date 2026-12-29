@@ -1,0 +1,26 @@
+{
+  "name": "@leaf/harness",
+  "version": "0.1.5",
+  "description": "Unified driver layer over external coding CLIs backed by @botiverse/oar.",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "exports": {
+    ".": {
+      "@leaf/source": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./failure": {
+      "@leaf/source": "./src/contracts/failure.ts",
+      "default": "./dist/contracts/failure.js"
+    }
+  },
+  "dependencies": {
+    "@leaf/platform": "0.1.5",
+    "@botiverse/oar": "^0.153.0"
+  }
+}

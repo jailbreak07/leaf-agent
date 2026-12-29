@@ -1,0 +1,39 @@
+# Exclude VCS, worktrees, local caches, secrets, and non-server artifacts from container builds.
+.git
+.gitignore
+.gitattributes
+.github
+.worktrees
+**/.worktrees
+.DS_Store
+*.log
+
+# Secrets and local environment files (never bake into images)
+.env
+.env.*
+**/.env
+**/.env.*
+!**/.env.example
+
+# Dependencies and build outputs (rebuilt cleanly inside multi-stage Dockerfile)
+node_modules
+**/node_modules
+packages/*/dist
+apps/console/dist
+
+# Exclude non-server sources and test fixtures
+apps/desktop/src-tauri
+apps/desktop/test
+apps/console/e2e
+apps/console/test
+scripts/bench
+crates
+docs/**
+!docs/THIRD_PARTY_NOTICES.md
+skills/.optional
+skills/discovery/examples.md
+test
+packages/*/test
+
+**/target
+.leaf-out

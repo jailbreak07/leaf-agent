@@ -1,0 +1,30 @@
+{
+  "name": "@leaf/kernel",
+  "version": "0.1.5",
+  "description": "Single-writer SQLite control plane, issue/inbox state machine, turn scheduler, and background context-hygiene triggers for Leaf Agent.",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "exports": {
+    ".": {
+      "@leaf/source": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./root-policy": {
+      "@leaf/source": "./src/protocol/root-policy.ts",
+      "default": "./dist/protocol/root-policy.js"
+    },
+    "./turn-attempts": {
+      "@leaf/source": "./src/scheduler/turn-attempts.ts",
+      "default": "./dist/scheduler/turn-attempts.js"
+    }
+  },
+  "dependencies": {
+    "@leaf/platform": "0.1.5",
+    "@leaf/store": "0.1.5"
+  }
+}

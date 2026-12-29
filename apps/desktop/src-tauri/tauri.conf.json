@@ -1,0 +1,88 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Leaf Agent",
+  "version": "0.1.5",
+  "identifier": "ai.leaf.desktop",
+  "build": {
+    "beforeDevCommand": { "script": "node scripts/prepare-tauri-build.mjs --dev", "wait": true },
+    "beforeBuildCommand": "node scripts/prepare-tauri-build.mjs",
+    "frontendDist": "../boot"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "macOSPrivateApi": false,
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "Leaf Agent",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 960,
+        "minHeight": 640,
+        "resizable": true,
+        "visible": false,
+        "dragDropEnabled": false,
+        "decorations": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' http://127.0.0.1:* http://localhost:* blob: data: http://[::1]:* https:; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:* http://[::1]:* ws://[::1]:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+      "capabilities": [
+        "default"
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "publisher": "Leaf Agent",
+    "homepage": "https://leafagent.app",
+    "category": "DeveloperTool",
+    "shortDescription": "Local-first parallel AI engineering workbench",
+    "longDescription": "Leaf Agent turns single-threaded AI coding assistants into a local-first parallel workbench with isolated Git worktrees, issues, and independent reviews running locally on 127.0.0.1. Includes Node.js 24+. Optional external Node via fnm, nvm, NodeSource, Volta, or Homebrew; distro apt nodejs packages are too old.",
+    "macOS": {
+      "minimumSystemVersion": "13.5",
+      "entitlements": "entitlements.app.plist"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "nsis": {
+        "installerHooks": "windows/installer-hooks.nsh"
+      }
+    },
+    "linux": {
+      "deb": {
+        "section": "devel",
+        "desktopTemplate": "linux/leaf-desktop.desktop",
+        "depends": [
+          "xdg-utils",
+          "gstreamer1.0-plugins-good",
+          "gstreamer1.0-libav"
+        ],
+        "recommends": [
+          "libayatana-appindicator3-1 | libappindicator3-1"
+        ],
+        "preInstallScript": "linux/stop-leaf-desktop.sh",
+        "postInstallScript": "linux/stop-leaf-desktop.sh",
+        "preRemoveScript": "linux/stop-leaf-desktop.sh"
+      }
+    },
+    "resources": [
+      "resources/sidecar/*",
+      "resources/runtime/"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ]
+  }
+}

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <script>
+    (function (root) {
+      var theme = null;
+      var skin = null;
+      try {
+        skin = localStorage.getItem("leaf.skin");
+        theme = localStorage.getItem("leaf.theme");
+      } catch (e) {
+        /* Ignore storage restrictions in private browsing */
+      }
+      var host = window.__LEAF_BOOT_APPEARANCE__;
+      if (host && typeof host === "object") {
+        if (!skin && host.skin) skin = host.skin;
+        if (!theme && host.theme) theme = host.theme;
+      }
+      root.setAttribute("data-skin", skin === "iris" ? "iris" : "estuary");
+      if (theme === "light" || theme === "dark") {
+        root.setAttribute("data-theme", theme);
+      } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+        root.setAttribute("data-theme", "dark");
+      }
+    })(document.documentElement);
+  </script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="leaf-api-base" content="">
+  <title>Leaf Agent</title>
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Leaf Agent">
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/app/main.tsx"></script>
+</body>
+</html>

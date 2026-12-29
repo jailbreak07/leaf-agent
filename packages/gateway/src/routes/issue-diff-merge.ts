@@ -1,0 +1,396 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  isForbiddenUploadRootPath, isPathWithinOrEqual, isSensitiveFilePath, parseActorWorkspaceBindingJson,
+} from '../../../platform/src/index.ts';
+import { resolveDbDir } from '../config.ts';
+import type { RouteContext } from './context.ts';
+import {
+  checkMergeConflict, findIssueMerges, runSafeGit, type CandidateActorWorktreeRow, type VerifiedWorktreeTarget,
+} from './issue-diff-git.ts';
+import { readBoundedRegularFileNoFollow, writeUploadPart } from './upload-io.ts';
+
+const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const MAX_MERGES = 32;
+const MAX_HISTORY_BYTES = 512 * 1024;
+const MAX_ANCESTOR_CACHE_ENTRIES = 1_024;
+const HISTORY_CONCURRENCY = 4;
+type Landing = Pick<VerifiedWorktreeTarget, 'actorId' | 'branch' | 'target' | 'base' | 'head' | 'repoTopLevel'> & {
+  mergedSourceHead: string;
+};
+
+const ancestorCache = new Map<string, boolean>();
+const ISSUE_HISTORY_CACHE_MAX = 256;
+interface IssueHistoryCacheEntry { fingerprint: string; result: { merges: VerifiedWorktreeTarget[]; partial: boolean } }
+const issueHistoryCache = new Map<string, IssueHistoryCacheEntry>();
+
+function statSignature(filePath: string): string {
+  try {
+    const st = fs.statSync(filePath);
+    return `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+  } catch {
+    return 'missing';
+  }
+}
+
+function repoHistoryFingerprint(repo: string): string {
+  const git = path.join(repo, '.git');
+  const headPath = path.join(git, 'HEAD');
+  let targetRef = '';
+  try {
+    const raw = fs.readFileSync(headPath, 'utf8').trim();
+    if (raw.startsWith('ref: refs/heads/')) targetRef = raw.slice('ref: '.length);
+  } catch { /* missing HEAD is represented by the stat signature */ }
+  return [
+    statSignature(headPath),
+    targetRef ? statSignature(path.join(git, targetRef)) : 'detached',
+    statSignature(path.join(git, 'packed-refs')),
+    statSignature(path.join(git, 'logs', 'HEAD')),
+    statSignature(path.join(git, 'refs', 'heads')),
+    statSignature(path.join(git, 'refs', 'leaf', 'archive')),
+  ].join('|');
+}
+
+function setIssueHistoryCache(key: string, fingerprint: string, result: { merges: VerifiedWorktreeTarget[]; partial: boolean }): void {
+  if (issueHistoryCache.has(key)) issueHistoryCache.delete(key);
+  issueHistoryCache.set(key, { fingerprint, result });
+  while (issueHistoryCache.size > ISSUE_HISTORY_CACHE_MAX) {
+    const oldest = issueHistoryCache.keys().next().value;
+    if (oldest === undefined) break;
+    issueHistoryCache.delete(oldest);
+  }
+}
+
+export function clearIssueHistoryCacheForTests(): void {
+  issueHistoryCache.clear();
+}
+
+function setAncestorCache(key: string, val: boolean): void {
+  if (ancestorCache.has(key)) ancestorCache.delete(key);
+  ancestorCache.set(key, val);
+  while (ancestorCache.size > MAX_ANCESTOR_CACHE_ENTRIES) {
+    const oldest = ancestorCache.keys().next().value;
+    if (oldest === undefined) break;
+    ancestorCache.delete(oldest);
+  }
+}
+
+async function mapBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, idx: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const workers = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (true) {
+      const idx = next++;
+      if (idx >= items.length) break;
+      out[idx] = await fn(items[idx]!, idx);
+    }
+  }));
+  return out;
+}
+
+async function resolveHeadRefAndOid(repo: string): Promise<{ targetRef: string; headOid: string } | null> {
+  const res = await runSafeGit(repo, ['rev-parse', 'HEAD^{commit}', '--symbolic-full-name', 'HEAD']);
+  if (!res.ok) return null;
+  const lines = res.stdout.toString('utf8').trim().split(/\r?\n/);
+  const headOid = lines[0]?.trim() ?? '';
+  const targetRef = lines[1]?.trim() ?? '';
+  if (!OID.test(headOid)) return null;
+  return { targetRef, headOid };
+}
+
+// Keep only local commit coordinates. Fast-forwards have no merge commit to
+// annotate, and private issue IDs must not end up in published Git history.
+function historyDir(ctx: RouteContext) {
+  return path.join(resolveDbDir(ctx.config.stateDbPath, path.dirname(ctx.config.tracesDir)), 'issue-merges');
+}
+
+async function readLandings(ctx: RouteContext, issueId: string): Promise<Landing[]> {
+  if (!/^I\d+$/.test(issueId)) return [];
+  const result = await readBoundedRegularFileNoFollow(historyDir(ctx), issueId + '.json', MAX_HISTORY_BYTES);
+  if (!result.ok) {
+    if (result.status === 404) return [];
+    throw new Error('Unreadable merge history');
+  }
+  const rows: Landing[] = JSON.parse(result.data.toString());
+  return rows.slice(0, MAX_MERGES).filter(row =>
+    row && [row.actorId, row.branch, row.target, row.repoTopLevel].every(s => typeof s === 'string') &&
+    [row.base, row.head, row.mergedSourceHead].every(s => typeof s === 'string' && OID.test(s)));
+}
+
+function isMainCheckout(repo: string, roots: readonly string[]) {
+  if (!path.isAbsolute(repo) || !roots.some(root => isPathWithinOrEqual(repo, root)) ||
+      isForbiddenUploadRootPath(repo) || isSensitiveFilePath(repo).blocked) return false;
+  try {
+    return fs.realpathSync(repo) === repo && fs.lstatSync(path.join(repo, '.git')).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function ancestor(repo: string, from: string, to: string): Promise<boolean> {
+  if (from === to) return true;
+  const cacheable = OID.test(from) && OID.test(to);
+  const cacheKey = cacheable ? `${repo}\0${from}\0${to}` : '';
+  if (cacheable) {
+    const hit = ancestorCache.get(cacheKey);
+    if (hit !== undefined) {
+      ancestorCache.delete(cacheKey);
+      ancestorCache.set(cacheKey, hit);
+      return hit;
+    }
+  }
+  const res = await runSafeGit(repo, ['merge-base', '--is-ancestor', from, to]);
+  if (cacheable && !res.timedOut && (res.exitCode === 0 || res.exitCode === 1)) {
+    setAncestorCache(cacheKey, res.ok);
+  }
+  return res.ok;
+}
+
+function historicalTarget(row: Landing): VerifiedWorktreeTarget {
+  return {
+    ...row, rawRepo: row.repoTopLevel, repoCommonDir: path.join(row.repoTopLevel, '.git'),
+    targetHead: row.base, rawWorktree: null, worktreeReal: null, worktreeRemoved: false,
+  };
+}
+
+// For merges made outside the Console, a branch reflog records the previous
+// target tip even after the source branch is deleted. Never guess from dates
+// or HEAD^ (a single fast-forward can contain many commits).
+export async function issueHistory(
+  ctx: RouteContext, issueId: string, actors: readonly CandidateActorWorktreeRow[],
+  roots: readonly string[], candidates: readonly string[],
+) {
+  const saved = await readLandings(ctx, issueId).catch(() => []);
+  const repos = new Set(saved.map(row => row.repoTopLevel));
+  const branches = new Map<string, { actorId: string; repo?: string }>();
+  for (const actor of actors) {
+    if (actor.issue_id?.trim().toUpperCase() !== issueId || !/^[\w.-]{1,128}$/.test(actor.id)) continue;
+    const ws = parseActorWorkspaceBindingJson(actor.workspace_json);
+    const binding = ws?.kind === 'worktree' ? ws : ws?.retainedBranch ?? ws?.pendingCleanup;
+    const rawRepo = binding?.repo ?? (ws?.kind === 'dir' ? ws.root : undefined);
+    let repo: string | undefined;
+    if (rawRepo) {
+      try { repo = fs.realpathSync(rawRepo); } catch { continue; }
+      repos.add(repo);
+    }
+    for (const name of binding ? [binding.branch] : [`leaf/${actor.id}`, `leaf/${actor.id}/head`]) {
+      branches.set(name, { actorId: actor.id, repo });
+    }
+  }
+  for (const candidate of candidates) repos.add(candidate);
+  const fingerprint = [
+    statSignature(path.join(historyDir(ctx), issueId + '.json')),
+    ...[...repos].sort().map(repo => `${repo}:${repoHistoryFingerprint(repo)}`),
+    ...[...branches.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([branch, actor]) => `${branch}:${actor.actorId}:${actor.repo ?? ''}`),
+  ].join('\0');
+  const cacheKey = `${issueId}\0${roots.join('\0')}\0${[...repos].sort().join('\0')}`;
+  const cached = issueHistoryCache.get(cacheKey);
+  if (cached && cached.fingerprint === fingerprint) {
+    issueHistoryCache.delete(cacheKey);
+    issueHistoryCache.set(cacheKey, cached);
+    return cached.result;
+  }
+  const headByRepo = new Map<string, Promise<{ targetRef: string; headOid: string } | null>>();
+  const getRepoHead = (repo: string) => {
+    let pending = headByRepo.get(repo);
+    if (!pending) {
+      pending = resolveHeadRefAndOid(repo);
+      headByRepo.set(repo, pending);
+    }
+    return pending;
+  };
+
+  const historyPromise = findIssueMerges(issueId, actors, roots, [...repos]);
+
+  const savedPromise = mapBounded(saved, HISTORY_CONCURRENCY, async (row) => {
+    const repo = row.repoTopLevel;
+    if (!isMainCheckout(repo, roots)) return null;
+    const repoHead = await getRepoHead(repo);
+    if (!repoHead) return null;
+    const [inHead, baseOk, sourceOk] = await Promise.all([
+      ancestor(repo, row.head, repoHead.headOid),
+      ancestor(repo, row.base, row.head),
+      ancestor(repo, row.mergedSourceHead, row.head),
+    ]);
+    return inHead && baseOk && sourceOk ? historicalTarget(row) : null;
+  });
+
+  const reflogRepos = branches.size ? [...repos].slice(0, 8) : [];
+  const reflogPromise = mapBounded(reflogRepos, HISTORY_CONCURRENCY, async (repo) => {
+    if (!isMainCheckout(repo, roots)) return [] as VerifiedWorktreeTarget[];
+    const repoHead = await getRepoHead(repo);
+    if (!repoHead || !repoHead.targetRef.startsWith('refs/heads/')) return [] as VerifiedWorktreeTarget[];
+    const log = await runSafeGit(repo, [
+      'reflog', 'show', '-z', '--no-show-signature', '--no-notes', '--no-patch',
+      '--max-count=512', '--format=%H%x00%gs', repoHead.targetRef, '--',
+    ]);
+    if (!log.ok || log.truncatedBytes) return [] as VerifiedWorktreeTarget[];
+    const fields = log.stdout.toString().split('\0');
+    const candidatesToVerify: Array<{ actorId: string; branch: string; head: string; base: string }> = [];
+    const seenHeads = new Set<string>();
+    for (let i = 0; i + 2 < fields.length && candidatesToVerify.length < MAX_MERGES; i += 2) {
+      const [head, message, base] = fields.slice(i, i + 3);
+      const branch = /^merge (?:refs\/heads\/)?(\S+): Fast-forward$/.exec(message)?.[1];
+      const actor = branch && branches.get(branch);
+      if (!actor || (actor.repo && actor.repo !== repo) || !OID.test(head) || !OID.test(base)) continue;
+      if (seenHeads.has(head)) continue;
+      seenHeads.add(head);
+      candidatesToVerify.push({ actorId: actor.actorId, branch, head, base });
+    }
+    const target = repoHead.targetRef.slice('refs/heads/'.length);
+    const verified = await mapBounded(candidatesToVerify, HISTORY_CONCURRENCY, async (cand) => {
+      const [baseOk, inHead] = await Promise.all([
+        ancestor(repo, cand.base, cand.head),
+        ancestor(repo, cand.head, repoHead.headOid),
+      ]);
+      if (!baseOk || !inHead) return null;
+      return historicalTarget({
+        actorId: cand.actorId, repoTopLevel: repo, branch: cand.branch, target,
+        head: cand.head, base: cand.base, mergedSourceHead: cand.head,
+      });
+    });
+    return verified.filter((v): v is VerifiedWorktreeTarget => v !== null);
+  });
+
+  const [history, savedValidated, reflogByRepo] = await Promise.all([historyPromise, savedPromise, reflogPromise]);
+  const mergers = savedValidated.filter((m): m is VerifiedWorktreeTarget => m !== null);
+  const known = [...mergers, ...history.merges];
+  for (const entries of reflogByRepo) {
+    for (const entry of entries) {
+      if (known.length >= MAX_MERGES + 1) break;
+      if (known.some(m => m.repoTopLevel === entry.repoTopLevel && m.head === entry.head)) continue;
+      known.push(entry);
+    }
+  }
+  const result = { merges: known.slice(0, MAX_MERGES), partial: history.partial || known.length > MAX_MERGES };
+  setIssueHistoryCache(cacheKey, fingerprint, result);
+  return result;
+}
+
+async function cleanTree(repo: string, nestedWorktree?: string | null) {
+  const status = await runSafeGit(repo, [
+    'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=none',
+  ]);
+  if (!status.ok || status.truncatedBytes) return false;
+  if (!status.stdout.length) return true;
+  // An unignored linked checkout inside the project itself appears as one
+  // untracked directory. Do not exempt its siblings or other untracked files.
+  return Boolean(nestedWorktree && status.stdout.equals(Buffer.from(
+    '?? ' + path.relative(repo, nestedWorktree).split(path.sep).join('/') + '/\0',
+  )));
+}
+
+async function checkedOut(repo: string, target: string, head: string) {
+  const resolved = await resolveHeadRefAndOid(repo);
+  return Boolean(resolved && resolved.targetRef === 'refs/heads/' + target && resolved.headOid === head);
+}
+
+// Called under the shared worktree lock. Compute a divergent merge without
+// touching the index. The only checkout operation is a fast-forward to a
+// pinned object, never a merge of a mutable client-supplied ref.
+export type MergeReviewResult =
+  | { ok: true }
+  | { ok: false; reason: 'invalid' | 'target-branch' | 'dirty' | 'constraint' | 'conflict'; conflictFiles?: string[] };
+
+const SAFE_CONFLICT_PATH_RE = /^(?![A-Za-z]:[\\/])(?![\\/])(?!.*(?:^|[\\/])\.\.(?:[\\/]|$))[^\x00-\x1f\x7f]+$/;
+
+/** Parse only repository-relative paths from merge-tree diagnostics. */
+export function parseMergeConflictFiles(output: string): string[] {
+  const files = new Set<string>();
+  for (const line of output.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    let candidate: string | undefined;
+    const tab = line.indexOf('\t');
+    if (tab >= 0) {
+      const left = line.slice(0, tab).trim();
+      if (/(?:^|\s)[123]$/.test(left) || /\b[123]\s*$/.test(left)) candidate = line.slice(tab + 1).trim();
+    }
+    const conflict = /\bconflict\b.*\bin\s+(.+)$/i.exec(trimmed);
+    if (!candidate && conflict) candidate = conflict[1]!.trim();
+    if (!candidate || !SAFE_CONFLICT_PATH_RE.test(candidate)) continue;
+    const normalized = candidate.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!normalized || normalized.startsWith('/') || normalized.split('/').some(seg => !seg || seg === '..')) continue;
+    files.add(normalized);
+  }
+  return [...files].sort();
+}
+
+export async function checkMergeConflictWithFiles(
+  target: Pick<VerifiedWorktreeTarget, 'repoTopLevel' | 'repoCommonDir' | 'base' | 'targetHead' | 'head'>,
+): Promise<{ state: 'clean' | 'conflicted' | 'unknown'; conflictFiles?: string[] }> {
+  const state = await checkMergeConflict(target as VerifiedWorktreeTarget);
+  if (state !== 'conflicted') return { state };
+  const result = await runSafeGit(target.repoTopLevel, [
+    'merge-tree', '--write-tree', '--no-messages', target.targetHead, target.head,
+  ], { timeoutMs: 2_000, neutralizeDrivers: true });
+  const conflictFiles = result.stdout.length ? parseMergeConflictFiles(result.stdout.toString('utf8')) : [];
+  return conflictFiles.length ? { state, conflictFiles } : { state };
+}
+
+export async function mergeReview(ctx: RouteContext, issueId: string, review: VerifiedWorktreeTarget): Promise<MergeReviewResult> {
+  const { repoTopLevel: repo, repoCommonDir, worktreeReal, branch, actorId, target, targetHead, head } = review;
+  if (!/^I\d+$/.test(issueId) || repoCommonDir !== path.join(repo, '.git') || review.base === head) {
+    return { ok: false, reason: 'invalid' };
+  }
+  if (!await checkedOut(repo, target, targetHead)) return { ok: false, reason: 'target-branch' };
+  if (['MERGE_HEAD', 'REVERT_HEAD', 'CHERRY_PICK_HEAD', 'rebase-apply', 'rebase-merge', 'sequencer', 'BISECT_START']
+    .some(name => fs.existsSync(path.join(repoCommonDir, name)))) return { ok: false, reason: 'constraint' };
+  // Branch mergeoptions can override strategy or enable autostash, so decline them.
+  const config = await runSafeGit(repo, [
+    'config', '--includes', '--name-only', '--get-regexp', '^branch\\..*\\.mergeoptions$',
+  ]);
+  if (config.exitCode !== 1 || config.timedOut || config.stdout.length) return { ok: false, reason: 'constraint' };
+  if (worktreeReal && !await cleanTree(worktreeReal)) return { ok: false, reason: 'dirty' };
+  if (!await cleanTree(repo, worktreeReal)) return { ok: false, reason: 'dirty' };
+  let landed = head;
+  if (review.base !== targetHead) {
+    const result = await runSafeGit(repo, [
+      'merge-tree', '--write-tree', '--no-messages', targetHead, head,
+    ], { neutralizeDrivers: true });
+    const tree = result.stdout.toString().trim();
+    if (!result.ok || !OID.test(tree)) {
+      if (result.exitCode === 1) {
+        const conflictFiles = parseMergeConflictFiles(result.stdout.toString('utf8'));
+        return conflictFiles.length ? { ok: false, reason: 'conflict', conflictFiles } : { ok: false, reason: 'conflict' };
+      }
+      return { ok: false, reason: 'constraint' };
+    }
+    const commit = await runSafeGit(repo, [
+      '-c', 'user.name=Leaf Agent', '-c', 'user.email=noreply@leafagent.app',
+      'commit-tree', '--no-gpg-sign', tree, '-p', targetHead, '-p', head, '-m', 'Merge reviewed changes',
+    ]);
+    landed = commit.stdout.toString().trim();
+    if (!commit.ok || !OID.test(landed)) return { ok: false, reason: 'constraint' };
+  }
+  const row: Landing = { repoTopLevel: repo, actorId, branch, target, base: targetHead, head: landed, mergedSourceHead: head };
+  const previous = await readLandings(ctx, issueId);
+  const save = async (rows: Landing[]) => {
+    const data = JSON.stringify(rows);
+    if (Buffer.byteLength(data) > MAX_HISTORY_BYTES) throw new Error('Merge history too large');
+    await writeUploadPart(historyDir(ctx), issueId + '.json', data, false, 0o600);
+  };
+  if (!await checkedOut(repo, target, targetHead) || !await cleanTree(repo, worktreeReal)) {
+    return { ok: false, reason: 'constraint' };
+  }
+  // Write before moving HEAD. Readers additionally require reachability, so
+  // a crash before the fast-forward cannot publish an unmerged review.
+  try {
+    await save([row, ...previous].slice(0, MAX_MERGES));
+  } catch {
+    return { ok: false, reason: 'constraint' };
+  }
+  const merged = await runSafeGit(repo, [
+    'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', '--no-edit', '--no-gpg-sign', landed,
+  ], { neutralizeDrivers: true, timeoutMs: 30_000 });
+  if (!merged.ok && !await checkedOut(repo, target, landed)) {
+    await save(previous).catch(() => {});
+    return { ok: false, reason: 'constraint' };
+  }
+  return { ok: true };
+}

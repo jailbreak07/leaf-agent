@@ -1,0 +1,576 @@
+// Persistent per-actor delegate home bounded TTL garbage collection and quarantine sweep.
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { renameWithRetry, rmWithRetry } from '../../../platform/src/index.ts';
+import {
+  cleanupActorLeaseDir,
+  DEFAULT_MAX_LEASE_AGE_MS,
+  hasLiveActiveLease,
+  isStrictlyInsideRoot,
+  PERSISTENT_HOME_MARKER_DIRS,
+  resolvePersistentDelegateHomeRoot,
+  resolvePersistentDelegateHomeTtlMs,
+  sanitizePersistentHomeSegment,
+  withPersistentHomeRootLock,
+} from './persistent-home-leases.ts';
+
+export * from './persistent-home-leases.ts';
+
+export const GC_QUARANTINE_PREFIX = '.gc-trash-';
+const ORPHAN_QUARANTINE_MIN_AGE_MS = 60_000;
+const inFlightQuarantines = new Set<string>();
+
+export function makeQuarantinePath(realRoot: string): string {
+  return path.join(realRoot, `${GC_QUARANTINE_PREFIX}${process.pid}-${crypto.randomBytes(8).toString('hex')}`);
+}
+
+export function markQuarantineInFlight(quarantinePath: string): void {
+  inFlightQuarantines.add(quarantinePath);
+}
+
+export async function removeQuarantinedPath(
+  quarantinePath: string,
+  rmImpl?: (target: string, rmOpts?: fs.RmOptions) => Promise<void>,
+): Promise<void> {
+  const doRm = rmImpl ?? rmWithRetry;
+  try {
+    await doRm(quarantinePath, { recursive: true, force: true });
+  } finally {
+    inFlightQuarantines.delete(quarantinePath);
+  }
+}
+
+export interface SweepStalePersistentHomesOptions {
+  readonly roots?: readonly string[];
+  readonly ttlMs?: number;
+  readonly maxLeaseAgeMs?: number;
+  readonly nowMs?: number;
+  readonly activeHomeDirs?: ReadonlySet<string> | readonly string[];
+  readonly getActiveHomeDirs?: () => ReadonlySet<string> | readonly string[];
+  readonly maxEntries?: number;
+  readonly dryRun?: boolean;
+  readonly log?: (entry: Record<string, unknown>) => void;
+  /** Optional rename implementation override (primarily for testing quarantine rename failures). */
+  readonly renameImpl?: (src: string, dst: string) => Promise<void>;
+  /** Optional recursive remove implementation override (primarily for testing quarantine removal failures). */
+  readonly rmImpl?: (target: string, rmOpts?: fs.RmOptions) => Promise<void>;
+}
+
+export interface SweepStalePersistentHomesReport {
+  readonly scanned: number;
+  readonly removed: number;
+  readonly skippedActive: number;
+  readonly skippedRecent: number;
+  readonly errors: number;
+  readonly reclaimedPaths: readonly string[];
+}
+
+async function getNewestShallowMtimeMs(dirPath: string): Promise<number> {
+  let newest = 0;
+  try {
+    newest = (await fsp.lstat(dirPath)).mtimeMs;
+  } catch {
+    return Date.now();
+  }
+  try {
+    const entries = await fsp.readdir(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      try {
+        const st = await fsp.lstat(path.join(dirPath, entry.name));
+        if (st.mtimeMs > newest) newest = st.mtimeMs;
+      } catch {
+        // Ignore transient entries.
+      }
+    }
+  } catch {
+    // Ignore unreadable listing.
+  }
+  return newest;
+}
+
+function buildActivePathSet(dirs: ReadonlySet<string> | readonly string[] | undefined): Set<string> {
+  const out = new Set<string>();
+  if (!dirs) return out;
+  for (const p of dirs) {
+    if (!p) continue;
+    const resolved = path.resolve(p);
+    out.add(resolved);
+    try {
+      out.add(fs.realpathSync(resolved));
+    } catch {
+      const parent = path.dirname(resolved);
+      try {
+        out.add(path.join(fs.realpathSync(parent), path.basename(resolved)));
+      } catch {
+        // Parent absent too.
+      }
+    }
+  }
+  return out;
+}
+
+function isPathOrDescendantInSet(
+  candidatePath: string,
+  realCandidatePath: string,
+  activeSet: ReadonlySet<string>,
+): boolean {
+  if (activeSet.size === 0) return false;
+  if (activeSet.has(candidatePath) || activeSet.has(realCandidatePath)) return true;
+  const candPrefix = candidatePath.endsWith(path.sep) ? candidatePath : `${candidatePath}${path.sep}`;
+  const realPrefix = realCandidatePath.endsWith(path.sep) ? realCandidatePath : `${realCandidatePath}${path.sep}`;
+  for (const active of activeSet) {
+    if (active.startsWith(candPrefix) || active.startsWith(realPrefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function createActivePathChecker(
+  activeHomeDirs: ReadonlySet<string> | readonly string[] | undefined,
+  getActiveHomeDirs: (() => ReadonlySet<string> | readonly string[]) | undefined,
+): (candidatePath: string, realCandidatePath: string) => boolean {
+  const staticActiveSet = buildActivePathSet(activeHomeDirs);
+  return (candidatePath: string, realCandidatePath: string): boolean => {
+    if (isPathOrDescendantInSet(candidatePath, realCandidatePath, staticActiveSet)) return true;
+    if (getActiveHomeDirs) {
+      const dynamicSet = buildActivePathSet(getActiveHomeDirs());
+      if (isPathOrDescendantInSet(candidatePath, realCandidatePath, dynamicSet)) return true;
+    }
+    return false;
+  };
+}
+
+function logGcError(
+  log: ((entry: Record<string, unknown>) => void) | undefined,
+  event: string,
+  fields: Record<string, unknown>,
+  err: unknown,
+  warnText?: string,
+): void {
+  const detail = err instanceof Error ? err.message : String(err);
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  if (log) {
+    log({ event, ts: Date.now(), ...fields, ...(code ? { code } : {}), error: detail });
+  } else if (warnText) {
+    console.warn(`${warnText}: ${detail}`);
+  }
+}
+
+async function openOwnedGcRoot(
+  root: string,
+  myUid: number | null,
+): Promise<{ realRoot: string; topEntries: fs.Dirent[] } | null> {
+  try {
+    const rootStat = await fsp.lstat(root);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return null;
+    if (myUid !== null && rootStat.uid !== myUid) return null;
+    const realRoot = await fsp.realpath(root);
+    const topEntries = await fsp.readdir(realRoot, { withFileTypes: true });
+    return { realRoot, topEntries };
+  } catch {
+    return null;
+  }
+}
+
+async function quarantineAndEvictHomeDir(params: {
+  realRoot: string; actorDir: string; slotDir: string | null; slotSeg: string | null; actorSeg: string;
+  myUid: number | null; nowMs: number; leaseTtlMs: number; maxLeaseAgeMs: number; checkRecentTtlMs?: number;
+  isActiveNow: (candidatePath: string, realCandidatePath: string) => boolean;
+  doRename: (src: string, dst: string) => Promise<void>;
+  log: ((entry: Record<string, unknown>) => void) | undefined;
+  renameFailEvent: string; renameFailFields?: Record<string, unknown>; renameFailWarnPrefix?: string;
+}): Promise<{ outcome: 'evicted' | 'active' | 'recent' | 'skip' | 'error'; quarantinePath: string | null; evictedRealPath: string | null }> {
+  let quarantinePath: string | null = null;
+  let evictedRealPath: string | null = null;
+  const outcome = await withPersistentHomeRootLock(params.realRoot, async () => {
+    let st: fs.Stats;
+    try { st = await fsp.lstat(params.actorDir); } catch { return 'skip' as const; }
+    if (st.isSymbolicLink() || !st.isDirectory() || (params.myUid !== null && st.uid !== params.myUid)) return 'skip' as const;
+    const realActorDir = await fsp.realpath(params.actorDir);
+    if (!isStrictlyInsideRoot(realActorDir, params.realRoot)) return 'skip' as const;
+    if (
+      params.isActiveNow(params.actorDir, realActorDir) ||
+      (await hasLiveActiveLease(params.realRoot, params.slotSeg, params.actorSeg, params.nowMs, params.leaseTtlMs, params.maxLeaseAgeMs))
+    ) {
+      return 'active' as const;
+    }
+    if (params.checkRecentTtlMs !== undefined && params.nowMs - (await getNewestShallowMtimeMs(realActorDir)) < params.checkRecentTtlMs) {
+      return 'recent' as const;
+    }
+    const candidateQuarantine = makeQuarantinePath(params.realRoot);
+    try {
+      await params.doRename(realActorDir, candidateQuarantine);
+      quarantinePath = candidateQuarantine;
+      evictedRealPath = realActorDir;
+      markQuarantineInFlight(candidateQuarantine);
+    } catch (err) {
+      // Fail closed: never fall back to in-place recursive deletion when atomic quarantine
+      // rename fails (e.g. EXDEV/EBUSY/EACCES/concurrent process); skip and log instead.
+      logGcError(
+        params.log, params.renameFailEvent,
+        { ...(params.renameFailFields ?? {}), path: realActorDir, quarantinePath: candidateQuarantine },
+        err,
+        params.renameFailWarnPrefix ? `${params.renameFailWarnPrefix}: ${realActorDir} -> ${candidateQuarantine}` : undefined,
+      );
+      return 'error' as const;
+    }
+    await cleanupActorLeaseDir(params.realRoot, params.slotSeg, params.actorSeg, params.myUid);
+    if (params.slotDir && !params.isActiveNow(params.slotDir, params.slotDir)) {
+      await fsp.rmdir(params.slotDir).catch(() => {});
+    }
+    return 'evicted' as const;
+  });
+  return { outcome, quarantinePath, evictedRealPath };
+}
+
+export interface CleanupOrphanQuarantinesOptions {
+  readonly log?: (entry: Record<string, unknown>) => void;
+  readonly rmImpl?: (target: string, rmOpts?: fs.RmOptions) => Promise<void>;
+}
+
+export interface CleanupOrphanQuarantinesReport {
+  readonly removed: number;
+  readonly errors: number;
+}
+
+export async function cleanupOrphanQuarantines(
+  realRoot: string,
+  myUid: number | null,
+  nowMs: number,
+  topEntries?: readonly fs.Dirent[],
+  opts?: CleanupOrphanQuarantinesOptions,
+): Promise<CleanupOrphanQuarantinesReport> {
+  let entries = topEntries;
+  if (!entries) {
+    try {
+      entries = await fsp.readdir(realRoot, { withFileTypes: true });
+    } catch {
+      return { removed: 0, errors: 0 };
+    }
+  }
+  const doRm = opts?.rmImpl ?? rmWithRetry;
+  let removed = 0;
+  let errors = 0;
+  for (const top of entries) {
+    if (!top.name.startsWith(GC_QUARANTINE_PREFIX) || top.isSymbolicLink() || !top.isDirectory()) continue;
+    const full = path.join(realRoot, top.name);
+    if (inFlightQuarantines.has(full)) continue;
+    try {
+      const st = await fsp.lstat(full);
+      if (st.isSymbolicLink() || !st.isDirectory()) continue;
+      if (myUid !== null && st.uid !== myUid) continue;
+      const realQ = await fsp.realpath(full);
+      if (!isStrictlyInsideRoot(realQ, realRoot)) continue;
+      if (nowMs - Math.max(st.mtimeMs, st.ctimeMs) < ORPHAN_QUARANTINE_MIN_AGE_MS) continue;
+      await doRm(realQ, { recursive: true, force: true });
+      removed += 1;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') continue;
+      errors += 1;
+      logGcError(
+        opts?.log,
+        'harness.persistent_home_gc.orphan_quarantine_remove_failed',
+        { path: full },
+        err,
+        `[persistent-home-gc] orphan quarantine removal failed: ${full}`,
+      );
+    }
+  }
+  return { removed, errors };
+}
+
+/**
+ * Bounded TTL eviction for stale unused persistent per-actor delegate homes.
+ * Enforces strict 2-level `<root>/<slotSeg>/<actorSeg>` classification, checks out-of-HOME
+ * daemon-owned leases under `<root>/.leases/...`, verifies strict root containment + UID ownership,
+ * and serializes final TOCTOU re-verification + atomic quarantine under the per-root lock.
+ */
+export async function sweepStalePersistentHomes(
+  opts: SweepStalePersistentHomesOptions = {},
+): Promise<SweepStalePersistentHomesReport> {
+  const ttlMs = Math.max(0, opts.ttlMs ?? resolvePersistentDelegateHomeTtlMs());
+  const maxLeaseAgeMs = Math.max(1_000, opts.maxLeaseAgeMs ?? DEFAULT_MAX_LEASE_AGE_MS);
+  const nowMs = opts.nowMs ?? Date.now();
+  const maxEntries = Math.max(1, opts.maxEntries ?? 4096);
+  const dryRun = Boolean(opts.dryRun);
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const isActiveNow = createActivePathChecker(opts.activeHomeDirs, opts.getActiveHomeDirs);
+
+  const roots = [...new Set((opts.roots ?? [resolvePersistentDelegateHomeRoot()]).map((r) => path.resolve(r)))];
+  let scanned = 0, removed = 0, skippedActive = 0, skippedRecent = 0, errors = 0;
+  const reclaimedPaths: string[] = [];
+
+  for (const root of roots) {
+    if (scanned >= maxEntries) break;
+    const openedRoot = await openOwnedGcRoot(root, myUid);
+    if (!openedRoot) continue;
+    const { realRoot, topEntries } = openedRoot;
+
+    const candidates: Array<{
+      actorDir: string;
+      slotDir: string | null;
+      slotSeg: string | null;
+      actorSeg: string;
+    }> = [];
+
+    for (const top of topEntries) {
+      if (top.isSymbolicLink() || !top.isDirectory() || top.name.startsWith('.')) continue;
+      const topPath = path.join(realRoot, top.name);
+      let children: fs.Dirent[];
+      try {
+        children = await fsp.readdir(topPath, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      const subDirs = children.filter((c) => !c.isSymbolicLink() && c.isDirectory() && !c.name.startsWith('.'));
+      const hasExplicitHomeMarker = children.some(
+        (c) => !c.isSymbolicLink() && c.isDirectory() && PERSISTENT_HOME_MARKER_DIRS.has(c.name),
+      );
+      if (subDirs.length > 0) {
+        for (const child of subDirs) {
+          candidates.push({
+            actorDir: path.join(topPath, child.name),
+            slotDir: topPath,
+            slotSeg: top.name,
+            actorSeg: child.name,
+          });
+        }
+      } else if (children.length === 0) {
+        try {
+          const st = await fsp.lstat(topPath);
+          if (
+            !st.isSymbolicLink() &&
+            st.isDirectory() &&
+            (myUid === null || st.uid === myUid) &&
+            nowMs - st.mtimeMs >= ttlMs &&
+            !isActiveNow(topPath, topPath)
+          ) {
+            if (!dryRun) {
+              await withPersistentHomeRootLock(realRoot, async () => {
+                if (!isActiveNow(topPath, topPath)) {
+                  await fsp.rmdir(topPath).catch(() => {});
+                }
+              });
+            }
+          }
+        } catch {
+          // Ignore concurrent changes.
+        }
+      } else if (hasExplicitHomeMarker) {
+        candidates.push({ actorDir: topPath, slotDir: null, slotSeg: null, actorSeg: top.name });
+      }
+    }
+
+    for (const { actorDir, slotDir, slotSeg, actorSeg } of candidates) {
+      if (scanned >= maxEntries) break;
+      scanned += 1;
+      try {
+        const st = await fsp.lstat(actorDir);
+        if (st.isSymbolicLink() || !st.isDirectory()) continue;
+        if (myUid !== null && st.uid !== myUid) continue;
+        const realActorDir = await fsp.realpath(actorDir);
+        if (!isStrictlyInsideRoot(realActorDir, realRoot)) continue;
+        if (isActiveNow(actorDir, realActorDir)) {
+          skippedActive += 1;
+          continue;
+        }
+        if (await hasLiveActiveLease(realRoot, slotSeg, actorSeg, nowMs, ttlMs, maxLeaseAgeMs)) {
+          skippedActive += 1;
+          continue;
+        }
+        const newestMtimeMs = await getNewestShallowMtimeMs(realActorDir);
+        if (nowMs - newestMtimeMs < ttlMs) {
+          skippedRecent += 1;
+          continue;
+        }
+        if (dryRun) {
+          removed += 1;
+          reclaimedPaths.push(realActorDir);
+          continue;
+        }
+
+        const { outcome, quarantinePath } = await quarantineAndEvictHomeDir({
+          realRoot, actorDir, slotDir, slotSeg, actorSeg, myUid, nowMs,
+          leaseTtlMs: ttlMs, maxLeaseAgeMs, checkRecentTtlMs: ttlMs, isActiveNow,
+          doRename: opts.renameImpl ?? renameWithRetry, log: opts.log,
+          renameFailEvent: 'harness.persistent_home_gc.quarantine_rename_failed',
+          renameFailWarnPrefix: '[persistent-home-gc] quarantine rename failed (fail-closed, skipping deletion)',
+        });
+
+        if (outcome === 'active') {
+          skippedActive += 1;
+          continue;
+        }
+        if (outcome === 'recent') {
+          skippedRecent += 1;
+          continue;
+        }
+        if (outcome === 'error') {
+          errors += 1;
+          continue;
+        }
+        if (outcome !== 'evicted') continue;
+
+        if (quarantinePath) {
+          await removeQuarantinedPath(quarantinePath, opts.rmImpl);
+        }
+        removed += 1;
+        reclaimedPaths.push(realActorDir);
+      } catch (err) {
+        errors += 1;
+        logGcError(
+          opts.log,
+          'harness.persistent_home_gc.quarantine_remove_failed',
+          { path: actorDir },
+          err,
+          `[persistent-home-gc] persistent home removal failed: ${actorDir}`,
+        );
+      }
+    }
+
+    if (!dryRun) {
+      const orphanReport = await cleanupOrphanQuarantines(realRoot, myUid, nowMs, topEntries, {
+        log: opts.log,
+        rmImpl: opts.rmImpl,
+      });
+      errors += orphanReport.errors;
+    }
+  }
+  return { scanned, removed, skippedActive, skippedRecent, errors, reclaimedPaths };
+}
+
+export interface EvictActorPersistentHomesOptions {
+  readonly actorId: string;
+  readonly roots?: readonly string[];
+  readonly activeHomeDirs?: ReadonlySet<string> | readonly string[];
+  readonly getActiveHomeDirs?: () => ReadonlySet<string> | readonly string[];
+  readonly maxLeaseAgeMs?: number;
+  readonly nowMs?: number;
+  readonly log?: (entry: Record<string, unknown>) => void;
+  /** Optional rename implementation override (for testing quarantine rename failures). */
+  readonly renameImpl?: (src: string, dst: string) => Promise<void>;
+}
+
+export interface EvictActorPersistentHomesReport {
+  readonly matched: number;
+  readonly removed: number;
+  readonly skippedActive: number;
+  readonly errors: number;
+  readonly reclaimedPaths: readonly string[];
+}
+
+/**
+ * Immediately evicts persistent home directory(s) for a specific terminated (`killed` / `closed`) actor
+ * across all slots under the persistent delegate home root(s), guarded by active-home checks,
+ * out-of-HOME live-lease verification, cross-process root locking, and fail-closed atomic quarantine.
+ */
+export async function evictActorPersistentHomes(
+  opts: EvictActorPersistentHomesOptions,
+): Promise<EvictActorPersistentHomesReport> {
+  const trimmedActorId = opts.actorId.trim();
+  if (!trimmedActorId) {
+    return { matched: 0, removed: 0, skippedActive: 0, errors: 0, reclaimedPaths: [] };
+  }
+  const actorSeg = sanitizePersistentHomeSegment(trimmedActorId, 'actor');
+  const nowMs = opts.nowMs ?? Date.now();
+  const maxLeaseAgeMs = Math.max(1_000, opts.maxLeaseAgeMs ?? DEFAULT_MAX_LEASE_AGE_MS);
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const isActiveNow = createActivePathChecker(opts.activeHomeDirs, opts.getActiveHomeDirs);
+
+  const roots = [...new Set((opts.roots ?? [resolvePersistentDelegateHomeRoot()]).map((r) => path.resolve(r)))];
+  let matched = 0, removed = 0, skippedActive = 0, errors = 0;
+  const reclaimedPaths: string[] = [];
+  const doRename = opts.renameImpl ?? renameWithRetry;
+
+  for (const root of roots) {
+    const openedRoot = await openOwnedGcRoot(root, myUid);
+    if (!openedRoot) continue;
+    const { realRoot, topEntries } = openedRoot;
+
+    const targets: Array<{ actorDir: string; slotDir: string | null; slotSeg: string | null }> = [];
+    for (const top of topEntries) {
+      if (top.isSymbolicLink() || !top.isDirectory() || top.name.startsWith('.')) continue;
+      const topPath = path.join(realRoot, top.name);
+      if (top.name === actorSeg) {
+        try {
+          const children = await fsp.readdir(topPath, { withFileTypes: true });
+          const hasExplicitHomeMarker = children.some(
+            (c) => !c.isSymbolicLink() && c.isDirectory() && PERSISTENT_HOME_MARKER_DIRS.has(c.name),
+          );
+          let childHasHomeMarker = false;
+          for (const c of children) {
+            if (c.isSymbolicLink() || !c.isDirectory() || c.name.startsWith('.')) continue;
+            try {
+              const grandChildren = await fsp.readdir(path.join(topPath, c.name), { withFileTypes: true });
+              if (grandChildren.some((g) => !g.isSymbolicLink() && g.isDirectory() && PERSISTENT_HOME_MARKER_DIRS.has(g.name))) {
+                childHasHomeMarker = true;
+                break;
+              }
+            } catch {
+              // Ignore unreadable grandchild
+            }
+          }
+          if (hasExplicitHomeMarker && !childHasHomeMarker) {
+            targets.push({ actorDir: topPath, slotDir: null, slotSeg: null });
+          }
+        } catch {
+          // Ignore unreadable top-level dir.
+        }
+        continue;
+      }
+      const candidate = path.join(topPath, actorSeg);
+      try {
+        const st = await fsp.lstat(candidate);
+        if (!st.isSymbolicLink() && st.isDirectory()) {
+          targets.push({ actorDir: candidate, slotDir: topPath, slotSeg: top.name });
+        }
+      } catch {
+        // Actor has no home under this slot.
+      }
+    }
+
+    for (const { actorDir, slotDir, slotSeg } of targets) {
+      matched += 1;
+      try {
+        const { outcome, quarantinePath, evictedRealPath } = await quarantineAndEvictHomeDir({
+          realRoot, actorDir, slotDir, slotSeg, actorSeg, myUid, nowMs,
+          leaseTtlMs: 60_000, maxLeaseAgeMs, isActiveNow, doRename, log: opts.log,
+          renameFailEvent: 'harness.persistent_home_gc.terminal_evict_rename_failed',
+          renameFailFields: { actorId: trimmedActorId },
+        });
+
+        if (outcome === 'active') {
+          skippedActive += 1;
+          continue;
+        }
+        if (outcome === 'error') {
+          errors += 1;
+          continue;
+        }
+        if (outcome !== 'evicted') continue;
+
+        if (quarantinePath) {
+          await removeQuarantinedPath(quarantinePath);
+        }
+        removed += 1;
+        if (evictedRealPath) reclaimedPaths.push(evictedRealPath);
+      } catch (err) {
+        errors += 1;
+        logGcError(
+          opts.log,
+          'harness.persistent_home_gc.terminal_evict_remove_failed',
+          { actorId: trimmedActorId, path: actorDir },
+          err,
+          `[persistent-home-gc] terminal home eviction failed (${trimmedActorId}): ${actorDir}`,
+        );
+      }
+    }
+  }
+
+  return { matched, removed, skippedActive, errors, reclaimedPaths };
+}

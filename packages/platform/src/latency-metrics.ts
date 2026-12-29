@@ -1,0 +1,769 @@
+import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { formatSystemdDriftSummaryLine } from './systemd-drift.ts';
+
+export const LATENCY_BUCKET_BOUNDS_MS = [10, 50, 100, 300, 1000, 5000] as const;
+
+export const LATENCY_BUCKET_LABELS = [
+  '<=10ms',
+  '<=50ms',
+  '<=100ms',
+  '<=300ms',
+  '<=1s',
+  '<=5s',
+  '>5s',
+] as const;
+
+export type LatencyBucketLabel = (typeof LATENCY_BUCKET_LABELS)[number];
+export type LatencyBucketsRecord = Record<LatencyBucketLabel, number>;
+
+export interface LatencyHistogramSnapshot {
+  count: number;
+  sumMs: number;
+  meanMs: number;
+  maxMs: number;
+  p50: number;
+  p95: number;
+  p99: number;
+  buckets: LatencyBucketsRecord;
+}
+
+export interface KeyedLatencyEntry extends LatencyHistogramSnapshot {
+  key: string;
+}
+
+export interface KeyedLatencySnapshot {
+  global: LatencyHistogramSnapshot;
+  totalKeys: number;
+  overflowCount: number;
+  top: KeyedLatencyEntry[];
+}
+
+export interface KeyedLatencyTrackerOptions {
+  maxKeys?: number;
+  overflowKey?: string;
+}
+
+export interface EventLoopDelaySnapshot {
+  enabled: boolean;
+  resolutionMs: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  maxMs: number;
+  meanMs: number;
+  exceeds: number;
+  /** Overlapping recent window for live status. The top-level fields remain cumulative. */
+  recent: { p95Ms: number; maxMs: number } | null;
+}
+
+export interface EventLoopDelayTrackerOptions {
+  resolutionMs?: number;
+  /** Delay threshold used for the exported exceeds counter. Defaults to 100ms. */
+  lagThresholdMs?: number;
+}
+
+export const DEFAULT_KEYED_LATENCY_MAX_KEYS = 64;
+export const DEFAULT_KEYED_LATENCY_TOP_N = 32;
+export const DEFAULT_KEYED_LATENCY_OVERFLOW_KEY = '_other';
+export const DEFAULT_EVENT_LOOP_RESOLUTION_MS = 20;
+
+const MAX_EVENT_LOOP_RESOLUTION_MS = 2_147_483_647;
+const MAX_SAFE_DATE_MS = 8.64e15;
+const REGRESSION_MIN_DELTA_PCT = 20;
+const REGRESSION_MIN_DELTA_MS = 2;
+const MAX_PULL_SUMMARY_LINES = 30;
+
+function roundMs(ms: number): number {
+  return !Number.isFinite(ms) || ms <= 0 ? 0 : Math.round(ms * 100) / 100;
+}
+
+function nsToMs(ns: number): number {
+  if (!Number.isFinite(ns) || ns <= 0) return 0;
+  return roundMs(ns / 1_000_000);
+}
+
+function safeNonNegInt(n: number): number {
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+function bucketIndexForMs(ms: number): number {
+  for (let i = 0; i < LATENCY_BUCKET_BOUNDS_MS.length; i += 1) {
+    if (ms <= LATENCY_BUCKET_BOUNDS_MS[i]!) return i;
+  }
+  return LATENCY_BUCKET_BOUNDS_MS.length;
+}
+
+function interpolatePercentile(
+  counts: readonly number[],
+  total: number,
+  maxMs: number,
+  quantile: number,
+): number {
+  if (total <= 0 || maxMs <= 0) return 0;
+  const target = quantile * total;
+  let cumulative = 0;
+  for (let i = 0; i < counts.length; i += 1) {
+    const bucketCount = counts[i]!;
+    if (bucketCount <= 0) continue;
+    const prevCumulative = cumulative;
+    cumulative += bucketCount;
+    if (cumulative >= target) {
+      const lo = i === 0 ? 0 : LATENCY_BUCKET_BOUNDS_MS[i - 1]!;
+      const hi =
+        i < LATENCY_BUCKET_BOUNDS_MS.length
+          ? Math.min(LATENCY_BUCKET_BOUNDS_MS[i]!, maxMs)
+          : Math.max(LATENCY_BUCKET_BOUNDS_MS[LATENCY_BUCKET_BOUNDS_MS.length - 1]!, maxMs);
+      const span = Math.max(0, hi - lo);
+      const frac = Math.min(1, Math.max(0, (target - prevCumulative) / bucketCount));
+      return Math.min(roundMs(maxMs), roundMs(lo + frac * span));
+    }
+  }
+  return roundMs(maxMs);
+}
+
+const EXACT_SAMPLE_WINDOW = 512;
+
+function exactRankPercentile(samples: readonly number[], quantile: number): number {
+  if (samples.length === 0) return 0;
+  const sorted = [...samples].sort((a, b) => a - b);
+  // Use the nearest-rank definition. It returns an observed value and cannot
+  // manufacture a latency between two coarse cumulative buckets.
+  const rank = Math.max(1, Math.ceil(quantile * sorted.length));
+  return roundMs(sorted[Math.min(sorted.length, rank) - 1]!);
+}
+
+function buildEmptyBucketsRecord(): LatencyBucketsRecord {
+  return {
+    '<=10ms': 0,
+    '<=50ms': 0,
+    '<=100ms': 0,
+    '<=300ms': 0,
+    '<=1s': 0,
+    '<=5s': 0,
+    '>5s': 0,
+  };
+}
+
+export class LatencyHistogram {
+  private sampleCount = 0;
+  private totalMs = 0;
+  private maxSampleMs = 0;
+  private readonly counts: number[] = [0, 0, 0, 0, 0, 0, 0];
+  private readonly exactSamples: number[] = [];
+
+  get count(): number {
+    return this.sampleCount;
+  }
+
+  record(ms: number): void {
+    if (!Number.isFinite(ms)) return;
+    const clamped = ms < 0 ? 0 : ms;
+    this.sampleCount += 1;
+    this.totalMs += clamped;
+    if (clamped > this.maxSampleMs) this.maxSampleMs = clamped;
+    const idx = bucketIndexForMs(clamped);
+    this.counts[idx] = (this.counts[idx] ?? 0) + 1;
+    if (this.exactSamples.length < EXACT_SAMPLE_WINDOW) this.exactSamples.push(clamped);
+    else this.exactSamples[(this.sampleCount - 1) % EXACT_SAMPLE_WINDOW] = clamped;
+  }
+
+  reset(): void {
+    this.sampleCount = 0;
+    this.totalMs = 0;
+    this.maxSampleMs = 0;
+    for (let i = 0; i < this.counts.length; i += 1) this.counts[i] = 0;
+    this.exactSamples.length = 0;
+  }
+
+  /** Restore an aggregate snapshot loaded from a diagnostic ring. */
+  restore(snapshot: LatencyHistogramSnapshot): void {
+    this.reset();
+    const count = Number.isFinite(snapshot?.count)
+      ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(snapshot.count)))
+      : 0;
+    if (count === 0) return;
+    const p50 = Number.isFinite(snapshot.p50) ? Math.max(0, snapshot.p50) : 0;
+    const p95 = Number.isFinite(snapshot.p95) ? Math.max(p50, snapshot.p95) : p50;
+    const p99 = Number.isFinite(snapshot.p99) ? Math.max(p95, snapshot.p99) : p95;
+    const max = Number.isFinite(snapshot.maxMs) ? Math.max(p99, snapshot.maxMs) : p99;
+    this.sampleCount = count;
+    this.totalMs = Number.isFinite(snapshot.sumMs) ? Math.max(0, snapshot.sumMs) : count * p50;
+    this.maxSampleMs = max;
+    const buckets = snapshot.buckets;
+    for (let i = 0; i < LATENCY_BUCKET_LABELS.length; i += 1) {
+      const value = buckets?.[LATENCY_BUCKET_LABELS[i]!];
+      this.counts[i] = Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+    }
+    // Persisted aggregates do not contain the recent exact ring. Reconstruct a
+    // bounded representative ring from their ranks without looping over the
+    // lifetime count, which may be much larger than the in-memory window.
+    const ringSize = Math.min(count, EXACT_SAMPLE_WINDOW);
+    for (let i = 0; i < ringSize; i += 1) {
+      const rank = (i + 1) / ringSize;
+      this.exactSamples.push(rank <= 0.5 ? p50 : rank <= 0.95 ? p95 : rank <= 0.99 ? p99 : max);
+    }
+  }
+
+  snapshot(): LatencyHistogramSnapshot {
+    const buckets = buildEmptyBucketsRecord();
+    for (let i = 0; i < LATENCY_BUCKET_LABELS.length; i += 1) {
+      buckets[LATENCY_BUCKET_LABELS[i]!] = this.counts[i] ?? 0;
+    }
+    if (this.sampleCount === 0) {
+      return {
+        count: 0,
+        sumMs: 0,
+        meanMs: 0,
+        maxMs: 0,
+        p50: 0,
+        p95: 0,
+        p99: 0,
+        buckets,
+      };
+    }
+    const maxMs = roundMs(this.maxSampleMs);
+    return {
+      count: this.sampleCount,
+      sumMs: roundMs(this.totalMs),
+      meanMs: roundMs(this.totalMs / this.sampleCount),
+      maxMs,
+      p50: this.exactSamples.length > 0 ? exactRankPercentile(this.exactSamples, 0.5) : interpolatePercentile(this.counts, this.sampleCount, this.maxSampleMs, 0.5),
+      p95: this.exactSamples.length > 0 ? exactRankPercentile(this.exactSamples, 0.95) : interpolatePercentile(this.counts, this.sampleCount, this.maxSampleMs, 0.95),
+      p99: this.exactSamples.length > 0 ? exactRankPercentile(this.exactSamples, 0.99) : interpolatePercentile(this.counts, this.sampleCount, this.maxSampleMs, 0.99),
+      buckets,
+    };
+  }
+}
+
+function compareKeyedEntries(a: KeyedLatencyEntry, b: KeyedLatencyEntry): number {
+  if (b.p95 !== a.p95) return b.p95 - a.p95;
+  if (b.p99 !== a.p99) return b.p99 - a.p99;
+  if (b.maxMs !== a.maxMs) return b.maxMs - a.maxMs;
+  if (b.count !== a.count) return b.count - a.count;
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+}
+
+export class KeyedLatencyTracker {
+  readonly maxKeys: number;
+  readonly overflowKey: string;
+  private readonly global = new LatencyHistogram();
+  private readonly byKey = new Map<string, LatencyHistogram>();
+  private readonly overflow = new LatencyHistogram();
+
+  constructor(opts: KeyedLatencyTrackerOptions = {}) {
+    const rawMaxKeys = opts.maxKeys;
+    this.maxKeys =
+      typeof rawMaxKeys === 'number' && Number.isFinite(rawMaxKeys)
+        ? Math.max(1, Math.floor(rawMaxKeys))
+        : DEFAULT_KEYED_LATENCY_MAX_KEYS;
+    this.overflowKey = opts.overflowKey?.trim() || DEFAULT_KEYED_LATENCY_OVERFLOW_KEY;
+  }
+
+  record(rawKey: string, ms: number): void {
+    if (!Number.isFinite(ms)) return;
+    this.global.record(ms);
+    const key = typeof rawKey === 'string' && rawKey.trim().length > 0 ? rawKey.trim() : this.overflowKey;
+    if (key === this.overflowKey) {
+      this.overflow.record(ms);
+      return;
+    }
+    let hist = this.byKey.get(key);
+    if (!hist) {
+      if (this.byKey.size < this.maxKeys) {
+        hist = new LatencyHistogram();
+        this.byKey.set(key, hist);
+      } else {
+        this.overflow.record(ms);
+        return;
+      }
+    }
+    hist.record(ms);
+  }
+
+  reset(): void {
+    this.global.reset();
+    this.byKey.clear();
+    this.overflow.reset();
+  }
+
+  restore(snapshot: KeyedLatencySnapshot): void {
+    this.reset();
+    this.global.restore(snapshot.global);
+    for (const entry of snapshot.top) {
+      if (entry.key === this.overflowKey) this.overflow.restore(entry);
+      else if (this.byKey.size < this.maxKeys) {
+        const hist = new LatencyHistogram();
+        hist.restore(entry);
+        this.byKey.set(entry.key, hist);
+      }
+    }
+  }
+
+  snapshot(topN = DEFAULT_KEYED_LATENCY_TOP_N): KeyedLatencySnapshot {
+    const limit =
+      typeof topN === 'number' && Number.isFinite(topN)
+        ? Math.max(1, Math.floor(topN))
+        : DEFAULT_KEYED_LATENCY_TOP_N;
+    const entries: KeyedLatencyEntry[] = [];
+    for (const [key, hist] of this.byKey.entries()) {
+      entries.push({ key, ...hist.snapshot() });
+    }
+    if (this.overflow.count > 0) {
+      entries.push({ key: this.overflowKey, ...this.overflow.snapshot() });
+    }
+    entries.sort(compareKeyedEntries);
+    return {
+      global: this.global.snapshot(),
+      totalKeys: this.byKey.size + (this.overflow.count > 0 ? 1 : 0),
+      overflowCount: this.overflow.count,
+      top: entries.slice(0, limit),
+    };
+  }
+}
+
+export class EventLoopDelayTracker {
+  readonly resolutionMs: number;
+  readonly lagThresholdMs: number;
+  private histogram: ReturnType<typeof monitorEventLoopDelay> | null = null;
+  private recent: ReturnType<typeof monitorEventLoopDelay>[] = [];
+  private rotation?: NodeJS.Timeout;
+  private active = false;
+  private observedExceeds = 0;
+  private lastObservedMaxNs = 0;
+
+  constructor(opts: EventLoopDelayTrackerOptions = {}) {
+    const raw = opts.resolutionMs;
+    this.resolutionMs =
+      typeof raw === 'number' && Number.isFinite(raw)
+        ? Math.min(MAX_EVENT_LOOP_RESOLUTION_MS, Math.max(1, Math.floor(raw)))
+        : DEFAULT_EVENT_LOOP_RESOLUTION_MS;
+    const threshold = opts.lagThresholdMs;
+    this.lagThresholdMs = typeof threshold === 'number' && Number.isFinite(threshold)
+      ? Math.max(this.resolutionMs, threshold)
+      : 100;
+  }
+
+  get enabled(): boolean {
+    return this.active;
+  }
+
+  start(): void {
+    if (this.active) return;
+    try {
+      this.observedExceeds = 0;
+      this.lastObservedMaxNs = 0;
+      if (!this.histogram) {
+        this.histogram = monitorEventLoopDelay({ resolution: this.resolutionMs });
+      }
+      // Stagger two resets so the older histogram always covers 5–10 seconds
+      // after warm-up. A boundary or another reader cannot erase a fresh stall.
+      this.recent = [0, 1].map(() => monitorEventLoopDelay({ resolution: this.resolutionMs }));
+      this.histogram.enable();
+      for (const h of this.recent) h.enable();
+      const rotation = setInterval(() => {
+        if (!this.active || this.rotation !== rotation || this.recent.length === 0) {
+          clearInterval(rotation);
+          if (typeof rotation.close === 'function') {
+            try {
+              rotation.close();
+            } catch {
+              /* ignore */
+            }
+          }
+          return;
+        }
+        const oldest = this.recent.shift();
+        if (!oldest) return;
+        try {
+          oldest.reset();
+        } catch {
+          /* ignore */
+        }
+        if (this.active && this.rotation === rotation) {
+          this.recent.push(oldest);
+        }
+      }, 5_000);
+      this.rotation = rotation;
+      if (typeof rotation.unref === 'function') {
+        rotation.unref();
+      }
+      this.active = true;
+    } catch {
+      this.stop();
+    }
+  }
+
+  stop(): void {
+    this.active = false;
+    const rotation = this.rotation;
+    this.rotation = undefined;
+    if (rotation !== undefined) {
+      clearInterval(rotation);
+      if (typeof rotation.close === 'function') {
+        try {
+          rotation.close();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    const recent = this.recent;
+    this.recent = [];
+    for (const h of recent) {
+      try {
+        h.disable();
+      } catch {
+        /* ignore already-disabled monitor */
+      }
+    }
+    try {
+      this.histogram?.disable();
+    } catch {
+      /* ignore already-disabled monitor */
+    }
+  }
+
+  reset(): void {
+    try {
+      this.histogram?.reset();
+      for (const h of this.recent) h.reset();
+      this.observedExceeds = 0;
+      this.lastObservedMaxNs = 0;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  snapshot(): EventLoopDelaySnapshot {
+    const h = this.histogram;
+    if (h && h.count > 0) {
+      const thresholdNs = this.lagThresholdMs * 1_000_000;
+      const maxNs = Number(h.max);
+      // Node's `exceeds` field has a fixed implementation threshold. Track the
+      // product threshold as well so a 300ms stall is observable on every Node
+      // release. A max value is only counted once until the histogram advances.
+      if (maxNs > thresholdNs && maxNs !== this.lastObservedMaxNs) this.observedExceeds += 1;
+      this.lastObservedMaxNs = maxNs;
+    }
+    const window = this.recent[0];
+    const recent = window?.count ? { p95Ms: nsToMs(window.percentile(95)), maxMs: nsToMs(window.max) } : null;
+    if (!h || h.count === 0) {
+      return {
+        enabled: this.active,
+        recent,
+        resolutionMs: this.resolutionMs,
+        p50Ms: 0,
+        p95Ms: 0,
+        p99Ms: 0,
+        maxMs: 0,
+        meanMs: 0,
+        exceeds: h ? Math.max(safeNonNegInt(h.exceeds), this.observedExceeds) : 0,
+      };
+    }
+    return {
+      enabled: this.active,
+      recent,
+      resolutionMs: this.resolutionMs,
+      p50Ms: nsToMs(h.percentile(50)),
+      p95Ms: nsToMs(h.percentile(95)),
+      p99Ms: nsToMs(h.percentile(99)),
+      maxMs: nsToMs(h.max),
+      meanMs: nsToMs(h.mean),
+      exceeds: Math.max(safeNonNegInt(h.exceeds), this.observedExceeds),
+    };
+  }
+}
+
+interface ExtractedObservabilityView {
+  ts: number | null;
+  gatewayLatency: KeyedLatencySnapshot | null;
+  gatewayEventLoop: EventLoopDelaySnapshot | null;
+  kernelLatency: KeyedLatencySnapshot | null;
+  kernelEventLoop: EventLoopDelaySnapshot | null;
+}
+
+function asRecord(val: unknown): Record<string, unknown> | null {
+  return val && typeof val === 'object' && !Array.isArray(val) ? (val as Record<string, unknown>) : null;
+}
+
+function isFiniteNumber(val: unknown): val is number {
+  return typeof val === 'number' && Number.isFinite(val);
+}
+
+function formatIsoTs(ts: number | null): string | null {
+  if (ts === null || !Number.isFinite(ts) || Math.abs(ts) > MAX_SAFE_DATE_MS) return null;
+  const d = new Date(ts);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+function sanitizeSummaryKey(rawKey: string): string {
+  const cleaned = rawKey.replace(/[\r\n]+/g, ' ').trim().slice(0, 80);
+  return cleaned.length > 0 ? cleaned : DEFAULT_KEYED_LATENCY_OVERFLOW_KEY;
+}
+
+function isLatencySnapshot(val: unknown): val is LatencyHistogramSnapshot {
+  const rec = asRecord(val);
+  return Boolean(
+    rec &&
+      isFiniteNumber(rec.count) &&
+      isFiniteNumber(rec.p50) &&
+      isFiniteNumber(rec.p95) &&
+      isFiniteNumber(rec.p99) &&
+      isFiniteNumber(rec.maxMs) &&
+      isFiniteNumber(rec.meanMs) &&
+      asRecord(rec.buckets),
+  );
+}
+
+function isKeyedLatencyEntry(val: unknown): val is KeyedLatencyEntry {
+  const rec = asRecord(val);
+  return Boolean(rec && typeof rec.key === 'string' && isLatencySnapshot(rec));
+}
+
+function isKeyedLatencySnapshot(val: unknown): val is KeyedLatencySnapshot {
+  const rec = asRecord(val);
+  return Boolean(rec && isLatencySnapshot(rec.global) && Array.isArray(rec.top));
+}
+
+function sanitizeKeyedLatencySnapshot(val: unknown): KeyedLatencySnapshot | null {
+  if (!isKeyedLatencySnapshot(val)) return null;
+  return {
+    ...val,
+    top: val.top.filter((item): item is KeyedLatencyEntry => isKeyedLatencyEntry(item)),
+  };
+}
+
+function isEventLoopSnapshot(val: unknown): val is EventLoopDelaySnapshot {
+  const rec = asRecord(val);
+  return Boolean(
+    rec &&
+      isFiniteNumber(rec.p95Ms) &&
+      isFiniteNumber(rec.p99Ms) &&
+      isFiniteNumber(rec.maxMs) &&
+      isFiniteNumber(rec.exceeds),
+  );
+}
+
+function extractObservabilityView(diag: unknown): ExtractedObservabilityView {
+  const root = asRecord(diag);
+  if (!root) {
+    return { ts: null, gatewayLatency: null, gatewayEventLoop: null, kernelLatency: null, kernelEventLoop: null };
+  }
+  const ts =
+    typeof root.ts === 'number' && Number.isFinite(root.ts) && Math.abs(root.ts) <= MAX_SAFE_DATE_MS
+      ? root.ts
+      : null;
+
+  // Support both direct GET /api/diagnostics shape AND `ctx diag` wrapper shape
+  const rawGateway = asRecord(root.gateway);
+  const nestedGatewayData = asRecord(rawGateway?.data);
+  const gwObj = asRecord(nestedGatewayData?.gateway) ?? rawGateway;
+
+  const gatewayLatency = sanitizeKeyedLatencySnapshot(gwObj?.latency);
+  const gatewayEventLoop = isEventLoopSnapshot(gwObj?.eventLoopDelay) ? gwObj.eventLoopDelay : null;
+
+  const rawKernel = asRecord(root.kernel);
+  const nestedKernel = asRecord(nestedGatewayData?.kernel);
+  const kernelMetrics = asRecord(rawKernel?.metrics) ?? asRecord(nestedKernel?.metrics);
+
+  const kernelLatency = sanitizeKeyedLatencySnapshot(kernelMetrics?.rpcLatency);
+  const kernelEventLoop = isEventLoopSnapshot(kernelMetrics?.eventLoopDelay) ? kernelMetrics.eventLoopDelay : null;
+
+  return { ts, gatewayLatency, gatewayEventLoop, kernelLatency, kernelEventLoop };
+}
+
+function formatBucketLine(buckets: LatencyBucketsRecord): string {
+  const rec = buckets as Record<string, unknown>;
+  const vals = LATENCY_BUCKET_LABELS.map((label) => {
+    const v = rec[label];
+    return isFiniteNumber(v) ? String(v) : '0';
+  });
+  return `  buckets(<=10/<=50/<=100/<=300/<=1s/<=5s/>5s): ${vals.join('/')}`;
+}
+
+function formatEventLoopLine(el: EventLoopDelaySnapshot | null): string {
+  if (!el) return '  eventloop: unavailable';
+  return `  eventloop: p95=${el.p95Ms}ms p99=${el.p99Ms}ms max=${el.maxMs}ms exceeds=${el.exceeds}`;
+}
+
+function formatPctDelta(pct: number): string {
+  const rounded = Math.round(pct * 10) / 10;
+  return `${rounded >= 0 ? '+' : ''}${rounded.toFixed(1)}%`;
+}
+
+function computeDeltaPct(current: number, baseline: number): number {
+  if (baseline > 0) return ((current - baseline) / baseline) * 100;
+  return current > 0 ? 100 : 0;
+}
+
+interface ScopedLatencyEntry {
+  scope: 'gw' | 'kernel';
+  label: string;
+  entry: LatencyHistogramSnapshot;
+}
+
+function collectScopedEntries(view: ExtractedObservabilityView): ScopedLatencyEntry[] {
+  const out: ScopedLatencyEntry[] = [];
+  if (view.gatewayLatency) {
+    for (const item of view.gatewayLatency.top) {
+      if (isKeyedLatencyEntry(item) && item.count > 0) {
+        out.push({ scope: 'gw', label: `[gw] ${sanitizeSummaryKey(item.key)}`, entry: item });
+      }
+    }
+  }
+  if (view.kernelLatency) {
+    for (const item of view.kernelLatency.top) {
+      if (isKeyedLatencyEntry(item) && item.count > 0) {
+        out.push({ scope: 'kernel', label: `[kernel] ${sanitizeSummaryKey(item.key)}`, entry: item });
+      }
+    }
+  }
+  out.sort((a, b) => {
+    if (b.entry.p95 !== a.entry.p95) return b.entry.p95 - a.entry.p95;
+    if (b.entry.p99 !== a.entry.p99) return b.entry.p99 - a.entry.p99;
+    if (b.entry.maxMs !== a.entry.maxMs) return b.entry.maxMs - a.entry.maxMs;
+    if (b.entry.count !== a.entry.count) return b.entry.count - a.entry.count;
+    return a.label < b.label ? -1 : a.label > b.label ? 1 : 0;
+  });
+  return out;
+}
+
+interface RegressionRow {
+  label: string;
+  baseP95: number;
+  currP95: number;
+  p95DeltaPct: number;
+  baseP99: number;
+  currP99: number;
+  p99DeltaPct: number;
+  maxDeltaPct: number;
+  maxAbsDeltaMs: number;
+  isRegression: boolean;
+}
+
+function computeRegressions(
+  current: ExtractedObservabilityView,
+  baseline: ExtractedObservabilityView,
+): RegressionRow[] {
+  const baseMap = new Map<string, LatencyHistogramSnapshot>();
+  for (const item of collectScopedEntries(baseline)) {
+    baseMap.set(item.label, item.entry);
+  }
+  const rows: RegressionRow[] = [];
+  const pushComparison = (label: string, curr: LatencyHistogramSnapshot, base: LatencyHistogramSnapshot) => {
+    if (curr.count <= 0 || base.count <= 0) return;
+    const p95DeltaPct = computeDeltaPct(curr.p95, base.p95);
+    const p99DeltaPct = computeDeltaPct(curr.p99, base.p99);
+    const p95DiffMs = curr.p95 - base.p95;
+    const p99DiffMs = curr.p99 - base.p99;
+    const isRegression =
+      (p95DeltaPct >= REGRESSION_MIN_DELTA_PCT && p95DiffMs >= REGRESSION_MIN_DELTA_MS) ||
+      (p99DeltaPct >= REGRESSION_MIN_DELTA_PCT && p99DiffMs >= REGRESSION_MIN_DELTA_MS);
+    rows.push({
+      label,
+      baseP95: base.p95,
+      currP95: curr.p95,
+      p95DeltaPct,
+      baseP99: base.p99,
+      currP99: curr.p99,
+      p99DeltaPct,
+      maxDeltaPct: Math.max(p95DeltaPct, p99DeltaPct),
+      maxAbsDeltaMs: Math.max(p95DiffMs, p99DiffMs),
+      isRegression,
+    });
+  };
+
+  for (const item of collectScopedEntries(current)) {
+    const base = baseMap.get(item.label);
+    if (base) pushComparison(item.label, item.entry, base);
+  }
+
+  if (rows.length === 0) {
+    if (current.gatewayLatency && baseline.gatewayLatency) {
+      pushComparison('[gw] *', current.gatewayLatency.global, baseline.gatewayLatency.global);
+    }
+    if (current.kernelLatency && baseline.kernelLatency) {
+      pushComparison('[kernel] *', current.kernelLatency.global, baseline.kernelLatency.global);
+    }
+  }
+
+  rows.sort((a, b) => {
+    if (a.isRegression !== b.isRegression) return a.isRegression ? -1 : 1;
+    if (b.maxDeltaPct !== a.maxDeltaPct) return b.maxDeltaPct - a.maxDeltaPct;
+    if (b.maxAbsDeltaMs !== a.maxAbsDeltaMs) return b.maxAbsDeltaMs - a.maxAbsDeltaMs;
+    return a.label < b.label ? -1 : a.label > b.label ? 1 : 0;
+  });
+  return rows;
+}
+
+export function buildObservabilityPullSummary(
+  currentDiag: unknown,
+  baselineDiag?: unknown,
+): string {
+  const current = extractObservabilityView(currentDiag);
+  const baseline = baselineDiag !== undefined && baselineDiag !== null ? extractObservabilityView(baselineDiag) : null;
+
+  const tsLabel = formatIsoTs(current.ts) ?? 'unknown';
+  const baseIso = baseline ? formatIsoTs(baseline.ts) : null;
+  const baseLabel = baseIso ? ` vs ${baseIso}` : '';
+  const lines: string[] = [`Observability Pull Summary (${tsLabel}${baseLabel})`];
+
+  if (current.gatewayLatency) {
+    const g = current.gatewayLatency.global;
+    lines.push(
+      `gateway /api/*: n=${g.count} p50=${g.p50}ms p95=${g.p95}ms p99=${g.p99}ms max=${g.maxMs}ms mean=${g.meanMs}ms`,
+    );
+    lines.push(formatBucketLine(g.buckets));
+    lines.push(formatEventLoopLine(current.gatewayEventLoop));
+  } else {
+    lines.push('gateway /api/*: unavailable');
+    if (current.gatewayEventLoop) lines.push(formatEventLoopLine(current.gatewayEventLoop));
+  }
+
+  if (current.kernelLatency) {
+    const k = current.kernelLatency.global;
+    lines.push(
+      `kernel rpc: n=${k.count} p50=${k.p50}ms p95=${k.p95}ms p99=${k.p99}ms max=${k.maxMs}ms mean=${k.meanMs}ms`,
+    );
+    lines.push(formatBucketLine(k.buckets));
+    lines.push(formatEventLoopLine(current.kernelEventLoop));
+  } else {
+    lines.push('kernel rpc: unavailable');
+    if (current.kernelEventLoop) lines.push(formatEventLoopLine(current.kernelEventLoop));
+  }
+
+  const topSlow = collectScopedEntries(current).slice(0, 5);
+  lines.push('top-5 slow routes/ops:');
+  if (topSlow.length === 0) {
+    lines.push('  (none)');
+  } else {
+    for (let i = 0; i < topSlow.length; i += 1) {
+      const item = topSlow[i]!;
+      const e = item.entry;
+      lines.push(`  ${i + 1}. ${item.label} n=${e.count} p50=${e.p50}ms p95=${e.p95}ms p99=${e.p99}ms max=${e.maxMs}ms`);
+    }
+  }
+
+  if (baseline) {
+    const regressions = computeRegressions(current, baseline).slice(0, 5);
+    lines.push('top-5 regressions (vs baseline):');
+    if (regressions.length === 0) {
+      lines.push('  (none)');
+    } else {
+      for (let i = 0; i < regressions.length; i += 1) {
+        const r = regressions[i]!;
+        const flag = r.isRegression ? ' REGRESSION' : ' OK';
+        lines.push(
+          `  ${i + 1}. ${r.label} p95:${r.baseP95}->${r.currP95}ms(${formatPctDelta(r.p95DeltaPct)}) p99:${r.baseP99}->${r.currP99}ms(${formatPctDelta(r.p99DeltaPct)})${flag}`,
+        );
+      }
+    }
+  }
+
+  const driftAlert = formatSystemdDriftSummaryLine(asRecord(currentDiag)?.systemdDrift);
+  if (driftAlert) {
+    lines.push(driftAlert);
+  }
+
+  return lines.join('\n').split('\n').slice(0, MAX_PULL_SUMMARY_LINES).join('\n');
+}

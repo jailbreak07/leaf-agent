@@ -1,0 +1,242 @@
+// Idempotent startup schema & FTS5 migrations for Kernel state.db (kept separate from db.ts).
+
+import { createHash } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { UNREAD_CUTOVER_KEY } from '../../../store/src/index.ts';
+import {
+  ensureIndexes,
+  ensureViews,
+  SCHEMA_DDL,
+  SCHEMA_VERSION,
+  upsertKernelMeta,
+  RELEASE_TURN_OUTCOMES_DDL,
+} from './schema.ts';
+import { STATE_MACHINE_HYGIENE_SENTINEL } from './migrations-statemachine.ts';
+import { backfillDeliverablesIfNeeded } from './deliverables-backfill.ts';
+import { seedMissingDeliverableVersionHashes } from './deliverables-sync.ts';
+import { reindexCliHistoryInTx } from './search-index-writer.ts';
+
+export { seedMissingDeliverableVersionHashes };
+
+export const FTS5_LEXICAL_V2_SENTINEL = 'fts5_lexical_v2_ready';
+export const INBOX_FTS_V2_DELEGATE_GOAL_BACKFILL_SENTINEL = 'inbox_fts_v2_delegate_goal_backfill_v1';
+export const INBOX_FTS_V2_ISSUE_REVISIT_BACKFILL_SENTINEL = 'inbox_fts_v2_issue_revisit_backfill_v1';
+export const DELIVERABLES_FTS_V3_CONTENTLESS_SENTINEL = 'deliverables_fts_v3_contentless_dedup_v1';
+export const HEX_NOTE_IDS_MIGRATION_SENTINEL = 'migrated_hex_note_ids_v1';
+export { STATE_MACHINE_HYGIENE_SENTINEL };
+
+export function ensureReleaseTurnOutcomesSchemaIfNeeded(raw: DatabaseSync): void {
+  raw.exec(RELEASE_TURN_OUTCOMES_DDL);
+}
+
+const RETIRED_SCHEMA_OBJECTS = [
+  'approvals',
+  'idx_approvals_status',
+  'idx_approvals_issue_status',
+  'idx_approvals_actor_status',
+  'idx_inbox_console_unseen_live',
+  'idx_inbox_user_replies',
+  'idx_issues_meta_note',
+  'idx_messages_feed_hist',
+  'idx_messages_dream_created',
+  'idx_issues_has_links',
+  'idx_search_temporal_invalid',
+  'idx_owner_issue_state_unread',
+  'idx_deliverables_source',
+] as const;
+
+/** Reconciles live canonical columns, indexes, views, and retired-object cleanup. */
+export function reconcileCanonicalSchema(
+  raw: DatabaseSync,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  const delivCols = new Set(
+    (raw.prepare('PRAGMA table_info(deliverables)').all() as Array<{ name: string }>).map(
+      (r) => r.name,
+    ),
+  );
+  if (delivCols.size > 0 && !delivCols.has('version_hash')) {
+    raw.exec('ALTER TABLE deliverables ADD COLUMN version_hash TEXT;');
+  }
+  ensureIndexes(raw, SCHEMA_DDL);
+  ensureViews(raw, SCHEMA_DDL);
+  for (const name of RETIRED_SCHEMA_OBJECTS) {
+    raw.exec(`DROP INDEX IF EXISTS ${name};`);
+  }
+  raw.exec('DROP TABLE IF EXISTS approvals;');
+  seedMissingDeliverableVersionHashes(raw, env);
+}
+
+export const SCHEMA_FINGERPRINT_META_KEY = 'schema_fingerprint';
+
+export const REQUIRED_STEADY_STATE_SENTINELS = [
+  UNREAD_CUTOVER_KEY,
+  STATE_MACHINE_HYGIENE_SENTINEL,
+  FTS5_LEXICAL_V2_SENTINEL,
+  INBOX_FTS_V2_DELEGATE_GOAL_BACKFILL_SENTINEL,
+  INBOX_FTS_V2_ISSUE_REVISIT_BACKFILL_SENTINEL,
+  HEX_NOTE_IDS_MIGRATION_SENTINEL,
+] as const;
+
+export const KERNEL_SCHEMA_FINGERPRINT: string = (() => {
+  const h = createHash('sha256');
+  const parts = [
+    'leaf-kernel-schema-fp-v1',
+    String(SCHEMA_VERSION),
+    SCHEMA_DDL,
+    'canonical-schema-v4',
+    REQUIRED_STEADY_STATE_SENTINELS.join(','),
+  ];
+  for (const part of parts) {
+    h.update(part);
+    h.update('\0');
+  }
+  return h.digest('hex');
+})();
+
+const FAST_PATH_META_KEYS = [
+  SCHEMA_FINGERPRINT_META_KEY,
+  ...REQUIRED_STEADY_STATE_SENTINELS,
+] as const;
+
+const FAST_PATH_META_SQL = `SELECT key, val FROM kernel_meta WHERE key IN (${FAST_PATH_META_KEYS.map(() => '?').join(', ')})`;
+
+/**
+ * Verifies in O(1) whether an existing `state.db` matches `KERNEL_SCHEMA_FINGERPRINT`,
+ * `SCHEMA_VERSION`, all required `kernel_meta` / `deliverables_meta` migration sentinels,
+ * AND has zero external DDL drift (`PRAGMA schema_version` + `sqlite_master` catalog count & SQL byte sum).
+ *
+ * Any mismatch, missing index/table/trigger, sentinel deletion, or legacy version automatically
+ * returns `false` so `openKernelDb` falls back to the full migration path.
+ */
+export function canTakeSchemaFastPath(raw: DatabaseSync): boolean {
+  try {
+    const uv = Number(
+      (raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+    );
+    if (uv !== SCHEMA_VERSION) return false;
+
+    const rows = raw.prepare(FAST_PATH_META_SQL).all(...FAST_PATH_META_KEYS) as Array<{
+      key: string;
+      val: string;
+    }>;
+    if (rows.length !== FAST_PATH_META_KEYS.length) return false;
+
+    let rawFp = '';
+    for (const r of rows) {
+      if (r.key === SCHEMA_FINGERPRINT_META_KEY) {
+        rawFp = r.val;
+        break;
+      }
+    }
+    if (!rawFp) return false;
+
+    const parsed = JSON.parse(rawFp) as {
+      fp?: unknown;
+      sv?: unknown;
+      uv?: unknown;
+      mc?: unknown;
+      sb?: unknown;
+    };
+    if (parsed.fp !== KERNEL_SCHEMA_FINGERPRINT || parsed.uv !== SCHEMA_VERSION) {
+      return false;
+    }
+
+    const sv = Number(
+      (raw.prepare('PRAGMA schema_version').get() as { schema_version: number }).schema_version,
+    );
+    if (parsed.sv !== sv) return false;
+
+    const masterSnap = raw
+      .prepare(
+        `SELECT COUNT(*) AS mc, COALESCE(SUM(LENGTH(sql)), 0) AS sb,
+                SUM(CASE WHEN type = 'table' AND name = 'sqlite_stat1' THEN 1 ELSE 0 END) AS has_stat1
+         FROM sqlite_master`,
+      )
+      .get() as { mc: number; sb: number; has_stat1: number };
+    if (
+      Number(masterSnap.mc) !== parsed.mc ||
+      Number(masterSnap.sb) !== parsed.sb ||
+      Number(masterSnap.has_stat1) < 1
+    ) {
+      return false;
+    }
+
+    const hasDelivFtsSentinel = Boolean(
+      raw
+        .prepare(`SELECT 1 FROM deliverables_meta WHERE key = ? LIMIT 1`)
+        .get(FTS5_LEXICAL_V2_SENTINEL),
+    );
+    return hasDelivFtsSentinel;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Snapshots `KERNEL_SCHEMA_FINGERPRINT` alongside `PRAGMA schema_version` and `sqlite_master`
+ * catalog counts after a full schema/migration pass completes.
+ * Pre-initializes `sqlite_stat1` via `ANALYZE sqlite_schema` (0 rows on fresh DBs, preserving
+ * existing stats on analyzed DBs) BEFORE reading `PRAGMA schema_version`, guaranteeing that
+ * subsequent `PRAGMA optimize` / `ANALYZE` runs never increment `PRAGMA schema_version`.
+ */
+export function persistSchemaFingerprint(raw: DatabaseSync): void {
+  raw.exec('ANALYZE sqlite_schema;');
+  const sv = Number(
+    (raw.prepare('PRAGMA schema_version').get() as { schema_version: number }).schema_version,
+  );
+  const uv = Number(
+    (raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
+  );
+  const masterSnap = raw
+    .prepare(`SELECT COUNT(*) AS mc, COALESCE(SUM(LENGTH(sql)), 0) AS sb FROM sqlite_master`)
+    .get() as { mc: number; sb: number };
+  const now = Date.now();
+  const payload = JSON.stringify({
+    fp: KERNEL_SCHEMA_FINGERPRINT,
+    sv,
+    uv,
+    mc: Number(masterSnap.mc),
+    sb: Number(masterSnap.sb),
+  });
+  upsertKernelMeta(raw, SCHEMA_FINGERPRINT_META_KEY, payload, now);
+}
+
+/**
+ * Latch the current canonical schema on a cold or already-upgraded database.
+ * All tables, columns, indexes, triggers, and FTS5 objects are created by
+ * SCHEMA_DDL. These metadata rows only record that no historical prototype
+ * upgrade pass is required for the canonical v0.1 schema.
+ */
+export function initializeCanonicalSchemaMetadata(raw: DatabaseSync): void {
+  const now = Date.now();
+  raw
+    .prepare(`INSERT OR IGNORE INTO kernel_meta (key, val, updated_at) VALUES (?, ?, ?)`)
+    .run(UNREAD_CUTOVER_KEY, String(now), now);
+  const sentinels: readonly string[] = [
+    STATE_MACHINE_HYGIENE_SENTINEL,
+    FTS5_LEXICAL_V2_SENTINEL,
+    INBOX_FTS_V2_DELEGATE_GOAL_BACKFILL_SENTINEL,
+    INBOX_FTS_V2_ISSUE_REVISIT_BACKFILL_SENTINEL,
+    HEX_NOTE_IDS_MIGRATION_SENTINEL,
+  ];
+  const insertIgnoreMeta = raw.prepare(
+    `INSERT OR IGNORE INTO kernel_meta (key, val, updated_at) VALUES (?, ?, ?)`,
+  );
+  const marker = JSON.stringify({ canonical: true, initializedAt: now });
+  for (const key of sentinels) {
+    insertIgnoreMeta.run(key, marker, now);
+  }
+  raw
+    .prepare(`INSERT OR IGNORE INTO deliverables_meta (key, val) VALUES (?, ?)`)
+    .run(FTS5_LEXICAL_V2_SENTINEL, marker);
+}
+
+// Only reconcile state that can change between runs on the current schema.
+export function runSteadyStateStartupReconciliations(
+  raw: DatabaseSync,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  backfillDeliverablesIfNeeded(raw, { v3Verified: true, env });
+  reindexCliHistoryInTx(raw);
+}

@@ -1,0 +1,353 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name != 'pull_request' && github.sha || 'pr' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    outputs:
+      runtime: ${{ steps.plan.outputs.runtime }}
+      docs: ${{ steps.filter.outputs.docs }}
+      console: ${{ steps.plan.outputs.console }}
+      leaf_proc: ${{ steps.plan.outputs.leaf_proc }}
+    steps:
+      # PRs use the API for changed files. Manual runs select every suite.
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          list-files: json
+          filters: |
+            docs:
+              - 'docs/**'
+              - '**/*.md'
+              - '**/*.mdx'
+            runtime:
+              - 'package.json'
+              - 'package-lock.json'
+              - 'skills/**'
+              - 'docs/**'
+              - 'README.md'
+              - '.github/SECURITY.md'
+              - '.github/CONTRIBUTING.md'
+              - 'LICENSE'
+              - 'apps/console/e2e/inspect/**'
+              - 'tsconfig.packages.json'
+              - 'vitest.config.ts'
+              - 'packages/**'
+              - 'apps/desktop/**'
+              - 'Dockerfile'
+              - 'compose.yaml'
+              - '.env.example'
+              - '.dockerignore'
+              - 'test/**'
+              - 'scripts/**'
+              - '.github/workflows/*.yml'
+              - '**/*.test.ts'
+              - '**/*.test.tsx'
+            console:
+              - 'apps/console/**'
+              - 'apps/desktop/boot/**'
+              - 'package-lock.json'
+              - 'packages/gateway/src/**'
+              - 'scripts/build-console.mjs'
+              - 'packages/platform/src/desktop-contracts/**'
+              - 'packages/platform/src/artifact-base-css.ts'
+              - 'packages/platform/src/artifact-bridge.ts'
+              - 'packages/platform/src/artifact-draft.ts'
+              - 'packages/platform/src/model-effort.ts'
+              - 'packages/platform/src/onboarding-concurrency.ts'
+              - 'packages/platform/src/provider-url.ts'
+              - 'packages/platform/src/ui-prefs.ts'
+              - 'package.json'
+              - '.github/workflows/ci.yml'
+            leaf_proc:
+              - 'rust-toolchain.toml'
+              - 'crates/leaf-proc/**'
+              - 'apps/desktop/src-tauri/**'
+              - '.github/workflows/ci.yml'
+
+      # Apply exclusions per file, so a docs edit cannot hide a code change in the same PR.
+      - name: Select test suites
+        id: plan
+        env:
+          FULL: ${{ github.event_name != 'pull_request' }}
+          RUNTIME_FILES: ${{ steps.filter.outputs.runtime_files }}
+          CONSOLE_FILES: ${{ steps.filter.outputs.console_files }}
+          LEAF_PROC_FILES: ${{ steps.filter.outputs.leaf_proc_files }}
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs';
+          const docs = file => file.startsWith('docs/') || /\.mdx?$/i.test(file);
+          // Frontend Vitest and Tauri have their own jobs. Console inspection tests run in core.
+          const separateSuite = /^apps\/(desktop\/src-tauri|console(?!\/e2e\/inspect\/))\//;
+          for (const suite of ['runtime', 'console', 'leaf_proc']) {
+            const required = process.env.FULL === 'true' ||
+              JSON.parse(process.env[suite.toUpperCase() + '_FILES']).some(file =>
+                !docs(file) && (suite !== 'runtime' || !separateSuite.test(file)));
+            appendFileSync(process.env.GITHUB_OUTPUT, suite + '=' + required + '\n');
+          }
+          JS
+
+  # Only protected main and release refs may opt in to persistent runners.
+  # PRs, including same-repository PRs, always use GitHub-hosted runners.
+  linux-core:
+    needs: [changes, console-build]
+    if: needs.changes.outputs.runtime == 'true'
+    runs-on: &linux-runner >-
+      ${{ github.event_name == 'workflow_dispatch' &&
+          github.ref_protected && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) &&
+          vars.LEAF_LINUX_RUNNER || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - &setup-node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+      - name: Install root workspace dependencies
+        run: npm ci --no-audit --no-fund
+      - &download-console
+        name: Download Console bundle
+        id: bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: ${{ github.run_attempt > 1 }}
+        with:
+          name: console-dist
+          path: apps/console/dist
+      - &rebuild-console
+        name: Rebuild Console if its artifact expired before a rerun
+        if: steps.bundle.outcome == 'failure'
+        run: npm run build:console
+      - &build-dist
+        name: Build JS dist and ctx bundle
+        env:
+          LEAF_REQUIRE_CTX_BUNDLE: '1'
+        run: npm run build:dist
+      # Core discovery includes test/ratchets and packages/platform/test.
+      - name: Core weighted shards (test:core)
+        env:
+          LEAF_TEST_CORE_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: npm run test:core
+      - name: Clean-install tarball smoke on Linux
+        if: matrix.shard == 1
+        run: node scripts/smoke-pack-install.mjs --ignore-scripts --require-full-build
+      - name: Harness unit & conformance suite (test:harness)
+        if: matrix.shard == 2
+        run: npm run test:harness
+      - name: Desktop sidecar typecheck & unit tests
+        if: matrix.shard == 3
+        run: npm --prefix apps/desktop run typecheck && npm --prefix apps/desktop test
+
+  windows-platform:
+    needs: [changes, console-build]
+    if: needs.changes.outputs.runtime == 'true'
+    runs-on: >-
+      ${{ github.event_name == 'workflow_dispatch' &&
+          github.ref_protected && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) &&
+          vars.LEAF_WINDOWS_RUNNER || 'windows-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - *setup-node
+      - name: Install root workspace dependencies
+        run: npm ci --no-audit --no-fund
+      - *download-console
+      - *rebuild-console
+      - *build-dist
+      - name: Prepare local runtime for desktop tests
+        run: node apps/desktop/scripts/stage-local-runtime.mjs --prepare-only
+      - name: Verify architecture ratchets run natively on Windows (no POSIX env -u)
+        run: npm run check:arch
+      - name: Typecheck Desktop sidecar on Windows
+        run: npm --prefix apps/desktop run typecheck
+      - name: Platform 3-OS + Desktop + worktree/core engine suite + strict TAP gate on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path leaf-trial-run | Out-Null
+          $testFiles = @(
+            Get-ChildItem -Path packages/platform/test -Filter *.test.ts
+            Get-Item -Path packages/node/test/node-capabilities.test.ts
+            Get-Item -Path packages/cli/test/local-inline-and-bins.test.ts
+            Get-ChildItem -Path packages/store/test -Filter *.test.ts
+            Get-Item -Path packages/kernel/test/schema-db.test.ts
+            Get-Item -Path packages/kernel/test/turn-scheduler.test.ts
+            Get-ChildItem -Path apps/desktop/test -Filter *.test.ts
+          ) | ForEach-Object { $_.FullName }
+          node --conditions=@leaf/source --test --test-timeout=90000 --test-reporter=tap @testFiles 2>&1 | Tee-Object -FilePath leaf-trial-run/windows-platform.tap
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-tap-no-unexpected-skip.mjs leaf-trial-run/windows-platform.tap
+      - name: Clean-Install tarball smoke on Windows (leaf.cmd + local inline daemon + graceful shutdown)
+        run: node scripts/smoke-pack-install.mjs --ignore-scripts --require-full-build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: diag-windows-platform-${{ github.run_attempt }}
+          path: leaf-trial-run/
+          if-no-files-found: ignore
+
+  console-build:
+    needs: [changes]
+    if: needs.changes.outputs.console == 'true' || needs.changes.outputs.runtime == 'true'
+    runs-on: *linux-runner
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - *setup-node
+      - name: Install root dependencies for real-gateway tests
+        run: npm ci --no-audit --no-fund
+      - name: Build Console static bundle
+        run: npm run build:console
+      - name: Share Console bundle with runtime tests
+        if: needs.changes.outputs.runtime == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: console-dist
+          path: apps/console/dist/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: Typecheck Console
+        if: needs.changes.outputs.console == 'true'
+        run: npm --prefix apps/console run typecheck
+      - name: Lint Console
+        if: needs.changes.outputs.console == 'true'
+        run: npm --prefix apps/console run lint
+      - name: Console architecture guardrails (check:arch)
+        if: needs.changes.outputs.console == 'true'
+        run: npm --prefix apps/console run check:arch
+      - name: Run Console unit tests
+        if: needs.changes.outputs.console == 'true'
+        run: npm --prefix apps/console test
+
+  leaf-proc-test:
+    needs: [changes]
+    if: needs.changes.outputs.leaf_proc == 'true'
+    runs-on: *linux-runner
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install Linux Tauri v2 system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libxdo-dev \
+            patchelf \
+            pkg-config
+      - name: Install the toolchain from rust-toolchain.toml
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            crates/leaf-proc -> target
+            apps/desktop/src-tauri -> target
+      - name: Check static boot page
+        shell: bash
+        run: test -s apps/desktop/boot/index.html
+      - name: Check Rust formatting (rustfmt)
+        run: |
+          cargo fmt --manifest-path crates/leaf-proc/Cargo.toml --all -- --check
+          cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --all -- --check
+      - name: Lint & test Rust (crates/leaf-proc)
+        run: |
+          cargo clippy --locked --manifest-path crates/leaf-proc/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --manifest-path crates/leaf-proc/Cargo.toml
+      - name: Lint, check & test Rust (apps/desktop/src-tauri)
+        run: |
+          cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo check --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets
+          cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
+
+  check:
+    name: Check
+    if: always()
+    timeout-minutes: 5
+    needs: [changes, linux-core, windows-platform, console-build, leaf-proc-test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Aggregate gate with strict skip verification
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          NEEDS_JSON: ${{ toJson(needs) }}
+        run: |
+          node -e '
+            const needs = JSON.parse(process.env.NEEDS_JSON);
+            const changes = needs.changes;
+            if (changes?.result !== "success") {
+              console.error(`::error::Gate failed: job=changes result=${changes?.result}`);
+              process.exit(1);
+            }
+            const selective = process.env.EVENT_NAME === "pull_request";
+            const rules = [
+              { name: "linux-core", filter: "runtime" },
+              { name: "windows-platform", filter: "runtime" },
+              { name: "console-build", filter: "console" },
+              { name: "leaf-proc-test", filter: "leaf_proc" },
+            ];
+            for (const { name, filter } of rules) {
+              const changed = changes.outputs?.[filter];
+              if (changed !== "true" && changed !== "false") {
+                console.error(`::error::Gate failed: invalid changes output for ${filter}`);
+                process.exit(1);
+              }
+              const r = needs[name]?.result;
+              const buildsRuntime = name === "console-build" && changes.outputs.runtime === "true";
+              const allowSkip = selective && changed === "false" && !buildsRuntime;
+              if (r === "success") continue;
+              if (r === "skipped" && allowSkip) continue;
+              console.error(`::error::Gate failed: job=${name} result=${r} (allowSkip=${allowSkip})`);
+              process.exit(1);
+            }
+            console.log("Check gate passed:", Object.fromEntries(rules.map(({ name }) => [name, needs[name]?.result])));
+          '
+      # Keep API and installation documentation contracts covered when core is skipped.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: &check-docs needs.changes.outputs.docs == 'true' && needs.changes.outputs.runtime == 'false'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: *check-docs
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Check documentation contracts and architecture
+        if: *check-docs
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check:arch

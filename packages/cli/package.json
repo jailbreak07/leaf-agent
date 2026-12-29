@@ -1,0 +1,39 @@
+{
+  "name": "@leaf/cli",
+  "version": "0.1.5",
+  "description": "Operator CLI (leaf / leaf-agent) and in-session agent collaboration CLI (ctx) for Leaf Agent.",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "exports": {
+    "./ctx": {
+      "@leaf/source": "./src/ctx/index.ts",
+      "default": "./dist/ctx/index.js"
+    },
+    "./runner-daemon": {
+      "@leaf/source": "./src/runner-daemon.ts",
+      "default": "./dist/runner-daemon.js"
+    },
+    "./supervisor": {
+      "@leaf/source": "./src/supervisor.ts",
+      "default": "./dist/supervisor.js"
+    },
+    "./node-daemon": {
+      "@leaf/source": "./src/node-daemon.ts",
+      "default": "./dist/node-daemon.js"
+    }
+  },
+  "dependencies": {
+    "@leaf/execd": "0.1.5",
+    "@leaf/gateway": "0.1.5",
+    "@leaf/kernel": "0.1.5",
+    "@leaf/node": "0.1.5",
+    "@leaf/platform": "0.1.5",
+    "@leaf/runner": "0.1.5",
+    "@leaf/store": "0.1.5"
+  }
+}

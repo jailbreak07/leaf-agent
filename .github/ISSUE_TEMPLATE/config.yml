@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Website & Downloads (leafagent.app)
+    url: https://leafagent.app
+    about: Product overview, desktop downloads (macOS / Windows / Linux), and quickstart links.
+  - name: Security Vulnerability (Private Advisory)
+    url: https://github.com/jailbreak07/leaf-agent/security/advisories/new
+    about: Report security issues privately — please do not open public issues for vulnerabilities.
+  - name: Security Policy (SECURITY.md)
+    url: https://github.com/jailbreak07/leaf-agent/blob/main/.github/SECURITY.md
+    about: Read Leaf Agent's local execution permissions, credential boundaries, and vulnerability reporting policy.

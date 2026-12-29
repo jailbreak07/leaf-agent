@@ -1,0 +1,18 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "workspaces": {
+    "apps/console": {
+      "entry": [
+        "e2e/run-e2e.mjs",
+        "test/features/desktop/setup.ts"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx}",
+        "e2e/**/*.mjs"
+      ],
+      "ignoreDependencies": [
+        "tailwindcss"
+      ]
+    }
+  }
+}

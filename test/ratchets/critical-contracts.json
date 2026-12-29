@@ -1,0 +1,133 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "path": "test/ratchets/critical-contracts.json",
+      "why": "Single source of truth for protected behavioral contracts checked by npm run check:arch.",
+      "requiredInvariants": [
+        "Every listed path exists in the repository and is a normalized POSIX relative path",
+        "No silent removal or weakening of protected contract entries without explicit review"
+      ]
+    },
+    {
+      "path": "skills/compact/SKILL.md",
+      "why": "Core compaction behavioral contract governing calm multi-step 65%/80%/90% identical-fidelity cadence, 6-tag <world> boundary, cutoff-backward truth & anti-rebound guardrails, verbatim --keep relay, and anti-omission checks.",
+      "requiredInvariants": [
+        "Calm multi-step compaction starting at 65% (trusting cap= in compact_hint) with identical fidelity across 65%, 80%, and 90% — zero panic/quality-degrading prose and no internal scheduling details",
+        "6-item Pre-Commit Anti-Omission Self-Check (Owner Decisions & Redlines, Cutoff Truth & Owed Corrections, Exact Anchors, In-Flight Concurrency, Ruled-Out Dead Ends, Verification Delta)",
+        "Complete 6-tag <world> boundary (<issue>, <open_owner_requests>, <workers>, <waits>, <scheduled_messages> without re-scheduling, <background_commands>) plus unresolved-failure verbatim protection and zero static <leaf-system-context>/non-conflicting <memory> duplication",
+        "Core first-principles fidelity & Bad-vs-Good examples: cutoff-backward raw-evidence reconciliation, session-wide Owner correction & SUPERSEDED — DO NOT FOLLOW retention, inline Why-Not/tool-surfaced operational rules, role-true obligation & owed-correction ordering, and <=25%–30% (<35%) single-home deduplication",
+        "Verbatim preservation & multi-round --keep relay of key <ch:owner id> messages without nesting prior kind=compact or pinned <memory> notes, plus ordered multi-note (---) sibling support",
+        "Worker no --pin/--system-pin boundary vs Root/Dream system-pin rules"
+      ]
+    },
+    {
+      "path": "skills/issue/SKILL.md",
+      "why": "Human-facing issue, report, and close-summary writing contract enforcing BLUF plain-language clarity, multi-lens calibrated examples, Living Overview, HTML-first deliverables, and role boundaries.",
+      "requiredInvariants": [
+        "BLUF plain-language clarity (<= 600 tokens by default, <= 1,000 tokens ceiling, <= 3 focused questions), multi-lens calibrated Bad -> Good examples, narrow-pane compact tables, brief prior-directive citations, and zero effort brags, internal IDs, or unrequested hashes in Owner prose",
+        "Reference ([[Ixxxx]]) vs. Embed (![[deliverables/<issueId>/<slug>.html|Title]]) distinction and HTML-over-Markdown default",
+        "Explicit ctx issue say --to user --needs-reply decision contract (never create/set/post), internal-only --defer-until / issue.revisit vs ctx post --when self-timer rule, role boundaries (AI never passes --reason answered), and pointer to references/artifacts.md"
+      ]
+    },
+    {
+      "path": "skills/issue/references/artifacts.md",
+      "why": "Deliverable runtime and bridge contract disclosing real host injection, 5 stripped markers, theme/CSP/sandbox behavior, native choice/tab attributes, and all 11 window.leafBridge methods without rigid visual handcuffs.",
+      "requiredInvariants": [
+        "Audience-first delivery keeping unrelated work history, private context, internal agent identities, and unrequested engineering counters out",
+        "Issue-bound persistent Deliverables dir (<persistentWorkDir>/deliverables/<issueId>/<slug>.html or .md, never /tmp, a repository or a worktree) and Worker handoff boundary on shared/Owner-exposed issues",
+        "Accurate host injection disclosure (5 reserved markers, theme tokens in the leaf-base CSS layer, inherited text colors and direct control defaults, opt-in leaf-table-scroll, opaque-origin sandbox/CSP, offline Chart.js) plus native data-leaf-choice/data-leaf-tabs and all 11 window.leafBridge methods"
+      ]
+    },
+    {
+      "path": "skills/discovery/SKILL.md",
+      "why": "Cold-context Discovery dispatch contract ensuring diverse What & Why problems-only exploration and rolling taste-card feedback.",
+      "requiredInvariants": [
+        "Composable problems-only output tracks (What-only issues, exploration prompts, both, or empty return with zero quotas)",
+        "Portfolio diversity across entry lenses with full worker autonomy (never preset conclusions)",
+        "Cold-context worker dispatch passing <discovery-dir>/worker-guide.md and rolling examples.md taste card with cold-start fallback"
+      ]
+    },
+    {
+      "path": "skills/discovery/worker-guide.md",
+      "why": "Discovery worker mindset and output contract enforcing firsthand real-path evidence, diverse lenses, and What & Why problems-only discipline.",
+      "requiredInvariants": [
+        "What & Why only — never pitch fixes/solutions or edit production code/data during Discovery passes",
+        "Diverse User, Domain Expert, and First-Principles / Physical-Limit lenses (reject static micro-audit padding and disguised solutions)",
+        "Empty return when nothing genuinely high-leverage is found (never invent filler)"
+      ]
+    },
+    {
+      "path": "packages/runner/prompts/root-system-prompt.md",
+      "why": "Root coordinator system prompt governing deep-thinking worker delegation, autonomy/redlines, Owner delivery channels, worker orchestration, --read urgency, and memory/discovery.",
+      "requiredInvariants": [
+        "Delegate complex or far-reaching design, architecture, and policy questions to async deep-thinking workers — never improvise snap solutions, dismiss alternatives, or invent replacement plans inline when challenged",
+        "Proactively advance authorized reversible work; pause only unapproved high-risk redlines while continuing independent work",
+        "Single-channel Owner delivery (main chat vs issue FYI vs explicit ctx issue say --to user --needs-reply, never create/set/post), >6KB / >24KB worker receipt inspection, and explicit --read now|soon|next|interrupt semantics",
+        "Review the worker diff, merge with native Git and test combined edits before issue closure",
+        "Deterministic template placeholders ({{sharedWorkspaceGuide}}, {{runtimeIdentityAndScope}}, {{memoryBlock}}, {{skillsBlock}})"
+      ]
+    },
+    {
+      "path": "packages/runner/prompts/worker-system-prompt.md",
+      "why": "Worker system prompt governing deep context exploration, write-scope/Deliverables dir boundaries, real-path verification, and crisp reporting.",
+      "requiredInvariants": [
+        "Proactive context gathering (named files are leads, not ceilings) while honoring explicit source limits",
+        "Strict worker boundaries (never run ctx delegate|actor or merge into the parent checkout, never --pin without Dream grant, never --read interrupt, never address user/siblings)",
+        "Explicit Deliverables dir persistence vs repo/worktree separation and ctx post --to parent vs ctx issue say distinction"
+      ]
+    },
+    {
+      "path": "packages/runner/prompts/shared-workspace-guide.md",
+      "why": "Shared workspace protocol and context guide interpolated into both root and worker system prompts.",
+      "requiredInvariants": [
+        "Accurate ctx inspect/issue/search/activity commands, <world> & <world-delta> vs <memory> vs <sys> (including issue.revisit) semantics, and channel trust boundaries",
+        "Both POSIX bash (--file - <<'EOF') and Windows PowerShell 5.1 (--file \"body.txt\" + delete) plus API post tool guidance"
+      ]
+    },
+    {
+      "path": "packages/runner/src/prompt-builder.ts",
+      "why": "Deterministic system prompt assembly from templates, actor identity, scope, and memory to keep the session prefix stable for caching.",
+      "requiredInvariants": [
+        "Zero wall-clock or locale-volatile calls in frozen system prompt assembly (prefix-cache byte-identity)",
+        "Strict root vs worker template & skill filtering boundaries (workers restricted to WORKER_ALLOWED_SKILLS)",
+        "Authoritative template interpolation of shared-workspace-guide, runtime identity/scope, <memory>, and <skills>"
+      ]
+    },
+    {
+      "path": "packages/runner/src/compact-handoff.ts",
+      "why": "Canonical 6-section compact handoff schema, deterministic factual anchor extractor/auditor, and <compact-handoff> assembly.",
+      "requiredInvariants": [
+        "COMPACT_HANDOFF_REQUIRED_SECTIONS and COMPACT_HANDOFF_LLM_PROMPT stay strictly aligned with skills/compact/SKILL.md 6-section schema (including Active Workers, Branches & Waits)",
+        "Deterministic factual anchor extraction preserves trusted-owner-only constraints, file:line paths, SHAs, worker/branch IDs, ruled-out errors, and verification counts",
+        "assembleCompactHandoff preserves kept <entry> XML tags in view order and rescues multi-note (---) compact sibling notes without leaking post-compact entries"
+      ]
+    },
+    {
+      "path": "packages/runner/src/world-snapshot.ts",
+      "why": "Deterministic, zero-wall-clock <world> live runtime snapshot and compact recovery control-plane notice builder.",
+      "requiredInvariants": [
+        "Zero wall-clock or locale-volatile calls in <world> formatting (pure UTC epoch formatting and deterministic change-detection digest including overflow items)",
+        "World snapshot visibility: never expose raw inbox seq, drained_at, owner_exposed_at, last_read_seq, manual_unread, starred, console_seen_at, or notify_at",
+        "Authoritative <issue>, <open_owner_requests>, <workers>, <waits>, <scheduled_messages>, and <background_commands> sections with XML escaping and compact_background_state control notice"
+      ]
+    },
+    {
+      "path": "packages/cli/src/ctx/commands/issue.ts",
+      "why": "Core issue read/create CLI surface defining flag allowlists, relation formatting, and Owner intent semantics.",
+      "requiredInvariants": [
+        "Strict flag allowlists (fail-closed on unknown/retired approval flags; no silent flag drops)",
+        "Atomic dependency verification and deterministic active/closed relation formatting"
+      ]
+    },
+    {
+      "path": "packages/cli/src/ctx/commands/issue-mutations.ts",
+      "why": "Authoritative issue mutation CLI surface governing issue set/say/close/reopen/resolve, body guards, and zero-duplicate messaging.",
+      "requiredInvariants": [
+        "Strict flag allowlists and atomic dependency verification (requireAtomicIssueDeps)",
+        "Body overwrite guard (--replace-body) and Owner intent/signal semantics",
+        "Single-post ctx issue say delivery (no duplicate comments) and worker permission boundaries"
+      ]
+    }
+  ]
+}

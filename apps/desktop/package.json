@@ -1,0 +1,27 @@
+{
+  "name": "@leaf/desktop",
+  "version": "0.1.5",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Leaf Agent Tauri host, inline Node runtime and desktop IPC worker",
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./ipc-transport": "./src/ipc-transport.ts"
+  },
+  "scripts": {
+    "build:sidecar": "node scripts/bundle-sidecar.mjs",
+    "stage:runtime": "node scripts/stage-local-runtime.mjs",
+    "test": "node scripts/stage-local-runtime.mjs --prepare-only && node --conditions=@leaf/source --test test/*.test.ts",
+    "typecheck:strict": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.25.12",
+    "typescript": "^5.8.3"
+  }
+}

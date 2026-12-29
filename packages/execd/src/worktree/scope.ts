@@ -1,0 +1,16 @@
+export {
+	assertWithinWorktreeRoot,
+	assertWithinWriteScope,
+	assertWorkDirWithinWriteScope,
+	expandWriteScopeBraces,
+	hasWritableScope,
+	isContainedRelativePath,
+	isNonBlankScopeEntry,
+	isSubpath,
+	isWithinWriteScope,
+	normalizeWriteScopes,
+	parseWriteScopeEntry,
+	resolveRealPathWithMissingLeaf,
+	WriteScopeViolationError,
+	type ParsedWriteScopePattern,
+} from "../../../platform/src/index.ts";
