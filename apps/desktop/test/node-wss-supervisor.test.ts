@@ -1558,7 +1558,14 @@ describe('DesktopNodeWssSupervisor workspace cleanup, TTL GC, wake reconnect & c
 
         await waitForCondition(() => {
           const node = stack.gateway.nodeBridge.getNode(nodeId);
-          return Boolean(node?.connected && node.runtimes.some((r) => r.agentType === 'ollama' && r.availableConcurrency >= 1));
+          // node.hello updates the registry before control.hello_ack marks the
+          // transport eligible for dispatch. Wait for both views so a busy CI
+          // runner cannot race the dispatch readiness check in the gateway.
+          return Boolean(
+            node?.connected &&
+              stack.gateway.nodeBridge.connectedNodeIds().includes(nodeId) &&
+              node.runtimes.some((r) => r.agentType === 'ollama' && r.availableConcurrency >= 1),
+          );
         }, 8_000, 40);
 
         const cas = new LocalCasBlobStore({ rootDir: path.join(stack.dir, 'v4', 'traces'), defaultCodec: 'raw' });

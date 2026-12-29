@@ -4,7 +4,9 @@ import path from 'node:path';
 
 export function makeTempDirSync(prefix = 'leaf-desktop-test-'): string {
   // The scanner, ESM loader and process.cwd() resolve aliases such as macOS /var.
-  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  // Native realpath also expands Windows 8.3 components before paths are passed
+  // to child processes and security checks.
+  return fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
 // Keep a deliberately narrow PATH while allowing native Windows subprocesses

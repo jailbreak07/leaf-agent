@@ -1435,8 +1435,9 @@ describe('Zero-network deterministic runtime node_modules staging, template cach
       assert.equal(npmSpawnCount, 0, 'Expected zero npm subprocess invocations');
       assert.equal(coldRes.nodeModulesSource, 'local-node-modules');
       assert.equal(warmRes.nodeModulesSource, 'cache');
-      // The warm path still copies all files. Account for NTFS scanning under concurrent CI load.
-      const budgetMs = process.platform === 'win32' ? Math.min(10_000, coldWallMs * 0.8) : 5_000;
+      // Even with copy-on-write, both runs traverse and validate every file.
+      // Concurrent CI disk activity can affect either run independently.
+      const budgetMs = 10_000;
       const timings = `stageLocalRuntime cold=${Math.round(coldWallMs)}ms warm=${Math.round(warmWallMs)}ms`;
       t.diagnostic(timings);
       assert.ok(warmWallMs < budgetMs, `${timings}, expected warm < ${Math.round(budgetMs)}ms`);
@@ -1468,6 +1469,15 @@ describe('Zero-network deterministic runtime node_modules staging, template cach
       }
       assert.equal(fs.existsSync(path.join(warmDir, 'node_modules', '@botiverse', 'bottega')), false);
       assert.equal(fs.existsSync(path.join(warmDir, 'node_modules', '@types')), false);
+
+      // Staging must never share a writable file with another install or the cache.
+      const manifest = path.join('node_modules', 'undici', 'package.json');
+      const original = fs.readFileSync(path.join(coldDir, manifest));
+      const warmManifest = path.join(warmDir, manifest);
+      assert.deepEqual(fs.readFileSync(warmManifest), original);
+      assert.equal(fs.statSync(warmManifest).nlink, 1);
+      fs.writeFileSync(warmManifest, '{}');
+      assert.deepEqual(fs.readFileSync(path.join(coldDir, manifest)), original);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

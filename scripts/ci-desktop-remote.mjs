@@ -2107,7 +2107,7 @@ function printUsage() {
       '  --local-backend <auto|container|native>     Local runner backend (default: auto)',
       '  --artifacts-out-dir <dir>                   Output directory for installers & SHA256SUMS.txt',
       '  --dry-run                                   Alias for --runner dry-run',
-      '  --smoke-only                                Build standalone sidecar, copy to /tmp, run 8-RPC smoke',
+      '  --smoke-only                                Build a standalone sidecar in a temporary directory and test IPC',
       '  --skip-ui                                   Skip apps/console Vite build',
       '  --skip-dist                                 Skip npm run build:dist',
       '  --skip-runtime                              Skip staging apps/desktop/src-tauri/resources/runtime',

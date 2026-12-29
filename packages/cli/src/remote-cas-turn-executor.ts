@@ -1454,7 +1454,7 @@ export function createDefaultRemoteCasTurnExecutor(
         let lastProgressAt = 0;
         let realWorkspaceDir = workspaceDir;
         try {
-          realWorkspaceDir = fs.realpathSync(workspaceDir);
+          realWorkspaceDir = fs.realpathSync.native(workspaceDir);
         } catch {
           realWorkspaceDir = path.resolve(workspaceDir);
         }

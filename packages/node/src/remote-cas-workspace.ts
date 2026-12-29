@@ -48,6 +48,7 @@ import {
   assertWithinWriteScope,
   ensureIssueDeliverablesDirSync,
   formatUnsafeRemoteWorkspaceRootMessage,
+  hasPathTraversalSegment,
   hashFileSafelyAsync,
   hashOpenFileAsync,
   isForbiddenUploadRootPath,
@@ -217,6 +218,29 @@ function assertSafeRemoteWorkspaceRoot(dir: string): void {
   }
 }
 
+// The coordinator can supply an 8.3 path on Windows. Check each component
+// before expanding it, including ancestors of reports not yet published.
+async function resolveDeliverablesDirectory(dir: string) {
+  if (!path.isAbsolute(dir) || hasPathTraversalSegment(dir)) throw new Error('remote_cas_deliverables_dir_unsafe');
+  const absolute = path.resolve(dir);
+  const volume = path.parse(absolute).root;
+  const parts = absolute.slice(volume.length).split(path.sep).filter(Boolean);
+  let parent = await fsp.realpath(volume);
+  for (const [index, part] of parts.entries()) {
+    const candidate = path.join(parent, part);
+    const st = await lstatOrNull(candidate);
+    if (!st) return { root: path.join(parent, ...parts.slice(index)), exists: false };
+    if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('remote_cas_deliverables_dir_unsafe');
+    const real = await fsp.realpath(candidate);
+    if (real !== candidate && (process.platform !== 'win32' || path.dirname(real) !== parent ||
+        !sameEntry(await fsp.lstat(real), st))) {
+      throw new Error('remote_cas_deliverables_dir_unsafe');
+    }
+    parent = real;
+  }
+  return { root: parent, exists: true };
+}
+
 async function identityAsync(root: string): Promise<string> {
   assertSafeRemoteWorkspaceRoot(root);
   const st = await fsp.lstat(root, { bigint: true });
@@ -241,22 +265,19 @@ export async function packageWorkspaceAsync(
   kind: 'workspace' | 'deliverables' = 'workspace',
 ) {
   const limit = kind === 'deliverables' ? DELIVERABLE_MAX_TOTAL_BYTES : MAX_INPUT;
-  if (kind === 'workspace') {
-    assertSafeRemoteWorkspaceRoot(dir);
-  }
+  if (kind === 'workspace') assertSafeRemoteWorkspaceRoot(dir);
   if (!path.isAbsolute(dir)) return;
-  let dirStat: fs.Stats;
-  try {
-    dirStat = await fsp.lstat(dir);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return;
-    throw err;
+  let root: string;
+  if (kind === 'deliverables') {
+    const resolved = await resolveDeliverablesDirectory(dir);
+    if (!resolved.exists) return;
+    root = resolved.root;
+  } else {
+    const dirStat = await lstatOrNull(dir);
+    if (!dirStat) return;
+    if (!dirStat.isDirectory()) throw new Error('remote_cas_unsafe_root');
+    root = await fsp.realpath(dir);
   }
-  if (!dirStat.isDirectory()) throw new Error('remote_cas_unsafe_root');
-  const root = await fsp.realpath(dir);
-  // The coordinator path is already canonical. Never follow a redirected
-  // deliverables parent into another issue or another host directory.
-  if (kind === 'deliverables' && root !== dir) throw new Error('remote_cas_deliverables_dir_unsafe');
   const binding = { root, identity: await identityAsync(root) };
   const files: WorkspaceFile[] = [];
   const candidates: { name: string; rank: number }[] = [];
@@ -1137,7 +1158,7 @@ export async function rollbackHostUndo(
         !isValidGitCommitSha(commit)) throw new Error('remote_cas_workspace_rebound');
     return rollbackWorktree(binding.root, branch, head, commit, assertOwner);
   }
-  const root = 'root' in binding ? binding.root : binding.hostDir;
+  const root = 'root' in binding ? binding.root : (await resolveDeliverablesDirectory(binding.hostDir)).root;
   if ('root' in binding && await identityAsync(root) !== binding.identity) throw new Error('remote_cas_root_changed');
   for (const op of undo.ops) {
     const file = 'target' in op ? op.target : op.dir;
@@ -1151,15 +1172,16 @@ export async function rollbackHostUndo(
 // Backups survive a lost commit reply. Only a confirmed boundary may discard them.
 export async function cleanupDeliverablesBackups(undo: HostUndo | undefined, binding: DeliverablesBinding): Promise<void> {
   if (undo?.kind !== 'files') return;
+  const { root } = await resolveDeliverablesDirectory(binding.hostDir);
   const dirs = new Set<string>();
   for (const op of undo.ops) {
     if (op.kind !== 'restore_backup') continue;
-    if (!path.resolve(op.target).startsWith(binding.hostDir + path.sep) ||
+    if (!path.resolve(op.target).startsWith(root + path.sep) ||
         await fsp.realpath(path.dirname(op.target)) !== path.dirname(op.target)) throw new Error('remote_cas_unsafe_path');
     if (await checkedBackup(op)) {
       await fsp.unlink(op.backup);
       if (!op.published) {
-        for (let dir = path.dirname(op.target); dir.startsWith(binding.hostDir + path.sep); dir = path.dirname(dir)) {
+        for (let dir = path.dirname(op.target); dir.startsWith(root + path.sep); dir = path.dirname(dir)) {
           dirs.add(dir);
         }
       }
@@ -2242,22 +2264,8 @@ export async function prepareDeliverablesApply(
   }
 
   // Pre-validate existing host directory/target paths without mutating host disk.
-  const checkExistingDirOrAbsent = async (p: string): Promise<boolean> => {
-    try {
-      const st = await fsp.lstat(p);
-      if (st.isSymbolicLink() || !st.isDirectory()) {
-        throw new Error('remote_cas_deliverables_dir_unsafe');
-      }
-      return true;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
-      throw err;
-    }
-  };
-  await checkExistingDirOrAbsent(parsed.deliverablesDir);
-  const issueDirExists = await checkExistingDirOrAbsent(parsed.issueDir);
-  const root = issueDirExists ? await fsp.realpath(parsed.issueDir) : parsed.issueDir;
-  if (root !== parsed.issueDir) throw new Error('remote_cas_deliverables_dir_unsafe');
+  const { root, exists: issueDirExists } = await resolveDeliverablesDirectory(parsed.issueDir);
+  const deliverablesDir = path.dirname(root);
   if (issueDirExists) await identityAsync(root);
   let inlineUndoBytes = 0;
   for (const change of validated) {
@@ -2296,11 +2304,12 @@ export async function prepareDeliverablesApply(
         await rollbackFsOps(rollbackOps, assertOwner);
       };
       if (writesHost) {
-        const existedDeliverablesDir = await fsp.lstat(parsed.deliverablesDir).then(() => true, () => false);
-        const existedIssueDir = await fsp.lstat(parsed.issueDir).then(() => true, () => false);
-        if (ensureIssueDeliverablesDirSync(binding.hostDir) !== root) throw new Error('remote_cas_deliverables_dir_unsafe');
+        const existedDeliverablesDir = await fsp.lstat(deliverablesDir).then(() => true, () => false);
+        const existedIssueDir = await fsp.lstat(root).then(() => true, () => false);
+        const ensured = ensureIssueDeliverablesDirSync(binding.hostDir);
+        if (!ensured || await fsp.realpath(ensured) !== root) throw new Error('remote_cas_deliverables_dir_unsafe');
         await identityAsync(root);
-        if (!existedDeliverablesDir) rollbackOps.push({ kind: 'remove_dir', dir: parsed.deliverablesDir });
+        if (!existedDeliverablesDir) rollbackOps.push({ kind: 'remove_dir', dir: deliverablesDir });
         if (!existedIssueDir) rollbackOps.push({ kind: 'remove_dir', dir: root });
       }
 
@@ -2729,7 +2738,7 @@ export function classifyWorkspaceSymlink(targetAbs: string, relPath: string, can
     return result('unsafe_escaping', 'relative symlink target escapes workspace root', rawTarget);
   }
   try {
-    if (!isPathWithinOrEqual(fs.realpathSync(targetAbs), canonicalRoot)) {
+    if (!isPathWithinOrEqual(fs.realpathSync.native(targetAbs), canonicalRoot)) {
       return result('unsafe_escaping', 'resolved symlink target escapes workspace root', rawTarget);
     }
   } catch (err) {
@@ -2743,7 +2752,7 @@ export function classifyWorkspaceSymlink(targetAbs: string, relPath: string, can
     let probe = path.dirname(lexicalTarget);
     while (isPathWithinOrEqual(probe, canonicalRoot)) {
       try {
-        if (!isPathWithinOrEqual(fs.realpathSync(probe), canonicalRoot)) {
+        if (!isPathWithinOrEqual(fs.realpathSync.native(probe), canonicalRoot)) {
           return result('unsafe_escaping', 'dangling symlink traverses outside workspace root', rawTarget);
         }
         break;
@@ -2875,7 +2884,7 @@ function walkWorkspaceFiles(
   while (pending.length) {
     const relative = pending.pop()!;
     const dir = path.join(root, relative);
-    if (!fs.lstatSync(dir).isDirectory() || fs.realpathSync(dir) !== path.join(canonicalRoot, relative)) {
+    if (!fs.lstatSync(dir).isDirectory() || fs.realpathSync.native(dir) !== path.join(canonicalRoot, relative)) {
       throw new Error('remote_cas_unsafe_directory');
     }
     const handle = fs.opendirSync(dir);
@@ -2941,7 +2950,7 @@ function walkWorkspaceFiles(
         }
         let realTarget: string;
         try {
-          realTarget = fs.realpathSync(target);
+          realTarget = fs.realpathSync.native(target);
         } catch (err) {
           failOrSkipUnsafe(name, `realpath_failed:${(err as NodeJS.ErrnoException).code ?? 'error'}`, err);
           continue;
@@ -2964,14 +2973,14 @@ function walkWorkspaceFiles(
 }
 
 export function pruneUnlistedWorkspaceFiles(root: string, targets: ReadonlySet<string>): void {
-  walkWorkspaceFiles(root, fs.realpathSync(root), (_name, target) => {
+  walkWorkspaceFiles(root, fs.realpathSync.native(root), (_name, target) => {
     if (!targets.has(target)) fs.unlinkSync(target);
   });
 }
 
 export function snapshotWorkspace(
   root: string,
-  canonicalRoot = fs.realpathSync(root),
+  canonicalRoot = fs.realpathSync.native(root),
   visit?: (name: string, state: GitWorkspaceFileState, data: Buffer) => void,
   opts?: { readonly rejectUnsafeSymlinks?: boolean; readonly explicitOutputPaths?: readonly string[] },
 ): Snapshot {
@@ -3274,7 +3283,7 @@ export function deliverablesUnchanged(dir: string, bases: DeliverableBases): boo
   try {
     if (!bases.size) return fs.readdirSync(dir).length === 0;
     let matched = 0;
-    const { skipped } = walkWorkspaceFiles(dir, fs.realpathSync(dir), (name, target, stat) => {
+    const { skipped } = walkWorkspaceFiles(dir, fs.realpathSync.native(dir), (name, target, stat) => {
       const base = bases.get(name);
       if (base && base.sizeBytes === stat.size &&
           streamVerifiedRegularFileSync(target, stat, DELIVERABLE_CHUNK_BYTES, name).sha256 === base.sha256) matched++;
@@ -3328,7 +3337,7 @@ export async function collectDeliverables(
   const missing = new Map(bases);
   const rootExists = !!fs.lstatSync(dir, { throwIfNoEntry: false });
   if (rootExists) {
-    const canonicalDir = fs.realpathSync(dir);
+    const canonicalDir = fs.realpathSync.native(dir);
     walkWorkspaceFiles(
       dir,
       canonicalDir,
@@ -3569,7 +3578,7 @@ function parseCachedPatchDiffZ(buf: Buffer): { deletedPaths: string[]; checkoutP
 }
 
 function assertSafeGitDirSync(workspaceDir: string): string {
-  const canonicalRoot = fs.realpathSync(workspaceDir);
+  const canonicalRoot = fs.realpathSync.native(workspaceDir);
   const rootSt = fs.lstatSync(workspaceDir);
   if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) {
     throw new Error('remote_cas_workdir_error: workspaceDir must be a non-symlink directory');

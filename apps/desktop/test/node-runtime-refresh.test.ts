@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { it, type TestContext } from 'node:test';
 import {
-  ControlPlaneWssServer, LocalCasBlobStore, pairRemoteNode, validateActionScopeText,
+  ControlPlaneWssServer, LocalCasBlobStore, pairRemoteNode, snapshotWorkspace, uploadWorkspaceChanges, validateActionScopeText,
 } from '../../../packages/node/src/index.ts';
 import { DesktopNodeWssSupervisor, DesktopSidecarHost } from '../src/index.ts';
 import { deferred, testCleanup, waitForCondition } from './helpers/async.ts';
@@ -282,6 +283,22 @@ it('a slow CLI probe leaves heartbeats running and is cancelled on shutdown', as
   assert.equal(server.getNode(nodeId)?.sessionId, sessionId);
   await supervisor.close();
   assert.ok(probes[0].aborted);
+});
+
+it('keeps the same CAS root from sync snapshot to async upload with the original TEMP spelling', async t => {
+  // Preserve the runner's Windows 8.3 prefix instead of canonicalizing the fixture first.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-turn-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const workspace = path.join(tmp, 'workspace');
+  fs.mkdirSync(path.join(workspace, 'src'), { recursive: true });
+  const file = path.join(workspace, 'src', 'input.txt');
+  fs.writeFileSync(file, 'before');
+  const before = snapshotWorkspace(workspace);
+  assert.equal(before.canonicalRoot, await fs.promises.realpath(workspace));
+  fs.writeFileSync(file, 'after');
+  const cas = new LocalCasBlobStore({ rootDir: path.join(tmp, 'cas') });
+  const changes = await uploadWorkspaceChanges(workspace, before, cas, new AbortController().signal, true);
+  assert.deepEqual(changes.map(({ path, action }) => [path, action]), [['src/input.txt', 'modified']]);
 });
 
 it('a recovered driver accepts a turn and can finish it after being withdrawn', async t => {

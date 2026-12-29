@@ -76,7 +76,8 @@ export function isFilesystemRootPath(resolved: string): boolean {
 
 export function safeRealpath(p: string): string | null {
   try {
-    return fs.realpathSync(p);
+    // Match fs.promises.realpath even when Windows supplies an 8.3 TEMP path.
+    return fs.realpathSync.native(p);
   } catch {
     return null;
   }

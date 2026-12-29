@@ -231,7 +231,7 @@ type AdoptedTurnInbox = Pick<DispatchedActorRecord,
 const MAX_WORKTREE_LEASE_HEARTBEAT_MS = 30_000;
 const canonicalWorktreeKey = (raw: string): string => {
   const abs = path.resolve(raw);
-  try { return fs.realpathSync(abs); } catch { return abs; }
+  try { return fs.realpathSync.native(abs); } catch { return abs; }
 };
 
 const TERMINAL_ACTOR_STATUS_SET = new Set(['exited', 'killed', 'closed']);

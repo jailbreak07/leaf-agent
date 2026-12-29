@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import { LocalCasBlobStore, execGitAsync, formatRemoteCasUploadError } from '../src/index.ts';
 import { WORKSPACE_GENERATED_DIRS } from '../src/protocol.ts';
 import {
+  applyDeliverables,
   captureGitWorkspaceBefore,
   collectGitWorkspaceChanges,
   isExcludedBuildArtifactPath,
@@ -13,6 +14,7 @@ import {
   packageWorkspaceAsync,
   prepareDeliverablesApply,
   prepareWorkspaceApply,
+  rollbackHostUndo,
   snapshotWorkspace,
   uploadWorkspaceChanges,
   type WorkspaceStore,
@@ -158,6 +160,57 @@ describe('remote-cas workspace build-output exclusion and error detail preservat
       formatRemoteCasUploadError('artifact', sha, { status: 413, method: 'PUT', detail: '{"code":"size_exceeded"}' }),
       /HTTP PUT 413 \(size_exceeded\)/,
     );
+  });
+
+  it('packages, rolls back and cleans up reports through a noncanonical directory spelling', async (t) => {
+    const tmp = makeTempDir('leaf-cas-alias-');
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    const issueId = 'I1';
+    const hostDir = path.join(tmp, 'deliverables', issueId) + path.sep + '.';
+    const report = path.join(hostDir, 'report.md');
+    const cas = new LocalCasBlobStore({ rootDir: path.join(tmp, 'cas') });
+    const store = { cas, excluded: [] };
+    const turn = { turnId: 'turn', actorId: 'worker', nodeId: 'node' };
+    const receipt = (manifest: string, output: object) => ({
+      ...turn,
+      outputSha256: cas.putSync(JSON.stringify({
+        ...turn, schemaVersion: 1, inputBlobRefs: [manifest], ...output,
+      })).sha256,
+    });
+    const manifest = cas.putSync(JSON.stringify({ deliverables: { issueId, files: [] } })).sha256;
+    const file = { path: 'report.md', sha256: cas.putSync('ok').sha256, sizeBytes: 2 };
+    await applyDeliverables(store, { issueId, hostDir, manifest }, receipt(manifest, { deliverables: [file] }));
+    const packaged = await packageWorkspaceAsync(store, hostDir, undefined, 'deliverables');
+    assert.ok(packaged);
+    assert.equal(packaged.binding.root, fs.realpathSync.native(hostDir));
+    assert.deepEqual(packaged.files.map(entry => entry.path), [file.path]);
+
+    const base = cas.putSync(JSON.stringify({ deliverables: { issueId, files: packaged.files } })).sha256;
+    const binding = { issueId, hostDir, manifest: base };
+    const deletion = receipt(base, { deletedDeliverables: [{ path: file.path, baseSha256: file.sha256 }] });
+    const { undo } = await (await prepareDeliverablesApply(store, binding, deletion)).commit();
+    assert.ok(undo);
+    assert.equal(fs.existsSync(report), false);
+    await rollbackHostUndo(undo, binding, () => {});
+    assert.equal(fs.readFileSync(report, 'utf8'), 'ok');
+    await applyDeliverables(store, binding, deletion);
+    assert.deepEqual(fs.readdirSync(hostDir), []);
+  });
+
+  it('rejects redirected deliverables directories, including ancestors and missing leaves', async (t) => {
+    const tmp = makeTempDir('leaf-cas-redirect-');
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    const store = { cas: new LocalCasBlobStore({ rootDir: path.join(tmp, 'cas') }), excluded: [] };
+    const outside = path.join(tmp, 'outside');
+    fs.mkdirSync(path.join(outside, 'existing'), { recursive: true });
+    const link = path.join(tmp, 'redirect');
+    fs.symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+    for (const dir of [link, path.join(link, 'existing'), path.join(link, 'absent'), link + path.sep + '..']) {
+      await assert.rejects(
+        packageWorkspaceAsync(store, dir, undefined, 'deliverables'),
+        /remote_cas_deliverables_dir_unsafe/,
+      );
+    }
   });
 
   it('aligns isExcludedBuildArtifactPath and isSafeWorkspaceRelPath with all WORKSPACE_GENERATED_DIRS while respecting Git-tracked files', async (t) => {

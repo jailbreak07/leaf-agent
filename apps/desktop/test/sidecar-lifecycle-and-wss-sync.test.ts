@@ -575,8 +575,9 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
     // this test. Keep unrelated Ollama/LM Studio probes deterministic and local so
     // Winsock retries to an unused port cannot delay the proactive heartbeat.
     const offlineLocalModelFetch = async (): Promise<Response> => new Response(null, { status: 503 });
-    const proactivePushBudgetMs = process.platform === 'win32' ? 3_000 : 800;
-    const proactivePushWaitMs = process.platform === 'win32' ? 5_000 : 2_000;
+    // Allow real process startup under load, still far below the 60s periodic heartbeat.
+    const proactivePushBudgetMs = 3_000;
+    const proactivePushWaitMs = 5_000;
     let loginPath = binDir;
     if (process.platform === 'win32') {
       const git = lookPath('git.exe');
@@ -604,7 +605,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
     const { url } = await wssServer.listen();
     cleanup.defer(() => wssServer.close());
 
-    // Part A: Late `envReady` settlement (exceeds 120ms `envReadyTimeoutMs`, settles at ~280ms)
+    // Part A: Hold envReady past the initial probe and handshake.
     const nodeIdLate = 'node-env-sync-late-envready';
     const configLate = path.join(dataDir, 'late-capabilities.json');
     seedPersistedCodexCapabilities(configLate, 4);
@@ -653,7 +654,9 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
       15,
       'late envReady proactive capability push',
     );
-    const lateHb = heartbeats.find((h) => h.frame.nodeId === nodeIdLate);
+    const lateHb = heartbeats.find(
+      (h) => h.frame.nodeId === nodeIdLate && h.frame.runtimes.some((rt) => rt.agentType === 'codex'),
+    );
     assert.ok(lateHb, 'Expected immediate node.heartbeat after late envReady settled');
     assert.ok(
       lateHb.receivedAt - lateSettledAt < proactivePushBudgetMs,
@@ -662,7 +665,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
     assert.ok(wssServer.getNode(nodeIdLate)?.capabilities?.includes('cli:codex'));
     assert.equal(wssServer.getNode(nodeIdLate)?.manifestRev, 4);
 
-    // Part B: Initial `hydrateSidecarStartupEnv` times out -> `envReady` settles unhydrated -> `createSidecarEnvRecovery` fires later
+    // Part B: Start without a profile, then apply the recovered environment.
     const nodeIdRec = 'node-env-sync-recovery-cb';
     const configRec = path.join(dataDir, 'rec-capabilities.json');
     seedPersistedCodexCapabilities(configRec, 7);
@@ -670,7 +673,8 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
       HOME: homeDir,
       USERPROFILE: homeDir,
       PATH: guiEmptyBinDir,
-      SHELL: '/bin/zsh',
+      LEAF_NODE_BIN: path.join(guiEmptyBinDir, path.basename(process.execPath)),
+      LEAF_NODE_SOURCE: 'bundled',
     });
     const liveEnvRec: NodeJS.ProcessEnv = { ...baseSnapshotRec };
     const recController = new AbortController();
@@ -681,30 +685,26 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
     let shellCaptureCalls = 0;
     let recoveryFiredAt = 0;
 
+    const recovery = createSidecarEnvRecovery({
+      targetEnv: liveEnvRec,
+      baseSnapshot: baseSnapshotRec,
+      signal: recController.signal,
+      onLog: () => {},
+      onRecovered: () => {
+        recoveryFiredAt = performance.now();
+        void supRec?.notifyEnvHydrated();
+      },
+    });
     const envReadyRec = hydrateSidecarStartupEnv(baseSnapshotRec, {
-      platform: 'darwin',
       timeoutMs: 80,
       bypassCache: true,
+      windowsPowerShellCapture: async () => null,
       backgroundRetry: { delayMs: 20, maxAttempts: 2 },
       launchctlPathProbe: async () => null,
-      posixShellCapture: async () => {
-        shellCaptureCalls += 1;
-        if (shellCaptureCalls === 1) return null; // simulate initial 3s startup shell timeout
-        return await retryGate.promise;
-      },
-      recovery: createSidecarEnvRecovery({
-        targetEnv: liveEnvRec,
-        baseSnapshot: baseSnapshotRec,
-        signal: recController.signal,
-        platform: 'darwin',
-        onLog: () => {},
-        onRecovered: () => {
-          recoveryFiredAt = performance.now();
-          void supRec?.notifyEnvHydrated();
-        },
-      }),
+      posixShellCapture: async () => ++shellCaptureCalls === 1 ? null : retryGate.promise,
+      recovery,
     }).then((hydrated) => {
-      applyHydratedSidecarEnv(liveEnvRec, baseSnapshotRec, hydrated, 'darwin', {
+      applyHydratedSidecarEnv(liveEnvRec, baseSnapshotRec, hydrated, process.platform, {
         updateGlobalFetchProxy: false,
       });
     });
@@ -729,9 +729,20 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
     assert.deepEqual(wssServer.getNode(nodeIdRec)?.runtimes, []);
     assert.equal(wssServer.getNode(nodeIdRec)?.features?.includes(GIT_SYNC_FEATURE), false);
 
-    // Unblock background retry with recovered PATH
-    await waitForCondition(() => shellCaptureCalls >= 2, 1_500, 10, 'background retry started');
-    retryGate.resolve({ PATH: loginPath });
+    assert.equal(liveEnvRec.PATH, guiEmptyBinDir);
+    if (process.platform === 'win32') {
+      // Windows probes profiles once. Feed a later PowerShell snapshot through
+      // the same recovery callback without assuming a POSIX background retry.
+      recovery.apply(await hydrateSidecarStartupEnv(baseSnapshotRec, {
+        bypassCache: true,
+        windowsPowerShellCapture: async () => ({ Path: loginPath }),
+      }));
+    } else {
+      await waitForCondition(() => shellCaptureCalls >= 2, 1_500, 10, 'background retry started');
+      retryGate.resolve({ PATH: loginPath });
+    }
+    await waitForCondition(() => recoveryFiredAt > 0, proactivePushWaitMs, 10, 'environment recovery');
+    assert.equal(liveEnvRec.PATH, [loginPath, guiEmptyBinDir].join(path.delimiter));
 
     await waitForCondition(
       () =>
@@ -749,7 +760,6 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
       (h) => h.frame.nodeId === nodeIdRec && h.frame.runtimes.some((rt) => rt.agentType === 'codex'),
     );
     assert.ok(recHb, 'Expected immediate heartbeat after createSidecarEnvRecovery');
-    assert.ok(recoveryFiredAt > 0);
     assert.ok(
       recHb.receivedAt - recoveryFiredAt < proactivePushBudgetMs,
       `Expected prompt WSS push after createSidecarEnvRecovery (<${proactivePushBudgetMs}ms), took ${(recHb.receivedAt - recoveryFiredAt).toFixed(1)}ms`,

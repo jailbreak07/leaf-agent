@@ -174,7 +174,13 @@ function isTruthyEnvFlag(val) {
 }
 
 function copyDirTreeSync(srcDir, dstDir) {
-  fs.cpSync(srcDir, dstDir, { recursive: true, dereference: true });
+  // Request independent copy-on-write files where supported. The non-FORCE
+  // flag lets Node fall back to copying across volumes or on older filesystems.
+  fs.cpSync(srcDir, dstDir, {
+    recursive: true,
+    dereference: true,
+    mode: fs.constants.COPYFILE_FICLONE,
+  });
 }
 
 function normalizePosixReadTraversePerms(rootDir) {
