@@ -101,7 +101,7 @@ it('prices real remote CLI results and failure diagnostics independently of host
     fs.writeFileSync(path.join(dir, agentType + (process.platform === 'win32' ? '.exe' : '')), '', { mode: 0o755 });
     const execute = createDefaultRemoteCasTurnExecutor({
       nodeId: 'peer', dataDir: path.join(dir, 'data'), capabilitiesConfigPath: false,
-      env: { HOME: dir, PATH: dir, LEAF_MODEL_PRICING_JSON: pricing, ...ambient },
+      env: { HOME: dir, PATH: dir, LEAF_MODE: 'server', LEAF_MODEL_PRICING_JSON: pricing, ...ambient },
       runCommand: async (_cmd, _args, opts) => {
         assert.equal(opts.env.ANTHROPIC_API_KEY, undefined);
         assert.equal(opts.env.ANTHROPIC_AUTH_TOKEN, undefined);

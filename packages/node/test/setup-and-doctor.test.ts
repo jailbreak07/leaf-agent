@@ -43,7 +43,7 @@ const unreachableFetch: FetchLike = async () => {
 };
 
 describe('D7 M0/M1: Shared @leaf/node RuntimeDriver, setup, and doctor contracts', () => {
-  it('host keys cannot satisfy setup, and a local login remains usable alongside them', async () => {
+  it('server setup isolates host keys and still recognizes a local login', async () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-setup-auth-'));
     try {
       const binDir = path.join(homeDir, 'bin');
@@ -51,7 +51,7 @@ describe('D7 M0/M1: Shared @leaf/node RuntimeDriver, setup, and doctor contracts
       for (const loggedIn of [false, true]) {
         const plan = await createSetupPlan({
           homeDir, platform: 'linux', fetchFn: unreachableFetch,
-          env: { HOME: homeDir, PATH: binDir, ANTHROPIC_API_KEY: 'ambient', OPENAI_API_KEY: 'other' },
+          env: { HOME: homeDir, PATH: binDir, LEAF_MODE: 'server', ANTHROPIC_API_KEY: 'ambient', OPENAI_API_KEY: 'other' },
           runCommand: async (_bin, args, { env }) => {
             assert.equal(env.ANTHROPIC_API_KEY, undefined);
             assert.equal(env.OPENAI_API_KEY, undefined);
@@ -79,8 +79,8 @@ describe('D7 M0/M1: Shared @leaf/node RuntimeDriver, setup, and doctor contracts
       writeExecutable(path.join(binDir, 'claude'));
 
       const commandCalls: Array<{ bin: string; args: readonly string[] }> = [];
-      const runCommand: RuntimeCommandProbe = async (bin, args, { env }) => {
-        assert.equal(env.ANTHROPIC_API_KEY, undefined);
+      const probe = (expectedKey?: string): RuntimeCommandProbe => async (bin, args, { env }) => {
+        assert.equal(env.ANTHROPIC_API_KEY, expectedKey);
         commandCalls.push({ bin, args });
         if (args[0] === 'auth') return { exitCode: 0, stdout: '{"loggedIn":true}', stderr: '' };
         if (args.includes('--version')) {
@@ -90,6 +90,7 @@ describe('D7 M0/M1: Shared @leaf/node RuntimeDriver, setup, and doctor contracts
       };
 
       // Phase 1 + 2: Discover & Plan (zero writes, zero paid inference)
+      const runCommand = probe();
       const plan = await createSetupPlan({
         homeDir,
         configDir,
@@ -135,8 +136,8 @@ describe('D7 M0/M1: Shared @leaf/node RuntimeDriver, setup, and doctor contracts
         configDir,
         dataDir,
         platform: 'linux',
-        env: { HOME: homeDir, PATH: binDir, ANTHROPIC_API_KEY: 'ambient' },
-        runCommand,
+        env: { HOME: homeDir, PATH: binDir, LEAF_MODE: 'local', ANTHROPIC_API_KEY: 'ambient' },
+        runCommand: probe('ambient'),
         fetchFn: unreachableFetch,
         prompt: 'Hello Leaf local turn',
       });
