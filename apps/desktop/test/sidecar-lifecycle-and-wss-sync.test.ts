@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
+import { ensureShortPrivateSocketDir, lookPath } from '../../../packages/platform/src/index.ts';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
@@ -28,7 +29,8 @@ import {
   DEFAULT_WSS_ENV_READY_TIMEOUT_MS,
   DesktopNodeWssSupervisor,
 } from '../src/node-wss-supervisor.ts';
-import { deferred, waitForCondition } from './helpers/async.ts';
+import { makeTempDirSync } from './helpers/tmp.ts';
+import { deferred, testCleanup, waitForCondition } from './helpers/async.ts';
 import { seedPersistedCodexCapabilities, startRealControlPlane } from './helpers/sidecar.ts';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -48,6 +50,7 @@ function buildIsolatedChildEnv(
   for (const [key, val] of Object.entries(process.env)) {
     if (
       val !== undefined &&
+      !(process.platform === 'win32' && /^path$/i.test(key) && extra.PATH !== undefined) &&
       !/^(LEAF_|MAGPIE_|PI_PLUS_|FEISHU_|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|NODE_TEST_CONTEXT)$/i.test(
         key,
       )
@@ -81,7 +84,7 @@ function createFakeNvmCodexAndGitBinDir(rootDir: string): string {
     if (isWin) {
       fs.writeFileSync(
         path.join(binDir, `${baseName}.cmd`),
-        `@echo off\r\n"${process.execPath}" "${jsPath}" %*\r\n`,
+        `@node "%~dp0${baseName}.mjs" %*\r\n`,
         { mode: 0o755 },
       );
     } else {
@@ -110,6 +113,9 @@ function createFakeNvmCodexAndGitBinDir(rootDir: string): string {
     ].join('\n'),
   );
 
+  // execFile('git', ...) cannot launch a .cmd on Windows. Add the Git
+  // executable directory only when simulating the recovered login PATH.
+  if (isWin) return binDir;
   writeNodeExecutable(
     'git',
     [
@@ -160,7 +166,9 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
   it('exits the embedded Worker for supervision when a live Unix peer keeps the endpoint', { timeout: 10_000 }, async t => {
     if (process.platform === 'win32') return t.skip('[PLATFORM_ONLY] Unix domain sockets');
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-occupied-'));
-    const socketPath = resolveDesktopIpcEndpoint({ explicit: path.join(tmp, 'ipc.sock') }).address;
+    const endpoint = resolveDesktopIpcEndpoint({ explicit: path.join(tmp, 'ipc.sock') });
+    const socketPath = endpoint.address;
+    if (endpoint.shortenedFrom) ensureShortPrivateSocketDir(path.dirname(socketPath));
     let probes = 0;
     const peer = net.createServer(socket => {
       probes++;
@@ -202,7 +210,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
   });
 
   it('embedded quick scan waits for the parent PATH and a later recovery refreshes the scan', async t => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-embedded-'));
+    const tmp = makeTempDirSync('leaf-embedded-');
     const socketPath = resolveDesktopIpcEndpoint({ explicit: path.join(tmp, 'ipc.sock') }).address;
     const authToken = 'embedded-test-token';
     const node = { LEAF_NODE_BIN: path.join(tmp, 'runtime', 'node'), LEAF_NODE_SOURCE: 'bundled' };
@@ -248,10 +256,9 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
 
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-env-sync-250ms-'));
     const stack = await startRealControlPlane({ prefix: 'leaf-env-sync-cp1-' });
-    t.after(async () => {
-      await stack.close();
-      fs.rmSync(tmp, { recursive: true, force: true });
-    });
+    const cleanup = testCleanup(t);
+    cleanup.defer(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    cleanup.defer(() => stack.close());
 
     const homeDir = path.join(tmp, 'home');
     const guiEmptyBinDir = path.join(tmp, 'gui-empty-bin');
@@ -304,9 +311,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
     child.stderr?.on('data', (chunk: Buffer) => {
       stderrBuf += chunk.toString('utf8');
     });
-    t.after(async () => {
-      await stopChildProcess(child);
-    });
+    cleanup.defer(() => stopChildProcess(child));
 
     // Wait for first WSS registration on real Gateway + Kernel
     await waitForCondition(
@@ -371,9 +376,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
       authToken,
       requestTimeoutMs: 2_000,
     });
-    t.after(async () => {
-      await ipcClient.close().catch(() => {});
-    });
+    cleanup.defer(() => ipcClient.close());
     await ipcClient.connect();
     const firstPing = (await ipcClient.invoke('sidecar.ping')) as { ok: boolean; online: boolean };
     assert.equal(firstPing.ok, true);
@@ -395,10 +398,9 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
 
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-env-sync-recovery-'));
     const stack = await startRealControlPlane({ prefix: 'leaf-env-sync-cp2-' });
-    t.after(async () => {
-      await stack.close();
-      fs.rmSync(tmp, { recursive: true, force: true });
-    });
+    const cleanup = testCleanup(t);
+    cleanup.defer(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    cleanup.defer(() => stack.close());
 
     const homeDir = path.join(tmp, 'home');
     const guiEmptyBinDir = path.join(tmp, 'gui-empty-bin');
@@ -473,9 +475,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
         recoveryLoggedAtMs = Date.now();
       }
     });
-    t.after(async () => {
-      await stopChildProcess(child);
-    });
+    cleanup.defer(() => stopChildProcess(child));
 
     // 1. WSS connects right after DEFAULT_WSS_ENV_READY_TIMEOUT_MS (1.5s), WITHOUT blocking for the 12s hung shell!
     await waitForCondition(
@@ -559,8 +559,9 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
   });
 
   it('cross-platform DesktopNodeWssSupervisor handles late envReady settlement (> envReadyTimeoutMs), createSidecarEnvRecovery callback, and immediate close() during envReady wait over real WSS', async (t: TestContext) => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-env-sync-unit-'));
-    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    const tmp = makeTempDirSync('leaf-env-sync-unit-');
+    const cleanup = testCleanup(t);
+    cleanup.defer(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
 
     const homeDir = path.join(tmp, 'home');
     const guiEmptyBinDir = path.join(tmp, 'gui-empty-bin');
@@ -568,7 +569,13 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
     fs.mkdirSync(homeDir, { recursive: true });
     fs.mkdirSync(guiEmptyBinDir, { recursive: true });
     fs.mkdirSync(dataDir, { recursive: true });
-    const nvmBinDir = createFakeNvmCodexAndGitBinDir(tmp);
+    const binDir = createFakeNvmCodexAndGitBinDir(tmp);
+    let loginPath = binDir;
+    if (process.platform === 'win32') {
+      const git = lookPath('git.exe');
+      assert.ok(git, 'Git for Windows is required for the git-sync handshake');
+      loginPath += path.delimiter + path.dirname(git);
+    }
 
     const hellos: NodeHelloFrame[] = [];
     const heartbeats: Array<{ frame: NodeHeartbeatFrame; receivedAt: number }> = [];
@@ -588,9 +595,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
       },
     });
     const { url } = await wssServer.listen();
-    t.after(async () => {
-      await wssServer.close();
-    });
+    cleanup.defer(() => wssServer.close());
 
     // Part A: Late `envReady` settlement (exceeds 120ms `envReadyTimeoutMs`, settles at ~280ms)
     const nodeIdLate = 'node-env-sync-late-envready';
@@ -615,9 +620,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
       envReadyTimeoutMs: 120,
       heartbeatIntervalMs: 60_000,
     });
-    t.after(async () => {
-      await supLate.close();
-    });
+    cleanup.defer(() => supLate.close());
 
     await supLate.waitUntilConnected();
     assert.equal(hellos.length, 1);
@@ -627,7 +630,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
 
     // Hydrate liveEnvLate in-place and settle lateEnvGate -> supervisor auto-triggers immediate refresh + heartbeat
     const lateSettledAt = performance.now();
-    liveEnvLate.PATH = nvmBinDir;
+    liveEnvLate.PATH = loginPath;
     lateEnvGate.resolve();
 
     await waitForCondition(
@@ -663,7 +666,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
     });
     const liveEnvRec: NodeJS.ProcessEnv = { ...baseSnapshotRec };
     const recController = new AbortController();
-    t.after(() => recController.abort());
+    cleanup.defer(() => recController.abort());
 
     let supRec: DesktopNodeWssSupervisor | null = null;
     const retryGate = deferred<Record<string, string>>();
@@ -711,9 +714,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
       envReadyTimeoutMs: 500,
       heartbeatIntervalMs: 60_000,
     });
-    t.after(async () => {
-      await supRec?.close();
-    });
+    cleanup.defer(() => supRec?.close());
 
     await supRec.waitUntilConnected();
     assert.deepEqual(wssServer.getNode(nodeIdRec)?.runtimes, []);
@@ -721,7 +722,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
 
     // Unblock background retry with recovered PATH
     await waitForCondition(() => shellCaptureCalls >= 2, 1_500, 10, 'background retry started');
-    retryGate.resolve({ PATH: nvmBinDir });
+    retryGate.resolve({ PATH: loginPath });
 
     await waitForCondition(
       () =>
@@ -761,6 +762,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
       envReady: neverEnvReady,
       envReadyTimeoutMs: 15_000,
     });
+    cleanup.defer(() => supAbort.close());
     supAbort.start();
     await new Promise((r) => setTimeout(r, 40));
     const closeStartedAt = performance.now();
@@ -793,7 +795,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
       envReadyTimeoutMs: 60,
       heartbeatIntervalMs: 60_000,
     });
-    t.after(async () => {
+    cleanup.defer(async () => {
       onHelloInFlightHook = undefined;
       await supInFlight.close();
     });
@@ -803,7 +805,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
       assert.equal(frame.manifestRev, undefined);
       assert.deepEqual(frame.runtimes, []);
       assert.equal(supInFlight.isConnected(), false);
-      liveEnvInFlight.PATH = nvmBinDir;
+      liveEnvInFlight.PATH = loginPath;
       inFlightEnvGate.resolve();
       await supInFlight.notifyEnvHydrated();
       assert.equal(supInFlight.isConnected(), false, 'Still awaiting control.hello_ack');

@@ -433,7 +433,10 @@ impl Installation {
                 continue;
             };
             if self.fallback_binaries.iter().any(|fallback| {
-                fallback.canonicalize().ok().is_some_and(|path| path == canonical)
+                fallback
+                    .canonicalize()
+                    .ok()
+                    .is_some_and(|path| path == canonical)
             }) {
                 return Some(canonical);
             }
@@ -705,7 +708,8 @@ fn spawn_upgrade_flow(app: AppHandle, sidecar: Arc<SidecarSupervisor>, target: P
             let drain_result = wait_for_macos_confirmed_drain(
                 max_polls,
                 || {
-                    !sidecar.is_shutting_down() && app.state::<Installation>().matches_target(&target)
+                    !sidecar.is_shutting_down()
+                        && app.state::<Installation>().matches_target(&target)
                 },
                 || sidecar.query_live_active_tasks(QUIT_STATUS_POLL_TIMEOUT_MS),
                 || {
@@ -1068,9 +1072,9 @@ mod tests {
         let apps_binary = install(&apps_app, "0.1.9", "20261218.0500");
         let resident = Installation::new(downloads_binary, running, vec![apps_binary.clone()]);
 
-        let Reopen::CheckTasks(target) = resident.reopen_from_invocation(Some(
-            apps_app.to_str().unwrap(),
-        )) else {
+        let Reopen::CheckTasks(target) =
+            resident.reopen_from_invocation(Some(apps_app.to_str().unwrap()))
+        else {
             panic!("expected explicit Applications launch to switch resident");
         };
         assert_eq!(target.binary, apps_binary);

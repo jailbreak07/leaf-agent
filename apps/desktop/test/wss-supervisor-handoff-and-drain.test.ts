@@ -31,7 +31,7 @@ import {
   resolveSidecarShutdownForceExitMs,
   runSidecarShutdown,
 } from '../src/ipc-transport.ts';
-import { waitForCondition } from './helpers/async.ts';
+import { testCleanup, waitForCondition } from './helpers/async.ts';
 import { makeTempDirSync } from './helpers/tmp.ts';
 
 function createDeferred<T = void>() {
@@ -65,10 +65,9 @@ describe('DesktopNodeWssSupervisor graceful close() drain window', () => {
     const addr = await wss.listen();
     const wsUrl = `ws://127.0.0.1:${addr.port}/ws/node`;
 
-    t.after(async () => {
-      await wss.close();
-      fs.rmSync(tmp, { recursive: true, force: true });
-    });
+    const cleanup = testCleanup(t);
+    cleanup.defer(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
+    cleanup.defer(() => wss.close());
 
     // 1. Short in-flight turn (220ms) finishes and flushes turn.complete + turn.complete_ack during supervisor.close()
     let turnStarted = false;
@@ -86,6 +85,7 @@ describe('DesktopNodeWssSupervisor graceful close() drain window', () => {
         return { outcome: 'ok' };
       },
     });
+    cleanup.defer(() => sup1.close());
     await sup1.waitUntilConnected(4_000);
 
     assert.equal(
@@ -125,6 +125,7 @@ describe('DesktopNodeWssSupervisor graceful close() drain window', () => {
         return { outcome: 'cancelled', error: 'aborted' };
       },
     });
+    cleanup.defer(() => sup2.close());
     await sup2.waitUntilConnected(4_000);
     assert.equal(
       wss.dispatchTurn({
@@ -890,10 +891,9 @@ describe('Desktop shutdown drain deadline hierarchy alignment', () => {
     });
     const addr = await wss.listen();
     const wsUrl = `ws://127.0.0.1:${addr.port}/ws/node`;
-    t.after(async () => {
-      await wss.close();
-      fs.rmSync(tmp, { recursive: true, force: true });
-    });
+    const cleanup = testCleanup(t);
+    cleanup.defer(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
+    cleanup.defer(() => wss.close());
 
     // 1. Idle fast-exit (<50ms)
     const idleSup = new DesktopNodeWssSupervisor({
@@ -906,6 +906,7 @@ describe('Desktop shutdown drain deadline hierarchy alignment', () => {
       drainGraceMs: 3_000,
       onTurn: async () => ({ outcome: 'ok' }),
     });
+    cleanup.defer(() => idleSup.close());
     await idleSup.waitUntilConnected(4_000);
     const idleT0 = performance.now();
     await idleSup.close('sidecar_shutdown', { maxDrainBudgetMs: 4_000 });
@@ -930,6 +931,7 @@ describe('Desktop shutdown drain deadline hierarchy alignment', () => {
         return { outcome: 'cancelled', error: 'aborted' };
       },
     });
+    cleanup.defer(() => boundedSup.close());
     await boundedSup.waitUntilConnected(4_000);
     assert.equal(
       wss.dispatchTurn({

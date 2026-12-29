@@ -1,10 +1,11 @@
-import { writeCrossPlatformClaudeStub, writeExecutable } from './helpers/tmp.ts';
+import { makeTempDirSync, writeCrossPlatformClaudeStub, writeExecutable } from './helpers/tmp.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
+import { ensureShortPrivateSocketDir } from '../../../packages/platform/src/index.ts';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -166,7 +167,7 @@ describe('Desktop standalone runtime: pure-local leaf up bundle, Rust launcher i
   });
 
   it('stages a standalone runtime, recovers from transient Unix IPC contention, and serves Console and /healthz', { timeout: 180_000 }, async (t) => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-standalone-runtime-'));
+    const tmpRoot = makeTempDirSync('leaf-standalone-runtime-');
     const stagedRuntimeDir = path.join(tmpRoot, 'runtime');
     const dataDir = path.join(tmpRoot, 'data');
     const homeDir = path.join(tmpRoot, 'home');
@@ -245,7 +246,8 @@ describe('Desktop standalone runtime: pure-local leaf up bundle, Rust launcher i
       const leafEntry = path.join(stagedRuntimeDir, 'bin', 'desktop-runtime.mjs');
       const ipcEntry = path.join(tmpRoot, 'sidecar', 'ipc-transport.mjs');
       await bundleDesktopSidecar(ipcEntry);
-      const sock = resolveDesktopIpcEndpoint({ explicit: path.join(tmpRoot, 'standalone.sock'), homeDir, role: 'sidecar' }).address;
+      const endpoint = resolveDesktopIpcEndpoint({ explicit: path.join(tmpRoot, 'standalone.sock'), homeDir, role: 'sidecar' });
+      const sock = endpoint.address;
       const authToken = randomBytes(32).toString('hex');
       const consoleDist = path.join(stagedRuntimeDir, 'apps', 'console', 'dist');
       const stderrLines: string[] = [];
@@ -284,6 +286,8 @@ describe('Desktop standalone runtime: pure-local leaf up bundle, Rust launcher i
       let releasedAt = 0;
       let ipcReadyAt = 0;
       if (process.platform !== 'win32') {
+        // This peer binds directly, before the worker can create the shortened socket directory.
+        if (endpoint.shortenedFrom) ensureShortPrivateSocketDir(path.dirname(sock));
         const peer = net.createServer(socket => {
           socket.once('end', () => {
             peer.close();

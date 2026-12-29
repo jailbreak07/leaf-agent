@@ -212,7 +212,7 @@ describe('Desktop packaging: Unix signal teardown, PID orphan guard, runtime sli
         version: '0.1.1',
         buildSha: 'a73cf4cb',
       });
-      assert.equal(resRetained.ok, true);
+      assert.equal(resRetained.ok, true, resRetained.error ?? undefined);
       assert.equal(fs.existsSync(path.join(outRetained, '._Leaf Agent_0.1.1_aarch64.dmg')), false);
       assert.equal(fs.existsSync(path.join(outRetained, '.DS_Store')), false);
       assert.equal(fs.existsSync(path.join(outRetained, 'Leaf Agent.app', 'Contents', '._Info.plist')), false);
@@ -234,7 +234,7 @@ describe('Desktop packaging: Unix signal teardown, PID orphan guard, runtime sli
       const resRemoved = await extractPlatformArtifactsAndManifest(archivePath, outRemoved, 'macos', {
         removeArchiveAfterExtract: true,
       });
-      assert.equal(resRemoved.ok, true);
+      assert.equal(resRemoved.ok, true, resRemoved.error ?? undefined);
       assert.equal(fs.existsSync(archivePath), false);
       assert.equal(resRemoved.manifest?.archive, null);
       assert.equal(resRemoved.manifest?.archiveName, 'desktop-artifacts-macos.tar.gz');

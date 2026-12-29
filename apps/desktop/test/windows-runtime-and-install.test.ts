@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
+import { makeTempDirSync } from './helpers/tmp.ts';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -180,7 +181,7 @@ describe('Local runtime crash during sidecar handoff increments launch_generatio
 });
 
 it('binds the real OAR parser to the packaged interpreter with an older CLI Node on PATH', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'Leaf 叶子 '));
+  const root = makeTempDirSync('Leaf 叶子 ');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const input = path.join(root, 'node24.exe');
   fs.writeFileSync(input, 'bundled Node 24');

@@ -1,4 +1,14 @@
+/// <reference lib="esnext.disposable" />
 import fs from 'node:fs';
+import type { TestContext } from 'node:test';
+
+// Node runs after hooks in registration order and stops on the first error.
+// Dispose in reverse order, even if an earlier close or assertion failed.
+export function testCleanup(t: TestContext): AsyncDisposableStack {
+  const cleanup = new AsyncDisposableStack();
+  t.after(() => cleanup.disposeAsync());
+  return cleanup;
+}
 
 export async function waitForCondition(
   predicate: () => boolean | Promise<boolean>,

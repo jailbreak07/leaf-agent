@@ -2340,16 +2340,16 @@ impl LocalRuntimeStateCoordinator {
         if matches!(parsed.scheme(), "http" | "https")
             && parsed.username().is_empty()
             && parsed.password().is_none()
-            && parsed
-                .host_str()
-                .is_some_and(crate::is_loopback_host_str)
+            && parsed.host_str().is_some_and(crate::is_loopback_host_str)
         {
             self.set_recovery_gateway_url(Some(active));
         }
     }
 
     pub(crate) fn clear_recovery_gateway_if_ready_generation(&self, expected_gen: u64) {
-        if self.current_generation() == expected_gen && self.status().launch_generation == expected_gen {
+        if self.current_generation() == expected_gen
+            && self.status().launch_generation == expected_gen
+        {
             self.set_recovery_gateway_url(None);
         }
     }
@@ -3214,7 +3214,10 @@ impl LocalRuntimeManager {
                 detail,
                 probed,
             } => {
-                let msg = format!("未检测到可用的 Node.js {}+（{detail}）。", minimum_node_version());
+                let msg = format!(
+                    "未检测到可用的 Node.js {}+（{detail}）。",
+                    minimum_node_version()
+                );
                 ensure_log_dir_and_append(
                     &log_path,
                     &format!("[leaf-desktop] {msg} [candidates_probed={}]", probed.len()),

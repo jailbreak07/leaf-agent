@@ -369,7 +369,6 @@ mod platform {
                         {
                             break;
                         }
-                        }
                     }
                     if let Ok(mut guard) = slot_for_thread.lock() {
                         if let Some(mut c) = guard.take() {

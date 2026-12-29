@@ -15,7 +15,10 @@ export async function startRealControlPlane(opts?: {
   const prefix = opts?.prefix ?? 'leaf-desktop-cp-';
   const passphrase = opts?.passphrase ?? 'desktop-test-passphrase';
   const defaultDeviceLabel = opts?.defaultDeviceLabel ?? 'Desktop-Sidecar';
+  // Keep setup failures (including login) from leaking a listening control plane.
+  await using setup = new AsyncDisposableStack();
   const dir = makeTempDirSync(prefix);
+  setup.defer(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   const v4Dir = path.join(dir, 'v4');
   const dbPath = path.join(v4Dir, 'state.db');
   const tracesDir = path.join(v4Dir, 'traces');
@@ -26,6 +29,7 @@ export async function startRealControlPlane(opts?: {
   fs.mkdirSync(tracesDir, { recursive: true });
 
   const db = openKernelDb(dbPath);
+  setup.defer(() => db.close());
   const kernel = new KernelServer(db, {
     socketPath,
     tracesDir,
@@ -33,6 +37,7 @@ export async function startRealControlPlane(opts?: {
     walCheckpointIntervalMs: 0,
     idleSweepIntervalMs: 0,
   });
+  setup.defer(() => kernel.close());
   await kernel.start();
 
   const gateway = await startGateway({
@@ -49,6 +54,7 @@ export async function startRealControlPlane(opts?: {
     env: {},
   });
 
+  setup.defer(() => gateway.close());
   const addr = gateway.address();
   const loginRes = await fetch(`${addr.url}/api/session`, {
     method: 'POST',
@@ -68,6 +74,7 @@ export async function startRealControlPlane(opts?: {
     return ((await res.json()) as { code: string }).code;
   };
 
+  const cleanup = setup.move();
   return {
     dir,
     db,
@@ -76,16 +83,7 @@ export async function startRealControlPlane(opts?: {
     baseUrl: addr.url,
     wsUrl: `ws://127.0.0.1:${addr.port}/ws/node`,
     mintPairingCode,
-    async close() {
-      await gateway.close().catch(() => {});
-      await kernel.close().catch(() => {});
-      try {
-        db.close();
-      } catch {
-        /* ignore */
-      }
-      fs.rmSync(dir, { recursive: true, force: true });
-    },
+    close: () => cleanup.disposeAsync(),
   };
 }
 

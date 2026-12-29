@@ -1194,9 +1194,10 @@ export async function extractPlatformArtifactsAndManifest(archivePath, platformO
     : !relOutDir
       ? '.'
       : extractOutDir.split(path.sep).join('/');
-  const extractRes = await runAsyncCommand('tar', ['-xzf', path.basename(archivePath), '-C', tarOutDir], {
-    cwd: extractCwd,
-  });
+  // Darwin tar can try to restore AppleDouble metadata before the post-extraction cleanup.
+  const extractRes = await runAsyncCommand('tar', [
+    '-xzf', path.basename(archivePath), '--exclude=._*', '--exclude=.DS_Store', '-C', tarOutDir,
+  ], { cwd: extractCwd, env: { ...process.env, COPYFILE_DISABLE: '1' } });
   if (!extractRes.ok) {
     return {
       ok: false,

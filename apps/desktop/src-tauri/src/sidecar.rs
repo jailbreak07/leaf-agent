@@ -7,11 +7,14 @@
 //! - Automatic crash recovery with bounded exponential backoff + clean shutdown teardown.
 
 use crate::local_runtime::{
-    current_platform_name, log_desktop_process_event, minimum_node_version, parse_node_version_output,
-    resolve_local_data_dir, resolve_local_data_dir_with, resolve_local_runtime_paths, MIN_NODE_VERSION,
+    current_platform_name, log_desktop_process_event, minimum_node_version,
+    parse_node_version_output, resolve_local_data_dir, resolve_local_data_dir_with,
+    resolve_local_runtime_paths, MIN_NODE_VERSION,
 };
 use crate::platform_windows::WindowsJobObject;
-use crate::tray_and_hotkeys::{refresh_tray_tooltip, resolve_window_close_effect, ActiveTaskState, QUIT_STATUS_POLL_TIMEOUT_MS};
+use crate::tray_and_hotkeys::{
+    refresh_tray_tooltip, resolve_window_close_effect, ActiveTaskState, QUIT_STATUS_POLL_TIMEOUT_MS,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -460,10 +463,8 @@ pub(crate) async fn cleanup_stale_sidecar_pid(
         let _ = std::fs::remove_file(&pid_path);
         return false;
     };
-    let socket_matches = windows_sidecar_pipe_matches_workspace(
-        &record.socket_address,
-        expected_socket_address,
-    );
+    let socket_matches =
+        windows_sidecar_pipe_matches_workspace(&record.socket_address, expected_socket_address);
     let data_dir_matches = normalize_path_for_compare(&record.data_dir)
         .eq_ignore_ascii_case(&normalize_path_for_compare(&data_dir.to_string_lossy()));
     if !socket_matches || !data_dir_matches {
@@ -3591,7 +3592,9 @@ async fn probe_node_runtime(resource_dir: Option<&Path>) -> NodeRuntimeResolutio
         collect_node_binary_candidates,
         |cand| {
             let bin = cand.to_string();
-            let is_bundled = bundled_for_fast_path.iter().any(|candidate| candidate == cand);
+            let is_bundled = bundled_for_fast_path
+                .iter()
+                .any(|candidate| candidate == cand);
             async move {
                 if is_bundled {
                     // The packaged runtime is shipped and version-pinned with the desktop

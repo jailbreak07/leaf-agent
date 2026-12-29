@@ -8,12 +8,15 @@ import {
   ControlPlaneWssServer, LocalCasBlobStore, pairRemoteNode, validateActionScopeText,
 } from '../../../packages/node/src/index.ts';
 import { DesktopNodeWssSupervisor, DesktopSidecarHost } from '../src/index.ts';
-import { deferred, waitForCondition } from './helpers/async.ts';
+import { deferred, testCleanup, waitForCondition } from './helpers/async.ts';
 import { startRealControlPlane } from './helpers/sidecar.ts';
-import { makeTempDirSync } from './helpers/tmp.ts';
+import { makeTempDirSync, writeExecutable } from './helpers/tmp.ts';
 
 async function localModel(t: TestContext, ready: boolean) {
   const homeDir = makeTempDirSync('leaf-node-refresh-');
+  // Windows keeps both identity leases locked until the supervisor closes.
+  const cleanup = testCleanup(t);
+  cleanup.defer(() => fs.rmSync(homeDir, { recursive: true, force: true, maxRetries: 5 }));
   const finish = deferred<void>();
   const model = { ready, probes: 0, requests: 0, finish };
   const server = createServer(async (req, res) => {
@@ -27,13 +30,10 @@ async function localModel(t: TestContext, ready: boolean) {
     await finish.promise;
     res.end(JSON.stringify({ response: 'finished' }));
   });
+  cleanup.use(server);
+  cleanup.defer(() => server.closeAllConnections());
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => {
-    finish.resolve();
-    server.close();
-    fs.rmSync(homeDir, { recursive: true, force: true });
-  });
   const addr = server.address();
   assert.ok(addr && typeof addr !== 'string');
   const env = {
@@ -41,19 +41,28 @@ async function localModel(t: TestContext, ready: boolean) {
     OLLAMA_HOST: `http://127.0.0.1:${addr.port}`, LMSTUDIO_HOST: 'http://127.0.0.1:1',
     LEAF_BUILD_ID: '0.1.4+build42',
   };
-  return { model, homeDir, env, dataDir: path.join(homeDir, '.leaf') };
+  return { model, homeDir, env, dataDir: path.join(homeDir, '.leaf'), cleanup };
+}
+
+function installCli(dir: string, name: string) {
+  if (process.platform === 'win32') {
+    writeExecutable(path.join(dir, name + '.cmd'), `@node "%~dp0${name}.cjs" %*\r\n`);
+    fs.writeFileSync(path.join(dir, name + '.cjs'), `console.log("${name}-cli 0.179.0");\n`);
+  } else {
+    writeExecutable(path.join(dir, name));
+  }
 }
 
 it('macOS first full scan uses per-CLI auth budgets and discards results from before recovery', async t => {
   if (process.platform === 'win32') return t.skip('[PLATFORM_ONLY] POSIX executable paths');
-  const { env, homeDir } = await localModel(t, false);
+  const { env, homeDir, cleanup } = await localModel(t, false);
   const recovered = path.join(homeDir, 'login-bin');
   fs.mkdirSync(recovered);
   const budgets: Record<string, number> = {};
   for (const name of ['claude', 'codex', 'agy', 'kimi']) {
-    fs.writeFileSync(path.join(homeDir, name), '', { mode: 0o755 });
+    installCli(homeDir, name);
   }
-  fs.writeFileSync(path.join(recovered, 'codex'), '', { mode: 0o755 });
+  installCli(recovered, 'codex');
   const started = deferred<void>();
   const finish = deferred<void>();
   const host = new DesktopSidecarHost({
@@ -73,7 +82,8 @@ it('macOS first full scan uses per-CLI auth budgets and discards results from be
       },
     },
   });
-  t.after(() => host.close());
+  cleanup.defer(() => host.close());
+  cleanup.defer(() => finish.resolve());
   const published: string[] = [];
   host.subscribe(event => {
     if (event.type === 'scan') published.push(event.snapshot.codingClis.find(c => c.id === 'cli-codex')!.binaryPath);
@@ -91,8 +101,9 @@ it('macOS first full scan uses per-CLI auth budgets and discards results from be
 });
 
 async function pairedDesktop(t: TestContext, ready: boolean) {
+  const { model, homeDir, dataDir, env, cleanup } = await localModel(t, ready);
   const stack = await startRealControlPlane();
-  const { model, homeDir, dataDir, env } = await localModel(t, ready);
+  cleanup.defer(() => stack.close());
   const nodeId = 'desktop-reprobe';
   await pairRemoteNode({
     url: stack.baseUrl, code: await stack.mintPairingCode(nodeId), nodeId, explicitNodeId: true, dataDir, env,
@@ -101,22 +112,20 @@ async function pairedDesktop(t: TestContext, ready: boolean) {
   const supervisor = new DesktopNodeWssSupervisor({
     homeDir, dataDir, env, useDefaultRemoteExecutor: true,
     remoteTurnCommandProbe: async (bin, args) => {
-      if (path.dirname(bin) !== homeDir) return { exitCode: 1, stdout: '', stderr: '' };
+      if (path.relative(homeDir, path.dirname(bin)) !== '') return { exitCode: 1, stdout: '', stderr: '' };
       if (args[0] === '--version') return { exitCode: 0, stdout: 'codex-cli 0.179.0', stderr: '' };
       return cli.signedIn
         ? { exitCode: 0, stdout: 'Logged in', stderr: '' }
         : { exitCode: 1, stdout: '', stderr: 'Not logged in' };
     },
   });
+  cleanup.defer(() => supervisor.close());
   const host = new DesktopSidecarHost({
-    nodeId, homeDir, env, scanOptions: { skipCliAuthProbe: true }, wssClient: supervisor.wssClient,
+    nodeId, homeDir, dataDir, env, scanOptions: { skipCliAuthProbe: true }, wssClient: supervisor.wssClient,
     enableHotReloadWatcher: true, hotReloadDebounceMs: 40,
   });
-  t.after(async () => {
-    await supervisor.close();
-    await host.close();
-    await stack.close();
-  });
+  cleanup.defer(() => host.close());
+  cleanup.defer(() => model.finish.resolve());
   supervisor.attachHost(host);
   await supervisor.waitUntilConnected();
   const bridge = stack.gateway.nodeBridge;
@@ -175,7 +184,7 @@ it('scan discovers a newly installed CLI and reconnects recheck login without lo
   const { cli, homeDir, supervisor, host, node, nodeId, stack, selectKernelNode } = await pairedDesktop(t, false);
   const select = () => selectKernelNode('codex');
   assert.equal(select().ok, false);
-  fs.writeFileSync(path.join(homeDir, process.platform === 'win32' ? 'codex.cmd' : 'codex'), '', { mode: 0o755 });
+  installCli(homeDir, 'codex');
   await host.scanLocalTools();
   await waitForCondition(() => node().features?.includes('sandbox:codex:workspace_write') === true);
   const revision = node().manifestRev;
@@ -194,18 +203,20 @@ it('scan discovers a newly installed CLI and reconnects recheck login without lo
 });
 
 it('periodic heartbeats refresh idle drivers in place with bounded probe frequency', async t => {
-  const { model, homeDir, dataDir, env } = await localModel(t, false);
+  const { model, homeDir, dataDir, env, cleanup } = await localModel(t, false);
   const nodeId = 'desktop-periodic';
   const server = new ControlPlaneWssServer({ authenticate: () => true, heartbeatIntervalMs: 100 });
   const { url } = await server.listen();
+  cleanup.defer(() => server.close());
   const supervisor = new DesktopNodeWssSupervisor({
     url, nodeId, authToken: 'fixture-token', homeDir, dataDir, env, useDefaultRemoteExecutor: true,
   });
+  cleanup.defer(() => supervisor.close());
   const host = new DesktopSidecarHost({
-    nodeId, homeDir, env, wssClient: supervisor.wssClient,
+    nodeId, homeDir, dataDir, env, wssClient: supervisor.wssClient,
     enableHotReloadWatcher: false,
   });
-  t.after(async () => { await supervisor.close(); await host.close(); await server.close(); });
+  cleanup.defer(() => host.close());
   supervisor.attachHost(host);
   await host.scanLocalTools();
   model.probes = 0;
@@ -226,13 +237,14 @@ it('periodic heartbeats refresh idle drivers in place with bounded probe frequen
 });
 
 it('a slow CLI probe leaves heartbeats running and is cancelled on shutdown', async t => {
-  const { homeDir, dataDir, env } = await localModel(t, false);
+  const { homeDir, dataDir, env, cleanup } = await localModel(t, false);
   const nodeId = 'desktop-slow';
   let beats = 0;
   const server = new ControlPlaneWssServer({
     authenticate: () => true, heartbeatIntervalMs: 150, onNodeHeartbeat: () => { beats++; },
   });
   const { url } = await server.listen();
+  cleanup.defer(() => server.close());
   const probes: AbortSignal[] = [];
   const supervisor = new DesktopNodeWssSupervisor({
     url, nodeId, authToken: 'fixture-token', homeDir, dataDir, env, useDefaultRemoteExecutor: true,
@@ -243,9 +255,9 @@ it('a slow CLI probe leaves heartbeats running and is cancelled on shutdown', as
       return { exitCode: null, aborted: true, stdout: '', stderr: '' };
     },
   });
-  t.after(async () => { await supervisor.close(); await server.close(); });
+  cleanup.defer(() => supervisor.close());
   const { sessionId } = await supervisor.waitUntilConnected();
-  fs.writeFileSync(path.join(homeDir, process.platform === 'win32' ? 'codex.cmd' : 'codex'), '', { mode: 0o755 });
+  installCli(homeDir, 'codex');
   await waitForCondition(() => probes.length > 0);
   const initial = beats;
   await waitForCondition(() => beats >= initial + 8);

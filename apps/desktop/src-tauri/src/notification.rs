@@ -175,7 +175,8 @@ mod macos {
     use std::sync::atomic::{AtomicU64, Ordering};
     use tokio::sync::mpsc;
 
-    static AUTHORIZATION: tokio::sync::OnceCell<Result<(), String>> = tokio::sync::OnceCell::const_new();
+    static AUTHORIZATION: tokio::sync::OnceCell<Result<(), String>> =
+        tokio::sync::OnceCell::const_new();
     static NOTIFICATION_SEQ: AtomicU64 = AtomicU64::new(1);
 
     fn target_from_identifier(identifier: &str) -> String {
@@ -258,12 +259,15 @@ mod macos {
                             Err("notification permission denied".into())
                         });
                     });
-                    Center::currentNotificationCenter().requestAuthorizationWithOptions_completionHandler(
-                        UNAuthorizationOptions::Alert,
-                        &auth,
-                    );
+                    Center::currentNotificationCenter()
+                        .requestAuthorizationWithOptions_completionHandler(
+                            UNAuthorizationOptions::Alert,
+                            &auth,
+                        );
                 }
-                rx.recv().await.unwrap_or_else(|| Err("notification center unavailable".into()))
+                rx.recv()
+                    .await
+                    .unwrap_or_else(|| Err("notification center unavailable".into()))
             })
             .await
             .clone();

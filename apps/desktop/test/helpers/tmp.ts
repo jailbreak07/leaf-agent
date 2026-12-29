@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 export function makeTempDirSync(prefix = 'leaf-desktop-test-'): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  // The scanner, ESM loader and process.cwd() resolve aliases such as macOS /var.
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
 export function writeFixture(filePath: string, content: string, mode?: number): void {

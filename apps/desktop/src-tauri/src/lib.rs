@@ -97,27 +97,63 @@ trait MainWindowGeometry {
 }
 
 impl<R: tauri::Runtime> MainWindowGeometry for tauri::Window<R> {
-    fn is_maximized(&self) -> tauri::Result<bool> { self.is_maximized() }
-    fn is_minimized(&self) -> tauri::Result<bool> { self.is_minimized() }
-    fn scale_factor(&self) -> tauri::Result<f64> { self.scale_factor() }
-    fn outer_position(&self) -> tauri::Result<tauri::PhysicalPosition<i32>> { self.outer_position() }
-    fn outer_size(&self) -> tauri::Result<tauri::PhysicalSize<u32>> { self.outer_size() }
-    fn available_monitors(&self) -> tauri::Result<Vec<tauri::Monitor>> { self.available_monitors() }
-    fn set_size(&self, size: tauri::Size) -> tauri::Result<()> { self.set_size(size) }
-    fn set_position(&self, position: tauri::Position) -> tauri::Result<()> { self.set_position(position) }
-    fn maximize(&self) -> tauri::Result<()> { self.maximize() }
+    fn is_maximized(&self) -> tauri::Result<bool> {
+        self.is_maximized()
+    }
+    fn is_minimized(&self) -> tauri::Result<bool> {
+        self.is_minimized()
+    }
+    fn scale_factor(&self) -> tauri::Result<f64> {
+        self.scale_factor()
+    }
+    fn outer_position(&self) -> tauri::Result<tauri::PhysicalPosition<i32>> {
+        self.outer_position()
+    }
+    fn outer_size(&self) -> tauri::Result<tauri::PhysicalSize<u32>> {
+        self.outer_size()
+    }
+    fn available_monitors(&self) -> tauri::Result<Vec<tauri::Monitor>> {
+        self.available_monitors()
+    }
+    fn set_size(&self, size: tauri::Size) -> tauri::Result<()> {
+        self.set_size(size)
+    }
+    fn set_position(&self, position: tauri::Position) -> tauri::Result<()> {
+        self.set_position(position)
+    }
+    fn maximize(&self) -> tauri::Result<()> {
+        self.maximize()
+    }
 }
 
 impl<R: tauri::Runtime> MainWindowGeometry for tauri::WebviewWindow<R> {
-    fn is_maximized(&self) -> tauri::Result<bool> { self.is_maximized() }
-    fn is_minimized(&self) -> tauri::Result<bool> { self.is_minimized() }
-    fn scale_factor(&self) -> tauri::Result<f64> { self.scale_factor() }
-    fn outer_position(&self) -> tauri::Result<tauri::PhysicalPosition<i32>> { self.outer_position() }
-    fn outer_size(&self) -> tauri::Result<tauri::PhysicalSize<u32>> { self.outer_size() }
-    fn available_monitors(&self) -> tauri::Result<Vec<tauri::Monitor>> { self.available_monitors() }
-    fn set_size(&self, size: tauri::Size) -> tauri::Result<()> { self.set_size(size) }
-    fn set_position(&self, position: tauri::Position) -> tauri::Result<()> { self.set_position(position) }
-    fn maximize(&self) -> tauri::Result<()> { self.maximize() }
+    fn is_maximized(&self) -> tauri::Result<bool> {
+        self.is_maximized()
+    }
+    fn is_minimized(&self) -> tauri::Result<bool> {
+        self.is_minimized()
+    }
+    fn scale_factor(&self) -> tauri::Result<f64> {
+        self.scale_factor()
+    }
+    fn outer_position(&self) -> tauri::Result<tauri::PhysicalPosition<i32>> {
+        self.outer_position()
+    }
+    fn outer_size(&self) -> tauri::Result<tauri::PhysicalSize<u32>> {
+        self.outer_size()
+    }
+    fn available_monitors(&self) -> tauri::Result<Vec<tauri::Monitor>> {
+        self.available_monitors()
+    }
+    fn set_size(&self, size: tauri::Size) -> tauri::Result<()> {
+        self.set_size(size)
+    }
+    fn set_position(&self, position: tauri::Position) -> tauri::Result<()> {
+        self.set_position(position)
+    }
+    fn maximize(&self) -> tauri::Result<()> {
+        self.maximize()
+    }
 }
 
 fn main_window_bounds_path() -> PathBuf {
@@ -146,11 +182,7 @@ fn save_main_window_bounds(window: &impl MainWindowGeometry) {
     };
     // Win32 reports minimized windows at (-32000,-32000) with a tiny non-client size. Never
     // persist those sentinels or the next cold launch would restore a postage stamp.
-    if position.x <= -30_000
-        || position.y <= -30_000
-        || size.width < 960
-        || size.height < 640
-    {
+    if position.x <= -30_000 || position.y <= -30_000 || size.width < 960 || size.height < 640 {
         return;
     }
     let bounds = PersistedMainWindowBounds {
@@ -231,10 +263,8 @@ fn restore_main_window_bounds(window: &impl MainWindowGeometry) {
     if matching_monitor.is_none() {
         // An unplugged external display leaves the saved rectangle off-screen. Center it on the
         // first visible monitor instead of restoring it against an arbitrary edge.
-        bounds.x = monitor_pos.x
-            + (monitor_size.width as i32 - bounds.width as i32).max(0) / 2;
-        bounds.y = monitor_pos.y
-            + (monitor_size.height as i32 - bounds.height as i32).max(0) / 2;
+        bounds.x = monitor_pos.x + (monitor_size.width as i32 - bounds.width as i32).max(0) / 2;
+        bounds.y = monitor_pos.y + (monitor_size.height as i32 - bounds.height as i32).max(0) / 2;
     } else {
         bounds.x = bounds.x.clamp(
             monitor_pos.x,
@@ -730,11 +760,8 @@ fn ensure_local_control_plane_origin_with_recovery(
         dev_url,
         cfg!(target_os = "windows"),
     );
-    let recovery_origin_allowed = is_local_runtime_recovery_webview_url(
-        label,
-        url,
-        recovery_gateway.as_deref(),
-    );
+    let recovery_origin_allowed =
+        is_local_runtime_recovery_webview_url(label, url, recovery_gateway.as_deref());
     if !active_origin_allowed && !recovery_origin_allowed {
         return Err(HostBridgeRpcError::fail_closed(
             "拒绝非本机回环来源调用桌面宿主特权控制命令",
@@ -1259,7 +1286,11 @@ impl WebviewDownloads {
             .fold(0u64, u64::saturating_add)
     }
 
-    fn reserve(&mut self, key: (String, Url), suggested: String) -> Option<(PathBuf, tokio::sync::oneshot::Sender<SaveChoice>)> {
+    fn reserve(
+        &mut self,
+        key: (String, Url),
+        suggested: String,
+    ) -> Option<(PathBuf, tokio::sync::oneshot::Sender<SaveChoice>)> {
         self.reserve_with_limits(
             key,
             suggested,
@@ -1277,10 +1308,19 @@ impl WebviewDownloads {
         max_global: usize,
         max_staged_bytes: u64,
     ) -> Option<(PathBuf, tokio::sync::oneshot::Sender<SaveChoice>)> {
-        let total = self.active.values().map(|g| g.requests.len()).sum::<usize>();
-        let window_active = self.active.iter().filter(|((label, _), _)| label == &key.0)
-            .map(|(_, g)| g.requests.len()).sum::<usize>();
-        if total >= max_global || window_active >= max_per_window
+        let total = self
+            .active
+            .values()
+            .map(|g| g.requests.len())
+            .sum::<usize>();
+        let window_active = self
+            .active
+            .iter()
+            .filter(|((label, _), _)| label == &key.0)
+            .map(|(_, g)| g.requests.len())
+            .sum::<usize>();
+        if total >= max_global
+            || window_active >= max_per_window
             || (key.1.scheme() == "data" && key.1.as_str().len() as u64 > max_staged_bytes)
             || self.staged_bytes_on_disk() >= max_staged_bytes
         {
@@ -1294,19 +1334,38 @@ impl WebviewDownloads {
         let path = self.directory.as_ref()?.path().join(self.next.to_string());
         let source = tempfile::TempPath::try_from_path(path.clone()).ok()?;
         let (send, choice) = tokio::sync::oneshot::channel();
-        self.active.entry(key).or_default().requests.push(StagedDownload { source, suggested, choice });
+        self.active
+            .entry(key)
+            .or_default()
+            .requests
+            .push(StagedDownload {
+                source,
+                suggested,
+                choice,
+            });
         Some((path, send))
     }
 
-    fn finish(&mut self, key: &(String, Url), path: Option<&std::path::Path>, success: bool) -> Vec<(StagedDownload, bool)> {
+    fn finish(
+        &mut self,
+        key: &(String, Url),
+        path: Option<&std::path::Path>,
+        success: bool,
+    ) -> Vec<(StagedDownload, bool)> {
         let mut done = Vec::new();
-        let Some(group) = self.active.get_mut(key) else { return done };
+        let Some(group) = self.active.get_mut(key) else {
+            return done;
+        };
         if let Some(path) = path {
             // WebKitGTK may return a file URI rather than a native path.
-            let decoded = path.to_str().filter(|s| s.starts_with("file:"))
+            let decoded = path
+                .to_str()
+                .filter(|s| s.starts_with("file:"))
                 .and_then(|s| Url::parse(s).ok()?.to_file_path().ok());
             let path = decoded.as_deref().unwrap_or(path);
-            let Some(i) = group.requests.iter().position(|item| &*item.source == path) else { return done };
+            let Some(i) = group.requests.iter().position(|item| &*item.source == path) else {
+                return done;
+            };
             done.push((group.requests.swap_remove(i), success));
         } else if !success && group.rejected > 0 {
             group.rejected -= 1;
@@ -1320,8 +1379,8 @@ impl WebviewDownloads {
         // publish only when the completed files are unambiguous.
         if group.pathless == group.requests.len() {
             let all_ok = group.pathless == group.succeeded;
-            let identifiable = group.succeeded > 0 &&
-                group.requests.iter().filter(|r| r.source.is_file()).count() == group.succeeded;
+            let identifiable = group.succeeded > 0
+                && group.requests.iter().filter(|r| r.source.is_file()).count() == group.succeeded;
             for item in group.requests.drain(..) {
                 let ok = all_ok || (identifiable && item.source.is_file());
                 done.push((item, ok));
@@ -1334,7 +1393,9 @@ impl WebviewDownloads {
     fn remove_for_window(&mut self, window_label: &str) -> usize {
         let mut removed = 0;
         self.active.retain(|(label, _), group| {
-            if label != window_label { return true; }
+            if label != window_label {
+                return true;
+            }
             removed += group.requests.len();
             false
         });
@@ -1448,7 +1509,15 @@ fn handle_webview_download_event(webview: tauri::Webview, event: DownloadEvent<'
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .finish(&key, path.as_deref(), success);
-            for (StagedDownload { source, suggested, choice }, success) in active {
+            for (
+                StagedDownload {
+                    source,
+                    suggested,
+                    choice,
+                },
+                success,
+            ) in active
+            {
                 let app = webview.app_handle().clone();
                 tauri::async_runtime::spawn(async move {
                     if !success {
@@ -2772,10 +2841,7 @@ async fn emit_quit_confirmation_if_needed(app_handle: &tauri::AppHandle, source:
     apply_quit_confirmation_decision(app_handle, source, decision)
 }
 
-fn main_window_close_effect(
-    tray_available: bool,
-    outcome: Option<&Value>,
-) -> WindowCloseEffect {
+fn main_window_close_effect(tray_available: bool, outcome: Option<&Value>) -> WindowCloseEffect {
     if outcome
         .and_then(|v| v.get("shouldExitProcess"))
         .and_then(Value::as_bool)
@@ -2808,9 +2874,7 @@ async fn handle_main_window_close(window: tauri::Window) {
             .await
             .ok()
     };
-    if main_window_close_effect(state.tray_available, outcome.as_ref())
-        == WindowCloseEffect::Hide
-    {
+    if main_window_close_effect(state.tray_available, outcome.as_ref()) == WindowCloseEffect::Hide {
         let _ = window.hide();
         return;
     }
@@ -3468,7 +3532,9 @@ fn parse_framed_login_shell_env(raw: impl AsRef<[u8]>) -> Option<HashMap<String,
     const START: &[u8] = b"__LEAF_HOST_ENV_START__\0";
     const END: &[u8] = b"\0__LEAF_HOST_ENV_END__\0";
     let raw = raw.as_ref();
-    let start = raw.windows(START.len()).rposition(|window| window == START)?;
+    let start = raw
+        .windows(START.len())
+        .rposition(|window| window == START)?;
     let frame_start = start + START.len();
     let end_rel = raw[frame_start..]
         .windows(END.len())
@@ -3560,7 +3626,9 @@ fn read_login_shell_env_output(
             Ok(Some(_)) => return None,
             Ok(None)
                 if !remaining.is_zero()
-                    && capture.metadata().is_ok_and(|m| m.len() <= MAX_OUTPUT_BYTES) =>
+                    && capture
+                        .metadata()
+                        .is_ok_and(|m| m.len() <= MAX_OUTPUT_BYTES) =>
             {
                 std::thread::sleep(remaining.min(Duration::from_millis(poll_ms)));
                 poll_ms = if poll_ms == 2 { 5 } else { 10 };
@@ -3872,8 +3940,10 @@ pub fn run() {
         builder = builder
             .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
                 #[cfg(any(target_os = "macos", test))]
-                let restarted_from_invocation =
-                    macos_upgrade::restart_if_updated_from_args(app, args.first().map(String::as_str));
+                let restarted_from_invocation = macos_upgrade::restart_if_updated_from_args(
+                    app,
+                    args.first().map(String::as_str),
+                );
                 #[cfg(not(any(target_os = "macos", test)))]
                 let restarted_from_invocation = false;
                 if !restarted_from_invocation {
@@ -4407,9 +4477,9 @@ mod tests {
         default_capability_permissions, has_linux_graphical_session_env, is_allowed_download_url,
         is_allowed_webview_navigation_url, is_allowed_webview_navigation_url_for_platform,
         is_ipc_selftest_target_url, is_local_runtime_recovery_webview_url,
-        is_same_origin_authenticated_viewer_url,
-        is_statically_covered_by_default_capability, normalize_picked_workspace_path_str,
-        strip_windows_verbatim_prefix, suggested_download_filename, validate_external_browser_url,
+        is_same_origin_authenticated_viewer_url, is_statically_covered_by_default_capability,
+        normalize_picked_workspace_path_str, strip_windows_verbatim_prefix,
+        suggested_download_filename, validate_external_browser_url,
         validate_external_browser_url_str, validate_picked_workspace_directory,
         viewer_issue_target, WebviewExternalLinkDecision, EXIT_SHUTDOWN_MAX_BLOCK_MS,
     };
@@ -4466,16 +4536,10 @@ mod tests {
         assert_eq!(main_window_close_effect(false, None), Quit);
         assert_eq!(main_window_close_effect(true, Some(&hide)), Hide);
         assert_eq!(main_window_close_effect(true, Some(&quit)), Quit);
-        assert_eq!(
-            main_window_close_effect(true, Some(&override_exit)),
-            Quit
-        );
+        assert_eq!(main_window_close_effect(true, Some(&override_exit)), Quit);
         // A missing or malformed reply must still reach the quit guard.
         assert_eq!(main_window_close_effect(true, None), Quit);
-        assert_eq!(
-            main_window_close_effect(true, Some(&json!({}))),
-            Quit
-        );
+        assert_eq!(main_window_close_effect(true, Some(&json!({}))), Quit);
     }
 
     #[test]
@@ -5059,14 +5123,22 @@ mod tests {
         assert!(staging.reserve(key.clone(), "over limit".into()).is_none());
         assert!(staging.finish(&key, None, false).is_empty());
         let uri = Url::from_file_path(&other).unwrap();
-        let (completed, ok) = staging.finish(&key, Some(uri.as_str().as_ref()), true).pop().unwrap();
+        let (completed, ok) = staging
+            .finish(&key, Some(uri.as_str().as_ref()), true)
+            .pop()
+            .unwrap();
         assert!(ok);
         assert_eq!(completed.suggested, "dup");
         assert_eq!(std::fs::read(&completed.source).unwrap(), b"other");
         drop(completed);
         assert!(!other.exists());
         assert!(staging.finish(&key, Some(&other), true).is_empty());
-        let source = staging.finish(&key, Some(&staged), true).pop().unwrap().0.source;
+        let source = staging
+            .finish(&key, Some(&staged), true)
+            .pop()
+            .unwrap()
+            .0
+            .source;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("copy");
         super::persist_staged_download(source, path.clone()).unwrap();
@@ -5082,7 +5154,10 @@ mod tests {
     #[test]
     fn pathless_downloads_never_consume_an_inflight_sibling() {
         let mut staging = super::WebviewDownloads::new();
-        let key = ("main".to_owned(), Url::parse("https://example.org/shared").unwrap());
+        let key = (
+            "main".to_owned(),
+            Url::parse("https://example.org/shared").unwrap(),
+        );
         let (a, _) = staging.reserve(key.clone(), "a".into()).unwrap();
         let (b, _) = staging.reserve(key.clone(), "b".into()).unwrap();
         std::fs::write(&b, b"complete").unwrap();
@@ -5847,7 +5922,9 @@ mod tests {
                 None,
                 true,
             )
-            .pop().unwrap().0;
+            .pop()
+            .unwrap()
+            .0;
         let out_dir = tempfile::tempdir().unwrap();
         let dest = out_dir.path().join("too-big.bin");
         assert!(
@@ -6245,7 +6322,10 @@ mod tests {
         let timeout = Duration::from_millis(250);
         assert!(super::read_login_shell_env_output(&mut command, timeout).is_none());
         let elapsed = started.elapsed();
-        assert!(elapsed >= timeout, "probe timeout was shortened: {elapsed:?}");
+        assert!(
+            elapsed >= timeout,
+            "probe timeout was shortened: {elapsed:?}"
+        );
         assert!(
             elapsed < Duration::from_secs(1),
             "probe exceeded its bound: {elapsed:?}"
@@ -6292,8 +6372,14 @@ mod tests {
             parsed.get("LEAF_WORKTREE_BASE_DIR").map(String::as_str),
             Some("/Users/dev/wt")
         );
-        assert_eq!(parsed.get("OPENAI_API_KEY").map(String::as_str), Some("fixture-value"));
-        assert_eq!(parsed.get("GITHUB_TOKEN").map(String::as_str), Some("fixture-token"));
+        assert_eq!(
+            parsed.get("OPENAI_API_KEY").map(String::as_str),
+            Some("fixture-value")
+        );
+        assert_eq!(
+            parsed.get("GITHUB_TOKEN").map(String::as_str),
+            Some("fixture-token")
+        );
 
         assert_eq!(
             super::merge_posix_path_values("/opt/homebrew/bin:/usr/bin/", Some("/usr/bin:/bin")),
@@ -6305,7 +6391,10 @@ mod tests {
     fn nul_framed_gui_login_shell_env_preserves_multiline_values_and_filters_session_keys() {
         let raw = b"__LEAF_HOST_ENV_START__\0CERT=first line\nsecond=line\0PWD=/tmp/profile\0CLAUDE_CODE_ENTRYPOINT=1\0BASH_FUNC_foo%%=() { echo nope; }\0VSCODE_PID=42\0KEEP=value\0__LEAF_HOST_ENV_END__\0";
         let parsed = super::parse_framed_login_shell_env(raw).expect("valid shell frame");
-        assert_eq!(parsed.get("CERT").map(String::as_str), Some("first line\nsecond=line"));
+        assert_eq!(
+            parsed.get("CERT").map(String::as_str),
+            Some("first line\nsecond=line")
+        );
         assert_eq!(parsed.get("KEEP").map(String::as_str), Some("value"));
         assert!(!parsed.contains_key("PWD"));
         assert!(!parsed.contains_key("CLAUDE_CODE_ENTRYPOINT"));
