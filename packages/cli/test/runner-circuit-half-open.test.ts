@@ -3,27 +3,22 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { createRecordingKernel } from '../../runner/test/helpers/contracts.ts';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
-import { type BoundaryClient, type ReadOnlyLocalStore } from '../../runner/src/index.ts';
 import { clearActorCooldownOnRecoveryWakeup, startRunnerLoop } from '../src/runner-daemon.ts';
 import { settleRunnerTurnSummary, type RunnerTurnState } from '../src/runner-turn-outcome.ts';
 import { waitFor } from './helpers/async.ts';
 
 describe('half_open single-probe short wait & Runner recovery wakeup cooldown clearing', () => {
-  it('settleRunnerTurnSummary treats half_open probe busy as short transient wait without [circuit_open] error tag', async () => {
-    const requests: Array<Record<string, unknown>> = [];
-    const client = {
-      async request(req: Record<string, unknown>) {
-        requests.push(req);
-        return { ok: true };
-      },
-    } as unknown as BoundaryClient;
+  it('settleRunnerTurnSummary treats half_open probe busy as short transient wait without [circuit_open] error tag', async t => {
+    const { client, store, requests } = await createRecordingKernel(t, ['w-half-open-waiter']);
 
     const state: RunnerTurnState = {
       actorCooldownUntil: new Map(),
       actorFailures: new Map(),
       actorErrorStatusVisible: new Set(),
       actorFastFailoverHops: new Map(),
+      actorBudgetBlocked: new Map(),
     };
 
     const baseSummary = {
@@ -50,7 +45,7 @@ describe('half_open single-probe short wait & Runner recovery wakeup cooldown cl
       },
       actorId: 'w-half-open-waiter',
       client,
-      store: {} as unknown as ReadOnlyLocalStore,
+      store,
       runnerId: 'runner-1',
       pollMs: 50,
       busySkipCooldownMs: 1_000,
@@ -71,18 +66,14 @@ describe('half_open single-probe short wait & Runner recovery wakeup cooldown cl
 
     // 2. clearActorCooldownOnRecoveryWakeup clears stale cooldowns on recovery wakeups while respecting budget blocks
     state.actorCooldownUntil.set('w-blocked-5m', Date.now() + 300_000);
-    state.actorBudgetBlocked = new Map([
-      [
-        'w-budget-blocked',
-        {
-          scope: 'daily',
-          day: '2026-12-22',
-          spentCents: 1000,
-          capCents: 500,
-          resetAt: Date.now() + 60_000,
-        },
-      ],
-    ]);
+    state.actorBudgetBlocked!.set('w-budget-blocked', {
+      period: 'daily',
+      reason: 'workspace_budget_exceeded',
+      blockedAt: t0,
+      limitsKey: 'daily:500',
+      notified: true,
+      resetAt: Date.now() + 60_000,
+    });
     state.actorCooldownUntil.set('w-budget-blocked', Date.now() + 60_000);
 
     assert.equal(

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it, type TestContext } from 'node:test';
+import { makeBoundaryClient } from './helpers/contracts.ts';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import {
   ApiReplyStreamProjector,
@@ -120,11 +121,11 @@ describe('API reply streaming, mid-stream stop receipt, auth slot recovery & 5xx
 
   it('LiveEventPublisher flushes the first token on the leading edge (microtask) and coalesces rapid follow-up deltas', async () => {
     const published: Array<{ kind: string; text?: string; ts: number }> = [];
-    const fakeClient = {
-      publishLive(ev: { kind: string; text?: string; ts: number }) {
+    const fakeClient = makeBoundaryClient({
+      publishLive(ev) {
         published.push(ev);
       },
-    } as unknown as BoundaryClient;
+    });
     const pub = new LiveEventPublisher(fakeClient, 'root', 'turn-lead-1', 25, null);
     pub.emitDelta('token', 'Hello');
     // Leading-edge flush fires on microtask (0ms delay), without waiting for the 25ms coalesce window.

@@ -7,8 +7,6 @@ import { cmdPs } from '../../cli/src/ctx/commands/work.ts';
 import {
   HarnessDriverRegistry,
   type HarnessDriver,
-  type HarnessSessionSpi,
-  type RawRecord,
 } from '../../harness/src/index.ts';
 import { KernelClient, KernelServer, openKernelDb, startKernel } from '../../kernel/src/index.ts';
 import { RELEASE_CANARY_ACTOR_ID } from '../../platform/src/index.ts';
@@ -52,15 +50,11 @@ import {
 } from '../src/turn-retry-policy.ts';
 import { computeTurnRetryAndDrainDisposition } from '../src/turn-settlement-core.ts';
 import { sleep } from './helpers/async.ts';
-import { makeStubDriver, makeStubSpi as makeStubSpiBase } from './helpers/drivers.ts';
+import { makeStubDriver, createSessionFixture } from './helpers/drivers.ts';
 import { makeInbox } from './helpers/records.ts';
 import { makeTmpDir as makeBaseTmpDir, makeTmpDir } from './helpers/tmp.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-
-function makeStubSpi(opts: Parameters<typeof makeStubSpiBase>[0]): HarnessSessionSpi {
-  return makeStubSpiBase(opts).spi;
-}
 
 describe('Fail-closed outcome classifier, 60s zero-tool handshake, and transient preflight', () => {
   it('classifyReleaseTurnOutcome is strictly fail-closed across all 4 classes', () => {
@@ -1881,7 +1875,7 @@ describe('evaluateZeroDeliveryGuard blind spots (unit + isolated Kernel E2E)', (
 
       // Scenario 1: root woken by worker report -> ctx post --to user fails -> MUST emit alert to user
       const nonOwnerDriver = makeStubDriver('agy-stream-json', async () =>
-        makeStubSpi({
+        createSessionFixture({
           driverId: 'agy-stream-json',
           externalSessionId: 'sess-g4-nonowner',
           onPrompt({ inputId, emit, nextSeq }) {
@@ -1893,7 +1887,7 @@ describe('evaluateZeroDeliveryGuard blind spots (unit + isolated Kernel E2E)', (
             });
             return { ok: true };
           },
-        }),
+        }).spi,
       );
       const nonOwnerReg = new HarnessDriverRegistry();
       nonOwnerReg.register(nonOwnerDriver);
@@ -1914,7 +1908,7 @@ describe('evaluateZeroDeliveryGuard blind spots (unit + isolated Kernel E2E)', (
 
       // Scenario 2: root handles Owner message, posts internal delegate, then ctx post --to user fails -> MUST emit alert to user
       const maskedDriver = makeStubDriver('agy-stream-json', async () =>
-        makeStubSpi({
+        createSessionFixture({
           driverId: 'agy-stream-json',
           externalSessionId: 'sess-g4-masked',
           async onPrompt({ inputId, emit, nextSeq }) {
@@ -1931,7 +1925,7 @@ describe('evaluateZeroDeliveryGuard blind spots (unit + isolated Kernel E2E)', (
             });
             return { ok: true };
           },
-        }),
+        }).spi,
       );
       const maskedReg = new HarnessDriverRegistry();
       maskedReg.register(maskedDriver);
@@ -1971,7 +1965,7 @@ describe('evaluateZeroDeliveryGuard blind spots (unit + isolated Kernel E2E)', (
 
       // Scenario 4 (Negative control): clean non-Owner root turn (no errors, empty return) -> MUST NOT alert
       const cleanRootDriver = makeStubDriver('agy-stream-json', async () =>
-        makeStubSpi({
+        createSessionFixture({
           driverId: 'agy-stream-json',
           externalSessionId: 'sess-g4-clean-root',
           onPrompt({ inputId, emit, nextSeq }) {
@@ -1981,7 +1975,7 @@ describe('evaluateZeroDeliveryGuard blind spots (unit + isolated Kernel E2E)', (
             });
             return { ok: true };
           },
-        }),
+        }).spi,
       );
       const cleanRootReg = new HarnessDriverRegistry();
       cleanRootReg.register(cleanRootDriver);

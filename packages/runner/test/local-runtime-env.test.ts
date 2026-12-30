@@ -1,3 +1,4 @@
+import { makeHaltClient } from './helpers/contracts.ts';
 import { assertRecord } from './helpers/records.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -445,21 +446,9 @@ describe('local-runtime-env: thin execution-side runtime resolver & single-engin
   });
 
   it('buildFatalHaltAlerts calls client.haltEngine directly, cancels siblings, and emits Owner + parent alerts', async () => {
-    const haltCalls: Array<Record<string, unknown>> = [];
+    const { client: fakeClient, calls: haltCalls } = makeHaltClient(['sib-1', 'sib-2']);
     const cancelledSiblings: string[][] = [];
     const emittedAlerts: EngineHaltAlertEvent[] = [];
-
-    const fakeClient = {
-      async haltEngine(input: Record<string, unknown>) {
-        haltCalls.push(input);
-        return {
-          engine: String(input.engine),
-          state: 'halted_fatal' as const,
-          trippedAt: 1700000000000,
-          siblingActorIds: ['sib-1', 'sib-2'],
-        };
-      },
-    } as unknown as BoundaryClient;
 
     const outbound = await buildFatalHaltAlerts({
       client: fakeClient,
@@ -708,7 +697,7 @@ describe('local-runtime-env: thin execution-side runtime resolver & single-engin
 
     const kdb = openKernelDb(dbPath);
     const store = new ReadOnlyLocalStore({ dbPath, tracesDir });
-    const fakeClient = { socketPath: path.join(tmpDir, 'kernel.sock') } as unknown as BoundaryClient;
+    const fakeClient = new BoundaryClient(path.join(tmpDir, 'kernel.sock'));
     try {
       const baseEnv: NodeJS.ProcessEnv = {
         PATH: '/usr/bin:/bin',
@@ -1777,7 +1766,7 @@ describe('DEFAULT_CLI_CREDENTIAL_SYNC_PATHS coverage for devin, kimi, and pi', (
             spentCents: 0,
             updatedAt: 0,
           },
-          client: { socketPath: path.join(tmpDir, 'kernel.sock') } as unknown as BoundaryClient,
+          client: new BoundaryClient(path.join(tmpDir, 'kernel.sock')),
           store,
           tracesDir,
           cwd: tmpDir,

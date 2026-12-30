@@ -21,7 +21,7 @@ import {
 import {
   KernelClient, KernelServer, openKernelDb, type WorktreeLeaseAcquireResponse, type WorktreeLeaseListResponse,
 } from '../../kernel/src/index.ts';
-import type { BoundaryClient } from '../src/boundary-client.ts';
+import type { BoundaryRequestOptions, KernelRequestPayload } from '../src/boundary-client.ts';
 import { resolveDelegateWorktreePaths } from '../src/harness-child-env.ts';
 import { executeDelegateMode } from '../src/harness-delegate-executor.ts';
 import { executeNativeMode, resolveHeadlessOpenSecurity } from '../src/harness-turn-executors.ts';
@@ -75,8 +75,8 @@ import {
 import { collectAuthoritativeActiveWorktrees, isActorOwnedManagedWorktree, runWithGcCoordinatorLock } from '../src/worktree-gc-coordinator.ts';
 import { createPersistentStubDriver, makeMockHandle } from './helpers/drivers.ts';
 import { createTestExecdDaemon } from './helpers/execd.ts';
-import { createTestStore } from './helpers/kernel.ts';
-import { makeStubBoundaryClient } from './helpers/records.ts';
+import { createTestKernel, createTestStore } from './helpers/kernel.ts';
+import { makeBudgetClient } from './helpers/contracts.ts';
 import { makeTmpDir } from './helpers/tmp.ts';
 
 function makeRescopeMockHandle(opts: Parameters<typeof makeMockHandle>[0] = {}) {
@@ -1038,7 +1038,7 @@ describe('Warm-worker Turn-2 body extraction, worktree writeScope recovery, and 
         actor,
         peekedInbox: peekedTurn2,
         store,
-        client: makeStubBoundaryClient(),
+        client: makeBudgetClient(),
         tracesDir,
         sessionId: 'sess-turn2',
         turnId: 'turn-2',
@@ -1142,7 +1142,7 @@ describe('Warm-worker Turn-2 body extraction, worktree writeScope recovery, and 
         actor,
         peekedInbox: turn2Inbox,
         store,
-        client: makeStubBoundaryClient(),
+        client: makeBudgetClient(),
         tracesDir,
         sessionId: 'sess-ws-t2',
         turnId: 'turn-ws-2',
@@ -1424,7 +1424,7 @@ describe('Warm-worker Turn-2 body extraction, worktree writeScope recovery, and 
 
 describe('Runner authoritative worktree.gc coordinator & HostTurnExecutor archiveAndRemoveWorktree wiring', () => {
   it('excludes terminal worktrees from activeWorktrees while forwarding sourceRepos and preserving active/held actors', async t => {
-    const { dir, db, store, cleanup } = createTestStore('leaf-terminal-gc-boundary-');
+    const { dir, client, store, cleanup } = await createTestKernel('leaf-terminal-gc-boundary-');
     t.after(cleanup);
     const repo = path.join(dir, 'repo');
     await initGitRepo(repo);
@@ -1433,26 +1433,14 @@ describe('Runner authoritative worktree.gc coordinator & HostTurnExecutor archiv
     const exitedWt = await driver.create({ sourceDir: repo, id: 'exited-worker', branch: 'leaf/exited-worker/head' });
     const heldWt = await driver.create({ sourceDir: repo, id: 'held-worker', branch: 'leaf/held-worker/head' });
     await fsp.writeFile(path.join(exitedWt.worktreeDir, 'untracked.txt'), 'preserve via archive');
-    const exitedWs = { kind: 'worktree', id: 'exited-worker', branch: 'leaf/exited-worker/head', repo, root: exitedWt.worktreeDir, writeScope: ['.'] };
-    const heldWs = { kind: 'worktree', id: 'held-worker', branch: 'leaf/held-worker/head', repo, root: heldWt.worktreeDir, writeScope: ['.'] };
-    db.raw.prepare(`INSERT INTO actors (id, kind, name, status, work_dir, workspace_json, updated_at)
-      VALUES (?, 'worker', ?, ?, ?, ?, ?)`).run('exited-worker', 'exited-worker', 'exited', exitedWt.worktreeDir, JSON.stringify(exitedWs), Date.now());
-    db.raw.prepare(`INSERT INTO actors (id, kind, name, status, work_dir, workspace_json, updated_at)
-      VALUES (?, 'worker', ?, ?, ?, ?, ?)`).run('held-worker', 'held-worker', 'held', heldWt.worktreeDir, JSON.stringify(heldWs), Date.now());
-    const client = {
-      request: async ({ op, filter }: { op: string; filter?: { activeOnly?: boolean } }) => {
-        if (op !== 'actor.list') return { leases: [] };
-        const live = [
-          { id: 'parent', status: 'idle', workDir: repo },
-          { id: 'held-worker', status: 'held', workDir: heldWt.worktreeDir, workspace: heldWs },
-        ];
-        return {
-          actors: filter?.activeOnly
-            ? live
-            : [...live, { id: 'exited-worker', status: 'exited', workDir: exitedWt.worktreeDir, workspace: exitedWs }],
-        };
-      },
-    } as unknown as Pick<BoundaryClient, 'request'>;
+    await client.upsertActor({ id: 'parent', name: 'parent', kind: 'root', status: 'idle', workDir: repo });
+    for (const [status, wt] of [['exited', exitedWt], ['held', heldWt]] as const) {
+      const id = `${status}-worker`;
+      await client.upsertActor({
+        id, name: id, kind: 'worker', parentId: 'parent', status, workDir: wt.worktreeDir,
+        workspace: { kind: 'worktree', id, branch: `leaf/${id}/head`, repo, root: wt.worktreeDir, writeScope: ['.'] },
+      });
+    }
     for (const local of [store, null]) {
       const snap = await collectAuthoritativeActiveWorktrees({ client, store: local });
       assert.equal(snap.ok, true);
@@ -1471,37 +1459,30 @@ describe('Runner authoritative worktree.gc coordinator & HostTurnExecutor archiv
     }
   });
 
-  it('does not mark closed/killed unmerged worktrees as active even when the mock actor.list omits activeOnly filtering', async () => {
-    const tmp = await makeTempDir('leaf-exited-gc-');
-    const repo = path.join(tmp, 'repo');
-    const baseDir = path.join(tmp, 'xwt');
-    try {
-      await initGitRepo(repo);
-      const wt = await createWorktreeDriver('git', baseDir).create({ sourceDir: repo, id: 'closed-worker', branch: 'leaf/closed-worker/head' });
-      await fsp.writeFile(path.join(wt.worktreeDir, 'worker.txt'), 'unmerged\n');
-      await execFile('git', ['-C', wt.worktreeDir, 'add', 'worker.txt']);
-      await execFile('git', ['-C', wt.worktreeDir, 'commit', '-m', 'worker change']);
-      const client = {
-        request: async (request: { op: string }) => request.op === 'actor.list'
-          ? {
-              actors: [
-                { id: 'root', status: 'idle', workDir: repo },
-                { id: 'closed-worker', status: 'closed', workDir: wt.worktreeDir, workspace: { kind: 'worktree', root: wt.worktreeDir, repo, branch: 'leaf/closed-worker/head' } },
-              ],
-            }
-          : { leases: [] },
-      } as unknown as Pick<BoundaryClient, 'request'>;
-      const snap = await collectAuthoritativeActiveWorktrees({ client });
-      assert.equal(snap.ok, true);
-      if (snap.ok) {
-        assert.ok(!snap.activeWorktrees.includes(wt.worktreeDir));
-        assert.ok(!snap.activeActorIds.includes('closed-worker'));
-        assert.ok(!snap.activeBranches.includes('leaf/closed-worker/head'));
-        assert.ok(snap.sourceRepos.includes(repo));
-      }
-    } finally {
-      await fsp.rm(tmp, { recursive: true, force: true });
-    }
+  it('excludes a closed unmerged worktree even if actor.list ignores activeOnly', async t => {
+    const { dir, client, cleanup } = await createTestKernel('leaf-exited-gc-');
+    t.after(cleanup);
+    const repo = path.join(dir, 'repo');
+    const baseDir = path.join(dir, 'xwt');
+    await initGitRepo(repo);
+    const wt = await createWorktreeDriver('git', baseDir).create({ sourceDir: repo, id: 'closed-worker', branch: 'leaf/closed-worker/head' });
+    await fsp.writeFile(path.join(wt.worktreeDir, 'worker.txt'), 'unmerged\n');
+    await execFile('git', ['-C', wt.worktreeDir, 'add', 'worker.txt']);
+    await execFile('git', ['-C', wt.worktreeDir, 'commit', '-m', 'worker change']);
+    await client.upsertActor({ id: 'root', name: 'root', kind: 'root', status: 'idle', workDir: repo });
+    await client.upsertActor({
+      id: 'closed-worker', name: 'closed-worker', kind: 'worker', parentId: 'root', status: 'closed', workDir: wt.worktreeDir,
+      workspace: { kind: 'worktree', id: 'closed-worker', root: wt.worktreeDir, repo, branch: 'leaf/closed-worker/head', writeScope: ['.'] },
+    });
+    const request = client.request.bind(client);
+    client.request = <T>(payload: KernelRequestPayload, options?: BoundaryRequestOptions) =>
+      request<T>(payload.op === 'actor.list' ? { ...payload, filter: { activeOnly: false } } : payload, options);
+    const snap = await collectAuthoritativeActiveWorktrees({ client });
+    assert.ok(snap.ok);
+    assert.ok(!snap.activeWorktrees.includes(wt.worktreeDir));
+    assert.ok(!snap.activeActorIds.includes('closed-worker'));
+    assert.ok(!snap.activeBranches.includes('leaf/closed-worker/head'));
+    assert.ok(snap.sourceRepos.includes(repo));
   });
 
   for (const split of [false, true]) {

@@ -55,6 +55,7 @@ describe('Desktop GitHub releases', () => {
       GITHUB_REF_NAME: `v${version}`,
       GITHUB_REPOSITORY: 'example/desktop',
       GITHUB_SHA: build.buildSha.repeat(5),
+      LEAF_DESKTOP_BUILD_SHA: build.buildSha,
       LEAF_DESKTOP_BUILT_AT: build.builtAt,
       LEAF_DESKTOP_BUILD_SEQ: String(build.buildSeq),
     };
@@ -83,13 +84,21 @@ describe('Desktop GitHub releases', () => {
       path.join(root, 'linux', 'release', 'bundle', 'appimage', 'linuxdeploy-plugin-appimage.AppImage'),
       'helper-2',
     );
-    for (const platform of ['macos', 'windows', 'linux'] as const) {
-      const res = spawnSync(process.execPath, [
+    const generate = (platform: keyof typeof triples, buildEnv = env) =>
+      spawnSync(process.execPath, [
         path.join(scripts, 'generate-release-manifest.mjs'), '--platform', platform,
         '--target-dir', path.join(root, platform), '--out-dir', download(platform),
-        '--version', version, '--sha', build.buildSha,
-      ], { env, encoding: 'utf8' });
+        '--version', version, ...(platform === 'linux' ? [] : ['--sha', build.buildSha]),
+      ], { env: buildEnv, encoding: 'utf8' });
+    const mismatch = generate('linux', { ...env, LEAF_DESKTOP_BUILD_SEQ: String(build.buildSeq + 1) });
+    assert.notEqual(mismatch.status, 0);
+    assert.match(mismatch.stderr, /LEAF_DESKTOP_BUILD_SEQ does not match LEAF_DESKTOP_BUILT_AT/);
+    assert.ok(!fs.existsSync(download('linux')));
+    for (const platform of ['macos', 'windows', 'linux'] as const) {
+      const res = generate(platform);
       assert.equal(res.status, 0, res.stderr);
+      const { buildSha, builtAt, buildSeq } = JSON.parse(fs.readFileSync(path.join(download(platform), 'manifest.json'), 'utf8'));
+      assert.deepEqual({ buildSha, builtAt, buildSeq }, build);
     }
     fs.writeFileSync(path.join(download('windows'), 'console.png'), 'screenshot');
     fs.mkdirSync(path.join(download('macos'), 'Leaf Agent.app'));

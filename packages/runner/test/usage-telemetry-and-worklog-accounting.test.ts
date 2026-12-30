@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
+import { makeBoundaryClient } from './helpers/contracts.ts';
 import { createDelegateAdapter } from '../../execd/src/index.ts';
 import type { HarnessDriver, HarnessOpenOptions } from '../../harness/src/contracts/driver.ts';
 import type { RawRecord, RuntimeEventBody } from '../../harness/src/contracts/records.ts';
@@ -35,7 +36,6 @@ import {
   INTERNAL_WORKLOG_META,
   LiveEventPublisher,
   resolveLiveTurnIssueId,
-  type BoundaryClient,
 } from '../src/boundary-client.ts';
 import { createOarEventMapper } from '../../harness/src/oar/oar-event-mapper.ts';
 import { settleHarnessTurnHealth } from '../src/harness-turn-settlement.ts';
@@ -2916,11 +2916,11 @@ describe('Runner internal worklog token tagging & strict live issueId attributio
   it('tags assistant text_delta live emissions with meta.internal=true & meta.channel=worklog and merges issueId cleanly', async () => {
     // 1. LiveEventPublisher coalescing + meta preservation + no bleed to thinking deltas
     const published: LiveEvent[] = [];
-    const fakeClient = {
-      publishLive(ev: LiveEvent) {
+    const fakeClient = makeBoundaryClient({
+      publishLive(ev) {
         published.push(ev);
       },
-    } as unknown as BoundaryClient;
+    });
     const publisher = new LiveEventPublisher(fakeClient, 'root', 'turn-pub-1', 16, 'I3674');
     publisher.emitDelta('thinking', 'Planning ');
     publisher.emitDelta('thinking', 'step');

@@ -29,6 +29,9 @@ import {
 import {
   estimateExactCostCents,
   resolveModelProviderFromEnv,
+  type ModelProvider,
+  type ModelRequest,
+  type ModelResponse,
 } from '../src/index.ts';
 import {
   clearLiveActorContextTelemetry,
@@ -40,7 +43,7 @@ import {
 } from '../src/live-context-telemetry.ts';
 import type { InboxRecord } from '../src/store-ro.ts';
 import { createTestStore } from './helpers/kernel.ts';
-import { makeStubBoundaryClient } from './helpers/records.ts';
+import { makeBudgetClient } from './helpers/contracts.ts';
 import { makeTmpDir, withTmpDirSync } from './helpers/tmp.ts';
 
 function makeFrame(seq: number, payload: string, nativePayload?: unknown): RawRecord {
@@ -91,20 +94,17 @@ function makeMetaRecordingBoundaryClient(
   committedAt: number,
   onAssistantMeta?: (meta: Record<string, unknown>) => void,
 ) {
-  return makeStubBoundaryClient({
-    onCommit: (req) => {
-      const msgs = (req.messages as Array<{ id: string; role: string; kind: string; summary: string; tokenCount: number; meta: Record<string, unknown> }>) ?? [];
-      for (const m of msgs) {
-        if (m.role === 'assistant') onAssistantMeta?.(m.meta);
-        db.raw
-          .prepare(
-            `INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, token_count, cost_cents, created_at, meta)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-          )
-          .run(m.id, workerId, turnId, m.role, m.kind, m.summary, m.tokenCount, committedAt, JSON.stringify(m.meta));
-      }
-      return { seq, committedAt };
-    },
+  return makeBudgetClient(async (req) => {
+    for (const m of req.messages ?? []) {
+      if (m.role === 'assistant') onAssistantMeta?.(m.meta ?? {});
+      db.raw
+        .prepare(
+          `INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, token_count, cost_cents, created_at, meta)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        )
+        .run(m.id, workerId, turnId, m.role, m.kind, m.summary ?? '', m.tokenCount ?? 0, committedAt, JSON.stringify(m.meta ?? {}));
+    }
+    return { seq, committedAt, spentCents: req.actualCostCents ?? 0, drained: req.drainInboxSeqs?.length ?? 0 };
   });
 }
 

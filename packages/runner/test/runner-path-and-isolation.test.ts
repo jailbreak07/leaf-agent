@@ -24,7 +24,7 @@ import { makeActor, makeInbox } from './helpers/records.ts';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import { prepareStrictSandboxLaunch, type ExecdClient } from '../../execd/src/index.ts';
-import type { HarnessDriver, HarnessDriverRegistry, HarnessOpenOptions, HarnessSessionSpi } from '../../harness/src/index.ts';
+import { HarnessDriverRegistry, type HarnessDriver, type HarnessOpenOptions, type HarnessSessionSpi } from '../../harness/src/index.ts';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import { prepareAgyChildEnv } from '../src/harness-child-env.ts';
 import { executeDelegateMode } from '../src/harness-delegate-executor.ts';
@@ -744,7 +744,7 @@ describe('macOS Seatbelt roBinds for uploadsDir / attachmentsDir / visible skill
           driverId: 'oar-claude',
           rootSessionId: 's1',
           externalSessionId: null,
-          capabilities: fakeDriver.capabilities(),
+          capabilities: fakeDriver.capabilities(await fakeDriver.probe()),
           setInteractionHandler() {},
           records: () => [],
           subscribeRaw(obs) {
@@ -773,7 +773,8 @@ describe('macOS Seatbelt roBinds for uploadsDir / attachmentsDir / visible skill
         };
       },
     };
-    const registry = { resolve: () => fakeDriver } as unknown as HarnessDriverRegistry;
+    const registry = new HarnessDriverRegistry(fakeDriver.id);
+    registry.register(fakeDriver, { aliases: ['claude'] });
 
     const params = makeMinimalDelegateParams({ tmp, dbPath, worktreeRoot, actorKind: 'root', env });
     const project = path.join(tmp, 'code', 'app');

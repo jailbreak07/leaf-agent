@@ -252,14 +252,15 @@ describe('Desktop cold start when terminal `leaf up` already holds single-instan
 });
 
 describe('Desktop leaf:// deep-link IPC invoke-bridge consumer contract', () => {
-  it('grants the deep-link pull command in the Tauri capability', () => {
-    // build.rs + capabilities/default.json 1:1 parity
-    const buildRs = fs.readFileSync(path.join(SRC_TAURI_DIR, 'build.rs'), 'utf8');
-    assert.ok(buildRs.includes('"leaf_desktop_take_pending_deep_links"'));
-    const capJson = JSON.parse(
-      fs.readFileSync(path.join(SRC_TAURI_DIR, 'capabilities', 'default.json'), 'utf8'),
-    ) as { permissions: string[] };
-    assert.ok(capJson.permissions.includes('allow-leaf-desktop-take-pending-deep-links'));
+  it('enables the bridge pull command for the main window on local and loopback pages', () => {
+    const { app } = JSON.parse(fs.readFileSync(path.join(SRC_TAURI_DIR, 'tauri.conf.json'), 'utf8'));
+    const capability = JSON.parse(fs.readFileSync(path.join(SRC_TAURI_DIR, 'capabilities', 'default.json'), 'utf8'));
+    assert.ok(app.security.capabilities.includes(capability.identifier));
+    assert.ok(app.windows.some(({ label }: { label: string }) => label === 'main'));
+    assert.ok(capability.windows.includes('main'));
+    assert.equal(capability.local, true);
+    assert.ok(capability.remote.urls.includes('http://127.0.0.1:*/*'));
+    assert.ok(capability.permissions.includes(`allow-${DEEP_LINK_COMMANDS.takePending.replaceAll('_', '-')}`));
   });
 
   it('validates deep-link payloads fail-closed across invoke-bridge pull and live subscription', async () => {

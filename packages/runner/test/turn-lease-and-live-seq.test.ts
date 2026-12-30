@@ -4,7 +4,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import { afterEach, describe, it, mock } from 'node:test';
-import { KernelClient, KernelServer, openKernelDb, startKernel, type BoundaryRequest, type LiveEvent } from '../../kernel/src/index.ts';
+import { makeBoundaryClient } from './helpers/contracts.ts';
+import { KernelClient, KernelServer, openKernelDb, startKernel, type LiveEvent } from '../../kernel/src/index.ts';
 import {
   BoundaryClient,
   DEFAULT_ACQUIRE_TURN_RPC_TIMEOUT_MS,
@@ -31,7 +32,7 @@ import {
   resolveUnconfirmedSpendLedgerPath,
 } from '../src/unconfirmed-spend-ledger.ts';
 import { sleep, waitFor } from './helpers/async.ts';
-import { createTestKernel } from './helpers/kernel.ts';
+import { createTestKernel, createTestStore } from './helpers/kernel.ts';
 import { makeTmpDir, withTmpDir } from './helpers/tmp.ts';
 
 describe('Bounded turn.acquire RPC Timeout, Hung UDS Reset & Recovery', () => {
@@ -440,7 +441,7 @@ describe('Live Turn Frame mainInputSeq Attribution', () => {
 
   it('LiveEventPublisher attaches meta.mainInputSeq to both normal and delta frames only when defined', () => {
     const published: LiveEvent[] = [];
-    const fakeClient = { publishLive(ev: LiveEvent) { published.push(ev); } } as unknown as BoundaryClient;
+    const fakeClient = makeBoundaryClient({ publishLive(ev) { published.push(ev); } });
 
     const pubWithSeq = new LiveEventPublisher(fakeClient, 'root', 'turn-1', 0, null);
     pubWithSeq.setMainInputSeq(42);
@@ -672,7 +673,7 @@ describe('ATTEMPT_ALREADY_SETTLED handling across Runner settlement, telemetry, 
     const dbPath = path.join(tmp, 'state.db');
     try {
       let commitCalls = 0;
-      const fakeClient = {
+      const fakeClient = makeBoundaryClient({
         socketPath: path.join(tmp, 'kernel.sock'),
         isConnected: () => true,
         commitBoundary: async () => {
@@ -682,7 +683,7 @@ describe('ATTEMPT_ALREADY_SETTLED handling across Runner settlement, telemetry, 
             'TurnAttempt att-fb for actor w1 is already terminal (status=interrupted); rejecting additional side effects',
           );
         },
-      } as unknown as BoundaryClient;
+      });
 
       const res = await flushSpendReconciliationFallback({
         source: 'api',
@@ -691,13 +692,13 @@ describe('ATTEMPT_ALREADY_SETTLED handling across Runner settlement, telemetry, 
         sessionId: 'sess-1',
         turnId: 'turn-1',
         leaseEpoch: 1,
+        reservationId: 'reservation-1',
         idempotencyKey: 'spend-fb:1',
         totalCostCents: 12,
         spendItems: [
           {
             accountingId: 'acct-1',
-            provider: 'openai',
-            model: 'gpt-5',
+            kind: 'main',
             inputTokens: 100,
             outputTokens: 50,
             costCents: 12,
@@ -716,10 +717,9 @@ describe('ATTEMPT_ALREADY_SETTLED handling across Runner settlement, telemetry, 
   });
 
   it('5. commitBoundaryWithConflictRecovery treats ATTEMPT_ALREADY_SETTLED as interrupted and skips ledger on zero spend', async () => {
-    const tmp = makeTmpDir('r84-commit-rec-');
-    const dbPath = path.join(tmp, 'state.db');
+    const { dir: tmp, dbPath, store, cleanup } = createTestStore('r84-commit-rec-');
     try {
-      const fakeClient = {
+      const fakeClient = makeBoundaryClient({
         socketPath: path.join(tmp, 'kernel.sock'),
         isConnected: () => true,
         commitBoundary: async () => {
@@ -728,12 +728,11 @@ describe('ATTEMPT_ALREADY_SETTLED handling across Runner settlement, telemetry, 
             'TurnAttempt att-rec for actor w1 is already terminal (status=interrupted); rejecting additional side effects',
           );
         },
-      } as unknown as BoundaryClient;
-      const fakeStore = { actors: { get: () => null } } as unknown as ReadOnlyLocalStore;
+      });
 
       const res = await commitBoundaryWithConflictRecovery({
         client: fakeClient,
-        store: fakeStore,
+        store,
         actorId: 'w1',
         payload: { actorId: 'w1', turnId: 'turn-1', leaseEpoch: 1, idempotencyKey: 'k1' },
         spendFallback: {
@@ -742,6 +741,7 @@ describe('ATTEMPT_ALREADY_SETTLED handling across Runner settlement, telemetry, 
           sessionId: 'sess-1',
           turnId: 'turn-1',
           leaseEpoch: 1,
+          reservationId: 'reservation-1',
           idempotencyKey: 'spend-fb:k1',
           totalCostCents: 0,
           spendItems: [],
@@ -754,13 +754,13 @@ describe('ATTEMPT_ALREADY_SETTLED handling across Runner settlement, telemetry, 
       assert.equal(res.spendFallback?.confirmed, true);
       assert.equal(readUnconfirmedSpendLedger(dbPath).length, 0);
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      cleanup();
     }
   });
 
   it('6. TurnReleaseReconciler treats ATTEMPT_ALREADY_SETTLED as terminal release confirmation', async () => {
     let attempts = 0;
-    const fakeClient = {
+    const fakeClient = makeBoundaryClient({
       isConnected: () => true,
       releaseTurn: async () => {
         attempts += 1;
@@ -769,7 +769,7 @@ describe('ATTEMPT_ALREADY_SETTLED handling across Runner settlement, telemetry, 
           'TurnAttempt att-rel for actor w1 is already terminal (status=interrupted); rejecting additional side effects',
         );
       },
-    } as unknown as BoundaryClient;
+    });
 
     let drainedCount = 0;
     const reconciler = new TurnReleaseReconciler({
@@ -1043,12 +1043,12 @@ describe('Phase 0 hotfix regressions: runner-loop pure bug fixes', () => {
 
     try {
       const origPublishLive = sharedClient.publishLive.bind(sharedClient);
-      sharedClient.publishLive = ((ev: Parameters<BoundaryClient['publishLive']>[0]) => {
+      sharedClient.publishLive = ev => {
         if (ev.kind === 'status') {
           liveStatuses.push({ actorId: ev.actorId, text: ev.text, meta: ev.meta });
         }
         origPublishLive(ev);
-      }) as BoundaryClient['publishLive'];
+      };
 
       await sharedClient.connect();
 
@@ -1214,10 +1214,10 @@ describe('Phase 0 hotfix regressions: runner-loop pure bug fixes', () => {
     const client = new BoundaryClient(socketPath);
     const seenReservationIds: string[] = [];
     const origReserve = client.reserveBudget.bind(client);
-    client.reserveBudget = (async (actorId: string, reservationId: string, amountCents: number) => {
+    client.reserveBudget = async (actorId, reservationId, amountCents) => {
       seenReservationIds.push(reservationId);
       return origReserve(actorId, reservationId, amountCents);
-    }) as BoundaryClient['reserveBudget'];
+    };
 
     try {
       await client.connect();
@@ -1371,13 +1371,13 @@ describe('Phase 0 hotfix regressions: runner-loop pure bug fixes', () => {
       const store5b = new ReadOnlyLocalStore({ dbPath, tracesDir });
       let committed5b = false;
       const origCommit5b = client.commitBoundary.bind(client);
-      client.commitBoundary = (async (boundary: BoundaryRequest) => {
+      client.commitBoundary = async boundary => {
         const reply = await origCommit5b(boundary);
         if (boundary.actorId === 'w-bug5b' && boundary.drainInboxSeqs && boundary.drainInboxSeqs.length > 0) {
           committed5b = true;
         }
         return reply;
-      }) as BoundaryClient['commitBoundary'];
+      };
 
       const origReadSnap5b = store5b.readActorContextSnapshot.bind(store5b);
       store5b.readActorContextSnapshot = ((actorId: string) => {
@@ -1463,18 +1463,18 @@ describe('Phase 0 hotfix regressions: runner-loop pure bug fixes', () => {
 
       const releasedReservations: string[] = [];
       const origReleaseBudget = client.releaseBudget.bind(client);
-      client.releaseBudget = (async (reservationId: string) => {
+      client.releaseBudget = async reservationId => {
         releasedReservations.push(reservationId);
         return origReleaseBudget(reservationId);
-      }) as BoundaryClient['releaseBudget'];
+      };
 
       const origCommit5c = client.commitBoundary.bind(client);
-      client.commitBoundary = (async (boundary: BoundaryRequest) => {
+      client.commitBoundary = async boundary => {
         if (boundary.actorId === 'w-bug5c') {
           throw new ProtocolError('TURN_NOT_OWNED', 'lease superseded');
         }
         return origCommit5c(boundary);
-      }) as BoundaryClient['commitBoundary'];
+      };
 
       // Place a regular file at the resolved ledger directory path so mkdirSync/write fails (!ledgerRes.persisted)
       const ledgerDirPath = resolveUnconfirmedSpendLedgerPath({ dbPath });

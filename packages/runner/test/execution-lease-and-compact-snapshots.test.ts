@@ -62,8 +62,23 @@ import { runDirectHarnessDelegateAttempt } from '../src/harness-turn-executors.t
 import { DEFAULT_RELEASE_TURN_RPC_TIMEOUT_MS } from '../src/boundary-client.ts';
 import { TurnReleaseReconciler } from '../src/turn-release-reconciler.ts';
 import { createTurnWatchdog, DEFAULT_TURN_TIMEOUT_POLICY } from '../src/turn-watchdog.ts';
+import { createSessionFixture, makeStubDriver } from './helpers/drivers.ts';
 import { createTestExecdDaemon } from './helpers/execd.ts';
 import { makeTmpDir as createTmpDir } from './helpers/tmp.ts';
+
+const warmCodexCapabilities: HarnessCapabilities = {
+  transport: 'stdio',
+  supportsPersistentSession: true,
+  supportsResume: true,
+  supportsFork: false,
+  supportsSteer: 'none',
+  supportsInteractiveApprovals: false,
+  supportsUserQuestions: false,
+  supportsArtifacts: false,
+  attribution: 'attributed',
+  queue: { durable: false },
+  refusedOptions: {},
+};
 
 describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle, and mid-turn compact snapshot consistency', () => {
   const dirs: string[] = [];
@@ -5685,61 +5700,27 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       const actorRec = storeRo.actors.get('w-warm-fatal')!;
       let closeProcessCalled = 0;
       let disposeCalled = 0;
-      const obs = new Set<(rec: RawRecord) => void>();
-      let seq = 0;
-      const dualCaps: HarnessCapabilities = {
-        transport: 'stdio',
-        supportsPersistentSession: true,
-        supportsResume: true,
-        supportsFork: false,
-        supportsSteer: 'none',
-        supportsInteractiveApprovals: false,
-        supportsUserQuestions: false,
-        supportsArtifacts: false,
-        attribution: 'attributed',
-        queue: { durable: false },
-        refusedOptions: {},
-      };
-      const spi: HarnessSessionSpi = {
+      const { spi } = createSessionFixture({
         driverId: 'oar-codex',
         externalSessionId: 'warm-fatal-ext',
-        capabilities: dualCaps,
+        capabilities: warmCodexCapabilities,
         pid: 77777,
-        async prompt(input) {
-          const rec = {
-            kind: 'frame',
-            seq: ++seq,
-            receivedAt: Date.now(),
-            sessionId: 'warm-fatal-ext',
-            agentPath: [],
-            frameType: 'result',
-            events: [
-              {
-                type: 'turn_ended',
-                outcome: 'failed',
-                failure: {
-                  kind: 'account_fatal',
-                  code: 'turn_failed',
-                  message: 'account suspended',
-                  retryable: false,
-                },
-              },
-            ],
-            native: {},
-          } as unknown as RawRecord;
-          for (const o of [...obs]) o(rec);
-          return { ok: true, requestId: input.inputId };
+        onPrompt({ emit, nextSeq, sessionId }) {
+          emit({
+            kind: 'frame', seq: nextSeq(), receivedAt: Date.now(), sessionId, agentPath: [],
+            frameType: 'result', native: {},
+            events: [{
+              type: 'turn_ended', outcome: 'failed',
+              failure: { kind: 'account_fatal', code: 'turn_failed', message: 'account suspended', retryable: false },
+            }],
+          });
+          return { ok: true };
         },
-        async queue(input) { return { ok: true, requestId: input.inputId }; },
-        async abort() { return { ok: true, requestId: 'abort' }; },
-        setInteractionHandler() {},
-        subscribeRaw(o) {
-          obs.add(o);
-          return () => { obs.delete(o); };
-        },
-        records() { return []; },
-        async dispose() { disposeCalled += 1; },
-      };
+        async onDispose() { disposeCalled += 1; },
+      });
+      const warmDriver = makeStubDriver('oar-codex', async () => {
+        throw new Error('must not open fresh driver');
+      }, { continuationKey: 'codex', capabilities: warmCodexCapabilities });
       const fakeSession = createHarnessSession(spi, { cwd: workDir });
       const warmHandle = {
         driverId: 'oar-codex',
@@ -5795,19 +5776,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         effectiveSandboxMode: 'workspace_write',
         hasRootToken: false,
         rootTokenExpiresAtMs: null,
-        registry: {
-          resolve: () =>
-            ({
-              id: 'oar-codex',
-              continuationKey: 'codex',
-              transport: 'stdio',
-              capabilities: () => dualCaps,
-              probe: async () => ({ available: true, driverId: 'oar-codex' }),
-              open: async () => {
-                throw new Error('must not open fresh driver');
-              },
-            }) as unknown as HarnessDriver,
-        },
+        registry: { resolve: () => warmDriver },
         resolveSecurity: () => ({ sandboxMode: 'workspace_write', permissionMode: 'auto' }),
         workerLifecycle: undefined,
         reusableWarmHandle: warmHandle,
@@ -6328,89 +6297,34 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       let promptCount = 0;
       let disposeCount = 0;
       let capturedProxySock = '';
-      const obs = new Set<(rec: RawRecord) => void>();
-      let seq = 0;
-
-      const dualCaps: HarnessCapabilities = {
-        transport: 'stdio',
-        supportsPersistentSession: true,
-        supportsResume: true,
-        supportsFork: false,
-        supportsSteer: 'none',
-        supportsInteractiveApprovals: false,
-        supportsUserQuestions: false,
-        supportsArtifacts: false,
-        attribution: 'attributed',
-        queue: { durable: false },
-        refusedOptions: {},
-      };
-
-      const fakeDriver = {
-        id: 'oar-codex',
-        continuationKey: 'codex',
-        transport: 'stdio',
-        capabilities: () => dualCaps,
-        probe: async () => ({ available: true, driverId: 'oar-codex' }),
-        open: async (opts: { env?: NodeJS.ProcessEnv }) => {
-          openCount += 1;
-          capturedProxySock = opts.env?.LEAF_CTX_PROXY_SOCK ?? '';
-          const spi: HarnessSessionSpi = {
-            driverId: 'oar-codex',
-            externalSessionId: 'native-warm-ext-1',
-            capabilities: dualCaps,
-            pid: 88888,
-            async prompt(input) {
-              promptCount += 1;
-              const emit = (rec: RawRecord) => { for (const o of [...obs]) o(rec); };
-              if (promptCount === 1) {
-                emit({
-                  kind: 'frame',
-                  seq: ++seq,
-                  receivedAt: Date.now(),
-                  sessionId: 'native-warm-ext-1',
-                  agentPath: [],
-                  frameType: 'result',
-                  events: [{ type: 'turn_ended', outcome: 'completed', finalText: 'warm turn 1 ok' }],
-                  native: {},
-                } as unknown as RawRecord);
-              } else {
-                emit({
-                  kind: 'frame',
-                  seq: ++seq,
-                  receivedAt: Date.now(),
-                  sessionId: 'native-warm-ext-1',
-                  agentPath: [],
-                  frameType: 'result',
-                  events: [
-                    {
-                      type: 'turn_ended',
-                      outcome: 'failed',
-                      failure: {
-                        kind: 'account_fatal',
-                        code: 'turn_failed',
-                        message: 'account suspended native warm',
-                        retryable: false,
-                      },
+      const fakeDriver = makeStubDriver('oar-codex', async opts => {
+        openCount += 1;
+        capturedProxySock = opts.env?.LEAF_CTX_PROXY_SOCK ?? '';
+        return createSessionFixture({
+          driverId: 'oar-codex',
+          externalSessionId: 'native-warm-ext-1',
+          capabilities: warmCodexCapabilities,
+          pid: 88888,
+          onPrompt({ emit, nextSeq, sessionId }) {
+            promptCount += 1;
+            emit({
+              kind: 'frame', seq: nextSeq(), receivedAt: Date.now(), sessionId, agentPath: [],
+              frameType: 'result', native: {},
+              events: [promptCount === 1
+                ? { type: 'turn_ended', outcome: 'completed', finalText: 'warm turn 1 ok' }
+                : {
+                    type: 'turn_ended', outcome: 'failed',
+                    failure: {
+                      kind: 'account_fatal', code: 'turn_failed',
+                      message: 'account suspended native warm', retryable: false,
                     },
-                  ],
-                  native: {},
-                } as unknown as RawRecord);
-              }
-              return { ok: true, requestId: input.inputId };
-            },
-            async queue(input) { return { ok: true, requestId: input.inputId }; },
-            async abort() { return { ok: true, requestId: 'abort' }; },
-            setInteractionHandler() {},
-            subscribeRaw(o) {
-              obs.add(o);
-              return () => { obs.delete(o); };
-            },
-            records() { return []; },
-            async dispose() { disposeCount += 1; },
-          };
-          return spi;
-        },
-      } as unknown as HarnessDriver;
+                  }],
+            });
+            return { ok: true };
+          },
+          async onDispose() { disposeCount += 1; },
+        }).spi;
+      }, { continuationKey: 'codex', capabilities: warmCodexCapabilities });
 
       const customRegistry = new HarnessDriverRegistry();
       customRegistry.register(fakeDriver);

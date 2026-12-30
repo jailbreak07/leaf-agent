@@ -71,7 +71,7 @@ import {
   spawnWorkerProcessEnvelope,
   type PersistentCliSessionHandle,
 } from '../src/worker-lifecycle.ts';
-import { makeStubDriver, makeStubSpi } from './helpers/drivers.ts';
+import { makeStubDriver, createSessionFixture } from './helpers/drivers.ts';
 import { createTestExecdDaemon } from './helpers/execd.ts';
 import { createTestStore } from './helpers/kernel.ts';
 import { makeTmpDir } from './helpers/tmp.ts';
@@ -1815,7 +1815,7 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
     try {
       const lifecycle = new PersistentWorkerLifecycleManager();
       const { watchdog, activityCount } = makeFakeWatchdog();
-      const stub = makeStubSpi({
+      const stub = createSessionFixture({
         driverId: 'stub-cli',
         onPrompt: ({ inputId, emit, nextSeq }) => {
           queueMicrotask(() => {
@@ -1899,7 +1899,7 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
       assert.equal(lifecycle.getLiveSessionHandle('w-p02-native'), null);
 
       // Direct delegate path: verify subagent events do not prematurely settle or pollute root text
-      const dStub = makeStubSpi({
+      const dStub = createSessionFixture({
         driverId: 'stub-cli',
         onPrompt: ({ inputId, emit, nextSeq }) => {
           queueMicrotask(() => {
@@ -1967,7 +1967,7 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
     try {
       // 1. Native: SIGKILL without turn_ended -> exitCode = 1 (not 0)
       {
-        const stub = makeStubSpi({
+        const stub = createSessionFixture({
           driverId: 'stub-cli',
           onPrompt: ({ emit, nextSeq }) => {
             queueMicrotask(() => {
@@ -1997,7 +1997,7 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
 
       // 2. Native: exitCode=0 without turn_ended + account_fatal failure -> exitCode=1 + accountFatal populated
       {
-        const stub = makeStubSpi({
+        const stub = createSessionFixture({
           driverId: 'stub-cli',
           onPrompt: ({ emit, nextSeq }) => {
             queueMicrotask(() => {
@@ -2039,7 +2039,7 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
 
       // 3. Direct delegate: crash with exitCode=137 + account_fatal failure propagates exitCode=137 and accountFatal
       {
-        const stub = makeStubSpi({
+        const stub = createSessionFixture({
           driverId: 'stub-cli',
           onPrompt: ({ emit, nextSeq }) => {
             queueMicrotask(() => {
@@ -2125,7 +2125,7 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
       // 2. executeNativeMode throws from session.prompt
       {
         const lifecycle = new PersistentWorkerLifecycleManager();
-        const stub = makeStubSpi({
+        const stub = createSessionFixture({
           driverId: 'stub-cli',
           onPrompt: async () => { throw new Error('boom-native-prompt'); },
         });
@@ -2171,7 +2171,7 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
       // Case 1: Idle warm handle (emitsTurnStarted=true) refuses with turn_ended failed before turn_started
       {
         const lifecycle = new PersistentWorkerLifecycleManager();
-        const stub = makeStubSpi({
+        const stub = createSessionFixture({
           driverId: 'stub-cli',
           onPrompt: ({ emit, nextSeq }) => {
             queueMicrotask(() => {
@@ -2218,10 +2218,10 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
       // Case 2: Spontaneous turn active at start -> first turn_ended clears awaitingSpontaneousEnd, second pre-turn_started refusal resolves immediately!
       {
         const rootSid = 'sess-spont-1';
-        const stub = makeStubSpi({
+        const stub = createSessionFixture({
           driverId: 'stub-cli',
           externalSessionId: rootSid,
-          onDeliver: async ({ emit, nextSeq }) => {
+          onQueue: async ({ emit, nextSeq }) => {
             queueMicrotask(() => {
               // 1st turn_ended: spontaneous turn finishes
               emit({
@@ -2240,7 +2240,7 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
                 }],
               });
             });
-            return { ok: true, landed: 'queued' };
+            return { ok: true };
           },
         });
         const sess = createHarnessSession(stub.spi, { cwd: tmp });
@@ -2280,7 +2280,7 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
   it('pre-aborted turnAbort.signal returns aborted cleanly without dispatching prompt/deliver', async () => {
     const tmp = makeTmpDir('leaf-i3661-p19-');
     try {
-      const stub = makeStubSpi({ driverId: 'stub-cli' });
+      const stub = createSessionFixture({ driverId: 'stub-cli' });
       const driver = makeStubDriver('stub-cli', async () => stub.spi);
       const sec = resolveHeadlessOpenSecurity(driver, { env: {} });
       const sess = createHarnessSession(stub.spi, { cwd: tmp });
@@ -2310,7 +2310,7 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
       assert.equal(natOut.aborted, true);
       assert.equal(natOut.exitCode, null);
       assert.equal(stub.getPromptCalls(), 0);
-      assert.equal(stub.getDeliverCalls(), 0);
+      assert.equal(stub.getQueueCalls(), 0);
 
       // Direct delegate path
       const delParams = makeFakeNativeTurnParams('w-p19-del', 't-p19-del', tmp, reg);
@@ -2328,7 +2328,7 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
       assert.equal(delOut.result.aborted, true);
       assert.equal(delOut.result.exitCode, null);
       assert.equal(stub.getPromptCalls(), 0);
-      assert.equal(stub.getDeliverCalls(), 0);
+      assert.equal(stub.getQueueCalls(), 0);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -3035,16 +3035,18 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
         supportsPersistentSession: true,
         attribution: 'opaque' as const,
         queue: { durable: false },
+        refusedOptions: {},
       };
 
       const agyAcpDriver: HarnessDriver = {
         id: 'oar-agy',
+        transport: agyCaps.transport,
         continuationKey: 'agy',
         capabilities: () => agyCaps,
         matchesModel: (m) => m.startsWith('agy'),
         normalizeModel: (m) => m.replace(/^agy(?:-cli)?\//, ''),
         async probe() {
-          return { available: true, binaryPath: '/usr/local/bin/agy', version: '1.5.25' };
+          return { driverId: this.id, transport: this.transport, available: true, binPath: '/usr/local/bin/agy', version: '1.5.25' };
         },
         async open(_opts: HarnessOpenOptions): Promise<HarnessSessionSpi> {
           const sid = 'agy-acp-root-1';

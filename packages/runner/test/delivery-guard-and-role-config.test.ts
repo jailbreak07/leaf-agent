@@ -1,3 +1,4 @@
+import { makeHaltClient } from './helpers/contracts.ts';
 import { assertRecord } from './helpers/records.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -50,7 +51,7 @@ import {
   inspectCompletedIssueMutationSteps,
   sanitizeApiPlainTextReply,
 } from '../src/turn-retry-policy.ts';
-import { createFakePiAiRuntime, makeStubDriver, makeStubSpi as makeStubSpiBase } from './helpers/drivers.ts';
+import { createFakePiAiRuntime, makeStubDriver, createSessionFixture } from './helpers/drivers.ts';
 import { waitFor } from './helpers/async.ts';
 import { createTestKernel } from './helpers/kernel.ts';
 import { resolveEffectiveTurnIssueId } from '../src/turn-telemetry.ts';
@@ -85,24 +86,10 @@ function assertNaturalChineseUserAlert(text: string, label: string): void {
   }
 }
 
-function makeStubSpi(opts: {
-  driverId: string;
-  externalSessionId: string;
-  onPrompt: (args: {
-    inputId: string;
-    text: string;
-    sessionId: string;
-    emit: (rec: RawRecord) => void;
-    nextSeq: () => number;
-  }) => Promise<{ ok: boolean }> | { ok: boolean };
-}): HarnessSessionSpi {
-  return makeStubSpiBase(opts).spi;
-}
-
 function makeSpyDriver(
   id: string,
   openCalls: HarnessOpenOptions[],
-  onPrompt: Parameters<typeof makeStubSpi>[0]['onPrompt'],
+  onPrompt: NonNullable<Parameters<typeof createSessionFixture>[0]['onPrompt']>,
 ): HarnessDriver {
   let sessionCount = 0;
   return makeStubDriver(
@@ -110,13 +97,12 @@ function makeSpyDriver(
     async (options) => {
       openCalls.push(options);
       sessionCount += 1;
-      return makeStubSpi({
+      return createSessionFixture({
         driverId: id,
         externalSessionId: `${id}-sess-${sessionCount}`,
         onPrompt,
-      });
+      }).spi;
     },
-    { supportsNativeSandbox: true },
   );
 }
 
@@ -139,14 +125,9 @@ const TEST_CAPABILITIES: HarnessCapabilities = {
 };
 
 function makeSingleDriverRegistry(driver: HarnessDriver): HarnessDriverRegistry {
-  return {
-    register: () => {},
-    resolve: () => driver,
-    require: () => driver,
-    list: () => [driver],
-    listBindings: () => [],
-    probeAll: async () => [],
-  } as unknown as HarnessDriverRegistry;
+  const registry = new HarnessDriverRegistry(driver.id);
+  registry.register(driver);
+  return registry;
 }
 
 describe('zero-delivery guard boundaries (<fyi> CC / issue ops) & natural Chinese user alerts', () => {
@@ -395,16 +376,7 @@ describe('zero-delivery guard boundaries (<fyi> CC / issue ops) & natural Chines
       assert.match(String(assertRecord(longReset.alert?.payload).text ?? ''), /设置中切换|新增其他运行时/);
 
       // 3. Fatal halt alerts -> user
-      const fakeClient = {
-        async haltEngine(input: Record<string, unknown>) {
-          return {
-            engine: String(input.engine),
-            state: 'halted_fatal' as const,
-            trippedAt: t0,
-            siblingActorIds: [],
-          };
-        },
-      } as unknown as BoundaryClient;
+      const { client: fakeClient } = makeHaltClient();
       const fatalAlerts = await buildFatalHaltAlerts({
         client: fakeClient,
         actor: { id: 'agent1', parentId: null },

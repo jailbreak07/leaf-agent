@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { createRecordingKernel } from '../../runner/test/helpers/contracts.ts';
 import { computeRateLimitBackoffMs } from '../src/runner-daemon-helpers.ts';
 import { settleRunnerTurnSummary, type RunnerTurnState } from '../src/runner-turn-outcome.ts';
-import type { BoundaryClient, ReadOnlyLocalStore, TurnSummary } from '../../runner/src/index.ts';
+import type { TurnSummary } from '../../runner/src/index.ts';
 
 describe('P0 429 rate-limit backoff hemostasis (runner-turn-outcome)', () => {
-  it('escalates exponential backoff, quarantines via kernel with countTowardsGlobalCb=false, and emits visibility alert at streak >= 5', async () => {
+  it('escalates exponential backoff, quarantines via kernel with countTowardsGlobalCb=false, and emits visibility alert at streak >= 5', async t => {
     assert.equal(computeRateLimitBackoffMs(1), 5_000);
     assert.equal(computeRateLimitBackoffMs(2), 15_000);
     assert.equal(computeRateLimitBackoffMs(3), 30_000);
@@ -13,14 +14,7 @@ describe('P0 429 rate-limit backoff hemostasis (runner-turn-outcome)', () => {
     assert.equal(computeRateLimitBackoffMs(5), 180_000);
     assert.equal(computeRateLimitBackoffMs(6), 300_000);
 
-    const requests: Array<Record<string, unknown>> = [];
-    const client = {
-      async request(req: Record<string, unknown>) {
-        requests.push(req);
-        return { ok: true };
-      },
-    } as unknown as BoundaryClient;
-    const store = {} as unknown as ReadOnlyLocalStore;
+    const { client, store, requests } = await createRecordingKernel(t, ['w-opus-1'], 'agent1');
     const state: RunnerTurnState = {
       actorCooldownUntil: new Map(),
       actorFailures: new Map(),
@@ -86,17 +80,12 @@ describe('P0 429 rate-limit backoff hemostasis (runner-turn-outcome)', () => {
     // At streak === 5, visibility status line + parent alert MUST be sent
     const alertPosts = requests.filter((r) => r.op === 'inbox.post');
     assert.equal(alertPosts.length, 1);
+    assert.equal(store.inbox.peek('agent1').filter(m => m.kind === 'alert').length, 1);
     assert.equal(state.actorErrorStatusVisible.has('w-opus-1'), true);
   });
 
-  it('honors explicit fast co-duty failover retryAfterMs=1000 for up to 3 hops without incrementing actorFailures, then escalates to prevent spin loops', async () => {
-    const requests: Array<Record<string, unknown>> = [];
-    const client = {
-      async request(req: Record<string, unknown>) {
-        requests.push(req);
-        return { ok: true };
-      },
-    } as unknown as BoundaryClient;
+  it('honors explicit fast co-duty failover retryAfterMs=1000 for up to 3 hops without incrementing actorFailures, then escalates to prevent spin loops', async t => {
+    const { client, store } = await createRecordingKernel(t, ['w-coduty']);
     const state: RunnerTurnState = {
       actorCooldownUntil: new Map(),
       actorFailures: new Map(),
@@ -124,7 +113,7 @@ describe('P0 429 rate-limit backoff hemostasis (runner-turn-outcome)', () => {
         },
         actorId: 'w-coduty',
         client,
-        store: {} as unknown as ReadOnlyLocalStore,
+        store,
         runnerId: 'runner-1',
         pollMs: 100,
         busySkipCooldownMs: 500,
@@ -161,7 +150,7 @@ describe('P0 429 rate-limit backoff hemostasis (runner-turn-outcome)', () => {
       },
       actorId: 'w-coduty',
       client,
-      store: {} as unknown as ReadOnlyLocalStore,
+      store,
       runnerId: 'runner-1',
       pollMs: 100,
       busySkipCooldownMs: 500,
@@ -174,14 +163,8 @@ describe('P0 429 rate-limit backoff hemostasis (runner-turn-outcome)', () => {
     assert.equal(state.actorFailures.has('w-coduty'), false);
   });
 
-  it('handles runtime_at_capacity (busy) and ENGINE_HALTED_FATAL without incrementing actorFailures or spamming alerts', async () => {
-    const requests: Array<Record<string, unknown>> = [];
-    const client = {
-      async request(req: Record<string, unknown>) {
-        requests.push(req);
-        return { ok: true };
-      },
-    } as unknown as BoundaryClient;
+  it('handles runtime_at_capacity (busy) and ENGINE_HALTED_FATAL without incrementing actorFailures or spamming alerts', async t => {
+    const { client, store, requests } = await createRecordingKernel(t, ['w-busy', 'w-halted']);
     const state: RunnerTurnState = {
       actorCooldownUntil: new Map(),
       actorFailures: new Map(),
@@ -210,7 +193,7 @@ describe('P0 429 rate-limit backoff hemostasis (runner-turn-outcome)', () => {
       actorId: 'w-busy',
       parentId: 'root',
       client,
-      store: {} as unknown as ReadOnlyLocalStore,
+      store,
       runnerId: 'runner-1',
       pollMs: 100,
       busySkipCooldownMs: 500,
@@ -242,7 +225,7 @@ describe('P0 429 rate-limit backoff hemostasis (runner-turn-outcome)', () => {
       actorId: 'w-halted',
       parentId: 'root',
       client,
-      store: {} as unknown as ReadOnlyLocalStore,
+      store,
       runnerId: 'runner-1',
       pollMs: 100,
       busySkipCooldownMs: 500,
@@ -256,14 +239,8 @@ describe('P0 429 rate-limit backoff hemostasis (runner-turn-outcome)', () => {
     assert.equal(emitted.at(-1)?.status, 'blocked');
   });
 
-  it('A4: honors full 300s retryAfterMs across 429, actor_quarantined, and provider_circuit_open (never clamped to 1s/5s or jittered down)', async () => {
-    const requests: Array<Record<string, unknown>> = [];
-    const client = {
-      async request(req: Record<string, unknown>) {
-        requests.push(req);
-        return { ok: true };
-      },
-    } as unknown as BoundaryClient;
+  it('A4: honors full 300s retryAfterMs across 429, actor_quarantined, and provider_circuit_open (never clamped to 1s/5s or jittered down)', async t => {
+    const { client, store } = await createRecordingKernel(t, ['w-rl-300', 'w-rl-900', 'w-q-300', 'w-cb-300']);
     const state: RunnerTurnState = {
       actorCooldownUntil: new Map(),
       actorFailures: new Map(),
@@ -290,7 +267,7 @@ describe('P0 429 rate-limit backoff hemostasis (runner-turn-outcome)', () => {
       summary: { ...baseSummary, actorId: 'w-rl-300', status: 'failed', reason: 'agy_cli_rate_limited_429', retryAfterMs: 300_000 },
       actorId: 'w-rl-300',
       client,
-      store: {} as unknown as ReadOnlyLocalStore,
+      store,
       runnerId: 'runner-1',
       pollMs: 50,
       busySkipCooldownMs: 1_000,
@@ -309,7 +286,7 @@ describe('P0 429 rate-limit backoff hemostasis (runner-turn-outcome)', () => {
       summary: { ...baseSummary, actorId: 'w-rl-900', status: 'failed', reason: 'agy_cli_rate_limited_429', retryAfterMs: 900_000 },
       actorId: 'w-rl-900',
       client,
-      store: {} as unknown as ReadOnlyLocalStore,
+      store,
       runnerId: 'runner-1',
       pollMs: 50,
       busySkipCooldownMs: 1_000,
@@ -327,7 +304,7 @@ describe('P0 429 rate-limit backoff hemostasis (runner-turn-outcome)', () => {
       summary: { ...baseSummary, actorId: 'w-q-300', status: 'idle', reason: 'actor_quarantined', retryAfterMs: 300_000 },
       actorId: 'w-q-300',
       client,
-      store: {} as unknown as ReadOnlyLocalStore,
+      store,
       runnerId: 'runner-1',
       pollMs: 50,
       busySkipCooldownMs: 1_000,
@@ -345,7 +322,7 @@ describe('P0 429 rate-limit backoff hemostasis (runner-turn-outcome)', () => {
       summary: { ...baseSummary, actorId: 'w-cb-300', status: 'idle', reason: 'provider_circuit_open', retryAfterMs: 300_000 },
       actorId: 'w-cb-300',
       client,
-      store: {} as unknown as ReadOnlyLocalStore,
+      store,
       runnerId: 'runner-1',
       pollMs: 50,
       busySkipCooldownMs: 1_000,

@@ -4597,4 +4597,45 @@ export const blockOnly = 2;
       `Found forbidden UNSUPPORTED_OP / mock-test error-swallowing backdoor in packages/gateway/src/routes/:\n${violations.join('\n')}`,
     );
   });
+
+  it('(w) forbids double casts to runner contracts in Runner and CLI tests and helpers', () => {
+    const contracts = new Set(['BoundaryClient', 'HarnessSessionSpi', 'HarnessDriver']);
+    const findCasts = (tokens: Token[]) => {
+      const hits: string[] = [];
+      for (let i = 0; i < tokens.length; i++) {
+        if (tokens[i].type !== 'ident' || tokens[i].value !== 'as' || tokens[i + 1]?.value !== 'unknown') continue;
+        let j = i + 2;
+        while (tokens[j]?.value === ')') j++;
+        if (tokens[j++]?.value !== 'as') continue;
+        if (['Pick', 'Partial', 'Omit'].includes(tokens[j]?.value) && tokens[j + 1]?.value === '<') j += 2;
+        const target = tokens[j];
+        if (target?.type === 'ident' && contracts.has(target.value)) hits.push(target.value);
+      }
+      return hits;
+    };
+
+    assert.deepEqual(findCasts(tokenizeSource(`
+      const a = {} as unknown /* gap */ as BoundaryClient;
+      const b = ({} as unknown) as HarnessSessionSpi;
+      const c = {} as unknown as
+        HarnessDriver;
+      const d = {} as unknown as Pick<BoundaryClient, 'request'>;
+    `)), ['BoundaryClient', 'HarnessSessionSpi', 'HarnessDriver', 'BoundaryClient']);
+    assert.deepEqual(findCasts(tokenizeSource(`
+      // {} as unknown as BoundaryClient
+      const message = 'as unknown as HarnessSessionSpi';
+      const driver = fixture satisfies HarnessDriver;
+      const unrelated = value as unknown as OtherType;
+    `)), []);
+
+    const violations: string[] = [];
+    for (const pkg of ['runner', 'cli']) {
+      const files = walkCodeFiles(path.join(PACKAGES_DIR, pkg, 'test'));
+      assert.ok(files.length > 0, `Expected tests for ${pkg}`);
+      for (const file of files) {
+        for (const target of findCasts(getFileTokens(file))) violations.push(`${relPath(file)}: ${target}`);
+      }
+    }
+    assert.deepEqual(violations, [], 'Use typed fixtures from packages/runner/test/helpers/contracts.ts or drivers.ts');
+  });
 });

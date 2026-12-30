@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { createRecordingKernel } from '../../runner/test/helpers/contracts.ts';
 import { fileURLToPath } from 'node:url';
 import { KernelClient, KernelServer, openKernelDb, startKernel } from '../../kernel/src/index.ts';
 import {
@@ -906,15 +907,8 @@ describe('multi-runner & gw-turn retry backoff TOCTOU regression', () => {
     }
   });
 
-  it('skips redundant actor.quarantine RPC for interrupted summary when quarantinedAtCommit already covers interruptBackoffMs', async () => {
-    const requests: Array<Record<string, unknown>> = [];
-    const client = {
-      async request(req: Record<string, unknown>) {
-        requests.push(req);
-        return { ok: true };
-      },
-    } as unknown as BoundaryClient;
-    const store = {} as unknown as ReadOnlyLocalStore;
+  it('skips redundant actor.quarantine RPC for interrupted summary when quarantinedAtCommit already covers interruptBackoffMs', async t => {
+    const { client, store, requests } = await createRecordingKernel(t, ['w-int-1']);
     const state: RunnerTurnState = {
       actorCooldownUntil: new Map(),
       actorFailures: new Map(),

@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, it } from 'node:test';
+import { createRecordingKernel } from './helpers/contracts.ts';
 import { isSlotAuthBackoffReason } from '../../cli/src/runner-daemon-helpers.ts';
 import { settleRunnerTurnSummary, type RunnerTurnState } from '../../cli/src/runner-turn-outcome.ts';
 import { ExecdClient } from '../../execd/src/index.ts';
@@ -724,18 +725,12 @@ describe('agy CLI authentication-required classification, slot auth-quarantine, 
     }
   });
 
-  it('routes agy_cli_auth_required / delegate_auth_required through runner-turn-outcome non-global-CB backoff cleanly', async () => {
+  it('routes agy_cli_auth_required / delegate_auth_required through runner-turn-outcome non-global-CB backoff cleanly', async t => {
     assert.equal(isSlotAuthBackoffReason('agy_cli_auth_required'), true);
     assert.equal(isSlotAuthBackoffReason('delegate_auth_required:agy'), true);
     assert.equal(isSlotAuthBackoffReason('agy_cli_exit_code:1'), false);
 
-    const requests: Array<Record<string, unknown>> = [];
-    const client = {
-      async request(req: Record<string, unknown>) {
-        requests.push(req);
-        return { ok: true };
-      },
-    } as unknown as BoundaryClient;
+    const { client, store, requests } = await createRecordingKernel(t, ['w-auth-backoff']);
     const state: RunnerTurnState = {
       actorCooldownUntil: new Map(),
       actorFailures: new Map(),
@@ -765,7 +760,7 @@ describe('agy CLI authentication-required classification, slot auth-quarantine, 
       summary: makeSummary('delegate_auth_required:agy', 1_000),
       actorId: 'w-auth-backoff',
       client,
-      store: {} as unknown as ReadOnlyLocalStore,
+      store,
       runnerId: 'runner-1',
       pollMs: 50,
       busySkipCooldownMs: 1_000,
@@ -776,8 +771,9 @@ describe('agy CLI authentication-required classification, slot auth-quarantine, 
     });
     assert.equal(state.actorFailures.get('w-auth-backoff'), undefined);
     assert.equal(emitted.at(-1)?.status, 'backoff');
-    assert.equal(requests.at(-1)?.op, 'actor.quarantine');
-    assert.equal(requests.at(-1)?.countTowardsGlobalCb, false);
+    const quarantine = requests.at(-1);
+    assert.equal(quarantine?.op, 'actor.quarantine');
+    assert.equal(quarantine.countTowardsGlobalCb, false);
 
     // No healthy failover slot left (e.g., all slots auth_required with long retryAfterMs=300_000)
     // -> immediately holds actor without tripping global CB or spinning in unbounded backoff
@@ -785,7 +781,7 @@ describe('agy CLI authentication-required classification, slot auth-quarantine, 
       summary: makeSummary('agy_cli_auth_required', 300_000),
       actorId: 'w-auth-backoff',
       client,
-      store: {} as unknown as ReadOnlyLocalStore,
+      store,
       runnerId: 'runner-1',
       pollMs: 50,
       busySkipCooldownMs: 1_000,

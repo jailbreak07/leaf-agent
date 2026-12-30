@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { createRecordingKernel } from '../../runner/test/helpers/contracts.ts';
 import {
   KernelClient,
   KernelServer,
@@ -174,14 +175,8 @@ describe('P1-2: delegate_auth_required immediately holds actor when no healthy f
     }
   });
 
-  it('preserves bounded fast failover when healthy authenticated slots exist, then immediately holds once failover hops are exhausted', async () => {
-    const requests: Array<Record<string, unknown>> = [];
-    const client = {
-      async request(req: Record<string, unknown>) {
-        requests.push(req);
-        return { ok: true };
-      },
-    } as unknown as BoundaryClient;
+  it('preserves bounded fast failover when healthy authenticated slots exist, then immediately holds once failover hops are exhausted', async t => {
+    const { client, store, requests } = await createRecordingKernel(t, ['w-multi-agy'], 'agent1');
     const state: RunnerTurnState = {
       actorCooldownUntil: new Map(),
       actorFailures: new Map(),
@@ -197,7 +192,7 @@ describe('P1-2: delegate_auth_required immediately holds actor when no healthy f
         actorId: 'w-multi-agy',
         parentId: 'agent1',
         client,
-        store: {} as unknown as ReadOnlyLocalStore,
+        store,
         runnerId: 'runner-1',
         pollMs: 100,
         busySkipCooldownMs: 1_000,
@@ -217,7 +212,7 @@ describe('P1-2: delegate_auth_required immediately holds actor when no healthy f
       actorId: 'w-multi-agy',
       parentId: 'agent1',
       client,
-      store: {} as unknown as ReadOnlyLocalStore,
+      store,
       runnerId: 'runner-1',
       pollMs: 100,
       busySkipCooldownMs: 1_000,
@@ -233,6 +228,7 @@ describe('P1-2: delegate_auth_required immediately holds actor when no healthy f
     assert.equal(finalQuarantine?.fatal, true);
     assert.equal(finalQuarantine?.countTowardsGlobalCb, false);
     assert.equal(finalQuarantine?.reason, 'auth_required:agy');
+    assert.equal(store.actors.get('w-multi-agy')?.status, 'held');
 
     const alertPosts = requests.filter((r) => r.op === 'inbox.post');
     assert.equal(alertPosts.length, 1);
@@ -1841,7 +1837,8 @@ it('four runners claim distinct batches on the first scan past 65 node-only work
   assert.equal(attempts.length, 8);
 });
 
-it('actor_busy expires within a poll while explicit retry delays remain binding', async () => {
+it('actor_busy expires within a poll while explicit retry delays remain binding', async t => {
+  const { client, store } = await createRecordingKernel(t, ['w']);
   const state: RunnerTurnState = {
     actorCooldownUntil: new Map(), actorFailures: new Map(), actorErrorStatusVisible: new Set(),
   };
@@ -1849,7 +1846,7 @@ it('actor_busy expires within a poll while explicit retry delays remain binding'
     const before = Date.now();
     await settleRunnerTurnSummary({
       summary: { actorId: 'w', status: 'busy', reason: 'actor_busy:t1', retryAfterMs: delay } as TurnSummary,
-      actorId: 'w', client: {} as BoundaryClient, store: {} as ReadOnlyLocalStore,
+      actorId: 'w', client, store,
       runnerId: 'runner-2', pollMs: 50, busySkipCooldownMs: 1000,
       emit: () => {}, signalWakeup: () => {}, state,
       flags: { quarantinedDuringTurn: false, circuitBrokenDuringTurn: false, providerCircuitOpenDuringTurn: false },

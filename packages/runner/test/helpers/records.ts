@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { ActorRecord, InboxRecord } from '@leaf/store';
-import type { BoundaryClient, TurnWatchdogHandle } from '../../src/index.ts';
+import type { TurnWatchdogHandle } from '../../src/index.ts';
 
 /** Narrow untyped kernel payloads before checking individual fields. */
 export function assertRecord(value: unknown): Record<string, unknown> {
@@ -9,7 +9,7 @@ export function assertRecord(value: unknown): Record<string, unknown> {
 }
 
 export function makeRoleActor(
-  kind: 'root' | 'worker' | 'command' = 'worker',
+  kind: ActorRecord['kind'] = 'worker',
   id = `actor-${kind}`,
   overrides: Partial<ActorRecord> = {},
 ): ActorRecord {
@@ -75,38 +75,4 @@ export function makeFakeWatchdog(): TurnWatchdogHandle {
     getTimedOutReason: () => null,
     dispose() {},
   };
-}
-
-export function makeStubBoundaryClient(opts?: {
-  onCommit?: (
-    req: Record<string, unknown>,
-  ) =>
-    | { seq: number; committedAt: number; spentCents?: number; drained?: number }
-    | Promise<{ seq: number; committedAt: number; spentCents?: number; drained?: number }>;
-}): BoundaryClient {
-  const sent = new Map<string, number>();
-  let resSeq = 0;
-  return {
-    socketPath: undefined,
-    sent,
-    reserveBudget: async (_actorId: string, estimateCents = 0) => ({
-      ok: true,
-      reservationId: `stub-res-${++resSeq}`,
-      reservedCents: estimateCents,
-      remainingCents: null,
-    }),
-    releaseBudget: async () => ({ ok: true, releasedCents: 0 }),
-    commitBoundary: async (req: Record<string, unknown>) => {
-      if (opts?.onCommit) {
-        const res = await opts.onCommit(req);
-        return {
-          seq: res.seq,
-          committedAt: res.committedAt,
-          spentCents: res.spentCents ?? 0,
-          drained: res.drained ?? 1,
-        };
-      }
-      return { seq: 1, committedAt: Date.now(), spentCents: 0, drained: 1 };
-    },
-  } as unknown as BoundaryClient;
 }

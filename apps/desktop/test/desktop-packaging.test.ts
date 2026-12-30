@@ -32,7 +32,7 @@ const REPO_ROOT = path.resolve(DESKTOP_ROOT, '..', '..');
 const SRC_TAURI_DIR = path.join(DESKTOP_ROOT, 'src-tauri');
 
 describe('Desktop packaging: Unix signal teardown, PID orphan guard, runtime slimming, AppleDouble/manifest/deb, Build SHA', () => {
-  it('declares Cargo.toml signal feature/metadata and build.rs compile-time LEAF_DESKTOP_BUILD_SHA plumbing', () => {
+  it('declares the Unix signal feature and package metadata in Cargo.toml', () => {
     const cargoToml = fs.readFileSync(path.join(SRC_TAURI_DIR, 'Cargo.toml'), 'utf8');
     assert.match(cargoToml, /tokio\s*=\s*\{[^}]*"signal"/, 'Cargo.toml must enable tokio "signal" feature');
     assert.equal(
@@ -41,23 +41,9 @@ describe('Desktop packaging: Unix signal teardown, PID orphan guard, runtime sli
       'Cargo.toml description must not expose internal "Tauri v2 desktop host" jargon',
     );
     assert.match(cargoToml, /^authors\s*=\s*\[/m, 'Cargo.toml must declare authors for .deb Maintainer');
-
-    const buildRs = fs.readFileSync(path.join(SRC_TAURI_DIR, 'build.rs'), 'utf8');
-    assert.ok(buildRs.includes('cargo:rustc-env=LEAF_DESKTOP_BUILD_SHA='));
-    assert.ok(buildRs.includes('cargo:rerun-if-env-changed=LEAF_DESKTOP_BUILD_SHA'));
   });
 
-  it('declares compile-time LEAF_DESKTOP_BUILT_AT and LEAF_DESKTOP_BUILD_SEQ in build.rs and blocks same-version downgrades on all 3 platforms', async () => {
-    const buildRs = fs.readFileSync(path.join(SRC_TAURI_DIR, 'build.rs'), 'utf8');
-    assert.ok(buildRs.includes('cargo:rustc-env=LEAF_DESKTOP_BUILT_AT='));
-    assert.ok(buildRs.includes('cargo:rerun-if-env-changed=LEAF_DESKTOP_BUILT_AT'));
-    assert.ok(buildRs.includes('cargo:rustc-env=LEAF_DESKTOP_BUILD_SEQ='));
-    assert.ok(buildRs.includes('cargo:rerun-if-env-changed=LEAF_DESKTOP_BUILD_SEQ'));
-    assert.ok(buildRs.includes('std::env::var("LEAF_DESKTOP_BUILT_AT")'));
-    assert.ok(buildRs.includes('std::env::var("LEAF_DESKTOP_BUILD_SEQ")'));
-
-    // Verify end-to-end with checkDesktopUpdate using the build metadata shape:
-    // newer same-version local build on macOS/Windows/Linux must NOT be prompted to downgrade to older latest.json packages.
+  it('blocks same-version downgrades on macOS, Windows and Linux using the installed build metadata', async () => {
     const olderManifest = {
       version: '0.1.2',
       buildSha: null,

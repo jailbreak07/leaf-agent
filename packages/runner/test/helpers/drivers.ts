@@ -1,10 +1,13 @@
 import type {
+  ControlOutcome,
   DriverInstallation,
   HarnessCapabilities,
   HarnessDriver,
   HarnessOpenOptions,
   HarnessSessionSpi,
+  QueueInput,
   RawRecord,
+  ResolvedPromptInput,
   UsageKind,
 } from '@leaf/harness';
 import type { PersistentCliSessionHandle, PiAiRuntime } from '../../src/index.ts';
@@ -76,6 +79,8 @@ export function makeMockHandle(opts: {
   };
 }
 
+type ControlReply = Omit<ControlOutcome, 'requestId'>;
+
 export function createPersistentStubDriver(opts: {
   id: string;
   continuationKey: string;
@@ -93,8 +98,8 @@ export function createPersistentStubDriver(opts: {
     emit: (rec: RawRecord) => void;
     abortSignal?: AbortSignal;
   }) =>
-    | Promise<{ ok: boolean; code?: string; message?: string } | void>
-    | { ok: boolean; code?: string; message?: string }
+    | Promise<ControlReply | void>
+    | ControlReply
     | void;
   onDispose?: (openIndex: number) => Promise<void> | void;
 }) {
@@ -201,7 +206,7 @@ export function createPersistentStubDriver(opts: {
             if (custom && !custom.ok) {
               return {
                 ok: false,
-                code: (custom.code ?? 'busy') as 'busy',
+                code: custom.code ?? 'busy',
                 message: custom.message ?? 'rejected',
                 requestId: input.inputId,
               };
@@ -260,137 +265,111 @@ export function createPersistentStubDriver(opts: {
   };
 }
 
-export function makeStubSpi(opts: {
+type SessionHook<Input> = (input: Input & {
+  sessionId: string;
+  emit: (record: RawRecord) => void;
+  nextSeq: () => number;
+}) => ControlReply | Promise<ControlReply>;
+
+function fixtureCapabilities(): HarnessCapabilities {
+  return {
+    transport: 'in-process',
+    supportsResume: true,
+    supportsFork: false,
+    supportsSteer: 'cancel_resend',
+    supportsInteractiveApprovals: false,
+    supportsUserQuestions: false,
+    supportsArtifacts: false,
+    supportsNativeSandbox: true,
+    supportsPersistentSession: true,
+    attribution: 'none',
+    queue: { durable: false },
+    refusedOptions: {},
+  };
+}
+
+/** Script individual frames while the real HarnessSessionKernel handles delivery and turn state. */
+export function createSessionFixture(opts: {
   driverId: string;
-  externalSessionId?: string | null;
-  supportsSteer?: HarnessCapabilities['supportsSteer'];
-  supportsNativeSandbox?: boolean;
-  onPrompt?: (args: {
-    inputId: string;
-    text: string;
-    sessionId: string;
-    emit: (rec: RawRecord) => void;
-    nextSeq: () => number;
-  }) =>
-    | Promise<{ ok: boolean; code?: string; message?: string }>
-    | { ok: boolean; code?: string; message?: string };
-  onDeliver?: (args: {
-    inputId: string;
-    text: string;
-    emit: (rec: RawRecord) => void;
-    nextSeq: () => number;
-  }) => Promise<{
-    ok: boolean;
-    landed: 'started' | 'queued' | 'steered' | 'rejected';
-    code?: string;
-    message?: string;
-  }>;
+  externalSessionId?: string;
+  rootSessionId?: string;
+  pid?: number;
+  capabilities?: HarnessCapabilities;
+  onDispose?: HarnessSessionSpi['dispose'];
+  onPrompt?: SessionHook<ResolvedPromptInput>;
+  onQueue?: SessionHook<QueueInput>;
 }) {
-  const observers = new Set<(rec: RawRecord) => void>();
+  const observers = new Set<(record: RawRecord) => void>();
+  const records: RawRecord[] = [];
   let seq = 0;
   let promptCalls = 0;
-  let deliverCalls = 0;
+  let queueCalls = 0;
   let disposed = false;
   const nextSeq = () => ++seq;
-  const emit = (rec: RawRecord) => {
-    for (const fn of [...observers]) fn(rec);
+  const emit = (record: RawRecord) => {
+    if (disposed) throw new Error('Cannot emit after session disposal');
+    records.push(record);
+    for (const observer of [...observers]) observer(record);
   };
   const sessionId = opts.externalSessionId ?? 'sess-stub-1';
+  const closed = (requestId: string): ControlOutcome => ({ ok: false, code: 'closed', message: 'session disposed', requestId });
   const spi: HarnessSessionSpi = {
-    records: () => [],
     driverId: opts.driverId,
-    get externalSessionId() {
-      return sessionId;
+    rootSessionId: opts.rootSessionId,
+    pid: opts.pid,
+    externalSessionId: sessionId,
+    capabilities: opts.capabilities ?? fixtureCapabilities(),
+    setInteractionHandler() {},
+    records: () => records,
+    subscribeRaw(observer, { afterSeq } = {}) {
+      observers.add(observer);
+      if (afterSeq !== undefined) {
+        for (const record of records.slice()) if (record.seq > afterSeq) observer(record);
+      }
+      return () => observers.delete(observer);
     },
-    capabilities: {
-      transport: 'in-process',
-      supportsResume: true,
-      supportsFork: false,
-      supportsSteer: opts.supportsSteer ?? 'cancel_resend',
-      supportsInteractiveApprovals: false,
-      supportsUserQuestions: false,
-      supportsArtifacts: false,
-      supportsNativeSandbox: opts.supportsNativeSandbox ?? true,
-      supportsPersistentSession: true,
-      attribution: 'none',
-      queue: { durable: false },
-      refusedOptions: {},
-    },
-    setInteractionHandler: () => {},
-    subscribeRaw: (fn) => {
-      observers.add(fn);
-      return () => {
-        observers.delete(fn);
-      };
-    },
-    prompt: async (input) => {
+    async prompt(input) {
       promptCalls += 1;
-      if (opts.onPrompt) {
-        const res = await opts.onPrompt({ inputId: input.inputId, text: input.text, sessionId, emit, nextSeq });
-        return {
-          ok: res.ok,
-          ...(res.code ? { code: res.code } : {}),
-          ...(res.message ? { message: res.message } : {}),
-          requestId: input.inputId || `req-${promptCalls}`,
-        } as Awaited<ReturnType<HarnessSessionSpi['prompt']>>;
-      }
-      return { ok: true, requestId: input.inputId || `req-${promptCalls}` };
+      if (disposed) return closed(input.inputId);
+      if (!opts.onPrompt) throw new Error('Unexpected session prompt');
+      const reply = await opts.onPrompt({ ...input, sessionId, emit, nextSeq });
+      return { ...reply, requestId: input.inputId };
     },
-    queue: async (input) => {
-      deliverCalls += 1;
-      if (opts.onDeliver) {
-        const res = await opts.onDeliver({ inputId: input.inputId, text: input.text, emit, nextSeq });
-        return {
-          ok: res.ok,
-          ...(res.code ? { code: res.code } : {}),
-          ...(res.message ? { message: res.message } : {}),
-          requestId: `req-q-${deliverCalls}`,
-        } as Awaited<ReturnType<HarnessSessionSpi['queue']>>;
-      }
-      return { ok: false, code: 'unsupported', message: 'unsupported', requestId: input.inputId };
+    async queue(input) {
+      queueCalls += 1;
+      if (disposed) return closed(input.inputId);
+      if (!opts.onQueue) return { ok: false, code: 'unsupported', message: 'unsupported', requestId: input.inputId };
+      const reply = await opts.onQueue({ ...input, sessionId, emit, nextSeq });
+      return { ...reply, requestId: input.inputId };
     },
-    withdraw: async (id) => ({ ok: false, code: 'not_queued', message: 'not_queued', requestId: id }),
-    abort: async () => ({ ok: true, requestId: 'req-abort' }),
-    stopTask: async () => ({ ok: true, requestId: 'req-stop-task' }),
-    dispose: async () => {
+    abort: async () => disposed ? closed('abort') : { ok: true, requestId: 'abort' },
+    async dispose() {
+      if (disposed) return;
       disposed = true;
+      observers.clear();
+      await opts.onDispose?.();
     },
   };
   return {
-    spi,
-    emit,
-    nextSeq,
+    spi, emit, nextSeq,
     getPromptCalls: () => promptCalls,
-    getDeliverCalls: () => deliverCalls,
-    isDisposed: () => disposed,
+    getQueueCalls: () => queueCalls,
   };
 }
 
 export function makeStubDriver(
   id: string,
-  openFn: HarnessDriver['open'],
-  opts: { supportsSteer?: HarnessCapabilities['supportsSteer']; supportsNativeSandbox?: boolean } = {},
+  open: HarnessDriver['open'],
+  opts: { continuationKey?: string; capabilities?: HarnessCapabilities } = {},
 ): HarnessDriver {
+  const capabilities = opts.capabilities ?? fixtureCapabilities();
   return {
     id,
-    transport: 'in-process',
-    continuationKey: id,
-    probe: async () => ({ driverId: id, transport: 'in-process', available: true }),
-    capabilities: () => ({
-      transport: 'in-process',
-      supportsPersistentSession: true,
-      supportsResume: true,
-      supportsFork: false,
-      supportsSteer: opts.supportsSteer ?? 'cancel_resend',
-      supportsInteractiveApprovals: false,
-      supportsUserQuestions: false,
-      supportsArtifacts: false,
-      ...(opts.supportsNativeSandbox !== undefined ? { supportsNativeSandbox: opts.supportsNativeSandbox } : {}),
-      attribution: 'none',
-      queue: { durable: false },
-      refusedOptions: {},
-    }),
-    open: openFn,
+    transport: capabilities.transport,
+    continuationKey: opts.continuationKey ?? id,
+    probe: async () => ({ driverId: id, transport: capabilities.transport, available: true }),
+    capabilities: () => capabilities,
+    open,
   };
 }
 

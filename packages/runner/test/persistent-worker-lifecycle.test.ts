@@ -1130,7 +1130,7 @@ describe('Codex app-server warm cap governance & slot-level idle hibernation', (
           spentCents: 0,
           updatedAt: Date.now(),
         },
-        client: { socketPath: '' } as unknown as BoundaryClient,
+        client: new BoundaryClient(''),
         store: roStore,
         tracesDir,
         cwd: tmp,

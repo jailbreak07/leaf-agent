@@ -27,7 +27,7 @@ import { PersistentWorkerLifecycleManager } from '../src/worker-lifecycle.ts';
 import { evaluateHandleCompatibility } from '../src/worker-lifecycle-state.ts';
 import type { DelegateExecutionRequest, DelegateExecutionResult, DelegateExecutor } from '../src/harness-turn-helpers.ts';
 
-import { makeMockHandle as makeMockHandleBase } from './helpers/drivers.ts';
+import { createSessionFixture, makeMockHandle as makeMockHandleBase } from './helpers/drivers.ts';
 
 function createDualRunnerDiskDriver(sharedSessionId: string): {
   driver: HarnessDriver;
@@ -81,7 +81,7 @@ function createDualRunnerDiskDriver(sharedSessionId: string): {
       return { driverId: 'agy-stream-json', transport: 'stdio', available: true, binPath: '/mock/agy' };
     },
     capabilities: () => caps,
-    async open(openOpts: HarnessOpenOptions): Promise<HarnessSessionSpi> {
+    async open(openOpts: HarnessOpenOptions): Promise<HarnessSessionSpi & { setTurnEnv(env: NodeJS.ProcessEnv): void }> {
       openCount += 1;
       const myOpenIndex = openCount;
       const resumedFromSid = openOpts.sessionId;
@@ -959,10 +959,10 @@ describe('Multi-Runner resident warm-session split-brain guard', () => {
       const acq2 = await client.acquireTurn('agent1', 'turn-c2', 60_000);
       assert.equal(acq2.ok, true);
 
-      const wrappedClient = Object.create(client) as BoundaryClient;
+      const reserveBudget = client.reserveBudget.bind(client);
       let compactInjected = false;
-      wrappedClient.reserveBudget = async (actorId, reservationId, cents) => {
-        const res = await client.reserveBudget(actorId, reservationId, cents);
+      client.reserveBudget = async (...args) => {
+        const res = await reserveBudget(...args);
         if (!compactInjected) {
           compactInjected = true;
           const activeViewSources = store.view.entries('agent1', true).map((ve) => ve.entryId);
@@ -985,7 +985,7 @@ describe('Multi-Runner resident warm-session split-brain guard', () => {
         actor: store.actors.get('agent1')!,
         peekedInbox: store.inbox.getBySeqs('agent1', acq2.claimedInboxSeqs!),
         store,
-        client: wrappedClient,
+        client,
         tracesDir,
         dbPath,
         sessionId: 'sc2',
@@ -1367,22 +1367,16 @@ describe('Multi-Runner resident warm-session split-brain guard', () => {
             .prepare(`UPDATE turn_attempts SET status = 'superseded' WHERE actor_id = 'agent-gap2' AND lease_epoch = ?`)
             .run(acqEpochToSupersede);
         }
-        return {
-          driverId: 'agy-stream-json',
+        return createSessionFixture({
+          driverId: raceDriver.id,
           rootSessionId: 'root-gap2',
-          capabilities: raceDriver.capabilities(),
+          capabilities: raceDriver.capabilities(await raceDriver.probe()),
           externalSessionId: 'sid-gap2',
-          setInteractionHandler() {},
-          records: () => [],
-          subscribeRaw: () => () => {},
-          queue: async () => ({ ok: false, code: 'unsupported', message: 'unsupported', requestId: 'q1' }),
-          abort: async () => ({ ok: true, requestId: 'a1' }),
-          dispose: async () => {},
-          deliver: async () => {
+          onPrompt() {
             promptCalls += 1;
-            return { ok: true, requestId: 'd1' };
+            return { ok: true };
           },
-        } as unknown as HarnessSessionSpi;
+        }).spi;
       },
     };
     const registry = createHarnessDriverRegistry({

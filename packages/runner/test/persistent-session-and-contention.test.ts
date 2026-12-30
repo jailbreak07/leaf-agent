@@ -65,7 +65,7 @@ import { waitFor } from './helpers/async.ts';
 import {
   createPersistentStubDriver as createPersistentStubDriverBase,
   makeStubDriver,
-  makeStubSpi,
+  createSessionFixture,
 } from './helpers/drivers.ts';
 import { createTestStore } from './helpers/kernel.ts';
 import { makeFakeWatchdog } from './helpers/records.ts';
@@ -2788,7 +2788,7 @@ describe('Runner silent-swallow guards, credential refresh, and warm handle pois
     try {
       // 3a. Native warm handle fails (turn_ended outcome='failed' while process stays alive) -> MUST evict & close!
       {
-        const stub = makeStubSpi({
+        const stub = createSessionFixture({
           driverId: 'stub-cli',
           onPrompt({ inputId, emit, nextSeq }) {
             queueMicrotask(() => {
@@ -2830,7 +2830,7 @@ describe('Runner silent-swallow guards, credential refresh, and warm handle pois
             actor: { id: 'w-nat-fail', kind: 'worker', name: 'w', parentId: 'agent1', projectId: null, status: 'running', model: 'stub-cli/m', workDir: tmp, budgetCents: -1, spentCents: 0, updatedAt: 0 },
             peekedInbox: [],
             store,
-            client: { socketPath: '' } as never,
+            client: new BoundaryClient(''),
             tracesDir: tmp,
             sessionId: 's-1',
             turnId: 't-nat-fail',
@@ -2854,7 +2854,7 @@ describe('Runner silent-swallow guards, credential refresh, and warm handle pois
 
       // 3b. Upstream cancelled without local abort MUST NOT masquerade as local abort and MUST evict warm handle
       {
-        const stub = makeStubSpi({
+        const stub = createSessionFixture({
           driverId: 'stub-cli',
           onPrompt({ inputId, emit, nextSeq }) {
             queueMicrotask(() => {
@@ -2882,7 +2882,7 @@ describe('Runner silent-swallow guards, credential refresh, and warm handle pois
             actor: { id: 'w-up-cancel', kind: 'worker', name: 'w', parentId: 'agent1', projectId: null, status: 'running', model: 'stub-cli/m', workDir: tmp, budgetCents: -1, spentCents: 0, updatedAt: 0 },
             peekedInbox: [],
             store,
-            client: { socketPath: '' } as never,
+            client: new BoundaryClient(''),
             tracesDir: tmp,
             sessionId: 's-2',
             turnId: 't-up-cancel',
@@ -2906,7 +2906,7 @@ describe('Runner silent-swallow guards, credential refresh, and warm handle pois
 
       // 3c. Direct delegate warm handle fails -> MUST NOT be retained
       {
-        const stub = makeStubSpi({
+        const stub = createSessionFixture({
           driverId: 'stub-cli',
           onPrompt({ inputId, emit, nextSeq }) {
             queueMicrotask(() => {
@@ -2945,7 +2945,7 @@ describe('Runner silent-swallow guards, credential refresh, and warm handle pois
             actor: { id: 'w-del-fail', kind: 'worker', name: 'w', parentId: 'agent1', projectId: null, status: 'running', model: 'delegate:stub-cli', workDir: tmp, budgetCents: -1, spentCents: 0, updatedAt: 0 },
             peekedInbox: [],
             store,
-            client: { socketPath: '' } as never,
+            client: new BoundaryClient(''),
             tracesDir: tmp,
             sessionId: 's-3',
             turnId: 't-del-fail',
@@ -2981,7 +2981,7 @@ describe('Runner silent-swallow guards, credential refresh, and warm handle pois
         let emitRef: ((rec: RawRecord) => void) | null = null;
         let nextSeqRef: (() => number) | null = null;
         let ended = false;
-        const stub = makeStubSpi({
+        const stub = createSessionFixture({
           driverId: 'stub-cli',
           onPrompt({ inputId, emit, nextSeq }) {
             activeInputId = inputId;
@@ -3047,7 +3047,7 @@ describe('Runner silent-swallow guards, credential refresh, and warm handle pois
             actor: { id: 'w-nat-step-int', kind: 'worker', name: 'w', parentId: 'agent1', projectId: null, status: 'running', model: 'stub-cli/m', workDir: tmp, budgetCents: -1, spentCents: 0, updatedAt: 0 },
             peekedInbox: [],
             store,
-            client: { socketPath: '' } as never,
+            client: new BoundaryClient(''),
             tracesDir: tmp,
             sessionId: 's-4',
             turnId: 't-nat-step-int',
@@ -3111,7 +3111,7 @@ describe('Runner silent-swallow guards, credential refresh, and warm handle pois
       try {
         // 1b. Harness mode: root handles Owner message, exits cleanly (exitCode=0) with ZERO outbound delivery -> MUST emit zero-delivery guardrail alert to 'user'
         const silentDriver = makeStubDriver('agy-stream-json', async () => {
-          const { spi } = makeStubSpi({
+          const { spi } = createSessionFixture({
             driverId: 'agy-stream-json',
             externalSessionId: 'sess-silent-1',
             onPrompt({ inputId, emit, nextSeq }) {
