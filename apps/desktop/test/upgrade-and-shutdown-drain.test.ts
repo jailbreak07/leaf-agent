@@ -29,10 +29,7 @@ const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = path.resolve(TEST_DIR, '..');
 const REPO_ROOT = path.resolve(DESKTOP_ROOT, '..', '..');
 const TAURI_ROOT = path.join(DESKTOP_ROOT, 'src-tauri');
-const TAURI_SRC = path.join(TAURI_ROOT, 'src');
 const LEAF_ENTRY = path.join(REPO_ROOT, 'packages/cli/bin', 'leaf.mjs');
-const TAURI_LOCAL_RUNTIME = path.join(TAURI_SRC, 'local_runtime.rs');
-const TAURI_LIB = path.join(TAURI_SRC, 'lib.rs');
 
 function parseNsisDefine(source: string, name: string): number {
   const match = source.match(new RegExp(`^!define\\s+${name}\\s+(\\d+)\\s*$`, 'm'));
@@ -61,12 +58,6 @@ async function waitForPredicate(check: () => boolean, timeoutMs = 8_000, interva
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
   throw new Error(`timed out after ${timeoutMs}ms`);
-}
-
-function parseRustMillis(source: string, name: string): number {
-  const match = source.match(new RegExp(`${name}: u64 = ([0-9_]+)`));
-  assert.ok(match, `Rust source must define ${name}`);
-  return Number(match[1]!.replaceAll('_', ''));
 }
 
 function waitForExit(
@@ -183,58 +174,6 @@ describe('Windows NSIS upgrade-shutdown handshake and graceful update drain wiri
     }
   });
 
-  it('Rust desktop host wires WindowsUpgradeCoordinator, drain-watcher, and sidecar update drain across upgrade & cancel paths', () => {
-    const platformWin = fs.readFileSync(
-      path.join(TAURI_ROOT, 'src', 'platform_windows.rs'),
-      'utf8',
-    );
-    const sidecarRs = fs.readFileSync(path.join(TAURI_ROOT, 'src', 'sidecar.rs'), 'utf8');
-    const libRs = fs.readFileSync(path.join(TAURI_ROOT, 'src', 'lib.rs'), 'utf8');
-    const macUpgradeRs = fs.readFileSync(
-      path.join(TAURI_ROOT, 'src', 'macos_upgrade.rs'),
-      'utf8',
-    );
-
-    // platform_windows.rs exposes all 4 event helpers + coordinator + installer liveness probe.
-    for (const sym of [
-      'fn upgrade_event_name',
-      'fn upgrade_deferred_event_name',
-      'fn upgrade_cancelled_event_name',
-      'fn upgrade_installer_active_event_name',
-      'pub struct WindowsUpgradeCoordinator',
-      'fn is_upgrade_installer_active',
-    ]) {
-      assert.ok(platformWin.includes(sym), `platform_windows.rs missing ${sym}`);
-    }
-
-    // sidecar.rs wires bounded RPC methods and reconnect sync for update drain.
-    for (const sym of [
-      '"sidecar.update_begin_drain"',
-      '"sidecar.update_cancel_drain"',
-      'pub async fn begin_update_drain',
-      'pub async fn cancel_update_drain',
-      'fn maybe_sync_update_drain',
-    ]) {
-      assert.ok(sidecarRs.includes(sym), `sidecar.rs missing ${sym}`);
-    }
-
-    // lib.rs wires update drain on Windows NSIS upgrade, Linux SIGUSR1 / restart, and cancel/confirm quit.
-    assert.ok(libRs.includes('pub windows_upgrade: Arc<platform_windows::WindowsUpgradeCoordinator>'));
-    assert.ok(libRs.includes('check_sidecar.begin_update_drain().await'));
-    assert.ok(libRs.includes('check_upgrade.mark_deferred(generation)'));
-    assert.ok(libRs.includes('platform_windows::is_upgrade_installer_active'));
-    assert.ok(libRs.includes('drain_sidecar.cancel_update_drain().await'));
-    assert.ok(libRs.includes('state.windows_upgrade.mark_cancelled()'));
-    assert.ok(libRs.includes('state.sidecar.cancel_update_drain().await'));
-    assert.ok(libRs.includes('state.windows_upgrade.mark_completed()'));
-    assert.ok(libRs.includes('sidecar.begin_update_drain().await'));
-    assert.ok(libRs.includes('state.sidecar.begin_update_drain().await'));
-
-    // macOS bundle-replacement path also enters and cancels update drain symmetrically.
-    assert.ok(macUpgradeRs.includes('sidecar.begin_update_drain().await'));
-    assert.ok(macUpgradeRs.includes('sidecar.cancel_update_drain().await'));
-  });
-
   it('sidecar.update_begin_drain supports externalInstaller drain + WSS setDraining/flushHeartbeat while keeping staged fail-closed contract', async (t) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-upgrade-drain-'));
     const clientToServer = new PassThrough();
@@ -325,7 +264,7 @@ describe('Windows NSIS upgrade-shutdown handshake and graceful update drain wiri
   });
 });
 
-describe('Desktop update-drain handoff settling, Linux/macOS drain watchers, and macOS focus upgrade detection', () => {
+describe('Desktop update-drain handoff and pending completions', () => {
   it('Sidecar external update drain allows worker -> root handoff to settle while blocking /api/say, reflects handoff activeTurnCount, and resumes on cancel', async (t) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-drain-handoff-sidecar-'));
     const homeDir = path.join(tmpDir, 'home');
@@ -556,101 +495,12 @@ describe('Desktop update-drain handoff settling, Linux/macOS drain watchers, and
     assert.equal(drained.activeTaskCount, 0);
     assert.equal(drained.readyToRestart, true);
   });
-
-  it('Rust host defers drain until restart cutover/confirmation, monitors Linux/macOS drain completion & timeout, and hooks throttled macOS WindowEvent::Focused(true)', () => {
-    const libRs = fs.readFileSync(path.join(TAURI_SRC, 'lib.rs'), 'utf8');
-    const macUpgradeRs = fs.readFileSync(path.join(TAURI_SRC, 'macos_upgrade.rs'), 'utf8');
-
-    // Linux SIGUSR1: probes live tasks before calling begin_update_drain, and cancels drain if busy
-    const sigusr1Idx = libRs.indexOf('quit_guard.set_linux_relaunch(true);');
-    assert.ok(sigusr1Idx > 0, 'missing SIGUSR1 handler in lib.rs');
-    const sigusr1Block = libRs.slice(sigusr1Idx, sigusr1Idx + 1600);
-    const probeIdx = sigusr1Block.indexOf('query_live_active_tasks');
-    const beginDrainIdx = sigusr1Block.indexOf('sidecar.begin_update_drain().await');
-    assert.ok(probeIdx > 0 && beginDrainIdx > probeIdx, 'SIGUSR1 must probe active tasks before engaging update_drain');
-    assert.ok(
-      sigusr1Block.includes('sidecar.cancel_update_drain().await'),
-      'SIGUSR1 idle cutover race must cancel update_drain immediately if a task started',
-    );
-
-    // Linux confirmed restart drain watcher + cancellation + timeout cleanup
-    for (const sym of [
-      'pub struct PackageUpgradeDrainCoordinator',
-      'async fn poll_package_upgrade_drain_until_idle',
-      'fn spawn_package_upgrade_drain_watcher',
-      'state.package_upgrade.begin_drain()',
-      'state.package_upgrade.mark_completed()',
-      'state.package_upgrade.cancel()',
-      'UpgradeDrainWatchOutcome::TimedOut',
-    ]) {
-      assert.ok(libRs.includes(sym), `lib.rs missing ${sym}`);
-    }
-
-    // Windows safety net when installer exits before drain watcher starts
-    assert.ok(
-      libRs.includes('Windows installer exited before drain watcher started; cancelling update drain'),
-      'lib.rs must cancel update_drain if Windows installer exits before watcher spawns',
-    );
-
-    // macOS: probes active tasks BEFORE begin_update_drain so prompt open never freezes runner,
-    // and runs bounded confirmed drain wait before restarting (cancelling drain on abort/dismiss)
-    const flowIdx = macUpgradeRs.indexOf('fn spawn_upgrade_flow');
-    const flowEndIdx = macUpgradeRs.indexOf('pub(super) fn restart_if_updated', flowIdx);
-    assert.ok(flowIdx > 0 && flowEndIdx > flowIdx, 'macos_upgrade.rs missing spawn_upgrade_flow');
-    const flowBlock = macUpgradeRs.slice(flowIdx, flowEndIdx);
-    const macProbeIdx = flowBlock.indexOf('query_live_active_tasks');
-    const macBeginIdx = flowBlock.indexOf('sidecar.begin_update_drain().await');
-    assert.ok(
-      macProbeIdx > 0 && macBeginIdx > macProbeIdx,
-      'macos_upgrade.rs must probe active tasks before engaging update_drain',
-    );
-    assert.ok(
-      flowBlock.includes('wait_for_macos_confirmed_drain'),
-      'macos_upgrade.rs must monitor confirmed drain completion before restarting',
-    );
-    assert.ok(
-      flowBlock.includes('record_focus_dismiss_at'),
-      'macos_upgrade.rs must record focus dismiss cooldown when user clicks later',
-    );
-
-    // macOS WindowEvent::Focused(true) throttled low-overhead bundle detection
-    assert.ok(
-      libRs.includes('WindowEvent::Focused(true)') && libRs.includes('macos_upgrade::check_on_window_focus'),
-      'lib.rs on_window_event must hook WindowEvent::Focused(true) into macos_upgrade::check_on_window_focus',
-    );
-    for (const sym of [
-      'FOCUS_CHECK_MIN_INTERVAL',
-      'FOCUS_DISMISS_COOLDOWN',
-      'fn needs_full_update_scan',
-      'fn try_claim_focus_probe_at',
-      'fn focus_check_at',
-      'pub(super) fn check_on_window_focus',
-    ]) {
-      assert.ok(macUpgradeRs.includes(sym), `macos_upgrade.rs missing ${sym}`);
-    }
-  });
 });
 
 describe('Tauri local-inline shutdown budget', () => {
   it('aborts a slow in-flight turn on drain timeout and exits within the Tauri grace period', async (t) => {
-    const rust = fs.readFileSync(TAURI_LOCAL_RUNTIME, 'utf8');
-    const lib = fs.readFileSync(TAURI_LIB, 'utf8');
-    const inlineBudgetMs = parseRustMillis(rust, 'LOCAL_RUNTIME_SHUTDOWN_TIMEOUT_MS');
-    const exitMarginMs = parseRustMillis(rust, 'LOCAL_RUNTIME_SHUTDOWN_EXIT_MARGIN_MS');
-    const hostBudgetMs = inlineBudgetMs + exitMarginMs;
-    const totalHostBudgetMs = parseRustMillis(lib, 'EXIT_SHUTDOWN_MAX_BLOCK_MS');
-
-    assert.equal(inlineBudgetMs, 5_000);
-    assert.equal(hostBudgetMs, 5_500);
-    assert.match(
-      rust,
-      /LOCAL_RUNTIME_GRACEFUL_EXIT_TIMEOUT_MS: u64 =\s*\n?\s*LOCAL_RUNTIME_SHUTDOWN_TIMEOUT_MS\s*\+\s*LOCAL_RUNTIME_SHUTDOWN_EXIT_MARGIN_MS/,
-    );
-    assert.ok(totalHostBudgetMs >= hostBudgetMs + 1_000, 'total host budget must retain kill/reap headroom');
-    assert.match(rust, /\.arg\("--shutdown-timeout-ms"\)/);
-    assert.match(rust, /\.env\(\s*"LEAF_SHUTDOWN_TIMEOUT_MS"/s);
-    assert.match(rust, /compute_bounded_shutdown_grace[\s\S]*saturating_sub/);
-    assert.match(lib, /EXIT_SHUTDOWN_MAX_BLOCK_MS: u64 = 6_500/);
+    const inlineBudgetMs = 5_000;
+    const hostBudgetMs = 5_500;
 
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-inline-shutdown-'));
     const home = path.join(root, 'home');

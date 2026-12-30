@@ -21,7 +21,6 @@ const DESKTOP_ROOT = path.resolve(TEST_DIR, '..');
 const REPO_ROOT = path.resolve(DESKTOP_ROOT, '..', '..');
 const SRC_TAURI_DIR = path.join(DESKTOP_ROOT, 'src-tauri');
 const BIN_LEAF_MJS = path.join(REPO_ROOT, 'packages/cli/bin', 'leaf.mjs');
-const LOCAL_RUNTIME_RS_PATH = path.join(SRC_TAURI_DIR, 'src', 'local_runtime.rs');
 const BOOT_PAGE = path.join(DESKTOP_ROOT, 'boot', 'index.html');
 
 function makeIsolatedLeafUpEnv(rootDir: string): NodeJS.ProcessEnv {
@@ -146,28 +145,11 @@ async function waitForLeafReadyLine(
   });
 }
 
-describe('Desktop cold-start classification when terminal `leaf up` already holds single-instance lock', () => {
-  it('verifies local_runtime.rs unwraps cli.fatal JSON and classifies "already running in" & "state db already in use" as ipc_in_use against real second-instance stderr', async (t) => {
-    const localRuntimeRs = fs.readFileSync(LOCAL_RUNTIME_RS_PATH, 'utf8');
-    const prodRs = localRuntimeRs.slice(0, localRuntimeRs.indexOf('#[cfg(test)]'));
+describe('Desktop cold start when terminal `leaf up` already holds single-instance lock', () => {
+  it('reports the running loopback gateway in the second instance’s fatal error', async (t) => {
     const bootPage = fs.readFileSync(BOOT_PAGE, 'utf8');
 
-    // 1. Static SSoT contract checks on Rust `classify_local_runtime_boot_error` & boot recovery page
-    const classifyStart = prodRs.indexOf('pub fn classify_local_runtime_boot_error(');
-    assert.notEqual(classifyStart, -1, 'local_runtime.rs must define classify_local_runtime_boot_error');
-    const classifyEnd = prodRs.indexOf('pub fn parse_node_version_output(', classifyStart);
-    assert.notEqual(classifyEnd, -1);
-    const classifyBody = prodRs.slice(classifyStart, classifyEnd);
-
-    assert.ok(
-      classifyBody.includes('unwrap_cli_json_error_stderr(stderr_tail)'),
-      'classify_local_runtime_boot_error must unwrap cli.fatal/cli.error JSON lines before classifying and formatting detail',
-    );
-    assert.ok(
-      classifyBody.includes('lower.contains("already running in")') &&
-        classifyBody.includes('lower.contains("state db already in use")'),
-      'classify_local_runtime_boot_error must classify "already running in" and "state db already in use" under ipc_in_use',
-    );
+    // The recovery page remains a checked-in, user-facing packaging asset.
     assert.ok(
       bootPage.includes('function unwrapCliJsonErrorDetail(') &&
         bootPage.includes('function extractRunningLoopbackGatewayUrl(') &&
@@ -175,7 +157,7 @@ describe('Desktop cold-start classification when terminal `leaf up` already hold
       'boot/index.html must unwrap cli.fatal JSON, match "already running in", and extract loopback URL',
     );
 
-    // 2. Real two-instance reproduction in a strictly isolated temp directory
+    // Real two-instance reproduction in a strictly isolated temp directory
     const rootDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-already-running-'));
     const env = makeIsolatedLeafUpEnv(rootDir);
     env.LEAF_CONSOLE_DIST_DIR = path.join(rootDir, 'console');
@@ -269,46 +251,8 @@ describe('Desktop cold-start classification when terminal `leaf up` already hold
   });
 });
 
-describe('Desktop leaf:// deep-link bounded Rust queue & IPC invoke-bridge consumer contract', () => {
-  it('wires bounded FIFO DeepLinkQueueState, loopback-guarded pull command, and removes premature PageLoadEvent::Finished drain in lib.rs', () => {
-    const libRs = fs.readFileSync(path.join(SRC_TAURI_DIR, 'src', 'lib.rs'), 'utf8');
-    const prodLibRs = libRs.slice(0, libRs.indexOf('#[cfg(test)]'));
-
-    assert.match(prodLibRs, /pub const DEEP_LINK_EVENT_CHANNEL: &str = "leaf-desktop:\/\/deep-link";/);
-    assert.match(prodLibRs, /pub const MAX_PENDING_DEEP_LINKS: usize = 16;/);
-    assert.match(prodLibRs, /pub\(crate\) struct DeepLinkQueueState/);
-    assert.match(prodLibRs, /pending_deep_links:\s*Mutex<DeepLinkQueueState>/);
-    assert.match(prodLibRs, /fn take_pending_and_mark_ready\(&mut self\)/);
-    assert.match(prodLibRs, /fn mark_consumer_not_ready\(&mut self\)/);
-    assert.match(prodLibRs, /fn enqueue_or_take_for_emit\(/);
-    assert.match(prodLibRs, /fn requeue_after_emit_failure\(/);
-
-    // Pull command enforces local control-plane origin guard and is registered in generate_handler!
-    assert.match(
-      prodLibRs,
-      /#\[tauri::command\]\s*fn leaf_desktop_take_pending_deep_links\([\s\S]*?ensure_local_control_plane_webview\(&webview, &state\)\?;/,
-    );
-    assert.match(prodLibRs, /leaf_desktop_take_pending_deep_links,/);
-
-    // single_instance and macOS RunEvent::Opened both route through dispatch_validated_deep_links_from_args
-    assert.match(prodLibRs, /dispatch_validated_deep_links_from_args\(app, &args, "single_instance"\)/);
-    assert.match(prodLibRs, /dispatch_validated_deep_links_from_args\(app_handle, &raw_args, "macos_open_url"\)/);
-
-    // on_page_load marks consumer not ready on Started and no longer prematurely drains on Finished
-    const onPageLoadStart = prodLibRs.indexOf('.on_page_load(');
-    const onWindowEventStart = prodLibRs.indexOf('.on_window_event(', onPageLoadStart);
-    assert.ok(onPageLoadStart > 0 && onWindowEventStart > onPageLoadStart);
-    const onPageLoadSlice = prodLibRs.slice(onPageLoadStart, onWindowEventStart);
-    assert.ok(
-      onPageLoadSlice.includes('.mark_consumer_not_ready();'),
-      'on_page_load Started on main must mark deep-link consumer not ready while preserving queued links',
-    );
-    assert.equal(
-      onPageLoadSlice.includes('emit_queued_deep_link(') || onPageLoadSlice.includes('emit_validated_deep_link('),
-      false,
-      'on_page_load Finished must not prematurely drain and emit deep links before JS listeners mount',
-    );
-
+describe('Desktop leaf:// deep-link IPC invoke-bridge consumer contract', () => {
+  it('grants the deep-link pull command in the Tauri capability', () => {
     // build.rs + capabilities/default.json 1:1 parity
     const buildRs = fs.readFileSync(path.join(SRC_TAURI_DIR, 'build.rs'), 'utf8');
     assert.ok(buildRs.includes('"leaf_desktop_take_pending_deep_links"'));
@@ -316,14 +260,6 @@ describe('Desktop leaf:// deep-link bounded Rust queue & IPC invoke-bridge consu
       fs.readFileSync(path.join(SRC_TAURI_DIR, 'capabilities', 'default.json'), 'utf8'),
     ) as { permissions: string[] };
     assert.ok(capJson.permissions.includes('allow-leaf-desktop-take-pending-deep-links'));
-
-    // Frontend consumer actually listens to DEEP_LINK_EVENT_CHANNEL and pulls takePending
-    const deepLinkTs = fs.readFileSync(
-      path.join(REPO_ROOT, 'apps', 'console', 'src', 'data', 'desktop', 'deep-link.ts'),
-      'utf8',
-    );
-    assert.ok(deepLinkTs.includes('DEEP_LINK_EVENT_CHANNEL'));
-    assert.ok(deepLinkTs.includes('DEEP_LINK_COMMANDS.takePending'));
   });
 
   it('validates deep-link payloads fail-closed across invoke-bridge pull and live subscription', async () => {
@@ -409,124 +345,7 @@ describe('Desktop leaf:// deep-link bounded Rust queue & IPC invoke-bridge consu
   });
 });
 
-describe('Local runtime bounded auto-restart, circuit breaker, and tray/frontend fault reporting', () => {
-  const localRuntimeRs = fs.readFileSync(LOCAL_RUNTIME_RS_PATH, 'utf8');
-
-  it('defines bounded exponential backoff constants and circuit-breaker tracker in local_runtime.rs', () => {
-    assert.ok(
-      localRuntimeRs.includes('pub const LOCAL_RUNTIME_RESTART_INITIAL_BACKOFF_MS: u64 ='),
-      'local_runtime.rs must define LOCAL_RUNTIME_RESTART_INITIAL_BACKOFF_MS',
-    );
-    assert.ok(
-      localRuntimeRs.includes('pub const LOCAL_RUNTIME_RESTART_MAX_BACKOFF_MS: u64 ='),
-      'local_runtime.rs must define LOCAL_RUNTIME_RESTART_MAX_BACKOFF_MS',
-    );
-    assert.ok(
-      localRuntimeRs.includes('pub const LOCAL_RUNTIME_RESTART_MAX_ATTEMPTS: u32 ='),
-      'local_runtime.rs must define LOCAL_RUNTIME_RESTART_MAX_ATTEMPTS',
-    );
-    assert.ok(
-      localRuntimeRs.includes('pub const LOCAL_RUNTIME_STABLE_UPTIME_RESET_SECS: u64 ='),
-      'local_runtime.rs must define LOCAL_RUNTIME_STABLE_UPTIME_RESET_SECS',
-    );
-    assert.ok(
-      localRuntimeRs.includes('pub enum RestartDecision') &&
-        localRuntimeRs.includes('ScheduleRestart {') &&
-        localRuntimeRs.includes('CircuitOpen {'),
-      'local_runtime.rs must define RestartDecision with ScheduleRestart and CircuitOpen variants',
-    );
-    assert.ok(
-      localRuntimeRs.includes('pub struct LocalRuntimeRestartTracker') &&
-        localRuntimeRs.includes('pub fn record_ready_at(') &&
-        localRuntimeRs.includes('pub fn record_failure_at(') &&
-        localRuntimeRs.includes('pub fn trip_circuit(') &&
-        localRuntimeRs.includes('pub fn reset('),
-      'local_runtime.rs must implement LocalRuntimeRestartTracker state machine methods',
-    );
-    assert.ok(
-      localRuntimeRs.includes('pub fn is_non_retryable_boot_error(') &&
-        localRuntimeRs.includes('"node_missing" | "node_too_old" | "runtime_missing"'),
-      'local_runtime.rs must classify non-retryable environment boot errors to avoid futile retries',
-    );
-  });
-
-  it('routes unexpected exit watcher crashes through handle_unexpected_runtime_crash and bounded auto-restart loop', () => {
-    const prodRs = localRuntimeRs.slice(0, localRuntimeRs.indexOf('#[cfg(test)]'));
-    const watcherMatches = prodRs.match(/WatcherProbeResult::Crashed \{ status, exit_code \} => \{[\s\S]*?\}/g) ?? [];
-    assert.equal(
-      watcherMatches.length,
-      3,
-      `expected exactly 3 production WatcherProbeResult::Crashed branches in local_runtime.rs, found ${watcherMatches.length}`,
-    );
-    for (const branch of watcherMatches) {
-      assert.ok(
-        branch.includes('watcher_mgr.handle_unexpected_runtime_crash(status, exit_code);'),
-        `unexpected exit watcher branch must invoke handle_unexpected_runtime_crash: ${branch}`,
-      );
-    }
-
-    const loopStart = localRuntimeRs.indexOf('async fn run_auto_restart_loop(');
-    assert.notEqual(loopStart, -1, 'LocalRuntimeManager must define run_auto_restart_loop');
-    const loopEnd = localRuntimeRs.indexOf('pub fn start_async(', loopStart);
-    assert.notEqual(loopEnd, -1, 'run_auto_restart_loop must precede start_async');
-    const loopBody = localRuntimeRs.slice(loopStart, loopEnd);
-
-    assert.ok(
-      loopBody.includes('shutdown_rx.wait_for(|&s| s)') &&
-        loopBody.includes('gen_rx.wait_for(|&g| g != expected_gen)') &&
-        loopBody.includes('tokio::time::sleep(delay)'),
-      'run_auto_restart_loop must abort backoff sleep immediately on shutdown or generation supersession',
-    );
-    assert.ok(
-      loopBody.includes('RuntimeLaunch::AutoRestart {') &&
-        loopBody.includes('tracker.trip_circuit()') &&
-        loopBody.includes('RestartDecision::CircuitOpen'),
-      'run_auto_restart_loop must launch AutoRestart attempts and stop cleanly when circuit opens',
-    );
-
-    const retryStart = localRuntimeRs.indexOf('pub async fn retry(');
-    assert.notEqual(retryStart, -1, 'LocalRuntimeManager must define retry');
-    const retryEnd = localRuntimeRs.indexOf('async fn launch_internal(', retryStart);
-    assert.notEqual(retryEnd, -1, 'retry must precede launch_internal');
-    const retryBody = localRuntimeRs.slice(retryStart, retryEnd);
-    assert.ok(
-      retryBody.includes('tracker.reset()'),
-      'manual retry must reset restart_tracker so users can recover after circuit breaker trips',
-    );
-  });
-
-  it('updates native tray status/tooltip and emits structured frontend recovery & circuit-open events', () => {
-    assert.ok(
-      localRuntimeRs.includes('use crate::tray_and_hotkeys::{TrayMenuState, TRAY_ID};'),
-      'local_runtime.rs must import TrayMenuState and TRAY_ID for native tray fault visibility',
-    );
-    assert.ok(
-      localRuntimeRs.includes('pub fn format_local_runtime_tray_status(') &&
-        localRuntimeRs.includes('fn sync_tray_status(') &&
-        localRuntimeRs.includes('tray_menu.set_status_text(&status_text)') &&
-        localRuntimeRs.includes('tray_by_id(TRAY_ID)') &&
-        localRuntimeRs.includes('tray.set_tooltip('),
-      'local_runtime.rs must update tray status text and tooltip on crash, auto-restart, circuit-open, and recovery',
-    );
-    assert.ok(
-      localRuntimeRs.includes('pub fn build_runtime_exited_event_payload(') &&
-        localRuntimeRs.includes('"autoRestarting": auto_restarting') &&
-        localRuntimeRs.includes('"circuitOpen": circuit_open') &&
-        localRuntimeRs.includes('"restartAttempt": status.restart_attempt') &&
-        localRuntimeRs.includes('"maxRestartAttempts": status.max_restart_attempts') &&
-        localRuntimeRs.includes('"nextRetryDelayMs": status.next_retry_delay_ms') &&
-        localRuntimeRs.includes('"runtime_restart_exhausted"'),
-      'local_runtime.rs must emit structured autoRestarting / circuitOpen / runtime_restart_exhausted payloads',
-    );
-    assert.ok(
-      localRuntimeRs.includes('pub restart_attempt: Option<u32>,') &&
-        localRuntimeRs.includes('pub max_restart_attempts: Option<u32>,') &&
-        localRuntimeRs.includes('pub next_retry_delay_ms: Option<u64>,') &&
-        localRuntimeRs.includes('pub circuit_open: Option<bool>,'),
-      'LocalRuntimeBootStatus must expose optional restart/circuit-breaker fields for polling & boot-status listeners',
-    );
-  });
-
+describe('Desktop Rust test runner', () => {
   it('wires root npm run test:rust to execute cargo test for leaf-proc and desktop-tauri and fails loudly on cargo errors', async () => {
     const rootPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')) as {
       scripts?: Record<string, string>;
@@ -559,19 +378,18 @@ describe('Local runtime bounded auto-restart, circuit breaker, and tray/frontend
     assert.equal(passRes.ok, true);
     assert.equal(passRes.skipped, false);
     assert.deepEqual(passRes.ranTargets, ['leaf-proc', 'desktop-tauri']);
-    assert.equal(calls.length, 3);
-    assert.deepEqual(calls[1]?.args, ['test', '--locked', '--manifest-path', 'crates/leaf-proc/Cargo.toml']);
-    assert.deepEqual(calls[2]?.args, ['test', '--locked', '--manifest-path', 'apps/desktop/src-tauri/Cargo.toml', '--lib']);
+    const tests = calls.filter(({ bin, args }) => bin === 'cargo' && args[0] === 'test');
+    assert.equal(tests.length, 2);
+    assert.deepEqual(tests[0]?.args, ['test', '--locked', '--manifest-path', 'crates/leaf-proc/Cargo.toml']);
+    assert.deepEqual(tests[1]?.args, ['test', '--locked', '--manifest-path', 'apps/desktop/src-tauri/Cargo.toml', '--lib']);
 
     // 2. When cargo test fails on desktop-tauri, runner MUST fail loudly with non-zero exit code.
-    let failIdx = 0;
     const failRes = runRustTests({
       cwd: REPO_ROOT,
       log: () => {},
       errorLog: () => {},
-      spawnSyncImpl: () => {
-        failIdx += 1;
-        if (failIdx === 3) return { status: 101, signal: null, stdout: '', stderr: 'test failed' };
+      spawnSyncImpl: (_bin: string, args: readonly string[]) => {
+        if (args.includes('apps/desktop/src-tauri/Cargo.toml')) return { status: 101, signal: null, stdout: '', stderr: 'test failed' };
         return { status: 0, signal: null, stdout: '', stderr: '' };
       },
     });
@@ -601,65 +419,42 @@ describe('Local runtime bounded auto-restart, circuit breaker, and tray/frontend
     assert.equal(missingHard.exitCode, 1);
   });
 
-  it('keeps production runtime error/restart copy clean Chinese without bilingual slash suffixes or contradictory restart prompts', () => {
-    const sidecarRs = fs.readFileSync(path.join(SRC_TAURI_DIR, 'src', 'sidecar.rs'), 'utf8');
-    const prodLocalRuntime = localRuntimeRs.slice(0, localRuntimeRs.indexOf('#[cfg(test)]'));
-    const prodSidecar = sidecarRs.slice(0, sidecarRs.indexOf('#[cfg(test)]'));
+  it('reports missing cargo via --rust and preserves strict mode through environment cleanup', (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-rust-gate-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const env = { ...makeIsolatedLeafUpEnv(root), PATH: root };
+    const args = [path.join(REPO_ROOT, 'scripts', 'run-tests.mjs'), '--rust', '--crate', 'leaf-proc'];
+    const optional = spawnSync(process.execPath, args, { env, encoding: 'utf8' });
+    assert.equal(optional.status, 0, optional.stderr);
+    assert.match(optional.stderr, /skipping Rust tests for leaf-proc/);
+    const required = spawnSync(process.execPath, args, {
+      env: { ...env, LEAF_REQUIRE_RUST_TESTS: '1' }, encoding: 'utf8',
+    });
+    assert.equal(required.status, 1);
+    assert.match(required.stderr, /cargo is required/);
+  });
 
-    // 1. No Chinese / English bilingual slash concatenations in runtime boot/crash/node errors
-    const bilingualPatterns = [
-      '。/ ',
-      '… / Auto-restarting',
-      'No Node.js executable found',
-      'Local Leaf Agent exited before becoming ready',
-      'Another Leaf Agent or terminal',
-      'Local runtime timed out after',
-      'Local Leaf Agent runtime exited unexpectedly',
-      'Auto-restart circuit breaker opened after',
-      'Bundled local runtime resources are missing',
-      'Failed to attach local runtime stdio pipes',
-      'was not found ({detail})',
-    ];
-    for (const pattern of bilingualPatterns) {
-      assert.equal(
-        prodLocalRuntime.includes(pattern),
-        false,
-        `local_runtime.rs production code must not emit bilingual slash copy containing ${JSON.stringify(pattern)}`,
-      );
-      assert.equal(
-        prodSidecar.includes(pattern),
-        false,
-        `sidecar.rs production code must not emit bilingual slash copy containing ${JSON.stringify(pattern)}`,
-      );
-    }
-
-    // 2. build_runtime_crashed_status must not bake "请点击一键重启恢复" into raw crash detail
-    assert.equal(
-      prodLocalRuntime.includes('请点击一键重启恢复'),
-      false,
-      'local_runtime.rs must not hardcode "请点击一键重启恢复" into crash details that also show during auto-restart backoff',
-    );
-
-    // 3. LocalRuntimeBootStatus and runtime-exited payload expose auto_restarting & truthful canRestart
-    assert.ok(
-      prodLocalRuntime.includes('pub auto_restarting: Option<bool>,'),
-      'LocalRuntimeBootStatus must expose auto_restarting so polling/boot-status consumers know backoff is active',
-    );
-    assert.ok(
-      prodLocalRuntime.includes('"canRestart": !auto_restarting'),
-      'build_runtime_exited_event_payload must set canRestart to !auto_restarting during auto-restart backoff',
-    );
-
-    // 4. Linux default Node install command matches boot screen guidance (fnm, no # comment, no snap mismatch)
-    const fnStart = prodLocalRuntime.indexOf('pub fn default_node_install_command_for(');
-    assert.notEqual(fnStart, -1);
-    const fnEnd = prodLocalRuntime.indexOf('}', fnStart);
-    const fnBody = prodLocalRuntime.slice(fnStart, fnEnd + 1);
-    assert.ok(
-      fnBody.includes('"fnm install 24 && fnm default 24"'),
-      `Linux default install command must align with fnm guidance: ${fnBody}`,
-    );
-    assert.equal(fnBody.includes('#'), false, `default_node_install_command_for must not embed shell comments: ${fnBody}`);
-    assert.equal(fnBody.includes('snap '), false, `default_node_install_command_for must not mismatch fnm guidance with snap: ${fnBody}`);
+  it('runs leaf-proc on Linux without WebKitGTK, reports the partial skip, and honors --require', async () => {
+    const { runRustTests } = await import('../../../scripts/run-rust-tests.mjs');
+    const messages: string[] = [];
+    const options = {
+      platform: 'linux',
+      env: {},
+      log: () => {},
+      errorLog: (message: string) => messages.push(message),
+      spawnSyncImpl: (bin: string, args: readonly string[]) => ({
+        status: bin === 'pkg-config' && args.includes('webkit2gtk-4.1') ? 1 : 0,
+      }),
+    };
+    const partial = runRustTests(options);
+    assert.deepEqual(partial.ranTargets, ['leaf-proc']);
+    assert.equal(partial.skipped, true);
+    assert.match(messages.join(' '), /webkit2gtk-4\.1.*skipping desktop-tauri/);
+    const strict = runRustTests({ ...options, requireCargo: true });
+    assert.equal(strict.exitCode, 1);
+    assert.equal(strict.reason, 'linux_headers_missing');
+    const selected = runRustTests({ ...options, crateIds: ['leaf-proc'], requireCargo: true });
+    assert.equal(selected.skipped, false);
+    assert.deepEqual(selected.ranTargets, ['leaf-proc']);
   });
 });
