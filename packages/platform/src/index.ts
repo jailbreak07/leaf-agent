@@ -130,6 +130,7 @@ export {
   isNonBlankScopeEntry,
   isSubpath,
   isWithinWriteScope,
+  normalizeSubdirWriteScope,
   normalizeWriteScopes,
   parseWriteScopeEntry,
   type ParsedWriteScopePattern,

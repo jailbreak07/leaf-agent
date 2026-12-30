@@ -472,6 +472,7 @@ export function generateSeatbeltProfile(input: GenerateSeatbeltProfileInput): st
 				);
 			}
 			for (const parsed of parsedList) {
+				if (parsed.negated) continue;
 				if (hasTraversalSegment(parsed.basePrefix)) {
 					throw new SeatbeltProfileError(
 						"INVALID_PATH",

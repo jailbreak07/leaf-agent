@@ -332,6 +332,7 @@ function collectScopeBasePrefixes(worktreeRoot: string, writeScope: readonly str
 		if (!isNonBlankScopeEntry(rawEntry) || rawEntry.includes("\0")) continue;
 		try {
 			for (const parsed of parseWriteScopeEntry(worktreeRoot, rawEntry)) {
+				if (parsed.negated) continue;
 				if (!prefixes.includes(parsed.basePrefix)) prefixes.push(parsed.basePrefix);
 			}
 		} catch {

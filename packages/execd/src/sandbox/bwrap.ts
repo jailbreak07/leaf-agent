@@ -14,7 +14,7 @@ import {
 	validateExistingWritableMountDirSync,
 } from "../../../platform/src/index.ts";
 import { assertWithinWorktreeRoot } from "../worktree/driver.ts";
-import { isNonBlankScopeEntry, parseWriteScopeEntry } from "../worktree/scope.ts";
+import { hasWritableScope, isNonBlankScopeEntry, parseWriteScopeEntry } from "../worktree/scope.ts";
 import { planGitWorktreeBinds } from "./bwrap-git-worktree.ts";
 import {
 	collapseTruncatedDirs,
@@ -152,15 +152,28 @@ export function buildBwrapArgs(input: BuildBwrapArgsInput): BwrapExecSpec {
 
 	// 1. Worktree root and writeScope containment
 	const writeScope = input.policy.writeScope.filter(isNonBlankScopeEntry);
-	const isWritable = writeScope.length > 0;
+	const isWritable = hasWritableScope(writeScope);
 	if (!isWritable) {
 		pushRoBind(realWorktreeRoot);
 	} else {
 		const resolvedScopeTargets: string[] = [];
+		const negatedSubtreeTargets: string[] = [];
 		let isFullWorktree = false;
 		for (const rawScope of writeScope) {
 			const parsedList = parseWriteScopeEntry(realWorktreeRoot, rawScope);
 			for (const parsed of parsedList) {
+				if (parsed.negated) {
+					if (parsed.isSubtreeMatch && parsed.basePrefix !== ".") {
+						const candidate = path.isAbsolute(parsed.basePrefix)
+							? parsed.basePrefix
+							: path.resolve(realWorktreeRoot, parsed.basePrefix);
+						const safeTarget = assertWithinWorktreeRoot(realWorktreeRoot, candidate);
+						if (safeTarget !== realWorktreeRoot) {
+							negatedSubtreeTargets.push(safeTarget);
+						}
+					}
+					continue;
+				}
 				if (parsed.basePrefix === ".") {
 					isFullWorktree = true;
 					continue;
@@ -204,6 +217,14 @@ export function buildBwrapArgs(input: BuildBwrapArgsInput): BwrapExecSpec {
 						cur = parent;
 					}
 				}
+			}
+		}
+		const maskedNegated = new Set<string>();
+		for (const negTarget of negatedSubtreeTargets) {
+			const realNeg = safeRealpath(negTarget);
+			if (realNeg && realNeg !== realWorktreeRoot && isPosixSubpath(realWorktreeRoot, realNeg) && !maskedNegated.has(realNeg)) {
+				maskedNegated.add(realNeg);
+				pushRoBind(realNeg);
 			}
 		}
 	}

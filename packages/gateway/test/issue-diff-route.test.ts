@@ -18,7 +18,14 @@ import {
 import { runHardenedGit } from '../../platform/src/index.ts';
 import { createTurnStepCollector } from '../../runner/src/harness-turn-helpers.ts';
 import { startGateway, type GatewayServer } from '../src/index.ts';
-import { detachBufferSlice, splitBufferNull } from '../src/routes/issue-diff-git.ts';
+import {
+  clearIssueDiffGitCachesForTests,
+  detachBufferSlice,
+  findIssueMerges,
+  splitBufferNull,
+  verifyActorWorktree,
+} from '../src/routes/issue-diff-git.ts';
+import { provisionActorWorktree } from '../../cli/src/ctx/worktree-lifecycle.ts';
 import {
   type IssueDiffReviewSummary,
   ISSUE_DIFF_GIT_TIMEOUT_MS,
@@ -2780,5 +2787,236 @@ describe('R70 #5: worktree discard & uninstall serialize on withGitWorktreeLock'
     assert.equal(remoteReview.tests?.state, 'passed', JSON.stringify(remoteReview.tests));
     assert.equal(remoteReview.tests?.checks.length, 3);
     assert.ok(remoteReview.tests?.checks.every((c) => c.exitCode === 0));
+  });
+});
+
+describe('Monorepo subdirectory workspace visibility and strict repo-boundary isolation in issue-diff', () => {
+  it('exposes diff, conflict check, merge, cleanup, and post-merge history for a monorepo subdir workspace while rejecting outer, nested, and sibling repos', async () => {
+    clearIssueDiffGitCachesForTests();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-mono-diff-'));
+    const outerParentRepo = path.join(tmp, 'outer-parent');
+    const monoRepo = path.join(outerParentRepo, 'mono');
+    const webSubdir = path.join(monoRepo, 'apps', 'web');
+    const sharedSubdir = path.join(monoRepo, 'packages', 'shared');
+    const nestedOtherRepo = path.join(monoRepo, 'vendor', 'nested-repo');
+    const siblingOtherRepo = path.join(tmp, 'other-repo');
+    const worktreesDir = path.join(tmp, 'worktrees');
+    const dbPath = path.join(tmp, 'state.db');
+    const tracesDir = path.join(tmp, 'traces');
+    const socketPath = path.join(tmp, 'kernel.sock');
+    const ownerPass = 'mono-owner-passphrase';
+    const headers = { Authorization: `Bearer ${ownerPass}` };
+
+    fs.mkdirSync(worktreesDir, { recursive: true });
+    fs.mkdirSync(tracesDir, { recursive: true });
+
+    // Initialize an outer git repo enclosing `mono`, `mono` itself (with apps/web + packages/shared),
+    // a nested separate git repo inside `mono/vendor/nested-repo`, and an external sibling repo `other-repo`.
+    initGitRepo(outerParentRepo);
+    initGitRepo(monoRepo);
+    fs.mkdirSync(path.join(webSubdir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(sharedSubdir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(monoRepo, '.gitignore'), 'vendor/\n', 'utf8');
+    fs.writeFileSync(path.join(webSubdir, 'src', 'app.ts'), 'export const app = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(sharedSubdir, 'src', 'util.ts'), 'export const util = 1;\n', 'utf8');
+    git(monoRepo, ['add', '.gitignore', 'apps/web/src/app.ts', 'packages/shared/src/util.ts']);
+    git(monoRepo, ['commit', '-m', 'add monorepo packages']);
+
+    initGitRepo(nestedOtherRepo);
+    initGitRepo(siblingOtherRepo);
+
+    const monoDb = openKernelDb(dbPath);
+    resetKernelDb(monoDb, webSubdir);
+    monoDb.raw
+      .prepare("UPDATE actors SET workspace_json = ? WHERE id = 'agent1'")
+      .run(JSON.stringify({ kind: 'dir', root: webSubdir }));
+
+    const monoKernel = new KernelServer(monoDb, {
+      socketPath,
+      groupCommitMs: 2,
+      walCheckpointIntervalMs: 0,
+      idleSweepIntervalMs: 0,
+    });
+    await monoKernel.start();
+    const monoClient = new KernelClient(socketPath);
+    await monoClient.connect();
+
+    const testEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      LEAF_WORKTREE_BASE_DIR: worktreesDir,
+    };
+    const monoGw = await startGateway({
+      host: '127.0.0.1',
+      port: 0,
+      stateDbPath: dbPath,
+      tracesDir,
+      socketPath,
+      requireAuth: true,
+      authPassphrase: ownerPass,
+      workFileRoots: [webSubdir],
+      env: testEnv,
+    });
+
+    try {
+      await monoClient.request({
+        op: 'issue.create',
+        issue: { id: 'I701', num: 701, title: 'Monorepo subdir diff', status: 'doing', createdBy: 'user' },
+      });
+
+      // Provision a real worktree from the monorepo subdirectory `apps/web` with relative glob `src/**`
+      const provisioned = await provisionActorWorktree({
+        actorId: 'w-mono-web',
+        sourceDir: webSubdir,
+        rawWorktreeFlag: true,
+        worktreeGlobFlag: 'src/**',
+        worktreeBaseDir: worktreesDir,
+        env: testEnv,
+      });
+      assert.ok(provisioned);
+      assert.equal(fs.realpathSync(provisioned.baseRepo), fs.realpathSync(monoRepo));
+      assert.equal(provisioned.workDir, path.join(provisioned.worktreePath, 'apps', 'web'));
+      assert.deepEqual(provisioned.writeScope, ['apps/web/src/**']);
+
+      fs.writeFileSync(path.join(provisioned.worktreePath, 'apps', 'web', 'src', 'app.ts'), 'export const app = 2;\n', 'utf8');
+      git(provisioned.worktreePath, ['add', 'apps/web/src/app.ts']);
+      git(provisioned.worktreePath, ['commit', '-m', 'feat: update web app']);
+
+      const webWorkspace = {
+        kind: 'worktree',
+        id: provisioned.worktreeId ?? 'w-mono-web',
+        root: provisioned.worktreePath,
+        repo: provisioned.baseRepo,
+        branch: provisioned.branch,
+        writeScope: provisioned.writeScope,
+        baseOid: provisioned.baseOid,
+      };
+      monoDb.raw
+        .prepare(
+          `INSERT INTO actors (id, kind, name, parent_id, project_id, status, model, work_dir, issue_id, workspace_json, budget_cents, spent_cents, updated_at)
+           VALUES ('w-mono-web', 'worker', 'w-mono-web', 'agent1', NULL, 'idle', 'delegate:agy', ?, 'I701', ?, -1, 0, ?)`,
+        )
+        .run(provisioned.workDir!, JSON.stringify(webWorkspace), Date.now());
+
+      // Also create worktrees in unauthorized repos: sibling `/other-repo`, nested `/mono/vendor/nested-repo`,
+      // and enclosing parent `/outer-parent` — all MUST stay rejected!
+      const unauthorizedTargets = [
+        { id: 'w-other-sibling', repo: siblingOtherRepo, branch: 'leaf/w-other-sibling/head' },
+        { id: 'w-nested-repo', repo: nestedOtherRepo, branch: 'leaf/w-nested-repo/head' },
+        { id: 'w-outer-parent', repo: outerParentRepo, branch: 'leaf/w-outer-parent/head' },
+      ];
+      for (const unauth of unauthorizedTargets) {
+        const wtPath = path.join(worktreesDir, unauth.id);
+        git(unauth.repo, ['worktree', 'add', '-b', unauth.branch, wtPath, 'main']);
+        fs.appendFileSync(path.join(wtPath, 'README.md'), `change from ${unauth.id}\n`, 'utf8');
+        git(wtPath, ['commit', '-am', `change ${unauth.id}`]);
+        const ws = {
+          kind: 'worktree',
+          id: unauth.id,
+          root: wtPath,
+          repo: unauth.repo,
+          branch: unauth.branch,
+          writeScope: ['.'],
+        };
+        monoDb.raw
+          .prepare(
+            `INSERT INTO actors (id, kind, name, parent_id, project_id, status, model, work_dir, issue_id, workspace_json, budget_cents, spent_cents, updated_at)
+             VALUES (?, 'worker', ?, 'agent1', NULL, 'idle', 'delegate:agy', ?, 'I701', ?, -1, 0, ?)`,
+          )
+          .run(unauth.id, unauth.id, wtPath, JSON.stringify(ws), Date.now());
+
+        const directRejected = await verifyActorWorktree(
+          { id: unauth.id, project_id: null, issue_id: 'I701', workspace_json: JSON.stringify(ws) },
+          [fs.realpathSync(webSubdir)],
+          testEnv,
+        );
+        assert.equal(directRejected, null, `verifyActorWorktree must reject unauthorized repo for ${unauth.id}`);
+      }
+
+      // Direct unit check on verifyActorWorktree with ONLY [webSubdir] as controlled root
+      const webActorRow = {
+        id: 'w-mono-web',
+        project_id: null,
+        issue_id: 'I701',
+        workspace_json: JSON.stringify(webWorkspace),
+      };
+      const directVerified = await verifyActorWorktree(webActorRow, [fs.realpathSync(webSubdir)], testEnv);
+      assert.ok(directVerified, 'verifyActorWorktree must authorize enclosing monorepo root for subdir workspace');
+      assert.equal(directVerified.branch, provisioned.branch);
+      assert.equal(directVerified.repoTopLevel, fs.realpathSync(monoRepo));
+
+      // HTTP GET /api/issues/I701/diff returns ONLY the monorepo worktree review
+      const diffUrl = `${monoGw.address().url}/api/issues/I701/diff`;
+      const listRes = await fetchJson(diffUrl, headers);
+      assert.equal(listRes.status, 200);
+      const reviews = listRes.body.reviews as IssueDiffReviewSummary[];
+      assert.equal(reviews.length, 1, JSON.stringify(reviews));
+      assert.equal(reviews[0]!.actorId, 'w-mono-web');
+      assert.equal(reviews[0]!.state, 'active');
+      assert.equal(reviews[0]!.conflict.state, 'clean');
+      assert.equal(reviews[0]!.commits, 1);
+
+      // Review file list & patch preview work cleanly
+      const detailRes = await fetchJson(`${diffUrl}?review=${reviews[0]!.id}`, headers);
+      assert.equal(detailRes.status, 200);
+      const files = detailRes.body.files as Array<{ id: string; path: string }>;
+      assert.equal(files.length, 1);
+      assert.equal(files[0]!.path, 'apps/web/src/app.ts');
+      const patchRes = await fetchJson(`${diffUrl}?review=${reviews[0]!.id}&file=${files[0]!.id}`, headers);
+      assert.equal(patchRes.status, 200);
+      assert.match(String(patchRes.body.patch), /\+export const app = 2;/);
+
+      // Merge + cleanup via POST /api/issues/I701/diff?review=<id>
+      const mergeHttp = await fetch(`${diffUrl}?review=${reviews[0]!.id}`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'merge', cleanup: true, confirm: provisioned.branch }),
+      });
+      assert.equal(mergeHttp.status, 200, await mergeHttp.clone().text());
+      assert.deepEqual(await mergeHttp.json(), { ok: true, removed: true });
+      assert.equal(fs.existsSync(provisioned.worktreePath), false);
+      assert.equal(fs.readFileSync(path.join(webSubdir, 'src', 'app.ts'), 'utf8'), 'export const app = 2;\n');
+
+      // Also verify findIssueMerges with explicit merge commit in monoRepo and unauthorized repos after actor cleanup
+      const mergeBranch = 'leaf/w-mono-hist/head';
+      git(monoRepo, ['switch', '-c', mergeBranch]);
+      fs.writeFileSync(path.join(webSubdir, 'src', 'app.ts'), 'export const app = 3;\n', 'utf8');
+      git(monoRepo, ['commit', '-am', 'feat: history commit']);
+      git(monoRepo, ['switch', 'main']);
+      git(monoRepo, ['merge', '--no-ff', '-m', `Merge branch '${mergeBranch}' into main\n\nIssue: I701`, mergeBranch]);
+      git(monoRepo, ['branch', '-d', mergeBranch]);
+
+      // Create an identical Issue: I701 merge in siblingOtherRepo — must NOT be surfaced!
+      git(siblingOtherRepo, ['switch', '-c', mergeBranch]);
+      fs.appendFileSync(path.join(siblingOtherRepo, 'README.md'), 'outside merge\n', 'utf8');
+      git(siblingOtherRepo, ['commit', '-am', 'outside commit']);
+      git(siblingOtherRepo, ['switch', 'main']);
+      git(siblingOtherRepo, ['merge', '--no-ff', '-m', `Merge branch '${mergeBranch}' into main\n\nIssue: I701`, mergeBranch]);
+      git(siblingOtherRepo, ['branch', '-d', mergeBranch]);
+
+      const foundMerges = await findIssueMerges(
+        'I701',
+        [{ id: 'w-mono-hist', project_id: null, issue_id: 'I701', workspace_json: null }],
+        [fs.realpathSync(webSubdir)],
+        [fs.realpathSync(webSubdir), fs.realpathSync(siblingOtherRepo)],
+      );
+      assert.equal(foundMerges.merges.length, 1);
+      assert.equal(foundMerges.merges[0]!.repoTopLevel, fs.realpathSync(monoRepo));
+      assert.equal(foundMerges.merges[0]!.branch, mergeBranch);
+
+      // Post-merge GET /api/issues/I701/diff surfaces the merged changes in monoRepo and never outside repos
+      const afterMergeRes = await fetchJson(diffUrl, headers);
+      assert.equal(afterMergeRes.status, 200);
+      const afterReviews = afterMergeRes.body.reviews as IssueDiffReviewSummary[];
+      assert.ok(afterReviews.length >= 2, JSON.stringify(afterReviews));
+      assert.ok(afterReviews.every((r) => r.state === 'merged'));
+      assert.ok(afterReviews.some((r) => r.branch === mergeBranch));
+      assert.ok(afterReviews.some((r) => r.actorId === 'w-mono-web'));
+    } finally {
+      await monoGw.close();
+      await monoClient.close();
+      await monoKernel.close();
+      monoDb.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

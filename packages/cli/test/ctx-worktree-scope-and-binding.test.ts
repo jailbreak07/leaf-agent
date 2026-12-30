@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { assertWithinWriteScope, WriteScopeViolationError } from '../../execd/src/index.ts';
+import { assertWithinWriteScope, assertWorkDirWithinWriteScope, WriteScopeViolationError } from '../../execd/src/index.ts';
 import { normalizeWriteScopes } from '../../execd/src/worktree/scope.ts';
 import { startKernel, type KernelRuntime, openKernelDb } from '../../kernel/src/index.ts';
 import {
@@ -1220,6 +1220,143 @@ describe('worktree subdirectory preservation on ctx delegate --work-dir <repo>/<
       );
     } finally {
       await fx.close();
+    }
+  });
+
+  it('normalizes monorepo subdir --worktree-glob (relative, repo-prefixed, cross-package, negation) and keeps assertWorkDirWithinWriteScope consistent', async () => {
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-mono-subdir-scope-'));
+    const repoDir = path.join(tmpDir, 'mono');
+    const worktreesDir = path.join(tmpDir, 'worktrees');
+    await fsp.mkdir(worktreesDir, { recursive: true });
+    await initTempGitRepo(repoDir, {
+      files: {
+        'README.md': '# Monorepo\n',
+        'apps/web/src/app.ts': 'export const web = 1;\n',
+        'apps/web/src/generated/auto.ts': 'export const gen = 1;\n',
+        'packages/shared/src/util.ts': 'export const util = 1;\n',
+      },
+      commitMessage: 'init monorepo',
+    });
+
+    const webDir = path.join(repoDir, 'apps', 'web');
+    const realRepo = fs.realpathSync(repoDir);
+    try {
+      // 1. Subdir-relative glob `src/**` maps to `apps/web/src/**` and keeps workDir at `<wt>/apps/web`
+      const relMeta = await provisionActorWorktree({
+        actorId: 'w-mono-rel',
+        sourceDir: webDir,
+        rawWorktreeFlag: true,
+        worktreeGlobFlag: 'src/**',
+        worktreeBaseDir: worktreesDir,
+        env: process.env,
+      });
+      assert.ok(relMeta);
+      assert.equal(fs.realpathSync(relMeta.baseRepo), realRepo);
+      assert.equal(relMeta.workDir, path.join(relMeta.worktreePath, 'apps', 'web'));
+      assert.deepEqual(relMeta.writeScope, ['apps/web/src/**']);
+      assert.equal(
+        assertWorkDirWithinWriteScope(relMeta.worktreePath, relMeta.workDir!, relMeta.writeScope),
+        fs.realpathSync(relMeta.workDir!),
+      );
+      assert.ok(assertWithinWriteScope(relMeta.worktreePath, path.join(relMeta.worktreePath, 'apps/web/src/app.ts'), relMeta.writeScope));
+      assert.throws(
+        () => assertWithinWriteScope(relMeta.worktreePath, path.join(relMeta.worktreePath, 'packages/shared/src/util.ts'), relMeta.writeScope),
+        WriteScopeViolationError,
+      );
+
+      // 2. Repo-root-prefixed glob `apps/web/src/**` is preserved without double-prefixing
+      const prefixedMeta = await provisionActorWorktree({
+        actorId: 'w-mono-prefixed',
+        sourceDir: webDir,
+        rawWorktreeFlag: true,
+        worktreeGlobFlag: 'apps/web/src/**',
+        worktreeBaseDir: worktreesDir,
+        env: process.env,
+      });
+      assert.ok(prefixedMeta);
+      assert.equal(prefixedMeta.workDir, path.join(prefixedMeta.worktreePath, 'apps', 'web'));
+      assert.deepEqual(prefixedMeta.writeScope, ['apps/web/src/**']);
+      assert.ok(assertWorkDirWithinWriteScope(prefixedMeta.worktreePath, prefixedMeta.workDir!, prefixedMeta.writeScope));
+
+      // 3. Negation rule `!src/generated/**` normalizes cleanly and blocks excluded subtree
+      const negMeta = await provisionActorWorktree({
+        actorId: 'w-mono-neg',
+        sourceDir: webDir,
+        rawWorktreeFlag: true,
+        worktreeGlobFlag: 'src/**,!src/generated/**',
+        worktreeBaseDir: worktreesDir,
+        env: process.env,
+      });
+      assert.ok(negMeta);
+      assert.deepEqual(negMeta.writeScope, ['apps/web/src/**', '!apps/web/src/generated/**']);
+      assert.ok(assertWorkDirWithinWriteScope(negMeta.worktreePath, negMeta.workDir!, negMeta.writeScope));
+      assert.ok(assertWithinWriteScope(negMeta.worktreePath, path.join(negMeta.worktreePath, 'apps/web/src/app.ts'), negMeta.writeScope));
+      assert.throws(
+        () => assertWithinWriteScope(negMeta.worktreePath, path.join(negMeta.worktreePath, 'apps/web/src/generated/auto.ts'), negMeta.writeScope),
+        WriteScopeViolationError,
+      );
+
+      // 4. Cross-package explicit scope `packages/shared/**` delegated from `apps/web` stays repo-root-relative
+      //    and anchors workDir to worktree root so startup writeScope check succeeds without widening scope
+      const crossMeta = await provisionActorWorktree({
+        actorId: 'w-mono-cross',
+        sourceDir: webDir,
+        rawWorktreeFlag: true,
+        worktreeGlobFlag: 'packages/shared/**',
+        worktreeBaseDir: worktreesDir,
+        env: process.env,
+      });
+      assert.ok(crossMeta);
+      assert.deepEqual(crossMeta.writeScope, ['packages/shared/**']);
+      assert.equal(crossMeta.workDir, undefined);
+      assert.equal(
+        assertWorkDirWithinWriteScope(crossMeta.worktreePath, crossMeta.workDir ?? crossMeta.worktreePath, crossMeta.writeScope),
+        fs.realpathSync(crossMeta.worktreePath),
+      );
+      assert.ok(assertWithinWriteScope(crossMeta.worktreePath, path.join(crossMeta.worktreePath, 'packages/shared/src/util.ts'), crossMeta.writeScope));
+      assert.throws(
+        () => assertWithinWriteScope(crossMeta.worktreePath, path.join(crossMeta.worktreePath, 'apps/web/src/app.ts'), crossMeta.writeScope),
+        WriteScopeViolationError,
+      );
+
+      // 5. Mixed subdir + cross-package glob preserves subdir workDir and allows both scopes
+      const mixedMeta = await provisionActorWorktree({
+        actorId: 'w-mono-mixed',
+        sourceDir: webDir,
+        rawWorktreeFlag: true,
+        worktreeGlobFlag: 'src/**,packages/shared/**',
+        worktreeBaseDir: worktreesDir,
+        env: process.env,
+      });
+      assert.ok(mixedMeta);
+      assert.deepEqual(mixedMeta.writeScope, ['apps/web/src/**', 'packages/shared/**']);
+      assert.equal(mixedMeta.workDir, path.join(mixedMeta.worktreePath, 'apps', 'web'));
+      assert.ok(assertWorkDirWithinWriteScope(mixedMeta.worktreePath, mixedMeta.workDir!, mixedMeta.writeScope));
+      assert.ok(assertWithinWriteScope(mixedMeta.worktreePath, path.join(mixedMeta.worktreePath, 'apps/web/src/app.ts'), mixedMeta.writeScope));
+      assert.ok(assertWithinWriteScope(mixedMeta.worktreePath, path.join(mixedMeta.worktreePath, 'packages/shared/src/util.ts'), mixedMeta.writeScope));
+      assert.throws(
+        () => assertWithinWriteScope(mixedMeta.worktreePath, path.join(mixedMeta.worktreePath, 'README.md'), mixedMeta.writeScope),
+        WriteScopeViolationError,
+      );
+
+      // 6. Traversal in negation and negation-only scopes fail closed without creating worktrees
+      for (const badGlob of ['!../outside/**', 'src/**,!../outside/**', '!src/generated/**']) {
+        await assert.rejects(
+          () =>
+            provisionActorWorktree({
+              actorId: 'w-mono-bad',
+              sourceDir: webDir,
+              rawWorktreeFlag: true,
+              worktreeGlobFlag: badGlob,
+              worktreeBaseDir: worktreesDir,
+              env: process.env,
+            }),
+          /forbidden|positive include/i,
+        );
+      }
+      assert.equal(fs.existsSync(path.join(worktreesDir, 'w-mono-bad')), false);
+    } finally {
+      await fsp.rm(tmpDir, { recursive: true, force: true });
     }
   });
 });

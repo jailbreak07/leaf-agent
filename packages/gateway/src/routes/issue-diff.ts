@@ -30,6 +30,7 @@ import {
   ISSUE_DIFF_MAX_PATCH_BYTES,
   ISSUE_DIFF_MAX_PATCH_LINES,
   ISSUE_DIFF_RAW_HEADER_BYTES,
+  collectAuthorizedEnclosingRepoRoots,
   decodeGitPathBytes,
   detachBufferSlice,
   enforcePatchLimits,
@@ -661,7 +662,12 @@ function collectControlledRepoRoots(ctx: RouteContext) {
       candidates.push(ws.root);
     }
   }
-  return { controlledRoots: normalizeSearchRoots(candidates), repoCandidates: [...(ctx.config.workFileRoots ?? []), ...candidates] };
+  const controlledRoots = normalizeSearchRoots(candidates);
+  const enclosingRepoRoots = [...collectAuthorizedEnclosingRepoRoots(controlledRoots)];
+  return {
+    controlledRoots,
+    repoCandidates: [...new Set([...(ctx.config.workFileRoots ?? []), ...candidates, ...enclosingRepoRoots])],
+  };
 }
 
 function queryIssueWorktreeActors(

@@ -4,8 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  WriteScopeViolationError,
+  assertWithinWriteScope,
+  assertWorkDirWithinWriteScope,
   checkForbiddenWorkspacePath,
   formatUnsafeRemoteWorkspaceRootMessage,
+  hasWritableScope,
   isBareTempRootPath,
   isFilesystemRootPath,
   isForeignWindowsPathOnPosix,
@@ -14,6 +18,8 @@ import {
   isSameOrWithinDir,
   matchUnsafeRemoteWorkspaceRoot,
   normalizePathForCompare,
+  normalizeSubdirWriteScope,
+  normalizeWriteScopes,
   parseStrictWorkspaceDirInput,
   readSafeConfiguredSettingsWorkspaceDir,
   resolveActorManagedWorktree,
@@ -549,5 +555,82 @@ describe('workspace-path-policy SSOT (@leaf/platform)', () => {
       fs.symlinkSync(dedicatedSubdir, linkToSubdir);
       assert.equal(matchUnsafeRemoteWorkspaceRoot(linkToSubdir), null);
     }
+  });
+
+  it('normalizes monorepo subdirectory writeScope globs, negations, and cross-package paths while blocking traversal', () => {
+    const tmp = makeTempDir('leaf-wpp-monorepo-scope-');
+    const repo = path.join(tmp, 'repo');
+    const webDir = path.join(repo, 'apps', 'web');
+    const webSrc = path.join(webDir, 'src');
+    const webGen = path.join(webSrc, 'generated');
+    const sharedSrc = path.join(repo, 'packages', 'shared', 'src');
+    fs.mkdirSync(webGen, { recursive: true });
+    fs.mkdirSync(sharedSrc, { recursive: true });
+    fs.writeFileSync(path.join(webSrc, 'app.ts'), 'export const app = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(webGen, 'auto.ts'), 'export const auto = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(webDir, 'package.json'), '{"name":"web"}\n', 'utf8');
+    fs.writeFileSync(path.join(sharedSrc, 'util.ts'), 'export const util = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(repo, 'README.md'), '# Monorepo\n', 'utf8');
+    fs.writeFileSync(path.join(repo, 'package.json'), '{"name":"mono"}\n', 'utf8');
+
+    // Relative subdir globs map to repo-root-relative paths
+    assert.deepEqual(
+      normalizeSubdirWriteScope(['src/**', './src/*.ts', '*.ts', 'new-dir/**'], 'apps/web', repo, webDir),
+      ['apps/web/src/**', 'apps/web/src/*.ts', 'apps/web/*.ts', 'apps/web/new-dir/**'],
+    );
+    // File existing in both subdir and repo root resolves to subdir; explicit `./README.md` resolves to subdir;
+    // bare `README.md` existing only at repo root stays repo-root-relative.
+    assert.deepEqual(
+      normalizeSubdirWriteScope(['package.json', './README.md', 'README.md'], 'apps/web', repo, webDir),
+      ['apps/web/package.json', 'apps/web/README.md', 'README.md'],
+    );
+    // Repo-root-prefixed paths are not double-prefixed; cross-package paths remain repo-root-relative
+    assert.deepEqual(
+      normalizeSubdirWriteScope(['apps/web/src/**', 'apps/web', 'packages/shared/**'], 'apps/web', repo, webDir),
+      ['apps/web/src/**', 'apps/web', 'packages/shared/**'],
+    );
+    // Negations preserve `!` and normalize inner paths consistently (including brace expansion)
+    assert.deepEqual(
+      normalizeSubdirWriteScope(
+        ['src/**', '!src/{generated,dist}/**', '!apps/web/src/secret.ts', '!packages/shared/dist/**'],
+        'apps/web',
+        repo,
+        webDir,
+      ),
+      [
+        'apps/web/src/**',
+        '!apps/web/src/generated/**',
+        '!apps/web/src/dist/**',
+        '!apps/web/src/secret.ts',
+        '!packages/shared/dist/**',
+      ],
+    );
+    // Traversal and malformed negations fail closed
+    for (const bad of ['../packages/shared/**', '!../outside/**', 'apps/web/../../outside/**', '!', '!   ', '!!src/**']) {
+      assert.throws(() => normalizeSubdirWriteScope([bad], 'apps/web', repo, webDir), /forbidden/i, `expected rejection for ${bad}`);
+    }
+
+    // Runtime writeScope evaluation aligns with normalized subdirectory globs and negations
+    const scopedWithNeg = ['apps/web/src/**', '!apps/web/src/generated/**'];
+    assert.equal(assertWorkDirWithinWriteScope(repo, webDir, scopedWithNeg), fs.realpathSync(webDir));
+    assert.equal(assertWorkDirWithinWriteScope(repo, webSrc, scopedWithNeg), fs.realpathSync(webSrc));
+    assert.throws(() => assertWorkDirWithinWriteScope(repo, webGen, scopedWithNeg), WriteScopeViolationError);
+    assert.throws(() => assertWorkDirWithinWriteScope(repo, path.join(repo, 'packages', 'shared'), scopedWithNeg), WriteScopeViolationError);
+
+    assert.equal(assertWithinWriteScope(repo, path.join(webSrc, 'app.ts'), scopedWithNeg), fs.realpathSync(path.join(webSrc, 'app.ts')));
+    assert.throws(() => assertWithinWriteScope(repo, path.join(webGen, 'auto.ts'), scopedWithNeg), WriteScopeViolationError);
+    assert.throws(() => assertWithinWriteScope(repo, path.join(sharedSrc, 'util.ts'), scopedWithNeg), WriteScopeViolationError);
+
+    // Deny-wins regardless of rule ordering
+    const negFirst = ['!apps/web/src/generated/**', 'apps/web/src/**'];
+    assert.throws(() => assertWithinWriteScope(repo, path.join(webGen, 'auto.ts'), negFirst), WriteScopeViolationError);
+    assert.equal(assertWithinWriteScope(repo, path.join(webSrc, 'app.ts'), negFirst), fs.realpathSync(path.join(webSrc, 'app.ts')));
+
+    // Negation-only scopes are non-writable and rejected by normalizeWriteScopes
+    assert.equal(hasWritableScope(['!apps/web/src/generated/**']), false);
+    assert.throws(() => assertWithinWriteScope(repo, path.join(webSrc, 'app.ts'), ['!apps/web/src/generated/**']), WriteScopeViolationError);
+    assert.throws(() => assertWorkDirWithinWriteScope(repo, webDir, ['!apps/web/src/generated/**']), WriteScopeViolationError);
+    assert.throws(() => normalizeWriteScopes(repo, ['!apps/web/src/generated/**']), WriteScopeViolationError);
+    assert.deepEqual(normalizeWriteScopes(repo, scopedWithNeg), [fs.realpathSync(webSrc)]);
   });
 });

@@ -290,6 +290,133 @@ function safeRealpath(p: string): string | null {
   }
 }
 
+function isMainGitDirSync(dotGitPath: string): boolean {
+  try {
+    const st = fs.lstatSync(dotGitPath);
+    if (!st.isDirectory() || st.isSymbolicLink()) return false;
+    if (fs.existsSync(path.join(dotGitPath, 'commondir'))) return false;
+    const headStat = fs.lstatSync(path.join(dotGitPath, 'HEAD'));
+    return headStat.isFile() && !headStat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function resolveMainCheckoutFromWorktreeDotGitSync(
+  worktreeReal: string,
+  dotGitPath: string,
+  dotGitStat: fs.Stats,
+): string | null {
+  if (!dotGitStat.isFile() || dotGitStat.isSymbolicLink() || dotGitStat.size > 4096) return null;
+  try {
+    const raw = fs.readFileSync(dotGitPath, 'utf8').trim();
+    if (!raw.startsWith('gitdir:')) return null;
+    const gitDirTarget = raw.slice('gitdir:'.length).trim();
+    if (!gitDirTarget) return null;
+    const gitDirReal = safeRealpath(path.resolve(worktreeReal, gitDirTarget));
+    if (!gitDirReal) return null;
+    const worktreesDir = path.dirname(gitDirReal);
+    if (path.basename(worktreesDir) !== 'worktrees') return null;
+    const commonDir = path.dirname(worktreesDir);
+    if (path.basename(commonDir) !== '.git' || !isMainGitDirSync(commonDir)) return null;
+    const backpointerPath = path.join(gitDirReal, 'gitdir');
+    const backStat = fs.lstatSync(backpointerPath);
+    if (!backStat.isFile() || backStat.isSymbolicLink() || backStat.size > 4096) return null;
+    const backRaw = fs.readFileSync(backpointerPath, 'utf8').trim();
+    const backReal = safeRealpath(path.resolve(gitDirReal, backRaw));
+    const dotGitReal = safeRealpath(dotGitPath);
+    if (!backReal || !dotGitReal || backReal !== dotGitReal) return null;
+    const mainRepo = safeRealpath(path.dirname(commonDir));
+    if (!mainRepo) return null;
+    if (isForbiddenUploadRootPath(mainRepo) || isSensitiveFilePath(mainRepo).blocked) return null;
+    return mainRepo;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves the immediate enclosing main Git repository top-level for `dirPath` (e.g. a Monorepo
+ * subdirectory workspace `/repo/apps/web` -> `/repo`). Stops fail-closed at forbidden/home/tmp
+ * roots, symlinked `.git` entries, and submodule `.git` files so parent or unrelated repositories
+ * are never implicitly authorized.
+ */
+export function resolveEnclosingGitRepoTopLevelSync(dirPath: string): string | null {
+  if (!dirPath || !path.isAbsolute(dirPath)) return null;
+  const startReal = safeRealpath(dirPath);
+  if (!startReal) return null;
+  const homeReal = safeRealpath(os.homedir());
+  const tmpReal = safeRealpath(os.tmpdir());
+
+  let cur = startReal;
+  const seen = new Set<string>();
+  while (!seen.has(cur)) {
+    seen.add(cur);
+    if (cur !== startReal && (cur === homeReal || cur === tmpReal)) return null;
+    if (isForbiddenUploadRootPath(cur)) return null;
+
+    const dotGitPath = path.join(cur, '.git');
+    let st: fs.Stats | null = null;
+    try {
+      st = fs.lstatSync(dotGitPath);
+    } catch {
+      st = null;
+    }
+    if (st) {
+      if (st.isSymbolicLink()) return null;
+      if (st.isDirectory()) {
+        if (!isMainGitDirSync(dotGitPath)) return null;
+        if (isSensitiveFilePath(cur).blocked) return null;
+        return cur;
+      }
+      if (st.isFile()) {
+        return resolveMainCheckoutFromWorktreeDotGitSync(cur, dotGitPath, st);
+      }
+      return null;
+    }
+
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
+export function collectAuthorizedEnclosingRepoRoots(controlledRoots: readonly string[]): Set<string> {
+  const roots = new Set<string>();
+  for (const root of controlledRoots) {
+    const enclosing = resolveEnclosingGitRepoTopLevelSync(root);
+    if (enclosing) roots.add(enclosing);
+  }
+  return roots;
+}
+
+function isPathWithinAnyRoot(targetReal: string, roots: readonly string[]): boolean {
+  for (const root of roots) {
+    if (isPathWithinOrEqual(targetReal, root)) return true;
+    const rootReal = safeRealpath(root);
+    if (rootReal && rootReal !== root && isPathWithinOrEqual(targetReal, rootReal)) return true;
+  }
+  return false;
+}
+
+/**
+ * Checks whether a canonicalized Git repository path is authorized by `controlledRoots`:
+ * - Standard: `repoPath` is equal to or inside a controlled root.
+ * - Monorepo subdir: `repoPath` is the exact immediate enclosing main Git repository root of a
+ *   controlled subdirectory root (never widening to parent directories or sibling/nested repos).
+ */
+export function isControlledGitRepo(
+  repoPath: string,
+  controlledRoots: readonly string[],
+  enclosingRepoRoots?: ReadonlySet<string>,
+): boolean {
+  const repoReal = safeRealpath(repoPath) ?? repoPath;
+  if (isPathWithinAnyRoot(repoReal, controlledRoots)) return true;
+  const enclosing = enclosingRepoRoots ?? collectAuthorizedEnclosingRepoRoots(controlledRoots);
+  return enclosing.has(repoReal);
+}
+
 const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 function decodeStrictUtf8(buf: Buffer): string | null {
@@ -656,6 +783,7 @@ export async function findIssueMerges(
 ): Promise<{ merges: VerifiedWorktreeTarget[]; partial: boolean }> {
   const merges: VerifiedWorktreeTarget[] = [];
   if (!/^I\d+$/.test(issueId) || !controlledRoots.length) return { merges, partial: false };
+  const enclosingRepoRoots = collectAuthorizedEnclosingRepoRoots(controlledRoots);
   const candidates = new Set<string>();
   const titleActors = new Map<string, { repo?: string; branch?: string }>();
   for (const actor of actors) {
@@ -667,10 +795,24 @@ export async function findIssueMerges(
     // respecting any remaining repository and branch binding after cleanup.
     if (actor.issue_id?.trim().toUpperCase() === issueId && /^[\w.-]{1,128}$/.test(actor.id)) {
       const repo = binding?.repo ?? (ws?.kind === 'dir' ? ws.root : undefined);
-      titleActors.set(actor.id, { repo: repo ? safeRealpath(repo) ?? repo : undefined, branch: binding?.branch });
+      const resolvedRepo = repo
+        ? (resolveEnclosingGitRepoTopLevelSync(repo) ?? safeRealpath(repo) ?? repo)
+        : undefined;
+      titleActors.set(actor.id, { repo: resolvedRepo, branch: binding?.branch });
     }
   }
-  for (const root of repoCandidates) candidates.add(root);
+  for (const root of repoCandidates) {
+    candidates.add(root);
+    if (path.isAbsolute(root)) {
+      const rootReal = safeRealpath(root);
+      if (rootReal && isPathWithinAnyRoot(rootReal, controlledRoots)) {
+        const enclosing = resolveEnclosingGitRepoTopLevelSync(rootReal);
+        if (enclosing && enclosingRepoRoots.has(enclosing)) {
+          candidates.add(enclosing);
+        }
+      }
+    }
+  }
 
   const seen = new Set<string>();
   const validRepos: Array<{ rawRepo: string; repoTopLevel: string; repoCommonDir: string }> = [];
@@ -679,7 +821,7 @@ export async function findIssueMerges(
     if (!path.isAbsolute(rawRepo)) continue;
     const repoTopLevel = safeRealpath(rawRepo);
     if (!repoTopLevel || seen.has(repoTopLevel)) continue;
-    if (!controlledRoots.some(root => isPathWithinOrEqual(repoTopLevel, root))) continue;
+    if (!isControlledGitRepo(repoTopLevel, controlledRoots, enclosingRepoRoots)) continue;
     if (isForbiddenUploadRootPath(repoTopLevel) || isSensitiveFilePath(repoTopLevel).blocked) continue;
     const repoCommonDir = path.join(repoTopLevel, '.git');
     try {
@@ -902,9 +1044,10 @@ async function verifyRetainedBranchTarget(
   if (!SAFE_BRANCH_NAME_RE.test(branch)) return null;
   if (isForbiddenUploadRootPath(rawRepo) || isSensitiveFilePath(rawRepo).blocked) return null;
 
+  const enclosingRepoRoots = collectAuthorizedEnclosingRepoRoots(controlledRoots);
   const repoReal = safeRealpath(rawRepo);
   if (!repoReal) return null;
-  if (!controlledRoots.some((root) => isPathWithinOrEqual(repoReal, root))) return null;
+  if (!isControlledGitRepo(repoReal, controlledRoots, enclosingRepoRoots)) return null;
 
   let repoStat: fs.Stats;
   try {
@@ -946,7 +1089,7 @@ async function verifyRetainedBranchTarget(
   const repoTopLevel = safeRealpath(repoTopRaw);
   const repoCommonDir = safeRealpath(repoCommonRaw);
   if (!repoTopLevel || !repoCommonDir) return null;
-  if (!controlledRoots.some((root) => isPathWithinOrEqual(repoTopLevel, root))) return null;
+  if (!isControlledGitRepo(repoTopLevel, controlledRoots, enclosingRepoRoots)) return null;
 
   const [branchFmtRes, branchShaRes, targetInfo] = await Promise.all([
     runSafeGit(repoTopLevel, ['check-ref-format', '--branch', branch]),
@@ -1088,10 +1231,11 @@ export async function verifyActorWorktree(
   }
   if (!wtStat.isDirectory() || wtStat.isSymbolicLink()) return null;
 
+  const enclosingRepoRoots = collectAuthorizedEnclosingRepoRoots(controlledRoots);
   const repoReal = safeRealpath(rawRepo);
   const worktreeReal = safeRealpath(rawWorktree);
   if (!repoReal || !worktreeReal || repoReal === worktreeReal) return null;
-  if (!controlledRoots.some((root) => isPathWithinOrEqual(repoReal, root))) return null;
+  if (!isControlledGitRepo(repoReal, controlledRoots, enclosingRepoRoots)) return null;
 
   let repoStat: fs.Stats;
   try {
@@ -1136,7 +1280,7 @@ export async function verifyActorWorktree(
   const repoCommonDir = safeRealpath(repoCommonRaw);
   if (!repoTopLevel || !repoCommonDir) return null;
   if (worktreeReal === repoTopLevel) return null;
-  if (!controlledRoots.some((root) => isPathWithinOrEqual(repoTopLevel, root))) return null;
+  if (!isControlledGitRepo(repoTopLevel, controlledRoots, enclosingRepoRoots)) return null;
 
   const [wtLocRes, wtListRes, branchFmtRes] = await Promise.all([
     runSafeGit(worktreeReal, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', '--git-dir']),

@@ -15,8 +15,12 @@ import {
   type WorktreeHandle,
 } from '../../../execd/src/index.ts';
 import {
+  assertWorkDirWithinWriteScope,
+  hasWritableScope,
   isPathWithinOrEqual,
+  normalizeSubdirWriteScope,
   parseActorWorkspaceBindingJson,
+  WriteScopeViolationError,
   type ActorWorkspaceBinding,
   type PendingWorktreeCleanup,
 } from '../../../platform/src/index.ts';
@@ -100,7 +104,27 @@ async function mainWorktree(repo: string): Promise<string> {
 }
 
 function hasTraversalSegment(rawPath: string): boolean {
-  return rawPath.split(/[\\/]+/).some((seg) => seg === '..');
+  const trimmed = rawPath.trimStart();
+  const body = trimmed.startsWith('!') ? trimmed.slice(1).trimStart() : trimmed;
+  return body.split(/[\\/]+/).some((seg) => seg === '..');
+}
+
+function validateExpandedScopeEntry(pattern: string, expanded: string): void {
+  const trimmed = expanded.trim();
+  if (trimmed.startsWith('!')) {
+    const inner = trimmed.slice(1).trim();
+    if (!inner) {
+      throw new Error(`Invalid worktree writeScope "${pattern}": empty negation pattern is forbidden`);
+    }
+    if (inner.startsWith('!')) {
+      throw new Error(`Invalid worktree writeScope "${pattern}": nested negation is forbidden`);
+    }
+  }
+  if (hasTraversalSegment(trimmed)) {
+    throw new Error(
+      `Invalid worktree writeScope "${pattern}": path traversal segment ".." is forbidden`,
+    );
+  }
 }
 
 /**
@@ -148,11 +172,7 @@ export function expandBraceGlob(pattern: string, maxExpansions = MAX_BRACE_EXPAN
     }
 
     if (!hasTopLevelComma || openIdx === -1 || closeIdx === -1) {
-      if (hasTraversalSegment(current)) {
-        throw new Error(
-          `Invalid worktree writeScope "${pattern}": path traversal segment ".." is forbidden`,
-        );
-      }
+      validateExpandedScopeEntry(pattern, current);
       results.push(current);
       continue;
     }
@@ -271,6 +291,11 @@ export function parseWorktreeScopeValues(
       }
     }
   }
+  if (!hasWritableScope(out)) {
+    throw new Error(
+      `Invalid ${flagDisplay} value: writeScope must include at least one positive include pattern`,
+    );
+  }
   return out;
 }
 
@@ -322,10 +347,13 @@ export async function provisionActorWorktree(
     throw new Error('Cannot combine --worktree-glob and --write-scope (specify only one).');
   }
   let writeScope: string[];
+  let hasExplicitScope = false;
   if (input.worktreeGlobFlag !== undefined) {
     writeScope = parseWorktreeScopeValues(input.worktreeGlobFlag, '--worktree-glob');
+    hasExplicitScope = true;
   } else if (input.writeScopeFlag !== undefined) {
     writeScope = parseWorktreeScopeValues(input.writeScopeFlag, '--write-scope');
+    hasExplicitScope = true;
   } else if (typeof input.rawWorktreeFlag === 'string' && input.rawWorktreeFlag !== 'true') {
     writeScope = splitBraceAwareCsv(input.rawWorktreeFlag);
     if (writeScope.length === 0) {
@@ -333,6 +361,12 @@ export async function provisionActorWorktree(
         `Invalid --worktree scope value ${JSON.stringify(input.rawWorktreeFlag)}: expected at least one non-empty path/glob pattern.`,
       );
     }
+    if (!hasWritableScope(writeScope)) {
+      throw new Error(
+        `Invalid --worktree scope value ${JSON.stringify(input.rawWorktreeFlag)}: writeScope must include at least one positive include pattern.`,
+      );
+    }
+    hasExplicitScope = true;
   } else {
     writeScope = ['.'];
   }
@@ -367,6 +401,14 @@ export async function provisionActorWorktree(
     throw new Error(
       `Cannot create git worktree: "${input.sourceDir}" resolves outside repository root "${sourceRepo}".`,
     );
+  }
+  if (relSubdir && hasExplicitScope) {
+    writeScope = normalizeSubdirWriteScope(writeScope, relSubdir, realSourceRepo, realSourceDir);
+    if (!hasWritableScope(writeScope)) {
+      throw new Error(
+        'Invalid worktree writeScope: must include at least one positive include pattern.',
+      );
+    }
   }
   const baseRepo = await mainWorktree(sourceRepo);
   // A new worktree contains only committed files. Check both the requested
@@ -481,7 +523,16 @@ export async function provisionActorWorktree(
           `Cannot create git worktree for subdirectory "${relSubdir}": resolved path "${realCandidate}" escapes worktree root "${realWtRoot}".`,
         );
       }
-      effectiveWorkDir = candidateWorkDir;
+      try {
+        assertWorkDirWithinWriteScope(handle.worktreeDir, candidateWorkDir, writeScope);
+        effectiveWorkDir = candidateWorkDir;
+      } catch (err) {
+        if (!(err instanceof WriteScopeViolationError)) throw err;
+        // Cross-package explicit writeScope (e.g. `packages/shared/**` delegated from `apps/web`)
+        // does not intersect the subdirectory itself; anchor effectiveWorkDir at the worktree root
+        // after confirming the scope is valid there.
+        assertWorkDirWithinWriteScope(handle.worktreeDir, handle.worktreeDir, writeScope);
+      }
     }
     return {
       actorId: input.actorId,
