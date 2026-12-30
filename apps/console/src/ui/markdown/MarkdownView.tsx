@@ -16,6 +16,7 @@ import { createPortal } from "react-dom";
 import { Dialog } from "../primitives/Dialog.tsx";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { remarkBlockCache } from "./remark-block-cache.ts";
 import { MarkdownImageLightbox, parseUploadedFileKind, resolveMarkdownDownloadName, UploadedFileLink } from "./AttachmentPreview.tsx";
 import { VirtualRowContext } from "./VirtualList.tsx";
 import { FootnoteRef, IssueRefLink, type IssueTitleResolver, type RefPreviewLoader } from "./FootnoteRef.tsx";
@@ -123,6 +124,7 @@ function findScopedHashTarget(anchor: HTMLAnchorElement, rawHash: string): Eleme
 }
 const DEFAULT_HEADING_PLUGIN = createHeadingIdPlugin();
 const STALE_ATTACHMENT_THRESHOLD_MS = 30 * 60 * 1000, REMARK_PLUGINS = [remarkGfm, DEFAULT_HEADING_PLUGIN];
+const BLOCK_PLUGINS = [remarkGfm, remarkBlockCache, DEFAULT_HEADING_PLUGIN];
 const EMBED_KIND_LABEL: Record<MarkdownRefKind, string> = { issue: "工单", file: "文件", input: "引用输入", record: "关联记录", unknown: "引用" };
 const FILE_KIND_DISPLAY: Record<string, string> = { html: "HTML", md: "Markdown", image: "图片", img: "图片", video: "视频", csv: "CSV", pdf: "PDF", binary: "文件", diff: "Diff", txt: "文本", code: "代码" };
 interface MarkdownRenderCtxValue extends Pick<MarkdownViewProps, "loadRecordPreview" | "resolveIssueTitle" | "artifactMetaByTarget"> {
@@ -500,7 +502,7 @@ type ParsedBlockProps = Pick<FrozenBlockProps, "scope" | "footnoteScope" | "foot
 const ParsedBlock = memo(function ParsedBlock({ source, scope, footnoteScope, footnoteMode, footnoteRefs, priorHeadingCounts }: ParsedBlockProps) {
 	const adapter = footnoteMode && footnoteScope ? createFootnoteAdapter(footnoteMode, footnoteScope, footnoteRefs ?? []) : null;
 	const headingPlugin = useMemo(() => (priorHeadingCounts ? createHeadingIdPlugin(priorHeadingCounts) : DEFAULT_HEADING_PLUGIN), [priorHeadingCounts]);
-	const remarkPlugins = useMemo(() => (adapter ? [remarkGfm, headingPlugin, adapter.plugin] : priorHeadingCounts ? [remarkGfm, headingPlugin] : REMARK_PLUGINS), [adapter, headingPlugin, priorHeadingCounts]);
+	const remarkPlugins = useMemo(() => (adapter ? [remarkGfm, remarkBlockCache, headingPlugin, adapter.plugin] : priorHeadingCounts ? [remarkGfm, remarkBlockCache, headingPlugin] : BLOCK_PLUGINS), [adapter, headingPlugin, priorHeadingCounts]);
 	const remarkRehypeOptions = {
 		...(scope ? { clobberPrefix: scope } : {}),
 		...(adapter ? { handlers: { footnoteReference: adapter.footnoteReference } } : {}),
