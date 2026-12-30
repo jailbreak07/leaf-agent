@@ -244,4 +244,3 @@ export function isControlledGitRepo(
   const enclosing = enclosingRepoRoots ?? collectAuthorizedEnclosingRepoRoots(controlledRoots);
   return enclosing.has(repoReal);
 }
-

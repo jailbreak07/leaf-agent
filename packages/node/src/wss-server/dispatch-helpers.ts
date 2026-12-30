@@ -62,4 +62,3 @@ export function buildTurnAssignFrame(
     ...(req.telemetry !== undefined ? { telemetry: req.telemetry } : {}),
   };
 }
-

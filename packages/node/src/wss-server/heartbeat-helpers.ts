@@ -46,4 +46,3 @@ export function applyHeartbeatToLiveNode(
   if (frame.capabilityManifest !== undefined) liveNode.capabilityManifest = structuredClone(frame.capabilityManifest);
   liveNode.lastSeenAt = now;
 }
-
