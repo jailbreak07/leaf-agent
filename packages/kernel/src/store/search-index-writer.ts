@@ -2438,42 +2438,46 @@ export function reindexCliHistoryInTx(
     return 0;
   }
 
-  const watermarkMatchesSchema =
+  const matchedWm =
     !force &&
     wm !== null &&
     wm.v === CLI_HISTORY_REINDEX_SCHEMA_VERSION &&
-    wm.ftsSentinel === ftsSentinel;
+    wm.ftsSentinel === ftsSentinel
+      ? wm
+      : null;
 
   if (
-    watermarkMatchesSchema &&
-    cur.maxRowid === wm.maxRowid &&
-    cur.count === wm.count &&
-    cur.sumRowid === wm.sumRowid
+    matchedWm !== null &&
+    cur.maxRowid === matchedWm.maxRowid &&
+    cur.count === matchedWm.count &&
+    cur.sumRowid === matchedWm.sumRowid
   ) {
     const anchor = db
       .prepare(`SELECT id FROM messages_meta WHERE rowid = ?`)
       .get(cur.maxRowid) as { id?: string } | undefined;
-    if (anchor?.id === wm.maxId && isCliHistoryFtsRowPresent(db, wm.indexedRowid)) {
+    if (anchor?.id === matchedWm.maxId && isCliHistoryFtsRowPresent(db, matchedWm.indexedRowid)) {
       return 0;
     }
   }
 
-  const canIncremental =
-    watermarkMatchesSchema &&
-    cur.maxRowid > wm.maxRowid &&
-    isCliHistoryFtsRowPresent(db, wm.indexedRowid) &&
-    (wm.maxRowid === 0 ||
-      (wm.maxId !== null &&
+  const incrementalWm =
+    matchedWm !== null &&
+    cur.maxRowid > matchedWm.maxRowid &&
+    isCliHistoryFtsRowPresent(db, matchedWm.indexedRowid) &&
+    (matchedWm.maxRowid === 0 ||
+      (matchedWm.maxId !== null &&
         (
-          db.prepare(`SELECT id FROM messages_meta WHERE rowid = ?`).get(wm.maxRowid) as
+          db.prepare(`SELECT id FROM messages_meta WHERE rowid = ?`).get(matchedWm.maxRowid) as
             | { id?: string }
             | undefined
-        )?.id === wm.maxId));
+        )?.id === matchedWm.maxId))
+      ? matchedWm
+      : null;
 
   let indexedCount = 0;
   runChunkInTx(db, () => {
     const rows = (
-      canIncremental
+      incrementalWm !== null
         ? db
             .prepare(
               `SELECT rowid, id, role, kind, actor_id, summary, meta
@@ -2481,7 +2485,7 @@ export function reindexCliHistoryInTx(
                WHERE kind = 'cli_history' AND rowid > ?
                ORDER BY rowid ASC`,
             )
-            .all(wm!.maxRowid)
+            .all(incrementalWm.maxRowid)
         : db
             .prepare(
               `SELECT rowid, id, role, kind, actor_id, summary, meta
@@ -2492,7 +2496,7 @@ export function reindexCliHistoryInTx(
             .all()
     ) as unknown as CliHistoryMessageRow[];
 
-    let lastIndexedRowid: number | null = canIncremental ? wm!.indexedRowid : null;
+    let lastIndexedRowid: number | null = incrementalWm !== null ? incrementalWm.indexedRowid : null;
     for (const row of rows) {
       const rowid = Number(row.rowid);
       indexMessageMetaInTx(db, {
@@ -2510,7 +2514,7 @@ export function reindexCliHistoryInTx(
     }
     indexedCount = rows.length;
 
-    const finalAgg = canIncremental
+    const finalAgg = incrementalWm !== null
       ? readCliHistoryAggregate()
       : (() => {
           let sum = 0;
