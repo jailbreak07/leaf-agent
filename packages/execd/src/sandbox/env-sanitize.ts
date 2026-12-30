@@ -1,10 +1,9 @@
 // Lightweight process/policy containment helpers: child env sanitization, proxy env builders,
-// deny-path constants, glob helpers, and dynamic localhost port allocation.
+// deny-path constants and glob helpers.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -499,22 +498,4 @@ export function ensureAccessibleChildTmpEnv(
 	targetEnv.TEMP = workerTmpDir;
 	targetEnv.TMP = workerTmpDir;
 	return targetEnv;
-}
-
-/** Allocates a free ephemeral localhost TCP port by binding `host:0` and cleanly releasing it. */
-export function allocateDynamicPort(host = "127.0.0.1"): Promise<number> {
-	return new Promise((resolve, reject) => {
-		const server = net.createServer();
-		server.unref();
-		server.once("error", reject);
-		server.listen(0, host, () => {
-			const addr = server.address();
-			const port = typeof addr === "object" && addr ? addr.port : 0;
-			server.close((err) => {
-				if (err) reject(err);
-				else if (port > 0) resolve(port);
-				else reject(new Error(`Failed to allocate ephemeral port on ${host}`));
-			});
-		});
-	});
 }

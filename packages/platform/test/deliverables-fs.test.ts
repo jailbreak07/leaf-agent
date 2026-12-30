@@ -433,6 +433,9 @@ describe('deliverables-fs (@leaf/platform): relative path resolution & O_NOFOLLO
     assert.match(DELIVERABLE_FALLBACK_TOKENS, /@media \(prefers-color-scheme:dark\)\{\s*:root:not\(\[data-theme="light"\]\)\{color-scheme:dark;/);
     assert.equal(DELIVERABLE_FALLBACK_TOKENS.includes(':not([data-leaf-embedded])'), false);
     assert.ok(DELIVERABLE_BASE_RULES.includes(':where(*,*::before,*::after){box-sizing:border-box}'));
+    const headingRule = /:where\(h1,h2,h3\)\{([^}]*)\}/.exec(DELIVERABLE_BASE_RULES);
+    assert.ok(headingRule, 'missing zero-specificity heading rule');
+    assert.equal(/(?:^|;)\s*color\s*:/.test(headingRule[1]!), false, 'headings must inherit parent color');
     assert.ok(DELIVERABLE_BASE_RULES.includes(':where(html[data-leaf-embedded="1"] body){background:var(--sheet);box-shadow:none}'));
     for (const cls of [
       ':where(.leaf-svg-neutral){',

@@ -29,7 +29,7 @@ import {
  */
 export const EXECD_RUNTIME_ENV_ALLOWLIST: ReadonlySet<string> = new Set([
 	"PATH", "HOME", "LANG", "TERM", "TZ", "TMPDIR", "TEMP", "TMP",
-	"COLORTERM", "NO_COLOR", "FORCE_COLOR", "CI", "NODE_ENV",
+	"COLORTERM", "NO_COLOR", "FORCE_COLOR", "CI", "NODE_ENV", "PORT",
 	"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
 	"http_proxy", "https_proxy", "all_proxy", "no_proxy",
 	"LEAF_KERNEL_SOCK", "LEAF_CTX_PROXY_SOCK", "LEAF_STATE_DB", "LEAF_TRACES_DIR",

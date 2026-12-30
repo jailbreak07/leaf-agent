@@ -27,6 +27,7 @@ import type { WorkerCapabilityProxy } from "../capability/ctx-proxy.ts";
 import { isExistingUnixSocket } from "../capability/proxy-socket-perms.ts";
 import { parseExecutionLeaseFromEnv, prepareWorkerProxySandboxPolicy } from "../capability/worker-proxy-policy.ts";
 import { ensureAccessibleChildTmpEnv, SandboxUnavailableError, sanitizeSandboxChildEnv, type SandboxPolicy } from "../sandbox/driver.ts";
+import { prepareWorktreePorts, type WorktreePorts } from "../sandbox/port-lease.ts";
 import { prepareAllowedRwBinds } from "../tools/file-tools.ts";
 import { isWithinWriteScope, WriteScopeViolationError } from "../worktree/driver.ts";
 import { hasWritableScope, isNonBlankScopeEntry, parseWriteScopeEntry } from "../worktree/scope.ts";
@@ -156,6 +157,7 @@ function clearExecutionLeaseBestEffort(proxy: WorkerCapabilityProxy | null | und
 function buildDelegateSpawnerAndDriver(opts: {
 	baseEnv: NodeJS.ProcessEnv; spec: DelegateCliSpec; req: DelegateRunRequest;
 	plan: HarnessExecutionPlan; seededHome: SeededHomeHandle | null;
+	localPorts?: WorktreePorts;
 	turnForwarder: PersistentCtxProxyForwarder | null; killGraceMs: number;
 }) {
 	const { baseEnv, spec, req, plan, seededHome, turnForwarder, killGraceMs } = opts;
@@ -224,7 +226,7 @@ function buildDelegateSpawnerAndDriver(opts: {
 		driverEnv = {};
 	} else {
 		driverEnv = ensureAccessibleChildTmpEnv(
-			sanitizeSandboxChildEnv(effectiveBaseEnv, explicitChildEnv, {
+			sanitizeSandboxChildEnv(effectiveBaseEnv, { ...explicitChildEnv, ...opts.localPorts?.env }, {
 				allowDelegateAuthEnv: true,
 				delegateAuthEnv: req.delegateAuthEnv,
 				strict: false,
@@ -964,6 +966,7 @@ export class DelegateAdapter {
 			}
 		};
 		let retainedEntry: RetainedDelegateSession | null = null;
+		let localPorts: WorktreePorts | undefined;
 		let retainSessionAfterTurn = false;
 		let checkedOutPoolEntry: RetainedDelegateSession | null = null;
 		let poolEntrySettled = false;
@@ -1090,6 +1093,7 @@ export class DelegateAdapter {
 			const wantEphemeral = req.ephemeralHome === true || (req.ephemeralHome === undefined && envForceEphemeral);
 			const canPool = isPersistentOar && trimmedActorId && !wantEphemeral && !req.sandbox?.policy.readOnlyProjects?.length;
 			const proxyKeySocket = incomingCtxProxySock || undefined;
+			const explicitPort = spec.extraEnv?.PORT ?? req.env?.PORT;
 			const computeRetentionKey = () => buildPersistentDelegateKey({
 				actorId: trimmedActorId, provider: spec.provider, runtimeId: req.runtimeId,
 				worktreeRoot: req.sandbox?.policy.worktreeRoot ?? cwd, cwd,
@@ -1107,6 +1111,7 @@ export class DelegateAdapter {
 				denyWrite: req.sandbox?.policy.denyWrite, allowGitConfig: req.sandbox?.policy.allowGitConfig,
 				allowNetwork: req.sandbox?.policy.allowNetwork,
 				upstreamProxyUrl: req.sandbox?.policy.upstreamProxyUrl, noProxy: req.sandbox?.policy.noProxy,
+				port: explicitPort,
 				delegateAuthEnv: req.delegateAuthEnv,
 			});
 			const checkout = canPool ? await withCredentials(() => {
@@ -1173,11 +1178,16 @@ export class DelegateAdapter {
 				if (isAbortedOrTimedOut()) return buildCancelledResult();
 			}
 
+			// Direct adapter calls without a sandbox bypass SandboxProcessSpawner.
+			// Keep their lease with the CLI session, including warm pool checkouts.
+			if (!existingRetained && !req.sandbox) {
+				localPorts = await prepareWorktreePorts(cwd, this.baseEnv, explicitPort);
+			}
 			const spawnerSetup = existingRetained
 				? null
 				: buildDelegateSpawnerAndDriver({
 						baseEnv: this.baseEnv, spec, req: effectiveReqEnv === req.env ? req : { ...req, env: effectiveReqEnv },
-						plan, seededHome, turnForwarder, killGraceMs,
+						plan, seededHome, turnForwarder, killGraceMs, localPorts,
 					});
 			if (spawnerSetup) getLastHandle = spawnerSetup.getLastHandle;
 			if (isAbortedOrTimedOut()) return buildCancelledResult();
@@ -1460,7 +1470,8 @@ export class DelegateAdapter {
 						key: retentionKey, actorId: trimmedActorId, provider: spec.provider,
 						worktreeRoot: req.sandbox?.policy.worktreeRoot ?? cwd, cwd,
 						session, seededHome, ...(trackedChildPid !== null ? { childPid: trackedChildPid } : {}),
-						ctxProxyForwarder: turnForwarder, lastUsedAt: Date.now(), inUse: false, onDispose: [],
+						ctxProxyForwarder: turnForwarder, lastUsedAt: Date.now(), inUse: false,
+						onDispose: localPorts ? [localPorts.release] : [],
 					};
 					if (trackedChildPid !== null) entryToRetain.childPid = trackedChildPid;
 					if (turnForwarder && !entryToRetain.ctxProxyForwarder) entryToRetain.ctxProxyForwarder = turnForwarder;
@@ -1570,6 +1581,7 @@ export class DelegateAdapter {
 			};
 		} finally {
 			stopTurnTimers();
+			if (!retainSessionAfterTurn) localPorts?.release();
 			removeCallerAbortListener?.();
 			clearExecutionLeaseBestEffort(activeRetainedDaemonProxy);
 			const newlyRetained = newlyRetainedDaemonProxy as WorkerCapabilityProxy | null;

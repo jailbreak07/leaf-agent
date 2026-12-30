@@ -74,7 +74,7 @@ export const DELIVERABLE_BASE_RULES = `:where(*,*::before,*::after){box-sizing:b
 :where(html){background:var(--sheet);color:var(--ink);font-family:var(--font-ui);font-size:14px;line-height:1.6;-webkit-text-size-adjust:100%}
 :where(body){margin:0;background:var(--sheet);color:var(--ink)}
 :where(img,svg,canvas){max-width:100%;height:auto}
-:where(h1,h2,h3){line-height:1.3;font-weight:600;color:var(--strong,var(--ink));text-wrap:balance;margin:1.2em 0 .5em}
+:where(h1,h2,h3){line-height:1.3;font-weight:600;text-wrap:balance;margin:1.2em 0 .5em}
 :where(h1){font-size:20px}:where(h2){font-size:16px}:where(h3){font-size:14px}
 :where(p){margin:.5em 0}
 :where(ul,ol){margin:.5em 0;padding-inline-start:1.4em}

@@ -329,10 +329,10 @@ it('Chromium keeps prose and code on the local palette under the opposite host t
   const { browser } = await launchLocalChromium();
   t.after(() => closeBrowserWithTimeout(browser));
   const page = await browser.newPage();
-  const content = `<h1>Title</h1><h2>Section</h2><h3>Topic</h3>
-    <p>Text <a href="#link">link</a> <code>inline</code></p><pre><code>block</code></pre>
-    <ul><li><ol><li>Item</li></ol></li></ul><label>Label</label>
-    <table><tr><th>Heading</th></tr></table><details><summary>More</summary></details>
+  const content = `<h1>Title</h1><h2>Section</h2><h3>Topic</h3><h4>Subtopic</h4><h5>Minor</h5><h6>Note</h6>
+    <p>Text <strong>Strong</strong> <a href="#link">link</a> <code>inline</code></p><pre><code>block</code></pre>
+    <ul><li><ol><li>Item</li></ol></li></ul><label>Label</label><hr>
+    <table><caption>Caption</caption><tr><th>Heading</th><td>Cell</td></tr></table><details><summary>More</summary></details>
     <blockquote><p>Quote</p></blockquote>`;
   await page.setContent(`<!doctype html><style>${DELIVERABLE_ARTIFACT_BASE_CSS}</style>
     <script>${BRIDGE_RUNTIME}</script><main>${content}</main><section>${content}</section>`);
@@ -340,9 +340,10 @@ it('Chromium keeps prose and code on the local palette under the opposite host t
     const samples = await page.evaluate((theme: string) => {
       const dark = theme === 'dark';
       const sheet = dark ? '#191918' : '#fff';
+      const strong = dark ? '#edf1f0' : '#121c19';
       window.dispatchEvent(new MessageEvent('message', { source: window.parent, data: {
         leaf: dark ? 'theme' : 'challenge', key: 'k', theme,
-        tokens: { '--sheet': sheet, '--code-surface': sheet },
+        tokens: { '--sheet': sheet, '--code-surface': sheet, '--strong': strong },
       } }));
       document.querySelector('section')!.style.cssText = dark
         ? 'background:#fff;color:#111' : 'background:#111;color:#eee';
@@ -359,17 +360,31 @@ it('Chromium keeps prose and code on the local palette under the opposite host t
         const parent = getComputedStyle(selector === 'main' ? document.body : root);
         const mismatches = Array.from(root.querySelectorAll('*'))
           .filter(el => getComputedStyle(el).color !== parent.color).map(el => el.tagName);
+        const headings = ['h1', 'h2', 'h3'].map(tag => {
+          const style = getComputedStyle(root.querySelector(tag)!);
+          return { tag, color: rgba(style.color), weight: style.fontWeight, size: style.fontSize };
+        });
         const inline = getComputedStyle(root.querySelector('p code')!);
         const pre = getComputedStyle(root.querySelector('pre')!);
         const tints = [inline.backgroundColor, pre.backgroundColor, pre.borderTopColor].map(rgba);
-        return { selector, ink: rgba(parent.color), paper: rgba(parent.backgroundColor), mismatches, tints };
+        return { selector, ink: rgba(parent.color), paper: rgba(parent.backgroundColor), mismatches, headings, tints };
       });
     }, theme);
-    for (const { selector, ink, paper, mismatches, tints } of samples) {
+    for (const { selector, ink, paper, mismatches, headings, tints } of samples) {
       const context = `${theme} host, ${selector}`;
       const lightPaper = selector === 'main' ? theme === 'light' : theme === 'dark';
       assert.ok((lightPaper ? paper[0] - ink[0] : ink[0] - paper[0]) > 180, context);
       assert.deepEqual(mismatches, [], `${context} must inherit ${ink}`);
+      assert.deepEqual(
+        headings.map(h => [h.tag, h.weight, h.size]),
+        [['h1', '600', '20px'], ['h2', '600', '16px'], ['h3', '600', '14px']],
+        `${context} keeps heading typography hierarchy`,
+      );
+      for (const h of headings) {
+        assert.deepEqual(h.color, ink, `${context} ${h.tag} must inherit local foreground`);
+        assert.ok((lightPaper ? paper[0] - h.color[0] : h.color[0] - paper[0]) > 180,
+          `${context} ${h.tag} contrast against ${paper}`);
+      }
       for (const tint of tints) {
         // Allow rounding when the canvas unpremultiplies low-alpha pixels.
         assert.ok(tint[3] > 0 && tint[3] < 64 && tint.slice(0, 3).every((c, i) => Math.abs(c - ink[i]) < 12),

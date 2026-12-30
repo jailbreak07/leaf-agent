@@ -18,6 +18,7 @@ import {
 import { evictExecdActorPersistentHomes, type PersistentHomeWorkDirRecord } from "../delegate/home-gc.ts";
 import type { ExecdPingResult, ExecdResponse, ExecuteToolParams } from "../daemon.ts";
 import { ensureAccessibleChildTmpEnv, removeExecdWorkerTmpDir, type SandboxDriver } from "../sandbox/driver.ts";
+import { worktreePorts } from "../sandbox/port-lease.ts";
 import {
 	handleWorktreeArchiveRemoveRpc,
 	handleWorktreeGcRpc,
@@ -692,6 +693,7 @@ export async function dispatchDaemonRpcMethod(
 			: deps.delegateAdapter?.persistentPool?.evictForWorkDir
 				? await deps.delegateAdapter.persistentPool.evictForWorkDir(rawWorktreePath)
 				: { evictedImmediate: 0, markedInUse: 0, total: 0 };
+		worktreePorts.evict(rawWorktreePath);
 		deps.log?.({
 			event: "execd.delegate.worktree_evicted",
 			ts: Date.now(),
@@ -773,6 +775,7 @@ export async function dispatchDaemonRpcMethod(
 			...(evictIdleWorktreeSessions ? { evictIdleWorktreeSessions } : {}),
 			log: deps.log,
 		});
+		if (result.removed) worktreePorts.evict(result.worktreePath);
 		writeResponse({ id, ok: true, result });
 		return;
 	}

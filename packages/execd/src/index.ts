@@ -45,7 +45,6 @@ export {
 } from "./worktree/driver.ts";
 
 export {
-	allocateDynamicPort,
 	BoundedOutputBuffer,
 	buildBwrapArgs,
 	buildProxyEnv,

@@ -36,7 +36,7 @@ import {
 	validateExistingExtraWritableDirSync,
 } from "./bwrap-masks.ts";
 import {
-	allocateDynamicPort, buildProxyEnv, containsGlobChars, DEFAULT_DENY_READ, DEFAULT_DENY_WRITE,
+	buildProxyEnv, containsGlobChars, DEFAULT_DENY_READ, DEFAULT_DENY_WRITE,
 	DELEGATE_AUTH_KEYS, ensureAccessibleChildTmpEnv, globPatternToRegex, LINUX_SENSITIVE_REL_PATHS,
 	parseSandboxAllowNetworkEnv, parseSandboxDenyReadEnv, parseSandboxModeEnv, resetStrictSandboxModeWarningForTest,
 	removeExecdWorkerTmpDir, resolveExecdWorkerTmpDir, resolveStrictAllowNetwork, sanitizeSandboxChildEnv, warnStrictSandboxModeDeprecatedOnce,
@@ -53,7 +53,7 @@ import {
 } from "./seatbelt.ts";
 
 export {
-	allocateDynamicPort, BoundedOutputBuffer, buildBwrapArgs, buildProxyEnv, containsGlobChars,
+	BoundedOutputBuffer, buildBwrapArgs, buildProxyEnv, containsGlobChars,
 	DEFAULT_BG_MAX_STREAM_BYTES, DEFAULT_DENY_READ, DEFAULT_DENY_WRITE, DELEGATE_AUTH_KEYS,
 	ensureAccessibleChildTmpEnv, globPatternToRegex,
 	LINUX_SENSITIVE_REL_PATHS, parseSandboxAllowNetworkEnv, parseSandboxDenyReadEnv, parseSandboxModeEnv, probeBwrapAvailable,
@@ -153,18 +153,7 @@ async function runSpawnedProcess(
 	hostEnv: NodeJS.ProcessEnv,
 	bin: string,
 	args: readonly string[],
-	opts: Pick<
-		SandboxExecRequest,
-		"cwd" | "stdin" | "timeoutMs" | "maxOutputBytes" | "signal" | "onSpawn" | "onStdout" | "onStderr"
-	> & {
-		env: NodeJS.ProcessEnv;
-		sandboxed: boolean;
-		mode: SandboxMode;
-		backend: SandboxBackend;
-		allocatedPort?: number;
-		windowsVerbatimArguments?: boolean;
-		wrapSpawnError?: (err: Error) => Error;
-	},
+	opts: ReturnType<typeof buildSpawnOptions>,
 ): Promise<SandboxExecResult> {
 	const dir = resolveInlineForegroundGroupsDir(hostEnv);
 	const outcome = await spawnBackgroundableProcess(bin, args, {
@@ -233,7 +222,7 @@ export class LightweightSandboxDriver implements SandboxDriver {
 	}
 
 	private async prepareLaunch(req: SandboxExecRequest) {
-		const { safeCwd, childEnv, allocatedPort, externalProject } = await prepareSandboxExecContext(this.env, req, { strict: false });
+		const { safeCwd, childEnv, allocatedPort, releasePort, externalProject } = await prepareSandboxExecContext(this.env, req, { strict: false });
 		if (externalProject) {
 			// Lightweight mode has no OS write barrier. Never run a shell in a
 			// project on the strength of a read grant. Accept only Git status.
@@ -256,22 +245,28 @@ export class LightweightSandboxDriver implements SandboxDriver {
 				}), { sandboxed: false, mode: this.mode, backend: "lightweight", allocatedPort }),
 			};
 		}
-		const shellSpec = resolveShellCommand(req.command, {
-			shell: this.explicitShell,
-			platform: this.platform,
-			env: childEnv,
-		});
-		return {
-			bin: shellSpec.bin,
-			args: shellSpec.args,
-			spawnOpts: buildSpawnOptions(req, safeCwd, childEnv, {
-				sandboxed: false,
-				mode: this.mode,
-				backend: "lightweight",
-				allocatedPort,
-				windowsVerbatimArguments: shellSpec.windowsVerbatimArguments,
-			}),
-		};
+		try {
+			const shellSpec = resolveShellCommand(req.command, {
+				shell: this.explicitShell,
+				platform: this.platform,
+				env: childEnv,
+			});
+			return {
+				bin: shellSpec.bin,
+				args: shellSpec.args,
+				spawnOpts: buildSpawnOptions(req, safeCwd, childEnv, {
+					sandboxed: false,
+					mode: this.mode,
+					backend: "lightweight",
+					allocatedPort,
+					onCloseCleanup: releasePort,
+					windowsVerbatimArguments: shellSpec.windowsVerbatimArguments,
+				}),
+			};
+		} catch (err) {
+			releasePort?.();
+			throw err;
+		}
 	}
 
 	async exec(req: SandboxExecRequest): Promise<SandboxExecResult> {
@@ -807,8 +802,14 @@ export class StrictSandboxDriver implements SandboxDriver {
 	}
 
 	private async prepareStrictLaunch(req: SandboxExecRequest, deferCleanup: boolean) {
-		const { safeCwd, childEnv, allocatedPort } = await prepareSandboxExecContext(this.env, req, { strict: true });
-		const launch = this.prepareStrict(req, safeCwd, childEnv);
+		const { safeCwd, childEnv, allocatedPort, releasePort } = await prepareSandboxExecContext(this.env, req, { strict: true });
+		let launch: PreparedStrictLaunch;
+		try {
+			launch = this.prepareStrict(req, safeCwd, childEnv);
+		} catch (err) {
+			releasePort?.();
+			throw err;
+		}
 		return {
 			launch,
 			spawnOpts: buildSpawnOptions(req, safeCwd, launch.env, {
@@ -816,7 +817,10 @@ export class StrictSandboxDriver implements SandboxDriver {
 				mode: "strict",
 				backend: launch.backend,
 				allocatedPort,
-				...(deferCleanup ? { onCloseCleanup: launch.cleanup } : {}),
+				onCloseCleanup: () => {
+					releasePort?.();
+					if (deferCleanup) launch.cleanup?.();
+				},
 				wrapSpawnError: (err) =>
 					new SandboxUnavailableError(
 						`Strict OS sandbox (${launch.backend}) failed to spawn "${launch.bin}": ${err.message}`,
