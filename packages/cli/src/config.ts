@@ -197,6 +197,38 @@ function hasSymlinkComponentWithin(rawPath: string, boundaryPath: string): boole
   return false;
 }
 
+function resolveCanonicalPath(targetPath: string): string {
+  const abs = path.resolve(targetPath);
+  const missingSegments: string[] = [];
+  let current = abs;
+  while (true) {
+    try {
+      const real = fs.realpathSync(current);
+      return missingSegments.length === 0 ? real : path.join(real, ...missingSegments.reverse());
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        return abs;
+      }
+      try {
+        fs.lstatSync(current);
+        return abs;
+      } catch (lstatErr) {
+        const lstatCode = (lstatErr as NodeJS.ErrnoException)?.code;
+        if (lstatCode !== 'ENOENT' && lstatCode !== 'ENOTDIR') {
+          return abs;
+        }
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return abs;
+      }
+      missingSegments.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 function resolveExplicitDataDirWorktreeBaseDir(
   config: Pick<LeafUpConfig, 'dataDir' | 'explicitDataDir'>,
   env: NodeJS.ProcessEnv,
@@ -214,8 +246,8 @@ function resolveExplicitDataDirWorktreeBaseDir(
   // Do not carry a redirect, even when it happens to resolve back inside the data directory.
   // The raw path must be checked before realpath dereferences it.
   if (hasSymlinkComponentWithin(lexicalBaseDir, lexicalDataDir)) return undefined;
-  const dataRoot = safeRealpathOrResolve(lexicalDataDir);
-  const baseRoot = safeRealpathOrResolve(lexicalBaseDir);
+  const dataRoot = resolveCanonicalPath(lexicalDataDir);
+  const baseRoot = resolveCanonicalPath(lexicalBaseDir);
   return isStrictDescendantPath(dataRoot, baseRoot) ? lexicalBaseDir : undefined;
 }
 

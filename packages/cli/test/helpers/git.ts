@@ -109,7 +109,7 @@ async function getCommittedTemplateAsync(
         await fsp.writeFile(full, content, 'utf8');
       }
       await git(dir, ['add', '.'], envOpt);
-      await git(dir, ['commit', '-q', '-m', commitMessage], envOpt);
+      await git(dir, ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', 'commit', '-q', '-m', commitMessage], envOpt);
       committedTemplates.set(key, dir);
       return dir;
     })().finally(() => {
@@ -138,7 +138,7 @@ function getCommittedTemplateSync(
     fs.writeFileSync(full, content, 'utf8');
   }
   execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'ignore', env });
-  execFileSync('git', ['commit', '-q', '-m', commitMessage], { cwd: dir, stdio: 'ignore', env });
+  execFileSync('git', ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', 'commit', '-q', '-m', commitMessage], { cwd: dir, stdio: 'ignore', env });
   committedTemplates.set(key, dir);
   return dir;
 }
@@ -182,7 +182,7 @@ export async function initTempGitRepo(
     await fsp.writeFile(full, content, 'utf8');
   }
   await git(repoDir, ['add', '.'], envOpt);
-  await git(repoDir, ['commit', '-q', '-m', commitMessage], envOpt);
+  await git(repoDir, ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', 'commit', '-q', '-m', commitMessage], envOpt);
 }
 
 export function makeTempGitRepo(
@@ -212,7 +212,7 @@ export function makeTempGitRepo(
     fs.writeFileSync(full, content, 'utf8');
   }
   execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'ignore' });
-  execFileSync('git', ['commit', '-q', '-m', commitMessage], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', 'commit', '-q', '-m', commitMessage], { cwd: dir, stdio: 'ignore' });
   return dir;
 }
 

@@ -107,8 +107,41 @@ function hasRawSymlink(rawPath: string): boolean {
   }
 }
 
+function resolveCanonicalPath(targetPath: string): string {
+  const abs = path.resolve(targetPath);
+  const missingSegments: string[] = [];
+  let current = abs;
+  while (true) {
+    try {
+      const real = fs.realpathSync(current);
+      return missingSegments.length === 0 ? real : path.join(real, ...missingSegments.reverse());
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        return abs;
+      }
+      // Do not climb past a broken symlink; keep the unresolved path so symlink guards catch it.
+      try {
+        fs.lstatSync(current);
+        return abs;
+      } catch (lstatErr) {
+        const lstatCode = (lstatErr as NodeJS.ErrnoException)?.code;
+        if (lstatCode !== 'ENOENT' && lstatCode !== 'ENOTDIR') {
+          return abs;
+        }
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return abs;
+      }
+      missingSegments.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 function normalizeDataDirForCompare(targetPath: string): string {
-  const real = safeRealpathOrResolve(targetPath);
+  const real = resolveCanonicalPath(targetPath);
   const parsed = path.parse(real);
   const trimmed = real.length > parsed.root.length ? real.replace(/[\\/]+$/, '') : real;
   return process.platform === 'win32' ? trimmed.replaceAll('/', '\\').toLowerCase() : trimmed;
@@ -179,8 +212,8 @@ function resolveScopedDataDirWorktreeBase(
   if (hasRawSymlink(lexicalBaseDir) || hasSymlinkComponentWithin(lexicalBaseDir, lexicalDataDir)) {
     return undefined;
   }
-  const dataRoot = safeRealpathOrResolve(lexicalDataDir);
-  const baseRoot = safeRealpathOrResolve(lexicalBaseDir);
+  const dataRoot = resolveCanonicalPath(lexicalDataDir);
+  const baseRoot = resolveCanonicalPath(lexicalBaseDir);
   return isStrictDescendantPath(dataRoot, baseRoot) ? baseRoot : undefined;
 }
 
@@ -999,11 +1032,11 @@ export function createLocalWorktreePruner(
         ? resolveSafeContainerInput(params.baseDir, env, dataDirForScope, scopedBase)
         : undefined;
       const preferred = resolveWorktreeBaseDir(env, safeRequestedBase, { sourceDir });
-      const resolvedPreferred = safeRealpathOrResolve(preferred);
+      const resolvedPreferred = resolveCanonicalPath(preferred);
       const siblingPreferred =
         !safeRequestedBase && sourceDir ? siblingLeafWorktreesDir(sourceDir) : undefined;
       const resolvedSiblingPreferred = siblingPreferred
-        ? safeRealpathOrResolve(siblingPreferred)
+        ? resolveCanonicalPath(siblingPreferred)
         : undefined;
       // An explicit data-dir stack may have no worktrees yet, so its private base can be absent
       // while a settings workspace still has a sibling container to sweep. Leaving `baseDir`

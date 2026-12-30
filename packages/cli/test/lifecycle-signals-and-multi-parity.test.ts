@@ -569,6 +569,7 @@ describe('CLI lifecycle signals, import writer locks, PID reuse self-heal, and i
 
   it('resolveLifecycleDataDir honors LEAF_MODE=server default ./data parity with loadLeafUpConfig', async (t) => {
     const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-lifecycle-server-dir-'));
+    const realTmpDir = fs.realpathSync(tmpDir);
     t.after(async () => {
       await fsp.rm(tmpDir, { recursive: true, force: true });
     });
@@ -580,13 +581,13 @@ describe('CLI lifecycle signals, import writer locks, PID reuse self-heal, and i
     try {
       const upCfg = loadLeafUpConfig({}, env);
       const lifecycleDir = resolveLifecycleDataDir(undefined, env);
-      assert.equal(lifecycleDir, path.resolve(tmpDir, 'data'));
+      assert.equal(lifecycleDir, path.resolve(realTmpDir, 'data'));
       assert.equal(lifecycleDir, upCfg.dataDir);
 
       // Local mode without LEAF_DATA_DIR continues to resolve to default local data dir under HOME/XDG
       const localEnv = makeLifecycleIsolatedEnv(tmpDir, { LEAF_MODE: 'local' });
       delete localEnv.LEAF_DATA_DIR;
-      assert.notEqual(resolveLifecycleDataDir(undefined, localEnv), path.resolve(tmpDir, 'data'));
+      assert.notEqual(resolveLifecycleDataDir(undefined, localEnv), path.resolve(realTmpDir, 'data'));
     } finally {
       process.chdir(prevCwd);
     }

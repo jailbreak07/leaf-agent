@@ -947,24 +947,28 @@ describe('Desktop cold-start, --data-dir isolation, LAN defaults, and legacy pro
         );
 
         try {
-          assert.equal(stack.ready.kernel.stateDbPath, path.join(sandboxDir, 'state.db'));
-          assert.equal(stack.ready.kernel.tracesDir, path.join(sandboxDir, 'traces'));
+          const canonicalPath = (p: string): string =>
+            fs.existsSync(p) ? fs.realpathSync(p) : path.join(fs.realpathSync(path.dirname(p)), path.basename(p));
+          assert.equal(canonicalPath(stack.ready.kernel.stateDbPath), canonicalPath(path.join(sandboxDir, 'state.db')));
+          assert.equal(canonicalPath(stack.ready.kernel.tracesDir), canonicalPath(path.join(sandboxDir, 'traces')));
           assert.notEqual(stack.ready.kernel.socketPath, hostSockPath);
           assert.equal(fs.existsSync(path.join(sandboxDir, 'state.db')), true);
           assert.equal(fs.existsSync(path.join(hostDir, 'host-state.db')), false);
 
           const runtimeState = readLocalInlineRuntimeState(sandboxDir);
           assert.ok(runtimeState, `${processModel}: runtime state must be written inside sandboxDir`);
-          assert.equal(runtimeState.dataDir, sandboxDir);
-          assert.equal(runtimeState.stateDbPath, path.join(sandboxDir, 'state.db'));
+          assert.equal(canonicalPath(runtimeState.dataDir), canonicalPath(sandboxDir));
+          assert.equal(canonicalPath(runtimeState.stateDbPath), canonicalPath(path.join(sandboxDir, 'state.db')));
           assert.notEqual(runtimeState.socketPath, hostSockPath);
 
           const bootRes = await fetch(`${stack.ready.gateway.url}/api/bootstrap`);
           assert.equal(bootRes.status, 200);
           const boot = (await bootRes.json()) as { actors?: Array<{ id: string; workDir?: string }> };
+          const rootWorkDir = boot.actors?.find((a) => a.id === 'root')?.workDir;
+          assert.ok(rootWorkDir);
           assert.equal(
-            boot.actors?.find((a) => a.id === 'root')?.workDir,
-            sandboxWorkspace,
+            canonicalPath(rootWorkDir),
+            canonicalPath(sandboxWorkspace),
             `${processModel}: root actor workspace must come from sandbox settings.json, not host settings.json`,
           );
 
@@ -976,7 +980,8 @@ describe('Desktop cold-start, --data-dir isolation, LAN defaults, and legacy pro
             credentials?: Array<{ provider?: string; configured?: boolean }>;
           };
           assert.equal(settingsPayload.file?.rootModel, 'sandbox-isolated-model');
-          assert.equal(settingsPayload.settings?.workspaceDir, sandboxWorkspace);
+          assert.ok(settingsPayload.settings?.workspaceDir);
+          assert.equal(canonicalPath(settingsPayload.settings.workspaceDir), canonicalPath(sandboxWorkspace));
           assert.equal(
             settingsPayload.credentials?.some((c) => c.provider === 'anthropic' && c.configured === true),
             false,

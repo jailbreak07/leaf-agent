@@ -16,6 +16,7 @@ import { buildCleanGitEnv, createWorktreeDriver } from '../../execd/src/index.ts
 import { KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import { ControlPlaneWssServer } from '../../node/src/index.ts';
 import { isProcessAlive, managedReportWorkspace, readProcessIdentity, resolveDefaultLocalDataDir, resolveIpcEndpoint, resolvePiAiEntrypoint } from '../../platform/src/index.ts';
+import { buildLeafStackEnv, loadLeafUpConfig } from '../src/config.ts';
 import { runLeafDoctor } from '../src/doctor-setup.ts';
 import {
   DEFAULT_PROBE_TIMEOUT_MS,
@@ -1382,6 +1383,65 @@ describe('local worktree GC edge cases & multi-instance isolation', { concurrenc
     await assert.rejects(pruner.pruneWorktrees({ activeWorktrees: [], baseDir, minAgeMs: 0 }), /database/i);
     assert.ok(fs.existsSync(worktreeDir));
   });
+
+  it('prunes workspace worktrees under a symlinked temp parent even when dataDir/worktrees does not exist yet', {
+    skip: process.platform === 'win32',
+  }, async (t) => {
+    const outer = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-symlink-tmp-gc-'));
+    t.after(() => fsp.rm(outer, { recursive: true, force: true }));
+    const realTmp = path.join(outer, 'real-tmp');
+    const symlinkTmp = path.join(outer, 'sym-tmp');
+    await fsp.mkdir(realTmp, { recursive: true });
+    await fsp.symlink(realTmp, symlinkTmp);
+
+    const dataDir = path.join(symlinkTmp, 'data');
+    const projectsDir = path.join(symlinkTmp, 'projects');
+    const repoDir = path.join(projectsDir, 'demo-app');
+    const siblingWorktreesDir = path.join(projectsDir, '.leaf-worktrees');
+    await fsp.mkdir(dataDir, { recursive: true });
+    await initGitRepo(repoDir);
+    await fsp.writeFile(path.join(dataDir, 'settings.json'), JSON.stringify({ workspaceDir: repoDir }), 'utf8');
+
+    const driver = createWorktreeDriver('git', siblingWorktreesDir);
+    const orphanWt = await driver.create({
+      sourceDir: repoDir,
+      id: 'w-sym-orphan',
+      branch: 'leaf/w-sym-orphan/head',
+      baseDir: siblingWorktreesDir,
+    });
+    await backdateTree(orphanWt.worktreeDir, Date.now() - 2 * 60 * 60 * 1000);
+
+    const customWorktreeBase = path.join(dataDir, 'custom-worktrees');
+    const baseEnv = makeIsolatedEnv(symlinkTmp, {
+      LEAF_DATA_DIR: dataDir,
+      LEAF_WORKTREE_BASE_DIR: customWorktreeBase,
+    });
+    const cfg = loadLeafUpConfig({ mode: 'local', dataDir, gatewayPort: 0, runnerCount: 0 }, baseEnv);
+    const stackEnv = buildLeafStackEnv(cfg, baseEnv);
+    assert.equal(stackEnv.LEAF_WORKTREE_BASE_DIR, path.resolve(customWorktreeBase));
+    assert.equal(fs.existsSync(customWorktreeBase), false);
+
+    const pruner = createLocalWorktreePruner({ dataDir, env: stackEnv });
+    const report = await pruner.pruneWorktrees({ activeWorktrees: [], minAgeMs: 30 * 60 * 1000 });
+    assert.notEqual(report.skippedReason, 'unsafe_base_dir');
+    assert.equal(report.errors.length, 0, JSON.stringify(report.errors));
+    assert.equal(fs.existsSync(orphanWt.worktreeDir), false);
+
+    // An actual symlinked dataDir/worktrees pointing outside dataDir must still be refused.
+    const outsideDir = path.join(outer, 'outside-worktrees');
+    await fsp.mkdir(outsideDir, { recursive: true });
+    const sneakyWorktrees = path.join(dataDir, 'worktrees');
+    await fsp.symlink(outsideDir, sneakyWorktrees);
+    const sneakyEnv = makeIsolatedEnv(symlinkTmp, {
+      LEAF_DATA_DIR: dataDir,
+      LEAF_WORKTREE_BASE_DIR: sneakyWorktrees,
+    });
+    const sneakyReport = await createLocalWorktreePruner({ dataDir, env: sneakyEnv }).pruneWorktrees({
+      activeWorktrees: [],
+      minAgeMs: 0,
+    });
+    assert.equal(sneakyReport.skippedReason, 'unsafe_base_dir');
+  });
 });
 
 describe('CLI P1 safety fixes: uninstall path depth, leaf up exit code & node-daemon revocation', () => {
@@ -1390,11 +1450,15 @@ describe('CLI P1 safety fixes: uninstall path depth, leaf up exit code & node-da
 
   it('refuses root and depth-1 POSIX/Windows directories while allowing depth >= 2 data directories', async () => {
     const testEnv: NodeJS.ProcessEnv = { HOME: '/Users/alice', TMPDIR: '/tmp' };
-    for (const unsafePosix of ['/', '/home', '/Users', '/opt', '/var', '/etc', '/tmp']) {
-      assert.equal(isSafeUninstallDataDir(unsafePosix, testEnv, 'linux'), false);
+    for (const unsafePosix of ['/', '/home', '/Users', '/opt', '/var', '/etc', '/tmp', '/usr', '/private/etc', '/private/var', '/private/tmp', '/private/var/tmp']) {
+      assert.equal(isSafeUninstallDataDir(unsafePosix, testEnv, 'linux'), false, `expected unsafe on linux: ${unsafePosix}`);
     }
-    for (const safePosix of ['/tmp/test-leaf-data', '/Users/alice/.leaf']) {
-      assert.equal(isSafeUninstallDataDir(safePosix, testEnv, 'linux'), true);
+    for (const unsafeDarwin of ['/etc', '/private/etc', '/PRIVATE/ETC', '/private/var', '/private/tmp', '/private/var/tmp', '/System', '/system', '/Library', '/library', '/usr', '/var']) {
+      assert.equal(isSafeUninstallDataDir(unsafeDarwin, testEnv, 'darwin'), false, `expected unsafe on darwin: ${unsafeDarwin}`);
+    }
+    for (const safePosix of ['/tmp/test-leaf-data', '/private/tmp/test-leaf-data', '/Users/alice/.leaf']) {
+      assert.equal(isSafeUninstallDataDir(safePosix, testEnv, 'linux'), true, `expected safe on linux: ${safePosix}`);
+      assert.equal(isSafeUninstallDataDir(safePosix, testEnv, 'darwin'), true, `expected safe on darwin: ${safePosix}`);
     }
     assert.equal(isSafeUninstallDataDir('/Users/alice', testEnv, 'linux'), false);
 
@@ -1415,6 +1479,10 @@ describe('CLI P1 safety fixes: uninstall path depth, leaf up exit code & node-da
       const sneakyLink = path.join(tmp, 'sneaky-etc-link');
       fs.symlinkSync('/etc', sneakyLink);
       assert.equal(isSafeUninstallDataDir(sneakyLink, testEnv), false);
+
+      const sneakyVarLink = path.join(tmp, 'sneaky-var-link');
+      fs.symlinkSync('/var', sneakyVarLink);
+      assert.equal(isSafeUninstallDataDir(sneakyVarLink, testEnv), false);
 
       const isolatedEnv = cleanCtxTestEnv({ HOME: path.join(tmp, 'home') });
       fs.mkdirSync(path.join(tmp, 'home'), { recursive: true });

@@ -1221,6 +1221,43 @@ function hasMinimumPathDepth(
   return segments.length >= minDepth;
 }
 
+const FORBIDDEN_UNINSTALL_POSIX_DIRS = new Set<string>([
+  '/',
+  '/Applications',
+  '/Library',
+  '/System',
+  '/Users',
+  '/Volumes',
+  '/bin',
+  '/boot',
+  '/cores',
+  '/dev',
+  '/etc',
+  '/home',
+  '/lib',
+  '/lib64',
+  '/opt',
+  '/private',
+  '/private/etc',
+  '/private/tmp',
+  '/private/var',
+  '/private/var/tmp',
+  '/proc',
+  '/root',
+  '/run',
+  '/sbin',
+  '/srv',
+  '/sys',
+  '/tmp',
+  '/usr',
+  '/var',
+  '/var/tmp',
+]);
+
+const FORBIDDEN_UNINSTALL_POSIX_DIRS_LOWER = new Set<string>(
+  [...FORBIDDEN_UNINSTALL_POSIX_DIRS].map((entry) => entry.toLowerCase()),
+);
+
 export function isSafeUninstallDataDir(
   dirPath: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -1237,8 +1274,18 @@ export function isSafeUninstallDataDir(
       const lowerF = f.toLowerCase();
       if (lowerF === lowerResolved || lowerF === lowerReal) return false;
     }
-  } else if (forbidden.has(resolved) || forbidden.has(real)) {
-    return false;
+  } else {
+    if (
+      forbidden.has(resolved) ||
+      forbidden.has(real) ||
+      FORBIDDEN_UNINSTALL_POSIX_DIRS.has(resolved) ||
+      FORBIDDEN_UNINSTALL_POSIX_DIRS.has(real) ||
+      (platform === 'darwin' &&
+        (FORBIDDEN_UNINSTALL_POSIX_DIRS_LOWER.has(resolved.toLowerCase()) ||
+          FORBIDDEN_UNINSTALL_POSIX_DIRS_LOWER.has(real.toLowerCase())))
+    ) {
+      return false;
+    }
   }
   if (platform === process.platform && fs.existsSync(path.join(real, '.git'))) return false;
   // Require at least depth >= 2 relative to root on both POSIX and Windows

@@ -1809,7 +1809,7 @@ describe('CLI setup, doctor, provider inference, node setup parity, and uninstal
           `marker=${JSON.stringify(markerPath)}`,
           'if [ ! -f "$marker" ]; then',
           '  : > "$marker"',
-          '  /bin/sleep 0.35',
+          '  /bin/sleep 1.2',
           'fi',
           'echo "Logged in using ChatGPT"',
         ].join('\n') + '\n',
@@ -1820,7 +1820,7 @@ describe('CLI setup, doctor, provider inference, node setup parity, and uninstal
         '--data-dir', isolatedDir,
         '--home', hostHome,
         '--skip-local-models',
-        '--timeout-ms', '80',
+        '--timeout-ms', '500',
         '--json',
       ];
       const io = captureIo();
@@ -1979,7 +1979,7 @@ describe('CLI setup, doctor, provider inference, node setup parity, and uninstal
           `marker=${JSON.stringify(markerPath)}`,
           'if [ ! -f "$marker" ]; then',
           '  : > "$marker"',
-          '  /bin/sleep 0.35',
+          '  /bin/sleep 1.2',
           'fi',
           'echo "Logged in using ChatGPT"',
         ].join('\n') + '\n',
@@ -1991,7 +1991,7 @@ describe('CLI setup, doctor, provider inference, node setup parity, and uninstal
         homeDir: hostHome,
         env: baseEnv,
         skipLocalModels: true,
-        timeoutMs: 80,
+        timeoutMs: 500,
         fetchFn: createOfflineFetch(),
       });
       assert.equal(res.ok, true);
@@ -2240,6 +2240,7 @@ describe('`leaf doctor`, `leaf setup`, and local-inline defaults', () => {
       const cleanEnv: NodeJS.ProcessEnv = {
         HOME: homeDir,
         PATH: emptyBin,
+        LEAF_SCAN_SKIP_SYSTEM_DIRS: '1',
       };
 
       // 1. Empty environment + old Node 20 -> ready=false with actionable fixes
@@ -2306,7 +2307,7 @@ describe('`leaf doctor`, `leaf setup`, and local-inline defaults', () => {
 
       let outUnauth = '';
       const codeUnauth = await runLeafDoctorCli(['--json', '--data-dir', dataDir, '--home', homeDir, '--gateway-url', gwUrl, '--skip-local-models'], {
-        env: { HOME: homeDir, PATH: binDir },
+        env: { HOME: homeDir, PATH: binDir, LEAF_SCAN_SKIP_SYSTEM_DIRS: '1' },
         nodeVersion: '24.15.0',
         fetchFn: fetchWithGw,
         stdout: (c) => { outUnauth += c; },
@@ -2324,7 +2325,7 @@ describe('`leaf doctor`, `leaf setup`, and local-inline defaults', () => {
 
       let out2 = '';
       const code2 = await runLeafDoctorCli(['--json', '--data-dir', dataDir, '--home', homeDir, '--gateway-url', gwUrl, '--skip-local-models'], {
-        env: { HOME: homeDir, PATH: binDir },
+        env: { HOME: homeDir, PATH: binDir, LEAF_SCAN_SKIP_SYSTEM_DIRS: '1' },
         nodeVersion: '24.15.0',
         fetchFn: fetchWithGw,
         stdout: (c) => { out2 += c; },

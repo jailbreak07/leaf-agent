@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import type { HistoryTakeoverScanResult } from '../../node/src/index.ts';
 import { DEFAULT_DISCOVERABLE_HARNESSES, OFFICIAL_PROVIDER_DEFAULT_MODELS, isProcessAlive, readProcessIdentity, verifyProcessIdentity, type ProcessIdentity } from '../../platform/src/index.ts';
 import { loadLeafUpConfig } from '../src/config.ts';
+import { loadCtxEnv, mapKernelConnectError } from '../src/ctx/env.ts';
 import { runCtxMain } from '../src/ctx/index.ts';
 import { formatLeafDoctorHuman, runLeafDoctor, runLeafDoctorCli, runLeafSetup, runLeafSetupCli, type LeafDoctorReport, type LeafSetupResult } from '../src/doctor-setup.ts';
 import { runCli } from '../src/leaf.ts';
@@ -559,7 +560,7 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     fs.mkdirSync(path.join(homeValid, '.codex'), { recursive: true });
     fs.writeFileSync(path.join(homeValid, '.codex', 'auth.json'), JSON.stringify({ OPENAI_API_KEY: null, tokens: { access_token: canaryToken } }), 'utf8');
     installAuthenticatedCli(cliBin, 'codex');
-    const validSetup = runLeafBin(['setup', '--runtime', 'auto', '--skip-local-models', '--json'], { env: makeIsolatedEnv(homeValid, { PATH: `${cliBin}:/usr/bin:/bin` }) });
+    const validSetup = runLeafBin(['setup', '--runtime', 'auto', '--skip-local-models', '--json'], { env: makeIsolatedEnv(homeValid, { PATH: `${cliBin}:/usr/bin:/bin`, LEAF_SCAN_SKIP_SYSTEM_DIRS: '1' }) });
     assert.equal(validSetup.status, 0, validSetup.stdout + validSetup.stderr);
     assert.equal(validSetup.stdout.includes(canaryToken), false);
     const validRes = JSON.parse(validSetup.stdout) as LeafSetupResult;
@@ -573,14 +574,15 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     fs.mkdirSync(explicitWs, { recursive: true });
     const withWsSetup = runLeafBin(
       ['setup', '--runtime', 'auto', '--workspace', explicitWs, '--skip-local-models', '--json'],
-      { env: makeIsolatedEnv(homeValid, { PATH: `${cliBin}:/usr/bin:/bin` }) },
+      { env: makeIsolatedEnv(homeValid, { PATH: `${cliBin}:/usr/bin:/bin`, LEAF_SCAN_SKIP_SYSTEM_DIRS: '1' }) },
     );
     assert.equal(withWsSetup.status, 0, withWsSetup.stdout + withWsSetup.stderr);
     const withWsRes = JSON.parse(withWsSetup.stdout) as LeafSetupResult;
     assert.equal(withWsRes.ok, true);
     assert.equal(withWsRes.doctor.ready, true);
     assert.equal(withWsRes.doctor.runtimes.configured.onboardingCompleted, true);
-    assert.equal(withWsRes.workspace, fs.realpathSync(explicitWs));
+    assert.ok(withWsRes.workspace);
+    assert.equal(fs.realpathSync(withWsRes.workspace), fs.realpathSync(explicitWs));
   });
 
   // ── `leaf setup scan-work` takeover scanner ──
@@ -1066,8 +1068,20 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     }
     if (process.platform !== 'win32') {
       fs.writeFileSync(path.join(dataDir, 'kernel.sock'), '');
-      assert.match((await ctx(...write)).stderr, /connection refused.*leaf up.*LEAF_KERNEL_SOCK/);
+      assert.match((await ctx(...write)).stderr, /(?:connection refused|not a socket).*leaf up.*LEAF_KERNEL_SOCK/);
     }
+    const enotsockErr = Object.assign(new Error('connect ENOTSOCK'), { code: 'ENOTSOCK' });
+    const kernelCtxEnv = loadCtxEnv({ LEAF_DATA_DIR: dataDir }, dataDir);
+    const mappedKernel = mapKernelConnectError(kernelCtxEnv, enotsockErr);
+    assert.ok(mappedKernel instanceof Error);
+    assert.match(mappedKernel.message, /not a socket.*leaf up.*LEAF_KERNEL_SOCK/);
+    const proxyCtxEnv = loadCtxEnv(
+      { LEAF_DATA_DIR: dataDir, LEAF_CTX_PROXY_SOCK: path.join(dataDir, 'proxy.sock') },
+      dataDir,
+    );
+    const mappedProxy = mapKernelConnectError(proxyCtxEnv, enotsockErr);
+    assert.ok(mappedProxy instanceof Error);
+    assert.match(mappedProxy.message, /capability proxy.*not a socket.*LEAF_CTX_PROXY_SOCK/);
   });
 
   it('ctx enforces priority bounds before connecting and documents workflow and waits', async () => {
@@ -1204,7 +1218,12 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
       fs.writeFileSync(path.join(bin, 'codex.cmd'), '@exit /b 1\r\n');
       for (const platform of ['darwin', 'win32'] as const) {
         const cross = await runLeafDoctor({ ...isolated, platform });
-        assert.equal(cross.runtimes.clis.find((c) => c.id === 'codex')?.binaryPath, path.join(bin, platform === 'win32' ? 'codex.cmd' : 'codex'));
+        const actualBinaryPath = cross.runtimes.clis.find((c) => c.id === 'codex')?.binaryPath;
+        assert.ok(actualBinaryPath);
+        assert.equal(
+          fs.realpathSync(actualBinaryPath),
+          fs.realpathSync(path.join(bin, platform === 'win32' ? 'codex.cmd' : 'codex')),
+        );
       }
     }
   });

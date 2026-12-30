@@ -702,6 +702,32 @@ export async function withReadOnlyDbOrProxy<T>(
   }
 }
 
+export function mapKernelConnectError(ctxEnv: CtxEnv, err: unknown): unknown {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  const isProxy = canUseReadProxyFallback(ctxEnv);
+  if (code === 'EACCES' || code === 'EPERM') {
+    return new Error(
+      isProxy
+        ? `Permission denied (${code}) connecting to Leaf capability proxy socket "${ctxEnv.socketPath}". Check LEAF_CTX_PROXY_SOCK permissions and verify that you are running as the expected session user.`
+        : `Permission denied (${code}) connecting to Leaf socket "${ctxEnv.socketPath}". Verify that you are running as the same OS user as the Leaf service and check socket permissions.`,
+      { cause: err },
+    );
+  }
+  if (code !== 'ENOENT' && code !== 'ECONNREFUSED' && code !== 'ENOTSOCK') return err;
+  const reason =
+    code === 'ENOENT'
+      ? 'socket missing'
+      : code === 'ENOTSOCK'
+        ? 'not a socket'
+        : 'connection refused';
+  return new Error(
+    isProxy
+      ? `Cannot reach the Leaf capability proxy at "${ctxEnv.socketPath}" (${reason}). The worker turn lease or remote node session may have ended; check LEAF_CTX_PROXY_SOCK or reconnect the node.`
+      : `Cannot reach the Leaf kernel at "${ctxEnv.socketPath}" (${reason}). Start Leaf with \`leaf up\` or check LEAF_DATA_DIR / LEAF_KERNEL_SOCK.`,
+    { cause: err },
+  );
+}
+
 /**
  * Use one socket budget for connection, RPCs and shutdown.
  */
@@ -736,24 +762,7 @@ export async function withKernelClient<T>(
   const timer = controller && setTimeout(() => controller.abort(), remaining);
   try {
     await client.connect(controller?.signal).catch((err: unknown) => {
-      const code = (err as NodeJS.ErrnoException | null)?.code;
-      const isProxy = canUseReadProxyFallback(ctxEnv);
-      if (code === 'EACCES' || code === 'EPERM') {
-        throw new Error(
-          isProxy
-            ? `Permission denied (${code}) connecting to Leaf capability proxy socket "${ctxEnv.socketPath}". Check LEAF_CTX_PROXY_SOCK permissions and verify that you are running as the expected session user.`
-            : `Permission denied (${code}) connecting to Leaf socket "${ctxEnv.socketPath}". Verify that you are running as the same OS user as the Leaf service and check socket permissions.`,
-          { cause: err },
-        );
-      }
-      if (code !== 'ENOENT' && code !== 'ECONNREFUSED') throw err;
-      const reason = code === 'ENOENT' ? 'socket missing' : 'connection refused';
-      throw new Error(
-        isProxy
-          ? `Cannot reach the Leaf capability proxy at "${ctxEnv.socketPath}" (${reason}). The worker turn lease or remote node session may have ended; check LEAF_CTX_PROXY_SOCK or reconnect the node.`
-          : `Cannot reach the Leaf kernel at "${ctxEnv.socketPath}" (${reason}). Start Leaf with \`leaf up\` or check LEAF_DATA_DIR / LEAF_KERNEL_SOCK.`,
-        { cause: err },
-      );
+      throw mapKernelConnectError(ctxEnv, err);
     });
     if (deadline && Date.now() >= deadline.at) throw deadline.error;
     return await fn(client);

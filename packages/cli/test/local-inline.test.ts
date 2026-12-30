@@ -582,7 +582,7 @@ describe('local inline stack startup, live-sync, and env hydration contracts', (
     );
 
     const shell = resolveShellCommand('Get-Location', { platform: 'win32', env: inlineEnv });
-    assert.equal(shell.bin, psExe, 'resolveShellCommand must find powershell.exe instead of falling back to cmd.exe');
+    assert.equal(shell.bin, fs.realpathSync(psExe), 'resolveShellCommand must find powershell.exe instead of falling back to cmd.exe');
   });
 });
 
