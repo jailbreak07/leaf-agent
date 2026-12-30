@@ -43,7 +43,11 @@ export function isRelativeDeliverablePath(rawPath: string): boolean {
 export function isBackupReportPath(file: unknown): file is string {
   return typeof file === 'string' && isRelativeDeliverablePath(file) && !/[\\:*?"<>|\x00-\x1f\x7f]/.test(file)
     && file.split('/').every(s => !s.startsWith('.') && !/[. ]$/.test(s) && !/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(s))
-    && /\.(html?|md|markdown|png|jpe?g|gif|webp|svg|css|js|json|csv)$/i.test(file);
+    // Reset shares this predicate outside issue folders. Only issue directories
+    // belong entirely to Leaf, so don't claim unrelated notes or archives.
+    && (/\.(html?|md|markdown|png|jpe?g|gif|webp|svg|css|js|json|csv)$/i.test(file)
+      || (/^deliverables\/I\d+\//.test(file)
+        && /\.(txt|log|jsonl|ndjson|tsv|ya?ml|xml|pdf|docx?|xlsx?|pptx?|odt|ods|odp|zip)$/i.test(file)));
 }
 
 export interface CollectEnvDeliverableRootsOptions {

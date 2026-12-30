@@ -1024,6 +1024,8 @@ test('POST /api/workspace/reset enforces auth, CSRF, confirm, active-task guard,
   });
   assert.equal(restored.status, 200, await restored.text());
   await checkRestore((await bootstrap()).dbEpoch);
+  const restoredSpend = await (await fetch(`${url}/api/monitor/spend?window=all`, { headers })).json();
+  assert.equal(restoredSpend.billedCostCents, spendBefore.billedCostCents);
   const stale = await fetchJson(`${url}/api/issues/I1?confirm=true&dbEpoch=${empty.dbEpoch}`, { method: 'DELETE', headers });
   assert.equal(stale.status, 409, stale.raw);
   assert.equal(stale.body.code, 'DB_EPOCH_MISMATCH');
@@ -1113,11 +1115,11 @@ test('repeated workspace resets discard live and RetentionGc spend history acros
   assert.equal(stack.db.raw.prepare('SELECT count(*) AS n FROM actor_spend_tombstones').get()?.n, 0);
   // A full restore into the now-empty history must also discard any stale
   // tombstones left by a prior epoch before importing the root actor.
+  const backup = await (await fetch(`${stack.baseUrl}/api/workspace/export?attachments=true`)).text();
   stack.db.raw.prepare(`
     INSERT INTO actor_spend_tombstones(actor_id, project_id, spent_cents, deleted_at)
     VALUES ('stale-spend-gc', 'project-spend-gc', 33, ?)
   `).run(Date.now());
-  const backup = await (await fetch(`${stack.baseUrl}/api/workspace/export?attachments=true`)).text();
   const restored = await fetch(`${stack.baseUrl}/api/workspace/import`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
