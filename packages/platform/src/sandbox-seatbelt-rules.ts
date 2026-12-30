@@ -706,6 +706,13 @@ export function collectMacosTargetBinReadOnlyPaths(
     return { subpaths: [], literals: [] };
   }
   const cleaned = normalizeDarwinAliasPath(rawCleaned);
+  // Resolve the caller's home root before comparing discovered paths. The
+  // desktop may pass a symlink spelling such as /tmp/<link>/home while
+  // fs.realpath() returns the physical target. Comparing both spellings can
+  // accidentally promote the home directory itself as a read subpath.
+  const safeHomeDir = opts.homeDir
+    ? normalizeDarwinAliasPath(safeRealpathSync(opts.homeDir) ?? opts.homeDir)
+    : undefined;
 
   const subpaths = new Set<string>();
   const literals = new Set<string>();
@@ -719,7 +726,7 @@ export function collectMacosTargetBinReadOnlyPaths(
     } catch {
       return false;
     }
-    if (!isSafeSeatbeltReadSubpathDir(norm, opts.homeDir) || isDenied(norm)) {
+    if (!isSafeSeatbeltReadSubpathDir(norm, safeHomeDir) || isDenied(norm)) {
       return false;
     }
     subpaths.add(norm);
@@ -776,7 +783,7 @@ export function collectMacosTargetBinReadOnlyPaths(
       let curRaw = path.posix.dirname(rawReal);
       for (let depth = 0; depth < 6; depth += 1) {
         const curNorm = normalizeDarwinAliasPath(curRaw);
-        if (!isSafeSeatbeltReadSubpathDir(curNorm, opts.homeDir) || isDenied(curNorm)) {
+        if (!isSafeSeatbeltReadSubpathDir(curNorm, safeHomeDir) || isDenied(curNorm)) {
           break;
         }
         const base = path.posix.basename(curRaw);

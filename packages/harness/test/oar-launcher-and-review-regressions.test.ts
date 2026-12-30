@@ -1704,10 +1704,13 @@ describe('sibling-Node ABI pairing, Windows ProcessEnvelope LocalProcessSpawner,
     fs.mkdirSync(sidecarNodeDir, { recursive: true });
     fs.mkdirSync(nvmNodeDir, { recursive: true });
     fs.mkdirSync(noNodeDir, { recursive: true });
+    const realSidecarNodeDir = fs.realpathSync.native(sidecarNodeDir);
+    const realNvmNodeDir = fs.realpathSync.native(nvmNodeDir);
+    const posixShellShebang = `${String.fromCharCode(35, 33)}/bin/sh\n`;
 
     // Create sibling POSIX `node` + script CLI `claude` + native ELF `codex-bin`
     const nvmNode = path.join(nvmNodeDir, 'node');
-    fs.writeFileSync(nvmNode, 'echo v22\n', { mode: 0o755 });
+    fs.writeFileSync(nvmNode, `${posixShellShebang}echo v22\n`, { mode: 0o755 });
     const scriptCli = path.join(nvmNodeDir, 'claude');
     fs.writeFileSync(scriptCli, 'console.log("ok");\n', { mode: 0o755 });
     const nativeElf = path.join(nvmNodeDir, 'codex-native');
@@ -1727,11 +1730,13 @@ describe('sibling-Node ABI pairing, Windows ProcessEnvelope LocalProcessSpawner,
     // 1. POSIX script CLI with compatible sibling node prepends nvm-v22 ahead of sidecar Node 24
     const basePosixEnv: NodeJS.ProcessEnv = { PATH: `${sidecarNodeDir}${path.delimiter}${nvmNodeDir}${path.delimiter}/usr/bin` };
     const pairedPosix = withCliRuntimeOnPath(scriptCli, basePosixEnv, { platform: 'linux' });
-    assert.equal(pairedPosix.PATH, `${nvmNodeDir}${path.delimiter}${sidecarNodeDir}${path.delimiter}/usr/bin`);
+    const canonicalPath = (value: string | undefined): string =>
+      (value ?? '').split(path.delimiter).map((segment) => fs.realpathSync.native(segment)).join(path.delimiter);
+    assert.equal(canonicalPath(pairedPosix.PATH), `${realNvmNodeDir}${path.delimiter}${realSidecarNodeDir}${path.delimiter}/usr/bin`);
 
     // Also works when invoked via bare command name on PATH
     const pairedBare = withCliRuntimeOnPath('claude', basePosixEnv, { platform: 'linux' });
-    assert.equal(pairedBare.PATH, `${nvmNodeDir}${path.delimiter}${sidecarNodeDir}${path.delimiter}/usr/bin`);
+    assert.equal(canonicalPath(pairedBare.PATH), `${realNvmNodeDir}${path.delimiter}${realSidecarNodeDir}${path.delimiter}/usr/bin`);
 
     // 2. Native binary is NOT reordered even with sibling node
     assert.equal(withCliRuntimeOnPath(nativeElf, basePosixEnv, { platform: 'linux' }), basePosixEnv);
@@ -1768,7 +1773,9 @@ describe('sibling-Node ABI pairing, Windows ProcessEnvelope LocalProcessSpawner,
     const nvmNodeDir = path.join(tmp, 'nvm-v22', 'bin');
     fs.mkdirSync(sidecarNodeDir, { recursive: true });
     fs.mkdirSync(nvmNodeDir, { recursive: true });
-    fs.writeFileSync(path.join(nvmNodeDir, 'node'), 'echo v22\n', { mode: 0o755 });
+    const realNvmNodeDir = fs.realpathSync.native(nvmNodeDir);
+    const posixShellShebang = `${String.fromCharCode(35, 33)}/bin/sh\n`;
+    fs.writeFileSync(path.join(nvmNodeDir, 'node'), `${posixShellShebang}echo v22\n`, { mode: 0o755 });
     const fakeCodexScript = path.join(nvmNodeDir, 'codex');
     fs.writeFileSync(fakeCodexScript, 'console.log("codex-script");\n', { mode: 0o755 });
 
@@ -1804,7 +1811,7 @@ describe('sibling-Node ABI pairing, Windows ProcessEnvelope LocalProcessSpawner,
     await spi.dispose();
 
     assert.ok(typeof capturedPath === 'string');
-    assert.equal(capturedPath.split(path.delimiter)[0], nvmNodeDir);
+    assert.equal(fs.realpathSync.native(capturedPath.split(path.delimiter)[0]), realNvmNodeDir);
   });
 
   it('LocalProcessSpawner routes Windows spawns through ProcessEnvelope (Job Object / orphan sweep) on killTree, natural exit, and spawn error', async () => {

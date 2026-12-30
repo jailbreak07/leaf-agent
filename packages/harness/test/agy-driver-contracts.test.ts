@@ -742,7 +742,7 @@ describe('isolated agy HOME PreToolUse tool-blocking hooks and AGENTS.md rules o
       await sess1.deliver({ text: 'hello' });
       await done;
       ephHomeDir = observed[0]?.home;
-      assert.ok(ephHomeDir && ephHomeDir.startsWith(ephRoot));
+      assert.ok(ephHomeDir && ephHomeDir.startsWith(fs.realpathSync.native(ephRoot)));
       assert.equal(fs.existsSync(path.join(ephHomeDir, '.gemini', 'config', 'hooks.json')), true);
       assert.equal(fs.existsSync(path.join(ephHomeDir, '.gemini', 'config', 'AGENTS.md')), true);
       assert.equal(
@@ -918,7 +918,7 @@ describe('isolated agy HOME PreToolUse tool-blocking hooks and AGENTS.md rules o
       homeIsolation: { mode: 'ephemeral', ephemeralRootDir: ephRoot },
     });
     const ephHome = observedHomes[1];
-    assert.ok(ephHome && ephHome.startsWith(ephRoot));
+    assert.ok(ephHome && ephHome.startsWith(fs.realpathSync.native(ephRoot)));
     assert.equal(fs.existsSync(path.join(ephHome, '.gemini', 'config', 'hooks.json')), true);
     assert.equal(fs.existsSync(path.join(ephHome, '.gemini', 'config', 'AGENTS.md')), true);
     await spiEph.dispose();

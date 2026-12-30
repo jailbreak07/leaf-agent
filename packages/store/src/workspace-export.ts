@@ -428,10 +428,16 @@ function managedUploadRefFromLocalPath(
   realUploads: string | null,
 ): UploadRef | null {
   const base = path.basename(local);
-  const matchesUploadsImages =
-    Boolean(uploads && samePlatformPath(local, path.join(uploads, 'images', base))) ||
-    Boolean(realUploads && samePlatformPath(local, path.join(realUploads, 'images', base)));
-  if (matchesUploadsImages) {
+  // The stored path may use a symlinked parent even after the configured
+  // root was canonicalized. Keep the leaf lexical for the guarded read.
+  const parent = path.dirname(local);
+  if (local.split(/[\\/]/).includes('..') || !samePlatformPath(path.join(parent, base), local)) return null;
+  const realParent = realUploads ? resolveRealDirectoryOrNull(parent) : null;
+  const matchesManagedPath = (subdir: 'images' | 'files'): boolean =>
+    Boolean(uploads && samePlatformPath(local, path.join(uploads, subdir, base))) ||
+    Boolean(realUploads && samePlatformPath(local, path.join(realUploads, subdir, base))) ||
+    Boolean(realUploads && realParent && samePlatformPath(realParent, path.join(realUploads, subdir)));
+  if (matchesManagedPath('images')) {
     let stem: string | null = null;
     if (base.toLowerCase().endsWith(SCREEN_IMAGE_SUFFIX)) {
       stem = base.slice(0, -SCREEN_IMAGE_SUFFIX.length);
@@ -445,10 +451,7 @@ function managedUploadRefFromLocalPath(
     return { url: key.url };
   }
 
-  const matchesUploadsFiles =
-    Boolean(uploads && samePlatformPath(local, path.join(uploads, 'files', base))) ||
-    Boolean(realUploads && samePlatformPath(local, path.join(realUploads, 'files', base)));
-  if (matchesUploadsFiles) {
+  if (matchesManagedPath('files')) {
     const m = FILE_UPLOAD_LOCAL_EXT_RE.exec(base);
     if (!m) return null;
     const key = portableUploadKey('/api/files/' + m[1]!);
@@ -1232,7 +1235,8 @@ async function selectBackupReports(
   ]);
   const isDbPrivateWorkDir = (dir: string): boolean => {
     if (managed && samePlatformPath(dir, managed)) return true;
-    if (privateDataWorkspace && samePlatformPath(path.resolve(dir), privateDataWorkspace)) return true;
+    const canonicalDir = resolveRealDirectoryOrNull(dir) ?? path.resolve(dir);
+    if (privateDataWorkspace && samePlatformPath(canonicalDir, privateDataWorkspace)) return true;
     return false;
   };
   if (!hasDbScope && ![...workDirs].some(isDbPrivateWorkDir)) {

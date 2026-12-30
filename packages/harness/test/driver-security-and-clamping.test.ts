@@ -1463,7 +1463,8 @@ rl.once('line', () => {
         assert.equal(env1.LEAF_KERNEL_SOCK, null);
         assert.equal(env1.LEAF_CTX_PROXY_SOCK, '/tmp/worker-ctx-proxy.sock');
         assert.equal(env1.OPEN_TAG, 'from-open');
-        assert.ok(env1.HOME && env1.HOME.startsWith(ephRoot), `expected isolated HOME under ${ephRoot}, got ${env1.HOME}`);
+        const realEphRoot = fs.realpathSync.native(ephRoot);
+        assert.ok(env1.HOME && env1.HOME.startsWith(realEphRoot), `expected isolated HOME under ${realEphRoot}, got ${env1.HOME}`);
         isolatedHome = env1.HOME!;
 
         // Turn 2: with per-turn turnEnv trying to re-inject secrets, kernel sock, and spoof HOME

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { renameWithRetry, rmWithRetry } from '../../../platform/src/index.ts';
 import {
   cleanupActorLeaseDir,
+  bestEffortRealpathSync,
   DEFAULT_MAX_LEASE_AGE_MS,
   hasLiveActiveLease,
   isStrictlyInsideRoot,
@@ -365,7 +366,7 @@ export async function sweepStalePersistentHomes(
   const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
   const isActiveNow = createActivePathChecker(opts.activeHomeDirs, opts.getActiveHomeDirs);
 
-  const roots = [...new Set((opts.roots ?? [resolvePersistentDelegateHomeRoot()]).map((r) => path.resolve(r)))];
+  const roots = [...new Set((opts.roots ?? [resolvePersistentDelegateHomeRoot()]).map((r) => bestEffortRealpathSync(r)))];
   let scanned = 0, removed = 0, skippedActive = 0, skippedRecent = 0, errors = 0;
   const reclaimedPaths: string[] = [];
   let totalBytes = 0;
@@ -610,7 +611,7 @@ export async function evictActorPersistentHomes(
   const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
   const isActiveNow = createActivePathChecker(opts.activeHomeDirs, opts.getActiveHomeDirs);
 
-  const roots = [...new Set((opts.roots ?? [resolvePersistentDelegateHomeRoot()]).map((r) => path.resolve(r)))];
+  const roots = [...new Set((opts.roots ?? [resolvePersistentDelegateHomeRoot()]).map((r) => bestEffortRealpathSync(r)))];
   let matched = 0, removed = 0, skippedActive = 0, errors = 0;
   const reclaimedPaths: string[] = [];
   const doRename = opts.renameImpl ?? renameWithRetry;

@@ -892,7 +892,7 @@ describe('drivers/agy-stream-json: pure helpers, isolated HOME, and refused opti
       await done;
 
       const isolatedHome = observedEnv[0]?.HOME;
-      assert.ok(isolatedHome && isolatedHome.startsWith(ephRoot));
+      assert.ok(isolatedHome && isolatedHome.startsWith(fs.realpathSync.native(ephRoot)));
       assert.equal(fs.existsSync(path.join(isolatedHome, 'prefs.json')), true);
 
       await session.dispose();

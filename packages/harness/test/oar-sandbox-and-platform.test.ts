@@ -343,7 +343,7 @@ describe('OAR standalone read_only OS sandbox hardening: Linux bwrap & macOS Sea
       t.skip(`[CAPABILITY_SKIP] Linux bwrap unavailable: ${probe.reason}`);
       return;
     }
-    const tmp = tracker.mkTmp('leaf-sandbox-live-');
+    const tmp = fs.realpathSync.native(tracker.mkTmp('leaf-sandbox-live-'));
     const fakeHome = path.join(tmp, 'home');
     const cwd = path.join(tmp, 'wt');
     const ownSeededHome = path.join(tmp, 'seeded-own');
@@ -854,8 +854,8 @@ describe('OAR Windows launcher shim & missing executable diagnostics', () => {
           const target = JSON.parse(fs.readFileSync(path.join(probeDir, 'target.json'), 'utf8'));
           if (ext === 'ps1') {
             assert.match(target.bin, /powershell\.exe$/i);
-            assert.deepEqual(target.args.slice(-2), ['-File', binary]);
-          } else assert.deepEqual(target, { bin: binary, args: [] });
+            assert.deepEqual(target.args.slice(-2), ['-File', fs.realpathSync.native(binary)]);
+          } else assert.deepEqual(target, { bin: fs.realpathSync.native(binary), args: [] });
           if (process.platform !== 'win32') {
             const argv = ['app-server', '--help', 'two words & %PATH%'];
             const output = execFileSync(process.execPath, [probeScript, ...argv], { encoding: 'utf8' });
@@ -865,7 +865,7 @@ describe('OAR Windows launcher shim & missing executable diagnostics', () => {
         },
       };
       const snapshot = await probeExternalOarInstallation(runtime, 'codex', env, env, 'win32');
-      assert.equal(snapshot.command, binary);
+      assert.equal(snapshot.command, fs.realpathSync.native(binary));
       assert.equal(fs.existsSync(shim), false);
       const session = await openExternalOarSession({
         runtimeId: 'codex', driverId: 'oar-codex', capabilities: OAR_CLAUDE_CAPABILITIES,
@@ -874,10 +874,10 @@ describe('OAR Windows launcher shim & missing executable diagnostics', () => {
       });
       await session.dispose();
       assert.equal(fs.existsSync(shim), false);
-      if (ext === 'exe') assert.equal(specs[0]?.targetBin, binary);
+      if (ext === 'exe') assert.equal(specs[0]?.targetBin, fs.realpathSync.native(binary));
       else {
         assert.match(specs[0]!.targetBin, /powershell\.exe$/i);
-        assert.deepEqual(specs[0]!.prefixArgs.slice(-2), ['-File', binary]);
+        assert.deepEqual(specs[0]!.prefixArgs.slice(-2), ['-File', fs.realpathSync.native(binary)]);
       }
       fs.unlinkSync(binary);
     }
@@ -1077,6 +1077,7 @@ describe('OAR Windows launcher shim & missing executable diagnostics', () => {
     fs.writeFileSync(path.join(tracesDir, 'sample.zst'), 'trace-blob');
 
     const norm = (p: string) => (p.startsWith('/tmp/') || p.startsWith('/var/') ? `/private${p}` : p);
+    const tracesSeatbelt = norm(tracesDir);
     const realTracesSeatbelt = norm(fs.realpathSync(tracesDir));
     const realTracesPosix = fs.realpathSync(tracesDir);
 
@@ -1090,7 +1091,7 @@ describe('OAR Windows launcher shim & missing executable diagnostics', () => {
     const workerAllowRead = workerSbpl.slice(workerSbpl.indexOf('(allow file-read*'), workerSbpl.indexOf('(deny file-write*)'));
     const workerHardDenyRead = workerSbpl.slice(workerSbpl.lastIndexOf('(deny file-read*'), workerSbpl.lastIndexOf('(deny file-write*'));
     assert.equal(workerAllowRead.includes(`(subpath "${realTracesSeatbelt}")`), false, 'non-root Seatbelt must NOT allow file-read* on LEAF_TRACES_DIR');
-    assert.equal(workerHardDenyRead.includes(`(subpath "${realTracesSeatbelt}")`), true, 'non-root Seatbelt MUST hard-deny file-read* on LEAF_TRACES_DIR');
+    assert.equal(workerHardDenyRead.includes(`(subpath "${tracesSeatbelt}")`), true, 'non-root Seatbelt MUST hard-deny file-read* on LEAF_TRACES_DIR');
 
     const rootSbpl = buildStandaloneReadOnlySeatbeltProfile([], {
       cwd,

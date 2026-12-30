@@ -53,10 +53,10 @@ export interface PersistentHomeLeaseRecord {
   readonly generation?: string;
 }
 
-function bestEffortRealpathSync(p: string): string {
+export function bestEffortRealpathSync(p: string): string {
   const resolved = path.resolve(p);
   try {
-    return fs.realpathSync(resolved);
+    return fs.realpathSync.native(resolved);
   } catch {
     const tail: string[] = [];
     let cur = resolved;
@@ -66,7 +66,7 @@ function bestEffortRealpathSync(p: string): string {
       tail.unshift(path.basename(cur));
       cur = parent;
       try {
-        return path.join(fs.realpathSync(cur), ...tail);
+        return path.join(fs.realpathSync.native(cur), ...tail);
       } catch {
         // Keep walking up to deepest existing ancestor.
       }
@@ -148,7 +148,7 @@ function canUsePersistentHomeCandidate(candidate: string): boolean {
  */
 export function resolvePersistentDelegateHomeRoot(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env.LEAF_DELEGATE_HOMES_DIR?.trim();
-  if (configured) return path.resolve(configured);
+  if (configured) return bestEffortRealpathSync(configured);
   const uid = typeof process.getuid === 'function' ? String(process.getuid()) : 'default';
 
   const instanceDirs = [env.LEAF_DATA_DIR?.trim(), env.LEAF_EXECD_STATE_DIR?.trim()]
@@ -161,7 +161,7 @@ export function resolvePersistentDelegateHomeRoot(env: NodeJS.ProcessEnv = proce
       // actual W_OK | X_OK writability so read-only candidates (e.g. 0500 LEAF_DATA_DIR)
       // fall through cleanly to writable LEAF_EXECD_STATE_DIR or the hashed bucket.
       if (canUsePersistentHomeCandidate(candidate)) {
-        return candidate;
+        return bestEffortRealpathSync(candidate);
       }
     }
 
@@ -174,7 +174,7 @@ export function resolvePersistentDelegateHomeRoot(env: NodeJS.ProcessEnv = proce
       .slice(0, 16);
     const bucketName = `leaf-delegate-homes-${uid}-${instanceHash}`;
     const tempRoot = os.tmpdir().startsWith(`${path.sep}dev${path.sep}shm${path.sep}`) ? '/tmp' : os.tmpdir();
-    return path.join(tempRoot, bucketName);
+    return bestEffortRealpathSync(path.join(tempRoot, bucketName));
   }
 
   const defaultDataDir = resolveDefaultLocalDataDir({ env });
@@ -182,10 +182,10 @@ export function resolvePersistentDelegateHomeRoot(env: NodeJS.ProcessEnv = proce
   // A host-provided HOME can itself be a short-lived sandbox/tmpfs path. Never turn that
   // accidental location into the persistent session store when no explicit Leaf data root exists.
   if (!defaultDataDir.startsWith(`${path.sep}dev${path.sep}shm${path.sep}`) && canUsePersistentHomeCandidate(defaultCandidate)) {
-    return defaultCandidate;
+    return bestEffortRealpathSync(defaultCandidate);
   }
   const tempRoot = os.tmpdir().startsWith(`${path.sep}dev${path.sep}shm${path.sep}`) ? '/tmp' : os.tmpdir();
-  return path.join(tempRoot, `leaf-delegate-homes-${uid}`);
+  return bestEffortRealpathSync(path.join(tempRoot, `leaf-delegate-homes-${uid}`));
 }
 
 export function resolvePersistentDelegateHomeTtlMs(env: NodeJS.ProcessEnv = process.env): number {
@@ -339,8 +339,9 @@ export async function acquirePersistentHomeLease(
   slotSeg: string,
   actorSeg: string,
 ): Promise<string> {
-  const leasesRoot = await ensureOwnedPrivateDir(path.join(realRoot, PERSISTENT_LEASES_ROOT_DIR_NAME));
-  if (!isStrictlyInsideRoot(leasesRoot, realRoot)) {
+  const canonicalRoot = bestEffortRealpathSync(realRoot);
+  const leasesRoot = await ensureOwnedPrivateDir(path.join(canonicalRoot, PERSISTENT_LEASES_ROOT_DIR_NAME));
+  if (!isStrictlyInsideRoot(leasesRoot, canonicalRoot)) {
     throw new Error(`Refusing persistent lease root escaping home root: ${leasesRoot}`);
   }
   const leaseSlotDir = await ensureOwnedPrivateDir(path.join(leasesRoot, slotSeg));
@@ -504,6 +505,7 @@ export async function hasLiveActiveLease(
   ttlMs: number = DEFAULT_PERSISTENT_DELEGATE_HOME_TTL_MS,
   maxLeaseAgeMs: number = DEFAULT_MAX_LEASE_AGE_MS,
 ): Promise<boolean> {
+  realRoot = bestEffortRealpathSync(realRoot);
   if (slotSeg === null) {
     // Defense-in-depth (P2-3): if a depth-1 segment happens to match a slot directory under
     // `<realRoot>/.leases/<actorSeg>/<childActor>/`, treat any live lease under that slot as active.

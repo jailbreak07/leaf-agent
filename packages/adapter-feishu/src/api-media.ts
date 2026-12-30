@@ -1087,7 +1087,7 @@ export async function downloadFeishuMessageResource(params: {
 
       await sweepAttachmentsDirQuota(realDir, config, finalDiskName, sizeBytes);
 
-      const localPath = path.join(dir, finalDiskName);
+      const localPath = path.join(realDir, finalDiskName);
       return {
         status: 'ok',
         attachment: {

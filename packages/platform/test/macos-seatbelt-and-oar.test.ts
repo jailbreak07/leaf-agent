@@ -86,7 +86,7 @@ describe('macOS Seatbelt, runtime PATH pairing, and OAR contracts (@leaf/platfor
     fs.symlinkSync(path.relative(globalDir, script), cli);
     const env: NodeJS.ProcessEnv = { PATH: `${modernDir}:${globalDir}:/usr/bin:/bin` };
     const lookedUp = lookPath('claude', { env });
-    assert.equal(lookedUp, cli);
+    assert.equal(fs.realpathSync.native(lookedUp!), fs.realpathSync.native(cli));
     assert.equal(withCliRuntimeOnPath(lookedUp!, env), env);
   });
 

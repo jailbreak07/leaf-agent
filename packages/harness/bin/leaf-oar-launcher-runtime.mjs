@@ -117,6 +117,23 @@ function hasPotentialOarTempArgs(args, env) {
   return false;
 }
 
+function canonicalizeManagedTempArgs(args, managedFiles) {
+  const managed = new Set(managedFiles);
+  return args.map((arg) => {
+    const equal = arg.indexOf('=');
+    const prefix = equal > 0 ? arg.slice(0, equal + 1) : '';
+    const rawPath = equal > 0 ? arg.slice(equal + 1) : arg;
+    if (!path.isAbsolute(rawPath)) return arg;
+    let realPath;
+    try {
+      realPath = fs.realpathSync.native(rawPath);
+    } catch {
+      return arg;
+    }
+    return managed.has(realPath) ? `${prefix}${realPath}` : arg;
+  });
+}
+
 function writeMetaAtomic(metaPath, meta) {
   try {
     const tmp = `${metaPath}.tmp.${process.pid}`;
@@ -872,6 +889,7 @@ async function runLauncher() {
   const forwardedArgs = spec.acpFilter?.stripAgyPermissionBypass
     ? process.argv.slice(2).filter((arg) => arg.split('=', 1)[0] !== '--dangerously-skip-permissions')
     : process.argv.slice(2);
+  let sandboxForwardedArgs = forwardedArgs;
   let spawnBin;
   let spawnArgs;
 
@@ -883,7 +901,8 @@ async function runLauncher() {
       spec.hostTmpDir,
       Boolean(spec.hostTmpDir),
     );
-    const built = mod.buildStandaloneBwrapCommand(spec, forwardedArgs, extraOarRoFiles, childEnv);
+    sandboxForwardedArgs = canonicalizeManagedTempArgs(forwardedArgs, extraOarRoFiles);
+    const built = mod.buildStandaloneBwrapCommand(spec, sandboxForwardedArgs, extraOarRoFiles, childEnv);
     spawnBin = built.bin;
     spawnArgs = built.args;
   } else if (spec.seatbeltReadOnly) {
@@ -898,6 +917,7 @@ async function runLauncher() {
         Boolean(spec.hostTmpDir),
       );
       if (extraOarRoFiles.length > 0) {
+        sandboxForwardedArgs = canonicalizeManagedTempArgs(forwardedArgs, extraOarRoFiles);
         const mergedOptions = {
           ...spec.seatbeltReadOnly.options,
           readOnlyPaths: [
@@ -914,10 +934,10 @@ async function runLauncher() {
         writeAtomicPrivateFileSync(effectiveProfilePath, updatedProfile);
       }
     }
-    spawnArgs = ['-f', effectiveProfilePath, '--', spec.targetBin, ...spec.prefixArgs, ...forwardedArgs];
+    spawnArgs = ['-f', effectiveProfilePath, '--', spec.targetBin, ...spec.prefixArgs, ...sandboxForwardedArgs];
   } else {
     spawnBin = spec.targetBin;
-    const rawArgs = [...spec.prefixArgs, ...forwardedArgs];
+    const rawArgs = [...spec.prefixArgs, ...sandboxForwardedArgs];
     if (BWRAP_BIN_RE.test(spawnBin) && hasPotentialOarTempArgs(forwardedArgs, childEnv)) {
       const mod = await loadHarnessLauncherModule();
       const extraOarRoFiles = mod.extractOarTempFilePaths(
@@ -926,7 +946,9 @@ async function runLauncher() {
         spec.hostTmpDir,
         Boolean(spec.hostTmpDir),
       );
-      spawnArgs = mod.injectRoBindsIntoExistingBwrap(spawnBin, rawArgs, extraOarRoFiles);
+      sandboxForwardedArgs = canonicalizeManagedTempArgs(forwardedArgs, extraOarRoFiles);
+      const canonicalRawArgs = [...spec.prefixArgs, ...sandboxForwardedArgs];
+      spawnArgs = mod.injectRoBindsIntoExistingBwrap(spawnBin, canonicalRawArgs, extraOarRoFiles);
     } else {
       spawnArgs = rawArgs;
     }

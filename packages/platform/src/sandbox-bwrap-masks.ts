@@ -118,6 +118,13 @@ export const SYSTEM_PROTECTED_ROOTS: ReadonlySet<string> = new Set([
   '/lib',
   '/lib64',
   '/etc',
+  // macOS exposes these protected roots through `/private/*` symlink targets.
+  // Keep both spellings blocked so realpath() canonicalization cannot turn a
+  // protected path into an allow-listed Seatbelt subpath.
+  '/private',
+  '/private/etc',
+  '/private/tmp',
+  '/private/var',
   '/dev',
   '/proc',
   '/sys',

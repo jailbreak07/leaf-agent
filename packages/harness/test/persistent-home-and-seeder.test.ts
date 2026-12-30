@@ -581,15 +581,15 @@ describe('Persistent per-actor delegate home, security isolation, locks, leases 
 
   it('keeps explicit data/state instances out of the shared delegate-home root while honoring LEAF_DELEGATE_HOMES_DIR / TTL env', () => {
     const customRoot = tracker.mkTmp('leaf-del-custom-');
-    assert.equal(resolvePersistentDelegateHomeRoot({ LEAF_DELEGATE_HOMES_DIR: customRoot }), path.resolve(customRoot));
+    assert.equal(resolvePersistentDelegateHomeRoot({ LEAF_DELEGATE_HOMES_DIR: customRoot }), fs.realpathSync.native(customRoot));
 
     const writableData = tracker.mkTmp('leaf-del-data-');
     const autoWithData = resolvePersistentDelegateHomeRoot({ LEAF_DATA_DIR: writableData });
-    assert.equal(autoWithData, path.join(path.resolve(writableData), 'delegate-homes'));
+    assert.equal(autoWithData, path.join(fs.realpathSync.native(writableData), 'delegate-homes'));
 
     const writableState = tracker.mkTmp('leaf-del-state-');
     const autoWithState = resolvePersistentDelegateHomeRoot({ LEAF_EXECD_STATE_DIR: writableState });
-    assert.equal(autoWithState, path.join(path.resolve(writableState), 'delegate-homes'));
+    assert.equal(autoWithState, path.join(fs.realpathSync.native(writableState), 'delegate-homes'));
 
     const instanceA = resolvePersistentDelegateHomeRoot({ LEAF_DATA_DIR: path.join(writableData, 'a') });
     const instanceB = resolvePersistentDelegateHomeRoot({ LEAF_DATA_DIR: path.join(writableData, 'b') });
@@ -1207,6 +1207,7 @@ describe('Persistent per-actor delegate home, security isolation, locks, leases 
     const stuckTrash = path.join(root, '.gc-trash-888888-cafebabe01020304');
     fs.mkdirSync(stuckTrash, { recursive: true });
     fs.utimesSync(stuckTrash, expiredDate, expiredDate);
+    const realStuckTrash = fs.realpathSync.native(stuckTrash);
 
     const errLogs: Array<Record<string, unknown>> = [];
     const failReport = await sweepStalePersistentHomes({
@@ -1222,7 +1223,7 @@ describe('Persistent per-actor delegate home, security isolation, locks, leases 
         (e) =>
           e.event === 'harness.persistent_home_gc.orphan_quarantine_remove_failed' &&
           e.code === 'EPERM' &&
-          e.path === stuckTrash,
+          e.path === realStuckTrash,
       ),
     );
 
@@ -1345,7 +1346,7 @@ describe('Persistent per-actor delegate home, security isolation, locks, leases 
         LEAF_DATA_DIR: roDataDir,
         LEAF_EXECD_STATE_DIR: writableStateDir,
       });
-      assert.equal(resolvedFallback, path.join(writableStateDir, 'delegate-homes'));
+      assert.equal(resolvedFallback, path.join(fs.realpathSync.native(writableStateDir), 'delegate-homes'));
       await withPersistentHomeRootLock(resolvedFallback, async () => {});
       const handle = await prepareSeededHome({
         mode: 'persistent',
@@ -1382,7 +1383,7 @@ describe('Persistent per-actor delegate home, security isolation, locks, leases 
         LEAF_DATA_DIR: roDataDir,
         LEAF_EXECD_STATE_DIR: writableStateDir,
       });
-      assert.equal(honoredPrecreated, precreated);
+      assert.equal(honoredPrecreated, fs.realpathSync.native(precreated));
       await withPersistentHomeRootLock(honoredPrecreated, async () => {});
 
       // 4. Dangling symlink at LEAF_DATA_DIR must not walk upward to writable parent and fail mkdir later
@@ -1392,7 +1393,7 @@ describe('Persistent per-actor delegate home, security isolation, locks, leases 
         LEAF_DATA_DIR: danglingDataDir,
         LEAF_EXECD_STATE_DIR: writableStateDir,
       });
-      assert.equal(afterDangling, path.join(writableStateDir, 'delegate-homes'));
+      assert.equal(afterDangling, path.join(fs.realpathSync.native(writableStateDir), 'delegate-homes'));
     } finally {
       await fsp.chmod(roDataDir, 0o700).catch(() => {});
       await fsp.chmod(roStateDir, 0o700).catch(() => {});

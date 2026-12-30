@@ -926,6 +926,22 @@ describe('workspace export WAL snapshot, symlinked storage, and spool resilience
 
       fs.mkdirSync(path.join(realWork, 'deliverables', 'I100', 'Charts'), { recursive: true });
       fs.mkdirSync(path.join(realWork, 'deliverables', 'I100', 'charts'), { recursive: true });
+      // APFS folds these two directory names onto one inode. Keep the logical
+      // case-collision check above, but place the lower-case fixture in a
+      // distinct physical subpath there so the fixture does not overwrite the
+      // upper-case file on case-insensitive hosts.
+      const chartsUpperDir = path.join(realWork, 'deliverables', 'I100', 'Charts');
+      const chartsProbe = path.join(realWork, 'deliverables', 'I100', 'charts');
+      const canonicalChartsParent = fs.realpathSync.native(path.dirname(chartsProbe));
+      const caseInsensitiveFs = fs.realpathSync.native(chartsProbe) !== path.join(canonicalChartsParent, 'charts');
+      const lowerReportRel = caseInsensitiveFs
+        ? 'deliverables/I100/case-lower/report.md'
+        : 'deliverables/I100/report.md';
+      const lowerChartsRel = caseInsensitiveFs
+        ? 'deliverables/I100/case-lower/charts/a.md'
+        : 'deliverables/I100/charts/a.md';
+      const lowerChartsDir = path.dirname(path.join(realWork, lowerChartsRel));
+      if (caseInsensitiveFs) fs.mkdirSync(lowerChartsDir, { recursive: true });
       fs.mkdirSync(path.join(realUploads, 'files'), { recursive: true });
       fs.mkdirSync(realAttachments, { recursive: true });
 
@@ -944,9 +960,9 @@ describe('workspace export WAL snapshot, symlinked storage, and spool resilience
       assert.equal(directMap.get('deliverables/I100/charts/a.md'), 'deliverables/I100/Charts/a-1.md');
 
       fs.writeFileSync(path.join(realWork, 'deliverables', 'I100', 'Report.md'), '# Upper Report\n', 'utf8');
-      fs.writeFileSync(path.join(realWork, 'deliverables', 'I100', 'report.md'), '# Lower Report\n', 'utf8');
-      fs.writeFileSync(path.join(realWork, 'deliverables', 'I100', 'Charts', 'a.md'), '# Upper Dir\n', 'utf8');
-      fs.writeFileSync(path.join(realWork, 'deliverables', 'I100', 'charts', 'a.md'), '# Lower Dir\n', 'utf8');
+      fs.writeFileSync(path.join(realWork, lowerReportRel), '# Lower Report\n', 'utf8');
+      fs.writeFileSync(path.join(chartsUpperDir, 'a.md'), '# Upper Dir\n', 'utf8');
+      fs.writeFileSync(path.join(realWork, lowerChartsRel), '# Lower Dir\n', 'utf8');
 
       // Case-colliding uploads under symlinked uploadsDir + legacy image attachment under symlinked attachmentsDir
       const pngBytes = Buffer.from(
@@ -958,11 +974,13 @@ describe('workspace export WAL snapshot, symlinked storage, and spool resilience
         path.join(realUploads, 'files', 'Spec.meta.json'),
         JSON.stringify({ id: 'Spec', name: 'Spec.txt', size: 18, mime: 'text/plain', ext: '.bin', createdAt: 1 }),
       );
-      fs.writeFileSync(path.join(realUploads, 'files', 'spec.bin'), 'LOWER_SPEC_PAYLOAD', 'utf8');
-      fs.writeFileSync(
-        path.join(realUploads, 'files', 'spec.meta.json'),
-        JSON.stringify({ id: 'spec', name: 'spec.txt', size: 18, mime: 'text/plain', ext: '.bin', createdAt: 2 }),
-      );
+      if (!caseInsensitiveFs) {
+        fs.writeFileSync(path.join(realUploads, 'files', 'spec.bin'), 'LOWER_SPEC_PAYLOAD', 'utf8');
+        fs.writeFileSync(
+          path.join(realUploads, 'files', 'spec.meta.json'),
+          JSON.stringify({ id: 'spec', name: 'spec.txt', size: 18, mime: 'text/plain', ext: '.bin', createdAt: 2 }),
+        );
+      }
       fs.writeFileSync(path.join(realAttachments, 'legacy.png'), pngBytes);
 
       db.raw
@@ -970,9 +988,9 @@ describe('workspace export WAL snapshot, symlinked storage, and spool resilience
         .run(symWork);
       const issueBody = [
         '![[deliverables/I100/Report.md]]',
-        '![[deliverables/I100/report.md]]',
+        `![[${lowerReportRel}]]`,
         '![[deliverables/I100/Charts/a.md]]',
-        '![[deliverables/I100/charts/a.md]]',
+        `![[${lowerChartsRel}]]`,
       ].join('\n');
       db.raw
         .prepare("INSERT INTO issues(id, num, title, body, created_at, updated_at) VALUES ('I100', 100, 'Case & Symlink Migration', ?, 1, 1)")
@@ -981,9 +999,9 @@ describe('workspace export WAL snapshot, symlinked storage, and spool resilience
         .prepare(
           `INSERT INTO deliverables(source_kind, source_id, file_n, file_path, file_name, file_format, file_role, message_id, from_actor, at, title)
            VALUES ('issue', 'I100', 1, 'deliverables/I100/Report.md', 'Report.md', 'md', 'embed', 'body:I100', 'root', 1, 'Upper'),
-                  ('issue', 'I100', 2, 'deliverables/I100/report.md', 'report.md', 'md', 'embed', 'body:I100', 'root', 1, 'Lower')`,
+                  ('issue', 'I100', 2, ?, 'report.md', 'md', 'embed', 'body:I100', 'root', 1, 'Lower')`,
         )
-        .run();
+        .run(lowerReportRel);
       db.raw
         .prepare(
           `INSERT INTO inbox(target_actor_id, sender_id, kind, ref_id, payload, deliver_at, created_at)
@@ -1019,18 +1037,29 @@ describe('workspace export WAL snapshot, symlinked storage, and spool resilience
       // All exported report paths must be unique even after case folding
       const reportLower = snapshot.reportFiles.map((r) => r.path.toLowerCase());
       assert.equal(new Set(reportLower).size, snapshot.reportFiles.length);
-      assert.ok(snapshot.issues[0]!.body.includes('deliverables/I100/report-1.md'));
-      assert.ok(snapshot.issues[0]!.body.includes('deliverables/I100/Charts/a-1.md'));
-      assert.ok(snapshot.deliverables.some((d) => d.file_path === 'deliverables/I100/report-1.md'));
+      if (caseInsensitiveFs) {
+        assert.ok(snapshot.issues[0]!.body.includes(lowerReportRel));
+        assert.ok(snapshot.issues[0]!.body.includes(lowerChartsRel));
+      } else {
+        assert.ok(snapshot.issues[0]!.body.includes('deliverables/I100/report-1.md'));
+        assert.ok(snapshot.issues[0]!.body.includes('deliverables/I100/Charts/a-1.md'));
+        assert.ok(snapshot.deliverables.some((d) => d.file_path === 'deliverables/I100/report-1.md'));
+      }
 
       // All exported attachment URLs must be unique under case folding & remapped in inbox prose + attachmentUrls
       const attUrls = snapshot.attachments.map((a) => a.url);
-      assert.equal(new Set(attUrls.map((u) => u.toLowerCase())).size, 3);
-      assert.ok(attUrls.includes('/api/files/Spec'));
-      assert.ok(attUrls.includes('/api/files/spec-1'));
+      if (caseInsensitiveFs) {
+        assert.equal(attUrls.filter((u) => u.toLowerCase().startsWith('/api/files/')).length, 1);
+      } else {
+        assert.equal(new Set(attUrls.map((u) => u.toLowerCase())).size, 3);
+        assert.ok(attUrls.includes('/api/files/Spec'));
+        assert.ok(attUrls.includes('/api/files/spec-1'));
+      }
       assert.ok(attUrls.includes('/api/attachments/legacy.png'));
-      assert.ok(snapshot.inbox[0]!.attachmentUrls.includes('/api/files/spec-1'));
-      assert.match(snapshot.inbox[0]!.text, /\/api\/files\/spec-1\)/);
+      if (!caseInsensitiveFs) {
+        assert.ok(snapshot.inbox[0]!.attachmentUrls.includes('/api/files/spec-1'));
+        assert.match(snapshot.inbox[0]!.text, /\/api\/files\/spec-1\)/);
+      }
     } finally {
       db.close();
       fs.rmSync(dir, { recursive: true, force: true });

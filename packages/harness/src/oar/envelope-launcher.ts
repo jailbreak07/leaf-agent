@@ -670,11 +670,31 @@ async function runLauncher(): Promise<void> {
     spec.hostTmpDir,
     Boolean(spec.hostTmpDir),
   );
+  // OAR writes managed prompt/config files under the host TMPDIR spelling it
+  // received. A symlinked TMPDIR can be hidden by the child's `/tmp` tmpfs,
+  // so pass the physical spelling that the sandbox bind mounts below. Only
+  // rewrite paths already accepted by extractOarTempFilePaths.
+  const extraOarRoFileSet = new Set(extraOarRoFiles);
+  const canonicalizeManagedTempArg = (arg: string): string => {
+    const equal = arg.indexOf('=');
+    const prefix = equal > 0 ? arg.slice(0, equal + 1) : '';
+    const rawPath = equal > 0 ? arg.slice(equal + 1) : arg;
+    if (!path.isAbsolute(rawPath)) return arg;
+    let realPath: string;
+    try {
+      realPath = fs.realpathSync.native(rawPath);
+    } catch {
+      return arg;
+    }
+    if (!extraOarRoFileSet.has(realPath)) return arg;
+    return `${prefix}${realPath}`;
+  };
+  const sandboxForwardedArgs = forwardedArgs.map(canonicalizeManagedTempArg);
 
   let spawnBin: string;
   let spawnArgs: readonly string[];
   if (spec.bwrapReadOnly) {
-    const built = buildStandaloneBwrapCommand(spec, forwardedArgs, extraOarRoFiles, childEnv);
+    const built = buildStandaloneBwrapCommand(spec, sandboxForwardedArgs, extraOarRoFiles, childEnv);
     spawnBin = built.bin;
     spawnArgs = built.args;
   } else if (spec.seatbeltReadOnly) {
@@ -701,12 +721,12 @@ async function runLauncher(): Promise<void> {
         fsyncParentDir: true,
       });
     }
-    spawnArgs = ['-f', effectiveProfilePath, '--', spec.targetBin, ...spec.prefixArgs, ...forwardedArgs];
+    spawnArgs = ['-f', effectiveProfilePath, '--', spec.targetBin, ...spec.prefixArgs, ...sandboxForwardedArgs];
   } else {
     spawnBin = spec.targetBin;
     spawnArgs = injectRoBindsIntoExistingBwrap(
       spawnBin,
-      [...spec.prefixArgs, ...forwardedArgs],
+      [...spec.prefixArgs, ...sandboxForwardedArgs],
       extraOarRoFiles,
     );
   }
