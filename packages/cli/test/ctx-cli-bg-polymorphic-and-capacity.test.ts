@@ -30,6 +30,9 @@ import { DEFAULT_PIPELINE_MAX_WORKTREE_PROBES, queryPipelineDbSnapshot, type Pip
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const CTX_CLI_ENTRY = path.join(REPO_ROOT, 'packages/cli/src/ctx/index.ts');
+const CTX_BIN_DIR = path.join(REPO_ROOT, 'packages/cli/bin');
+const CTX_BIN_MJS = path.join(CTX_BIN_DIR, 'ctx.mjs');
+const CTX_BUNDLE_ENTRY = path.join(REPO_ROOT, 'packages/cli/dist/ctx-bundle/index.js');
 
 const MAX_UDS_BASE_BYTES = 64;
 const MAX_UDS_SOCKET_BYTES = 100;
@@ -342,10 +345,11 @@ describe('ctx bg CLI: host & strict bwrap sandbox E2E', () => {
     const db = openKernelDb(dbPath);
     const kernel = new KernelServer(db, { socketPath: kernelSock, execdSockPath: execdSock, groupCommitMs: 2 });
     const kClient = new KernelClient(kernelSock);
+    const daemonPath = `${CTX_BIN_DIR}:${process.env.PATH ?? '/usr/bin:/bin'}`;
     const daemon = createExecdDaemon({
       socketPath: execdSock,
       sandboxMode: 'strict',
-      env: { PATH: process.env.PATH, LEAF_DATA_DIR: base, LEAF_KERNEL_SOCK: kernelSock, LEAF_STATE_DB: dbPath },
+      env: { PATH: daemonPath, LEAF_DATA_DIR: base, LEAF_KERNEL_SOCK: kernelSock, LEAF_STATE_DB: dbPath },
       log: () => {},
     });
     const execdClient = createExecdClient({ socketPath: execdSock });
@@ -418,7 +422,9 @@ describe('ctx bg CLI: host & strict bwrap sandbox E2E', () => {
       // 3) Prove `ctx bg status <taskB>` is rejected with PERMISSION_DENIED
       // 4) Prove `ctx bg extend <taskA> --by 10m --json` resets overdue -> running
       // 5) Prove `ctx bg kill <taskA> --json` stops taskA cleanly!
-      const ctxCmd = `${JSON.stringify(process.execPath)} ${JSON.stringify(CTX_CLI_ENTRY)}`;
+      const useBuiltCtxBin = fs.existsSync(CTX_BUNDLE_ENTRY);
+      assert.ok(useBuiltCtxBin, `Strict bwrap ctx test requires built ctx-bundle at ${CTX_BUNDLE_ENTRY} (run npm run build:dist)`);
+      const ctxCmd = `${JSON.stringify(process.execPath)} ${JSON.stringify(CTX_BIN_MJS)}`;
       const probeExecdMaskedJs = [
         "const net = require('node:net');",
         `const s = net.createConnection(${JSON.stringify(execdSock)});`,
@@ -445,7 +451,7 @@ describe('ctx bg CLI: host & strict bwrap sandbox E2E', () => {
           actorKind: 'worker',
           parentId: 'root',
           runtimeEnv: {
-            PATH: process.env.PATH ?? '/usr/bin:/bin',
+            PATH: daemonPath,
             LEAF_STATE_DB: dbPath,
             LEAF_EXECD_SOCK: execdSock,
           },

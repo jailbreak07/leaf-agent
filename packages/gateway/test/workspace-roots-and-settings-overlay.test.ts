@@ -466,6 +466,12 @@ describe("UNC workspace roots and case-variant root resolution", () => {
 
   it('keeps a literal POSIX backslash distinct from a directory separator', posixOnly, (t) => {
     const { home, env, policyFilePath, store } = fixture(t);
+    const prevHome = process.env.HOME;
+    process.env.HOME = home;
+    t.after(() => {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+    });
     const literal = path.join(home, 'Code\\sub');
     const nested = path.join(home, 'Code', 'sub');
     fs.mkdirSync(literal);
