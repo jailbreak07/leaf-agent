@@ -291,7 +291,7 @@ Usage:
                                     With --force, dirty managed worktrees under <data-dir>/worktrees are
                                     soft-archived (with secrets filtered) before their checkout is removed.
 
-  leaf doctor [--json] [--data-dir <dir>] [--home <dir>] [--gateway-url <url>] [--skip-local-models] [--timeout-ms <ms>]
+  leaf doctor [--json] [--data-dir <dir>] [--home <dir>] [--gateway-url <url>] [--skip-local-models] [--timeout-ms <ms>] [--bundle [--out <path>]]
                                     Deterministic environment & runtime readiness self-check
   leaf setup [options]              Primary single-host setup (writes settings.json, policy.json, provider-keys.json)
     --runtime <auto|claude|codex|agy|opencode|devin|kimi|pi|api>
@@ -303,6 +303,7 @@ Usage:
     --api-key-stdin                 Read API key securely from stdin into 0600 provider-keys.json
     --workspace <dir>               Default workspace directory
     --data-dir <dir>                Data directory (${DATA_DIR_HELP})
+    --force                         Allow overwriting an existing config or rebuilding corrupted JSON
     --home <dir>                    Override home directory for CLI discovery
     --gateway-url <url>             Local Gateway base URL to probe /healthz
     --skip-local-models             Skip localhost Ollama / LM Studio probes
@@ -310,7 +311,7 @@ Usage:
     --json                          Emit machine-readable JSON output
     leaf setup scan-work [--days N] [--max-bytes N] [--max-projects N] [--roots <dir>] [--home <dir>] [--json]
                                     Explicit read-only scan of recent local CLI user prompts & active Git projects
-    leaf setup import-history [--project <dir> ...] [--apply | --clear] [--source claude|codex] [--data-dir <dir>] [--gateway-url <url>] [--json]
+    leaf setup import-history [--project <dir> ...] [--apply | --clear] [--source claude|codex] [--data-dir <dir>] [--gateway-url <url>] [--token <secret> | --passphrase <secret>] [--json]
                                     Preview (default), import (--apply --project <dir>), or clear (--clear) local CLI history
 
   leaf settings get|set|reset|autopilot|lan ...  Targeted settings.json edits (workspace, UI, LAN, autopilot)
