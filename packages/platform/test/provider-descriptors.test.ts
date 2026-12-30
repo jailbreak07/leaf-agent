@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   billingProviderId, cliModelPrefixes, codingCliByImportId, defaultDrivers, doctorOrder, driverOrder, familyOrder,
+  isApiOrLocalRuntime, isLocalModelId,
   listApiPresets, listCliDescriptors, localModelByPort, localModelByRuntime, localModels, providerAliases,
   providerDescriptors, resolveProviderAlias, scanOrder, storageKinds, storageProfiles, vendorEnvRules,
   type CompatibleApiProfile, type VendorEnvRule,
@@ -25,7 +26,7 @@ import { defaultLocalProvider, inferLoopbackLocalModelRuntime, normalizeOpenAiBa
 import { AMBIENT_PROVIDER_API_KEYS } from '../src/security-policy.ts';
 import { findBlockedProbeAddressReason, findBlockedProviderAddressReason } from '../src/ssrf.ts';
 import { stripApiModelPrefix } from '../src/model-effort.ts';
-import { defaultOfficialApiModel, normalizeCanonicalEngineKey, parseApiTargetSpec } from '../src/turn-target.ts';
+import { defaultOfficialApiModel, normalizeCanonicalEngineKey, parseApiTargetSpec, turnBillingMode } from '../src/turn-target.ts';
 
 describe('provider catalog', () => {
   it('has one identity per kind and no conflicting aliases within an input domain', () => {
@@ -98,17 +99,43 @@ describe('provider catalog', () => {
     const slots = { ...official, custom: 'custom', 'openai-compatible': 'custom' };
     const common = { ...slots, ollama: 'custom', lmstudio: 'custom' };
     assert.deepEqual(providerAliases.apiEngine, { ...official, aistudio: 'gemini' });
+    assert.deepEqual(providerAliases.settingsSlot, { ...common, lm_studio: 'custom' });
     assert.deepEqual(providerAliases.apiTarget, { ...common, 'lm-studio': 'custom' });
     assert.deepEqual(providerAliases.modelPrefix, { ...common, aistudio: 'gemini', lm_studio: 'custom' });
     assert.deepEqual(providerAliases.providerKeys, { ...providerAliases.modelPrefix, 'lm-studio': 'custom' });
     assert.deepEqual(providerAliases.gatewayVerify, {
       ...slots, ollama: 'ollama', lmstudio: 'lmstudio', lm_studio: 'lmstudio', 'lm-studio': 'lmstudio',
     });
-    for (const input of ['apiEngine', 'providerKeys', 'apiTarget', 'modelPrefix', 'gatewayVerify'] as const) {
+    for (const input of ['apiEngine', 'providerKeys', 'settingsSlot', 'apiTarget', 'modelPrefix', 'gatewayVerify'] as const) {
       for (const raw of ['rt-lmstudio', 'cli-ollama', 'deepseek', 'constructor', '__proto__', 'unknown']) {
         assert.equal(resolveProviderAlias(input, raw), undefined);
       }
     }
+  });
+
+  it('keeps receipt IDs and remote CLI exemptions narrower than desktop and billing aliases', () => {
+    for (const id of ['ollama', 'lmstudio']) {
+      assert.equal(isLocalModelId(id), true);
+      assert.equal(isApiOrLocalRuntime(id), true);
+    }
+    assert.equal(isLocalModelId('api'), false);
+    assert.equal(isApiOrLocalRuntime('api'), true);
+    for (const id of [
+      'lm_studio', 'lm-studio', 'rt-ollama', 'rt-lmstudio', 'cli-ollama', 'local', 'OLLAMA', ' ollama ',
+      'codex', 'codex-cli', 'claude', 'openai', 'openai-compatible', 'custom', 'vllm', 'default', 'unknown',
+    ]) {
+      assert.equal(isLocalModelId(id), false, id);
+      assert.equal(isApiOrLocalRuntime(id), false, id);
+    }
+    for (const id of ['local', 'ollama', 'lmstudio', 'lm_studio', 'lm-studio']) {
+      assert.equal(turnBillingMode('api:' + id + '/model', {}), 'local_free', id);
+    }
+    for (const id of ['rt-ollama', 'rt-lmstudio', 'cli-ollama', 'openai', 'custom', 'openai-compatible', 'vllm']) {
+      assert.equal(turnBillingMode('api:' + id + '/model', {}), undefined, id);
+    }
+    assert.equal(turnBillingMode('delegate:codex/gpt-5', {}), 'subscription_estimated');
+    assert.equal(turnBillingMode('codex-cli', { OPENAI_API_KEY: 'test' }), 'billed');
+    assert.equal(turnBillingMode('api:codex/gpt-5', {}), 'billed');
   });
 
   it('exposes exact local scan, native listing, invocation, compatibility and desktop identities', () => {

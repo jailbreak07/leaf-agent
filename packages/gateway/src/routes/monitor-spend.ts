@@ -1,4 +1,5 @@
 import { isCanonicalCliFamily, isLoopbackBaseUrl, parseCanonicalCliDriverName, parseCliPrefixFromModel } from '../../../platform/src/index.ts';
+import { localModels } from '@leaf/platform/provider-descriptors';
 import type { DatabaseSync } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
 import {
@@ -59,7 +60,10 @@ interface SpendActorRow {
 export type SpendBillingMode = 'billed' | 'subscription_estimated' | 'local_free' | 'mixed';
 type SpendRowKind = 'billed' | 'subscription_estimated' | 'local_free';
 
-const LOCAL_MODEL_PREFIX_RE = /^(?:ollama|lmstudio|lm_studio|local)\//i;
+// Historical spend rows used the model prefix for both engine and model.
+// The generic "local" prefix is only valid before a slash in a model name.
+const LOCAL_ENGINES = new Set<string>(localModels.flatMap(row => row.aliasesByInput.modelPrefix));
+const LOCAL_MODEL_PREFIXES = [...LOCAL_ENGINES, 'local'].map(id => id + '/');
 const SPEND_MESSAGE_KINDS: readonly ('assistant' | 'delegate')[] = ['assistant', 'delegate'];
 const SPEND_CHUNK_LIMIT = 1_000;
 const SPEND_EVENT_LOOP_BUDGET_MS = 8;
@@ -839,10 +843,8 @@ function parseSpendMessageRow(
     (rawBillingMode === 'local_free' ||
       rawLocalFree ||
       isLoopbackBaseUrl(rawBaseUrl) ||
-      LOCAL_MODEL_PREFIX_RE.test(modelLower) ||
-      rawEngine === 'ollama' ||
-      rawEngine === 'lmstudio' ||
-      rawEngine === 'lm_studio');
+      LOCAL_MODEL_PREFIXES.some(prefix => modelLower.startsWith(prefix)) ||
+      LOCAL_ENGINES.has(rawEngine));
 
   let rowKind: SpendRowKind;
   let subEstCents = 0;

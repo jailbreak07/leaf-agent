@@ -173,6 +173,19 @@ it('retains a static rate_limited marker only for full long 429 cooldowns and hi
   assert.doesNotMatch(snap(registry).block!, /codex|runtimes/);
 });
 
+it('counts only authorized CLI slots and canonical API or local runtimes on remote nodes', t => {
+  const { settings, db, snap } = fixture(t);
+  const ids = ['api', 'ollama', 'lm-studio', 'codex-cli', 'lm_studio', 'rt-ollama', 'rt-lmstudio', 'vllm', 'custom'];
+  db.prepare(`INSERT INTO nodes(node_id,os,arch,status,runtimes_json,capabilities_json,transport_mode,last_heartbeat_at,updated_at)
+    VALUES ('remote','linux','x64','online',?,'[]','remote-cas',1,1)`).run(
+    JSON.stringify(ids.map(agentType => ({ agentType, maxConcurrency: 2, health: 'healthy' }))),
+  );
+  settings({ 'desktop.imports': { codingCliIds: [] } });
+  assert.match(snap().block!, /clis="api,lmstudio,ollama" slots="6"/);
+  settings({ 'desktop.imports': { codingCliIds: ['cli-codex'] } });
+  assert.match(snap().block!, /clis="api,codex,lmstudio,ollama" slots="8"/);
+});
+
 it('keeps node heartbeats and free slots out of digest and removes only remote_nodes on disconnect', t => {
   const { settings, db, snap, codex, root } = fixture(t);
   settings({ projectRuntime: 'codex', worker: 'gpt-5.4' });
