@@ -265,7 +265,7 @@ async function discardWorktree(
   const status = await runSafeGit(activeSnapshot.worktreeReal, [
     'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=none',
   ]);
-  if (!status.ok || status.stdout.length || status.truncatedBytes) {
+  if (!status.ok || hasVisibleWorkspaceChanges(status.stdout) || status.truncatedBytes) {
     return 'busy';
   }
   const guard = inspectDiscardActorsAndLeases(ctx, activeSnapshot);
@@ -310,6 +310,22 @@ async function discardWorktree(
     return 'failed';
   }
   return 'removed';
+}
+
+function hasVisibleWorkspaceChanges(status: Buffer): boolean {
+  const records = splitBufferNull(status, true);
+  for (let i = 0; i < records.length; i += 1) {
+    const record = records[i]!;
+    if (record.length < 4) continue;
+    const xy = String.fromCharCode(record[0] ?? 0, record[1] ?? 0);
+    const pathBytes = record.subarray(3);
+    if (!isDiffPathBytesSensitive(pathBytes)) return true;
+    if (xy.includes('R') || xy.includes('C')) {
+      const original = records[++i];
+      if (original && !isDiffPathBytesSensitive(original)) return true;
+    }
+  }
+  return false;
 }
 
 function localBrowser({ req, ctx }: RouteRequest): boolean {
@@ -734,7 +750,7 @@ async function buildReviewSnapshot(
   const commits = countRes.ok
     ? Math.max(0, Number.parseInt(countRes.stdout.toString('utf8').trim(), 10) || 0)
     : 0;
-  const dirty = target.worktreeReal ? (statusRes.ok ? statusRes.stdout.length > 0 : true) : false;
+  let dirty = target.worktreeReal ? (statusRes.ok ? statusRes.stdout.length > 0 : true) : false;
 
   const reviewId = mintOpaqueId(ctx.config.sessionSecret, 'rev', [
     issueId,
@@ -762,6 +778,7 @@ async function buildReviewSnapshot(
   let totalAdded = 0;
   let totalDeleted = 0;
   let sensitiveHiddenCount = 0;
+  let hiddenNonEnvironmentCount = 0;
   let workspaceFilesCount = 0;
   let workspaceAdded = 0;
   let workspaceDeleted = 0;
@@ -824,6 +841,9 @@ async function buildReviewSnapshot(
       const nameBytes = detachBufferSlice(record.subarray(3));
       if (isDiffPathBytesSensitive(nameBytes)) {
         sensitiveHiddenCount += 1;
+        if (!/^((?:[^/]+)\/)*\.env(?:\.[^/]*)?$/i.test(nameBytes.toString('utf8'))) {
+          hiddenNonEnvironmentCount += 1;
+        }
         continue;
       }
       const decoded = decodeGitPathBytes(nameBytes);
@@ -872,6 +892,12 @@ async function buildReviewSnapshot(
         });
       }
     }
+  }
+
+  // Materialized .env* files are local runtime inputs and must not block a
+  // commit merge. Other hidden sensitive paths remain a dirty-worktree guard.
+  if (target.worktreeReal && statusRes.ok) {
+    dirty = workspaceFilesCount > 0 || hiddenNonEnvironmentCount > 0;
   }
 
   const env = ctx.env ?? process.env;

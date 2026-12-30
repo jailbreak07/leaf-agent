@@ -117,7 +117,7 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 		await flush();
 		expect(container.querySelector("[data-code-diff-toggle]")?.textContent).toContain("1 文件 +3 -2");
 		expect(container.querySelector('[data-code-diff-review="dirty"]')?.textContent).toContain("1 文件 +3/-2");
-		expect(container.textContent).toContain("检测到本地环境或敏感配置文件未纳入提交（已自动保护隐藏）");
+		expect(container.textContent).toContain("含 1 个已隐藏的本地敏感文件");
 		click("[data-diff-file]");
 		await flush();
 		const original = row()!;

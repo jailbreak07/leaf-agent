@@ -50,6 +50,7 @@ import {
 } from "./git-lock.ts";
 import { ensureGroupWritableWorktree } from "./permissions.ts";
 import { isSubpath } from "./scope.ts";
+import { isSensitiveWorktreeEntry } from "./materialize.ts";
 
 export {
 	DEFAULT_ARCHIVE_MAX_UNTRACKED_BYTES,
@@ -237,6 +238,30 @@ async function snapshotTrees(
 			});
 		}
 
+		// A tracked secret can still be present in HEAD even when it is absent
+		// from the worktree status. Remove such paths from the private snapshot
+		// index as well, otherwise read-tree would carry their blobs into the
+		// archive commit before the add-path guard below runs.
+		const tracked = await spawnGit(realWtDir, ["ls-files", "-z"], {
+			platform: options.platform,
+			safeDirectory: true,
+			env: indexEnv,
+			timeoutMs: options.timeoutMs,
+		});
+		const sensitiveTracked: Buffer[] = [];
+		for (const raw of tracked.stdout.toString("utf8").split("\0")) {
+			if (raw && isSensitiveWorktreeEntry(raw, realWtDir)) sensitiveTracked.push(Buffer.from(raw, "utf8"));
+		}
+		if (sensitiveTracked.length > 0) {
+			await spawnGit(realWtDir, ["update-index", "--force-remove", "-z", "--stdin"], {
+				platform: options.platform,
+				safeDirectory: true,
+				env: indexEnv,
+				stdin: joinNulTerminated(sensitiveTracked),
+				timeoutMs: options.timeoutMs,
+			});
+		}
+
 		const deleteBuffers = deduplicateBuffers(inspection.rawDeletePathspecs ?? []);
 		if (deleteBuffers.length > 0) {
 			await spawnGit(realWtDir, ["update-index", "--force-remove", "-z", "--stdin"], {
@@ -253,6 +278,9 @@ async function snapshotTrees(
 		const safeAddBuffers: Buffer[] = [];
 		const statPlatform = options.platform ?? process.platform;
 		for (const rawBuf of deduplicateBuffers(inspection.rawAddPathspecs ?? [])) {
+			// Never hash local secrets into the archive object database. This guard
+			// covers both untracked files and force-staged sensitive paths.
+			if (isSensitiveWorktreeEntry(rawBuf.toString("utf8"), realWtDir)) continue;
 			const fullPath = buildRawWorktreePath(realWtDir, rawBuf, statPlatform);
 			let st: fs.Stats;
 			try {
@@ -284,7 +312,7 @@ async function snapshotTrees(
 		if (inspection.nestedSubrepoFiles && inspection.nestedSubrepoFiles.length > 0) {
 			await snapshotNestedSubrepoFiles(
 				realWtDir,
-				inspection.nestedSubrepoFiles,
+				inspection.nestedSubrepoFiles.filter(entry => !isSensitiveWorktreeEntry(entry.relPath, realWtDir)),
 				indexEnv,
 				options.platform,
 			);
