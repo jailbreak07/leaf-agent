@@ -10,7 +10,7 @@ import {
   chatStopScope,
   isSyntheticInboxKind,
 } from '../../platform/src/owner-inbox.ts';
-import { RELEASE_CANARY_ACTOR_ID } from '../../platform/src/turn-target.ts';
+import { RELEASE_CANARY_ACTOR_ID } from '../../platform/src/turn-target/model-specs.ts';
 import {
   classifyFailure,
   isDeterministicConfigRefusal,
@@ -20,14 +20,14 @@ import {
   redactSecrets,
   type HarnessFailureKind,
 } from '../../harness/src/contracts/failure.ts';
+import { findPriorAttemptsBySeqInDb } from '../../kernel/src/scheduler/turn-attempts/retry-history.ts';
 import {
-  findPriorAttemptsBySeqInDb,
   isShutdownInterruption,
   type KernelPriorTurnRetry,
   type KernelSeqPriorRetry,
   type PerSeqSettlementErrorMeta,
   type TurnAttemptStatus,
-} from '../../kernel/src/scheduler/turn-attempts.ts';
+} from '../../kernel/src/scheduler/turn-attempts/types.ts';
 import type { InboxPostInput, TurnRecoverySource } from '../../kernel/src/index.ts';
 import { EXCLUDED_USER_REPLY_KINDS } from '../../store/src/owner-inbox.ts';
 import type { ActorRecord, InboxRecord, ReadOnlyLocalStore } from './store-ro.ts';

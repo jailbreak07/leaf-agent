@@ -7,10 +7,8 @@ import type {
   ReleaseTurnOutcomeInput,
 } from '../../kernel/src/index.ts';
 import { chatStopScope } from '../../platform/src/owner-inbox.ts';
-import {
-  RELEASE_CANARY_ACTOR_ID,
-  resolveCurrentReleaseSha,
-} from '../../platform/src/turn-target.ts';
+import { RELEASE_CANARY_ACTOR_ID } from '../../platform/src/turn-target/model-specs.ts';
+import { resolveCurrentReleaseSha } from '../../platform/src/turn-target/release-sha.ts';
 import type { BoundaryClient } from './boundary-client.ts';
 import { classifyError, ProviderHttpError, StreamTruncatedError } from './pi-core/classify.ts';
 

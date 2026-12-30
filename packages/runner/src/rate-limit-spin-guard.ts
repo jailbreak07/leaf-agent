@@ -4,7 +4,7 @@
 // and only re-arms after recovery/completion or stale gap expiry).
 
 import type { InboxPostInput } from '../../kernel/src/index.ts';
-import { RELEASE_CANARY_ACTOR_ID } from '../../platform/src/turn-target.ts';
+import { RELEASE_CANARY_ACTOR_ID } from '../../platform/src/turn-target/model-specs.ts';
 import type { ActorRecord, ReadOnlyLocalStore } from './store-ro.ts';
 import { resolveEscalationTargetActorId } from './turn-retry-policy.ts';
 

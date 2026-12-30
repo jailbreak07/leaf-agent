@@ -14,7 +14,7 @@
 
 import type { LookupAddress } from 'node:dns';
 import type { LookupFunction } from 'node:net';
-import { readEnvVar } from './env-discovery.ts';
+import { readEnvVar } from './env-discovery/core.ts';
 
 export const LOOPBACK_NO_PROXY_ENTRIES = ['127.0.0.1', 'localhost', '::1'] as const;
 

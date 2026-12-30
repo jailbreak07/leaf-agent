@@ -1,4 +1,5 @@
-import { isCanonicalCliFamily, parseCanonicalCliDriverName, parseCliPrefixFromModel, turnBillingMode } from '../../platform/src/turn-target.ts';
+import { isCanonicalCliFamily, parseCanonicalCliDriverName, parseCliPrefixFromModel } from '../../platform/src/turn-target/model-specs.ts';
+import { turnBillingMode } from '../../platform/src/turn-target/billing-mode.ts';
 // Unified per-turn token/cost delta accounting and prompt cache-hit calculation
 // for @leaf/runner (agy-cli cumulative session differencing + pi-core / harness cache ratio).
 

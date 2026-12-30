@@ -1,5 +1,5 @@
 import type { InboxPostInput, WaitRegisterInput } from '../../kernel/src/index.ts';
-import { RELEASE_CANARY_ACTOR_ID } from '../../platform/src/turn-target.ts';
+import { RELEASE_CANARY_ACTOR_ID } from '../../platform/src/turn-target/model-specs.ts';
 import { isIdempotentInboxDedup } from '../../store/src/owner-inbox.ts';
 import { groupOwnerThreads } from './boundary-client.ts';
 import type { ActorRecord, InboxRecord, ReadOnlyLocalStore } from './store-ro.ts';

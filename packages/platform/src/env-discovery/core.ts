@@ -1,24 +1,6 @@
-// Cross-platform CLI environment discovery:
-// - `lookPath`: POSIX executable bit check + Windows PATHEXT search (excluding extensionless Unix shims).
-// - Windows OEMCP/GBK-safe subprocess & `reg.exe` output decoding (mixed UTF-8 / OEM line decoding).
-// - ANSI escape sequence stripping & shell syntax builders (POSIX + DEBUG-trap clear, fish, Nushell,
-//   Windows PowerShell `$PROFILE`, and Windows Git Bash `cygpath -wp`).
-// - POSIX login-shell env capture via 0700 temp UDS + `LEAF-ENV1 <nonce>` frame (never stdout/high FDs),
-//   30-minute TTL cache, proxy inheritance preservation, and bounded timeout with SIGTERM-grace reaping.
-// - Windows async `reg.exe query` Path refresh with 30s TTL, monotonic sequence guard, and prefix merge.
-// - `discoverCliHarnesses`: lists available local CLI harnesses (`claude`, `codex`, `agy`, `opencode`, `devin`).
-
-import { isUtf8 } from 'node:buffer';
-import { execFile, spawn } from 'node:child_process';
-import crypto from 'node:crypto';
+// Environment lookups and command resolution must work without shell or process discovery.
 import fs from 'node:fs';
-import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
-import {
-  POSIX_FALLBACK_TMP_DIR,
-  getPosixSunPathMaxBytes,
-} from '../ipc-endpoint.ts';
 import {
   hasRunnableSiblingNode,
   isCompatibleNode,
@@ -26,25 +8,8 @@ import {
   resolveNodeRuntimeInDirectory,
   stripWindowsLongPathPrefix,
 } from '../paths.ts';
-import { reapProcessTree } from '../process-tree.ts';
 
-const ALLOWED_POSIX_SHELLS = new Set(['zsh', 'bash', 'sh', 'dash', 'ksh', 'ksh93', 'ash', 'fish', 'nu']);
 const DEBUG_TRAP_POSIX_SHELLS = new Set(['bash', 'zsh', 'sh', 'ksh', 'ksh93']);
-const PROXY_ENV_KEYS = ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'all_proxy', 'no_proxy'] as const;
-const EXPLICIT_PROXY_SERVER_KEYS = ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'https_proxy', 'http_proxy', 'all_proxy'] as const;
-const SYSTEM_PROXY_LOOPBACK_NO_PROXY = ['127.0.0.1', 'localhost', '::1'] as const;
-const ALLOWED_SYSTEM_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks:', 'socks5:']);
-const WIN_INTERNET_SETTINGS_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
-const SYSTEM_PROXY_TTL_MS = 15_000;
-const DEFAULT_SCUTIL_PROXY_TIMEOUT_MS = 1_500;
-const DEFAULT_WIN_PROXY_REG_TIMEOUT_MS = 2_000;
-const MAX_ENV_FRAME_BYTES = 1024 * 1024;
-const SHELL_ENV_TTL_MS = 30 * 60_000;
-const OEM_CODE_PAGE_KEY = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage';
-const OEM_CODE_PAGE_QUERY_TIMEOUT_MS = 1_000;
-const MIXED_LINE_DECODE_MAX_BYTES = 512 * 1024;
-const MIXED_LINE_DECODE_TAIL_BYTES = 64 * 1024;
-
 
 export const LEAF_SHELL_PATH_PROBE_ENV = 'LEAF_SHELL_PATH_PROBE';
 

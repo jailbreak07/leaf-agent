@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isContainerIsolatedBoundary } from './security-policy.ts';
+import { isContainerIsolatedBoundary } from './security-policy/env-and-sandbox-policy.ts';
 import { isWindowsNamedPipe, PROXY_SOCKET_BASENAME_RE, SYSTEM_PROXY_DIR_BASENAME_RE } from './ipc-endpoint.ts';
 import { resolveRealPathWithMissingLeaf } from './realpath.ts';
 
