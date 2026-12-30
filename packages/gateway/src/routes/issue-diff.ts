@@ -434,7 +434,8 @@ export interface IssueDiffTotals {
 }
 
 export interface IssueDiffConflictState {
-  state: 'unknown' | 'clean' | 'conflicted';
+  state: 'unknown' | 'clean' | 'conflicted' | 'blocked';
+  reason?: 'target-branch';
   target: string;
   targetHead: string;
   head: string;
@@ -506,6 +507,7 @@ interface StoredReviewSnapshot {
   head: string;
   target: string;
   targetHead: string;
+  targetCheckedOut: boolean;
   summary: IssueDiffReviewSummary;
   files: InternalDiffFile[];
   filesById: Map<string, InternalDiffFile>;
@@ -751,6 +753,7 @@ async function buildReviewSnapshot(
     target.targetHead,
     merged ? 'merged' : target.worktreeReal ?? 'removed',
     target.target,
+    ...(merged || target.targetCheckedOut !== false ? [] : ['detached']),
     githubUrl ?? '',
     crypto.createHash('sha256').update(statusRes.stdout).digest('hex'),
     crypto.createHash('sha256').update(workspaceNumstatRes.stdout).digest('hex'),
@@ -936,10 +939,13 @@ async function buildReviewSnapshot(
     ...(target.worktreeRemoved ? { worktreeRemoved: true } : {}),
     conflict: {
       state: conflictResult.state,
+      ...(conflictResult.state === 'blocked' ? { reason: conflictResult.reason } : {}),
       target: target.target,
       targetHead: target.targetHead,
       head: target.head,
-      ...(conflictResult.conflictFiles?.length ? { conflictFiles: conflictResult.conflictFiles } : {}),
+      ...(conflictResult.state === 'conflicted' && conflictResult.conflictFiles?.length
+        ? { conflictFiles: conflictResult.conflictFiles }
+        : {}),
     },
     tests,
     totals: {
@@ -968,6 +974,7 @@ async function buildReviewSnapshot(
     head: target.head,
     target: target.target,
     targetHead: target.targetHead,
+    targetCheckedOut: target.targetCheckedOut !== false,
     summary,
     files,
     filesById,
@@ -1024,7 +1031,10 @@ async function verifySnapshotFreshness(
     verified.base === snapshot.base &&
     verified.target === snapshot.target;
   if (!sourceUnchanged) return { ok: false };
-  if (!opts.allowTargetAdvance && verified.targetHead !== snapshot.targetHead) {
+  if (!opts.allowTargetAdvance && (
+    verified.targetHead !== snapshot.targetHead ||
+    (verified.targetCheckedOut !== false) !== snapshot.targetCheckedOut
+  )) {
     return { ok: false };
   }
   return { ok: true, verified };
@@ -1232,6 +1242,7 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
         const mergeTarget: VerifiedWorktreeTarget = {
           ...snapshot,
           targetHead: lockedFresh.verified.targetHead,
+          targetCheckedOut: lockedFresh.verified.targetCheckedOut,
         };
         const mergeResult = snapshot.summary.dirty
           ? { ok: false as const, reason: 'constraint' as const }
@@ -1297,17 +1308,48 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
         sendError(res, 502, 'GITHUB_PUSH_FAILED', '推送远端分支失败，请检查本机 Git 远端权限');
       } else if (outcome.reason === 'conflict') {
         sendError(res, 409, 'APPLY_LOCAL_CONFLICT', '本地工作区存在冲突改动，未能自动应用，请先处理冲突文件');
+      } else if (outcome.reason === 'target-branch') {
+        sendError(
+          res,
+          409,
+          'APPLY_LOCAL_FAILED',
+          '本地代码目录当前未检出目标分支或基线提交，为保护你正在处理的改动未执行应用。',
+          { reason: outcome.reason },
+        );
       } else {
         sendError(res, 409, 'APPLY_LOCAL_FAILED', '操作失败，请刷新重试', { reason: outcome.reason });
       }
     } else if (action.action === 'preflight') {
-      const target = freshness.verified ? { ...snapshot, targetHead: freshness.verified.targetHead } : snapshot;
+      const target = freshness.verified
+        ? {
+            ...snapshot,
+            targetHead: freshness.verified.targetHead,
+            targetCheckedOut: freshness.verified.targetCheckedOut,
+          }
+        : snapshot;
       const result = await checkMergeConflictWithFiles(target);
-      if (result.state === 'clean') sendJson(res, 200, { state: result.state });
-      else sendError(res, 409, 'MERGE_CHECK_FAILED', result.state === 'conflicted' ? '合并存在冲突，请先解决冲突再重试。' : '无法完成合并预检，请刷新重试。', {
-        reason: result.state,
-        ...(result.conflictFiles?.length ? { conflictFiles: result.conflictFiles } : {}),
-      });
+      if (result.state === 'clean') {
+        sendJson(res, 200, { state: result.state });
+      } else if (result.state === 'blocked') {
+        sendError(
+          res,
+          409,
+          'MERGE_CHECK_FAILED',
+          '主代码目录当前不在目标主分支（处于分离 HEAD 状态），请先切回目标分支后再合并。',
+          { reason: result.reason },
+        );
+      } else {
+        sendError(
+          res,
+          409,
+          'MERGE_CHECK_FAILED',
+          result.state === 'conflicted' ? '合并存在冲突，请先解决冲突再重试。' : '无法完成合并预检，请刷新重试。',
+          {
+            reason: result.state,
+            ...(result.state === 'conflicted' && result.conflictFiles?.length ? { conflictFiles: result.conflictFiles } : {}),
+          },
+        );
+      }
     } else if (action.action !== 'discard' || action.confirm !== snapshot.branch) {
       sendError(res, 400, 'BAD_REQUEST', '请确认待清理的分支。');
     } else if (!snapshot.worktreeReal) {

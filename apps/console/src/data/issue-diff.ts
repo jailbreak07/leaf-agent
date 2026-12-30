@@ -7,7 +7,7 @@ export type IssueDiffPatchReason = null | "binary" | "symlink" | "submodule" | "
 export interface IssueDiffReviewSummary {
 	id: string; actorId: string; branch: string; base: string; head: string; target: string;
 	state?: "active" | "merged"; commits: number; dirty: boolean; worktreeRemoved?: boolean;
-	conflict: { state: "unknown" | "clean" | "conflicted"; target: string; targetHead: string; head: string; conflictFiles?: string[] };
+	conflict: { state: "unknown" | "clean" | "conflicted" | "blocked"; reason?: string; target: string; targetHead: string; head: string; conflictFiles?: string[] };
 	tests: {
 		state: "unconfigured" | "passed" | "failed" | "incomplete" | "stale"; head: string;
 		checks: Array<{ label: string; exitCode: number; finishedAt: number }>;

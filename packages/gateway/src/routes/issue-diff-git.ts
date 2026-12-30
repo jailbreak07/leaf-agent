@@ -122,6 +122,7 @@ export interface VerifiedWorktreeTarget {
   branch: string;
   target: string;
   targetHead: string;
+  targetCheckedOut?: boolean;
   head: string;
   base: string;
   worktreeRemoved: boolean;
@@ -181,6 +182,7 @@ interface VerifiedWorktreeCacheEntry {
   wtHeadVal: string;
   branchRefVal: string;
   targetRefVal: string;
+  refsHeadsSig: string;
   packedRefsSig: string;
   wtIndexSig: string;
   archiveRef: string | null;
@@ -767,18 +769,18 @@ function parseWorktreeListPorcelain(text: string): string[] {
 
 async function resolveTargetBranch(
   repoTopLevel: string,
-): Promise<{ target: string; targetHead: string } | null> {
+): Promise<{ target: string; targetHead: string; targetCheckedOut: boolean } | null> {
   const symRes = await runSafeGit(repoTopLevel, ['symbolic-ref', '--quiet', 'HEAD']);
   if (symRes.ok) {
     const ref = symRes.stdout.toString('utf8').trim();
-    if (ref.startsWith('refs/heads/')) {
+    if (ref.startsWith('refs/heads/') && ref !== 'refs/heads/HEAD') {
       const target = ref.slice('refs/heads/'.length);
       const shaRes = await runSafeGit(repoTopLevel, [
         'rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`,
       ]);
       const sha = shaRes.stdout.toString('utf8').trim();
       if (shaRes.ok && FULL_GIT_SHA_RE.test(sha)) {
-        return { target, targetHead: sha };
+        return { target, targetHead: sha, targetCheckedOut: true };
       }
     }
   }
@@ -788,7 +790,7 @@ async function resolveTargetBranch(
     ]);
     const sha = shaRes.stdout.toString('utf8').trim();
     if (shaRes.ok && FULL_GIT_SHA_RE.test(sha)) {
-      return { target: fallback, targetHead: sha };
+      return { target: fallback, targetHead: sha, targetCheckedOut: false };
     }
   }
   const headRes = await runSafeGit(repoTopLevel, [
@@ -796,7 +798,7 @@ async function resolveTargetBranch(
   ]);
   const headSha = headRes.stdout.toString('utf8').trim();
   if (headRes.ok && FULL_GIT_SHA_RE.test(headSha)) {
-    return { target: 'HEAD', targetHead: headSha };
+    return { target: 'HEAD', targetHead: headSha, targetCheckedOut: false };
   }
   return null;
 }
@@ -1094,6 +1096,7 @@ async function verifyRetainedBranchTarget(
       cached.repoHeadVal === readTinyGitRefSync(path.join(cached.result.repoCommonDir, 'HEAD')) &&
       cached.branchRefVal === readTinyGitRefSync(branchRefFilePath(cached.result.repoCommonDir, cached.result.branch)) &&
       cached.targetRefVal === readTinyGitRefSync(branchRefFilePath(cached.result.repoCommonDir, cached.result.target)) &&
+      cached.refsHeadsSig === statFileSignatureSync(path.join(cached.result.repoCommonDir, 'refs', 'heads')) &&
       cached.packedRefsSig === statFileSignatureSync(path.join(cached.result.repoCommonDir, 'packed-refs')) &&
       cached.repoLogsHeadSig === statFileSignatureSync(path.join(cached.result.repoCommonDir, 'logs', 'HEAD')) &&
       cached.archiveRefVal ===
@@ -1168,6 +1171,7 @@ async function verifyRetainedBranchTarget(
     branch,
     target: targetInfo.target,
     targetHead: targetInfo.targetHead,
+    targetCheckedOut: targetInfo.targetCheckedOut,
     head,
     base,
     worktreeRemoved: true,
@@ -1186,6 +1190,7 @@ async function verifyRetainedBranchTarget(
       wtHeadVal: '',
       branchRefVal: readTinyGitRefSync(branchRefFilePath(repoCommonDir, branch)),
       targetRefVal: readTinyGitRefSync(branchRefFilePath(repoCommonDir, targetInfo.target)),
+      refsHeadsSig: statFileSignatureSync(path.join(repoCommonDir, 'refs', 'heads')),
       packedRefsSig: statFileSignatureSync(path.join(repoCommonDir, 'packed-refs')),
       wtIndexSig: '',
       archiveRef,
@@ -1287,6 +1292,7 @@ export async function verifyActorWorktree(
       cached.wtHeadVal === readTinyGitRefSync(path.join(cached.wtGitDir, 'HEAD')) &&
       cached.branchRefVal === readTinyGitRefSync(branchRefFilePath(cached.result.repoCommonDir, cached.result.branch)) &&
       cached.targetRefVal === readTinyGitRefSync(branchRefFilePath(cached.result.repoCommonDir, cached.result.target)) &&
+      cached.refsHeadsSig === statFileSignatureSync(path.join(cached.result.repoCommonDir, 'refs', 'heads')) &&
       cached.packedRefsSig === statFileSignatureSync(path.join(cached.result.repoCommonDir, 'packed-refs')) &&
       cached.repoLogsHeadSig === statFileSignatureSync(path.join(cached.result.repoCommonDir, 'logs', 'HEAD')) &&
       cached.wtLogsHeadSig === statFileSignatureSync(path.join(cached.wtGitDir, 'logs', 'HEAD')) &&
@@ -1367,6 +1373,7 @@ export async function verifyActorWorktree(
     branch,
     target: targetInfo.target,
     targetHead: targetInfo.targetHead,
+    targetCheckedOut: targetInfo.targetCheckedOut,
     head,
     base,
     worktreeRemoved: false,
@@ -1385,6 +1392,7 @@ export async function verifyActorWorktree(
       wtHeadVal: readTinyGitRefSync(path.join(wtGitDirReal, 'HEAD')),
       branchRefVal: readTinyGitRefSync(branchRefFilePath(repoCommonDir, branch)),
       targetRefVal: readTinyGitRefSync(branchRefFilePath(repoCommonDir, targetInfo.target)),
+      refsHeadsSig: statFileSignatureSync(path.join(repoCommonDir, 'refs', 'heads')),
       packedRefsSig: statFileSignatureSync(path.join(repoCommonDir, 'packed-refs')),
       wtIndexSig: statFileSignatureSync(path.join(wtGitDirReal, 'index')),
       archiveRef: null,

@@ -780,4 +780,38 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 		expect(container.querySelector('[data-code-diff-patch="f-committed"]')?.textContent).toContain(
 			"+export const kept = true;");
 	});
+
+	it("surfaces blocked target-branch status, disables merge while keeping apply_local enabled, and reports preflight 409 without false stale state", async () => {
+		const blockedReview = makeReview({
+			id: "rev-detached",
+			conflict: { state: "blocked", reason: "target-branch", target: "main", targetHead: "9999999", head: "abcdef12345678" },
+		});
+		const fetchImpl: typeof fetch = async (url, init) => {
+			if (init?.method === "POST") {
+				const body = JSON.parse(String(init.body)) as { action: string };
+				if (body.action === "preflight") {
+					return jsonResponse({ ok: false, code: "MERGE_CHECK_FAILED", reason: "target-branch", error: "detached" }, 409);
+				}
+				return jsonResponse({ ok: true });
+			}
+			if (String(url).endsWith("?review=rev-detached")) return jsonResponse({ ...blockedReview, files: [] });
+			return jsonResponse({ reviews: [blockedReview] });
+		};
+
+		act(() => root.render(<><IssueCodeDiffPanel issueId="I705" actorsMap={ACTORS} fetchImpl={fetchImpl} /><ToastHost /></>));
+		await flush();
+
+		expect(container.querySelector('[data-diff-conflict-state="blocked"]')?.textContent).toBe("未在目标分支");
+		act(() => (container.querySelector("[data-code-diff-toggle]") as HTMLButtonElement).click());
+		await flush();
+
+		expect(container.querySelector("[data-code-diff-target-blocked-notice]")?.textContent).toContain("主代码仓当前不在目标分支");
+		expect(container.querySelector<HTMLButtonElement>('[data-review-action="merge"]')?.disabled).toBe(true);
+		expect(container.querySelector<HTMLButtonElement>('[data-review-action="apply_local"]')?.disabled).toBe(false);
+
+		act(() => (container.querySelector('[data-review-action="preflight"]') as HTMLButtonElement).click());
+		await flush();
+		expect(container.textContent).toContain("主代码仓当前不在目标分支，请先切回目标分支后再合并");
+		expect(container.querySelector("[data-code-diff-stale]")).toBeNull();
+	});
 });

@@ -327,9 +327,31 @@ function overlaps(paths: ReadonlySet<string>, files: ReadonlySet<string>) {
   return false;
 }
 
-async function checkedOut(repo: string, target: string, head: string) {
+function isDetachedHeadRef(targetRef: string): boolean {
+  return targetRef === '' || targetRef === 'HEAD';
+}
+
+async function checkedOut(repo: string, target: string, head: string): Promise<boolean> {
+  if (!target || target === 'HEAD') return false;
   const resolved = await resolveHeadRefAndOid(repo);
   return Boolean(resolved && resolved.targetRef === 'refs/heads/' + target && resolved.headOid === head);
+}
+
+async function resolveCheckedOutForApply(
+  repo: string,
+  target: string,
+  targetHead: string,
+  base: string,
+): Promise<{ targetRef: string; headOid: string } | null> {
+  const resolved = await resolveHeadRefAndOid(repo);
+  if (!resolved) return null;
+  if (target && target !== 'HEAD' && resolved.targetRef === 'refs/heads/' + target && resolved.headOid === targetHead) {
+    return resolved;
+  }
+  if (isDetachedHeadRef(resolved.targetRef) && (resolved.headOid === targetHead || resolved.headOid === base)) {
+    return resolved;
+  }
+  return null;
 }
 
 function operationInProgress(repoCommonDir: string) {
@@ -367,9 +389,22 @@ export function parseMergeConflictFiles(output: string): string[] {
   return [...files].sort();
 }
 
+export type MergePreflightResult =
+  | { state: 'clean' }
+  | { state: 'conflicted'; conflictFiles?: string[] }
+  | { state: 'blocked'; reason: 'target-branch' }
+  | { state: 'unknown' };
+
 export async function checkMergeConflictWithFiles(
-  target: Pick<VerifiedWorktreeTarget, 'repoTopLevel' | 'repoCommonDir' | 'base' | 'targetHead' | 'head'>,
-): Promise<{ state: 'clean' | 'conflicted' | 'unknown'; conflictFiles?: string[] }> {
+  target: Pick<VerifiedWorktreeTarget, 'repoTopLevel' | 'repoCommonDir' | 'base' | 'target' | 'targetHead' | 'head' | 'targetCheckedOut'>,
+): Promise<MergePreflightResult> {
+  if (
+    target.targetCheckedOut === false ||
+    target.target === 'HEAD' ||
+    (target.targetCheckedOut === undefined && !await checkedOut(target.repoTopLevel, target.target, target.targetHead))
+  ) {
+    return { state: 'blocked', reason: 'target-branch' };
+  }
   const state = await checkMergeConflict(target as VerifiedWorktreeTarget);
   if (state !== 'conflicted') return { state };
   const result = await runSafeGit(target.repoTopLevel, [
@@ -477,7 +512,8 @@ export async function applyReviewLocally(
   const { repoTopLevel: repo, repoCommonDir, base, head, target, targetHead } = review;
   if (repoCommonDir !== path.join(repo, '.git') || !OID.test(base) || !OID.test(head) || base === head ||
       !OID.test(targetHead)) return { ok: false, reason: 'invalid' };
-  if (!await checkedOut(repo, target, targetHead)) return { ok: false, reason: 'target-branch' };
+  const initialCheckout = await resolveCheckedOutForApply(repo, target, targetHead, base);
+  if (!initialCheckout) return { ok: false, reason: 'target-branch' };
 
   if (operationInProgress(repoCommonDir)) return { ok: false, reason: 'constraint' };
   // List both sides of renames using raw paths, including names that Git
@@ -516,7 +552,13 @@ export async function applyReviewLocally(
     if (!(await apply('--check', '--cached')).ok || !(await apply('--check')).ok) {
       return { ok: false, reason: 'conflict' };
     }
-    if (!await checkedOut(repo, target, targetHead) || operationInProgress(repoCommonDir)) {
+    const currentCheckout = await resolveHeadRefAndOid(repo);
+    if (
+      !currentCheckout ||
+      currentCheckout.targetRef !== initialCheckout.targetRef ||
+      currentCheckout.headOid !== initialCheckout.headOid ||
+      operationInProgress(repoCommonDir)
+    ) {
       return { ok: false, reason: 'constraint' };
     }
     return (await apply()).ok ? { ok: true } : { ok: false, reason: 'constraint' };
