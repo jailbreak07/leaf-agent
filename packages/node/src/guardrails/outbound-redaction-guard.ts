@@ -35,6 +35,11 @@ function scrubPrivateHostPathsAndLanIps(text: string): string {
 export function sanitizeOutboundText(text: string, maxLength?: number): string {
   let out = scrubPrivateHostPathsAndLanIps(redactSecrets(text));
   if (findSecretViolation(out, 'outboundText')) {
+    // Secondary inline convergence pass in case path/IP scrubbing exposed a glued pattern,
+    // before falling back to the fail-closed full-message guard below.
+    out = scrubPrivateHostPathsAndLanIps(redactSecrets(out));
+  }
+  if (findSecretViolation(out, 'outboundText')) {
     out = '[REDACTED_SECRET_CONTENT]';
   }
   if (maxLength !== undefined && maxLength > 0 && out.length > maxLength) {

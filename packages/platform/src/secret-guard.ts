@@ -208,9 +208,9 @@ const SECRET_RULES: readonly SecretPatternRule[] = [
     name: 'leaf_session_token',
     requiredLiteral: '.',
     detect:
-      /(?<![A-Za-z0-9_.-])(?:owner|editor)\.\d{1,16}(?:\.[0-9a-f]{16,64})?\.[0-9a-f]{64}(?![A-Za-z0-9_.-])/i,
+      /(?<![A-Za-z0-9_.-])(?:owner|editor)\.\d{1,16}(?:\.[0-9a-f]{16,64})?\.[0-9a-f]{64}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])/i,
     redact:
-      /(?<![A-Za-z0-9_.-])(?:owner|editor)\.\d{1,16}(?:\.[0-9a-f]{16,64})?\.[0-9a-f]{64}(?![A-Za-z0-9_.-])/gi,
+      /(?<![A-Za-z0-9_.-])(?:owner|editor)\.\d{1,16}(?:\.[0-9a-f]{16,64})?\.[0-9a-f]{64}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])/gi,
     replacement: '[REDACTED]',
   },
 ];
@@ -244,8 +244,14 @@ const BENIGN_TOKEN_QUALIFIERS = new Set([
   'type', 'kind', 'format', 'encoding', 'mode',
 ]);
 
-const REDACTED_OR_PLACEHOLDER_RE =
-  /^(?:\[REDACTED(?::[^\]]+|_[A-Z0-9_]+)?\]|•{3,}|\*{3,}|<[^<>]{1,64}>|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\{\{[^{}]{1,64}\}\})$/i;
+const REDACTED_MARKER_SOURCE = '\\[REDACTED(?:[:_\\s][^\\]\\r\\n]{1,64})?\\]';
+const REDACTED_VALUE_BOUNDARY_LOOKAHEAD =
+  '(?=$|[\\s\'",;&#|`)\\]\\}>*]|[.:!?]+(?=$|[\\s\'",;&#|`)\\]\\}>*]))';
+const REDACTED_VALUE_BOUNDARY_RE = new RegExp(`^${REDACTED_VALUE_BOUNDARY_LOOKAHEAD}`);
+const REDACTED_OR_PLACEHOLDER_RE = new RegExp(
+  `^(?:${REDACTED_MARKER_SOURCE}|•{3,}|\\*{3,}|<[^<>]{1,64}>|\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}|\\$[A-Za-z_][A-Za-z0-9_]*|\\{\\{[^{}]{1,64}\\}\\})$`,
+  'i',
+);
 const BENIGN_STATUS_VALUES = new Set([
   'true', 'false', 'none', 'null', 'unset', 'required', 'optional', 'present', 'missing', 'configured',
 ]);
@@ -267,12 +273,12 @@ const SECRET_KEY_HINT_RE = /secret|passw|passph|cred|token|key|pin|cookie|leaf[-
 const COOKIE_HEADER_KEY_SOURCE =
   '(?:(?<![A-Za-z0-9_-])(?:(--)?((?:set[-_]?)?cookie)([ \\t]*=[ \\t]*|[ \\t]*:(?!\\/\\/)[ \\t]*)|(--)((?:set[-_]?)?cookie)([ \\t]+))|(?<!\\\\)(?:"((?:set[-_]?)?cookie)"|\'((?:set[-_]?)?cookie)\')([ \\t]*:[ \\t]*)|(?:(\\\\+)"((?:set[-_]?)?cookie)\\10"|(\\\\+)\'((?:set[-_]?)?cookie)\\12\')([ \\t]*:[ \\t]*))';
 const UNQUOTED_COOKIE_ITEM_SOURCE =
-  '(?:expires=[^;\\r\\n|"\'<>\\\\`]+|[A-Za-z0-9_.~-]+=(?:"(?:[^"\\\\\\r\\n]|\\\\.)*"|\'(?:[^\'\\\\\\r\\n]|\\\\.)*\'|[^;\\s|"\'<>\\\\`,()]+)|[^\\s\'",;|<>()[\\]{}\\\\`]+)';
+  `(?:expires=[^;\\r\\n|"'<>\\\\\`]+|[A-Za-z0-9_.~-]+=(?:"(?:[^"\\\\\\r\\n]|\\\\.)*"|'(?:[^'\\\\\\r\\n]|\\\\.)*'|${REDACTED_MARKER_SOURCE}${REDACTED_VALUE_BOUNDARY_LOOKAHEAD}|[^;\\s|"'<>\\\\\`,()]+)|[^\\s'",;|<>()[\\]{}\\\\\`]+)`;
 const UNQUOTED_COOKIE_LIST_SOURCE = `${UNQUOTED_COOKIE_ITEM_SOURCE}(?:[ \\t]*;[ \\t]*${UNQUOTED_COOKIE_ITEM_SOURCE})*`;
 const SECRET_ASSIGN_OR_FLAG_SOURCE =
   '(?:(?<![A-Za-z0-9_-])(?:(--)?([A-Za-z0-9][A-Za-z0-9_-]{2,})(\\s*=\\s*|\\s*:(?!\\/\\/)\\s*)|(--)([A-Za-z0-9][A-Za-z0-9_-]{2,})([ \\t]+))|(?<!\\\\)(?:"([A-Za-z0-9][A-Za-z0-9_-]{2,})"|\'([A-Za-z0-9][A-Za-z0-9_-]{2,})\')(\\s*:\\s*)|(?:(\\\\+)"([A-Za-z0-9][A-Za-z0-9_-]{2,})\\10"|(\\\\+)\'([A-Za-z0-9][A-Za-z0-9_-]{2,})\\12\')(\\s*:\\s*))';
 const ENV_ASSIGN_VALUE_SOURCE =
-  '("(?:[^"\\\\\\r\\n]|\\\\.)*"|\'(?:[^\'\\\\\\r\\n]|\\\\.)*\'|(?:(?!\\\\+["\'])[^\\s\'",;&#|])+)';
+  `("(?:[^"\\\\\\r\\n]|\\\\.)*"|'(?:[^'\\\\\\r\\n]|\\\\.)*'|${REDACTED_MARKER_SOURCE}${REDACTED_VALUE_BOUNDARY_LOOKAHEAD}|(?:(?!\\\\+["'])[^\\s'",;&#|])+)`;
 
 function normalizeKeyToSnake(key: string): string {
   return key
@@ -625,13 +631,20 @@ function redactCookieHeaders(text: string): string {
 
 function scanSecretEnvAssignments(
   text: string,
-  onSecret: (match: { index: number; prefix: string; rawVal: string; endIndex: number; quotedKeyQuote: string | null }) => boolean,
+  onSecret: (match: {
+    index: number;
+    prefix: string;
+    rawVal: string;
+    endIndex: number;
+    quotedKeyQuote: string | null;
+    escapedValQuote: string | null;
+  }) => boolean,
 ): void {
   if ((!text.includes('=') && !text.includes(':') && !text.includes('--')) || !SECRET_KEY_HINT_RE.test(text)) {
     return;
   }
   const keyRe = new RegExp(SECRET_ASSIGN_OR_FLAG_SOURCE, 'g');
-  const valRe = new RegExp(ENV_ASSIGN_VALUE_SOURCE, 'y');
+  const valRe = new RegExp(ENV_ASSIGN_VALUE_SOURCE, 'yi');
   let keyMatch: RegExpExecArray | null;
   while ((keyMatch = keyRe.exec(text)) !== null) {
     let quotedKeyQuote: string | null = null;
@@ -677,7 +690,7 @@ function scanSecretEnvAssignments(
           /^(?:(?:window|document)\.)?location\.(?:hash|search)(?:\.(?:slice|substring)\(1\))?$/.test(rawVal)) continue;
     }
     if (!isSecretValue(rawVal, true, key, effectiveValQuote)) continue;
-    if (onSecret({ index: keyMatch.index, prefix: keyMatch[0], rawVal, endIndex, quotedKeyQuote })) {
+    if (onSecret({ index: keyMatch.index, prefix: keyMatch[0], rawVal, endIndex, quotedKeyQuote, escapedValQuote })) {
       return;
     }
   }
@@ -695,12 +708,23 @@ function hasSecretEnvAssignment(text: string): boolean {
 function redactSecretEnvAssignments(text: string): string {
   let out = '';
   let cursor = 0;
-  scanSecretEnvAssignments(text, ({ index, prefix, rawVal, endIndex, quotedKeyQuote }) => {
+  scanSecretEnvAssignments(text, ({ index, prefix, rawVal, endIndex, quotedKeyQuote, escapedValQuote }) => {
     let redactedVal = '[REDACTED]';
     if (quotedKeyQuote) {
       if (quotedKeyQuote.length === 1 && rawVal.startsWith('"') && rawVal.endsWith('"')) redactedVal = '"[REDACTED]"';
       else if (quotedKeyQuote.length === 1 && rawVal.startsWith("'") && rawVal.endsWith("'")) redactedVal = "'[REDACTED]'";
       else redactedVal = `${quotedKeyQuote}[REDACTED]${quotedKeyQuote}`;
+    } else if (!REDACTED_VALUE_BOUNDARY_RE.test(text.slice(endIndex))) {
+      // Preserve outer quotes when a quoted value is immediately followed by non-boundary
+      // characters (e.g. `api_key="foo"password="bar"` or `api_key="foo"/path`) so stripping
+      // quotes cannot glue `[REDACTED]` into an unredacted-looking token on subsequent scans.
+      if (escapedValQuote && rawVal.length >= escapedValQuote.length * 2 && rawVal.startsWith(escapedValQuote) && rawVal.endsWith(escapedValQuote)) {
+        redactedVal = `${escapedValQuote}[REDACTED]${escapedValQuote}`;
+      } else if (rawVal.length >= 2 && rawVal.startsWith('"') && rawVal.endsWith('"')) {
+        redactedVal = '"[REDACTED]"';
+      } else if (rawVal.length >= 2 && rawVal.startsWith("'") && rawVal.endsWith("'")) {
+        redactedVal = "'[REDACTED]'";
+      }
     }
     out += text.slice(cursor, index) + `${prefix}${redactedVal}`;
     cursor = endIndex;
