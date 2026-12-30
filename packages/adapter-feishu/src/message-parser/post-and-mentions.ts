@@ -1,7 +1,7 @@
 import type { ImAttachment } from '../../../gateway/src/index.ts';
 import type { FeishuApiMessageItem, FeishuBotIdentity, FeishuResourceRef } from '../types.ts';
-import { formatAttachment } from './attachments-and-mime.ts';
-import { sniffImageMagicMime } from './attachments-and-mime.ts';
+import { formatAttachment } from './attachments.ts';
+import { sniffImageMagicMime } from './attachments.ts';
 
 export function unwrapPostObject(contentObj: Record<string, unknown>): Record<string, unknown> {
   if (Array.isArray(contentObj.content)) {

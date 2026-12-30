@@ -12,7 +12,7 @@ import type { FeishuApiClient } from '../api-client.ts';
 import { isStrictlyWithinDir } from '../api-media.ts';
 import { resolveFeishuIssueReplyTargetActor } from '../issue-routing.ts';
 import type { FeishuFirstReplyLatencyTracker, FeishuInboundSource } from '../latency-tracker.ts';
-import { resolveDefaultAttachmentsDir, sanitizeFileToken } from '../message-parser.ts';
+import { resolveDefaultAttachmentsDir, sanitizeFileToken } from '../message-parser/attachments.ts';
 import type {
   FeishuBotIdentity,
   FeishuInteractiveCard,

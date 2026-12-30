@@ -16,8 +16,8 @@ import { buildIssueReminderCard, type FeishuOwnerRequestCardContext } from './ma
 import {
   isBotMentionedInMessage,
   parseFeishuCreateTime,
-  prependQuotedContextToText,
-} from './message-parser.ts';
+} from './message-parser/post-and-mentions.ts';
+import { prependQuotedContextToText } from './message-parser/summary.ts';
 import type {
   FeishuBotIdentity,
   FeishuInboundContext,

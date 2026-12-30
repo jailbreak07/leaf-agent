@@ -25,7 +25,7 @@ import {
   resolvePositiveTimeoutMs,
 } from './http-timeout.ts';
 import { clipUtf8ByBytes } from './markdown.ts';
-import { extensionForMime, sanitizeFileToken, sniffImageMagicMime, sniffMimeType } from './message-parser.ts';
+import { extensionForMime, sanitizeFileToken, sniffImageMagicMime, sniffMimeType } from './message-parser/attachments.ts';
 import {
   DEFAULT_MEDIA_UPLOAD_TIMEOUT_MS,
   DEFAULT_RESOURCE_DOWNLOAD_TIMEOUT_MS,

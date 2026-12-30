@@ -20,7 +20,7 @@ import {
   readJsonWithAbort,
   resolvePositiveTimeoutMs,
 } from './http-timeout.ts';
-import { resolveDefaultAttachmentsDir } from './message-parser.ts';
+import { resolveDefaultAttachmentsDir } from './message-parser/attachments.ts';
 import {
   DEFAULT_ACK_REACTION_EMOJI,
   DEFAULT_REACTION_TIMEOUT_MS,

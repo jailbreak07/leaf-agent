@@ -1,4 +1,4 @@
-import { sanitizeFileToken } from '../message-parser.ts';
+import { sanitizeFileToken } from '../message-parser/attachments.ts';
 import { prepareFeishuPairing, type PairingHandler } from '../pairing.ts';
 import { processFeishuEvent } from '../webhook.ts';
 import { runFeishuWebSocket } from '../websocket.ts';

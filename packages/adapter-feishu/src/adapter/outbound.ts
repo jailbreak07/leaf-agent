@@ -29,7 +29,7 @@ import {
 import {
   extractAndStripEmbeddedLocalMedia,
   isImageFilePath,
-} from '../message-parser.ts';
+} from '../message-parser/local-media.ts';
 import type {
   FeishuInteractiveCard,
   FeishuRequestOptions,

@@ -1,5 +1,5 @@
 import type { ImDeliveryReceipt } from '../../../gateway/src/index.ts';
-import { extractAndStripEmbeddedLocalMedia } from '../message-parser.ts';
+import { extractAndStripEmbeddedLocalMedia } from '../message-parser/local-media.ts';
 import { runFeishuInboundPollOnce, runFeishuSyncPollOnce } from '../poller.ts';
 import type { FeishuInteractiveCard, FeishuSendOptions } from '../types.ts';
 import {

@@ -138,9 +138,8 @@ export {
   formatFeishuMergeForwardSummary,
   formatFeishuQuotedContext,
   prependQuotedContextToText,
-  resolveDefaultAttachmentsDir,
-  type ResolveAttachmentsDirOptions,
-} from './message-parser.ts';
+} from './message-parser/summary.ts';
+export { resolveDefaultAttachmentsDir, type ResolveAttachmentsDirOptions } from './message-parser/attachments.ts';
 
 export { FeishuAdapter } from './adapter.ts';
 export { FeishuPairingProvider, FEISHU_APP_REGISTRATION_URL } from './device-pairing.ts';

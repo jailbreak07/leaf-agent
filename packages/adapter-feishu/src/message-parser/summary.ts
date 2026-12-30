@@ -3,7 +3,7 @@ import { normalizeLineEndings } from '../../../platform/src/markdown-spans.ts';
 import type { FeishuApiMessageItem, FeishuBotIdentity } from '../types.ts';
 import { extractPostText } from './post-and-mentions.ts';
 import { parseFeishuTimestampMs, stripMentions } from './post-and-mentions.ts';
-import { formatAttachment } from './attachments-and-mime.ts';
+import { formatAttachment } from './attachments.ts';
 
 export const DEFAULT_QUOTED_CONTEXT_MAX_CHARS = 1200;
 export const DEFAULT_MERGE_FORWARD_MAX_ITEMS = 30;

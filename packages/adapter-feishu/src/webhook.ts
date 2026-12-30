@@ -11,8 +11,8 @@ import {
   extractFeishuResources,
   isBotMentionedInMessage,
   parseFeishuCreateTime,
-  prependQuotedContextToText,
-} from './message-parser.ts';
+} from './message-parser/post-and-mentions.ts';
+import { prependQuotedContextToText } from './message-parser/summary.ts';
 import type { PairingHandler } from './pairing.ts';
 import type {
   FeishuBotIdentity,
