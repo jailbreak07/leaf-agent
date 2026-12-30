@@ -13,7 +13,7 @@ import {
 } from "../../../harness/src/index.ts";
 import type { DelegateArtifact } from "./provider-registry.ts";
 import {
-	LEAF_ENVELOPE_ID_ENV, isolateWorkerInstanceEnv, lookPath,
+	LEAF_ENVELOPE_ID_ENV, applyHeadlessPagerEnvInPlace, isolateWorkerInstanceEnv, lookPath,
 	resolveWindowsDirectLaunch, withCliRuntimeOnPath,
 } from "../../../platform/src/index.ts";
 import { prepareWorkerProxySandboxPolicy } from "../capability/worker-proxy-policy.ts";
@@ -264,6 +264,7 @@ export class SandboxProcessSpawner implements ProcessSpawner {
 				}),
 				{ actorId: extraEnv.LEAF_ACTOR_ID ?? baseEnv.LEAF_ACTOR_ID, baseEnv: this.opts.baseEnv },
 			);
+			applyHeadlessPagerEnvInPlace(spawnEnv);
 			if (envelopeId) {
 				spawnEnv[LEAF_ENVELOPE_ID_ENV] = envelopeId;
 			}

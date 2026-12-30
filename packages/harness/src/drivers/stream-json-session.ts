@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { lookPath } from '../../../platform/src/index.ts';
+import { applyHeadlessPagerEnvInPlace, lookPath } from '../../../platform/src/index.ts';
 import {
   assertSupportedOpenOptions, type DriverInstallation, type HarnessCapabilities, type HarnessDriver,
   type HarnessOpenOptions, type ProcessSpawnRequest, type ProcessSpawner, type SpawnedProcessHandle,
@@ -2281,6 +2281,7 @@ export async function prepareStreamJsonDriverEnv(
   if (providerConfigDir) {
     ensureProviderConfigDirBestEffort(childEnv[providerConfigDir.envVar]);
   }
+  applyHeadlessPagerEnvInPlace(childEnv);
 
   const resolveTurnEnv = (turnEnvPatch?: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
     if (!turnEnvPatch) return childEnv;
@@ -2332,6 +2333,7 @@ export async function prepareStreamJsonDriverEnv(
       }
       ensureProviderConfigDirBestEffort(turnEnv[providerConfigDir.envVar]);
     }
+    applyHeadlessPagerEnvInPlace(turnEnv);
     return turnEnv;
   };
 

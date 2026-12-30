@@ -16,6 +16,7 @@ import {
 	extractOarTempFilePaths,
 	injectRoPathsIntoExistingSeatbelt,
 	resolveLeafRuntimeRoot,
+	withHeadlessPagerEnv,
 } from "../../../platform/src/index.ts";
 
 export interface WrappedSeatbeltInvocation {
@@ -130,7 +131,7 @@ function runDirect(): void {
 		: "inherit";
 	const child = spawn(invocation.seatbeltBin, [...invocation.seatbeltArgs], {
 		stdio,
-		env: process.env,
+		env: withHeadlessPagerEnv(process.env),
 	});
 
 	const forwardSignal = (sig: NodeJS.Signals) => {

@@ -4,7 +4,7 @@
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import {
-	isSubpath, LEAF_ENVELOPE_ID_ENV, reapExitedProcessGroup, reapProcessTree, validateExistingWritableMountDirSync,
+	applyHeadlessPagerEnvInPlace, isSubpath, LEAF_ENVELOPE_ID_ENV, reapExitedProcessGroup, reapProcessTree, validateExistingWritableMountDirSync,
 } from "../../../platform/src/index.ts";
 import { assertWithinWorktreeRoot } from "../worktree/driver.ts";
 import { assertWorkDirWithinWriteScope, hasWritableScope } from "../worktree/scope.ts";
@@ -382,6 +382,7 @@ export async function prepareSandboxExecContext(
 			),
 			{ actorId: req.env?.LEAF_ACTOR_ID ?? baseEnv.LEAF_ACTOR_ID, baseEnv },
 		);
+		applyHeadlessPagerEnvInPlace(childEnv);
 		return { safeCwd, childEnv, allocatedPort: ports?.basePort, releasePort: ports?.release, externalProject };
 	} catch (err) {
 		ports?.release();

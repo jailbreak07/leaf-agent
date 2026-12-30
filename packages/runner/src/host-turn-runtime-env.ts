@@ -15,6 +15,7 @@ import {
 import { mintRootToken } from '../../kernel/src/index.ts';
 import {
   allowsLocalAmbientCliEnv,
+  applyHeadlessPagerEnvInPlace,
   inspectConfiguredApiProviders,
   isExplicitStrictSandboxRequested,
   isLocalCliProviderEnvKey,
@@ -335,6 +336,7 @@ export function applyWorkerEnvHygiene(
     out.TEMP = workerTmpDir;
     out.TMP = workerTmpDir;
   }
+  applyHeadlessPagerEnvInPlace(out);
   return out;
 }
 
@@ -474,6 +476,7 @@ export function buildToolRuntimeEnv(opts: ToolRuntimeEnvOptions): NodeJS.Process
   if (apiSummary) {
     runtimeEnv[LEAF_API_PROVIDER_SUMMARY_ENV] = apiSummary;
   }
+  applyHeadlessPagerEnvInPlace(runtimeEnv);
   return runtimeEnv;
 }
 

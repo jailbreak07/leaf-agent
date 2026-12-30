@@ -9,6 +9,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   SYSTEM_PROTECTED_ROOTS,
+  applyHeadlessPagerEnvInPlace,
   collectHostRuntimeDenyReadMasks,
   createExplicitDenyReadMatcher,
   isExplicitStrictSandboxRequested,
@@ -614,6 +615,7 @@ function sanitizeSessionEnv(env: NodeJS.ProcessEnv, capabilities: HarnessCapabil
       delete env[key];
     }
   }
+  applyHeadlessPagerEnvInPlace(env);
 }
 
 const RESUME_CWD_UNRESUMABLE_REASONS = new Set([
