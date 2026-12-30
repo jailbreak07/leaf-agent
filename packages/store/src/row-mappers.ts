@@ -109,6 +109,8 @@ export function mapActorRow(row: ActorRow): ActorRecord {
     spentCents: Number(row.spent_cents),
     ...(row.issue_id !== undefined ? { issueId: row.issue_id } : {}),
     ...(workspace !== null ? { workspace } : {}),
+    ...(workspace?.kind === 'worktree' && row.workspace_json?.includes('"detachedHead"') &&
+        JSON.parse(row.workspace_json).detachedHead ? { detachedWorkspaceJson: row.workspace_json } : {}),
     ...(Number(row.context_generation) > 0
       ? { contextGeneration: Number(row.context_generation) }
       : {}),

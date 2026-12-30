@@ -14,6 +14,8 @@ export interface ActorRecord {
   spentCents: number;
   issueId?: string | null;
   workspace?: ActorWorkspaceBinding | null;
+  /** Internal compare-and-swap token for restoring an isolated worktree. */
+  detachedWorkspaceJson?: string;
   contextGeneration?: number;
   updatedAt: number;
 }

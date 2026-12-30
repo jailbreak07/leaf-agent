@@ -377,7 +377,7 @@ describe('Layer 1/2/4a: bounded RetentionGc & /api/sync resync fallback', () => 
     assert.equal(Number(recentConsumed.cnt), 2, 'Recent consumed inbox rows must be preserved');
   });
 
-  it('reaps 1-turn idle workers and old terminal workers safely while protecting root/projects/active/multi-turn workers', async () => {
+  it('keeps all idle workers resumable and reaps only old terminal workers', async () => {
     const now = 2_000_000_000_000;
     const hourMs = 3_600_000;
     const dayMs = 86_400_000;
@@ -433,7 +433,7 @@ describe('Layer 1/2/4a: bounded RetentionGc & /api/sync resync fallback', () => 
     // Protected active-turn worker (simulated via activeTurn callback)
     insActor.run('w-active-turn', 'worker', 'w-active-turn', 'proj-1', 'proj-1', 'idle', now - 48 * hourMs);
 
-    // Eligible 1-turn idle worker -> should be closed
+    // Idle one-shot workers also retain their identity
     insActor.run('w-oneshot-idle', 'worker', 'w-oneshot-idle', 'proj-1', 'proj-1', 'idle', now - 48 * hourMs);
     insMsg.run('m3', 'w-oneshot-idle', 't1', now - 48 * hourMs);
 
@@ -445,22 +445,19 @@ describe('Layer 1/2/4a: bounded RetentionGc & /api/sync resync fallback', () => 
     insActor.run('w-fresh-closed', 'worker', 'w-fresh-closed', 'proj-1', 'proj-1', 'closed', now - 1 * dayMs);
 
     const gc = new RetentionGc(db, {
-      idleWorkerTtlMs: 24 * hourMs,
-      worktreelessIdleWorkerTtlMs: 72 * hourMs,
-      unboundMultiTurnWorkerTtlMs: 72 * hourMs,
       terminalWorkerTtlMs: 7 * dayMs,
       intervalMs: 1_000,
     });
 
     const res = gc.reapIdleWorkersInTx(now, (id) => id === 'w-active-turn');
-    assert.deepEqual(res.closedWorkerIds, ['w-oneshot-idle']);
+    assert.deepEqual(res.closedWorkerIds, []);
     assert.deepEqual(res.deletedWorkerIds.sort(), ['w-old-closed', 'w-old-exited']);
 
     const getStatus = (id: string) =>
       (db.raw.prepare(`SELECT status FROM actors WHERE id = ?`).get(id) as { status: string } | undefined)
         ?.status;
 
-    assert.equal(getStatus('w-oneshot-idle'), 'closed');
+    assert.equal(getStatus('w-oneshot-idle'), 'idle');
     assert.equal(getStatus('w-old-exited'), undefined);
     assert.equal(getStatus('w-old-closed'), undefined);
 

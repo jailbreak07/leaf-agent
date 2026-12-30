@@ -117,6 +117,7 @@ import {
 import { EXISTING_CONTEXT_READ_OPS, isContextRead } from './context-read.ts';
 import { execContextRead, contextReader } from './handlers/context-read.ts';
 import { execSqlRead } from './handlers/sql-read.ts';
+import { updateWorkerWorktree } from './handlers/worker-worktree.ts';
 import { execSystemDiagnostics } from './handlers/system-diagnostics.ts';
 import type { KernelTransport } from './transport.ts';
 import type {
@@ -1258,6 +1259,12 @@ export async function dispatchKernelRequest(
       }));
     }
 
+    case 'actor.worktree': {
+      requirePlatformCaller(deps.ctx.db.raw, extractCallerIdentity(req), req.op);
+      return trackActorMutation(deps, req.actorId, deps.queue.enqueue((_db, tx) =>
+        updateWorkerWorktree(deps.ctx, req, tx)));
+    }
+
     case 'actor.patch': {
       const caller = extractCallerIdentity(req);
       let preResolvedRealpaths: Map<string, string | null> | undefined;
@@ -1626,7 +1633,7 @@ export async function dispatchKernelRequest(
           const { preExtracted, preHashed, preCheckedLocalPaths } = prepared ?? {};
           return req.message?.issueMutation !== undefined
             ? execAtomicIssueSay(deps.ctx, req.message, Date.now(), tx, caller, preExtracted, preHashed, preCheckedLocalPaths)
-            : execInboxPost(deps.ctx, req.message, Date.now(), tx, 'inbox', caller, preExtracted, preHashed, preCheckedLocalPaths);
+            : execInboxPost(deps.ctx, req.message, Date.now(), tx, 'inbox', caller, preExtracted, preHashed, preCheckedLocalPaths, true);
         });
       const payloadText = extractInboxPayloadText(req.message?.payload);
       return trackActorMutation(deps, req.message?.targetActorId, payloadText?.includes('[[')

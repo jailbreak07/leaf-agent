@@ -617,6 +617,18 @@ export type KernelRequest =
       callerActorKind?: string | null;
       actorKind?: string | null;
     }
+  | ({
+      id: string;
+      op: 'actor.worktree';
+      actorId: string;
+      workspaceJson: string;
+      callerActorId?: string;
+      callerActorKind?: string | null;
+    } & (
+      | { action: 'detach'; updatedAt: number; head: string; repoKey: string; treeKey: string }
+      | { action: 'attach'; turnId: string; leaseEpoch: number }
+      | { action: 'hold'; turnId: string; leaseEpoch: number; reason: string }
+    ))
   | { id: string; op: 'actor.get'; actorId: string }
   | { id: string; op: 'actor.list'; filter?: ActorListFilter }
   | {

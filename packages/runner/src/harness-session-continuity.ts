@@ -1471,20 +1471,23 @@ export function buildAgyContinuityHistory(
   }
   const orderedMsgs: typeof msgs = [];
   const seenIds = new Set<string>();
-  if (boundary) {
-    const activeView = store.view.entries(actorId, true);
-    const compactView = activeView.find((ve) => ve.entryId === boundary);
-    if (compactView) {
-      const msgById = new Map(msgs.map((m) => [m.id, m]));
-      for (const ve of activeView) {
-        if (ve.position <= compactView.position) continue;
-        const m =
-          msgById.get(ve.entryId) ??
-          (typeof store.messages.get === 'function' ? store.messages.get(ve.entryId) : undefined);
-        if (m && !seenIds.has(m.id)) {
-          seenIds.add(m.id);
-          orderedMsgs.push(m);
-        }
+  // The view can extend beyond the recent-message scan, including turns
+  // preserved above a compact watermark. A legacy sweep deactivated that
+  // window as one batch. Match its stamp instead of replaying discarded rows.
+  const activeView = store.view.entries(actorId, true);
+  const view = boundary && !activeView.some(e => e.entryId === boundary)
+    ? store.view.entries(actorId, false)
+    : activeView;
+  const compactView = boundary ? view.find(ve => ve.entryId === boundary) : undefined;
+  if (!boundary || compactView) {
+    const msgById = new Map(msgs.map((m) => [m.id, m]));
+    for (const ve of view) {
+      if (compactView && (ve.position <= compactView.position ||
+          (!ve.active && ve.updatedAt !== compactView.updatedAt))) continue;
+      const m = msgById.get(ve.entryId) ?? store.messages.get?.(ve.entryId);
+      if (m && m.actorId === actorId && !seenIds.has(m.id)) {
+        seenIds.add(m.id);
+        orderedMsgs.push(m);
       }
     }
   }

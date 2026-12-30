@@ -748,6 +748,16 @@ DROP INDEX IF EXISTS idx_inbox_sender_created;
 
 ${ACTORS_DDL}
 
+CREATE TABLE IF NOT EXISTS idle_worker_archives (
+  actor_id TEXT PRIMARY KEY REFERENCES actors(id) ON DELETE CASCADE,
+  closed_at INTEGER NOT NULL
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS clear_idle_worker_archive AFTER UPDATE OF status ON actors
+WHEN OLD.status = 'closed'
+BEGIN
+  DELETE FROM idle_worker_archives WHERE actor_id = OLD.id;
+END;
+
 CREATE INDEX IF NOT EXISTS idx_actors_project ON actors(project_id, status);
 CREATE INDEX IF NOT EXISTS idx_actors_parent ON actors(parent_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_actors_updated ON actors(updated_at DESC);

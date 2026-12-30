@@ -1704,7 +1704,7 @@ describe('one-shot ephemeral homes, active-turn leases, coordinator tool cache, 
     }
   });
 
-  it('B1 consumer paths: workerLifecycle.onWorkerClosed, createHostInterruptNotifyHandler, Kernel actor.kill (idle) & RetentionGc idle worker close evict execd persistent homes', async () => {
+  it('B1 consumer paths: workerLifecycle.onWorkerClosed, createHostInterruptNotifyHandler, Kernel actor.kill (idle) while RetentionGc keeps resumable idle homes', async () => {
     // 1. Direct PersistentWorkerLifecycleManager.closeWorker fires onWorkerClosed unless skipOnWorkerClosed: true
     const closedCalls: Array<{ actorId: string; reason: string }> = [];
     const mgr = new PersistentWorkerLifecycleManager({
@@ -1748,7 +1748,7 @@ describe('one-shot ephemeral homes, active-turn leases, coordinator tool cache, 
 
     // 3. E2E KernelServer + ExecdDaemon:
     //    (a) actor.kill on an IDLE worker evicts its persistent delegate home in execd
-    //    (b) idle sweep (RetentionGc idle worker close -> IdleProjectSweeper.onActorClosed) evicts its persistent delegate home in execd
+    //    (b) idle sweep retains the resumable worker and its persistent delegate home
     const tmpDir = mkTmp('leaf-i2680-b1-kernel-execd-');
     const homesRoot = path.join(tmpDir, 'del-homes');
     const tracesDir = path.join(tmpDir, 'traces');
@@ -1776,9 +1776,9 @@ describe('one-shot ephemeral homes, active-turn leases, coordinator tool cache, 
     const kernel = new KernelServer(kdb, {
       socketPath: kernelSock,
       tracesDir,
-      execdSockPath: execdSock,
+      execdSockPath: execd.socketPath,
       execdAuthToken: '',
-      env: { ...cleanEnv, LEAF_EXECD_SOCK: execdSock },
+      env: { ...cleanEnv, LEAF_EXECD_SOCK: execd.socketPath },
     });
     const kClient = new KernelClient(kernelSock);
 
@@ -1830,7 +1830,7 @@ describe('one-shot ephemeral homes, active-turn leases, coordinator tool cache, 
         'B1: Kernel actor.kill on idle worker must notify execd with terminal:true and evict persistent home',
       );
 
-      // (b) Aged idle worker closed via RetentionGc (`idle sweep`)
+      // (b) Aged idle worker remains resumable via RetentionGc (`idle sweep`)
       const idleSweepHome = await prepareSeededHome({
         mode: 'persistent',
         persistentRootDir: homesRoot,
@@ -1841,18 +1841,18 @@ describe('one-shot ephemeral homes, active-turn leases, coordinator tool cache, 
       await idleSweepHome.cleanup();
       assert.equal(fs.existsSync(idleSweepHome.homeDir), true);
 
-      const agedTs = Date.now() - 10 * 86_400_000; // 10 days old -> matches RetentionGc idle worker close
+      const agedTs = Date.now() - 10 * 86_400_000; // Legacy age must not close a resumable idle worker.
       kdb.raw.prepare(
         `INSERT INTO actors (id, kind, name, status, model, work_dir, updated_at) VALUES (?, 'worker', ?, 'idle', 'delegate:agy', ?, ?)`,
       ).run('del-idle-sweep', 'del-idle-sweep', workDir, agedTs);
 
       await kernel.timers.sweepIdleProjects();
       const row = kdb.raw.prepare(`SELECT status FROM actors WHERE id = ?`).get('del-idle-sweep') as { status: string };
-      assert.equal(row.status, 'closed', 'RetentionGc sweep_idle must close aged idle worker');
+      assert.equal(row.status, 'idle', 'RetentionGc sweep_idle must retain aged idle worker identity');
       assert.equal(
-        await waitUntilGone(idleSweepHome.homeDir),
+        fs.existsSync(idleSweepHome.homeDir),
         true,
-        'B1: RetentionGc IdleProjectSweeper.onActorClosed must notify execd with terminal:true and evict persistent home',
+        'B1: RetentionGc must not evict a resumable idle worker home',
       );
     } finally {
       await kClient.close();

@@ -31,6 +31,13 @@ const CONVERSATION_SUMMARIES_FILES = [
   'conversation_summaries.db-shm',
 ] as const;
 const PROTECTED_KINDS = new Set(['root', 'project']);
+// A proven legacy idle close still owns its native session.
+function protectedActorStatusSql(db: DatabaseSync): string {
+  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'idle_worker_archives'").get()
+    ? "CASE WHEN status = 'closed' AND EXISTS (SELECT 1 FROM idle_worker_archives WHERE actor_id = actors.id) THEN 'idle' ELSE status END AS status"
+    : 'status';
+}
+
 const TERMINAL_STATUSES = new Set(['closed', 'exited', 'killed']);
 
 export interface AgyHomeCandidate {
@@ -287,7 +294,7 @@ export function loadStateDbSnapshot(
   try {
     db.exec('PRAGMA query_only = ON;');
     const rows = db
-      .prepare(`SELECT id, kind, status, work_dir FROM actors`)
+      .prepare(`SELECT id, kind, ${protectedActorStatusSql(db)}, work_dir FROM actors`)
       .all() as Array<{ id: string; kind: string; status: string; work_dir: string | null }>;
 
     for (const row of rows) {
@@ -339,7 +346,7 @@ export function recheckActorStateReadOnly(
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 10_000 });
     db.exec('PRAGMA query_only = ON;');
     const actorRow = db
-      .prepare(`SELECT status FROM actors WHERE id = ? LIMIT 1`)
+      .prepare(`SELECT ${protectedActorStatusSql(db)} FROM actors WHERE id = ? LIMIT 1`)
       .get(actorId) as { status?: string | null } | undefined;
     const status = typeof actorRow?.status === 'string' ? actorRow.status : null;
 

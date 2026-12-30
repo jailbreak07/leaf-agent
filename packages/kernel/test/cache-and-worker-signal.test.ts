@@ -7,9 +7,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import { openKernelDb, RetentionGc } from '../src/index.ts';
 import {
-  DEFAULT_COMPLETED_ISSUE_WORKER_TTL_MS,
-  DEFAULT_IDLE_WORKER_TTL_MS,
-  DEFAULT_UNBOUND_MULTITURN_WORKER_TTL_MS,
 } from '../src/store/retention-gc-config.ts';
 import { evaluateFrictionDigest } from '../src/protocol/handlers/friction-digest.ts';
 import {
@@ -76,7 +73,7 @@ function makeBenchTmpDir(prefix: string): string {
   }
 }
 
-describe('TEMP mutation tracker, 20k live-turn <15ms budget, 1h worker GC & views>100k precision', () => {
+describe('TEMP mutation tracker, 20k live-turn <15ms budget, idle worker retention & views>100k precision', () => {
   it('verifies all 10+ mutation cases in syncMessagesMetaRowCache with zero main schema changes', () => {
     const dir = makeTmpDir('i3613-mut-matrix-');
     const dbPath = path.join(dir, 'state.db');
@@ -467,10 +464,7 @@ describe('TEMP mutation tracker, 20k live-turn <15ms budget, 1h worker GC & view
     );
   });
 
-  it('tightens completed-issue idle worker GC default to 1h and filters completed idle workers from largeActiveViews & activeViewsGt100k', async () => {
-    assert.equal(DEFAULT_COMPLETED_ISSUE_WORKER_TTL_MS, 3_600_000, 'completed-issue worker TTL default must be 1h');
-    assert.equal(DEFAULT_IDLE_WORKER_TTL_MS, 6 * 3_600_000, 'open/one-shot idle worker TTL stays 6h');
-    assert.equal(DEFAULT_UNBOUND_MULTITURN_WORKER_TTL_MS, 12 * 3_600_000, 'unbound multi-turn worker TTL stays 12h');
+  it('retains workers and filters completed idle workers from largeActiveViews & activeViewsGt100k', async () => {
 
     const dir = makeTmpDir('i3613-gc-and-views-');
     const db = openKernelDb(path.join(dir, 'state.db'));
@@ -499,9 +493,9 @@ describe('TEMP mutation tracker, 20k live-turn <15ms budget, 1h worker GC & view
       insIssue.run('I-DOING', 1004, 'Doing', 'doing', now - 120 * minMs, now - 10 * minMs);
 
       // Should be EXCLUDED from largeActiveViews & activeViewsGt100k:
-      // 1) idle worker bound to done issue (45m -> preserved by 1h GC, excluded from views>100k!)
+      // 1) idle worker bound to done issue (45m, excluded from views>100k)
       insActor.run('w-done-45m', 'worker', 'W45', 'proj-1', 'proj-1', 'idle', 'I-DONE-45M', now - 45 * minMs);
-      // 2) idle worker bound to done issue (65m -> reaped by 1h GC, excluded from views>100k!) + drained inbox + fired wait
+      // 2) idle worker bound to done issue (65m) remains resumable and is excluded from views>100k
       insActor.run('w-done-65m', 'worker', 'W65', 'proj-1', 'proj-1', 'idle', 'I-DONE-65M', now - 65 * minMs);
       db.raw
         .prepare(`INSERT INTO inbox (target_actor_id, sender_id, kind, payload, deliver_at, drained_at, created_at) VALUES ('w-done-65m', 'proj-1', 'message', '{}', ?, ?, ?)`)
@@ -509,7 +503,7 @@ describe('TEMP mutation tracker, 20k live-turn <15ms budget, 1h worker GC & view
       db.raw
         .prepare(`INSERT INTO actor_waits (id, actor_id, wait_kind, until_at, status, created_at, fired_at) VALUES ('wt-fired', 'w-done-65m', 'until', ?, 'fired', ?, ?)`)
         .run(now - 66 * minMs, now - 70 * minMs, now - 66 * minMs);
-      // 3) idle worker bound to cancelled issue (65m -> reaped by 1h GC, excluded from views>100k!)
+      // 3) idle worker bound to cancelled issue (65m) remains resumable and is excluded from views>100k
       insActor.run('w-cancel-65m', 'worker', 'WC65', 'proj-1', 'proj-1', 'idle', 'I-CANCEL-65M', now - 65 * minMs);
 
       // Should STAY INCLUDED in largeActiveViews & activeViewsGt100k:
@@ -558,15 +552,14 @@ describe('TEMP mutation tracker, 20k live-turn <15ms budget, 1h worker GC & view
         (err: Error & { code?: string }) => err.code === 'FORBIDDEN',
       );
 
-      // Now run RetentionGc with default options -> 1h TTL closes w-done-65m, w-cancel-65m, and worktree-less w-unbound (65m), preserves w-done-45m (<1h)!
       const gc = new RetentionGc(db);
       const gcRes = gc.reapIdleWorkersInTx(now);
-      assert.deepEqual(gcRes.closedWorkerIds.sort(), ['w-cancel-65m', 'w-done-65m', 'w-unbound']);
+      assert.deepEqual(gcRes.closedWorkerIds, []);
       const getStatus = (id: string) =>
         (db.raw.prepare(`SELECT status FROM actors WHERE id = ?`).get(id) as { status: string }).status;
       assert.equal(getStatus('w-done-45m'), 'idle', '45m < 1h prompt-cache warmth window preserved');
-      assert.equal(getStatus('w-done-65m'), 'closed', '65m > 1h completed-issue worker closed');
-      assert.equal(getStatus('w-cancel-65m'), 'closed', '65m > 1h cancelled-issue worker closed');
+      assert.equal(getStatus('w-done-65m'), 'idle');
+      assert.equal(getStatus('w-cancel-65m'), 'idle');
       assert.equal(getStatus('w-done-inbox'), 'idle', 'worker with undrained inbox protected');
       assert.equal(getStatus('w-done-wait'), 'idle', 'worker with waiting wait protected');
 

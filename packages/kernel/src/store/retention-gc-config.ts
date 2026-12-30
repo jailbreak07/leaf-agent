@@ -25,6 +25,8 @@ export const DEFAULT_INACTIVE_VIEW_ENTRIES_RETENTION_MS = 14 * 24 * 60 * 60 * 10
 export const DEFAULT_INACTIVE_VIEW_ENTRIES_BATCH_LIMIT = 500;
 export const DEFAULT_INACTIVE_VIEW_ENTRIES_MAX_BATCHES_PER_CYCLE = 8;
 
+// Kept as compatibility knobs for callers that still pass the pre-revivability
+// idle-GC settings. Idle workers are no longer closed from these values.
 export const DEFAULT_COMPLETED_ISSUE_WORKER_TTL_MS = 1 * 60 * 60 * 1000;
 export const DEFAULT_IDLE_WORKER_TTL_MS = 6 * 60 * 60 * 1000;
 export const DEFAULT_WORKTREELESS_IDLE_WORKER_TTL_MS = 1 * 60 * 60 * 1000;
@@ -62,9 +64,13 @@ export interface RetentionGcOptions {
   inactiveViewEntriesRetentionMs?: number;
   inactiveViewEntriesBatchLimit?: number;
   inactiveViewEntriesMaxBatchesPerCycle?: number;
+  /** @deprecated Retained for API compatibility. Idle workers remain resumable. */
   completedIssueWorkerTtlMs?: number;
+  /** @deprecated Retained for API compatibility. Idle workers remain resumable. */
   idleWorkerTtlMs?: number;
+  /** @deprecated Retained for API compatibility. Idle workers remain resumable. */
   worktreelessIdleWorkerTtlMs?: number;
+  /** @deprecated Retained for API compatibility. Idle workers remain resumable. */
   unboundMultiTurnWorkerTtlMs?: number;
   heldWorkerTtlMs?: number;
   heldMissingWorkDirWorkerTtlMs?: number;
@@ -115,6 +121,7 @@ export interface RetentionGcRunResult {
   boundaryBatchesPruned: number;
   inactiveViewEntriesPruned: number;
   terminalActiveViewsDeactivated: number;
+  /** Always zero. Idle workers are retained and never closed by retention GC. */
   idleWorkersClosed: number;
   heldWorkersClosed: number;
   terminalWorkersDeleted: number;
@@ -176,6 +183,8 @@ export function resolveRetentionGcOptions(opts: RetentionGcOptions = {}): Resolv
     inactiveViewEntriesRetentionMs: pos(opts.inactiveViewEntriesRetentionMs, 'LEAF_GC_INACTIVE_VIEW_ENTRIES_RETENTION_MS', DEFAULT_INACTIVE_VIEW_ENTRIES_RETENTION_MS),
     inactiveViewEntriesBatchLimit: pos(opts.inactiveViewEntriesBatchLimit, 'LEAF_GC_INACTIVE_VIEW_ENTRIES_BATCH_LIMIT', DEFAULT_INACTIVE_VIEW_ENTRIES_BATCH_LIMIT),
     inactiveViewEntriesMaxBatchesPerCycle: pos(opts.inactiveViewEntriesMaxBatchesPerCycle, 'LEAF_GC_INACTIVE_VIEW_ENTRIES_MAX_BATCHES_PER_CYCLE', DEFAULT_INACTIVE_VIEW_ENTRIES_MAX_BATCHES_PER_CYCLE),
+    // These values are resolved for callers that inspect the old options shape,
+    // but are intentionally not consulted by RetentionGc.reapIdleWorkersInTx.
     completedIssueWorkerTtlMs: pos(opts.completedIssueWorkerTtlMs, 'LEAF_GC_COMPLETED_ISSUE_WORKER_TTL_MS', DEFAULT_COMPLETED_ISSUE_WORKER_TTL_MS),
     idleWorkerTtlMs: pos(opts.idleWorkerTtlMs, 'LEAF_GC_IDLE_WORKER_TTL_MS', DEFAULT_IDLE_WORKER_TTL_MS),
     worktreelessIdleWorkerTtlMs: pos(opts.worktreelessIdleWorkerTtlMs, 'LEAF_GC_WORKTREELESS_IDLE_WORKER_TTL_MS', DEFAULT_WORKTREELESS_IDLE_WORKER_TTL_MS),
@@ -248,18 +257,6 @@ export function getMinRetainedSyncSeq(rawDb: DatabaseSync): number {
 
 export type RetentionGcStatements = ReturnType<typeof prepareRetentionGcStatements>;
 
-const WORKER_HAS_ACTIVE_WORKTREE_SQL = `(
-  a.workspace_json IS NOT NULL
-  AND json_valid(a.workspace_json) = 1
-  AND (
-    json_extract(a.workspace_json, '$.kind') = 'worktree'
-    OR (
-      json_extract(a.workspace_json, '$.kind') IS NULL
-      AND COALESCE(TRIM(CAST(json_extract(a.workspace_json, '$.branch') AS TEXT)), '') != ''
-    )
-  )
-)`;
-
 const SHARED_WORKER_REAP_GUARDS_SQL = `
   AND NOT EXISTS (SELECT 1 FROM actors c WHERE c.parent_id = a.id AND c.status NOT IN ('exited', 'killed', 'closed'))
   AND NOT EXISTS (SELECT 1 FROM worktree_leases wl WHERE wl.actor_id = a.id AND wl.status IN ('active', 'waiting_node'))
@@ -283,23 +280,9 @@ const WORKER_REAP_GUARDS_SQL = `
   AND NOT EXISTS (SELECT 1 FROM actor_waits w WHERE w.status = 'waiting' AND w.actor_id = a.id)
 `;
 
-// Idle workers without an active worktree branch must not linger forever on open/unassigned issues,
-// while workers holding an unmerged worktree (`kind = 'worktree'`), direct open-issue ownership, active waits,
-// unread inbox or active children remain strictly protected.
-const IDLE_WORKER_REAP_GUARDS_SQL = `
-  AND NOT EXISTS (
-    SELECT 1 FROM issues i
-    WHERE i.status NOT IN ('done', 'cancelled')
-      AND (i.assignee_id = a.id)
-  )
-  AND NOT ${WORKER_HAS_ACTIVE_WORKTREE_SQL}
-  ${SHARED_WORKER_REAP_GUARDS_SQL}
-  AND NOT EXISTS (SELECT 1 FROM inbox ib WHERE ib.target_actor_id = a.id AND ib.drained_at IS NULL)
-  AND NOT EXISTS (SELECT 1 FROM actor_waits w WHERE w.status = 'waiting' AND w.actor_id = a.id)
-`;
-
 const STALE_HELD_WORKERS_WHERE_SQL = `
   WHERE a.kind = 'worker' AND a.id != 'root' AND a.status = 'held'
+    AND json_extract(a.workspace_json, '$.detachedHead') IS NULL
     ${HELD_WORKER_REAP_GUARDS_SQL}
     AND (
       a.updated_at < ?
@@ -317,6 +300,7 @@ export const TERMINAL_ACTORS_WITH_ACTIVE_VIEWS_SQL = `
   CROSS JOIN actors a ON a.id = v.actor_id
   WHERE v.active = 1 AND v.entry_id >= ''
     AND a.status IN ('closed', 'killed', 'exited')
+    AND NOT EXISTS (SELECT 1 FROM idle_worker_archives WHERE actor_id = a.id)
   GROUP BY +v.actor_id
   LIMIT ?
 `;
@@ -581,6 +565,10 @@ export function prepareRetentionGcStatements(db: KernelDb) {
           AND ${prunableInbox}
           ${openOwnerRequestProtectionSql}
           ${protectRunningTakes}
+          AND NOT EXISTS (
+            SELECT 1 FROM view_entries v WHERE v.active = 1
+              AND v.entry_id = 'inbox:' || inbox.target_actor_id || ':' || inbox.seq
+          )
         ORDER BY drained_at, seq LIMIT ?
       )
     `),
@@ -608,54 +596,6 @@ export function prepareRetentionGcStatements(db: KernelDb) {
     `),
     stmtDeactivateActorViewEntries: db.raw.prepare(`
       UPDATE view_entries SET active = 0, updated_at = ? WHERE actor_id = ? AND active = 1
-    `),
-    stmtIdleOneShotWorkers: db.raw.prepare(`
-      SELECT a.id, a.name, a.parent_id, a.project_id, a.model, a.work_dir
-      FROM actors a
-      WHERE a.kind = 'worker' AND a.id != 'root' AND a.status = 'idle'
-        ${IDLE_WORKER_REAP_GUARDS_SQL}
-        AND NOT EXISTS (
-          SELECT 1 FROM issues ri
-          WHERE (ri.assignee_id = a.id OR ri.id = a.issue_id)
-            AND ri.status IN ('done', 'cancelled')
-            AND ri.updated_at >= ?
-        )
-        AND (
-          (
-            a.issue_id IS NOT NULL
-            AND EXISTS (SELECT 1 FROM issues ci WHERE ci.id = a.issue_id AND ci.status IN ('done', 'cancelled') AND ci.updated_at < ?)
-            AND a.updated_at < ?
-            AND (a.updated_at < ? OR NOT EXISTS (SELECT 1 FROM actor_waits wt WHERE wt.status = 'waiting' AND wt.wait_kind = 'agent' AND wt.target_id = a.id))
-          )
-          OR (
-            a.updated_at < ?
-            AND NOT EXISTS (SELECT 1 FROM actor_waits wt WHERE wt.status = 'waiting' AND wt.wait_kind = 'agent' AND wt.target_id = a.id)
-          )
-          OR (
-            (a.issue_id IS NULL OR NOT EXISTS (SELECT 1 FROM issues mi WHERE mi.id = a.issue_id))
-            AND (
-              a.updated_at < ?
-              OR (a.updated_at < ? AND (SELECT COUNT(DISTINCT m.turn_id) FROM messages_meta m WHERE m.actor_id = a.id AND m.turn_id IS NOT NULL) <= 1)
-            )
-          )
-          OR (
-            a.issue_id IS NOT NULL
-            AND EXISTS (
-              SELECT 1 FROM issues oi
-              WHERE oi.id = a.issue_id AND oi.status NOT IN ('done', 'cancelled')
-                AND COALESCE(oi.assignee_id, '') != a.id
-            )
-            AND a.updated_at < ?
-            AND NOT EXISTS (SELECT 1 FROM actor_waits wt WHERE wt.status = 'waiting' AND wt.wait_kind = 'agent' AND wt.target_id = a.id)
-          )
-        )
-      ORDER BY a.updated_at ASC LIMIT ?
-    `),
-    stmtCloseIdleWorker: db.raw.prepare(`
-      UPDATE actors
-      SET status = 'closed',
-          updated_at = MIN(?, MAX(updated_at, ?))
-      WHERE id = ? AND kind = 'worker' AND status = 'idle'
     `),
     stmtStaleHeldWorkers: db.raw.prepare(`
       SELECT a.id, a.name, a.parent_id, a.project_id, a.model, a.work_dir, a.hold_reason, a.updated_at
@@ -685,6 +625,7 @@ export function prepareRetentionGcStatements(db: KernelDb) {
     stmtOldTerminalWorkers: db.raw.prepare(`
       SELECT a.id FROM actors a
       WHERE a.kind = 'worker' AND a.id != 'root' AND a.status IN ('exited', 'killed', 'closed') AND a.updated_at < ?
+        AND NOT EXISTS (SELECT 1 FROM idle_worker_archives WHERE actor_id = a.id)
         ${WORKER_REAP_GUARDS_SQL}
       ORDER BY a.updated_at ASC LIMIT ?
     `),

@@ -210,7 +210,7 @@ function parseWorkspaceInfo(rawJson: string | null | undefined): {
   if (!parsed) return { branch: null, hasActiveWorktree: false };
   const branch =
     typeof parsed.branch === 'string' && parsed.branch.trim() ? parsed.branch.trim() : null;
-  const isWorktreeKind = parsed.kind === 'worktree';
+  const isWorktreeKind = parsed.kind === 'worktree' && !parsed.detachedHead;
   const isLegacyBranch = parsed.kind === undefined && branch !== null;
   const hasActiveWorktree = isWorktreeKind || isLegacyBranch;
   return { branch: hasActiveWorktree ? branch : null, hasActiveWorktree };
@@ -597,7 +597,7 @@ export function buildWorldSnapshotWithDigest(
                  AND workspace_json IS NOT NULL
                  AND json_valid(workspace_json)
                  AND (
-                   json_extract(workspace_json, '$.kind') = 'worktree'
+                   (json_extract(workspace_json, '$.kind') = 'worktree' AND json_extract(workspace_json, '$.detachedHead') IS NULL)
                    OR (
                      json_extract(workspace_json, '$.kind') IS NULL
                      AND typeof(json_extract(workspace_json, '$.branch')) = 'text'

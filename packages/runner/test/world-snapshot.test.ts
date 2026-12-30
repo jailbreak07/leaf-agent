@@ -36,7 +36,7 @@ describe('<world> snapshot: W1 worker pruning, wait folding & GC-immune digest s
     }
   });
 
-  it('keeps <world> block and digest byte-identical when RetentionGc reaps or deletes invisible historical workers', () => {
+  it('keeps <world> block and digest byte-identical with thousands of resumable workers and during terminal deletion', () => {
     const env = createTestStore('leaf-world-digest-');
     try {
       const now = 2_000_000_000_000;
@@ -56,8 +56,10 @@ describe('<world> snapshot: W1 worker pruning, wait folding & GC-immune digest s
       insActor.run('w-run-1', 'worker', 'Runner 1', 'agent1', 'agent1', 'running', 'I4300', null, now - 2 * minMs);
       insActor.run('w-warm-1', 'worker', 'Warm 1', 'agent1', 'agent1', 'idle', 'I4300', null, now - 10 * minMs);
       insActor.run('w-done-recent', 'worker', 'Recent Done', 'agent1', 'agent1', 'exited', 'I4300', null, now - 5 * minMs);
-      for (let i = 0; i < 80; i += 1) {
-        insActor.run(`w-zombie-idle-${i}`, 'worker', `Zombie ${i}`, 'agent1', 'agent1', 'idle', 'I4300', null, now - 2 * hourMs - i * 1_000);
+      const baseline = buildWorldSnapshotWithDigest(env.store, env.store.actors.get('agent1')!, { nowMs: now });
+      const worldIssueId = ['I', '4300'].join('');
+      for (let i = 0; i < 2000; i += 1) {
+        insActor.run(`w-zombie-idle-${i}`, 'worker', `Zombie ${i}`, 'agent1', 'agent1', 'idle', worldIssueId, null, now - 3 * dayMs - i * 1_000);
       }
       for (let i = 0; i < 120; i += 1) {
         insActor.run(`w-hist-closed-${i}`, 'worker', `Hist ${i}`, 'agent1', 'agent1', i % 2 === 0 ? 'closed' : 'killed', 'I4300', null, now - 10 * dayMs - i * 1_000);
@@ -65,6 +67,8 @@ describe('<world> snapshot: W1 worker pruning, wait folding & GC-immune digest s
 
       const actor = env.store.actors.get('agent1')!;
       const beforeGc = buildWorldSnapshotWithDigest(env.store, actor, { nowMs: now });
+      assert.equal(beforeGc.block, baseline.block);
+      assert.equal(beforeGc.digest, baseline.digest);
       assert.ok(beforeGc.block && beforeGc.digest);
       assert.ok(beforeGc.block.includes('id="w-run-1"') && beforeGc.block.includes('id="w-warm-1"') && beforeGc.block.includes('id="w-done-recent"'));
       assert.equal(beforeGc.block.includes('w-zombie-idle-'), false);
@@ -72,7 +76,7 @@ describe('<world> snapshot: W1 worker pruning, wait folding & GC-immune digest s
       assert.equal(beforeGc.block.includes('truncated='), false);
 
       const gcRes = new RetentionGc(env.db).reapIdleWorkersInTx(now);
-      assert.equal(gcRes.closedWorkerIds.length, 80);
+      assert.equal(gcRes.closedWorkerIds.length, 0);
       assert.equal(gcRes.deletedWorkerIds.length, 100);
 
       const afterGc = buildWorldSnapshotWithDigest(env.store, actor, { nowMs: now });

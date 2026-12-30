@@ -193,7 +193,8 @@ export function execActorResume(
   const actorId = resolveControlTargetActorId(ctx, rawActorId);
   const existing = actorId
     ? (ctx.db.raw
-        .prepare('SELECT id, kind, status, hold_reason, status_line, work_dir FROM actors WHERE id = ?')
+        .prepare(`SELECT id, kind, status, hold_reason, status_line, work_dir,
+          json_extract(workspace_json, '$.detachedHead') AS detached_head FROM actors WHERE id = ?`)
         .get(actorId) as
         | {
             id: string;
@@ -202,6 +203,7 @@ export function execActorResume(
             hold_reason: string | null;
             status_line: string | null;
             work_dir: string | null;
+            detached_head: string | null;
           }
         | undefined)
     : undefined;
@@ -213,7 +215,7 @@ export function execActorResume(
     );
   }
   const rawWorkDir = typeof existing.work_dir === 'string' ? existing.work_dir.trim() : '';
-  if (rawWorkDir.length > 0 && !hasActiveRemoteWorktreeLease(ctx.db.raw, actorId)) {
+  if (rawWorkDir.length > 0 && !existing.detached_head && !hasActiveRemoteWorktreeLease(ctx.db.raw, actorId)) {
     const probe = probeWorkDir(rawWorkDir);
     if (probe.state === 'missing') {
       const isMissing = probe.reason === 'missing';

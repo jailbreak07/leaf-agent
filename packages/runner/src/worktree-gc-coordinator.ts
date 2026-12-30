@@ -337,6 +337,22 @@ export async function collectAuthoritativeActiveWorktrees(deps: {
     actors.push(actor);
   }
   if (db && !deps.initial) {
+    // The active-only RPC excludes legacy GC-closed workers. Keep their
+    // paths and branches protected until a direct post restores them.
+    try {
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='idle_worker_archives'").get()) {
+        for (const row of db.prepare(`SELECT a.id, work_dir, workspace_json FROM idle_worker_archives p
+          JOIN actors a ON a.id = p.actor_id WHERE a.status = 'closed'`).all()) {
+          actors.push({ id: String(row.id), status: 'idle', workDir: row.work_dir as string | null,
+            workspace: row.workspace_json ? JSON.parse(String(row.workspace_json)) : null });
+        }
+      }
+    } catch {
+      // Archive rows are an optional compatibility aid for legacy kernels. A
+      // busy or pre-migration local store must not turn a valid actor.list
+      // response into an actor-list failure. Lease protection below remains
+      // authoritative and fails closed if its query is unavailable.
+    }
     try {
       const rows = db.prepare(
         `SELECT DISTINCT json_extract(workspace_json, '$.repo') AS repo FROM actors
@@ -417,7 +433,7 @@ export async function collectAuthoritativeActiveWorktrees(deps: {
 export interface WorktreeGcCoordinatorOptions {
   readonly client: Pick<BoundaryClient, 'request'>;
   readonly store?: Pick<ReadOnlyLocalStore, 'db'> | null;
-  readonly execdClient: Pick<ExecdClient, 'pruneWorktrees'> & Partial<Pick<ExecdClient, 'socketPath'>>;
+  readonly execdClient: Pick<ExecdClient, 'pruneWorktrees'> & Partial<Pick<ExecdClient, 'socketPath' | 'bgActive'>>;
   readonly runnerId: string;
   readonly dbPath?: string;
   readonly lockPath?: string;
@@ -520,6 +536,7 @@ export function startWorktreeGcCoordinator(
   });
   const emit = opts.emit ?? (() => {});
 
+  let afterId = '';
   let stopped = false;
   let inFlight = false;
   let activeRunPromise: Promise<WorktreeGcPassResult> | null = null;
@@ -569,6 +586,20 @@ export function startWorktreeGcCoordinator(
           const minAgeMs = override?.minAgeMs ?? opts.minAgeMs;
           const dryRun = override?.dryRun ?? opts.dryRun;
 
+          let detached = 0;
+          const db = opts.store?.db;
+          if (!dryRun && db?.location() && opts.execdClient.bgActive) {
+            const { detachFinishedWorktrees } = await import('./resumable-worktree.ts');
+            const result = await detachFinishedWorktrees({
+              db, client: opts.client, execd: { bgActive: opts.execdClient.bgActive.bind(opts.execdClient) },
+              env, roots: [...(baseDir ? [baseDir] : []), ...(extraBaseDirs ?? [])],
+              cutoff: Date.now() - Math.max(0, minAgeMs ?? 60 * 60_000), afterId,
+              onError: (actorId, reason) => emit({ event: `${eventPrefix}.worktree_detach_skipped`, actorId, reason }),
+            });
+            afterId = result.afterId;
+            detached = result.detached;
+          }
+
           const report = await pruneWithLiveRechecks(opts, snapshot, {
             ...(snapshot.sourceRepos.length > 0 ? { sourceRepos: snapshot.sourceRepos } : {}),
             ...(baseDir !== undefined ? { baseDir } : {}),
@@ -587,6 +618,7 @@ export function startWorktreeGcCoordinator(
             actorCount: snapshot.actorCount,
             leaseCount: snapshot.leaseCount,
             scanned: report.scanned,
+            detached,
             pruned: report.pruned.length,
             archived: report.archived.length,
             prunedBranches: report.prunedBranches?.length ?? 0,

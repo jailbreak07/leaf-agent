@@ -4,7 +4,7 @@
 // - Layer 3a: expired `boundary_batches` (>7d TTL, always retaining recent & latest batch per actor)
 // - Layer 3b: expired inactive `view_entries` (`active = 0`, >14d TTL, NEVER touches `active = 1`)
 // - Layer 3c: terminal actor orphaned `view_entries` (`active = 1` -> `0` + trace unpin)
-// - Layer 4a: 1-turn idle one-shot worker auto-close & old terminal worker auto-reap (NEVER touches root/project/active)
+// - Layer 4a: expired holds and old terminal workers only. Idle workers keep their identity and view.
 
 import fs from 'node:fs';
 import type { StatementSync } from 'node:sqlite';
@@ -630,39 +630,6 @@ export class RetentionGc {
     const closedHeldWorkerIds: string[] = [];
     const deletedWorkerIds: string[] = [];
 
-    const completedIssueCutoff = now - this.opts.completedIssueWorkerTtlMs;
-    const idleCutoff = now - this.opts.idleWorkerTtlMs;
-    const worktreelessIdleCutoff = now - this.opts.worktreelessIdleWorkerTtlMs;
-    const unboundMultiTurnCutoff = now - this.opts.unboundMultiTurnWorkerTtlMs;
-    const idleCloseFloorTs = now - Math.min(Math.floor(this.opts.terminalWorkerTtlMs / 2), 60 * 60 * 1000);
-    const idleCandidates = this.stmts.stmtIdleOneShotWorkers.all(
-      completedIssueCutoff,
-      completedIssueCutoff,
-      completedIssueCutoff,
-      idleCutoff,
-      worktreelessIdleCutoff,
-      unboundMultiTurnCutoff,
-      idleCutoff,
-      unboundMultiTurnCutoff,
-      this.opts.workerBatchLimit,
-    ) as Array<{
-      id: string;
-      name: string;
-      parent_id: string | null;
-      project_id: string | null;
-      model: string | null;
-      work_dir: string | null;
-    }>;
-
-    for (const w of idleCandidates) {
-      if (isActorActive?.(w.id)) continue;
-      if (Number(this.stmts.stmtCloseIdleWorker.run(now, idleCloseFloorTs, w.id).changes ?? 0) > 0) {
-        closedWorkerIds.push(w.id);
-        this.resolveIncomingAgentWaitsInTx(w.id, now, onActorClosed);
-        this.emitClosedWorkerSyncAction(w, now);
-      }
-    }
-
     const { heldCandidates, hasMetaRow, heldCutoff, heldMissingWorkDirCutoff, batchLimit } =
       this.selectHeldWorkerCandidates(now);
 
@@ -864,7 +831,7 @@ export class RetentionGc {
       boundaryBatchesPruned,
       inactiveViewEntriesPruned,
       terminalActiveViewsDeactivated,
-      idleWorkersClosed: workerRes.closedWorkerIds.length - workerRes.closedHeldWorkerIds.length,
+      idleWorkersClosed: 0,
       heldWorkersClosed: workerRes.closedHeldWorkerIds.length,
       terminalWorkersDeleted: workerRes.deletedWorkerIds.length,
       closedWorkerIds: workerRes.closedWorkerIds,

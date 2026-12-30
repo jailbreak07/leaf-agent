@@ -233,7 +233,26 @@ export function assembleCompactHandoff(
       return fallbackTrimmed ? expand(boundary, fallbackTrimmed) : null;
     }
 
-    const activeEntries = store.view.entries(actorId, true);
+    let activeEntries = store.view.entries(actorId, true);
+    // Old terminal sweeps deactivated the entire window. The compact commit
+    // records keep IDs in view order. Never infer keeps from note sources or
+    // reactivate every earlier message. In particular, don't undo a deliberate
+    // drop from a still-active window.
+    if (boundary && !activeEntries.some(e => e.entryId === boundary)) {
+      const msg = store.messages.get(boundary);
+      if (msg?.actorId === actorId && msg.kind === 'compact' && Array.isArray(msg.meta?.keptIds)) {
+        const rows = store.view.entries(actorId, false);
+        const byId = new Map(rows.map(row => [row.entryId, row]));
+        const compact = byId.get(boundary);
+        if (compact) {
+          const kept = msg.meta.keptIds.flatMap(id => {
+            const e = typeof id === 'string' ? byId.get(id) : undefined;
+            return e && e.position < compact.position ? [e] : [];
+          });
+          activeEntries = [...kept, compact];
+        }
+      }
+    }
     const boundaryIdx = boundary
       ? activeEntries.findIndex((e) => e.entryId === boundary)
       : activeEntries.findLastIndex((e) => e.entryKind === 'compact');

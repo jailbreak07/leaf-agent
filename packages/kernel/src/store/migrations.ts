@@ -1,5 +1,6 @@
 // Idempotent startup schema & FTS5 migrations for Kernel state.db (kept separate from db.ts).
 
+import { preserveIdleWorkerArchives } from './idle-worker-archive.ts';
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { UNREAD_CUTOVER_KEY } from '../../../store/src/index.ts';
@@ -72,6 +73,7 @@ export function reconcileCanonicalSchema(
   }
   ensureIndexes(raw, SCHEMA_DDL);
   ensureViews(raw, SCHEMA_DDL);
+  preserveIdleWorkerArchives(raw);
   raw.exec(`INSERT INTO message_issue_refs(message_id, issue_id)
     SELECT id, history_issue FROM messages_meta
     WHERE history_issue IS NOT NULL

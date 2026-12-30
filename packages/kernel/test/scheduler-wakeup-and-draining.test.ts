@@ -327,7 +327,7 @@ describe('Wait deduplication, GC deadlock breaking & zombie notification hygiene
     }
   });
 
-  it('breaks RetentionGc <-> actor_waits deadlock for completed idle workers while protecting active/self-waiting workers', async () => {
+  it('settles agent waits on normal completion and leaves unresolved waits alone during retention', async () => {
     const h = openTempKernelDb('leaf-sched-gc-wait-');
     const sockPath = path.join(h.dir, 'kernel.sock');
 
@@ -348,13 +348,13 @@ describe('Wait deduplication, GC deadlock breaking & zombie notification hygiene
       insMsg.run('m-self-1', 'w-self-wait', 't-self-1', now - 48 * hourMs);
       insWait.run('wait-own', 'w-self-wait', 'until', null, now + hourMs, 'self timer', now - 48 * hourMs);
 
-      const gc = new RetentionGc(h.db, { idleWorkerTtlMs: 24 * hourMs });
-      assert.deepEqual(gc.reapIdleWorkersInTx(now).closedWorkerIds, ['w-deadlocked']);
-      assert.equal((h.db.raw.prepare(`SELECT status FROM actors WHERE id = 'w-deadlocked'`).get() as { status: string }).status, 'closed');
+      const gc = new RetentionGc(h.db);
+      assert.deepEqual(gc.reapIdleWorkersInTx(now).closedWorkerIds, []);
+      assert.equal((h.db.raw.prepare(`SELECT status FROM actors WHERE id = 'w-deadlocked'`).get() as { status: string }).status, 'idle');
       assert.equal((h.db.raw.prepare(`SELECT status FROM actors WHERE id = 'w-self-wait'`).get() as { status: string }).status, 'idle');
       const waitAfterGc = h.db.raw.prepare(`SELECT status, fired_at FROM actor_waits WHERE id = 'wait-on-deadlocked'`).get() as { status: string; fired_at: number | null };
-      assert.equal(waitAfterGc.status, 'fired');
-      assert.equal(waitAfterGc.fired_at, now);
+      assert.equal(waitAfterGc.status, 'waiting');
+      assert.equal(waitAfterGc.fired_at, null);
 
       // 2. Live KernelServer flow: delegated worker finishes turn and returns to idle -> auto-fires parent wait
       const server = new KernelServer(h.db, { socketPath: sockPath, groupCommitMs: 1, idleSweepIntervalMs: 0 });
@@ -406,19 +406,17 @@ describe('Wait deduplication, GC deadlock breaking & zombie notification hygiene
         });
         assert.equal(queuedWait.status, 'waiting', 'queued worker with pending inbox must remain waiting');
 
-        // 3. Integrated IdleProjectSweeper -> RetentionGc -> onActorClosed -> wait.satisfied
+        // 3. Retention cannot fabricate a completion for an idle worker with no turns.
         const staleAt = Date.now() - 48 * hourMs;
         insActor.run('proj-gc-int', 'worker', 'proj-gc-int', null, 'proj-gc-int', 'idle', staleAt);
         insActor.run('w-gc-0turn', 'worker', 'w-gc-0turn', 'proj-gc-int', 'proj-gc-int', 'idle', staleAt);
         insWait.run('wait-gc-int', 'proj-gc-int', 'agent', 'w-gc-0turn', null, 'gc closed worker', staleAt);
 
         await server.timers.sweepIdleProjects(Date.now());
-        assert.equal((h.db.raw.prepare(`SELECT status FROM actors WHERE id = 'w-gc-0turn'`).get() as { status: string }).status, 'closed');
-        assert.equal((h.db.raw.prepare(`SELECT status FROM actor_waits WHERE id = 'wait-gc-int'`).get() as { status: string }).status, 'fired');
+        assert.equal((h.db.raw.prepare(`SELECT status FROM actors WHERE id = 'w-gc-0turn'`).get() as { status: string }).status, 'idle');
+        assert.equal((h.db.raw.prepare(`SELECT status FROM actor_waits WHERE id = 'wait-gc-int'`).get() as { status: string }).status, 'waiting');
         const gcSatInbox = h.db.raw.prepare(`SELECT kind, payload FROM inbox WHERE target_actor_id = 'proj-gc-int' AND kind = 'wait.satisfied'`).get() as { kind: string; payload: string } | undefined;
-        assert.ok(gcSatInbox);
-        assert.equal(JSON.parse(gcSatInbox!.payload).trigger, 'agent_exited');
-        assert.equal(JSON.parse(gcSatInbox!.payload).exitStatus, 'closed');
+        assert.equal(gcSatInbox, undefined);
       } finally {
         await client.close();
         await server.close();

@@ -460,6 +460,13 @@ export class PersistentWorkerLifecycleManager {
     }
   }
 
+  /** The caller has acquired a new Kernel turn and re-read the actor. */
+  reconcileAcquiredWorker(actorId: string, status: string): void {
+    const entry = this.workers.get(actorId);
+    if (entry?.state !== 'closed' || (status !== 'running' && status !== 'idle')) return;
+    this.workers.delete(actorId);
+  }
+
   beginTurn(actorId: string, opts: BeginTurnOptions): BeginTurnResult {
     const ts = opts.nowMs ?? this.now();
     const entry = this.ensureEntry(actorId, { nowMs: ts });
@@ -1145,13 +1152,13 @@ export class PersistentWorkerLifecycleManager {
 
       let worktreeArchived = false;
       const archiveHandler = opts.archiveAndRemoveWorktree ?? this.archiveAndRemoveWorktree;
-      if (archiveHandler && entry.worktreeRoot) {
+      if (this.workers.get(actorId) === entry && archiveHandler && entry.worktreeRoot) {
         await archiveHandler({
           actorId, worktreeRoot: entry.worktreeRoot, worktreeBranch: entry.worktreeBranch, reason: opts.reason, softArchive: true,
         });
         worktreeArchived = true;
       }
-      if (!opts.skipOnWorkerClosed && this.onWorkerClosed) {
+      if (this.workers.get(actorId) === entry && !opts.skipOnWorkerClosed && this.onWorkerClosed) {
         await Promise.resolve(this.onWorkerClosed({ actorId, reason: opts.reason })).catch(() => {});
       }
       return { stage: 'stage4_explicit_close', closed: true, reason: opts.reason, processClosed, worktreeArchived, record: snapshotWorkerEntry(entry) };

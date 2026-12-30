@@ -11,6 +11,8 @@ import {
   createExecdDaemon,
   createWorktreeDriver,
 } from '../../execd/src/index.ts';
+import { HostTurnExecutor } from '../src/host-turn-executor.ts';
+import { createTestKernel } from './helpers/kernel.ts';
 import { KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import {
   BoundaryClient,
@@ -298,4 +300,112 @@ describe('Terminal worktree lifecycle during WorktreeGcCoordinator scans', () =>
       await fsp.rm(tmp, { recursive: true, force: true });
     }
   });
+});
+
+it('detaches only finished clean merged workers and restores their exact checkout on a leased follow-up', async t => {
+  const k = await createTestKernel('leaf-rebind-', { idleSweepIntervalMs: 0 });
+  t.after(k.cleanup);
+  const repo = path.join(k.dir, 'repo');
+  const baseDir = path.join(k.dir, 'xwt');
+  const socketPath = path.join(k.dir, 'execd.sock');
+  const env = { LEAF_DATA_DIR: k.dir, LEAF_WORKTREE_BASE_DIR: baseDir };
+  const execd = createExecdDaemon({
+    socketPath, sandboxMode: 'local', worktreeGc: { baseDir }, worktreeGcIntervalMs: 0, log: () => {},
+  });
+  const execdClient = createExecdClient({ socketPath });
+  const events: unknown[] = [];
+  const gc = startWorktreeGcCoordinator({
+    runnerId: 'local', store: k.store, client: k.client, execdClient, intervalMs: 0, baseDir, env,
+    minAgeMs: 0, emit: e => events.push(e),
+  });
+  const id = 'w-rebind';
+  const branch = `leaf/${id}/head`;
+  const root = path.join(baseDir, id);
+  let calls = 0;
+  const host = await HostTurnExecutor.create({
+    dbPath: k.dbPath, tracesDir: k.tracesDir, socketPath: k.sockPath, env,
+    idleSweepIntervalMs: 0, workerId: 'local', provider: {
+      kind: 'mock', async generate() {
+        calls++;
+        assert.equal(await git(root, ['branch', '--show-current']), branch);
+        assert.equal(await fsp.readFile(path.join(root, 'README.md'), 'utf8'), 'merged');
+        return { text: 'done', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5 } };
+      },
+    },
+  });
+  try {
+    await execd.start();
+    await host.connect();
+    await initRealGitRepo(repo);
+    const driver = createWorktreeDriver('git', baseDir);
+    const baseOid = await git(repo, ['rev-parse', 'HEAD']);
+    await driver.create({ sourceDir: repo, id, branch });
+    const workspace = { kind: 'worktree' as const, id, repo, root, branch, writeScope: ['README.md'], baseOid };
+    await k.client.upsertActor({ id: 'root', kind: 'root', name: 'Root' });
+    const issue = await k.client.createIssue({ title: 'implementation' });
+    const other = await k.client.createIssue({ title: 'review' });
+    await k.client.upsertActor({ id, name: id, kind: 'worker', model: 'mock/leaf-agent', parentId: 'root',
+      workDir: root, workspace, issueId: issue.id });
+    const db = k.db.raw;
+    db.prepare("UPDATE issues SET status = 'done' WHERE id = ?").run(issue.id);
+    db.prepare('INSERT INTO actor_issues VALUES (?, ?, 1)').run(id, other.id);
+    const scan = async (dryRun = false) => {
+      events.length = 0;
+      const result = await gc.runOnce({ dryRun });
+      assert.equal(result.ran, true, JSON.stringify(events));
+      return fs.existsSync(root);
+    };
+    assert.equal(await scan(), true, 'secondary issue still open');
+    db.prepare("UPDATE issues SET status = 'cancelled' WHERE id = ?").run(other.id);
+    await fsp.writeFile(path.join(root, 'README.md'), 'merged');
+    assert.equal(await scan(), true, 'dirty');
+    await git(root, ['commit', '-am', 'worker change']);
+    assert.equal(await scan(), true, 'unmerged');
+    await git(repo, ['merge', '--ff-only', branch]);
+    const oid = await git(repo, ['rev-parse', 'HEAD']);
+    await fsp.writeFile(path.join(repo, 'README.md'), 'later');
+    await git(repo, ['commit', '-am', 'later change']);
+    await fsp.writeFile(path.join(root, 'scratch'), 'draft');
+    assert.equal(await scan(), true, 'untracked');
+    await fsp.unlink(path.join(root, 'scratch'));
+    await k.client.request({ op: 'worktree_lease.acquire', nodeId: 'local', actorId: id,
+      worktreePath: root, branch, leaseId: 'lease-protect' });
+    assert.equal(await scan(), true, 'active lease');
+    db.prepare("UPDATE worktree_leases SET status = 'waiting_node' WHERE actor_id = ?").run(id);
+    assert.equal(await scan(), true, 'waiting node lease');
+    db.prepare("UPDATE worktree_leases SET status = 'released' WHERE actor_id = ?").run(id);
+    assert.equal(await scan(true), true, 'dry run');
+    assert.equal(await scan(), false, JSON.stringify(events));
+    assert.equal(k.store.actors.get(id)?.status, 'idle');
+    assert.equal(JSON.parse(k.store.actors.get(id)!.detachedWorkspaceJson!).detachedHead, oid);
+    const followUp = async () => {
+      await k.client.postInbox({ senderId: 'root', targetActorId: id, kind: 'message', payload: { body: 'continue' } });
+      return (await host.executeTurn({ actorId: id, sessionId: 'worker-session' })).summary;
+    };
+    await host.workerLifecycle.closeWorker(id, { reason: 'actor_closed' });
+    const summary = await followUp();
+    assert.notEqual(host.workerLifecycle.get(id)?.state, 'closed');
+    assert.equal(summary.status, 'completed', summary.reason);
+    assert.equal(calls, 1);
+    assert.equal(k.store.actors.get(id)?.detachedWorkspaceJson, undefined);
+    assert.deepEqual(k.store.actors.get(id)?.workspace, workspace);
+    assert.equal(await git(root, ['rev-parse', 'HEAD']), oid);
+    assert.equal(await scan(), false, JSON.stringify(events));
+    await fsp.rename(repo, repo + '-moved');
+    const failure = await followUp();
+    assert.match(failure.reason ?? '', /Restore repository/);
+    assert.equal(k.store.actors.get(id)?.status, 'held');
+    assert.equal(calls, 1);
+    assert.equal(fs.existsSync(root), false);
+    await fsp.rename(repo + '-moved', repo);
+    await k.client.request({ op: 'actor.resume', actorId: id });
+    const retry = await host.executeTurn({ actorId: id, sessionId: 'worker-retry' });
+    assert.equal(retry.summary.status, 'completed', retry.summary.reason);
+    assert.equal(calls, 2);
+  } finally {
+    gc.stop();
+    await host.close();
+    await execdClient.close();
+    await execd.close();
+  }
 });

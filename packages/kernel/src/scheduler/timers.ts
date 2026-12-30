@@ -236,6 +236,8 @@ export class TimerScheduler {
       db, scheduler,
       {
         enqueueWrite: cb.enqueueWrite, postInboxInTx: cb.postInboxInTx,
+        // Retention only reports expired holds and physical deletion. Idle
+        // workers must never enter this terminal delegate teardown path.
         onActorClosed: (actorId, now, tx) => {
           this.onActorExited(actorId, 'closed', now, tx);
           if (opts.execdSockPath) {

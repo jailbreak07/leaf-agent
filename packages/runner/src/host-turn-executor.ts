@@ -528,6 +528,7 @@ export class HostTurnExecutor {
       for (const rec of this.workerLifecycle.list()) {
         if (rec.state === 'closed') continue;
         const actor = this.store.actors.get(rec.actorId);
+        if (actor?.status === 'closed' && this.store.actors.isIdleArchive(rec.actorId)) continue;
         if (!actor || actor.status === 'closed' || actor.status === 'killed') {
           await this.closeWorker(rec.actorId, !actor || actor.status === 'killed' ? 'actor_cancelled' : 'actor_closed').catch(() => {});
         } else if (actor.status === 'exited') {
@@ -544,7 +545,7 @@ export class HostTurnExecutor {
   async executeTurn(req: HostExecuteTurnInput): Promise<HostExecuteTurnResult> {
     const startedAt = Date.now();
     const actorRow = this.store.actors.get(req.actorId) ?? null;
-    if (actorRow && (actorRow.status === 'closed' || actorRow.status === 'killed')) {
+    if (actorRow && ((actorRow.status === 'closed' && !this.store.actors.isIdleArchive(req.actorId)) || actorRow.status === 'killed')) {
       await this.closeWorker(req.actorId, actorRow.status === 'killed' ? 'actor_cancelled' : 'actor_closed');
     } else if (actorRow?.kind === 'worker' && actorRow.status === 'exited') {
       await this.evictExitedWorker(req.actorId);
@@ -751,7 +752,7 @@ export class HostTurnExecutor {
         coordinatorWorkDir: actorRow && findOwningCoordinatorWorkDir(actorRow, this.store, this.env),
         actorWorkDir: taskCwd ?? requestedWorkDir,
         actorWorktreeRoot: taskCwd ?? requestedWorktreeRoot,
-        ...(actorRow?.workspace?.kind === 'worktree' && !requestedWorktreeOverride
+        ...(actorRow?.workspace?.kind === 'worktree' && (!requestedWorktreeOverride || requestedWorktreeOverride === actorRow.workspace.root)
           ? { writeScope: [...actorRow.workspace.writeScope] }
           : {}),
         deliverablesDir,
@@ -801,7 +802,7 @@ export class HostTurnExecutor {
       const settledActor = this.store.actors.get(req.actorId);
       if (settledActor?.kind === 'worker') {
         if (
-          (settledActor.status === 'closed' || settledActor.status === 'killed') &&
+          ((settledActor.status === 'closed' && !this.store.actors.isIdleArchive(req.actorId)) || settledActor.status === 'killed') &&
           this.workerLifecycle.get(req.actorId)?.state !== 'closed'
         ) {
           await this.closeWorker(req.actorId, settledActor.status === 'killed' ? 'actor_cancelled' : 'actor_closed').catch(() => {});

@@ -271,6 +271,8 @@ export class ReadOnlyLocalStore {
 
   readonly actors = {
     get: (actorId: string): ActorRecord | undefined => this.getActor(actorId),
+    isIdleArchive: (actorId: string): boolean => hasTable(this.db, 'idle_worker_archives') &&
+      Boolean(this.db.prepare('SELECT 1 FROM idle_worker_archives WHERE actor_id = ?').get(actorId)),
   };
 
   readonly memories = {

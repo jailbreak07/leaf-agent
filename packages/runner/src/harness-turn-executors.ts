@@ -339,7 +339,7 @@ export async function runAttemptWithSessionRecovery<T>(opts: SessionRecoveryLoop
     });
     opts.clearRetainedHandle(false);
   };
-  if (opts.shouldRetryWarmBusy?.(res)) {
+  if (opts.shouldRetryWarmBusy?.(res) && !opts.hasSideEffects(res, attempt1StartedAt)) {
     const preWarmRetry = opts.verifyPreDispatch?.();
     if (preWarmRetry && !preWarmRetry.ok) return makePreDispatchAbortLoopOutcome(res, preWarmRetry.reason);
     await evictPreservingSid();

@@ -1,3 +1,4 @@
+import { reviveIdleWorkerInTx } from '../../store/idle-worker-archive.ts';
 import {
   DISCOVERY_PROJECTS_KEY, readDiscoveryProjects,
   AUTOPILOT_ROUND_KEY,
@@ -229,12 +230,18 @@ function assertInboxLeaseInTx(
   return assertRunningTurnAttemptInTx(ctx.db.raw, leaseActorId, lease.turnId!, lease.leaseEpoch!).attemptId;
 }
 
-function assertInboxTargetActive(ctx: KernelHandlerContext, targetActorId: string): void {
+function assertInboxTargetActive(ctx: KernelHandlerContext, targetActorId: string, directPostAt?: number): void {
   if (targetActorId !== 'user') {
     const targetActor = ctx.stmts.stmtSelectActorStatus.get(targetActorId) as
       | { status: string }
       | undefined;
     if (targetActor && isTerminalActorStatus(targetActor.status)) {
+      if (directPostAt !== undefined && targetActor.status === 'closed' &&
+          !ctx.scheduler.getActiveTurn(targetActorId) && reviveIdleWorkerInTx(ctx.db.raw, targetActorId, directPostAt)) {
+        ctx.db.appendSyncAction('actor', targetActorId, 'upsert',
+          { id: targetActorId, status: 'idle', updatedAt: directPostAt }, directPostAt);
+        return;
+      }
       const err = new Error(
         `Cannot post inbox message to terminal actor ${targetActorId} (status=${targetActor.status})`,
       ) as Error & { code?: string; data?: unknown };
@@ -359,6 +366,7 @@ export function execInboxPost(
   preExtractedBodies?: ReadonlyMap<string, PreExtractedDeliverableBody | null>,
   preHashedFiles?: ReadonlyMap<string, string | null>,
   preCheckedLocalPaths?: ReadonlyMap<string, boolean>,
+  directInboxRequest = false,
 ): {
   inboxSeq: number;
   syncSeq: number;
@@ -872,7 +880,14 @@ export function execInboxPost(
   if (missingTarget) throw missingTarget;
   if (replyRoute === 'explicit') targetActorId = resolveInboxTargetActorId(ctx.stmts, msg.targetActorId, msg.senderId);
   if (!allowTerminal) {
-    if (replyRoute !== 'assignee') assertInboxTargetActive(ctx, targetActorId);
+    // Only a fresh, explicitly addressed post may revive an old idle archive.
+    // Receipt lookup and sender/lease checks above must finish first.
+    const direct = directInboxRequest && tx && wakeupReason === 'inbox' && msg.kind === 'message' &&
+      (msg.deliverAt === undefined || msg.deliverAt <= now) &&
+      msg.targetActorId.trim() === targetActorId && !preflight.length && !inspectedPayloadObj?.cc &&
+      !inspectedPayloadObj?.broadcast && !hasCallerSuppliedSchedule && !inspectedPayloadObj?.when &&
+      (!resolvedCaller || resolvedCaller.isRoot);
+    if (replyRoute !== 'assignee') assertInboxTargetActive(ctx, targetActorId, direct ? now : undefined);
     for (const id of preflight) assertInboxTargetActive(ctx, id);
   }
   const topExplicitSignal = parseOwnerSignalInput(msg.ownerSignal, 'inbox.post');

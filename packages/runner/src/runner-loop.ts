@@ -784,12 +784,27 @@ export async function runTurnLoop(config: RunnerLoopConfig): Promise<TurnSummary
     if (!actor) return makeSummary('failed', { reason: `actor_not_found: ${config.actorId}` });
     resolvedActorKind = actor.kind;
     if (actor.status === 'killed' || actor.status === 'closed') {
-      if (config.workerLifecycle?.get(config.actorId)) {
+      if (config.workerLifecycle?.get(config.actorId) &&
+          !(actor.status === 'closed' && store.actors.isIdleArchive(actor.id))) {
         await config.workerLifecycle
           .closeWorker(config.actorId, { reason: actor.status === 'killed' ? 'actor_cancelled' : 'actor_closed' })
           .catch(() => {});
       }
       return makeSummary('interrupted', { reason: `actor_${actor.status}` });
+    }
+
+    config.workerLifecycle?.reconcileAcquiredWorker(config.actorId, actor.status);
+
+    if (actor.detachedWorkspaceJson && lock.claimedInboxSeqs?.length !== 0) {
+      if (activeLeaseEpoch === undefined) return makeSummary('interrupted', { reason: 'missing_lease_epoch' });
+      // A process with the old cwd cannot be reused even at the same pathname.
+      await config.workerLifecycle?.evictSession(actor.id, { preserveSessionId: true });
+      const { restoreWorkerWorktree } = await import('./resumable-worktree.ts');
+      const reason = await restoreWorkerWorktree({
+        db: store.db, client, actorId: actor.id, turnId, leaseEpoch: activeLeaseEpoch,
+        workspaceJson: actor.detachedWorkspaceJson, override: config.worktreePath, env,
+      });
+      if (reason) return makeSummary('interrupted', { reason });
     }
 
     // 3. Reentrant idempotent repair of any half-written tool batch from a prior crashed turn
