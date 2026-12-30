@@ -312,6 +312,7 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 				const message = reason === "target-branch" ? "主代码仓当前不在目标分支，请先切回目标分支后再合并"
 					: reason === "dirty" ? (review.worktreeRemoved ? "主代码仓存在未提交改动，请先在主代码仓处理后再合并" : "目标分支或工作树存在未提交改动，请先处理后再合并")
 					: reason === "conflict" ? "与目标分支存在代码冲突，请点「引用验收」交由助手消解后再合并"
+					: reason === "signing" || reason === "identity" ? err.message
 					: reason === "constraint" ? "主代码仓正处于变基或合并过程中，请先完成或中止后再试"
 					: "目标分支存在冲突或未提交改动，请先在工作树中处理后再合并";
 				showToast({ tone: "danger", message });

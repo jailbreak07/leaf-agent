@@ -22,6 +22,7 @@ import {
 } from '../../../store/src/index.ts';
 import { sendError, sendJson } from '../auth.ts';
 import { isLoopbackAddress } from '../config.ts';
+import { deleteLandedBranch, inspectRemoval, removeWorktreeWithLockRetry } from './issue-diff-cleanup.ts';
 import { checkMergeConflictWithFiles, issueHistory, mergeReview } from './issue-diff-merge.ts';
 import { admitAuth, isAllowedLoopbackHostHeader, readJsonBody, type RouteContext, type RouteRequest } from './context.ts';
 import {
@@ -30,6 +31,7 @@ import {
   ISSUE_DIFF_MAX_PATCH_BYTES,
   ISSUE_DIFF_MAX_PATCH_LINES,
   ISSUE_DIFF_RAW_HEADER_BYTES,
+  REVIEW_STATUS_ARGS,
   decodeGitPathBytes,
   detachBufferSlice,
   enforcePatchLimits,
@@ -87,9 +89,6 @@ const ISSUE_DIFF_CONCURRENCY = 4;
 const OPAQUE_REVIEW_ID_RE = /^rev_[0-9a-f]{24}$/;
 const OPAQUE_FILE_ID_RE = /^file_[0-9a-f]{24}$/;
 
-const DISCARD_REMOVE_MAX_RETRIES = 4;
-const DISCARD_REMOVE_BASE_DELAY_MS = 25;
-const DISCARD_REMOVE_MAX_DELAY_MS = 250;
 const TERMINAL_ACTOR_STATUSES = new Set(['closed', 'killed', 'exited']);
 const IDLE_OR_TERMINAL_ACTOR_STATUSES = new Set(['idle', 'closed', 'killed', 'exited']);
 
@@ -106,7 +105,6 @@ type DiscardActorRow = DiscardWorktreeActorRow;
 
 interface DiscardActorUnbindPlan {
   actorId: string;
-  isPrimary: boolean;
   patch: { workDir: string | null; workspace: ActorWorkspaceBinding | null };
   rollbackPatch?: { workDir: string | null; workspace: ActorWorkspaceBinding | null };
 }
@@ -169,7 +167,6 @@ function inspectDiscardActorsAndLeases(
           };
       unbindPlans.push({
         actorId: row.id,
-        isPrimary: true,
         patch,
         rollbackPatch: {
           workDir: row.work_dir ?? null,
@@ -185,7 +182,6 @@ function inspectDiscardActorsAndLeases(
     }
     unbindPlans.push({
       actorId: row.id,
-      isPrimary: false,
       patch: isTerminal
         ? { workDir: null, workspace: null }
         : { workDir: snapshot.repoTopLevel, workspace: { kind: 'dir', root: snapshot.repoTopLevel } },
@@ -215,44 +211,27 @@ function inspectDiscardActorsAndLeases(
   return { ok: true, leasesToRelease, unbindPlans };
 }
 
-function isLinkedWorktreeLocked(worktreeReal: string): boolean {
-  try {
-    const dotGitPath = path.join(worktreeReal, '.git');
-    const st = fs.lstatSync(dotGitPath);
-    if (!st.isFile() || st.isSymbolicLink() || st.size > 4096) return false;
-    const raw = fs.readFileSync(dotGitPath, 'utf8').trim();
-    if (!raw.startsWith('gitdir:')) return false;
-    const gitDir = path.resolve(worktreeReal, raw.slice('gitdir:'.length).trim());
-    const lockStat = fs.lstatSync(path.join(gitDir, 'locked'));
-    return lockStat.isFile() && !lockStat.isSymbolicLink();
-  } catch {
-    return false;
+async function cleanupLandedBranch(ctx: RouteContext, review: VerifiedWorktreeTarget) {
+  const { actorId, branch, repoTopLevel } = review;
+  if (branch !== `leaf/${actorId}/head` || !ctx.bridge.patchActor) return;
+  const rows = queryDiscardWorktreeActorRows(ctx.store.db, actorId);
+  const owner = rows.find(row => row.id === actorId);
+  const workspace = parseActorWorkspaceBindingJson(owner?.workspace_json);
+  if (!owner || !workspace || workspace.kind === 'worktree' ||
+      workspace.retainedBranch?.branch !== branch || workspace.retainedBranch.repo !== repoTopLevel) return;
+  for (const row of rows) {
+    const ws = parseActorWorkspaceBindingJson(row.workspace_json);
+    const bindings = ws?.kind === 'worktree' ? [ws] : [row !== owner && ws?.retainedBranch, ws?.pendingCleanup];
+    if (bindings.some(binding => binding && binding.branch === branch &&
+        canonicalizePathBestEffort(binding.repo) === repoTopLevel)) return;
   }
-}
-
-async function removeWorktreeWithLockRetry(
-  repoTopLevel: string,
-  worktreeReal: string,
-): Promise<boolean> {
-  for (let attempt = 0; ; attempt += 1) {
-    const removed = await runSafeGit(
-      repoTopLevel,
-      ['worktree', 'remove', '--', worktreeReal],
-      { neutralizeDrivers: true },
-    );
-    if (removed.ok) return true;
-    if (
-      attempt >= DISCARD_REMOVE_MAX_RETRIES ||
-      removed.timedOut ||
-      !fs.existsSync(worktreeReal) ||
-      isLinkedWorktreeLocked(worktreeReal)
-    ) {
-      return false;
-    }
-    const ceiling = Math.min(DISCARD_REMOVE_MAX_DELAY_MS, DISCARD_REMOVE_BASE_DELAY_MS * 2 ** attempt);
-    const delayMs = Math.max(1, Math.min(DISCARD_REMOVE_MAX_DELAY_MS, Math.round(ceiling * (0.5 + Math.random() * 0.5))));
-    await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
-  }
+  if (queryActiveWorktreeLeases(ctx.store.db, Date.now()).some(lease => lease.branch === branch)) return;
+  if (!await deleteLandedBranch(review)) return;
+  // Do not overwrite a new binding acquired during the Git operation.
+  const current = queryDiscardWorktreeActorRows(ctx.store.db, actorId).find(row => row.id === actorId);
+  if (current?.workspace_json !== owner.workspace_json || current?.work_dir !== owner.work_dir) return;
+  const { retainedBranch: _, ...remaining } = workspace;
+  await ctx.bridge.patchActor(actorId, { workDir: owner.work_dir, workspace: remaining });
 }
 
 async function discardWorktree(
@@ -262,12 +241,12 @@ async function discardWorktree(
   // Align dirty detection with GET /diff (do not treat .gitignore-ignored files such as
   // materialized .env* / node_modules as uncommitted source edits), while still blocking
   // staged, unstaged, untracked source files, and dirty submodules.
-  const status = await runSafeGit(activeSnapshot.worktreeReal, [
-    'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=none',
-  ]);
+  const status = await runSafeGit(activeSnapshot.worktreeReal, REVIEW_STATUS_ARGS);
   if (!status.ok || status.stdout.length || status.truncatedBytes) {
     return 'busy';
   }
+  const removal = await inspectRemoval(activeSnapshot.worktreeReal, activeSnapshot.repoCommonDir);
+  if (!removal) return 'failed';
   const guard = inspectDiscardActorsAndLeases(ctx, activeSnapshot);
   if (!guard.ok) {
     return 'busy';
@@ -298,17 +277,13 @@ async function discardWorktree(
     return 'failed';
   }
 
-  const ok = await removeWorktreeWithLockRetry(activeSnapshot.repoTopLevel, activeSnapshot.worktreeReal);
-  if (!ok) {
-    if (fs.existsSync(activeSnapshot.worktreeReal)) {
-      for (const plan of appliedPlans) {
-        if (plan.rollbackPatch) {
-          await ctx.bridge.patchActor(plan.actorId, plan.rollbackPatch).catch(() => {});
-        }
-      }
-    }
-    return 'failed';
-  }
+  // From the first removal attempt onward, even a surviving directory may
+  // have lost files. Never rebind actors to it, including on cleanup failure.
+  const ok = await removeWorktreeWithLockRetry(
+    activeSnapshot.repoTopLevel, activeSnapshot.worktreeReal, activeSnapshot.head, removal,
+  );
+  if (!ok) return 'failed';
+  await cleanupLandedBranch(ctx, activeSnapshot).catch(() => {});
   return 'removed';
 }
 
@@ -1219,6 +1194,7 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
           if (mergeResult.reason === 'conflict' && mergeResult.conflictFiles?.length) mergeConflictFiles = mergeResult.conflictFiles;
           return mergeResult.reason;
         }
+        if (snapshot.worktreeRemoved) await cleanupLandedBranch(ctx, mergeTarget).catch(() => {});
         if (!action.cleanup || !snapshot.worktreeReal) return 'merged';
         try {
           const actor = queryIssueWorktreeActors(ctx, existing.id, existing.assignee_id).find(a => a.id === snapshot.actorId);
@@ -1232,6 +1208,8 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
         }
       }).catch(() => 'constraint' as const);
       const mergeFailureMessages: Record<string, string> = {
+        signing: '合并失败：当前仓库开启了 Git 提交签名，但后台无法完成免交互签名。请先在终端解锁签名密钥，或在终端手动合并。',
+        identity: '合并失败：检测到不完整的 Git 身份配置（需同时配置 user.name 与 user.email）。请在终端补齐后再试。',
         'target-branch': '合入未执行：主代码目录当前不在目标主分支，为保护你正在处理的分支未改动本地代码。',
         dirty: '合入未执行：主代码目录有未保存或未提交的本地修改，为保护你的改动未执行合入。',
         conflict: '合入失败：与主分支最新改动存在同位置代码冲突，请让助手先同步主分支并解冲突后再试。',

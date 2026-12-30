@@ -14,6 +14,9 @@ import {
 import { maskSecretText } from '../deliverables/paths.ts';
 
 export const ISSUE_DIFF_GIT_TIMEOUT_MS = 3_000;
+export const REVIEW_STATUS_ARGS = [
+  'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=none',
+] as const;
 export const ISSUE_DIFF_MAX_FILES = 500;
 export const ISSUE_DIFF_MAX_PATCH_BYTES = 256 * 1024;
 export const ISSUE_DIFF_MAX_PATCH_LINES = 2_000;
