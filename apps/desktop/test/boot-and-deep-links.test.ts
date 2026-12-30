@@ -13,6 +13,7 @@ import {
   DEEP_LINK_EVENT_CHANNEL,
   createInvokeHostBridge,
 } from '../../../packages/platform/src/desktop-contracts/invoke-bridge.ts';
+import { reapProcessTree } from '../../../packages/platform/src/index.ts';
 import { isDesktopDeepLinkList, isDesktopDeepLinkPayload } from '../../../packages/platform/src/desktop-contracts/validate.ts';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -34,8 +35,16 @@ function makeIsolatedLeafUpEnv(rootDir: string): NodeJS.ProcessEnv {
 
   if (process.platform === 'win32') {
     const systemRoot = process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows';
+    // This fixture runs with --runners 0 and never executes a user CLI. Passing the
+    // desktop host's full PATH here makes every concurrently started Node process
+    // rebuild and scan dozens of Windows install directories before it can bind its
+    // named pipe. Keep only Node and System32 on the cold-start critical path.
+    const nodeDir = path.win32.dirname(process.execPath);
+    const minimalPath = [nodeDir, path.win32.join(systemRoot, 'System32')]
+      .filter((entry, index, entries) => entry && entries.indexOf(entry) === index)
+      .join(';');
     return {
-      PATH: process.env.PATH || path.win32.join(systemRoot, 'System32'),
+      PATH: minimalPath,
       PATHEXT: process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD',
       SystemRoot: systemRoot,
       ...(process.env.ComSpec ? { ComSpec: process.env.ComSpec } : {}),
@@ -51,6 +60,16 @@ function makeIsolatedLeafUpEnv(rootDir: string): NodeJS.ProcessEnv {
       LEAF_DATA_DIR: dataDir,
       LEAF_STATE_DB: path.join(dataDir, 'state.db'),
       LEAF_TRACES_DIR: path.join(dataDir, 'traces'),
+      // No runner or CLI catalog is used by this lock-contention fixture. Avoid
+      // login-shell/PowerShell and system-directory discovery while other desktop
+      // test files are cold-starting in parallel.
+      LEAF_SKIP_SHELL_ENV_HYDRATION: '1',
+      LEAF_SKIP_CLI_AUTH_PROBE: '1',
+      LEAF_SCAN_SKIP_SYSTEM_DIRS: '1',
+      // Pin both spellings so Windows named-pipe hashing is deterministic and
+      // cannot fall back to an ambient instance's endpoint.
+      LEAF_KERNEL_SOCK: sockPath,
+      LEAF_KERNEL_SOCKET: sockPath,
     };
   }
 
@@ -72,12 +91,17 @@ function makeIsolatedLeafUpEnv(rootDir: string): NodeJS.ProcessEnv {
 
 async function waitForLeafReadyLine(
   child: ChildProcess,
-  timeoutMs = 15_000,
+  timeoutMs = 45_000,
 ): Promise<{ event: string; gateway?: { url?: string } }> {
   return new Promise((resolve, reject) => {
     const stderrChunks: string[] = [];
+    const stdoutLines: string[] = [];
     const timer = setTimeout(() => {
-      reject(new Error(`Timed out waiting for leaf.ready; stderr=${stderrChunks.join('')}`));
+      reject(new Error(
+        `Timed out waiting for leaf.ready after ${timeoutMs}ms; ` +
+        `child={pid=${child.pid ?? 'unknown'}, exitCode=${child.exitCode}, signal=${child.signalCode}, killed=${child.killed}}; ` +
+        `stdout=${stdoutLines.join('\\n')}; stderr=${stderrChunks.join('')}`,
+      ));
     }, timeoutMs);
 
     child.stderr?.setEncoding('utf8');
@@ -99,12 +123,14 @@ async function waitForLeafReadyLine(
       cleanup();
       reject(
         new Error(
-          `First leaf up exited prematurely (code=${code}, sig=${sig}): ${stderrChunks.join('')}`,
+          `First leaf up exited prematurely (code=${code}, sig=${sig}); ` +
+          `stdout=${stdoutLines.join('\\n')}; stderr=${stderrChunks.join('')}`,
         ),
       );
     });
 
     rl.on('line', (line) => {
+      stdoutLines.push(line);
       const trimmed = line.trim();
       if (!trimmed.startsWith('{')) return;
       try {
@@ -178,7 +204,15 @@ describe('Desktop cold-start classification when terminal `leaf up` already hold
 
     t.after(async () => {
       if (first.exitCode === null && first.signalCode === null) {
-        first.kill('SIGTERM');
+        try {
+          first.kill('SIGTERM');
+        } catch {
+          // The child can exit between the state check and signal delivery.
+        }
+        // SIGTERM on Windows targets only the Node parent. Reap the complete
+        // process tree as well so a future multi-process cold-start cannot be
+        // blocked by an orphaned kernel/gateway handle from this fixture.
+        reapProcessTree(first.pid, { detached: false, graceMs: 250 });
         await new Promise<void>((resolve) => {
           const killTimer = setTimeout(() => {
             try {
