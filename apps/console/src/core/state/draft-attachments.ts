@@ -9,10 +9,11 @@ export interface DraftAttachment { id: string; kind: "image" | "file"; name: str
 type DraftAttachmentInput = Partial<DraftAttachment> & { uploading?: unknown };
 
 const ATT_PREFIX = "leaf:draft-att:"; export const RETRY_PREFIX = "leaf:draft-retry:";
-const mem = new Map<string, DraftAttachment[]>(), subs = new Map<string, Set<(next: DraftAttachment[]) => void>>(), resetSubs = new Set<() => void>(), restoredSeqByKey = new Map<string, Map<string, number>>();
+const mem = new Map<string, DraftAttachment[]>(), subs = new Map<string, Set<(next: DraftAttachment[]) => void>>(), resetSubs = new Set<() => void>(), suspendSubs = new Set<() => void>(), restoredSeqByKey = new Map<string, Map<string, number>>();
 export { dropPendingDraftCmid }; export const cancellingDraftCmids = new Set<string>();
 export let draftResetEpoch = 0;
 export const onWorkspaceDraftsReset = (fn: () => void) => { resetSubs.add(fn); return () => { resetSubs.delete(fn); }; };
+export const onWorkspaceDraftsSuspend = (fn: () => void) => { suspendSubs.add(fn); return () => { suspendSubs.delete(fn); }; };
 const notify = (k: string, v: DraftAttachment[]) => { for (const fn of subs.get(k) ?? []) fn([...v]); };
 let listening = false;
 function pruneRestoredSeq(k: string, current: readonly DraftAttachment[]): void {
@@ -30,7 +31,8 @@ export function resetWorkspaceDrafts(clearStorage: boolean) {
 }
 export function suspendWorkspaceDrafts() {
 	for (const pending of [...undoScheduler.getPending()]) undoScheduler.cancel(pending.id);
-	cancelAllUploads(); flushDraftPersistence(); resetDraftMemory(); mem.clear();
+	for (const fn of [...suspendSubs]) fn();
+	cancelAllUploads(); flushDraftPersistence(); resetDraftMemory({ preserveMemoryDrafts: true });
 	for (const key of subs.keys()) notify(key, readRaw(key));
 }
 export function hasPersistedWorkspaceDrafts(): boolean {

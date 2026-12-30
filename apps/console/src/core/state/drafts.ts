@@ -27,8 +27,8 @@ function cancelDraftPersistence(key: string) {
 	return pending;
 }
 
-export function resetDraftMemory() {
-	memoryScrubbedDrafts.clear(); memoryFallbackDrafts.clear();
+export function resetDraftMemory(opts?: { preserveMemoryDrafts?: boolean }) {
+	if (!opts?.preserveMemoryDrafts) { memoryScrubbedDrafts.clear(); memoryFallbackDrafts.clear(); }
 	for (const key of draftStateCache.keys()) cancelDraftPersistence(key);
 	for (const key of new Set([...draftVersions.keys(), ...draftListeners.keys()])) bumpDraftVersion(key);
 	for (const key of draftListeners.keys()) notifyDraftListeners(key, readDraftState(key));

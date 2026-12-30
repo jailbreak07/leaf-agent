@@ -148,3 +148,30 @@ it.each([
 		return new Response("proxy error", { status });
 	})).rejects.toThrow(message);
 });
+
+it("parses Retry-After on HTTP 429 for >=512 KiB XHR uploads", async () => {
+	let retryAfterValue = "17";
+	class Mock429Xhr {
+		status = 429;
+		responseText = JSON.stringify({ code: "RATE_LIMITED", error: "Too many requests" });
+		withCredentials = false;
+		upload = { onprogress: null as ((ev: { lengthComputable: boolean; loaded: number }) => void) | null };
+		onload: (() => void) | null = null;
+		onerror: (() => void) | null = null;
+		onabort: (() => void) | null = null;
+		open() {}
+		setRequestHeader() {}
+		getResponseHeader(name: string) { return name.toLowerCase() === "retry-after" ? retryAfterValue : null; }
+		abort() {}
+		send() { queueMicrotask(() => this.onload?.()); }
+	}
+	// Plain non-mock fetch so canUseProgressXhr() exercises uploadWithProgressXhr
+	vi.stubGlobal("fetch", async () => new Response("unused", { status: 200 }));
+	vi.stubGlobal("XMLHttpRequest", Mock429Xhr);
+
+	const bigFile = new File([new Uint8Array(600 * 1024)], "archive.bin", { type: "application/octet-stream" });
+	await expect(uploadComposerFile(bigFile)).rejects.toThrow("文件上传过于频繁，请 17 秒后重试");
+
+	retryAfterValue = new Date(Date.now() + 9_400).toUTCString();
+	await expect(uploadComposerFile(bigFile)).rejects.toThrow(/文件上传过于频繁，请 (?:9|10) 秒后重试/);
+});
