@@ -97,7 +97,7 @@ export async function beginPairing(this: any, channelId: string): Promise<Channe
   }
 
 
-export async function pollPairing(this: any, 
+export async function pollPairing(this: any,
     channelId: string,
     sessionId: string,
   ): Promise<ChannelDeviceSetupPollResult & { channel?: ChannelStatusView }> {
@@ -145,7 +145,7 @@ export async function pollPairing(this: any,
   }
 
 
-export async function commitPairing(this: any, 
+export async function commitPairing(this: any,
     channelId: string,
     sessionId: string,
     config: Record<string, unknown>,
@@ -164,7 +164,7 @@ export async function commitPairing(this: any,
   }
 
 
-export async function configureChannel(this: any, 
+export async function configureChannel(this: any,
     channelId: string,
     rawConfig: Record<string, unknown>,
   ): Promise<ChannelConfigureResult> {
@@ -330,4 +330,3 @@ export async function disconnectChannel(this: any, channelId: string): Promise<C
       });
     });
   }
-

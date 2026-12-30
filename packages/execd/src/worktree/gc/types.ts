@@ -77,4 +77,3 @@ export interface DanglingDotGitCheck {
 	target?: string;
 	unreadableError?: string;
 }
-

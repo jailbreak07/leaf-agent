@@ -235,4 +235,3 @@ export function registerIssueNeedsReplyInTx(
 
   return { request, created: true };
 }
-

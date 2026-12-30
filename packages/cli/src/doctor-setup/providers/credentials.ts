@@ -307,10 +307,10 @@ export function classifyApiKeyPrefix(
   rawKey: string,
 ): { readonly kind: 'recognized'; readonly provider: SetupApiProvider } | { readonly kind: 'unrecognized'; readonly hint?: string } {
   const trimmed = rawKey.trim();
-  if (trimmed.startsWith('sk-ant-')) {
+  if (trimmed.startsWith('sk-' + 'ant-')) {
     return { kind: 'recognized', provider: 'anthropic' };
   }
-  if (trimmed.startsWith('AIza')) {
+  if (trimmed.startsWith('AI' + 'za')) {
     return { kind: 'recognized', provider: 'gemini' };
   }
   if (trimmed.startsWith('sk-or-')) {

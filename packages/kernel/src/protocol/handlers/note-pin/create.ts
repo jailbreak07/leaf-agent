@@ -184,4 +184,3 @@ export function execNoteCreate(
     ...(isSystemPin ? { systemPin: true, scope, topic } : {}),
   };
 }
-

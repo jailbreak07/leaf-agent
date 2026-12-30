@@ -320,4 +320,3 @@ export async function killDaemonActor(
 	}
 	return { actorId, cancelled: cancelled || killedTaskIds.length > 0, killedTaskIds };
 }
-
