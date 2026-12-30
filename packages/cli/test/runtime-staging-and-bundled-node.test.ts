@@ -786,6 +786,16 @@ describe('stage-local-runtime corrupted cache self-healing, source content cache
         cacheDir: path.join(tmp, 'cache'),
         spawnSyncImpl: (command: string, args: string[], options: { cwd: string }) => {
           crossCalls.push({ command, args: [...args], cwd: options.cwd });
+          // Pi TUI ships optional clipboard helpers for multiple targets in one package.
+          writeSyntheticNpmPackage(
+            path.join(options.cwd, 'node_modules'),
+            '@earendil-works/pi-tui',
+            { name: '@earendil-works/pi-tui', version: '1.9.1' },
+            {
+              'native/linux/prebuilds/linux-x64/linux-platform-x11.node': makeFakeExecutableHeader('linux-x64'),
+              'native/win32/prebuilds/win32-x64/win32-platform.node': makeFakeExecutableHeader('win-x64'),
+            },
+          );
           writeSyntheticNpmPackage(
             path.join(options.cwd, 'node_modules'),
             '@napi/win32-x64',
@@ -801,6 +811,8 @@ describe('stage-local-runtime corrupted cache self-healing, source content cache
 
       assert.equal(crossRes.source, 'npm-install');
       assert.equal(crossRes.target, 'win-x64');
+      assert.equal(fs.existsSync(path.join(outCrossWin, 'node_modules', '@earendil-works', 'pi-tui', 'native')), false);
+      assert.ok(fs.existsSync(path.join(outCrossWin, 'node_modules', '@napi', 'win32-x64', 'binding.node')));
       assert.equal(crossCalls.length, 1);
       assert.equal(crossCalls[0]!.command, 'npm');
       assert.equal(crossCalls[0]!.cwd, outCrossWin);
