@@ -72,7 +72,7 @@ export function createTestRouteContext(opts: CreateTestRouteContextOptions): Rou
     startedAt: opts.startedAt ?? Date.now(),
     settingsOverlay: opts.settingsOverlay ?? new Map<string, unknown>(),
     activeSseCloseFns: opts.activeSseCloseFns ?? new Set<() => void>(),
-    ...(opts.env !== undefined ? { env: opts.env } : {}),
+    env: opts.env !== undefined ? opts.env : configEnv,
     ...(opts.settingsStore !== undefined ? { settingsStore: opts.settingsStore } : {}),
     ...(opts.runCliOnboardingAction !== undefined
       ? { runCliOnboardingAction: opts.runCliOnboardingAction }

@@ -1,7 +1,10 @@
 import { jsonRes, makeWebhookEvent as makeBaseWebhookEvent, testAdapterContext, waitFor } from './helpers.ts';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import type { ImInboundMessage } from '../../gateway/src/index.ts';
 import {
@@ -475,6 +478,7 @@ describe('adapter-feishu: reactions, PATCH card physical layer, and inbound <300
   });
 
   it('fires EYES ack reaction immediately before slow attachment and quoted parent downloads complete, and revokes on abort', async () => {
+    const tmpAttachmentsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-feishu-ack-att-'));
     const reactionFired = Promise.withResolvers<void>();
     const releaseDownload = Promise.withResolvers<void>();
     let downloadStarted = false;
@@ -487,6 +491,7 @@ describe('adapter-feishu: reactions, PATCH card physical layer, and inbound <300
       verificationToken: 'vtok_test',
       ownerOpenId: 'ou_owner_01',
       ackReactionEmoji: 'EYES',
+      attachmentsDir: tmpAttachmentsDir,
       fetchImpl: async (input, init) => {
         const url = String(input);
         if (url.includes('/tenant_access_token/')) {
@@ -535,6 +540,7 @@ describe('adapter-feishu: reactions, PATCH card physical layer, and inbound <300
     } finally {
       releaseDownload.resolve();
       await adapter.stop();
+      fs.rmSync(tmpAttachmentsDir, { recursive: true, force: true });
     }
   });
 });

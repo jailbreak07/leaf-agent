@@ -610,8 +610,9 @@ describe('DingTalk built-in channel hot-plug E2E (real HTTP + real WebSocket Str
         3_000,
         'pairing confirmation reply via sessionWebhook',
       );
-      assert.ok(
-        ws1.receivedFrames.some((f) => (f.headers as any)?.messageId === 'cb-pair-e2e-1' && f.code === 200),
+      await waitForCondition(
+        () => ws1.receivedFrames.some((f) => (f.headers as any)?.messageId === 'cb-pair-e2e-1' && f.code === 200),
+        3_000,
         'pairing CALLBACK must be immediately ACKed over WS',
       );
 

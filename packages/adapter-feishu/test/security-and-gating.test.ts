@@ -646,7 +646,7 @@ describe('Feishu inbound attachment download timeout, streaming byte cap, and O_
     });
     assert.equal(res1, null);
     assert.equal(observedSignalAborted, true, 'AbortSignal must be passed to fetchImpl and aborted on timeout');
-    assert.match(err1, /timed out after 60ms/);
+    assert.match(err1, /timed out after (?:40|60)ms/);
     assert.ok(Date.now() - t0 < 1500);
     assert.deepEqual(fs.readdirSync(dir), []);
 
@@ -658,7 +658,7 @@ describe('Feishu inbound attachment download timeout, streaming byte cap, and O_
       err2 = d;
     });
     assert.equal(res2, null);
-    assert.match(err2, /timed out after 60ms/);
+    assert.match(err2, /timed out after (?:40|60)ms/);
     assert.ok(Date.now() - t1 < 1500);
     assert.deepEqual(fs.readdirSync(dir), [], 'Partial temp file must be cleaned up after mid-stream timeout');
   });

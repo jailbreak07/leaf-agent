@@ -12,8 +12,10 @@ import {
   type RemoteWorkerSessionState,
   type WorkspaceStore,
 } from '../../node/src/index.ts';
-import { resetLiveActorContextTelemetryMemoryForTests } from '../../platform/src/index.ts';
-import { queryActorObservation } from '../../store/src/index.ts';
+import {
+  queryActorObservation,
+  resetLiveActorContextTelemetryMemoryForTests,
+} from '../../store/src/index.ts';
 import { GatewayRoStore } from '../src/ro-store.ts';
 import { createMockBridge } from './helpers/bridge.ts';
 import { makeTmpEnv } from './helpers/tmp.ts';

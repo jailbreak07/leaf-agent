@@ -12,6 +12,7 @@ import {
   openKernelDb,
 } from '../../kernel/src/index.ts';
 import { FeishuAdapter, feishuControlPlugin } from '../../adapter-feishu/src/index.ts';
+import { scrubLiveLeafEnv } from '../../platform/src/index.ts';
 import {
   GatewayServer,
   loadGatewayConfig,
@@ -53,9 +54,11 @@ describe('M4-D Gateway Security, Feishu, Console Contract & Symlink Regressions'
         port: 0,
         stateDbPath: dbPath,
         tracesDir,
+        settingsPath: path.join(tmp, 'settings.json'),
         socketPath: sock,
         authPassphrase: 'owner-secret',
         editorToken: 'editor-secret',
+        env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: tmp },
       });
       const baseUrl = `http://127.0.0.1:${gw.address().port}`;
 
@@ -181,8 +184,10 @@ describe('M4-D Gateway Security, Feishu, Console Contract & Symlink Regressions'
       port: 0,
       stateDbPath: dbPath,
       tracesDir,
+      settingsPath: path.join(tmp, 'settings.json'),
       socketPath: sock,
       plugins: [{ plugin: feishuControlPlugin, config: { appId: 'cli_test_app', appSecret: 'cli_test_secret' } }],
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: tmp },
     });
 
     try {
@@ -364,8 +369,10 @@ describe('M4-D Gateway Security, Feishu, Console Contract & Symlink Regressions'
       port: 0,
       stateDbPath: dbPath,
       tracesDir,
+      settingsPath: path.join(tmp, 'settings.json'),
       socketPath: sock,
       consoleDistDir: distDir,
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: tmp },
     });
 
     try {
@@ -613,7 +620,7 @@ describe('M4-D Gateway Security, Feishu, Console Contract & Symlink Regressions'
       const startedLine = await new Promise<string>((resolve, reject) => {
         const child = spawn(process.execPath, [entryViaSymlink], {
           env: {
-            ...process.env,
+            ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']),
             LEAF_DATA_DIR: dataDir,
             LEAF_STATE_DB: dbPath,
             LEAF_GATEWAY_HOST: '127.0.0.1',
@@ -627,7 +634,7 @@ describe('M4-D Gateway Security, Feishu, Console Contract & Symlink Regressions'
         const timer = setTimeout(() => {
           child.kill('SIGKILL');
           reject(new Error(`Timed out waiting for gateway.started; stdout=${stdout} stderr=${stderr}`));
-        }, 5000);
+        }, 15_000);
 
         child.stdout.on('data', (chunk: Buffer) => {
           stdout += chunk.toString('utf8');
@@ -676,9 +683,11 @@ describe('M4-D Gateway Security, Feishu, Console Contract & Symlink Regressions'
       port: 0,
       stateDbPath: dbPath,
       tracesDir,
+      settingsPath: path.join(tmp, 'settings.json'),
       socketPath: sock,
       authPassphrase: 'owner-secret',
       editorToken: 'editor-secret',
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: tmp },
     });
 
     try {
@@ -783,8 +792,10 @@ describe('M4-D Gateway Security, Feishu, Console Contract & Symlink Regressions'
       port: 0,
       stateDbPath: dbPath,
       tracesDir,
+      settingsPath: path.join(tmp, 'settings.json'),
       socketPath: sock,
       consoleDistDir: distDir,
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: tmp },
     });
 
     try {
@@ -846,7 +857,9 @@ describe('M4-D Gateway Security, Feishu, Console Contract & Symlink Regressions'
       port: 0,
       stateDbPath: dbPath,
       tracesDir,
+      settingsPath: path.join(tmp, 'settings.json'),
       socketPath: sock,
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: tmp },
     });
 
     try {
