@@ -256,23 +256,6 @@ export function ColdStartOnboardingWizard(props: ColdStartOnboardingWizardProps 
 							<label htmlFor={workspaceInputId} className="ldk-workspace-bar-label">
 								工作目录
 							</label>
-							<input
-								id={workspaceInputId}
-								type="text"
-								className="ldk-input ldk-workspace-inline-input"
-								data-workspace-input=""
-								value={workspaceDir}
-								disabled={verifying}
-								onFocus={() => setWorkspaceEditorOpen(true)}
-								onChange={(e) => {
-									if (verifying) return;
-									workspaceDirtyRef.current = true;
-									setWorkspaceDir(e.target.value);
-									if (submitError) setSubmitError(null);
-								}}
-								placeholder={workspacePathPlaceholder(hostPlatform)}
-								aria-invalid={!effectiveWorkspaceValid || undefined}
-							/>
 							{effectiveWorkspaceValid && pathValidation.valid ? (
 								<span
 									className="ldk-ws-status"
@@ -290,15 +273,7 @@ export function ColdStartOnboardingWizard(props: ColdStartOnboardingWizardProps 
 									<StatusDot tone={workspaceExistsState === true ? "ok" : "mono"} />
 									<span>{workspaceExistsState === true ? "已就绪" : workspaceExistsState === false ? "将自动创建" : "待验证"}</span>
 								</span>
-							) : (
-								<span
-									className="ldk-ws-status ldk-ws-status-err whitespace-normal break-words"
-									style={{ overflow: "visible", textOverflow: "clip", maxWidth: "min(100%, 420px)" }}
-									role="alert" data-workspace-error=""
-								>
-									{effectiveWorkspaceError}
-								</span>
-							)}
+							) : null}
 							{bridge.pickWorkspaceDirectory ? (
 								<Button variant="secondary" className="ldk-btn-sm" onClick={() => void pickDirectory()} disabled={verifying} busy={pickingDir}>
 									更换目录
@@ -315,6 +290,28 @@ export function ColdStartOnboardingWizard(props: ColdStartOnboardingWizardProps 
 								</button>
 							)}
 						</div>
+						<input
+							id={workspaceInputId}
+							type="text"
+							className="ldk-input ldk-workspace-input"
+							data-workspace-input=""
+							value={workspaceDir}
+							disabled={verifying}
+							onFocus={() => setWorkspaceEditorOpen(true)}
+							onChange={(e) => {
+								if (verifying) return;
+								workspaceDirtyRef.current = true;
+								setWorkspaceDir(e.target.value);
+								if (submitError) setSubmitError(null);
+							}}
+							placeholder={workspacePathPlaceholder(hostPlatform)}
+							aria-invalid={!effectiveWorkspaceValid || undefined}
+						/>
+						{!effectiveWorkspaceValid && (
+							<p className="ldk-field-err" role="alert" data-workspace-error="">
+								{effectiveWorkspaceError}
+							</p>
+						)}
 
 						{workspaceEditorOpen || !effectiveWorkspaceValid ? (
 							<div ref={workspaceExtraRef} className="ldk-workspace-bar-extra" data-workspace-presets="">
@@ -333,7 +330,7 @@ export function ColdStartOnboardingWizard(props: ColdStartOnboardingWizardProps 
 												if (submitError) setSubmitError(null);
 											}}
 										>
-											<span className="shrink-0 whitespace-nowrap">{p.label}：</span><code className="min-w-0 truncate">{p.path}</code>
+											<span className="shrink-0 whitespace-nowrap">{p.label}：</span><code className="min-w-0">{p.path}</code>
 										</button>
 									))}
 								</div>

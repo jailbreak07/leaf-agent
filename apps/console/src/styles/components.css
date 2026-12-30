@@ -268,9 +268,13 @@ dialog[data-dialog-kind="onboarding"] h2 { font-size: 20px; line-height: 1.45; }
 }
 .ldk-tab-btn[aria-selected="true"] { color: var(--ink); background: var(--selected); font-weight: var(--weight-medium); }
 
-/* Compact top workspace directory bar */
-.ldk-workspace-bar {
+/* Keep long paths inside the workspace field, including wide dialogs. */
+.ldk-workspace-bar, .ldk-workspace-bar-extra {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.ldk-workspace-bar {
   gap: 8px;
   padding: 8px 12px;
   border-radius: var(--radius-sm);
@@ -279,10 +283,11 @@ dialog[data-dialog-kind="onboarding"] h2 { font-size: 20px; line-height: 1.45; }
 }
 .ldk-workspace-bar-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  min-width: 0;
+  gap: 6px 10px;
 }
+.ldk-workspace-bar-row > button { margin-left: auto; }
 .ldk-workspace-bar-label {
   flex: none;
   font-size: var(--size-meta);
@@ -290,8 +295,8 @@ dialog[data-dialog-kind="onboarding"] h2 { font-size: 20px; line-height: 1.45; }
   color: var(--ink);
   white-space: nowrap;
 }
-.ldk-workspace-inline-input {
-  height: 30px;
+.ldk-workspace-input {
+  width: 100%;
   padding: 0 10px;
   font-size: var(--size-caption);
   background: var(--sheet);
@@ -305,8 +310,8 @@ dialog[data-dialog-kind="onboarding"] h2 { font-size: 20px; line-height: 1.45; }
   color: var(--muted);
   white-space: nowrap;
 }
-.ldk-ws-status-err { color: var(--danger-ink); max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
-.ldk-workspace-bar-extra { display: grid; gap: 6px; padding-top: 4px; border-top: var(--ldk-hairline) solid var(--rule); scroll-margin-bottom: 16px; }
+.ldk-workspace-bar-extra { gap: 6px; padding-top: 4px; border-top: var(--ldk-hairline) solid var(--rule); scroll-margin-bottom: 16px; }
+.ldk-preset-row .ldk-preset-btn { max-width: 100%; align-items: baseline; text-align: start; }
 .ldk-btn-sm { min-height: 28px; padding: 4px 10px; font-size: var(--size-caption); }
 
 /* Section header & single-select engine radio cards */
@@ -775,10 +780,11 @@ dialog[data-dialog-kind="onboarding"] h2 { font-size: 20px; line-height: 1.45; }
   scrollbar-gutter: stable;
   border-radius: 0;
   box-shadow: none;
-  padding: 2px 4px 16px 0;
+  padding: 16px 20px 24px;
   align-content: start;
 }
 .ldk-onboarding-embedded .ldk-onboard-foot {
+  padding: 12px 20px 16px;
   margin-top: 0;
   position: relative;
   z-index: 1;
@@ -852,14 +858,8 @@ dialog[data-dialog-kind="onboarding"] h2 { font-size: 20px; line-height: 1.45; }
 
 /* The wizard can be narrower than its window inside a dialog or beside the sidebar. */
 @container onboarding (max-width: 540px) {
-  .ldk-onboard-card { padding: 14px 12px; }
-  .ldk-onboarding-embedded .ldk-onboard-card { padding: 2px 2px 14px 0; border-radius: 0; box-shadow: none; }
+  .ldk-onboarding:not(.ldk-onboarding-embedded) .ldk-onboard-card { padding: 14px 12px; }
   .ldk-tab-strip { grid-template-columns: 1fr; }
-  .ldk-workspace-bar, .ldk-workspace-bar-extra { grid-template-columns: minmax(0, 1fr); }
-  .ldk-workspace-bar-extra { overflow-wrap: anywhere; }
-  .ldk-workspace-bar-row { flex-wrap: wrap; justify-content: space-between; }
-  .ldk-workspace-inline-input { flex-basis: 100%; order: 1; }
-  .ldk-ws-status-err { white-space: normal; max-width: 100%; }
   .ldk-input-row .ldk-input { flex-basis: 60%; }
   .ldk-engine-card-body { margin-left: 0; }
   .ldk-notice, .ldk-section-head:has(.ldk-muted) { flex-direction: column; align-items: flex-start; gap: 8px; }

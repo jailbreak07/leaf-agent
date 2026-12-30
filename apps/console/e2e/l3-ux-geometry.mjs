@@ -545,6 +545,38 @@ export async function runL3UxGeometrySuite(browser, baseUrl) {
 		await fetch(`${baseUrl}/api/__test/reset-state`, { method: "POST" });
 	});
 
+	await step("Onboarding keeps long workspace presets and validation inside the scroll area", async () => {
+		const setup = await browser.newPage({ reducedMotion: "reduce", deviceScaleFactor: 2 });
+		try {
+			const suggestedWorkspaceDir = "/dev/" + "example-project/".repeat(6) + "LeafAgent";
+			await setup.route("**/api/bootstrap*", route => route.fulfill({ json: { ...bootstrap, onboardingDone: false } }));
+			await setup.route("**/api/onboarding/status", route => route.fulfill({ json: { configured: false, suggestedWorkspaceDir } }));
+			await setup.route("**/api/onboarding/local-tools*", route => route.fulfill({ json: { ok: true, codingClis: [], localModels: [] } }));
+			await setup.route("**/api/onboarding/cli-history*", route => route.fulfill({ json: { projects: [] } }));
+			await setup.goto(baseUrl);
+			await setup.locator("[data-workspace-error]").waitFor();
+			for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+				await setup.setViewportSize(viewport);
+				const layout = await setup.locator(".ldk-onboard-scroll").evaluate(scroll => {
+					scroll.scrollTop = scroll.scrollHeight;
+					const rect = selector => scroll.querySelector(selector).getBoundingClientRect();
+					const field = rect("[data-workspace-input]");
+					const error = rect("[data-workspace-error]");
+					const presets = rect("[data-workspace-presets]");
+					return {
+						overflow: scroll.scrollWidth - scroll.clientWidth,
+						fullWidth: Math.abs(field.width - presets.width) < 1,
+						errorBelow: error.top >= field.bottom && error.bottom <= presets.top,
+						footerGap: scroll.nextElementSibling.getBoundingClientRect().top - presets.bottom,
+					};
+				});
+				assert.equal(layout.overflow, 0);
+				assert.ok(layout.fullWidth && layout.errorBelow);
+				assert.ok(layout.footerGap >= 16);
+			}
+		} finally { await setup.close(); }
+	});
+
 	// Mobile 390x844 zero horizontal overflow
 	await step("Mobile 390x844: 0 horizontal overflow", async () => {
 		const mobileCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });

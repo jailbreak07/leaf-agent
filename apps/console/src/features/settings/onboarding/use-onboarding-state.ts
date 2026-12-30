@@ -184,43 +184,6 @@ export function useOnboardingState({
 		return cancel;
 	}, [hasLoadingCliProbe]);
 
-	useEffect(() => {
-		if (!workspaceEditorOpen) return;
-		const extra = workspaceExtraRef.current;
-		if (!extra) return;
-		const reveal = () => {
-			if (!alive.current || !extra.isConnected) return;
-			const reducedMotion =
-				typeof window !== "undefined" &&
-				typeof window.matchMedia === "function" &&
-				window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-			const behavior: ScrollBehavior = reducedMotion ? "auto" : "smooth";
-			const scrollEl = onboardScrollRef.current;
-			if (scrollEl && scrollEl.scrollHeight > scrollEl.clientHeight) {
-				const extraRect = extra.getBoundingClientRect();
-				const scrollRect = scrollEl.getBoundingClientRect();
-				const overflowBottom = extraRect.bottom - scrollRect.bottom;
-				if (overflowBottom > 0) {
-					const nextTop = scrollEl.scrollTop + overflowBottom + 16;
-					if (typeof scrollEl.scrollTo === "function") {
-						scrollEl.scrollTo({ top: nextTop, behavior });
-					} else {
-						scrollEl.scrollTop = nextTop;
-					}
-					return;
-				}
-			}
-			if (typeof extra.scrollIntoView === "function") {
-				extra.scrollIntoView({ block: "nearest", behavior });
-			}
-		};
-		if (typeof requestAnimationFrame === "function") {
-			const rafId = requestAnimationFrame(reveal);
-			return () => cancelAnimationFrame(rafId);
-		}
-		reveal();
-	}, [workspaceEditorOpen]);
-
 	// Keep onboarding failures visible in the scrollable card. The revision also
 	// re-runs this effect when a retry produces the same error text.
 	useEffect(() => {
@@ -340,6 +303,48 @@ export function useOnboardingState({
 			: null;
 	const effectiveWorkspaceValid = pathValidation.valid && !serverWorkspaceError;
 	const effectiveWorkspaceError = !pathValidation.valid ? pathValidation.error : serverWorkspaceError;
+
+	useEffect(() => {
+		// A server-side path check can invalidate the suggested directory after
+		// the CLI scan has already filled the cards above this section. Keep an
+		// invalid workspace visible in that case, while leaving the normal first
+		// screen at its current scroll position.
+		if (!workspaceEditorOpen && effectiveWorkspaceValid) return;
+		const extra = workspaceExtraRef.current;
+		if (!extra) return;
+		const reveal = () => {
+			if (!alive.current || !extra.isConnected) return;
+			const reducedMotion =
+				typeof window !== "undefined" &&
+				typeof window.matchMedia === "function" &&
+				window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+			const behavior: ScrollBehavior = reducedMotion ? "auto" : "smooth";
+			const scrollEl = onboardScrollRef.current;
+			if (scrollEl && scrollEl.scrollHeight > scrollEl.clientHeight) {
+				const extraRect = extra.getBoundingClientRect();
+				const scrollRect = scrollEl.getBoundingClientRect();
+				const overflowBottom = extraRect.bottom - scrollRect.bottom;
+				if (overflowBottom > 0) {
+					const nextTop = scrollEl.scrollTop + overflowBottom + 16;
+					if (typeof scrollEl.scrollTo === "function") {
+						scrollEl.scrollTo({ top: nextTop, behavior });
+					} else {
+						scrollEl.scrollTop = nextTop;
+					}
+					return;
+				}
+			}
+			if (typeof extra.scrollIntoView === "function") {
+				extra.scrollIntoView({ block: "nearest", behavior });
+			}
+		};
+		if (typeof requestAnimationFrame === "function") {
+			const rafId = requestAnimationFrame(reveal);
+			return () => cancelAnimationFrame(rafId);
+		}
+		reveal();
+	}, [workspaceEditorOpen, effectiveWorkspaceValid, scanSnapshot]);
+
 	const urlValidation = useMemo(() => validateCustomBaseUrl(baseUrl), [baseUrl]);
 	const quickWorkspaceCandidates = useMemo(() => {
 		if (onboardingStatus?.workspaceQuickPaths && onboardingStatus.workspaceQuickPaths.length > 0) {

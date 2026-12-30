@@ -31,7 +31,7 @@ export function DesktopOnboardingModal({ open, onClose, onComplete, bridge: inje
 		title={ready ? READY_TITLE : "连接工具与工作区"}
 		description={props.sendAfterSetup ? "配置成功后将自动发送刚才的消息。关闭窗口会保留草稿。" : ready ? undefined : "选用本机已登录的编程工具或配置模型接口，凭证仅保留在本机。"}
 		className="[--container-dialog:40rem] max-md:max-h-[calc(100dvh-24px)]! max-md:[&>div>header]:py-3"
-		bodyClassName="grid grid-rows-[minmax(0,1fr)] max-md:px-3 max-md:py-2"
+		bodyClassName="grid grid-rows-[minmax(0,1fr)] p-0"
 	>
 		<div
 			data-desktop-onboarding-modal=""
