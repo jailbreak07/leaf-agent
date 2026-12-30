@@ -342,7 +342,7 @@ pub fn resolve_local_data_dir_with(
     if platform == "linux" {
         if let Some(xdg) = xdg_data_home
             .map(str::trim)
-            .filter(|s| !s.is_empty() && s.starts_with('/'))
+            .filter(|s| !s.is_empty() && (s.starts_with('/') || Path::new(s).is_absolute()))
         {
             return PathBuf::from(xdg).join("leaf");
         }
@@ -350,7 +350,7 @@ pub fn resolve_local_data_dir_with(
     if platform == "macos" {
         if let Some(xdg) = xdg_data_home
             .map(str::trim)
-            .filter(|s| !s.is_empty() && s.starts_with('/'))
+            .filter(|s| !s.is_empty() && (s.starts_with('/') || Path::new(s).is_absolute()))
         {
             let xdg_leaf = PathBuf::from(xdg).join("leaf");
             let legacy_leaf = home_dir
@@ -695,14 +695,50 @@ fn is_loopback_port_available(host: &str, port: u16) -> bool {
     // On Windows, SO_EXCLUSIVEADDRUSE must precede bind for the same reason.
     (bind_host, port).to_socket_addrs().is_ok_and(|mut addrs| {
         addrs.any(|addr| {
-            Socket::new(Domain::for_address(addr), Type::STREAM, None)
+            // The probe socket must be dropped before checking the corresponding wildcard
+            // address. On Windows, an existing default wildcard listener can coexist with an
+            // exclusive bind to 127.0.0.1/[::1], so the specific-address probe alone is not
+            // sufficient to detect the conflict.
+            let specific_probe_ok = Socket::new(Domain::for_address(addr), Type::STREAM, None)
                 .and_then(|socket| {
                     #[cfg(windows)]
                     socket.set_exclusive_address(true)?;
                     socket.bind(&addr.into())?;
+                    #[cfg(windows)]
+                    if addr.ip().is_unspecified() {
+                        // Never call listen() on a non-loopback wildcard on Windows. Winsock's
+                        // firewall authorization layer can show a desktop prompt for it.
+                        return Ok(());
+                    }
                     socket.listen(1)
                 })
-                .is_ok()
+                .is_ok();
+            if !specific_probe_ok {
+                return false;
+            }
+
+            #[cfg(windows)]
+            if port != 0 && !addr.ip().is_unspecified() {
+                use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+
+                let wildcard_ip = if addr.is_ipv4() {
+                    IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+                } else {
+                    IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+                };
+                let wildcard = SocketAddr::new(wildcard_ip, port);
+                // Bind only for the wildcard probe. In particular, do not listen() here on
+                // Windows because a non-loopback wildcard listener can trigger a firewall
+                // authorization dialog during desktop cold start.
+                return Socket::new(Domain::for_address(wildcard), Type::STREAM, None)
+                    .and_then(|socket| {
+                        socket.set_exclusive_address(true)?;
+                        socket.bind(&wildcard.into())
+                    })
+                    .is_ok();
+            }
+
+            true
         })
     })
 }
