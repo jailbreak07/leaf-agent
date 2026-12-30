@@ -1222,6 +1222,43 @@ describe('local worktree GC edge cases & multi-instance isolation', { concurrenc
     await cli('stop');
   });
 
+  it('sweeps dead OAR control dirs at runtime startup and on the maintenance timer without a new launch', async (t) => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-runtime-oar-'));
+    t.after(() => fsp.rm(tmp, { recursive: true, force: true }));
+    const env = makeIsolatedEnv(tmp);
+    const dataDir = resolveDefaultLocalDataDir({ env });
+    const candidate = async (name: string, pid = 2147483646) => {
+      const dir = path.join(env.TMPDIR!, `leaf-oar-ctrl-${name}`);
+      await fsp.mkdir(dir);
+      await fsp.writeFile(path.join(dir, 'owner.json'), JSON.stringify({ pid, createdAt: 0 }));
+      await fsp.utimes(dir, new Date(0), new Date(0));
+      return dir;
+    };
+    const live = await candidate('live', process.pid);
+    const startup = await candidate('startup');
+    const exit = Promise.withResolvers<void>();
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const stack = await withLocalRuntimeStartup(dataDir, env, async () => ({
+      exited: exit.promise,
+      stop: async () => exit.resolve(),
+    }));
+    try {
+      await waitFor(() => !fs.existsSync(startup));
+      const periodic = await candidate('periodic');
+      t.mock.timers.tick(15 * 60 * 1000);
+      await waitFor(() => !fs.existsSync(periodic));
+      assert.ok(fs.existsSync(live));
+    } finally {
+      await stack.stop();
+    }
+    await waitFor(() => !sharedTempInUse(env.TMPDIR!));
+    const stale = await candidate('uninstall');
+    const report = await runLeafUninstall({ env, dryRun: false });
+    assert.equal(report.ok, true, JSON.stringify(report.errors));
+    assert.equal(fs.existsSync(stale), false);
+    assert.ok(fs.existsSync(live));
+  });
+
   it('only an idle default directory may clean shared worker files', async (t) => {
     const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-i4427-'));
     const env = makeIsolatedEnv(tmp, { XDG_DATA_HOME: '', LOCALAPPDATA: path.join(tmp, 'local') });
@@ -3354,7 +3391,7 @@ describe('desktop-runtime.mjs lifecycle verification and residual unmerged/dangl
     assert.equal(await git(repoLive, ['show', `${archRef}:uncommitted.txt`]), 'wip local edit');
   });
 
-  it('leaf uninstall --force preserves dirty worktrees while cleaning clean unmerged and dangling managed worktrees', async (t) => {
+  it('leaf uninstall --force archives dirty managed worktrees before removing them', async (t) => {
     const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-uninstall-force-res-'));
     t.after(() => fsp.rm(tmp, { recursive: true, force: true }));
     const dataDir = path.join(tmp, 'data');
@@ -3373,7 +3410,21 @@ describe('desktop-runtime.mjs lifecycle verification and residual unmerged/dangl
       branch: 'leaf/del-worker-dirty/head',
       baseDir: worktreesDir,
     });
-    await fsp.writeFile(path.join(dirtyWt.worktreeDir, 'dirty.txt'), 'uncommitted change\n', 'utf8');
+    await fsp.writeFile(path.join(dirtyWt.worktreeDir, 'README.md'), 'unmerged commit\n');
+    await git(dirtyWt.worktreeDir, ['commit', '-qam', 'unmerged edit']);
+    const dirtyHead = await git(dirtyWt.worktreeDir, ['rev-parse', 'HEAD']);
+    await fsp.writeFile(path.join(dirtyWt.worktreeDir, 'README.md'), 'staged edit\n');
+    await git(dirtyWt.worktreeDir, ['add', 'README.md']);
+    await fsp.writeFile(path.join(dirtyWt.worktreeDir, 'README.md'), 'unstaged edit\n');
+    await fsp.writeFile(path.join(dirtyWt.worktreeDir, 'dirty.txt'), 'uncommitted change\n');
+    const filteredFiles = ['.env.local', 'private.pem'];
+    for (const name of filteredFiles) {
+      await fsp.writeFile(path.join(dirtyWt.worktreeDir, name), `excluded contents of ${name}\n`);
+    }
+    const excludedBlobs = await Promise.all(filteredFiles.map(name => git(dirtyWt.worktreeDir, ['hash-object', name])));
+    await fsp.writeFile(path.join(repoLive, 'README.md'), 'source checkout edit\n');
+    const sourceHead = await git(repoLive, ['rev-parse', 'HEAD']);
+    const sourceIndex = await git(repoLive, ['write-tree']);
 
     const cleanUnmergedWt = await driver.create({
       sourceDir: repoLive,
@@ -3408,42 +3459,63 @@ describe('desktop-runtime.mjs lifecycle verification and residual unmerged/dangl
     assert.equal(safeDry.branches.find((b) => b.branch === 'leaf/del-worker-dirty/head')?.action, 'skip_checked_out');
     assert.equal(safeDry.dataDir.action, 'keep');
 
-    // With --force, clean unmerged and dangling worktrees are removed, but dirty worktree is STILL preserved.
-    const forced = await runLeafUninstall({ dataDir, env, dryRun: false, force: true });
+    assert.match(formatLeafUninstallHuman(safeDry), /Pass `--force`/);
+    const safeApply = await runLeafUninstall({ dataDir, env, dryRun: false });
+    assert.equal(safeApply.worktrees.find(w => w.path === realDirtyPath)?.action, 'skip_dirty');
+    assert.equal(safeApply.dataDir.action, 'keep');
+    assert.equal(await fsp.readFile(path.join(realDirtyPath, 'dirty.txt'), 'utf8'), 'uncommitted change\n');
+    const preview = await runLeafUninstall({ dataDir, env, force: true });
+    assert.match(formatLeafUninstallHuman(preview), /archive then remove/);
+    assert.equal(preview.dataDir.action, 'remove');
+    assert.equal(await git(repoLive, ['for-each-ref', '--format=%(refname)', 'refs/leaf/archive/']), '');
+
+    const cli = await runLifecycleCli<LeafUninstallReport>(runLeafUninstallCli,
+      ['--data-dir', dataDir, '--apply', '--force', '--json'], env);
+    assert.equal(cli.code, 0, cli.stdout);
+    const forced = cli.json();
     assert.equal(forced.ok, true, JSON.stringify(forced.errors));
-    assert.equal(forced.worktrees.find((w) => w.path === realDirtyPath)?.action, 'skip_dirty');
+    assert.equal(forced.worktrees.find((w) => w.path === realDirtyPath)?.action, 'remove');
     assert.equal(forced.worktrees.find((w) => w.path === realCleanUnmergedPath)?.action, 'remove');
     assert.equal(forced.worktrees.find((w) => w.path === realDanglingPath)?.action, 'remove');
-    assert.equal(forced.branches.find((b) => b.branch === 'leaf/del-worker-dirty/head')?.action, 'skip_checked_out');
+    assert.equal(forced.branches.find((b) => b.branch === 'leaf/del-worker-dirty/head')?.action, 'delete');
     assert.equal(forced.branches.find((b) => b.branch === 'leaf/del-worker-clean-unmerged/head')?.action, 'delete');
-    assert.equal(forced.dataDir.action, 'keep');
-    assert.equal(forced.dataDir.removed, false);
-    assert.equal(await fsp.readFile(path.join(dirtyWt.worktreeDir, 'dirty.txt'), 'utf8'), 'uncommitted change\n');
-    assert.equal(fs.existsSync(cleanUnmergedWt.worktreeDir), false);
-    assert.equal(fs.existsSync(danglingWt.worktreeDir), false);
-    assert.equal(fs.existsSync(dataDir), true);
-    assert.ok(
-      forced.skipped.some(
-        (s) => s.target === realDirtyPath && /preserved even with --force/.test(s.reason),
-      ),
-    );
-
-    // Human formatter must not suggest --force when only dirty worktrees remain.
-    const dirtyOnlyHuman = formatLeafUninstallHuman(forced);
-    assert.doesNotMatch(dirtyOnlyHuman, /Pass `--force`/);
-
-    // Once dirty changes are committed (making the worktree clean unmerged), --force cleans up everything.
-    await git(dirtyWt.worktreeDir, ['add', 'dirty.txt']);
-    await git(dirtyWt.worktreeDir, ['commit', '-qm', 'commit dirty changes']);
-    const afterCommit = await runLeafUninstall({ dataDir, env, dryRun: false, force: true });
-    assert.equal(afterCommit.ok, true, JSON.stringify(afterCommit.errors));
-    assert.equal(afterCommit.worktrees.every((w) => w.action === 'remove'), true);
-    assert.equal(afterCommit.branches.find((b) => b.branch === 'leaf/del-worker-dirty/head')?.action, 'delete');
-    assert.equal(afterCommit.dataDir.action, 'remove');
-    assert.equal(afterCommit.dataDir.removed, true);
-    assert.equal(fs.existsSync(dirtyWt.worktreeDir), false);
+    assert.equal(forced.dataDir.action, 'remove');
+    assert.equal(forced.dataDir.removed, true);
     assert.equal(fs.existsSync(dataDir), false);
     assert.equal(await git(repoLive, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/leaf/']), '');
+    assert.equal(await git(repoLive, ['rev-parse', 'HEAD']), sourceHead);
+    assert.equal(await git(repoLive, ['write-tree']), sourceIndex);
+    assert.equal(await fsp.readFile(path.join(repoLive, 'README.md'), 'utf8'), 'source checkout edit\n');
+
+    const archiveRef = forced.worktrees.find(w => w.path === realDirtyPath)?.archiveRef;
+    assert.ok(archiveRef && archiveRef.startsWith('refs/leaf/archive/'), 'dirty worktree must have a recovery archive ref');
+    assert.ok(formatLeafUninstallHuman(forced).includes(archiveRef));
+    assert.equal(await git(repoLive, ['rev-parse', `${archiveRef}^1`]), dirtyHead);
+    assert.equal(await git(repoLive, ['show', `${archiveRef}^2:README.md`]), 'staged edit');
+    assert.equal(await git(repoLive, ['show', `${archiveRef}:README.md`]), 'unstaged edit');
+    assert.equal(await git(repoLive, ['show', `${archiveRef}:dirty.txt`]), 'uncommitted change');
+    for (const blob of excludedBlobs) await assert.rejects(git(repoLive, ['cat-file', '-e', blob]));
+  });
+
+  it('leaf uninstall --force retains the data directory and branch when a dirty file exceeds the archive limit', async (t) => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-uninstall-oversize-'));
+    t.after(() => fsp.rm(tmp, { recursive: true, force: true }));
+    const dataDir = path.join(tmp, 'data');
+    const env = makeIsolatedEnv(tmp, { LEAF_DATA_DIR: dataDir });
+    const repo = path.join(tmp, 'source');
+    await initGitRepo(repo);
+    const wt = await createWorktreeDriver('git', path.join(dataDir, 'worktrees')).create({
+      sourceDir: repo, id: 'draft', branch: 'leaf/draft/head',
+    });
+    const draft = path.join(wt.worktreeDir, 'large.bin');
+    await fsp.writeFile(draft, '');
+    await fsp.truncate(draft, 51 * 1024 * 1024);
+    const report = await runLeafUninstall({ dataDir, env, force: true, dryRun: false });
+    assert.equal(report.ok, false);
+    assert.equal(report.dataDir.action, 'keep');
+    assert.match(report.errors[0]!.error, /Archive size limit exceeded/);
+    assert.equal((await fsp.stat(draft)).size, 51 * 1024 * 1024);
+    assert.equal(await git(wt.worktreeDir, ['branch', '--show-current']), 'leaf/draft/head');
   });
 
   it('explicit custom --data-dir without LEAF_WORKTREE_BASE_DIR isolates status and uninstall from host HOME/xwt and shared temp worktree roots', async (t) => {

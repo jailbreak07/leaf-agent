@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -48,6 +48,7 @@ import {
 } from '../src/index.ts';
 import {
   readLauncherMetaSync,
+  sweepStaleLauncherControlDirs,
   terminateInFlightLauncherFromMeta,
 } from '../src/oar/envelope-launcher.ts';
 import {
@@ -57,6 +58,66 @@ import {
 import { withTmpDir, writeExecutableScript as writeScript } from './_test-helpers.ts';
 
 describe('OAR external bridge & launcher adversarial review regressions ([B1]-[B8], [NB1]-[NB4])', () => {
+  it('reclaims an abandoned OAR control directory after SIGKILL before launcher metadata is published', async () => {
+    await withTmpDir('leaf-oar-control-crash-', async (dir) => {
+      const moduleUrl = new URL('../src/oar/envelope-launcher.ts', import.meta.url);
+      const crashed = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+        import { createLauncherControlDir } from ${JSON.stringify(moduleUrl.href)};
+        await createLauncherControlDir({ spec: { targetBin: process.execPath, prefixArgs: [], cwd: process.cwd() } });
+        process.kill(process.pid, 'SIGKILL');
+      `], { env: { ...process.env, TMPDIR: dir, TEMP: dir, TMP: dir }, timeout: 15_000, encoding: 'utf8' });
+      assert.ifError(crashed.error);
+      if (process.platform !== 'win32') assert.equal(crashed.signal, 'SIGKILL', crashed.stderr);
+      const names = (await fsp.readdir(dir)).filter(name => name.startsWith('leaf-oar-ctrl-'));
+      assert.equal(names.length, 1, crashed.stderr);
+      const stale = path.join(dir, names[0]!);
+      const owner = JSON.parse(await fsp.readFile(path.join(stale, 'owner.json'), 'utf8'));
+      assert.equal(owner.pid, crashed.pid);
+      assert.equal(fs.existsSync(path.join(stale, 'meta.json')), false);
+      assert.equal(await sweepStaleLauncherControlDirs(dir), 0, 'keep a grace period while metadata may be in flight');
+      await fsp.utimes(stale, new Date(0), new Date(0));
+      assert.equal(await sweepStaleLauncherControlDirs(dir), 1);
+      assert.equal(fs.existsSync(stale), false);
+    });
+  });
+
+  it('preserves live OAR owners, launchers, children, and redirected or unverified control directories', async () => {
+    await withTmpDir('leaf-oar-control-gc-', async (dir) => {
+      const dead = 2147483646;
+      const old = new Date(0);
+      const candidate = async (name: string, owner?: number, launcherPid?: number, pid?: number) => {
+        const target = path.join(dir, name);
+        await fsp.mkdir(target, { mode: 0o700 });
+        if (owner) await fsp.writeFile(path.join(target, 'owner.json'), JSON.stringify({ pid: owner, createdAt: 0 }));
+        if (launcherPid) await fsp.writeFile(path.join(target, 'meta.json'), JSON.stringify({ launcherPid, pid }));
+        await fsp.utimes(target, old, old);
+        return target;
+      };
+      const keep = [
+        await candidate('leaf-oar-ctrl-starting', process.pid),
+        await candidate('leaf-oar-ctrl-owner', process.pid, dead),
+        await candidate('leaf-oar-ctrl-launcher', dead, process.pid),
+        await candidate('leaf-oar-ctrl-child', dead, dead, process.pid),
+        await candidate('leaf-oar-ctrl-legacy', undefined, process.pid),
+        await candidate('leaf-oar-ctrl-unrelated'),
+      ];
+      const stale = await candidate('leaf-oar-ctrl-stale', undefined, dead);
+      const outside = await candidate('outside', dead);
+      const link = path.join(dir, 'leaf-oar-ctrl-link');
+      await fsp.symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+      keep.push(link, outside);
+      if (process.platform !== 'win32') {
+        const redirected = await candidate('leaf-oar-ctrl-redirected', dead);
+        await fsp.symlink(path.join(outside, 'owner.json'), path.join(redirected, 'meta.json'));
+        await fsp.utimes(redirected, old, old);
+        keep.push(redirected);
+      }
+      assert.equal(await sweepStaleLauncherControlDirs(dir), 1);
+      assert.equal(fs.existsSync(stale), false);
+      for (const target of keep) assert.ok(fs.existsSync(target), target);
+    });
+  });
+
   it('[B1] ACP runtime under sandboxed launchWrapper in workspace_write blocks host terminal/create while allowing permissions', async () => {
     await withTmpDir('leaf-oar-rev-b1-', async (dir) => {
       const fakeAcp = await writeScript(

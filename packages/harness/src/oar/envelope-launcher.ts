@@ -20,6 +20,7 @@ import {
   reapProcessTree,
   signalPidVerified,
   sweepProcessEnvelopeFallback,
+  sweepStaleLauncherControlDirs,
   verifyProcessIdentity,
   writeAtomicPrivateFileSync,
   type ProcessEnvelopeOptions,
@@ -73,36 +74,12 @@ export interface LauncherControlDirHandle {
   cleanup(): Promise<void>;
 }
 
+export { sweepStaleLauncherControlDirs };
+
 const PARENT_POLL_INTERVAL_MS = 500;
 const STDOUT_DRAIN_TIMEOUT_MS = 500;
 
 const LIGHTWEIGHT_LAUNCHER_RUNTIME_NAME = 'leaf-oar-launcher-runtime.mjs';
-
-/** Best-effort startup GC for control directories left by a crashed launcher. */
-export async function sweepStaleLauncherControlDirs(
-  hostTmp: string = os.tmpdir(),
-  opts: { maxAgeMs?: number } = {},
-): Promise<number> {
-  const maxAgeMs = Math.max(60_000, opts.maxAgeMs ?? 60 * 60 * 1000);
-  let names: string[];
-  try { names = await fsp.readdir(hostTmp); } catch { return 0; }
-  let removed = 0;
-  const now = Date.now();
-  for (const name of names) {
-    if (!name.startsWith(OAR_LAUNCHER_CTRL_DIR_PREFIX)) continue;
-    const dir = path.join(hostTmp, name);
-    try {
-      const st = await fsp.lstat(dir);
-      if (!st.isDirectory() || st.isSymbolicLink()) continue;
-      if (now - st.mtimeMs < maxAgeMs) continue;
-      const meta = readLauncherMetaSync(path.join(dir, 'meta.json'));
-      if (meta?.launcherPid && isProcessAlive(meta.launcherPid)) continue;
-      await fsp.rm(dir, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 });
-      removed += 1;
-    } catch { /* another process may have cleaned it */ }
-  }
-  return removed;
-}
 
 /**
  * Resolves the lightweight pure-ESM OAR runtime launcher (`packages/harness/bin/leaf-oar-launcher-runtime.mjs`)
@@ -197,18 +174,24 @@ export async function createLauncherControlDir(params: {
   const launcherPath = resolveEnvelopeLauncherPath();
   const hostTmp = os.tmpdir();
   await fsp.mkdir(hostTmp, { recursive: true });
-  await sweepStaleLauncherControlDirs(hostTmp);
+  // A Windows ownership check may need PowerShell. Do not hold up a new
+  // session while unrelated stale directories are being inspected.
+  void sweepStaleLauncherControlDirs(hostTmp);
   const dirPath = await fsp.mkdtemp(path.join(hostTmp, OAR_LAUNCHER_CTRL_DIR_PREFIX));
-  if (process.platform === 'win32') {
-    try {
-      shimPath = await resolveWindowsLauncherShim(shimPath, dirPath);
-    } catch (error) {
-      await fsp.rm(dirPath, { recursive: true, force: true }).catch(() => {});
-      throw error;
-    }
-  } else {
-    await fsp.chmod(dirPath, 0o700).catch(() => {});
+  try {
+    // Stamp before copying the Windows shim and before the launcher can
+    // publish meta.json. The runtime may be killed between those steps.
+    writeAtomicPrivateFileSync(path.join(dirPath, 'owner.json'), JSON.stringify({
+      pid: process.pid,
+      createdAt: Date.now(),
+      startTime: process.platform === 'linux' ? readProcessIdentity(process.pid)?.startTime : undefined,
+    }), { ensureDir: false, verifyParentStrict: true });
+    if (process.platform === 'win32') shimPath = await resolveWindowsLauncherShim(shimPath, dirPath);
+  } catch (error) {
+    await fsp.rm(dirPath, { recursive: true, force: true }).catch(() => {});
+    throw error;
   }
+  if (process.platform !== 'win32') await fsp.chmod(dirPath, 0o700).catch(() => {});
 
   let seatbeltReadOnly: SeatbeltReadOnlySpec | undefined = params.spec.seatbeltReadOnly;
   let seatbeltProfilePath: string | undefined;

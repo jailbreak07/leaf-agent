@@ -17,6 +17,7 @@ import {
   parseLocalRuntimeRunnersState,
   readProcessIdentity,
   reapProcessTree,
+  sweepStaleLauncherControlDirs,
   verifyProcessIdentity,
   withFileLock,
   renameWithRetrySync,
@@ -151,7 +152,9 @@ export async function withLocalRuntimeStartup<T extends { exited?: Promise<unkno
       return dir;
     });
     let control: Awaited<ReturnType<typeof listenForLocalShutdown>> | undefined;
+    let sweepTimer: NodeJS.Timeout | undefined;
     const cleanup = async () => {
+      clearInterval(sweepTimer);
       try { fs.rmSync(marker, { recursive: true, force: true }); } catch { /* temp root already removed */ }
       await control?.close();
     };
@@ -165,6 +168,12 @@ export async function withLocalRuntimeStartup<T extends { exited?: Promise<unkno
       // Multi-process startup publishes its PID before all children are ready.
       // Queue an early stop until boot completes so no child starts during drain.
       void control?.requested.then(() => stack.stop('leaf_stop'));
+      // Both inline and multi-process stacks can restart without launching
+      // another OAR session. Keep maintenance off the ready path.
+      const sweep = () => { void sweepStaleLauncherControlDirs(root); };
+      sweep();
+      sweepTimer = setInterval(sweep, 15 * 60 * 1000);
+      sweepTimer.unref();
       void stack.exited?.then(cleanup, cleanup);
       return stack;
     } catch (error) {
