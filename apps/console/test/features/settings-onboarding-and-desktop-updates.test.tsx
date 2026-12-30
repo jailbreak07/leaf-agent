@@ -14,6 +14,7 @@ import {
 	isUpdateVersionDismissed,
 	readDismissedUpdateVersion,
 	resetDesktopUpdateStoreForTests,
+	useDesktopUpdateState,
 	writeDismissedUpdateVersion,
 } from "@/data/desktop-update.ts";
 import { DesktopUpdateBanner } from "@/features/settings/DesktopUpdateBanner.tsx";
@@ -343,6 +344,29 @@ describe("Desktop update banner and dismissal persistence", () => {
 			const offlineBox = container.querySelector("[data-settings-update-status='offline']");
 			expect(offlineBox?.getAttribute("role")).toBe("status");
 			expect(offlineBox?.textContent).toContain("离线或受限网络");
+		});
+
+		it("preserves the installer digest and size in the result and store, and clears stale metadata", async () => {
+			function InstallerMetadata() {
+				const { sha256, sizeBytes } = useDesktopUpdateState();
+				return <span>{JSON.stringify({ sha256, sizeBytes })}</span>;
+			}
+			act(() => root.render(<InstallerMetadata />));
+			const sha256 = "ab".repeat(32);
+			for (const [input, expected] of [
+				[{ sha256, sizeBytes: 123456 }, { sha256, sizeBytes: 123456 }],
+				[{ sha256: "invalid", sizeBytes: -1 }, { sha256: null, sizeBytes: null }],
+				[{}, { sha256: null, sizeBytes: null }],
+			] as const) {
+				await act(async () => {
+					const result = await checkDesktopUpdate({ fetchImpl: async () => jsonRes({
+						status: "update_available", currentVersion: "0.1.4", latestVersion: "0.1.5",
+						updateAvailable: true, downloadUrl: "https://example.org/installer", ...input,
+					}) });
+					expect(result).toMatchObject(expected);
+				});
+				expect(JSON.parse(container.textContent!)).toEqual(expected);
+			}
 		});
 
 		it("passes validated client platform, arch, and currentVersion query params from desktop runtime metadata", async () => {

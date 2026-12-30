@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   readCliProbeDiskCache,
   writeCliProbeDiskCache,
@@ -14,6 +15,7 @@ import {
   type CliModelsProbeResult,
 } from '../src/routes/onboarding-cli-models.ts';
 import { scanGatewayLocalTools } from '../src/routes/onboarding-local-tools.ts';
+import { startGatewayStack } from './helpers/stack.ts';
 import { makeTmpDir } from './helpers/tmp.ts';
 
 function writeExec(filePath: string, body: string): void {
@@ -217,6 +219,74 @@ exit 1
 });
 
 describe('GET /api/onboarding/local-tools distinguishes unknown auth probe from needs_sign_in', () => {
+  it('passes a bounded full scan budget over HTTP and returns even when loopback probes ignore abort', async t => {
+    const signals: AbortSignal[] = [];
+    const stack = await startGatewayStack({
+      gatewayOptions: ({ dir }) => ({
+        env: { HOME: dir, USERPROFILE: dir, PATH: '' },
+        scanLocalOnboardingTools: opts => {
+          const limit = process.platform === 'win32' ? 10_000 : 15_000;
+          assert.ok(opts.cliScanDeadlineMs && opts.cliScanDeadlineMs <= limit);
+          return scanGatewayLocalTools({
+            ...opts, includeSystemDirs: false, cliScanDeadlineMs: 100, localModelTimeoutMs: 5_000,
+            fetchImpl: async (url, init) => {
+              signals.push(init!.signal!);
+              if (String(url).endsWith('/api/tags')) return new Promise<Response>(() => {});
+              const response = Response.json({});
+              response.json = () => new Promise(() => {});
+              return response;
+            },
+          });
+        },
+      }),
+    });
+    t.after(stack.cleanup);
+    const res = await fetch(stack.baseUrl + '/api/onboarding/local-tools', { signal: AbortSignal.timeout(2_000) });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.deepEqual(body.localModels.map((m: { reachable: boolean }) => m.reachable), [false, false]);
+    assert.equal(signals.length, 2);
+    assert.ok(signals.every(signal => signal.aborted));
+  });
+
+  it('keeps fast results and reaps a 60s auth probe at the shared 200ms deadline', async t => {
+    if (process.platform === 'win32') return t.skip('[PLATFORM_ONLY] POSIX shell and signals');
+    const home = makeTmpDir('leaf-gw-auth-deadline-');
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const bin = path.join(home, 'bin');
+    writeExec(path.join(bin, 'claude'), `#!/bin/sh
+echo '{"loggedIn":true}'
+`);
+    writeExec(path.join(bin, 'codex'), `#!/bin/sh
+trap '' TERM
+echo "$$" > "$HOME/probe.pid"
+exec /bin/sleep 60
+`);
+    const started = performance.now();
+    const result = await scanGatewayLocalTools({
+      env: { HOME: home, PATH: bin }, includeSystemDirs: false, skipLocalModels: true,
+      cliScanDeadlineMs: 200,
+    });
+    const elapsed = performance.now() - started;
+    const pid = Number(fs.readFileSync(path.join(home, 'probe.pid'), 'utf8'));
+    assert.ok(elapsed < 500, `scan took ${elapsed}ms`);
+    assert.equal(result.codingClis.find(c => c.id === 'cli-claude-code')?.readiness, 'ready');
+    const codex = result.codingClis.find(c => c.id === 'cli-codex');
+    assert.equal(codex?.readiness, 'unknown');
+    assert.equal(codex.credential, null);
+    assert.equal(codex.version, null);
+    // Escalation to SIGKILL happens after the response, even for a child ignoring SIGTERM.
+    for (let i = 0; i < 50; i++) {
+      try { process.kill(pid, 0); } catch (err) {
+        assert.equal((err as NodeJS.ErrnoException).code, 'ESRCH');
+        return;
+      }
+      await delay(10);
+    }
+    assert.fail('auth probe survived cancellation');
+  });
+
   it('returns the subscription from the live authenticated scan without exposing account details', async t => {
     if (process.platform === 'win32') return t.skip('[PLATFORM_ONLY] POSIX executable fixture');
     const tmp = makeTmpDir('leaf-gw-cli-plan-');

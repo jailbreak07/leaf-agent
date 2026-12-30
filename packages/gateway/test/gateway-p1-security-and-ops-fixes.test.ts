@@ -2589,6 +2589,35 @@ describe('Desktop update check semver, manifest parsing & /api/desktop/update-ch
     assert.equal(winSeqUpgrade.updateAvailable, true);
   });
 
+  it('uses host downgrade guards only when the desktop supplies the matching version and commit', async () => {
+    for (const guard of [
+      { LEAF_DESKTOP_BUILT_AT: '2026-12-20T00:00:00Z' },
+      { LEAF_DESKTOP_BUILD_SEQ: '12' },
+    ]) {
+      const srv = await startTestGateway({
+        env: { LEAF_APP_VERSION: '0.1.5', LEAF_DESKTOP_BUILD_SHA: 'abc12345', ...guard },
+        fetchImpl: async () => Response.json({
+          version: '0.1.5', buildSha: 'deadbeef', builtAt: '2026-12-19T10:00:00Z', buildSeq: 10,
+          downloadUrl: 'https://example.org/installer',
+        }),
+      });
+      try {
+        const status = async (currentVersion: string) => {
+          const query = new URLSearchParams({ currentVersion });
+          const res = await fetch(`${srv.baseUrl}/api/desktop/update-check?${query}`);
+          assert.equal(res.status, 200);
+          return (await res.json()).status;
+        };
+        assert.equal(await status('0.1.5+abc12345'), 'up_to_date');
+        assert.equal(await status('v0.1.5+ABC12345' + 'a'.repeat(32)), 'up_to_date');
+        assert.equal(await status('0.1.5+bbbbbbbb'), 'update_available');
+        assert.equal(await status('0.1.4+abc12345'), 'update_available');
+      } finally {
+        await srv.close();
+      }
+    }
+  });
+
   it('checks rolling beta builds only for equal versions with two known commits', async () => {
     const full = '98c7dc36' + 'a'.repeat(32);
     for (const [local, version, buildSha, available] of [

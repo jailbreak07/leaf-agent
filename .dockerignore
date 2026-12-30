@@ -5,6 +5,12 @@
 .github
 .worktrees
 **/.worktrees
+leaf-trial-run
+deliverables
+.agents
+.aws
+.codex
+.*-worker-cache
 .DS_Store
 *.log
 
@@ -18,10 +24,13 @@
 # Dependencies and build outputs (rebuilt cleanly inside multi-stage Dockerfile)
 node_modules
 **/node_modules
+dist
 packages/*/dist
 apps/console/dist
 
 # Exclude non-server sources and test fixtures
+apps/desktop/src
+apps/desktop/scripts
 apps/desktop/src-tauri
 apps/desktop/test
 apps/console/e2e

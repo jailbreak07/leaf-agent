@@ -15,10 +15,11 @@ const CHECK_STATUSES = new Set<CheckStatus>(["update_available", "up_to_date", "
 interface UpdatePayload {
 	readonly status: CheckStatus; readonly currentVersion: string; readonly latestVersion: string | null;
 	readonly latestBuildSha: string | null; readonly updateAvailable: boolean; readonly downloadUrl: string | null;
+	readonly sha256: string | null; readonly sizeBytes: number | null;
 	readonly releaseNotes: string | null; readonly publishedAt: string | null; readonly checkedAt: string;
 	readonly cached: boolean; readonly message?: string;
 }
-interface UpdateState extends Pick<UpdatePayload, "latestVersion" | "latestBuildSha" | "updateAvailable" | "downloadUrl" | "releaseNotes"> {
+interface UpdateState extends Pick<UpdatePayload, "latestVersion" | "latestBuildSha" | "updateAvailable" | "downloadUrl" | "sha256" | "sizeBytes" | "releaseNotes"> {
 	readonly status: "idle" | "checking" | CheckStatus; readonly checking: boolean; readonly currentVersion: string | null;
 	readonly message: string | null; readonly dismissedVersion: string | null;
 }
@@ -149,7 +150,7 @@ export const desktopUpdateLabel = ({ currentVersion, latestVersion, latestBuildS
 
 const initialState = (): UpdateState => ({
 	status: "idle", checking: false, currentVersion: null, latestVersion: null, latestBuildSha: null, updateAvailable: false,
-	downloadUrl: null, releaseNotes: null, message: null, dismissedVersion: readDismissedUpdateVersion(),
+	downloadUrl: null, sha256: null, sizeBytes: null, releaseNotes: null, message: null, dismissedVersion: readDismissedUpdateVersion(),
 });
 let state: UpdateState = initialState(), inFlight: Promise<UpdatePayload> | null = null, checkSeq = 0;
 const bus = createListeners();
@@ -173,6 +174,8 @@ function parseResponse(raw: unknown): UpdatePayload | null {
 		currentVersion: normalizeTag(typeof o.currentVersion === "string" ? o.currentVersion : "") ?? "",
 		latestVersion, latestBuildSha: pickString(o.latestBuildSha)?.toLowerCase() ?? null, updateAvailable,
 		downloadUrl: safeHttpUrl(o.downloadUrl), releaseNotes: pickString(o.releaseNotes) ?? null,
+		sha256: typeof o.sha256 === "string" && /^[0-9a-f]{64}$/i.test(o.sha256) ? o.sha256.toLowerCase() : null,
+		sizeBytes: typeof o.sizeBytes === "number" && Number.isSafeInteger(o.sizeBytes) && o.sizeBytes > 0 ? o.sizeBytes : null,
 		publishedAt: pickString(o.publishedAt) ?? null, checkedAt: pickString(o.checkedAt) ?? new Date().toISOString(),
 		cached: o.cached === true, ...(message ? { message } : {}),
 	};
@@ -187,13 +190,14 @@ export async function checkDesktopUpdate(opts?: { force?: boolean; fetchImpl?: t
 		if (seq === checkSeq) patch({
 			status: res.status, checking: false, currentVersion: res.currentVersion || state.currentVersion,
 			latestVersion: res.latestVersion, latestBuildSha: res.latestBuildSha, updateAvailable: res.updateAvailable, downloadUrl: res.downloadUrl,
+			sha256: res.sha256, sizeBytes: res.sizeBytes,
 			releaseNotes: res.releaseNotes, message: res.message ?? null, dismissedVersion: readDismissedUpdateVersion(),
 		});
 		return res;
 	};
 	const fallback = (status: "offline" | "error", message: string): UpdatePayload => ({
 		status, currentVersion: state.currentVersion ?? "", latestVersion: null, latestBuildSha: null, updateAvailable: false,
-		downloadUrl: null, releaseNotes: null, publishedAt: null, checkedAt: new Date().toISOString(), cached: false, message,
+		downloadUrl: null, sha256: null, sizeBytes: null, releaseNotes: null, publishedAt: null, checkedAt: new Date().toISOString(), cached: false, message,
 	});
 	const task = readDesktopClientMetadata()
 		.then((meta) => {
@@ -209,6 +213,7 @@ export async function checkDesktopUpdate(opts?: { force?: boolean; fetchImpl?: t
 				return {
 					status: CHECK_STATUSES.has(prevStatus as CheckStatus) ? (prevStatus as CheckStatus) : "up_to_date", currentVersion: state.currentVersion ?? "", latestVersion: state.latestVersion,
 					latestBuildSha: state.latestBuildSha, updateAvailable: state.updateAvailable, downloadUrl: state.downloadUrl, releaseNotes: state.releaseNotes, publishedAt: null,
+					sha256: state.sha256, sizeBytes: state.sizeBytes,
 					checkedAt: new Date().toISOString(), cached: true, ...(state.message ? { message: state.message } : {}) };
 			}
 			return apply(err instanceof ApiError ? fallback("error", `检查更新失败：${errorMessage(err, `服务异常（HTTP ${err.status}）`)}`) : fallback("offline", "当前处于离线或受限网络环境，暂无法检查更新"));
