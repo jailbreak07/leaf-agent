@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import {
   indexIssueByIdInTx,
   indexMessageMetaInTx,
+  mintRootToken,
   openKernelDb,
   writeTraceBlobAtomic,
 } from '../../kernel/src/index.ts';
@@ -61,12 +62,17 @@ interface FakeElement {
   id: string;
   tagName: string;
   dataset: Record<string, string>;
+  attributes: Record<string, string>;
   style: Record<string, string>;
   disabled: boolean;
+  value: string;
   href: string;
   download: string;
   onclick: (() => unknown) | null;
+  onchange: (() => unknown) | null;
   getAttribute: (name: string) => string | null;
+  setAttribute: (name: string, value: string) => void;
+  removeAttribute: (name: string) => void;
   classList: {
     classes: Set<string>;
     add: (c: string) => void;
@@ -100,19 +106,36 @@ function createClassList(initial: string[] = []) {
   };
 }
 
-function createFakeElement(tagName: string, opts: { id?: string; dataset?: Record<string, string>; classes?: string[] } = {}): FakeElement {
+function createFakeElement(
+  tagName: string,
+  opts: { id?: string; dataset?: Record<string, string>; attributes?: Record<string, string>; classes?: string[] } = {},
+): FakeElement {
+  const attributes: Record<string, string> = { ...(opts.attributes ?? {}) };
   const el: FakeElement = {
     id: opts.id ?? '',
     tagName,
     dataset: { ...(opts.dataset ?? {}) },
+    attributes,
     style: {},
     disabled: false,
-    href: '',
+    value: '',
+    href: attributes.href ?? '',
     download: '',
     onclick: null,
+    onchange: null,
     getAttribute(name: string) {
-      if (name.startsWith('data-')) return el.dataset[name.slice(5)] ?? null;
-      return null;
+      if (name.startsWith('data-')) return el.dataset[name.slice(5)] ?? attributes[name] ?? null;
+      return Object.prototype.hasOwnProperty.call(attributes, name) ? attributes[name]! : null;
+    },
+    setAttribute(name: string, value: string) {
+      attributes[name] = String(value);
+      if (name.startsWith('data-')) el.dataset[name.slice(5)] = String(value);
+      if (name === 'href') el.href = String(value);
+    },
+    removeAttribute(name: string) {
+      delete attributes[name];
+      if (name.startsWith('data-')) delete el.dataset[name.slice(5)];
+      if (name === 'href') el.href = '';
     },
     classList: createClassList(opts.classes),
     innerHTML: '',
@@ -121,7 +144,7 @@ function createFakeElement(tagName: string, opts: { id?: string; dataset?: Recor
       if (selector === '.turn') {
         const matches = [...el.innerHTML.matchAll(/class="turn([^"]*)"\s+data-id="([^"]+)"/g)];
         return matches.map((m) => {
-          const item = createFakeElement('div', {
+          const item = createFakeElement('button', {
             dataset: { id: m[2]! },
             classes: ['turn', ...(m[1]!.includes('active') ? ['active'] : [])],
           });
@@ -131,6 +154,10 @@ function createFakeElement(tagName: string, opts: { id?: string; dataset?: Recor
       if (selector === 'button[data-tab]') {
         return [...el.innerHTML.matchAll(/<button class="tab" data-tab="([^"]+)"/g)]
           .map((m) => createFakeElement('button', { dataset: { tab: m[1]! } }));
+      }
+      if (selector === 'button[data-req]') {
+        return [...el.innerHTML.matchAll(/<button type="button" data-req="([^"]+)"/g)]
+          .map((m) => createFakeElement('button', { dataset: { req: m[1]! } }));
       }
       return [];
     },
@@ -159,7 +186,11 @@ function runTracesScriptInVm(
   html: string,
   opts: {
     origin?: string;
+    protocol?: string;
+    href?: string;
     search?: string;
+    storage?: Map<string, string>;
+    prefersDark?: boolean;
     fetchImpl: (url: string | URL) => Promise<unknown>;
   },
 ) {
@@ -168,16 +199,20 @@ function runTracesScriptInVm(
   for (const id of ['theme', 'exportHtml', 'exportAtif', 'turns', 'turnMeta', 'detail']) {
     byId.set(id, createFakeElement(id === 'turns' || id === 'detail' ? 'div' : 'button', { id }));
   }
+  byId.set('backLink', createFakeElement('a', { id: 'backLink', attributes: { href: '/' } }));
+  byId.set('actorSelect', createFakeElement('select', { id: 'actorSelect' }));
+  byId.set('issueSelect', createFakeElement('select', { id: 'issueSelect' }));
   const filterButtons = [
-    createFakeElement('button', { dataset: { filter: 'all' }, classes: ['active'] }),
-    createFakeElement('button', { dataset: { filter: 'handoff' } }),
-    createFakeElement('button', { dataset: { filter: 'annotated' } }),
+    createFakeElement('button', { dataset: { filter: 'all' }, attributes: { 'aria-pressed': 'true' }, classes: ['active'] }),
+    createFakeElement('button', { dataset: { filter: 'handoff' }, attributes: { 'aria-pressed': 'false' } }),
+    createFakeElement('button', { dataset: { filter: 'annotated' }, attributes: { 'aria-pressed': 'false' } }),
   ];
   const savedDownloads: Array<{ name: string; text: string; type: string }> = [];
   const turnChildrenCache: { html: string; items: FakeElement[] } = { html: '', items: [] };
   const turnsEl = byId.get('turns')!;
   const detailEl = byId.get('detail')!;
   const detailTabCache: { html: string; items: FakeElement[] } = { html: '', items: [] };
+  const detailReqCache: { html: string; items: FakeElement[] } = { html: '', items: [] };
   const detailOrigQueryAll = detailEl.querySelectorAll.bind(detailEl);
   detailEl.querySelectorAll = (selector: string) => {
     if (selector === 'button[data-tab]') {
@@ -186,6 +221,13 @@ function runTracesScriptInVm(
         detailTabCache.items = detailOrigQueryAll(selector);
       }
       return detailTabCache.items;
+    }
+    if (selector === 'button[data-req]') {
+      if (detailReqCache.html !== detailEl.innerHTML) {
+        detailReqCache.html = detailEl.innerHTML;
+        detailReqCache.items = detailOrigQueryAll(selector);
+      }
+      return detailReqCache.items;
     }
     return detailOrigQueryAll(selector);
   };
@@ -201,8 +243,10 @@ function runTracesScriptInVm(
     return [];
   };
 
+  const documentElement = createFakeElement('html');
   const body = createFakeElement('body');
   const document = {
+    documentElement,
     body,
     getElementById(id: string) {
       if (id === 'loadMore' && turnsEl.innerHTML.includes('id="loadMore"')) {
@@ -242,9 +286,50 @@ function runTracesScriptInVm(
     },
   });
 
+  const origin = opts.origin ?? 'http://127.0.0.1:4318';
+  const search = opts.search ?? '';
+  const protocol = opts.protocol ?? (opts.href ? new URL(opts.href).protocol : 'http:');
+  let currentHref = opts.href ?? `${origin}/traces${search}`;
+  const locationObj = {
+    origin,
+    protocol,
+    get search() {
+      try { return new URL(currentHref).search; } catch { return search; }
+    },
+    get href() { return currentHref; },
+    set href(next: string) {
+      navigations.push(next);
+      currentHref = next;
+    },
+  };
+  const navigations: string[] = [];
+  const historyUpdates: string[] = [];
+  const storageMap = opts.storage ?? new Map<string, string>();
+  const localStorage = {
+    getItem: (k: string) => storageMap.get(k) ?? null,
+    setItem: (k: string, v: string) => { storageMap.set(k, String(v)); },
+    removeItem: (k: string) => { storageMap.delete(k); },
+  };
+  const history = {
+    pushState(_s: unknown, _t: string, url: string) {
+      historyUpdates.push(url);
+      currentHref = url;
+    },
+    replaceState(_s: unknown, _t: string, url: string) {
+      historyUpdates.push(url);
+      currentHref = url;
+    },
+  };
+  const matchMedia = (query: string) => ({
+    matches: query.includes('prefers-color-scheme: dark') ? Boolean(opts.prefersDark) : false,
+  });
+
   const sandbox = {
     document,
-    location: { origin: opts.origin ?? 'http://127.0.0.1:4318', search: opts.search ?? '' },
+    location: locationObj,
+    history,
+    localStorage,
+    matchMedia,
     URL: FakeURL,
     URLSearchParams,
     Blob: FakeBlob,
@@ -266,8 +351,12 @@ function runTracesScriptInVm(
   vm.runInNewContext(script, sandbox);
   return {
     byId,
+    documentElement,
     filterButtons,
     savedDownloads,
+    navigations,
+    historyUpdates,
+    storageMap,
     getTurnNodes: () => turnsEl.querySelectorAll('.turn'),
     flush: async () => {
       for (let i = 0; i < 6; i++) {
@@ -922,6 +1011,223 @@ describe('Traces bounded pagination, streaming export, offline viewer, and proxy
     }
   });
 
+  it('supports mobile overflow guard, offline file:// filtering, dark-mode handoff/persistence, keyboard a11y, and multi-request composition totals', async (t) => {
+    const baseTs = 1_762_000_000_000;
+    const stack = await startGatewayStack({
+      prefix: 'leaf-traces-ux-a11y-',
+      seed(db, paths) {
+        db.raw.exec(`
+          INSERT INTO actors (id, kind, name, parent_id, status, updated_at)
+            VALUES ('agent1', 'root', 'Master', NULL, 'idle', ${baseTs}),
+                   ('worker1', 'worker', 'Worker Alpha', 'agent1', 'idle', ${baseTs + 1});
+          INSERT INTO issues (id, num, title, body, status, priority, assignee_id, created_at, updated_at, meta)
+            VALUES ('I1', 1, 'Very long issue title that must truncate cleanly inside mobile select controls', '', 'doing', 2, 'agent1', ${baseTs}, ${baseTs}, '{}'),
+                   ('I2', 2, 'Second issue', '', 'doing', 2, 'worker1', ${baseTs + 1}, ${baseTs + 1}, '{}');
+        `);
+
+        // Multi-request turn on agent1 / I1
+        const storeBlob = (text: string) => {
+          const w = writeTraceBlobAtomic(paths.tracesDir, Buffer.from(text, 'utf8'));
+          return { sha: w.sha256, ref: `${TRACE_TEXT_REF}${w.sha256}` };
+        };
+        const b1 = storeBlob('SYS_REQ_1');
+        const b2 = storeBlob('SYS_REQ_2');
+        const manifest: TurnContextManifest = {
+          version: 1,
+          requests: [
+            {
+              mode: 'api',
+              kind: 'main',
+              model: 'gpt-test',
+              at: baseTs + 3000,
+              systemPrompt: b1.ref,
+              memories: { block: null, included: [], excluded: [] },
+              compactHandoff: null,
+              worldSnapshot: null,
+              embeds: [],
+              historyAndTools: { messages: [{ role: 'user', content: 'step 1' }] },
+              steps: [],
+              response: 'RESP_1',
+              sizes: {
+                system: { chars: 100, estimatedTokens: 25 },
+                memory: { chars: 40, estimatedTokens: 10 },
+                handoff: { chars: 0, estimatedTokens: 0 },
+                world: { chars: 60, estimatedTokens: 15 },
+                embed: { chars: 0, estimatedTokens: 0 },
+                history: { chars: 200, estimatedTokens: 50 },
+              },
+            },
+            {
+              mode: 'api',
+              kind: 'tool-followup',
+              model: 'gpt-test',
+              at: baseTs + 3100,
+              systemPrompt: b2.ref,
+              memories: { block: null, included: [], excluded: [] },
+              compactHandoff: null,
+              worldSnapshot: null,
+              embeds: [],
+              historyAndTools: { messages: [{ role: 'user', content: 'step 2' }] },
+              steps: [],
+              response: 'RESP_2',
+              sizes: {
+                system: { chars: 100, estimatedTokens: 25 },
+                memory: { chars: 40, estimatedTokens: 10 },
+                handoff: { chars: 0, estimatedTokens: 0 },
+                world: { chars: 20, estimatedTokens: 5 },
+                embed: { chars: 80, estimatedTokens: 20 },
+                history: { chars: 500, estimatedTokens: 125 },
+              },
+            },
+          ],
+        };
+        const manifestSha = writeTraceBlobAtomic(paths.tracesDir, Buffer.from(JSON.stringify(manifest), 'utf8')).sha256;
+        db.raw.prepare(
+          `INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, created_at, meta)
+           VALUES ('msg-multi-1', 'agent1', 'turn-multi-1', 'assistant', 'assistant', 'Multi request turn', ?, ?)`,
+        ).run(
+          baseTs + 3000,
+          JSON.stringify({
+            contextManifestCasSha256: manifestSha,
+            contextSummary: {
+              mode: 'api',
+              model: 'gpt-test',
+              requestCount: 2,
+              hasHandoff: false,
+              issueIds: ['I1'],
+              actorName: 'Master',
+              parentId: null,
+            },
+            contextSizes: {
+              system: { chars: 200, estimatedTokens: 50 },
+              memory: { chars: 80, estimatedTokens: 20 },
+              handoff: { chars: 0, estimatedTokens: 0 },
+              world: { chars: 80, estimatedTokens: 20 },
+              embed: { chars: 80, estimatedTokens: 20 },
+              history: { chars: 700, estimatedTokens: 175 },
+            },
+          }),
+        );
+        const insRef = db.raw.prepare(`INSERT OR IGNORE INTO trace_context_refs (message_id, sha256) VALUES (?, ?)`);
+        for (const sha of [manifestSha, b1.sha, b2.sha]) insRef.run('msg-multi-1', sha);
+
+        seedTracedTurn(db, paths.tracesDir, {
+          index: 2, actorId: 'worker1', actorName: 'Worker Alpha', issueId: 'I1',
+          hasHandoff: true, withAnnotation: false, createdAt: baseTs + 2000,
+        });
+        seedTracedTurn(db, paths.tracesDir, {
+          index: 3, actorId: 'worker1', actorName: 'Worker Alpha', issueId: 'I2',
+          hasHandoff: true, withAnnotation: true, createdAt: baseTs + 1000,
+        });
+      },
+    });
+    t.after(stack.cleanup);
+
+    // 1. HTML includes head theme-init script, mobile select overflow guards, and focus-visible rules
+    const liveHtml = await (await fetch(`${stack.baseUrl}/traces`)).text();
+    assert.match(liveHtml, /<script data-theme-init>[\s\S]*?<\/script><style>/, 'theme bootstrap script must run in <head>');
+    assert.match(liveHtml, /\.select-wrap select\{flex:1 1 0;width:0;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis\}/);
+    assert.match(liveHtml, /button:focus-visible,select:focus-visible,\.back:focus-visible,\.turn:focus-visible/);
+
+    // 2. Offline file:// export hides back link, filters client-side with 0 navigations/fetches, honors initial query params, and aggregates multi-request breakdown
+    const exportedHtml = await (await fetch(`${stack.baseUrl}/api/traces/export?format=html&profile=published`)).text();
+    let offlineFetches = 0;
+    const offlineVm = runTracesScriptInVm(exportedHtml, {
+      protocol: 'file:',
+      href: 'file:///tmp/traces.html',
+      prefersDark: true,
+      fetchImpl: async () => {
+        offlineFetches += 1;
+        throw new Error('offline must not fetch');
+      },
+    });
+    await offlineVm.flush();
+    assert.equal(offlineFetches, 0);
+    assert.equal(offlineVm.documentElement.dataset.theme, 'dark');
+    assert.equal(offlineVm.byId.get('backLink')!.style.display, 'none');
+    assert.equal(offlineVm.byId.get('backLink')!.getAttribute('href'), null);
+    assert.equal(offlineVm.getTurnNodes().length, 3);
+    // Semantic focusable <button> turns
+    assert.match(offlineVm.byId.get('turns')!.innerHTML, /<button type="button" class="turn active" data-id="msg-multi-1" aria-current="true">/);
+
+    // Multi-request composition breakdown sums both requests (400 + 740 = 1140 chars, 100 + 185 = 285 tokens)
+    const multiDetail = offlineVm.byId.get('detail')!.innerHTML;
+    assert.match(multiDetail, /全部 2 次请求合计 · 1140 字符 · 285 tokens/);
+    const req2Btn = offlineVm.byId.get('detail')!.querySelectorAll('button[data-req]').find((b) => b.dataset.req === '1');
+    assert.ok(req2Btn, 'expected per-request scope button for request 2');
+    req2Btn!.click();
+    await offlineVm.flush();
+    assert.match(offlineVm.byId.get('detail')!.innerHTML, /请求 2 \/ 2 · 740 字符 · 185 tokens/);
+
+    // Filter pill aria-pressed synchronization
+    offlineVm.filterButtons[1]!.click();
+    await offlineVm.flush();
+    assert.equal(offlineVm.filterButtons[0]!.getAttribute('aria-pressed'), 'false');
+    assert.equal(offlineVm.filterButtons[1]!.getAttribute('aria-pressed'), 'true');
+    assert.equal(offlineVm.filterButtons[2]!.getAttribute('aria-pressed'), 'false');
+    offlineVm.filterButtons[0]!.click();
+    await offlineVm.flush();
+    assert.equal(offlineVm.filterButtons[0]!.getAttribute('aria-pressed'), 'true');
+    assert.equal(offlineVm.filterButtons[1]!.getAttribute('aria-pressed'), 'false');
+
+    // Client-side actor & issue select filtering on file:// without page reload
+    const actorSelect = offlineVm.byId.get('actorSelect')!;
+    const issueSelect = offlineVm.byId.get('issueSelect')!;
+    actorSelect.value = 'worker1';
+    actorSelect.onchange?.();
+    await offlineVm.flush();
+    assert.equal(offlineVm.navigations.length, 0, 'offline select filter must not trigger location.href navigation');
+    assert.equal(offlineVm.getTurnNodes().length, 2);
+    assert.equal(offlineVm.documentElement.dataset.theme, 'dark');
+
+    issueSelect.value = 'I2';
+    issueSelect.onchange?.();
+    await offlineVm.flush();
+    assert.equal(offlineVm.navigations.length, 0);
+    assert.equal(offlineVm.getTurnNodes().length, 1);
+    assert.equal(offlineVm.getTurnNodes()[0]!.dataset.id, 'msg-trace-0003');
+
+    // Direct open of file:// with query params filters immediately on boot()
+    const offlineQueryVm = runTracesScriptInVm(exportedHtml, {
+      protocol: 'file:',
+      href: 'file:///tmp/traces.html?actorId=worker1&issueId=I1',
+      fetchImpl: async () => { throw new Error('offline must not fetch'); },
+    });
+    await offlineQueryVm.flush();
+    assert.equal(offlineQueryVm.getTurnNodes().length, 1);
+    assert.equal(offlineQueryVm.getTurnNodes()[0]!.dataset.id, 'msg-trace-0002');
+
+    // 3. Live viewer inherits Console localStorage 'leaf.theme' = 'dark' and keeps dark across selector changes without reload
+    const storage = new Map<string, string>([['leaf.theme', 'dark']]);
+    const liveVm = runTracesScriptInVm(liveHtml, {
+      origin: stack.baseUrl,
+      href: `${stack.baseUrl}/traces`,
+      storage,
+      prefersDark: false,
+      fetchImpl: async (rawUrl: string | URL) => {
+        const resp = await fetch(new URL(String(rawUrl), stack.baseUrl));
+        const body = await resp.text();
+        return { ok: resp.ok, status: resp.status, text: async () => body, json: async () => JSON.parse(body) };
+      },
+    });
+    await waitForCondition(() => liveVm.getTurnNodes().length === 3);
+    assert.equal(liveVm.documentElement.dataset.theme, 'dark', 'live viewer must inherit Console leaf.theme=dark');
+    assert.equal(liveVm.byId.get('backLink')!.style.display, undefined);
+    const liveActorSelect = liveVm.byId.get('actorSelect')!;
+    liveActorSelect.value = 'worker1';
+    liveActorSelect.onchange?.();
+    await waitForCondition(() => liveVm.getTurnNodes().length === 2);
+    assert.equal(liveVm.navigations.length, 0, 'live actor filter must update in-place without flashing/reloading');
+    assert.equal(liveVm.documentElement.dataset.theme, 'dark');
+    assert.ok(liveVm.historyUpdates.some((u) => u.includes('actorId=worker1')));
+
+    // Manual theme toggle updates leaf.traces.theme and aria-pressed
+    liveVm.byId.get('theme')!.click();
+    assert.equal(liveVm.documentElement.dataset.theme, 'light');
+    assert.equal(liveVm.byId.get('theme')!.getAttribute('aria-pressed'), 'false');
+    assert.equal(liveVm.storageMap.get('leaf.traces.theme'), 'light');
+  });
+
   it('creates search_temporal without superseded_by on new DBs and remains forward-compatible with legacy DBs that retain superseded_by', () => {
     const dir = makeTmpDir('leaf-temporal-compat-');
     const freshPath = path.join(dir, 'fresh.db');
@@ -1463,5 +1769,301 @@ describe('Traces index query plans, bounded actor directories, and export backpr
       db.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('authorizes loopback X-Leaf-Root-Token on /api/traces/* read and annotations endpoints under requireAuth while keeping editor tokens blocked', async (t) => {
+    const rootSecret = 'trace-root-token-secret';
+    const ownerPassphrase = 'trace-owner-passphrase';
+    const editorToken = 'trace-editor-token';
+    const baseTs = 1_767_000_000_000;
+    const stack = await startGatewayStack({
+      prefix: 'leaf-traces-root-auth-',
+      gatewayOptions: {
+        requireAuth: true,
+        authPassphrase: ownerPassphrase,
+        editorToken,
+        env: { LEAF_ROOT_TOKEN_SECRET: rootSecret },
+      },
+      seed(db, paths) {
+        db.raw.prepare(
+          `INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', 'Master', 'idle', ?)`,
+        ).run(baseTs);
+        db.raw.prepare(
+          `INSERT INTO actors (id, kind, name, parent_id, status, updated_at) VALUES ('worker-1', 'worker', 'Worker', 'agent1', 'idle', ?)`,
+        ).run(baseTs);
+        db.raw.prepare(
+          `INSERT INTO issues (id, num, title, body, status, priority, assignee_id, created_at, updated_at, meta)
+           VALUES ('I1', 1, 'Trace auth test', '', 'doing', 2, 'agent1', ?, ?, '{}')`,
+        ).run(baseTs, baseTs);
+        seedTracedTurn(db, paths.tracesDir, {
+          index: 1,
+          actorId: 'agent1',
+          actorName: 'Master',
+          issueId: 'I1',
+          hasHandoff: false,
+          withAnnotation: false,
+          createdAt: baseTs + 1000,
+        });
+      },
+    });
+    t.after(stack.cleanup);
+
+    const rootHeaders = { 'x-leaf-root-token': mintRootToken('agent1', rootSecret, { actorKind: 'root' }) };
+    const rootAliasHeaders = { 'x-leaf-root-token': mintRootToken('root', rootSecret, { actorKind: 'root' }) };
+    const workerHeaders = { 'x-leaf-root-token': mintRootToken('worker-1', rootSecret, { actorKind: 'worker' }) };
+    const editorHeaders = { Authorization: `Bearer ${editorToken}` };
+
+    // 1. Valid root token succeeds across all trace read endpoints (including query params) and alias token.
+    for (const [label, pathWithQuery, headers] of [
+      ['overview', '/api/traces/overview?limit=10', rootHeaders],
+      ['actor full', '/api/traces/actors/agent1?full=1', rootHeaders],
+      ['actor alias', '/api/traces/actors/agent1?summary=0', rootAliasHeaders],
+      ['turn detail', '/api/traces/turns/msg-trace-0001', rootHeaders],
+      ['annotations list', '/api/traces/annotations?issueId=I1', rootHeaders],
+      ['export json', '/api/traces/export?format=json&issueId=I1', rootHeaders],
+    ] as const) {
+      const res = await fetch(`${stack.baseUrl}${pathWithQuery}`, { headers });
+      assert.equal(res.status, 200, `${label} should allow valid X-Leaf-Root-Token`);
+    }
+
+    // 2. Valid root token can create and delete trace annotations.
+    const createRes = await fetch(`${stack.baseUrl}/api/traces/annotations`, {
+      method: 'POST',
+      headers: { ...rootHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        actor_id: 'agent1',
+        message_id: 'msg-trace-0001',
+        issue_id: 'I1',
+        section: 'history',
+        severity: 'info',
+        tag: 'root-audit',
+        summary: 'Root trace note',
+        evidence_refs: ['turn:msg-trace-0001'],
+      }),
+    });
+    assert.equal(createRes.status, 201, await createRes.clone().text());
+    const created = (await createRes.json()) as { id: string };
+    assert.ok(created.id);
+
+    const delRes = await fetch(`${stack.baseUrl}/api/traces/annotations/${encodeURIComponent(created.id)}`, {
+      method: 'DELETE',
+      headers: rootHeaders,
+    });
+    assert.equal(delRes.status, 200);
+
+    // 3. Worker/expired/proxied/origin-bearing root tokens, non-trace routes, and traversal paths are rejected with 403.
+    const expiredHeaders = { 'x-leaf-root-token': mintRootToken('agent1', rootSecret, { actorKind: 'root', nowMs: 1 }) };
+    for (const [label, urlPath, headers] of [
+      ['worker token', '/api/traces/overview', workerHeaders],
+      ['expired token', '/api/traces/overview', expiredHeaders],
+      ['forwarded header', '/api/traces/overview', { ...rootHeaders, 'x-forwarded-for': '192.0.2.1' }],
+      ['origin header', '/api/traces/overview', { ...rootHeaders, origin: 'http://127.0.0.1:4318' }],
+      ['html viewer', '/traces', rootHeaders],
+      ['unscoped bootstrap', '/api/bootstrap', rootHeaders],
+      ['encoded traversal', '/api/traces/actors/%2e%2e', rootHeaders],
+      ['nested slash', '/api/traces/actors/a%2fb', rootHeaders],
+    ] as const) {
+      const res = await fetch(`${stack.baseUrl}${urlPath}`, { headers });
+      assert.equal(res.status, 403, `${label} must be rejected with 403`);
+    }
+
+    // 4. Editor tokens stay blocked (403) and anonymous requests stay blocked (401) across /api/traces/*.
+    for (const urlPath of [
+      '/traces',
+      '/api/traces/overview',
+      '/api/traces/actors/agent1?full=1',
+      '/api/traces/turns/msg-trace-0001',
+      '/api/traces/annotations',
+      '/api/traces/export?format=json',
+    ]) {
+      const editorRes = await fetch(`${stack.baseUrl}${urlPath}`, { headers: editorHeaders });
+      assert.equal(editorRes.status, 403, `editor must be blocked on ${urlPath}`);
+      const anonRes = await fetch(`${stack.baseUrl}${urlPath}`);
+      assert.equal(anonRes.status, 401, `anonymous must be blocked on ${urlPath}`);
+    }
+    const editorPost = await fetch(`${stack.baseUrl}/api/traces/annotations`, {
+      method: 'POST',
+      headers: { ...editorHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        actor_id: 'agent1',
+        message_id: 'msg-trace-0001',
+        section: 'history',
+        tag: 'blocked',
+        summary: 'blocked',
+        evidence_refs: [],
+      }),
+    });
+    assert.equal(editorPost.status, 403);
+  });
+
+  it('redacts credentials across live /api/traces/* endpoints and non-published JSON/HTML/ATIF exports while preserving structure and metadata', async (t) => {
+    const baseTs = 1_768_000_000_000;
+    const shortBearer = 'shortTok1234';
+    const specialBearer = 's3cr3t!@#$%^&*+=~';
+    const leafHeaderToken = 'leafHdr!@#9876';
+    const leafRootHeaderToken = 'rootHdr!@#5432';
+    const cookieSessionVal = 'session_cookie_val_9988';
+    const syntheticPat = ['ghp', '0123456789abcdefABCDEF0123'].join('_');
+    const envKeyVal = 'env_openai_trace_secret_77';
+
+    const stack = await startGatewayStack({
+      prefix: 'leaf-traces-redact-',
+      seed(db, paths) {
+        db.raw.prepare(
+          `INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', ?, 'idle', ?)`,
+        ).run(`Coordinator Authorization: Bearer ${shortBearer}`, baseTs);
+        db.raw.prepare(
+          `INSERT INTO actors (id, kind, name, parent_id, status, updated_at) VALUES ('worker-1', 'worker', ?, 'agent1', 'idle', ?)`,
+        ).run(`Worker X-Leaf-Token: ${leafHeaderToken}`, baseTs + 1);
+        db.raw.prepare(
+          `INSERT INTO issues (id, num, title, body, status, priority, assignee_id, created_at, updated_at, meta)
+           VALUES ('I1', 1, ?, '', 'doing', 2, 'agent1', ?, ?, '{}')`,
+        ).run(`Debug Authorization: Bearer ${specialBearer}`, baseTs, baseTs);
+
+        for (const idx of [1, 2]) {
+          seedTracedTurn(db, paths.tracesDir, {
+            index: idx,
+            actorId: 'agent1',
+            actorName: `Coordinator Authorization: Bearer ${shortBearer}`,
+            issueId: 'I1',
+            hasHandoff: false,
+            withAnnotation: idx === 1,
+            createdAt: baseTs + idx * 1000,
+            configureRequest(req) {
+              req.systemPrompt = `System prompt OPENAI_API_KEY=${envKeyVal} keep-marker`;
+              req.memories.block = `Memory Cookie: a=1; leaf_session=${cookieSessionVal}`;
+              req.worldSnapshot = `<world>Authorization: Bearer ${specialBearer}</world>`;
+              req.historyAndTools = {
+                messages: [{ role: 'user', content: `X-Leaf-Root-Token: ${leafRootHeaderToken}` }],
+                payload: {
+                  headers: {
+                    Authorization: `Bearer ${specialBearer}`,
+                    'X-Leaf-Token': leafHeaderToken,
+                  },
+                },
+              };
+              req.steps = [
+                { kind: 'thinking', text: `Inspect token ${syntheticPat}` },
+                {
+                  kind: 'tool',
+                  callId: `call-redact-${idx}`,
+                  toolName: 'bash',
+                  input: {
+                    cmd: `curl -H "Authorization: Bearer ${shortBearer}" -H "X-Leaf-Root-Token: ${leafRootHeaderToken}" https://api.example.invalid`,
+                  },
+                  output: `Cookie: a=1; leaf_session=${cookieSessionVal} ok`,
+                  exitCode: 0,
+                  status: 'done',
+                },
+              ];
+              req.response = `Completed with Authorization: Bearer ${specialBearer}`;
+            },
+          });
+        }
+
+        db.raw.prepare(
+          `UPDATE trace_annotations SET summary = ? WHERE id = 'ann-1'`,
+        ).run(`Leaked header Authorization: Bearer ${shortBearer}`);
+      },
+    });
+    t.after(stack.cleanup);
+
+    const secrets = [
+      shortBearer,
+      specialBearer,
+      leafHeaderToken,
+      leafRootHeaderToken,
+      cookieSessionVal,
+      syntheticPat,
+      envKeyVal,
+    ];
+    const assertNoRawSecrets = (raw: string, label: string) => {
+      for (const secret of secrets) {
+        assert.equal(raw.includes(secret), false, `${label} leaked raw secret: ${secret}`);
+      }
+      assert.ok(raw.includes('[REDACTED]'), `${label} must include [REDACTED] markers`);
+    };
+
+    // 1. Live /api/traces/overview redacts issue titles, actor names, and turn headers while preserving structure & shared delegatedActors
+    const overviewRes = await fetch(`${stack.baseUrl}/api/traces/overview`);
+    assert.equal(overviewRes.status, 200);
+    const overviewRaw = await overviewRes.text();
+    assertNoRawSecrets(overviewRaw, 'GET /api/traces/overview');
+    const overviewJson = JSON.parse(overviewRaw) as {
+      actors: Array<{ id: string; name: string }>;
+      issues: Array<{ id: string; title: string; status: string }>;
+      turns: Array<{ messageId: string; turnId: string; actorId: string; delegatedActors: Array<{ id: string; name: string }> }>;
+    };
+    assert.equal(overviewJson.issues[0]?.id, 'I1');
+    assert.equal(overviewJson.issues[0]?.status, 'doing');
+    assert.equal(overviewJson.issues[0]?.title, 'Debug Authorization: Bearer [REDACTED]');
+    assert.equal(overviewJson.turns.length, 2);
+    assert.ok(Array.isArray(overviewJson.turns[0]!.delegatedActors), 'turn 0 delegatedActors must remain an array');
+    assert.ok(Array.isArray(overviewJson.turns[1]!.delegatedActors), 'turn 1 shared delegatedActors must not become [REDACTED_CIRCULAR]');
+
+    // 2. Live /api/traces/turns/:id redacts manifest, steps, headers, and annotations while preserving IDs/tool names/status
+    const turnRes = await fetch(`${stack.baseUrl}/api/traces/turns/msg-trace-0001`);
+    assert.equal(turnRes.status, 200);
+    const turnRaw = await turnRes.text();
+    assertNoRawSecrets(turnRaw, 'GET /api/traces/turns/:id');
+    const turnJson = JSON.parse(turnRaw) as TraceTurn;
+    assert.equal(turnJson.messageId, 'msg-trace-0001');
+    assert.equal(turnJson.turnId, 'turn-0001');
+    assert.equal(turnJson.actorId, 'agent1');
+    assert.equal(turnJson.manifest.version, 1);
+    const toolStep = turnJson.manifest.requests[0]!.steps.find((s) => s.kind === 'tool');
+    assert.equal(toolStep?.callId, 'call-redact-1');
+    assert.equal(toolStep?.toolName, 'bash');
+    assert.equal(toolStep?.exitCode, 0);
+    assert.equal(toolStep?.status, 'done');
+    assert.equal(turnJson.annotations[0]?.summary, 'Leaked header Authorization: Bearer [REDACTED]');
+
+    // 3. Live /api/traces/actors/:id (both summary and full=1) and /api/traces/annotations redact secrets
+    for (const route of [
+      '/api/traces/actors/agent1',
+      '/api/traces/actors/agent1?full=1',
+      '/api/traces/annotations',
+    ]) {
+      const res = await fetch(`${stack.baseUrl}${route}`);
+      assert.equal(res.status, 200, route);
+      assertNoRawSecrets(await res.text(), `GET ${route}`);
+    }
+
+    // 4. Non-published /api/traces/export (json, html, atif) redacts secrets while keeping non-secret metadata intact
+    const exportJsonRes = await fetch(`${stack.baseUrl}/api/traces/export?format=json&issueId=I1`);
+    assert.equal(exportJsonRes.status, 200);
+    const exportJsonRaw = await exportJsonRes.text();
+    assertNoRawSecrets(exportJsonRaw, 'GET /api/traces/export?format=json (non-published)');
+    const exportJson = JSON.parse(exportJsonRaw) as { turns: TraceTurn[] };
+    assert.equal(exportJson.turns.length, 2);
+    assert.ok(exportJson.turns[0]!.manifest.requests[0]!.systemPrompt!.includes('keep-marker'));
+
+    const exportHtmlRes = await fetch(`${stack.baseUrl}/api/traces/export?format=html&issueId=I1`);
+    assert.equal(exportHtmlRes.status, 200);
+    const exportHtmlRaw = await exportHtmlRes.text();
+    assertNoRawSecrets(exportHtmlRaw, 'GET /api/traces/export?format=html (non-published)');
+    const htmlMatch = /const INITIAL=(\{[\s\S]*?\});let overview/.exec(exportHtmlRaw);
+    assert.ok(htmlMatch?.[1]);
+    const htmlInitial = JSON.parse(htmlMatch[1]) as { overview: TraceOverview; turns: TraceTurn[] };
+    assert.equal(htmlInitial.overview.issues[0]?.title, 'Debug Authorization: Bearer [REDACTED]');
+    assert.equal(htmlInitial.turns.length, 2);
+
+    const exportAtifRes = await fetch(`${stack.baseUrl}/api/traces/export?format=atif&issueId=I1`);
+    assert.equal(exportAtifRes.status, 200);
+    const exportAtifRaw = await exportAtifRes.text();
+    assertNoRawSecrets(exportAtifRaw, 'GET /api/traces/export?format=atif (non-published)');
+    const exportAtif = JSON.parse(exportAtifRaw) as {
+      schema_version: string;
+      steps: Array<{ tool_calls: Array<{ tool_call_id: string; function_name: string }> }>;
+    };
+    assert.equal(exportAtif.schema_version, 'ATIF-v1.8');
+    assert.equal(exportAtif.steps.length, 2);
+    assert.equal(exportAtif.steps[0]!.tool_calls[0]!.function_name, 'bash');
+
+    // 5. Published export also redacts all secrets AND strips <world> / memory blocks
+    const pubRes = await fetch(`${stack.baseUrl}/api/traces/export?format=json&issueId=I1&profile=published`);
+    assert.equal(pubRes.status, 200);
+    const pubRaw = await pubRes.text();
+    assertNoRawSecrets(pubRaw, 'GET /api/traces/export?format=json&profile=published');
   });
 });

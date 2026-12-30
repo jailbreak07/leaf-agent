@@ -20,6 +20,7 @@ import {
   resolveEnclosingGitRepoTopLevelSync,
   REVIEW_STATUS_ARGS,
   runSafeGit,
+  splitBufferNull,
   type CandidateActorWorktreeRow,
   type SquashLanding,
   type VerifiedWorktreeTarget,
@@ -359,7 +360,12 @@ async function resolveCheckedOutForApply(
 // pinned object, never a merge of a mutable client-supplied ref.
 export type MergeReviewResult =
   | { ok: true; squash?: SquashLanding }
-  | { ok: false; reason: 'invalid' | 'target-branch' | 'dirty' | 'constraint' | 'conflict' | 'identity' | 'signing'; conflictFiles?: string[] };
+  | {
+      ok: false;
+      reason: 'invalid' | 'target-branch' | 'dirty' | 'constraint' | 'conflict' | 'identity' | 'signing' | 'sensitive';
+      conflictFiles?: string[];
+      sensitiveHiddenCount?: number;
+    };
 
 const SAFE_CONFLICT_PATH_RE = /^(?![A-Za-z]:[\\/])(?![\\/])(?!.*(?:^|[\\/])\.\.(?:[\\/]|$))[^\x00-\x1f\x7f]+$/;
 
@@ -413,7 +419,7 @@ export async function mergeReview(
   ctx: RouteContext,
   issueId: string,
   review: VerifiedWorktreeTarget,
-  opts: { mode?: 'merge' | 'squash'; message?: string } = {},
+  opts: { mode?: 'merge' | 'squash'; message?: string; allowSensitive?: boolean } = {},
 ): Promise<MergeReviewResult> {
   const { repoTopLevel: repo, repoCommonDir, worktreeReal, branch, actorId, target, targetHead, head } = review;
   const mode = opts.mode ?? 'merge';
@@ -455,12 +461,38 @@ export async function mergeReview(
   ]);
   if (!changes.ok || changes.truncatedBytes || (mode === 'squash' && !changes.stdout.length)) return { ok: false, reason: 'constraint' };
   const entries = parseGitDiffRawZ(changes.stdout);
-  const incoming = new Set(entries.map(entry => entry.pathBytes.toString('latin1')));
+  if (!entries.length && mode !== 'squash') return { ok: false, reason: 'constraint' };
   // Git can write the index and working tree before attempting to lock the ref.
   if (entries.some(isGitlink) && (fs.existsSync(path.join(repoCommonDir, 'HEAD.lock')) ||
       fs.existsSync(path.join(repoCommonDir, 'refs', 'heads', target + '.lock')))) {
     return { ok: false, reason: 'constraint' };
   }
+  if (!opts.allowSensitive) {
+    let sensitiveIncomingCount = 0;
+    for (const entry of entries) {
+      if (isDiffPathBytesSensitive(entry.pathBytes) || (entry.oldPathBytes && isDiffPathBytesSensitive(entry.oldPathBytes))) {
+        sensitiveIncomingCount += 1;
+      }
+    }
+    if (sensitiveIncomingCount > 0) {
+      return { ok: false, reason: 'sensitive', sensitiveHiddenCount: sensitiveIncomingCount };
+    }
+    if (review.base !== targetHead) {
+      const branchChanges = await runSafeGit(repo, [
+        'diff', '--no-renames', '--name-only', '-z', '--no-ext-diff', '--no-textconv', review.base, head, '--',
+      ]);
+      if (!branchChanges.ok || branchChanges.truncatedBytes) return { ok: false, reason: 'constraint' };
+      let branchSensitiveCount = 0;
+      for (const pathBuf of splitBufferNull(branchChanges.stdout, false)) {
+        if (pathBuf.length > 0 && isDiffPathBytesSensitive(pathBuf)) branchSensitiveCount += 1;
+      }
+      if (branchSensitiveCount > 0) {
+        return { ok: false, reason: 'sensitive', sensitiveHiddenCount: branchSensitiveCount };
+      }
+    }
+  }
+  const incoming = new Set(entries.flatMap(entry => [entry.pathBytes, entry.oldPathBytes].filter(Boolean) as Buffer[])
+    .map(pathBuf => pathBuf.toString('latin1')));
   if (!await cleanTree(repo, incoming)) return { ok: false, reason: 'dirty' };
   let landed = head;
   if (review.base !== targetHead || mode === 'squash') {
@@ -509,11 +541,12 @@ export async function mergeReview(
 
 export type ApplyLocalResult =
   | { ok: true }
-  | { ok: false; reason: 'invalid' | 'target-branch' | 'conflict' | 'sensitive' | 'constraint' };
+  | { ok: false; reason: 'invalid' | 'target-branch' | 'conflict' | 'sensitive' | 'constraint'; sensitiveHiddenCount?: number };
 
 /** Apply a reviewed commit range into the main checkout without creating a commit. */
 export async function applyReviewLocally(
   review: Pick<VerifiedWorktreeTarget, 'repoTopLevel' | 'repoCommonDir' | 'base' | 'head' | 'target' | 'targetHead'>,
+  opts: { allowSensitive?: boolean } = {},
 ): Promise<ApplyLocalResult> {
   const { repoTopLevel: repo, repoCommonDir, base, head, target, targetHead } = review;
   if (repoCommonDir !== path.join(repo, '.git') || !OID.test(base) || !OID.test(head) || base === head ||
@@ -529,11 +562,17 @@ export async function applyReviewLocally(
   if (!raw.ok || raw.truncatedBytes) return { ok: false, reason: 'constraint' };
   const entries = parseGitDiffRawZ(raw.stdout);
   if (!entries.length) return { ok: false, reason: 'invalid' };
+  let sensitiveCount = 0;
   for (const entry of entries) {
-    if (isDiffPathBytesSensitive(entry.pathBytes)) return { ok: false, reason: 'sensitive' };
+    if (isDiffPathBytesSensitive(entry.pathBytes) || (entry.oldPathBytes && isDiffPathBytesSensitive(entry.oldPathBytes))) {
+      sensitiveCount += 1;
+    }
     if (!isGitlink(entry) && ![entry.oldMode, entry.newMode].every(mode => ['000000', '100644', '100755'].includes(mode))) {
       return { ok: false, reason: 'constraint' };
     }
+  }
+  if (sensitiveCount > 0 && !opts.allowSensitive) {
+    return { ok: false, reason: 'sensitive', sensitiveHiddenCount: sensitiveCount };
   }
   const finish = async (apply: () => Promise<boolean>): Promise<ApplyLocalResult> => {
     const failure = await withReviewGitlinks(repo, targetHead, entries, true, async () =>
@@ -552,7 +591,7 @@ export async function applyReviewLocally(
   try {
     assertSafeGitPatch(patch.stdout, repo);
   } catch {
-    return { ok: false, reason: 'sensitive' };
+    return { ok: false, reason: 'constraint' };
   }
 
   const tempRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'leaf-apply-'));

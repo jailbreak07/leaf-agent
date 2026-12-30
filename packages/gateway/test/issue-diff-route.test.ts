@@ -1489,6 +1489,93 @@ describe('Owner-only read-only GET /api/issues/:id/diff functional, security & t
     assert.equal(fs.readFileSync(path.join(repoDir, 'README.md'), 'utf8'), '# Sample Repo\nsecond\n');
   });
 
+  it('surfaces committed sensitive files in summary and preflight, blocks unconfirmed merge/squash/apply_local with 409 SENSITIVE_FILES_PRESENT, and allows explicit confirmation or cleanup', async () => {
+    const { wt, branch, base, url, list, post } = await actionFixture(false);
+    const workerEnvValue = ['WORKER', '_SECRET_VALUE_99'].join('');
+    fs.writeFileSync(path.join(wt, '.env'), `TOKEN=${workerEnvValue}\n`, 'utf8');
+    git(wt, ['add', '.env']);
+    git(wt, ['commit', '-m', 'update local env']);
+    const envCommitHead = git(wt, ['rev-parse', 'HEAD']);
+
+    // 1. Summary & detail accurately report committed sensitive file counts without leaking path or content.
+    const [review] = await list();
+    assert.equal(review.commits, 1);
+    assert.equal(review.dirty, false);
+    assert.deepEqual(review.totals, { files: 0, added: 0, deleted: 0 });
+    assert.equal(review.sensitiveHiddenCount, 1);
+    assert.equal(review.committedSensitiveHiddenCount, 1);
+
+    const detail = await fetchJson(`${url()}?review=${review.id}`, ownerHeaders);
+    assert.equal(detail.status, 200);
+    assert.deepEqual(detail.body.files, []);
+    assert.equal(detail.body.sensitiveHiddenCount, 1);
+    assert.equal(detail.body.committedSensitiveHiddenCount, 1);
+    assert.doesNotMatch(JSON.stringify([review, detail.body]), /\.env|WORKER_SECRET_VALUE_99/);
+
+    // 2. Preflight exposes the sensitive count metadata.
+    const preflightRes = await post(review, 'preflight');
+    assert.equal(preflightRes.status, 200);
+    assert.deepEqual(await preflightRes.json(), {
+      state: 'clean',
+      sensitiveHiddenCount: 1,
+      committedSensitiveHiddenCount: 1,
+    });
+
+    // 3. Invalid confirmSensitive payloads are rejected with 400.
+    assert.equal((await post(review, 'preflight', { confirmSensitive: true })).status, 400);
+    assert.equal((await post(review, 'merge', { confirmSensitive: 'yes' })).status, 400);
+
+    // 4. Unconfirmed merge, merge+cleanup, squash, and apply_local are all blocked with 409 SENSITIVE_FILES_PRESENT.
+    for (const [action, body] of [
+      ['merge', {}],
+      ['merge', { cleanup: true, confirm: branch }],
+      ['merge', { mode: 'squash', message: 'squash env' }],
+      ['apply_local', {}],
+    ] as const) {
+      const blocked = await post(review, action, body);
+      assert.equal(blocked.status, 409, `${action} ${JSON.stringify(body)} must fail with 409`);
+      const blockedBody = await blocked.json();
+      assert.equal(blockedBody.code, 'SENSITIVE_FILES_PRESENT');
+      assert.equal(blockedBody.reason, 'sensitive');
+      assert.equal(blockedBody.sensitiveHiddenCount, 1);
+      assert.equal(blockedBody.committedSensitiveHiddenCount, 1);
+      assert.equal(git(repoDir, ['rev-parse', 'HEAD']), base);
+      assert.equal(fs.readFileSync(path.join(repoDir, '.env'), 'utf8'), 'SECRET_INIT=abc123\n');
+      assert.equal(fs.existsSync(wt), true);
+    }
+
+    // 5. Explicit confirmation allows apply_local when intentionally confirmed, without moving HEAD.
+    const appliedConfirmed = await post(review, 'apply_local', { confirmSensitive: true });
+    assert.equal(appliedConfirmed.status, 200, await appliedConfirmed.clone().text());
+    assert.equal(git(repoDir, ['rev-parse', 'HEAD']), base);
+    assert.equal(fs.readFileSync(path.join(repoDir, '.env'), 'utf8'), `TOKEN=${workerEnvValue}\n`);
+    git(repoDir, ['restore', '.env']);
+
+    // 6. Explicit confirmation allows squash merge when intentionally confirmed.
+    const squashConfirmed = await post(review, 'merge', { mode: 'squash', message: 'intentional env update', confirmSensitive: true });
+    assert.equal(squashConfirmed.status, 200, await squashConfirmed.clone().text());
+    assert.equal(fs.readFileSync(path.join(repoDir, '.env'), 'utf8'), `TOKEN=${workerEnvValue}\n`);
+    assert.notEqual(git(repoDir, ['rev-parse', 'HEAD']), envCommitHead);
+
+    // 7. Reset main back to base and verify unconfirmed merge succeeds once the sensitive commit is removed,
+    //    even if an untracked/ignored materialized .env.local exists in the worktree.
+    git(repoDir, ['reset', '--hard', base]);
+    git(wt, ['reset', '--hard', base]);
+    fs.writeFileSync(path.join(wt, '.gitignore'), '.env.local\n', 'utf8');
+    fs.writeFileSync(path.join(wt, 'clean.ts'), 'export const ok = true;\n', 'utf8');
+    git(wt, ['add', '.gitignore', 'clean.ts']);
+    git(wt, ['commit', '-m', 'clean change only']);
+    fs.writeFileSync(path.join(wt, '.env.local'), 'LOCAL_ONLY=1\n', 'utf8');
+
+    const [cleanReview] = await list();
+    assert.equal(cleanReview.committedSensitiveHiddenCount, 0);
+    assert.equal(cleanReview.totals.files, 2);
+    const cleanMerge = await post(cleanReview, 'merge');
+    assert.equal(cleanMerge.status, 200, await cleanMerge.clone().text());
+    assert.equal(fs.readFileSync(path.join(repoDir, 'clean.ts'), 'utf8'), 'export const ok = true;\n');
+    assert.equal(fs.readFileSync(path.join(repoDir, '.env'), 'utf8'), 'SECRET_INIT=abc123\n');
+  });
+
   it('accepts only GitHub HTTPS and SSH remotes for compare links', async () => {
     assert.deepEqual(parseGithubRemoteUrl('https://github.com/acme/project.git'), { owner: 'acme', repo: 'project' });
     assert.deepEqual(parseGithubRemoteUrl('git@github.com:acme/project'), { owner: 'acme', repo: 'project' });
