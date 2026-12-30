@@ -399,6 +399,14 @@ export async function executeDelegateMode(ctx: {
           parsed.contextTokens !== undefined && parsed.contextTokens > 0
             ? parsed.contextTokens
             : prev.contextTokens;
+        const inputTokensIncludesCache =
+          parsed.inputTokensIncludesCache === prev.inputTokensIncludesCache
+            ? parsed.inputTokensIncludesCache
+            : prev.inputTokensIncludesCache === undefined
+              ? parsed.inputTokensIncludesCache
+              : parsed.inputTokensIncludesCache === undefined
+                ? prev.inputTokensIncludesCache
+                : undefined;
         accumulatedEventUsage = {
           inputTokens: prev.inputTokens + parsed.inputTokens,
           outputTokens: prev.outputTokens + parsed.outputTokens,
@@ -407,11 +415,7 @@ export async function executeDelegateMode(ctx: {
           ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
           ...(totalTokens !== undefined ? { totalTokens } : {}),
           ...(contextTokens !== undefined ? { contextTokens } : {}),
-          ...(parsed.inputTokensIncludesCache !== undefined
-            ? { inputTokensIncludesCache: parsed.inputTokensIncludesCache }
-            : prev.inputTokensIncludesCache !== undefined
-              ? { inputTokensIncludesCache: prev.inputTokensIncludesCache }
-              : {}),
+          ...(typeof inputTokensIncludesCache === 'boolean' ? { inputTokensIncludesCache } : {}),
           usageKind: 'step',
           ...(costCents !== undefined ? { costCents } : {}),
           ...(parsed.billingMode !== undefined
@@ -571,7 +575,16 @@ export async function executeDelegateMode(ctx: {
                 ctx.onLiveContextTokens?.(explicitCtx, eventContextWindowTokens);
               }
             } else if (explicitCtx !== undefined) {
-              if (kind === 'step') { eventSawStepUsage = true; eventLastStepContextTokens = explicitCtx; }
+              const isContextOnlyUpdate =
+                kind === 'turn_total' &&
+                (pos(u.inputTokens) ?? 0) === 0 &&
+                (pos(u.outputTokens) ?? 0) === 0 &&
+                (pos(u.cacheReadTokens) ?? 0) === 0 &&
+                (pos(u.cacheWriteTokens) ?? 0) === 0;
+              if (kind === 'step' || isContextOnlyUpdate) {
+                eventSawStepUsage = true;
+                eventLastStepContextTokens = explicitCtx;
+              }
               if (delegateExec) ctx.onStepContextTokens?.(explicitCtx, nonEmpty(rec.messageId) ?? undefined, eventContextWindowTokens, steer);
             }
           }

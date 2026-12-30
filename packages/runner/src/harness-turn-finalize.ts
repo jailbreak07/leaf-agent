@@ -874,7 +874,7 @@ export async function finalizeHarnessTurnExecution(
   const watermarkSessionId = usageOwnerSessionId;
   const mainRec = rawUsage
     ? reconcileUsageAndCost({
-        rawUsage, ownerSessionId: watermarkSessionId, rawCli: billingCli, model: billingModel, targetContinuationKey, env,
+        rawUsage, ownerSessionId: watermarkSessionId, rawCli: billingCli, driverId: execOutcome.driverId, model: billingModel, targetContinuationKey, env,
         turnSucceeded, sawStepUsage: execOutcome.sawStepUsage, lookupPriorWatermark, runningWatermarks,
       })
     : null;

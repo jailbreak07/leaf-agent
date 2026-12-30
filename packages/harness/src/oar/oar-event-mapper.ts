@@ -7,6 +7,7 @@ import { isSecretKeyName } from '../../../platform/src/index.ts';
 import type { HarnessOpenOptions } from '../contracts/driver.ts';
 import {
   classifyFailure,
+  extractBodyRetryAfterMs,
   isManagedNonConfigFailureKind,
   isRetryableFailure,
   redactSecrets,
@@ -211,6 +212,46 @@ function mapOarFailureClass(oarClass: string | undefined): HarnessFailureKind | 
   }
 }
 
+function extractNativeErrorDetail(rawError: unknown): string | undefined {
+  if (typeof rawError === 'string') {
+    const trimmed = rawError.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  const err = asObj(rawError);
+  if (!err) return undefined;
+  const parts: string[] = [];
+  for (const candidate of [err.message, err.additionalDetails, err.detail, err.error_description]) {
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim();
+      if (trimmed && !parts.includes(trimmed)) parts.push(trimmed);
+    }
+  }
+  if (parts.length > 0) return parts.join(': ');
+  if (err.error !== undefined) return extractNativeErrorDetail(err.error);
+  return undefined;
+}
+
+/**
+ * Merges verbatim terminal error prose from `ctx.native` (such as Codex `turn/completed`
+ * `turn.error.message` / `additionalDetails`) when OAR's projected `outcome.reason` dropped
+ * it (e.g. standalone `error` notification was absent or truncated).
+ */
+export function resolveOarTurnFailureReason(
+  oarReason: string | undefined,
+  native: unknown,
+): string | undefined {
+  const trimmedReason = typeof oarReason === 'string' ? oarReason.trim() : '';
+  const nativeObj = asObj(native);
+  const turnObj = asObj(nativeObj?.turn);
+  const nativeDetail =
+    extractNativeErrorDetail(turnObj?.error) ??
+    extractNativeErrorDetail(nativeObj?.error);
+  if (!nativeDetail) return trimmedReason || undefined;
+  if (!trimmedReason) return nativeDetail;
+  if (trimmedReason.includes(nativeDetail)) return trimmedReason;
+  return `${trimmedReason}: ${nativeDetail}`;
+}
+
 export function buildClassifiedFailureFromOar(
   input: {
     readonly failure?: string;
@@ -265,6 +306,15 @@ export function buildClassifiedFailureFromOar(
     if (Number.isFinite(parsed)) {
       resetsAtMs = parsed;
       retryAfterMs = Math.max(0, parsed - receivedAt);
+    }
+  } else if (
+    retryAfterMs === undefined &&
+    (kind === 'rate_limited' || kind === 'quota' || kind === 'overloaded')
+  ) {
+    const parsedDelayMs = extractBodyRetryAfterMs(reason, { nowMs: receivedAt });
+    if (parsedDelayMs !== undefined) {
+      retryAfterMs = parsedDelayMs;
+      resetsAtMs = receivedAt + parsedDelayMs;
     }
   }
 
@@ -1029,7 +1079,7 @@ export function createOarEventMapper(deps: {
               failure = buildClassifiedFailureFromOar(
                 {
                   failure: typeof obj.failure === 'string' ? obj.failure : undefined,
-                  reason: typeof obj.reason === 'string' ? obj.reason : undefined,
+                  reason: resolveOarTurnFailureReason(typeof obj.reason === 'string' ? obj.reason : undefined, ctx.native),
                   status: typeof obj.status === 'number' ? obj.status : undefined,
                   credential: typeof obj.credential === 'string' ? obj.credential : undefined,
                   resetsAt: typeof obj.resetsAt === 'string' ? obj.resetsAt : undefined,
@@ -1044,7 +1094,7 @@ export function createOarEventMapper(deps: {
           } else if (rawOutcome === 'failed') {
             outcome = 'failed';
             failure = buildClassifiedFailureFromOar(
-              { reason: typeof ev.reason === 'string' ? ev.reason : 'Turn failed' },
+              { reason: resolveOarTurnFailureReason(typeof ev.reason === 'string' ? ev.reason : undefined, ctx.native) ?? 'Turn failed' },
               ctx.receivedAt,
               deps.scrubber,
             );

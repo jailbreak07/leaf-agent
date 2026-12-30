@@ -189,11 +189,11 @@ function mergeCumulativeUsage(
     : undefined;
   const costCents = nextCost ?? prevCost;
   const usageKind = next.usageKind ?? 'cumulative_session';
+  const inputTokensIncludesCache = next.inputTokensIncludesCache ?? prev.inputTokensIncludesCache;
   // Inferred step sums cannot replace a resumed session's token history.
   if (next.costOnly) {
     return { ...prev, usageKind, costCents, ...(contextTokens !== undefined ? { contextTokens } : {}) };
   }
-  const inputTokensIncludesCache = next.inputTokensIncludesCache ?? prev.inputTokensIncludesCache;
   const mergedWithoutTotal: UsageSnapshot = {
     inputTokens,
     outputTokens,
@@ -201,7 +201,7 @@ function mergeCumulativeUsage(
     cacheReadTokens,
     cacheWriteTokens,
     ...(contextTokens !== undefined ? { contextTokens } : {}),
-    ...(inputTokensIncludesCache !== undefined ? { inputTokensIncludesCache } : {}),
+    ...(typeof inputTokensIncludesCache === 'boolean' ? { inputTokensIncludesCache } : {}),
     usageKind,
     ...(costCents !== undefined ? { costCents } : {}),
   };

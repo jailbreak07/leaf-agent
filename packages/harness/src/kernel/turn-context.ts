@@ -11,6 +11,22 @@ export type TurnContextTracker = ((rec: FrameRecord, ev: RuntimeEventBody) => {
   activate(): void;
 };
 
+/**
+ * Returns true for OAR ACP drivers whose wire protocol emits no separate `turn_started`
+ * frame, so live context usage must be armed at prompt dispatch (after any pre-prompt replay).
+ */
+export function activatesTurnContextOnPrompt(driverId: string | null | undefined): boolean {
+  if (typeof driverId !== 'string') return false;
+  const normalized = driverId.trim().toLowerCase();
+  return (
+    normalized === 'oar-agy' ||
+    normalized === 'oar-opencode' ||
+    normalized === 'oar-kimi' ||
+    normalized === 'oar-devin' ||
+    normalized.endsWith('-acp')
+  );
+}
+
 // Cold resumes may replay the previous window before the provider starts the
 // new turn. A zero billing delta alone cannot distinguish that from ACP usage.
 export function createTurnContextTracker(inputId: string, opts: { allowImplicitClaudeTurn?: boolean } = {}): TurnContextTracker {

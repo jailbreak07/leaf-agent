@@ -1300,5 +1300,116 @@ describe('OAR per-process usage emits turn_total deltas so cold-resumed turns ar
     assert.equal(e4.usage.inputTokens, 300);
     assert.equal(e4.usage.outputTokens, 50);
     assert.equal(e4.usage.cacheReadTokens, 120);
+    assert.equal(e4.usage.inputTokensIncludesCache, true);
+  });
+
+  it('marks OAR token totals as cache-inclusive and Claude assistant step frames as additive', () => {
+    const mapper = createOarEventMapper({ fromOarInputId: (id) => id });
+    const ctx = {
+      sessionId: 'cache-semantics-sess',
+      isRoot: true,
+      agentPath: [] as const,
+      receivedAt: 2_000,
+      native: {
+        type: 'assistant',
+        message: {
+          id: 'msg-step-1',
+          model: 'claude-sonnet-4-6',
+          usage: { input_tokens: 5_000, cache_read_input_tokens: 65_000, output_tokens: 300 },
+        },
+      },
+      frameHasTurnEnded: false,
+    };
+    const stepEv = mapper.extractAssistantStepUsage(ctx);
+    assert.ok(stepEv && stepEv.type === 'usage_updated');
+    assert.equal(stepEv.usage.inputTokens, 5_000);
+    assert.equal(stepEv.usage.cacheReadTokens, 65_000);
+    assert.equal(stepEv.usage.totalTokens, 70_300);
+    assert.equal(stepEv.usage.inputTokensIncludesCache, false);
+
+    const turnEv = mapper.mapEvent(
+      {
+        kind: 'usage',
+        usage: {
+          tokens: { input: 70_000, output: 300, cacheRead: 65_000 },
+          context: { tokens: 70_000, contextWindow: 200_000 },
+        },
+      },
+      { ...ctx, native: {}, frameHasTurnEnded: true },
+    );
+    assert.ok(turnEv && turnEv.type === 'usage_updated');
+    assert.equal(turnEv.usage.inputTokens, 70_000);
+    assert.equal(turnEv.usage.cacheReadTokens, 65_000);
+    assert.equal(turnEv.usage.totalTokens, 70_300);
+    assert.equal(turnEv.usage.inputTokensIncludesCache, true);
+  });
+
+  it('preserves Codex turn/completed Retry-After details from native turn.error when standalone error notification is missing', () => {
+    const mapper = createOarEventMapper({ fromOarInputId: (id) => id });
+    const nowMs = 1_700_000_000_000;
+
+    // 1. Standalone error notification absent/truncated -> OAR projects bare reason='failed' + failure='rate_limited'
+    const bareEnd = mapper.mapEvent(
+      {
+        kind: 'turn_ended',
+        outcome: { kind: 'failed', reason: 'failed', failure: 'rate_limited' },
+      },
+      {
+        sessionId: 'codex-rl-1',
+        isRoot: true,
+        agentPath: [] as const,
+        receivedAt: nowMs,
+        frameType: 'turn/completed',
+        native: {
+          threadId: 'thr-1',
+          turn: {
+            id: 'turn-2',
+            status: 'failed',
+            error: {
+              message: 'Retry after 60 seconds.',
+              codexErrorInfo: 'rateLimitExceeded',
+            },
+          },
+        },
+        frameHasTurnEnded: true,
+      },
+    );
+    assert.ok(bareEnd && bareEnd.type === 'turn_ended');
+    assert.equal(bareEnd.outcome, 'failed');
+    assert.equal(bareEnd.failure?.kind, 'rate_limited');
+    assert.equal(bareEnd.failure?.retryAfterMs, 60_000);
+    assert.equal(bareEnd.failure?.resetsAtMs, nowMs + 60_000);
+    assert.match(bareEnd.failure?.message ?? '', /Retry after 60 seconds/i);
+
+    // 2. When OAR already carried the exact same prose from a standalone error notification, do not duplicate it
+    const withStandalone = mapper.mapEvent(
+      {
+        kind: 'turn_ended',
+        outcome: { kind: 'failed', reason: 'failed: Rate limit exceeded: Retry after 60 seconds.', failure: 'rate_limited' },
+      },
+      {
+        sessionId: 'codex-rl-1',
+        isRoot: true,
+        agentPath: [] as const,
+        receivedAt: nowMs,
+        frameType: 'turn/completed',
+        native: {
+          threadId: 'thr-1',
+          turn: {
+            id: 'turn-3',
+            status: 'failed',
+            error: {
+              message: 'Rate limit exceeded',
+              additionalDetails: 'Retry after 60 seconds.',
+              codexErrorInfo: 'rateLimitExceeded',
+            },
+          },
+        },
+        frameHasTurnEnded: true,
+      },
+    );
+    assert.ok(withStandalone && withStandalone.type === 'turn_ended');
+    assert.equal(withStandalone.failure?.retryAfterMs, 60_000);
+    assert.equal(withStandalone.failure?.message, 'failed: Rate limit exceeded: Retry after 60 seconds.');
   });
 });

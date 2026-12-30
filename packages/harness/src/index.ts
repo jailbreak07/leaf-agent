@@ -1,6 +1,6 @@
 // Public barrel for @leaf/harness: contracts, session kernel, and spawner utilities.
 
-export { createTurnContextTracker } from "./kernel/turn-context.ts";
+export { activatesTurnContextOnPrompt, createTurnContextTracker } from "./kernel/turn-context.ts";
 export {
   HARNESS_FAILURE_KINDS,
   classifyFailure,

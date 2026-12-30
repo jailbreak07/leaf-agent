@@ -25,7 +25,12 @@ import {
   isUserStopInterruptReason,
   type TurnRetryRecord,
 } from './turn-retry-policy.ts';
-import { computeCacheHitRate, normalizeCliForAccounting, type SessionCumulativeUsage } from './usage-accounting.ts';
+import {
+  computeCacheHitRate,
+  normalizeCliForAccounting,
+  resolveInputTokensIncludesCache,
+  type SessionCumulativeUsage,
+} from './usage-accounting.ts';
 
 export interface TurnTimingBreakdown {
   readonly inboxQueueWaitMs: number;
@@ -602,10 +607,17 @@ export function buildHarnessTurnAssistantPayload(opts: {
       : undefined;
   const safeCacheReadTokens = toNonNegSafeInt(usage?.cacheReadTokens);
   const safeCacheWriteTokens = toNonNegSafeInt(usage?.cacheWriteTokens);
+  const inputTokensIncludesCache = resolveInputTokensIncludesCache({
+    usage,
+    rawCli,
+    driverId: opts.driverId,
+  });
   const safeTotalTokens =
     usage?.totalTokens !== undefined && typeof usage.totalTokens === 'number' && Number.isFinite(usage.totalTokens) && usage.totalTokens >= 0
       ? Math.min(Number.MAX_SAFE_INTEGER, Math.floor(usage.totalTokens))
-      : safeInputTokens + safeOutputTokens;
+      : inputTokensIncludesCache === false
+        ? safeInputTokens + safeCacheReadTokens + safeCacheWriteTokens + safeOutputTokens
+        : safeInputTokens + safeOutputTokens;
   const safeCostCents =
     usage?.costCents !== undefined && typeof usage.costCents === 'number' && Number.isFinite(usage.costCents) && usage.costCents >= 0
       ? Math.min(Number.MAX_SAFE_INTEGER, Math.round(usage.costCents))
@@ -615,13 +627,6 @@ export function buildHarnessTurnAssistantPayload(opts: {
         ? (safeOutputTokens > 0 ? safeOutputTokens : safeInputTokens)
         : Math.max(0, Math.ceil(Buffer.byteLength(replyText, 'utf8') / 4)))
     : Math.max(1, Math.ceil(Buffer.byteLength(replyText, 'utf8') / 4));
-  const normalizedCli = normalizeCliForAccounting(rawCli);
-  const inputTokensIncludesCache =
-    typeof usage?.inputTokensIncludesCache === 'boolean'
-      ? usage.inputTokensIncludesCache
-      : normalizedCli === 'api' || normalizedCli === 'codex'
-        ? true
-        : (normalizedCli === 'agy' || normalizedCli === 'claude' ? false : undefined);
   const usageTelemetryBase = usage
     ? {
         inputTokens: safeInputTokens,

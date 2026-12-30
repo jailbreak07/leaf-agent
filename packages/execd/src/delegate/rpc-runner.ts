@@ -9,7 +9,7 @@ import {
 	captureSlotCredentialTurn, computeSlotCredentialCombinedHash, resolveSlotCredentialLockBase, withSlotCredentialLock,
 	createCredentialWritebackFailure, hasFatalWritebackErrors,
 	credentialWritebackResultFromError,
-	computeExternalOarDisposeBudgetMs, createHarnessDriverForPlan, createHarnessSession, createTurnContextTracker, ensureProviderConfigDirBestEffort,
+	computeExternalOarDisposeBudgetMs, createHarnessDriverForPlan, createHarnessSession, activatesTurnContextOnPrompt, createTurnContextTracker, ensureProviderConfigDirBestEffort,
 	isDeterministicConfigRefusal, isManagedNonConfigFailureKind, localAgyHomeIsolation, oarUploadImages, prepareSeededHome, resolveEphemeralHomeRoot, resolveHarnessExecutionPlan,
 	resolvePersistentDelegateHomeRoot, sanitizeHomeSegment, subtractUsageSnapshots, validContextWindow,
 	type ClassifiedFailure, type ExtractedEffectiveModel, type HarnessDriver, type HarnessEffort,
@@ -1403,8 +1403,7 @@ export class DelegateAdapter {
 			let reclaimAgyChild: SpawnedProcessHandle["child"] | undefined;
 			try {
 				reportPhase("prompt_pending");
-				if (typeof session.driverId === "string" &&
-					(session.driverId === "oar-agy" || session.driverId === "oar-opencode" || session.driverId.endsWith("-acp"))) {
+				if (activatesTurnContextOnPrompt(session.driverId)) {
 					collector.activateContext();
 				}
 				req.onSessionReady?.(async (inputId, text) => {

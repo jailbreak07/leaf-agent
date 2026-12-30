@@ -1193,6 +1193,7 @@ export async function runHarnessTurn(
           rawUsage: priorOutcome.usage,
           ownerSessionId: ownerSid,
           rawCli: billingCli,
+          driverId: priorOutcome.driverId,
           model: billingModel,
           targetContinuationKey,
           env: cliBillingEnv,

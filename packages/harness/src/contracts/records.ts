@@ -308,9 +308,7 @@ export function computeUsageTotalTokens(usage: UsageSnapshot): number {
           cacheRead > 0 &&
           contextTokens <= inputTokens + cacheWrite;
   const inputPart = isSubsetCache
-    ? usage.inputTokensIncludesCache === true
-      ? Math.max(inputTokens, cacheRead + cacheWrite)
-      : Math.max(inputTokens + cacheWrite, contextTokens)
+    ? Math.max(inputTokens, cacheRead + cacheWrite, contextTokens)
     : inputTokens + cacheRead + cacheWrite;
   return inputPart + outputTokens + thinkingTokens;
 }
@@ -335,6 +333,23 @@ export function addUsageSnapshots(base: UsageSnapshot, delta: UsageSnapshot): Us
       ? Math.round(((baseCost ?? 0) + (deltaCost ?? 0)) * 1e6) / 1e6
       : undefined;
 
+  const baseHasPrompt =
+    safeNonNegToken(base.inputTokens) > 0 ||
+    safeNonNegToken(base.cacheReadTokens) > 0 ||
+    safeNonNegToken(base.cacheWriteTokens) > 0;
+  const deltaHasPrompt =
+    safeNonNegToken(delta.inputTokens) > 0 ||
+    safeNonNegToken(delta.cacheReadTokens) > 0 ||
+    safeNonNegToken(delta.cacheWriteTokens) > 0;
+  const inputTokensIncludesCache =
+    base.inputTokensIncludesCache === delta.inputTokensIncludesCache
+      ? delta.inputTokensIncludesCache
+      : base.inputTokensIncludesCache === undefined || !baseHasPrompt
+        ? delta.inputTokensIncludesCache
+        : delta.inputTokensIncludesCache === undefined || !deltaHasPrompt
+          ? base.inputTokensIncludesCache
+          : undefined;
+
   return {
     inputTokens,
     outputTokens,
@@ -343,7 +358,7 @@ export function addUsageSnapshots(base: UsageSnapshot, delta: UsageSnapshot): Us
     cacheWriteTokens,
     totalTokens,
     ...(contextTokens !== undefined ? { contextTokens } : {}),
-    ...(inputTokensIncludesCache !== undefined ? { inputTokensIncludesCache } : {}),
+    ...(typeof inputTokensIncludesCache === 'boolean' ? { inputTokensIncludesCache } : {}),
     ...(usageKind !== undefined ? { usageKind } : {}),
     ...(costCents !== undefined ? { costCents } : {}),
   };
@@ -402,7 +417,9 @@ export function subtractUsageSnapshots(
     ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
     ...(totalTokens !== undefined ? { totalTokens } : {}),
     ...(contextTokens !== undefined ? { contextTokens } : {}),
-    ...(current.inputTokensIncludesCache !== undefined ? { inputTokensIncludesCache: current.inputTokensIncludesCache } : {}),
+    ...(typeof current.inputTokensIncludesCache === 'boolean'
+      ? { inputTokensIncludesCache: current.inputTokensIncludesCache }
+      : {}),
     ...(current.usageKind !== undefined ? { usageKind: current.usageKind } : {}),
     ...(costCents !== undefined ? { costCents } : {}),
   };
