@@ -22,7 +22,6 @@ import {
   formatGatewayConnectUrl,
   isProcessAlive,
   isStaleLauncherControlDir,
-  managedReportWorkspace,
   normalizeGatewayConnectUrl,
   OAR_LAUNCHER_CTRL_DIR_PREFIX,
   readProcessIdentity,
@@ -1517,10 +1516,18 @@ async function performUninstall(opts: LeafUninstallOptions): Promise<LeafUninsta
       : safeDataDir
         ? 'remove'
         : 'refused_unsafe';
-  // The per-instance report path is keyed by the real path of the existing DB.
-  const reportWorkspace = dataDirAction === 'remove' && status.stateDbExists
-    ? managedReportWorkspace(status.stateDbPath, env, 'existing')
-    : null;
+  // Never infer ownership from a reusable path. Reopen the selected DB and
+  // verify the directory marker again immediately before recursive removal.
+  const resolveReports = async () => {
+    if (dataDirAction !== 'remove' || !status.stateDbExists) return null;
+    const { withReadOnlyDb, databaseReportWorkspace } = await import('../../store/src/index.ts');
+    try {
+      return withReadOnlyDb(status.stateDbPath, db => databaseReportWorkspace(db, env));
+    } catch {
+      return null;
+    }
+  };
+  const reportWorkspace = await resolveReports();
 
   const removed: {
     worktrees: string[];
@@ -1887,7 +1894,10 @@ async function performUninstall(opts: LeafUninstallOptions): Promise<LeafUninsta
     worktrees.some((wt) => wt.action === 'remove' && pathEntryExists(wt.path));
   if (reportWorkspace && !hasRepoResiduals && errors.length === 0) {
     try {
-      if (managedReportWorkspace(status.stateDbPath, env, 'existing') !== reportWorkspace) {
+      // A read-only parent would let recursive removal destroy the marker
+      // and contents before failing to remove the bucket itself.
+      await fsp.access(path.dirname(reportWorkspace), fs.constants.W_OK);
+      if (await resolveReports() !== reportWorkspace) {
         throw new Error('Managed report workspace changed during uninstall');
       }
       await rmWithRetry(reportWorkspace, { recursive: true, force: true }, { platform });

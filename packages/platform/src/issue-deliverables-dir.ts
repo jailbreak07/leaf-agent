@@ -9,11 +9,12 @@
 // - Applies setgid + `g+rwx` (`0o2070`, fallback `0o0070`) and inherits parent gid via `O_NOFOLLOW` fd
 //   with Linux `/proc/self/fd` canonical-path verification so dual-user deployments never suffer TOCTOU or EACCES.
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fsyncDirBestEffort, readRegularFileStrictSync, writeAtomicPrivateFileSync } from './fs-atomic-private.ts';
 import { isSensitiveFilePath } from './security-policy.ts';
 
 export const ISSUE_DELIVERABLES_ID_RE = /^I\d+$/;
@@ -366,35 +367,109 @@ export function isGitWorkspace(dir: string): boolean {
   }
 }
 
-// Keep reports separate from both the (possibly hidden) state tree and
-// ~/LeafAgent, which may itself be the user's checkout. Scope issue numbers
-// to the local database, even when multiple instances share a home.
+// A path hash is only a migration hint. The bucket and its independent owner
+// token live in kernel_meta. Path-only callers (including remote grants) read
+// a projection bound to the current DB file, refreshed by the kernel on open.
+const REPORT_ID = /^([a-f0-9]{16}):([a-f0-9]{32})$/;
+const OWNER_PREFIX = '.leaf-owner-';
+type ReportMode = 'resolve' | 'existing' | 'ensure';
+
+function reportDirectory(bucket: string, env: NodeJS.ProcessEnv, mode: ReportMode): string | null {
+  const rawHome = env.HOME || env.USERPROFILE || os.homedir();
+  if (!path.isAbsolute(rawHome)) return null;
+  if (mode === 'existing' && !fs.existsSync(path.join(rawHome, 'LeafAgent-Reports', bucket))) return null;
+  const home = fs.realpathSync(rawHome);
+  const container = path.join(home, 'LeafAgent-Reports');
+  const base = path.join(container, bucket);
+  if (isForbiddenWritableMountPath(base, { hostHomeDir: home }) || isGitWorkspace(base)) return null;
+  for (const dir of [container, base]) {
+    if (!fs.lstatSync(dir, { throwIfNoEntry: false })) {
+      if (mode === 'resolve') continue;
+      if (mode === 'existing') return null;
+      try {
+        fs.mkdirSync(dir, { mode: 0o700 });
+        fsyncDirBestEffort(path.dirname(dir));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return null;
+      }
+    }
+    if (!validateExistingWritableMountDirSync(dir, { hostHomeDir: home })) return null;
+  }
+  const reports = fs.lstatSync(path.join(base, 'deliverables'), { throwIfNoEntry: false });
+  return reports && !reports.isDirectory() ? null : base;
+}
+
+// The token is in the name so an exclusive create publishes the entire
+// marker at once, even if the process dies immediately afterwards.
+function verifyOwner(base: string, owner: string, claim: 'empty' | 'legacy' | null): boolean {
+  const marker = path.join(base, OWNER_PREFIX + owner);
+  if (claim && !fs.lstatSync(marker, { throwIfNoEntry: false })) {
+    const entries = fs.readdirSync(base);
+    if (entries.length === 0 || (claim === 'legacy' && !entries.some(name => name.startsWith(OWNER_PREFIX)))) {
+      try {
+        fs.writeFileSync(marker, '', { mode: 0o600, flag: 'wx', flush: true });
+        fsyncDirBestEffort(base);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      }
+    }
+  }
+  const stat = fs.lstatSync(marker, { throwIfNoEntry: false });
+  return !!stat?.isFile() && stat.nlink === 1 && stat.size === 0;
+}
+
+export function newReportWorkspaceId(legacyDb: string | null, env = process.env): string {
+  const owner = randomBytes(16).toString('hex');
+  if (legacyDb) {
+    const bucket = createHash('sha256').update(legacyDb).digest('hex').slice(0, 16);
+    const base = reportDirectory(bucket, env, 'existing');
+    if (base && fs.existsSync(path.join(base, 'deliverables')) &&
+        !fs.readdirSync(base).some(name => name.startsWith(OWNER_PREFIX))) {
+      return `pending:${bucket}:${owner}`;
+    }
+  }
+  return `${randomBytes(8).toString('hex')}:${owner}`;
+}
+
+export function claimLegacyReportWorkspace(id: string, env = process.env): boolean {
+  const match = REPORT_ID.exec(id);
+  const base = match && reportDirectory(match[1]!, env, 'existing');
+  return !!base && verifyOwner(base, match[2]!, 'legacy');
+}
+
+export function ownedReportWorkspace(id: unknown, env = process.env, mode: ReportMode = 'existing'): string | null {
+  const match = typeof id === 'string' && REPORT_ID.exec(id);
+  if (!match) return null;
+  try {
+    const base = reportDirectory(match[1]!, env, mode);
+    if (!base || (mode === 'resolve' && !fs.existsSync(base))) return base;
+    return verifyOwner(base, match[2]!, mode === 'ensure' ? 'empty' : null) ? base : null;
+  } catch {
+    return null;
+  }
+}
+
+function reportFileId(db: string): string {
+  const st = fs.statSync(db, { bigint: true });
+  return `${st.dev}:${st.ino}:${st.birthtimeNs}`;
+}
+
+export function publishReportWorkspaceId(db: string, id: string): void {
+  const file = db + '-reports';
+  const value = reportFileId(db) + '\n' + id;
+  if (fs.lstatSync(file, { throwIfNoEntry: false }) && readRegularFileStrictSync(file, { maxBytes: 256 }) === value) return;
+  writeAtomicPrivateFileSync(file, value, { ensureDir: false });
+}
+
 export function managedReportWorkspace(
-  dbPath: string | null | undefined, env = process.env, mode: 'resolve' | 'existing' | 'ensure' = 'resolve',
+  dbPath: string | null | undefined, env = process.env, mode: ReportMode = 'resolve',
 ): string | null {
   if (!dbPath || dbPath === ':memory:') return null;
   try {
-    const rawHome = env.HOME || env.USERPROFILE || os.homedir();
-    if (!path.isAbsolute(rawHome)) return null;
-    if (mode === 'existing' && !fs.existsSync(path.join(rawHome, 'LeafAgent-Reports'))) return null;
+    if (mode === 'existing' && !fs.existsSync(path.join(env.HOME || env.USERPROFILE || os.homedir(), 'LeafAgent-Reports'))) return null;
     const db = fs.realpathSync(dbPath.startsWith('file:') ? fileURLToPath(dbPath) : dbPath);
-    const home = fs.realpathSync(rawHome);
-    const container = path.join(home, 'LeafAgent-Reports');
-    const base = path.join(container, createHash('sha256').update(db).digest('hex').slice(0, 16));
-    if (mode === 'existing' && !fs.existsSync(base)) return null;
-    if (isForbiddenWritableMountPath(base, { hostHomeDir: home }) || isGitWorkspace(base)) return null;
-    for (const dir of [container, base]) {
-      if (!fs.lstatSync(dir, { throwIfNoEntry: false })) {
-        if (mode === 'resolve') continue;
-        if (mode === 'existing') return null;
-        try { fs.mkdirSync(dir, { mode: 0o700 }); } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return null;
-        }
-      }
-      if (!validateExistingWritableMountDirSync(dir, { hostHomeDir: home })) return null;
-    }
-    const reports = fs.lstatSync(path.join(base, 'deliverables'), { throwIfNoEntry: false });
-    return reports && !reports.isDirectory() ? null : base;
+    const [fileId, id] = readRegularFileStrictSync(db + '-reports', { maxBytes: 256 }).split('\n');
+    return fileId === reportFileId(db) ? ownedReportWorkspace(id, env, mode) : null;
   } catch {
     return null;
   }

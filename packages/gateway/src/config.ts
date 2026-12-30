@@ -429,6 +429,7 @@ export function loadGatewayConfig(
   overrides: Partial<GatewayConfig> = {},
   env: NodeJS.ProcessEnv = process.env,
   getRootWorkDir?: () => string | null | undefined,
+  getReportWorkspace?: () => string | null,
 ): GatewayConfig {
   const host = resolveGatewayHost(overrides.host, env);
   const rawDataDir = env.LEAF_DATA_DIR
@@ -641,7 +642,7 @@ export function loadGatewayConfig(
     get fileReadRoots() {
       const active = resolveWorkFileRoots(true);
       if (hasExplicitEnvWorkFileRoots) return active;
-      const reports = managedReportWorkspace(stateDbPath, env, 'existing');
+      const reports = getReportWorkspace ? getReportWorkspace() : managedReportWorkspace(stateDbPath, env, 'existing');
       return [...new Set([...active, ...(this.historicalWorkFileRoots ?? []), ...(reports ? [reports] : [])])];
     },
     get historicalWorkFileRoots() {

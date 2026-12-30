@@ -71,7 +71,7 @@ export async function startGatewayStack(
     socketPath,
   };
 
-  const db = openKernelDb(dbPath);
+  const db = openKernelDb(dbPath, { env: opts.kernelOptions?.env });
   if (opts.seed) {
     opts.seed(db, paths);
   }

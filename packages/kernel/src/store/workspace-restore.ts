@@ -258,7 +258,7 @@ export function restoreWorkspaceInTx(db: KernelDb, target: WorkspaceRestore,
           const canonicalWorkDir =
             typeof workDir === 'string' && workDir ? canonicalizeExistingRootPrefix(workDir) : (workDir as string);
           const workspace = validateExistingWritableMountDirSync(canonicalWorkDir);
-          const rawBase = workspace && isGitWorkspace(workspace) ? db.reportWorkspace('resolve') : workspace;
+          const rawBase = workspace && isGitWorkspace(workspace) ? db.reportWorkspace('ensure') : workspace;
           check(rawBase);
           resolvedReportBase = canonicalizeExistingRootPrefix(rawBase);
         }
