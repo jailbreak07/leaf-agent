@@ -21,6 +21,7 @@ import {
   SUPPORTED_CLI_META,
   formatCliPolicyModel,
   isCliProbeCrashNote,
+  localModelById,
   resolveNodeRuntimeFromLeafSetup,
   scanCanonicalCodingClis,
   syncNodeSetupPolicyFromLeafSetup,
@@ -91,6 +92,18 @@ import {
   type LocalRuntimeRunnersState,
 } from '../../platform/src/index.ts';
 import {
+  localModelByPort,
+  localModels,
+  scanOrder,
+  storageKinds,
+  vendorEnvRules,
+  type CliFamilyDescriptor,
+  type LocalModelDescriptor,
+  type LocalModelId,
+  type ProviderStorageKind,
+  type VendorEnvRule,
+} from '../../platform/src/provider-descriptors.ts';
+import {
   EMPTY_KEYS_FILE,
   PROVIDER_KIND_ALIASES,
   defaultModelForApiProviderKind,
@@ -103,8 +116,8 @@ import {
   type RealApiProviderKind,
 } from '../../runner/src/index.ts';
 
-export type SetupRuntimeChoice = 'auto' | 'claude' | 'codex' | 'agy' | 'opencode' | 'devin' | 'kimi' | 'pi' | 'api';
-export type SetupApiProvider = 'openai' | 'anthropic' | 'gemini' | 'custom';
+export type SetupRuntimeChoice = 'auto' | CliFamilyDescriptor['id'] | 'api';
+export type SetupApiProvider = ProviderStorageKind;
 export type SetupApiMode = 'chat' | 'responses' | 'anthropic';
 
 export interface LeafDoctorCheck {
@@ -274,9 +287,19 @@ const MAX_STDIN_KEY_BYTES = 16 * 1024;
 const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const STRICT_UINT_RE = /^\d+$/;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
-const CANONICAL_API_PROVIDERS: readonly SetupApiProvider[] = ['openai', 'anthropic', 'gemini', 'custom'];
+const CANONICAL_API_PROVIDERS: readonly SetupApiProvider[] = storageKinds;
 
-const VALID_RUNTIME_CHOICES = new Set<string>(['auto', 'claude', 'codex', 'agy', 'opencode', 'devin', 'kimi', 'pi', 'api']);
+const SETUP_CLI_RUNTIME_IDS = scanOrder;
+const VALID_RUNTIME_CHOICES = new Set<string>(['auto', ...SETUP_CLI_RUNTIME_IDS, 'api']);
+const SETUP_RUNTIME_OPTIONS_HELP = ['auto', ...SETUP_CLI_RUNTIME_IDS, 'api'].join('|');
+const SETUP_NON_AUTO_RUNTIME_OPTIONS_HELP = [...SETUP_CLI_RUNTIME_IDS, 'api'].join('|');
+const SETUP_PROVIDER_OPTIONS_HELP = storageKinds.join('|');
+const LOCAL_MODEL_LABELS_SLASH = localModels.map((descriptor) => descriptor.label).join(' / ');
+const LOCAL_MODEL_LABELS_COMPACT = localModels.map((descriptor) => descriptor.label).join('/');
+const LOCAL_MODEL_PLACEHOLDER_KEYS = new Set<string>(
+  localModels.flatMap((descriptor) => descriptor.aliasesByInput.placeholder),
+);
+const DEFAULT_LOOPBACK_PLACEHOLDER_MODEL: LocalModelDescriptor = localModels[0]!;
 
 const DOCTOR_HELP = `leaf doctor — Deterministic local environment & runtime readiness check
 
@@ -288,7 +311,7 @@ Options:
   --data-dir <dir>       Leaf data directory (default: ${DATA_DIR_HELP})
   --home <dir>           Override home directory for CLI discovery
   --gateway-url <url>    Local Gateway base URL to probe /healthz (default: LEAF_GATEWAY_URL or running local Gateway for data dir)
-  --skip-local-models    Skip localhost Ollama / LM Studio probes
+  --skip-local-models    Skip localhost ${LOCAL_MODEL_LABELS_SLASH} probes
   --timeout-ms <ms>      Probe timeout in ms (50–15000, defaults vary by CLI, 350 local models, 500 Gateway)
   --bundle               Write a redacted diagnostics bundle instead of the readiness report
   --out <path>           Bundle output path (defaults to stdout, only with --bundle)
@@ -307,11 +330,11 @@ Usage:
                            (read-only preview by default; --apply requires at least one --project <dir>)
 
 Options:
-  --runtime <auto|claude|codex|agy|opencode|devin|kimi|pi|api>  Runtime mode (default: auto)
+  --runtime <${SETUP_RUNTIME_OPTIONS_HELP}>  Runtime mode (default: auto)
                            Auto authorizes all signed-in CLIs when it selects a CLI.
   --model <id>             Default model identifier
   --base-url <url>         Custom API endpoint base URL (OpenAI/Anthropic/Ollama/OpenRouter)
-  --provider <kind>        API provider kind: openai|anthropic|gemini|custom (auto-inferred)
+  --provider <kind>        API provider kind: ${SETUP_PROVIDER_OPTIONS_HELP} (auto-inferred)
   --api-mode <mode>        API wire mode: chat|responses|anthropic
   --api-key-env <VAR>      Environment variable name storing the API key (reference-only)
   --api-key-stdin          Read API key securely from stdin (never passed via argv/history)
@@ -320,7 +343,7 @@ Options:
   --force                  Allow overwriting an existing initialized config or backing up & rebuilding corrupted JSON config
   --home <dir>             Override home directory for CLI discovery
   --gateway-url <url>      Local Gateway base URL to probe /healthz (default: LEAF_GATEWAY_URL or running local Gateway for data dir)
-  --skip-local-models      Skip localhost Ollama / LM Studio probes
+  --skip-local-models      Skip localhost ${LOCAL_MODEL_LABELS_SLASH} probes
   --timeout-ms <ms>        Probe timeout in ms (50–15000, defaults vary by CLI, 350 local models, 500 Gateway)
   --json                   Emit machine-readable JSON output
   -h, --help               Show this help
@@ -617,49 +640,36 @@ function readJsonObjectSafe(filePath: string): { exists: boolean; ok: boolean; d
   }
 }
 
-interface SetupVendorEnvOriginRule {
-  readonly envPrefix: string;
-  readonly officialKind?: RealApiProviderKind;
-  readonly allowedHostSuffixes: readonly string[];
-  readonly baseUrlEnvs?: readonly string[];
-  readonly allowLoopback?: boolean;
-}
+// --- Credential check (pure policy & env/file inspection; zero network probing) ---
 
-const SETUP_VENDOR_ENV_ORIGIN_RULES: readonly SetupVendorEnvOriginRule[] = [
-  { envPrefix: 'OPENAI_API_KEY', officialKind: 'openai', allowedHostSuffixes: ['openai.com'], baseUrlEnvs: ['OPENAI_BASE_URL'] },
-  { envPrefix: 'ANTHROPIC_API_KEY', officialKind: 'anthropic', allowedHostSuffixes: ['anthropic.com'], baseUrlEnvs: ['ANTHROPIC_BASE_URL'] },
-  { envPrefix: 'GEMINI_API_KEY', officialKind: 'gemini', allowedHostSuffixes: [], baseUrlEnvs: ['GEMINI_BASE_URL'] },
-  { envPrefix: 'GOOGLE_API_KEY', officialKind: 'gemini', allowedHostSuffixes: [], baseUrlEnvs: ['GEMINI_BASE_URL'] },
-  { envPrefix: 'GOOGLE_GENERATIVE_AI_API_KEY', officialKind: 'gemini', allowedHostSuffixes: [], baseUrlEnvs: ['GEMINI_BASE_URL'] },
-  { envPrefix: 'OPENROUTER_API_KEY', allowedHostSuffixes: ['openrouter.ai'] },
-  { envPrefix: 'DEEPSEEK_API_KEY', allowedHostSuffixes: ['deepseek.com'] },
-  { envPrefix: 'MOONSHOT_API_KEY', allowedHostSuffixes: ['moonshot.cn', 'moonshot.ai'] },
-  { envPrefix: 'ZHIPU_API_KEY', allowedHostSuffixes: ['bigmodel.cn', 'zhipuai.cn'] },
-  { envPrefix: 'ZHIPUAI_API_KEY', allowedHostSuffixes: ['bigmodel.cn', 'zhipuai.cn'] },
-  { envPrefix: 'DASHSCOPE_API_KEY', allowedHostSuffixes: ['aliyuncs.com'] },
-  { envPrefix: 'MINIMAX_API_KEY', allowedHostSuffixes: ['minimax.chat', 'minimaxi.com', 'minimax.io'] },
-  { envPrefix: 'XAI_API_KEY', allowedHostSuffixes: ['x.ai'] },
-  { envPrefix: 'MISTRAL_API_KEY', allowedHostSuffixes: ['mistral.ai'] },
-  { envPrefix: 'GROQ_API_KEY', allowedHostSuffixes: ['groq.com'] },
-  { envPrefix: 'TOGETHER_API_KEY', allowedHostSuffixes: ['together.xyz'] },
-  { envPrefix: 'FIREWORKS_API_KEY', allowedHostSuffixes: ['fireworks.ai'] },
-  { envPrefix: 'COHERE_API_KEY', allowedHostSuffixes: ['cohere.com', 'cohere.ai'] },
-  { envPrefix: 'PERPLEXITY_API_KEY', allowedHostSuffixes: ['perplexity.ai'] },
-  { envPrefix: 'SILICONFLOW_API_KEY', allowedHostSuffixes: ['siliconflow.cn', 'siliconflow.com'] },
-  { envPrefix: 'VOLCENGINE_API_KEY', allowedHostSuffixes: ['volces.com', 'volcengine.com'] },
-  { envPrefix: 'ARK_API_KEY', allowedHostSuffixes: ['volces.com', 'volcengine.com'] },
-  { envPrefix: 'BAIDU_API_KEY', allowedHostSuffixes: ['baidubce.com'] },
-  { envPrefix: 'QIANFAN_API_KEY', allowedHostSuffixes: ['baidubce.com'] },
-  { envPrefix: 'HUNYUAN_API_KEY', allowedHostSuffixes: ['tencentcloudapi.com', 'hunyuan.cloud.tencent.com'] },
-  { envPrefix: 'CEREBRAS_API_KEY', allowedHostSuffixes: ['cerebras.ai'] },
-  { envPrefix: 'SAMBANOVA_API_KEY', allowedHostSuffixes: ['sambanova.ai'] },
-  { envPrefix: 'NOVITA_API_KEY', allowedHostSuffixes: ['novita.ai'] },
-  { envPrefix: 'HUGGINGFACE_API_KEY', allowedHostSuffixes: ['huggingface.co'] },
-  { envPrefix: 'HF_INFERENCE_API_KEY', allowedHostSuffixes: ['huggingface.co'] },
-  { envPrefix: 'OLLAMA_API_KEY', allowedHostSuffixes: ['ollama.com'], allowLoopback: true },
-  { envPrefix: 'LMSTUDIO_API_KEY', allowedHostSuffixes: [], allowLoopback: true },
-  { envPrefix: 'VLLM_API_KEY', allowedHostSuffixes: [], allowLoopback: true },
-];
+const SETUP_VENDOR_ENV_ORIGIN_RULES: readonly VendorEnvRule[] = vendorEnvRules('cli');
+
+const OFFICIAL_ENV_PREFIXES_BY_KIND: ReadonlyMap<RealApiProviderKind, readonly string[]> = (() => {
+  const byKind = new Map<RealApiProviderKind, string[]>();
+  for (const rule of SETUP_VENDOR_ENV_ORIGIN_RULES) {
+    if (!rule.officialKind) continue;
+    const list = byKind.get(rule.officialKind) ?? [];
+    list.push(rule.envPrefix);
+    byKind.set(rule.officialKind, list);
+  }
+  return byKind;
+})();
+
+function resolveApiProviderEnvVarName(kind: RealApiProviderKind, env: NodeJS.ProcessEnv): string | undefined {
+  if (kind === 'custom') {
+    if (nonEmpty(env.LEAF_CUSTOM_GATEWAY_API_KEY)) return 'LEAF_CUSTOM_GATEWAY_API_KEY';
+    if (nonEmpty(env.LEAF_CUSTOM_KEYS)) return 'LEAF_CUSTOM_KEYS';
+    const openaiPrimary = OFFICIAL_ENV_PREFIXES_BY_KIND.get('openai')?.[0];
+    if (openaiPrimary && nonEmpty(env[openaiPrimary])) return openaiPrimary;
+    return undefined;
+  }
+  for (const envName of OFFICIAL_ENV_PREFIXES_BY_KIND.get(kind) ?? []) {
+    if (nonEmpty(env[envName])) return envName;
+  }
+  const poolVar = `LEAF_${kind.toUpperCase()}_KEYS`;
+  if (nonEmpty(env[poolVar])) return poolVar;
+  return undefined;
+}
 
 function findDisallowedSetupApiKeyEnvTargetReason(
   envName: string,
@@ -806,26 +816,6 @@ function inspectProviderCredentials(
     }
   }
 
-  const envVarNameForKind = (kind: RealApiProviderKind): string | undefined => {
-    if (kind === 'custom') {
-      if (nonEmpty(env.LEAF_CUSTOM_GATEWAY_API_KEY)) return 'LEAF_CUSTOM_GATEWAY_API_KEY';
-      if (nonEmpty(env.LEAF_CUSTOM_KEYS)) return 'LEAF_CUSTOM_KEYS';
-      if (nonEmpty(env.OPENAI_API_KEY)) return 'OPENAI_API_KEY';
-      return undefined;
-    }
-    if (kind === 'gemini') {
-      if (nonEmpty(env.GEMINI_API_KEY)) return 'GEMINI_API_KEY';
-      if (nonEmpty(env.GOOGLE_API_KEY)) return 'GOOGLE_API_KEY';
-      if (nonEmpty(env.GOOGLE_GENERATIVE_AI_API_KEY)) return 'GOOGLE_GENERATIVE_AI_API_KEY';
-      if (nonEmpty(env.LEAF_GEMINI_KEYS)) return 'LEAF_GEMINI_KEYS';
-      return undefined;
-    }
-    const upper = kind.toUpperCase();
-    if (nonEmpty(env[`${upper}_API_KEY`])) return `${upper}_API_KEY`;
-    if (nonEmpty(env[`LEAF_${upper}_KEYS`])) return `LEAF_${upper}_KEYS`;
-    return undefined;
-  };
-
   const providers: LeafDoctorApiProviderInfo[] = [];
   for (const kind of CANONICAL_API_PROVIDERS) {
     const resolved = readProviderEnvForKind(kind, env, fileData);
@@ -850,7 +840,7 @@ function inspectProviderCredentials(
     if (resolved.hasCreds) {
       // Exact parity with @leaf/runner: env credentials override or supplement an unset file entry.
       const fromFile = Boolean(fileEntry?.hasCreds && !resolved.hasEnvCreds);
-      const apiKeyEnv = fromFile ? envRef?.activeEnv : envVarNameForKind(kind);
+      const apiKeyEnv = fromFile ? envRef?.activeEnv : resolveApiProviderEnvVarName(kind, env);
       providers.push({
         provider: kind,
         configured: true,
@@ -1235,36 +1225,70 @@ function checkFeishuEnv(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Leaf
   return { ...check, status: 'ok', detail: `${mode} 模式所需环境变量已填写，未验证网络连接或权限${pairing}` };
 }
 
+// --- Endpoint identification (pure descriptor classification; zero network probing) ---
+
+interface ConfiguredLocalModelBinding {
+  readonly provider: LocalModelId;
+  readonly baseUrl: string;
+}
+
+interface LoopbackApiProbeTarget {
+  readonly provider: RealApiProviderKind;
+  readonly baseUrl: string;
+}
+
+function isLocalModelPlaceholderKey(apiKey: string | undefined): boolean {
+  return typeof apiKey === 'string' && LOCAL_MODEL_PLACEHOLDER_KEYS.has(apiKey);
+}
+
+function placeholderKeyForLocalModel(provider?: LocalModelId): string {
+  const descriptor = localModelById(provider) ?? DEFAULT_LOOPBACK_PLACEHOLDER_MODEL;
+  return descriptor.aliasesByInput.placeholder[0] ?? DEFAULT_LOOPBACK_PLACEHOLDER_MODEL.aliasesByInput.placeholder[0]!;
+}
+
+function localModelLabel(provider: LocalModelId): string {
+  return localModelById(provider)?.label ?? provider;
+}
+
 // Auto setup stores a local server as a custom /v1 API with a placeholder key.
-// Probe the bound origin even when the discovery environment changed since setup.
-function configuredLocalModel(
+// Identify the saved origin so probing targets that exact port even when the discovery environment changed.
+function identifyConfiguredLocalModelEndpoint(
   fileData: ParsedProviderKeysFile,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
   homeDir: string,
   explicitDataDir?: string,
-): Pick<LocalModelEndpointDiscovery, 'provider' | 'baseUrl'> | undefined {
+): ConfiguredLocalModelBinding | undefined {
   const custom = readProviderEnvForKind('custom', env, fileData);
   if (!custom.hasCreds || !custom.baseUrl) return;
   const url = URL.parse(custom.baseUrl);
   const baseUrl = parseStrictLoopbackBaseUrl(custom.baseUrl);
   if (!url || !baseUrl || !/^\/(v1\/?)?$/.test(url.pathname)) return;
-  if (custom.apiKey === 'lm-studio') return { provider: 'lmstudio', baseUrl };
 
-  // Explicit loopback APIs targeting Ollama or LM Studio ports/hosts (even with a dummy --api-key-stdin)
-  // must still probe reachability; unrelated loopback ports stay out of Ollama/LM Studio classification.
-  if (baseUrl === parseStrictLoopbackBaseUrl(readEnvVar(env, 'OLLAMA_HOST', platform))) {
-    return { provider: 'ollama', baseUrl };
+  // Non-default placeholder keys (e.g. `lm-studio`) uniquely identify their local model server even on custom ports.
+  if (custom.apiKey) {
+    const byUniquePlaceholder = localModels.find(
+      (descriptor) =>
+        descriptor.id !== DEFAULT_LOOPBACK_PLACEHOLDER_MODEL.id &&
+        descriptor.aliasesByInput.placeholder.some((alias) => alias === custom.apiKey),
+    );
+    if (byUniquePlaceholder) return { provider: byUniquePlaceholder.id, baseUrl };
   }
-  if (url.port === '1234' || baseUrl === parseStrictLoopbackBaseUrl(readEnvVar(env, 'LMSTUDIO_HOST', platform))) {
-    return { provider: 'lmstudio', baseUrl };
-  }
-  if (url.port === '11434') return { provider: 'ollama', baseUrl };
 
-  // A custom port can outlive OLLAMA_HOST. Only infer Ollama there when
+  // Explicit loopback APIs targeting configured host env vars or default ports (even with a dummy --api-key-stdin)
+  // must still probe reachability; unrelated loopback ports stay out of local-model classification.
+  for (const descriptor of localModels) {
+    if (baseUrl === parseStrictLoopbackBaseUrl(readEnvVar(env, descriptor.hostEnv, platform))) {
+      return { provider: descriptor.id, baseUrl };
+    }
+  }
+  const byDefaultPort = localModelByPort(url.port);
+  if (byDefaultPort) return { provider: byDefaultPort.id, baseUrl };
+
+  // A custom port can outlive its discovery host env var. Only infer a local model server there when
   // the node setup policy corroborates the saved automatic selection.
   if (
-    (custom.apiKey !== 'ollama' && custom.apiKey !== 'lm-studio') ||
+    !isLocalModelPlaceholderKey(custom.apiKey) ||
     custom.apiMode !== 'chat' ||
     !custom.fileEntry?.model ||
     custom.baseUrl !== custom.fileEntry.baseUrl
@@ -1276,13 +1300,72 @@ function configuredLocalModel(
       env, platform, homeDir,
       ...(explicitDataDir ? { policyPath: path.join(explicitDataDir, NODE_SETUP_POLICY_FILENAME) } : {}),
     });
-    if (policy?.defaultRuntimeId === 'ollama' && policy.defaultModel === custom.fileEntry.model) {
-      return { provider: 'ollama', baseUrl };
+    const policyModel = localModelById(policy?.defaultRuntimeId);
+    if (
+      policyModel &&
+      policyModel.aliasesByInput.placeholder.some((alias) => alias === custom.apiKey) &&
+      policy?.defaultModel === custom.fileEntry.model
+    ) {
+      return { provider: policyModel.id, baseUrl };
     }
   } catch {
     // An unreadable node policy cannot identify an arbitrary loopback API.
     return;
   }
+}
+
+function resolveConfiguredApiBaseUrl(
+  provider: RealApiProviderKind,
+  explicitBaseUrl: string | undefined,
+  fileData: ParsedProviderKeysFile,
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  return (
+    explicitBaseUrl ??
+    fileData.byKind.get(provider)?.baseUrl ??
+    (provider === 'custom'
+      ? nonEmpty(env.LEAF_CUSTOM_GATEWAY_BASE_URL) ?? nonEmpty(env.OPENAI_BASE_URL)
+      : undefined)
+  );
+}
+
+function identifyLoopbackApiProbeTargets(
+  configuredApiProviders: readonly LeafDoctorApiProviderInfo[],
+  fileData: ParsedProviderKeysFile,
+  env: NodeJS.ProcessEnv,
+  boundLocal: LocalModelEndpointDiscovery | undefined,
+): LoopbackApiProbeTarget[] {
+  const targets: LoopbackApiProbeTarget[] = [];
+  for (const p of configuredApiProviders) {
+    if (p.provider === 'custom' && boundLocal) continue;
+    const resolvedBaseUrl = resolveConfiguredApiBaseUrl(p.provider, p.baseUrl, fileData, env);
+    if (!resolvedBaseUrl || !parseStrictLoopbackBaseUrl(resolvedBaseUrl)) continue;
+    targets.push({ provider: p.provider, baseUrl: resolvedBaseUrl });
+  }
+  return targets;
+}
+
+// --- Endpoint probing (network I/O isolated from credential check & endpoint identification) ---
+
+async function probeConfiguredLocalModels(opts: {
+  readonly binding?: ConfiguredLocalModelBinding;
+  readonly env: NodeJS.ProcessEnv;
+  readonly platform: NodeJS.Platform;
+  readonly skipLocalModels: boolean;
+  readonly timeoutMs: number;
+  readonly fetchFn: FetchLike;
+  readonly now: () => number;
+}): Promise<LocalModelEndpointDiscovery[]> {
+  return scanLocalModels({
+    env: opts.env,
+    platform: opts.platform,
+    ollamaBaseUrl: opts.binding?.provider === 'ollama' ? opts.binding.baseUrl : undefined,
+    lmStudioBaseUrl: opts.binding?.provider === 'lmstudio' ? opts.binding.baseUrl : undefined,
+    skipLocalModels: opts.skipLocalModels,
+    localModelTimeoutMs: opts.timeoutMs,
+    fetchFn: opts.fetchFn,
+    now: opts.now,
+  });
 }
 
 async function probeLoopbackApiEndpoint(
@@ -1331,11 +1414,65 @@ async function probeLoopbackApiEndpoint(
   }
 }
 
+async function probeConfiguredLoopbackApiEndpoints(
+  targets: readonly LoopbackApiProbeTarget[],
+  timeoutMs: number,
+  fetchFn: FetchLike,
+): Promise<Map<RealApiProviderKind, { detail: string; fix: string }>> {
+  const failures = new Map<RealApiProviderKind, { detail: string; fix: string }>();
+  await Promise.all(
+    targets.map(async (target) => {
+      const probed = await probeLoopbackApiEndpoint(target.baseUrl, timeoutMs, fetchFn);
+      if (!probed.reachable) {
+        const safeUrl = redactSecrets(target.baseUrl);
+        failures.set(target.provider, {
+          detail: `Configured local API endpoint at ${safeUrl} is unreachable${probed.error ? ` (${probed.error})` : ''}`,
+          fix: `Start the local API server at ${safeUrl} and retry \`leaf doctor\``,
+        });
+      }
+    }),
+  );
+  return failures;
+}
+
 function localModelFix(lm: LocalModelEndpointDiscovery): string {
   if (lm.provider === 'lmstudio') return 'Load a model in LM Studio and enable its local server';
   return lm.reachable
     ? 'Pull a model in Ollama (e.g. `ollama pull llama3.2`)'
     : 'Start Ollama (`ollama serve`) and retry `leaf doctor`';
+}
+
+function evaluateBoundLocalModelFailure(
+  boundLocal: LocalModelEndpointDiscovery | undefined,
+  customApiKey: string | undefined,
+  customHasCreds: boolean,
+): {
+  readonly authGated: boolean;
+  readonly failure?: { readonly detail: string; readonly fix: string };
+} {
+  const hasRealCustomKey = Boolean(customHasCreds && customApiKey && !isLocalModelPlaceholderKey(customApiKey));
+  const authGated = Boolean(
+    boundLocal &&
+      !boundLocal.reachable &&
+      hasRealCustomKey &&
+      (boundLocal.error === 'HTTP 401' || boundLocal.error === 'HTTP 403'),
+  );
+  if (!boundLocal || authGated || (boundLocal.reachable && boundLocal.models.length > 0)) {
+    return { authGated };
+  }
+  return {
+    authGated,
+    failure: {
+      detail: `Configured ${localModelLabel(boundLocal.provider)} server at ${boundLocal.baseUrl} ${
+        boundLocal.reachable
+          ? 'has no chat models'
+          : boundLocal.error && boundLocal.error !== 'unreachable'
+            ? `is unreachable (${boundLocal.error})`
+            : 'is unreachable'
+      }`,
+      fix: localModelFix(boundLocal),
+    },
+  };
 }
 
 // Setup can validate a proposed default (including an explicit removal) before committing policy.
@@ -1801,23 +1938,22 @@ async function inspectReadiness(
     ...(!dirCheck.ok ? { fix: `Ensure "${dataDir}" is writable or pass --data-dir <writable-dir>` } : {}),
   });
 
-  // 3. Installed CLIs & local model servers (passive discovery, no API credentials sent)
+  // 3. Credential inspection -> local endpoint identification -> passive probing (no API credentials sent)
   const creds = inspectProviderCredentials(staged?.providerKeysReadPath ?? providerKeysPath, env, platform);
   const binding = opts.skipLocalModels ? undefined
-    : configuredLocalModel(creds.fileData, env, platform, effectiveHomeDir, explicitDataDir ? dataDir : undefined);
+    : identifyConfiguredLocalModelEndpoint(creds.fileData, env, platform, effectiveHomeDir, explicitDataDir ? dataDir : undefined);
   const [clis, localModels, gateway, systemToolsCheck] = await Promise.all([
     probeCache?.clis
       ? Promise.resolve(probeCache.clis)
       : scanSetupClis(opts, effectiveHomeDir, explicitDataDir ? dataDir : undefined),
     probeCache?.localModels
       ? Promise.resolve(probeCache.localModels)
-      : scanLocalModels({
+      : probeConfiguredLocalModels({
+          binding,
           env,
           platform,
-          ollamaBaseUrl: binding?.provider === 'ollama' ? binding.baseUrl : undefined,
-          lmStudioBaseUrl: binding?.provider === 'lmstudio' ? binding.baseUrl : undefined,
           skipLocalModels: Boolean(opts.skipLocalModels),
-          localModelTimeoutMs,
+          timeoutMs: localModelTimeoutMs,
           fetchFn,
           now,
         }),
@@ -1924,7 +2060,7 @@ async function inspectReadiness(
     detail:
       cliSummaryParts.length > 0
         ? cliSummaryParts.join('; ')
-        : 'No supported coding CLI or local Ollama / LM Studio server detected',
+        : `No supported coding CLI or local ${LOCAL_MODEL_LABELS_SLASH} server detected`,
     ...(uniqueLocalFixHints.length > 0 ? { fix: uniqueLocalFixHints.join('; ') } : {}),
   });
 
@@ -2015,54 +2151,20 @@ async function inspectReadiness(
   const hasUsableConfiguredModel = isUsableConfiguredModel(configured.defaultModel);
   const boundLocal = localModels.find((m) => m.provider === binding?.provider);
   const customResolved = readProviderEnvForKind('custom', env, creds.fileData);
-  const hasRealCustomKey = Boolean(
-    customResolved.hasCreds &&
-      customResolved.apiKey &&
-      customResolved.apiKey !== 'ollama' &&
-      customResolved.apiKey !== 'lm-studio',
+  const { authGated: authGatedBoundLocal, failure: localFailure } = evaluateBoundLocalModelFailure(
+    boundLocal,
+    customResolved.apiKey,
+    customResolved.hasCreds,
   );
-  const authGatedBoundLocal = Boolean(
-    boundLocal &&
-      !boundLocal.reachable &&
-      hasRealCustomKey &&
-      (boundLocal.error === 'HTTP 401' || boundLocal.error === 'HTTP 403'),
-  );
-  const localFailure =
-    boundLocal && !authGatedBoundLocal && (!boundLocal.reachable || !boundLocal.models.length)
-      ? {
-          detail: `Configured ${boundLocal.provider === 'ollama' ? 'Ollama' : 'LM Studio'} server at ${boundLocal.baseUrl} ${
-            boundLocal.reachable
-              ? 'has no chat models'
-              : boundLocal.error && boundLocal.error !== 'unreachable'
-                ? `is unreachable (${boundLocal.error})`
-                : 'is unreachable'
-          }`,
-          fix: localModelFix(boundLocal),
-        }
-      : undefined;
-  const loopbackFailuresByProvider = new Map<RealApiProviderKind, { detail: string; fix: string }>(
+  let loopbackFailuresByProvider = new Map<RealApiProviderKind, { detail: string; fix: string }>(
     probeCache?.loopbackFailuresByProvider ?? [],
   );
   if (!opts.skipLocalModels && !probeCache?.loopbackFailuresByProvider) {
-    await Promise.all(
-      configuredApiProviders.map(async (p) => {
-        if (p.provider === 'custom' && boundLocal) return;
-        const resolvedBaseUrl =
-          p.baseUrl ??
-          creds.fileData.byKind.get(p.provider)?.baseUrl ??
-          (p.provider === 'custom'
-            ? nonEmpty(env.LEAF_CUSTOM_GATEWAY_BASE_URL) ?? nonEmpty(env.OPENAI_BASE_URL)
-            : undefined);
-        if (!resolvedBaseUrl || !parseStrictLoopbackBaseUrl(resolvedBaseUrl)) return;
-        const probed = await probeLoopbackApiEndpoint(resolvedBaseUrl, localModelTimeoutMs, fetchFn);
-        if (!probed.reachable) {
-          const safeUrl = redactSecrets(resolvedBaseUrl);
-          loopbackFailuresByProvider.set(p.provider, {
-            detail: `Configured local API endpoint at ${safeUrl} is unreachable${probed.error ? ` (${probed.error})` : ''}`,
-            fix: `Start the local API server at ${safeUrl} and retry \`leaf doctor\``,
-          });
-        }
-      }),
+    const loopbackTargets = identifyLoopbackApiProbeTargets(configuredApiProviders, creds.fileData, env, boundLocal);
+    loopbackFailuresByProvider = await probeConfiguredLoopbackApiEndpoints(
+      loopbackTargets,
+      localModelTimeoutMs,
+      fetchFn,
     );
     if (probeCache) {
       probeCache.loopbackFailuresByProvider = new Map(loopbackFailuresByProvider);
@@ -2075,12 +2177,7 @@ async function inspectReadiness(
     missingModel: boolean;
   }> = [];
   for (const p of configuredApiProviders) {
-    const resolvedBaseUrl =
-      p.baseUrl ??
-      creds.fileData.byKind.get(p.provider)?.baseUrl ??
-      (p.provider === 'custom'
-        ? nonEmpty(env.LEAF_CUSTOM_GATEWAY_BASE_URL) ?? nonEmpty(env.OPENAI_BASE_URL)
-        : undefined);
+    const resolvedBaseUrl = resolveConfiguredApiBaseUrl(p.provider, p.baseUrl, creds.fileData, env);
     const missingBaseUrl = p.provider === 'custom' && !resolvedBaseUrl;
     const defaultModel = defaultModelForApiProviderKind(p.provider, resolvedBaseUrl);
     const fileModel = nonEmpty(creds.fileData.byKind.get(p.provider)?.model);
@@ -2124,8 +2221,8 @@ async function inspectReadiness(
           ? `Run \`${apiKeyPipe(platform)} leaf setup --runtime api --provider ${firstIncompleteApi.provider} --base-url <url> --model <model-id> --api-key-stdin\` (or pass \`--api-key-env <ENV_VAR>\`)`
           : `Run \`leaf setup --runtime api --provider ${firstIncompleteApi.provider} --model <model-id>\` (or set a default model in Console Settings)`
         : uniqueLocalFixHints.length > 0
-          ? `${uniqueLocalFixHints.join('; ')}; or run: ${apiKeyPipe(platform)} leaf setup --runtime api --provider <openai|anthropic|gemini|custom> --api-key-stdin`
-          : `Install and log in to claude/codex/agy/opencode/devin/kimi/pi, load a model in Ollama/LM Studio, or run: ${apiKeyPipe(platform)} leaf setup --runtime api --provider <openai|anthropic|gemini|custom> --api-key-stdin`
+          ? `${uniqueLocalFixHints.join('; ')}; or run: ${apiKeyPipe(platform)} leaf setup --runtime api --provider <${SETUP_PROVIDER_OPTIONS_HELP}> --api-key-stdin`
+          : `Install and log in to ${SETUP_CLI_RUNTIME_IDS.join('/')}, load a model in ${LOCAL_MODEL_LABELS_COMPACT}, or run: ${apiKeyPipe(platform)} leaf setup --runtime api --provider <${SETUP_PROVIDER_OPTIONS_HELP}> --api-key-stdin`
     : undefined;
 
   const firstLoopbackFailure = localFailure ?? loopbackFailuresByProvider.values().next().value;
@@ -2147,7 +2244,7 @@ async function inspectReadiness(
       executionBackendReady = false;
       executionBackendDetail = `Configured rootRuntime "${configured.rootRuntime}" is unrecognized`;
       executionBackendFix =
-        'Re-run `leaf setup --runtime auto` or configure a valid runtime (claude|codex|agy|opencode|devin|kimi|pi|api)';
+        `Re-run \`leaf setup --runtime auto\` or configure a valid runtime (${SETUP_NON_AUTO_RUNTIME_OPTIONS_HELP})`;
     } else if (normalizedMode === 'api') {
       const rawProviderKind = (
         nonEmpty(settingsRes.data.activeProviderKind) ?? nonEmpty(settingsRes.data.providerKind)
@@ -2161,7 +2258,7 @@ async function inspectReadiness(
       if (rawProviderKind && !configuredProvider && rawProviderKind !== 'local_cli') {
         apiIssues.push(`Configured rootRuntime "api" references unrecognized provider "${rawProviderKind}"`);
         apiFixes.push(
-          'Re-run `leaf setup --runtime api --provider <openai|anthropic|gemini|custom> --api-key-stdin` or `leaf setup --runtime auto`',
+          `Re-run \`leaf setup --runtime api --provider <${SETUP_PROVIDER_OPTIONS_HELP}> --api-key-stdin\` or \`leaf setup --runtime auto\``,
         );
       } else if (configuredProvider) {
         const activeMatch = configuredApiProviders.find((p) => p.provider === configuredProvider);
@@ -2206,8 +2303,8 @@ async function inspectReadiness(
         );
         apiFixes.push(
           readyLocalModels.length > 0
-            ? `Run \`leaf setup --runtime auto\` to bind the detected local model server, or \`${apiKeyPipe(platform)} leaf setup --runtime api --provider <openai|anthropic|gemini|custom> --api-key-stdin\``
-            : `Run \`${apiKeyPipe(platform)} leaf setup --runtime api --provider <openai|anthropic|gemini|custom> --api-key-stdin\` or \`leaf setup --runtime auto\``,
+            ? `Run \`leaf setup --runtime auto\` to bind the detected local model server, or \`${apiKeyPipe(platform)} leaf setup --runtime api --provider <${SETUP_PROVIDER_OPTIONS_HELP}> --api-key-stdin\``
+            : `Run \`${apiKeyPipe(platform)} leaf setup --runtime api --provider <${SETUP_PROVIDER_OPTIONS_HELP}> --api-key-stdin\` or \`leaf setup --runtime auto\``,
         );
       } else {
         const preferred = pickPreferredApiProvider(configuredApiProviders, env, creds.fileData)!;
@@ -2226,12 +2323,12 @@ async function inspectReadiness(
           apiIssues.push(loopbackFailure.detail);
           apiFixes.push(loopbackFailure.fix);
         }
-        const resolvedCustomBaseUrl =
-          effectiveApiBaseUrl ??
-          creds.fileData.byKind.get(effectiveApiProvider)?.baseUrl ??
-          (effectiveApiProvider === 'custom'
-            ? nonEmpty(env.LEAF_CUSTOM_GATEWAY_BASE_URL) ?? nonEmpty(env.OPENAI_BASE_URL)
-            : undefined);
+        const resolvedCustomBaseUrl = resolveConfiguredApiBaseUrl(
+          effectiveApiProvider,
+          effectiveApiBaseUrl,
+          creds.fileData,
+          env,
+        );
         if (effectiveApiProvider === 'custom' && !resolvedCustomBaseUrl) {
           apiIssues.push(
             'Configured rootRuntime "api" (provider "custom") requires an explicit base URL (--base-url)',
@@ -3076,8 +3173,8 @@ export async function runLeafSetup(opts: RunLeafSetupOptions = {}): Promise<Leaf
       if (classified.kind === 'unrecognized') {
         throw new Error(
           classified.hint
-            ? `Cannot infer API provider from --api-key-stdin (${classified.hint}, or pass --provider <openai|anthropic|gemini|custom> explicitly)`
-            : 'Cannot infer API provider from --api-key-stdin (unrecognized key prefix; pass --provider <openai|anthropic|gemini|custom> explicitly, plus --base-url <url> --model <id> for custom OpenAI-compatible providers)',
+            ? `Cannot infer API provider from --api-key-stdin (${classified.hint}, or pass --provider <${SETUP_PROVIDER_OPTIONS_HELP}> explicitly)`
+            : `Cannot infer API provider from --api-key-stdin (unrecognized key prefix; pass --provider <${SETUP_PROVIDER_OPTIONS_HELP}> explicitly, plus --base-url <url> --model <id> for custom OpenAI-compatible providers)`,
         );
       }
     }
@@ -3129,7 +3226,7 @@ export async function runLeafSetup(opts: RunLeafSetupOptions = {}): Promise<Leaf
   let round1AuthenticatedCliIds: ReadonlySet<CodingCliDiscovery['id']> = new Set();
   let detectedLocalModelBaseUrl: string | undefined;
   let detectedLocalModel: string | undefined;
-  let detectedLocalModelProvider: 'ollama' | 'lmstudio' | undefined;
+  let detectedLocalModelProvider: LocalModelId | undefined;
   let autoDetectedApiProvider: SetupApiProvider | undefined;
 
   const formatOpenAiCompatBaseUrl = (baseUrl: string): string => {
@@ -3162,7 +3259,7 @@ export async function runLeafSetup(opts: RunLeafSetupOptions = {}): Promise<Leaf
         opts.timeoutMs !== undefined
           ? Math.max(50, Math.min(opts.timeoutMs, MAX_PROBE_TIMEOUT_MS))
           : 350;
-      const localModels = await scanLocalModels({
+      const scannedLocalModels = await scanLocalModels({
         env,
         platform,
         skipLocalModels: Boolean(opts.skipLocalModels),
@@ -3170,9 +3267,11 @@ export async function runLeafSetup(opts: RunLeafSetupOptions = {}): Promise<Leaf
         fetchFn: opts.fetchFn,
         now: opts.now,
       });
-      const readyLocal =
-        localModels.find((m) => m.provider === 'ollama' && m.reachable && m.models.length > 0) ??
-        localModels.find((m) => m.provider === 'lmstudio' && m.reachable && m.models.length > 0);
+      const readyLocal = localModels
+        .map((descriptor) =>
+          scannedLocalModels.find((m) => m.provider === descriptor.id && m.reachable && m.models.length > 0),
+        )
+        .find((m): m is LocalModelEndpointDiscovery => m !== undefined);
       const existingCreds = inspectProviderCredentials(providerKeysPath, env, platform);
       // Local models share the custom provider. Even an unset apiKeyEnv reserves it.
       const custom = existingCreds.providers.find((p) => p.provider === 'custom');
@@ -3182,7 +3281,7 @@ export async function runLeafSetup(opts: RunLeafSetupOptions = {}): Promise<Leaf
         detectedLocalModelBaseUrl = formatOpenAiCompatBaseUrl(readyLocal.baseUrl);
         detectedLocalModel = readyLocal.models[0];
       } else {
-        for (const lm of localModels) {
+        for (const lm of scannedLocalModels) {
           if (lm.reachable && lm.models.length === 0) {
             warnings.push(
               lm.provider === 'ollama'
@@ -3402,7 +3501,7 @@ export async function runLeafSetup(opts: RunLeafSetupOptions = {}): Promise<Leaf
         }
       }
 
-      const loopbackPlaceholderKey = detectedLocalModelProvider === 'lmstudio' ? 'lm-studio' : 'ollama';
+      const loopbackPlaceholderKey = placeholderKeyForLocalModel(detectedLocalModelProvider);
       const effectiveApiKey =
         stdinKey || (!opts.apiKeyEnv && finalIsLoopback && !canReuseExistingCreds ? loopbackPlaceholderKey : undefined);
       const inferredEnvApiKeyRef =
@@ -4371,7 +4470,7 @@ export async function runLeafSetupCli(
 
   const rawRuntime = typeof v.runtime === 'string' ? v.runtime.trim().toLowerCase() : 'auto';
   if (!VALID_RUNTIME_CHOICES.has(rawRuntime)) {
-    stderr(`leaf setup: invalid --runtime "${rawRuntime}" (expected auto|claude|codex|agy|opencode|devin|kimi|pi|api)\n`);
+    stderr(`leaf setup: invalid --runtime "${rawRuntime}" (expected ${SETUP_RUNTIME_OPTIONS_HELP})\n`);
     return 2;
   }
 
@@ -4394,7 +4493,7 @@ export async function runLeafSetupCli(
     const trimmed = v.provider.trim();
     const mapped = trimmed ? PROVIDER_KIND_ALIASES[trimmed.toLowerCase()] : undefined;
     if (!mapped) {
-      stderr(`leaf setup: invalid --provider "${v.provider}" (expected openai|anthropic|gemini|custom)\n`);
+      stderr(`leaf setup: invalid --provider "${v.provider}" (expected ${SETUP_PROVIDER_OPTIONS_HELP})\n`);
       return 2;
     }
     provider = mapped;

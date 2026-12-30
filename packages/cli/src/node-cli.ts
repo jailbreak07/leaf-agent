@@ -18,6 +18,7 @@ import { inspectLocalRuntime } from './local-lifecycle.ts';
 import { runNodeScanCli } from './node-scan.ts';
 import {
   createUnifiedNodeRuntimeDriverRegistry,
+  formatUnifiedNodeRuntimeIds,
   readFallbackNodePolicyFromSettings,
   rewriteNodeCliCommands,
   rewriteNodeCliPayload,
@@ -673,8 +674,9 @@ export async function runLeafNodeCli(argv: string[], opts: RunLeafNodeCliOptions
                 .replace(/Usage:[\s\S]*?Options:/, () => `Usage:\n${NODE_USAGE}\n\nOptions:`)
                 .replace('Data directory override (or LEAF_DATA_DIR)', () => `Data directory (${DATA_DIR_HELP})`)
                 .replace(
-                  'Explicit runtime driver id for `setup` (e.g. claude, codex, gemini, agy, ollama, lmstudio)',
-                  () => 'Explicit runtime driver id for `setup` (e.g. claude, codex, agy, opencode, devin, kimi, pi, ollama, lmstudio)',
+                  /^(\s*--runtime <id>\s+).*$/m,
+                  (_match, prefix: string) =>
+                    `${prefix}Explicit runtime driver id for \`setup\` (e.g. ${formatUnifiedNodeRuntimeIds('comma')})`,
                 )
                 .replace(
                   'Override Node setup policy config directory (default: ~/.leaf)',
