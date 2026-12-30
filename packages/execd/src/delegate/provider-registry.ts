@@ -81,7 +81,7 @@ export interface AccountFatalInfo { statusCode?: number; code?: string; message:
 export interface DelegateUsage {
 	inputTokens?: number; outputTokens?: number; thinkingTokens?: number;
 	cacheReadTokens?: number; cacheWriteTokens?: number; contextTokens?: number; contextWindow?: number;
-	totalTokens?: number; costUsd?: number; usageKind?: UsageKind;
+	totalTokens?: number; inputTokensIncludesCache?: boolean; costUsd?: number; usageKind?: UsageKind;
 }
 
 export type DelegateEvent =

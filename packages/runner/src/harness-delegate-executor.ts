@@ -407,6 +407,11 @@ export async function executeDelegateMode(ctx: {
           ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
           ...(totalTokens !== undefined ? { totalTokens } : {}),
           ...(contextTokens !== undefined ? { contextTokens } : {}),
+          ...(parsed.inputTokensIncludesCache !== undefined
+            ? { inputTokensIncludesCache: parsed.inputTokensIncludesCache }
+            : prev.inputTokensIncludesCache !== undefined
+              ? { inputTokensIncludesCache: prev.inputTokensIncludesCache }
+              : {}),
           usageKind: 'step',
           ...(costCents !== undefined ? { costCents } : {}),
           ...(parsed.billingMode !== undefined

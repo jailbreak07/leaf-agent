@@ -82,6 +82,7 @@ function parseUsagePreservingOptional(raw: unknown): DelegateUsage | undefined {
     ...(norm.cacheWriteTokens !== undefined ? { cacheWriteTokens: norm.cacheWriteTokens } : {}),
     ...(hasTotal && norm.totalTokens !== undefined ? { totalTokens: norm.totalTokens } : {}),
     ...(hasCtx && norm.contextTokens !== undefined ? { contextTokens: norm.contextTokens } : {}),
+    ...(typeof u.inputTokensIncludesCache === 'boolean' ? { inputTokensIncludesCache: u.inputTokensIncludesCache } : {}),
     ...(norm.usageKind !== undefined ? { usageKind: norm.usageKind } : {}),
     ...(norm.costCents !== undefined ? { costCents: norm.costCents } : {}),
   };

@@ -104,6 +104,7 @@ function mapUsage(
 		...(u.cacheWriteTokens !== undefined && (present ? present.cacheWrite : true) ? { cacheWriteTokens: u.cacheWriteTokens } : {}),
 		...(contextTokens !== undefined ? { contextTokens } : {}),
 		...(u.totalTokens !== undefined ? { totalTokens: u.totalTokens } : {}),
+		...(typeof u.inputTokensIncludesCache === "boolean" ? { inputTokensIncludesCache: u.inputTokensIncludesCache } : {}),
 		...(u.costCents !== undefined && (present ? present.cost : true) ? { costUsd: Math.round((u.costCents / 100) * 1e8) / 1e8 } : {}),
 		...(u.usageKind !== undefined ? { usageKind: u.usageKind } : {}),
 	};
@@ -1276,7 +1277,19 @@ export class DelegateAdapter {
 						return buildCancelledResult(c?.exitCode ?? null, c?.signalCode ?? "SIGTERM");
 					}
 					const errRec = openErr && typeof openErr === "object" ? (openErr as { name?: unknown; code?: unknown; reason?: unknown }) : null;
-					const recoverable = isCodexSessionInUseErr(openErr) || errRec?.name === "SessionNotFoundError" || errRec?.code === "session_not_found" || (errRec?.name === "SessionUnavailableError" && errRec?.reason === "archived");
+					const unresumableReason = typeof errRec?.reason === "string" && (
+						errRec.reason === "archived" ||
+						errRec.reason === "not_listed" ||
+						errRec.reason === "other_cwd" ||
+						errRec.reason === "cwd_unreported" ||
+						errRec.reason === "listing_unavailable"
+					);
+					const recoverable =
+						isCodexSessionInUseErr(openErr) ||
+						errRec?.name === "SessionNotFoundError" ||
+						errRec?.code === "session_not_found" ||
+						errRec?.code === "session_resume_unavailable" ||
+						(errRec?.name === "SessionUnavailableError" && unresumableReason);
 					if (reqConversationId && recoverable) {
 						const msg = openErr instanceof Error ? openErr.message : String(openErr);
 						const errCode = typeof errRec?.code === "string" ? errRec.code : undefined;

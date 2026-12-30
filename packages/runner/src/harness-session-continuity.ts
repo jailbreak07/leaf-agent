@@ -37,7 +37,20 @@ import { isMeaningfulInboxDeliveryKind } from './turn-retry-policy.ts';
 import type { PromptTruncationInfo } from './turn-telemetry.ts';
 
 const RESUME_SESSION_NOT_FOUND_RE =
-  /(?:conversation|session|cascade|trajectory|thread)(?:\s+id)?(?:\s+["'`]?[^"'`\s]+["'`]?)?\s+(?:not\s+found|does\s+not\s+exist|is\s+archived)|no\s+(?:matching\s+)?(?:conversation|session|cascade|trajectory|thread)\s+found|no\s+rollout\s+found(?:\s+for\s+thread(?:\s+id)?)?|(?:unknown|invalid|missing)\s+(?:conversation|session|cascade|trajectory|thread)(?:\s+id)?|(?:could\s+not|cannot|unable\s+to|failed\s+to)\s+(?:find|load|open|resume)\s+(?:the\s+)?(?:conversation|session|cascade|trajectory|thread)|failed\s+to\s+rebuild\s+agent|(?<!\d)-32002(?!\d)/i;
+  /(?:conversation|session|cascade|trajectory|thread)(?:\s+id)?(?:\s+["'`]?[^"'`\s]+["'`]?)?\s+(?:not\s+found|does\s+not\s+exist|is\s+archived)|no\s+(?:matching\s+)?(?:conversation|session|cascade|trajectory|thread)\s+found|no\s+rollout\s+found(?:\s+for\s+thread(?:\s+id)?)?|(?:unknown|invalid|missing)\s+(?:conversation|session|cascade|trajectory|thread)(?:\s+id)?|(?:could\s+not|cannot|unable\s+to|failed\s+to)\s+(?:find|load|open|resume)\s+(?:the\s+)?(?:conversation|session|cascade|trajectory|thread)|cannot\s+confirm\s+the\s+saved\s+directory\s+of\s+session\b|\bsession\s+\S+\s+(?:lives\s+in\s+[^\n]+\s+resumes?\s+it\s+only\s+there|belongs\s+to\s+[^\n]+)|failed\s+to\s+rebuild\s+agent|(?<!\d)-32002(?!\d)/i;
+
+const RESUME_SESSION_NOT_FOUND_CODES = new Set([
+  'session_not_found',
+  'session_resume_unavailable',
+]);
+
+const RESUME_SESSION_NOT_FOUND_REASONS = new Set([
+  'archived',
+  'not_listed',
+  'other_cwd',
+  'cwd_unreported',
+  'listing_unavailable',
+]);
 
 const SESSION_IN_USE_RE =
   /\bthread\s+\S+\s+already\s+has\s+an?\s+active\s+writer\b|\balready\s+has\s+an?\s+active\s+writer\b|\bSessionUnavailableError\b[^\n]*\bin_use\b|\bsession_in_use\b/i;
@@ -653,6 +666,18 @@ function scanPriorSession(
           lastCumulativeInputTokens: compatible ? extractMessageInputTokens(meta) : 0,
           ...(priorCtxWindow !== undefined ? { lastContextWindowTokens: priorCtxWindow } : {}),
           preempted,
+        },
+      };
+    }
+    if (meta.sessionInvalidated === true) {
+      return {
+        msgs, latestCompactId, compactSeq,
+        outcome: {
+          kind: 'empty' as const,
+          runtimeId: failedTurnRuntimeId ?? rtId ?? findMostRecentRuntimeId(msgs, i - 1),
+          lastTurnAt: failedTurnAt ?? validTs(msg.createdAt),
+          continuationKey: inferLegacyContinuationKey(meta) ?? undefined,
+          preempted: resolvePreemptedFields(failedTurnPreemptedSeqs, failedTurnPreemptedHasOwnerInput, meta),
         },
       };
     }
@@ -1757,6 +1782,23 @@ export function isResumeSessionNotFoundFailure(res: {
 }): boolean {
   if (res.exitCode === 0) return false;
   if (isSessionInUseFailure(res)) return false;
+  const normCode = res.code?.trim().toLowerCase();
+  if (normCode && RESUME_SESSION_NOT_FOUND_CODES.has(normCode)) return true;
+  const normReason = res.reason?.trim().toLowerCase();
+  if (normReason && RESUME_SESSION_NOT_FOUND_REASONS.has(normReason)) return true;
+  for (const ev of res.events ?? []) {
+    const e = asObj(ev);
+    if (!e) continue;
+    const evCode = typeof e.code === 'string' ? e.code.trim().toLowerCase() : '';
+    if (evCode && RESUME_SESSION_NOT_FOUND_CODES.has(evCode)) return true;
+    const evReason = typeof e.reason === 'string' ? e.reason.trim().toLowerCase() : '';
+    if (evReason && RESUME_SESSION_NOT_FOUND_REASONS.has(evReason)) return true;
+    const failure = asObj(e.failure);
+    if (failure) {
+      const fCode = typeof failure.code === 'string' ? failure.code.trim().toLowerCase() : '';
+      if (fCode && RESUME_SESSION_NOT_FOUND_CODES.has(fCode)) return true;
+    }
+  }
   return collectFailureTextCandidates(res).some((s) => RESUME_SESSION_NOT_FOUND_RE.test(s));
 }
 

@@ -193,6 +193,7 @@ function mergeCumulativeUsage(
   if (next.costOnly) {
     return { ...prev, usageKind, costCents, ...(contextTokens !== undefined ? { contextTokens } : {}) };
   }
+  const inputTokensIncludesCache = next.inputTokensIncludesCache ?? prev.inputTokensIncludesCache;
   const mergedWithoutTotal: UsageSnapshot = {
     inputTokens,
     outputTokens,
@@ -200,6 +201,7 @@ function mergeCumulativeUsage(
     cacheReadTokens,
     cacheWriteTokens,
     ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(inputTokensIncludesCache !== undefined ? { inputTokensIncludesCache } : {}),
     usageKind,
     ...(costCents !== undefined ? { costCents } : {}),
   };
@@ -220,7 +222,7 @@ function sumAllUsageScopes(scopes: Readonly<Record<string, ScopeUsageAccumulator
     // Context occupancy and the root provider's accounting convention
     // describe one session. Only the counters and charges are additive.
     const child = scopes[key]!.total;
-    acc = addUsageSnapshots(acc, { ...child, contextTokens: undefined, usageKind: undefined });
+    acc = addUsageSnapshots(acc, { ...child, contextTokens: undefined, inputTokensIncludesCache: undefined, usageKind: undefined });
   }
   return acc;
 }

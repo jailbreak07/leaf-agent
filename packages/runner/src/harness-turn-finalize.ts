@@ -1031,6 +1031,9 @@ export async function finalizeHarnessTurnExecution(
       assistantMeta.nonRetryable = true;
       assistantMeta.configRejectionCode = deterministicConfigRejection.code;
     }
+    if (execOutcome.resumeSessionMismatched && !persistedSessionId) {
+      assistantMeta.sessionInvalidated = true;
+    }
     if (usageOwnerSessionId) {
       assistantMeta.usageOwnerSessionId = usageOwnerSessionId;
       if (!assistantMeta.sessionCumulativeUsage && computedWatermark) {

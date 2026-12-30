@@ -649,6 +649,7 @@ export function createOarEventMapper(deps: {
         ...(emitCacheWrite !== undefined ? { cacheWriteTokens: emitCacheWrite } : {}),
         contextTokens,
         totalTokens: emitIn + (emitCacheRead ?? 0) + (emitCacheWrite ?? 0) + emitOut,
+        inputTokensIncludesCache: false,
         usageKind: 'step',
       };
       stepUsageScopes.add(scopeKey);
@@ -940,6 +941,7 @@ export function createOarEventMapper(deps: {
               ...(dReasoning !== undefined ? { thinkingTokens: dReasoning } : {}),
               totalTokens: dInput + dOutput,
               ...(contextTokens !== undefined ? { contextTokens } : {}),
+              inputTokensIncludesCache: true,
               usageKind,
               ...(emittedCostCents !== undefined ? { costCents: emittedCostCents } : {}),
             };

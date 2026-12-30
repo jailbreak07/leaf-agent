@@ -644,6 +644,62 @@ describe('Deterministic config/model/effort refusal classification', () => {
         isDeterministicConfigRefusal(classifyFailure(err)),
     );
 
+    // 5. Upstream OAR ResumeCwdError (UnsupportedOptionError on `cwd` with resume reason)
+    //    -> mapped to SessionUnavailableError (`session_not_found` for `not_listed`,
+    //    `session_resume_unavailable` for `other_cwd`/`cwd_unreported`/`listing_unavailable`)
+    //    so Runner/execd invalidate the stale session instead of wedging on deterministic config refusal.
+    await assert.rejects(
+      () =>
+        openExternalOarSession({
+          runtimeId: 'antigravity',
+          driverId: 'oar-agy',
+          capabilities: OAR_AGY_ACP_CAPABILITIES,
+          options: { cwd: process.cwd(), sessionId: 'stale-acp-1' },
+          loader: createFakeOarLoader('antigravity', () => {
+            throw Object.assign(
+              new Error('cannot confirm the saved directory of session stale-acp-1; this runtime resumes in its saved directory, so open a new session instead'),
+              { name: 'UnsupportedOptionError', option: 'cwd', reason: 'not_listed', sessionId: 'stale-acp-1' },
+            );
+          }),
+        }),
+      (err: unknown) => {
+        const rec = err as { name?: string; code?: string; reason?: string; sessionId?: string };
+        return (
+          !(err instanceof UnsupportedOptionError) &&
+          rec.name === 'SessionUnavailableError' &&
+          rec.code === 'session_not_found' &&
+          rec.reason === 'not_listed' &&
+          rec.sessionId === 'stale-acp-1'
+        );
+      },
+    );
+
+    await assert.rejects(
+      () =>
+        openExternalOarSession({
+          runtimeId: 'kimi',
+          driverId: 'oar-kimi',
+          capabilities: OAR_AGY_ACP_CAPABILITIES,
+          options: { cwd: process.cwd(), sessionId: 'moved-acp-1' },
+          loader: createFakeOarLoader('kimi', () => {
+            throw Object.assign(
+              new Error('session moved-acp-1 lives in /tmp/other and this runtime resumes it only there'),
+              { name: 'UnsupportedOptionError', option: 'cwd', reason: 'other_cwd', sessionId: 'moved-acp-1' },
+            );
+          }),
+        }),
+      (err: unknown) => {
+        const rec = err as { name?: string; code?: string; reason?: string; sessionId?: string };
+        return (
+          !(err instanceof UnsupportedOptionError) &&
+          rec.name === 'SessionUnavailableError' &&
+          rec.code === 'session_resume_unavailable' &&
+          rec.reason === 'other_cwd' &&
+          rec.sessionId === 'moved-acp-1'
+        );
+      },
+    );
+
     // 4. Upstream RuntimeFailureError('model_unavailable') -> preserves kind/code for classifyFailure
     await assert.rejects(
       () =>

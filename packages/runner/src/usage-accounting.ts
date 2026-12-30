@@ -158,8 +158,10 @@ export function resolveAccountingTarget(rawCli: string, model: string) {
 
 /**
  * Returns true when the turn's raw usage carries cumulative session totals across resumed turns
- * (explicit `usageKind === 'cumulative_session'` or `agy-cli` / `delegate:agy` sessions).
- * Never matches per-turn/per-step drivers (Claude, Codex `turn_total`, pi-core `api`, Mock).
+ * (explicit `usageKind === 'cumulative_session'` or legacy `agy-cli` / `delegate:agy` payloads
+ * omitting `usageKind`).
+ * Never matches per-turn/per-step readings (`usageKind: 'turn_total' | 'step'`, including OAR
+ * Antigravity ACP) or non-cumulative drivers (Claude, Codex, pi-core `api`, Mock).
  */
 export function isCumulativeSessionUsage(opts: {
   usage?: DelegateUsage;
@@ -168,6 +170,7 @@ export function isCumulativeSessionUsage(opts: {
 }): boolean {
   if (!opts.usage) return false;
   if (opts.usage.usageKind === 'cumulative_session') return true;
+  if (opts.usage.usageKind === 'turn_total' || opts.usage.usageKind === 'step') return false;
   const cli = normalizeCliForAccounting(opts.rawCli);
   const key = normalizeCliForAccounting(opts.targetContinuationKey);
   return cli === 'agy' || key === 'agy';
@@ -675,7 +678,7 @@ export function reconcileUsageAndCost(opts: {
   const { rawUsage, ownerSessionId, rawCli, targetContinuationKey, env, lookupPriorWatermark, runningWatermarks } = opts;
   const isStepOnly = rawUsage.usageKind === 'step';
   const isCumulativeDriver = isCumulativeSessionUsage({
-    usage: { ...rawUsage, usageKind: 'cumulative_session' },
+    usage: { ...rawUsage, usageKind: undefined },
     rawCli,
     targetContinuationKey,
   });
