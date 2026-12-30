@@ -85,6 +85,13 @@ import {
   type StoredProviderKeysDocument,
 } from '../../../platform/src/index.ts';
 import { sendError, sendJson } from '../auth.ts';
+import {
+  buildGatewayProviderProbeHeaders,
+  buildGatewayProviderProbeTargets,
+  normalizeGatewayVerifyProviderKind,
+  type GatewayProviderProbeTarget,
+  type GatewayVerifyProviderKind,
+} from './onboarding-provider-verify.ts';
 import { buildWorkspacePathCheckOptions, isLoopbackAddress, type GatewayConfig } from '../config.ts';
 import {
   RuntimeSettingsStore,
@@ -127,6 +134,13 @@ import {
   syncSettingsPolicy,
 } from './settings.ts';
 import { inferRootRuntimeFromModel, isManagedRuntimeMode } from '../managed-runtime.ts';
+import {
+  codingCliByImportId,
+  listApiPresets,
+  localModelByRuntime,
+  vendorEnvRules,
+} from '@leaf/platform/provider-descriptors';
+import { OFFICIAL_PROVIDER_HOSTS } from '@leaf/platform/desktop-contracts/official-provider-defaults';
 
 export {
   checkResolvedDnsForSsrf,
@@ -136,7 +150,7 @@ export {
 };
 
 type CanonicalApiProvider = 'openai' | 'anthropic' | 'gemini' | 'custom';
-type VerifyProviderKind = 'openai' | 'anthropic' | 'gemini' | 'ollama' | 'lmstudio' | 'custom';
+type VerifyProviderKind = GatewayVerifyProviderKind;
 type ProviderApiMode = 'chat' | 'responses' | 'anthropic';
 
 interface VerifyProviderConnectivityResult {
@@ -180,52 +194,9 @@ export {
 const PROBE_TIMEOUT_MS = 2_000;
 const VERIFY_PROVIDER_DEFAULT_TIMEOUT_MS = 4_000;
 const VERIFY_PROVIDER_MAX_TIMEOUT_MS = 5_000;
+const PUBLIC_GEMINI_API_HOST = OFFICIAL_PROVIDER_HOSTS.gemini;
 
-interface VendorEnvProbeRule {
-  readonly envPrefix: string;
-  readonly officialKind?: CanonicalApiProvider;
-  readonly allowedHostSuffixes: readonly string[];
-  readonly baseUrlEnvs?: readonly string[];
-  readonly allowLoopback?: boolean;
-}
-
-const PUBLIC_GEMINI_API_HOST = 'generativelanguage.googleapis.com';
-
-const VENDOR_ENV_PROBE_RULES: readonly VendorEnvProbeRule[] = [
-  { envPrefix: 'OPENAI_API_KEY', officialKind: 'openai', allowedHostSuffixes: ['openai.com'], baseUrlEnvs: ['OPENAI_BASE_URL'] },
-  { envPrefix: 'ANTHROPIC_API_KEY', officialKind: 'anthropic', allowedHostSuffixes: ['anthropic.com'], baseUrlEnvs: ['ANTHROPIC_BASE_URL'] },
-  { envPrefix: 'GEMINI_API_KEY', officialKind: 'gemini', allowedHostSuffixes: [PUBLIC_GEMINI_API_HOST], baseUrlEnvs: ['GEMINI_BASE_URL'] },
-  { envPrefix: 'GOOGLE_API_KEY', officialKind: 'gemini', allowedHostSuffixes: [PUBLIC_GEMINI_API_HOST], baseUrlEnvs: ['GEMINI_BASE_URL'] },
-  { envPrefix: 'GOOGLE_GENERATIVE_AI_API_KEY', officialKind: 'gemini', allowedHostSuffixes: [PUBLIC_GEMINI_API_HOST], baseUrlEnvs: ['GEMINI_BASE_URL'] },
-  { envPrefix: 'OPENROUTER_API_KEY', allowedHostSuffixes: ['openrouter.ai'] },
-  { envPrefix: 'DEEPSEEK_API_KEY', allowedHostSuffixes: ['deepseek.com'] },
-  { envPrefix: 'MOONSHOT_API_KEY', allowedHostSuffixes: ['moonshot.cn', 'moonshot.ai'] },
-  { envPrefix: 'ZHIPU_API_KEY', allowedHostSuffixes: ['bigmodel.cn', 'zhipuai.cn'] },
-  { envPrefix: 'ZHIPUAI_API_KEY', allowedHostSuffixes: ['bigmodel.cn', 'zhipuai.cn'] },
-  { envPrefix: 'DASHSCOPE_API_KEY', allowedHostSuffixes: ['aliyuncs.com'] },
-  { envPrefix: 'MINIMAX_API_KEY', allowedHostSuffixes: ['minimax.chat', 'minimaxi.com', 'minimax.io'] },
-  { envPrefix: 'XAI_API_KEY', allowedHostSuffixes: ['x.ai'] },
-  { envPrefix: 'MISTRAL_API_KEY', allowedHostSuffixes: ['mistral.ai'] },
-  { envPrefix: 'GROQ_API_KEY', allowedHostSuffixes: ['groq.com'] },
-  { envPrefix: 'TOGETHER_API_KEY', allowedHostSuffixes: ['together.xyz'] },
-  { envPrefix: 'FIREWORKS_API_KEY', allowedHostSuffixes: ['fireworks.ai'] },
-  { envPrefix: 'COHERE_API_KEY', allowedHostSuffixes: ['cohere.com', 'cohere.ai'] },
-  { envPrefix: 'PERPLEXITY_API_KEY', allowedHostSuffixes: ['perplexity.ai'] },
-  { envPrefix: 'SILICONFLOW_API_KEY', allowedHostSuffixes: ['siliconflow.cn', 'siliconflow.com'] },
-  { envPrefix: 'VOLCENGINE_API_KEY', allowedHostSuffixes: ['volces.com', 'volcengine.com'] },
-  { envPrefix: 'ARK_API_KEY', allowedHostSuffixes: ['volces.com', 'volcengine.com'] },
-  { envPrefix: 'BAIDU_API_KEY', allowedHostSuffixes: ['baidubce.com'] },
-  { envPrefix: 'QIANFAN_API_KEY', allowedHostSuffixes: ['baidubce.com'] },
-  { envPrefix: 'HUNYUAN_API_KEY', allowedHostSuffixes: ['tencentcloudapi.com', 'hunyuan.cloud.tencent.com'] },
-  { envPrefix: 'CEREBRAS_API_KEY', allowedHostSuffixes: ['cerebras.ai'] },
-  { envPrefix: 'SAMBANOVA_API_KEY', allowedHostSuffixes: ['sambanova.ai'] },
-  { envPrefix: 'NOVITA_API_KEY', allowedHostSuffixes: ['novita.ai'] },
-  { envPrefix: 'HUGGINGFACE_API_KEY', allowedHostSuffixes: ['huggingface.co'] },
-  { envPrefix: 'HF_INFERENCE_API_KEY', allowedHostSuffixes: ['huggingface.co'] },
-  { envPrefix: 'OLLAMA_API_KEY', allowedHostSuffixes: ['ollama.com'], allowLoopback: true },
-  { envPrefix: 'LMSTUDIO_API_KEY', allowedHostSuffixes: [], allowLoopback: true },
-  { envPrefix: 'VLLM_API_KEY', allowedHostSuffixes: [], allowLoopback: true },
-];
+const VENDOR_ENV_PROBE_RULES = vendorEnvRules('gateway');
 
 function findDisallowedProviderApiKeyEnvTargetReason(
   envName: string,
@@ -550,19 +521,7 @@ export async function resolveAppVersionAndCommit(
   };
 }
 
-function normalizeVerifyProviderKind(raw: unknown, parsedUrl: URL): VerifyProviderKind {
-  const s = nonEmpty(raw)?.toLowerCase();
-  if (s === 'openai' || s === 'anthropic' || s === 'gemini' || s === 'ollama' || s === 'lmstudio' || s === 'custom') {
-    return s;
-  }
-  if (s === 'google') return 'gemini';
-  if (s === 'lm_studio' || s === 'lm-studio') return 'lmstudio';
-  if (s === 'openai-compatible') return 'custom';
-  const host = parsedUrl.hostname.toLowerCase();
-  if (host === 'anthropic.com' || host.endsWith('.anthropic.com')) return 'anthropic';
-  if (host === 'openai.com' || host.endsWith('.openai.com')) return 'openai';
-  return defaultLocalProvider(parsedUrl) ?? 'custom';
-}
+const normalizeVerifyProviderKind = normalizeGatewayVerifyProviderKind;
 
 function isValidProviderModelsEnvelope(body: unknown): boolean {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
@@ -570,86 +529,9 @@ function isValidProviderModelsEnvelope(body: unknown): boolean {
   return Array.isArray(obj.data) || Array.isArray(obj.models);
 }
 
-interface ProviderProbeTarget {
-  readonly url: string;
-  readonly baseUrl: string;
-}
-
-function isBareRootHttpUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw);
-    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.pathname === '/' && !parsed.search && !parsed.hash;
-  } catch {
-    return false;
-  }
-}
-
-function buildProviderProbeTargets(
-  kind: VerifyProviderKind,
-  trimmed: string,
-  parsedUrl: URL,
-): { candidateTargets: ProviderProbeTarget[]; isGeminiOpenAiCompat: boolean } {
-  if (kind !== 'anthropic' && kind !== 'gemini') trimmed = normalizeOpenAiBaseUrl(trimmed);
-  const isGeminiOpenAiCompat = kind === 'gemini' && /\/v1(?:alpha|beta)?\/openai$/i.test(trimmed);
-  if (kind === 'anthropic' || kind === 'lmstudio') {
-    return {
-      candidateTargets: [
-        { url: trimmed.endsWith('/v1') ? `${trimmed}/models` : `${trimmed}/v1/models`, baseUrl: trimmed },
-      ],
-      isGeminiOpenAiCompat,
-    };
-  }
-  if (isGeminiOpenAiCompat) {
-    return { candidateTargets: [{ url: `${trimmed}/models`, baseUrl: trimmed }], isGeminiOpenAiCompat };
-  }
-  if (kind === 'gemini') {
-    return {
-      candidateTargets: [
-        {
-          url: /\/v1(?:alpha|beta)?$/i.test(trimmed) ? `${trimmed}/models` : `${trimmed}/v1beta/models`,
-          baseUrl: trimmed,
-        },
-      ],
-      isGeminiOpenAiCompat,
-    };
-  }
-  if (kind === 'ollama') {
-    return {
-      candidateTargets: trimmed.endsWith('/v1')
-        ? [
-            { url: `${trimmed}/models`, baseUrl: trimmed },
-            { url: `${parsedUrl.origin}/api/tags`, baseUrl: trimmed },
-          ]
-        : [
-            { url: `${trimmed}/api/tags`, baseUrl: trimmed },
-            { url: `${trimmed}/v1/models`, baseUrl: `${trimmed}/v1` },
-          ],
-      isGeminiOpenAiCompat,
-    };
-  }
-  const candidateTargets: ProviderProbeTarget[] = [{ url: `${trimmed}/models`, baseUrl: trimmed }];
-  if (isBareRootHttpUrl(trimmed)) {
-    candidateTargets.push({ url: `${trimmed}/v1/models`, baseUrl: `${trimmed}/v1` });
-  }
-  return { candidateTargets, isGeminiOpenAiCompat };
-}
-
-function buildProviderProbeHeaders(
-  kind: VerifyProviderKind,
-  isGeminiOpenAiCompat: boolean,
-  apiKey?: string,
-): Record<string, string> {
-  const headers: Record<string, string> = { accept: 'application/json' };
-  if (kind === 'anthropic') {
-    headers['anthropic-version'] = '2023-06-01';
-    if (apiKey) headers['x-api-key'] = apiKey;
-  } else if (kind === 'gemini' && !isGeminiOpenAiCompat) {
-    if (apiKey) headers['x-goog-api-key'] = apiKey;
-  } else if (apiKey) {
-    headers.authorization = `Bearer ${apiKey}`;
-  }
-  return headers;
-}
+type ProviderProbeTarget = GatewayProviderProbeTarget;
+const buildProviderProbeTargets = buildGatewayProviderProbeTargets;
+const buildProviderProbeHeaders = buildGatewayProviderProbeHeaders;
 
 async function parseJsonResponseBody(res: Response): Promise<unknown> {
   const rawText = await res.text().catch(() => '');
@@ -3142,7 +3024,7 @@ async function buildOnboardingStatusPayload(ctx: RouteContext, probeWorkspace = 
       ? (merged['desktop.imports'] as Record<string, unknown>)
       : undefined;
   const importedCliCount = Array.isArray(importsRec?.codingCliIds)
-    ? importsRec.codingCliIds.filter((id) => typeof id === 'string' && Boolean(CANONICAL_DESKTOP_CLI_ID_MAP[id.trim().toLowerCase()])).length
+    ? importsRec.codingCliIds.filter((id) => typeof id === 'string' && Boolean(canonicalDesktopCliId(id))).length
     : 0;
   const cliRuntimeCount = Math.max(importedCliCount, rootRuntime && rootRuntime !== 'api' ? 1 : 0);
   const configuredApiCount = providers.filter((p) => p.configured).length;
@@ -3189,40 +3071,10 @@ async function buildOnboardingStatusPayload(ctx: RouteContext, probeWorkspace = 
   };
 }
 
-const CANONICAL_DESKTOP_CLI_ID_MAP: Readonly<Record<string, string>> = {
-  claude: 'cli-claude-code',
-  'claude-cli': 'cli-claude-code',
-  'claude-code': 'cli-claude-code',
-  'cli-claude-code': 'cli-claude-code',
-  'cli-claude': 'cli-claude-code',
-  codex: 'cli-codex',
-  'codex-cli': 'cli-codex',
-  'cli-codex': 'cli-codex',
-  agy: 'cli-antigravity',
-  'agy-cli': 'cli-antigravity',
-  antigravity: 'cli-antigravity',
-  'cli-antigravity': 'cli-antigravity',
-  'cli-agy': 'cli-antigravity',
-  opencode: 'cli-opencode',
-  'opencode-acp': 'cli-opencode',
-  'cli-opencode': 'cli-opencode',
-  devin: 'cli-devin',
-  'devin-cli': 'cli-devin',
-  'devin-acp': 'cli-devin',
-  'oar-devin': 'cli-devin',
-  'cli-devin': 'cli-devin',
-  kimi: 'cli-kimi',
-  'kimi-cli': 'cli-kimi',
-  'kimi-acp': 'cli-kimi',
-  'kimi-code': 'cli-kimi',
-  'oar-kimi': 'cli-kimi',
-  'cli-kimi': 'cli-kimi',
-  pi: 'cli-pi',
-  'pi-cli': 'cli-pi',
-  'pi-rpc': 'cli-pi',
-  'oar-pi': 'cli-pi',
-  'cli-pi': 'cli-pi',
-};
+function canonicalDesktopCliId(raw: unknown): string | undefined {
+  const value = nonEmpty(raw);
+  return value ? codingCliByImportId(value.toLowerCase())?.catalogId : undefined;
+}
 
 export function sanitizeDesktopImportsForPersistence(rawImports: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...rawImports };
@@ -3252,7 +3104,7 @@ export function sanitizeDesktopImportsForPersistence(rawImports: Record<string, 
         hadLegacyOllamaCli = true;
         continue;
       }
-      const canonical = CANONICAL_DESKTOP_CLI_ID_MAP[lower];
+      const canonical = canonicalDesktopCliId(trimmed);
       if (canonical && !seen.has(canonical)) {
         seen.add(canonical);
         cleanClis.push(canonical);
@@ -3260,7 +3112,7 @@ export function sanitizeDesktopImportsForPersistence(rawImports: Record<string, 
     }
     out.codingCliIds = cleanClis;
     const rawPrimary = nonEmpty(rawImports.primaryCodingCliId)?.toLowerCase();
-    const canonicalPrimary = rawPrimary ? CANONICAL_DESKTOP_CLI_ID_MAP[rawPrimary] : undefined;
+    const canonicalPrimary = canonicalDesktopCliId(rawPrimary);
     if (canonicalPrimary && cleanClis.includes(canonicalPrimary)) {
       out.primaryCodingCliId = canonicalPrimary;
     } else {
@@ -3289,7 +3141,7 @@ function onboardingScanner(ctx: RouteContext): GatewayLocalToolsScanner {
   if (env.LEAF_CONTAINER_ISOLATED !== '1') return scan;
   return async opts => {
     const result = await scan(opts);
-    const ollama = result.localModels.find(model => model.runtime === 'ollama');
+    const ollama = result.localModels.find(model => model.runtime === localModelByRuntime('ollama')?.desktopRuntime);
     if (opts.skipLocalModels || !ollama || ollama.reachable) return result;
     const baseUrl = nonEmpty(env.LEAF_OLLAMA_BASE_URL) ?? 'http://host.docker.internal:11434';
     const { payload } = await verifyProviderConnectivity({
@@ -3620,7 +3472,8 @@ function defaultModelForOfficialGatewayProvider(
 ): string | undefined {
   const effectiveProvider = baseUrl ? inferProviderFromBaseUrl(baseUrl) : provider;
   if (effectiveProvider === 'openai' || effectiveProvider === 'anthropic' || effectiveProvider === 'gemini') {
-    return OFFICIAL_PROVIDER_DEFAULT_MODELS[effectiveProvider];
+    return listApiPresets('onboarding').find((preset) => preset.id === effectiveProvider)?.recommendedModels[0]
+      ?? OFFICIAL_PROVIDER_DEFAULT_MODELS[effectiveProvider];
   }
   return undefined;
 }

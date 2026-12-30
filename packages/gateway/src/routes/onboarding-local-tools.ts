@@ -22,6 +22,7 @@ import {
   type PassiveCliModelOption,
 } from '../../../node/src/index.ts';
 import { allowsLocalAmbientCliEnv, redactSecrets } from '../../../platform/src/index.ts';
+import { listCliDescriptors, localModelByRuntime } from '@leaf/platform/provider-descriptors';
 import { sendError, sendJson } from '../auth.ts';
 import { isManagedRuntimeMode } from '../managed-runtime.ts';
 import { admitRoute, type RouteRequest } from './context.ts';
@@ -91,14 +92,17 @@ export type GatewayLocalToolsScanner = (
   opts: GatewayLocalToolsScanOptions,
 ) => Promise<GatewayLocalToolsScanResult>;
 
+const CATALOG_CLI_LABELS = Object.freeze(Object.fromEntries(
+  listCliDescriptors('scan').map((descriptor) => [descriptor.id, descriptor.label]),
+));
 const CLI_DISPLAY_NAMES: Readonly<Record<CodingCliDiscovery['id'], string>> = {
-  claude: 'Claude Code',
-  codex: 'Codex CLI',
-  agy: 'Antigravity CLI',
-  opencode: 'OpenCode',
-  devin: 'Devin CLI',
-  kimi: 'Kimi Code',
-  pi: 'Pi CLI',
+  claude: CATALOG_CLI_LABELS.claude ?? 'Claude Code',
+  codex: `${CATALOG_CLI_LABELS.codex ?? 'Codex'} CLI`,
+  agy: `${CATALOG_CLI_LABELS.agy ?? 'Antigravity'} CLI`,
+  opencode: CATALOG_CLI_LABELS.opencode ?? 'OpenCode',
+  devin: `${CATALOG_CLI_LABELS.devin ?? 'Devin'} CLI`,
+  kimi: CATALOG_CLI_LABELS.kimi ?? 'Kimi Code',
+  pi: `${CATALOG_CLI_LABELS.pi ?? 'Pi'} CLI`,
 };
 
 // Keep these commands in the browser-facing inventory so a detected but
@@ -442,15 +446,18 @@ export async function scanGatewayLocalTools(
     }
   }
 
-  const localModels: GatewayLocalModelRuntimeEntry[] = rawLocalModels.map((m) => ({
-    id: m.provider === 'ollama' ? 'rt-ollama' : 'rt-lmstudio',
-    runtime: m.provider === 'ollama' ? 'ollama' : 'lm_studio',
+  const localModels: GatewayLocalModelRuntimeEntry[] = rawLocalModels.map((m) => {
+    const descriptor = localModelByRuntime(m.provider === 'ollama' ? 'ollama' : 'lm_studio');
+    return {
+    id: descriptor?.runtimeId ?? (m.provider === 'ollama' ? 'rt-ollama' : 'rt-lmstudio'),
+    runtime: descriptor?.desktopRuntime ?? (m.provider === 'ollama' ? 'ollama' : 'lm_studio'),
     endpoint: m.baseUrl,
     reachable: m.reachable,
     models: m.models
       .map((name) => sanitizeNote(name))
       .filter((name): name is string => Boolean(name)),
-  }));
+    };
+  });
 
   return {
     ok: true,
