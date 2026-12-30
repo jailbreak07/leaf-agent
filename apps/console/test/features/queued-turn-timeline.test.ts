@@ -36,8 +36,9 @@ it.each([null, "I42"])("keeps queued inputs before their trace and reply, live a
 		startedAt: 220, updatedAt: 230, steps: [], latestSummary: null, streamedTokens: "" };
 	const timeline = (messages: readonly WireMessage[]) => buildTimeline(messages, true, [trace])
 		.map(item => item.kind === "message" ? item.msg.text : item.kind);
-	// Issue comments keep their inbox order even if the ongoing turn posts before acquisition.
-	const expected = issueId ? ["question 9", "question 10", "reply 11", "trace"] : ["reply 11", "question 9", "question 10", "trace"];
+	// Issue comments keep their inbox order. Main-chat messages keep send order
+	// even when a later receipt update carries a delayed readAt.
+	const expected = ["question 9", "question 10", "reply 11", "trace"];
 	expect(timeline(store.getThreadMessages(key))).toEqual(expected);
 	sync(current);
 	sync(a);
@@ -56,6 +57,19 @@ it("keeps only explicitly answered main inputs above a mid-turn report", () => {
 	const answer: WireMessage = { id: "inbox:9", threadId: "main", role: "assistant", text: "answer", createdAt: 200, meta: { replyTo: asked.id } };
 	const store = makeStore({ recentMessages: [asked, queued, answer] });
 	expect(store.getThreadMessages("main").map(m => m.id)).toEqual([asked.id, answer.id, queued.id]);
+});
+
+it("keeps a delayed receipt update from burying later main-chat input or the final reply", () => {
+	const burst = Array.from({ length: 340 }, (_, index): WireMessage => ({
+		id: `inbox:${index + 1}`, seq: index + 1, threadId: "main", role: "user", text: `BURST_MSG_${index + 1}`,
+		createdAt: 1_000 + index, receipt: index < 64 ? { readAt: 5_000 + index } : { readAt: null },
+	}));
+	const finalReply: WireMessage = { id: "reply:340", threadId: "main", role: "assistant", text: "FINAL_REPLY_340", createdAt: 2_000 };
+	const messages = makeStore({ recentMessages: [...burst, finalReply] }).getThreadMessages("main");
+	expect(messages.at(-1)?.text).toBe("FINAL_REPLY_340");
+	expect(messages.slice(-10).filter(message => message.role === "user").map(message => message.text)).toEqual(
+		Array.from({ length: 9 }, (_, index) => `BURST_MSG_${index + 332}`),
+	);
 });
 
 it("reconciles a confirmed optimistic issue input by inbox sequence despite a missing mutation ID and clock skew", () => {

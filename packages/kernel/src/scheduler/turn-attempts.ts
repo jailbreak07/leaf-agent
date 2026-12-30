@@ -48,6 +48,8 @@ interface TurnAttemptsStmtCache {
   releaseSelectAllRunning?: CachedStatementHandle;
   releaseUpdateTa?: CachedStatementHandle;
   releaseUpdateTai?: CachedStatementHandle;
+  receiptSyncRows?: CachedStatementHandle;
+  receiptSyncInsert?: CachedStatementHandle;
 }
 
 const stmtCacheByDb = new WeakMap<DatabaseSync, TurnAttemptsStmtCache>();
@@ -156,6 +158,54 @@ export function restoreInterruptedTakesInTx(raw: DatabaseSync, actorId: string, 
        SELECT inbox_seq FROM turn_attempt_takes WHERE actor_id = ? AND attempt_id = ?
      )`,
   ).run(actorId, actorId, attemptId).changes > 0;
+}
+
+/**
+ * Re-publish the receipt projection for claimed owner chat rows that are still
+ * undrained after an attempt leaves the running state. The receipt is derived
+ * from the durable attempt rows by read-only sync projections, so an SSE client
+ * needs a fresh inbox upsert to clear a transient claimed `readAt` just like a
+ * client that performs a fresh `/api/sync` read.
+ *
+ * This helper intentionally writes the sync row through `raw`. All callers are
+ * already inside the surrounding Kernel transaction, while the scheduler layer
+ * does not own the `KernelDb` watermark flags used by `appendSyncAction`.
+ */
+export function emitUndrainedClaimReceiptSyncInTx(
+  raw: DatabaseSync,
+  actorId: string,
+  attemptId: string,
+  now: number,
+): number {
+  const rows = cachedStmt(
+    raw,
+    'receiptSyncRows',
+    `SELECT i.seq
+     FROM inbox i
+     INNER JOIN turn_attempt_inbox tai
+       ON tai.actor_id = i.target_actor_id AND tai.inbox_seq = i.seq
+     WHERE tai.actor_id = ?
+       AND tai.attempt_id = ?
+       AND i.drained_at IS NULL
+       AND ${ownerInboxSqlPredicate('i')}
+       AND i.kind IN ('user_message', 'user', 'issue_say')
+       AND i.read_urgency != 'next'
+     ORDER BY i.seq ASC`,
+  ).all(actorId, attemptId) as Array<{ seq: number }>;
+  if (rows.length === 0) return 0;
+
+  const insert = cachedStmt(
+    raw,
+    'receiptSyncInsert',
+    `INSERT INTO sync_actions (ts, entity_type, entity_id, op, payload)
+     VALUES (?, 'inbox', ?, 'upsert', ?)`,
+  );
+  for (const row of rows) {
+    const seq = Number(row.seq);
+    if (!Number.isSafeInteger(seq) || seq <= 0) continue;
+    insert.run(now, String(seq), JSON.stringify({ seq, receiptOnly: true }));
+  }
+  return rows.length;
 }
 
 /** Canonical execution identity validators shared across acquire, boundary, compact, and release. */
@@ -864,6 +914,7 @@ export function claimTurnAttemptInTx(
         restoreInterruptedTakesInTx(raw, input.actorId, r.attempt_id);
         stmtInterruptTa.run(failureReason, recoverySource, input.now, input.now, input.actorId, r.attempt_id);
         stmtInterruptTai.run(failureReason, input.now, input.actorId, r.attempt_id);
+        emitUndrainedClaimReceiptSyncInTx(raw, input.actorId, r.attempt_id, input.now);
       }
     } else {
       const stmtSuperTa = cachedStmt(
@@ -881,6 +932,7 @@ export function claimTurnAttemptInTx(
       for (const r of priorRunning) {
         stmtSuperTa.run(input.now, input.now, input.actorId, r.attempt_id);
         stmtSuperTai.run(input.now, input.actorId, r.attempt_id);
+        emitUndrainedClaimReceiptSyncInTx(raw, input.actorId, r.attempt_id, input.now);
       }
     }
   }
@@ -1251,6 +1303,7 @@ export function recordTurnAttemptBoundaryProgressInTx(
       opts.actorId,
       attemptRow.attempt_id,
     );
+    emitUndrainedClaimReceiptSyncInTx(raw, opts.actorId, attemptRow.attempt_id, opts.now);
   } else {
     const res = cachedStmt(
       raw,
@@ -1332,6 +1385,7 @@ export function settleRunningTurnAttemptOnReleaseInTx(
     const res = stmtTa.run(finalStatus, reason, opts.now, opts.now, opts.actorId, r.attempt_id);
     if (Number(res.changes) > 0) {
       stmtTai.run(finalStatus, Number(r.had_progress ?? 0), reason, opts.now, opts.actorId, r.attempt_id);
+      emitUndrainedClaimReceiptSyncInTx(raw, opts.actorId, r.attempt_id, opts.now);
       settled += 1;
     }
   }

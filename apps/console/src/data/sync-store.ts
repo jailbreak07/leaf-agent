@@ -37,7 +37,12 @@ const EMPTY_MESSAGES: readonly WireMessage[] = [], EMPTY_SNAP = { items: EMPTY_M
 const threadBucketKey = (m: Pick<WireMessage, "issueId" | "threadId">): string => m.issueId ? `issue:${m.issueId}` : (m.threadId || "main");
 const msgSeqKey = (m: WireMessage): number => normalizeInboxSeq(m.seq ?? 0) || Number.MAX_SAFE_INTEGER;
 const inIssue = (m: WireMessage) => m.issueId || m.threadId?.startsWith("issue:");
-export const effectiveMessageAt = (msg: WireMessage): number => msg.role === "user" && !inIssue(msg) ? (Object.getOwnPropertyDescriptor(msg, "receipt")?.get ? msg.createdAt : msg.receipt?.readAt ?? msg.createdAt) : msg.createdAt;
+// Receipt timestamps describe processing state and can arrive long after a
+// message was sent. They must never move an older main-chat message below
+// later user input or an assistant reply. Scheduled inbox messages already
+// carry their delivery time as `createdAt` in the wire projection, so the
+// message timestamp is the only stable ordering key for every thread.
+export const effectiveMessageAt = (msg: WireMessage): number => msg.createdAt;
 // An issue can receive an answer before the next turn claims the question.
 // Keep legacy history before inbox rows and unacknowledged sends at the tail.
 export const issueInboxSeq = (m: WireMessage): number => resolveInboxMessageSeq(m) || (m.meta?.inboxSeq as number) || 0;
@@ -101,10 +106,16 @@ class MessageTable extends Map<string, WireMessage> {
 		// A main-chat report usually belongs to the previous turn. An explicit
 		// reply link proves the input was seen even if the next claim came later.
 		if (key === "main") for (let i = 0; i < items.length; i++) {
-			const input = this.get(items[i]!.meta?.replyTo as string);
+			const reply = items[i]!, input = this.get(reply.meta?.replyTo as string);
 			if (!input) continue;
-			const j = items.indexOf(input, i + 1);
-			if (j >= 0) { items.splice(j, 1); items.splice(i++, 0, input); }
+			const inputIndex = items.findIndex(message => message.id === input.id);
+			if (inputIndex < 0 || inputIndex === i - 1) continue;
+			const pairStart = inputIndex < i ? inputIndex : i;
+			const high = Math.max(inputIndex, i), low = Math.min(inputIndex, i);
+			items.splice(high, 1);
+			items.splice(low, 1);
+			items.splice(pairStart, 0, input, reply);
+			i = pairStart + 1;
 		}
 		const next = { items, maxSeq, sig: `${count}:${maxTs}:${lastId}` }; this.snaps.set(key, next); return next;
 	}

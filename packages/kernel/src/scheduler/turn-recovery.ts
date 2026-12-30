@@ -15,6 +15,7 @@ import type { KernelHandlerContext } from '../protocol/handlers/handler-context.
 import { execRecordReleaseTurnOutcome } from '../protocol/handlers/release-outcomes.ts';
 import { execInboxPost } from '../protocol/handlers/context.ts';
 import {
+  emitUndrainedClaimReceiptSyncInTx,
   findPriorAttemptsBySeqInDb,
   getRunningTurnAttemptInDb,
   isShutdownInterruption,
@@ -285,7 +286,9 @@ export function recoverInterruptedActorsInTx(
     // before the pending scan, including for actors awaiting explicit resume.
     const terminal = isTerminalActorStatus(actorRow.status);
     if (runningAttempt && !terminal) {
-      if (restoreInterruptedTakesInTx(ctx.db.raw, actorRow.id, runningAttempt.attemptId) && tx) {
+      const restored = restoreInterruptedTakesInTx(ctx.db.raw, actorRow.id, runningAttempt.attemptId);
+      emitUndrainedClaimReceiptSyncInTx(ctx.db.raw, actorRow.id, runningAttempt.attemptId, now);
+      if (restored && tx) {
         ctx.timers.reconcileSoonInTx(actorRow.id, now, tx);
       }
     }
@@ -304,6 +307,7 @@ export function recoverInterruptedActorsInTx(
           recoverySource,
           now,
         });
+        emitUndrainedClaimReceiptSyncInTx(ctx.db.raw, actorRow.id, runningAttempt.attemptId, now);
       }
       continue;
     }
