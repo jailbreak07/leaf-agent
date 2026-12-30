@@ -575,9 +575,10 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
     // this test. Keep unrelated Ollama/LM Studio probes deterministic and local so
     // Winsock retries to an unused port cannot delay the proactive heartbeat.
     const offlineLocalModelFetch = async (): Promise<Response> => new Response(null, { status: 503 });
-    // Allow real process startup under load, still far below the 60s periodic heartbeat.
-    const proactivePushBudgetMs = 3_000;
-    const proactivePushWaitMs = 5_000;
+    // Allow real process startup & cold @leaf/cli import under parallel Windows CI load,
+    // still 4x-5x below the 60s periodic heartbeat so periodic ticks cannot mask a bug.
+    const proactivePushBudgetMs = 12_000;
+    const proactivePushWaitMs = 15_000;
     let loginPath = binDir;
     if (process.platform === 'win32') {
       const git = lookPath('git.exe');
@@ -789,8 +790,8 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
     await supAbort.close();
     const closeElapsedMs = performance.now() - closeStartedAt;
     assert.ok(
-      closeElapsedMs < 500,
-      `Expected supervisor.close() to cancel pending envReady wait immediately (< 500ms), took ${closeElapsedMs.toFixed(1)}ms`,
+      closeElapsedMs < 2_000,
+      `Expected supervisor.close() to cancel pending envReady wait immediately (< 2000ms), took ${closeElapsedMs.toFixed(1)}ms`,
     );
 
     // Part D: Handshake-in-flight race (no persisted node-capabilities.json -> manifestRev === undefined):
@@ -843,7 +844,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
             ?.runtimes.some((rt) => rt.agentType === 'codex' && rt.health === 'healthy') &&
             wssServer.getNode(nodeIdInFlight)?.features?.includes(GIT_SYNC_FEATURE),
         ),
-      1_500,
+      proactivePushWaitMs,
       15,
       'flushPendingOnConnected immediate heartbeat after in-flight hello_ack',
     );

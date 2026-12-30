@@ -178,6 +178,7 @@ export class DesktopNodeWssSupervisor {
   readonly #pinnedNodeId: string | undefined;
   readonly #staticAuth?: ClientAuthSpec;
   #discovery?: RuntimeDiscovery;
+  #activateDiscovery?: (trigger?: 'connect' | 'env') => Promise<void>;
   #unsubscribeScan?: () => void;
   readonly #configPath: string;
   readonly #casDataDir: string;
@@ -504,8 +505,7 @@ export class DesktopNodeWssSupervisor {
         this.#client = client;
         this.#connectClient(client);
         if (this.#envHydratedPending) {
-          this.#envHydratedPending = false;
-          void this.#discovery?.refresh('env');
+          void this.notifyEnvHydrated();
         }
       }).catch(err => this.#onError?.(err));
     }
@@ -519,7 +519,14 @@ export class DesktopNodeWssSupervisor {
    */
   notifyEnvHydrated(): Promise<void> {
     if (this.#closed) return Promise.resolve();
-    if (!this.#discovery || !this.#client) {
+    if (!this.#client) {
+      this.#envHydratedPending = true;
+      return Promise.resolve();
+    }
+    if (!this.#discovery) {
+      if (this.#activateDiscovery) {
+        return this.#activateDiscovery('env');
+      }
       this.#envHydratedPending = true;
       return Promise.resolve();
     }
@@ -695,6 +702,7 @@ export class DesktopNodeWssSupervisor {
   #closeClientTracked(client: LeafNodeClient, reason: string): Promise<void> {
     this.#discovery?.close();
     this.#discovery = undefined;
+    this.#activateDiscovery = undefined;
     const p = client.close(reason).catch(() => {});
     this.#closingClients.add(p);
     void p.finally(() => {
@@ -957,7 +965,7 @@ export class DesktopNodeWssSupervisor {
       return transportPromise;
     };
     const nodeIdentity = resolveNodeBuildIdentity(this.#opts, this.#env, readDesktopPackageVersion());
-    let activateDiscovery: (() => void) | undefined;
+    let activateDiscovery: ((trigger?: 'connect' | 'env') => Promise<void>) | undefined;
     const client: LeafNodeClient = new LeafNodeClient({
       nodeId: spec.nodeId,
       url: spec.wsUrl,
@@ -979,8 +987,11 @@ export class DesktopNodeWssSupervisor {
             try {
               const cli = await loadDesktopCliRemoteModule();
               if (!this.#closed && this.#client === client) {
-                discovery = this.#runtimeDiscovery(cli);
-                this.#discovery = discovery;
+                if (!discovery) {
+                  discovery = this.#runtimeDiscovery(cli);
+                  this.#discovery = discovery;
+                }
+                this.#activateDiscovery = undefined;
               }
             } catch (err) {
               this.#onError?.(err);
@@ -1122,14 +1133,33 @@ export class DesktopNodeWssSupervisor {
       // Defer the expensive CLI module evaluation until after the first WSS handshake has
       // started. Import evaluation can occupy the event loop for multiple seconds on a cold
       // filesystem and would otherwise defeat the bounded fast-start gate above.
-      activateDiscovery = () => void loadDesktopCliRemoteModule().then(cli => {
-        if (this.#closed || this.#client !== client) return;
-        discovery = this.#runtimeDiscovery(cli);
-        this.#discovery = discovery;
-        void discovery.refresh('connect');
-      }).catch(err => this.#onError?.(err));
+      let activationPromise: Promise<void> | undefined;
+      activateDiscovery = (trigger = 'connect') => {
+        if (discovery) {
+          const nextTrigger = this.#envHydratedPending ? 'env' : trigger;
+          this.#envHydratedPending = false;
+          return discovery.refresh(nextTrigger);
+        }
+        if (trigger === 'env') {
+          this.#envHydratedPending = true;
+        }
+        activationPromise ??= loadDesktopCliRemoteModule().then(cli => {
+          if (this.#closed || this.#client !== client) return;
+          if (!discovery) {
+            discovery = this.#runtimeDiscovery(cli);
+            this.#discovery = discovery;
+          }
+          this.#activateDiscovery = undefined;
+          const nextTrigger = this.#envHydratedPending ? 'env' : trigger;
+          this.#envHydratedPending = false;
+          return discovery.refresh(nextTrigger);
+        }).catch(err => this.#onError?.(err));
+        return activationPromise;
+      };
+      this.#activateDiscovery = activateDiscovery;
     } else {
       this.#discovery = discovery;
+      this.#activateDiscovery = undefined;
     }
     if (transport) {
       this.#clientBlobStores.set(client, transport.blobStore);
@@ -1388,8 +1418,7 @@ export class DesktopNodeWssSupervisor {
           if (this.#started && !this.#closed) {
             this.#connectClient(nextClient);
             if (this.#envHydratedPending) {
-              this.#envHydratedPending = false;
-              void this.#discovery?.refresh('env');
+              void this.notifyEnvHydrated();
             }
           }
         } while (this.#reconcileQueued && !this.#closed);
