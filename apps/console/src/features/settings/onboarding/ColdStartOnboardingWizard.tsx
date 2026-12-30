@@ -251,6 +251,9 @@ export function ColdStartOnboardingWizard(props: ColdStartOnboardingWizardProps 
 					<p className="ldk-field-hint">
 						用于存放日常工作记录与交付物；可直接选你正在开发的项目目录。
 					</p>
+					<p className="ldk-field-hint" data-onboarding-permission-notice="">
+						本地模式默认以当前系统账号权限读写所选工作目录，建议指定具体项目文件夹而非个人主目录。
+					</p>
 					<div className="ldk-workspace-bar" data-workspace-bar="">
 						<div className="ldk-workspace-bar-row">
 							<label htmlFor={workspaceInputId} className="ldk-workspace-bar-label">

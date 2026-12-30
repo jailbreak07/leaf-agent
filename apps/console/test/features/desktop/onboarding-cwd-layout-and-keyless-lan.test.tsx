@@ -79,6 +79,11 @@ describe("& onboarding project cwd quick paths, step 1/2 layout, and keyless WSL
 		await waitFor(() => expect(container.querySelector("[data-primary-cli-blocked]")).not.toBeNull());
 		const step1 = container.querySelector('[data-onboarding-step="1"]')!;
 		const step2 = container.querySelector('[data-onboarding-step="2"]')!;
+		const permissionNotice = container.querySelector("[data-onboarding-permission-notice]")!;
+		expect(step2.contains(permissionNotice)).toBe(true);
+		expect(permissionNotice.textContent?.trim()).toBe(
+			"本地模式默认以当前系统账号权限读写所选工作目录，建议指定具体项目文件夹而非个人主目录。",
+		);
 		const extras = container.querySelector("[data-extras-disclosure]")!;
 		const cliBlocked = container.querySelector("[data-primary-cli-blocked]")!;
 		expect(step1.contains(extras)).toBe(true);
