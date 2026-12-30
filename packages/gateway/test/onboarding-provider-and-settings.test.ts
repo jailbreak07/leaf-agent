@@ -2878,6 +2878,7 @@ describe('Gateway regression pack:', () => {
 
     const binDir = path.join(tmp, 'bin');
     fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(path.join(binDir, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
     const receivedCodeFile = path.join(tmp, 'received-code.txt');
     const longOAuthUrl =
       'https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&client_id=1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com&prompt=consent&redirect_uri=http%3A%2F%2Flocalhost%3A51121%2Foauth-callback&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+openid+email&state=state-xyz-9876543210-complete-tail';
@@ -3071,6 +3072,7 @@ process.stdin.on('end', () => {
     const tmp = makeTmpDir('leaf-i4149-');
     const binDir = path.join(tmp, 'bin');
     fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(path.join(binDir, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
     const dumpEnvPath = path.join(tmp, 'child-env.json');
     fs.writeFileSync(
       path.join(binDir, 'codex'),
@@ -3122,6 +3124,7 @@ process.stdin.on('end', () => {
     const tmp = makeTmpDir('leaf-i4139-');
     const binDir = path.join(tmp, 'bin');
     fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(path.join(binDir, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
     const authProbeEnvPath = path.join(tmp, 'auth-probe-env.json');
 
     // Fake logged-in `codex` and unauthenticated `agy`

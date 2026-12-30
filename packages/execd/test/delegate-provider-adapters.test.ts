@@ -1045,6 +1045,7 @@ rl.on("line", (line) => {
     const emptyBinDir = path.join(tmp, 'empty-bin');
     const wt = path.join(tmp, 'wt');
     fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(path.join(binDir, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
     fs.mkdirSync(emptyBinDir, { recursive: true });
     fs.mkdirSync(wt, { recursive: true });
 

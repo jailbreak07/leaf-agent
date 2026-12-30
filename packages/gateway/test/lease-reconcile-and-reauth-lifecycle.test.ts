@@ -53,6 +53,7 @@ function setupRuntimePoolFixture(tmp: string, slotId: string, cli: 'codex' | 'cl
   const binDir = path.join(tmp, 'bin');
   const seedHome = path.join(tmp, 'seeds', slotId);
   fs.mkdirSync(binDir, { recursive: true });
+  fs.writeFileSync(path.join(binDir, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
   fs.mkdirSync(seedHome, { recursive: true });
 
   const poolsFile = path.join(tmp, 'slot-pools.json');
@@ -336,7 +337,7 @@ describe('Reauth credential lock & CLI onboarding action lifecycle', () => {
     const sigtermFile = path.join(tmp, 'sigterm.txt');
     fs.writeFileSync(
       path.join(fx.binDir, 'codex'),
-      `#!${process.execPath}\nconst fs = require('node:fs');\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid), 'utf8');\nprocess.on('SIGTERM', () => {\n  fs.writeFileSync(${JSON.stringify(sigtermFile)}, 'got-sigterm', 'utf8');\n  setTimeout(() => process.exit(0), 260);\n});\nsetInterval(() => {}, 1000);\n`,
+      `#!${process.execPath}\nconst fs = require('node:fs');\nprocess.on('SIGTERM', () => {\n  fs.writeFileSync(${JSON.stringify(sigtermFile)}, 'got-sigterm', 'utf8');\n  setTimeout(() => process.exit(0), 260);\n});\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid), 'utf8');\nsetInterval(() => {}, 1000);\n`,
       { mode: 0o755 },
     );
 
@@ -376,13 +377,13 @@ describe('Reauth credential lock & CLI onboarding action lifecycle', () => {
     const sigtermFile = path.join(tmp, 'timeout-sigterm.txt');
     fs.writeFileSync(
       path.join(fx.binDir, 'codex'),
-      `#!${process.execPath}\nconst fs = require('node:fs');\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid), 'utf8');\nprocess.on('SIGTERM', () => {\n  fs.writeFileSync(${JSON.stringify(sigtermFile)}, 'got-sigterm', 'utf8');\n  setTimeout(() => process.exit(0), 260);\n});\nsetInterval(() => {}, 1000);\n`,
+      `#!${process.execPath}\nconst fs = require('node:fs');\nprocess.on('SIGTERM', () => {\n  fs.writeFileSync(${JSON.stringify(sigtermFile)}, 'got-sigterm', 'utf8');\n  setTimeout(() => process.exit(0), 260);\n});\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid), 'utf8');\nsetInterval(() => {}, 1000);\n`,
       { mode: 0o755 },
     );
 
     const { base } = await bootReauthGateway(tmp, fx, {
       nodeId: 'node-i4293-to',
-      runner: (spec, opts, callbacks) => defaultCliOnboardingActionRunner({ ...spec, timeoutMs: 120 }, opts, callbacks),
+      runner: (spec, opts, callbacks) => defaultCliOnboardingActionRunner({ ...spec, timeoutMs: 400 }, opts, callbacks),
     });
 
     const startRes = await fetch(`${base}/api/runtime-pools/node-i4293-to/slot-codex-timeout/reauth`, {
@@ -413,12 +414,12 @@ describe('Reauth credential lock & CLI onboarding action lifecycle', () => {
     const ignoreScript = path.join(tmp, 'ignore-sigterm.cjs');
     fs.writeFileSync(
       ignoreScript,
-      `const fs = require('node:fs');\nfs.writeFileSync(${JSON.stringify(ignorePidFile)}, String(process.pid), 'utf8');\nprocess.on('SIGTERM', () => {});\nsetInterval(() => {}, 1000);\n`,
+      `const fs = require('node:fs');\nprocess.on('SIGTERM', () => {});\nfs.writeFileSync(${JSON.stringify(ignorePidFile)}, String(process.pid), 'utf8');\nsetInterval(() => {}, 1000);\n`,
       'utf8',
     );
     const spec: CliOnboardingActionCommandSpec = {
       cliId: 'cli-codex', action: 'login', displayName: 'Codex CLI',
-      command: process.execPath, args: [ignoreScript], fallbackCommand: 'codex login', timeoutMs: 100,
+      command: process.execPath, args: [ignoreScript], fallbackCommand: 'codex login', timeoutMs: 400,
     };
     let finishOutcome: { ok: boolean; exitCode: number | null; message?: string } | null = null;
     const handle = defaultCliOnboardingActionRunner(
@@ -430,7 +431,7 @@ describe('Reauth credential lock & CLI onboarding action lifecycle', () => {
     await waitFor(() => fs.existsSync(ignorePidFile), 2_000, 15);
     const ignorePid = Number.parseInt(fs.readFileSync(ignorePidFile, 'utf8').trim(), 10);
     assert.equal(isProcessAlive(ignorePid), true);
-    await sleep(300);
+    await sleep(500);
     assert.equal(isProcessAlive(ignorePid), true);
     assert.equal(finishOutcome, null);
 

@@ -116,7 +116,17 @@ function makeHangingProber(): GatewayCliModelsProber {
 }
 
 function writeExecFile(filePath: string, content: string | Buffer): string {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  if (
+    typeof content === 'string' &&
+    (content.startsWith(`#!${process.execPath}`) || /^#!\/usr\/bin\/env\s+node\b/.test(content))
+  ) {
+    const pkgPath = path.join(dir, 'package.json');
+    if (!fs.existsSync(pkgPath)) {
+      fs.writeFileSync(pkgPath, '{"type":"commonjs"}\n', 'utf8');
+    }
+  }
   fs.writeFileSync(filePath, content, { mode: 0o755 });
   return filePath;
 }
@@ -2436,6 +2446,7 @@ describe('user-writable npm_config_prefix isolation for read-only global Node in
           '  echo "npm error path $pkg_dir" >&2',
           '  exit 243',
           'fi',
+          'printf \'{"type":"commonjs"}\\n\' > "$prefix/lib/node_modules/$rel_dir/package.json"',
           'script_path="$pkg_dir/$bin_name.js"',
           'printf "#!/usr/bin/env node\\nif (process.argv.slice(2).join(\\" \\") === \\"login status\\") { console.log(\\"Not logged in\\"); process.exit(1); }\\nconsole.log(\\"%s-ok\\");\\n" "$bin_name" > "$script_path"',
           'chmod 0755 "$script_path"',

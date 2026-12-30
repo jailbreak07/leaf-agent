@@ -824,6 +824,7 @@ describe('OAR Windows launcher shim & missing executable diagnostics', () => {
     const cwd = tracker.mkTmp('leaf-oar-windows-probe-');
     const dir = path.join(cwd, '张 三', 'WindowsApps');
     fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
     const env = { USERPROFILE: cwd, PATH: dir, PATHEXT: '.EXE;.CMD' };
     const stat = fs.statSync;
     t.mock.method(fs, 'statSync', (file: string, ...args: unknown[]) => {
