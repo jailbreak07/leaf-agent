@@ -247,7 +247,12 @@ function indexContextBlobs(ctx: KernelHandlerContext, msg: BoundaryMessageInput,
     db.prepare(`INSERT INTO trace_index
       (id, sha256, bytes, compressed_bytes, codec, created_at, expires_at, pinned)
       VALUES ${values}
-      ON CONFLICT(id) DO NOTHING`).run(...params);
+      ON CONFLICT(id) DO UPDATE SET
+        sha256 = excluded.sha256,
+        bytes = excluded.bytes,
+        compressed_bytes = excluded.compressed_bytes,
+        codec = excluded.codec,
+        expires_at = CASE WHEN trace_index.pinned = 1 THEN NULL ELSE excluded.expires_at END`).run(...params);
   }
   for (let offset = 0; offset < entries.length; offset += batchSize) {
     const batch = entries.slice(offset, offset + batchSize);
