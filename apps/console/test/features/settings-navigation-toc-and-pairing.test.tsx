@@ -78,7 +78,7 @@ describe("Multi-machine remote node pairing settings", () => {
 			await act(async () => root.render(<SettingsPage fetchImpl={fetchImpl} spendCache={new ColdCache()} />));
 			for (const role of ["rootRuntime", "projectRuntime"]) {
 				expect(container.querySelector(`[data-runtime-option="${role}:codex-cli"]`)?.textContent).toContain("已就绪");
-				expect(container.querySelector(`[data-runtime-option="${role}:claude-cli"]`)).not.toBeNull();
+				expect(container.querySelector(`[data-runtime-option="${role}:claude-cli"]`)).toBeNull();
 			}
 			expect(container.querySelector("[data-settings-desktop-capabilities]")).toBeNull();
 			expect(container.querySelector("#settings-diagnostics-heading")).not.toBeNull();
@@ -161,7 +161,7 @@ describe("Multi-machine remote node pairing settings", () => {
 			await flushUntil(() => container.querySelector("[data-settings-node-pairing]") !== null);
 
 			// With no reported CLI, both the management drawer and CLI options stay hidden.
-			expect(container.querySelector('[data-runtime-option$=":codex-cli"]')).not.toBeNull();
+			expect(container.querySelector('[data-runtime-option$=":codex-cli"]')).toBeNull();
 			expect(container.querySelector("[data-settings-desktop-capabilities]")).toBeNull();
 			expect(container.querySelector("[data-settings-node-pairing-drawer]")).toBeNull();
 			expect(calls.some((c) => c.url.endsWith("/api/nodes"))).toBe(false);

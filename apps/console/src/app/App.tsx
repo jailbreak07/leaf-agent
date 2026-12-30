@@ -141,6 +141,7 @@ const isNativeDesktop = isNativeDesktopHost(), macOverlay = !isMobileViewport &&
 const canUseOnboarding = (authState.authenticated || isLocalHostAccess()) && !runtimeSnapshot?.managedRuntime;
 // Wait for the runtime snapshot before initiating local scans or exposing host actions.
 const canShowHostTools = canUseOnboarding && runtimeSnapshot?.loaded === true;
+const canShowLocalDiscovery = canShowHostTools && isLocalHostAccess();
 useEffect(() => { if (!("__TAURI__" in window || "__TAURI_INTERNALS__" in window)) return;
 return listenWindow("click", (e) => { void handleDesktopDownload(e).catch((err) => showToast({ message: errorMessage(err, "下载失败，请检查网络和保存位置"), tone: "danger" })); }); }, []);
 const [branchActorMeta, setBranchActorMeta] = useState<{ actor: WireActor | null; primaryIssueId: string | null }>({ actor: null, primaryIssueId: null }); const [chatTabIssueId, setChatTabIssueId] = useState<string | undefined>();
@@ -328,11 +329,11 @@ const renderChat = useCallback((ctx: WorkbenchPaneContext) => (
 		onMobileBack={ctx.selectedIssueId ? (origin.origin ? closeIssue : ctx.mobileBackToInbox) : undefined} onCollapseDock={ctx.onCollapseDock}
 		headerTrailing={ctx.isMobile || ctx.selectedIssueId && location.tab === "overview" || ctx.stageChat ? ctx.collaborationTrigger : null}
 		stageChat={ctx.stageChat && { ...ctx.stageChat, mainHeaderTrailing: <AutopilotControl>{ctx.collaborationTrigger}</AutopilotControl> }} onBack={() => setCompactPane("main")}
-		onOpenSettings={openSettings} onOpenDiscovery={canShowHostTools ? openDiscovery : undefined} onOpenSetup={chatSetup}
+		onOpenSettings={openSettings} onOpenDiscovery={canShowLocalDiscovery ? openDiscovery : undefined} onOpenSetup={chatSetup}
 		onRefClick={ctx.stageChat ? openStageRef : ctx.openRef}
 		activeArtifactTarget={location.tab === "artifacts" ? location.artifactRef ?? location.artifactPath : workbenchArtifactTarget(ctx)}
 	/></Lazy>
-), [location.tab, location.artifactRef, location.artifactPath, openStageRef, mainSearch, issueSearch, closeIssue, chatSetup, openSettings, canShowHostTools, openDiscovery, origin.origin]);
+), [location.tab, location.artifactRef, location.artifactPath, openStageRef, mainSearch, issueSearch, closeIssue, chatSetup, openSettings, canShowLocalDiscovery, openDiscovery, origin.origin]);
 const renderStandaloneMainChat = useCallback((ctx: WorkbenchPaneContext) => {
 	const dom = ctx.artifactsOpen && (ctx.paneState.mode === "dominant" || !ctx.canToggleDominant);
 	return (
@@ -340,11 +341,11 @@ const renderStandaloneMainChat = useCallback((ctx: WorkbenchPaneContext) => {
 			mainSearch={mainSearch} onMainHistoryChange={ctx.onMainHistoryChange} mainHistoryResetSeq={ctx.mainHistoryResetSeq}
 			onRevealSearch={dom ? ctx.returnToIssue : undefined} selectedIssue={null} issueId={null} title="主对话" centered
 			headerTrailing={!dom && <AutopilotControl>{ctx.collaborationTrigger}</AutopilotControl>} onOpenSettings={openSettings}
-			onOpenDiscovery={canShowHostTools ? openDiscovery : undefined} onOpenSetup={chatSetup}
+			onOpenDiscovery={canShowLocalDiscovery ? openDiscovery : undefined} onOpenSetup={chatSetup}
 			onRefClick={ctx.openRef} activeArtifactTarget={workbenchArtifactTarget(ctx)}
 		/></Lazy>
 	);
-}, [mainSearch, chatSetup, openSettings, canShowHostTools, openDiscovery]);
+}, [mainSearch, chatSetup, openSettings, canShowLocalDiscovery, openDiscovery]);
 const renderConversation = useCallback((ctx: ConversationContext) => {
 	const onRefClick = (ref: string) => openRefTarget(ref, { selectIssue: (id) => openIssue(id), openArtifacts: openChatArtifacts });
 	return (
@@ -411,7 +412,7 @@ onRefClick={(ref) => openRefTarget(ref, { selectIssue: (id) => openIssue(id), op
 <Lazy><SettingsPage onOpenIssue={openIssue} onBack={!isMobileViewport || origin.origin ? closeIssue : undefined} spendWindow={location.spendWindow}
 onSpendWindowChange={(win) => navigate({ ...HOME_LOCATION, tab: "settings", spendWindow: win }, { replace: true })}
 onOpenConversations={openConversations} onOpenResources={() => openTab("resources")} onOpenSetup={canShowHostTools ? openSetup : undefined}
-onOpenDiscovery={canShowHostTools && !needsSetup ? openDiscovery : undefined}
+onOpenDiscovery={canShowLocalDiscovery && !needsSetup ? openDiscovery : undefined}
 showDesktopCapabilities={isLocalHostAccess()}
 onSignOut={canSignOut ? handleSignOut : undefined} /></Lazy> ) : undefined;
 const showMobileTopBar = isMobileViewport && !location.issueId && !isBranchChatRoute && (isConversationList || compactPane !== "artifacts"); content = ( <AutopilotProvider> {isNativeDesktop && <Lazy fallback={null}><DesktopUpdateBanner macOverlay={macOverlay} /></Lazy>}
@@ -451,7 +452,7 @@ if (tab === "overview") { setCompactPane("inbox"); navigate(HOME_LOCATION); } el
 	onOpenSetup={canShowHostTools ? () => { setCloseOverlaysSeq((n) => n + 1); openSetup(); } : undefined}
 	currentIssueId={location.issueId} onOpenArtifactInWorkbench={openArtifactInWorkbench}
 /></Lazy>}
-{canShowHostTools && discover && <Lazy fallback={null}><Discovery close={() => setDiscover(false)}
+{canShowLocalDiscovery && discover && <Lazy fallback={null}><Discovery close={() => setDiscover(false)}
 onChat={() => navigate({ ...HOME_LOCATION, tab: "chat" })} /></Lazy>}
 {showTour && canShowHostTools && isMainChatRoute && !location.chatIssueId && !setup && !paletteOpen && <Lazy fallback={null}><LocalOnboardingTour /></Lazy>}
 {canUseOnboarding && setup && <Lazy fallback={null}><setup.Modal open initialStatus={setup.initialStatus} initialSettings={setup.initialSettings} sendAfterSetup={!!setup.sendAfterSetup} onClose={() => setSetup(null)} onComplete={({ status }) => {

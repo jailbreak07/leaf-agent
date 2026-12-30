@@ -13,7 +13,7 @@ import { ChevronDown, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatCharge, formatCompactTokens, formatPct, formatPoolAmount, SPEND_TIME_WINDOWS, subscriptionTokens, type QuotaPoolItem, type SpendAttributionBucket, type SpendBillingMode, type SpendBreakdownItem, type SpendIssueAttribution, type SpendModelAttribution, type SpendQuotaPayload, type SpendWindow } from "./spend-types.ts";
 
-interface SpendQuotaViewProps { onOpenIssue?: (id: string) => void; onRefresh?: () => void; onBudgetDirtyChange?: (dirty: boolean) => void; timeWindow: SpendWindow; onWindowChange?: (win: SpendWindow) => void; cache?: ColdCache; store?: SyncStore; fetchImpl?: typeof fetch; refreshSeq?: number; }
+interface SpendQuotaViewProps { onOpenIssue?: (id: string) => void; onRefresh?: () => void; onBudgetDirtyChange?: (dirty: boolean) => void; timeWindow: SpendWindow; onWindowChange?: (win: SpendWindow) => void; cache?: ColdCache; store?: SyncStore; fetchImpl?: typeof fetch; refreshSeq?: number; managedRuntime?: boolean; }
 const SEG_COLORS = ["bg-seg-1", "bg-seg-2", "bg-seg-3", "bg-seg-4", "bg-seg-5"] as const;
 const UNLIMITED_POOL_USD = 10_000, COLLAPSED_ROWS = 10, COLLAPSED_ISSUE_ROWS = 8;
 const ROLE_ORDER = ["root", "project", "delegate"] as const;
@@ -186,7 +186,7 @@ const AttributionList = ({ rows, onOpenIssue, monoLabel, barHeight = "h-1.5", fi
 	</ul>;
 };
 
-export function SpendQuotaView({ onOpenIssue, onRefresh, onBudgetDirtyChange, timeWindow, onWindowChange, cache = coldCache, store = syncStore, fetchImpl, refreshSeq = 0 }: SpendQuotaViewProps) {
+export function SpendQuotaView({ onOpenIssue, onRefresh, onBudgetDirtyChange, timeWindow, onWindowChange, cache = coldCache, store = syncStore, fetchImpl, refreshSeq = 0, managedRuntime = false }: SpendQuotaViewProps) {
 	const actorsMap = useActorsMap(store);
 	useIssuesVersion(store);
 	const [entry, setEntry] = useState<{ window: SpendWindow; payload: NormalizedSpendQuotaPayload } | null>(() => { const c = cache.peek<SpendQuotaPayload>(`monitor:spend:${timeWindow}`); return c ? { window: timeWindow, payload: normalizePayload(c, timeWindow) } : null; });
@@ -359,7 +359,7 @@ export function SpendQuotaView({ onOpenIssue, onRefresh, onBudgetDirtyChange, ti
 						<AttributionList rows={sortedRoles.map(({ role, bucket }) => ({ key: role, attr: { "data-spend-role-row": role }, label: ROLE_LABELS[role], bucket }))} />
 					</SpendSubCard>}
 				<SpendSubCard data-spend-pools="" className="col-span-full" title="额度与预算上限">
-					<WorkspaceBudget budget={activeBudget} fetchImpl={fetchImpl} onDirtyChange={onBudgetDirtyChange} onSaved={(next) => {
+					<WorkspaceBudget budget={activeBudget} readOnly={managedRuntime} fetchImpl={fetchImpl} onDirtyChange={managedRuntime ? undefined : onBudgetDirtyChange} onSaved={(next) => {
 						for (const win of SPEND_TIME_WINDOWS) cache.invalidate(`monitor:spend:${win.id}`);
 						cache.set(LATEST_BUDGET_CACHE_KEY, next);
 						setLatestBudget(next);

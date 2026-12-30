@@ -43,7 +43,18 @@ describe("SettingsPage blocks saving unready CLI runtimes and isolates custom AP
 			if (String(input).endsWith("/api/settings")) return jsonRes({
 				ok: true, settings: { rootRuntime: "api", projectRuntime: "codex-cli" }, credentials: [], models: [],
 			});
-			return jsonRes({ ok: true, window: "24h", totalUsd: 0, pools: [], breakdown: [], destinations: [] });
+			return jsonRes({
+				ok: true,
+				window: "24h",
+				totalUsd: 1.25,
+				pools: [],
+				breakdown: [],
+				destinations: [],
+				budget: {
+					daily: { spentCents: 125, limitCents: 500, percent: 25, warning: false, exceeded: false },
+					monthly: { spentCents: 125, limitCents: 5000, percent: 2.5, warning: false, exceeded: false },
+				},
+			});
 		});
 		await act(async () => {
 			root.render(<SettingsPage showDesktopCapabilities onOpenSetup={vi.fn()} onOpenDiscovery={vi.fn()}
@@ -53,15 +64,23 @@ describe("SettingsPage blocks saving unready CLI runtimes and isolates custom AP
 		expect(card?.textContent).toContain("420 / 900");
 		expect(card?.textContent).toContain("42 / 90");
 		const spend = container.querySelector("#settings-sec-spend");
-
+		expect(spend?.querySelector("[data-spend-grid]")).not.toBeNull();
+		expect(spend?.querySelector("[data-budget-readonly='true']")).not.toBeNull();
 		expect(spend?.querySelector("input")).toBeNull();
-		
-		expect(container.textContent).toContain("本地数据备份");
-
-
+		expect(container.querySelector('#settings-sec-nodes, [data-settings-toc-item="settings-sec-nodes"], #settings-diagnostics-heading, [data-settings-cli-history-card]')).toBeNull();
+		expect(container.querySelector('[data-settings-toc-item="settings-sec-model"]')?.textContent).toBe("托管模型与共享额度");
+		expect(container.querySelector('[data-settings-toc-item="settings-sec-memory"]')?.textContent).toBe("记忆（置顶笔记）");
+		expect(container.textContent).toContain("工作区数据备份");
+		expect(container.textContent).not.toMatch(/本地数据|保存预算|诊断日志|多机节点|记忆与并发|未配置密钥|API 未配置可用凭证|去添加 API Key|本机编码 CLI/);
+		for (const name of ["settings-model-section", "runtime-option", "settings-runtime-group", "settings-save",
+			"settings-warning-provider-keys", "settings-provider-keys", "settings-runtime-pools", "settings-desktop-capabilities",
+			"open-discovery", "open-onboarding"]) {
+			expect(container.querySelector(`[data-${name}]`), name).toBeNull();
+		}
 		for (const name of ["theme-option", "font-size-option", "send-shortcut-option"]) {
 			expect(container.querySelector(`[data-${name}]`), name).not.toBeNull();
 		}
+		expect(fetchImpl.mock.calls.map(([url]) => String(url)).join(" ")).not.toMatch(/local-tools|cli-models|provider-models|cli-history|api\/nodes|diagnostics/);
 	});
 
 	it(
