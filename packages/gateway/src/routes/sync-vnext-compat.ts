@@ -76,18 +76,27 @@ interface CompatOptions {
   workBasis?: ActorWorkBasisBatch;
   /** Internal fence for callers that already captured the stream epoch. */
   expectedDbEpoch?: string;
+  /**
+   * When true, returned non-actor projections (and static actor projections
+   * without a workBasis enrichment target) may be shared deep-frozen objects
+   * directly from the projection cache without per-caller deep cloning.
+   */
+  readOnly?: boolean;
 }
 
 const MAX_SHARED_SYNC_PROJECTION_ENTRIES = 8_192;
 
 interface SharedSyncProjectionEntry {
-  raw: WireSyncAction;
+  rawEntityType: string;
+  rawEntityId: string;
+  rawOp: string;
   value?: Record<string, unknown>;
   skipped?: boolean;
   actor?: WireActor;
   actorRuntimeState?: WireActorRuntimeState | null;
   actorActiveTurnStartedAt?: number | null;
   actorPayload?: Record<string, unknown>;
+  actorStaticValue?: Record<string, unknown>;
 }
 
 interface SharedSyncProjectionCache {
@@ -96,7 +105,7 @@ interface SharedSyncProjectionCache {
   aliasesKey: string;
   /** Earliest wall-clock deadline at which a projected row can change without a SQLite write. */
   expiresAt: number;
-  entries: Map<string, SharedSyncProjectionEntry>;
+  entries: Map<number, SharedSyncProjectionEntry>;
   actors: Map<string, WireActor>;
   actorRuntimeStates: Map<string, WireActorRuntimeState>;
 }
@@ -183,28 +192,61 @@ function syncProjectionCacheKey(dbEpoch: string, seq: number): string {
 }
 
 function cloneForCache<T>(value: T): T {
-  if (value === undefined || value === null) return value;
-  try {
-    return structuredClone(value);
-  } catch {
-    // Sync payloads are plain JSON values. Keep a defensive fallback for a
-    // legacy test double that may contain a non-cloneable value.
-    if (Array.isArray(value)) return value.map(item => cloneForCache(item)) as T;
-    if (typeof value === 'object') {
-      const out: Record<string, unknown> = {};
-      for (const [key, item] of Object.entries(value as Record<string, unknown>)) out[key] = cloneForCache(item);
-      return out as T;
+  if (value === undefined || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    const len = value.length;
+    const out = new Array(len);
+    for (let i = 0; i < len; i += 1) {
+      const item = value[i];
+      out[i] = item !== null && typeof item === 'object' ? cloneForCache(item) : item;
     }
-    return value;
+    return out as T;
   }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    try {
+      return structuredClone(value);
+    } catch {
+      return value;
+    }
+  }
+  const src = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key in src) {
+    if (!Object.prototype.hasOwnProperty.call(src, key)) continue;
+    const item = src[key];
+    out[key] = item !== null && typeof item === 'object' ? cloneForCache(item) : item;
+  }
+  return out as T;
 }
 
-function freezeDeep<T>(value: T, seen = new WeakSet<object>()): T {
+function freezeDeep<T>(value: T, depth = 0, seen?: WeakSet<object>): T {
   if (!value || typeof value !== 'object') return value;
   const obj = value as unknown as object;
-  if (seen.has(obj)) return value;
-  seen.add(obj);
-  for (const child of Object.values(value as Record<string, unknown>)) freezeDeep(child, seen);
+  if (Object.isFrozen(obj)) return value;
+  if (depth >= 12) {
+    const visited = seen ?? new WeakSet<object>();
+    if (visited.has(obj)) return value;
+    visited.add(obj);
+    seen = visited;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      const item = value[i];
+      if (item && typeof item === 'object' && !Object.isFrozen(item)) {
+        freezeDeep(item, depth + 1, seen);
+      }
+    }
+  } else {
+    const rec = value as Record<string, unknown>;
+    for (const key in rec) {
+      if (!Object.prototype.hasOwnProperty.call(rec, key)) continue;
+      const item = rec[key];
+      if (item && typeof item === 'object' && !Object.isFrozen(item)) {
+        freezeDeep(item, depth + 1, seen);
+      }
+    }
+  }
   return Object.freeze(value);
 }
 
@@ -241,13 +283,24 @@ function getSharedSyncProjectionCache(store: GatewayRoStore, opts?: CompatOption
   // read simultaneously fences a workspace reset occurring across either the
   // caller's page load or `store.getDataVersion()` before touching the cache.
   const dataVersion = store.getDataVersion();
+  const aliasesKey = syncProjectionAliasesKey(opts);
+  let state = sharedSyncProjectionByStore.get(store);
+  if (
+    state &&
+    state.dataVersion === dataVersion &&
+    state.aliasesKey === aliasesKey &&
+    state.expiresAt > Date.now()
+  ) {
+    if (opts?.expectedDbEpoch && state.dbEpoch !== opts.expectedDbEpoch) {
+      throw new SyncEpochChangedError(snapshotSyncEpoch(store));
+    }
+    return state;
+  }
   const currentEpoch = snapshotSyncEpoch(store);
   if (opts?.expectedDbEpoch && currentEpoch.dbEpoch !== opts.expectedDbEpoch) {
     throw new SyncEpochChangedError(currentEpoch);
   }
   const dbEpoch = currentEpoch.dbEpoch;
-  const aliasesKey = syncProjectionAliasesKey(opts);
-  let state = sharedSyncProjectionByStore.get(store);
   if (
     state &&
     state.dbEpoch === dbEpoch &&
@@ -284,10 +337,12 @@ export function getSyncProjectionExpiresAt(
 ): number {
   const state = sharedSyncProjectionByStore.get(store);
   if (!state) return Infinity;
-  const dbEpoch = getSyncEpoch(store).dbEpoch;
   const dataVersion = store.getDataVersion();
+  if (state.dataVersion !== dataVersion) return 0;
   const aliasesKey = syncProjectionAliasesKey(opts);
-  if (state.dbEpoch !== dbEpoch || state.dataVersion !== dataVersion || state.aliasesKey !== aliasesKey) return 0;
+  if (state.aliasesKey !== aliasesKey) return 0;
+  const dbEpoch = getSyncEpoch(store).dbEpoch;
+  if (state.dbEpoch !== dbEpoch) return 0;
   return state.expiresAt <= now ? 0 : state.expiresAt;
 }
 
@@ -295,36 +350,42 @@ function getSharedSyncProjectionEntry(
   state: SharedSyncProjectionCache,
   action: WireSyncAction,
 ): SharedSyncProjectionEntry | undefined {
-  const key = syncProjectionCacheKey(state.dbEpoch, action.seq);
+  const key = action.seq;
   const entry = state.entries.get(key);
   if (!entry) return undefined;
   if (
-    entry.raw.entity_type !== action.entity_type ||
-    entry.raw.entity_id !== action.entity_id ||
-    entry.raw.op !== action.op
+    entry.rawEntityType !== action.entity_type ||
+    entry.rawEntityId !== action.entity_id ||
+    entry.rawOp !== action.op
   ) {
     state.entries.delete(key);
     return undefined;
   }
-  // LRU touch. The epoch and data-version are part of the state fence above.
-  state.entries.delete(key);
-  state.entries.set(key, entry);
+  // Only pay LRU map-reinsertion cost when the cache is actually at eviction capacity.
+  if (state.entries.size >= MAX_SHARED_SYNC_PROJECTION_ENTRIES) {
+    state.entries.delete(key);
+    state.entries.set(key, entry);
+  }
   return entry;
 }
 
 function storeSharedSyncProjection(
   state: SharedSyncProjectionCache,
   action: WireSyncAction,
-  entry: SharedSyncProjectionEntry,
+  entry: Omit<SharedSyncProjectionEntry, 'rawEntityType' | 'rawEntityId' | 'rawOp'>,
 ): void {
-  const key = syncProjectionCacheKey(state.dbEpoch, action.seq);
+  const key = action.seq;
   const safeEntry: SharedSyncProjectionEntry = {
-    ...entry,
-    raw: freezeCacheValue(entry.raw),
-    ...(entry.value !== undefined ? { value: freezeCacheValue(entry.value) } : {}),
-    ...(entry.actor !== undefined ? { actor: freezeCacheValue(entry.actor) } : {}),
-    ...(entry.actorRuntimeState !== undefined ? { actorRuntimeState: freezeCacheValue(entry.actorRuntimeState) } : {}),
+    rawEntityType: action.entity_type,
+    rawEntityId: action.entity_id,
+    rawOp: action.op,
+    ...(entry.skipped ? { skipped: true } : {}),
+    ...(entry.value !== undefined ? { value: freezeDeep(entry.value) } : {}),
+    ...(entry.actor !== undefined ? { actor: freezeDeep(entry.actor) } : {}),
+    ...(entry.actorRuntimeState !== undefined ? { actorRuntimeState: freezeDeep(entry.actorRuntimeState) } : {}),
+    ...(entry.actorActiveTurnStartedAt !== undefined ? { actorActiveTurnStartedAt: entry.actorActiveTurnStartedAt } : {}),
     ...(entry.actorPayload !== undefined ? { actorPayload: freezeCacheValue(entry.actorPayload) } : {}),
+    ...(entry.actorStaticValue !== undefined ? { actorStaticValue: freezeDeep(entry.actorStaticValue) } : {}),
   };
   state.entries.delete(key);
   state.entries.set(key, safeEntry);
@@ -350,25 +411,40 @@ export function checkSyncResetRequired(
   return { required: false, epoch, minSeq };
 }
 
+function trimFast(s: string): string {
+  const len = s.length;
+  if (len === 0) return '';
+  if (s.charCodeAt(0) > 32 && s.charCodeAt(len - 1) > 32) return s;
+  return s.trim();
+}
+
 export function normalizeLiveEvent(input: SyncLiveEvent): SyncLiveEvent | null {
-  if (!input || typeof input.actorId !== 'string' || !input.actorId.trim()) return null;
-  if (!VALID_LIVE_KINDS.has(input.kind)) return null;
+  if (!input || typeof input.actorId !== 'string') return null;
+  const actorId = trimFast(input.actorId);
+  if (!actorId) return null;
+  const kind = input.kind;
+  if (!VALID_LIVE_KINDS.has(kind)) return null;
   const ts =
     typeof input.ts === 'number' && Number.isFinite(input.ts) && input.ts >= 0
       ? Math.floor(input.ts)
       : Date.now();
-  return {
-    actorId: input.actorId.trim(),
-    ...(typeof input.turnId === 'string' && input.turnId.trim() ? { turnId: input.turnId.trim() } : {}),
-    kind: input.kind,
-    ts,
-    ...(typeof input.text === 'string' ? { text: input.text } : {}),
-    ...(typeof input.toolName === 'string' && input.toolName.trim() ? { toolName: input.toolName.trim() } : {}),
-    ...(typeof input.exitCode === 'number' && Number.isFinite(input.exitCode)
-      ? { exitCode: Math.trunc(input.exitCode) }
-      : {}),
-    ...(input.meta && typeof input.meta === 'object' && !Array.isArray(input.meta) ? { meta: input.meta } : {}),
-  };
+  const out: SyncLiveEvent = { actorId, kind, ts };
+  if (typeof input.turnId === 'string') {
+    const turnId = trimFast(input.turnId);
+    if (turnId) out.turnId = turnId;
+  }
+  if (typeof input.text === 'string') out.text = input.text;
+  if (typeof input.toolName === 'string') {
+    const toolName = trimFast(input.toolName);
+    if (toolName) out.toolName = toolName;
+  }
+  if (typeof input.exitCode === 'number' && Number.isFinite(input.exitCode)) {
+    out.exitCode = Math.trunc(input.exitCode);
+  }
+  if (input.meta && typeof input.meta === 'object' && !Array.isArray(input.meta)) {
+    out.meta = input.meta;
+  }
+  return out;
 }
 
 export function buildCompatBootstrap(
@@ -1161,76 +1237,157 @@ export function toCompatSyncActions(
   actions: readonly WireSyncAction[],
   opts?: CompatOptions,
 ): Array<Record<string, unknown>> {
-  if (actions.length === 0) return [];
+  const len = actions.length;
+  if (len === 0) return [];
+  const expectedDbEpoch = opts?.expectedDbEpoch;
+  const readOnly = opts?.readOnly === true;
+  const workBasis = opts?.workBasis;
+  // Reads `data_version` and validates `expectedDbEpoch` in a single pass
+  // before touching or populating the shared projection cache.
+  const sharedProjection = getSharedSyncProjectionCache(store, opts);
+  const cachedEntries = new Array<SharedSyncProjectionEntry | undefined>(len);
+  let uncachedActions: WireSyncAction[] | null = null;
+  for (let i = 0; i < len; i += 1) {
+    const action = actions[i]!;
+    const entry = getSharedSyncProjectionEntry(sharedProjection, action);
+    if (entry) {
+      cachedEntries[i] = entry;
+    } else {
+      if (!uncachedActions) uncachedActions = [];
+      uncachedActions.push(action);
+    }
+  }
+  if (!uncachedActions) {
+    // 100% cache hit: skip SQLite schema pinning and emit directly.
+    const out: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < len; i += 1) {
+      const shared = cachedEntries[i]!;
+      if (shared.skipped) continue;
+      if (readOnly) {
+        if (!shared.actor) {
+          if (shared.value) out.push(shared.value);
+        } else if (workBasis) {
+          const projected = materializeSharedSyncProjection(shared, workBasis);
+          if (projected) out.push(projected);
+        } else {
+          let staticVal = shared.actorStaticValue;
+          if (!staticVal) {
+            const built = materializeSharedSyncProjection(shared, undefined);
+            if (built) {
+              staticVal = freezeDeep(built);
+              shared.actorStaticValue = staticVal;
+            }
+          }
+          if (staticVal) out.push(staticVal);
+        }
+      } else {
+        const projected = materializeSharedSyncProjection(shared, workBasis);
+        if (projected) {
+          out.push(shared.actor && workBasis ? projected : cloneForCache(projected));
+        }
+      }
+    }
+    return out;
+  }
+
   return withPinnedDbSchema(store.db, () => {
-    const expectedDbEpoch = opts?.expectedDbEpoch;
     const normOpts: DeliverablePathNormOptions | undefined = opts?.workPathAliases
       ? { aliases: opts.workPathAliases }
       : undefined;
-    // Reads `data_version` and validates `expectedDbEpoch` in a single pass
-    // before touching or populating the shared projection cache.
-    const sharedProjection = getSharedSyncProjectionCache(store, opts);
-    const cachedEntries = new Map<number, SharedSyncProjectionEntry>();
-    const uncachedActions: WireSyncAction[] = [];
-    for (const action of actions) {
-      const entry = getSharedSyncProjectionEntry(sharedProjection, action);
-      if (entry) cachedEntries.set(action.seq, entry);
-      else uncachedActions.push(action);
-    }
-    const cache = uncachedActions.length > 0
-      ? prefetchSyncBatch(store, uncachedActions, normOpts, sharedProjection)
-      : null;
-    if (cache) {
-      if (expectedDbEpoch) {
-        const postHydrateEpoch = snapshotSyncEpoch(store);
-        if (postHydrateEpoch.dbEpoch !== expectedDbEpoch) {
-          throw new SyncEpochChangedError(postHydrateEpoch);
-        }
+    const cache = prefetchSyncBatch(store, uncachedActions!, normOpts, sharedProjection);
+    if (expectedDbEpoch) {
+      const postHydrateEpoch = snapshotSyncEpoch(store);
+      if (postHydrateEpoch.dbEpoch !== expectedDbEpoch) {
+        throw new SyncEpochChangedError(postHydrateEpoch);
       }
-      cache.workBasis = opts?.workBasis;
-      for (const [id, actor] of cache.actors) sharedProjection.actors.set(id, actor);
-      for (const [id, state] of cache.actorRuntimeStates) sharedProjection.actorRuntimeStates.set(id, state);
-      sharedProjection.expiresAt = Math.min(sharedProjection.expiresAt, cache.expiresAt);
     }
+    cache.workBasis = workBasis;
+    for (const [id, actor] of cache.actors) sharedProjection.actors.set(id, freezeDeep(actor));
+    for (const [id, state] of cache.actorRuntimeStates) sharedProjection.actorRuntimeStates.set(id, freezeDeep(state));
+    sharedProjection.expiresAt = Math.min(sharedProjection.expiresAt, cache.expiresAt);
+    const emittedIssueIds = readOnly ? null : new Set<string>();
     const out: Array<Record<string, unknown>> = [];
-    for (const action of actions) {
-      const shared = cachedEntries.get(action.seq);
+    for (let i = 0; i < len; i += 1) {
+      const action = actions[i]!;
+      const shared = cachedEntries[i];
       if (shared) {
-        const projected = materializeSharedSyncProjection(shared, opts?.workBasis);
+        if (shared.skipped) continue;
+        if (readOnly) {
+          if (!shared.actor) {
+            if (shared.value) out.push(shared.value);
+          } else if (workBasis) {
+            const projected = materializeSharedSyncProjection(shared, workBasis);
+            if (projected) out.push(projected);
+          } else {
+            let staticVal = shared.actorStaticValue;
+            if (!staticVal) {
+              const built = materializeSharedSyncProjection(shared, undefined);
+              if (built) {
+                staticVal = freezeDeep(built);
+                shared.actorStaticValue = staticVal;
+              }
+            }
+            if (staticVal) out.push(staticVal);
+          }
+          continue;
+        }
+        const projected = materializeSharedSyncProjection(shared, workBasis);
         if (projected) {
           // Actor projections register the returned payload as a WorkBasis
           // target. Keep that identity while Git metadata is resolved. Other
-          // payloads can be copied immediately because they have no async
-          // enrichment target.
-          out.push(shared.actor && opts?.workBasis ? projected : cloneForCache(projected));
+          // payloads are cloned so mutable callers cannot tamper with cache state.
+          out.push(shared.actor && workBasis ? projected : cloneForCache(projected));
         }
         continue;
       }
-      // `uncachedActions` is non-empty whenever this branch is reached, so the
-      // hydration cache is present. Keep the assertion local rather than
-      // widening every mapper's cache parameter to nullable.
-      const hydration = cache!;
-      if (isReleaseCanarySyncAction(action, hydration)) {
-        storeSharedSyncProjection(sharedProjection, action, { raw: action, skipped: true });
+      if (isReleaseCanarySyncAction(action, cache)) {
+        storeSharedSyncProjection(sharedProjection, action, { skipped: true });
         continue;
       }
-      const projected = toCompatSyncActionWithCache(hydration, action);
+      const projected = toCompatSyncActionWithCache(cache, action);
       const actor = projected.entityType === 'actor' && projected.op === 'upsert'
-        ? hydration.actors.get(action.entity_id)
+        ? cache.actors.get(action.entity_id)
         : undefined;
-      storeSharedSyncProjection(sharedProjection, action, {
-        raw: action,
-        value: projected,
-        ...(actor
-          ? {
-              actor,
-              actorRuntimeState: hydration.actorRuntimeStates.get(actor.id) ?? null,
-              actorActiveTurnStartedAt: hydration.activeTurnStartedAtByActor.get(actor.id) ?? null,
-              actorPayload: asObj(action.payload),
-            }
-          : {}),
-      });
-      out.push(actor && opts?.workBasis ? projected : cloneForCache(projected));
+      if (actor) {
+        // Only cache the envelope fields for actor actions; `payload` is rebuilt
+        // from the frozen actor/runtime inputs when a WorkBasis target is needed.
+        const header: Record<string, unknown> = {
+          seq: projected.seq,
+          ts: projected.ts,
+          entityType: projected.entityType,
+          entityId: projected.entityId,
+          op: projected.op,
+          ...(projected.clientMutationId !== undefined ? { clientMutationId: projected.clientMutationId } : {}),
+        };
+        const actorStaticValue = readOnly && !workBasis ? freezeDeep(projected) : undefined;
+        storeSharedSyncProjection(sharedProjection, action, {
+          value: header,
+          actor,
+          actorRuntimeState: cache.actorRuntimeStates.get(actor.id) ?? null,
+          actorActiveTurnStartedAt: cache.activeTurnStartedAtByActor.get(actor.id) ?? null,
+          actorPayload: asObj(action.payload),
+          ...(actorStaticValue ? { actorStaticValue } : {}),
+        });
+        out.push(workBasis || readOnly ? projected : cloneForCache(projected));
+      } else if (readOnly) {
+        const frozen = freezeDeep(projected);
+        storeSharedSyncProjection(sharedProjection, action, { value: frozen });
+        out.push(frozen);
+      } else {
+        const cachedValue = freezeCacheValue(projected);
+        storeSharedSyncProjection(sharedProjection, action, { value: cachedValue });
+        if (projected.entityType === 'issue' && projected.op === 'upsert') {
+          const issueId = String(projected.entityId);
+          if (emittedIssueIds!.has(issueId)) {
+            out.push(cloneForCache(projected));
+          } else {
+            emittedIssueIds!.add(issueId);
+            out.push(projected);
+          }
+        } else {
+          out.push(projected);
+        }
+      }
     }
     return out;
   });
