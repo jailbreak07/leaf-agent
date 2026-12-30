@@ -235,4 +235,3 @@ export function extractHtmlPlainText(rawHtml: string): string {
 	const bodyText = out.replace(/ +\t/g, "\t").replace(/ +\n/g, "\n").replace(/\n{3,}/g, "\n\n").replace(/^[ \n]+|[ \n]+$/g, "");
 	return bodyText.trim() ? bodyText : (doc.title ?? "").trim();
 }
-
