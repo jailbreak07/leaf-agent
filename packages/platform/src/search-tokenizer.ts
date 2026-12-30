@@ -1385,24 +1385,34 @@ export function makeSnippet(text: string, query: string, maxLen = 160): string {
     return text.length <= maxLen ? text : `${text.slice(0, maxLen)}…`;
   }
 
-  const scanText = text.length > MAX_SNIPPET_SCAN_CHARS ? text.slice(0, MAX_SNIPPET_SCAN_CHARS) : text;
   const fullLower = trimmedQuery.toLowerCase();
-  const haystack = fullLower === trimmedQuery.toUpperCase() ? scanText : scanText.toLowerCase();
-  let bestIdx = fullLower.length <= MAX_SNIPPET_EXACT_QUERY_CHARS ? haystack.indexOf(fullLower) : -1;
-
-  if (bestIdx === -1) {
+  const caseInvariant = fullLower === trimmedQuery.toUpperCase();
+  const findBestInSlice = (slice: string): number => {
+    const haystack = caseInvariant ? slice : slice.toLowerCase();
+    let idx = fullLower.length <= MAX_SNIPPET_EXACT_QUERY_CHARS ? haystack.indexOf(fullLower) : -1;
+    if (idx !== -1) return idx;
     const { multi, single } = getLowerSnippetTerms(trimmedQuery);
     const findEarliest = (list: readonly string[]): number => {
       let earliest = -1;
       for (const term of list) {
-        const idx = haystack.indexOf(term);
-        if (idx !== -1 && (earliest === -1 || idx < earliest)) earliest = idx;
+        const hit = haystack.indexOf(term);
+        if (hit !== -1 && (earliest === -1 || hit < earliest)) earliest = hit;
       }
       return earliest;
     };
-    bestIdx = findEarliest(multi);
-    if (bestIdx === -1) {
-      bestIdx = findEarliest(single);
+    idx = findEarliest(multi);
+    if (idx === -1) idx = findEarliest(single);
+    return idx;
+  };
+
+  let bestIdx = findBestInSlice(
+    text.length > MAX_SNIPPET_SCAN_CHARS ? text.slice(0, MAX_SNIPPET_SCAN_CHARS) : text,
+  );
+  if (bestIdx === -1 && text.length > MAX_SNIPPET_SCAN_CHARS) {
+    const tailStart = text.length - MAX_SNIPPET_SCAN_CHARS;
+    const tailIdx = findBestInSlice(text.slice(tailStart));
+    if (tailIdx !== -1) {
+      bestIdx = tailStart + tailIdx;
     }
   }
 

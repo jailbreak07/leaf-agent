@@ -53,6 +53,7 @@ export {
   FTS5_LEXICAL_V2_SENTINEL,
   INBOX_FTS_V2_DELEGATE_GOAL_BACKFILL_SENTINEL,
   INBOX_FTS_V2_ISSUE_REVISIT_BACKFILL_SENTINEL,
+  LONG_PROSE_FTS_BACKFILL_SENTINEL,
 } from './store/migrations.ts';
 export {
   ContextEmbeddingBackgroundIndexer,

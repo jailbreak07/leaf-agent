@@ -4,7 +4,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { describe, it } from 'node:test';
-import { indexDeliverableInTx, indexIssueInTx, type KernelServerOptions, openKernelDb, rebuildAllSearchIndexesInTx } from '../../kernel/src/index.ts';
+import { INBOX_FTS_MAX_CHARS, indexDeliverableInTx, indexInboxInTx, indexIssueInTx, type KernelServerOptions, openKernelDb, rebuildAllSearchIndexesInTx } from '../../kernel/src/index.ts';
 import { buildBoundedFtsSql } from '../../store/src/gateway-search-scopes.ts';
 import { GatewayRoStore, GatewayServer, type GatewayServerOptions } from '../src/index.ts';
 import { createStubKernelBridge } from './helpers/bridge.ts';
@@ -55,14 +55,14 @@ describe("Global search FTS5, path security, and pagination", () => {
           (sender_id, target_actor_id, kind, payload, created_at, deliver_at) VALUES (?, ?, 'message', ?, ?, ?)`);
         const post = (text: string, from = 'user', to = 'root', extra = {}, due = now) =>
           `inbox:${insert.run(from, to, JSON.stringify({ text, ...extra }), now, due).lastInsertRowid}`;
-        const tail = '序'.repeat(8804) + '远山终稿海棠复核';
+        const tail = 'a'.repeat(INBOX_FTS_MAX_CHARS + 512) + '远山终稿海棠复核';
         const longId = post(tail);
         const shortId = post('海棠复核');
         post(tail, 'worker', 'agent1');
         post(tail, 'agent1', 'user', {}, now + 3600000);
         post(tail, 'agent1', 'user', { _schedule: { cancelled: true } });
         post(tail, 'user', 'agent1', { cc: true });
-        post('序'.repeat(8804), 'user', 'agent1', { metadata: '远山终稿' });
+        post('a'.repeat(INBOX_FTS_MAX_CHARS + 512), 'user', 'agent1', { metadata: '远山终稿' });
         rebuildAllSearchIndexesInTx(db.raw);
 
         const search = async (q: string, opts = '') => {
@@ -85,6 +85,70 @@ describe("Global search FTS5, path security, and pagination", () => {
         assert.deepEqual(second.hits.map(h => h.id), [longId]);
         assert.equal(second.truncated, false);
         assert.equal(second.next, null);
+      } finally { await cleanup(); }
+    });
+
+    it('finds >10,000-char main chat messages and issue reply tails via default Ctrl+K /api/search query shape without fixed=1', async () => {
+      const { db, baseUrl, cleanup } = await startSearchStack({ prefix: 'leaf-console-long-prose-' });
+      try {
+        const now = Date.now() - 1000;
+        const issueRow = db.raw
+          .prepare(
+            `INSERT INTO issues (id, num, title, body, status, priority, created_by, owner_exposed_at, created_at, updated_at, meta)
+             VALUES ('I88', 88, '南岸与青藤试点评审', '评审概览', 'doing', 1, 'user', ?, ?, ?, '{}')`,
+          )
+          .run(now, now, now);
+        indexIssueInTx(db.raw, { rowid: Number(issueRow.lastInsertRowid), id: 'I88', title: '南岸与青藤试点评审', body: '评审概览' });
+
+        const longMainChat = `${'会议纪要背景材料记录与前置讨论内容。'.repeat(650)}\n最终拍板：撤销南岸上线 SOUTH_CUT_DECISION_88。`;
+        const longIssueReply = `${'工单长回复背景评估与联调验证细节。'.repeat(650)}\n终审意见：拒绝青藤试点 QINGTENG_HOLD_DECISION_88。`;
+        assert.ok(longMainChat.length > 10_000);
+        assert.ok(longIssueReply.length > 10_000);
+
+        const mainPayload = JSON.stringify({ text: longMainChat });
+        const mainSeq = Number(
+          db.raw
+            .prepare(
+              `INSERT INTO inbox (sender_id, target_actor_id, kind, ref_id, payload, created_at, deliver_at)
+               VALUES ('user', 'root', 'user_message', NULL, ?, ?, ?)`,
+            )
+            .run(mainPayload, now + 1, now + 1).lastInsertRowid,
+        );
+        indexInboxInTx(db.raw, { seq: mainSeq, senderId: 'user', targetActorId: 'root', refId: null, kind: 'user_message', payload: mainPayload });
+
+        const replyPayload = JSON.stringify({ text: longIssueReply });
+        const replySeq = Number(
+          db.raw
+            .prepare(
+              `INSERT INTO inbox (sender_id, target_actor_id, kind, ref_id, payload, created_at, deliver_at)
+               VALUES ('user', 'root', 'issue_say', 'I88', ?, ?, ?)`,
+            )
+            .run(replyPayload, now + 2, now + 2).lastInsertRowid,
+        );
+        indexInboxInTx(db.raw, { seq: replySeq, senderId: 'user', targetActorId: 'root', refId: 'I88', kind: 'issue_say', payload: replyPayload });
+
+        const searchPalette = async (q: string) => {
+          const res = await fetchJson<{ hits: Array<{ id: string; kind: string; snippet: string; feed_seq?: number; ref_id?: string | null }> }>(
+            `${baseUrl}/api/search?q=${encodeURIComponent(q)}&scope=issues,messages,inbox,deliverables,files&view=console&limit=60`,
+          );
+          assert.equal(res.status, 200);
+          return res.body.hits;
+        };
+
+        for (const q of ['撤销南岸上线', 'SOUTH_CUT_DECISION_88']) {
+          const hits = await searchPalette(q);
+          const match = hits.find((h) => h.id === `inbox:${mainSeq}`);
+          assert.ok(match, `default Ctrl+K /api/search must match >10K main chat tail for ${q}`);
+          assert.ok(match.snippet.includes(q), `snippet must highlight tail match ${q}: ${match.snippet}`);
+          assert.ok(match.feed_seq && match.feed_seq > 0, 'main chat hit must preserve feed_seq');
+        }
+        for (const q of ['拒绝青藤试点', 'QINGTENG_HOLD_DECISION_88']) {
+          const hits = await searchPalette(q);
+          const match = hits.find((h) => h.id === `inbox:${replySeq}`);
+          assert.ok(match, `default Ctrl+K /api/search must match >10K issue reply tail for ${q}`);
+          assert.ok(match.snippet.includes(q), `snippet must highlight tail match ${q}: ${match.snippet}`);
+          assert.equal(match.ref_id, 'I88', 'issue reply hit must preserve ref_id');
+        }
       } finally { await cleanup(); }
     });
 
