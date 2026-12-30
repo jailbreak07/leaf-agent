@@ -13,6 +13,7 @@ import {
 import { notifyAuthIf401 } from "../api.ts";
 import { redactSecretLike } from "./secrets.ts";
 import { CURATED_CLI_MODELS, mapCodingCliIdToRuntime, resolvePrimaryCodingCliRuntime } from "@leaf/platform/desktop-contracts/onboarding-probe";
+import { localModelByRuntimeId } from "@leaf/platform/provider-descriptors";
 
 export const CLIENT_CURATED_CLI_MODELS: Readonly<Record<string, readonly CliModelOption[]>> = CURATED_CLI_MODELS;
 
@@ -479,7 +480,8 @@ export function isSupportedPrimaryCliId(cliId: string | null | undefined): boole
 }
 
 export function normalizeLocalModelEndpoint(raw: string | undefined | null, kind: "ollama" | "lmstudio"): string {
-	const fallback = kind === "lmstudio" ? "http://127.0.0.1:1234/v1" : "http://127.0.0.1:11434/v1";
+	const descriptor = localModelByRuntimeId(kind);
+	const fallback = descriptor?.baseUrl ?? "";
 	const trimmed = raw?.trim().replace(/\/+$/, "") ?? "";
 	if (!trimmed) return fallback;
 	return trimmed.endsWith("/v1") ? trimmed : `${trimmed}/v1`;

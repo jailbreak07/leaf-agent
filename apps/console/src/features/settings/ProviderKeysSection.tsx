@@ -6,6 +6,7 @@ import { Badge } from "@/ui/primitives/Badge.tsx";
 import { Button } from "@/ui/primitives/Button.tsx";
 import { useLatest } from "@/ui/use-latest.ts";
 import { isKeylessLocalProviderBaseUrl as isKeylessLocalUrl } from "@leaf/platform/desktop-contracts/onboarding-probe";
+import { listApiPresets } from "@leaf/platform/provider-descriptors";
 import { Check, KeyRound, Pencil, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
@@ -25,15 +26,19 @@ const PROVIDER_OPTIONS: readonly { id: CanonicalProvider; label: string; urlHint
 	{ id: "gemini", label: "Google Gemini", urlHint: "可选，默认 Google 官方地址" },
 	{ id: "custom", label: "自定义兼容中转", urlHint: "例如 https://your-gateway.example/v1" },
 ];
-const VENDOR_PRESETS: readonly VendorPreset[] = [
-	["deepseek", "DeepSeek", "https://api.deepseek.com/v1", "openai", ["deepseek-flash", "deepseek-v4-pro"]],
-	["dashscope", "通义千问 / 百炼", "https://dashscope.aliyuncs.com/compatible-mode/v1", "openai", ["qwen-plus", "qwen3.8-max", "qwen3-coder-plus"]],
-	["zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "openai", ["glm-5.4", "glm-5.3-flash"]],
-	["moonshot", "月之暗面 Kimi", "https://api.moonshot.cn/v1", "openai", ["kimi-k3.1-pro", "kimi-k3.2-flash"]],
-	["volcengine", "火山方舟", "https://ark.cn-beijing.volces.com/api/v3", "openai", ["doubao-seed-2.1-pro", "doubao-seed-2.1-turbo"]],
-	["ollama", "Ollama 本地", "http://127.0.0.1:11434/v1", "ollama", []],
-	["lmstudio", "LM Studio 本地", "http://127.0.0.1:1234/v1", "lmstudio", []],
-];
+const VENDOR_PRESET_LABELS: Readonly<Record<VendorPresetId, string>> = {
+	deepseek: "DeepSeek", dashscope: "通义千问 / 百炼", zhipu: "智谱 GLM", moonshot: "月之暗面 Kimi",
+	volcengine: "火山方舟", ollama: "Ollama 本地", lmstudio: "LM Studio 本地",
+};
+const VENDOR_PRESETS: readonly VendorPreset[] = listApiPresets("settings")
+	.filter((preset): preset is typeof preset & { id: VendorPresetId } => Object.hasOwn(VENDOR_PRESET_LABELS, preset.id))
+	.map((preset) => [
+		preset.id as VendorPresetId,
+		VENDOR_PRESET_LABELS[preset.id as VendorPresetId],
+		preset.baseUrl,
+		preset.verifyKind as "openai" | "ollama" | "lmstudio",
+		preset.recommendedModels,
+	] as const);
 const API_MODE_OPTIONS: readonly { id: "" | ProviderApiMode; label: string }[] = [
 	{ id: "", label: "自动识别协议" }, { id: "chat", label: "OpenAI 兼容" },
 	{ id: "responses", label: "Responses API" }, { id: "anthropic", label: "Anthropic 兼容" },

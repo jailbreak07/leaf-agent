@@ -14,6 +14,7 @@ import {
 import { normalizeLocalModelEndpoint, normalizeSavedPrimaryCliId } from "@/data/desktop/gateway-onboarding-client.ts";
 import { type ExtendedOnboardingStatus } from "@/data/desktop/gateway-live-mappers.ts";
 import { validateWorkspacePath } from "@/data/desktop/workspace-path.ts";
+import { listApiPresets, localModelByPort, localModelByRuntimeId, localModelRuntimeId } from "@leaf/platform/provider-descriptors";
 
 export interface OnboardingCompletedEvent {
 	workspaceDir: string;
@@ -64,7 +65,7 @@ interface CustomApiPresetSpec {
 	recommendedModels: readonly CliModelOption[];
 }
 
-export const CUSTOM_API_PRESETS: readonly CustomApiPresetSpec[] = [
+const CUSTOM_API_PRESET_COPY: readonly CustomApiPresetSpec[] = [
 	{
 		id: "openai",
 		label: "OpenAI 兼容协议",
@@ -185,6 +186,13 @@ export const CUSTOM_API_PRESETS: readonly CustomApiPresetSpec[] = [
 	},
 ];
 
+const API_PRESET_BASE_URLS = new Map(listApiPresets("onboarding").map((preset) => [preset.id, preset.baseUrl] as const));
+/** Keep the established onboarding copy while sourcing preset endpoints from the platform catalog. */
+export const CUSTOM_API_PRESETS: readonly CustomApiPresetSpec[] = CUSTOM_API_PRESET_COPY.map((preset) => ({
+	...preset,
+	baseUrl: API_PRESET_BASE_URLS.get(preset.id) ?? preset.baseUrl,
+}));
+
 export const ANTIGRAVITY_IDE_ONLY_EXPLANATION =
 	"仅检测到 Antigravity 桌面端，缺少独立的 agy 命令行工具。请安装并登录 agy CLI，或直接选用其他已就绪的 CLI。";
 
@@ -258,11 +266,7 @@ export type PrimaryEngineChoice =
 	| { kind: "local_model"; id: string };
 
 function normalizeLocalModelRuntimeId(raw: unknown): LocalModelRuntimeId | null {
-	if (typeof raw !== "string") return null;
-	const n = raw.trim().toLowerCase();
-	if (n === "rt-ollama" || n === "ollama") return "rt-ollama";
-	if (n === "rt-lmstudio" || n === "lmstudio" || n === "lm_studio" || n === "lm-studio") return "rt-lmstudio";
-	return null;
+	return localModelRuntimeId(raw) ?? null;
 }
 
 function isLoopbackPresetHost(host: string): boolean {
@@ -302,7 +306,9 @@ export function inferLocalModelRuntimeId(opts: {
 			for (const rt of opts.localModels) {
 				const rtId = normalizeLocalModelRuntimeId(rt.id);
 				if (!rtId) continue;
-				const kind = rtId === "rt-lmstudio" ? "lmstudio" : "ollama";
+		const descriptor = localModelByRuntimeId(rtId);
+		if (!descriptor) continue;
+		const kind = descriptor.verifyKind as "ollama" | "lmstudio";
 				if (normalizeLocalModelEndpoint(rt.endpoint, kind) === normalizeLocalModelEndpoint(rawUrl, kind)) {
 					return rtId;
 				}
@@ -318,8 +324,8 @@ export function inferLocalModelRuntimeId(opts: {
 				!/(?:^|\/)anthropic(?:\/|$)/i.test(pathname) &&
 				/^\/(?:v1)?$/i.test(pathname)
 			) {
-				if (parsed.port === "1234") return "rt-lmstudio";
-				if (parsed.port === "11434") return "rt-ollama";
+			const byPort = localModelByPort(parsed.port)?.runtimeId as LocalModelRuntimeId | undefined;
+			if (byPort) return byPort;
 			}
 		} catch {
 			// ignore malformed URL

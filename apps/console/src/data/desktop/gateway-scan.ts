@@ -18,6 +18,7 @@ import {
 import { redactSecretLike } from "./secrets.ts";
 import { detectHostPlatform } from "./workspace-path.ts";
 import { importRuntimeSettings } from "@leaf/platform/desktop-contracts/onboarding-probe";
+import { localModelByRuntimeId, localModelDefaultBaseUrl, type LocalModelRuntimeId } from "@leaf/platform/provider-descriptors";
 
 import { CLIENT_CURATED_CLI_MODELS, CLI_DISPLAY_NAMES, isSupportedPrimaryCliId } from "./gateway-cli.ts";
 
@@ -41,8 +42,8 @@ export interface WireOnboardingLocalCli {
 }
 
 export interface WireOnboardingLocalModel {
-	id?: "rt-ollama" | "rt-lmstudio";
-	runtime?: "ollama" | "lm_studio";
+	id?: string;
+	runtime?: string;
 	endpoint?: string;
 	reachable?: boolean;
 	models?: readonly string[];
@@ -122,7 +123,7 @@ export function buildScanSnapshotFromLive(
 ): NodeScanSnapshot {
 	const node = primaryNode(nodesRes);
 	const cliMap = new Map<string, CodingCliEntry>();
-	const localModelMap = new Map<"rt-ollama" | "rt-lmstudio", LocalModelRuntime>();
+	const localModelMap = new Map<LocalModelRuntimeId, LocalModelRuntime>();
 	const { importedSet, selection } = scanSelection(settingsRes);
 
 	for (const n of nodesRes?.nodes ?? []) {
@@ -250,17 +251,13 @@ export function buildScanSnapshotFromLive(
 		}
 
 		for (const rawLm of localToolsRes.localModels ?? []) {
-			const id =
-				rawLm.id === "rt-ollama" || rawLm.runtime === "ollama"
-					? ("rt-ollama" as const)
-					: rawLm.id === "rt-lmstudio" || rawLm.runtime === "lm_studio"
-						? ("rt-lmstudio" as const)
-						: null;
-			if (!id) continue;
-			const runtime = id === "rt-ollama" ? ("ollama" as const) : ("lm_studio" as const);
+			const descriptor = localModelByRuntimeId(rawLm.id) ?? localModelByRuntimeId(rawLm.runtime);
+			if (!descriptor) continue;
+			const id = descriptor.runtimeId as LocalModelRuntimeId;
+			const runtime = descriptor.desktopRuntime;
 			const endpoint =
 				(typeof rawLm.endpoint === "string" && rawLm.endpoint.trim()) ||
-				(runtime === "ollama" ? "http://127.0.0.1:11434" : "http://127.0.0.1:1234");
+				(localModelDefaultBaseUrl(id)?.replace(/\/v1$/, "") ?? descriptor.defaultOrigin);
 			const reachable = rawLm.reachable === true;
 			const modelEntries = Array.isArray(rawLm.models)
 				? rawLm.models

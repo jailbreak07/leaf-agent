@@ -372,6 +372,24 @@ export function localModelByRuntime(runtime: string): LocalModelDescriptor | und
   return localModels.find(row => row.desktopRuntime === runtime);
 }
 
+/** Resolve a local model descriptor from a persisted/runtime-facing identifier.
+ * Unknown values intentionally return undefined so callers can fail closed instead
+ * of silently treating a new runtime as LM Studio.
+ */
+export function localModelByRuntimeId(raw: unknown): LocalModelDescriptor | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const value = raw.trim().toLowerCase();
+  return localModels.find(row => row.runtimeId === value || row.desktopRuntime === value || row.id === value || row.aliasesByInput.gatewayVerify.some(alias => alias === value));
+}
+
+export function localModelRuntimeId(raw: unknown): LocalModelRuntimeId | undefined {
+  return localModelByRuntimeId(raw)?.runtimeId as LocalModelRuntimeId | undefined;
+}
+
+export function localModelDefaultBaseUrl(raw: unknown): string | undefined {
+  return localModelByRuntimeId(raw)?.baseUrl;
+}
+
 /** Port lookup alone never establishes whether a host is local or trusted. */
 export function localModelByPort(port: string): LocalModelDescriptor | undefined {
   return localModels.find(row => row.port === port);
