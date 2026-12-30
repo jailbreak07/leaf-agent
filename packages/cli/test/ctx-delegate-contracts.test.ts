@@ -368,24 +368,28 @@ describe('ctx delegate/spawn/fork --worktree arg parsing & ctx ps filters/collap
       const wip = path.join(repoDir, 'README.md');
       fs.writeFileSync(wip, 'local edits');
       const dirty = await runCtxMain([
-        'delegate', 'agy', '--issue', 'I1', '--work-dir', repoDir, '--worktree', 'keep local edits', '--json',
+        'delegate', 'agy', '--issue', 'I0001', '--work-dir', repoDir, '--worktree', 'keep local edits', '--json',
       ], { env, cwd: empty });
       assert.equal(dirty.exitCode, 0, dirty.stderr);
       assert.match(dirty.stderr, /Warning: creating a clean worktree from HEAD\..*uncommitted.*--work-dir without --worktree/);
-      const jDirty = JSON.parse(dirty.stdout) as { worktree: { worktreePath: string; sourceDirty?: Array<{ files: string[] }> } };
-      assert.deepEqual(jDirty.worktree.sourceDirty?.[0]?.files, ['README.md']);
-      assert.equal(fs.readFileSync(path.join(jDirty.worktree.worktreePath, 'README.md'), 'utf8'), '# test repo\n');
+      const dirtyJson = JSON.parse(dirty.stdout) as {
+        worktree: { worktreePath: string; sourceDirty?: Array<{ repo: string; files: string[] }> };
+      };
+      assert.deepEqual(dirtyJson.worktree.sourceDirty?.[0]?.files, ['README.md']);
+      assert.equal(fs.readFileSync(path.join(dirtyJson.worktree.worktreePath, 'README.md'), 'utf8'), '# test repo\n');
       assert.equal(fs.readFileSync(wip, 'utf8'), 'local edits');
       fs.writeFileSync(wip, '# test repo\n');
       fs.writeFileSync(path.join(repoDir, 'new.ts'), 'local only');
       const untracked = await runCtxMain([
-        'delegate', 'agy', '--issue', 'I1', '--work-dir', repoDir, '--worktree', 'keep new files', '--json',
+        'delegate', 'agy', '--issue', 'I0001', '--work-dir', repoDir, '--worktree', 'keep new files', '--json',
       ], { env, cwd: empty });
       assert.equal(untracked.exitCode, 0, untracked.stderr);
       assert.match(untracked.stderr, /Warning: creating a clean worktree from HEAD\..*untracked/);
-      const jUntracked = JSON.parse(untracked.stdout) as { worktree: { worktreePath: string; sourceDirty?: Array<{ files: string[] }> } };
-      assert.deepEqual(jUntracked.worktree.sourceDirty?.[0]?.files, ['new.ts']);
-      assert.equal(fs.existsSync(path.join(jUntracked.worktree.worktreePath, 'new.ts')), false);
+      const untrackedJson = JSON.parse(untracked.stdout) as {
+        worktree: { worktreePath: string; sourceDirty?: Array<{ repo: string; files: string[] }> };
+      };
+      assert.deepEqual(untrackedJson.worktree.sourceDirty?.[0]?.files, ['new.ts']);
+      assert.equal(fs.existsSync(path.join(untrackedJson.worktree.worktreePath, 'new.ts')), false);
       assert.equal(fs.readFileSync(path.join(repoDir, 'new.ts'), 'utf8'), 'local only');
       const inPlace = await runCtxMain([
         'delegate', 'agy', '--issue', 'I1', '--work-dir', repoDir, 'continue in place', '--json',
@@ -1028,12 +1032,17 @@ describe('ctx delegate hard issue gate, --work-dir borrow guard, --base-ref, and
         assert.equal((await lookupActorWorktreeMeta(actorId, ctxEnv))?.baseOid, commit1);
       }
 
-      const implicitDirty = await runCtx(['delegate', 'agy', 'Dirty worker', '--issue', 'I2', '--worktree', '--json'], fx.env, repoDir);
+      const implicitDirty = await runCtx(['delegate', 'agy', 'Dirty worker', '--issue', 'I0002', '--id', 'w-dirty-head', '--worktree', '--json'], fx.env, repoDir);
       assert.equal(implicitDirty.code, 0, implicitDirty.stderr);
       assert.match(implicitDirty.stderr, /Warning: creating a clean worktree from HEAD\..*uncommitted/);
-      const outDirty = JSON.parse(implicitDirty.stdout) as { workDir: string; worktree: { baseOid: string; sourceDirty?: Array<{ files: string[] }> } };
+      const outDirty = JSON.parse(implicitDirty.stdout) as {
+        workDir: string;
+        worktree: { baseOid: string; sourceDirty?: Array<{ repo: string; files: string[] }> };
+      };
       assert.equal(outDirty.worktree.baseOid, commit2);
+      assert.equal(await git(outDirty.workDir, ['rev-parse', 'HEAD']), commit2);
       assert.equal(await fsp.readFile(path.join(outDirty.workDir, 'src', 'app.ts'), 'utf8'), 'export const app = 2;\n');
+      assert.deepEqual(outDirty.worktree.sourceDirty?.[0]?.files, ['src/app.ts']);
       assert.equal(await fsp.readFile(path.join(repoDir, 'src', 'app.ts'), 'utf8'), 'export const app = 999;\n');
       await fsp.writeFile(path.join(repoDir, 'src', 'app.ts'), 'export const app = 2;\n');
       const dDefault = await runCtx(['delegate', 'agy', 'Default HEAD worker', '--issue', 'I2', '--id', 'w-default-head', '--worktree', '--json'], fx.env, repoDir);

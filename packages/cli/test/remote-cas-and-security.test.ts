@@ -1862,13 +1862,14 @@ describe('remote-cas persistent attachments, sandbox errors, timeout ceilings & 
 
     try {
       fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(path.join(binDir, 'package.json'), '{"type":"module"}\n', 'utf8');
       const grandPidFile = path.join(dir, 'grandchild.pid');
       const fakeCodexPath = path.join(binDir, 'codex');
       fs.writeFileSync(
         fakeCodexPath,
         `#!/usr/bin/env node
-const fs = require('node:fs');
-const { spawn } = require('node:child_process');
+import fs from 'node:fs';
+import { spawn } from 'node:child_process';
 const stdin = process.argv.at(-1) === '-' ? fs.readFileSync(0, 'utf8') : (process.argv.at(-1) ?? '');
 if (stdin.includes('HANG_WITH_GRANDCHILD')) {
   const grand = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });

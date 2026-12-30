@@ -1,6 +1,8 @@
 // Public portions of the JavaScript entry points exercised by CLI integration tests.
 declare module '*/bin/cli-runtime.mjs' {
   export function hashCtxInputs(root: string, inputs: string[], options?: { statsOnly?: boolean }): string;
+  export function isBundleFresh(root: string, bundleDir: string): boolean;
+  export function isDistTreeFresh(root: string): boolean;
 }
 
 declare module '*/scripts/build-dist.mjs' {

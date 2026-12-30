@@ -11,11 +11,12 @@ import { waitForCondition } from './helpers/async.ts';
 // Exercise the real Gateway, runner, OAR adapter, ctx proxy and Kernel. Only the
 // external CLI is scripted. A profile marker stands in for an interactive login.
 const script = String.raw`
-const fs = require('node:fs');
-const path = require('node:path');
-const { execFileSync } = require('node:child_process');
-const home = __dirname;
-const claude = path.basename(__filename) === 'claude';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import readline from 'node:readline';
+const home = path.dirname(import.meta.dirname);
+const claude = path.basename(import.meta.filename) === 'claude';
 const profile = process.env[claude ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME'];
 const ready = () => profile === path.join(home, 'my profile') &&
   process.env.XDG_CONFIG_HOME === path.join(home, 'xdg') && fs.existsSync(path.join(profile, 'ready'));
@@ -59,7 +60,7 @@ if (args.includes('--version')) {
     } catch (e) { log(e.message); }
     return 'done';
   }
-  require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+  readline.createInterface({input:process.stdin}).on('line', line => {
     const msg = JSON.parse(line);
     const {id, method, params} = msg;
     log(method || msg.type);
@@ -95,23 +96,27 @@ if (args.includes('--version')) {
 
 for (const cli of ['claude', 'codex']) {
   it('onboards, delegates, and recovers with only ' + cli, { skip: process.platform === 'win32', timeout: 100000 }, async t => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'single-'));
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'single-')));
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-    // Keep globally installed npm CLIs next to the host Node out of inline PATH.
+    // Keep globally installed npm CLIs next to the host Node out of inline PATH,
+    // and isolate extensionless mock CLI module mode from any ancestor package.json.
+    const binDir = path.join(home, 'bin');
+    fs.mkdirSync(binDir);
+    fs.writeFileSync(path.join(binDir, 'package.json'), '{"type":"module"}\n');
     const node = process.execPath;
-    fs.symlinkSync(node, path.join(home, 'node'));
-    process.execPath = path.join(home, 'node');
+    fs.symlinkSync(node, path.join(binDir, 'node'));
+    process.execPath = path.join(binDir, 'node');
     t.after(() => { process.execPath = node; });
-    for (const name of ['dirname','basename','readlink','mkdir']) fs.symlinkSync('/usr/bin/' + name, path.join(home,name));
+    for (const name of ['dirname','basename','readlink','mkdir']) fs.symlinkSync('/usr/bin/' + name, path.join(binDir,name));
     const dataDir = path.join(home,'data');
     const workspaceDir = path.join(home, 'work'); fs.mkdirSync(workspaceDir);
     const profile = path.join(home, 'my profile');
     const marker = path.join(profile, 'ready');
     fs.mkdirSync(profile);
     fs.writeFileSync(marker,'');
-    fs.writeFileSync(path.join(home,cli),'#!/usr/bin/env node\n'+script,{mode:0o755});
+    fs.writeFileSync(path.join(binDir,cli),'#!/usr/bin/env node\n'+script,{mode:0o755});
     const env = {
-      HOME: home, PATH: home, TMPDIR:home, LEAF_SCAN_SKIP_SYSTEM_DIRS:'1', LEAF_TEST_FAST_SQLITE:'1',
+      HOME: home, PATH: binDir, TMPDIR:home, LEAF_SCAN_SKIP_SYSTEM_DIRS:'1', LEAF_TEST_FAST_SQLITE:'1',
       XDG_CONFIG_HOME:path.join(home,'xdg'), [cli === 'claude' ? 'CLAUDE_CONFIG_DIR':'CODEX_HOME']:profile,
     };
     const config = loadLeafUpConfig({ mode:'local',processModel:'inline',dataDir,gatewayPort:0,runnerCount:1,runnerPollMs:25 },env);
