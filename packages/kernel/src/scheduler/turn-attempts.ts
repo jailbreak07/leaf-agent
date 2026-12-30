@@ -961,7 +961,7 @@ export function claimTurnAttemptInTx(
         raw,
         'claimSelectDueInbox',
         `SELECT ${CLAIM_COLUMNS} FROM inbox INDEXED BY idx_inbox_claim_priority
-         WHERE target_actor_id = ? AND drained_at IS NULL AND ${inboxDueSql()}
+         WHERE target_actor_id = ? AND target_actor_id != 'user' AND drained_at IS NULL AND ${inboxDueSql()}
          ORDER BY ${inboxClaimPrioritySql()}, seq ASC
          LIMIT ?`,
       ).all(input.actorId, input.now, maxBatch)) as (ClaimedInputRoute & { task_cwd?: number })[];

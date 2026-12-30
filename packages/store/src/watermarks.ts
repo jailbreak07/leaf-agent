@@ -173,7 +173,13 @@ export function buildLatestUnreadSeqByIssueSql(
   seenCol: 'console_seen_at' | 'drained_at',
   opts: { scoped?: boolean; excludeClosed?: boolean; useIndex?: boolean; premature?: boolean } = {},
 ): string {
-  const index = opts.premature ? 'idx_inbox_delayed_user' : 'idx_inbox_unseen_ref';
+  const index = opts.premature
+    ? 'idx_inbox_delayed_user'
+    : seenCol === 'drained_at'
+      ? 'idx_inbox_pending'
+      : opts.scoped
+        ? 'idx_inbox_unseen_ref'
+        : 'idx_inbox_console_unseen';
   const delayedExpr =
     seenCol === 'console_seen_at'
       ? `CASE WHEN deliver_at > created_at THEN 1 ELSE 0 END`
@@ -759,9 +765,13 @@ export class ReadOnlyStoreContext {
     const excludeClosed = this.excludeClosedFromUnread;
     const byRef = 'idx_inbox_unseen_ref';
     const delayed = 'idx_inbox_delayed_user';
+    const useIndex =
+      col === 'drained_at'
+        ? this.inboxIndexes.has('idx_inbox_pending')
+        : scoped && this.inboxIndexes.has(byRef);
     const query = buildLatestUnreadSeqByIssueSql(col, {
       scoped, excludeClosed,
-      useIndex: scoped && col === 'console_seen_at' && this.inboxIndexes.has(byRef),
+      useIndex,
     });
     if (!excludeClosed || col !== 'console_seen_at') return prepareInboxQuery(this.db, query);
     // Gateway filters closed issues and notifications in both branches
