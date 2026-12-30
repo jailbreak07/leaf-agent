@@ -26,6 +26,7 @@ import {
   flushPendingDeliverableBodies,
   getPendingDeliverableBodyCount,
   preExtractDeliverableBodyFromDisk,
+  preExtractDeliverableBodyFromDiskAsync,
   readBoundedUtf8File,
   rebuildAllSearchIndexesInTx,
 } from '../src/store/search-index-writer.ts';
@@ -1588,6 +1589,154 @@ describe('FTS5 lexical indexes for deliverables (v3) and messages_meta (v2)', ()
       assertFtsIntegrity(reopened.raw, 'deliverables_fts_v3');
     } finally {
       reopened.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('masks credentials before persisting deliverables.content_excerpt and deliverables_fts_v3 (sync, async, and legacy excerpt fallback)', async () => {
+    const dir = makeTmpDir('leaf-deliv-fts-redact-');
+    const dbPath = path.join(dir, 'state.db');
+    const delivDir = path.join(dir, 'deliverables', 'sample');
+    fs.mkdirSync(delivDir, { recursive: true });
+
+    const apiKey = ['sk', 'ant', 'api03-DeliverableFtsSecret987654'].join('-');
+    const ghToken = ['ghp', 'DeliverableFtsToken1234567890'].join('_');
+    const awsKey = ['AK', 'IA9876543210ABCDEF'].join('');
+    const envSecretVal = 'opaque-deliverable-env-secret-4411';
+
+    const mdPath = path.join(delivDir, 'audit.md');
+    const htmlPath = path.join(delivDir, 'audit.html');
+    fs.writeFileSync(
+      mdPath,
+      [
+        '# Credential Audit Report',
+        '',
+        `Anchor: DELIV_REDACT_MD_ANCHOR_8812`,
+        `Anthropic: ${apiKey}`,
+        `GitHub: ${ghToken}`,
+        `OPENAI_API_KEY=${envSecretVal}`,
+      ].join('\n'),
+      'utf8',
+    );
+    fs.writeFileSync(
+      htmlPath,
+      `<!doctype html><html><body><h1>HTML Audit</h1><p>DELIV_REDACT_HTML_ANCHOR_8813</p><pre>AWS=${awsKey}\nOPENAI_API_KEY=${envSecretVal}</pre></body></html>`,
+      'utf8',
+    );
+
+    const syncExtracted = preExtractDeliverableBodyFromDisk('deliverables/sample/audit.md', { workspaceRoots: [dir] });
+    const asyncExtracted = await preExtractDeliverableBodyFromDiskAsync('deliverables/sample/audit.html', { workspaceRoots: [dir] });
+    assert.ok(syncExtracted);
+    assert.ok(asyncExtracted);
+
+    for (const secret of [apiKey, ghToken, envSecretVal]) {
+      assert.equal(syncExtracted.excerpt.includes(secret), false, `sync excerpt must redact ${secret}`);
+      assert.equal(syncExtracted.normBody.includes(secret.toLowerCase()), false, `sync normBody must redact ${secret}`);
+    }
+    assert.ok(syncExtracted.excerpt.includes('[REDACTED]'));
+    assert.ok(syncExtracted.excerpt.includes('DELIV_REDACT_MD_ANCHOR_8812'));
+
+    for (const secret of [awsKey, envSecretVal]) {
+      assert.equal(asyncExtracted.excerpt.includes(secret), false, `async excerpt must redact ${secret}`);
+      assert.equal(asyncExtracted.normBody.includes(secret.toLowerCase()), false, `async normBody must redact ${secret}`);
+    }
+    assert.ok(asyncExtracted.excerpt.includes('[REDACTED]'));
+    assert.ok(asyncExtracted.excerpt.includes('DELIV_REDACT_HTML_ANCHOR_8813'));
+
+    const db = openKernelDb(dbPath);
+    try {
+      const now = Date.now();
+      seedRootActor(db, dir);
+      const ins = db.raw.prepare(
+        `INSERT INTO deliverables
+          (source_kind, source_id, file_n, file_path, file_name, file_format, file_role, message_id, from_actor, at, from_feed, title, content_mtime, content_excerpt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+      );
+      const mdRowid = Number(
+        ins.run('issue', 'sample-1', 1, 'deliverables/sample/audit.md', 'audit.md', 'md', 'report', 'm1', 'agent1', now, 'Audit MD', null, null).lastInsertRowid,
+      );
+      indexDeliverableInTx(db.raw, {
+        rowid: mdRowid,
+        sourceKind: 'issue',
+        sourceId: 'sample-1',
+        fileN: 1,
+        filePath: 'deliverables/sample/audit.md',
+        fileName: 'audit.md',
+        fromActor: 'agent1',
+        title: 'Audit MD',
+        preExtractedBody: syncExtracted,
+      });
+
+      const htmlRowid = Number(
+        ins.run('issue', 'sample-1', 2, 'deliverables/sample/audit.html', 'audit.html', 'html', 'report', 'm2', 'agent1', now, 'Audit HTML', null, null).lastInsertRowid,
+      );
+      indexDeliverableInTx(db.raw, {
+        rowid: htmlRowid,
+        sourceKind: 'issue',
+        sourceId: 'sample-1',
+        fileN: 2,
+        filePath: 'deliverables/sample/audit.html',
+        fileName: 'audit.html',
+        fromActor: 'agent1',
+        title: 'Audit HTML',
+        preExtractedBody: asyncExtracted,
+      });
+
+      // Legacy missing-on-disk row with pre-existing unredacted content_excerpt must also redact when re-indexed
+      const legacySecret = ['sk', 'proj', 'LegacyRowSecretValue1234567890'].join('-');
+      const legacyRowid = Number(
+        ins.run(
+          'issue',
+          'sample-2',
+          1,
+          'deliverables/sample/missing-legacy.md',
+          'missing-legacy.md',
+          'md',
+          'report',
+          'm3',
+          'agent1',
+          now,
+          'Legacy Missing Report',
+          now,
+          `LEGACY_ANCHOR_8814 OPENAI_API_KEY=${legacySecret}`,
+        ).lastInsertRowid,
+      );
+      indexDeliverableInTx(db.raw, {
+        rowid: legacyRowid,
+        sourceKind: 'issue',
+        sourceId: 'sample-2',
+        fileN: 1,
+        filePath: 'deliverables/sample/missing-legacy.md',
+        fileName: 'missing-legacy.md',
+        fromActor: 'agent1',
+        title: 'Legacy Missing Report',
+        preExtractedBody: null,
+      });
+
+      const storedExcerpts = db.raw
+        .prepare(`SELECT file_path, content_excerpt FROM deliverables WHERE file_path IN ('deliverables/sample/audit.md', 'deliverables/sample/audit.html')`)
+        .all() as Array<{ file_path: string; content_excerpt: string | null }>;
+      assert.equal(storedExcerpts.length, 2);
+      for (const row of storedExcerpts) {
+        const excerpt = row.content_excerpt ?? '';
+        for (const secret of [apiKey, ghToken, awsKey, envSecretVal]) {
+          assert.equal(excerpt.includes(secret), false, `persisted content_excerpt for ${row.file_path} must not contain raw secret`);
+        }
+      }
+
+      for (const secret of [apiKey, ghToken, awsKey, envSecretVal, legacySecret]) {
+        assert.equal(
+          searchHits(db, 'deliverables', secret).length,
+          0,
+          `deliverables_fts_v3 must not match raw secret ${secret}`,
+        );
+      }
+      assert.equal(searchHits(db, 'deliverables', 'DELIV_REDACT_MD_ANCHOR_8812').length, 1);
+      assert.equal(searchHits(db, 'deliverables', 'DELIV_REDACT_HTML_ANCHOR_8813').length, 1);
+      assert.equal(searchHits(db, 'deliverables', 'LEGACY_ANCHOR_8814').length, 1);
+      assertFtsIntegrity(db.raw, 'deliverables_fts_v3');
+    } finally {
+      db.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

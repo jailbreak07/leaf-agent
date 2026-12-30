@@ -43,7 +43,7 @@ import {
   withFileLock,
   type ReadOnlyRuntimeEntryState,
 } from '../../../platform/src/index.ts';
-import { isSecureRequest, sendError, sendJson } from '../auth.ts';
+import { isSecureRequest, isTrustedProxyRequest, sendError, sendJson } from '../auth.ts';
 import { isLoopbackAddress, resolveDbDir } from '../config.ts';
 import {
   admitAuth,
@@ -380,11 +380,15 @@ export function detectClientLocality(
   ctx: Pick<RouteContext, 'config'>,
 ): { readonly clientLocality: ClientLocality; readonly publicOrigin: string | null } {
   const trustProxy = ctx.config.trustProxy;
+  const trustedProxy = isTrustedProxyRequest(req, trustProxy);
   const isSecure = isSecureRequest(req, trustProxy);
+  const rawForwardedHost = trustedProxy ? req.headers['x-forwarded-host'] : undefined;
   const forwardedHost =
-    trustProxy && typeof req.headers['x-forwarded-host'] === 'string'
-      ? req.headers['x-forwarded-host'].split(',')[0]?.trim() ?? ''
-      : '';
+    typeof rawForwardedHost === 'string'
+      ? rawForwardedHost.split(',')[0]?.trim() ?? ''
+      : Array.isArray(rawForwardedHost)
+        ? rawForwardedHost[0]?.split(',')[0]?.trim() ?? ''
+        : '';
   const rawHost = forwardedHost || (typeof req.headers.host === 'string' ? req.headers.host.trim() : '');
   if (rawHost && SAFE_AUTHORITY_RE.test(rawHost)) {
     const scheme = isSecure ? 'https' : 'http';
@@ -397,7 +401,7 @@ export function detectClientLocality(
       if (!isLoopbackHost && !isUnspecified) {
         return {
           clientLocality: 'remote',
-          publicOrigin: isSecure ? parsed.origin : parsed.origin,
+          publicOrigin: parsed.origin,
         };
       }
     }
@@ -418,7 +422,7 @@ export function detectClientLocality(
     return { clientLocality: 'remote', publicOrigin: null };
   }
   const remoteAddr = req.socket?.remoteAddress?.trim() ?? '';
-  if (!trustProxy && remoteAddr && !isLoopbackAddress(remoteAddr)) {
+  if (remoteAddr && !isLoopbackAddress(remoteAddr)) {
     return { clientLocality: 'remote', publicOrigin: null };
   }
   return { clientLocality: 'local', publicOrigin: null };

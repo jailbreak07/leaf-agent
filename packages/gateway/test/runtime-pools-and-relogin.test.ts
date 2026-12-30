@@ -512,10 +512,14 @@ describe('Gateway runtime pools status, clear-auth, and device-auth reauth route
 describe('Unified Console re-login locality detection, multi-engine primitives, and post-login closure', () => {
   it('auto-detects local loopback vs remote server browser sessions using Host, trustProxy/isSecureRequest, and peer address', () => {
     const localCfg = { config: { trustProxy: false } } as Parameters<typeof detectClientLocality>[1];
+    const loopbackProxyCfg = { config: { trustProxy: 'loopback' } } as Parameters<typeof detectClientLocality>[1];
     const proxyCfg = { config: { trustProxy: true } } as Parameters<typeof detectClientLocality>[1];
 
     assert.deepEqual(detectClientLocality(makeFakeReq({ host: '127.0.0.1:4321', remoteAddress: '127.0.0.1' }), localCfg), { clientLocality: 'local', publicOrigin: null });
     assert.deepEqual(detectClientLocality(makeFakeReq({ host: 'localhost:4321', remoteAddress: '::1' }), localCfg), { clientLocality: 'local', publicOrigin: null });
+    assert.deepEqual(detectClientLocality(makeFakeReq({ host: 'localhost:4321', remoteAddress: '127.0.0.1' }), loopbackProxyCfg), { clientLocality: 'local', publicOrigin: null });
+    assert.deepEqual(detectClientLocality(makeFakeReq({ host: 'localhost:4321', remoteAddress: '127.0.0.1' }), proxyCfg), { clientLocality: 'local', publicOrigin: null });
+
     assert.deepEqual(
       detectClientLocality(
         makeFakeReq({ host: '127.0.0.1:4321', xForwardedProto: 'https', xForwardedHost: 'console.leaf.example.com', remoteAddress: '127.0.0.1' }),
@@ -523,10 +527,58 @@ describe('Unified Console re-login locality detection, multi-engine primitives, 
       ),
       { clientLocality: 'remote', publicOrigin: 'https://console.leaf.example.com' },
     );
+    assert.deepEqual(
+      detectClientLocality(
+        makeFakeReq({ host: '127.0.0.1:4321', xForwardedProto: 'https', xForwardedHost: 'console.leaf.example.com', remoteAddress: '127.0.0.1' }),
+        loopbackProxyCfg,
+      ),
+      { clientLocality: 'remote', publicOrigin: 'https://console.leaf.example.com' },
+    );
+    assert.deepEqual(
+      detectClientLocality(
+        makeFakeReq({ host: '127.0.0.1:4321', xForwardedProto: 'https', xForwardedHost: 'console.leaf.example.com', remoteAddress: '::ffff:127.0.0.1' }),
+        loopbackProxyCfg,
+      ),
+      { clientLocality: 'remote', publicOrigin: 'https://console.leaf.example.com' },
+    );
     assert.deepEqual(detectClientLocality(makeFakeReq({ host: '10.0.0.5:4321', remoteAddress: '10.0.0.99' }), localCfg), {
       clientLocality: 'remote',
       publicOrigin: 'http://10.0.0.5:4321',
     });
+
+    // Non-loopback direct peer must NEVER have X-Forwarded-* honored under trustProxy: 'loopback' or false
+    assert.deepEqual(
+      detectClientLocality(
+        makeFakeReq({ host: '127.0.0.1:43123', xForwardedProto: 'https', xForwardedHost: 'evil.example.com', remoteAddress: '203.0.113.5' }),
+        loopbackProxyCfg,
+      ),
+      { clientLocality: 'remote', publicOrigin: null },
+    );
+    assert.deepEqual(
+      detectClientLocality(
+        makeFakeReq({ host: '127.0.0.1:43123', xForwardedHost: 'evil.example.com', remoteAddress: '203.0.113.5' }),
+        localCfg,
+      ),
+      { clientLocality: 'remote', publicOrigin: null },
+    );
+    assert.deepEqual(
+      detectClientLocality(
+        makeFakeReq({ host: 'console.example.com', xForwardedProto: 'https', xForwardedHost: 'evil.example.com', remoteAddress: '203.0.113.5' }),
+        loopbackProxyCfg,
+      ),
+      { clientLocality: 'remote', publicOrigin: 'http://console.example.com' },
+    );
+
+    // Non-loopback direct peer sending Host: localhost:... without forwarded headers must NEVER be classified as local
+    for (const cfg of [localCfg, loopbackProxyCfg, proxyCfg]) {
+      assert.deepEqual(
+        detectClientLocality(
+          makeFakeReq({ host: 'localhost:43123', remoteAddress: '203.0.113.5' }),
+          cfg,
+        ),
+        { clientLocality: 'remote', publicOrigin: null },
+      );
+    }
   });
 
   it('selects right re-login primitive per engine (Codex/Claude/Agy/Kimi/Devin) in local vs remote mode, handles code submission, and observes recycle errors', async () => {

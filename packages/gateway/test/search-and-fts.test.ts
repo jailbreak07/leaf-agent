@@ -833,5 +833,145 @@ describe("High-volume search watermark, bounded FTS, and request coalescing", ()
         await stack.cleanup();
       }
     });
+
+    it('redacts credentials in GET /api/search snippets across indexed deliverables, legacy excerpts, disk fallbacks, and docs for authenticated read-only callers', async () => {
+      const workRoot = tmpDir('leaf-search-redact-work-');
+      const delivDir = path.join(workRoot, 'deliverables', 'sample');
+      fs.mkdirSync(delivDir, { recursive: true });
+
+      const apiKey = ['sk', 'ant', 'api03-GatewaySearchSecret123456'].join('-');
+      const ghToken = ['ghp', 'GatewaySearchToken9876543210'].join('_');
+      const envSecret = 'opaque-gateway-search-secret-9091';
+
+      const mdDiskPath = path.join(delivDir, 'live-report.md');
+      const htmlDiskPath = path.join(delivDir, 'console-report.html');
+      fs.writeFileSync(
+        mdDiskPath,
+        `# Live Report\n\nSEARCH_REDACT_DISK_ANCHOR_9901 ${apiKey} OPENAI_API_KEY=${envSecret}\n`,
+        'utf8',
+      );
+      fs.writeFileSync(
+        htmlDiskPath,
+        `<!doctype html><html><body><h1>Console Report</h1><p>SEARCH_REDACT_HTML_ANCHOR_9902 ${ghToken} OPENAI_API_KEY=${envSecret}</p></body></html>`,
+        'utf8',
+      );
+
+      const editorToken = 'readonly-search-editor-token-test';
+      const stack = await startGatewayStack({
+        prefix: 'leaf-search-redact-',
+        gatewayOptions: {
+          requireAuth: true,
+          authPassphrase: 'owner-search-passphrase-test',
+          editorToken,
+          workFileRoots: [workRoot],
+        },
+        seed: (kdb) => {
+          const now = Date.now();
+          kdb.raw
+            .prepare(
+              `INSERT OR REPLACE INTO actors (id, kind, name, model, status, work_dir, updated_at)
+               VALUES ('agent1', 'root', 'Root', 'test', 'idle', ?, ?)`,
+            )
+            .run(workRoot, now);
+          const ins = kdb.raw.prepare(
+            `INSERT INTO deliverables
+              (source_kind, source_id, file_n, file_path, file_name, file_format, file_role, message_id, from_actor, at, from_feed, title, content_excerpt)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'agent1', ?, 0, ?, ?)`,
+          );
+          // 1. Freshly indexed disk deliverable
+          const liveRowid = Number(
+            ins.run('issue', 'sample-1', 1, 'deliverables/sample/live-report.md', 'live-report.md', 'md', 'report', 'm1', now, 'Live Report', null).lastInsertRowid,
+          );
+          indexDeliverableInTx(kdb.raw, {
+            rowid: liveRowid,
+            sourceKind: 'issue',
+            sourceId: 'sample-1',
+            fileN: 1,
+            filePath: 'deliverables/sample/live-report.md',
+            fileName: 'live-report.md',
+            fromActor: 'agent1',
+            title: 'Live Report',
+          });
+
+          // 2. Legacy unredacted row in SQLite (simulates pre-fix indexed row)
+          const legacyRowid = Number(
+            ins.run(
+              'issue',
+              'sample-2',
+              1,
+              'deliverables/sample/legacy-missing.md',
+              'legacy-missing.md',
+              'md',
+              'report',
+              'm2',
+              now,
+              `Legacy Report ${ghToken}`,
+              `SEARCH_REDACT_LEGACY_ANCHOR_9903 ${apiKey} OPENAI_API_KEY=${envSecret}`,
+            ).lastInsertRowid,
+          );
+          kdb.raw
+            .prepare(
+              `INSERT INTO deliverables_fts_v3 (rowid, title, ref_or_path, issue_id, body)
+               VALUES (?, 'Legacy Report', 'legacy-missing.md deliverables/sample/legacy-missing.md agent1', 'sample-2', 'search redact legacy anchor 9903')`,
+            )
+            .run(legacyRowid);
+
+          // 3. Disk-fallback deliverable with NULL content_excerpt (console HTML)
+          const htmlRowid = Number(
+            ins.run(
+              'issue',
+              'sample-3',
+              1,
+              'deliverables/sample/console-report.html',
+              'console-report.html',
+              'html',
+              'report',
+              'm3',
+              now,
+              'Console Report',
+              null,
+            ).lastInsertRowid,
+          );
+          kdb.raw
+            .prepare(
+              `INSERT INTO deliverables_fts_v3 (rowid, title, ref_or_path, issue_id, body)
+               VALUES (?, 'Console Report', 'console-report.html deliverables/sample/console-report.html agent1', 'sample-3', 'search redact html anchor 9902')`,
+            )
+            .run(htmlRowid);
+        },
+      });
+
+      try {
+        const headers = { Authorization: `Bearer ${editorToken}` };
+        const queries = [
+          `/api/search?q=SEARCH_REDACT_DISK_ANCHOR_9901&scope=deliverables`,
+          `/api/search?q=SEARCH_REDACT_LEGACY_ANCHOR_9903&scope=deliverables`,
+          `/api/search?q=SEARCH_REDACT_HTML_ANCHOR_9902&scope=deliverables&view=console`,
+          `/api/search?q=SEARCH_REDACT_DISK_ANCHOR_9901&scope=docs`,
+        ];
+
+        for (const reqPath of queries) {
+          const res = await fetchJson<{ hits: Array<{ title: string; snippet: string }> }>(`${stack.baseUrl}${reqPath}`, { headers });
+          assert.equal(res.status, 200, `expected 200 for ${reqPath}`);
+          assert.ok(res.body.hits.length >= 1, `expected hit for ${reqPath}`);
+          const serialized = JSON.stringify(res.body);
+          for (const secret of [apiKey, ghToken, envSecret]) {
+            assert.equal(serialized.includes(secret), false, `${reqPath} must never expose raw secret ${secret}`);
+          }
+          assert.ok(serialized.includes('[REDACTED]'), `${reqPath} should contain redaction marker`);
+        }
+
+        // Raw secret search against freshly indexed deliverable must return 0 hits
+        const secretQueryRes = await fetchJson<{ hits: unknown[] }>(
+          `${stack.baseUrl}/api/search?q=${encodeURIComponent(apiKey)}&scope=deliverables`,
+          { headers },
+        );
+        assert.equal(secretQueryRes.status, 200);
+        assert.equal(secretQueryRes.body.hits.length, 0);
+      } finally {
+        await stack.cleanup();
+        fs.rmSync(workRoot, { recursive: true, force: true });
+      }
+    });
   });
 });

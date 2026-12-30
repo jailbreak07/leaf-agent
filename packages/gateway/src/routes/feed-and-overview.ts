@@ -1,4 +1,5 @@
 import { rejectOverBudget } from './workspace-budget.ts';
+import { redactSecrets } from '../../../platform/src/index.ts';
 import { inferRecordKind, validateHttpSearchParams } from '../../../store/src/index.ts';
 import { sendError, sendJson } from '../auth.ts';
 import {
@@ -216,7 +217,16 @@ export async function handleFeedAndOverview(r: RouteRequest): Promise<boolean> {
         signal: abortController.signal,
       });
       if (abortController.signal.aborted || res.writableEnded || res.destroyed) return true;
-      await sendNegotiatedJson(req, res, 200, resPayload);
+      const safePayload = {
+        ...resPayload,
+        hits: resPayload.hits.map((hit) => ({
+          ...hit,
+          title: redactSecrets(hit.title),
+          snippet: redactSecrets(hit.snippet),
+          ...(typeof hit.issue_title === 'string' ? { issue_title: redactSecrets(hit.issue_title) } : {}),
+        })),
+      };
+      await sendNegotiatedJson(req, res, 200, safePayload);
       return true;
     } finally {
       req.off('aborted', onReqAborted);
