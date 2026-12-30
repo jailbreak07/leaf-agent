@@ -178,11 +178,21 @@ export function ArtifactsPane({
 	const activeBaseTab = allTabs.find((t) => t.id === activeId) ?? allTabs[0] ?? null;
 	const effectiveIssueId = boundIssueId ?? activeBaseTab?.issueId;
 	const storeIssue = useIssueById(effectiveIssueId, store);
-	const prefetch = useCallback((tab: WireArtifactTab) => {
+	const prefetchScopeRef = useRef<AbortController | null>(null);
+	useEffect(() => {
+		const controller = new AbortController();
+		prefetchScopeRef.current?.abort();
+		prefetchScopeRef.current = controller;
+		return () => {
+			controller.abort();
+			if (prefetchScopeRef.current === controller) prefetchScopeRef.current = null;
+		};
+	}, [effectiveIssueId]);
+	const prefetch = useCallback((tab: WireArtifactTab, signal = prefetchScopeRef.current?.signal) => {
 		// Reply links lack file timestamps. Match the viewer's issue revision so a click reuses the hover fetch.
 		if (tab.kind === "html" && !tab.updatedAt && storeIssue?.updatedAt) {
-			prefetchArtifactHtmlDoc(resolveHtmlArtifactUrl(tab), { cache, fetchImpl, version: htmlRequestVersion(tab, storeIssue.updatedAt) });
-		} else prefetchArtifactTab(tab, { cache, fetchImpl });
+			void prefetchArtifactHtmlDoc(resolveHtmlArtifactUrl(tab), { cache, fetchImpl, version: htmlRequestVersion(tab, storeIssue.updatedAt), signal });
+		} else prefetchArtifactTab(tab, { cache, fetchImpl, signal });
 	}, [cache, fetchImpl, storeIssue?.updatedAt]);
 	const currentOverviewTabs = useMemo(() => overviewTabs.filter((tab) => tab.kind !== "live_lens" && tab.kind !== "worker"), [overviewTabs]);
 	useEffect(() => {
@@ -194,7 +204,7 @@ export function ArtifactsPane({
 		let index = 0, timeout: ReturnType<typeof setTimeout> | undefined, idleId: number | undefined, stopped = false;
 		const run = () => {
 			if (stopped || index >= pending.length) return;
-			prefetch(pending[index++]!);
+			prefetch(pending[index++]!, prefetchScopeRef.current?.signal);
 			if (index < pending.length) schedule();
 		};
 		const schedule = () => {

@@ -133,16 +133,16 @@ export function fetchArtifactHtmlDoc(
 		: waitForFlight(active, opts.signal, () => { if (flights.get(htmlUrl) === active) flights.delete(htmlUrl); });
 }
 
-export function prefetchArtifactHtmlDoc(htmlUrl: string | null | undefined, opts: { cache?: ColdCache; fetchImpl?: typeof fetch; version?: string | number } = {}): void {
+export function prefetchArtifactHtmlDoc(htmlUrl: string | null | undefined, opts: { cache?: ColdCache; fetchImpl?: typeof fetch; version?: string | number; signal?: AbortSignal } = {}): Promise<void> {
 	const fetcher = htmlUrl && isTrustedApiUrl(htmlUrl) ? (opts.fetchImpl ?? (typeof fetch === "function" ? fetch : undefined)) : undefined;
-	if (!htmlUrl || !fetcher) return;
+	if (!htmlUrl || !fetcher || opts.signal?.aborted) return Promise.resolve();
 	const cache = opts.cache ?? coldCache, docKey = htmlDocCacheKey(htmlUrl), probeKey = htmlProbeCacheKey(htmlUrl), flights = getFlightMap(cache), probe = cache.peek<string>(probeKey);
-	if ((cache.peek<string>(docKey) && isHtmlVersionFresh(cache, docKey, opts.version)) || ((probe === "not_found" || probe === "large") && isHtmlVersionFresh(cache, probeKey, opts.version)) || isFlightReusable(flights.get(htmlUrl), fetcher, opts.version)) return;
-	void fetchArtifactHtmlDoc(htmlUrl, { cache, fetchImpl: fetcher, version: opts.version, prefetch: true }).then((res) => {
+	if ((cache.peek<string>(docKey) && isHtmlVersionFresh(cache, docKey, opts.version)) || ((probe === "not_found" || probe === "large") && isHtmlVersionFresh(cache, probeKey, opts.version)) || isFlightReusable(flights.get(htmlUrl), fetcher, opts.version)) return Promise.resolve();
+	return fetchArtifactHtmlDoc(htmlUrl, { cache, fetchImpl: fetcher, version: opts.version, prefetch: true, signal: opts.signal }).then((res) => {
 		if (res.status === "not_found" && !flights.has(htmlUrl) && !(cache.peek<string>(docKey) && cache.getVersion(docKey) === opts.version) && !(cache.peek<string>(probeKey) === "ok" && cache.getVersion(probeKey) === opts.version)) {
 			cache.set(probeKey, "not_found", undefined, opts.version);
 		}
-	}, () => undefined);
+	}, () => undefined).then(() => undefined);
 }
 
 export function getPendingHtmlDocPromise(cache: ColdCache, htmlUrl: string | null | undefined): Promise<unknown> | null {

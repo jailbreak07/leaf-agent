@@ -81,7 +81,7 @@ let pendingLcp: number | null = null, pendingInp: number | null = null;
 let ltCount = 0, ltMaxMs = 0, ltTotalMs = 0;
 let visibleBanners = 0, lastDisconnect: SseIncident | undefined;
 let activeDisconnect: SseIncident | undefined, lastBanner: SseIncident | undefined;
-let sseDisconnects = 0, sseDisconnectedAt: number | null = null;
+let sseDisconnects = 0, sseDisconnectedAt: number | null = null, sseTimerPaused = false;
 const sseReconnects: number[] = [], apiSamples: RumApiSample[] = [], uxSamples: RumUxSample[] = [];
 const errCounts = new Map<string, number>(), seenResourceKeys = new Set<string>();
 let seenEntryObjs = new WeakSet<PerformanceEntry>();
@@ -215,7 +215,7 @@ function takeBatchJson(): { json: string; batch: RumBatch } | null {
 
 export function setRumAuthState(authed: boolean): void {
 	authAllowed = authed;
-	if (!authed) { sseDisconnectedAt = null; activeDisconnect = undefined; }
+	if (!authed) { sseDisconnectedAt = null; sseTimerPaused = false; activeDisconnect = undefined; }
 }
 export function recordRumReconnectBanner(): void {
 	visibleBanners += 1;
@@ -223,13 +223,15 @@ export function recordRumReconnectBanner(): void {
 }
 export function recordRumSseDisconnect(stream?: string, cause: SseCause = "transport"): void {
 	// Repeated failed handshakes belong to the same interruption.
-	if (sseDisconnectedAt !== null) return;
+	if (sseDisconnectedAt !== null || sseTimerPaused) return;
 	if (stream) activeDisconnect = lastDisconnect = { stream, cause, at: Date.now() };
 	sseDisconnects += 1;
-	if (typeof performance !== "undefined") sseDisconnectedAt = performance.now();
+	if (typeof document !== "undefined" && document.visibilityState === "hidden") sseTimerPaused = true;
+	else if (typeof performance !== "undefined") sseDisconnectedAt = performance.now();
 }
 export function recordRumSseOpen(): void {
 	activeDisconnect = undefined;
+	sseTimerPaused = false;
 	if (sseDisconnectedAt !== null && typeof performance !== "undefined") {
 		if (sseReconnects.length < MAX_RECONN) sseReconnects.push(round2(performance.now() - sseDisconnectedAt));
 		sseDisconnectedAt = null;
@@ -320,7 +322,17 @@ export function initConsoleRum(opts: RumOptions = {}): () => void {
 		if (!isBenignWindowErrorEvent(ev)) recordRumError("window.error", ev.error ?? ev.message, ev.filename, ev.lineno);
 	};
 	const onRej = (ev: PromiseRejectionEvent) => recordRumError("unhandledrejection", ev.reason);
-	const onVis = () => { if (document.visibilityState === "hidden") void flushConsoleRumNow(true); };
+	const onVis = () => {
+		if (document.visibilityState === "hidden") {
+			if (sseDisconnectedAt !== null) { sseDisconnectedAt = null; sseTimerPaused = true; }
+			void flushConsoleRumNow(true);
+		} else if (sseTimerPaused && typeof performance !== "undefined") {
+			// Background suspension is outside the user's active wait. Restart the
+			// reconnect stopwatch when the tab is usable again.
+			sseDisconnectedAt = performance.now();
+			sseTimerPaused = false;
+		}
+	};
 	window.addEventListener("error", onErr); window.addEventListener("unhandledrejection", onRej); document.addEventListener("visibilitychange", onVis);
 	flushTimer = setInterval(() => { void flushConsoleRumNow(false); }, opts.flushIntervalMs ?? FLUSH_INTERVAL_MS);
 	return () => {
@@ -329,7 +341,7 @@ export function initConsoleRum(opts: RumOptions = {}): () => void {
 		for (const po of observers.splice(0)) { try { po.disconnect(); } catch { /* ignore */ } }
 		window.removeEventListener("error", onErr); window.removeEventListener("unhandledrejection", onRej); document.removeEventListener("visibilitychange", onVis);
 		initialized = false; coldBootSent = false; sweptResourceIdx = 0; pendingLcp = null; pendingInp = null;
-		ltCount = 0; ltMaxMs = 0; ltTotalMs = 0; visibleBanners = sseDisconnects = 0; activeDisconnect = lastBanner = lastDisconnect = undefined; sseDisconnectedAt = null;
+		ltCount = 0; ltMaxMs = 0; ltTotalMs = 0; visibleBanners = sseDisconnects = 0; activeDisconnect = lastBanner = lastDisconnect = undefined; sseDisconnectedAt = null; sseTimerPaused = false;
 		issueSwitchMark = null;
 		sseReconnects.length = 0; apiSamples.length = 0; uxSamples.length = 0; errCounts.clear(); seenResourceKeys.clear(); seenEntryObjs = new WeakSet();
 	};

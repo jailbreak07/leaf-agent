@@ -145,11 +145,13 @@ export function useIssueArtifactTabs(selectedIssueId: string | null, selectedIss
 	const firstHtml = derivedIssueTabs.find(t => t.kind === "html" && (t.url || t.path));
 	const prefetchVersion = firstHtml && htmlRequestVersion(firstHtml, selectedIssue?.updatedAt);
 	useEffect(() => {
+		const controller = new AbortController();
 		const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
-		if (!selectedIssueId || !firstHtml || connection?.saveData === true) return;
+		if (!selectedIssueId || !firstHtml || connection?.saveData === true) return () => controller.abort();
 		void import("@/data/artifact-html-fetch.ts").then(({ prefetchArtifactHtmlDoc, resolveHtmlArtifactUrl }) => {
-			if (store.dbEpoch === dbEpoch) prefetchArtifactHtmlDoc(resolveHtmlArtifactUrl(firstHtml), { cache: coldCache, version: prefetchVersion });
+			if (!controller.signal.aborted && store.dbEpoch === dbEpoch) void prefetchArtifactHtmlDoc(resolveHtmlArtifactUrl(firstHtml), { cache: coldCache, version: prefetchVersion, signal: controller.signal });
 		}).catch(() => undefined);
+		return () => controller.abort();
 	}, [selectedIssueId, firstHtml?.url, firstHtml?.path, prefetchVersion, store, dbEpoch]);
 	const resetIssueDetails = useCallback(() => {
 		detailInflightRef.current?.ctrl.abort();

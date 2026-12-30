@@ -159,14 +159,14 @@ const peekCachedRecordArtifact = (tab: WireArtifactTab, cache: ColdCache = coldC
 	return raw ? adaptColdRecord(name, raw) : undefined;
 };
 
-export function prefetchArtifactTab(tab: WireArtifactTab, opts: { cache?: ColdCache; fetchImpl?: typeof fetch } = {}): void {
+export function prefetchArtifactTab(tab: WireArtifactTab, opts: { cache?: ColdCache; fetchImpl?: typeof fetch; signal?: AbortSignal } = {}): void {
 	const cache = opts.cache ?? coldCache;
 	if (tab.kind === "html") {
-		prefetchArtifactHtmlDoc(resolveHtmlArtifactUrl(tab), { cache, fetchImpl: opts.fetchImpl, version: artifactTabVersion(tab) });
+		void prefetchArtifactHtmlDoc(resolveHtmlArtifactUrl(tab), { cache, fetchImpl: opts.fetchImpl, version: artifactTabVersion(tab), signal: opts.signal });
 	} else if (tab.kind === "record") {
-		if (!peekCachedRecordArtifact(tab, cache)) void loadRecordArtifact(tab, { cache, fetchImpl: opts.fetchImpl }).catch(() => undefined);
+		if (!peekCachedRecordArtifact(tab, cache)) void loadRecordArtifact(tab, { cache, fetchImpl: opts.fetchImpl, signal: opts.signal }).catch(() => undefined);
 	} else if ((tab.kind === "md" || tab.kind === "txt" || tab.kind === "csv" || tab.kind === "code" || tab.kind === "diff") && !peekCachedTextArtifact(tab, cache)) {
-		void loadTextArtifact(tab, { cache, fetchImpl: opts.fetchImpl }).catch(() => undefined);
+		void loadTextArtifact(tab, { cache, fetchImpl: opts.fetchImpl, signal: opts.signal }).catch(() => undefined);
 	}
 }
 
