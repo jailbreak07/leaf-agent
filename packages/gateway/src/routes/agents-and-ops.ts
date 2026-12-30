@@ -29,6 +29,7 @@ import {
   parseOptionalInt,
   readJsonBody,
   safeDecodeURIComponent,
+  getTurnControl,
   type RouteRequest,
 } from './context.ts';
 import {
@@ -141,7 +142,7 @@ async function interruptSingleActor(
   reason: string | undefined,
   cancelPending: InterruptCancelPending,
 ): Promise<SingleActorInterruptOutcome> {
-  const activeBefore = ctx.nodeTurnDispatcher?.getActiveActorTurn?.(actorId, true) ?? null;
+  const activeBefore = getTurnControl(ctx)?.getActiveActorTurn(actorId, true) ?? null;
   const selection =
     activeBefore?.inboxSeqs?.length
       ? {
@@ -153,7 +154,7 @@ async function interruptSingleActor(
   const matched = data && typeof data === 'object' && 'turnId' in data && data.turnId === activeBefore?.turnId;
   const nodeCancel =
     activeBefore && matched
-      ? ctx.nodeTurnDispatcher?.cancelActorTurn(actorId, chatStopScope(reason) ? reason : 'owner_stop',
+      ? getTurnControl(ctx)?.cancelActorTurn(actorId, chatStopScope(reason) ? reason : 'owner_stop',
           { expectedTurnId: activeBefore.turnId, skipBackoff: true })
       : undefined;
   const cancelledViaBridge = Boolean(
@@ -215,7 +216,7 @@ function listRunningDescendantActorIds(ctx: RouteRequest['ctx'], target: Resolve
       if (visited.has(child.id)) continue;
       visited.add(child.id);
       queue.push(child.id);
-      const hasRemoteTurn = Boolean(ctx.nodeTurnDispatcher?.getActiveActorTurn?.(child.id, true));
+      const hasRemoteTurn = Boolean(getTurnControl(ctx)?.getActiveActorTurn(child.id, true));
       if (child.status === 'running' || hasRemoteTurn) {
         runningDescendants.push(child.id);
       }
@@ -230,7 +231,7 @@ function listRunningDescendantActorIds(ctx: RouteRequest['ctx'], target: Resolve
 function listRunningIssueWorkers(ctx: RouteRequest['ctx'], targetId: string, issueId: string): string[] {
   const rows = queryActiveIssueWorkerRows(ctx.store.db, issueId, targetId);
   return rows.filter(row => !isReleaseCanaryActorId(row.id) &&
-    (row.status === 'running' || ctx.nodeTurnDispatcher?.getActiveActorTurn?.(row.id))).map(row => row.id);
+    (row.status === 'running' || getTurnControl(ctx)?.getActiveActorTurn(row.id))).map(row => row.id);
 }
 
 interface SingleActorStopOutcome {
@@ -247,14 +248,14 @@ async function stopSingleActor(
   actorId: string,
   reason: string,
 ): Promise<SingleActorStopOutcome> {
-  const activeBefore = ctx.nodeTurnDispatcher?.getActiveActorTurn?.(actorId) ?? null;
+  const activeBefore = getTurnControl(ctx)?.getActiveActorTurn(actorId) ?? null;
   if (ctx.bridge.killActor) {
     await ctx.bridge.killActor(actorId, reason);
   } else {
     await ctx.bridge.interruptActor(actorId, reason);
   }
   const nodeCancel = activeBefore
-    ? ctx.nodeTurnDispatcher?.cancelActorTurn(actorId, reason, { expectedTurnId: activeBefore.turnId })
+    ? getTurnControl(ctx)?.cancelActorTurn(actorId, reason, { expectedTurnId: activeBefore.turnId })
     : undefined;
   const cancelledViaBridge = Boolean(
     nodeCancel?.cancelled ||

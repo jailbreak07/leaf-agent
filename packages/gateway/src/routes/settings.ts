@@ -46,6 +46,7 @@ import {
 import {
   admitAuth,
   getEphemeralUiState,
+  getTurnControl,
   makeHttpError,
   readEffectiveSettings,
   readEffectiveSettingsStrict,
@@ -2302,7 +2303,7 @@ export async function handleSettingsRoute(r: RouteRequest): Promise<boolean> {
   const nonUiKeys = Object.keys(patch).filter((k) => k !== 'uiPrefs' && k !== 'uiPrefsUpdatedAt');
   if (replace || nonUiKeys.length > 0) publishSettingsUpdated(ctx, nonUiKeys);
   if (replace || Object.hasOwn(patch, 'dailyBudgetCents') || Object.hasOwn(patch, 'monthlyBudgetCents')) {
-    ctx.nodeTurnDispatcher?.onSettingsUpdated?.();
+    getTurnControl(ctx)?.onSettingsUpdated?.();
   }
   successPayload = { ok: true, ...(await buildWireSettingsPayload(ctx, isOwner)) };
   });
