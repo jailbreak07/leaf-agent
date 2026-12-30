@@ -15,6 +15,39 @@ type RequestInputs = Omit<TraceRequest, 'steps' | 'sizes' | 'at' | 'response'>;
 const emptyMemory = (): TraceMemories => ({ block: null, included: [], excluded: [] });
 const measure = (text: string) => ({ chars: text.length, estimatedTokens: estimateTokens(text) });
 
+function previewText(value: unknown, fallback = ''): string {
+  if (typeof value !== 'string') return fallback;
+  const text = value.replace(/\s+/g, ' ').trim();
+  if (!text) return fallback;
+  return String(redactSecretValue(text)).slice(0, 240);
+}
+
+function triggerPreview(requests: readonly TraceRequest[]): string {
+  for (let i = requests.length - 1; i >= 0; i--) {
+    const request = requests[i]!;
+    const messages = request.historyAndTools.messages;
+    for (let j = messages.length - 1; j >= 0; j--) {
+      const message = messages[j]!;
+      if (message.role === 'user') {
+        let content = message.content;
+        // Native CLI prompts carry the frozen system/world/handoff blocks in
+        // the same user string. Strip only exact observer anchors so the
+        // preview points at the actual trigger instead of the prompt header.
+        for (const anchor of [request.systemPrompt, request.worldSnapshot, request.compactHandoff]) {
+          if (anchor) content = content.replace(anchor, '');
+        }
+        content = content
+          .replace(/<leaf-system-context>[\s\S]*?<\/leaf-system-context>/g, '')
+          .replace(/<compact-handoff>[\s\S]*?<\/compact-handoff>/g, '')
+          .replace(/<world>[\s\S]*?<\/world>/g, '');
+        const preview = previewText(content);
+        if (preview) return preview;
+      }
+    }
+  }
+  return '';
+}
+
 // Count the injected text once. An expanded handoff can itself contain
 // references, and a CLI dispatch includes the system block in the user input.
 function measureContext(input: RequestInputs): ContextSizes {
@@ -65,6 +98,10 @@ export class TurnTrace {
   readonly expansions = new Map<string, TraceEmbed>();
   systemPrompt: string | null = null;
   memories = emptyMemory();
+  /** Prefix values kept for a CLI resume even though the delta prompt omits
+   * them. They are metadata only and are excluded from request byte sizing. */
+  inheritedSystemPrompt: string | null = null;
+  inheritedMemories: TraceMemories | null = null;
   worldSnapshot: string | null = null;
   compactHandoff: string | null = null;
   readonly issueIds = new Set<string>();
@@ -148,9 +185,20 @@ export class TurnTrace {
   }
 
   cli(prompt: string, model: string, kind: TraceRequest['kind'], options?: Record<string, unknown>): TraceRequest {
-    const systemPrompt = this.systemPrompt && prompt.includes(this.systemPrompt) ? this.systemPrompt : null;
+    const anchorSystemPrompt = this.systemPrompt ?? this.inheritedSystemPrompt;
+    const sentSystemPrompt = anchorSystemPrompt && prompt.includes(anchorSystemPrompt) ? anchorSystemPrompt : null;
+    const inheritedSystemPrompt = kind === 'resume' && anchorSystemPrompt && !sentSystemPrompt
+      ? anchorSystemPrompt
+      : null;
+    const anchorMemories = this.memories.block ? this.memories : (this.inheritedMemories ?? emptyMemory());
+    const sentMemories = sentSystemPrompt ? anchorMemories : emptyMemory();
+    const inheritedMemories = kind === 'resume' && inheritedSystemPrompt && anchorMemories.block
+      ? snapshot(anchorMemories)
+      : undefined;
     return this.start({
-      mode: 'cli', model, kind, systemPrompt, memories: systemPrompt ? this.memories : emptyMemory(),
+      mode: 'cli', model, kind, systemPrompt: sentSystemPrompt,
+      ...(inheritedSystemPrompt ? { inheritedSystemPrompt, inheritedMemories } : {}),
+      memories: sentMemories,
       historyAndTools: { messages: [{ role: 'user', content: prompt }], options },
     });
   }
@@ -188,11 +236,15 @@ export class TurnTrace {
     if (!this.requests.length) return;
     const last = this.requests.at(-1)!;
     try {
+      const headline = previewText(message.summary, previewText(last.response, `${this.actor.name} 的一次模型请求`));
+      const trigger = triggerPreview(this.requests) || headline;
       const summary: TraceSummary = {
         mode: last.mode, model: last.model, requestCount: this.requests.length,
         hasHandoff: this.requests.some(r => !!r.compactHandoff ||
           r.embeds.some(e => e.kind === 'delegate' || e.kind === 'goal')),
         issueIds: [...this.issueIds], actorName: this.actor.name, parentId: this.actor.parentId,
+        requestKinds: [...new Set(this.requests.map(r => `${r.mode}·${r.kind}`))],
+        headline, triggerPreview: trigger,
       };
       const { sha256, blobs } = await writeContext(this.tracesDir, { version: 1, requests: this.requests });
       message.contextBlobs = blobs;
