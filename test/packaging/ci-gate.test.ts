@@ -413,8 +413,36 @@ it('routes version tags only to the gated desktop release and limits the platfor
   const desktop = parse(fs.readFileSync(new URL('../../.github/workflows/desktop-cross-platform.yml', import.meta.url), 'utf8'));
   const platform = parse(fs.readFileSync(new URL('../../.github/workflows/platform-matrix.yml', import.meta.url), 'utf8'));
   assert.deepEqual(desktop.on.push, { tags: ['v*'] });
+  assert.equal(desktop.on.pull_request, undefined);
   assert.equal(desktop.on.workflow_dispatch.inputs.platform.default, 'all');
-  const steps = desktop.jobs['desktop-build-and-smoke'].steps;
+  assert.deepEqual(
+    {
+      required: desktop.on.workflow_dispatch.inputs.macos_runner.required,
+      default: desktop.on.workflow_dispatch.inputs.macos_runner.default,
+      type: desktop.on.workflow_dispatch.inputs.macos_runner.type,
+    },
+    { required: false, default: '', type: 'string' },
+  );
+  const desktopBuild = desktop.jobs['desktop-build-and-smoke'];
+  const runsOn = String(desktopBuild['runs-on']).trim();
+  assert.match(runsOn, /matrix\.platform == 'macos'/);
+  assert.ok(
+    runsOn.includes("inputs.macos_runner || vars.LEAF_MACOS_RUNNER || 'macos-latest'"),
+    `Expected macOS release runner to default to macos-latest with dispatch/var override, got: ${runsOn}`,
+  );
+  assert.ok(runsOn.includes('"linux":"ubuntu-24.04","windows":"windows-2022"'), runsOn);
+  assert.doesNotMatch(runsOn, /macos-15/);
+  assert.ok(String(desktopBuild.env.TAURI_TARGET).includes('"macos":"aarch64-apple-darwin"'));
+  const steps = desktopBuild.steps;
+  const toolchainIdx = steps.findIndex((step: { run?: string }) => step.run?.includes('rustup toolchain install'));
+  const rustCacheIdx = steps.findIndex((step: { uses?: string }) => step.uses?.startsWith('Swatinem/rust-cache@'));
+  const cargoCheckIdx = steps.findIndex((step: { run?: string }) => step.run?.includes('cargo check --locked'));
+  assert.ok(toolchainIdx >= 0 && rustCacheIdx > toolchainIdx && rustCacheIdx < cargoCheckIdx);
+  assert.match(steps[rustCacheIdx].uses, /^Swatinem\/rust-cache@[a-f0-9]{40}$/);
+  assert.match(steps[rustCacheIdx].with.workspaces, /apps\/desktop\/src-tauri -> target/);
+  assert.match(steps[rustCacheIdx].with.workspaces, /crates\/leaf-proc -> target/);
+  assert.equal(steps[rustCacheIdx].with.key, 'desktop-tauri-${{ matrix.platform }}-${{ env.TAURI_TARGET }}');
+  assert.equal(steps[rustCacheIdx].with['cache-on-failure'], true);
   const gate = steps.findIndex((step: { run?: string }) => step.run?.includes('test/packaging/ci-gate.test.ts'));
   const build = steps.findIndex((step: { run?: string }) => step.run?.includes('cargo tauri build'));
   assert.ok(gate >= 0 && gate < build);
