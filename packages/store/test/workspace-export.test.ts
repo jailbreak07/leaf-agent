@@ -614,6 +614,17 @@ test('redacts secrets in text reportFiles and text attachments before Base64 enc
 describe('workspace export WAL snapshot, symlinked storage, and spool resilience', () => {
   const { makeStoreEnv, makeTempDir } = useTempDirs('leaf-export-spool-');
 
+  it('disambiguates NFC and NFD report names for portable restores', () => {
+    const nfc = 'deliverables/I100/caf\u00e9.md';
+    const nfd = 'deliverables/I100/cafe\u0301.md';
+    const renames = backupReportRenames([nfc, nfd]);
+    assert.equal(renames.size, 1);
+    const renamed = renames.get(nfc) ?? renames.get(nfd);
+    assert.ok(renamed);
+    assert.notEqual(renamed.normalize('NFC').toLowerCase(), nfc.normalize('NFC').toLowerCase());
+    assert.match(renamed, /-1\.md$/);
+  });
+
   it('runs selectBackupReports disk scan BEFORE opening BEGIN read transaction so WAL TRUNCATE is not pinned during report scan', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-export-pretx-'));
     const dbPath = path.join(dir, 'state.db');

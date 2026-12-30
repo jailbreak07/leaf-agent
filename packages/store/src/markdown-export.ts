@@ -266,6 +266,23 @@ interface MarkdownDeliverableRow {
   title: string;
 }
 
+// Issue references historically arrived with case and a small amount of
+// surrounding whitespace variation. Expand those bounded spellings in JS so
+// SQLite can use the existing ref/source indexes instead of applying TRIM/UPPER
+// to every row in the table.
+function issueReferenceKeys(issueId: string): string[] {
+  const trimmed = issueId.trim();
+  const variants = [...new Set([trimmed, trimmed.toUpperCase(), trimmed.toLowerCase()])];
+  const keys = new Set<string>();
+  for (const value of variants) {
+    keys.add(value);
+    keys.add(` ${value}`);
+    keys.add(`${value} `);
+    keys.add(` ${value} `);
+  }
+  return [...keys];
+}
+
 function appendInboxEntries(lines: string[], rows: readonly MarkdownInboxRow[], headingPrefix: string): void {
   for (const row of rows) {
     const sender = String(row.sender_id ?? '');
@@ -328,22 +345,24 @@ export function exportWorkspaceMarkdown(db: DatabaseSync, options: MarkdownExpor
         : null);
     if (!issue) throw new Error(`Issue not found: ${rawIssueId}`);
     const resolvedIssueId = String(issue.id);
+    const referenceKeys = issueReferenceKeys(resolvedIssueId);
+    const referencePlaceholders = referenceKeys.map(() => '?').join(',');
     const replies = db.prepare(
       `SELECT seq, sender_id, target_actor_id, kind, ref_id, payload, created_at
        FROM inbox
-       WHERE UPPER(TRIM(COALESCE(ref_id, ''))) = UPPER(?)
+       WHERE ref_id IN (${referencePlaceholders})
          AND LOWER(TRIM(COALESCE(kind, ''))) IN (${ISSUE_DISCUSSION_KINDS_SQL})
          AND ${NON_CC_PAYLOAD_SQL}
        ORDER BY seq ASC`,
-    ).all(resolvedIssueId) as unknown as MarkdownInboxRow[];
+    ).all(...referenceKeys) as unknown as MarkdownInboxRow[];
     const deliverables = hasDeliverables
       ? (db.prepare(
           `SELECT file_path, file_name, title
            FROM deliverables
-           WHERE UPPER(TRIM(COALESCE(source_id, ''))) = UPPER(?)
+           WHERE source_kind = 'issue' AND source_id IN (${referencePlaceholders})
              ${deliverablesNotRemovedClause}
            ORDER BY file_n ASC`,
-        ).all(resolvedIssueId) as unknown as MarkdownDeliverableRow[])
+        ).all(...referenceKeys) as unknown as MarkdownDeliverableRow[])
       : [];
     appendIssueSection(
       lines,

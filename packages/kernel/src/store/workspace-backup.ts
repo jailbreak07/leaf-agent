@@ -65,8 +65,15 @@ export function* records(dir: string): Generator<[string, BackupRow]> {
 
 const textUploadInBackup = /(?:^|[\s(<])(\/api\/(?:files|images|attachments)\/[^\s)>\]]+)(?=$|[\s)>\]])/gu;
 
+function portableUploadCollisionKey(url: string): string {
+  const parsed = portableUploadKey(url);
+  return parsed
+    ? `${parsed.kind}/${parsed.id.normalize('NFC').toLowerCase()}`
+    : url.normalize('NFC').toLowerCase();
+}
+
 function disambiguateBackupUploadUrl(url: string, claimedLower: Set<string>): string {
-  const lower = url.toLowerCase();
+  const lower = portableUploadCollisionKey(url);
   if (!claimedLower.has(lower)) {
     claimedLower.add(lower);
     return url;
@@ -85,7 +92,7 @@ function disambiguateBackupUploadUrl(url: string, claimedLower: Set<string>): st
       stem.length + suffix.length <= maxIdLen ? stem : stem.slice(0, Math.max(1, maxIdLen - suffix.length));
     const key = portableUploadKey(`/api/${parsed.kind}/${encodeURIComponent(trimmedStem + suffix)}`);
     check(key);
-    const candLower = key.url.toLowerCase();
+    const candLower = portableUploadCollisionKey(key.url);
     if (claimedLower.has(candLower)) continue;
     claimedLower.add(candLower);
     return key.url;

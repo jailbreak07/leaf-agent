@@ -620,7 +620,13 @@ export {
 } from './turn-telemetry-ro.ts';
 export * from './workspace-budget.ts';
 export * from './autopilot.ts';
-export { backupReportRenames, exportWorkspace, remapBackupReportPaths } from './workspace-export.ts';
+export { backupReportRenames, exportWorkspace, remapBackupReportPaths, type ExportOptions } from './workspace-export.ts';
+export {
+  exportWorkspaceInWorker,
+  exportWorkspaceMarkdownInWorker,
+  prewarmWorkspaceExportWorker,
+  type WorkspaceExportWorkerOptions,
+} from './export-worker.ts';
 export { CONSOLE_CONSUMED_WHERE, HANDLED_INBOX_WHERE, HANDLED_ISSUE_WHERE, listConsoleConsumedSeqs } from './inbox-hot-paths.ts';
 export * from './discovery-projects.ts';
 export {

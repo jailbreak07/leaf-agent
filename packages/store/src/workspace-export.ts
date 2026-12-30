@@ -285,7 +285,7 @@ const textUpload = /(?:^|[\s(<])(\/api\/(?:files|images|attachments)\/[^\s)>\]]+
 const maxAttachments = 100_000;
 const maxFileBytes = 25 * 1024 * 1024;
 
-interface ExportOptions {
+export interface ExportOptions {
   env?: NodeJS.ProcessEnv;
   includeAttachments?: boolean;
   historicalWorkFileRoots?: readonly string[];
@@ -307,7 +307,10 @@ interface UploadRef {
 }
 
 function disambiguateCaseCollidingUploadUrl(url: string, claimedLower: Set<string>): string {
-  const lower = url.toLowerCase();
+  const original = portableUploadKey(url);
+  const lower = original
+    ? portableCollisionKey(`${original.kind}/${original.id}`)
+    : portableCollisionKey(url);
   if (!claimedLower.has(lower)) {
     claimedLower.add(lower);
     return url;
@@ -326,7 +329,7 @@ function disambiguateCaseCollidingUploadUrl(url: string, claimedLower: Set<strin
       stem.length + suffix.length <= maxIdLen ? stem : stem.slice(0, Math.max(1, maxIdLen - suffix.length));
     const key = portableUploadKey(`/api/${parsed.kind}/${encodeURIComponent(trimmedStem + suffix)}`);
     if (!key) throw new Error('Invalid workspace backup upload URL');
-    const candLower = key.url.toLowerCase();
+    const candLower = portableCollisionKey(`${key.kind}/${key.id}`);
     if (claimedLower.has(candLower)) continue;
     claimedLower.add(candLower);
     return key.url;
@@ -734,6 +737,10 @@ function isValidBackupRenameCandidate(candidate: string, requireReportExt: boole
 // may leave them behind), canonicalize case-colliding directory segments, and
 // disambiguate case-colliding or directory-colliding files portably across OSes.
 // Reserve all first-claimant names before assigning `-1`, `-2`, ... suffixes.
+function portableCollisionKey(value: string): string {
+  return value.normalize('NFC').toLowerCase();
+}
+
 export function backupReportRenames(paths: Iterable<string>, directories?: ReadonlySet<string>): Map<string, string> {
   const files = new Set(paths);
   const sorted = [...files].sort();
@@ -743,7 +750,7 @@ export function backupReportRenames(paths: Iterable<string>, directories?: Reado
     let cur = '';
     for (const seg of parts) {
       cur = cur ? `${cur}/${seg}` : seg;
-      const lower = cur.toLowerCase();
+      const lower = portableCollisionKey(cur);
       if (!dirCanonicalByLower.has(lower)) {
         dirCanonicalByLower.set(lower, cur);
       }
@@ -764,7 +771,9 @@ export function backupReportRenames(paths: Iterable<string>, directories?: Reado
     const outParts: string[] = [];
     for (let i = 0; i < parts.length - 1; i++) {
       const seg = parts[i]!;
-      curLower = curLower ? `${curLower}/${seg.toLowerCase()}` : seg.toLowerCase();
+      curLower = curLower
+        ? `${curLower}/${portableCollisionKey(seg)}`
+        : portableCollisionKey(seg);
       const canon = dirCanonicalByLower.get(curLower);
       outParts.push(canon ? canon.slice(canon.lastIndexOf('/') + 1) : seg);
     }
@@ -772,14 +781,14 @@ export function backupReportRenames(paths: Iterable<string>, directories?: Reado
     return outParts.join('/');
   };
 
-  const isDirectory = (candidate: string) => dirCanonicalByLower.has(candidate.toLowerCase());
+  const isDirectory = (candidate: string) => dirCanonicalByLower.has(portableCollisionKey(candidate));
   const claimedLower = new Set<string>();
   const needsSuffixRename: string[] = [];
   const renamed = new Map<string, string>();
 
   for (const file of sorted) {
     const canonFile = canonicalizeDirPrefix(file);
-    const lower = canonFile.toLowerCase();
+    const lower = portableCollisionKey(canonFile);
     if (!isDirectory(canonFile) && !claimedLower.has(lower)) {
       claimedLower.add(lower);
       if (canonFile !== file) {
@@ -807,7 +816,7 @@ export function backupReportRenames(paths: Iterable<string>, directories?: Reado
           throw new Error('Invalid workspace backup report name');
         }
       }
-      const candLower = candidate.toLowerCase();
+      const candLower = portableCollisionKey(candidate);
       if (claimedLower.has(candLower) || isDirectory(candidate)) continue;
       claimedLower.add(candLower);
       renamed.set(file, candidate);
