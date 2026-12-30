@@ -641,7 +641,7 @@ describe('Gateway: F-05 upload orphan reclaim, F-06 PDF Range/If-Range, F-07 SSE
     });
 
     // Simulate an in-flight turn on epoch-old and advance syncCursor to 50
-    (dispatcher as unknown as { dispatchedByActor: Map<string, unknown>; actorByTurnId: Map<string, string> })
+    dispatcher['runtime']
       .dispatchedByActor.set('agent1', {
         turnId: 'turn-old-inflight',
         nodeId: 'node-remote-1',
@@ -652,7 +652,7 @@ describe('Gateway: F-05 upload orphan reclaim, F-06 PDF Range/If-Range, F-07 SSE
         ackedAt: 1_500,
         maxDurationMs: 60_000,
       });
-    (dispatcher as unknown as { actorByTurnId: Map<string, string> }).actorByTurnId.set('turn-old-inflight', 'agent1');
+    dispatcher['runtime'].actorByTurnId.set('turn-old-inflight', 'agent1');
 
     // Trigger explicit onWorkspaceEpochChange after workspace reset wipes sync_actions back to seq 0
     kdb.inTransaction(() => {
@@ -674,7 +674,7 @@ describe('Gateway: F-05 upload orphan reclaim, F-06 PDF Range/If-Range, F-07 SSE
     );
     assert.equal(turnResultStore.getRemoteSession!('agent1'), null, 'root remote_session must be purged');
     assert.equal(turnResultStore.getRemoteSession!('agent1', 'I1'), null, 'issue remote_session must be purged');
-    assert.equal((dispatcher as unknown as { syncCursor: number }).syncCursor, 0, 'syncCursor must reset to 0');
+    assert.equal(dispatcher['runtime'].syncCursor, 0, 'syncCursor must reset to 0');
 
     // New low-seq sync_actions (seq = 1) in the new workspace must now wake the dispatcher immediately!
     const callsBeforeLowSeq = runnableCalls;
@@ -686,7 +686,7 @@ describe('Gateway: F-05 upload orphan reclaim, F-06 PDF Range/If-Range, F-07 SSE
       runnableCalls > callsBeforeLowSeq,
       'low-seq sync_action (seq=1) after workspace reset must wake dispatcher via reset syncCursor',
     );
-    assert.equal((dispatcher as unknown as { syncCursor: number }).syncCursor, 1);
+    assert.equal(dispatcher['runtime'].syncCursor, 1);
 
     // Also verify automatic epoch switch detection when kernel_meta.db_epoch rotates WITHOUT explicit hook call!
     kdb.inTransaction(() => {
@@ -695,7 +695,7 @@ describe('Gateway: F-05 upload orphan reclaim, F-06 PDF Range/If-Range, F-07 SSE
       }
     });
     await delay(60);
-    assert.equal((dispatcher as unknown as { syncCursor: number }).syncCursor, 20);
+    assert.equal(dispatcher['runtime'].syncCursor, 20);
 
     const callsBeforeAutoEpoch = runnableCalls;
     kdb.inTransaction(() => {
@@ -707,7 +707,7 @@ describe('Gateway: F-05 upload orphan reclaim, F-06 PDF Range/If-Range, F-07 SSE
       kdb.appendSyncAction('inbox', '1', 'upsert', { seq: 1, target_actor_id: 'agent1', read_urgency: 'now' }, 4_000);
     });
     await delay(90);
-    assert.equal((dispatcher as unknown as { syncCursor: number }).syncCursor, 1);
+    assert.equal(dispatcher['runtime'].syncCursor, 1);
     assert.ok(runnableCalls > callsBeforeAutoEpoch, 'auto-detected db_epoch rotation must replay seq=1 and wake');
   });
 
