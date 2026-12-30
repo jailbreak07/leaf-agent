@@ -1347,3 +1347,96 @@ test('exports API turn messages_meta localPath uploads without false unsupported
     assert.doesNotMatch(JSON.stringify(res), /SECRET_SHOULD_NEVER_EXPORT|U0VDUkVUX1NIT1VMRF9ORVZFUl9FWFBPUlQ/);
   }
 });
+
+it('exports portable and safe legacy DingTalk inbound attachments under symlinked parent attachmentsDir and round-trips through restore', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-export-dt-att-'));
+  const db = openKernelDb(path.join(dir, 'state.db'));
+  t.after(() => {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const realParent = path.join(dir, 'private-var');
+  const symParent = path.join(dir, 'var');
+  const realAttachments = path.join(realParent, 'attachments');
+  const symParentAttachments = path.join(symParent, 'attachments');
+  fs.mkdirSync(realAttachments, { recursive: true });
+  fs.symlinkSync(realParent, symParent, 'dir');
+
+  const pngBytes = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+    'hex',
+  );
+  const pngSha = createHash('sha256').update(pngBytes).digest('hex');
+  const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n', 'utf8');
+  const pdfSha = createHash('sha256').update(pdfBytes).digest('hex');
+
+  const realAttResolved = fs.realpathSync(realAttachments);
+  const portableImgName = 'msgK2aB_cD_eF_12345678_1_Screenshot_2026_1.png';
+  const legacyImgName = 'msgK2aB+cD_eF==_1_Screenshot 2026 (1)..png';
+  const legacyPdfName = 'msgK2aB+cD_eF==_1_Quarterly (2026).pdf';
+
+  const portableImgPath = path.join(realAttResolved, portableImgName);
+  const legacyImgPath = path.join(realAttResolved, legacyImgName);
+  const legacyPdfPath = path.join(realAttResolved, legacyPdfName);
+  fs.writeFileSync(portableImgPath, pngBytes);
+  fs.writeFileSync(legacyImgPath, pngBytes);
+  fs.writeFileSync(legacyPdfPath, pdfBytes);
+
+  db.raw
+    .prepare("INSERT INTO actors(id, kind, name, updated_at) VALUES ('root', 'root', 'root', 1)")
+    .run();
+  db.raw
+    .prepare("INSERT INTO inbox(target_actor_id, sender_id, kind, payload, deliver_at, created_at) VALUES ('root', 'im:dingtalk:cid-1', 'message', ?, 1, 1)")
+    .run(
+      JSON.stringify({
+        text: [
+          `![Screenshot 2026 (1)..png](/api/attachments/${portableImgName})`,
+          `[image: Screenshot 2026 (1)..png] (${legacyImgPath})`,
+          `[file: Quarterly (2026).pdf] (${legacyPdfPath})`,
+        ].join('\n'),
+        attachments: [
+          { kind: 'image', type: 'image', name: 'Screenshot 2026 (1)..png', localPath: portableImgPath, sha256: pngSha },
+          { kind: 'image', type: 'image', name: 'Screenshot 2026 (1)..png', localPath: legacyImgPath, sha256: pngSha },
+          { kind: 'file', type: 'file', name: 'Quarterly (2026).pdf', localPath: legacyPdfPath, sha256: pdfSha },
+        ],
+      }),
+    );
+
+  const rawBuf = await buffer(
+    exportWorkspace(db.dbPath, {
+      includeAttachments: true,
+      attachmentsDir: symParentAttachments,
+    }),
+  );
+  const snapshot = JSON.parse(rawBuf.toString('utf8')) as {
+    attachmentsComplete: boolean;
+    attachments: Array<{ url?: string; name?: string; base64?: string; omitted?: string }>;
+    inbox: Array<{ text: string; attachmentUrls?: string[] }>;
+  };
+
+  assert.equal(snapshot.attachmentsComplete, true);
+  assert.equal(snapshot.attachments.length, 3);
+  assert.equal(snapshot.attachments.some((a) => a.omitted !== undefined), false);
+  assert.ok(snapshot.attachments.some((a) => a.url === `/api/attachments/${portableImgName}`));
+  assert.ok(snapshot.attachments.some((a) => a.url?.startsWith('/api/attachments/im-') && a.url.endsWith('.png')));
+  const exportedPdf = snapshot.attachments.find((a) => a.url?.startsWith('/api/files/im-'));
+  assert.ok(exportedPdf);
+  assert.equal(exportedPdf.name, 'Quarterly (2026).pdf');
+  assert.deepEqual(Buffer.from(exportedPdf.base64!, 'base64'), pdfBytes);
+  assert.equal(snapshot.inbox[0]?.attachmentUrls?.length, 3);
+
+  // Verify the exported backup with remapped legacy DingTalk attachments passes offline restore cleanly.
+  const restoreDir = path.join(dir, 'restored');
+  fs.mkdirSync(restoreDir, { recursive: true });
+  const staged = await stageWorkspaceBackup(
+    path.join(restoreDir, 'state.db'),
+    Readable.from([rawBuf]),
+    async (target, meta) => {
+      restoreWorkspaceOffline(target, restoreDir);
+      return meta;
+    },
+  );
+  assert.equal(staged.incomplete, false);
+  assert.equal(staged.files, 3);
+});

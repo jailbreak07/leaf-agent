@@ -6,12 +6,37 @@ import { SCREEN_IMAGE_SUFFIX, sniffImageMagicMime } from './model-image.ts';
 const SAFE_ATTACHMENT_BASENAME_RE = /^[\p{L}\p{N}\p{M}\p{So}._ ()-]{1,200}$/u;
 const SAFE_IMAGE_ID_RE = /^[a-f0-9]{64}$/i;
 const RESERVED_DEVICE_RE = /^(con|prn|aux|nul|com[\d¹²³]|lpt[\d¹²³])(\.|$)/i;
+const SAFE_LEGACY_ATTACHMENT_NAME_RE = /^[^.\x00-\x1f\x7f<>:"/\\|?*][^\x00-\x1f\x7f<>:"/\\|?*]{0,254}$/;
+const SAFE_LEGACY_ATTACHMENT_EXT_RE = /\.[a-z0-9]{1,12}$/i;
 
 // Shared by the HTTP attachment route and both sides of portable backups.
 // Decode exactly once. Keep the original Unicode spelling (including combining marks).
 export function isPortableAttachmentName(id: string): boolean {
   return id.length <= 200 && Buffer.byteLength(id) <= 255 && /^[\p{L}\p{N}\p{M}._-]+$/u.test(id)
     && !id.startsWith('.') && !id.endsWith('.') && !id.includes('..') && !RESERVED_DEVICE_RE.test(id);
+}
+
+// Superset of isPortableAttachmentName for existing legacy IM attachment files
+// already stored on disk inside attachmentsDir (e.g. Base64 message IDs with
+// +/= or user filenames containing spaces, parentheses, Unicode, or repeated
+// dots), while forbidding separators, leading/trailing dots, control or
+// Windows-illegal characters, and Windows reserved device names.
+export function isSafeLegacyAttachmentName(id: string): boolean {
+  if (isPortableAttachmentName(id)) return true;
+  return (
+    id.length > 0 &&
+    id.length <= 255 &&
+    Buffer.byteLength(id, 'utf8') <= 255 &&
+    id !== '.' &&
+    id !== '..' &&
+    !id.startsWith('.') &&
+    !id.endsWith('.') &&
+    !id.endsWith(' ') &&
+    path.basename(id) === id &&
+    SAFE_LEGACY_ATTACHMENT_NAME_RE.test(id) &&
+    SAFE_LEGACY_ATTACHMENT_EXT_RE.test(id) &&
+    !RESERVED_DEVICE_RE.test(id)
+  );
 }
 
 // File downloads bind a managed basename to the bytes received from IM.

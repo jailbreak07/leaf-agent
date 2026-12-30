@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -55,9 +56,26 @@ const PROMPT_UPLOAD = /(?:^|[\s([<"'`:：,，、])(\/api\/(?:images|files|attach
 
 // Only the IM attachments list supports legacy localPath entries. Reconstruct
 // their URL from a direct child of the configured store, never open a supplied path.
+function resolveRealNonSymlinkAttachmentsDir(dir: string | undefined): string | null {
+  if (!dir) return null;
+  try {
+    const st = fs.lstatSync(dir);
+    return st.isDirectory() && !st.isSymbolicLink() ? fs.realpathSync(dir) : null;
+  } catch {
+    return null;
+  }
+}
+
 function* attachmentSources(candidate: RunnableActorCandidate, store?: WorkspaceStore) {
   let count = 0;
   const seen = new Set<string>();
+  let cachedRealAttachmentsDir: string | null | undefined;
+  const getRealAttachmentsDir = () => {
+    if (cachedRealAttachmentsDir === undefined) {
+      cachedRealAttachmentsDir = resolveRealNonSymlinkAttachmentsDir(store?.attachmentsDir);
+    }
+    return cachedRealAttachmentsDir;
+  };
   for (const [list, entries] of [['image', candidate.images], ['file', candidate.files], ['im', candidate.attachments]] as const) {
     for (const entry of entries ?? []) {
       const item = entry as { kind?: unknown; type?: unknown; url?: unknown; localPath?: unknown; sha256?: unknown } | null;
@@ -71,7 +89,14 @@ function* attachmentSources(candidate: RunnableActorCandidate, store?: Workspace
       if (download) url = download.source;
       if (list === 'im' && typeof item?.localPath === 'string') {
         const id = path.basename(item.localPath);
-        if (!store.attachmentsDir || !isPortableAttachmentName(id) || item.localPath !== path.join(store.attachmentsDir, id)) {
+        const realAttDir = getRealAttachmentsDir();
+        const matchesConfigured = Boolean(
+          store.attachmentsDir &&
+            (item.localPath === path.join(store.attachmentsDir, id) ||
+              item.localPath === path.join(path.resolve(store.attachmentsDir), id)),
+        );
+        const matchesReal = Boolean(realAttDir && item.localPath === path.join(realAttDir, id));
+        if (!store.attachmentsDir || !isPortableAttachmentName(id) || (!matchesConfigured && !matchesReal)) {
           throw new Error('remote_cas_invalid_attachment');
         }
         const source = '/api/attachments/' + encodeURIComponent(id);
