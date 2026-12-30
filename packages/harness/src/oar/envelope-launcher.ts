@@ -31,9 +31,11 @@ import {
   buildStandaloneBwrapCommand,
   buildStandaloneReadOnlySeatbeltProfile,
   extractOarTempFilePaths,
+  extractOarRpcDirectoryPaths,
   filterAcpInboundLine,
   filterAcpOutboundLine,
   injectRoBindsIntoExistingBwrap,
+  injectRwBindsIntoExistingBwrap,
   safeRealpath,
   wireLineSplitter,
   type EnvelopeLaunchSpec,
@@ -635,6 +637,42 @@ function isParentDead(initialPpid: number): boolean {
   return false;
 }
 
+// A sandbox tmpfs may hide the host TMPDIR alias. Use the same physical paths
+// for mounts, argv and the child environment in both launcher entry points.
+export function prepareOarSandboxPaths(
+  forwardedArgs: readonly string[],
+  childEnv: NodeJS.ProcessEnv,
+  hostTmpDir?: string,
+) {
+  const extraOarRoFiles = extractOarTempFilePaths(forwardedArgs, childEnv, hostTmpDir, Boolean(hostTmpDir));
+  const extraOarRpcDirectories = extractOarRpcDirectoryPaths(childEnv, hostTmpDir, Boolean(hostTmpDir));
+  const managedFiles = new Set(extraOarRoFiles);
+  const rawRpcDir = childEnv.OAR_PI_RPC_DIRECTORY?.trim();
+  const rpcDir = extraOarRpcDirectories[0];
+  if (rpcDir) childEnv.OAR_PI_RPC_DIRECTORY = rpcDir;
+  const sandboxForwardedArgs = forwardedArgs.map((arg) => {
+    // Pi writes effective-append.txt only after the extension loads.
+    if (rawRpcDir && rpcDir && path.dirname(arg) === rawRpcDir) {
+      const file = path.basename(arg);
+      if (file === 'extension.mjs' || file === 'system.txt' || file === 'effective-append.txt') {
+        return path.join(rpcDir, file);
+      }
+    }
+    if (managedFiles.size === 0) return arg;
+    const equal = arg.indexOf('=');
+    const prefix = equal > 0 ? arg.slice(0, equal + 1) : '';
+    const rawPath = equal > 0 ? arg.slice(equal + 1) : arg;
+    if (!path.isAbsolute(rawPath)) return arg;
+    try {
+      const realPath = fs.realpathSync.native(rawPath);
+      return managedFiles.has(realPath) ? `${prefix}${realPath}` : arg;
+    } catch {
+      return arg;
+    }
+  });
+  return { sandboxForwardedArgs, extraOarRoFiles, extraOarRpcDirectories };
+}
+
 async function runLauncher(): Promise<void> {
   const initialPpid = process.ppid;
   const specPath = process.env[LEAF_OAR_ENVELOPE_SPEC_ENV]?.trim();
@@ -664,43 +702,19 @@ async function runLauncher(): Promise<void> {
   const forwardedArgs = spec.acpFilter?.stripAgyPermissionBypass
     ? process.argv.slice(2).filter((arg) => arg.split('=', 1)[0] !== '--dangerously-skip-permissions')
     : process.argv.slice(2);
-  const extraOarRoFiles = extractOarTempFilePaths(
-    forwardedArgs,
-    childEnv,
-    spec.hostTmpDir,
-    Boolean(spec.hostTmpDir),
-  );
-  // OAR writes managed prompt/config files under the host TMPDIR spelling it
-  // received. A symlinked TMPDIR can be hidden by the child's `/tmp` tmpfs,
-  // so pass the physical spelling that the sandbox bind mounts below. Only
-  // rewrite paths already accepted by extractOarTempFilePaths.
-  const extraOarRoFileSet = new Set(extraOarRoFiles);
-  const canonicalizeManagedTempArg = (arg: string): string => {
-    const equal = arg.indexOf('=');
-    const prefix = equal > 0 ? arg.slice(0, equal + 1) : '';
-    const rawPath = equal > 0 ? arg.slice(equal + 1) : arg;
-    if (!path.isAbsolute(rawPath)) return arg;
-    let realPath: string;
-    try {
-      realPath = fs.realpathSync.native(rawPath);
-    } catch {
-      return arg;
-    }
-    if (!extraOarRoFileSet.has(realPath)) return arg;
-    return `${prefix}${realPath}`;
-  };
-  const sandboxForwardedArgs = forwardedArgs.map(canonicalizeManagedTempArg);
+  const { sandboxForwardedArgs, extraOarRoFiles, extraOarRpcDirectories } =
+    prepareOarSandboxPaths(forwardedArgs, childEnv, spec.hostTmpDir);
 
   let spawnBin: string;
   let spawnArgs: readonly string[];
   if (spec.bwrapReadOnly) {
-    const built = buildStandaloneBwrapCommand(spec, sandboxForwardedArgs, extraOarRoFiles, childEnv);
+    const built = buildStandaloneBwrapCommand(spec, sandboxForwardedArgs, extraOarRoFiles, childEnv, extraOarRpcDirectories);
     spawnBin = built.bin;
     spawnArgs = built.args;
   } else if (spec.seatbeltReadOnly) {
     spawnBin = spec.seatbeltReadOnly.sandboxExecBin;
     let effectiveProfilePath = spec.seatbeltReadOnly.profilePath;
-    if (extraOarRoFiles.length > 0 && spec.seatbeltReadOnly.options) {
+    if ((extraOarRoFiles.length > 0 || extraOarRpcDirectories.length > 0) && spec.seatbeltReadOnly.options) {
       const mergedOptions: StandaloneReadOnlySeatbeltOptions = {
         ...spec.seatbeltReadOnly.options,
         readOnlyPaths: [
@@ -710,7 +724,7 @@ async function runLauncher(): Promise<void> {
         env: childEnv,
       };
       const updatedProfile = buildStandaloneReadOnlySeatbeltProfile(
-        spec.seatbeltReadOnly.writablePaths ?? [],
+        [...(spec.seatbeltReadOnly.writablePaths ?? []), ...extraOarRpcDirectories],
         mergedOptions,
       );
       effectiveProfilePath = path.join(path.dirname(spec.seatbeltReadOnly.profilePath), 'readonly-exec.sb');
@@ -724,9 +738,14 @@ async function runLauncher(): Promise<void> {
     spawnArgs = ['-f', effectiveProfilePath, '--', spec.targetBin, ...spec.prefixArgs, ...sandboxForwardedArgs];
   } else {
     spawnBin = spec.targetBin;
-    spawnArgs = injectRoBindsIntoExistingBwrap(
+    const rwArgs = injectRwBindsIntoExistingBwrap(
       spawnBin,
       [...spec.prefixArgs, ...sandboxForwardedArgs],
+      extraOarRpcDirectories,
+    );
+    spawnArgs = injectRoBindsIntoExistingBwrap(
+      spawnBin,
+      rwArgs,
       extraOarRoFiles,
     );
   }

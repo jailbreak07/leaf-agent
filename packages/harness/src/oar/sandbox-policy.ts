@@ -35,6 +35,7 @@ import {
   escapeSeatbeltString,
   expandAndValidateSeatbeltPath,
   extractOarTempFilePaths,
+  extractOarRpcDirectoryPaths,
   formatDenyFilterLines,
   getEmptyReadOnlyMaskFile,
   isPosixSubpath,
@@ -776,6 +777,7 @@ export function buildStandaloneReadOnlySeatbeltProfile(
 }
 
 export { extractOarTempFilePaths };
+export { extractOarRpcDirectoryPaths };
 
 /**
  * Inserts `--ro-bind` mounts for OAR-managed temp files into an existing `bwrap` command
@@ -843,6 +845,35 @@ export function injectRoBindsIntoExistingBwrap(
   return [...args.slice(0, insertIdx), ...inserted, ...args.slice(insertIdx)];
 }
 
+/** Inserts scoped read-write mounts for validated Pi RPC directories before deny masks. */
+export function injectRwBindsIntoExistingBwrap(
+  bin: string,
+  args: readonly string[],
+  rpcDirectories: readonly string[],
+): readonly string[] {
+  if (rpcDirectories.length === 0 || !/(?:^|[\\/])bwrap(?:\.exe)?$/i.test(bin)) return args;
+  const sepIdx = args.indexOf('--');
+  if (sepIdx === -1) return args;
+  let insertIdx = sepIdx;
+  for (let i = 0; i < sepIdx; ) {
+    const tok = args[i]!;
+    if (tok === '--ro-bind' && i + 2 < sepIdx && args[i + 1] === '/dev/null') insertIdx = Math.min(insertIdx, i);
+    else if (tok === '--perms' && i + 3 < sepIdx && args[i + 1] === '0000' && args[i + 2] === '--tmpfs') insertIdx = Math.min(insertIdx, i);
+    if (BWRAP_TWO_ARG_FLAGS.has(tok)) i += 3;
+    else if (BWRAP_ONE_ARG_FLAGS.has(tok)) i += 2;
+    else i += 1;
+  }
+  const inserted: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rpcDirectories) {
+    const real = safeRealpath(raw);
+    if (!real || real === '/' || seen.has(real)) continue;
+    seen.add(real);
+    inserted.push('--bind', real, real);
+  }
+  return inserted.length === 0 ? args : [...args.slice(0, insertIdx), ...inserted, ...args.slice(insertIdx)];
+}
+
 /**
  * Builds standalone Linux `bwrap` read-only argv with `--chdir`, dual lexical/realpath binds,
  * Leaf runtime paths, and full converged `denyRead` masking (host credentials, Leaf state DBs /
@@ -853,6 +884,7 @@ export function buildStandaloneBwrapCommand(
   forwardedArgs: readonly string[],
   extraOarRoFiles: readonly string[],
   childEnv: NodeJS.ProcessEnv = process.env,
+  extraOarRpcDirectories: readonly string[] = [],
 ): { readonly bin: string; readonly args: readonly string[] } {
   const bw = spec.bwrapReadOnly!;
   const realCwd = safeRealpath(bw.cwd) ?? path.resolve(bw.cwd);
@@ -924,6 +956,10 @@ export function buildStandaloneBwrapCommand(
   // an ancestor directory (such as a custom TMPDIR) is in `writablePaths`.
   for (const w of writableList) {
     args.push('--bind', w, w);
+  }
+  for (const raw of extraOarRpcDirectories) {
+    const real = safeRealpath(raw);
+    if (real && real !== '/' && !writableSet.has(real)) args.push('--bind', real, real);
   }
 
   const roDestSet = new Set<string>();

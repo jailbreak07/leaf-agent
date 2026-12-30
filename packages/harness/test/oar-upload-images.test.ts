@@ -275,7 +275,7 @@ it('attaches verified local IM /api/attachments/ images natively while keeping s
   const policy = { roBinds: [root] };
 
   // Native drivers attach both resized WebP and small original IM images natively
-  for (const driverId of ['oar-agy', 'oar-claude', 'oar-codex', 'codex-exec', 'cli-codex'] as const) {
+  for (const driverId of ['oar-agy', 'oar-claude', 'oar-codex', 'oar-pi', 'codex-exec', 'cli-codex'] as const) {
     using input = await oarUploadImages(driverId, [largeUrl, smallUrl, invalidUrl, oversizeUrl], env, root, policy);
     assert.deepEqual(input.warnings, [
       { url: invalidUrl, code: 'INVALID_IMAGE' },

@@ -14,7 +14,7 @@ import {
 import type { DelegateArtifact } from "./provider-registry.ts";
 import {
 	LEAF_ENVELOPE_ID_ENV, applyHeadlessPagerEnvInPlace, isolateWorkerInstanceEnv, lookPath,
-	resolveWindowsDirectLaunch, withCliRuntimeOnPath,
+	resolveWindowsDirectLaunch, withCliRuntimeOnPath, extractOarRpcDirectoryPaths,
 } from "../../../platform/src/index.ts";
 import { prepareWorkerProxySandboxPolicy } from "../capability/worker-proxy-policy.ts";
 import {
@@ -295,6 +295,14 @@ export class SandboxProcessSpawner implements ProcessSpawner {
 					if (realSeedHome) {
 						extraWritablePaths.push(realSeedHome);
 					}
+				}
+				for (const rpcDir of extractOarRpcDirectoryPaths(
+					spawnEnv,
+					(this.opts.baseEnv ?? process.env).TMPDIR?.trim() || os.tmpdir(),
+					true,
+				)) {
+					const realRpcDir = validateExistingExtraWritableDirSync(rpcDir, { hostHomeDir: hostHome });
+					if (realRpcDir && !extraWritablePaths.includes(realRpcDir)) extraWritablePaths.push(realRpcDir);
 				}
 				const extraReadOnlyPaths: string[] = [];
 				if (path.isAbsolute(resolvedLaunchBin)) {

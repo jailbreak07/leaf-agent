@@ -206,7 +206,15 @@ export function adaptExternalOarSession(
 ): HarnessSessionSpi {
   const rootSessionId = oarSession.id;
   const scrubber = opts?.scrubber;
-  const supportsNativeImages = driverId === 'oar-claude' || driverId === 'oar-codex' || driverId === 'oar-agy';
+  // Pi's RPC transport accepts the same native image attachments as the other
+  // OAR runtimes. Keep this capability at the adapter boundary so the image
+  // path is preserved all the way to the upstream session instead of being
+  // silently reduced to text-only input.
+  const supportsNativeImages =
+    driverId === 'oar-claude' ||
+    driverId === 'oar-codex' ||
+    driverId === 'oar-agy' ||
+    driverId === 'oar-pi';
   const inputOptions = (input: ResolvedPromptInput, includeImages = true) => {
     const images = includeImages && supportsNativeImages
       ? input.artifacts?.flatMap(a => a.kind === 'image' && a.path ? [{ path: a.path, mediaType: a.mimeType }] : [])

@@ -10,6 +10,7 @@ import {
 	collectHostRuntimeDenyReadMasks,
 	isolateWorkerInstanceEnv,
 	extractOarTempFilePaths,
+	extractOarRpcDirectoryPaths,
 	hasPathTraversalSegment,
 	HOST_HOME_CLI_CREDENTIAL_PATHS,
 	lookPath,
@@ -537,6 +538,7 @@ export function prepareStrictSandboxLaunch(input: {
 			// as strictly read-only literals (non-writable).
 			const hostTmpForOar = hostEnv.TMPDIR?.trim() || os.tmpdir();
 			const preExistingOarTempFiles = extractOarTempFilePaths(input.args, input.env, hostTmpForOar, true);
+			const oarRpcDirectories = extractOarRpcDirectoryPaths(input.env, hostTmpForOar, true);
 			const oarRoDenyWrites: string[] = [];
 			for (const oarFile of preExistingOarTempFiles) {
 				if (
@@ -606,6 +608,11 @@ export function prepareStrictSandboxLaunch(input: {
 
 			const normWorktreeLower = normalizeDarwinAliasPath(realWorktree).toLowerCase();
 			const extraWritables: string[] = [];
+			for (const rpcDir of oarRpcDirectories) {
+				if (!isExplicitlyDeniedRead(rpcDir) && !isBlockedByDefaultDenyRead(rpcDir) && !isBlockedByPreBindHostMasks(rpcDir, { allowChildOfDelegateHomeRoots: false }) && !isBlockedByDenyWriteOrRoBind(rpcDir)) {
+					extraWritables.push(rpcDir);
+				}
+			}
 			for (const rawExtraRw of input.extraWritablePaths ?? []) {
 				const trimmed = rawExtraRw?.trim();
 				if (!trimmed || trimmed.includes("\0") || hasPathTraversalSegment(trimmed)) continue;

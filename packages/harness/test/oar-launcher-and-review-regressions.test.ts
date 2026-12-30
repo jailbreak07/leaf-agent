@@ -23,6 +23,7 @@ import {
   OAR_AGY_ACP_CAPABILITIES,
   OAR_CLAUDE_CAPABILITIES,
   OAR_OPENCODE_ACP_CAPABILITIES,
+  OAR_PI_CAPABILITIES,
   OarAcpDriver,
   OarClaudeDriver,
   OarCodexDriver,
@@ -59,6 +60,75 @@ import {
 import { withTmpDir, writeExecutableScript as writeScript } from './_test-helpers.ts';
 
 describe('OAR external bridge & launcher adversarial review regressions ([B1]-[B8], [NB1]-[NB4])', () => {
+  it('binds late Pi RPC files through the live launcher when the host temp root is an alias', async (t) => {
+    const bwrap = probeStandaloneBwrap();
+    if (!bwrap.available) return t.skip(`[CAPABILITY_SKIP] Linux bwrap unavailable: ${bwrap.reason}`);
+    await withTmpDir('leaf-pi-launch-', async (dir) => {
+      const hostTmp = path.join(dir, 'host-tmp');
+      const alias = path.join(dir, 'tmp-link');
+      fs.mkdirSync(hostTmp);
+      fs.symlinkSync(hostTmp, alias);
+      const probe = [
+        "const fs = require('node:fs');",
+        "const [extension, system, append] = process.argv.slice(1);",
+        "fs.writeFileSync(append, fs.readFileSync(system));",
+        "fs.writeFileSync(process.env.OAR_PI_RPC_DIRECTORY + '/ready', fs.readFileSync(extension));",
+      ].join('\n');
+      const ctrl = await createLauncherControlDir({
+        spec: {
+          hostTmpDir: fs.realpathSync(hostTmp),
+          targetBin: bwrap.bwrapBin,
+          prefixArgs: ['--ro-bind', '/', '/', '--tmpfs', '/tmp', '--chdir', '/', '--', process.execPath, '-e', probe],
+        },
+      });
+      try {
+        const rpc = fs.mkdtempSync(path.join(alias, 'oar-pi-rpc-'));
+        const extension = path.join(rpc, 'extension.mjs');
+        const system = path.join(rpc, 'system.txt');
+        const append = path.join(rpc, 'effective-append.txt');
+        fs.writeFileSync(extension, 'loaded');
+        fs.writeFileSync(system, 'prompt');
+        execFileSync(process.execPath, [ctrl.launcherPath, extension, system, append], {
+          env: { ...scrubLiveLeafEnv(process.env), [LEAF_OAR_ENVELOPE_SPEC_ENV]: ctrl.specPath, OAR_PI_RPC_DIRECTORY: rpc },
+          timeout: 10_000,
+        });
+        assert.equal(fs.readFileSync(append, 'utf8'), 'prompt');
+        assert.equal(fs.readFileSync(path.join(rpc, 'ready'), 'utf8'), 'loaded');
+      } finally {
+        await ctrl.cleanup();
+      }
+    });
+  });
+
+  it('forwards PNG artifacts through the native oar-pi RPC adapter', async () => {
+    const pngPath = path.join(os.tmpdir(), `leaf-oar-pi-image-${process.pid}.png`);
+    fs.writeFileSync(pngPath, Buffer.from([137, 80, 78, 71]));
+    let seenImages: unknown;
+    const fakeSession: ExternalOarSession = {
+      id: 'pi-image',
+      async prompt(_text, opts) {
+        seenImages = opts?.images;
+        return { request: { id: 'image-1' }, response: { body: { kind: 'accepted' } } };
+      },
+      async queue() { return { request: { id: 'queue-1' }, response: { body: { kind: 'accepted' } } }; },
+      async abort() { return { request: { id: 'abort-1' }, response: { body: { kind: 'accepted' } } }; },
+      rawEvents() { return () => {}; },
+      async dispose() {},
+    };
+    const spi = adaptExternalOarSession('oar-pi', OAR_PI_CAPABILITIES, fakeSession);
+    try {
+      await spi.prompt({
+        inputId: 'pi-image-input',
+        text: 'inspect this image',
+        artifacts: [{ kind: 'image', id: 'sample.png', path: pngPath, mimeType: 'image/png' }],
+      });
+      assert.deepEqual(seenImages, [{ path: pngPath, mediaType: 'image/png' }]);
+    } finally {
+      await spi.dispose();
+      fs.rmSync(pngPath, { force: true });
+    }
+  });
+
   it('reclaims an abandoned OAR control directory after SIGKILL before launcher metadata is published', async () => {
     await withTmpDir('leaf-oar-control-crash-', async (dir) => {
       const moduleUrl = new URL('../src/oar/envelope-launcher.ts', import.meta.url);

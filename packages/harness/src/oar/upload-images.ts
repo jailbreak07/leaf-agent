@@ -60,6 +60,7 @@ export async function oarUploadImages(
     driverId === 'oar-claude' ||
     driverId === 'oar-codex' ||
     driverId === 'oar-agy' ||
+    driverId === 'oar-pi' ||
     driverId === 'codex-exec' ||
     driverId === 'cli-codex';
   if (!native && !['agy-stream-json', 'agy-cli-executor'].includes(driverId)) return result;

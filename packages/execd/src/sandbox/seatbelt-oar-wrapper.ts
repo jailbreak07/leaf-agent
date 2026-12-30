@@ -14,7 +14,9 @@ import {
 	hasOarRpcPipe,
 	isMainModuleUrl,
 	extractOarTempFilePaths,
+	extractOarRpcDirectoryPaths,
 	injectRoPathsIntoExistingSeatbelt,
+	injectRwPathsIntoExistingSeatbelt,
 	resolveLeafRuntimeRoot,
 	withHeadlessPagerEnv,
 } from "../../../platform/src/index.ts";
@@ -94,7 +96,8 @@ export function prepareWrappedSeatbeltInvocation(
 		hostTmpDir,
 		Boolean(hostTmpDir),
 	);
-	if (extraOarRoFiles.length === 0) {
+	const rpcDirectories = extractOarRpcDirectoryPaths(env, hostTmpDir, Boolean(hostTmpDir));
+	if (extraOarRoFiles.length === 0 && rpcDirectories.length === 0) {
 		return {
 			seatbeltBin,
 			seatbeltArgs: baseSeatbeltArgs,
@@ -102,9 +105,15 @@ export function prepareWrappedSeatbeltInvocation(
 		};
 	}
 
-	const effectiveArgs = injectRoPathsIntoExistingSeatbelt(
+	const rwArgs = injectRwPathsIntoExistingSeatbelt(
 		seatbeltBin,
 		baseSeatbeltArgs,
+		rpcDirectories,
+		{ allowCustomSeatbeltBin: true },
+	);
+	const effectiveArgs = injectRoPathsIntoExistingSeatbelt(
+		seatbeltBin,
+		rwArgs,
 		extraOarRoFiles,
 		{ allowCustomSeatbeltBin: true },
 	);

@@ -916,6 +916,45 @@ export function extractOarTempFilePaths(
 }
 
 /**
+ * Extracts the live Pi RPC directory created after a launch wrapper is built.
+ * The directory must be a direct `oar-pi-rpc-*` child of the host temp root,
+ * owned by this uid, and a real directory. This intentionally grants one
+ * session directory instead of the shared temp root.
+ */
+export function extractOarRpcDirectoryPaths(
+  env: NodeJS.ProcessEnv = process.env,
+  tmpRootOverride?: string,
+  allowPosixTmpFallback = false,
+): string[] {
+  const raw = env.OAR_PI_RPC_DIRECTORY?.trim();
+  if (!raw || !path.isAbsolute(raw) || raw.includes('\0')) return [];
+  const roots: string[] = [];
+  const primary = safeRealpathSync(tmpRootOverride ?? os.tmpdir()) ?? path.resolve(tmpRootOverride ?? os.tmpdir());
+  roots.push(primary);
+  if (allowPosixTmpFallback && process.platform !== 'win32') {
+    const posixTmp = safeRealpathSync('/tmp') ?? '/tmp';
+    if (!roots.includes(posixTmp)) roots.push(posixTmp);
+  }
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(raw);
+  } catch {
+    return [];
+  }
+  if (!stat.isDirectory() || stat.isSymbolicLink()) return [];
+  if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) return [];
+  const real = safeRealpathSync(raw);
+  if (!real) return [];
+  for (const root of roots) {
+    const rel = path.relative(root, real);
+    if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) continue;
+    const parts = rel.split(path.sep);
+    if (parts.length === 1 && parts[0]?.startsWith('oar-pi-rpc-')) return [real];
+  }
+  return [];
+}
+
+/**
  * Injects read-only `(literal "...")` rules for extra files (such as runtime-generated OAR
  * temp config/prompt files) into an existing SBPL profile string:
  * - Inserts `(allow file-read* ...)` strictly BEFORE the final hard `(deny file-read* ...)` block
@@ -998,6 +1037,22 @@ export function injectReadOnlyPathsIntoSeatbeltProfile(
   return `${beforeHardDeny}${allowBlock}${fromHardDeny.endsWith('\n') ? fromHardDeny : `${fromHardDeny}\n`}${denyWriteBlock}`;
 }
 
+/** Injects validated Pi RPC directories as readable and writable Seatbelt subpaths. */
+export function injectWritablePathsIntoSeatbeltProfile(
+  profileContent: string,
+  writablePaths: readonly string[],
+): string {
+  if (writablePaths.length === 0) return profileContent;
+  const paths = writablePaths.map((p) => escapeSeatbeltString(normalizeDarwinAliasPath(assertSafeAbsolutePosixPath(p, 'writablePaths entry'))));
+  const readAnchor = profileContent.lastIndexOf('\n(deny file-read*');
+  const readBlock = `\n;; Runtime-injected Pi RPC directory read access\n(allow file-read*\n${paths.map((p) => `  (subpath "${p}")`).join('\n')}\n)`;
+  const withRead = readAnchor >= 0
+    ? `${profileContent.slice(0, readAnchor)}${readBlock}${profileContent.slice(readAnchor)}`
+    : `${profileContent}${readBlock}\n`;
+  const writeBlock = `\n;; Runtime-injected Pi RPC directory write access\n(allow file-write*\n${paths.map((p) => `  (subpath "${p}")`).join('\n')}\n)\n`;
+  return `${withRead}${writeBlock}`;
+}
+
 /**
  * Injects read-only paths into an existing `/usr/bin/sandbox-exec -f <profilePath> -- ...`
  * invocation by atomically writing a private `0600` sibling `.sb` profile in the same profile
@@ -1066,6 +1121,41 @@ export function injectRoPathsIntoExistingSeatbelt(
     );
   }
 
+  const nextArgs = [...args];
+  nextArgs[profileFlagIdx + 1] = injectedProfilePath;
+  return nextArgs;
+}
+
+/** Injects scoped writable paths into an existing sandbox-exec profile. */
+export function injectRwPathsIntoExistingSeatbelt(
+  bin: string,
+  args: readonly string[],
+  writablePaths: readonly string[],
+  options: { readonly allowCustomSeatbeltBin?: boolean } = {},
+): readonly string[] {
+  if (writablePaths.length === 0) return args;
+  if (!options.allowCustomSeatbeltBin && !SEATBELT_BIN_RE.test(bin)) return args;
+  const sepIdx = args.indexOf('--');
+  const limit = sepIdx === -1 ? args.length : sepIdx;
+  let profileFlagIdx = -1;
+  for (let i = 0; i + 1 < limit; i += 1) if (args[i] === '-f') { profileFlagIdx = i; break; }
+  if (profileFlagIdx === -1) return args;
+  const baseProfilePath = args[profileFlagIdx + 1];
+  if (!baseProfilePath || !path.isAbsolute(baseProfilePath)) return args;
+  let baseContent: string;
+  try {
+    baseContent = readRegularFileStrictSync(baseProfilePath, { maxBytes: MAX_SEATBELT_PROFILE_BYTES, forbidHardlinks: false });
+  } catch (err) {
+    throw new SeatbeltProfileError('IO_ERROR', `Failed to read Seatbelt profile for writable injection: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const updatedContent = injectWritablePathsIntoSeatbeltProfile(baseContent, writablePaths);
+  const profileDir = path.dirname(baseProfilePath);
+  const injectedProfilePath = path.join(profileDir, `profile-oar-rw-${process.pid}-${crypto.randomBytes(4).toString('hex')}.sb`);
+  try {
+    writeAtomicPrivateFileSync(injectedProfilePath, updatedContent, { mode: 0o600, dirMode: 0o700, ensureDir: false, fsyncParentDir: true });
+  } catch (err) {
+    throw new SeatbeltProfileError('IO_ERROR', `Failed to write writable Seatbelt profile atomically: ${err instanceof Error ? err.message : String(err)}`);
+  }
   const nextArgs = [...args];
   nextArgs[profileFlagIdx + 1] = injectedProfilePath;
   return nextArgs;

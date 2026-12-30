@@ -374,6 +374,81 @@ async function listenUnixSocket(sockPath: string): Promise<net.Server> {
 }
 
 describe("SandboxProcessSpawner & strict sandboxes never elevate caller runtimeEnv.HOME or invalid extraWritablePaths", () => {
+	it("scopes the deferred OAR RPC temp directory to the isolated TMPDIR on both strict backends", async (t) => {
+		const tmp = makeTempDir("leaf-oar-pi-tmp-scope-");
+		const wt = path.join(tmp, "wt");
+		const rpcProbe = path.join(wt, "rpc-probe.mjs");
+		const childTmp = path.join(tmp, "child-tmp");
+		const hostTmp = path.join(tmp, "host-tmp");
+		const rpcDir = path.join(hostTmp, "oar-pi-rpc-oracle");
+		const fakeSb = path.join(tmp, "fake-sandbox-exec");
+		fs.mkdirSync(wt, { recursive: true });
+		fs.mkdirSync(childTmp, { recursive: true });
+		fs.mkdirSync(rpcDir, { recursive: true });
+		fs.writeFileSync(fakeSb, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+		fs.writeFileSync(rpcProbe, [
+			"import fs from 'node:fs';",
+			"const i = process.argv.indexOf('-e');",
+			"if (i < 0 || !fs.readFileSync(process.argv[i + 1], 'utf8')) process.exit(2);",
+			"const d = process.env.OAR_PI_RPC_DIRECTORY;",
+			"fs.writeFileSync(d + '/effective-append.txt', 'append');",
+			"fs.writeFileSync(d + '/ready', JSON.stringify({ version: 1 }));",
+			"console.log('rpc-step-1'); console.log('rpc-step-2');",
+		].join("\n"), { mode: 0o600 });
+		try {
+			const darwin = createSandboxProcessSpawner({
+				driver: createSandboxDriver({ mode: "strict", platform: "darwin", seatbeltBin: fakeSb }),
+				policy: { worktreeRoot: wt, writeScope: [] },
+				baseEnv: { PATH: "/usr/bin:/bin", TMPDIR: hostTmp },
+			});
+			const wrapped = await darwin.createLaunchWrapper()({
+				targetBin: "/bin/echo",
+				targetBaseArgs: ["--no-mcp"],
+				cwd: wt,
+				env: { TMPDIR: childTmp, OAR_PI_RPC_DIRECTORY: rpcDir },
+			});
+			try {
+				const profile = fs.readFileSync(wrapped.prefixArgs[wrapped.prefixArgs.indexOf("-f") + 1]!, "utf8");
+				const writeAllow = profile.slice(profile.indexOf("(allow file-write*"), profile.indexOf(";; Network egress policy"));
+				assert.match(writeAllow, new RegExp(`subpath \\"${darwinNorm(rpcDir)}\\"`));
+			} finally {
+				await wrapped.cleanup?.();
+			}
+
+			const bwrapBin = tryResolveLiveBwrap();
+			if (!bwrapBin) return t.skip("[CAPABILITY_SKIP] Linux bwrap unavailable");
+			const linux = createSandboxProcessSpawner({
+				driver: createSandboxDriver({ mode: "strict", platform: "linux", bwrapBin }),
+				policy: { worktreeRoot: wt, writeScope: [] },
+				baseEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", TMPDIR: hostTmp },
+			});
+			const linuxWrapped = await linux.createLaunchWrapper()({
+				targetBin: process.execPath,
+				targetBaseArgs: [rpcProbe],
+				cwd: wt,
+				env: { TMPDIR: childTmp, OAR_PI_RPC_DIRECTORY: rpcDir },
+			});
+			try {
+				assert.equal(hasRwBindFor(linuxWrapped.prefixArgs, fs.realpathSync(rpcDir)), true);
+				const extension = path.join(rpcDir, "extension.mjs");
+				fs.writeFileSync(extension, "export const ready = true;", { mode: 0o600 });
+				const output = execFileSync(linuxWrapped.bin, [...linuxWrapped.prefixArgs, "-e", extension], {
+					cwd: wt,
+					env: linuxWrapped.env,
+					encoding: "utf8",
+				});
+				assert.match(output, /rpc-step-1/);
+				assert.match(output, /rpc-step-2/);
+				assert.equal(JSON.parse(fs.readFileSync(path.join(rpcDir, "ready"), "utf8")).version, 1);
+				assert.equal(fs.readFileSync(path.join(rpcDir, "effective-append.txt"), "utf8"), "append");
+			} finally {
+				await linuxWrapped.cleanup?.();
+			}
+		} finally {
+			fs.rmSync(tmp, { recursive: true, force: true });
+		}
+	});
+
 	it("1. SandboxProcessSpawner never promotes caller-supplied HOME (baseEnv/extraEnv/req.env) into extraWritablePaths in strict Linux bwrap or macOS Seatbelt", async () => {
 		const tmp = makeTempDir("leaf-i3802-spawner-");
 		const wt = path.join(tmp, "wt");
