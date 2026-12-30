@@ -8,7 +8,9 @@ export type FontSizeScale = "sm" | "md" | "lg";
 
 export const FONT_SIZE_OPTIONS: readonly { id: FontSizeScale; label: string }[] = [{ id: "sm", label: "小" }, { id: "md", label: "标准" }, { id: "lg", label: "大" }];
 export const SKIN_OPTIONS: readonly { id: SkinId; label: string }[] = [
-	{ id: "estuary", label: "河口青绿 Estuary" },
+	{ id: "estuary", label: "河口实墨 Estuary" },
+	{ id: "linen", label: "温润暖纸 Linen" },
+	{ id: "slate", label: "纯粹中性 Slate" },
 	{ id: "iris", label: "靛蓝 Iris" },
 ];
 export const THEME_OPTIONS: readonly { id: ThemeMode; label: string }[] = [{ id: "light", label: "浅色" }, { id: "dark", label: "深色" }, { id: "system", label: "跟随系统" }];

@@ -510,7 +510,7 @@ describe('Gateway AuthZ & Anti-DoS Hardening (F-01..F-05)', () => {
       body: JSON.stringify({
         settings: {
           theme: 'dark',
-          uiPrefs: { theme: 'dark', skin: 'ink', hints: false },
+          uiPrefs: { theme: 'dark', skin: 'slate', hints: false },
         },
       }),
     });
@@ -555,7 +555,7 @@ describe('Gateway AuthZ & Anti-DoS Hardening (F-01..F-05)', () => {
     // Essential non-sensitive runtime/UI projection remains available for Console rendering
     assert.equal(editorGet.body.settings.onboardingCompleted, true);
     assert.equal(editorGet.body.fields.find((f) => f.key === 'rootRuntime')?.value, 'api');
-    assert.deepEqual(editorGet.body.settings.uiPrefs, { theme: 'dark', skin: 'ink', hints: false });
+    assert.deepEqual(editorGet.body.settings.uiPrefs, { theme: 'dark', skin: 'slate', hints: false });
 
     // 4. Owner GET /api/settings still sees full workspaceDir & providerBaseUrl, and Owner incremental save succeeds
     const ownerGet = await fetchJson<{ settings: Record<string, unknown> }>(`${stack.baseUrl}/api/settings`, {

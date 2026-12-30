@@ -126,18 +126,18 @@ it('leaf settings uses the desktop port, requires root, reports changes and fail
   await assert.rejects(cli('set', 'uiPrefs.chatWidth=12'), /Unknown/);
   const token = env.LEAF_ROOT_TOKEN;
   env.LEAF_ROOT_TOKEN = '';
-  await assert.rejects(cli('set', 'uiPrefs.skin=ink'), /403/);
+  await assert.rejects(cli('set', 'uiPrefs.skin=linen'), /403/);
   env.LEAF_ROOT_TOKEN = 'invalid';
-  await assert.rejects(cli('set', 'uiPrefs.skin=ink'), /403/);
+  await assert.rejects(cli('set', 'uiPrefs.skin=linen'), /403/);
   await stack.gateway.close();
-  await assert.rejects(cli('set', 'uiPrefs.skin=ink'), /403/);
+  await assert.rejects(cli('set', 'uiPrefs.skin=linen'), /403/);
   env.LEAF_ROOT_TOKEN = token;
-  assert.equal((await cli('set', 'uiPrefs.skin=ink')).offline, true);
+  assert.equal((await cli('set', 'uiPrefs.skin=linen')).offline, true);
   const prefs = JSON.parse(readFileSync(stack.settingsPath, 'utf8')).uiPrefs;
-  assert.deepEqual(prefs, { theme: 'system', toastNotify: false, skin: 'ink' });
+  assert.deepEqual(prefs, { theme: 'system', toastNotify: false, skin: 'linen' });
   await assert.rejects(cli('set', 'workspaceDir=/tmp'), /Start Leaf/);
   writeFileSync(stack.settingsPath, '{');
-  await assert.rejects(cli('set', 'uiPrefs.skin=leaf'));
+  await assert.rejects(cli('set', 'uiPrefs.skin=slate'));
   assert.equal(readFileSync(stack.settingsPath, 'utf8'), '{');
 });
 
@@ -348,13 +348,13 @@ it('parallel leaf settings set cliMaxConcurrent.<cli>=N retains all keys and sum
   await stack.gateway.close();
   const [themeRes, skinRes] = await Promise.all([
     cli('set', 'uiPrefs.theme=dark'),
-    cli('set', 'uiPrefs.skin=ink'),
+    cli('set', 'uiPrefs.skin=linen'),
   ]);
   assert.equal(themeRes.offline, true);
   assert.equal(skinRes.offline, true);
   const offlinePrefs = JSON.parse(readFileSync(stack.settingsPath, 'utf8')).uiPrefs;
   assert.equal(offlinePrefs.theme, 'dark');
-  assert.equal(offlinePrefs.skin, 'ink');
+  assert.equal(offlinePrefs.skin, 'linen');
 });
 
 it('local terminal auto-mints short-lived root token via 0600 secret + --data-dir while preserving worker isolation', async t => {
@@ -432,9 +432,9 @@ it('local terminal auto-mints short-lived root token via 0600 secret + --data-di
   await stack.gateway.close();
   const unrelatedSettings = path.join(stack.dir, 'unrelated-settings.json');
   const offlineEnv = makeIsolatedCliEnv(host.HOME!, { LEAF_SETTINGS_PATH: unrelatedSettings });
-  const offlineSet = JSON.parse((await runCli(['set', 'uiPrefs.skin=ink', '--data-dir', stack.dir], offlineEnv)).stdout);
+  const offlineSet = JSON.parse((await runCli(['set', 'uiPrefs.skin=slate', '--data-dir', stack.dir], offlineEnv)).stdout);
   assert.equal(offlineSet.offline, true);
-  assert.equal(JSON.parse(readFileSync(stack.settingsPath, 'utf8')).uiPrefs.skin, 'ink');
+  assert.equal(JSON.parse(readFileSync(stack.settingsPath, 'utf8')).uiPrefs.skin, 'slate');
 
   // Insecure (0644) or missing instance secret fails closed with 403
   if (process.platform !== 'win32') {

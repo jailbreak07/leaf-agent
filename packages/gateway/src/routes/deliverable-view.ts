@@ -20,7 +20,7 @@ function escapeHtmlText(text: string): string {
 }
 
 export function standaloneSkin(value?: string | null) {
-  return value === 'iris' ? value : 'estuary';
+  return value === 'linen' || value === 'slate' || value === 'iris' ? value : 'estuary';
 }
 
 export function bridgedPage(page: string): Buffer {
@@ -48,11 +48,15 @@ export function deliverableView(
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>${escapeHtmlText(pageTitle)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style nonce="${nonce}">
-:root{color-scheme:light dark;--control-radius:var(--radius-sm,7px);--sheet:#FBFCFA;--bg:#EDF2EF;--well:#F4F7F5;--ink:#2E3937;--strong:#172C29;--edge:#BFCAC6;--rule:#DFE5E2;--sig:#056957;--sig-ink:#F6FBF8;--font-ui:-apple-system,BlinkMacSystemFont,"Segoe UI Variable","Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans","Liberation Sans","Noto Sans CJK SC","Noto Sans SC",system-ui,sans-serif}
+:root{color-scheme:light dark;--control-radius:var(--radius-sm,7px);--sheet:#FCFCFC;--bg:#F2F5F3;--well:#F7F9F8;--ink:#1C2321;--strong:#121C19;--edge:#BFCAC6;--rule:#E1E7E4;--sig:#056957;--sig-ink:#F6FBF8;--font-ui:-apple-system,BlinkMacSystemFont,"Segoe UI Variable","Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans","Liberation Sans","Noto Sans CJK SC","Noto Sans SC",system-ui,sans-serif}
 :root[data-theme="light"]{color-scheme:light}
-:root[data-theme="dark"]{color-scheme:dark;--sheet:#202627;--bg:#171C1D;--well:#1B2122;--ink:#BDC8C6;--strong:#E3ECEA;--edge:#465353;--rule:#303939;--sig:#80C6AF;--sig-ink:#152820}
+:root[data-theme="dark"]{color-scheme:dark;--sheet:#1D1F1F;--bg:#141717;--well:#181A1A;--ink:#DBE1DF;--strong:#EDF1F0;--edge:#46524F;--rule:#303635;--sig:#80C6AF;--sig-ink:#152820}
+:root[data-skin="linen"]{--sheet:#FCFBF7;--bg:#F2EFE9;--well:#F7F5F0;--ink:#1F1E1B;--strong:#171512;--edge:#CAC3B6;--rule:#E3DFD6;--sig:#0B6956;--sig-ink:#FBF9F5}
+:root[data-skin="linen"][data-theme="dark"]{--sheet:#1C1B19;--bg:#151413;--well:#181715;--ink:#E6E2DA;--strong:#F0EDE6;--edge:#4A4740;--rule:#33312D;--sig:#85C8B1;--sig-ink:#16261F}
+:root[data-skin="slate"]{--sheet:#FFFFFF;--bg:#F3F4F6;--well:#F8F9FA;--ink:#18191B;--strong:#0F1012;--edge:#C4C8CF;--rule:#E2E5E9;--sig:#096856;--sig-ink:#FAFCFB}
+:root[data-skin="slate"][data-theme="dark"]{--sheet:#1A1B1E;--bg:#131416;--well:#16171A;--ink:#E5E7EB;--strong:#F0F1F4;--edge:#454850;--rule:#303238;--sig:#82C7B0;--sig-ink:#14261F}
 :root[data-skin="iris"]{--sheet:#FCFCFD;--bg:#EFF1F6;--well:#F5F6F9;--ink:#30394C;--strong:#1C2742;--edge:#C6CAD7;--rule:#DFE3EA;--sig:#3A51AE;--sig-ink:#FAFAFF}
-:root[data-skin="iris"][data-theme="dark"]{--sheet:#202530;--bg:#171A21;--well:#1B202A;--ink:#BEC7D7;--strong:#E3E9F7;--edge:#444F60;--rule:#313745;--sig:#9EB1EC;--sig-ink:#1A2141}
+:root[data-skin="iris"][data-theme="dark"]{--sheet:#202530;--bg:#171A21;--well:#1B202A;--ink:#DDE3F0;--strong:#EDF1FA;--edge:#444F60;--rule:#313745;--sig:#9EB1EC;--sig-ink:#1A2141}
 html,body{width:100%;height:100%;overflow:hidden}
 body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--sheet);color:var(--ink);font:14px/1.45 var(--font-ui)}
 iframe{display:block;flex:1;border:0;width:100%;height:100%;min-height:0;background:var(--sheet)}
@@ -338,7 +342,7 @@ function resolveStandaloneHtmlUrl(url){
   if(!isHtmlPage)return;
   if(!url.searchParams.has('standalone'))url.searchParams.set('standalone','1');
   if(issueId&&!url.searchParams.has('issueId'))url.searchParams.set('issueId',issueId);
-  if(currentSkin==='iris'&&!url.searchParams.has('skin'))url.searchParams.set('skin',currentSkin);
+  if((currentSkin==='linen'||currentSkin==='slate'||currentSkin==='iris')&&!url.searchParams.has('skin'))url.searchParams.set('skin',currentSkin);
 }
 function openLink(m){
   if(!frameGesture(m.gestureAt))return;

@@ -98,7 +98,7 @@ describe("Desktop accent and secondary text contrast", () => {
 			compStyle.remove();
 		}
 
-		const skins = ["estuary", "iris"] as const;
+		const skins = ["estuary", "linen", "slate", "iris"] as const;
 		const skinStyle = mountStylesheet(consoleSkinCss);
 		const prevSkin = document.documentElement.dataset.skin;
 		const prevTheme = document.documentElement.dataset.theme;

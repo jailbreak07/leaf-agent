@@ -493,7 +493,7 @@ export const standaloneDeliverableUrl = (
       if (issueId) params.set("issueId", issueId);
       else params.delete("issueId");
       const skin = typeof document !== "undefined" ? document.documentElement.dataset.skin : null;
-      if (skin === "iris") params.set("skin", skin);
+      if (skin === "linen" || skin === "slate" || skin === "iris") params.set("skin", skin);
       else params.delete("skin");
       return `${page}?${params}`;
     },

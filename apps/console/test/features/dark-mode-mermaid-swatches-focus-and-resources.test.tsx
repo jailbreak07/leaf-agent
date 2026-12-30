@@ -151,9 +151,9 @@ describe("Console dark-mode Mermaid/swatches, drawer focus & IME Esc & Cmd+K, fo
 		const getSvg = () => decodeSvgDataUrl(container.querySelector<HTMLImageElement>('img[alt="Mermaid 图表"]')!.src);
 		const darkEstuarySvg = getSvg();
 		expect(darkEstuarySvg).not.toMatch(/--bg:\s*#fff(?:fff)?\b/i);
-		expect(darkEstuarySvg).toContain("--bg:#1B2122");
-		expect(darkEstuarySvg).toContain("--surface:#202627");
-		expect(darkEstuarySvg).toContain("--fg:#BDC8C6");
+		expect(darkEstuarySvg).toContain("--bg:#181A1A");
+		expect(darkEstuarySvg).toContain("--surface:#1D1F1F");
+		expect(darkEstuarySvg).toContain("--fg:#DBE1DF");
 		expect(darkEstuarySvg).toContain("--accent:#80C6AF");
 
 		// Live skin switch in dark mode -> Estuary -> Iris
@@ -165,7 +165,7 @@ describe("Console dark-mode Mermaid/swatches, drawer focus & IME Esc & Cmd+K, fo
 		const darkIrisSvg = getSvg();
 		expect(darkIrisSvg).toContain("--bg:#1B202A");
 		expect(darkIrisSvg).toContain("--surface:#202530");
-		expect(darkIrisSvg).toContain("--fg:#BEC7D7");
+		expect(darkIrisSvg).toContain("--fg:#DDE3F0");
 		expect(darkIrisSvg).toContain("--accent:#9EB1EC");
 
 		// Live theme switch -> dark -> light
@@ -188,8 +188,8 @@ describe("Console dark-mode Mermaid/swatches, drawer focus & IME Esc & Cmd+K, fo
 	});
 
 	it("2. skin-theme.css defines dark-mode preview tokens for all supported [data-skin-swatch] capsules (both explicit dark and prefers-color-scheme)", () => {
-		const skins = ["estuary", "iris"] as const;
-		const lightBgs = new Set(["#EDF2EF", "#EFF1F6"]);
+		const skins = ["estuary", "linen", "slate", "iris"] as const;
+		const lightBgs = new Set(["#F2F5F3", "#F2EFE9", "#F3F4F6", "#EFF1F6"]);
 
 		act(() => {
 			root.render(
@@ -211,8 +211,10 @@ describe("Console dark-mode Mermaid/swatches, drawer focus & IME Esc & Cmd+K, fo
 		// Explicit dark mode (:root[data-theme="dark"] [data-skin-swatch="..."])
 		document.documentElement.dataset.theme = "dark";
 		const expectedDark: Record<(typeof skins)[number], { bg: string; sheet: string; accent: string; ink: string }> = {
-			estuary: { bg: "#171C1D", sheet: "#202627", accent: "#80C6AF", ink: "#BDC8C6" },
-			iris: { bg: "#171A21", sheet: "#202530", accent: "#9EB1EC", ink: "#BEC7D7" },
+			estuary: { bg: "#141717", sheet: "#1D1F1F", accent: "#80C6AF", ink: "#DBE1DF" },
+			linen: { bg: "#151413", sheet: "#1C1B19", accent: "#85C8B1", ink: "#E6E2DA" },
+			slate: { bg: "#131416", sheet: "#1A1B1E", accent: "#82C7B0", ink: "#E5E7EB" },
+			iris: { bg: "#171A21", sheet: "#202530", accent: "#9EB1EC", ink: "#DDE3F0" },
 		};
 		for (const id of skins) {
 			const swatch = container.querySelector<HTMLElement>(`[data-skin-swatch="${id}"]`)!;

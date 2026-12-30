@@ -271,8 +271,8 @@ function renderConsoleUnavailableHtml(): string {
   <style>
     :root {
       color-scheme: light dark;
-      --bg: #EDF2EF; --sheet: #FBFCFA; --well: #F4F7F5; --rule: #DFE5E2;
-      --strong: #172C29; --ink: #2E3937; --ink-2: #45524F; --muted: #4C5D58;
+      --bg: #F2F5F3; --sheet: #FCFCFC; --well: #F7F9F8; --rule: #E1E7E4;
+      --strong: #121C19; --ink: #1C2321; --ink-2: #3C4744; --muted: #4E5A57;
       --sig: #056957; --sig-ink: #F6FBF8;
       --warn: #854D12; --warn-surface: color-mix(in oklch, var(--warn) 10%, var(--sheet)); --warn-edge: color-mix(in oklch, var(--warn) 34%, var(--sheet));
       --shadow: 0 1px 2px rgb(0 0 0 / .06);
@@ -282,8 +282,8 @@ function renderConsoleUnavailableHtml(): string {
     @media (prefers-color-scheme: dark) {
       :root {
         color-scheme: dark;
-        --bg: #171C1D; --sheet: #202627; --well: #1B2122; --rule: #303939;
-        --strong: #E3ECEA; --ink: #BDC8C6; --ink-2: #ABB8B6; --muted: #A8B7B3;
+        --bg: #141717; --sheet: #1D1F1F; --well: #181A1A; --rule: #303635;
+        --strong: #EDF1F0; --ink: #DBE1DF; --ink-2: #B5BEBB; --muted: #9AA4A1;
         --sig: #80C6AF; --sig-ink: #152820;
         --warn: #D9AE73; --warn-surface: color-mix(in oklch, var(--warn) 16%, var(--bg)); --warn-edge: color-mix(in oklch, var(--warn) 40%, var(--bg));
         --shadow: 0 1px 2px rgb(0 0 0 / .24);
@@ -394,7 +394,7 @@ export async function handleStaticAndFallback(r: RouteRequest): Promise<boolean>
       short_name: 'Leaf',
       start_url: '/',
       display: 'standalone',
-      background_color: '#EDF2EF',
+      background_color: '#F2F5F3',
       theme_color: '#056957',
     });
     return true;

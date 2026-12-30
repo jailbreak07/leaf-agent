@@ -10,7 +10,7 @@ import { clearDraft, draftKeyForIssue, flushDraftPersistence, readDraftState, wr
 import { readSelectedDraftItems, toggleComposerDraftItem } from '../../../apps/console/src/core/state/draft-injection.ts';
 import { indexDeliverableInTx, preExtractDeliverableBodyFromDisk } from '../../kernel/src/index.ts';
 import { startGateway } from '../src/index.ts';
-import { deliverableView } from '../src/routes/deliverable-view.ts';
+import { deliverableView, standaloneSkin } from '../src/routes/deliverable-view.ts';
 import { startGatewayStack } from './helpers/stack.ts';
 
 async function openDecision({ shared = false, binding = '&issueId=I1', format = 'html' } = {}, consoleDistDir: string | null = null) {
@@ -947,6 +947,21 @@ it('standalone viewer syncs outer data-theme, includes resolved theme in challen
   host.onstorage({ key: 'leaf.skin', storageArea: localStorage });
   assert.equal(documentElement.getAttribute('data-skin'), 'swiss');
   assert.equal(messages.at(-1)?.skin, 'swiss');
+});
+
+it('standaloneSkin accepts all four calibrated skins and falls back to estuary with matching CSS rules', () => {
+  for (const skin of ['estuary', 'linen', 'slate', 'iris']) {
+    assert.equal(standaloneSkin(skin), skin);
+    const html = deliverableView(null, null, 'Check', skin).buffer.toString();
+    assert.ok(html.includes(`data-skin="${skin}"`), `missing data-skin="${skin}"`);
+    if (skin !== 'estuary') {
+      assert.ok(html.includes(`:root[data-skin="${skin}"]{`), `missing light CSS for ${skin}`);
+      assert.ok(html.includes(`:root[data-skin="${skin}"][data-theme="dark"]{`), `missing dark CSS for ${skin}`);
+    }
+  }
+  for (const bad of [null, undefined, '', 'wada', 'ink', 'swiss', '<script>']) {
+    assert.equal(standaloneSkin(bad), 'estuary');
+  }
 });
 
 it('Chromium dark mode and Console leaf.theme="dark"/"light" keep Console embed, ?standalone=1, and ?frame=1 visually identical', async t => {

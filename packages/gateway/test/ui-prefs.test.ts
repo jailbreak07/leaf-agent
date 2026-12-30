@@ -62,7 +62,7 @@ it('accepts only a current loopback root on scoped routes and keeps privileged w
   }
   assert.equal((await request(token, 'settings', undefined, { 'x-forwarded-for': '192.0.2.1' })).status, 403);
   assert.equal((await request(token, 'bootstrap')).status, 403);
-  assert.equal((await request(token, 'settings', { settings: { uiPrefs: { skin: 'ink' } } })).status, 200);
+  assert.equal((await request(token, 'settings', { settings: { uiPrefs: { skin: 'linen' } } })).status, 200);
   assert.equal((await request(token, 'settings', { settings: { permissions: true } })).status, 403);
   assert.equal((await request(token, 'settings', { replace: true, settings: {} })).status, 403);
   assert.equal((await request(token, 'nodes/lan-config', { enabled: true })).status, 403);

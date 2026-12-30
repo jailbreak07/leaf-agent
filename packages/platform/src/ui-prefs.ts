@@ -2,7 +2,7 @@
 export const uiPrefValues = {
   sendShortcut: ['enter', 'mod-enter'],
   theme: ['system', 'light', 'dark'],
-  skin: ['estuary', 'iris'],
+  skin: ['estuary', 'linen', 'slate', 'iris'],
   fontSize: ['md', 'sm', 'lg'],
   toastNotify: [true, false],
   cmdKShortcut: [true, false],

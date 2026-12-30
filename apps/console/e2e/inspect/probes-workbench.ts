@@ -207,7 +207,7 @@ export async function runProbeC(ctx: ProbeContext): Promise<ProbeResult> {
 }
 
 /**
- * Probe D: Computed WCAG Contrast & Skin Tokens across light & dark modes (estuary & iris skins)
+ * Probe D: Computed WCAG Contrast & Skin Tokens across light & dark modes (all 4 skins)
  * on current rail + Settings chrome via 2D Canvas sRGB rasterization.
  */
 export async function runProbeD(ctx: ProbeContext): Promise<ProbeResult> {
@@ -215,7 +215,7 @@ export async function runProbeD(ctx: ProbeContext): Promise<ProbeResult> {
   const failures: string[] = [];
   const screenshots: string[] = [];
   const samples: Array<{ skin: string; theme: string; label: string; ratio: number; pass: boolean }> = [];
-  const skins = ['estuary', 'iris'] as const;
+  const skins = ['estuary', 'linen', 'slate', 'iris'] as const;
   const themes = ['light', 'dark'] as const;
 
   const context = await ctx.browser.newContext({ viewport: { width: 1440, height: 900 } });

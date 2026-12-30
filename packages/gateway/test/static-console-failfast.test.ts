@@ -126,7 +126,7 @@ describe('static-console fail-fast when LEAF_CONSOLE_DIST_DIR is configured', ()
         assert.equal(body.includes('<div id="root"></div>'), false);
         assert.ok(body.includes('Leaf Agent'));
         assert.equal(body.includes('Leaf Console'), false);
-        assert.ok(body.includes('#EDF2EF') && body.includes('#171C1D') && body.includes('prefers-color-scheme: dark'));
+        assert.ok(body.includes('#F2F5F3') && body.includes('#141717') && body.includes('prefers-color-scheme: dark'));
         assert.ok(body.includes('viewBox="-360 18 850 982"'));
 
         const manifestRes = await fetch(`${baseUrl}/manifest.webmanifest`);
@@ -134,7 +134,7 @@ describe('static-console fail-fast when LEAF_CONSOLE_DIST_DIR is configured', ()
         const manifest = (await manifestRes.json()) as { name?: string; short_name?: string; theme_color?: string; background_color?: string };
         assert.equal(manifest.name, 'Leaf Agent');
         assert.equal(manifest.short_name, 'Leaf');
-        assert.equal(manifest.background_color, '#EDF2EF');
+        assert.equal(manifest.background_color, '#F2F5F3');
         assert.equal(manifest.theme_color, '#056957');
       });
     }

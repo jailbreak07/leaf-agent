@@ -170,12 +170,16 @@ describe("Tauri boot page", () => {
 		expect(unwrapCliJsonErrorDetail('{"event":"cli.error","ts":1,"error":"Invalid flag"}')).toBe("Invalid flag");
 	});
 
-	it("uses VI v2 Estuary and Iris low-glare tokens without bare Canvas colors and embeds canonical LeafMark", () => {
+	it("uses VI v2 calibrated optical skin tokens without bare Canvas colors and embeds canonical LeafMark", () => {
 		const { doc } = mountBoot();
 		expect(html).not.toMatch(/\bCanvas(?:Text)?\b/);
-		expect(html).toContain("#EDF2EF");
-		expect(html).toContain("#171C1D");
-		expect(html).toContain("#202627");
+		expect(html).toContain("#F2F5F3");
+		expect(html).toContain("#141717");
+		expect(html).toContain("#1D1F1F");
+		expect(html).toContain("#F2EFE9");
+		expect(html).toContain("#151413");
+		expect(html).toContain("#F3F4F6");
+		expect(html).toContain("#131416");
 		expect(html).toContain("#056957");
 		expect(html).toContain("#80C6AF");
 		expect(html).toContain("#171A21");

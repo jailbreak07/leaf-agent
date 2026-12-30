@@ -48,11 +48,25 @@
 
 /* Keep metadata readable even on the deeper selected row and user bubble. */
 :root, [data-skin-swatch="estuary"] {
-  --bg:#EDF2EF; --sheet:#FBFCFA; --well:#F4F7F5; --bubble:#E5EEE9;
-  --selected:#D6E7DF; --rule:#DFE5E2; --edge:#BFCAC6;
-  --strong:#172C29; --ink:#2E3937; --ink-2:#45524F; --muted:#4C5D58; --faint:#54645F;
+  --bg:#F2F5F3; --sheet:#FCFCFC; --well:#F7F9F8; --bubble:#ECF3EF;
+  --selected:#E3EEE9; --rule:#E1E7E4; --edge:#BFCAC6;
+  --strong:#121C19; --ink:#1C2321; --ink-2:#3C4744; --muted:#4E5A57; --faint:#5A6663;
   --accent:#056957; --accent-ink:#F6FBF8; --sig-hover:#055A4B; --sig-active:#064D41;
   --live:#35528A; --info:#35528A; --ok:#206952; --warn:#854D12; --danger:#A43926;
+}
+:root[data-skin="linen"], [data-skin-swatch="linen"] {
+  --bg:#F2EFE9; --sheet:#FCFBF7; --well:#F7F5F0; --bubble:#EFECE4;
+  --selected:#E8E4DA; --rule:#E3DFD6; --edge:#CAC3B6;
+  --strong:#171512; --ink:#1F1E1B; --ink-2:#44413B; --muted:#59544C; --faint:#645F56;
+  --accent:#0B6956; --accent-ink:#FBF9F5; --sig-hover:#085949; --sig-active:#064B3D;
+  --live:#35528A; --info:#35528A; --ok:#206952; --warn:#854D12; --danger:#A43926;
+}
+:root[data-skin="slate"], [data-skin-swatch="slate"] {
+  --bg:#F3F4F6; --sheet:#FFFFFF; --well:#F8F9FA; --bubble:#EFF1F4;
+  --selected:#E7EAF0; --rule:#E2E5E9; --edge:#C4C8CF;
+  --strong:#0F1012; --ink:#18191B; --ink-2:#41454B; --muted:#545860; --faint:#5E626A;
+  --accent:#096856; --accent-ink:#FAFCFB; --sig-hover:#075849; --sig-active:#064B3E;
+  --live:#34528C; --info:#34528C; --ok:#1F6952; --warn:#854D12; --danger:#A43926;
 }
 :root[data-skin="iris"], [data-skin-swatch="iris"] {
   --bg:#EFF1F6; --sheet:#FCFCFD; --well:#F5F6F9; --bubble:#E7EBF6;
@@ -67,16 +81,30 @@
   --priority-urgent:#F5B3AA; --priority-urgent-bg:#38211C;
   --priority-high:#F2CA8D; --priority-high-bg:#36291A;
   --diff-add-surface:#22352E; --diff-del-surface:#382B2A; --diff-add-ink:#90C7A9; --diff-del-ink:#E7A393;
-  --bg:#171C1D; --sheet:#202627; --well:#1B2122; --bubble:#293634;
-  --selected:#2C423E; --rule:#303939; --edge:#465353;
-  --strong:#E3ECEA; --ink:#BDC8C6; --ink-2:#ABB8B6; --muted:#A8B7B3; --faint:#A3B3AF;
+  --bg:#141717; --sheet:#1D1F1F; --well:#181A1A; --bubble:#232B29;
+  --selected:#22302D; --rule:#303635; --edge:#46524F;
+  --strong:#EDF1F0; --ink:#DBE1DF; --ink-2:#B5BEBB; --muted:#9AA4A1; --faint:#8D9794;
   --accent:#80C6AF; --accent-ink:#152820; --sig-hover:#95D2BD; --sig-active:#6AAF99;
   --live:#A3B6D7; --info:#A3B6D7; --ok:#8EC4AB; --warn:#D9AE73; --danger:#EDA08D;
+}
+:root[data-skin="linen"][data-theme="dark"], :root[data-theme="dark"] [data-skin-swatch="linen"] {
+  --bg:#151413; --sheet:#1C1B19; --well:#181715; --bubble:#25231F;
+  --selected:#282622; --rule:#33312D; --edge:#4A4740;
+  --strong:#F0EDE6; --ink:#E6E2DA; --ink-2:#BDBAB3; --muted:#A19E97; --faint:#938F87;
+  --accent:#85C8B1; --accent-ink:#16261F; --sig-hover:#9AD4BF; --sig-active:#6FB19B;
+  --live:#A3B6D7; --info:#A3B6D7; --ok:#8EC4AB; --warn:#DFB374; --danger:#EEA18E;
+}
+:root[data-skin="slate"][data-theme="dark"], :root[data-theme="dark"] [data-skin-swatch="slate"] {
+  --bg:#131416; --sheet:#1A1B1E; --well:#16171A; --bubble:#22242A;
+  --selected:#252830; --rule:#303238; --edge:#454850;
+  --strong:#F0F1F4; --ink:#E5E7EB; --ink-2:#B8BAC1; --muted:#9DA0A8; --faint:#8F939B;
+  --accent:#82C7B0; --accent-ink:#14261F; --sig-hover:#97D3BF; --sig-active:#6CB09A;
+  --live:#A3B6D7; --info:#A3B6D7; --ok:#8EC4AB; --warn:#DFB374; --danger:#EEA18E;
 }
 :root[data-skin="iris"][data-theme="dark"], :root[data-theme="dark"] [data-skin-swatch="iris"] {
   --bg:#171A21; --sheet:#202530; --well:#1B202A; --bubble:#2A3347;
   --selected:#343F5B; --rule:#313745; --edge:#444F60;
-  --strong:#E3E9F7; --ink:#BEC7D7; --ink-2:#A8B3C6; --muted:#A7B3CB; --faint:#A5B1C8;
+  --strong:#EDF1FA; --ink:#DDE3F0; --ink-2:#BDC6D9; --muted:#ACB6CA; --faint:#A1ACC2;
   --accent:#9EB1EC; --accent-ink:#1A2141; --sig-hover:#AFC0F5; --sig-active:#8EA2DE;
   --live:#A3B6D7; --info:#A3B6D7; --ok:#90C9B0; --warn:#E0B372; --danger:#EFA08F;
 }
@@ -88,16 +116,30 @@
     --priority-urgent:#F5B3AA; --priority-urgent-bg:#38211C;
     --priority-high:#F2CA8D; --priority-high-bg:#36291A;
     --diff-add-surface:#22352E; --diff-del-surface:#382B2A; --diff-add-ink:#90C7A9; --diff-del-ink:#E7A393;
-    --bg:#171C1D; --sheet:#202627; --well:#1B2122; --bubble:#293634;
-    --selected:#2C423E; --rule:#303939; --edge:#465353;
-    --strong:#E3ECEA; --ink:#BDC8C6; --ink-2:#ABB8B6; --muted:#A8B7B3; --faint:#A3B3AF;
+    --bg:#141717; --sheet:#1D1F1F; --well:#181A1A; --bubble:#232B29;
+    --selected:#22302D; --rule:#303635; --edge:#46524F;
+    --strong:#EDF1F0; --ink:#DBE1DF; --ink-2:#B5BEBB; --muted:#9AA4A1; --faint:#8D9794;
     --accent:#80C6AF; --accent-ink:#152820; --sig-hover:#95D2BD; --sig-active:#6AAF99;
     --live:#A3B6D7; --info:#A3B6D7; --ok:#8EC4AB; --warn:#D9AE73; --danger:#EDA08D;
+  }
+  :root[data-skin="linen"]:not([data-theme]), :root:not([data-theme]) [data-skin-swatch="linen"] {
+    --bg:#151413; --sheet:#1C1B19; --well:#181715; --bubble:#25231F;
+    --selected:#282622; --rule:#33312D; --edge:#4A4740;
+    --strong:#F0EDE6; --ink:#E6E2DA; --ink-2:#BDBAB3; --muted:#A19E97; --faint:#938F87;
+    --accent:#85C8B1; --accent-ink:#16261F; --sig-hover:#9AD4BF; --sig-active:#6FB19B;
+    --live:#A3B6D7; --info:#A3B6D7; --ok:#8EC4AB; --warn:#DFB374; --danger:#EEA18E;
+  }
+  :root[data-skin="slate"]:not([data-theme]), :root:not([data-theme]) [data-skin-swatch="slate"] {
+    --bg:#131416; --sheet:#1A1B1E; --well:#16171A; --bubble:#22242A;
+    --selected:#252830; --rule:#303238; --edge:#454850;
+    --strong:#F0F1F4; --ink:#E5E7EB; --ink-2:#B8BAC1; --muted:#9DA0A8; --faint:#8F939B;
+    --accent:#82C7B0; --accent-ink:#14261F; --sig-hover:#97D3BF; --sig-active:#6CB09A;
+    --live:#A3B6D7; --info:#A3B6D7; --ok:#8EC4AB; --warn:#DFB374; --danger:#EEA18E;
   }
   :root[data-skin="iris"]:not([data-theme]), :root:not([data-theme]) [data-skin-swatch="iris"] {
     --bg:#171A21; --sheet:#202530; --well:#1B202A; --bubble:#2A3347;
     --selected:#343F5B; --rule:#313745; --edge:#444F60;
-    --strong:#E3E9F7; --ink:#BEC7D7; --ink-2:#A8B3C6; --muted:#A7B3CB; --faint:#A5B1C8;
+    --strong:#EDF1FA; --ink:#DDE3F0; --ink-2:#BDC6D9; --muted:#ACB6CA; --faint:#A1ACC2;
     --accent:#9EB1EC; --accent-ink:#1A2141; --sig-hover:#AFC0F5; --sig-active:#8EA2DE;
     --live:#A3B6D7; --info:#A3B6D7; --ok:#90C9B0; --warn:#E0B372; --danger:#EFA08F;
   }

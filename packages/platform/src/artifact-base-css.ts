@@ -8,22 +8,32 @@
 
 /** Use the brighter ink for standalone reading until the host supplies its live palette.
  * :where() keeps the skin qualifier from outranking the bridge's :root[data-theme]. */
-const estuaryDark = `--sheet:rgb(32 38 39);--bg:rgb(23 28 29);--well:rgb(27 33 34);--bubble:rgb(41 54 52);--selected:rgb(44 66 62);
---rule:rgb(48 57 57);--edge:rgb(70 83 83);--input-surface:var(--well);
---strong:rgb(227 236 234);--ink:rgb(189 200 198);--ink-2:rgb(171 184 182);--muted:rgb(168 183 179);--faint:rgb(163 179 175);
+const estuaryDark = `--sheet:rgb(29 31 31);--bg:rgb(20 23 23);--well:rgb(24 26 26);--bubble:rgb(35 43 41);--selected:rgb(34 48 45);
+--rule:rgb(48 54 53);--edge:rgb(70 82 79);--input-surface:var(--well);
+--strong:rgb(237 241 240);--ink:rgb(219 225 223);--ink-2:rgb(181 190 187);--muted:rgb(154 164 161);--faint:rgb(141 151 148);
 --tone-base:var(--bg);--tone-fill:16%;--tone-border:40%;
 --accent:rgb(128 198 175);--accent-ink:rgb(21 40 32);--sig-hover:rgb(149 210 189);
 --ok:rgb(142 196 171);--warn:rgb(217 174 115);--danger:rgb(237 160 141);--info:rgb(163 182 215)`;
+const linenDark = `--sheet:rgb(28 27 25);--bg:rgb(21 20 19);--well:rgb(24 23 21);--bubble:rgb(37 35 31);--selected:rgb(40 38 34);
+--rule:rgb(51 49 45);--edge:rgb(74 71 64);--strong:rgb(240 237 230);--ink:rgb(230 226 218);--ink-2:rgb(189 186 179);--muted:rgb(161 158 151);--faint:rgb(147 143 135);
+--tone-base:var(--bg);--tone-fill:16%;--tone-border:40%;
+--accent:rgb(133 200 177);--accent-ink:rgb(22 38 31);--sig-hover:rgb(154 212 191);
+--ok:rgb(142 196 171);--warn:rgb(223 179 116);--danger:rgb(238 161 142);--info:rgb(163 182 215)`;
+const slateDark = `--sheet:rgb(26 27 30);--bg:rgb(19 20 22);--well:rgb(22 23 26);--bubble:rgb(34 36 42);--selected:rgb(37 40 48);
+--rule:rgb(48 50 56);--edge:rgb(69 72 80);--strong:rgb(240 241 244);--ink:rgb(229 231 235);--ink-2:rgb(184 186 193);--muted:rgb(157 160 168);--faint:rgb(143 147 155);
+--tone-base:var(--bg);--tone-fill:16%;--tone-border:40%;
+--accent:rgb(130 199 176);--accent-ink:rgb(20 38 31);--sig-hover:rgb(151 211 191);
+--ok:rgb(142 196 171);--warn:rgb(223 179 116);--danger:rgb(238 161 142);--info:rgb(163 182 215)`;
 const irisDark = `--sheet:rgb(32 37 48);--bg:rgb(23 26 33);--well:rgb(27 32 42);--bubble:rgb(42 51 71);--selected:rgb(52 63 91);
---rule:rgb(49 55 69);--edge:rgb(68 79 96);--strong:rgb(227 233 247);--ink:rgb(190 199 215);--ink-2:rgb(168 179 198);--muted:rgb(167 179 203);--faint:rgb(165 177 200);
+--rule:rgb(49 55 69);--edge:rgb(68 79 96);--strong:rgb(237 241 250);--ink:rgb(221 227 240);--ink-2:rgb(189 198 217);--muted:rgb(172 182 202);--faint:rgb(161 172 194);
 --tone-base:var(--bg);--tone-fill:16%;--tone-border:40%;
 --accent:rgb(158 177 236);--accent-ink:rgb(26 33 65);--sig-hover:rgb(175 192 245);
---ok:rgb(144 201 176);--warn:rgb(224 179 114);--danger:rgb(239 160 143)`;
+--ok:rgb(144 201 176);--warn:rgb(224 179 114);--danger:rgb(239 160 143);--info:rgb(163 182 215)`;
 
 export const DELIVERABLE_FALLBACK_TOKENS = `:root{color-scheme:light dark;
---sheet:rgb(251 252 250);--bg:rgb(237 242 239);--well:rgb(244 247 245);--bubble:rgb(229 238 233);--selected:rgb(214 231 223);
---rule:rgb(223 229 226);--edge:rgb(191 202 198);--card-edge:var(--rule);--input-edge:var(--edge);--input-surface:var(--sheet);
---strong:rgb(23 44 41);--ink:rgb(46 57 55);--ink-2:rgb(69 82 79);--muted:rgb(76 93 88);--faint:rgb(84 100 95);--placeholder:var(--muted);
+--sheet:rgb(252 252 252);--bg:rgb(242 245 243);--well:rgb(247 249 248);--bubble:rgb(236 243 239);--selected:rgb(227 238 233);
+--rule:rgb(225 231 228);--edge:rgb(191 202 198);--card-edge:var(--rule);--input-edge:var(--edge);--input-surface:var(--sheet);
+--strong:rgb(18 28 25);--ink:rgb(28 35 33);--ink-2:rgb(60 71 68);--muted:rgb(78 90 87);--faint:rgb(90 102 99);--placeholder:var(--muted);
 --accent:rgb(5 105 87);--accent-ink:rgb(246 251 248);--sig-hover:rgb(5 90 75);--focus:var(--accent);--link:var(--accent);
 --ok:rgb(32 105 82);--warn:rgb(133 77 18);--danger:rgb(164 57 38);--info:rgb(53 82 138);--live:var(--info);
 --sig:var(--accent);--sig-ink:var(--accent-ink);--code-surface:var(--well);--code-ink:var(--ink-2);
@@ -33,15 +43,27 @@ ${['ok', 'warn', 'danger', 'live', 'info'].map(t => `--${t}-ink:var(--${t});--${
 --radius-sm:7px;--radius-md:12px;--radius-pill:999px;
 --font-ui:-apple-system,BlinkMacSystemFont,"Segoe UI Variable","Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans","Liberation Sans","Noto Sans CJK SC","Noto Sans SC",system-ui,sans-serif;
 --font-mono:ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace}
+:where([data-skin="linen"]):root{--sheet:rgb(252 251 247);--bg:rgb(242 239 233);--well:rgb(247 245 240);--bubble:rgb(239 236 228);--selected:rgb(232 228 218);
+--rule:rgb(227 223 214);--edge:rgb(202 195 182);--strong:rgb(23 21 18);--ink:rgb(31 30 27);--ink-2:rgb(68 65 59);--muted:rgb(89 84 76);--faint:rgb(100 95 86);
+--accent:rgb(11 105 86);--accent-ink:rgb(251 249 245);--sig-hover:rgb(8 89 73);
+--ok:rgb(32 105 82);--warn:rgb(133 77 18);--danger:rgb(164 57 38);--info:rgb(53 82 138);--live:rgb(53 82 138)}
+:where([data-skin="slate"]):root{--sheet:rgb(255 255 255);--bg:rgb(243 244 246);--well:rgb(248 249 250);--bubble:rgb(239 241 244);--selected:rgb(231 234 240);
+--rule:rgb(226 229 233);--edge:rgb(196 200 207);--strong:rgb(15 16 18);--ink:rgb(24 25 27);--ink-2:rgb(65 69 75);--muted:rgb(84 88 96);--faint:rgb(94 98 106);
+--accent:rgb(9 104 86);--accent-ink:rgb(250 252 251);--sig-hover:rgb(7 88 73);
+--ok:rgb(31 105 82);--warn:rgb(133 77 18);--danger:rgb(164 57 38);--info:rgb(52 82 140);--live:rgb(52 82 140)}
 :where([data-skin="iris"]):root{--sheet:rgb(252 252 253);--bg:rgb(239 241 246);--well:rgb(245 246 249);--bubble:rgb(231 235 246);--selected:rgb(220 227 247);
 --rule:rgb(223 227 234);--edge:rgb(198 202 215);--strong:rgb(28 39 66);--ink:rgb(48 57 76);--ink-2:rgb(67 77 100);--muted:rgb(81 89 109);--faint:rgb(89 95 116);
 --accent:rgb(58 81 174);--accent-ink:rgb(250 250 255);--sig-hover:rgb(48 71 153);
 --ok:rgb(30 113 87);--warn:rgb(135 80 17);--danger:rgb(166 63 57);--info:rgb(55 84 128);--live:rgb(54 86 147)}
 :root[data-theme="light"]{color-scheme:light}
 :root[data-theme="dark"]{color-scheme:dark;${estuaryDark}}
+:where([data-skin="linen"]):root[data-theme="dark"]{${linenDark}}
+:where([data-skin="slate"]):root[data-theme="dark"]{${slateDark}}
 :where([data-skin="iris"]):root[data-theme="dark"]{${irisDark}}
 @media (prefers-color-scheme:dark){
 :root:not([data-theme="light"]){color-scheme:dark;${estuaryDark}}
+:where([data-skin="linen"]):root:not([data-theme="light"]){${linenDark}}
+:where([data-skin="slate"]):root:not([data-theme="light"]){${slateDark}}
 :where([data-skin="iris"]):root:not([data-theme="light"]){${irisDark}}}`;
 
 /**

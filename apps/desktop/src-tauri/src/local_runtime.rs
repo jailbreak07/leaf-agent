@@ -438,7 +438,7 @@ pub fn normalize_boot_theme(raw: Option<&str>) -> Option<String> {
 
 pub fn normalize_boot_skin(raw: Option<&str>) -> Option<String> {
     match raw.map(str::trim) {
-        Some(s @ ("estuary" | "iris")) => Some(s.to_string()),
+        Some(s @ ("estuary" | "linen" | "slate" | "iris")) => Some(s.to_string()),
         _ => None,
     }
 }
@@ -513,10 +513,14 @@ pub fn boot_window_background_rgb(
         _ => matches!(native_theme, Some(tauri::Theme::Dark)),
     };
     match (appearance.skin.as_deref(), is_dark) {
+        (Some("linen"), false) => (242, 239, 233),
+        (Some("linen"), true) => (21, 20, 19),
+        (Some("slate"), false) => (243, 244, 246),
+        (Some("slate"), true) => (19, 20, 22),
         (Some("iris"), false) => (239, 241, 246),
         (Some("iris"), true) => (23, 26, 33),
-        (_, false) => (237, 242, 239),
-        (_, true) => (23, 28, 29),
+        (_, false) => (242, 245, 243),
+        (_, true) => (20, 23, 23),
     }
 }
 
@@ -6709,7 +6713,7 @@ exit 0"#,
         // current system appearance before the WebView CSS is available.
         let missing = read_persisted_boot_appearance_from_path(&default_settings);
         assert_eq!(missing, BootAppearance::default());
-        assert_eq!(boot_window_background_rgb(&missing, None), (237, 242, 239));
+        assert_eq!(boot_window_background_rgb(&missing, None), (242, 245, 243));
         assert_eq!(build_boot_appearance_init_script(&missing), None);
 
         // Valid persisted Console uiPrefs.
@@ -6741,11 +6745,25 @@ exit 0"#,
         );
         assert_eq!(
             boot_window_background_rgb(&system_estuary, Some(tauri::Theme::Dark)),
-            (23, 28, 29)
+            (20, 23, 23)
         );
         assert_eq!(
             build_boot_appearance_init_script(&system_estuary).as_deref(),
             Some(r#"window.__LEAF_BOOT_APPEARANCE__={"theme":"system","skin":"estuary"};"#)
+        );
+        let linen_dark = parse_boot_appearance_from_settings_json(
+            r#"{"uiPrefs":{"theme":"dark","skin":"linen"}}"#,
+        );
+        assert_eq!(
+            boot_window_background_rgb(&linen_dark, Some(tauri::Theme::Light)),
+            (21, 20, 19)
+        );
+        let slate_light = parse_boot_appearance_from_settings_json(
+            r#"{"uiPrefs":{"theme":"light","skin":"slate"}}"#,
+        );
+        assert_eq!(
+            boot_window_background_rgb(&slate_light, Some(tauri::Theme::Dark)),
+            (243, 244, 246)
         );
 
         // Untrusted / malformed values are rejected fail-closed.
@@ -6767,8 +6785,8 @@ exit 0"#,
             theme: None,
             skin: Some("estuary".to_string()),
         };
-        let dark = (23, 28, 29);
-        let light = (237, 242, 239);
+        let dark = (20, 23, 23);
+        let light = (242, 245, 243);
         for theme in [None, Some("system".to_string())] {
             appearance.theme = theme;
             assert_eq!(boot_window_background_rgb(&appearance, Some(Dark)), dark);

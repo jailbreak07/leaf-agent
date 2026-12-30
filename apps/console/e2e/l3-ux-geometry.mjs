@@ -363,8 +363,8 @@ export async function runL3UxGeometrySuite(browser, baseUrl) {
 
 		await page.locator("[data-spend-grid] [data-spend-breakdown-row]").first().waitFor();
 
-		// Verify both skins (estuary, iris) and light/dark themes switch cleanly and persist across reload
-		for (const skinId of ["estuary", "iris"]) {
+		// Verify all supported skins (estuary, linen, slate, iris) and light/dark themes switch cleanly and persist across reload
+		for (const skinId of ["estuary", "linen", "slate", "iris"]) {
 			await page.locator(`[data-settings-page] [data-skin-option="${skinId}"]`).click();
 			assert.equal(await page.evaluate(() => document.documentElement.dataset.skin), skinId);
 		}

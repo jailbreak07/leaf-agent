@@ -457,6 +457,11 @@ describe('deliverables-fs (@leaf/platform): relative path resolution & O_NOFOLLO
       `\n@layer leaf-base {\n${DELIVERABLE_FALLBACK_TOKENS}\n${DELIVERABLE_BASE_RULES}\n}\n`,
     );
     assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(DELIVERABLE_ARTIFACT_BASE_CSS), false);
+    for (const skin of ['linen', 'slate', 'iris']) {
+      assert.ok(DELIVERABLE_FALLBACK_TOKENS.includes(`:where([data-skin="${skin}"]):root{`), `missing light tokens for ${skin}`);
+      assert.ok(DELIVERABLE_FALLBACK_TOKENS.includes(`:where([data-skin="${skin}"]):root[data-theme="dark"]{`), `missing dark tokens for ${skin}`);
+      assert.ok(DELIVERABLE_FALLBACK_TOKENS.includes(`:where([data-skin="${skin}"]):root:not([data-theme="light"]){`), `missing system-dark tokens for ${skin}`);
+    }
 
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
     const platformPkg = JSON.parse(

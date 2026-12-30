@@ -16,7 +16,7 @@
         if (!skin && host.skin) skin = host.skin;
         if (!theme && host.theme) theme = host.theme;
       }
-      root.setAttribute("data-skin", skin === "iris" ? "iris" : "estuary");
+      root.setAttribute("data-skin", skin === "linen" || skin === "slate" || skin === "iris" ? skin : "estuary");
       if (theme === "light" || theme === "dark") {
         root.setAttribute("data-theme", theme);
       } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {

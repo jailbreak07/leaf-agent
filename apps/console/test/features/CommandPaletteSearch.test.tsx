@@ -70,7 +70,7 @@ it("uses reading history, reveals appearance choices in place, and previews loca
 		expect(container.querySelector("[data-command-preview]")?.textContent).toContain("发布清单 Title I8 API GET /v1/orders cache TinyLFU");
 		expect(commandIds().some(id => id?.startsWith("skin:"))).toBe(false);
 		act(() => container.querySelector<HTMLElement>('[data-command-item="action:appearance"]')!.click());
-		expect(commandIds().filter(id => /^(skin|theme):/.test(id!))).toHaveLength(5);
+		expect(commandIds().filter(id => /^(skin|theme):/.test(id!))).toHaveLength(7);
 		expect(document.activeElement).toBe(input);
 		type("校对样稿");
 		expect(groups()).toContain("工单");

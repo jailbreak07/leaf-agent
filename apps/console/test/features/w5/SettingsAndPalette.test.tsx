@@ -332,7 +332,7 @@ describe("SettingsPage & CommandPalette", () => {
 		expect(appearanceIdx).toBeGreaterThan(spendIdx);
 		expect(container.querySelector("[data-skin-swatch-strip]")).not.toBeNull();
 		expect(container.querySelector("[data-settings-appearance-section]")).not.toBeNull();
-		const skins: SkinId[] = ["estuary", "iris"];
+		const skins: SkinId[] = ["estuary", "linen", "slate", "iris"];
 		for (const skin of skins) {
 			const btn = container.querySelector<HTMLButtonElement>(`[data-skin-option="${skin}"]`);
 			expect(btn).not.toBeNull();

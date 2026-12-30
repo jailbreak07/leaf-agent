@@ -298,7 +298,7 @@ describe("console regressions", () => {
 			"--accent", "--accent-ink", "--focus", "--bg", "--sheet", "--well", "--scrim", "--selected",
 			"--priority-high", "--priority-high-bg", "--priority-urgent", "--priority-urgent-bg",
 		];
-		for (const skin of ["estuary", "iris"] as const) {
+		for (const skin of ["estuary", "linen", "slate", "iris"] as const) {
 			for (const theme of ["light", "dark"] as const) {
 				const t = resolveSkinThemeTokens(skin, theme, tokenList);
 				const ratio = (k1: string, k2: string) => {
@@ -328,15 +328,15 @@ describe("console regressions", () => {
 
 	it("keeps secondary text readable and uses the same palette before dark theme initialization", () => {
 		const tokenList = [
-			"--ink-2", "--muted", "--selected", "--input-surface", "--bubble",
+			"--strong", "--ink", "--ink-2", "--muted", "--selected", "--input-surface", "--bubble",
 			"--input-edge", "--info", "--info-ink", "--radius-md", "--radius-sm", "--faint", "--placeholder", "--project-tint", "--hover", "--sheet", "--bg", "--well",
 		];
 		const tag = renderToStaticMarkup(<ProjectTag name="Leaf" />);
 		expect(tag).toContain("var(--project-tint, 72%)");
-		for (const skin of ["estuary", "iris"]) {
+		for (const skin of ["estuary", "linen", "slate", "iris"] as const) {
 			const dark = resolveSkinThemeTokens(skin, "dark", tokenList);
 			const system = resolveSkinThemeTokens(skin, "system-dark", tokenList);
-			for (const token of ["--ink-2", "--muted", "--selected", "--input-surface", "--bubble",
+			for (const token of ["--strong", "--ink", "--ink-2", "--muted", "--selected", "--input-surface", "--bubble",
 				"--faint", "--placeholder", "--project-tint"]) {
 				expect(system[token], `${skin} ${token}`).toBe(dark[token]);
 			}
@@ -349,6 +349,15 @@ describe("console regressions", () => {
 				expect(t["--selected"]).toBeTruthy();
 				expect(contrastRatio(color("--placeholder"), color("--input-surface")), `${skin}/${theme} placeholder`)
 					.toBeGreaterThanOrEqual(4.5);
+				const sheet = color("--sheet");
+				const ladder = ["--strong", "--ink", "--ink-2", "--muted", "--faint"].map((tok) =>
+					contrastRatio(color(tok), sheet),
+				);
+				expect(ladder[1]!, `${skin}/${theme} --ink on --sheet (AAA)`).toBeGreaterThanOrEqual(7);
+				expect(ladder[2]!, `${skin}/${theme} --ink-2 on --sheet (AAA)`).toBeGreaterThanOrEqual(7);
+				for (let i = 1; i < ladder.length; i++) {
+					expect(ladder[i - 1]!, `${skin}/${theme} hierarchy step ${i}`).toBeGreaterThan(ladder[i]!);
+				}
 				for (const bg of ["--bg", "--sheet", "--well", "--selected", "--bubble"]) {
 					expect(contrastRatio(color("--faint"), color(bg)), `${skin}/${theme} faint on ${bg}`).toBeGreaterThanOrEqual(4.5);
 				}

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
 import { flushUi, hydrateUi, readUi, writeUi } from "../../src/core/state/ui-prefs.ts";
+import { standaloneDeliverableUrl } from "../../src/core/state/utils.ts";
 import { SyncEngine } from "../../src/data/sync-engine.ts";
 import { SyncStore } from "../../src/data/sync-store.ts";
 import { FakeEventSource, jsonRes, makeBootstrap } from "../helpers/fixtures.ts";
@@ -73,4 +74,20 @@ it("hydrates, fans out live unsequenced frames, receives peer edits and rejects 
 		await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
 		expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual({ settings: { uiPrefs: { skin: "iris" } } });
 	} finally { engine.stop(); vi.unstubAllGlobals(); }
+});
+
+it("forwards non-default supported skins on standalone deliverable URLs and omits default or unknown values", () => {
+	const base = "/api/deliverables/report.html/1/page";
+	try {
+		for (const skin of ["linen", "slate", "iris"] as const) {
+			document.documentElement.dataset.skin = skin;
+			expect(standaloneDeliverableUrl(base, "I100")).toBe(`${base}?standalone=1&issueId=I100&skin=${skin}`);
+		}
+		document.documentElement.dataset.skin = "estuary";
+		expect(standaloneDeliverableUrl(`${base}?skin=iris`, "I100")).toBe(`${base}?standalone=1&issueId=I100`);
+		document.documentElement.dataset.skin = "unknown";
+		expect(standaloneDeliverableUrl(base, "I100")).toBe(`${base}?standalone=1&issueId=I100`);
+	} finally {
+		delete document.documentElement.dataset.skin;
+	}
 });

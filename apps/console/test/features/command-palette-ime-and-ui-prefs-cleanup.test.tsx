@@ -444,8 +444,12 @@ describe("Console UX Audit Fixes (F-02..F-06, F-08, F-09)", () => {
 			"frame-bridge respect system dark",
 		() => {
 		const pairs: Array<[string, string, "light" | "dark", string, string[]]> = [
-			["estuary light", "estuary", "light", "#056957", ["#FBFCFA", "#F4F7F5", "#EDF2EF"]],
-			["estuary dark", "estuary", "dark", "#80C6AF", ["#202627", "#1B2122", "#171C1D"]],
+			["estuary light", "estuary", "light", "#056957", ["#FCFCFC", "#F7F9F8", "#F2F5F3"]],
+			["estuary dark", "estuary", "dark", "#80C6AF", ["#1D1F1F", "#181A1A", "#141717"]],
+			["linen light", "linen", "light", "#0B6956", ["#FCFBF7", "#F7F5F0", "#F2EFE9"]],
+			["linen dark", "linen", "dark", "#85C8B1", ["#1C1B19", "#181715", "#151413"]],
+			["slate light", "slate", "light", "#096856", ["#FFFFFF", "#F8F9FA", "#F3F4F6"]],
+			["slate dark", "slate", "dark", "#82C7B0", ["#1A1B1E", "#16171A", "#131416"]],
 			["iris light", "iris", "light", "#3A51AE", ["#FCFCFD", "#F5F6F9", "#EFF1F6"]],
 			["iris dark", "iris", "dark", "#9EB1EC", ["#202530", "#1B202A", "#171A21"]],
 		];
@@ -482,6 +486,20 @@ describe("Console UX Audit Fixes (F-02..F-06, F-08, F-09)", () => {
 					.trim()
 					.toUpperCase(),
 			).toBe("#80C6AF");
+			document.documentElement.dataset.skin = "linen";
+			expect(
+				getComputedStyle(document.documentElement)
+					.getPropertyValue("--accent")
+					.trim()
+					.toUpperCase(),
+			).toBe("#85C8B1");
+			document.documentElement.dataset.skin = "slate";
+			expect(
+				getComputedStyle(document.documentElement)
+					.getPropertyValue("--accent")
+					.trim()
+					.toUpperCase(),
+			).toBe("#82C7B0");
 			document.documentElement.dataset.skin = "iris";
 			expect(
 				getComputedStyle(document.documentElement)
