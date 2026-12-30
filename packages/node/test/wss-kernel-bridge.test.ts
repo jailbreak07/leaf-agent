@@ -55,16 +55,18 @@ async function startRealStack(opts: { env?: NodeJS.ProcessEnv; nodeTokens?: Reco
   const tracesDir = path.join(tmpDir, 'traces');
   const socketPath = path.join(tmpDir, 'kernel.sock');
 
+  const kernelEnv = opts.env ?? {};
   const db = openKernelDb(dbPath);
   const kernel = new KernelServer(db, {
     socketPath,
     groupCommitMs: 1,
     walCheckpointIntervalMs: 0,
     idleSweepIntervalMs: 0,
+    env: kernelEnv,
   });
   await kernel.start();
 
-  const kernelClient = new KernelClient(socketPath);
+  const kernelClient = new KernelClient(socketPath, { env: kernelEnv });
   await kernelClient.connect();
 
   const gateway = new GatewayServer({
@@ -125,10 +127,11 @@ async function startRealKernelEnv(): Promise<RealKernelEnv> {
     groupCommitMs: 1,
     walCheckpointIntervalMs: 0,
     idleSweepIntervalMs: 0,
+    env: {},
   });
   await kernel.start();
 
-  const kernelClient = new KernelClient(socketPath);
+  const kernelClient = new KernelClient(socketPath, { env: {} });
   await kernelClient.connect();
 
   return {

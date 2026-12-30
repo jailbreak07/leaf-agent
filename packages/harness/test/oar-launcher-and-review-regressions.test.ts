@@ -11,6 +11,7 @@ import { afterEach, describe, it } from 'node:test';
 import {
   isZombieState,
   readProcessIdentity,
+  scrubLiveLeafEnv,
   type ProcessEnvelopeOptions,
 } from '../../platform/src/index.ts';
 import {
@@ -65,7 +66,7 @@ describe('OAR external bridge & launcher adversarial review regressions ([B1]-[B
         import { createLauncherControlDir } from ${JSON.stringify(moduleUrl.href)};
         await createLauncherControlDir({ spec: { targetBin: process.execPath, prefixArgs: [], cwd: process.cwd() } });
         process.kill(process.pid, 'SIGKILL');
-      `], { env: { ...process.env, TMPDIR: dir, TEMP: dir, TMP: dir }, timeout: 15_000, encoding: 'utf8' });
+      `], { env: { ...scrubLiveLeafEnv(process.env), TMPDIR: dir, TEMP: dir, TMP: dir }, timeout: 15_000, encoding: 'utf8' });
       assert.ifError(crashed.error);
       if (process.platform !== 'win32') assert.equal(crashed.signal, 'SIGKILL', crashed.stderr);
       const names = (await fsp.readdir(dir)).filter(name => name.startsWith('leaf-oar-ctrl-'));
@@ -589,7 +590,7 @@ rl.on('line', (line) => {
                 session(installation, sessionOpts) {
                   const cmd = String(installation.command);
                   const overlay = (sessionOpts.env ?? {}) as Record<string, string | null>;
-                  const childEnv: NodeJS.ProcessEnv = { ...process.env };
+                  const childEnv: NodeJS.ProcessEnv = scrubLiveLeafEnv(process.env);
                   for (const [k, v] of Object.entries(overlay)) {
                     if (v === null) delete childEnv[k];
                     else childEnv[k] = v;
@@ -699,7 +700,7 @@ process.exit(0);
           const proc = spawn(ctrl.shimPath, [], {
             cwd: dir,
             env: {
-              ...process.env,
+              ...scrubLiveLeafEnv(process.env),
               [LEAF_OAR_ENVELOPE_SPEC_ENV]: ctrl.specPath,
               [LEAF_OAR_NODE_BIN_ENV]: process.execPath,
               [LEAF_OAR_LAUNCHER_PATH_ENV]: resolveEnvelopeLauncherPath(),
@@ -1072,7 +1073,7 @@ function isPidAlive(pid: number): boolean {
 }
 
 function applyTombstoneOverlay(overlay: Record<string, string | null>): NodeJS.ProcessEnv {
-  const childEnv: NodeJS.ProcessEnv = { ...process.env };
+  const childEnv: NodeJS.ProcessEnv = scrubLiveLeafEnv(process.env);
   for (const [k, v] of Object.entries(overlay)) {
     if (v === null) delete childEnv[k];
     else childEnv[k] = v;
@@ -1911,7 +1912,7 @@ describe('sibling-Node ABI pairing, Windows ProcessEnvelope LocalProcessSpawner,
       execFileSync(ctrl.shimPath, [], {
         cwd: tmp,
         env: {
-          ...process.env,
+          ...scrubLiveLeafEnv(process.env),
           [LEAF_OAR_ENVELOPE_SPEC_ENV]: ctrl.specPath,
           [LEAF_OAR_NODE_BIN_ENV]: process.execPath,
           [LEAF_OAR_LAUNCHER_PATH_ENV]: ctrl.launcherPath,
@@ -1948,7 +1949,7 @@ describe('sibling-Node ABI pairing, Windows ProcessEnvelope LocalProcessSpawner,
       execFileSync(process.execPath, [tsLauncherPath], {
         cwd: tmp,
         env: {
-          ...process.env,
+          ...scrubLiveLeafEnv(process.env),
           [LEAF_OAR_ENVELOPE_SPEC_ENV]: ctrl.specPath,
         },
         stdio: 'ignore',
@@ -1992,7 +1993,7 @@ describe('sibling-Node ABI pairing, Windows ProcessEnvelope LocalProcessSpawner,
       ['-e', 'console.log("ready"); setInterval(() => {}, 30000);'],
       {
         detached: true,
-        env: { ...process.env, LEAF_ENVELOPE_ID: envId },
+        env: { ...scrubLiveLeafEnv(process.env), LEAF_ENVELOPE_ID: envId },
         stdio: ['ignore', 'pipe', 'ignore'],
       },
     );
@@ -2100,7 +2101,7 @@ describe('sibling-Node ABI pairing, Windows ProcessEnvelope LocalProcessSpawner,
       try {
         const proc = spawn(process.execPath, [ctrl.launcherPath], {
           cwd: tmp,
-          env: { ...process.env, [LEAF_OAR_ENVELOPE_SPEC_ENV]: ctrl.specPath },
+          env: { ...scrubLiveLeafEnv(process.env), [LEAF_OAR_ENVELOPE_SPEC_ENV]: ctrl.specPath },
           stdio: 'ignore',
         });
         try {

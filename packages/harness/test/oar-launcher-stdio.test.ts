@@ -7,6 +7,7 @@ import { finished } from 'node:stream/promises';
 import { describe, it } from 'node:test';
 import os from 'node:os';
 import path from 'node:path';
+import { scrubLiveLeafEnv } from '../../platform/src/index.ts';
 import * as runtime from '../bin/leaf-oar-launcher-runtime.mjs';
 import {
   createLauncherControlDir, readLauncherMetaSync,
@@ -160,7 +161,7 @@ it('scans /proc only once when the launcher child exits without descendants', as
     const scans = execFileSync(process.execPath, [
       '--import', 'data:text/javascript,' + encodeURIComponent(probe), ctrl.launcherPath,
     ], {
-      env: { ...process.env, [LEAF_OAR_ENVELOPE_SPEC_ENV]: ctrl.specPath },
+      env: { ...scrubLiveLeafEnv(process.env), [LEAF_OAR_ENVELOPE_SPEC_ENV]: ctrl.specPath },
       encoding: 'utf8',
       timeout: 10_000,
     });

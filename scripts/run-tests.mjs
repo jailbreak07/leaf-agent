@@ -1039,7 +1039,9 @@ export function planWeightedCoreShards(shardableFiles, nShards, repoRoot = REPO_
 const ISOLATED_BENCH_TEST_FILES = [
   'packages/kernel/test/async-diagnostics-and-telemetry.test.ts',
   'packages/kernel/test/cache-and-worker-signal.test.ts',
+  'packages/kernel/test/friction-digest.test.ts',
   'packages/kernel/test/history-vault-and-deliverables-sync.test.ts',
+  'packages/kernel/test/retention-and-cas-gc.test.ts',
   'packages/kernel/test/search-fts5-and-graph.test.ts',
   'packages/store/test/search-graph-and-temporal.test.ts',
   'packages/store/test/search-vector-hybrid.test.ts',
@@ -1819,7 +1821,10 @@ function runNodeTestTargets(nodeTargets, extraFlags = []) {
   if (hasNoTestIsolationArg(extraFlags)) {
     env.NODE_TEST_CONTEXT = '1';
   }
-  const isolated = new Set(ISOLATED_BENCH_TEST_FILES);
+  const isolated = new Set([
+    ...ISOLATED_BENCH_TEST_FILES,
+    'packages/kernel/test/schema-db.test.ts',
+  ]);
   const isolatedTargets = nodeTargets.filter((target) => isolated.has(normalizeRelPosix(target)));
   const regularTargets = nodeTargets.filter((target) => !isolated.has(normalizeRelPosix(target)));
   const run = (targets, forcedConcurrency = null) => {
