@@ -1135,3 +1135,55 @@ test('repeated workspace resets discard live and RetentionGc spend history acros
     return (await response.json() as { lifetimeSpentCents: number }).lifetimeSpentCents;
   })()), 0);
 });
+
+test('GET /api/workspace/export?format=markdown redacts credentials, emits target-actor anchors, excludes timers, and includes issue discussions', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-gw-md-export-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stripeKey = ['sk', 'live', '9876543210fedcba98765432'].join('_');
+  const githubKey = ['ghp', 'abcdef1234567890abcd'].join('_');
+
+  const stack = await startGatewayStack({
+    dir,
+    createWorkDir: true,
+    seed: (db, paths) => {
+      db.raw.prepare("INSERT INTO actors(id,kind,name,work_dir,updated_at) VALUES ('root','root','Leaf',?,1)").run(paths.workDir);
+      db.raw.prepare("INSERT INTO issues(id,num,title,body,status,created_at,updated_at) VALUES ('I1',1,?,?,'doing',100,100)")
+        .run(`Secret ${stripeKey}`, `Body with ${githubKey}`);
+      const ins = db.raw.prepare(
+        `INSERT INTO inbox(target_actor_id,sender_id,kind,ref_id,payload,deliver_at,created_at) VALUES (?,?,?,?,?,?,?)`,
+      );
+      ins.run('root', 'user', 'user_message', null, JSON.stringify({ text: `Hello ${stripeKey}` }), 10, 10);
+      ins.run('root', 'root', 'timer', null, JSON.stringify({ text: 'internal-gw-timer' }), 15, 15);
+      ins.run('user', 'root', 'message', null, JSON.stringify({ text: 'Ack from root' }), 20, 20);
+      ins.run('user', 'root', 'issue.request', 'I1', JSON.stringify({ text: `Confirm ${githubKey}` }), 30, 30);
+      ins.run('root', 'user', 'issue.comment', 'I1', JSON.stringify({ text: 'Looks good' }), 40, 40);
+    },
+    gatewayOptions: { requireAuth: false },
+    kernelOptions: { idleSweepIntervalMs: 0 },
+  });
+  t.after(() => stack.cleanup());
+
+  const fullRes = await fetch(`${stack.baseUrl}/api/workspace/export?format=markdown`);
+  assert.equal(fullRes.status, 200);
+  const fullMd = await fullRes.text();
+  assert.match(fullMd, /\[inbox:root:1\]/);
+  assert.match(fullMd, /\[inbox:user:3\]/);
+  assert.match(fullMd, /\[inbox:user:4\]/);
+  assert.match(fullMd, /\[inbox:root:5\]/);
+  assert.doesNotMatch(fullMd, /internal-gw-timer/);
+  assert.match(fullMd, /Confirm \[REDACTED\]/);
+  assert.match(fullMd, /Looks good/);
+  assert.equal(fullMd.includes(stripeKey), false);
+  assert.equal(fullMd.includes(githubKey), false);
+
+  const issueRes = await fetch(`${stack.baseUrl}/api/workspace/export?format=markdown&issue=I1`);
+  assert.equal(issueRes.status, 200);
+  const issueMd = await issueRes.text();
+  assert.match(issueMd, /^## I1 · Secret \[REDACTED\]$/m);
+  assert.match(issueMd, /\[inbox:user:4\]/);
+  assert.match(issueMd, /\[inbox:root:5\]/);
+  assert.match(issueMd, /Confirm \[REDACTED\]/);
+  assert.match(issueMd, /Looks good/);
+  assert.equal(issueMd.includes(stripeKey), false);
+  assert.equal(issueMd.includes(githubKey), false);
+});
