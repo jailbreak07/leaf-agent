@@ -77,6 +77,12 @@ export interface RoUserInboxMetrics {
   oldestPendingUserMsgAgeMs: number;
 }
 
+export interface RoLatestInboundRoute {
+  channel: string;
+  conversationId: string | null;
+  seq: number;
+}
+
 export interface RoSyncPayload {
   seq: number;
   hasMore: boolean;
@@ -1153,6 +1159,8 @@ export class AgentsReadOnlyQueries {
   private readonly stmtPendingUserInbox: StatementSync;
   private readonly stmtUserInboxMetrics: StatementSync;
   private readonly stmtLatestInboundByPrefix: StatementSync;
+  private readonly stmtLatestInboundImGlobal: StatementSync;
+  private readonly stmtLatestInboundImByRef: StatementSync;
 
   constructor(ctx: ReadOnlyStoreContext) {
     this.ctx = ctx;
@@ -1195,8 +1203,25 @@ export class AgentsReadOnlyQueries {
        WHERE ${pendingOutbound}`,
     );
     const inboxIndexNames = getTableIndexes(ctx.db, 'inbox');
+    const hasSenderCreatedIndex = inboxIndexNames.has('idx_inbox_sender_created_seq_desc');
     this.stmtLatestInboundByPrefix = prepareInboxQuery(ctx.db,
-      buildLatestInboundByPrefixSql(inboxIndexNames.has('idx_inbox_sender_created_seq_desc')),
+      buildLatestInboundByPrefixSql(hasSenderCreatedIndex),
+    );
+    this.stmtLatestInboundImGlobal = prepareInboxQuery(
+      ctx.db,
+      `SELECT seq, sender_id, payload
+       FROM inbox${hasSenderCreatedIndex ? ' INDEXED BY idx_inbox_sender_created_seq_desc' : ''}
+       WHERE sender_id >= 'im:' AND sender_id < 'im;' AND (? IS NULL OR seq <= ?)
+       ORDER BY seq DESC
+       LIMIT 16`,
+    );
+    this.stmtLatestInboundImByRef = prepareInboxQuery(
+      ctx.db,
+      `SELECT seq, sender_id, payload
+       FROM inbox
+       WHERE ref_id = ? AND sender_id >= 'im:' AND sender_id < 'im;' AND (? IS NULL OR seq <= ?)
+       ORDER BY seq DESC
+       LIMIT 16`,
     );
   }
 
@@ -1519,6 +1544,51 @@ export class AgentsReadOnlyQueries {
     }
     if (typeof payload.chat_id === 'string' && payload.chat_id.trim()) {
       return payload.chat_id.trim();
+    }
+    return null;
+  }
+
+  getLatestInboundRoute(opts?: {
+    refId?: string | null;
+    maxSeq?: number | null;
+    allowedChannels?: readonly string[] | ReadonlySet<string>;
+  }): RoLatestInboundRoute | null {
+    const cleanRef = typeof opts?.refId === 'string' && opts.refId.trim() ? opts.refId.trim() : null;
+    const maxSeq =
+      typeof opts?.maxSeq === 'number' && Number.isFinite(opts.maxSeq) && opts.maxSeq > 0
+        ? Math.floor(opts.maxSeq)
+        : null;
+    const allowed = opts?.allowedChannels
+      ? opts.allowedChannels instanceof Set
+        ? opts.allowedChannels
+        : new Set(opts.allowedChannels)
+      : null;
+
+    const rows = (
+      cleanRef
+        ? this.stmtLatestInboundImByRef.all(cleanRef, maxSeq, maxSeq)
+        : this.stmtLatestInboundImGlobal.all(maxSeq, maxSeq)
+    ) as Array<{ seq: number; sender_id: string; payload: string }>;
+
+    for (const row of rows) {
+      const parsed = safeParseJsonOrEmpty(row.payload);
+      const payload =
+        parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : {};
+      let channel = typeof payload.channel === 'string' ? payload.channel.trim() : '';
+      if (!channel && typeof row.sender_id === 'string' && row.sender_id.startsWith('im:')) {
+        const parts = row.sender_id.split(':');
+        channel = (parts.length >= 4 ? parts[2] : parts[1])?.trim() ?? '';
+      }
+      if (!channel) continue;
+      if (allowed && !allowed.has(channel)) continue;
+      const conversationId =
+        (typeof payload.conversationId === 'string' && payload.conversationId.trim()) ||
+        (typeof payload.chatId === 'string' && payload.chatId.trim()) ||
+        (typeof payload.chat_id === 'string' && payload.chat_id.trim()) ||
+        null;
+      return { channel, conversationId, seq: Number(row.seq) };
     }
     return null;
   }

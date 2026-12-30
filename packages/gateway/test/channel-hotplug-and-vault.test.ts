@@ -565,4 +565,174 @@ describe('Gateway channel-agnostic hot-plug API & lifecycle', () => {
       await stack.cleanup();
     }
   });
+
+  it('re-mounts and restarts the previous working adapter when hot-reload start() fails, and preserves pairing sessions across transient configureChannel errors', async () => {
+    let startAttempts = 0;
+    let pairingConfigureFailures = 1;
+    let upstreamPollCalls = 0;
+
+    const flakyPlugin: BuiltinChannelPlugin<{ token?: string; failStart?: boolean }> = {
+      manifest: {
+        id: 'flakyim',
+        version: '1.0.0',
+        name: 'Flaky IM',
+        kind: 'channel',
+        configFields: [
+          { key: 'accountId', label: 'Account', kind: 'text', required: true },
+          { key: 'token', label: 'Token', kind: 'secret', required: true },
+        ],
+        capabilities: {
+          selfServiceConfig: true,
+          deviceSetup: true,
+          defaultSelfServiceInboundMode: 'ws',
+        },
+      },
+      async validateConfig(cfg) {
+        if (cfg.token === 'pair-tok' && pairingConfigureFailures > 0) {
+          pairingConfigureFailures -= 1;
+          return { ok: false, status: 502, code: 'TRANSIENT_UPSTREAM', error: 'Transient validation outage' };
+        }
+        return { ok: true, normalizedConfig: { ...cfg } };
+      },
+      pairingProvider(ctx) {
+        const sessions = new Map<string, { authorizedConfig?: Record<string, unknown> }>();
+        return {
+          async beginPairing() {
+            const sessionId = 'flaky-pair-session-1';
+            sessions.set(sessionId, {});
+            return {
+              sessionId,
+              channel: 'flakyim',
+              scope: ctx.scope,
+              verificationUri: 'https://example.test/pair',
+              expiresAt: Date.now() + 60_000,
+              intervalMs: 1000,
+            };
+          },
+          async pollPairing(sessionId) {
+            const rec = sessions.get(sessionId);
+            if (!rec) {
+              return { status: 'expired', sessionId, channel: 'flakyim', scope: ctx.scope };
+            }
+            if (!rec.authorizedConfig) {
+              upstreamPollCalls += 1;
+              rec.authorizedConfig = { accountId: 'acct-paired', token: 'pair-tok' };
+            }
+            return {
+              status: 'authorized',
+              sessionId,
+              channel: 'flakyim',
+              scope: ctx.scope,
+              config: { ...rec.authorizedConfig },
+            };
+          },
+          async commitCredentials(sessionId) {
+            sessions.delete(sessionId);
+          },
+        };
+      },
+      setup(ctx) {
+        const cfg = ctx.config;
+        let running = false;
+        const adapter: ImAdapter = {
+          channel: 'flakyim',
+          displayName: 'Flaky IM',
+          async start() {
+            startAttempts += 1;
+            if (cfg.failStart) {
+              throw new Error('simulated start crash');
+            }
+            running = true;
+          },
+          async stop() {
+            running = false;
+          },
+          async send() {
+            return { ok: true, channel: 'flakyim', deliveredAt: Date.now() };
+          },
+          health() {
+            return {
+              channel: 'flakyim',
+              status: running ? 'ready' : 'stopped',
+              detail: `acct:${String(cfg.accountId ?? 'init')}`,
+            };
+          },
+        };
+        ctx.registerChannel(adapter);
+      },
+    };
+
+    const stack = await startGatewayStack({
+      gatewayOptions: {
+        requireAuth: false,
+        plugins: [flakyPlugin],
+      },
+    });
+    try {
+      // 1. Configure a healthy working adapter.
+      const goodSecret = makeFakeSecret('good1');
+      const okRes = await fetch(`${stack.baseUrl}/api/settings/channels/flakyim`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Origin: stack.baseUrl },
+        body: JSON.stringify({ accountId: 'acct-good', token: goodSecret }),
+      });
+      assert.equal(okRes.status, 200);
+      assert.equal(stack.gateway.adapters.get('flakyim')?.health().status, 'ready');
+      assert.equal(stack.gateway.adapters.get('flakyim')?.health().detail, 'acct:acct-good');
+
+      // 2. Hot-reload with a config whose start() throws -> MUST rollback vault AND restore running acct-good adapter!
+      const badRes = await fetch(`${stack.baseUrl}/api/settings/channels/flakyim`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Origin: stack.baseUrl },
+        body: JSON.stringify({ accountId: 'acct-broken', token: makeFakeSecret('broken'), failStart: true }),
+      });
+      assert.equal(badRes.status, 500);
+      assert.equal(stack.gateway.channelVault.getChannel('flakyim')?.config.accountId, 'acct-good');
+      const channelsAfterRollback = await stack.gateway.channelManager.listChannels();
+      const flakyView = channelsAfterRollback.find((c) => c.id === 'flakyim');
+      assert.ok(flakyView);
+      assert.equal(flakyView.enabled, true);
+      assert.equal(flakyView.mounted, true, 'previous working adapter must be re-mounted after rollback');
+      assert.equal(flakyView.health.status, 'ready', 'previous working adapter must be restarted after rollback');
+      assert.equal(flakyView.health.detail, 'acct:acct-good');
+      assert.ok(startAttempts >= 3);
+
+      // 3. Pairing session survives a transient configureChannel failure and succeeds on retry!
+      const beginRes = await fetch(`${stack.baseUrl}/api/settings/channels/flakyim/pairing`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: stack.baseUrl },
+        body: JSON.stringify({ action: 'begin' }),
+      });
+      assert.equal(beginRes.status, 200);
+      const { pairing } = (await beginRes.json()) as { pairing: { sessionId: string } };
+
+      const pollFailRes = await fetch(`${stack.baseUrl}/api/settings/channels/flakyim/pairing`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: stack.baseUrl },
+        body: JSON.stringify({ action: 'poll', sessionId: pairing.sessionId }),
+      });
+      assert.equal(pollFailRes.status, 502);
+
+      const pollRetryRes = await fetch(`${stack.baseUrl}/api/settings/channels/flakyim/pairing`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: stack.baseUrl },
+        body: JSON.stringify({ action: 'poll', sessionId: pairing.sessionId }),
+      });
+      assert.equal(pollRetryRes.status, 200);
+      const pollRetryBody = (await pollRetryRes.json()) as { pairing: { status: string; channel: { health: { detail: string } } } };
+      assert.equal(pollRetryBody.pairing.status, 'authorized');
+      assert.equal(pollRetryBody.pairing.channel.health.detail, 'acct:acct-paired');
+      assert.equal(upstreamPollCalls, 1, 'cached authorized credentials should avoid re-polling upstream');
+
+      // Once committed, re-polling the same session returns 410 expired.
+      const replayRes = await fetch(`${stack.baseUrl}/api/settings/channels/flakyim/pairing`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: stack.baseUrl },
+        body: JSON.stringify({ action: 'poll', sessionId: pairing.sessionId }),
+      });
+      assert.equal(replayRes.status, 410);
+    } finally {
+      await stack.cleanup();
+    }
+  });
 });

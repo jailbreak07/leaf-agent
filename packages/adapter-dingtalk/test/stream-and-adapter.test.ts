@@ -6,12 +6,14 @@ import { describe, it } from 'node:test';
 import {
   ChannelConnectorRegistry,
   ImAdapterRegistry,
+  ImStateStore,
   type ImInboundMessage,
 } from '../../gateway/src/index.ts';
 import {
   DingTalkAdapter,
   DINGTALK_TOPIC_ROBOT,
   extractDingTalkMessageText,
+  formatDingTalkDeliverableRefs,
   splitDingTalkMarkdown,
   type DingTalkWebSocketLike,
 } from '../src/index.ts';
@@ -364,7 +366,7 @@ describe('DingTalk Stream adapter & connector isolation', () => {
     assert.equal(chunks.join(''), `${'a'.repeat(50)}\n${'b'.repeat(50)}`);
   });
 
-  it('serializes CALLBACK frames in FIFO order while ACKing immediately and deduplicates outbound with webhook fallback', async () => {
+  it('serializes CALLBACK frames in FIFO order, ACKs after onInbound commits, and deduplicates outbound with webhook fallback', async () => {
     const fakeSecret = ['dt', 'fifo', 'secret', '02'].join('-');
     const sockets: MockWebSocket[] = [];
     let webhookShouldFail = false;
@@ -455,15 +457,22 @@ describe('DingTalk Stream adapter & connector isolation', () => {
         }),
       });
 
-      // Both CALLBACK frames are ACKed synchronously before callback #1 completes.
-      assert.equal(ws.sent.length, 2);
-      assert.deepEqual(
-        ws.sent.map((raw) => (JSON.parse(raw) as { headers: { messageId: string } }).headers.messageId),
-        ['cb-fifo-1', 'cb-fifo-2'],
-      );
+      // CALLBACK frames must NOT be ACKed before onInbound commits.
+      assert.equal(ws.sent.length, 0);
 
       await new Promise((resolve) => setTimeout(resolve, 70));
       assert.deepEqual(deliveredOrder, ['fifo-1', 'fifo-2']);
+      assert.equal(ws.sent.length, 2);
+      assert.deepEqual(
+        ws.sent.map((raw) => {
+          const parsed = JSON.parse(raw) as { code: number; headers: { messageId: string } };
+          return [parsed.headers.messageId, parsed.code];
+        }),
+        [
+          ['cb-fifo-1', 200],
+          ['cb-fifo-2', 200],
+        ],
+      );
 
       // Outbound reply prefers sessionWebhook and deduplicates repeated idempotencyKey.
       const r1 = await adapter.send({
@@ -499,6 +508,374 @@ describe('DingTalk Stream adapter & connector isolation', () => {
       assert.equal(dmCalls, 1);
     } finally {
       await adapter.stop();
+    }
+  });
+
+  it('downloads inbound picture/file media into attachments, uploads outbound image/file attachments even on empty text, and formats deliverable refs', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-dt-media-'));
+    const attachmentsDir = path.join(tmpDir, 'attachments');
+    const uploadsDir = path.join(tmpDir, 'uploads');
+    fs.mkdirSync(uploadsDir, { recursive: true });
+    const fakeSecret = ['dt', 'media', 'secret', '03'].join('-');
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n', 'utf8');
+    const outChartPath = path.join(uploadsDir, 'chart.png');
+    const outSpecPath = path.join(uploadsDir, 'spec.pdf');
+    fs.writeFileSync(outChartPath, pngBytes);
+    fs.writeFileSync(outSpecPath, pdfBytes);
+
+    const sockets: MockWebSocket[] = [];
+    const dmCalls: Array<Record<string, unknown>> = [];
+    const uploadCalls: Array<{ url: string; type: string }> = [];
+
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/v1.0/gateway/connections/open')) {
+        return new Response(
+          JSON.stringify({ endpoint: 'wss://wss-open-connection.dingtalk.com/connect', ticket: 'ticket-media' }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/v1.0/oauth2/accessToken')) {
+        return new Response(JSON.stringify({ accessToken: 'dt-media-tok', expireIn: 7200 }), { status: 200 });
+      }
+      if (url.endsWith('/v1.0/robot/messageFiles/download')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { downloadCode?: string };
+        return new Response(
+          JSON.stringify({ downloadUrl: `https://files.dingtalk.com/dl/${encodeURIComponent(body.downloadCode ?? '')}` }),
+          { status: 200 },
+        );
+      }
+      if (url === 'https://files.dingtalk.com/dl/dl-pic-1') {
+        return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } });
+      }
+      if (url === 'https://files.dingtalk.com/dl/dl-file-1') {
+        return new Response(pdfBytes, { status: 200, headers: { 'content-type': 'application/pdf' } });
+      }
+      if (url.includes('/media/upload?')) {
+        const parsed = new URL(url);
+        const type = parsed.searchParams.get('type') ?? '';
+        uploadCalls.push({ url, type });
+        return new Response(JSON.stringify({ errcode: 0, errmsg: 'ok', media_id: `@media_${type}_${uploadCalls.length}` }), {
+          status: 200,
+        });
+      }
+      if (url.endsWith('/v1.0/robot/oToMessages/batchSend')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        dmCalls.push(body);
+        return new Response(JSON.stringify({ processQueryKey: `pqk-media-${dmCalls.length}` }), { status: 200 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const inboundMessages: ImInboundMessage[] = [];
+    const adapter = new DingTalkAdapter({
+      clientId: 'ding_media_01',
+      clientSecret: fakeSecret,
+      ownerStaffId: 'staff-media-1',
+      dataDir: tmpDir,
+      attachmentsDir,
+      uploadRoots: [uploadsDir],
+      consoleBaseUrl: 'https://console.example.test',
+      fetchImpl,
+      webSocketFactory: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        setTimeout(() => ws.open(), 2);
+        return ws;
+      },
+    });
+
+    try {
+      await adapter.start({
+        onInbound: async (msg) => {
+          inboundMessages.push(msg);
+          return { inboxSeq: inboundMessages.length, syncSeq: inboundMessages.length };
+        },
+        resolveRoute: async () => ({ targetActorId: 'root', readUrgency: 'now' }),
+      });
+      await flushMicrotasks();
+
+      const ws = sockets[0]!;
+      ws.deliver({
+        type: 'CALLBACK',
+        headers: { topic: DINGTALK_TOPIC_ROBOT, messageId: 'cb-pic-1' },
+        data: JSON.stringify({
+          msgId: 'msg-pic-1',
+          msgtype: 'picture',
+          conversationType: '1',
+          conversationId: 'cid-media-dm',
+          senderStaffId: 'staff-media-1',
+          content: { downloadCode: 'dl-pic-1' },
+        }),
+      });
+      ws.deliver({
+        type: 'CALLBACK',
+        headers: { topic: DINGTALK_TOPIC_ROBOT, messageId: 'cb-file-1' },
+        data: JSON.stringify({
+          msgId: 'msg-file-1',
+          msgtype: 'file',
+          conversationType: '1',
+          conversationId: 'cid-media-dm',
+          senderStaffId: 'staff-media-1',
+          content: { downloadCode: 'dl-file-1', fileName: 'spec.pdf' },
+        }),
+      });
+      await flushMicrotasks(12);
+
+      assert.equal(inboundMessages.length, 2);
+      const picAtt = inboundMessages[0]?.attachments?.[0];
+      assert.ok(picAtt, 'inbound picture must populate attachments');
+      assert.equal(picAtt.kind, 'image');
+      assert.equal(picAtt.mime, 'image/png');
+      assert.ok(picAtt.localPath && fs.existsSync(picAtt.localPath));
+      assert.deepEqual(fs.readFileSync(picAtt.localPath!), pngBytes);
+
+      const fileAtt = inboundMessages[1]?.attachments?.[0];
+      assert.ok(fileAtt, 'inbound file must populate attachments');
+      assert.equal(fileAtt.kind, 'file');
+      assert.equal(fileAtt.name, 'spec.pdf');
+      assert.equal(fileAtt.mime, 'application/pdf');
+      assert.ok(fileAtt.localPath && fs.existsSync(fileAtt.localPath));
+      assert.deepEqual(fs.readFileSync(fileAtt.localPath!), pdfBytes);
+
+      // Outbound attachment-only message (empty text) MUST upload and send, never return { ok: true } with 0 HTTP calls.
+      const imgReceipt = await adapter.send({
+        channel: 'dingtalk',
+        conversationId: 'cid-media-dm',
+        text: '',
+        attachments: [{ kind: 'image', name: 'chart.png', localPath: outChartPath }],
+        idempotencyKey: 'idem-att-only-1',
+      });
+      assert.equal(imgReceipt.ok, true);
+      assert.equal(uploadCalls.length, 1);
+      assert.equal(uploadCalls[0]?.type, 'image');
+      assert.equal(dmCalls.length, 1);
+      assert.equal(dmCalls[0]?.msgKey, 'sampleImageMsg');
+      assert.deepEqual(JSON.parse(String(dmCalls[0]?.msgParam)), { photoURL: '@media_image_1' });
+
+      // Outbound file attachment uploads as type=file and sends sampleFile.
+      const fileReceipt = await adapter.send({
+        channel: 'dingtalk',
+        conversationId: 'cid-media-dm',
+        text: '附上文档',
+        attachments: [{ kind: 'file', name: 'spec.pdf', localPath: outSpecPath }],
+        idempotencyKey: 'idem-att-file-1',
+      });
+      assert.equal(fileReceipt.ok, true);
+      assert.equal(uploadCalls.length, 2);
+      assert.equal(uploadCalls[1]?.type, 'file');
+      assert.equal(dmCalls.length, 3);
+      assert.equal(dmCalls[2]?.msgKey, 'sampleFile');
+      assert.deepEqual(JSON.parse(String(dmCalls[2]?.msgParam)), {
+        mediaId: '@media_file_2',
+        fileName: 'spec.pdf',
+        fileType: 'pdf',
+      });
+
+      // Deliverable wiki-embeds are formatted cleanly instead of leaking raw ![[deliverables/...]] syntax.
+      assert.equal(
+        formatDingTalkDeliverableRefs('见 ![[deliverables/I42/report.html|上线报告]]', 'https://console.example.test'),
+        '见 [上线报告](https://console.example.test/api/deliverables/deliverables%2FI42%2Freport.html/1/page?standalone=1&issueId=I42)',
+      );
+      assert.equal(
+        formatDingTalkDeliverableRefs('见 ![[deliverables/I42/report.html|上线报告]]'),
+        '见 📄 上线报告 (`deliverables/I42/report.html`)',
+      );
+    } finally {
+      await adapter.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('refreshes cached accessToken automatically on HTTP 401, rolls back dedup and emits error ACK when onInbound throws, and persists knownGroupIds across restart', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-dt-rel-'));
+    const stateDbPath = path.join(tmpDir, 'gateway-im-state.db');
+    const fakeSecret = ['dt', 'rel', 'secret', '04'].join('-');
+    let tokenCounter = 0;
+    let revokedToken = '';
+    const dmCalls: Array<{ token: string; body: Record<string, unknown> }> = [];
+    const groupCalls: Array<{ token: string; body: Record<string, unknown> }> = [];
+    const sockets: MockWebSocket[] = [];
+
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      const token = headers.get('x-acs-dingtalk-access-token') ?? '';
+      if (url.endsWith('/v1.0/gateway/connections/open')) {
+        return new Response(
+          JSON.stringify({ endpoint: 'wss://wss-open-connection.dingtalk.com/connect', ticket: 'ticket-rel' }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/v1.0/oauth2/accessToken')) {
+        tokenCounter += 1;
+        return new Response(JSON.stringify({ accessToken: `dt-rel-tok-${tokenCounter}`, expireIn: 7200 }), {
+          status: 200,
+        });
+      }
+      if (url.endsWith('/v1.0/robot/oToMessages/batchSend')) {
+        if (revokedToken && token === revokedToken) {
+          return new Response(JSON.stringify({ code: 'InvalidAuthentication', message: 'token expired' }), {
+            status: 401,
+          });
+        }
+        dmCalls.push({ token, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> });
+        return new Response(JSON.stringify({ processQueryKey: `pqk-dm-${dmCalls.length}` }), { status: 200 });
+      }
+      if (url.endsWith('/v1.0/robot/groupMessages/send')) {
+        if (revokedToken && token === revokedToken) {
+          return new Response(JSON.stringify({ code: 'InvalidAuthentication', message: 'token expired' }), {
+            status: 401,
+          });
+        }
+        groupCalls.push({ token, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> });
+        return new Response(JSON.stringify({ processQueryKey: `pqk-grp-${groupCalls.length}` }), { status: 200 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const store1 = new ImStateStore(stateDbPath);
+    const delivered: string[] = [];
+    let shouldFailInbound = true;
+
+    const adapter1 = new DingTalkAdapter({
+      clientId: 'ding_rel_01',
+      clientSecret: fakeSecret,
+      ownerStaffId: 'staff-rel-1',
+      stateStore: store1,
+      fetchImpl,
+      webSocketFactory: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        setTimeout(() => ws.open(), 2);
+        return ws;
+      },
+    });
+
+    try {
+      // 1. Prime cached token, then revoke it upstream -> HTTP 401 must refresh token and retry transparently!
+      const firstSend = await adapter1.send({
+        channel: 'dingtalk',
+        conversationId: 'staff:staff-rel-1',
+        text: 'hello 1',
+      });
+      assert.equal(firstSend.ok, true);
+      assert.equal(tokenCounter, 1);
+      assert.equal(dmCalls[0]?.token, 'dt-rel-tok-1');
+
+      revokedToken = 'dt-rel-tok-1';
+      const secondSend = await adapter1.send({
+        channel: 'dingtalk',
+        conversationId: 'staff:staff-rel-1',
+        text: 'hello 2 after 401',
+      });
+      assert.equal(secondSend.ok, true, 'HTTP 401 must invalidate cached token, refresh, and succeed');
+      assert.equal(tokenCounter, 2);
+      assert.equal(dmCalls[1]?.token, 'dt-rel-tok-2');
+
+      // 2. Transient onInbound failure must emit code=500 (not 200) and roll back SQLite dedup so redelivery succeeds!
+      await adapter1.start({
+        onInbound: async (msg) => {
+          if (shouldFailInbound) {
+            throw new Error('kernel_temporarily_unavailable');
+          }
+          delivered.push(msg.externalMessageId);
+          return { inboxSeq: delivered.length, syncSeq: delivered.length };
+        },
+        resolveRoute: async () => ({ targetActorId: 'root', readUrgency: 'now' }),
+      });
+      await flushMicrotasks();
+
+      const ws = sockets[0]!;
+      const retryablePayload = JSON.stringify({
+        msgId: 'msg-transient-1',
+        msgtype: 'text',
+        conversationType: '1',
+        conversationId: 'cid-rel-dm',
+        senderStaffId: 'staff-rel-1',
+        text: { content: 'important task' },
+      });
+      ws.deliver({
+        type: 'CALLBACK',
+        headers: { topic: DINGTALK_TOPIC_ROBOT, messageId: 'cb-transient-1' },
+        data: retryablePayload,
+      });
+      await flushMicrotasks(8);
+      assert.equal(delivered.length, 0);
+      assert.equal(ws.sent.length, 1);
+      assert.equal((JSON.parse(ws.sent[0]!) as { code: number }).code, 500);
+
+      // Now kernel recovers and DingTalk redelivers the same msgId -> must be accepted!
+      shouldFailInbound = false;
+      ws.deliver({
+        type: 'CALLBACK',
+        headers: { topic: DINGTALK_TOPIC_ROBOT, messageId: 'cb-transient-1-retry' },
+        data: retryablePayload,
+      });
+      await flushMicrotasks(8);
+      assert.deepEqual(delivered, ['msg-transient-1']);
+      assert.equal(ws.sent.length, 2);
+      assert.equal((JSON.parse(ws.sent[1]!) as { code: number }).code, 200);
+
+      // Subsequent duplicate after commit is deduplicated cleanly.
+      ws.deliver({
+        type: 'CALLBACK',
+        headers: { topic: DINGTALK_TOPIC_ROBOT, messageId: 'cb-transient-1-dup' },
+        data: retryablePayload,
+      });
+      await flushMicrotasks(6);
+      assert.deepEqual(delivered, ['msg-transient-1']);
+
+      // 3. Receive a group message, restart adapter with fresh instance backed by the same SQLite DB ->
+      //    reply to that group conversationId MUST still route to groupMessages/send, never private DM!
+      ws.deliver({
+        type: 'CALLBACK',
+        headers: { topic: DINGTALK_TOPIC_ROBOT, messageId: 'cb-grp-persist-1' },
+        data: JSON.stringify({
+          msgId: 'msg-grp-persist-1',
+          msgtype: 'text',
+          conversationType: '2',
+          conversationId: 'cid-group-999',
+          senderStaffId: 'staff-rel-1',
+          isInAtList: true,
+          text: { content: 'group question' },
+        }),
+      });
+      await flushMicrotasks(8);
+      assert.equal(adapter1.isKnownGroupConversationId('cid-group-999'), true);
+
+      await adapter1.stop();
+      store1.close();
+
+      const store2 = new ImStateStore(stateDbPath);
+      const adapter2 = new DingTalkAdapter({
+        clientId: 'ding_rel_01',
+        clientSecret: fakeSecret,
+        ownerStaffId: 'staff-rel-1',
+        stateStore: store2,
+        fetchImpl,
+      });
+      try {
+        assert.equal(adapter2.isKnownGroupConversationId('cid-group-999'), true);
+        const dmCountBefore = dmCalls.length;
+        const grpReply = await adapter2.send({
+          channel: 'dingtalk',
+          conversationId: 'cid-group-999',
+          text: 'group reply after restart',
+        });
+        assert.equal(grpReply.ok, true);
+        assert.equal(groupCalls.length, 1);
+        assert.equal(groupCalls[0]?.body.openConversationId, 'cid-group-999');
+        assert.equal(dmCalls.length, dmCountBefore, 'group reply after restart must never leak into private DM');
+      } finally {
+        await adapter2.stop();
+        store2.close();
+      }
+    } finally {
+      await adapter1.stop();
+      if (!store1.isClosed()) store1.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

@@ -168,6 +168,18 @@ function extractOutboundText(row: PendingUserInboxRow, hasAttachments: boolean):
   return serialized === '{}' ? `[${row.kind}]` : serialized;
 }
 
+function formatIssueRequestOutboundText(row: PendingUserInboxRow, body: string): string {
+  const p = row.payload;
+  const issueId = nonEmptyString(p.issueId) ?? nonEmptyString(row.refId);
+  const requestRef = nonEmptyString(p.requestRef);
+  const cleanBody = body.trim();
+  if (!issueId) return cleanBody || '[待回复请求]';
+  const refBadge = requestRef ? ` (${requestRef})` : '';
+  const header = `**待回复 [[${issueId}]]${refBadge}**`;
+  const replyHint = `> 回复时带上 \`[[${issueId}]]\` 可直接关联到该工单。`;
+  return cleanBody ? `${header}\n\n${cleanBody}\n\n${replyHint}` : `${header}\n\n${replyHint}`;
+}
+
 function parseAlertSeverity(raw: unknown): SystemAlertSeverity {
   return raw === 'info' || raw === 'warning' || raw === 'error' || raw === 'critical' ? raw : 'error';
 }
@@ -559,12 +571,46 @@ export class OutboundDispatcher {
   private resolveTargetChannel(row: PendingUserInboxRow): string {
     const fromPayload = nonEmptyString(row.payload.channel);
     if (fromPayload) return fromPayload;
-    if (this.channel && this.getAdapter(this.channel)) return this.channel;
-    if (!this.explicitChannel) {
-      const all = this.listAdapters();
-      if (all.length > 0) return all[0]!.channel;
+    if (this.explicitChannel && this.channel && this.getAdapter(this.channel)) return this.channel;
+
+    const all = this.listAdapters();
+    if (all.length > 1) {
+      const registered = new Set(all.map((a) => a.channel));
+      const issueId = nonEmptyString(row.refId) ?? nonEmptyString(row.payload.issueId);
+      const getLatestRoute =
+        typeof this.store.getLatestInboundRoute === 'function'
+          ? (opts: { refId?: string | null; maxSeq?: number | null; allowedChannels?: ReadonlySet<string> }) =>
+              this.store.getLatestInboundRoute(opts)
+          : null;
+
+      if (issueId) {
+        const issueRoute = getLatestRoute?.({ refId: issueId, maxSeq: row.seq, allowedChannels: registered });
+        if (issueRoute && registered.has(issueRoute.channel)) return issueRoute.channel;
+        const regIssueChannel = this.registry?.getLastInboundChannel?.(issueId);
+        if (regIssueChannel && registered.has(regIssueChannel)) return regIssueChannel;
+      }
+
+      const globalRoute = getLatestRoute?.({ maxSeq: row.seq, allowedChannels: registered });
+      if (globalRoute && registered.has(globalRoute.channel)) return globalRoute.channel;
+
+      const regChannel = this.registry?.getLastInboundChannel?.();
+      if (regChannel && registered.has(regChannel)) return regChannel;
+
+      let freshestChannel: string | null = null;
+      let freshestAt = 0;
+      for (const adapter of all) {
+        const lastAt = adapter.health?.().lastEventAt;
+        if (typeof lastAt === 'number' && Number.isFinite(lastAt) && lastAt > freshestAt) {
+          freshestAt = lastAt;
+          freshestChannel = adapter.channel;
+        }
+      }
+      if (freshestChannel) return freshestChannel;
     }
-    return this.channel || (this.listAdapters()[0]?.channel ?? '');
+
+    if (this.channel && this.getAdapter(this.channel)) return this.channel;
+    if (!this.explicitChannel && all.length > 0) return all[0]!.channel;
+    return this.channel || (all[0]?.channel ?? '');
   }
 
   private readCurrentDbEpoch(): string {
@@ -993,10 +1039,15 @@ export class OutboundDispatcher {
           }
 
           // Synthetic `issue.request` rows are delivered as interactive reminder cards by
-          // channel sync watchers. Never send them as plain text; drain them above once
-          // the channel adapter confirms delivery (or earlier when the owner_request is
-          // resolved).
-          if (typeof row.kind === 'string' && row.kind.trim().toLowerCase() === 'issue.request') {
+          // adapters that run their own sync watcher. Only skip them when the target adapter
+          // handles `issue.request` via its sync watcher; otherwise deliver them through the
+          // standard outbound path so sync-watcher-free adapters still receive them.
+          const isIssueRequestRow =
+            typeof row.kind === 'string' && row.kind.trim().toLowerCase() === 'issue.request';
+          const handledByAdapterSyncWatcher =
+            Boolean(adapter?.handlesIssueRequestsViaSyncWatcher) ||
+            typeof adapter?.hasDeliveredInboxSeq === 'function';
+          if (isIssueRequestRow && handledByAdapterSyncWatcher) {
             continue;
           }
 
@@ -1138,7 +1189,10 @@ export class OutboundDispatcher {
             await failPermanentRow('OUTBOUND_MEDIA_PATH_DENIED', attachmentError, conversationId, true);
             continue;
           }
-          const rawText = extractOutboundText(row, attachments.length > 0);
+          const extractedText = extractOutboundText(row, attachments.length > 0);
+          const rawText = isIssueRequestRow
+            ? formatIssueRequestOutboundText(row, extractedText)
+            : extractedText;
           const replyToExternalId = nonEmptyString(row.payload.replyToExternalId);
           // Key IM delivery idempotency strictly on (dbEpoch, inbox.seq), NEVER on
           // reusable `row.dedupKey` (e.g. `runtime_auth_required:<slot>`, `runner_auth_hold:...`).

@@ -2,15 +2,31 @@ import type { ChannelProbeResult } from '../../gateway/src/index.ts';
 import {
   DEFAULT_DINGTALK_API_BASE,
   DINGTALK_DEFAULT_REQUEST_TIMEOUT_MS,
+  DINGTALK_MAX_INBOUND_MEDIA_BYTES,
   DINGTALK_TOPIC_ROBOT,
   type DingTalkStreamSubscription,
   type ResolvedDingTalkConfig,
 } from './types.ts';
 
 const ALLOWED_DINGTALK_API_HOST_RE = /(?:^|\.)(?:dingtalk\.com|dingtalk\.io)$/i;
+const ALLOWED_DINGTALK_MEDIA_HOST_RE =
+  /(?:^|\.)(?:dingtalk\.com|dingtalk\.io|dingtalkapps\.com|alicdn\.com|aliyuncs\.com)$/i;
 const MAX_JSON_RESPONSE_BYTES = 256 * 1024;
 const TOKEN_EARLY_REFRESH_MS = 60_000;
 const DEFAULT_TOKEN_TTL_SECONDS = 7200;
+
+function isDingTalkAuthTokenError(err: unknown): err is DingTalkApiError {
+  if (!(err instanceof DingTalkApiError)) return false;
+  if (err.httpStatus === 401) return true;
+  const code = err.code?.toLowerCase() ?? '';
+  return (
+    code === '40014' ||
+    code === '42001' ||
+    code === 'invalidauthentication' ||
+    code === 'invalid_token' ||
+    code === 'invalidaccesstoken'
+  );
+}
 
 export class DingTalkApiError extends Error {
   readonly httpStatus?: number;
@@ -323,27 +339,96 @@ export class DingTalkApiClient {
     };
   }
 
+  invalidateAccessToken(expectedToken?: string): void {
+    if (!expectedToken || this.cachedToken?.token === expectedToken) {
+      this.cachedToken = null;
+    }
+  }
+
+  private async withAccessTokenRetry<T>(
+    opts: { readonly timeoutMs?: number; readonly signal?: AbortSignal } | undefined,
+    fn: (token: string) => Promise<T>,
+  ): Promise<T> {
+    const token = await this.getAccessToken(false, opts);
+    try {
+      return await fn(token);
+    } catch (err: unknown) {
+      if (!isDingTalkAuthTokenError(err)) throw err;
+      this.invalidateAccessToken(token);
+      const freshToken = await this.getAccessToken(true, opts);
+      try {
+        return await fn(freshToken);
+      } catch (retryErr: unknown) {
+        if (isDingTalkAuthTokenError(retryErr)) {
+          this.invalidateAccessToken(freshToken);
+          throw new DingTalkApiError(retryErr.message, {
+            httpStatus: retryErr.httpStatus,
+            code: retryErr.code,
+            retryable: true,
+          });
+        }
+        throw retryErr;
+      }
+    }
+  }
+
+  async sendDirectRobotMessage(
+    staffId: string,
+    msgKey: string,
+    msgParam: string,
+    opts?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+  ): Promise<DingTalkSendResponse> {
+    const data = await this.withAccessTokenRetry(opts, (token) =>
+      this.requestJson(`${this.config.apiBase}/v1.0/robot/oToMessages/batchSend`, {
+        method: 'POST',
+        headers: { 'x-acs-dingtalk-access-token': token },
+        body: {
+          robotCode: this.config.robotCode,
+          userIds: [staffId],
+          msgKey,
+          msgParam,
+        },
+        timeoutMs: opts?.timeoutMs,
+        signal: opts?.signal,
+      }),
+    );
+    return {
+      processQueryKey: typeof data.processQueryKey === 'string' ? data.processQueryKey : undefined,
+    };
+  }
+
+  async sendGroupRobotMessage(
+    openConversationId: string,
+    msgKey: string,
+    msgParam: string,
+    opts?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+  ): Promise<DingTalkSendResponse> {
+    const data = await this.withAccessTokenRetry(opts, (token) =>
+      this.requestJson(`${this.config.apiBase}/v1.0/robot/groupMessages/send`, {
+        method: 'POST',
+        headers: { 'x-acs-dingtalk-access-token': token },
+        body: {
+          robotCode: this.config.robotCode,
+          openConversationId,
+          msgKey,
+          msgParam,
+        },
+        timeoutMs: opts?.timeoutMs,
+        signal: opts?.signal,
+      }),
+    );
+    return {
+      processQueryKey: typeof data.processQueryKey === 'string' ? data.processQueryKey : undefined,
+    };
+  }
+
   async sendDirectMessage(
     staffId: string,
     text: string,
     opts?: { readonly title?: string; readonly preferPlainText?: boolean; readonly timeoutMs?: number },
   ): Promise<DingTalkSendResponse> {
-    const token = await this.getAccessToken(false, { timeoutMs: opts?.timeoutMs });
     const payload = buildRobotMessagePayload(text, opts);
-    const data = await this.requestJson(`${this.config.apiBase}/v1.0/robot/oToMessages/batchSend`, {
-      method: 'POST',
-      headers: { 'x-acs-dingtalk-access-token': token },
-      body: {
-        robotCode: this.config.robotCode,
-        userIds: [staffId],
-        msgKey: payload.msgKey,
-        msgParam: payload.msgParam,
-      },
-      timeoutMs: opts?.timeoutMs,
-    });
-    return {
-      processQueryKey: typeof data.processQueryKey === 'string' ? data.processQueryKey : undefined,
-    };
+    return this.sendDirectRobotMessage(staffId, payload.msgKey, payload.msgParam, { timeoutMs: opts?.timeoutMs });
   }
 
   async sendGroupMessage(
@@ -351,22 +436,8 @@ export class DingTalkApiClient {
     text: string,
     opts?: { readonly title?: string; readonly preferPlainText?: boolean; readonly timeoutMs?: number },
   ): Promise<DingTalkSendResponse> {
-    const token = await this.getAccessToken(false, { timeoutMs: opts?.timeoutMs });
     const payload = buildRobotMessagePayload(text, opts);
-    const data = await this.requestJson(`${this.config.apiBase}/v1.0/robot/groupMessages/send`, {
-      method: 'POST',
-      headers: { 'x-acs-dingtalk-access-token': token },
-      body: {
-        robotCode: this.config.robotCode,
-        openConversationId,
-        msgKey: payload.msgKey,
-        msgParam: payload.msgParam,
-      },
-      timeoutMs: opts?.timeoutMs,
-    });
-    return {
-      processQueryKey: typeof data.processQueryKey === 'string' ? data.processQueryKey : undefined,
-    };
+    return this.sendGroupRobotMessage(openConversationId, payload.msgKey, payload.msgParam, { timeoutMs: opts?.timeoutMs });
   }
 
   async sendSessionWebhook(
@@ -387,14 +458,15 @@ export class DingTalkApiClient {
         });
       }
     }
-    const token = await this.getAccessToken(false, { timeoutMs: opts?.timeoutMs });
     const body = buildSessionWebhookPayload(text, opts);
-    const data = await this.requestJson(parsed.toString(), {
-      method: 'POST',
-      headers: { 'x-acs-dingtalk-access-token': token },
-      body,
-      timeoutMs: opts?.timeoutMs,
-    });
+    const data = await this.withAccessTokenRetry({ timeoutMs: opts?.timeoutMs }, (token) =>
+      this.requestJson(parsed.toString(), {
+        method: 'POST',
+        headers: { 'x-acs-dingtalk-access-token': token },
+        body,
+        timeoutMs: opts?.timeoutMs,
+      }),
+    );
     return {
       processQueryKey:
         typeof data.processQueryKey === 'string'
@@ -403,6 +475,197 @@ export class DingTalkApiClient {
             ? data.messageId
             : undefined,
     };
+  }
+
+  async downloadMessageFile(
+    downloadCode: string,
+    opts?: { readonly timeoutMs?: number; readonly signal?: AbortSignal; readonly maxBytes?: number },
+  ): Promise<{ readonly bytes: Buffer; readonly contentType: string | null }> {
+    const cleanCode = downloadCode.trim();
+    if (!cleanCode) {
+      throw new DingTalkApiError('DingTalk downloadCode is required', { retryable: false });
+    }
+    const meta = await this.withAccessTokenRetry(opts, (token) =>
+      this.requestJson(`${this.config.apiBase}/v1.0/robot/messageFiles/download`, {
+        method: 'POST',
+        headers: { 'x-acs-dingtalk-access-token': token },
+        body: {
+          downloadCode: cleanCode,
+          robotCode: this.config.robotCode,
+        },
+        timeoutMs: opts?.timeoutMs,
+        signal: opts?.signal,
+      }),
+    );
+    const downloadUrl = typeof meta.downloadUrl === 'string' ? meta.downloadUrl.trim() : '';
+    if (!downloadUrl) {
+      throw new DingTalkApiError('DingTalk messageFiles/download response missing downloadUrl', {
+        retryable: false,
+      });
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(downloadUrl);
+    } catch {
+      throw new DingTalkApiError('Invalid DingTalk media downloadUrl', { retryable: false });
+    }
+    if (!this.allowNonOfficialHosts) {
+      if (parsed.protocol !== 'https:' || !ALLOWED_DINGTALK_MEDIA_HOST_RE.test(parsed.hostname)) {
+        throw new DingTalkApiError('Refusing to download DingTalk media from non-official host', {
+          retryable: false,
+        });
+      }
+    } else if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new DingTalkApiError('Unsupported DingTalk media downloadUrl protocol', { retryable: false });
+    }
+
+    const timeoutMs = opts?.timeoutMs ?? this.config.requestTimeoutMs ?? DINGTALK_DEFAULT_REQUEST_TIMEOUT_MS;
+    const maxBytes = opts?.maxBytes ?? this.config.maxInboundMediaBytes ?? DINGTALK_MAX_INBOUND_MEDIA_BYTES;
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    if (opts?.signal) {
+      if (opts.signal.aborted) controller.abort();
+      else opts.signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    timer.unref?.();
+    try {
+      const response = await this.config.fetchImpl(parsed.toString(), {
+        method: 'GET',
+        redirect: 'error',
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        throw new DingTalkApiError(`DingTalk media download failed (HTTP ${response.status})`, {
+          httpStatus: response.status,
+          retryable: response.status === 429 || response.status >= 500,
+        });
+      }
+      const contentLength = Number(response.headers.get('content-length') ?? '');
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        throw new DingTalkApiError(`DingTalk media exceeds max size (${contentLength}B > ${maxBytes}B)`, {
+          code: 'DINGTALK_MEDIA_TOO_LARGE',
+          retryable: false,
+        });
+      }
+      const rawBytes = Buffer.from(await response.arrayBuffer());
+      if (rawBytes.byteLength > maxBytes) {
+        throw new DingTalkApiError(`DingTalk media exceeds max size (${rawBytes.byteLength}B > ${maxBytes}B)`, {
+          code: 'DINGTALK_MEDIA_TOO_LARGE',
+          retryable: false,
+        });
+      }
+      return {
+        bytes: rawBytes,
+        contentType: response.headers.get('content-type'),
+      };
+    } catch (err: unknown) {
+      if (err instanceof DingTalkApiError) throw err;
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      throw new DingTalkApiError(
+        this.redact(isAbort ? 'DingTalk media download timed out or aborted' : err instanceof Error ? err.message : String(err)),
+        { retryable: true },
+      );
+    } finally {
+      clearTimeout(timer);
+      if (opts?.signal) opts.signal.removeEventListener('abort', onParentAbort);
+    }
+  }
+
+  async uploadMedia(
+    params: {
+      readonly type: 'image' | 'file' | 'voice';
+      readonly data: Buffer;
+      readonly fileName: string;
+      readonly mimeType?: string;
+    },
+    opts?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+  ): Promise<string> {
+    const timeoutMs = opts?.timeoutMs ?? Math.max(this.config.requestTimeoutMs ?? DINGTALK_DEFAULT_REQUEST_TIMEOUT_MS, 20_000);
+    const data = await this.withAccessTokenRetry({ timeoutMs, signal: opts?.signal }, async (token) => {
+      const url = `${this.config.oapiBase}/media/upload?access_token=${encodeURIComponent(token)}&type=${encodeURIComponent(params.type)}`;
+      const controller = new AbortController();
+      const onParentAbort = () => controller.abort();
+      if (opts?.signal) {
+        if (opts.signal.aborted) controller.abort();
+        else opts.signal.addEventListener('abort', onParentAbort, { once: true });
+      }
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      timer.unref?.();
+      try {
+        const view = new Uint8Array(params.data.buffer as ArrayBuffer, params.data.byteOffset, params.data.byteLength);
+        const blob = new Blob([view], { type: params.mimeType || 'application/octet-stream' });
+        const form = new FormData();
+        form.append('media', blob, params.fileName);
+        const response = await this.config.fetchImpl(url, {
+          method: 'POST',
+          body: form,
+          redirect: 'error',
+          signal: controller.signal,
+        });
+        const bytes = await response.arrayBuffer();
+        if (bytes.byteLength > MAX_JSON_RESPONSE_BYTES) {
+          throw new DingTalkApiError('DingTalk media upload response exceeded size limit', {
+            httpStatus: response.status,
+            retryable: false,
+          });
+        }
+        const rawText = new TextDecoder().decode(bytes);
+        let parsed: Record<string, unknown> = {};
+        if (rawText.trim().length > 0) {
+          try {
+            const val = JSON.parse(rawText);
+            if (val && typeof val === 'object' && !Array.isArray(val)) {
+              parsed = val as Record<string, unknown>;
+            }
+          } catch {
+            throw new DingTalkApiError(`DingTalk media upload returned invalid JSON (HTTP ${response.status})`, {
+              httpStatus: response.status,
+              retryable: response.status === 429 || response.status >= 500,
+            });
+          }
+        }
+        if (!response.ok) {
+          const code = typeof parsed.code === 'string' ? parsed.code : typeof parsed.errcode === 'number' ? String(parsed.errcode) : undefined;
+          const msg =
+            (typeof parsed.message === 'string' && parsed.message.trim()) ||
+            (typeof parsed.errmsg === 'string' && parsed.errmsg.trim()) ||
+            `DingTalk media upload HTTP ${response.status}`;
+          throw new DingTalkApiError(this.redact(msg), {
+            httpStatus: response.status,
+            code,
+            retryable: response.status === 429 || response.status >= 500,
+          });
+        }
+        if (typeof parsed.errcode === 'number' && parsed.errcode !== 0) {
+          const msg =
+            (typeof parsed.errmsg === 'string' && parsed.errmsg.trim()) ||
+            `DingTalk media upload error ${parsed.errcode}`;
+          throw new DingTalkApiError(this.redact(msg), {
+            httpStatus: response.status,
+            code: String(parsed.errcode),
+            retryable: parsed.errcode === -1,
+          });
+        }
+        return parsed;
+      } catch (err: unknown) {
+        if (err instanceof DingTalkApiError) throw err;
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        throw new DingTalkApiError(
+          this.redact(isAbort ? 'DingTalk media upload timed out or aborted' : err instanceof Error ? err.message : String(err)),
+          { retryable: true },
+        );
+      } finally {
+        clearTimeout(timer);
+        if (opts?.signal) opts.signal.removeEventListener('abort', onParentAbort);
+      }
+    });
+
+    const mediaId = typeof data.media_id === 'string' ? data.media_id.trim() : '';
+    if (!mediaId) {
+      throw new DingTalkApiError('DingTalk media upload response missing media_id', { retryable: false });
+    }
+    return mediaId;
   }
 
   async probeCredentials(timeoutMs = 10_000): Promise<ChannelProbeResult> {

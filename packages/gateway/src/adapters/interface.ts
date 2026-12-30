@@ -165,6 +165,12 @@ export interface OutboundChannelAdapter {
   /** Optional check whether an inbox row seq has already been delivered by another adapter path (e.g. reminder card). */
   hasDeliveredInboxSeq?(inboxSeq: number): boolean;
 
+  /** Whether this adapter natively resolves & uploads local `![[deliverables/...]]` / `(deliverables/...)` embeds. */
+  readonly supportsLocalDeliverableUpload?: boolean;
+
+  /** Whether this adapter delivers synthetic `issue.request` rows via its own sync watcher (e.g. interactive cards). */
+  readonly handlesIssueRequestsViaSyncWatcher?: boolean;
+
   /** A target that can become available via pairing or inbound traffic. */
   getConversationWaitError?(conversationId: string | null): { code: string; message: string; retryable: true } | null;
 
@@ -334,6 +340,8 @@ export class ImAdapterRegistry {
   private readonly defaultResolver: RouteResolver;
   private readonly store: (Pick<GatewayRoStore, 'getIssueById'> & Partial<Pick<GatewayRoStore, 'getRootActorId'>>) | null;
   readonly connectorScope?: ChannelConnectorScope;
+  private lastInboundChannel: ImChannelId | null = null;
+  private readonly lastInboundChannelByIssue = new Map<string, ImChannelId>();
 
   constructor(opts: {
     sink: InboundSink;
@@ -380,6 +388,15 @@ export class ImAdapterRegistry {
 
   list(): ImAdapter[] {
     return [...this.adapters.values()];
+  }
+
+  getLastInboundChannel(issueId?: string | null): ImChannelId | null {
+    const normIssue = normalizeRouteIssueId(issueId);
+    if (normIssue) {
+      const byIssue = this.lastInboundChannelByIssue.get(normIssue);
+      if (byIssue) return byIssue;
+    }
+    return this.lastInboundChannel;
   }
 
   async startAll(): Promise<void> {
@@ -493,6 +510,18 @@ export class ImAdapterRegistry {
         } catch {
           // Best-effort silent CC to coordinator; never fail an already-delivered primary reply.
         }
+      }
+    }
+    if (scopedMessage.channel) {
+      this.lastInboundChannel = scopedMessage.channel;
+      if (isIssueReply && post.refId) {
+        if (this.lastInboundChannelByIssue.has(post.refId)) {
+          this.lastInboundChannelByIssue.delete(post.refId);
+        } else if (this.lastInboundChannelByIssue.size >= 512) {
+          const oldest = this.lastInboundChannelByIssue.keys().next().value;
+          if (oldest !== undefined) this.lastInboundChannelByIssue.delete(oldest);
+        }
+        this.lastInboundChannelByIssue.set(post.refId, scopedMessage.channel);
       }
     }
     return delivered;

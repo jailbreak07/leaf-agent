@@ -117,6 +117,7 @@ export class GatewayChannelManager implements GatewayChannelController {
   readonly connectorScope: ChannelConnectorScope;
 
   private readonly mountedChannels = new Set<string>();
+  private readonly mountedConfigs = new Map<string, Record<string, unknown>>();
   private readonly channelSources = new Map<string, 'vault' | 'env' | 'plugin'>();
   private readonly channelLoadErrors = new Map<string, string>();
   private readonly deviceSetupSessions = new Map<string, DeviceSetupRecord>();
@@ -208,6 +209,7 @@ export class GatewayChannelManager implements GatewayChannelController {
       this.mountedChannels.add(pluginId);
       if (registeredAdapter) {
         this.channelSources.set(pluginId, source);
+        this.mountedConfigs.set(pluginId, { ...config });
       }
       this.channelLoadErrors.delete(pluginId);
     } catch (err) {
@@ -375,6 +377,14 @@ export class GatewayChannelManager implements GatewayChannelController {
     const displayName = plugin?.manifest.displayName ?? name;
     const version = plugin?.manifest.version ?? descriptor?.version ?? '0.0.0';
 
+    const degradedHealthError =
+      health.status === 'degraded' &&
+      typeof health.detail === 'string' &&
+      health.detail.trim().length > 0 &&
+      !/^(?:正在连接|Connecting\s+to\b)/i.test(health.detail.trim())
+        ? health.detail.trim()
+        : null;
+
     return {
       id,
       name,
@@ -396,7 +406,7 @@ export class GatewayChannelManager implements GatewayChannelController {
       health,
       pairing,
       updatedAt: vaultEntry && vaultEntry.updatedAt > 0 ? vaultEntry.updatedAt : null,
-      lastError: this.channelLoadErrors.get(id) ?? null,
+      lastError: this.channelLoadErrors.get(id) ?? degradedHealthError,
     };
   }
 
@@ -459,6 +469,7 @@ export class GatewayChannelManager implements GatewayChannelController {
     }
     this.outbound.unregisterAdapter(channelId);
     this.mountedChannels.delete(channelId);
+    this.mountedConfigs.delete(channelId);
   }
 
   async beginPairing(channelId: string): Promise<ChannelDeviceSetupSession> {
@@ -569,6 +580,9 @@ export class GatewayChannelManager implements GatewayChannelController {
     }
     if (result.status === 'authorized' && result.config) {
       const configured = await this.configureChannel(channelId, result.config);
+      if (record.provider) {
+        await record.provider.commitCredentials(sessionId, result.config).catch(() => {});
+      }
       this.deviceSetupSessions.delete(sessionId);
       return { status: 'authorized', channel: configured.channel };
     }
@@ -588,10 +602,10 @@ export class GatewayChannelManager implements GatewayChannelController {
       this.deviceSetupSessions.delete(sessionId);
       throw makeHttpError(410, 'PAIRING_SESSION_EXPIRED', 'Pairing session has expired');
     }
-    if (record.provider) {
-      await record.provider.commitCredentials(sessionId, config);
-    }
     const result = await this.configureChannel(channelId, config);
+    if (record.provider) {
+      await record.provider.commitCredentials(sessionId, config).catch(() => {});
+    }
     this.deviceSetupSessions.delete(sessionId);
     return result;
   }
@@ -616,6 +630,11 @@ export class GatewayChannelManager implements GatewayChannelController {
       const hadVaultFile = this.vaultStore.exists();
       const previousVaultDoc = this.vaultStore.read();
       const existingVaultEntry = previousVaultDoc.channels[channelId] ?? null;
+      const hadActiveAdapter = Boolean(this.adapters.get(channelId));
+      const previousSource = this.channelSources.get(channelId);
+      const previousMountedConfig = this.mountedConfigs.get(channelId)
+        ? { ...this.mountedConfigs.get(channelId)! }
+        : undefined;
 
       const withSecrets = this.mergePreservedSecrets(plugin, rawConfig, existingVaultEntry);
       const candidateConfig = this.applySelfServiceDefaults(plugin, withSecrets);
@@ -657,13 +676,49 @@ export class GatewayChannelManager implements GatewayChannelController {
         }
         this.outbound.wake();
       } catch (err) {
-        // Best-effort cleanup & vault rollback.
+        const primaryError = sanitizeChannelError(err);
+        // Best-effort cleanup, vault rollback, and restoration of previously active adapter.
         await this.stopAndUnregisterChannel(channelId).catch(() => {});
         try {
           if (hadVaultFile) this.vaultStore.writeDocument(previousVaultDoc);
           else this.vaultStore.deleteChannel(channelId);
         } catch {
           // Preserve primary mount/start error.
+        }
+        if (hadActiveAdapter) {
+          const rollbackSource = previousSource ?? (existingVaultEntry?.enabled ? 'vault' : 'plugin');
+          const rollbackConfig =
+            rollbackSource === 'vault' && existingVaultEntry?.enabled
+              ? this.applySelfServiceDefaults(plugin, existingVaultEntry.config)
+              : previousMountedConfig !== undefined
+                ? previousMountedConfig
+                : existingVaultEntry?.enabled
+                  ? this.applySelfServiceDefaults(plugin, existingVaultEntry.config)
+                  : {};
+          try {
+            await this.mountPlugin(plugin, rollbackConfig, rollbackSource, true);
+            const restoredAdapter = this.adapters.get(channelId);
+            if (!restoredAdapter) {
+              throw new Error(`Rollback for channel "${channelId}" did not register an adapter`);
+            }
+            await restoredAdapter.start(this.createAdapterContext());
+            if (this.isLiveWakeupActive()) {
+              restoredAdapter.setLiveWakeupActive?.(true);
+            }
+            this.outbound.wake();
+            this.channelSources.set(channelId, rollbackSource);
+          } catch (rollbackErr) {
+            await this.stopAndUnregisterChannel(channelId).catch(() => {});
+            this.channelLoadErrors.set(channelId, primaryError);
+            process.stderr.write(
+              `${JSON.stringify({
+                event: 'gateway.channel.rollback_failed',
+                channel: channelId,
+                error: sanitizeChannelError(rollbackErr),
+                ts: Date.now(),
+              })}\n`,
+            );
+          }
         }
         throw err;
       }

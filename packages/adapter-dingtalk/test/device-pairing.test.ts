@@ -100,7 +100,14 @@ describe('DingTalk device pairing provider', () => {
     assert.equal(authorized.config?.clientSecret, fakeSecret);
     assert.equal(authorized.config?.inboundMode, 'stream');
 
-    // Session is consumed once authorized.
+    // Session stays cached until commitCredentials() confirms configureChannel() succeeded.
+    const cachedRetry = await provider.pollPairing(session.sessionId);
+    assert.equal(cachedRetry.status, 'authorized');
+    assert.equal(cachedRetry.config?.clientId, 'ding_runtime_bot_01');
+    assert.equal(pollCount, 2, 'cached retry must not re-poll consumed upstream device_code');
+
+    // Session is consumed once commitCredentials() completes.
+    await provider.commitCredentials(session.sessionId, authorized.config!);
     const replay = await provider.pollPairing(session.sessionId);
     assert.equal(replay.status, 'expired');
   });

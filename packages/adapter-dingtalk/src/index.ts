@@ -40,7 +40,13 @@ export {
   type ResolvedDingTalkConfig,
 };
 
-export { DingTalkAdapter, extractDingTalkMessageText, resolveDingTalkConfig, splitDingTalkMarkdown } from './adapter.ts';
+export {
+  DingTalkAdapter,
+  extractDingTalkMessageText,
+  formatDingTalkDeliverableRefs,
+  resolveDingTalkConfig,
+  splitDingTalkMarkdown,
+} from './adapter.ts';
 export { DingTalkApiClient, DingTalkApiError } from './api-client.ts';
 export {
   DingTalkPairingProvider,
@@ -282,15 +288,36 @@ function resolvePluginAdapterConfig(ctx: ChannelPluginContext<DingTalkPluginConf
     }
     resolvedApiBase = apiBaseCheck.url;
   }
+  const consoleBaseUrl =
+    trimOptionalString(base.consoleBaseUrl) ||
+    trimOptionalString(ctx.env.LEAF_CONSOLE_BASE_URL) ||
+    trimOptionalString(ctx.env.LEAF_CONSOLE_URL) ||
+    trimOptionalString(ctx.gatewayConfig?.consoleBaseUrl) ||
+    undefined;
+  const uploadRoots = [
+    ...(base.uploadRoots ?? []),
+    ...(ctx.gatewayConfig?.workFileRoots ?? []),
+    ctx.gatewayConfig?.attachmentsDir ?? '',
+    ctx.gatewayConfig?.uploadsDir ?? '',
+  ]
+    .map((r) => trimOptionalString(r))
+    .filter((r) => r.length > 0);
   return {
     clientId: trimOptionalString(base.clientId),
     clientSecret: trimOptionalString(base.clientSecret),
     inboundMode: 'stream',
     ...(resolvedApiBase ? { apiBase: resolvedApiBase } : {}),
+    ...(base.oapiBase ? { oapiBase: base.oapiBase } : {}),
     ...(base.ownerStaffId ? { ownerStaffId: base.ownerStaffId } : {}),
     ...(base.robotCode ? { robotCode: base.robotCode } : {}),
     ...(base.defaultConversationId ? { defaultConversationId: base.defaultConversationId } : {}),
     dataDir: ctx.connectorScope.dataDir,
+    ...(base.attachmentsDir || ctx.gatewayConfig?.attachmentsDir
+      ? { attachmentsDir: base.attachmentsDir || ctx.gatewayConfig?.attachmentsDir }
+      : {}),
+    ...(uploadRoots.length > 0 ? { uploadRoots: [...new Set(uploadRoots)] } : {}),
+    ...(ctx.gatewayConfig ? { getWorkFileRoots: () => ctx.gatewayConfig.workFileRoots ?? [] } : {}),
+    ...(consoleBaseUrl ? { consoleBaseUrl } : {}),
     connectorScope: ctx.connectorScope,
     stateStore: ctx.imStateStore,
     dedup: ctx.dedup,
