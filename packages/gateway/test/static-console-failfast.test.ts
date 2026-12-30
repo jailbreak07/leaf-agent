@@ -10,6 +10,28 @@ import { rawRequest, withStaticServer } from './helpers/http.ts';
 import { startGatewayStack } from './helpers/stack.ts';
 
 describe('static-console fail-fast when LEAF_CONSOLE_DIST_DIR is configured', () => {
+  it('injects only a non-secret auth-mode hint for the first-party Console build', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-static-auth-hint-'));
+    const html = '<!doctype html><html><head><!-- leaf:boot-auth --></head><body></body></html>';
+    fs.writeFileSync(path.join(tmpRoot, 'index.html'), html, 'utf8');
+
+    try {
+      await withStaticServer(tmpRoot, async (baseUrl) => {
+        const local = await fetch(`${baseUrl}/`);
+        assert.equal(local.status, 200);
+        const localBody = await local.text();
+        assert.match(localBody, /window\.__LEAF_BOOT_AUTH__=\{"mode":"local"\}/);
+        assert.doesNotMatch(localBody, /passphrase|token|secret/i);
+      });
+      await withStaticServer(tmpRoot, async (baseUrl) => {
+        const protectedRes = await fetch(`${baseUrl}/`);
+        assert.match(await protectedRes.text(), /window\.__LEAF_BOOT_AUTH__=\{"mode":"protected"\}/);
+      }, { requireAuth: true });
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   it('returns HTTP 503 CONSOLE_DIST_MISSING on GET / and SPA routes when consoleDistDir does not exist', async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-static-missing-dir-'));
     const missingDir = path.join(tmpRoot, 'does-not-exist', 'dist');
