@@ -173,6 +173,13 @@ export function ArtifactViewer({
 		if (prevKeys.baseTabKey !== baseTabKey) setShownFrame(undefined);
 	}
 	const retry = () => setReloadNonce((n) => n + 1), canQuote = Boolean(onHtmlDraft);
+	// Returning to a retained Markdown tab should retry a failed request just
+	// like reopening it. A failure while visible still waits for user action.
+	const wasActive = useRef(active);
+	useEffect(() => {
+		if (active && !wasActive.current && tab.kind === "md" && state.status === "error") retry();
+		wasActive.current = active;
+	}, [active, tab.kind, state.status]);
 	const targetKey = draftKey ?? (issueId ? draftKeyForIssue(issueId) : draftKeyForThread());
 	const [annotations, setAnnotations] = useState<DraftAnnotation[]>(() => readDraftAnnotations(targetKey));
 	const [pendingAnnotation, setPendingAnnotation] = useState<PendingArtifactAnnotation | null>(null);

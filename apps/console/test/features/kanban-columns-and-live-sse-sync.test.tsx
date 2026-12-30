@@ -13,6 +13,7 @@ import { ResourcesPane } from "@/features/monitor/ResourcesPane.tsx";
 import { SpendQuotaView } from "@/features/settings/SpendQuotaView.tsx";
 import { InboxRail } from "@/features/workbench/InboxRail.tsx";
 import { MarkdownView } from "@/ui/markdown/MarkdownView.tsx";
+import { viewMemory } from "@/ui/view-memory.ts";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -71,6 +72,35 @@ describe("Console visual and SSE/live fixes", () => {
 		act(() => root.unmount());
 		container.remove();
 		vi.restoreAllMocks();
+	});
+
+	it("restores individual column offsets and renders the matching virtual window on return", () => {
+		const store = new SyncStore();
+		store.hydrate(makeBootstrap({ openIssues: Array.from({ length: 60 }, (_, i) => makeIssue(`card-${i}`, `Card ${i}`)) }));
+		const board = <KanbanBoard store={store} />;
+		const column = (id: string) => container.querySelector<HTMLElement>(`[data-kanban-column="${id}"] .overflow-y-auto`)!;
+		// The first six cards are taller than the estimate. Losing the measured
+		// prefix on remount moves the same card to a different viewport offset.
+		vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+			const index = this.dataset.index;
+			return new DOMRect(0, 0, 200, index === undefined ? 600 : Number(index) < 6 ? 132 : 112);
+		});
+		const rowTop = () => column("doing").querySelector<HTMLElement>('[data-index="12"]')!.style.top;
+		try {
+			act(() => root.render(board));
+			const el = column("doing");
+			Object.defineProperties(el, { clientHeight: { value: 600 }, scrollHeight: { value: 7200 } });
+			act(() => { el.scrollTop = 1400; el.dispatchEvent(new Event("scroll")); });
+			const top = rowTop();
+			expect(top).toBe(`${6 * 132 + 6 * 112}px`);
+			act(() => root.render(null));
+			act(() => root.render(board));
+			expect(column("doing").scrollTop).toBe(1400);
+			expect(rowTop()).toBe(top);
+			expect(column("todo").scrollTop).toBe(0);
+		} finally {
+			viewMemory.scroll.delete("kanban:doing");
+		}
 	});
 
 	it(

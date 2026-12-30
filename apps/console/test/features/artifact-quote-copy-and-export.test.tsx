@@ -136,6 +136,34 @@ describe("Deliverable selection quote, one-click copy, download/export, and libr
 		act(() => { clearDraft(key); });
 	});
 
+	it.each([
+		{ key: "Escape" },
+		{ key: "Enter", ctrlKey: true },
+		{ key: "Enter", metaKey: true },
+	])("protects the annotation draft from composing and trailing WebKit $key events", async shortcut => {
+		const { ArtifactAnnotationRail } = await import("@/ui/artifact/ArtifactAnnotationRail.tsx");
+		const save = vi.fn(), cancel = vi.fn(), bubbled = vi.fn();
+		const pending = { sourceId: "example.ts", title: "example.ts", kind: "diff", quote: "line" } as const;
+		act(() => root.render(<div onKeyDown={bubbled}><ArtifactAnnotationRail annotations={[]} pending={pending}
+			onSave={save} onCancel={cancel} /></div>));
+		const input = container.querySelector("textarea")!;
+		fireEvent.change(input, { target: { value: "修改建议" } });
+		const now = vi.spyOn(Date, "now").mockReturnValue(1000);
+		fireEvent.compositionStart(input);
+		fireEvent.keyDown(input, { ...shortcut, isComposing: true, keyCode: 229 });
+		fireEvent.compositionEnd(input);
+		now.mockReturnValue(1005);
+		fireEvent.keyDown(input, { ...shortcut, isComposing: false });
+		expect(input.value).toBe("修改建议");
+		expect(bubbled).not.toHaveBeenCalled();
+		expect(cancel).not.toHaveBeenCalled();
+		expect(save).not.toHaveBeenCalled();
+		// Only the trailing key is consumed. An intentional repeat works immediately.
+		fireEvent.keyDown(input, shortcut);
+		if (shortcut.key === "Escape") expect(cancel).toHaveBeenCalledOnce();
+		else expect(save).toHaveBeenCalledWith(expect.objectContaining({ comment: "修改建议" }));
+	});
+
 	it("follows preview width at a fixed viewport and keeps the editor through collapse and resize", async () => {
 		const { ArtifactAnnotationRail } = await import("@/ui/artifact/ArtifactAnnotationRail.tsx");
 		const item = { id: "a", sourceId: "docs/spec.md", title: "spec.md", kind: "text", quote: "term", comment: "Review" } as const;

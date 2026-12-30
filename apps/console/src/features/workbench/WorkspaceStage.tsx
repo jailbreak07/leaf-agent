@@ -72,13 +72,13 @@ function PaneHeader({ leaf, rect, layout, tabs, issueId, issue, store, nativeIds
 	useLayoutEffect(() => {
 		const el = list.current!;
 		const reveal = () => el.querySelector('[aria-selected="true"]')?.parentElement?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-		reveal();
-		const observer = typeof ResizeObserver !== "undefined" && new ResizeObserver(reveal);
-		if (observer) {
-			observer.observe(el);
-			for (const tab of el.children) observer.observe(tab);
-			return () => observer.disconnect();
-		}
+		// Its initial delivery runs after layout, before paint. Calling
+		// scrollIntoView here as well forces layout of the entire new pane.
+		if (typeof ResizeObserver === "undefined") return reveal();
+		const observer = new ResizeObserver(reveal);
+		observer.observe(el);
+		for (const tab of el.children) observer.observe(tab);
+		return () => observer.disconnect();
 	}, [leaf.activeTab, leaf.tabs.length]);
 	const headerDrop = (event: DragEvent) => {
 		const target = (event.target as Element).closest<HTMLElement>("[data-workspace-tab]");
@@ -154,8 +154,16 @@ export function WorkspaceStage({ issuePanel, renderArtifact, ...props }: StagePr
 	const { panes, sashes } = positions(current.root, size.width, size.height);
 	const [recent, setRecent] = useState<string[]>([]);
 	const activeKey = panes.map(p => p.leaf.activeTab).join("\u0000");
-	const htmlIds = useMemo(() => new Set(tabs.filter(t => t.kind === "html").map(t => t.id)), [tabs]);
-	const kept = useMemo(() => [...new Set([...activeKey.split("\u0000").filter(Boolean), ...recent])].filter(id => htmlIds.has(id)).slice(0, HTML_KEEP_ALIVE_LIMIT), [activeKey, htmlIds, recent]);
+	const kept = useMemo(() => {
+		const kinds = new Map(tabs.map(t => [t.id, t.kind]));
+		const ids = [...new Set([...activeKey.split("\u0000"), ...recent])];
+		// Bound the extra DOM to the last Markdown preview. Switching to an
+		// iframe and back can reuse the progressive render and scroll position.
+		return [
+			...ids.filter(id => kinds.get(id) === "html").slice(0, HTML_KEEP_ALIVE_LIMIT),
+			...ids.filter(id => kinds.get(id) === "md").slice(0, 1),
+		];
+	}, [activeKey, tabs, recent]);
 	useEffect(() => setRecent(prev => prev.length === kept.length && prev.every((id, i) => id === kept[i]) ? prev : kept), [kept]);
 	const endDrag = useCallback(() => { setDrag(null); setPreview(undefined); }, []);
 	useEffect(() => {

@@ -3,10 +3,16 @@ import { cx } from "@/core/state/utils.ts";
 import { useLatest } from "../use-latest.ts";
 import { defaultRangeExtractor, observeElementOffset, useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown } from "lucide-react";
-import { createContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode, type Ref } from "react";
+import { createContext, memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode, type Ref } from "react";
 import { viewMemory } from "../view-memory.ts";
 
 export const VirtualRowContext = createContext(false);
+
+// Repositioning measured rows should not rebuild every card in the window.
+function RowContent<T>({ item, index, render }: { item: T; index: number; render: (item: T, index: number) => ReactNode }) {
+  return render(item, index);
+}
+const VirtualRowContent = memo(RowContent) as typeof RowContent;
 
 interface VirtualListProps<T> {
   items: readonly T[]; getKey: (item: T, index: number) => string; renderItem: (item: T, index: number) => ReactNode;
@@ -16,6 +22,7 @@ interface VirtualListProps<T> {
   jumpToBottomRef?: Ref<() => void>; getReplyId?: (item: T) => string | undefined;
   skipResume?: boolean; activeIndex?: number; pinnedIndex?: number; initialScrollIndex?: number | null; jumpTarget?: { index: number; seq: number } | null;
   onScrollElement?: (el: HTMLDivElement | null) => void; persistScroll?: boolean | "anchor"; loadingHistory?: boolean;
+  rowHeights?: Map<string, number>;
   onRowsChanged?: () => void; onHistoryViewingChange?: (viewing: boolean) => void;
 }
 
@@ -39,7 +46,7 @@ export function VirtualList<T>({
   scrollKey, className = "", scrollClassName = "", contentClassName = "", topSlot,
   onReachTop, onReachBottom, preservePrependAnchor = stickToBottom || !!onReachTop, role, ariaLabel, initialViewportHeight = 600,
   empty, activeIndex, pinnedIndex = -1, jumpToBottomRef, getReplyId,
-  skipResume = false, initialScrollIndex = null, jumpTarget = null, onScrollElement, persistScroll = false, loadingHistory, onHistoryViewingChange, onRowsChanged,
+  skipResume = false, initialScrollIndex = null, jumpTarget = null, onScrollElement, persistScroll = false, rowHeights, loadingHistory, onHistoryViewingChange, onRowsChanged,
 }: VirtualListProps<T>) {
   "use no memo";
   const scrollRef = useRef<HTMLDivElement>(null), contentRef = useRef<HTMLDivElement>(null);
@@ -93,8 +100,17 @@ export function VirtualList<T>({
   const virtualizer = useVirtualizer({
     // Resolve the old visible key before rendering so refs never measure the wrong page at the old offset.
     anchorTo: headChanged && !anchor.current ? "end" : "start",
-    count: items.length, getScrollElement: () => scrollRef.current, estimateSize: () => estimateSize,
-    measureElement: (el) => el.getBoundingClientRect().height || estimateSize,
+    count: items.length, getScrollElement: () => scrollRef.current,
+    estimateSize: index => rowHeights?.get(getItemKey(index)) ?? estimateSize,
+    measureElement: (el, entry) => {
+      // Restore the measured prefix along with scrollTop. Replacing it with
+      // estimates would shift cards as the overscan rows are measured again.
+      const key = el.getAttribute("data-row-key")!, cached = rowHeights?.get(key);
+      if (!entry && cached && typeof ResizeObserver !== "undefined") return cached;
+      const height = entry?.borderBoxSize?.[0]?.blockSize ?? el.getBoundingClientRect().height;
+      if (height) rowHeights?.set(key, height);
+      return height || cached || estimateSize;
+    },
     getItemKey,
     overscan,
     // Keep the keyboard target mounted even when wheel scrolling takes it outside the overscan.
@@ -158,6 +174,12 @@ export function VirtualList<T>({
     disclosure.current = { row, control, offset: control.getBoundingClientRect().top - row.getBoundingClientRect().top };
   };
   useLayoutEffect(() => {
+    // Pixel-based lists already restore the measured prefix. Don't let the
+    // virtualizer add the estimate delta to a newly selected offset.
+    if (rowHeights && persistScroll === true && !preservePrependAnchor) {
+      virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
+      return;
+    }
     virtualizer.shouldAdjustScrollPositionOnItemSizeChange = preservePrependAnchor ? (row, delta, list) => {
       if (stuckRef.current || anchor.current) return false;
       const top = (list.scrollOffset ?? 0) - prevSnapshotRef.current.contentTop;
@@ -170,7 +192,7 @@ export function VirtualList<T>({
       const offset = saved.control.getBoundingClientRect().top - saved.row.getBoundingClientRect().top;
       return Math.abs(offset - saved.offset - delta) < 1;
     } : undefined;
-  }, [virtualizer, preservePrependAnchor]);
+  }, [virtualizer, preservePrependAnchor, persistScroll, rowHeights]);
 
   const markUserInteraction = () => {
     disclosure.current = null;
@@ -444,7 +466,7 @@ export function VirtualList<T>({
   return (
     <div className={cx("relative flex min-h-0 min-w-0 flex-1 flex-col", className)}>
       <div
-        ref={scrollRef} style={session ? { position: "relative", overflowAnchor: "none" } : undefined}
+        ref={scrollRef} style={session ? { position: "relative", overflowAnchor: "none" } : rowHeights ? { overflowAnchor: "none" } : undefined}
         onClickCapture={e => rememberDisclosure(e.target)}
         onScroll={handleScroll} onWheel={e => {
           focusPausedRef.current = false; markUserInteraction();
@@ -466,7 +488,7 @@ export function VirtualList<T>({
               const item = items[virtualRow.index];
               if (item === undefined) return null;
               return <div key={virtualRow.key} data-index={virtualRow.index} data-row-key={String(virtualRow.key)} ref={virtualizer.measureElement} style={{ position: "absolute", top: virtualRow.start, left: 0, width: "100%" }}>
-                {renderItem(item, virtualRow.index)}
+                <VirtualRowContent item={item} index={virtualRow.index} render={renderItem} />
               </div>;
             })}</VirtualRowContext.Provider>
           </div>}

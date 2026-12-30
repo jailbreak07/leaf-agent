@@ -493,6 +493,20 @@ const GFM_COMPONENTS: Components = {
 		return line && parseBareLine(line)?.embed ? <FrozenBlockView {...props} scope={undefined} raw={line} preparedSource={undefined} /> : <p>{children}</p>;
 	},
 };
+// Selection, badges and relative times change even on hidden panes. Parse
+// only when the block's inputs change. Links and code inside this boundary
+// still receive the current MarkdownRenderContext and GfmContext.
+type ParsedBlockProps = Pick<FrozenBlockProps, "scope" | "footnoteScope" | "footnoteMode" | "footnoteRefs" | "priorHeadingCounts"> & { source: string };
+const ParsedBlock = memo(function ParsedBlock({ source, scope, footnoteScope, footnoteMode, footnoteRefs, priorHeadingCounts }: ParsedBlockProps) {
+	const adapter = footnoteMode && footnoteScope ? createFootnoteAdapter(footnoteMode, footnoteScope, footnoteRefs ?? []) : null;
+	const headingPlugin = useMemo(() => (priorHeadingCounts ? createHeadingIdPlugin(priorHeadingCounts) : DEFAULT_HEADING_PLUGIN), [priorHeadingCounts]);
+	const remarkPlugins = useMemo(() => (adapter ? [remarkGfm, headingPlugin, adapter.plugin] : priorHeadingCounts ? [remarkGfm, headingPlugin] : REMARK_PLUGINS), [adapter, headingPlugin, priorHeadingCounts]);
+	const remarkRehypeOptions = {
+		...(scope ? { clobberPrefix: scope } : {}),
+		...(adapter ? { handlers: { footnoteReference: adapter.footnoteReference } } : {}),
+	};
+	return <ReactMarkdown remarkPlugins={remarkPlugins} remarkRehypeOptions={remarkRehypeOptions as any} urlTransform={safeUrlTransform} components={scope ? GFM_COMPONENTS : MARKDOWN_COMPONENTS}>{source}</ReactMarkdown>;
+});
 const FrozenBlockView = memo(function FrozenBlockView(props: FrozenBlockProps) {
 	const { raw, preparedSource, definitions, onRefClickRef, activeArtifactTarget, newArtifactTargets, compactArtifactTargets, bodyUpdatedAt, artifactMetaByTarget, isCompactViewport, now, scope, footnoteScope, footnoteMode, footnoteDefinitions, footnoteRefs, priorHeadingCounts, offscreen } = props;
 	const blockStyle = offscreen ? OFFSCREEN_BLOCK_STYLE : undefined;
@@ -557,17 +571,11 @@ const FrozenBlockView = memo(function FrozenBlockView(props: FrozenBlockProps) {
 		);
 	}
 	if (!markdown) return null;
-	const adapter = footnoteMode && footnoteScope ? createFootnoteAdapter(footnoteMode, footnoteScope, footnoteRefs ?? []) : null;
 	const sourceWithFootnotes = footnoteMode === "body" && footnoteDefinitions ? `${definitions + markdown}\n\n${footnoteDefinitions}`
 		: footnoteMode === "footer" && footnoteRefs?.length ? `${definitions + markdown}\n\n${footnoteRefs.map((ref) => `[^${ref.id}]`).join("\n\n")}`
 		: definitions + markdown;
-	const headingPlugin = useMemo(() => (priorHeadingCounts ? createHeadingIdPlugin(priorHeadingCounts) : DEFAULT_HEADING_PLUGIN), [priorHeadingCounts]);
-	const remarkPlugins = useMemo(() => (adapter ? [remarkGfm, headingPlugin, adapter.plugin] : priorHeadingCounts ? [remarkGfm, headingPlugin] : REMARK_PLUGINS), [adapter, headingPlugin, priorHeadingCounts]);
-	const remarkRehypeOptions = {
-		...(scope ? { clobberPrefix: scope } : {}),
-		...(adapter ? { handlers: { footnoteReference: adapter.footnoteReference } } : {}),
-	};
-	const content = <ReactMarkdown remarkPlugins={remarkPlugins} remarkRehypeOptions={remarkRehypeOptions as any} urlTransform={safeUrlTransform} components={scope ? GFM_COMPONENTS : MARKDOWN_COMPONENTS}>{sourceWithFootnotes}</ReactMarkdown>;
+	const content = <ParsedBlock source={sourceWithFootnotes} scope={scope} footnoteScope={footnoteScope}
+		footnoteMode={footnoteMode} footnoteRefs={footnoteRefs} priorHeadingCounts={priorHeadingCounts} />;
 	return <div style={blockStyle}>{scope ? <GfmContext.Provider value={{ props, lines: raw.split("\n"), label: scope + "-footnote-label" }}>{content}</GfmContext.Provider> : content}</div>;
 });
 export function MarkdownView({

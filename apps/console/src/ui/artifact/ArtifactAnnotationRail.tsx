@@ -1,5 +1,5 @@
 import type { DraftAnnotation } from "@/core/state/artifact-annotations.ts";
-import { isImeComposing } from "@/core/state/utils.ts";
+import { createImeGuard } from "@/core/state/ime-composition.ts";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
 export interface PendingArtifactAnnotation {
@@ -28,6 +28,7 @@ const idFor = () => `annotation-${Date.now().toString(36)}-${Math.random().toStr
 
 export function ArtifactAnnotationRail({ annotations, pending, onSave, onCancel, onSelect, onDelete, onPack, onClear }: Props) {
 	const [expanded, setExpanded] = useState<boolean | null>(null);
+	const [ime] = useState(createImeGuard);
 	const [editing, setEditing] = useState<DraftAnnotation | null>(null), [comment, setComment] = useState("");
 	const shellRef = useRef<HTMLDivElement>(null), [hostWidth, setHostWidth] = useState(0);
 	const placeholder = useMemo(() => typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform)
@@ -72,9 +73,9 @@ export function ArtifactAnnotationRail({ annotations, pending, onSave, onCancel,
 			{draft && <div className="border-b border-rule px-3 py-3">
 				<div title={draft.title} className="mb-1 truncate text-[11px] text-accent">{editing ? "批注" : `批注 · ${draft.title}`}</div>
 				<div className="mb-2 max-h-20 overflow-auto break-words rounded-sm bg-well px-2 py-1 text-caption leading-relaxed text-muted">{draft.quote}</div>
-				<textarea autoFocus value={comment} onChange={event => setComment(event.target.value)}
+				<textarea autoFocus {...ime.props} value={comment} onChange={event => setComment(event.target.value)}
 					onKeyDown={event => {
-						if (isImeComposing(event)) return;
+						if (ime.guard(event)) return;
 						if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); save(); }
 						if (event.key === "Escape") { event.preventDefault(); cancel(); }
 					}}

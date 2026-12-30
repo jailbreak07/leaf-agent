@@ -216,6 +216,24 @@ it("opens reply history in its originating workspace pane, including fullscreen"
 	}
 });
 
+it("reuses the last Markdown preview across tabs and releases it when another document opens", () => {
+	vi.stubGlobal("fetch", undefined);
+	const store = makeStore({ openIssues: [issue] });
+	render(<WorkbenchShell selectedIssueId={issue.id} store={store} viewportWidth={1440}
+		issueDetailPanel={<div />} artifactsPanel={view => <div data-preview={view.activeArtifactTab!.id} />} />);
+	fireEvent.click(tab("a"));
+	const preview = query('[data-preview="a"]');
+	preview.scrollTop = 480;
+	fireEvent.click(tab("issue"));
+	expect(preview.closest("[hidden][inert]")).toBeTruthy();
+	fireEvent.click(tab("a"));
+	expect(query('[data-preview="a"]')).toBe(preview);
+	expect(preview.scrollTop).toBe(480);
+	fireEvent.click(tab("b"));
+	expect(preview.isConnected).toBe(false);
+	expect(query('[data-preview="b"]')).toBeTruthy();
+});
+
 it("retains six HTML workspace bodies and marks evicted bodies before releasing their frames", () => {
 	const htmlTabs = Array.from({ length: 7 }, (_, index) => ({
 		id: "html-" + index, label: "html-" + index, kind: "html" as const, url: "https://example.org/html-" + index + ".html",
