@@ -1,8 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync, type StatementSync } from 'node:sqlite';
-import { assertRuntimeResource } from '../../platform/src/index.ts';
+import {
+  DEFAULT_NODE_TURN_WAL_CHECKPOINT_INTERVAL_MS,
+  DEFAULT_NODE_TURN_WAL_TRUNCATE_THRESHOLD_BYTES,
+  openNodeTurnResultsRwStore,
+  resolveNodeTurnResultsDbPath,
+  type NodeTurnResultsRwStore,
+  type NodeTurnWalCheckpointMode,
+  type NodeTurnWalCheckpointResult,
+} from '../../store/src/index.ts';
 import type {
   NodeTurnResultRecord,
   NodeTurnResultStore,
@@ -12,15 +19,19 @@ import type {
 } from './node-turn-routing.ts';
 import { collectHostUndoBlobIds, type RestoreLink } from './remote-cas-workspace.ts';
 
-const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
+export {
+  DEFAULT_NODE_TURN_WAL_CHECKPOINT_INTERVAL_MS,
+  DEFAULT_NODE_TURN_WAL_TRUNCATE_THRESHOLD_BYTES,
+  resolveNodeTurnResultsDbPath,
+  type NodeTurnWalCheckpointResult,
+};
+
 const DEFAULT_MAX_PERSISTED_TURN_RESULTS = 2_048;
 const DEFAULT_MAX_PERSISTED_TURN_RESULT_ACTORS = 512;
 const DEFAULT_MAX_PERSISTED_TURN_RESULT_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const DEFAULT_TERMINAL_ACTOR_GRACE_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_TURN_RESULT_SWEEP_INTERVAL_WRITES = 64;
 const MAX_PERSISTED_TURNS_PER_ACTOR = 64;
-export const DEFAULT_NODE_TURN_WAL_CHECKPOINT_INTERVAL_MS = 60_000;
-export const DEFAULT_NODE_TURN_WAL_TRUNCATE_THRESHOLD_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_INLINE_UNDO_MAX_BYTES = 16 * 1024;
 const DEFAULT_UNDO_BLOB_ORPHAN_GRACE_MS = 60_000;
 
@@ -29,13 +40,6 @@ const DISPATCHED_KV_PREFIX = 'dispatched:';
 const REMOTE_SESSION_KV_PREFIX = 'remote_session:';
 const RECENT_ACTORS_KEY = 'recent_actors';
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
-
-export interface NodeTurnWalCheckpointResult {
-  readonly busy: number;
-  readonly log: number;
-  readonly checkpointed: number;
-  readonly truncated: boolean;
-}
 
 export interface NodeTurnResultStoreOptions {
   readonly maxEntries?: number;
@@ -48,7 +52,7 @@ export interface NodeTurnResultStoreOptions {
   readonly undoBlobDir?: string | null;
   readonly inlineUndoMaxBytes?: number;
   readonly undoBlobOrphanGraceMs?: number;
-  /** Periodic `PRAGMA wal_checkpoint(PASSIVE)` interval in ms for file-backed DBs (default 60_000; 0 disables). */
+  /** Periodic passive WAL checkpoint interval in ms for file-backed DBs (default 60_000; 0 disables). */
   readonly walCheckpointIntervalMs?: number;
   /** Escalate to non-blocking TRUNCATE when `.db-wal` >= threshold bytes and PASSIVE checkpointed all frames (default 4 MiB; 0 disables). */
   readonly walTruncateThresholdBytes?: number;
@@ -71,18 +75,6 @@ function isExternalUndoBlobRef(raw: unknown): raw is ExternalUndoBlobRef {
     Number.isInteger(r.bytes) &&
     r.bytes >= 0
   );
-}
-
-function nextPrefixBound(prefix: string): string {
-  const last = prefix.charCodeAt(prefix.length - 1);
-  return prefix.slice(0, -1) + String.fromCharCode(last + 1);
-}
-
-export function resolveNodeTurnResultsDbPath(stateDbPath?: string | null): string {
-  const trimmed = stateDbPath?.trim();
-  return !trimmed || trimmed === ':memory:'
-    ? ':memory:'
-    : path.join(path.dirname(path.resolve(trimmed)), 'node-turn-results.db');
 }
 
 export function resolveNodeTurnUndoBlobsDir(dbPath?: string | null): string | null {
@@ -164,7 +156,7 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
   readonly dbPath: string;
   readonly undoBlobDir: string | null;
 
-  private readonly db: DatabaseSync;
+  private readonly kv: NodeTurnResultsRwStore;
   private readonly cap: number;
   private readonly actorCap: number;
   private readonly maxEntryAgeMs: number;
@@ -174,20 +166,9 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
   private readonly undoBlobOrphanGraceMs: number;
   private readonly isTerminalActor?: (actorId: string) => boolean;
   private readonly now: () => number;
-  private readonly walTruncateThresholdBytes: number;
-  private readonly passiveCheckpointStmt: StatementSync | null;
-  private readonly truncateCheckpointStmt: StatementSync | null;
   private readonly written = new WeakMap<object, number>();
-  private readonly s: {
-    getKv: StatementSync;
-    setKv: StatementSync;
-    deleteKv: StatementSync;
-    listByPrefix: StatementSync;
-    deleteByPrefix: StatementSync;
-  };
   private walCheckpointTimer: ReturnType<typeof setInterval> | null = null;
   private writesSinceSweep = 0;
-  private closed = false;
 
   constructor(
     dbPath?: string | null,
@@ -195,9 +176,11 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
   ) {
     const opts: NodeTurnResultStoreOptions =
       typeof maxEntriesOrOpts === 'number' ? { maxEntries: maxEntriesOrOpts } : maxEntriesOrOpts;
-    const trimmed = dbPath?.trim();
-    this.dbPath = trimmed && trimmed !== ':memory:' ? path.resolve(trimmed) : ':memory:';
-    assertRuntimeResource(this.dbPath, 'db', 'server');
+
+    this.kv = openNodeTurnResultsRwStore(dbPath, {
+      walTruncateThresholdBytes: opts.walTruncateThresholdBytes,
+    });
+    this.dbPath = this.kv.dbPath;
 
     this.undoBlobDir =
       opts.undoBlobDir !== undefined
@@ -234,49 +217,13 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
     this.isTerminalActor = opts.isTerminalActor;
     this.now = opts.now ?? Date.now;
 
-    if (this.dbPath !== ':memory:') {
-      fs.mkdirSync(path.dirname(this.dbPath), { recursive: true });
-    }
-    this.db = new DatabaseSync(this.dbPath);
-    this.db.exec(`PRAGMA busy_timeout = ${DEFAULT_BUSY_TIMEOUT_MS};`);
-    if (this.dbPath !== ':memory:') {
-      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
-    }
-
-    const rawTruncateThreshold = opts.walTruncateThresholdBytes;
-    this.walTruncateThresholdBytes =
-      typeof rawTruncateThreshold === 'number' && Number.isFinite(rawTruncateThreshold) && rawTruncateThreshold >= 0
-        ? Math.floor(rawTruncateThreshold)
-        : DEFAULT_NODE_TURN_WAL_TRUNCATE_THRESHOLD_BYTES;
-    this.passiveCheckpointStmt =
-      this.dbPath !== ':memory:' ? this.db.prepare('PRAGMA wal_checkpoint(PASSIVE)') : null;
-    this.truncateCheckpointStmt =
-      this.dbPath !== ':memory:' ? this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)') : null;
-
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS node_turn_kv (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL,
-        updated_at INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_node_turn_kv_recent ON node_turn_kv (updated_at DESC, key ASC);
-    `);
-
-    const p = (sql: string) => this.db.prepare(sql);
-    this.s = {
-      getKv: p('SELECT value FROM node_turn_kv WHERE key = ?'),
-      setKv: p(
-        'INSERT INTO node_turn_kv (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
-      ),
-      deleteKv: p('DELETE FROM node_turn_kv WHERE key = ?'),
-      listByPrefix: p(
-        'SELECT key, updated_at FROM node_turn_kv WHERE key >= ? AND key < ? ORDER BY updated_at DESC, key ASC LIMIT ?',
-      ),
-      deleteByPrefix: p('DELETE FROM node_turn_kv WHERE key >= ? AND key < ?'),
-    };
-
     // Reclaim orphaned or expired buckets on startup.
-    this.sweep();
+    try {
+      this.sweep();
+    } catch (err) {
+      this.kv.close();
+      throw err;
+    }
 
     if (this.dbPath !== ':memory:') {
       const rawInterval = opts.walCheckpointIntervalMs;
@@ -297,51 +244,20 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
     }
   }
 
-  private withImmediateTx<T>(fn: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const res = fn();
-      this.db.exec('COMMIT');
-      return res;
-    } catch (err) {
-      try {
-        this.db.exec('ROLLBACK');
-      } catch {
-        // Ignore rollback failure.
-      }
-      throw err;
-    }
-  }
-
   getRawKey<T = unknown>(key: string): T | null {
-    if (this.closed) return null;
-    const row = this.s.getKv.get(key) as { value?: string } | undefined;
-    if (!row || typeof row.value !== 'string') return null;
-    try {
-      return JSON.parse(row.value) as T;
-    } catch {
-      return null;
-    }
+    return this.kv.getKvJson<T>(key);
   }
 
   setRawKey(key: string, value: unknown, updatedAt?: number): void {
-    if (this.closed) return;
-    this.s.setKv.run(key, JSON.stringify(value), updatedAt ?? this.now());
+    this.kv.setKvJson(key, value, updatedAt ?? this.now());
   }
 
   deleteRawKey(key: string): void {
-    if (this.closed) return;
-    this.s.deleteKv.run(key);
+    this.kv.deleteKv(key);
   }
 
   listKeysByPrefix(prefix: string, limit = 10_000): Array<{ key: string; updatedAt: number }> {
-    if (this.closed || !prefix) return [];
-    const safeLimit = Math.max(1, Math.min(200_000, Math.floor(limit)));
-    const rows = this.s.listByPrefix.all(prefix, nextPrefixBound(prefix), safeLimit) as Array<{
-      key: string;
-      updated_at: number;
-    }>;
-    return rows.map((r) => ({ key: String(r.key), updatedAt: Number(r.updated_at ?? 0) }));
+    return this.kv.listKeysByPrefix(prefix, limit);
   }
 
   private resolveUndoBlobPath(sha256: string): string | null {
@@ -574,7 +490,7 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
   }
 
   sweep(): void {
-    if (this.closed) return;
+    if (this.kv.isClosed()) return;
     const nowMs = this.now();
     const cutoffMs = this.maxEntryAgeMs > 0 ? nowMs - this.maxEntryAgeMs : null;
 
@@ -697,7 +613,7 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
     undo: PendingHostUndo | null,
     restore?: { target: 'workspace' | 'deliverables'; link: RestoreLink },
   ): void {
-    if (this.closed) throw new Error('remote_cas_journal_closed');
+    if (this.kv.isClosed()) throw new Error('remote_cas_journal_closed');
     const key = 'undo:' + turnId;
     // Compensation is serial. Only one link can be in flight. Record it
     // separately instead of re-encoding every preimage on each restore.
@@ -810,7 +726,7 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
   }
 
   set(turnId: string, record: NodeTurnResultRecord): void {
-    if (this.closed) return;
+    if (this.kv.isClosed()) return;
     const clean = turnId.trim();
     if (!clean) return;
     const nowMs = this.now();
@@ -910,7 +826,7 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
   }
 
   saveDispatchedTurn(meta: PersistedDispatchedTurnMeta): void {
-    if (this.closed) return;
+    if (this.kv.isClosed()) return;
     const cleanTurnId = meta.turnId.trim();
     const cleanActorId = meta.actorId.trim();
     if (!cleanTurnId || !cleanActorId) return;
@@ -955,7 +871,7 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
   }
 
   getDispatchedTurn(turnId: string): PersistedDispatchedTurnMeta | null {
-    if (this.closed) return null;
+    if (this.kv.isClosed()) return null;
     const cleanTurnId = turnId.trim();
     if (!cleanTurnId) return null;
     const raw = this.getRawKey<unknown>(`${DISPATCHED_KV_PREFIX}${cleanTurnId}`);
@@ -963,14 +879,14 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
   }
 
   deleteDispatchedTurn(turnId: string): void {
-    if (this.closed) return;
+    if (this.kv.isClosed()) return;
     const cleanTurnId = turnId.trim();
     if (!cleanTurnId) return;
     this.deleteRawKey(`${DISPATCHED_KV_PREFIX}${cleanTurnId}`);
   }
 
   saveRemoteSession(state: RemoteWorkerSessionState): void {
-    if (this.closed) return;
+    if (this.kv.isClosed()) return;
     const cleanActorId = state.actorId.trim();
     if (!cleanActorId || !state.nodeId.trim()) return;
     const key = encodeRemoteSessionKvKey(cleanActorId, state.issueId);
@@ -978,7 +894,7 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
   }
 
   getRemoteSession(actorId: string, issueId?: string): RemoteWorkerSessionState | null {
-    if (this.closed) return null;
+    if (this.kv.isClosed()) return null;
     const cleanActorId = actorId.trim();
     if (!cleanActorId) return null;
     const raw = this.getRawKey<unknown>(encodeRemoteSessionKvKey(cleanActorId, issueId));
@@ -986,7 +902,7 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
   }
 
   listRemoteSessions(actorId: string): RemoteWorkerSessionState[] {
-    if (this.closed) return [];
+    if (this.kv.isClosed()) return [];
     const cleanActorId = actorId.trim();
     if (!cleanActorId) return [];
     const prefix = `${REMOTE_SESSION_KV_PREFIX}${encodeURIComponent(cleanActorId)}:`;
@@ -999,7 +915,7 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
   }
 
   deleteRemoteSession(actorId: string, issueId?: string): void {
-    if (this.closed) return;
+    if (this.kv.isClosed()) return;
     const cleanActorId = actorId.trim();
     if (!cleanActorId) return;
     if (issueId?.trim()) {
@@ -1017,72 +933,30 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
    * while preserving quarantined host-undo journals for manual/diagnostic safety.
    */
   onWorkspaceEpochChange(_dbEpoch?: string): void {
-    if (this.closed) return;
-    this.withImmediateTx(() => {
+    if (this.kv.isClosed()) return;
+    this.kv.withImmediateTx(() => {
       for (const prefix of ['turn:', ACTOR_KV_PREFIX, DISPATCHED_KV_PREFIX, REMOTE_SESSION_KV_PREFIX]) {
-        this.s.deleteByPrefix.run(prefix, nextPrefixBound(prefix));
+        this.kv.deleteKeysByPrefix(prefix);
       }
-      this.s.deleteKv.run('recent');
-      this.s.deleteKv.run(RECENT_ACTORS_KEY);
+      this.kv.deleteKv('recent');
+      this.kv.deleteKv(RECENT_ACTORS_KEY);
     });
   }
 
-  checkpointWal(mode: 'PASSIVE' | 'TRUNCATE' = 'PASSIVE'): NodeTurnWalCheckpointResult | null {
-    if (this.closed || this.dbPath === ':memory:') return null;
-    const stmt = mode === 'TRUNCATE' ? this.truncateCheckpointStmt : this.passiveCheckpointStmt;
-    if (!stmt) return null;
-    const row = stmt.get() as { busy?: number; log?: number; checkpointed?: number } | undefined;
-    const result: NodeTurnWalCheckpointResult = {
-      busy: Number(row?.busy ?? 0),
-      log: Number(row?.log ?? 0),
-      checkpointed: Number(row?.checkpointed ?? 0),
-      truncated: mode === 'TRUNCATE' && Number(row?.busy ?? 0) === 0,
-    };
-    if (
-      mode === 'PASSIVE' &&
-      this.walTruncateThresholdBytes > 0 &&
-      result.busy === 0 &&
-      result.log > 0 &&
-      result.checkpointed >= result.log &&
-      this.truncateCheckpointStmt
-    ) {
-      let walSize = 0;
-      try {
-        walSize = fs.statSync(`${this.dbPath}-wal`).size;
-      } catch {
-        walSize = 0;
-      }
-      if (walSize >= this.walTruncateThresholdBytes) {
-        const trRow = this.truncateCheckpointStmt.get() as
-          | { busy?: number; log?: number; checkpointed?: number }
-          | undefined;
-        return {
-          busy: Number(trRow?.busy ?? 0),
-          log: Number(trRow?.log ?? 0),
-          checkpointed: Number(trRow?.checkpointed ?? 0),
-          truncated: Number(trRow?.busy ?? 0) === 0,
-        };
-      }
-    }
-    return result;
+  checkpointWal(mode: NodeTurnWalCheckpointMode = 'PASSIVE'): NodeTurnWalCheckpointResult | null {
+    return this.kv.checkpointWal(mode);
   }
 
   isClosed(): boolean {
-    return this.closed;
+    return this.kv.isClosed();
   }
 
   close(): void {
-    if (this.closed) return;
+    if (this.kv.isClosed()) return;
     if (this.walCheckpointTimer) {
       clearInterval(this.walCheckpointTimer);
       this.walCheckpointTimer = null;
     }
-    try {
-      this.checkpointWal('PASSIVE');
-    } catch {
-      // Best-effort checkpoint on shutdown.
-    }
-    this.closed = true;
-    this.db.close();
+    this.kv.close();
   }
 }

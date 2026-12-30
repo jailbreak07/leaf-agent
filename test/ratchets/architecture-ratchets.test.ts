@@ -2126,7 +2126,7 @@ export const blockOnly = 2;
       'packages/kernel/src/store/db.ts',
       'packages/kernel/src/store/wal-checkpointer.ts',
       'packages/gateway/src/adapters/im-state-store.ts',
-      'packages/node/src/node-turn-result-store.ts',
+      'packages/store/src/node-turn-results-rw.ts',
     ]);
 
     const extractBalancedParenContent = (source: string, openParenIdx: number): string => {
@@ -4417,6 +4417,63 @@ export const blockOnly = 2;
       violations.length,
       0,
       `Found forbidden SQLite/Kernel table access in packages/platform/src/ (relocate read-only SQL into @leaf/store):\n${violations.join('\n')}`,
+    );
+  });
+
+  it('(u) forbids direct SQLite imports, .prepare( calls, and SQL literals in packages/node/src/node-turn-result-store.ts (SQL belongs in @leaf/store)', () => {
+    const targetFile = path.join(PACKAGES_DIR, 'node', 'src', 'node-turn-result-store.ts');
+    assert.ok(fs.existsSync(targetFile), 'Expected packages/node/src/node-turn-result-store.ts');
+
+    const FORBIDDEN_PATTERNS: ReadonlyArray<{ readonly rule: string; readonly re: RegExp }> = [
+      { rule: 'node-sqlite-import', re: /\bnode:sqlite\b|\bDatabaseSync\b|\bStatementSync\b/g },
+      { rule: 'raw-prepare-call', re: /\.prepare\s*\(/g },
+      {
+        rule: 'raw-sql-literal',
+        re: /(['"`])(?:\\.|(?!\1)[^\\])*\b(?:CREATE\s+(?:TABLE|INDEX)\b|SELECT\s+.+\bFROM\b|INSERT\s+INTO\b|DELETE\s+FROM\b|UPDATE\s+\w+\s+SET\b|PRAGMA\s+\w+|BEGIN\s+IMMEDIATE\b)/gi,
+      },
+    ];
+
+    const findTurnResultStoreSqlViolations = (source: string): Array<{ line: number; rule: string }> => {
+      const clean = stripComments(source);
+      const hits: Array<{ line: number; rule: string }> = [];
+      for (const { rule, re } of FORBIDDEN_PATTERNS) {
+        re.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = re.exec(clean)) !== null) {
+          hits.push({ line: clean.slice(0, match.index).split('\n').length, rule });
+        }
+      }
+      return hits;
+    };
+
+    // Self-check: catches node:sqlite, .prepare(, and SQL literals while ignoring comments
+    assert.deepEqual(
+      findTurnResultStoreSqlViolations("import { DatabaseSync } from 'node:sqlite';").map((h) => h.rule),
+      ['node-sqlite-import', 'node-sqlite-import'],
+    );
+    assert.deepEqual(
+      findTurnResultStoreSqlViolations('const stmt = db\n  .prepare("SELECT value FROM node_turn_kv");'),
+      [
+        { line: 2, rule: 'raw-prepare-call' },
+        { line: 2, rule: 'raw-sql-literal' },
+      ],
+    );
+    assert.deepEqual(
+      findTurnResultStoreSqlViolations('db.exec("PRAGMA wal_checkpoint(PASSIVE)");'),
+      [{ line: 1, rule: 'raw-sql-literal' }],
+    );
+    assert.deepEqual(
+      findTurnResultStoreSqlViolations('// PRAGMA wal_checkpoint(PASSIVE)\nconst ok = kv.checkpointWal("PASSIVE");'),
+      [],
+    );
+
+    const raw = readFileUtf8(targetFile);
+    const hits = findTurnResultStoreSqlViolations(raw);
+    assert.equal(
+      hits.length,
+      0,
+      `Found forbidden SQLite/SQL access in ${relPath(targetFile)} (keep SQL in packages/store/src/node-turn-results-rw.ts):\n` +
+        hits.map((h) => `  - ${relPath(targetFile)}:${h.line} [${h.rule}]`).join('\n'),
     );
   });
 });
