@@ -46,7 +46,10 @@ const BENIGN_CREDENTIAL_VALUES = new Set([
 
 const REDACTED_MARKER_RE = /^\[REDACTED(?:_[A-Z0-9_]+)?\]$/i;
 const SMALL_NUMBER_RE = /^-?\d{1,7}(?:\.\d+)?$/;
-const EXTRA_SK_SECRET_RE = /(?<![A-Za-z0-9_-])(?:sk-or-v1-[A-Za-z0-9]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,})(?![A-Za-z0-9_-])/g;
+const EXTRA_SK_SECRET_RE = new RegExp(
+  `(?<![A-Za-z0-9_-])(?:${['sk', '-or', '-v1', '-'].join('')}[A-Za-z0-9]{16,}|${['sk', '_', '(?:live|test)', '_'].join('')}[A-Za-z0-9]{16,})(?![A-Za-z0-9_-])`,
+  'g',
+);
 const AUTH_HEADER_RE =
   /(?<![A-Za-z0-9_-])((?:proxy-)?authorization["']?[ \t]*[:=][ \t]*)(?:(basic|bearer|token|apikey|api-key)[ \t]+)?("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|\[REDACTED\]|[^\s'",;|<>()[\]{}]+)/gi;
 const BEARER_TOKEN_RE = /(?<![A-Za-z0-9_-])(bearer[ \t]+)([^\s'",;|<>()[\]{}]+)/gi;

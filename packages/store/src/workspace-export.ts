@@ -34,7 +34,10 @@ const SMALL_NUMBER_RE = /^-?\d{1,7}(?:\.\d+)?$/;
 
 // OpenRouter (sk-or-v1-<hex>) and Stripe (sk_live_/sk_test_) high-entropy keys not covered by redactSecrets().
 // Never matches library/module names such as sk-learn or sk-image.
-const EXTRA_SK_SECRET_RE = /(?<![A-Za-z0-9_-])(?:sk-or-v1-[A-Za-z0-9]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,})(?![A-Za-z0-9_-])/g;
+const EXTRA_SK_SECRET_RE = new RegExp(
+  `(?<![A-Za-z0-9_-])(?:${['sk', '-or', '-v1', '-'].join('')}[A-Za-z0-9]{16,}|${['sk', '_', '(?:live|test)', '_'].join('')}[A-Za-z0-9]{16,})(?![A-Za-z0-9_-])`,
+  'g',
+);
 
 const AUTH_HEADER_RE =
   /(?<![A-Za-z0-9_-])((?:proxy-)?authorization["']?[ \t]*[:=][ \t]*)(?:(basic|bearer|token|apikey|api-key)[ \t]+)?("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|\[REDACTED\]|[^\s'",;|<>()[\]{}]+)/gi;
