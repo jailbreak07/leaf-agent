@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import { NODE_SETUP_POLICY_FILENAME, readCliDispatchBlockReason } from '../../node/src/index.ts';
 import { inspectConfiguredApiProviders, provisionInstanceHmacSecrets, resolveActorRoleModelPolicy, selectDelegateTarget, validatePolicyDocument } from '../../platform/src/index.ts';
 import { createModelProvider, runTurnLoop } from '../../runner/src/index.ts';
+import { defaultMaxConcurrent } from '../src/routes/runner-concurrency.ts';
 import { fetchJson, postJson } from './helpers/http.ts';
 import { type GatewayStackHandle, startGatewayStack } from './helpers/stack.ts';
 import { makeTmpDir, writeJson } from './helpers/tmp.ts';
@@ -284,6 +285,16 @@ describe('Gateway PUT /api/settings blocks unauthenticated CLI and unconfigured/
     assert.equal(diskAfterNoCreds.rootRuntime, 'codex-cli');
     assert.equal(diskAfterNoCreds.providerKind, 'local_cli');
 
+    for (const [providerKind, expected] of [
+      ['ollama', 'PROVIDER_NOT_CONFIGURED'], ['lm_studio', 'PROVIDER_NOT_CONFIGURED'],
+      ['openai-compatible', 'PROVIDER_NOT_CONFIGURED'], ['lm-studio', 'API_NOT_CONFIGURED'],
+      ['rt-ollama', 'API_NOT_CONFIGURED'], ['vllm', 'API_NOT_CONFIGURED'],
+    ]) {
+      const result = await putSettings({ rootRuntime: 'api', providerKind, providerBaseUrl: 'https://relay.example/v1' });
+      assert.equal(result.status, 400, result.rawText);
+      assert.equal(result.body.code, expected, providerKind);
+    }
+
     // 2. Configure a custom provider key WITHOUT a model -> switching to api without model MUST fail with 400 API_MODEL_REQUIRED
     const keysPath = path.join(stack.dir, 'provider-keys.json');
     writeJson(keysPath, {
@@ -434,6 +445,17 @@ describe('Gateway PUT /api/settings blocks unauthenticated CLI and unconfigured/
 });
 
 describe('API/local-model concurrency updates and switching to ready CLI from codingCliIds=[]', () => {
+  it('only reduces API concurrency for exact local IDs or loopback, preserving CLI plan limits', () => {
+    const remote = { rootRuntime: 'api', providerBaseUrl: 'https://relay.example:11434/v1' };
+    for (const providerKind of ['ollama', 'lmstudio']) assert.equal(defaultMaxConcurrent({ ...remote, providerKind }), 1);
+    for (const providerKind of ['lm_studio', 'lm-studio', 'rt-ollama', 'OLLAMA', 'vllm', 'openai', 'custom', 'openai-compatible']) {
+      assert.equal(defaultMaxConcurrent({ ...remote, providerKind }), 3, providerKind);
+    }
+    const loopback = { rootRuntime: 'api', providerKind: 'custom', providerBaseUrl: 'http://localhost:8000/v1' };
+    assert.equal(defaultMaxConcurrent(loopback), 1);
+    assert.equal(defaultMaxConcurrent({ ...loopback, rootRuntime: 'codex-cli' }, 'pro'), 6);
+  });
+
   it('updates maxConcurrent directly for Ollama/API users and preserves modelRuntimeIds when authorizing a ready CLI', async (t) => {
     const home = makeTmpDir('leaf-i5073-gw-');
     const stack = await startGatewayStack({

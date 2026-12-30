@@ -5,6 +5,7 @@ import {
   stripAmbientProviderApiKeys, turnBillingMode, formatUnsafeRemoteWorkspaceRootMessage,
   matchUnsafeRemoteWorkspaceRoot, redactSecrets, resolveActorManagedWorktree, type ResolvedNodeDispatchPolicy,
 } from '../../../platform/src/index.ts';
+import { isApiOrLocalRuntime } from '@leaf/platform/provider-descriptors';
 import { remoteContextAsync } from '../remote-cas-context.ts';
 import type { WorktreeLeaseAcquireResponse } from '../../../kernel/src/index.ts';
 import { GIT_SYNC_FEATURE } from '../protocol.ts';
@@ -1300,7 +1301,7 @@ export function createTurnDispatch(runtime: TurnRuntime) {
         : undefined;
       // Remote CAS can pin a driver independently of the local actor runtime.
       const cli = placement.node.transportMode === 'remote-cas'
-        ? (expectedRuntimeId && ['api', 'ollama', 'lmstudio'].includes(expectedRuntimeId)
+        ? (expectedRuntimeId && isApiOrLocalRuntime(expectedRuntimeId)
           ? null : expectedRuntimeId ?? routing.executionPlan.rawCli ?? 'default')
         : routing.executionPlan.rawCli;
       const denied = cliDispatchBlockReason(settings, cli);

@@ -503,6 +503,32 @@ describe('GatewayNodeTurnDispatcher core routing, policy, concurrency & circuit 
     }
   });
 
+  it('requires CLI authorization for remote pins outside the API and local driver IDs', async () => {
+    for (const agentType of ['api', 'ollama', 'lmstudio', 'lm_studio', 'rt-ollama', 'vllm', 'codex']) {
+      const { bridge, dispatches } = createMockBridge([
+        makeNode('remote', [{ agentType, maxConcurrency: 1, availableConcurrency: 1, health: 'healthy' }],
+          { transportMode: 'remote-cas' }),
+      ]);
+      const dispatcher = new GatewayNodeTurnDispatcher({
+        nodeBridge: bridge, getNodeDispatchPolicy: () => ({ mode: 'active' }),
+        getSettings: () => ({ 'desktop.imports': { codingCliIds: [] } }),
+        getSchedulerState: () => ({ draining: false }),
+        listRunnable: () => [{
+          actorId: 'w', kind: 'worker', model: agentType + '/chat', inputManifestSha256: 'a'.repeat(64),
+        }],
+        env: {},
+      });
+      try {
+        const exempt = ['api', 'ollama', 'lmstudio'].includes(agentType);
+        assert.equal(await dispatcher.tickOnce(), exempt ? 1 : 0, agentType);
+        assert.equal(dispatches.length, exempt ? 1 : 0, agentType);
+        if (!exempt) assert.match(dispatcher.getMetrics().lastError!, /cli_not_authorized/, agentType);
+      } finally {
+        await dispatcher.stop();
+      }
+    }
+  });
+
   it('records the denied remote CLI on release when authorization changes after acquire', async () => {
     const { bridge, dispatches } = createMockBridge([
       makeNode('mac', [{ agentType: 'codex', maxConcurrency: 1, availableConcurrency: 1, health: 'healthy' }],

@@ -204,6 +204,7 @@ interface VendorEnv {
 
 interface ProviderAliases {
   readonly providerKeys: readonly string[];
+  readonly settingsSlot: readonly string[];
   readonly apiTarget: readonly string[];
   readonly modelPrefix: readonly string[];
   readonly apiEngine: readonly string[];
@@ -241,7 +242,7 @@ const officialProfiles = freezeCatalog([
   {
     kind: 'api_profile', id: 'openai', label: 'OpenAI', storageKind: 'openai', verifyKind: 'openai',
     aliasesByInput: {
-      providerKeys: ['openai'], apiTarget: ['openai'], modelPrefix: ['openai'], apiEngine: ['openai'], gatewayVerify: ['openai'],
+      providerKeys: ['openai'], settingsSlot: ['openai'], apiTarget: ['openai'], modelPrefix: ['openai'], apiEngine: ['openai'], gatewayVerify: ['openai'],
     },
     presetOrder: 1, protocol: 'openai', baseUrl: `https://${OFFICIAL_PROVIDER_HOSTS.openai}/v1`,
     defaultModel: defaults.openai,
@@ -255,7 +256,7 @@ const officialProfiles = freezeCatalog([
   {
     kind: 'api_profile', id: 'anthropic', label: 'Anthropic', storageKind: 'anthropic', verifyKind: 'anthropic',
     aliasesByInput: {
-      providerKeys: ['anthropic'], apiTarget: ['anthropic'], modelPrefix: ['anthropic'], apiEngine: ['anthropic'], gatewayVerify: ['anthropic'],
+      providerKeys: ['anthropic'], settingsSlot: ['anthropic'], apiTarget: ['anthropic'], modelPrefix: ['anthropic'], apiEngine: ['anthropic'], gatewayVerify: ['anthropic'],
     },
     presetOrder: 2, protocol: 'anthropic', baseUrl: `https://${OFFICIAL_PROVIDER_HOSTS.anthropic}`,
     defaultModel: defaults.anthropic,
@@ -269,7 +270,7 @@ const officialProfiles = freezeCatalog([
   {
     kind: 'api_profile', id: 'gemini', label: 'Google Gemini', storageKind: 'gemini', verifyKind: 'gemini',
     aliasesByInput: {
-      providerKeys: ['gemini', 'google', 'aistudio'], apiTarget: ['gemini', 'google'],
+      providerKeys: ['gemini', 'google', 'aistudio'], settingsSlot: ['gemini', 'google'], apiTarget: ['gemini', 'google'],
       modelPrefix: ['gemini', 'google', 'aistudio'], apiEngine: ['google', 'aistudio', 'gemini'], gatewayVerify: ['gemini', 'google'],
     },
     // The desktop preset uses Gemini's OpenAI-compatible endpoint. The official slot uses native Gemini.
@@ -292,7 +293,7 @@ const officialProfiles = freezeCatalog([
 const customSlot = freezeCatalog({
   kind: 'api_profile', id: 'custom', label: 'Custom', storageKind: 'custom', verifyKind: 'custom',
   aliasesByInput: {
-    providerKeys: ['custom', 'openai-compatible'], apiTarget: ['custom', 'openai-compatible'],
+    providerKeys: ['custom', 'openai-compatible'], settingsSlot: ['custom', 'openai-compatible'], apiTarget: ['custom', 'openai-compatible'],
     modelPrefix: ['custom', 'openai-compatible'], apiEngine: [], gatewayVerify: ['custom', 'openai-compatible'],
   },
 });
@@ -343,7 +344,7 @@ export const localModels = freezeCatalog([
     modelsPath: '/api/tags', listKey: 'models', modelField: 'name', invokeStrategy: 'ollama', sandboxModes: ['read_only'],
     storageKind: 'custom', verifyKind: 'ollama', protocol: 'openai', presetOrder: 9, recommendedModels: [],
     aliasesByInput: {
-      providerKeys: ['ollama'], apiTarget: ['ollama'], modelPrefix: ['ollama'], apiEngine: [], gatewayVerify: ['ollama'],
+      providerKeys: ['ollama'], settingsSlot: ['ollama'], apiTarget: ['ollama'], modelPrefix: ['ollama'], apiEngine: [], gatewayVerify: ['ollama'],
       placeholder: ['ollama'], legacyCli: ['cli-ollama'], billing: ['ollama'], remoteDriver: [],
     },
     env: { allowNamedVariants: true, names: ['OLLAMA_API_KEY'], allowedHostSuffixes: ['ollama.com'], allowLoopback: true },
@@ -354,7 +355,7 @@ export const localModels = freezeCatalog([
     modelsPath: '/v1/models', listKey: 'data', modelField: 'id', invokeStrategy: 'lmstudio', sandboxModes: ['read_only'],
     storageKind: 'custom', verifyKind: 'lmstudio', protocol: 'openai', presetOrder: 10, recommendedModels: [],
     aliasesByInput: {
-      providerKeys: ['lmstudio', 'lm_studio', 'lm-studio'], apiTarget: ['lmstudio', 'lm-studio'],
+      providerKeys: ['lmstudio', 'lm_studio', 'lm-studio'], settingsSlot: ['lmstudio', 'lm_studio'], apiTarget: ['lmstudio', 'lm-studio'],
       modelPrefix: ['lmstudio', 'lm_studio'], apiEngine: [], gatewayVerify: ['lmstudio', 'lm_studio', 'lm-studio'],
       placeholder: ['lm-studio'], legacyCli: [], billing: ['lmstudio', 'lm-studio', 'lm_studio'], remoteDriver: ['lm-studio'],
     },
@@ -367,6 +368,16 @@ export type DesktopLocalRuntime = LocalModelDescriptor['desktopRuntime'];
 export type LocalModelId = LocalModelDescriptor['id'];
 export type LocalModelRuntimeId = LocalModelDescriptor['runtimeId'];
 export type VerifyProviderKind = (typeof storageProfiles)[number]['verifyKind'] | LocalModelDescriptor['verifyKind'];
+
+/** Receipts and capacity limits require exact IDs. Desktop aliases are resolved separately. */
+export function isLocalModelId(value: unknown): value is LocalModelId {
+  return localModels.some(row => row.id === value);
+}
+
+/** Remote dispatch and advertised slots use the same non-CLI runtime IDs. */
+export function isApiOrLocalRuntime(id: string): boolean {
+  return id === 'api' || isLocalModelId(id);
+}
 
 export function localModelByRuntime(runtime: string): LocalModelDescriptor | undefined {
   return localModels.find(row => row.desktopRuntime === runtime);
@@ -409,6 +420,7 @@ function providerAliasMap(input: keyof ProviderAliases) {
 
 export const providerAliases = Object.freeze({
   providerKeys: providerAliasMap('providerKeys'),
+  settingsSlot: providerAliasMap('settingsSlot'),
   apiTarget: providerAliasMap('apiTarget'),
   modelPrefix: providerAliasMap('modelPrefix'),
   apiEngine: providerAliasMap('apiEngine'),
