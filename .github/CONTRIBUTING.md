@@ -79,7 +79,7 @@ Browser / Tauri Desktop Shell (apps/console, apps/desktop)
 ```
 
 - `packages/cli/` — Operator CLI (`leaf` / `leaf-agent`) for host lifecycle, setup, diagnostics, and node pairing, plus the in-session agent collaboration CLI (`ctx`, used by Root/Worker agents for issues, messaging, waits, ID-anchored compaction, and delegation; humans can also invoke it via `leaf ctx ...`)
-- `packages/kernel/` — Single-writer SQLite control plane (`state.db`), actor inbox/issue state machine, turn scheduler, and background context-hygiene triggers (`dream`)
+- `packages/kernel/` — Single-writer SQLite control plane (`state.db`), actor inbox/issue state machine, and turn scheduler
 - `packages/gateway/` — Loopback-first HTTP/SSE/WebSocket server powering the Web Console, Desktop UI, and paired remote nodes
 - `packages/runner/` — Agent turn execution loop, system-prompt & frozen-prefix context builder, ID-anchored active Agentic Compact support, spend tracking, and BYO API runtime
 - `packages/harness/` — Unified driver layer over external coding CLIs (`claude`, `codex`, `agy`, `opencode`, `devin`, `kimi`, `pi`) backed by `@botiverse/oar` (Open Agent Runtime)

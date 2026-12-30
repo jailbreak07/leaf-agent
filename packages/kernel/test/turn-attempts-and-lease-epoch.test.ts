@@ -1302,7 +1302,7 @@ describe('Durable TurnAttempt, monotonic leaseEpoch, conflict-class STALE, and a
     }
   });
 
-  it('11. Astra R2-P1-1 + R2-P1-2 + same-batch release/acquire wakeup + nested GroupCommit guard + Dream held guard (§9 P1)', async () => {
+  it('11. Astra R2-P1-1 + R2-P1-2 + same-batch release/acquire wakeup + nested GroupCommit guard + Worker held guard (§9 P1)', async () => {
     const tmp = makeTmpDir('leaf-i3710-r2-p1-own-');
     const dbPath = path.join(tmp, 'state.db');
     const sockPath = path.join(tmp, 'kernel.sock');
@@ -1371,25 +1371,25 @@ describe('Durable TurnAttempt, monotonic leaseEpoch, conflict-class STALE, and a
         await c2.request({ op: 'turn.release', actorId: 'w-batch', turnId: 't-batch-2', leaseEpoch: acqT2.leaseEpoch });
       }
 
-      // (d) R2-P1-6 Dream held guard: boundary.commit with actorStatus='closed' MUST NOT overwrite 'held'
-      await c1.request({ op: 'actor.upsert', actor: { id: 'dream-held-1', kind: 'worker', name: 'DreamHeld', status: 'idle' } });
-      const acqDream = await c1.request<AcquireTurnResult>({ op: 'turn.acquire', actorId: 'dream-held-1', turnId: 't-dream-1' });
-      assert.equal(acqDream.ok, true);
-      if (!acqDream.ok) throw new Error('expected dream acq');
-      await c1.request({ op: 'actor.hold', actorId: 'dream-held-1', reason: 'operator_hold' });
+      // (d) R2-P1-6 Worker held guard: boundary.commit with actorStatus='closed' MUST NOT overwrite 'held'
+      await c1.request({ op: 'actor.upsert', actor: { id: 'worker-held-1', kind: 'worker', name: 'WorkerHeld', status: 'idle' } });
+      const acqWorker = await c1.request<AcquireTurnResult>({ op: 'turn.acquire', actorId: 'worker-held-1', turnId: 't-worker-1' });
+      assert.equal(acqWorker.ok, true);
+      if (!acqWorker.ok) throw new Error('expected worker acq');
+      await c1.request({ op: 'actor.hold', actorId: 'worker-held-1', reason: 'operator_hold' });
       await c1.request({
         op: 'boundary.commit',
         boundary: {
-          actorId: 'dream-held-1',
-          turnId: 't-dream-1',
-          leaseEpoch: acqDream.leaseEpoch,
+          actorId: 'worker-held-1',
+          turnId: 't-worker-1',
+          leaseEpoch: acqWorker.leaseEpoch,
           actorStatus: 'closed',
           turnAttemptSettlement: { status: 'completed', hadProgress: true, stepsCompleted: 1 },
         },
       });
-      const dreamStatus = (db.raw.prepare(`SELECT status FROM actors WHERE id = 'dream-held-1'`).get() as { status: string }).status;
-      assert.equal(dreamStatus, 'held', 'Dream boundary actorStatus=closed MUST NOT overwrite held status');
-      await c1.request({ op: 'turn.release', actorId: 'dream-held-1', turnId: 't-dream-1', leaseEpoch: acqDream.leaseEpoch });
+      const workerStatus = (db.raw.prepare(`SELECT status FROM actors WHERE id = 'worker-held-1'`).get() as { status: string }).status;
+      assert.equal(workerStatus, 'held', 'Worker boundary actorStatus=closed MUST NOT overwrite held status');
+      await c1.request({ op: 'turn.release', actorId: 'worker-held-1', turnId: 't-worker-1', leaseEpoch: acqWorker.leaseEpoch });
 
       // (e) R2-P1-2: Disconnect recovery under persistent SQL fault stays recovering (blocking free supersession)
       // and automatically retries & recovers once fault clears WITHOUT Kernel restart!

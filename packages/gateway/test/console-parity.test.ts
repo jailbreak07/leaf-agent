@@ -1584,7 +1584,6 @@ interface TimerWireRecord {
   at: number;
   every: number | null;
   text: string;
-  dream?: true;
   paused?: true;
 }
 
@@ -1787,7 +1786,7 @@ describe('P0 GET /api/timers legacy Console contract (F4)', () => {
   it('never crashes legacy Console Timers.tsx rendering expressions (t.to.map, t.from, t.at, t.text)', async () => {
     const res = await fetchTimers(baseUrl);
     assert.equal(res.status, 200);
-    const list = res.body.timers.filter((t) => !t.dream).sort((a, b) => a.at - b.at);
+    const list = res.body.timers.sort((a, b) => a.at - b.at);
     assert.equal(list.length, 4);
 
     for (const t of list) {

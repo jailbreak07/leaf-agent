@@ -8,11 +8,11 @@ import { formatSelfAuditLines } from '../../cli/src/ctx/commands/diag.ts';
 import { runCtxMain } from '../../cli/src/ctx/index.ts';
 import { cleanCtxTestEnv } from '../../cli/test/helpers/clean-ctx-env.ts';
 import { KernelClient, KernelServer, openKernelDb, writeTraceBlobAtomic } from '../src/index.ts';
-import { evaluateDreamFrictionDigest } from '../src/protocol/handlers/dream-friction-digest.ts';
-import { evaluateDreamConservationInvariants } from '../src/protocol/handlers/dream-invariants.ts';
+import { evaluateFrictionDigest } from '../src/protocol/handlers/friction-digest.ts';
+import { evaluateConservationInvariants } from '../src/protocol/handlers/diagnostics-invariants.ts';
 import {
   scanGlobalMessageMetaHeaders,
-} from '../src/protocol/handlers/dream-invariants-cache.ts';
+} from '../src/protocol/handlers/diagnostics-invariants-cache.ts';
 import type { KernelHandlerContext } from '../src/protocol/handlers/handler-context.ts';
 import {
   DEFAULT_SYSTEM_DIAG_GATEWAY_URL,
@@ -600,14 +600,14 @@ describe('selfAudit diagnostics: dead-worker view filter, no double-probing, and
       insView.run('w-exited', 've-exited', 180_000, now - 1000, now - 1000);
       insView.run('w-live', 've-live', 150_000, now - 1000, now - 1000);
 
-      const globalDigest = evaluateDreamFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now);
+      const globalDigest = evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now);
       assert.deepEqual(
         globalDigest.contextBloat.largeActiveViews.map((v) => v.actorId),
         ['w-live'],
         'global largeActiveViews must exclude closed/killed/exited workers',
       );
 
-      const projDigest = evaluateDreamFrictionDigest(
+      const projDigest = evaluateFrictionDigest(
         db.raw,
         { actorId: 'proj-1', actorKind: 'project', projectId: 'proj-1' },
         now,
@@ -851,7 +851,7 @@ describe('selfAudit B-Tree header-index caching & invariants hardening', () => {
         { actorId: 'root', actorKind: 'root' },
         { actorId: 'proj-1', actorKind: 'project', projectId: 'proj-1' },
       ]) {
-        const report = evaluateDreamConservationInvariants(db.raw, scope, now);
+        const report = evaluateConservationInvariants(db.raw, scope, now);
         const tel = report.checks.find((c) => c.law === 'telemetry_conservation')!;
         const storm = report.checks.find((c) => c.law === 'restart_failure_storm')!;
         assert.equal(tel.status, 'violation', `telemetry_conservation must not skip on malformed JSON (${scope.actorKind})`);
@@ -890,7 +890,7 @@ describe('selfAudit B-Tree header-index caching & invariants hardening', () => {
       insMsg.run('m-s2', 'w-str', now - 9_000, JSON.stringify({ failed: 'true' }));
       insMsg.run('m-nn1', 'w-nonnum', now - 10_000, JSON.stringify({ usage: { inputTokens: 200, contextTokens: 'invalid' } }));
 
-      const report = evaluateDreamConservationInvariants(db.raw, { actorId: 'root', actorKind: 'root' }, now);
+      const report = evaluateConservationInvariants(db.raw, { actorId: 'root', actorKind: 'root' }, now);
       const storm = report.checks.find((c) => c.law === 'restart_failure_storm')!;
       assert.equal(storm.status, 'violation');
       assert.equal(storm.count, 2);
@@ -924,7 +924,7 @@ describe('selfAudit B-Tree header-index caching & invariants hardening', () => {
         .run(now - 10_000, JSON.stringify({ turnRetry: { attempt: 3, maxAttempts: 3, exhausted: true } }));
 
       for (let pass = 0; pass < 2; pass += 1) {
-        const report = evaluateDreamConservationInvariants(db.raw, { actorId: 'root', actorKind: 'root' }, now);
+        const report = evaluateConservationInvariants(db.raw, { actorId: 'root', actorKind: 'root' }, now);
         const storm = report.checks.find((c) => c.law === 'restart_failure_storm')!;
         assert.equal(storm.status, 'violation', `pass ${pass} must flag system error exhausted row`);
         assert.equal(storm.count, 1);
@@ -1018,7 +1018,7 @@ describe('selfAudit B-Tree header-index caching & invariants hardening', () => {
       db.raw
         .prepare(`INSERT INTO inbox (target_actor_id, sender_id, kind, payload, deliver_at, created_at) VALUES ('root', 'w-small', 'message', '{}', ?, ?)`)
         .run(now - 1_000, now - 1_000);
-      const afterInboxWrite = evaluateDreamFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now, {
+      const afterInboxWrite = evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now, {
         tracesDir,
         maxCasHydrationsPerCall: 0,
       });
@@ -1085,11 +1085,11 @@ describe('selfAudit B-Tree header-index caching & invariants hardening', () => {
       assert.equal(hdrsAfter.length, 4, 'total header count must stay 4 after INSERT OR REPLACE');
       assert.equal(hdrsAfter.filter((r) => r[1] === 'm4').length, 1, 'must not retain ghost duplicate m4 row');
 
-      const invAfter = evaluateDreamConservationInvariants(db.raw, { actorId: 'root', actorKind: 'root' }, now);
+      const invAfter = evaluateConservationInvariants(db.raw, { actorId: 'root', actorKind: 'root' }, now);
       assert.equal(invAfter.checks.find((c) => c.law === 'telemetry_conservation')!.count, 0);
       assert.equal(invAfter.checks.find((c) => c.law === 'restart_failure_storm')!.count, 0);
 
-      const digestAfter = evaluateDreamFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now);
+      const digestAfter = evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now);
       assert.equal(digestAfter.ctxSql.totalCalls, 0);
       assert.equal(digestAfter.scannedRows, 4);
 
@@ -1269,7 +1269,7 @@ describe('selfAudit B-Tree header-index caching & invariants hardening', () => {
         `expected warm selfAudit.evalLatencyMs < 15ms on 5,000-row 4-16KB fixture, got ${warm.selfAudit.evalLatencyMs}ms`,
       );
 
-      const standaloneDigest = evaluateDreamFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now);
+      const standaloneDigest = evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now);
       assert.deepEqual(standaloneDigest.ctxSql, cold.selfAudit.frictionDigest.ctxSql);
       assert.deepEqual(standaloneDigest.contextBloat, cold.selfAudit.frictionDigest.contextBloat);
     } finally {

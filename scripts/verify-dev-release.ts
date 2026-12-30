@@ -820,7 +820,7 @@ export async function checkCoordinatorRoutingParity(
           `SELECT id, kind, model FROM actors
            WHERE status NOT IN ('closed', 'killed', 'exited')
              AND id != ?
-             AND (kind IN ('root', 'project') OR (kind = 'worker' AND id LIKE 'dream-%'))`,
+             AND kind IN ('root', 'project')`,
         )
         .all(canaryActorId) as Array<{ id: string; kind: string; model: string | null }>;
     } finally {
@@ -872,7 +872,7 @@ export async function checkCoordinatorRoutingParity(
       }
     }
 
-    // 2. Check every active root / project / dream-* actor against production config
+    // 2. Check every active root / project actor against production config
     let nativeChecked = 0;
     let apiChecked = 0;
     const probedDrivers = new Set<string>();
@@ -1023,7 +1023,7 @@ export async function checkCoordinatorRoutingParity(
     }
 
     return {
-      detail: `checked ${actors.length} coordinator/dream actors (native=${nativeChecked}, api=${apiChecked}, pools=${poolsValidated}, prodEnv=${hasProdEnv ? 'loaded' : 'unavailable'}, settings=${settingsSource ?? 'none'})`,
+      detail: `checked ${actors.length} coordinator actors (native=${nativeChecked}, api=${apiChecked}, pools=${poolsValidated}, prodEnv=${hasProdEnv ? 'loaded' : 'unavailable'}, settings=${settingsSource ?? 'none'})`,
       meta: {
         coordinators: actors.length,
         nativeChecked,

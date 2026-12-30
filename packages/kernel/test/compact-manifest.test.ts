@@ -47,7 +47,6 @@ describe('compact.commit manifest-style keepIds', () => {
         noteIds: string[];
         compactNoteId: string;
         compactCount: number;
-        dreamTriggered: boolean;
         seq: number;
       }>({
         op: 'compact.commit',
@@ -72,7 +71,6 @@ describe('compact.commit manifest-style keepIds', () => {
       assert.equal(r1.preservedCount, 1);
       assert.equal(r1.compactNoteId, 'cmp-1');
       assert.equal(r1.compactCount, 1);
-      assert.equal(r1.dreamTriggered, false);
 
       // Verify chronological active view_entries: A (1), B (3), cmp-1 (4), late-1 (5)
       const active1 = db.raw
@@ -121,7 +119,6 @@ describe('compact.commit manifest-style keepIds', () => {
         deactivatedCount: number;
         compactNoteId: string;
         compactCount: number;
-        dreamTriggered: boolean;
       }>({
         op: 'compact.commit',
         compact: {
@@ -135,7 +132,6 @@ describe('compact.commit manifest-style keepIds', () => {
       assert.equal(r2.keptCount, 3);
       assert.equal(r2.deactivatedCount, 3); // cmp-1, late-1, log-2
       assert.equal(r2.compactCount, 2);
-      assert.equal(r2.dreamTriggered, false);
 
       // A, B, C remain active at their original positions + cmp-2 after them; traces stay pinned
       const active2 = db.raw
@@ -162,14 +158,12 @@ describe('compact.commit manifest-style keepIds', () => {
       assert.equal(traceStates2['cmp-1'], 0);
       assert.equal(traceStates2['log-2'], 0);
 
-      // Round 3: keep A, B & C while folding cmp-2 (retired Dream scheduler never triggers)
+      // Round 3: keep A, B & C while folding cmp-2
       const r3 = await client.request<{
         keptIds: string[];
         keptCount: number;
         deactivatedCount: number;
         compactCount: number;
-        dreamTriggered: boolean;
-        dreamActorId?: string;
       }>({
         op: 'compact.commit',
         compact: {
@@ -182,17 +176,12 @@ describe('compact.commit manifest-style keepIds', () => {
       assert.equal(r3.keptCount, 3);
       assert.equal(r3.deactivatedCount, 1);
       assert.equal(r3.compactCount, 3);
-      assert.equal(r3.dreamTriggered, false);
-      assert.equal(r3.dreamActorId, undefined);
 
-      // Round 4: non-multiple of 3 -> does not trigger Dream
       const r4 = await client.request<{
         keptIds: string[];
         keptCount: number;
         deactivatedCount: number;
         compactCount: number;
-        dreamTriggered: boolean;
-        dreamActorId?: string;
       }>({
         op: 'compact.commit',
         compact: {
@@ -202,8 +191,6 @@ describe('compact.commit manifest-style keepIds', () => {
         },
       });
       assert.equal(r4.compactCount, 4);
-      assert.equal(r4.dreamTriggered, false);
-      assert.equal(r4.dreamActorId, undefined);
 
       // Keeping ALL non-compact active entries on a fresh actor -> nonKeptActiveToCompact === 0 -> empty sources: [] allowed
       await client.request({

@@ -72,7 +72,7 @@ function deferredOwnerThreads(
     if (!ASYNC_DISPATCH_KINDS.has(kind)) continue;
     const targetId = row.targetActorId.trim();
     if (!targetId || targetId === 'user' || targetId === 'owner' || targetId === actorId ||
-        targetId === 'root' || targetId === RELEASE_CANARY_ACTOR_ID || targetId.startsWith('dream-')) {
+        targetId === 'root' || targetId === RELEASE_CANARY_ACTOR_ID) {
       continue;
     }
     const targetActor = store.actors.get(targetId);
@@ -100,7 +100,7 @@ function deferredOwnerThreads(
       AND (w.until_at IS NULL OR w.until_at > ?)
     UNION ALL
     SELECT issue_id FROM actors WHERE parent_id IN (?, 'root') AND kind = 'worker'
-      AND status IN ('running', 'waiting') AND id != ? AND id NOT GLOB 'dream-*'
+      AND status IN ('running', 'waiting') AND id != ?
     UNION ALL
     SELECT i.ref_id AS issue_id
     FROM inbox i JOIN actors a ON a.id = i.target_actor_id
@@ -108,7 +108,7 @@ function deferredOwnerThreads(
       AND i.read_urgency != 'next' AND i.deliver_at <= ?
       AND LOWER(TRIM(i.kind)) IN ('delegate', 'message', 'issue_say')
       AND a.parent_id IN (?, 'root') AND a.kind = 'worker'
-      AND a.status IN ('idle', 'running', 'waiting') AND a.id != ? AND a.id NOT GLOB 'dream-*'
+      AND a.status IN ('idle', 'running', 'waiting') AND a.id != ?
   `).all(actorId, now, actorId, RELEASE_CANARY_ACTOR_ID, actorId, now, actorId, RELEASE_CANARY_ACTOR_ID);
   for (const row of work) defer(row.issue_id as string | null);
   return deferred;

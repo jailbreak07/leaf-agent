@@ -4,10 +4,8 @@
 import { CONTEXT_READ_OPS, EXISTING_CONTEXT_READ_OPS, parseWhenSchedule } from "../../../kernel/src/index.ts";
 import {
 	CLOSED_ISSUE_STATUSES,
-	DREAM_PIN_CAPABILITY,
 	filterWorkerActorQueryResponse,
 	getAllowedActorQueryTargets,
-	hasVerifiedDreamCapability,
 	ISSUE_META_CREATOR_ALIASES,
 	isPlainObject,
 	isTruthyFlag,
@@ -20,10 +18,8 @@ import {
 
 export {
 	CLOSED_ISSUE_STATUSES,
-	DREAM_PIN_CAPABILITY,
 	filterWorkerActorQueryResponse,
 	getAllowedActorQueryTargets,
-	hasVerifiedDreamCapability,
 	isPlainObject,
 	isUserAssigneeValue,
 	type SanitizeWorkerRequestResult,
@@ -124,7 +120,6 @@ export const WORKER_ALLOWED_INBOX_KINDS: ReadonlySet<string> = new Set([
 const WORKER_PROVISIONING_INBOX_KINDS = new Set<string>([
 	"delegate",
 	"goal",
-	"dream",
 	"issue.approved",
 	"issue.rejected",
 ]);
@@ -256,7 +251,6 @@ export function sanitizeWorkerKernelRequest(
 
 	const isPlatformActor = isRootActor;
 	const sanitized: Record<string, unknown> = { ...raw, op };
-	delete sanitized.isDreamWorker;
 	delete sanitized.capabilities;
 	delete sanitized.callerActorId;
 	delete sanitized.callerActorKind;
@@ -568,11 +562,11 @@ export function sanitizeWorkerKernelRequest(
 	}
 
 	if (op === "note.list_pinned_all") {
-		if (!isPlatformActor && !hasVerifiedDreamCapability(identity)) {
+		if (!isPlatformActor) {
 			return deny(
 				"PERMISSION_DENIED",
 				"worker_pinned_audit_denied",
-				`Worker "${identity.actorId}" is not permitted to run note.list_pinned_all (root/project/Dream only)`,
+				`Worker "${identity.actorId}" is not permitted to run note.list_pinned_all (root only)`,
 			);
 		}
 		sanitized.callerActorId = identity.actorId;

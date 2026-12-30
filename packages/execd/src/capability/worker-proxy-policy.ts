@@ -130,13 +130,12 @@ export function parseExecutionLeaseFromEnv(env?: NodeJS.ProcessEnv): { turnId: s
 
 /** Starts a scoped WorkerCapabilityProxy, strips LEAF_KERNEL_SOCK, and injects LEAF_CTX_PROXY_SOCK. */
 export async function prepareWorkerProxySandboxPolicy(
-	ctx: SharedToolRuntimeContext & { parentKind?: string | null },
+	ctx: SharedToolRuntimeContext,
 	cwd: string,
 	options: {
 		baseEnv?: NodeJS.ProcessEnv;
 		inheritBaseEnv?: boolean;
 		pathEnv?: NodeJS.ProcessEnv;
-		parentKind?: string | null;
 		deferProxyStart?: boolean;
 	} = {},
 ): Promise<PreparedWorkerProxyPolicy> {
@@ -179,7 +178,6 @@ export async function prepareWorkerProxySandboxPolicy(
 		}
 		if (derived.upstreamKernelSock || ctx.bgProxyHandler) {
 			willStartDaemonProxy = true;
-			const parentKind = options.parentKind ?? ctx.parentKind ?? null;
 			const proxyExecutionLease = parseExecutionLeaseFromEnv(proxyEnv) ?? undefined;
 			const upstreamAuthToken = pathEnv?.LEAF_KERNEL_AUTH_TOKEN?.trim() || undefined;
 			const buildAndStartProxy = async (): Promise<{
@@ -191,11 +189,8 @@ export async function prepareWorkerProxySandboxPolicy(
 					...(upstreamAuthToken ? { upstreamAuthToken } : {}),
 					actorId: ctx.actorId,
 					parentId: ctx.parentId ?? null,
-					...(parentKind ? { parentKind } : {}),
 					projectId: ctx.projectId ?? pathEnv?.LEAF_PROJECT_ID ?? null,
 					actorKind: actorKind || undefined,
-					...(ctx.capabilities ? { capabilities: ctx.capabilities } : {}),
-					...(ctx.isDreamWorker !== undefined ? { isDreamWorker: ctx.isDreamWorker } : {}),
 					...(ctx.bgProxyHandler ? { bgHandler: ctx.bgProxyHandler } : {}),
 					...(proxyExecutionLease ? { executionLease: proxyExecutionLease } : {}),
 					allowedOps,

@@ -417,10 +417,6 @@ export interface CompactCommitInput {
   watermarkPos?: number;
   /** Optional idempotency key; retrying with the same key returns the cached result without double-shifting. */
   idempotencyKey?: string;
-  /** Optional override for Dream trigger cadence (every N compacts, default 3; 0 disables). */
-  dreamEvery?: number;
-  /** Skip Dream trigger for this compact commit. */
-  skipDream?: boolean;
   /** Optional execution lease turnId (mandatory with `leaseEpoch` when initiated by an active turn execution). */
   turnId?: string;
   /** Optional execution lease epoch (mandatory with `turnId` when initiated by an active turn execution). */

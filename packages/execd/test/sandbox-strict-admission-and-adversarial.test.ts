@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import { IDLE_PSI_PATHS } from "../../../scripts/run-tests.mjs";
 import { KernelClient, KernelServer, openKernelDb } from "../../kernel/src/index.ts";
 import { createAdmissionController } from "../src/admission/psi-cgroup.ts";
-import { createWorkerCapabilityProxy, DREAM_PIN_CAPABILITY, hasVerifiedDreamCapability, PLATFORM_ALLOWED_KERNEL_OPS, ROOT_ALLOWED_KERNEL_OPS, sanitizeWorkerKernelRequest } from "../src/capability/index.ts";
+import { createWorkerCapabilityProxy, PLATFORM_ALLOWED_KERNEL_OPS, ROOT_ALLOWED_KERNEL_OPS, sanitizeWorkerKernelRequest } from "../src/capability/index.ts";
 import { createExecdClient, ExecdClientError } from "../src/client.ts";
 import { createExecdDaemon } from "../src/daemon.ts";
 import { createDelegateAdapter, createSandboxProcessSpawner } from "../src/delegate/rpc-runner.ts";
@@ -31,7 +31,6 @@ describe("Adversarial Review Fixes (Defects 1-5 + Hardening 1-4)", () => {
 			const kernelSock = path.join(tmp, "kernel.sock");
 			const workerProxySock = path.join(tmp, "worker-proxy.sock");
 			const rootProxySock = path.join(tmp, "root-proxy.sock");
-			const dreamProxySock = path.join(tmp, "dream-proxy.sock");
 			fs.mkdirSync(tracesDir, { recursive: true });
 
 			const db = openKernelDb(dbPath);
@@ -55,28 +54,12 @@ describe("Adversarial Review Fixes (Defects 1-5 + Hardening 1-4)", () => {
 				parentId: null,
 				allowedOps: PLATFORM_ALLOWED_KERNEL_OPS,
 			});
-			const dreamProxy = createWorkerCapabilityProxy({
-				upstreamSocketPath: kernelSock,
-				socketPath: dreamProxySock,
-				actorId: "dream-root-c4",
-				actorKind: "worker",
-				parentId: "root",
-				parentKind: "root",
-				isDreamWorker: true,
-				capabilities: [DREAM_PIN_CAPABILITY],
-			});
 			await workerProxy.start();
 			await rootProxy.start();
-			await dreamProxy.start();
 
 			try {
 				await kClient.request({ op: "actor.upsert", actor: { id: "root", kind: "root", name: "Master", status: "idle" } });
 				await kClient.request({ op: "actor.upsert", actor: { id: "worker-1", kind: "worker", name: "W1", parentId: "root", status: "idle" } });
-				await kClient.request({ op: "actor.upsert", actor: { id: "dream-root-c4", kind: "worker", name: "Dream1", parentId: "root", status: "idle" } });
-				await kClient.request({
-					op: "inbox.post",
-					message: { targetActorId: "dream-root-c4", senderId: "root", kind: "dream", payload: { dream: true } },
-				});
 
 				// 1a. Verify real execIssueGet & worker cannot modify/close Owner-exposed issue through real KernelServer
 				await kClient.request({
@@ -204,7 +187,7 @@ describe("Adversarial Review Fixes (Defects 1-5 + Hardening 1-4)", () => {
 					assert.equal(pinCheck.sanitized.scope, "actor:worker-1");
 				}
 
-				// 1c. note.unpin rejects non-owner worker unpinning root's note while allowing verified Dream worker
+				// 1c. note.unpin rejects non-owner worker unpinning root's note
 				await kClient.request({
 					op: "note.create",
 					note: { id: "note-root-pin", actorId: "root", content: "Root rule", systemPin: true, scope: "actor:root" },
@@ -213,22 +196,12 @@ describe("Adversarial Review Fixes (Defects 1-5 + Hardening 1-4)", () => {
 					id: "wu1",
 					op: "note.unpin",
 					noteId: "note-root-pin",
-					reason: "dream",
 				});
 				assert.equal(workerUnpin.ok, false);
 				assert.equal((workerUnpin.error as { code?: string })?.code, "FORBIDDEN");
-
-				const dreamUnpin = await sendProxyRpc(dreamProxySock, {
-					id: "du1",
-					op: "note.unpin",
-					noteId: "note-root-pin",
-					reason: "dream",
-				});
-				assert.equal(dreamUnpin.ok, true, `verified Dream worker unpin must succeed: ${JSON.stringify(dreamUnpin)}`);
 			} finally {
 				await workerProxy.close();
 				await rootProxy.close();
-				await dreamProxy.close();
 				await kClient.close();
 				await kernel.close();
 				db.close();
@@ -1398,18 +1371,10 @@ describe("Block B2: Strict OS Sandbox, ctx-proxy Security Boundaries, and bash A
 		});
 	});
 
-	describe("Part 2: ctx-proxy Security Boundaries (Approval Tampering & Non-Forgeable Dream Capability)", () => {
-		it("blocks worker approval-field tampering in issue.create / issue.update and blocks forged dream- prefix while honoring verified Dream capability", async () => {
+	describe("Part 2: ctx-proxy Security Boundaries (Approvals and pin scopes)", () => {
+		it("blocks worker approval-field tampering in issue.create / issue.update and cross-scope pins", async () => {
 			const workerId = { actorId: "worker-42", actorKind: "worker", parentId: "proj-1", projectId: "proj-1" };
 			const spoofedDreamId = { actorId: "dream-proj-1-c99", actorKind: "worker", parentId: "proj-1", projectId: "proj-1" };
-			const verifiedDreamId = {
-				actorId: "dream-proj-1-c3",
-				actorKind: "worker",
-				parentId: "proj-1",
-				projectId: "proj-1",
-				isDreamWorker: true,
-				capabilities: [DREAM_PIN_CAPABILITY],
-			};
 
 			// 1. Worker cannot assign issue to "user" via assignee, assigneeId, or assignee_id (on create or update)
 			for (const field of ["assignee", "assigneeId", "assignee_id"] as const) {
@@ -1436,9 +1401,6 @@ describe("Block B2: Strict OS Sandbox, ctx-proxy Security Boundaries, and bash A
 			assert.equal(cleanUpdate.ok, true);
 
 			// 2. Forged `dream-` prefix NEVER grants cross-scope systemPin / note.pin privilege
-			assert.equal(hasVerifiedDreamCapability(spoofedDreamId), false);
-			assert.equal(hasVerifiedDreamCapability(verifiedDreamId), true);
-
 			const spoofCreate = sanitizeWorkerKernelRequest(
 				{ op: "note.create", note: { actorId: "proj-1", content: "forged pin", systemPin: true, scope: "project:proj-1" } },
 				spoofedDreamId,
@@ -1452,29 +1414,6 @@ describe("Block B2: Strict OS Sandbox, ctx-proxy Security Boundaries, and bash A
 			);
 			assert.equal(spoofPin.ok, false);
 			if (!spoofPin.ok) assert.equal(spoofPin.reason, "worker_pin_scope_denied");
-
-			// Genuine Dream capability succeeds for project scope, while still blocking wildcard/global for project-scoped Dream
-			const realDreamCreate = sanitizeWorkerKernelRequest(
-				{ op: "note.create", note: { actorId: "proj-1", content: "durable rule", systemPin: true, scope: "project:proj-1" } },
-				verifiedDreamId,
-			);
-			assert.equal(realDreamCreate.ok, true);
-			if (realDreamCreate.ok) {
-				assert.equal((realDreamCreate.sanitized.note as Record<string, unknown>).actorId, "dream-proj-1-c3");
-			}
-
-			const realDreamPin = sanitizeWorkerKernelRequest(
-				{ op: "note.pin", noteId: "note-2", actorId: "proj-1", scope: "project:proj-1" },
-				verifiedDreamId,
-			);
-			assert.equal(realDreamPin.ok, true);
-
-			const projectDreamGlobal = sanitizeWorkerKernelRequest(
-				{ op: "note.create", note: { content: "escape", systemPin: true, scope: "global" } },
-				verifiedDreamId,
-			);
-			assert.equal(projectDreamGlobal.ok, false);
-			if (!projectDreamGlobal.ok) assert.equal(projectDreamGlobal.reason, "dream_wildcard_scope_denied");
 
 			// 3. End-to-end WorkerCapabilityProxy upstream check blocks modifying pending-approval issues
 			const tmp = makeTempDir("leaf-i3542-proxy-");
@@ -1499,7 +1438,7 @@ describe("Block B2: Strict OS Sandbox, ctx-proxy Security Boundaries, and bash A
 								const data =
 									issueId === "I-PENDING"
 										? { id: "I-PENDING", status: "doing", ownerExposedAt: 1, meta: {} }
-										: { id: issueId, status: "doing", assigneeId: "dream-spoofed-c1", meta: {} };
+										: { id: issueId, status: "doing", assigneeId: "worker-1", meta: {} };
 								socket.write(`${JSON.stringify({ id: req.id, ok: true, data })}\n`);
 							} else {
 								socket.write(`${JSON.stringify({ id: req.id, ok: true, data: { updated: true } })}\n`);
@@ -1514,7 +1453,7 @@ describe("Block B2: Strict OS Sandbox, ctx-proxy Security Boundaries, and bash A
 			const proxy = createWorkerCapabilityProxy({
 				upstreamSocketPath: upstreamSock,
 				socketPath: proxySock,
-				actorId: "dream-spoofed-c1",
+				actorId: "worker-1",
 				actorKind: "worker",
 				parentId: "proj-1",
 				projectId: "proj-1",
@@ -1536,7 +1475,7 @@ describe("Block B2: Strict OS Sandbox, ctx-proxy Security Boundaries, and bash A
 					"blocked issue.update must never reach upstream kernel",
 				);
 
-				// Spoofed dream-* proxy without verified capability cannot cross-scope pin
+				// Worker cannot pin outside its own scope
 				const spoofResp = await sendProxyRpc(proxySock, {
 					id: "r2",
 					op: "note.create",

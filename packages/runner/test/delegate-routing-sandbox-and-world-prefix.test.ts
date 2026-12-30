@@ -4118,7 +4118,7 @@ process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_err
 });
 
 
-describe('Non-Dream worker fallback dedup and final-segment reply extraction', () => {
+describe('Worker fallback dedup and final-segment reply extraction', () => {
   it('skips automatic fallback forwarding for normal workers that already sent ctx post (without --end) or issue_say to parent', async () => {
     const tmpDir = makeTmpDir('leaf-p1-1-dedup-');
     const dbPath = path.join(tmpDir, 'state.db');

@@ -21,7 +21,7 @@ export interface SpendQuotaPayload {
 	billingMode?: SpendBillingMode; billingBreakdown?: SpendBillingBreakdown; cacheHitRate?: number; cacheHitPct?: number; promptTokens?: number; cacheReadTokens?: number; tokens?: SpendTokensSummary; unlimitedPoolCount?: number;
 	byActor?: readonly { actorId: string; billedCostCents: number }[];
 	pools: readonly QuotaPoolItem[]; breakdown: readonly SpendBreakdownItem[]; destinations: readonly SpendDestinationItem[];
-	byIssue?: readonly SpendIssueAttribution[]; byRole?: Partial<Record<"root" | "project" | "delegate" | "dream", SpendAttributionBucket>>; byModel?: readonly SpendModelAttribution[];
+	byIssue?: readonly SpendIssueAttribution[]; byRole?: Partial<Record<"root" | "project" | "delegate", SpendAttributionBucket>>; byModel?: readonly SpendModelAttribution[];
 }
 export const SPEND_TIME_WINDOWS: readonly { id: SpendWindow; label: string }[] = [{ id: "24h", label: "24 小时" }, { id: "7d", label: "7 天" }, { id: "30d", label: "30 天" }, { id: "all", label: "全部" }];
 export const formatUsd = (v: number): string => (Number.isFinite(v) ? `${v < 0 ? "-" : ""}$${Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "$0.00");

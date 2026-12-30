@@ -36,8 +36,7 @@ import {
 } from './handler-context.ts';
 import { recordApiSpend } from './api-spend.ts';
 import { execInboxPost } from './context.ts';
-import { recordCompletedDreamHeadsInTx } from './dream.ts';
-import { extractStepFrictionRecord } from './dream-step-friction.ts';
+import { extractStepFrictionRecord } from './step-friction.ts';
 import { execIssueMutation } from './issues.ts';
 import {
   makePermissionDeniedError,
@@ -939,7 +938,7 @@ export function execBoundaryCommit(
 
   // 0b. Liveness & hold guard:
   //   - Refuse to resurrect exited/killed/closed actors to idle/running.
-  //   - Never overwrite held status to idle/running/closed via a turn boundary (R2-P1-6 Dream guard).
+  //   - Never overwrite held status to idle/running/closed via a turn boundary.
   let effectiveActorStatus: string | undefined = boundary.actorStatus;
   if (effectiveActorStatus !== undefined) {
     if (!isCanonicalActorStatus(effectiveActorStatus)) {
@@ -1568,32 +1567,7 @@ export function execBoundaryCommit(
       }
     }
   }
-  // Advance Dream's reviewed HEAD baseline only on clean non-failure Dream turn completion.
-  if (drainedSeqs.length > 0 && boundary.actorId.startsWith('dream-')) {
-    const dreamActorStatusRow = ctx.stmts.stmtSelectActorStatus.get(boundary.actorId) as
-      | { status: string }
-      | undefined;
-    const finalDreamActorStatus = dreamActorStatusRow?.status ?? effectiveActorStatus;
-    const settlementStatus = boundary.turnAttemptSettlement?.status;
-    const isFailedOrInterruptedSettlement =
-      settlementStatus === 'failed' ||
-      settlementStatus === 'interrupted' ||
-      settlementStatus === 'exhausted' ||
-      boundary.turnAttemptSettlement?.failureReason === 'max_steps_reached';
-    const isCleanDreamCompletion =
-      !isFailedOrInterruptedSettlement &&
-      !boundary.messages?.some((m) => isFailureBoundaryMessage(m) || m.meta?.maxStepsReached === true) &&
-      effectiveActorStatus !== 'killed' &&
-      effectiveActorStatus !== 'held' &&
-      finalDreamActorStatus !== 'killed' &&
-      finalDreamActorStatus !== 'held' &&
-      finalDreamActorStatus !== 'running';
-    if (isCleanDreamCompletion) {
-      recordCompletedDreamHeadsInTx(ctx.db.raw, boundary.actorId, drainedSeqs, now);
-    }
-  }
-
-  // 5b. Run actor exit/hold/idle wait transitions AFTER explicit drainInboxSeqs (and Dream HEAD check)
+  // 5b. Run actor exit/hold/idle wait transitions AFTER explicit drainInboxSeqs
   // so terminal actors closing with consumed inbox seqs still record drainedSeqs accurately, while any
   // remaining undrained inbox items are swept by onActorExited before outboundInbox.
   if (effectiveActorStatus !== undefined) {

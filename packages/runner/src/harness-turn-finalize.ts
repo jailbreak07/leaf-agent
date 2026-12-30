@@ -585,7 +585,7 @@ export async function finalizeHarnessTurnExecution(
   });
   const {
     loginHold, isLiveHeld, isLiveTerminal, retryableFailure, retryExhausted, willRetry,
-    retryCircuitBreakerTripped, turnRetryMeta, finalActorStatus, billingHold,
+    retryCircuitBreakerTripped, turnRetryMeta, billingHold,
   } = disposition;
   const drainedConfirmedIngestedPreempt = Boolean(
     isConfirmedIngestedPreempt && !disposition.preserveInbox && !willRetry,
@@ -652,7 +652,6 @@ export async function finalizeHarnessTurnExecution(
       outboundInbox.push(zeroDeliveryDecision.deliveryHint);
     }
   }
-  const isDreamWorker = actor.kind === 'worker' && actor.id.startsWith('dream-');
   const sentToParent = Boolean(
     actor.parentId &&
       sentSinceTurnStart.some(
@@ -676,7 +675,7 @@ export async function finalizeHarnessTurnExecution(
   ) {
     if (!sentToParent && !zeroDeliveryDecision.triggered) {
       delegateParentFallbackOutbound = {
-        targetActorId: actor.parentId, senderId: actor.id, kind: 'message', readUrgency: isDreamWorker ? 'next' : 'now',
+        targetActorId: actor.parentId, senderId: actor.id, kind: 'message', readUrgency: 'now',
         payload: { text: replyText, delegate: rawCli, exitCode: execOutcome.exitCode },
       };
       outboundInbox.push(delegateParentFallbackOutbound);
@@ -704,7 +703,6 @@ export async function finalizeHarnessTurnExecution(
         !willRetry &&
         !isInboxInterruptPreempt &&
         !liveBlockedNow &&
-        finalActorStatus !== 'closed' &&
         targetCompactId !== 'genesis',
     );
     if (!eligible) return { outbound: null, blocked: false };
@@ -763,7 +761,7 @@ export async function finalizeHarnessTurnExecution(
               targetActorId: actor.parentId,
               senderId: actor.id,
               kind: 'message',
-              readUrgency: isDreamWorker ? 'next' : 'now',
+              readUrgency: 'now',
               ...(turnIssueId ? { refId: turnIssueId } : {}),
               dedupKey: `compact_continue_limit:${actor.id}:${targetCompactId}`,
               payload: {
@@ -1170,7 +1168,7 @@ export async function finalizeHarnessTurnExecution(
     reservationId,
     actualCostCents: totalTurnCostCents,
     ...(allSpendItems.length > 0 ? { spendItems: allSpendItems } : {}),
-    actorStatus: finalActorStatus,
+    actorStatus: 'idle',
     turnAttemptSettlement: disposition.turnAttemptSettlement,
     ...(stepMessages.length > 0 ? { messages: stepMessages } : {}),
     ...(!toolCallDuringHandshake && stepViewEntries.length > 0 ? { viewEntries: stepViewEntries } : {}),
@@ -1467,10 +1465,6 @@ export async function finalizeHarnessTurnExecution(
   if (commitRes.compactConflictAborted) {
     return makeResult('interrupted', { reason: 'context_compacted_conflict' });
   }
-  if (finalActorStatus === 'closed' && params.workerLifecycle?.get(actor.id)) {
-    await params.workerLifecycle.closeWorker(actor.id, { reason: 'actor_closed' }).catch(() => {});
-  }
-
   const status: HarnessTurnSummary['status'] =
     isFailoverAtCapacity
       ? 'busy'

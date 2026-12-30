@@ -287,7 +287,7 @@ describe('pinned notes scope SSoT & search RBAC', () => {
     }
   });
 
-  it('prevents raw parentId root-note leak, evaluates roles strictly, and emits dream role', () => {
+  it('prevents raw parentId root-note leak and evaluates roles strictly', () => {
     const { dir, dbPath, tracesDir, rw } = createFullStoreFixture('leaf-pinned-p1-1-');
     try {
       const now = 1_776_000_000_000;
@@ -300,7 +300,6 @@ describe('pinned notes scope SSoT & search RBAC', () => {
       insActor.run('worker-under-root', 'worker', 'WR', 'root', null, now);
       insActor.run('worker-proj-root', 'worker', 'WPR', 'root', 'root', now);
       insActor.run('worker-proj-a', 'worker', 'WPA', 'proj-a', 'proj-a', now);
-      insActor.run('dream-proj-a-c4', 'worker', 'DreamA', 'proj-a', 'proj-a', now);
 
       const insNote = rw.prepare(
         `INSERT INTO messages_meta (id, actor_id, role, kind, summary, created_at, meta)
@@ -331,22 +330,14 @@ describe('pinned notes scope SSoT & search RBAC', () => {
         now + 5,
         JSON.stringify({ systemPin: true, scope: 'subtree:proj-a', content: 'Everyone under proj-a' }),
       );
-      insNote.run(
-        'n-dream-only',
-        'Dream only',
-        now + 6,
-        JSON.stringify({ systemPin: true, scope: 'dream', content: 'Dream guidance' }),
-      );
-      insNote.run(
-        'n-excl-dream',
-        'ProjA except dream',
-        now + 7,
-        JSON.stringify({ systemPin: true, scope: '[{"subtree":["proj-a"],"exclude":["dream"]}]', content: 'No dream' }),
-      );
 
       // Direct scope checks
       const workerRootScopes = buildActorScopes({ id: 'worker-under-root', kind: 'worker', parentId: 'root', projectId: null });
       assert.equal(workerRootScopes.includes('root'), false);
+      const legacy = '[{"roles":["root","dream"]}]';
+      assert.equal(matchesPinnedScopes(legacy, ['root']), true);
+      assert.equal(matchesPinnedScopes(legacy, workerRootScopes), false);
+      assert.throws(() => parseAndNormalizePinScope(legacy), /Invalid role/);
       assert.equal(matchesPinnedScopes('root', workerRootScopes), false);
       assert.equal(matchesPinnedScopes('[{"roles":["root","project"]}]', workerRootScopes), false);
       assert.equal(matchesPinnedScopes('[{"roles":["*"],"exclude":["root"]}]', workerRootScopes), true);
@@ -354,12 +345,6 @@ describe('pinned notes scope SSoT & search RBAC', () => {
       // Strict item.roles evaluation (must NOT match arbitrary opts.actorId / opts.projectId)
       assert.equal(matchesPinnedScopes('[{"roles":["root"]}]', ['worker'], { actorId: 'root', projectId: 'root' }), false);
       assert.equal(matchesPinnedScopes('[{"roles":["project"]}]', ['worker'], { actorId: 'project', projectId: 'project' }), false);
-
-      // Dream role emission
-      const dreamScopes = buildActorScopes({ id: 'dream-proj-a-c4', kind: 'worker', parentId: 'proj-a', projectId: 'proj-a' });
-      assert.equal(dreamScopes.includes('dream'), true);
-      assert.equal(matchesPinnedScopes('dream', dreamScopes), true);
-      assert.equal(matchesPinnedScopes('[{"roles":["*"],"exclude":["dream"]}]', dreamScopes), false);
 
       const ctx = new ReadOnlyStoreContext({ dbPath, tracesDir });
       try {
@@ -373,10 +358,7 @@ describe('pinned notes scope SSoT & search RBAC', () => {
         assert.deepEqual(wprIds, ['n-subtree-root', 'n-excl-root']);
 
         const wpaIds = listPinnedNotesForActor(ctx.db, { id: 'worker-proj-a', kind: 'worker', parentId: 'proj-a', projectId: 'proj-a' }).map((n) => n.id);
-        assert.deepEqual(wpaIds, ['n-excl-dream', 'n-subtree-proj-a', 'n-excl-root']);
-
-        const dreamIds = listPinnedNotesForActor(ctx.db, { id: 'dream-proj-a-c4', kind: 'worker', parentId: 'proj-a', projectId: 'proj-a' }).map((n) => n.id);
-        assert.deepEqual(dreamIds, ['n-dream-only', 'n-subtree-proj-a', 'n-excl-root']);
+        assert.deepEqual(wpaIds, ['n-subtree-proj-a', 'n-excl-root']);
       } finally {
         ctx.close();
       }
@@ -563,13 +545,13 @@ describe('pinned notes scope SSoT & search RBAC', () => {
   describe('pinned note scope labels', () => {
     const rootOnly = { workerVisible: false, visibility: 'root-only' as const, orphanedTarget: false };
 
-    it('does not collapse excluded or compound dream rules into root-only labels', () => {
+    it('does not collapse excluded or compound role rules into root-only labels', () => {
       const forbidden = new Set(['仅主对话', '主对话与项目助手']);
       for (const scope of [
         '[{"roles":["root"],"exclude":["actor:agent1"]}]',
-        '[{"roles":["root","project"],"exclude":["dream"]}]',
-        '[{"roles":["root","dream"]}]',
-        '[{"roles":["root","project","dream"]}]',
+        '[{"roles":["root","project"],"exclude":["worker"]}]',
+        '[{"roles":["root","worker"]}]',
+        '[{"roles":["root","project","worker"]}]',
       ]) {
         assert.equal(forbidden.has(formatPinnedNoteScopeLabel(scope, rootOnly)), false, scope);
       }
@@ -577,7 +559,6 @@ describe('pinned notes scope SSoT & search RBAC', () => {
 
     it('preserves established labels for simple role scopes', () => {
       assert.equal(formatPinnedNoteScopeLabel('[{"roles":["root","project"]}]', rootOnly), '主对话与项目助手');
-      assert.equal(formatPinnedNoteScopeLabel('[{"roles":["dream"]}]', rootOnly), '仅后台整理');
     });
   });
 });

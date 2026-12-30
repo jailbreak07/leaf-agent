@@ -439,8 +439,6 @@ it("root proxy allows management ops and keeps actor.hold/resume targets", () =>
 
 it("ctx-proxy enforces worker scope boundary on note.create(systemPin) and note.pin without crashing", () => {
 	const workerId = { actorId: "worker-1", actorKind: "worker", parentId: "proj-1", projectId: "proj-1" };
-	const spoofedDreamId = { actorId: "dream-proj-1-c3", actorKind: "worker", parentId: "proj-1", projectId: "proj-1" };
-	const dreamId = { actorId: "dream-proj-1-c3", actorKind: "worker", parentId: "proj-1", projectId: "proj-1", isDreamWorker: true, capabilities: ["dream:pin"] };
 	const projectId = { actorId: "proj-1", actorKind: "project", parentId: "root", projectId: "proj-1" };
 
 	// Ordinary worker blocked from global systemPin & note.pin outside actor:worker-1
@@ -450,14 +448,6 @@ it("ctx-proxy enforces worker scope boundary on note.create(systemPin) and note.
 	);
 	assert.equal(wGlobalCreate.ok, false);
 	if (!wGlobalCreate.ok) assert.equal(wGlobalCreate.reason, "worker_pin_scope_denied");
-
-	// Spoofed dream-* prefix WITHOUT server-verified capability is also DENIED
-	const spoofCreate = sanitizeWorkerKernelRequest(
-		{ op: "note.create", note: { actorId: "proj-1", content: "spoofed", systemPin: true, scope: "project:proj-1" } },
-		spoofedDreamId,
-	);
-	assert.equal(spoofCreate.ok, false);
-	if (!spoofCreate.ok) assert.equal(spoofCreate.reason, "worker_pin_scope_denied");
 
 	const wSelfCreate = sanitizeWorkerKernelRequest(
 		{ op: "note.create", note: { actorId: "root", pinnedBy: "root", content: "self", systemPin: true, scope: "actor:worker-1" } },
@@ -476,19 +466,6 @@ it("ctx-proxy enforces worker scope boundary on note.create(systemPin) and note.
 	);
 	assert.equal(wGlobalPin.ok, false);
 	if (!wGlobalPin.ok) assert.equal(wGlobalPin.reason, "worker_pin_scope_denied");
-
-	// Dream worker forwarded for kernel-side parent-subtree DB verification, with actorId pinned to caller
-	const dCreate = sanitizeWorkerKernelRequest(
-		{ op: "note.create", note: { actorId: "proj-1", content: "distilled", systemPin: true, scope: "project:proj-1" } },
-		dreamId,
-	);
-	assert.equal(dCreate.ok, true);
-	const dPin = sanitizeWorkerKernelRequest(
-		{ op: "note.pin", noteId: "note-2", actorId: "proj-1", scope: "project:proj-1" },
-		dreamId,
-	);
-	assert.equal(dPin.ok, true);
-	if (dPin.ok) assert.equal(dPin.sanitized.actorId, "dream-proj-1-c3");
 
 	// Retired legacy project actor is downgraded to worker least privilege and denied global pin scope
 	const pPin = sanitizeWorkerKernelRequest(

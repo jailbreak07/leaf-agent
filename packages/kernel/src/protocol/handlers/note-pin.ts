@@ -1,6 +1,5 @@
 // Kernel handlers for unified `note + pin` lifecycle (note.create, note.pin, note.unpin)
-// with strict scope authorization and "who pins, unpins" governance (pinner, ancestors/root,
-// or verified Dream worker strictly scoped to its parent subtree).
+// with scope authorization for the pinner and root.
 
 import type { DatabaseSync } from 'node:sqlite';
 import {
@@ -16,7 +15,6 @@ import {
   listAllPinnedNotes,
   parseAndNormalizePinScope,
   type AllPinnedNoteRecord,
-  type ParsedPinScope,
 } from '../../../../store/src/index.ts';
 import { indexMessageMetaInTx } from '../../store/search-index-writer.ts';
 import type { NoteCreateInput, NotePinInput, NoteUnpinInput } from '../types.ts';
@@ -182,11 +180,6 @@ function forbidden(message: string): Error & { code: string } {
   return err;
 }
 
-interface VerifiedDreamParent {
-  parentId: string;
-  parentKind: string;
-}
-
 function getActorRow(
   db: DatabaseSync,
   actorId: string,
@@ -196,72 +189,6 @@ function getActorRow(
     .get(actorId) as
     | { id: string; kind: string; parent_id: string | null; project_id: string | null }
     | undefined;
-}
-
-function resolveVerifiedDreamParent(db: DatabaseSync, actorId: string): VerifiedDreamParent | null {
-  const row = getActorRow(db, actorId);
-  if (!row || row.kind !== 'worker' || !row.parent_id) return null;
-  const parent = getActorRow(db, row.parent_id);
-  if (!parent || parent.kind !== 'root') return null;
-  const dreamTrigger = db
-    .prepare(
-      `SELECT 1 AS ok FROM inbox
-       WHERE target_actor_id = ? AND sender_id = ? AND kind = 'dream'
-       LIMIT 1`,
-    )
-    .get(actorId, parent.id) as { ok: number } | undefined;
-  if (!dreamTrigger) return null;
-  return { parentId: parent.id, parentKind: parent.kind };
-}
-
-function isSameOrDescendant(_db: DatabaseSync, targetActorId: string, ancestorId: string): boolean {
-  return targetActorId === ancestorId;
-}
-
-/**
- * Checks whether a parsed `scope` targets ONLY `allowedOwnerId` (or descendants of `allowedOwnerId`).
- * Rejects wildcard/global/role/cross-project scopes.
- */
-export function isParsedScopeWithinSubtree(
-  db: DatabaseSync,
-  parsed: ParsedPinScope,
-  allowedOwnerId: string,
-  allowDescendants: boolean,
-): boolean {
-  if (parsed.hasWildcard) return false;
-
-  const checkTarget = (target: string): boolean => {
-    const t = target.trim();
-    if (!t) return false;
-    const stripped = t.startsWith('actor:')
-      ? t.slice('actor:'.length)
-      : t.startsWith('project:')
-        ? t.slice('project:'.length)
-        : t.startsWith('subtree:')
-          ? t.slice('subtree:'.length)
-          : t;
-    if (!allowDescendants) return stripped === allowedOwnerId;
-    return isSameOrDescendant(db, stripped, allowedOwnerId);
-  };
-
-  if (parsed.kind === 'string') {
-    const token = parsed.token!;
-    if (!allowDescendants && (token.startsWith('project:') || token.startsWith('subtree:'))) {
-      return false;
-    }
-    return checkTarget(token);
-  }
-
-  if (!allowDescendants) return false;
-  return parsed.rules!.every((item) => {
-    if (typeof item === 'string') return checkTarget(item);
-    if (Array.isArray(item.roles) && item.roles.length > 0) return false;
-    const targets: string[] = [
-      ...(Array.isArray(item.include) ? item.include : []),
-      ...(Array.isArray(item.subtree) ? item.subtree : []),
-    ];
-    return targets.length > 0 && targets.every((t) => checkTarget(t));
-  });
 }
 
 /**
@@ -278,13 +205,9 @@ function assertCanPinScope(db: DatabaseSync, callerActorId: string, rawScope: st
   const caller = getActorRow(db, callerActorId);
   if (caller?.kind === 'root') return scope;
 
-  const dreamParent = resolveVerifiedDreamParent(db, callerActorId);
-  if (dreamParent) {
-    return scope;
-  }
-
   // Non-root callers (workers, legacy projects, or unregistered callers) may only pin to their own actor scope.
-  if (isParsedScopeWithinSubtree(db, parsed, callerActorId, false)) return scope;
+  if (parsed.kind === 'string' && !parsed.hasWildcard &&
+      (parsed.token === callerActorId || parsed.token === `actor:${callerActorId}`)) return scope;
   throw forbidden(
     `Forbidden: actor ${callerActorId} can only pin notes to its own scope (actor:${callerActorId}), not "${scope}"`,
   );
@@ -296,15 +219,7 @@ function canManageActorOwnedNote(
   ownerActorId: string | null,
 ): boolean {
   if (!ownerActorId || callerActorId === ownerActorId) return true;
-  if (callerActorId === 'root' || callerActorId === 'user') return true;
-  const caller = getActorRow(db, callerActorId);
-  if (caller?.kind === 'root') return true;
-
-  const dreamParent = resolveVerifiedDreamParent(db, callerActorId);
-  if (dreamParent) {
-    return true;
-  }
-  return false;
+  return callerActorId === 'root' || callerActorId === 'user' || getActorRow(db, callerActorId)?.kind === 'root';
 }
 
 function assertCallerCanActForNoteActor(
@@ -817,7 +732,7 @@ export function execNoteUnpin(
         typeof meta.pinnedBy === 'string' && meta.pinnedBy.trim() ? meta.pinnedBy.trim() : row.actor_id;
       if (!canManageActorOwnedNote(ctx.db.raw, authActorId, pinnedBy)) {
         throw forbidden(
-          `Forbidden: only the pinner (${pinnedBy}), an ancestor/root actor, or a scoped Dream session can unpin ${noteId}`,
+          `Forbidden: only the pinner (${pinnedBy}) or a root actor can unpin ${noteId}`,
         );
       }
       // Plain `ctx note unpin` (L0 hygiene / budget management) must NOT stamp `invalidAt` or
@@ -884,7 +799,7 @@ export function execNoteListPinnedAll(
   const callerId = caller?.actorId?.trim() ?? '';
   if (!callerId || !isActorAuthorizedForAllPinnedAudit(ctx.db.raw, callerId)) {
     throw makePermissionDeniedError(
-      `Forbidden: actor "${callerId || '(unknown)'}" cannot run note.list_pinned_all (root, project, or verified Dream only).`,
+      `Forbidden: actor "${callerId || '(unknown)'}" cannot run note.list_pinned_all (root only).`,
     );
   }
   const rawLimit = input.limit;

@@ -28,7 +28,7 @@ import {
   SCHEMA_VERSION,
   startKernel,
 } from '../src/index.ts';
-import { evaluateDreamConservationInvariants } from '../src/protocol/handlers/dream-invariants.ts';
+import { evaluateConservationInvariants } from '../src/protocol/handlers/diagnostics-invariants.ts';
 
 describe('Part 1, 2 & 5: Kernel canonicalization, release_turn_outcomes ABI, delegate validation, and R2 NB5 polish', () => {
   it('rejects malformed delegate:<cli>:<model> syntax in actor.upsert and actor.patch', async () => {
@@ -70,7 +70,7 @@ describe('Part 1, 2 & 5: Kernel canonicalization, release_turn_outcomes ABI, del
     }
   });
 
-  it('records & queries release_turn_outcomes, attributes mid-turn crash recovery, and excludes canary from Dream invariants', async () => {
+  it('records & queries release_turn_outcomes, attributes mid-turn crash recovery, and excludes canary from diagnostic invariants', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'i3564-outcomes-'));
     const dbPath = path.join(tmp, 'state.db');
     const sockPath = path.join(tmp, 'kernel.sock');
@@ -155,7 +155,7 @@ describe('Part 1, 2 & 5: Kernel canonicalization, release_turn_outcomes ABI, del
       assert.equal(queried.summary.latestHandshake?.actorId, RELEASE_CANARY_ACTOR_ID);
       assert.equal(queried.summary.latestHandshake?.replyExcerpt, '嗨呀');
 
-      // Dream invariants must ignore __leaf_release_canary__ even if it has errors/missing contextTokens
+      // diagnostic invariants must ignore __leaf_release_canary__ even if it has errors/missing contextTokens
       db.raw
         .prepare(
           `INSERT INTO actors (id, kind, name, status, status_line, budget_cents, spent_cents, updated_at)
@@ -174,9 +174,9 @@ describe('Part 1, 2 & 5: Kernel canonicalization, release_turn_outcomes ABI, del
            VALUES ('msg:canary:err2', ?, 'assistant', 'error', 'boom2', ?, '{"failed":true,"inputTokens":100,"contextTokens":0}')`,
         )
         .run(RELEASE_CANARY_ACTOR_ID, t0 + 51);
-      const report = evaluateDreamConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, t0 + 100);
+      const report = evaluateConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, t0 + 100);
       for (const chk of report.checks) {
-        assert.equal(chk.status, 'ok', `Dream invariant ${chk.law} should ignore canary: ${chk.summary}`);
+        assert.equal(chk.status, 'ok', `diagnostic invariant ${chk.law} should ignore canary: ${chk.summary}`);
       }
 
       // Capture a live attempt before graceful disconnect can settle it.

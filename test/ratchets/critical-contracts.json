@@ -18,7 +18,7 @@
         "Complete 6-tag <world> boundary (<issue>, <open_owner_requests>, <workers>, <waits>, <scheduled_messages> without re-scheduling, <background_commands>) plus unresolved-failure verbatim protection and zero static <leaf-system-context>/non-conflicting <memory> duplication",
         "Core first-principles fidelity & Bad-vs-Good examples: cutoff-backward raw-evidence reconciliation, session-wide Owner correction & SUPERSEDED — DO NOT FOLLOW retention, inline Why-Not/tool-surfaced operational rules, role-true obligation & owed-correction ordering, and <=25%–30% (<35%) single-home deduplication",
         "Verbatim preservation & multi-round --keep relay of key <ch:owner id> messages without nesting prior kind=compact or pinned <memory> notes, plus ordered multi-note (---) sibling support",
-        "Worker no --pin/--system-pin boundary vs Root/Dream system-pin rules"
+        "Worker no --pin/--system-pin boundary vs Root system-pin rules"
       ]
     },
     {
@@ -73,7 +73,7 @@
       "why": "Worker system prompt governing deep context exploration, write-scope/Deliverables dir boundaries, real-path verification, and crisp reporting.",
       "requiredInvariants": [
         "Proactive context gathering (named files are leads, not ceilings) while honoring explicit source limits",
-        "Strict worker boundaries (never run ctx delegate|actor or merge into the parent checkout, never --pin without Dream grant, never --read interrupt, never address user/siblings)",
+        "Strict worker boundaries (never run ctx delegate|actor or merge into the parent checkout, never --pin, never --read interrupt, never address user/siblings)",
         "Explicit Deliverables dir persistence vs repo/worktree separation and ctx post --to parent vs ctx issue say distinction"
       ]
     },

@@ -20,7 +20,6 @@ import {
   buildAgyContinuityHistory,
   buildDelegateResumeRecoveryPrompt,
   MAX_AGY_CONTINUITY_HISTORY_BYTES,
-  resolveWorkerPromptMetadata,
 } from '../src/harness-session-continuity.ts';
 import {
   findLatestCompactId,
@@ -728,16 +727,10 @@ describe('Role-tiered System Prompt, Exact ctx CLI Protocol & Bundled Skills (co
     assert.equal(artifactsBody.includes('2–4 plain human sentences'), false);
 
     const compactBody = fs.readFileSync(path.join(DEFAULT_BUNDLED_SKILLS_DIR, 'compact', 'SKILL.md'), 'utf8');
-    assert.equal(compactBody.includes('Dream every 3'), false, 'skills/compact/SKILL.md must not leak internal Dream-every-3 noise');
     assert.equal(compactBody.includes('Every 4'), false, 'skills/compact/SKILL.md must not contain stale Every 4 rule');
     assert.ok(compactBody.includes('<ch:owner>'));
     assert.ok(compactBody.includes('<user-profile>'));
     assert.equal(/<user-(?!profile\b)/i.test(compactBody), false, 'skills/compact/SKILL.md must replace legacy <user-*> channel tags with <ch:owner>');
-    assert.equal(
-      compactBody.includes('skills/dream/SKILL.md'),
-      false,
-      'skills/compact/SKILL.md must not reference deleted skills/dream/SKILL.md',
-    );
 
     const discovered = discoverSkills({ env: {}, workDir: null });
     assert.deepEqual(discovered.map((s) => s.name), ['compact', 'discovery', 'issue', 'settings', 'skill-creator', 'trace-xray']);
@@ -889,7 +882,6 @@ describe('Role-tiered System Prompt, Exact ctx CLI Protocol & Bundled Skills (co
       assert.ok(rootPrompt.includes('# Leaf Agent · Root'));
       assert.ok(rootPrompt.includes('</memory>'), 'root must include <memory> block');
       assert.equal(rootPrompt.includes('# Leaf Agent · Worker'), false);
-      assert.equal(rootPrompt.includes('Dream every 3 coord compacts'), false);
       assert.ok(rootPrompt.includes('Hand off context cleanly to a fresh session via ctx compact'));
       assert.ok(projectPrompt.includes('# Leaf Agent · Worker'), 'legacy project actor must receive worker least-privilege template');
 
@@ -976,16 +968,13 @@ describe('workspace shell examples', () => {
     it(`includes POSIX, Windows PowerShell 5.1, and API post guidance for ${platform} across roles and runtimes`, () => {
       for (const role of ['root', 'project', 'worker'] as const) {
         for (const runtimeMode of ['api', 'agy-cli']) {
-          for (const isDream of role === 'worker' ? [false, true] : [false]) {
-            const prompt = buildSystemPrompt({
-              actor: makeSlimmingActor(role), model: 'test-model', env: {}, platform, runtimeMode, isDream,
-            });
-            assert.ok(prompt.includes("--file - <<'EOF'"));
-            assert.ok(prompt.includes('PowerShell'));
-            assert.ok(prompt.includes('--file "body.txt"'));
-            assert.ok(prompt.includes('API runtimes provide the `post` tool'));
-            assert.equal(prompt.includes('Dream runtime grant:'), false);
-          }
+          const prompt = buildSystemPrompt({
+            actor: makeSlimmingActor(role), model: 'test-model', env: {}, platform, runtimeMode,
+          });
+          assert.ok(prompt.includes("--file - <<'EOF'"));
+          assert.ok(prompt.includes('PowerShell'));
+          assert.ok(prompt.includes('--file "body.txt"'));
+          assert.ok(prompt.includes('API runtimes provide the `post` tool'));
         }
       }
     });
@@ -1328,7 +1317,6 @@ describe('Universal Context, Delegate Prompts, 65/80/90 Compaction & Channel Env
     }
 
     const compactSkillBody = fs.readFileSync(path.join(DEFAULT_BUNDLED_SKILLS_DIR, 'compact', 'SKILL.md'), 'utf8');
-    assert.equal(compactSkillBody.includes('Dream every 3'), false);
     assert.equal(compactSkillBody.includes('Every 4'), false);
     assert.ok(compactSkillBody.includes('<ch:owner>'));
     assert.ok(compactSkillBody.includes('<user-profile>'));
@@ -1341,7 +1329,6 @@ describe('Universal Context, Delegate Prompts, 65/80/90 Compaction & Channel Env
       label: string;
       actor: ActorRecord;
       workerScope?: string;
-      isDream?: boolean;
       maxTokens: number;
     }> = [
       {
@@ -1362,17 +1349,9 @@ describe('Universal Context, Delegate Prompts, 65/80/90 Compaction & Channel Env
         maxTokens: 2_200,
       },
       {
-        label: 'Root Dream Worker',
-        actor: makeSlice1Actor({ id: 'dream-root-c3', kind: 'worker', name: 'dream-root-c3', parentId: 'root', workDir: '/tmp/example-workspace/work/app' }),
+        label: 'Read-only worker (51-char workDir)',
+        actor: makeSlice1Actor({ id: 'del-proj-alpha-c3', kind: 'worker', name: 'del-proj-alpha-c3', parentId: 'proj-alpha', projectId: 'proj-alpha', workDir: workDir51 }),
         workerScope: 'read-only',
-        isDream: true,
-        maxTokens: 2_200,
-      },
-      {
-        label: 'Project Dream Worker (51-char workDir)',
-        actor: makeSlice1Actor({ id: 'dream-proj-alpha-c3', kind: 'worker', name: 'dream-proj-alpha-c3', parentId: 'proj-alpha', projectId: 'proj-alpha', workDir: workDir51 }),
-        workerScope: 'read-only',
-        isDream: true,
         maxTokens: 2_200,
       },
     ];
@@ -1387,7 +1366,6 @@ describe('Universal Context, Delegate Prompts, 65/80/90 Compaction & Channel Env
           model: 'gemini-3-pro',
           runtimeMode: 'agy-cli',
           workerScope: p.workerScope,
-          isDream: p.isDream,
           env: envOverride,
         });
         // Normalize <location>...</location> before checking budgets, private IDs, or "Master" (checkout dir paths may vary)
@@ -1411,35 +1389,30 @@ describe('Universal Context, Delegate Prompts, 65/80/90 Compaction & Channel Env
       }
     }
 
-    // Dream vs Ordinary worker protocol & runtime grant gating (Carbon v11 templates)
     const ordWorker = buildSystemPrompt({
       platform: 'linux',
       actor: makeSlice1Actor({ id: 'w-ord', kind: 'worker', parentId: 'root' }),
       model: 'gemini-3-pro',
       runtimeMode: 'delegate',
       workerScope: 'worktree (leaf/w-ord)',
-      isDream: false,
       env: {},
     });
     assert.ok(ordWorker.includes('# Leaf Agent · Worker'));
     assert.ok(ordWorker.includes('- Write scope: worktree (leaf/w-ord)'));
     assert.ok(ordWorker.includes('never use `--pin` or `--system-pin`'));
-    assert.equal(ordWorker.includes('Dream runtime grant:'), false);
     assert.equal(ordWorker.includes('ctx note unpin'), false);
     assert.equal(ordWorker.includes('<memory>\n'), false);
 
-    const retiredDreamWorker = buildSystemPrompt({
-      actor: makeSlice1Actor({ id: 'dream-root-c3', kind: 'worker', parentId: 'root' }),
+    const readOnlyWorker = buildSystemPrompt({
+      actor: makeSlice1Actor({ id: 'del-ro', kind: 'worker', parentId: 'root' }),
       model: 'gemini-3-pro',
       runtimeMode: 'delegate',
       workerScope: 'read-only',
-      isDream: true,
       env: {},
     });
-    assert.ok(retiredDreamWorker.includes('# Leaf Agent · Worker'));
-    assert.ok(retiredDreamWorker.includes('- Write scope: read-only'));
-    assert.equal(retiredDreamWorker.includes('Dream runtime grant:'), false);
-    assert.equal(retiredDreamWorker.includes('<memory>\n'), false);
+    assert.ok(readOnlyWorker.includes('# Leaf Agent · Worker'));
+    assert.ok(readOnlyWorker.includes('- Write scope: read-only'));
+    assert.equal(readOnlyWorker.includes('<memory>\n'), false);
   });
 
   it('fixes the if (!isDelegate) blind spot: injects thin Worker <leaf-system-context> + <ch:parent> on Turn 1 and omits on resumed Turn 2', async () => {
@@ -1894,7 +1867,7 @@ describe('Universal Context, Delegate Prompts, 65/80/90 Compaction & Channel Env
         );
 
         // 12. Delegate resume-recovery preserves worktree (<branch>),
-        //     payload-only read-only, normalized model, Turn-2+ Dream detection, and zero duplicate recovery blocks
+        //     payload-only read-only, normalized model, and zero duplicate recovery blocks
         const wtPath = path.join(tmpDir, 'wt-b5');
         fs.mkdirSync(wtPath, { recursive: true });
         kdb.raw
@@ -1961,35 +1934,6 @@ describe('Universal Context, Delegate Prompts, 65/80/90 Compaction & Channel Env
         );
         assert.ok(roPayloadRecovery.includes(`- Write scope: work-dir (${tmpDir})`), 'resume-recovery must report work-dir scope without legacy read-only');
         assert.ok(roPayloadRecovery.includes('- Model: gpt-5.4'), 'resume-recovery must strip delegate:codex/ prefix');
-
-        // Dream worker retains isDream=true on Turn 2+ follow-up without false-positiving ordinary workers
-        kdb.raw
-          .prepare(
-            `INSERT INTO actors (id, kind, name, parent_id, project_id, status, model, work_dir, description, read_only, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run('dream-root-c3', 'worker', 'dream-root-c3', 'root', null, 'idle', 'delegate:agy/gemini-4-neon', tmpDir, 'Compact-triggered Dream #1 for root (cmp1)', 1, fixedTs);
-        kdb.raw
-          .prepare(
-            `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, read_urgency, deliver_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run('dream-root-c3', 'root', 'message', null, JSON.stringify({ text: 'Turn 2 follow-up' }), 'now', fixedTs + 1000, fixedTs + 1000);
-        assert.equal(resolveWorkerPromptMetadata(ro.actors.get('dream-root-c3')!, ro).isDream, true);
-
-        kdb.raw
-          .prepare(
-            `INSERT INTO actors (id, kind, name, parent_id, project_id, status, model, work_dir, read_only, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run('dream-helper', 'worker', 'Dream Helper', 'root', null, 'idle', 'delegate:agy/gemini-4-neon', tmpDir, 1, fixedTs);
-        kdb.raw
-          .prepare(
-            `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, read_urgency, deliver_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run('dream-helper', 'root', 'message', null, JSON.stringify({ text: 'Ordinary ro worker' }), 'now', fixedTs + 1000, fixedTs + 1000);
-        assert.equal(resolveWorkerPromptMetadata(ro.actors.get('dream-helper')!, ro).isDream, false);
 
         // augmentDelegateTurnPrompt must never duplicate <session-continuity-recovery>
         kdb.raw
@@ -2090,9 +2034,8 @@ describe('Runner issue-bound worker deliverables resolution, prompt, and sandbox
         path.join(masterWorkDir, 'deliverables', 'I3715'),
       );
 
-      // Coordinators, Dream workers, and workers without issueId get null
+      // Coordinators and workers without issueId get null
       assert.equal(resolveActorIssueDeliverablesDir({ actor: root, store, env }), null);
-      assert.equal(resolveActorIssueDeliverablesDir({ actor: w1, store, env, isDreamWorker: true }), null);
       assert.equal(resolveActorIssueDeliverablesDir({ actor: noIssue, store, env }), null);
 
       // System prompt surfaces `- Deliverables dir:` for issue-bound workers and writable non-Git root workspaces, never for no-issue/read-only
@@ -2104,8 +2047,6 @@ describe('Runner issue-bound worker deliverables resolution, prompt, and sandbox
       const rootReadOnlyPrompt = buildSystemPrompt({ actor: root, model: 'delegate:agy', store, env, runtimeMode: 'delegate', sandboxMode: 'read_only' });
       assert.equal(rootReadOnlyPrompt.includes('- Deliverables dir:'), false);
 
-      const dreamPrompt = buildSystemPrompt({ actor: w1, model: 'delegate:agy', store, env, runtimeMode: 'delegate', isDream: true });
-      assert.equal(dreamPrompt.includes('- Deliverables dir:'), false);
 
       const noIssuePrompt = buildSystemPrompt({ actor: noIssue, model: 'delegate:agy', store, env, runtimeMode: 'delegate' });
       assert.equal(noIssuePrompt.includes('- Deliverables dir:'), false);

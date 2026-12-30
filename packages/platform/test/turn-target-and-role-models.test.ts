@@ -362,7 +362,7 @@ describe('turn-target-and-role-models (@leaf/platform): Turn-Target SSoT, roleMo
         coder: { model: 'codex/gpt-5.3-codex', effort: 'high', sandboxMode: 'workspace_write' },
         coordinator: { model: 'agy-cli/gemini-3-pro', effort: 'medium' },
         ui: { model: 'agy-cli/gemini-3-pro', effort: 'low' },
-        dream: { model: 'agy-cli/gemini-3-flash', effort: 'minimal', sandboxMode: 'read_only' },
+        tool: { model: 'agy-cli/gemini-3-flash', effort: 'minimal', sandboxMode: 'read_only' },
       },
     });
 
@@ -370,7 +370,7 @@ describe('turn-target-and-role-models (@leaf/platform): Turn-Target SSoT, roleMo
     assert.equal(resolveRoleModelPolicy(doc, 'project')?.model, 'claude/claude-sonnet-4-6');
     assert.equal(resolveRoleModelPolicy(doc, 'worker')?.model, 'codex/gpt-5.3-codex');
     assert.equal(resolveRoleModelPolicy(doc, 'reviewer')?.sandboxMode, 'read_only');
-    assert.equal(resolveRoleModelPolicy(doc, 'dream')?.effort, 'minimal');
+    assert.equal(resolveRoleModelPolicy(doc, 'tool')?.effort, 'minimal');
 
     assert.throws(
       () => validatePolicyDocument({ schemaVersion: 1, roleModels: { unknown_role: { model: 'codex/o3' } } }),
@@ -794,7 +794,7 @@ describe('turn-target-and-role-models (@leaf/platform): Turn-Target SSoT, roleMo
     );
   });
 
-  it('supports roleModels.tool, maps dream fallback to roleModels.dream ?? roleModels.tool, and defaults unpinned agy dream/tool turns to agy-cli/gemini-helium', () => {
+  it('supports roleModels.tool, and defaults unpinned agy tool turns to agy-cli/gemini-helium', () => {
     const policyWithTool = validatePolicyDocument({
       schemaVersion: 1,
       roleModels: {
@@ -804,37 +804,23 @@ describe('turn-target-and-role-models (@leaf/platform): Turn-Target SSoT, roleMo
     });
     assert.equal(resolveRoleModelPolicy(policyWithTool, 'tool')?.model, 'agy-cli/gemini-helium');
     assert.deepEqual(
-      resolveActorRoleModelPolicy(policyWithTool, { id: 'dream-agent1-c3', kind: 'worker' }),
+      resolveActorRoleModelPolicy(policyWithTool, { id: 'helper', kind: 'worker' }, 'tool'),
       { role: 'tool', model: 'agy-cli/gemini-helium', effort: 'low', sandboxMode: 'read_only' },
     );
 
-    // Explicit roleModels.dream overrides roleModels.tool while still merging partial fields from tool
-    const policyWithDreamAndTool = validatePolicyDocument({
-      schemaVersion: 1,
-      roleModels: {
-        worker: { model: 'codex/gpt-5.4' },
-        tool: { model: 'agy-cli/gemini-helium', effort: 'low', sandboxMode: 'read_only' },
-        dream: { model: 'agy-cli/gemini-4-neon' },
-      },
-    });
-    assert.deepEqual(
-      resolveActorRoleModelPolicy(policyWithDreamAndTool, { id: 'dream-agent1-c6', kind: 'worker' }),
-      { role: 'dream', model: 'agy-cli/gemini-4-neon', effort: 'low', sandboxMode: 'read_only' },
-    );
-
-    // Dream does NOT inherit heavy worker model when dream & tool are unset
     const policyWorkerOnly = validatePolicyDocument({
       schemaVersion: 1,
       roleModels: { worker: { model: 'codex/gpt-5.4' } },
     });
     assert.equal(
-      resolveActorRoleModelPolicy(policyWorkerOnly, { id: 'dream-agent1-c9', kind: 'worker' }),
+      resolveActorRoleModelPolicy(policyWorkerOnly, { id: 'helper', kind: 'worker' }, 'tool'),
       undefined,
     );
 
-    // Unpinned agy Dream / Tool roles default to agy-cli/gemini-helium across settings, resolvedModel, and delegate:agy
+    // Unpinned agy tool roles default to agy-cli/gemini-helium across settings, resolvedModel, and delegate:agy
     const agyFromSettings = resolveTurnExecutionPlan({
-      actor: { id: 'dream-agent1-c3', kind: 'worker', model: null },
+      actor: { id: 'helper', kind: 'root', model: null },
+      role: 'tool',
       resolvedModel: 'gemini-4-carbon-high',
       policy: policyWorkerOnly,
       settings: { rootRuntime: 'agy-cli', 'model.root': 'gemini-4-carbon-high' },
@@ -846,7 +832,8 @@ describe('turn-target-and-role-models (@leaf/platform): Turn-Target SSoT, roleMo
     assert.equal(agyFromSettings.strippedModel, 'gemini-helium');
 
     const agyFromDelegateParent = resolveTurnExecutionPlan({
-      actor: { id: 'dream-agent1-c4', kind: 'worker', model: null },
+      actor: { id: 'helper', kind: 'root', model: null },
+      role: 'tool',
       resolvedModel: 'delegate:agy/gemini-4-carbon-high',
       policy: validatePolicyDocument({ schemaVersion: 1 }),
       env: {},
@@ -865,18 +852,10 @@ describe('turn-target-and-role-models (@leaf/platform): Turn-Target SSoT, roleMo
     assert.equal(explicitToolRoleAgy.runtimeMode, 'agy-cli');
     assert.equal(explicitToolRoleAgy.strippedModel, 'gemini-helium');
 
-    // Explicit roleModels.dream, roleModels.tool, or settings['model.tool'] is always preserved
-    const pinnedDream = resolveTurnExecutionPlan({
-      actor: { id: 'dream-agent1-c6', kind: 'worker', model: null },
-      policy: policyWithDreamAndTool,
-      settings: { rootRuntime: 'agy-cli' },
-      env: {},
-    });
-    assert.equal(pinnedDream.strippedModel, 'gemini-4-neon');
-    assert.equal(pinnedDream.matchedPolicyRole, 'dream');
-
+    // Explicit roleModels.tool, or settings['model.tool'] is always preserved
     const pinnedSettingsTool = resolveTurnExecutionPlan({
-      actor: { id: 'dream-agent1-c7', kind: 'worker', model: null },
+      actor: { id: 'helper', kind: 'root', model: null },
+      role: 'tool',
       policy: validatePolicyDocument({ schemaVersion: 1 }),
       settings: { rootRuntime: 'agy-cli', 'model.tool': 'gemini-4-neon' },
       env: {},
@@ -887,7 +866,8 @@ describe('turn-target-and-role-models (@leaf/platform): Turn-Target SSoT, roleMo
 
     // When gemini-helium is unavailable/disabled, fall back safely to parent runtime/model
     const disabledViaEnv = resolveTurnExecutionPlan({
-      actor: { id: 'dream-agent1-c8', kind: 'worker', model: null },
+      actor: { id: 'helper', kind: 'root', model: null },
+      role: 'tool',
       resolvedModel: 'gemini-4-carbon-high',
       policy: validatePolicyDocument({ schemaVersion: 1 }),
       settings: { rootRuntime: 'agy-cli' },
@@ -898,7 +878,8 @@ describe('turn-target-and-role-models (@leaf/platform): Turn-Target SSoT, roleMo
     assert.equal(disabledViaEnv.strippedModel, 'gemini-4-carbon-high');
 
     const disabledViaSettings = resolveTurnExecutionPlan({
-      actor: { id: 'dream-agent1-c9', kind: 'worker', model: null },
+      actor: { id: 'helper', kind: 'root', model: null },
+      role: 'tool',
       resolvedModel: 'gemini-4-carbon-high',
       policy: validatePolicyDocument({ schemaVersion: 1 }),
       settings: { rootRuntime: 'agy-cli', disabledModels: ['gemini-helium'] },
@@ -908,7 +889,8 @@ describe('turn-target-and-role-models (@leaf/platform): Turn-Target SSoT, roleMo
 
     // LEAF_TEST_FORCE_DRIVER=mock still overrides for tests
     const forcedMock = resolveTurnExecutionPlan({
-      actor: { id: 'dream-agent1-c10', kind: 'worker', model: null },
+      actor: { id: 'helper', kind: 'root', model: null },
+      role: 'tool',
       settings: { rootRuntime: 'agy-cli' },
       env: { LEAF_TEST_FORCE_DRIVER: 'mock' },
     });

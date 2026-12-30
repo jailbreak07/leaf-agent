@@ -7,7 +7,6 @@ import { isClosedIssueStatus, normalizeIssueId } from './issue-status.ts';
 import {
   buildActorScopes,
   collectActorAncestors,
-  hasVerifiedDreamTrigger,
 } from './pinned-notes.ts';
 
 export { inboxDeliveryReadySql, isIdempotentInboxDedup };
@@ -111,35 +110,9 @@ export function isRootInboxViewer(db: DatabaseSync, viewerActorId: string): bool
   return row?.kind === 'root' || isBootstrapUnseededRootAgent1(db, viewer, row);
 }
 
-interface VerifiedDreamAuditTarget {
-  parentId: string;
-  parentKind: 'root';
-}
-
 export function soonInboxReadySql(alias?: string): string {
   const prefix = alias ? `${alias}.` : '';
   return `(${prefix}read_urgency != 'soon' OR MAX(${prefix}created_at, ${prefix}deliver_at) <= ? OR (json_valid(${prefix}payload) AND json_extract(${prefix}payload, '$._soonFlushedAt') IS NOT NULL))`;
-}
-
-/**
- * Verifies from kernel-owned `actors` + `inbox` state (never from a raw `dream-` prefix alone)
- * whether `viewer` is a Dream worker auditing its `root` parent.
- */
-function resolveVerifiedDreamAuditTarget(
-  db: DatabaseSync,
-  viewer: string,
-  viewerRow: { kind: string; parent_id?: string | null } | undefined,
-): VerifiedDreamAuditTarget | null {
-  if (!viewerRow || viewerRow.kind !== 'worker' || !viewer.startsWith('dream-')) return null;
-  const parentId = typeof viewerRow.parent_id === 'string' ? viewerRow.parent_id.trim() : '';
-  if (!parentId || parentId === viewer) return null;
-  const parentRow = db
-    .prepare(`SELECT id, kind FROM actors WHERE id = ? LIMIT 1`)
-    .get(parentId) as { id: string; kind: string } | undefined;
-  if (!parentRow || parentRow.kind !== 'root') return null;
-  if (!hasTable(db, 'inbox')) return null;
-  if (!hasVerifiedDreamTrigger(db, viewer, parentRow.id)) return null;
-  return { parentId: parentRow.id, parentKind: parentRow.kind };
 }
 
 /**
@@ -203,8 +176,6 @@ export interface ActorVisibilityScope {
   pinnedScopes: string[];
   /** Ancestor IDs for `subtree:` evaluation in `matchesPinnedScopes`. */
   ancestorIds: string[];
-  /** Audited parent ID when viewer is a verified Dream worker (`null` otherwise). */
-  dreamAuditParentId?: string | null;
 }
 
 /**
@@ -265,11 +236,9 @@ export function resolveActorVisibilityScope(
       visibleActorIds: null,
       pinnedScopes: [],
       ancestorIds: [],
-      dreamAuditParentId: null,
     };
   }
 
-  const dreamTarget = resolveVerifiedDreamAuditTarget(db, viewer, row);
   const visibleActorIds = collectVisibleInboxActorIds(db, viewer);
   const actorExists = Boolean(row);
   const actorKind = row?.kind ?? null;
@@ -296,7 +265,6 @@ export function resolveActorVisibilityScope(
     visibleActorIds,
     pinnedScopes,
     ancestorIds,
-    dreamAuditParentId: dreamTarget?.parentId ?? null,
   };
 }
 

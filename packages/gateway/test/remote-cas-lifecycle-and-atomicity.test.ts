@@ -3248,11 +3248,11 @@ it('genuine cancellation, post-restart actor hold, and still-running turns still
 
 for (const scenario of [
   'I4778 worktree', 'I4778 directory', 'I4778 unlink window', 'I4778 report window', 'I4778 git window',
-  'I4778 Dream window', 'I4778 whitespace window',
-  'I4778 parallel patch Dream', 'I4778 parallel patch whitespace',
+  'whitespace window',
+  'parallel patch whitespace',
   'I4778 raced ignored git file', 'I4778 raced ignored git directory',
   'I4779 restore replacement link kill', 'I4779 restore replaced-temp link kill',
-  'I4778 local report window', 'I4778 expand window',
+  'local report window', 'expand window',
   'I4778 parallel patch report', 'I4778 parallel patch expand',
   'I4778 ignored git file', 'I4778 ignored git directory',
   'I4779 restore link kill', 'I4779 restore unknown link kill', 'I4779 restore edited link kill',
@@ -3269,11 +3269,11 @@ for (const scenario of [
     const git = scenario === 'I4778 worktree' || scenario.includes('git');
     const afterRef = scenario === 'I4778 git after ref window';
     const parallel = scenario.includes('parallel');
-    const dream = scenario.includes('Dream');
     const whitespace = scenario.includes('whitespace');
     const raced = scenario.includes('raced ignored');
-    const reportWorkspace = dream || scenario === 'I4778 local report window' || scenario.endsWith('patch report') ||
-      scenario === 'I4778 expand window';
+    const peerIssueId = 'I' + 4779;
+    const reportWorkspace = scenario === 'local report window' || scenario.endsWith('patch report') ||
+      scenario === 'expand window';
     const ignored = scenario.includes('ignored git');
     const ignoredDir = ignored && scenario.endsWith('directory');
     const peerId = scenario.endsWith('root') ? 'coord' : 'peer';
@@ -3325,7 +3325,7 @@ for (const scenario of [
     const logs: Array<Record<string, unknown>> = [];
     const turnId = 'original-turn';
     const actorId = 'worker-boundary';
-    const root = reportWorkspace ? path.join(dir, 'coord', 'deliverables', 'I4779') : path.join(dir, 'work');
+    const root = reportWorkspace ? path.join(dir, 'coord', 'deliverables', peerIssueId) : path.join(dir, 'work');
     const independent = path.join(dir, 'independent');
     fs.mkdirSync(independent);
     const deleted = path.join(root, 'deleted.txt');
@@ -3431,8 +3431,8 @@ for (const scenario of [
           const workDir = whitespace ? '  ' + root + ' ' : scenario.endsWith('dir') ? root : scenario.endsWith('child') ? path.join(root, 'nested')
             : scenario.endsWith('parent') ? dir : independent;
           if (peerId !== 'coord') db.raw.prepare(`INSERT INTO actors (id, kind, name, parent_id, issue_id, status, model, work_dir, updated_at)
-            VALUES ('peer', 'worker', ?, 'coord', ?, 'idle', 'codex/gpt-5', ?, ?)`).run(dream ? 'Dream' : 'Peer',
-              scenario.endsWith('issue') ? 'I4778' : reportWorkspace ? 'I4779' : null, workDir, now);
+            VALUES ('peer', 'worker', ?, 'coord', ?, 'idle', 'codex/gpt-5', ?, ?)`).run('Peer',
+              scenario.endsWith('issue') ? 'I' + 4778 : reportWorkspace ? peerIssueId : null, workDir, now);
           const peer = await admin.request<{ ok: boolean; leaseEpoch: number }>({
             op: 'turn.acquire', actorId: peerId, turnId: 'local-peer',
           });
@@ -3568,14 +3568,14 @@ PATH="${oldPath}" exec git "$@"
         if (reportWorkspace || whitespace) {
           db.raw.prepare(`INSERT INTO actors (id, kind, name, parent_id, issue_id, status, model, work_dir, updated_at)
             VALUES ('local', 'worker', ?, 'coord', ?, 'idle', 'codex/gpt-5', ?, ?)`)
-            .run(dream ? 'Dream' : 'Peer', scenario.includes('expand') || whitespace ? null : 'I4779',
+            .run('Peer', scenario.includes('expand') || whitespace ? null : peerIssueId,
               whitespace ? root + '  ' : independent, now);
           const peer = await admin.request<{ ok: boolean; reason: string }>({
             op: 'turn.acquire', actorId: 'local', turnId: 'local-turn',
           });
           if (scenario.includes('expand')) {
             assert.ok(peer.ok);
-            for (const patch of [{ workDir: root }, { issueId: 'I4779' }]) {
+            for (const patch of [{ workDir: root }, { issueId: peerIssueId }]) {
               await assert.rejects(admin.request({ op: 'actor.patch', actorId: 'local', patch }), /writeback_busy/i);
             }
             const row = db.raw.prepare("SELECT work_dir, issue_id FROM actors WHERE id = 'local'").get()!;

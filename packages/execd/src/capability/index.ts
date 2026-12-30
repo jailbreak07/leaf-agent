@@ -1,7 +1,5 @@
 export {
 	createWorkerCapabilityProxy,
-	DREAM_PIN_CAPABILITY,
-	hasVerifiedDreamCapability,
 	PLATFORM_ALLOWED_KERNEL_OPS,
 	ROOT_ALLOWED_KERNEL_OPS,
 	sanitizeWorkerKernelRequest,

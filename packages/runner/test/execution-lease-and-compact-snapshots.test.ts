@@ -1436,7 +1436,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
     }
   });
 
-  it('12. external compact between post-model and post-tool sampling is NEVER misclassified as self-compact (API + Harness + Dream)', async () => {
+  it('12. external compact between post-model and post-tool sampling is NEVER misclassified as self-compact (API + Harness)', async () => {
     const tmp = makeTmpDir('leaf-i3710-r2-p05-extcmp-');
     const dbPath = path.join(tmp, 'state.db');
     const tracesDir = path.join(tmp, 'traces');
@@ -1507,15 +1507,15 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         null,
       );
 
-      // (b) Harness + Dream: external compact during Harness turn -> MUST NOT complete, MUST NOT drain, MUST NOT close Dream!
+      // (b) Harness: external compact during Harness turn -> MUST NOT complete, MUST NOT drain, MUST NOT close Worker!
       await kc.request({
         op: 'actor.upsert',
-        actor: { id: 'dream-ext-cmp', kind: 'worker', name: 'DreamExt', status: 'idle', model: 'agy-cli/gemini-4-neon', workDir: tmp },
+        actor: { id: 'worker-ext-cmp', kind: 'worker', name: 'WorkerExt', status: 'idle', model: 'agy-cli/gemini-4-neon', workDir: tmp },
       });
-      await kc.request({ op: 'note.create', note: { actorId: 'dream-ext-cmp', id: 'dn-0', content: 'DREAM_GEN0' } });
-      const inDream = await kc.request<{ inboxSeq: number }>({
+      await kc.request({ op: 'note.create', note: { actorId: 'worker-ext-cmp', id: 'dn-0', content: 'WORKER_GEN0' } });
+      const inWorker = await kc.request<{ inboxSeq: number }>({
         op: 'inbox.post',
-        message: { targetActorId: 'dream-ext-cmp', senderId: 'root', kind: 'message', payload: { text: 'dream audit' } },
+        message: { targetActorId: 'worker-ext-cmp', senderId: 'root', kind: 'message', payload: { text: 'worker audit' } },
       });
 
       const fakeAgyExt: AgyCliProcessExecutor = async (req) => {
@@ -1523,37 +1523,37 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         await kc.request({
           op: 'compact.commit',
           compact: {
-            actorId: 'dream-ext-cmp',
-            notes: [{ id: 'cmp-dream-ext', content: 'EXT_COMPACT_DURING_HARNESS', sources: ['dn-0'] }],
-            skipDream: true,
+            actorId: 'worker-ext-cmp',
+            notes: [{ id: 'cmp-worker-ext', content: 'EXT_COMPACT_DURING_HARNESS', sources: ['dn-0'] }],
+
           },
         });
-        req.onEvent({ type: 'session', sessionId: 'sess-dream-ext' });
-        req.onEvent({ type: 'result', sessionId: 'sess-dream-ext', text: 'stale dream reply' });
+        req.onEvent({ type: 'session', sessionId: 'sess-worker-ext' });
+        req.onEvent({ type: 'result', sessionId: 'sess-worker-ext', text: 'stale worker reply' });
         return { exitCode: 0, stderr: '', durationMs: 5 };
       };
 
-      const dreamRes = await runTurnLoop({
+      const workerRes = await runTurnLoop({
         dbPath,
         tracesDir,
         socketPath: sockPath,
-        actorId: 'dream-ext-cmp',
-        sessionId: 'sess-dream-ext',
+        actorId: 'worker-ext-cmp',
+        sessionId: 'sess-worker-ext',
         settingsPath,
         agyCliExecutor: fakeAgyExt,
       });
-      assert.equal(dreamRes.status, 'interrupted');
-      assert.equal(dreamRes.reason, 'context_compacted_conflict');
-      assert.deepEqual(dreamRes.drainedInboxSeqs, []);
+      assert.equal(workerRes.status, 'interrupted');
+      assert.equal(workerRes.reason, 'context_compacted_conflict');
+      assert.deepEqual(workerRes.drainedInboxSeqs, []);
       assert.equal(
-        (db.raw.prepare(`SELECT drained_at FROM inbox WHERE seq = ?`).get(inDream.inboxSeq) as { drained_at: number | null }).drained_at,
+        (db.raw.prepare(`SELECT drained_at FROM inbox WHERE seq = ?`).get(inWorker.inboxSeq) as { drained_at: number | null }).drained_at,
         null,
         'Harness external compact MUST NOT drain inbox',
       );
       assert.equal(
-        (db.raw.prepare(`SELECT status FROM actors WHERE id = 'dream-ext-cmp'`).get() as { status: string }).status,
+        (db.raw.prepare(`SELECT status FROM actors WHERE id = 'worker-ext-cmp'`).get() as { status: string }).status,
         'idle',
-        'Dream compact conflict abort MUST NOT close actor with pending inbox',
+        'Worker compact conflict abort MUST NOT close actor with pending inbox',
       );
     } finally {
       await kc.close();
@@ -2229,7 +2229,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
     }
   });
 
-  it('19. Harness self-compact G1 -> external compact G2 MUST NOT drain, complete, emit outbound, or close Dream', async () => {
+  it('19. Harness self-compact G1 -> external compact G2 MUST NOT drain, complete, emit outbound, or close Worker', async () => {
     const tmp = makeTmpDir('leaf-i3710-r3-p01-sticky-');
     const dbPath = path.join(tmp, 'state.db');
     const tracesDir = path.join(tmp, 'traces');
@@ -2245,24 +2245,24 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
     try {
       await kc.request({
         op: 'actor.upsert',
-        actor: { id: 'dream-r3-sticky', kind: 'worker', name: 'DreamSticky', status: 'idle', model: 'agy/mock', workDir: tmp },
+        actor: { id: 'worker-r3-sticky', kind: 'worker', name: 'WorkerSticky', status: 'idle', model: 'agy/mock', workDir: tmp },
       });
-      await kc.request({ op: 'note.create', note: { actorId: 'dream-r3-sticky', id: 'ds-n0', content: 'GEN0_NOTE' } });
+      await kc.request({ op: 'note.create', note: { actorId: 'worker-r3-sticky', id: 'ds-n0', content: 'GEN0_NOTE' } });
       await kc.request({
         op: 'inbox.post',
-        message: { targetActorId: 'dream-r3-sticky', senderId: 'user', kind: 'input', payload: { text: 'dream sticky test' } },
+        message: { targetActorId: 'worker-r3-sticky', senderId: 'user', kind: 'input', payload: { text: 'worker sticky test' } },
       });
 
       // Intercept first boundary.commit after self-compact G1 to inject an EXTERNAL compact G2 right before commit!
       let injectedExtG2 = false;
       const origCommit = runnerClient.commitBoundary.bind(runnerClient);
       runnerClient.commitBoundary = (async (boundary) => {
-        if (!injectedExtG2 && boundary.actorId === 'dream-r3-sticky') {
+        if (!injectedExtG2 && boundary.actorId === 'worker-r3-sticky') {
           injectedExtG2 = true;
           await kc.request({
             op: 'compact.commit',
             compact: {
-              actorId: 'dream-r3-sticky',
+              actorId: 'worker-r3-sticky',
               notes: [{ id: 'cmp-ext-g2', content: 'EXTERNAL_G2_NO_RECEIPT', sources: ['ds-n0'] }],
             },
           });
@@ -2275,7 +2275,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         await kc.request({
           op: 'compact.commit',
           compact: {
-            actorId: 'dream-r3-sticky',
+            actorId: 'worker-r3-sticky',
             turnId: env.LEAF_TURN_ID,
             leaseEpoch: Number(env.LEAF_LEASE_EPOCH),
             notes: [{ id: 'cmp-self-g1', content: 'SELF_G1_VALID_RECEIPT', sources: ['ds-n0'] }],
@@ -2288,7 +2288,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         dbPath,
         tracesDir,
         socketPath: sockPath,
-        actorId: 'dream-r3-sticky',
+        actorId: 'worker-r3-sticky',
         sessionId: 'sess-r3-sticky',
         runtimeMode: 'agy-cli',
         existingClient: runnerClient,
@@ -2301,17 +2301,17 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       assert.deepEqual(res.drainedInboxSeqs, [], 'external G2 after self G1 MUST NOT drain inbox');
 
       const pending = db.raw
-        .prepare(`SELECT COUNT(*) AS c FROM inbox WHERE target_actor_id = 'dream-r3-sticky' AND drained_at IS NULL`)
+        .prepare(`SELECT COUNT(*) AS c FROM inbox WHERE target_actor_id = 'worker-r3-sticky' AND drained_at IS NULL`)
         .get() as { c: number };
       assert.equal(pending.c, 1, 'inbox message MUST remain pending');
 
       const actorRow = db.raw
-        .prepare(`SELECT status FROM actors WHERE id = 'dream-r3-sticky'`)
+        .prepare(`SELECT status FROM actors WHERE id = 'worker-r3-sticky'`)
         .get() as { status: string };
-      assert.notEqual(actorRow.status, 'closed', 'Dream MUST NOT be closed when external G2 invalidated self G1');
+      assert.notEqual(actorRow.status, 'closed', 'Worker MUST NOT be closed when external G2 invalidated self G1');
 
       const attRow = db.raw
-        .prepare(`SELECT status FROM turn_attempts WHERE actor_id = 'dream-r3-sticky' ORDER BY lease_epoch DESC LIMIT 1`)
+        .prepare(`SELECT status FROM turn_attempts WHERE actor_id = 'worker-r3-sticky' ORDER BY lease_epoch DESC LIMIT 1`)
         .get() as { status: string };
       assert.notEqual(attRow.status, 'completed', 'attempt MUST NOT be marked completed on external G2');
     } finally {
@@ -2693,8 +2693,8 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
     }
   });
 
-  it('22. Dream hitMaxSteps + external compact MUST NOT close Dream with pending inbox, AND non-final tool + external compact drops outboundInbox/waits', async () => {
-    const tmp = makeTmpDir('leaf-i3710-r3-p06-dream-');
+  it('22. Worker hitMaxSteps + external compact MUST NOT close Worker with pending inbox, AND non-final tool + external compact drops outboundInbox/waits', async () => {
+    const tmp = makeTmpDir('leaf-worker-compact-');
     const dbPath = path.join(tmp, 'state.db');
     const tracesDir = path.join(tmp, 'traces');
     const sockPath = path.join(tmp, 'kernel.sock');
@@ -2705,26 +2705,26 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
     await kc.connect();
 
     try {
-      // (a) Dream worker hits maxSteps on Step 1 tool call while external compact lands
+      // (a) worker hits maxSteps on Step 1 tool call while external compact lands
       await kc.request({
         op: 'actor.upsert',
-        actor: { id: 'dream-r3-max', kind: 'worker', name: 'DreamMax', status: 'idle', model: 'mock/v1' },
+        actor: { id: 'worker-r3-max', kind: 'worker', name: 'WorkerMax', status: 'idle', model: 'mock/v1' },
       });
-      await kc.request({ op: 'note.create', note: { actorId: 'dream-r3-max', id: 'dm-n0', content: 'DREAM_GEN0' } });
+      await kc.request({ op: 'note.create', note: { actorId: 'worker-r3-max', id: 'dm-n0', content: 'WORKER_GEN0' } });
       await kc.request({
         op: 'inbox.post',
-        message: { targetActorId: 'dream-r3-max', senderId: 'user', kind: 'input', payload: { text: 'dream work' } },
+        message: { targetActorId: 'worker-r3-max', senderId: 'user', kind: 'input', payload: { text: 'worker work' } },
       });
 
-      const dreamExec = {
+      const workerExec = {
         executeCall: async (batch, spec) => {
           startToolCall(batch, spec, `tool:${spec.callId}`);
           // External compact (no lease receipt!) lands during the tool execution on maxSteps!
           await kc.request({
             op: 'compact.commit',
             compact: {
-              actorId: 'dream-r3-max',
-              notes: [{ id: 'cmp-dream-max', content: 'EXT_COMPACT_DURING_DREAM_MAXSTEPS', sources: ['dm-n0'] }],
+              actorId: 'worker-r3-max',
+              notes: [{ id: 'cmp-worker-max', content: 'EXT_COMPACT_DURING_WORKER_MAXSTEPS', sources: ['dm-n0'] }],
             },
           });
           const record = finishToolCall(batch, spec.callId, { text: 'tool ran', isError: false });
@@ -2732,15 +2732,15 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         },
       } satisfies RunnerToolExecutor;
 
-      const dreamRes = await runTurnLoop({
+      const workerRes = await runTurnLoop({
         dbPath,
         tracesDir,
         socketPath: sockPath,
-        actorId: 'dream-r3-max',
-        sessionId: 'sess-dream-max',
+        actorId: 'worker-r3-max',
+        sessionId: 'sess-worker-max',
         runtimeMode: 'api',
         maxSteps: 1,
-        toolExecutor: dreamExec,
+        toolExecutor: workerExec,
         provider: {
           kind: 'mock',
           async generate(): Promise<ModelResponse> {
@@ -2753,14 +2753,14 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
           },
         },
       });
-      assert.equal(dreamRes.status, 'interrupted');
-      assert.equal(dreamRes.reason, 'context_compacted_conflict');
-      const dreamActor = db.raw.prepare(`SELECT status FROM actors WHERE id = 'dream-r3-max'`).get() as { status: string };
-      assert.notEqual(dreamActor.status, 'closed', 'Dream MUST NOT be closed when hitMaxSteps hits external compact conflict');
-      const dreamPending = db.raw
-        .prepare(`SELECT COUNT(*) AS c FROM inbox WHERE target_actor_id = 'dream-r3-max' AND drained_at IS NULL`)
+      assert.equal(workerRes.status, 'interrupted');
+      assert.equal(workerRes.reason, 'context_compacted_conflict');
+      const workerActor = db.raw.prepare(`SELECT status FROM actors WHERE id = 'worker-r3-max'`).get() as { status: string };
+      assert.notEqual(workerActor.status, 'closed', 'Worker MUST NOT be closed when hitMaxSteps hits external compact conflict');
+      const workerPending = db.raw
+        .prepare(`SELECT COUNT(*) AS c FROM inbox WHERE target_actor_id = 'worker-r3-max' AND drained_at IS NULL`)
         .get() as { c: number };
-      assert.equal(dreamPending.c, 1, 'Dream inbox MUST remain pending');
+      assert.equal(workerPending.c, 1, 'Worker inbox MUST remain pending');
 
       // (b) Canonical timer wait + outboundInbox with POSITIVE control AND external-compact conflict!
       await kc.request({
@@ -3454,7 +3454,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
     }
   });
 
-  it('26. G10->self G11->external G12 excludes conflicted Harness response from next turn continuity AND G10->external G11->self G12 suppresses stale completion/Dream close', async () => {
+  it('26. G10->self G11->external G12 excludes conflicted Harness response from next turn continuity AND G10->external G11->self G12 suppresses stale completion/Worker close', async () => {
     const tmp = makeTmpDir('leaf-r5-p0-n4-');
     const dbPath = path.join(tmp, 'state.db');
     const tracesDir = path.join(tmp, 'traces');
@@ -3565,22 +3565,22 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         'R5-P0-N4: invalidated compact-conflicted assistant response MUST NEVER enter next turn continuity prompt!',
       );
 
-      // (b) §6 #5: G10 -> external G11 -> self G12 (mixed compacts) on Dream worker MUST NOT complete, drain, emit outbound, close Dream, or set compactedInTurn!
+      // (b) §6 #5: G10 -> external G11 -> self G12 (mixed compacts) on worker MUST NOT complete, drain, emit outbound, close Worker, or set compactedInTurn!
       await kc.request({
         op: 'actor.upsert',
-        actor: { id: 'dream-mixed-cmp', kind: 'worker', name: 'DreamMixed', status: 'idle', parentId: 'root', model: 'agy/mock', workDir: tmp },
+        actor: { id: 'worker-mixed-cmp', kind: 'worker', name: 'WorkerMixed', status: 'idle', parentId: 'root', model: 'agy/mock', workDir: tmp },
       });
-      await kc.request({ op: 'note.create', note: { actorId: 'dream-mixed-cmp', id: 'dm-n0', content: 'DM_G10' } });
+      await kc.request({ op: 'note.create', note: { actorId: 'worker-mixed-cmp', id: 'dm-n0', content: 'DM_G10' } });
       await kc.request({
         op: 'inbox.post',
-        message: { targetActorId: 'dream-mixed-cmp', senderId: 'root', kind: 'dream', payload: { dream: true, text: 'dream mixed' } },
+        message: { targetActorId: 'worker-mixed-cmp', senderId: 'root', kind: 'message', payload: { text: 'worker mixed' } },
       });
 
       const rMixed = await runTurnLoop({
         dbPath,
         tracesDir,
         socketPath: sockPath,
-        actorId: 'dream-mixed-cmp',
+        actorId: 'worker-mixed-cmp',
         sessionId: 'sess-dm-mixed',
         runtimeMode: 'agy-cli',
         agyCliExecutor: async (req) => {
@@ -3588,7 +3588,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
           await kc.request({
             op: 'compact.commit',
             compact: {
-              actorId: 'dream-mixed-cmp',
+              actorId: 'worker-mixed-cmp',
               notes: [{ id: 'cmp-dm-ext-g11', content: 'EXT_G11', sources: ['dm-n0'] }],
             },
           });
@@ -3596,7 +3596,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
           await kc.request({
             op: 'compact.commit',
             compact: {
-              actorId: 'dream-mixed-cmp',
+              actorId: 'worker-mixed-cmp',
               turnId: req.env.LEAF_TURN_ID,
               leaseEpoch: Number(req.env.LEAF_LEASE_EPOCH),
               notes: [{ id: 'cmp-dm-self-g12', content: 'SELF_G12', sources: ['cmp-dm-ext-g11'] }],
@@ -3607,12 +3607,12 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       });
       assert.equal(rMixed.status, 'interrupted');
       assert.equal(rMixed.reason, 'context_compacted_conflict');
-      const dmActor = db.raw.prepare(`SELECT status FROM actors WHERE id = 'dream-mixed-cmp'`).get() as { status: string };
-      assert.notEqual(dmActor.status, 'closed', 'mixed external->self compacts MUST NOT close Dream worker');
-      const dmPending = db.raw.prepare(`SELECT COUNT(*) AS c FROM inbox WHERE target_actor_id = 'dream-mixed-cmp' AND drained_at IS NULL`).get() as { c: number };
+      const dmActor = db.raw.prepare(`SELECT status FROM actors WHERE id = 'worker-mixed-cmp'`).get() as { status: string };
+      assert.notEqual(dmActor.status, 'closed', 'mixed external->self compacts MUST NOT close worker');
+      const dmPending = db.raw.prepare(`SELECT COUNT(*) AS c FROM inbox WHERE target_actor_id = 'worker-mixed-cmp' AND drained_at IS NULL`).get() as { c: number };
       assert.equal(dmPending.c, 1, 'mixed external->self compacts MUST preserve pending inbox');
       const dmMsg = db.raw
-        .prepare(`SELECT meta FROM messages_meta WHERE actor_id = 'dream-mixed-cmp' AND role = 'assistant' ORDER BY created_at DESC LIMIT 1`)
+        .prepare(`SELECT meta FROM messages_meta WHERE actor_id = 'worker-mixed-cmp' AND role = 'assistant' ORDER BY created_at DESC LIMIT 1`)
         .get() as { meta: string | null } | undefined;
       const dmMeta = dmMsg?.meta ? (JSON.parse(dmMsg.meta) as Record<string, unknown>) : {};
       assert.equal(dmMeta.compactedInTurn, undefined, 'mixed external->self compacts MUST NOT stamp compactedInTurn=true');

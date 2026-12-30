@@ -4,10 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import {
-	buildActorScopes,
 	KernelClient,
 	KernelServer,
-	listPinnedNotesByScopes,
 	openKernelDb,
 	type KernelRequest,
 } from "../../kernel/src/index.ts";
@@ -17,7 +15,6 @@ import {
 } from "../../platform/src/index.ts";
 import {
 	createWorkerCapabilityProxy,
-	DREAM_PIN_CAPABILITY,
 	PLATFORM_ALLOWED_KERNEL_OPS,
 	ROOT_ALLOWED_KERNEL_OPS,
 	sanitizeWorkerKernelRequest,
@@ -39,8 +36,6 @@ import {
 	resolveProxySocketPath,
 	resolveTrustedPreconfiguredProxySocket,
 } from "../src/capability/proxy-socket-perms.ts";
-import { prepareWorkerProxySandboxPolicy } from "../src/capability/worker-proxy-policy.ts";
-import { createSandboxDriver } from "../src/sandbox/driver.ts";
 import { withKernelProxyHarness } from "./helpers/kernel-proxy.ts";
 import { listenUnixSocket, sendProxyRpc } from "./helpers/proxy.ts";
 import { makeTempDir, rmTempDir } from "./helpers/tmp.ts";
@@ -148,206 +143,28 @@ describe("WorkerCapabilityProxy RBAC, allowlists, pin scopes, subtree parity, an
 		});
 	});
 
-	it("allows root Dream worker to pin roles/subtree scopes while rejecting project Dream worker and garbage scopes", async () => {
-		await withKernelProxyHarness(
-			{ prefix: "leaf-i3572-proxy-", tracesDir: true, kernelOptions: { sandboxMode: "local" } },
-			async ({ db, admin, addProxy }) => {
-				const rootDream = await addProxy("root-dream-proxy", {
-					actorId: "dream-agent1-c4",
-					actorKind: "worker",
-					parentId: "agent1",
-					parentKind: "root",
-					isDreamWorker: true,
-					capabilities: [DREAM_PIN_CAPABILITY],
-				});
-				const projDream = await addProxy("proj-dream-proxy", {
-					actorId: "dream-agent208-c4",
-					actorKind: "worker",
-					parentId: "agent208",
-					parentKind: "project",
-					projectId: "agent208",
-					isDreamWorker: true,
-					capabilities: [DREAM_PIN_CAPABILITY],
-				});
+	it("rejects malformed pin scopes for both workers and root", () => {
+		for (const garbage of ["{bad:1}", '{"bad":1}', "unknown:agent1", "roles:[project]", "hello world", ""]) {
+			const workerCheck = sanitizeWorkerKernelRequest(
+				{ op: "note.create", note: { content: "bad", systemPin: true, scope: garbage } },
+				{ actorId: "worker-1", actorKind: "worker", parentId: "agent1" },
+			);
+			assert.equal(workerCheck.ok, false, `proxy must reject garbage scope ${JSON.stringify(garbage)}`);
+			if (!workerCheck.ok) {
+				assert.equal(workerCheck.code, "INVALID_ARGUMENT");
+				assert.equal(workerCheck.reason, "invalid_pin_scope");
+			}
 
-				await admin.request({
-					op: "actor.upsert",
-					actor: { id: "agent1", kind: "root", name: "Master", status: "idle" },
-				});
-				const now = Date.now();
-				const insertLegacyProject = db.raw.prepare(
-					`INSERT INTO actors (id, kind, name, parent_id, project_id, status, budget_cents, spent_cents, updated_at)
-					 VALUES (?, 'worker', ?, 'agent1', ?, 'idle', -1, 0, ?)`,
-				);
-				insertLegacyProject.run("agent208", "LeafProj", "agent208", now);
-				insertLegacyProject.run("proj-other", "OtherProj", "proj-other", now);
-
-				await admin.request({
-					op: "actor.upsert",
-					actor: { id: "dream-agent1-c4", kind: "worker", name: "RootDream", parentId: "agent1", status: "idle" },
-				});
-				await admin.request({
-					op: "inbox.post",
-					message: { targetActorId: "dream-agent1-c4", senderId: "agent1", kind: "dream", payload: { dream: true, sourceActorId: "agent1" } },
-				});
-				await admin.request({
-					op: "actor.upsert",
-					actor: {
-						id: "dream-agent208-c4",
-						kind: "worker",
-						name: "ProjDream",
-						parentId: "agent208",
-						projectId: "agent208",
-						status: "idle",
-					},
-				});
-				await admin.request({
-					op: "inbox.post",
-					message: {
-						targetActorId: "dream-agent208-c4",
-						senderId: "agent208",
-						kind: "dream",
-						payload: { dream: true, sourceActorId: "agent208" },
-					},
-				});
-
-				const rootDreamSingleObj = await rootDream.client.request<{ id: string; scope: string; systemPin: boolean }>({
-					op: "note.create",
-					note: {
-						id: "note-root-dream-roles",
-						content: "Master dream global rule for projects and root",
-						systemPin: true,
-						scope: '{"roles":["project","root"]}',
-					},
-				});
-				assert.equal(rootDreamSingleObj.systemPin, true);
-				assert.equal(rootDreamSingleObj.scope, '[{"roles":["project","root"]}]');
-
-				const projScopes = buildActorScopes({ id: "agent208", kind: "project", parentId: "agent1", projectId: "agent208" });
-				assert.deepEqual(
-					listPinnedNotesByScopes(db.raw, projScopes, 50, { actorId: "agent208", projectId: "agent208" }).map((n) => n.id),
-					["note-root-dream-roles"],
-				);
-
-				for (const wildcardScope of ['{"roles":["project"]}', '[{"roles":["project","root"]}]', "global", "worker"]) {
-					const check = sanitizeWorkerKernelRequest(
-						{ op: "note.create", note: { content: "escape", systemPin: true, scope: wildcardScope } },
-						projDream.proxy.identity,
-					);
-					assert.equal(check.ok, false, `expected proxy to reject project dream scope ${wildcardScope}`);
-					if (!check.ok) {
-						assert.equal(check.code, "PERMISSION_DENIED");
-						assert.equal(check.reason, "dream_wildcard_scope_denied");
-					}
-					await assert.rejects(
-						() => projDream.client.request({ op: "note.create", note: { content: "escape", systemPin: true, scope: wildcardScope } }),
-						(err: unknown) => err instanceof Error && (err as { code?: string }).code === "PERMISSION_DENIED",
-					);
-				}
-
-				await assert.rejects(
-					() => projDream.client.request({ op: "note.create", note: { content: "cross-project", systemPin: true, scope: "project:proj-other" } }),
-					/FORBIDDEN|Forbidden/i,
-				);
-				await assert.rejects(
-					() =>
-						projDream.client.request({
-							op: "note.create",
-							note: {
-								id: "note-proj-dream-denied",
-								content: "Scoped project rule denied under I3788",
-								systemPin: true,
-								scope: '{"subtree":["agent208"]}',
-							},
-						}),
-					/FORBIDDEN|Forbidden/i,
-				);
-
-				const rootDreamSubtreeAllowed = await rootDream.client.request<{ id: string; scope: string }>({
-					op: "note.create",
-					note: {
-						id: "note-root-dream-subtree-ok",
-						content: "Scoped subtree rule by root Dream",
-						systemPin: true,
-						scope: '{"subtree":["agent208"]}',
-					},
-				});
-				assert.equal(rootDreamSubtreeAllowed.scope, '[{"subtree":["agent208"]}]');
-
-				for (const garbage of ["{bad:1}", '{"bad":1}', "unknown:agent1", "roles:[project]", "hello world", ""]) {
-					const dreamCheck = sanitizeWorkerKernelRequest(
-						{ op: "note.create", note: { content: "bad", systemPin: true, scope: garbage } },
-						projDream.proxy.identity,
-					);
-					assert.equal(dreamCheck.ok, false, `proxy must reject garbage scope ${JSON.stringify(garbage)}`);
-					if (!dreamCheck.ok) {
-						assert.equal(dreamCheck.code, "INVALID_ARGUMENT");
-						assert.equal(dreamCheck.reason, "invalid_pin_scope");
-					}
-
-					const rootCheck = sanitizeWorkerKernelRequest(
-						{ op: "note.create", note: { content: "bad", systemPin: true, scope: garbage } },
-						{ actorId: "agent1", actorKind: "root", parentId: null },
-						ROOT_ALLOWED_KERNEL_OPS,
-					);
-					assert.equal(rootCheck.ok, false, `proxy must reject garbage scope for root: ${JSON.stringify(garbage)}`);
-					if (!rootCheck.ok) {
-						assert.equal(rootCheck.code, "INVALID_ARGUMENT");
-						assert.equal(rootCheck.reason, "invalid_pin_scope");
-					}
-				}
-			},
-		);
-	});
-
-	it("prepareWorkerProxySandboxPolicy forwards parentKind to fallback WorkerCapabilityProxy", async () => {
-		const tmp = makeTempDir("leaf-i3572-nb2-");
-		const worktree = path.join(tmp, "wt");
-		const kernelSock = path.join(tmp, "kernel.sock");
-		fs.mkdirSync(worktree, { recursive: true });
-		fs.writeFileSync(kernelSock, "");
-
-		const sandbox = createSandboxDriver({ mode: "lightweight", env: { PATH: process.env.PATH } });
-		const preparedFromCtx = await prepareWorkerProxySandboxPolicy(
-			{
-				worktreeRoot: worktree,
-				cwd: worktree,
-				writeScope: [],
-				sandbox,
-				actorId: "dream-agent1-c4",
-				actorKind: "worker",
-				parentId: "agent1",
-				parentKind: "root",
-				isDreamWorker: true,
-				capabilities: [DREAM_PIN_CAPABILITY],
-				env: { LEAF_KERNEL_SOCK: kernelSock },
-			},
-			worktree,
-		);
-		const preparedFromOpts = await prepareWorkerProxySandboxPolicy(
-			{
-				worktreeRoot: worktree,
-				cwd: worktree,
-				writeScope: [],
-				sandbox,
-				actorId: "dream-agent208-c4",
-				actorKind: "worker",
-				parentId: "agent208",
-				isDreamWorker: true,
-				capabilities: [DREAM_PIN_CAPABILITY],
-				env: { LEAF_KERNEL_SOCK: kernelSock },
-			},
-			worktree,
-			{ parentKind: "project" },
-		);
-
-		try {
-			assert.equal(preparedFromCtx.ctxProxy?.identity.parentKind, "root");
-			assert.equal(preparedFromOpts.ctxProxy?.identity.parentKind, "project");
-		} finally {
-			await preparedFromCtx.ctxProxy?.close();
-			await preparedFromOpts.ctxProxy?.close();
-			rmTempDir(tmp);
+			const rootCheck = sanitizeWorkerKernelRequest(
+				{ op: "note.create", note: { content: "bad", systemPin: true, scope: garbage } },
+				{ actorId: "agent1", actorKind: "root", parentId: null },
+				ROOT_ALLOWED_KERNEL_OPS,
+			);
+			assert.equal(rootCheck.ok, false, `proxy must reject garbage scope for root: ${JSON.stringify(garbage)}`);
+			if (!rootCheck.ok) {
+				assert.equal(rootCheck.code, "INVALID_ARGUMENT");
+				assert.equal(rootCheck.reason, "invalid_pin_scope");
+			}
 		}
 	});
 
@@ -586,7 +403,7 @@ describe("WorkerCapabilityProxy RBAC, allowlists, pin scopes, subtree parity, an
 			projectId: null,
 		};
 
-		for (const forbiddenKind of ["delegate", "Delegate", "goal", "GOAL", "dream"]) {
+		for (const forbiddenKind of ["delegate", "Delegate", "goal", "GOAL"]) {
 			const denied = sanitizeWorkerKernelRequest(
 				{
 					op: "inbox.post",

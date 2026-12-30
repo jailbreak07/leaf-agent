@@ -1099,7 +1099,7 @@ describe('Native agy CLI driver & runtime mode selection', () => {
             turnId: req.env.LEAF_TURN_ID,
             leaseEpoch: Number(req.env.LEAF_LEASE_EPOCH),
             notes: [{ content: 'Handoff summary after 55k compact' }],
-            skipDream: true,
+
           },
         });
         req.onEvent({ type: 'usage', usage: { inputTokens: 60_000, outputTokens: 3_000 } });
@@ -1254,7 +1254,7 @@ describe('Native agy CLI driver & runtime mode selection', () => {
             turnId: req.env.LEAF_TURN_ID,
             leaseEpoch: Number(req.env.LEAF_LEASE_EPOCH),
             notes: [{ content: 'Post-turn-4 clean compact handoff' }],
-            skipDream: true,
+
           },
         });
         req.onEvent({ type: 'usage', scope: 'result', usage: { inputTokens: 900_000, outputTokens: 250_000 } });
@@ -1276,7 +1276,7 @@ describe('Native agy CLI driver & runtime mode selection', () => {
         compact: {
           actorId: 'agent1',
           notes: [{ content: 'Initial Wave 1 handoff context' }],
-          skipDream: true,
+
         },
       });
 

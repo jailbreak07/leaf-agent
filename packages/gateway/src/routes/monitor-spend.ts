@@ -1393,7 +1393,7 @@ function finalizeMonitorSpend(
 
   const attrByProject = new Map<string, AttributionAcc>();
   const attrByRole: Record<TurnTelemetryRole, AttributionAcc> = {
-    root: createAcc(), delegate: createAcc(), dream: createAcc(),
+    root: createAcc(), delegate: createAcc(),
   };
   // Copy explicit issue totals before adding inherited ones. Finalization
   // may run repeatedly against the same cached window.
@@ -1404,7 +1404,7 @@ function finalizeMonitorSpend(
     const actor = deletedProject === undefined ? actorsCtx.actorById.get(id) : undefined;
     const project = actor?.kind === 'root' ? 'root' : (actor?.project_id ?? deletedProject ?? 'root');
     mergeAttributionAcc(getAttribution(attrByProject, project), amounts);
-    mergeAttributionAcc(attrByRole[classifyActorRole(id, actor?.kind)], amounts);
+    mergeAttributionAcc(attrByRole[classifyActorRole(actor?.kind)], amounts);
     const inherited = accum.inheritedIssueByActor.get(id);
     const issue = normalizeAttributedIssueId(actor?.issue_id);
     if (inherited && issue) mergeAttributionAcc(getAttribution(attrByIssue, issue), inherited);
@@ -1441,7 +1441,6 @@ function finalizeMonitorSpend(
   const byRole: Record<TurnTelemetryRole, AttributionBucketSummary> = {
     root: finalizeAcc(attrByRole.root),
     delegate: finalizeAcc(attrByRole.delegate),
-    dream: finalizeAcc(attrByRole.dream),
   };
   const byModel = [...accum.attrByModel.entries()]
     .map(([id, acc]) => ({ id, name: id, ...finalizeAcc(acc) }))

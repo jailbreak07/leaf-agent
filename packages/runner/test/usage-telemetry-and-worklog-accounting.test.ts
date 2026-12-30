@@ -29,7 +29,7 @@ import {
   openKernelDb,
   type LiveEvent,
 } from '../../kernel/src/index.ts';
-import { evaluateDreamConservationInvariants } from '../../kernel/src/protocol/handlers/dream-invariants.ts';
+import { evaluateConservationInvariants } from '../../kernel/src/protocol/handlers/diagnostics-invariants.ts';
 import { ReadOnlyLocalStore, workspaceBudget } from '../../store/src/index.ts';
 import {
   INTERNAL_WORKLOG_META,
@@ -530,7 +530,7 @@ describe('agy-cli cumulative session delta persistence & pi-core cache hit ratio
             turnId: req.env.LEAF_TURN_ID,
             leaseEpoch: Number(req.env.LEAF_LEASE_EPOCH),
             notes: [{ content: 'Mid-turn handoff summary' }],
-            skipDream: true,
+
           },
         });
         req.onEvent({ type: 'session', sessionId: 'sess-cmp-1', ts: Date.now() });
@@ -938,7 +938,7 @@ describe('agy-cli cumulative session delta persistence & pi-core cache hit ratio
         compact: {
           actorId: 'agent-ext-cmp',
           notes: [{ content: 'External admin compaction mid-Turn-2', sources: ['ext-1'] }],
-          skipDream: true,
+
         },
       });
       req.onEvent({ type: 'session', sessionId: 'agy-ext-cmp-session-1', ts: Date.now() });
@@ -2189,7 +2189,7 @@ describe('agy-cli 0-step interrupted cumulative contextTokens & non-monotonic fa
       );
 
       // End-to-end telemetry_conservation check on DB must be OK
-      const inv = evaluateDreamConservationInvariants(kdb.raw, { actorId: 'agent1', actorKind: 'root' }, Date.now());
+      const inv = evaluateConservationInvariants(kdb.raw, { actorId: 'agent1', actorKind: 'root' }, Date.now());
       const tel = inv.checks.find((c) => c.law === 'telemetry_conservation')!;
       assert.equal(tel.status, 'ok', tel.summary);
       assert.equal(tel.count, 0);

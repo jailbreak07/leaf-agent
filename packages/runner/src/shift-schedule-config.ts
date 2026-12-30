@@ -146,11 +146,9 @@ export function computeDailyTriangularJitterMinutes(
 
 export function inferActorRoleClass(
   actorKind: RuntimeSelectionContext['actorKind'],
-  actorId: string,
 ): ActorRoleClass {
   if (actorKind === 'root') return 'coordinator';
   if (actorKind === 'command') return 'ephemeral';
-  if (actorKind === 'worker' && actorId.startsWith('dream-')) return 'ephemeral';
   return 'persistent_worker';
 }
 

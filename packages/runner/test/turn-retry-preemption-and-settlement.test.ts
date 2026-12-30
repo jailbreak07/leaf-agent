@@ -1896,44 +1896,44 @@ async function startRealKernel(prefix: string) {
 }
 
 describe('turn-settlement-core.ts adversarial real KernelServer + SQLite tests', () => {
-  it('1. context_generation_changed: external compact enforces zero drain/outbound/waits/Dream-close & released settlement while verified self-compact succeeds and self->external fails closed', async () => {
+  it('1. context_generation_changed: external compact enforces zero drain/outbound/waits/closure & released settlement while verified self-compact succeeds and self->external fails closed', async () => {
     const env = await startRealKernel('leaf-s6-ctxgen-');
     try {
-      const dreamId = 'dream-s6-ext';
+      const workerId = 'worker-s6-ext';
       await env.kc.request({
         op: 'actor.upsert',
         actor: { id: 'root-s6', kind: 'root', name: 'Root', status: 'idle', model: 'mock/v1', budgetCents: 1000 },
       });
       await env.kc.request({
         op: 'actor.upsert',
-        actor: { id: dreamId, kind: 'worker', name: 'Dream', parentId: 'root-s6', status: 'idle', model: 'mock/v1', budgetCents: 1000 },
+        actor: { id: workerId, kind: 'worker', name: 'Worker', parentId: 'root-s6', status: 'idle', model: 'mock/v1', budgetCents: 1000 },
       });
-      await env.kc.request({ op: 'note.create', note: { actorId: dreamId, id: 'n-base', content: 'BASE' } });
+      await env.kc.request({ op: 'note.create', note: { actorId: workerId, id: 'n-base', content: 'BASE' } });
       await env.kc.request({
         op: 'inbox.post',
-        message: { targetActorId: dreamId, senderId: 'root-s6', kind: 'input', payload: { text: 'do not swallow me' } },
+        message: { targetActorId: workerId, senderId: 'root-s6', kind: 'input', payload: { text: 'do not swallow me' } },
       });
 
-      const acq = await env.bc.acquireTurn(dreamId, 'turn-ext-1');
+      const acq = await env.bc.acquireTurn(workerId, 'turn-ext-1');
       assert.equal(acq.ok, true);
       if (!acq.ok) throw new Error('acquire failed');
-      const resv = await env.bc.reserveBudget(dreamId, 'resv-ext-1', 50);
+      const resv = await env.bc.reserveBudget(workerId, 'resv-ext-1', 50);
       assert.equal(resv.ok, true);
-      const snap0 = env.store.readActorContextSnapshot(dreamId);
-      const pendingInbox = env.store.inbox.peek(dreamId, 10);
+      const snap0 = env.store.readActorContextSnapshot(workerId);
+      const pendingInbox = env.store.inbox.peek(workerId, 10);
       assert.equal(pendingInbox.length, 1);
 
       // External compaction WITHOUT this lease's (turnId, leaseEpoch) receipt!
       await env.kc.request({
         op: 'compact.commit',
-        compact: { actorId: dreamId, notes: [{ id: 'cmp-ext-1', content: 'EXTERNAL_COMPACT', sources: ['n-base'] }] },
+        compact: { actorId: workerId, notes: [{ id: 'cmp-ext-1', content: 'EXTERNAL_COMPACT', sources: ['n-base'] }] },
       });
 
       const viewEntries: BoundaryViewEntryInput[] = [
         { entryId: 'msg:ext-1:a1', entryKind: 'assistant', position: snap0.viewWatermarkPos + 1, active: true, tokenCount: 10 },
       ];
       const payload: BoundaryRequest = {
-        actorId: dreamId,
+        actorId: workerId,
         turnId: 'turn-ext-1',
         leaseEpoch: acq.leaseEpoch,
         idempotencyKey: 'batch:s6-ext:1',
@@ -1943,19 +1943,19 @@ describe('turn-settlement-core.ts adversarial real KernelServer + SQLite tests',
         reservationId: resv.reservationId,
         actualCostCents: 12,
         spendItems: [{ accountingId: 'acct:s6-ext:1', kind: 'main', costCents: 12, inputTokens: 100, outputTokens: 20 }],
-        actorStatus: 'closed', // Dream normally closes on success; external compact MUST override to 'idle'!
+        actorStatus: 'closed', // External compact MUST override to 'idle'!
         turnAttemptSettlement: { status: 'completed', hadProgress: true, stepsCompleted: 1 },
         messages: [{ id: 'msg:ext-1:a1', role: 'assistant', kind: 'assistant', summary: 'stale reply', tokenCount: 10, costCents: 12, meta: {} }],
         viewEntries,
         drainInboxSeqs: [pendingInbox[0]!.seq],
-        outboundInbox: [{ targetActorId: 'root-s6', senderId: dreamId, kind: 'message', readUrgency: 'now', payload: { text: 'stale outbound' } }],
-        waits: [{ actorId: dreamId, waitKind: 'until', untilAt: Date.now() + 60_000, nextHint: 'stale wait' }],
+        outboundInbox: [{ targetActorId: 'root-s6', senderId: workerId, kind: 'message', readUrgency: 'now', payload: { text: 'stale outbound' } }],
+        waits: [{ actorId: workerId, waitKind: 'until', untilAt: Date.now() + 60_000, nextHint: 'stale wait' }],
       };
 
       const res = await commitBoundaryWithConflictRecovery({
         client: env.bc,
         store: env.store,
-        actorId: dreamId,
+        actorId: workerId,
         payload,
         compactContext: {
           preBoundaryCompactId: snap0.compactBoundaryId,
@@ -1981,43 +1981,43 @@ describe('turn-settlement-core.ts adversarial real KernelServer + SQLite tests',
       assert.equal(viewEntries.length, 0, 'old-gen viewEntries must be cleared');
 
       // Verify ALL external-compact redlines in real SQLite:
-      assert.equal(env.store.inbox.peek(dreamId, 10).length, 1, 'pending inbox MUST NOT be drained on external compact');
+      assert.equal(env.store.inbox.peek(workerId, 10).length, 1, 'pending inbox MUST NOT be drained on external compact');
       assert.equal(env.store.inbox.peek('root-s6', 10).length, 0, 'stale outboundInbox MUST NOT be posted on external compact');
-      const actorRow = env.db.raw.prepare(`SELECT status, spent_cents FROM actors WHERE id = ?`).get(dreamId) as { status: string; spent_cents: number };
-      assert.equal(actorRow.status, 'idle', 'Dream worker MUST NOT be closed on external compact');
+      const actorRow = env.db.raw.prepare(`SELECT status, spent_cents FROM actors WHERE id = ?`).get(workerId) as { status: string; spent_cents: number };
+      assert.equal(actorRow.status, 'idle', 'Worker MUST NOT be closed on external compact');
       assert.equal(actorRow.spent_cents, 12, 'billed spend MUST be preserved in real SQLite');
       const attemptRow = env.db.raw
         .prepare(`SELECT status, failure_reason FROM turn_attempts WHERE actor_id = ? AND turn_id = ?`)
-        .get(dreamId, 'turn-ext-1') as { status: string; failure_reason: string | null };
+        .get(workerId, 'turn-ext-1') as { status: string; failure_reason: string | null };
       assert.equal(attemptRow.status, 'released', 'external compact conflict MUST settle as released');
       assert.equal(attemptRow.failure_reason, 'context_generation_changed');
-      const waitsCount = (env.db.raw.prepare(`SELECT COUNT(*) AS c FROM actor_waits WHERE actor_id = ?`).get(dreamId) as { c: number }).c;
+      const waitsCount = (env.db.raw.prepare(`SELECT COUNT(*) AS c FROM actor_waits WHERE actor_id = ?`).get(workerId) as { c: number }).c;
       assert.equal(waitsCount, 0, 'stale waits MUST NOT be registered on external compact');
       const staleView = env.db.raw
         .prepare(`SELECT COUNT(*) AS c FROM view_entries WHERE actor_id = ? AND entry_id = 'msg:ext-1:a1'`)
-        .get(dreamId) as { c: number };
+        .get(workerId) as { c: number };
       assert.equal(staleView.c, 0, 'stale old-gen view_entry MUST NOT be inserted');
-      await env.bc.releaseTurn(dreamId, 'turn-ext-1', acq.leaseEpoch);
+      await env.bc.releaseTurn(workerId, 'turn-ext-1', acq.leaseEpoch);
 
       // Part (b): Self-compact G1 -> External compact G2 MUST fail closed!
-      const acq2 = await env.bc.acquireTurn(dreamId, 'turn-self-then-ext');
+      const acq2 = await env.bc.acquireTurn(workerId, 'turn-self-then-ext');
       assert.equal(acq2.ok, true);
       if (!acq2.ok) throw new Error('acquire 2 failed');
-      const snapPre2 = env.store.readActorContextSnapshot(dreamId);
+      const snapPre2 = env.store.readActorContextSnapshot(workerId);
       await env.kc.request({
         op: 'compact.commit',
         compact: {
-          actorId: dreamId,
+          actorId: workerId,
           turnId: 'turn-self-then-ext',
           leaseEpoch: acq2.leaseEpoch,
           notes: [{ id: 'cmp-self-g1', content: 'SELF_G1', sources: ['cmp-ext-1'] }],
         },
       });
-      const snapAfterSelf = env.store.readActorContextSnapshot(dreamId);
+      const snapAfterSelf = env.store.readActorContextSnapshot(workerId);
       assert.equal(
         verifyAllCompactsSincePreBoundaryAreSelf({
           store: env.store,
-          actorId: dreamId,
+          actorId: workerId,
           preBoundaryCompactId: snapPre2.compactBoundaryId,
           preContextGeneration: snapPre2.contextGeneration,
           targetCompactId: snapAfterSelf.compactBoundaryId,
@@ -2031,13 +2031,13 @@ describe('turn-settlement-core.ts adversarial real KernelServer + SQLite tests',
       // Now external compact G2 lands on top of self-compact G1!
       await env.kc.request({
         op: 'compact.commit',
-        compact: { actorId: dreamId, notes: [{ id: 'cmp-ext-g2', content: 'EXT_G2', sources: ['cmp-self-g1'] }] },
+        compact: { actorId: workerId, notes: [{ id: 'cmp-ext-g2', content: 'EXT_G2', sources: ['cmp-self-g1'] }] },
       });
-      const snapAfterExt2 = env.store.readActorContextSnapshot(dreamId);
+      const snapAfterExt2 = env.store.readActorContextSnapshot(workerId);
       assert.equal(
         verifyAllCompactsSincePreBoundaryAreSelf({
           store: env.store,
-          actorId: dreamId,
+          actorId: workerId,
           preBoundaryCompactId: snapPre2.compactBoundaryId,
           preContextGeneration: snapPre2.contextGeneration,
           targetCompactId: snapAfterExt2.compactBoundaryId,
@@ -2048,7 +2048,7 @@ describe('turn-settlement-core.ts adversarial real KernelServer + SQLite tests',
         false,
         'self G1 -> external G2 MUST fail closed',
       );
-      await env.bc.releaseTurn(dreamId, 'turn-self-then-ext', acq2.leaseEpoch);
+      await env.bc.releaseTurn(workerId, 'turn-self-then-ext', acq2.leaseEpoch);
     } finally {
       await env.cleanup();
     }

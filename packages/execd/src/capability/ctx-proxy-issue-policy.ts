@@ -1,10 +1,7 @@
-// Pure Dream capability verification, Owner-issue guards, and
+// Owner-issue guards, and
 // note pin-scope validators extracted from `ctx-proxy-policy.ts`.
 
 import { parseAndNormalizePinScope, type ParsedPinScope } from "../../../kernel/src/index.ts";
-
-/** Server-verified capability name granting scoped Dream note pinning. */
-export const DREAM_PIN_CAPABILITY = "dream:pin" as const;
 
 export const ISSUE_META_CREATOR_ALIASES = [
 	"created_by",
@@ -22,14 +19,8 @@ export const CLOSED_ISSUE_STATUSES: ReadonlySet<string> = new Set([
 export interface WorkerIdentity {
 	actorId: string;
 	parentId: string | null;
-	/** Server-pinned parent actor kind (`root` | `project` | ...); NEVER caller-supplied. */
-	parentKind?: string | null;
 	projectId?: string | null;
 	actorKind?: string | null;
-	/** Server-pinned capabilities (e.g. `["dream:pin"]`); NEVER derived from caller input or `actorId` prefix. */
-	capabilities?: readonly string[];
-	/** Explicit server-verified Dream worker flag; NEVER inferred from `actorId.startsWith("dream-")`. */
-	isDreamWorker?: boolean;
 }
 
 export type SanitizeWorkerRequestResult =
@@ -169,25 +160,8 @@ export function filterWorkerActorQueryResponse(
 	return { ...upstreamResp, data };
 }
 
-/**
- * Returns `true` ONLY when server-pinned identity metadata explicitly grants Dream privilege.
- * Never inspects `identity.actorId.startsWith("dream-")` so arbitrary actors cannot forge Dream scope.
- */
-export function hasVerifiedDreamCapability(identity: WorkerIdentity): boolean {
-	if (identity.isDreamWorker === true) return true;
-	if (identity.actorKind?.trim().toLowerCase() === "dream") return true;
-	if (Array.isArray(identity.capabilities)) {
-		return identity.capabilities.some((cap) => {
-			if (typeof cap !== "string") return false;
-			const norm = cap.trim().toLowerCase();
-			return norm === "dream" || norm === DREAM_PIN_CAPABILITY;
-		});
-	}
-	return false;
-}
-
 function isSelfScope(parsed: ParsedPinScope, actorId: string): boolean {
-	if (parsed.kind !== "string") return false;
+	if (parsed.kind !== "string" || parsed.hasWildcard) return false;
 	return parsed.token === actorId || parsed.token === `actor:${actorId}`;
 }
 
@@ -227,31 +201,13 @@ export function validatePinScopeForCaller(
 	if (isPlatformActor) return null;
 	if (isSelfScope(parsed, identity.actorId)) return null;
 
-	if (!hasVerifiedDreamCapability(identity)) {
-		return {
-			ok: false,
-			op,
-			code: "PERMISSION_DENIED",
-			message: `Worker "${identity.actorId}" cannot ${op === "note.pin" ? "pin" : "systemPin"} outside actor:${identity.actorId}`,
-			reason: "worker_pin_scope_denied",
-		};
-	}
-
-	// Even verified project-scoped Dream workers cannot pin global/wildcard/role scopes when parent is not root.
-	// Root Master actors may have non-literal IDs (e.g. `agent1` with `parentKind === "root"`).
-	const parentKindNorm = identity.parentKind?.trim().toLowerCase() ?? "";
-	const parentNorm = identity.parentId?.trim().toLowerCase() ?? "";
-	const isRootParent = parentKindNorm ? parentKindNorm === "root" : parentNorm === "root";
-	if (!isRootParent && parsed.hasWildcard) {
-		return {
-			ok: false,
-			op,
-			code: "PERMISSION_DENIED",
-			message: `Dream worker "${identity.actorId}" cannot pin wildcard scope "${parsed.normalized}" outside parent "${identity.parentId ?? "unknown"}"`,
-			reason: "dream_wildcard_scope_denied",
-		};
-	}
-	return null;
+	return {
+		ok: false,
+		op,
+		code: "PERMISSION_DENIED",
+		message: `Worker "${identity.actorId}" cannot ${op === "note.pin" ? "pin" : "systemPin"} outside actor:${identity.actorId}`,
+		reason: "worker_pin_scope_denied",
+	};
 }
 
 interface UpstreamIssueRow {

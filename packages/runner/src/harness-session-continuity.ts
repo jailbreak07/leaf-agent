@@ -31,13 +31,10 @@ import {
   formatZeroDeliveryGuardStub,
 } from './pi-core/f3-view-hydration.ts';
 import { buildSystemPrompt, formatWorkerScope } from './prompt-builder.ts';
-import { isVerifiedDreamActorTurn } from './runner-ctx-proxy.ts';
 import { asObj } from './runner-primitives.ts';
 import type { ActorRecord, InboxRecord, MessageMetaRecord, ReadOnlyLocalStore } from './store-ro.ts';
 import { isMeaningfulInboxDeliveryKind } from './turn-retry-policy.ts';
 import type { PromptTruncationInfo } from './turn-telemetry.ts';
-
-const KERNEL_DREAM_ACTOR_ID_RE = /^dream-.+-c\d+$/;
 
 const RESUME_SESSION_NOT_FOUND_RE =
   /(?:conversation|session|cascade|trajectory|thread)(?:\s+id)?(?:\s+["'`]?[^"'`\s]+["'`]?)?\s+(?:not\s+found|does\s+not\s+exist|is\s+archived)|no\s+(?:matching\s+)?(?:conversation|session|cascade|trajectory|thread)\s+found|no\s+rollout\s+found(?:\s+for\s+thread(?:\s+id)?)?|(?:unknown|invalid|missing)\s+(?:conversation|session|cascade|trajectory|thread)(?:\s+id)?|(?:could\s+not|cannot|unable\s+to|failed\s+to)\s+(?:find|load|open|resume)\s+(?:the\s+)?(?:conversation|session|cascade|trajectory|thread)|failed\s+to\s+rebuild\s+agent|(?<!\d)-32002(?!\d)/i;
@@ -1778,56 +1775,28 @@ export function normalizeDelegatePromptModel(rawModel: string | null | undefined
 }
 
 export function resolveWorkerPromptMetadata(
-  actor: ActorRecord & { description?: string | null },
+  actor: ActorRecord,
   store: ReadOnlyLocalStore,
-  explicit?: { workerScope?: string; isDream?: boolean; sandboxMode?: string | null },
-): { workerScope?: string; isDream: boolean } {
-  if (actor.kind !== 'worker') return { isDream: false };
+  explicit?: { workerScope?: string; sandboxMode?: string | null },
+): { workerScope?: string } {
+  if (actor.kind !== 'worker') return {};
   let peeked: ReturnType<ReadOnlyLocalStore['inbox']['peek']> = [];
   try {
     peeked = store.inbox.peek(actor.id, 64);
   } catch {
     peeked = [];
   }
-  const verifiedDream = isVerifiedDreamActorTurn(actor, peeked, (id) => store.actors.get(id));
-  let fallbackDream = false;
-  if (!verifiedDream && Boolean(actor.parentId)) {
-    const parent = actor.parentId ? store.actors.get(actor.parentId) : undefined;
-    const isCoordinatorParent = !parent || parent.kind === 'root';
-    if (isCoordinatorParent) {
-      let hasPriorDreamTurn = false;
-      try {
-        const recent = readRecentActorMessagesAsc(store, actor.id, 64);
-        hasPriorDreamTurn = recent.some((m) => {
-          const meta = asObj(m.meta);
-          return meta?.inboxKind === 'dream' && meta?.senderId === actor.parentId;
-        });
-      } catch {
-        hasPriorDreamTurn = false;
-      }
-      const hasKernelDreamShape =
-        KERNEL_DREAM_ACTOR_ID_RE.test(actor.id) ||
-        Boolean(actor.description?.startsWith('Compact-triggered Dream #')) ||
-        (peeked.length === 0 && actor.id.startsWith('dream-'));
-      fallbackDream = hasPriorDreamTurn || hasKernelDreamShape;
-    }
-  }
-  const isDream =
-    explicit?.isDream !== undefined ? Boolean(explicit.isDream) : (verifiedDream || fallbackDream);
-
   if (explicit?.workerScope?.trim()) {
-    return { workerScope: explicit.workerScope.trim(), isDream };
+    return { workerScope: explicit.workerScope.trim() };
   }
   const wt = resolveDelegateWorktreePaths(actor, peeked, store);
-  const effectiveSandboxMode =
-    explicit?.sandboxMode ?? (isDream && wt.writeScope === undefined ? 'read_only' : undefined);
   const workerScope = formatWorkerScope({
     worktreeBranch: wt.branch,
     workDir: actor.workDir ?? wt.worktreeRoot,
     writeScope: wt.writeScope,
-    sandboxMode: effectiveSandboxMode,
+    sandboxMode: explicit?.sandboxMode ?? undefined,
   });
-  return { workerScope, isDream };
+  return { workerScope };
 }
 
 export function buildDelegateResumeRecoveryPrompt(
@@ -1871,7 +1840,6 @@ export function buildDelegateResumeRecoveryPrompt(
       env: opts?.env ?? process.env,
       runtimeMode: 'delegate',
       workerScope: workerMeta.workerScope,
-      isDream: workerMeta.isDream,
       sandboxMode: opts?.sandboxMode,
       onTruncation: opts?.onTruncation,
     });

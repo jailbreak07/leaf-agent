@@ -1593,8 +1593,6 @@ export function evaluateZeroDeliveryGuard(params: {
   if (params.isHandshake || params.actor.id === RELEASE_CANARY_ACTOR_ID) {
     return { triggered: false };
   }
-  const isDream = params.actor.kind === 'worker' && params.actor.id.startsWith('dream-');
-  if (isDream) return { triggered: false };
 
   const isMeaningfulDelivery = isMeaningfulInboxDeliveryKind;
   const allDeliveries = [...params.sentDuringTurn, ...params.pendingOutboundInbox];
@@ -1975,7 +1973,6 @@ export function evaluateApiWorkerParentFallback(params: {
     return null;
   }
 
-  const isDreamWorker = params.actor.kind === 'worker' && params.actor.id.startsWith('dream-');
   const actorLabel =
     params.actor.name && params.actor.name !== params.actor.id
       ? `${params.actor.name} (${params.actor.id})`
@@ -1989,7 +1986,6 @@ export function evaluateApiWorkerParentFallback(params: {
     targetActorId: params.actor.parentId,
     senderId: params.actor.id,
     kind: 'message',
-    ...(isDreamWorker ? { readUrgency: 'next' as const } : {}),
     ...(params.issueId ? { refId: params.issueId } : {}),
     dedupKey: `api_worker_parent_fallback:${params.actor.id}:${params.turnId}`,
     payload: {

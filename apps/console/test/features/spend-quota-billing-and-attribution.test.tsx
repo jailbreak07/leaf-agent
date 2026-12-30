@@ -171,8 +171,6 @@ describe("SpendQuotaView 3-way billing separation, attribution breakdowns, cache
 					billedCostCents: 0, subscriptionEstimatedCents: 0, localFreeTurnCount: 2, billingMode: "local_free",
 					turnCount: 2, inputTokens: 80_000, outputTokens: 5_000, weightedCacheHitRate: 0,
 				},
-				dream: { billedCostCents: 0, subscriptionEstimatedCents: 0, turnCount: 0, inputTokens: 0,
-					outputTokens: 0, weightedCacheHitRate: 0 },
 			},
 			byModel: [
 				{
@@ -242,7 +240,7 @@ describe("SpendQuotaView 3-way billing separation, attribution breakdowns, cache
 		expect(i3780Row).toContain("本地免费");
 		expect(i3780Row).toContain("免费 $0.00");
 
-		// byRole card surfaces active roles only (project & delegate) and omits zero root/dream
+		// byRole card surfaces active roles only (project & delegate) and omits zero root
 		expect(container.querySelector('[data-spend-role-row="project"]')?.textContent).toContain("项目工作线");
 		expect(container.querySelector('[data-spend-role-row="project"]')?.textContent).toContain("混合");
 		expect(container.querySelector('[data-spend-role-row="project"]')?.textContent).toContain("实付 $1.50 · 订阅 ≈$0.42");

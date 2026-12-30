@@ -1,5 +1,5 @@
 // Pure step-friction extractor shared by boundary CAS externalization,
-// RetentionGc legacy steps externalization, and Dream friction digest.
+// RetentionGc legacy steps externalization, and diagnostic friction digest.
 
 const SHELL_TOOLS = new Set(['run_command', 'bash', 'exec_command', 'shell', 'command_execution']);
 const TEST_CMD_RE =

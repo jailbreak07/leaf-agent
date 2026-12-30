@@ -505,7 +505,8 @@ describe('batched pending-inbox sweep, discovery-shadow write-skip cache, and lo
         `Expected 0 fs.statSync calls inside SQLite BEGIN IMMEDIATE transaction, got: ${JSON.stringify(statsDuringWriteTx)}`,
       );
       assert.deepEqual(
-        statsOutsideWriteTx.sort(),
+        // The cycle also measures physical database and WAL sizes outside the lock.
+        statsOutsideWriteTx.filter(p => p !== db.dbPath && p !== `${db.dbPath}-wal`).sort(),
         [
           expiredValidDir,
           inaccessibleDir,

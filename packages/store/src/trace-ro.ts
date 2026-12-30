@@ -222,8 +222,8 @@ export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): 
     messageKind: string;
     contextManifestCasSha256: string;
     detailsReclaimed: number;
-    summary: string;
-    sizes: string;
+    summary: string | null;
+    sizes: string | null;
     summaryHeadline: string | null;
     triggerPreview: string | null;
     requestKinds: string | null;

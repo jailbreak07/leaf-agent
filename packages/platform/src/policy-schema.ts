@@ -39,8 +39,6 @@ export {
   DEFAULT_NODE_DISPATCH_CANARY_ACTOR_KINDS,
   DEFAULT_NODE_DISPATCH_FALLBACK_DELAY_MS,
   DEFAULT_NODE_DISPATCH_MODE,
-  DREAM_EVERY_COMPACTS_MAX,
-  DREAM_EVERY_COMPACTS_MIN,
   NODE_DISPATCH_FALLBACK_DELAY_MAX_MS,
   NODE_DISPATCH_FALLBACK_DELAY_MIN_MS,
   POLICY_SCHEMA_VERSION,
@@ -372,8 +370,8 @@ export function resolveRoleModelPolicy(
 /**
  * Resolves ordered candidate policy roles for an actor (most specific first):
  * - Explicit `role` (when valid) takes top priority, with safe structural fallbacks
- *   (`root|project -> coordinator`, `worker -> coder`, `dream -> tool`, `reviewer|ui -> worker`).
- * - Otherwise inferred from `actor.kind` / `dream-*` worker identity.
+ *   (`root|project -> coordinator`, `worker -> coder`, `reviewer|ui -> worker`).
+ * - Otherwise inferred from `actor.kind`.
  */
 export function resolveActorPolicyRoles(
   actor?: { readonly id?: string | null; readonly kind?: string | null } | null,
@@ -391,8 +389,6 @@ export function resolveActorPolicyRoles(
       push('coordinator');
     } else if (explicit === 'worker') {
       push('coder');
-    } else if (explicit === 'dream') {
-      push('tool');
     } else if (explicit === 'reviewer' || explicit === 'ui') {
       push('worker');
     }
@@ -400,7 +396,6 @@ export function resolveActorPolicyRoles(
   }
 
   const kind = typeof actor?.kind === 'string' ? actor.kind.trim().toLowerCase() : '';
-  const actorId = typeof actor?.id === 'string' ? actor.id.trim().toLowerCase() : '';
   if (kind === 'root') {
     push('root');
     push('coordinator');
@@ -408,13 +403,8 @@ export function resolveActorPolicyRoles(
     push('project');
     push('coordinator');
   } else if (kind === 'worker') {
-    if (actorId.startsWith('dream-')) {
-      push('dream');
-      push('tool');
-    } else {
-      push('worker');
-      push('coder');
-    }
+    push('worker');
+    push('coder');
   } else {
     push(normalizePolicyRoleName(kind));
   }

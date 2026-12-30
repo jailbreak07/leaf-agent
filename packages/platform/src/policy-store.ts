@@ -22,6 +22,7 @@ import {
   type PolicyFieldDiff,
   type PolicyPatch,
 } from './policy-schema.ts';
+import { isPlainObject } from './policy-schema-validation.ts';
 import { redactSecrets } from './secret-guard.ts';
 
 export {
@@ -31,8 +32,6 @@ export {
   DEFAULT_NODE_DISPATCH_CANARY_ACTOR_KINDS,
   DEFAULT_NODE_DISPATCH_FALLBACK_DELAY_MS,
   DEFAULT_NODE_DISPATCH_MODE,
-  DREAM_EVERY_COMPACTS_MAX,
-  DREAM_EVERY_COMPACTS_MIN,
   NODE_DISPATCH_FALLBACK_DELAY_MAX_MS,
   NODE_DISPATCH_FALLBACK_DELAY_MIN_MS,
   POLICY_SCHEMA_VERSION,
@@ -330,7 +329,13 @@ export class PolicyStore {
 
     try {
       const rawText = readBoundedRegularFileSync(this.policyPath, lstat);
-      const validated = validatePolicyDocument(JSON.parse(rawText) as unknown);
+      const raw: unknown = JSON.parse(rawText);
+      // Discard retired fields only on file reads. New writes use the closed schema.
+      if (isPlainObject(raw)) {
+        delete raw.dreamEveryCompacts;
+        if (isPlainObject(raw.roleModels)) delete raw.roleModels.dream;
+      }
+      const validated = validatePolicyDocument(raw);
       this.setStatFingerprint(lstat);
       this.lastStatErrorKey = null;
       this.cachedSnapshot = {

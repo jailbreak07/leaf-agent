@@ -183,13 +183,13 @@ describe('ScheduleWindowRotationPolicy: 72h (4,320-tick) 4-account staggered shi
           }
         }
 
-        // Inject bursty ephemeral delegates every 30 minutes (up to 4 at once) to stress hostInFlight <= 10
+        // Inject bursty ephemeral commands every 30 minutes (up to 4 at once) to stress hostInFlight <= 10
         if (tick % 30 === 3) {
           for (let b = 0; b < 4; b += 1) {
             const res = registry.acquire({
               agentType: 'agy',
-              actorId: `dream-burst-${tick}-${b}`,
-              actorKind: 'worker',
+              actorId: `cmd-burst-${tick}-${b}`,
+              actorKind: 'command',
               priorRuntimeId: null,
               priorSessionId: null,
               priorLastTurnAtMs: null,

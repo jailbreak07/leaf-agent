@@ -75,7 +75,6 @@ export interface BuildSystemPromptOptions {
   sandboxMode?: string | null;
   deliverablesDir?: string | null;
   deliverablesDirs?: readonly string[] | null;
-  isDream?: boolean;
   skillsDirs?: readonly string[]; coreConfigPath?: string;
   maxMemories?: number; maxMemoryChars?: number; maxUserProfileTokens?: number;
   onTruncation?: (info: PromptTruncationInfo) => void;
@@ -325,8 +324,7 @@ export function visibleSkills(kind: string | null | undefined, opts: SkillDiscov
 /**
  * Resolves skills whose directories must be readable on disk (API `fileReadRoots` +
  * Seatbelt/bwrap `roBinds`) for an actor. Decoupled from `visibleSkills()` so workers
- * (e.g. Discovery workers reading `skills/discovery/{worker-guide,examples}.md` and
- * Dream workers auditing bundled/workspace skills) can read bundled skills on disk
+ * (e.g. Discovery workers reading `skills/discovery/{worker-guide,examples}.md`) can read bundled skills on disk
  * without bloating their resident `<available_skills>` prompt or exposing root-only
  * opt-in skills such as `host-ops`.
  */
@@ -462,7 +460,7 @@ function formatSkillsBlock(skills: readonly DiscoveredSkill[]): string {
 
 function resolveWorkerPromptDeliverablesDirs(opts: BuildSystemPromptOptions): string[] {
   const { actor, store, env = process.env } = opts;
-  if (actor.kind !== 'worker' || opts.isDream) return [];
+  if (actor.kind !== 'worker') return [];
   if (Array.isArray(opts.deliverablesDirs)) {
     const out: string[] = [];
     const seen = new Set<string>();
@@ -477,7 +475,7 @@ function resolveWorkerPromptDeliverablesDirs(opts: BuildSystemPromptOptions): st
   }
   const explicitSingle = opts.deliverablesDir?.trim();
   if (explicitSingle) return [explicitSingle];
-  return resolveActorIssueDeliverablesDirs({ actor, store, env, isDreamWorker: Boolean(opts.isDream) });
+  return resolveActorIssueDeliverablesDirs({ actor, store, env });
 }
 
 interface PreparedPromptMemories {

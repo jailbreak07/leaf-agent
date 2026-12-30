@@ -109,7 +109,6 @@ export function formatPinnedNoteScopeLabel(
       if (GLOBAL_SCOPE_TOKENS.has(lower)) return '全局可见';
       if (lower === 'root' || lower === 'master') return '仅主对话';
       if (lower === 'worker') return '所有子助手';
-      if (lower === 'dream') return '仅后台整理';
       if (lower === 'project') return '项目助手';
       if (tok.startsWith('actor:')) {
         const target = tok.slice(6).toLowerCase();
@@ -134,7 +133,7 @@ export function formatPinnedNoteScopeLabel(
         if (typeof item === 'string') {
           const lower = item.toLowerCase();
           if (GLOBAL_SCOPE_TOKENS.has(lower)) roles.add('*');
-          else if (['root', 'master', 'project', 'worker', 'dream'].includes(lower)) roles.add(lower);
+          else if (['root', 'master', 'project', 'worker'].includes(lower)) roles.add(lower);
           else if (item.startsWith('subtree:')) hasSubtree = true;
           else {
             hasInclude = true;
@@ -158,15 +157,14 @@ export function formatPinnedNoteScopeLabel(
       const hasRoot = roles.has('root') || roles.has('master');
       const hasWorker = roles.has('worker');
       if (!hasExclude && hasRoot && hasWorker) return '主助手与子助手';
-      if (!hasExclude && !roles.has('dream') && hasRoot && !hasWorker && !hasInclude && !hasSubtree) {
+      if (!hasExclude && hasRoot && !hasWorker && !hasInclude && !hasSubtree) {
         return roles.has('project') ? '主对话与项目助手' : '仅主对话';
       }
       if (!hasExclude && roles.size === 0 && hasInclude && !hasNonRootInclude && !hasSubtree) {
         return '仅主对话';
       }
       if (!hasExclude && hasWorker && !hasRoot && !hasInclude && !hasSubtree) return '所有子助手';
-      if (!hasExclude && roles.has('dream') && roles.size === 1 && !hasInclude && !hasSubtree) return '仅后台整理';
-      if (hasExclude || roles.has('dream')) return opts.orphanedTarget ? '指定范围（已结束）' : '指定范围';
+      if (hasExclude) return opts.orphanedTarget ? '指定范围（已结束）' : '指定范围';
     }
   } catch {
     // Fall back to semantic visibility classification below.

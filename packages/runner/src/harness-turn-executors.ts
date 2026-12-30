@@ -71,7 +71,7 @@ import { removeWorkerTmpDir } from './host-turn-runtime-env.ts';
 import { resolveLocalRuntimeSlotId, type LocalRuntimeConfig } from './local-runtime-env.ts';
 import type { StreamEvent } from './pi-core/provider.ts';
 import { classifySlotFailure } from './provider-error-classifier.ts';
-import { isVerifiedDreamActorTurn, resolveDreamCapabilities, startRunnerCtxProxy, type StartedRunnerCtxProxy } from './runner-ctx-proxy.ts';
+import { startRunnerCtxProxy, type StartedRunnerCtxProxy } from './runner-ctx-proxy.ts';
 import { readPersistedSessionWatermark } from './session-watermark.ts';
 import {
   detectDeterministicConfigRejection,
@@ -1153,11 +1153,9 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
 
       if (shouldStartProxy) {
         try {
-          const verifiedDream = isVerifiedDreamActorTurn(params.actor, params.peekedInbox, (id) => params.store?.actors?.get?.(id));
           const startedProxy = await startRunnerCtxProxy({
             kernelSockPath, actorId: params.actor.id, actorKind: params.actor.kind ?? null,
             parentId: params.actor.parentId ?? null, projectId: params.actor.projectId ?? null,
-            isDreamWorker: verifiedDream, capabilities: resolveDreamCapabilities(verifiedDream),
             baseRuntimeEnv: sanitizedChildEnv as Record<string, string>,
             executionLease: hasPerTurnLease ? { turnId: params.turnId, ...(params.leaseEpoch !== undefined ? { leaseEpoch: params.leaseEpoch } : {}) } : null,
             env,

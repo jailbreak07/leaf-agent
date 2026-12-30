@@ -101,7 +101,7 @@ describe('Delegate mid-turn ctx compact disconnect fix & runner-loop maxLoopStep
               turnId: req.runtimeEnv?.LEAF_TURN_ID,
               leaseEpoch: Number(req.runtimeEnv?.LEAF_LEASE_EPOCH),
               notes: [{ content: 'Delegate handoff anchor: packages/runner/src/harness-turn-runner.ts:477 verified' }],
-              skipDream: true,
+
             },
           });
           // Cumulative session totals: delta must be 145k-65k=80k input, 6k-3k=3k output, 30k-10k=20k cacheRead, 45-25=20 cents
@@ -262,7 +262,7 @@ describe('Delegate mid-turn ctx compact disconnect fix & runner-loop maxLoopStep
               turnId: req.runtimeEnv?.LEAF_TURN_ID,
               leaseEpoch: Number(req.runtimeEnv?.LEAF_LEASE_EPOCH),
               notes: [{ content: 'Claude compact handoff: branch fix/b4 ready' }],
-              skipDream: true,
+
             },
           });
           return {
@@ -743,7 +743,7 @@ describe('Delegate mid-turn ctx compact disconnect fix & runner-loop maxLoopStep
         compact: {
           actorId: 'w-del-nf',
           notes: [{ content: 'Compact handoff anchor for session-not-found recovery' }],
-          skipDream: true,
+
         },
       });
 
@@ -787,83 +787,6 @@ describe('Delegate mid-turn ctx compact disconnect fix & runner-loop maxLoopStep
         false,
         'fresh recovery session must NOT receive stale <sys kind="compact_hint">',
       );
-    } finally {
-      await admin.close().catch(() => {});
-      await server.close();
-      db.close();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('dream-* worker hitting maxLoopSteps transitions to closed, drains inbox, and alerts parent without ctx actor resume', async () => {
-    const dir = makeTmpDir('leaf-i3542-b4-dream-maxsteps-');
-    const dbPath = path.join(dir, 'state.db');
-    const sockPath = path.join(dir, 'kernel.sock');
-    const tracesDir = path.join(dir, 'traces');
-    fs.mkdirSync(tracesDir, { recursive: true });
-
-    const db = openKernelDb(dbPath);
-    const server = new KernelServer(db, { socketPath: sockPath, tracesDir, groupCommitMs: 2 });
-    await server.start();
-    const admin = new BoundaryClient(sockPath);
-    await admin.connect();
-
-    try {
-      await admin.upsertActor({ id: 'root', kind: 'root', name: 'Master', status: 'idle', budgetCents: 10_000 });
-      await admin.upsertActor({
-        id: 'dream-compact-42',
-        kind: 'worker',
-        name: 'Dream42',
-        parentId: 'root',
-        status: 'idle',
-        model: 'mock',
-        workDir: dir,
-        budgetCents: 10_000,
-      });
-      const dreamMsg = await admin.postInbox({
-        targetActorId: 'dream-compact-42',
-        senderId: 'root',
-        kind: 'message',
-        payload: { text: 'Consolidate dream memory' },
-      });
-
-      const loopingProvider: ModelProvider = {
-        kind: 'mock',
-        async generate() {
-          return {
-            text: 'dream looping',
-            stopReason: 'tool_calls', toolCalls: [{ callId: 'dc-1', tool: 'bash', args: { command: 'echo dream' } }],
-            usage: { inputTokens: 80, outputTokens: 15, costCents: 1 },
-          };
-        },
-      };
-
-      const res = await runTurnLoop({
-        dbPath,
-        tracesDir,
-        socketPath: sockPath,
-        actorId: 'dream-compact-42',
-        sessionId: 'dream-max-1',
-        maxSteps: 1,
-        provider: loopingProvider,
-      });
-      assert.equal(res.status, 'interrupted');
-      assert.equal(res.reason, 'max_steps_reached');
-      assert.deepEqual(res.drainedInboxSeqs, [dreamMsg.inboxSeq], 'dream-* worker hitting maxSteps must drain inbox');
-
-      const ro = new ReadOnlyLocalStore({ dbPath, tracesDir });
-      try {
-        assert.equal(ro.actors.get('dream-compact-42')?.status, 'closed');
-        assert.deepEqual(ro.inbox.peek('dream-compact-42'), []);
-        const rootAlerts = ro.inbox.peek('root');
-        assert.equal(rootAlerts.length, 1);
-        assert.equal(rootAlerts[0]!.payload.event, 'turn.max_steps_reached');
-        const alertText = String(rootAlerts[0]!.payload.text ?? '');
-        assert.equal(alertText.includes('ctx actor resume'), false, 'dream-* closed worker alert must NOT suggest ctx actor resume');
-        assert.match(alertText, /closed/i);
-      } finally {
-        ro.close();
-      }
     } finally {
       await admin.close().catch(() => {});
       await server.close();

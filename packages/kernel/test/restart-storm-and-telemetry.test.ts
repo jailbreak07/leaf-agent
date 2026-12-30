@@ -5,9 +5,9 @@ import * as platformIndex from '../../platform/src/index.ts';
 import * as platformObservability from '../../platform/src/observability.ts';
 import { KernelClient, KernelServer, openKernelDb } from '../src/index.ts';
 import {
-  evaluateDreamConservationInvariants,
+  evaluateConservationInvariants,
   extractRetryExhaustedActor,
-} from '../src/protocol/handlers/dream-invariants.ts';
+} from '../src/protocol/handlers/diagnostics-invariants.ts';
 import {
   execSystemDiagnostics,
   SELF_AUDIT_CACHE_MAX_ENTRIES,
@@ -237,7 +237,7 @@ describe('restart_failure_storm: interrupt filtering, terminal exclusion, alert 
         JSON.stringify({ failed: true, abortReason: 'user_abort', turnRetry: { attempt: 3, exhausted: true } }),
       );
 
-      const report = evaluateDreamConservationInvariants(db.raw, { actorId: 'root', actorKind: 'root' }, now);
+      const report = evaluateConservationInvariants(db.raw, { actorId: 'root', actorKind: 'root' }, now);
       const storm = report.checks.find((c) => c.law === 'restart_failure_storm')!;
       assert.equal(storm.status, 'violation');
       assert.equal(storm.count, 2);
@@ -314,7 +314,7 @@ describe('restart_failure_storm: interrupt filtering, terminal exclusion, alert 
       insMsg.run('al3', 'w-act-relapse', 'assistant', 'assistant', 'ok', now - 5 * hourMs, JSON.stringify({ exitCode: 0 }));
       insMsg.run('al4', 'w-act-relapse', 'assistant', 'assistant', 'fail 3', now - 3 * hourMs, JSON.stringify({ failed: true }));
 
-      const cleanStorm = evaluateDreamConservationInvariants(
+      const cleanStorm = evaluateConservationInvariants(
         db.raw,
         { actorId: 'proj-clean', actorKind: 'project', projectId: 'proj-clean' },
         now,
@@ -324,7 +324,7 @@ describe('restart_failure_storm: interrupt filtering, terminal exclusion, alert 
       assert.equal(cleanStorm.summary, '0 active failure storms');
       assert.deepEqual(cleanStorm.samples, []);
 
-      const recStorm = evaluateDreamConservationInvariants(
+      const recStorm = evaluateConservationInvariants(
         db.raw,
         { actorId: 'proj-rec', actorKind: 'project', projectId: 'proj-rec' },
         now,
@@ -334,7 +334,7 @@ describe('restart_failure_storm: interrupt filtering, terminal exclusion, alert 
       assert.equal(recStorm.summary, '0 active failure storms (3 recovered in 24h)');
       assert.deepEqual(recStorm.samples, []);
 
-      const activeStorm = evaluateDreamConservationInvariants(
+      const activeStorm = evaluateConservationInvariants(
         db.raw,
         { actorId: 'proj-active', actorKind: 'project', projectId: 'proj-active' },
         now,
@@ -345,7 +345,7 @@ describe('restart_failure_storm: interrupt filtering, terminal exclusion, alert 
         assert.ok(activeStorm.samples.some((s) => s.startsWith(`${id}(`)), `expected ${id} in samples: ${activeStorm.samples}`);
       }
 
-      const globalStorm = evaluateDreamConservationInvariants(
+      const globalStorm = evaluateConservationInvariants(
         db.raw,
         { actorId: 'root', actorKind: 'root' },
         now,
@@ -454,7 +454,7 @@ describe('restart_failure_storm: interrupt filtering, terminal exclusion, alert 
         JSON.stringify({ failed: true, turnRetry: { attempt: 1, exhausted: false, reason: 'user_input_interrupt' } }),
       );
 
-      const report = evaluateDreamConservationInvariants(db.raw, { actorId: 'root', actorKind: 'root' }, now);
+      const report = evaluateConservationInvariants(db.raw, { actorId: 'root', actorKind: 'root' }, now);
       const storm = report.checks.find((c) => c.law === 'restart_failure_storm')!;
       assert.equal(storm.status, 'violation');
       assert.equal(storm.count, 5, `expected 4 unrecovered B1 actors + 1 B2 exhausted drain actor, got: ${storm.summary}`);
@@ -569,7 +569,7 @@ describe('restart_failure_storm: interrupt filtering, terminal exclusion, alert 
         { actorId: 'proj-term', actorKind: 'project', projectId: 'proj-term' },
         { actorId: 'root', actorKind: 'root', projectId: null },
       ]) {
-        const report = evaluateDreamConservationInvariants(db.raw, scope, now);
+        const report = evaluateConservationInvariants(db.raw, scope, now);
         const storm = report.checks.find((c) => c.law === 'restart_failure_storm')!;
         assert.equal(storm.status, 'ok', `expected OK for ${scope.actorId}, got: ${storm.summary}`);
         assert.equal(storm.count, 0);
@@ -590,7 +590,7 @@ describe('restart_failure_storm: interrupt filtering, terminal exclusion, alert 
       insMsg.run('is-1', 'w-idle-stuck', 'assistant', 'assistant', 'old fail 1', now - 5 * hourMs, JSON.stringify({ failed: true }));
       insMsg.run('is-2', 'w-idle-stuck', 'assistant', 'assistant', 'old fail 2', now - 4 * hourMs, JSON.stringify({ failed: true }));
 
-      const mixedReport = evaluateDreamConservationInvariants(
+      const mixedReport = evaluateConservationInvariants(
         db.raw,
         { actorId: 'proj-term', actorKind: 'project', projectId: 'proj-term' },
         now,
@@ -706,7 +706,7 @@ describe('restart_failure_storm: interrupt filtering, terminal exclusion, alert 
         now - 10 * 60_000,
       );
 
-      const projStorm = evaluateDreamConservationInvariants(
+      const projStorm = evaluateConservationInvariants(
         db.raw,
         { actorId: 'coord-proj', actorKind: 'project', projectId: 'coord-proj' },
         now,
@@ -718,7 +718,7 @@ describe('restart_failure_storm: interrupt filtering, terminal exclusion, alert 
       assert.ok(!projStorm.summary.includes('harness'), `synthetic sender must not be misattributed: ${projStorm.summary}`);
       assert.ok(projStorm.summary.includes('3 terminated in 24h'), `expected 3 terminated children in summary: ${projStorm.summary}`);
 
-      const rootStorm = evaluateDreamConservationInvariants(
+      const rootStorm = evaluateConservationInvariants(
         db.raw,
         { actorId: 'root', actorKind: 'root', projectId: null },
         now,
@@ -792,7 +792,7 @@ describe('restart_failure_storm: interrupt filtering, terminal exclusion, alert 
         }),
       );
 
-      const report = evaluateDreamConservationInvariants(
+      const report = evaluateConservationInvariants(
         db.raw,
         { actorId: 'proj-int', actorKind: 'project', projectId: 'proj-int' },
         now,
@@ -869,14 +869,14 @@ describe('restart_failure_storm: interrupt filtering, terminal exclusion, alert 
       insMsg.run('pr-ok2', 'proj-rec', 'assistant', 'assistant', 'ok 2', now - 15 * minMs, JSON.stringify({ exitCode: 0 }));
       insMsg.run('pr-ok3', 'proj-rec', 'assistant', 'assistant', 'ok 3', now - 5 * minMs, JSON.stringify({ exitCode: 0 }));
 
-      const report = evaluateDreamConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, now);
+      const report = evaluateConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, now);
       const storm = report.checks.find((c) => c.law === 'restart_failure_storm')!;
       assert.equal(storm.status, 'ok', `expected recovered coordinators to be OK, got: ${storm.summary}`);
       assert.equal(storm.count, 0);
       assert.deepEqual(storm.samples, []);
       assert.equal(storm.summary, '0 active failure storms (2 recovered in 24h)');
 
-      const quarantinedReport = evaluateDreamConservationInvariants(
+      const quarantinedReport = evaluateConservationInvariants(
         db.raw,
         { actorId: 'agent1', actorKind: 'root' },
         now,
@@ -961,13 +961,13 @@ describe('restart_failure_storm: interrupt filtering, terminal exclusion, alert 
         insMsg.run(`dl-ok-${i}`, 'coord-dirty-line', 'assistant', 'assistant', 'ok', now - (30 - i * 5) * minMs, JSON.stringify({ exitCode: 0 }));
       }
 
-      const report = evaluateDreamConservationInvariants(db.raw, { actorId: 'root', actorKind: 'root' }, now);
+      const report = evaluateConservationInvariants(db.raw, { actorId: 'root', actorKind: 'root' }, now);
       const storm = report.checks.find((c) => c.law === 'restart_failure_storm')!;
       assert.equal(storm.status, 'violation');
       assert.equal(storm.count, 8, `all 8 active/flapping/unhealthy coordinators must stay VIOLATION, got: ${storm.summary}`);
 
       insMsg.run('if-9', 'coord-intense-flap', 'assistant', 'assistant', 'ok6', now - 1 * minMs, JSON.stringify({ exitCode: 0 }));
-      const afterFourthClean = evaluateDreamConservationInvariants(
+      const afterFourthClean = evaluateConservationInvariants(
         db.raw,
         { actorId: 'coord-intense-flap', actorKind: 'project', projectId: 'coord-intense-flap' },
         now,
@@ -980,7 +980,7 @@ describe('restart_failure_storm: interrupt filtering, terminal exclusion, alert 
     }
   });
 
-  it('plumbs non-fatal scheduler quarantinedActorIds into both system.diagnostics (on-disk worker) and compact.commit Dream precompute', async () => {
+  it('plumbs non-fatal scheduler quarantinedActorIds into system.diagnostics on disk and in memory', async () => {
     const now = Date.now();
     const minMs = 60_000;
     const k = await startTestKernel({
@@ -1048,16 +1048,6 @@ describe('restart_failure_storm: interrupt filtering, terminal exclusion, alert 
       assert.equal(afterStorm.count, 1);
       assert.ok(afterStorm.samples[0]!.startsWith('proj-q('), `unexpected sample: ${JSON.stringify(afterStorm.samples)}`);
 
-      const compactRes = await k.client.request<{ dreamTriggered: boolean; dreamActorId?: string }>({
-        op: 'compact.commit',
-        compact: {
-          actorId: 'agent1',
-          dreamEvery: 1,
-          notes: [{ content: 'B1 quarantine compact verification' }],
-        },
-      });
-      assert.equal(compactRes.dreamTriggered, false);
-      assert.equal(compactRes.dreamActorId, undefined);
 
       const memSock = path.join(k.dir, 'mem-kernel.sock');
       const memDb = openKernelDb(':memory:');
@@ -1110,12 +1100,6 @@ describe('restart_failure_storm: interrupt filtering, terminal exclusion, alert 
         assert.equal(memStorm.count, 1);
         assert.ok(memStorm.samples[0]!.startsWith('proj-mem-q('));
 
-        const memCompact = await memClient.request<{ dreamTriggered: boolean; dreamActorId?: string }>({
-          op: 'compact.commit',
-          compact: { actorId: 'agent1', dreamEvery: 1, notes: [{ content: 'mem quarantine compact check' }] },
-        });
-        assert.equal(memCompact.dreamTriggered, false);
-        assert.equal(memCompact.dreamActorId, undefined);
       } finally {
         await memClient.close();
         await memServer.close();
@@ -1153,7 +1137,7 @@ describe('telemetry_conservation & observability export parity', () => {
           inputTokens: 321_414,
         }),
       );
-      const cleanReport = evaluateDreamConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, now);
+      const cleanReport = evaluateConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, now);
       const cleanTel = cleanReport.checks.find((c) => c.law === 'telemetry_conservation')!;
       assert.equal(cleanTel.status, 'ok');
       assert.equal(cleanTel.count, 0);
@@ -1169,7 +1153,7 @@ describe('telemetry_conservation & observability export parity', () => {
           inputTokens: 254_601,
         }),
       );
-      const violReport = evaluateDreamConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, now);
+      const violReport = evaluateConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, now);
       const violTel = violReport.checks.find((c) => c.law === 'telemetry_conservation')!;
       assert.equal(violTel.status, 'violation');
       assert.equal(violTel.count, 1);
@@ -1215,7 +1199,7 @@ describe('telemetry_conservation & observability export parity', () => {
       });
       insMsg.run('m-i3722-exempt-2', now - 2 * hourMs, exemptAbortReasonMeta);
 
-      const cleanReport = evaluateDreamConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, now);
+      const cleanReport = evaluateConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, now);
       const cleanTel = cleanReport.checks.find((c) => c.law === 'telemetry_conservation')!;
       assert.equal(cleanTel.status, 'ok');
       assert.equal(cleanTel.count, 0);
@@ -1264,7 +1248,7 @@ describe('telemetry_conservation & observability export parity', () => {
         insMsg.run(`m-i3722-viol-${i}`, now - (i + 3) * hourMs, metaStr);
       }
 
-      const violReport = evaluateDreamConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, now);
+      const violReport = evaluateConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, now);
       const violTel = violReport.checks.find((c) => c.law === 'telemetry_conservation')!;
       assert.equal(violTel.status, 'violation');
       assert.equal(violTel.count, mustViolateCases.length);

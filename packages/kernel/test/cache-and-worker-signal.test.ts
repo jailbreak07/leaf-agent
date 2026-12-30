@@ -11,14 +11,13 @@ import {
   DEFAULT_IDLE_WORKER_TTL_MS,
   DEFAULT_UNBOUND_MULTITURN_WORKER_TTL_MS,
 } from '../src/store/retention-gc-config.ts';
-import { evaluateDreamFrictionDigest } from '../src/protocol/handlers/dream-friction-digest.ts';
-import { evaluateDreamConservationInvariants } from '../src/protocol/handlers/dream-invariants.ts';
+import { evaluateFrictionDigest } from '../src/protocol/handlers/friction-digest.ts';
 import {
   createWriteDeltaState,
   scanGlobalMessageMetaHeaders,
   scanInvariantSignalRows,
   syncMessagesMetaRowCache,
-} from '../src/protocol/handlers/dream-invariants-cache.ts';
+} from '../src/protocol/handlers/diagnostics-invariants-cache.ts';
 import type { KernelHandlerContext } from '../src/protocol/handlers/handler-context.ts';
 import { execSystemDiagnostics } from '../src/protocol/handlers/system-diagnostics.ts';
 import { makeTmpDir } from './helpers.ts';
@@ -580,7 +579,7 @@ describe('TEMP mutation tracker, 20k live-turn <15ms budget, 1h worker GC & view
           INSERT INTO actors VALUES ('root', 'root', 'idle', NULL, NULL), ('w-leg', 'worker', 'idle', 'root', NULL);
           INSERT INTO view_entries VALUES ('w-leg', 1, 120000);
         `);
-        const legacyDigest = evaluateDreamFrictionDigest(legacyDb, { actorId: 'root', actorKind: 'root' }, now);
+        const legacyDigest = evaluateFrictionDigest(legacyDb, { actorId: 'root', actorKind: 'root' }, now);
         assert.equal(legacyDigest.contextBloat.largeActiveViews.length, 1);
         assert.equal(legacyDigest.contextBloat.largeActiveViews[0]?.actorId, 'w-leg');
       } finally {
@@ -639,14 +638,14 @@ describe('TEMP mutation tracker, 20k live-turn <15ms budget, 1h worker GC & view
       // Warm all 3 caches outside transaction
       assert.equal(scanGlobalMessageMetaHeaders(db.raw, 50)!.length, 2);
       assert.equal(scanInvariantSignalRows(db.raw, '', 'root', true, now - 86_400_000, 50)!.length, 0);
-      assert.equal(evaluateDreamFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now).ctxSql.totalCalls, 0);
+      assert.equal(evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now).ctxSql.totalCalls, 0);
 
-      // 1. BEGIN -> INSERT dirty -> mid-tx scanGlobalMessageMetaHeaders & evaluateDreamFrictionDigest -> ROLLBACK -> committed INSERT real
+      // 1. BEGIN -> INSERT dirty -> mid-tx scanGlobalMessageMetaHeaders & evaluateFrictionDigest -> ROLLBACK -> committed INSERT real
       db.raw.exec(`BEGIN;`);
       ins.run('m-DIRTY-UNCOMMITTED', 'w1', now - 5_000, makeFrictionMeta(7));
       const midTxHeaders = scanGlobalMessageMetaHeaders(db.raw, 50)!;
       assert.ok(midTxHeaders.some((r) => r[1] === 'm-DIRTY-UNCOMMITTED'), 'mid-tx scan returns live uncommitted row');
-      const midTxDigest = evaluateDreamFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now);
+      const midTxDigest = evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now);
       assert.equal(midTxDigest.ctxSql.totalCalls, 7, 'mid-tx friction digest reflects uncommitted row');
       db.raw.exec(`ROLLBACK;`);
 
@@ -654,7 +653,7 @@ describe('TEMP mutation tracker, 20k live-turn <15ms budget, 1h worker GC & view
       const postInsHeaders = scanGlobalMessageMetaHeaders(db.raw, 50)!;
       assert.equal(postInsHeaders.some((r) => r[1] === 'm-DIRTY-UNCOMMITTED'), false, 'must NOT retain rolled-back dirty header');
       assert.equal(postInsHeaders.some((r) => r[1] === 'm-REAL-COMMITTED'), true, 'must include real committed row');
-      const postInsDigest = evaluateDreamFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now);
+      const postInsDigest = evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now);
       assert.equal(postInsDigest.ctxSql.totalCalls, 2, 'must reflect committed friction (2), NOT rolled-back (7)');
 
       // 2. BEGIN -> UPDATE dirty on m1 -> mid-tx scanInvariantSignalRows -> ROLLBACK -> committed UPDATE on m2
@@ -673,7 +672,7 @@ describe('TEMP mutation tracker, 20k live-turn <15ms budget, 1h worker GC & view
       ins.run('m-SP-DIRTY', 'w1', now - 3_000, makeFrictionMeta(9));
       db.raw.prepare(`UPDATE messages_meta SET meta = ? WHERE id = 'm1'`).run(badMeta);
       assert.ok(scanGlobalMessageMetaHeaders(db.raw, 50)!.some((r) => r[1] === 'm-SP-DIRTY'));
-      assert.equal(evaluateDreamFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now).ctxSql.totalCalls, 11);
+      assert.equal(evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now).ctxSql.totalCalls, 11);
       assert.deepEqual(
         scanInvariantSignalRows(db.raw, '', 'root', true, now - 86_400_000, 50)!.map((r) => r[1]).sort(),
         ['w1', 'w2'],
@@ -684,7 +683,7 @@ describe('TEMP mutation tracker, 20k live-turn <15ms budget, 1h worker GC & view
       const postSpHeaders = scanGlobalMessageMetaHeaders(db.raw, 50)!;
       assert.equal(postSpHeaders.some((r) => r[1] === 'm-SP-DIRTY'), false, 'must NOT retain rolled-back savepoint row');
       assert.equal(postSpHeaders.some((r) => r[1] === 'm-SP-REAL'), true, 'must include post-savepoint committed row');
-      assert.equal(evaluateDreamFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now).ctxSql.totalCalls, 5);
+      assert.equal(evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now).ctxSql.totalCalls, 5);
       assert.deepEqual(
         scanInvariantSignalRows(db.raw, '', 'root', true, now - 86_400_000, 50)!.map((r) => r[1]),
         ['w2'],

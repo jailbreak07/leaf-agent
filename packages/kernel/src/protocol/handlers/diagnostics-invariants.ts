@@ -1,6 +1,6 @@
-// Read-only SQL conservation laws evaluated during compact-triggered Dream.
+// Read-only SQL conservation laws evaluated for system diagnostics.
 // Guarantees: zero LLM calls, zero external/upstream polling, zero DB writes, zero new tables, <25ms.
-// Every check is individually guarded so missing optional tables or legacy schemas never break commits.
+// Every check is individually guarded so missing optional tables or legacy schemas never break diagnostics.
 
 import type { DatabaseSync } from 'node:sqlite';
 import {
@@ -12,12 +12,12 @@ import {
 import {
   aggregateStormFromSignals,
   aggregateTelemetryFromSignals,
-  DREAM_SUBTREE_CTE as SUBTREE_CTE,
+  SUBTREE_CTE,
   NON_FAULT_ABORT_REASONS_SQL,
   scanInvariantSignalRows,
   type InvariantSignalTuple,
   type MessagesMetaSyncHint,
-} from './dream-invariants-cache.ts';
+} from './diagnostics-invariants-cache.ts';
 
 const DAY_MS = 86_400_000;
 const TELEMETRY_PRIMARY_WINDOW_MS = 2 * DAY_MS; // 48h primary alerting window
@@ -29,8 +29,8 @@ const STORM_RECOVERY_CLEAN_STREAK = 3; // minimum consecutive clean turns provin
 const STORM_MAX_REQUIRED_CLEAN_STREAK = 10; // upper cap on sustained clean-turn proof after transient bursts
 const STORM_TAIL_INSPECT_LIMIT = 32; // bounded descending turn inspection via idx_messages_actor_created
 const MAX_SAMPLES = 5;
-export const DREAM_INVARIANTS_TAIL_ROW_LIMIT = 5_000;
-const TAIL_ROW_LIMIT = DREAM_INVARIANTS_TAIL_ROW_LIMIT;
+export const INVARIANTS_TAIL_ROW_LIMIT = 5_000;
+const TAIL_ROW_LIMIT = INVARIANTS_TAIL_ROW_LIMIT;
 const SYNC_SCAN_LIMIT = 4_000;
 
 const TERMINAL_STORM_EXCLUDED_STATUSES = new Set(['closed', 'killed']);
@@ -38,7 +38,7 @@ const SYNTHETIC_ALERT_SENDERS = new Set(['harness', 'kernel', 'system', 'runner'
 const STATUS_LINE_STORM_RE =
   /turn_failed_exhausted|turn_failed\s+x(?:[2-9]|\d{2,})|\[(?:circuit_open|model_404|fatal_4xx)\]/i;
 
-export interface DreamInvariantScope {
+export interface InvariantScope {
   actorId: string;
   actorKind: string;
   projectId?: string | null;
@@ -147,7 +147,7 @@ function checkTelemetryConservation(
 
 function checkOwnershipReachability(
   db: DatabaseSync,
-  scope: DreamInvariantScope,
+  scope: InvariantScope,
   isGlobal: boolean,
 ): ConservationCheckResult {
   try {
@@ -190,7 +190,7 @@ function checkOwnershipReachability(
 
 function checkRestartFailureStorm(
   db: DatabaseSync,
-  scope: DreamInvariantScope,
+  scope: InvariantScope,
   isGlobal: boolean,
   now: number,
   signals: readonly InvariantSignalTuple[] | null,
@@ -550,9 +550,9 @@ function checkLocalQuotaImbalance(
   );
 }
 
-export function evaluateDreamConservationInvariants(
+export function evaluateConservationInvariants(
   db: DatabaseSync,
-  scope: DreamInvariantScope,
+  scope: InvariantScope,
   now: number = Date.now(),
   opts?: {
     syncHint?: MessagesMetaSyncHint | null;
@@ -587,17 +587,4 @@ export function evaluateDreamConservationInvariants(
       }),
     ],
   };
-}
-
-export function hasDreamConservationViolations(report: ConservationReport): boolean {
-  return report.checks.some((c) => c.status === 'violation');
-}
-
-export function formatConservationInvariantsBlock(report: ConservationReport): string {
-  const checkedIso = new Date(report.checkedAt).toISOString();
-  return [
-    `<conservation-invariants scope="${report.scopeLabel}" checked_at="${checkedIso}">`,
-    ...report.checks.map((c) => `- ${c.law}: ${c.status === 'ok' ? 'OK' : c.status === 'violation' ? 'VIOLATION' : 'SKIPPED'} (${c.summary})`),
-    '</conservation-invariants>',
-  ].join('\n');
 }

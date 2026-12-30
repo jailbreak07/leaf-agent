@@ -659,11 +659,9 @@ describe('@leaf/store ReadOnlyLocalStore & queries.ts', () => {
         assert.equal(resolveCatEntry(ro, tracesDir, 'unknown-entry', now), null);
 
         // queryActorStatusSnapshot
-        const snap = queryActorStatusSnapshot(ro, 'root', now, 4);
+        const snap = queryActorStatusSnapshot(ro, 'root', now);
         assert.equal(snap.compactCount, 1);
         assert.equal(snap.completedCompacts, 1);
-        assert.equal(snap.nextDreamIn, 3);
-        assert.equal(snap.nextDreamInCompacts, 3);
         assert.equal(snap.contextWindowTokens, null);
         assert.equal(snap.compactAtTokens, 200_000);
         assert.equal(snap.contextUtilizationPct, null);

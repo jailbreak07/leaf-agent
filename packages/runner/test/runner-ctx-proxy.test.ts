@@ -10,7 +10,6 @@ import { runCtxMain } from '../../cli/src/ctx/index.ts';
 import { cleanCtxTestEnv } from '../../cli/test/helpers/clean-ctx-env.ts';
 import {
   createExecdClient,
-  DREAM_PIN_CAPABILITY,
   resolveTrustedPreconfiguredProxySocket,
   type BackgroundTaskSnapshot,
   type ExecdBgExtendParams,
@@ -107,74 +106,6 @@ function startMockGateway(expectedToken: string): Promise<{ server: http.Server;
     server.listen(0, '127.0.0.1', () => resolve({ server, port: (server.address() as { port: number }).port }));
   });
 }
-
-describe('RunnerCtxProxy: parentKind propagation & Dream worker DB fallback', () => {
-  it('propagates explicit parentKind and falls back to state.db actor kind for root vs project Dream workers', async () => {
-    const env = await createKernelWithClient('leaf-proxy-parentkind-', { sandboxMode: 'local' });
-    const proxyDir = path.join(env.dir, 'proxies');
-    fs.mkdirSync(proxyDir, { recursive: true });
-    try {
-      await env.kClient.request({ op: 'actor.upsert', actor: { id: 'agent1', kind: 'root', name: 'Master', status: 'idle' } });
-      env.db.raw
-        .prepare(`INSERT INTO actors (id, kind, name, parent_id, project_id, status, updated_at) VALUES (?, 'worker', ?, ?, ?, 'idle', ?)`)
-        .run('agent208', 'Proj', 'agent1', 'agent208', Date.now());
-      for (const [id, name, parentId, projectId] of [
-        ['dream-agent1-c4', 'DreamRoot', 'agent1', undefined],
-        ['dream-proj-c4', 'DreamProj', 'agent208', 'agent208'],
-      ] as const) {
-        await env.kClient.request({
-          op: 'actor.upsert',
-          actor: { id, kind: 'worker', name, parentId, ...(projectId ? { projectId } : {}), status: 'idle' },
-        });
-        await env.kClient.request({
-          op: 'inbox.post',
-          message: { targetActorId: id, senderId: parentId, kind: 'dream', payload: { dream: true, sourceActorId: parentId } },
-        });
-      }
-
-      const common = {
-        kernelSockPath: env.sockPath,
-        actorKind: 'worker' as const,
-        isDreamWorker: true,
-        capabilities: [DREAM_PIN_CAPABILITY],
-        env: { LEAF_CTX_PROXY_DIR: proxyDir },
-      };
-      const autoRootDream = await startRunnerCtxProxy({ ...common, actorId: 'dream-agent1-c4', parentId: 'agent1', baseRuntimeEnv: { LEAF_STATE_DB: env.dbPath } });
-      const autoProjDream = await startRunnerCtxProxy({ ...common, actorId: 'dream-proj-c4', parentId: 'agent208', projectId: 'agent208', baseRuntimeEnv: { LEAF_STATE_DB: env.dbPath } });
-      const explicitRootDream = await startRunnerCtxProxy({ ...common, actorId: 'dream-agent1-c4', parentId: 'agent1', parentKind: 'root' });
-
-      const rootDreamClient = new KernelClient(autoRootDream.proxySocketPath!);
-      const projDreamClient = new KernelClient(autoProjDream.proxySocketPath!);
-      await rootDreamClient.connect();
-      await projDreamClient.connect();
-
-      try {
-        assert.equal(autoRootDream.proxy?.identity.parentKind, 'root');
-        assert.equal(autoProjDream.proxy?.identity.parentKind, 'worker');
-        assert.equal(explicitRootDream.proxy?.identity.parentKind, 'root');
-
-        const pinned = await rootDreamClient.request<{ id: string; scope: string }>({
-          op: 'note.create',
-          note: { id: 'note-runner-root-dream', content: 'Runner root dream rule', systemPin: true, scope: '{"roles":["project","root"]}' },
-        });
-        assert.equal(pinned.scope, '[{"roles":["project","root"]}]');
-
-        await assert.rejects(
-          () => projDreamClient.request({ op: 'note.create', note: { content: 'Project dream wildcard attempt', systemPin: true, scope: '{"roles":["project"]}' } }),
-          (err: unknown) => err instanceof Error && (err as { code?: string }).code === 'PERMISSION_DENIED',
-        );
-      } finally {
-        await rootDreamClient.close();
-        await projDreamClient.close();
-        await autoRootDream.close();
-        await autoProjDream.close();
-        await explicitRootDream.close();
-      }
-    } finally {
-      await env.cleanup();
-    }
-  });
-});
 
 describe('RunnerCtxProxy: POSIX sun_path enforcement under long TMPDIR / LEAF_CTX_PROXY_DIR', () => {
   it('binds a live 0710/0660 RunnerCtxProxy with zero EINVAL under long nested Linux sandbox TMPDIR', async (t) => {

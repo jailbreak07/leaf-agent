@@ -1,12 +1,4 @@
-// Off-thread read-only worker & shared pure evaluators for `system.diagnostics` and
-// `compact.commit` Dream precomputation.
-// - Runs SQLite WAL read-only `selfAudit` (`evaluateDreamConservationInvariants`,
-//   `scanGlobalMessageMetaHeaders`, `evaluateDreamFrictionDigest`, `evaluateDbHealthOnDb`,
-//   `redactSecretsDeep`), stat-memoized `systemd` unit drift hashing, and full Dream precomputation
-//   (`readGitHeadInfo`, `evaluateUnattendedDreamLoopGuard`, `conservationBlock`, `frictionDigestBlock`)
-//   off the Kernel main event loop.
-// - Reused directly by `system-diagnostics.ts` and `dream.ts` for `:memory:` / fallback paths
-//   so there is zero duplicated logic and zero orphan modules.
+// Shared read-only diagnostics for the WAL worker and in-process fallback.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -25,41 +17,24 @@ import {
   type CheckSystemdDriftOptions,
   type SystemdDriftReport,
 } from '../../../../platform/src/index.ts';
-import { openReadOnlyDb, ownerInboxSqlPredicate } from '../../../../store/src/index.ts';
+import { openReadOnlyDb } from '../../../../store/src/index.ts';
 import {
-  hasGitEvolutionSinceLastDream,
-  readDreamLastAttemptHeadSha,
-  readDreamLastHeadSha,
-  readGitHeadInfo,
-  resolveDreamCodebaseWorkDir,
-  type GitHeadInfo,
-} from './dream-git-state.ts';
-import {
-  evaluateDreamFrictionDigest,
-  formatFrictionDigestBlock,
-  hasDreamFrictionDigestSignals,
+  evaluateFrictionDigest,
   IDLE_COMPLETED_WORKER_EXCLUDE_SQL,
   type FrictionDigestReport,
   type StepFrictionRecord,
-} from './dream-friction-digest.ts';
+} from './friction-digest.ts';
 import {
-  evaluateDreamConservationInvariants,
-  formatConservationInvariantsBlock,
-  hasDreamConservationViolations,
+  evaluateConservationInvariants,
   type ConservationReport,
-} from './dream-invariants.ts';
-import {
-  hasFrictionNotesSince,
-  hasPinnedNoteChangesSince,
-  hasSkillFileChangesSince,
-} from './dream-hygiene-gate.ts';
+} from './diagnostics-invariants.ts';
 import {
   isDbInTransaction,
   isReadOnlyQueryOnlyDb,
   scanGlobalMessageMetaHeaders,
   type MessageMetaHeaderTuple,
   type MessagesMetaSyncHint,
-} from './dream-invariants-cache.ts';
+} from './diagnostics-invariants-cache.ts';
 
 export const MAX_REDACT_DEPTH = 16;
 
@@ -88,9 +63,7 @@ const SYSTEMD_HASH_CACHE_MAX_ENTRIES = 256;
 const MAX_WORKER_OPEN_DBS = 4;
 const WORKER_DB_IDLE_MS = 30_000;
 const WORKER_EVAL_TIMEOUT_MS = 15_000;
-const WORKER_DREAM_PRECOMPUTE_TIMEOUT_MS = 5_000;
 const WORKER_IDLE_SHUTDOWN_MS = 30_000;
-const DREAM_INBOX_TAIL_LIMIT = 5_000;
 
 export interface SystemDiagnosticsDbHealth {
   oversizedMetaRowsGt32k: number;
@@ -120,49 +93,6 @@ export interface DiagnosticsWorkerSystemdOptions {
   readonly platform?: NodeJS.Platform;
 }
 
-export interface DreamPrecomputeActorInput {
-  readonly id: string;
-  readonly kind: string;
-  readonly project_id: string | null;
-  readonly work_dir: string | null;
-}
-
-export interface UnattendedDreamGuardResult {
-  suppressed: boolean;
-  reason?: string;
-  lastDreamAt: number | null;
-  lastReviewedHeadSha?: string | null;
-  hasOwnerInput?: boolean;
-  hasGitEvolution?: boolean;
-}
-
-export interface DreamPrecomputeOutput {
-  readonly actorId: string;
-  readonly actorKind: string;
-  readonly projectId: string | null;
-  readonly actorWorkDir: string | null;
-  readonly effectiveWorkDir: string | null;
-  readonly headInfo: GitHeadInfo | null;
-  readonly previousReviewedHeadSha: string | null;
-  readonly lastDreamAt?: number | null;
-  readonly conservationBlock: string | null;
-  readonly frictionDigestBlock: string | null;
-  readonly hasInvariantViolations?: boolean;
-  readonly hasFrictionSignals?: boolean;
-  readonly hasPinnedNoteChanges?: boolean;
-  readonly hasFrictionNotes?: boolean;
-  readonly hasSkillFileChanges?: boolean;
-  readonly hygieneGateComputed?: boolean;
-  readonly digestComputed: boolean;
-  readonly selfAuditComputed: boolean;
-  readonly computedAt: number;
-}
-
-export interface DreamPrecomputeWorkerOutput {
-  readonly precompute: DreamPrecomputeOutput;
-  readonly hydratedCas?: ReadonlyArray<readonly [string, StepFrictionRecord]>;
-}
-
 export type DiagnosticsWorkerRequest =
   | {
       readonly type: 'eval';
@@ -176,20 +106,6 @@ export type DiagnosticsWorkerRequest =
       readonly syncHint: MessagesMetaSyncHint | null;
       readonly systemdOpts?: DiagnosticsWorkerSystemdOptions | null;
       readonly quarantinedActorIds?: readonly string[];
-    }
-  | {
-      readonly type: 'dream_precompute';
-      readonly id: number;
-      readonly dbPath: string;
-      readonly dbInstanceId: number;
-      readonly dataDir?: string | null;
-      readonly tracesDir: string | null;
-      readonly actor: DreamPrecomputeActorInput;
-      readonly now: number;
-      readonly cooldownMs: number;
-      readonly syncHint: MessagesMetaSyncHint | null;
-      readonly quarantinedActorIds?: readonly string[];
-      readonly extraSkillDirs?: readonly string[];
     }
   | {
       readonly type: 'close_db';
@@ -211,19 +127,6 @@ export type DiagnosticsWorkerResponse =
     }
   | {
       readonly type?: 'eval_result';
-      readonly id: number;
-      readonly ok: false;
-      readonly error: string;
-    }
-  | {
-      readonly type: 'dream_precompute_result';
-      readonly id: number;
-      readonly ok: true;
-      readonly precompute: DreamPrecomputeOutput;
-      readonly hydratedCas?: ReadonlyArray<readonly [string, StepFrictionRecord]>;
-    }
-  | {
-      readonly type: 'dream_precompute_result';
       readonly id: number;
       readonly ok: false;
       readonly error: string;
@@ -385,7 +288,7 @@ export function evaluateSelfAuditOnDb(
   const quarantinedActorIds = normalizeQuarantinedActorIds(opts?.quarantinedActorIds);
 
   return withOptionalReadSnapshotTx(db, opts?.allowReadOnlySnapshotTx, (allowReadOnlySnapshotTx) => {
-    const invariants = evaluateDreamConservationInvariants(db, scope, now, {
+    const invariants = evaluateConservationInvariants(db, scope, now, {
       syncHint: batchHint,
       allowReadOnlySnapshotTx,
       ...(quarantinedActorIds ? { quarantinedActorIds } : {}),
@@ -395,7 +298,7 @@ export function evaluateSelfAuditOnDb(
       scope.actorKind === 'root'
         ? scanGlobalMessageMetaHeaders(db, DB_HEALTH_META_TAIL_LIMIT, batchHint, allowReadOnlySnapshotTx)
         : undefined;
-    const frictionDigest = evaluateDreamFrictionDigest(db, scope, now, {
+    const frictionDigest = evaluateFrictionDigest(db, scope, now, {
       tracesDir,
       preloadedGlobalHeaders,
       syncHint: batchHint,
@@ -415,289 +318,6 @@ export function evaluateSelfAuditOnDb(
       cached: false,
     };
   });
-}
-
-function readLastDreamRow(
-  db: DatabaseSync,
-  actorId: string,
-): { created_at: number; drained_at: number | null } | undefined {
-  return db
-    .prepare(
-      `SELECT i.created_at, i.drained_at
-       FROM (
-         SELECT seq, sender_id, kind, created_at, drained_at
-         FROM inbox
-         ORDER BY seq DESC
-         LIMIT ${DREAM_INBOX_TAIL_LIMIT}
-       ) i
-       WHERE i.kind = 'dream' AND i.sender_id = ?
-       ORDER BY i.created_at DESC, i.seq DESC
-       LIMIT 1`,
-    )
-    .get(actorId) as { created_at: number; drained_at: number | null } | undefined;
-}
-
-export function evaluateUnattendedDreamLoopGuard(
-  db: DatabaseSync,
-  actorId: string,
-  now: number,
-  cooldownMs: number,
-  codebaseWorkDir?: string | null,
-  precomputedHead?: GitHeadInfo | null,
-): UnattendedDreamGuardResult {
-  try {
-    const lastDream = readLastDreamRow(db, actorId);
-    if (!lastDream) return { suppressed: false, lastDreamAt: null };
-    const lastDreamAt = Number(lastDream.created_at ?? 0);
-    if (lastDream.drained_at === null) {
-      return { suppressed: true, reason: 'previous_dream_pending', lastDreamAt };
-    }
-    let isRootActor = false;
-    let hasActorsTable = false;
-    try {
-      const actorRow = db.prepare(`SELECT kind FROM actors WHERE id = ? LIMIT 1`).get(actorId) as
-        | { kind?: string }
-        | undefined;
-      hasActorsTable = true;
-      isRootActor = actorRow?.kind === 'root';
-    } catch {
-      hasActorsTable = false;
-    }
-
-    const hasOwnerInbox = (
-      isRootActor
-        ? db
-            .prepare(
-              `SELECT 1 AS hit
-               FROM (
-                 SELECT seq, sender_id, kind, created_at
-                 FROM inbox
-                 ORDER BY seq DESC
-                 LIMIT ${DREAM_INBOX_TAIL_LIMIT}
-               ) i
-               WHERE i.created_at > ?
-                 AND ${ownerInboxSqlPredicate('i')}
-               LIMIT 1`,
-            )
-            .get(lastDreamAt)
-        : hasActorsTable
-          ? db
-              .prepare(
-                `${DB_HEALTH_SUBTREE_CTE}
-                 SELECT 1 AS hit
-                 FROM (
-                   SELECT seq, target_actor_id, sender_id, kind, created_at
-                   FROM inbox
-                   ORDER BY seq DESC
-                   LIMIT ${DREAM_INBOX_TAIL_LIMIT}
-                 ) i
-                 WHERE i.created_at > ?
-                   AND i.target_actor_id IN (SELECT id FROM subtree)
-                   AND ${ownerInboxSqlPredicate('i')}
-                 LIMIT 1`,
-              )
-              .get(actorId, lastDreamAt)
-          : db
-              .prepare(
-                `SELECT 1 AS hit
-                 FROM (
-                   SELECT seq, target_actor_id, sender_id, kind, created_at
-                   FROM inbox
-                   ORDER BY seq DESC
-                   LIMIT ${DREAM_INBOX_TAIL_LIMIT}
-                 ) i
-                 WHERE i.created_at > ?
-                   AND i.target_actor_id = ?
-                   AND ${ownerInboxSqlPredicate('i')}
-                 LIMIT 1`,
-              )
-              .get(lastDreamAt, actorId)
-    ) as { hit: number } | undefined;
-    if (hasOwnerInbox) return { suppressed: false, lastDreamAt, hasOwnerInput: true };
-
-    const hasOwnerMsg = db
-      .prepare(
-        `SELECT 1 AS hit FROM messages_meta
-         WHERE actor_id = ?
-           AND created_at > ?
-           AND role = 'user'
-           AND kind IN ('input', 'say')
-         LIMIT 1`,
-      )
-      .get(actorId, lastDreamAt) as { hit: number } | undefined;
-    if (hasOwnerMsg) return { suppressed: false, lastDreamAt, hasOwnerInput: true };
-
-    let hasGitEvolution = false;
-    let lastReviewedHeadSha: string | null | undefined;
-    if (codebaseWorkDir) {
-      lastReviewedHeadSha = readDreamLastHeadSha(db, actorId, codebaseWorkDir);
-      const lastAttemptHead = readDreamLastAttemptHeadSha(db, actorId, codebaseWorkDir);
-      hasGitEvolution = hasGitEvolutionSinceLastDream(db, actorId, codebaseWorkDir, lastDreamAt, precomputedHead, {
-        lastReviewedHead: lastReviewedHeadSha,
-        lastAttemptHead,
-      });
-    }
-
-    if (now - lastDreamAt >= cooldownMs) {
-      return {
-        suppressed: false,
-        lastDreamAt,
-        hasOwnerInput: false,
-        hasGitEvolution,
-        ...(lastReviewedHeadSha !== undefined ? { lastReviewedHeadSha } : {}),
-      };
-    }
-
-    if (hasGitEvolution) {
-      return {
-        suppressed: false,
-        lastDreamAt,
-        hasOwnerInput: false,
-        hasGitEvolution: true,
-        lastReviewedHeadSha,
-      };
-    }
-
-    return { suppressed: true, reason: 'unattended_cooldown_no_owner_input', lastDreamAt };
-  } catch {
-    return { suppressed: false, lastDreamAt: null };
-  }
-}
-
-/**
- * Pure read-only Dream precomputation shared between the off-thread WAL worker (file-backed DBs)
- * and out-of-transaction in-process fallback (`:memory:` DBs).
- * Keeps `BEGIN DEFERRED` strictly scoped to SQLite snapshot reads so git/FS scans never pin WAL frames.
- */
-export function evaluateDreamPrecomputeOnDb(
-  db: DatabaseSync,
-  tracesDir: string | null,
-  actor: DreamPrecomputeActorInput,
-  now: number,
-  cooldownMs: number,
-  syncHint?: MessagesMetaSyncHint | null,
-  onCasHydrated?: (sha256: string, record: StepFrictionRecord) => void,
-  opts?: {
-    allowReadOnlySnapshotTx?: boolean;
-    quarantinedActorIds?: ReadonlySet<string> | readonly string[];
-    extraSkillDirs?: readonly string[];
-    dataDir?: string | null;
-  },
-): DreamPrecomputeOutput {
-  const projectId = actor.project_id ?? null;
-  const effectiveWorkDir = resolveDreamCodebaseWorkDir(actor);
-  const headInfo = readGitHeadInfo(effectiveWorkDir);
-
-  const batchHint: MessagesMetaSyncHint | null = syncHint ? { ...syncHint } : null;
-  const quarantinedActorIds = normalizeQuarantinedActorIds(opts?.quarantinedActorIds);
-
-  let suppressed = false;
-  let lastDreamAt: number | null = null;
-  let previousReviewedHead: string | null = null;
-  let conservationBlock: string | null = null;
-  let frictionDigestBlock: string | null = null;
-  let hasInvariantViolations = false;
-  let hasFrictionSignals = false;
-  let hasPinnedNoteChanges = false;
-  let hasFrictionNotes = false;
-
-  withOptionalReadSnapshotTx(db, opts?.allowReadOnlySnapshotTx, (allowReadOnlySnapshotTx) => {
-    const guard = evaluateUnattendedDreamLoopGuard(
-      db,
-      actor.id,
-      now,
-      cooldownMs,
-      effectiveWorkDir,
-      headInfo,
-    );
-    lastDreamAt = guard.lastDreamAt;
-    if (guard.suppressed) {
-      suppressed = true;
-    } else {
-      previousReviewedHead =
-        guard.lastReviewedHeadSha !== undefined
-          ? guard.lastReviewedHeadSha
-          : readDreamLastHeadSha(db, actor.id, effectiveWorkDir);
-      const scope = {
-        actorId: actor.id,
-        actorKind: actor.kind,
-        projectId,
-      };
-      const conservationReport = evaluateDreamConservationInvariants(db, scope, now, {
-        syncHint: batchHint,
-        allowReadOnlySnapshotTx,
-        ...(quarantinedActorIds ? { quarantinedActorIds } : {}),
-        ...(opts?.dataDir !== undefined ? { dataDir: opts.dataDir } : {}),
-      });
-      const preloadedGlobalHeaders =
-        scope.actorKind === 'root'
-          ? scanGlobalMessageMetaHeaders(db, DB_HEALTH_META_TAIL_LIMIT, batchHint, allowReadOnlySnapshotTx)
-          : undefined;
-      const frictionReport = evaluateDreamFrictionDigest(db, scope, now, {
-        tracesDir,
-        preloadedGlobalHeaders,
-        syncHint: batchHint,
-        allowReadOnlySnapshotTx,
-        onCasHydrated,
-        signalSinceMs: lastDreamAt,
-      });
-      conservationBlock = formatConservationInvariantsBlock(conservationReport);
-      frictionDigestBlock = formatFrictionDigestBlock(frictionReport);
-      hasInvariantViolations = hasDreamConservationViolations(conservationReport);
-      hasFrictionSignals = hasDreamFrictionDigestSignals(frictionReport);
-      if (lastDreamAt !== null) {
-        hasPinnedNoteChanges = hasPinnedNoteChangesSince(db, scope, lastDreamAt);
-        hasFrictionNotes = hasFrictionNotesSince(db, scope, lastDreamAt);
-      }
-    }
-  });
-
-  if (suppressed) {
-    return {
-      actorId: actor.id,
-      actorKind: actor.kind,
-      projectId,
-      actorWorkDir: actor.work_dir,
-      effectiveWorkDir,
-      headInfo,
-      previousReviewedHeadSha: null,
-      lastDreamAt,
-      conservationBlock: null,
-      frictionDigestBlock: null,
-      hygieneGateComputed: false,
-      digestComputed: false,
-      selfAuditComputed: false,
-      computedAt: now,
-    };
-  }
-
-  // Evaluate skill FS mtime strictly OUTSIDE any SQLite transaction so FS I/O never pins WAL frames.
-  const hasSkillFileChanges =
-    lastDreamAt !== null
-      ? hasSkillFileChangesSince(lastDreamAt, effectiveWorkDir, opts?.extraSkillDirs)
-      : false;
-
-  return {
-    actorId: actor.id,
-    actorKind: actor.kind,
-    projectId,
-    actorWorkDir: actor.work_dir,
-    effectiveWorkDir,
-    headInfo,
-    previousReviewedHeadSha: previousReviewedHead,
-    lastDreamAt,
-    conservationBlock,
-    frictionDigestBlock,
-    hasInvariantViolations,
-    hasFrictionSignals,
-    hasPinnedNoteChanges,
-    hasFrictionNotes,
-    hasSkillFileChanges,
-    hygieneGateComputed: true,
-    digestComputed: true,
-    selfAuditComputed: true,
-    computedAt: now,
-  };
 }
 
 interface MemoizedFileHashEntry {
@@ -914,46 +534,6 @@ if (!isMainThread && parentPort) {
         };
         port.postMessage(response);
       }
-      return;
-    }
-    if (msg.type === 'dream_precompute') {
-      try {
-        const db = acquireWorkerDb(msg.dbPath, msg.dbInstanceId);
-        const hydratedCas: Array<readonly [string, StepFrictionRecord]> = [];
-        const precompute = evaluateDreamPrecomputeOnDb(
-          db,
-          msg.tracesDir,
-          msg.actor,
-          msg.now,
-          msg.cooldownMs,
-          msg.syncHint,
-          (sha, rec) => {
-            hydratedCas.push([sha, rec]);
-          },
-          {
-            quarantinedActorIds: msg.quarantinedActorIds,
-            extraSkillDirs: msg.extraSkillDirs,
-            dataDir: msg.dataDir,
-          },
-        );
-        const response: DiagnosticsWorkerResponse = {
-          type: 'dream_precompute_result',
-          id: msg.id,
-          ok: true,
-          precompute,
-          ...(hydratedCas.length > 0 ? { hydratedCas } : {}),
-        };
-        port.postMessage(response);
-      } catch (err) {
-        closeWorkerDb(msg.dbPath);
-        const response: DiagnosticsWorkerResponse = {
-          type: 'dream_precompute_result',
-          id: msg.id,
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        };
-        port.postMessage(response);
-      }
     }
   });
 }
@@ -984,20 +564,13 @@ interface PendingEvalJob extends QueueEntryBase {
   readonly reject: (err: Error) => void;
 }
 
-interface PendingDreamWorkerJob extends QueueEntryBase {
-  readonly kind: 'dream_precompute';
-  readonly req: Extract<DiagnosticsWorkerRequest, { type: 'dream_precompute' }>;
-  readonly resolve: (value: DreamPrecomputeWorkerOutput) => void;
-  readonly reject: (err: Error) => void;
-}
-
 interface PendingCloseDbJob extends QueueEntryBase {
   readonly kind: 'close_db';
   readonly req: Extract<DiagnosticsWorkerRequest, { type: 'close_db' }>;
   readonly resolve: () => void;
 }
 
-type WorkerQueueEntry = PendingEvalJob | PendingDreamWorkerJob | PendingCloseDbJob;
+type WorkerQueueEntry = PendingEvalJob | PendingCloseDbJob;
 
 interface ActiveDiagnosticsWorker {
   readonly worker: Worker;
@@ -1009,7 +582,7 @@ interface ActiveDiagnosticsWorker {
 const dbInstanceIdByRaw = new WeakMap<object, number>();
 let nextDbInstanceId = 1;
 
-/** Stable per-connection ID shared across `system.diagnostics` and Dream precompute worker tasks. */
+/** Stable per-connection ID shared across `system.diagnostics` worker tasks. */
 export function getDbInstanceId(rawDb: object): number {
   let id = dbInstanceIdByRaw.get(rawDb);
   if (id === undefined) {
@@ -1031,7 +604,6 @@ const pendingQueue: WorkerQueueEntry[] = [];
 const terminatingWorkers = new Set<Promise<void>>();
 let nextWorkerJobId = 1;
 let workerEvalTimeoutMsOverride: number | null = null;
-let workerDreamPrecomputeTimeoutMsOverride: number | null = null;
 let workerUrlOverride: URL | null = null;
 
 function terminateWorkerTracked(worker: Worker): Promise<void> {
@@ -1052,10 +624,9 @@ async function awaitTerminatingWorkers(): Promise<void> {
 }
 
 export function setDiagnosticsWorkerTestConfigForTest(
-  cfg: { evalTimeoutMs?: number | null; dreamPrecomputeTimeoutMs?: number | null; workerUrl?: URL | null } | null,
+  cfg: { evalTimeoutMs?: number | null; workerUrl?: URL | null } | null,
 ): void {
   workerEvalTimeoutMsOverride = cfg?.evalTimeoutMs ?? null;
-  workerDreamPrecomputeTimeoutMsOverride = cfg?.dreamPrecomputeTimeoutMs ?? null;
   workerUrlOverride = cfg?.workerUrl ?? null;
 }
 
@@ -1190,13 +761,11 @@ function failWorkerCrash(instance: ActiveDiagnosticsWorker, err: Error, waitBefo
   }
 }
 
-function makeJobTimeoutError(kind: 'eval' | 'dream_precompute', timeoutMs: number): DiagnosticsWorkerError {
-  return kind === 'dream_precompute'
-    ? makeWorkerError('dream_precompute_worker_timeout', `dream_precompute_worker_timeout_${timeoutMs}ms`, false)
-    : makeWorkerError('diagnostics_worker_timeout', `diagnostics_worker_timeout_${timeoutMs}ms`, false);
+function makeJobTimeoutError(timeoutMs: number): DiagnosticsWorkerError {
+  return makeWorkerError('diagnostics_worker_timeout', `diagnostics_worker_timeout_${timeoutMs}ms`, false);
 }
 
-function armQueueWaitTimer(entry: PendingEvalJob | PendingDreamWorkerJob): void {
+function armQueueWaitTimer(entry: PendingEvalJob): void {
   clearEntryTimer(entry);
   entry.timer = setTimeout(() => {
     if (entry.settled) return;
@@ -1207,7 +776,7 @@ function armQueueWaitTimer(entry: PendingEvalJob | PendingDreamWorkerJob): void 
     entry.timer = null;
     // Queued waiter exceeded wait budget behind a healthy active job: reject ONLY this waiter
     // without terminating `diagWorker` or disrupting the in-flight head-of-line job.
-    entry.reject(makeJobTimeoutError(entry.kind, entry.timeoutMs));
+    entry.reject(makeJobTimeoutError(entry.timeoutMs));
   }, entry.timeoutMs);
   entry.timer.unref();
 }
@@ -1241,7 +810,7 @@ function pumpWorkerQueue(): void {
     instance.worker.ref();
     instance.activeJob = entry;
 
-    if (entry.kind === 'eval' || entry.kind === 'dream_precompute') {
+    if (entry.kind === 'eval') {
       // Replace any queue-wait timer with an active head-of-line execution timer now that the
       // request is actually executing on `diagWorker`. Only an active execution timeout terminates
       // and respawns the worker.
@@ -1251,7 +820,7 @@ function pumpWorkerQueue(): void {
         entry.settled = true;
         entry.timer = null;
         instance.activeJob = null;
-        const err = makeJobTimeoutError(entry.kind, entry.timeoutMs);
+        const err = makeJobTimeoutError(entry.timeoutMs);
         detachWorkerInstance(instance);
         const termPromise = terminateWorkerTracked(instance.worker);
         resolveLeadingCloseDbJobs(termPromise);
@@ -1276,7 +845,7 @@ function pumpWorkerQueue(): void {
       } else {
         entry.reject(
           makeWorkerError(
-            entry.kind === 'dream_precompute' ? 'dream_precompute_worker_post_failed' : 'diagnostics_worker_post_failed',
+            'diagnostics_worker_post_failed',
             err instanceof Error ? err.message : String(err),
             !instance.online,
           ),
@@ -1311,24 +880,6 @@ function getOrSpawnDiagnosticsWorker(): ActiveDiagnosticsWorker | null {
         active.settled = true;
         clearEntryTimer(active);
         active.resolve();
-        if (diagWorker === instance && !instance.detached) pumpWorkerQueue();
-        return;
-      }
-      if (msg.type === 'dream_precompute_result') {
-        if (active.kind !== 'dream_precompute') return;
-        instance.activeJob = null;
-        active.settled = true;
-        clearEntryTimer(active);
-        if (msg.ok) {
-          active.resolve({
-            precompute: msg.precompute,
-            ...(msg.hydratedCas ? { hydratedCas: msg.hydratedCas } : {}),
-          });
-        } else {
-          active.reject(
-            makeWorkerError('dream_precompute_worker_failed', msg.error || 'dream_precompute_worker_failed', false),
-          );
-        }
         if (diagWorker === instance && !instance.detached) pumpWorkerQueue();
         return;
       }
@@ -1410,7 +961,7 @@ export async function closeSystemDiagnosticsWorkerDb(dbPath: string, timeoutMs =
         // Worker failed to ack close_db within timeout (e.g. wedged job): terminate to guarantee FD release.
         const termPromise = terminateWorkerTracked(current.worker);
         detachWorkerInstance(current, err, termPromise);
-        // Reject any queued eval/dream jobs targeting the closing DB so they cannot reopen it after close.
+        // Reject any queued evaluations targeting the closing DB so they cannot reopen it after close.
         for (let i = pendingQueue.length - 1; i >= 0; i -= 1) {
           const queued = pendingQueue[i]!;
           if (queued.kind !== 'close_db' && queued.req.dbPath === dbPath) {
@@ -1490,61 +1041,6 @@ export function runInDiagnosticsWorker(params: {
         systemdOpts: params.systemdOpts,
         ...(params.quarantinedActorIds && params.quarantinedActorIds.length > 0
           ? { quarantinedActorIds: [...params.quarantinedActorIds] }
-          : {}),
-      },
-      resolve,
-      reject,
-      timer: null,
-      settled: false,
-    };
-    pendingQueue.push(entry);
-    pumpWorkerQueue();
-    if (!entry.settled && pendingQueue.includes(entry)) {
-      armQueueWaitTimer(entry);
-    }
-  });
-}
-
-export function runDreamPrecomputeInWorker(params: {
-  dbPath: string;
-  dbInstanceId: number;
-  dataDir?: string | null;
-  tracesDir: string | null;
-  actor: DreamPrecomputeActorInput;
-  now: number;
-  cooldownMs: number;
-  syncHint: MessagesMetaSyncHint | null;
-  quarantinedActorIds?: readonly string[];
-  extraSkillDirs?: readonly string[];
-}): Promise<DreamPrecomputeWorkerOutput> {
-  const instance = getOrSpawnDiagnosticsWorker();
-  if (!instance) {
-    return Promise.reject(makeWorkerError('diagnostics_worker_unavailable', 'diagnostics_worker_unavailable', true));
-  }
-  const id = nextWorkerJobId++;
-  const dreamTimeoutMs =
-    workerDreamPrecomputeTimeoutMsOverride ?? workerEvalTimeoutMsOverride ?? WORKER_DREAM_PRECOMPUTE_TIMEOUT_MS;
-  return new Promise<DreamPrecomputeWorkerOutput>((resolve, reject) => {
-    const entry: PendingDreamWorkerJob = {
-      kind: 'dream_precompute',
-      id,
-      timeoutMs: dreamTimeoutMs,
-      req: {
-        type: 'dream_precompute',
-        id,
-        dbPath: params.dbPath,
-        dbInstanceId: params.dbInstanceId,
-        ...(params.dataDir !== undefined ? { dataDir: params.dataDir } : {}),
-        tracesDir: params.tracesDir,
-        actor: params.actor,
-        now: params.now,
-        cooldownMs: params.cooldownMs,
-        syncHint: params.syncHint,
-        ...(params.quarantinedActorIds && params.quarantinedActorIds.length > 0
-          ? { quarantinedActorIds: [...params.quarantinedActorIds] }
-          : {}),
-        ...(params.extraSkillDirs && params.extraSkillDirs.length > 0
-          ? { extraSkillDirs: [...params.extraSkillDirs] }
           : {}),
       },
       resolve,

@@ -18,7 +18,7 @@ import {
   execBoundaryCommit,
   type PreExternalizedMessageSteps,
 } from './handlers/boundary.ts';
-import { extractStepFrictionRecord } from './handlers/dream-step-friction.ts';
+import { extractStepFrictionRecord } from './handlers/step-friction.ts';
 import type { KernelHandlerContext } from './handlers/handler-context.ts';
 import type { KernelStatements } from './statements.ts';
 import type { KernelTransport } from './transport.ts';

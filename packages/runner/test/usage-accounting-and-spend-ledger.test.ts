@@ -22,7 +22,7 @@ import {
   type SpawnedProcessHandle,
 } from '../../harness/src/index.ts';
 import { KernelClient, KernelServer, openKernelDb, putTrace } from '../../kernel/src/index.ts';
-import { evaluateDreamConservationInvariants } from '../../kernel/src/protocol/handlers/dream-invariants.ts';
+import { evaluateConservationInvariants } from '../../kernel/src/protocol/handlers/diagnostics-invariants.ts';
 import { ApiHarnessDriver } from '../src/api-harness-driver.ts';
 import { ProtocolError } from '../src/boundary-client.ts';
 import { executeDelegateMode } from '../src/harness-delegate-executor.ts';
@@ -855,7 +855,7 @@ describe('aborted resumed cumulative_session token double-counting & telemetry_c
         ro.close();
       }
 
-      const report = evaluateDreamConservationInvariants(
+      const report = evaluateConservationInvariants(
         kdb.raw,
         { actorId: 'agent-abort-zero', actorKind: 'root' },
         Date.now(),
@@ -991,7 +991,7 @@ describe('aborted resumed cumulative_session token double-counting & telemetry_c
         assert.equal(prior?.lastInputTokens, 180_000, 'must fall back to Turn 1 last-known-accurate contextTokens');
 
         // 0-step user_abort cumulative-fallback turn must NOT trigger telemetry_conservation VIOLATION
-        const inv = evaluateDreamConservationInvariants(kdb.raw, { actorId: 'agent-abort-partial', actorKind: 'root' });
+        const inv = evaluateConservationInvariants(kdb.raw, { actorId: 'agent-abort-partial', actorKind: 'root' });
         const tel = inv.checks.find((c) => c.law === 'telemetry_conservation')!;
         assert.equal(tel.status, 'ok', `expected telemetry_conservation ok on 0-step user_abort, got: ${tel.summary}`);
       } finally {
@@ -3867,7 +3867,7 @@ describe('Proxy env leak, dark spend, contextTokens, SID resurrection, watermark
       assert.ok(acq.ok);
       await kc.request({
         op: 'compact.commit',
-        compact: { actorId: 'w-sid-clr', notes: [{ content: 'external compact' }], skipDream: true },
+        compact: { actorId: 'w-sid-clr', notes: [{ content: 'external compact' }] },
       });
 
       const ro = new ReadOnlyLocalStore({ dbPath, tracesDir });

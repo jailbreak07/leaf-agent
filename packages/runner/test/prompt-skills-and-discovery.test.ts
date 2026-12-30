@@ -27,7 +27,6 @@ import {
   visibleSkills,
   WORKER_ALLOWED_SKILLS,
 } from '../src/prompt-builder.ts';
-import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   createActiveToolKeyTracker,
   createStepBoundaryInterruptController,
@@ -36,8 +35,8 @@ import {
 import { createKernelWithClient } from './helpers/kernel.ts';
 import { makeRoleActor } from './helpers/records.ts';
 
-describe('Prompt builder: pinned notes, subtree scope, budget notice & dream worker lifecycle', () => {
-  it('injects pinned notes + legacy memories with subtree inheritance, budget notice, and closes one-shot dream workers', async () => {
+describe('Prompt builder: pinned notes, subtree scope, budget notice', () => {
+  it('injects pinned notes + legacy memories with subtree inheritance and budget notice', async () => {
     const env = await createKernelWithClient('leaf-prompt-pinned-');
     try {
       await env.kClient.request({ op: 'actor.upsert', actor: { id: 'root', kind: 'root', name: 'Master', status: 'idle' } });
@@ -70,7 +69,6 @@ describe('Prompt builder: pinned notes, subtree scope, budget notice & dream wor
       assert.ok(fullPrompt.includes('[pin-subtree]') && fullPrompt.includes('[legacy-global]'));
       assert.ok(fullPrompt.includes('ctx post') && !fullPrompt.includes('Use the `post` tool'));
       assert.ok(fullPrompt.includes('<name>compact</name>'));
-      assert.equal(fullPrompt.includes('<name>dream</name>'), false);
 
       const subPrompt = buildSystemPrompt({ actor: subworker, model: 'gemini-4-neon', store: env.store, runtimeMode: 'agy-cli' });
       assert.equal(subPrompt.includes('<memory>'), true);
@@ -98,28 +96,7 @@ describe('Prompt builder: pinned notes, subtree scope, budget notice & dream wor
       assert.ok(tightPrompt.includes('3 more pinned notes omitted due to 60-char prompt budget'));
       assert.ok(tightPrompt.includes('ctx note list --pinned'));
 
-      assert.equal(resolveActorRuntimeMode({ id: 'dream-proj-1-c3', kind: 'worker', model: 'gemini-4-neon' }, { settings: { runtimeMode: 'agy-cli' } }), 'agy-cli');
       assert.equal(resolveActorRuntimeMode({ id: 'worker-regular', kind: 'worker', model: 'gemini-4-neon' }, { settings: { runtimeMode: 'agy-cli' } }), 'api');
-
-      await env.kClient.request({
-        op: 'actor.upsert',
-        actor: { id: 'dream-proj-1-c3', kind: 'worker', name: 'dream-proj-1-c3', parentId: 'proj-1', projectId: 'proj-1', status: 'idle', model: 'gemini-4-neon', workDir: env.dir },
-      });
-      await env.kClient.request({
-        op: 'inbox.post',
-        message: { targetActorId: 'dream-proj-1-c3', senderId: 'proj-1', kind: 'dream', payload: { text: 'Dream review' } },
-      });
-      const dreamTurn = await runTurnLoop({
-        dbPath: env.dbPath, tracesDir: env.tracesDir, socketPath: env.sockPath,
-        actorId: 'dream-proj-1-c3', sessionId: 'sess-dream-1', runtimeMode: 'agy-cli',
-        agyCliExecutor: async (req) => {
-          req.onEvent({ type: 'result', text: 'Dream complete', sessionId: 'agy-dream-1', ts: Date.now() });
-          return { exitCode: 0, signal: null, timedOut: false, aborted: false, stderr: '', durationMs: 5 };
-        },
-        existingStore: env.store,
-      });
-      assert.equal(dreamTurn.status, 'completed');
-      assert.equal(env.store.actors.get('dream-proj-1-c3')?.status, 'closed');
     } finally {
       await env.cleanup();
     }
@@ -183,8 +160,6 @@ describe('Bundled skills, Discovery skill contract & fresh owner discovery windo
     assert.equal(workerPrompt.includes('<name>discovery</name>'), false);
     assert.equal(workerPrompt.includes(autoDiscoveryHint), false);
 
-    const retiredDreamWorkerPrompt = buildSystemPrompt({ actor: actor('worker', 'dream-root-c3'), model: 'test-model', runtimeMode: 'agy-cli', isDream: true, env: {} });
-    assert.equal(retiredDreamWorkerPrompt.includes('Dream runtime grant'), false);
   });
 
   it('enforces split Discovery skill (SKILL.md + worker-guide.md + examples.md) and synced artifacts reference', () => {
@@ -421,7 +396,7 @@ it('inherits only coordinator workspace skills across worktrees and grants read-
 });
 
 describe('decoupled skill disk read roots, workspace skill visibility & LEAF_SKILLS_DIR overlay', () => {
-  it('allows Discovery/Dream workers to read bundled skills/discovery/* and skills/skill-creator/* via API fileReadRoots while keeping them read-only and out of worker <available_skills>', async (t) => {
+  it('allows Discovery workers to read bundled skills/discovery/* and skills/skill-creator/* via API fileReadRoots while keeping them read-only and out of worker <available_skills>', async (t) => {
     const tmp = makeRealTmpDir('leaf-a3-api-');
     t.after(() => {
       clearSkillDiscoveryCache();

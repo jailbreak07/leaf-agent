@@ -47,12 +47,6 @@ describe('Notes & Pins: governance, scope normalization/validation, and legacy m
         op: 'inbox.post',
         message: { targetActorId: 'dream-root-c3', senderId: 'root', kind: 'dream', payload: { dream: true, sourceActorId: 'root' } },
       });
-      await k.client.request({ op: 'actor.upsert', actor: { id: 'dream-proj-a-c3', kind: 'worker', name: 'dream-proj-a-c3', parentId: 'proj-a', projectId: 'proj-a', status: 'idle' } });
-      await k.client.request({
-        op: 'inbox.post',
-        message: { targetActorId: 'dream-proj-a-c3', senderId: 'proj-a', kind: 'dream', payload: { dream: true, sourceActorId: 'proj-a' } },
-      });
-      await k.client.request({ op: 'actor.upsert', actor: { id: 'dream-unverified-c3', kind: 'worker', name: 'dream-unverified-c3', parentId: 'root', status: 'idle' } });
 
       const subtreeScope = JSON.stringify([{ subtree: ['proj-a'], exclude: ['worker-a2'] }]);
       await assert.rejects(
@@ -100,10 +94,6 @@ describe('Notes & Pins: governance, scope normalization/validation, and legacy m
         /FORBIDDEN|Forbidden/i,
       );
       await assert.rejects(
-        () => k.client.request({ op: 'note.unpin', noteId: 'note-subtree-1', actorId: 'proj-b', reason: 'dream' }),
-        /FORBIDDEN|Forbidden/i,
-      );
-      await assert.rejects(
         () => k.client.request({ op: 'note.pin', noteId: 'note-subtree-1', actorId: 'worker-a1', scope: 'actor:worker-a1' }),
         /FORBIDDEN|Forbidden/i,
       );
@@ -127,74 +117,22 @@ describe('Notes & Pins: governance, scope normalization/validation, and legacy m
         note: { id: 'note-root-policy', actorId: 'root', content: 'Root policy', systemPin: true, scope: 'global' },
       });
       await assert.rejects(
-        () => k.client.request({ op: 'note.unpin', noteId: 'note-root-policy', actorId: 'dream-proj-a-c3', reason: 'dream' }),
+        () => k.client.request({ op: 'note.unpin', noteId: 'note-root-policy', actorId: 'dream-root-c3' }),
         /FORBIDDEN|Forbidden/i,
       );
+      await assert.rejects(
+        () => k.client.request({ op: 'note.unpin', noteId: 'note-subtree-1', actorId: 'unknown-actor' }),
+        /FORBIDDEN|Forbidden/i,
+      );
+      // Historical inbox entries cannot grant a worker root privileges.
       await assert.rejects(
         () => k.client.request({
           op: 'note.create',
-          note: { actorId: 'dream-proj-a-c3', content: 'Escape attempt', systemPin: true, scope: 'global' },
+          note: { actorId: 'dream-root-c3', content: 'Escape attempt', systemPin: true, scope: 'global' },
         }),
         /FORBIDDEN|Forbidden/i,
       );
-      await assert.rejects(
-        () => k.client.request({ op: 'note.unpin', noteId: 'note-subtree-1', actorId: 'dream-spoofed-c3', reason: 'dream' }),
-        /FORBIDDEN|Forbidden/i,
-      );
-      await assert.rejects(
-        () => k.client.request({ op: 'note.unpin', noteId: 'note-subtree-1', actorId: 'dream-unverified-c3', reason: 'dream' }),
-        /FORBIDDEN|Forbidden/i,
-      );
-      await assert.rejects(
-        () => k.client.request({
-          op: 'note.create',
-          note: { actorId: 'dream-unverified-c3', content: 'Forged dream pin', systemPin: true, scope: 'project:proj-a' },
-        }),
-        /FORBIDDEN|Forbidden/i,
-      );
-
-      await assert.rejects(
-        () => k.client.request({
-          op: 'note.create',
-          note: {
-            id: 'note-dream-proj-a',
-            actorId: 'dream-proj-a-c3',
-            content: 'Legacy project dream pin denied',
-            systemPin: true,
-            scope: 'project:proj-a',
-          },
-        }),
-        /FORBIDDEN|Forbidden/i,
-      );
-      await assert.rejects(
-        () => k.client.request({ op: 'note.unpin', noteId: 'note-subtree-1', actorId: 'dream-proj-a-c3', reason: 'dream' }),
-        /FORBIDDEN|Forbidden/i,
-      );
-
-      const dreamPin = await k.client.request<{ id: string; systemPin: boolean }>({
-        op: 'note.create',
-        note: {
-          id: 'note-dream-root-a',
-          actorId: 'dream-root-c3',
-          content: 'Distilled root invariant',
-          systemPin: true,
-          scope: 'project:proj-a',
-        },
-      });
-      assert.equal(dreamPin.systemPin, true);
-      const dreamUnpin = await k.client.request<{ unpinned: boolean; source: string }>({
-        op: 'note.unpin',
-        noteId: 'note-subtree-1',
-        actorId: 'dream-root-c3',
-        reason: 'dream',
-      });
-      assert.equal(dreamUnpin.unpinned, true);
-      assert.equal(dreamUnpin.source, 'note');
-      await assert.rejects(
-        () => k.client.request({ op: 'note.unpin', noteId: 'note-dream-root-a', actorId: 'proj-a' }),
-        /FORBIDDEN|Forbidden|PERMISSION_DENIED/i,
-      );
-      await k.client.request({ op: 'note.unpin', noteId: 'note-dream-root-a', actorId: 'root' });
+      await k.client.request({ op: 'note.unpin', noteId: 'note-subtree-1', actorId: 'root' });
       await k.client.request({ op: 'note.unpin', noteId: 'note-root-policy', actorId: 'root' });
       assert.equal(listPinnedNotesForActor(k.db.raw, { id: 'proj-a', kind: 'project', parentId: 'root', projectId: 'proj-a' }).length, 0);
 
@@ -211,7 +149,7 @@ describe('Notes & Pins: governance, scope normalization/validation, and legacy m
       });
       await k.client.request({
         op: 'compact.commit',
-        compact: { actorId: 'proj-a', skipDream: true, notes: [{ content: 'Compact after promotion', sources: ['note-promoted'] }] },
+        compact: { actorId: 'proj-a', notes: [{ content: 'Compact after promotion', sources: ['note-promoted'] }] },
       });
       const promotedTrace = k.db.raw.prepare(`SELECT pinned, expires_at FROM trace_index WHERE id = ?`).get('note-promoted') as { pinned: number; expires_at: number | null };
       assert.equal(promotedTrace.pinned, 1, 'promoted system-pinned note trace must stay pinned after compact');
@@ -317,23 +255,6 @@ describe('Notes & Pins: governance, scope normalization/validation, and legacy m
         op: 'actor.upsert',
         actor: { id: 'worker-1', kind: 'worker', name: 'W1', parentId: 'agent208', projectId: 'agent208', status: 'idle' },
       });
-      await k.client.request({
-        op: 'actor.upsert',
-        actor: { id: 'dream-agent1-c4', kind: 'worker', name: 'DreamRoot', parentId: 'agent1', status: 'idle' },
-      });
-      await k.client.request({
-        op: 'inbox.post',
-        message: { targetActorId: 'dream-agent1-c4', senderId: 'agent1', kind: 'dream', payload: { dream: true, sourceActorId: 'agent1' } },
-      });
-      await k.client.request({
-        op: 'actor.upsert',
-        actor: { id: 'dream-proj-c4', kind: 'worker', name: 'DreamProj', parentId: 'agent208', projectId: 'agent208', status: 'idle' },
-      });
-      await k.client.request({
-        op: 'inbox.post',
-        message: { targetActorId: 'dream-proj-c4', senderId: 'agent208', kind: 'dream', payload: { dream: true, sourceActorId: 'agent208' } },
-      });
-
       const rootCreate = await k.client.request<{ id: string; scope: string; systemPin: boolean }>({
         op: 'note.create',
         note: {
@@ -433,32 +354,20 @@ describe('Notes & Pins: governance, scope normalization/validation, and legacy m
         );
       }
 
-      const rootDreamPin = await k.client.request<{ id: string; scope: string }>({
-        op: 'note.create',
-        note: {
-          id: 'note-dream-root',
-          actorId: 'dream-agent1-c4',
-          content: 'Root dream distilled rule',
-          systemPin: true,
-          scope: '{"roles":["project","root"]}',
-        },
-      });
-      assert.equal(rootDreamPin.scope, '[{"roles":["project","root"]}]');
-
       for (const forbiddenScope of ['{"subtree":["agent208"]}', '{"roles":["project"]}', 'global', 'project:proj-other', 'worker']) {
         await assert.rejects(
           () =>
             k.client.request({
               op: 'note.create',
               note: {
-                actorId: 'dream-proj-c4',
+                actorId: 'worker-1',
                 content: 'Escape attempt',
                 systemPin: true,
                 scope: forbiddenScope,
               },
             }),
           /FORBIDDEN|Forbidden/i,
-          `legacy project Dream worker must be rejected for scope ${forbiddenScope}`,
+          `worker must be rejected for scope ${forbiddenScope}`,
         );
       }
     } finally {

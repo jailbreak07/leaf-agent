@@ -69,7 +69,7 @@ export async function execContextRead(
       }
       const nowMs = Date.now();
       const compactAtOpts = { dbPath, env: ctx.runtimeEnv };
-      const snap = queryActorStatusSnapshot(db, targetId, nowMs, 0, compactAtOpts);
+      const snap = queryActorStatusSnapshot(db, targetId, nowMs, compactAtOpts);
       if (snap.actor) {
         const observation = await queryActorObservationAsync(db, snap.actor, {
           nowMs,
