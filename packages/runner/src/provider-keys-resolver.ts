@@ -6,6 +6,7 @@ import path from 'node:path';
 import { OFFICIAL_PROVIDER_DEFAULT_MODELS } from '../../platform/src/desktop-contracts/official-provider-defaults.ts';
 import { readRegularFileStrictSync } from '../../platform/src/fs-atomic-private.ts';
 import { resolveDefaultLocalDataDir } from '../../platform/src/paths.ts';
+import { vendorEnvRules, type VendorEnvRule } from '../../platform/src/provider-descriptors.ts';
 import { validateProviderApiKeyEnv } from '../../platform/src/provider-url.ts';
 export { validateProviderApiKeyEnv };
 import { readRuntimeSettings } from './runtime-settings.ts';
@@ -67,59 +68,18 @@ export const EMPTY_KEYS_FILE: ParsedProviderKeysFile = {
 const MAX_KEYS_FILE_BYTES = 1_048_576;
 const KEYS_FILE_FORBIDDEN_MODE_MASK = 0o077;
 
-interface VendorEnvOriginRule {
-  readonly envPrefix: string;
-  readonly officialKind?: RealApiProviderKind;
-  readonly allowedHostSuffixes: readonly string[];
-  readonly baseUrlEnvs?: readonly string[];
-  readonly allowLoopback?: boolean;
-}
+const VENDOR_ENV_ORIGIN_RULES: readonly VendorEnvRule[] = vendorEnvRules('runner');
 
-const VENDOR_ENV_ORIGIN_RULES: readonly VendorEnvOriginRule[] = [
-  { envPrefix: 'OPENAI_API_KEY', officialKind: 'openai', allowedHostSuffixes: ['openai.com'], baseUrlEnvs: ['OPENAI_BASE_URL'] },
-  { envPrefix: 'ANTHROPIC_API_KEY', officialKind: 'anthropic', allowedHostSuffixes: ['anthropic.com'], baseUrlEnvs: ['ANTHROPIC_BASE_URL'] },
-  { envPrefix: 'GEMINI_API_KEY', officialKind: 'gemini', allowedHostSuffixes: [], baseUrlEnvs: ['GEMINI_BASE_URL'] },
-  { envPrefix: 'GOOGLE_API_KEY', officialKind: 'gemini', allowedHostSuffixes: [], baseUrlEnvs: ['GEMINI_BASE_URL'] },
-  { envPrefix: 'GOOGLE_GENERATIVE_AI_API_KEY', officialKind: 'gemini', allowedHostSuffixes: [], baseUrlEnvs: ['GEMINI_BASE_URL'] },
-  { envPrefix: 'OPENROUTER_API_KEY', allowedHostSuffixes: ['openrouter.ai'] },
-  { envPrefix: 'DEEPSEEK_API_KEY', allowedHostSuffixes: ['deepseek.com'] },
-  { envPrefix: 'MOONSHOT_API_KEY', allowedHostSuffixes: ['moonshot.cn', 'moonshot.ai'] },
-  { envPrefix: 'ZHIPU_API_KEY', allowedHostSuffixes: ['bigmodel.cn', 'zhipuai.cn'] },
-  { envPrefix: 'ZHIPUAI_API_KEY', allowedHostSuffixes: ['bigmodel.cn', 'zhipuai.cn'] },
-  { envPrefix: 'DASHSCOPE_API_KEY', allowedHostSuffixes: ['aliyuncs.com'] },
-  { envPrefix: 'MINIMAX_API_KEY', allowedHostSuffixes: ['minimax.chat', 'minimaxi.com', 'minimax.io'] },
-  { envPrefix: 'XAI_API_KEY', allowedHostSuffixes: ['x.ai'] },
-  { envPrefix: 'MISTRAL_API_KEY', allowedHostSuffixes: ['mistral.ai'] },
-  { envPrefix: 'GROQ_API_KEY', allowedHostSuffixes: ['groq.com'] },
-  { envPrefix: 'TOGETHER_API_KEY', allowedHostSuffixes: ['together.xyz'] },
-  { envPrefix: 'FIREWORKS_API_KEY', allowedHostSuffixes: ['fireworks.ai'] },
-  { envPrefix: 'COHERE_API_KEY', allowedHostSuffixes: ['cohere.com', 'cohere.ai'] },
-  { envPrefix: 'PERPLEXITY_API_KEY', allowedHostSuffixes: ['perplexity.ai'] },
-  { envPrefix: 'SILICONFLOW_API_KEY', allowedHostSuffixes: ['siliconflow.cn', 'siliconflow.com'] },
-  { envPrefix: 'VOLCENGINE_API_KEY', allowedHostSuffixes: ['volces.com', 'volcengine.com'] },
-  { envPrefix: 'ARK_API_KEY', allowedHostSuffixes: ['volces.com', 'volcengine.com'] },
-  { envPrefix: 'BAIDU_API_KEY', allowedHostSuffixes: ['baidubce.com'] },
-  { envPrefix: 'QIANFAN_API_KEY', allowedHostSuffixes: ['baidubce.com'] },
-  { envPrefix: 'HUNYUAN_API_KEY', allowedHostSuffixes: ['tencentcloudapi.com', 'hunyuan.cloud.tencent.com'] },
-  { envPrefix: 'CEREBRAS_API_KEY', allowedHostSuffixes: ['cerebras.ai'] },
-  { envPrefix: 'SAMBANOVA_API_KEY', allowedHostSuffixes: ['sambanova.ai'] },
-  { envPrefix: 'NOVITA_API_KEY', allowedHostSuffixes: ['novita.ai'] },
-  { envPrefix: 'HUGGINGFACE_API_KEY', allowedHostSuffixes: ['huggingface.co'] },
-  { envPrefix: 'HF_INFERENCE_API_KEY', allowedHostSuffixes: ['huggingface.co'] },
-  { envPrefix: 'OLLAMA_API_KEY', allowedHostSuffixes: ['ollama.com'], allowLoopback: true },
-  { envPrefix: 'LMSTUDIO_API_KEY', allowedHostSuffixes: [], allowLoopback: true },
-  { envPrefix: 'VLLM_API_KEY', allowedHostSuffixes: [], allowLoopback: true },
-];
-
-function isAllowedProviderApiKeyEnvForTarget(
+export function isAllowedProviderApiKeyEnvForTarget(
   envName: string,
   kind: RealApiProviderKind,
   targetBaseUrl: string | undefined,
   env: NodeJS.ProcessEnv,
+  rules: readonly VendorEnvRule[] = VENDOR_ENV_ORIGIN_RULES,
 ): boolean {
   const check = validateProviderApiKeyEnv(envName);
   if (!check.ok) return false;
-  const matchedRule = VENDOR_ENV_ORIGIN_RULES.find(
+  const matchedRule = rules.find(
     (rule) => check.name === rule.envPrefix || check.name.startsWith(`${rule.envPrefix}_`),
   );
   if (!matchedRule) return true;
