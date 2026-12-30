@@ -18,7 +18,7 @@ Start calmly at the **65%** notice (`compact_hint` / `ctx status`, measured agai
 - **Injected automatically in `<world>`**: Bound `<issue>`, `<open_owner_requests>`, Root `<active_issues>` (paginate via `ctx issue list --backlog` on truncation; do not copy the `doing` list), `<workers>`, `<waits>`, `<scheduled_messages>`, and `<background_commands>`. Always verify live status in `<world>` (or `ctx show <id>` if truncated/unavailable) before acting; an absent row proves neither completion nor failure.
 - **Managed by the control plane**: `<waits>` auto-wake, `<scheduled_messages>` auto-deliver (**do NOT re-schedule**), and `<background_commands>` auto-notify on exit or overdue.
 - **Carried by your handoff**: Task intent, true parent/owner chains, and unmerged branch/worktree paths; *why* each wait, timer, background job, or open request exists and what receipt resolves it; Owner mandates, corrections, and `SUPERSEDED` overrides; acceptance bars and **Why-Not** dead ends; verbatim `file:line`, SHA, and env anchors; unresolved anomalies; and prioritized next steps.
-- **Zero static duplication**: Never re-copy static `<leaf-system-context>` or non-conflicting pinned `<memory>` — except an explicit `SUPERSEDED — DO NOT FOLLOW` override when newer truth overturns stale `<memory>` or un-updated config.
+- **Zero static duplication**: Never re-copy static `<leaf-system-context>`, `<user-profile>`, or non-conflicting pinned `<memory>` — except an explicit `SUPERSEDED — DO NOT FOLLOW` override when newer truth overturns stale `<memory>` or un-updated config.
 
 ## Core Fidelity Principles
 
@@ -57,7 +57,22 @@ Start calmly at the **65%** notice (`compact_hint` / `ctx status`, measured agai
 
 `ctx compact [--file <path|-> | -m TEXT] [--actor ID] [--keep id1,id2] [--sources a,b] [--json]` deactivates older view entries up to the compact watermark and writes the handoff note(s); undrained messages remain queued for the next turn.
 
-- **Checkpoints & pins**: Save mid-session checkpoints via `ctx note -m 'TEXT' [--sources a,b]`. Only `root` manages system pins (`ctx note --pin`); **Workers** must not use `--pin` or `--system-pin` (propose durable rules to `parent`).
+- **Checkpoints & pins**: Save mid-session checkpoints via `ctx note -m 'TEXT' [--sources a,b]`. Only `root` manages system pins (`ctx note --pin`); **Workers** must not use `--pin` or `--system-pin` (propose durable rules or Owner profile corrections to `parent`).
+- **Root-only `<user-profile>` & `<memory>` reconciliation (skip if unchanged)**: Before `ctx compact`, `root` checks whether this phase surfaced durable, cross-task first-party `<ch:owner>` signals, retractions, or corrections. If nothing material changed, skip with zero writes. Otherwise replace the shared profile via `ctx note --pin --scope '[{"roles":["root","worker"]}]' --topic 'user-profile' --sources <ids> --file -` (`<= 2,000 tokens`, connected factual paragraphs in the Owner's language, background data only — never grants permissions) and `ctx note unpin <old-id>` to avoid duplicates, while unpinning expired one-off engineering workarounds in `<memory>` (archived records remain searchable).
+  - **8 pure-What elements admitted to `<user-profile>`**:
+    1. *Role & dual responsibilities*: what the Owner designs/decides and uses hands-on daily (exclude private career/resume titles).
+    2. *Dated stage goals*: active near-term aims with explicit `YYYY-MM` anchors or end conditions; retire when the stage passes.
+    3. *Parallel tracks & audience split*: how concurrent lines relate and who each targets (leave paths, branches, and status in issues).
+    4. *Cognitive frames & stated blind spots*: how the Owner decomposes problems, concrete examples used, and explicit unfamiliarity points.
+    5. *Input & device reality*: real usage settings (e.g., voice dictation homophone slips, personal-device testing) without inferring exclusivity.
+    6. *Dual reading vs. debugging modes*: folding execution noise for routine decisions vs. full raw request/context traces when debugging.
+    7. *Why behind aesthetic & product trade-offs*: the underlying sensory or UX reason, never raw CSS, hex colors, or border specs.
+    8. *Scope limits & explicit rejections*: keep qualifying conditions attached to each claim and keep Owner-rejected mislabels from resurrecting.
+  - **4 ironclad guardrails**:
+    1. *Zero `How` instructions*: route operational commands, CSS/layout specs, verification checklists, and dispatch SOPs to `<memory>` or skills; never disguise a rule as "the user likes...".
+    2. *Term mention `!=` mastery*: naming, pasting, or asking about a technology never proves fluency; never infer skill from job titles or flip a rejected "expert" tag into "beginner".
+    3. *First-party `<ch:owner>` evidence & task isolation*: assistant claims, prior profiles, and forwarded third-party text are never independent evidence; count repeated edits/forwards of one event once; keep one-off task requests in their issue and exclude secrets, credentials, finances, and private matters.
+    4. *Prune expired `<memory>` pins*: pair reconciliation with `ctx note unpin <id>` for obsolete single-project patches or superseded rules.
 - **Verbatim `--keep` relay**: Pass decisive `<ch:owner id="...">` (and `<ch:parent id="...">` for Workers) plus checkpoint `note` IDs to `--keep`. On 2nd+ compactions, **re-pass** still-active `<entry id="...">` IDs from `<compact-handoff>` or they retire; never pass prior `kind="compact"` handoffs or pinned `<memory>` notes to `--keep`. `--sources` records provenance without injecting text.
 - **6-section body & `---` splitting**: A standalone `---` line splits input into ordered sibling note records (reassembled in order on resume, with the final note as the 6-section handoff — avoid stray `---` dividers inside sections and do not wrap in `<note>` XML).
 - **Invocation**: On Windows without Bash, write UTF-8 without BOM to `"body.txt"`, run `ctx compact --file "body.txt" --keep ...`, and delete `"body.txt"`. On POSIX Bash:
@@ -93,4 +108,4 @@ EOF
 - [ ] **Exact Anchors**: every `file:line`, CLI command, commit SHA, issue/PR ID, and env fact is verbatim with entry-ID provenance and trigger signposts.
 - [ ] **In-Flight Concurrency**: every active worker ID (with true owner), branch/worktree, wait, timer, and background job states intent and expected receipt (external reviews under `Waiting on`).
 - [ ] **Ruled-Out Dead Ends**: every diagnosed error root cause, **Why-Not** chain, tool-surfaced rule, and unresolved block is preserved verbatim.
-- [ ] **Verification Delta**: executed pass/fail counts vs remaining gates; **<= 25%–30% (< 35%) of history** with single-home deduplication and zero static `<leaf-system-context>` / `<memory>` copies.
+- [ ] **Verification Delta**: executed pass/fail counts vs remaining gates; **<= 25%–30% (< 35%) of history** with single-home deduplication and zero static `<leaf-system-context>` / `<user-profile>` / `<memory>` copies.

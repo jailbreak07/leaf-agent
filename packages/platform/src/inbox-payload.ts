@@ -47,7 +47,7 @@ export function compactInboxMeta(payload: Record<string, unknown>, refId?: strin
 }
 
 const CHANNEL_ENVELOPE_TAG_RE =
-  /<((?:\s*\/\s*)?(?:ch:[a-z0-9_:-]+|fyi|sys|recovery-notice|world(?:-delta)?|memory|leaf-system-context|entry|embed|compact-handoff|session-continuity-recovery)(?=[\s/>]|$))/gi;
+  /<((?:\s*\/\s*)?(?:ch:[a-z0-9_:-]+|fyi|sys|recovery-notice|world(?:-delta)?|user-profile|memory|leaf-system-context|entry|embed|compact-handoff|session-continuity-recovery)(?=[\s/>]|$))/gi;
 
 export function neutralizeChannelEnvelopeTags(body: string): string {
   return body.replace(CHANNEL_ENVELOPE_TAG_RE, '&lt;$1');

@@ -7,7 +7,13 @@ import {
   PRODUCT_CONTEXT_BLOCK, isPortableAttachmentName, parseAttachmentDownloadUrl, portableUploadKey,
   readFileSafelyAsync, resolveAttachmentUrlToLocalPath, resolveUpload,
 } from '../../platform/src/index.ts';
-import { DEFAULT_PINNED_NOTE_LIMIT, listPinnedNotesForActor } from '../../store/src/index.ts';
+import {
+  DEFAULT_PINNED_NOTE_LIMIT,
+  formatUserProfileBlock,
+  listPinnedNotesForActor,
+  partitionUserProfilePins,
+  renderMemoryBodyForPrompt,
+} from '../../store/src/index.ts';
 import type { RunnableActorCandidate } from './node-turn-routing.ts';
 
 function remoteSystemPrompt(
@@ -17,7 +23,9 @@ function remoteSystemPrompt(
 ) {
   const { actorId: id, kind, projectId, workspace } = candidate;
   const notes = db ? listPinnedNotesForActor(db, { id, kind, projectId }, Infinity) : [];
-  const omitted = notes.length - DEFAULT_PINNED_NOTE_LIMIT;
+  const { userProfile, memoryNotes } = partitionUserProfilePins(notes);
+  const profileBlock = userProfile ? formatUserProfileBlock(userProfile).block : null;
+  const omitted = memoryNotes.length - DEFAULT_PINNED_NOTE_LIMIT;
   return [
     '<leaf-system-context>',
     `You are ${id}, a remote ${kind}. Work in the supplied working directory and return your report in the final response.`,
@@ -26,10 +34,17 @@ function remoteSystemPrompt(
     ...(workspace && workspace.kind !== 'none' && workspace.writeScope ? [`Write scope: ${JSON.stringify(workspace.writeScope)}`] : []),
     ...(deliverablesIssueId ? [`Deliverables: write reports/HTML/artifacts for ${deliverablesIssueId} to $LEAF_DELIVERABLES_DIR (outside the code workspace) and cite them as deliverables/${deliverablesIssueId}/<filename>.`] : []),
     PRODUCT_CONTEXT_BLOCK,
-    '<memory>',
-    ...notes.slice(0, DEFAULT_PINNED_NOTE_LIMIT).map(n => `- [${n.id}] ${n.topic}: ${n.content}`),
-    ...(omitted > 0 ? [`- ... (${omitted} more pinned note${omitted === 1 ? '' : 's'} omitted due to ${DEFAULT_PINNED_NOTE_LIMIT}-note limit)`] : []),
-    '</memory>',
+    ...(profileBlock ? [profileBlock] : []),
+    ...(kind === 'root' || memoryNotes.length > 0
+      ? [
+          '<memory>',
+          ...memoryNotes
+            .slice(0, DEFAULT_PINNED_NOTE_LIMIT)
+            .map(n => `- [${n.id}] ${n.topic}: ${renderMemoryBodyForPrompt(n.content, n.topic)}`),
+          ...(omitted > 0 ? [`- ... (${omitted} more pinned note${omitted === 1 ? '' : 's'} omitted due to ${DEFAULT_PINNED_NOTE_LIMIT}-note limit)`] : []),
+          '</memory>',
+        ]
+      : []),
     '</leaf-system-context>', candidate.systemPrompt,
   ].filter(Boolean).join('\n');
 }

@@ -731,7 +731,8 @@ describe('Role-tiered System Prompt, Exact ctx CLI Protocol & Bundled Skills (co
     assert.equal(compactBody.includes('Dream every 3'), false, 'skills/compact/SKILL.md must not leak internal Dream-every-3 noise');
     assert.equal(compactBody.includes('Every 4'), false, 'skills/compact/SKILL.md must not contain stale Every 4 rule');
     assert.ok(compactBody.includes('<ch:owner>'));
-    assert.equal(compactBody.includes('<user-'), false, 'skills/compact/SKILL.md must replace <user-*> with <ch:owner>');
+    assert.ok(compactBody.includes('<user-profile>'));
+    assert.equal(/<user-(?!profile\b)/i.test(compactBody), false, 'skills/compact/SKILL.md must replace legacy <user-*> channel tags with <ch:owner>');
     assert.equal(
       compactBody.includes('skills/dream/SKILL.md'),
       false,
@@ -1330,7 +1331,8 @@ describe('Universal Context, Delegate Prompts, 65/80/90 Compaction & Channel Env
     assert.equal(compactSkillBody.includes('Dream every 3'), false);
     assert.equal(compactSkillBody.includes('Every 4'), false);
     assert.ok(compactSkillBody.includes('<ch:owner>'));
-    assert.equal(compactSkillBody.includes('<user-'), false);
+    assert.ok(compactSkillBody.includes('<user-profile>'));
+    assert.equal(/<user-(?!profile\b)/i.test(compactSkillBody), false);
 
     const workDir51 = '/tmp/example-workspace/projects/alpha-workspace-001';
     assert.equal(workDir51.length, 51);

@@ -38,7 +38,7 @@ it('clips a long first line to complete code points, including a partial remaini
 });
 
 it('escapes source protocol tags before recursion without damaging generated wrappers', () => {
-  const tags = '<world> <world-delta/> <ch:owner> <fyi> <sys> <memory> <compact-handoff> <entry> <embed>';
+  const tags = '<world> <world-delta/> <ch:owner> <fyi> <sys> <user-profile> <memory> <compact-handoff> <entry> <embed>';
   const close = '</entry></embed></compact-handoff>';
   const result = expandEmbeds('![[outer]]', { resolve: id => id === 'outer'
     ? { id, kind: 'note', text: tags + close + ' ![[inner]]' }

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { AgyStreamJsonDriver, createHarnessDriverRegistry } from '../../harness/src/index.ts';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
-import { ReadOnlyLocalStore, type ActorRecord, type InboxRecord } from '../../store/src/index.ts';
+import { ReadOnlyLocalStore, type ActorRecord, type InboxRecord, type TraceMemories } from '../../store/src/index.ts';
 import { hydrateTurnContext } from '../src/api-turn-context.ts';
 import { BoundaryClient, LiveEventPublisher } from '../src/boundary-client.ts';
 import {
@@ -49,6 +49,7 @@ import {
 } from '../src/pi-core/compact.ts';
 import { hydrateViewEntriesToModelMessages } from '../src/pi-core/f3-view-hydration.ts';
 import {
+  estimateTokens,
   freezeSessionHead,
   resolveOrFreezeSessionHead,
   toPersistedFrozenHead,
@@ -58,7 +59,9 @@ import {
   buildSystemPrompt,
   clearSkillDiscoveryCache,
   DEFAULT_BUNDLED_SKILLS_DIR,
+  DEFAULT_MAX_USER_PROFILE_TOKENS,
   formatWorkerScope,
+  prepareApiSystemPrompt,
 } from '../src/prompt-builder.ts';
 import { runTurnLoop } from '../src/runner-loop.ts';
 import type { PromptTruncationInfo } from '../src/turn-telemetry.ts';
@@ -2855,6 +2858,233 @@ describe('Worker scope-filtered <memory> injection & KV Prefix-Cache byte-identi
       assert.equal(t2.status, 'completed');
       assert.equal(seenPrompts[1]!.includes('<leaf-system-context>'), false);
       assert.equal(seenPrompts[1]!.includes('<memory>'), false);
+    } finally {
+      await client.close();
+      await server.close();
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('renders shared <user-profile> cleanly before <memory>, deduplicates, caps <= 2,000 tokens, enforces scope isolation, and preserves +24h prefix-cache byte-identity', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-user-profile-runner-'));
+    const dbPath = path.join(dir, 'state.db');
+    const tracesDir = path.join(dir, 'traces');
+    const sockPath = path.join(dir, 'kernel.sock');
+    fs.mkdirSync(tracesDir, { recursive: true });
+
+    const db = openKernelDb(dbPath);
+    const server = new KernelServer(db, { socketPath: sockPath, tracesDir });
+    await server.start();
+    const client = new KernelClient(sockPath);
+    await client.connect();
+
+    try {
+      await client.request({
+        op: 'actor.upsert',
+        actor: { id: 'root', kind: 'root', name: 'Root', status: 'idle', workDir: dir },
+      });
+      await client.request({
+        op: 'actor.upsert',
+        actor: { id: 'worker-1', kind: 'worker', name: 'Worker1', parentId: 'root', status: 'idle', workDir: dir },
+      });
+
+      const store = new ReadOnlyLocalStore({ dbPath, tracesDir });
+      try {
+        clearSkillDiscoveryCache();
+        const rootActor = store.actors.get('root')!;
+        const workerActor = store.actors.get('worker-1')!;
+
+        // 1. No visible user-profile pin -> omit <user-profile> completely for both root and worker.
+        const rootNoProfile = buildSystemPrompt({ actor: rootActor, model: 'gemini-4-neon', store, runtimeMode: 'agy-cli' });
+        const workerNoProfile = buildSystemPrompt({ actor: workerActor, model: 'gemini-4-neon', store, runtimeMode: 'agy-cli' });
+        assert.equal(rootNoProfile.includes('<user-profile>\n'), false, 'root must omit <user-profile> block when absent');
+        assert.equal(workerNoProfile.includes('<user-profile>\n'), false, 'worker must omit <user-profile> block when absent');
+        assert.equal(workerNoProfile.includes('</memory>'), false, 'worker with 0 pins omits <memory>');
+
+        // 2. Root-private pin (`actor:root`) with topic="user-profile" must NEVER leak to workers.
+        await client.request({
+          op: 'note.create',
+          note: {
+            id: 'n-profile-private',
+            actorId: 'root',
+            content: 'Private root-only profile draft.',
+            systemPin: true,
+            scope: 'actor:root',
+            topic: 'user-profile',
+          },
+        });
+        const rootPrivate = buildSystemPrompt({ actor: rootActor, model: 'gemini-4-neon', store, runtimeMode: 'agy-cli' });
+        const workerPrivate = buildSystemPrompt({ actor: workerActor, model: 'gemini-4-neon', store, runtimeMode: 'agy-cli' });
+        assert.ok(rootPrivate.includes('<user-profile>\nPrivate root-only profile draft.\n</user-profile>'));
+        assert.equal(workerPrivate.includes('<user-profile>\n'), false, 'actor:root profile must never leak to worker');
+        assert.equal(workerPrivate.includes('Private root-only profile draft.'), false);
+
+        // Unpin root-private profile, then seed older + newer shared profiles (case-insensitive / trimmed topic)
+        // plus one private root memory note (so worker has ONLY <user-profile> and 0 regular <memory> notes).
+        await client.request({ op: 'note.unpin', noteId: 'n-profile-private', actorId: 'root' });
+        await client.request({
+          op: 'note.create',
+          note: {
+            id: 'n-root-secret',
+            actorId: 'root',
+            content: 'Root private coordination note.',
+            systemPin: true,
+            scope: 'actor:root',
+            topic: 'RootPrivateRule',
+          },
+        });
+        await client.request({
+          op: 'note.create',
+          note: {
+            id: 'n-profile-old',
+            actorId: 'root',
+            content: 'Older superseded profile snapshot.',
+            systemPin: true,
+            scope: JSON.stringify([{ roles: ['root', 'worker'] }]),
+            topic: 'User-Profile',
+          },
+        });
+        await client.request({
+          op: 'note.create',
+          note: {
+            id: 'n-profile-new',
+            actorId: 'root',
+            content: [
+              '# User-Profile',
+              'The Owner designs and daily-drives the workbench, caring about smooth cold start and clear debugging traces ([[input42]]).',
+              'Sources: [[note1]], [[input42]]',
+              '来源：[[message99]]',
+            ].join('\n'),
+            systemPin: true,
+            scope: JSON.stringify([{ roles: ['root', 'worker'] }]),
+            topic: '  user-profile  ',
+          },
+        });
+
+        let rootTrace: TraceMemories | undefined;
+        let workerTrace: TraceMemories | undefined;
+        const rootShared = buildSystemPrompt({
+          actor: rootActor,
+          model: 'gemini-4-neon',
+          store,
+          runtimeMode: 'agy-cli',
+          onMemories: (m) => { rootTrace = m; },
+        });
+        const workerOnlyProfile = buildSystemPrompt({
+          actor: workerActor,
+          model: 'gemini-4-neon',
+          store,
+          runtimeMode: 'agy-cli',
+          onMemories: (m) => { workerTrace = m; },
+        });
+
+        const expectedProfileBlock =
+          '<user-profile>\nThe Owner designs and daily-drives the workbench, caring about smooth cold start and clear debugging traces.\n</user-profile>';
+        const rootProfileMatch = rootShared.match(/<user-profile>\n[\s\S]*?\n<\/user-profile>/);
+        assert.equal(rootProfileMatch?.[0], expectedProfileBlock, 'root must render latest user-profile with stripped heading and provenance');
+        assert.ok(workerOnlyProfile.includes(expectedProfileBlock), 'worker must render shared user-profile');
+        assert.equal(rootShared.includes('Older superseded profile snapshot.'), false, 'older duplicate user-profile must not appear in root prompt');
+        assert.equal(workerOnlyProfile.includes('Older superseded profile snapshot.'), false, 'older duplicate user-profile must not appear in worker prompt');
+        assert.equal(rootProfileMatch?.[0].includes('Sources:'), false);
+        assert.equal(rootProfileMatch?.[0].includes('来源：'), false);
+        assert.equal(rootProfileMatch?.[0].includes('[[input42]]'), false);
+        assert.equal(workerOnlyProfile.includes('</memory>'), false, 'worker with only user-profile and 0 regular memories must omit <memory>');
+        assert.equal(workerOnlyProfile.includes('Root private coordination note.'), false, 'actor:root memory must never leak to worker');
+        assert.ok(rootTrace?.excluded.some((e) => e.id === 'n-profile-old' && e.reason === 'superseded'));
+        assert.ok(workerTrace?.included.some((i) => i.id === 'n-profile-new'));
+
+        // 3. Add a shared regular <memory> note -> verify <user-profile> appears strictly before <memory>
+        // and does NOT duplicate inside <memory>.
+        await client.request({
+          op: 'note.create',
+          note: {
+            id: 'n-shared-rule',
+            actorId: 'root',
+            content: 'Always report verified test counts.',
+            systemPin: true,
+            scope: JSON.stringify([{ roles: ['root', 'worker'] }]),
+            topic: 'ReportingRule',
+          },
+        });
+
+        const rootBoth = buildSystemPrompt({ actor: rootActor, model: 'gemini-4-neon', store, runtimeMode: 'agy-cli' });
+        const workerBoth = buildSystemPrompt({ actor: workerActor, model: 'gemini-4-neon', store, runtimeMode: 'agy-cli' });
+        for (const [label, prompt] of [['root', rootBoth], ['worker', workerBoth]] as const) {
+          const profileIdx = prompt.indexOf('<user-profile>\n');
+          const memIdx = prompt.indexOf('<memory>\n');
+          assert.ok(profileIdx > 0 && memIdx > profileIdx, `${label} must place <user-profile> immediately before <memory>`);
+          const memSection = prompt.slice(memIdx, prompt.indexOf('</memory>') + '</memory>'.length);
+          assert.equal(memSection.includes('n-profile-new'), false, `${label} <memory> must not duplicate user-profile`);
+          assert.equal(memSection.includes('n-profile-old'), false, `${label} <memory> must not leak superseded user-profile`);
+          assert.ok(memSection.includes('[n-shared-rule]'), `${label} <memory> must keep regular pinned rules`);
+        }
+
+        // 4. Verify +1h / +24h wall-clock byte-identity & FrozenSessionHead stability with <user-profile>.
+        const t0 = Date.UTC(2026, 11, 30, 8, 0, 0);
+        const p0 = withMockedWallClock(t0, () => buildSystemPrompt({ actor: workerActor, model: 'gemini-4-neon', store, runtimeMode: 'agy-cli' }));
+        const p1h = withMockedWallClock(t0 + 3_600_000, () => buildSystemPrompt({ actor: workerActor, model: 'gemini-4-neon', store, runtimeMode: 'agy-cli' }));
+        const p24h = withMockedWallClock(t0 + 86_400_000, () => buildSystemPrompt({ actor: workerActor, model: 'gemini-4-neon', store, runtimeMode: 'agy-cli' }));
+        assert.equal(p1h, p0, '<user-profile> prompt must stay byte-identical across +1h');
+        assert.equal(p24h, p0, '<user-profile> prompt must stay byte-identical across +24h');
+        const head = freezeSessionHead({ sessionId: 'sess-up', model: 'gemini-4-neon', system: p0, tools: [] });
+        const restored = resolveOrFreezeSessionHead({
+          actorId: 'worker-1',
+          fallbackSessionId: 'sess-up-fallback',
+          stored: toPersistedFrozenHead(head, null),
+          model: 'gemini-4-neon',
+          system: p24h,
+          tools: [],
+        });
+        assert.equal(restored.restored, true);
+        assert.equal(restored.head.spec.prefixHash, head.spec.prefixHash);
+
+        // 5. Verify <= 2,000-token hard cap with CJK + emoji surrogates, truncation telemetry,
+        // pinnedNotesHash invalidation, and independence from <memory>'s 16k-char budget.
+        const hashBefore = prepareApiSystemPrompt({ actor: workerActor, model: 'gemini-4-neon', store }).pinnedNotesHash;
+        const hugeProfile = Array.from({ length: 160 }, (_, idx) =>
+          `段落${idx + 1}：用户在真实工作流里关注上下文准确性与调试轨迹🍃。`,
+        ).join('\n');
+        assert.ok(estimateTokens(hugeProfile) > DEFAULT_MAX_USER_PROFILE_TOKENS, 'fixture must exceed 2,000 tokens');
+        await client.request({
+          op: 'note.create',
+          note: {
+            id: 'n-profile-huge',
+            actorId: 'root',
+            content: hugeProfile,
+            systemPin: true,
+            scope: JSON.stringify([{ roles: ['root', 'worker'] }]),
+            topic: 'user-profile',
+          },
+        });
+        const hashAfter = prepareApiSystemPrompt({ actor: workerActor, model: 'gemini-4-neon', store }).pinnedNotesHash;
+        assert.notEqual(hashAfter, hashBefore, 'pinnedNotesHash must change when user-profile updates');
+
+        const truncations: PromptTruncationInfo[] = [];
+        const cappedPrompt = buildSystemPrompt({
+          actor: workerActor,
+          model: 'gemini-4-neon',
+          store,
+          runtimeMode: 'agy-cli',
+          maxMemoryChars: 200,
+          onTruncation: (info) => truncations.push(info),
+        });
+        const match = cappedPrompt.match(/<user-profile>\n[\s\S]*?\n<\/user-profile>/);
+        assert.ok(match, 'truncated <user-profile> block must be present');
+        const profileBlock = match[0];
+        assert.ok(
+          estimateTokens(profileBlock) <= DEFAULT_MAX_USER_PROFILE_TOKENS,
+          `expected <= ${DEFAULT_MAX_USER_PROFILE_TOKENS} tokens, got ${estimateTokens(profileBlock)}`,
+        );
+        assert.equal(profileBlock.isWellFormed(), true, 'truncated UTF-8/UTF-16 profile must remain well-formed');
+        assert.equal(profileBlock.includes('\uFFFD'), false);
+        assert.ok(profileBlock.includes('user-profile truncated to <= 2000 tokens; inspect via `ctx show n-profile-huge`'));
+        assert.ok(truncations.some((t) => t.sources?.includes('user_profile') && t.rawBytes > t.keptBytes));
+        // Even with tight maxMemoryChars=200, the regular <memory> note must NOT be evicted by the 2k-token profile!
+        assert.ok(cappedPrompt.includes('[n-shared-rule]'), '<user-profile> budget must not eat into <memory> char budget');
+      } finally {
+        store.close();
+      }
     } finally {
       await client.close();
       await server.close();

@@ -9,7 +9,7 @@ interface Pin {
 export interface TraceMemories {
   block: string | null;
   included: Array<Pin & { chars: number; sourceIds: string[]; content: string; original?: string }>;
-  excluded: Array<Pin & { reason: 'scope_mismatch' | 'char_budget' | 'count_limit' }>;
+  excluded: Array<Pin & { reason: 'scope_mismatch' | 'char_budget' | 'count_limit' | 'superseded' }>;
 }
 
 export interface TraceEmbed {

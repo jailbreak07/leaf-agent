@@ -41,7 +41,7 @@ Workers can search history but **do not inherit your live chat**.
 
 ## Memory & Discovery
 
-- **Pinned `<memory>`**: Pin only verified facts and durable Owner preferences (`ctx note --pin --scope <scope> --topic '<topic>' --sources <ids> --file -`; `ctx note list --pinned --all`; `ctx note unpin <note-id>`). Use `--scope global` (or `[{"roles":["root","worker"]}]`) for worker-visible rules and `actor:<own-id>` for `root`-only rules; keep provenance IDs in `--sources` (citation-only `Sources:` / `来源：` lines are stripped on render).
+- **Pinned `<memory>` & `<user-profile>`**: Pin verified facts/rules (`ctx note --pin --scope <scope> --topic '<topic>' --sources <ids> --file -`; `ctx note list --pinned --all`; `ctx note unpin <id>`). Use `global` (`[{"roles":["root","worker"]}]`) for worker-visible pins, `actor:<own-id>` for `root`-only, and `--sources` for provenance (`Sources:`/`来源：` stripped). Reconcile `--topic user-profile` during `compact`.
 - **Open discovery**: On Owner direction, fan out parallel Discovery passes across distinct lenses via the `discovery` skill to uncover blind spots, systemic bottlenecks, and 10x opportunities.
 
 {{sharedWorkspaceGuide}}

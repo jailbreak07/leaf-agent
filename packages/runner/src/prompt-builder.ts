@@ -6,7 +6,24 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildActorScopes, DEFAULT_PINNED_NOTE_LIMIT, type TraceMemories } from '../../store/src/index.ts';
+import {
+  buildActorScopes,
+  DEFAULT_MAX_USER_PROFILE_TOKENS,
+  DEFAULT_PINNED_NOTE_LIMIT,
+  formatUserProfileBlock,
+  isUserProfileTopic,
+  partitionUserProfilePins,
+  renderMemoryBodyForPrompt,
+  USER_PROFILE_TOPIC,
+  type TraceMemories,
+} from '../../store/src/index.ts';
+export {
+  DEFAULT_MAX_USER_PROFILE_TOKENS,
+  formatUserProfileBlock,
+  isUserProfileTopic,
+  renderMemoryBodyForPrompt,
+  USER_PROFILE_TOPIC,
+};
 import {
   PolicyStore,
   desktopRootCliModel,
@@ -60,7 +77,7 @@ export interface BuildSystemPromptOptions {
   deliverablesDirs?: readonly string[] | null;
   isDream?: boolean;
   skillsDirs?: readonly string[]; coreConfigPath?: string;
-  maxMemories?: number; maxMemoryChars?: number;
+  maxMemories?: number; maxMemoryChars?: number; maxUserProfileTokens?: number;
   onTruncation?: (info: PromptTruncationInfo) => void;
   onMemories?: (memories: TraceMemories) => void;
 }
@@ -383,89 +400,6 @@ function loadStoreContext(
   } catch { return { memories: [], topology, excluded }; }
 }
 
-const PROVENANCE_ID_DETECT_RE = /(?:\[\[(?:input|message|note|tool)\d+\]\]|(?<![\w/\-.~])(?:input|message|note|tool)\d+(?![\w/\-.]))/i;
-const PROVENANCE_TOKEN_RE = /(?:(?:更新|见|据|详见|via|per|see|from)\s+)?(?:\[\[(?:input|message|note|tool)\d+\]\]|(?<![\w/\-.~])(?:input|message|note|tool)\d+(?![\w/\-.]))(?=\s*(?:$|[，,、;；:：/／&+·]|(?:and|or)\b|[与和及以及](?:\s|$)|\[\[(?:input|message|note|tool)\d+\]\]|(?:input|message|note|tool)\d+\b))/gi;
-const ONLY_CONNECTORS_RE = /^(?:[\s，,、;；:：/／&+·]|and\b|or\b|[与和及以及])*$/i;
-const SOURCE_LABEL_RE = /^\s*(?:来源|Sources?)\s*[：:]/i;
-const SOURCE_REFERENCE_RE = new RegExp(
-  String.raw`(?:(?:上一版|旧链|更新|详见|见|据|via|per|see|from)\s*)?${PROVENANCE_ID_DETECT_RE.source}`,
-  'gi',
-);
-
-function isProvenanceLine(line: string): boolean {
-  const label = SOURCE_LABEL_RE.exec(line);
-  if (!label) return false;
-  // A sourcing rule can cite history too. Only discard lists made entirely of
-  // references, legacy attribution labels and separators.
-  const body = line.slice(label[0].length).trimEnd().replace(/[。.]$/, '').replace(/[()（）]/g, ' ');
-  const remainder = body.replace(SOURCE_REFERENCE_RE, '');
-  return remainder !== body && ONLY_CONNECTORS_RE.test(remainder);
-}
-
-function stripParentheticalProvenance(leadingSpace: string, open: string, inner: string, close: string): string {
-  if (!PROVENANCE_ID_DETECT_RE.test(inner)) return `${leadingSpace}${open}${inner}${close}`;
-  const stripped = inner.replace(PROVENANCE_TOKEN_RE, '');
-  if (stripped === inner) return `${leadingSpace}${open}${inner}${close}`;
-  if (ONLY_CONNECTORS_RE.test(stripped)) return '';
-  const tidied = stripped
-    .replace(/([，,、;；])(?:\s*[，,、;；])+/g, '$1')
-    .replace(/^[\s，,、;；]+/, '')
-    .replace(/[\s，,、;；]+$/, '')
-    .replace(/[ \t]{2,}/g, ' ')
-    .trim();
-  if (!tidied || ONLY_CONNECTORS_RE.test(tidied)) return '';
-  return `${leadingSpace}${open}${tidied}${close}`;
-}
-
-/**
- * Pure view-layer 4-step reversible progressive disclosure renderer for memory bodies.
- * Leaves underlying DB content untouched; strips non-substantive provenance clutter while
- * preserving code literals, issue IDs ([[I...]]), file paths, URLs, dates, and mixed prose.
- */
-export function renderMemoryBodyForPrompt(rawContent: string, topic?: string): string {
-  if (!rawContent) return '';
-
-  // Step 1: Protect fenced code blocks and inline code spans so code literals are never altered.
-  const protectedSpans: string[] = [];
-  const protect = (match: string): string => {
-    const idx = protectedSpans.length;
-    protectedSpans.push(match);
-    return `\uE000CODE_${idx}\uE001`;
-  };
-  let text = rawContent
-    .replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, protect)
-    .replace(/``[\s\S]*?``|`[^`\n]+`/g, protect);
-
-  // Step 2: Strip standalone provenance lines (来源：/Sources:) and duplicate leading topic title line.
-  const normalizedTopic = topic?.trim().replace(/^#+\s*/, '') ?? '';
-  const lines = text.split(/\r?\n/);
-  let removedTopicLine = false;
-  const keptLines: string[] = [];
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!removedTopicLine && normalizedTopic && trimmed.length > 0) {
-      removedTopicLine = true;
-      if (trimmed.replace(/^#+\s*/, '') === normalizedTopic) continue;
-    }
-    if (isProvenanceLine(line)) continue;
-    keptLines.push(line);
-  }
-  text = keptLines.join('\n');
-
-  // Step 3: Strip parenthetical non-substantive provenance modifiers (Chinese & ASCII parens).
-  text = text.replace(/([ \t]*)（([^（）]*)）|([ \t]*)\(([^()]*)\)/g, (_m, sp1, cnInner, sp2, enInner) => {
-    if (cnInner !== undefined) return stripParentheticalProvenance(sp1 ?? '', '（', cnInner, '）');
-    return stripParentheticalProvenance(sp2 ?? '', '(', enInner ?? '', ')');
-  });
-
-  // Step 4: Normalize excess blank lines and restore protected code blocks/spans.
-  text = text
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-  return text.replace(/\uE000CODE_(\d+)\uE001/g, (_m, idx) => protectedSpans[Number(idx)] ?? '');
-}
-
 function formatMemoryBlock(
   memories: readonly MemoryPromptEntry[],
   maxNotes: number,
@@ -546,22 +480,34 @@ function resolveWorkerPromptDeliverablesDirs(opts: BuildSystemPromptOptions): st
   return resolveActorIssueDeliverablesDirs({ actor, store, env, isDreamWorker: Boolean(opts.isDream) });
 }
 
+interface PreparedPromptMemories {
+  userProfileBlock: string | null;
+  memoryBlock: string | null;
+  trace: TraceMemories;
+}
+
 // Take one scoped snapshot for both the API reuse check and a possible
 // rebuild across system-pinned notes.
 export function prepareApiSystemPrompt(opts: BuildSystemPromptOptions) {
   const context = loadStoreContext(opts.store, opts.actor);
-  const pins = context.memories;
+  const { userProfile, memoryNotes } = partitionUserProfilePins(context.memories);
   // Pins beyond the count budget affect the omission notice, not the rule text.
-  const newest = pins.slice(0, opts.maxMemories ?? DEFAULT_PINNED_NOTE_LIMIT);
+  const newest = memoryNotes.slice(0, opts.maxMemories ?? DEFAULT_PINNED_NOTE_LIMIT);
   const deliverablesDirs = resolveWorkerPromptDeliverablesDirs(opts);
-  let snapshot: TraceMemories | undefined;
-  const memories = (notify?: BuildSystemPromptOptions['onTruncation']) =>
+  let snapshot: PreparedPromptMemories | undefined;
+  const prepared = (notify?: BuildSystemPromptOptions['onTruncation']) =>
     snapshot ??= prepareMemories(opts, context, notify);
   return {
-    pinnedNotesHash: sha256Hex(JSON.stringify([pins.length, newest.map((m) => [m.id, m.scope, m.topic, m.content])])),
+    pinnedNotesHash: sha256Hex(
+      JSON.stringify([
+        userProfile ? [userProfile.id, userProfile.scope, userProfile.topic, userProfile.content] : null,
+        memoryNotes.length,
+        newest.map((m) => [m.id, m.scope, m.topic, m.content]),
+      ]),
+    ),
     deliverablesDirs,
-    memories: () => memories(),
-    build: () => renderSystemPrompt(opts, context, memories(opts.onTruncation)),
+    memories: () => prepared().trace,
+    build: () => renderSystemPrompt(opts, context, prepared(opts.onTruncation)),
   };
 }
 
@@ -574,18 +520,58 @@ function prepareMemories(
   opts: BuildSystemPromptOptions,
   { memories, excluded }: ReturnType<typeof loadStoreContext>,
   notify?: BuildSystemPromptOptions['onTruncation'],
-): TraceMemories {
+): PreparedPromptMemories {
   const trace: TraceMemories = { block: null, included: [], excluded: [...excluded] };
-  if (opts.actor.kind === 'root' || memories.length > 0) {
-    trace.block = formatMemoryBlock(memories, opts.maxMemories ?? DEFAULT_PINNED_NOTE_LIMIT, opts.maxMemoryChars ?? 16_000, trace, notify);
+  const { userProfile, supersededProfiles, memoryNotes } = partitionUserProfilePins(memories);
+  for (const older of supersededProfiles) {
+    trace.excluded.push({ id: older.id, scope: older.scope, topic: older.topic, reason: 'superseded' });
   }
-  return trace;
+  let userProfileBlock: string | null = null;
+  if (userProfile) {
+    const formatted = formatUserProfileBlock(userProfile, {
+      maxTokens: opts.maxUserProfileTokens ?? DEFAULT_MAX_USER_PROFILE_TOKENS,
+    });
+    if (formatted.block) {
+      userProfileBlock = formatted.block;
+      trace.included.push({
+        id: userProfile.id,
+        scope: userProfile.scope,
+        topic: userProfile.topic,
+        sourceIds: userProfile.sourceIds,
+        chars: formatted.body.length,
+        content: formatted.body,
+        ...(formatted.body === userProfile.content ? {} : { original: userProfile.content }),
+      });
+      if (formatted.truncated) {
+        notify?.({
+          truncated: true,
+          rawBytes: formatted.rawBytes,
+          keptBytes: formatted.keptBytes,
+          droppedEntries: 0,
+          sources: ['user_profile'],
+        });
+      }
+    }
+  }
+  let memoryBlock: string | null = null;
+  if (opts.actor.kind === 'root' || memoryNotes.length > 0) {
+    memoryBlock = formatMemoryBlock(
+      memoryNotes,
+      opts.maxMemories ?? DEFAULT_PINNED_NOTE_LIMIT,
+      opts.maxMemoryChars ?? 16_000,
+      trace,
+      notify,
+    );
+  }
+  const combined = [userProfileBlock, memoryBlock].filter((b): b is string => Boolean(b));
+  trace.block = combined.length > 0 ? combined.join('\n\n') : null;
+  return { userProfileBlock, memoryBlock, trace };
 }
 
 function renderSystemPrompt(
   opts: BuildSystemPromptOptions,
   { topology }: ReturnType<typeof loadStoreContext>,
-  memories: TraceMemories,
+  prepared: PreparedPromptMemories,
 ): string {
   const { actor, model, store, env = process.env } = opts;
   const isCoordinator = actor.kind === 'root';
@@ -634,11 +620,11 @@ function renderSystemPrompt(
         : []),
   ];
 
-  opts.onMemories?.(memories);
-  const memoryBlock = memories.block;
+  opts.onMemories?.(prepared.trace);
   const tailBlocks = [
     idLines.join('\n'),
-    ...(memoryBlock ? [memoryBlock] : []),
+    ...(prepared.userProfileBlock ? [prepared.userProfileBlock] : []),
+    ...(prepared.memoryBlock ? [prepared.memoryBlock] : []),
     ...(skills.length > 0 ? [formatSkillsBlock(skills)] : []),
   ].join('\n\n');
 
