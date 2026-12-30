@@ -107,12 +107,25 @@ describe("Polyglot Python and Rust worktree dependency materialization", () => {
 		const sourceVenv = path.join(repoDir, "venv");
 		await fsp.mkdir(path.join(sourceVenv, "bin"), { recursive: true });
 		await fsp.mkdir(path.join(sourceVenv, "lib/python3.12/site-packages"), { recursive: true });
+		await fsp.mkdir(path.join(sourceVenv, "lib64/python3.12/site-packages/demo.dist-info"), { recursive: true });
+		await fsp.mkdir(path.join(sourceVenv, "Lib/site-packages"), { recursive: true });
 		await fsp.writeFile(path.join(sourceVenv, "bin/pytest"), `#!${sourceVenv}/bin/python\nprint('ok')\n`);
 		await fsp.writeFile(path.join(sourceVenv, "bin/activate"), `VIRTUAL_ENV='${sourceVenv}'\n`);
 		await fsp.writeFile(
 			path.join(sourceVenv, "lib/python3.12/site-packages/__editable___rewrite_fixture.pth"),
 			`${repoDir}/src\n`,
 		);
+		await fsp.writeFile(
+			path.join(sourceVenv, "lib64/python3.12/site-packages/__editable___rewrite_fixture_finder.py"),
+			`MAPPING = {'rewrite_fixture': '${repoDir}/src/rewrite_fixture'}\n`,
+		);
+		await fsp.writeFile(path.join(sourceVenv, "lib64/python3.12/site-packages/easy-install.pth"), `${repoDir}/src\n`);
+		await fsp.writeFile(path.join(sourceVenv, "lib64/python3.12/site-packages/rewrite_fixture.egg-link"), `${repoDir}\n`);
+		await fsp.writeFile(
+			path.join(sourceVenv, "lib64/python3.12/site-packages/demo.dist-info/direct_url.json"),
+			`{"url":"file://${repoDir}"}\n`,
+		);
+		await fsp.writeFile(path.join(sourceVenv, "Lib/site-packages/windows-style.pth"), `${repoDir}/src\n`);
 		await execFile("git", ["-C", repoDir, "worktree", "add", "--detach", wtDir]);
 
 		const report = await materializeWorktreeDependencies({
@@ -124,6 +137,52 @@ describe("Polyglot Python and Rust worktree dependency materialization", () => {
 		assert.equal(await fsp.readFile(path.join(wtDir, "venv/bin/pytest"), "utf8"), `#!${path.join(wtDir, "venv")}/bin/python\nprint('ok')\n`);
 		assert.equal(await fsp.readFile(path.join(wtDir, "venv/bin/activate"), "utf8"), `VIRTUAL_ENV='${path.join(wtDir, "venv")}'\n`);
 		assert.equal(await fsp.readFile(path.join(wtDir, "venv/lib/python3.12/site-packages/__editable___rewrite_fixture.pth"), "utf8"), `${path.join(wtDir, "src")}\n`);
+		assert.match(await fsp.readFile(path.join(wtDir, "venv/lib64/python3.12/site-packages/__editable___rewrite_fixture_finder.py"), "utf8"), new RegExp(path.join(wtDir, "src/rewrite_fixture").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+		assert.equal(await fsp.readFile(path.join(wtDir, "venv/lib64/python3.12/site-packages/easy-install.pth"), "utf8"), `${path.join(wtDir, "src")}\n`);
+		assert.equal(await fsp.readFile(path.join(wtDir, "venv/lib64/python3.12/site-packages/rewrite_fixture.egg-link"), "utf8"), `${wtDir}\n`);
+		assert.equal(await fsp.readFile(path.join(wtDir, "venv/lib64/python3.12/site-packages/demo.dist-info/direct_url.json"), "utf8"), `{"url":"file://${wtDir}"}\n`);
+		assert.equal(await fsp.readFile(path.join(wtDir, "venv/Lib/site-packages/windows-style.pth"), "utf8"), `${path.join(wtDir, "src")}\n`);
+	});
+
+	it("materializes pnpm metadata, ORM output, and nested package links on non-CoW filesystems", async (t) => {
+		const tmp = await makeTempDir("leaf-wt-pnpm-shallow-");
+		t.after(() => fsp.rm(tmp, { recursive: true, force: true }));
+		const repoDir = path.join(tmp, "repo");
+		const wtDir = path.join(tmp, "worktree");
+		await initGitRepo(repoDir, {
+			files: {
+				".gitignore": "node_modules/\napps/web/node_modules/\n",
+				"package.json": "{}\n",
+				"package-lock.json": "{}\n",
+				"apps/web/package-lock.json": "{}\n",
+			},
+		});
+		const pnpmPkg = path.join(repoDir, "node_modules/.pnpm/demo@1/node_modules/demo");
+		await fsp.mkdir(pnpmPkg, { recursive: true });
+		await fsp.writeFile(path.join(pnpmPkg, "index.js"), "module.exports = 'worktree';\n");
+		await fsp.mkdir(path.join(repoDir, "node_modules/.prisma/client"), { recursive: true });
+		await fsp.writeFile(path.join(repoDir, "node_modules/.prisma/client/index.js"), "generated\n");
+		await fsp.mkdir(path.join(repoDir, "node_modules/.vite"), { recursive: true });
+		await fsp.writeFile(path.join(repoDir, "node_modules/.vite/manifest.json"), "{}\n");
+		await fsp.writeFile(path.join(repoDir, "node_modules/.modules.yaml"), "lockfileVersion: 9\n");
+		await fsp.symlink(".pnpm/demo@1/node_modules/demo", path.join(repoDir, "node_modules/demo"));
+		await fsp.mkdir(path.join(repoDir, "node_modules/.bin"), { recursive: true });
+		await fsp.symlink("../.pnpm/demo@1/node_modules/demo/index.js", path.join(repoDir, "node_modules/.bin/demo"));
+		await fsp.mkdir(path.join(repoDir, "apps/web/node_modules/.bin"), { recursive: true });
+		await fsp.symlink("../../../../node_modules/.pnpm/demo@1/node_modules/demo/index.js", path.join(repoDir, "apps/web/node_modules/.bin/demo"));
+		await execFile("git", ["-C", repoDir, "worktree", "add", "--detach", wtDir]);
+
+		const report = await materializeWorktreeDependencies({
+			sourceDir: repoDir,
+			worktreeDir: wtDir,
+			probeCow: async () => ({ supported: false, kind: "none", sameDevice: true }),
+		});
+		assert.equal(report.nodeModulesStrategy, "shallow");
+		assert.equal(await fsp.readFile(path.join(wtDir, "node_modules/.modules.yaml"), "utf8"), "lockfileVersion: 9\n");
+		assert.equal(await fsp.readFile(path.join(wtDir, "node_modules/.prisma/client/index.js"), "utf8"), "generated\n");
+		assert.equal(await fsp.readFile(path.join(wtDir, "node_modules/.vite/manifest.json"), "utf8"), "{}\n");
+		assert.equal(await fsp.realpath(path.join(wtDir, "apps/web/node_modules/.bin/demo")), path.join(wtDir, "node_modules/.pnpm/demo@1/node_modules/demo/index.js"));
+		assert.equal(await fsp.realpath(path.join(wtDir, "node_modules/.bin/demo")), path.join(wtDir, "node_modules/.pnpm/demo@1/node_modules/demo/index.js"));
 	});
 
 	it("recognizes JS, Python, and Rust lockfiles, manifests, and offline install hints", async (t) => {

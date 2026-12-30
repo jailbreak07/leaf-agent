@@ -969,56 +969,56 @@ async function localizeLink(
 	const rel = path.join(dirName, relInDir);
 	const srcLink = path.join(source, rel);
 	const dstLink = path.join(target, rel);
-	if (!(await statEntry(path.dirname(dstLink)))?.isDirectory() || (await statEntry(dstLink))) return;
+	if (!(await statEntry(path.dirname(dstLink)))?.isDirectory()) return;
+	const discard = async () => { await fsp.unlink(dstLink).catch(() => {}); };
 
 	const isVenv = path.basename(dirName) === ".venv" || path.basename(dirName) === "venv";
 	let cursor = srcLink;
 	let resolvedChain = false;
 	for (let hop = 0; hop < 40; hop += 1) {
 		const st = await statEntry(cursor);
-		if (!st) return;
+		if (!st) { await discard(); return; }
 		if (!st.isSymbolicLink()) {
 			resolvedChain = true;
 			break;
 		}
 		const rawTarget = await fsp.readlink(cursor).catch(() => null);
-		if (!rawTarget) return;
+		if (!rawTarget) { await discard(); return; }
 		const nextPath = path.resolve(path.dirname(cursor), rawTarget);
-		if (isVenv && isSensitiveSymlinkHop(nextPath, source)) return;
+		if (isVenv && isSensitiveSymlinkHop(nextPath, source)) { await discard(); return; }
 		cursor = nextPath;
 	}
-	if (!resolvedChain) return;
+	if (!resolvedChain) { await discard(); return; }
 
 	const original = await fsp.realpath(srcLink).catch(() => null);
-	if (!original) return;
+	if (!original) { await discard(); return; }
 	const relative = path.relative(source, original);
 	if (isContainedRelativePath(relative)) {
-		if (isVenv && isSensitiveSymlinkHop(original, source)) return;
+		if (isVenv && isSensitiveSymlinkHop(original, source)) { await discard(); return; }
 		const candidate = path.join(target, relative);
-		let local = await fsp.realpath(candidate).catch(() => null);
-		if (!local) return;
-		if (!isContainedRelativePath(path.relative(target, local))) {
-			// A .bin entry or package-manager alias can point through a shared package.
-			// Require the identical source target and link via the local install.
-			if (path.basename(dirName) !== "node_modules" || local !== original ||
-				!isContainedRelativePath(path.relative(path.join(source, dirName), original))) return;
-			local = candidate;
-		}
-		if (process.platform === "win32" && (await fsp.stat(local)).isDirectory()) {
-			await fsp.symlink(local, dstLink, "junction");
+		// The staging tree may contain a symlink at this path already. Remove that
+		// staging link before checking the local target, otherwise `realpath` would
+		// resolve through the source checkout and make us silently keep an external
+		// link. The candidate itself must be inside the worktree and must already be
+		// published by an earlier package root.
+		const candidateStat = await statEntry(candidate);
+		if (!candidateStat || !isContainedRelativePath(path.relative(target, candidate))) { await discard(); return; }
+		if (await statEntry(dstLink)) await fsp.unlink(dstLink).catch(() => {});
+		if (process.platform === "win32" && (await fsp.stat(candidate)).isDirectory()) {
+			await fsp.symlink(candidate, dstLink, "junction");
 		} else {
-			await fsp.symlink(path.relative(path.dirname(dstLink), local) || ".", dstLink);
+			await fsp.symlink(path.relative(path.dirname(dstLink), candidate) || ".", dstLink);
 		}
 		return;
 	}
 
-	if (!isVenv) return;
+	if (!isVenv) { await discard(); return; }
 	const relFromTarget = path.relative(target, original);
-	if (relFromTarget === "" || isContainedRelativePath(relFromTarget)) return;
-	if (!isAllowedExternalVenvLinkLocation(relInDir)) return;
-	if (isSensitiveExternalSymlinkTarget(original)) return;
+	if (relFromTarget === "" || isContainedRelativePath(relFromTarget)) { await discard(); return; }
+	if (!isAllowedExternalVenvLinkLocation(relInDir)) { await discard(); return; }
+	if (isSensitiveExternalSymlinkTarget(original)) { await discard(); return; }
 	const origStat = await fsp.stat(original).catch(() => null);
-	if (!origStat || !origStat.isFile()) return;
+	if (!origStat || !origStat.isFile()) { await discard(); return; }
 	try {
 		await fsp.symlink(original, dstLink);
 	} catch (err) {
@@ -1124,17 +1124,43 @@ async function rewriteVirtualEnvPaths(
 		}
 	}
 
-	const sitePackagesRoot = path.join(stagedVenv, "lib");
-	let pythonDirs: fs.Dirent[];
-	try { pythonDirs = await fsp.readdir(sitePackagesRoot, { withFileTypes: true }); } catch { return; }
-	for (const pythonDir of pythonDirs) {
-		if (!pythonDir.isDirectory() || !/^python\d+(?:\.\d+)*$/i.test(pythonDir.name)) continue;
-		const sitePackages = path.join(sitePackagesRoot, pythonDir.name, "site-packages");
-		let entries: fs.Dirent[];
-		try { entries = await fsp.readdir(sitePackages, { withFileTypes: true }); } catch { continue; }
-		for (const entry of entries) {
-			if (entry.isFile() && entry.name.startsWith("__editable__") && entry.name.endsWith(".pth")) {
-				await rewriteFile(path.join(sitePackages, entry.name), false);
+	// PEP 660 has both a one-line .pth shim and a generated finder module. Older
+	// setuptools/pip uses ordinary .pth or .egg-link files, while direct_url.json
+	// records the editable source in dist-info metadata. Scan all layouts emitted
+	// by POSIX and Windows virtualenvs, including a real (non-symlink) lib64 tree.
+	for (const libName of ["lib", "lib64", "Lib"]) {
+		const siteRoot = path.join(stagedVenv, libName);
+		let pythonDirs: fs.Dirent[];
+		try { pythonDirs = await fsp.readdir(siteRoot, { withFileTypes: true }); } catch { continue; }
+		const sitePackagesDirs: string[] = [];
+		const directSitePackages = path.join(siteRoot, "site-packages");
+		const directStat = await statEntry(directSitePackages);
+		if (directStat?.isDirectory() && !directStat.isSymbolicLink()) sitePackagesDirs.push(directSitePackages);
+		for (const pythonDir of pythonDirs) {
+			if (pythonDir.isSymbolicLink() || !pythonDir.isDirectory() ||
+				!/^python\d+(?:\.\d+)*$/i.test(pythonDir.name)) continue;
+			const sitePackages = path.join(siteRoot, pythonDir.name, "site-packages");
+			const siteStat = await statEntry(sitePackages);
+			if (siteStat?.isDirectory() && !siteStat.isSymbolicLink()) sitePackagesDirs.push(sitePackages);
+		}
+		for (const sitePackages of sitePackagesDirs) {
+			let entries: fs.Dirent[];
+			try { entries = await fsp.readdir(sitePackages, { withFileTypes: true }); } catch { continue; }
+			for (const entry of entries) {
+				if (entry.isSymbolicLink() || !entry.isFile()) continue;
+				const editableFinder = entry.name.startsWith("__editable__") && entry.name.endsWith("_finder.py");
+				const editableMetadata = entry.name.endsWith(".pth") || entry.name.endsWith(".egg-link") ||
+					entry.name === "direct_url.json" || entry.name.endsWith(".dist-info/direct_url.json");
+				if (editableFinder || editableMetadata) {
+					await rewriteFile(path.join(sitePackages, entry.name), false);
+				}
+			}
+			// `direct_url.json` is usually inside a *.dist-info directory, so scan one
+			// level deeper without following symlinks.
+			for (const entry of entries) {
+				if (entry.isSymbolicLink() || !entry.isDirectory() || !entry.name.endsWith(".dist-info")) continue;
+				const directUrl = path.join(sitePackages, entry.name, "direct_url.json");
+				await rewriteFile(directUrl, false);
 			}
 		}
 	}
@@ -1157,18 +1183,44 @@ async function stageNodeModules(
 ): Promise<void> {
 	await fsp.mkdir(staged);
 	const packages: string[] = [];
+	const copyTree = async (parent: string, rel = ""): Promise<void> => {
+		signal?.throwIfAborted();
+		const entries = await fsp.readdir(path.join(parent, rel), { withFileTypes: true });
+		for (const entry of entries) {
+			signal?.throwIfAborted();
+			const childRel = path.join(rel, entry.name);
+			const sourcePath = path.join(parent, childRel);
+			const targetPath = path.join(staged, childRel);
+			if (entry.isSymbolicLink()) {
+				links.push(childRel);
+				continue;
+			}
+			if (entry.isDirectory()) {
+				await fsp.mkdir(targetPath, { recursive: true });
+				await copyTree(parent, childRel);
+			} else if (entry.isFile()) {
+				await fsp.mkdir(path.dirname(targetPath), { recursive: true });
+				await fsp.copyFile(sourcePath, targetPath, fs.constants.COPYFILE_EXCL);
+			}
+		}
+	};
+	const copyHidden = new Set([".bin", ".pnpm", ".prisma", ".vite", ".modules.yaml"]);
 	const visit = async (entries: fs.Dirent[], parent = "") => {
 		for (const entry of entries) {
 			signal?.throwIfAborted();
 			const name = entry.name;
 			const rel = path.join(parent, name);
-			// Runtime caches and npm's hidden install-state file belong to this checkout.
-			if (name.startsWith(".") && name !== ".bin" && name !== ".pnpm") continue;
+			// Keep package-manager metadata and generated ORM/build directories local.
+			// Other caches are deliberately omitted to avoid copying arbitrary state.
+			if (name.startsWith(".") && !copyHidden.has(name)) continue;
 			if (entry.isSymbolicLink()) {
 				links.push(rel);
 			} else if (entry.isFile()) {
 				// Includes Windows command shims. Do not share writable files.
 				await fsp.copyFile(path.join(src, rel), path.join(staged, rel), fs.constants.COPYFILE_EXCL);
+			} else if (entry.isDirectory() && (name === ".bin" || name === ".pnpm" || name === ".prisma" || name === ".vite")) {
+				await fsp.mkdir(path.join(staged, rel), { recursive: true });
+				await copyTree(src, rel);
 			} else if (entry.isDirectory() && parent !== ".bin") {
 				if (!parent && (name === ".bin" || name.startsWith("@"))) {
 					const children = await fsp.readdir(path.join(src, rel), { withFileTypes: true });
