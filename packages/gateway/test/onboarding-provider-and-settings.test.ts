@@ -7,7 +7,7 @@ import path from 'node:path';
 import { after, afterEach, before, describe, it } from 'node:test';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import type { RegisteredNodeState, RuntimeCapability } from '../../node/src/index.ts';
-import { withFileLock } from '../../platform/src/index.ts';
+import { scrubLiveLeafEnv, withFileLock } from '../../platform/src/index.ts';
 import {
   createModelProvider,
   resolveApiProviderConfigFromEnv,
@@ -189,7 +189,7 @@ describe('S2: runtime settings propagation, __leaf_release_canary__ isolation, a
       socketPath,
       availableModels: ['gemini-4-neon', 'google/gemini-2.5-pro'],
       defaultModel: 'gemini-4-neon',
-      env: { ...process.env, GEMINI_API_KEY: 'AI' + 'za-test-i3564-s2' },
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: tmpDir, GEMINI_API_KEY: 'AI' + 'za-test-i3564-s2' },
       buildId: 'test-i3564-s2',
     });
     baseUrl = gw.address().url;
@@ -722,6 +722,7 @@ describe('Wave D3-2 P2-1: Gateway devin runtime-mode tables & node routing', () 
       socketPath,
       availableModels: ['gpt-6.3-astra', 'gpt-6.3-astra-max'],
       defaultModel: 'gpt-6.3-astra',
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: tmp },
       buildId: 'test-i3716-d32',
     });
     try {
@@ -1206,7 +1207,7 @@ describe('Track A: Gateway verify-provider Proxy, Real Suggested Workspace & Loo
           throw new Error('kernel write failed');
         },
       },
-      env: { ...process.env, HOME: fakeHome },
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), HOME: fakeHome, LEAF_DATA_DIR: path.join(tmpDir, 'data') },
     });
     await assert.rejects(
       () => syncActorsForRuntimeSettings(failSyncCtx, { workspaceDir: dirB }),
@@ -2187,6 +2188,7 @@ describe('Gateway /api/monitor/spend 3-way billing separation & dead dream.* set
       tracesDir,
       settingsPath: path.join(dir, 'settings.json'),
       socketPath: path.join(dir, 'missing.sock'),
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: dir },
       outbound: { log: () => {} },
     });
 
@@ -2285,6 +2287,7 @@ describe('Gateway /api/monitor/spend 3-way billing separation & dead dream.* set
       tracesDir,
       settingsPath: path.join(dir, 'settings.json'),
       socketPath: path.join(dir, 'missing.sock'),
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: dir },
       outbound: { log: () => {} },
     });
 
@@ -2474,11 +2477,13 @@ describe('Gateway onboarding does not inherit stale custom apiMode across endpoi
       port: 0,
       stateDbPath: dbPath,
       tracesDir,
+      settingsPath: path.join(path.dirname(dbPath), 'settings.json'),
       socketPath,
       providerKeysPath,
       fetchImpl,
       ssePollMs: 15,
       sseHeartbeatMs: 5000,
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: path.dirname(dbPath) },
     });
     const addr = await gateway.start();
 
@@ -2675,11 +2680,13 @@ describe('Gateway Owner Kanban/Issue creation, priority/title editing, and colum
       port: 0,
       stateDbPath: dbPath,
       tracesDir,
+      settingsPath: path.join(path.dirname(dbPath), 'settings.json'),
       socketPath,
       authPassphrase: 'owner-secret',
       editorToken: 'editor-secret',
       ssePollMs: 15,
       sseHeartbeatMs: 5000,
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: path.dirname(dbPath) },
     });
     const addr = await gateway.start();
     const ownerHeaders = { 'Content-Type': 'application/json', Authorization: 'Bearer owner-secret' };
@@ -3572,7 +3579,7 @@ describe('onboarding/status workspace directory safety parity with workspace-pat
       uploadsDir: path.join(dataDir, 'uploads'),
       socketPath,
       env: {
-        ...process.env,
+        ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']),
         HOME: forbiddenHome,
         LEAF_LAUNCH_CWD: forbiddenHome,
         LEAF_DATA_DIR: dataDir,
@@ -3612,7 +3619,7 @@ describe('onboarding/status workspace directory safety parity with workspace-pat
     const dataDir = path.join(tmpDir, 'eval-data');
     fs.mkdirSync(safeHome, { recursive: true });
     fs.mkdirSync(dataDir, { recursive: true });
-    const env = { ...process.env, HOME: safeHome, LEAF_DATA_DIR: dataDir };
+    const env = { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), HOME: safeHome, LEAF_DATA_DIR: dataDir };
 
     // 1. Valid non-existent directory -> valid=true, exists=false
     const missingWs = path.join(safeHome, 'LeafAgent');

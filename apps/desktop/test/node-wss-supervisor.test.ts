@@ -1223,6 +1223,9 @@ describe('DesktopNodeWssSupervisor workspace cleanup, TTL GC, wake reconnect & c
       });
       host = new DesktopSidecarHost({
         nodeId: 'desktop-local',
+        homeDir: tmpDir,
+        dataDir,
+        env: { HOME: tmpDir },
         online: false,
         wssClient: supervisor.wssClient,
         scanOptions: { skipLocalModels: true },

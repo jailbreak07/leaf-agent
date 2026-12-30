@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { KernelServer, openKernelDb, type KernelDb, type KernelServerOptions } from '../../../kernel/src/index.ts';
-import { resolveIpcEndpoint } from '../../../platform/src/index.ts';
+import { resolveIpcEndpoint, scrubLiveLeafEnv } from '../../../platform/src/index.ts';
 import { GatewayServer, type GatewayServerOptions } from '../../src/index.ts';
 import { makeTmpDir } from './tmp.ts';
 
@@ -76,11 +76,17 @@ export async function startGatewayStack(
     opts.seed(db, paths);
   }
 
+  const baseEnv: NodeJS.ProcessEnv = {
+    ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']),
+    LEAF_DATA_DIR: dir,
+  };
+
   const kernel = new KernelServer(db, {
     tracesDir,
     groupCommitMs: 1,
     walCheckpointIntervalMs: 0,
     idleSweepIntervalMs: 0,
+    env: baseEnv,
     ...opts.kernelOptions,
     socketPath,
   });
@@ -100,6 +106,7 @@ export async function startGatewayStack(
     ...(opts.createWorkDir ? { workFileRoots: [workDir] } : {}),
     consoleDistDir: null,
     autoDiscoverPlugins: false,
+    env: baseEnv,
     ...gatewayOptions,
   });
   const addr = await gateway.start();

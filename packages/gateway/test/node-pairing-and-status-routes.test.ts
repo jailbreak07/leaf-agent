@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 import { zstdCompressSync } from 'node:zlib';
 import { openKernelDb } from '../../kernel/src/index.ts';
 import type { RegisteredNodeState } from '../../node/src/index.ts';
-import { PolicyStore, resolveNodeDispatchPolicy } from '../../platform/src/index.ts';
+import { PolicyStore, resolveNodeDispatchPolicy, scrubLiveLeafEnv } from '../../platform/src/index.ts';
 import {
   buildRemainingConcurrencyMap,
   parseRoutingMetaFromInboxPayload,
@@ -50,17 +50,17 @@ async function setupNodeStack(
   const dir = opts.withDataDirEnv ? makeTmpDir('leaf-node-pair-') : undefined;
   const stack = await startGatewayStack({
     ...(dir ? { dir } : {}),
-    gatewayOptions: {
+    gatewayOptions: (paths) => ({
       authPassphrase: requireAuth ? (opts.passphrase ?? DEFAULT_PASSPHRASE) : null,
       requireAuth,
       ...(opts.nodeTokens ? { nodeTokens: opts.nodeTokens } : {}),
       ...(opts.nodeCasMaxBytes !== undefined ? { nodeCasMaxBytes: opts.nodeCasMaxBytes } : {}),
       ...(opts.env
-        ? { env: opts.env }
+        ? { env: { LEAF_DATA_DIR: paths.dir, ...opts.env } }
         : dir
-          ? { env: { ...process.env, LEAF_DATA_DIR: dir } }
+          ? { env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: dir } }
           : {}),
-    },
+    }),
   });
   return {
     ...stack,
@@ -223,7 +223,7 @@ describe('Node pairing, LeafSig WSS, revocation & /api/node/cas/:sha256', () => 
   it('GET /api/nodes exposes host appVersion/buildCommit alongside paired node appVersion/nodeSha', async (t) => {
     const stack = await setupNodeStack({
       env: {
-        ...process.env,
+        ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']),
         LEAF_APP_VERSION: '0.1.2',
         LEAF_DESKTOP_BUILD_SHA: '9796b76d',
       },
@@ -277,7 +277,11 @@ describe('Node pairing, LeafSig WSS, revocation & /api/node/cas/:sha256', () => 
 
   it('rejects single-use replay, expired codes, invalid PEM, and rate-limits /api/nodes/pair/exchange', async (t) => {
     const stack = await setupNodeStack({
-      env: { ...process.env, LEAF_PAIR_EXCHANGE_RATE_MAX: '8', LEAF_PAIR_EXCHANGE_RATE_WINDOW_MS: '60000' },
+      env: {
+        ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']),
+        LEAF_PAIR_EXCHANGE_RATE_MAX: '8',
+        LEAF_PAIR_EXCHANGE_RATE_WINDOW_MS: '60000',
+      },
     });
     t.after(stack.cleanup);
 
@@ -799,7 +803,7 @@ async function setupDispatchRoutingStack(opts: { requireAuth: boolean; passphras
     gatewayOptions: {
       authPassphrase: opts.requireAuth ? (opts.passphrase ?? 'host-owner-passphrase-1234') : null,
       requireAuth: opts.requireAuth,
-      env: { ...process.env, LEAF_DATA_DIR: dir },
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: dir },
     },
   });
   return {
@@ -1352,7 +1356,7 @@ describe('R63 #1: Node dispatch pairing auto-enable and preferredNodeId/required
         host: '0.0.0.0',
         requireAuth: true,
         authPassphrase: passphrase,
-        env: { ...process.env, LEAF_DATA_DIR: dir, LEAF_AUTH_PASSPHRASE: passphrase },
+        env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: dir, LEAF_AUTH_PASSPHRASE: passphrase },
       },
     });
     t.after(async () => {
@@ -1575,7 +1579,7 @@ describe('R63 #1: Node dispatch pairing auto-enable and preferredNodeId/required
   it('caps pairing receipt map at 64 entries across both pair/start and unmatched fallback pair/exchange redemptions', async (t) => {
     const stack = await setupNodeStack({
       requireAuth: false,
-      env: { ...process.env, LEAF_PAIR_EXCHANGE_RATE_MAX: '200' },
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_PAIR_EXCHANGE_RATE_MAX: '200' },
     });
     t.after(stack.cleanup);
 

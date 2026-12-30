@@ -11,7 +11,7 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadLeafUpConfig } from '../../../packages/cli/src/config.ts';
 import { startLocalInlineStack } from '../../../packages/cli/src/local-inline.ts';
-import { probeKernelSocket } from '../../../packages/platform/src/index.ts';
+import { probeKernelSocket, scrubLiveLeafEnv } from '../../../packages/platform/src/index.ts';
 import { KernelClient } from '../../../packages/kernel/src/index.ts';
 import {
   DesktopIpcClient,
@@ -337,7 +337,7 @@ describe('Desktop update-drain handoff settling, Linux/macOS drain watchers, and
     fs.mkdirSync(sidecarDir, { recursive: true });
 
     const env: NodeJS.ProcessEnv = {
-      ...process.env,
+      ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']),
       HOME: homeDir,
       USERPROFILE: homeDir,
       LEAF_DATA_DIR: dataDir,
@@ -352,7 +352,6 @@ describe('Desktop update-drain handoff settling, Linux/macOS drain watchers, and
       LEAF_RUNNER_POLL_MS: '25',
       LEAF_SKIP_CLI_AUTH_PROBE: '1',
     };
-    delete env.LEAF_CTX_PROXY_SOCK;
 
     const config = loadLeafUpConfig(
       { mode: 'local', processModel: 'inline', dataDir, gatewayPort: 0, runnerCount: 1, runnerPollMs: 25 },

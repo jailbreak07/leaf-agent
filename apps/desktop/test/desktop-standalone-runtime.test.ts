@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
-import { ensureShortPrivateSocketDir } from '../../../packages/platform/src/index.ts';
+import { ensureShortPrivateSocketDir, scrubLiveLeafEnv } from '../../../packages/platform/src/index.ts';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -254,18 +254,14 @@ describe('Desktop standalone runtime: pure-local leaf up bundle, Rust launcher i
 
       writeCrossPlatformClaudeStub(homeDir);
 
-      const childEnv: NodeJS.ProcessEnv = { ...process.env };
-      childEnv.LEAF_STATE_DB = path.join(dataDir, 'state.db');
-      childEnv.LEAF_TRACES_DIR = path.join(dataDir, 'traces');
-      childEnv.LEAF_KERNEL_SOCK = path.join(dataDir, 'kernel.sock');
-      childEnv.LEAF_KERNEL_SOCKET = childEnv.LEAF_KERNEL_SOCK;
-      delete childEnv.LEAF_CTX_PROXY_SOCK;
-      delete childEnv.LEAF_GATEWAY_PORT;
-      delete childEnv.LEAF_GATEWAY_HOST;
-      delete childEnv.LEAF_GATEWAY_URL;
-      delete childEnv.LEAF_AUTH_PASSPHRASE;
-      delete childEnv.LEAF_EDITOR_TOKEN;
-      delete childEnv.LEAF_REQUIRE_AUTH;
+      const childEnv: NodeJS.ProcessEnv = {
+        ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']),
+        LEAF_DATA_DIR: dataDir,
+        LEAF_STATE_DB: path.join(dataDir, 'state.db'),
+        LEAF_TRACES_DIR: path.join(dataDir, 'traces'),
+        LEAF_KERNEL_SOCK: path.join(dataDir, 'kernel.sock'),
+        LEAF_KERNEL_SOCKET: path.join(dataDir, 'kernel.sock'),
+      };
 
       const profileBin = path.join(tmpRoot, 'profile-bin');
       if (process.platform !== 'win32') {

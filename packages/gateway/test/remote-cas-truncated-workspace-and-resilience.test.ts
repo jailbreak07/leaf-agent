@@ -799,7 +799,12 @@ describe("Remote-CAS writeback branch guard, capability revocation failover, and
       db.prepare(`INSERT INTO actors (id,kind,name,status,model,read_only,work_dir,workspace_json,updated_at) VALUES ('cap-rev-worker','worker','worker','idle','codex',0,?,?,?)`).run(repo, JSON.stringify({ kind: 'dir', root: repo }), now);
       const posted = Date.now(); db.prepare(`INSERT INTO inbox (target_actor_id,sender_id,kind,payload,read_urgency,deliver_at,created_at) VALUES ('cap-rev-worker','root','delegate',?,'now',?,?)`).run(JSON.stringify({ text: 'build', requiredCapabilities: ['local-model:ollama'] }), posted, posted);
       await waitFor(() => Boolean(db.prepare(`SELECT drained_at FROM inbox WHERE target_actor_id='cap-rev-worker' AND drained_at IS NOT NULL`).get()), 15_000, 'failover inbox drained');
-      assert.equal(logs.filter((entry) => entry.event === 'gateway.node_turn_dispatcher.remote_capability_revoked').length, 1);
+      const nodeChangedEvents = logs.filter(
+        (entry) => entry.event === 'gateway.node_turn_dispatcher.remote_node_changed_during_prepare',
+      );
+      assert.equal(nodeChangedEvents.length, 1);
+      assert.equal(nodeChangedEvents[0]?.nodeId, 'cap-rev-a');
+      assert.equal(nodeChangedEvents[0]?.liveManifestRev, 2);
       assert.equal(aRuns, 0, 'revoked node must never start the model'); assert.equal(bRuns, 1);
       assert.equal((db.prepare(`SELECT status FROM actors WHERE id='cap-rev-worker'`).get() as { status: string }).status, 'idle');
       assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM turn_attempts WHERE actor_id='cap-rev-worker' AND status='completed'`).get() as { n: number }).n, 1);

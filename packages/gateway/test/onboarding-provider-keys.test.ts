@@ -6,7 +6,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import { readCliDispatchBlockReason } from '../../node/src/index.ts';
-import { PolicyStore } from '../../platform/src/index.ts';
+import { PolicyStore, scrubLiveLeafEnv } from '../../platform/src/index.ts';
 import { resolveModelProviderFromEnv, resolveProviderForActorModel } from '../../runner/src/host-turn-env.ts';
 import { resolveCandidateAgentTypes } from '../../node/src/index.ts';
 import { getCliOnboardingFallbackCommand } from '../src/routes/onboarding-cli-actions.ts';
@@ -533,7 +533,13 @@ describe('D2: Gateway onboarding & 0600 provider-keys persistence with zero plai
       availableModels: [],
       defaultModel: null,
       fetchImpl: mockFetch,
-      env: { ...process.env, OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', GEMINI_API_KEY: '' },
+      env: {
+        ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']),
+        LEAF_DATA_DIR: tmpDir,
+        OPENAI_API_KEY: '',
+        ANTHROPIC_API_KEY: '',
+        GEMINI_API_KEY: '',
+      },
     });
     baseUrl = gw.address().url;
   });
@@ -756,6 +762,7 @@ describe('D2: Gateway onboarding & 0600 provider-keys persistence with zero plai
       requireAuth: true,
       authPassphrase: 'owner-secret-passphrase',
       editorToken: 'editor-only-token',
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: authTmp },
     });
     try {
       const authUrl = authGw.address().url;
@@ -840,6 +847,7 @@ describe('D2: Gateway onboarding & 0600 provider-keys persistence with zero plai
         settingsPath: path.join(tmp, 'settings-corrupt.json'),
         providerKeysPath: corruptPath,
         socketPath,
+        env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: tmp },
       });
       try {
         const res = await fetchJson(`${gwCorrupt.address().url}/api/settings/provider-keys`, {
@@ -869,6 +877,7 @@ describe('D2: Gateway onboarding & 0600 provider-keys persistence with zero plai
           settingsPath: path.join(tmp, 'settings-sym.json'),
           providerKeysPath: symFile,
           socketPath,
+          env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: tmp },
         });
         try {
           const postSym = await fetchJson(`${gwSym.address().url}/api/settings/provider-keys`, {
@@ -900,6 +909,7 @@ describe('D2: Gateway onboarding & 0600 provider-keys persistence with zero plai
           settingsPath: path.join(tmp, 'settings-symdir.json'),
           providerKeysPath: path.join(linkDir, 'provider-keys.json'),
           socketPath,
+          env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: tmp },
         });
         try {
           const postSymDir = await fetchJson(`${gwSymDir.address().url}/api/settings/provider-keys`, {

@@ -10,6 +10,7 @@ import {
   putTrace,
   type KernelDb,
 } from '../../kernel/src/index.ts';
+import { scrubLiveLeafEnv } from '../../platform/src/index.ts';
 import {
   GatewayServer,
   type ImAdapter,
@@ -64,10 +65,12 @@ describe('@leaf/gateway E2E (RO SQLite + Kernel Unix Socket + HTTP/SSE)', () => 
       port: 0,
       stateDbPath: dbPath,
       tracesDir,
+      settingsPath: path.join(tmpDir, 'settings.json'),
       socketPath,
       workFileRoots: [],
       ssePollMs: 15,
       sseHeartbeatMs: 5000,
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: tmpDir },
     });
     const addr = await gateway.start();
     baseUrl = addr.url;
@@ -298,10 +301,12 @@ describe('@leaf/gateway E2E (RO SQLite + Kernel Unix Socket + HTTP/SSE)', () => 
       port: 0,
       stateDbPath: dbPath,
       tracesDir,
+      settingsPath: path.join(tmpDir, 'settings.json'),
       socketPath,
       authPassphrase: 'owner-secret-pass',
       editorToken: 'editor-tok-123',
       requireAuth: true,
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: tmpDir },
     });
     const addr = await secured.start();
 
@@ -373,10 +378,12 @@ describe('@leaf/gateway E2E (RO SQLite + Kernel Unix Socket + HTTP/SSE)', () => 
       port: 0,
       stateDbPath: dbPath,
       tracesDir,
+      settingsPath: path.join(tmpDir, 'settings.json'),
       socketPath,
       authPassphrase: 'owner-secret-pass',
       editorToken: 'editor-tok-123',
       requireAuth: true,
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: tmpDir },
     });
     const addr = await secured.start();
 
@@ -581,9 +588,11 @@ describe('@leaf/gateway E2E (RO SQLite + Kernel Unix Socket + HTTP/SSE)', () => 
       port: 0,
       stateDbPath: dbPath,
       tracesDir,
+      settingsPath: path.join(tmpDir, 'settings.json'),
       socketPath,
       requireAuth: false,
       workFileRoots: [workRoot],
+      env: { ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']), LEAF_DATA_DIR: tmpDir },
     });
     const addr = await gw.start();
 

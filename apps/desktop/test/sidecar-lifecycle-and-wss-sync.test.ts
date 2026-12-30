@@ -308,11 +308,28 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    let stdoutBuf = '';
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdoutBuf += chunk.toString('utf8');
+    });
     let stderrBuf = '';
     child.stderr?.on('data', (chunk: Buffer) => {
       stderrBuf += chunk.toString('utf8');
     });
     cleanup.defer(() => stopChildProcess(child));
+
+    // Wait for cold TS process startup to emit sidecar.ready before measuring WSS hydration/connect.
+    await waitForCondition(
+      () => {
+        if (child.exitCode !== null) {
+          throw new Error(`sidecar exited early (${child.exitCode}): ${stderrBuf}`);
+        }
+        return stdoutBuf.includes('sidecar.ready');
+      },
+      15_000,
+      20,
+      'sidecar.ready on cold start',
+    );
 
     // Wait for first WSS registration on real Gateway + Kernel
     await waitForCondition(
@@ -322,9 +339,9 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
         }
         return stack.gateway.nodeBridge.getNode(nodeId) !== null;
       },
-      5_000,
+      8_000,
       20,
-      `initial WSS node registration (stderr=${stderrBuf})`,
+      'initial WSS node registration',
     );
 
     // Capture the node snapshot immediately upon first registration (zero heartbeats / zero scanLocalTools RPCs)
@@ -457,13 +474,21 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
       explicit: path.join(tmp, 'sidecar.sock'),
     }).address;
     const authToken = 'env-sync-auth-token-recovery';
-    const bootStartedAt = Date.now();
     const child = spawn(process.execPath, [SIDECAR_ENTRY, '--socket', sockPath], {
       env: {
         ...baseChildEnv,
+        LEAF_DESKTOP_SIDECAR_READY_STDOUT: '1',
         [SIDECAR_AUTH_TOKEN_ENV_VAR]: authToken,
       },
-      stdio: ['pipe', 'ignore', 'pipe'],
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdoutBuf = '';
+    let readyAtMs = 0;
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdoutBuf += chunk.toString('utf8');
+      if (readyAtMs === 0 && stdoutBuf.includes('sidecar.ready')) {
+        readyAtMs = Date.now();
+      }
     });
     let stderrBuf = '';
     let recoveryLoggedAtMs = 0;
@@ -478,6 +503,20 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
     });
     cleanup.defer(() => stopChildProcess(child));
 
+    // Wait for uncached TS process cold-start to reach sidecar.ready (startEnvHydration + startWssSupervisor
+    // launch immediately after sidecar.ready) before timing the 1.5s fast-start WSS connect budget.
+    await waitForCondition(
+      () => {
+        if (child.exitCode !== null) {
+          throw new Error(`sidecar exited early (${child.exitCode}): ${stderrBuf}`);
+        }
+        return readyAtMs > 0;
+      },
+      15_000,
+      20,
+      'sidecar.ready on cold start',
+    );
+
     // 1. WSS connects right after DEFAULT_WSS_ENV_READY_TIMEOUT_MS (1.5s), WITHOUT blocking for the 12s hung shell!
     await waitForCondition(
       () => {
@@ -486,15 +525,15 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
         }
         return stack.gateway.nodeBridge.getNode(nodeId) !== null;
       },
-      5_000,
+      6_000,
       20,
-      `fast-start WSS connect before 8s shell timeout (stderr=${stderrBuf})`,
+      'fast-start WSS connect before 8s shell timeout',
     );
-    const initialConnectElapsedMs = Date.now() - bootStartedAt;
+    const initialConnectElapsedMs = Date.now() - readyAtMs;
     assert.ok(
       initialConnectElapsedMs >= DEFAULT_WSS_ENV_READY_TIMEOUT_MS - 250 &&
         initialConnectElapsedMs < 5_050,
-      `Expected WSS fast-start connect right after ${DEFAULT_WSS_ENV_READY_TIMEOUT_MS}ms budget (before 3s shell timeout), got ${initialConnectElapsedMs}ms`,
+      `Expected WSS fast-start connect right after ${DEFAULT_WSS_ENV_READY_TIMEOUT_MS}ms budget (before 8s shell timeout), got ${initialConnectElapsedMs}ms`,
     );
 
     const beforeRecovery = stack.gateway.nodeBridge.getNode(nodeId)!;
@@ -540,8 +579,8 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
       `Expected millisecond-level proactive capability push after background recovery log (not 15s heartbeat), took ${pushLatencyFromRecoveryLogMs}ms`,
     );
     assert.ok(
-      refreshedAtMs - bootStartedAt < 16_000,
-      `Expected full timeout + background recovery + WSS push well before 15s periodic heartbeat, total=${refreshedAtMs - bootStartedAt}ms`,
+      refreshedAtMs - readyAtMs < 16_000,
+      `Expected full timeout + background recovery + WSS push well before 15s periodic heartbeat, total=${refreshedAtMs - readyAtMs}ms`,
     );
 
     const afterRecovery = stack.gateway.nodeBridge.getNode(nodeId)!;
