@@ -269,6 +269,30 @@ describe('CLI lookupActorWorktreeMeta & ctx actor kill borrowed/read-only worktr
 });
 
 describe('worktree rollback preserves non-managed branches and cleans orphan worktrees', () => {
+	// A normal checkout often has local drafts. They are reported and omitted while
+	// the new worktree remains a clean snapshot of HEAD.
+	it('creates from HEAD in a dirty source checkout and returns the omitted-file summary', async () => {
+		const fx = await createGitRepoFixture();
+		try {
+			await fsp.writeFile(path.join(fx.repoDir, 'README.md'), '# local edit\n');
+			await fsp.writeFile(path.join(fx.repoDir, 'draft.txt'), 'untracked draft\n');
+			const meta = await provisionActorWorktree({
+				actorId: 'w-dirty-source',
+				sourceDir: fx.repoDir,
+				rawWorktreeFlag: true,
+				env: fx.ctxEnv.rawEnv,
+			});
+			assert.ok(meta);
+			assert.equal(meta.sourceDirty?.length, 1);
+			assert.deepEqual(meta.sourceDirty?.[0]?.files.sort(), ['README.md', 'draft.txt']);
+			assert.equal(await fsp.readFile(path.join(meta.worktreePath, 'README.md'), 'utf8'), '# Rollback Test\n');
+			assert.equal(fs.existsSync(path.join(meta.worktreePath, 'draft.txt')), false);
+			await cleanupActorWorktree(meta, { deleteBranch: true, forceDeleteBranch: true });
+		} finally {
+			await fx.close();
+		}
+	});
+
   async function createGitRepoFixture(): Promise<{
     tmpDir: string;
     repoDir: string;
@@ -339,7 +363,7 @@ describe('worktree rollback preserves non-managed branches and cleans orphan wor
     }
   });
 
-  it('--base-ref omits builds containing untracked code and links to the omitted output', async t => {
+  it('--base-ref reuses builds when only untracked drafts are present', async t => {
     const fx = await createGitRepoFixture();
     t.after(fx.close);
     const pkg = path.join(fx.repoDir, 'packages/lib');
@@ -359,9 +383,9 @@ describe('worktree rollback preserves non-managed branches and cleans orphan wor
     await withProvisionedWorktree('w-pinned', fx.repoDir, parsed, fx.ctxEnv, async (wt, meta) => {
       assert.equal(meta?.baseOid, baseRef);
       const output = meta?.materialization?.directories?.find(e => e.path === 'packages/lib/dist');
-      assert.equal(output?.strategy, 'skipped_source_changed');
-      assert.equal(fs.existsSync(path.join(wt, 'packages/lib/dist')), false);
-      assert.deepEqual(await fsp.readdir(path.join(wt, 'node_modules')), ['ok.js']);
+      assert.notEqual(output?.strategy, 'skipped_source_changed');
+      assert.equal(fs.existsSync(path.join(wt, 'packages/lib/dist')), true);
+      assert.deepEqual((await fsp.readdir(path.join(wt, 'node_modules'))).sort(), ['ok.js', 'output']);
       assert.equal(await git(wt, ['status', '--porcelain', '-uall']), '');
     });
     assert.equal(await fsp.readFile(path.join(modules, 'output/index.cjs'), 'utf8'), 'module.exports = {feature:true};');
@@ -416,7 +440,7 @@ describe('worktree rollback preserves non-managed branches and cleans orphan wor
     assert.equal(await fsp.readFile(path.join(modules, 'output/index.js'), 'utf8'), 'new');
   });
 
-  it('--base-ref skips dist when git reports an unreadable untracked directory with exit 0', {
+  it('--base-ref still reuses dist when git reports an unreadable untracked directory', {
     skip: process.platform === 'win32' || process.getuid?.() === 0,
   }, async t => {
     const fx = await createGitRepoFixture();
@@ -439,8 +463,8 @@ describe('worktree rollback preserves non-managed branches and cleans orphan wor
     assert.match(scan.stderr, /unreadable/);
     const parsed = parseCliArgs(['--worktree', '--base-ref', baseRef], { booleanFlags: ['isolate'] });
     await withProvisionedWorktree('w-unreadable', fx.repoDir, parsed, fx.ctxEnv, async (wt, meta) => {
-      assert.equal(meta?.materialization?.directories?.find(e => e.path === 'dist')?.strategy, 'skipped_source_changed');
-      assert.equal(fs.existsSync(path.join(wt, 'dist')), false);
+      assert.notEqual(meta?.materialization?.directories?.find(e => e.path === 'dist')?.strategy, 'skipped_source_changed');
+      assert.equal(fs.existsSync(path.join(wt, 'dist')), true);
       assert.equal(await git(wt, ['status', '--porcelain', '-uall']), '');
     });
   });

@@ -32,7 +32,61 @@ import {
   parseGitDiffNumstatZ,
   parseGitDiffRawZ,
   redactDiffPatch,
+  openEditor,
 } from '../src/routes/issue-diff.ts';
+
+describe('issue diff editor launcher', () => {
+  it('selects a requested installed editor and passes the worktree as an argument array', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-diff-editor-'));
+    try {
+      const bin = path.join(tmp, 'bin');
+      const worktree = path.join(tmp, 'worktree');
+      fs.mkdirSync(bin, { recursive: true });
+      fs.mkdirSync(worktree, { recursive: true });
+      fs.writeFileSync(path.join(bin, 'zed'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      let call: { file: string; args: readonly string[] } | undefined;
+      const execFileFn = ((file: string, args: readonly string[], _options: unknown, callback: (error: Error | null) => void) => {
+        call = { file, args };
+        callback(null);
+        return undefined as never;
+      }) as typeof import('node:child_process').execFile;
+      assert.equal(await openEditor(worktree, 'Zed', {
+        platform: 'linux',
+        env: { HOME: tmp, PATH: bin },
+        searchPaths: [bin],
+        execFileFn,
+      }), true);
+      assert.equal(call?.file, path.join(bin, 'zed'));
+      assert.deepEqual(call?.args, [worktree]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('discovers an allowlisted editor through PATH without invoking a shell', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-diff-editor-path-'));
+    try {
+      const worktree = path.join(tmp, 'worktree');
+      fs.mkdirSync(worktree, { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'cursor'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      let call: { file: string; args: readonly string[] } | undefined;
+      const execFileFn = ((file: string, args: readonly string[], _options: unknown, callback: (error: Error | null) => void) => {
+        call = { file, args };
+        callback(null);
+        return undefined as never;
+      }) as typeof import('node:child_process').execFile;
+      assert.equal(await openEditor(worktree, undefined, {
+        platform: 'linux',
+        env: { PATH: tmp },
+        execFileFn,
+      }), true);
+      assert.equal(call?.file, path.join(tmp, 'cursor'));
+      assert.deepEqual(call?.args, [worktree]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', ['-C', cwd, ...args], {

@@ -323,28 +323,111 @@ function localBrowser({ req, ctx }: RouteRequest): boolean {
     !Object.keys(req.headers).some(h => h === 'forwarded' || h === 'x-real-ip' || h.startsWith('x-forwarded-'));
 }
 
-async function openEditor(worktree: string): Promise<boolean> {
-  // No shell, repository executables, user-supplied editor commands or
-  // inherited Gateway credentials. An unavailable CLI falls back to copy.
+type EditorId = 'cursor' | 'zed' | 'windsurf' | 'vscode';
+
+interface OpenEditorOptions {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  searchPaths?: readonly string[];
+  execFileFn?: typeof execFile;
+}
+
+const EDITOR_ALIASES: Record<string, EditorId> = {
+  code: 'vscode',
+  'code-insiders': 'vscode',
+  vscode: 'vscode',
+  'visual-studio-code': 'vscode',
+  cursor: 'cursor',
+  zed: 'zed',
+  windsurf: 'windsurf',
+};
+
+function editorIdFromValue(raw: string | undefined): EditorId | undefined {
+  if (!raw) return undefined;
+  const first = raw.trim().split(/\s+/)[0]?.replace(/^['"]|['"]$/g, '');
+  if (!first) return undefined;
+  return EDITOR_ALIASES[path.basename(first.replace(/\\/g, '/')).replace(/\.exe$/i, '').toLowerCase()];
+}
+
+function editorExecutableCandidates(id: EditorId, platform: NodeJS.Platform, env: NodeJS.ProcessEnv, searchPaths: readonly string[]): string[] {
+  const names: Record<EditorId, string[]> = {
+    cursor: platform === 'win32' ? ['Cursor.exe'] : ['cursor'],
+    zed: platform === 'win32' ? ['Zed.exe'] : ['zed'],
+    windsurf: platform === 'win32' ? ['Windsurf.exe'] : ['windsurf'],
+    vscode: platform === 'win32' ? ['Code.exe', 'code-insiders.exe'] : ['code', 'code-insiders'],
+  };
+  const candidates: string[] = [];
+  for (const dir of searchPaths) for (const name of names[id]) candidates.push(path.join(dir, name));
+  if (platform === 'darwin') {
+    const appNames: Record<EditorId, string> = {
+      cursor: 'Cursor', zed: 'Zed', windsurf: 'Windsurf', vscode: 'Visual Studio Code',
+    };
+    for (const root of ['/Applications', path.join(env.HOME ?? '', 'Applications')]) {
+      candidates.push(path.join(root, `${appNames[id]}.app`, 'Contents', 'MacOS', appNames[id]));
+    }
+  }
+  if (platform === 'win32') {
+    const local = env.LOCALAPPDATA;
+    const programs = env.ProgramFiles;
+    for (const root of [local && path.join(local, 'Programs'), programs].filter(Boolean) as string[]) {
+      const appNames: Record<EditorId, string> = {
+        cursor: 'Cursor', zed: 'Zed', windsurf: 'Windsurf', vscode: 'Microsoft VS Code',
+      };
+      candidates.push(path.join(root, appNames[id], `${appNames[id] === 'Microsoft VS Code' ? 'Code' : appNames[id]}.exe`));
+    }
+  }
+  return [...new Set(candidates)];
+}
+
+function isExecutableFile(file: string, platform: NodeJS.Platform): boolean {
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile()) return false;
+    return platform === 'win32' || (stat.mode & 0o111) !== 0;
+  } catch {
+    return false;
+  }
+}
+
+export async function openEditor(worktree: string, requested?: string, options: OpenEditorOptions = {}): Promise<boolean> {
+  // No shell, repository executables, arbitrary user commands or inherited Gateway credentials.
+  // An unavailable CLI falls back to the path response.
+  const platform = options.platform ?? process.platform;
+  const processEnv = options.env ?? process.env;
   const env: NodeJS.ProcessEnv = {};
-  for (const key of ['HOME', 'USER', 'USERPROFILE', 'SYSTEMROOT', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP',
+  for (const key of ['HOME', 'USER', 'USERPROFILE', 'SYSTEMROOT', 'APPDATA', 'LOCALAPPDATA', 'ProgramFiles', 'TEMP', 'TMP',
     'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'LANG']) {
-    if (process.env[key]) env[key] = process.env[key];
+    if (processEnv[key]) env[key] = processEnv[key];
   }
-  env.PATH = '/usr/local/bin:/usr/bin:/bin:/snap/bin:/opt/homebrew/bin';
-  let file = 'code';
-  let args = [worktree];
-  if (process.platform === 'darwin') {
-    file = '/usr/bin/open';
-    args = ['-a', 'Visual Studio Code', worktree];
-  } else if (process.platform === 'win32') {
-    if (!env.LOCALAPPDATA || !path.isAbsolute(env.LOCALAPPDATA)) return false;
-    file = path.join(env.LOCALAPPDATA, 'Programs', 'Microsoft VS Code', 'Code.exe');
-    delete env.PATH;
+  const configuredSearchPaths = options.searchPaths ?? ['/usr/local/bin', '/usr/bin', '/bin', '/snap/bin', '/opt/homebrew/bin'];
+  // Keep the executable allowlist strict while honoring a developer's normal
+  // PATH for package-manager installs under ~/.local/bin, nvm, Homebrew, etc.
+  // Relative PATH entries are ignored so a repository cannot shadow an editor
+  // binary through the Gateway's current working directory.
+  const pathSearchPaths = (processEnv.PATH ?? '')
+    .split(path.delimiter)
+    .map(entry => entry.trim())
+    .filter(entry => entry && path.isAbsolute(entry));
+  const requestedToken = requested?.trim().split(/\s+/)[0]?.replace(/^['"]|['"]$/g, '');
+  const requestedDir = requestedToken && path.isAbsolute(requestedToken) ? path.dirname(requestedToken) : undefined;
+  const searchPaths = [...new Set([
+    ...configuredSearchPaths,
+    ...pathSearchPaths,
+    ...(requestedDir ? [requestedDir] : []),
+  ])];
+  env.PATH = searchPaths.join(path.delimiter);
+  const requestedId = editorIdFromValue(requested) ?? editorIdFromValue(processEnv.VISUAL) ?? editorIdFromValue(processEnv.EDITOR);
+  const order: EditorId[] = requestedId ? [requestedId] : ['vscode', 'cursor', 'zed', 'windsurf'];
+  const execFileFn = options.execFileFn ?? execFile;
+  for (const id of order) {
+    const file = editorExecutableCandidates(id, platform, env, searchPaths).find(candidate => isExecutableFile(candidate, platform));
+    if (!file) continue;
+    const opened = await new Promise<boolean>(resolve => {
+      execFileFn(file, [worktree], { env, timeout: 5000, windowsHide: true }, err => resolve(!err));
+    });
+    if (opened) return true;
   }
-  return new Promise(resolve => {
-    execFile(file, args, { env, timeout: 5000, windowsHide: true }, err => resolve(!err));
-  });
+  return false;
 }
 
 export interface IssueDiffTotals {
@@ -967,7 +1050,8 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
 
   const action = req.method === 'POST' ? await readJsonBody(req, ctx.config.maxBodyBytes) : null;
   if (action && (!reviewId || fileId || typeof action.action !== 'string' || !['path', 'preflight', 'discard', 'merge', 'open-in-editor'].includes(action.action)
-    || Object.keys(action).some(k => !['action', 'confirm', 'cleanup'].includes(k))
+    || Object.keys(action).some(k => !['action', 'confirm', 'cleanup', 'editor'].includes(k))
+    || (action.editor !== undefined && (action.action !== 'open-in-editor' || typeof action.editor !== 'string' || action.editor.length > 80))
     || (action.cleanup !== undefined && (action.action !== 'merge' || typeof action.cleanup !== 'boolean')))) {
     sendError(res, 400, 'BAD_REQUEST', 'Invalid review action');
     return true;
@@ -1106,7 +1190,8 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
         return true;
       }
       res.setHeader('Cache-Control', 'no-store');
-      const opened = action.action === 'open-in-editor' && localBrowser(r) && await openEditor(snapshot.worktreeReal);
+      const opened = action.action === 'open-in-editor' && localBrowser(r) &&
+        await openEditor(snapshot.worktreeReal, typeof action.editor === 'string' ? action.editor : undefined);
       sendJson(res, 200, opened ? { opened } : { path: snapshot.worktreeReal });
     } else if (action.action === 'merge') {
       if (action.cleanup && (!snapshot.worktreeReal || action.confirm !== snapshot.branch)) {
