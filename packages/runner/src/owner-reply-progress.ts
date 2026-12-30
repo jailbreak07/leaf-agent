@@ -3,7 +3,7 @@ import { RELEASE_CANARY_ACTOR_ID } from '../../platform/src/turn-target/model-sp
 import { isIdempotentInboxDedup } from '../../store/src/owner-inbox.ts';
 import { groupOwnerThreads } from './boundary-client.ts';
 import type { ActorRecord, InboxRecord, ReadOnlyLocalStore } from './store-ro.ts';
-import { normalizeIssueRefId, ownerReplyThread, unansweredOwnerThreads } from './turn-retry-policy.ts';
+import { normalizeIssueRefId, ownerReplyThread, unansweredOwnerThreads } from './turn-retry-policy/turn-outcome.ts';
 
 const LIVE_DISPATCH_ACTOR_STATUSES = new Set(['idle', 'running', 'waiting']);
 const ASYNC_DISPATCH_KINDS = new Set(['delegate', 'message', 'issue_say']);

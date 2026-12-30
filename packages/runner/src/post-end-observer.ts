@@ -5,7 +5,7 @@ import {
   isImmediateCtxPostEndInboxRecord,
   isMeaningfulInboxDeliveryKind,
   isScheduledOrDelayedInboxRecord,
-} from './turn-retry-policy.ts';
+} from './turn-retry-policy/turn-outcome.ts';
 import type { TurnTimeoutPolicy, TurnWatchdogHandle } from './turn-watchdog.ts';
 
 function parseOptionalNonNegInt(raw: string | undefined, fallback: number): number {

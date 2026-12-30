@@ -6,7 +6,7 @@
 import type { InboxPostInput } from '../../kernel/src/index.ts';
 import { RELEASE_CANARY_ACTOR_ID } from '../../platform/src/turn-target/model-specs.ts';
 import type { ActorRecord, ReadOnlyLocalStore } from './store-ro.ts';
-import { resolveEscalationTargetActorId } from './turn-retry-policy.ts';
+import { resolveEscalationTargetActorId } from './turn-retry-policy/turn-outcome.ts';
 
 export const DEFAULT_ALL_COOLDOWN_ALERT_MIN_HITS = 3;
 export const DEFAULT_ALL_COOLDOWN_ALERT_MIN_ELAPSED_MS = 15 * 60_000;
