@@ -139,7 +139,7 @@ describe("macOS Seatbelt policy, relative deny descendants, bare-command PATH re
 			policy: {
 				allowedWorktreeRoots: ["/Users/alice/worktrees"],
 				allowNetwork: false,
-				denyReadPaths: ["~/.local", "~/.pi", "~/.claude", "~/.codex"],
+				denyReadPaths: ["~/.local", "~/.gemini", "~/.pi", "~/.claude", "~/.codex"],
 			},
 			explicitDenyReadPaths: [],
 			env: {
@@ -165,6 +165,9 @@ describe("macOS Seatbelt policy, relative deny descendants, bare-command PATH re
 			"/Users/alice/.volta",
 			"/Users/alice/.local/share/mise",
 			"/Users/alice/.local/bin",
+			"/Users/alice/.local/share/devin/cli",
+			"/Users/alice/.gemini/bin",
+			"/Users/alice/.gemini/antigravity-cli/bin",
 			"/Users/alice/.kimi-code",
 			"/Users/alice/.pi/agent/install",
 			darwinNorm(linkDir),
@@ -176,9 +179,12 @@ describe("macOS Seatbelt policy, relative deny descendants, bare-command PATH re
 
 		assert.ok(
 			blocks.hardDenyReadBlock.includes(
-				'(require-all (subpath "/Users/alice/.local") (require-not (subpath "/Users/alice/.local/bin")) (require-not (subpath "/Users/alice/.local/share/mise")))',
+				'(require-all (subpath "/Users/alice/.local")',
 			),
 		);
+		assert.ok(blocks.hardDenyReadBlock.includes('(require-not (subpath "/Users/alice/.local/share/devin/cli"))'));
+		assert.ok(blocks.hardDenyReadBlock.includes('(require-all (subpath "/Users/alice/.gemini")'));
+		assert.ok(blocks.hardDenyReadBlock.includes('(require-not (subpath "/Users/alice/.gemini/antigravity-cli/bin"))'));
 		assert.ok(
 			blocks.hardDenyReadBlock.includes(
 				'(require-all (subpath "/Users/alice/.pi") (require-not (subpath "/Users/alice/.pi/agent/install")))',

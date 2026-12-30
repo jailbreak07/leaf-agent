@@ -650,6 +650,9 @@ describe('OAR standalone read_only OS sandbox hardening: Linux bwrap & macOS Sea
       '/Users/alice/.local/share/fnm',
       '/Users/alice/.local/share/pnpm',
       '/Users/alice/.local/bin',
+      '/Users/alice/.local/share/devin/cli',
+      '/Users/alice/.gemini/bin',
+      '/Users/alice/.gemini/antigravity-cli/bin',
       '/Users/alice/Library/Application Support/fnm',
       '/Users/alice/Library/pnpm',
       '/Users/alice/Library/Application Support/Claude/claude-code',
@@ -671,9 +674,12 @@ describe('OAR standalone read_only OS sandbox hardening: Linux bwrap & macOS Sea
 
     assert.ok(
       hardDenyRead.includes(
-        '(require-all (subpath "/Users/alice/.local") (require-not (subpath "/Users/alice/.local/bin")) (require-not (subpath "/Users/alice/.local/share/fnm")) (require-not (subpath "/Users/alice/.local/share/mise")) (require-not (subpath "/Users/alice/.local/share/pnpm")))',
+        '(require-all (subpath "/Users/alice/.local")',
       ),
     );
+    assert.ok(hardDenyRead.includes('(require-not (subpath "/Users/alice/.local/share/devin/cli"))'));
+    assert.ok(hardDenyRead.includes('(require-all (subpath "/Users/alice/.gemini")'));
+    assert.ok(hardDenyRead.includes('(require-not (subpath "/Users/alice/.gemini/antigravity-cli/bin"))'));
     assert.ok(
       hardDenyRead.includes(
         '(require-all (subpath "/Users/alice/.claude") (require-not (subpath "/Users/alice/.claude/local")))',

@@ -186,22 +186,27 @@ describe('macOS Seatbelt, runtime PATH pairing, and OAR contracts (@leaf/platfor
     for (const expected of [
       '/Users/alice/.nvm', '/Users/alice/.fnm', '/Users/alice/.volta',
       '/Users/alice/.local/share/mise', '/Users/alice/.local/bin',
+      '/Users/alice/.local/share/devin/cli', '/Users/alice/.gemini/bin',
+      '/Users/alice/.gemini/antigravity-cli/bin',
       '/Users/alice/.kimi-code', '/Users/alice/.pi/agent/install',
     ]) {
       assert.ok(homeRuntimes.includes(expected), `missing home runtime ${expected}`);
     }
 
     const exemptions = buildMacosReadDenySubpathExemptions('/Users/alice');
-    const denyFilters = collectDenyEntryFilters('/Users/alice', ['~/.local', '~/.pi', '~/.ssh']);
+    const denyFilters = collectDenyEntryFilters('/Users/alice', ['~/.local', '~/.gemini', '~/.pi', '~/.ssh']);
     const lines = formatDenyFilterLines(denyFilters, { subpathExemptions: exemptions });
-    assert.ok(lines.some((l) => l.includes('(require-all (subpath "/Users/alice/.local") (require-not (subpath "/Users/alice/.local/bin")) (require-not (subpath "/Users/alice/.local/share/mise")))')));
+    assert.ok(lines.some((l) => l.includes('(require-all (subpath "/Users/alice/.local")')));
+    assert.ok(lines.some((l) => l.includes('(require-not (subpath "/Users/alice/.local/share/devin/cli"))')));
+    assert.ok(lines.some((l) => l.includes('(require-all (subpath "/Users/alice/.gemini")')));
+    assert.ok(lines.some((l) => l.includes('(require-not (subpath "/Users/alice/.gemini/antigravity-cli/bin"))')));
     assert.ok(lines.some((l) => l.includes('(require-all (subpath "/Users/alice/.pi") (require-not (subpath "/Users/alice/.pi/agent/install")))')));
     assert.ok(lines.some((l) => l.trim() === '(subpath "/Users/alice/.ssh")'));
 
     const restricted = buildMacosReadDenySubpathExemptions('/Users/alice', {
       isExplicitlyDeniedRead: (p) => p === '/Users/alice/.local/bin',
     });
-    assert.deepEqual(restricted.get('/Users/alice/.local'), ['/Users/alice/.local/share/mise']);
+    assert.deepEqual(restricted.get('/Users/alice/.local'), ['/Users/alice/.local/share/devin/cli', '/Users/alice/.local/share/mise']);
   });
 
   it('collects symlink dir, sibling interpreter dir, package root, and node_modules for targetBin without promoting homeDir', (t) => {

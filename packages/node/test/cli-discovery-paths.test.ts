@@ -327,14 +327,14 @@ describe('Node CLI binary discovery, standard paths & desktop-bundle separation'
 
       const kimi = clis.find((c) => c.id === 'kimi')!;
       assert.equal(kimi.found, true);
-      assert.equal(kimi.binaryPath, kimiBin);
+      assert.equal(kimi.binaryPath, fs.realpathSync(kimiBin));
       assert.equal(kimi.authStatus, 'authenticated');
       assert.equal(kimi.hasCredentialFile, true);
       assert.equal(kimi.configuredModel, 'kimi-k2-thinking');
 
       const pi = clis.find((c) => c.id === 'pi')!;
       assert.equal(pi.found, true);
-      assert.equal(pi.binaryPath, piBin);
+      assert.equal(pi.binaryPath, fs.realpathSync(piBin));
       assert.equal(pi.authStatus, 'authenticated');
       assert.equal(pi.hasCredentialFile, true);
       assert.equal(pi.configuredModel, 'anthropic/claude-sonnet-4-5');
@@ -370,7 +370,7 @@ describe('Node CLI binary discovery, standard paths & desktop-bundle separation'
         skipCliAuthProbe: true,
       });
       assert.equal(clis.find((c) => c.id === 'claude')?.found, true);
-      assert.equal(clis.find((c) => c.id === 'claude')?.binaryPath, path.join(newDir, 'claude'));
+      assert.equal(clis.find((c) => c.id === 'claude')?.binaryPath, fs.realpathSync(path.join(newDir, 'claude')));
 
       // Standalone ~/.local/bin/claude takes precedence over Claude Desktop bundle
       const standaloneBin = path.join(tmp, '.local', 'bin');
@@ -382,7 +382,7 @@ describe('Node CLI binary discovery, standard paths & desktop-bundle separation'
         includeSystemDirs: false,
         skipCliAuthProbe: true,
       });
-      assert.equal(clisWithStandalone.find((c) => c.id === 'claude')?.binaryPath, path.join(standaloneBin, 'claude'));
+      assert.equal(clisWithStandalone.find((c) => c.id === 'claude')?.binaryPath, fs.realpathSync(path.join(standaloneBin, 'claude')));
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -483,8 +483,8 @@ describe('Node CLI binary discovery, standard paths & desktop-bundle separation'
         includeSystemDirs: false,
         skipCliAuthProbe: true,
       });
-      assert.equal(clis.find((c) => c.id === 'claude')?.binaryPath, path.join(customNvmBin22, 'claude'));
-      assert.equal(clis.find((c) => c.id === 'codex')?.binaryPath, path.join(xdgNvmBin, 'codex'));
+      assert.equal(clis.find((c) => c.id === 'claude')?.binaryPath, fs.realpathSync(path.join(customNvmBin22, 'claude')));
+      assert.equal(clis.find((c) => c.id === 'codex')?.binaryPath, fs.realpathSync(path.join(xdgNvmBin, 'codex')));
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -535,6 +535,7 @@ describe('cross-platform CLI install paths & WindowsApps reparse point resolutio
     );
     for (const expected of [
       '/home/ada/.gemini/bin',
+      '/home/ada/.gemini/antigravity-cli/bin',
       '/home/ada/.claude/bin',
       '/home/ada/go/bin',
       '/home/ada/.fnm/aliases/default/bin',
@@ -559,6 +560,7 @@ describe('cross-platform CLI install paths & WindowsApps reparse point resolutio
     );
     for (const expected of [
       '/Users/ada/.gemini/bin',
+      '/Users/ada/.gemini/antigravity-cli/bin',
       '/Users/ada/.claude/bin',
       '/Users/ada/go/bin',
       '/Users/ada/.fnm/aliases/default/bin',
@@ -617,8 +619,8 @@ describe('cross-platform CLI install paths & WindowsApps reparse point resolutio
           skipCliAuthProbe: true,
           env: scanEnv,
         });
-        assert.equal(clis.find((c) => c.id === 'agy')?.binaryPath, path.join(geminiBin, 'agy'));
-        assert.equal(clis.find((c) => c.id === 'codex')?.binaryPath, path.join(codexAppBin, 'codex'));
+        assert.equal(clis.find((c) => c.id === 'agy')?.binaryPath, fs.realpathSync(path.join(geminiBin, 'agy')));
+        assert.equal(clis.find((c) => c.id === 'codex')?.binaryPath, fs.realpathSync(path.join(codexAppBin, 'codex')));
 
         // Once standalone ~/.local/bin/codex is installed, it must win over Codex.app fallback
         const standaloneCodex = path.join(home, '.local', 'bin', 'codex');
@@ -630,7 +632,37 @@ describe('cross-platform CLI install paths & WindowsApps reparse point resolutio
           skipCliAuthProbe: true,
           env: scanEnv,
         });
-        assert.equal(clisWithStandalone.find((c) => c.id === 'codex')?.binaryPath, standaloneCodex);
+        assert.equal(clisWithStandalone.find((c) => c.id === 'codex')?.binaryPath, fs.realpathSync(standaloneCodex));
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it(
+    'discovers agy in the Antigravity CLI runtime bin directory',
+    { skip: process.platform === 'win32' ? '[PLATFORM_ONLY] POSIX executable permissions & colon PATH' : false },
+    () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-antigravity-cli-discovery-'));
+      try {
+        const home = path.join(tmp, 'home');
+        const agyBin = path.join(home, '.gemini', 'antigravity-cli', 'bin');
+        const agy = path.join(agyBin, 'agy');
+        writeExecutable(agy);
+        const env = resolvePlatformScanEnv(
+          { HOME: home, PATH: '' },
+          home,
+          'darwin',
+          { includeSystemDirs: false },
+        );
+        const clis = scanCodingClis({
+          homeDir: home,
+          platform: 'darwin',
+          includeSystemDirs: false,
+          skipCliAuthProbe: true,
+          env,
+        });
+        assert.equal(clis.find((c) => c.id === 'agy')?.binaryPath, fs.realpathSync(agy));
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }

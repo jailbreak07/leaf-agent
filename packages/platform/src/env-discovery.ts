@@ -386,18 +386,31 @@ export function withCliRuntimeOnPath<T extends NodeJS.ProcessEnv>(
       ? Object.keys(env).filter((k) => k !== pathKey && k.toLowerCase() === 'path')
       : [];
 
-  const sameDir = (a: string, b: string): boolean =>
-    platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  // lookPath canonicalizes bin directories, but PATH can still contain fnm/nvm
+  // aliases or Darwin's /tmp. Compare identities without rewriting unrelated entries.
+  const dirKey = (dir: string): string => {
+    if (platform === 'win32') return dir.toLowerCase();
+    if (!path.posix.isAbsolute(dir)) return dir;
+    try {
+      return fs.realpathSync.native(dir);
+    } catch {
+      return dir;
+    }
+  };
 
   const finalizePath = (nextSegments: readonly string[]): T => {
     const deduped: string[] = [];
+    const seen = new Set<string>();
     for (const seg of nextSegments) {
-      if (!seg || deduped.some((existing) => sameDir(existing, seg))) continue;
+      if (!seg) continue;
+      const key = platform === 'win32' ? seg.toLowerCase() : dirKey(seg);
+      if (seen.has(key)) continue;
+      seen.add(key);
       deduped.push(seg);
     }
     const unchanged =
       deduped.length === segments.length &&
-      deduped.every((seg, idx) => sameDir(seg, segments[idx]!)) &&
+      deduped.every((seg, idx) => seg === segments[idx]) &&
       alternateCasePathKeys.length === 0;
     if (unchanged) return env;
     const paired: NodeJS.ProcessEnv = { ...env, [pathKey]: deduped.join(sep) };
@@ -407,15 +420,27 @@ export function withCliRuntimeOnPath<T extends NodeJS.ProcessEnv>(
     return paired as T;
   };
 
-  // Pair with a compatible sibling runtime when available. If PATH already selects Node 22+
-  // before the command directory, preserve that selection instead of reordering.
+  // Preserve a modern Node selected by the user. Leaf's bundled Node is only
+  // a fallback: its ABI can differ from the CLI's sibling even on Node 22+.
   const siblingNode = resolveNodeRuntimeInDirectory(commandDir, platform);
   if (isCompatibleNode(siblingNode)) {
-    const commandDirIndex = segments.findIndex((entry) => sameDir(entry, commandDir));
-    for (const segment of segments.slice(0, commandDirIndex < 0 ? segments.length : commandDirIndex)) {
-      if (isCompatibleNode(resolveNodeRuntimeInDirectory(segment, platform))) return env;
+    const commandKey = dirKey(commandDir);
+    const otherDirs: string[] = [];
+    let foundNode = false;
+    for (const segment of segments) {
+      const key = dirKey(segment);
+      if (key === commandKey) {
+        foundNode = true;
+        continue;
+      }
+      otherDirs.push(segment);
+      if (foundNode) continue;
+      const node = resolveNodeRuntimeInDirectory(segment, platform);
+      if (!node) continue;
+      if (!key.endsWith('/resources/runtime/node/bin') && isCompatibleNode(node)) return env;
+      foundNode = true;
     }
-    return finalizePath([commandDir, ...segments]);
+    return finalizePath([commandDir, ...otherDirs]);
   }
 
   // No compatible sibling Node in `commandDir` (e.g. `~/.npm-global/bin/codex`, `~/.local/bin/codex`,

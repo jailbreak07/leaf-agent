@@ -25,6 +25,16 @@ const TRUSTED_POSIX_GIT_CANDIDATES = [
   '/opt/homebrew/bin/git',
 ] as const;
 
+// Homebrew is intentionally checked before Apple's xcrun shim on Darwin. The shim is
+// executable and therefore passes X_OK, but exits non-zero when Command Line Tools are
+// absent. Keep the Linux order stable because /usr/bin is the canonical system location there.
+const TRUSTED_DARWIN_GIT_CANDIDATES = [
+  '/opt/homebrew/bin/git',
+  '/usr/local/bin/git',
+  '/usr/bin/git',
+  '/bin/git',
+] as const;
+
 const TRUSTED_POSIX_TRUE_CANDIDATES = [
   '/usr/bin/true',
   '/bin/true',
@@ -37,15 +47,34 @@ export function resolveTrustedGitBinary(platform: NodeJS.Platform = process.plat
   if (platform === process.platform && cachedGitBinary) return cachedGitBinary;
   let resolved = 'git';
   if (platform !== 'win32') {
-    for (const candidate of TRUSTED_POSIX_GIT_CANDIDATES) {
+    const candidates = platform === 'darwin' ? TRUSTED_DARWIN_GIT_CANDIDATES : TRUSTED_POSIX_GIT_CANDIDATES;
+    let firstExisting: string | null = null;
+    for (const candidate of candidates) {
       try {
         fs.accessSync(candidate, fs.constants.X_OK);
+        firstExisting ??= candidate;
+        // On a real Darwin host, reject `/usr/bin/git` when it is the xcrun shim. This
+        // probe is deliberately skipped for simulated platform arguments in Linux tests.
+        if (platform === 'darwin' && process.platform === 'darwin') {
+          const probe = spawnSync(candidate, ['--version'], {
+            env: buildSafeGitEnv(platform),
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe'],
+            timeout: 1_500,
+            windowsHide: true,
+          });
+          const output = `${typeof probe.stdout === 'string' ? probe.stdout : ''}\n${typeof probe.stderr === 'string' ? probe.stderr : ''}`;
+          if (probe.error || probe.status !== 0 || !/^git version\s+\S+/im.test(output)) continue;
+        }
         resolved = candidate;
         break;
       } catch {
         // try next trusted system path
       }
     }
+    // If every installed Darwin candidate is unavailable, preserve the old deterministic
+    // fallback so callers still get a useful executable error instead of a PATH-dependent one.
+    if (resolved === 'git' && firstExisting) resolved = firstExisting;
   }
   if (platform === process.platform) cachedGitBinary = resolved;
   return resolved;
@@ -253,7 +282,9 @@ export function buildSafeGitEnv(platform: NodeJS.Platform = process.platform): N
     };
   }
   return {
-    PATH: '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin',
+    PATH: platform === 'darwin'
+      ? '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'
+      : '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin',
     HOME: '/nonexistent',
     LANG: 'C.UTF-8',
     LC_ALL: 'C',

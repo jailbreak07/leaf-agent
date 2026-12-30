@@ -182,7 +182,8 @@ export function hasRunnableSiblingNode(
   return false;
 }
 
-const NODE_VERSION_PROBE_TIMEOUT_MS = 1_500;
+// On macOS, the first execution of a newly installed binary can incur a Gatekeeper scan.
+const NODE_VERSION_PROBE_TIMEOUT_MS = process.platform === 'darwin' ? 5_000 : 1_500;
 const nodeVersionCache = new Map<string, number | null>();
 
 function resolveNodeMajor(nodePath: string): number | null {

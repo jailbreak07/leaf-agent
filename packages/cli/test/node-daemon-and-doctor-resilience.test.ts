@@ -627,8 +627,33 @@ describe('standalone CLI node daemon & leaf doctor/setup resilience', () => {
     assert.match(sysMacClt.detail, /macOS Command Line Tools stub inactive/);
     assert.match(sysMacClt.fix ?? '', /xcode-select --install/);
 
+    // A later Homebrew Git must win when the first Darwin PATH entry is the executable xcrun shim.
+    const brewBinDir = path.join(root, 'homebrew-bin');
+    fs.mkdirSync(brewBinDir, { recursive: true });
+    writeExecutable(path.join(brewBinDir, 'git'), '#!/bin/sh\necho "git version 2.55.0"\nexit 0\n');
+    fs.unlinkSync(path.join(binDir, 'tar'));
+    const macFallbackReport = await runLeafDoctor({
+      dataDir,
+      homeDir,
+      platform: 'darwin',
+      skipLocalModels: true,
+      fetchFn: offlineFetch,
+      env: {
+        HOME: homeDir,
+        PATH: `${binDir}:${brewBinDir}`,
+        ANTHROPIC_API_KEY: 'sk-ant-' + 'test-ready-key',
+        LEAF_PI_AI_PATH: fakePiAiEntry,
+        LEAF_SCAN_SKIP_SYSTEM_DIRS: '1',
+      },
+    });
+    const sysMacFallback = macFallbackReport.checks.find((c) => c.id === 'system_tools')!;
+    assert.equal(sysMacFallback.status, 'warn', 'tar remains absent in this fixture');
+    assert.match(sysMacFallback.detail, /git \(2\.55\.0\)/);
+    assert.doesNotMatch(sysMacFallback.detail, /macOS Command Line Tools stub inactive/);
+
     // 3. Working git + tar without ffmpeg -> `info`; adding ffmpeg -> `ok`; crashed child CLI on old Node -> surfaces crash instead of misleading offline warning
     writeExecutable(path.join(binDir, 'git'), '#!/bin/sh\necho "git version 2.47.1"\nexit 0\n');
+    writeExecutable(path.join(binDir, 'tar'), '#!/bin/sh\necho "bsdtar 3.5.3 - libarchive 3.5.3"\nexit 0\n');
     writeExecutable(
       path.join(binDir, 'claude'),
       '#!/bin/sh\necho "SyntaxError: Unexpected token \'?\'" >&2\nexit 1\n',

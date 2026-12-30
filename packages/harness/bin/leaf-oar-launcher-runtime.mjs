@@ -99,7 +99,8 @@ function hasOarRpcPipe(env) {
   if (!env.OAR_PI_RPC_DIRECTORY) return false;
   try {
     const fd = fs.fstatSync(3);
-    return fd.isSocket() || fd.isFIFO();
+    // Match @leaf/platform. Darwin uses a socket pair for RPC and a FIFO for libuv wakeups.
+    return fd.isSocket() || (process.platform !== 'darwin' && fd.isFIFO());
   } catch {
     return false;
   }

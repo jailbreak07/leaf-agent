@@ -947,6 +947,7 @@ export function resolvePosixStandardCliDirs(
     dirs.push(
       joinPathForHost(posixHome, '.local', 'bin'),
       joinPathForHost(posixHome, '.gemini', 'bin'),
+      joinPathForHost(posixHome, '.gemini', 'antigravity-cli', 'bin'),
       joinPathForHost(posixHome, '.npm-global', 'bin'),
       joinPathForHost(posixHome, '.claude', 'bin'),
       joinPathForHost(posixHome, '.claude', 'local'),
