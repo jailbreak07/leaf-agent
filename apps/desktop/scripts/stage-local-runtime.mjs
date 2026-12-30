@@ -44,7 +44,7 @@ export const RUNTIME_STAGE_OUT = path.join(
 
 const PRESERVED_ROOT_FILES = new Set(['.gitkeep', '.gitignore']);
 const STRIPPED_META_FILES = new Set(['.gitkeep', '.gitignore', '.npmignore', '.ds_store']);
-const NODE_MODULES_DOC_BASENAME_RE = /^(?:readme|changelog|history|contributing)(?:\.[^.]+)?$/i;
+const NODE_MODULES_DOC_BASENAME_RE = /^(?:readme|changelog|history|contributing)(?:\.(?:mdx?|markdown|rst|txt))?$/i;
 const NODE_MODULES_COMPLIANCE_BASENAME_RE = /^(?:license|licence|notice|copying)(?:[.-].*)?$/i;
 const DTS_OR_BUILDINFO_RE = /\.(?:d\.[cm]?ts|tsbuildinfo)$/i;
 const TS_SOURCE_RE = /\.[cm]?ts$/i;
@@ -64,7 +64,9 @@ export const DESKTOP_RUNTIME_PACKAGES = Object.freeze([
 ]);
 export const REQUIRED_RUNTIME_DEPS = Object.freeze([
   '@botiverse/oar',
+  // OAR needs both host packages even when launching an external Pi CLI.
   '@earendil-works/pi-ai',
+  '@earendil-works/pi-coding-agent',
   // Keep the codecs next to their .wasm files, outside the JS chunks.
   '@imagemagick/magick-wasm',
   '@jsquash/webp',
@@ -847,6 +849,12 @@ export function resolveLocalRuntimeDependencyPlan(opts = {}) {
         const missingTargetPlatformOptionals = [];
         const unknownMissingOptionals = [];
         for (const optName of optNames) {
+          // A required runtime package may have a different version nested under
+          // its consumer (e.g. OAR's pi-ai). Keep the version Node would load.
+          if (requiredSeeds.includes(optName)) {
+            queue.push({ depName: optName, fromDir: hit.logicalDir });
+            continue;
+          }
           const optHit = resolvePackageDirFrom(
             optName,
             hit.logicalDir,
@@ -1282,16 +1290,16 @@ export function stageRuntimeNodeModules(outDir, opts = {}) {
     spawnSyncImpl: opts.spawnSyncImpl,
   });
   fs.rmSync(path.join(dstNodeModulesDir, '.bin'), { recursive: true, force: true });
+  // npm installs all of Pi TUI's platform prebuilds. Prune before target verification.
+  const pruned = pruneStagedRuntime(outDir);
   verifyStagedNodeModulesNativeBinaries(dstNodeModulesDir, plan.target);
 
   return {
     source: 'npm-install',
     target: plan.target,
     packageCount: 0,
-    prePruned: false,
-    prunedFiles: 0,
-    prunedBytes: 0,
-    prunedDirs: 0,
+    prePruned: true,
+    ...pruned,
     includedOptionalRoots: [],
   };
 }
@@ -1453,13 +1461,23 @@ export function pruneStagedRuntime(outDir, opts = {}) {
 
   const nodeModulesDir = path.join(outDir, 'node_modules');
   if (!opts.skipNodeModules && fs.existsSync(nodeModulesDir)) {
+    // The RPC host never uses Pi's interactive clipboard helpers. Their native
+    // binaries would also tie the shared desktop resources to the build host.
+    const piExtras = [
+      path.join('node_modules', '@earendil-works', 'pi-tui', 'native'),
+      path.join('node_modules', '@earendil-works', 'pi-coding-agent', 'docs'),
+      path.join('node_modules', '@earendil-works', 'pi-coding-agent', 'examples'),
+    ];
     const runtimeTsRefs = collectRuntimeTsReferences(nodeModulesDir);
     const pruneNodeModules = (dir) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         if (entry.isSymbolicLink()) continue;
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
-          if (entry.name === '@types' && path.basename(dir) === 'node_modules') {
+          if (
+            (entry.name === '@types' && path.basename(dir) === 'node_modules') ||
+            piExtras.some((suffix) => full.endsWith(suffix))
+          ) {
             removeDirTree(full);
             continue;
           }

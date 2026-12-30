@@ -1548,6 +1548,44 @@ describe("Onboarding P1 fixes", () => {
 			expect((await bridge.verifyConnectivity!(request)).ok).toBe(false);
 		});
 
+		it("distinguishes missing Pi host dependencies from a CLI that needs upgrading", async () => {
+			const snapshot = makeScanSnapshot({
+				codingClis: [{
+					id: "cli-pi", name: "Pi CLI", binaryPath: "/bin/pi", version: "1.4.0",
+					readiness: "ready", credential: null, alreadyImported: false,
+				}],
+			});
+			let installationCode = "dependency_missing";
+			const bridge: LeafDesktopHostBridge = {
+				...createMockHostBridge({ latencyMs: 0 }),
+				scanLocalTools: async () => snapshot,
+				startCliAction: vi.fn(),
+				fetchCliModels: async () => ({
+					ok: true, cliId: "cli-pi", source: "curated", authState: "unknown",
+					installationState: "unsupported", installationCode, defaultModel: null,
+					models: [], cached: false, latencyMs: 10,
+				}),
+			};
+			const { container } = render(
+				<ColdStartOnboardingWizard bridge={bridge} platform="macos" initialWorkspaceDir="/workspace" />,
+			);
+			const scan = await screen.findByRole("button", { name: /重新扫描/ });
+			await act(async () => scan.click());
+			const badge = await screen.findByText("缺少运行组件");
+			const summary = "当前运行环境缺少内置适配依赖，无需升级本机 CLI";
+			expect(badge).toHaveAttribute("title", summary);
+			const row = container.querySelector('[data-cli-row="cli-pi"]')!;
+			expect(row).toHaveTextContent(summary);
+			expect(row).not.toHaveTextContent(/不兼容|一键升级 CLI|请升级/);
+			expect(row.querySelector("[data-cli-install-btn]")).toBeNull();
+			expect(row.querySelector("[data-primary-cli-btn]")).toBeDisabled();
+
+			installationCode = "version_unsupported";
+			await act(async () => row.querySelector<HTMLButtonElement>("[data-cli-recheck]")!.click());
+			expect(await screen.findByRole("button", { name: "一键升级 CLI" })).toBeEnabled();
+			expect(row).toHaveTextContent("需升级");
+		});
+
 		it("blocks unsupported L1 CLI cards from selection/launch and unlocks cleanly after recheck succeeds", async () => {
 			const user = userEvent.setup();
 			const snapshot: NodeScanSnapshot = makeScanSnapshot({
