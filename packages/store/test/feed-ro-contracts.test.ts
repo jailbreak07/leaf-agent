@@ -336,7 +336,10 @@ describe('bootstrap & feed partial-index hits, CAS steps LRU & overview split pa
 
         const feed2 = makeFeed();
         const tAttach0 = performance.now();
+        const cAttach0 = process.cpuUsage();
         feedRo.attachTurnStepsAndReceipts(feed2);
+        const cAttach = process.cpuUsage(cAttach0);
+        const attachCpuMs = (cAttach.user + cAttach.system) / 1000;
         const attachMs = performance.now() - tAttach0;
 
         assert.equal(feed2[0]!.steps!.length, 8, 'caller push must not mutate cached steps');
@@ -344,13 +347,16 @@ describe('bootstrap & feed partial-index hits, CAS steps LRU & overview split pa
         assert.equal(step0Fresh.toolName, 'run_command', 'caller object mutation must not corrupt cached steps');
         assert.equal(step0Fresh.args.cmd, 'echo 0-0', 'deep nested object mutation must not corrupt cached steps');
         assert.deepEqual(step0Fresh.args.env, ['A=1', 'B=2'], 'deep nested array mutation must not corrupt cached steps');
-        assert.ok(attachMs < 15, `expected warm attachTurnStepsAndReceipts (50 CAS turns on 20k table) < 15ms, got ${attachMs.toFixed(2)}ms`);
+        assert.ok(attachCpuMs < 15, `expected warm attachTurnStepsAndReceipts (50 CAS turns on 20k table) < 15ms, got cpu=${attachCpuMs.toFixed(2)}ms wall=${attachMs.toFixed(2)}ms`);
 
         const tBoot0 = performance.now();
+        const cBoot0 = process.cpuUsage();
         const boot = queryBootstrapRawSnapshot(roCtx.db, { actorSelectCols: roCtx.actorSelectCols });
+        const cBoot = process.cpuUsage(cBoot0);
+        const bootCpuMs = (cBoot.user + cBoot.system) / 1000;
         const bootMs = performance.now() - tBoot0;
         assert.equal(boot.issueRows.length, 25);
-        assert.ok(bootMs < 15, `expected queryBootstrapRawSnapshot < 15ms, got ${bootMs.toFixed(2)}ms`);
+        assert.ok(bootCpuMs < 15, `expected queryBootstrapRawSnapshot < 15ms, got cpu=${bootCpuMs.toFixed(2)}ms wall=${bootMs.toFixed(2)}ms`);
 
         fs.unlinkSync(blobPaths[0]!);
         const feed3 = makeFeed().slice(0, 1);

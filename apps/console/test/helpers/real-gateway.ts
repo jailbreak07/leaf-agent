@@ -39,7 +39,7 @@ interface InternalHold { method: string; pattern: string | RegExp; phase: "reque
 // the entire test timeout before the first HTTP request.
 const load = createRequire(path.resolve(import.meta.dirname, "../../../../package.json"));
 function loadGatewayModules(): {
-	startGatewayStack: (options: StartRealGatewayOptions) => Promise<GatewayStackLike>;
+	startGatewayStack: (options: StartRealGatewayOptions & { kernelOptions?: Record<string, unknown> }) => Promise<GatewayStackLike>;
 	clearCliOnboardingActionsForTests: () => void;
 } {
 	const { startGatewayStack } = load("./packages/gateway/test/helpers/stack.ts");
@@ -93,21 +93,33 @@ export async function startRealGatewayHarness(opts: StartRealGatewayOptions = {}
 	const homeDir = path.join(dir, "home"), dbPath = path.join(dir, "state.db"), tracesDir = path.join(dir, "traces"), socketPath = path.join(dir, "kernel.sock");
 	fs.mkdirSync(homeDir, { recursive: true });
 	assertIsolated(dir); assertIsolated(dbPath); assertIsolated(socketPath);
-	const savedEnv = new Map<string, string | undefined>(ISOLATED_ENV_KEYS.map((k) => [k, process.env[k]]));
+	const savedEnv = new Map<string, string | undefined>();
+	for (const key of Object.keys(process.env)) {
+		if (key.startsWith("LEAF_")) {
+			savedEnv.set(key, process.env[key]);
+			delete process.env[key];
+		}
+	}
+	for (const key of ISOLATED_ENV_KEYS) {
+		if (!savedEnv.has(key)) savedEnv.set(key, process.env[key]);
+		delete process.env[key];
+	}
 	const restoreEnv = () => { for (const [k, v] of savedEnv) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } };
-	Object.assign(process.env, { LEAF_DATA_DIR: dir, LEAF_STATE_DB: dbPath, LEAF_TRACES_DIR: tracesDir, LEAF_KERNEL_SOCK: socketPath, LEAF_KERNEL_SOCKET: socketPath });
-	delete process.env.LEAF_CTX_PROXY_SOCK; delete process.env.LEAF_CTX_KERNEL_SOCK; delete process.env.LEAF_SLOT_POOLS_FILE;
+	const isolatedLeafEnv = { LEAF_DATA_DIR: dir, LEAF_STATE_DB: dbPath, LEAF_TRACES_DIR: tracesDir, LEAF_KERNEL_SOCK: socketPath, LEAF_KERNEL_SOCKET: socketPath };
+	Object.assign(process.env, isolatedLeafEnv);
 
 	let stack: GatewayStackLike, clearOnboardingActions: () => void;
 	try {
 		const mods = loadGatewayModules();
 		clearOnboardingActions = mods.clearCliOnboardingActionsForTests;
+		const baseEnv = { HOME: homeDir, PATH: process.env.PATH ?? "/usr/bin:/bin", ...isolatedLeafEnv };
 		stack = await mods.startGatewayStack({
 			...opts, dir, createWorkDir: opts.createWorkDir ?? true,
+			kernelOptions: { dataDir: dir, authToken: null, env: baseEnv },
 			gatewayOptions: (paths) => {
 				const extra = typeof opts.gatewayOptions === "function" ? opts.gatewayOptions(paths) : (opts.gatewayOptions ?? {});
 				const extraEnv = (extra.env && typeof extra.env === "object" ? extra.env : {}) as Record<string, string | undefined>;
-				return { requireAuth: false, ...extra, env: { HOME: homeDir, PATH: process.env.PATH ?? "/usr/bin:/bin", LEAF_DATA_DIR: paths.dir, LEAF_STATE_DB: paths.dbPath, LEAF_TRACES_DIR: paths.tracesDir, LEAF_KERNEL_SOCK: paths.socketPath, LEAF_KERNEL_SOCKET: paths.socketPath, ...extraEnv } };
+				return { requireAuth: false, authToken: null, ...extra, env: { HOME: homeDir, PATH: process.env.PATH ?? "/usr/bin:/bin", LEAF_DATA_DIR: paths.dir, LEAF_STATE_DB: paths.dbPath, LEAF_TRACES_DIR: paths.tracesDir, LEAF_KERNEL_SOCK: paths.socketPath, LEAF_KERNEL_SOCKET: paths.socketPath, ...extraEnv } };
 			},
 		});
 	} catch (err) { restoreEnv(); if (!opts.dir) fs.rmSync(dir, { recursive: true, force: true }); throw err; }

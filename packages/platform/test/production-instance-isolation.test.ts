@@ -61,7 +61,7 @@ describe('production instance isolation', () => {
     const env = scrubLiveLeafEnv(process.env);
     delete env.NODE_TEST_CONTEXT;
     delete env.VITEST;
-    execFileSync(process.execPath, [script, dir], {
+    execFileSync(process.execPath, ['--conditions=@leaf/source', script, dir], {
       cwd: dir, timeout: 20_000, stdio: 'pipe',
       env: {
         ...env, LEAF_STATE_DB: db, LEAF_DATA_DIR: host, LEAF_TRACES_DIR: path.join(local, 'traces'),

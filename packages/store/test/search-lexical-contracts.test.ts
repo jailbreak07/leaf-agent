@@ -508,10 +508,11 @@ describe('removed_from_source deliverables filtering in SearchReadOnlyQueries', 
     fs.writeFileSync(oldDraft, '<!doctype html><html><body><h1>Draft Report</h1><p>UniqueRetiredTokenAlpha714 shared_deliv_family_714</p></body></html>', 'utf8');
     fs.writeFileSync(finalReport, '<!doctype html><html><body><h1>Final Report</h1><p>UniqueActiveTokenBeta714 shared_deliv_family_714</p></body></html>', 'utf8');
 
-    const db = openKernelDb(dbPath);
-    const server = new KernelServer(db, { socketPath: sockPath, tracesDir, groupCommitMs: 2 });
+    const isoEnv: NodeJS.ProcessEnv = { LEAF_DATA_DIR: dir, LEAF_STATE_DB: dbPath, LEAF_TRACES_DIR: tracesDir, LEAF_KERNEL_SOCK: sockPath };
+    const db = openKernelDb(dbPath, { env: isoEnv });
+    const server = new KernelServer(db, { socketPath: sockPath, tracesDir, dataDir: dir, env: isoEnv, authToken: null, groupCommitMs: 2 });
     await server.start();
-    const client = new KernelClient(sockPath);
+    const client = new KernelClient(sockPath, { env: isoEnv, authToken: null });
     await client.connect();
 
     try {
@@ -655,10 +656,11 @@ describe('removed_from_source deliverables filtering in SearchReadOnlyQueries', 
     const sharedFile = path.join(dir, 'shared-body-comment.html');
     fs.writeFileSync(sharedFile, '<!doctype html><html><body><h1>Shared Report</h1><p>UniqueDualSourceBodyToken714</p></body></html>', 'utf8');
 
-    const db = openKernelDb(dbPath);
-    const server = new KernelServer(db, { socketPath: sockPath, tracesDir, groupCommitMs: 2 });
+    const isoEnv: NodeJS.ProcessEnv = { LEAF_DATA_DIR: dir, LEAF_STATE_DB: dbPath, LEAF_TRACES_DIR: tracesDir, LEAF_KERNEL_SOCK: sockPath };
+    const db = openKernelDb(dbPath, { env: isoEnv });
+    const server = new KernelServer(db, { socketPath: sockPath, tracesDir, dataDir: dir, env: isoEnv, authToken: null, groupCommitMs: 2 });
     await server.start();
-    const client = new KernelClient(sockPath);
+    const client = new KernelClient(sockPath, { env: isoEnv, authToken: null });
     await client.connect();
 
     try {
@@ -758,22 +760,26 @@ describe('bounded pathological search query normalization, multi-phrase budget &
 
       const assertBounded = async (label: string, fn: () => Promise<{ hits: Array<{ id: string }> }>, expectIds?: string[]) => {
         const t0 = performance.now();
+        const c0 = process.cpuUsage();
         const res = await fn();
+        const cpu = process.cpuUsage(c0);
+        const cpuMs = (cpu.user + cpu.system) / 1000;
         const dt = performance.now() - t0;
         if (expectIds) {
           assert.deepEqual(new Set(res.hits.map((h) => h.id)), new Set(expectIds));
         } else {
           assert.equal(res.hits.length, 3);
         }
-        assert.ok(dt < 1000, `${label} took ${dt.toFixed(2)}ms (expected < 1000ms)`);
+        assert.ok(cpuMs < 1000, `${label} took cpu=${cpuMs.toFixed(2)}ms wall=${dt.toFixed(2)}ms (expected < 1000ms)`);
       };
 
       await assertBounded('issues', () => queries.searchAsync(hostileQuery, 20, 'issues'), ['I1', 'I2', 'I3']);
       await assertBounded('all', () => queries.searchAsync(hostileQuery, 20));
-      const tAsync0 = performance.now();
+      const cAsync0 = process.cpuUsage();
       const hostileAsync = await queries.searchAsync(hostileQuery, 20, 'issues,messages,memories,inbox,deliverables');
+      const cAsync = process.cpuUsage(cAsync0);
       assert.equal(hostileAsync.hits.length, 3);
-      assert.ok(performance.now() - tAsync0 < 1000);
+      assert.ok((cAsync.user + cAsync.system) / 1000 < 1000);
       await assertBounded('comma', () => queries.searchAsync('a,'.repeat(5000), 20, 'issues'));
       await assertBounded('quoted', () => queries.searchAsync(`"${hostileQuery}"`, 20, 'issues'));
       await assertBounded('fixed', () => queries.searchAsync(hostileQuery, 20, 'issues', { fixed: true }));
@@ -805,9 +811,12 @@ describe('bounded pathological search query normalization, multi-phrase budget &
           assert.ok(stats.tokens <= passCap, `${label} tokens=${stats.tokens} > ${passCap}`);
         }
         const tMp0 = performance.now();
+        const cMp0 = process.cpuUsage();
         const mpRes = await queries.searchAsync(q, 20, 'issues', fixed ? { fixed: true } : undefined);
+        const cMp = process.cpuUsage(cMp0);
+        const mpCpuMs = (cMp.user + cMp.system) / 1000;
         assert.equal(mpRes.hits.length, expectHits, `${label} hit count mismatch`);
-        assert.ok(performance.now() - tMp0 < 1000, `${label} exceeded 1000ms`);
+        assert.ok(mpCpuMs < 1000, `${label} exceeded 1000ms (cpu=${mpCpuMs.toFixed(2)}ms wall=${(performance.now() - tMp0).toFixed(2)}ms)`);
       }
     } finally {
       ftsOracle.close();

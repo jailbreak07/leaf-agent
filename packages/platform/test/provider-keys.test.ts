@@ -287,16 +287,37 @@ describe('provider-keys.json SSOT across @leaf/platform, Gateway onboarding, and
     const tracesDir = path.join(gwDir, 'traces');
     const socketPath = path.join(gwDir, 'kernel.sock');
     fs.mkdirSync(tracesDir, { recursive: true });
-    const db = openKernelDb(dbPath);
+
+    const isolatedEnv: NodeJS.ProcessEnv = {
+      HOME: homeDir,
+      PATH: emptyBin,
+      LEAF_PI_AI_PATH: fakePiAi,
+      LEAF_GATEWAY_AUTH: 'off',
+      OPENAI_API_KEY: '',
+      ANTHROPIC_API_KEY: '',
+      GEMINI_API_KEY: '',
+    };
+    const gwEnv: NodeJS.ProcessEnv = {
+      ...isolatedEnv,
+      LEAF_DATA_DIR: gwDir,
+      LEAF_STATE_DB: dbPath,
+      LEAF_TRACES_DIR: tracesDir,
+      LEAF_KERNEL_SOCK: socketPath,
+    };
+
+    const db = openKernelDb(dbPath, { env: gwEnv });
     const kernel = new KernelServer(db, {
       socketPath,
       tracesDir,
+      dataDir: gwDir,
+      env: gwEnv,
+      authToken: null,
       groupCommitMs: 1,
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
     });
     await kernel.start();
-    const kc = new KernelClient(socketPath);
+    const kc = new KernelClient(socketPath, { env: gwEnv, authToken: null });
     await kc.connect();
     await kc.request({
       op: 'actor.upsert',
@@ -310,16 +331,6 @@ describe('provider-keys.json SSOT across @leaf/platform, Gateway onboarding, and
       },
     });
 
-    const isolatedEnv: NodeJS.ProcessEnv = {
-      HOME: homeDir,
-      PATH: emptyBin,
-      LEAF_PI_AI_PATH: fakePiAi,
-      LEAF_GATEWAY_AUTH: 'off',
-      OPENAI_API_KEY: '',
-      ANTHROPIC_API_KEY: '',
-      GEMINI_API_KEY: '',
-    };
-
     const offlineFetch: typeof fetch = async () => new Response('offline', { status: 503 });
 
     const gw = await startGateway({
@@ -332,13 +343,7 @@ describe('provider-keys.json SSOT across @leaf/platform, Gateway onboarding, and
       providerKeysPath: gwKeysPath,
       policyFilePath: path.join(gwDir, 'policy.json'),
       fetchImpl: offlineFetch,
-      env: {
-        ...isolatedEnv,
-        LEAF_DATA_DIR: gwDir,
-        LEAF_STATE_DB: dbPath,
-        LEAF_TRACES_DIR: tracesDir,
-        LEAF_KERNEL_SOCK: socketPath,
-      },
+      env: gwEnv,
     });
 
     t.after(async () => {

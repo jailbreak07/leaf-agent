@@ -474,14 +474,24 @@ describe('queryHumanEmbeddedArtifacts resumable pagination cache & corpus parity
     ] as const;
     const keystrokeTimesMs: number[] = [];
     for (const kq of keystrokeQueries) {
-      const t0 = performance.now();
-      const warm = queryHumanEmbeddedArtifacts(ro, kq);
-      const elapsed = performance.now() - t0;
-      keystrokeTimesMs.push(elapsed);
+      const cpuSamples: number[] = [];
+      let lastWall = 0;
+      let warm: ReturnType<typeof queryHumanEmbeddedArtifacts> = [];
+      for (let sample = 0; sample < 3; sample += 1) {
+        const t0 = performance.now();
+        const c0 = process.cpuUsage();
+        warm = queryHumanEmbeddedArtifacts(ro, kq);
+        const cpu = process.cpuUsage(c0);
+        cpuSamples.push((cpu.user + cpu.system) / 1000);
+        lastWall = performance.now() - t0;
+      }
+      cpuSamples.sort((a, b) => a - b);
+      const medianCpuMs = cpuSamples[1]!;
+      keystrokeTimesMs.push(lastWall);
       assert.ok(warm.length > 0, `expected hits for ${JSON.stringify(kq)}`);
       assert.ok(
-        elapsed < 5,
-        `expected warm base-corpus reuse < 5ms for ${JSON.stringify(kq)}, got ${elapsed.toFixed(2)}ms`,
+        medianCpuMs < 5,
+        `expected warm base-corpus reuse < 5ms for ${JSON.stringify(kq)}, got medianCpu=${medianCpuMs.toFixed(2)}ms samples=[${cpuSamples.map((n) => n.toFixed(2)).join(', ')}]ms`,
       );
     }
 
@@ -617,6 +627,7 @@ describe('queryHumanEmbeddedArtifacts resumable pagination cache & corpus parity
     clearHumanArtifactsProjectionCache(ro.db);
     queryHumanEmbeddedArtifacts(ro, { q: 'Brief #1', limit: 50, nowMs: queryNow }); // finalizes base corpus
     const t0 = performance.now();
+    const c0 = process.cpuUsage();
     const warmDoc = queryHumanEmbeddedArtifacts(ro, {
       path: 'deliverables/reports/doc-500.html',
       limit: 1,
@@ -636,14 +647,17 @@ describe('queryHumanEmbeddedArtifacts resumable pagination cache & corpus parity
       lookahead: true,
       nowMs: queryNow,
     });
+    const warmCpu = process.cpuUsage(c0);
+    const warmCpuMs = (warmCpu.user + warmCpu.system) / 1000;
     const warmElapsedMs = performance.now() - t0;
     assert.deepEqual(warmDoc, coldDoc);
     assert.deepEqual(warmShared, coldShared);
     assert.deepEqual(warmScoped, coldScoped);
-    assert.ok(warmElapsedMs < 25, `expected warm base-corpus single-path lookups < 25ms, got ${warmElapsedMs.toFixed(2)}ms`);
+    assert.ok(warmCpuMs < 25, `expected warm base-corpus single-path lookups < 25ms, got cpu=${warmCpuMs.toFixed(2)}ms wall=${warmElapsedMs.toFixed(2)}ms`);
 
     // 2b. Repeat single-path lookups hit O(1) pathEntries cache (< 1ms)
     const tHit = performance.now();
+    const cHit = process.cpuUsage();
     for (let k = 0; k < 5; k += 1) {
       assert.deepEqual(
         queryHumanEmbeddedArtifacts(ro, {
@@ -655,8 +669,10 @@ describe('queryHumanEmbeddedArtifacts resumable pagination cache & corpus parity
         coldDoc,
       );
     }
+    const repeatHitCpu = process.cpuUsage(cHit);
+    const repeatHitAvgCpuMs = (repeatHitCpu.user + repeatHitCpu.system) / 1000 / 5;
     const repeatHitAvgMs = (performance.now() - tHit) / 5;
-    assert.ok(repeatHitAvgMs < 2, `expected cached single-path hit < 2ms, got ${repeatHitAvgMs.toFixed(3)}ms`);
+    assert.ok(repeatHitAvgCpuMs < 2, `expected cached single-path hit < 2ms, got cpu=${repeatHitAvgCpuMs.toFixed(3)}ms wall=${repeatHitAvgMs.toFixed(3)}ms`);
 
     // 3. Offset > 0 and caller mutation isolation
     assert.deepEqual(

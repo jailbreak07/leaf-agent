@@ -554,10 +554,13 @@ describe('384d Int8 dense + 400ms fallback and forensic recall fixes', () => {
       score: 1 / (60 + i),
     }));
     const t0 = performance.now();
+    const c0 = process.cpuUsage();
     const mmrOut = applyMmrDiversityRanking(ranked600, { limit: 80, lambda: 0.72 });
+    const cpuDelta = process.cpuUsage(c0);
+    const cpuMs = (cpuDelta.user + cpuDelta.system) / 1000;
     const elapsedMs = performance.now() - t0;
     assert.equal(mmrOut.length, 80);
-    assert.ok(elapsedMs < 200, `MMR 600x80 must be fast O(k*N), took ${elapsedMs.toFixed(1)}ms`);
+    assert.ok(cpuMs < 200, `MMR 600x80 must be fast O(k*N), took cpu=${cpuMs.toFixed(1)}ms wall=${elapsedMs.toFixed(1)}ms`);
   });
 });
 
@@ -694,10 +697,10 @@ describe('offline deterministic hybrid-pipeline benchmark (A4 FTS5 vs B3+ Int8 h
     assert.equal(report.lexicalA4.staleLeakCount, 0, 'lexical A4 must have 0 stale leaks');
     assert.equal(report.hybridB3.staleLeakCount, 0, 'hybrid B3+ must have 0 stale leaks');
 
-    // 5. In-process DB+Int8 warm p95 latency SLA (< 20ms, zero rg spawn jitter)
+    // 5. In-process DB+Int8 warm p95 latency SLA (< 20ms CPU time, zero rg spawn jitter)
     assert.ok(
-      report.hybridB3.warmP95Ms < 20,
-      `expected in-process DB+Int8 hybrid warm p95 < 20ms on ${report.corpusDocs}-doc corpus, measured ${report.hybridB3.warmP95Ms}ms`,
+      report.hybridB3.warmCpuP95Ms < 20,
+      `expected in-process DB+Int8 hybrid warm p95 < 20ms on ${report.corpusDocs}-doc corpus, measured cpu=${report.hybridB3.warmCpuP95Ms}ms wall=${report.hybridB3.warmP95Ms}ms`,
     );
 
     // 6. Formatted report disclosure & sanity

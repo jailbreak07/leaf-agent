@@ -20,7 +20,7 @@ import {
 import { isPidAlive, waitForAllDead, waitForFileText } from './helpers/process.ts';
 
 it('empty exit sweeps enumerate /proc once off-main-thread and pre-cancelled sweeps never scan', {
-  skip: process.platform !== 'linux',
+  skip: process.platform !== 'linux' && '[PLATFORM_ONLY] requires Linux /proc process reaping',
 }, async (t) => {
   resetLinuxEnvelopeScanStats();
   const reads = t.mock.method(fs, 'readdirSync');
@@ -42,7 +42,7 @@ it('empty exit sweeps enumerate /proc once off-main-thread and pre-cancelled swe
 });
 
 it('cancelling an envelope immediately or during TERM grace stops escalation and further scans', {
-  skip: process.platform !== 'linux',
+  skip: process.platform !== 'linux' && '[PLATFORM_ONLY] requires Linux /proc process reaping',
 }, async (t) => {
   const child = spawn(
     process.execPath,
@@ -89,7 +89,7 @@ it('cancelling an envelope immediately or during TERM grace stops escalation and
 });
 
 it('reapProcessTree with exited leader (capturedIdentity === null) reaps verified survivors without blind kill(-pid, SIGKILL)', {
-  skip: process.platform === 'win32',
+  skip: process.platform === 'win32' && '[PLATFORM_ONLY] requires POSIX process-group semantics',
 }, async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-reap-f2-null-leader-'));
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
@@ -151,16 +151,21 @@ it('reapProcessTree with exited leader (capturedIdentity === null) reaps verifie
 });
 
 it('20-way concurrent lightweight child-exit sweeps coalesce off-main-thread with 0 main-thread /proc reads, minStartTime environ filtering, and 0 orphan survivors', {
-  skip: process.platform !== 'linux',
+  skip: process.platform !== 'linux' && '[PLATFORM_ONLY] requires Linux /proc process reaping',
 }, async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-reap-f3-burst-'));
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
-  // Pre-existing same-UID process started BEFORE our envelopes; minStartTime must skip its /proc/<pid>/environ.
+  // Pre-existing same-UID process started BEFORE our envelopes (even with a matching
+  // LEAF_ENVELOPE_ID); minStartTime must skip its /proc/<pid>/environ and leave it alive.
+  const preExistingEnvId = `reap-burst-env-${process.pid}-0`;
   const preExisting = spawn(
     process.execPath,
     ['-e', 'console.log("pre-ready"); setInterval(() => {}, 30000);'],
-    { stdio: ['ignore', 'pipe', 'ignore'] },
+    {
+      env: { ...process.env, LEAF_ENVELOPE_ID: preExistingEnvId },
+      stdio: ['ignore', 'pipe', 'ignore'],
+    },
   );
   const preExit = once(preExisting, 'exit');
   const orphanPids: number[] = [];
@@ -169,6 +174,8 @@ it('20-way concurrent lightweight child-exit sweeps coalesce off-main-thread wit
     await once(preExisting.stdout!, 'data');
     const preIdent = readProcessIdentity(preExisting.pid!);
     assert.ok(preIdent && /^\d+$/.test(preIdent.startTime));
+    // Advance past preExisting's kernel start-time tick (10ms at USER_HZ=100) so burstMinStart is strictly greater.
+    await delay(30);
 
     // Spawn 4 real detached setsid() orphans tagged with distinct LEAF_ENVELOPE_IDs among 20 concurrent exits.
     const taggedIndices = [2, 7, 13, 18];
@@ -203,8 +210,44 @@ it('20-way concurrent lightweight child-exit sweeps coalesce off-main-thread wit
 
     const burstMinStart = minStartCandidates.reduce((a, b) => (a < b ? a : b)).toString();
     assert.ok(
-      BigInt(preIdent.startTime) <= BigInt(burstMinStart),
-      'pre-existing process startTime must not exceed envelope minStartTime',
+      BigInt(preIdent.startTime) < BigInt(burstMinStart),
+      `pre-existing process startTime (${preIdent.startTime}) must precede envelope minStartTime (${burstMinStart})`,
+    );
+
+    // Verify (euid, minStartTime) filtering deterministically against the live process table,
+    // without assuming a fixed ceiling on unrelated same-UID test processes on the host.
+    resetLinuxEnvelopeScanStats();
+    await sweepProcessEnvelopeFallback({
+      envelopeId: `reap-burst-unfiltered-${process.pid}`,
+      rootIdentity: { pid: 0x7fffffff, startTime: '0' },
+      reason: 'child-exit',
+    });
+    const unfilteredReads = getLinuxEnvelopeScanStats().asyncEnvironReads;
+
+    resetLinuxEnvelopeScanStats();
+    await sweepProcessEnvelopeFallback({
+      envelopeId: `reap-burst-filtered-${process.pid}`,
+      rootIdentity: { pid: 0x7fffffff, startTime: burstMinStart },
+      minStartTime: burstMinStart,
+      reason: 'child-exit',
+    });
+    const filteredReads = getLinuxEnvelopeScanStats().asyncEnvironReads;
+    assert.ok(
+      filteredReads < unfilteredReads,
+      `expected minStartTime filter to skip pre-existing same-UID environs (filtered=${filteredReads}, unfiltered=${unfilteredReads})`,
+    );
+
+    resetLinuxEnvelopeScanStats();
+    await sweepProcessEnvelopeFallback({
+      envelopeId: `reap-burst-future-${process.pid}`,
+      rootIdentity: { pid: 0x7fffffff, startTime: burstMinStart },
+      minStartTime: (BigInt(burstMinStart) + 1_000_000n).toString(),
+      reason: 'child-exit',
+    });
+    assert.equal(
+      getLinuxEnvelopeScanStats().asyncEnvironReads,
+      0,
+      'future minStartTime must perform 0 /proc/<pid>/environ reads',
     );
 
     resetLinuxEnvelopeScanStats();
@@ -247,6 +290,11 @@ it('20-way concurrent lightweight child-exit sweeps coalesce off-main-thread wit
     for (const pid of orphanPids) {
       assert.equal(isPidAlive(pid), false, `detached setsid orphan ${pid} must be reaped`);
     }
+    assert.equal(
+      isPidAlive(preExisting.pid!),
+      true,
+      'pre-existing process older than minStartTime must not be matched or reaped even with matching LEAF_ENVELOPE_ID',
+    );
 
     const mainThreadProcReaddirs = readdirSpy.mock.calls.filter((c) => c.arguments[0] === '/proc').length;
     const mainThreadEnvironOpens = openSpy.mock.calls.filter(
@@ -259,10 +307,6 @@ it('20-way concurrent lightweight child-exit sweeps coalesce off-main-thread wit
     assert.ok(
       stats.coalescedQueries >= 15,
       `expected 20 concurrent exit sweeps to coalesce onto shared worker batch (got coalescedQueries=${stats.coalescedQueries}, asyncProcScans=${stats.asyncProcScans})`,
-    );
-    assert.ok(
-      stats.asyncEnvironReads <= 25,
-      `expected (euid, minStartTime) filter to read only newly spawned candidate environs, got asyncEnvironReads=${stats.asyncEnvironReads}`,
     );
     assert.ok(
       maxLagMs < 250,
@@ -280,7 +324,7 @@ it('20-way concurrent lightweight child-exit sweeps coalesce off-main-thread wit
 });
 
 it('cgroupPath sweeps cgroup.procs subtree directly with 0 /proc directory scans', {
-  skip: process.platform !== 'linux',
+  skip: process.platform !== 'linux' && '[PLATFORM_ONLY] requires Linux cgroup process reaping',
 }, async (t) => {
   const fakeCgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-reap-cgroup-'));
   t.after(() => fs.rmSync(fakeCgDir, { recursive: true, force: true }));
@@ -321,7 +365,7 @@ it('cgroupPath sweeps cgroup.procs subtree directly with 0 /proc directory scans
 });
 
 it('leaf-proc-native clean exit skips redundant JS /proc fallback sweep while abnormal signal crash still triggers fallback sweep', {
-  skip: process.platform !== 'linux',
+  skip: process.platform !== 'linux' && '[PLATFORM_ONLY] requires Linux /proc process reaping',
 }, async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-reap-native-skip-'));
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
@@ -385,7 +429,7 @@ kill -KILL "$$"
 });
 
 it('Windows exit follows orphan PPIDs asynchronously, rechecks creation times and skips empty rescans', {
-  skip: process.platform === 'win32',
+  skip: process.platform === 'win32' && '[PLATFORM_ONLY] requires POSIX shell shims',
 }, async (t) => {
   // POSIX shims for CIM and taskkill. No real process is signaled.
   // Pass `platform: 'win32'` explicitly instead of mutating global `process.platform` so

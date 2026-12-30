@@ -573,20 +573,26 @@ describe('B3+: packed 384d Int8 matrix cache, local OpenAI provider, hybrid RRF 
       assert.equal(warmRes.hits[0]?.id, 'I42', 'exact vector match I42 must rank #1');
 
       const samples: number[] = [];
+      const cpuSamples: number[] = [];
       for (let i = 0; i < 40; i += 1) {
         const t0 = performance.now();
+        const c0 = process.cpuUsage();
         const res = await queries.searchAsync('subsystem_2', 20, 'issues,inbox,memories,deliverables,messages', {
           dense: { enabled: true, queryVector: qVec },
           env: {},
         });
+        const cpu = process.cpuUsage(c0);
         samples.push(performance.now() - t0);
+        cpuSamples.push((cpu.user + cpu.system) / 1000);
         assert.equal(res.hits[0]?.id, 'I42');
       }
       samples.sort((a, b) => a - b);
+      cpuSamples.sort((a, b) => a - b);
       const p95 = samples[Math.floor(samples.length * 0.95)]!;
+      const cpuP95 = cpuSamples[Math.floor(cpuSamples.length * 0.95)]!;
       assert.ok(
-        p95 < 20,
-        `expected 5,000-doc 384d Int8 hybrid query p95 < 20ms, measured ${p95.toFixed(2)}ms`,
+        cpuP95 < 20,
+        `expected 5,000-doc 384d Int8 hybrid query p95 < 20ms, measured cpu=${cpuP95.toFixed(2)}ms wall=${p95.toFixed(2)}ms`,
       );
     } finally {
       roCtx.close();

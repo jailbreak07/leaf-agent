@@ -8,7 +8,7 @@ const load = createRequire(path.resolve(import.meta.dirname, "../../../../../../
 // Load server modules only after the harness has isolated the data and socket paths.
 export function createKernelClient(socketPath: string) {
 	const { KernelClient } = load("./packages/kernel/src/index.ts");
-	return new KernelClient(socketPath);
+	return new KernelClient(socketPath, { authToken: null, env: {} });
 }
 
 interface Frame {

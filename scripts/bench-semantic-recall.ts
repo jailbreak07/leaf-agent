@@ -65,6 +65,7 @@ export interface ModeMetrics {
   readonly staleLeakCount: number;
   readonly warmP50Ms: number;
   readonly warmP95Ms: number;
+  readonly warmCpuP95Ms: number;
   readonly warmP99Ms: number;
   readonly warmMeanMs: number;
   readonly sampleCount: number;
@@ -732,6 +733,7 @@ function summarizeMode(
   ranks: ReadonlyMap<string, number | null>,
   staleLeakCount: number,
   latenciesMs: readonly number[],
+  cpuLatenciesMs: readonly number[],
 ): ModeMetrics {
   let hitsAt5 = 0;
   let hitsAt1 = 0;
@@ -765,6 +767,7 @@ function summarizeMode(
   }
 
   const sortedLat = [...latenciesMs].sort((a, b) => a - b);
+  const sortedCpuLat = [...cpuLatenciesMs].sort((a, b) => a - b);
   const meanLat =
     sortedLat.length > 0
       ? sortedLat.reduce((acc, v) => acc + v, 0) / sortedLat.length
@@ -790,6 +793,7 @@ function summarizeMode(
     staleLeakCount,
     warmP50Ms: round2(percentile(sortedLat, 0.5)),
     warmP95Ms: round2(percentile(sortedLat, 0.95)),
+    warmCpuP95Ms: round2(percentile(sortedCpuLat, 0.95)),
     warmP99Ms: round2(percentile(sortedLat, 0.99)),
     warmMeanMs: round2(meanLat),
     sampleCount: sortedLat.length,
@@ -1035,22 +1039,30 @@ export async function runSemanticRecallBenchmark(
 
       // 2. Warm in-process DB+Int8 latency measurement (packed Int8 matrix & prepared stmts warm)
       const lexicalLatencies: number[] = [];
+      const lexicalCpuLatencies: number[] = [];
       const hybridLatencies: number[] = [];
+      const hybridCpuLatencies: number[] = [];
       for (let round = 0; round < warmRounds; round += 1) {
         for (const q of BENCHMARK_QUERIES) {
           const tLex0 = performance.now();
+          const cLex0 = process.cpuUsage();
           await queries.searchAsync(q.query, 10, DB_BENCH_SCOPE, {
             dense: { enabled: false },
             env: {},
           });
+          const cLex = process.cpuUsage(cLex0);
           lexicalLatencies.push(performance.now() - tLex0);
+          lexicalCpuLatencies.push((cLex.user + cLex.system) / 1000);
 
           const tHyb0 = performance.now();
+          const cHyb0 = process.cpuUsage();
           await queries.searchAsync(q.query, 10, DB_BENCH_SCOPE, {
             dense: { enabled: true, queryVector: queryVectors.get(q.id)! },
             env: {},
           });
+          const cHyb = process.cpuUsage(cHyb0);
           hybridLatencies.push(performance.now() - tHyb0);
+          hybridCpuLatencies.push((cHyb.user + cHyb.system) / 1000);
         }
       }
 
@@ -1091,8 +1103,8 @@ export async function runSemanticRecallBenchmark(
         zhHybridHit: docsZhHyb.hits.some((h) => matchesCodeFile(h.file_path)),
       };
 
-      const lexicalA4 = summarizeMode(lexicalRanks, lexicalStaleLeaks, lexicalLatencies);
-      const hybridB3 = summarizeMode(hybridRanks, hybridStaleLeaks, hybridLatencies);
+      const lexicalA4 = summarizeMode(lexicalRanks, lexicalStaleLeaks, lexicalLatencies, lexicalCpuLatencies);
+      const hybridB3 = summarizeMode(hybridRanks, hybridStaleLeaks, hybridLatencies, hybridCpuLatencies);
       const details: QueryBenchmarkDetail[] = BENCHMARK_QUERIES.map((q) => ({
         id: q.id,
         bucket: q.bucket,

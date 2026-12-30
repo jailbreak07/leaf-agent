@@ -30,7 +30,7 @@ function readGatewayResponses(): { bootstrap: BootstrapResponse; sync: SyncRespo
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "console-l2-"));
 	try {
 		const socket = path.join(dir, "kernel.sock");
-		const output = execFileSync(process.execPath, [path.join(import.meta.dirname, "gateway-contract.mjs"), dir], {
+		const output = execFileSync(process.execPath, ["--conditions=@leaf/source", path.join(import.meta.dirname, "gateway-contract.mjs"), dir], {
 			encoding: "utf8",
 			timeout: 12_000,
 			env: {

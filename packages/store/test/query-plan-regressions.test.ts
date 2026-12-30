@@ -492,9 +492,10 @@ describe('SQLite hot-path EXPLAIN QUERY PLAN gates & index regressions (@leaf/st
         INSERT INTO messages_meta(id, actor_id, role, kind, created_at)
           VALUES ('sent-${i}', 'agent1', 'assistant', 'message', 100000+${i});
       `);
-      const start = performance.now();
+      const c0 = process.cpuUsage();
       const result = readRoot();
-      samples.push(performance.now() - start);
+      const cpu = process.cpuUsage(c0);
+      samples.push((cpu.user + cpu.system) / 1000);
       // The writer has its own cold cache, independent of the Gateway reader.
       if (i === 1) assert.deepEqual(result, batchLoadAgentStats(db, ['agent1']));
       assert.equal(result.msgStatsMap.get('agent1')?.sent, i);

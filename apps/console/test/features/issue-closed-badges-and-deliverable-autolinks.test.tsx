@@ -193,9 +193,14 @@ describe("Issue closed timeline badges and discussion filtering", () => {
 				"\t\t\t\t\tfs.rmSync(dir, { recursive: true, force: true });\n" +
 				"\t\t\t\t}\n" +
 				"\t\t\t";
-			const rawProbe = execFileSync(process.execPath, ["--input-type=module", "-e", probeScript], {
+			const probeEnv: NodeJS.ProcessEnv = { ...process.env };
+			for (const key of Object.keys(probeEnv)) {
+				if (key.startsWith("LEAF_")) delete probeEnv[key];
+			}
+			const rawProbe = execFileSync(process.execPath, ["--conditions=@leaf/source", "--input-type=module", "-e", probeScript], {
 				cwd: repoRoot,
 				encoding: "utf8",
+				env: probeEnv,
 			});
 			const { d777, d778 } = JSON.parse(rawProbe);
 			expect(d777.replyMeta ?? []).toHaveLength(0);
