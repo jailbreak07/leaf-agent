@@ -58,9 +58,9 @@ For fast local packaging iterations where you already have Node 24 / `leaf-proc`
 
 ## Tauri commands
 
-`src-tauri/src/lib.rs` registers 18 commands for native execution controls,
-tool scans, local runtime recovery, the directory picker, notifications,
-window focus and deep links. Keep the handler list, `src-tauri/build.rs`
+`src-tauri/src/lib.rs` registers 19 commands for native execution controls,
+tool scans, local runtime recovery, the directory picker, text-file saving,
+notifications, window focus and deep links. Keep the handler list, `src-tauri/build.rs`
 and `src-tauri/capabilities/default.json` in sync.
 
 ## Development checks
