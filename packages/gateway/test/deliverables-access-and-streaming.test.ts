@@ -1063,7 +1063,7 @@ describe('Deliverable HTML base CSS parity, streaming binaries & offline chart l
 
 describe('Workspace deliverable access & policy boundaries', () => {
   it('switching workspaceDir via /api/settings or settings.json makes new workspace deliverables return 200 both live and after restart even when policy.json has old workFileRoots', async (t) => {
-    const tmp = makeTmpDir('leaf-deliv-ws-pos-');
+    const tmp = fs.realpathSync(makeTmpDir('leaf-deliv-ws-pos-'));
     const fakeHome = path.join(tmp, 'home');
     const dataDir = path.join(tmp, 'data');
     const wsA = path.join(tmp, 'workspace-a');
