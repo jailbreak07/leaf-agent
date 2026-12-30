@@ -30,6 +30,7 @@ import {
 
 const ZERO_STEP_RELEASE_WINDOW_MS = 1_000;
 const ZERO_STEP_RELEASE_BACKOFF_MS = [500, 2_000, 5_000] as const;
+const LEASE_SLEEP_JUMP_DETECTION_THRESHOLD_MS = 1_000;
 export const DEFAULT_DRAINING_TTL_MS = 5 * 60 * 1000;
 export const MAX_DRAINING_TTL_MS = 30 * 60 * 1000;
 /**
@@ -138,6 +139,9 @@ export interface ActiveTurn {
   lastProgressAt?: number;
   leaseTtlMs: number;
   expiresAt: number;
+  /** Last wall/monotonic samples used to distinguish suspend from awake time. */
+  leaseClockWallAt?: number;
+  leaseClockMonotonicAt?: number;
   providerKey?: string;
   isCircuitProbe?: boolean;
 }
@@ -216,6 +220,11 @@ export interface TurnSchedulerOptions {
   getSettings?: () => Record<string, unknown> | null;
   onProviderCircuitRecovered?: (event: ProviderCircuitRecoveredEvent) => void;
   onTurnLeaseExpired?: (expiredTurns: ActiveTurn[], now: number) => void;
+  /** Injectable clocks keep suspend recovery deterministic in scheduler tests. */
+  leaseClock?: {
+    wallNow: () => number;
+    monotonicNow: () => number;
+  };
 }
 
 export type AcquireTurnResult =
@@ -329,6 +338,7 @@ export class TurnScheduler {
   private readonly maxTurnLeaseTtlMs: number;
   private readonly remoteNoProgressLeaseCapMs: number;
   private readonly onTurnLeaseExpired?: (expiredTurns: ActiveTurn[], now: number) => void;
+  private readonly leaseClock: NonNullable<TurnSchedulerOptions['leaseClock']>;
   private turnLeaseExpiryTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly drainingRunners = new Set<string>();
   private draining = false;
@@ -357,6 +367,10 @@ export class TurnScheduler {
   constructor(db: KernelDb, ledger: SpendLedgerMap, opts: TurnSchedulerOptions = {}) {
     this.db = db;
     this.ledger = ledger;
+    this.leaseClock = opts.leaseClock ?? {
+      wallNow: () => Date.now(),
+      monotonicNow: () => Number(process.hrtime.bigint() / 1_000_000n),
+    };
     const env = opts.env ?? process.env;
     this.env = env;
     this.resolveModel = opts.resolveModel ?? ((m) => m || this.env.LEAF_DEFAULT_MODEL || null);
@@ -1345,8 +1359,35 @@ export class TurnScheduler {
     return this.defaultTurnLeaseTtlMs;
   }
 
-  isTurnLeaseExpired(turn: ActiveTurn, now: number = Date.now()): boolean {
-    return now >= turn.expiresAt;
+  private observeLeaseClock(turn: ActiveTurn, wallNow: number): void {
+    const monotonicNow = this.leaseClock.monotonicNow();
+    const previousWall = turn.leaseClockWallAt;
+    const previousMonotonic = turn.leaseClockMonotonicAt;
+    turn.leaseClockWallAt = wallNow;
+    turn.leaseClockMonotonicAt = monotonicNow;
+    if (previousWall === undefined || previousMonotonic === undefined) return;
+    const wallDelta = wallNow - previousWall;
+    const monotonicDelta = Math.max(0, monotonicNow - previousMonotonic);
+    if (
+      wallDelta <= LEASE_SLEEP_JUMP_DETECTION_THRESHOLD_MS ||
+      wallDelta <= monotonicDelta + LEASE_SLEEP_JUMP_DETECTION_THRESHOLD_MS
+    ) return;
+
+    // Wall time includes time spent suspended while the monotonic process clock
+    // may barely advance. Shift the deadline by the apparent suspend interval,
+    // and retain at least one runner heartbeat interval for the first wake tick.
+    const sleepGap = wallDelta - monotonicDelta;
+    const wakeGraceMs = Math.max(1, Math.min(3 * 60_000, Math.floor(turn.leaseTtlMs / 3)));
+    turn.expiresAt = Math.max(turn.expiresAt + sleepGap, wallNow + wakeGraceMs);
+  }
+
+  isTurnLeaseExpired(turn: ActiveTurn, now?: number): boolean {
+    const wallNow = now ?? this.leaseClock.wallNow();
+    const sampledWallNow = this.leaseClock.wallNow();
+    const syntheticNow = now !== undefined &&
+      Math.abs(now - sampledWallNow) > LEASE_SLEEP_JUMP_DETECTION_THRESHOLD_MS * 2;
+    if (!syntheticNow) this.observeLeaseClock(turn, wallNow);
+    return wallNow >= turn.expiresAt;
   }
 
   private clearTurnLeaseExpiryTimer(): void {
@@ -1369,12 +1410,12 @@ export class TurnScheduler {
       this.clearTurnLeaseExpiryTimer();
       return;
     }
-    const delayMs = Math.max(1, Math.min(Math.floor(earliestExpiresAt - Date.now()), 2_147_483_647));
+    const delayMs = Math.max(1, Math.min(Math.floor(earliestExpiresAt - this.leaseClock.wallNow()), 2_147_483_647));
     this.clearTurnLeaseExpiryTimer();
     this.turnLeaseExpiryTimer = setTimeout(() => {
       this.turnLeaseExpiryTimer = null;
-      const fireNow = Date.now();
-      const expired = this.listExpiredActiveTurns(fireNow);
+      const fireNow = this.leaseClock.wallNow();
+      const expired = this.listExpiredActiveTurns();
       if (expired.length > 0) {
         try {
           this.onTurnLeaseExpired?.(expired, fireNow);
@@ -1412,11 +1453,12 @@ export class TurnScheduler {
     }
   }
 
-  listExpiredActiveTurns(now: number = Date.now()): ActiveTurn[] {
+  listExpiredActiveTurns(now?: number): ActiveTurn[] {
+    const wallNow = now ?? this.leaseClock.wallNow();
     const expired: ActiveTurn[] = [];
     for (const [actorId, turn] of this.activeTurns) {
       if (this.recoveringTurns.has(actorId)) continue;
-      if (this.isTurnLeaseExpired(turn, now)) {
+      if (this.isTurnLeaseExpired(turn, now === undefined ? undefined : wallNow)) {
         expired.push(turn);
       }
     }
@@ -1434,7 +1476,8 @@ export class TurnScheduler {
     leaseEpoch: number,
     opts?: HeartbeatTurnOptions,
   ): HeartbeatTurnResult {
-    const now = opts?.now ?? Date.now();
+    const usesSyntheticNow = opts?.now !== undefined;
+    const now = opts?.now ?? this.leaseClock.wallNow();
     if (!isValidExecutionIdentity(turnId, leaseEpoch)) {
       return { ok: false, reason: 'invalid_identity', actorId };
     }
@@ -1456,7 +1499,10 @@ export class TurnScheduler {
         activeLeaseEpoch: existing.leaseEpoch,
       };
     }
-    if (this.recoveringTurns.has(actorId) || this.isTurnLeaseExpired(existing, now)) {
+    if (
+      this.recoveringTurns.has(actorId) ||
+      this.isTurnLeaseExpired(existing, usesSyntheticNow ? now : undefined)
+    ) {
       return { ok: false, reason: 'lease_expired', actorId, expiredAt: existing.expiresAt };
     }
     const attemptRow = this.stmtTurnAttemptStatus.get(actorId, turnId, leaseEpoch) as
@@ -1627,6 +1673,8 @@ export class TurnScheduler {
     );
     const leaseTtlMs = this.resolveTurnLeaseTtlMs(opts?.leaseTtlMs);
     const leaseExpiresAt = now + leaseTtlMs;
+    const leaseClockWallAt = this.leaseClock.wallNow();
+    const leaseClockMonotonicAt = this.leaseClock.monotonicNow();
     this.activeTurns.set(actorId, {
       actorId,
       isRoot,
@@ -1640,6 +1688,8 @@ export class TurnScheduler {
       lastProgressAt: now,
       leaseTtlMs,
       expiresAt: leaseExpiresAt,
+      leaseClockWallAt,
+      leaseClockMonotonicAt,
       providerKey,
       isCircuitProbe,
     });

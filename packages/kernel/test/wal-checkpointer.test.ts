@@ -98,6 +98,23 @@ function checkpointClock(cp: WalCheckpointer, intervalMs: number) {
 }
 
 describe('WalCheckpointer adaptive WAL truncation', { concurrency: true }, () => {
+  it('sets the 64 MiB journal size limit and truncates WAL on clean KernelDb close', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-wal-limit-'));
+    const dbPath = path.join(dir, 'state.db');
+    const db = openKernelDb(dbPath, { walAutoCheckpoint: 0 });
+    try {
+      const limit = Number((db.raw.prepare('PRAGMA journal_size_limit').get() as { journal_size_limit?: unknown })?.journal_size_limit);
+      assert.equal(limit, 64 * 1024 * 1024);
+      db.raw.exec(`BEGIN IMMEDIATE;
+        INSERT INTO kernel_meta (key, val, updated_at) VALUES ('wal_limit_test', 'x', ${Date.now()});
+        COMMIT;`);
+    } finally {
+      db.close();
+    }
+    assert.equal(walSizeBytes(dbPath), 0, 'clean close should truncate an unpinned WAL');
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   it('truncates .db-wal back to 0 after burst writes exceed threshold', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-wal-trunc-'));
     const dbPath = path.join(dir, 'state.db');

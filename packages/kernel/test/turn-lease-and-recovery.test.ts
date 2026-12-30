@@ -585,6 +585,38 @@ describe('Per-seq turn crash recovery prevents draining unexecuted inbox message
 });
 
 describe('Renewable turn lease, frozen-runner recovery and fencing', () => {
+  it('preserves an active lease across a wall-clock sleep jump and still expires after awake starvation', () => {
+    const db = new KernelDb(':memory:');
+    const ledger = new SpendLedgerMap();
+    let wallNow = 1_000;
+    let monotonicNow = 0;
+    const scheduler = new TurnScheduler(db, ledger, {
+      defaultTurnLeaseTtlMs: 900,
+      maxTurnLeaseTtlMs: 10_000,
+      leaseClock: { wallNow: () => wallNow, monotonicNow: () => monotonicNow },
+    });
+    try {
+      seedRootActor(db);
+      const acquired = scheduler.tryAcquireTurn('agent1', 'sleeping-turn', 'conn:sleeping');
+      assert.equal(acquired.ok, true);
+
+      wallNow += 20 * 60_000;
+      monotonicNow += 50;
+      const afterWake = scheduler.heartbeatTurn('agent1', 'sleeping-turn', acquired.ok ? acquired.leaseEpoch : -1, {
+        ownerConnId: 'conn:sleeping',
+      });
+      assert.equal(afterWake.ok, true, 'first post-wake heartbeat must renew before lease reaping');
+      if (afterWake.ok) assert.equal(afterWake.leaseExpiresAt, wallNow + 900);
+
+      wallNow += 901;
+      monotonicNow += 901;
+      assert.equal(scheduler.listExpiredActiveTurns().length, 1, 'awake heartbeat starvation must expire deterministically');
+    } finally {
+      scheduler.close();
+      db.close();
+    }
+  });
+
   it('reclaims expired turn lease after TTL (including 24h jump), renews live long turns via heartbeatTurn, and fences stale epoch', () => {
     const dir = makeTmpDir('leaf-turn-lease-sched-');
     const db = new KernelDb(path.join(dir, 'state.db'));

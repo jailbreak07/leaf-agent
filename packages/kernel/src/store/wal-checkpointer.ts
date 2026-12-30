@@ -47,6 +47,10 @@ export function notifyWalWriteForDbPath(normalizedDbPath: string | null): void {
 
 export const DEFAULT_WAL_TRUNCATE_THRESHOLD_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_WAL_TRUNCATE_THRESHOLD_FRAMES = 2000;
+export const DEFAULT_WAL_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
+/** Hard ceiling used when PASSIVE cannot catch up because a reader pins WAL frames. */
+export const DEFAULT_WAL_HARD_CEILING_BYTES = 128 * 1024 * 1024;
+export const DEFAULT_WAL_HARD_CEILING_FRAMES = 32_000;
 export const DEFAULT_WAL_IDLE_TICKS_FOR_TRUNCATE = 5;
 export const DEFAULT_WAL_TRUNCATE_BUSY_TIMEOUT_MS = 20;
 export const DEFAULT_WAL_TRUNCATE_MAX_UNCHECKPOINTED_FRAMES = 256;
@@ -63,6 +67,12 @@ export interface WalCheckpointerOptions {
   truncateThresholdBytes?: number;
   /** Escalate to TRUNCATE when WAL frame count >= this threshold. Set 0 to disable. */
   truncateThresholdFrames?: number;
+  /** Hard ceiling that attempts a bounded TRUNCATE even when PASSIVE leaves trailing frames. */
+  hardCeilingBytes?: number;
+  /** Hard frame ceiling that attempts a bounded TRUNCATE even when PASSIVE leaves trailing frames. */
+  hardCeilingFrames?: number;
+  /** SQLite journal_size_limit applied to writer/checkpointer connections. */
+  journalSizeLimitBytes?: number;
   /** Escalate to TRUNCATE after this many consecutive quiet ticks with walBytes > 0 and checkpointed === log. Set 0 to disable. */
   idleTicksForTruncate?: number;
   /** Temporary PRAGMA busy_timeout (ms) during TRUNCATE attempts. Default 20ms. */
@@ -144,6 +154,7 @@ function resolveWalPath(rawDbPath) {
 
 const db = new DatabaseSync(workerData.dbPath, { timeout: workerData.busyTimeoutMs });
 db.exec('PRAGMA busy_timeout = ' + workerData.busyTimeoutMs + ';');
+db.exec('PRAGMA journal_size_limit = ' + workerData.journalSizeLimitBytes + ';');
 const passiveStmt = db.prepare('PRAGMA wal_checkpoint(PASSIVE)');
 const truncateStmt = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)');
 let walPath = resolveWalPath(workerData.dbPath);
@@ -236,6 +247,9 @@ function tick() {
       const overSizeThreshold =
         (workerData.truncateThresholdBytes > 0 && walBytes >= workerData.truncateThresholdBytes) ||
         (workerData.truncateThresholdFrames > 0 && log >= workerData.truncateThresholdFrames);
+      const hardCeilingExceeded =
+        (workerData.hardCeilingBytes > 0 && walBytes >= workerData.hardCeilingBytes) ||
+        (workerData.hardCeilingFrames > 0 && log >= workerData.hardCeilingFrames);
       const uncheckpointedFrames =
         log >= 0 && checkpointed >= 0 ? Math.max(0, log - checkpointed) : 0;
       const passiveCaughtUp =
@@ -245,7 +259,7 @@ function tick() {
         workerData.idleTicksForTruncate > 0 &&
         idleTicks >= workerData.idleTicksForTruncate;
 
-      if ((overSizeThreshold && passiveCaughtUp) || idleReady) {
+      if ((overSizeThreshold && passiveCaughtUp) || idleReady || hardCeilingExceeded) {
         truncateAttempted = true;
         try {
           db.exec('PRAGMA busy_timeout = ' + workerData.truncateBusyTimeoutMs + ';');
@@ -359,6 +373,9 @@ export class WalCheckpointer {
   private readonly busyTimeoutMs: number;
   private readonly truncateThresholdBytes: number;
   private readonly truncateThresholdFrames: number;
+  private readonly hardCeilingBytes: number;
+  private readonly hardCeilingFrames: number;
+  private readonly journalSizeLimitBytes: number;
   private readonly idleTicksForTruncate: number;
   private readonly truncateBusyTimeoutMs: number;
   private readonly maxUncheckpointedFramesForTruncate: number;
@@ -410,6 +427,12 @@ export class WalCheckpointer {
       opts.truncateThresholdFrames,
       DEFAULT_WAL_TRUNCATE_THRESHOLD_FRAMES,
     );
+    this.hardCeilingBytes = sanitizeNonNegativeInt(opts.hardCeilingBytes, DEFAULT_WAL_HARD_CEILING_BYTES);
+    this.hardCeilingFrames = sanitizeNonNegativeInt(opts.hardCeilingFrames, DEFAULT_WAL_HARD_CEILING_FRAMES);
+    this.journalSizeLimitBytes = sanitizeNonNegativeInt(
+      opts.journalSizeLimitBytes,
+      DEFAULT_WAL_JOURNAL_SIZE_LIMIT_BYTES,
+    );
     this.idleTicksForTruncate = sanitizeNonNegativeInt(
       opts.idleTicksForTruncate,
       DEFAULT_WAL_IDLE_TICKS_FOR_TRUNCATE,
@@ -456,6 +479,9 @@ export class WalCheckpointer {
         busyTimeoutMs: this.busyTimeoutMs,
         truncateThresholdBytes: this.truncateThresholdBytes,
         truncateThresholdFrames: this.truncateThresholdFrames,
+        hardCeilingBytes: this.hardCeilingBytes,
+        hardCeilingFrames: this.hardCeilingFrames,
+        journalSizeLimitBytes: this.journalSizeLimitBytes,
         idleTicksForTruncate: this.idleTicksForTruncate,
         truncateBusyTimeoutMs: this.truncateBusyTimeoutMs,
         maxUncheckpointedFramesForTruncate: this.maxUncheckpointedFramesForTruncate,

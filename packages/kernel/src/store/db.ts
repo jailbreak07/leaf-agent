@@ -41,7 +41,11 @@ import {
   runSteadyStateStartupReconciliations,
 } from './migrations.ts';
 import { SCHEMA_DDL, SCHEMA_VERSION } from './schema.ts';
-import { normalizeWalDbPath, notifyWalWriteForDbPath } from './wal-checkpointer.ts';
+import {
+  DEFAULT_WAL_JOURNAL_SIZE_LIMIT_BYTES,
+  normalizeWalDbPath,
+  notifyWalWriteForDbPath,
+} from './wal-checkpointer.ts';
 
 export interface OpenDbOptions {
   busyTimeoutMs?: number;
@@ -715,6 +719,7 @@ export class KernelDb {
       PRAGMA temp_store = MEMORY;
       PRAGMA cache_size = -${cacheSizeKb};
       PRAGMA wal_autocheckpoint = ${walAutoCheckpoint};
+      PRAGMA journal_size_limit = ${DEFAULT_WAL_JOURNAL_SIZE_LIMIT_BYTES};
       PRAGMA analysis_limit = 400;
       `);
 
@@ -1474,10 +1479,20 @@ export class KernelDb {
       } catch {
         // Even a full or locked database must release the handle.
       }
-      if (this.walAutoCheckpoint === 0 && this.normalizedDbPath) {
+      if (this.normalizedDbPath) {
         try {
           this.raw.exec('PRAGMA busy_timeout = 0;');
           this.raw.prepare('PRAGMA wal_checkpoint(PASSIVE)').get();
+          // A clean close should release the WAL file when no external reader
+          // pins frames. A zero timeout keeps shutdown from wedging on readers.
+          const truncated = this.raw.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as {
+            busy?: number;
+          };
+          if (Number(truncated?.busy ?? 0) > 0) {
+            // RESTART is a graceful fallback when a reader keeps the file size
+            // pinned. It never waits because busy_timeout remains zero.
+            this.raw.prepare('PRAGMA wal_checkpoint(RESTART)').get();
+          }
         } catch {
           // Best-effort non-blocking WAL flush on clean close when auto-checkpoint is disabled.
         }

@@ -3575,6 +3575,33 @@ it('hard-aborts at the unrenewed local lease deadline when heartbeat RPC hangs',
   stop();
 });
 
+it('survives a wall-clock sleep jump when monotonic awake time barely advances', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'], now: 0 });
+  let wallNow = 1_000;
+  let monotonicNow = 0;
+  const client = new BoundaryClient('unused');
+  const request = t.mock.method(client, 'request', () =>
+    Promise.resolve({ ok: true, leaseExpiresAt: wallNow + 900, leaseTtlMs: 900 }),
+  );
+  const lost: string[] = [];
+  const stop = startTurnHeartbeat(
+    client,
+    { actorId: 'sleeping', turnId: 'turn', leaseEpoch: 1, leaseTtlMs: 900, leaseExpiresAt: 1_900 },
+    reason => lost.push(reason),
+    { wallNow: () => wallNow, monotonicNow: () => monotonicNow },
+  );
+
+  wallNow += 20 * 60_000;
+  monotonicNow += 50;
+  t.mock.timers.tick(900);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(request.mock.callCount() >= 1, true, 'the first post-wake heartbeat should be attempted');
+  assert.deepEqual(lost, []);
+  stop();
+});
+
 it('keeps the acquired Kernel lease alive during tool execution and stops before release', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-i3859-'));
   const dbPath = path.join(dir, 'state.db');
