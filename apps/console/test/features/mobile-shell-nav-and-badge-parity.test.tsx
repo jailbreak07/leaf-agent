@@ -97,7 +97,7 @@ describe("390×844 workbench navigation", () => {
 		expect(window.location.pathname).toBe("/");
 	});
 
-	it("keeps a single login status line with one clear action on small screens", async () => {
+	it("keeps a single login status line with inline reauth and switch-tool actions on small screens", async () => {
 		const onOpenSettings = vi.fn();
 		const { container } = render(<ChatRuntimeStatusStrip
 			actor={{ id: "root", kind: "root", name: "Leaf Agent", status: "held", holdReason: "auth_required:codex", updatedAt: Date.now() }}
@@ -107,11 +107,16 @@ describe("390×844 workbench navigation", () => {
 		const message = screen.getByText("当前命令行工具登录已过期，重新登录后将自动继续刚才的对话。").parentElement!;
 		expect(message.textContent).toBe("当前命令行工具登录已过期，重新登录后将自动继续刚才的对话。");
 		expect(strip.classList.contains("h-7")).toBe(true);
+		expect(strip.classList.contains("min-w-0")).toBe(true);
+		expect(strip.classList.contains("overflow-hidden")).toBe(true);
 		expect(message.title).toBe(message.textContent);
 		expect(strip.querySelector("[data-chat-inline-reauth]")?.textContent).toBe("重新登录");
-		expect(strip.querySelectorAll("button")).toHaveLength(1);
+		const switchToolBtn = strip.querySelector<HTMLButtonElement>("[data-runtime-open-settings]");
+		expect(switchToolBtn?.textContent).toBe("更换工具");
+		expect(strip.querySelectorAll("button")).toHaveLength(2);
 		expect(screen.queryByRole("button", { name: "前往登录" })).toBeNull();
-		expect(onOpenSettings).not.toHaveBeenCalled();
+		fireEvent.click(switchToolBtn!);
+		expect(onOpenSettings).toHaveBeenCalledOnce();
 
 		// jsdom has no layout engine. Inspect the responsive CSS generated for the rendered message.
 		const compiler = await compile("@theme { --breakpoint-sm: 40rem; } @tailwind utilities;");

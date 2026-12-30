@@ -1045,7 +1045,7 @@ describe("macOS Overlay top-band drag regions and narrow four-pane single-line i
 		act(() => {
 			root.render(renderIssueWorkbench(1440));
 		});
-		await flushMicrotasks();
+		await flushUntil(() => !!container.querySelector("[data-workspace-header][data-tauri-drag-region]"));
 
 		// 3-pane check at 1440px
 		engine = installGeometricLayoutEngine(container, 1440, 900);
@@ -1131,7 +1131,7 @@ describe("macOS Overlay top-band drag regions and narrow four-pane single-line i
 		act(() => {
 			capturedOpenArtifacts?.([artifactTab]);
 		});
-		await flushMicrotasks();
+		await flushUntil(() => !!container.querySelector('[data-workspace-header] > [role="tablist"][data-tauri-drag-region]'));
 
 		expect(container.querySelector("[data-workbench-shell]")?.getAttribute("data-artifacts-open")).toBe("true");
 		expect(container.querySelector("[data-workbench-shell]")?.getAttribute("data-rail-folded")).toBe("false");
@@ -1276,7 +1276,7 @@ describe("macOS Overlay top-band drag regions and narrow four-pane single-line i
 				/>,
 			);
 		});
-		await flushMicrotasks();
+		await flushUntil(() => !!container.querySelector("[data-artifacts-library-preview] > header[data-tauri-drag-region]"));
 
 		engine = installGeometricLayoutEngine(container, 960, 800);
 		try {
@@ -1318,7 +1318,11 @@ describe("macOS Overlay top-band drag regions and narrow four-pane single-line i
 				/>,
 			);
 		});
-		await flushMicrotasks();
+		await flushUntil(
+			() =>
+				!!container.querySelector("[data-settings-page] > div > header[data-tauri-drag-region]") &&
+				!!container.querySelector("[data-settings-toc][data-tauri-drag-region]"),
+		);
 
 		engine = installGeometricLayoutEngine(container, 1440, 900);
 		try {
@@ -1350,7 +1354,7 @@ describe("macOS Overlay top-band drag regions and narrow four-pane single-line i
 				/>,
 			);
 		});
-		await flushMicrotasks();
+		await flushUntil(() => !!container.querySelector("[data-resources-pane] > div > header[data-tauri-drag-region]"));
 
 		engine = installGeometricLayoutEngine(container, 960, 800);
 		try {

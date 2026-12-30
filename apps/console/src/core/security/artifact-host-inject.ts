@@ -10,8 +10,9 @@ const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "i
 const RAW_TEXT_TAGS = new Set(["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes"]);
 const HEAD_ONLY_TAGS = new Set(["base", "basefont", "bgsound", "link", "meta", "noframes", "noscript", "script", "style", "template", "title"]);
 const DELIVERABLE_CAP_BASE_PATH_RE = /^\/api\/deliverables\/[^/]+\/\d+\/page\/[A-Za-z0-9._-]+\/$/;
-const MARKER_OR_BASE_RE = /<base(?=[\s/>])|data-leaf-artifact-(?:csp|base|layout|bridge|clipboard)(?=[\s=/>]|$)/i;
+const BASE_TAG_RE = /<base(?=[\s/>])/i;
 const HOST_MARKER_ATTR_RE = /data-leaf-artifact-(?:csp|base|layout|bridge|clipboard)(?=[\s=/>]|$)/i;
+const hasMarkerOrBase = (html: string): boolean => BASE_TAG_RE.test(html) || HOST_MARKER_ATTR_RE.test(html);
 const DOCTYPE_PREFIX = "<!doctype html>\n";
 
 const escapeHtmlAttr = (v: string): string => v.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -338,14 +339,14 @@ export function injectArtifactHostRuntime(rawHtml: string, opts: InjectOptions =
 		const { headClosePos, hasMetaCharset } = scanHeadRegion(src, afterHeadOpen);
 		const headSlice = src.slice(afterHeadOpen, headClosePos);
 		const tailSlice = src.slice(headClosePos);
-		const tailHas = MARKER_OR_BASE_RE.test(tailSlice);
+		const tailHas = hasMarkerOrBase(tailSlice);
 		let cleanedHead = headSlice, cleanedTail = tailSlice, baseHrefs: string[] = [];
 		if (tailHas) {
 			const res = stripBaseAndMarkers(src.slice(afterHeadOpen));
 			cleanedHead = res.cleaned;
 			cleanedTail = "";
 			baseHrefs = res.baseHrefs;
-		} else if (MARKER_OR_BASE_RE.test(headSlice)) {
+		} else if (hasMarkerOrBase(headSlice)) {
 			const res = stripBaseAndMarkers(headSlice);
 			cleanedHead = res.cleaned;
 			baseHrefs = res.baseHrefs;
@@ -356,7 +357,7 @@ export function injectArtifactHostRuntime(rawHtml: string, opts: InjectOptions =
 		return `${DOCTYPE_PREFIX}${themedHtmlOpen}${headOpen}${prefix}${cleanedHead}${cleanedTail}${suffix}`;
 	}
 	const rest = src.slice(pos);
-	const { cleaned, baseHrefs } = MARKER_OR_BASE_RE.test(rest) ? stripBaseAndMarkers(rest) : { cleaned: rest, baseHrefs: [] };
+	const { cleaned, baseHrefs } = hasMarkerOrBase(rest) ? stripBaseAndMarkers(rest) : { cleaned: rest, baseHrefs: [] };
 	const base = resolveTrustedArtifactBase(baseHrefs, opts.baseHref);
 	const prefix = buildInjectedHeadPrefix(base, false);
 	const bodyStart = skipTrivia(cleaned, 0, false);
