@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import {
   isSanitizedDeliverableTarget,
   isSensitiveFilePath,
@@ -90,11 +90,39 @@ function extractNoteMetaFiles(meta: Record<string, unknown>): ExtractedLink[] {
   return out;
 }
 
+interface BackfillWatermarkStmts {
+  selBackfillMeta: StatementSync;
+  upsertBackfillMeta: StatementSync;
+  selMaxIssueTs: StatementSync;
+  selMaxIssueSyncSeq: StatementSync;
+  selMaxInboxSeq: StatementSync;
+}
+
+const backfillWatermarkStmtCache = new WeakMap<DatabaseSync, BackfillWatermarkStmts>();
+
+function getBackfillWatermarkStmts(db: DatabaseSync): BackfillWatermarkStmts {
+  let cached = backfillWatermarkStmtCache.get(db);
+  if (!cached) {
+    cached = {
+      selBackfillMeta: db.prepare(`SELECT val FROM deliverables_meta WHERE key = 'backfill_v1'`),
+      upsertBackfillMeta: db.prepare(`INSERT OR REPLACE INTO deliverables_meta (key, val) VALUES ('backfill_v1', ?)`),
+      selMaxIssueTs: db.prepare(`SELECT COALESCE(MAX(updated_at), 0) AS m FROM issues`),
+      selMaxIssueSyncSeq: db.prepare(`SELECT COALESCE(MAX(seq), 0) AS m FROM sync_actions WHERE entity_type = 'issue'`),
+      selMaxInboxSeq: db.prepare(`SELECT COALESCE(MAX(seq), 0) AS m FROM inbox`),
+    };
+    backfillWatermarkStmtCache.set(db, cached);
+  }
+  return cached;
+}
+
 function queryMax(db: DatabaseSync, sql: string): number {
   return Number((db.prepare(sql).get() as { m: number }).m);
 }
 
 function withImmediateTx<T>(db: DatabaseSync, fn: () => T, onRollback?: () => void): T {
+  if (db.isTransaction) {
+    return fn();
+  }
   db.exec('BEGIN IMMEDIATE');
   beginPendingDeliverableBodyTx(db);
   try {
@@ -108,6 +136,67 @@ function withImmediateTx<T>(db: DatabaseSync, fn: () => T, onRollback?: () => vo
     onRollback?.();
     throw err;
   }
+}
+
+/**
+ * Advances the persisted `backfill_v1` watermark inside the caller's active write
+ * transaction after live Kernel runtime writes that already maintain `deliverables`
+ * atomically. Leaves the watermark absent when `backfill_v1` has not been seeded or
+ * was intentionally cleared (e.g. reset/full-backfill tests).
+ */
+export function advanceDeliverablesWatermarkInTx(
+  db: DatabaseSync,
+  scope: { issue?: boolean; inbox?: boolean },
+): boolean {
+  if (!scope.issue && !scope.inbox) return false;
+  let stmts: BackfillWatermarkStmts;
+  let doneRow: { val: string } | undefined;
+  try {
+    stmts = getBackfillWatermarkStmts(db);
+    doneRow = stmts.selBackfillMeta.get() as { val: string } | undefined;
+  } catch {
+    return false;
+  }
+  if (!doneRow) return false;
+
+  const wm = safeJson(doneRow.val);
+  const prevIssueMaxTs = typeof wm.lastIssueMaxTs === 'number' ? wm.lastIssueMaxTs : 0;
+  const prevIssueSyncSeq = typeof wm.lastIssueSyncSeq === 'number' ? wm.lastIssueSyncSeq : 0;
+  const prevInboxSeq = typeof wm.lastInboxSeq === 'number' ? wm.lastInboxSeq : 0;
+
+  let nextIssueMaxTs = prevIssueMaxTs;
+  let nextIssueSyncSeq = prevIssueSyncSeq;
+  let nextInboxSeq = prevInboxSeq;
+
+  if (scope.issue) {
+    const curIssueMaxTs = Number((stmts.selMaxIssueTs.get() as { m: number }).m);
+    if (curIssueMaxTs > prevIssueMaxTs) {
+      nextIssueMaxTs = curIssueMaxTs;
+      const curIssueSyncSeq = Number((stmts.selMaxIssueSyncSeq.get() as { m: number }).m);
+      if (curIssueSyncSeq > prevIssueSyncSeq) {
+        nextIssueSyncSeq = curIssueSyncSeq;
+      }
+    }
+  }
+  if (scope.inbox) {
+    const curMaxInboxSeq = Number((stmts.selMaxInboxSeq.get() as { m: number }).m);
+    if (curMaxInboxSeq > prevInboxSeq) {
+      nextInboxSeq = curMaxInboxSeq;
+    }
+  }
+
+  if (nextIssueMaxTs === prevIssueMaxTs && nextInboxSeq === prevInboxSeq) {
+    return false;
+  }
+
+  const updatedWm = JSON.stringify({
+    ...wm,
+    lastIssueMaxTs: nextIssueMaxTs,
+    lastIssueSyncSeq: nextIssueSyncSeq,
+    lastInboxSeq: nextInboxSeq,
+  });
+  stmts.upsertBackfillMeta.run(updatedWm);
+  return true;
 }
 
 function flushBodiesBestEffort(db: DatabaseSync): void {
@@ -148,34 +237,69 @@ function catchUpDeliverablesIncremental(
   env?: NodeJS.ProcessEnv,
 ): void {
   const wm = safeJson(v1WatermarkRaw);
-  const rootId = typeof wm.rootId === 'string' && wm.rootId ? wm.rootId : 'root';
   const lastIssueMaxTs = typeof wm.lastIssueMaxTs === 'number' ? wm.lastIssueMaxTs : 0;
   const lastInboxSeq = typeof wm.lastInboxSeq === 'number' ? wm.lastInboxSeq : 0;
 
-  const issues = db
-    .prepare(
-      `SELECT id, title, body, updated_at, meta FROM issues
-       WHERE updated_at > ? AND (instr(body, '[[') > 0 OR instr(meta, '[[') > 0)
-       ORDER BY updated_at ASC`,
-    )
-    .all(lastIssueMaxTs) as unknown as IssueBackfillRow[];
+  const wmStmts = getBackfillWatermarkStmts(db);
+  const curIssueMaxTs = Number((wmStmts.selMaxIssueTs.get() as { m: number }).m);
+  const curMaxInboxSeq = Number((wmStmts.selMaxInboxSeq.get() as { m: number }).m);
+  if (curIssueMaxTs <= lastIssueMaxTs && curMaxInboxSeq <= lastInboxSeq) {
+    return;
+  }
 
-  const inboxRows = db
-    .prepare(
-      `SELECT seq, sender_id, target_actor_id, kind, ref_id, payload, created_at FROM inbox
-       WHERE seq > ?
-         AND (
-           (instr(payload, '[[') > 0 AND (
-             (target_actor_id = 'user' AND kind NOT IN (${NON_HUMAN_INBOX_KINDS_SQL}))
-             OR (kind = 'issue_say' AND ref_id IS NOT NULL)
-           ))
-           OR (kind = 'issue_say' AND ref_id IS NOT NULL AND (target_actor_id = 'user' OR ${ownerInboxSqlPredicate()}))
-         )
-       ORDER BY seq ASC`,
-    )
-    .all(lastInboxSeq) as unknown as InboxPayloadRow[];
+  const storedRootId = typeof wm.rootId === 'string' && wm.rootId ? wm.rootId : 'root';
+  const rootId =
+    storedRootId !== 'root'
+      ? storedRootId
+      : ((db
+          .prepare(`SELECT id FROM actors WHERE kind = 'root' ORDER BY updated_at DESC LIMIT 1`)
+          .get() as { id: string } | undefined)?.id ?? 'root');
 
-  if (issues.length === 0 && inboxRows.length === 0) return;
+  const issues =
+    curIssueMaxTs > lastIssueMaxTs
+      ? (db
+          .prepare(
+            `SELECT id, title, body, updated_at, meta FROM issues
+             WHERE updated_at > ? AND (instr(body, '[[') > 0 OR instr(meta, '[[') > 0)
+             ORDER BY updated_at ASC`,
+          )
+          .all(lastIssueMaxTs) as unknown as IssueBackfillRow[])
+      : [];
+
+  const inboxRows =
+    curMaxInboxSeq > lastInboxSeq
+      ? (db
+          .prepare(
+            `SELECT seq, sender_id, target_actor_id, kind, ref_id, payload, created_at FROM inbox
+             WHERE seq > ?
+               AND (
+                 (instr(payload, '[[') > 0 AND (
+                   (target_actor_id = 'user' AND kind NOT IN (${NON_HUMAN_INBOX_KINDS_SQL}))
+                   OR (kind = 'issue_say' AND ref_id IS NOT NULL)
+                 ))
+                 OR (kind = 'issue_say' AND ref_id IS NOT NULL AND (target_actor_id = 'user' OR ${ownerInboxSqlPredicate()}))
+               )
+             ORDER BY seq ASC`,
+          )
+          .all(lastInboxSeq) as unknown as InboxPayloadRow[])
+      : [];
+
+  if (issues.length === 0 && inboxRows.length === 0) {
+    withImmediateTx(db, () => {
+      const nextWm = readIssueAndInboxWatermarks(db);
+      const updatedWm = JSON.stringify({
+        ...wm,
+        rootId,
+        lastIssueMaxTs: Math.max(lastIssueMaxTs, nextWm.issueMaxTs),
+        lastIssueSumTs: nextWm.issueSumTs,
+        lastIssueCount: nextWm.issueCount,
+        lastIssueSyncSeq: nextWm.issueSyncSeq,
+        lastInboxSeq: Math.max(lastInboxSeq, nextWm.maxInboxSeq),
+      });
+      wmStmts.upsertBackfillMeta.run(updatedWm);
+    });
+    return;
+  }
 
   // Probe local disk existence strictly OUTSIDE BEGIN IMMEDIATE so the SQLite write lock
   // never blocks on synchronous filesystem syscalls.
@@ -230,13 +354,14 @@ function catchUpDeliverablesIncremental(
       const nextWm = readIssueAndInboxWatermarks(db);
       const updatedWm = JSON.stringify({
         ...wm,
-        lastIssueMaxTs: nextWm.issueMaxTs,
+        rootId,
+        lastIssueMaxTs: Math.max(lastIssueMaxTs, nextWm.issueMaxTs),
         lastIssueSumTs: nextWm.issueSumTs,
         lastIssueCount: nextWm.issueCount,
         lastIssueSyncSeq: nextWm.issueSyncSeq,
         lastInboxSeq: Math.max(lastInboxSeq, nextWm.maxInboxSeq),
       });
-      db.prepare(`INSERT OR REPLACE INTO deliverables_meta (key, val) VALUES ('backfill_v1', ?)`).run(updatedWm);
+      wmStmts.upsertBackfillMeta.run(updatedWm);
     },
   );
   flushBodiesBestEffort(db);
@@ -252,9 +377,8 @@ export function backfillDeliverablesIfNeeded(
   db: DatabaseSync,
   opts?: { v3Verified?: boolean; env?: NodeJS.ProcessEnv },
 ): void {
-  const doneRow = db
-    .prepare(`SELECT val FROM deliverables_meta WHERE key = 'backfill_v1'`)
-    .get() as { val: string } | undefined;
+  const wmStmts = getBackfillWatermarkStmts(db);
+  const doneRow = wmStmts.selBackfillMeta.get() as { val: string } | undefined;
   if (doneRow) {
     catchUpDeliverablesIncremental(db, doneRow.val, opts?.env);
     return;
@@ -266,6 +390,24 @@ export function backfillDeliverablesIfNeeded(
       db.prepare(`SELECT 1 FROM inbox LIMIT 1`).get(),
   );
   if (!hasAnyBackfillSource) {
+    const rootRow = db
+      .prepare(`SELECT id FROM actors WHERE kind = 'root' ORDER BY updated_at DESC LIMIT 1`)
+      .get() as { id: string } | undefined;
+    const watermark = JSON.stringify({
+      rootId: rootRow?.id ?? 'root',
+      lastMsgRowid: 0,
+      lastMsgCount: 0,
+      lastMsgSyncSeq: 0,
+      lastInboxSeq: 0,
+      lastMemWm: '0:0:0:0',
+      lastIssueSyncSeq: 0,
+      lastIssueMaxTs: 0,
+      lastIssueSumTs: 0,
+      lastIssueCount: 0,
+    });
+    withImmediateTx(db, () => {
+      wmStmts.upsertBackfillMeta.run(watermark);
+    });
     return;
   }
 

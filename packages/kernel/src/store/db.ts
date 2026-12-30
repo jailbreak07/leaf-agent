@@ -18,7 +18,7 @@ import {
   type ContextEmbeddingBatchIndexOptions,
   type ContextEmbeddingBatchIndexResult,
 } from './context-embeddings-indexer.ts';
-import { backfillDeliverablesIfNeeded } from './deliverables-backfill.ts';
+import { advanceDeliverablesWatermarkInTx } from './deliverables-backfill.ts';
 import {
   beginPendingDeliverableBodyTx,
   commitPendingDeliverableBodyTx,
@@ -647,6 +647,8 @@ export class KernelDb {
   private lastCommittedGenTotalChanges = 0;
   private txCommitGenerationRequested = false;
   private inTx = false;
+  private txSawIssueSyncAction = false;
+  private txSawInboxSyncAction = false;
   private txStartTotalChanges = 0;
   private groupCommitBatchCtx: GroupCommitBatchContext | null = null;
   private sqliteFullEscapeFn: (() => unknown) | null = null;
@@ -710,10 +712,9 @@ export class KernelDb {
         if (!hasMeta) this.advanceDbMarker('rollback');
         ensureReleaseTurnOutcomesSchemaIfNeeded(this.raw);
         initializeCanonicalSchemaMetadata(this.raw);
-        backfillDeliverablesIfNeeded(this.raw, { env: this.env });
         // Existing CLI history rows may have been indexed by an older raw-SQL
         // importer. Repair them before exposing the upgraded database.
-        runSteadyStateStartupReconciliations(this.raw, this.env);
+        runSteadyStateStartupReconciliations(this.raw, this.env, { forceCliHistoryReindex: true });
         const currentVersion = Number(
           (this.raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
         );
@@ -1248,6 +1249,8 @@ export class KernelDb {
     if (this.firstWriteMarkerPending) this.advanceDbMarker();
     this.sqliteFullEscapeFn = null;
     this.txCommitGenerationRequested = Boolean(opts?.commitGeneration);
+    this.txSawIssueSyncAction = false;
+    this.txSawInboxSyncAction = false;
     let committed = false;
     let bodyTxOpened = false;
     let needsFtsRetryOutsideQueue = false;
@@ -1262,6 +1265,12 @@ export class KernelDb {
       beginPendingDeliverableBodyTx(this.raw);
       bodyTxOpened = true;
       result = fn();
+      if (this.txSawIssueSyncAction || this.txSawInboxSyncAction) {
+        advanceDeliverablesWatermarkInTx(this.raw, {
+          issue: this.txSawIssueSyncAction,
+          inbox: this.txSawInboxSyncAction,
+        });
+      }
       if (this.readTotalChanges() !== this.txStartTotalChanges) {
         const currentEpoch = this.readDbEpoch();
         const epochChanged = currentEpoch !== this.cachedDbEpoch;
@@ -1312,6 +1321,8 @@ export class KernelDb {
         const retryOpts = this.txCommitGenerationRequested ? { commitGeneration: true } : opts;
         this.inTx = false;
         this.txCommitGenerationRequested = false;
+        this.txSawIssueSyncAction = false;
+        this.txSawInboxSyncAction = false;
         if (this.tryHealDerivedFts()) {
           this.ftsDirectTxRetryActive = true;
           try {
@@ -1329,6 +1340,8 @@ export class KernelDb {
       if (!needsFtsRetryOutsideQueue) {
         this.inTx = false;
         this.txCommitGenerationRequested = false;
+        this.txSawIssueSyncAction = false;
+        this.txSawInboxSyncAction = false;
       }
     }
     if (committed) {
@@ -1355,6 +1368,13 @@ export class KernelDb {
     const payloadStr = typeof payload === 'string' ? payload : JSON.stringify(payload);
     if (this.firstWriteMarkerPending && !this.raw.isTransaction) this.advanceDbMarker();
     const res = this.stmtInsertSync.run(ts, entityType, entityId, op, payloadStr);
+    if (entityType === 'issue') {
+      if (this.inTx) this.txSawIssueSyncAction = true;
+      else advanceDeliverablesWatermarkInTx(this.raw, { issue: true });
+    } else if (entityType === 'inbox') {
+      if (this.inTx) this.txSawInboxSyncAction = true;
+      else advanceDeliverablesWatermarkInTx(this.raw, { inbox: true });
+    }
     if (!this.inTx) {
       notifyWalWriteForDbPath(this.normalizedDbPath);
     }
