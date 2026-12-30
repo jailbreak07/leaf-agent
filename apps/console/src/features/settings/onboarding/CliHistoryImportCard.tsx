@@ -1,10 +1,37 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch } from "@/data/api.ts";
 import { Button } from "@/ui/desktop/primitives.tsx";
 
 type Project = { projectPath: string; projectName: string; sources: string[]; segmentCount: number; lastActiveAt: string | null };
 type Preview = { projects: Project[] };
 type ImportResponse = { imported?: number; skipped?: number };
+
+function normalizeProjectPath(rawPath: string): string {
+	const raw = rawPath.trim();
+	const windowsPath = /^[a-z]:[\\/]/i.test(raw) || raw.startsWith("\\\\");
+	const normalized = raw.replace(/\\/g, "/").replace(/\/+/g, "/");
+	const trimmed = normalized.length > 1 ? normalized.replace(/\/+$/, "") : normalized;
+	return windowsPath ? trimmed.toLowerCase() : trimmed;
+}
+
+function isPathOrDescendant(path: string, parent: string): boolean {
+	if (path === parent) return true;
+	if (parent === "/") return path.startsWith("/");
+	return path.startsWith(`${parent}/`);
+}
+
+function matchesWorkspace(projectPath: string, workspaceDir?: string | null): boolean {
+	if (!workspaceDir?.trim()) return false;
+	const project = normalizeProjectPath(projectPath);
+	const workspace = normalizeProjectPath(workspaceDir);
+	if (!project || !workspace) return false;
+	return isPathOrDescendant(project, workspace) || isPathOrDescendant(workspace, project);
+}
+
+function defaultSelectedProjects(projects: readonly Project[], workspaceDir?: string | null): Set<string> {
+	const match = projects.find(project => matchesWorkspace(project.projectPath, workspaceDir));
+	return match ? new Set([match.projectPath]) : new Set();
+}
 
 function splitPathSegments(rawPath: string): string[] {
 	return rawPath.replace(/\\/g, "/").split("/").filter(Boolean);
@@ -51,9 +78,11 @@ function buildProjectDisplayLabels(projects: readonly Project[]): Map<string, st
 
 export function CliHistoryImportCard({
 	onboarding = false,
+	workspaceDir,
 	onSelectedProjectsChange,
 }: {
 	onboarding?: boolean;
+	workspaceDir?: string | null;
 	onSelectedProjectsChange?: (projects: string[]) => void;
 }) {
 	const [projects, setProjects] = useState<Project[]>([]);
@@ -61,6 +90,9 @@ export function CliHistoryImportCard({
 	const [status, setStatus] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [dismissed, setDismissed] = useState(false);
+	const selectionTouchedRef = useRef(false);
+	const workspaceDirRef = useRef(workspaceDir);
+	useEffect(() => { workspaceDirRef.current = workspaceDir; }, [workspaceDir]);
 	const displayLabels = useMemo(() => buildProjectDisplayLabels(projects), [projects]);
 	useEffect(() => {
 		onSelectedProjectsChange?.(dismissed ? [] : [...selected]);
@@ -70,9 +102,10 @@ export function CliHistoryImportCard({
 			const result = await apiFetch<Preview>("/api/onboarding/cli-history", { signal });
 			if (signal?.aborted) return;
 			const list = (result.projects ?? []).filter(project => project.segmentCount > 0);
-			// Only preselect the first visible project. Other projects need an explicit choice.
-			setSelected(new Set(onboarding && list[0] ? [list[0].projectPath] : []));
 			setProjects(list);
+			if (!selectionTouchedRef.current) {
+				setSelected(defaultSelectedProjects(list, workspaceDirRef.current));
+			}
 			setStatus(list.length === 0 ? "暂未在本机发现可导入的 Claude Code 或 Codex 会话" : manual ? `已发现 ${list.length} 个可导入项目` : "");
 		} catch { if (!signal?.aborted) setStatus("未能读取本机历史目录，请稍后重试"); }
 	}, [onboarding]);
@@ -81,9 +114,16 @@ export function CliHistoryImportCard({
 		void scan(false, controller.signal);
 		return () => controller.abort();
 	}, [scan]);
-	const toggle = (path: string) => setSelected(prev => { const next = new Set(prev); if (next.has(path)) next.delete(path); else next.add(path); return next; });
+	useEffect(() => {
+		if (!selectionTouchedRef.current) setSelected(defaultSelectedProjects(projects, workspaceDir));
+	}, [projects, workspaceDir]);
+	const toggle = (path: string) => {
+		selectionTouchedRef.current = true;
+		setSelected(prev => { const next = new Set(prev); if (next.has(path)) next.delete(path); else next.add(path); return next; });
+	};
 	const importSelected = async () => {
 		if (busy || !selected.size) return;
+		selectionTouchedRef.current = true;
 		setBusy(true);
 		try {
 			const result = await apiFetch<ImportResponse>("/api/onboarding/cli-history/import", { method: "POST", body: { projects: [...selected] } });
