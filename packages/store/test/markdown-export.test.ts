@@ -121,12 +121,27 @@ describe('workspace Markdown export', () => {
       const safeProse = [
         'Basic Overview of sk-learn and sk-image.',
         'Context budget: max_token: 128000 and token: 500 used.',
+        'Safe env vars: _MAX_TOKEN_COUNT=128000 and _OPENAI_API_KEY=${OPENAI_API_KEY} and _PIN=-1.',
         'Auth note: cookie: SameSite=Lax; HttpOnly prevents CSRF.',
         '![[deliverables/I1/token=128k-report.md|Budget Report]]',
       ].join('\n');
 
+      const envOpenAiVal = ['env', 'openai', 'val', '91827364'].join('_');
+      const underscoreOpenAiVal = ['under', 'openai', 'val', '44556677'].join('_');
+      const doubleUnderTokenVal = ['dunder', 'tok', 'val', '77889900'].join('_');
+      const underscorePassVal = ['under', 'pass', 'val', '33445566'].join('_');
+      const exportUnderKeyVal = ['export', 'under', 'key', '11223344'].join('_');
+      const underscoreSessionVal = ['9f8e7d6c5b4a', '3210fedcba99'].join('');
+
       const issueBody = [
         safeProse,
+        `OPENAI_API_KEY=${envOpenAiVal}`,
+        `_OPENAI_API_KEY=${underscoreOpenAiVal}`,
+        `__SECRET_TOKEN=${doubleUnderTokenVal}`,
+        `_CUSTOM_PASSWORD="${underscorePassVal}"`,
+        `export _MY_API_KEY=${exportUnderKeyVal}`,
+        `Backtick: \`_OPENAI_API_KEY=${underscoreOpenAiVal}\``,
+        `_SESSION_ID=${underscoreSessionVal}`,
         `OpenAI: ${secrets.openai}`,
         `Anthropic: ${secrets.anthropic}`,
         `OpenRouter: ${secrets.openrouter}`,
@@ -146,7 +161,7 @@ describe('workspace Markdown export', () => {
 
       db.raw.prepare(
         `INSERT INTO issues (id, num, title, body, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).run('I1', 1, `Deploy key=${secrets.openai}`, issueBody, 'doing', 100, 100);
+      ).run('I1', 1, `Deploy key=${secrets.openai} _OPENAI_API_KEY=${underscoreOpenAiVal}`, issueBody, 'doing', 100, 100);
       db.raw.prepare(
         `INSERT INTO deliverables (source_kind, source_id, file_n, file_path, file_name, file_format, file_role, message_id, from_actor, at, title)
          VALUES ('issue', 'I1', 1, 'deliverables/I1/token=128k-report.md', 'token=128k-report.md', 'md', 'deliverable', 'm1', 'root', 110, ?)`,
@@ -157,7 +172,9 @@ describe('workspace Markdown export', () => {
         'user',
         'user_message',
         null,
-        JSON.stringify({ text: `Main chat secret ${secrets.stripe} and password="x8B3m6Lp9! Vq0"` }),
+        JSON.stringify({
+          text: `Main chat secret ${secrets.stripe}, _OPENAI_API_KEY=${underscoreOpenAiVal}, and password="x8B3m6Lp9! Vq0"`,
+        }),
         10,
         10,
       );
@@ -166,7 +183,7 @@ describe('workspace Markdown export', () => {
         'root',
         'issue.request',
         'I1',
-        JSON.stringify({ text: `Confirm ${secrets.anthropic}` }),
+        JSON.stringify({ text: `Confirm ${secrets.anthropic} and _MY_API_KEY=${exportUnderKeyVal}` }),
         20,
         20,
       );
@@ -175,7 +192,7 @@ describe('workspace Markdown export', () => {
         'user',
         'issue.comment',
         'I1',
-        JSON.stringify({ text: `Check ${secrets.aws} and /etc/leaf/secret` }),
+        JSON.stringify({ text: `Check ${secrets.aws}, __SECRET_TOKEN=${doubleUnderTokenVal}, and /etc/leaf/secret` }),
         30,
         30,
       );
@@ -194,11 +211,19 @@ describe('workspace Markdown export', () => {
         assert.match(markdown, /\[REDACTED_PRIVATE_KEY\]/);
         assert.ok(markdown.includes('Basic Overview of sk-learn and sk-image.'));
         assert.ok(markdown.includes('max_token: 128000 and token: 500 used.'));
+        assert.ok(markdown.includes('Safe env vars: _MAX_TOKEN_COUNT=128000 and _OPENAI_API_KEY=${OPENAI_API_KEY} and _PIN=-1.'));
+        assert.ok(markdown.includes('Backtick: `_OPENAI_API_KEY=[REDACTED]`'));
         assert.ok(markdown.includes('cookie: SameSite=Lax; HttpOnly prevents CSRF.'));
         assert.ok(markdown.includes('![[deliverables/I1/token=128k-report.md|Budget Report]]'));
         assert.ok(markdown.includes('(deliverables/I1/token=128k-report.md)'));
 
         for (const leaked of [
+          envOpenAiVal,
+          underscoreOpenAiVal,
+          doubleUnderTokenVal,
+          underscorePassVal,
+          exportUnderKeyVal,
+          underscoreSessionVal,
           secrets.openai,
           secrets.anthropic,
           secrets.openrouter,
