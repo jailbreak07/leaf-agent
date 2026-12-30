@@ -24,7 +24,7 @@ import { stripDeliverableHostPrefix } from '../../../store/src/index.ts';
 import { checkForbiddenWorkspacePath } from '../config.ts';
 import {
   addRemappedCandidates, basenameCrossPlatform, canonicalizeDeliverablePath, checkDeliverablePageAssetPath, checkSecretRelativePath, computeDeliverableCap, inferAssetMime,
-  inferFileFormat, isActiveDeliverableMime, isBinaryDownloadFilename, isWithinRoot, maskSecretText, resolveSafeWorkFilePath, verifyNoSymlinkPathUnderRoot,
+  inferFileFormat, isActiveDeliverableMime, isBinaryDownloadFilename, isWithinRoot, maskSecretText, rebaseWorkFileHome, resolveSafeWorkFilePath, verifyNoSymlinkPathUnderRoot,
 } from './paths.ts';
 import {
   DELIVERABLE_BINARY_STREAM_MAX_BYTES, DELIVERABLE_RAW_MAX_BYTES, MARKDOWN_EXTS, WORK_FILE_MAX_BYTES,
@@ -1285,8 +1285,9 @@ export function createDeliverableInspectSession(baseOpts: WorkFileResolveOptions
         }
       }
 
+      const candidatePath = rebaseWorkFileHome(candidate, matchedRoot, homeDir, realpathDirect);
       return {
-        result: { ok: true, realPath: probed.real, root: matchedRoot, name: basenameCrossPlatform(probed.real), candidatePath: candidate },
+        result: { ok: true, realPath: probed.real, root: matchedRoot, name: basenameCrossPlatform(probed.real), candidatePath },
         candidateStat: probed.candidateStat,
         realStat: probed.realStat,
       };

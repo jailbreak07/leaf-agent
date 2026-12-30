@@ -316,6 +316,21 @@ interface WorkFileCandidate {
   workspace?: string;
 }
 
+// Settings store the physical workspace root. Rebase only the configured HOME
+// prefix so the subsequent lstat walk still sees every link inside the workspace.
+export function rebaseWorkFileHome(
+  candidate: string,
+  matchedRoot: string,
+  home: string,
+  probe = realpathOrUndefined,
+): string {
+  if (isWithinRoot(candidate, matchedRoot) || !path.isAbsolute(home) || !isWithinRoot(candidate, home)) return candidate;
+  const realHome = probe(home).real;
+  if (!realHome || realHome === home || !isWithinRoot(matchedRoot, realHome)) return candidate;
+  const rebased = path.join(realHome, path.relative(home, candidate));
+  return isWithinRoot(rebased, matchedRoot) ? rebased : candidate;
+}
+
 /** Both preview and metadata reads must remap the same cross-host paths inside the allowed roots. */
 export function addRemappedCandidates(slashPath: string, roots: readonly string[], add: (candidate: string) => void): void {
   if (!slashPath.startsWith('/') && !slashPath.startsWith('~/') && !WINDOWS_DRIVE_PATH_RE.test(slashPath)) return;
@@ -465,7 +480,8 @@ export function resolveSafeWorkFilePath(
       }
     }
 
-    return { ok: true, realPath: probed.real, root: matchedRoot, name: basenameCrossPlatform(probed.real), candidatePath: candidate };
+    const candidatePath = rebaseWorkFileHome(candidate, matchedRoot, homeDir);
+    return { ok: true, realPath: probed.real, root: matchedRoot, name: basenameCrossPlatform(probed.real), candidatePath };
   };
 
   // The index records the reference, not the workspace of the last write.

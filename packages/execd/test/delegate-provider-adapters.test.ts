@@ -535,7 +535,7 @@ describe('Codex 0.179.0 execd delegate args, CODEX_API_KEY isolation & bwrap hom
   });
 
   it('P1-2: bwrap masks sibling ephemeral/delegate/harness/agy homes under LEAF_DATA_DIR & LEAF_EPHEMERAL_HOME_ROOT while preserving active worker home', () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-bwrap-codex-homes-'));
+    const tmp = makeTempDir('leaf-bwrap-codex-homes-');
     tempDirs.push(tmp);
     const worktreeRoot = path.join(tmp, 'wt');
     const dataDir = path.join(tmp, 'leaf-data');

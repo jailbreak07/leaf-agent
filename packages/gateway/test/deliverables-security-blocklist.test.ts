@@ -381,6 +381,37 @@ describe('Deliverables security redline blocklist', () => {
     }
   });
 
+  it('accepts a configured HOME alias for a physical workspace without trusting other links', () => {
+    const realWork = fs.realpathSync(workDir);
+    const home = path.join(tmpDir, 'home-link');
+    const other = path.join(tmpDir, 'other-link');
+    const userDir = path.join(tmpDir, 'user');
+    const project = path.join(userDir, 'project');
+    fs.mkdirSync(project, { recursive: true });
+    fs.symlinkSync(userDir, home, 'junction');
+    fs.symlinkSync(userDir, other, 'junction');
+    const docs = path.join(project, 'docs');
+    fs.mkdirSync(docs);
+    fs.writeFileSync(path.join(docs, 'note.md'), 'hello');
+    fs.symlinkSync(docs, path.join(project, 'shortcut'), 'junction');
+    fs.symlinkSync(realWork, path.join(project, 'outside'), 'junction');
+    fs.writeFileSync(path.join(realWork, 'note.md'), 'outside');
+    const opts = { home, roots: [fs.realpathSync(project)] };
+    const file = path.join(home, 'project', 'docs', 'note.md');
+    assert.equal(readWorkFileView(file, opts).ok, true);
+    assert.equal(readWorkFileView('~/project/docs', opts).ok, true);
+    const session = createDeliverableInspectSession(opts);
+    assert.ok(session.inspectMeta(file, 'md', opts));
+    for (const blocked of [
+      path.join(other, 'project', 'docs', 'note.md'),
+      path.join(home, 'project', 'shortcut', 'note.md'),
+      path.join(home, 'project', 'outside', 'note.md'),
+    ]) {
+      assert.equal(readWorkFileView(blocked, opts).ok, false, blocked);
+      assert.equal(session.getStatFingerprint(blocked, opts), 'missing', blocked);
+    }
+  });
+
   it('reads work files and deliverables through a symlinked root alias (such as macOS /tmp -> /private/tmp)', (t) => {
     if (process.platform === 'win32') {
       t.skip('[PLATFORM_ONLY] POSIX symlink alias test requires POSIX');
