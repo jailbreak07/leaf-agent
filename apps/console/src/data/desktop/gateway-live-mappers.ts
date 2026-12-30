@@ -414,8 +414,8 @@ export function computeOnboardingStatus(
 		s["desktop.imports"] && typeof s["desktop.imports"] === "object"
 			? (s["desktop.imports"] as Record<string, unknown>)
 			: null;
-	const importedCount =
-		asStringArray(savedImports?.codingCliIds).length + asStringArray(savedImports?.modelRuntimeIds).length;
+	const importedCliCount = asStringArray(savedImports?.codingCliIds).length;
+	const importedModelCount = asStringArray(savedImports?.modelRuntimeIds).length;
 
 	const configuredCredentialsCount = Array.isArray(settingsRes?.credentials)
 		? settingsRes.credentials.filter((c) => c && typeof c === "object" && c.configured === true && c.source !== "env").length
@@ -437,14 +437,14 @@ export function computeOnboardingStatus(
 		typeof s["workspaceDir"] === "string" && s["workspaceDir"].trim() ? s["workspaceDir"].trim() : null;
 	const onboardingCompleted = s["onboardingCompleted"] === true;
 
-	const configuredRuntimeCount =
-		nodeRuntimes.size +
-		importedCount +
-		configuredCredentialsCount +
-		(hasExplicitNativeRuntime ? 1 : 0) +
-		(hasValidProvider ? 1 : 0) +
-		(providerBaseUrl ? 1 : 0) +
-		(rootModel ? 1 : 0);
+	// Match /api/onboarding/status after a save. A primary CLI can already be
+	// imported, and a credential, provider URL and model can describe one API.
+	// Older Gateways may only return provider metadata or local model imports.
+	const localCount = Math.max(importedCliCount, hasExplicitNativeRuntime ? 1 : 0)
+		+ Math.max(importedModelCount, configuredCredentialsCount);
+	const configuredRuntimeCount = nodeRuntimes.size + Math.max(
+		localCount, onboardingCompleted || hasValidProvider || providerBaseUrl || rootModel ? 1 : 0,
+	);
 
 	const suggestedWorkspaceDir =
 		typeof s["suggestedWorkspaceDir"] === "string" && s["suggestedWorkspaceDir"].trim()

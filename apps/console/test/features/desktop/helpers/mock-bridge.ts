@@ -34,6 +34,7 @@ import {
 	type WindowCraftState,
 } from "@/data/desktop/contracts.ts";
 import { validateCustomBaseUrl, validateWorkspacePath } from "@/data/desktop/workspace-path.ts";
+import { buildProviderKeyPayload, onboardingProviderFields } from "@leaf/platform/desktop-contracts/onboarding-probe";
 
 export const MOCK_EPOCH_ISO = "2026-12-12T09:00:00.000Z";
 
@@ -349,6 +350,9 @@ export function createMockHostBridge(options: MockHostBridgeOptions = {}): MockH
 				if (req.signal?.aborted) throw new HostBridgeError("unavailable", "请求已取消");
 				const p = validateWorkspacePath(req.workspaceDir);
 				if (!p.valid) throw new HostBridgeError("fail_closed", p.error);
+				const api = req.mode === "custom_api" ? buildProviderKeyPayload({
+					provider: req.provider, protocol: req.protocol, baseUrl: req.baseUrl ?? "",
+				}) : null;
 				onboardingState = {
 					configured: true,
 					workspaceDir: p.normalized,
@@ -356,6 +360,13 @@ export function createMockHostBridge(options: MockHostBridgeOptions = {}): MockH
 					configuredModels: req.model ? [req.model] : ["qwen3:14b"],
 					providerKind: req.mode === "custom_api" ? (req.protocol ?? "openai") : "local_cli",
 					providerBaseUrl: req.mode === "custom_api" ? (req.baseUrl ?? null) : null,
+					...(api && {
+						rootRuntime: "api",
+						...onboardingProviderFields(
+							req.apiKey || req.apiKeyEnv ? [{ ...api, configured: true, apiKeyEnv: req.apiKeyEnv }] : [],
+							api.provider, api.apiMode,
+						),
+					}),
 					onboardingCompleted: true,
 					platform: windowState.platform,
 				};
