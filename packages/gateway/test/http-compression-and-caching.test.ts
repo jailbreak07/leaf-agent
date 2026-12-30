@@ -296,7 +296,11 @@ describe('Static asset compression, ETag/304, cold-miss JSON compression & conso
       assert.equal(rootRes.status, 200);
       assert.equal(rootRes.headers['content-encoding'], 'br');
       assert.equal(rootRes.headers['cache-control'], 'no-cache');
-      assert.equal(zlib.brotliDecompressSync(rootRes.body).toString('utf8'), indexHtml);
+      const servedIndexHtml = zlib.brotliDecompressSync(rootRes.body).toString('utf8');
+      assert.equal(
+        servedIndexHtml,
+        indexHtml.replace('<!-- leaf:boot-auth -->', '<script>window.__LEAF_BOOT_AUTH__={"mode":"local"};</script><!-- leaf:boot-auth -->'),
+      );
 
       const jsRes = await rawRequest(`${baseUrl}/assets/${indexJs}`, { headers: { 'Accept-Encoding': 'gzip, br' } });
       assert.equal(jsRes.status, 200);

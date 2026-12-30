@@ -257,9 +257,10 @@ export class FakeSseResponse extends EventEmitter {
 export async function withStaticServer(
   consoleDistDir: string | null,
   fn: (baseUrl: string) => Promise<void>,
+  opts: { requireAuth?: boolean } = {},
 ): Promise<void> {
   const ctx = {
-    config: { consoleDistDir },
+    config: { consoleDistDir, requireAuth: opts.requireAuth ?? false },
   } as unknown as RouteContext;
 
   const server = http.createServer((req, res) => {

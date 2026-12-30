@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   STATIC_MIME_TYPES,
   StaticAssetCache,
+  createCompressedPayload,
   isCompressibleExtension,
   recordResponseStage,
   resolveLeafRuntimeRoot,
@@ -28,6 +29,17 @@ const staticAssetCache = new StaticAssetCache({
   maxEntries: 128,
   maxTotalBytes: 16 * 1024 * 1024,
 });
+
+function injectConsoleBootAuthHint(raw: Buffer, requireAuth: boolean): Buffer {
+  const mode = requireAuth ? 'protected' : 'local';
+  const script = `<script>window.__LEAF_BOOT_AUTH__=${JSON.stringify({ mode })};</script>`;
+  const html = raw.toString('utf8');
+  // Only mutate the first-party Console build. Custom static directories keep
+  // their bytes and cache validators untouched unless they opt into this
+  // explicit marker.
+  if (!html.includes('<!-- leaf:boot-auth -->')) return raw;
+  return Buffer.from(html.replace('<!-- leaf:boot-auth -->', `${script}<!-- leaf:boot-auth -->`), 'utf8');
+}
 
 const inFlightRealpaths = new Map<string, Promise<string | null>>();
 
@@ -143,6 +155,7 @@ async function tryServeConsoleStatic(
   method: string,
   pathname: string,
   res: ServerResponse,
+  requireAuth: boolean,
 ): Promise<boolean> {
   if (method !== 'GET' && method !== 'HEAD') return false;
   if (pathname.startsWith('/api/') || pathname === '/api' || pathname === '/healthz') {
@@ -245,7 +258,12 @@ async function tryServeConsoleStatic(
         ? 'public, max-age=31536000, immutable'
         : 'public, max-age=300';
 
-  const payload = await staticAssetCache.getOrLoadAsync(realFileToServe, fileStat ?? undefined);
+  const cachedPayload = await staticAssetCache.getOrLoadAsync(realFileToServe, fileStat ?? undefined);
+  // The hint is intentionally limited to the auth mode. Never serialize a
+  // passphrase, token, session cookie, or any other credential into HTML.
+  const payload = ext === '.html' && realFileToServe === path.join(rootReal, 'index.html')
+    ? createCompressedPayload(injectConsoleBootAuthHint(cachedPayload.raw, requireAuth))
+    : cachedPayload;
   applyStaticSecurityHeaders(res);
   await sendCompressedPayloadAsync(req, res, payload, {
     contentType,
@@ -370,7 +388,7 @@ export async function handleStaticAndFallback(r: RouteRequest): Promise<boolean>
   // Static Console hosting & SPA fallback (LEAF_CONSOLE_DIST_DIR)
   const configuredDistDir = ctx.config.consoleDistDir?.trim() || '';
   if (configuredDistDir) {
-    if (await tryServeConsoleStatic(configuredDistDir, req, method, pathname, res)) {
+    if (await tryServeConsoleStatic(configuredDistDir, req, method, pathname, res, ctx.config.requireAuth)) {
       return true;
     }
   }
