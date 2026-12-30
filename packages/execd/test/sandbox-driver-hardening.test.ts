@@ -7,10 +7,18 @@ import { describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { getLinuxEnvelopeScanStats, resetLinuxEnvelopeScanStats } from "../../platform/src/process-table-probe.ts";
+import { buildPersistentDelegateKey } from "../src/delegate/persistent-pool.ts";
 import { createDelegateAdapter } from "../src/delegate/rpc-runner.ts";
 import { createSandboxProcessSpawner } from "../src/delegate/sandbox-spawner.ts";
 import { buildBwrapArgs, probeBwrapAvailable, resolveBwrapBin } from "../src/sandbox/bwrap.ts";
-import { createSandboxDriver, prepareStrictSandboxLaunch, SandboxUnavailableError } from "../src/sandbox/driver.ts";
+import {
+	createSandboxDriver,
+	parseSandboxAllowNetworkEnv,
+	prepareStrictSandboxLaunch,
+	resolveStrictAllowNetwork,
+	SandboxUnavailableError,
+	sanitizeSandboxChildEnv,
+} from "../src/sandbox/driver.ts";
 import { DEFAULT_SEATBELT_TEMP_DIR, generateSeatbeltProfile, SeatbeltProfileError } from "../src/sandbox/seatbelt.ts";
 import { extractMountTargets as extractBinds, hasTmpfsMaskFor, tryResolveLiveBwrap } from "./helpers/bwrap.ts";
 import { darwinNorm, makeTempDir } from "./helpers/tmp.ts";
@@ -1084,4 +1092,315 @@ it("bwrap shell and delegate exit without host /proc scans, lightweight still ch
 	}
 	assert.equal(scans(), 0, "I5202: lightweight orphan /proc sweep must run off the main thread");
 	assert.equal(getLinuxEnvelopeScanStats().asyncProcScans, 1);
+});
+
+describe("Strict OS sandbox default network isolation (Linux bwrap --unshare-net & macOS Seatbelt)", () => {
+	it("1. parses LEAF_SANDBOX_ALLOW_NETWORK fail-closed and enforces explicit-deny precedence without leaking into child env", () => {
+		assert.equal(parseSandboxAllowNetworkEnv({}), false);
+		assert.equal(parseSandboxAllowNetworkEnv({ LEAF_SANDBOX_ALLOW_NETWORK: "" }), false);
+		assert.equal(parseSandboxAllowNetworkEnv({ LEAF_SANDBOX_ALLOW_NETWORK: "0" }), false);
+		assert.equal(parseSandboxAllowNetworkEnv({ LEAF_SANDBOX_ALLOW_NETWORK: "false" }), false);
+		assert.equal(parseSandboxAllowNetworkEnv({ LEAF_SANDBOX_ALLOW_NETWORK: "yes" }), false);
+		assert.equal(parseSandboxAllowNetworkEnv({ LEAF_SANDBOX_ALLOW_NETWORK: "1" }), true);
+		assert.equal(parseSandboxAllowNetworkEnv({ LEAF_SANDBOX_ALLOW_NETWORK: "true" }), true);
+		assert.equal(parseSandboxAllowNetworkEnv({ LEAF_SANDBOX_ALLOW_NETWORK: " TRUE " }), true);
+
+		assert.equal(resolveStrictAllowNetwork({}), false);
+		assert.equal(resolveStrictAllowNetwork({ hostEnv: { LEAF_SANDBOX_ALLOW_NETWORK: "1" } }), true);
+		assert.equal(
+			resolveStrictAllowNetwork({ policyAllowNetwork: false, hostEnv: { LEAF_SANDBOX_ALLOW_NETWORK: "1" } }),
+			false,
+		);
+		assert.equal(
+			resolveStrictAllowNetwork({ policyAllowNetwork: false, allowNetwork: true }),
+			false,
+		);
+		assert.equal(
+			resolveStrictAllowNetwork({ policyAllowNetwork: true, allowNetwork: false }),
+			false,
+		);
+		assert.equal(resolveStrictAllowNetwork({ policyAllowNetwork: true, hostEnv: {} }), true);
+		assert.equal(resolveStrictAllowNetwork({ allowNetwork: true, hostEnv: {} }), true);
+
+		const sanitizedStrict = sanitizeSandboxChildEnv(
+			{ PATH: "/usr/bin:/bin", LEAF_SANDBOX_ALLOW_NETWORK: "1" },
+			undefined,
+			{ strict: true },
+		);
+		assert.equal(sanitizedStrict.LEAF_SANDBOX_ALLOW_NETWORK, undefined);
+		const sanitizedLight = sanitizeSandboxChildEnv(
+			{ PATH: "/usr/bin:/bin", LEAF_SANDBOX_ALLOW_NETWORK: "1" },
+			undefined,
+			{ strict: false },
+		);
+		assert.equal(sanitizedLight.LEAF_SANDBOX_ALLOW_NETWORK, undefined);
+
+		const basePoolKey = {
+			actorId: "worker-net",
+			provider: "codex",
+			worktreeRoot: "/tmp/wt",
+			sandboxMode: "strict",
+			sandboxDriverMode: "strict",
+			interactionMode: "headless",
+			bin: "codex",
+		};
+		assert.notEqual(
+			buildPersistentDelegateKey({ ...basePoolKey, allowNetwork: false }),
+			buildPersistentDelegateKey({ ...basePoolKey, allowNetwork: true }),
+		);
+		assert.notEqual(
+			buildPersistentDelegateKey({ ...basePoolKey, allowNetwork: undefined }),
+			buildPersistentDelegateKey({ ...basePoolKey, allowNetwork: true }),
+		);
+	});
+
+	it("2. Linux buildBwrapArgs includes --unshare-net by default and honors explicit host/policy allowNetwork opt-in without child-env escalation", () => {
+		const tmp = makeTempDir("leaf-strict-net-linux-");
+		const wt = path.join(tmp, "wt");
+		try {
+			fs.mkdirSync(wt, { recursive: true });
+			const baseInput = {
+				bwrapBin: "/usr/bin/bwrap",
+				command: "/bin/true",
+				args: [] as const,
+				cwd: wt,
+				policy: { worktreeRoot: wt, writeScope: ["."] as const },
+				env: { PATH: "/usr/bin:/bin" },
+			};
+
+			// Default: fail-closed with --unshare-net
+			const defaultSpec = buildBwrapArgs(baseInput);
+			assert.equal(defaultSpec.args.includes("--unshare-net"), true, "strict bwrap must include --unshare-net by default");
+
+			// Child env cannot escalate network access when hostEnv is omitted or clean
+			const childEnvOnly = buildBwrapArgs({
+				...baseInput,
+				env: { PATH: "/usr/bin:/bin", LEAF_SANDBOX_ALLOW_NETWORK: "1" },
+			});
+			assert.equal(childEnvOnly.args.includes("--unshare-net"), true, "child env must never enable network without hostEnv");
+
+			const childVsCleanHost = buildBwrapArgs({
+				...baseInput,
+				env: { PATH: "/usr/bin:/bin", LEAF_SANDBOX_ALLOW_NETWORK: "1" },
+				hostEnv: { PATH: "/usr/bin:/bin" },
+			});
+			assert.equal(childVsCleanHost.args.includes("--unshare-net"), true, "child env must not override clean hostEnv");
+
+			// Trusted hostEnv LEAF_SANDBOX_ALLOW_NETWORK=1 opts out of --unshare-net
+			const envOptIn = buildBwrapArgs({
+				...baseInput,
+				hostEnv: { PATH: "/usr/bin:/bin", LEAF_SANDBOX_ALLOW_NETWORK: "1" },
+			});
+			assert.equal(envOptIn.args.includes("--unshare-net"), false, "hostEnv LEAF_SANDBOX_ALLOW_NETWORK=1 should allow network");
+
+			// Explicit policy.allowNetwork=true opts out of --unshare-net
+			const policyOptIn = buildBwrapArgs({
+				...baseInput,
+				policy: { worktreeRoot: wt, writeScope: ["."], allowNetwork: true },
+				hostEnv: { PATH: "/usr/bin:/bin" },
+			});
+			assert.equal(policyOptIn.args.includes("--unshare-net"), false, "policy.allowNetwork=true should allow network");
+
+			// Explicit policy.allowNetwork=false overrides hostEnv and per-call allowNetwork=true
+			const policyDenyWins = buildBwrapArgs({
+				...baseInput,
+				policy: { worktreeRoot: wt, writeScope: ["."], allowNetwork: false },
+				hostEnv: { PATH: "/usr/bin:/bin", LEAF_SANDBOX_ALLOW_NETWORK: "1" },
+				allowNetwork: true,
+			});
+			assert.equal(policyDenyWins.args.includes("--unshare-net"), true, "policy.allowNetwork=false must win over hostEnv and per-call override");
+		} finally {
+			fs.rmSync(tmp, { recursive: true, force: true });
+		}
+	});
+
+	it("3. macOS prepareStrictSandboxLaunch denies network by default and respects policy/hostEnv allowNetwork opt-in without child-env escalation", async () => {
+		const tmp = makeTempDir("leaf-strict-net-darwin-");
+		const wt = path.join(tmp, "wt");
+		const fakeSb = path.join(tmp, "fake-sandbox-exec");
+		const sockPath = path.join(tmp, "ctx-proxy.sock");
+		const sockServer = net.createServer();
+		try {
+			fs.mkdirSync(wt, { recursive: true });
+			fs.writeFileSync(fakeSb, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+			await new Promise<void>((resolve, reject) => {
+				sockServer.once("error", reject);
+				sockServer.listen(sockPath, () => resolve());
+			});
+
+			const readSeatbeltProfile = (opts: {
+				policyAllowNetwork?: boolean;
+				allowNetwork?: boolean;
+				env?: NodeJS.ProcessEnv;
+				hostEnv?: NodeJS.ProcessEnv;
+			}): string => {
+				const launch = prepareStrictSandboxLaunch({
+					command: "/bin/echo",
+					args: ["ok"],
+					cwd: wt,
+					policy: {
+						worktreeRoot: wt,
+						writeScope: ["."],
+						...(opts.policyAllowNetwork !== undefined ? { allowNetwork: opts.policyAllowNetwork } : {}),
+					},
+					...(opts.allowNetwork !== undefined ? { allowNetwork: opts.allowNetwork } : {}),
+					env: opts.env ?? { PATH: "/usr/bin:/bin" },
+					...(opts.hostEnv !== undefined ? { hostEnv: opts.hostEnv } : {}),
+					platform: "darwin",
+					seatbeltBin: fakeSb,
+				});
+				try {
+					const profIdx = launch.args.indexOf("-f");
+					assert.ok(profIdx >= 0);
+					return fs.readFileSync(launch.args[profIdx + 1]!, "utf8");
+				} finally {
+					launch.cleanup?.();
+				}
+			};
+
+			// Default: denies all network
+			const defaultProfile = readSeatbeltProfile({ hostEnv: { PATH: "/usr/bin:/bin" } });
+			assert.equal(defaultProfile.includes("(deny network*)"), true);
+			assert.equal(defaultProfile.includes("(deny network-outbound)"), true);
+			assert.equal(defaultProfile.includes("(allow network-outbound)"), false, "default strict Seatbelt profile must deny outbound network");
+			assert.equal(defaultProfile.includes("(allow network-outbound\n"), false);
+
+			// Default with Unix proxy socket: allows ONLY the proxy socket literal, not blanket outbound network
+			const proxyProfile = readSeatbeltProfile({
+				env: { PATH: "/usr/bin:/bin", LEAF_CTX_PROXY_SOCK: sockPath },
+				hostEnv: { PATH: "/usr/bin:/bin" },
+			});
+			assert.equal(proxyProfile.includes("(deny network*)"), true);
+			assert.equal(proxyProfile.includes("(allow network-outbound)"), false, "proxy socket must not enable unrestricted network");
+			assert.equal(
+				proxyProfile.includes(`(allow network-outbound\n  (literal "${darwinNorm(fs.realpathSync(sockPath))}")`),
+				true,
+				"offline strict Seatbelt profile must still permit explicit proxy Unix socket",
+			);
+
+			// Child env cannot escalate network access
+			const childEnvEscalation = readSeatbeltProfile({
+				env: { PATH: "/usr/bin:/bin", LEAF_SANDBOX_ALLOW_NETWORK: "1" },
+				hostEnv: { PATH: "/usr/bin:/bin" },
+			});
+			assert.equal(childEnvEscalation.includes("(allow network-outbound)"), false);
+
+			// hostEnv LEAF_SANDBOX_ALLOW_NETWORK=1 opts in cleanly
+			const envOptInProfile = readSeatbeltProfile({
+				hostEnv: { PATH: "/usr/bin:/bin", LEAF_SANDBOX_ALLOW_NETWORK: "1" },
+			});
+			assert.equal(envOptInProfile.includes("\n(allow network-outbound)\n"), true);
+
+			// Explicit policy.allowNetwork=true opts in cleanly
+			const policyOptInProfile = readSeatbeltProfile({
+				policyAllowNetwork: true,
+				hostEnv: { PATH: "/usr/bin:/bin" },
+			});
+			assert.equal(policyOptInProfile.includes("\n(allow network-outbound)\n"), true);
+
+			// Explicit policy.allowNetwork=false overrides hostEnv and per-call allowNetwork=true
+			const policyDenyProfile = readSeatbeltProfile({
+				policyAllowNetwork: false,
+				allowNetwork: true,
+				hostEnv: { PATH: "/usr/bin:/bin", LEAF_SANDBOX_ALLOW_NETWORK: "1" },
+			});
+			assert.equal(policyDenyProfile.includes("(allow network-outbound)"), false);
+		} finally {
+			await new Promise<void>((resolve) => sockServer.close(() => resolve()));
+			fs.rmSync(tmp, { recursive: true, force: true });
+		}
+	});
+
+	it("4. live Linux bwrap blocks host loopback TCP by default and permits it only when explicitly enabled", async (t) => {
+		const bwrapBin = tryResolveLiveBwrap();
+		if (!bwrapBin) {
+			t.skip("[PLATFORM_ONLY] requires Linux bubblewrap");
+			return;
+		}
+		const tmp = makeTempDir("leaf-strict-net-live-");
+		const wt = path.join(tmp, "wt");
+		const tcpServer = net.createServer((socket) => {
+			socket.end("HOST_LOOPBACK_REACHED");
+		});
+		try {
+			fs.mkdirSync(wt, { recursive: true });
+			await new Promise<void>((resolve, reject) => {
+				tcpServer.once("error", reject);
+				tcpServer.listen(0, "127.0.0.1", () => resolve());
+			});
+			const addr = tcpServer.address();
+			assert.ok(addr && typeof addr === "object");
+			const port = addr.port;
+			const probeScript = path.join(wt, "probe-net.cjs");
+			fs.writeFileSync(
+				probeScript,
+				`const net = require("node:net");
+const s = net.connect({ host: "127.0.0.1", port: ${port} });
+s.setTimeout(2000, () => { process.stdout.write("ERR:TIMEOUT"); s.destroy(); });
+let out = "";
+s.on("data", (d) => { out += d.toString("utf8"); });
+s.on("end", () => { process.stdout.write("OK:" + out); });
+s.on("error", (e) => { process.stdout.write("ERR:" + (e.code || e.message)); });
+`,
+			);
+			const probeCmd = `${JSON.stringify(process.execPath)} ${JSON.stringify(probeScript)}`;
+
+			// Default strict driver: host loopback MUST be unreachable inside --unshare-net
+			const defaultDriver = createSandboxDriver({
+				mode: "strict",
+				platform: "linux",
+				bwrapBin,
+				env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+			});
+			const blockedRes = await defaultDriver.exec({
+				command: probeCmd,
+				cwd: wt,
+				policy: { worktreeRoot: wt, writeScope: ["."] },
+			});
+			assert.equal(blockedRes.sandboxed, true);
+			assert.equal(blockedRes.backend, "bwrap");
+			assert.match(
+				blockedRes.stdout,
+				/^ERR:/,
+				`strict default must block host loopback TCP, got stdout=${JSON.stringify(blockedRes.stdout)} stderr=${JSON.stringify(blockedRes.stderr)}`,
+			);
+
+			// Explicit policy.allowNetwork=true: host loopback becomes reachable
+			const policyAllowedRes = await defaultDriver.exec({
+				command: probeCmd,
+				cwd: wt,
+				policy: { worktreeRoot: wt, writeScope: ["."], allowNetwork: true },
+			});
+			assert.equal(policyAllowedRes.stdout, "OK:HOST_LOOPBACK_REACHED");
+
+			// Explicit host env LEAF_SANDBOX_ALLOW_NETWORK=1: host loopback becomes reachable
+			const envAllowedDriver = createSandboxDriver({
+				mode: "strict",
+				platform: "linux",
+				bwrapBin,
+				env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LEAF_SANDBOX_ALLOW_NETWORK: "1" },
+			});
+			const envAllowedRes = await envAllowedDriver.exec({
+				command: probeCmd,
+				cwd: wt,
+				policy: { worktreeRoot: wt, writeScope: ["."] },
+			});
+			assert.equal(envAllowedRes.stdout, "OK:HOST_LOOPBACK_REACHED");
+
+			// Explicit policy.allowNetwork=false overrides host env LEAF_SANDBOX_ALLOW_NETWORK=1
+			const policyOverrideDenyRes = await envAllowedDriver.exec({
+				command: probeCmd,
+				cwd: wt,
+				policy: { worktreeRoot: wt, writeScope: ["."], allowNetwork: false },
+			});
+			assert.match(
+				policyOverrideDenyRes.stdout,
+				/^ERR:/,
+				`policy.allowNetwork=false must override LEAF_SANDBOX_ALLOW_NETWORK=1, got: ${policyOverrideDenyRes.stdout}`,
+			);
+		} finally {
+			await new Promise<void>((resolve) => tcpServer.close(() => resolve()));
+			fs.rmSync(tmp, { recursive: true, force: true });
+		}
+	});
 });

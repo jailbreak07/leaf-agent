@@ -66,6 +66,31 @@ export function parseSandboxDenyReadEnv(env: NodeJS.ProcessEnv = process.env): s
 	return raw ? [...new Set(raw.split(",").map((s) => s.trim()).filter(Boolean))] : [];
 }
 
+/**
+ * Parses `LEAF_SANDBOX_ALLOW_NETWORK` (default `false` — fail-closed network isolation in `strict` mode).
+ * Only explicit `"1"` or `"true"` (case-insensitive) opts into allowing network egress.
+ */
+export function parseSandboxAllowNetworkEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+	const raw = env.LEAF_SANDBOX_ALLOW_NETWORK?.trim().toLowerCase();
+	return raw === "1" || raw === "true";
+}
+
+/**
+ * Resolves effective network egress permission for `strict` OS sandboxes (`bwrap` / Seatbelt).
+ * Default is fail-closed (`false`). Explicit `false` on either `policyAllowNetwork` or
+ * `allowNetwork` always blocks network and cannot be escalated by the other flag or host env.
+ * `LEAF_SANDBOX_ALLOW_NETWORK` is read strictly from trusted `hostEnv`, never child `env`.
+ */
+export function resolveStrictAllowNetwork(opts: {
+	readonly allowNetwork?: boolean;
+	readonly policyAllowNetwork?: boolean;
+	readonly hostEnv?: NodeJS.ProcessEnv;
+}): boolean {
+	if (opts.policyAllowNetwork === false || opts.allowNetwork === false) return false;
+	if (opts.allowNetwork === true || opts.policyAllowNetwork === true) return true;
+	return opts.hostEnv ? parseSandboxAllowNetworkEnv(opts.hostEnv) : false;
+}
+
 export const containsGlobChars = (pattern: string): boolean => /[*?]/.test(pattern);
 
 export { globPatternToRegex };

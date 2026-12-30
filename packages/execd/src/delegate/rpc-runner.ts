@@ -1104,6 +1104,7 @@ export class DelegateAdapter {
 				writeScope: req.sandbox?.policy.writeScope, rwBinds: req.sandbox?.policy.rwBinds,
 				roBinds: req.sandbox?.policy.roBinds, denyRead: req.sandbox?.policy.denyRead,
 				denyWrite: req.sandbox?.policy.denyWrite, allowGitConfig: req.sandbox?.policy.allowGitConfig,
+				allowNetwork: req.sandbox?.policy.allowNetwork,
 				upstreamProxyUrl: req.sandbox?.policy.upstreamProxyUrl, noProxy: req.sandbox?.policy.noProxy,
 				delegateAuthEnv: req.delegateAuthEnv,
 			});

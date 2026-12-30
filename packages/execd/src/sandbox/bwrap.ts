@@ -1,8 +1,8 @@
 // Linux bubblewrap (`bwrap`) strict OS sandbox backend for @leaf/execd.
-// Enforces kernel mount/PID/IPC/UTS namespace containment with read-only root (`/`),
-// fresh `/tmp`, scoped writable binds (`worktreeRoot` / `writeScope`), validated git-worktree
-// metadata binds, and last-mount-wins `denyWrite` (`--ro-bind`) + `denyRead` masking
-// (`--perms 0000 --tmpfs` for directories, `--ro-bind /dev/null` for files/sockets).
+// Enforces kernel mount/PID/IPC/UTS/network namespace containment (`--unshare-net` by default)
+// with read-only root (`/`), fresh `/tmp`, scoped writable binds (`worktreeRoot` / `writeScope`),
+// validated git-worktree metadata binds, and last-mount-wins `denyWrite` (`--ro-bind`) + `denyRead`
+// masking (`--perms 0000 --tmpfs` for directories, `--ro-bind /dev/null` for files/sockets).
 // Strict fail-closed: missing/broken `bwrap` or unsupported platform ALWAYS throws
 // `SandboxUnavailableError` (never silently downgrades).
 
@@ -48,6 +48,7 @@ import {
 	globPatternToRegex,
 	LINUX_SENSITIVE_REL_PATHS,
 	parseSandboxDenyReadEnv,
+	resolveStrictAllowNetwork,
 } from "./env-sanitize.ts";
 import type { SandboxPolicy } from "./driver.ts";
 
@@ -61,6 +62,11 @@ export interface BuildBwrapArgsInput {
 	readonly policy: SandboxPolicy;
 	readonly env: NodeJS.ProcessEnv;
 	readonly hostEnv?: NodeJS.ProcessEnv;
+	/**
+	 * Optional per-invocation network egress override (defaults to `false`, enabling `--unshare-net`).
+	 * Cannot escalate past an explicit `policy.allowNetwork === false`.
+	 */
+	readonly allowNetwork?: boolean;
 	/** Optional extra writable directories (e.g. isolated seeded HOME for delegate CLIs). */
 	readonly extraWritablePaths?: readonly string[];
 	/** Optional extra read-only paths (e.g. executable script outside worktreeRoot). */
@@ -85,7 +91,7 @@ const SENSITIVE_REL_WRITE_PATHS = LINUX_SENSITIVE_REL_PATHS.filter((p) => p !== 
 
 /**
  * Deterministically builds Linux `bwrap` argv and sanitized child env enforcing:
- * - `--unshare-pid --unshare-ipc --unshare-uts --die-with-parent`
+ * - `--unshare-pid --unshare-ipc --unshare-uts` + `--unshare-net` (unless `allowNetwork` is enabled) + `--die-with-parent`
  * - Read-only root (`--ro-bind / /`), minimal `/dev`, `/proc`, clean writable `--tmpfs /tmp`
  * - Scoped writable binds for `worktreeRoot` / `writeScope` and verified git worktree metadata
  * - Explicit `--ro-bind` for `roBinds`, `denyWrite`, and `.git/hooks` + `.git/config`
@@ -112,10 +118,17 @@ export function buildBwrapArgs(input: BuildBwrapArgsInput): BwrapExecSpec {
 	const hostHomeDir = safeRealpath(path.resolve(input.hostHomeDir ?? os.homedir()))
 		?? path.resolve(input.hostHomeDir ?? os.homedir());
 
+	const allowNetwork = resolveStrictAllowNetwork({
+		allowNetwork: input.allowNetwork,
+		policyAllowNetwork: input.policy.allowNetwork,
+		hostEnv: input.hostEnv,
+	});
+
 	const args: string[] = [
 		"--unshare-pid",
 		"--unshare-ipc",
 		"--unshare-uts",
+		...(allowNetwork ? [] : ["--unshare-net"]),
 		"--ro-bind", "/", "/",
 		"--dev", "/dev",
 		"--proc", "/proc",

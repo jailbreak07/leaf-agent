@@ -61,6 +61,7 @@ interface PersistentDelegateKeyParams {
 	readonly denyRead?: readonly string[];
 	readonly denyWrite?: readonly string[];
 	readonly allowGitConfig?: boolean;
+	readonly allowNetwork?: boolean;
 	readonly upstreamProxyUrl?: string;
 	readonly noProxy?: string;
 	readonly delegateAuthEnv?: Readonly<Record<string, string>>;
@@ -111,6 +112,7 @@ export function buildPersistentDelegateKey(p: PersistentDelegateKeyParams): stri
 		normalizeSortedPolicyPaths(p.denyRead),
 		normalizeSortedPolicyPaths(p.denyWrite),
 		p.allowGitConfig === true,
+		p.allowNetwork === true ? "net:1" : p.allowNetwork === false ? "net:0" : "",
 		p.upstreamProxyUrl?.trim() ?? "",
 		p.noProxy !== undefined ? p.noProxy.trim() : null,
 		digestDelegateAuthEnv(p.delegateAuthEnv),
