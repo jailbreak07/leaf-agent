@@ -435,13 +435,13 @@ describe('GatewayNodeTurnDispatcher core routing, policy, concurrency & circuit 
 
     syncSeq += 1; syncDv += 1;
     syncActions.push({ seq: syncSeq, entity_type: 'inbox', payload: { target_actor_id: 'user' } });
-    (dispatcher as unknown as { pollSyncActions(): void }).pollSyncActions();
+    dispatcher['runtime'].polling.pollSyncActions();
     await sleep(15);
     assert.equal(calls, 1);
 
     syncSeq += 1; syncDv += 1;
     syncActions.push({ seq: syncSeq, entity_type: 'inbox', payload: { target_actor_id: 'w-stop' } });
-    (dispatcher as unknown as { pollSyncActions(): void }).pollSyncActions();
+    dispatcher['runtime'].polling.pollSyncActions();
     await listStartedP;
     assert.equal(calls, 2);
 
@@ -578,7 +578,7 @@ describe('GatewayNodeTurnDispatcher core routing, policy, concurrency & circuit 
       await dispatcher.tickOnce();
       secondReply.resolve();
       await waitFor(() => {
-        const d = dispatcher as unknown as { timer: unknown; syncTimer: unknown };
+        const d = dispatcher['runtime'];
         return d.timer === null && d.syncTimer === null;
       });
       assert.equal(releases.length, 2);
@@ -756,7 +756,7 @@ describe('GatewayNodeTurnDispatcher core routing, policy, concurrency & circuit 
       getNodeDispatchPolicy: () => ({ mode: 'active' }), env: {},
     });
     try {
-      (gw.nodeTurnDispatcher as unknown as { customGetSchedulerState: () => SchedulerStateSnapshot }).customGetSchedulerState = () => ({
+      (gw.nodeTurnDispatcher['runtime'] as unknown as { customGetSchedulerState: () => SchedulerStateSnapshot }).customGetSchedulerState = () => ({
         draining: false, openProviderCircuits: [], haltedEngines: [], quarantinedActorIds: [],
       });
       assert.equal(await gw.nodeTurnDispatcher.tickOnce(), 1);
@@ -2459,7 +2459,7 @@ describe('Remote-CAS DB routing extraction and Gateway cancelTurn propagation', 
       );
 
       // (c) Sync action actor status=killed cancels in-flight turn
-      (dispatcher as unknown as { handleCancelSyncAction(action: unknown): void }).handleCancelSyncAction({
+      dispatcher['runtime'].polling.handleCancelSyncAction({
         entity_type: 'actor',
         entity_id: 'w-sync',
         op: 'upsert',

@@ -79,10 +79,10 @@ describe('node turn ACK deadline starts at actual WebSocket dispatch send (exclu
 
     // Wrap putInputManifest on the live dispatcher so every input manifest write
     // takes longer than ackTimeoutMs while a mid-preparation wake queues reschedulePending.
-    const dispatcherInternal = gateway.nodeTurnDispatcher as unknown as {
+    const dispatcherInternal = gateway.nodeTurnDispatcher['runtime'] as unknown as {
       putInputManifest: (data: Buffer) => Promise<string>;
     };
-    const origPutInputManifest = dispatcherInternal.putInputManifest.bind(gateway.nodeTurnDispatcher);
+    const origPutInputManifest = dispatcherInternal.putInputManifest.bind(dispatcherInternal);
     let manifestPreparations = 0;
     dispatcherInternal.putInputManifest = async (data: Buffer): Promise<string> => {
       manifestPreparations += 1;
@@ -191,10 +191,10 @@ describe('node turn ACK deadline starts at actual WebSocket dispatch send (exclu
       }
     });
 
-    const dispatcherInternal = gateway.nodeTurnDispatcher as unknown as {
+    const dispatcherInternal = gateway.nodeTurnDispatcher['runtime'] as unknown as {
       putInputManifest: (data: Buffer) => Promise<string>;
     };
-    const origPutInputManifest = dispatcherInternal.putInputManifest.bind(gateway.nodeTurnDispatcher);
+    const origPutInputManifest = dispatcherInternal.putInputManifest.bind(dispatcherInternal);
     let manifestCallCount = 0;
     dispatcherInternal.putInputManifest = async (data: Buffer): Promise<string> => {
       manifestCallCount += 1;

@@ -1515,31 +1515,52 @@ export async function handleNodeRoutes(r: RouteRequest): Promise<boolean> {
     }
     const body = await readJsonBody(req, MAX_REVOKE_BODY_BYTES);
     const reason = typeof body.reason === 'string' ? body.reason : undefined;
+    // The credential transaction also releases worktrees. Sync polling, a
+    // guard check or a heartbeat can observe that release before the RPC
+    // returns. Remember the active epochs, never historical cancellations.
+    const connectedBefore = ctx.nodeBridge?.connectedNodeIds().includes(nodeId) === true;
+    const activeBefore = ctx.nodeBridge?.listActiveTurnLeases(nodeId) ?? [];
     const result = await ctx.bridge.revokeNodeCredential(nodeId, reason);
     if (!result.ok) {
       sendError(res, 404, 'NOT_FOUND', `未找到节点「${nodeId}」的凭证`);
       return true;
     }
-    let cancelledTurns = 0;
-    const turnControl = getTurnControl(ctx);
-    if (turnControl) {
-      cancelledTurns = turnControl
-        .cancelNodeTurns(nodeId, 'credential_revoked')
-        .filter((r) => r.cancelled).length;
-    } else if (ctx.nodeBridge) {
-      for (const lease of ctx.nodeBridge.listActiveTurnLeases(nodeId)) {
-        const cancelled = ctx.nodeBridge.cancelTurn(nodeId, lease.turnId, 'credential_revoked');
-        if (cancelled.cancelled) cancelledTurns += 1;
+    const cancelled = new Set<string>();
+    if (result.revoked && ctx.nodeBridge) {
+      for (const { turnId, leaseEpoch } of activeBefore) {
+        const lease = ctx.nodeBridge.getTurnLease(turnId);
+        if (lease?.nodeId !== nodeId || lease.leaseEpoch !== leaseEpoch || lease.state !== 'cancelled') continue;
+        if (lease.cancelReason === 'worktree_lease_fast_release' ||
+            lease.cancelReason === 'worktree_lease_released' ||
+            lease.cancelReason === 'worktree_lease_lease_not_active') {
+          cancelled.add(turnId);
+        }
       }
     }
-    const disconnected = ctx.nodeBridge ? ctx.nodeBridge.disconnectNode(nodeId, 'credential_revoked') : false;
+    const turnControl = getTurnControl(ctx);
+    if (turnControl) {
+      for (const turn of turnControl.cancelNodeTurns(nodeId, 'credential_revoked')) {
+        if (turn.cancelled) cancelled.add(turn.turnId);
+      }
+    } else if (ctx.nodeBridge) {
+      for (const lease of ctx.nodeBridge.listActiveTurnLeases(nodeId)) {
+        const turn = ctx.nodeBridge.cancelTurn(nodeId, lease.turnId, 'credential_revoked');
+        if (turn.cancelled) cancelled.add(lease.turnId);
+      }
+    }
+    // The revoke RPC may synchronously close the connection before this final
+    // call. Preserve the operation result from the pre-revoke snapshot in that
+    // race, while keeping false for nodes that were already offline.
+    const disconnected = ctx.nodeBridge
+      ? ctx.nodeBridge.disconnectNode(nodeId, 'credential_revoked') || connectedBefore
+      : false;
     publishSettingsUpdated(ctx, ['nodes']);
     sendJson(res, 200, {
       ok: true,
       nodeId,
       revoked: result.revoked,
       alreadyRevoked: result.alreadyRevoked,
-      cancelledTurns,
+      cancelledTurns: cancelled.size,
       disconnected,
       credential: sanitizeCredential(result.credential),
     });
