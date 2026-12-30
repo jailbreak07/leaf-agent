@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -911,9 +912,11 @@ describe("Remote CLI driver streaming and process-group lifecycle", () => {
       fs.writeFileSync(path.join(binDir, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
 
       // 1. Timeout after emitting progress (including a secret that must be redacted)
+      const codexBin = path.join(binDir, 'codex');
       writeExecutable(
-        path.join(binDir, 'codex'),
+        codexBin,
         `#!/usr/bin/env node
+  if (process.argv[2] === '--warmup') process.exit(0);
   process.stdout.write(JSON.stringify({ type: 'item.started', item: { type: 'command_execution', command: 'npm run build' } }) + '\\n');
   process.stderr.write('compiling module with OPENAI_API_KEY=${'sk-proj-'}secret1234567890abcdefghij\\n');
   setInterval(() => {}, 1000);
@@ -921,13 +924,21 @@ describe("Remote CLI driver streaming and process-group lifecycle", () => {
       );
 
       // 2. Stale resume session fails immediately without producing valid work
+      const claudeBin = path.join(binDir, 'claude');
       writeExecutable(
-        path.join(binDir, 'claude'),
+        claudeBin,
         `#!/usr/bin/env node
+  if (process.argv[2] === '--warmup') process.exit(0);
   process.stderr.write('Error: No conversation found with session ID: stale-sess-404\\n');
   process.exit(1);
   `,
       );
+      const warmupEnv = {
+        ...process.env,
+        PATH: `${path.dirname(process.execPath)}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+      };
+      execFileSync(codexBin, ['--warmup'], { stdio: 'ignore', env: warmupEnv });
+      execFileSync(claudeBin, ['--warmup'], { stdio: 'ignore', env: warmupEnv });
 
       const registry = createDefaultRuntimeDriverRegistry();
       const ctx = { homeDir: tmpDir, platform: process.platform, env: { HOME: tmpDir, PATH: `${binDir}:${process.env.PATH ?? ''}` } };

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -875,10 +876,18 @@ describe('Node CLI auth probing, zero-credential-read privacy & async execution'
     try {
       const binDir = path.join(tmp, 'bin');
       const makeSlowCli = (name: string, output: string) => {
+        const scriptPath = path.join(binDir, name);
         writeExecutable(
-          path.join(binDir, name),
-          `#!${process.execPath}\nsetTimeout(() => { console.log(${JSON.stringify(output)}); process.exit(0); }, 180);\n`,
+          scriptPath,
+          [
+            `#!${process.execPath}`,
+            `if (process.argv[2] === '--warmup') process.exit(0);`,
+            `setTimeout(() => { console.log(${JSON.stringify(output)}); process.exit(0); }, 180);`,
+          ].join('\n') + '\n',
         );
+        if (process.platform !== 'win32') {
+          execFileSync(scriptPath, ['--warmup'], { stdio: 'ignore' });
+        }
       };
       makeSlowCli('claude', '{"loggedIn":true}');
       makeSlowCli('codex', 'Logged in as test@example.com');

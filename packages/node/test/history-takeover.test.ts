@@ -1303,6 +1303,7 @@ describe('scanLocalHistoryTakeover deterministic read-only scanner', () => {
         fs.writeFileSync(
           fakeGit,
           `#!/bin/sh
+if [ "$1" = "--warmup" ]; then exit 0; fi
 for arg in "$@"; do
   if [ "$arg" = "status" ]; then
     sleep 5
@@ -1313,6 +1314,7 @@ exec "${realGit}" "$@"
 `,
           { mode: 0o755 },
         );
+        execFileSync(fakeGit, ['--warmup'], { stdio: 'ignore' });
 
         const timeoutRes = await scanLocalHistoryTakeover({
           homeDir: home,
@@ -1325,9 +1327,49 @@ exec "${realGit}" "$@"
         assert.equal(tProj.git.isGitRepo, true);
         assert.equal(tProj.git.dirty, true, 'Timed-out git status must fail closed as dirty');
         assert.equal(tProj.git.statusTruncated, true);
-        assert.match(tProj.git.statusError ?? '', /timed out/i);
+        assert.match(tProj.git.statusError ?? '', /git status timed out/i);
         assert.equal(timeoutRes.meta.truncated, true);
         assert.ok(timeoutRes.meta.warnings.some((w) => /timed out/i.test(w)));
+
+        // 4. Early-subcommand timeout (`git config` and `git rev-parse`) fails closed with parity
+        for (const slowSubcmd of ['config', 'rev-parse'] as const) {
+          const earlyBin = path.join(tmp, `fake-bin-${slowSubcmd}`);
+          fs.mkdirSync(earlyBin, { recursive: true });
+          const earlyGit = path.join(earlyBin, 'git');
+          fs.writeFileSync(
+            earlyGit,
+            `#!/bin/sh
+if [ "$1" = "--warmup" ]; then exit 0; fi
+for arg in "$@"; do
+  if [ "$arg" = "${slowSubcmd}" ]; then
+    sleep 5
+    exit 0
+  fi
+done
+exec "${realGit}" "$@"
+`,
+            { mode: 0o755 },
+          );
+          execFileSync(earlyGit, ['--warmup'], { stdio: 'ignore' });
+
+          const earlyRes = await scanLocalHistoryTakeover({
+            homeDir: home,
+            roots: [timeoutRepo],
+            gitTimeoutMs: 250,
+            env: { ...process.env, HOME: home, PATH: `${earlyBin}:${process.env.PATH ?? ''}` },
+            now: () => Date.parse('2026-12-19T12:00:00Z'),
+          });
+          const eProj = earlyRes.projects[0]!;
+          assert.equal(eProj.git.isGitRepo, true, `early ${slowSubcmd} timeout`);
+          assert.equal(eProj.git.dirty, true, `early ${slowSubcmd} timeout must fail closed as dirty`);
+          assert.equal(eProj.git.statusTruncated, true, `early ${slowSubcmd} timeout must set statusTruncated`);
+          assert.match(eProj.git.statusError ?? '', /timed out/i, `early ${slowSubcmd} timeout error`);
+          assert.equal(earlyRes.meta.truncated, true, `early ${slowSubcmd} timeout must mark meta.truncated`);
+          assert.ok(
+            earlyRes.meta.warnings.some((w) => /timed out/i.test(w)),
+            `early ${slowSubcmd} timeout must emit warning`,
+          );
+        }
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

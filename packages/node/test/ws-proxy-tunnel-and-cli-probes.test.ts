@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -477,11 +478,22 @@ describe('RFC 6455 WebSocket HTTP CONNECT & SOCKS5 proxy tunneling, node setup h
       // 2. Old Node on front of PATH + script CLI without sibling `node` -> crash stderr surfaced on CodingCliDiscovery.detectionNote
       const oldNodeDir = path.join(tmp, 'old-node-v16');
       const npmGlobalBin = path.join(tmp, 'npm-global-bin');
+      const oldNodeBin = path.join(oldNodeDir, 'node');
+      const claudeBin = path.join(npmGlobalBin, 'claude');
+      const warmupEnv = {
+        ...process.env,
+        PATH: `${path.dirname(process.execPath)}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+      };
       writeExecutable(
-        path.join(oldNodeDir, 'node'),
-        '#!/bin/sh\necho "SyntaxError: Unexpected token \'?\'" >&2\nexit 1\n',
+        oldNodeBin,
+        '#!/bin/sh\nif [ "$1" = "--warmup" ]; then exit 0; fi\necho "SyntaxError: Unexpected token \'?\'" >&2\nexit 1\n',
       );
-      writeExecutable(path.join(npmGlobalBin, 'claude'), '#!/usr/bin/env node\nconsole.log(\'{"loggedIn":true}\');\n');
+      writeExecutable(
+        claudeBin,
+        '#!/usr/bin/env node\nif (process.argv[2] === \'--warmup\') process.exit(0);\nconsole.log(\'{"loggedIn":true}\');\n',
+      );
+      execFileSync(oldNodeBin, ['--warmup'], { stdio: 'ignore' });
+      execFileSync(claudeBin, ['--warmup'], { stdio: 'ignore', env: warmupEnv });
 
       const crashEnv = {
         HOME: tmp,
@@ -521,9 +533,10 @@ describe('RFC 6455 WebSocket HTTP CONNECT & SOCKS5 proxy tunneling, node setup h
       // Use direct `#!/usr/bin/env` path only if `/usr/bin/env` exists on POSIX
       if (fs.existsSync('/usr/bin/env')) {
         writeExecutable(
-          path.join(npmGlobalBin, 'claude'),
-          '#!/usr/bin/env node\nprocess.stdout.write(JSON.stringify({ loggedIn: true }) + "\\n");\n',
+          claudeBin,
+          '#!/usr/bin/env node\nif (process.argv[2] === \'--warmup\') process.exit(0);\nprocess.stdout.write(JSON.stringify({ loggedIn: true }) + "\\n");\n',
         );
+        execFileSync(claudeBin, ['--warmup'], { stdio: 'ignore', env: warmupEnv });
         const rescued = await scanCodingClisAsync({
           homeDir: tmp,
           env: onlyCustomBinEnv,

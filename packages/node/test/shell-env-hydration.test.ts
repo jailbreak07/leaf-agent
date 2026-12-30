@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -758,6 +759,7 @@ describe('Shell/Registry env hydration regressions', () => {
         pyenvFakeShell,
         [
           '#!/bin/sh',
+          'if [ "$1" = "--warmup" ]; then exit 0; fi',
           `trap 'echo cleaning >&2; rm -f ${JSON.stringify(lockFile)}; echo ok > ${JSON.stringify(cleanedFlag)}; exit 0' TERM`,
           `touch ${JSON.stringify(lockFile)}`,
           'sleep 10 &',
@@ -766,6 +768,7 @@ describe('Shell/Registry env hydration regressions', () => {
         { mode: 0o755 },
       );
       fs.chmodSync(pyenvFakeShell, 0o755);
+      execFileSync(pyenvFakeShell, ['--warmup'], { stdio: 'ignore' });
 
       const t0 = Date.now();
       const timedOut = await runFallbackPosixShellCapture({
@@ -793,6 +796,7 @@ describe('Shell/Registry env hydration regressions', () => {
         stubbornShell,
         [
           '#!/bin/sh',
+          'if [ "$1" = "--warmup" ]; then exit 0; fi',
           'trap "" TERM',
           `echo $$ > ${JSON.stringify(pidFile)}`,
           'exec sleep 30',
@@ -800,6 +804,7 @@ describe('Shell/Registry env hydration regressions', () => {
         { mode: 0o755 },
       );
       fs.chmodSync(stubbornShell, 0o755);
+      execFileSync(stubbornShell, ['--warmup'], { stdio: 'ignore' });
 
       const stubbornRes = await runFallbackPosixShellCapture({
         shell: stubbornShell,
@@ -841,6 +846,7 @@ describe('Shell/Registry env hydration regressions', () => {
         fakeNu,
         [
           '#!/bin/sh',
+          'if [ "$1" = "--warmup" ]; then exit 0; fi',
           'export PATH="/opt/nushell-user/bin:$PATH"',
           'export HTTPS_PROXY="http://nu-fallback-proxy:7890"',
           'cmd=""',
@@ -858,6 +864,7 @@ describe('Shell/Registry env hydration regressions', () => {
         { mode: 0o755 },
       );
       fs.chmodSync(fakeNu, 0o755);
+      execFileSync(fakeNu, ['--warmup'], { stdio: 'ignore' });
 
       const captured = await runFallbackPosixShellCapture({
         shell: fakeNu,
@@ -1808,6 +1815,7 @@ describe('Shell/Registry env hydration regressions', () => {
       fakeZsh,
       [
         '#!/bin/sh',
+        'if [ "$1" = "--warmup" ]; then exit 0; fi',
         'export PATH="/opt/zshenv-bg-test/bin:$PATH"',
         `(exec sleep 10) &`,
         `echo $! >> ${JSON.stringify(zshBgPid)}`,
@@ -1821,6 +1829,7 @@ describe('Shell/Registry env hydration regressions', () => {
       { mode: 0o755 },
     );
     fs.chmodSync(fakeZsh, 0o755);
+    execFileSync(fakeZsh, ['--warmup'], { stdio: 'ignore' });
 
     const t1 = Date.now();
     const zshCaptured = await runFallbackPosixShellCapture({
@@ -1859,6 +1868,7 @@ describe('Shell/Registry env hydration regressions', () => {
       failingShell,
       [
         '#!/bin/sh',
+        'if [ "$1" = "--warmup" ]; then exit 0; fi',
         '(exec sleep 10) &',
         `echo $! >> ${JSON.stringify(failBgPid)}`,
         'exit 1',
@@ -1866,6 +1876,7 @@ describe('Shell/Registry env hydration regressions', () => {
       { mode: 0o755 },
     );
     fs.chmodSync(failingShell, 0o755);
+    execFileSync(failingShell, ['--warmup'], { stdio: 'ignore' });
 
     const t2 = Date.now();
     const failedRes = await runFallbackPosixShellCapture({

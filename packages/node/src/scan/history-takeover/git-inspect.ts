@@ -52,6 +52,12 @@ function buildSafeGitConfigArgs(platform: NodeJS.Platform): string[] {
   ];
 }
 
+interface GitReadOnlyResult {
+  stdout: string | null;
+  timedOut: boolean;
+  detail?: string;
+}
+
 async function runGitReadOnly(
   cwd: string,
   args: readonly string[],
@@ -59,7 +65,7 @@ async function runGitReadOnly(
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
   extraConfigArgs: readonly string[] = [],
-): Promise<string | null> {
+): Promise<GitReadOnlyResult> {
   const nullDevice = platform === 'win32' ? 'NUL' : '/dev/null';
   const safeArgs = [
     ...buildSafeGitConfigArgs(platform),
@@ -78,9 +84,22 @@ async function runGitReadOnly(
       windowsHide: true,
       env: buildSanitizedGitEnv(env, nullDevice),
     });
-    return typeof stdout === 'string' ? stdout : String(stdout);
-  } catch {
-    return null;
+    return {
+      stdout: typeof stdout === 'string' ? stdout : String(stdout),
+      timedOut: false,
+    };
+  } catch (err) {
+    const e = err as ExecFileException | null;
+    const timedOut = Boolean(e?.killed || e?.signal || e?.code === 'ETIMEDOUT');
+    if (timedOut) {
+      const subcommand = args[0] ?? 'command';
+      return {
+        stdout: null,
+        timedOut: true,
+        detail: `git ${subcommand} timed out after ${timeoutMs}ms (${e?.signal ?? e?.code ?? 'killed'})`,
+      };
+    }
+    return { stdout: null, timedOut: false };
   }
 }
 
@@ -88,6 +107,7 @@ interface GitDriverNeutralization {
   safeToRunStatus: boolean;
   configArgs: string[];
   skipReason?: 'unsafe-driver' | 'config-error';
+  timedOut?: boolean;
   detail?: string;
 }
 
@@ -368,13 +388,13 @@ async function collectNeutralizedGitDriverArgs(
       return { safeToRunStatus: true, configArgs: [] };
     }
     // Fail closed if config inspection itself fails, times out, or exceeds maxBuffer.
-    const detail =
-      e?.killed || e?.signal
-        ? `git config inspection timed out/terminated (${e.signal ?? 'killed'})`
-        : e?.code
-          ? `git config inspection failed (${String(e.code)})`
-          : 'git config inspection failed';
-    return { safeToRunStatus: false, configArgs: [], skipReason: 'config-error', detail };
+    const timedOut = Boolean(e?.killed || e?.signal || e?.code === 'ETIMEDOUT');
+    const detail = timedOut
+      ? `git config inspection timed out after ${timeoutMs}ms (${e?.signal ?? e?.code ?? 'killed'})`
+      : e?.code
+        ? `git config inspection failed (${String(e.code)})`
+        : 'git config inspection failed';
+    return { safeToRunStatus: false, configArgs: [], skipReason: 'config-error', timedOut, detail };
   }
 
   const parsed = buildNeutralizedGitDriverConfigArgs(rawKeys, MAX_NEUTRALIZED_GIT_DRIVERS);
@@ -415,7 +435,7 @@ export async function inspectProjectGit(
 
   if (!(await hasGitMarker(projectPath))) return empty;
 
-  const [branchOut, driverNeutralization, logOut] = await Promise.all([
+  const [branchRes, driverNeutralization, logRes] = await Promise.all([
     runGitReadOnly(projectPath, ['rev-parse', '--abbrev-ref', 'HEAD'], timeoutMs, env, platform),
     collectNeutralizedGitDriverArgs(projectPath, timeoutMs, env, platform),
     runGitReadOnly(
@@ -427,35 +447,42 @@ export async function inspectProjectGit(
     ),
   ]);
 
-  const recentCommits = (logOut ?? '')
+  const recentCommits = (logRes.stdout ?? '')
     .split(/\r?\n/)
     .map((line) => normalizeTextSnippet(line, MAX_COMMIT_TITLE_CHARS))
     .filter(Boolean)
     .slice(0, MAX_RECENT_COMMITS);
 
-  const branch = branchOut ? normalizeTextSnippet(branchOut, 80) : null;
+  const branch = branchRes.stdout ? normalizeTextSnippet(branchRes.stdout, 80) : null;
 
-  if (!driverNeutralization.safeToRunStatus) {
+  const earlyTimeoutDetail =
+    (driverNeutralization.timedOut ? driverNeutralization.detail : undefined) ??
+    (branchRes.timedOut ? branchRes.detail : undefined) ??
+    (logRes.timedOut ? logRes.detail : undefined);
+
+  if (!driverNeutralization.safeToRunStatus || earlyTimeoutDetail) {
+    const isConfigError = driverNeutralization.skipReason === 'config-error';
+    const statusTruncated = Boolean(earlyTimeoutDetail);
     const statusError = normalizeTextSnippet(
-      driverNeutralization.detail ?? 'git status skipped',
+      earlyTimeoutDetail ?? driverNeutralization.detail ?? 'git status skipped',
       120,
     );
-    const isConfigError = driverNeutralization.skipReason === 'config-error';
     pushWarning(
       warnings,
-      isConfigError
+      statusTruncated || isConfigError
         ? `Git status unavailable for ${projectName}: ${statusError}`
         : `Skipped git status for ${projectName}: ${statusError}`,
     );
     return {
       isGitRepo: true,
       branch,
-      dirty: isConfigError,
+      dirty: isConfigError || statusTruncated,
       stagedCount: 0,
       unstagedCount: 0,
       untrackedCount: 0,
       changedFiles: [],
       recentCommits,
+      ...(statusTruncated ? { statusTruncated: true } : {}),
       statusError,
     };
   }

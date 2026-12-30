@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -322,14 +323,20 @@ describe('GET /api/onboarding/local-tools distinguishes unknown auth probe from 
     const home = makeTmpDir('leaf-gw-auth-deadline-');
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
     const bin = path.join(home, 'bin');
-    writeExec(path.join(bin, 'claude'), `#!/bin/sh
+    const claudeBin = path.join(bin, 'claude');
+    const codexBin = path.join(bin, 'codex');
+    writeExec(claudeBin, `#!/bin/sh
+if [ "$1" = "--warmup" ]; then exit 0; fi
 echo '{"loggedIn":true}'
 `);
-    writeExec(path.join(bin, 'codex'), `#!/bin/sh
+    writeExec(codexBin, `#!/bin/sh
+if [ "$1" = "--warmup" ]; then exit 0; fi
 trap '' TERM
 echo "$$" > "$HOME/probe.pid"
 exec /bin/sleep 60
 `);
+    execFileSync(claudeBin, ['--warmup'], { stdio: 'ignore' });
+    execFileSync(codexBin, ['--warmup'], { stdio: 'ignore' });
     const started = performance.now();
     const result = await scanGatewayLocalTools({
       env: { HOME: home, PATH: bin }, includeSystemDirs: false, skipLocalModels: true,
@@ -373,15 +380,20 @@ console.log(JSON.stringify({ loggedIn: true, subscriptionType: 'pro', email: 'pr
     const tmp = makeTmpDir('leaf-r55-unknown-timeout-');
     try {
       const binDir = path.join(tmp, 'bin');
+      const fakeAgy = path.join(binDir, 'agy');
       writeExec(
-        path.join(binDir, 'agy'),
+        fakeAgy,
         `#!${process.execPath}
+if (process.argv[2] === '--warmup') process.exit(0);
 setTimeout(() => {
   console.log('authenticated');
   process.exit(0);
 }, 5000);
 `,
       );
+      if (process.platform !== 'win32') {
+        execFileSync(fakeAgy, ['--warmup'], { stdio: 'ignore' });
+      }
 
       const env: NodeJS.ProcessEnv = {
         HOME: tmp,
@@ -447,12 +459,16 @@ process.exit(0);
       writeExec(
         fakeAgy,
         `#!${process.execPath}
+if (process.argv[2] === '--warmup') process.exit(0);
 setTimeout(() => {
   console.log('authenticated');
   process.exit(0);
 }, 5000);
 `,
       );
+      if (process.platform !== 'win32') {
+        execFileSync(fakeAgy, ['--warmup'], { stdio: 'ignore' });
+      }
 
       const cachePath = path.join(tmp, 'cli-probe-cache.json');
       const env: NodeJS.ProcessEnv = {
