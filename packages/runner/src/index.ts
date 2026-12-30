@@ -263,7 +263,7 @@ export {
 export {
   DEFAULT_TURN_TIMEOUT_POLICY,
   DEFAULT_USER_INTERRUPT_STEP_GRACE_MS,
-  GOALS_TURN_TIMEOUT_POLICY,
+  PERSISTENT_TURN_TIMEOUT_POLICY,
   createActiveToolKeyTracker,
   createStepBoundaryInterruptController,
   createTurnWatchdog,

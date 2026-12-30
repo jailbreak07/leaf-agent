@@ -954,18 +954,18 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
     if (config.onEvent) { try { config.onEvent(ev); } catch { /* Non-blocking event sink */ } }
   };
 
-  // Honor unified turn timeout policy (`timeoutMs`, `goals`, `timeoutPolicy`, env)
+  // Honor unified turn timeout policy (`timeoutMs`, `effort`, `timeoutPolicy`, env)
   // and wire TurnWatchdog so stalled API providers or tools cannot be kept alive indefinitely
   // by lease heartbeats.
   const inboxExecOpts = resolveDelegateExecutionOptions(actor, peekedInbox, store);
-  const effectiveGoals = ctx.goals ?? config.goals ?? inboxExecOpts.goals;
+  const isPersistentEffort = inboxExecOpts.effort === 'persistent';
   const effectiveHardTimeoutMs = inboxExecOpts.timeoutMs ?? ctx.timeoutMs ?? config.timeoutMs;
   const timeoutPolicy =
     ctx.timeoutPolicy ??
     config.timeoutPolicy ??
     resolveTurnTimeoutPolicy(env, {
       ...(effectiveHardTimeoutMs !== undefined ? { hardTurnTimeoutMs: effectiveHardTimeoutMs } : {}),
-      ...(effectiveGoals === true ? { goals: true } : {}),
+      ...(isPersistentEffort ? { persistent: true } : {}),
     });
   const minPolicyTimeoutMs = Math.min(
     timeoutPolicy.setupTimeoutMs,

@@ -1146,7 +1146,7 @@ describe("Windows shim resolution, UNC lookup, and POSIX detached child reaping"
       assert.equal(result.stdout, 'ok');
     });
 
-    it('propagates calibrated effort, goals, subagents, and normalized models across codex, claude, agy, and gemini drivers', async (t) => {
+    it('propagates calibrated effort, subagents, and normalized models across codex, claude, agy, and gemini drivers', async (t) => {
       const root = makeTmpDir('remote-cli-effort-');
       t.after(() => rmTmpDir(root));
       const binDir = path.join(root, 'bin');
@@ -1202,11 +1202,10 @@ describe("Windows shim resolution, UNC lookup, and POSIX detached child reaping"
       assert.notDeepEqual(codexLow.call!.args, codexHigh.call!.args);
       assert.notDeepEqual(codexHigh.call!.args, codexXhigh.call!.args);
 
-      // Codex: model clamping (o3 clamps xhigh -> high), explicit goals, subagents before resume, and sentinel model stripping.
+      // Codex: model clamping (o3 clamps xhigh -> high), subagents before resume, and sentinel model stripping.
       const codexO3 = await runWithCapture('codex', {
         model: 'codex/o3',
         effort: 'xhigh',
-        goals: true,
         subagents: false,
         resumeSessionId: 'thread-123',
       });
@@ -1214,7 +1213,6 @@ describe("Windows shim resolution, UNC lookup, and POSIX detached child reaping"
       const o3Args = codexO3.call!.args;
       assert.ok(o3Args.includes('--model') && o3Args[o3Args.indexOf('--model') + 1] === 'o3');
       assert.ok(o3Args.includes('model_reasoning_effort="high"'));
-      assert.ok(o3Args.includes('features.goals=true'));
       assert.ok(o3Args.includes('--no-subagents'));
       assert.ok(o3Args.indexOf('--no-subagents') < o3Args.indexOf('resume'));
       assert.ok(o3Args.indexOf('model_reasoning_effort="high"') < o3Args.indexOf('resume'));

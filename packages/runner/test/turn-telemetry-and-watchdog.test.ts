@@ -438,10 +438,10 @@ rl.once('line', () => {
 describe('default watchdog windows with the production sampling cadence', () => {
   const minute = 60_000;
   const poll = 4 * minute;
-  for (const goals of [false, true]) {
-    const policy = resolveTurnTimeoutPolicy({}, { goals });
+  for (const persistent of [false, true]) {
+    const policy = resolveTurnTimeoutPolicy({}, { persistent });
     const limit = policy.stalledToolTimeoutMs!;
-    const mode = goals ? 'goals' : 'ordinary';
+    const mode = persistent ? 'persistent' : 'ordinary';
     it(`${mode}: requires a fresh idle comparison and a full window without frames`, t => {
       t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'] });
       t.mock.method(process.hrtime, 'bigint', () => BigInt(Date.now()) * 1_000_000n);
@@ -618,7 +618,7 @@ describe('Runner Turn Watchdog Enforcement & Delegate Liveness', () => {
       await k.client.upsertActor({ id: 'root', kind: 'root', name: 'root', status: 'idle', model: 'mock', workDir: k.dir });
       await k.client.request({ op: 'issue.create', issue: { id: 'I4713', num: 4713, title: 'Long subscription turn', status: 'doing' } });
       for (const [id, options] of [
-        ['ordinary', {}], ['goals', { goals: true }], ['persistent', { effort: 'persistent' }], ['mock', {}],
+        ['ordinary', {}], ['persistent', { effort: 'persistent' }], ['mock', {}],
       ] as const) {
         const model = id === 'mock' ? 'delegate:mock' : 'delegate:codex';
         await k.client.upsertActor({ id, kind: 'worker', name: id, parentId: 'root', issueId: 'I4713', status: 'idle', model, workDir: k.dir, budgetCents: 10_000 });
@@ -1662,11 +1662,11 @@ describe('backfillStepCollectorToolInput updates streaming tool_updated.input su
     }
   });
 
-  it('aborts post-first-frame silent turns at tightened idleNoOutputTimeoutMs (30m default / 60m goals) while keeping active streaming turns alive', (t) => {
+  it('aborts post-first-frame silent turns at tightened idleNoOutputTimeoutMs (30m default / 60m persistent) while keeping active streaming turns alive', (t) => {
     const defPolicy = resolveTurnTimeoutPolicy({});
-    const goalsPolicy = resolveTurnTimeoutPolicy({}, { goals: true });
+    const persistentPolicy = resolveTurnTimeoutPolicy({}, { persistent: true });
     assert.equal(defPolicy.idleNoOutputTimeoutMs, 30 * 60_000);
-    assert.equal(goalsPolicy.idleNoOutputTimeoutMs, 60 * 60_000);
+    assert.equal(persistentPolicy.idleNoOutputTimeoutMs, 60 * 60_000);
 
     t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1_000_000 });
     const timedOut: Array<{ reason: string; snapshot: TurnTimeoutSnapshot }> = [];

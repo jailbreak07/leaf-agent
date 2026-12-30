@@ -18,7 +18,7 @@ export function formatBlockerLabel(blockers: readonly string[]): string {
 	return blockers.length > 1 ? `等 ${first} +${blockers.length - 1}` : `等 ${first}`;
 }
 export const ACTIVE_ISSUE_COLUMNS: readonly IssueColumn[] = ["todo", "doing", "blocked", "parked"];
-interface IssueClassifyDeps { blockersOf: (issueId: string) => readonly string[]; isProjectHeld?: (projectId: string) => boolean; }
+interface IssueClassifyDeps { blockersOf: (issueId: string) => readonly string[]; }
 const CLOSED_STATES = new Set("done cancelled closed not_planned".split(" ")), ISSUE_CLOSED_KINDS = new Set("issue.closed issue_close issue.close".split(" ")), NO_BLOCKERS: readonly string[] = [];
 export const isIssueClosedKind = (kind?: string | null): boolean => typeof kind === "string" && ISSUE_CLOSED_KINDS.has(kind.trim().toLowerCase());
 export const isClosedIssueState = (state: string | null | undefined): boolean => typeof state === "string" && CLOSED_STATES.has(state);
@@ -65,7 +65,7 @@ export function isIssueMessageUnread(msg: WireMessage, lastReadSeq: number, unre
 }
 export const issueRecencyAt = (issue: Pick<WireIssueSummary, "notifyAt" | "notify_at" | "updatedAt">): number => (issue.notifyAt ?? issue.notify_at ?? 0) || (issue.updatedAt ?? 0);
 
-export function buildIssueDeps(issues: ReadonlyMap<string, WireIssueSummary>, deps: Iterable<WireIssueDep>, actors?: ReadonlyMap<string, Pick<WireActor, "status">>): IssueClassifyDeps {
+export function buildIssueDeps(issues: ReadonlyMap<string, WireIssueSummary>, deps: Iterable<WireIssueDep>): IssueClassifyDeps {
 	const byBlocked = new Map<string, string[]>();
 	const add = (blockedId: string, blockerId: string) => {
 		const id = blockerId.trim(), found = id ? issues.get(id) : undefined;
@@ -76,14 +76,12 @@ export function buildIssueDeps(issues: ReadonlyMap<string, WireIssueSummary>, de
 	};
 	for (const dep of deps) if (dep.kind !== "parent") add(dep.blockedId, dep.blockerId);
 	for (const issue of issues.values()) for (const raw of [(issue as { blockedBy?: unknown }).blockedBy, issue.meta?.blockedBy]) if (Array.isArray(raw)) for (const id of raw) if (typeof id === "string") add(issue.id, id);
-	return { blockersOf: (id) => byBlocked.get(id) ?? NO_BLOCKERS, isProjectHeld: (projectId) => actors?.get(projectId)?.status === "held" };
+	return { blockersOf: (id) => byBlocked.get(id) ?? NO_BLOCKERS };
 }
 function make(column: IssueColumn, blockers: readonly string[], labelOverride?: string, toneOverride?: IssueTone): IssueClass {
 	const meta = ISSUE_COLUMN_META[column];
 	return { column, label: labelOverride ?? (column === "blocked" && blockers.length > 0 ? formatBlockerLabel(blockers) : meta.label), tone: toneOverride ?? meta.tone, blockers };
 }
-const isIssueProjectHeld = (issue: WireIssueSummary, deps?: IssueClassifyDeps): boolean =>
-	issue.projectHeld === true || issue.projectStatus === "held" || Boolean(issue.projectId && deps?.isProjectHeld?.(issue.projectId));
 
 export function classifyIssue(issue: WireIssueSummary, deps?: IssueClassifyDeps): IssueClass {
 	const rawStatus = (issue.status ?? issue.state ?? "").trim().toLowerCase();
@@ -92,7 +90,6 @@ export function classifyIssue(issue: WireIssueSummary, deps?: IssueClassifyDeps)
 	if (blockers.length > 0) return make("blocked", blockers);
 	if (isIssueDeferred(issue)) return make("parked", blockers);
 	if (rawStatus === "blocked" || stage === "blocked") return make("blocked", blockers);
-	if (isIssueProjectHeld(issue, deps)) return make("parked", blockers, "项目已搁置");
 	return rawStatus === "doing" || rawStatus === "in_progress" || stage === "doing" || issue.column === "doing" ? make("doing", blockers) : make("todo", blockers);
 }
 
@@ -106,7 +103,7 @@ const isNonUserActorId = (val: unknown): val is string => { const t = typeof val
 export function resolveResponsibleActorId(issue: WireIssueSummary | null | undefined, actors: ReadonlyMap<string, WireActor>, rootActorId?: string | null): string | undefined {
 	if (!issue) return isNonUserActorId(rootActorId) ? rootActorId.trim() : undefined;
 	const metaFiler = [issue.meta?.created_by, issue.meta?.createdBy, issue.meta?.filer].find(isNonUserActorId);
-	const ordered: unknown[] = [issue.assigneeId, issue.createdBy, metaFiler, issue.projectId, ...(issue.participants ?? []), rootActorId];
+	const ordered: unknown[] = [issue.assigneeId, issue.createdBy, metaFiler, ...(issue.participants ?? []), rootActorId];
 	const seen = new Set<string>(), nonUserCandidates: string[] = [];
 	for (const raw of ordered) {
 		if (!isNonUserActorId(raw)) continue;

@@ -94,7 +94,7 @@ export interface GatewayServerOptions extends Partial<GatewayConfig> {
   nodeCasMaxBytes?: number;
   getNodeDispatchPolicy?: GatewayNodeTurnDispatcherOptions['getNodeDispatchPolicy'];
   getPolicyDocument?: GatewayNodeTurnDispatcherOptions['getPolicyDocument'];
-  nodeTurnDispatcher?: Partial<Pick<GatewayNodeTurnDispatcherOptions, 'tickMs' | 'syncPollMs' | 'claimGraceMs' | 'baseBackoffMs' | 'maxBackoffMs' | 'nackCooldownMs' | 'soonWakeupMs' | 'batchLimit' | 'policyStatCacheMs' | 'worktreeLeaseTtlMs' | 'worktreeLeaseHeartbeatMs' | 'casKeepaliveMs' | 'ackTimeoutMs' | 'maxTurnDurationMs' | 'goalsMaxTurnDurationMs' | 'turnResultStore' | 'maxStoredTurnResults' | 'onTurnResult' | 'getPolicyDocument' | 'getSettings' | 'log'>>;
+  nodeTurnDispatcher?: Partial<Pick<GatewayNodeTurnDispatcherOptions, 'tickMs' | 'syncPollMs' | 'claimGraceMs' | 'baseBackoffMs' | 'maxBackoffMs' | 'nackCooldownMs' | 'soonWakeupMs' | 'batchLimit' | 'policyStatCacheMs' | 'worktreeLeaseTtlMs' | 'worktreeLeaseHeartbeatMs' | 'casKeepaliveMs' | 'ackTimeoutMs' | 'maxTurnDurationMs' | 'persistentMaxTurnDurationMs' | 'turnResultStore' | 'maxStoredTurnResults' | 'onTurnResult' | 'getPolicyDocument' | 'getSettings' | 'log'>>;
   fetchImpl?: typeof fetch;
   cliEnvironmentReady?: Promise<void>;
   probeCliModels?: GatewayCliModelsProber;

@@ -170,8 +170,6 @@ export function KanbanBoard({
 		if (targetCol === "blocked") return showToast({ message: "「等待前置」会根据前置工单自动归类，无需手动拖入", tone: "warn" });
 		const cls = classify(issue);
 		if (cls.blockers.length > 0 && targetCol !== "closed") return showToast({ message: `存在未完成前置依赖（${formatBlockerLabel(cls.blockers)}），无法移入${shortColLabel(targetCol)}`, tone: "warn" });
-		const projectHeld = Boolean(issue.projectHeld || issue.projectStatus === "held" || (issue.projectId && actorsMap.get(issue.projectId)?.status === "held"));
-		if (projectHeld && targetCol !== "closed" && targetCol !== "parked") return showToast({ message: "所属项目当前已搁置，请先恢复项目后再移动", tone: "warn" });
 		const hasAssignee = Boolean(issue.assigneeId?.trim());
 		const fallbackAssigneeId = targetCol === "doing" && !hasAssignee ? store.getActors().find(isRootActor)?.id : undefined;
 		if (targetCol === "doing" && !hasAssignee && !fallbackAssigneeId) return showToast({ message: "暂时找不到 Leaf，请稍后再试", tone: "warn" });

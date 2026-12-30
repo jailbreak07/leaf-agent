@@ -243,7 +243,6 @@ export class LocalFsTurnTransportAdapter implements TurnTransportAdapter {
         ...(turn.requiredCapabilities ? { assignedCapabilities: turn.requiredCapabilities } : {}),
         ...(turn.sandboxMode ? { sandboxMode: turn.sandboxMode } : {}),
         ...(turn.timeoutMs !== undefined ? { timeoutMs: turn.timeoutMs } : {}),
-        ...(turn.goals !== undefined ? { goals: turn.goals } : {}),
         externalSignal: turnAbort.signal,
         onEvent: (ev) => {
           const now = Date.now();

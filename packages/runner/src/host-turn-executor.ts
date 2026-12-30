@@ -116,7 +116,6 @@ export interface HostExecuteTurnInput {
   assignedCapabilities?: readonly string[];
   sandboxMode?: 'read_only' | 'workspace_write' | 'full_access';
   timeoutMs?: number;
-  goals?: boolean;
   externalSignal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
   wrapProvider?: (
@@ -784,7 +783,6 @@ export class HostTurnExecutor {
         ...(effectiveSandboxMode ? { sandboxMode: effectiveSandboxMode } : {}),
         ...(req.assignedCapabilities ? { assignedCapabilities: req.assignedCapabilities } : {}),
         ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
-        ...(req.goals !== undefined ? { goals: req.goals } : {}),
         policyFilePath: this.policyFilePath, provider, createToolExecutor,
         ...(this.rejectUnconfiguredMockFallback ? { rejectUnconfiguredMockFallback: true } : {}),
         ...(settingsPath ? { settingsPath } : {}),

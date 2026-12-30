@@ -67,8 +67,6 @@ export interface CodexExecCliArgsRequest {
   readonly sandboxMode?: HarnessSandboxMode;
   readonly permissionMode?: RuntimePermissionMode;
   readonly interactionMode?: 'default' | 'plan';
-  /** Enables Codex 0.179.0 persistent goals mode (`-c features.goals=true`). */
-  readonly goals?: boolean;
   /** Enables (`--subagents`) or disables (`--no-subagents`) native Codex multi-agent subagents. */
   readonly subagents?: boolean;
   /** Enables `-c sandbox_workspace_write.network_access=true` in `workspace_write` so AF_UNIX `ctx` sockets work. */
@@ -95,7 +93,7 @@ export interface CodexExecCliArgsRequest {
   readonly extraArgs?: readonly string[];
 }
 
-export function shouldAllowCodexWorkspaceNetwork(env?: NodeJS.ProcessEnv): boolean {
+function shouldAllowCodexWorkspaceNetwork(env?: NodeJS.ProcessEnv): boolean {
   if (!env) return false;
   return (
     Boolean(env.LEAF_CTX_PROXY_SOCK?.trim() || env.LEAF_KERNEL_SOCK?.trim()) &&
@@ -702,13 +700,6 @@ export function buildCodexCliArgs(req: CodexExecCliArgsRequest): string[] {
     injected.push('-c', `model_reasoning_effort="${validEffort}"`);
   }
 
-  if (
-    req.goals === true &&
-    !head.some((a) => a.includes('features.goals')) &&
-    !extraArgs.some((a) => a.includes('features.goals'))
-  ) {
-    injected.push('-c', 'features.goals=true');
-  }
   const hasSubagentsArg =
     head.some((a) => a === '--subagents' || a === '--no-subagents') ||
     extraArgs.some((a) => a === '--subagents' || a === '--no-subagents');

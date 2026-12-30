@@ -141,7 +141,7 @@ function collectDelegateDiagText(res: DelegateExecutionResult, primaryText: stri
 
 export async function executeDelegateMode(ctx: {
   params: DelegateTurnParams; rawCli: string; engine: string; delegateModel?: string; expectedEffectiveModel?: string | null;
-  effort?: AgyEffortLevel; goals?: boolean; subagents?: boolean; sandboxMode?: HarnessSandboxMode; strictIsolationPolicy?: boolean;
+  effort?: AgyEffortLevel; subagents?: boolean; sandboxMode?: HarnessSandboxMode; strictIsolationPolicy?: boolean;
   workerLifecycle?: PersistentWorkerLifecycleManager; forceFreshSession?: boolean;
   wtInfo: { worktreeRoot: string; delegateCwd: string; writeScope?: string[]; baseRepo?: string; branch?: string };
   env: NodeJS.ProcessEnv; localRuntime: LocalRuntimeConfig | null; delegateExec: DelegateExecutor | null;
@@ -207,7 +207,7 @@ export async function executeDelegateMode(ctx: {
     worktreeRoot: wtInfo.worktreeRoot, worktreeBranch: wtInfo.branch ?? null, fallbackWorkDir: null,
     resumeSessionId, compactBoundary: ctx.compactBoundary ?? null, compactSeq: ctx.compactSeq ?? null,
     hasRootToken: false, model: delegateModel ?? null, effort: effort ?? null,
-    goals: ctx.goals ?? null, subagents: ctx.subagents ?? null, sandboxMode: effectiveSandboxMode,
+    subagents: ctx.subagents ?? null, sandboxMode: effectiveSandboxMode,
     reauthEpoch: slotReauthEpoch,
     persistedSessionWatermark: preTurnPersistedWatermark,
     persistedSessionWatermarkStatus: preTurnWatermarkRes.status,
@@ -650,7 +650,7 @@ export async function executeDelegateMode(ctx: {
             const rpcRes = await delegateExec.runDelegate({
               ...(imageUrls.length ? { imageUrls } : {}),
               engine, provider: rawCli, ...(delegateModel ? { model: delegateModel } : {}), ...(effort ? { effort } : {}),
-              ...(ctx.goals !== undefined ? { goals: ctx.goals } : {}), ...(ctx.subagents !== undefined ? { subagents: ctx.subagents } : {}),
+              ...(ctx.subagents !== undefined ? { subagents: ctx.subagents } : {}),
               prompt: attemptPrompt, cwd: effectiveWtInfo.delegateCwd, worktreeRoot: effectiveWtInfo.worktreeRoot, workDir: effectiveWtInfo.delegateCwd,
               sandboxMode: isReadOnlyDelegateTurn ? 'read_only' : effectiveSandboxMode,
               ...(effectiveWtInfo.writeScope !== undefined ? { writeScope: effectiveWtInfo.writeScope } : {}),
@@ -717,7 +717,7 @@ export async function executeDelegateMode(ctx: {
         ? beginInfo.sessionHandle : null;
       const clampedMode: HarnessSandboxMode = isReadOnlyDelegateTurn ? 'read_only' : effectiveSandboxMode;
       const direct = await runDirectHarnessDelegateAttempt({
-        params, rawCli, delegateModel, effort, timeoutMs, ...(ctx.goals !== undefined ? { goals: ctx.goals } : {}),
+        params, rawCli, delegateModel, effort, timeoutMs,
         ...(ctx.subagents !== undefined ? { subagents: ctx.subagents } : {}), effectiveSandboxMode: clampedMode,
         ...(issueDeliverablesDirs.length > 0 ? { additionalWritableDirs: issueDeliverablesDirs } : {}),
         strictIsolationPolicy: ctx.strictIsolationPolicy, workerLifecycle: ctx.workerLifecycle, reusableWarmHandle,

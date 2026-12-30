@@ -26,8 +26,8 @@ export const DEFAULT_ADMISSION_QUEUE_TIMEOUT_MS = 10 * 60_000;
 // Keep generous ceilings for long silent reasoning (e.g. high-effort models) and
 // CPU-active compiles while preventing a single first frame from degrading silence
 // protection to 2–3.5 hours. A stable CPU-idle tool tree spans five 4-minute polls
-// (20m ordinary / 40m goals), while an idle stream with zero active tools bounds at
-// 30m ordinary / 60m goals.
+// (20m ordinary / 40m persistent), while an idle stream with zero active tools bounds at
+// 30m ordinary / 60m persistent.
 export const DEFAULT_TURN_TIMEOUT_POLICY: TurnTimeoutPolicy = {
   setupTimeoutMs: 120_000,
   admissionQueueTimeoutMs: DEFAULT_ADMISSION_QUEUE_TIMEOUT_MS,
@@ -38,8 +38,8 @@ export const DEFAULT_TURN_TIMEOUT_POLICY: TurnTimeoutPolicy = {
   cancelGraceMs: 4_000,
 };
 
-/** Relaxed timeout defaults for persistent / `goals` deep-research turns (4h outer cap). */
-export const GOALS_TURN_TIMEOUT_POLICY: TurnTimeoutPolicy = {
+/** Relaxed timeout defaults for persistent deep-research turns (4h outer cap). */
+export const PERSISTENT_TURN_TIMEOUT_POLICY: TurnTimeoutPolicy = {
   setupTimeoutMs: 120_000,
   admissionQueueTimeoutMs: DEFAULT_ADMISSION_QUEUE_TIMEOUT_MS,
   idleNoOutputTimeoutMs: 60 * 60_000,
@@ -55,8 +55,8 @@ export interface ResolveTurnTimeoutOptions {
   readonly hardTurnTimeoutMs?: number;
   readonly idleNoOutputTimeoutMs?: number;
   readonly activeToolGraceMs?: number;
-  /** When true, relaxes default hardTurnTimeoutMs / idleNoOutputTimeoutMs / activeToolGraceMs for long-running `goals` tasks. */
-  readonly goals?: boolean;
+  /** When true, relaxes default hardTurnTimeoutMs / idleNoOutputTimeoutMs / activeToolGraceMs for persistent turns. */
+  readonly persistent?: boolean;
 }
 
 export const DEFAULT_USER_INTERRUPT_STEP_GRACE_MS = 12_000;
@@ -75,37 +75,34 @@ export function resolveTurnTimeoutPolicy(
     typeof overrideHardMsOrOpts === 'number'
       ? { hardTurnTimeoutMs: overrideHardMsOrOpts }
       : (overrideHardMsOrOpts ?? {});
-  const isGoals = opts.goals === true;
-  const basePolicy = isGoals ? GOALS_TURN_TIMEOUT_POLICY : DEFAULT_TURN_TIMEOUT_POLICY;
+  const isPersistent = opts.persistent === true;
+  const basePolicy = isPersistent ? PERSISTENT_TURN_TIMEOUT_POLICY : DEFAULT_TURN_TIMEOUT_POLICY;
 
   const explicitHardMs =
     opts.hardTurnTimeoutMs && opts.hardTurnTimeoutMs > 0 ? opts.hardTurnTimeoutMs : undefined;
   const envHardMs = parseOptionalPosInt(env.LEAF_TURN_HARD_TIMEOUT_MS);
-  const envGoalsHardMs = parseOptionalPosInt(env.LEAF_GOALS_TURN_HARD_TIMEOUT_MS);
   const hardTurnTimeoutMs =
     explicitHardMs ??
-    (isGoals
-      ? (envGoalsHardMs ?? Math.max(envHardMs ?? 0, GOALS_TURN_TIMEOUT_POLICY.hardTurnTimeoutMs))
+    (isPersistent
+      ? Math.max(envHardMs ?? 0, PERSISTENT_TURN_TIMEOUT_POLICY.hardTurnTimeoutMs)
       : (envHardMs ?? DEFAULT_TURN_TIMEOUT_POLICY.hardTurnTimeoutMs));
 
   const explicitIdleMs =
     opts.idleNoOutputTimeoutMs && opts.idleNoOutputTimeoutMs > 0 ? opts.idleNoOutputTimeoutMs : undefined;
   const envIdleMs = parseOptionalPosInt(env.LEAF_TURN_IDLE_TIMEOUT_MS);
-  const envGoalsIdleMs = parseOptionalPosInt(env.LEAF_GOALS_TURN_IDLE_TIMEOUT_MS);
   const rawIdleMs =
     explicitIdleMs ??
-    (isGoals
-      ? (envGoalsIdleMs ?? Math.max(envIdleMs ?? 0, GOALS_TURN_TIMEOUT_POLICY.idleNoOutputTimeoutMs))
+    (isPersistent
+      ? Math.max(envIdleMs ?? 0, PERSISTENT_TURN_TIMEOUT_POLICY.idleNoOutputTimeoutMs)
       : (envIdleMs ?? basePolicy.idleNoOutputTimeoutMs));
   const idleNoOutputTimeoutMs = Math.min(hardTurnTimeoutMs, rawIdleMs);
 
   const explicitActiveToolMs =
     opts.activeToolGraceMs && opts.activeToolGraceMs > 0 ? opts.activeToolGraceMs : undefined;
   const envActiveToolMs = parseOptionalPosInt(env.LEAF_TURN_ACTIVE_TOOL_GRACE_MS);
-  const envGoalsActiveToolMs = parseOptionalPosInt(env.LEAF_GOALS_TURN_ACTIVE_TOOL_GRACE_MS);
-  // Explicit tool grace is authoritative. Goals ignore shorter generic overrides.
-  const customToolGraceMs = explicitActiveToolMs ?? (isGoals
-    ? envGoalsActiveToolMs ?? (envActiveToolMs && envActiveToolMs >= basePolicy.activeToolGraceMs ? envActiveToolMs : undefined)
+  // Explicit tool grace is authoritative. Persistent turns ignore shorter generic overrides.
+  const customToolGraceMs = explicitActiveToolMs ?? (isPersistent
+    ? (envActiveToolMs && envActiveToolMs >= basePolicy.activeToolGraceMs ? envActiveToolMs : undefined)
     : envActiveToolMs);
   const activeToolGraceMs = Math.min(hardTurnTimeoutMs, customToolGraceMs ?? basePolicy.activeToolGraceMs);
 

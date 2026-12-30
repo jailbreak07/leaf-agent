@@ -3250,7 +3250,7 @@ if (silent) {
   });
 });
 
-describe('runApiHarnessTurn real timeoutMs, goals, and TurnWatchdog enforcement', () => {
+describe('runApiHarnessTurn real timeoutMs, persistent effort, and TurnWatchdog enforcement', () => {
   it('aborts a hanging API provider (even when ignoring AbortSignal) at timeoutMs and releases Kernel turn lease', async () => {
     const env = await createRealKernelEnv('leaf-i4135-hang-prov-');
     try {
@@ -3369,27 +3369,35 @@ describe('runApiHarnessTurn real timeoutMs, goals, and TurnWatchdog enforcement'
     }
   });
 
-  it('2C) honors goals=true timeout relaxation and idleNoOutputTimeoutMs on real runApiHarnessTurn path', async () => {
-    const env = await createRealKernelEnv('leaf-i4135-goals-idle-');
+  it('2C) honors persistent effort timeout relaxation and idleNoOutputTimeoutMs on real runApiHarnessTurn path', async () => {
+    const env = await createRealKernelEnv('leaf-persistent-idle-');
     try {
       await env.kClient.request({
         op: 'actor.upsert',
-        actor: { id: 'api-goals-no', name: 'No Goals', kind: 'worker', status: 'idle', model: 'api:mock/test', workDir: env.tmpDir },
+        actor: { id: 'api-persistent-no', name: 'Ordinary', kind: 'worker', status: 'idle', model: 'api:mock/test', workDir: env.tmpDir },
       });
       await env.kClient.request({
         op: 'actor.upsert',
-        actor: { id: 'api-goals-yes', name: 'With Goals', kind: 'worker', status: 'idle', model: 'api:mock/test', workDir: env.tmpDir },
+        actor: { id: 'api-persistent-yes', name: 'Persistent', kind: 'worker', status: 'idle', model: 'api:mock/test', workDir: env.tmpDir },
       });
       await env.kClient.request({
         op: 'actor.upsert',
         actor: { id: 'api-idle-stall', name: 'Idle Stall', kind: 'worker', status: 'idle', model: 'api:mock/test', workDir: env.tmpDir },
       });
-      for (const id of ['api-goals-no', 'api-goals-yes', 'api-idle-stall']) {
+      await env.kClient.request({
+        op: 'issue.create',
+        issue: { id: 'I101', num: 101, title: 'Persistent API timeout test', status: 'doing' },
+      });
+      for (const id of ['api-persistent-no', 'api-idle-stall']) {
         await env.kClient.request({
           op: 'inbox.post',
           message: { targetActorId: id, senderId: 'user', kind: 'message', payload: { text: 'test policy' } },
         });
       }
+      await env.kClient.request({
+        op: 'inbox.post',
+        message: { targetActorId: 'api-persistent-yes', senderId: 'root', kind: 'delegate', refId: 'I101', payload: { goal: 'test persistent policy', effort: 'persistent' } },
+      });
 
       const slowProvider = (delayMs: number): ModelProvider => ({
         kind: 'mock',
@@ -3414,40 +3422,37 @@ describe('runApiHarnessTurn real timeoutMs, goals, and TurnWatchdog enforcement'
 
       const sharedEnv: NodeJS.ProcessEnv = {
         LEAF_TURN_HARD_TIMEOUT_MS: '80',
-        LEAF_GOALS_TURN_HARD_TIMEOUT_MS: '700',
         LEAF_TURN_SETUP_TIMEOUT_MS: '500',
         LEAF_TURN_IDLE_TIMEOUT_MS: '500',
       };
 
-      // Non-goals turn is cut off at LEAF_TURN_HARD_TIMEOUT_MS=80ms
-      const nonGoalsRes = await runTurnLoop({
-        actorId: 'api-goals-no',
+      // Ordinary turn is cut off at LEAF_TURN_HARD_TIMEOUT_MS=80ms
+      const ordinaryRes = await runTurnLoop({
+        actorId: 'api-persistent-no',
         dbPath: env.dbPath,
         socketPath: env.socketPath,
         tracesDir: env.tracesDir,
-        sessionId: 'sess-i4135-nogoals',
+        sessionId: 'sess-ordinary',
         runtimeMode: 'api',
         provider: slowProvider(200),
-        goals: false,
         env: sharedEnv,
       });
-      assert.equal(nonGoalsRes.status, 'interrupted');
-      assert.equal(nonGoalsRes.reason, 'turn_timeout:hard_limit');
+      assert.equal(ordinaryRes.status, 'interrupted');
+      assert.equal(ordinaryRes.reason, 'turn_timeout:hard_limit');
 
-      // goals=true relaxes hard timeout to LEAF_GOALS_TURN_HARD_TIMEOUT_MS=700ms -> completes cleanly!
-      const goalsRes = await runTurnLoop({
-        actorId: 'api-goals-yes',
+      // effort='persistent' relaxes hard timeout above LEAF_TURN_HARD_TIMEOUT_MS=80ms -> completes cleanly!
+      const persistentRes = await runTurnLoop({
+        actorId: 'api-persistent-yes',
         dbPath: env.dbPath,
         socketPath: env.socketPath,
         tracesDir: env.tracesDir,
-        sessionId: 'sess-i4135-goals',
+        sessionId: 'sess-persistent',
         runtimeMode: 'api',
         provider: slowProvider(200),
-        goals: true,
         env: sharedEnv,
       });
-      assert.equal(goalsRes.status, 'completed');
-      assert.equal(goalsRes.finalReplyText, 'finished after delay');
+      assert.equal(persistentRes.status, 'completed');
+      assert.equal(persistentRes.finalReplyText, 'finished after delay');
 
       // Stream stalls after first text_delta -> triggers turn_timeout:no_output via idleNoOutputTimeoutMs
       const stallAfterFirstEventProvider: ModelProvider = {

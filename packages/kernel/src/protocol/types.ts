@@ -785,15 +785,6 @@ export type KernelRequest =
     }
   | {
       id: string;
-      op: 'scheduler.setDraining';
-      draining: boolean;
-      ttlMs?: number;
-      callerActorId?: string;
-      callerActorKind?: string | null;
-      actorKind?: string | null;
-    }
-  | {
-      id: string;
       op: 'note.create';
       note: NoteCreateInput;
       callerActorId?: string;

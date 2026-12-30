@@ -215,7 +215,7 @@ export interface RunnableActorCandidate extends RemoteMessageContext {
   readonly preferRemoteCas?: boolean;
   readonly branch?: string | null; readonly oldestInboxSeq?: number;
   readonly inboxSeqs?: readonly number[];
-  readonly goals?: boolean; readonly timeoutMs?: number;
+  readonly timeoutMs?: number;
   readonly effort?: TurnEffort; readonly subagents?: boolean; readonly role?: PolicyRoleName;
   /** Existing W3C context to forward across a node hop. */
   readonly traceparent?: string;
@@ -265,7 +265,6 @@ export interface DispatchedActorRecord {
   readonly worktreeLease?: DispatchedWorktreeLease;
   readonly kernelTurnLeaseEpoch?: number;
   readonly maxDurationMs?: number;
-  readonly goals?: boolean;
   readonly effort?: TurnEffort;
   progressTail?: string[];
   progressTailBytes?: number;
@@ -290,13 +289,12 @@ export const DEFAULT_NODE_NACK_COOLDOWN_MS = 1_000;
 export const DEFAULT_CROSSING_HB_ACK_MARGIN_MS = 20;
 export const DEFAULT_CROSSING_HB_UNACKED_MARGIN_MS = 50;
 export const DEFAULT_MAX_TRACKED_ACTORS = 4096;
-export const DEFAULT_NODE_GOALS_TURN_MAX_DURATION_MS = 14_400_000;
+export const DEFAULT_NODE_PERSISTENT_TURN_MAX_DURATION_MS = 14_400_000;
 export const MAX_NODE_TURN_MAX_DURATION_MS = 86_400_000;
 export const DEFAULT_REMOTE_NODE_TURN_TIMEOUT_MS = 1_800_000;
 export const MAX_REMOTE_NODE_TURN_TIMEOUT_MS = 3_600_000;
 
 export interface ActorTurnTimeoutOptions {
-  readonly goals?: boolean;
   readonly effort?: TurnEffort;
   readonly subagents?: boolean;
   readonly role?: PolicyRoleName;
@@ -327,13 +325,11 @@ function parsePositiveTimeoutMs(raw: unknown): number | undefined {
 }
 
 function extractTimeoutOptionsFromObject(obj: Record<string, unknown>): ActorTurnTimeoutOptions {
-  const goals = typeof obj.goals === 'boolean' ? obj.goals : undefined;
   const effort = normalizePolicyEffort(obj.effort);
   const subagents = typeof obj.subagents === 'boolean' ? obj.subagents : undefined;
   const role = normalizePolicyRoleName(obj.role);
   const timeoutMs = parsePositiveTimeoutMs(obj.timeoutMs ?? obj.timeout_ms);
   return {
-    ...(goals !== undefined ? { goals } : {}),
     ...(effort !== undefined ? { effort } : {}),
     ...(subagents !== undefined ? { subagents } : {}),
     ...(role !== undefined ? { role } : {}),
@@ -344,24 +340,23 @@ function extractTimeoutOptionsFromObject(obj: Record<string, unknown>): ActorTur
 /**
  * Resolves the effective Gateway turn max-duration ceiling for a single dispatched turn,
  * mirroring `@leaf/runner`'s `resolveTurnTimeoutPolicy` precedence:
- * explicit `timeoutMs` > `goals` or `effort === 'persistent'` (4h default) > base `maxTurnDurationMs` (3h default).
+ * explicit `timeoutMs` > `effort === 'persistent'` (4h default) > base `maxTurnDurationMs` (3h default).
  */
 export function resolveNodeTurnMaxDurationMs(opts: {
   readonly baseMaxDurationMs: number;
-  readonly goalsMaxDurationMs: number;
-  readonly goals?: boolean;
+  readonly persistentMaxDurationMs: number;
   readonly effort?: TurnEffort;
   readonly timeoutMs?: number;
   readonly ceilingMs?: number;
 }): number {
   const baseMax = Math.max(0, Math.floor(opts.baseMaxDurationMs));
-  const goalsMax = Math.max(baseMax, Math.floor(opts.goalsMaxDurationMs));
-  const ceiling = Math.max(opts.ceilingMs ?? MAX_NODE_TURN_MAX_DURATION_MS, baseMax, goalsMax);
+  const persistentMax = Math.max(baseMax, Math.floor(opts.persistentMaxDurationMs));
+  const ceiling = Math.max(opts.ceilingMs ?? MAX_NODE_TURN_MAX_DURATION_MS, baseMax, persistentMax);
   if (typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs >= 1) {
     return Math.min(ceiling, Math.floor(opts.timeoutMs));
   }
   if (baseMax === 0) return 0;
-  if (opts.goals === true || opts.effort === 'persistent') return goalsMax;
+  if (opts.effort === 'persistent') return persistentMax;
   return baseMax;
 }
 
@@ -369,14 +364,13 @@ export function resolveNodeTurnMaxDurationMs(opts: {
  * Resolves the effective `timeoutMs` forwarded by Gateway when dispatching a `remote-cas` turn.
  * Prevents remote executors from falling back to their 5-minute (`300_000`ms) standalone default:
  * - explicit `timeoutMs` (clamped to `[1, maxTimeoutMs]`)
- * - `goals: true` or `effort: 'persistent'` -> `maxTimeoutMs` (default `3_600_000`ms = 1h), bounded by `turnMaxDurationMs` when > 0
+ * - `effort: 'persistent'` -> `maxTimeoutMs` (default `3_600_000`ms = 1h), bounded by `turnMaxDurationMs` when > 0
  * - normal turn -> `defaultTimeoutMs` (default `1_800_000`ms = 30m), bounded by `turnMaxDurationMs` when > 0 and `maxTimeoutMs`
  */
 export function resolveRemoteNodeTurnTimeoutMs(opts: {
   readonly defaultTimeoutMs: number;
   readonly maxTimeoutMs?: number;
   readonly turnMaxDurationMs?: number;
-  readonly goals?: boolean;
   readonly effort?: TurnEffort;
   readonly timeoutMs?: number;
 }): number {
@@ -389,7 +383,7 @@ export function resolveRemoteNodeTurnTimeoutMs(opts: {
   if (typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs >= 1) {
     return Math.max(1, Math.min(ceiling, Math.floor(opts.timeoutMs)));
   }
-  if (opts.goals === true || opts.effort === 'persistent') {
+  if (opts.effort === 'persistent') {
     return boundByTurnMax(ceiling);
   }
   return boundByTurnMax(fallback);
@@ -892,7 +886,6 @@ export function buildActorTurnAssignInput(
     ? candidate.inputManifestSha256
     : undefined;
   const cleanTimeoutMs = parsePositiveTimeoutMs(candidate.timeoutMs);
-  const cleanGoals = typeof candidate.goals === 'boolean' ? candidate.goals : undefined;
   const cleanEffort = normalizePolicyEffort(candidate.effort);
   const cleanSubagents = typeof candidate.subagents === 'boolean' ? candidate.subagents : undefined;
   const traceparent = typeof candidate.traceparent === 'string' && isValidTraceparent(candidate.traceparent.trim())
@@ -912,7 +905,6 @@ export function buildActorTurnAssignInput(
     ...(cleanBlobRefs && cleanBlobRefs.length > 0 ? { blobRefs: cleanBlobRefs } : {}),
     ...(cleanInputManifest !== undefined ? { inputManifestSha256: cleanInputManifest } : {}),
     ...(cleanTimeoutMs !== undefined ? { timeoutMs: cleanTimeoutMs } : {}),
-    ...(cleanGoals !== undefined ? { goals: cleanGoals } : {}),
     ...(cleanEffort !== undefined ? { effort: cleanEffort } : {}),
     ...(cleanSubagents !== undefined ? { subagents: cleanSubagents } : {}),
     traceparent,
@@ -1108,8 +1100,8 @@ function remoteBatchContent(
 }
 
 /**
- * Looks up persistent Turn-1 `goals`/`effort: 'persistent'`/`timeoutMs` options from the newest
- * authoritative `delegate`/`goal` inbox row for `actorId` (covers Turn 1 project delegations,
+ * Looks up persistent Turn-1 `effort: 'persistent'`/`timeoutMs` options from the newest
+ * authoritative `delegate`/`goal` inbox row for `actorId` (covers Turn 1 delegations,
  * Turn 2+ follow-ups, and post-restart lease adoption without allowing self-escalation).
  */
 export function queryActorTurnTimeoutOptionsFromDb(
@@ -1195,7 +1187,6 @@ const ROUTING_META_SQL_PREDICATE = `(
   OR instr(i.payload, 'input_manifest_sha256') > 0
   OR instr(i.payload, 'sandboxMode') > 0
   OR instr(i.payload, 'sandbox_mode') > 0
-  OR instr(i.payload, 'goals') > 0
   OR instr(i.payload, 'effort') > 0
   OR instr(i.payload, 'subagents') > 0
   OR instr(i.payload, 'timeoutMs') > 0
@@ -1216,7 +1207,6 @@ interface ParsedInboxRoutingRow {
   readonly blobRefs: readonly string[];
   readonly inputManifestSha256?: string;
   readonly sandboxMode?: TurnSandboxMode;
-  readonly goals?: boolean;
   readonly effort?: TurnEffort;
   readonly subagents?: boolean;
   readonly role?: PolicyRoleName;
@@ -1242,7 +1232,6 @@ export function parseRoutingMetaFromInboxPayload(
   const blobsSeen = new Set<string>();
   let inputManifestSha256: string | undefined;
   let sandboxMode: TurnSandboxMode | undefined;
-  let goals: boolean | undefined;
   let effort: TurnEffort | undefined;
   let subagents: boolean | undefined;
   let role: PolicyRoleName | undefined;
@@ -1276,7 +1265,6 @@ export function parseRoutingMetaFromInboxPayload(
           sandboxMode = rawSandbox;
         }
         const timeoutOpts = extractTimeoutOptionsFromObject(obj);
-        if (timeoutOpts.goals !== undefined) goals = timeoutOpts.goals;
         if (timeoutOpts.effort !== undefined) effort = timeoutOpts.effort;
         if (timeoutOpts.subagents !== undefined) subagents = timeoutOpts.subagents;
         if (timeoutOpts.role !== undefined) role = timeoutOpts.role;
@@ -1301,7 +1289,6 @@ export function parseRoutingMetaFromInboxPayload(
     blobRefs: blobs,
     ...(inputManifestSha256 !== undefined ? { inputManifestSha256 } : {}),
     ...(sandboxMode !== undefined ? { sandboxMode } : {}),
-    ...(goals !== undefined ? { goals } : {}),
     ...(effort !== undefined ? { effort } : {}),
     ...(subagents !== undefined ? { subagents } : {}),
     ...(role !== undefined ? { role } : {}),
@@ -1438,7 +1425,6 @@ export function queryRunnableActorsFromDb(
       preferredNodeId?: string;
       inputManifestSha256?: string;
       sandboxMode?: TurnSandboxMode;
-      goals?: boolean;
       effort?: TurnEffort;
       subagents?: boolean;
       role?: PolicyRoleName;
@@ -1478,7 +1464,6 @@ export function queryRunnableActorsFromDb(
         if (row.sandboxMode !== undefined) {
           inboxState.sandboxMode = tightenSandboxMode(inboxState.sandboxMode, row.sandboxMode);
         }
-        if (row.goals !== undefined) inboxState.goals = row.goals;
         if (row.effort !== undefined) inboxState.effort = row.effort;
         if (row.subagents !== undefined) inboxState.subagents = row.subagents;
         if (row.role !== undefined) inboxState.role = row.role;
@@ -1512,7 +1497,6 @@ export function queryRunnableActorsFromDb(
         }
       }
     }
-    inboxState.goals ??= persistedOpts.goals;
     inboxState.effort ??= persistedOpts.effort;
     inboxState.subagents ??= persistedOpts.subagents;
     inboxState.role ??= persistedOpts.role;
@@ -1544,7 +1528,6 @@ export function queryRunnableActorsFromDb(
       ...(capsOut.length > 0 ? { requiredCapabilities: capsOut } : {}),
       ...(blobsOut.length > 0 ? { blobRefs: blobsOut } : {}),
       ...(inboxState.inputManifestSha256 !== undefined ? { inputManifestSha256: inboxState.inputManifestSha256 } : {}),
-      ...(inboxState.goals !== undefined ? { goals: inboxState.goals } : {}),
       ...(inboxState.effort !== undefined ? { effort: inboxState.effort } : {}),
       ...(inboxState.subagents !== undefined ? { subagents: inboxState.subagents } : {}),
       ...(inboxState.role !== undefined ? { role: inboxState.role } : {}),
@@ -1602,7 +1585,6 @@ export interface ClaimedRemoteBatch {
   readonly blobRefs: readonly string[];
   readonly inputManifestSha256?: string;
   readonly sandboxMode?: TurnSandboxMode;
-  readonly goals?: boolean;
   readonly effort?: TurnEffort;
   readonly subagents?: boolean;
   readonly timeoutMs?: number;
@@ -1665,7 +1647,6 @@ export function queryClaimedRemoteBatchFromDb(
     let preferredNodeId: string | undefined;
     let inputManifestSha256: string | undefined;
     let sandboxMode: TurnSandboxMode | undefined;
-    let goals: boolean | undefined;
     let effort: TurnEffort | undefined;
     let subagents: boolean | undefined;
     let timeoutMs: number | undefined;
@@ -1675,7 +1656,6 @@ export function queryClaimedRemoteBatchFromDb(
       appendValidBlobRefs(row.blobRefs, blobsOut, blobsSeen);
       if (row.inputManifestSha256 !== undefined) inputManifestSha256 = row.inputManifestSha256;
       sandboxMode = tightenSandboxMode(sandboxMode, row.sandboxMode);
-      if (row.goals !== undefined) goals = row.goals;
       if (row.effort !== undefined) effort = row.effort;
       if (row.subagents !== undefined) subagents = row.subagents;
       if (row.timeoutMs !== undefined) timeoutMs = row.timeoutMs;
@@ -1692,7 +1672,6 @@ export function queryClaimedRemoteBatchFromDb(
       blobRefs: blobsOut,
       ...(inputManifestSha256 !== undefined ? { inputManifestSha256 } : {}),
       ...(sandboxMode !== undefined ? { sandboxMode } : {}),
-      ...(goals !== undefined ? { goals } : {}),
       ...(effort !== undefined ? { effort } : {}),
       ...(subagents !== undefined ? { subagents } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),

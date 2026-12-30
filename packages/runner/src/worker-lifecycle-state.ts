@@ -56,7 +56,7 @@ export interface BeginTurnOptions {
   readonly compactBoundary?: string | null; readonly compactSeq?: number | null;
   readonly hasRootToken?: boolean; readonly rootTokenRefreshMarginMs?: number;
   readonly model?: string | null; readonly effort?: string | null;
-  readonly goals?: boolean | null; readonly subagents?: boolean | null;
+  readonly subagents?: boolean | null;
   readonly sandboxMode?: string | null; readonly permissionMode?: string | null;
   readonly envFingerprint?: string | null;
   readonly reauthEpoch?: number | null;
@@ -181,7 +181,6 @@ export function evaluateHandleCompatibility(
   if (opts.runtimeId !== undefined && handle.runtimeId !== opts.runtimeId) return 'incompatible';
   if (opts.model !== undefined && handle.model !== undefined && normOptStr(handle.model) !== normOptStr(opts.model)) return 'incompatible';
   if (opts.effort !== undefined && handle.effort !== undefined && normOptStr(handle.effort) !== normOptStr(opts.effort)) return 'incompatible';
-  if (opts.goals !== undefined && handle.goals !== undefined && normOptBool(handle.goals) !== normOptBool(opts.goals)) return 'incompatible';
   if (opts.subagents !== undefined && handle.subagents !== undefined && normOptBool(handle.subagents) !== normOptBool(opts.subagents)) return 'incompatible';
   if (opts.compactBoundary !== undefined && handle.compactBoundary !== undefined && normOptStr(handle.compactBoundary) !== normOptStr(opts.compactBoundary)) {
     return 'fresh_session';

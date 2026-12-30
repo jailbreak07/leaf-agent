@@ -71,7 +71,7 @@ import {
   DEFAULT_ACTOR_BACKOFF_BASE_MS, DEFAULT_ACTOR_BACKOFF_MAX_MS, DEFAULT_CROSSING_HB_ACK_MARGIN_MS,
   DEFAULT_CROSSING_HB_UNACKED_MARGIN_MS, DEFAULT_MAX_TRACKED_ACTORS, DEFAULT_NODE_DISPATCH_BATCH_LIMIT,
   DEFAULT_NODE_DISPATCH_CLAIM_GRACE_MS, DEFAULT_NODE_DISPATCH_SYNC_POLL_MS, DEFAULT_NODE_DISPATCH_TICK_MS,
-  DEFAULT_NODE_GOALS_TURN_MAX_DURATION_MS, DEFAULT_NODE_NACK_COOLDOWN_MS, DEFAULT_REMOTE_NODE_TURN_TIMEOUT_MS,
+  DEFAULT_NODE_PERSISTENT_TURN_MAX_DURATION_MS, DEFAULT_NODE_NACK_COOLDOWN_MS, DEFAULT_REMOTE_NODE_TURN_TIMEOUT_MS,
   MAX_NODE_TURN_MAX_DURATION_MS, MAX_REMOTE_NODE_TURN_TIMEOUT_MS,
   buildActorTurnAssignInput, buildRemainingConcurrencyMap, isActorEngineHalted,
   isActorProviderCircuitOpen, isDispatchRelevantSyncAction, isRuntimeHealthy, isValidActorKind, isValidSha256Hex,
@@ -168,7 +168,7 @@ export {
   DEFAULT_ACTOR_BACKOFF_BASE_MS, DEFAULT_ACTOR_BACKOFF_MAX_MS, DEFAULT_CROSSING_HB_ACK_MARGIN_MS,
   DEFAULT_CROSSING_HB_UNACKED_MARGIN_MS, DEFAULT_MAX_TRACKED_ACTORS, DEFAULT_NODE_DISPATCH_BATCH_LIMIT,
   DEFAULT_NODE_DISPATCH_CLAIM_GRACE_MS, DEFAULT_NODE_DISPATCH_SYNC_POLL_MS, DEFAULT_NODE_DISPATCH_TICK_MS,
-  DEFAULT_NODE_GOALS_TURN_MAX_DURATION_MS, DEFAULT_NODE_NACK_COOLDOWN_MS, DEFAULT_REMOTE_NODE_TURN_TIMEOUT_MS,
+  DEFAULT_NODE_PERSISTENT_TURN_MAX_DURATION_MS, DEFAULT_NODE_NACK_COOLDOWN_MS, DEFAULT_REMOTE_NODE_TURN_TIMEOUT_MS,
   MAX_NODE_TURN_MAX_DURATION_MS, MAX_REMOTE_NODE_TURN_TIMEOUT_MS,
   buildActorTurnAssignInput, resolveActorRoutingPlan, resolveCandidateAgentTypes, resolveNodeTurnMaxDurationMs,
   resolveRemoteNodeTurnTimeoutMs,
@@ -215,7 +215,7 @@ export interface GatewayNodeTurnDispatcherOptions {
   readonly casKeepaliveMs?: number;
   readonly ackTimeoutMs?: number; readonly maxTurnDurationMs?: number;
   readonly remoteNoProgressTimeoutMs?: number;
-  readonly goalsMaxTurnDurationMs?: number;
+  readonly persistentMaxTurnDurationMs?: number;
   readonly remoteTurnTimeoutMs?: number;
   readonly turnResultStore?: NodeTurnResultStore;
   readonly maxStoredTurnResults?: number;
@@ -531,7 +531,7 @@ export class GatewayNodeTurnDispatcher {
   private readonly casKeepaliveMs: number;
   private readonly ackTimeoutMs: number; private readonly maxTurnDurationMs: number;
   private readonly remoteNoProgressTimeoutMs: number;
-  private readonly goalsMaxTurnDurationMs: number;
+  private readonly persistentMaxTurnDurationMs: number;
   private readonly remoteTurnTimeoutMs: number;
   private readonly hasCustomNow: boolean;
   private readonly now: () => number; private readonly generateTurnId: (actorId: string) => string;
@@ -705,12 +705,9 @@ export class GatewayNodeTurnDispatcher {
           parsePositiveInt(this.env.LEAF_REMOTE_TURN_NO_PROGRESS_TIMEOUT_MS, DEFAULT_NODE_TURN_NO_PROGRESS_TIMEOUT_MS, 0),
       ),
     );
-    const rawEnvGoalsMax =
-      this.env.LEAF_NODE_GOALS_TURN_MAX_DURATION_MS?.trim() || this.env.LEAF_GOALS_TURN_HARD_TIMEOUT_MS?.trim();
-    const envGoalsMaxMs = parsePositiveInt(rawEnvGoalsMax, DEFAULT_NODE_GOALS_TURN_MAX_DURATION_MS, 1);
-    this.goalsMaxTurnDurationMs = Math.max(
+    this.persistentMaxTurnDurationMs = Math.max(
       this.maxTurnDurationMs,
-      Math.floor(opts.goalsMaxTurnDurationMs ?? envGoalsMaxMs),
+      Math.floor(opts.persistentMaxTurnDurationMs ?? DEFAULT_NODE_PERSISTENT_TURN_MAX_DURATION_MS),
     );
     const envRemoteTurnTimeoutMs = parsePositiveInt(
       this.env.LEAF_NODE_REMOTE_TURN_TIMEOUT_MS,
@@ -2133,7 +2130,7 @@ export class GatewayNodeTurnDispatcher {
     if (rec.transportMode !== 'remote-cas') return 0;
     if (this.remoteNoProgressTimeoutMs <= 0) return 0;
     const base =
-      rec.goals === true || rec.effort === 'persistent'
+      rec.effort === 'persistent'
         ? Math.max(this.remoteNoProgressTimeoutMs, 40 * 60_000)
         : this.remoteNoProgressTimeoutMs;
     const effectiveMax = rec.maxDurationMs ?? this.maxTurnDurationMs;
@@ -3474,8 +3471,7 @@ export class GatewayNodeTurnDispatcher {
             : {};
           const adoptedMaxDurationMs = resolveNodeTurnMaxDurationMs({
             baseMaxDurationMs: this.maxTurnDurationMs,
-            goalsMaxDurationMs: this.goalsMaxTurnDurationMs,
-            goals: adoptedTimeoutOpts.goals,
+            persistentMaxDurationMs: this.persistentMaxTurnDurationMs,
             effort: adoptedTimeoutOpts.effort,
             timeoutMs: adoptedTimeoutOpts.timeoutMs,
           });
@@ -3491,7 +3487,6 @@ export class GatewayNodeTurnDispatcher {
             worktreeLease: adoptedWorktreeLease,
             ...(trackedKernelLease ? { kernelTurnLeaseEpoch: trackedKernelLease.leaseEpoch } : {}),
             maxDurationMs: adoptedMaxDurationMs,
-            ...(adoptedTimeoutOpts.goals !== undefined ? { goals: adoptedTimeoutOpts.goals } : {}),
             ...(adoptedTimeoutOpts.effort !== undefined ? { effort: adoptedTimeoutOpts.effort } : {}),
           };
           this.dispatchedByActor.set(wl.actorId, adoptedRec);
@@ -3575,8 +3570,7 @@ export class GatewayNodeTurnDispatcher {
             : {};
           const adoptedMaxDurationMs = resolveNodeTurnMaxDurationMs({
             baseMaxDurationMs: this.maxTurnDurationMs,
-            goalsMaxDurationMs: this.goalsMaxTurnDurationMs,
-            goals: adoptedTimeoutOpts.goals,
+            persistentMaxDurationMs: this.persistentMaxTurnDurationMs,
             effort: adoptedTimeoutOpts.effort,
             timeoutMs: adoptedTimeoutOpts.timeoutMs,
           });
@@ -3596,7 +3590,6 @@ export class GatewayNodeTurnDispatcher {
             ackedAt: reflectedAckedAt,
             ...(trackedKernelLease ? { kernelTurnLeaseEpoch: trackedKernelLease.leaseEpoch } : {}),
             maxDurationMs: adoptedMaxDurationMs,
-            ...(adoptedTimeoutOpts.goals !== undefined ? { goals: adoptedTimeoutOpts.goals } : {}),
             ...(adoptedTimeoutOpts.effort !== undefined ? { effort: adoptedTimeoutOpts.effort } : {}),
           };
           this.dispatchedByActor.set(actorId, adoptedRec);
@@ -6240,8 +6233,7 @@ export class GatewayNodeTurnDispatcher {
 
       const turnMaxDurationMs = resolveNodeTurnMaxDurationMs({
         baseMaxDurationMs: this.maxTurnDurationMs,
-        goalsMaxDurationMs: this.goalsMaxTurnDurationMs,
-        goals: candidate.goals,
+        persistentMaxDurationMs: this.persistentMaxTurnDurationMs,
         effort: candidate.effort,
         timeoutMs: candidate.timeoutMs,
       });
@@ -6251,7 +6243,6 @@ export class GatewayNodeTurnDispatcher {
               defaultTimeoutMs: this.remoteTurnTimeoutMs,
               maxTimeoutMs: MAX_REMOTE_NODE_TURN_TIMEOUT_MS,
               turnMaxDurationMs,
-              goals: candidate.goals,
               effort: candidate.effort,
               timeoutMs: candidate.timeoutMs,
             })
@@ -6358,7 +6349,6 @@ export class GatewayNodeTurnDispatcher {
               prompt: candidate.remotePrompt,
               ...(remoteTurnTimeoutMs !== undefined ? { timeoutMs: remoteTurnTimeoutMs } : {}),
               ...(candidate.effort !== undefined ? { effort: candidate.effort } : {}),
-              ...(candidate.goals !== undefined ? { goals: candidate.goals } : {}),
               ...(candidate.subagents !== undefined ? { subagents: candidate.subagents } : {}),
               ...(await remoteContextAsync(candidate, this.store?.db, this.workspaceStore, resolvedDeliverables?.issueId)),
               ...(gitSnapshot ? { gitSync: gitSnapshot.gitSync } : snapshot ? { files: snapshot.files } : {}),
@@ -6692,7 +6682,6 @@ export class GatewayNodeTurnDispatcher {
                 const { systemPrompt: _sp, images: _im, files: _fl, attachments: _at, ...baseCandidate } = inputCandidate;
                 const nextSandboxMode = tightenSandboxMode(effectiveSandboxMode, rebuilt.sandboxMode);
                 const nextEffort = rebuilt.effort ?? baseCandidate.effort;
-                const nextGoals = rebuilt.goals ?? baseCandidate.goals;
                 const nextSubagents = rebuilt.subagents ?? baseCandidate.subagents;
                 const reconciledCandidate: RunnableActorCandidate = {
                   ...baseCandidate,
@@ -6700,7 +6689,6 @@ export class GatewayNodeTurnDispatcher {
                   ...(rebuilt.prompt ? { remotePrompt: rebuilt.prompt } : {}),
                   ...(nextSandboxMode !== undefined ? { sandboxMode: nextSandboxMode } : {}),
                   ...(nextEffort !== undefined ? { effort: nextEffort } : {}),
-                  ...(nextGoals !== undefined ? { goals: nextGoals } : {}),
                   ...(nextSubagents !== undefined ? { subagents: nextSubagents } : {}),
                   inboxSeqs: claimedInboxSeqs,
                   oldestInboxSeq: claimedInboxSeqs[0]!,
@@ -6709,7 +6697,6 @@ export class GatewayNodeTurnDispatcher {
                   prompt: reconciledCandidate.remotePrompt,
                   ...(remoteTurnTimeoutMs !== undefined ? { timeoutMs: remoteTurnTimeoutMs } : {}),
                   ...(nextEffort !== undefined ? { effort: nextEffort } : {}),
-                  ...(nextGoals !== undefined ? { goals: nextGoals } : {}),
                   ...(nextSubagents !== undefined ? { subagents: nextSubagents } : {}),
                   ...(await remoteContextAsync(
                     reconciledCandidate,
@@ -6879,7 +6866,6 @@ export class GatewayNodeTurnDispatcher {
           ...(acquiredLease ? { worktreeLease: acquiredLease } : {}),
           ...(acquiredKernelTurnLeaseEpoch !== undefined ? { kernelTurnLeaseEpoch: acquiredKernelTurnLeaseEpoch } : {}),
           maxDurationMs: turnMaxDurationMs,
-          ...(inputCandidate.goals !== undefined ? { goals: inputCandidate.goals } : {}),
           ...(inputCandidate.effort !== undefined ? { effort: inputCandidate.effort } : {}),
         };
         this.dispatchedByActor.set(actorId, dispatchedRec);

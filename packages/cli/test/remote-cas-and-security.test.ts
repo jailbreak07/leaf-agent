@@ -2644,8 +2644,8 @@ describe('CLI CAS getMany wiring (node-transport-adapters, remote-cas-git-sync, 
     });
   });
 
-  describe('Remote delegation effort, goals, and subagents end-to-end parity', () => {
-    it('GatewayNodeTurnDispatcher -> validateFrame -> createDefaultRemoteCasTurnExecutor -> built-in codex driver preserves low/high/xhigh/persistent/goals/subagents and Turn-2 inheritance', async (t) => {
+  describe('Remote delegation effort and subagents end-to-end parity', () => {
+    it('GatewayNodeTurnDispatcher -> validateFrame -> createDefaultRemoteCasTurnExecutor -> built-in codex driver preserves low/high/xhigh/persistent/subagents and Turn-2 inheritance', async (t) => {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-remote-effort-e2e-'));
       t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
@@ -2672,7 +2672,7 @@ describe('CLI CAS getMany wiring (node-transport-adapters, remote-cas-git-sync, 
           `INSERT INTO actors (id, kind, name, status, model, work_dir, read_only, workspace_json, updated_at) VALUES (?, ?, ?, 'idle', ?, ?, 0, NULL, ?)`,
         );
         insActor.run('agent1', 'root', 'Master', 'agy/gemini-4-neon', workDir, nowMs);
-        for (const id of ['w-low', 'w-high', 'w-xhigh', 'w-persistent', 'w-goals-sub', 'w-turn2', 'w-settings-default']) {
+        for (const id of ['w-low', 'w-high', 'w-xhigh', 'w-persistent', 'w-sub', 'w-turn2', 'w-settings-default']) {
           insActor.run(id, 'worker', id, 'delegate:codex/gpt-5.4', workDir, nowMs);
         }
         const insInbox = kdb.raw.prepare(
@@ -2683,9 +2683,9 @@ describe('CLI CAS getMany wiring (node-transport-adapters, remote-cas-git-sync, 
         insInbox.run('w-high', 'agent1', 'delegate', JSON.stringify({ ...common, effort: 'high' }), nowMs - 60, null, nowMs - 60);
         insInbox.run('w-xhigh', 'agent1', 'delegate', JSON.stringify({ ...common, effort: 'xhigh' }), nowMs - 50, null, nowMs - 50);
         insInbox.run('w-persistent', 'agent1', 'delegate', JSON.stringify({ cli: 'codex', goal: 'audit parity', preferredNodeId: 'node-remote-1', effort: 'persistent', sandboxMode: 'full_access' }), nowMs - 40, null, nowMs - 40);
-        insInbox.run('w-goals-sub', 'agent1', 'delegate', JSON.stringify({ ...common, effort: 'high', goals: true, subagents: false }), nowMs - 30, null, nowMs - 30);
-        // Turn 2 follow-up inheriting Turn 1 effort + goals
-        insInbox.run('w-turn2', 'agent1', 'delegate', JSON.stringify({ ...common, effort: 'xhigh', goals: true }), nowMs - 500, nowMs - 400, nowMs - 500);
+        insInbox.run('w-sub', 'agent1', 'delegate', JSON.stringify({ ...common, effort: 'high', subagents: false }), nowMs - 30, null, nowMs - 30);
+        // Turn 2 follow-up inheriting Turn 1 effort
+        insInbox.run('w-turn2', 'agent1', 'delegate', JSON.stringify({ ...common, effort: 'xhigh' }), nowMs - 500, nowMs - 400, nowMs - 500);
         insInbox.run('w-turn2', 'agent1', 'message', JSON.stringify({ body: 'follow up turn 2' }), nowMs - 20, null, nowMs - 20);
         // Worker without explicit effort falls back to workspace settings.reasoningEffort
         insInbox.run('w-settings-default', 'agent1', 'delegate', JSON.stringify(common), nowMs - 10, null, nowMs - 10);
@@ -2759,13 +2759,10 @@ describe('CLI CAS getMany wiring (node-transport-adapters, remote-cas-git-sync, 
       assert.equal(frameByActor.get('w-high')!.effort, 'high');
       assert.equal(frameByActor.get('w-xhigh')!.effort, 'xhigh');
       assert.equal(frameByActor.get('w-persistent')!.effort, 'persistent');
-      assert.equal(frameByActor.get('w-persistent')!.goals, undefined);
       assert.equal(frameByActor.get('w-persistent')!.timeoutMs, 3_600_000);
-      assert.equal(frameByActor.get('w-goals-sub')!.effort, 'high');
-      assert.equal(frameByActor.get('w-goals-sub')!.goals, true);
-      assert.equal(frameByActor.get('w-goals-sub')!.subagents, false);
+      assert.equal(frameByActor.get('w-sub')!.effort, 'high');
+      assert.equal(frameByActor.get('w-sub')!.subagents, false);
       assert.equal(frameByActor.get('w-turn2')!.effort, 'xhigh');
-      assert.equal(frameByActor.get('w-turn2')!.goals, true);
       assert.equal(frameByActor.get('w-settings-default')!.effort, 'medium');
 
       // Manifests for low, high, xhigh carry distinct effort fields and digests.
@@ -2796,7 +2793,7 @@ describe('CLI CAS getMany wiring (node-transport-adapters, remote-cas-git-sync, 
         runCommand: probe,
       });
 
-      for (const actorId of ['w-low', 'w-high', 'w-xhigh', 'w-persistent', 'w-goals-sub', 'w-turn2', 'w-settings-default']) {
+      for (const actorId of ['w-low', 'w-high', 'w-xhigh', 'w-persistent', 'w-sub', 'w-turn2', 'w-settings-default']) {
         currentActor = actorId;
         const frame = frameByActor.get(actorId)!;
         const outcome = await executor(frame, { workDir: nodeDataDir }, new AbortController().signal, cas);
@@ -2807,7 +2804,7 @@ describe('CLI CAS getMany wiring (node-transport-adapters, remote-cas-git-sync, 
       const highCall = capturedByActor.get('w-high')!;
       const xhighCall = capturedByActor.get('w-xhigh')!;
       const persistentCall = capturedByActor.get('w-persistent')!;
-      const goalsSubCall = capturedByActor.get('w-goals-sub')!;
+      const subCall = capturedByActor.get('w-sub')!;
       const turn2Call = capturedByActor.get('w-turn2')!;
       const settingsCall = capturedByActor.get('w-settings-default')!;
 
@@ -2825,12 +2822,10 @@ describe('CLI CAS getMany wiring (node-transport-adapters, remote-cas-git-sync, 
       assert.equal(persistentCall.args.includes('features.goals=true'), false);
       assert.equal(persistentCall.timeoutMs, 3_600_000);
 
-      assert.ok(goalsSubCall.args.includes('model_reasoning_effort="high"'));
-      assert.ok(goalsSubCall.args.includes('features.goals=true'));
-      assert.ok(goalsSubCall.args.includes('--no-subagents'));
+      assert.ok(subCall.args.includes('model_reasoning_effort="high"'));
+      assert.ok(subCall.args.includes('--no-subagents'));
 
       assert.ok(turn2Call.args.includes('model_reasoning_effort="xhigh"'));
-      assert.ok(turn2Call.args.includes('features.goals=true'));
 
       assert.ok(settingsCall.args.includes('model_reasoning_effort="medium"'));
     });

@@ -117,20 +117,7 @@ describe("Artifact toggle stability across iframe reloads", () => {
 		});
 	});
 
-	describe("P2: held project flags, LRU scroll memory, overview restore guard", () => {
-		it("issue-level projectHeld / projectStatus classify as 项目已搁置 even before the project actor is loaded", () => {
-			const map = new Map<string, WireIssueSummary>();
-			const deps = buildIssueDeps(map, [], new Map());
-			const base = { state: "doing" as const, status: "doing", projectId: "proj-y" };
-			expect(classifyIssue(issue({ id: "I1", ...base, projectHeld: true }), deps)).toMatchObject({
-				column: "parked", label: "项目已搁置" });
-			expect(classifyIssue(issue({ id: "I2", ...base, projectStatus: "held" }), deps).column).toBe("parked");
-			expect(classifyIssue(issue({ id: "I3", ...base, projectStatus: "running", projectHeld: false }),
-				deps).column).toBe("doing");
-			const heldActor = buildIssueDeps(map, [], new Map([["proj-y", { status: "held" as const }]]));
-			expect(classifyIssue(issue({ id: "I4", ...base }), heldActor).column).toBe("parked");
-		});
-
+	describe("P2: LRU scroll memory, overview restore guard", () => {
 		it("scroll memory keeps at most the most recent entries (LRU)", () => {
 			const m = new BoundedMap<string, number>(3);
 			m.set("a", 1).set("b", 2).set("c", 3);
@@ -351,7 +338,7 @@ describe("Draft toggle deselection and user text preservation", () => {
 		});
 	});
 
-	describe("classification: blockers before deferral, held projects never read as 进行中", () => {
+	describe("classification: blockers before deferral", () => {
 		it("active unresolved blockers classify as 等待前置 before 已搁置; resolved blockers fall back to 已搁置", () => {
 			const blocker = issue({ id: "I1", state: "doing", status: "doing" });
 			const deferred = issue({ id: "I2", deferUntil: Date.now() + 3_600_000, blockedBy: [
@@ -361,15 +348,6 @@ describe("Draft toggle deselection and user text preservation", () => {
 			const closedBlocker = { ...blocker, state: "done" as const, status: "done" as const };
 			const deps2 = buildIssueDeps(new Map([closedBlocker, deferred].map((i) => [i.id, i])), []);
 			expect(classifyIssue(deferred, deps2).column).toBe("parked");
-		});
-
-		it("issues of a held project actor land in 已搁置 instead of 进行中", () => {
-			const doing = issue({ id: "I3", state: "doing", status: "doing", projectId: "proj-x" });
-			const actors = new Map<string, Pick<WireActor, "status">>([["proj-x", { status: "held" }]]);
-			const map = new Map([[doing.id, doing]]);
-			expect(classifyIssue(doing, buildIssueDeps(map, [], actors))).toMatchObject({ column: "parked", label: "项目已搁置" });
-			actors.set("proj-x", { status: "running" });
-			expect(classifyIssue(doing, buildIssueDeps(map, [], actors)).column).toBe("doing");
 		});
 	});
 

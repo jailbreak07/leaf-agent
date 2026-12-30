@@ -335,7 +335,6 @@ describe("Console fixes & interactive Kanban", () => {
 				makeIssue("I202", "进行中测试单", { state: "doing", status: "doing", priority: 1 }),
 				makeIssue("I203", "被阻塞测试单", { state: "todo", status: "todo", priority: 2 }),
 				makeIssue("I204", "待审批测试单", { state: "doing", status: "doing", priority: 0 }),
-				makeIssue("I205", "搁置项目工单", { state: "todo", status: "todo", priority: 2, projectHeld: true }),
 			],
 			issueDeps: [{ id: "dep-1", blockerId: "I202", blockedId: "I203", kind: "blocks" }],
 		}));
@@ -489,13 +488,10 @@ describe("Console fixes & interactive Kanban", () => {
 		act(() => { dragCardTo(container, "I201", blockedCol); });
 		// Cannot drag dependency-blocked card I203 into doing
 		act(() => { dragCardTo(container, "I203", doingCol); });
-		// Cannot drag held-project parked card I205 into doing
-		act(() => { dragCardTo(container, "I205", doingCol); });
 		await flushMicrotasks();
 
 		expect(calls.length).toBe(countBeforeGuards);
 		expect(blockedCol.querySelector('[data-kanban-card="I203"]')).not.toBeNull();
-		expect(parkedCol.querySelector('[data-kanban-card="I205"]')).not.toBeNull();
 
 		// dragging I204 into closed calls only the issue endpoint
 		act(() => { dragCardTo(container, "I204", closedCol); });

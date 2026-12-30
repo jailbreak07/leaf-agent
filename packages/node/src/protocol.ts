@@ -176,7 +176,7 @@ export interface TurnAssignFrame extends TurnBase, TurnMeta {
   actorId?: string; issueId?: string; sessionId?: string; worktreeLeaseId?: string; worktreePath?: string; branch?: string;
   blobRefs?: readonly string[]; inputManifestSha256?: string;
   workspaceTruncation?: WorkspaceTruncation;
-  timeoutMs?: number; goals?: boolean; effort?: TurnEffort; subagents?: boolean;
+  timeoutMs?: number; effort?: TurnEffort; subagents?: boolean;
 }
 export interface TurnAckFrame extends TurnBase { type: 'turn.ack'; accepted: boolean; reason?: string; }
 export type RemoteTraceEventKind = 'thinking' | 'token' | 'tool_start' | 'tool_stdout' | 'tool_end';
@@ -563,10 +563,6 @@ export function validateFrame(raw: unknown): NodeProtocolFrame {
         f.inputManifestSha256 = raw.inputManifestSha256;
       }
       if (raw.timeoutMs !== undefined) f.timeoutMs = reqPosInt(raw.timeoutMs, 'timeoutMs');
-      if (raw.goals !== undefined) {
-        if (typeof raw.goals !== 'boolean') fail('INVALID_FRAME', 'turn.assign.goals must be boolean');
-        f.goals = raw.goals;
-      }
       if (raw.effort !== undefined) {
         if (typeof raw.effort !== 'string' || !VALID_TURN_EFFORT.has(raw.effort as TurnEffort)) {
           fail('INVALID_FRAME', 'turn.assign.effort invalid');

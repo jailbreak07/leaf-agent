@@ -45,7 +45,6 @@ interface PersistentDelegateKeyParams {
 	readonly bin: string;
 	readonly model?: string;
 	readonly effort?: string;
-	readonly goals?: boolean;
 	readonly subagents?: boolean;
 	/** Logical capability-proxy scope identity (stable across turns; never an ephemeral per-turn socket path). */
 	readonly ctxProxyKey?: string;
@@ -102,7 +101,6 @@ export function buildPersistentDelegateKey(p: PersistentDelegateKeyParams): stri
 		p.bin,
 		p.model?.trim() ?? "",
 		p.effort?.trim() ?? "",
-		p.goals === true ? "goals:1" : "",
 		p.subagents === true ? "subagents:1" : p.subagents === false ? "subagents:0" : "",
 		normalizePersistentProxyKey(p.ctxProxyKey, p.ctxProxySock),
 		p.extraArgs ? [...p.extraArgs] : [],

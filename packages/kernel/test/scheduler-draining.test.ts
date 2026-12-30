@@ -25,7 +25,7 @@ import { TurnScheduler } from '../src/scheduler/turn-scheduler.ts';
 import { GroupCommitQueue, SpendLedgerMap } from '../src/store/group-commit.ts';
 import { makeTmpDir } from './helpers.ts';
 
-describe('TurnScheduler soft-drain (scheduler.setDraining)', () => {
+describe('TurnScheduler soft-drain', () => {
   it('blocks new turn.acquire while allowing in-flight turns to complete and resumes cleanly on draining=false', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-drain-rpc-'));
     const dbPath = path.join(tmpDir, 'state.db');
@@ -56,10 +56,7 @@ describe('TurnScheduler soft-drain (scheduler.setDraining)', () => {
       assert.equal(acq1.ok, true);
 
       // Enable soft-drain
-      const drainOn = (await client.request({
-        op: 'scheduler.setDraining',
-        draining: true,
-      })) as { draining: boolean; activeTurns: number; activeTurnActors: string[] };
+      const drainOn = server.scheduler.setDraining(true);
       assert.equal(drainOn.draining, true);
       assert.equal(drainOn.activeTurns, 1);
       assert.deepEqual(drainOn.activeTurnActors, ['a-active']);
@@ -102,10 +99,7 @@ describe('TurnScheduler soft-drain (scheduler.setDraining)', () => {
       assert.equal(m3.activeTurns, 0);
 
       // Disabling soft-drain immediately unblocks new turn acquisition
-      const drainOff = (await client.request({
-        op: 'scheduler.setDraining',
-        draining: false,
-      })) as { draining: boolean; activeTurns: number };
+      const drainOff = server.scheduler.setDraining(false);
       assert.equal(drainOff.draining, false);
       assert.equal(drainOff.activeTurns, 0);
 

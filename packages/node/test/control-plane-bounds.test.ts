@@ -156,13 +156,12 @@ describe('control-plane WSS server & turn dispatcher bounded state maps', () => 
       dispatchedByActor: Map<string, {
         turnId: string; nodeId: string; agentType: string; dispatchedAt: number; nodeLastSeenAt: number;
         oldestInboxSeq: number | null; ackedAt: number | null; transportMode: 'local-fs' | 'remote-cas';
-        effort?: 'high' | 'persistent'; goals?: boolean; maxDurationMs?: number;
+        effort?: 'high' | 'persistent'; maxDurationMs?: number;
       }>;
       pruneDispatchedGuards: (ts: number) => boolean;
       resolveNoProgressTimeoutMs: (rec: {
         transportMode: 'local-fs' | 'remote-cas';
         effort?: 'high' | 'persistent';
-        goals?: boolean;
         maxDurationMs?: number;
       }) => number;
     };
@@ -175,7 +174,6 @@ describe('control-plane WSS server & turn dispatcher bounded state maps', () => 
     assert.equal(internal.resolveNoProgressTimeoutMs(rec), 0);
     assert.equal(internal.resolveNoProgressTimeoutMs({ transportMode: 'remote-cas', effort: 'high' }), 20 * 60_000);
     assert.equal(internal.resolveNoProgressTimeoutMs({ transportMode: 'remote-cas', effort: 'persistent' }), 40 * 60_000);
-    assert.equal(internal.resolveNoProgressTimeoutMs({ transportMode: 'remote-cas', goals: true }), 40 * 60_000);
     assert.equal(
       internal.resolveNoProgressTimeoutMs({ transportMode: 'remote-cas', effort: 'persistent', maxDurationMs: 30 * 60_000 }),
       30 * 60_000,

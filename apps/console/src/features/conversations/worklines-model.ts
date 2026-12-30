@@ -5,16 +5,16 @@ export type ActorStatus = WireActor["status"];
 
 const STATUS_ORDER: readonly ActorStatus[] = ["running", "waiting", "error", "failed", "idle", "paused", "held", "stopped", "exited", "killed", "closed"];
 interface ActorNode { actor: WireActor; depth: number; }
-const kindRank = (kind: WireActor["kind"]) => (kind === "root" ? 0 : kind === "project" ? 1 : kind === "worker" ? 2 : 3);
+const kindRank = (kind: WireActor["kind"]) => (kind === "root" ? 0 : kind === "worker" ? 1 : 2);
 const statusRank = (status: ActorStatus) =>
 	status === "running" ? 0 : status === "waiting" ? 1 : status === "error" || status === "failed" ? 2 : status === "paused" || status === "held" ? 3 : status === "idle" ? 4 : 5;
 const pushToMap = <T,>(map: Map<string, T[]>, key: string, item: T) => { const list = map.get(key); if (list) list.push(item); else map.set(key, [item]); };
 
-/** Depth-first tree (root → projects → workers); orphans whose parent is not live become top-level. */
+/** Depth-first tree (root → workers); orphans whose parent is not live become top-level. */
 export function flattenActorTree(actors: readonly WireActor[]): ActorNode[] {
 	const byId = new Map(actors.map((a) => [a.id, a])), children = new Map<string, WireActor[]>(), tops: WireActor[] = [];
 	for (const actor of actors) {
-		const parent = actor.parentId ?? (actor.projectId !== actor.id ? actor.projectId : null) ?? null;
+		const parent = actor.parentId ?? null;
 		if (parent && parent !== actor.id && byId.has(parent)) pushToMap(children, parent, actor);
 		else tops.push(actor);
 	}
@@ -45,17 +45,15 @@ interface ActorIssueIndex { getIssuesForActor(actor: WireActor): WireIssueSummar
 /** O(A + I) pre-indexed lookup for actor-owned issues and primary issue resolution. */
 export function buildActorIssueIndex(actors: readonly WireActor[], issues: readonly WireIssueSummary[]): ActorIssueIndex {
 	const issueOrder = new Map<string, number>(), issueByUpperId = new Map<string, WireIssueSummary>();
-	const issuesByAssignee = new Map<string, WireIssueSummary[]>(), issuesByProject = new Map<string, WireIssueSummary[]>(), childIdsByActor = new Map<string, string[]>();
+	const issuesByAssignee = new Map<string, WireIssueSummary[]>(), childIdsByActor = new Map<string, string[]>();
 	for (let idx = 0; idx < issues.length; idx++) {
 		const issue = issues[idx]!, upper = issue.id.toUpperCase();
 		issueOrder.set(issue.id, idx);
 		if (!issueByUpperId.has(upper)) issueByUpperId.set(upper, issue);
 		if (issue.assigneeId) pushToMap(issuesByAssignee, issue.assigneeId, issue);
-		if (issue.projectId) pushToMap(issuesByProject, issue.projectId, issue);
 	}
 	for (const a of actors) {
 		if (a.parentId) pushToMap(childIdsByActor, a.parentId, a.id);
-		if (a.projectId && a.projectId !== a.id && a.projectId !== a.parentId) pushToMap(childIdsByActor, a.projectId, a.id);
 	}
 	const collectBuckets = (buckets: Array<readonly WireIssueSummary[] | undefined>, directIssue?: WireIssueSummary): WireIssueSummary[] => {
 		const active = buckets.filter((b): b is readonly WireIssueSummary[] => Boolean(b?.length));
@@ -75,17 +73,17 @@ export function buildActorIssueIndex(actors: readonly WireActor[], issues: reado
 		if (cached) return cached;
 		const result = isRootActor(actor)
 			? collectBuckets(actor.id !== "root" ? [issuesByAssignee.get(actor.id), issuesByAssignee.get("root")] : [issuesByAssignee.get(actor.id)])
-			: collectBuckets([issuesByAssignee.get(actor.id), issuesByProject.get(actor.id), ...(childIdsByActor.get(actor.id) ?? []).map((cid) => issuesByAssignee.get(cid))], directIssueOf(actor));
+			: collectBuckets([issuesByAssignee.get(actor.id), ...(childIdsByActor.get(actor.id) ?? []).map((cid) => issuesByAssignee.get(cid))], directIssueOf(actor));
 		cache.set(actor.id, result);
 		return result;
 	};
 	return { getIssuesForActor, getPrimaryIssue: (actor) => directIssueOf(actor) ?? getIssuesForActor(actor)[0] ?? null };
 }
 
-/** Open/known issues owned by an actor (direct issueId, assignee, or project), plus its workers' issues for project lines. */
+/** Open/known issues owned by an actor (direct issueId, assignee, or child workers' issues). */
 export function issuesForActor(actor: WireActor, actors: readonly WireActor[], issues: readonly WireIssueSummary[]): WireIssueSummary[] {
 	if (isRootActor(actor)) return issues.filter((i) => i.assigneeId === actor.id || i.assigneeId === "root");
 	const directIssueId = (actor.issueId ?? actor.issue_id ?? "").trim().toUpperCase();
-	const childIds = new Set(actors.filter((a) => a.parentId === actor.id || (a.projectId === actor.id && a.id !== actor.id)).map((a) => a.id));
-	return issues.filter((i) => (directIssueId && i.id.toUpperCase() === directIssueId) || i.assigneeId === actor.id || i.projectId === actor.id || Boolean(i.assigneeId && childIds.has(i.assigneeId)));
+	const childIds = new Set(actors.filter((a) => a.parentId === actor.id && a.id !== actor.id).map((a) => a.id));
+	return issues.filter((i) => (directIssueId && i.id.toUpperCase() === directIssueId) || i.assigneeId === actor.id || Boolean(i.assigneeId && childIds.has(i.assigneeId)));
 }

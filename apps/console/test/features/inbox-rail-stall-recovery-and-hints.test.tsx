@@ -434,14 +434,12 @@ describe("Inline pending onboarding hint and mobile status badges", () => {
 			const highTodo = makeIssue({ id: "I9", title: "高优待拍板事项", status: "doing", priority: 1 });
 			const lowRecent = makeIssue({ id: "I10", title: "低优归档事项", status: "done", priority: 3 });
 			const deferredDoing = makeIssue({ id: "I6", title: "延期下周再看", status: "doing", deferUntil: NOW + 86_400_000 });
-			const heldProjectDoing = makeIssue({ id: "I7", title: "搁置项目任务", status: "doing",
-				projectId: "proj-held", projectHeld: true });
 
 			store.hydrate(
 				makeBootstrap({
 					serverTime: NOW,
 					actors: [{ id: "worker", name: "Worker", kind: "worker", status: "running", issueId: activeDoing.id, updatedAt: NOW }],
-					openIssues: [activeDoing, urgentDoing, highTodo, deferredDoing, heldProjectDoing],
+					openIssues: [activeDoing, urgentDoing, highTodo, deferredDoing],
 				}),
 			);
 
@@ -463,8 +461,6 @@ describe("Inline pending onboarding hint and mobile status badges", () => {
 						section: "recent", attentionKind: null, isUnread: false, lastActivityAt: NOW - 55_000 }),
 					makeOwnerRailItem({ id: "I6", title: deferredDoing.title, status: "doing", deferUntil: NOW +
 						86_400_000, priority: 2, section: "recent", attentionKind: null, isUnread: false, lastActivityAt: NOW - 60_000 }),
-					makeOwnerRailItem({ id: "I7", title: heldProjectDoing.title, status: "doing", projectId: "proj-held",
-						priority: 2, section: "recent", attentionKind: null, isUnread: false, lastActivityAt: NOW - 70_000 }),
 				],
 			});
 
@@ -483,9 +479,8 @@ describe("Inline pending onboarding hint and mobile status badges", () => {
 			expect(dom.container.querySelector('[data-inbox-unread-dot="I8"]')).not.toBeNull();
 			expect(dom.container.querySelector('[data-inbox-status="I9"]')?.textContent).toBe("等你拍板");
 
-			// Deferred or held-project items never falsely render 进行中
+			// Deferred items never falsely render 进行中
 			expect(dom.container.querySelector('[data-inbox-status="I6"]')?.textContent).toBe("已搁置");
-			expect(dom.container.querySelector('[data-inbox-status="I7"]')).toBeNull();
 
 			// Only urgent and high priority tags appear on rail cards
 			expect(dom.container.querySelector('[data-inbox-priority="I3"]')).toBeNull();
