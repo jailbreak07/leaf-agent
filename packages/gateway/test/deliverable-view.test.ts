@@ -390,7 +390,7 @@ it('standalone Markdown renders GFM, keeps raw markup inert and syncs a sourced 
   assert.equal(await frame.locator('h1').innerText(), 'Review');
   assert.deepEqual(await frame.locator('td').allInnerTexts(), ['C', 'D']);
   assert.equal(await frame.locator('main script').count(), 0);
-  const editor = page.locator('footer textarea');
+  const editor = page.locator('#replyEditor');
   await editor.fill('Comment');
   await page.locator('#workbenchRelay').waitFor({ state: 'visible' });
   await frame.getByText('Quote this').click({ clickCount: 3 });
@@ -400,7 +400,7 @@ it('standalone Markdown renders GFM, keeps raw markup inert and syncs a sourced 
   const text = await editor.inputValue();
   assert.match(text, /^Comment\n关于交付物「decision\.md」中的这段内容：\n> Quote this/);
   await page.reload();
-  await page.waitForFunction((value: string) => document.querySelector('textarea')?.value === value, text);
+  await page.waitForFunction((value: string) => document.querySelector<HTMLTextAreaElement>('#replyEditor')?.value === value, text);
   assert.deepEqual(rows(), []);
 });
 
@@ -463,7 +463,7 @@ it('mobile standalone keeps wide content inside opt-in table scrollers and code 
     assert.equal(await frame.locator(selector).evaluate((el: HTMLElement) =>
       el.scrollWidth > el.clientWidth && el.ownerDocument.documentElement.scrollWidth <= 390), true);
   }
-  assert.equal(await page.locator('footer textarea').count(), 1);
+  assert.equal(await page.locator('footer textarea:visible').count(), 1);
 });
 
 it('private state is bounded, isolated from public page slots and checked for stale writes', async t => {
@@ -781,6 +781,7 @@ it('authenticated Console shares page state and receives standalone choices in t
   assert.equal(await page.locator('[data-artifacts-pane] :is([data-open-requests-strip],[data-artifacts-followup-bar],textarea)').count(), 0);
   const composer = page.locator('[data-chat-pane] textarea');
   await composer.fill('private note');
+  await page.waitForFunction((key: string) => localStorage.getItem(key) === 'private note', draftKeyForIssue('I1'));
   const tab = await context.newPage();
   tab.setDefaultTimeout(10_000);
   await tab.goto(url + '?standalone=1&issueId=I1');
@@ -789,7 +790,8 @@ it('authenticated Console shares page state and receives standalone choices in t
   const stale = await standalone.evaluate(() => (window as any).leafBridge.setPageState({ sort: 'name' }, { expectedRevision: 0 }));
   assert.deepEqual(stale, { ok: false, conflict: true, revision: 1, state: { sort: 'date' } });
   const relay = tab.locator('#workbenchRelay');
-  assert.equal(await relay.isVisible(), false);
+  await relay.waitFor({ state: 'visible' });
+  assert.equal(await tab.locator('#replyEditor').inputValue(), 'private note');
   await tab.frameLocator('iframe').locator('[data-leaf-choice]').click();
   await relay.waitFor({ state: 'visible' });
   await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[data-chat-pane] textarea')?.value === 'Plan A\nprivate note');
@@ -1020,8 +1022,8 @@ it('Chromium dark mode and Console leaf.theme="dark"/"light" keep Console embed,
     await directFramePage.goto(frameUrl);
     const directSnap = await readFrameTheme(directFramePage);
     assert.equal(directSnap.embedded, null);
-    assert.equal(directSnap.sheet, 'rgb(25 25 24)');
-    assert.equal(directSnap.bodyBg, 'rgb(25, 25, 24)');
+    assert.equal(directSnap.sheet, 'rgb(29 31 31)');
+    assert.equal(directSnap.bodyBg, 'rgb(29, 31, 31)');
 
     // Even if a legacy host sends challenge WITHOUT theme, data-leaf-embedded="1" must NOT strip dark tokens.
     await directFramePage.evaluate(() => {
@@ -1030,8 +1032,8 @@ it('Chromium dark mode and Console leaf.theme="dark"/"light" keep Console embed,
     const legacyEmbeddedSnap = await readFrameTheme(directFramePage);
     assert.equal(legacyEmbeddedSnap.embedded, '1');
     assert.equal(legacyEmbeddedSnap.dataTheme, 'dark');
-    assert.equal(legacyEmbeddedSnap.sheet, 'rgb(25 25 24)');
-    assert.equal(legacyEmbeddedSnap.bodyBg, 'rgb(25, 25, 24)');
+    assert.equal(legacyEmbeddedSnap.sheet, 'rgb(29 31 31)');
+    assert.equal(legacyEmbeddedSnap.bodyBg, 'rgb(29, 31, 31)');
 
     const standalonePage = await darkCtx.newPage();
     await standalonePage.goto(standaloneUrl);
@@ -1042,8 +1044,8 @@ it('Chromium dark mode and Console leaf.theme="dark"/"light" keep Console embed,
     const innerDark = await readFrameTheme(frame);
     assert.equal(outerDark.dataTheme, 'dark');
     assert.equal(outerDark.colorScheme, 'dark');
-    assert.equal(outerDark.bodyBg, 'rgb(25, 25, 24)');
-    assert.equal(outerDark.frameBg, 'rgb(25, 25, 24)');
+    assert.equal(outerDark.bodyBg, 'rgb(29, 31, 31)');
+    assert.equal(outerDark.frameBg, 'rgb(29, 31, 31)');
     assert.equal(innerDark.embedded, '1');
     assert.equal(innerDark.dataTheme, 'dark');
     assert.equal(innerDark.sheet, directSnap.sheet);
@@ -1073,10 +1075,10 @@ it('Chromium dark mode and Console leaf.theme="dark"/"light" keep Console embed,
     await frame.locator('html[data-leaf-embedded="1"][data-theme="light"] h1').waitFor({ state: 'visible' });
     const outerForcedLight = await readOuterTheme(standalonePage);
     const innerForcedLight = await readFrameTheme(frame);
-    assert.equal(outerForcedLight.bodyBg, 'rgb(255, 255, 255)');
-    assert.equal(outerForcedLight.frameBg, 'rgb(255, 255, 255)');
-    assert.equal(innerForcedLight.sheet, 'rgb(255 255 255)');
-    assert.equal(innerForcedLight.bodyBg, 'rgb(255, 255, 255)');
+    assert.equal(outerForcedLight.bodyBg, 'rgb(252, 252, 252)');
+    assert.equal(outerForcedLight.frameBg, 'rgb(252, 252, 252)');
+    assert.equal(innerForcedLight.sheet, 'rgb(252 252 252)');
+    assert.equal(innerForcedLight.bodyBg, 'rgb(252, 252, 252)');
 
     await darkCtx.close();
   }
@@ -1100,11 +1102,11 @@ it('Chromium dark mode and Console leaf.theme="dark"/"light" keep Console embed,
     const innerExplicitDark = await readFrameTheme(frame);
     assert.equal(outerExplicitDark.dataTheme, 'dark');
     assert.equal(outerExplicitDark.colorScheme, 'dark');
-    assert.equal(outerExplicitDark.bodyBg, 'rgb(25, 25, 24)');
-    assert.equal(outerExplicitDark.frameBg, 'rgb(25, 25, 24)');
+    assert.equal(outerExplicitDark.bodyBg, 'rgb(29, 31, 31)');
+    assert.equal(outerExplicitDark.frameBg, 'rgb(29, 31, 31)');
     assert.equal(innerExplicitDark.dataTheme, 'dark');
-    assert.equal(innerExplicitDark.sheet, 'rgb(25 25 24)');
-    assert.equal(innerExplicitDark.bodyBg, 'rgb(25, 25, 24)');
+    assert.equal(innerExplicitDark.sheet, 'rgb(29 31 31)');
+    assert.equal(innerExplicitDark.bodyBg, 'rgb(29, 31, 31)');
 
     // Switch another tab to leaf.theme="system", then toggle OS prefers-color-scheme light -> dark live.
     const tab2 = await lightCtx.newPage();
@@ -1112,13 +1114,13 @@ it('Chromium dark mode and Console leaf.theme="dark"/"light" keep Console embed,
     await tab2.evaluate(() => localStorage.setItem('leaf.theme', 'system'));
     await standalonePage.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'light');
     await frame.locator('html[data-leaf-embedded="1"][data-theme="light"] h1').waitFor({ state: 'visible' });
-    assert.equal((await readFrameTheme(frame)).bodyBg, 'rgb(255, 255, 255)');
+    assert.equal((await readFrameTheme(frame)).bodyBg, 'rgb(252, 252, 252)');
 
     await standalonePage.emulateMedia({ colorScheme: 'dark' });
     await standalonePage.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'dark');
     await frame.locator('html[data-leaf-embedded="1"][data-theme="dark"] h1').waitFor({ state: 'visible' });
-    assert.equal((await readOuterTheme(standalonePage)).frameBg, 'rgb(25, 25, 24)');
-    assert.equal((await readFrameTheme(frame)).bodyBg, 'rgb(25, 25, 24)');
+    assert.equal((await readOuterTheme(standalonePage)).frameBg, 'rgb(29, 31, 31)');
+    assert.equal((await readFrameTheme(frame)).bodyBg, 'rgb(29, 31, 31)');
 
     await lightCtx.close();
   }
@@ -1441,8 +1443,8 @@ it('Chromium floats the return link over the full-width page and grows the scope
     const footer = await page.locator('footer').boundingBox();
     assert.ok(footer && expected.y + expected.height <= footer.y);
     assert.equal(await back.getAttribute('href'), '/issue/I1');
-    assert.equal(await page.locator('footer textarea').count(), 1);
-    assert.equal(await page.locator('button').innerText(), '带回工作台');
+    assert.equal(await page.locator('footer textarea:visible').count(), 1);
+    assert.equal(await page.locator('#bringDraft').innerText(), '带回工作台');
     const relay = page.locator('#workbenchRelay');
     assert.equal(await relay.isVisible(), false);
     const choice = page.frameLocator('iframe').locator('[data-leaf-choice]');
@@ -1458,7 +1460,7 @@ it('Chromium floats the return link over the full-width page and grows the scope
     await pick();
     await relay.waitFor({ state: 'hidden' });
     assert.equal(await page.evaluate((key: string) => localStorage.getItem(key), draftKeyForIssue('I1')), null);
-    const editor = page.locator('footer textarea');
+    const editor = page.locator('#replyEditor');
     const height = () => editor.evaluate((el: HTMLElement) => el.offsetHeight);
     const initialHeight = await height();
     await editor.fill('line\n'.repeat(4));
@@ -1467,10 +1469,21 @@ it('Chromium floats the return link over the full-width page and grows the scope
     assert.equal(await height(), 192);
     assert.equal(await editor.evaluate((el: HTMLElement) => getComputedStyle(el).overflowY), 'auto');
     assert.deepEqual(await back.boundingBox(), top);
+    await editor.fill('');
+    assert.equal(await height(), initialHeight);
     await editor.fill('typed follow-up');
     assert.equal(await height(), initialHeight);
     await relay.waitFor({ state: 'visible' });
     assert.equal(await page.evaluate((key: string) => localStorage.getItem(key), draftKeyForIssue('I1')), 'typed follow-up');
+    for (const skin of ['estuary', 'linen', 'slate', 'iris', 'swiss']) {
+      const radii = await page.evaluate((skin: string) => {
+        localStorage.setItem('leaf.skin', skin);
+        localStorage.setItem('leaf.theme', 'dark');
+        window.dispatchEvent(new StorageEvent('storage', { key: 'leaf.skin' }));
+        return ['#workbenchReturn', '#replyEditor', '#workbenchRelay'].map(id => getComputedStyle(document.querySelector(id)!).borderRadius);
+      }, skin);
+      assert.deepEqual(radii, Array(3).fill(skin === 'swiss' ? '0px' : '7px'));
+    }
     await page.close();
   }
   assert.deepEqual(rows(), []);

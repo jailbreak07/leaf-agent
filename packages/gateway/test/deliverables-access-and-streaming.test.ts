@@ -847,7 +847,7 @@ describe('Deliverable HTML base CSS parity, streaming binaries & offline chart l
       assert.equal(domChecks.origin, 'null');
       assert.equal(domChecks.imgNaturalWidth, 1);
       assert.equal(domChecks.extraCssBorderLeft, '7px');
-      assert.equal(domChecks.baseCssInkColor, 'rgb(46, 57, 55)');
+      assert.equal(domChecks.baseCssInkColor, 'rgb(28, 35, 33)');
       assert.equal(domChecks.baseCssTableCollapse, 'collapse');
 
       for (const selector of ['#dl-attr', '#dl-noattr']) {
@@ -999,7 +999,7 @@ describe('Deliverable HTML base CSS parity, streaming binaries & offline chart l
       assert.equal(standaloneCheck.chartStatus, 'loaded');
       assert.equal(standaloneCheck.chartRendered, true);
       assert.ok(standaloneCheck.nonZeroAlpha > 100);
-      assert.equal(standaloneCheck.metricBg, 'rgb(244, 247, 245)');
+      assert.equal(standaloneCheck.metricBg, 'rgb(247, 249, 248)');
       assert.equal(standaloneCheck.svgFill, standaloneCheck.accentSurface);
       assert.notEqual(standaloneCheck.svgFill, 'rgb(0, 0, 0)');
 

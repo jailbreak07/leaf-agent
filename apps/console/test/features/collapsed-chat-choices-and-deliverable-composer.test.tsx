@@ -484,11 +484,20 @@ describe("collapsed issue chat, HTML choices and standalone conversation preview
 			act(() => get("[data-chat-collapse]")!.click());
 		}
 		await quote("[data-issue-body] p", "[data-quote-selection]");
-		expect(composer()?.value).toContain("> Original");
+		expect(get("[data-quote-excerpt]")?.textContent).toBe("Original");
+		expect(composer()?.value).not.toContain("Original");
 		act(() => get(width >= 768 ? "[data-chat-collapse]" : '[data-pane="chat"] [data-mobile-issue-tab="detail"]')!.click());
 		act(() => get('[data-ref-action="open-pane"]')!.click());
 		await quote("[data-artifact-markdown] p", "[data-artifact-quote-selection]");
-		expect(composer()?.value).toContain("> Original");
+		expect(get("[data-quote-excerpt]")?.textContent).toBe("Original");
+		expect(composer()?.value).not.toContain("Original");
+		expect(composer()?.value).toContain("> Excerpt");
+		if (width >= 768) {
+			act(() => get("[data-quote-jump]")!.click());
+			expect(get('[data-workspace-body="issue"]')?.hidden).toBe(false);
+		}
+		act(() => get("[data-quote-clear]")!.click());
+		expect(get("[data-quote-strip]")).toBeNull();
 		expect(composer()?.value).toContain("> Excerpt");
 		expect(readDraftState(draftKeyForThread()).text).toBe("");
 	});

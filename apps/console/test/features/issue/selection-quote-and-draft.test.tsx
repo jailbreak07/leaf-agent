@@ -136,7 +136,24 @@ it.each([
 	expect(!!get("[data-issue-result]")).toBe(visible);
 });
 
-it("quotes result and original issue body into the existing issue reply", async () => {
+it("shares live issue cards between the body and result while preserving code fences", async () => {
+	const other = makeIssue({ id: "I2", title: "Linked", status: "todo" });
+	const store = makeStore({ openIssues: [other] }), open = vi.fn();
+	const detail = { ...makeIssue({ status: "done" }), body: "![[I2]]\n\n```\n![[I2]]\n```", result: "Result\n\n![[I2]]" };
+	dom.render(<IssueDetailPane issueId="I1" store={store} cache={new ColdCache()} onSelectIssue={open}
+		fetchImpl={async () => Response.json(detail)} />);
+	await flushUntil(() => !!get("[data-issue-body] pre"));
+	const cards = () => [...dom.container.querySelectorAll<HTMLButtonElement>('[data-issue-card="I2"]')];
+	expect(cards()).toHaveLength(2);
+	expect(get("[data-issue-body] pre").textContent).toContain("![[I2]]");
+	for (const card of cards()) expect(card.textContent).toContain("Linked");
+	act(() => store.upsertIssue({ ...other, status: "done", state: "done", updatedAt: other.updatedAt! + 1 }));
+	for (const card of cards()) expect(card.textContent).toContain("已完成");
+	act(() => cards()[0]!.click());
+	expect(open).toHaveBeenCalledWith(other.id);
+});
+
+it("replaces the structured section quote without rewriting an existing issue reply", async () => {
 	const detail = { ...makeIssue({ status: "done" }), body: "Original", result: "Result" };
 	writeDraft(issue, "Existing");
 	dom.render(<IssueDetailPane issueId="I1" store={makeStore()} cache={new ColdCache()}
@@ -144,14 +161,25 @@ it("quotes result and original issue body into the existing issue reply", async 
 	await flushUntil(() => !!get("[data-issue-result] p"));
 	for (const section of ["[data-issue-result]", "[data-issue-body]"]) {
 		expect(get(section)).toBeVisible();
-		select(section + " p", () => new DOMRect(110, 400, 180, 20));
+		let y = 400;
+		select(section + " p", () => new DOMRect(110, y, 180, 20));
+		for (y of [-20, innerHeight]) {
+			act(() => { window.dispatchEvent(new Event("scroll")); });
+			expect(document.querySelector("[data-quote-selection]")).toBeNull();
+		}
+		y = 400;
+		act(() => { window.dispatchEvent(new Event("scroll")); });
 		const quote = document.querySelector<HTMLButtonElement>("[data-quote-selection]")!;
 		expect(quote.style.top).toBe("360px");
 		expect(quote.style.left).toBe("110px");
 		expect(quote.textContent).toBe("引用追问");
 		act(() => quote.click());
+		const result = section === "[data-issue-result]";
+		expect(readDraftState(issue).quote).toMatchObject({
+			scopeKey: issue, excerpt: result ? "Result" : "Original", authorLabel: result ? "结果说明" : "工单正文",
+		});
+		expect(readDraft(issue)).toBe("Existing");
 	}
-	expect(readDraft(issue)).toBe("Existing\n\n> Result\n\n> Original\n\n");
 	expect(readDraft(main)).toBe("");
 });
 

@@ -48,7 +48,8 @@ export function deliverableView(
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>${escapeHtmlText(pageTitle)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style nonce="${nonce}">
-:root{color-scheme:light dark;--control-radius:var(--radius-sm,7px);--sheet:#FCFCFC;--bg:#F2F5F3;--well:#F7F9F8;--ink:#1C2321;--strong:#121C19;--edge:#BFCAC6;--rule:#E1E7E4;--sig:#056957;--sig-ink:#F6FBF8;--font-ui:-apple-system,BlinkMacSystemFont,"Segoe UI Variable","Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans","Liberation Sans","Noto Sans CJK SC","Noto Sans SC",system-ui,sans-serif}
+:root{color-scheme:light dark;--radius-sm:7px;--sheet:#FCFCFC;--bg:#F2F5F3;--well:#F7F9F8;--ink:#1C2321;--strong:#121C19;--edge:#BFCAC6;--rule:#E1E7E4;--sig:#056957;--sig-ink:#F6FBF8;--font-ui:-apple-system,BlinkMacSystemFont,"Segoe UI Variable","Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans","Liberation Sans","Noto Sans CJK SC","Noto Sans SC",system-ui,sans-serif}
+:root[data-skin="swiss"]{--radius-sm:0px}
 :root[data-theme="light"]{color-scheme:light}
 :root[data-theme="dark"]{color-scheme:dark;--sheet:#1D1F1F;--bg:#141717;--well:#181A1A;--ink:#DBE1DF;--strong:#EDF1F0;--edge:#46524F;--rule:#303635;--sig:#80C6AF;--sig-ink:#152820}
 :root[data-skin="linen"]{--sheet:#FCFBF7;--bg:#F2EFE9;--well:#F7F5F0;--ink:#1F1E1B;--strong:#171512;--edge:#CAC3B6;--rule:#E3DFD6;--sig:#0B6956;--sig-ink:#FBF9F5}
@@ -60,19 +61,18 @@ export function deliverableView(
 html,body{width:100%;height:100%;overflow:hidden}
 body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--sheet);color:var(--ink);font:14px/1.45 var(--font-ui)}
 iframe{display:block;flex:1;border:0;width:100%;height:100%;min-height:0;background:var(--sheet)}
-header{display:flex;align-items:center;justify-content:flex-end;flex:none;min-height:42px;padding:0 16px;border-bottom:1px solid var(--rule);background:var(--sheet)}
-#workbenchReturn{padding:5px 10px;border:1px solid var(--rule);border-radius:var(--control-radius);background:var(--well);color:var(--strong);font-size:12px;text-decoration:none}
+#workbenchReturn{position:fixed;top:calc(8px + env(safe-area-inset-top, 0px));right:calc(12px + env(safe-area-inset-right, 0px));z-index:1;padding:5px 10px;border:1px solid var(--rule);border-radius:var(--radius-sm);background:var(--well);color:var(--strong);font-size:12px;text-decoration:none}
 #workbenchReturn:hover{border-color:var(--edge);background:var(--bg)}
 footer{display:flex;align-items:center;gap:8px;flex:none;padding:10px 16px calc(10px + env(safe-area-inset-bottom, 0px));border-top:1px solid var(--rule);background:var(--sheet)}
-textarea{box-sizing:border-box;flex:1;min-width:0;resize:none;max-height:192px;overflow-y:hidden;font:inherit;line-height:1.5;padding:8px 12px;border:1px solid var(--edge);border-radius:var(--control-radius);background:var(--well);color:inherit}
-button,#workbenchRelay{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 12px;border-radius:var(--control-radius);border:1px solid var(--rule);background:var(--sig);color:var(--sig-ink);font:inherit;font-weight:500;text-decoration:none;cursor:pointer}
+textarea{box-sizing:border-box;flex:1;min-width:0;resize:none;max-height:min(192px,35dvh);overflow-y:auto;font:inherit;line-height:1.5;padding:8px 12px;border:1px solid var(--edge);border-radius:var(--radius-sm);background:var(--well);color:inherit}
+button,#workbenchRelay{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 12px;border-radius:var(--radius-sm);border:1px solid var(--rule);background:var(--sig);color:var(--sig-ink);font:inherit;font-weight:500;text-decoration:none;cursor:pointer}
 button#annotationCancel{background:transparent;color:var(--ink)}
 #annotationBar{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
+#replyEditor{min-height:calc(2lh + 18px);field-sizing:content}
 #annotationBar textarea{min-height:36px}
 #annotationBar[hidden]{display:none}
 button:disabled{opacity:.45;cursor:default}
 @media(max-width:600px){footer{flex-wrap:wrap}textarea{flex-basis:100%;font-size:16px}button,#workbenchRelay{margin-left:auto}}
-@media(min-width:401px) and (max-width:600px){header{padding-inline:12px}}
 [hidden]{display:none!important}
 </style>
 ${safeIssueId ? `<header><a id="workbenchReturn" href="${workbenchUrl}">返回工作台 · ${safeIssueId}</a></header>` : ''}
@@ -142,22 +142,24 @@ function changedWorkspace(){
   return !!epoch&&epoch!==scope.dbEpoch;
 }
 function items(){return tools.selectedItems(draft,source,{includeText:true})}
+// Older WebViews lack field-sizing. Let CSS enforce the same height cap in both paths.
+const autoSize=window.CSS?.supports('field-sizing','content');
 function resizeEditor(){
-  if(!editor)return;
-  const max=192;
+  if(!editor?.style||autoSize)return;
+  const scroll=editor.scrollTop;
   editor.style.height='auto';
-  editor.style.height=Math.min(editor.scrollHeight,max)+'px';
-  editor.style.overflowY=editor.scrollHeight>max?'auto':'hidden';
+  editor.style.height=(editor.scrollHeight+editor.offsetHeight-editor.clientHeight)+'px';
+  editor.scrollTop=scroll;
 }
+if(editor&&!autoSize)window.addEventListener?.('resize',resizeEditor);
 function syncDraftItems(){
-  if(editor&&editor.value!==draft.text){
-    editor.value=draft.text;
-    editor.scrollTop=editor.scrollHeight;
-  }
-  resizeEditor();
+  const updated=editor&&editor.value!==draft.text;
+  if(updated)editor.value=draft.text;
   const synced=!memoryOnly&&!!draft.text.trim()&&!changedWorkspace();
   if(relay)relay.hidden=!synced;
   if(bring){bring.hidden=!!relay&&!relay.hidden;bring.disabled=!synced}
+  resizeEditor();
+  if(updated)editor.scrollTop=editor.scrollHeight;
   const selected=items(), signature=JSON.stringify(selected);
   if(connected&&signature!==lastItems){
     frame.contentWindow?.postMessage({leaf:'draftSync',key,items:selected},'*');
@@ -280,7 +282,6 @@ window.onstorage=e=>{
 window.onbeforeunload=e=>{if(memoryOnly&&draft.text){e.preventDefault();e.returnValue=true}};
 window.addEventListener?.('pagehide',flushBackup);
 if(editor)editor.oninput=()=>{
-  resizeEditor();
   if(!restoring&&!refresh())save({...draft,text:editor.value,pending:undefined},undefined,true);
 };
 if(annotationConfirm)annotationConfirm.onclick=addAnnotation;

@@ -153,10 +153,10 @@ export function useSelectionQuotePosition(active: boolean) {
 		if (!active) { setPosition(null); return; }
 		const place = () => {
 			const selection = window.getSelection();
-			if (!selection?.rangeCount || selection.isCollapsed) return;
+			if (!selection?.rangeCount || selection.isCollapsed) { setPosition(null); return; }
 			const range = selection.getRangeAt(0);
 			const rect = range.getBoundingClientRect?.();
-			if (!rect?.height) return;
+			if (!rect?.height) { setPosition(null); return; }
 			let top = 0, bottom = window.innerHeight;
 			// A virtualized row may be transformed or clipped. Constrain the portal to the scroll pane.
 			for (let el = range.startContainer.parentElement; el; el = el.parentElement) {
@@ -165,7 +165,7 @@ export function useSelectionQuotePosition(active: boolean) {
 				top = Math.max(top, bounds.top);
 				bottom = Math.min(bottom, bounds.bottom);
 			}
-			if (rect.bottom < top || rect.top > bottom) { setPosition(null); return; }
+			if (bottom <= top || rect.bottom <= top || rect.top >= bottom) { setPosition(null); return; }
 			const y = rect.top >= top + 44 ? rect.top - 40 : rect.bottom + 8;
 			setPosition({
 				top: Math.max(8, top + 4, Math.min(window.innerHeight - 44, bottom - 36, y)),

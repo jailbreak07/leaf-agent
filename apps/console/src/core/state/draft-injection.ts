@@ -1,7 +1,8 @@
 /** Explicit actions may replace intact whole lines only. Preserve edits on both append and deselection. */
 import { artifactDraftTools } from "@leaf/platform/artifact-bridge";
 import type { DraftInjectMode, SelectedDraftItem } from "../security/frame-bridge.ts";
-import { locateUntouchedBlock, shiftChoices, readDraftState, readDraft, readStorage, subscribeDraft, writeDraft } from "./drafts.ts";
+import type { DraftQuote } from "./draft-quote.ts";
+import { writeDraftQuote, locateUntouchedBlock, shiftChoices, readDraftState, readDraft, readStorage, subscribeDraft, writeDraft } from "./drafts.ts";
 import { createListeners } from "./utils.ts";
 
 interface InjectedRange { start: number; end: number; text: string; }
@@ -88,7 +89,13 @@ export function readSelectedDraftItems(draftKey: string, sourceId: string): Sele
 	return artifactDraftTools.selectedItems(readDraftState(draftKey), sourceId);
 }
 
-const injectionBus = createListeners<[draftKey: string, result: DraftInjectionResult & { quote?: boolean }]>();
+type DraftInsertion = (DraftInjectionResult & { quote?: boolean }) | { status: "quoted"; quote: true };
+const injectionBus = createListeners<[draftKey: string, result: DraftInsertion]>();
+
+export function injectComposerQuote(quote: DraftQuote) {
+	writeDraftQuote(quote.scopeKey, quote);
+	injectionBus.emit(quote.scopeKey, { status: "quoted", quote: true });
+}
 const composerKeys: string[] = [];
 export function registerComposerDraftKey(draftKey: string): () => void {
 	composerKeys.push(draftKey);

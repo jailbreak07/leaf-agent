@@ -9,7 +9,8 @@ import { scanBareDeliverableProse } from "@/core/markdown/bare-deliverables.ts";
 import { classifyRefKind, REF_TOKEN_RE } from "@/core/markdown/ref-core.ts";
 import type { WireArtifactTab, WireIssueSummary } from "@/core/protocol/types.ts";
 import { displayActorName, isRootActor } from "@/core/state/actor-label.ts";
-import { injectComposerDraft } from "@/core/state/draft-injection.ts";
+import { injectComposerQuote } from "@/core/state/draft-injection.ts";
+import { makeQuoteExcerpt } from "@/core/state/draft-quote.ts";
 import { draftKeyForIssue } from "@/core/state/drafts.ts";
 import { normalizeArtifactPath, collectEmbeddedFileTargets, collectFileRefTargets, collectIssueArtifactTabs, formatArtifactShortPath, isDeliverableTabNew, isSameArtifactTarget, resolveRefAction } from "@/core/state/issue-artifacts.ts";
 import { denoiseIssueHistory } from "@/core/state/issue-history.ts";
@@ -29,14 +30,14 @@ import { isAssistantReply, isVisibleIssueDiscussionMessage, matchesReplyAnchor, 
 import { liveLane as defaultLiveLane, useActorLiveEvents, type LiveLaneStore } from "@/data/live-lane.ts";
 import { shallowEqual, syncStore, useActorsMap, useFlaggedIssueIds, useIssueById, useSyncSlice, useThreadMessages, useUnreadCutoverAt } from "@/data/sync-store.ts";
 import {
-  MarkdownView, useElementSelection, useMinuteNow, useScrollMemory, useUndoActionQueue,
+  useElementSelection, useMinuteNow, useScrollMemory, useUndoActionQueue,
 } from "@/ui/index.ts";
 import { IssueCodeDiffPanel } from "./IssueCodeDiffPanel.tsx";
 import { IssuePriority, IssueTitle, ParkIssueButton } from "./IssueFields.tsx";
 import { IssueHeaderBar, type IssueHeaderBarProps } from "./IssueHeaderBar.tsx";
 import { IssueHistorySection } from "./IssueHistorySection.tsx";
 import { IssueRelationsPanel } from "./IssueRelationsPanel.tsx";
-import { IssueRepliesSection, type IssueRepliesSectionProps } from "./IssueRepliesSection.tsx";
+import { IssueMarkdown, IssueRepliesSection, type IssueRepliesSectionProps } from "./IssueRepliesSection.tsx";
 import { normalizeIssueDetail } from "./issue-detail-normalizer.ts";
 import { resolveIssueNeighbors, useIssueStepShortcuts } from "./IssueNavigator.tsx";
 
@@ -436,7 +437,7 @@ function IssueDetailContent({
           </div>}
           {result && <IssueText issueId={issueId} result>
             <h2 className="mb-1.5 text-caption font-semibold text-muted">结果说明</h2>
-            <MarkdownView source={result} {...sharedMdProps} />
+            <IssueMarkdown store={store} source={result} {...sharedMdProps} />
           </IssueText>}
           {unsyncedReplyArtifacts.length > 0 && <div data-issue-unsynced-artifacts="" className="flex w-full flex-wrap items-center gap-1.5 pt-0.5">
             <span className="text-[11px] text-muted">讨论中另有 {unsyncedReplyArtifacts.length} 份更新附件：</span>
@@ -455,7 +456,7 @@ function IssueDetailContent({
                 <div className="h-3 w-2/3 animate-pulse rounded-pill bg-skeleton" /><span className="sr-only">正在加载工单详情…</span>
               </div>
             : bodyMarkdown ?
-              <MarkdownView source={bodyMarkdown} {...sharedMdProps} /> : !loadError && <div className="py-4 text-meta text-muted">暂无正文内容</div>}
+              <IssueMarkdown store={store} source={bodyMarkdown} {...sharedMdProps} /> : !loadError && <div className="py-4 text-meta text-muted">暂无正文内容</div>}
           </IssueText>
           {bodyPanelsReady && <>
             {Boolean(rawDetail) && <IssueCodeDiffPanel issueId={issueId} actorsMap={actorsMap} fetchImpl={fetchImpl} deferMs={80} updatedAt={effectiveIssue?.updatedAt} workerStatus={relations.liveActorId ? actorsMap.get(relations.liveActorId)?.status : undefined} />}
@@ -489,8 +490,11 @@ function IssueText({ issueId, result, minHeight, children }: {
   const quotePosition = useSelectionQuotePosition(Boolean(selectedText));
   const quoteSelection = () => {
     if (!selectedText) return;
-    const block = selectedText.replace(/\r\n?/g, "\n").replace(/^/gm, "> ");
-    injectComposerDraft(draftKeyForIssue(issueId), block + "\n\n", "quote");
+    const scopeKey = draftKeyForIssue(issueId);
+    injectComposerQuote({
+      scopeKey, sourceScopeKey: scopeKey, sourceMessageId: result ? `issue-result:${issueId}` : `issue-body:${issueId}`,
+      authorLabel: result ? "结果说明" : "工单正文", excerpt: makeQuoteExcerpt(selectedText),
+    });
     clearSelection();
   };
   const quoteButton = selectedText && quotePosition && <button type="button" data-quote-selection="" onMouseDown={e => e.preventDefault()} onClick={quoteSelection}
