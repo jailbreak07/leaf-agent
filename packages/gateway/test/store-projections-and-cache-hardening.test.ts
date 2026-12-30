@@ -2195,8 +2195,9 @@ describe('gateway & feishu regressions', () => {
       assert.equal(fs.readFileSync(finalDoc.attachments![0]!.localPath!, 'utf8'), '合同条款1');
       assert.equal(fs.readFileSync(english.attachments![0]!.localPath!, 'utf8'), 'english terms');
       assert.equal(fs.readFileSync(traversal.attachments![0]!.localPath!, 'utf8'), '补充协议');
+      const canonicalAttachmentsDir = fs.realpathSync(attachmentsDir);
       assert.ok(
-        path.resolve(traversal.attachments![0]!.localPath!).startsWith(`${path.resolve(attachmentsDir)}${path.sep}`),
+        path.resolve(traversal.attachments![0]!.localPath!).startsWith(`${canonicalAttachmentsDir}${path.sep}`),
         'traversal filename must remain strictly inside attachmentsDir',
       );
 

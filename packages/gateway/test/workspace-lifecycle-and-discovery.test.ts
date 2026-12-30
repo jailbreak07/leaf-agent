@@ -1063,12 +1063,45 @@ describe('Discovery takeover delivery & platform safety', () => {
       callId: 'after', tool: 'read', args: { path: file },
     });
     assert.equal(after.record.isError, true);
+    const effectiveWorld = (messages: readonly { content?: unknown; apiWorld?: unknown }[]): string => {
+      const sections = new Map<string, string>();
+      for (const msg of messages) {
+        if (!msg.apiWorld || typeof msg.content !== 'string') continue;
+        const text = msg.content;
+        if (text === '<world />') {
+          sections.clear();
+          continue;
+        }
+        const isBaseline = text.startsWith('<world>\n');
+        const isDelta = text.startsWith('<world-delta ');
+        if (!isBaseline && !isDelta) continue;
+        if (isBaseline) sections.clear();
+        const body = text.split('\n').slice(1, -1).join('\n');
+        if (!body) continue;
+        for (const section of body.split(/\n(?=  <[a-z])/)) {
+          const removed = /^  <remove section="([a-z_]+)" \/>$/.exec(section)?.[1];
+          if (removed) {
+            sections.delete(removed);
+            continue;
+          }
+          const name = /^  <([a-z_]+)/.exec(section)?.[1];
+          if (name) sections.set(name, section);
+        }
+      }
+      return [...sections.values()].join('\n');
+    };
+    let lastWorldFrame = '';
     const turn = async (calls: { callId: string; tool: string; args: Record<string, unknown> }[]) => {
       const prompts: string[] = [];
       const result = await runTurnLoop({
         dbPath, socketPath, tracesDir, actorId: 'root', sessionId: crypto.randomUUID(), runtimeMode: 'api', env, toolExecutor,
         provider: { kind: 'mock', async generate(req) {
-          prompts.push(req.system + JSON.stringify(req.messages));
+          if (prompts.length === 0) {
+            const latest = req.messages.findLast((m) => m.apiWorld && typeof m.content === 'string');
+            lastWorldFrame = typeof latest?.content === 'string' ? latest.content : '';
+          }
+          const nonWorld = req.messages.filter((m) => !m.apiWorld);
+          prompts.push(req.system + '\n' + effectiveWorld(req.messages) + '\n' + JSON.stringify(nonWorld));
           const usage = { inputTokens: 30, outputTokens: 2, costCents: 1 };
           return prompts.length === 1 ? { text: '', usage, stopReason: 'tool_calls', toolCalls: calls }
             : { text: 'ok', usage, stopReason: 'stop', toolCalls: [] };
@@ -1100,6 +1133,7 @@ describe('Discovery takeover delivery & platform safety', () => {
       }
       await say('谢谢');
       const expired = await turn([{ callId: 'expired', tool: 'read', args: { path: file } }]);
+      assert.match(lastWorldFrame, /<remove section="discovery_projects" \/>|<world \/>/);
       assert.doesNotMatch(expired[0]!, /<discovery_projects/);
       assert.match(expired[1]!, /Write scope violation/);
       for (const [id, dir] of [['I1', repo], ['I2', sibling]] as const) {
@@ -1246,6 +1280,7 @@ describe('Discovery takeover delivery & platform safety', () => {
     const redirected = await turn([{ callId: 'redirected', tool: 'edit', args: {
       path: path.join(sibling, 'export.ts'), oldText: 'unfinished', newText: 'oops',
     } }]);
+    assert.match(lastWorldFrame, /<remove section="selected_project" \/>|<world \/>/);
     assert.doesNotMatch(redirected[0]!, /<selected_project>/);
     assert.equal(fs.readFileSync(path.join(other, 'export.ts'), 'utf8'), 'unfinished');
     assert.equal((await preview(path.join(sibling, 'export.ts'))).status, 403);
