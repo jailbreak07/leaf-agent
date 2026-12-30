@@ -1,11 +1,12 @@
+import { localModelByPort, namedProviderEnvPrefixes, type LocalModelId } from './provider-descriptors.ts';
+
 // A proxy can expose its API at any path. Infer a version prefix only for
 // the default loopback roots of Ollama and LM Studio.
-export function defaultLocalProvider(url: URL): 'ollama' | 'lmstudio' | undefined {
+export function defaultLocalProvider(url: URL): LocalModelId | undefined {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
   if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return;
   if (url.search || url.hash || !/^\/(?:v1)?\/*$/.test(url.pathname)) return;
-  if (url.port === '11434') return 'ollama';
-  if (url.port === '1234') return 'lmstudio';
+  return localModelByPort(url.port)?.id;
 }
 
 export function normalizeOpenAiBaseUrl(baseUrl: string): string {
@@ -46,7 +47,7 @@ export function isLoopbackBaseUrl(baseUrl: unknown): boolean {
  */
 export function inferLoopbackLocalModelRuntime(
   baseUrl: string | null | undefined,
-): 'ollama' | 'lmstudio' | null {
+): LocalModelId | null {
   const raw = typeof baseUrl === 'string' ? baseUrl.trim() : '';
   if (!raw) return null;
   let parsed: URL;
@@ -58,9 +59,7 @@ export function inferLoopbackLocalModelRuntime(
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
   const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1') return null;
-  if (parsed.port === '11434') return 'ollama';
-  if (parsed.port === '1234') return 'lmstudio';
-  return null;
+  return localModelByPort(parsed.port)?.id ?? null;
 }
 
 const PROVIDER_API_KEY_ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
@@ -133,49 +132,10 @@ const FORBIDDEN_API_KEY_ENV_SUBSTRINGS: readonly string[] = [
   'VAULT',
 ];
 
-const ALLOWED_PROVIDER_API_KEY_ENVS = new Set<string>([
-  'OPENAI_API_KEY',
-  'ANTHROPIC_API_KEY',
-  'GEMINI_API_KEY',
-  'GOOGLE_API_KEY',
-  'GOOGLE_GENERATIVE_AI_API_KEY',
-  'OPENROUTER_API_KEY',
-  'DEEPSEEK_API_KEY',
-  'MOONSHOT_API_KEY',
-  'ZHIPU_API_KEY',
-  'ZHIPUAI_API_KEY',
-  'DASHSCOPE_API_KEY',
-  'MINIMAX_API_KEY',
-  'XAI_API_KEY',
-  'MISTRAL_API_KEY',
-  'GROQ_API_KEY',
-  'TOGETHER_API_KEY',
-  'FIREWORKS_API_KEY',
-  'COHERE_API_KEY',
-  'PERPLEXITY_API_KEY',
-  'SILICONFLOW_API_KEY',
-  'VOLCENGINE_API_KEY',
-  'ARK_API_KEY',
-  'BAIDU_API_KEY',
-  'QIANFAN_API_KEY',
-  'HUNYUAN_API_KEY',
-  'CEREBRAS_API_KEY',
-  'SAMBANOVA_API_KEY',
-  'NOVITA_API_KEY',
-  'HUGGINGFACE_API_KEY',
-  'HF_INFERENCE_API_KEY',
-  'OLLAMA_API_KEY',
-  'LMSTUDIO_API_KEY',
-  'VLLM_API_KEY',
-  'CUSTOM_LLM_API_KEY',
-  'CUSTOM_PROVIDER_API_KEY',
-  'LLM_API_KEY',
-  'PROVIDER_API_KEY',
-]);
-
-const ALLOWED_CUSTOM_PROVIDER_ENV_RE = /^[A-Z][A-Z0-9_]*_(?:LLM|PROVIDER)_API_KEY$/;
-const ALLOWED_NAMED_PROVIDER_ENV_VARIANT_RE =
-  /^(?:OPENAI|ANTHROPIC|GEMINI|GOOGLE|GOOGLE_GENERATIVE_AI|OPENROUTER|DEEPSEEK|MOONSHOT|ZHIPU|ZHIPUAI|DASHSCOPE|MINIMAX|XAI|MISTRAL|GROQ|TOGETHER|FIREWORKS|COHERE|PERPLEXITY|SILICONFLOW|VOLCENGINE|ARK|BAIDU|QIANFAN|HUNYUAN|CEREBRAS|SAMBANOVA|NOVITA|HUGGINGFACE|HF_INFERENCE|OLLAMA|LMSTUDIO|VLLM)_API_KEY(?:_[A-Z0-9]+)?$/;
+// Plain provider keys (including custom *_LLM_API_KEY and *_PROVIDER_API_KEY)
+// already match *_KEY. Only known vendor prefixes accept one additional suffix.
+const NAMED_PROVIDER_ENV_PREFIXES = new Set<string>(namedProviderEnvPrefixes);
+const NAMED_PROVIDER_ENV_VARIANT_RE = /^([A-Z][A-Z0-9_]*_API_KEY)_[A-Z0-9]+$/;
 const ALLOWED_USER_CUSTOM_KEY_ENV_RE = /^[A-Z][A-Z0-9_]*_KEY$/;
 
 export function validateProviderApiKeyEnv(
@@ -212,12 +172,9 @@ export function validateProviderApiKeyEnv(
       error: `apiKeyEnv "${trimmed}" must be an uppercase model provider API key variable name (expected *_API_KEY or *_KEY, e.g. OPENAI_API_KEY or CUSTOM_KEY)`,
     };
   }
-  if (
-    ALLOWED_PROVIDER_API_KEY_ENVS.has(trimmed) ||
-    ALLOWED_CUSTOM_PROVIDER_ENV_RE.test(trimmed) ||
-    ALLOWED_NAMED_PROVIDER_ENV_VARIANT_RE.test(trimmed) ||
-    ALLOWED_USER_CUSTOM_KEY_ENV_RE.test(trimmed)
-  ) {
+  const variant = NAMED_PROVIDER_ENV_VARIANT_RE.exec(trimmed);
+  const variantPrefix = variant?.[1];
+  if (ALLOWED_USER_CUSTOM_KEY_ENV_RE.test(trimmed) || (variantPrefix !== undefined && NAMED_PROVIDER_ENV_PREFIXES.has(variantPrefix))) {
     return { ok: true, name: trimmed };
   }
   return {
