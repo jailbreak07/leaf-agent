@@ -288,9 +288,39 @@ function resolveTrustedArtifactBase(baseHrefs: readonly string[], baseHref: stri
 	return hostBase;
 }
 
-function buildArtifactCsp(origin: string | null): string {
-	const o = origin ? ` ${origin}` : "";
-	return ["default-src 'none'", `script-src 'unsafe-inline'${o}`, `style-src 'unsafe-inline'${o}`, `img-src${o} data: blob:`, `font-src${o} data:`, `media-src${o} data: blob:`, "connect-src 'none'", "form-action 'none'", "frame-src 'none'", "object-src 'none'"].join("; ");
+function serializeCspSource(url: string): string {
+	return url.replace(/[\s;,']/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
+}
+
+function extractDeliverableCapCspSources(base: URL | null): { capPrefix: string | null; artifactLibs: string[] } {
+	if (!base) return { capPrefix: null, artifactLibs: [] };
+	const idx = base.pathname.indexOf("/api/deliverables/");
+	const basePrefix = idx > 0 ? base.pathname.slice(0, idx) : "";
+	const relPath = idx >= 0 ? base.pathname.slice(idx) : base.pathname;
+	const capPrefix = DELIVERABLE_CAP_BASE_PATH_RE.test(relPath)
+		? serializeCspSource(`${base.origin}${base.pathname}`)
+		: null;
+	const artifactLibs = [serializeCspSource(`${base.origin}/artifact-libs/`)];
+	if (basePrefix) artifactLibs.push(serializeCspSource(`${base.origin}${basePrefix}/artifact-libs/`));
+	return { capPrefix, artifactLibs };
+}
+
+function buildArtifactCsp(base: URL | null): string {
+	const { capPrefix, artifactLibs } = extractDeliverableCapCspSources(base);
+	const cap = capPrefix ? ` ${capPrefix}` : "";
+	const libs = artifactLibs.length ? ` ${artifactLibs.join(" ")}` : "";
+	return [
+		"default-src 'none'",
+		`script-src 'unsafe-inline'${cap}${libs}`,
+		`style-src 'unsafe-inline'${cap}`,
+		`img-src${cap} data: blob:`,
+		`font-src${cap} data:`,
+		`media-src${cap} data: blob:`,
+		"connect-src 'none'",
+		"form-action 'none'",
+		"frame-src 'none'",
+		"object-src 'none'",
+	].join("; ");
 }
 
 // A gallery may keep load pending long after its first visible text or image.
@@ -306,7 +336,7 @@ const REPORT_FIRST_CONTENT = `if (window.PerformanceObserver && PerformanceObser
 }`;
 
 function buildInjectedHeadPrefix(base: URL | null, hasMetaCharset: boolean): string {
-	const csp = escapeHtmlAttr(buildArtifactCsp(base ? base.origin : null));
+	const csp = escapeHtmlAttr(buildArtifactCsp(base));
 	return [
 		`<meta http-equiv="Content-Security-Policy" content="${csp}" data-leaf-artifact-csp="1">`,
 		...(base ? [`<base href="${escapeHtmlAttr(base.href)}">`] : []),

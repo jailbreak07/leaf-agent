@@ -60,8 +60,11 @@ import { makeHomeEnv as makeEnv, makeTmpDir } from './helpers/tmp.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
-const EXPECTED_PAGE_CSP =
-  "sandbox allow-scripts allow-downloads; default-src 'none'; base-uri 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; frame-ancestors 'self'";
+function expectedDeliverablePageCsp(origin: string, encodedPath: string, version: number, cap: string): string {
+  const capPrefix = `${origin}/api/deliverables/${encodedPath}/${version}/page/${cap}/`;
+  const libPrefix = `${origin}/artifact-libs/`;
+  return `sandbox allow-scripts allow-downloads; default-src 'none'; base-uri ${capPrefix}; script-src 'unsafe-inline' ${capPrefix} ${libPrefix}; style-src 'unsafe-inline' ${capPrefix}; img-src ${capPrefix} data: blob:; font-src ${capPrefix} data:; media-src ${capPrefix} data: blob:; connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; frame-ancestors 'self'`;
+}
 
 const CONSOLE_CAP_PATH_RE = /^\/api\/deliverables\/[^/]+\/\d+\/page\/([A-Za-z0-9._-]+)\/$/;
 
@@ -265,7 +268,11 @@ describe('Deliverable HTML base CSS parity, streaming binaries & offline chart l
     const expectedSha256 = crypto.createHash('sha256').update(pageRes.buffer).digest('hex');
     assert.equal(pageRes.sha256, expectedSha256);
     assert.equal(pageRes.etag, `W/"sha256-${expectedSha256}"`);
-    assert.deepEqual(probeDeliverableHtmlPageEtag(reportPath, 1, secret, opts), { etag: pageRes.etag, sha256: expectedSha256 });
+    assert.deepEqual(probeDeliverableHtmlPageEtag(reportPath, 1, secret, opts), {
+      etag: pageRes.etag,
+      sha256: expectedSha256,
+      baseHref: `/api/deliverables/${encodeURIComponent(reportPath)}/1/page/${cap}/`,
+    });
 
     const headlessPath = path.join(tmpDir, 'fragment.html');
     fs.writeFileSync(headlessPath, '<table><tr><td>Standalone</td></tr></table>', 'utf8');
@@ -385,17 +392,17 @@ describe('Deliverable HTML base CSS parity, streaming binaries & offline chart l
     const res200 = await rawHttpRequest(pageUrl);
     assert.equal(res200.status, 200);
     assert.equal(res200.headers['content-type'], 'text/html; charset=utf-8');
+    const html = res200.body.toString('utf8');
+    const cap = computeDeliverableCap(sessionSecret, htmlPath, 1);
+    const expectedCsp = expectedDeliverablePageCsp(gw.baseUrl, encodeURIComponent(htmlPath), 1, cap);
     const csp = String(res200.headers['content-security-policy'] ?? '');
-    assert.equal(csp, EXPECTED_PAGE_CSP);
+    assert.equal(csp, expectedCsp);
     assert.ok(csp.includes('allow-downloads'));
     for (const forbiddenSandboxFlag of ['allow-same-origin', 'allow-top-navigation', 'allow-forms', 'allow-popups']) {
       assert.ok(!csp.includes(forbiddenSandboxFlag));
     }
     assert.equal(res200.headers['x-content-type-options'], 'nosniff');
     assert.equal(res200.headers['cache-control'], 'private, no-cache');
-
-    const html = res200.body.toString('utf8');
-    const cap = computeDeliverableCap(sessionSecret, htmlPath, 1);
     assert.ok(html.includes(`<base href="/api/deliverables/${encodeURIComponent(htmlPath)}/1/page/${cap}/">`));
     assert.ok(html.includes('<style data-leaf-artifact-base>'));
     assert.ok(html.includes('@layer leaf-base {'));
@@ -410,7 +417,7 @@ describe('Deliverable HTML base CSS parity, streaming binaries & offline chart l
     const res304 = await rawHttpRequest(pageUrl, { headers: { 'If-None-Match': etag } });
     assert.equal(res304.status, 304);
     assert.equal(res304.byteLength, 0);
-    assert.equal(res304.headers['content-security-policy'], EXPECTED_PAGE_CSP);
+    assert.equal(res304.headers['content-security-policy'], expectedCsp);
   });
 
   it('reads raw HTML asynchronously and reuses only verified, representation-specific HEAD metadata', async (t) => {
@@ -1512,16 +1519,18 @@ describe('Deliverable HTML <cap> short TTL, session binding, revocation & subres
     const pageA = await fetch(`${baseUrl}/api/deliverables/${encA}/1/page`, { headers: { Cookie: cookieA } });
     assert.equal(pageA.status, 200);
     const csp = pageA.headers.get('content-security-policy') ?? '';
-    for (const directive of [
-      'sandbox allow-scripts allow-downloads', "default-src 'none'", "base-uri 'self'",
-      "connect-src 'none'", "form-action 'none'", "frame-src 'none'", "object-src 'none'",
-      "worker-src 'none'", "frame-ancestors 'self'",
-    ]) {
-      assert.ok(csp.includes(directive));
-    }
     assert.equal(pageA.headers.get('referrer-policy'), 'no-referrer');
     const capA = extractBaseCap(await pageA.text());
     assert.ok(capA.startsWith('v2.'));
+    const capAPrefix = `${baseUrl}/api/deliverables/${encA}/1/page/${capA}/`;
+    for (const directive of [
+      'sandbox allow-scripts allow-downloads', "default-src 'none'", `base-uri ${capAPrefix}`,
+      `script-src 'unsafe-inline' ${capAPrefix} ${baseUrl}/artifact-libs/`,
+      "connect-src 'none'", "form-action 'none'", "frame-src 'none'", "object-src 'none'",
+      "worker-src 'none'", "frame-ancestors 'self'",
+    ]) {
+      assert.ok(csp.includes(directive), `missing directive ${directive} in ${csp}`);
+    }
 
     for (const rel of ['assets/style.css', 'assets/app.js', 'assets/chart.png', 'assets/data.json', 'a/b/c/d/ok.png']) {
       const subRes = await fetch(`${baseUrl}/api/deliverables/${encA}/1/page/${capA}/${rel}`, { headers: { Origin: 'null' } });

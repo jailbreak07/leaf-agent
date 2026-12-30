@@ -7,7 +7,7 @@ import type { ServerResponse } from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import { setImmediate } from 'node:timers/promises';
 import { matchesIfNoneMatch, negotiateEncoding, recordResponseStage, selectEncodedBufferAsync, varyByEncoding } from '../../../platform/src/index.ts';
-import { getRequestConsoleOrigin, isSecureRequest, sendError, sendJson } from '../auth.ts';
+import { getRequestConsoleOrigin, isSecureRequest, sendError, sendJson, trustsForwardedOrigin } from '../auth.ts';
 import { isLoopbackAddress } from '../config.ts';
 import {
   probeDeliverableHtmlPageEtag, probeDeliverablePageAssetEtag,
@@ -91,10 +91,105 @@ function buildStandaloneDeliverableEtag(
     .slice(0, 32);
   return `"standalone-${digest}"`;
 }
-const DELIVERABLE_PAGE_CSP =
-  "sandbox allow-scripts allow-downloads; default-src 'none'; base-uri 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; frame-ancestors 'self'";
-const DELIVERABLE_STANDALONE_FRAME_CSP =
-  "sandbox allow-scripts allow-downloads allow-modals; default-src 'none'; base-uri 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; frame-ancestors 'self'";
+function serializeCspSourcePrefix(origin: string, pathPrefix: string): string {
+  return `${origin}${pathPrefix}`.replace(/[\s;,']/g, (ch) =>
+    `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`,
+  );
+}
+
+function resolveDeliverablePageOriginAndMount(
+  ctx: RouteRequest['ctx'],
+  req: RouteRequest['req'],
+): { origin: string | null; mountPrefix: string } {
+  const configuredOrigin = getRequestConsoleOrigin(req);
+  let mountPrefix = '';
+  if (ctx.config.consoleBaseUrl?.trim()) {
+    try {
+      const parsed = new URL(ctx.config.consoleBaseUrl.trim());
+      const cleanPath = parsed.pathname.replace(/\/+$/, '');
+      if (cleanPath && cleanPath !== '/') mountPrefix = cleanPath;
+    } catch { /* ignore invalid consoleBaseUrl */ }
+  }
+  const forwardedHost =
+    trustsForwardedOrigin(req, ctx.config.trustProxy) && typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0]?.trim() ?? ''
+      : '';
+  const rawHost = forwardedHost || (typeof req.headers.host === 'string' ? req.headers.host.trim() : '');
+  const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (
+    configuredOrigin &&
+    (!rawHost || (isLoopbackAuthority(rawHost) && (trustsForwardedOrigin(req, ctx.config.trustProxy) || reqOrigin === configuredOrigin)))
+  ) {
+    return { origin: configuredOrigin, mountPrefix };
+  }
+  if (!rawHost || /[\s/?#@\\]/.test(rawHost)) {
+    return { origin: configuredOrigin, mountPrefix };
+  }
+  const proto = isSecureRequest(req, ctx.config.trustProxy) ? 'https:' : 'http:';
+  try {
+    const parsed = new URL(`${proto}//${rawHost}`);
+    if (!parsed.host || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
+      return { origin: configuredOrigin, mountPrefix };
+    }
+    return { origin: parsed.origin, mountPrefix };
+  } catch {
+    return { origin: configuredOrigin, mountPrefix };
+  }
+}
+
+function buildDeliverablePageCsp(
+  ctx: RouteRequest['ctx'],
+  req: RouteRequest['req'],
+  baseHref: string,
+  standaloneFrame: boolean,
+): string {
+  const sandbox = standaloneFrame
+    ? 'sandbox allow-scripts allow-downloads allow-modals'
+    : 'sandbox allow-scripts allow-downloads';
+  const { origin, mountPrefix } = resolveDeliverablePageOriginAndMount(ctx, req);
+  if (!origin) {
+    return [
+      sandbox,
+      "default-src 'none'",
+      "base-uri 'none'",
+      "script-src 'unsafe-inline'",
+      "style-src 'unsafe-inline'",
+      'img-src data: blob:',
+      'font-src data:',
+      'media-src data: blob:',
+      "connect-src 'none'",
+      "form-action 'none'",
+      "frame-src 'none'",
+      "object-src 'none'",
+      "worker-src 'none'",
+      "frame-ancestors 'self'",
+    ].join('; ');
+  }
+  const capSources = [serializeCspSourcePrefix(origin, baseHref)];
+  const libSources = [serializeCspSourcePrefix(origin, '/artifact-libs/')];
+  if (mountPrefix) {
+    capSources.unshift(serializeCspSourcePrefix(origin, `${mountPrefix}${baseHref}`));
+    libSources.unshift(serializeCspSourcePrefix(origin, `${mountPrefix}/artifact-libs/`));
+  }
+  const capExpr = capSources.join(' ');
+  const libExpr = libSources.join(' ');
+  return [
+    sandbox,
+    "default-src 'none'",
+    `base-uri ${capExpr}`,
+    `script-src 'unsafe-inline' ${capExpr} ${libExpr}`,
+    `style-src 'unsafe-inline' ${capExpr}`,
+    `img-src ${capExpr} data: blob:`,
+    `font-src ${capExpr} data:`,
+    `media-src ${capExpr} data: blob:`,
+    "connect-src 'none'",
+    "form-action 'none'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "worker-src 'none'",
+    "frame-ancestors 'self'",
+  ].join('; ');
+}
 
 function admitDeliverableReadOrSignInGate(r: RouteRequest): boolean {
   const { ctx, req, res, method, url } = r;
@@ -208,6 +303,19 @@ function isMediaOrVttMime(mime: string): boolean {
 const PAGE_ASSET_MAX_AGE_SECONDS = 120;
 const PAGE_ASSET_VARY = 'Origin, Cookie, Sec-Fetch-Dest, X-Leaf-Token, X-Session-Key, X-Token, X-Leaf-Root-Token';
 
+function isBlockedCrossSiteSiblingProbe(req: RouteRequest['req']): boolean {
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim().toLowerCase() : '';
+  if (origin === 'null') return true;
+  if (hasForeignHttpOrigin(req)) return true;
+  const secFetchSite = typeof req.headers['sec-fetch-site'] === 'string'
+    ? req.headers['sec-fetch-site'].trim().toLowerCase()
+    : '';
+  if (secFetchSite !== 'cross-site') return false;
+  const mode = typeof req.headers['sec-fetch-mode'] === 'string' ? req.headers['sec-fetch-mode'].trim().toLowerCase() : '';
+  const dest = typeof req.headers['sec-fetch-dest'] === 'string' ? req.headers['sec-fetch-dest'].trim().toLowerCase() : '';
+  return !(mode === 'navigate' && dest === 'document');
+}
+
 function pageAssetHeaders(
   { req, res, ctx }: RouteRequest,
   expiresAtMs: number,
@@ -228,7 +336,10 @@ function pageAssetHeaders(
   const embedded = (dest === 'image' || dest === 'font') && !req.headers.authorization;
   const vary = embedded ? PAGE_ASSET_VARY : PAGE_ASSET_VARY + ', Authorization';
   res.setHeader('Vary', reusable ? vary : 'Origin');
+  // Valid capability-scoped assets must remain loadable by sandboxed opaque-origin
+  // deliverable iframes (which are cross-origin to the Gateway).
   return {
+    'Cross-Origin-Resource-Policy': 'cross-origin',
     'Cache-Control': reusable && age > 0 ? `private, max-age=${age}, must-revalidate` : DELIVERABLE_CACHE_CONTROL,
     ...(req.headers.origin === 'null' ? { 'Access-Control-Allow-Origin': 'null' } : {}),
   };
@@ -639,7 +750,7 @@ export async function handleDeliverables(r: RouteRequest): Promise<boolean> {
       }
       if (
         version >= 1 &&
-        !hasForeignHttpOrigin(req) &&
+        !isBlockedCrossSiteSiblingProbe(req) &&
         providedCap !== 'reply' &&
         providedCap !== 'state' &&
         !looksLikeDeliverableCapToken(providedCap)
@@ -852,16 +963,17 @@ export async function handleDeliverables(r: RouteRequest): Promise<boolean> {
           if (probed) {
             const frameEtag = buildFrameDeliverableEtag(probed.sha256, authTag);
             if (matchesIfNoneMatch(ifNoneMatch, frameEtag)) {
-              sendDeliverableNotModified(res, frameEtag, DELIVERABLE_STANDALONE_FRAME_CSP, true);
+              sendDeliverableNotModified(res, frameEtag, buildDeliverablePageCsp(ctx, req, probed.baseHref, true), true);
               return true;
             }
           }
         }
         const pageRes = readDeliverableHtmlPage(decodedPath, version, ctx.config.sessionSecret, workFileOpts, capOpts);
         if (!pageRes.ok) { sendError(res, pageRes.status, pageRes.code, pageRes.error); return true; }
+        const frameCsp = buildDeliverablePageCsp(ctx, req, pageRes.baseHref, true);
         const frameEtag = buildFrameDeliverableEtag(pageRes.sha256, authTag);
         if (ifNoneMatch && matchesIfNoneMatch(ifNoneMatch, frameEtag)) {
-          sendDeliverableNotModified(res, frameEtag, DELIVERABLE_STANDALONE_FRAME_CSP, true);
+          sendDeliverableNotModified(res, frameEtag, frameCsp, true);
           return true;
         }
         await sendNegotiatedBuffer(req, res, bridgedPage(pageRes.html), {
@@ -872,7 +984,7 @@ export async function handleDeliverables(r: RouteRequest): Promise<boolean> {
             ETag: frameEtag,
             'X-Content-Type-Options': 'nosniff',
             'Referrer-Policy': 'no-referrer',
-            'Content-Security-Policy': DELIVERABLE_STANDALONE_FRAME_CSP,
+            'Content-Security-Policy': frameCsp,
           },
         });
         return true;
@@ -880,14 +992,15 @@ export async function handleDeliverables(r: RouteRequest): Promise<boolean> {
       if (ifNoneMatch) {
         const probed = probeDeliverableHtmlPageEtag(decodedPath, version, ctx.config.sessionSecret, workFileOpts, capOpts);
         if (probed && matchesIfNoneMatch(ifNoneMatch, probed.etag)) {
-          sendDeliverableNotModified(res, probed.etag, DELIVERABLE_PAGE_CSP, true);
+          sendDeliverableNotModified(res, probed.etag, buildDeliverablePageCsp(ctx, req, probed.baseHref, false), true);
           return true;
         }
       }
       const pageRes = readDeliverableHtmlPage(decodedPath, version, ctx.config.sessionSecret, workFileOpts, capOpts);
       if (!pageRes.ok) { sendError(res, pageRes.status, pageRes.code, pageRes.error); return true; }
+      const pageCsp = buildDeliverablePageCsp(ctx, req, pageRes.baseHref, false);
       if (matchesIfNoneMatch(ifNoneMatch, pageRes.etag)) {
-        sendDeliverableNotModified(res, pageRes.etag, DELIVERABLE_PAGE_CSP, true);
+        sendDeliverableNotModified(res, pageRes.etag, pageCsp, true);
         return true;
       }
       await sendNegotiatedBuffer(req, res, pageRes.buffer, {
@@ -897,7 +1010,7 @@ export async function handleDeliverables(r: RouteRequest): Promise<boolean> {
           ETag: pageRes.etag,
           'X-Content-Type-Options': 'nosniff',
           'Referrer-Policy': 'no-referrer',
-          'Content-Security-Policy': DELIVERABLE_PAGE_CSP,
+          'Content-Security-Policy': pageCsp,
         },
         method,
         compressible: true,
@@ -1095,7 +1208,7 @@ export async function handleDeliverables(r: RouteRequest): Promise<boolean> {
     }
     if (encParent) {
       if (!admitDeliverableReadOrSignInGate(r)) return true;
-      if (hasForeignHttpOrigin(req)) {
+      if (isBlockedCrossSiteSiblingProbe(req)) {
         sendError(res, 403, 'FORBIDDEN', 'Cross-origin capability request denied');
         return true;
       }
