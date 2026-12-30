@@ -1109,6 +1109,219 @@ describe('Owner-only read-only GET /api/issues/:id/diff functional, security & t
     assert.equal(fs.existsSync(path.join(repoDir, 'work.ts')), false);
   });
 
+  const modulePath = 'vendor/lib [test]';
+  async function gitlinkFixture(change: 'add' | 'update' | 'delete' = 'update', initialized = true) {
+    fs.appendFileSync(path.join(repoDir, '.git', 'info', 'exclude'), '\n.worktrees/\n');
+    const origin = fs.mkdtempSync(path.join(tmpDir, 'module-'));
+    git(origin, ['init', '-b', 'main']);
+    const versions = ['first', 'second'].map(version => {
+      fs.writeFileSync(path.join(origin, 'version'), version);
+      git(origin, ['add', 'version']);
+      git(origin, ['commit', '-m', version]);
+      return git(origin, ['rev-parse', 'HEAD']);
+    });
+    const [oldOid, newOid] = versions;
+    const dir = path.join(repoDir, modulePath);
+    const add = ['-c', 'protocol.file.allow=always', 'submodule', 'add', origin, modulePath];
+    if (change !== 'add') {
+      git(repoDir, add);
+      git(dir, ['switch', '-c', 'local-version', oldOid]);
+      git(repoDir, ['add', '--', modulePath]);
+      git(repoDir, ['commit', '-m', 'baseline module']);
+      if (!initialized) git(repoDir, ['submodule', 'deinit', '--', modulePath]);
+    }
+    const fixture = await actionFixture(false);
+    const { wt } = fixture;
+    if (change === 'add') {
+      git(wt, add);
+      fs.writeFileSync(path.join(wt, '.gitmodules'),
+        '[submodule "lib"]\n\tpath = ' + modulePath + '\n\turl = https://example.invalid/unavailable\n');
+      git(wt, ['add', '.gitmodules']);
+    } else if (change === 'delete') {
+      git(wt, ['rm', '--', modulePath]);
+    } else {
+      git(wt, ['update-index', '--cacheinfo', `160000,${newOid},${modulePath}`]);
+    }
+    git(wt, ['commit', '-m', change + ' module']);
+    return { ...fixture, dir, oldOid, newOid, head: git(wt, ['rev-parse', 'HEAD']) };
+  }
+
+  for (const action of ['apply_local', 'merge']) {
+    const local = action === 'apply_local';
+    it(action + ' switches a clean initialized gitlink without running hooks or fetching', async () => {
+      const { list, post, dir, oldOid, newOid, base, head } = await gitlinkFixture();
+      const [review] = await list();
+      const hook = path.join(repoDir, '.git', 'modules', modulePath, 'hooks', 'post-checkout');
+      fs.writeFileSync(hook, '#!/bin/sh\ntouch unexpected\n', { mode: 0o755 });
+      git(dir, ['remote', 'set-url', 'origin', 'https://example.invalid/unavailable']);
+      if (local) {
+        fs.writeFileSync(path.join(repoDir, 'local.txt'), 'staged');
+        git(repoDir, ['add', 'local.txt']);
+      }
+      const index = git(repoDir, ['write-tree']);
+      const result = await post(review, action);
+      assert.equal(result.status, 200, await result.text());
+      assert.equal(git(dir, ['rev-parse', 'HEAD']), newOid);
+      assert.equal(git(dir, ['rev-parse', 'local-version']), oldOid);
+      assert.equal(fs.readFileSync(path.join(dir, 'version'), 'utf8'), 'second');
+      assert.equal(git(dir, ['status', '--porcelain']), '');
+      assert.equal(git(repoDir, ['rev-parse', 'HEAD']), local ? base : head);
+      if (local) assert.equal(git(repoDir, ['write-tree']), index);
+      else assert.equal(git(repoDir, ['status', '--porcelain']), '');
+    });
+
+    for (const change of ['add', 'update'] as const) {
+      it(action + ' records an uninitialized gitlink ' + change + ' without cloning', async () => {
+        const { list, post, dir, newOid, base, head } = await gitlinkFixture(change, false);
+        const [review] = await list();
+        const result = await post(review, action);
+        assert.equal(result.status, 200, await result.text());
+        assert.deepEqual(fs.readdirSync(dir), []);
+        assert.equal(git(repoDir, ['rev-parse', 'HEAD']), local ? base : head);
+        assert.equal(git(repoDir, ['rev-parse', ':' + modulePath]), newOid);
+        assert.equal(git(repoDir, ['diff', '--name-only', '--', modulePath]), '');
+        if (!local) assert.equal(git(repoDir, ['status', '--porcelain']), '');
+        if (change === 'add') assert.match(fs.readFileSync(path.join(repoDir, '.gitmodules'), 'utf8'), /unavailable/);
+      });
+    }
+
+    for (const initialized of [true, false]) {
+      it(action + ' removes a ' + (initialized ? 'checked out' : 'deinitialized') + ' gitlink safely', async () => {
+        const { list, post, dir, base, oldOid, head } = await gitlinkFixture('delete', initialized);
+        const [review] = await list();
+        if (initialized) {
+          const ignored = path.join(dir, 'cache');
+          fs.writeFileSync(path.join(repoDir, '.git', 'modules', modulePath, 'info', 'exclude'), 'cache\n');
+          fs.writeFileSync(ignored, 'keep');
+          assert.equal((await post(review, action)).status, 409);
+          assert.equal(fs.readFileSync(ignored, 'utf8'), 'keep');
+          fs.unlinkSync(ignored);
+        }
+        const result = await post(review, action);
+        assert.equal(result.status, 200, await result.text());
+        assert.equal(fs.existsSync(dir), false);
+        assert.equal(git(repoDir, ['rev-parse', 'HEAD']), local ? base : head);
+        if (local) assert.equal(git(repoDir, ['rev-parse', ':' + modulePath]), oldOid);
+        else assert.equal(git(repoDir, ['status', '--porcelain']), '');
+        assert.equal(git(repoDir, ['--git-dir=.git/modules/' + modulePath, '--work-tree=.', 'rev-parse', 'HEAD']), oldOid);
+      });
+    }
+
+    it(action + ' rejects dirty or diverged gitlink targets before changing other files', async () => {
+      const { list, post, wt, dir, base, oldOid, newOid } = await gitlinkFixture();
+      fs.writeFileSync(path.join(wt, 'ordinary'), 'review');
+      git(wt, ['add', 'ordinary']);
+      git(wt, ['commit', '-m', 'ordinary file']);
+      const [review] = await list();
+      fs.writeFileSync(path.join(dir, 'version'), 'private');
+      const blocked = await post(review, action);
+      assert.equal(blocked.status, 409);
+      assert.equal((await blocked.json()).code, local ? 'APPLY_LOCAL_CONFLICT' : 'MERGE_FAILED');
+      assert.equal(fs.readFileSync(path.join(dir, 'version'), 'utf8'), 'private');
+      git(dir, ['restore', 'version']);
+      git(repoDir, ['update-index', '--cacheinfo', `160000,${newOid},${modulePath}`]);
+      assert.equal((await post(review, action)).status, 409);
+      assert.equal(git(repoDir, ['rev-parse', ':' + modulePath]), newOid);
+      assert.equal(git(dir, ['rev-parse', 'HEAD']), oldOid);
+      assert.equal(git(repoDir, ['rev-parse', 'HEAD']), base);
+      assert.equal(fs.existsSync(path.join(repoDir, 'ordinary')), false);
+    });
+
+    it(action + ' refuses a locked submodule HEAD without partially updating its index', async () => {
+      const { list, post, dir, base, oldOid } = await gitlinkFixture();
+      const [review] = await list();
+      const lock = path.join(repoDir, '.git', 'modules', modulePath, 'HEAD.lock');
+      fs.writeFileSync(lock, 'busy');
+      assert.equal((await post(review, action)).status, 409);
+      assert.equal(fs.readFileSync(lock, 'utf8'), 'busy');
+      assert.equal(git(dir, ['rev-parse', 'HEAD']), oldOid);
+      assert.equal(fs.readFileSync(path.join(dir, 'version'), 'utf8'), 'first');
+      assert.equal(git(dir, ['status', '--porcelain']), '');
+      assert.equal(git(repoDir, ['rev-parse', 'HEAD']), base);
+    });
+
+    it(action + ' refuses a missing module commit even when the origin has it', async () => {
+      const { list, post, wt, dir, base, oldOid } = await gitlinkFixture();
+      const origin = git(dir, ['remote', 'get-url', 'origin']);
+      git(origin, ['commit', '--allow-empty', '-m', 'only on remote']);
+      const remote = git(origin, ['rev-parse', 'HEAD']);
+      git(wt, ['update-index', '--cacheinfo', `160000,${remote},${modulePath}`]);
+      git(wt, ['commit', '-m', 'unavailable module']);
+      const [review] = await list();
+      assert.equal((await post(review, action)).status, 409);
+      assert.throws(() => git(dir, ['cat-file', '-e', remote]));
+      assert.equal(git(dir, ['rev-parse', 'HEAD']), oldOid);
+      assert.equal(git(repoDir, ['rev-parse', 'HEAD']), base);
+      assert.equal(git(repoDir, ['status', '--porcelain']), '');
+    });
+
+    it(action + ' restores the original submodule branch if a subsequent gitlink fails', async () => {
+      const { list, post, wt, dir, base, oldOid } = await gitlinkFixture();
+      git(wt, ['update-index', '--add', '--cacheinfo', `160000,${oldOid},z-module`]);
+      git(wt, ['commit', '-m', 'second module']);
+      fs.mkdirSync(path.join(wt, 'z-module'));
+      const [review] = await list();
+      fs.appendFileSync(path.join(repoDir, '.git', 'info', 'exclude'), 'z-module\n');
+      fs.writeFileSync(path.join(repoDir, 'z-module'), 'keep');
+      assert.equal((await post(review, action)).status, 409);
+      assert.equal(git(dir, ['branch', '--show-current']), 'local-version');
+      assert.equal(git(dir, ['rev-parse', 'HEAD']), oldOid);
+      assert.equal(fs.readFileSync(path.join(repoDir, 'z-module'), 'utf8'), 'keep');
+      assert.equal(git(repoDir, ['rev-parse', 'HEAD']), base);
+      assert.equal(git(repoDir, ['status', '--porcelain']), '');
+    });
+  }
+
+  it('merge rolls back a removed gitlink when the parent index is locked', async () => {
+    const { list, post, dir, oldOid, base } = await gitlinkFixture('delete');
+    const [review] = await list();
+    const lock = path.join(repoDir, '.git', 'index.lock');
+    fs.writeFileSync(lock, 'busy');
+    assert.equal((await post(review, 'merge')).status, 409);
+    assert.equal(fs.readFileSync(lock, 'utf8'), 'busy');
+    fs.unlinkSync(lock);
+    assert.equal(git(dir, ['rev-parse', 'HEAD']), oldOid);
+    assert.equal(fs.readFileSync(path.join(dir, 'version'), 'utf8'), 'first');
+    assert.equal(git(repoDir, ['rev-parse', 'HEAD']), base);
+    assert.equal(git(repoDir, ['status', '--porcelain']), '');
+    assert.deepEqual(fs.readdirSync(path.join(repoDir, '.git')).filter(name => name.startsWith('review-')), []);
+  });
+
+  it('apply_local refuses a symlink ancestor of a new gitlink', { skip: process.platform === 'win32' }, async () => {
+    const { list, post, base } = await gitlinkFixture('add');
+    const [review] = await list();
+    const outside = fs.mkdtempSync(path.join(tmpDir, 'outside-'));
+    fs.symlinkSync(outside, path.join(repoDir, 'vendor'));
+    assert.equal((await post(review, 'apply_local')).status, 409);
+    assert.deepEqual(fs.readdirSync(outside), []);
+    assert.equal(git(repoDir, ['rev-parse', 'HEAD']), base);
+    assert.equal(git(repoDir, ['diff', '--cached', '--name-only']), '');
+    assert.equal(fs.existsSync(path.join(repoDir, '.gitmodules')), false);
+  });
+
+  it('apply_local refuses to create a new gitlink inside an unrelated nested repository', async () => {
+    const { list, post, dir } = await gitlinkFixture('add');
+    const [review] = await list();
+    git(repoDir, ['init', '-b', 'main', 'vendor']);
+    assert.equal((await post(review, 'apply_local')).status, 409);
+    assert.equal(fs.existsSync(dir), false);
+    assert.equal(git(repoDir, ['diff', '--cached', '--name-only']), '');
+    assert.equal(fs.existsSync(path.join(repoDir, '.gitmodules')), false);
+  });
+
+  it('gitlink action uses the result tree of a divergent squash merge', async () => {
+    const { list, post, dir, newOid } = await gitlinkFixture();
+    fs.writeFileSync(path.join(repoDir, 'main.txt'), 'independent');
+    git(repoDir, ['add', 'main.txt']);
+    git(repoDir, ['commit', '-m', 'main change']);
+    const [review] = await list();
+    const result = await post(review, 'merge', { mode: 'squash', message: 'module update' });
+    assert.equal(result.status, 200, await result.text());
+    assert.equal(git(dir, ['rev-parse', 'HEAD']), newOid);
+    assert.equal(git(repoDir, ['show', 'HEAD:main.txt']), 'independent');
+    assert.equal(git(repoDir, ['status', '--porcelain']), '');
+  });
+
   it('protects untracked files including matching files removed from the index', async () => {
     const { list, post } = await actionFixture();
     const [review] = await list();

@@ -7,6 +7,7 @@ import {
 import { assertSafeGitPatch, GIT_SYNC_MAX_PATCH_BYTES } from '../../../node/src/index.ts';
 import { resolveDbDir } from '../config.ts';
 import type { RouteContext } from './context.ts';
+import { isGitlink, operationInProgress, withReviewGitlinks } from './issue-diff-gitlinks.ts';
 import { createReviewCommit } from './issue-diff-commit.ts';
 import {
   checkMergeConflict,
@@ -353,12 +354,6 @@ async function resolveCheckedOutForApply(
   }
   return null;
 }
-
-function operationInProgress(repoCommonDir: string) {
-  return ['MERGE_HEAD', 'REVERT_HEAD', 'CHERRY_PICK_HEAD', 'rebase-apply', 'rebase-merge', 'sequencer', 'BISECT_START']
-    .some(name => fs.existsSync(path.join(repoCommonDir, name)));
-}
-
 // Called under the shared worktree lock. Compute a divergent merge without
 // touching the index. The only checkout operation is a fast-forward to a
 // pinned object, never a merge of a mutable client-supplied ref.
@@ -455,10 +450,17 @@ export async function mergeReview(
   // Use the actual result tree so a divergent merge's directory renames
   // cannot hide a collision. Disable rename detection to include both paths.
   const changes = await runSafeGit(repo, [
-    'diff', '--no-renames', '--name-only', '-z', '--no-ext-diff', '--no-textconv', targetHead, destination, '--',
+    'diff', '--no-renames', '--raw', '--no-abbrev', '-z', '--ignore-submodules=none',
+    '--no-ext-diff', '--no-textconv', targetHead, destination, '--',
   ]);
   if (!changes.ok || changes.truncatedBytes || (mode === 'squash' && !changes.stdout.length)) return { ok: false, reason: 'constraint' };
-  const incoming = new Set(changes.stdout.toString('latin1').split('\0').filter(Boolean));
+  const entries = parseGitDiffRawZ(changes.stdout);
+  const incoming = new Set(entries.map(entry => entry.pathBytes.toString('latin1')));
+  // Git can write the index and working tree before attempting to lock the ref.
+  if (entries.some(isGitlink) && (fs.existsSync(path.join(repoCommonDir, 'HEAD.lock')) ||
+      fs.existsSync(path.join(repoCommonDir, 'refs', 'heads', target + '.lock')))) {
+    return { ok: false, reason: 'constraint' };
+  }
   if (!await cleanTree(repo, incoming)) return { ok: false, reason: 'dirty' };
   let landed = head;
   if (review.base !== targetHead || mode === 'squash') {
@@ -491,12 +493,16 @@ export async function mergeReview(
   } catch {
     return { ok: false, reason: 'constraint' };
   }
-  const merged = await runSafeGit(repo, [
-    'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', '--no-edit', landed,
-  ], { neutralizeDrivers: true, timeoutMs: 30_000 });
-  if (!merged.ok && !await checkedOut(repo, target, landed)) {
+  const failure = await withReviewGitlinks(repo, targetHead, entries, false, async () => {
+    if (entries.some(isGitlink) && (!await checkedOut(repo, target, targetHead) || operationInProgress(repoCommonDir))) return false;
+    const merged = await runSafeGit(repo, [
+      'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', '--no-edit', landed,
+    ], { neutralizeDrivers: true, timeoutMs: 30_000 });
+    return merged.ok || await checkedOut(repo, target, landed);
+  });
+  if (failure) {
     await save(previous).catch(() => {});
-    return { ok: false, reason: 'constraint' };
+    return { ok: false, reason: failure === 'conflict' ? 'dirty' : failure };
   }
   return { ok: true, squash: row.mode === 'squash' ? row : undefined };
 }
@@ -519,18 +525,27 @@ export async function applyReviewLocally(
   // List both sides of renames using raw paths, including names that Git
   // would quote or that cannot be round-tripped through a JS string.
   const range = ['--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', base, head, '--'];
-  const raw = await runSafeGit(repo, ['diff', '--raw', '-z', ...range], { neutralizeDrivers: true });
+  const raw = await runSafeGit(repo, ['diff', '--raw', '--no-abbrev', '--ignore-submodules=none', '-z', ...range], { neutralizeDrivers: true });
   if (!raw.ok || raw.truncatedBytes) return { ok: false, reason: 'constraint' };
   const entries = parseGitDiffRawZ(raw.stdout);
   if (!entries.length) return { ok: false, reason: 'invalid' };
   for (const entry of entries) {
     if (isDiffPathBytesSensitive(entry.pathBytes)) return { ok: false, reason: 'sensitive' };
-    if (![entry.oldMode, entry.newMode].every(mode => ['000000', '100644', '100755'].includes(mode))) {
+    if (!isGitlink(entry) && ![entry.oldMode, entry.newMode].every(mode => ['000000', '100644', '100755'].includes(mode))) {
       return { ok: false, reason: 'constraint' };
     }
   }
+  const finish = async (apply: () => Promise<boolean>): Promise<ApplyLocalResult> => {
+    const failure = await withReviewGitlinks(repo, targetHead, entries, true, async () =>
+      await checkedOut(repo, target, targetHead) && !operationInProgress(repoCommonDir) && await apply());
+    return failure ? { ok: false, reason: failure } : { ok: true };
+  };
+  if (entries.every(isGitlink)) return finish(async () => true);
+
+  // Keep the shared binary patch validator strict. Gitlinks never pass
+  // through git apply, which would silently ignore their working trees.
   const patch = await runSafeGit(repo, [
-    'diff', '--binary', '--src-prefix=a/', '--dst-prefix=b/', ...range,
+    'diff', '--binary', '--ignore-submodules=all', '--src-prefix=a/', '--dst-prefix=b/', ...range,
   ], { timeoutMs: 30_000, maxBytes: GIT_SYNC_MAX_PATCH_BYTES, neutralizeDrivers: true });
   if (!patch.ok || patch.truncatedBytes || patch.truncatedLines) return { ok: false, reason: 'constraint' };
   if (!patch.stdout.length) return { ok: false, reason: 'invalid' };
@@ -552,16 +567,17 @@ export async function applyReviewLocally(
     if (!(await apply('--check', '--cached')).ok || !(await apply('--check')).ok) {
       return { ok: false, reason: 'conflict' };
     }
-    const currentCheckout = await resolveHeadRefAndOid(repo);
-    if (
-      !currentCheckout ||
-      currentCheckout.targetRef !== initialCheckout.targetRef ||
-      currentCheckout.headOid !== initialCheckout.headOid ||
-      operationInProgress(repoCommonDir)
-    ) {
-      return { ok: false, reason: 'constraint' };
-    }
-    return (await apply()).ok ? { ok: true } : { ok: false, reason: 'constraint' };
+    return await finish(async () => {
+      const currentCheckout = await resolveHeadRefAndOid(repo);
+      if (
+        !currentCheckout ||
+        currentCheckout.targetRef !== initialCheckout.targetRef ||
+        currentCheckout.headOid !== initialCheckout.headOid
+      ) {
+        return false;
+      }
+      return (await apply()).ok;
+    });
   } finally {
     await fs.promises.rm(tempRoot, { recursive: true, force: true }).catch(() => {});
   }
