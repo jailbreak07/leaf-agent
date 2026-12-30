@@ -655,6 +655,57 @@ export async function copyAllowlistedEnvFiles(
 	return copied;
 }
 
+/**
+ * Keep materialized local configuration out of the linked worktree's status
+ * without touching the source checkout's shared info/exclude. Linked
+ * worktrees have a private gitdir, so its info/exclude is the only safe place
+ * to record these paths.
+ */
+async function excludeMaterializedEnvFiles(worktreeDir: string, relativePaths: readonly string[]): Promise<void> {
+	if (relativePaths.length === 0 || !(await statEntry(path.join(worktreeDir, ".git")))) return;
+	let gitDir: string;
+	try {
+		const result = await runGit(worktreeDir, ["rev-parse", "--git-dir"], {
+			safeDirectory: true,
+			noOptionalLocks: true,
+		});
+		gitDir = result.stdout.trim();
+		if (!gitDir) return;
+		if (!path.isAbsolute(gitDir)) gitDir = path.resolve(worktreeDir, gitDir);
+	} catch {
+		return;
+	}
+	const infoDir = path.join(gitDir, "info");
+	const excludePath = path.join(infoDir, "leaf-materialized-exclude");
+	await fsp.mkdir(infoDir, { recursive: true });
+	let existing = "";
+	try {
+		const st = await fsp.lstat(excludePath);
+		if (!st.isFile() || st.isSymbolicLink()) return;
+		existing = await fsp.readFile(excludePath, "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+	}
+	const known = new Set(existing.split(/\r?\n/).map(line => line.trim()).filter(Boolean));
+	const additions = relativePaths
+		.map(value => `/${value.replace(/\\/g, "/").replace(/^\/+/, "")}`)
+		.filter(value => !known.has(value));
+	if (additions.length === 0) return;
+	const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
+	await fsp.appendFile(excludePath, `${prefix}# Leaf materialized local environment files\n${additions.join("\n")}\n`, "utf8");
+	// Git resolves info/exclude through the common directory for linked
+	// worktrees. Point this worktree's config at the private file instead of
+	// appending to the shared exclude.
+	await runGit(worktreeDir, ["config", "extensions.worktreeConfig", "true"], {
+		safeDirectory: true,
+		noOptionalLocks: true,
+	});
+	await runGit(worktreeDir, ["config", "--worktree", "core.excludesFile", excludePath], {
+		safeDirectory: true,
+		noOptionalLocks: true,
+	});
+}
+
 async function discoverEnvFiles(sourceDir: string, signal?: AbortSignal): Promise<string[]> {
 	const found: string[] = [];
 	const queue: Array<{ dir: string; rel: string; depth: number }> = [{ dir: sourceDir, rel: "", depth: 0 }];
@@ -1375,6 +1426,7 @@ export async function materializeWorktreeDependencies(
 		...(await discoverEnvFiles(sourceDir, signal)),
 	];
 	const envFilesCopied = await copyAllowlistedEnvFiles(sourceDir, worktreeDir, envAllowlist);
+	await excludeMaterializedEnvFiles(worktreeDir, envFilesCopied);
 	envFilesCopied.push(...await copyWorktreeIncludeFiles(sourceDir, worktreeDir, signal));
 	const report: WorktreeMaterializationReport = {
 		cowSupported: false, cowKind: "none", envFilesCopied, nodeModulesStrategy: "skipped_missing",

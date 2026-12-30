@@ -517,6 +517,7 @@ describe("Worktree CoW materialization, soft-archive, safe removal & git locking
 			await fsp.writeFile(path.join(repoDir, ".env"), "APP_MODE=dev\n");
 			await fsp.writeFile(path.join(repoDir, ".env.local"), "LOCAL_FLAG=1\n");
 			await fsp.writeFile(path.join(repoDir, ".env.production"), "PROD_SECRET=never-copy\n");
+			await fsp.writeFile(path.join(repoDir, ".env.unignored"), "LOCAL_ONLY=1\n");
 			await fsp.symlink(path.join(repoDir, ".env.production"), path.join(repoDir, ".env.test"));
 
 			const driver = createWorktreeDriver("git", baseDir);
@@ -531,9 +532,14 @@ describe("Worktree CoW materialization, soft-archive, safe removal & git locking
 			assert.ok((await fsp.lstat(path.join(nonCowHandle.worktreeDir, "node_modules"))).isDirectory());
 			assert.equal(nonCowHandle.materialization?.nodeModulesStrategy, "shallow");
 			assert.equal(nonCowHandle.materialization?.offlineInstallHint, "pnpm install --offline --frozen-lockfile");
-			assert.deepEqual(nonCowHandle.materialization?.envFilesCopied, [".env", ".env.local"]);
+			assert.deepEqual(nonCowHandle.materialization?.envFilesCopied, [".env", ".env.local", ".env.production", ".env.unignored"]);
 			assert.equal(await fsp.readFile(path.join(nonCowHandle.worktreeDir, ".env"), "utf8"), "APP_MODE=dev\n");
-			assert.equal(fs.existsSync(path.join(nonCowHandle.worktreeDir, ".env.production")), false);
+			assert.equal(await fsp.readFile(path.join(nonCowHandle.worktreeDir, ".env.production"), "utf8"), "PROD_SECRET=never-copy\n");
+			assert.equal(await fsp.readFile(path.join(nonCowHandle.worktreeDir, ".env.unignored"), "utf8"), "LOCAL_ONLY=1\n");
+			const cleanStatus = await execFile("git", ["-C", nonCowHandle.worktreeDir, "status", "--porcelain"]);
+			assert.equal(cleanStatus.stdout, "", "materialized local env files must be private to this worktree's exclude");
+			const sourceStatus = await execFile("git", ["-C", repoDir, "status", "--porcelain"]);
+			assert.match(sourceStatus.stdout, /\.env\.unignored/);
 			assert.equal(fs.existsSync(path.join(nonCowHandle.worktreeDir, ".env.test")), false, "symlinked .env must not be copied");
 
 			// (b) CoW-capable Linux (Btrfs/XFS): runs `cp -a --reflink=always --` for lockfile-matched node_modules
@@ -751,6 +757,29 @@ describe("Worktree CoW materialization, soft-archive, safe removal & git locking
 
 			// Clean up restored worktree
 			await driver.cleanup(restored.worktreeDir, { skipArchive: true });
+		} finally {
+			await fsp.rm(tmp, { recursive: true, force: true });
+		}
+	});
+
+	it("never stores local environment or sensitive key files in archive objects", async () => {
+		const tmp = await makeTempDir("leaf-archive-sensitive-");
+		const repoDir = path.join(tmp, "repo");
+		const baseDir = path.join(tmp, "worktrees");
+		try {
+			await initRepo(repoDir);
+			await fsp.writeFile(path.join(repoDir, ".env"), "TRACKED_LOCAL=omit\n");
+			await execFile("git", ["-C", repoDir, "add", "-f", ".env"]);
+			await execFile("git", ["-C", repoDir, "commit", "-q", "-m", "add local config fixture"]);
+			const driver = createWorktreeDriver("git", baseDir);
+			const handle = await driver.create({ sourceDir: repoDir, id: "sensitive", probeCow: async () => ({ supported: false, kind: "none", sameDevice: true }) });
+			await fsp.writeFile(path.join(handle.worktreeDir, ".env.local"), "RUNTIME_SECRET=do-not-store\n");
+			await fsp.writeFile(path.join(handle.worktreeDir, "private.pem"), "PRIVATE KEY MATERIAL\n");
+			const archive = await archiveWorktreeBeforeDelete(handle.worktreeDir, { repoDir, worktreeName: "sensitive" });
+			assert.equal(archive.archived, true);
+			const tree = await execFile("git", ["-C", repoDir, "ls-tree", "-r", "--name-only", archive.commitSha!]);
+			assert.doesNotMatch(tree.stdout, /\.env\.local|private\.pem/);
+			await driver.cleanup(handle.worktreeDir, { skipArchive: true });
 		} finally {
 			await fsp.rm(tmp, { recursive: true, force: true });
 		}

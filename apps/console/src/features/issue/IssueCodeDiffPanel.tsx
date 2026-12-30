@@ -374,6 +374,8 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 	const mergeDisabled = actionsDisabled || activeReview.dirty || activeReview.commits === 0 || activeReview.conflict.state === "conflicted";
 	const testMeta = TEST_META[activeReview.tests.state], conflictMeta = CONFLICT_META[activeReview.conflict.state];
 	const workspace = activeReview.workspaceTotals;
+	const discardBlockedByVisibleChanges = activeReview.dirty &&
+		(workspace ? workspace.files > 0 : (activeReview.sensitiveHiddenCount ?? 0) === 0);
 	const hasSelectedCode = Boolean(selectedFile && selectedDiffText);
 	const activePatch = cachedPatch;
 	const activePatchError = patchKey && patchError?.key === patchKey ? patchError.message : null;
@@ -471,7 +473,7 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 						</label>}
 						{(["open-in-editor", "preflight", "branch", "path", "discard"] as const).map(action =>
 							<Button key={action} ref={action === "discard" ? discardButton : undefined} size="sm" variant="secondary" data-review-action={action} onClick={() => void runAction(activeReview, action)}
-								disabled={actionsDisabled || (action === "discard" && activeReview.dirty) || Boolean(activeReview.worktreeRemoved && action !== "branch" && action !== "preflight")}>
+								disabled={actionsDisabled || (action === "discard" && discardBlockedByVisibleChanges) || Boolean(activeReview.worktreeRemoved && action !== "branch" && action !== "preflight")}>
 								{{ branch: "复制分支", path: "复制工作区路径", "open-in-editor": "在编辑器中打开", preflight: "模拟合并", discard: "仅移除工作区" }[action]}
 							</Button>)}
 						{confirmation?.review === activeReview && !actionsDisabled && !activeReview.dirty && !activeReview.worktreeRemoved &&
@@ -480,7 +482,7 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 								onClose={() => setConfirmation(undefined)} onConfirm={() => void runAction(activeReview, confirmation.action, true)} />}
 					</div>}
 					{activeReview.dirty && <div role="status" data-code-diff-dirty-notice="" className="text-warn-ink">未提交改动仅供预览，刷新可更新。模拟合并仅含已提交改动，清理前请先保存并提交。</div>}
-					{(activeReview.sensitiveHiddenCount ?? 0) > 0 && <div role="status" className="text-warn-ink">检测到本地环境或敏感配置文件未纳入提交（已自动保护隐藏）</div>}
+					{(activeReview.sensitiveHiddenCount ?? 0) > 0 && <div role="status" className="text-warn-ink">含 {activeReview.sensitiveHiddenCount} 个已隐藏的本地敏感文件</div>}
 					{!merged && activeReview.worktreeRemoved && <div role="status" data-code-diff-worktree-removed-notice="" className="text-muted">本地工作区目录已移除，分支和已提交改动仍保留，可继续查看差异或模拟合并。</div>}
 					{activeReview.partial && <div role="status" className="rounded-sm border border-warn-edge bg-warn-surface/70 px-2.5 py-1.5 text-[11.5px] text-warn-ink">
 						{merged ? "合入历史或文件清单可能不完整。" : "变更数量或计算耗时达到上限，当前仅展示部分文件清单。"}
