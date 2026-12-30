@@ -112,7 +112,7 @@ export const DEFAULT_REMOTE_TURN_TIMEOUT_MS = 300_000;
 export const MAX_REMOTE_TURN_TIMEOUT_MS = 3_600_000;
 export const MAX_DELTA_BUFFER_BYTES = 8 * 1024 * 1024;
 const MIN_REMOTE_TURN_TIMEOUT_MS = 100;
-const MAX_MANIFEST_FILES = 256;
+const MAX_MANIFEST_FILES = 8192;
 const MAX_TOTAL_MATERIALIZED_BYTES = 32 * 1024 * 1024;
 const MAX_INLINE_TEXT_PROMPT_BYTES = 256 * 1024;
 const OUTPUT_TRUNCATION_NOTICE = '\n...[remote-cas output truncated]';
@@ -432,6 +432,9 @@ interface ParsedRemoteTurnManifest {
   sessionRuntimeId?: string;
   priorTurns?: RemoteWorkspacePriorTurn[];
   workspaceTruncation?: WorkspaceTruncation;
+  workspaceWarning?: string;
+  omittedUntracked?: { path: string; sizeBytes: number; reason: string }[];
+  skippedSymlinks?: WorkspaceSymlinkInfo[];
   workspaceArchiveSha256?: string;
   gitSync?: GitSyncManifest;
   deliverables?: { issueId: string; files: { path: string; sha256: string; chunks?: string[] }[]; truncated: boolean };
@@ -586,6 +589,33 @@ function tryParseManifestObject(buf: Buffer): ParsedRemoteTurnManifest | null {
   if (obj.workspaceTruncation !== undefined && !parsedTruncation) return null;
   if (parsedTruncation) {
     out.workspaceTruncation = parsedTruncation;
+  }
+  if (typeof obj.workspaceWarning === 'string' && obj.workspaceWarning.trim()) {
+    out.workspaceWarning = sanitizeOutboundText(obj.workspaceWarning.trim(), 2_048);
+  }
+  if (obj.omittedUntracked !== undefined) {
+    if (!Array.isArray(obj.omittedUntracked) || obj.omittedUntracked.length > 2_048) return null;
+    const omitted: { path: string; sizeBytes: number; reason: string }[] = [];
+    for (const entry of obj.omittedUntracked) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.path !== 'string' ||
+          typeof entry.sizeBytes !== 'number' || !Number.isFinite(entry.sizeBytes) || typeof entry.reason !== 'string') return null;
+      omitted.push({ path: sanitizeOutboundText(entry.path, 1_024), sizeBytes: Math.max(0, Math.trunc(entry.sizeBytes)), reason: sanitizeOutboundText(entry.reason, 256) });
+    }
+    out.omittedUntracked = omitted;
+  }
+  if (obj.skippedSymlinks !== undefined) {
+    if (!Array.isArray(obj.skippedSymlinks) || obj.skippedSymlinks.length > 2_048) return null;
+    const links: WorkspaceSymlinkInfo[] = [];
+    for (const entry of obj.skippedSymlinks) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.path !== 'string' ||
+          typeof entry.safe !== 'boolean' || typeof entry.kind !== 'string' || typeof entry.reason !== 'string') return null;
+      links.push({
+        path: sanitizeOutboundText(entry.path, 1_024), safe: entry.safe,
+        kind: entry.kind as WorkspaceSymlinkInfo['kind'], reason: sanitizeOutboundText(entry.reason, 512),
+        ...(typeof entry.target === 'string' ? { target: sanitizeOutboundText(entry.target, 1_024) } : {}),
+      });
+    }
+    out.skippedSymlinks = links;
   }
   const rawArchiveSha = obj.workspaceArchiveSha256 ?? obj.workspace_archive_sha256;
   if (rawArchiveSha !== undefined) {
@@ -1128,6 +1158,9 @@ export function createDefaultRemoteCasTurnExecutor(
       const activeGitSync = manifest?.gitSync;
       const effectiveWorkspaceTruncation =
         manifest?.workspaceTruncation ?? parseWorkspaceTruncation(turn.workspaceTruncation);
+      const executionCwd = activeGitSync?.workspaceSubdir
+        ? assertSafeRelativeWorkspacePath(activeGitSync.workspaceSubdir, workspaceDir)
+        : workspaceDir;
       const hasExplicitFileSnapshot = !activeGitSync && Array.isArray(manifest?.files);
       if (activeGitSync) {
         await hydrateGitSyncWorkspace({
@@ -1208,7 +1241,7 @@ export function createDefaultRemoteCasTurnExecutor(
             inputs.push({ targetAbs, fileBuf, executable: f.executable });
           }
           if (execAbort.signal.aborted) return abortOutcome();
-          if (!acquiredWorkspace.created && !manifest.workspaceArchiveSha256 && !effectiveWorkspaceTruncation?.truncated) {
+          if (!acquiredWorkspace.created && !manifest.workspaceArchiveSha256) {
             pruneUnlistedWorkspaceFiles(workspaceDir, new Set(inputs.map(input => input.targetAbs)));
           }
           for (const { targetAbs, fileBuf, executable } of inputs) {
@@ -1432,7 +1465,7 @@ export function createDefaultRemoteCasTurnExecutor(
           ...(effectiveGoals !== undefined ? { goals: effectiveGoals } : {}),
           ...(effectiveSubagents !== undefined ? { subagents: effectiveSubagents } : {}),
           ...(resumeId ? { resumeSessionId: resumeId } : {}),
-          cwd: workspaceDir,
+          cwd: executionCwd,
           ...(deliverablesDir ? { deliverablesDir } : {}),
           timeoutMs: effectiveTimeoutMs,
         };
@@ -1845,7 +1878,9 @@ export function createDefaultRemoteCasTurnExecutor(
       let gitSyncOutput: GitSyncOutputMeta | undefined;
       const skippedSymlinks: WorkspaceSymlinkInfo[] = [];
       let omittedUntracked: readonly { path: string; sizeBytes: number; reason: string }[] = [];
-      let workspaceWarning: string | undefined;
+      let workspaceWarning: string | undefined = manifest?.workspaceWarning;
+      if (manifest?.omittedUntracked?.length) omittedUntracked = manifest.omittedUntracked;
+      if (manifest?.skippedSymlinks?.length) skippedSymlinks.push(...manifest.skippedSymlinks);
       let artifacts: Awaited<ReturnType<typeof uploadWorkspaceChanges>> = [];
       let overflowError: string | undefined;
       try {
@@ -1869,10 +1904,12 @@ export function createDefaultRemoteCasTurnExecutor(
           );
         }
       } catch (err) {
-        // The driver completed. Discard the entire workspace batch, but still
-        // settle usage and stage independent reports before releasing the turn.
-        if (!(err instanceof SnapshotTooLargeError)) throw err;
-        overflowError = sanitizeOutboundText(err.message);
+        // The driver completed. Keep its answer and independent reports even if
+        // workspace synchronization rejects one artifact. The warning remains in
+        // the immutable output so the coordinator can surface the exact failure.
+        const message = sanitizeOutboundText(err instanceof Error ? err.message : String(err), 2_048);
+        workspaceWarning = workspaceWarning ? `${workspaceWarning}; ${message}` : message;
+        if (err instanceof SnapshotTooLargeError) overflowError = message;
       }
       let reports: CollectedDeliverables = { deliverables: [] };
       const uploadReportsNow =

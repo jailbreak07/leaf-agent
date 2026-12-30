@@ -132,6 +132,8 @@ export interface GitSyncUntrackedFile {
 export interface GitSyncManifest {
   mode: 'bundle';
   baseCommit: string;
+  /** Relative directory that was requested inside the repository root. */
+  workspaceSubdir?: string;
   /** Safe opaque SHA-256 repository key derived from host gitCommonDir (never raw host path). */
   repoKey?: string;
   /** Host Git conversion policy for checkout and byte-exact writeback. Absent means LF. */
