@@ -44,7 +44,7 @@ interface ParsedArgs {
 
 const BOOLEAN_FLAGS = new Set(['help', 'json', 'version', 'follow']);
 const SUBCOMMANDS = new Set([
-  'up', 'run', 'export', 'import', 'status', 'stop', 'uninstall', 'doctor', 'setup', 'node', 'policy', 'settings', 'ctx',
+  'up', 'open', 'run', 'export', 'import', 'status', 'stop', 'uninstall', 'doctor', 'setup', 'node', 'policy', 'settings', 'ctx',
 ]);
 const ALLOWED_UP_FLAGS = new Set([
   'help',
@@ -205,6 +205,27 @@ Precedence: CLI flags > LEAF_* environment variables > <data-dir> config files >
   process.stdout.write(help);
 }
 
+function printOpenHelp(): void {
+  const help = `leaf open — Open or focus Leaf Agent workbench for a local project directory
+
+Usage:
+  leaf open [dir] [options]
+
+Arguments:
+  dir                    Project or repository directory to open (default: current directory)
+
+Options:
+  --print-url            Print the resolved Console URL without launching a browser or app
+  --dry-run              Preview the resolved workspace and launch target without opening
+  --data-dir <dir>       Leaf data directory (${DATA_DIR_HELP})
+  --gateway-url <url>    Gateway base URL (default: running local Gateway or LEAF_GATEWAY_URL)
+  --timeout-ms <ms>      Runtime & health probe timeout in ms (50–15000, default: 1500)
+  --json                 Emit machine-readable JSON output
+  -h, --help             Show this help
+`;
+  process.stdout.write(help);
+}
+
 function printRunHelp(): void {
   const help = `leaf run — Submit a task directly from your terminal bound to the current project workspace
 
@@ -238,6 +259,8 @@ function printHelp(): void {
 Usage:
   leaf [--help | -h] [--version | -v]
   leaf "<task>" [--cwd <dir>] [--follow] [--json]
+  leaf open [dir] [--print-url] [--dry-run] [--data-dir <dir>] [--gateway-url <url>] [--json]
+                                    Open or focus Leaf Agent workbench for the current or target project directory
   leaf run "<task>" [options]       Submit a terminal task bound to the current Git/project workspace
 
   leaf up [--mode local|server] [options]
@@ -355,6 +378,7 @@ function normalizeLeadingSubcommandFlags(argv: string[]): string[] {
 
 const DIRECT_DISPATCH_SUBCOMMANDS = new Set([
   '__print-env',
+  'open',
   'run',
   'import',
   'export',
@@ -409,7 +433,11 @@ export async function runCli(argv: string[]): Promise<number> {
   // Keep nested verbs in position and leave everything after the option terminator literal.
   argv = normalizeLeadingSubcommandFlags(argv);
 
-  // Fast-path top-level, `leaf up`, and `leaf run` help/version before loading runtime packages.
+  // Fast-path top-level, `leaf up`, `leaf open`, and `leaf run` help/version before loading runtime packages.
+  if (argv[0] === 'open' && hasHelpFlagBeforeTerminator(argv.slice(1))) {
+    printOpenHelp();
+    return 0;
+  }
   if (argv[0] === 'run' && hasHelpFlagBeforeTerminator(argv.slice(1))) {
     printRunHelp();
     return 0;
@@ -457,6 +485,11 @@ export async function runCli(argv: string[]): Promise<number> {
 
   if (argv[0] === '__print-env') {
     return runPrintEnvSubcommand(argv.slice(1));
+  }
+
+  if (argv[0] === 'open') {
+    const { runLeafOpenCli } = await import('./leaf-open.ts');
+    return await runLeafOpenCli(argv.slice(1));
   }
 
   if (argv[0] === 'run') {
