@@ -179,7 +179,7 @@ describe('Bundled skills, Discovery skill contract & fresh owner discovery windo
     assert.match(skillMd, /^name:\s*discovery$/m);
     assert.match(skillMd, /^description:\s*Orchestrate open-ended problem discovery as `root`/m);
     assert.doesNotMatch(skillMd, /ctx delegate .*--sandbox-mode\b/);
-    assert.match(skillMd, /^ctx delegate .*\[--return-read soon\|now\]/m);
+    assert.match(skillMd, /^ctx delegate <cli\|api\|auto> .*\[--return-read soon\|now\]/m);
     assert.match(skillMd, /`--return-read soon` \(default\) for waves.*`--return-read now`/);
     const task = skillMd.match(/^ctx delegate .*<<'EOF'\r?\n([\s\S]*?)^EOF$/m)?.[1];
     assert.ok(task && /never pitch solutions or edit production code/i.test(task));
@@ -712,6 +712,31 @@ describe('skills resolution priority & BUILTIN_FALLBACK_SKILLS', () => {
     assert.ok(workerPrompt.includes('<name>compact</name>'), 'worker system prompt must expose bundled compact skill');
     assert.ok(workerPrompt.includes('<name>issue</name>'), 'worker system prompt must expose bundled issue skill');
     assert.equal(workerPrompt.includes('<name>skill-creator</name>'), false);
+    assert.equal(workerPrompt.includes('<name>trace-xray</name>'), false);
     assert.equal(workerPrompt.includes('<name>artifacts</name>'), false, 'worker system prompt must not expose deleted standalone artifacts skill');
+    assert.ok(workerPrompt.includes('`bg-*`/`bg_*`/`task-*`'), 'shared workspace guide must match actual ctx show prefixes');
+    assert.equal(workerPrompt.includes('`cmd-*`'), false, 'shared workspace guide must not advertise nonexistent cmd-* prefix');
+  });
+
+  it('excludes trace-xray and git-worktree-merge from workers even when workDir points at the repository or workspace skills', (t) => {
+    const tmp = makeRealTmpDir('leaf-root-only-skills-');
+    t.after(() => {
+      clearSkillDiscoveryCache();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    });
+
+    const repoRoot = path.dirname(DEFAULT_BUNDLED_SKILLS_DIR);
+    clearSkillDiscoveryCache();
+    const repoWorkerSkills = visibleSkills('worker', { workDir: repoRoot, env: {} }).map((s) => s.name);
+    assert.deepEqual(repoWorkerSkills, ['compact', 'issue']);
+    const repoRootSkills = visibleSkills('root', { workDir: repoRoot, env: {} }).map((s) => s.name);
+    assert.ok(repoRootSkills.includes('trace-xray'));
+
+    writeSkill(path.join(tmp, '.leaf', 'skills'), 'trace-xray', 'Workspace trace-xray override');
+    writeSkill(path.join(tmp, '.leaf', 'skills'), 'git-worktree-merge', 'Workspace merge override');
+    writeSkill(path.join(tmp, '.leaf', 'skills'), 'custom-worker-skill', 'Allowed custom workspace skill');
+    clearSkillDiscoveryCache();
+    const wsWorkerSkills = visibleSkills('worker', { workDir: tmp, env: {} }).map((s) => s.name);
+    assert.deepEqual(wsWorkerSkills, ['compact', 'custom-worker-skill', 'issue']);
   });
 });

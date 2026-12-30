@@ -136,7 +136,14 @@ export function formatWorkerScope(opts: {
 }
 
 export const WORKER_ALLOWED_SKILLS = new Set(['compact', 'issue']);
-export const ROOT_ONLY_SKILLS = new Set(['discovery', 'settings', 'skill-creator', 'host-ops']);
+export const ROOT_ONLY_SKILLS = new Set([
+  'discovery',
+  'settings',
+  'skill-creator',
+  'trace-xray',
+  'host-ops',
+  'git-worktree-merge',
+]);
 export const BUILTIN_FALLBACK_SKILLS: readonly DiscoveredSkill[] = [
   {
     name: 'compact',

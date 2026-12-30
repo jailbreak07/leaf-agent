@@ -984,7 +984,7 @@ export function buildWorldSnapshotWithDigest(
         }
         const openTag =
           truncatedBg > 0
-            ? `  <background_commands truncated="${truncatedBg}" hint="run ctx ps for full list">`
+            ? `  <background_commands truncated="${truncatedBg}" hint="run ctx ps --bg for full list">`
             : '  <background_commands>';
         sections.push([openTag, ...renderedLines, '  </background_commands>'].join('\n'));
       }

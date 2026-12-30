@@ -414,5 +414,35 @@ console.error('日志 || 原文');
 		assert.equal(valid.isError, false);
 		assert.equal(valid.endTurn, true);
 		assert.equal(valid.outboundInbox?.[0]?.payload.text, "hi");
+
+		const threaded = runPost(
+			{
+				to: "parent",
+				body: "reply with schedule",
+				kind: "issue_say",
+				refId: "i42",
+				replyTo: "inbox:agent1:99",
+				key: "progress-key",
+				read: "soon",
+				when: "if worker-1:idle timeout 10m",
+				waits: "agent:worker-1",
+				next: "review reply",
+				end: true,
+			},
+			{ ...postCtx, parentId: "agent1" },
+		);
+		assert.equal(threaded.isError, false);
+		assert.equal(threaded.endTurn, true);
+		assert.equal(threaded.outboundInbox?.[0]?.targetActorId, "agent1");
+		assert.equal(threaded.outboundInbox?.[0]?.kind, "issue_say");
+		assert.equal(threaded.outboundInbox?.[0]?.refId, "I42");
+		assert.equal(threaded.outboundInbox?.[0]?.dedupKey, "progress-key");
+		assert.equal(threaded.outboundInbox?.[0]?.readUrgency, "soon");
+		assert.equal(threaded.outboundInbox?.[0]?.payload.replyTo, "inbox:agent1:99");
+		assert.equal(threaded.outboundInbox?.[0]?.payload.when, "if worker-1:idle timeout 10m");
+		assert.equal(threaded.waits?.[0]?.waitKind, "agent");
+		assert.equal(threaded.waits?.[0]?.targetId, "worker-1");
+		assert.equal(threaded.waits?.[0]?.nextHint, "review reply");
+		assert.equal(threaded.next, "review reply");
 	});
 });

@@ -556,6 +556,16 @@ describe('Ratchet: Critical Contracts Manifest & Semantic Invariants', () => {
       /Leaf Agent is a general/i,
       'skills/discovery/worker-guide.md must not hardcode internal Leaf Agent dogfooding identity',
     );
+    assert.match(
+      workerDoc,
+      /adaptive batch: 2-16 msgs\/2-25m, 8\/15m prior; early wave-end drain/i,
+      'skills/discovery/worker-guide.md must describe adaptive soon batching',
+    );
+    assert.doesNotMatch(
+      workerDoc,
+      /8 messages or (?:within )?30m/i,
+      'skills/discovery/worker-guide.md must not hardcode 8 messages or 30m',
+    );
     assert.ok(JSON.parse(readRepoFile('package.json')).files.includes('!skills/discovery/examples.md'));
   });
 
@@ -635,5 +645,22 @@ describe('Ratchet: Critical Contracts Manifest & Semantic Invariants', () => {
     );
     assert.match(sharedTpl, /PowerShell/);
     assert.match(sharedTpl, /--file - <<'EOF'/);
+    assert.match(
+      sharedTpl,
+      /CLI\/Pi API use `ctx post`; if a `post` tool is exposed, `when`\/`issue_say`\/`replyTo` are native \(`--idempotency-key` via shell\)/,
+      'shared-workspace-guide.md must document CLI/Pi API shell ctx post and conditional native post tool capabilities',
+    );
+    assert.doesNotMatch(
+      sharedTpl,
+      /API runtimes provide the `post` tool|use `ctx post --when` via shell for timers/i,
+      'shared-workspace-guide.md must not claim unconditional API post tool availability or shell-only timers',
+    );
+    for (const [name, tpl] of [
+      ['root-system-prompt.md', rootTpl],
+      ['worker-system-prompt.md', workerTpl],
+    ] as const) {
+      assert.match(tpl, /adaptive batch: 2-16 msgs\/2-25m, 8\/15m prior; early wave-end/i, `${name} must describe adaptive soon batching`);
+      assert.doesNotMatch(tpl, /8 messages or (?:within )?30m|keeps 30m batching/i, `${name} must not hardcode 30m soon batching`);
+    }
   });
 });

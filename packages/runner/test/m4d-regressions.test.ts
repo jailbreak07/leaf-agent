@@ -13,6 +13,7 @@ import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index
 import { runFixtureTurn } from './helpers/mock-turn.ts';
 import {
   BoundaryClient,
+  BUILTIN_TOOL_DECLARATIONS,
   createModelProvider,
   estimateCostCents,
   executeBuiltinTool,
@@ -457,12 +458,22 @@ describe('Runner adversarial regressions (sandbox, billing, view hydration, wait
       await fsp.mkdir(wt, { recursive: true });
       const sandbox = createSandboxDriver({ mode: 'local' });
 
+      const postDecl = BUILTIN_TOOL_DECLARATIONS.find((tool) => tool.name === 'post');
+      assert.ok(postDecl, 'BUILTIN_TOOL_DECLARATIONS must declare post');
+      const postProps = (postDecl.parameters as { properties?: Record<string, { description?: string }> }).properties ?? {};
+      assert.deepEqual(
+        Object.keys(postProps).sort(),
+        ['body', 'end', 'issueId', 'key', 'kind', 'next', 'read', 'refId', 'replyTo', 'to', 'waits', 'when'],
+      );
+      assert.match(postProps.when?.description ?? '', /every 2h.*if \.\.\./);
+
       const before = Date.now();
       const postTimed = await executeBuiltinTool(
         'post',
         {
           to: 'agent-1',
           body: 'remind me in 30m',
+          replyTo: 'inbox:agent-1:7',
           when: '30m',
           waits: 'issue:I42',
           next: 'verify I42',
@@ -473,11 +484,32 @@ describe('Runner adversarial regressions (sandbox, billing, view hydration, wait
       assert.equal(postTimed.isError, false);
       assert.ok(postTimed.outboundInbox?.[0]?.deliverAt);
       assert.ok(postTimed.outboundInbox![0].deliverAt! >= before + 29 * 60_000);
+      assert.equal((postTimed.outboundInbox?.[0]?.payload as Record<string, unknown>)?.replyTo, 'inbox:agent-1:7');
       assert.equal('waits' in postTimed, true);
       assert.equal(postTimed.waits?.[0]?.waitKind, 'issue');
       assert.equal(postTimed.waits?.[0]?.targetId, 'I42');
       assert.equal(postTimed.waits?.[0]?.nextHint, 'verify I42');
       assert.equal(postTimed.next, 'verify I42');
+
+      const postPeriodic = await executeBuiltinTool(
+        'post',
+        {
+          to: 'agent-1',
+          body: 'periodic check',
+          kind: 'issue_say',
+          refId: 'I42',
+          key: 'sched-key',
+          replyTo: 'inbox:agent-1:8',
+          when: 'every 2h',
+        },
+        { worktreeRoot: wt, writeScope: ['.'], sandbox, actorId: 'agent-1' },
+      );
+      assert.equal(postPeriodic.isError, false);
+      assert.equal(postPeriodic.outboundInbox?.[0]?.kind, 'issue_say');
+      assert.equal(postPeriodic.outboundInbox?.[0]?.refId, 'I42');
+      assert.equal(postPeriodic.outboundInbox?.[0]?.dedupKey, 'sched-key');
+      assert.equal((postPeriodic.outboundInbox?.[0]?.payload as Record<string, unknown>)?.replyTo, 'inbox:agent-1:8');
+      assert.equal((postPeriodic.outboundInbox?.[0]?.payload as Record<string, unknown>)?.when, 'every 2h');
 
       // End-to-end with KernelServer + runTurnLoop
       await kernel.start();

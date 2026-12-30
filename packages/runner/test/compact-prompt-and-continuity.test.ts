@@ -1415,7 +1415,7 @@ describe('compact background state control-plane injection, required delegate --
       backgroundCommands: { status: 'ok', tasks },
     });
     assert.equal(countTruncA.liveBackgroundCommandsCount, 4);
-    assert.ok(countTruncA.block?.includes('<background_commands truncated="2" hint="run ctx ps for full list">'));
+    assert.ok(countTruncA.block?.includes('<background_commands truncated="2" hint="run ctx ps --bg for full list">'));
     const idxOver = countTruncA.block!.indexOf('id="bg_over" status="overdue"');
     const idxNew = countTruncA.block!.indexOf('id="bg_new" status="running"');
     assert.ok(idxOver > 0 && idxNew > idxOver, 'overdue task must rank before running tasks');

@@ -842,10 +842,11 @@ describe('Native agy CLI driver & runtime mode selection', () => {
       // Prompt 1 must NOT tell agy-cli actor to use the non-existent `post` tool
       const p1 = seenPrompts[0] ?? '';
       assert.ok(p1.includes('`ctx post --to'), 'agy-cli prompt should specify ctx post');
-      // The shared guide documents the API-only tool even for CLI actors.
-      const apiGuidance = 'API runtimes provide the `post` tool';
-      assert.ok(p1.includes(apiGuidance));
-      assert.ok(!p1.replace(apiGuidance, '').includes('`post` tool'), 'only the API guidance may mention the post tool');
+      // The shared guide documents CLI/Pi API shell ctx post and conditional native post tool capabilities.
+      const postToolGuidance =
+        'CLI/Pi API use `ctx post`; if a `post` tool is exposed, `when`/`issue_say`/`replyTo` are native (`--idempotency-key` via shell).';
+      assert.ok(p1.includes(postToolGuidance));
+      assert.ok(!p1.replace(postToolGuidance, '').includes('`post` tool'), 'only the conditional post tool guidance may mention the post tool');
       assert.ok(
         liveReceived.some((e) => e.kind === 'tool_start' && e.toolName === 'run_command' && e.text === 'ls -la /tmp'),
         'tool_start live event must carry CommandLine summary',

@@ -965,7 +965,7 @@ describe('Role-tiered System Prompt, Exact ctx CLI Protocol & Bundled Skills (co
 
 describe('workspace shell examples', () => {
   for (const platform of ['win32', 'windows', 'linux', 'darwin'] as const) {
-    it(`includes POSIX, Windows PowerShell 5.1, and API post guidance for ${platform} across roles and runtimes`, () => {
+    it(`includes POSIX, Windows PowerShell 5.1, and conditional post tool guidance for ${platform} across roles and runtimes`, () => {
       for (const role of ['root', 'project', 'worker'] as const) {
         for (const runtimeMode of ['api', 'agy-cli']) {
           const prompt = buildSystemPrompt({
@@ -974,11 +974,34 @@ describe('workspace shell examples', () => {
           assert.ok(prompt.includes("--file - <<'EOF'"));
           assert.ok(prompt.includes('PowerShell'));
           assert.ok(prompt.includes('--file "body.txt"'));
-          assert.ok(prompt.includes('API runtimes provide the `post` tool'));
+          assert.ok(prompt.includes('CLI/Pi API use `ctx post`; if a `post` tool is exposed'));
+          assert.ok(prompt.includes('`when`/`issue_say`/`replyTo` are native'));
+          assert.ok(prompt.includes('`--idempotency-key` via shell'));
+          assert.equal(prompt.includes('API runtimes provide the `post` tool'), false);
+          assert.equal(prompt.includes('use `ctx post --when` via shell for timers'), false);
         }
       }
     });
   }
+
+  it('documents adaptive soon batching without stale 30m hardcoding across root, worker, and discovery worker prompts', () => {
+    const rootPrompt = buildSystemPrompt({ actor: makeSlimmingActor('root'), model: 'test-model', env: {} });
+    const workerPrompt = buildSystemPrompt({ actor: makeSlimmingActor('worker'), model: 'test-model', env: {} });
+    const discoveryWorkerGuide = fs.readFileSync(
+      path.join(DEFAULT_BUNDLED_SKILLS_DIR, 'discovery', 'worker-guide.md'),
+      'utf8',
+    );
+    for (const [label, text] of [
+      ['root', rootPrompt],
+      ['worker', workerPrompt],
+      ['discovery-worker', discoveryWorkerGuide],
+    ] as const) {
+      assert.match(text, /adaptive batch: 2-16 msgs\/2-25m, 8\/15m prior; early wave-end/i, `${label} must describe adaptive soon bounds and early drain`);
+      assert.doesNotMatch(text, /8 messages or (?:within )?30m/i, `${label} must not hardcode 8 messages or 30m`);
+      assert.doesNotMatch(text, /keeps 30m batching/i, `${label} must not hardcode 30m wait batching`);
+    }
+    assert.ok(rootPrompt.includes('`soon` keeps adaptive batching without `--next`'));
+  });
 });
 
 describe('Cold-Read Audit Remediation + 120KB Continuity Cap', () => {

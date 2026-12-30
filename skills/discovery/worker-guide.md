@@ -23,7 +23,7 @@ When the obvious surface looks clean, shift lenses and question inherited assump
 
 ## 3. Outputs, Direct Filing & Return Timing (Essence Over Templates)
 
-Report via `ctx post --to parent [--read now|soon|next] --end --file -`. Honor `<ch:parent>`'s timing. Omitting `--read` inherits the delegation's `return_read`, default `soon` (batch wake at 8 messages or 30m). Pass `--read now` only when `<ch:parent>` requests immediate wakeup or on a hard blocker.
+Report via `ctx post --to parent [--read now|soon|next] --end --file -`. Honor `<ch:parent>`'s timing. Omitting `--read` inherits the delegation's `return_read`, default `soon` (adaptive batch: 2-16 msgs/2-25m, 8/15m prior; early wave-end drain). Pass `--read now` only when `<ch:parent>` requests immediate wakeup or on a hard blocker.
 
 Skip rigid bug-report forms and filler tables. Return **only** what firsthand evidence supports (issues, exploration prompts, both, or an empty return).
 - **What-Only Problem (file or return)**: State plainly **what actually happens**, **root cause or firsthand proof** (command/output, live trace, message ID, or `file:line`), and **why it matters** — zero prescribed fix. You may file directly via `ctx issue create --title 'TITLE' --status todo --assignee none --file -` (deduplicate with `ctx issue list --all --grep "<q>"` first; skip filing on Zero-Prior blind passes) and cite `[[Ixxxx]]`, or return it unfiled for `parent` to triage.

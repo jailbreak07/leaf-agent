@@ -26,10 +26,10 @@ Once the lens is set, grant **full autonomy** over direction, depth, and questio
 Check if `<workDir>/examples.md` or `<discovery-dir>/examples.md` exists on disk (`<discovery-dir>` = this folder). Use `--return-read soon` (default) for waves or `--return-read now` for foreground work (match `--read <soon|now>` in the brief). Windows: UTF-8 no-BOM `--file "body.txt"`, delete after.
 
 ```bash
-ctx delegate <cli|auto> --issue <Ixxxx> [--return-read soon|now] --name discovery-rN --file - <<'EOF'
+ctx delegate <cli|api|auto> --issue <Ixxxx> [--return-read soon|now] --name discovery-rN --file - <<'EOF'
 Run a problem-discovery pass (What & Why only — never pitch solutions or edit production code, data, or environments; write deliverable files only to your injected `Deliverables dir`, never inside a repo or worktree).
 Read first: (1) <discovery-dir>/worker-guide.md  [(2) <examples.md if present — omit if absent/Zero-Prior>]
-Report findings (and any `todo` issues filed directly) via `ctx post --to parent --read <now|soon> --end --file -`.
+Report findings and any `todo` issues filed via `ctx post --to parent --read <now|soon> --end --file -`.
 [Entry lens / starting surface — omit to leave open.]
 [Open-issue summary — or "Zero-Prior blind pass: skip issue history; return findings unfiled."]
 EOF
