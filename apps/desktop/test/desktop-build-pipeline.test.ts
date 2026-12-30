@@ -469,6 +469,8 @@ describe('Local 3-OS desktop packaging pipeline (--runner local)', () => {
       fs.mkdirSync(path.join(targetDir, 'release', 'bundle', 'nsis'), { recursive: true });
       fs.mkdirSync(path.join(targetDir, 'release', 'bundle', 'msi'), { recursive: true });
       fs.mkdirSync(path.join(targetDir, 'release', 'bundle', 'dmg'), { recursive: true });
+      fs.mkdirSync(path.join(targetDir, 'release', 'bundle', 'appimage', 'Leaf Agent.AppDir'), { recursive: true });
+      fs.mkdirSync(path.join(targetDir, 'release', 'bundle', 'tools'), { recursive: true });
       fs.mkdirSync(path.join(targetDir, 'release', 'bundle', 'macos', 'Leaf Agent.app', 'Contents', 'MacOS'), {
         recursive: true,
       });
@@ -478,6 +480,22 @@ describe('Local 3-OS desktop packaging pipeline (--runner local)', () => {
       fs.writeFileSync(path.join(targetDir, 'release', 'bundle', 'msi', 'Leaf Agent_0.1.0_x64.msi'), 'msi-bytes');
       fs.writeFileSync(path.join(targetDir, 'release', 'bundle', 'dmg', 'rw.12345.Leaf Agent.dmg'), 'temp-dmg-ignored');
       fs.writeFileSync(path.join(targetDir, 'release', 'bundle', 'dmg', 'Leaf Agent_0.1.0_aarch64.dmg'), 'final-dmg');
+      fs.writeFileSync(
+        path.join(targetDir, 'release', 'bundle', 'appimage', 'linuxdeploy-07333c6-x86_64.AppImage'),
+        'tauri-helper-ignored',
+      );
+      fs.writeFileSync(
+        path.join(targetDir, 'release', 'bundle', 'appimage', 'linuxdeploy-plugin-appimage.AppImage'),
+        'tauri-plugin-ignored',
+      );
+      fs.writeFileSync(
+        path.join(targetDir, 'release', 'bundle', 'appimage', 'Leaf Agent.AppDir', 'nested.AppImage'),
+        'appdir-ignored',
+      );
+      fs.writeFileSync(
+        path.join(targetDir, 'release', 'bundle', 'tools', 'AppRun-x86_64.AppImage'),
+        'tools-ignored',
+      );
       fs.writeFileSync(
         path.join(targetDir, 'release', 'bundle', 'macos', 'Leaf Agent.app', 'Contents', 'MacOS', 'leaf-desktop'),
         'mac-bin',

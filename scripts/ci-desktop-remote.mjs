@@ -404,7 +404,7 @@ function buildPackArtifactsLines(platformId) {
       ? `  find "$TARGET_DIR" -maxdepth 1 -type f -name "*-setup.exe" ! -name "rw.*.dmg" ! -name "._*" -exec cp -p {} ${remote.outDir}/ \\;`
       : platformId === 'macos'
         ? `  find "$TARGET_DIR" -path "*/bundle/dmg/*.dmg" -type f ! -name "rw.*.dmg" ! -name "._*" -exec cp -p {} ${remote.outDir}/ \\;`
-        : `  find "$TARGET_DIR" -path "*/bundle/*" -type f \\( -name "*.deb" -o -name "*.AppImage" \\) ! -name "rw.*.dmg" ! -name "._*" -exec cp -p {} ${remote.outDir}/ \\;`,
+        : `  find "$TARGET_DIR" -path "*/bundle/*" ! -path "*.AppDir/*" -type f \\( -name "*.deb" -o -name "*.AppImage" \\) ! -name "rw.*.dmg" ! -name "linuxdeploy*.AppImage" ! -name "AppRun*.AppImage" ! -name "._*" -exec cp -p {} ${remote.outDir}/ \\;`,
     `  find "$TARGET_DIR" -path "*/bundle/macos/*.app" -type d -prune -exec cp -Rp {} ${remote.outDir}/ \\; 2>/dev/null || true`,
     `  find ${remote.outDir} \\( -name "._*" -o -name ".DS_Store" \\) -type f -delete 2>/dev/null || true`,
     'fi',
@@ -1223,9 +1223,17 @@ export async function extractPlatformArtifactsAndManifest(archivePath, platformO
   const artifacts = [];
   for (const entry of entries) {
     const fullPath = path.join(platformOutDir, entry.name);
-    // Native archives can include stale bundles from a shared Cargo target directory.
+    // Native archives can include stale bundles or Tauri AppImage helper tools from Cargo target directories.
     if (platformId === 'windows' && !(entry.isFile() && entry.name.endsWith('-setup.exe'))) {
       fs.rmSync(fullPath, { recursive: true, force: true });
+      continue;
+    }
+    if (
+      platformId === 'linux' &&
+      entry.isFile() &&
+      /^(?:linuxdeploy|AppRun)(?:[-._].*)?\.AppImage$/i.test(entry.name)
+    ) {
+      fs.rmSync(fullPath, { force: true });
       continue;
     }
     if (entry.isDirectory()) {

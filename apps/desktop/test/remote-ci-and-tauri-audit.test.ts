@@ -73,6 +73,16 @@ describe('Desktop GitHub releases', () => {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, original(suffix)), suffix);
     }
+    // Simulate Tauri v2 downloading linuxdeploy helper AppImages under target/.../release/bundle/
+    fs.mkdirSync(path.join(root, 'linux', 'release', 'bundle', 'appimage'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'linux', 'release', 'bundle', 'appimage', 'linuxdeploy-07333c6-x86_64.AppImage'),
+      'helper-1',
+    );
+    fs.writeFileSync(
+      path.join(root, 'linux', 'release', 'bundle', 'appimage', 'linuxdeploy-plugin-appimage.AppImage'),
+      'helper-2',
+    );
     for (const platform of ['macos', 'windows', 'linux'] as const) {
       const res = spawnSync(process.execPath, [
         path.join(scripts, 'generate-release-manifest.mjs'), '--platform', platform,

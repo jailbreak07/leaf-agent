@@ -266,6 +266,7 @@ export function buildUbuntuContainerScript(platformId, opts, platformSpecs, tool
 
 const BUNDLE_FILE_EXT_RE = /\.(dmg|deb|AppImage|exe|msi)$/;
 const RW_DMG_RE = /^rw\..*\.dmg$/;
+const TAURI_BUNDLER_TOOL_APPIMAGE_RE = /^(?:linuxdeploy|AppRun)(?:[-._].*)?\.AppImage$/i;
 
 /**
  * Removes stale installer bundle directories under `<targetDir>` before `cargo tauri build`
@@ -328,6 +329,9 @@ export function collectNativeBundleArtifacts(targetDir) {
           appDirs.push(fullPath);
           continue;
         }
+        if (inBundle && (entry.name.endsWith('.AppDir') || entry.name === 'tools')) {
+          continue;
+        }
         walk(fullPath, [...ancestors, entry.name]);
       } else if (entry.isFile()) {
         if (
@@ -335,7 +339,8 @@ export function collectNativeBundleArtifacts(targetDir) {
           !entry.name.startsWith('._') &&
           entry.name !== '.DS_Store' &&
           BUNDLE_FILE_EXT_RE.test(entry.name) &&
-          !RW_DMG_RE.test(entry.name)
+          !RW_DMG_RE.test(entry.name) &&
+          !TAURI_BUNDLER_TOOL_APPIMAGE_RE.test(entry.name)
         ) {
           files.push(fullPath);
         }
@@ -405,7 +410,7 @@ export function buildLocalPackArtifactsScript(platformId, targetDirExpr, archive
     'trap \'rm -rf "$PACK_STAGE"\' EXIT',
     `TARGET_DIR=${JSON.stringify(targetDirExpr)}`,
     'if [ -d "$TARGET_DIR" ]; then',
-    '  find "$TARGET_DIR" -path "*/bundle/*" -type f \\( -name "*.dmg" -o -name "*.deb" -o -name "*.AppImage" -o -name "*.exe" -o -name "*.msi" \\) ! -name "rw.*.dmg" ! -name "._*" ! -name ".DS_Store" -exec cp -p {} "$PACK_STAGE/" \\; 2>/dev/null || true',
+    '  find "$TARGET_DIR" -path "*/bundle/*" ! -path "*.AppDir/*" -type f \\( -name "*.dmg" -o -name "*.deb" -o -name "*.AppImage" -o -name "*.exe" -o -name "*.msi" \\) ! -name "rw.*.dmg" ! -name "linuxdeploy*.AppImage" ! -name "AppRun*.AppImage" ! -name "._*" ! -name ".DS_Store" -exec cp -p {} "$PACK_STAGE/" \\; 2>/dev/null || true',
     '  find "$TARGET_DIR" -path "*/bundle/macos/*.app" -type d -prune -exec cp -Rp {} "$PACK_STAGE/" \\; 2>/dev/null || true',
     '  find "$PACK_STAGE" \\( -name "._*" -o -name ".DS_Store" \\) -type f -delete 2>/dev/null || true',
     'fi',
