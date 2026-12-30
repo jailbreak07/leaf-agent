@@ -270,3 +270,69 @@ test('leaf export --include-attachments and leaf import round-trip API-turn imag
   assert.deepEqual(fs.readFileSync(path.join(target, 'uploads', 'images', `${actualSha}.bin`)), pngBytes);
   assert.equal(fs.readFileSync(path.join(target, 'uploads', 'files', 'upload-1.bin'), 'utf8'), fileText);
 });
+
+test('leaf export --markdown redacts credentials, excludes timers, includes issue discussions, and emits ctx show anchors that resolve rc=0', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-md-export-cli-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stateDb = path.join(dir, 'state.db');
+  const stripeKey = ['sk', 'live', '1234567890abcdef12345678'].join('_');
+  const githubKey = ['ghp', '1234567890abcdefghij'].join('_');
+  const awsKey = ['AK', 'IAIOSFODNN7EXAMPLE'].join('');
+
+  const db = openKernelDb(stateDb);
+  db.raw.prepare("INSERT INTO actors(id,kind,name,work_dir,updated_at) VALUES ('root','root','root',?,1)").run(dir);
+  db.raw.prepare("INSERT INTO issues(id,num,title,body,status,created_at,updated_at) VALUES ('I1',1,?,?,'doing',100,100)")
+    .run(`Rotate ${stripeKey}`, `Issue body with ${awsKey}`);
+  const insInbox = db.raw.prepare(
+    `INSERT INTO inbox(target_actor_id,sender_id,kind,ref_id,payload,deliver_at,created_at) VALUES (?,?,?,?,?,?,?)`,
+  );
+  insInbox.run('root', 'user', 'user_message', null, JSON.stringify({ text: `Main prompt ${stripeKey}` }), 10, 10);
+  insInbox.run('root', 'root', 'timer', null, JSON.stringify({ text: 'internal-timer-entry' }), 15, 15);
+  insInbox.run('user', 'root', 'message', null, JSON.stringify({ text: 'Main reply ok' }), 20, 20);
+  insInbox.run('user', 'root', 'issue.request', 'I1', JSON.stringify({ text: `Approve rotation for ${githubKey}?` }), 30, 30);
+  insInbox.run('root', 'user', 'issue_say', 'I1', JSON.stringify({ text: 'Approved in thread.' }), 40, 40);
+  insInbox.run('user', 'root', 'issue.comment', 'I1', JSON.stringify({ text: `Comment note ${awsKey}` }), 50, 50);
+  db.close();
+
+  const leafCli = path.resolve(import.meta.dirname, '../bin/leaf.mjs');
+  const ctxCli = path.resolve(import.meta.dirname, '../bin/ctx.mjs');
+  const env = {
+    PATH: process.env.PATH || '/usr/bin:/bin',
+    HOME: dir,
+    TMPDIR: dir,
+    LEAF_STATE_DB: stateDb,
+    LEAF_DATA_DIR: dir,
+    LEAF_ACTOR_ID: 'root',
+  };
+
+  const jsonExport = spawnSync(process.execPath, [leafCli, 'export', '--state-db', stateDb], { encoding: 'utf8', env });
+  assert.equal(jsonExport.status, 0, jsonExport.stderr);
+  for (const secret of [stripeKey, githubKey, awsKey]) {
+    assert.equal(jsonExport.stdout.includes(secret), false, `JSON export leaked ${secret}`);
+  }
+
+  const fullMd = spawnSync(process.execPath, [leafCli, 'export', '--markdown', '--state-db', stateDb], { encoding: 'utf8', env });
+  assert.equal(fullMd.status, 0, fullMd.stderr);
+  const issueMd = spawnSync(process.execPath, [leafCli, 'export', '--markdown', '--issue', 'I1', '--state-db', stateDb], { encoding: 'utf8', env });
+  assert.equal(issueMd.status, 0, issueMd.stderr);
+
+  assert.doesNotMatch(fullMd.stdout, /internal-timer-entry/);
+  assert.match(fullMd.stdout, /Main prompt \[REDACTED\]/);
+  assert.match(fullMd.stdout, /Approve rotation for \[REDACTED\]\?/);
+  assert.match(fullMd.stdout, /Comment note \[REDACTED\]/);
+  assert.match(issueMd.stdout, /Approve rotation for \[REDACTED\]\?/);
+  assert.match(issueMd.stdout, /Approved in thread\./);
+  assert.match(issueMd.stdout, /Comment note \[REDACTED\]/);
+
+  for (const [label, output] of [['full', fullMd.stdout], ['issue', issueMd.stdout]] as const) {
+    for (const secret of [stripeKey, githubKey, awsKey]) {
+      assert.equal(output.includes(secret), false, `${label} markdown export leaked ${secret}`);
+    }
+    const anchors = [...output.matchAll(/\[(inbox:[^\]]+)\]/g)].map(m => m[1]!);
+    assert.ok(anchors.length >= 3, `${label} markdown export should emit ctx show anchors`);
+    for (const anchorId of anchors) {
+      const shown = spawnSync(process.execPath, [ctxCli, 'show', anchorId], { encoding: 'utf8', env });
+      assert.equal(shown.status, 0, `ctx show ${anchorId} failed (${label}): ${shown.stderr}`);
+    }
+  }
+});
