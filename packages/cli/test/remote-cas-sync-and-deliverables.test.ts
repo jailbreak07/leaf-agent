@@ -254,7 +254,7 @@ describe('remote-cas default executeRemoteTurn + DB dispatch + Gateway cancelTur
       { runtimePolicy: { nodeDispatch: { mode: 'active', fallbackDelayMs: 100 } } }, { actorId: 'root' },
     );
     const db = openKernelDb(paths.dbPath);
-    const kernel = new KernelServer(db, { ...paths, groupCommitMs: 1 });
+    const kernel = new KernelServer(db, { ...paths, groupCommitMs: 1, env, authToken: null });
     await kernel.start();
     const logs: Record<string, unknown>[] = [];
     const gateway = new GatewayServer({
@@ -263,7 +263,7 @@ describe('remote-cas default executeRemoteTurn + DB dispatch + Gateway cancelTur
       nodeTurnDispatcher: { tickMs: 25, syncPollMs: 20, log: entry => logs.push(entry) },
     });
     const addr = await gateway.start();
-    const client = new BoundaryClient(paths.socketPath);
+    const client = new BoundaryClient(paths.socketPath, { env, authToken: null });
     await client.connect();
     let local: RunningNodeDaemon | undefined;
     let peer: RunningNodeDaemon | undefined;
@@ -601,6 +601,8 @@ describe('remote-cas default executeRemoteTurn + DB dispatch + Gateway cancelTur
       groupCommitMs: 1,
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
+      env: {},
+      authToken: null,
     });
     await kernel.start();
 
@@ -622,7 +624,7 @@ describe('remote-cas default executeRemoteTurn + DB dispatch + Gateway cancelTur
     });
     const addr = await gateway.start();
     const wsUrl = `ws://127.0.0.1:${addr.port}/ws/node`;
-    const adminClient = new BoundaryClient(socketPath);
+    const adminClient = new BoundaryClient(socketPath, { env: {}, authToken: null });
     await adminClient.connect();
 
     // Seed input CAS blobs in Control Plane CAS store (`tracesDir`)
@@ -1014,6 +1016,8 @@ describe('remote-cas default executeRemoteTurn + DB dispatch + Gateway cancelTur
       groupCommitMs: 1,
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
+      env: {},
+      authToken: null,
     });
     await kernel.start();
 
@@ -1033,7 +1037,7 @@ describe('remote-cas default executeRemoteTurn + DB dispatch + Gateway cancelTur
     });
     const addr = await gateway.start();
     const wsUrl = `ws://127.0.0.1:${addr.port}/ws/node`;
-    const adminClient = new BoundaryClient(socketPath);
+    const adminClient = new BoundaryClient(socketPath, { env: {}, authToken: null });
     await adminClient.connect();
 
     const startedByActor = new Map<string, ReturnType<typeof createDeferred<string>>>();
@@ -1067,12 +1071,14 @@ describe('remote-cas default executeRemoteTurn + DB dispatch + Gateway cancelTur
       }),
     ]);
 
+    const workerWorkDir = path.join(dir, 'work');
+    fs.mkdirSync(workerWorkDir, { recursive: true });
     let daemon: RunningNodeDaemon | null = null;
     try {
       for (const id of ['w-http-int', 'w-http-stop', 'w-kernel-int']) {
         await adminClient.request({
           op: 'actor.upsert',
-          actor: { id, kind: 'worker', name: id, status: 'idle', model: 'codex-cli/gpt-5', workDir: dir },
+          actor: { id, kind: 'worker', name: id, status: 'idle', model: 'codex-cli/gpt-5', workDir: workerWorkDir },
         });
       }
 
@@ -1311,6 +1317,8 @@ async function setupGatewayAndNode(opts: {
     groupCommitMs: 1,
     walCheckpointIntervalMs: 0,
     idleSweepIntervalMs: 0,
+    env,
+    authToken: null,
   });
   await kernel.start();
   const gateway = new GatewayServer({
@@ -1330,7 +1338,7 @@ async function setupGatewayAndNode(opts: {
     },
   });
   const addr = await gateway.start();
-  const client = new BoundaryClient(paths.socketPath);
+  const client = new BoundaryClient(paths.socketPath, { env, authToken: null });
   await client.connect();
 
   await client.request({ op: 'actor.upsert', actor: { id: 'root', kind: 'root', name: 'Master', status: 'idle', workDir: dir } });
@@ -3069,6 +3077,8 @@ describe('remote-cas deliverables/<issueId>/ E2E', () => {
       groupCommitMs: 1,
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
+      env: {},
+      authToken: null,
     });
     await kernel.start();
 
@@ -3088,7 +3098,7 @@ describe('remote-cas deliverables/<issueId>/ E2E', () => {
       env: {},
     });
     const addr = await gateway.start();
-    const admin = new BoundaryClient(socketPath);
+    const admin = new BoundaryClient(socketPath, { env: {}, authToken: null });
     await admin.connect();
 
     const observed: Array<{ cwd?: string; deliverablesDir?: string; envDir?: string; prompt: string }> = [];
@@ -3284,6 +3294,8 @@ describe('remote-cas deliverables/<issueId>/ E2E', () => {
       groupCommitMs: 1,
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
+      env: {},
+      authToken: null,
     });
     await kernel.start();
 
@@ -3303,7 +3315,7 @@ describe('remote-cas deliverables/<issueId>/ E2E', () => {
       env: {},
     });
     const addr = await gateway.start();
-    const admin = new BoundaryClient(socketPath);
+    const admin = new BoundaryClient(socketPath, { env: {}, authToken: null });
     await admin.connect();
 
     const designMd = Buffer.from('# Design Review\n\nClean separation of code and deliverables.\n', 'utf8');

@@ -16,6 +16,7 @@ import {
 } from '../src/runner-daemon.ts';
 import { validateAnthropicMessages } from '../../../test/conformance/shadow-replay-helper.ts';
 import { waitForCondition as waitFor } from './helpers/async.ts';
+import { cleanCtxTestEnv } from './helpers/clean-ctx-env.ts';
 import { makeTmpDir } from './helpers/tmp.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -160,6 +161,7 @@ describe('Runner daemon held-actor filtering, zero-retry HTTP 400 circuit breake
     fs.mkdirSync(tracesDir, { recursive: true });
     fs.mkdirSync(wtRoot, { recursive: true });
 
+    const cleanEnv = cleanCtxTestEnv({ HOME: dir });
     const db = openKernelDb(dbPath);
     const server = new KernelServer(db, {
       socketPath: sock,
@@ -167,6 +169,8 @@ describe('Runner daemon held-actor filtering, zero-retry HTTP 400 circuit breake
       groupCommitMs: 1,
       idleSweepIntervalMs: 0,
       logStream: { write: () => {} },
+      env: cleanEnv,
+      authToken: null,
     });
     await server.start();
 
@@ -230,7 +234,7 @@ describe('Runner daemon held-actor filtering, zero-retry HTTP 400 circuit breake
     const port = (mockMagpie.address() as net.AddressInfo).port;
     const baseUrl = `http://127.0.0.1:${port}/v1`;
 
-    const client = new KernelClient(sock);
+    const client = new KernelClient(sock, { env: cleanEnv, authToken: null });
     await client.connect();
 
     const events: Array<Record<string, unknown>> = [];
@@ -251,7 +255,7 @@ describe('Runner daemon held-actor filtering, zero-retry HTTP 400 circuit breake
         const child = spawn(process.execPath, [RUNNER_DAEMON_SCRIPT], {
           env: {
             PATH: process.env.PATH,
-            HOME: process.env.HOME,
+            HOME: dir,
             TMPDIR: process.env.TMPDIR,
             ...(resolvedPiAiPath
               ? { LEAF_PI_AI_PATH: resolvedPiAiPath }

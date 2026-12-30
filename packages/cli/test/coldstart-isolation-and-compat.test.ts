@@ -635,6 +635,7 @@ describe('Desktop cold-start, --data-dir isolation, LAN defaults, and legacy pro
     }
 
     const db = openKernelDb(dbPath);
+    const kernelEnv = cleanCtxTestEnv();
     const server = new KernelServer(db, {
       socketPath: sockPath,
       tracesDir,
@@ -642,9 +643,10 @@ describe('Desktop cold-start, --data-dir isolation, LAN defaults, and legacy pro
       idleSweepIntervalMs: 0,
       walCheckpointIntervalMs: 0,
       casGcIntervalMs: 0,
+      env: kernelEnv,
     });
     await server.start();
-    const client = new KernelClient(sockPath);
+    const client = new KernelClient(sockPath, { env: kernelEnv });
     await client.connect();
 
     const envFor = (actorId = 'agent1'): NodeJS.ProcessEnv =>

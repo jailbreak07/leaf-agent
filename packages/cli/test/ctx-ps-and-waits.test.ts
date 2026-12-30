@@ -530,13 +530,13 @@ describe('ctx ps pipeline, held-worker visibility, resume guard, and ctx wait po
       )
       .run(dir, now, missingDir, now - 10_000);
 
-    const kernel = new KernelServer(db, { socketPath, idleSweepIntervalMs: 0 });
     const env = cleanCtxTestEnv({
       LEAF_STATE_DB: dbPath,
       LEAF_TRACES_DIR: tracesDir,
       LEAF_KERNEL_SOCK: socketPath,
       LEAF_ACTOR_ID: 'agent1',
     });
+    const kernel = new KernelServer(db, { socketPath, idleSweepIntervalMs: 0, env });
 
     try {
       await kernel.start();

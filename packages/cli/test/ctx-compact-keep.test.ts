@@ -17,18 +17,16 @@ describe('CLI: ctx compact --keep / --keep-ids manifest compaction', () => {
     fs.mkdirSync(tracesDir, { recursive: true });
 
     const db = openKernelDb(dbPath);
-    const server = new KernelServer(db, { socketPath: sockPath, tracesDir, groupCommitMs: 2 });
-    await server.start();
-    const kClient = new KernelClient(sockPath);
-    await kClient.connect();
-
-    const env: NodeJS.ProcessEnv = {
-      ...cleanCtxTestEnv(),
+    const env: NodeJS.ProcessEnv = cleanCtxTestEnv({
       LEAF_KERNEL_SOCK: sockPath,
       LEAF_STATE_DB: dbPath,
       LEAF_TRACES_DIR: tracesDir,
       LEAF_ACTOR_ID: 'proj-keep-cli',
-    };
+    });
+    const server = new KernelServer(db, { socketPath: sockPath, tracesDir, groupCommitMs: 2, env });
+    await server.start();
+    const kClient = new KernelClient(sockPath, { env });
+    await kClient.connect();
 
     try {
       await kClient.request({

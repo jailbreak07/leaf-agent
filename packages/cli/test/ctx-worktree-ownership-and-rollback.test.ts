@@ -26,18 +26,14 @@ async function startLocalKernel(opts: {
   socketPath: string;
   commandWorktreeRoot: string;
 }): Promise<KernelRuntime> {
-  const prevSandboxMode = process.env.LEAF_SANDBOX_MODE;
-  process.env.LEAF_SANDBOX_MODE = 'local';
-  try {
-    return await startKernel({
+  return await startKernel(
+    {
       ...opts,
       groupCommitMs: 1,
       idleSweepIntervalMs: 0,
-    });
-  } finally {
-    if (prevSandboxMode === undefined) delete process.env.LEAF_SANDBOX_MODE;
-    else process.env.LEAF_SANDBOX_MODE = prevSandboxMode;
-  }
+    },
+    cleanCtxTestEnv({ LEAF_SANDBOX_MODE: 'local' }),
+  );
 }
 
 interface WorktreeKernelFixture {
@@ -313,7 +309,7 @@ describe('worktree rollback preserves non-managed branches and cleans orphan wor
       socketPath: path.join(tmpDir, 'kernel.sock'),
       actorId: 'root',
       cwd: repoDir,
-      rawEnv: { ...process.env, LEAF_WORKTREE_BASE_DIR: worktreesDir },
+      rawEnv: cleanCtxTestEnv({ LEAF_WORKTREE_BASE_DIR: worktreesDir }),
     };
     return {
       tmpDir,
@@ -638,18 +634,17 @@ describe('GitWorktreeDriver wiring and full cmdPost flags', () => {
     const socketPath = path.join(tmpDir, 'kernel.sock');
     await fsp.mkdir(tracesDir, { recursive: true });
 
-    const prevSandboxMode = process.env.LEAF_SANDBOX_MODE;
-    process.env.LEAF_SANDBOX_MODE = 'local';
-    const kernel = await startKernel({
-      stateDbPath,
-      tracesDir,
-      socketPath,
-      groupCommitMs: 1,
-      idleSweepIntervalMs: 0,
-      commandWorktreeRoot: tmpDir,
-    });
-    if (prevSandboxMode === undefined) delete process.env.LEAF_SANDBOX_MODE;
-    else process.env.LEAF_SANDBOX_MODE = prevSandboxMode;
+    const kernel = await startKernel(
+      {
+        stateDbPath,
+        tracesDir,
+        socketPath,
+        groupCommitMs: 1,
+        idleSweepIntervalMs: 0,
+        commandWorktreeRoot: tmpDir,
+      },
+      cleanCtxTestEnv({ LEAF_SANDBOX_MODE: 'local' }),
+    );
 
     const env: Record<string, string> = {
       LEAF_KERNEL_SOCK: socketPath,

@@ -199,12 +199,15 @@ describe('Runner daemon backoff, failure logging, worktree/env, and execd hook r
     fs.mkdirSync(tracesDir, { recursive: true });
     fs.mkdirSync(wtRoot, { recursive: true });
 
+    const baseEnv = cleanCtxTestEnv({ HOME: dir });
     const db = openKernelDb(dbPath);
     const server = new KernelServer(db, {
       socketPath: sock,
       tracesDir,
       groupCommitMs: 1,
       idleSweepIntervalMs: 0,
+      env: baseEnv,
+      authToken: null,
     });
     await server.start();
 
@@ -246,11 +249,10 @@ describe('Runner daemon backoff, failure logging, worktree/env, and execd hook r
     await new Promise<void>((resolve) => llmServer.listen(0, '127.0.0.1', resolve));
     const llmPort = (llmServer.address() as net.AddressInfo).port;
 
-    const client = new KernelClient(sock);
+    const client = new KernelClient(sock, { env: baseEnv, authToken: null });
     await client.connect();
 
     const events: Array<Record<string, unknown>> = [];
-    const baseEnv = cleanCtxTestEnv();
     let resolvedPiAiPath = baseEnv.LEAF_PI_AI_PATH?.trim() || undefined;
     if (!resolvedPiAiPath) {
       try {
@@ -485,9 +487,10 @@ export async function loadApi() {
     const dbPath = path.join(dir, 'state.db');
     const db = openKernelDb(dbPath);
     const socketPath = path.join(dir, 'kernel.sock');
-    const kernel = new KernelServer(db, { socketPath });
+    const cleanEnv = cleanCtxTestEnv({ HOME: dir });
+    const kernel = new KernelServer(db, { socketPath, env: cleanEnv, authToken: null });
     await kernel.start();
-    const client = new KernelClient(socketPath);
+    const client = new KernelClient(socketPath, { env: cleanEnv, authToken: null });
     await client.connect();
     const store = new ReadOnlyLocalStore({ dbPath, tracesDir: path.join(dir, 'traces') });
     t.after(async () => {
@@ -586,16 +589,19 @@ export async function loadApi() {
     const policyFilePath = path.join(dir, 'policy.json');
     fs.mkdirSync(tracesDir, { recursive: true });
 
+    const cleanEnv = cleanCtxTestEnv({ HOME: dir });
     const db = openKernelDb(dbPath);
     const server = new KernelServer(db, {
       socketPath,
       tracesDir,
       groupCommitMs: 1,
       idleSweepIntervalMs: 0,
+      env: cleanEnv,
+      authToken: null,
     });
     await server.start();
 
-    const client = new KernelClient(socketPath);
+    const client = new KernelClient(socketPath, { env: cleanEnv, authToken: null });
     await client.connect();
 
     new PolicyStore({ policyFilePath, env: {} }).update(

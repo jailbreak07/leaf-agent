@@ -62,11 +62,12 @@ describe('ctx search CLI domain contracts', () => {
   }
 
   it('registers search in ctx --help and prints dedicated ctx search --help', async () => {
-    const mainHelp = await runCtxMain(['--help']);
+    const cleanHelpEnv = cleanCtxTestEnv();
+    const mainHelp = await runCtxMain(['--help'], { env: cleanHelpEnv });
     assert.equal(mainHelp.exitCode, 0);
     assert.ok(mainHelp.stdout.includes('search <query>'), 'ctx --help must mention search');
 
-    const cmdHelp = await runCtxMain(['search', '--help']);
+    const cmdHelp = await runCtxMain(['search', '--help'], { env: cleanHelpEnv });
     assert.equal(cmdHelp.exitCode, 0);
     assert.ok(cmdHelp.stdout.includes('ctx search <query>'));
     assert.ok(cmdHelp.stdout.includes('--scope'));

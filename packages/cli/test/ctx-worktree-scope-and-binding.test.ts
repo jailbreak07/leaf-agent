@@ -57,18 +57,17 @@ async function createScopeKernelFixture(opts: {
     commitMessage: opts.commitMessage ?? 'init',
   });
 
-  const prevSandboxMode = process.env.LEAF_SANDBOX_MODE;
-  process.env.LEAF_SANDBOX_MODE = 'local';
-  const kernel = await startKernel({
-    stateDbPath,
-    tracesDir,
-    socketPath,
-    groupCommitMs: 1,
-    idleSweepIntervalMs: 0,
-    commandWorktreeRoot: repoDir,
-  });
-  if (prevSandboxMode === undefined) delete process.env.LEAF_SANDBOX_MODE;
-  else process.env.LEAF_SANDBOX_MODE = prevSandboxMode;
+  const kernel = await startKernel(
+    {
+      stateDbPath,
+      tracesDir,
+      socketPath,
+      groupCommitMs: 1,
+      idleSweepIntervalMs: 0,
+      commandWorktreeRoot: repoDir,
+    },
+    cleanCtxTestEnv({ LEAF_SANDBOX_MODE: 'local' }),
+  );
 
   const now = Date.now();
   kernel.db.raw
@@ -290,18 +289,17 @@ describe('Wave D4-1: Authoritative workspace_json and 3-axis worker observabilit
     await fsp.mkdir(worktreesDir, { recursive: true });
     await initObsGitRepo(repoDir);
 
-    const prevSandboxMode = process.env.LEAF_SANDBOX_MODE;
-    process.env.LEAF_SANDBOX_MODE = 'local';
-    const kernel = await startKernel({
-      stateDbPath,
-      tracesDir,
-      socketPath,
-      groupCommitMs: 1,
-      idleSweepIntervalMs: 0,
-      commandWorktreeRoot: repoDir,
-    });
-    if (prevSandboxMode === undefined) delete process.env.LEAF_SANDBOX_MODE;
-    else process.env.LEAF_SANDBOX_MODE = prevSandboxMode;
+    const kernel = await startKernel(
+      {
+        stateDbPath,
+        tracesDir,
+        socketPath,
+        groupCommitMs: 1,
+        idleSweepIntervalMs: 0,
+        commandWorktreeRoot: repoDir,
+      },
+      cleanCtxTestEnv({ LEAF_SANDBOX_MODE: 'local' }),
+    );
 
     const env: Record<string, string> = {
       LEAF_KERNEL_SOCK: socketPath,
@@ -429,18 +427,17 @@ describe('Wave D4-1: Authoritative workspace_json and 3-axis worker observabilit
     await fsp.mkdir(worktreesDir, { recursive: true });
     await initObsGitRepo(repoDir);
 
-    const prevSandboxMode = process.env.LEAF_SANDBOX_MODE;
-    process.env.LEAF_SANDBOX_MODE = 'local';
-    const kernel = await startKernel({
-      stateDbPath,
-      tracesDir,
-      socketPath,
-      groupCommitMs: 1,
-      idleSweepIntervalMs: 0,
-      commandWorktreeRoot: repoDir,
-    });
-    if (prevSandboxMode === undefined) delete process.env.LEAF_SANDBOX_MODE;
-    else process.env.LEAF_SANDBOX_MODE = prevSandboxMode;
+    const kernel = await startKernel(
+      {
+        stateDbPath,
+        tracesDir,
+        socketPath,
+        groupCommitMs: 1,
+        idleSweepIntervalMs: 0,
+        commandWorktreeRoot: repoDir,
+      },
+      cleanCtxTestEnv({ LEAF_SANDBOX_MODE: 'local' }),
+    );
 
     const env: Record<string, string> = {
       LEAF_KERNEL_SOCK: socketPath,
@@ -639,18 +636,17 @@ describe('Wave D4-1: Authoritative workspace_json and 3-axis worker observabilit
     await git(wtMergeDir, ['add', 'src/feature.ts']);
     await git(wtMergeDir, ['commit', '-q', '-m', 'worktree feature commit']);
 
-    const prevSandboxMode = process.env.LEAF_SANDBOX_MODE;
-    process.env.LEAF_SANDBOX_MODE = 'local';
-    const kernel = await startKernel({
-      stateDbPath,
-      tracesDir,
-      socketPath,
-      groupCommitMs: 1,
-      idleSweepIntervalMs: 0,
-      commandWorktreeRoot: repoDir,
-    });
-    if (prevSandboxMode === undefined) delete process.env.LEAF_SANDBOX_MODE;
-    else process.env.LEAF_SANDBOX_MODE = prevSandboxMode;
+    const kernel = await startKernel(
+      {
+        stateDbPath,
+        tracesDir,
+        socketPath,
+        groupCommitMs: 1,
+        idleSweepIntervalMs: 0,
+        commandWorktreeRoot: repoDir,
+      },
+      cleanCtxTestEnv({ LEAF_SANDBOX_MODE: 'local' }),
+    );
 
     const now = Date.now();
     kernel.db.raw
@@ -738,18 +734,17 @@ describe('Wave D4-1: Authoritative workspace_json and 3-axis worker observabilit
     await fsp.mkdir(otherDir, { recursive: true });
     await fsp.mkdir(tracesDir, { recursive: true });
 
-    const prevSandboxMode = process.env.LEAF_SANDBOX_MODE;
-    process.env.LEAF_SANDBOX_MODE = 'local';
-    const kernel = await startKernel({
-      stateDbPath,
-      tracesDir,
-      socketPath,
-      groupCommitMs: 1,
-      idleSweepIntervalMs: 0,
-      commandWorktreeRoot: repoDir,
-    });
-    if (prevSandboxMode === undefined) delete process.env.LEAF_SANDBOX_MODE;
-    else process.env.LEAF_SANDBOX_MODE = prevSandboxMode;
+    const kernel = await startKernel(
+      {
+        stateDbPath,
+        tracesDir,
+        socketPath,
+        groupCommitMs: 1,
+        idleSweepIntervalMs: 0,
+        commandWorktreeRoot: repoDir,
+      },
+      cleanCtxTestEnv({ LEAF_SANDBOX_MODE: 'local' }),
+    );
 
     const env: Record<string, string> = {
       LEAF_KERNEL_SOCK: socketPath,

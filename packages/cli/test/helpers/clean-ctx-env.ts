@@ -1,10 +1,40 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { scrubLiveLeafEnv } from '../../../platform/src/index.ts';
 
+let sharedIsolatedTestHome: string | null = null;
+
+function getSharedIsolatedTestHome(): string {
+  if (sharedIsolatedTestHome && fs.existsSync(sharedIsolatedTestHome)) {
+    return sharedIsolatedTestHome;
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-h-'));
+  sharedIsolatedTestHome = dir;
+  process.once('exit', () => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // best-effort cleanup
+    }
+  });
+  return dir;
+}
+
+const AMBIENT_USER_DIR_ENV_KEYS = [
+  'XDG_DATA_HOME',
+  'XDG_CONFIG_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_STATE_HOME',
+  'XDG_RUNTIME_DIR',
+  'LOCALAPPDATA',
+  'APPDATA',
+] as const;
+
 /**
  * Build an isolated environment for `ctx` CLI tests by stripping all inherited
- * production Leaf runtime variables via `@leaf/platform` before applying explicit test overrides.
+ * production Leaf runtime variables via `@leaf/platform`, scrubbing ambient XDG
+ * paths, and isolating `HOME`/`USERPROFILE` before applying explicit test overrides.
  */
 export function cleanCtxTestEnv(
   overrides?: NodeJS.ProcessEnv,
@@ -22,7 +52,27 @@ export function cleanCtxTestEnv(
     ],
     ['MAGPIE_', 'PI_PLUS_', 'FEISHU_'],
   );
-  return overrides ? { ...env, ...overrides } : env;
+  for (const key of AMBIENT_USER_DIR_ENV_KEYS) {
+    delete env[key];
+  }
+  const hasHomeOverride = overrides !== undefined && Object.prototype.hasOwnProperty.call(overrides, 'HOME');
+  const hasUserProfileOverride =
+    overrides !== undefined && Object.prototype.hasOwnProperty.call(overrides, 'USERPROFILE');
+  if (!hasHomeOverride || !hasUserProfileOverride) {
+    const isolatedHome =
+      hasHomeOverride && typeof overrides?.HOME === 'string' && overrides.HOME.length > 0
+        ? overrides.HOME
+        : getSharedIsolatedTestHome();
+    if (!hasHomeOverride) env.HOME = isolatedHome;
+    if (!hasUserProfileOverride) env.USERPROFILE = isolatedHome;
+  }
+  if (!overrides) return env;
+  const merged: NodeJS.ProcessEnv = { ...env };
+  for (const [k, v] of Object.entries(overrides)) {
+    if (v === undefined) delete merged[k];
+    else merged[k] = v;
+  }
+  return merged;
 }
 
 export function makeIsolatedHomeEnv(

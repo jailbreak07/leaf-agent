@@ -19,6 +19,7 @@ import {
   type RunnerLifecycleState,
 } from '../src/runner-slot-manager.ts';
 import { waitFor } from './helpers/async.ts';
+import { cleanCtxTestEnv } from './helpers/clean-ctx-env.ts';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -64,6 +65,7 @@ async function createKernelFixture(prefix: string): Promise<{
   dbPath: string;
   tracesDir: string;
   socketPath: string;
+  env: NodeJS.ProcessEnv;
   kernel: RunningKernel;
   client: KernelClient;
   cleanup: () => Promise<void>;
@@ -71,6 +73,7 @@ async function createKernelFixture(prefix: string): Promise<{
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const dbPath = path.join(dir, 'state.db');
   const tracesDir = path.join(dir, 'traces');
+  const env = cleanCtxTestEnv({ HOME: dir });
   let kernel: RunningKernel | undefined;
   let client: KernelClient | undefined;
   const cleanup = async () => {
@@ -79,18 +82,21 @@ async function createKernelFixture(prefix: string): Promise<{
     fs.rmSync(dir, { recursive: true, force: true });
   };
   try {
-    kernel = await startKernel({
-      stateDbPath: dbPath,
-      tracesDir,
-      socketPath: path.join(dir, 'kernel.sock'),
-      idleSweepIntervalMs: 0,
-      groupCommitMs: 2,
-    });
+    kernel = await startKernel(
+      {
+        stateDbPath: dbPath,
+        tracesDir,
+        socketPath: path.join(dir, 'kernel.sock'),
+        idleSweepIntervalMs: 0,
+        groupCommitMs: 2,
+      },
+      env,
+    );
     // Long temporary paths can force the kernel to bind a shorter endpoint.
     const { socketPath } = kernel.config;
-    client = new KernelClient(socketPath);
+    client = new KernelClient(socketPath, { env, authToken: null });
     await client.connect();
-    return { dir, dbPath, tracesDir, socketPath, kernel, client, cleanup };
+    return { dir, dbPath, tracesDir, socketPath, env, kernel, client, cleanup };
   } catch (error) {
     await cleanup();
     throw error;
@@ -312,6 +318,7 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
         runnerId: 'runner-8way',
+        env: fx.env,
         mode: 'local',
         pollMs: 15,
         autoDispatch: true,
@@ -390,6 +397,7 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
         runnerId: 'runner-chaos',
+        env: fx.env,
         mode: 'local',
         pollMs: 15,
         autoDispatch: true,
@@ -478,6 +486,7 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
         runnerId: 'runner-phase1',
+        env: fx.env,
         mode: 'local',
         pollMs: 15,
         autoDispatch: true,
@@ -543,15 +552,19 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
     });
     const dbPath = path.join(dir, 'state.db');
     const tracesDir = path.join(dir, 'traces');
-    const start = () => startKernel({
-      stateDbPath: dbPath, tracesDir, socketPath: path.join(dir, 'kernel.sock'),
-      idleSweepIntervalMs: 0, groupCommitMs: 1,
-    });
+    const cleanEnv = cleanCtxTestEnv({ HOME: dir });
+    const start = () => startKernel(
+      {
+        stateDbPath: dbPath, tracesDir, socketPath: path.join(dir, 'kernel.sock'),
+        idleSweepIntervalMs: 0, groupCommitMs: 1,
+      },
+      cleanEnv,
+    );
     const actorId = 'slow-cleanup';
     let seq = 0;
     for (let round = 1; round <= 3; round++) {
       const kernel = await start();
-      const admin = new KernelClient(kernel.config.socketPath);
+      const admin = new KernelClient(kernel.config.socketPath, { env: cleanEnv, authToken: null });
       const started = deferred();
       const cleanup = deferred();
       const finished = deferred();
@@ -564,7 +577,7 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
           seq = (await seedActorsWithMessages(admin, [actorId])).get(actorId)!;
         }
         runner = await startRunnerLoop({
-          dbPath, tracesDir, socketPath: kernel.config.socketPath, runnerId: 'desktop',
+          dbPath, tracesDir, socketPath: kernel.config.socketPath, runnerId: 'desktop', env: cleanEnv,
           mode: 'local', pollMs: 15, autoDispatch: true, maxConcurrency: 1,
           drainGraceMs: 0, abortGraceMs: 100, emitLogs: false, onEvent: e => events.push(e),
           provider: {
@@ -596,7 +609,7 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
 
     const kernel = await start();
     lastKernel = kernel;
-    const client = new KernelClient(kernel.config.socketPath);
+    const client = new KernelClient(kernel.config.socketPath, { env: cleanEnv, authToken: null });
     lastClient = client;
     await client.connect();
     const db = kernel.db.raw;
@@ -748,6 +761,7 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
         runnerId: 'runner-phase2-sig2',
+        env: fx.env,
         mode: 'local',
         pollMs: 15,
         autoDispatch: true,
@@ -938,6 +952,7 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
         runnerId: 'runner-flags-hoist',
+        env: fx.env,
         mode: 'local',
         pollMs: 15,
         autoDispatch: true,
@@ -1065,6 +1080,7 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
         runnerId: 'runner-stdin-escalate',
+        env: fx.env,
         mode: 'local',
         pollMs: 15,
         autoDispatch: true,

@@ -9,6 +9,7 @@ import { KernelServer, mintRootToken, openKernelDb } from '../../kernel/src/inde
 import { runCtxCli } from '../src/ctx/index.ts';
 import { runLeafPolicyCli } from '../src/leaf-policy.ts';
 import { buildToolRuntimeEnv } from '../src/runner-daemon.ts';
+import { cleanCtxTestEnv } from './helpers/clean-ctx-env.ts';
 
 async function runLeafPolicy(
   argv: string[],
@@ -93,7 +94,11 @@ describe('leaf policy + ctx actor hold / resume', () => {
       )
       .run('agent9999', 'worker', 'other', 'agent1', null, 'idle', 'agy-cli/gemini-4-neon', dir, 100000, 0, now);
 
-    const kernel = new KernelServer(db, { socketPath: kernelSock, tracesDir });
+    const kernel = new KernelServer(db, {
+      socketPath: kernelSock,
+      tracesDir,
+      env: cleanCtxTestEnv({ LEAF_ROOT_TOKEN_SECRET: testSecret }),
+    });
     await kernel.start();
 
     try {

@@ -103,7 +103,8 @@ describe('ctx CLI search path diagnostics, global --json flag, pinned_notes stat
       }
     }
     const db = openKernelDb(dbPath);
-    const kernel = new KernelServer(db, { socketPath: kernelSock, tracesDir });
+    const kernelEnv = cleanCtxTestEnv();
+    const kernel = new KernelServer(db, { socketPath: kernelSock, tracesDir, env: kernelEnv });
     const proxy = createWorkerCapabilityProxy({
       upstreamSocketPath: kernelSock,
       socketPath: proxySock,
@@ -111,7 +112,7 @@ describe('ctx CLI search path diagnostics, global --json flag, pinned_notes stat
       actorKind: 'worker',
       parentId: 'boss',
     });
-    const admin = new KernelClient(kernelSock);
+    const admin = new KernelClient(kernelSock, { env: kernelEnv });
 
     const cleanup = async () => {
       await proxy.close().catch(() => {});
@@ -555,12 +556,11 @@ describe('ctx CLI search path diagnostics, global --json flag, pinned_notes stat
     fs.mkdirSync(tracesDir, { recursive: true });
 
     const db = openKernelDb(dbPath);
-    const server = new KernelServer(db, { socketPath: sockPath, tracesDir });
-    await server.start();
-    const kClient = new KernelClient(sockPath);
-    await kClient.connect();
-
     const baseEnv = cleanCtxTestEnv({ LEAF_KERNEL_SOCK: sockPath, LEAF_STATE_DB: dbPath, LEAF_TRACES_DIR: tracesDir });
+    const server = new KernelServer(db, { socketPath: sockPath, tracesDir, env: baseEnv });
+    await server.start();
+    const kClient = new KernelClient(sockPath, { env: baseEnv });
+    await kClient.connect();
 
     try {
       await kClient.request({ op: 'actor.upsert', actor: { id: 'root', kind: 'root', name: 'Master', status: 'idle', model: 'gemini-4-neon', workDir: dir } });

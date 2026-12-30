@@ -572,9 +572,11 @@ describe('CLI setup onboardingCompleted preservation, Web onboarding -> leaf nod
       groupCommitMs: 1,
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
+      env,
+      authToken: null,
     });
     await kernel.start();
-    const kc = new KernelClient(socketPath);
+    const kc = new KernelClient(socketPath, { env, authToken: null });
     await kc.connect();
     await kc.request({
       op: 'actor.upsert',

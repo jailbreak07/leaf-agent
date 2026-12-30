@@ -41,13 +41,25 @@ export async function startCtxKernel(
   fs.mkdirSync(tracesDir, { recursive: true });
 
   const kdb = openKernelDb(dbPath);
+  const defaultServerEnv = opts.serverOptions?.env ?? cleanCtxTestEnv();
+  const defaultAuthToken =
+    opts.serverOptions?.authToken !== undefined
+      ? opts.serverOptions.authToken
+      : opts.serverOptions?.env !== undefined
+        ? undefined
+        : null;
   const server = new KernelServer(kdb, {
     socketPath: sockPath,
     tracesDir,
+    env: defaultServerEnv,
+    ...(defaultAuthToken !== undefined ? { authToken: defaultAuthToken } : {}),
     ...opts.serverOptions,
   });
   await server.start();
-  const client = new KernelClient(sockPath);
+  const client = new KernelClient(sockPath, {
+    env: defaultServerEnv,
+    ...(defaultAuthToken !== undefined ? { authToken: defaultAuthToken } : {}),
+  });
   await client.connect();
 
   if (opts.actors) {

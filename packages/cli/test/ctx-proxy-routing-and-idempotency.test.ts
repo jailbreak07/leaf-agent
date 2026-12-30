@@ -135,7 +135,8 @@ describe('sandbox & proxy ctx read/write split-brain and stripped-credential del
     const kernelSock = path.join(liveDir, 'k.sock');
     const proxySock = path.join(rootDir, 'p.sock');
     const db = openKernelDb(liveDbPath);
-    const kernel = new KernelServer(db, { socketPath: kernelSock, tracesDir });
+    const kernelEnv = cleanCtxTestEnv();
+    const kernel = new KernelServer(db, { socketPath: kernelSock, tracesDir, env: kernelEnv });
     const proxy = createWorkerCapabilityProxy({
       upstreamSocketPath: kernelSock,
       socketPath: proxySock,
@@ -143,7 +144,7 @@ describe('sandbox & proxy ctx read/write split-brain and stripped-credential del
       actorKind: 'worker',
       parentId: 'root',
     });
-    const admin = new KernelClient(kernelSock);
+    const admin = new KernelClient(kernelSock, { env: kernelEnv });
 
     t.after(async () => {
       await proxy.close().catch(() => {});
@@ -340,13 +341,15 @@ describe('sandbox & proxy ctx read/write split-brain and stripped-credential del
     const kernelSock = path.join(liveDir, 'k.sock');
     const rootSecret = 'test-root-token-secret-proxy-split';
     const db = openKernelDb(liveDbPath);
+    const kernelEnv = cleanCtxTestEnv();
     const kernel = new KernelServer(db, {
       socketPath: kernelSock,
       tracesDir,
       rootTokenSecret: rootSecret,
       policyFilePath: livePolicyPath,
+      env: kernelEnv,
     });
-    const admin = new KernelClient(kernelSock);
+    const admin = new KernelClient(kernelSock, { env: kernelEnv });
 
     const hostEnv: NodeJS.ProcessEnv = cleanCtxTestEnv({
       HOME: decoyHome,

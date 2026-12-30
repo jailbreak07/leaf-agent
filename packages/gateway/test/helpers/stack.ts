@@ -71,22 +71,46 @@ export async function startGatewayStack(
     socketPath,
   };
 
-  const db = openKernelDb(dbPath, { env: opts.kernelOptions?.env });
+  const defaultCleanEnv = scrubLiveLeafEnv(
+    process.env,
+    ['LEAF_TEST_FAST_SQLITE', 'LEAF_PI_AI_PATH'],
+    ['MAGPIE_', 'PI_PLUS_', 'FEISHU_'],
+  );
+  for (const key of [
+    'XDG_DATA_HOME',
+    'XDG_CONFIG_HOME',
+    'XDG_CACHE_HOME',
+    'XDG_STATE_HOME',
+    'XDG_RUNTIME_DIR',
+    'LOCALAPPDATA',
+    'APPDATA',
+  ]) {
+    delete defaultCleanEnv[key];
+  }
+  const isolatedHome = path.join(dir, 'home');
+  fs.mkdirSync(isolatedHome, { recursive: true });
+  defaultCleanEnv.HOME = isolatedHome;
+  defaultCleanEnv.USERPROFILE = isolatedHome;
+  const kernelEnv = opts.kernelOptions?.env ?? { ...defaultCleanEnv, LEAF_DATA_DIR: dir };
+  const defaultAuthToken =
+    opts.kernelOptions?.authToken !== undefined
+      ? opts.kernelOptions.authToken
+      : opts.kernelOptions?.env !== undefined
+        ? undefined
+        : null;
+
+  const db = openKernelDb(dbPath, { env: kernelEnv });
   if (opts.seed) {
     opts.seed(db, paths);
   }
-
-  const baseEnv: NodeJS.ProcessEnv = {
-    ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']),
-    LEAF_DATA_DIR: dir,
-  };
 
   const kernel = new KernelServer(db, {
     tracesDir,
     groupCommitMs: 1,
     walCheckpointIntervalMs: 0,
     idleSweepIntervalMs: 0,
-    env: baseEnv,
+    env: kernelEnv,
+    ...(defaultAuthToken !== undefined ? { authToken: defaultAuthToken } : {}),
     ...opts.kernelOptions,
     socketPath,
   });
@@ -103,10 +127,10 @@ export async function startGatewayStack(
     uploadsDir,
     settingsPath,
     socketPath,
+    env: { ...defaultCleanEnv, LEAF_DATA_DIR: dir },
     ...(opts.createWorkDir ? { workFileRoots: [workDir] } : {}),
     consoleDistDir: null,
     autoDiscoverPlugins: false,
-    env: baseEnv,
     ...gatewayOptions,
   });
   const addr = await gateway.start();

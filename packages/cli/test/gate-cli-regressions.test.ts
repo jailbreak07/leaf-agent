@@ -86,15 +86,16 @@ describe('CLI regressions', { concurrency: true }, () => {
 
   it('A-/B-/C-runner-daemon filters user & future deliver_at messages without spin-loop and dispatches ready actors', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-daemon-reg-'));
+    const stackEnv = cleanCtxTestEnv({ LEAF_MODEL_PROVIDER: 'mock' });
     const stack = await startLeafStack(
       { mode: 'local', dataDir: tmp, gatewayPort: 0, runnerCount: 0 },
-      cleanCtxTestEnv({ LEAF_MODEL_PROVIDER: 'mock' }),
+      stackEnv,
     );
     const dbPath = stack.ready.kernel.stateDbPath;
     const tracesDir = stack.ready.kernel.tracesDir;
     const socketPath = stack.ready.kernel.socketPath;
 
-    const client = new KernelClient(socketPath);
+    const client = new KernelClient(socketPath, { env: stackEnv, authToken: null });
     await client.connect();
 
     const daemon = spawn(

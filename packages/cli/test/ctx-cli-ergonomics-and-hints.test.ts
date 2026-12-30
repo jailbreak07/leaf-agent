@@ -67,6 +67,7 @@ async function createCliDbFixture(opts: {
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
       casGcIntervalMs: 0,
+      env: cleanCtxTestEnv(),
     });
     await server.start();
   }
@@ -2135,19 +2136,20 @@ describe('ctx CLI boundary flag validation, silent-drop guards, and dead-command
 
   it('rejects removed ctx lease, ctx resources, and the top-level friction alias while keeping ctx note friction intact', async () => {
     const tmp = makeFlagTmpDir('leaf-p0-ctx-dead-');
-    const leaseRes = await runCtxMain(['lease', 'status'], { env: {}, cwd: tmp });
+    const cleanEnv = cleanCtxTestEnv();
+    const leaseRes = await runCtxMain(['lease', 'status'], { env: cleanEnv, cwd: tmp });
     assert.notEqual(leaseRes.exitCode, 0);
     assert.match(leaseRes.stderr, /Unknown ctx command: lease/);
 
-    const resourcesRes = await runCtxMain(['resources'], { env: {}, cwd: tmp });
+    const resourcesRes = await runCtxMain(['resources'], { env: cleanEnv, cwd: tmp });
     assert.notEqual(resourcesRes.exitCode, 0);
     assert.match(resourcesRes.stderr, /Unknown ctx command: resources/);
 
-    const legacyFrictionRes = await runCtxMain(['friction', '--help'], { env: {}, cwd: tmp });
+    const legacyFrictionRes = await runCtxMain(['friction', '--help'], { env: cleanEnv, cwd: tmp });
     assert.notEqual(legacyFrictionRes.exitCode, 0);
     assert.match(legacyFrictionRes.stderr, /Unknown ctx command: friction/);
 
-    const frictionRes = await runCtxMain(['note', 'friction', '--help'], { env: {}, cwd: tmp });
+    const frictionRes = await runCtxMain(['note', 'friction', '--help'], { env: cleanEnv, cwd: tmp });
     assert.equal(frictionRes.exitCode, 0, frictionRes.stderr);
     assert.match(frictionRes.stdout, /friction/);
   });

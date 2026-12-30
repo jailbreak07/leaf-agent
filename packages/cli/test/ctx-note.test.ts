@@ -376,7 +376,7 @@ describe('ctx note CLI & pinned-note audit contracts', () => {
         'retired memories table must not exist on fresh DBs',
       );
 
-      const client = new KernelClient(fx.sockPath);
+      const client = new KernelClient(fx.sockPath, { env: cleanCtxTestEnv() });
       await client.connect();
       try {
         await assert.rejects(
@@ -431,6 +431,7 @@ describe('ctx note CLI & pinned-note audit contracts', () => {
       socketPath: kernelSock,
       tracesDir,
       logStream: { write: () => {} },
+      env: cleanCtxTestEnv(),
     });
     await kernel.start();
 

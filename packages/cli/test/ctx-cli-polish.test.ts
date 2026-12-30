@@ -32,15 +32,14 @@ describe('ctx CLI polish (issue, ps, log, cat, memory)', () => {
     fs.mkdirSync(tracesDir, { recursive: true });
 
     const db = openKernelDb(dbPath);
-    const server = new KernelServer(db, { socketPath, tracesDir });
-    await server.start();
-
-    const env: NodeJS.ProcessEnv = {
+    const env = cleanCtxTestEnv({
       LEAF_STATE_DB: dbPath,
       LEAF_TRACES_DIR: tracesDir,
       LEAF_KERNEL_SOCK: socketPath,
       LEAF_ACTOR_ID: 'agent1',
-    };
+    });
+    const server = new KernelServer(db, { socketPath, tracesDir, env });
+    await server.start();
 
     try {
       // 1. Create issues using --description and --owner aliases

@@ -27,18 +27,18 @@ describe('ctx CLI full E2E subprocess suite against live leaf-kernel', () => {
     const workRoot = path.join(dir, 'workspace');
     fs.mkdirSync(workRoot, { recursive: true });
 
-    const prevSandboxMode = process.env.LEAF_SANDBOX_MODE;
-    process.env.LEAF_SANDBOX_MODE = 'local';
-    const kernel = await startKernel({
-      stateDbPath,
-      tracesDir,
-      socketPath,
-      groupCommitMs: 1,
-      idleSweepIntervalMs: 0,
-      commandWorktreeRoot: workRoot,
-    });
-    if (prevSandboxMode === undefined) delete process.env.LEAF_SANDBOX_MODE;
-    else process.env.LEAF_SANDBOX_MODE = prevSandboxMode;
+    const kernelEnv = cleanCtxTestEnv({ LEAF_SANDBOX_MODE: 'local' });
+    const kernel = await startKernel(
+      {
+        stateDbPath,
+        tracesDir,
+        socketPath,
+        groupCommitMs: 1,
+        idleSweepIntervalMs: 0,
+        commandWorktreeRoot: workRoot,
+      },
+      kernelEnv,
+    );
 
     const env = {
       LEAF_KERNEL_SOCK: socketPath,
@@ -197,7 +197,10 @@ describe('ctx CLI full E2E subprocess suite against live leaf-kernel', () => {
       LEAF_ACTOR_ID: 'alarm-actor',
     };
 
-    const k1 = await startKernel({ stateDbPath, tracesDir, socketPath, groupCommitMs: 1, idleSweepIntervalMs: 0 });
+    const k1 = await startKernel(
+      { stateDbPath, tracesDir, socketPath, groupCommitMs: 1, idleSweepIntervalMs: 0 },
+      cleanCtxTestEnv(),
+    );
     const startTs = Date.now();
     let alarmSeq = 0;
     try {
@@ -227,6 +230,7 @@ describe('ctx CLI full E2E subprocess suite against live leaf-kernel', () => {
       tracesDir,
       groupCommitMs: 1,
       idleSweepIntervalMs: 0,
+      env: cleanCtxTestEnv(),
     });
     const wakeups: WakeupEvent[] = [];
     server2.scheduler.onWakeup((ev) => wakeups.push(ev));

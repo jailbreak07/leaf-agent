@@ -15,6 +15,7 @@ import { cmdPost } from '../src/ctx/commands/work.ts';
 import type { CtxEnv } from '../src/ctx/env.ts';
 import { runCtxMain } from '../src/ctx/index.ts';
 import { KernelClient as CtxKernelClient } from '../src/ctx/kernel-client.ts';
+import { cleanCtxTestEnv } from './helpers/clean-ctx-env.ts';
 import { startCtxKernel } from './helpers/kernel.ts';
 import { captureStdio } from './helpers/stdio.ts';
 import { createTempDirTracker } from './helpers/tmp.ts';
@@ -750,7 +751,7 @@ describe('ctx post & ctx issue say CLI contracts (body input, waits/handoff, ter
       { id: 'worker-1', kind: 'worker', name: 'Worker1', parentId: 'agent1' },
       { id: 'worker-2', kind: 'worker', name: 'Worker2', parentId: 'agent1' },
     ]);
-    const gateway = new GatewayServer({ host: '127.0.0.1', port: 0, stateDbPath: k.dbPath, tracesDir: k.tracesDir, socketPath: k.sockPath });
+    const gateway = new GatewayServer({ host: '127.0.0.1', port: 0, stateDbPath: k.dbPath, tracesDir: k.tracesDir, socketPath: k.sockPath, env: cleanCtxTestEnv({ LEAF_DATA_DIR: k.dir }) });
     const gwAddr = await gateway.start();
     const roStore = new GatewayRoStore({ dbPath: k.dbPath, tracesDir: k.tracesDir });
 
@@ -1335,7 +1336,7 @@ describe('ctx post & ctx issue say CLI contracts (body input, waits/handoff, ter
       assert.equal(k.db.raw.prepare("SELECT seq FROM inbox WHERE dedup_key = 'cmid:sneaky-1'").get(), undefined);
 
       // Reusing a committed worker idempotency key over WorkerCapabilityProxy with tampered issue fields rejects with CONFLICT
-      const proxyClient = new KernelClient(bravoProxySock);
+      const proxyClient = new KernelClient(bravoProxySock, { env: cleanCtxTestEnv() });
       await proxyClient.connect();
       try {
         await assert.rejects(

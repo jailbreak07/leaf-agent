@@ -32,6 +32,7 @@ import {
   type WorkspaceBudgetWaitEntry,
 } from '../src/runner-turn-outcome.ts';
 import { waitFor } from './helpers/async.ts';
+import { cleanCtxTestEnv } from './helpers/clean-ctx-env.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const RUNNER_ENTRY = path.join(REPO_ROOT, 'packages/cli/src/runner-daemon.ts');
@@ -49,7 +50,7 @@ function spawnRunner(opts: {
     cwd: REPO_ROOT,
     env: {
       PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
-      HOME: process.env.HOME ?? os.tmpdir(),
+      HOME: path.dirname(opts.dbPath),
       TMPDIR: process.env.TMPDIR ?? os.tmpdir(),
       LEAF_STATE_DB: opts.dbPath,
       LEAF_TRACES_DIR: opts.tracesDir,
@@ -81,8 +82,9 @@ it('keeps consecutive root turns on one daemon and fails over when it stops', as
   const dbPath = path.join(dir, 'state.db');
   const tracesDir = path.join(dir, 'traces');
   const socketPath = path.join(dir, 'kernel.sock');
-  const kernel = await startKernel({ stateDbPath: dbPath, tracesDir, socketPath, idleSweepIntervalMs: 0 });
-  const client = new KernelClient(socketPath);
+  const cleanEnv = cleanCtxTestEnv({ HOME: dir });
+  const kernel = await startKernel({ stateDbPath: dbPath, tracesDir, socketPath, idleSweepIntervalMs: 0 }, cleanEnv);
+  const client = new KernelClient(socketPath, { env: cleanEnv });
   const runners = new Map<string, ChildProcess>();
   const ready = new Set<string>();
   const turns: string[] = [];
@@ -134,14 +136,18 @@ describe('P0 runner dispatch stability: anti-HOL starvation, kernel-restart reco
     const tracesDir = path.join(dir, 'traces');
     const socketPath = path.join(dir, 'kernel.sock');
 
-    let kernel = await startKernel({
-      stateDbPath: dbPath,
-      tracesDir,
-      socketPath,
-      idleSweepIntervalMs: 0,
-      groupCommitMs: 2,
-    });
-    let client = new KernelClient(socketPath);
+    const cleanEnv = cleanCtxTestEnv({ HOME: dir });
+    let kernel = await startKernel(
+      {
+        stateDbPath: dbPath,
+        tracesDir,
+        socketPath,
+        idleSweepIntervalMs: 0,
+        groupCommitMs: 2,
+      },
+      cleanEnv,
+    );
+    let client = new KernelClient(socketPath, { env: cleanEnv });
     await client.connect();
 
     const runnerLogs: string[] = [];
@@ -215,8 +221,8 @@ describe('P0 runner dispatch stability: anti-HOL starvation, kernel-restart reco
       await client.close();
       await kernel.stop();
       await sleep(150);
-      kernel = await startKernel({ stateDbPath: dbPath, tracesDir, socketPath, idleSweepIntervalMs: 0, groupCommitMs: 2 });
-      client = new KernelClient(socketPath);
+      kernel = await startKernel({ stateDbPath: dbPath, tracesDir, socketPath, idleSweepIntervalMs: 0, groupCommitMs: 2 }, cleanEnv);
+      client = new KernelClient(socketPath, { env: cleanEnv });
       await client.connect();
 
       const postRestart = await client.request<{ inboxSeq: number }>({
@@ -271,8 +277,9 @@ it('resumes pending API work after raising or clearing the workspace cap', async
   const tracesDir = path.join(dir, 'traces');
   const socketPath = path.join(dir, 'kernel.sock');
   const settings = path.join(dir, 'settings.json');
-  const kernel = await startKernel({ stateDbPath: dbPath, tracesDir, socketPath, idleSweepIntervalMs: 0 });
-  const client = new KernelClient(socketPath);
+  const cleanEnv = cleanCtxTestEnv({ HOME: dir });
+  const kernel = await startKernel({ stateDbPath: dbPath, tracesDir, socketPath, idleSweepIntervalMs: 0 }, cleanEnv);
+  const client = new KernelClient(socketPath, { env: cleanEnv });
   await client.connect();
   const runner = spawnRunner({ runnerId: 'budget', dbPath, tracesDir, socketPath });
   let logs = '';
@@ -316,10 +323,11 @@ describe('Workspace budget exhaustion avoids 1 Hz turn-lock spin and recovers cl
     fs.mkdirSync(tracesDir, { recursive: true });
     fs.writeFileSync(settingsPath, JSON.stringify({ dailyBudgetCents: 10, monthlyBudgetCents: 100 }), 'utf8');
 
+    const cleanEnv = cleanCtxTestEnv({ HOME: tmp });
     const db = openKernelDb(dbPath);
-    const server = new KernelServer(db, { socketPath, tracesDir, groupCommitMs: 2, idleSweepIntervalMs: 0 });
+    const server = new KernelServer(db, { socketPath, tracesDir, groupCommitMs: 2, idleSweepIntervalMs: 0, env: cleanEnv, authToken: null });
     await server.start();
-    const client = new BoundaryClient(socketPath);
+    const client = new BoundaryClient(socketPath, { env: cleanEnv, authToken: null });
     await client.connect();
     t.after(async () => {
       await client.close();
@@ -405,8 +413,9 @@ describe('Workspace budget exhaustion avoids 1 Hz turn-lock spin and recovers cl
     fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({
       monthlyBudgetCents: 10, providerBaseUrl: 'http://localhost:11434/v1',
     }));
-    const kernel = await startKernel({ stateDbPath: dbPath, tracesDir, socketPath, idleSweepIntervalMs: 0 });
-    const client = new BoundaryClient(socketPath);
+    const cleanEnv = cleanCtxTestEnv({ HOME: dir });
+    const kernel = await startKernel({ stateDbPath: dbPath, tracesDir, socketPath, idleSweepIntervalMs: 0 }, cleanEnv);
+    const client = new BoundaryClient(socketPath, { env: cleanEnv, authToken: null });
     await client.connect();
     await client.upsertActor({ id: 'root', kind: 'root', name: 'Root', model: 'llama3.2', workDir: dir, budgetCents: 1000 });
     kernel.db.raw.prepare(`INSERT INTO messages_meta(id,actor_id,role,kind,cost_cents,created_at)
@@ -446,10 +455,11 @@ describe('Workspace budget exhaustion avoids 1 Hz turn-lock spin and recovers cl
     fs.mkdirSync(tracesDir, { recursive: true });
     fs.writeFileSync(settingsPath, JSON.stringify({ dailyBudgetCents: 10, monthlyBudgetCents: 500 }), 'utf8');
 
+    const cleanEnv = cleanCtxTestEnv({ HOME: tmp });
     const db = openKernelDb(dbPath);
-    const server = new KernelServer(db, { socketPath, tracesDir, groupCommitMs: 2, idleSweepIntervalMs: 0 });
+    const server = new KernelServer(db, { socketPath, tracesDir, groupCommitMs: 2, idleSweepIntervalMs: 0, env: cleanEnv, authToken: null });
     await server.start();
-    const client = new BoundaryClient(socketPath);
+    const client = new BoundaryClient(socketPath, { env: cleanEnv, authToken: null });
     await client.connect();
     const store = new ReadOnlyLocalStore({ dbPath, tracesDir });
     t.after(async () => {
@@ -701,10 +711,11 @@ describe('Chinese/third-party model pricing table & unknown custom model separat
     fs.mkdirSync(tracesDir, { recursive: true });
     fs.writeFileSync(settingsPath, JSON.stringify({ dailyBudgetCents: 100, monthlyBudgetCents: 500 }), 'utf8');
 
+    const cleanEnv = cleanCtxTestEnv({ HOME: tmp });
     const db = openKernelDb(dbPath);
-    const server = new KernelServer(db, { socketPath, tracesDir, groupCommitMs: 2, idleSweepIntervalMs: 0 });
+    const server = new KernelServer(db, { socketPath, tracesDir, groupCommitMs: 2, idleSweepIntervalMs: 0, env: cleanEnv, authToken: null });
     await server.start();
-    const client = new BoundaryClient(socketPath);
+    const client = new BoundaryClient(socketPath, { env: cleanEnv, authToken: null });
     await client.connect();
     t.after(async () => {
       await client.close();
@@ -787,10 +798,11 @@ describe('multi-runner & gw-turn retry backoff TOCTOU regression', () => {
     fs.mkdirSync(workDir, { recursive: true });
     const sockPath = path.join(tmp, 'kernel.sock');
 
+    const cleanEnv = cleanCtxTestEnv({ HOME: tmp });
     const db = openKernelDb(dbPath);
-    const server = new KernelServer(db, { socketPath: sockPath, tracesDir, groupCommitMs: 2 });
-    const runner1Client = new BoundaryClient(sockPath);
-    const runner2Client = new KernelClient(sockPath);
+    const server = new KernelServer(db, { socketPath: sockPath, tracesDir, groupCommitMs: 2, env: cleanEnv, authToken: null });
+    const runner1Client = new BoundaryClient(sockPath, { env: cleanEnv, authToken: null });
+    const runner2Client = new KernelClient(sockPath, { env: cleanEnv, authToken: null });
     const store = new ReadOnlyLocalStore({ dbPath, tracesDir });
 
     try {
@@ -983,9 +995,9 @@ describe('runner-daemon progressive idle poll backoff and instant wakeup', () =>
       LEAF_TRACES_DIR: tracesDir,
     };
     const db = openKernelDb(dbPath);
-    const server = new KernelServer(db, { socketPath: sockPath, env, logStream: { write: () => {} } });
+    const server = new KernelServer(db, { socketPath: sockPath, env, authToken: null, logStream: { write: () => {} } });
     await server.start();
-    const client = new KernelClient(sockPath);
+    const client = new KernelClient(sockPath, { env, authToken: null });
     await client.connect();
     await client.request({
       op: 'actor.upsert',

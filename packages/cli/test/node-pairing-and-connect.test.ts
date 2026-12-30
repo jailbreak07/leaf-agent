@@ -102,6 +102,8 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
       groupCommitMs: 1,
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
+      env: {},
+      authToken: null,
     });
     await kernel.start();
 
@@ -1005,6 +1007,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
       env: { LEAF_MODE: 'local' },
+      authToken: null,
       logStream: { write: () => {} },
     });
     const bridge = new InProcessKernelBridge(server, 'inproc:gateway', { LEAF_MODE: 'local' });

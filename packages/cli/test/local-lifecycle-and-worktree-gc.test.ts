@@ -1108,7 +1108,7 @@ describe('local worktree GC edge cases & multi-instance isolation', { concurrenc
           server.closeAllConnections();
           server.close();
           await stopLeafLocalRuntime({ dataDir, env, force: true });
-          await fsp.rm(tmp, { recursive: true, force: true });
+          await fsp.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
         });
         const url = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}/v1`;
         const setup = spawnSync(process.execPath, [

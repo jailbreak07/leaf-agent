@@ -185,13 +185,17 @@ describe('CLI host compat, dist ACL mask, and entry import hygiene contracts', (
 
   it('discovers Feishu from the supplied env by default and respects explicit autoDiscoverPlugins', async () => {
     const dir = tmp.makeDir('leaf-gw-autodiscover-');
-    const kernel = await startKernel({
-      stateDbPath: path.join(dir, 'state.db'),
-      tracesDir: path.join(dir, 'traces'),
-      socketPath: path.join(dir, 'kernel.sock'),
-      groupCommitMs: 2,
-      idleSweepIntervalMs: 0,
-    });
+    const kernelEnv = cleanCtxTestEnv({ LEAF_DATA_DIR: dir });
+    const kernel = await startKernel(
+      {
+        stateDbPath: path.join(dir, 'state.db'),
+        tracesDir: path.join(dir, 'traces'),
+        socketPath: path.join(dir, 'kernel.sock'),
+        groupCommitMs: 2,
+        idleSweepIntervalMs: 0,
+      },
+      kernelEnv,
+    );
 
     try {
       const uploadsDir = path.join(dir, 'uploads');
@@ -199,15 +203,15 @@ describe('CLI host compat, dist ACL mask, and entry import hygiene contracts', (
       fs.mkdirSync(uploadsDir, { recursive: true });
       fs.mkdirSync(workRoot, { recursive: true });
 
-      const legacyEnv: NodeJS.ProcessEnv = {
-        ...process.env,
+      const legacyEnv: NodeJS.ProcessEnv = cleanCtxTestEnv({
         NODE_TEST_CONTEXT: 'child-v8',
+        LEAF_DATA_DIR: dir,
         LEAF_FEISHU_APP_ID: 'cli_host01_prod',
         LEAF_FEISHU_APP_SECRET: 'sec_host01_prod',
         LEAF_FEISHU_VERIFICATION_TOKEN: 'tok_host01_verify',
         LEAF_FEISHU_INBOUND_MODE: 'webhook',
         LEAF_CONSOLE_URL: 'https://console.host01.example',
-      };
+      });
       delete legacyEnv.LEAF_PLUGINS_CONFIG;
       delete legacyEnv.LEAF_FEISHU_UPLOAD_ROOTS;
 
@@ -276,21 +280,25 @@ describe('CLI host compat, dist ACL mask, and entry import hygiene contracts', (
 
   it('defers to declarative LEAF_PLUGINS_CONFIG or leaf.plugins.json over auto-discovery', async () => {
     const dir = tmp.makeDir('leaf-gw-autodiscover-decl-');
-    const kernel = await startKernel({
-      stateDbPath: path.join(dir, 'state.db'),
-      tracesDir: path.join(dir, 'traces'),
-      socketPath: path.join(dir, 'kernel.sock'),
-      groupCommitMs: 2,
-      idleSweepIntervalMs: 0,
-    });
+    const kernelEnv = cleanCtxTestEnv({ LEAF_DATA_DIR: dir });
+    const kernel = await startKernel(
+      {
+        stateDbPath: path.join(dir, 'state.db'),
+        tracesDir: path.join(dir, 'traces'),
+        socketPath: path.join(dir, 'kernel.sock'),
+        groupCommitMs: 2,
+        idleSweepIntervalMs: 0,
+      },
+      kernelEnv,
+    );
 
     try {
-      const baseEnv: NodeJS.ProcessEnv = {
-        ...process.env,
+      const baseEnv: NodeJS.ProcessEnv = cleanCtxTestEnv({
+        LEAF_DATA_DIR: dir,
         LEAF_FEISHU_APP_ID: 'cli_host01',
         LEAF_FEISHU_APP_SECRET: 'sec_host01',
         LEAF_FEISHU_INBOUND_MODE: 'webhook',
-      };
+      });
 
       const gwByEnv = await startGateway({
         host: '127.0.0.1',

@@ -26,7 +26,8 @@ describe('ctx issue CLI workflow, owner signals, needs-reply, and body-guard con
   }
 
   it('shows set title/body/file flags and advertises ONLY --needs-reply in ctx issue help surfaces', async () => {
-    const topHelp = await runCtxMain(['issue', '--help'], { env: process.env, cwd: process.cwd() });
+    const cleanHelpEnv = cleanCtxTestEnv();
+    const topHelp = await runCtxMain(['issue', '--help'], { env: cleanHelpEnv, cwd: process.cwd() });
     assert.equal(topHelp.exitCode, 0, topHelp.stderr);
     assert.match(topHelp.stdout, /^\s*set\s+<id>\s+\[--title TEXT\]\s+\[--body TEXT \| --file <path\|->\]/m);
     assert.doesNotMatch(topHelp.stdout, /^\s*create\s+[^\n]*\[--needs-reply\]/m);
@@ -38,7 +39,7 @@ describe('ctx issue CLI workflow, owner signals, needs-reply, and body-guard con
       ['issue', 'set', '--help'],
       ['issue', 'say', '--help'],
     ]) {
-      const res = await runCtxMain(argv, { env: process.env, cwd: process.cwd() });
+      const res = await runCtxMain(argv, { env: cleanHelpEnv, cwd: process.cwd() });
       assert.equal(res.exitCode, 0, `${argv.join(' ')} failed: ${res.stderr}`);
       assert.match(res.stdout, /--needs-reply/);
       assert.doesNotMatch(res.stdout, /--quiet\b/);

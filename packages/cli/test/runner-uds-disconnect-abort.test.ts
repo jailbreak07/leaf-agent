@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import { KernelClient, startKernel } from '../../kernel/src/index.ts';
 import { RunnerSlotManager, startRunnerLoop } from '../src/runner-daemon.ts';
 import { waitFor } from './helpers/async.ts';
+import { cleanCtxTestEnv } from './helpers/clean-ctx-env.ts';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -59,14 +60,18 @@ describe('P0 Group 2: RunnerSlotManager & runner-daemon UDS disconnect abort', (
     const socketPath = path.join(tmpDir, 'kernel.sock');
     fs.mkdirSync(tracesDir, { recursive: true });
 
-    let kernel = await startKernel({
-      stateDbPath: dbPath,
-      tracesDir,
-      socketPath,
-      idleSweepIntervalMs: 0,
-      groupCommitMs: 2,
-    });
-    let admin = new KernelClient(socketPath);
+    const cleanEnv = cleanCtxTestEnv({ HOME: tmpDir });
+    let kernel = await startKernel(
+      {
+        stateDbPath: dbPath,
+        tracesDir,
+        socketPath,
+        idleSweepIntervalMs: 0,
+        groupCommitMs: 2,
+      },
+      cleanEnv,
+    );
+    let admin = new KernelClient(socketPath, { env: cleanEnv });
     await admin.connect();
 
     const startedActors = new Set<string>();
@@ -84,6 +89,7 @@ describe('P0 Group 2: RunnerSlotManager & runner-daemon UDS disconnect abort', (
       autoDispatch: true,
       maxConcurrency: 4,
       emitLogs: false,
+      env: cleanEnv,
       onEvent: (ev) => events.push(ev),
       runTurn: async (cfg) => {
         if (cfg.actorId === 'actor-after-restart') {
@@ -179,14 +185,17 @@ describe('P0 Group 2: RunnerSlotManager & runner-daemon UDS disconnect abort', (
       assert.equal(runner.getSnapshot().state, 'running', 'runner must remain alive to reconnect');
 
       // Restart kernel on the same socket path and verify runner reconnects and processes new work
-      kernel = await startKernel({
-        stateDbPath: dbPath,
-        tracesDir,
-        socketPath,
-        idleSweepIntervalMs: 0,
-        groupCommitMs: 2,
-      });
-      admin = new KernelClient(socketPath);
+      kernel = await startKernel(
+        {
+          stateDbPath: dbPath,
+          tracesDir,
+          socketPath,
+          idleSweepIntervalMs: 0,
+          groupCommitMs: 2,
+        },
+        cleanEnv,
+      );
+      admin = new KernelClient(socketPath, { env: cleanEnv });
       await admin.connect();
       await admin.request({
         op: 'inbox.post',

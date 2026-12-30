@@ -54,18 +54,17 @@ describe('worktree provisioning preserves repo gc.auto while Leaf git commands p
     const siblingLooseRefPath = path.join(repoDir, '.git', 'refs', 'heads', 'leaf', 'sibling-loose');
     assert.equal(fs.existsSync(siblingLooseRefPath), true);
 
-    const prevSandboxMode = process.env.LEAF_SANDBOX_MODE;
-    process.env.LEAF_SANDBOX_MODE = 'local';
-    const kernel = await startKernel({
-      stateDbPath,
-      tracesDir,
-      socketPath,
-      groupCommitMs: 1,
-      idleSweepIntervalMs: 0,
-      commandWorktreeRoot: repoDir,
-    });
-    if (prevSandboxMode === undefined) delete process.env.LEAF_SANDBOX_MODE;
-    else process.env.LEAF_SANDBOX_MODE = prevSandboxMode;
+    const kernel = await startKernel(
+      {
+        stateDbPath,
+        tracesDir,
+        socketPath,
+        groupCommitMs: 1,
+        idleSweepIntervalMs: 0,
+        commandWorktreeRoot: repoDir,
+      },
+      cleanCtxTestEnv({ LEAF_SANDBOX_MODE: 'local' }),
+    );
 
     const env: Record<string, string> = {
       LEAF_KERNEL_SOCK: socketPath,
@@ -146,18 +145,17 @@ describe('worktree provisioning preserves repo gc.auto while Leaf git commands p
     await git(repoDir, ['add', 'README.md']);
     await git(repoDir, ['commit', '-q', '-m', 'init']);
 
-    const prevSandboxMode = process.env.LEAF_SANDBOX_MODE;
-    process.env.LEAF_SANDBOX_MODE = 'local';
-    const kernel = await startKernel({
-      stateDbPath,
-      tracesDir,
-      socketPath,
-      groupCommitMs: 1,
-      idleSweepIntervalMs: 0,
-      commandWorktreeRoot: repoDir,
-    });
-    if (prevSandboxMode === undefined) delete process.env.LEAF_SANDBOX_MODE;
-    else process.env.LEAF_SANDBOX_MODE = prevSandboxMode;
+    const kernel = await startKernel(
+      {
+        stateDbPath,
+        tracesDir,
+        socketPath,
+        groupCommitMs: 1,
+        idleSweepIntervalMs: 0,
+        commandWorktreeRoot: repoDir,
+      },
+      cleanCtxTestEnv({ LEAF_SANDBOX_MODE: 'local' }),
+    );
 
     const env: Record<string, string> = {
       LEAF_KERNEL_SOCK: socketPath,

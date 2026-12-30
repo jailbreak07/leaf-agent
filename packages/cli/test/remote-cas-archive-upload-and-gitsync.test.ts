@@ -456,6 +456,8 @@ describe('remote-cas workspace artifact upload behind reverse-proxy & failure ob
       groupCommitMs: 1,
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
+      env: {},
+      authToken: null,
     });
     await kernel.start();
 
@@ -476,7 +478,7 @@ describe('remote-cas workspace artifact upload behind reverse-proxy & failure ob
     const gwAddr = await gateway.start();
     const gwBaseUrl = `http://127.0.0.1:${gwAddr.port}`;
     const proxy = await startForwardAuthReverseProxy(gwAddr.port);
-    const adminClient = new BoundaryClient(socketPath);
+    const adminClient = new BoundaryClient(socketPath, { env: {}, authToken: null });
     await adminClient.connect();
 
     // Pair real LeafSig Ed25519 Mac node
@@ -692,6 +694,8 @@ describe('remote-cas workspace artifact upload behind reverse-proxy & failure ob
       groupCommitMs: 1,
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
+      env: {},
+      authToken: null,
     });
     await kernel.start();
 
@@ -724,7 +728,7 @@ describe('remote-cas workspace artifact upload behind reverse-proxy & failure ob
         }),
       },
     });
-    const adminClient = new BoundaryClient(socketPath);
+    const adminClient = new BoundaryClient(socketPath, { env: {}, authToken: null });
     await adminClient.connect();
 
     const controlCas = new LocalCasBlobStore({ rootDir: tracesDir });

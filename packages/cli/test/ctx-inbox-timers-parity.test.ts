@@ -53,6 +53,7 @@ describe('ctx inbox and ctx timers parity', () => {
       tracesDir,
       groupCommitMs: 1,
       idleSweepIntervalMs: 0,
+      env: cleanCtxTestEnv(),
     });
     await server.start();
 
@@ -128,7 +129,7 @@ describe('ctx inbox and ctx timers parity', () => {
       await bridge.close();
       await kernel.close();
       now += 7_200_000;
-      kernel = new KernelServer(db, { socketPath: env.LEAF_KERNEL_SOCK!, groupCommitMs: 1, idleSweepIntervalMs: 0 });
+      kernel = new KernelServer(db, { socketPath: env.LEAF_KERNEL_SOCK!, groupCommitMs: 1, idleSweepIntervalMs: 0, env: cleanCtxTestEnv() });
       await kernel.start();
       await kernel.handleRequest({ id: 'flush', op: 'inbox.drain', seqs: [] });
       assert.deepEqual(rows.all().map(r => [r.delivered_at, r.drained_at]), [[first.delivered_at, null], [null, first.delivered_at]]);
@@ -196,7 +197,7 @@ describe('ctx inbox and ctx timers parity', () => {
         if (day === 23) break;
         await kernel.close();
         now = due;
-        kernel = new KernelServer(db, { socketPath: env.LEAF_KERNEL_SOCK!, groupCommitMs: 1, idleSweepIntervalMs: 0 });
+        kernel = new KernelServer(db, { socketPath: env.LEAF_KERNEL_SOCK!, groupCommitMs: 1, idleSweepIntervalMs: 0, env: cleanCtxTestEnv() });
         await kernel.start();
       }
     } finally {
@@ -371,7 +372,7 @@ describe('ctx inbox and ctx timers parity', () => {
   for (const viaProxy of [false, true]) {
     it(`inbox and --take skip active claims before limiting (${viaProxy ? 'proxy' : 'local'})`, async () => {
       const { dir, db, server, env } = await createHarness();
-      const runner = new KernelClient(env.LEAF_KERNEL_SOCK!);
+      const runner = new KernelClient(env.LEAF_KERNEL_SOCK!, { env: cleanCtxTestEnv() });
       const actorId = 'worker-a';
       const turnId = 'active';
       const socketPath = path.join(dir, 'proxy.sock');
@@ -853,7 +854,7 @@ describe('ctx inbox and ctx timers parity', () => {
 
   it('cancelled queued chat inputs and timers are removed from inbox FTS, stay excluded after rebuild, and render as cancelled in history and show', async () => {
     const { dir, db, server, env } = await createHarness();
-    const client = new KernelClient(env.LEAF_KERNEL_SOCK!);
+    const client = new KernelClient(env.LEAF_KERNEL_SOCK!, { env: cleanCtxTestEnv() });
     try {
       await client.connect();
       await client.request({

@@ -329,6 +329,7 @@ describe('bin/ctx & bin/leaf entrypoints + operational ctx CLI parity', () => {
       socketPath: kernelSock,
       tracesDir,
       logStream: { write: () => {} },
+      env: cleanCtxTestEnv({ LEAF_ROOT_TOKEN_SECRET: testSecret }),
     });
     await kernel.start();
 
@@ -398,13 +399,14 @@ describe('bin/ctx & bin/leaf entrypoints + operational ctx CLI parity', () => {
       'delegate',
       'actor',
     ];
+    const cleanHelpEnv = cleanCtxTestEnv();
     for (const cmd of commands) {
-      const res = await runCtxInProcess([cmd, '--help'], { env: process.env, cwd: REPO_ROOT });
+      const res = await runCtxInProcess([cmd, '--help'], { env: cleanHelpEnv, cwd: REPO_ROOT });
       assert.equal(res.status, 0, `expected ctx ${cmd} --help to exit 0`);
     }
     // Hard-deleted/retired commands & removed legacy aliases fail fast
     for (const removed of ['memory', 'overview', 'project', 'hold', 'resume', 'cat', 'spawn', 'fork', 'kill', 'bg', 'diag', 'friction', 'policy', 'timers']) {
-      const res = await runCtxInProcess([removed, '--help'], { env: process.env, cwd: REPO_ROOT });
+      const res = await runCtxInProcess([removed, '--help'], { env: cleanHelpEnv, cwd: REPO_ROOT });
       assert.equal(res.status, 2, `expected removed ctx ${removed} to fail fast`);
     }
     // Also verify nested subcommand help
@@ -420,13 +422,13 @@ describe('bin/ctx & bin/leaf entrypoints + operational ctx CLI parity', () => {
       ['actor', 'resume', '--help'],
       ['note', 'friction', '--help'],
     ]) {
-      const res = await runCtxInProcess(args, { env: process.env, cwd: REPO_ROOT });
+      const res = await runCtxInProcess(args, { env: cleanHelpEnv, cwd: REPO_ROOT });
       assert.equal(res.status, 0, `expected ctx ${args.join(' ')} to exit 0`);
     }
 
     // D11: ctx sandbox can-write was removed and must be rejected as an unknown command
     const removedSandbox = await runCtxInProcess(['sandbox', 'can-write', 'README.md'], {
-      env: process.env,
+      env: cleanHelpEnv,
       cwd: REPO_ROOT,
     });
     assert.notEqual(removedSandbox.status, 0);
@@ -1342,6 +1344,7 @@ describe('ctx OSS boundary convergence & pluggable host-ops skill', () => {
       idleSweepIntervalMs: 0,
       casGcIntervalMs: 0,
       logStream: { write: () => {} },
+      env: cleanCtxTestEnv({ LEAF_ROOT_TOKEN_SECRET: testSecret, LEAF_SANDBOX_MODE: 'local' }),
     });
     await server.start();
 

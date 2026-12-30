@@ -216,18 +216,18 @@ describe('CLI ergonomics & fail-closed safety regressions', () => {
     await fsp.mkdir(tracesDir, { recursive: true });
     await initTempGitRepo(repoDir, { files: { 'README.md': '# Repo\n' }, commitMessage: 'init' });
 
-    const prevSandboxMode = process.env.LEAF_SANDBOX_MODE;
-    process.env.LEAF_SANDBOX_MODE = 'local';
-    const kernel = await startKernel({
-      stateDbPath,
-      tracesDir,
-      socketPath: kernelSock,
-      groupCommitMs: 1,
-      idleSweepIntervalMs: 0,
-      commandWorktreeRoot: repoDir,
-    });
-    if (prevSandboxMode === undefined) delete process.env.LEAF_SANDBOX_MODE;
-    else process.env.LEAF_SANDBOX_MODE = prevSandboxMode;
+    const kernelEnv = cleanCtxTestEnv({ LEAF_SANDBOX_MODE: 'local' });
+    const kernel = await startKernel(
+      {
+        stateDbPath,
+        tracesDir,
+        socketPath: kernelSock,
+        groupCommitMs: 1,
+        idleSweepIntervalMs: 0,
+        commandWorktreeRoot: repoDir,
+      },
+      kernelEnv,
+    );
 
     const proxy = createWorkerCapabilityProxy({
       upstreamSocketPath: kernelSock,

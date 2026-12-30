@@ -78,6 +78,8 @@ async function setupControlPlaneAndPeer(opts: {
     groupCommitMs: 1,
     walCheckpointIntervalMs: 0,
     idleSweepIntervalMs: 0,
+    env,
+    authToken: null,
   });
   await kernel.start();
   const logs: Record<string, unknown>[] = [];
@@ -94,7 +96,7 @@ async function setupControlPlaneAndPeer(opts: {
     nodeTurnDispatcher: { tickMs: 25, syncPollMs: 20, log: event => logs.push(event) },
   });
   const addr = await gateway.start();
-  const client = new BoundaryClient(paths.socketPath);
+  const client = new BoundaryClient(paths.socketPath, { env, authToken: null });
   await client.connect();
 
   await client.request({ op: 'actor.upsert', actor: { id: 'root', kind: 'root', name: 'Master', status: 'idle', workDir: dir } });
@@ -790,7 +792,7 @@ describe('Unified remote worker persistent workspace & multi-turn session contin
       { actorId: 'root' },
     );
     const db = openKernelDb(paths.dbPath);
-    const kernel = new KernelServer(db, { ...paths, groupCommitMs: 1, walCheckpointIntervalMs: 0, idleSweepIntervalMs: 0 });
+    const kernel = new KernelServer(db, { ...paths, groupCommitMs: 1, walCheckpointIntervalMs: 0, idleSweepIntervalMs: 0, env, authToken: null });
     await kernel.start();
     const gateway = new GatewayServer({
       ...paths, stateDbPath: paths.dbPath, host: '127.0.0.1', port: 0,
@@ -798,7 +800,7 @@ describe('Unified remote worker persistent workspace & multi-turn session contin
       nodeTurnDispatcher: { tickMs: 25, syncPollMs: 20 },
     });
     const addr = await gateway.start();
-    const client = new BoundaryClient(paths.socketPath);
+    const client = new BoundaryClient(paths.socketPath, { env, authToken: null });
     await client.connect();
     await client.request({ op: 'actor.upsert', actor: { id: 'root', kind: 'root', name: 'Master', status: 'idle', workDir: dir } });
     await client.request({ op: 'issue.create', issue: { id: 'I4406', num: 4406, title: 'Default Driver E2E', status: 'doing', assigneeId: 'root' } });
@@ -982,9 +984,9 @@ describe('Unified remote worker persistent workspace & multi-turn session contin
       { actorId: 'root' },
     );
     const db = openKernelDb(paths.dbPath);
-    const kernel = new KernelServer(db, { ...paths, groupCommitMs: 1, walCheckpointIntervalMs: 0, idleSweepIntervalMs: 0 });
+    const kernel = new KernelServer(db, { ...paths, groupCommitMs: 1, walCheckpointIntervalMs: 0, idleSweepIntervalMs: 0, env, authToken: null });
     await kernel.start();
-    const client = new BoundaryClient(paths.socketPath);
+    const client = new BoundaryClient(paths.socketPath, { env, authToken: null });
     await client.connect();
     await client.request({ op: 'actor.upsert', actor: { id: 'root', kind: 'root', name: 'Master', status: 'idle', workDir: dir } });
     await client.request({ op: 'issue.create', issue: { id: 'I4406', num: 4406, title: 'Restart Affinity', status: 'doing', assigneeId: 'root' } });
@@ -1132,7 +1134,7 @@ describe('Unified remote worker persistent workspace & multi-turn session contin
       { actorId: 'root' },
     );
     const db = openKernelDb(paths.dbPath);
-    const kernel = new KernelServer(db, { ...paths, groupCommitMs: 1, walCheckpointIntervalMs: 0, idleSweepIntervalMs: 0 });
+    const kernel = new KernelServer(db, { ...paths, groupCommitMs: 1, walCheckpointIntervalMs: 0, idleSweepIntervalMs: 0, env, authToken: null });
     await kernel.start();
     const gateway = new GatewayServer({
       ...paths, stateDbPath: paths.dbPath, host: '127.0.0.1', port: 0,
@@ -1141,7 +1143,7 @@ describe('Unified remote worker persistent workspace & multi-turn session contin
     });
     const addr = await gateway.start();
     const base = `http://127.0.0.1:${addr.port}`;
-    const client = new BoundaryClient(paths.socketPath);
+    const client = new BoundaryClient(paths.socketPath, { env, authToken: null });
     await client.connect();
     await client.request({ op: 'actor.upsert', actor: { id: 'root', kind: 'root', name: 'Master', status: 'idle', workDir: dir } });
     await client.request({ op: 'issue.create', issue: { id: 'I4406', num: 4406, title: 'P1-3 Hop & Invalidation', status: 'doing', assigneeId: 'root' } });
@@ -1380,7 +1382,7 @@ describe('Unified remote worker persistent workspace & multi-turn session contin
     fs.mkdirSync(paths.tracesDir);
     const env = { HOME: dir, LEAF_MODE: 'local', LEAF_MODEL_PROVIDER: 'mock' };
     const db = openKernelDb(paths.dbPath);
-    const kernel = new KernelServer(db, { ...paths, groupCommitMs: 1, walCheckpointIntervalMs: 0, idleSweepIntervalMs: 0 });
+    const kernel = new KernelServer(db, { ...paths, groupCommitMs: 1, walCheckpointIntervalMs: 0, idleSweepIntervalMs: 0, env, authToken: null });
     await kernel.start();
     const gateway = new GatewayServer({
       ...paths, stateDbPath: paths.dbPath, host: '127.0.0.1', port: 0,
@@ -1490,6 +1492,8 @@ describe('#4A + #4B E2E: worktree_leases production chain & node-daemon GC lifec
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
       casGcIntervalMs: 0,
+      env: {},
+      authToken: null,
     });
     await kernel.start();
 
@@ -1516,7 +1520,7 @@ describe('#4A + #4B E2E: worktree_leases production chain & node-daemon GC lifec
     });
     const addr = await gateway.start();
     const proxy = await createTcpProxy(addr.port);
-    const adminClient = new BoundaryClient(socketPath);
+    const adminClient = new BoundaryClient(socketPath, { env: {}, authToken: null });
     await adminClient.connect();
 
     const wtAStarted = createDeferred<void>();
@@ -1774,6 +1778,8 @@ describe('#4A + #4B E2E: worktree_leases production chain & node-daemon GC lifec
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
       casGcIntervalMs: 0,
+      env: {},
+      authToken: null,
     });
     await kernel.start();
 
@@ -1793,7 +1799,7 @@ describe('#4A + #4B E2E: worktree_leases production chain & node-daemon GC lifec
       env: {},
     });
     const addr = await gateway.start();
-    const adminClient = new BoundaryClient(socketPath);
+    const adminClient = new BoundaryClient(socketPath, { env: {}, authToken: null });
     await adminClient.connect();
 
     const turnStarted = createDeferred<void>();
@@ -1946,6 +1952,8 @@ describe('#4A + #4B E2E: worktree_leases production chain & node-daemon GC lifec
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
       casGcIntervalMs: 0,
+      env: {},
+      authToken: null,
     });
     const execd = createExecdDaemon({
       socketPath: execdSock,
@@ -1974,7 +1982,7 @@ describe('#4A + #4B E2E: worktree_leases production chain & node-daemon GC lifec
       nodeTokens: { 'node-gc-local': nodeSecret, 'node-gc-remote': remoteSecret },
       env: {},
     });
-    const adminClient = new BoundaryClient(kernelSock);
+    const adminClient = new BoundaryClient(kernelSock, { env: {}, authToken: null });
     let localNode: Awaited<ReturnType<typeof startNodeDaemon>> | null = null;
     let remoteNode: Awaited<ReturnType<typeof startNodeDaemon>> | null = null;
 
@@ -2287,9 +2295,11 @@ describe('#4A + #4B E2E: worktree_leases production chain & node-daemon GC lifec
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
       casGcIntervalMs: 0,
+      env: {},
+      authToken: null,
     });
     await kernel.start();
-    const adminClient = new BoundaryClient(socketPath);
+    const adminClient = new BoundaryClient(socketPath, { env: {}, authToken: null });
     await adminClient.connect();
 
     const staleTurnStarted = createDeferred<void>();
@@ -2525,6 +2535,8 @@ describe('#4A + #4B E2E: worktree_leases production chain & node-daemon GC lifec
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
       casGcIntervalMs: 0,
+      env: {},
+      authToken: null,
     });
     await kernel.start();
 
@@ -2555,7 +2567,7 @@ describe('#4A + #4B E2E: worktree_leases production chain & node-daemon GC lifec
     let gateway2: GatewayServer | null = null;
     const addr1 = await gateway1.start();
     const proxy = await createTcpProxy(addr1.port);
-    const adminClient = new BoundaryClient(socketPath);
+    const adminClient = new BoundaryClient(socketPath, { env: {}, authToken: null });
     await adminClient.connect();
 
     const turnStarted = createDeferred<void>();

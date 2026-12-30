@@ -50,6 +50,7 @@ describe('ctx diag CLI, telemetry, RUM and refresh contracts', () => {
       tracesDir,
       settingsPath: path.join(dir, 'settings.json'),
       socketPath: path.join(dir, 'missing-kernel.sock'),
+      env: cleanCtxTestEnv({ LEAF_DATA_DIR: dir }),
       outbound: { log: () => {} },
     });
     const addr = await gw.start();
@@ -482,6 +483,7 @@ describe('ctx diag CLI, telemetry, RUM and refresh contracts', () => {
       stateDbPath: dbPath,
       socketPath: kernelSock,
       settingsPath: path.join(dir, 'settings.json'),
+      env: cleanCtxTestEnv({ LEAF_DATA_DIR: dir }),
       autoDiscoverPlugins: false,
       getNodeDispatchPolicy: () => ({ mode: 'canary', canaryActorKinds: ['worker'], fallbackDelayMs: 5000 }),
     });

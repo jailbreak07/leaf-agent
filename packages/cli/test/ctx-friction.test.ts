@@ -10,13 +10,16 @@ import { cleanCtxTestEnv } from './helpers/clean-ctx-env.ts';
 describe('ctx friction ledger (add / list)', () => {
   it('records structured friction notes via note.create and filters them via ctx friction list', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-ctx-friction-'));
-    const kernel = await startKernel({
-      stateDbPath: path.join(dir, 'state.db'),
-      tracesDir: path.join(dir, 'traces'),
-      socketPath: path.join(dir, 'kernel.sock'),
-      idleSweepIntervalMs: 0,
-      groupCommitMs: 2,
-    });
+    const kernel = await startKernel(
+      {
+        stateDbPath: path.join(dir, 'state.db'),
+        tracesDir: path.join(dir, 'traces'),
+        socketPath: path.join(dir, 'kernel.sock'),
+        idleSweepIntervalMs: 0,
+        groupCommitMs: 2,
+      },
+      cleanCtxTestEnv(),
+    );
     const env: NodeJS.ProcessEnv = cleanCtxTestEnv({
       LEAF_STATE_DB: kernel.config.stateDbPath,
       LEAF_TRACES_DIR: kernel.config.tracesDir,
@@ -117,13 +120,16 @@ describe('ctx friction ledger (add / list)', () => {
 
   it('ctx friction list --subtree aggregates root/project/worker descendants while preserving --actor exact match', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-ctx-friction-subtree-'));
-    const kernel = await startKernel({
-      stateDbPath: path.join(dir, 'state.db'),
-      tracesDir: path.join(dir, 'traces'),
-      socketPath: path.join(dir, 'kernel.sock'),
-      idleSweepIntervalMs: 0,
-      groupCommitMs: 2,
-    });
+    const kernel = await startKernel(
+      {
+        stateDbPath: path.join(dir, 'state.db'),
+        tracesDir: path.join(dir, 'traces'),
+        socketPath: path.join(dir, 'kernel.sock'),
+        idleSweepIntervalMs: 0,
+        groupCommitMs: 2,
+      },
+      cleanCtxTestEnv(),
+    );
     const env: NodeJS.ProcessEnv = cleanCtxTestEnv({
       LEAF_STATE_DB: kernel.config.stateDbPath,
       LEAF_TRACES_DIR: kernel.config.tracesDir,

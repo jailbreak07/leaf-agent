@@ -12,10 +12,13 @@ async function setup(t: TestContext) {
   const socketPath = path.join(dir, 'kernel.sock');
   const stateDbPath = path.join(dir, 'state.db');
   const tracesDir = path.join(dir, 'traces');
-  const kernel = await startKernel({
-    stateDbPath, socketPath, tracesDir, groupCommitMs: 1, idleSweepIntervalMs: 0,
-    commandWorktreeRoot: dir,
-  });
+  const kernel = await startKernel(
+    {
+      stateDbPath, socketPath, tracesDir, groupCommitMs: 1, idleSweepIntervalMs: 0,
+      commandWorktreeRoot: dir,
+    },
+    cleanCtxTestEnv(),
+  );
   t.after(async () => {
     await kernel.stop();
     fs.rmSync(dir, { recursive: true, force: true });

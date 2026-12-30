@@ -199,8 +199,9 @@ describe('ctx bg CLI: host & strict bwrap sandbox E2E', () => {
     const execdSock = path.join(tmp, 'execd.sock');
 
     const db = openKernelDb(dbPath);
-    const kernel = new KernelServer(db, { socketPath: kernelSock, execdSockPath: execdSock, groupCommitMs: 2 });
-    const kClient = new KernelClient(kernelSock);
+    const kernelEnv = cleanCtxTestEnv();
+    const kernel = new KernelServer(db, { socketPath: kernelSock, execdSockPath: execdSock, groupCommitMs: 2, env: kernelEnv });
+    const kClient = new KernelClient(kernelSock, { env: kernelEnv });
     const daemon = createExecdDaemon({
       socketPath: execdSock,
       sandboxMode: 'local',
@@ -213,16 +214,16 @@ describe('ctx bg CLI: host & strict bwrap sandbox E2E', () => {
       assert.ok(Buffer.byteLength(kernelSock, 'utf8') < HOST_UDS_SOCKET_BYTES);
       assert.ok(Buffer.byteLength(execdSock, 'utf8') < HOST_UDS_SOCKET_BYTES);
       // 1. Help text wiring (bg consolidated under ps --bg / show / wait extend / cancel)
-      const topHelp = await runCtxMain(['--help'], { env: {}, cwd: tmp });
+      const topHelp = await runCtxMain(['--help'], { env: cleanCtxTestEnv(), cwd: tmp });
       assert.equal(topHelp.exitCode, 0);
       assert.match(topHelp.stdout, /--bg/);
       assert.match(topHelp.stdout, /extend <bgId>/);
 
-      const psBgHelp = await runCtxMain(['ps', '--bg', '--help'], { env: {}, cwd: tmp });
+      const psBgHelp = await runCtxMain(['ps', '--bg', '--help'], { env: cleanCtxTestEnv(), cwd: tmp });
       assert.equal(psBgHelp.exitCode, 0);
       assert.match(psBgHelp.stdout, /--all/);
 
-      const extendHelp = await runCtxMain(['wait', 'extend', '--help'], { env: {}, cwd: tmp });
+      const extendHelp = await runCtxMain(['wait', 'extend', '--help'], { env: cleanCtxTestEnv(), cwd: tmp });
       assert.equal(extendHelp.exitCode, 0);
       assert.match(extendHelp.stdout, /--by/);
 
@@ -361,8 +362,9 @@ describe('ctx bg CLI: host & strict bwrap sandbox E2E', () => {
 
     assert.equal(ensureCtxBundleBuilt(), true, 'Expected packages/cli/dist/ctx-bundle to be available for strict bwrap ctx execution');
     const db = openKernelDb(dbPath);
-    const kernel = new KernelServer(db, { socketPath: kernelSock, execdSockPath: execdSock, groupCommitMs: 2 });
-    const kClient = new KernelClient(kernelSock);
+    const kernelEnv = cleanCtxTestEnv();
+    const kernel = new KernelServer(db, { socketPath: kernelSock, execdSockPath: execdSock, groupCommitMs: 2, env: kernelEnv });
+    const kClient = new KernelClient(kernelSock, { env: kernelEnv });
     const daemonPath = `${CTX_BIN_DIR}:${process.env.PATH ?? '/usr/bin:/bin'}`;
     const daemon = createExecdDaemon({
       socketPath: execdSock,
@@ -548,8 +550,9 @@ describe('ctx bg CLI: host & strict bwrap sandbox E2E', () => {
     const execdSock = path.join(base, 'execd.sock');
 
     const db = openKernelDb(dbPath);
-    const kernel = new KernelServer(db, { socketPath: kernelSock, execdSockPath: execdSock, groupCommitMs: 2 });
-    const kClient = new KernelClient(kernelSock);
+    const kernelEnv = cleanCtxTestEnv();
+    const kernel = new KernelServer(db, { socketPath: kernelSock, execdSockPath: execdSock, groupCommitMs: 2, env: kernelEnv });
+    const kClient = new KernelClient(kernelSock, { env: kernelEnv });
     // Start ExecdDaemon WITHOUT LEAF_KERNEL_SOCK (unprivileged split-daemon posture)
     const daemon = createExecdDaemon({
       socketPath: execdSock,
@@ -733,8 +736,9 @@ describe('ctx bg CLI: host & strict bwrap sandbox E2E', () => {
     const execdSock = path.join(base, 'execd.sock');
 
     const db = openKernelDb(dbPath);
-    const kernel = new KernelServer(db, { socketPath: kernelSock, execdSockPath: execdSock, groupCommitMs: 2 });
-    const kClient = new KernelClient(kernelSock);
+    const kernelEnv = cleanCtxTestEnv();
+    const kernel = new KernelServer(db, { socketPath: kernelSock, execdSockPath: execdSock, groupCommitMs: 2, env: kernelEnv });
+    const kClient = new KernelClient(kernelSock, { env: kernelEnv });
     // Split-daemon posture: execd has ZERO knowledge of kernelSock!
     const daemon = createExecdDaemon({
       socketPath: execdSock,
@@ -1065,6 +1069,7 @@ describe('First-principles ctx CLI (polymorphic show/cancel, fixed-arity --workt
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
       casGcIntervalMs: 0,
+      env: cleanCtxTestEnv(),
     });
     await server.start();
 
@@ -1631,6 +1636,7 @@ describe('First-principles ctx CLI (polymorphic show/cancel, fixed-arity --workt
       walCheckpointIntervalMs: 0,
       idleSweepIntervalMs: 0,
       casGcIntervalMs: 0,
+      env: cleanCtxTestEnv(),
     });
     await kernel.start();
 
@@ -2035,9 +2041,10 @@ describe('pool capacity observability, multi-target kill/close, handoff owner_re
     fs.mkdirSync(tracesDir, { recursive: true });
 
     const db = openKernelDb(dbPath);
-    const server = new KernelServer(db, { socketPath: sockPath, tracesDir, groupCommitMs: 2 });
+    const kernelEnv = cleanCtxTestEnv();
+    const server = new KernelServer(db, { socketPath: sockPath, tracesDir, groupCommitMs: 2, env: kernelEnv });
     await server.start();
-    const client = new KernelClient(sockPath);
+    const client = new KernelClient(sockPath, { env: kernelEnv });
     await client.connect();
 
     const env = cleanCtxTestEnv({
@@ -2191,9 +2198,10 @@ describe('pool capacity observability, multi-target kill/close, handoff owner_re
     fs.mkdirSync(wtBaseDir, { recursive: true });
 
     const db = openKernelDb(dbPath);
-    const server = new KernelServer(db, { socketPath: sockPath, tracesDir, groupCommitMs: 2 });
+    const kernelEnv = cleanCtxTestEnv();
+    const server = new KernelServer(db, { socketPath: sockPath, tracesDir, groupCommitMs: 2, env: kernelEnv });
     await server.start();
-    const client = new KernelClient(sockPath);
+    const client = new KernelClient(sockPath, { env: kernelEnv });
     await client.connect();
 
     const env = cleanCtxTestEnv({

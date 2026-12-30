@@ -83,10 +83,11 @@ describe('P1-2: delegate_auth_required immediately holds actor when no healthy f
     const sockPath = path.join(tmpDir, 'kernel.sock');
     fs.mkdirSync(tracesDir, { recursive: true });
 
+    const cleanEnv = cleanCtxTestEnv({ HOME: tmpDir });
     const kdb = openKernelDb(dbPath);
-    const server = new KernelServer(kdb, { socketPath: sockPath, tracesDir, groupCommitMs: 1, idleSweepIntervalMs: 0 });
-    const kClient = new KernelClient(sockPath);
-    const bClient = new BoundaryClient(sockPath);
+    const server = new KernelServer(kdb, { socketPath: sockPath, tracesDir, groupCommitMs: 1, idleSweepIntervalMs: 0, env: cleanEnv, authToken: null });
+    const kClient = new KernelClient(sockPath, { env: cleanEnv, authToken: null });
+    const bClient = new BoundaryClient(sockPath, { env: cleanEnv, authToken: null });
     const roStore = new ReadOnlyLocalStore({ dbPath, tracesDir });
 
     try {
@@ -241,10 +242,11 @@ describe('P1-2: delegate_auth_required immediately holds actor when no healthy f
     const sockPath = path.join(tmpDir, 'kernel.sock');
     fs.mkdirSync(tracesDir, { recursive: true });
 
+    const cleanEnv = cleanCtxTestEnv({ HOME: tmpDir });
     const kdb = openKernelDb(dbPath);
-    const server = new KernelServer(kdb, { socketPath: sockPath, tracesDir, groupCommitMs: 1, idleSweepIntervalMs: 0 });
-    const kClient = new KernelClient(sockPath);
-    const bClient = new BoundaryClient(sockPath);
+    const server = new KernelServer(kdb, { socketPath: sockPath, tracesDir, groupCommitMs: 1, idleSweepIntervalMs: 0, env: cleanEnv, authToken: null });
+    const kClient = new KernelClient(sockPath, { env: cleanEnv, authToken: null });
+    const bClient = new BoundaryClient(sockPath, { env: cleanEnv, authToken: null });
     const roStore = new ReadOnlyLocalStore({ dbPath, tracesDir });
 
     try {
@@ -366,10 +368,11 @@ describe('P1-2: delegate_auth_required immediately holds actor when no healthy f
     fs.writeFileSync(path.join(seedA, '.gemini', 'settings.json'), '{}');
     fs.writeFileSync(path.join(seedB, '.gemini', 'settings.json'), '{}');
 
+    const cleanEnv = cleanCtxTestEnv({ HOME: tmpDir });
     const kdb = openKernelDb(dbPath);
-    const server = new KernelServer(kdb, { socketPath: sockPath, tracesDir, groupCommitMs: 1, idleSweepIntervalMs: 0 });
-    const kClient = new KernelClient(sockPath);
-    const bClient = new BoundaryClient(sockPath);
+    const server = new KernelServer(kdb, { socketPath: sockPath, tracesDir, groupCommitMs: 1, idleSweepIntervalMs: 0, env: cleanEnv, authToken: null });
+    const kClient = new KernelClient(sockPath, { env: cleanEnv, authToken: null });
+    const bClient = new BoundaryClient(sockPath, { env: cleanEnv, authToken: null });
     const roStore = new ReadOnlyLocalStore({ dbPath, tracesDir });
 
     try {
@@ -502,11 +505,12 @@ describe('P1-2: delegate_auth_required immediately holds actor when no healthy f
       fs.mkdirSync(tracesDir, { recursive: true });
       fs.writeFileSync(settingsPath, JSON.stringify({ rootRuntime: 'agy-cli' }));
 
+      const cleanEnv = cleanCtxTestEnv({ HOME: tmpDir });
       const kdb = openKernelDb(dbPath);
-      const server = new KernelServer(kdb, { socketPath: sockPath, tracesDir, groupCommitMs: 1, idleSweepIntervalMs: 0 });
+      const server = new KernelServer(kdb, { socketPath: sockPath, tracesDir, groupCommitMs: 1, idleSweepIntervalMs: 0, env: cleanEnv, authToken: null });
       await server.start();
-      const kClient = new KernelClient(sockPath);
-      const bClient = new BoundaryClient(sockPath);
+      const kClient = new KernelClient(sockPath, { env: cleanEnv, authToken: null });
+      const bClient = new BoundaryClient(sockPath, { env: cleanEnv, authToken: null });
       const roStore = new ReadOnlyLocalStore({ dbPath, tracesDir });
 
       try {
@@ -806,10 +810,11 @@ describe('Feishu Owner notification under A/B/C tiered auth_required routing and
     const sockPath = path.join(tmpDir, 'kernel.sock');
     fs.mkdirSync(tracesDir, { recursive: true });
 
+    const cleanEnv = cleanCtxTestEnv({ HOME: tmpDir });
     const kdb = openKernelDb(dbPath);
-    const server = new KernelServer(kdb, { socketPath: sockPath, tracesDir, groupCommitMs: 1, idleSweepIntervalMs: 0 });
-    const kClient = new KernelClient(sockPath);
-    const bClient = new BoundaryClient(sockPath);
+    const server = new KernelServer(kdb, { socketPath: sockPath, tracesDir, groupCommitMs: 1, idleSweepIntervalMs: 0, env: cleanEnv, authToken: null });
+    const kClient = new KernelClient(sockPath, { env: cleanEnv, authToken: null });
+    const bClient = new BoundaryClient(sockPath, { env: cleanEnv, authToken: null });
     const roStore = new ReadOnlyLocalStore({ dbPath, tracesDir });
     const mockFeishu = await startMockFeishuServer();
 
@@ -842,6 +847,7 @@ describe('Feishu Owner notification under A/B/C tiered auth_required routing and
         stateDbPath: dbPath,
         tracesDir,
         socketPath: sockPath,
+        env: cleanEnv,
         requireAuth: false,
         plugins: [
           {
@@ -1232,10 +1238,11 @@ describe('Feishu Owner notification under A/B/C tiered auth_required routing and
     const sockPath = path.join(tmpDir, 'kernel.sock');
     fs.mkdirSync(tracesDir, { recursive: true });
 
+    const cleanEnv = cleanCtxTestEnv({ HOME: tmpDir });
     const kdb = openKernelDb(dbPath);
-    const server = new KernelServer(kdb, { socketPath: sockPath, tracesDir, groupCommitMs: 1, idleSweepIntervalMs: 0 });
-    const kClient = new KernelClient(sockPath);
-    const bClient = new BoundaryClient(sockPath);
+    const server = new KernelServer(kdb, { socketPath: sockPath, tracesDir, groupCommitMs: 1, idleSweepIntervalMs: 0, env: cleanEnv, authToken: null });
+    const kClient = new KernelClient(sockPath, { env: cleanEnv, authToken: null });
+    const bClient = new BoundaryClient(sockPath, { env: cleanEnv, authToken: null });
     const roStore = new ReadOnlyLocalStore({ dbPath, tracesDir });
     const mockFeishu = await startMockFeishuServer();
 
@@ -1256,6 +1263,7 @@ describe('Feishu Owner notification under A/B/C tiered auth_required routing and
         stateDbPath: dbPath,
         tracesDir,
         socketPath: sockPath,
+        env: cleanEnv,
         requireAuth: false,
         plugins: [
           {
@@ -1492,15 +1500,19 @@ describe('RunnerSlotManager root interactive slot protection', () => {
     new PolicyStore({ dataDir: dir }).update({ runnerMaxConcurrency: 2 }, { actorId: 'agent1' });
     const dbPath = path.join(dir, 'state.db');
     const tracesDir = path.join(dir, 'traces');
-    const kernel = await startKernel({
-      stateDbPath: dbPath,
-      tracesDir,
-      socketPath: path.join(dir, 'kernel.sock'),
-      idleSweepIntervalMs: 0,
-      groupCommitMs: 2,
-    });
+    const cleanEnv = cleanCtxTestEnv({ HOME: dir });
+    const kernel = await startKernel(
+      {
+        stateDbPath: dbPath,
+        tracesDir,
+        socketPath: path.join(dir, 'kernel.sock'),
+        idleSweepIntervalMs: 0,
+        groupCommitMs: 2,
+      },
+      cleanEnv,
+    );
     const socketPath = kernel.config.socketPath;
-    const client = new KernelClient(socketPath);
+    const client = new KernelClient(socketPath, { env: cleanEnv, authToken: null });
     await client.connect();
 
     const w1Gate = deferred<void>();
@@ -1646,15 +1658,19 @@ describe('multi-runner batch claiming fairness and actor_busy backoff', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'i5293-saturation-e2e-'));
     const dbPath = path.join(dir, 'state.db');
     const tracesDir = path.join(dir, 'traces');
-    const kernel = await startKernel({
-      stateDbPath: dbPath,
-      tracesDir,
-      socketPath: path.join(dir, 'kernel.sock'),
-      idleSweepIntervalMs: 0,
-      groupCommitMs: 1,
-    });
+    const cleanEnv = cleanCtxTestEnv({ HOME: dir });
+    const kernel = await startKernel(
+      {
+        stateDbPath: dbPath,
+        tracesDir,
+        socketPath: path.join(dir, 'kernel.sock'),
+        idleSweepIntervalMs: 0,
+        groupCommitMs: 1,
+      },
+      cleanEnv,
+    );
     const socketPath = kernel.config.socketPath;
-    const client = new KernelClient(socketPath);
+    const client = new KernelClient(socketPath, { env: cleanEnv, authToken: null });
     const db = openKernelDb(dbPath);
     const runners: Awaited<ReturnType<typeof startRunnerLoop>>[] = [];
     const completed: string[] = [];
@@ -1768,12 +1784,16 @@ it('four runners claim distinct batches on the first scan past 65 node-only work
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'r70-fair-'));
   const dbPath = path.join(dir, 'state.db');
   const tracesDir = path.join(dir, 'traces');
-  const kernel = await startKernel({
-    stateDbPath: dbPath, tracesDir, socketPath: path.join(dir, 'kernel.sock'),
-    idleSweepIntervalMs: 0, groupCommitMs: 1,
-  });
+  const cleanEnv = cleanCtxTestEnv({ HOME: dir });
+  const kernel = await startKernel(
+    {
+      stateDbPath: dbPath, tracesDir, socketPath: path.join(dir, 'kernel.sock'),
+      idleSweepIntervalMs: 0, groupCommitMs: 1,
+    },
+    cleanEnv,
+  );
   const socketPath = kernel.config.socketPath;
-  const client = new KernelClient(socketPath);
+  const client = new KernelClient(socketPath, { env: cleanEnv, authToken: null });
   const runners: Awaited<ReturnType<typeof startRunnerLoop>>[] = [];
   const gate = Promise.withResolvers<void>();
   const attempts: string[] = [];
@@ -2077,14 +2097,18 @@ describe('runner-daemon transient SQLite resilience, turnState pruning, and supe
     const socketPath = path.join(dir, 'kernel.sock');
     fs.mkdirSync(tracesDir, { recursive: true });
 
-    const kernel = await startKernel({
-      stateDbPath: dbPath,
-      tracesDir,
-      socketPath,
-      idleSweepIntervalMs: 0,
-      groupCommitMs: 2,
-    });
-    const client = new KernelClient(socketPath);
+    const cleanEnv = cleanCtxTestEnv({ HOME: dir });
+    const kernel = await startKernel(
+      {
+        stateDbPath: dbPath,
+        tracesDir,
+        socketPath,
+        idleSweepIntervalMs: 0,
+        groupCommitMs: 2,
+      },
+      cleanEnv,
+    );
+    const client = new KernelClient(socketPath, { env: cleanEnv, authToken: null });
     await client.connect();
 
     const events: Array<Record<string, unknown>> = [];

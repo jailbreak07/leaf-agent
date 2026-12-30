@@ -85,22 +85,20 @@ async function startDelegateFixture(opts: {
     fs.mkdirSync(workDir, { recursive: true });
   }
 
-  const prevSandboxMode = process.env.LEAF_SANDBOX_MODE;
-  if (opts.localSandbox) process.env.LEAF_SANDBOX_MODE = 'local';
-  const kernel = await startKernel({
-    stateDbPath,
-    tracesDir,
-    socketPath,
-    groupCommitMs: 2,
-    idleSweepIntervalMs: 0,
-    ...(opts.localSandbox ? { commandWorktreeRoot: workDir } : {}),
-  });
-  if (opts.localSandbox) {
-    if (prevSandboxMode === undefined) delete process.env.LEAF_SANDBOX_MODE;
-    else process.env.LEAF_SANDBOX_MODE = prevSandboxMode;
-  }
+  const kernelEnv = cleanCtxTestEnv(opts.localSandbox ? { LEAF_SANDBOX_MODE: 'local' } : undefined);
+  const kernel = await startKernel(
+    {
+      stateDbPath,
+      tracesDir,
+      socketPath,
+      groupCommitMs: 2,
+      idleSweepIntervalMs: 0,
+      ...(opts.localSandbox ? { commandWorktreeRoot: workDir } : {}),
+    },
+    kernelEnv,
+  );
 
-  const client = new KernelClient(socketPath);
+  const client = new KernelClient(socketPath, { env: kernelEnv });
   await client.connect();
   const rootId = opts.rootId ?? 'root';
   await client.request({
@@ -298,16 +296,6 @@ describe('ctx delegate/spawn/fork --worktree arg parsing & ctx ps filters/collap
     db.raw
       .prepare(`INSERT INTO actors (id, kind, name, status, work_dir, updated_at) VALUES ('agent1', 'root', 'agent1', 'idle', ?, ?)`)
       .run(repoDir, Date.now());
-    const kernel = new KernelServer(db, {
-      socketPath,
-      tracesDir,
-      groupCommitMs: 1,
-      walCheckpointIntervalMs: 0,
-      idleSweepIntervalMs: 0,
-      casGcIntervalMs: 0,
-    });
-    await kernel.start();
-
     const env = cleanCtxTestEnv({
       LEAF_STATE_DB: dbPath,
       LEAF_TRACES_DIR: tracesDir,
@@ -315,6 +303,16 @@ describe('ctx delegate/spawn/fork --worktree arg parsing & ctx ps filters/collap
       LEAF_ACTOR_ID: 'agent1',
       LEAF_WORKTREE_BASE_DIR: wtRoot,
     });
+    const kernel = new KernelServer(db, {
+      socketPath,
+      tracesDir,
+      groupCommitMs: 1,
+      walCheckpointIntervalMs: 0,
+      idleSweepIntervalMs: 0,
+      casGcIntervalMs: 0,
+      env,
+    });
+    await kernel.start();
     const realWtRoot = fs.realpathSync(wtRoot);
     const readGoalPayload = (actorId: string) => {
       const row = db.raw.prepare(`SELECT payload FROM inbox WHERE target_actor_id = ? ORDER BY seq DESC LIMIT 1`).get(actorId) as { payload: string };
@@ -368,7 +366,7 @@ describe('ctx delegate/spawn/fork --worktree arg parsing & ctx ps filters/collap
       const wip = path.join(repoDir, 'README.md');
       fs.writeFileSync(wip, 'local edits');
       const dirty = await runCtxMain([
-        'delegate', 'agy', '--issue', 'I0001', '--work-dir', repoDir, '--worktree', 'keep local edits', '--json',
+        'delegate', 'agy', '--issue', 'I1', '--work-dir', repoDir, '--worktree', 'keep local edits', '--json',
       ], { env, cwd: empty });
       assert.equal(dirty.exitCode, 0, dirty.stderr);
       assert.match(dirty.stderr, /Warning: creating a clean worktree from HEAD\..*uncommitted.*--work-dir without --worktree/);
@@ -381,7 +379,7 @@ describe('ctx delegate/spawn/fork --worktree arg parsing & ctx ps filters/collap
       fs.writeFileSync(wip, '# test repo\n');
       fs.writeFileSync(path.join(repoDir, 'new.ts'), 'local only');
       const untracked = await runCtxMain([
-        'delegate', 'agy', '--issue', 'I0001', '--work-dir', repoDir, '--worktree', 'keep new files', '--json',
+        'delegate', 'agy', '--issue', 'I1', '--work-dir', repoDir, '--worktree', 'keep new files', '--json',
       ], { env, cwd: empty });
       assert.equal(untracked.exitCode, 0, untracked.stderr);
       assert.match(untracked.stderr, /Warning: creating a clean worktree from HEAD\..*untracked/);
@@ -395,7 +393,8 @@ describe('ctx delegate/spawn/fork --worktree arg parsing & ctx ps filters/collap
         'delegate', 'agy', '--issue', 'I1', '--work-dir', repoDir, 'continue in place', '--json',
       ], { env, cwd: empty });
       assert.equal(inPlace.exitCode, 0, inPlace.stderr);
-      assert.equal(db.raw.prepare('SELECT work_dir FROM actors WHERE id = ?').get(JSON.parse(inPlace.stdout).id)?.work_dir, fs.realpathSync(repoDir));
+      // In-place delegation retains the explicit directory, even under a symlinked temp root.
+      assert.equal(db.raw.prepare('SELECT work_dir FROM actors WHERE id = ?').get(JSON.parse(inPlace.stdout).id)?.work_dir, repoDir);
 
       const dBad = await runCtxMain(['delegate', 'agy', '--worktree=packages/cli/**', 'my goal'], { env, cwd: repoDir });
       assert.equal(dBad.exitCode, 1);
@@ -1033,7 +1032,7 @@ describe('ctx delegate hard issue gate, --work-dir borrow guard, --base-ref, and
         assert.equal((await lookupActorWorktreeMeta(actorId, ctxEnv))?.baseOid, commit1);
       }
 
-      const implicitDirty = await runCtx(['delegate', 'agy', 'Dirty worker', '--issue', 'I0002', '--id', 'w-dirty-head', '--worktree', '--json'], fx.env, repoDir);
+      const implicitDirty = await runCtx(['delegate', 'agy', 'Dirty worker', '--issue', 'I2', '--id', 'w-dirty-head', '--worktree', '--json'], fx.env, repoDir);
       assert.equal(implicitDirty.code, 0, implicitDirty.stderr);
       assert.match(implicitDirty.stderr, /Warning: creating a clean worktree from HEAD\..*uncommitted/);
       const outDirty = JSON.parse(implicitDirty.stdout) as {
@@ -1346,14 +1345,18 @@ describe('fresh-install ctx delegate auto & pure API/local-model delegation', ()
       const tracesDir = path.join(ollamaDataDir, 'traces');
       const sockPath = path.join(tmp, 'k-ollama.sock');
       fs.mkdirSync(tracesDir, { recursive: true });
-      const kernel = await startKernel({
-        stateDbPath: dbPath,
-        socketPath: sockPath,
-        tracesDir,
-        groupCommitMs: 1,
-        idleSweepIntervalMs: 0,
-      });
-      const kClient = new KernelClient(sockPath);
+      const ollamaKernelEnv = cleanCtxTestEnv({ LEAF_DATA_DIR: ollamaDataDir, LEAF_STATE_DB: dbPath, PATH: emptyBin });
+      const kernel = await startKernel(
+        {
+          stateDbPath: dbPath,
+          socketPath: sockPath,
+          tracesDir,
+          groupCommitMs: 1,
+          idleSweepIntervalMs: 0,
+        },
+        ollamaKernelEnv,
+      );
+      const kClient = new KernelClient(sockPath, { env: ollamaKernelEnv });
       try {
         await kClient.connect();
         await kClient.request({
@@ -1442,14 +1445,18 @@ describe('fresh-install ctx delegate auto & pure API/local-model delegation', ()
     const sockPath = path.join(tmp, 'k-fallback.sock');
     fs.mkdirSync(tracesDir, { recursive: true });
 
-    const kernel = await startKernel({
-      stateDbPath: dbPath,
-      socketPath: sockPath,
-      tracesDir,
-      groupCommitMs: 1,
-      idleSweepIntervalMs: 0,
-    });
-    const kClient = new KernelClient(sockPath);
+    const fallbackKernelEnv = cleanCtxTestEnv({ LEAF_DATA_DIR: tmp, LEAF_STATE_DB: dbPath });
+    const kernel = await startKernel(
+      {
+        stateDbPath: dbPath,
+        socketPath: sockPath,
+        tracesDir,
+        groupCommitMs: 1,
+        idleSweepIntervalMs: 0,
+      },
+      fallbackKernelEnv,
+    );
+    const kClient = new KernelClient(sockPath, { env: fallbackKernelEnv });
 
     try {
       await kClient.connect();
@@ -1572,9 +1579,9 @@ it('routes new delegates immediately after onboarding and advanced settings chan
   const socketPath = path.join(dir, 'kernel.sock');
   const tracesDir = path.join(dir, 'traces');
   const env = { HOME: dir, LEAF_DATA_DIR: dir, PATH: '' };
-  const kernel = await startKernel({ stateDbPath, socketPath, tracesDir, groupCommitMs: 1 });
+  const kernel = await startKernel({ stateDbPath, socketPath, tracesDir, groupCommitMs: 1 }, env);
   t.after(() => kernel.stop());
-  const client = new KernelClient(socketPath);
+  const client = new KernelClient(socketPath, { env });
   await client.connect();
   t.after(() => client.close());
   await client.request({
@@ -1671,25 +1678,27 @@ describe('CLI explicit --issue on spawn / fork / delegate', () => {
     const workDir = path.join(tmp, 'repo');
     fs.mkdirSync(workDir, { recursive: true });
 
-    const kernel = await startKernel({
-      stateDbPath,
-      tracesDir,
-      socketPath,
-      groupCommitMs: 2,
-      idleSweepIntervalMs: 0,
-    });
-
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
+    const env: NodeJS.ProcessEnv = cleanCtxTestEnv({
       LEAF_CTX_PROXY_SOCK: '',
       LEAF_STATE_DB: stateDbPath,
       LEAF_TRACES_DIR: tracesDir,
       LEAF_KERNEL_SOCK: socketPath,
       LEAF_ACTOR_ID: 'root',
-    };
+    });
+
+    const kernel = await startKernel(
+      {
+        stateDbPath,
+        tracesDir,
+        socketPath,
+        groupCommitMs: 2,
+        idleSweepIntervalMs: 0,
+      },
+      env,
+    );
 
     try {
-      const kClient = new KernelClient(socketPath);
+      const kClient = new KernelClient(socketPath, { env });
       await kClient.connect();
       try {
         await kClient.request({
@@ -1795,16 +1804,6 @@ describe('ctx delegate --node and --cap routing flags + local Runner interceptio
       .prepare(`INSERT INTO issues (id, num, title, status, priority, created_at, updated_at) VALUES ('I3519', 3519, 'Node routing', 'doing', 1, ?, ?)`)
       .run(now, now);
 
-    const kernel = new KernelServer(db, {
-      socketPath,
-      tracesDir,
-      groupCommitMs: 1,
-      walCheckpointIntervalMs: 0,
-      idleSweepIntervalMs: 0,
-      casGcIntervalMs: 0,
-    });
-    await kernel.start();
-
     const env = cleanCtxTestEnv({
       LEAF_DATA_DIR: dataDir,
       LEAF_STATE_DB: dbPath,
@@ -1812,6 +1811,17 @@ describe('ctx delegate --node and --cap routing flags + local Runner interceptio
       LEAF_KERNEL_SOCK: socketPath,
       LEAF_ACTOR_ID: 'agent1',
     });
+
+    const kernel = new KernelServer(db, {
+      socketPath,
+      tracesDir,
+      groupCommitMs: 1,
+      walCheckpointIntervalMs: 0,
+      idleSweepIntervalMs: 0,
+      casGcIntervalMs: 0,
+      env,
+    });
+    await kernel.start();
 
     let roStore: ReadOnlyLocalStore | null = null;
     try {
@@ -1888,16 +1898,6 @@ describe('ctx delegate --node and --cap routing flags + local Runner interceptio
       .prepare(`INSERT INTO issues (id, num, title, status, priority, created_at, updated_at) VALUES ('I100', 100, 'Remote root guard', 'doing', 1, ?, ?)`)
       .run(now, now);
 
-    const kernel = new KernelServer(db, {
-      socketPath,
-      tracesDir,
-      groupCommitMs: 1,
-      walCheckpointIntervalMs: 0,
-      idleSweepIntervalMs: 0,
-      casGcIntervalMs: 0,
-    });
-    await kernel.start();
-
     const env = cleanCtxTestEnv({
       LEAF_DATA_DIR: dataDir,
       LEAF_STATE_DB: dbPath,
@@ -1906,12 +1906,23 @@ describe('ctx delegate --node and --cap routing flags + local Runner interceptio
       LEAF_ACTOR_ID: 'agent1',
     });
 
+    const kernel = new KernelServer(db, {
+      socketPath,
+      tracesDir,
+      groupCommitMs: 1,
+      walCheckpointIntervalMs: 0,
+      idleSweepIntervalMs: 0,
+      casGcIntervalMs: 0,
+      env,
+    });
+    await kernel.start();
+
     const symlinkToTmp = path.join(dataDir, 'link-to-tmp');
     if (process.platform !== 'win32') {
       fs.symlinkSync('/tmp', symlinkToTmp);
     }
 
-    const client = new KernelClient(socketPath);
+    const client = new KernelClient(socketPath, { env });
     try {
       const rejectedCases: ReadonlyArray<readonly [string, string[], string, NodeJS.ProcessEnv?]> = [
         ['--node + /tmp', ['delegate', 'codex', 'run task', '--issue', 'I100', '--node', 'mac-b', '--work-dir', '/tmp'], dedicatedWorkDir],

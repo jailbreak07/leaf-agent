@@ -86,7 +86,7 @@ describe('Full-stack autonomous Control-Plane node turn dispatch E2E', () => {
 
     const db = openKernelDb(dbPath);
     const kernel = new KernelServer(db, {
-      socketPath, tracesDir, policyFilePath, groupCommitMs: 1, walCheckpointIntervalMs: 0, idleSweepIntervalMs: 0,
+      socketPath, tracesDir, policyFilePath, groupCommitMs: 1, walCheckpointIntervalMs: 0, idleSweepIntervalMs: 0, env: {}, authToken: null,
     });
     await kernel.start();
 
@@ -97,7 +97,7 @@ describe('Full-stack autonomous Control-Plane node turn dispatch E2E', () => {
     });
     const addr = await gateway.start();
     const wsUrl = `ws://127.0.0.1:${addr.port}/ws/node`;
-    const adminClient = new BoundaryClient(socketPath);
+    const adminClient = new BoundaryClient(socketPath, { env: {}, authToken: null });
     await adminClient.connect();
     const roStore = new ReadOnlyLocalStore({ dbPath, tracesDir });
 
@@ -280,7 +280,7 @@ describe('Full-stack autonomous Control-Plane node turn dispatch E2E', () => {
 
     const db = openKernelDb(dbPath);
     const kernel = new KernelServer(db, {
-      socketPath, tracesDir, policyFilePath, groupCommitMs: 1, walCheckpointIntervalMs: 0, idleSweepIntervalMs: 0,
+      socketPath, tracesDir, policyFilePath, groupCommitMs: 1, walCheckpointIntervalMs: 0, idleSweepIntervalMs: 0, env: {}, authToken: null,
     });
     await kernel.start();
 
@@ -291,7 +291,7 @@ describe('Full-stack autonomous Control-Plane node turn dispatch E2E', () => {
     });
     const addr = await gateway.start();
     const wsUrl = `ws://127.0.0.1:${addr.port}/ws/node`;
-    const adminClient = new BoundaryClient(socketPath);
+    const adminClient = new BoundaryClient(socketPath, { env: {}, authToken: null });
     await adminClient.connect();
 
     const profiles: RuntimeProfile[] = [
@@ -404,6 +404,8 @@ async function startRealControlStack(opts: {
     groupCommitMs: 1,
     walCheckpointIntervalMs: 0,
     idleSweepIntervalMs: 0,
+    env: {},
+    authToken: null,
   });
   await kernel.start();
 
@@ -436,7 +438,7 @@ async function startRealControlStack(opts: {
   const addr = await gateway.start();
   const wsUrl = `ws://127.0.0.1:${addr.port}/ws/node`;
 
-  const adminClient = new BoundaryClient(socketPath);
+  const adminClient = new BoundaryClient(socketPath, { env: {}, authToken: null });
   await adminClient.connect();
 
   return {
@@ -1481,6 +1483,8 @@ async function startControlStack(nodeTokens: Record<string, string>) {
     groupCommitMs: 1,
     walCheckpointIntervalMs: 0,
     idleSweepIntervalMs: 0,
+    env: {},
+    authToken: null,
   });
   await kernel.start();
 
@@ -1507,7 +1511,7 @@ async function startControlStack(nodeTokens: Record<string, string>) {
   const addr = await gateway.start();
   const wsUrl = `ws://127.0.0.1:${addr.port}/ws/node`;
 
-  const adminClient = new BoundaryClient(socketPath);
+  const adminClient = new BoundaryClient(socketPath, { env: {}, authToken: null });
   await adminClient.connect();
 
   return {
@@ -2140,6 +2144,8 @@ async function startZeroTokenStack(customDir?: string) {
     groupCommitMs: 1,
     walCheckpointIntervalMs: 0,
     idleSweepIntervalMs: 0,
+    env: {},
+    authToken: null,
   });
   await kernel.start();
 
@@ -2157,7 +2163,7 @@ async function startZeroTokenStack(customDir?: string) {
     env: {},
   });
 
-  const adminClient = new BoundaryClient(socketPath);
+  const adminClient = new BoundaryClient(socketPath, { env: {}, authToken: null });
   await adminClient.connect();
   const addr = gateway.address();
   return {
