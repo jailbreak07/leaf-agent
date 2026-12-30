@@ -2406,7 +2406,7 @@ describe('`leaf doctor`, `leaf setup`, and local-inline defaults', () => {
     }
   });
 
-  it('`leaf setup --runtime api --api-key-stdin --base-url` writes 0600 provider-keys.json, never leaks key, and works end-to-end with ApiHarnessDriver', async () => {
+  it('`leaf setup --runtime api --api-key-stdin --base-url` writes 0600 provider-keys.json, never leaks key, and resolves the configured API route', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-d2-setup-api-'));
     try {
       const homeDir = path.join(tmp, 'home');
@@ -2460,7 +2460,7 @@ describe('`leaf doctor`, `leaf setup`, and local-inline defaults', () => {
       assert.equal(fs.readFileSync(path.join(dataDir, 'settings.json'), 'utf8').includes(apiKey), false);
       assert.equal(fs.readFileSync(path.join(dataDir, 'policy.json'), 'utf8').includes(apiKey), false);
 
-      // End-to-end check: ApiHarnessDriver resolves apiKey + baseUrl directly from LEAF_DATA_DIR/provider-keys.json
+      // End-to-end check: provider selection resolves apiKey + baseUrl directly from LEAF_DATA_DIR/provider-keys.json
       const resolved = resolveApiProviderConfigFromEnv({
         model: result.model,
         env: { LEAF_DATA_DIR: dataDir },

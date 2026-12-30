@@ -453,7 +453,7 @@ export function readProviderEnvForKind(
     const anonymousTarget = fileEntry
       ? fileEntry.keylessLocal && (!envBaseUrl || envBaseUrl === fileEntry.baseUrl)
       : isKeylessLocalProviderBaseUrl(envBaseUrl) && (customBaseUrl || !openAiEnvApiKey);
-    if (env.LEAF_API_VIA_OAR_PI === '1' && anonymousTarget && !customEnvApiKey && !nonEmpty(env[spec.poolKeyVar])) {
+    if (env.LEAF_API_VIA_OAR_PI !== '0' && anonymousTarget && !customEnvApiKey && !nonEmpty(env[spec.poolKeyVar])) {
       return { baseUrl, apiMode, fileEntry, keylessLocal: true, hasEnvCreds: Boolean(envBaseUrl), hasCreds: true };
     }
     const apiKey = customEnvApiKey ?? fileEntry?.apiKey ?? openAiEnvApiKey;

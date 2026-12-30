@@ -405,7 +405,15 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
   }
 
   const resolvedModel = stripApiModelPrefix(effectiveApiModelRaw, provider.kind);
-  if (env.LEAF_API_VIA_OAR_PI === '1' && provider.kind !== 'mock' && !isHandshake && !explicitMockRequested) {
+  // OAR Pi is the default API execution path. Keep an explicit `0` escape
+  // hatch for legacy diagnostics and category-A provider unit tests while
+  // making API-key, custom-base-URL, and keyless local turns sandboxed by
+  // default.
+  const controlledPiAvailable = config.execdClient !== undefined &&
+    config.delegateExecutor !== undefined &&
+    (config.execdClient as unknown) === (config.delegateExecutor as unknown);
+  if (env.LEAF_API_VIA_OAR_PI !== '0' && controlledPiAvailable && provider.kind !== 'mock' &&
+      !isHandshake && !explicitMockRequested) {
     return runBundledPiTurn(ctx, trace, provider, resolvedModel);
   }
 

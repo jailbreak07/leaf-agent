@@ -486,7 +486,7 @@ describe('D16 KV Prefix-Cache invariance: attachment lines & frozen workerCtx re
       assert.equal(capturedRequests.length, 2);
 
       const req1Prefix = { system: capturedRequests[0]!.system, messages: capturedRequests[0]!.messages };
-      const req2Prefix = { system: capturedRequests[1]!.system, messages: capturedRequests[1]!.messages.slice(0, 1) };
+      const req2Prefix = { system: capturedRequests[1]!.system, messages: capturedRequests[1]!.messages.slice(0, req1Prefix.messages.length) };
       assert.equal(
         capturedRequests[1]!.messages[0]!.content,
         turn1UserMsg.content,

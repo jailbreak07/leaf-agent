@@ -294,7 +294,9 @@ describe('Runner regressions (tool_result_note compact, replay budget, overflow 
       assert.equal(turn2.autoCompacted, true);
       assert.equal(taskCalls.length, 1, 'Task model MUST be called on attempt 1 (not zero provider calls)');
       const msgs = taskCalls[0]!.messages;
-      const lastMsg = msgs.at(-1)!;
+      const matches = msgs.filter(m => m.content.includes(uniqueMarker));
+      assert.equal(matches.length, 1, 'Only the replayed claim contains the input tail');
+      const lastMsg = matches[0]!;
       assert.ok(lastMsg.content.includes(uniqueMarker), 'Replayed claim must include verbatim 15.3k input tail');
       assert.ok(lastMsg.content.includes(fittingInput), 'Fitting 15.3k input must be delivered 100% verbatim');
       // Handoff note must NOT duplicate the 15.3k input text.

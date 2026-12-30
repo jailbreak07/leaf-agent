@@ -170,7 +170,9 @@ describe('Runner inbox persistence, cache billing, error classification & SSE ti
       assert.equal(turn2Requests.length, 1);
 
       // Exact turn order preserved across turns (prefix cache stability!)
-      const t2Msgs = turn2Requests[0].messages;
+      const history = turn2Requests[0].messages;
+      assert.deepEqual(history.slice(0, turn1Requests[1].messages.length), turn1Requests[1].messages);
+      const t2Msgs = history.filter(m => !m.apiWorld && !m.transient);
       assert.equal(
         t2Msgs[0]?.content,
         turn1Requests[0]?.messages[0]?.content,

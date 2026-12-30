@@ -362,7 +362,8 @@ describe('pi-core tool-driven ctx compact post-compact watermark & view_entries 
 
       // Step 3 rotated sessionId and re-hydrated modelMessages from post-compact view_entries (NO bloated 24KB payload!)
       assert.notEqual(seenRequests[2]!.sessionId, seenRequests[1]!.sessionId);
-      assert.equal(seenRequests[2]!.messages.length, 1);
+      assert.equal(seenRequests[2]!.messages.length, 2);
+      assert.match(seenRequests[2]!.messages[1]!.content, /^<world>/);
       assert.equal(seenRequests[2]!.messages[0]!.role, 'user');
       assert.match(
         seenRequests[2]!.messages[0]!.content,

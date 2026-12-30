@@ -5,6 +5,8 @@ import { describe, it } from 'node:test';
 import { parseGatewayRequestUrl, parseOptionalInt } from '../src/routes/context.ts';
 import { parsePriority } from '../src/routes/issues-verbs.ts';
 import { fetchJson, postJson } from './helpers/http.ts';
+import { resolveModelProviderFromEnv } from '../../runner/src/host-turn-env.ts';
+import { providerRoute } from '../../runner/src/controlled-provider-proxy.ts';
 import { startGatewayStack } from './helpers/stack.ts';
 
 function rawHttpRequest(
@@ -167,6 +169,20 @@ describe('Gateway API input validation, notes cap, settings bounds, and URL norm
     }
 
     // 4. Notes 65,536-char cap and PUT systemPin: false
+    const local = await postJson(stack.baseUrl + '/api/settings/provider-keys', {
+      baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen3:8b',
+    });
+    assert.equal(local.status, 200);
+    const { provider } = resolveModelProviderFromEnv({
+      LEAF_PROVIDER_KEYS_FILE: path.join(stack.dir, 'provider-keys.json'),
+      OPENAI_API_KEY: 'unrelated-cloud-key',
+    });
+    assert.ok(provider);
+    const route = providerRoute(provider, 'qwen3:8b');
+    assert.equal(route.localFree, true);
+    assert.equal(route.endpoint.apiKey, '');
+    assert.equal(await route.endpoint.resolveUrl(), 'http://127.0.0.1:11434/v1');
+
     const oversizedPost = await postJson(`${stack.baseUrl}/api/notes`, { text: 'a'.repeat(65_537) });
     assert.equal(oversizedPost.status, 413);
 

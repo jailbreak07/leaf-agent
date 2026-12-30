@@ -27,8 +27,6 @@ import {
   type EngineHaltAlertEvent,
 } from '../src/index.ts';
 import {
-  ApiHarnessDriver,
-  createApiHarnessSession,
   resolveApiProviderConfigFromEnv,
   resolveDefaultProviderKeysFilePath,
 } from '../src/api-harness-driver.ts';
@@ -822,29 +820,16 @@ function createCapturingPiAiRuntime() {
   return { runtime, calls };
 }
 
-async function runSingleTurn(
-  sess: Awaited<ReturnType<typeof createApiHarnessSession>>,
-  text: string,
-): Promise<{ outcome: string; finalText?: string }> {
-  let resolveTurn!: (ev: { outcome: string; finalText?: string }) => void;
-  const done = new Promise<{ outcome: string; finalText?: string }>((r) => {
-    resolveTurn = r;
+async function checkWire(model: string, env: NodeJS.ProcessEnv, piAiRuntime: PiAiRuntime) {
+  const resolved = resolveApiProviderConfigFromEnv({ model, env, piAiRuntime, retry: false });
+  assert.ok(resolved.hasCredentials && resolved.upstreamModel);
+  const reply = await createModelProvider(resolved.config).generate({
+    model: resolved.upstreamModel, system: '', tools: [], messages: [{ role: 'user', content: 'ping' }],
   });
-  const unsub = sess.events((ev) => {
-    if (ev.type === 'turn_ended') {
-      resolveTurn({ outcome: ev.outcome, finalText: ev.finalText });
-    }
-  });
-  try {
-    const res = await sess.prompt({ inputId: `in-${Date.now()}`, text });
-    assert.equal(res.ok, true);
-    return await done;
-  } finally {
-    unsub();
-  }
+  assert.equal(reply.text, 'pong-from-custom');
 }
 
-describe('D2: ApiHarnessDriver ~/.leaf/provider-keys.json fallback & baseUrl passthrough', () => {
+describe('D2: API ~/.leaf/provider-keys.json fallback & baseUrl passthrough', () => {
   it('defaults to Gemini Flash on official native and OpenAI-compatible Gemini URLs', () => {
     const origin = 'https://generativelanguage.googleapis.com';
     for (const path of ['', '/v1beta', '/v1beta/openai']) {
@@ -900,17 +885,9 @@ describe('D2: ApiHarnessDriver ~/.leaf/provider-keys.json fallback & baseUrl pas
       assert.equal(resolved.baseUrl, 'https://openrouter.example.test/api/v1');
       assert.equal(resolved.upstreamModel, 'gpt-4o');
 
-      // Real session dispatch sends request to custom baseUrl with apiKey from ~/.leaf/provider-keys.json
+      // Provider dispatch sends request to custom baseUrl with apiKey from ~/.leaf/provider-keys.json
       const { runtime, calls } = createCapturingPiAiRuntime();
-      const sess = await createApiHarnessSession(
-        { cwd: tmpHome, model: 'api:openai/gpt-4o', env: envWithHome },
-        { piAiRuntime: runtime, retry: false },
-      );
-      const ended = await runSingleTurn(sess, 'hello');
-      await sess.dispose();
-
-      assert.equal(ended.outcome, 'completed');
-      assert.equal(ended.finalText, 'pong-from-custom');
+      await checkWire('api:openai/gpt-4o', envWithHome, runtime);
       assert.equal(calls.length, 1);
       assert.equal(calls[0]!.api, 'openai-completions');
       assert.equal(calls[0]!.model.id, 'gpt-4o');
@@ -950,17 +927,9 @@ describe('D2: ApiHarnessDriver ~/.leaf/provider-keys.json fallback & baseUrl pas
 
       // With RELAY_LLM_API_KEY set, both key and provider-level baseUrl + apiMode resolve
       const { runtime, calls } = createCapturingPiAiRuntime();
-      const sess = await createApiHarnessSession(
-        {
-          cwd: tmpDir,
-          model: 'api:custom/claude-sonnet-4',
-          env: { LEAF_PROVIDER_KEYS_FILE: envKeysPath, RELAY_LLM_API_KEY: 'sk-relay-987654321' },
-        },
-        { piAiRuntime: runtime, retry: false },
-      );
-      await runSingleTurn(sess, 'hi');
-      await sess.dispose();
-
+      await checkWire('api:custom/claude-sonnet-4', {
+        LEAF_PROVIDER_KEYS_FILE: envKeysPath, RELAY_LLM_API_KEY: 'sk-relay-987654321',
+      }, runtime);
       assert.equal(calls.length, 1);
       assert.equal(calls[0]!.api, 'anthropic-messages');
       assert.equal(calls[0]!.model.id, 'claude-sonnet-4');
@@ -984,18 +953,7 @@ describe('D2: ApiHarnessDriver ~/.leaf/provider-keys.json fallback & baseUrl pas
         { mode: 0o600 },
       );
 
-      const driver = new ApiHarnessDriver({ piAiRuntime: runtime, retry: false });
-      const probed = await driver.probe({ LEAF_DATA_DIR: dataDir });
-      assert.equal(probed.available, true);
-      assert.equal(probed.endpointUrl, 'http://127.0.0.1:11434/v1');
-
-      const ollamaSess = await createApiHarnessSession(
-        { cwd: tmpDir, model: 'api:qwen2.5:7b', env: { LEAF_DATA_DIR: dataDir } },
-        { piAiRuntime: runtime, retry: false },
-      );
-      await runSingleTurn(ollamaSess, 'ping');
-      await ollamaSess.dispose();
-
+      await checkWire('api:qwen2.5:7b', { LEAF_DATA_DIR: dataDir }, runtime);
       assert.equal(calls.length, 2);
       assert.equal(calls[1]!.api, 'openai-completions');
       assert.equal(calls[1]!.model.id, 'qwen2.5:7b');
@@ -1082,14 +1040,7 @@ describe('D2: ApiHarnessDriver ~/.leaf/provider-keys.json fallback & baseUrl pas
         assert.equal(resolved.upstreamModel, id);
         assert.equal(resolveProviderForActorModel(id, provider, new Map(), env), provider);
         const { runtime, calls } = createCapturingPiAiRuntime();
-        const session = await createApiHarnessSession(
-          { cwd: dir, model: `api:${id}`, env }, { piAiRuntime: runtime, retry: false },
-        );
-        try {
-          await runSingleTurn(session, 'test relay');
-        } finally {
-          await session.dispose();
-        }
+        await checkWire('api:' + id, env, runtime);
         assert.equal(calls.length, 1);
         assert.equal(calls[0]!.model.id, id);
         assert.equal(calls[0]!.model.baseUrl, baseUrl);
@@ -1103,7 +1054,7 @@ describe('D2: ApiHarnessDriver ~/.leaf/provider-keys.json fallback & baseUrl pas
     }
   });
 
-  it('unifies host-turn-env + api-harness-driver for apiMode/baseUrl/headers/flat blocks and OpenRouter vendor-prefixed models', async () => {
+  it('unifies host-turn-env + API provider resolution for apiMode/baseUrl/headers/flat blocks and OpenRouter vendor-prefixed models', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-d2-p02-p22-'));
     try {
       // 1. providerConfig without explicit apiMode inherits apiMode from provider-keys.json
@@ -1182,12 +1133,7 @@ describe('D2: ApiHarnessDriver ~/.leaf/provider-keys.json fallback & baseUrl pas
       assert.equal(orResolved.upstreamModel, 'anthropic/claude-sonnet-4');
 
       const { runtime, calls } = createCapturingPiAiRuntime();
-      const sess = await createApiHarnessSession(
-        { cwd: tmpDir, model: 'api:anthropic/claude-sonnet-4', env: { LEAF_DATA_DIR: openRouterDir } },
-        { piAiRuntime: runtime, retry: false },
-      );
-      await runSingleTurn(sess, 'hello openrouter');
-      await sess.dispose();
+      await checkWire('api:anthropic/claude-sonnet-4', { LEAF_DATA_DIR: openRouterDir }, runtime);
       assert.equal(calls.length, 1);
       assert.equal(calls[0]!.api, 'openai-completions');
       assert.equal(calls[0]!.model.id, 'anthropic/claude-sonnet-4');

@@ -7,7 +7,6 @@ import { formatAgyInboxPromptItem, resolveActorRuntimeMode } from '../src/harnes
 import { detectStderrAccountFatalNarrow } from '../src/harness-usage-and-fatal.ts';
 import { formatInboxBody } from '../src/inbox-attachments.ts';
 import {
-  ApiHarnessDriver,
   BoundaryClient,
   createModelProvider,
   detectAccountFatal,
@@ -312,8 +311,7 @@ describe('Cross-Platform Driver, Attachments, Portable pi-ai & Fatal Convergence
     };
     assert.ok(rootPkg.optionalDependencies?.['@earendil-works/pi-ai']);
 
-    const driver = new ApiHarnessDriver({ defaultEnv: { OPENAI_API_KEY: 'sk-test-portable' } });
-    assert.equal((await driver.probe({ OPENAI_API_KEY: 'sk-test-portable' })).available, true);
+    assert.equal(resolveApiProviderConfigFromEnv({ env: { OPENAI_API_KEY: 'test-portable' } }).hasCredentials, true);
 
     await withTmpDir('leaf-piai-pkg-', async (tmp) => {
       try {
@@ -389,7 +387,7 @@ export async function loadApi(_api) {
     assert.equal(eventFatal?.httpStatus, 403);
   });
 
-  it('resolves agy-cli/* runtime mode and fails closed in ApiHarnessDriver.open() when credentials are missing', async () => {
+  it('resolves agy-cli/* runtime mode and fails closed in API provider resolution when credentials are missing', async () => {
     for (const agyModel of ['agy-cli/gemini-4-neon', 'agy-cli/gemini-4-carbon-high', 'agy/gemini-4-neon']) {
       assert.equal(resolveActorRuntimeMode({ id: 'root', kind: 'root', model: agyModel }, { env: {}, settings: {} }), 'agy-cli');
     }
@@ -410,16 +408,12 @@ export async function loadApi(_api) {
     assert.equal(bareDefault.kind, 'openai');
     assert.equal(bareDefault.hasCredentials, false);
 
-    const driver = new ApiHarnessDriver();
-    await assert.rejects(
-      () => driver.open({ model: 'enterprise-gateway/llama-4-maverick', cwd: process.cwd(), env: {} }),
-      /No API provider credentials configured/i,
-    );
+    assert.equal(resolveApiProviderConfigFromEnv({
+      model: 'enterprise-gateway/llama-4-maverick', env: {},
+    }).hasCredentials, false);
 
     const explicitMock = resolveApiProviderConfigFromEnv({ model: 'mock/test-slot', env: {} });
     assert.equal(explicitMock.kind, 'mock');
     assert.equal(explicitMock.hasCredentials, true);
-    const mockSpi = await driver.open({ model: 'api:mock/test-slot', cwd: process.cwd(), env: {} });
-    await mockSpi.close();
   });
 });

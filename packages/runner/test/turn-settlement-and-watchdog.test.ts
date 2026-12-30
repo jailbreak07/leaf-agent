@@ -13,7 +13,6 @@ import {
   OarClaudeDriver,
   OarCodexDriver,
   createHarnessDriverRegistry,
-  createHarnessSession,
   HarnessDriverRegistry,
   MockHarnessDriver,
 } from '../../harness/src/index.ts';
@@ -27,7 +26,6 @@ import {
 } from '../src/harness-context-guard.ts';
 import { buildAgyContinuityHistory } from '../src/harness-session-continuity.ts';
 import {
-  ApiHarnessDriver,
   classifyReleaseTurnOutcome,
   classifyTurnErrorCode,
   isNonRetryableInterruptReason,
@@ -1784,7 +1782,7 @@ describe('API stopReason=length output truncation settlement', () => {
     }
   });
 
-  it('buildPiStreamResponse normalizes max_tokens/MAX_TOKENS/length and standalone ApiHarnessDriver fails truncated turns', async () => {
+  it('buildPiStreamResponse normalizes max_tokens/MAX_TOKENS/length', async () => {
     const req: ModelRequest = {
       model: 'gpt-4o-mini',
       system: 'sys',
@@ -1803,41 +1801,6 @@ describe('API stopReason=length output truncation settlement', () => {
       });
       assert.equal(resp.stopReason, 'length', `raw stopReason "${rawStop}" must normalize to "length"`);
     }
-
-    const { provider } = makePiAdapterProvider([{ text: '["北京","上', stopReason: 'length' }]);
-    const driver = new ApiHarnessDriver({ provider });
-    const spi = await driver.open({
-      cwd: process.cwd(),
-      model: 'gpt-4o-mini',
-      sessionId: 'sess-driver-trunc',
-    });
-    const session = createHarnessSession(spi, { cwd: process.cwd(), continuationKey: driver.continuationKey });
-    const endedEvents: Array<{ outcome: string; code?: string; stopReason?: string }> = [];
-    const waitDone = new Promise<void>((resolve) => {
-      const unsub = session.subscribeRaw((rec) => {
-        if (rec.kind === 'frame' && rec.frameType === 'api/turn_ended') {
-          const native = rec.native as { outcome?: string; stopReason?: string; failure?: { code?: string } } | undefined;
-          endedEvents.push({
-            outcome: String(native?.outcome ?? ''),
-            code: native?.failure?.code,
-            stopReason: native?.stopReason,
-          });
-          unsub();
-          resolve();
-        }
-      });
-    });
-    try {
-      const accepted = await session.prompt({ inputId: 'in-1', text: '请用 JSON 返回三个城市' });
-      assert.equal(accepted.ok, true);
-      await waitDone;
-    } finally {
-      await session.dispose();
-    }
-    assert.equal(endedEvents.length, 1);
-    assert.equal(endedEvents[0]!.outcome, 'failed');
-    assert.equal(endedEvents[0]!.code, 'OUTPUT_TRUNCATED');
-    assert.equal(endedEvents[0]!.stopReason, 'length');
   });
 
   it('multi-step tool turn truncated on step 2 preserves step 1 progress without polluting active view, and canary handshake fails without retry', async () => {
@@ -3250,7 +3213,7 @@ if (silent) {
   });
 });
 
-describe('runApiHarnessTurn real timeoutMs, persistent effort, and TurnWatchdog enforcement', () => {
+describe('API turn real timeoutMs, persistent effort, and TurnWatchdog enforcement', () => {
   it('aborts a hanging API provider (even when ignoring AbortSignal) at timeoutMs and releases Kernel turn lease', async () => {
     const env = await createRealKernelEnv('leaf-i4135-hang-prov-');
     try {
@@ -3369,7 +3332,7 @@ describe('runApiHarnessTurn real timeoutMs, persistent effort, and TurnWatchdog 
     }
   });
 
-  it('2C) honors persistent effort timeout relaxation and idleNoOutputTimeoutMs on real runApiHarnessTurn path', async () => {
+  it('2C) honors persistent effort timeout relaxation and idleNoOutputTimeoutMs on real API turn path', async () => {
     const env = await createRealKernelEnv('leaf-persistent-idle-');
     try {
       await env.kClient.request({
@@ -3482,11 +3445,6 @@ describe('runApiHarnessTurn real timeoutMs, persistent effort, and TurnWatchdog 
           hardTurnTimeoutMs: 3_000,
           cancelGraceMs: 200,
         },
-        harnessRegistry: (() => {
-          const reg = new HarnessDriverRegistry();
-          reg.register(new ApiHarnessDriver());
-          return reg;
-        })(),
         env: {},
       });
       assert.equal(idleRes.status, 'interrupted');

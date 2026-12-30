@@ -338,10 +338,11 @@ describe('Part 3: Configurable protocol-safe mid-turn step injection (step-inbox
       const step2Messages = capturedRequests[1]!.messages;
       assert.deepEqual(
         step2Messages.map((m) => m.role),
-        ['user', 'assistant', 'tool', 'tool'],
+        ['user', 'user', 'assistant', 'tool', 'tool'],
       );
-      assert.equal(step2Messages[2]!.content, 'result:c1', 'earlier tool result untouched');
-      assert.match(step2Messages[3]!.content, /^result:c2\n\n<ch:owner id="inbox:root:\d+" ts="\d{2}-\d{2} \d{2}:\d{2}Z">\nAlso check latency p99 before replying\n<\/ch:owner>$/);
+      assert.match(step2Messages[1]!.content, /^<world>/);
+      assert.equal(step2Messages[3]!.content, 'result:c1', 'earlier tool result untouched');
+      assert.match(step2Messages[4]!.content, /^result:c2\n\n<ch:owner id="inbox:root:\d+" ts="\d{2}-\d{2} \d{2}:\d{2}Z">\nAlso check latency p99 before replying\n<\/ch:owner>$/);
 
       // Validate strict Anthropic tool history alternation with zero violations.
       const anthropicMsgs = sanitizeMessagesForAnthropic(step2Messages);
@@ -397,7 +398,7 @@ describe('Part 3: Configurable protocol-safe mid-turn step injection (step-inbox
       assert.equal(turn2Summary.status, 'completed');
       assert.ok(turn2Req);
       assert.deepEqual(
-        turn2Req.messages.map((m) => m.role),
+        turn2Req.messages.filter(m => !m.apiWorld).map((m) => m.role),
         ['user', 'assistant', 'tool', 'tool', 'assistant', 'user'],
       );
       const turn2Validation = validateAnthropicToolHistory(sanitizeMessagesForAnthropic(turn2Req.messages));
@@ -1312,20 +1313,21 @@ describe('Runner step boundary & inbox drain integrity regressions', () => {
       assert.deepEqual(run2.drainedInboxSeqs, [posted.inboxSeq]);
 
       // Verify recovery LLM saw [user, assistant(tool_call), tool(result)] with NO duplicate inbox user message,
-      // followed only by the trailing transient <interrupted-turn-recovery> banner (keeping frozen.system immutable).
+      // followed only by the appended <interrupted-turn-recovery> banner (keeping frozen.system immutable).
       assert.equal(seenMessages.length, 1);
       assert.deepEqual(
-        seenMessages[0].slice(0, 3).map((m) => m.role),
-        ['user', 'assistant', 'tool'],
+        seenMessages[0].slice(0, 4).map((m) => m.role),
+        ['user', 'user', 'assistant', 'tool'],
       );
+      assert.match(seenMessages[0][1]!.content, /^<world>/);
       assert.equal(
         seenMessages[0].filter((m) => m.content.includes('run multi-step tool task')).length,
         1,
         'recovery must not duplicate original inbox user message',
       );
-      assert.equal(seenMessages[0].length, 4);
-      assert.equal(seenMessages[0][3]!.role, 'user');
-      assert.match(seenMessages[0][3]!.content, /<interrupted-turn-recovery>/);
+      assert.equal(seenMessages[0].length, 5);
+      assert.equal(seenMessages[0][4]!.role, 'user');
+      assert.match(seenMessages[0][4]!.content, /<interrupted-turn-recovery>/);
 
       // Verify inbox is now drained and actor returned to idle
       const inboxRowAfterRun2 = db.raw

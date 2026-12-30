@@ -15,11 +15,10 @@ import {
   OarCodexDriver,
   createHarnessDriverRegistry,
   createHarnessSession,
-  UnsupportedOptionError,
+  classifyFailure,
   type DriverInstallation,
   type HarnessCapabilities,
   type HarnessDriver,
-  type HarnessEvent,
   type HarnessOpenOptions,
   type HarnessSessionSpi,
   type ProcessSpawner,
@@ -29,10 +28,7 @@ import {
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import { buildAgyChildEnv, ensurePersistentActorHome } from '../src/harness-turn-env.ts';
 import {
-  API_HARNESS_CAPABILITIES,
-  ApiHarnessDriver,
   ContextWindowExceededError,
-  createApiHarnessSession,
   createHostTurnExecutor,
   createModelProvider,
   createRunnerHarnessRegistry,
@@ -241,25 +237,6 @@ function baseReq(overrides: Partial<ModelRequest> & { model: string }): ModelReq
     tools: [],
     ...overrides,
   };
-}
-
-function waitForTurnEnded(
-  session: ReturnType<typeof createHarnessSession>,
-  afterSeq?: number,
-): Promise<{ events: HarnessEvent[]; rawRecords: RawRecord[]; ended: Extract<HarnessEvent, { type: 'turn_ended' }> }> {
-  return new Promise((resolve) => {
-    const events: HarnessEvent[] = [];
-    const rawRecords: RawRecord[] = [];
-    const unsubRaw = session.subscribeRaw((rec) => rawRecords.push(rec), afterSeq !== undefined ? { afterSeq } : undefined);
-    const unsubEv = session.events((ev) => {
-      events.push(ev);
-      if (ev.type === 'turn_ended') {
-        unsubEv();
-        unsubRaw();
-        resolve({ events, rawRecords, ended: ev });
-      }
-    }, afterSeq !== undefined ? { afterSeq } : undefined);
-  });
 }
 
 describe('Multi-harness decoupling, continuationKey guard, isolation, and multi-pool loading', () => {
@@ -1786,63 +1763,17 @@ describe('pi-core gpt-6*, xhigh/max effort, and Responses background opt-in', ()
   });
 });
 
-describe('ApiHarnessDriver & ApiHarnessSessionSpi', () => {
-  it('rolls back interrupted deltas and emits non-streamed fallback from the successful attempt', async () => {
-    const driver = new ApiHarnessDriver({ provider: {
-      kind: 'mock',
-      async generate(req) {
-        if (!req.messages.some(m => m.role === 'tool')) {
-          return { thinking: 'prior step', text: '', stopReason: 'tool_calls',
-            toolCalls: [{ callId: 'read', tool: 'read_file', args: {} }],
-            usage: { inputTokens: 5, outputTokens: 2, costCents: 1 } };
-        }
-        req.onEvent?.({ type: 'thinking_delta', text: 'unfinished thought' });
-        req.onEvent?.({ type: 'text_delta', text: 'unfinished answer' });
-        req.onEvent?.({ type: 'stream_reset' });
-        return { thinking: 'clean thought', text: 'clean answer', toolCalls: [], stopReason: 'stop',
-          usage: { inputTokens: 10, outputTokens: 5, costCents: 1 } };
-      },
-    }, executeTool: async () => ({ output: 'ok' }) });
-    const cwd = process.cwd();
-    const session = createHarnessSession(await driver.open({ cwd, model: 'mock/test' }), { cwd, continuationKey: driver.continuationKey });
-    try {
-      const coalesced: Array<number | string> = [];
-      session.events(e => {
-        if (e.type === 'stream_reset') coalesced.push(e.textLength);
-        if (e.type === 'text_delta') coalesced.push(e.text);
-      }, { coalesceTextMs: 60000 });
-      const done = waitForTurnEnded(session);
-      await session.prompt({ inputId: 'retry', text: 'hello' });
-      const { events, ended } = await done;
-      assert.equal(ended.outcome, 'completed');
-      assert.deepEqual(events.flatMap(e => e.type === 'stream_reset' ? [e.type] :
-        e.type === 'thinking_delta' || e.type === 'text_delta' ? [e.text] : []),
-        ['prior step', 'unfinished thought', 'unfinished answer', 'stream_reset', 'clean thought', 'clean answer']);
-      assert.deepEqual(coalesced, [0, 'clean answer']);
-      assert.equal(session.foldedState().value.thinkingText, 'prior stepclean thought');
-    } finally { await session.dispose(); }
-  });
+describe('API provider routing and native driver isolation', () => {
+  async function send(model: string, env: NodeJS.ProcessEnv, piAiRuntime: PiAiRuntime) {
+    const resolved = resolveApiProviderConfigFromEnv({ model, env, piAiRuntime, retry: false });
+    assert.ok(resolved.hasCredentials && resolved.upstreamModel);
+    return createModelProvider(resolved.config).generate(baseReq({ model: resolved.upstreamModel }));
+  }
 
   it('1. resolves generic Base URL + API Key across openai, anthropic, gemini, and custom/openai-compatible via piAiRuntime', async () => {
-    const driver = new ApiHarnessDriver();
-    assert.equal(driver.id, 'api');
-    assert.equal(driver.transport, 'http-sse');
-    assert.equal(driver.continuationKey, 'api');
-    assert.equal(driver.matchesModel('api:openai/gpt-6.3-astra'), true);
-    assert.equal(driver.matchesModel('API:custom/my-model'), true);
-    assert.equal(driver.matchesModel('gpt-6.3-astra'), false);
-    assert.equal(driver.matchesModel('agy/gemini-4-neon'), false);
-    assert.equal(driver.matchesModel('codex/gpt-6.3-astra'), false);
-    assert.equal(driver.matchesModel('claude/claude-opus-4-6'), false);
-    assert.equal(driver.matchesModel('mock/test'), false);
-    assert.equal(driver.matchesModel('delegate:codex/gpt-6.3-astra'), false);
-
     assert.equal(normalizeApiHarnessModelName('api:openai/gpt-6.3-astra'), 'openai/gpt-6.3-astra');
     assert.equal(normalizeApiHarnessModelName('api:'), undefined);
     assert.equal(normalizeApiHarnessModelName('   '), undefined);
-    assert.equal(driver.normalizeModel('api:anthropic/claude-opus-4-6'), 'anthropic/claude-opus-4-6');
-    assert.equal(driver.normalizeModel('api:'), '');
-
     const { runtime, calls } = createFakePiAiRuntime('pong');
     const env: NodeJS.ProcessEnv = {
       OPENAI_API_KEY: 'sk-openai-test',
@@ -1901,18 +1832,7 @@ describe('ApiHarnessDriver & ApiHarnessSessionSpi', () => {
       },
     ];
 
-    const runtimeDriver = new ApiHarnessDriver({ defaultEnv: env, piAiRuntime: runtime, retry: false });
-    for (const tc of testCases) {
-      const spi = await runtimeDriver.open({ cwd: process.cwd(), model: tc.model });
-      const sess = createHarnessSession(spi, { cwd: process.cwd() });
-      const wait = waitForTurnEnded(sess);
-      const res = await sess.prompt({ inputId: `in-${tc.model}`, text: 'ping' });
-      assert.equal(res.ok, true);
-      const { ended } = await wait;
-      assert.equal(ended.outcome, 'completed');
-      assert.equal(ended.finalText, 'pong');
-      await sess.dispose();
-    }
+    for (const tc of testCases) assert.equal((await send(tc.model, env, runtime)).text, 'pong');
 
     assert.equal(calls.length, testCases.length);
     for (let i = 0; i < testCases.length; i += 1) {
@@ -1925,40 +1845,23 @@ describe('ApiHarnessDriver & ApiHarnessSessionSpi', () => {
     }
 
     // Explicit providerConfig with custom headers + apiMode: 'responses'
-    const customHeadersSess = await createApiHarnessSession(
-      { cwd: process.cwd(), model: 'api:custom/my-model' },
-      {
-        providerConfig: {
-          kind: 'custom',
-          baseUrl: 'https://explicit-gw.example.test/v1',
-          apiKey: 'sk-explicit-secret',
-          apiMode: 'responses',
-          headers: { 'X-Tenant-Id': 'tenant-42' },
-          retry: false,
-          piAiRuntime: runtime,
-        },
-      },
-    );
-    const waitCustom = waitForTurnEnded(customHeadersSess);
-    await customHeadersSess.prompt({ inputId: 'in-explicit', text: 'hi' });
-    await waitCustom;
-    await customHeadersSess.dispose();
+    await createModelProvider({
+      kind: 'custom', baseUrl: 'https://explicit-gw.example.test/v1', apiKey: 'test-explicit',
+      apiMode: 'responses', headers: { 'X-Tenant-Id': 'tenant-42' }, retry: false, piAiRuntime: runtime,
+    }).generate(baseReq({ model: 'my-model' }));
     const lastCall = calls[calls.length - 1]!;
     assert.equal(lastCall.api, 'openai-responses');
     assert.equal(lastCall.model.id, 'my-model');
     assert.equal(lastCall.model.baseUrl, 'https://explicit-gw.example.test/v1');
-    assert.equal(lastCall.options.apiKey, 'sk-explicit-secret');
+    assert.equal(lastCall.options.apiKey, 'test-explicit');
     assert.deepEqual(lastCall.options.headers, { 'X-Tenant-Id': 'tenant-42' });
 
-    // probe() checks: empty env, provider keys, keys file, mock mode, and injected provider
-    assert.equal((await driver.probe({})).available, false);
-    assert.equal((await driver.probe({ OPENAI_API_KEY: 'sk-test-1234567890abcdef' })).available, true);
-    assert.equal((await driver.probe({ OPENAI_API_KEY: 'sk-test-1234567890abcdef' })).detail.includes('sk-test'), false);
-    assert.equal((await driver.probe({ LEAF_MODEL_PROVIDER: 'mock' })).available, true);
-    assert.equal(
-      (await driver.probe({ LEAF_CUSTOM_GATEWAY_BASE_URL: 'https://gw.example/v1', LEAF_CUSTOM_GATEWAY_API_KEY: 'k' })).available,
-      true,
-    );
+    assert.equal(resolveApiProviderConfigFromEnv({ env: {} }).hasCredentials, false);
+    assert.equal(resolveApiProviderConfigFromEnv({ env }).hasCredentials, true);
+    assert.equal(resolveApiProviderConfigFromEnv({ env: { LEAF_MODEL_PROVIDER: 'mock' } }).hasCredentials, true);
+    assert.equal(resolveApiProviderConfigFromEnv({ env: {
+      LEAF_CUSTOM_GATEWAY_BASE_URL: 'https://gw.example/v1', LEAF_CUSTOM_GATEWAY_API_KEY: 'k',
+    } }).hasCredentials, true);
 
     const tmpDir = makeTmpDir('leaf-p4b-keys-');
     try {
@@ -1968,201 +1871,12 @@ describe('ApiHarnessDriver & ApiHarnessSessionSpi', () => {
         JSON.stringify({ providers: { gemini: { slots: [{ id: 's1', apiKey: 'gem-pool-1' }] } } }),
         { mode: 0o600 },
       );
-      const probedKeysFile = await driver.probe({ LEAF_PROVIDER_KEYS_FILE: keysPath });
-      assert.equal(probedKeysFile.available, true);
-      assert.match(probedKeysFile.detail, /gemini/);
       const resolvedFromFile = resolveApiProviderConfigFromEnv({ env: { LEAF_PROVIDER_KEYS_FILE: keysPath } });
       assert.equal(resolvedFromFile.kind, 'gemini');
       assert.equal(resolvedFromFile.hasCredentials, true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-  });
-
-  it('2. conforms to HarnessSessionKernel: session_opened, streaming thinking/text, multi-step tool loop, multi-turn history, and accurate step usage', async () => {
-    const seenRequests: ModelRequest[] = [];
-    const mockProvider = new DeterministicMockProvider({
-      steps: [
-        {
-          thinking: 'Let me inspect the file first.',
-          text: 'Checking...',
-          toolCalls: [{ callId: 'call-1', tool: 'read_file', args: { path: 'README.md' } }],
-          usage: { inputTokens: 100, outputTokens: 25, cacheReadTokens: 20, cacheWriteTokens: 10, costCents: 3 },
-        },
-        {
-          thinking: 'Got the file content.',
-          text: 'README says hello.',
-          usage: { inputTokens: 220, outputTokens: 40, cacheReadTokens: 80, cacheWriteTokens: 0, costCents: 5 },
-        },
-        {
-          text: 'Turn 2 remembers README says hello.',
-          usage: { inputTokens: 310, outputTokens: 35, cacheReadTokens: 150, cacheWriteTokens: 0, costCents: 4 },
-        },
-      ],
-    });
-    const spyingProvider: ModelProvider = {
-      kind: 'mock',
-      generate(req, signal) {
-        seenRequests.push({ ...req, messages: req.messages.map((m) => ({ ...m })) });
-        return mockProvider.generate(req, signal);
-      },
-    };
-
-    const readTool: ToolDeclaration = {
-      name: 'read_file',
-      description: 'Read a file',
-      parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
-    };
-    const driver = new ApiHarnessDriver({
-      provider: spyingProvider,
-      tools: [readTool],
-      executeTool: async (call) => ({ output: `contents of ${String(call.args.path)}` }),
-    });
-
-    const spi = await driver.open({
-      cwd: process.cwd(),
-      model: 'api:openai/gpt-6.3-astra',
-      systemPrompt: 'Base system prompt.',
-      appendSystemPrompt: 'Appended instructions.',
-      effort: 'high',
-      maxTokens: 2048,
-    });
-    const session = createHarnessSession(spi, { cwd: process.cwd(), continuationKey: driver.continuationKey });
-
-    // session_opened folded on construction
-    assert.ok(session.externalSessionId?.startsWith('api-'));
-    assert.equal(session.model().value, 'openai/gpt-6.3-astra');
-    assert.equal(session.effort().value, 'high');
-
-    // Turn 1: thinking + tool loop + final text
-    const turn1Wait = waitForTurnEnded(session, 0);
-    const p1 = await session.prompt({
-      inputId: 'turn-1',
-      text: 'Summarize README.md',
-      artifacts: [{ id: 'img-1', kind: 'image', mimeType: 'image/png', uri: 'data:image/png;base64,AAAA' }],
-    });
-    assert.equal(p1.ok, true);
-    const t1 = await turn1Wait;
-    assert.equal(t1.ended.outcome, 'completed');
-    assert.equal(t1.ended.finalText, 'README says hello.');
-    assert.ok(t1.events.some((e) => e.type === 'session_opened' && e.externalSessionId === session.externalSessionId));
-    assert.ok(t1.events.some((e) => e.type === 'thinking_delta' && e.text.includes('inspect the file')));
-    assert.ok(t1.events.some((e) => e.type === 'text_delta' && e.text === 'README says hello.'));
-    assert.ok(t1.events.some((e) => e.type === 'tool_started' && e.toolName === 'read_file' && e.callId === 'call-1'));
-    assert.ok(t1.events.some((e) => e.type === 'tool_ended' && e.toolName === 'read_file' && e.output?.stdout === 'contents of README.md'));
-    assert.ok(t1.rawRecords.some((r) => r.kind === 'frame' && r.frameType === 'api/session_opened'));
-    assert.ok(t1.rawRecords.some((r) => r.kind === 'frame' && r.frameType === 'api/usage'));
-
-    // Folded usage after 2 steps in turn 1: exact sum without double counting
-    const u1 = session.usage().value.root;
-    assert.equal(u1.inputTokens, 320);
-    assert.equal(u1.outputTokens, 65);
-    assert.equal(u1.cacheReadTokens, 100);
-    assert.equal(u1.cacheWriteTokens, 10);
-    assert.equal(u1.costCents, 8);
-    assert.equal(u1.contextTokens, 220);
-    assert.deepEqual(session.contextUsage().value, { used: 220, window: 200_000 });
-
-    // System prompt + image attachment forwarded
-    assert.equal(seenRequests[0]!.system, 'Base system prompt.\n\nAppended instructions.');
-    assert.equal(seenRequests[0]!.maxTokens, 2048);
-    assert.equal(seenRequests[0]!.reasoningEffort, 'high');
-    assert.equal(seenRequests[0]!.messages[0]!.images?.[0]?.dataUrl, 'data:image/png;base64,AAAA');
-
-    // Turn 2: history persisted across turns
-    const turn2Wait = waitForTurnEnded(session);
-    const p2 = await session.prompt({ inputId: 'turn-2', text: 'What did it say?' });
-    assert.equal(p2.ok, true);
-    const t2 = await turn2Wait;
-    assert.equal(t2.ended.outcome, 'completed');
-    assert.equal(t2.ended.finalText, 'Turn 2 remembers README says hello.');
-
-    // Verify 3rd provider call saw full multi-turn history: user1 -> assistant(tool) -> tool -> assistant1 -> user2
-    assert.equal(seenRequests.length, 3);
-    assert.deepEqual(
-      seenRequests[2]!.messages.map((m) => m.role),
-      ['user', 'assistant', 'tool', 'assistant', 'user'],
-    );
-    assert.equal(seenRequests[2]!.messages[4]!.content, 'What did it say?');
-
-    const u2 = session.usage().value.root;
-    assert.equal(u2.inputTokens, 630);
-    assert.equal(u2.outputTokens, 100);
-    assert.equal(u2.cacheReadTokens, 250);
-    assert.equal(u2.cacheWriteTokens, 10);
-    assert.equal(u2.costCents, 12);
-    assert.equal(u2.contextTokens, 310);
-
-    const savedSessionId = session.externalSessionId!;
-    await session.dispose();
-
-    // Resuming same sessionId on the driver preserves conversation history and marks resumed: true
-    const resumedSpi = await driver.open({ cwd: process.cwd(), sessionId: savedSessionId, model: 'api:openai/gpt-6.3-astra' });
-    const resumedSess = createHarnessSession(resumedSpi, { cwd: process.cwd() });
-    assert.equal(resumedSess.foldedState().value.resumed, true);
-    assert.equal(resumedSpi.messages().length, 6);
-    await resumedSess.dispose();
-  });
-
-  it('3. handles cancel() mid-stream with outcome=cancelled and allows subsequent turns to succeed cleanly', async () => {
-    let callCount = 0;
-    let resolveStarted!: () => void;
-    const streamStarted = new Promise<void>((r) => { resolveStarted = r; });
-
-    const slowProvider: ModelProvider = {
-      kind: 'openai',
-      async generate(req, signal): Promise<ModelResponse> {
-        callCount += 1;
-        if (callCount === 1) {
-          req.onEvent?.({ type: 'text_delta', text: 'partial-' });
-          resolveStarted();
-          await new Promise<void>((_resolve, reject) => {
-            const onAbort = () => {
-              const e = new Error('The operation was aborted');
-              e.name = 'AbortError';
-              reject(e);
-            };
-            if (signal?.aborted) onAbort();
-            else signal?.addEventListener('abort', onAbort, { once: true });
-          });
-        }
-        req.onEvent?.({ type: 'text_delta', text: 'clean-after-cancel' });
-        return {
-          text: 'clean-after-cancel',
-          toolCalls: [],
-          usage: { inputTokens: 50, outputTokens: 10, costCents: 1 },
-          stopReason: 'stop',
-        };
-      },
-    };
-
-    const driver = new ApiHarnessDriver({ provider: slowProvider });
-    const spi = await driver.open({ cwd: process.cwd(), model: 'api:openai/gpt-6.3-astra' });
-    const session = createHarnessSession(spi, { cwd: process.cwd() });
-
-    const cancelWait = waitForTurnEnded(session);
-    await session.prompt({ inputId: 'turn-cancel', text: 'long task' });
-    await streamStarted;
-
-    const abortOutcome = await session.abort('stop');
-    assert.equal(abortOutcome.ok, true);
-    const cancelled = await cancelWait;
-    assert.equal(cancelled.ended.outcome, 'cancelled');
-    assert.equal(session.status().value.state, 'idle');
-    assert.equal(session.status().value.lastTurnOutcome, 'cancelled');
-    // Cancelled turn rolled back so history stays clean
-    assert.equal(spi.messages().length, 0);
-
-    // Subsequent turn succeeds cleanly
-    const nextWait = waitForTurnEnded(session);
-    const p2 = await session.prompt({ inputId: 'turn-next', text: 'fresh turn' });
-    assert.equal(p2.ok, true);
-    const next = await nextWait;
-    assert.equal(next.ended.outcome, 'completed');
-    assert.equal(next.ended.finalText, 'clean-after-cancel');
-    assert.equal(spi.messages().length, 2);
-
-    await spi.close();
   });
 
   it('4. classifies upstream errors via @leaf/harness classifyFailure (401 auth, 403 account_fatal, 429 rate_limited, 400 non-retryable)', async () => {
@@ -2206,149 +1920,18 @@ describe('ApiHarnessDriver & ApiHarnessSessionSpi', () => {
     ];
 
     for (const tc of cases) {
-      const failingProvider: ModelProvider = {
-        kind: 'openai',
-        async generate() { throw tc.err; },
-      };
-      const session = await createApiHarnessSession(
-        { cwd: process.cwd(), model: 'api:openai/gpt-6.3-astra' },
-        { provider: failingProvider },
-      );
-      const wait = waitForTurnEnded(session);
-      await session.prompt({ inputId: `err-${tc.expectedStatus}`, text: 'trigger' });
-      const { ended } = await wait;
-      assert.equal(ended.outcome, 'failed', tc.name);
-      assert.ok(ended.failure, tc.name);
-      assert.equal(ended.failure.kind, tc.expectedKind, tc.name);
-      assert.equal(ended.failure.retryable, tc.expectedRetryable, tc.name);
-      assert.equal(ended.failure.httpStatus, tc.expectedStatus, tc.name);
+      const failure = classifyFailure({ message: tc.err.message, httpStatus: tc.expectedStatus });
+      assert.equal(failure.kind, tc.expectedKind, tc.name);
+      assert.equal(failure.retryable, tc.expectedRetryable, tc.name);
+      assert.equal(failure.httpStatus, tc.expectedStatus, tc.name);
       if (tc.expectedRetryAfterMs !== undefined) {
-        assert.equal(ended.failure.retryAfterMs, tc.expectedRetryAfterMs, tc.name);
+        assert.equal(classifyError(tc.err).retryAfterMs, tc.expectedRetryAfterMs, tc.name);
       }
-      assert.equal(ended.failure.message.includes('sk-' + 'secret1234567890abcdef'), false, 'must redact secret keys');
-      await session.dispose();
+      assert.equal(failure.message.includes('sk-' + 'secret1234567890abcdef'), false, 'must redact secret keys');
     }
   });
 
-  it('5. enforces fail-closed sandboxMode=read_only, disallowedTools, and refusedOptions', async () => {
-    const allTools: ToolDeclaration[] = [
-      { name: 'read_file', description: 'read', parameters: {} },
-      { name: 'grep', description: 'search', parameters: {} },
-      { name: 'write_file', description: 'write', parameters: {} },
-      { name: 'Edit', description: 'edit', parameters: {} },
-      { name: 'bash', description: 'shell', parameters: {} },
-      { name: 'delete_file', description: 'delete', parameters: {} },
-      { name: 'NotebookEdit', description: 'notebook', parameters: {} },
-    ];
-
-    const seenToolNames: string[][] = [];
-    const executedCalls: string[] = [];
-    const mockProvider = new DeterministicMockProvider({
-      steps: [
-        {
-          text: 'Attempting tools',
-          toolCalls: [
-            { callId: 'c-read', tool: 'read_file', args: { path: 'a.ts' } },
-            { callId: 'c-write', tool: 'write_file', args: { path: 'a.ts', content: 'hack' } },
-            { callId: 'c-disallowed', tool: 'grep', args: { pattern: 'foo' } },
-          ],
-        },
-        { text: 'Handled rejections safely.' },
-      ],
-    });
-    const spyingProvider: ModelProvider = {
-      kind: 'mock',
-      generate(req, signal) {
-        seenToolNames.push(req.tools.map((t) => t.name));
-        return mockProvider.generate(req, signal);
-      },
-    };
-
-    const driver = new ApiHarnessDriver({
-      provider: spyingProvider,
-      tools: allTools,
-      executeTool: async (call) => {
-        executedCalls.push(call.tool);
-        return { output: `ran:${call.tool}` };
-      },
-    });
-
-    // Refused options must throw UnsupportedOptionError
-    assert.equal(API_HARNESS_CAPABILITIES.supportsFork, false);
-    assert.equal(API_HARNESS_CAPABILITIES.supportsSteer, 'cancel_resend');
-    await assert.rejects(
-      () => driver.open({ cwd: process.cwd(), fork: true }),
-      (err: unknown) => err instanceof UnsupportedOptionError && err.option === 'fork',
-    );
-    await assert.rejects(
-      () => driver.open({ cwd: process.cwd(), mcpServers: [{ name: 's', transport: 'stdio', command: 'echo' }] }),
-      (err: unknown) => err instanceof UnsupportedOptionError && err.option === 'mcpServers',
-    );
-    await assert.rejects(
-      () => driver.open({ cwd: process.cwd(), additionalDirectories: ['/tmp'] }),
-      (err: unknown) => err instanceof UnsupportedOptionError && err.option === 'additionalDirectories',
-    );
-    await assert.rejects(
-      () => driver.open({ cwd: process.cwd(), outputSchema: { type: 'object' } }),
-      (err: unknown) => err instanceof UnsupportedOptionError && err.option === 'outputSchema',
-    );
-    await assert.rejects(
-      () => driver.open({ cwd: process.cwd(), homeIsolation: { mode: 'ephemeral' } }),
-      (err: unknown) => err instanceof UnsupportedOptionError && err.option === 'ephemeral',
-    );
-
-    // read_only + disallowedTools=['GREP'] (case-insensitive)
-    const spi = await driver.open({
-      cwd: process.cwd(),
-      model: 'api:openai/gpt-6.3-astra',
-      sandboxMode: 'read_only',
-      disallowedTools: ['GREP'],
-    });
-    const session = createHarnessSession(spi, { cwd: process.cwd() });
-    const wait = waitForTurnEnded(session);
-    await session.prompt({ inputId: 'ro-1', text: 'do stuff' });
-    const { events, ended } = await wait;
-
-    assert.equal(ended.outcome, 'completed');
-    assert.equal(ended.finalText, 'Handled rejections safely.');
-    // Only read_file was exposed to the model (mutating tools & GREP stripped)
-    assert.deepEqual(seenToolNames[0], ['read_file']);
-    // Only read_file actually executed (write_file & grep rejected fail-closed)
-    assert.deepEqual(executedCalls, ['read_file']);
-
-    const toolEnds = events.filter((e): e is Extract<HarnessEvent, { type: 'tool_ended' }> => e.type === 'tool_ended');
-    assert.equal(toolEnds.length, 3);
-    assert.equal(toolEnds[0]!.output?.isError, false);
-    assert.equal(toolEnds[1]!.output?.isError, true);
-    assert.match(toolEnds[1]!.output?.stderr ?? '', /read_only/);
-    assert.equal(toolEnds[2]!.output?.isError, true);
-    assert.match(toolEnds[2]!.output?.stderr ?? '', /disallowed/);
-
-    await session.dispose();
-
-    // Also verify no-executeTool fallback returns clean error tool result instead of crashing
-    const noExecSession = await createApiHarnessSession(
-      { cwd: process.cwd(), model: 'api:openai/gpt-6.3-astra' },
-      {
-        provider: new DeterministicMockProvider({
-          steps: [
-            { text: '', toolCalls: [{ callId: 'c-noexec', tool: 'read_file', args: {} }] },
-            { text: 'Recovered without tool executor.' },
-          ],
-        }),
-        tools: [{ name: 'read_file', description: 'read', parameters: {} }],
-      },
-    );
-    const noExecWait = waitForTurnEnded(noExecSession);
-    await noExecSession.prompt({ inputId: 'no-exec', text: 'call tool' });
-    const noExecRes = await noExecWait;
-    assert.equal(noExecRes.ended.outcome, 'completed');
-    assert.equal(noExecRes.ended.finalText, 'Recovered without tool executor.');
-    assert.ok(noExecRes.events.some((e) => e.type === 'tool_ended' && e.output?.isError === true && /no tool executor/i.test(e.output.stderr ?? '')));
-    await noExecSession.dispose();
-  });
-
-  it('6. registers ApiHarnessDriver in createRunnerHarnessRegistry without disturbing agy/codex/claude/bare defaults or leaking host secrets', async () => {
+  it('keeps the bundled Pi driver and CLI defaults isolated from provider secrets', () => {
     const registry = createRunnerHarnessRegistry({
       PATH: process.env.PATH ?? '/usr/bin',
       OPENAI_API_KEY: 'sk-openai-registry-test',
@@ -2361,14 +1944,7 @@ describe('ApiHarnessDriver & ApiHarnessSessionSpi', () => {
 
     assert.equal(registry.resolve()?.id, 'oar-agy');
 
-    const apiResolved = registry.resolve({ model: 'api:openai/gpt-6.3-astra', env: {} });
-    assert.ok(apiResolved instanceof ApiHarnessDriver);
-    assert.equal(apiResolved.id, 'api');
-    assert.equal(apiResolved.transport, 'http-sse');
-    assert.equal(apiResolved.continuationKey, 'api');
-    assert.strictEqual(registry.resolve('api'), apiResolved);
-    assert.strictEqual(registry.resolve('api-driver'), apiResolved);
-    assert.strictEqual(registry.resolve('pi-core'), apiResolved);
+    assert.equal(registry.get('oar-pi')?.id, 'oar-pi');
 
     assert.ok(registry.resolve({ model: 'codex/gpt-6.3-astra', env: {} }) instanceof OarCodexDriver);
     assert.ok(registry.resolve({ model: 'claude/claude-opus-4-6', env: {} }) instanceof OarClaudeDriver);
@@ -2379,17 +1955,8 @@ describe('ApiHarnessDriver & ApiHarnessSessionSpi', () => {
     assert.ok(registry.resolve({ model: 'agy-stream-json/gemini-4-neon', env: {} }) instanceof AgyStreamJsonDriver);
     assert.ok(registry.resolve({ env: { LEAF_HARNESS_DRIVER: 'agy-stream-json' } }) instanceof AgyStreamJsonDriver);
 
-    // Probe uses sanitizedDefaultEnv: OPENAI_API_KEY preserved while host secrets are never leaked
-    const probeRes = await apiResolved.probe();
-    assert.equal(probeRes.driverId, 'api');
-    assert.equal(probeRes.transport, 'http-sse');
-    assert.equal(probeRes.available, true);
-    assert.equal(probeRes.endpointUrl, 'https://openai.example.test/v1');
-    const serialized = JSON.stringify(probeRes);
-    assert.equal(serialized.includes('sk-openai-registry-test'), false);
-    assert.equal(serialized.includes('super-secret-root'), false);
-    assert.equal(serialized.includes('execd-secret-token'), false);
-    assert.equal(serialized.includes('feishu-secret'), false);
+    const serialized = JSON.stringify(registry.get('oar-pi'));
+    assert.doesNotMatch(serialized, /sk-openai-registry-test|super-secret-root|execd-secret-token|feishu-secret/);
   });
 
   it('7. prioritizes LEAF_MODEL_PROVIDER over model prefix, preserves vendor prefixes for custom gateways, and enables KeyPool failover without apiKey shadowing', async () => {
@@ -2413,7 +1980,6 @@ describe('ApiHarnessDriver & ApiHarnessSessionSpi', () => {
     assert.equal(resolvedCustom.hasCredentials, true);
     assert.equal('apiKey' in resolvedCustom.config ? resolvedCustom.config.apiKey : undefined, undefined);
 
-    const customDriver = new ApiHarnessDriver({ defaultEnv: customEnv, piAiRuntime: runtime, retry: false });
     for (const [rawModel, expectedModelId] of [
       ['api:openai/gpt-6.3-astra', 'openai/gpt-6.3-astra'],
       ['api:anthropic/claude-opus-4-6', 'anthropic/claude-opus-4-6'],
@@ -2421,13 +1987,7 @@ describe('ApiHarnessDriver & ApiHarnessSessionSpi', () => {
       ['api:custom/openai/gpt-6.3-astra', 'openai/gpt-6.3-astra'],
       ['api:openai-compatible/anthropic/claude-sonnet-4', 'anthropic/claude-sonnet-4'],
     ] as const) {
-      const spi = await customDriver.open({ cwd: process.cwd(), model: rawModel });
-      const sess = createHarnessSession(spi, { cwd: process.cwd() });
-      const wait = waitForTurnEnded(sess);
-      await sess.prompt({ inputId: `gw-${rawModel}`, text: 'ping' });
-      const { ended } = await wait;
-      assert.equal(ended.outcome, 'completed');
-      await sess.dispose();
+      assert.equal((await send(rawModel, customEnv, runtime)).text, 'gateway-ok');
       const call = calls[calls.length - 1]!;
       assert.equal(call.model.id, expectedModelId, `model.id mismatch for ${rawModel}`);
       assert.equal(call.model.baseUrl, 'https://openrouter.example.test/v1');
@@ -2441,16 +2001,6 @@ describe('ApiHarnessDriver & ApiHarnessSessionSpi', () => {
     });
     assert.equal(mockResolved.kind, 'mock');
     assert.equal(mockResolved.hasCredentials, true);
-    const mockDriver = new ApiHarnessDriver({ defaultEnv: { LEAF_MODEL_PROVIDER: 'mock', OPENAI_API_KEY: 'sk-ignored' } });
-    const mockSpi = await mockDriver.open({ cwd: process.cwd(), model: 'api:openai/gpt-6.3-astra' });
-    const mockSess = createHarnessSession(mockSpi, { cwd: process.cwd() });
-    const mockWait = waitForTurnEnded(mockSess);
-    await mockSess.prompt({ inputId: 'mock-override', text: 'hello' });
-    const mockEnded = await mockWait;
-    assert.equal(mockEnded.ended.outcome, 'completed');
-    assert.equal(mockEnded.ended.finalText, 'ok');
-    await mockSess.dispose();
-
     // KeyPool failover must NOT be shadowed by single OPENAI_API_KEY when LEAF_OPENAI_KEYS is also present
     const usedKeys: string[] = [];
     const failoverRuntime: PiAiRuntime = {
@@ -2484,17 +2034,9 @@ describe('ApiHarnessDriver & ApiHarnessSessionSpi', () => {
     };
     const poolResolved = resolveApiProviderConfigFromEnv({ model: 'api:openai/gpt-6.3-astra', env: poolEnv });
     assert.equal('apiKey' in poolResolved.config ? poolResolved.config.apiKey : undefined, undefined);
-    const poolSession = await createApiHarnessSession(
-      { cwd: process.cwd(), model: 'api:openai/gpt-6.3-astra' },
-      { defaultEnv: poolEnv, piAiRuntime: failoverRuntime, retry: false },
-    );
-    const poolWait = waitForTurnEnded(poolSession);
-    await poolSession.prompt({ inputId: 'pool-failover', text: 'failover test' });
-    const poolRes = await poolWait;
-    assert.equal(poolRes.ended.outcome, 'completed');
-    assert.equal(poolRes.ended.finalText, 'served-by:sk-pool-backup');
+    const result = await send('api:openai/gpt-6.3-astra', poolEnv, failoverRuntime);
+    assert.equal(result.text, 'served-by:sk-pool-backup');
     assert.deepEqual(usedKeys, ['sk-pool-primary', 'sk-pool-backup']);
-    await poolSession.dispose();
 
     // Explicit providerConfig.apiKey is still passed through directly
     const explicitResolved = resolveApiProviderConfigFromEnv({
@@ -2505,7 +2047,7 @@ describe('ApiHarnessDriver & ApiHarnessSessionSpi', () => {
     assert.equal('apiKey' in explicitResolved.config ? explicitResolved.config.apiKey : undefined, 'sk-explicit-direct');
   });
 
-  it('8. createRunnerHarnessRegistry preserves LEAF_PROVIDER_KEYS_FILE and LEAF_*_KEYS for ApiHarnessDriver while isolating CLI child envs and stripping host secrets', async () => {
+  it('8. retains key-pool routing in the host and isolates child environments', async () => {
     const tmpDir = makeTmpDir('leaf-p4b-reg-pool-');
     try {
       const keysPath = path.join(tmpDir, 'provider-keys.json');
@@ -2538,15 +2080,6 @@ describe('ApiHarnessDriver & ApiHarnessSessionSpi', () => {
         CUSTOM_DAEMON_PASSPHRASE: 'host-passphrase',
       };
       const registry = createRunnerHarnessRegistry(hostEnv);
-      const apiDriver = registry.resolve('api') as ApiHarnessDriver;
-      assert.ok(apiDriver instanceof ApiHarnessDriver);
-
-      // KeyPool-only deployment: probe() must report available: true
-      const probeRes = await apiDriver.probe();
-      assert.equal(probeRes.available, true);
-      assert.match(probeRes.detail, /openai/);
-
-      // open() through registry's ApiHarnessDriver uses the retained KeyPool env
       const seenKeys: string[] = [];
       const { runtime: baseRuntime } = createFakePiAiRuntime('ok');
       const trackingRuntime: PiAiRuntime = {
@@ -2561,33 +2094,10 @@ describe('ApiHarnessDriver & ApiHarnessSessionSpi', () => {
           };
         },
       };
-      const spi = await apiDriver.open({
-        cwd: process.cwd(),
-        model: 'api:openai/gpt-6.3-astra',
-        providerConfig: { kind: 'openai', piAiRuntime: trackingRuntime, retry: false },
-      });
-      const sess = createHarnessSession(spi, { cwd: process.cwd() });
-      const wait = waitForTurnEnded(sess);
-      await sess.prompt({ inputId: 'reg-pool-1', text: 'hello pool' });
-      const { ended } = await wait;
-      assert.equal(ended.outcome, 'completed');
+      await send('api:openai/gpt-6.3-astra', hostEnv, trackingRuntime);
       assert.deepEqual(seenKeys, ['sk-file-slot-1']);
-      await sess.dispose();
 
-      // Verify host secrets are stripped from apiDriver's defaultEnv AND key-pool vars are stripped from CLI drivers
-      const apiInternalEnv = (apiDriver as unknown as { opts: { defaultEnv?: NodeJS.ProcessEnv } }).opts.defaultEnv ?? {};
-      assert.equal(apiInternalEnv.LEAF_PROVIDER_KEYS_FILE, keysPath);
-      assert.equal(apiInternalEnv.LEAF_OPENAI_KEYS, 'sk-env-pool-1,sk-env-pool-2');
-      assert.equal(apiInternalEnv.LEAF_ANTHROPIC_KEYS, 'sk-' + 'ant-pool-1');
-      assert.equal(apiInternalEnv.LEAF_GEMINI_KEYS, 'gem-pool-1');
-      assert.equal(apiInternalEnv.LEAF_CUSTOM_KEYS, 'custom-pool-1');
-      assert.equal(apiInternalEnv.LEAF_ROOT_TOKEN_SECRET, undefined);
-      assert.equal(apiInternalEnv.LEAF_ROOT_TOKEN, undefined);
-      assert.equal(apiInternalEnv.LEAF_EXECD_AUTH_TOKEN, undefined);
-      assert.equal(apiInternalEnv.LEAF_FEISHU_APP_SECRET, undefined);
-      assert.equal(apiInternalEnv.CUSTOM_DAEMON_PASSPHRASE, undefined);
-
-      for (const cliId of ['agy', 'codex', 'claude']) {
+      for (const cliId of ['agy', 'codex', 'claude', 'oar-pi']) {
         const cliDriver = registry.resolve(cliId) as unknown as {
           opts?: { defaultEnv?: NodeJS.ProcessEnv };
           defaultEnv?: NodeJS.ProcessEnv;
@@ -2714,359 +2224,22 @@ describe('ApiHarnessDriver & ApiHarnessSessionSpi', () => {
     ];
 
     for (const tc of cases) {
-      const sess = await createApiHarnessSession(
-        { cwd: process.cwd(), model: 'api:openai/gpt-6.3-astra' },
-        {
-          provider: {
-            kind: 'openai',
-            async generate() { throw tc.err; },
-          },
-        },
-      );
-      const wait = waitForTurnEnded(sess);
-      await sess.prompt({ inputId: tc.name, text: 'trigger' });
-      const { ended } = await wait;
-      assert.equal(ended.outcome, 'failed', tc.name);
-      assert.ok(ended.failure, tc.name);
-      assert.equal(ended.failure.kind, tc.expectedKind, tc.name);
-      assert.equal(ended.failure.retryable, tc.expectedRetryable, tc.name);
-      if (tc.err instanceof KeyPoolExhaustedError) {
-        const core = classifyError(tc.err);
-        assert.equal(core.kind, tc.expectedRetryable ? 'throttle' : 'auth', tc.name);
-        assert.equal(core.retryAfterMs, ended.failure.retryAfterMs, tc.name);
-      }
-      if (tc.expectedRetryAfterMs !== undefined) {
-        assert.equal(ended.failure.retryAfterMs, tc.expectedRetryAfterMs, tc.name);
-      }
-      if (tc.expectResetsAtMs) {
-        assert.equal(typeof ended.failure.resetsAtMs, 'number', tc.name);
-        assert.ok((ended.failure.resetsAtMs ?? 0) > Date.now() - 1000, tc.name);
-      }
-      if (tc.expectedCredential !== undefined) {
-        assert.equal(ended.failure.credential, tc.expectedCredential, tc.name);
-      }
-      await sess.dispose();
+      const failure = classifyError(tc.err);
+      assert.equal(failure.kind, tc.expectedKind === 'rate_limited' ? 'throttle' : tc.expectedKind, tc.name);
+      assert.equal(failure.retryable, tc.expectedRetryable, tc.name);
+      if (tc.expectedRetryAfterMs !== undefined) assert.equal(failure.retryAfterMs, tc.expectedRetryAfterMs, tc.name);
     }
   });
 
-  it('10. rolls back history when maxSteps is exhausted so no dangling tool messages pollute subsequent turns', async () => {
-    const seenHistoryRoles: string[][] = [];
-    const mockProvider = new DeterministicMockProvider({
-      steps: [
-        { text: 'Turn 1 complete.' },
-        { text: 'Step 1 tool', toolCalls: [{ callId: 'c1', tool: 'read_file', args: { path: 'a.ts' } }] },
-        { text: 'Step 2 tool', toolCalls: [{ callId: 'c2', tool: 'read_file', args: { path: 'b.ts' } }] },
-        { text: 'Turn 3 recovered cleanly.' },
-      ],
+  it('merges provider headers and respects context-window overrides without a driver session', () => {
+    const resolved = resolveApiProviderConfigFromEnv({
+      env: { LEAF_CONTEXT_WINDOW: '64000' }, headers: { shared: 'default', global: 'one' },
+      providerConfig: { kind: 'custom', baseUrl: 'https://example.test', apiKey: 'test',
+        contextWindow: 96000, headers: { shared: 'custom', local: 'two' } },
     });
-    const spyingProvider: ModelProvider = {
-      kind: 'mock',
-      generate(req, signal) {
-        seenHistoryRoles.push(req.messages.map((m) => m.role));
-        return mockProvider.generate(req, signal);
-      },
-    };
-    const driver = new ApiHarnessDriver({
-      provider: spyingProvider,
-      maxSteps: 2,
-      tools: [{ name: 'read_file', description: 'read', parameters: {} }],
-      executeTool: async (call) => ({ output: `read:${String(call.args.path)}` }),
-    });
-    const spi = await driver.open({ cwd: process.cwd(), model: 'api:openai/gpt-6.3-astra' });
-    const session = createHarnessSession(spi, { cwd: process.cwd() });
-
-    // Turn 1 succeeds -> history has [user, assistant]
-    const w1 = waitForTurnEnded(session);
-    await session.prompt({ inputId: 'ms-1', text: 'first turn' });
-    const r1 = await w1;
-    assert.equal(r1.ended.outcome, 'completed');
-    assert.deepEqual(spi.messages().map((m) => m.role), ['user', 'assistant']);
-
-    // Turn 2 exhausts maxSteps=2 -> fails and rolls back history to [user, assistant]
-    const w2 = waitForTurnEnded(session);
-    await session.prompt({ inputId: 'ms-2', text: 'looping turn' });
-    const r2 = await w2;
-    assert.equal(r2.ended.outcome, 'failed');
-    assert.equal(r2.ended.failure?.code, 'MAX_STEPS_EXCEEDED');
-    assert.deepEqual(spi.messages().map((m) => m.role), ['user', 'assistant']);
-
-    // Turn 3 sees clean history with zero dangling tool messages
-    const w3 = waitForTurnEnded(session);
-    await session.prompt({ inputId: 'ms-3', text: 'third turn' });
-    const r3 = await w3;
-    assert.equal(r3.ended.outcome, 'completed');
-    assert.equal(r3.ended.finalText, 'Turn 3 recovered cleanly.');
-    assert.deepEqual(seenHistoryRoles[seenHistoryRoles.length - 1], ['user', 'assistant', 'user']);
-    await session.dispose();
-  });
-
-  it('11. synchronizes contextWindow across PiAiModelProvider and ApiHarnessSessionSpi (opts > providerConfig > LEAF_CONTEXT_WINDOW > kind default)', async () => {
-    const cases: Array<{
-      name: string;
-      driverOpts: ConstructorParameters<typeof ApiHarnessDriver>[0];
-      model: string;
-      expectedWindow: number;
-    }> = [
-      {
-        name: 'LEAF_CONTEXT_WINDOW env syncs both provider and SPI',
-        driverOpts: { defaultEnv: { OPENAI_API_KEY: 'sk-1', LEAF_CONTEXT_WINDOW: '64000' }, retry: false },
-        model: 'api:openai/gpt-6.3-astra',
-        expectedWindow: 64_000,
-      },
-      {
-        name: 'providerConfig.contextWindow overrides LEAF_CONTEXT_WINDOW',
-        driverOpts: {
-          defaultEnv: { OPENAI_API_KEY: 'sk-1', LEAF_CONTEXT_WINDOW: '64000' },
-          providerConfig: { kind: 'openai', apiKey: 'sk-1', contextWindow: 48_000 },
-          retry: false,
-        },
-        model: 'api:openai/gpt-6.3-astra',
-        expectedWindow: 48_000,
-      },
-      {
-        name: 'driverOpts.contextWindow overrides providerConfig and env',
-        driverOpts: {
-          defaultEnv: { OPENAI_API_KEY: 'sk-1', LEAF_CONTEXT_WINDOW: '64000' },
-          providerConfig: { kind: 'openai', apiKey: 'sk-1', contextWindow: 48_000 },
-          contextWindow: 32_000,
-          retry: false,
-        },
-        model: 'api:openai/gpt-6.3-astra',
-        expectedWindow: 32_000,
-      },
-      {
-        name: 'gemini-4-neon defaults to 1_000_000 on both provider and SPI (I4110)',
-        driverOpts: { defaultEnv: { GEMINI_API_KEY: 'gem-1' }, retry: false },
-        model: 'api:gemini/gemini-4-neon',
-        expectedWindow: 1_000_000,
-      },
-    ];
-
-    for (const tc of cases) {
-      const { runtime, calls } = createFakePiAiRuntime('ok');
-      const sess = await createApiHarnessSession(
-        { cwd: process.cwd(), model: tc.model },
-        { ...tc.driverOpts, piAiRuntime: runtime },
-      );
-      const wait = waitForTurnEnded(sess);
-      await sess.prompt({ inputId: tc.name, text: 'hi' });
-      const { ended } = await wait;
-      assert.equal(ended.outcome, 'completed', tc.name);
-      assert.equal(calls[0]!.model.contextWindow, tc.expectedWindow, `${tc.name}: PiAiModelProvider contextWindow`);
-      assert.equal(sess.contextUsage().value?.window, tc.expectedWindow, `${tc.name}: ApiHarnessSessionSpi contextWindow`);
-      await sess.dispose();
-    }
-
-    // Verify pre-flight ContextWindowExceededError triggers at synchronized window cap (e.g. 50 tokens)
-    const { runtime: tinyRuntime, calls: tinyCalls } = createFakePiAiRuntime('unreachable');
-    const tinySess = await createApiHarnessSession(
-      { cwd: process.cwd(), model: 'api:openai/gpt-6.3-astra' },
-      { defaultEnv: { OPENAI_API_KEY: 'sk-1', LEAF_CONTEXT_WINDOW: '50' }, piAiRuntime: tinyRuntime, retry: false },
-    );
-    const tinyWait = waitForTurnEnded(tinySess);
-    await tinySess.prompt({ inputId: 'overflow', text: 'x'.repeat(1000) });
-    const tinyEnded = await tinyWait;
-    assert.equal(tinyEnded.ended.outcome, 'failed');
-    assert.equal(tinyEnded.ended.failure?.kind, 'context_length');
-    assert.equal(tinyEnded.ended.failure?.retryable, false);
-    assert.equal(tinyCalls.length, 0);
-    await tinySess.dispose();
-  });
-
-  it('12. enforces LRU session cap, totalTokens>=contextTokens, expanded read_only mutating tools, cancelled-turn queue drain, header merge, partial providerConfig probe, and async pre-aborted prompt', async () => {
-    // Bounded LRU session cache (maxCachedSessions = 2)
-    const lruDriver = new ApiHarnessDriver({
-      maxCachedSessions: 2,
-      provider: new DeterministicMockProvider({
-        steps: [{ text: 'r1' }, { text: 'r2' }, { text: 'r3' }],
-      }),
-    });
-    const runOne = async (sessionId: string) => {
-      const spi = await lruDriver.open({ cwd: process.cwd(), sessionId, model: 'api:openai/gpt-6.3-astra' });
-      const sess = createHarnessSession(spi, { cwd: process.cwd() });
-      const w = waitForTurnEnded(sess);
-      await sess.prompt({ inputId: `in-${sessionId}`, text: `hello ${sessionId}` });
-      await w;
-      await sess.dispose();
-    };
-    await runOne('s1');
-    await runOne('s2');
-    // Touch s1 so s2 becomes least-recently-used
-    const s1Touch = await lruDriver.open({ cwd: process.cwd(), sessionId: 's1', model: 'api:openai/gpt-6.3-astra' });
-    assert.equal(s1Touch.messages().length, 2);
-    await s1Touch.close();
-    // Opening s3 evicts s2, retaining s1 and s3
-    await runOne('s3');
-    const s1StillCached = await lruDriver.open({ cwd: process.cwd(), sessionId: 's1', model: 'api:openai/gpt-6.3-astra' });
-    const s1Sess = createHarnessSession(s1StillCached, { cwd: process.cwd() });
-    assert.equal(s1Sess.foldedState().value.resumed, true);
-    assert.equal(s1StillCached.messages().length, 2);
-    await s1Sess.dispose();
-    const s2Reopen = await lruDriver.open({ cwd: process.cwd(), sessionId: 's2', model: 'api:openai/gpt-6.3-astra' });
-    const s2Sess = createHarnessSession(s2Reopen, { cwd: process.cwd() });
-    assert.equal(s2Sess.foldedState().value.resumed, false);
-    assert.equal(s2Reopen.messages().length, 0);
-    await s2Sess.dispose();
-
-    // UsageSnapshot.totalTokens = contextTokens + outputTokens (never less than contextTokens)
-    const usageSession = await createApiHarnessSession(
-      { cwd: process.cwd(), model: 'api:openai/gpt-6.3-astra' },
-      {
-        provider: new DeterministicMockProvider({
-          steps: [{
-            text: 'cached',
-            usage: { inputTokens: 100, outputTokens: 25, cacheReadTokens: 150, cacheWriteTokens: 50, costCents: 2 },
-          }],
-        }),
-      },
-    );
-    const usageWait = waitForTurnEnded(usageSession);
-    await usageSession.prompt({ inputId: 'usage-cap', text: 'hi' });
-    const usageRes = await usageWait;
-    const usageEv = usageRes.events.find((e): e is Extract<HarnessEvent, { type: 'usage_updated' }> => e.type === 'usage_updated');
-    assert.ok(usageEv);
-    assert.equal(usageEv.usage.contextTokens, 200);
-    assert.equal(usageEv.usage.totalTokens, 225);
-    assert.ok((usageEv.usage.totalTokens ?? 0) >= (usageEv.usage.contextTokens ?? 0));
-    await usageSession.dispose();
-
-    // Expanded DEFAULT_MUTATING_TOOL_RE blocks save/update/put/rename/move/copy/diff/mkdir/touch/chmod/chown in read_only
-    const expandedTools: ToolDeclaration[] = [
-      'read_file', 'get_output', 'save_file', 'update_record', 'http_put', 'rename_file',
-      'move_item', 'copy_file', 'git_diff', 'mkdir', 'touch_file', 'chmod', 'chown',
-    ].map((name) => ({ name, description: name, parameters: {} }));
-    let exposedInReadOnly: string[] = [];
-    const roSess = await createApiHarnessSession(
-      { cwd: process.cwd(), model: 'api:openai/gpt-6.3-astra', sandboxMode: 'read_only' },
-      {
-        tools: expandedTools,
-        provider: {
-          kind: 'mock',
-          async generate(req) {
-            exposedInReadOnly = req.tools.map((t) => t.name);
-            return { text: 'ok', toolCalls: [], usage: { inputTokens: 10, outputTokens: 5, costCents: 0 }, stopReason: 'stop' };
-          },
-        },
-      },
-    );
-    const roWait = waitForTurnEnded(roSess);
-    await roSess.prompt({ inputId: 'ro-expanded', text: 'check tools' });
-    await roWait;
-    assert.deepEqual(exposedInReadOnly, ['read_file', 'get_output']);
-    await roSess.dispose();
-
-    // Queued input drains cleanly after an active turn is cancelled (never deadlocks)
-    let resolveTurn1Started!: () => void;
-    const turn1Started = new Promise<void>((r) => { resolveTurn1Started = r; });
-    let turnCalls = 0;
-    const cancelQueueProvider: ModelProvider = {
-      kind: 'openai',
-      async generate(req, signal) {
-        turnCalls += 1;
-        if (turnCalls === 1) {
-          resolveTurn1Started();
-          await new Promise<void>((_r, reject) => {
-            const onAbort = () => { const e = new Error('aborted'); e.name = 'AbortError'; reject(e); };
-            if (signal?.aborted) onAbort();
-            else signal?.addEventListener('abort', onAbort, { once: true });
-          });
-        }
-        const lastMsg = req.messages[req.messages.length - 1]?.content ?? '';
-        return { text: `drained:${lastMsg}`, toolCalls: [], usage: { inputTokens: 10, outputTokens: 5, costCents: 0 }, stopReason: 'stop' };
-      },
-    };
-    const qSess = await createApiHarnessSession(
-      { cwd: process.cwd(), model: 'api:openai/gpt-6.3-astra' },
-      { provider: cancelQueueProvider },
-    );
-    const turnEnds: Array<Extract<HarnessEvent, { type: 'turn_ended' }>> = [];
-    let resolveSecondEnd!: () => void;
-    const bothEnded = new Promise<void>((r) => { resolveSecondEnd = r; });
-    const unsubQ = qSess.events((ev) => {
-      if (ev.type === 'turn_ended') {
-        turnEnds.push(ev);
-        if (turnEnds.length === 2) resolveSecondEnd();
-      }
-    });
-    await qSess.prompt({ inputId: 'q-t1', text: 'first slow' });
-    await turn1Started;
-    const qOutcome = await qSess.queue({ inputId: 'q-t2', text: 'queued follow-up' });
-    assert.equal(qOutcome.ok, true);
-    await qSess.abort('stop');
-    await bothEnded;
-    unsubQ();
-    assert.equal(turnEnds[0]!.outcome, 'cancelled');
-    assert.equal(turnEnds[1]!.outcome, 'completed');
-    assert.equal(turnEnds[1]!.finalText, 'drained:queued follow-up');
-    await qSess.dispose();
-
-    // Merge driver opts.headers + providerConfig.headers without dropping opts.headers
-    const { runtime: hdrRuntime, calls: hdrCalls } = createFakePiAiRuntime('hdr-ok');
-    const hdrSess = await createApiHarnessSession(
-      { cwd: process.cwd(), model: 'api:custom/my-model' },
-      {
-        headers: { 'X-Driver': 'from-driver', 'X-Shared': 'driver-default' },
-        piAiRuntime: hdrRuntime,
-        retry: false,
-        providerConfig: {
-          kind: 'custom',
-          baseUrl: 'https://hdr-gw.example.test/v1',
-          apiKey: 'sk-hdr',
-          headers: { 'X-Config': 'from-config', 'X-Shared': 'config-override' },
-        },
-      },
-    );
-    const hdrWait = waitForTurnEnded(hdrSess);
-    await hdrSess.prompt({ inputId: 'hdr-1', text: 'hi' });
-    await hdrWait;
-    assert.deepEqual(hdrCalls[0]!.options.headers, {
-      'X-Driver': 'from-driver',
-      'X-Config': 'from-config',
-      'X-Shared': 'config-override',
-    });
-    await hdrSess.dispose();
-
-    // probe() validates env credentials when providerConfig omits apiKey
-    const partialOpenAi = new ApiHarnessDriver({
-      providerConfig: { kind: 'openai', baseUrl: 'https://proxy.example.test/v1' },
-    });
-    assert.equal((await partialOpenAi.probe({})).available, false);
-    assert.equal((await partialOpenAi.probe({ OPENAI_API_KEY: 'sk-env-present' })).available, true);
-    const partialCustom = new ApiHarnessDriver({
-      providerConfig: { kind: 'custom', baseUrl: 'https://gw.example.test/v1' },
-    });
-    assert.equal((await partialCustom.probe({})).available, false);
-    assert.equal((await partialCustom.probe({ LEAF_CUSTOM_GATEWAY_API_KEY: 'sk-gw-present' })).available, true);
-
-    // Pre-aborted input.signal emits turn_ended asynchronously after prompt() resolves
-    let preAbortedCalls = 0;
-    const preCancelSess = await createApiHarnessSession(
-      { cwd: process.cwd(), model: 'api:openai/gpt-6.3-astra' },
-      {
-        provider: {
-          kind: 'mock',
-          async generate() {
-            preAbortedCalls += 1;
-            return { text: 'should-not-run', toolCalls: [], usage: { inputTokens: 1, outputTokens: 1, costCents: 0 }, stopReason: 'stop' };
-          },
-        },
-      },
-    );
-    const order: string[] = [];
-    const preAbort = new AbortController();
-    preAbort.abort('stop');
-    const unsubOrder = preCancelSess.events((ev) => {
-      if (ev.type === 'turn_ended') order.push(`turn_ended:${ev.outcome}`);
-    });
-    const pRes = await preCancelSess.prompt({ inputId: 'pre-aborted', text: 'skip me', signal: preAbort.signal });
-    order.push('prompt_resolved');
-    assert.equal(pRes.ok, true);
-    const postWait = await waitForTurnEnded(preCancelSess);
-    unsubOrder();
-    assert.equal(postWait.ended.outcome, 'cancelled');
-    assert.deepEqual(order, ['prompt_resolved', 'turn_ended:cancelled']);
-    assert.equal(preAbortedCalls, 0);
-    await preCancelSess.dispose();
+    assert.equal(resolved.contextWindow, 96000);
+    assert.deepEqual('headers' in resolved.config && resolved.config.headers,
+      { shared: 'custom', global: 'one', local: 'two' });
   });
 });
 

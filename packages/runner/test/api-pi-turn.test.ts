@@ -10,6 +10,7 @@ import { KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import { BoundaryClient } from '../src/boundary-client.ts';
 import { listTraceTurns, readTraceBlob, readTraceTurn } from '../../store/src/index.ts';
 import { runTurnLoop } from '../src/runner-loop.ts';
+import { createGuardedModelProvider } from '../../cli/src/runner-turn-outcome.ts';
 import { resolveApiProviderConfigFromEnv } from '../src/api-harness-driver.ts';
 import { resolveModelProviderFromEnv } from '../src/host-turn-env.ts';
 import { createModelProvider } from '../src/pi-core/provider.ts';
@@ -24,7 +25,7 @@ const cli = fileURLToPath(new URL('../../cli/bin', import.meta.url));
 it('limits keyless model discovery to opted-in local configurations without a credential reference', async () => {
   await withTmpDir('pi-local-', async dir => {
     const providerFile = path.join(dir, 'provider-keys.json');
-    const env = makeIsolatedEnv(dir, { LEAF_API_VIA_OAR_PI: '1', LEAF_PROVIDER_KEYS_FILE: providerFile });
+    const env = makeIsolatedEnv(dir, { LEAF_PROVIDER_KEYS_FILE: providerFile });
     const save = (baseUrl: string, apiKeyEnv?: string) =>
       fs.writeFile(providerFile, JSON.stringify({ providers: { custom: { baseUrl, apiKeyEnv } } }), { mode: 0o600 });
     for (const baseUrl of ['http://127.0.0.1:11434', 'http://localhost:1234']) {
@@ -140,7 +141,7 @@ for (const scenario of ['anthropic', 'custom', 'openai', 'gemini', 'checkpoint',
       }
       await fs.mkdir(cwd);
       const env = makeIsolatedEnv(dir, {
-        LEAF_API_VIA_OAR_PI: '1', LEAF_KERNEL_SOCK: socketPath, LEAF_EXECD_SOCK: execdSock,
+        LEAF_KERNEL_SOCK: socketPath, LEAF_EXECD_SOCK: execdSock,
         LEAF_MODE: 'local', LEAF_UPLOADS_DIR: uploadsDir, PATH: cli + path.delimiter + process.env.PATH,
         LEAF_PROVIDER_KEYS_FILE: providerFile, LEAF_MODEL_PROVIDER: keyless ? undefined : kind,
         ANTHROPIC_API_KEY: keys[0], OPENAI_API_KEY: keys[1],
@@ -192,7 +193,11 @@ for (const scenario of ['anthropic', 'custom', 'openai', 'gemini', 'checkpoint',
         assert.equal(host.providerKind, kind);
         assert.equal(resolved.hasCredentials, true);
         assert.equal(resolved.baseUrl, 'http://127.0.0.1:' + port + '/v1');
-        const provider = failCheckpoint ? meteredAnthropic(env, resolved.baseUrl + '/messages?beta=true') : host.provider;
+        const provider = failCheckpoint ? meteredAnthropic(env, resolved.baseUrl + '/messages?beta=true') :
+          createGuardedModelProvider({
+            actorId: 'root', effectiveProvider: host.provider, actorFailures: new Map(), client,
+            flags: { quarantinedDuringTurn: false, circuitBrokenDuringTurn: false, providerCircuitOpenDuringTurn: false },
+          });
         await kernel.start();
         await client.connect();
         await daemon.start();
@@ -315,7 +320,7 @@ async function piWorkspace(t: import('node:test').TestContext, dir: string) {
   const cwd = path.join(dir, 'project');
   await fs.mkdir(cwd);
   const env = makeIsolatedEnv(dir, {
-    LEAF_API_VIA_OAR_PI: '1', LEAF_KERNEL_SOCK: socketPath, LEAF_EXECD_SOCK: execdSock,
+    LEAF_KERNEL_SOCK: socketPath, LEAF_EXECD_SOCK: execdSock,
     LEAF_MODE: 'local', PATH: cli + path.delimiter + process.env.PATH,
     LEAF_COMPACT_AT_TOKENS: '100000', LEAF_CONTEXT_WINDOW: '200000',
     ANTHROPIC_API_KEY: keys[0], LEAF_MODEL_PROVIDER: 'anthropic',

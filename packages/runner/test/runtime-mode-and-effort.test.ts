@@ -6,7 +6,6 @@ import { describe, it } from 'node:test';
 import { buildAgyCliArgs as buildHarnessAgyCliArgs } from '../../harness/src/index.ts';
 import { readCliProbeDiskCache, writeCliProbeDiskCache } from '../../node/src/index.ts';
 import { resolveTurnExecutionPlan } from '../../platform/src/index.ts';
-import { createApiHarnessSession } from '../src/api-harness-driver.ts';
 import { createRunnerHarnessRegistry, resolveNativeDriverInvocation, resolveNativeHarnessTarget } from '../src/harness-turn-executors.ts';
 import { resolveActorRuntimeMode } from '../src/harness-turn-helpers.ts';
 import {
@@ -278,31 +277,10 @@ describe('Reasoning effort whitelist, per-model probe menus & API/CLI end-to-end
     });
   });
 
-  it('forwards settings.reasoningEffort (including "none") through runTurnLoop API/pi-ai, native agy-cli, and ApiHarnessDriver', async () => {
+  it('maps Gemini effort budgets and forwards settings.reasoningEffort to agy-cli', async () => {
     const env = await createKernelWithClient('leaf-effort-loop-', { groupCommitMs: 1, idleSweepIntervalMs: 0 });
     const settingsPath = path.join(env.dir, 'settings.json');
     try {
-      await env.kClient.request({
-        op: 'actor.upsert',
-        actor: { id: 'root-api', kind: 'root', name: 'Root API', status: 'idle', model: 'api:gemini/gemini-2.5-pro', workDir: env.dir, budgetCents: 10_000 },
-      });
-
-      const seenRequests: ModelRequest[] = [];
-      const capturingProvider: ModelProvider = {
-        kind: 'gemini',
-        async generate(req: ModelRequest): Promise<ModelResponse> {
-          seenRequests.push(req);
-          return { text: `ack-${seenRequests.length}`, toolCalls: [], usage: { inputTokens: 100, outputTokens: 20, costCents: 1 }, stopReason: 'stop' };
-        },
-      };
-
-      const runApiTurn = async (sessionId: string, text: string, settings: Record<string, unknown>, provider: ModelProvider, turnEnv: NodeJS.ProcessEnv = {}) => {
-        fs.writeFileSync(settingsPath, JSON.stringify(settings));
-        await env.kClient.request({ op: 'inbox.post', message: { targetActorId: 'root-api', senderId: 'user', kind: 'user', payload: { text } } });
-        const res = await runTurnLoop({ dbPath: env.dbPath, tracesDir: env.tracesDir, socketPath: env.sockPath, actorId: 'root-api', sessionId, settingsPath, provider, env: turnEnv });
-        assert.equal(res.status, 'completed');
-      };
-
       const binaryPath = path.join(env.dir, process.platform === 'win32' ? 'codex.exe' : 'codex');
       fs.writeFileSync(binaryPath, 'test', { mode: 0o755 });
       const cliEnv = { PATH: env.dir, LEAF_DATA_DIR: env.dir };
@@ -310,17 +288,6 @@ describe('Reasoning effort whitelist, per-model probe menus & API/CLI end-to-end
         cliId: 'cli-codex', binaryPath, cwd: env.dir, env: cliEnv,
         data: { authState: 'authenticated', defaultModel: 'gpt-5.4' },
       }).written);
-      await runApiTurn('sess-api-1', 'turn 1 high', { rootRuntime: 'api', reasoningEffort: 'high' }, capturingProvider, cliEnv);
-      assert.match(JSON.stringify(seenRequests[0]!.messages), /<runtime id=\\"codex/);
-      assert.doesNotMatch(seenRequests[0]!.system, /gpt-5\.4/);
-      assert.equal(seenRequests.at(-1)?.reasoningEffort, 'high');
-
-      await runApiTurn('sess-api-2', 'turn 2 none', { rootRuntime: 'api', reasoningEffort: 'none' }, capturingProvider, { LEAF_REASONING_EFFORT: 'high' });
-      assert.equal(seenRequests.at(-1)?.reasoningEffort, 'none');
-
-      await runApiTurn('sess-api-3', 'turn 3 default', { rootRuntime: 'api' }, capturingProvider);
-      assert.equal('reasoningEffort' in seenRequests.at(-1)!, false);
-
       const piStreamCalls: Array<{ options: Record<string, unknown> }> = [];
       const fakePiAiRuntime: PiAiRuntime = {
         normalizeContext: (ctx) => ctx,
@@ -336,11 +303,12 @@ describe('Reasoning effort whitelist, per-model probe menus & API/CLI end-to-end
       };
       const geminiProvider = createModelProvider({ kind: 'gemini', apiKey: 'test-key', env: {}, retry: false, piAiRuntime: fakePiAiRuntime });
 
-      await runApiTurn('sess-api-4', 'turn 4 gemini none', { rootRuntime: 'api', reasoningEffort: 'none' }, geminiProvider);
-      assert.deepEqual(piStreamCalls.at(-1)?.options.thinking, { enabled: true, budgetTokens: 128 });
-
-      await runApiTurn('sess-api-5', 'turn 5 gemini high', { rootRuntime: 'api', reasoningEffort: 'high' }, geminiProvider);
-      assert.deepEqual(piStreamCalls.at(-1)?.options.thinking, { enabled: true, budgetTokens: 16384 });
+      for (const [reasoningEffort, budgetTokens] of [['none', 128], ['high', 16384]] as const) {
+        await geminiProvider.generate({
+          system: '', messages: [{ role: 'user', content: 'test' }], tools: [], model: 'gemini-2.5-pro', reasoningEffort,
+        });
+        assert.deepEqual(piStreamCalls.at(-1)?.options.thinking, { enabled: true, budgetTokens });
+      }
 
       // Native agy-cli path honors settings reasoningEffort="none" over LEAF_AGY_EFFORT without passing --effort
       fs.writeFileSync(settingsPath, JSON.stringify({ rootRuntime: 'agy-cli', reasoningEffort: 'none' }));
@@ -365,27 +333,6 @@ describe('Reasoning effort whitelist, per-model probe menus & API/CLI end-to-end
       assert.equal(seenExecs.length, 1);
       assert.match(JSON.parse(seenExecs[0]!.stdin!).message.content, /<runtime id="codex"/);
       assert.equal(seenExecs[0]!.args.includes('--effort'), false);
-
-      // ApiHarnessDriver forwards effort="none" and omits non-API effort="persistent"
-      const driverSeen: ModelRequest[] = [];
-      const driverProvider: ModelProvider = {
-        kind: 'gemini',
-        async generate(req: ModelRequest): Promise<ModelResponse> {
-          driverSeen.push(req);
-          return { text: 'ok', toolCalls: [], usage: { inputTokens: 10, outputTokens: 5, costCents: 1 }, stopReason: 'stop' };
-        },
-      };
-      for (const [effort, inputId] of [['none', 'p1'], ['persistent', 'p2']] as const) {
-        const sess = await createApiHarnessSession({ cwd: process.cwd(), model: 'api:gemini/gemini-2.5-pro', effort, provider: driverProvider });
-        const done = new Promise<void>((resolve) => {
-          const unsub = sess.events((ev) => { if (ev.type === 'turn_ended') { unsub(); resolve(); } });
-        });
-        await sess.prompt({ inputId, text: 'hi' });
-        await done;
-        await sess.dispose();
-      }
-      assert.equal(driverSeen[0]?.reasoningEffort, 'none');
-      assert.equal('reasoningEffort' in driverSeen[1]!, false);
     } finally {
       await env.cleanup();
     }

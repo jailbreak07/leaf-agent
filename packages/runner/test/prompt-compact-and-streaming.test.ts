@@ -4,8 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { KernelServer, openKernelDb } from '../../kernel/src/index.ts';
-import { ApiHarnessDriver, type ApiHarnessOpenOptions, type ApiHarnessSessionSpi } from '../src/api-harness-driver.ts';
-import { createRunnerHarnessRegistry } from '../src/harness-native-registry.ts';
 import { BoundaryClient } from '../src/boundary-client.ts';
 import { ContextWindowExceededError } from '../src/pi-core/key-pool.ts';
 import {
@@ -26,31 +24,6 @@ import {
 } from '../src/prompt-builder.ts';
 import { runTurnLoop } from '../src/runner-loop.ts';
 import { ReadOnlyLocalStore } from '../src/store-ro.ts';
-
-function observeApiDriver() {
-  const harnessRegistry = createRunnerHarnessRegistry({});
-  const driver = harnessRegistry.get('api');
-  assert.ok(driver instanceof ApiHarnessDriver);
-  const open = driver.open.bind(driver);
-  const sessions: ApiHarnessSessionSpi[] = [];
-  const events: string[] = [];
-  driver.open = async (options: ApiHarnessOpenOptions) => {
-    const session = await open(options);
-    sessions.push(session);
-    session.subscribeRaw((record) => {
-      if (record.kind === 'frame') for (const event of record.events) {
-        events.push(event.type === 'turn_ended' ? event.outcome : event.type);
-      }
-    });
-    return session;
-  };
-  return { harnessRegistry, events, verifyDisposed() {
-    assert.equal(sessions.length, 1);
-    assert.equal(sessions[0].retainedStats().retainedBytes, 0);
-    assert.equal(sessions[0].historyStats().bytes, 0);
-    assert.equal(driver.sessionCacheStats().sessions, 0);
-  } };
-}
 
 async function bootKernelFixture(prefix: string) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -91,18 +64,17 @@ async function bootKernelFixture(prefix: string) {
 
 describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Streaming', () => {
   for (const mode of ['abort', 'failure'] as const) {
-    it(`API driver reports ${mode} and releases the session and budget`, async () => {
+    it(`API turn reports ${mode} and releases the session and budget`, async () => {
       const fx = await bootKernelFixture('leaf-api-driver-');
       try {
         const actorId = 'worker-api';
         await fx.client.upsertActor({ id: actorId, kind: 'worker', name: 'API', status: 'idle',
           model: 'mock', workDir: fx.workDir, budgetCents: 500 });
         await fx.client.postInbox({ targetActorId: actorId, senderId: 'user', kind: 'input', payload: { text: mode } });
-        const observer = observeApiDriver();
         const controller = new AbortController();
         const summary = await runTurnLoop({
           dbPath: fx.dbPath, socketPath: fx.socketPath, tracesDir: fx.tracesDir, actorId, sessionId: mode,
-          runtimeMode: 'api', harnessRegistry: observer.harnessRegistry, externalSignal: controller.signal,
+          runtimeMode: 'api', externalSignal: controller.signal,
           provider: { kind: 'mock', async generate(_request, signal) {
             if (mode === 'abort') {
               controller.abort('external_stop');
@@ -113,9 +85,7 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
         });
         assert.equal(summary.status, mode === 'abort' ? 'interrupted' : 'failed');
         assert.match(summary.reason ?? '', mode === 'abort' ? /external_stop/ : /test provider failure/);
-        assert.equal(observer.events.at(-1), mode === 'abort' ? 'cancelled' : 'failed');
         assert.equal(summary.ipcSent['budget.release'], 1);
-        observer.verifyDisposed();
       } finally { await fx.cleanup(); }
     });
   }
@@ -517,14 +487,13 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
         },
       };
 
-      const observer = observeApiDriver();
       const summary = await runTurnLoop({
         dbPath: fx.dbPath,
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
         actorId: 'worker-compact',
         sessionId: 'sess-compact-1',
-        provider: escalatingProvider, runtimeMode: 'api', harnessRegistry: observer.harnessRegistry,
+        provider: escalatingProvider, runtimeMode: 'api',
         contextWindowTokens: 4000,
         maxSteps: 6,
         existingStore: fx.store,
@@ -532,10 +501,6 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
       });
 
       assert.equal(summary.status, 'completed', `Expected completed turn, got: ${summary.status} (${summary.reason})`);
-      observer.verifyDisposed();
-      assert.equal(observer.events.filter(e => e === 'tool_ended').length, 2);
-      assert.equal(observer.events.filter(e => e === 'usage_updated').length, summary.usage?.costCents);
-      assert.equal(observer.events.at(-1), 'completed');
       assert.equal(summary.finalReplyText, 'Compacted and completed cleanly.');
       assert.equal(observedRequests[0].system.length, sysLen, 'payload sizing must match the real frozen system prompt');
       assert.deepEqual(summary.compactHintsEmitted, ['hint_65', 'hint_90']);

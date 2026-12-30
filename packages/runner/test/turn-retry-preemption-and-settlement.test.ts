@@ -786,11 +786,12 @@ describe('Turn retry & disconnect recovery regression tests', () => {
       assert.equal(t1Reqs[0]!.system, t1Reqs[1]!.system, 'frozen system prompt must stay 100% byte-immutable across recovery steps');
       assert.ok(!t1Reqs[0]!.system.includes('<interrupted-turn-recovery>'), 'step 1 must NEVER mutate frozen.system with recovery banner');
       assert.ok(!t1Reqs[1]!.system.includes('<interrupted-turn-recovery>'), 'step 2 must keep clean frozen system prompt');
-      assert.equal(t1Reqs[0]!.messages.length, 2, 'step 1 appends recovery banner as a trailing transient user message');
+      assert.equal(t1Reqs[0]!.messages.length, 2, 'step 1 appends recovery banner as a trailing user message');
       assert.ok(!t1Reqs[0]!.messages[0]!.content.includes('<interrupted-turn-recovery>'), 'messages[0] must remain clean for prefix cache');
       assert.equal(t1Reqs[0]!.messages[1]!.role, 'user');
-      assert.match(t1Reqs[0]!.messages[1]!.content, /<interrupted-turn-recovery>/, 'step 1 trailing transient user message must carry recovery banner');
-      assert.ok(!t1Reqs[1]!.messages.some((m) => m.content.includes('<interrupted-turn-recovery>')), 'step 2 must not retain transient recovery banner in shared history');
+      assert.match(t1Reqs[0]!.messages[1]!.content, /<interrupted-turn-recovery>/, 'step 1 trailing user message must carry recovery banner');
+      assert.deepEqual(t1Reqs[1]!.messages.slice(0, 2), t1Reqs[0]!.messages);
+      assert.equal(t1Reqs[1]!.messages.filter(m => m.content.includes('<interrupted-turn-recovery>')).length, 1);
 
       // BoundaryStale retry branch must abort without draining/escalating if actor became held right before commit
       await admin.upsertActor({

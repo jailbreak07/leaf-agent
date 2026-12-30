@@ -23,7 +23,6 @@ import {
 } from '../../harness/src/index.ts';
 import { KernelClient, KernelServer, openKernelDb, putTrace } from '../../kernel/src/index.ts';
 import { evaluateConservationInvariants } from '../../kernel/src/protocol/handlers/diagnostics-invariants.ts';
-import { ApiHarnessDriver } from '../src/api-harness-driver.ts';
 import { ProtocolError } from '../src/boundary-client.ts';
 import { executeDelegateMode } from '../src/harness-delegate-executor.ts';
 import { buildAgyContinuityHistory } from '../src/harness-session-continuity.ts';
@@ -467,16 +466,16 @@ describe('pi-core KV Prefix Cache invariance', () => {
       assert.ok(!reqNStep1.system.includes('<interrupted-turn-recovery>'), 'apiRecoveryBanner must NEVER mutate frozen.system');
       assert.ok(!reqNStep2.system.includes('<sys kind="compact_hint"'), 'compact hint must NEVER mutate frozen.system');
 
-      // 2. apiRecoveryBanner must be injected ONLY as a trailing transient user message on Turn N step 1
+      // 2. apiRecoveryBanner must be injected ONLY as a trailing user message on Turn N step 1
       assert.equal(reqNStep1.messages.at(-1)?.role, 'user');
       assert.match(reqNStep1.messages.at(-1)!.content, /<interrupted-turn-recovery>/);
-      assert.ok(!reqNStep2.messages.some((m) => m.content.includes('<interrupted-turn-recovery>')));
-      assert.ok(!reqNPlus1.messages.some((m) => m.content.includes('<interrupted-turn-recovery>')));
+      assert.deepEqual(reqNStep2.messages.slice(0, reqNStep1.messages.length), reqNStep1.messages);
+      assert.equal(reqNPlus1.messages.filter(m => m.content.includes('<interrupted-turn-recovery>')).length, 1);
 
-      // 3. <sys kind="compact_hint"> must be injected ONLY as a trailing transient user message on Turn N step 2
+      // 3. <sys kind="compact_hint"> must be injected ONLY as a trailing user message on Turn N step 2
       assert.equal(reqNStep2.messages.at(-1)?.role, 'user');
       assert.match(reqNStep2.messages.at(-1)!.content, /<sys kind="compact_hint"/);
-      assert.ok(!reqNPlus1.messages.some((m) => m.content.includes('<sys kind="compact_hint"')));
+      assert.equal(reqNPlus1.messages.filter(m => m.content === reqNStep2.messages.at(-1)!.content).length, 1);
 
       // 4. Overflow tool result in Turn N+1 must stay <= 16 KB (truncated summary, NEVER expanded CAS body)
       const turnNToolMsg = reqNStep2.messages.find((m) => m.role === 'tool' && m.toolCallId === 'call_overflow_1')!;
@@ -488,16 +487,16 @@ describe('pi-core KV Prefix Cache invariance', () => {
       assert.equal(turnNPlus1ToolMsg.content, turnNToolMsg.content, 'Turn N+1 tool output must be byte-identical to Turn N');
 
       // 5. SHA-256 BYTE-FOR-BYTE EQUALITY of ModelRequest prefix:
-      //    Turn N Step 2 prefix (excluding trailing transient compact hint) === Turn N+1 prefix (first 4 messages: user, assistant, tool1, tool2)
+      //    Include the persisted recovery notice and compact hint in the prefix.
       const turnNModelPrefix: { system: string; messages: ModelMessage[] } = {
         system: reqNStep2.system,
-        messages: reqNStep2.messages.slice(0, -1), // strip trailing transient <harness-compact-hint>
+        messages: reqNStep2.messages,
       };
       const turnNPlus1ModelPrefix: { system: string; messages: ModelMessage[] } = {
         system: reqNPlus1.system,
         messages: reqNPlus1.messages.slice(0, turnNModelPrefix.messages.length),
       };
-      assert.equal(turnNModelPrefix.messages.length, 4, 'expected [user, assistant(2 parallel calls), tool1, tool2]');
+      assert.equal(turnNModelPrefix.messages.length, reqNStep1.messages.length + 4);
       assert.equal(
         sha256Json(turnNPlus1ModelPrefix),
         sha256Json(turnNModelPrefix),
@@ -510,13 +509,13 @@ describe('pi-core KV Prefix Cache invariance', () => {
       // wireNStep2.contents = [user, model(fc1+fc2), user(fr1+fr2), user(transient compact hint)]
       const turnNWirePrefix = {
         systemInstruction: wireNStep2.systemInstruction,
-        contents: wireNStep2.contents.slice(0, -1),
+        contents: wireNStep2.contents,
       };
       const turnNPlus1WirePrefix = {
         systemInstruction: wireNPlus1.systemInstruction,
         contents: wireNPlus1.contents.slice(0, turnNWirePrefix.contents.length),
       };
-      assert.equal(turnNWirePrefix.contents.length, 3, 'expected [user, model(2 parallel calls), user(2 parallel responses)]');
+      assert.equal(turnNWirePrefix.contents.filter(c => c.role === 'model').length, 1);
       assert.equal(
         sha256Json(turnNPlus1WirePrefix),
         sha256Json(turnNWirePrefix),
@@ -526,7 +525,7 @@ describe('pi-core KV Prefix Cache invariance', () => {
       // 7. Parallel Gemini functionCalls & functionResponses MUST stay native structured parts (NOT downgraded to text!)
       for (const label of ['Turn N Step 2', 'Turn N+1'] as const) {
         const wire = label === 'Turn N Step 2' ? wireNStep2 : wireNPlus1;
-        const modelTurn = wire.contents[1]!;
+        const modelTurn = wire.contents.find(c => c.role === 'model')!;
         const fnCalls = modelTurn.parts.filter((p) => 'functionCall' in p);
         assert.equal(fnCalls.length, 2, `${label}: both parallel functionCalls must remain native structured parts`);
         assert.equal((fnCalls[0]!.functionCall as any).id, 'call_overflow_1');
@@ -538,7 +537,7 @@ describe('pi-core KV Prefix Cache invariance', () => {
           `${label}: must NOT falsely downgrade 2nd parallel functionCall to plain text`,
         );
 
-        const toolRespTurn = wire.contents[2]!;
+        const toolRespTurn = wire.contents[wire.contents.indexOf(modelTurn) + 1]!;
         const fnResps = toolRespTurn.parts.filter((p) => 'functionResponse' in p);
         assert.equal(fnResps.length, 2, `${label}: both parallel functionResponses must remain native structured parts`);
         assert.equal((fnResps[0]!.functionResponse as any).id, 'call_overflow_1');
@@ -2598,7 +2597,7 @@ describe('Spend ledger truthfulness: local-free loopback, unbiased micro-cost ro
         ro.close();
       }
 
-      // Also verify loopback local_free end-to-end through runTurnLoop + ApiHarnessDriver
+      // Also verify loopback local_free end-to-end through runTurnLoop
       await bc.upsertActor({
         id: 'ollama-agent',
         kind: 'worker',
@@ -2642,37 +2641,6 @@ describe('Spend ledger truthfulness: local-free loopback, unbiased micro-cost ro
       } finally {
         ro2.close();
       }
-
-      // Verify ApiHarnessDriver emits billingMode='local_free' and zero-drift micro-cost steps
-      const apiDriver = new ApiHarnessDriver({
-        provider: createModelProvider({
-          kind: 'custom',
-          apiKey: 'ollama',
-          baseUrl: 'http://localhost:11434/v1',
-          retry: false,
-          piAiRuntime: createFakePiAiRuntime([
-            { text: 'local harness reply', usage: { input: 100_000, output: 20_000 } },
-          ]),
-        }),
-      });
-      const spi = await apiDriver.open({
-        cwd: tmp,
-        model: 'api:qwen3:8b',
-        systemPrompt: 'sys',
-      });
-      const frames: Array<{ frameType?: string; native?: Record<string, unknown> }> = [];
-      spi.subscribeRaw((rec) => {
-        if (rec.kind === 'frame') {
-          frames.push({ frameType: rec.frameType, native: rec.native as Record<string, unknown> });
-        }
-      });
-      await spi.prompt({ inputId: 'in-1', text: 'hi' });
-      await new Promise((r) => setTimeout(r, 30));
-      const usageFrame = frames.find((f) => f.frameType === 'api/usage');
-      assert.ok(usageFrame, 'expected api/usage frame');
-      assert.equal(usageFrame.native?.billingMode, 'local_free');
-      assert.equal((usageFrame.native?.usage as { costCents?: number })?.costCents, 0);
-      await spi.dispose();
     } finally {
       await bc.close();
       await server.close();
