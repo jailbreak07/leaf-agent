@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { isSensitiveFilePath } from './security-policy.ts';
+import { isSensitiveFilePath } from './security-policy/sensitive-paths.ts';
 import { SCREEN_IMAGE_SUFFIX, sniffImageMagicMime } from './model-image.ts';
 
 const SAFE_ATTACHMENT_BASENAME_RE = /^[\p{L}\p{N}\p{M}\p{So}._ ()-]{1,200}$/u;

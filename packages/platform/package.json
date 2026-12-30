@@ -146,6 +146,18 @@
       "@leaf/source": "./src/security-policy.ts",
       "default": "./dist/security-policy.js"
     },
+    "./security-policy/sensitive-path-rules": {
+      "@leaf/source": "./src/security-policy/sensitive-path-rules.ts",
+      "default": "./dist/security-policy/sensitive-path-rules.js"
+    },
+    "./security-policy/sensitive-paths": {
+      "@leaf/source": "./src/security-policy/sensitive-paths.ts",
+      "default": "./dist/security-policy/sensitive-paths.js"
+    },
+    "./security-policy/upload-reader": {
+      "@leaf/source": "./src/security-policy/upload-reader.ts",
+      "default": "./dist/security-policy/upload-reader.js"
+    },
     "./ssrf": {
       "@leaf/source": "./src/ssrf.ts",
       "default": "./dist/ssrf.js"

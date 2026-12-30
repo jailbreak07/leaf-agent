@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolveRealPathWithMissingLeaf } from "./realpath.ts";
-import { globPatternToRegex } from "./security-policy.ts";
+import { globPatternToRegex } from './security-policy/sensitive-path-rules.ts';
 
 const MAX_BRACE_EXPANSIONS = 128;
 

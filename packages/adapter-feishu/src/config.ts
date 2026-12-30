@@ -3,7 +3,7 @@ import {
   resolveDefaultLocalDataDir,
   splitConfiguredPathList,
 } from '../../platform/src/paths.ts';
-import { isForbiddenUploadRootPath } from '../../platform/src/security-policy.ts';
+import { isForbiddenUploadRootPath } from '@leaf/platform/security-policy/sensitive-path-rules';
 import {
   DEFAULT_ACK_REACTION_EMOJI,
   DEFAULT_ACTIVE_INBOUND_POLL_MS,

@@ -9,11 +9,8 @@ import {
   normalizeUploadImage,
   renderScreenImage,
 } from '../../platform/src/screen-image.ts';
-import {
-  UploadSecurityError,
-  isSensitiveFilePath,
-  validateSafeUploadPath,
-} from '../../platform/src/security-policy.ts';
+import { UploadSecurityError, validateSafeUploadPath } from '@leaf/platform/security-policy/upload-reader';
+import { isSensitiveFilePath } from '@leaf/platform/security-policy/sensitive-paths';
 import { isPortableAttachmentName } from '../../platform/src/upload-paths.ts';
 import {
   FeishuApiError,

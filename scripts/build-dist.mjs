@@ -1605,7 +1605,11 @@ export function verifySourceDistFreshness(releaseDir, options = {}) {
     }
   }
 
-  const expectedEntryPoints = discoverDistEntryPoints(root, srcPackages);
+  const expectedEntryPoints = Object.fromEntries(
+    Object.entries(discoverDistEntryPoints(root, srcPackages)).filter(
+      ([outKey]) => !outKey.startsWith('platform/dist/security-policy/'),
+    ),
+  );
   const expectedEntryRelMap = {};
   for (const [k, absSrc] of Object.entries(expectedEntryPoints)) {
     expectedEntryRelMap[k] = toPosixRel(root, absSrc);
@@ -2011,6 +2015,13 @@ export async function runBuildDist(options = {}) {
   }
 
   const entryPoints = discoverDistEntryPoints(repoRoot, srcPkgList);
+  // Keep narrow security-policy subpath exports as standalone bundles. Including
+  // them in the shared split build adds their private helper graph to unrelated
+  // entrypoints, which defeats the purpose of the narrow exports.
+  const standalonePolicyEntryPoints = Object.fromEntries(
+    Object.entries(entryPoints).filter(([outKey]) => outKey.startsWith('platform/dist/security-policy/')),
+  );
+  for (const outKey of Object.keys(standalonePolicyEntryPoints)) delete entryPoints[outKey];
   const entryRelMap = {};
   for (const [k, absSrc] of Object.entries(entryPoints)) {
     entryRelMap[k] = toPosixRel(repoRoot, absSrc);
@@ -2212,6 +2223,29 @@ export async function runBuildDist(options = {}) {
         metafile: true,
         plugins: [createWorkspaceSourcePlugin(repoRoot, entrySourceToDistRel)],
       });
+      if (Object.keys(standalonePolicyEntryPoints).length > 0) {
+        const narrowResult = await esbuild.build({
+          absWorkingDir: repoRoot,
+          entryPoints: standalonePolicyEntryPoints,
+          outdir: packagesDir,
+          bundle: true,
+          splitting: false,
+          format: 'esm',
+          platform: 'node',
+          target: 'node24',
+          treeShaking: true,
+          minify: true,
+          preserveSymlinks: true,
+          conditions: ['@leaf/source'],
+          external: externals,
+          metafile: true,
+          plugins: [createWorkspaceSourcePlugin(repoRoot, entrySourceToDistRel)],
+        });
+        result.metafile = {
+          ...result.metafile,
+          outputs: { ...result.metafile?.outputs, ...narrowResult.metafile?.outputs },
+        };
+      }
     } finally {
       await esbuild.stop();
     }

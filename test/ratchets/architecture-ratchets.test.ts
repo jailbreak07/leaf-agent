@@ -3310,7 +3310,13 @@ export const blockOnly = 2;
       );
     }
 
-    const ALLOWED_PLATFORM_TARGETS = new Set([policyFile, platformIndex]);
+    const ALLOWED_PLATFORM_TARGETS = new Set([
+      policyFile,
+      platformIndex,
+      path.resolve(PACKAGES_DIR, 'platform', 'src', 'security-policy', 'sensitive-path-rules.ts'),
+      path.resolve(PACKAGES_DIR, 'platform', 'src', 'security-policy', 'sensitive-paths.ts'),
+      path.resolve(PACKAGES_DIR, 'platform', 'src', 'security-policy', 'upload-reader.ts'),
+    ]);
     const CONVERGED_ENFORCEMENT_SITES = [
       'packages/adapter-feishu/src/api-media.ts',
       'packages/adapter-feishu/src/config.ts',
@@ -3341,7 +3347,17 @@ export const blockOnly = 2;
       let importsPolicySymbol = false;
       for (const m of stripped.matchAll(namedRuntimeImportRe)) {
         const spec = m[2]!;
-        const resolved = resolveRelativeModule(abs, spec);
+        const resolved = resolveRelativeModule(abs, spec) ?? (
+          spec.startsWith('@leaf/platform/security-policy/')
+            ? path.resolve(
+                PACKAGES_DIR,
+                'platform',
+                'src',
+                'security-policy',
+                `${spec.slice('@leaf/platform/security-policy/'.length)}.ts`,
+              )
+            : null
+        );
         if (!resolved || !ALLOWED_PLATFORM_TARGETS.has(resolved)) continue;
         for (const rawItem of m[1]!.split(',')) {
           const item = rawItem.trim();

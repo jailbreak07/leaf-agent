@@ -3,7 +3,8 @@ import path from 'node:path';
 import type { ImAttachment } from '../../../gateway/src/index.ts';
 import { isRelativeDeliverablePath, resolveRelativeDeliverablePath } from '../../../platform/src/deliverables-paths.ts';
 import { sniffImageMagicMime } from '../../../platform/src/model-image.ts';
-import { isForbiddenUploadRootPath, validateSafeUploadPath } from '../../../platform/src/security-policy.ts';
+import { isForbiddenUploadRootPath } from '@leaf/platform/security-policy/sensitive-path-rules';
+import { validateSafeUploadPath } from '@leaf/platform/security-policy/upload-reader';
 import { parseAttachmentDownloadUrl } from '../../../platform/src/upload-paths.ts';
 import { findBalancedBracketCloses, findFencedCodeLines, findInlineCodeSpans, normalizeLineEndings } from '../../../platform/src/markdown-spans.ts';
 

@@ -2,13 +2,15 @@
 
 import { escapeXmlAttr } from '../../../platform/src/inbox-payload.ts';
 import { safeParseJson } from '../../../store/src/json.ts';
-import { asObj } from '../runner-primitives.ts';
 import type { MemoryUpdate } from '../api-memory.ts';
 import { restoreApiWorld } from '../api-world.ts';
 import { readAssistantReplay } from './assistant-replay.ts';
 import type { ToolCallSpec } from './calls.ts';
 import { isPinBaseline } from './freeze.ts';
 import type { ModelMessage } from './provider.ts';
+
+const asObj = (v: unknown): Record<string, unknown> | null =>
+  v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null;
 
 // Replaying persisted updates must not load the store used to build new snapshots.
 function readApiMemory(value: unknown, boundary: string): MemoryUpdate | undefined {

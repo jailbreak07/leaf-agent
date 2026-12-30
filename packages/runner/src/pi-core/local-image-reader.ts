@@ -11,7 +11,7 @@ import {
   type SniffedImageMimeType,
 } from '../../../platform/src/model-image.ts';
 import { resolveDefaultLocalDataDir } from '../../../platform/src/paths.ts';
-import { isSensitiveFilePath } from '../../../platform/src/security-policy.ts';
+import { isSensitiveFilePath } from '../../../platform/src/security-policy/sensitive-paths.ts';
 import { isContainedRelativePath } from '../../../platform/src/write-scope.ts';
 
 export const MAX_LOCAL_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MiB
