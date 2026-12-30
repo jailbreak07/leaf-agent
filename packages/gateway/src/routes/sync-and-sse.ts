@@ -2702,11 +2702,12 @@ export async function handleSyncAndSse(r: RouteRequest): Promise<boolean> {
       return true;
     }
     const rtSig = getRuntimeStateFileSignature({ dataDir: resolveDataDirFromSqliteDb(ctx.store.db) });
+    const hasPendingDelta = since > 0 && ctx.store.getLatestSyncSeq() > since;
     const syncCacheKey = `sync|${dbEpoch}|${since}|${limit}`;
     const projection = prepareSyncResponseProjection(
       ctx.store,
       syncCacheKey,
-      `${rtSig}|dbEpoch:${dbEpoch}`,
+      `${rtSig}|dbEpoch:${dbEpoch}|d:${hasPendingDelta ? 1 : 0}`,
       workBasis => {
         const value = buildCompatSyncResponse(ctx.store, since, limit, {
           workPathAliases: ctx.config.workPathAliases,

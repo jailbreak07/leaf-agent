@@ -620,6 +620,52 @@ CREATE INDEX IF NOT EXISTS idx_issues_owner_exposed ON issues(owner_exposed_at D
   WHERE owner_exposed_at IS NOT NULL;
 `;
 
+// The partial running-attempt index is also the live delegate set. Sampling
+// its size never needs to scan the retained history or idle actors.
+export const RUNNING_DELEGATES_SQL = `
+  FROM turn_attempts t INDEXED BY idx_one_running_attempt_per_actor
+  CROSS JOIN actors w ON w.id = t.actor_id
+  WHERE t.status = 'running' AND w.kind = 'worker' AND w.parent_id =`;
+
+const SOON_BATCHES_DDL = /* sql */ `
+CREATE TABLE IF NOT EXISTS soon_batches (
+  actor_id TEXT PRIMARY KEY REFERENCES actors(id) ON DELETE CASCADE,
+  epoch TEXT NOT NULL,
+  head_seq INTEGER NOT NULL,
+  first_at INTEGER NOT NULL,
+  due_at INTEGER NOT NULL,
+  threshold INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS soon_load (
+  actor_id TEXT PRIMARY KEY REFERENCES actors(id) ON DELETE CASCADE,
+  durations TEXT NOT NULL DEFAULT '[]',
+  concurrency TEXT NOT NULL DEFAULT '[]'
+) STRICT;
+
+-- One guarded transition per (actor_id, attempt_id), including recovery,
+-- cancellation and supersession. The release following a final boundary
+-- cannot sample it twice. Keep both arrays bounded independently.
+CREATE TRIGGER IF NOT EXISTS sample_soon_load
+AFTER UPDATE OF status ON turn_attempts
+WHEN OLD.status = 'running' AND NEW.status != 'running'
+BEGIN
+  INSERT INTO soon_load(actor_id, durations, concurrency)
+  SELECT parent.id,
+    CASE WHEN NEW.status = 'completed' AND NEW.settled_at >= NEW.started_at
+      THEN json_array(NEW.settled_at - NEW.started_at) ELSE '[]' END,
+    (SELECT CASE WHEN count(*) = 0 THEN '[]' ELSE json_array(count(*) + 1) END
+      ${RUNNING_DELEGATES_SQL} parent.id)
+  FROM actors child JOIN actors parent ON parent.id = child.parent_id
+  WHERE child.id = NEW.actor_id AND child.kind = 'worker'
+  ON CONFLICT(actor_id) DO UPDATE SET
+    durations = CASE WHEN excluded.durations = '[]' THEN durations ELSE
+      json_remove(json_insert(durations, '$[#]', json_extract(excluded.durations, '$[0]')), '$[#-33]') END,
+    concurrency = CASE WHEN excluded.concurrency = '[]' THEN '[]' ELSE
+      json_remove(json_insert(concurrency, '$[#]', json_extract(excluded.concurrency, '$[0]')), '$[#-33]') END;
+END;
+`;
+
 const CANONICAL_WORKSPACE_BUDGET_DDL = /* sql */ `
 ${WORKSPACE_BUDGET_RESERVATIONS_DDL}
 CREATE TRIGGER IF NOT EXISTS release_turn_workspace_budget
@@ -1175,6 +1221,7 @@ ${RELEASE_TURN_OUTCOMES_DDL}
 ${TURN_ATTEMPTS_DDL}
 ${CANONICAL_ADDITIVE_INDEXES_DDL}
 ${CANONICAL_WORKSPACE_BUDGET_DDL}
+${SOON_BATCHES_DDL}
 `;
 
 // Only applied to our static DDL. Keep quoted values (including JSON paths)

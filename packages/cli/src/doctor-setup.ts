@@ -198,6 +198,7 @@ export interface LeafDoctorReport {
 export interface RunLeafDoctorOptions {
   readonly dataDir?: string;
   readonly homeDir?: string;
+  readonly cwd?: string;
   readonly gatewayUrl?: string;
   readonly skipLocalModels?: boolean;
   readonly timeoutMs?: number;
@@ -206,6 +207,7 @@ export interface RunLeafDoctorOptions {
   readonly nodeVersion?: string;
   readonly fetchFn?: FetchLike;
   readonly now?: () => number;
+  readonly readDeviceId?: (targetPath: string) => number | null;
 }
 
 export interface RunLeafSetupOptions extends RunLeafDoctorOptions {
@@ -246,11 +248,13 @@ export interface DoctorSetupCliIoOptions {
   readonly stdout?: (chunk: string) => void;
   readonly stderr?: (chunk: string) => void;
   readonly readStdin?: () => Promise<string>;
+  readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
   readonly nodeVersion?: string;
   readonly fetchFn?: FetchLike;
   readonly now?: () => number;
+  readonly readDeviceId?: (targetPath: string) => number | null;
 }
 
 const execFileAsync = promisify(execFile);
@@ -472,6 +476,113 @@ function isWorkspaceDirectory(dir: string): boolean {
   } catch {
     return false;
   }
+}
+
+function isValidDotGitEntry(dotGitPath: string): boolean {
+  try {
+    const st = fs.statSync(dotGitPath);
+    if (st.isDirectory()) {
+      return fs.statSync(path.join(dotGitPath, 'HEAD')).isFile();
+    }
+    if (st.isFile() && st.size > 0 && st.size <= 4096) {
+      const head = fs.readFileSync(dotGitPath, 'utf8').trim();
+      return /^gitdir:\s+\S+/i.test(head);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function findEnclosingGitRepoRoot(startDir: string): string | null {
+  let cur = path.resolve(startDir);
+  for (let depth = 0; depth < 64; depth += 1) {
+    if (isValidDotGitEntry(path.join(cur, '.git'))) {
+      return safeRealpath(cur);
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
+function readFilesystemDeviceId(targetPath: string): number | null {
+  let cur = path.resolve(targetPath);
+  for (let depth = 0; depth < 64; depth += 1) {
+    try {
+      const st = fs.statSync(cur);
+      return typeof st.dev === 'number' && Number.isFinite(st.dev) ? st.dev : null;
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        return null;
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) return null;
+      cur = parent;
+    }
+  }
+  return null;
+}
+
+function resolveDoctorWorktreeBaseDir(opts: {
+  dataDir: string;
+  homeDir: string;
+  env: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform;
+}): string {
+  const fromEnv = nonEmpty(readEnvVar(opts.env, 'LEAF_WORKTREE_BASE_DIR', opts.platform));
+  if (fromEnv) {
+    const expanded = expandLeadingTilde(fromEnv, opts.homeDir, opts.platform);
+    return resolveConfiguredPath(expanded, opts.platform);
+  }
+  return path.join(opts.dataDir, 'worktrees');
+}
+
+function checkWorktreeVolumeCow(opts: {
+  cwd: string;
+  configuredWorkspaceDir: string | null;
+  dataDir: string;
+  homeDir: string;
+  env: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform;
+  readDeviceId?: (targetPath: string) => number | null;
+}): LeafDoctorCheck | undefined {
+  const gitRoot = isWorkspaceDirectory(opts.cwd) ? findEnclosingGitRepoRoot(opts.cwd) : null;
+  const sourceDir =
+    gitRoot ??
+    (opts.configuredWorkspaceDir && isWorkspaceDirectory(opts.configuredWorkspaceDir)
+      ? safeRealpath(opts.configuredWorkspaceDir)
+      : null);
+  if (!sourceDir) return undefined;
+
+  const worktreeBaseDir = resolveDoctorWorktreeBaseDir({
+    dataDir: opts.dataDir,
+    homeDir: opts.homeDir,
+    env: opts.env,
+    platform: opts.platform,
+  });
+  const readDev = opts.readDeviceId ?? readFilesystemDeviceId;
+  const srcDev = readDev(sourceDir);
+  const dstDev = readDev(worktreeBaseDir);
+  if (srcDev === null || dstDev === null) return undefined;
+
+  if (srcDev !== dstDev) {
+    return {
+      id: 'worktree_cow',
+      label: 'Worktree Copy-on-Write',
+      status: 'warn',
+      detail: `Workspace (${sourceDir}) and worktree base (${worktreeBaseDir}) are on different filesystem volumes (EXDEV); instant APFS/Reflink Copy-on-Write is unavailable, so worktrees fall back to slower shallow/copy materialization and skip Rust target/ clones`,
+      fix: `Set LEAF_WORKTREE_BASE_DIR=<same-volume-path> to a dedicated directory on the same volume as ${sourceDir} (outside your repository, never .leaf-worktrees inside the repo) to enable instant APFS/Reflink Copy-on-Write worktrees`,
+    };
+  }
+
+  return {
+    id: 'worktree_cow',
+    label: 'Worktree Copy-on-Write',
+    status: 'ok',
+    detail: `Workspace (${sourceDir}) and worktree base (${worktreeBaseDir}) share the same filesystem volume`,
+  };
 }
 
 function readJsonObjectSafe(filePath: string): { exists: boolean; ok: boolean; data: Record<string, unknown>; error?: string } {
@@ -1756,6 +1867,19 @@ async function inspectReadiness(
       detail: `Missing or invalid workspace directory: ${configured.workspaceDir}`,
       fix: `Restore the workspace directory or update workspaceDir in ${settingsPath}.`,
     });
+  }
+
+  const worktreeCowCheck = checkWorktreeVolumeCow({
+    cwd: opts.cwd?.trim() ? path.resolve(opts.cwd.trim()) : process.cwd(),
+    configuredWorkspaceDir: configured.workspaceDir,
+    dataDir,
+    homeDir: effectiveHomeDir,
+    env,
+    platform,
+    readDeviceId: opts.readDeviceId,
+  });
+  if (worktreeCowCheck) {
+    checks.push(worktreeCowCheck);
   }
 
   // 6. Runtime readiness (verify configured rootRuntime when explicitly set; otherwise require any ready backend)
@@ -3865,6 +3989,7 @@ export async function runLeafDoctorCli(
     report = await runLeafDoctor({
       dataDir: typeof v['data-dir'] === 'string' ? v['data-dir'] : undefined,
       homeDir: typeof v.home === 'string' ? v.home : undefined,
+      cwd: io.cwd,
       gatewayUrl: parsedGw.value,
       skipLocalModels: Boolean(v['skip-local-models']),
       timeoutMs: parsedTimeout.value,
@@ -3873,6 +3998,7 @@ export async function runLeafDoctorCli(
       nodeVersion: io.nodeVersion,
       fetchFn: io.fetchFn,
       now: io.now,
+      readDeviceId: io.readDeviceId,
     });
   } catch (err: unknown) {
     stderr(`leaf doctor: ${redactSecrets(errorMessage(err))}\n`);

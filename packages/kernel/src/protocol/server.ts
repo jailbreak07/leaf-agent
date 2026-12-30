@@ -86,6 +86,8 @@ export interface KernelServerOptions {
   walTruncateThresholdFrames?: number;
   walIdleTicksForTruncate?: number;
   idleSweepIntervalMs?: number;
+  soonWakeupDelayMs?: number;
+  soonWakeupMs?: number;
   disableTimers?: boolean;
   casGcIntervalMs?: number;
   execdSockPath?: string | null;
@@ -248,6 +250,7 @@ export class KernelServer {
     this.scheduler = new TurnScheduler(db, this.ledger, {
       env: runtimeEnv,
       logStream,
+      soonWakeupMs: opts.soonWakeupMs,
       ...(opts.defaultTurnLeaseTtlMs !== undefined ? { defaultTurnLeaseTtlMs: opts.defaultTurnLeaseTtlMs } : {}),
       ...(opts.maxTurnLeaseTtlMs !== undefined ? { maxTurnLeaseTtlMs: opts.maxTurnLeaseTtlMs } : {}),
       ...(opts.remoteNoProgressLeaseCapMs !== undefined ? { remoteNoProgressLeaseCapMs: opts.remoteNoProgressLeaseCapMs } : {}),
@@ -346,6 +349,7 @@ export class KernelServer {
       },
       {
         idleSweepIntervalMs: opts.idleSweepIntervalMs,
+        soonWakeupDelayMs: opts.soonWakeupDelayMs,
         tracesDir: this.tracesDir,
         traceRetentionMs,
         execdSockPath: this.execdSockPath,
@@ -1107,6 +1111,7 @@ export class KernelServer {
       }
     }
     const t0 = performance.now();
+    this.timers.checkSoonAfterClockChange(t0);
     let skipLatency = false;
     try {
       if (

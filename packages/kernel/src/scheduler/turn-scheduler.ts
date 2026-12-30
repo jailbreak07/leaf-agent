@@ -1,4 +1,4 @@
-import { inboxDeliveryReadySql, soonInboxReadySql } from '../../../store/src/index.ts';
+import { DEFAULT_SOON_WAKEUP_MS, inboxDueSql, soonInboxReadySql } from '../../../store/src/index.ts';
 import { areEngineKeysEquivalent, type LeafRuntimePolicy } from '../../../platform/src/index.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -28,7 +28,6 @@ import {
   type ClaimedInputRoute,
 } from './turn-attempts.ts';
 
-const DEFAULT_SOON_WAKEUP_MS = 30 * 60 * 1000;
 const ZERO_STEP_RELEASE_WINDOW_MS = 1_000;
 const ZERO_STEP_RELEASE_BACKOFF_MS = [500, 2_000, 5_000] as const;
 export const DEFAULT_DRAINING_TTL_MS = 5 * 60 * 1000;
@@ -320,7 +319,7 @@ export class TurnScheduler {
   private resumeGeneration = 0;
   private readonly actorLastResumed = new Map<string, { gen: number; ts: number }>();
   private readonly maxActorLastResumed: number;
-  private soonWakeupMs: number;
+  private soonOverrideMs: number | undefined;
 
   private readonly activeTurns = new Map<string, ActiveTurn>();
   private readonly recoveringTurns = new Map<string, ActiveTurn>();
@@ -359,7 +358,7 @@ export class TurnScheduler {
     this.resolveModel = opts.resolveModel ?? ((m) => m || this.env.LEAF_DEFAULT_MODEL || null);
     this.customGetPolicy = opts.getPolicy;
     this.customGetSettings = opts.getSettings;
-    this.soonWakeupMs = opts.soonWakeupMs ?? parsePositiveIntEnv(env.LEAF_SOON_WAKEUP_MS, DEFAULT_SOON_WAKEUP_MS);
+    this.soonOverrideMs = opts.soonWakeupMs ?? (parsePositiveIntEnv(env.LEAF_SOON_WAKEUP_MS, 0) || undefined);
     this.remoteNoProgressLeaseCapMs =
       typeof opts.remoteNoProgressLeaseCapMs === 'number' &&
       Number.isFinite(opts.remoteNoProgressLeaseCapMs) &&
@@ -400,7 +399,7 @@ export class TurnScheduler {
     this.engineHealth = new EngineHealthStore(db);
     this.stmtHasPendingInbox = db.raw.prepare(
       `SELECT 1 AS ok FROM inbox
-       WHERE target_actor_id = ? AND drained_at IS NULL AND deliver_at <= ? AND ${inboxDeliveryReadySql()}
+       WHERE target_actor_id = ? AND drained_at IS NULL AND ${inboxDueSql()}
          AND read_urgency != 'next'
          AND ${soonInboxReadySql()}
        LIMIT 1`,
@@ -409,7 +408,7 @@ export class TurnScheduler {
       `SELECT DISTINCT a.id, a.kind FROM actors a JOIN inbox i ON i.target_actor_id = a.id
        WHERE a.status IN ('idle', 'running')
          AND i.drained_at IS NULL
-         AND i.deliver_at <= ? AND ${inboxDeliveryReadySql('i')}
+         AND ${inboxDueSql('i')}
          AND i.read_urgency != 'next'
          AND ${soonInboxReadySql('i')}`,
     );
@@ -419,8 +418,7 @@ export class TurnScheduler {
        INNER JOIN actors a ON a.id = i.target_actor_id
        WHERE i.target_actor_id = ?
          AND i.drained_at IS NULL
-         AND i.deliver_at <= ?
-         AND ${inboxDeliveryReadySql('i')}
+         AND ${inboxDueSql('i')}
          AND i.read_urgency != 'next'
          AND ${soonInboxReadySql('i')}
          AND i.sender_id != 'user'
@@ -446,7 +444,7 @@ export class TurnScheduler {
          )
        LIMIT 1`,
     );
-    this.stmtActorStatus = db.raw.prepare(`SELECT id, kind, status, model FROM actors WHERE id = ?`);
+    this.stmtActorStatus = db.raw.prepare(`SELECT id, kind, status, model, parent_id FROM actors WHERE id = ?`);
     this.stmtDbEpoch = db.raw.prepare(`SELECT val FROM kernel_meta WHERE key = 'db_epoch' LIMIT 1`);
     this.stmtRootActor = db.raw.prepare(
       `SELECT id FROM actors WHERE kind = 'root' AND status NOT IN ('exited', 'killed', 'closed') ORDER BY updated_at DESC LIMIT 1`,
@@ -757,8 +755,9 @@ export class TurnScheduler {
     return null;
   }
 
-  getSoonWakeupMs(): number { return this.soonWakeupMs; }
-  setSoonWakeupMs(ms: number): void { this.soonWakeupMs = Math.max(1, Math.floor(ms)); }
+  get adaptiveSoon(): boolean { return this.soonOverrideMs === undefined; }
+  getSoonWakeupMs(): number { return this.soonOverrideMs ?? DEFAULT_SOON_WAKEUP_MS; }
+  setSoonWakeupMs(ms: number): void { this.soonOverrideMs = Math.max(1, Math.floor(ms)); }
   isActorWakeupEligible(actorId: string, now: number = Date.now()): boolean { return this.checkActorSchedulable(actorId, now) === null; }
 
   /**
@@ -1164,7 +1163,7 @@ export class TurnScheduler {
 
   private wakePendingActorsAfterUndrain(now: number): void {
     try {
-      const rows = this.stmtPendingActorsForUndrain.all(now, now - this.soonWakeupMs) as Array<{ id: string }>;
+      const rows = this.stmtPendingActorsForUndrain.all(now, now - this.getSoonWakeupMs()) as Array<{ id: string }>;
       for (const row of rows) {
         this.notifyExternalWakeup(row.id, { reason: 'capacity_recovered', now });
       }
@@ -1177,7 +1176,7 @@ export class TurnScheduler {
   private wakePendingActorsAfterCapacityRelease(now: number, releasedActorId: string): void {
     try {
       if (this.readActorStatus(releasedActorId)?.kind === 'root') return;
-      const rows = this.stmtPendingActorsForUndrain.all(now, now - this.soonWakeupMs) as Array<{ id: string; kind: string }>;
+      const rows = this.stmtPendingActorsForUndrain.all(now, now - this.getSoonWakeupMs()) as Array<{ id: string; kind: string }>;
       for (const row of rows) {
         if (row.id === releasedActorId || row.kind === 'root') continue;
         this.notifyExternalWakeup(row.id, { reason: 'capacity_recovered', now });
@@ -1189,7 +1188,7 @@ export class TurnScheduler {
 
   private hasUpdateDrainHandoff(actorId: string, now: number): boolean {
     try {
-      const row = this.stmtUpdateDrainHandoff.get(actorId, now, now - this.soonWakeupMs) as { ok?: number } | undefined;
+      const row = this.stmtUpdateDrainHandoff.get(actorId, now, now - this.getSoonWakeupMs()) as { ok?: number } | undefined;
       return row?.ok === 1;
     } catch {
       // Minimal/legacy databases retain the conservative drain behavior.
@@ -1863,6 +1862,16 @@ export class TurnScheduler {
     this.scheduleNextLeaseExpiryTimer();
   }
 
+  // A final boundary can settle the attempt and set the actor idle
+  // before the runner releases its lease. Preserve the idle sweep guard.
+  hasActiveChildTurn(parent: string): boolean {
+    for (const id of this.activeTurns.keys()) {
+      const row = this.stmtActorStatus.get(id);
+      if (row?.kind === 'worker' && row.parent_id === parent) return true;
+    }
+    return false;
+  }
+
   getActiveTurn(actorId: string): ActiveTurn | undefined { return this.activeTurns.get(actorId); }
 
   /**
@@ -2142,18 +2151,18 @@ export class TurnScheduler {
         `SELECT DISTINCT a.id, a.kind, a.model FROM actors a JOIN inbox i ON i.target_actor_id = a.id
          WHERE a.kind != 'root' AND a.status IN ('idle', 'running')
            AND i.drained_at IS NULL
-           AND i.deliver_at <= ? AND ${inboxDeliveryReadySql('i')}
+           AND ${inboxDueSql('i')}
            AND i.read_urgency != 'next'
            AND ${soonInboxReadySql('i')}`,
       )
-      .all(now, now - this.soonWakeupMs) as Array<{ id: string; kind: string; model: string | null }>;
+      .all(now, now - this.getSoonWakeupMs()) as Array<{ id: string; kind: string; model: string | null }>;
     return rows
       .filter((r) => areEngineKeysEquivalent(this.resolveActorRowProviderKey(r), normalized))
       .map((r) => r.id);
   }
 
   hasPendingInbox(actorId: string, now: number = Date.now()): boolean {
-    const row = this.stmtHasPendingInbox.get(actorId, now, now - this.soonWakeupMs) as { ok: number } | undefined;
+    const row = this.stmtHasPendingInbox.get(actorId, now, now - this.getSoonWakeupMs()) as { ok: number } | undefined;
     return row !== undefined;
   }
 

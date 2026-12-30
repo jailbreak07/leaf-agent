@@ -426,4 +426,174 @@ describe("Issue chat scope and message revisions", () => {
 		expect(store.getThreadMessages("main")[0]?.text).toBe("original");
 		expect(textarea().value).toBe("newer");
 	});
+
+	it("renders live issue replies with deliverables and needs-decision signal across sync_batch, gap_seq recovery, reset resync, and visibility wake without duplicate bubbles", async () => {
+		const store = makeStore(), live = new LiveLaneStore(), cache = new ColdCache();
+		const sources: FakeEventSource[] = [];
+		const now = Date.now();
+		const baseIssue = { ...issue, updatedAt: now };
+		const userComment: WireMessage = {
+			id: "inbox:21", seq: 1_000_000_021, threadId: `issue:${issue.id}`, issueId: issue.id,
+			senderId: "user", senderName: "Owner", role: "user", text: "请给出结论", createdAt: now,
+			receipt: { replyId: "inbox:21", deliveredAt: now, readAt: now + 500 },
+		};
+		const batchReply: WireMessage = {
+			id: "inbox:22", seq: 1_000_000_022, threadId: `issue:${issue.id.toLowerCase()}`, issueId: issue.id.toLowerCase(),
+			senderId: "agent1", senderName: "Assistant", role: "assistant", signal: "needs_decision",
+			text: "主控已整理方案，请拍板：\n\n![[deliverables/I1/decision-report.html]]", createdAt: now + 1_000,
+		};
+		const gapReply: WireMessage = {
+			id: "inbox:23", seq: 1_000_000_023, threadId: `issue:${issue.id}`, issueId: issue.id,
+			senderId: "agent1", senderName: "Assistant", role: "assistant",
+			text: "gap_seq 补拉到的跟进回复", createdAt: now + 2_000,
+		};
+		const resetReply: WireMessage = {
+			id: "inbox:24", seq: 1_000_000_024, threadId: `issue:${issue.id}`, issueId: issue.id,
+			senderId: "agent1", senderName: "Assistant", role: "assistant", signal: "needs_decision",
+			text: "reset 重建后拉回的最新回复", createdAt: now + 3_000,
+		};
+		const wakeReply: WireMessage = {
+			id: "inbox:25", seq: 1_000_000_025, threadId: `issue:${issue.id}`, issueId: issue.id,
+			senderId: "agent1", senderName: "Assistant", role: "assistant", signal: "needs_decision",
+			text: "切回标签页唤醒补拉的新回复", createdAt: now + 4_000,
+		};
+		const upsertMsg = (seq: number, payload: WireMessage) => ({ seq, entityId: payload.id, entityType: "message" as const, op: "upsert" as const, payload });
+		const upsertIssue = (seq: number, patch: Partial<typeof baseIssue>) => ({ seq, entityId: issue.id, entityType: "issue" as const, op: "upsert" as const, payload: { ...baseIssue, ...patch } });
+
+		let bootGen = 0;
+		let releaseStaleSync!: () => void;
+		const staleSyncGate = new Promise<void>(resolve => { releaseStaleSync = resolve; });
+		let syncCalls = 0;
+		let wakeReady = false;
+		let detailPhase: "initial" | "reset_inflight" | "after_reset" = "initial";
+		let detailCalls = 0;
+		const engine = new SyncEngine({
+			store, live, cache, createChannel: () => null,
+			createEventSource: (url) => { const es = new FakeEventSource(url); sources.push(es); return es; },
+			fetchJson: async <T,>(path: string) => {
+				if (path === "/api/bootstrap") {
+					bootGen += 1;
+					const latestUpdated = bootGen === 1 ? now : now + 3_000;
+					const latestUnread = bootGen === 1 ? 0 : 24;
+					return makeBootstrap({
+						epoch: `ep-issue-sync-${bootGen}`, seq: bootGen === 1 ? 10 : 20,
+						openIssues: [{ ...baseIssue, updatedAt: latestUpdated, latestUnreadSeq: latestUnread }],
+						actors: [
+							{ id: "agent1", kind: "root", name: "Assistant", status: "idle", updatedAt: now },
+							{ id: "worker-1", kind: "worker", name: "Worker", status: "running", issueId: issue.id, updatedAt: now },
+						],
+						recentMessages: [],
+					}) as T;
+				}
+				if (path.startsWith("/api/sync?")) {
+					syncCalls += 1;
+					if (syncCalls === 1) {
+						await staleSyncGate;
+						return { epoch: "ep-issue-sync-1", seq: 12, minSeq: 1, hasMore: false, actions: [] } as T;
+					}
+					if (!wakeReady) {
+						return {
+							epoch: "ep-issue-sync-1", seq: 14, minSeq: 1, hasMore: false,
+							actions: [upsertMsg(13, gapReply), upsertIssue(14, { updatedAt: now + 2_000, latestUnreadSeq: 23 })],
+						} as T;
+					}
+					return {
+						epoch: `ep-issue-sync-${bootGen}`, seq: 22, minSeq: 1, hasMore: false,
+						actions: [upsertMsg(21, wakeReply), upsertIssue(22, { updatedAt: now + 4_000, latestUnreadSeq: 25 })],
+					} as T;
+				}
+				return {} as T;
+			},
+		});
+
+		let abortableDetail!: (signal?: AbortSignal | null) => Promise<Response>;
+		abortableDetail = (signal) => new Promise<Response>((_resolve, reject) => {
+			signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })), { once: true });
+		});
+		const detailFetch: typeof fetch = async (url, init) => {
+			if (!String(url).includes(`/api/issues/${issue.id}`)) return jsonRes({});
+			detailCalls += 1;
+			if (detailPhase === "initial") {
+				return jsonRes({
+					...baseIssue,
+					replies: [{ id: "21", ref: "inbox:21", seq: 21, about: issue.id, at: now, kind: "issue_say", from: "user", to: "agent1", text: userComment.text, receipt: userComment.receipt }],
+				});
+			}
+			if (detailPhase === "reset_inflight") {
+				detailPhase = "after_reset";
+				return abortableDetail(init?.signal);
+			}
+			return jsonRes({
+				...baseIssue, updatedAt: now + 3_000, latestUnreadSeq: 24,
+				replies: [
+					{ id: "21", ref: "inbox:21", seq: 21, about: issue.id, at: now, kind: "issue_say", from: "user", to: "agent1", text: userComment.text },
+					{ id: "22", ref: "inbox:22", seq: 22, about: issue.id, at: now + 1_000, kind: "issue_say", from: "agent1", to: "user", signal: "needs_decision", text: batchReply.text },
+					{ id: "23", ref: "inbox:23", seq: 23, about: issue.id, at: now + 2_000, kind: "issue_say", from: "agent1", to: "user", text: gapReply.text },
+					{ id: "24", ref: "inbox:24", seq: 24, about: issue.id, at: now + 3_000, kind: "issue_say", from: "agent1", to: "user", signal: "needs_decision", text: resetReply.text },
+				],
+			});
+		};
+
+		const messageIds = () => Array.from(dom.container.querySelectorAll("[data-message-id]"), el => el.getAttribute("data-message-id"));
+		const origVisibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
+		try {
+			engine.start();
+			await flushMicrotasks();
+			sources[0]!.open();
+			dom.render(<ChatPane store={store} liveLane={live} cache={cache} fetchImpl={detailFetch} issueId={issue.id} dockedTabs />);
+			await vi.waitFor(() => expect(messageIds()).toEqual(["inbox:21"]));
+			expect(find(issueTab)?.getAttribute("aria-selected")).toBe("true");
+
+			// 1. Live SSE sync_batch delivers issue_say (with lowercase issueId + deliverable card + needs_decision)
+			act(() => {
+				sources[0]!.emit("sync_batch", JSON.stringify([
+					upsertMsg(11, batchReply),
+					upsertIssue(12, { updatedAt: now + 1_000, latestUnreadSeq: 22, ownerSignal: "needs_decision" }),
+				]));
+			});
+			await vi.waitFor(() => expect(messageIds()).toEqual(["inbox:21", "inbox:22"]));
+			expect(dom.container.textContent).toContain("主控已整理方案，请拍板");
+			expect(dom.container.textContent).toContain("decision-report.html");
+
+			// 2. gap_seq arrives while an older stale catchUpDelta() is already in flight
+			act(() => {
+				sources[0]!.emit("live", JSON.stringify({ actorId: "agent1", kind: "status", text: "running", ts: now + 1_500 }));
+				sources[0]!.emit("sync", JSON.stringify(upsertIssue(14, { updatedAt: now + 2_000, latestUnreadSeq: 23 })));
+			});
+			releaseStaleSync();
+			await vi.waitFor(() => expect(messageIds()).toEqual(["inbox:21", "inbox:22", "inbox:23"]));
+			expect(sources).toHaveLength(1);
+			expect(sources[0]!.closed).toBe(false);
+			expect(dom.container.textContent).toContain("gap_seq 补拉到的跟进回复");
+
+			// 3. event: reset clears ColdCache mid-flight while useIssueReplies is refreshing -> must recover without wedging
+			detailPhase = "reset_inflight";
+			act(() => {
+				store.upsertIssue({ ...baseIssue, updatedAt: now + 2_500, latestUnreadSeq: 23 });
+			});
+			await flushMicrotasks();
+			act(() => {
+				sources[0]!.emit("reset", JSON.stringify({ epoch: "ep-issue-sync-2", minSeq: 20 }));
+			});
+			await vi.waitFor(() => expect(sources).toHaveLength(2));
+			sources[1]!.open();
+			await vi.waitFor(() => expect(messageIds()).toEqual(["inbox:21", "inbox:22", "inbox:23", "inbox:24"]));
+			expect(dom.container.textContent).toContain("reset 重建后拉回的最新回复");
+			expect(detailCalls).toBeGreaterThanOrEqual(3);
+
+			// 4. Tab visibility wake triggers delta catch-up and renders new issue_say with zero duplicates
+			wakeReady = true;
+			Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+			act(() => {
+				document.dispatchEvent(new Event("visibilitychange"));
+			});
+			await vi.waitFor(() => expect(messageIds()).toEqual(["inbox:21", "inbox:22", "inbox:23", "inbox:24", "inbox:25"]));
+			expect(dom.container.textContent).toContain("切回标签页唤醒补拉的新回复");
+			expect(new Set(messageIds()).size).toBe(5);
+		} finally {
+			if (origVisibility) Object.defineProperty(document, "visibilityState", origVisibility);
+			else delete (document as unknown as Record<string, unknown>).visibilityState;
+			act(() => engine.stop());
+		}
+	});
 });

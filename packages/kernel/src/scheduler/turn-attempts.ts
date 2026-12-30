@@ -1,5 +1,5 @@
 import { chatStopScope } from '../../../platform/src/owner-inbox.ts';
-import { inboxDeliveryReadySql, ownerInboxSqlPredicate } from '../../../store/src/owner-inbox.ts';
+import { inboxDueSql, ownerInboxSqlPredicate } from '../../../store/src/owner-inbox.ts';
 // Durable TurnAttempt persistence, immutable inbox-batch claiming, and Kernel-owned
 // retry projection. `messages_meta.meta.turnRetry` is strictly a write-only
 // audit view; `turn_attempts` + `turn_attempt_inbox` are the SINGLE authoritative execution ledger.
@@ -138,7 +138,7 @@ export function recordInboxTakeInTx(
     'recordInboxTake',
     `INSERT INTO turn_attempt_takes (actor_id, attempt_id, inbox_seq)
      SELECT target_actor_id, ?, seq FROM inbox NOT INDEXED
-     WHERE seq IN (SELECT value FROM json_each(?)) AND target_actor_id = ? AND deliver_at <= ?
+     WHERE seq IN (SELECT value FROM json_each(?)) AND target_actor_id = ? AND ${inboxDueSql()}
        AND NOT EXISTS (
          SELECT 1 FROM turn_attempt_inbox
          WHERE actor_id = inbox.target_actor_id AND attempt_id = ? AND inbox_seq = inbox.seq
@@ -147,15 +147,15 @@ export function recordInboxTakeInTx(
 }
 
 // A normal release or a completed attempt leaves history consumed.
-export function restoreInterruptedTakesInTx(raw: DatabaseSync, actorId: string, attemptId: string): void {
-  cachedStmt(
+export function restoreInterruptedTakesInTx(raw: DatabaseSync, actorId: string, attemptId: string): boolean {
+  return cachedStmt(
     raw,
     'restoreInterruptedTakes',
     `UPDATE inbox NOT INDEXED SET drained_at = NULL
      WHERE target_actor_id = ? AND seq IN (
        SELECT inbox_seq FROM turn_attempt_takes WHERE actor_id = ? AND attempt_id = ?
      )`,
-  ).run(actorId, actorId, attemptId);
+  ).run(actorId, actorId, attemptId).changes > 0;
 }
 
 /** Canonical execution identity validators shared across acquire, boundary, compact, and release. */
@@ -639,7 +639,7 @@ export function remoteReceiptClaimInTx(
     'remoteReceiptInbox',
     `SELECT tai.inbox_seq, tai.status, i.seq FROM turn_attempt_inbox tai
     LEFT JOIN inbox i ON i.target_actor_id=tai.actor_id AND i.seq=tai.inbox_seq
-      AND i.drained_at IS NULL AND i.deliver_at <= ? AND ${inboxDeliveryReadySql('i')}
+      AND i.drained_at IS NULL AND ${inboxDueSql('i')}
     WHERE tai.actor_id=? AND tai.attempt_id=? ORDER BY tai.inbox_seq`,
   ).all(now, input.actorId, latest.attempt_id);
   if (rows.length !== input.inboxSeqs.length ||
@@ -730,8 +730,7 @@ export function findRecoverableKernelRestartRemoteAttemptInDb(
        ON i.target_actor_id = tai.actor_id
       AND i.seq = tai.inbox_seq
       AND i.drained_at IS NULL
-      AND i.deliver_at <= ?
-      AND ${inboxDeliveryReadySql('i')}
+      AND ${inboxDueSql('i')}
      WHERE tai.actor_id = ? AND tai.attempt_id = ?
      ORDER BY tai.inbox_seq`,
   ).all(now, actorId, latest.attempt_id) as Array<{
@@ -897,7 +896,7 @@ export function claimTurnAttemptInTx(
         raw,
         'claimSelectExplicitInbox',
         `SELECT ${CLAIM_COLUMNS} FROM inbox
-         WHERE target_actor_id = ? AND drained_at IS NULL AND deliver_at <= ? AND ${inboxDeliveryReadySql()}
+         WHERE target_actor_id = ? AND drained_at IS NULL AND ${inboxDueSql()}
            AND seq IN (SELECT value FROM json_each(?))
          ORDER BY CASE
            WHEN ${ownerInboxSqlPredicate()} THEN 0
@@ -910,7 +909,7 @@ export function claimTurnAttemptInTx(
         raw,
         'claimSelectDueInbox',
         `SELECT ${CLAIM_COLUMNS} FROM inbox
-         WHERE target_actor_id = ? AND drained_at IS NULL AND deliver_at <= ? AND ${inboxDeliveryReadySql()}
+         WHERE target_actor_id = ? AND drained_at IS NULL AND ${inboxDueSql()}
          ORDER BY CASE
            WHEN ${ownerInboxSqlPredicate()} THEN 0
            WHEN read_urgency = 'interrupt' OR kind IN ('alert', 'engine_halt_alert') THEN 1

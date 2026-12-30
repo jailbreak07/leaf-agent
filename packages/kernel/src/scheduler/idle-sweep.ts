@@ -79,6 +79,7 @@ export interface IdleProjectSweeperCallbacks {
   ) => { inboxSeq: number; syncSeq: number };
   onActorClosed?: (actorId: string, now: number, tx: GroupCommitTx) => void;
   syncSoonWakeup?: (actorId: string) => void;
+  canFlushSoon?: (actorId: string, now: number) => boolean;
   onError?: (source: string, err: unknown) => void;
 }
 
@@ -567,7 +568,7 @@ export class IdleProjectSweeper {
    * Invoked on root turn release (`TurnScheduler.onTurnReleased`):
    * If all workers have already drained to 0 while the root was running and left
    * undelivered `soon` worker reports behind, flush them immediately instead of
-   * waiting the full 30-minute soon batch window.
+   * waiting the batch deadline.
    */
   onRootTurnReleased(rootId: string, now: number = Date.now()): void {
     if (this.closed) return;
@@ -576,7 +577,7 @@ export class IdleProjectSweeper {
     if (last) last.remindedAt = Math.max(last.remindedAt, now);
     const snap = this.collectActiveWorkerSnapshot(now);
     if (snap.activeWorkerIds.size > 0) return;
-    if (!this.activationPending && !this.stmts.stmtPendingWorkerSoonInbox.get(rootId, now)) return;
+    if (!this.activationPending && !this.stmts.stmtPendingWorkerSoonInbox.get(rootId)) return;
     void this.processSnapshot(snap, now, 'release', true)
       .catch(err => this.cb.onError?.('root_turn_release_soon_flush', err));
   }
@@ -656,7 +657,7 @@ export class IdleProjectSweeper {
   ): Promise<boolean> {
     if (this.scheduler.getActiveTurn(actorId)) return false;
     if (!this.scheduler.isActorWakeupEligible(actorId, now)) return false;
-    const initial = this.stmts.stmtPendingWorkerSoonInbox.get(actorId, now) as
+    const initial = this.stmts.stmtPendingWorkerSoonInbox.get(actorId) as
       | { seq: number; ref_id: string | null }
       | undefined;
     if (!initial) return false;
@@ -665,12 +666,13 @@ export class IdleProjectSweeper {
     pending.delete(actorId);
     try {
       const flushed = await this.cb.enqueueWrite((tx) => {
-        const fresh = this.stmts.stmtPendingWorkerSoonInbox.get(actorId, now) as
+        const fresh = this.stmts.stmtPendingWorkerSoonInbox.get(actorId) as
           | { seq: number; ref_id: string | null }
           | undefined;
-        if (!fresh) return false;
-        const res = this.stmts.stmtFlushWorkerSoonInbox.run(now, now, actorId, now);
+        if (!fresh || this.cb.canFlushSoon?.(actorId, now) === false) return false;
+        const res = this.stmts.stmtFlushWorkerSoonInbox.run(now, actorId);
         if (Number(res.changes) === 0) return false;
+        this.stmts.stmtCloseSoonBatch.run(actorId);
         transition?.(hint => this.postDiscoveryHint(actorId, hint, now, tx));
         tx.onCommit(() => {
           this.cb.syncSoonWakeup?.(actorId);
@@ -846,12 +848,12 @@ export class IdleProjectSweeper {
     const activeWorkerCount = activeWorkerIds.size;
     if (!anyRootBusy) {
       // When active workers have drained to 0, flush any undelivered `soon` worker reports
-      // immediately so root is woken without waiting out the 30-minute soon batch window.
+      // immediately so root is woken without waiting out the batch deadline.
       const flushedRootIds = new Set<string>();
       if (activeWorkerCount === 0) {
         for (const root of liveRoots) {
           if (root.status !== 'idle' || this.scheduler.getActiveTurn(root.id)) continue;
-          if (!this.stmts.stmtPendingWorkerSoonInbox.get(root.id, now)) continue;
+          if (!this.stmts.stmtPendingWorkerSoonInbox.get(root.id)) continue;
           flushedRootIds.add(root.id);
           const state = this.getOrCreateRootWaveState(root.id);
           state.pendingObservedPeak = 0;

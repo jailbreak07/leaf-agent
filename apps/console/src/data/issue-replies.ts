@@ -143,7 +143,7 @@ function isRawRepliesStale(raw: unknown, summary: WireIssueSummary | undefined, 
 	const expected = summary.latestUnreadSeq ?? 0;
 	if (expected <= 0 || maxStoreSeq >= expected) return false;
 	const rec = asRecord(raw), rawReplies = Array.isArray(rec?.replies) ? rec.replies : [];
-	let maxRaw = pickNumber(rec?.latestUnreadSeq) ?? 0;
+	let maxRaw = normalizeInboxSeq(pickNumber(rec?.latestUnreadSeq) ?? 0);
 	for (const item of rawReplies) maxRaw = Math.max(maxRaw, replySeq(asRecord(item)) ?? 0);
 	return maxRaw < expected;
 }
@@ -169,7 +169,7 @@ export function useIssueReplies(
 	});
 	const [olderState, setOlderState] = useState<OlderRepliesState | null>(null);
 	const [settledSig, setSettledSig] = useState(""), [failed, setFailed] = useState<{ sig: string; message: string } | null>(null), [retryNonce, setRetryNonce] = useState(0), [hydrating, setHydrating] = useState(false);
-	const inflightRef = useRef<{ key: string; ctrl: AbortController } | null>(null), selfInvalidatingRef = useRef(false), failedRef = useRef(failed);
+	const inflightRef = useRef<{ key: string; sig: string; updatedAt: number; ctrl: AbortController } | null>(null), selfInvalidatingRef = useRef(false), failedRef = useRef(failed);
 	const olderInflightRef = useRef<{ issueId: string; ctrl: AbortController } | null>(null);
 	failedRef.current = failed;
 	const invalidateSelf = useCallback((k: string) => { selfInvalidatingRef.current = true; try { cache.invalidate(k); } finally { selfInvalidatingRef.current = false; } }, [cache]);
@@ -212,15 +212,23 @@ export function useIssueReplies(
 		// A sibling effect may already have evicted this value and started a shared request.
 		if (cacheStale && cache.peek(cacheKey) === cachedNow && !cache.invalidateIfStale(cacheKey, `gen:${reconnectGen}:${summary?.updatedAt ?? 0}:${summary?.latestUnreadSeq ?? 0}`)) invalidateSelf(cacheKey);
 		const active = inflightRef.current;
-		if (active && active.key === cacheKey && !active.ctrl.signal.aborted) return;
+		if (active && active.key === cacheKey && active.sig === staleSig && !active.ctrl.signal.aborted) return;
+		const nextUpdatedAt = summary?.updatedAt ?? 0;
+		const supersedingSameUpdatedAt = Boolean(active && active.key === cacheKey && active.sig !== staleSig && active.updatedAt === nextUpdatedAt);
 		active?.ctrl.abort();
-		const ctrl = new AbortController(), fetchSig = staleSig;
-		inflightRef.current = { key: cacheKey, ctrl };
+		if (supersedingSameUpdatedAt) invalidateSelf(cacheKey);
+		const ctrl = new AbortController(), fetchSig = staleSig, clearGenAtStart = cache.getClearGen();
+		inflightRef.current = { key: cacheKey, sig: fetchSig, updatedAt: nextUpdatedAt, ctrl };
 		cache.fetchJson<unknown>(cacheKey, detailPath, { signal: ctrl.signal, fetchImpl, ...(reconnectGen > 0 ? { version: `gen:${reconnectGen}|` } : {}) })
 			.then((data) => { if (inflightRef.current?.ctrl === ctrl) inflightRef.current = null; if (!ctrl.signal.aborted) { setHydrating(true); setLoaded({ issueId, raw: data }); setFailed(null); setSettledSig(fetchSig); } })
 			.catch((err: unknown) => {
 				if (inflightRef.current?.ctrl === ctrl) inflightRef.current = null;
-				if (!ctrl.signal.aborted && !isAbortError(err)) { setFailed({ sig: fetchSig, message: errorMessage(err, "加载工单回复失败") }); setSettledSig(fetchSig); }
+				if (ctrl.signal.aborted) return;
+				if (isAbortError(err)) {
+					if (cache.getClearGen() !== clearGenAtStart) setRetryNonce((n) => n + 1);
+					return;
+				}
+				setFailed({ sig: fetchSig, message: errorMessage(err, "加载工单回复失败") }); setSettledSig(fetchSig);
 			});
 	}, [enabled, issueId, cacheKey, detailPath, cache, fetchImpl, reconnectGen, hasFreshCache, cachedNow, needsFetch, cacheStale, staleSig, summary?.updatedAt, summary?.latestUnreadSeq, invalidateSelf]);
 

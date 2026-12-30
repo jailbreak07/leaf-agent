@@ -1,5 +1,6 @@
+import { inboxDueSql, soonFlushedSql } from './owner-inbox.ts';
 import {
-  findSupersededInboxSeqs, inboxDeliveryReadySql, isIdempotentInboxDedup, SELECT_INBOX_BY_DEDUP_KEY, soonInboxReadySql,
+  findSupersededInboxSeqs, soonBatchPendingSql, inboxDeliveryReadySql, isIdempotentInboxDedup, SELECT_INBOX_BY_DEDUP_KEY, soonInboxReadySql,
 } from './queries.ts';
 // ReadOnlyLocalStore: zero-IPC synchronous read layer for independent leaf-runner OS processes.
 // Opens real kernel state.db with node:sqlite { readOnly: true } and reads traces/ zstd CAS locally.
@@ -13,7 +14,7 @@ import {
   traceFilePath,
   type ReadBodyResult,
 } from './cas-ro.ts';
-import { getTableIndexes, hasTableColumn, openReadOnlyDb, sqlPlaceholders, prepareInboxQuery } from './db.ts';
+import { getTableIndexes, hasTable, hasTableColumn, openReadOnlyDb, sqlPlaceholders, prepareInboxQuery } from './db.ts';
 import {
   DEFAULT_PINNED_NOTE_LIMIT,
   listPinnedNotesByScopes,
@@ -74,7 +75,7 @@ function findCandidatesSql(hasActorDueIndex: boolean, hasDeliveredAt = true, exc
  INNER JOIN actors a ON a.id = i.target_actor_id
  WHERE i.drained_at IS NULL
    AND i.target_actor_id != 'user'
-   AND i.deliver_at <= ? AND ${inboxDeliveryReadySql('i', hasDeliveredAt)}
+   AND ${inboxDueSql('i', hasDeliveredAt)}
    AND i.read_urgency != 'next'
    AND ${soonInboxReadySql('i')}
    AND a.status NOT IN ('running', 'held', 'exited', 'killed', 'closed')
@@ -84,10 +85,15 @@ function findCandidatesSql(hasActorDueIndex: boolean, hasDeliveredAt = true, exc
  LIMIT ?`;
 }
 
-function nextCandidateDueAtSql(hasActorDueIndex: boolean, hasDeliveredAt = true): string {
+function nextCandidateDueAtSql(hasActorDueIndex: boolean, hasDeliveredAt: boolean, hasBatches: boolean): string {
+  // This deadline is only a poll hint. Once it passes, wait for the
+  // marking transaction to change data_version instead of busy polling.
+  const deadline = hasBatches ? `(SELECT due_at FROM soon_batches
+    WHERE actor_id = i.target_actor_id AND epoch = json_extract(i.payload, '$._soonBatch') AND due_at > ?)` : 'NULL';
   return `SELECT MIN(
    CASE
-     WHEN i.read_urgency = 'soon' AND NOT (json_valid(i.payload) AND json_extract(i.payload, '$._soonFlushedAt') IS NOT NULL) THEN MAX(i.created_at, i.deliver_at) + ?
+     WHEN i.read_urgency = 'soon' AND NOT ${soonFlushedSql('i')} THEN
+       CASE WHEN ${soonBatchPendingSql('i')} THEN ${deadline} ELSE MAX(i.created_at, i.deliver_at) + ? END
      ELSE i.deliver_at
    END
  ) AS next_due_at
@@ -144,6 +150,7 @@ export class ReadOnlyLocalStore {
   private readonly stmtMaxActiveViewPos: StatementSync;
   private readonly stmtDataVersion: StatementSync;
   private hasActorDueIndex: boolean;
+  private hasSoonBatches = false;
   private hasDeliveredAtCol: boolean;
   private stmtFindCandidates: StatementSync | null = null;
   private stmtNextCandidateDueAt: StatementSync | null = null;
@@ -515,8 +522,13 @@ export class ReadOnlyLocalStore {
       if (!excludedActorIds.has(id)) yield id;
     }
     if (!sawSqlRow) {
-      this.stmtNextCandidateDueAt ??= prepareInboxQuery(this.db, nextCandidateDueAtSql(this.hasActorDueIndex, hasDeliveredAt));
-      const dueRow = this.stmtNextCandidateDueAt.get(safeSoonWakeupMs) as
+      if (!this.stmtNextCandidateDueAt) {
+        this.hasSoonBatches = hasTable(this.db, 'soon_batches');
+        this.stmtNextCandidateDueAt = prepareInboxQuery(this.db,
+          nextCandidateDueAtSql(this.hasActorDueIndex, hasDeliveredAt, this.hasSoonBatches));
+      }
+      const params = this.hasSoonBatches ? [now, safeSoonWakeupMs] : [safeSoonWakeupMs];
+      const dueRow = this.stmtNextCandidateDueAt.get(...params) as
         | { next_due_at: number | null }
         | undefined;
       const nextDueAt =
@@ -643,7 +655,7 @@ export class ReadOnlyLocalStore {
     return this.db.prepare(
       `SELECT seq, target_actor_id, sender_id, kind, ref_id, payload, read_urgency, deliver_at, dedup_key, drained_at, created_at
        FROM inbox
-       WHERE target_actor_id = ? AND drained_at IS NULL AND deliver_at <= ? AND ${inboxDeliveryReadySql('inbox', hasDeliveredAt)}
+       WHERE target_actor_id = ? AND drained_at IS NULL AND ${inboxDueSql('inbox', hasDeliveredAt)}
        ORDER BY seq ASC
        LIMIT ?`,
     );
@@ -653,7 +665,7 @@ export class ReadOnlyLocalStore {
     return this.db.prepare(
       `SELECT 1 AS ok
        FROM inbox
-       WHERE target_actor_id = ? AND drained_at IS NULL AND deliver_at <= ? AND ${inboxDeliveryReadySql('inbox', hasDeliveredAt)} AND read_urgency != 'next'
+       WHERE target_actor_id = ? AND drained_at IS NULL AND ${inboxDueSql('inbox', hasDeliveredAt)} AND read_urgency != 'next'
        LIMIT 1`,
     );
   }
@@ -662,7 +674,7 @@ export class ReadOnlyLocalStore {
     return this.db.prepare(
       `SELECT seq, target_actor_id, sender_id, kind, ref_id, payload, read_urgency, deliver_at, dedup_key, drained_at, created_at
        FROM inbox
-       WHERE target_actor_id = ? AND drained_at IS NULL AND deliver_at <= ? AND ${inboxDeliveryReadySql('inbox', hasDeliveredAt)} AND read_urgency != 'next'
+       WHERE target_actor_id = ? AND drained_at IS NULL AND ${inboxDueSql('inbox', hasDeliveredAt)} AND read_urgency != 'next'
        ORDER BY seq ASC
        LIMIT ?`,
     );

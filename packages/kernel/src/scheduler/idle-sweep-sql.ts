@@ -1,11 +1,13 @@
 import {
   VISIBLE_TIMER_SQL,
   deliveredInboxSqlPredicate,
-  inboxDeliveryReadySql,
+  inboxDueSql,
+  soonBatchPendingSql,
   parseJsonObject,
   parseParticipants,
   soonInboxReadySql,
 } from '../../../store/src/index.ts';
+import { FLUSH_SOON_SQL, PENDING_SOON_SQL } from './soon-batches.ts';
 import type { KernelDb } from '../store/db.ts';
 import type { GroupCommitTx } from '../store/group-commit.ts';
 import type { InboxPostInput } from '../protocol/types.ts';
@@ -139,6 +141,8 @@ export const READY_ISSUE_SCHEDULE_AND_DEPS_SQL = `
 export type IdleSweepStatements = ReturnType<typeof prepareIdleSweepStatements>;
 
 export function prepareIdleSweepStatements(db: KernelDb) {
+  const workerReport = `kind IN ('message', 'issue_say') AND (${soonBatchPendingSql()}
+    OR EXISTS (SELECT 1 FROM actors s WHERE s.id = inbox.sender_id AND s.kind = 'worker'))`;
   return {
     stmtIdleRoots: db.raw.prepare(`
       SELECT id, updated_at FROM actors
@@ -190,53 +194,21 @@ export function prepareIdleSweepStatements(db: KernelDb) {
           AND drained_at IS NULL
           AND read_urgency != 'next'
           AND kind != 'discovery_hint'
-          AND (deliver_at <= ? OR deliver_at <= created_at)
+          AND (deliver_at <= created_at OR ${inboxDueSql()})
           AND ${soonInboxReadySql()}
-          AND ${inboxDeliveryReadySql()}
       )
     `),
     stmtHasDueSoonInbox: db.raw.prepare(`
       SELECT 1 FROM inbox WHERE target_actor_id = ? AND drained_at IS NULL
-        AND read_urgency = 'soon' AND (deliver_at <= ? OR deliver_at <= created_at)
-        AND ${inboxDeliveryReadySql()} LIMIT 1
+        AND read_urgency = 'soon' AND (deliver_at <= created_at OR ${inboxDueSql()}) LIMIT 1
     `),
     stmtPendingWorkerSoonInbox: db.raw.prepare(`
       SELECT seq, ref_id FROM inbox
-      WHERE target_actor_id = ?
-        AND drained_at IS NULL
-        AND read_urgency = 'soon'
-        AND kind IN ('message', 'issue_say')
-        AND (deliver_at <= ? OR deliver_at <= created_at)
-        AND ${inboxDeliveryReadySql()}
-        AND NOT (json_valid(payload) AND json_extract(payload, '$._soonFlushedAt') IS NOT NULL)
-        AND EXISTS (
-          SELECT 1 FROM actors s
-          WHERE s.id = inbox.sender_id
-            AND s.kind = 'worker'
-        )
-      ORDER BY seq ASC
-      LIMIT 1
+      WHERE target_actor_id = ? AND ${PENDING_SOON_SQL} AND ${workerReport}
+      ORDER BY seq ASC LIMIT 1
     `),
-    stmtFlushWorkerSoonInbox: db.raw.prepare(`
-      UPDATE inbox
-      SET payload = CASE
-        WHEN json_valid(payload) AND json_type(payload) = 'object'
-          THEN json_set(payload, '$._soonFlushedAt', ?)
-        ELSE json_object('body', payload, '_soonFlushedAt', ?)
-      END
-      WHERE target_actor_id = ?
-        AND drained_at IS NULL
-        AND read_urgency = 'soon'
-        AND kind IN ('message', 'issue_say')
-        AND (deliver_at <= ? OR deliver_at <= created_at)
-        AND ${inboxDeliveryReadySql()}
-        AND NOT (json_valid(payload) AND json_extract(payload, '$._soonFlushedAt') IS NOT NULL)
-        AND EXISTS (
-          SELECT 1 FROM actors s
-          WHERE s.id = inbox.sender_id
-            AND s.kind = 'worker'
-        )
-    `),
+    stmtCloseSoonBatch: db.raw.prepare('DELETE FROM soon_batches WHERE actor_id = ?'),
+    stmtFlushWorkerSoonInbox: db.raw.prepare(`${FLUSH_SOON_SQL} AND ${workerReport}`),
     stmtHasScheduledTimer: db.raw.prepare(`
       SELECT 1 AS ok FROM inbox
       WHERE target_actor_id = ?

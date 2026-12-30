@@ -59,6 +59,20 @@ export function deliveredInboxSqlPredicateAt(alias: string, nowSql: string): str
   return `((${p}deliver_at <= ${p}created_at OR ${p}deliver_at <= ${nowSql}) AND ${nonCancelledInboxSqlPredicate(alias).slice(1)}`;
 }
 
+export function soonFlushedSql(alias = 'inbox'): string {
+  return `(json_valid(${alias}.payload) AND json_extract(${alias}.payload, '$._soonFlushedAt') IS NOT NULL)`;
+}
+
+// A wall-clock rollback must not hide a committed batch from a reader
+// between its wakeup, claim and final drain. Future timers still need a
+// committed delivery before they can participate in a batch.
+export function inboxDueSql(alias = 'inbox', hasDeliveredAt = true): string {
+  return `((${alias}.deliver_at <= ? OR (
+    ${alias}.read_urgency = 'soon' AND ${soonFlushedSql(alias)}
+    AND (${alias}.deliver_at <= ${alias}.created_at${hasDeliveredAt ? ` OR ${alias}.delivered_at IS NOT NULL` : ''})
+  )) AND ${inboxDeliveryReadySql(alias, hasDeliveredAt)})`;
+}
+
 // Scheduled delegations require issue binding, and conditional timers require
 // a verdict. A reader can reach deliver_at before the timer transaction commits.
 export function inboxDeliveryReadySql(alias = 'inbox', hasDeliveredAt = true): string {

@@ -1,6 +1,6 @@
 import { VISIBLE_TIMER_SQL } from './autopilot.ts';
 import type { DatabaseSync } from 'node:sqlite';
-import { inboxDeliveryReadySql, isIdempotentInboxDedup, ownerInboxSqlPredicate } from './owner-inbox.ts';
+import { inboxDeliveryReadySql, inboxDueSql, isIdempotentInboxDedup, ownerInboxSqlPredicate, soonFlushedSql } from './owner-inbox.ts';
 import { EXPIRED_TOOL_PLACEHOLDER, readTrace } from './cas-ro.ts';
 import { hasTable, hasTableColumn, parseJsonObject, safeParseJson, sqlPlaceholders } from './db.ts';
 import { isClosedIssueStatus, normalizeIssueId } from './issue-status.ts';
@@ -110,9 +110,15 @@ export function isRootInboxViewer(db: DatabaseSync, viewerActorId: string): bool
   return row?.kind === 'root' || isBootstrapUnseededRootAgent1(db, viewer, row);
 }
 
-export function soonInboxReadySql(alias?: string): string {
-  const prefix = alias ? `${alias}.` : '';
-  return `(${prefix}read_urgency != 'soon' OR MAX(${prefix}created_at, ${prefix}deliver_at) <= ? OR (json_valid(${prefix}payload) AND json_extract(${prefix}payload, '$._soonFlushedAt') IS NOT NULL))`;
+// Only the Kernel can mature an adaptive batch. A wall-clock jump must
+// not let the legacy age cutoff race its monotonic deadline.
+export function soonBatchPendingSql(alias = 'inbox'): string {
+  return `(json_valid(${alias}.payload) AND json_type(${alias}.payload, '$._soonBatch') IS 'text')`;
+}
+
+export function soonInboxReadySql(alias = 'inbox'): string {
+  return `(${alias}.read_urgency != 'soon' OR ${soonFlushedSql(alias)} OR
+    (MAX(${alias}.created_at, ${alias}.deliver_at) <= ? AND NOT ${soonBatchPendingSql(alias)}))`;
 }
 
 /**
@@ -880,11 +886,11 @@ export interface PendingInboxRow {
 // An acquired input stays undrained for retry until boundary settlement.
 // Only filter the pending list: the runner still needs to load claimed inputs.
 export function pendingInboxSql(hasDeliveredAt = true, hasTurnAttemptClaims = true): string {
-  const readyClause = inboxDeliveryReadySql('inbox', hasDeliveredAt);
+  const readyClause = inboxDueSql('inbox', hasDeliveredAt);
   if (!hasTurnAttemptClaims) {
-    return `drained_at IS NULL AND deliver_at <= ? AND ${readyClause}`;
+    return `drained_at IS NULL AND ${readyClause}`;
   }
-  return `drained_at IS NULL AND deliver_at <= ? AND ${readyClause} AND NOT EXISTS (
+  return `drained_at IS NULL AND ${readyClause} AND NOT EXISTS (
     SELECT 1 FROM turn_attempt_inbox claim
     JOIN turn_attempts attempt USING (actor_id, attempt_id)
     WHERE claim.actor_id = inbox.target_actor_id AND claim.inbox_seq = inbox.seq

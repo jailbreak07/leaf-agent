@@ -569,6 +569,13 @@ export function execInboxPost(
   let payloadObj = inspectedPayloadObj && (isDelegateInbox || reportTurnId || replyRoute || typeof msg.payload === 'object')
     ? { ...inspectedPayloadObj }
     : null;
+  // A forwarded report must join its own batch. Only the scheduler can
+  // assign membership or mark this new delivery ready.
+  if (inspectedPayloadObj && ('_soonBatch' in inspectedPayloadObj || '_soonFlushedAt' in inspectedPayloadObj)) {
+    payloadObj ??= { ...inspectedPayloadObj };
+    delete payloadObj._soonBatch;
+    delete payloadObj._soonFlushedAt;
+  }
   if (replyRoute) delete payloadObj?.issueReplyRoute;
   if (reportTurnId) {
     if (!payloadObj && typeof msg.payload === 'string') payloadObj = { text: msg.payload };
@@ -1638,8 +1645,9 @@ export function execInboxPost(
     }, immediatePeriodic, deliverAt, now, tx);
   }
 
-  const fullSoonBatch = effectiveReadUrgency === 'soon' && !conditionalSchedule && !isFutureScheduled &&
-    ctx.timers.flushFullSoonBatchInTx(targetActorId, now);
+  if ((effectiveReadUrgency === 'soon' && !conditionalSchedule && !isFutureScheduled) || supersededDedupSeqs.length) {
+    ctx.timers.reconcileSoonInTx(targetActorId, now, tx);
+  }
   const fireWakeup = () => {
     // A stop later in the same group commit can retire an unclaimed nudge.
     if ((msg.kind === 'autopilot_once' || msg.kind === 'idle_sweep' || msg.kind === 'discovery_hint') &&
@@ -1678,12 +1686,9 @@ export function execInboxPost(
       // Never wake an idle actor for read: 'next'; delivered when actor runs anyway.
       return;
     }
-    if (readUrgency === 'soon') {
-      if (fullSoonBatch) ctx.timers.notifySoonBatch(targetActorId, inboxSeq, msg.refId ?? null, now);
-      else ctx.timers.syncSoonWakeup(targetActorId);
-      return;
-    }
-    ctx.timers.cancelSoonWakeup(targetActorId);
+    if (readUrgency === 'soon') return;
+    // A wakeup does not imply a complete take. Keep the batch clock until
+    // the committed drain tells us which rows are still waiting.
     const active = ctx.scheduler.getActiveTurn(targetActorId);
     if (readUrgency === 'interrupt') {
       const explicitReason =
@@ -2095,10 +2100,10 @@ export function execInboxDrain(
         }
       }
     }
-    if (options.tx && !cancellation) {
+    if (options.tx) {
       const targets = ctx.db.raw.prepare(`SELECT DISTINCT target_actor_id FROM inbox
         WHERE seq IN (SELECT value FROM json_each(?)) AND read_urgency = 'soon'`).all(JSON.stringify(drainedSeqs));
-      for (const row of targets) options.tx.onCommit(() => ctx.timers.syncSoonWakeup(String(row.target_actor_id)));
+      for (const row of targets) ctx.timers.reconcileSoonInTx(String(row.target_actor_id), now, options.tx);
     }
     if (attemptId && !cancellation) {
       recordInboxTakeInTx(ctx.db.raw, actorId, attemptId, drainedSeqs, now);

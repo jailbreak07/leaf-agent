@@ -1066,11 +1066,13 @@ function hydrateSyncPayload(
   const aboutIssueId =
     readTrimmedStr(rowPayload.about) ??
     readTrimmedStr(origPayload.about);
+  const normalizeIssueRef = (v: string | undefined): string | null =>
+    v ? (/^I\d+$/i.test(v) ? v.toUpperCase() : v) : null;
   const issueId =
-    readTrimmedStr(rowPayload.issueId) ??
-    readTrimmedStr(origPayload.issueId) ??
-    (refId && /^I\d+$/i.test(refId) ? refId : null) ??
-    (aboutIssueId && /^I\d+$/i.test(aboutIssueId) ? aboutIssueId : null);
+    normalizeIssueRef(readTrimmedStr(rowPayload.issueId)) ??
+    normalizeIssueRef(readTrimmedStr(origPayload.issueId)) ??
+    (refId && /^I\d+$/i.test(refId) ? refId.toUpperCase() : null) ??
+    (aboutIssueId && /^I\d+$/i.test(aboutIssueId) ? aboutIssueId.toUpperCase() : null);
   const rowEvent =
     readTrimmedStr(rowPayload.event) ??
     readTrimmedStr(origPayload.event);

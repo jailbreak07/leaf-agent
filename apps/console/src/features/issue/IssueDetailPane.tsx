@@ -78,7 +78,7 @@ function IssueDetailContent({
   const [loading, setLoading] = useState<boolean>(() => rawDetail === null), [loadError, setLoadError] = useState<string | null>(null);
   const [loadErrorNotFound, setLoadErrorNotFound] = useState(false), [refreshNonce, setRefreshNonce] = useState(0);
   const mountedRef = useRef(true), summaryRef = useLatest(summary), cacheVersionRef = useLatest(cacheVersion), issueMessageSigRef = useLatest(issueMessageSig);
-  const inflightRef = useRef<{ key: string; hadSummary: boolean; nonce: number; ctrl: AbortController } | null>(null);
+  const inflightRef = useRef<{ key: string; hadSummary: boolean; generation: string; nonce: number; ctrl: AbortController } | null>(null);
   const staleRetryRef = useRef<{ ver: string; count: number }>({ ver: "", count: 0 });
   const switchPerfRef = useRef<{ id: string; t0: number; done: boolean }>({
     id: issueId,
@@ -118,10 +118,10 @@ function IssueDetailContent({
       return;
     }
     const active = inflightRef.current;
-    if (active && active.key === cacheKey && !active.ctrl.signal.aborted && !active.hadSummary && active.nonce === refreshNonce) return;
+    if (active && active.key === cacheKey && !active.ctrl.signal.aborted && !active.hadSummary && active.generation === generation && active.nonce === refreshNonce) return;
     active?.ctrl.abort();
-    const controller = new AbortController();
-    inflightRef.current = { key: cacheKey, hadSummary: Boolean(summary), nonce: refreshNonce, ctrl: controller };
+    const controller = new AbortController(), clearGenAtStart = cache.getClearGen();
+    inflightRef.current = { key: cacheKey, hadSummary: Boolean(summary), generation, nonce: refreshNonce, ctrl: controller };
     setLoading(true); setLoadError(null); setLoadErrorNotFound(false);
     cache.fetchJson<unknown>(cacheKey, detailPath, { signal: controller.signal, version: generation || undefined, fetchImpl })
       .then((data) => {
@@ -141,7 +141,11 @@ function IssueDetailContent({
       })
       .catch((err: unknown) => {
         if (inflightRef.current?.ctrl === controller) inflightRef.current = null;
-        if (controller.signal.aborted || isAbortError(err)) return;
+        if (controller.signal.aborted) return;
+        if (isAbortError(err)) {
+          if (cache.getClearGen() !== clearGenAtStart && mountedRef.current) setRefreshNonce((n) => n + 1);
+          return;
+        }
         const notFound = isIssueNotFoundError(err);
         setLoadErrorNotFound(notFound);
         setLoadError(notFound ? `未找到工单 ${issueId}` : errorMessage(err, "加载工单详情失败"));

@@ -62,6 +62,9 @@ export class ColdCache {
 	private readonly inFlight = new Map<string, InFlightEntry>();
 	private readonly listeners = new Map<string, Set<() => void>>();
 	private totalBytes = 0;
+	private clearGen = 0;
+
+	getClearGen(): number { return this.clearGen; }
 
 	subscribe(key: string, fn: () => void): () => void { return subscribeByKey(this.listeners, key, fn); }
 	private emit(key: string): void { const set = this.listeners.get(key); if (set) for (const fn of [...set]) { try { fn(); } catch { /* isolate */ } } }
@@ -97,6 +100,7 @@ export class ColdCache {
 	}
 
 	clear(): void {
+		this.clearGen += 1;
 		this.entries.clear(); this.totalBytes = 0;
 		for (const flight of this.inFlight.values()) flight.controller.abort();
 		this.inFlight.clear();

@@ -453,9 +453,12 @@ export class SyncEngine {
 			if (this.#stream) recordRumSseDisconnect(this.#streamTag, this.#isFrameStale() ? "heartbeat_timeout" : "wake");
 			this.#attempt = 0; this.#clearReconnectTimer(); this.#closeStream(); this.#recoverNow();
 		} else if (this.#store.epoch) {
-			const gen = this.#recoverGen;
-			void this.catchUpDelta().then((res) => {
-				if (gen === this.#recoverGen && res === "error" && this.#running && this.#authed && this.#role !== "follower") { this.#attempt = 0; this.#disconnectAndReconnect(); }
+			const gen = this.#recoverGen, joined = Boolean(this.#catchUpPromise), seqBefore = this.#store.appliedSeq;
+			const isFollower = () => this.#role === "follower";
+			void this.catchUpDelta().then(async (res) => {
+				if (gen !== this.#recoverGen || !this.#running || !this.#authed || isFollower()) return;
+				const finalRes = res === "ok" && joined && this.#store.appliedSeq <= seqBefore ? await this.catchUpDelta() : res;
+				if (gen === this.#recoverGen && finalRes === "error" && this.#running && this.#authed && !isFollower()) { this.#attempt = 0; this.#disconnectAndReconnect(); }
 			});
 		}
 	}
@@ -704,9 +707,13 @@ export class SyncEngine {
 		const gen = ++this.#followerGapGen;
 		this.#followerCatchingUp = true;
 		try {
+			let retriedJoin = false;
 			while (gen === this.#followerGapGen && this.#running && this.#authed && this.#role === "follower" && this.#store.epoch && this.#leaderSeq > this.#store.appliedSeq) {
-				const seqBefore = this.#store.appliedSeq;
-				if (await this.catchUpDelta() !== "ok" || this.#store.appliedSeq <= seqBefore) return;
+				const seqBefore = this.#store.appliedSeq, joined = Boolean(this.#catchUpPromise);
+				if (await this.catchUpDelta() !== "ok") return;
+				if (this.#store.appliedSeq > seqBefore) { retriedJoin = false; continue; }
+				if (joined && !retriedJoin) { retriedJoin = true; continue; }
+				return;
 			}
 		} finally { if (gen === this.#followerGapGen) this.#followerCatchingUp = false; }
 	}
@@ -715,12 +722,15 @@ export class SyncEngine {
 		if (this.#gapCatchUpSource === source) return;
 		this.#gapCatchUpSource = source;
 		try {
+			let retriedJoin = false;
 			while (this.#running && this.#authed && this.#stream === source) {
-				const seqBefore = this.#store.appliedSeq, result = await this.catchUpDelta();
+				const seqBefore = this.#store.appliedSeq, joined = Boolean(this.#catchUpPromise), result = await this.catchUpDelta();
 				if (this.#stream !== source || !this.#running || !this.#authed) return;
 				if (result === "error") { this.#disconnectAndReconnect(); return; }
 				if (result !== "ok" || this.#highestSeenSseSeq <= this.#store.appliedSeq) return;
-				if (this.#store.appliedSeq <= seqBefore) { this.#disconnectAndReconnect(); return; }
+				if (this.#store.appliedSeq > seqBefore) { retriedJoin = false; continue; }
+				if (joined && !retriedJoin) { retriedJoin = true; continue; }
+				this.#disconnectAndReconnect(); return;
 			}
 		} finally { if (this.#gapCatchUpSource === source) this.#gapCatchUpSource = null; }
 	}

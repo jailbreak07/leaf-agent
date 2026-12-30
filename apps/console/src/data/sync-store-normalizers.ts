@@ -183,8 +183,12 @@ export function mergeIssueUpsert(prev: WireIssueSummary | undefined, incoming: W
 export function normalizeIncomingMessage(raw: WireMessage): WireMessage {
 	const cleanName = raw.senderName ? displayActorName(raw.senderName, raw.senderId) : raw.senderName;
 	const cleanText = scrubRootName(raw.text ?? ""), cleanReceipt = normalizeReceipt(raw.receipt);
-	const msg = cleanName === raw.senderName && cleanText === raw.text && cleanReceipt === raw.receipt
-		? raw : { ...raw, senderName: cleanName, text: cleanText, ...(cleanReceipt !== undefined ? { receipt: cleanReceipt } : {}) };
+	const rawIssueId = typeof raw.issueId === "string" ? raw.issueId.trim() : raw.issueId;
+	const cleanIssueId = typeof rawIssueId === "string" ? (/^i\d+$/i.test(rawIssueId) ? rawIssueId.toUpperCase() : (rawIssueId || null)) : rawIssueId;
+	const rawThreadId = typeof raw.threadId === "string" ? raw.threadId.trim() : raw.threadId;
+	const cleanThreadId = typeof rawThreadId === "string" && /^issue:i\d+$/i.test(rawThreadId) ? `issue:${rawThreadId.slice(6).toUpperCase()}` : raw.threadId;
+	const msg = cleanName === raw.senderName && cleanText === raw.text && cleanReceipt === raw.receipt && cleanIssueId === raw.issueId && cleanThreadId === raw.threadId
+		? raw : { ...raw, senderName: cleanName, text: cleanText, ...(cleanIssueId !== raw.issueId ? { issueId: cleanIssueId } : {}), ...(cleanThreadId !== raw.threadId ? { threadId: cleanThreadId } : {}), ...(cleanReceipt !== undefined ? { receipt: cleanReceipt } : {}) };
 	if (isIssueClosedKind(msg.kind)) return msg.role === "system" ? msg : { ...msg, role: "system" };
 	const info = classifyMessageSource(msg);
 	if (info.isSystemNotice && (msg.role !== "system" || isOwnerAlias(msg.senderName))) return { ...msg, role: "system", senderName: info.label ?? "系统通知" };

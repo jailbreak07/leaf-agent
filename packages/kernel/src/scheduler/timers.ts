@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { performance } from 'node:perf_hooks';
 import type { StatementSync } from 'node:sqlite';
 import {
   AUTOPILOT_WRAPUP,
@@ -32,6 +33,7 @@ import {
   tryParseJsonObj,
   type ParsedConditionSchedule,
 } from './time-parser.ts';
+import { SoonBatches, type SoonAlarm } from './soon-batches.ts';
 import { WaitTracker } from './wait-tracker.ts';
 
 export {
@@ -44,7 +46,6 @@ export {
 } from './time-parser.ts';
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
-const DEFAULT_SOON_WAKEUP_MS = 30 * 60_000;
 const DEFAULT_CONDITION_POLL_MS = 5_000;
 const DEFAULT_TIMER_ERROR_RETRY_MS = 1_000;
 const NON_RETRYABLE_TIMER_ERROR_CODES = new Set<string>([
@@ -103,13 +104,6 @@ export interface TimerSchedulerMetrics {
 
 type InboxSchedule = { kind?: string; everyMs?: number; raw?: string; rearmed?: boolean; cancelled?: boolean };
 
-const SOON_BATCH_SIZE = 8;
-// Count each delivery once. Future and conditional messages join their
-// target's batch only when the timer has committed their delivery.
-const UNFLUSHED_SOON = `target_actor_id = ? AND drained_at IS NULL AND read_urgency = 'soon'
-  AND (deliver_at <= created_at OR delivered_at IS NOT NULL)
-  AND NOT (json_valid(payload) AND json_extract(payload, '$._soonFlushedAt') IS NOT NULL)`;
-
 export class TimerScheduler {
   private readonly db: KernelDb;
   private readonly scheduler: TurnScheduler;
@@ -123,10 +117,12 @@ export class TimerScheduler {
   private readonly inboxDedupSeq = new Map<string, Set<number>>();
   private readonly cancelledInboxSeqs = new Set<number>();
   private readonly inFlightInboxSeqs = new Map<number, number>();
-  private readonly soonTimers = new Map<string, { fireAt: number; timer: NodeJS.Timeout; inboxSeq: number; refId: string | null }>();
+  private readonly soon: SoonBatches;
+  private readonly soonTimers = new Map<string, SoonAlarm & { timer: NodeJS.Timeout }>();
+  private clockOffset = Date.now() - performance.now();
+  private readonly rechecking = new Set<string>();
   private readonly conditionalTimers = new Map<number, { timer: NodeJS.Timeout; satisfiedSince: number | null; targetActorId: string; condition: ParsedConditionSchedule; checkNow: () => void }>();
   private readonly unsubTurnRelease: () => void;
-  private soonWakeupDelayMs: number;
   private minPeriodMs: number;
   private conditionPollMs: number;
   private errorRetryMs: number;
@@ -139,9 +135,6 @@ export class TimerScheduler {
   private totalBackgroundErrors = 0;
   private readonly backgroundErrorCounts = new Map<string, number>();
 
-  private readonly stmtFullSoonBatch: StatementSync;
-  private readonly stmtFlushSoonBatch: StatementSync;
-  private readonly stmtOldestSoon: StatementSync;
   private readonly stmtUndrainedInbox: StatementSync;
   private readonly stmtUndrainedInboxBySender: StatementSync;
   private readonly stmtInboxBySeq: StatementSync;
@@ -168,7 +161,10 @@ export class TimerScheduler {
     this.cb = cb;
 
     const env = opts.env ?? process.env;
-    this.soonWakeupDelayMs = opts.soonWakeupDelayMs ?? parsePositiveMs(env.LEAF_SOON_WAKEUP_MS, DEFAULT_SOON_WAKEUP_MS);
+    const envDelay = parsePositiveMs(env.LEAF_SOON_WAKEUP_MS, 0);
+    if (opts.soonWakeupDelayMs !== undefined) scheduler.setSoonWakeupMs(opts.soonWakeupDelayMs);
+    else if (scheduler.adaptiveSoon && envDelay) scheduler.setSoonWakeupMs(envDelay);
+    this.soon = new SoonBatches(db.raw, scheduler);
     this.minPeriodMs = opts.minPeriodMs ?? parsePositiveMs(env.LEAF_MIN_PERIOD_MS, MIN_PERIODIC_INTERVAL_MS);
     this.conditionPollMs = opts.conditionPollMs ?? parsePositiveMs(env.LEAF_CONDITION_POLL_MS, DEFAULT_CONDITION_POLL_MS);
     this.errorRetryMs =
@@ -178,14 +174,6 @@ export class TimerScheduler {
     this.errorLogStream = opts.errorLogStream ?? process.stderr;
     this.onBackgroundError = opts.onBackgroundError;
 
-    this.stmtFullSoonBatch = db.raw.prepare(`SELECT 1 FROM inbox WHERE ${UNFLUSHED_SOON} LIMIT 1 OFFSET ${SOON_BATCH_SIZE - 1}`);
-    this.stmtFlushSoonBatch = db.raw.prepare(`UPDATE inbox
-      SET payload = CASE WHEN json_valid(payload) AND json_type(payload) = 'object'
-        THEN json_set(payload, '$._soonFlushedAt', ?)
-        ELSE json_object('body', payload, '_soonFlushedAt', ?) END
-      WHERE ${UNFLUSHED_SOON}`);
-    this.stmtOldestSoon = db.raw.prepare(`SELECT seq, ref_id, MAX(created_at, deliver_at) AS queued_at
-      FROM inbox WHERE ${UNFLUSHED_SOON} ORDER BY queued_at, seq LIMIT 1`);
     this.stmtUndrainedInbox = db.raw.prepare(`SELECT seq, target_actor_id, sender_id, kind, ref_id, payload, read_urgency, deliver_at, dedup_key, console_seen_at, delivered_at, created_at FROM inbox WHERE ${TIMER_INBOX_WHERE} ORDER BY deliver_at ASC, seq ASC`);
     this.stmtUndrainedInboxBySender = db.raw.prepare(`SELECT seq, target_actor_id, payload FROM inbox WHERE sender_id = ? AND target_actor_id != ? AND drained_at IS NULL`);
     this.stmtInboxBySeq = db.raw.prepare(`SELECT seq, target_actor_id, sender_id, kind, ref_id, payload, read_urgency, dedup_key, drained_at, console_seen_at, delivered_at, deliver_at, created_at FROM inbox WHERE seq = ?`);
@@ -198,7 +186,7 @@ export class TimerScheduler {
     this.stmtClearInboxDedupBySeq = db.raw.prepare(`UPDATE inbox SET dedup_key = NULL WHERE seq = ?`);
     this.stmtUpdateInboxDeliverAndPayload = db.raw.prepare(`UPDATE inbox SET deliver_at = ?, payload = ? WHERE seq = ? AND drained_at IS NULL`);
     this.stmtMarkPeriodicInboxRearmed = db.raw.prepare(`UPDATE inbox SET deliver_at = ?, payload = ? WHERE seq = ?`);
-    this.stmtActorStatus = db.raw.prepare(`SELECT kind, status FROM actors WHERE id = ?`);
+    this.stmtActorStatus = db.raw.prepare(`SELECT kind, status, parent_id FROM actors WHERE id = ?`);
     this.stmtSelectIssueIdExists = db.raw.prepare(`SELECT id FROM issues WHERE id = ? LIMIT 1`);
     this.stmtSelectIssueForDelivery = db.raw.prepare(`SELECT id, status, owner_signal, notify_at FROM issues WHERE id = ? LIMIT 1`);
     this.stmtUpdateIssueOnScheduledDelivery = db.raw.prepare(`UPDATE issues SET updated_at = MAX(updated_at, ?), owner_signal = ?, notify_at = ? WHERE id = ?`);
@@ -264,6 +252,7 @@ export class TimerScheduler {
           }
         },
         syncSoonWakeup: (actorId) => this.syncSoonWakeup(actorId),
+        canFlushSoon: (actorId, now) => this.soon.canDrain(actorId, now),
         onError: (source, err) => this.recordError(source, err),
       },
       idleSweepIntervalMs,
@@ -289,6 +278,7 @@ export class TimerScheduler {
       } else if (row?.kind === 'root') {
         this.idleSweeper.onRootTurnReleased(actorId, now);
       }
+      this.recheckAfterRelease(actorId);
       this.waitTracker.maybeFireIdleWorkerWaits(actorId, now);
     });
   }
@@ -318,7 +308,10 @@ export class TimerScheduler {
     this.waitTracker.close();
   }
 
-  setSoonWakeupDelayMs(ms: number): void { this.soonWakeupDelayMs = Math.max(1, Math.floor(ms)); this.scheduler.setSoonWakeupMs(this.soonWakeupDelayMs); }
+  setSoonWakeupDelayMs(ms: number): void {
+    this.scheduler.setSoonWakeupMs(ms);
+    for (const actorId of this.soonTimers.keys()) this.recheckSoon(actorId);
+  }
   setMinPeriodMs(ms: number): void { this.minPeriodMs = Math.max(1, Math.floor(ms)); }
   getMinPeriodMs(): number { return this.minPeriodMs; }
   setConditionPollMs(ms: number): void { this.conditionPollMs = Math.max(5, Math.floor(ms)); }
@@ -329,67 +322,103 @@ export class TimerScheduler {
   }
   setLoadAvgProvider(fn: () => [number, number, number]): void { this.loadAvgProvider = fn; }
 
-  flushFullSoonBatchInTx(actorId: string, now: number): boolean {
-    if (!this.stmtFullSoonBatch.get(actorId)) return false;
-    this.stmtFlushSoonBatch.run(now, now, actorId);
-    return true;
-  }
-
-  // Read the committed queue, since a partial take, dedup or another post
-  // in the same transaction can move the deadline in either direction.
-  syncSoonWakeup(actorId: string): void {
-    if (this.closed) return;
-    const oldest = this.stmtOldestSoon.get(actorId);
-    if (!oldest || this.isActorTerminal(actorId)) return this.cancelSoonWakeup(actorId);
-    const fireAt = Number(oldest.queued_at) + this.soonWakeupDelayMs;
-    const existing = this.soonTimers.get(actorId);
-    if (existing?.fireAt === fireAt && existing.inboxSeq === oldest.seq) return;
-    this.cancelSoonWakeup(actorId);
-    this.armSoonTimer(actorId, Number(oldest.seq), oldest.ref_id as string | null, fireAt);
-  }
-
-  notifySoonBatch(actorId: string, inboxSeq: number, refId: string | null, now: number): void {
-    this.syncSoonWakeup(actorId);
-    if (!this.closed && this.scheduler.hasPendingInbox(actorId, now)) {
-      this.scheduler.notifyInboxEnqueued(actorId, { reason: 'inbox', inboxSeq, refId, now });
+  // Decide and mark the exact deliveries in the same transaction. Never
+  // publish an alarm or a wakeup from a rolled-back group-commit operation.
+  reconcileSoonInTx(actorId: string, now: number, tx?: GroupCommitTx, alarm?: SoonAlarm): void {
+    if (this.closed || actorId === 'user') return;
+    const current = this.soonTimers.get(actorId);
+    if (alarm && current !== alarm) return;
+    if (this.isActorTerminal(actorId)) {
+      this.soon.closeInTx(actorId);
+      if (tx) tx.onCommit(() => this.cancelSoonWakeup(actorId));
+      else this.cancelSoonWakeup(actorId);
+      return;
     }
-  }
-
-  private armSoonTimer(
-    targetActorId: string,
-    inboxSeq: number,
-    refId: string | null,
-    fireAt: number,
-    delayOverride?: number,
-  ): void {
-    if (this.closed) return;
-    const rawDelay = delayOverride !== undefined ? delayOverride : fireAt - Date.now();
-    const delay = Number.isFinite(rawDelay) ? Math.min(Math.max(0, rawDelay), MAX_TIMEOUT_MS) : this.errorRetryMs;
-    const timer = setTimeout(() => {
-      const current = this.soonTimers.get(targetActorId);
-      if (current?.timer === timer) this.soonTimers.delete(targetActorId);
+    const ready = this.soon.checkInTx(actorId, now, current, !!alarm);
+    const committed = () => {
       if (this.closed) return;
-      const fireNow = Date.now();
-      if (fireNow < fireAt) {
-        this.armSoonTimer(targetActorId, inboxSeq, refId, fireAt);
-        return;
-      }
+      const delivery = ready ?? current?.retryWakeup;
       try {
-        if (this.isActorTerminal(targetActorId)) return;
-        if (this.scheduler.notifyExternalWakeup(targetActorId, {
-          reason: 'timer', refId, inboxSeq, now: fireNow, requirePendingInbox: true,
-        })) {
+        this.syncSoonWakeup(actorId, alarm);
+        if (!delivery || !this.scheduler.hasPendingInbox(actorId, now)) return;
+        const { seq: inboxSeq, ref_id: refId } = delivery;
+        if (!alarm) {
+          this.scheduler.notifyInboxEnqueued(actorId, { inboxSeq, refId, now, reason: 'inbox' });
+        } else if (this.scheduler.notifyExternalWakeup(actorId, { inboxSeq, refId, now, reason: 'timer', requirePendingInbox: true })) {
           this.totalTimerWakeups += 1;
         }
       } catch (err) {
-        this.recordError('soon_wakeup', err, { inboxSeq, targetActorId });
-        if (!this.closed && !this.soonTimers.has(targetActorId)) {
-          this.armSoonTimer(targetActorId, inboxSeq, refId, fireAt, this.errorRetryMs);
-        }
+        // The transaction already committed. Retry notification against
+        // the current queue without depending on the row still being unmarked.
+        this.recordError('soon_wakeup', err, { actorId });
+        const pending = this.soonTimers.get(actorId) ?? current;
+        this.armSoonTimer(actorId, {
+          epoch: null, fireAt: now, inboxSeq: delivery?.seq ?? 0, refId: delivery?.ref_id ?? null, ...pending,
+          delay: this.errorRetryMs, retryWakeup: delivery,
+        });
       }
+    };
+    if (tx) tx.onCommit(committed);
+    else committed();
+  }
+
+  // A turn can settle at a boundary before its lease is released. Recheck
+  // after both events and let an already queued idle sweep carry its hint.
+  recheckAfterRelease(actorId: string): void {
+    if (this.closed || !this.scheduler.adaptiveSoon || !this.soonTimers.size) return;
+    const parent = this.stmtActorStatus.get(actorId)?.parent_id;
+    for (const target of [actorId, parent]) {
+      if (typeof target !== 'string' || !this.soonTimers.get(target)?.budget || this.rechecking.has(target)) continue;
+      this.rechecking.add(target);
+      queueMicrotask(() => {
+        this.rechecking.delete(target);
+        if (!this.closed && this.soonTimers.get(target)?.budget) this.recheckSoon(target);
+      });
+    }
+  }
+
+  // Some platforms pause Node timers during suspend. A gap on the
+  // next request prompts a check against uptime, never a wall-clock flush.
+  checkSoonAfterClockChange(monotonicNow: number): void {
+    if (!this.soonTimers.size || !this.scheduler.adaptiveSoon) return;
+    const offset = Date.now() - monotonicNow;
+    if (Math.abs(offset - this.clockOffset) < 1000) return;
+    this.clockOffset = offset;
+    for (const [actorId, alarm] of this.soonTimers) {
+      if (alarm.budget) this.recheckSoon(actorId, alarm);
+    }
+  }
+
+  private recheckSoon(actorId: string, alarm?: SoonAlarm): void {
+    void this.cb.enqueueWrite(tx => this.reconcileSoonInTx(actorId, Date.now(), tx, alarm)).catch(err => {
+      this.recordError('soon_wakeup', err, { actorId });
+      const current = this.soonTimers.get(actorId);
+      if (!this.closed && current && (!alarm || current === alarm)) {
+        this.armSoonTimer(actorId, { ...current, delay: this.errorRetryMs });
+      }
+    });
+  }
+
+  syncSoonWakeup(actorId: string, fired?: SoonAlarm): void {
+    if (this.closed) return;
+    const existing = this.soonTimers.get(actorId);
+    const next = this.soon.nextAlarm(actorId, Date.now(), existing);
+    if (!next || this.isActorTerminal(actorId)) return this.cancelSoonWakeup(actorId);
+    if (existing !== fired && existing?.epoch === next.epoch && existing.fireAt === next.fireAt &&
+        existing.inboxSeq === next.inboxSeq && next.delay > 0) return;
+    this.armSoonTimer(actorId, next);
+  }
+
+  private armSoonTimer(actorId: string, alarm: SoonAlarm): void {
+    this.cancelSoonWakeup(actorId);
+    const delay = Math.min(Math.max(0, Math.ceil(alarm.delay)), MAX_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      const current = this.soonTimers.get(actorId);
+      if (this.closed || current?.timer !== timer) return;
+      this.recheckSoon(actorId, current);
     }, delay);
     timer.unref();
-    this.soonTimers.set(targetActorId, { fireAt, timer, inboxSeq, refId });
+    this.soonTimers.set(actorId, { ...alarm, timer });
   }
 
   cancelSoonWakeup(targetActorId: string): void {
@@ -619,7 +648,6 @@ export class TimerScheduler {
       this.syncSoonWakeup(row.target_actor_id);
       return;
     }
-    this.cancelSoonWakeup(row.target_actor_id);
     if (this.scheduler.notifyExternalWakeup(row.target_actor_id, {
       reason, refId: row.ref_id, inboxSeq: seq, now: fireNow,
     })) {
@@ -870,8 +898,8 @@ export class TimerScheduler {
           if (row.sender_id === 'harness' && fresh.dedup_key === AUTOPILOT_WRAPUP && !freshHasDeliveredAt) {
             closeAutopilotInTx(this.db.raw, fireNow, deliverAt);
           }
-          if (fresh.drained_at === null && row.read_urgency === 'soon' && this.flushFullSoonBatchInTx(row.target_actor_id, fireNow)) {
-            tx.onCommit(() => this.notifySoonBatch(row.target_actor_id, seq, row.ref_id, fireNow));
+          if (fresh.drained_at === null && row.read_urgency === 'soon') {
+            this.reconcileSoonInTx(row.target_actor_id, fireNow, tx);
             return false;
           }
           return fresh.drained_at === null;
@@ -1141,8 +1169,8 @@ export class TimerScheduler {
             true,
           );
           this.stmtMarkInboxDelivered.run(fireNow, seq);
-          if (row.read_urgency === 'soon' && this.flushFullSoonBatchInTx(row.target_actor_id, fireNow)) {
-            tx.onCommit(() => this.notifySoonBatch(row.target_actor_id, seq, row.ref_id ?? refId, fireNow));
+          if (row.read_urgency === 'soon') {
+            this.reconcileSoonInTx(row.target_actor_id, fireNow, tx);
             return false;
           }
           return true;
@@ -1196,6 +1224,14 @@ export class TimerScheduler {
   }
 
   private hydrateInboxTimers(now: number): void {
+    const targets = this.soon.pendingTargets();
+    if (targets.length) {
+      const hooks: Array<() => void> = [];
+      this.db.inTransaction(() => {
+        for (const actorId of targets) this.reconcileSoonInTx(actorId, now, { onCommit: hook => hooks.push(hook) });
+      });
+      for (const hook of hooks) hook();
+    }
     const rows = this.stmtUndrainedInbox.all() as Array<{
       seq: number; target_actor_id: string; sender_id: string; kind: string;
       ref_id: string | null; payload: string; read_urgency: string;
@@ -1687,7 +1723,10 @@ export class TimerScheduler {
     opts?: { holdReason?: string | null; reason?: string | null },
   ): number {
     const fired = this.waitTracker.onActorExited(actorId, exitStatus, now, tx, opts);
+    if (exitStatus !== 'running') tx.onCommit(() => this.recheckAfterRelease(actorId));
     if (isTerminalActorStatus(exitStatus)) {
+      this.soon.closeInTx(actorId);
+      tx.onCommit(() => this.cancelSoonWakeup(actorId));
       this.cancelPeriodicTimersByTerminalSenderInTx(actorId, exitStatus, now, tx);
     }
     return fired;

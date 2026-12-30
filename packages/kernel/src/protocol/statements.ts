@@ -1,4 +1,4 @@
-import { inboxDeliveryReadySql, SELECT_INBOX_BY_DEDUP_KEY } from '../../../store/src/index.ts';
+import { inboxDueSql, SELECT_INBOX_BY_DEDUP_KEY } from '../../../store/src/index.ts';
 import type { KernelDb } from '../store/db.ts';
 
 export type KernelStatements = ReturnType<typeof prepareKernelStatements>;
@@ -216,7 +216,7 @@ export function prepareKernelStatements(db: KernelDb) {
       UPDATE inbox SET drained_at = ? WHERE seq = ? AND drained_at IS NULL
     `),
     stmtDrainInboxForTarget: db.raw.prepare(`
-      UPDATE inbox SET drained_at = ? WHERE seq = ? AND target_actor_id = ? AND drained_at IS NULL AND deliver_at <= ? AND ${inboxDeliveryReadySql()}
+      UPDATE inbox SET drained_at = ? WHERE seq = ? AND target_actor_id = ? AND drained_at IS NULL AND ${inboxDueSql()}
     `),
     stmtDrainInboxScoped: db.raw.prepare(`
       UPDATE inbox SET drained_at = ?

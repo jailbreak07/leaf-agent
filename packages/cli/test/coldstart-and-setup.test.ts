@@ -1403,14 +1403,14 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
 
     const setupProc = runLeafBin(
       ['setup', '--runtime', 'api', '--provider', 'openai', '--api-key-env', 'OPENAI_API_KEY', '--skip-local-models'],
-      { cwd: REPO_ROOT, env },
+      { cwd: homeDir, env },
     );
     assert.equal(setupProc.status, 0, setupProc.stderr + setupProc.stdout);
     assert.match(setupProc.stdout, /Runtime:\s+api\n/);
     assert.equal(setupProc.stdout.match(/Model:\s+(\S+)/)?.[1], `api:openai/${OFFICIAL_PROVIDER_DEFAULT_MODELS.openai}`);
     assert.doesNotMatch(setupProc.stdout, /Runtime:.*rootRuntime=/);
 
-    const doctorProc = runLeafBin(['doctor', '--skip-local-models'], { cwd: REPO_ROOT, env });
+    const doctorProc = runLeafBin(['doctor', '--skip-local-models'], { cwd: homeDir, env });
     assert.equal(doctorProc.status, 0, doctorProc.stderr + doctorProc.stdout);
     assert.match(doctorProc.stdout, /Leaf Agent Doctor — READY/);
     assert.doesNotMatch(doctorProc.stdout, /Recommended actions:/);

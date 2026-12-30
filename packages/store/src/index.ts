@@ -120,6 +120,8 @@ export {
   type OwnerRailRequestSummary,
 } from './owner-rail-ro.ts';
 export {
+  inboxDueSql,
+  soonFlushedSql,
   isOwnerInboxMessage,
   isReservedOwnerInboxKind,
   isTrustedOwnerSenderId,
@@ -315,6 +317,7 @@ export {
   inboxDeliveryReadySql,
   pendingInboxSql,
   soonInboxReadySql,
+  soonBatchPendingSql,
   queryPendingTimedInboxRows,
   queryPsActorsSnapshot,
   queryRunningRetries,
