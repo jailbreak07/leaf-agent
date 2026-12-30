@@ -507,7 +507,12 @@ export function deleteHistory(
         actorId: String(tool.actor_id), summary, meta: serialized });
     }
   }
-  const MESSAGE_DELETE_BATCH_SIZE = 400;
+  // Keep a full issue-sized delete in one base-table batch. The trace cleanup
+  // below has its own smaller variable-limit chunks because each message can
+  // contribute both a persisted trace and a synthetic steps trace.
+  const MESSAGE_DELETE_BATCH_SIZE = 800;
+  const TRACE_DELETE_BATCH_SIZE = 400;
+  const SYNC_INSERT_BATCH_SIZE = 180;
   function removeMessages(rawIds: string[]): number {
     if (rawIds.length === 0) return 0;
     const uniqueIds = Array.from(new Set(rawIds));
@@ -525,6 +530,8 @@ export function deleteHistory(
         if (Number(row.cost_cents ?? 0) > 0) preserveMessageSpend(sql, String(row.id));
       }
       sql.prepare(`DELETE FROM messages_meta WHERE id IN (${matchedPh})`).run(...matchedIds);
+      // Keep the side lookup compact without paying a per-row delete trigger.
+      sql.prepare(`DELETE FROM message_issue_refs WHERE message_id IN (${matchedPh})`).run(...matchedIds);
       sql.prepare(`DELETE FROM deliverables WHERE message_id IN (${matchedPh})`).run(...matchedIds);
       sql.prepare(`DELETE FROM view_entries WHERE entry_id IN (${matchedPh})`).run(...matchedIds);
       // Drop only unshared trace references. The CAS collector owns blob disposal.
@@ -544,17 +551,28 @@ export function deleteHistory(
         }
       }
       if (traceCandidates.length > 0) {
-        const tracePh = traceCandidates.map(() => '?').join(',');
-        sql.prepare(`DELETE FROM trace_index WHERE id IN (${tracePh})
-          AND NOT EXISTS (SELECT 1 FROM messages_meta WHERE trace_id=trace_index.id)
-          AND NOT EXISTS (SELECT 1 FROM view_entries WHERE trace_id IS NOT NULL AND trace_id=trace_index.id)
-          AND NOT EXISTS (SELECT 1 FROM view_entries WHERE entry_id=trace_index.id)`)
-          .run(...traceCandidates);
+        for (let traceOffset = 0; traceOffset < traceCandidates.length; traceOffset += TRACE_DELETE_BATCH_SIZE) {
+          const traceChunk = traceCandidates.slice(traceOffset, traceOffset + TRACE_DELETE_BATCH_SIZE);
+          const tracePh = traceChunk.map(() => '?').join(',');
+          sql.prepare(`DELETE FROM trace_index WHERE id IN (${tracePh})
+            AND NOT EXISTS (SELECT 1 FROM messages_meta WHERE trace_id=trace_index.id)
+            AND NOT EXISTS (SELECT 1 FROM view_entries WHERE trace_id IS NOT NULL AND trace_id=trace_index.id)
+            AND NOT EXISTS (SELECT 1 FROM view_entries WHERE entry_id=trace_index.id)`)
+            .run(...traceChunk);
+        }
       }
       sql.prepare(`DELETE FROM search_edges WHERE src_kind='message' AND src_id IN (${matchedPh})`).run(...matchedIds);
       sql.prepare(`DELETE FROM search_edges WHERE dst_kind='message' AND dst_id IN (${matchedPh})`).run(...matchedIds);
       sql.prepare(`DELETE FROM sync_actions WHERE entity_type='message' AND entity_id IN (${matchedPh})`).run(...matchedIds);
-      for (const id of matchedIds) db.appendSyncAction('message', id, 'delete', {});
+      // Preserve one delete action per message while avoiding 500 individual
+      // prepare/run calls on the hot path.
+      for (let syncOffset = 0; syncOffset < matchedIds.length; syncOffset += SYNC_INSERT_BATCH_SIZE) {
+        const syncChunk = matchedIds.slice(syncOffset, syncOffset + SYNC_INSERT_BATCH_SIZE);
+        const syncValues = syncChunk.map(() => '(?, ?, ?, ?, ?)').join(',');
+        const syncParams = syncChunk.flatMap((id) => [now, 'message', id, 'delete', '{}']);
+        sql.prepare(`INSERT INTO sync_actions (ts, entity_type, entity_id, op, payload) VALUES ${syncValues}`)
+          .run(...syncParams);
+      }
       removed += matchedIds.length;
     }
     return removed;
@@ -582,9 +600,9 @@ export function deleteHistory(
     (ref_id IS NULL AND CASE WHEN json_valid(payload) THEN
       coalesce(payload ->> '$.issueId',payload ->> '$.issue',payload ->> '$.about') END=?)`).all(key, key);
   for (const row of inbox) removeInbox(Number(row.seq));
-  const messages = sql.prepare(`SELECT id FROM messages_meta WHERE NOT ${protectedMessage}
-    AND CASE WHEN json_valid(meta) THEN
-      coalesce(meta ->> '$.issue',meta ->> '$.issueId',meta ->> '$.refId',meta ->> '$.about') END=?`).all(key);
+  const messages = sql.prepare(`SELECT m.id FROM message_issue_refs r
+    JOIN messages_meta m ON m.id = r.message_id
+    WHERE r.issue_id=? AND NOT ${protectedMessage}`).all(key);
   removeMessages(messages.map((row) => String(row.id)));
 
   sql.prepare("DELETE FROM deliverables WHERE source_kind='issue' AND source_id=?").run(key);

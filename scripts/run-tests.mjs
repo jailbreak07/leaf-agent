@@ -1043,6 +1043,11 @@ const ISOLATED_BENCH_TEST_FILES = [
   'packages/kernel/test/search-fts5-and-graph.test.ts',
   'packages/store/test/search-graph-and-temporal.test.ts',
   'packages/store/test/search-vector-hybrid.test.ts',
+  'packages/store/test/artifacts-and-rail-scale-cache.test.ts',
+  'packages/store/test/human-artifacts-pagination-cache.test.ts',
+  'packages/store/test/query-plan-regressions.test.ts',
+  'packages/kernel/test/diagnostics-invariants.test.ts',
+  'packages/gateway/test/search-and-fts.test.ts',
 ];
 
 export async function executeCoreSuite(opts = {}) {
@@ -1814,13 +1819,31 @@ function runNodeTestTargets(nodeTargets, extraFlags = []) {
   if (hasNoTestIsolationArg(extraFlags)) {
     env.NODE_TEST_CONTEXT = '1';
   }
-  const concurrencyArgs = buildDefaultConcurrencyArgs(extraFlags);
-  const res = spawnSync(
-    process.execPath,
-    [SOURCE_CONDITION_ARG, DRAIN_GUARD_ARG, '--test', '--test-timeout=60000', ...concurrencyArgs, ...extraFlags, ...nodeTargets],
-    { cwd: REPO_ROOT, env, stdio: 'inherit' },
-  );
-  return res.status ?? 1;
+  const isolated = new Set(ISOLATED_BENCH_TEST_FILES);
+  const isolatedTargets = nodeTargets.filter((target) => isolated.has(normalizeRelPosix(target)));
+  const regularTargets = nodeTargets.filter((target) => !isolated.has(normalizeRelPosix(target)));
+  const run = (targets, forcedConcurrency = null) => {
+    if (targets.length === 0) return 0;
+    const flags = [...extraFlags];
+    if (forcedConcurrency !== null) {
+      for (let i = flags.length - 1; i >= 0; i -= 1) {
+        if (flags[i] === '--test-concurrency' || String(flags[i]).startsWith('--test-concurrency=')) {
+          flags.splice(i, flags[i] === '--test-concurrency' ? 2 : 1);
+        }
+      }
+      flags.push(`--test-concurrency=${forcedConcurrency}`);
+    }
+    const concurrencyArgs = buildDefaultConcurrencyArgs(flags);
+    const res = spawnSync(
+      process.execPath,
+      [SOURCE_CONDITION_ARG, DRAIN_GUARD_ARG, '--test', '--test-timeout=60000', ...concurrencyArgs, ...flags, ...targets],
+      { cwd: REPO_ROOT, env, stdio: 'inherit' },
+    );
+    return res.status ?? 1;
+  };
+  const regularStatus = run(regularTargets);
+  if (regularStatus !== 0) return regularStatus;
+  return run(isolatedTargets, 1);
 }
 
 function runVitestAppSuite(appRelDir, subTargets = []) {

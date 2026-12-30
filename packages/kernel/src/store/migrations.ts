@@ -44,6 +44,7 @@ const RETIRED_SCHEMA_OBJECTS = [
   'idx_search_temporal_invalid',
   'idx_owner_issue_state_unread',
   'idx_deliverables_source',
+  'idx_messages_history_issue',
 ] as const;
 
 /** Reconciles live canonical columns, indexes, views, and retired-object cleanup. */
@@ -59,8 +60,22 @@ export function reconcileCanonicalSchema(
   if (delivCols.size > 0 && !delivCols.has('version_hash')) {
     raw.exec('ALTER TABLE deliverables ADD COLUMN version_hash TEXT;');
   }
+  const messageCols = new Set(
+    (raw.prepare('PRAGMA table_xinfo(messages_meta)').all() as Array<{ name: string }>).map(
+      (r) => r.name,
+    ),
+  );
+  if (messageCols.size > 0 && !messageCols.has('history_issue')) {
+    raw.exec(`ALTER TABLE messages_meta ADD COLUMN history_issue TEXT GENERATED ALWAYS AS (CASE WHEN json_valid(meta) THEN coalesce(
+      meta ->> '$.issue', meta ->> '$.issueId', meta ->> '$.refId', meta ->> '$.about'
+    ) END) STORED;`);
+  }
   ensureIndexes(raw, SCHEMA_DDL);
   ensureViews(raw, SCHEMA_DDL);
+  raw.exec(`INSERT INTO message_issue_refs(message_id, issue_id)
+    SELECT id, history_issue FROM messages_meta
+    WHERE history_issue IS NOT NULL
+    ON CONFLICT(message_id) DO UPDATE SET issue_id = excluded.issue_id;`);
   for (const name of RETIRED_SCHEMA_OBJECTS) {
     raw.exec(`DROP INDEX IF EXISTS ${name};`);
   }
