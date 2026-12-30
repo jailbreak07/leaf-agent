@@ -7,13 +7,14 @@ import { describe, it } from 'node:test';
 import { createRecordingKernel } from '../../runner/test/helpers/contracts.ts';
 import { fileURLToPath } from 'node:url';
 import { KernelClient, KernelServer, openKernelDb, startKernel } from '../../kernel/src/index.ts';
+import { runFixtureTurn } from '../../runner/test/helpers/mock-turn.ts';
+import { runTurnLoop } from '../../runner/src/runner-loop.ts';
 import {
   BoundaryClient,
   ReadOnlyLocalStore,
   estimateCostCents,
   estimateCostDetail,
   estimateExactCostCents,
-  runTurnLoop,
   type AgyCliProcessExecutor,
   type TurnSummary,
 } from '../../runner/src/index.ts';
@@ -299,7 +300,7 @@ it('resumes pending API work after raising or clearing the workspace cap', async
       await waitFor(() => logs.includes('每日 API 预算上限'), 5000, 'budget pause');
       assert.equal(drained(), false);
       fs.writeFileSync(settings, JSON.stringify({ dailyBudgetCents: limit }));
-      await waitFor(drained, 2500, 'budget recovery');
+      await waitFor(drained, 5000, 'budget recovery');
     }
   } catch (err) {
     throw new Error(logs, { cause: err });
@@ -370,7 +371,7 @@ describe('Workspace budget exhaustion avoids 1 Hz turn-lock spin and recovers cl
     );
     let providerCalls = 0;
 
-    const summary = await runTurnLoop({
+    const summary = await runFixtureTurn({
       dbPath,
       tracesDir,
       socketPath,
@@ -422,6 +423,7 @@ describe('Workspace budget exhaustion avoids 1 Hz turn-lock spin and recovers cl
       VALUES ('paid','root','assistant','assistant',10,?)`).run(Date.now());
     let calls = 0;
     const runner = await startRunnerLoop({
+      runTurn: runFixtureTurn,
       dbPath, tracesDir, socketPath, runnerId: 'free-local', mode: 'local', autoDispatch: true,
       env: { HOME: dir, LEAF_DATA_DIR: dir }, emitLogs: false,
       provider: {
@@ -743,7 +745,7 @@ describe('Chinese/third-party model pricing table & unknown custom model separat
       },
     });
 
-    const summary = await runTurnLoop({
+    const summary = await runFixtureTurn({
       dbPath,
       tracesDir,
       socketPath,

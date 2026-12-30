@@ -8,12 +8,12 @@ import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { putTrace, startKernel } from '../../kernel/src/index.ts';
 import { BoundaryClient, BoundaryStale } from '../src/boundary-client.ts';
-import type { TurnSummary } from '../src/runner-loop.ts';
+import type { TurnSummary } from './helpers/mock-process.ts';
 import { EXPIRED_TOOL_PLACEHOLDER, ReadOnlyLocalStore } from '../src/store-ro.ts';
 
 const RUNNER_ENTRY = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
-  '../src/runner-loop.ts',
+  './helpers/mock-process.ts',
 );
 
 interface ChildRunResult {

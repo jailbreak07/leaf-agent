@@ -1265,7 +1265,8 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     });
 
     async function crash(): Promise<readonly ProcessIdentity[]> {
-      const proc = spawn(process.execPath, [BIN_LEAF_MJS, 'up', '--mode', 'server', '--port', '0'], { env });
+      // Kill the process that actually owns the server children, including in source mode.
+      const proc = spawn(process.execPath, ['--conditions=@leaf/source', BIN_LEAF_MJS, 'up', '--mode', 'server', '--port', '0'], { env });
       let log = '';
       proc.stdout.on('data', (chunk) => { log += chunk; });
       proc.stderr.on('data', (chunk) => { log += chunk; });

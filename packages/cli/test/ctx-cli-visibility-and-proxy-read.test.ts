@@ -14,6 +14,7 @@ import {
   indexMessageMetaInTx,
   openKernelDb,
 } from '../../kernel/src/index.ts';
+import { PROD_RESOURCE_PREFIXES } from '../../platform/src/index.ts';
 import { buildSystemPrompt } from '../../runner/src/prompt-builder.ts';
 import { buildWorldSnapshotWithDigest } from '../../runner/src/world-snapshot.ts';
 import { ReadOnlyLocalStore } from '../../store/src/index.ts';
@@ -937,13 +938,16 @@ describe('ctx CLI search path diagnostics, global --json flag, pinned_notes stat
       fs.writeFileSync(preload, `
         import fs from 'node:fs';
         const real = fs.realpathSync;
-        fs.realpathSync = Object.assign(p => p === ${JSON.stringify(fx.serverDir)}
-          ? '/var/lib/leaf-i4791-fixture' : real(p), { native: real.native });
+        const protectedServerDir = real(${JSON.stringify(fx.serverDir)});
+        const mockProtectedPath = ${JSON.stringify(PROD_RESOURCE_PREFIXES[0] + '-proxy-fixture')};
+        fs.realpathSync = Object.assign(p =>
+          p === ${JSON.stringify(fx.serverDir)} || p === protectedServerDir
+            ? mockProtectedPath : real(p), { native: real.native });
         for (const method of ['lstatSync', 'accessSync', 'existsSync', 'statSync']) {
           const original = fs[method];
           fs[method] = (p, ...args) => {
             if (${JSON.stringify([socket, fx.dbPath])}.includes(p) ||
-                String(p).startsWith('/var/lib/leaf-i4791-fixture/')) {
+                String(p).startsWith(mockProtectedPath + '/')) {
               fs.appendFileSync(${JSON.stringify(metadataLog)}, method + ' ' + p + '\\n');
               throw new Error('unexpected protected metadata probe');
             }

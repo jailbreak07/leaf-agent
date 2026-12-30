@@ -9,7 +9,8 @@ import { describe, it, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { NODE_SETUP_POLICY_FILENAME, readCliDispatchBlockReason } from '../../node/src/index.ts';
 import { inspectConfiguredApiProviders, provisionInstanceHmacSecrets, resolveActorRoleModelPolicy, selectDelegateTarget, validatePolicyDocument } from '../../platform/src/index.ts';
-import { createModelProvider, runTurnLoop } from '../../runner/src/index.ts';
+import { runFixtureTurn } from '../../runner/test/helpers/mock-turn.ts';
+import { createModelProvider } from '../../runner/src/index.ts';
 import { defaultMaxConcurrent } from '../src/routes/runner-concurrency.ts';
 import { fetchJson, postJson } from './helpers/http.ts';
 import { type GatewayStackHandle, startGatewayStack } from './helpers/stack.ts';
@@ -68,7 +69,7 @@ describe("Settings API model normalization and slash-prefixed IDs", () => {
     const provider = createModelProvider({ kind, apiMode: 'chat', apiKey: 'test', baseUrl: `http://127.0.0.1:${addr.port}/v1`, retry: false });
     const say = await postJson(gw.baseUrl + '/api/say', { text: 'hello', to: actorId });
     assert.equal(say.status, 200, say.rawText);
-    const turn = await runTurnLoop({
+    const turn = await runFixtureTurn({
       actorId, sessionId: 'settings', provider, dbPath: gw.dbPath, tracesDir: gw.tracesDir,
       socketPath: gw.socketPath, settingsPath: gw.settingsPath, retryMaxAttempts: 1, env: { LEAF_DATA_DIR: gw.dir },
     });

@@ -34,7 +34,8 @@ import {
 import { createTurnStepCollector, forwardDelegateEventToLive } from '../src/harness-turn-helpers.ts';
 import { runHarnessTurn, type DelegateExecutor } from '../src/harness-turn-runner.ts';
 import { HostTurnExecutor } from '../src/host-turn-executor.ts';
-import { runTurnLoop } from '../src/index.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import { flushLiveActorContextTelemetry } from '../src/live-context-telemetry.ts';
 import { capToolOutput } from '../src/pi-core/calls.ts';
 import { ProviderHttpError, StreamTruncatedError, classifyError } from '../src/pi-core/classify.ts';
@@ -2391,7 +2392,7 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
         },
       };
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath: kernel.dbPath,
         tracesDir: kernel.tracesDir,
         socketPath: kernel.socketPath,
@@ -2464,7 +2465,7 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
           throw new ProviderHttpError({ provider: 'gemini', status: 400, body: 'request aborted due to invalid schema' });
         },
       };
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath: kernel.dbPath,
         tracesDir: kernel.tracesDir,
         socketPath: kernel.socketPath,
@@ -2555,7 +2556,7 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
         },
       };
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath: kernel.dbPath,
         tracesDir: kernel.tracesDir,
         socketPath: kernel.socketPath,
@@ -2964,7 +2965,7 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
       };
 
       // Use config.env (NOT process.env!) for both LEAF_MID_TURN_INJECT_MODE and LEAF_CONTEXT_WINDOW
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath: kernel.dbPath,
         tracesDir: kernel.tracesDir,
         socketPath: kernel.socketPath,
@@ -2984,7 +2985,7 @@ describe('OAR settlement, lifecycle, runner-loop, and pi-core regression fixes',
         op: 'inbox.post',
         message: { targetActorId: 'actor-p28', senderId: 'user', kind: 'user', payload: { text: 'A'.repeat(2_000) } },
       });
-      const summary2 = await runTurnLoop({
+      const summary2 = await runFixtureTurn({
         dbPath: kernel.dbPath,
         tracesDir: kernel.tracesDir,
         socketPath: kernel.socketPath,

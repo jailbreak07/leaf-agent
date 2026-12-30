@@ -35,7 +35,8 @@ import {
   type SealViewEntry,
   type ToolResultRecord,
 } from '../src/index.ts';
-import { formatHydratedUserEntryContent, hydrateTurnContext } from '../src/runner-loop.ts';
+import { hydrateTurnContext } from './helpers/mock-turn-context.ts';
+import { formatHydratedUserEntryContent } from './helpers/mock-turn-context.ts';
 import { ReadOnlyLocalStore } from '../src/store-ro.ts';
 
 describe('pi-core invariant engines (freeze, calls, seal, compact, embed, provider)', () => {

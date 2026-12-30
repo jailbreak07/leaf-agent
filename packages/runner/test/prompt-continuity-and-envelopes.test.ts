@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
-import { compactApiView } from '../src/api-turn-compact.ts';
-import { createApiView, formatHydratedUserEntryContent, hydrateTurnContext } from '../src/api-turn-context.ts';
+import { compactApiView } from './helpers/mock-turn-compact.ts';
+import { createApiView, formatHydratedUserEntryContent, hydrateTurnContext } from './helpers/mock-turn-context.ts';
 import { assembleCompactHandoff } from '../src/compact-handoff.ts';
 import { executeDelegateMode } from '../src/harness-delegate-executor.ts';
 import {

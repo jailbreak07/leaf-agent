@@ -12,7 +12,9 @@ import {
   type DelegateExecutionRequest,
   type RuntimeProfile,
 } from '../src/index.ts';
-import { classifyRuntimePreAcquireGate, runTurnLoop } from '../src/runner-loop.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
+import { classifyRuntimePreAcquireGate } from '../src/runner-loop.ts';
 import { RuntimeCapacity } from '../src/runtime-capacity.ts';
 import { loadRuntimeSelectorPolicy, type RuntimeRegistryAlert } from '../src/runtime-registry.ts';
 import type { RuntimeSnapshot } from '../src/runtime-registry-policies.ts';
@@ -631,7 +633,7 @@ describe('canonical delegate engine alias normalization and pool cooldown prefli
     runtimeRegistry.recordRateLimit429('slot', { retryAfterMs: 60_000 });
     const plans: string[] = [];
     let launches = 0;
-    const result = await runTurnLoop({
+    const result = await runFixtureTurn({
       ...config,
       runtimeRegistry,
       delegateExecutor: {

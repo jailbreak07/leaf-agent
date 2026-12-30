@@ -401,6 +401,7 @@ export function buildHarnessTurnPrompts(opts: {
     sandboxMode: opts.sandboxMode,
   });
   const readWorld = () => buildWorldSnapshotWithDigest(store, actor, {
+    env,
     runtime: actor.kind === 'root' ? captureWorldRuntime({
       ...nativeOpts, dbPath: nativeOpts.dbPath ?? store.dbPath, env, runtimeRegistry: opts.runtimeRegistry,
     }) : undefined,

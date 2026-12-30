@@ -14,10 +14,11 @@ import {
   resolveProviderForActorModel,
 } from '../../cli/src/runner-daemon.ts';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   createModelProvider,
   DeterministicMockProvider,
-  runTurnLoop,
   type DelegateExecutionRequest,
   type DelegateExecutor,
   type ToolExecutorBridge,
@@ -245,7 +246,7 @@ describe('Runner & CLI Regressions (403 curl stderr, delegate suffix, OpenAI rea
         op: 'inbox.post',
         message: { targetActorId: 'a-max', senderId: 'root', kind: 'message', payload: { text: 'loop' } },
       });
-      const maxRes = await runTurnLoop({
+      const maxRes = await runFixtureTurn({
         dbPath: h.dbPath,
         tracesDir: h.tracesDir,
         socketPath: h.sock,
@@ -283,7 +284,7 @@ describe('Runner & CLI Regressions (403 curl stderr, delegate suffix, OpenAI rea
           };
         },
       } as unknown as ToolExecutorBridge;
-      await runTurnLoop({
+      await runFixtureTurn({
         dbPath: h.dbPath,
         tracesDir: h.tracesDir,
         socketPath: h.sock,

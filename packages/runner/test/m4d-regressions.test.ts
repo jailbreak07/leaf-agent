@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createSandboxDriver } from '../../execd/src/index.ts';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import {
   BoundaryClient,
   createModelProvider,
@@ -19,7 +20,6 @@ import {
   type ModelProvider,
   ReadOnlyLocalStore,
   resolveActorModel,
-  runTurnLoop,
   ToolExecutorBridge,
 } from '../src/index.ts';
 
@@ -181,7 +181,7 @@ describe('Runner adversarial regressions (sandbox, billing, view hydration, wait
         },
       });
 
-      const t1 = await runTurnLoop({
+      const t1 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sock,
@@ -203,7 +203,7 @@ describe('Runner adversarial regressions (sandbox, billing, view hydration, wait
         kind: 'user_message',
         payload: { text: 'turn 2' },
       });
-      const t2 = await runTurnLoop({
+      const t2 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sock,
@@ -220,7 +220,7 @@ describe('Runner adversarial regressions (sandbox, billing, view hydration, wait
         kind: 'user_message',
         payload: { text: 'turn 3 should block' },
       });
-      const t3 = await runTurnLoop({
+      const t3 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sock,
@@ -293,7 +293,7 @@ describe('Runner adversarial regressions (sandbox, billing, view hydration, wait
         },
       };
 
-      const turnRes = await runTurnLoop({
+      const turnRes = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sock,
@@ -338,7 +338,7 @@ describe('Runner adversarial regressions (sandbox, billing, view hydration, wait
         },
       };
 
-      const killRes = await runTurnLoop({
+      const killRes = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sock,
@@ -406,7 +406,7 @@ describe('Runner adversarial regressions (sandbox, billing, view hydration, wait
       };
 
       await Promise.all([
-        runTurnLoop({
+        runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: sock,
@@ -415,7 +415,7 @@ describe('Runner adversarial regressions (sandbox, billing, view hydration, wait
           provider: toolOnce('AGENT_A_SECRET_OUTPUT'),
           toolExecutor: bridgeA,
         }),
-        runTurnLoop({
+        runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: sock,
@@ -531,7 +531,7 @@ describe('Runner adversarial regressions (sandbox, billing, view hydration, wait
         },
       };
 
-      const res = await runTurnLoop({
+      const res = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sock,
@@ -666,7 +666,7 @@ rl.on('close', () => process.exit(0));
         },
       });
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sock,

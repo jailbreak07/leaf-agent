@@ -32,7 +32,7 @@ const REQUIRED_DIST_ENTRYPOINT_EXPORTS = [
   ["packages/execd/dist/daemon.js", ["ExecdDaemon"]],
   ["packages/gateway/dist/index.js", ["startGateway"]],
   ["packages/harness/dist/index.js", ["createHarnessSession"]],
-  ["packages/runner/dist/index.js", ["ApiHarnessDriver"]],
+  ["packages/runner/dist/index.js", ["resolveApiProviderConfigFromEnv"]],
   ["packages/node/dist/index.js", ["ActiveTurnBlobPins"]],
   ["packages/node/dist/remote-cas/prep-worker.js", []],
   ["packages/cli/dist/leaf.js", ["runCli"]],

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { runCtxMain } from '../../cli/src/ctx/index.ts';
 import { KernelServer, type BoundaryMessageInput } from '../../kernel/src/index.ts';
-import { hydrateTurnContext } from '../src/api-turn-context.ts';
+import { hydrateTurnContext } from './helpers/mock-turn-context.ts';
 import { collectHarnessTurnInboxBatch } from '../src/harness-turn-goal.ts';
 import { drainMidTurnInboxIntoLastToolResult, formatMidTurnUserUpdateNote, type MidTurnUpdateEntry } from '../src/step-inbox-drain.ts';
 import { waitFor } from './helpers/async.ts';

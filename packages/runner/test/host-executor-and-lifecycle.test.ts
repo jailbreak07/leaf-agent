@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import type { ExecdClient } from '../../execd/src/index.ts';
+import { ExecdClient } from '../../execd/src/index.ts';
+import { tryResolveLiveBwrap } from '../../execd/test/helpers/bwrap.ts';
 import { openKernelDb } from '../../kernel/src/index.ts';
 import { createHostTurnExecutor } from '../src/host-turn-executor.ts';
 import {
@@ -20,6 +21,7 @@ import {
   type RuntimeSnapshot,
   type ShiftScheduleConfig,
 } from '../src/index.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import { createTestKernel } from './helpers/kernel.ts';
 import { withTmpDir } from './helpers/tmp.ts';
 
@@ -174,6 +176,50 @@ describe('HostTurnExecutor Connect/Close Lifecycle', () => {
 });
 
 describe('HostTurnExecutor Model & Worktree Override Threading', () => {
+  for (const external of [true, false]) {
+    it(external ? 'honors LEAF_EXECD_SOCK without starting a second daemon'
+      : 'starts one private Pi daemon on demand and removes its state on close', async t => {
+      if (!external && process.platform === 'linux' && !tryResolveLiveBwrap()) {
+        return t.skip('[CAPABILITY_SKIP] Linux bwrap unavailable');
+      }
+      const k = await createTestKernel('leaf-pi-host-');
+      t.after(k.cleanup);
+      const actorId = 'pi-worker';
+      await k.client.upsertActor({ id: actorId, kind: 'worker', name: actorId, model: 'openai/gpt-5', workDir: k.workDir });
+      const privateDirs = async () => (await fsp.readdir(k.dir)).filter(name => name.startsWith('pi-execd-'));
+      const socket = path.join(k.dir, 'external.sock');
+      const host = await HostTurnExecutor.create({
+        dbPath: k.dbPath, tracesDir: k.tracesDir, socketPath: k.sockPath, workerId: 'pi-host',
+        policyFilePath: path.join(k.dir, 'policy.json'), idleSweepIntervalMs: 0,
+        env: { LEAF_DATA_DIR: k.dir, PATH: process.env.PATH, ...(external ? { LEAF_EXECD_SOCK: socket } : {}) },
+        runTurn: async cfg => {
+          assert.deepEqual(await privateDirs(), []);
+          if (external) {
+            assert.ok(cfg.delegateExecutor instanceof ExecdClient);
+            assert.equal(cfg.delegateExecutor, cfg.execdClient);
+            assert.equal(cfg.getBundledPiExecutor, undefined);
+          } else {
+            assert.equal(cfg.delegateExecutor, undefined);
+            assert.ok(cfg.getBundledPiExecutor);
+            const [first, second] = await Promise.all([cfg.getBundledPiExecutor(), cfg.getBundledPiExecutor()]);
+            assert.equal(first, second);
+            assert.ok(first instanceof ExecdClient);
+            assert.equal((await first.ping()).ok, true);
+            assert.equal((await privateDirs()).length, 1);
+          }
+          return makeStubTurnSummary(cfg, 'pi-turn');
+        },
+      });
+      try {
+        await host.connect();
+        await host.executeTurn({ actorId, sessionId: 'pi-session' });
+      } finally {
+        await host.close();
+      }
+      assert.deepEqual(await privateDirs(), []);
+    });
+  }
+
   it('honors cross-provider req.model override without mismatching provider and model (including overriding CLI-prefixed actor.model)', async () => {
     const k = await createTestKernel('leaf-host-model-override-');
     try {
@@ -184,7 +230,7 @@ describe('HostTurnExecutor Model & Worktree Override Threading', () => {
 
       const host = await HostTurnExecutor.create({
         dbPath: k.dbPath, tracesDir: k.tracesDir, socketPath: k.sockPath,
-        policyFilePath: path.join(k.dir, 'policy.json'), workerId: 'runner-model', idleSweepIntervalMs: 0,
+        policyFilePath: path.join(k.dir, 'policy.json'), workerId: 'runner-model', idleSweepIntervalMs: 0, runTurn: runFixtureTurn,
         env: { LEAF_DATA_DIR: k.dir, LEAF_OPENAI_KEYS: 'sk-openai-test-key', LEAF_ANTHROPIC_KEYS: 'sk-ant-' + 'test-key' },
       });
 
@@ -287,7 +333,7 @@ describe('HostTurnExecutor Model & Worktree Override Threading', () => {
       const host = await HostTurnExecutor.create({
         dbPath: k.dbPath, tracesDir: k.tracesDir, socketPath: k.sockPath,
         policyFilePath: path.join(k.dir, 'policy.json'), workerId: 'runner-wt', idleSweepIntervalMs: 0,
-        execdClient: fakeExecdClient, provider: apiToolProvider, env: { LEAF_DATA_DIR: k.dir },
+        runTurn: runFixtureTurn, execdClient: fakeExecdClient, provider: apiToolProvider, env: { LEAF_DATA_DIR: k.dir },
       });
 
       try {
@@ -539,7 +585,7 @@ describe('HostTurnExecutor local worktree_lease mutual exclusion & split-brain p
     const actorId = 'w-race';
     const opts = {
       dbPath: k.dbPath, tracesDir: k.tracesDir, socketPath: k.sockPath,
-      idleSweepIntervalMs: 0, worktreeLeaseHeartbeatMs: 100, env: { LEAF_DATA_DIR: k.dir },
+      runTurn: runFixtureTurn, idleSweepIntervalMs: 0, worktreeLeaseHeartbeatMs: 100, env: { LEAF_DATA_DIR: k.dir },
     };
     const finish = Promise.withResolvers<void>();
     const provider: ModelProvider = {
@@ -598,7 +644,7 @@ describe('HostTurnExecutor local worktree_lease mutual exclusion & split-brain p
   it('blocks local execution while remote node holds active or waiting_node lease, acquires/releases local lease on managed worktree, fences remote during local turn, and aborts on lost lease', async () => {
     const k = await createTestKernel('leaf-r62-wt-lease-');
     const repoDir = path.join(k.dir, 'repo');
-    const managedWtDir = path.join(k.dir, 'wt-managed');
+    const managedWtDir = path.join(await fsp.realpath(k.dir), 'wt-managed');
     await Promise.all([
       fsp.mkdir(repoDir, { recursive: true }),
       fsp.mkdir(managedWtDir, { recursive: true }),

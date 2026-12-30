@@ -1,25 +1,25 @@
-import type { TurnTrace } from './turn-trace.ts';
-import { formatHydratedUserEntryContent } from './api-turn-context.ts';
+import type { TurnTrace } from '../../src/turn-trace.ts';
+import { formatHydratedUserEntryContent } from './mock-turn-context.ts';
 import {
   extractApiModelFromDelegatePrefix,
   parseApiTargetSpec,
   parseCliPrefixFromModel,
   stripApiModelPrefix,
-} from '../../platform/src/index.ts';
-import { inboxReplayPayload } from '../../store/src/index.ts';
-import { formatRecoveryNotice, readRuntimeSettings } from './harness-turn-runner.ts';
-import { readRuntimePolicy } from './prompt-builder.ts';
+} from '../../../platform/src/index.ts';
+import { inboxReplayPayload } from '../../../store/src/index.ts';
+import { formatRecoveryNotice, readRuntimeSettings } from '../../src/harness-turn-runner.ts';
+import { readRuntimePolicy } from '../../src/prompt-builder.ts';
 import {
   approxTokenCount, clearEmittedCompactHints, executeAutoCompact, extractRecentToolTurnTail,
   isCompactOwnerInput, isPriorityOwnerDirectiveText, truncateMiddle,
-} from './pi-core/compact.ts';
-import type { FrozenHead } from './pi-core/freeze.ts';
-import { ContextWindowExceededError } from './pi-core/key-pool.ts';
-import type { ModelMessage, ModelProvider, ModelResponse } from './pi-core/provider.ts';
-import type { InboxRecord } from './store-ro.ts';
-import type { ApiGenerate } from './api-harness-driver.ts';
-import { buildStepRequestMessages, createApiView, estHeadTokens, hydrateTurnContext } from './api-turn-context.ts';
-import type { ApiTurnContext } from './api-turn.ts';
+} from '../../src/pi-core/compact.ts';
+import type { FrozenHead } from '../../src/pi-core/freeze.ts';
+import { ContextWindowExceededError } from '../../src/pi-core/key-pool.ts';
+import type { ModelMessage, ModelProvider, ModelResponse } from '../../src/pi-core/provider.ts';
+import type { InboxRecord } from '../../src/store-ro.ts';
+import type { ApiGenerate } from './mock-turn.ts';
+import { buildStepRequestMessages, createApiView, estHeadTokens, hydrateTurnContext } from './mock-turn-context.ts';
+import type { ApiTurnContext } from '../../src/provider-turn.ts';
 
 const BARE_CLAUDE_CLI_ALIAS_RE = /^(?:sonnet|opus|haiku)(?:$|[-._\d])/;
 

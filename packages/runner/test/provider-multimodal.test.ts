@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { crc32 } from 'node:zlib';
 import { startGatewayStack } from '../../gateway/test/helpers/stack.ts';
 import { KernelClient } from '../../kernel/src/index.ts';
-import { runTurnLoop } from '../src/runner-loop.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import { renderScreenImage, SCREEN_IMAGE_SUFFIX } from '../../platform/src/index.ts';
 import { sanitizeMessagesForAnthropic } from '../src/pi-core/anthropic-history.ts';
 import { readLocalImageSafely } from '../src/pi-core/local-image-reader.ts';
@@ -293,7 +293,7 @@ describe('ModelProvider multimodal image input & default reasoning_effort', () =
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, images }),
       });
       assert.equal(sent.status, 200, await sent.text());
-      const result = await runTurnLoop({
+      const result = await runFixtureTurn({
         dbPath, tracesDir, socketPath, actorId: 'root', sessionId: `screen-test-${mockServer.requests.length}`, runtimeMode: 'api', env, provider,
       });
       assert.equal(result.status, 'completed', result.reason);
@@ -392,7 +392,7 @@ describe('ModelProvider multimodal image input & default reasoning_effort', () =
           ...(api === 'chat' || api === 'responses' ? { kind: 'openai', apiMode: api } as const : { kind: api }),
           apiKey: 'test-key', baseUrl: mockServer.baseUrl, env, retry: false,
         });
-        const turn = await runTurnLoop({
+        const turn = await runFixtureTurn({
           dbPath, tracesDir, socketPath, actorId: 'root', sessionId: 'image-test',
           runtimeMode: 'api', env, provider,
         });

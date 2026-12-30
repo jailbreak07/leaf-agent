@@ -11,7 +11,8 @@ import { describe, it, test } from 'node:test';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import { restoreWorkspaceInTx } from '../../kernel/src/store/workspace-restore.ts';
 import { reconcileWorkspaceStaging } from '../../kernel/src/store/workspace-staging.ts';
-import { ProviderHttpError, runTurnLoop } from '../../runner/src/index.ts';
+import { runFixtureTurn } from '../../runner/test/helpers/mock-turn.ts';
+import { ProviderHttpError } from '../../runner/src/index.ts';
 import { GatewayServer, type KernelWriteBridge } from '../src/index.ts';
 import { DEFAULT_HISTORY_RPC_TIMEOUT_MS, UnixKernelBridge } from '../src/kernel-bridge.ts';
 import { handleWorkspaceHistory } from '../src/routes/workspace-history.ts';
@@ -635,7 +636,7 @@ describe("Scheduler quarantine clearing on workspace reset and history restore",
     const first = await postJson<{ inboxSeq: number }>(`${stack.baseUrl}/api/say`, { text: 'before reset' });
     assert.equal(first.status, 200, first.rawText);
 
-    const failed = await runTurnLoop({
+    const failed = await runFixtureTurn({
       dbPath: stack.dbPath,
       tracesDir: stack.tracesDir,
       socketPath: stack.socketPath,
@@ -690,7 +691,7 @@ describe("Scheduler quarantine clearing on workspace reset and history restore",
     const after = await postJson<{ inboxSeq: number }>(`${stack.baseUrl}/api/say`, { text: 'after reset' });
     assert.equal(after.status, 200, after.rawText);
 
-    const turn = await runTurnLoop({
+    const turn = await runFixtureTurn({
       dbPath: stack.dbPath,
       tracesDir: stack.tracesDir,
       socketPath: stack.socketPath,

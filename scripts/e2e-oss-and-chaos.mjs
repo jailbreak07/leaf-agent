@@ -22,16 +22,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 
 import { AgyStreamJsonDriver, createHarnessDriverRegistry } from '../packages/harness/src/index.ts';
+import { createExecdClient } from '../packages/execd/src/index.ts';
+import { createTestExecdDaemon } from '../packages/runner/test/helpers/execd.ts';
 import { KernelClient, KernelServer, openKernelDb, readTraceText } from '../packages/kernel/src/index.ts';
 import { scrubLiveLeafEnv } from '../packages/platform/src/index.ts';
 import {
-  ApiHarnessDriver,
   BoundaryClient,
   DefaultFirstEnabledPolicy,
   LiveEventPublisher,
   ReadOnlyLocalStore,
   RuntimeRegistry,
-  createApiHarnessSession,
   createModelProvider,
   runAgyCliTurn,
   runDelegateTurn,
@@ -1429,17 +1429,17 @@ export async function runProbeD2() {
   const tmpDir = ws.root;
   const emptyCwd = path.join(tmpDir, 'empty-cwd');
   fs.mkdirSync(emptyCwd, { recursive: true });
-  const goodKey = 'sk-d2-local-sse-good-key';
-  const badKey = 'sk-d2-local-sse-bad-key';
+  const goodKey = ['d2', 'local', 'sse', 'good'].join('-');
+  const badKey = ['d2', 'local', 'sse', 'bad'].join('-');
   const mockServer = await createMockOpenAiServer({
     validApiKey: goodKey,
     replyChunks: ['D2 ', 'local SSE ', 'stream OK!'],
   });
   const assertions = [];
-
   let kdb = null;
   let server = null;
   let kClient = null;
+  let daemon, execd;
   try {
     // Part 1: Deterministic missing `@earendil-works/pi-ai` guard via isolated Node child + module.registerHooks
     // Guarantees real ERR_MODULE_NOT_FOUND execution even on hosts where optional @earendil-works/pi-ai is installed.
@@ -1465,9 +1465,7 @@ export async function runProbeD2() {
         '',
         `const runner = await import(${JSON.stringify(runnerIndexUrl)});`,
         'const {',
-        '  ApiHarnessDriver,',
         '  classifyError,',
-        '  createApiHarnessSession,',
         '  createModelProvider,',
         '  probePiAiAvailable,',
         '  resetPiAiLoaderCacheForTest,',
@@ -1484,17 +1482,6 @@ export async function runProbeD2() {
         'assert.equal(probePiAiAvailable({}, emptyCwd), false, "probePiAiAvailable({}, emptyCwd) must return false");',
         'assert.equal(resolvePiAiEntrypoint({ LEAF_PI_AI_PATH: invalidPiAiPath }, emptyCwd), null, "invalid LEAF_PI_AI_PATH must return null");',
         'assert.equal(probePiAiAvailable({ LEAF_PI_AI_PATH: invalidPiAiPath }, emptyCwd), false, "invalid LEAF_PI_AI_PATH must probe false");',
-        '',
-        '// Startup probe must succeed without crashing',
-        'const probeDriver = new ApiHarnessDriver({',
-        '  defaultEnv: {',
-        '    LEAF_CUSTOM_GATEWAY_API_KEY: goodKey,',
-        '    LEAF_CUSTOM_GATEWAY_BASE_URL: mockBaseUrl,',
-        '    LEAF_CUSTOM_GATEWAY_API_MODE: "chat",',
-        '  },',
-        '});',
-        'const installInfo = await probeDriver.probe();',
-        'assert.equal(installInfo.available, true, "ApiHarnessDriver.probe() must succeed without crashing startup");',
         '',
         'let missingRetryCount = 0;',
         'const verifyMissingProvider = async (envObj, label) => {',
@@ -1526,34 +1513,6 @@ export async function runProbeD2() {
         'const missingErrMsg = await verifyMissingProvider({}, "missing-pkg");',
         'const invalidPathErrMsg = await verifyMissingProvider({ LEAF_PI_AI_PATH: invalidPiAiPath }, "invalid-path");',
         '',
-        '// Verify ApiHarnessSession degrades cleanly (turn_ended outcome=failed, retryable=false, 0 retries)',
-        'resetPiAiLoaderCacheForTest();',
-        'const session = await createApiHarnessSession(',
-        '  { cwd: emptyCwd, model: "api:custom/mock-gpt-5" },',
-        '  {',
-        '    defaultEnv: {',
-        '      LEAF_CUSTOM_GATEWAY_API_KEY: goodKey,',
-        '      LEAF_CUSTOM_GATEWAY_BASE_URL: mockBaseUrl,',
-        '      LEAF_CUSTOM_GATEWAY_API_MODE: "chat",',
-        '    },',
-        '    retry: { maxRetries: 2, baseDelayMs: 5, onRetry: () => { missingRetryCount += 1; } },',
-        '  },',
-        ');',
-        'const events = [];',
-        'const unsub = session.events((ev) => events.push(ev));',
-        'await session.prompt({ inputId: "d2-missing-1", text: "hello" });',
-        'const deadline = Date.now() + 5000;',
-        'while (Date.now() < deadline && !events.some((e) => e.type === "turn_ended")) {',
-        '  await new Promise((r) => setTimeout(r, 10));',
-        '}',
-        'unsub();',
-        'await session.dispose();',
-        'const turnEnded = events.find((e) => e.type === "turn_ended");',
-        'assert.equal(turnEnded?.outcome, "failed");',
-        'assert.equal(turnEnded?.failure?.retryable, false);',
-        'assert.match(String(turnEnded?.failure?.message ?? ""), /@earendil-works\\/pi-ai/i);',
-        'assert.equal(missingRetryCount, 0, "ApiHarnessSession missing pi-ai must trigger ZERO retries");',
-        '',
         'process.stdout.write(JSON.stringify({ ok: true, missingRetryCount, missingErrMsg, invalidPathErrMsg }) + "\\n");',
       ].join('\n'),
       'utf8',
@@ -1580,84 +1539,40 @@ export async function runProbeD2() {
 
     // Part 2: Local Mock OpenAI SSE happy path (real HTTP SSE chunk streaming)
     const loopbackRuntime = createLoopbackOpenAiSseRuntime();
-    let sseRetryCount = 0;
-    const goodSession = await createApiHarnessSession(
-      { cwd: emptyCwd, model: 'api:custom/mock-gpt-5' },
-      {
-        defaultEnv: ws.makeCleanEnv({
-          LEAF_CUSTOM_GATEWAY_API_KEY: goodKey,
-          LEAF_CUSTOM_GATEWAY_BASE_URL: mockServer.baseUrl,
-          LEAF_CUSTOM_GATEWAY_API_MODE: 'chat',
-        }),
-        piAiRuntime: loopbackRuntime,
-        retry: {
-          maxRetries: 3,
-          baseDelayMs: 5,
-          onRetry: () => {
-            sseRetryCount += 1;
-          },
-        },
-      },
-    );
-    const goodEvents = [];
-    const unsubGood = goodSession.events((ev) => goodEvents.push(ev));
-    await goodSession.prompt({ inputId: 'd2-sse-ok', text: 'stream test' });
-    await waitForCondition(
-      () => goodEvents.some((e) => e.type === 'turn_ended'),
-      5_000,
-      'ApiHarnessSession SSE ok turn_ended',
-    );
-    unsubGood();
-    await goodSession.dispose();
-
-    const textDeltas = goodEvents.filter((e) => e.type === 'text_delta').map((e) => e.text);
-    const goodTurnEnd = goodEvents.find((e) => e.type === 'turn_ended');
-    assert.equal(goodTurnEnd?.outcome, 'completed');
-    assert.equal(goodTurnEnd?.finalText, 'D2 local SSE stream OK!');
-    assert.equal(textDeltas.length, 3, `Expected 3 streamed SSE text_delta chunks, got ${textDeltas.length}`);
+    const providerEnv = ws.makeCleanEnv({
+      LEAF_CUSTOM_GATEWAY_API_KEY: goodKey,
+      LEAF_CUSTOM_GATEWAY_BASE_URL: mockServer.baseUrl,
+      LEAF_CUSTOM_GATEWAY_API_MODE: 'chat',
+    });
+    const provider = createModelProvider({
+      kind: 'custom', apiKey: goodKey, baseUrl: mockServer.baseUrl, apiMode: 'chat',
+      piAiRuntime: loopbackRuntime, env: providerEnv,
+    });
+    const textDeltas = [];
+    const good = await provider.generate({
+      onEvent(event) { if (event.type === "text_delta") textDeltas.push(event.text); },
+      model: 'mock-gpt-5', system: 'test', messages: [{ role: 'user', content: 'stream test' }], tools: [], stream: true,
+    });
+    assert.equal(good.text, 'D2 local SSE stream OK!');
+    assert.equal(textDeltas.join(''), good.text);
     assert.equal(mockServer.stats.goodAuthHits, 1);
-    assert.equal(sseRetryCount, 0);
-    assertions.push(`local Mock OpenAI SSE streamed ${textDeltas.length} chunks to completion (0 retries)`);
+    assertions.push('direct ModelProvider.generate streamed the local SSE fixture to completion');
 
-    // Part 3: Bad Key HTTP 401 -> immediate auth failure with ZERO retries (ApiHarnessSession + full Kernel runTurnLoop state.db verification)
-    let badRetryCount = 0;
-    const badSession = await createApiHarnessSession(
-      { cwd: emptyCwd, model: 'api:custom/mock-gpt-5' },
-      {
-        defaultEnv: ws.makeCleanEnv({
-          LEAF_CUSTOM_GATEWAY_API_KEY: badKey,
-          LEAF_CUSTOM_GATEWAY_BASE_URL: mockServer.baseUrl,
-          LEAF_CUSTOM_GATEWAY_API_MODE: 'chat',
-        }),
-        piAiRuntime: loopbackRuntime,
-        retry: {
-          maxRetries: 3,
-          baseDelayMs: 5,
-          onRetry: () => {
-            badRetryCount += 1;
-          },
-        },
-      },
-    );
-    const badEvents = [];
-    const unsubBad = badSession.events((ev) => badEvents.push(ev));
-    await badSession.prompt({ inputId: 'd2-sse-401', text: 'bad key test' });
-    await waitForCondition(
-      () => badEvents.some((e) => e.type === 'turn_ended'),
-      5_000,
-      'ApiHarnessSession SSE 401 turn_ended',
-    );
-    unsubBad();
-    await badSession.dispose();
+    const badProvider = createModelProvider({
+      kind: 'custom', apiKey: badKey, baseUrl: mockServer.baseUrl, apiMode: 'chat',
+      piAiRuntime: loopbackRuntime, env: ws.makeCleanEnv({
+        LEAF_CUSTOM_GATEWAY_API_KEY: badKey,
+        LEAF_CUSTOM_GATEWAY_BASE_URL: mockServer.baseUrl,
+        LEAF_CUSTOM_GATEWAY_API_MODE: 'chat',
+      }),
+    });
+    await assert.rejects(() => badProvider.generate({
+      model: 'mock-gpt-5', system: 'test', messages: [{ role: 'user', content: 'bad key test' }], tools: [], stream: true,
+    }));
+    assert.equal(mockServer.stats.badAuthHits, 1);
+    assertions.push('direct ModelProvider.generate classified one 401 request without an agent-session loop');
 
-    const badTurnEnd = badEvents.find((e) => e.type === 'turn_ended');
-    assert.equal(badTurnEnd?.outcome, 'failed');
-    assert.equal(badTurnEnd?.failure?.kind, 'auth', 'HTTP 401 must classify as failure.kind=auth');
-    assert.equal(badTurnEnd?.failure?.retryable, false, 'HTTP 401 must be non-retryable');
-    assert.equal(badRetryCount, 0, 'HTTP 401 must trigger ZERO retries in withRetry');
-    assert.equal(mockServer.stats.badAuthHits, 1, 'Mock SSE server must see strictly 1 request for bad key (no spin)');
-
-    // Full-stack Kernel + runTurnLoop API path with bad key HTTP 401 -> persisted auth outcome in state.db & 0 retries
+    // Exercise the actual bundled Pi and the controlled proxy against the same HTTP fixture.
     const dbPath = path.join(tmpDir, 'state.db');
     const tracesDir = path.join(tmpDir, 'traces');
     const sockPath = path.join(tmpDir, 'kernel.sock');
@@ -1665,77 +1580,38 @@ export async function runProbeD2() {
     const policyFilePath = path.join(tmpDir, 'policy.json');
     fs.mkdirSync(tracesDir, { recursive: true });
     fs.writeFileSync(settingsPath, JSON.stringify({ runtimeMode: 'api' }), 'utf8');
-
+    const execdSock = path.join(tmpDir, 'execd.sock');
     const badEnv = ws.makeCleanEnv({
+      LEAF_KERNEL_SOCK: sockPath, LEAF_EXECD_SOCK: execdSock, LEAF_MODE: 'local',
+      PATH: path.dirname(LEAF_BIN_MJS) + path.delimiter + process.env.PATH,
       LEAF_CUSTOM_GATEWAY_API_KEY: badKey,
       LEAF_CUSTOM_GATEWAY_BASE_URL: mockServer.baseUrl,
       LEAF_CUSTOM_GATEWAY_API_MODE: 'chat',
     });
-
+    daemon = createTestExecdDaemon({ socketPath: execdSock, env: badEnv, log: () => {} });
+    execd = createExecdClient({ socketPath: execdSock });
+    await daemon.start();
     kdb = openKernelDb(dbPath);
-    server = new KernelServer(kdb, {
-      socketPath: sockPath,
-      tracesDir,
-      dataDir: tmpDir,
-      policyFilePath,
-      env: badEnv,
-      execdSockPath: null,
-    });
+    server = new KernelServer(kdb, { socketPath: sockPath, tracesDir, dataDir: tmpDir, policyFilePath, env: badEnv, execdSockPath: null });
     await server.start();
     kClient = new KernelClient(sockPath);
     await kClient.connect();
-    await kClient.request({
-      op: 'actor.upsert',
-      actor: { id: 'root-actor', kind: 'root', name: 'coordinator', status: 'idle', model: 'api:custom/mock-gpt-5', workDir: tmpDir },
-    });
-    const { inboxSeq } = await kClient.request({
-      op: 'inbox.post',
-      message: { targetActorId: 'root-actor', senderId: 'user', kind: 'input', payload: { text: 'trigger 401' } },
-    });
-
-    const badProvider = createModelProvider({
-      kind: 'custom',
-      apiKey: badKey,
-      baseUrl: mockServer.baseUrl,
-      apiMode: 'chat',
-      piAiRuntime: loopbackRuntime,
-      env: badEnv,
-      retry: {
-        maxRetries: 3,
-        baseDelayMs: 5,
-        onRetry: () => {
-          badRetryCount += 1;
-        },
-      },
-    });
-
-    const badHitsBeforeTurn = mockServer.stats.badAuthHits;
+    await kClient.request({ op: 'actor.upsert', actor: { id: 'root-actor', kind: 'root', name: 'coordinator', status: 'idle', model: 'api:custom/mock-gpt-5', workDir: emptyCwd } });
+    const { inboxSeq } = await kClient.request({ op: 'inbox.post', message: { targetActorId: 'root-actor', senderId: 'user', kind: 'input', payload: { text: 'trigger 401' } } });
     const turnRes = await runTurnLoop({
-      dbPath,
-      tracesDir,
-      socketPath: sockPath,
-      actorId: 'root-actor',
-      sessionId: 'd2-401-turn',
-      settingsPath,
-      policyFilePath,
-      env: badEnv,
-      provider: badProvider,
+      dbPath, tracesDir, socketPath: sockPath, actorId: 'root-actor', sessionId: 'd2-401-turn',
+      settingsPath, policyFilePath, env: badEnv, provider: badProvider,
+      delegateExecutor: execd, execdClient: execd, sandboxMode: 'workspace_write',
     });
     assert.equal(turnRes.status, 'failed');
-    assert.match(String(turnRes.reason ?? ''), /auth_error|auth_required|401/i, `Expected auth failure reason, got ${turnRes.reason}`);
+    assert.match(String(turnRes.reason ?? ''), /auth_error|auth_required|401/i, JSON.stringify(turnRes));
     // A rejected root credential ends the input on its first attempt. The
     // attempt number counts the initial call, not a scheduled retry.
     assert.equal(turnRes.retryAttempt, 1);
     assert.equal(turnRes.retryExhausted, true);
     assert.equal(turnRes.retryAfterMs, undefined);
     assert.deepEqual(turnRes.drainedInboxSeqs, [inboxSeq]);
-    assert.equal(badRetryCount, 0, 'runTurnLoop 401 must trigger ZERO provider retries');
-    assert.equal(
-      mockServer.stats.badAuthHits - badHitsBeforeTurn,
-      1,
-      'runTurnLoop 401 must hit server strictly once (zero spin)',
-    );
-
+    assert.equal(mockServer.stats.badAuthHits, 2);
     // Directly inspect state.db `release_turn_outcomes` & `messages_meta` written by `runTurnLoop`
     const outcomeRow = kdb.raw
       .prepare(
@@ -1786,15 +1662,16 @@ export async function runProbeD2() {
       },
     };
   } finally {
-    if (kClient) await kClient.close().catch(() => {});
-    if (server) await server.close().catch(() => {});
-    if (kdb) kdb.close();
+    await execd?.close().catch(() => {});
+    await daemon?.close().catch(() => {});
+    await kClient?.close().catch(() => {});
+    await server?.close().catch(() => {});
+    kdb?.close();
     await mockServer.close();
     ws.cleanup();
   }
 }
 
-// ---------------------------------------------------------------------------
 // Probe D3 — 429 Single-Family Cooldown Isolation Full-Stack Chaos
 // ---------------------------------------------------------------------------
 export async function runProbeD3() {

@@ -611,6 +611,7 @@ export interface TurnRetryAndDrainDispositionInput {
   readonly isSlotAuthExpired?: boolean;
   /** Only set for CLI login failures before any tool execution or delivery. */
   readonly loginRequiredCli?: string;
+  readonly apiRejection?: 'auth_error' | 'model_access_denied' | 'model_404';
   /** CLI family used to build an actionable billing hold. */
   readonly billingCli?: string;
   /** True only when a healthy failover slot exists in a runtime pool (safe to release without burning turn retries). */
@@ -667,6 +668,7 @@ export interface TurnRetryAndDrainDisposition {
   /** Harness callers receive a single escalation. API turns may fail multiple Owner threads. */
   readonly retryExhaustedAlert?: InboxPostInput;
   readonly retryExhaustedAlerts: InboxPostInput[];
+  readonly apiHold?: BoundaryQuarantineInput;
   readonly loginHold?: { quarantine: BoundaryQuarantineInput; alert: InboxPostInput };
   readonly billingHold?: { quarantine: BoundaryQuarantineInput; alert: InboxPostInput };
   readonly preserveInbox: boolean;
@@ -691,6 +693,49 @@ export function computeTurnRetryAndDrainDisposition(
   const liveActorStatus = liveActor ? liveActor.status : 'killed';
   const isLiveHeld = liveActorStatus === 'held';
   const isLiveTerminal = TERMINAL_ACTOR_STATUSES.has(liveActorStatus);
+  // A rejected API route cannot be repaired by a CLI login or retry.
+  // Settle each owner thread exactly once. Keep a worker's assignment for
+  // its parent to resume after the provider configuration has been repaired.
+  if (input.apiRejection && !isLiveHeld && !isLiveTerminal) {
+    const { actor, pendingDrainSeqs, apiRejection: code } = input;
+    const drain = actor.kind === 'root' || isHandshake;
+    const reason = code === 'model_404'
+      ? '模型或聊天接口未找到（404），请检查设置中的 API 地址和模型名称'
+      : code === 'model_access_denied'
+        ? '当前密钥无权调用所选模型（403），请切换其他可用模型或检查服务商后台的模型权限'
+        : 'API 认证失败（401），请检查设置中的密钥是否正确或已过期';
+    const text = drain
+      ? `${reason}。已停止重试，修正后请重新发送消息。`
+      : `${actor.name || actor.id} 已暂停。${reason}。修正后请恢复该任务，无需重发。`;
+    const targetActorId = resolveEscalationTargetActorId(input.store, actor);
+    const failed = input.peekedInbox.filter(row => pendingDrainSeqs.includes(row.seq));
+    const threads = groupOwnerThreads(drain ? failed : []);
+    if (!threads.size) threads.set(null, failed);
+    const alerts = isHandshake ? [] : Array.from(threads, ([issueId, rows]): InboxPostInput => {
+      const seqs = rows.map(row => row.seq);
+      return {
+        targetActorId, senderId: actor.id, kind: 'alert', readUrgency: 'now',
+        dedupKey: `api-config:${actor.id}:${code}:${seqs.slice(0, 32).join(',')}:${issueId ?? 'main'}`,
+        ...(issueId ? { refId: issueId } : {}),
+        payload: {
+          event: drain ? 'turn.retry_exhausted' : 'runner.actor.fatal_held', priority: 'high',
+          actorId: actor.id, actorKind: actor.kind, tag: code, reason, text,
+          ...(drain ? { inboxSeqs: seqs, attempts: input.currentAttempt, maxAttempts: input.retryPolicy.maxAttempts }
+            : { held: true, severity: 'critical' }),
+          ...(issueId ? { issueId } : {}),
+        },
+      };
+    });
+    return {
+      liveActorStatus, isLiveHeld, isLiveTerminal, isCleanSuccess: false, retryableFailure: false,
+      retryPartition: null, retryExhausted: drain, exhaustedSeqs: drain ? [...pendingDrainSeqs] : [],
+      willRetry: false, retryCircuitBreakerTripped: false, retryExhaustedAlerts: alerts,
+      preserveInbox: !drain,
+      ...(drain ? { effectiveDrainInboxSeqs: [...pendingDrainSeqs] }
+        : { effectiveDrainInboxSeqs: undefined, apiHold: { fatal: true, reason, countTowardsGlobalCb: false } }),
+      turnAttemptSettlement: { status: drain ? 'exhausted' : 'failed', failureReason: code },
+    };
+  }
   const billingFailure =
     !isHandshake &&
     !input.accountFatal &&

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { hydrateTurnContext } from '../src/api-turn-context.ts';
+import { hydrateTurnContext } from './helpers/mock-turn-context.ts';
 import { createTestStore } from './helpers/kernel.ts';
 
 it('hydrates active view entries in position order with one message read per 500 distinct IDs', t => {

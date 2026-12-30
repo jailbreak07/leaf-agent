@@ -14,9 +14,11 @@ import { createActorToolExecutor } from '../../runner/src/host-turn-env.ts';
 import { provisionActorIssueDeliverablesDir, resolveActorIssueDeliverablesDir } from '../../runner/src/issue-deliverables.ts';
 import { buildSystemPrompt } from '../../runner/src/prompt-builder.ts';
 import { createToolBatch } from '../../runner/src/pi-core/calls.ts';
-import { hydrateTurnContext } from '../../runner/src/api-turn-context.ts';
+import { hydrateTurnContext } from '../../runner/test/helpers/mock-turn-context.ts';
 import { buildAgyContinuityHistory } from '../../runner/src/harness-session-continuity.ts';
-import { BoundaryClient, runTurnLoop, type DelegateExecutionRequest, type ModelRequest } from '../../runner/src/index.ts';
+import { runFixtureTurn } from '../../runner/test/helpers/mock-turn.ts';
+import { runTurnLoop } from '../../runner/src/runner-loop.ts';
+import { BoundaryClient, type DelegateExecutionRequest, type ModelRequest } from '../../runner/src/index.ts';
 import { ReadOnlyLocalStore } from '../../runner/src/store-ro.ts';
 import {
   buildWorkspacePathCheckOptions,
@@ -949,7 +951,7 @@ describe('Discovery takeover delivery & platform safety', () => {
       });
       const prompts: string[] = [];
       try {
-        const result = await runTurnLoop({
+        const result = await runFixtureTurn({
           dbPath, socketPath, tracesDir, actorId: 'root', sessionId: crypto.randomUUID(), runtimeMode: 'api', env, toolExecutor,
           provider: { kind: 'mock', async generate(req) {
             prompts.push(req.system);
@@ -1036,7 +1038,7 @@ describe('Discovery takeover delivery & platform safety', () => {
     await upsertRootActor(socketPath, { workDir: workspaceDir, model: 'openai/gpt-5.4', budgetCents: 500 });
     const requests: string[] = [];
     const file = path.join(repo, 'export.ts');
-    const summary = await runTurnLoop({
+    const summary = await runFixtureTurn({
       dbPath, socketPath, tracesDir, actorId: 'root', sessionId: crypto.randomUUID(), runtimeMode: 'api', env, toolExecutor,
       provider: { kind: 'mock', async generate(req) {
         requests.push(JSON.stringify(req.messages));
@@ -1063,45 +1065,12 @@ describe('Discovery takeover delivery & platform safety', () => {
       callId: 'after', tool: 'read', args: { path: file },
     });
     assert.equal(after.record.isError, true);
-    const effectiveWorld = (messages: readonly { content?: unknown; apiWorld?: unknown }[]): string => {
-      const sections = new Map<string, string>();
-      for (const msg of messages) {
-        if (!msg.apiWorld || typeof msg.content !== 'string') continue;
-        const text = msg.content;
-        if (text === '<world />') {
-          sections.clear();
-          continue;
-        }
-        const isBaseline = text.startsWith('<world>\n');
-        const isDelta = text.startsWith('<world-delta ');
-        if (!isBaseline && !isDelta) continue;
-        if (isBaseline) sections.clear();
-        const body = text.split('\n').slice(1, -1).join('\n');
-        if (!body) continue;
-        for (const section of body.split(/\n(?=  <[a-z])/)) {
-          const removed = /^  <remove section="([a-z_]+)" \/>$/.exec(section)?.[1];
-          if (removed) {
-            sections.delete(removed);
-            continue;
-          }
-          const name = /^  <([a-z_]+)/.exec(section)?.[1];
-          if (name) sections.set(name, section);
-        }
-      }
-      return [...sections.values()].join('\n');
-    };
-    let lastWorldFrame = '';
     const turn = async (calls: { callId: string; tool: string; args: Record<string, unknown> }[]) => {
       const prompts: string[] = [];
-      const result = await runTurnLoop({
+      const result = await runFixtureTurn({
         dbPath, socketPath, tracesDir, actorId: 'root', sessionId: crypto.randomUUID(), runtimeMode: 'api', env, toolExecutor,
         provider: { kind: 'mock', async generate(req) {
-          if (prompts.length === 0) {
-            const latest = req.messages.findLast((m) => m.apiWorld && typeof m.content === 'string');
-            lastWorldFrame = typeof latest?.content === 'string' ? latest.content : '';
-          }
-          const nonWorld = req.messages.filter((m) => !m.apiWorld);
-          prompts.push(req.system + '\n' + effectiveWorld(req.messages) + '\n' + JSON.stringify(nonWorld));
+          prompts.push(req.system + JSON.stringify(req.messages));
           const usage = { inputTokens: 30, outputTokens: 2, costCents: 1 };
           return prompts.length === 1 ? { text: '', usage, stopReason: 'tool_calls', toolCalls: calls }
             : { text: 'ok', usage, stopReason: 'stop', toolCalls: [] };
@@ -1133,8 +1102,8 @@ describe('Discovery takeover delivery & platform safety', () => {
       }
       await say('谢谢');
       const expired = await turn([{ callId: 'expired', tool: 'read', args: { path: file } }]);
-      assert.match(lastWorldFrame, /<remove section="discovery_projects" \/>|<world \/>/);
-      assert.doesNotMatch(expired[0]!, /<discovery_projects/);
+      // Older frames remain in the prefix. The latest delta revokes discovery.
+      assert.match(expired[0]!, /<remove section=\\"discovery_projects\\" \/>/);
       assert.match(expired[1]!, /Write scope violation/);
       for (const [id, dir] of [['I1', repo], ['I2', sibling]] as const) {
         const res = await postJson(stack.baseUrl + '/api/issues/' + id + '/say', { text: '按方案继续' });
@@ -1280,8 +1249,14 @@ describe('Discovery takeover delivery & platform safety', () => {
     const redirected = await turn([{ callId: 'redirected', tool: 'edit', args: {
       path: path.join(sibling, 'export.ts'), oldText: 'unfinished', newText: 'oops',
     } }]);
-    assert.match(lastWorldFrame, /<remove section="selected_project" \/>|<world \/>/);
-    assert.doesNotMatch(redirected[0]!, /<selected_project>/);
+    // The prefix retains earlier selections. Only the new delta revokes access.
+    const latest = redirected[0]!.lastIndexOf('<world-delta ');
+    assert.ok(latest > 0);
+    assert.match(redirected[0]!.slice(0, latest), /<selected_project>/);
+    const delta = redirected[0]!.slice(latest);
+    assert.match(delta, /<remove section=\\"selected_project\\" \/>/);
+    assert.doesNotMatch(delta, /<selected_project>/);
+    assert.match(redirected[1]!, /Write scope violation/);
     assert.equal(fs.readFileSync(path.join(other, 'export.ts'), 'utf8'), 'unfinished');
     assert.equal((await preview(path.join(sibling, 'export.ts'))).status, 403);
     assert.deepEqual(fs.readdirSync(workspaceDir), ['deliverables']);
@@ -1392,7 +1367,7 @@ describe('Discovery takeover delivery & platform safety', () => {
 
     let prompt = '';
     const turn = () =>
-      runTurnLoop({
+      runFixtureTurn({
         dbPath: stack.dbPath,
         socketPath: stack.socketPath,
         tracesDir: stack.tracesDir,
@@ -1850,7 +1825,7 @@ describe('Workspace switching & cold-start lifecycle', () => {
       const say = await postJson(`${baseUrl}/api/say`, { text: `hello ${++seq}` });
       assert.equal(say.status, 200, say.raw);
       const calls: ModelRequest[] = [];
-      const result = await runTurnLoop({
+      const result = await runFixtureTurn({
         dbPath,
         tracesDir,
         settingsPath,

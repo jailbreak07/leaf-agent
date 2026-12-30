@@ -6,9 +6,11 @@ import { describe, it } from 'node:test';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import { runCtxCli } from '../../cli/src/ctx/index.ts';
 import { assembleCompactHandoff } from '../src/compact-handoff.ts';
-import { runTurnLoop, type AgyCliProcessExecutor } from '../src/index.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
+import { type AgyCliProcessExecutor } from '../src/index.ts';
 import type { ModelProvider } from '../src/pi-core/provider.ts';
-import { hydrateTurnContext } from '../src/runner-loop.ts';
+import { hydrateTurnContext } from './helpers/mock-turn-context.ts';
 import { ReadOnlyLocalStore } from '../src/store-ro.ts';
 import { finishToolCall, startToolCall } from '../src/pi-core/calls.ts';
 import type { RunnerToolExecutor } from '../src/runner-loop.ts';
@@ -558,7 +560,7 @@ describe('compact-handoff multi-block assembly & multi-round manifest preservati
         },
       } satisfies RunnerToolExecutor;
 
-      const piT1 = await runTurnLoop({
+      const piT1 = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'worker-st-pi', sessionId: 'st-pi-1',
         runtimeMode: 'api', provider: piProviderT1, toolExecutor: piToolExec,
       });
@@ -583,7 +585,7 @@ describe('compact-handoff multi-block assembly & multi-round manifest preservati
           return { text: 'Turn 2 ok', toolCalls: [], usage: { inputTokens: 60, outputTokens: 5, costCents: 1 }, stopReason: 'stop' };
         },
       };
-      const piT2 = await runTurnLoop({
+      const piT2 = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'worker-st-pi', sessionId: 'st-pi-2',
         runtimeMode: 'api', provider: piProviderT2,
       });

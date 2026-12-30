@@ -4,13 +4,13 @@ import assert from 'node:assert/strict';
 import { runCtxMain } from '../../../cli/src/ctx/index.ts';
 import { BoundaryClient } from '../../src/boundary-client.ts';
 import type { ToolExecutionLeaseIdentity } from '../../src/host-turn-env.ts';
-import { runTurnLoop } from '../../src/runner-loop.ts';
+import { runFixtureTurn } from './mock-turn.ts';
 
 const { dbPath, tracesDir, socketPath, actorId } = JSON.parse(process.argv[2]!);
 const admin = new BoundaryClient(socketPath);
 await admin.connect();
 let lease: ToolExecutionLeaseIdentity | null = null;
-const result = await runTurnLoop({
+const result = await runFixtureTurn({
   dbPath, tracesDir, socketPath, actorId, sessionId: 'before-crash',
   provider: {
     kind: 'mock',

@@ -36,6 +36,8 @@ import {
   EMPTY_WORLD_DIGEST,
   readPriorInjectedWorldFromStore,
 } from '../src/harness-turn-settlement.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   DEFAULT_TURN_TIMEOUT_POLICY,
   PERSISTENT_TURN_TIMEOUT_POLICY,
@@ -64,7 +66,6 @@ import {
   resolveTurnTimeoutPolicy,
   runAgyCliTurn,
   runDelegateTurn,
-  runTurnLoop,
   syncSlotCredentialsToActorHome,
   validateRuntimeIsolation,
   type AgyCliProcessExecutor,
@@ -3632,7 +3633,7 @@ describe('Devin routing, HOME preservation, isolation, and credential observatio
         LEAF_ADMIN_TOKEN: 'secret-admin-tok',
         LEAF_ROOT_TOKEN_SECRET: 'secret-root-hmac',
       };
-      const resHost = await runTurnLoop({
+      const resHost = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: kernelSock,
@@ -3680,7 +3681,7 @@ describe('Devin routing, HOME preservation, isolation, and credential observatio
         message: { targetActorId: 'del-devin-seeded', senderId: 'root', kind: 'delegate', refId: 'I3716', payload: { goal: 'verify seeded slot' } },
       });
 
-      const resSeeded = await runTurnLoop({
+      const resSeeded = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: kernelSock,

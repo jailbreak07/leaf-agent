@@ -19,12 +19,13 @@ import {
   validatePolicyDocument,
   resolveIpcEndpoint,
 } from '../../platform/src/index.ts';
+import { runFixtureTurn } from '../../runner/test/helpers/mock-turn.ts';
+import { runTurnLoop } from '../../runner/src/runner-loop.ts';
 import {
   BoundaryClient,
   DefaultFirstEnabledPolicy,
   ReadOnlyLocalStore,
   RuntimeRegistry,
-  runTurnLoop,
   type RuntimeProfile,
   StickyWeightedRendezvousPolicy,
   createHostTurnExecutor,
@@ -124,7 +125,7 @@ describe('Full-stack autonomous Control-Plane node turn dispatch E2E', () => {
         explicitAgents: true, provider: makeFastMockProvider('node'),
         runTurn: async (cfg) => {
           const startedAt = Date.now();
-          const summary = await runTurnLoop(cfg);
+          const summary = await runFixtureTurn(cfg);
           if (summary.status === 'completed' && summary.drainedInboxSeqs.length > 0) {
             executions.push({ executor: 'node', actorId: cfg.actorId, startedAt, completedAt: Date.now(), drainedCount: summary.drainedInboxSeqs.length });
           }
@@ -146,7 +147,7 @@ describe('Full-stack autonomous Control-Plane node turn dispatch E2E', () => {
         },
         runTurn: async (cfg) => {
           const startedAt = Date.now();
-          const summary = await runTurnLoop(cfg);
+          const summary = await runFixtureTurn(cfg);
           if (summary.status === 'completed' && summary.drainedInboxSeqs.length > 0) {
             executions.push({ executor: 'runner', actorId: cfg.actorId, startedAt, completedAt: Date.now(), drainedCount: summary.drainedInboxSeqs.length });
           }
@@ -335,7 +336,7 @@ describe('Full-stack autonomous Control-Plane node turn dispatch E2E', () => {
               ipcSent: {}, committedSeq: 0,
             };
           }
-          const summary = await runTurnLoop(cfg);
+          const summary = await runFixtureTurn(cfg);
           if (summary.status === 'completed' && summary.drainedInboxSeqs.length > 0) drainedActors.add(cfg.actorId);
           return summary;
         },
@@ -826,7 +827,7 @@ describe('leaf node connect + RuntimeRegistry dynamic heartbeat + HostTurnExecut
         runtimes: [{ agentType: 'default', maxConcurrency: 1, availableConcurrency: 1, health: 'healthy' }],
         env: cleanCtxTestEnv({ LEAF_MODE: 'local', LEAF_MODEL_PROVIDER: 'mock' }),
         runTurn: async cfg => {
-          const summary = await runTurnLoop({
+          const summary = await runFixtureTurn({
             ...cfg, runtimeMode: 'api', retryBackoffMs: [5000],
             provider: {
               kind: 'openai',
@@ -894,7 +895,7 @@ describe('leaf node connect + RuntimeRegistry dynamic heartbeat + HostTurnExecut
         explicitAgents: true, emitLogs: false,
         env: cleanCtxTestEnv({ LEAF_MODE: 'local', LEAF_MODEL_PROVIDER: 'mock' }),
         runTurn: async cfg => {
-          const summary = await runTurnLoop({
+          const summary = await runFixtureTurn({
             ...cfg, runtimeMode: 'api', retryBackoffMs: [5000, 15000, 45000],
             provider: {
               kind: 'openai',

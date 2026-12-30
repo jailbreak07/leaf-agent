@@ -18,6 +18,8 @@ import { PersistentCtxProxyForwarder } from '../../execd/src/delegate/ctx-proxy-
 import { createHarnessSession, HarnessDriverRegistry, type HarnessCapabilities, type HarnessDriver, type HarnessSessionSpi, type RawRecord } from '../../harness/src/index.ts';
 import { KernelClient, KernelServer, openKernelDb, type AcquireTurnResult } from '../../kernel/src/index.ts';
 import { RELEASE_CANARY_ACTOR_ID } from '../../platform/src/index.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   BoundaryClient,
   BoundaryStale,
@@ -28,7 +30,6 @@ import {
   ReadOnlyLocalStore,
   RuntimeRegistry,
   StickyWeightedRendezvousPolicy,
-  runTurnLoop,
   type AgyCliProcessExecutor,
   type ModelMessage,
   type ModelProvider,
@@ -193,7 +194,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         },
       };
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -232,7 +233,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
           throw new Error('aborted by matching epoch');
         },
       };
-      const summary2 = await runTurnLoop({
+      const summary2 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -467,7 +468,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         },
       };
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -553,7 +554,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
           };
         },
       };
-      const dblSummary = await runTurnLoop({
+      const dblSummary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -729,7 +730,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         return origCommit(boundary);
       }) as typeof runnerClient.commitBoundary;
 
-      const sumA = await runTurnLoop({
+      const sumA = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -795,7 +796,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       }) as typeof runnerClient.commitBoundary;
 
       const reqsB: ModelRequest[] = [];
-      const sumB = await runTurnLoop({
+      const sumB = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -897,7 +898,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
 
       // Fail twice on A alone (attempts 1/3 and 2/3)
       for (let i = 1; i <= 2; i += 1) {
-        const res = await runTurnLoop({
+        const res = await runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: sockPath,
@@ -920,7 +921,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       });
 
       // Turn 3 claims [A, B] together and fails -> A hits 3/3 (exhausted & drained!), B hits 1/3 (PRESERVED in inbox!)
-      const res3 = await runTurnLoop({
+      const res3 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -958,7 +959,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       await kc.request({ op: 'actor.resume', actorId: 'w-mixed' });
 
       // Turn 4 succeeds on B alone (proving B kept its budget and completes cleanly!)
-      const res4 = await runTurnLoop({
+      const res4 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -1119,7 +1120,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       }) as typeof runnerClient.commitBoundary;
 
       const observedReqs: ModelRequest[] = [];
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -1206,7 +1207,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
 
       let stepCalls = 0;
       const observedStepReqs: ModelRequest[] = [];
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -1344,7 +1345,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       }) as typeof runnerClient.acquireTurn;
 
       let modelCalled = false;
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -1402,7 +1403,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         message: { targetActorId: 'w-held-mid', senderId: 'user', kind: 'input', payload: { text: 'finish before hold' } },
       });
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -1494,7 +1495,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         },
       } satisfies RunnerToolExecutor;
 
-      const apiRes = await runTurnLoop({
+      const apiRes = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -1633,7 +1634,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       } satisfies RunnerToolExecutor;
 
       let calls = 0;
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -1751,7 +1752,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       });
 
       const observedReqs: ModelRequest[] = [];
-      const res = await runTurnLoop({
+      const res = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -1854,7 +1855,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       }) as typeof runnerClient.commitBoundary;
 
       let providerCalls = 0;
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -1991,7 +1992,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       }) as typeof runnerClient.commitBoundary;
 
       let callIdx = 0;
-      const resA = await runTurnLoop({
+      const resA = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -2038,7 +2039,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       });
 
       let crashCall = 0;
-      const resCrash = await runTurnLoop({
+      const resCrash = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -2125,7 +2126,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         op: 'inbox.post',
         message: { targetActorId: 'w-maxatt', senderId: 'user', kind: 'input', payload: { text: 'fail twice' } },
       });
-      const r1 = await runTurnLoop({
+      const r1 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -2139,7 +2140,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       assert.equal(r1.retryMaxAttempts, 2, 'Runner MUST use Kernel frozen lock.maxAttempts=2, NOT Runner env=5');
       assert.equal(r1.retryExhausted, false);
 
-      const r2 = await runTurnLoop({
+      const r2 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -2166,7 +2167,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       runnerClient.commitBoundary = (async () => {
         throw new Error('simulated_transient_commit_failure');
       }) as typeof runnerClient.commitBoundary;
-      await runTurnLoop({
+      await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -2416,7 +2417,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         },
       };
 
-      const res = await runTurnLoop({
+      const res = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -2495,7 +2496,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       });
 
       let stepCalls = 0;
-      const res = await runTurnLoop({
+      const res = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -2747,7 +2748,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         },
       } satisfies RunnerToolExecutor;
 
-      const workerRes = await runTurnLoop({
+      const workerRes = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -2814,7 +2815,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
           };
         },
       };
-      const okRes = await runTurnLoop({
+      const okRes = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -2881,7 +2882,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         },
       };
 
-      const nfRes = await runTurnLoop({
+      const nfRes = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -2948,7 +2949,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         op: 'inbox.post',
         message: { targetActorId: 'w-shared-sess', senderId: 'user', kind: 'input', payload: { text: 'exec 1' } },
       });
-      const r1 = await runTurnLoop({
+      const r1 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -2970,7 +2971,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         op: 'inbox.post',
         message: { targetActorId: 'w-shared-sess', senderId: 'user', kind: 'input', payload: { text: 'exec 2' } },
       });
-      const r2 = await runTurnLoop({
+      const r2 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -3010,7 +3011,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       `);
       let chkErrProviderCalls = 0;
       try {
-        const resChkErr = await runTurnLoop({
+        const resChkErr = await runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: sockPath,
@@ -3053,17 +3054,17 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       });
 
       const childScript = path.join(tmp, 'sigkill-after-checkpoint.mts');
-      const runnerIndexUrl = path.resolve(process.cwd(), 'packages/runner/src/index.ts');
+      const fixtureUrl = path.resolve(process.cwd(), 'packages/runner/test/helpers/mock-turn.ts');
       const kernelIndexUrl = path.resolve(process.cwd(), 'packages/kernel/src/index.ts');
       fs.writeFileSync(
         childScript,
         `
         import { KernelClient } from ${JSON.stringify(kernelIndexUrl)};
-        import { runTurnLoop } from ${JSON.stringify(runnerIndexUrl)};
+        import { runFixtureTurn } from ${JSON.stringify(fixtureUrl)};
         const kc = new KernelClient(${JSON.stringify(sockPath)});
         await kc.connect();
         let calls = 0;
-        await runTurnLoop({
+        await runFixtureTurn({
           dbPath: ${JSON.stringify(dbPath)},
           tracesDir: ${JSON.stringify(tracesDir)},
           socketPath: ${JSON.stringify(sockPath)},
@@ -3203,6 +3204,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       const waitUnblockB = new Promise<void>((r) => { unblockBFn = r; });
 
       const host = await createHostTurnExecutor({
+        runTurn: runFixtureTurn,
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -3337,7 +3339,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         },
       } satisfies RunnerToolExecutor;
 
-      const rbRes = await runTurnLoop({
+      const rbRes = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -3390,7 +3392,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         op: 'inbox.post',
         message: { targetActorId: RELEASE_CANARY_ACTOR_ID, senderId: 'user', kind: 'input', payload: { text: 'handshake api' } },
       });
-      const apiHs = await runTurnLoop({
+      const apiHs = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -3660,7 +3662,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
 
       let sgCalls = 0;
       let summarizerSawSameGenNote = false;
-      const sgRes = await runTurnLoop({
+      const sgRes = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -3700,7 +3702,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
 
       let psCalls = 0;
       let postCompactReqMsgs: ModelMessage[] = [];
-      const psRes = await runTurnLoop({
+      const psRes = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -3762,7 +3764,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       let g12Calls = 0;
       let reqAfterG12: ModelMessage[] = [];
       try {
-        const g12Res = await runTurnLoop({
+        const g12Res = await runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: sockPath,
@@ -3886,7 +3888,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       let s2ProviderCalls = 0;
       let step3Messages: ModelMessage[] = [];
       try {
-        const s2Res = await runTurnLoop({
+        const s2Res = await runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: sockPath,
@@ -3992,7 +3994,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       }) as typeof dsClient.commitBoundary;
 
       try {
-        const dsRes = await runTurnLoop({
+        const dsRes = await runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: sockPath,
@@ -4058,7 +4060,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         END;
       `);
       try {
-        const resUa = await runTurnLoop({
+        const resUa = await runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: sockPath,
@@ -4160,7 +4162,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       await kc.request({ op: 'inbox.post', message: { targetActorId: 'w-pretool-chk', senderId: 'user', kind: 'input', payload: { text: 'pre-tool checkpoint' } } });
       let spentObservedInsideTool = -1;
       let ptCalls = 0;
-      const ptRes = await runTurnLoop({
+      const ptRes = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -4213,7 +4215,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
           message: { targetActorId: 'w-shared-msg', senderId: 'user', kind: 'input', payload: { text: `msg-${label}` } },
         });
         let callN = 0;
-        const r = await runTurnLoop({
+        const r = await runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: sockPath,
@@ -4365,7 +4367,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         op: 'inbox.post',
         message: { targetActorId: 'w-early-setup-fail', senderId: 'user', kind: 'input', payload: { text: 'run in missing worktree' } },
       });
-      const resEarly = await runTurnLoop({
+      const resEarly = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -4766,6 +4768,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       },
     };
     const host = await createHostTurnExecutor({
+      runTurn: runFixtureTurn,
       dbPath,
       tracesDir,
       socketPath: sockPath,
@@ -4896,7 +4899,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         WHEN NEW.actor_id = 'w-pretool-lease'
         BEGIN SELECT RAISE(ABORT, 'injected_pretool_checkpoint_fail'); END;
       `);
-      const pretoolRes = await runTurnLoop({
+      const pretoolRes = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -4989,7 +4992,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
           WHEN NEW.actor_id = 'w-ledger-e2e-fail'
           BEGIN SELECT RAISE(ABORT, 'injected_e2e_spend_fail'); END;
         `);
-        const e2eFailRes = await runTurnLoop({
+        const e2eFailRes = await runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: sockPath,
@@ -5173,7 +5176,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
           op: 'inbox.post',
           message: { targetActorId: 'w-3x-sess', senderId: 'user', kind: 'input', payload: { text: `msg ${tid}` } },
         });
-        const r = await runTurnLoop({
+        const r = await runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: sockPath,
@@ -5594,7 +5597,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
       `);
       setUnconfirmedSpendLedgerFsHooksForTest(eioDirFsyncHooks);
       try {
-        const resEioE2e = await runTurnLoop({
+        const resEioE2e = await runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: sockPath,
@@ -6204,7 +6207,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         };
 
         try {
-          const summary = await runTurnLoop({
+          const summary = await runFixtureTurn({
             dbPath,
             tracesDir,
             socketPath: sockPath,

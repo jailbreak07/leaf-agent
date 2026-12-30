@@ -15,6 +15,7 @@ import {
   workspaceBudget,
 } from '../../store/src/index.ts';
 import { recordUnconfirmedSpendLedger, replayUnconfirmedSpendLedger } from '../../runner/src/unconfirmed-spend-ledger.ts';
+import { runFixtureTurn } from '../../runner/test/helpers/mock-turn.ts';
 import { runTurnLoop } from '../../runner/src/runner-loop.ts';
 import { buildPiStreamResponse } from '../../runner/src/pi-core/provider-adapter.ts';
 import { GatewayNodeTurnDispatcher, type RunnableActorCandidate } from '../../node/src/index.ts';
@@ -61,7 +62,7 @@ async function workspace(t: TestContext, model: string, limit: number) {
     options: { beforeCall?: () => Promise<void>; zeroPrice?: 'billed' | 'local_free' } = {}) {
     assert.equal(await send(), 200);
     let calls = 0;
-    const result = await runTurnLoop({
+    const result = await runFixtureTurn({
       dbPath, tracesDir, socketPath, settingsPath, actorId,
       sessionId: conflict ? 'retry' : 'shared', initialBatchSeq: conflict ? 0 : seq++,
       runtimeMode: 'api', env: { HOME: tmp, LEAF_HOME: tmp }, reserveCents: 10,
@@ -142,7 +143,7 @@ for (const { model, cost, tokens, limit, expectedCents } of [
     async function run(actorId: string) {
       await w.client.upsertActor({ id: actorId, kind: 'worker', name: actorId, model, budgetCents: 10000, workDir: w.tmp });
       await w.client.postInbox({ targetActorId: actorId, senderId: 'user', kind: 'user_message', payload: { text: 'hello' } });
-      return runTurnLoop({
+      return runFixtureTurn({
         dbPath: w.dbPath, tracesDir: w.tracesDir, socketPath: w.socketPath, settingsPath: w.settingsPath,
         actorId, sessionId: actorId, provider, runtimeMode: 'api', reserveCents: 10,
         env: { HOME: w.tmp, LEAF_HOME: w.tmp },

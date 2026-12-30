@@ -12,7 +12,8 @@ import type { WireActor as ConsoleWireActor } from '../../../apps/console/src/co
 import { extractWorkBasis, formatWorkBasisRef } from '../../../apps/console/src/core/state/actor-label.ts';
 import { createSandboxDriver } from '../../execd/src/index.ts';
 import { KernelClient, KernelServer, openKernelDb, SCHEMA_DDL, type KernelDb } from '../../kernel/src/index.ts';
-import { BoundaryClient, KeyPoolModelProvider, ProviderHttpError, ProviderKeyPool, runTurnLoop, ToolExecutorBridge } from '../../runner/src/index.ts';
+import { runFixtureTurn } from '../../runner/test/helpers/mock-turn.ts';
+import { BoundaryClient, KeyPoolModelProvider, ProviderHttpError, ProviderKeyPool, ToolExecutorBridge } from '../../runner/src/index.ts';
 import { FeedReadOnlyQueries, INBOX_SEQ_BASE, ReadOnlyStoreContext, decodeFeedCursor } from '../../store/src/index.ts';
 import { ImAdapterRegistry } from '../src/adapters/interface.ts';
 import { GatewayAuth } from '../src/auth.ts';
@@ -275,7 +276,7 @@ describe('Gateway bootstrap clientMutationId & recentMessages window', () => {
         { callId: 'first', tool: 'read', args: { path: 'marker.txt' } },
         { callId: 'last', tool: 'post', args: { to: 'user', body: 'checked', end: true, ...(about ? { kind: 'issue_say', issueId: about } : {}) } },
       ];
-      const turn = await runTurnLoop({
+      const turn = await runFixtureTurn({
         dbPath, tracesDir, socketPath, actorId: 'root', sessionId: 'read-post', runtimeMode: 'api',
         provider: { kind: 'mock', async generate(req) {
           if (calls.length === 1) assert.ok(req.messages.some(m => m.role === 'tool' && m.content.includes('private file contents')));
@@ -680,7 +681,7 @@ describe('Gateway bootstrap clientMutationId & recentMessages window', () => {
       const config = { dbPath, tracesDir, socketPath, actorId: 'root', runtimeMode: 'api' as const };
       if (mode === 'mixed claim') {
         const started = Promise.withResolvers<void>();
-        const active = runTurnLoop({ ...config, sessionId: 'mixed', provider: {
+        const active = runFixtureTurn({ ...config, sessionId: 'mixed', provider: {
           kind: 'mock', async generate(_req, signal) {
             started.resolve();
             return new Promise<never>((_, reject) => signal!.addEventListener('abort', () => reject(new Error('aborted'))));
@@ -695,7 +696,7 @@ describe('Gateway bootstrap clientMutationId & recentMessages window', () => {
       assert.equal((await stop()).body.data.reason, 'no_active_turn');
       assert.deepEqual(db.raw.prepare("SELECT seq FROM inbox WHERE target_actor_id='root' AND drained_at IS NULL").all().map(r => r.seq), [b]);
       let calls = 0;
-      const run = (sessionId: string) => runTurnLoop({ ...config, sessionId,
+      const run = (sessionId: string) => runFixtureTurn({ ...config, sessionId,
         provider: { kind: 'mock', async generate(req) {
           calls++;
           assert.equal(req.messages.filter(m => m.role === 'user' && m.content.includes('window-B')).length, 1);
@@ -1001,7 +1002,7 @@ describe('Gateway bootstrap clientMutationId & recentMessages window', () => {
       });
       await waitFor(() => getSyncResponseCacheStats(gateway.store).syncSubscribers > 0);
       const started = Promise.withResolvers<void>();
-      const turn = (sessionId: string) => runTurnLoop({
+      const turn = (sessionId: string) => runFixtureTurn({
         dbPath, tracesDir, socketPath, actorId: 'root', sessionId, runtimeMode: 'api',
         provider: { kind: 'mock', generate: async (_req, signal) => {
           started.resolve();
@@ -1036,7 +1037,7 @@ describe('Gateway bootstrap clientMutationId & recentMessages window', () => {
     for (const text of ['first question', 'first correction', 'second correction']) {
       const posted = await postJson<{ inboxSeq: number }>(baseUrl + '/api/say', { text });
       const started = Promise.withResolvers<void>();
-      const turn = runTurnLoop({
+      const turn = runFixtureTurn({
         dbPath, tracesDir, socketPath, actorId: 'root', sessionId: text, runtimeMode: 'api',
         provider: { kind: 'mock', async generate(req, signal) {
           messages.push(req.messages.map(m => m.content));
@@ -1078,7 +1079,7 @@ describe('Gateway bootstrap clientMutationId & recentMessages window', () => {
           },
         }),
       });
-      const turn = (sessionId: string) => runTurnLoop({
+      const turn = (sessionId: string) => runFixtureTurn({
         dbPath, tracesDir, socketPath, actorId: 'root', sessionId, runtimeMode: 'api', provider, retryMaxAttempts: 3,
       });
       const cursor = db.getLatestSyncSeq();

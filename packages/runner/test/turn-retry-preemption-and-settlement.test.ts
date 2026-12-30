@@ -14,6 +14,8 @@ import {
 import { BoundaryClient, ProtocolError } from '../src/boundary-client.ts';
 import { buildAgyContinuityHistory } from '../src/harness-turn-env.ts';
 import * as hostTurnEnvMod from '../src/host-turn-env.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   ProviderHttpError,
   ReadOnlyLocalStore,
@@ -23,7 +25,6 @@ import {
   isIntentionalPreemptionInterruptReason,
   isNonRetryableInterruptReason,
   isRetryableNon429Failure,
-  runTurnLoop,
   type AgyCliProcessExecutor,
   type DelegateExecutor,
   type ModelProvider,
@@ -281,7 +282,7 @@ describe('Turn retry & disconnect recovery regression tests', () => {
         },
       };
       const isolatedEnv = makeIsolatedEnv(dir);
-      const rlRes = await runTurnLoop({
+      const rlRes = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -310,7 +311,7 @@ describe('Turn retry & disconnect recovery regression tests', () => {
         },
       };
 
-      const a1 = await runTurnLoop({
+      const a1 = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'api-worker', sessionId: 'api-f1',
         runtimeMode: 'api', provider: failingApiProvider, retryBackoffMs: [15, 30, 60], env: isolatedEnv,
       });
@@ -324,7 +325,7 @@ describe('Turn retry & disconnect recovery regression tests', () => {
 
       // Clear atomic retry quarantine so immediate retry attempt 2 can acquire without sleeping
       await admin.request({ op: 'actor.resume', actorId: 'api-worker' });
-      const a2 = await runTurnLoop({
+      const a2 = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'api-worker', sessionId: 'api-f2',
         runtimeMode: 'api', provider: failingApiProvider, retryBackoffMs: [15, 30, 60], env: isolatedEnv,
       });
@@ -340,7 +341,7 @@ describe('Turn retry & disconnect recovery regression tests', () => {
       assert.match(seenApiReqs[1]!.messages.at(-1)!.content, /attempt 2\/3/);
 
       await admin.request({ op: 'actor.resume', actorId: 'api-worker' });
-      const a3 = await runTurnLoop({
+      const a3 = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'api-worker', sessionId: 'api-f3',
         runtimeMode: 'api', provider: failingApiProvider, retryBackoffMs: [15, 30, 60], env: isolatedEnv,
       });
@@ -696,7 +697,7 @@ describe('Turn retry & disconnect recovery regression tests', () => {
             throw err;
           },
         };
-        const res = await runTurnLoop({
+        const res = await runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: sockPath,
@@ -714,7 +715,7 @@ describe('Turn retry & disconnect recovery regression tests', () => {
         assert.deepEqual(res.drainedInboxSeqs, [], `non-transient error #${i + 1} must preserve inbox`);
         if (err.status === 404 || err.status === 401) {
           assert.equal(res.apiConfigHeld, true);
-          const blocked = await runTurnLoop({
+          const blocked = await runFixtureTurn({
             dbPath, tracesDir, socketPath: sockPath, actorId: 'api-config-err',
             sessionId: `blocked-${i}`, runtimeMode: 'api', provider,
           });
@@ -751,7 +752,7 @@ describe('Turn retry & disconnect recovery regression tests', () => {
         },
       };
       const isolatedEnv = makeIsolatedEnv(dir);
-      const t1Fail = await runTurnLoop({
+      const t1Fail = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'api-prefix', sessionId: 'pfx-1a',
         runtimeMode: 'api', provider: failOnce, retryBackoffMs: [10, 20, 40], env: isolatedEnv,
       });
@@ -777,7 +778,7 @@ describe('Turn retry & disconnect recovery regression tests', () => {
       };
       // Clear atomic retry quarantine so immediate recovery turn can acquire without sleeping
       await admin.request({ op: 'actor.resume', actorId: 'api-prefix' });
-      const t1Ok = await runTurnLoop({
+      const t1Ok = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'api-prefix', sessionId: 'pfx-1b',
         runtimeMode: 'api', provider: t1RecoverProvider, env: isolatedEnv,
       });

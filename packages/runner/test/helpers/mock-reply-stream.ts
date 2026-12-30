@@ -3,8 +3,8 @@ import {
   INTERNAL_WORKLOG_META,
   type LiveEventPublisher,
   type TurnMainInputInboxCandidate,
-} from './boundary-client.ts';
-import { isOwnerInboxMessage } from '../../platform/src/index.ts';
+} from '../../src/boundary-client.ts';
+import { isOwnerInboxMessage } from '../../../platform/src/index.ts';
 
 const ISSUE_ID_RE = /^I\d+$/i;
 const RELEASE_CANARY_ID = 'release-canary';

@@ -24,13 +24,14 @@ import { formatChannelEnvelope } from '../src/harness-inbox-format.ts';
 import { findPriorAgySession } from '../src/harness-session-continuity.ts';
 import { runDelegateTurn, type DelegateExecutionRequest } from '../src/harness-turn-runner.ts';
 import { buildRuntimeAuthRequiredAlert } from '../src/harness-turn-settlement.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   ReadOnlyLocalStore,
   buildFatalHaltAlerts,
   buildRetryExhaustedAlert,
   estimateRequestTokens,
   recordAllCooldownSpinAndMaybeBuildAlert,
-  runTurnLoop,
 } from '../src/index.ts';
 import { resolveCompactThresholds } from '../src/pi-core/compact.ts';
 import {
@@ -574,7 +575,7 @@ describe('zero-delivery guard boundaries (<fyi> CC / issue ops) & natural Chines
           };
         },
       };
-      const apiSummary = await runTurnLoop({
+      const apiSummary = await runFixtureTurn({
         actorId: 'root-api',
         sessionId: 'sess-i3820-issue-api',
         dbPath,
@@ -669,7 +670,7 @@ describe('one-shot readUrgency=next delivery_hint on zero_delivery_clean_exit', 
           targetActorId: 'agent1', senderId: 'user', kind: issueId ? 'issue_say' : 'user_message',
           ...(issueId ? { refId: issueId } : {}), payload: { text: 'question ' + index }, readUrgency: 'now',
         });
-        const result = await runTurnLoop({
+        const result = await runFixtureTurn({
           actorId: 'agent1', runtimeMode: 'api', sessionId: 'chat-' + index,
           dbPath: k.dbPath, tracesDir: k.tracesDir, socketPath: k.sockPath,
           provider: { kind: 'openai', async generate() {
@@ -796,7 +797,7 @@ describe('one-shot readUrgency=next delivery_hint on zero_delivery_clean_exit', 
       const replied = await ask(second);
       let mid = 0;
       let step = 0;
-      const result = await runTurnLoop({
+      const result = await runFixtureTurn({
         actorId: 'agent1', runtimeMode: 'api', sessionId: 'api-mixed', midTurnInjectMode: 'tool_result_note',
         dbPath: k.dbPath, tracesDir: k.tracesDir, socketPath: k.sockPath,
         provider: { kind: 'mock', async generate() {
@@ -2317,7 +2318,7 @@ describe('API-mode worker unposted reply parent fallback & writeback guard', () 
       peekedInbox: [delegateMsg],
       sentDuringTurn: [],
       pendingOutboundInbox: [],
-      replyText: 'Found root cause in packages/runner/src/api-turn.ts',
+      replyText: 'Found root cause in packages/runner/src/mock-turn.ts',
       issueId: 'I4661',
     });
     assert.ok(plainFallback, 'plain-text unposted API worker reply must emit parent fallback');
@@ -2327,7 +2328,7 @@ describe('API-mode worker unposted reply parent fallback & writeback guard', () 
     assert.equal(plainFallback.readUrgency, undefined, 'omit readUrgency so Kernel inherits delegate returnRead');
     assert.equal(plainFallback.refId, 'I4661');
     assert.equal(plainFallback.dedupKey, 'api_worker_parent_fallback:w-api-1:turn-api-1');
-    assert.equal(plainFallback.payload.text, 'Found root cause in packages/runner/src/api-turn.ts');
+    assert.equal(plainFallback.payload.text, 'Found root cause in packages/runner/src/mock-turn.ts');
     assert.equal(plainFallback.payload.fallback, 'api_worker_unposted_reply');
 
     // 2. Empty reply on real delegation -> emits explicit notice so parent is not left silent
@@ -2571,7 +2572,7 @@ describe('API-mode worker unposted reply parent fallback & writeback guard', () 
         kind: 'mock',
         async generate() {
           return {
-            text: 'Root cause confirmed in api-turn.ts: missing parent fallback on plain-text exit.',
+            text: 'Root cause confirmed in mock-turn.ts: missing parent fallback on plain-text exit.',
             stopReason: 'stop',
             toolCalls: [],
             usage: { inputTokens: 120, outputTokens: 25, totalTokens: 145, costCents: 1 },
@@ -2579,7 +2580,7 @@ describe('API-mode worker unposted reply parent fallback & writeback guard', () 
         },
       };
 
-      const silentSummary = await runTurnLoop({
+      const silentSummary = await runFixtureTurn({
         actorId: 'w-api-silent',
         sessionId: 'sess-i4661-silent',
         dbPath,
@@ -2600,7 +2601,7 @@ describe('API-mode worker unposted reply parent fallback & writeback guard', () 
         assert.equal(parentInboxAfterSilent[0]!.readUrgency, 'soon', 'fallback must inherit delegate returnRead=soon');
         assert.equal(
           parentInboxAfterSilent[0]!.payload.text,
-          'Root cause confirmed in api-turn.ts: missing parent fallback on plain-text exit.',
+          'Root cause confirmed in mock-turn.ts: missing parent fallback on plain-text exit.',
         );
         assert.equal(parentInboxAfterSilent[0]!.payload.fallback, 'api_worker_unposted_reply');
 
@@ -2634,7 +2635,7 @@ describe('API-mode worker unposted reply parent fallback & writeback guard', () 
         },
       };
 
-      const postedSummary = await runTurnLoop({
+      const postedSummary = await runFixtureTurn({
         actorId: 'w-api-posted',
         sessionId: 'sess-i4661-posted',
         dbPath,

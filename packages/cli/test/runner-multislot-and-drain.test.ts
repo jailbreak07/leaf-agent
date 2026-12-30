@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { ExecdClient } from '../../execd/src/index.ts';
 import { KernelClient, startKernel, type AcquireTurnResult, type RunningKernel } from '../../kernel/src/index.ts';
+import { runFixtureTurn } from '../../runner/test/helpers/mock-turn.ts';
 import { HostTurnExecutor, type ModelProvider, type ModelRequest, type ModelResponse } from '../../runner/src/index.ts';
 import { loadLeafUpConfig } from '../src/config.ts';
 import {
@@ -314,6 +315,7 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
 
       const t0 = Date.now();
       const runner = await startRunnerLoop({
+        runTurn: runFixtureTurn,
         dbPath: fx.dbPath,
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
@@ -393,6 +395,7 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
       };
 
       const runner = await startRunnerLoop({
+        runTurn: runFixtureTurn,
         dbPath: fx.dbPath,
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
@@ -482,6 +485,7 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
       };
 
       const runner = await startRunnerLoop({
+        runTurn: runFixtureTurn,
         dbPath: fx.dbPath,
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
@@ -577,6 +581,7 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
           seq = (await seedActorsWithMessages(admin, [actorId])).get(actorId)!;
         }
         runner = await startRunnerLoop({
+          runTurn: runFixtureTurn,
           dbPath, tracesDir, socketPath: kernel.config.socketPath, runnerId: 'desktop', env: cleanEnv,
           mode: 'local', pollMs: 15, autoDispatch: true, maxConcurrency: 1,
           drainGraceMs: 0, abortGraceMs: 100, emitLogs: false, onEvent: e => events.push(e),
@@ -662,6 +667,7 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
         runId: '', cancelled: false,
       }));
       const runner = await startRunnerLoop({
+        runTurn: runFixtureTurn,
         dbPath: fx.dbPath,
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
@@ -757,6 +763,7 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
       };
 
       const runner = await startRunnerLoop({
+        runTurn: runFixtureTurn,
         dbPath: fx.dbPath,
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
@@ -1076,6 +1083,7 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
       };
 
       const runner = await startRunnerLoop({
+        runTurn: runFixtureTurn,
         dbPath: fx.dbPath,
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
@@ -1434,6 +1442,7 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
     try {
       await seedActorsWithMessages(fx.client, ['actor-a'], 'msg-first');
       const runner = await startRunnerLoop({
+        runTurn: runFixtureTurn,
         dbPath: fx.dbPath,
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,

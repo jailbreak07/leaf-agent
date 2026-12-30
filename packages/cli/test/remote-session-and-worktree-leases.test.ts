@@ -28,11 +28,11 @@ import {
   type TurnRequest,
 } from '../../node/src/index.ts';
 import { PolicyStore } from '../../platform/src/index.ts';
+import { runFixtureTurn } from '../../runner/test/helpers/mock-turn.ts';
 import {
   BoundaryClient,
   HostTurnExecutor,
   ONESHOT_EPHEMERAL_OWNER_FILE,
-  runTurnLoop,
   shouldNodeOwnAgyHomesGc,
   shouldNodeOwnWorktreeGc,
   startAgyHomesGcCoordinator,
@@ -1601,7 +1601,7 @@ describe('#4A + #4B E2E: worktree_leases production chain & node-daemon GC lifec
         runTurn: async (cfg) => {
           if (cfg.actorId === 'worker-wt-a') {
             wtARuns += 1;
-            const summary = await runTurnLoop({
+            const summary = await runFixtureTurn({
               ...cfg,
               provider: {
                 kind: 'mock',
@@ -1623,11 +1623,11 @@ describe('#4A + #4B E2E: worktree_leases production chain & node-daemon GC lifec
           }
           if (cfg.actorId === 'worker-wt-b') {
             wtBStarted.resolve();
-            const summary = await runTurnLoop(cfg);
+            const summary = await runFixtureTurn(cfg);
             if (summary.status === 'completed') wtBCompleted.resolve();
             return summary;
           }
-          const summary = await runTurnLoop(cfg);
+          const summary = await runFixtureTurn(cfg);
           if (cfg.actorId === 'worker-plain' && summary.status === 'completed') {
             plainCompleted.resolve();
           }
@@ -2618,7 +2618,7 @@ describe('#4A + #4B E2E: worktree_leases production chain & node-daemon GC lifec
         },
         runTurn: async (cfg) => {
           turnRuns += 1;
-          return runTurnLoop({
+          return runFixtureTurn({
             ...cfg,
             provider: {
               kind: 'mock',

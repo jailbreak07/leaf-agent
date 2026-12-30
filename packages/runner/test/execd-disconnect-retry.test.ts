@@ -10,10 +10,10 @@ import type { LiveEvent } from '../../kernel/src/protocol/types.ts';
 import { resolveShortPosixSocketPath } from '../../platform/src/index.ts';
 import { BoundaryClient } from '../src/boundary-client.ts';
 import type { ModelProvider, ModelRequest } from '../src/pi-core/provider.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import {
   isExecdDisconnectError,
   isExecdDisconnectToolOutcome,
-  runTurnLoop,
 } from '../src/runner-loop.ts';
 import { ReadOnlyLocalStore } from '../src/store-ro.ts';
 import type { ToolExecutorBridge } from '../src/tools/executor-bridge.ts';
@@ -183,7 +183,7 @@ describe('Runner execd disconnect auto-retry and never-completed failure guard',
 
       let seenStep2ToolText = '';
       try {
-        const summary = await runTurnLoop({
+        const summary = await runFixtureTurn({
           dbPath: kernel.config.stateDbPath,
           tracesDir: kernel.config.tracesDir,
           socketPath: kernel.config.socketPath,
@@ -263,7 +263,7 @@ describe('Runner execd disconnect auto-retry and never-completed failure guard',
         payload: { text: 'Read deploy status' },
       });
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -332,7 +332,7 @@ describe('Runner execd disconnect auto-retry and never-completed failure guard',
       });
 
       let step2ToolContent = '';
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -437,7 +437,7 @@ describe('Runner execd disconnect auto-retry and never-completed failure guard',
         },
       };
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -552,7 +552,7 @@ describe('Runner execd disconnect auto-retry and never-completed failure guard',
         payload: { text: 'Must never be silently dropped' },
       });
 
-      const summaryClosed = await runTurnLoop({
+      const summaryClosed = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -595,7 +595,7 @@ describe('Runner execd disconnect auto-retry and never-completed failure guard',
       // Case B: Persistent ENOENT also marks failed (never completed).
       // Resume through the kernel to clear actor backoff before the immediate retry.
       await admin.request({ op: 'actor.resume', actorId: 'root' });
-      const summaryEnoent = await runTurnLoop({
+      const summaryEnoent = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,

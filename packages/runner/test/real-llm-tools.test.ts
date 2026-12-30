@@ -7,6 +7,7 @@ import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { createSandboxDriver } from '../../execd/src/index.ts';
 import { startKernel } from '../../kernel/src/index.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import {
   BoundaryClient,
   BUILTIN_TOOL_DECLARATIONS,
@@ -17,7 +18,6 @@ import {
   parseRetryAfterMs,
   ProviderHttpError,
   ReadOnlyLocalStore,
-  runTurnLoop,
   type StreamEvent,
   ToolExecutorBridge,
 } from '../src/index.ts';
@@ -109,7 +109,7 @@ describe('Real HTTP SSE LLM providers, classify retry/gate, and built-in tools E
         await admin.postInbox({
           targetActorId: 'root', senderId: 'worker', kind: 'message', refId: 'I99', readUrgency: 'next', payload: { text: 'passive' },
         });
-        const result = await runTurnLoop({
+        const result = await runFixtureTurn({
           dbPath: kernel.config.stateDbPath, tracesDir: kernel.config.tracesDir, socketPath: kernel.config.socketPath,
           actorId: 'root', sessionId: 'sess-routing', runtimeMode: 'api', env: {}, retryMaxAttempts: 1,
           provider: createModelProvider({ kind: 'custom', apiKey: 'fake', baseUrl: `${server.baseUrl}/v1`, retry: false }),
@@ -182,7 +182,7 @@ describe('Real HTTP SSE LLM providers, classify retry/gate, and built-in tools E
         const msg = await admin.postInbox({
           targetActorId: 'w', senderId: 'root', kind: 'message', payload: { text: '写 new.txt 再读取 probe.txt' },
         });
-        const result = await runTurnLoop({
+        const result = await runFixtureTurn({
           dbPath: kernel.config.stateDbPath, tracesDir: kernel.config.tracesDir, socketPath: kernel.config.socketPath,
           actorId: 'w', sessionId: 'sess-batch', runtimeMode: 'api', env: {},
           provider: createModelProvider({
@@ -865,7 +865,7 @@ describe('Real HTTP SSE LLM providers, classify retry/gate, and built-in tools E
         retry: { maxRetries: 2, baseDelayMs: 10 },
       });
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -1160,7 +1160,7 @@ describe('Real HTTP SSE LLM providers, classify retry/gate, and built-in tools E
       mode = 'misnamed_post';
       stepInMode = 0;
       await admin.postInbox({ targetActorId: 'root', senderId: 'user', kind: 'user_message', payload: { text: '说 hi' } });
-      const r1 = await runTurnLoop({
+      const r1 = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath, tracesDir: kernel.config.tracesDir, socketPath: kernel.config.socketPath,
         actorId: 'root', sessionId: 'sess-i5003-a', runtimeMode: 'api', env: {},
         provider: makeProvider(), toolExecutor: makeBridge(),
@@ -1182,7 +1182,7 @@ describe('Real HTTP SSE LLM providers, classify retry/gate, and built-in tools E
       mode = 'plain_text';
       stepInMode = 0;
       await admin.postInbox({ targetActorId: 'root', senderId: 'user', kind: 'user_message', payload: { text: '你好' } });
-      const r2 = await runTurnLoop({
+      const r2 = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath, tracesDir: kernel.config.tracesDir, socketPath: kernel.config.socketPath,
         actorId: 'root', sessionId: 'sess-i5003-b', runtimeMode: 'api', env: {},
         provider: makeProvider(), toolExecutor: makeBridge(),
@@ -1198,7 +1198,7 @@ describe('Real HTTP SSE LLM providers, classify retry/gate, and built-in tools E
       mode = 'thought_only';
       stepInMode = 0;
       await admin.postInbox({ targetActorId: 'root', senderId: 'user', kind: 'user_message', payload: { text: '再试一次' } });
-      const r3 = await runTurnLoop({
+      const r3 = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath, tracesDir: kernel.config.tracesDir, socketPath: kernel.config.socketPath,
         actorId: 'root', sessionId: 'sess-i5003-c1', runtimeMode: 'api', env: {},
         provider: makeProvider(), toolExecutor: makeBridge(),
@@ -1215,7 +1215,7 @@ describe('Real HTTP SSE LLM providers, classify retry/gate, and built-in tools E
       mode = 'post_tool_plain';
       stepInMode = 0;
       await admin.postInbox({ targetActorId: 'root', senderId: 'user', kind: 'user_message', payload: { text: '读一下 sample.txt' } });
-      const r4 = await runTurnLoop({
+      const r4 = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath, tracesDir: kernel.config.tracesDir, socketPath: kernel.config.socketPath,
         actorId: 'root', sessionId: 'sess-i5003-c2', runtimeMode: 'api', env: {},
         provider: makeProvider(), toolExecutor: makeBridge(),

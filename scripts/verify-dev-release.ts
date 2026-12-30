@@ -32,7 +32,7 @@ import {
   resolveTurnExecutionPlan,
   scrubLiveLeafEnv,
 } from '../packages/platform/src/index.ts';
-import { ApiHarnessDriver } from '../packages/runner/src/api-harness-driver.ts';
+import { resolveApiProviderConfigFromEnv } from '../packages/runner/src/api-provider-config.ts';
 import {
   createRunnerHarnessRegistry,
   resolveHandshakeExtraArgs,
@@ -116,7 +116,7 @@ interface CandidateReleaseRuntime {
   resolvePolicyFilePath: typeof resolvePolicyFilePath;
   resolveTurnExecutionPlan: typeof resolveTurnExecutionPlan;
   scrubLiveLeafEnv: typeof scrubLiveLeafEnv;
-  ApiHarnessDriver: typeof ApiHarnessDriver;
+  resolveApiProviderConfigFromEnv: typeof resolveApiProviderConfigFromEnv;
   createRunnerHarnessRegistry: typeof createRunnerHarnessRegistry;
   resolveNativeHarnessTarget: typeof resolveNativeHarnessTarget;
   loadConfiguredLocalRuntimes: typeof loadConfiguredLocalRuntimes;
@@ -129,16 +129,16 @@ async function loadCandidateReleaseRuntime(releaseDir: string): Promise<Candidat
   const distFiles = {
     kernel: path.join(releaseDir, 'packages/kernel/dist/index.js'),
     platform: path.join(releaseDir, 'packages/platform/dist/index.js'),
-    apiDriver: path.join(releaseDir, 'packages/runner/dist/api-harness-driver.js'),
+    runner: path.join(releaseDir, 'packages/runner/dist/index.js'),
     harnessExecutors: path.join(releaseDir, 'packages/runner/dist/harness-turn-executors.js'),
     hostTurnEnv: path.join(releaseDir, 'packages/runner/dist/host-turn-env.js'),
     gateway: path.join(releaseDir, 'packages/gateway/dist/index.js'),
   };
   if (Object.values(distFiles).every((p) => fs.existsSync(p))) {
-    const [kernelMod, platformMod, apiDriverMod, executorsMod, hostTurnMod, gwMod] = await Promise.all([
+    const [kernelMod, platformMod, runnerMod, executorsMod, hostTurnMod, gwMod] = await Promise.all([
       import(pathToFileURL(distFiles.kernel).href),
       import(pathToFileURL(distFiles.platform).href),
-      import(pathToFileURL(distFiles.apiDriver).href),
+      import(pathToFileURL(distFiles.runner).href),
       import(pathToFileURL(distFiles.harnessExecutors).href),
       import(pathToFileURL(distFiles.hostTurnEnv).href),
       import(pathToFileURL(distFiles.gateway).href),
@@ -154,7 +154,7 @@ async function loadCandidateReleaseRuntime(releaseDir: string): Promise<Candidat
       resolvePolicyFilePath: platformMod.resolvePolicyFilePath,
       resolveTurnExecutionPlan: platformMod.resolveTurnExecutionPlan,
       scrubLiveLeafEnv: platformMod.scrubLiveLeafEnv,
-      ApiHarnessDriver: apiDriverMod.ApiHarnessDriver,
+      resolveApiProviderConfigFromEnv: runnerMod.resolveApiProviderConfigFromEnv,
       createRunnerHarnessRegistry: executorsMod.createRunnerHarnessRegistry,
       resolveNativeHarnessTarget: executorsMod.resolveNativeHarnessTarget,
       loadConfiguredLocalRuntimes: hostTurnMod.loadConfiguredLocalRuntimes,
@@ -173,7 +173,7 @@ async function loadCandidateReleaseRuntime(releaseDir: string): Promise<Candidat
     resolvePolicyFilePath,
     resolveTurnExecutionPlan,
     scrubLiveLeafEnv,
-    ApiHarnessDriver,
+    resolveApiProviderConfigFromEnv,
     createRunnerHarnessRegistry,
     resolveNativeHarnessTarget,
     loadConfiguredLocalRuntimes,
@@ -792,7 +792,7 @@ export async function checkCoordinatorRoutingParity(
     const resolveModelPolicy = rt?.resolveModelFromPolicyAndEnv ?? resolveModelFromPolicyAndEnv;
     const resolvePolicyPath = rt?.resolvePolicyFilePath ?? resolvePolicyFilePath;
     const resolveExecutionPlan = rt?.resolveTurnExecutionPlan ?? resolveTurnExecutionPlan;
-    const ApiDriverCtor = rt?.ApiHarnessDriver ?? ApiHarnessDriver;
+    const resolveApiConfig = rt?.resolveApiProviderConfigFromEnv ?? resolveApiProviderConfigFromEnv;
     const createRegistry = rt?.createRunnerHarnessRegistry ?? createRunnerHarnessRegistry;
     const resolveNativeTarget = rt?.resolveNativeHarnessTarget ?? resolveNativeHarnessTarget;
     const loadLocalRuntimes = rt?.loadConfiguredLocalRuntimes ?? loadConfiguredLocalRuntimes;
@@ -950,11 +950,11 @@ export async function checkCoordinatorRoutingParity(
         const apiEnv: NodeJS.ProcessEnv = process.env.LEAF_PI_AI_PATH && !prodEnv.LEAF_PI_AI_PATH
           ? { ...prodEnv, LEAF_PI_AI_PATH: process.env.LEAF_PI_AI_PATH }
           : prodEnv;
-        const driverProbe = await new ApiDriverCtor({ defaultModel: prodResolvedModel || undefined }).probe(apiEnv);
+        const driverProbe = resolveApiConfig({ model: prodResolvedModel || undefined, env: apiEnv });
         const resolvedProv = resolveProviderEnv(apiEnv);
-        if (!driverProbe.available) {
+        if (!driverProbe.hasCredentials) {
           failures.push(
-            `actor ${actor.id} (${actor.kind}, model=${prodResolvedModel || 'default'}) resolved to 'api' (provider=${resolvedProv.providerKind}) with missing credentials (${driverProbe.detail})`,
+            `actor ${actor.id} (${actor.kind}, model=${prodResolvedModel || 'default'}) resolved to 'api' (provider=${resolvedProv.providerKind}) with missing credentials`,
           );
         }
       }

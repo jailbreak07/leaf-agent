@@ -46,6 +46,8 @@ import {
 } from '../src/harness-turn-executors.ts';
 import { createTurnStepCollector } from '../src/harness-turn-helpers.ts';
 import { buildToolRuntimeEnv } from '../src/host-turn-env.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   PersistentWorkerLifecycleManager,
   ReadOnlyLocalStore,
@@ -53,7 +55,6 @@ import {
   createActiveToolKeyTracker,
   createStepBoundaryInterruptController,
   runHarnessTurn,
-  runTurnLoop,
   startRunnerCtxProxy,
   type PersistentCliSessionHandle,
   type TurnWatchdogHandle,
@@ -3191,7 +3192,7 @@ describe('Runner silent-swallow guards, credential refresh, and warm handle pois
             };
           },
         };
-        const apiSummary = await runTurnLoop({
+        const apiSummary = await runFixtureTurn({
           actorId: 'root-api',
           sessionId: 'sess-i3752-silent-api',
           dbPath,
@@ -3239,7 +3240,7 @@ describe('Runner silent-swallow guards, credential refresh, and warm handle pois
             };
           },
         };
-        await runTurnLoop({
+        await runFixtureTurn({
           actorId: 'root-api',
           sessionId: 'sess-i3752-replied-api',
           dbPath,

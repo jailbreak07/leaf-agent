@@ -16,7 +16,9 @@ import {
 } from '../../store/src/index.ts';
 import { BoundaryClient } from '../src/boundary-client.ts';
 import type { ModelProvider, ModelResponse } from '../src/pi-core/provider-adapter.ts';
-import { runTurnLoop, type TurnSummary } from '../src/runner-loop.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
+import { type TurnSummary } from '../src/runner-loop.ts';
 
 const reply = (rawCostCents = 0): ModelResponse => ({
   text: 'done',
@@ -71,7 +73,7 @@ async function setup(
       localFree?: boolean;
     } = {},
   ) {
-    return runTurnLoop({
+    return runFixtureTurn({
       ...config,
       actorId,
       sessionId: 'session-' + actorId,

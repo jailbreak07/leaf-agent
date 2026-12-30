@@ -13,7 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { createExecdDaemon, createSandboxDriver } from '../../execd/src/index.ts';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import { PolicyStore } from '../../platform/src/index.ts';
-import { ReadOnlyLocalStore, runTurnLoop } from '../../runner/src/index.ts';
+import { runFixtureTurn } from '../../runner/test/helpers/mock-turn.ts';
+import { ReadOnlyLocalStore } from '../../runner/src/index.ts';
 import {
   buildToolRuntimeEnv,
   computeFailureBackoffMs,
@@ -423,7 +424,7 @@ export async function loadApi() {
       );
       assert.ok(failingEvent1, 'expected runner.turn event for actor-failing');
       assert.equal(failingEvent1.status, 'held');
-      assert.match(String(failingEvent1.reason ?? ''), /^model_404:/);
+      assert.equal(failingEvent1.reason, 'model_404');
       assert.equal(failingEvent1.backoffMs, 0);
       await new Promise(resolve => setTimeout(resolve, 1200));
       assert.equal(badModelHits, 1);
@@ -677,7 +678,7 @@ export async function loadApi() {
       },
       async runTurn(cfg) {
         attempted.push(cfg.actorId);
-        const res = await runTurnLoop(cfg);
+        const res = await runFixtureTurn(cfg);
         if (res.status === 'completed') completed.push(cfg.actorId);
         return res;
       },

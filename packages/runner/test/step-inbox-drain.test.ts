@@ -14,7 +14,7 @@ import {
   type BoundaryMessageInput,
   type BoundaryViewEntryInput,
 } from '../../kernel/src/index.ts';
-import { appendPendingInboxStepEntries, hydrateTurnContext } from '../src/api-turn-context.ts';
+import { appendPendingInboxStepEntries, hydrateTurnContext } from './helpers/mock-turn-context.ts';
 import { ToolExecutorBridge, type ModelResponse } from '../src/index.ts';
 import { BoundaryClient } from '../src/boundary-client.ts';
 import { finishToolCall, startToolCall } from '../src/pi-core/calls.ts';
@@ -23,7 +23,7 @@ import {
   validateAnthropicToolHistory,
 } from '../src/pi-core/history-sanitizer.ts';
 import type { ModelProvider, ModelRequest } from '../src/pi-core/provider.ts';
-import { runTurnLoop } from '../src/runner-loop.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import {
   DEFAULT_MID_TURN_INJECT_MODE,
   resolveMidTurnInjectMode,
@@ -94,7 +94,7 @@ describe('Part 3: Configurable protocol-safe mid-turn step injection (step-inbox
           return { text: 'done', stopReason: 'stop', toolCalls: [], usage: { inputTokens: 30, outputTokens: 5, costCents: 1 } };
         },
       };
-      const run = (sessionId: string) => runTurnLoop({ ...config, actorId, sessionId, provider });
+      const run = (sessionId: string) => runFixtureTurn({ ...config, actorId, sessionId, provider });
       assert.deepEqual((await run('first')).drainedInboxSeqs, [first.inboxSeq]);
       assert.equal(inputs[0]!.includes(correction), false);
       const queued = ro.inbox.peek(actorId).find(m => m.seq === correctionSeq);
@@ -188,7 +188,7 @@ describe('Part 3: Configurable protocol-safe mid-turn step injection (step-inbox
         },
       } satisfies RunnerToolExecutor;
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -310,7 +310,7 @@ describe('Part 3: Configurable protocol-safe mid-turn step injection (step-inbox
         },
       } satisfies RunnerToolExecutor;
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -336,13 +336,13 @@ describe('Part 3: Configurable protocol-safe mid-turn step injection (step-inbox
       // 2. Step 2 message sequence preserves strict tool_result -> assistant alternation
       //    (no raw role:'user' appended after tool_result!).
       const step2Messages = capturedRequests[1]!.messages;
-      assert.deepEqual(
-        step2Messages.map((m) => m.role),
-        ['user', 'user', 'assistant', 'tool', 'tool'],
-      );
-      assert.match(step2Messages[1]!.content, /^<world>/);
-      assert.equal(step2Messages[3]!.content, 'result:c1', 'earlier tool result untouched');
-      assert.match(step2Messages[4]!.content, /^result:c2\n\n<ch:owner id="inbox:root:\d+" ts="\d{2}-\d{2} \d{2}:\d{2}Z">\nAlso check latency p99 before replying\n<\/ch:owner>$/);
+      // Empty workspaces have no world frame. Replay the entire observed prefix in either case.
+      const prefix = capturedRequests[0]!.messages;
+      assert.deepEqual(step2Messages.slice(0, prefix.length), prefix);
+      const continuation = step2Messages.slice(prefix.length);
+      assert.deepEqual(continuation.map(m => m.role), ['assistant', 'tool', 'tool']);
+      assert.equal(continuation[1]!.content, 'result:c1', 'earlier tool result untouched');
+      assert.match(continuation[2]!.content, /^result:c2\n\n<ch:owner id="inbox:root:\d+" ts="\d{2}-\d{2} \d{2}:\d{2}Z">\nAlso check latency p99 before replying\n<\/ch:owner>$/);
 
       // Validate strict Anthropic tool history alternation with zero violations.
       const anthropicMsgs = sanitizeMessagesForAnthropic(step2Messages);
@@ -358,7 +358,7 @@ describe('Part 3: Configurable protocol-safe mid-turn step injection (step-inbox
       assert.equal(persistedMsg.meta.midTurnInjected, true);
 
       // Running another turn immediately sees an empty inbox (no double-delivery!).
-      const nextTurnIdle = await runTurnLoop({
+      const nextTurnIdle = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -387,7 +387,7 @@ describe('Part 3: Configurable protocol-safe mid-turn step injection (step-inbox
           };
         },
       };
-      const turn2Summary = await runTurnLoop({
+      const turn2Summary = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -487,7 +487,7 @@ describe('Part 3: Configurable protocol-safe mid-turn step injection (step-inbox
         },
       } satisfies RunnerToolExecutor;
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -506,7 +506,7 @@ describe('Part 3: Configurable protocol-safe mid-turn step injection (step-inbox
       } finally {
         inbox.close();
       }
-      const pending = await runTurnLoop({
+      const pending = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath, tracesDir: kernel.config.tracesDir, socketPath: kernel.config.socketPath,
         actorId: 'root', sessionId: 'sess-standby', provider,
       });
@@ -606,7 +606,7 @@ describe('Part 3: Configurable protocol-safe mid-turn step injection (step-inbox
         },
       } satisfies RunnerToolExecutor;
 
-      const turn1Summary = await runTurnLoop({
+      const turn1Summary = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -649,7 +649,7 @@ describe('Part 3: Configurable protocol-safe mid-turn step injection (step-inbox
         },
       };
 
-      const turn2Summary = await runTurnLoop({
+      const turn2Summary = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -1168,7 +1168,7 @@ describe('Runner step boundary & inbox drain integrity regressions', () => {
         },
       };
 
-      const res = await runTurnLoop({
+      const res = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sock,
@@ -1238,11 +1238,13 @@ describe('Runner step boundary & inbox drain integrity regressions', () => {
 
       // Run 1: Step 1 returns a tool call and commits; Step 2 throws (simulating crash before Step 2 commit)
       let run1Calls = 0;
+      let initialPrefix: ModelRequest['messages'] = [];
       const crashingProvider: ModelProvider = {
         kind: 'mock',
-        async generate(): Promise<ModelResponse> {
+        async generate(req): Promise<ModelResponse> {
           run1Calls += 1;
           if (run1Calls === 1) {
+            initialPrefix = req.messages.map(m => ({ ...m }));
             return {
               text: 'calling echo tool',
               toolCalls: [{ callId: 'call-step1', tool: 'echo', args: { msg: 'hi' } }],
@@ -1254,7 +1256,7 @@ describe('Runner step boundary & inbox drain integrity regressions', () => {
         },
       };
 
-      const run1 = await runTurnLoop({
+      const run1 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sock,
@@ -1299,7 +1301,7 @@ describe('Runner step boundary & inbox drain integrity regressions', () => {
 
       // Resume through the kernel to clear actor backoff before the immediate retry.
       await kc.request({ op: 'actor.resume', actorId: 'actor-f6' });
-      const run2 = await runTurnLoop({
+      const run2 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sock,
@@ -1315,19 +1317,16 @@ describe('Runner step boundary & inbox drain integrity regressions', () => {
       // Verify recovery LLM saw [user, assistant(tool_call), tool(result)] with NO duplicate inbox user message,
       // followed only by the appended <interrupted-turn-recovery> banner (keeping frozen.system immutable).
       assert.equal(seenMessages.length, 1);
-      assert.deepEqual(
-        seenMessages[0].slice(0, 4).map((m) => m.role),
-        ['user', 'user', 'assistant', 'tool'],
-      );
-      assert.match(seenMessages[0][1]!.content, /^<world>/);
+      const recovered = seenMessages[0];
+      assert.deepEqual(recovered.slice(0, initialPrefix.length), initialPrefix);
+      const continuation = recovered.slice(initialPrefix.length);
+      assert.deepEqual(continuation.map(m => m.role), ['assistant', 'tool', 'user']);
       assert.equal(
         seenMessages[0].filter((m) => m.content.includes('run multi-step tool task')).length,
         1,
         'recovery must not duplicate original inbox user message',
       );
-      assert.equal(seenMessages[0].length, 5);
-      assert.equal(seenMessages[0][4]!.role, 'user');
-      assert.match(seenMessages[0][4]!.content, /<interrupted-turn-recovery>/);
+      assert.match(continuation[2]!.content, /<interrupted-turn-recovery>/);
 
       // Verify inbox is now drained and actor returned to idle
       const inboxRowAfterRun2 = db.raw
@@ -1414,7 +1413,7 @@ describe('Runner step boundary & inbox drain integrity regressions', () => {
         },
       };
 
-      const res = await runTurnLoop({
+      const res = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sock,

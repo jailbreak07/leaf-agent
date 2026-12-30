@@ -812,25 +812,3 @@ export function createModelProvider(config: ModelProviderConfig): ModelProvider 
 
   return new PiAiModelProvider({ ...config, kind: resolvedKind, api, apiKey: defaultApiKey, baseUrl: defaultBaseUrl });
 }
-
-export function createDefaultMockProvider(opts: {
-  actorId: string;
-  mockSteps?: number;
-  actualCents?: number;
-  stepDelayMs?: number;
-  simulateLlmErrorAtStep?: number;
-}): ModelProvider {
-  const totalSteps = Math.max(1, opts.mockSteps ?? 3);
-  const actualCents = opts.actualCents ?? 15;
-  const scripts: MockStepScript[] = [];
-  for (let step = 1; step <= totalSteps; step += 1) {
-    const isFinal = step === totalSteps;
-    scripts.push({
-      text: isFinal ? `final reply for ${opts.actorId} (${totalSteps} steps)` : `step ${step}: running tool`,
-      toolCalls: isFinal ? [] : [{ callId: `call_${step}`, tool: 'bash', args: { command: `echo step-${step}` } }],
-      costCents: actualCents,
-      throwError: opts.simulateLlmErrorAtStep === step ? `simulated LLM error at step ${step}` : undefined,
-    });
-  }
-  return createModelProvider({ kind: 'mock', steps: scripts, stepDelayMs: opts.stepDelayMs ?? 0, defaultCostCents: actualCents });
-}

@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { it, type TestContext } from 'node:test';
 import { createTestKernel } from './helpers/kernel.ts';
-import { runTurnLoop } from '../src/runner-loop.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import { nextApiWorld } from '../src/api-world.ts';
-import { buildStepRequestMessages } from '../src/api-turn-context.ts';
+import { buildStepRequestMessages } from './helpers/mock-turn-context.ts';
 import { validateAnthropicToolHistory, hydrateViewEntriesToModelMessages } from '../src/pi-core/history-sanitizer.ts';
 import { PiAiModelProvider, type ModelMessage, type ModelRequest } from '../src/pi-core/provider.ts';
 import type { PiApiName } from '../src/pi-core/pi-ai-loader.ts';
@@ -113,7 +113,7 @@ async function workspace(t: TestContext, root: boolean, drain = false) {
   }
   async function turn(provider: PiAiModelProvider, sessionId: string, stop?: AbortController) {
     await client.postInbox({ targetActorId: actorId, senderId: 'user', kind: 'user_message', payload: { text: sessionId } });
-    return runTurnLoop({
+    return runFixtureTurn({
       dbPath, tracesDir, actorId, sessionId, provider, socketPath: sockPath, existingClient: client, externalSignal: stop?.signal,
       onEvent: e => { if (e.type === 'text_delta') stop?.abort('owner_stop'); },
       runtimeMode: 'api', midTurnInjectMode: drain ? 'tool_result_note' : 'off', reasoningEffort: 'high', maxSteps: 35, env: { HOME: ctx.dir, LEAF_HOME: ctx.dir },

@@ -12,6 +12,7 @@ import {
   createWorktreeDriver,
 } from '../../execd/src/index.ts';
 import { HostTurnExecutor } from '../src/host-turn-executor.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import { createTestKernel } from './helpers/kernel.ts';
 import { KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import {
@@ -323,6 +324,7 @@ it('detaches only finished clean merged workers and restores their exact checkou
   const root = path.join(baseDir, id);
   let calls = 0;
   const host = await HostTurnExecutor.create({
+    runTurn: runFixtureTurn,
     dbPath: k.dbPath, tracesDir: k.tracesDir, socketPath: k.sockPath, env,
     idleSweepIntervalMs: 0, workerId: 'local', provider: {
       kind: 'mock', async generate() {

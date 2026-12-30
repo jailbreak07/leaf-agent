@@ -1,5 +1,5 @@
 // Canonical provider-keys.json & environment credential resolver shared by
-// `ApiHarnessDriver`, `host-turn-env.ts`, and `HostTurnExecutor`.
+// `api-provider-config.ts`, `host-turn-env.ts`, and `HostTurnExecutor`.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -453,7 +453,7 @@ export function readProviderEnvForKind(
     const anonymousTarget = fileEntry
       ? fileEntry.keylessLocal && (!envBaseUrl || envBaseUrl === fileEntry.baseUrl)
       : isKeylessLocalProviderBaseUrl(envBaseUrl) && (customBaseUrl || !openAiEnvApiKey);
-    if (env.LEAF_API_VIA_OAR_PI !== '0' && anonymousTarget && !customEnvApiKey && !nonEmpty(env[spec.poolKeyVar])) {
+    if (anonymousTarget && !customEnvApiKey && !nonEmpty(env[spec.poolKeyVar])) {
       return { baseUrl, apiMode, fileEntry, keylessLocal: true, hasEnvCreds: Boolean(envBaseUrl), hasCreds: true };
     }
     const apiKey = customEnvApiKey ?? fileEntry?.apiKey ?? openAiEnvApiKey;

@@ -328,7 +328,15 @@ export async function finalizeHarnessTurnExecution(
   const slotAuthToolCallsCount = input.lastSegmentToolCallsCount ?? effectiveToolCallsCount;
   const isHostEnvPreflightFailure = Boolean(input.hostEnvErrorCode);
   const isAuthProbationFailure = Boolean(input.failoverAuthProbation);
+  // Classify only a rejection seen on the host's upstream connection. A Pi
+  // child error by itself is not evidence of rejected provider credentials.
+  const apiStatus = params.controlledPi?.upstreamStatus;
+  const apiRejection = !effectiveInterrupted && !effectiveTimedOut && !accountFatal && !isQuotaOrRateLimit &&
+    !isBilling && execOutcome.exitCode !== 0 && !toolCallDuringHandshake
+    ? apiStatus === 401 ? 'auth_error' : apiStatus === 403 ? 'model_access_denied' : apiStatus === 404 ? 'model_404' : undefined
+    : undefined;
   const slotAuthExpired =
+    !apiRejection &&
     !isHostEnvPreflightFailure &&
     !isAuthProbationFailure &&
     !isFailoverAllCooldown &&
@@ -443,6 +451,7 @@ export async function finalizeHarnessTurnExecution(
       : null;
   const reason = toolCallDuringHandshake ? 'tool_call_during_handshake'
     : accountFatal ? `account_fatal:${accountFatal.errorCode ?? 'ACCOUNT_FATAL_403'}:${accountFatal.reason}`
+    : apiRejection ? apiRejection
     : isHostEnvPreflightFailure ? `host_env_error:${input.hostEnvErrorCode}`
     : isBilling ? `billing_required:${rawCli}`
     : isQuotaOrRateLimit ? (isDelegate ? `delegate_rate_limited_429:${rawCli}` : `${nativeReasonPrefix}_rate_limited_429`)
@@ -560,7 +569,8 @@ export async function finalizeHarnessTurnExecution(
     accountFatal,
     isQuotaOrRateLimit,
     isSlotAuthExpired,
-    loginRequiredCli: (isSlotAuthExpired || deterministicConfigRejection?.code === 'cli_auth_required') &&
+    apiRejection,
+    loginRequiredCli: !params.controlledPi && (isSlotAuthExpired || deterministicConfigRejection?.code === 'cli_auth_required') &&
       !rejectedScope && !effectiveToolCallsCount && !endedByCtxPost && !sentSinceTurnStart.length ? rawCli : undefined,
     billingCli: rawCli,
     hasAuthFailoverSlot,
@@ -578,7 +588,10 @@ export async function finalizeHarnessTurnExecution(
     alertDetail: recoveryReason ?? (execOutcome.diagText?.trim() ? execOutcome.diagText : execOutcome.stderr || null),
     hadProgress: hadTurnProgress,
     observedProgressSteps,
-    isNonRetryableStop,
+    // The daemon opens the request circuit after this commit. Keep the
+    // original batch available to actor.resume once the request is repaired.
+    isNonRetryableStop: isNonRetryableStop ||
+      (apiStatus === 400 && deterministicConfigRejection?.code === 'invalid_config_option'),
     isEngineHaltedInterrupt,
     nonRetryableConfigError: Boolean(deterministicConfigRejection) || isFailoverAllModelUnavailable,
     structuredFailure: effectiveStructuredFailure,
@@ -597,9 +610,7 @@ export async function finalizeHarnessTurnExecution(
   }
   if (loginHold) outboundInbox.push(loginHold.alert);
   if (billingHold) outboundInbox.push(billingHold.alert);
-  if (disposition.retryExhaustedAlert) {
-    outboundInbox.push(disposition.retryExhaustedAlert);
-  }
+  outboundInbox.push(...disposition.retryExhaustedAlerts);
   if (
     !compactedInTurn &&
     !observedCompactChanged &&
@@ -1023,7 +1034,7 @@ export async function finalizeHarnessTurnExecution(
       toolCallDuringHandshake, isQuotaOrRateLimit, isSlotAuthExpired, promptRejectCode: execOutcome.promptRejectCode,
       persistedSteps: stepCollector.getSteps(), toolCallsCount: execOutcome.toolCallsCount,
       compactedInTurn, postTurnCompactId, compactBoundary, compactSeq, persistedSessionId, sessionCumulativeUsage,
-      runtimeId: localRuntime?.id, isFailedExit, accountFatal, turnRetryMeta, endedByCtxPost,
+      runtimeId: localRuntime?.id, isFailedExit, accountFatal, turnRetryMeta: apiRejection ? undefined : turnRetryMeta, endedByCtxPost,
       usage, rawUsage, sawStepUsage: execOutcome.sawStepUsage, lastStepContextTokens: execOutcome.lastStepContextTokens,
       ...(execOutcome.contextWindowTokens !== undefined ? { contextWindowTokens: execOutcome.contextWindowTokens } : {}),
       billingMode: mainRec?.billingMode, subscriptionEstimatedCents: mainRec?.subscriptionEstimatedCents,
@@ -1186,7 +1197,7 @@ export async function finalizeHarnessTurnExecution(
     traces: traces.length > 0 ? traces : undefined,
     drainInboxSeqs: disposition.effectiveDrainInboxSeqs,
     outboundInbox: !toolCallDuringHandshake && outboundInbox.length > 0 ? outboundInbox : undefined,
-    quarantine: billingHold?.quarantine ?? loginHold?.quarantine ?? atomicQuarantine,
+    quarantine: disposition.apiHold ?? billingHold?.quarantine ?? loginHold?.quarantine ?? atomicQuarantine,
   };
 
   const fallbackIdempotencyKey =
@@ -1513,7 +1524,8 @@ export async function finalizeHarnessTurnExecution(
         isQuotaOrRateLimit,
         accountFatal: Boolean(accountFatal),
         toolCallDuringHandshake,
-        httpStatus: accountFatal?.httpStatus ?? slotAuthExpired?.httpStatus,
+        httpStatus: accountFatal?.httpStatus ?? slotAuthExpired?.httpStatus ?? apiStatus,
+        ...(apiRejection === 'auth_error' ? { failureKind: 'auth', credential: 'rejected' } : {}),
         errorCode: accountFatal?.errorCode ?? slotAuthExpired?.errorCode,
         reason,
         errorMessage: isFailoverAllCooldown ? undefined : (execOutcome.diagText || undefined),
@@ -1535,6 +1547,8 @@ export async function finalizeHarnessTurnExecution(
     ? formatRetryAlertDetail(execOutcome.stderr?.trim() || execOutcome.diagText, reason, 320)
     : undefined;
   return makeResult(status, {
+    ...(disposition.apiHold ? { apiConfigHeld: true } : {}),
+    ...(apiRejection && retryExhausted ? { retryAttempt: currentAttempt, retryMaxAttempts: retryPolicy.maxAttempts, retryExhausted } : {}),
     ...(loginHold ? { cliAuthHeld: loginHold.quarantine.reason } : {}),
     ...(billingHold ? { billingHeld: billingHold.quarantine.reason } : {}),
     ...(failureDetail ? { failureDetail } : {}),

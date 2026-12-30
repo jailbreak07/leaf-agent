@@ -6,7 +6,8 @@ import { fetchJson } from '../../packages/gateway/test/helpers/http.ts';
 import { startGatewayStack } from '../../packages/gateway/test/helpers/stack.ts';
 import { KernelClient } from '../../packages/kernel/src/index.ts';
 import { createSandboxDriver } from '../../packages/execd/src/index.ts';
-import { ToolExecutorBridge, runTurnLoop, type AgyCliProcessExecutor, type ModelProvider } from '../../packages/runner/src/index.ts';
+import { runFixtureTurn } from '../../packages/runner/test/helpers/mock-turn.ts';
+import { ToolExecutorBridge, type AgyCliProcessExecutor, type ModelProvider } from '../../packages/runner/src/index.ts';
 
 describe('scoped chat stop on a shared actor', () => {
   for (const scenario of ['issues', 'stop main', 'keep main', 'deleted issue', 'harness', 'aborted response', 'after step', 'compact'] as const) {
@@ -74,7 +75,7 @@ describe('scoped chat stop on a shared actor', () => {
             throw Object.assign(new Error('aborted'), { name: 'AbortError' });
           },
         };
-        const running = runTurnLoop({
+        const running = runFixtureTurn({
           ...base, sessionId: 'shared',
           ...(scenario === 'harness'
             ? { runtimeMode: 'agy-cli' as const, agyCliExecutor }
@@ -107,7 +108,7 @@ describe('scoped chat stop on a shared actor', () => {
         assert.deepEqual(pending.all().map((r) => r.seq), [keepSeq]);
 
         const resumedRequests: string[] = [];
-        const next = await runTurnLoop({
+        const next = await runFixtureTurn({
           ...base, sessionId: 'continued', runtimeMode: 'api',
           provider: { kind: 'openai', generate: async (request) => {
             resumedRequests.push(JSON.stringify(request.messages));
@@ -146,7 +147,7 @@ describe('scoped chat stop on a shared actor', () => {
         if (checkFollowUp) {
           const followUpSeq = await send(stop, 'only include recent ones');
           let history = '';
-          const followUp = await runTurnLoop({
+          const followUp = await runFixtureTurn({
             ...base, sessionId: 'follow-up', runtimeMode: 'api',
             provider: { kind: 'openai', generate: async (request) => {
               history = JSON.stringify(request.messages);
@@ -191,7 +192,7 @@ describe('Stop after deleting the only active main chat input', () => {
         assert.equal(sent.status, 200);
         const seq = Number(sent.body.inboxSeq);
         let calls = 0;
-        const running = runTurnLoop({
+        const running = runFixtureTurn({
           dbPath: h.dbPath, tracesDir: h.tracesDir, socketPath: h.socketPath, actorId: 'root',
           sessionId: 'delete-stop', runtimeMode: 'api',
           toolExecutor: new ToolExecutorBridge({

@@ -16,7 +16,7 @@ import {
   type RootCapacitySnapshot,
 } from '../../kernel/src/index.ts';
 import {
-  currentDiscoverySelection, readDiscoveryProjects, AUTOPILOT_CONTINUOUS, activeAutopilotRound, autopilotDirection, readAutopilotDiscovery, readAutopilotUntil,
+  activeDiscoveryProject, currentDiscoverySelection, readDiscoveryProjects, AUTOPILOT_CONTINUOUS, activeAutopilotRound, autopilotDirection, readAutopilotDiscovery, readAutopilotUntil,
   VISIBLE_TIMER_SQL, nonCancelledInboxSqlPredicate, queryRunningRetries, safeParseJson,
 } from '../../store/src/index.ts';
 import { buildCapabilitySections, type WorldRuntimeContext } from './world-capabilities.ts';
@@ -43,6 +43,8 @@ export const DEFAULT_WORLD_RECENT_FINISHED_WINDOW_MS = 15 * 60 * 1000;
 export const DEFAULT_WORLD_MAX_RECENT_FINISHED_WORKERS = 4;
 
 export interface BuildWorldSnapshotOptions {
+  /** Host environment used when revalidating discovery mounts. */
+  env?: NodeJS.ProcessEnv;
   runtime?: WorldRuntimeContext;
   maxOpenRequests?: number;
   maxWorkers?: number;
@@ -275,7 +277,15 @@ export function buildWorldSnapshotWithDigest(
     const allowDiscovery = readAutopilotDiscovery(db, until);
     const once = !until && activeAutopilotRound(db);
     const projects = readDiscoveryProjects(db, actor.id);
-    const selected = projects && currentDiscoverySelection(projects);
+    // Discovery roots are user-controlled filesystem mounts. Revalidate the
+    // selected path on every snapshot so a symlink replacement cannot leave a
+    // stale writable project in the next turn's world delta. The runtime env
+    // is the isolated host env when callers provide one, while direct unit
+    // callers retain process.env behavior.
+    const discovery = activeDiscoveryProject(db, opts.env ?? opts.runtime?.env ?? process.env);
+    const selected = discovery?.selected && projects && currentDiscoverySelection(projects) === discovery.selected
+      ? discovery.selected
+      : undefined;
     const coldstart = Boolean(!until && !once && projects?.seq && (() => {
       try {
         return db.prepare(`SELECT 1 FROM inbox i

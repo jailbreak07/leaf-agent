@@ -37,7 +37,9 @@ import {
   type TurnRequest,
 } from '../../node/src/index.ts';
 import { PolicyStore, managedReportWorkspace } from '../../platform/src/index.ts';
-import { BoundaryClient, runTurnLoop } from '../../runner/src/index.ts';
+import { runFixtureTurn } from '../../runner/test/helpers/mock-turn.ts';
+import { runTurnLoop } from '../../runner/src/runner-loop.ts';
+import { BoundaryClient } from '../../runner/src/index.ts';
 import { budgetBlock } from '../../store/src/index.ts';
 import { InProcessKernelBridge } from '../src/in-process-bridge.ts';
 import { runLeafNodeCli } from '../src/node-cli.ts';
@@ -327,7 +329,7 @@ describe('remote-cas default executeRemoteTurn + DB dispatch + Gateway cancelTur
       local = await startNodeDaemon({
         ...paths, nodeId: 'local', token: 'test-local', mode: 'local', placement: 'server',
         url: `ws://127.0.0.1:${addr.port}/ws/node`, runtimes: runtimes(4), explicitAgents: true,
-        env, emitLogs: false, runTurn: (cfg) => { attempts.push(cfg.actorId); return runTurnLoop(cfg); },
+        env, emitLogs: false, runTurn: (cfg) => { attempts.push(cfg.actorId); return runFixtureTurn(cfg); },
       });
       const execution = t.mock.method(RemoteCasTurnTransportAdapter.prototype, 'executeTurn');
       peer = await startNodeDaemon({
@@ -545,7 +547,7 @@ describe('remote-cas default executeRemoteTurn + DB dispatch + Gateway cancelTur
         onEvent: (ev) => { if (ev.event === 'runner.node_fallback_claim') fallbacks.push(ev.actorId); },
         provider: { kind: 'mock', async generate() { return { text: 'done', toolCalls: [], stopReason: 'stop',
           usage: { inputTokens: 1, outputTokens: 1, costCents: 0 } }; } },
-        runTurn: (cfg) => { attempts.push(cfg.actorId); return runTurnLoop(cfg); },
+        runTurn: (cfg) => { attempts.push(cfg.actorId); return runFixtureTurn(cfg); },
       });
       const plain = await post('plain', { goal: 'control' });
       await waitForCondition(() => drained(plain) != null);

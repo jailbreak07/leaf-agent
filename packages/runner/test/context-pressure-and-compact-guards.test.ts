@@ -9,6 +9,8 @@ import { createTestKernel } from './helpers/kernel.ts';
 import { AgyStreamJsonDriver, createHarnessDriverRegistry } from '../../harness/src/index.ts';
 import { KernelClient, KernelServer, openKernelDb, readTraceText } from '../../kernel/src/index.ts';
 import { resolveIpcEndpoint } from '../../platform/src/index.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   BoundaryClient,
   createActiveToolKeyTracker,
@@ -22,7 +24,6 @@ import {
   isNonRetryableInterruptReason,
   ProviderHttpError,
   ReadOnlyLocalStore,
-  runTurnLoop,
   type DelegateExecutionRequest,
   type DelegateExecutor,
   type ModelProvider,
@@ -397,7 +398,7 @@ describe('Delegate mid-turn ctx compact disconnect fix & runner-loop maxLoopStep
       };
 
       // Turn 1 hits maxSteps (2): MUST be non-retryable, held against re-dispatch, with NO turnRetry record
-      const r1 = await runTurnLoop({
+      const r1 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -439,7 +440,7 @@ describe('Delegate mid-turn ctx compact disconnect fix & runner-loop maxLoopStep
       }
 
       // Attempting a 2nd runTurnLoop MUST NOT burn another maxSteps turn!
-      const r2 = await runTurnLoop({
+      const r2 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -484,7 +485,7 @@ describe('Delegate mid-turn ctx compact disconnect fix & runner-loop maxLoopStep
           return { text: 'recovered cleanly', stopReason: 'stop', toolCalls: [], usage: { inputTokens: 80, outputTokens: 15, costCents: 1 } };
         },
       };
-      const t1 = await runTurnLoop({
+      const t1 = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'api-transient', sessionId: 'tr-1',
         runtimeMode: 'api', provider: flakyProvider, retryMaxAttempts: 3, retryBackoffMs: [7, 14, 28],
       });
@@ -494,7 +495,7 @@ describe('Delegate mid-turn ctx compact disconnect fix & runner-loop maxLoopStep
       assert.equal(t1.retryAfterMs, 7);
 
       await new Promise((r) => setTimeout(r, 25));
-      const t2 = await runTurnLoop({
+      const t2 = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'api-transient', sessionId: 'tr-2',
         runtimeMode: 'api', provider: flakyProvider, retryMaxAttempts: 3, retryBackoffMs: [7, 14, 28],
       });
@@ -524,7 +525,7 @@ describe('Delegate mid-turn ctx compact disconnect fix & runner-loop maxLoopStep
           throw new ProviderHttpError({ provider: 'openai', status: 429, body: 'rate_limit_exceeded', retryAfterMs: 12_345 });
         },
       };
-      const rlRes = await runTurnLoop({
+      const rlRes = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'api-429', sessionId: 'rl-1',
         runtimeMode: 'api', provider: rlProvider, retryMaxAttempts: 3, retryBackoffMs: [5, 10, 20],
       });
@@ -549,7 +550,7 @@ describe('Delegate mid-turn ctx compact disconnect fix & runner-loop maxLoopStep
         kind: 'message',
         payload: { text: 'Finish on step 1' },
       });
-      const exactRes = await runTurnLoop({
+      const exactRes = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'api-exact-final', sessionId: 'exact-1',
         maxSteps: 1,
         provider: new DeterministicMockProvider({ steps: [{ text: 'all done on step 1', toolCalls: [] }] }),
@@ -608,7 +609,7 @@ describe('Delegate mid-turn ctx compact disconnect fix & runner-loop maxLoopStep
         },
       };
 
-      const r1 = await runTurnLoop({
+      const r1 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -654,7 +655,7 @@ describe('Delegate mid-turn ctx compact disconnect fix & runner-loop maxLoopStep
         kind: 'message',
         payload: { text: 'Owner follow-up after maxSteps' },
       });
-      const r2 = await runTurnLoop({
+      const r2 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,

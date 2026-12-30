@@ -342,6 +342,7 @@ function queryActiveRootWorkDirs(
 export function collectAuthorizedSearchRoots(
   db: DatabaseSync | null,
   extraRoots?: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const candidates: string[] = [];
   if (extraRoots) {
@@ -351,7 +352,7 @@ export function collectAuthorizedSearchRoots(
     }
   }
   if (db) {
-    const selected = activeDiscoveryProject(db)?.selected;
+    const selected = activeDiscoveryProject(db, env)?.selected;
     if (selected) candidates.push(selected);
     for (const workDir of queryActiveRootWorkDirs(db, ['closed', 'killed', 'exited'], 16)) {
       const w = workDir.trim();

@@ -28,6 +28,7 @@ export interface ControlledProviderProxyOptions {
   signal: AbortSignal;
   socketDir?: string;
   beforeRequest: () => void | false;
+  onResponse?: (status: number) => void;
   checkpoint: (usage: ModelUsage, at: number, toolStep: boolean) => Promise<void>;
 }
 
@@ -162,6 +163,7 @@ async function dispatch(opts: ControlledProviderProxyOptions, req: http.Incoming
         response = await (guard.fetchFn ?? fetch)(target, {
           method: 'POST', headers, body: bytes as unknown as BodyInit, signal, redirect: 'error',
         });
+        opts.onResponse?.(response.status);
         await relay(response, res, endpoint, signal, part => { body += part; });
       } catch (error) {
         // Intentional turn cancellation is already reported by execd. Drain

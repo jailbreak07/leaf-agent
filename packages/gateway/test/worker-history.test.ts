@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { runTurnLoop } from '../../runner/src/runner-loop.ts';
+import { runFixtureTurn } from '../../runner/test/helpers/mock-turn.ts';
 import { seedDefaultActors } from './helpers/fixtures.ts';
 import { fetchJson, postJson } from './helpers/http.ts';
 import { startGatewayStack } from './helpers/stack.ts';
@@ -40,7 +40,7 @@ async function branch(t: TestContext) {
     const sent = await postJson<{ inboxSeq: number }>(api + 'say', { text: question, to: worker });
     assert.equal(sent.status, 200, sent.rawText);
     const seq = sent.body.inboxSeq;
-    const turn = await runTurnLoop({
+    const turn = await runFixtureTurn({
       dbPath, socketPath, tracesDir, actorId: worker, sessionId: 'branch-' + seq,
       env: {
         HOME: workDir, TMPDIR: workDir, LEAF_STATE_DB: dbPath, LEAF_DATA_DIR: stack.dir,

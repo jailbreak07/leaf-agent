@@ -15,13 +15,14 @@ import {
   readEffectiveCapacityFromDb,
   RUNNER_CAPACITY_META_KEY,
 } from '../../kernel/src/index.ts';
+import { runFixtureTurn } from '../../runner/test/helpers/mock-turn.ts';
+import { runTurnLoop } from '../../runner/src/runner-loop.ts';
 import {
   BoundaryClient,
   DefaultFirstEnabledPolicy,
   ReadOnlyLocalStore,
   RuntimeRegistry,
   ScheduleWindowRotationPolicy,
-  runTurnLoop,
   type RuntimeProfile,
   type RuntimeLease,
   type AgyCliExecRequest,
@@ -1552,6 +1553,7 @@ describe('RunnerSlotManager root interactive slot protection', () => {
     };
 
     runner = await startRunnerLoop({
+      runTurn: runFixtureTurn,
       runnerId: 'runner-r59-3-test',
       dbPath,
       tracesDir,
@@ -1843,7 +1845,7 @@ it('four runners claim distinct batches on the first scan past 65 node-only work
       async runTurn(cfg) {
         attempts.push(cfg.actorId);
         await gate.promise;
-        const result = await runTurnLoop(cfg);
+        const result = await runFixtureTurn(cfg);
         if (result.status === 'completed') completed.push(cfg.actorId);
         return result;
       },

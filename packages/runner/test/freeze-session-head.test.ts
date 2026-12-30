@@ -5,16 +5,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { KernelServer, openKernelDb } from '../../kernel/src/index.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import {
   BoundaryClient,
   extractActiveFrozenHead,
   ReadOnlyLocalStore,
   resolveOrFreezeSessionHead,
-  runTurnLoop,
   type ModelProvider,
   type ModelRequest,
 } from '../src/index.ts';
-import { hydrateTurnContext } from '../src/runner-loop.ts';
+import { hydrateTurnContext } from './helpers/mock-turn-context.ts';
 
 describe('FrozenSessionHead persistence, cross-turn prefix stability, and post-compact re-freeze', () => {
   it('reuses exact sessionId and byte-identical system/tools prefix across Turn 1 -> Turn 2 -> Turn 3, re-freezes after compact, and rotates cleanly on model change', async () => {
@@ -71,7 +71,7 @@ describe('FrozenSessionHead persistence, cross-turn prefix stability, and post-c
         payload: { text: 'Turn 1: hello' },
       });
 
-      const t1 = await runTurnLoop({
+      const t1 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath,
@@ -102,7 +102,7 @@ describe('FrozenSessionHead persistence, cross-turn prefix stability, and post-c
         payload: { text: 'Turn 2: follow up' },
       });
 
-      const t2 = await runTurnLoop({
+      const t2 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath,
@@ -139,7 +139,7 @@ describe('FrozenSessionHead persistence, cross-turn prefix stability, and post-c
         payload: { text: 'Turn 3: another check' },
       });
 
-      const t3 = await runTurnLoop({
+      const t3 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath,
@@ -170,7 +170,7 @@ describe('FrozenSessionHead persistence, cross-turn prefix stability, and post-c
         payload: { text: 'Turn 4: post-compact task' },
       });
 
-      const t4 = await runTurnLoop({
+      const t4 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath,
@@ -202,7 +202,7 @@ describe('FrozenSessionHead persistence, cross-turn prefix stability, and post-c
         payload: { text: 'Turn 5: follow up after compact' },
       });
 
-      const t5 = await runTurnLoop({
+      const t5 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath,
@@ -233,7 +233,7 @@ describe('FrozenSessionHead persistence, cross-turn prefix stability, and post-c
         payload: { text: 'Turn 6: model rotated' },
       });
 
-      const t6 = await runTurnLoop({
+      const t6 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath,
@@ -259,7 +259,7 @@ describe('FrozenSessionHead persistence, cross-turn prefix stability, and post-c
         payload: { text: 'Turn 7: stay on rotated session' },
       });
 
-      const t7 = await runTurnLoop({
+      const t7 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath,
@@ -415,7 +415,7 @@ describe('D16 KV Prefix-Cache invariance: attachment lines & frozen workerCtx re
         },
       });
 
-      const t1 = await runTurnLoop({
+      const t1 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -473,7 +473,7 @@ describe('D16 KV Prefix-Cache invariance: attachment lines & frozen workerCtx re
         payload: { text: 'Follow-up turn' },
       });
 
-      const t2 = await runTurnLoop({
+      const t2 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -568,7 +568,7 @@ describe('D16 KV Prefix-Cache invariance: attachment lines & frozen workerCtx re
         payload: { text: 'Report from ephemeral worker' },
       });
 
-      const t1 = await runTurnLoop({
+      const t1 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -661,7 +661,7 @@ describe('D16 KV Prefix-Cache invariance: attachment lines & frozen workerCtx re
         kind: 'input',
         payload: { text: 'Proceed to step 2' },
       });
-      const t2 = await runTurnLoop({
+      const t2 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,

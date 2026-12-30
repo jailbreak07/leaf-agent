@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { KernelServer, openKernelDb } from '../../kernel/src/index.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import {
   BoundaryClient,
   classifyError,
@@ -14,7 +15,6 @@ import {
   isFatalActorRequestError,
   ProviderHttpError,
   ReadOnlyLocalStore,
-  runTurnLoop,
   StreamTruncatedError,
   type ModelProvider,
   type ModelRequest,
@@ -62,7 +62,7 @@ describe('Runner inbox persistence, cache billing, error classification & SSE ti
           throw new Error('simulated transient provider failure');
         },
       };
-      const failSummary = await runTurnLoop({
+      const failSummary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath,
@@ -103,7 +103,7 @@ describe('Runner inbox persistence, cache billing, error classification & SSE ti
 
       // Resume through the kernel to clear actor backoff before the immediate retry.
       await client.request({ op: 'actor.resume', actorId: 'worker-fp1' });
-      const t1Summary = await runTurnLoop({
+      const t1Summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath,
@@ -156,7 +156,7 @@ describe('Runner inbox persistence, cache billing, error classification & SSE ti
         },
       };
 
-      const t2Summary = await runTurnLoop({
+      const t2Summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath,

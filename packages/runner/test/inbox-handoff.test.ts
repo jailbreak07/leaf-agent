@@ -5,7 +5,7 @@ import path from 'node:path';
 import { it, type TestContext } from 'node:test';
 import { openKernelDb } from '../../kernel/src/index.ts';
 import { createStoreEmbedResolver, expandEmbeds } from '../../store/src/index.ts';
-import { appendPendingInboxStepEntries, hydrateTurnContext } from '../src/api-turn-context.ts';
+import { appendPendingInboxStepEntries, hydrateTurnContext } from './helpers/mock-turn-context.ts';
 import { assembleCompactHandoff } from '../src/compact-handoff.ts';
 import { augmentDelegateTurnPrompt } from '../src/harness-session-continuity.ts';
 import { collectHarnessTurnInboxBatch } from '../src/harness-turn-goal.ts';

@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { it, type TestContext } from 'node:test';
+import { runFixtureTurn } from '../../runner/test/helpers/mock-turn.ts';
+import { runTurnLoop } from '../../runner/src/runner-loop.ts';
 import {
   BoundaryClient,
   ReadOnlyLocalStore,
   runDelegateTurn,
   RuntimeRegistry,
-  runTurnLoop,
 } from '../../runner/src/index.ts';
 import { nextBudgetResetAt } from '../../store/src/index.ts';
 import { startRunnerLoop } from '../src/runner-daemon.ts';
@@ -124,7 +125,7 @@ it('releases only the subscription chat on a runtime change while the monthly ca
     signalWakeup: () => { wakes++; },
   };
   for (const actorId of ['agent1', 'paid']) {
-    const summary = await runTurnLoop({ ...config, actorId, sessionId: actorId, existingStore: store, existingClient: client });
+    const summary = await runFixtureTurn({ ...config, actorId, sessionId: actorId, existingStore: store, existingClient: client });
     assert.equal(summary.workspaceBudgetBlocked, true);
     await settleRunnerTurnSummary({
       ...opts, summary, actorId, pollMs: 50, busySkipCooldownMs: 1000,
@@ -166,6 +167,7 @@ it('drains both pending messages on the same daemon after switching to a free lo
   let local = false;
   let calls = 0;
   const runner = await startRunnerLoop({
+    runTurn: runFixtureTurn,
     ...config, runnerId: 'runner-test', autoDispatch: true, pollMs: 20, emitLogs: false,
     onEvent: e => { if (e.event === 'runner.turn') turns.push(e.status); },
     provider: {
@@ -233,7 +235,7 @@ it('holds actor and alerts deterministically on single-actor budget_exceeded wit
   const env = { HOME: dir, LEAF_DATA_DIR: dir };
 
   // 1. Worker hits single-actor budget_exceeded -> held immediately, zero consecutiveFailures, parent alerted
-  const workerSummary = await runTurnLoop({
+  const workerSummary = await runFixtureTurn({
     dbPath, tracesDir, socketPath, actorId: 'w-budget', sessionId: 's-wb-1',
     existingStore: store, existingClient: client, env, reserveCents: 1,
     provider: {
@@ -276,7 +278,7 @@ it('holds actor and alerts deterministically on single-actor budget_exceeded wit
   assert.equal(parentAlerts[0]!.payload.actorId, 'w-budget');
 
   // 2. Root hits single-actor budget_exceeded -> held immediately, Owner ('user') receives Chinese alert
-  const rootSummary = await runTurnLoop({
+  const rootSummary = await runFixtureTurn({
     dbPath, tracesDir, socketPath, actorId: 'agent1', sessionId: 's-rb-1',
     existingStore: store, existingClient: client, env, reserveCents: 1,
     provider: {

@@ -27,6 +27,7 @@ import {
 import { resolveHandshakeExtraArgs } from '../src/harness-turn-executors.ts';
 import { BoundaryClient, LiveEventPublisher, resolveTurnIssueId } from '../src/boundary-client.ts';
 import { resolveHeadlessOpenSecurity } from '../src/harness-native-registry.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import { runTurnLoop } from '../src/runner-loop.ts';
 import { RuntimeCapacity } from '../src/runtime-capacity.ts';
 import { forwardDelegateEventToLive } from '../src/harness-turn-helpers.ts';
@@ -1058,7 +1059,7 @@ describe('Native agy CLI driver & runtime mode selection', () => {
           payload: { text: '主对话提问' },
         },
       });
-      const r2 = await runTurnLoop({
+      const r2 = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'agent1', sessionId: 'sc-2',
         runtimeMode: 'api', mockSteps: 1,
       });
@@ -1706,7 +1707,7 @@ describe('Native agy CLI driver & runtime mode selection', () => {
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     const calls: string[] = [];
-    const run = (actorId: string, suffix = '') => runTurnLoop({
+    const run = (actorId: string, suffix = '') => runFixtureTurn({
       dbPath, tracesDir, socketPath, actorId, sessionId: 'session-' + actorId + suffix, env: { HOME: tmp },
       agyCliExecutor: async req => {
         started.resolve();

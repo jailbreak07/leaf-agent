@@ -43,7 +43,6 @@ import { isQuotaOrRateLimitFailure } from './local-runtime-env.ts';
 import type { ToolCallSpec, ToolResultRecord } from './pi-core/calls.ts';
 import { classifyError, isFatalActorRequestError, isModelPermissionError, isSpendCheckpointFailure, ProviderHttpError } from './pi-core/classify.ts';
 import type { EmittableCompactHintLevel } from './pi-core/compact.ts';
-import type { ToolDeclaration } from './pi-core/freeze.ts';
 import { parseF3AssistantContent } from './pi-core/history-sanitizer.ts';
 import type { ModelProvider, ReasoningEffort, StreamEvent } from './pi-core/provider.ts';
 import {
@@ -70,16 +69,14 @@ import type { PersistentWorkerLifecycleManager } from './worker-lifecycle.ts';
 import type { ExecdBgListClient } from './world-bg-tasks.ts';
 export { isTurnReleaseConfirmed, resolveActorModel };
 
-import { ExecdDisconnectedError, isExecdDisconnectError } from './api-turn-tools.ts';
-import { runApiHarnessTurn, type TurnProgress } from './api-turn.ts';
-export { formatHydratedUserEntryContent, hydrateTurnContext } from './api-turn-context.ts';
+import { ExecdDisconnectedError, isExecdDisconnectError } from './execd-disconnect.ts';
+import { runProviderTurn, type TurnProgress, type TurnSimulation } from './provider-turn.ts';
 export {
   canAutoReplayExecdDisconnect, DEFAULT_EXECD_RECONNECT_BACKOFF_MS, ExecdDisconnectedError,
   isExecdDisconnectError, isExecdDisconnectMessage, isExecdDisconnectToolOutcome, isNotDispatchedExecdError,
   isNotDispatchedExecdOutcome,
-} from './api-turn-tools.ts';
+} from './execd-disconnect.ts';
 
-export type CrashHook = 'none' | 'after_peek_before_reserve' | 'after_reserve_before_commit';
 
 export interface RunnerToolExecutor extends Pick<ToolExecutorBridge, 'executeCall'> {
   setExecutionLease?: ActorToolExecutor['setExecutionLease'];
@@ -102,30 +99,16 @@ export interface RunnerLoopConfig {
   model?: string;
   /** Optional per-turn worktree / working directory override (e.g. from HostTurnExecutor / remote node dispatch). */
   worktreePath?: string;
-  /** Optional injected ModelProvider; defaults to DeterministicMockProvider built from mockSteps/actualCents. */
+  /** Provider identity and upstream configuration for the controlled Pi proxy. */
   provider?: ModelProvider;
-  /** Refuse silent DeterministicMockProvider fallback in production local-inline turns when no model/runtime is configured. */
+  /** Enforce the same missing-provider gate when simulating a turn. */
   rejectUnconfiguredMockFallback?: boolean;
   /** Optional real tool executor bridge (bash/read/edit/write/post + traces/ CAS spill). */
   toolExecutor?: RunnerToolExecutor;
   /** The host builds the executor only once the Kernel has assigned the actual batch. */
   createToolExecutor?: (taskCwd?: string) => RunnerToolExecutor;
-  /** Optional explicit tool declarations (defaults to BUILTIN_TOOL_DECLARATIONS when toolExecutor is set). */
-  tools?: readonly ToolDeclaration[];
-  /** Maximum loop steps for real provider turns (overrides mockSteps fallback). */
-  maxSteps?: number;
-  /** Number of mock steps when using default DeterministicMockProvider. */
-  mockSteps?: number;
   /** Budget ceiling reserved synchronously before each model call. */
   reserveCents?: number;
-  /** Actual cost billed on step completion (<= reserveCents). */
-  actualCents?: number;
-  /** Optional delay (ms) inside model generation for concurrency/chaos testing. */
-  stepDelayMs?: number;
-  /** Optional SIGKILL self-crash point for crash-recovery testing. */
-  crashAt?: CrashHook;
-  /** Optional 1-based step index where Mock-LLM throws before commit (tests budget.release). */
-  simulateLlmErrorAtStep?: number;
   /** Optional initial batch sequence when resuming an existing session. */
   initialBatchSeq?: number;
   /** Optional reused ReadOnlyLocalStore for persistent pool workers (caller owns lifecycle). */
@@ -134,6 +117,8 @@ export interface RunnerLoopConfig {
   existingClient?: BoundaryClient;
   /** Optional sandboxed ExecdClient / DelegateExecutor for `delegate:<engine>` actors. */
   delegateExecutor?: AnyDelegateExecutor;
+  /** Lazily start a private execd only when an API turn needs one. */
+  getBundledPiExecutor?: () => Promise<AnyDelegateExecutor>;
   /** Optional execd client for querying live actor background commands into `<world>`. */
   execdClient?: ExecdBgListClient;
   /** Fail closed if a `delegate:<engine>` actor runs without a sandboxed delegateExecutor. */
@@ -469,7 +454,7 @@ export async function classifyRuntimePreAcquireGate(
   return null;
 }
 
-export async function runTurnLoop(config: RunnerLoopConfig): Promise<TurnSummary> {
+export async function runTurnLoop(config: RunnerLoopConfig, simulate?: TurnSimulation): Promise<TurnSummary> {
   const env = config.env ?? process.env;
   const isHandshake = config.actorId === RELEASE_CANARY_ACTOR_ID;
   const turnWallStartedAt = Date.now();
@@ -999,15 +984,15 @@ export async function runTurnLoop(config: RunnerLoopConfig): Promise<TurnSummary
       live.publishRunning(peekedInbox);
       const apiTurnConfig = {
         ...config,
-        ...(config.createToolExecutor ? { toolExecutor: config.createToolExecutor(taskCwd) } : {}),
+        ...(simulate && config.createToolExecutor ? { toolExecutor: config.createToolExecutor(taskCwd) } : {}),
         ...(explicitAcquireInboxSeqs !== undefined || taskCwd ? { midTurnInjectMode: 'off' as const } : {}),
       };
-      const apiSummary = await runApiHarnessTurn({
+      const apiSummary = await runProviderTurn({
         selectedProject: requestedWorktreeRaw || (taskCwd && config.createToolExecutor) ? undefined : worktreeOverride,
         ...commonHarness, progress, config: apiTurnConfig, turnIssueId, turnWallStartedAt, drainedInboxSeqs,
         resolvedModelRaw: effectiveResolvedModelRaw, isHandshake, makeSummary, emitApiReleaseTurnOutcome,
         ...(rolePolicy?.effort ? { roleEffort: rolePolicy.effort } : {}),
-      });
+      }, simulate);
       lastStatus = apiSummary.status;
       if (apiSummary.status === 'failed' && apiSummary.reason) {
         lastFailureReason = apiSummary.reason;
@@ -1343,7 +1328,7 @@ async function runStandalonePoolLoop<TSummary extends { status: string; committe
   }
 }
 
-async function runStandaloneRunnerCli(): Promise<never> {
+export async function runStandaloneRunnerCli(run = runTurnLoop): Promise<never> {
   const {
     LEAF_STATE_DB: dbPath,
     LEAF_TRACES_DIR: tracesDir,
@@ -1359,23 +1344,16 @@ async function runStandaloneRunnerCli(): Promise<never> {
   }
   const numEnv = (k: string): number | undefined => (process.env[k] ? Number(process.env[k]) : undefined);
   const poolMaxTurns = numEnv('LEAF_POOL_MAX_TURNS') ?? 1;
-  const sharedEnvOpts = {
-    mockSteps: numEnv('LEAF_MOCK_STEPS'),
-    reserveCents: numEnv('LEAF_RESERVE_CENTS'),
-    actualCents: numEnv('LEAF_ACTUAL_CENTS'),
-    stepDelayMs: numEnv('LEAF_STEP_DELAY_MS'),
-  };
+  const reserveCents = numEnv('LEAF_RESERVE_CENTS');
   if (poolMaxTurns <= 1) {
-    const summary = await runTurnLoop({
+    const summary = await run({
       dbPath,
       tracesDir,
       socketPath,
       actorId,
       sessionId,
       turnId: process.env.LEAF_TURN_ID,
-      ...sharedEnvOpts,
-      crashAt: (process.env.LEAF_CRASH_AT as CrashHook | undefined) ?? 'none',
-      simulateLlmErrorAtStep: numEnv('LEAF_SIMULATE_LLM_ERROR_AT_STEP'),
+      reserveCents,
       initialBatchSeq: numEnv('LEAF_INITIAL_BATCH_SEQ'),
     });
     process.stdout.write(`${JSON.stringify(summary)}\n`);
@@ -1391,13 +1369,13 @@ async function runStandaloneRunnerCli(): Promise<never> {
     poolIdleExitMs: numEnv('LEAF_POOL_IDLE_EXIT_MS') ?? 300,
     initialBatchSeq: numEnv('LEAF_INITIAL_BATCH_SEQ') ?? 0,
     runTurn: ({ sessionId: turnSessionId, initialBatchSeq, existingStore, existingClient }) =>
-      runTurnLoop({
+      run({
         dbPath,
         tracesDir,
         socketPath,
         actorId,
         sessionId: turnSessionId,
-        ...sharedEnvOpts,
+        reserveCents,
         initialBatchSeq,
         existingStore,
         existingClient,

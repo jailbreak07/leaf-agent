@@ -204,7 +204,7 @@ describe('multi-process durable panic/update execution gate', () => {
     let modelCalls = 0;
     let responseDelayMs = 0;
     const modelServer = http.createServer((req, res) => {
-      if (req.method !== 'POST' || !req.url?.endsWith('/messages')) {
+      if (req.method !== 'POST' || req.url?.split('?')[0] !== '/v1/messages') {
         res.statusCode = 404;
         res.end();
         return;

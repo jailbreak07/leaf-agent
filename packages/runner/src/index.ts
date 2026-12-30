@@ -15,24 +15,12 @@ export {
   type ResolvedProviderEnvInfo,
 } from './provider-keys-resolver.ts';
 export {
-  API_HARNESS_CAPABILITIES,
-  ApiHarnessDriver,
-  ApiHarnessSessionSpi,
-  createApiHarnessSession,
   normalizeApiHarnessModelName,
   resolveApiProviderConfigFromEnv,
-  type ApiDriverInstallation,
-  type ApiHarnessDriverOptions,
-  type ApiHarnessOpenOptions,
-  type ApiProviderFactoryContext,
   type ApiProviderKind,
-  type ApiSessionCacheStats,
-  type ApiToolExecutionContext,
-  type ApiToolExecutionResult,
-  type ApiToolExecutor,
   type ResolveApiProviderConfigOptions,
   type ResolvedApiProviderConfig,
-} from './api-harness-driver.ts';
+} from './api-provider-config.ts';
 export {
   BoundedRawRecordBuffer,
   DEFAULT_MAX_HISTORY_BYTES,
@@ -316,7 +304,6 @@ export {
   isNotDispatchedExecdOutcome,
   resolveActorModel,
   runTurnLoop,
-  type CrashHook,
   type RunnerLoopConfig,
   type TurnSummary,
 } from './runner-loop.ts';

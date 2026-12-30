@@ -11,7 +11,7 @@ import { BoundaryClient } from '../src/boundary-client.ts';
 import { listTraceTurns, readTraceBlob, readTraceTurn } from '../../store/src/index.ts';
 import { runTurnLoop } from '../src/runner-loop.ts';
 import { createGuardedModelProvider } from '../../cli/src/runner-turn-outcome.ts';
-import { resolveApiProviderConfigFromEnv } from '../src/api-harness-driver.ts';
+import { resolveApiProviderConfigFromEnv } from '../src/api-provider-config.ts';
 import { resolveModelProviderFromEnv } from '../src/host-turn-env.ts';
 import { createModelProvider } from '../src/pi-core/provider.ts';
 import { providerRoute } from '../src/controlled-provider-proxy.ts';
@@ -22,7 +22,7 @@ const model = 'sample-model';
 const keys = ['first-provider-token', 'second-provider-token'];
 const cli = fileURLToPath(new URL('../../cli/bin', import.meta.url));
 
-it('limits keyless model discovery to opted-in local configurations without a credential reference', async () => {
+it('limits keyless model discovery to local configurations without a credential reference', async () => {
   await withTmpDir('pi-local-', async dir => {
     const providerFile = path.join(dir, 'provider-keys.json');
     const env = makeIsolatedEnv(dir, { LEAF_PROVIDER_KEYS_FILE: providerFile });
@@ -35,7 +35,6 @@ it('limits keyless model discovery to opted-in local configurations without a cr
       const { endpoint } = providerRoute(provider, model);
       assert.equal(await endpoint.resolveUrl(), baseUrl + '/v1');
       assert.equal(endpoint.apiKey, '');
-      assert.equal(resolveModelProviderFromEnv({ ...env, LEAF_API_VIA_OAR_PI: '0' }).provider, undefined);
       await save(baseUrl, 'MISSING_PROVIDER_API_KEY');
       assert.equal(resolveModelProviderFromEnv(env).provider, undefined);
     }

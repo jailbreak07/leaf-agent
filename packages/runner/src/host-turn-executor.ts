@@ -24,6 +24,7 @@ import {
   type PolicySnapshot,
 } from '../../platform/src/index.ts';
 import { sweepLiveActorContextTelemetrySidecarsAsync } from './live-context-telemetry.ts';
+import { startBundledPiExecd } from './bundled-pi-execd.ts';
 import { BoundaryClient } from './boundary-client.ts';
 import {
   readRuntimeSettings,
@@ -188,6 +189,18 @@ export class HostTurnExecutor {
   private readonly activeToolExecutors = new Set<ActorToolExecutor>();
   private readonly closeAbort = new AbortController();
   private closed = false;
+  private piExecd?: ReturnType<typeof startBundledPiExecd>;
+
+  private async getBundledPiExecutor() {
+    if (this.closed) throw createExecutorClosedError();
+    this.piExecd ??= startBundledPiExecd({
+      dataDir: this.dataDir, dbPath: this.dbPath, socketPath: this.socketPath, env: this.env,
+    }).catch(err => {
+      this.piExecd = undefined;
+      throw err;
+    });
+    return (await this.piExecd).client;
+  }
 
   private constructor(init: {
     opts: HostTurnExecutorOptions; env: NodeJS.ProcessEnv; explicitEnvProvided: boolean; mode: string; dataDir: string;
@@ -467,9 +480,8 @@ export class HostTurnExecutor {
   }
 
   async cancelDelegate(actorId: string, reason: string, opts?: { terminal?: boolean }): Promise<void> {
-    if (!this.execdClient) return;
-    await this.execdClient
-      .cancelDelegate({
+    const client = this.execdClient ?? (await this.piExecd?.catch(() => undefined))?.client;
+    await client?.cancelDelegate({
         actorId,
         reason,
         ...(opts?.terminal ? { terminal: true } : {}),
@@ -787,7 +799,8 @@ export class HostTurnExecutor {
         policyFilePath: this.policyFilePath, provider, createToolExecutor,
         ...(this.rejectUnconfiguredMockFallback ? { rejectUnconfiguredMockFallback: true } : {}),
         ...(settingsPath ? { settingsPath } : {}),
-        ...(this.execdClient ? { delegateExecutor: this.execdClient, execdClient: this.execdClient } : {}),
+        ...(this.execdClient ? { delegateExecutor: this.execdClient, execdClient: this.execdClient }
+          : { getBundledPiExecutor: () => this.getBundledPiExecutor() }),
         requireSandboxedDelegate: shouldRequireSandboxedDelegate({
           sandboxMode: this.sandbox.mode,
           env: this.env,
@@ -874,6 +887,7 @@ export class HostTurnExecutor {
       trackedExecutors.map((ex) => (ex.forceClose ? ex.forceClose() : (ex.close?.() ?? Promise.resolve()))),
     );
     await this.execdClient?.close().catch(() => {});
+    await this.piExecd?.then(server => server.close()).catch(() => {});
     await this.client.close().catch(() => {});
     this.store.close();
   }

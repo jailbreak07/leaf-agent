@@ -106,7 +106,8 @@ function runTracedSourceCli(
     ...extraEnv,
   });
 
-  const res = spawnSync(process.execPath, ['--import', preloadUrl, ...entryAndArgs], {
+  // Trace the actual source process. The launcher's re-exec would overwrite its child's report at exit.
+  const res = spawnSync(process.execPath, ['--conditions=@leaf/source', '--import', preloadUrl, ...entryAndArgs], {
     cwd: REPO_ROOT,
     env,
     encoding: 'utf8',

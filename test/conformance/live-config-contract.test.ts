@@ -25,7 +25,6 @@ import {
 } from '../../packages/kernel/src/index.ts';
 import { PolicyStore } from '../../packages/platform/src/index.ts';
 import {
-  ApiHarnessDriver,
   createRunnerHarnessRegistry,
   resolveActorRuntimeMode,
   resolveApiProviderConfigFromEnv,
@@ -481,7 +480,7 @@ describe('Sanitized Production Live-Config Contract Suite', () => {
       assert.equal(claudeTarget.rawCli, 'claude');
       assert.equal(claudeTarget.engine, 'pool:claude');
 
-      // Custom/API/unknown-vendor specs without credentials fail closed (never mock, open() rejects)
+      // Custom/API/unknown-vendor specs without credentials fail closed (never mock, no direct API driver)
       for (const [apiSpec, expectedKind] of [
         ['custom/deepseek-r1', 'custom'],
         ['openai-compatible/qwen-max', 'custom'],
@@ -497,10 +496,7 @@ describe('Sanitized Production Live-Config Contract Suite', () => {
         assert.equal(apiCfg.kind, expectedKind);
         assert.equal(apiCfg.hasCredentials, false);
         assert.notEqual(apiCfg.kind, 'mock');
-        await assert.rejects(
-          () => new ApiHarnessDriver().open({ model: apiSpec, cwd: tmp, env: {} }),
-          /No API provider credentials configured/i,
-        );
+        assert.equal(registry.get('api'), undefined);
       }
 
       // Explicit mock/* request IS allowed and routes cleanly to mock driver

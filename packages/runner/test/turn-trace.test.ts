@@ -5,13 +5,13 @@ import {
   contextSections, expandEmbeds, listTraceTurns, readTraceTurn, traceOverview,
   type ContextSizes, type InboxRecord, type TraceSummary,
 } from '../../store/src/index.ts';
-import { appendPendingInboxStepEntries, hydrateTurnContext } from '../src/api-turn-context.ts';
+import { appendPendingInboxStepEntries, hydrateTurnContext } from './helpers/mock-turn-context.ts';
 import { formatChannelEnvelope } from '../src/harness-inbox-format.ts';
 import { collectHarnessTurnInboxBatch } from '../src/harness-turn-goal.ts';
 import { formatCompactHintEnvelope } from '../src/pi-core/compact.ts';
 import { estimateTokens } from '../src/pi-core/freeze.ts';
 import type { ModelProvider, ModelRequest, ModelResponse } from '../src/pi-core/provider.ts';
-import { runTurnLoop } from '../src/runner-loop.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import { TurnTrace } from '../src/turn-trace.ts';
 import { createTestKernel, createTestStore } from './helpers/kernel.ts';
 
@@ -210,7 +210,7 @@ it('records final-step outbound issueIds and non-duplicated request totals acros
     },
   };
 
-  const summary = await runTurnLoop({
+  const summary = await runFixtureTurn({
     actorId: 'worker1',
     sessionId: 'sess-5step',
     runtimeMode: 'api',

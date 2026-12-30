@@ -15,6 +15,11 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runCtxMain } from '../../packages/cli/src/ctx/index.ts';
+import { createExecdClient } from '../../packages/execd/src/index.ts';
+import { createTestExecdDaemon } from '../../packages/runner/test/helpers/execd.ts';
+import { tryResolveLiveBwrap } from '../../packages/execd/test/helpers/bwrap.ts';
+import { makeIsolatedEnv } from '../../packages/runner/test/helpers/tmp.ts';
+import { runFixtureTurn } from '../../packages/runner/test/helpers/mock-turn.ts';
 import { GatewayServer } from '../../packages/gateway/src/index.ts';
 import {
   KernelClient,
@@ -335,8 +340,27 @@ async function createDeepStack(prefix: string): Promise<DeepStack> {
   };
 }
 
-describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcast Contract Suite', () => {
-  it('1A: multi-turn auto-compact E2E persists compact note with valid sources, advances session, starts next turn cleanly, and keeps pre-compact entries readable by ID', async () => {
+async function startPi(stack: DeepStack) {
+  const socketPath = path.join(stack.tmpDir, 'execd.sock');
+  await fsp.mkdir(path.join(stack.tmpDir, 'project'));
+  const env = makeIsolatedEnv(stack.tmpDir, {
+    LEAF_KERNEL_SOCK: stack.socketPath, LEAF_EXECD_SOCK: socketPath, LEAF_MODE: 'local',
+    PATH: path.dirname(BIN_CTX) + path.delimiter + process.env.PATH,
+  });
+  const daemon = createTestExecdDaemon({ socketPath, sandboxMode: 'strict', env });
+  const execd = createExecdClient({ socketPath });
+  await daemon.start();
+  const close = stack.cleanup.bind(stack);
+  stack.cleanup = async () => {
+    await execd.close();
+    await daemon.close();
+    await close();
+  };
+  return { env, delegateExecutor: execd, execdClient: execd, sandboxMode: 'workspace_write' as const };
+}
+
+describe('Kernel compaction transactions and bundled Pi memory continuity', () => {
+  it('1A: Kernel auto-compact transaction fixture persists compact note with valid sources, advances session, starts next turn cleanly, and keeps pre-compact entries readable by ID', async () => {
     const stack = await createDeepStack('leaf-pdeep-autocompact-');
     let llmCallIdx = 0;
     const llm = await startLoopbackOpenAiServer((_req) => {
@@ -467,7 +491,7 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
         issueId,
         'GOAL_MARKER_ALPHA: audit release pipeline and preserve evidence across turns.',
       );
-      const t1 = await runTurnLoop({
+      const t1 = await runFixtureTurn({
         dbPath: stack.dbPath,
         tracesDir: stack.tracesDir,
         socketPath: stack.socketPath,
@@ -520,7 +544,7 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
         issueId,
         `TURN2_STALE_PAYLOAD: intermediate checklist item before compaction. ${telemetry.slice(0, 130).join(' ')}`,
       );
-      const t2 = await runTurnLoop({
+      const t2 = await runFixtureTurn({
         dbPath: stack.dbPath,
         tracesDir: stack.tracesDir,
         socketPath: stack.socketPath,
@@ -543,7 +567,7 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
         issueId,
         `TURN3_TRIGGER_MARKER: analyze batch telemetry and advance cleanly. ${largeFiller}`,
       );
-      const t3 = await runTurnLoop({
+      const t3 = await runFixtureTurn({
         dbPath: stack.dbPath,
         tracesDir: stack.tracesDir,
         socketPath: stack.socketPath,
@@ -634,7 +658,7 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
 
       // (b) Turn 4: next turn starts cleanly from the compact note (not stale pre-compact history)
       await stack.sayOnIssue(issueId, 'TURN4_POST_COMPACT_QUESTION: confirm active session state.');
-      const t4 = await runTurnLoop({
+      const t4 = await runFixtureTurn({
         dbPath: stack.dbPath,
         tracesDir: stack.tracesDir,
         socketPath: stack.socketPath,
@@ -771,8 +795,10 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
     }
   });
 
-  it('1B: manual CLI ctx compact enforces source provenance, deactivates pre-compact view, and rotates frozen session head on next turn', async () => {
-    const stack = await createDeepStack('leaf-pdeep-clicompact-');
+  it('1B: manual CLI ctx compact enforces source provenance, deactivates pre-compact view, and rotates frozen session head on next turn', async (t) => {
+    if (!tryResolveLiveBwrap()) return t.skip('[CAPABILITY_SKIP] Linux bwrap unavailable');
+    const stack = await createDeepStack('pi-c-');
+    const pi = await startPi(stack);
     let callCount = 0;
     const llm = await startLoopbackOpenAiServer(() => {
       callCount += 1;
@@ -789,7 +815,7 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
           kind: 'root',
           name: 'root',
           model: 'gpt-4o-mini',
-          workDir: stack.tmpDir,
+          workDir: path.join(stack.tmpDir, 'project'),
           budgetCents: -1,
           status: 'idle',
         },
@@ -803,7 +829,7 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
           parentId: 'root',
           projectId: 'proj-alpha',
           model: 'gpt-4o-mini',
-          workDir: stack.tmpDir,
+          workDir: path.join(stack.tmpDir, 'project'),
           budgetCents: 20_000,
           status: 'idle',
         },
@@ -826,15 +852,16 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
       // Turn 1: create pre-compact session and history
       await stack.sayOnIssue(issueId, 'PRE_COMPACT_SECRET_INPUT: legacy state before manual compact');
       const t1 = await runTurnLoop({
+        ...pi,
         dbPath: stack.dbPath,
         tracesDir: stack.tracesDir,
         socketPath: stack.socketPath,
         actorId: 'worker-cli-compact',
         sessionId: 'sess-cli-v1',
         provider,
-        tools: [],
       });
-      assert.equal(t1.status, 'completed');
+      assert.equal(t1.status, 'completed', JSON.stringify({ result: t1, calls: llm.captured.length }));
+      assert.ok(t1.externalSessionId);
       assert.equal(t1.sessionId, 'sess-cli-v1');
 
       const preEntry = stack.db.raw
@@ -883,6 +910,7 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
       // so RunnerLoop starts cleanly from the CLI compact note under sess-cli-v2
       await stack.sayOnIssue(issueId, 'POST_CLI_COMPACT_TASK: proceed from handoff.');
       const t2 = await runTurnLoop({
+        ...pi,
         dbPath: stack.dbPath,
         tracesDir: stack.tracesDir,
         socketPath: stack.socketPath,
@@ -890,9 +918,10 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
         sessionId: 'sess-cli-v2',
         initialBatchSeq: t1.committedSeq,
         provider,
-        tools: [],
       });
-      assert.equal(t2.status, 'completed');
+      assert.equal(t2.status, 'completed', t2.reason);
+      assert.ok(t2.externalSessionId);
+      assert.notEqual(t2.externalSessionId, t1.externalSessionId);
       assert.equal(t2.sessionId, 'sess-cli-v2');
 
       const t2Msgs = extractNonSystemMessages(llm.captured[1]!);
@@ -919,14 +948,16 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
   });
 
   it('settings pin changes reach the next API turn without compacting or dropping chat history', async (t) => {
-    const stack = await createDeepStack('leaf-pdeep-pins-');
+    if (!tryResolveLiveBwrap()) return t.skip('[CAPABILITY_SKIP] Linux bwrap unavailable');
+    const stack = await createDeepStack('pi-p-');
+    const pi = await startPi(stack);
     t.after(() => stack.cleanup());
     const llm = await startLoopbackOpenAiServer((_, i) => ({ text: `reply-${i + 1}` }));
     t.after(() => llm.close());
     const { dbPath, tracesDir, socketPath, gatewayUrl, authHeaders } = stack;
     await stack.kc.request({
       op: 'actor.upsert',
-      actor: { id: 'root', kind: 'root', name: 'root', model: 'gpt-4o-mini', workDir: stack.tmpDir, budgetCents: -1 },
+      actor: { id: 'root', kind: 'root', name: 'root', model: 'gpt-4o-mini', workDir: path.join(stack.tmpDir, 'project'), budgetCents: -1 },
     });
     const provider = createModelProvider({
       kind: 'openai', apiMode: 'chat', baseUrl: llm.baseUrl, apiKey: 'local-test', retry: false,
@@ -941,6 +972,7 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
     const turn = async (week: number) => {
       await write('POST', '/api/say', `请准备第${week}周的周报`);
       const result = await runTurnLoop({
+        ...pi,
         dbPath, tracesDir, socketPath, actorId: 'root', sessionId: `week-${week}`, runtimeMode: 'api', provider,
       });
       assert.equal(result.status, 'completed', result.reason);
@@ -952,7 +984,8 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
 
     const english = await write('POST', '/api/notes', '所有周报都用英文。');
     const first = await turn(1);
-    assert.match(first.system, /所有周报都用英文。/);
+    assert.match(first.messages, /所有周报都用英文。/);
+    assert.ok(first.result.externalSessionId);
 
     await write('DELETE', `/api/notes/${english.id}`);
     const empty = await turn(2);
@@ -962,8 +995,7 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
       .map(m => typeof m.content === 'string' ? m.content : m.content.map(p => p.text).join(''))
       .filter(text => text.includes('<memory-delta>'));
     assert.ok(changes(2)[0]?.includes('<unpinned id="' + english.id + '"'));
-    assert.equal(empty.result.frozenPrefixHash, first.result.frozenPrefixHash);
-    assert.equal(empty.result.sessionId, first.result.sessionId);
+    assert.equal(empty.result.externalSessionId, first.result.externalSessionId);
 
     const chinese = await write('POST', '/api/notes', '所有周报都用中文。');
     const replaced = await turn(3);
@@ -982,17 +1014,13 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
     });
     const unchanged = await turn(5);
     assert.deepEqual(changes(5), changes(4));
-    assert.equal(unchanged.result.frozenPrefixHash, first.result.frozenPrefixHash);
-    assert.equal(unchanged.result.sessionId, first.result.sessionId);
+    assert.equal(unchanged.result.externalSessionId, first.result.externalSessionId);
 
-    // Legacy heads lack per-note fingerprints. Keep the committed deltas.
-    const legacy = stack.db.raw.prepare("UPDATE messages_meta SET meta = json_remove(meta, '$.frozenHead.pinnedNotes') WHERE json_type(meta, '$.frozenHead.pinnedNotes') = 'array'").run();
-    assert.ok(legacy.changes > 0);
     await write('DELETE', '/api/notes/' + chinese.id);
     const upgraded = await turn(6);
     assert.doesNotMatch(upgraded.messages, /Worker-only pin/);
     assert.ok(changes(6).at(-1)?.includes('<unpinned id="' + chinese.id + '"'));
-    assert.equal(upgraded.result.sessionId, first.result.sessionId);
+    assert.equal(upgraded.result.externalSessionId, first.result.externalSessionId);
 
     const oldest = await write('POST', '/api/notes', 'Oldest rule');
     for (let i = 1; i < 50; i++) await write('POST', '/api/notes', 'Rule ' + i);
@@ -1004,11 +1032,13 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
     await write('DELETE', '/api/notes/' + oldest.id);
     const complete = await turn(8);
     assert.deepEqual(changes(8), changes(7), 'omitted notes cannot introduce visible deltas');
-    assert.equal(complete.result.frozenPrefixHash, first.result.frozenPrefixHash);
+    assert.equal(complete.result.externalSessionId, first.result.externalSessionId);
   });
 
-  it('2: pinned-note memory loop E2E covers scoped/global pin, out-of-scope isolation, prompt reflection, CLI/Kernel unpin, and post-compact prompt refresh', async () => {
-    const stack = await createDeepStack('leaf-pdeep-memory-');
+  it('2: pinned-note memory loop E2E covers scoped/global pin, out-of-scope isolation, prompt reflection, CLI/Kernel unpin, and post-compact prompt refresh', async (t) => {
+    if (!tryResolveLiveBwrap()) return t.skip('[CAPABILITY_SKIP] Linux bwrap unavailable');
+    const stack = await createDeepStack('pi-m-');
+    const pi = await startPi(stack);
     const llm = await startLoopbackOpenAiServer((_req, idx) => ({
       text: `memory-turn-reply-${idx + 1}`,
     }));
@@ -1035,7 +1065,7 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
             parentId: a.parentId,
             projectId: a.projectId,
             model: 'gpt-4o-mini',
-            workDir: stack.tmpDir,
+            workDir: path.join(stack.tmpDir, 'project'),
             budgetCents: a.kind === 'root' ? -1 : 20_000,
             status: a.status,
           },
@@ -1058,16 +1088,16 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
       });
       await stack.sayOnIssue(emptyIssue, 'Check the initial session.');
       const emptyTurn = await runTurnLoop({
+        ...pi,
         dbPath: stack.dbPath,
         tracesDir: stack.tracesDir,
         socketPath: stack.socketPath,
         actorId: 'worker-b1',
         sessionId: 'sess-b1-empty',
         provider,
-        tools: [],
       });
       assert.equal(emptyTurn.status, 'completed', emptyTurn.reason);
-      const emptyPrompt = extractSystemPrompt(llm.captured[0]!);
+      const emptyPrompt = extractNonSystemMessages(llm.captured[0]!)[0]!.text;
       assert.ok(emptyPrompt.length > 0);
       assert.doesNotMatch(emptyPrompt, /^<memory>$/m);
       assert.ok(!emptyPrompt.includes('ALPHA_CANARY_POLICY'));
@@ -1216,70 +1246,70 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
 
       await stack.sayOnIssue(issueA, 'Check active policies for Project A.');
       const turnA1 = await runTurnLoop({
+        ...pi,
         dbPath: stack.dbPath,
         tracesDir: stack.tracesDir,
         socketPath: stack.socketPath,
         actorId: 'proj-a',
         sessionId: 'sess-proja-v1',
         provider,
-        tools: [],
       });
       assert.equal(turnA1.status, 'completed', `proj-a turn 1 failed: ${turnA1.reason}`);
 
-      const sysPromptA1 = extractSystemPrompt(llm.captured[1]!);
+      const sysPromptA1 = extractNonSystemMessages(llm.captured[1]!)[0]!.text;
       assert.ok(
         sysPromptA1.includes('ALPHA_CANARY_POLICY'),
-        'proj-a system prompt must reflect project:proj-a memory',
+        'proj-a initial prompt must reflect project:proj-a memory',
       );
       assert.ok(
         sysPromptA1.includes('ALPHA_NOTE_PIN_POLICY'),
-        'proj-a system prompt must reflect project:proj-a ctx note --pin',
+        'proj-a initial prompt must reflect project:proj-a ctx note --pin',
       );
       assert.ok(
         sysPromptA1.includes('GLOBAL_ORG_RULE'),
-        'proj-a system prompt must reflect global memory',
+        'proj-a initial prompt must reflect global memory',
       );
 
       await stack.sayOnIssue(issueB, 'Check active policies for Project B.');
       const turnB1 = await runTurnLoop({
+        ...pi,
         dbPath: stack.dbPath,
         tracesDir: stack.tracesDir,
         socketPath: stack.socketPath,
         actorId: 'proj-b',
         sessionId: 'sess-projb-v1',
         provider,
-        tools: [],
       });
       assert.equal(turnB1.status, 'completed', `proj-b turn 1 failed: ${turnB1.reason}`);
 
-      const sysPromptB1 = extractSystemPrompt(llm.captured[2]!);
+      const sysPromptB1 = extractNonSystemMessages(llm.captured[2]!)[0]!.text;
       assert.ok(
         sysPromptB1.includes('GLOBAL_ORG_RULE'),
-        'proj-b system prompt must reflect global memory',
+        'proj-b initial prompt must reflect global memory',
       );
       assert.ok(
         !sysPromptB1.includes('ALPHA_CANARY_POLICY'),
-        'proj-b system prompt must NOT leak project:proj-a memory',
+        'proj-b initial prompt must NOT leak project:proj-a memory',
       );
       assert.ok(
         !sysPromptB1.includes('ALPHA_NOTE_PIN_POLICY'),
-        'proj-b system prompt must NOT leak project:proj-a pinned note',
+        'proj-b initial prompt must NOT leak project:proj-a pinned note',
       );
 
       // A second worker in scope sees the same policies.
       await stack.sayOnIssue(issueWorker, 'Worker turn check.');
       const turnW1 = await runTurnLoop({
+        ...pi,
         dbPath: stack.dbPath,
         tracesDir: stack.tracesDir,
         socketPath: stack.socketPath,
         actorId: 'worker-a2',
         sessionId: 'sess-a2-v1',
         provider,
-        tools: [],
       });
       assert.equal(turnW1.status, 'completed', `worker-a2 turn 1 failed: ${turnW1.reason}`);
-      const sysPromptW1 = extractSystemPrompt(llm.captured[3]!);
-      assert.match(sysPromptW1, /^<memory>$/m, 'worker system prompt must include <memory> block');
+      const sysPromptW1 = extractNonSystemMessages(llm.captured[3]!)[0]!.text;
+      assert.match(sysPromptW1, /^<memory>$/m, 'worker initial prompt must include <memory> block');
       assert.ok(sysPromptW1.includes('ALPHA_CANARY_POLICY'));
       assert.ok(sysPromptW1.includes('GLOBAL_ORG_RULE'));
       assert.ok(sysPromptW1.includes('ALPHA_NOTE_PIN_POLICY'));
@@ -1336,6 +1366,7 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
 
       await stack.sayOnIssue(issueA, 'Re-check active policies after memory deletions.');
       const turnA2 = await runTurnLoop({
+        ...pi,
         dbPath: stack.dbPath,
         tracesDir: stack.tracesDir,
         socketPath: stack.socketPath,
@@ -1343,11 +1374,10 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
         sessionId: 'sess-proja-v2',
         initialBatchSeq: turnA1.committedSeq,
         provider,
-        tools: [],
       });
       assert.equal(turnA2.status, 'completed', `proj-a post-delete turn failed: ${turnA2.reason}`);
 
-      const sysPromptA2 = extractSystemPrompt(llm.captured[4]!);
+      const sysPromptA2 = extractNonSystemMessages(llm.captured[4]!)[0]!.text;
       assert.ok(
         !sysPromptA2.includes('ALPHA_CANARY_POLICY'),
         'Deleted project memory must disappear from next session prompt',

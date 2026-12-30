@@ -23,6 +23,8 @@ import {
   type AgyCliExecRequest,
   type DelegateExecutionRequest,
 } from '../src/harness-turn-runner.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   BoundaryClient,
   DEFAULT_MAX_CONSECUTIVE_SAME_ERROR_ATTEMPTS,
@@ -35,7 +37,6 @@ import {
   ProviderHttpError,
   ReadOnlyLocalStore,
   resolveTurnRetryPolicy,
-  runTurnLoop,
   type AgyCliProcessExecutor,
   type ModelProvider,
 } from '../src/index.ts';
@@ -147,7 +148,7 @@ describe('Fail-closed outcome classifier, 60s zero-tool handshake, and transient
         },
       };
 
-      const res = await runTurnLoop({
+      const res = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -213,7 +214,7 @@ describe('Fail-closed outcome classifier, 60s zero-tool handshake, and transient
 
       await client.request({ op: 'actor.resume', actorId: 'hint-actor' });
       let providerCalls = 0;
-      const resumed = await runTurnLoop({
+      const resumed = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'hint-actor', sessionId: 'hint-resume',
         rejectUnconfiguredMockFallback: true,
         provider: {
@@ -290,7 +291,7 @@ describe('Fail-closed outcome classifier, 60s zero-tool handshake, and transient
 
       // Configuring a provider later must NOT replay the already-failed CLI command.
       let providerCalls = 0;
-      const afterSetup = await runTurnLoop({
+      const afterSetup = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'cli-root', sessionId: 'cli-after-setup',
         rejectUnconfiguredMockFallback: true,
         provider: {
@@ -337,7 +338,7 @@ describe('Fail-closed outcome classifier, 60s zero-tool handshake, and transient
           op: 'inbox.post',
           message: { targetActorId: 'root-403', senderId: 'user', kind: 'user', payload: { text } },
         });
-        await runTurnLoop({
+        await runFixtureTurn({
           dbPath, tracesDir, socketPath: sockPath, actorId: 'root-403', sessionId: `sess-${status}`,
           provider: {
             kind: 'mock',
@@ -408,7 +409,7 @@ describe('Fail-closed outcome classifier, 60s zero-tool handshake, and transient
         LEAF_CUSTOM_GATEWAY_BASE_URL: 'https://example.invalid/v1',
       };
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -447,7 +448,7 @@ describe('Fail-closed outcome classifier, 60s zero-tool handshake, and transient
       ]);
 
       // Subsequent poll must be idle (drained inbox prevents infinite retry loops)
-      const nextSummary = await runTurnLoop({
+      const nextSummary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -601,7 +602,7 @@ describe('Fail-closed outcome classifier, 60s zero-tool handshake, and transient
 
       // (c) Missing API key / routing fault -> exit 2 (local_fault)
       const rMissingKey = await runHandshakeWithRunner('api:gemini/gemini-2.5-pro', () =>
-        runTurnLoop({
+        runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: sockPath,
@@ -624,7 +625,7 @@ describe('Fail-closed outcome classifier, 60s zero-tool handshake, and transient
 
       // (d) 429 rate-limit -> exit 3 (inconclusive_upstream)
       const r429 = await runHandshakeWithRunner('api:gemini/gemini-2.5-pro', () =>
-        runTurnLoop({
+        runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: sockPath,
@@ -1205,7 +1206,7 @@ describe('0-retry account_fatal/engine.halt hard stops & consecutive same-error 
         },
       };
 
-      const a1 = await runTurnLoop({
+      const a1 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -1223,7 +1224,7 @@ describe('0-retry account_fatal/engine.halt hard stops & consecutive same-error 
       assert.deepEqual(a1.drainedInboxSeqs, []);
 
       await sleep(20);
-      const a2 = await runTurnLoop({
+      const a2 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,

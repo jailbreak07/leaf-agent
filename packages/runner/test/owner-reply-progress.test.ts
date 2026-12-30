@@ -5,7 +5,9 @@ import { describe, it, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { createSandboxDriver } from '../../execd/src/index.ts';
 import { FeedReadOnlyQueries, ReadOnlyStoreContext } from '../../store/src/index.ts';
-import { runTurnLoop, ToolExecutorBridge, type ModelResponse } from '../src/index.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
+import { ToolExecutorBridge, type ModelResponse } from '../src/index.ts';
 import { createTestKernel } from './helpers/kernel.ts';
 
 async function setup(t: TestContext) {
@@ -33,7 +35,7 @@ async function setup(t: TestContext) {
   };
   const api = (sessionId: string, generate: (step: number) => Promise<Record<string, unknown> | Record<string, unknown>[]>) => {
     let step = 0;
-    return runTurnLoop({
+    return runFixtureTurn({
       ...config, sessionId, runtimeMode: 'api', midTurnInjectMode: 'tool_result_note',
       toolExecutor: new ToolExecutorBridge({ tracesDir: k.tracesDir, runtime: {
         worktreeRoot: k.workDir, writeScope: ['.'], actorId, actorKind: 'root',

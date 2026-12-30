@@ -7,7 +7,7 @@ import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index
 import { queryActorContextWatermark } from '../../store/src/index.ts';
 import { finishToolCall, startToolCall } from '../src/pi-core/calls.ts';
 import type { ModelMessage, ModelProvider } from '../src/pi-core/provider.ts';
-import { runTurnLoop } from '../src/runner-loop.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import type { RunnerToolExecutor } from '../src/runner-loop.ts';
 
 describe('pi-core tool-driven ctx compact post-compact watermark & view_entries cleanliness', () => {
@@ -75,7 +75,7 @@ describe('pi-core tool-driven ctx compact post-compact watermark & view_entries 
         },
       } satisfies RunnerToolExecutor;
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -201,7 +201,7 @@ describe('pi-core tool-driven ctx compact post-compact watermark & view_entries 
         },
       } satisfies RunnerToolExecutor;
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -264,6 +264,10 @@ describe('pi-core tool-driven ctx compact post-compact watermark & view_entries 
         op: 'actor.upsert',
         actor: { id: 'pi-cmp-cont', kind: 'root', name: 'PiCont', status: 'idle', model: 'mock/v1' },
       });
+      // Give the post-compact baseline a stable, nonempty world even on a fresh host.
+      await kClient.request({ op: 'actor.upsert', actor: {
+        id: 'child', kind: 'worker', parentId: 'pi-cmp-cont', name: 'Child', status: 'running',
+      } });
       const bloatedHistory = `BLOATED_PRE_COMPACT_PAYLOAD_${'x'.repeat(24_000)}`;
       await kClient.request({
         op: 'note.create',
@@ -339,7 +343,7 @@ describe('pi-core tool-driven ctx compact post-compact watermark & view_entries 
         },
       };
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,

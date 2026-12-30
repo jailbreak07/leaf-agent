@@ -44,6 +44,8 @@ import { finalizeHarnessTurnExecution } from '../src/harness-turn-finalize.ts';
 import { createTurnStepCollector, type DelegateExecutor } from '../src/harness-turn-helpers.ts';
 import type { AgyCliProcessExecutor } from '../src/harness-turn-runner.ts';
 import { computeHarnessTurnContextTokens } from '../src/harness-turn-settlement.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   BoundaryClient,
   buildHarnessTurnAssistantPayload,
@@ -57,7 +59,6 @@ import {
   ReadOnlyLocalStore,
   runAgyCliTurn,
   runDelegateTurn,
-  runTurnLoop,
   ToolExecutorBridge,
   type ModelMessage,
   type ModelProvider,
@@ -74,7 +75,7 @@ import {
 } from '../src/pi-core/pi-ai-loader.ts';
 import { sanitizeGeminiPayloadContents } from '../src/pi-core/provider.ts';
 import { buildPiStreamResponse, buildPiUsage } from '../src/pi-core/provider-adapter.ts';
-import { hydrateTurnContext } from '../src/runner-loop.ts';
+import { hydrateTurnContext } from './helpers/mock-turn-context.ts';
 import { resolveTurnRetryPolicy } from '../src/turn-retry-policy.ts';
 import { createActiveToolKeyTracker, createStepBoundaryInterruptController, createTurnWatchdog } from '../src/turn-watchdog.ts';
 import { findPriorSessionCumulativeUsage, reconcileCumulativeSessionUsage, reconcileUsageAndCost } from '../src/usage-accounting.ts';
@@ -289,7 +290,7 @@ describe('pi-core KV Prefix Cache invariance', () => {
           throw new ProviderHttpError({ provider: 'gemini', status: 503, body: 'transient upstream error' });
         },
       };
-      const failedAttempt = await runTurnLoop({
+      const failedAttempt = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -405,7 +406,7 @@ describe('pi-core KV Prefix Cache invariance', () => {
       // Run Turn N (Attempt 2 -> apiRecoveryBanner active on step 1; contextWindowTokens sized to emit warn_65/urgent_85 on step 2 without crossing 90%)
       const kvSysTokens = Math.ceil((attempt1Systems[0]?.length ?? 0) / 4);
       const kvContextWindow = Math.max(8_000, kvSysTokens + 7_200);
-      const turnNSummary = await runTurnLoop({
+      const turnNSummary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -439,7 +440,7 @@ describe('pi-core KV Prefix Cache invariance', () => {
         kind: 'input',
         payload: { text: 'Follow-up question on Turn N+1' },
       });
-      const turnNPlus1Summary = await runTurnLoop({
+      const turnNPlus1Summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -2561,7 +2562,7 @@ describe('Spend ledger truthfulness: local-free loopback, unbiased micro-cost ro
         },
       };
 
-      const res = await runTurnLoop({
+      const res = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -2620,7 +2621,7 @@ describe('Spend ledger truthfulness: local-free loopback, unbiased micro-cost ro
           { text: 'hello from local ollama', usage: { input: 200_000, output: 50_000 } },
         ]),
       });
-      const localTurn = await runTurnLoop({
+      const localTurn = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,

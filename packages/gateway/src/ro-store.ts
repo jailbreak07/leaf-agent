@@ -255,8 +255,8 @@ export class GatewayRoStore {
     return detail;
   }
 
-  getAuthorizedSearchRoots(extraRoots?: readonly string[]): string[] {
-    return this.searchStore.getAuthorizedSearchRoots(extraRoots);
+  getAuthorizedSearchRoots(extraRoots?: readonly string[], env?: NodeJS.ProcessEnv): string[] {
+    return this.searchStore.getAuthorizedSearchRoots(extraRoots, env);
   }
 
   async searchAsync(

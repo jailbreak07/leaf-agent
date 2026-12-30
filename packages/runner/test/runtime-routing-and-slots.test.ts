@@ -12,6 +12,8 @@ import {
 import { prepareAgyChildEnv } from '../src/harness-child-env.ts';
 import { isResumeSessionNotFoundFailure } from '../src/harness-session-continuity.ts';
 import { resolveProviderForActorModel } from '../src/host-turn-env.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   classifySlotFailure,
   classifyTurnErrorCode,
@@ -23,7 +25,6 @@ import {
   profilesFromParsedLocalRuntimes,
   resolveNativeHarnessTarget,
   resolveRuntimeModelFamily,
-  runTurnLoop,
 } from '../src/index.ts';
 import { isReasoningModel, resolveOpenAiMaxTokensField } from '../src/pi-core/provider-adapter.ts';
 import type { ModelProvider, ModelRequest } from '../src/pi-core/provider.ts';
@@ -925,7 +926,7 @@ describe('Codex Routing, Family Cooldown & API/Local Delegate Routing', () => {
       };
 
       const runApiWorker = (actorId: string, sessionId: string) =>
-        runTurnLoop({
+        runFixtureTurn({
           dbPath: k.dbPath, tracesDir: k.tracesDir, socketPath: k.sockPath,
           actorId, sessionId, policyFilePath: policyPath, settingsPath,
           provider: spyApiProvider, delegateExecutor: failIfCliDelegate,

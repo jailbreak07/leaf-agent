@@ -15,6 +15,7 @@ import {
   type KernelDb,
   type WakeupEvent,
 } from '../../kernel/src/index.ts';
+import { runFixtureTurn } from '../../runner/test/helpers/mock-turn.ts';
 import { runTurnLoop } from '../../runner/src/runner-loop.ts';
 import {
   INBOX_SEQ_BASE,
@@ -1812,7 +1813,7 @@ test('direct messages retain their destination through sync, consumption and col
   });
 
   let prompt = '';
-  const turn = await runTurnLoop({
+  const turn = await runFixtureTurn({
     dbPath, socketPath, tracesDir, actorId: worker, sessionId: 'branch-session', runtimeMode: 'api',
     runtime: { env: { HOME: workDir } },
     provider: {

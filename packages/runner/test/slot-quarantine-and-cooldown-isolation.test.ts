@@ -52,6 +52,8 @@ import {
 import { resolveNativeDriverInvocation } from '../src/harness-turn-executors.ts';
 import { finalizeHarnessTurnExecution } from '../src/harness-turn-finalize.ts';
 import { createTurnStepCollector } from '../src/harness-turn-helpers.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   BoundaryClient,
   CO_DUTY_FAILOVER_RETRY_AFTER_MS,
@@ -78,7 +80,6 @@ import {
   resolveRuntimeModelFamily,
   runAgyCliTurn,
   runDelegateTurn,
-  runTurnLoop,
   type AgyCliExecRequest,
   type DelegateExecutionRequest,
   type ModelProvider,
@@ -4792,7 +4793,7 @@ describe('Runner execution safety fixes', () => {
         },
       };
 
-      const summary1 = await runTurnLoop({
+      const summary1 = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -4827,7 +4828,7 @@ describe('Runner execution safety fixes', () => {
           throw new Error('aborted');
         },
       };
-      const summary2 = await runTurnLoop({
+      const summary2 = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -4901,7 +4902,7 @@ describe('Runner execution safety fixes', () => {
         },
       };
 
-      const sumA = await runTurnLoop({
+      const sumA = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -4963,7 +4964,7 @@ describe('Runner execution safety fixes', () => {
         },
       };
 
-      const sumB = await runTurnLoop({
+      const sumB = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -5079,7 +5080,7 @@ describe('Runner execution safety fixes', () => {
         },
       };
 
-      const resA = await runTurnLoop({
+      const resA = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -5175,7 +5176,7 @@ describe('Runner execution safety fixes', () => {
         },
       };
 
-      const resB = await runTurnLoop({
+      const resB = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -5263,7 +5264,7 @@ describe('Runner execution safety fixes', () => {
         },
       };
 
-      const res = await runTurnLoop({
+      const res = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -5359,7 +5360,7 @@ describe('Runner execution safety fixes', () => {
         },
       };
 
-      const res = await runTurnLoop({
+      const res = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,

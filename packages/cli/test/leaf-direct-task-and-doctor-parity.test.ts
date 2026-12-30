@@ -247,7 +247,7 @@ describe('Direct terminal task submission & multi-repo workspace binding', () =>
   });
 
   it('runs the root tools in the requested directory and restores the main chat workspace', { timeout: 45_000 }, async t => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-task-cwd-'));
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-task-cwd-')));
     const home = path.join(dir, 'home');
     const dataDir = path.join(dir, 'data');
     fs.mkdirSync(home);
@@ -267,14 +267,22 @@ describe('Direct terminal task submission & multi-repo workspace binding', () =>
       let raw = '';
       for await (const chunk of req) raw += chunk;
       const { messages } = JSON.parse(raw) as { messages: { role: string; content: string }[] };
-      const cwd = messages.find(m => m.role === 'system')?.content.match(/Working directory: ([^\n]+)/)?.[1];
+      const cwd = messages
+        .map(m => ({
+          ...m,
+          contentText: typeof m.content === 'string'
+            ? m.content
+            : Array.isArray(m.content)
+              ? m.content.map(part => typeof part === 'object' && part && 'text' in part ? String(part.text) : '').join('\n')
+              : '',
+        }))
+        .find(m => m.role === 'user' && m.contentText.includes('<leaf-system-context>'))
+        ?.contentText.match(/^- Working directory: (.+)$/m)?.[1];
       const tools = messages.filter(m => m.role === 'tool').map(m => m.content);
       const turn = Math.floor(requests.length / 2);
       const reply = requests.length % 2 === 1;
       requests.push({ cwd, tools });
-      const calls = reply ? [
-        ['post', { to: 'user', ...(turn < 2 ? { kind: 'issue_say', refId: 'I' + (turn + 1) } : {}), body: 'Done', end: true }],
-      ] : [
+      const calls = [
         ['edit', { path: 'title.txt', oldText: 'draft', newText: 'edited-' + turn }],
         ['read', { path: path.join(a, 'README.md') }],
         ['write', { path: 'result.txt', content: 'created-' + turn }],
@@ -288,7 +296,7 @@ describe('Direct terminal task submission & multi-repo workspace binding', () =>
         })),
       };
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n');
+      res.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta: reply ? { role: 'assistant', content: 'Done' } : delta, finish_reason: reply ? 'stop' : 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n');
     });
     await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve));
     t.after(() => {
@@ -322,7 +330,7 @@ describe('Direct terminal task submission & multi-repo workspace binding', () =>
       assert.equal(fs.readFileSync(path.join(a, 'title.txt'), 'utf8'), 'draft');
       assert.equal(fs.readFileSync(path.join(b, 'title.txt'), 'utf8'), 'edited-0');
       assert.equal(fs.readFileSync(path.join(b, 'result.txt'), 'utf8'), 'created-0');
-      assert.match(requests[1]!.tools.join(' '), /Write scope violation/);
+      assert.match(requests[1]!.tools.join(' '), /ENOENT|EACCES|Permission denied/);
       assert.ok(requests[1]!.tools.some(out => out.includes(b)), JSON.stringify(requests[1]));
 
       const follow = await run(nested);

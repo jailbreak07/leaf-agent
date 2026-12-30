@@ -49,12 +49,13 @@ import {
   type AgyCliProcessExecutor,
   type DelegateExecutor,
 } from '../src/harness-turn-helpers.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   PersistentWorkerLifecycleManager,
   buildHarnessTurnAssistantPayload,
   createTurnTimingTracker,
   findPriorAgySession,
-  runTurnLoop,
 } from '../src/index.ts';
 import {
   DeterministicMockProvider,
@@ -415,7 +416,7 @@ describe('agy-cli cumulative session delta persistence & pi-core cache hit ratio
       const mockProvider = new DeterministicMockProvider({
         steps: [{ text: 'cached reply', usage: { inputTokens: 100_000, outputTokens: 1_200, cacheReadTokens: 93_600, cacheWriteTokens: 0, costCents: 3 } }],
       });
-      const turnRes = await runTurnLoop({
+      const turnRes = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -1708,7 +1709,7 @@ describe('Runner Turn Telemetry (5-stage timing, issueId inheritance, errorCode,
            VALUES ('api-worker', 'root', 'message', NULL, '{"text":"hello api"}', 'now', ?, ?)`,
         )
         .run(Date.now() - 100, Date.now() - 100);
-      const apiRes = await runTurnLoop({
+      const apiRes = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sock,
@@ -3297,7 +3298,7 @@ describe('Runner internal worklog token tagging & strict live issueId attributio
           payload: { issueId: 'I3564', text: 'API turn check' },
         },
       });
-      const apiRes = await runTurnLoop({
+      const apiRes = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,

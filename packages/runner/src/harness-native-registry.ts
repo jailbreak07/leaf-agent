@@ -19,7 +19,6 @@ import {
   type HarnessSandboxMode,
   type RuntimePermissionMode,
 } from '../../harness/src/index.ts';
-import { ApiHarnessDriver } from './api-harness-driver.ts';
 import { resolveLocalExecutionSandboxPolicy } from './host-turn-env.ts';
 import {
   AGY_CLI_SPEC,
@@ -167,14 +166,6 @@ export function resolveNativeHarnessTarget(opts: {
   return { rawCli, engine: `pool:${rawCli}`, continuationKey, runtimeMode, ...(driverId ? { driverId } : {}) };
 }
 
-const API_PROVIDER_KEY_POOL_ENV_KEYS = new Set([
-  'LEAF_PROVIDER_KEYS_FILE',
-  'LEAF_OPENAI_KEYS',
-  'LEAF_ANTHROPIC_KEYS',
-  'LEAF_GEMINI_KEYS',
-  'LEAF_CUSTOM_KEYS',
-]);
-
 export { AMBIENT_PROVIDER_API_KEYS };
 
 export function createRunnerHarnessRegistry(env: NodeJS.ProcessEnv = process.env): HarnessDriverRegistry {
@@ -183,14 +174,9 @@ export function createRunnerHarnessRegistry(env: NodeJS.ProcessEnv = process.env
   const claudeBin = nonEmpty(env.LEAF_CLAUDE_BIN) ?? nonEmpty(env.LEAF_DELEGATE_CLAUDE_BIN) ?? undefined;
   const opencodeBin = nonEmpty(env.LEAF_OPENCODE_BIN) ?? nonEmpty(env.LEAF_DELEGATE_OPENCODE_BIN) ?? undefined;
   const sanitizedDefaultEnv: NodeJS.ProcessEnv = {};
-  const apiDefaultEnv: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(env)) {
     if (v === undefined) continue;
     const upper = k.toUpperCase();
-    if (API_PROVIDER_KEY_POOL_ENV_KEYS.has(upper)) {
-      apiDefaultEnv[k] = v;
-      continue;
-    }
     if (
       isSensitiveHostDaemonEnvKey(k) ||
       isAlwaysStrippedHostSecretKey(k) ||
@@ -201,7 +187,6 @@ export function createRunnerHarnessRegistry(env: NodeJS.ProcessEnv = process.env
     ) {
       continue;
     }
-    apiDefaultEnv[k] = v;
     if (
       AMBIENT_PROVIDER_API_KEYS.has(upper) ||
       upper === 'LEAF_KERNEL_SOCK' ||
@@ -213,9 +198,7 @@ export function createRunnerHarnessRegistry(env: NodeJS.ProcessEnv = process.env
   // A driver retained across probes must still follow inline shell recovery. Keep
   // all other defaults as filtered snapshots, rebuilt for each Runner turn.
   if (Object.getOwnPropertyDescriptor(env, 'PATH')?.get) {
-    for (const defaults of [sanitizedDefaultEnv, apiDefaultEnv]) {
-      Object.defineProperty(defaults, 'PATH', { enumerable: true, get: () => env.PATH });
-    }
+    Object.defineProperty(sanitizedDefaultEnv, 'PATH', { enumerable: true, get: () => env.PATH });
   }
   return createHarnessDriverRegistry({
     agy: { bin: agyBin, defaultEnv: sanitizedDefaultEnv },
@@ -226,12 +209,6 @@ export function createRunnerHarnessRegistry(env: NodeJS.ProcessEnv = process.env
     oarAgy: { bin: agyBin, defaultEnv: sanitizedDefaultEnv },
     oarOpencode: { ...(opencodeBin ? { bin: opencodeBin } : {}), defaultEnv: sanitizedDefaultEnv },
     defaultOarOptions: { defaultEnv: sanitizedDefaultEnv },
-    drivers: [
-      {
-        driver: new ApiHarnessDriver({ defaultEnv: apiDefaultEnv }),
-        aliases: ['api-driver', 'pi-core'],
-      },
-    ],
   });
 }
 

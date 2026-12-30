@@ -7,7 +7,7 @@ import path from 'node:path';
 import { it } from 'node:test';
 import { KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import { BoundaryClient } from '../src/boundary-client.ts';
-import { runTurnLoop } from '../src/runner-loop.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import { waitFor } from './helpers/async.ts';
 
 for (const source of ['runner_disconnect', 'kernel_restart']) {
@@ -53,7 +53,7 @@ for (const source of ['runner_disconnect', 'kernel_restart']) {
     ).get(actorId, source));
 
     let prompt = '';
-    const resumed = await runTurnLoop({
+    const resumed = await runFixtureTurn({
       ...input, sessionId: 'after-crash',
       provider: {
         kind: 'mock',

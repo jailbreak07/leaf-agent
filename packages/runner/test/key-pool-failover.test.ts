@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import {
   classifyError,
   classifySlotFailureReason,
@@ -21,7 +22,6 @@ import {
   type ModelResponse,
   ProviderHttpError,
   ProviderKeyPool,
-  runTurnLoop,
 } from '../src/index.ts';
 import { DEFAULT_PROBE_TIMEOUT_MS, DEFAULT_RELOAD_THROTTLE_MS } from '../src/pi-core/key-pool.ts';
 import { createTestKernel } from './helpers/kernel.ts';
@@ -244,7 +244,7 @@ describe('multi-key sequential failover, hot-reload & 400K cap', () => {
           },
         }),
       });
-      const turn = (sessionId: string) => runTurnLoop({
+      const turn = (sessionId: string) => runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId, sessionId, runtimeMode: 'api', provider,
       });
       const first = await turn('initial');

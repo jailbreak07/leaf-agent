@@ -1,99 +1,94 @@
-import { TurnTrace } from './turn-trace.ts';
-import { captureWorldRuntime } from './world-capabilities.ts';
-import { turnWorkspaceBudget } from './turn-workspace-budget.ts';
-import { discoveryProjectRoots } from './discovery.ts';
+import { captureWorldRuntime } from '../../src/world-capabilities.ts';
+import { turnWorkspaceBudget } from '../../src/turn-workspace-budget.ts';
+import { discoveryProjectRoots } from '../../src/discovery.ts';
 import {
-  formatAgyToolInputDetail, formatAgyToolOutputDetail, readRuntimeSettings, summarizeAgyToolInput,
-} from './harness-turn-helpers.ts';
+  formatAgyToolInputDetail, formatAgyToolOutputDetail, summarizeAgyToolInput,
+} from '../../src/harness-turn-helpers.ts';
 import type {
   BoundaryMessageInput, BoundaryRequest, BoundarySpendAccountingItem, BoundaryTraceInput, BoundaryViewEntryInput,
   InboxPostInput, TurnAttemptStatus, WaitRegisterInput,
-} from '../../kernel/src/index.ts';
+} from '../../../kernel/src/index.ts';
 import {
   isOwnerInboxMessage,
   isSyntheticInboxKind,
   RELEASE_CANARY_ACTOR_ID,
-  type PolicyEffortLevel,
-} from '../../platform/src/index.ts';
+} from '../../../platform/src/index.ts';
 import {
   BoundaryStale, getBoundaryCommitInterruptedReason, groupOwnerThreads, INTERNAL_WORKLOG_META, LiveEventPublisher,
-} from './boundary-client.ts';
+} from '../../src/boundary-client.ts';
 import {
   extractInboxPayloadText, formatRecoveryNotice, resolveApiReasoningEffort, resolveDelegateExecutionOptions,
   type DelegateUsage,
-} from './harness-turn-runner.ts';
-import { resolveWorkerPromptMetadata } from './harness-turn-settlement.ts';
-import type { HarnessTurnBaseParams, TurnFailureSettlementTracker } from './harness-turn-types.ts';
-import { createToolBatch } from './pi-core/calls.ts';
-import { classifyError } from './pi-core/classify.ts';
+} from '../../src/harness-turn-runner.ts';
+import { resolveWorkerPromptMetadata } from '../../src/harness-turn-settlement.ts';
+import { createToolBatch } from '../../src/pi-core/calls.ts';
+import { classifyError } from '../../src/pi-core/classify.ts';
 import {
   clearEmittedCompactHints, compactHintMetadata, consumeOneShotCompactHint, readRuntimeCompactAtTokens,
   resolveCompactThresholds, resolveContextWindowTokens, restoreCompactHints, type EmittableCompactHintLevel,
-} from './pi-core/compact.ts';
+} from '../../src/pi-core/compact.ts';
 import {
   clearLiveActorContextTelemetry,
   markLiveActorContextTelemetrySettled,
   recordLiveActorContextTelemetry,
-} from './live-context-telemetry.ts';
+} from '../../src/live-context-telemetry.ts';
 import {
   extractActiveFrozenHead, resolveOrFreezeSessionHead, toPersistedFrozenHead, type FrozenHead,
   type ToolDeclaration,
-} from './pi-core/freeze.ts';
-import { ContextWindowExceededError, DEFAULT_AISTUDIO_CONTEXT_WINDOW } from './pi-core/key-pool.ts';
+} from '../../src/pi-core/freeze.ts';
+import { ContextWindowExceededError, DEFAULT_AISTUDIO_CONTEXT_WINDOW } from '../../src/pi-core/key-pool.ts';
 import {
-  createDefaultMockProvider, stripApiModelPrefix, type ModelMessage, type ModelResponse, type StreamEvent,
-} from './pi-core/provider.ts';
-import { prepareApiSystemPrompt } from './prompt-builder.ts';
-import { prewarmInboxVideoKeyframes, resolveUploadDir } from './inbox-attachments.ts';
-import { queryActorLiveBackgroundCommands } from './world-bg-tasks.ts';
+  createModelProvider, type ModelProvider, type MockStepScript, type ModelRequest, type ModelMessage, type ModelResponse, type StreamEvent,
+} from '../../src/pi-core/provider.ts';
+import { prepareApiSystemPrompt } from '../../src/prompt-builder.ts';
+import { prewarmInboxVideoKeyframes, resolveUploadDir } from '../../src/inbox-attachments.ts';
+import { queryActorLiveBackgroundCommands } from '../../src/world-bg-tasks.ts';
 import {
   buildWorldSnapshotWithDigest,
   formatCompactBackgroundControlNotice,
-} from './world-snapshot.ts';
-import { PROVIDER_KIND_ALIASES, resolveConfiguredProviderModel } from './provider-keys-resolver.ts';
+} from '../../src/world-snapshot.ts';
 import {
   classifyReleaseTurnOutcome, emitReleaseTurnOutcomeBestEffort, HANDSHAKE_SYSTEM_PROMPT,
-} from './release-turn-outcome.ts';
-import { drainMidTurnInboxIntoLastToolResult, resolveMidTurnInjectMode } from './step-inbox-drain.ts';
-import { ReadOnlyLocalStore, type ActorContextSnapshot, type ActorRecord, type InboxRecord } from './store-ro.ts';
-import { BUILTIN_TOOL_DECLARATIONS } from './tools/builtin-tools.ts';
+} from '../../src/release-turn-outcome.ts';
+import { drainMidTurnInboxIntoLastToolResult, resolveMidTurnInjectMode } from '../../src/step-inbox-drain.ts';
+import { ReadOnlyLocalStore, type ActorContextSnapshot, type ActorRecord, type InboxRecord } from '../../src/store-ro.ts';
+import { BUILTIN_TOOL_DECLARATIONS } from '../../src/tools/builtin-tools.ts';
 import {
   buildInterruptedTurnRecoveryBanner, evaluateApiRootPlainTextFallback, evaluateApiWorkerParentFallback,
   evaluateZeroDeliveryGuard, findPriorTurnRetryFromStore, isMeaningfulInboxDeliveryKind, isUserStopInterruptReason,
   NON_RETRYABLE_ACTOR_STATUSES, ownerReplyThread, resolveEscalationTargetActorId, resolveTurnRetryPolicy,
   type ZeroDeliveryToolStep,
-} from './turn-retry-policy.ts';
+} from '../../src/turn-retry-policy.ts';
 import {
   commitBoundaryWithConflictRecovery, computeTurnRetryAndDrainDisposition, flushSpendReconciliationFallback,
-  hasAccountableUsage, markUnconfirmedFailureSettlement, readWorkspaceDbEpoch, settleApiTurnRetryFailure, type BuildApiStopHistory,
-} from './turn-settlement-core.ts';
+  hasAccountableUsage, markUnconfirmedFailureSettlement, readWorkspaceDbEpoch, settleApiTurnRetryFailure,
+} from '../../src/turn-settlement-core.ts';
 import {
   classifyTurnErrorCode, computeEarliestInboxCreatedAtMs, createTurnTimingTracker, mergePromptTruncations,
   type PromptTruncationInfo, type TurnTimingTracker,
-} from './turn-telemetry.ts';
-import { buildApiStepUsageTelemetry, computeCacheHitRate } from './usage-accounting.ts';
+} from '../../src/turn-telemetry.ts';
+import { buildApiStepUsageTelemetry, computeCacheHitRate, toStrictIntCents } from '../../src/usage-accounting.ts';
 import {
   createStepBoundaryInterruptController, createTurnWatchdog, resolveTurnTimeoutPolicy,
-  resolveUserInterruptStepGraceMs, type StepBoundaryInterruptController,
-} from './turn-watchdog.ts';
-import { ownerReplyProgress } from './owner-reply-progress.ts';
-import { runBundledPiTurn } from './api-pi-turn.ts';
-import { ApiHarnessDriver, type ApiDispatchTools, type ApiGenerate } from './api-harness-driver.ts';
-import { nextApiMemory, pinBaseline } from './api-memory.ts';
-import { nextApiWorld } from './api-world.ts';
-import { compactApiView } from './api-turn-compact.ts';
+  resolveUserInterruptStepGraceMs,
+} from '../../src/turn-watchdog.ts';
+import { ownerReplyProgress } from '../../src/owner-reply-progress.ts';
+import { runTurnLoop } from '../../src/runner-loop.ts';
+import type { TurnSimulation } from '../../src/provider-turn.ts';
+import { nextApiMemory, pinBaseline } from '../../src/api-memory.ts';
+import { nextApiWorld } from '../../src/api-world.ts';
+import { compactApiView } from './mock-turn-compact.ts';
 import {
   appendPendingInboxStepEntries, buildStepRequestMessages, createApiView, estHeadTokens, hydrateTurnContext,
   reconcilePostToolStepCompaction,
-} from './api-turn-context.ts';
-import { executeStepToolCalls } from './api-turn-tools.ts';
+} from './mock-turn-context.ts';
+import { executeStepToolCalls } from './mock-turn-tools.ts';
 import {
   ApiReplyStreamProjector,
   hasObservedApiSessionToolCall,
   resolveSingleActiveOwnerReplyThread,
-} from './api-reply-stream.ts';
-import { createRunnerHarnessRegistry } from './harness-native-registry.ts';
-import type { RunnerLoopConfig, RunnerToolExecutor, TurnSummary } from './runner-loop.ts';
+} from './mock-reply-stream.ts';
+import type { RunnerLoopConfig, RunnerToolExecutor, TurnSummary } from '../../src/runner-loop.ts';
 
 const DEFAULT_TOOLS: ToolDeclaration[] = [
   {
@@ -160,43 +155,6 @@ function attachStepTimingAndMaxStepsMeta(
   }
 }
 
-export interface TurnProgress {
-  stepsCompleted: number;
-  committedSeq: number;
-  totalToolCallsCount: number;
-  apiStreamEventsCount: number;
-  interrupted: boolean;
-  interruptReason?: string;
-  finalReplyText?: string;
-  failurePhase: 'acquire' | 'provider' | 'commit' | 'turn';
-  apiStepInterrupt?: StepBoundaryInterruptController;
-  buildStopHistory?: BuildApiStopHistory;
-  settleApiTerminalFailure?: (code: 'auth_error' | 'model_access_denied' | 'model_404' | 'spend_checkpoint_failed', detail?: string) => Promise<Partial<TurnSummary>>;
-  settleApiRetry?: (isAbort: boolean, reason: string, isQuotaOrRateLimit: boolean, httpStatus?: number) => Promise<Partial<TurnSummary>>;
-  getRecordedTurnUsage?: () => DelegateUsage | undefined;
-}
-
-export interface ApiTurnContext extends HarnessTurnBaseParams {
-  selectedProject?: string;
-  progress: TurnProgress;
-  config: RunnerLoopConfig;
-  live: LiveEventPublisher;
-  registerStepBoundaryInterrupt: NonNullable<HarnessTurnBaseParams['registerStepBoundaryInterrupt']>;
-  turnIssueId?: string | null;
-  turnWallStartedAt: number;
-  failureSettlement: TurnFailureSettlementTracker;
-  drainedInboxSeqs: number[];
-  resolvedModelRaw: string;
-  roleEffort?: PolicyEffortLevel;
-  env: NodeJS.ProcessEnv;
-  isHandshake: boolean;
-  makeSummary: (status: TurnSummary['status'], extra?: Partial<TurnSummary>) => TurnSummary;
-  emitApiReleaseTurnOutcome: (
-    outcome: Parameters<typeof emitReleaseTurnOutcomeBestEffort>[1]['outcomeClass'],
-    failureKind?: string | null, replyExcerpt?: string | null,
-  ) => Promise<void>;
-}
-
 const tokenFields = ['inputTokens', 'uncachedInputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'] as const;
 
 class WorkspaceBudgetBlocked extends Error {
@@ -245,13 +203,52 @@ function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
   });
 }
 
-export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummary> {
-  const { progress, config, store, client, actor, live, turnAbort, registerStepBoundaryInterrupt,
+export interface FixtureTurnConfig extends RunnerLoopConfig {
+  tools?: readonly ToolDeclaration[];
+  maxSteps?: number;
+  mockSteps?: number;
+  actualCents?: number;
+  stepDelayMs?: number;
+  crashAt?: 'none' | 'after_peek_before_reserve' | 'after_reserve_before_commit';
+  simulateLlmErrorAtStep?: number;
+}
+
+function createDefaultMockProvider(opts: {
+  actorId: string;
+  mockSteps?: number;
+  actualCents?: number;
+  stepDelayMs?: number;
+  simulateLlmErrorAtStep?: number;
+}): ModelProvider {
+  const totalSteps = Math.max(1, opts.mockSteps ?? 3);
+  const actualCents = opts.actualCents ?? 15;
+  const scripts: MockStepScript[] = [];
+  for (let step = 1; step <= totalSteps; step += 1) {
+    const isFinal = step === totalSteps;
+    scripts.push({
+      text: isFinal ? `final reply for ${opts.actorId} (${totalSteps} steps)` : `step ${step}: running tool`,
+      toolCalls: isFinal ? [] : [{ callId: `call_${step}`, tool: 'bash', args: { command: `echo step-${step}` } }],
+      costCents: actualCents,
+      throwError: opts.simulateLlmErrorAtStep === step ? `simulated LLM error at step ${step}` : undefined,
+    });
+  }
+  return createModelProvider({ kind: 'mock', steps: scripts, stepDelayMs: opts.stepDelayMs ?? 0, defaultCostCents: actualCents });
+}
+
+// Exercise deterministic provider and tool faults against real Kernel transactions.
+// This fixture is injected only by tests. No product entry point imports it.
+export function runFixtureTurn(config: FixtureTurnConfig) {
+  return runTurnLoop(config, simulate);
+}
+
+export type ApiGenerate = (request: ModelRequest) => Promise<ModelResponse>;
+const simulate: TurnSimulation = async (ctx, trace, resolvedModel) => {
+  const config: FixtureTurnConfig = ctx.config;
+  const { progress, store, client, actor, live, turnAbort, registerStepBoundaryInterrupt,
     turnId, turnIssueId, turnWallStartedAt, leaseEpoch: activeLeaseEpoch, failureSettlement, peekedInbox,
     drainedInboxSeqs, readTraceBodies, retryMaxAttempts: kernelMaxAttempts, kernelAttemptNum, kernelPriorRetry,
-    kernelSeqPriorAttempts, resolvedModelRaw, env, isHandshake, reserveCents, makeSummary, emitApiReleaseTurnOutcome } = ctx;
+    kernelSeqPriorAttempts, env, isHandshake, reserveCents, makeSummary, emitApiReleaseTurnOutcome } = ctx;
   const { crashAt } = config;
-  const trace = new TurnTrace(actor, ctx.tracesDir, peekedInbox, turnIssueId);
   const traceFailure = async () => {
     if (!trace.requests.length) return {};
     const msg: BoundaryMessageInput = {
@@ -266,156 +263,7 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
   const spilledTraceIds: string[] = [];
   const apiToolSteps: ZeroDeliveryToolStep[] = [];
   let totalToolErrorsCount = 0;
-  // Drain once so a setup error won't loop. A hint alone must not mark the request as read.
-  const commitSetupFailure = async (
-    idempotencyPrefix: string,
-    reason: string,
-    hintText: string,
-  ): Promise<TurnSummary> => {
-    const cliInboxSeqs = peekedInbox
-      .filter((item) => item.payload?.source === 'cli')
-      .map((item) => item.seq);
-    const hasNonCliInbox = peekedInbox.some((item) => item.payload?.source !== 'cli');
-    const cliOnly = cliInboxSeqs.length > 0 && !hasNonCliInbox;
-    const holdForAutoResume = reason === 'model_not_configured' && !cliOnly;
-    const drainSeqs = holdForAutoResume ? cliInboxSeqs : peekedInbox.map((i) => i.seq);
-    const effectiveHintText =
-      cliOnly && reason === 'model_not_configured'
-        ? '尚未完成模型或编程助手配置，本次命令未执行。请先运行 `leaf setup` 完成配置后再重新执行。'
-        : hintText;
-    const replyTarget = actor.kind === 'root' || !actor.parentId ? 'user' : actor.parentId;
-    // One turn can drain multiple questions. Reply once per originating thread,
-    // ignoring passive copies and keeping ordinary chat on its own channel.
-    const threads = new Set(groupOwnerThreads(peekedInbox).keys());
-    if (!threads.size && !peekedInbox.every(item => item.payload?.cc === true)) threads.add(null);
-    const outboundInbox = Array.from(threads, issueId => ({
-      targetActorId: replyTarget,
-      senderId: actor.id,
-      kind: issueId ? 'issue_say' : 'message',
-      ...(issueId ? { refId: issueId } : {}),
-      readUrgency: 'now',
-      payload: {
-        text: effectiveHintText,
-        reason,
-        tag: reason,
-        ...(cliOnly ? { terminalFailure: true } : {}),
-        ...(issueId ? { issueId } : {}),
-      },
-    } satisfies InboxPostInput));
-    for (const outbound of outboundInbox) trace.observeOutbound(outbound);
-    const commitReply = await client.commitBoundary({
-      ...await traceFailure(),
-      actorId: config.actorId,
-      turnId,
-      ...(activeLeaseEpoch !== undefined ? { leaseEpoch: activeLeaseEpoch } : {}),
-      idempotencyKey: `${idempotencyPrefix}:${config.sessionId}:${progress.committedSeq + 1}`,
-      ...(holdForAutoResume
-        ? (drainSeqs.length > 0 ? { drainInboxSeqs: drainSeqs } : {})
-        : { actorStatus: 'idle', drainInboxSeqs: drainSeqs }),
-      outboundInbox,
-      turnAttemptSettlement: { status: 'failed', hadProgress: false, stepsCompleted: 0, failureReason: reason },
-      ...(holdForAutoResume
-        ? {
-            // Keep the original non-CLI inbox rows pending while setup is incomplete.
-            // The fatal quarantine makes the root quiescent, and the
-            // settings/CLI setup resume path can wake it once a usable runtime
-            // is ready.
-            quarantine: { fatal: true, reason, countTowardsGlobalCb: false },
-          }
-        : {}),
-    });
-    progress.committedSeq = commitReply.seq;
-    if (drainSeqs.length > 0) drainedInboxSeqs.push(...drainSeqs);
-    progress.stepsCompleted = 0;
-    progress.finalReplyText = effectiveHintText;
-    await emitApiReleaseTurnOutcome('local_fault', reason, effectiveHintText);
-    return makeSummary('failed', {
-      reason,
-      finalReplyText: effectiveHintText,
-      retryAfterMs: 0,
-      ...(holdForAutoResume ? { apiConfigHeld: true } : {}),
-    });
-  };
-
-  // 4c. Guard against silent DeterministicMockProvider fallback in live local-inline desktop sessions
-  //     when no API key and no native CLI runtime have been configured yet.
-  const rawActorModelLower = (actor.model ?? '').trim().toLowerCase();
-  const explicitMockRequested =
-    rawActorModelLower === 'mock' ||
-    rawActorModelLower.startsWith('mock/') ||
-    env.LEAF_MODEL_PROVIDER?.trim().toLowerCase() === 'mock' ||
-    env.LEAF_TEST_FORCE_DRIVER?.trim().toLowerCase() === 'mock';
-  if (
-    !config.provider &&
-    !isHandshake &&
-    !explicitMockRequested &&
-    (config.rejectUnconfiguredMockFallback === true || env.LEAF_REJECT_MOCK_FALLBACK === '1')
-  ) {
-    return await commitSetupFailure(
-      'unconfigured',
-      'model_not_configured',
-      '尚未完成模型或编程助手配置；完成配置或登录后将自动继续处理这条消息。',
-    );
-  }
-
   const provider = config.provider ?? createDefaultMockProvider(config);
-
-  let effectiveApiModelRaw = resolvedModelRaw;
-  // Older Settings saves removed just "api:" from the actor. Require the
-  // matching full route on disk before treating a slash as routing syntax.
-  if ((actor.kind === 'root') && effectiveApiModelRaw.includes('/') &&
-      !/^api:/i.test(effectiveApiModelRaw) && effectiveApiModelRaw === actor.model) {
-    const settings = readRuntimeSettings({ settingsPath: config.settingsPath, dbPath: config.dbPath ?? store.dbPath, env });
-    const saved = settings[`model.${actor.kind}`];
-    if (typeof saved === 'string' && /^api:/i.test(saved.trim()) && stripApiModelPrefix(saved) === effectiveApiModelRaw) {
-      effectiveApiModelRaw = saved;
-    }
-  }
-
-  // 4d. NEVER send placeholder sentinel `mock/leaf-agent` to a real upstream HTTP API provider.
-  //     Resolve from provider-keys.json `model` or official provider default; if still unset
-  //     (e.g. custom relay or Ollama with 0 pulled models), return an actionable Chinese hint.
-  const lowerResolvedApiModel = effectiveApiModelRaw.trim().toLowerCase();
-  const isSentinelMockApiModel =
-    lowerResolvedApiModel === 'mock' || lowerResolvedApiModel.startsWith('mock/');
-  const isBareApiPlaceholderModel =
-    lowerResolvedApiModel === 'api' ||
-    (lowerResolvedApiModel.startsWith('api:') &&
-      !lowerResolvedApiModel.includes('/') &&
-      Boolean(PROVIDER_KIND_ALIASES[lowerResolvedApiModel.slice('api:'.length).trim()]));
-  if (
-    provider.kind !== 'mock' &&
-    (isSentinelMockApiModel || isBareApiPlaceholderModel) &&
-    !isHandshake &&
-    !explicitMockRequested
-  ) {
-    const normalizedKind = PROVIDER_KIND_ALIASES[provider.kind.trim().toLowerCase()];
-    const fallbackApiModel = normalizedKind
-      ? resolveConfiguredProviderModel(normalizedKind, env, config.env !== undefined)
-      : undefined;
-    if (fallbackApiModel) {
-      effectiveApiModelRaw = fallbackApiModel;
-    } else {
-      return await commitSetupFailure(
-        'missing-model',
-        'model_name_required',
-        '尚未设置具体模型名称，暂时无法发起模型调用（尚未向自定义端点发起连接）。\n\n请打开「设置」填写可用的模型名称（例如 Ollama 已拉取的 `qwen3:8b` / `llama3.2`，或服务商提供的模型 ID），保存后重新发送消息。',
-      );
-    }
-  }
-
-  const resolvedModel = stripApiModelPrefix(effectiveApiModelRaw, provider.kind);
-  // OAR Pi is the default API execution path. Keep an explicit `0` escape
-  // hatch for legacy diagnostics and category-A provider unit tests while
-  // making API-key, custom-base-URL, and keyless local turns sandboxed by
-  // default.
-  const controlledPiAvailable = config.execdClient !== undefined &&
-    config.delegateExecutor !== undefined &&
-    (config.execdClient as unknown) === (config.delegateExecutor as unknown);
-  if (env.LEAF_API_VIA_OAR_PI !== '0' && controlledPiAvailable && provider.kind !== 'mock' &&
-      !isHandshake && !explicitMockRequested) {
-    return runBundledPiTurn(ctx, trace, provider, resolvedModel);
-  }
 
   // Hydrate active view_entries and read referenced tool traces locally
   progress.apiStepInterrupt = createStepBoundaryInterruptController(resolveUserInterruptStepGraceMs(env), (reason) => {
@@ -1056,7 +904,7 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
   };
 
   const workspace = turnWorkspaceBudget(ctx, provider.localFree ? 'local_free' : 'billed');
-  const executeStep = async (step: number, invoke: ApiGenerate, dispatch: ApiDispatchTools): Promise<'continue' | 'stop' | TurnSummary> => {
+  const executeStep = async (step: number, invoke: ApiGenerate): Promise<'continue' | 'stop' | TurnSummary> => {
     if (progress.interrupted || turnAbort.signal.aborted) {
       const abortReason = progress.interruptReason ?? (typeof turnAbort.signal.reason === 'string' ? turnAbort.signal.reason : 'interrupted');
       const retryExtra = await settleApiRetry(true, abortReason, false);
@@ -1185,6 +1033,7 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
           actor, execdClient: config.execdClient, delegateExecutor: config.delegateExecutor, env,
         });
         return buildWorldSnapshotWithDigest(store, actor, {
+          env,
           runtime: actor.kind === 'root' ? captureWorldRuntime(ctx) : undefined,
           ...(backgroundCommands ? { backgroundCommands } : {}),
         });
@@ -1286,17 +1135,6 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
       try {
         response = await callModel();
       } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        const isMissingPiAi =
-          (err && typeof err === 'object' && (err as { code?: unknown }).code === 'PI_AI_NOT_INSTALLED') ||
-          /Cannot resolve @earendil-works\/pi-ai/i.test(errMsg);
-        if (isMissingPiAi && progress.stepsCompleted === 0 && !isHandshake && !turnAbort.signal.aborted) {
-          return await commitSetupFailure(
-            'missing-pi-ai',
-            'pi_ai_not_installed',
-            '当前已配置 API 模式，但缺少可选依赖包 `@earendil-works/pi-ai`，暂时无法调用模型 API。\n\n请在终端运行 `npm install @earendil-works/pi-ai`（或设置环境变量 `LEAF_PI_AI_PATH`）后重启 `leaf up`；或者运行 `leaf setup --runtime auto` 改用本机已登录的编程 CLI（Claude Code / Codex / Antigravity / OpenCode / Devin）。',
-          );
-        }
         const isCtxExceeded = err instanceof ContextWindowExceededError || classifyError(err).kind === 'context_length';
         if (!isCtxExceeded || compactedThisStep || turnAbort.signal.aborted) throw err;
         partialText = '';
@@ -1606,7 +1444,7 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
         toolOutcome = await executeStepToolCalls({
           sessionId: config.sessionId,
           ...(msgScopeSuffix ? { msgScopeSuffix } : {}),
-          trace, step, batch, dispatch, toolCalls: response.toolCalls, toolExecutor: liveToolExec,
+          trace, step, batch, toolCalls: response.toolCalls, toolExecutor: liveToolExec,
           turnAbort, getInterrupted: () => ({ interrupted: progress.interrupted, reason: progress.interruptReason }),
           stepMessages, stepViewEntries, stepTraces, stepOutboundInbox, stepWaits, spilledTraceIds,
           modelMessages, nextViewPos: view.nextViewPos, execdReconnectBackoffMs: config.execdReconnectBackoffMs,
@@ -2172,11 +2010,6 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
     return 'continue';
   };
 
-  const driver = ctx.harnessRegistry?.get('api') ?? createRunnerHarnessRegistry(env).get('api');
-  if (!(driver instanceof ApiHarnessDriver)) {
-    watchdog.dispose();
-    throw new Error('API runtime requires ApiHarnessDriver');
-  }
   const unsubscribeStopNotify = client.onNotify((notify) => {
     if (notify.event !== 'interrupt' || kernelCancelledStop) return;
     const p = notify.payload as
@@ -2203,46 +2036,26 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
   });
   let earlySummary: TurnSummary | undefined;
   try {
-    const session = await driver.open({
-      cwd: actor.workDir ?? process.cwd(), model: resolvedModel, provider, contextWindow: contextWindowTokens,
-      maxSteps: maxLoopSteps, sessionId: effectiveSessionId, signal: turnAbort.signal,
-      transaction: {
-        controller: turnAbort,
-        step: async (step, generate, dispatch) => {
-          const guardedGenerate: ApiGenerate = async (req) => {
-            const res = await raceWithAbort(
-              generate({
-                ...req,
-                ...(req.onEvent
-                  ? {
-                      onEvent: (ev: StreamEvent) => {
-                        watchdog.onActivity();
-                        req.onEvent!(ev);
-                      },
-                    }
-                  : {}),
-              }),
-              watchdogAbort.signal,
-            );
-            watchdog.onActivity();
-            return res;
-          };
-          const result = await executeStep(step, guardedGenerate, dispatch);
-          if (result === 'continue') return result;
-          if (result !== 'stop') earlySummary = result;
-          return {
-            outcome: progress.interrupted || turnAbort.signal.aborted ? 'cancelled'
-              : earlySummary && earlySummary.status !== 'completed' ? 'failed' : 'completed',
-            finalText: progress.finalReplyText,
-          };
+    const generate: ApiGenerate = async request => {
+      const response = await raceWithAbort(provider.generate({
+        ...request,
+        onEvent: (event: StreamEvent) => {
+          watchdog.onActivity();
+          request.onEvent?.(event);
         },
-      },
-    });
-    try {
-      const accepted = await session.prompt({ inputId: turnId, text: '', signal: turnAbort.signal });
-      if (!accepted.ok) throw new Error(accepted.message);
-    } finally {
-      await session.dispose();
+      }, turnAbort.signal), watchdogAbort.signal);
+      watchdog.onActivity();
+      const { billingMode, rawCostCents, costCents } = response.usage;
+      const amount = rawCostCents ?? costCents;
+      const exact = billingMode === 'local_free' || !Number.isFinite(amount) || amount < 0
+        ? 0 : Math.round(amount * 1e6) / 1e6;
+      return { ...response, usage: { ...response.usage, rawCostCents: exact, costCents: toStrictIntCents(exact) } };
+    };
+    for (let step = 1; step <= maxLoopSteps; ++step) {
+      const result = await executeStep(step, generate);
+      if (result === 'continue') continue;
+      if (result !== 'stop') earlySummary = result;
+      break;
     }
   } finally {
     unsubscribeStopNotify();
@@ -2284,4 +2097,4 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
     ...(view.compactNoteId ? { autoCompacted: true, compactNoteId: view.compactNoteId } : {}),
     ...(progress.apiStreamEventsCount > 0 ? { streamEventsCount: progress.apiStreamEventsCount } : {}),
   });
-}
+};

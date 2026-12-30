@@ -27,6 +27,8 @@ import {
 } from '../../harness/src/index.ts';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import { buildAgyChildEnv, ensurePersistentActorHome } from '../src/harness-turn-env.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   ContextWindowExceededError,
   createHostTurnExecutor,
@@ -51,7 +53,6 @@ import {
   resolveHeadlessOpenSecurity,
   resolveNativeHarnessTarget,
   resolvePoolRequireUniqueProxy,
-  runTurnLoop,
   validateRuntimeIsolation,
   type DelegateExecutionRequest,
   type DelegateExecutor,
@@ -450,7 +451,7 @@ describe('Multi-harness decoupling, continuationKey guard, isolation, and multi-
       await kClient.request({
         op: 'inbox.post', message: { targetActorId: actorId, senderId: 'user', kind: 'user_message', payload: { text } },
       });
-      const result = await runTurnLoop({
+      const result = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId, sessionId: `roundtrip-${++turn}`, harnessRegistry, provider,
       });
       assert.equal(result.status, 'completed');
@@ -2614,7 +2615,7 @@ describe('Multi-harness routing & sandbox security regressions', () => {
         op: 'inbox.post',
         message: { targetActorId: 'p-actor', senderId: 'user', kind: 'user', payload: { text: 'run codex via policy' } },
       });
-      const rCodex = await runTurnLoop({
+      const rCodex = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -2638,7 +2639,7 @@ describe('Multi-harness routing & sandbox security regressions', () => {
         op: 'inbox.post',
         message: { targetActorId: 'p-actor', senderId: 'user', kind: 'user', payload: { text: 'run api via policy' } },
       });
-      const rApi = await runTurnLoop({
+      const rApi = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -2664,7 +2665,7 @@ describe('Multi-harness routing & sandbox security regressions', () => {
         op: 'inbox.post',
         message: { targetActorId: 'p-map', senderId: 'user', kind: 'user', payload: { text: 'run mapped codex' } },
       });
-      const rMap = await runTurnLoop({
+      const rMap = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,

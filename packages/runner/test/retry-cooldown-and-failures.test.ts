@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   DEFAULT_RETRY_ALERT_DETAIL_MAX_CHARS,
   ReadOnlyLocalStore,
   RuntimeRegistry,
   buildRetryExhaustedAlert,
   formatRetryAlertDetail,
-  runTurnLoop,
   type AgyCliProcessExecutor,
   type InboxRecord,
   type ModelProvider,
@@ -95,7 +96,7 @@ describe('Retry-After cooldown and RuntimeRegistry model-family isolation', () =
         fatal: false, backoffMs: 300_000, countTowardsGlobalCb: false,
       });
       const seqBeforeQ = k.db.getLatestSyncSeq();
-      const qSummary = await runTurnLoop({
+      const qSummary = await runFixtureTurn({
         dbPath: k.dbPath, tracesDir: k.tracesDir, socketPath: k.sockPath, actorId: 'w-q', sessionId: 'sess-q-1',
       });
       assert.equal(qSummary.status, 'idle');
@@ -108,7 +109,7 @@ describe('Retry-After cooldown and RuntimeRegistry model-family isolation', () =
         fatal: false, backoffMs: 300_000, countTowardsGlobalCb: true,
       });
       const seqBeforeCb = k.db.getLatestSyncSeq();
-      const cbSummary = await runTurnLoop({
+      const cbSummary = await runFixtureTurn({
         dbPath: k.dbPath, tracesDir: k.tracesDir, socketPath: k.sockPath, actorId: 'w-cb', sessionId: 'sess-cb-1',
       });
       assert.equal(cbSummary.status, 'idle');
@@ -210,17 +211,17 @@ describe('Per-provider independent circuit breaker (Runner + Kernel E2E)', () =>
       const mockOkProvider: ModelProvider = { kind: 'anthropic', generate: async () => okResponse('ok-reply') };
       const base = { dbPath: k.dbPath, tracesDir: k.tracesDir, socketPath: k.sockPath, runtimeMode: 'api' as const };
 
-      const gemBlocked = await runTurnLoop({ ...base, actorId: 'w-gem-2', sessionId: 'sess-gem-blocked', provider: mockOkProvider });
+      const gemBlocked = await runFixtureTurn({ ...base, actorId: 'w-gem-2', sessionId: 'sess-gem-blocked', provider: mockOkProvider });
       assert.equal(gemBlocked.status, 'idle');
       assert.equal(gemBlocked.reason, 'provider_circuit_open');
 
-      const claudeSummary = await runTurnLoop({ ...base, actorId: 'w-claude', sessionId: 'sess-claude-ok', provider: mockOkProvider });
+      const claudeSummary = await runFixtureTurn({ ...base, actorId: 'w-claude', sessionId: 'sess-claude-ok', provider: mockOkProvider });
       assert.equal(claudeSummary.status, 'completed');
 
       await new Promise((r) => setTimeout(r, 160));
       assert.equal(k.server.scheduler.getProviderCircuitStatus('api:gemini').state, 'half_open');
 
-      const emptyProbe = await runTurnLoop({
+      const emptyProbe = await runFixtureTurn({
         ...base, actorId: 'w-gem-empty', sessionId: 'sess-gem-empty',
         provider: { kind: 'gemini', generate: async () => okResponse('should-not-run') },
       });
@@ -228,7 +229,7 @@ describe('Per-provider independent circuit breaker (Runner + Kernel E2E)', () =>
       assert.equal(k.server.scheduler.getProviderCircuitStatus('api:gemini').state, 'half_open');
       assert.equal(k.server.scheduler.getProviderCircuitStatus('api:gemini').probeActorId, null);
 
-      const gemProbe = await runTurnLoop({
+      const gemProbe = await runFixtureTurn({
         ...base, actorId: 'w-gem-2', sessionId: 'sess-gem-probe',
         provider: { kind: 'gemini', generate: async () => okResponse('gemini-recovered') },
       });
@@ -255,12 +256,12 @@ describe('RunnerLoop explicit TurnSummary.reason reporting', () => {
     const k = await createTestKernel('leaf-turn-reasons-', { groupCommitMs: 1, idleSweepIntervalMs: 0 });
     const base = { dbPath: k.dbPath, tracesDir: k.tracesDir, socketPath: k.sockPath };
     try {
-      const missingRes = await runTurnLoop({ ...base, actorId: 'ghost-actor', sessionId: 's-missing' });
+      const missingRes = await runFixtureTurn({ ...base, actorId: 'ghost-actor', sessionId: 's-missing' });
       assert.equal(missingRes.status, 'failed');
       assert.equal(missingRes.reason, 'actor_not_found: ghost-actor');
 
       await k.client.upsertActor({ id: 'idle-actor', kind: 'worker', name: 'idle-actor', status: 'idle' });
-      const idleRes = await runTurnLoop({ ...base, actorId: 'idle-actor', sessionId: 's-idle' });
+      const idleRes = await runFixtureTurn({ ...base, actorId: 'idle-actor', sessionId: 's-idle' });
       assert.equal(idleRes.status, 'idle');
       assert.equal(idleRes.reason, 'inbox_empty');
 
@@ -268,14 +269,14 @@ describe('RunnerLoop explicit TurnSummary.reason reporting', () => {
         id: 'broke-actor', kind: 'worker', name: 'broke-actor', status: 'idle', budgetCents: 10, spentCents: 10,
       });
       await k.client.postInbox({ targetActorId: 'broke-actor', senderId: 'user', kind: 'user_message', payload: { text: 'hello' } });
-      const blockedRes = await runTurnLoop({ ...base, actorId: 'broke-actor', sessionId: 's-broke', reserveCents: 25 });
+      const blockedRes = await runFixtureTurn({ ...base, actorId: 'broke-actor', sessionId: 's-broke', reserveCents: 25 });
       assert.equal(blockedRes.status, 'blocked');
       assert.equal(blockedRes.reason, 'budget_exceeded');
 
       await k.client.upsertActor({ id: 'err-actor', kind: 'worker', name: 'err-actor', status: 'idle' });
       await k.client.postInbox({ targetActorId: 'err-actor', senderId: 'user', kind: 'user_message', payload: { text: 'trigger 404' } });
 
-      const res404 = await runTurnLoop({
+      const res404 = await runFixtureTurn({
         ...base, actorId: 'err-actor', sessionId: 's-404',
         provider: {
           kind: 'openai',
@@ -289,7 +290,7 @@ describe('RunnerLoop explicit TurnSummary.reason reporting', () => {
 
       assert.equal(res404.apiConfigHeld, true);
       await k.client.request({ op: 'actor.resume', actorId: 'err-actor' });
-      const res500 = await runTurnLoop({
+      const res500 = await runFixtureTurn({
         ...base, actorId: 'err-actor', sessionId: 's-500',
         provider: {
           kind: 'openai',

@@ -10,7 +10,8 @@ import {
   hasObservedApiSessionToolCall,
   parseStreamingPostToolJson,
   StreamingPostToolJsonParser,
-} from '../src/api-reply-stream.ts';
+} from './helpers/mock-reply-stream.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import {
   BoundaryClient,
   classifyError,
@@ -20,7 +21,6 @@ import {
   type ModelProvider,
   ProviderHttpError,
   ProviderKeyPool,
-  runTurnLoop,
 } from '../src/index.ts';
 
 describe('API reply streaming, mid-stream stop receipt, auth slot recovery & 5xx classification', () => {
@@ -187,7 +187,7 @@ describe('API reply streaming, mid-stream stop receipt, auth slot recovery & 5xx
         },
       };
 
-      const res1 = await runTurnLoop({
+      const res1 = await runFixtureTurn({
         dbPath: env.dbPath,
         tracesDir: env.tracesDir,
         socketPath: env.sockPath,
@@ -258,7 +258,7 @@ describe('API reply streaming, mid-stream stop receipt, auth slot recovery & 5xx
         },
       };
 
-      const res2 = await runTurnLoop({
+      const res2 = await runFixtureTurn({
         dbPath: env.dbPath,
         tracesDir: env.tracesDir,
         socketPath: env.sockPath,
@@ -292,7 +292,7 @@ describe('API reply streaming, mid-stream stop receipt, auth slot recovery & 5xx
         payload: { text: '请写一段长回答' },
       });
       const streamedGate = Promise.withResolvers<void>();
-      const turn1 = runTurnLoop({
+      const turn1 = runFixtureTurn({
         dbPath: env.dbPath,
         tracesDir: env.tracesDir,
         socketPath: env.sockPath,
@@ -339,7 +339,7 @@ describe('API reply streaming, mid-stream stop receipt, auth slot recovery & 5xx
         payload: { text: '工单内立即点停止', issueId: 'I9' },
       });
       const startedGate2 = Promise.withResolvers<void>();
-      const turn2 = runTurnLoop({
+      const turn2 = runFixtureTurn({
         dbPath: env.dbPath,
         tracesDir: env.tracesDir,
         socketPath: env.sockPath,
@@ -444,7 +444,7 @@ describe('API reply streaming, mid-stream stop receipt, auth slot recovery & 5xx
             };
           },
         };
-        const res = await runTurnLoop({
+        const res = await runFixtureTurn({
           dbPath: env.dbPath,
           tracesDir: env.tracesDir,
           socketPath: env.sockPath,
@@ -477,7 +477,7 @@ describe('API reply streaming, mid-stream stop receipt, auth slot recovery & 5xx
         payload: { text: '远端兼容前言中途停止' },
       });
       const draftSentGate = Promise.withResolvers<void>();
-      const stopTurn = runTurnLoop({
+      const stopTurn = runFixtureTurn({
         dbPath: env.dbPath,
         tracesDir: env.tracesDir,
         socketPath: env.sockPath,
@@ -526,7 +526,7 @@ describe('API reply streaming, mid-stream stop receipt, auth slot recovery & 5xx
         readUrgency: 'now',
         payload: { text: '远端兼容零工具纯文本结束' },
       });
-      const fallbackRes = await runTurnLoop({
+      const fallbackRes = await runFixtureTurn({
         dbPath: env.dbPath,
         tracesDir: env.tracesDir,
         socketPath: env.sockPath,
@@ -587,7 +587,7 @@ describe('API reply streaming, mid-stream stop receipt, auth slot recovery & 5xx
         payload: { text: '本地模型首轮调工具' },
       });
       let turn1Calls = 0;
-      const turn1Res = await runTurnLoop({
+      const turn1Res = await runFixtureTurn({
         dbPath: env.dbPath,
         tracesDir: env.tracesDir,
         socketPath: env.sockPath,
@@ -632,7 +632,7 @@ describe('API reply streaming, mid-stream stop receipt, auth slot recovery & 5xx
       let turn2WorklogBeforePost = '';
       let turn2ReplyDuringPost = '';
       let turn2Calls = 0;
-      const turn2Res = await runTurnLoop({
+      const turn2Res = await runFixtureTurn({
         dbPath: env.dbPath,
         tracesDir: env.tracesDir,
         socketPath: env.sockPath,
@@ -695,7 +695,7 @@ describe('API reply streaming, mid-stream stop receipt, auth slot recovery & 5xx
         payload: { text: '本地模型次轮前言中途停止' },
       });
       const turn3Gate = Promise.withResolvers<void>();
-      const turn3 = runTurnLoop({
+      const turn3 = runFixtureTurn({
         dbPath: env.dbPath,
         tracesDir: env.tracesDir,
         socketPath: env.sockPath,
@@ -748,7 +748,7 @@ describe('API reply streaming, mid-stream stop receipt, auth slot recovery & 5xx
         payload: { text: '切到新的无工具本地模型' },
       });
       let switchedModelMidStream = '';
-      const turn4Res = await runTurnLoop({
+      const turn4Res = await runFixtureTurn({
         dbPath: env.dbPath,
         tracesDir: env.tracesDir,
         socketPath: env.sockPath,
@@ -962,7 +962,7 @@ describe('API reply streaming, mid-stream stop receipt, auth slot recovery & 5xx
         payload: { text: '测试 500 重试分类' },
       });
 
-      const failedTurn = await runTurnLoop({
+      const failedTurn = await runFixtureTurn({
         dbPath: env.dbPath,
         tracesDir: env.tracesDir,
         socketPath: env.sockPath,
@@ -1068,7 +1068,7 @@ describe('API stop keeps streamed issue drafts isolated to their own topic', () 
       payload: { text: '停止当前回复', ...(issueId ? { issueId } : {}) },
     });
     const started = Promise.withResolvers<void>();
-    const turn = runTurnLoop({
+    const turn = runFixtureTurn({
       dbPath: env.dbPath,
       tracesDir: env.tracesDir,
       socketPath: env.socketPath,

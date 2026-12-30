@@ -29,7 +29,7 @@ import {
 import {
   resolveApiProviderConfigFromEnv,
   resolveDefaultProviderKeysFilePath,
-} from '../src/api-harness-driver.ts';
+} from '../src/api-provider-config.ts';
 import {
   getDefaultCredentialSyncPathsForCli,
   preflightSeedCredentials,

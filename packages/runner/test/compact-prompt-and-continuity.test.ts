@@ -6,7 +6,7 @@ import { describe, it } from 'node:test';
 import { AgyStreamJsonDriver, createHarnessDriverRegistry } from '../../harness/src/index.ts';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import { ReadOnlyLocalStore, type ActorRecord, type InboxRecord, type TraceMemories } from '../../store/src/index.ts';
-import { hydrateTurnContext } from '../src/api-turn-context.ts';
+import { hydrateTurnContext } from './helpers/mock-turn-context.ts';
 import { BoundaryClient, LiveEventPublisher } from '../src/boundary-client.ts';
 import {
   assembleCompactHandoff,
@@ -63,6 +63,7 @@ import {
   formatWorkerScope,
   prepareApiSystemPrompt,
 } from '../src/prompt-builder.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import { runTurnLoop } from '../src/runner-loop.ts';
 import type { PromptTruncationInfo } from '../src/turn-telemetry.ts';
 import { PersistentWorkerLifecycleManager } from '../src/worker-lifecycle.ts';
@@ -1714,7 +1715,7 @@ describe('compact background state control-plane injection, required delegate --
         op: 'inbox.post',
         message: { targetActorId: 'agent1', senderId: 'user', kind: 'user_message', payload: { text: 'turn 1 after compact' } },
       });
-      const r1 = await runTurnLoop({
+      const r1 = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'agent1', sessionId: 'api-s1',
         runtimeMode: 'api', provider, execdClient: fakeExecd, env: {},
       });
@@ -1726,7 +1727,7 @@ describe('compact background state control-plane injection, required delegate --
         op: 'inbox.post',
         message: { targetActorId: 'agent1', senderId: 'user', kind: 'user_message', payload: { text: 'turn 2 follow-up' } },
       });
-      const r2 = await runTurnLoop({
+      const r2 = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'agent1', sessionId: 'api-s2',
         runtimeMode: 'api', provider, execdClient: fakeExecd, env: {},
       });
@@ -1741,7 +1742,7 @@ describe('compact background state control-plane injection, required delegate --
         op: 'inbox.post',
         message: { targetActorId: 'agent1', senderId: 'user', kind: 'user_message', payload: { text: 'turn 3 execd down' } },
       });
-      const r3 = await runTurnLoop({
+      const r3 = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'agent1', sessionId: 'api-s3',
         runtimeMode: 'api', provider,
         execdClient: { async bgList() { throw new Error('ECONNREFUSED'); } },

@@ -5,9 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ControlledPiConfig } from '../../execd/src/index.ts';
 import type { BoundarySpendAccountingItem } from '../../kernel/src/index.ts';
-import type { ApiTurnContext } from './api-turn.ts';
 import { providerRoute, startControlledProviderProxy } from './controlled-provider-proxy.ts';
 import { normalizeAgyEffort, runDelegateTurn } from './harness-turn-runner.ts';
+import type { HarnessTurnBaseParams } from './harness-turn-types.ts';
+import type { RunnerLoopConfig } from './runner-loop.ts';
+import type { PolicyEffortLevel } from '../../platform/src/index.ts';
 import type { ModelProvider } from './pi-core/provider.ts';
 import { getBoundaryCommitInterruptedReason } from './boundary-client.ts';
 import { turnWorkspaceBudget } from './turn-workspace-budget.ts';
@@ -20,14 +22,26 @@ export interface ControlledPiTurn {
   items: BoundarySpendAccountingItem[];
   billing: 'local_free' | 'billed';
   checkpointSeq: number;
+  upstreamStatus?: number;
   canDispatch?: () => boolean;
   onStep?: (tokens: number, toolStep: boolean) => void;
   waitForAccounting(): Promise<void>;
 }
 
+/** Minimal context required by the OAR-backed API route. Keeping this separate
+ * from the retired mock transaction loop prevents production API turns from
+ * depending on its store-hydration implementation. */
+export interface BundledPiTurnContext extends HarnessTurnBaseParams {
+  config: RunnerLoopConfig;
+  turnIssueId?: string | null;
+  roleEffort?: PolicyEffortLevel;
+  onEvent?: (event: import('./pi-core/provider.ts').StreamEvent) => void;
+  requireSandboxedDelegate?: boolean;
+}
+
 /** Pi owns the tool loop. The existing delegate path owns the lease, ctx
  * proxy, session resume, prompt append, and final boundary commit. */
-export async function runBundledPiTurn(ctx: ApiTurnContext, trace: TurnTrace, provider: ModelProvider, model: string) {
+export async function runBundledPiTurn(ctx: BundledPiTurnContext, trace: TurnTrace, provider: ModelProvider, model: string) {
   const { actor, config, client, turnId, sessionId, leaseEpoch, turnIssueId } = ctx;
   const route = providerRoute(provider, model);
   const billing = route.localFree ? 'local_free' : 'billed';
@@ -48,6 +62,7 @@ export async function runBundledPiTurn(ctx: ApiTurnContext, trace: TurnTrace, pr
         const blocked = check();
         if (blocked) throw new Error(blocked);
       },
+      onResponse(status) { controlledPi.upstreamStatus = status; },
       async checkpoint(usage, occurredAt, toolStep) {
         const { contextTokens, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = buildApiStepUsageTelemetry(usage);
         if (contextTokens > 0) controlledPi.onStep?.(contextTokens, toolStep);
@@ -88,7 +103,8 @@ export async function runBundledPiTurn(ctx: ApiTurnContext, trace: TurnTrace, pr
       config: { model: route.endpoint.model, token: proxy.token, baseUrl: proxy.baseUrl, socketPath: proxy.socketPath },
     };
     return await runDelegateTurn({
-      ...ctx, trace, controlledPi, delegateExecutor: config.delegateExecutor, requireSandboxedDelegate: true,
+      ...ctx, trace, controlledPi, requireSandboxedDelegate: true,
+      delegateExecutor: config.delegateExecutor ?? await config.getBundledPiExecutor?.(),
       ephemeralHome: false, runtimeRegistry: undefined, skillsDirs: config.skillsDirs, onEvent: config.onEvent,
       effort: normalizeAgyEffort(config.reasoningEffort ?? ctx.roleEffort),
     });

@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { openKernelDb } from '../../kernel/src/index.ts';
-import { compactApiView, resolveApiCompactToolModel } from '../src/api-turn-compact.ts';
-import { appendPendingInboxStepEntries, createApiView, hydrateTurnContext } from '../src/api-turn-context.ts';
+import { compactApiView, resolveApiCompactToolModel } from './helpers/mock-turn-compact.ts';
+import { appendPendingInboxStepEntries, createApiView, hydrateTurnContext } from './helpers/mock-turn-context.ts';
 import {
   buildWorldSnapshotWithDigest,
   formatCompactBackgroundControlNotice,

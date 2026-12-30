@@ -6,6 +6,8 @@ import os from 'node:os';
 import { afterEach, describe, it, mock } from 'node:test';
 import { makeBoundaryClient } from './helpers/contracts.ts';
 import { KernelClient, KernelServer, openKernelDb, startKernel, type LiveEvent } from '../../kernel/src/index.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   BoundaryClient,
   DEFAULT_ACQUIRE_TURN_RPC_TIMEOUT_MS,
@@ -16,7 +18,6 @@ import {
   ProtocolError,
   ReadOnlyLocalStore,
   resolveLiveTurnMainInputSeq,
-  runTurnLoop,
   type AgyCliProcessExecutor,
   type ModelProvider,
 } from '../src/index.ts';
@@ -273,7 +274,7 @@ describe('Bounded turn.acquire RPC Timeout, Hung UDS Reset & Recovery', () => {
       });
 
       const t1Start = Date.now();
-      const summary1 = await runTurnLoop({
+      const summary1 = await runFixtureTurn({
         dbPath: k.dbPath, tracesDir: k.tracesDir, socketPath: proxySock,
         actorId: 'actor-i3858', sessionId: 'sess-i3858-1', turnId: 'turn-i3858-1',
         provider, existingStore: k.store, existingClient: sharedClient,
@@ -302,7 +303,7 @@ describe('Bounded turn.acquire RPC Timeout, Hung UDS Reset & Recovery', () => {
       await sharedClient.ensureConnected();
       assert.equal(sharedClient.isConnected(), true);
 
-      const summary2 = await runTurnLoop({
+      const summary2 = await runFixtureTurn({
         dbPath: k.dbPath, tracesDir: k.tracesDir, socketPath: proxySock,
         actorId: 'actor-i3858', sessionId: 'sess-i3858-2', turnId: 'turn-i3858-2',
         provider, existingStore: k.store, existingClient: sharedClient, acquireTurnTimeoutMs: 1_000,
@@ -355,11 +356,11 @@ describe('Bounded turn.acquire RPC Timeout, Hung UDS Reset & Recovery', () => {
         let inFlightSlots = 2;
         const startedAt = Date.now();
         const [s1, s2] = await Promise.all([
-          runTurnLoop({
+          runFixtureTurn({
             dbPath, tracesDir, socketPath: sockPath, actorId: 'slot-actor-1', sessionId: 'sess-slot-1', turnId: 'turn-slot-1',
             existingStore: ro, existingClient: sharedClient, acquireTurnTimeoutMs: 100,
           }).finally(() => { inFlightSlots -= 1; }),
-          runTurnLoop({
+          runFixtureTurn({
             dbPath, tracesDir, socketPath: sockPath, actorId: 'slot-actor-2', sessionId: 'sess-slot-2', turnId: 'turn-slot-2',
             existingStore: ro, existingClient: sharedClient, acquireTurnTimeoutMs: 100,
           }).finally(() => { inFlightSlots -= 1; }),
@@ -849,7 +850,7 @@ describe('ATTEMPT_ALREADY_SETTLED handling across Runner settlement, telemetry, 
         },
       };
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -934,7 +935,7 @@ describe('Phase 0 hotfix regressions: runner-loop pure bug fixes', () => {
         },
       };
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath,
@@ -1003,7 +1004,7 @@ describe('Phase 0 hotfix regressions: runner-loop pure bug fixes', () => {
         },
       } satisfies RunnerToolExecutor;
 
-      const toolSummary = await runTurnLoop({
+      const toolSummary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath,
@@ -1089,7 +1090,7 @@ describe('Phase 0 hotfix regressions: runner-loop pure bug fixes', () => {
       try {
         await assert.rejects(
           () =>
-            runTurnLoop({
+            runFixtureTurn({
               dbPath,
               tracesDir,
               socketPath,
@@ -1125,7 +1126,7 @@ describe('Phase 0 hotfix regressions: runner-loop pure bug fixes', () => {
         kind: 'user',
         payload: { text: 'normal ok' },
       });
-      const resOk = await runTurnLoop({
+      const resOk = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath,
@@ -1250,7 +1251,7 @@ describe('Phase 0 hotfix regressions: runner-loop pure bug fixes', () => {
       };
 
       const [r1, r2] = await Promise.all([
-        runTurnLoop({
+        runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath,
@@ -1260,7 +1261,7 @@ describe('Phase 0 hotfix regressions: runner-loop pure bug fixes', () => {
           provider,
           existingClient: client,
         }),
-        runTurnLoop({
+        runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath,
@@ -1327,7 +1328,7 @@ describe('Phase 0 hotfix regressions: runner-loop pure bug fixes', () => {
       }) as ReadOnlyLocalStore['readActorContextSnapshot'];
 
       try {
-        const res5a = await runTurnLoop({
+        const res5a = await runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath,
@@ -1388,7 +1389,7 @@ describe('Phase 0 hotfix regressions: runner-loop pure bug fixes', () => {
       }) as ReadOnlyLocalStore['readActorContextSnapshot'];
 
       try {
-        const res5b = await runTurnLoop({
+        const res5b = await runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath,
@@ -1481,7 +1482,7 @@ describe('Phase 0 hotfix regressions: runner-loop pure bug fixes', () => {
       fs.writeFileSync(ledgerDirPath, 'blocking-file-for-test');
 
       try {
-        const res5c = await runTurnLoop({
+        const res5c = await runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath,

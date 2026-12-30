@@ -8,11 +8,12 @@ import { createExecdClient } from '../../execd/src/index.ts';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import { evaluateConservationInvariants } from '../../kernel/src/protocol/handlers/diagnostics-invariants.ts';
 import { extractPromptTokensFromTuple } from '../../store/src/index.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   findPriorDelegateSession,
   isResumeSessionNotFoundFailure,
   ReadOnlyLocalStore,
-  runTurnLoop,
   type DelegateExecutor,
 } from '../src/index.ts';
 import { isCumulativeSessionUsage } from '../src/usage-accounting.ts';
@@ -434,7 +435,7 @@ describe('ACP Antigravity usage accounting & stale session recovery', () => {
           op: 'inbox.post',
           message: { targetActorId: 'root-acp-cold', senderId: 'user', kind: 'user_message', payload: { text: `cold turn ${idx}` } },
         });
-        const res = await runTurnLoop({
+        const res = await runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: kernelSock,
@@ -532,7 +533,7 @@ describe('ACP Antigravity usage accounting & stale session recovery', () => {
             op: 'inbox.post',
             message: { targetActorId: actorId, senderId: 'user', kind: 'user_message', payload: { text } },
           });
-          return runTurnLoop({
+          return runFixtureTurn({
             dbPath,
             tracesDir,
             socketPath: kernelSock,
@@ -662,7 +663,7 @@ describe('ACP Antigravity usage accounting & stale session recovery', () => {
             op: 'inbox.post',
             message: { targetActorId: actorId, senderId: 'user', kind: 'user_message', payload: { text } },
           });
-          return runTurnLoop({
+          return runFixtureTurn({
             dbPath,
             tracesDir,
             socketPath: kernelSock,

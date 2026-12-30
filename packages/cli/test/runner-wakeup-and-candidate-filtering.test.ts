@@ -6,7 +6,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, it, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { KernelClient, KernelServer, openKernelDb, startKernel } from '../../kernel/src/index.ts';
-import { BoundaryClient, ReadOnlyLocalStore, runTurnLoop } from '../../runner/src/index.ts';
+import { runFixtureTurn } from '../../runner/test/helpers/mock-turn.ts';
+import { BoundaryClient, ReadOnlyLocalStore } from '../../runner/src/index.ts';
 import { loadLeafUpConfig } from '../src/config.ts';
 import { startLocalInlineStack } from '../src/local-inline.ts';
 import { clearActorCooldownOnRecoveryWakeup, RunnerSlotManager, startRunnerLoop } from '../src/runner-daemon.ts';
@@ -149,7 +150,7 @@ describe('Runner UDS wakeup latency (<30ms after 1.5s idle) & counterexample inv
         emitLogs: false,
         runTurn: async (turnOpts) => {
           runTurnTimestamps.push(performance.now());
-          return runTurnLoop(turnOpts);
+          return runFixtureTurn(turnOpts);
         },
         provider: {
           kind: 'mock',
@@ -331,7 +332,7 @@ describe('Runner UDS wakeup latency (<30ms after 1.5s idle) & counterexample inv
         emitLogs: false,
         runTurn: async (turnOpts) => {
           runTurnTimestamps.push(performance.now());
-          return runTurnLoop(turnOpts);
+          return runFixtureTurn(turnOpts);
         },
         provider: {
           kind: 'mock',
@@ -479,6 +480,7 @@ describe('Runner UDS wakeup latency (<30ms after 1.5s idle) & counterexample inv
       });
 
       runner = await startRunnerLoop({
+        runTurn: runFixtureTurn,
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -634,7 +636,7 @@ describe('Runner UDS wakeup latency (<30ms after 1.5s idle) & counterexample inv
           runTurn: async (turnOpts) => {
             turnRunners.push(runnerId);
             turnStartTimes.push(performance.now());
-            return runTurnLoop(turnOpts);
+            return runFixtureTurn(turnOpts);
           },
           provider: {
             kind: 'mock',
@@ -1203,7 +1205,7 @@ describe('local capability filtering before candidate cap & update-drain relay i
       const relaySeq = initialRows[2]!.seq;
 
       // Empty allow-list short-circuits before turn.acquire (zero IPC).
-      const emptySummary = await runTurnLoop({
+      const emptySummary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath,
@@ -1216,7 +1218,7 @@ describe('local capability filtering before candidate cap & update-drain relay i
       assert.equal(emptySummary.ipcSent['turn.acquire'] ?? 0, 0);
 
       // Restricted allow-list drains ONLY relaySeq.
-      const relaySummary = await runTurnLoop({
+      const relaySummary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath,

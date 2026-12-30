@@ -18,7 +18,9 @@ import {
 import { ContextWindowExceededError, estimateRequestTokens } from '../src/pi-core/key-pool.ts';
 import type { ModelProvider, ModelRequest, ModelResponse } from '../src/pi-core/provider.ts';
 import { buildSystemPrompt } from '../src/prompt-builder.ts';
-import { hydrateTurnContext, runTurnLoop, type RunnerToolExecutor } from '../src/runner-loop.ts';
+import { hydrateTurnContext } from './helpers/mock-turn-context.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { type RunnerToolExecutor } from '../src/runner-loop.ts';
 import { RuntimeRegistry } from '../src/runtime-registry.ts';
 import { ReadOnlyLocalStore, type ActorRecord, type InboxRecord } from '../src/store-ro.ts';
 import { buildWorldSnapshotWithDigest } from '../src/world-snapshot.ts';
@@ -156,7 +158,7 @@ describe('Runner regressions (tool_result_note compact, replay budget, overflow 
         return origCommit(payload);
       };
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -238,7 +240,7 @@ describe('Runner regressions (tool_result_note compact, replay budget, overflow 
           };
         },
       };
-      const turn1 = await runTurnLoop({
+      const turn1 = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -278,7 +280,7 @@ describe('Runner regressions (tool_result_note compact, replay budget, overflow 
         },
       };
 
-      const turn2 = await runTurnLoop({
+      const turn2 = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -467,7 +469,7 @@ describe('Runner regressions (fitting initial STOP batch + 8 live <world> questi
         },
       };
 
-      const resA = await runTurnLoop({
+      const resA = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -531,7 +533,7 @@ describe('Runner regressions (fitting initial STOP batch + 8 live <world> questi
         },
       };
 
-      const resB = await runTurnLoop({
+      const resB = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -647,7 +649,7 @@ describe('Runner regressions (fitting initial STOP batch + 8 live <world> questi
         },
       };
 
-      const res = await runTurnLoop({
+      const res = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -705,7 +707,7 @@ describe('Runner regressions (fitting initial STOP batch + 8 live <world> questi
         kind: 'input',
         payload: { text: `Prior turn history: ${'H'.repeat(7_000)}` },
       });
-      const t1 = await runTurnLoop({
+      const t1 = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,
@@ -799,7 +801,7 @@ describe('Runner regressions (fitting initial STOP batch + 8 live <world> questi
         },
       };
 
-      const t2 = await runTurnLoop({
+      const t2 = await runFixtureTurn({
         dbPath: kernel.config.stateDbPath,
         tracesDir: kernel.config.tracesDir,
         socketPath: kernel.config.socketPath,

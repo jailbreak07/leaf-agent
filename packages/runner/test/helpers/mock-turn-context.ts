@@ -1,30 +1,30 @@
-import type { TurnTrace } from './turn-trace.ts';
-import { budgetInboxBatch } from './harness-inbox-format.ts';
-import { discoveryHistory } from './discovery.ts';
-import type { BoundaryMessageInput, BoundaryViewEntryInput } from '../../kernel/src/index.ts';
+import type { TurnTrace } from '../../src/turn-trace.ts';
+import { budgetInboxBatch } from '../../src/harness-inbox-format.ts';
+import { discoveryHistory } from '../../src/discovery.ts';
+import type { BoundaryMessageInput, BoundaryViewEntryInput } from '../../../kernel/src/index.ts';
 import {
   isOwnerInboxMessage,
   neutralizeHandoffBody,
   isSyntheticInboxKind,
   isTrustedOwnerSenderId,
-} from '../../platform/src/index.ts';
-import { groupOwnerThreads } from './boundary-client.ts';
-import { readCompactSiblings } from './compact-handoff.ts';
+} from '../../../platform/src/index.ts';
+import { groupOwnerThreads } from '../../src/boundary-client.ts';
+import { readCompactSiblings } from '../../src/compact-handoff.ts';
 import {
   findLatestCompactId, formatChannelEnvelope, isAlreadyChannelEnveloped,
   snapshotWorkerTelemetry,
-} from './harness-turn-runner.ts';
-import { resolveInboxAttachments } from './inbox-attachments.ts';
-import { expandInboxText, extractInboxPayloadText } from './harness-turn-goal.ts';
-import { createStoreEmbedResolver } from '../../store/src/embed-resolver.ts';
-import { createEmbedExpansionState, expandEmbeds } from './pi-core/embed.ts';
-import { estimateTokens, type FrozenHead, type ViewMetaSnapshot } from './pi-core/freeze.ts';
-import { hydrateViewEntriesToModelMessages, type RawViewMessageEntry } from './pi-core/history-sanitizer.ts';
-import { estimateRequestTokens } from './pi-core/key-pool.ts';
-import type { ModelMessage } from './pi-core/provider.ts';
-import { formatMidTurnUserUpdateNote, type MidTurnInjectedUpdateInfo } from './step-inbox-drain.ts';
-import { ReadOnlyLocalStore, type ActorContextSnapshot, type ActorRecord, type InboxRecord } from './store-ro.ts';
-import { verifyAllCompactsSincePreBoundaryAreSelf } from './turn-settlement-core.ts';
+} from '../../src/harness-turn-runner.ts';
+import { resolveInboxAttachments } from '../../src/inbox-attachments.ts';
+import { expandInboxText, extractInboxPayloadText } from '../../src/harness-turn-goal.ts';
+import { createStoreEmbedResolver } from '../../../store/src/embed-resolver.ts';
+import { createEmbedExpansionState, expandEmbeds } from '../../src/pi-core/embed.ts';
+import { estimateTokens, type FrozenHead, type ViewMetaSnapshot } from '../../src/pi-core/freeze.ts';
+import { hydrateViewEntriesToModelMessages, type RawViewMessageEntry } from '../../src/pi-core/history-sanitizer.ts';
+import { estimateRequestTokens } from '../../src/pi-core/key-pool.ts';
+import type { ModelMessage } from '../../src/pi-core/provider.ts';
+import { formatMidTurnUserUpdateNote, type MidTurnInjectedUpdateInfo } from '../../src/step-inbox-drain.ts';
+import { ReadOnlyLocalStore, type ActorContextSnapshot, type ActorRecord, type InboxRecord } from '../../src/store-ro.ts';
+import { verifyAllCompactsSincePreBoundaryAreSelf } from '../../src/turn-settlement-core.ts';
 
 export interface PendingInboxPersist {
   id: string; text: string; tokenCount: number; seq: number;

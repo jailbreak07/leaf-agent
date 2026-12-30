@@ -25,6 +25,8 @@ import {
   CTX_POST_END_CUTOFF_REASON,
 } from '../src/harness-context-guard.ts';
 import { buildAgyContinuityHistory } from '../src/harness-session-continuity.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
+import { runTurnLoop } from '../src/runner-loop.ts';
 import {
   classifyReleaseTurnOutcome,
   classifyTurnErrorCode,
@@ -34,7 +36,6 @@ import {
   resolveTurnRetryPolicy,
   runAgyCliTurn,
   runDelegateTurn,
-  runTurnLoop,
   type AgyCliProcessExecutor,
   type DelegateExecutor,
 } from '../src/index.ts';
@@ -124,7 +125,7 @@ it('only an explicit shutdown reason signals runner SIGTERM', async (t) => {
     [AbortSignal.abort('runner_sigterm'), 'runner_sigterm'],
     [AbortSignal.abort('credential_revoked'), 'credential_revoked'],
   ] as const) {
-    const summary = await runTurnLoop({
+    const summary = await runFixtureTurn({
       dbPath, tracesDir: dir, socketPath: path.join(dir, 'kernel.sock'),
       actorId: 'worker', sessionId: 'cancel', externalSignal: signal,
     });
@@ -511,7 +512,7 @@ describe('user/Owner stop reasons are non-retryable and drain claimed trigger in
           },
         };
 
-        const turnPromise = runTurnLoop({
+        const turnPromise = runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: sockPath,
@@ -545,7 +546,7 @@ describe('user/Owner stop reasons are non-retryable and drain claimed trigger in
           assert.equal(delivery?.failure_reason, reason);
         }
 
-        const followUp = await runTurnLoop({
+        const followUp = await runFixtureTurn({
           dbPath,
           tracesDir,
           socketPath: sockPath,
@@ -561,7 +562,7 @@ describe('user/Owner stop reasons are non-retryable and drain claimed trigger in
       const main = await admin.postInbox({ targetActorId: 'root', senderId: 'user', kind: 'user_message', payload: { text: 'main' } });
       const issue = await admin.postInbox({ targetActorId: 'root', senderId: 'user', kind: 'user_message', refId: 'I2', payload: { text: 'issue' } });
       const startedMixed = Promise.withResolvers<void>();
-      const mixed = runTurnLoop({
+      const mixed = runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'root', sessionId: 'mixed', runtimeMode: 'api',
         provider: {
           kind: 'openai', generate: async (_req, signal) => {
@@ -590,7 +591,7 @@ describe('user/Owner stop reasons are non-retryable and drain claimed trigger in
       const activeIds = history.all('root').map(row => row.entry_id);
       assert.ok(activeIds.includes(`inbox:root:${issue.inboxSeq}`));
       assert.ok(!activeIds.includes(`inbox:root:${main.inboxSeq}`));
-      const resumed = await runTurnLoop({
+      const resumed = await runFixtureTurn({
         dbPath, tracesDir, socketPath: sockPath, actorId: 'root', sessionId: 'resume-main', runtimeMode: 'api',
         provider: { kind: 'openai', generate: async () => ({
           text: 'main done', toolCalls: [], stopReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, costCents: 0 },
@@ -622,7 +623,7 @@ describe('user/Owner stop reasons are non-retryable and drain claimed trigger in
       const streaming = Promise.withResolvers<void>();
       const followUpPosted = Promise.withResolvers<void>();
       const config = { dbPath, tracesDir, socketPath, actorId: 'root', runtimeMode: 'api' as const };
-      const turn = runTurnLoop({ ...config, sessionId: 'first', provider: {
+      const turn = runFixtureTurn({ ...config, sessionId: 'first', provider: {
         kind: 'openai', async generate(req, signal) {
           requests.push(req);
           if (mode === 'after tool' && requests.length === 1) {
@@ -650,7 +651,7 @@ describe('user/Owner stop reasons are non-retryable and drain claimed trigger in
       assert.equal(stopped.status, 'interrupted');
       assert.equal(stopped.reason, 'owner_stop');
       assert.deepEqual(stopped.drainedInboxSeqs, [first.inboxSeq]);
-      const followUp = await runTurnLoop({ ...config, sessionId: 'second', provider: {
+      const followUp = await runFixtureTurn({ ...config, sessionId: 'second', provider: {
         kind: 'openai', async generate(req) {
           requests.push(req);
           return { text: 'done', toolCalls: [], stopReason: 'stop', usage };
@@ -700,7 +701,7 @@ describe('user/Owner stop reasons are non-retryable and drain claimed trigger in
         payload: { text: 'do A' },
       });
       const startedSteer = Promise.withResolvers<void>();
-      const runningTurn = runTurnLoop({
+      const runningTurn = runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -741,7 +742,7 @@ describe('user/Owner stop reasons are non-retryable and drain claimed trigger in
         | undefined;
       assert.equal(steeringRow?.drained_at, null, 'steering message must remain undrained after stopping active turn');
 
-      const steerTurn = await runTurnLoop({
+      const steerTurn = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath: sockPath,
@@ -1429,7 +1430,7 @@ describe('API stopReason=length output truncation settlement', () => {
 
       // 1. Control group: stopReason='stop' -> normal clean completion
       const ctrlProv = makePiAdapterProvider([{ text: '["北京","上海","广州"]', stopReason: 'stop' }]);
-      const ctrlSummary = await runTurnLoop({
+      const ctrlSummary = await runFixtureTurn({
         dbPath: h.dbPath,
         tracesDir: h.tracesDir,
         socketPath: h.sockPath,
@@ -1449,7 +1450,7 @@ describe('API stopReason=length output truncation settlement', () => {
 
       // 2. Truncated group (Attempt 1): stopReason='length' -> failed, inbox preserved, metadata persisted
       const truncProv1 = makePiAdapterProvider([{ text: '["北京","上', stopReason: 'length' }]);
-      const truncSummary1 = await runTurnLoop({
+      const truncSummary1 = await runFixtureTurn({
         dbPath: h.dbPath,
         tracesDir: h.tracesDir,
         socketPath: h.sockPath,
@@ -1530,7 +1531,7 @@ describe('API stopReason=length output truncation settlement', () => {
         // 3. Deterministic repeat (Attempt 2): same-error circuit breaker trips, drains inbox, alerts parent
         await h.kc.request({ op: 'actor.resume', actorId: 'w-trunc' });
         const truncProv2 = makePiAdapterProvider([{ text: '["北京","上', stopReason: 'length' }]);
-        const truncSummary2 = await runTurnLoop({
+        const truncSummary2 = await runFixtureTurn({
           dbPath: h.dbPath,
           tracesDir: h.tracesDir,
           socketPath: h.sockPath,
@@ -1596,7 +1597,7 @@ describe('API stopReason=length output truncation settlement', () => {
 
       // Attempt 1 truncates
       const p1 = makePiAdapterProvider([{ text: '["北京","上', stopReason: 'length' }]);
-      const s1 = await runTurnLoop({
+      const s1 = await runFixtureTurn({
         dbPath: h.dbPath,
         tracesDir: h.tracesDir,
         socketPath: h.sockPath,
@@ -1617,7 +1618,7 @@ describe('API stopReason=length output truncation settlement', () => {
         [{ text: '["北京","上海","广州"]', stopReason: 'stop' }],
         { onRequest: (req) => seenMessages.push(req.messages) },
       );
-      const s2 = await runTurnLoop({
+      const s2 = await runFixtureTurn({
         dbPath: h.dbPath,
         tracesDir: h.tracesDir,
         socketPath: h.sockPath,
@@ -1661,7 +1662,7 @@ describe('API stopReason=length output truncation settlement', () => {
       })) as { inboxSeq: number };
 
       const rootTrunc1 = makePiAdapterProvider([{ text: '["北京","上', stopReason: 'length' }]);
-      const r1 = await runTurnLoop({
+      const r1 = await runFixtureTurn({
         dbPath: h.dbPath,
         tracesDir: h.tracesDir,
         socketPath: h.sockPath,
@@ -1705,7 +1706,7 @@ describe('API stopReason=length output truncation settlement', () => {
         // 2. Truncated root turn (Attempt 2) -> trips same-error circuit breaker, drains, notifies user with output_truncated
         await h.kc.request({ op: 'actor.resume', actorId: 'root' });
         const rootTrunc2 = makePiAdapterProvider([{ text: '["北京","上', stopReason: 'length' }]);
-        const r2 = await runTurnLoop({
+        const r2 = await runFixtureTurn({
           dbPath: h.dbPath,
           tracesDir: h.tracesDir,
           socketPath: h.sockPath,
@@ -1745,7 +1746,7 @@ describe('API stopReason=length output truncation settlement', () => {
           message: { targetActorId: 'root', senderId: 'user', kind: 'message', payload: { text: '再试一次：请用 JSON 返回三个城市' } },
         })) as { inboxSeq: number };
         const rootStop = makePiAdapterProvider([{ text: '["北京","上海","广州"]', stopReason: 'stop' }]);
-        const r3 = await runTurnLoop({
+        const r3 = await runFixtureTurn({
           dbPath: h.dbPath,
           tracesDir: h.tracesDir,
           socketPath: h.sockPath,
@@ -1861,7 +1862,7 @@ describe('API stopReason=length output truncation settlement', () => {
         },
       };
 
-      const multiSummary = await runTurnLoop({
+      const multiSummary = await runFixtureTurn({
         dbPath: h.dbPath,
         tracesDir: h.tracesDir,
         socketPath: h.sockPath,
@@ -1912,7 +1913,7 @@ describe('API stopReason=length output truncation settlement', () => {
         message: { targetActorId: RELEASE_CANARY_ACTOR_ID, senderId: 'system', kind: 'message', payload: { text: 'Reply PONG' } },
       })) as { inboxSeq: number };
       const canaryProv = makePiAdapterProvider([{ text: 'PO', stopReason: 'length' }]);
-      const canarySummary = await runTurnLoop({
+      const canarySummary = await runFixtureTurn({
         dbPath: h.dbPath,
         tracesDir: h.tracesDir,
         socketPath: h.sockPath,
@@ -3239,7 +3240,7 @@ describe('API turn real timeoutMs, persistent effort, and TurnWatchdog enforceme
       };
 
       const startedAt = Date.now();
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         actorId: 'api-hang-1',
         dbPath: env.dbPath,
         socketPath: env.socketPath,
@@ -3294,7 +3295,7 @@ describe('API turn real timeoutMs, persistent effort, and TurnWatchdog enforceme
 
       let toolSignalAborted = false;
       const startedAt = Date.now();
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         actorId: 'api-tool-hang',
         dbPath: env.dbPath,
         socketPath: env.socketPath,
@@ -3390,7 +3391,7 @@ describe('API turn real timeoutMs, persistent effort, and TurnWatchdog enforceme
       };
 
       // Ordinary turn is cut off at LEAF_TURN_HARD_TIMEOUT_MS=80ms
-      const ordinaryRes = await runTurnLoop({
+      const ordinaryRes = await runFixtureTurn({
         actorId: 'api-persistent-no',
         dbPath: env.dbPath,
         socketPath: env.socketPath,
@@ -3404,7 +3405,7 @@ describe('API turn real timeoutMs, persistent effort, and TurnWatchdog enforceme
       assert.equal(ordinaryRes.reason, 'turn_timeout:hard_limit');
 
       // effort='persistent' relaxes hard timeout above LEAF_TURN_HARD_TIMEOUT_MS=80ms -> completes cleanly!
-      const persistentRes = await runTurnLoop({
+      const persistentRes = await runFixtureTurn({
         actorId: 'api-persistent-yes',
         dbPath: env.dbPath,
         socketPath: env.socketPath,
@@ -3430,7 +3431,7 @@ describe('API turn real timeoutMs, persistent effort, and TurnWatchdog enforceme
             }, { once: true });
           }),
       };
-      const idleRes = await runTurnLoop({
+      const idleRes = await runFixtureTurn({
         actorId: 'api-idle-stall',
         dbPath: env.dbPath,
         socketPath: env.socketPath,
@@ -3589,7 +3590,7 @@ it('keeps the acquired Kernel lease alive during tool execution and stops before
         return { record, outboundInbox: [], endTurn: true };
       },
     } satisfies Pick<ToolExecutorBridge, 'executeCall'> & { runtime: { env: NodeJS.ProcessEnv } };
-    const result = await runTurnLoop({
+    const result = await runFixtureTurn({
       dbPath, socketPath, tracesDir, actorId, sessionId: 'long', existingClient: client, runtimeMode: 'api',
       provider: {
         kind: 'mock',

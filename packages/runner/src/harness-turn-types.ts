@@ -110,6 +110,7 @@ export interface HarnessTurnSummary {
   retryAfterMs?: number;
   /** CLI hold reason already committed with the released owner batch. */
   cliAuthHeld?: string;
+  apiConfigHeld?: true;
   /** Billing/credit hold reason already committed with the released owner batch. */
   billingHeld?: string;
   quarantinedAtCommit?: boolean;

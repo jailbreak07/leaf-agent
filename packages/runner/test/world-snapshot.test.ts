@@ -1,5 +1,5 @@
 import { collectHarnessTurnInboxBatch } from '../src/harness-turn-goal.ts';
-import { hydrateTurnContext } from '../src/api-turn-context.ts';
+import { hydrateTurnContext } from './helpers/mock-turn-context.ts';
 import { renderWorldFrame } from '../src/world-delta.ts';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';

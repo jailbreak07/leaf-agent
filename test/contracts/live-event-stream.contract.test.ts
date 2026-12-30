@@ -23,9 +23,9 @@ import {
   KernelServer,
   openKernelDb,
 } from '../../packages/kernel/src/index.ts';
+import { runFixtureTurn } from '../../packages/runner/test/helpers/mock-turn.ts';
 import {
   createModelProvider,
-  runTurnLoop,
 } from '../../packages/runner/src/index.ts';
 
 interface RawSseFrame {
@@ -350,7 +350,7 @@ describe('Slice C-S3-Live: Ephemeral live event stream (Runner -> Kernel -> Gate
         retry: false,
       });
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath,

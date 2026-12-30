@@ -9,7 +9,7 @@ import { workspaceBudget } from '../../store/src/index.ts';
 import { BoundaryClient, LiveEventPublisher, type LiveEvent } from '../src/boundary-client.ts';
 import { withRetry } from '../src/pi-core/classify.ts';
 import { createModelProvider, type StreamEvent } from '../src/pi-core/provider.ts';
-import { runTurnLoop } from '../src/runner-loop.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 
 async function setup(t: TestContext, dailyBudgetCents: number, options: {
   retry?: boolean; first?: 'partial' | 'no-usage' | 'hang' | 'response.failed'; keyPool?: boolean; reportedUsd?: number[];
@@ -88,7 +88,7 @@ async function setup(t: TestContext, dailyBudgetCents: number, options: {
     return run(actorId, externalSignal);
   }
   function run(actorId: string, externalSignal?: AbortSignal) {
-    return runTurnLoop({
+    return runFixtureTurn({
       externalSignal, onEvent: event => events.push(event), retryBackoffMs: [50],
       ...(options.first === 'hang' ? { timeoutPolicy: {
         setupTimeoutMs: 5000, idleNoOutputTimeoutMs: 700, activeToolGraceMs: 5000,

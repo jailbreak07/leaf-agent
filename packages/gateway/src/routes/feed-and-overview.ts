@@ -182,7 +182,7 @@ export async function handleFeedAndOverview(r: RouteRequest): Promise<boolean> {
     const rawGlobs = url.searchParams.getAll('glob');
     const rawPaths = url.searchParams.getAll('path');
     const context = parseOptionalInt(url.searchParams.get('context'));
-    const authorizedRoots = ctx.store.getAuthorizedSearchRoots(ctx.config.workFileRoots);
+    const authorizedRoots = ctx.store.getAuthorizedSearchRoots(ctx.config.workFileRoots, ctx.env);
     const validated = validateHttpSearchParams(rawPaths, rawGlobs, authorizedRoots);
     if (!validated.ok) { sendError(res, validated.status, validated.code, validated.message); return true; }
     const abortController = new AbortController();

@@ -6,6 +6,7 @@ import { afterEach, describe, it } from 'node:test';
 import { getTraceBlobPath, KernelClient, KernelServer, openKernelDb, putTrace } from '../../kernel/src/index.ts';
 import type { ModelProvider } from '../src/pi-core/provider.ts';
 import { buildSystemPrompt } from '../src/prompt-builder.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import { runTurnLoop } from '../src/runner-loop.ts';
 import { EXPIRED_TOOL_PLACEHOLDER, ReadOnlyLocalStore } from '../src/store-ro.ts';
 
@@ -381,7 +382,7 @@ describe('ReadOnlyLocalStore against real @leaf/kernel state.db + zstd CAS', () 
         },
       };
 
-      const res1 = await runTurnLoop({
+      const res1 = await runFixtureTurn({
         dbPath,
         tracesDir,
         socketPath,

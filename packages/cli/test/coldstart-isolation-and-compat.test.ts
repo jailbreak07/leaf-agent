@@ -1038,7 +1038,7 @@ describe('Desktop cold-start, --data-dir isolation, LAN defaults, and legacy pro
 
     const child = spawn(
       process.execPath,
-      [BIN_LEAF_MJS, 'up', '--mode', 'local', '--data-dir', sandboxDir, '--port', '0', '--runners', '0', '--json'],
+      ['--conditions=@leaf/source', BIN_LEAF_MJS, 'up', '--mode', 'local', '--data-dir', sandboxDir, '--port', '0', '--runners', '0', '--json'],
       { env, stdio: ['ignore', 'pipe', 'pipe'] },
     );
 

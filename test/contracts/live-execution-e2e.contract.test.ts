@@ -49,10 +49,11 @@ import {
   openKernelDb,
   type KernelDb,
 } from '../../packages/kernel/src/index.ts';
+import { runFixtureTurn } from '../../packages/runner/test/helpers/mock-turn.ts';
+import { runTurnLoop } from '../../packages/runner/src/runner-loop.ts';
 import {
   createModelProvider,
   ProviderKeyPool,
-  runTurnLoop,
   type DelegateExecutionRequest,
   type DelegateExecutionResult,
   type DelegateExecutor,
@@ -460,7 +461,7 @@ describe('Wave 6 Track B1 Path 1: Self-Hosted Harness (Multi-Key Failover + Exte
 
       // Turn 1: User posts via Gateway HTTP -> Primary returns 429 + Retry-After: 15 -> immediate failover to Backup
       await h.sayOnIssue(issueId, 'Turn 1: trigger 429 failover');
-      const t1 = await runTurnLoop({
+      const t1 = await runFixtureTurn({
         dbPath: h.dbPath,
         tracesDir: h.tracesDir,
         socketPath: h.socketPath,
@@ -489,7 +490,7 @@ describe('Wave 6 Track B1 Path 1: Self-Hosted Harness (Multi-Key Failover + Exte
       // Turn 2 (during cooldown, t + 5s): Traffic sticks 100% to Backup (ZERO round-robin)
       clock += 5_000;
       await h.sayOnIssue(issueId, 'Turn 2: verify backup stickiness during cooldown');
-      const t2 = await runTurnLoop({
+      const t2 = await runFixtureTurn({
         dbPath: h.dbPath,
         tracesDir: h.tracesDir,
         socketPath: h.socketPath,
@@ -507,7 +508,7 @@ describe('Wave 6 Track B1 Path 1: Self-Hosted Harness (Multi-Key Failover + Exte
       clock += 11_000;
       primaryBehavior = 'ok';
       await h.sayOnIssue(issueId, 'Turn 3: verify automatic return to primary');
-      const t3 = await runTurnLoop({
+      const t3 = await runFixtureTurn({
         dbPath: h.dbPath,
         tracesDir: h.tracesDir,
         socketPath: h.socketPath,
@@ -526,7 +527,7 @@ describe('Wave 6 Track B1 Path 1: Self-Hosted Harness (Multi-Key Failover + Exte
       // Turn 4: Primary returns Gemini 503 UNAVAILABLE (high demand) -> temporary cooldown (NOT disabled_auth/ban) -> Backup
       primaryBehavior = '503_high_demand';
       await h.sayOnIssue(issueId, 'Turn 4: trigger Gemini 503 UNAVAILABLE high demand');
-      const t4 = await runTurnLoop({
+      const t4 = await runFixtureTurn({
         dbPath: h.dbPath,
         tracesDir: h.tracesDir,
         socketPath: h.socketPath,
@@ -557,7 +558,7 @@ describe('Wave 6 Track B1 Path 1: Self-Hosted Harness (Multi-Key Failover + Exte
       clock += snapAfter503.slots[0]!.cooldownRemainingMs + 1_000;
       primaryBehavior = 'ok';
       await h.sayOnIssue(issueId, 'Turn 5: verify recovery back to primary after 503 cooldown');
-      const t5 = await runTurnLoop({
+      const t5 = await runFixtureTurn({
         dbPath: h.dbPath,
         tracesDir: h.tracesDir,
         socketPath: h.socketPath,
@@ -644,7 +645,7 @@ describe('Wave 6 Track B1 Path 1: Self-Hosted Harness (Multi-Key Failover + Exte
 
       await h.sayOnIssue(issueId, 'Verify standard OpenAI-compatible external gateway turn');
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath: h.dbPath,
         tracesDir: h.tracesDir,
         socketPath: h.socketPath,
@@ -1117,7 +1118,7 @@ console.log(JSON.stringify({
         retry: false,
       });
       await h.sayOnIssue(apiIssueId, 'Healthy Path-1 API turn while delegate:agy is halted');
-      const healthySummary = await runTurnLoop({
+      const healthySummary = await runFixtureTurn({
         dbPath: h.dbPath,
         tracesDir: h.tracesDir,
         socketPath: h.socketPath,

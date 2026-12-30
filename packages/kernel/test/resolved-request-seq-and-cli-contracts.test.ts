@@ -7,7 +7,8 @@ import { runNodeScanCli, type NodeScanCliJsonOutput } from '../../cli/src/node-s
 import { settleRunnerTurnSummary } from '../../cli/src/runner-turn-outcome.ts';
 import { fetchJson, postJson } from '../../gateway/test/helpers/http.ts';
 import { startGatewayStack } from '../../gateway/test/helpers/stack.ts';
-import { BoundaryClient, ReadOnlyLocalStore, runTurnLoop } from '../../runner/src/index.ts';
+import { runFixtureTurn } from '../../runner/test/helpers/mock-turn.ts';
+import { BoundaryClient, ReadOnlyLocalStore } from '../../runner/src/index.ts';
 import { makeTmpDir, seedRootActor, startTestKernel } from './helpers.ts';
 
 it('advances the read cursor only through the highest explicitly answered request without seenSeq', async (t) => {
@@ -115,7 +116,7 @@ it('routes a parentless worker budget alert to the actual root', async (t) => {
   await client.request({
     op: 'inbox.post', message: { targetActorId: actorId, senderId: 'coordinator', kind: 'message', payload: { text: 'Go' } },
   });
-  const summary = await runTurnLoop({
+  const summary = await runFixtureTurn({
     dbPath, tracesDir, socketPath: sockPath, actorId, sessionId: 'budget-test',
     existingStore: store, existingClient: client, env: { HOME: dir, LEAF_DATA_DIR: dir }, reserveCents: 1,
     provider: { kind: 'custom', async generate() { throw new Error('Budget should block generation'); } },

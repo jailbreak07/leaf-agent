@@ -22,7 +22,7 @@ import {
   discoverSkills,
   renderMemoryBodyForPrompt,
 } from '../src/prompt-builder.ts';
-import { runTurnLoop } from '../src/runner-loop.ts';
+import { runFixtureTurn } from './helpers/mock-turn.ts';
 import { ReadOnlyLocalStore } from '../src/store-ro.ts';
 
 async function bootKernelFixture(prefix: string) {
@@ -72,7 +72,7 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
           model: 'mock', workDir: fx.workDir, budgetCents: 500 });
         await fx.client.postInbox({ targetActorId: actorId, senderId: 'user', kind: 'input', payload: { text: mode } });
         const controller = new AbortController();
-        const summary = await runTurnLoop({
+        const summary = await runFixtureTurn({
           dbPath: fx.dbPath, socketPath: fx.socketPath, tracesDir: fx.tracesDir, actorId, sessionId: mode,
           runtimeMode: 'api', externalSignal: controller.signal,
           provider: { kind: 'mock', async generate(_request, signal) {
@@ -226,7 +226,7 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
       };
 
       const streamedEvents: StreamEvent[] = [];
-      const t1 = await runTurnLoop({
+      const t1 = await runFixtureTurn({
         dbPath: fx.dbPath,
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
@@ -326,7 +326,7 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
         payload: { text: 'Second turn check.' },
       });
 
-      const t2 = await runTurnLoop({
+      const t2 = await runFixtureTurn({
         dbPath: fx.dbPath,
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
@@ -378,7 +378,7 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
     };
     const turn = async (initialBatchSeq: number) => {
       await fx.client.postInbox({ targetActorId: actorId, senderId: 'user', kind: 'input', payload: { text: 'Check' } });
-      const result = await runTurnLoop({
+      const result = await runFixtureTurn({
         dbPath: fx.dbPath, tracesDir: fx.tracesDir, socketPath: fx.socketPath, actorId, initialBatchSeq,
         existingStore: fx.store, existingClient: fx.client, provider, sessionId: 'same-id',
       });
@@ -487,7 +487,7 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
         },
       };
 
-      const summary = await runTurnLoop({
+      const summary = await runFixtureTurn({
         dbPath: fx.dbPath,
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
@@ -815,7 +815,7 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
         },
       };
 
-      const resA = await runTurnLoop({
+      const resA = await runFixtureTurn({
         dbPath: fx.dbPath,
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
@@ -873,7 +873,7 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
 
       // Tiny contextWindowTokens (500) where even frozen.system + handoffBody > 500 -> compacts ONCE then fails fast cleanly
       const compactsBeforeB = fx.client.sent.get('compact.commit') ?? 0;
-      const resB = await runTurnLoop({
+      const resB = await runFixtureTurn({
         dbPath: fx.dbPath,
         tracesDir: fx.tracesDir,
         socketPath: fx.socketPath,
