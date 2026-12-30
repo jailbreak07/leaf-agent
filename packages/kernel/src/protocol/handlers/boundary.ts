@@ -1567,6 +1567,10 @@ export function execBoundaryCommit(
       }
     }
   }
+  if (drainedSeqs.length && ctx.db.raw.prepare(`SELECT 1 FROM inbox WHERE read_urgency = 'soon'
+    AND seq IN (SELECT value FROM json_each(?)) LIMIT 1`).get(JSON.stringify(drainedSeqs))) {
+    ctx.timers.reconcileSoonInTx(boundary.actorId, now, tx);
+  }
   // 5b. Run actor exit/hold/idle wait transitions AFTER explicit drainInboxSeqs
   // so terminal actors closing with consumed inbox seqs still record drainedSeqs accurately, while any
   // remaining undrained inbox items are swept by onActorExited before outboundInbox.
@@ -1732,6 +1736,9 @@ export function execBoundaryCommit(
       finalActorStatus: effectiveActorStatus,
       hasFailureOutcome,
     });
+    if (settlementStatus) {
+      tx.onCommit(() => ctx.timers.recheckAfterRelease(boundary.actorId));
+    }
     // Refresh already-delivered owner messages in live clients after a terminal failure.
     if (drainedSeqs.length && (settlementStatus === 'failed' || settlementStatus === 'exhausted')) {
       const failed = ctx.db.raw.prepare(

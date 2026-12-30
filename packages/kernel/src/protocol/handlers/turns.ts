@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { inboxDeliveryReadySql, soonInboxReadySql } from '../../../../store/src/index.ts';
+import { DEFAULT_SOON_WAKEUP_MS, inboxDueSql, soonInboxReadySql } from '../../../../store/src/index.ts';
 import { upsertKernelMeta } from '../../store/schema.ts';
 import type { GroupCommitTx } from '../../store/group-commit.ts';
 import type { KernelDb } from '../../store/db.ts';
@@ -58,18 +58,17 @@ function readMetaValue(db: KernelDb): string | null {
   }
 }
 
-function hasPendingUpdateDrainHandoff(db: KernelDb, now: number, actorId?: string): boolean {
+function hasPendingUpdateDrainHandoff(db: KernelDb, now: number, actorId?: string, soonWakeupMs = DEFAULT_SOON_WAKEUP_MS): boolean {
   try {
     const actorClause = actorId === undefined ? '' : 'AND i.target_actor_id = ?';
-    const params = actorId === undefined ? [now, now - 30 * 60 * 1000] : [actorId, now, now - 30 * 60 * 1000];
+    const params = actorId === undefined ? [now, now - soonWakeupMs] : [actorId, now, now - soonWakeupMs];
     const row = db.raw.prepare(
       `SELECT 1 AS ok
        FROM inbox i
        INNER JOIN actors a ON a.id = i.target_actor_id
        WHERE i.drained_at IS NULL
          ${actorClause}
-         AND i.deliver_at <= ?
-         AND ${inboxDeliveryReadySql('i')}
+         AND ${inboxDueSql('i')}
          AND i.read_urgency != 'next'
          AND ${soonInboxReadySql('i')}
          AND i.sender_id != 'user'
@@ -105,7 +104,7 @@ function hasPendingUpdateDrainHandoff(db: KernelDb, now: number, actorId?: strin
 
 export function readExecutionGate(
   db: KernelDb,
-  opts: { allowUpdateDrainHandoffs?: boolean; actorId?: string } = {},
+  opts: { allowUpdateDrainHandoffs?: boolean; actorId?: string; soonWakeupMs?: number } = {},
 ): ExecutionGateState {
   const raw = readMetaValue(db);
   if (!raw) return EMPTY_GATE;
@@ -139,6 +138,7 @@ export function readExecutionGate(
         db,
         Date.now(),
         opts.actorId.trim(),
+        opts.soonWakeupMs,
       )
     ) {
       Object.defineProperty(state, UPDATE_DRAIN_HANDOFF_PENDING, { value: true, enumerable: false });

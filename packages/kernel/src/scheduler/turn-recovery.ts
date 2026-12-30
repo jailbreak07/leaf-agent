@@ -1,4 +1,4 @@
-import { inboxDeliveryReadySql, soonInboxReadySql } from '../../../store/src/index.ts';
+import { inboxDueSql, soonInboxReadySql } from '../../../store/src/index.ts';
 // Durable post-deploy / crash / disconnect turn recovery for @leaf/kernel:
 // When a runner disconnects mid-turn or leaf-kernel restarts with actors still in 'running' state
 // (or with an orphaned 'running' row in `turn_attempts`), settles ONLY the durably claimed
@@ -22,8 +22,6 @@ import {
   type TurnAttemptStatus,
 } from './turn-attempts.ts';
 
-const DEFAULT_SOON_WAKEUP_MS = 30 * 60 * 1000;
-
 export type TurnRecoverySource = 'kernel_restart' | 'runner_disconnect' | 'runner_drain' | 'turn_lease_expired';
 
 export interface InterruptedActorRecoveryInput {
@@ -36,13 +34,6 @@ export interface InterruptedActorRecoveryInput {
 export interface TurnRecoveryResult {
   resumedActorIds: string[];
   exhaustedActorIds: string[];
-}
-
-function resolveSoonWakeupMs(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env.LEAF_SOON_WAKEUP_MS?.trim();
-  if (!raw) return DEFAULT_SOON_WAKEUP_MS;
-  const parsed = Number.parseInt(raw, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_SOON_WAKEUP_MS;
 }
 
 function selectUndrainedInboxRowsBySeqs(
@@ -224,7 +215,7 @@ export function recoverInterruptedActorsInTx(
   const exhaustedActorIds: string[] = [];
   if (actors.length === 0) return { resumedActorIds, exhaustedActorIds };
 
-  const soonCutoff = now - resolveSoonWakeupMs(ctx.runtimeEnv);
+  const soonCutoff = now - ctx.scheduler.getSoonWakeupMs();
   const reason = {
     kernel_restart: 'kernel_restart_mid_turn',
     runner_drain: 'runner_disconnected_during_drain',
@@ -239,7 +230,7 @@ export function recoverInterruptedActorsInTx(
   );
   const stmtPendingInbox = ctx.db.raw.prepare(
     `SELECT seq, sender_id, kind, payload FROM inbox
-     WHERE target_actor_id = ? AND drained_at IS NULL AND deliver_at <= ? AND ${inboxDeliveryReadySql()}
+     WHERE target_actor_id = ? AND drained_at IS NULL AND ${inboxDueSql()}
        AND read_urgency != 'next'
        AND ${soonInboxReadySql()}
      ORDER BY seq ASC
@@ -294,9 +285,14 @@ export function recoverInterruptedActorsInTx(
     // before the pending scan, including for actors awaiting explicit resume.
     const terminal = isTerminalActorStatus(actorRow.status);
     if (runningAttempt && !terminal) {
-      restoreInterruptedTakesInTx(ctx.db.raw, actorRow.id, runningAttempt.attemptId);
+      if (restoreInterruptedTakesInTx(ctx.db.raw, actorRow.id, runningAttempt.attemptId) && tx) {
+        ctx.timers.reconcileSoonInTx(actorRow.id, now, tx);
+      }
     }
 
+    if (runningAttempt && actorRow.status !== 'running') {
+      tx?.onCommit(() => ctx.timers.recheckAfterRelease(actorRow.id));
+    }
     if (terminal || actorRow.status === 'held') {
       if (runningAttempt) {
         settleRecoveredRunningAttemptInTx(ctx, {
@@ -449,6 +445,7 @@ export function recoverInterruptedActorsInTx(
       for (const seq of exhaustedSeqs) {
         ctx.stmts.stmtDrainInbox.run(now, seq);
       }
+      if (tx) ctx.timers.reconcileSoonInTx(actorRow.id, now, tx);
       if (!isRetryExhaustedAlertRows(exhaustedRows) && actorRow.id !== RELEASE_CANARY_ACTOR_ID) {
         const targetActorId = resolveEscalationTarget(ctx, actorRow);
         const preview = buildInboxPreview(exhaustedRows);

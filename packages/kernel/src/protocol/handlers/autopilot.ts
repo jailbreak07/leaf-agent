@@ -20,11 +20,6 @@ function stopRoundInTx(ctx: KernelHandlerContext, round: number[], now: number, 
         AND seq IN (SELECT value FROM json_each(?))`).all(JSON.stringify(round))
       .map(row => String(row.target_actor_id)),
   );
-  if (soonActors.size) {
-    tx.onCommit(() => {
-      for (const actorId of soonActors) ctx.timers.syncSoonWakeup(actorId);
-    });
-  }
   for (const row of deliveries) {
     const actorId = String(row.target_actor_id);
     const current = ctx.scheduler.getActiveTurn(actorId);
@@ -34,6 +29,7 @@ function stopRoundInTx(ctx: KernelHandlerContext, round: number[], now: number, 
       AND drained_at IS NULL AND seq IN (SELECT value FROM json_each(?)) RETURNING seq`)
       .all(now, actorId, JSON.stringify(round)).map(row => Number(row.seq));
     settleCancelledInputs(ctx, actorId, cancelled, selected, active, reason, now);
+    if (soonActors.has(actorId)) ctx.timers.reconcileSoonInTx(actorId, now, tx);
     if (!active) continue;
     // Same fencing as scoped chat Stop. The broadcast reaches node dispatchers,
     // the connection notification reaches local runners, both by exact turn.

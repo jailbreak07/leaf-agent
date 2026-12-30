@@ -364,7 +364,7 @@ function isActorImmediatelySchedulableForWakeup(
 ): boolean {
   try {
     if (!actorId || actorId === 'user') return false;
-    const executionGate = readExecutionGate(deps.db, { actorId });
+    const executionGate = readExecutionGate(deps.db, { actorId, soonWakeupMs: deps.scheduler.getSoonWakeupMs() });
     if (executionGateBlocks(executionGate)) return false;
     if (deps.scheduler.isDrainingForActor(actorId, now)) return false;
     if (deps.scheduler.getActiveTurn(actorId) !== undefined) return false;
@@ -707,7 +707,7 @@ export async function dispatchKernelRequest(
         const fastNow = Date.now();
         const fastPrev = deps.scheduler.getActiveTurn(req.actorId);
         const fastPrevExpired = fastPrev !== undefined && deps.scheduler.isTurnLeaseExpired(fastPrev, fastNow);
-        const fastExecutionGate = readExecutionGate(deps.db, { actorId: req.actorId });
+        const fastExecutionGate = readExecutionGate(deps.db, { actorId: req.actorId, soonWakeupMs: deps.scheduler.getSoonWakeupMs() });
         const actorDraining = deps.scheduler.isDrainingForActor(req.actorId, fastNow);
         if (executionGateBlocks(fastExecutionGate)) {
           // A durable gate can outlive the in-memory scheduler across a
@@ -750,7 +750,7 @@ export async function dispatchKernelRequest(
         // processes and survives Kernel restarts. Check it inside the same
         // serialized write queue as the claim so no new inbox can be drained
         // after panic/update drain commits.
-        const executionGate = readExecutionGate(deps.db, { actorId: req.actorId });
+        const executionGate = readExecutionGate(deps.db, { actorId: req.actorId, soonWakeupMs: deps.scheduler.getSoonWakeupMs() });
         if (executionGateBlocks(executionGate)) {
           // Re-arm the scheduler's fast-path hint after its bounded in-memory
           // drain lease expires. Wakeup filtering still consults the durable

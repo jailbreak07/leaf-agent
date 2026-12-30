@@ -48,6 +48,8 @@ const RESTORE_RESET_TABLES = [
   'turn_attempt_takes',
   'turn_attempt_inbox',
   'turn_attempts',
+  'soon_batches',
+  'soon_load',
   'boundary_batches',
   'view_entries',
   'inbox',
