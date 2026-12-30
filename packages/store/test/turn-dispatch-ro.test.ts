@@ -103,6 +103,27 @@ it('rechecks both ownership epochs and preserves an empty latest claim across re
   assert.equal(routing.getAdoptedSeqs('worker', 'unknown'), undefined);
 });
 
+it('canonicalizes a symlinked local worktree parent when reading the latest lease', t => {
+  const { db, worktreeLeases } = fixture(t);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-store-lease-path-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const physicalParent = path.join(root, 'physical');
+  const symlinkParent = path.join(root, 'alias');
+  const worktree = path.join(physicalParent, 'child');
+  fs.mkdirSync(worktree, { recursive: true });
+  fs.symlinkSync(physicalParent, symlinkParent, 'junction');
+  db.exec(`
+    CREATE TABLE worktree_leases(lease_id TEXT, lease_epoch INTEGER, turn_id TEXT, node_id TEXT,
+      worktree_path TEXT, status TEXT, expires_at INTEGER);
+  `);
+  db.prepare('INSERT INTO worktree_leases VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+    'lease', 7, 'turn', 'node', fs.realpathSync(worktree), 'active', 99,
+  );
+  assert.equal(worktreeLeases.getLatestForPath(path.join(symlinkParent, 'child'))?.lease_epoch, 7);
+  fs.rmdirSync(worktree);
+  assert.equal(worktreeLeases.getLatestForPath(path.join(symlinkParent, 'child'))?.turn_id, 'turn');
+});
+
 it('filters delivery, cancellation and trusted senders before ordering pending and claimed inputs', t => {
   const { db, inbox, routing } = fixture(t);
   db.exec(`

@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import type {
   LiveEvent, RecoverableKernelRestartRemoteAttempt, WorktreeLeaseHeartbeatResponse,
 } from '../../../kernel/src/index.ts';
@@ -7,7 +5,7 @@ import type { NodeHeartbeatFrame, TurnProgressFrame } from '../protocol.ts';
 import { isActiveLeaseState, type TurnLeaseRecord } from '../lease-state.ts';
 import { extractInputManifestBlobRefs, extractOutputBlobRefs, touchCasBlob } from '../remote-cas-workspace.ts';
 import type { RegisteredNodeState } from '../wss-server.ts';
-import { redactSecrets } from '../../../platform/src/index.ts';
+import { canonicalizeExistingRootPrefix, redactSecrets } from '../../../platform/src/index.ts';
 import {
   clearLiveActorContextTelemetry, recordLiveActorContextTelemetry,
 } from '../../../store/src/index.ts';
@@ -66,10 +64,7 @@ export function isRecoverableRemoteAttemptInterruption(recoverySource: unknown, 
   return RECOVERABLE_REMOTE_COMPLETION_REASONS.has(reason) || reason.startsWith('worktree_lease_');
 }
 
-export const canonicalWorktreeKey = (raw: string): string => {
-  const abs = path.resolve(raw);
-  try { return fs.realpathSync.native(abs); } catch { return abs; }
-};
+export const canonicalWorktreeKey = canonicalizeExistingRootPrefix;
 
 interface TurnAttemptStatus {
   readonly state: 'found';

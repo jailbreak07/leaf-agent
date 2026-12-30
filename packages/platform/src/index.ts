@@ -120,7 +120,7 @@ export {
   type ResolvedShellCommand,
   type ResolveShellCommandOptions,
 } from './shell-command.ts';
-export { normalizeReadlinkTarget, resolveRealPathWithMissingLeaf } from './realpath.ts';
+export { canonicalizeExistingRootPrefix, normalizeReadlinkTarget, resolveRealPathWithMissingLeaf } from './realpath.ts';
 export {
   WriteScopeViolationError,
   assertWithinWorktreeRoot,

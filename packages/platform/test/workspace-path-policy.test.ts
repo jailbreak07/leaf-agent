@@ -442,6 +442,37 @@ describe('workspace-path-policy SSOT (@leaf/platform)', () => {
     }
   });
 
+  it('forbids system roots and their physical targets without rejecting user subdirectories', t => {
+    if (process.platform === 'win32') return t.skip('[PLATFORM_ONLY] POSIX system directories');
+    const tmp = makeTempDir();
+    const env = { HOME: path.join(tmp, 'home'), TMPDIR: tmp };
+    const forbidden = buildForbiddenWorktreeContainerDirs(env);
+    for (const root of ['/etc', '/private/etc', '/private', '/var', '/private/var', '/tmp', '/private/tmp',
+      '/usr', '/bin', '/sbin', '/lib', '/lib64', '/opt', '/dev', '/proc', '/sys', '/run',
+      '/System', '/Library', '/Applications', '/Users', '/Volumes', '/cores']) {
+      assert.ok(forbidden.has(root), root);
+      assert.ok(forbidden.has(safeRealpathOrResolve(root)), root);
+    }
+    const link = path.join(tmp, 'etc-link');
+    fs.symlinkSync('/etc', link);
+    assert.ok(forbidden.has(safeRealpathOrResolve(link)));
+    const data = path.join(tmp, 'data');
+    fs.mkdirSync(data);
+    assert.ok(isSafeWorktreeContainerDir(data, env));
+    assert.ok(!forbidden.has('/Users/example/.local/share/leaf'));
+
+    // Model /etc resolving to a deeper directory even on hosts where it is a real directory.
+    const physical = path.join(tmp, '__fake_private', 'etc');
+    fs.mkdirSync(physical, { recursive: true });
+    const alias = path.join(tmp, 'alias');
+    fs.symlinkSync(physical, alias);
+    const realpath = fs.realpathSync;
+    t.mock.method(fs, 'realpathSync', (file: fs.PathLike, ...args: unknown[]) =>
+      Reflect.apply(realpath, fs, [file === '/etc' ? physical : file, ...args]));
+    assert.ok(buildForbiddenWorktreeContainerDirs(env).has(safeRealpathOrResolve(alias)));
+    assert.equal(isSafeWorktreeContainerDir(physical, env), false);
+  });
+
   it('shared worktree-gc-scan helpers enforce container fencing, HOME/xwt discovery, and refs/heads/leaf/-only scanning', async () => {
     const tmp = makeTempDir();
     const fakeHome = path.join(tmp, 'home');

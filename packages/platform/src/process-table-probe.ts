@@ -78,6 +78,12 @@ const MAX_PROC_ENVIRON_BYTES = 256 * 1024;
 const SHARED_PROC_ENVIRON_BUF = Buffer.allocUnsafe(MAX_PROC_ENVIRON_BYTES);
 const MACOS_PS_ENV = { ...process.env, LC_ALL: 'C' };
 
+// GUI launches may have no PATH or omit /bin and /usr/sbin.
+export function resolveDarwinProcessTool(tool: 'ps' | 'sysctl'): string {
+  const candidates = tool === 'ps' ? ['/bin/ps', '/usr/bin/ps'] : ['/usr/sbin/sysctl', '/sbin/sysctl'];
+  return candidates.find(candidate => fs.existsSync(candidate)) ?? tool;
+}
+
 function isErrno(err: unknown, code: string): boolean {
   return Boolean(err && typeof err === 'object' && 'code' in err && (err as { code?: unknown }).code === code);
 }
@@ -379,7 +385,7 @@ export function readProcessIdentity(
     }
   }
   if (plat === 'darwin') {
-    const res = spawnSync('ps', ['-p', String(pid), '-o', 'pid=,ppid=,pgid=,stat=,lstart='], {
+    const res = spawnSync(resolveDarwinProcessTool('ps'), ['-p', String(pid), '-o', 'pid=,ppid=,pgid=,stat=,lstart='], {
       encoding: 'utf8',
       env: MACOS_PS_ENV,
       timeout: 2_000,
@@ -549,7 +555,7 @@ export function readPosixProcessGroup(pgid: number): ProcessIdentity[] {
     return members;
   }
   if (process.platform === 'darwin') {
-    const ps = spawnSync('/bin/ps', ['-axo', 'pid=,ppid=,pgid=,stat=,lstart='], {
+    const ps = spawnSync(resolveDarwinProcessTool('ps'), ['-axo', 'pid=,ppid=,pgid=,stat=,lstart='], {
       encoding: 'utf8', env: MACOS_PS_ENV, timeout: 3_000,
     });
     if (ps.status === 0 && ps.stdout) return parseMacosPsOutput(ps.stdout).filter(p => p.pgid === pgid);
@@ -563,7 +569,7 @@ export function hasProcessEnvelopeId(pid: number, envelopeId: string): boolean {
     return linuxProcHasEnvelopeId(pid, Buffer.from(`${LEAF_ENVELOPE_ID_ENV}=${envelopeId}`));
   }
   if (process.platform !== 'darwin') return false;
-  const read = (flags: string) => spawnSync('/bin/ps', [flags, '-p', String(pid), '-o', 'pid=,command='], {
+  const read = (flags: string) => spawnSync(resolveDarwinProcessTool('ps'), [flags, '-p', String(pid), '-o', 'pid=,command='], {
     encoding: 'utf8', env: MACOS_PS_ENV, timeout: 2_000,
   });
   const argv = read('-ww');
@@ -833,7 +839,8 @@ export function listEnvelopeMembers(opts: ListEnvelopeMembersOptions): EnvelopeM
   }
 
   if (plat === 'darwin') {
-    const tableRes = spawnSync('ps', ['-axo', 'pid=,ppid=,pgid=,stat=,lstart='], {
+    const ps = resolveDarwinProcessTool('ps');
+    const tableRes = spawnSync(ps, ['-axo', 'pid=,ppid=,pgid=,stat=,lstart='], {
       encoding: 'utf8',
       env: MACOS_PS_ENV,
       timeout: 3_000,
@@ -847,13 +854,13 @@ export function listEnvelopeMembers(opts: ListEnvelopeMembersOptions): EnvelopeM
         all.set(ident.pid, ident);
       }
     }
-    const argvRes = spawnSync('ps', ['-ww', '-axo', 'pid=,command='], {
+    const argvRes = spawnSync(ps, ['-ww', '-axo', 'pid=,command='], {
       encoding: 'utf8',
       env: MACOS_PS_ENV,
       timeout: 3_000,
     });
     const argvByPid = argvRes.status === 0 && argvRes.stdout ? parseMacosPsArgvOutput(argvRes.stdout) : undefined;
-    const envRes = spawnSync('ps', ['-Eww', '-axo', 'pid=,command='], {
+    const envRes = spawnSync(ps, ['-Eww', '-axo', 'pid=,command='], {
       encoding: 'utf8',
       env: MACOS_PS_ENV,
       timeout: 3_000,
@@ -1431,8 +1438,9 @@ export async function listEnvelopeMembersAsync(opts: ListEnvelopeMembersOptions)
 
   if (plat === 'darwin') {
     try {
+      const ps = resolveDarwinProcessTool('ps');
       const execPs = (args: string[]) =>
-        execFileAsync('/bin/ps', args, {
+        execFileAsync(ps, args, {
           encoding: 'utf8',
           env: MACOS_PS_ENV,
           timeout: 3_000,

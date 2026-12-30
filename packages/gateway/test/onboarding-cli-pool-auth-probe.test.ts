@@ -25,6 +25,33 @@ function writeExec(filePath: string, body: string): void {
 }
 
 describe('Gateway onboarding CLI auth & model probes with runtime pools / seed homes', () => {
+  it('honors the system scan opt-out before probing macOS apps and allows an explicit override', async t => {
+    const home = makeTmpDir('leaf-scan-macos-');
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const bundle = '/Applications/Antigravity.app';
+    const stat = fs.statSync;
+    let probes = 0;
+    t.mock.method(fs, 'statSync', (file: fs.PathLike, ...args: unknown[]) => {
+      if (file === bundle) {
+        probes++;
+        return stat(home);
+      }
+      return Reflect.apply(stat, fs, [file, ...args]);
+    });
+    const scan = (skip: string, includeSystemDirs?: boolean) => scanGatewayLocalTools({
+      env: { HOME: home, PATH: home, LEAF_SCAN_SKIP_SYSTEM_DIRS: skip },
+      platform: 'darwin', includeSystemDirs, skipCliAuthProbe: true, skipLocalModels: true,
+    });
+    for (const flag of ['1', ' True ', 'YES', 'on']) {
+      assert.equal((await scan(flag)).codingClis.some(cli => cli.id === 'cli-antigravity'), false);
+    }
+    await scan('0', false);
+    assert.equal(probes, 0);
+    const override = await scan('1', true);
+    assert.ok(override.codingClis.some(cli => cli.id === 'cli-antigravity'));
+    assert.ok(probes > 0);
+  });
+
   it('defers model probes only for blank profiles and still checks on refresh', async t => {
     if (process.platform !== 'linux') return t.skip('[PLATFORM_ONLY] Linux without a desktop credential store');
     const dir = makeTmpDir('leaf-quick-inventory-');

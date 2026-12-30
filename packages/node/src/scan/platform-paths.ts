@@ -895,12 +895,16 @@ export function resolveWindowsStandardCliDirs(
   ].filter(Boolean);
 }
 
+export function shouldScanSystemDirs(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): boolean {
+  const skip = readEnvVar(env, 'LEAF_SCAN_SKIP_SYSTEM_DIRS', platform)?.trim();
+  return !/^(?:1|true|yes|on)$/i.test(skip ?? '');
+}
+
 export interface ResolvePlatformScanEnvOptions {
   /**
    * Include OS-level system CLI directories (`/opt/homebrew/bin`, `/usr/local/bin`,
    * `/Applications/Antigravity.app/Contents/Resources/app/bin`).
-   * Defaults to `true` even when GUI `PATH` is empty or omits `/usr/bin` / `/bin`.
-   * Pass `false` explicitly in isolated tests that must not scan host system directories.
+   * Defaults to true unless LEAF_SCAN_SKIP_SYSTEM_DIRS is set to 1, true, yes or on.
    */
   includeSystemDirs?: boolean;
   /** Inline runtime and Node bins follow the inherited PATH, before standard fallbacks. */
@@ -1029,8 +1033,7 @@ export function resolvePosixStandardCliDirs(
     dirs.push(joinPathForHost(piAgentDir, 'install'), joinPathForHost(piAgentDir, 'install', 'bin'));
   }
 
-  const includeSystemDirs =
-    opts.includeSystemDirs ?? (readEnvVar(env, 'LEAF_SCAN_SKIP_SYSTEM_DIRS', platform)?.trim() !== '1');
+  const includeSystemDirs = opts.includeSystemDirs ?? shouldScanSystemDirs(env, platform);
   if (includeSystemDirs) {
     if (platform === 'darwin') {
       dirs.push(

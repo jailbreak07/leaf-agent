@@ -1,5 +1,6 @@
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
-import { TRUSTED_ROUTING_INBOX_KINDS } from '../../platform/src/index.ts';
+import path from 'node:path';
+import { canonicalizeExistingRootPrefix, TRUSTED_ROUTING_INBOX_KINDS } from '../../platform/src/index.ts';
 import { queryActorPostCompactMetricsLight } from './actor-watermark.ts';
 import {
   getDbSchemaVersion, getTableColumns, hasTable, readDbVersionSnapshot, resolveSqliteDbFilePath, withPinnedDbSchema,
@@ -327,8 +328,9 @@ function buildTurnDispatchReads(db: DatabaseSync) {
         'SELECT status, lease_epoch, expires_at FROM worktree_leases WHERE lease_id = ? LIMIT 1', leaseId);
     },
     getLatestForPath(root: string) {
+      const key = path.isAbsolute(root) ? canonicalizeExistingRootPrefix(root) : root;
       return get<TurnIdentity>(`SELECT turn_id, lease_epoch FROM worktree_leases
-        WHERE worktree_path = ? ORDER BY lease_epoch DESC LIMIT 1`, root);
+        WHERE worktree_path = ? ORDER BY lease_epoch DESC LIMIT 1`, key);
     },
     findLiveForTurn(turnId: string, nodeId: string) {
       return get<{ lease_id: string; lease_epoch: number; worktree_path: string }>(

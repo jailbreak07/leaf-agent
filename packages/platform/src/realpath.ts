@@ -8,6 +8,25 @@ import { stripWindowsLongPathPrefix } from './paths.ts';
 
 const MAX_SYMLINK_HOPS = 40;
 
+/** Pin the existing prefix of a resolved host path, retaining any missing tail. */
+export function canonicalizeExistingRootPrefix(targetDir: string): string {
+  const resolved = path.resolve(targetDir);
+  const suffix: string[] = [];
+  let current = resolved;
+  while (!fs.existsSync(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) return resolved;
+    suffix.push(path.basename(current));
+    current = parent;
+  }
+  try {
+    const realBase = (fs.realpathSync.native ?? fs.realpathSync)(current);
+    return suffix.length > 0 ? path.join(realBase, ...suffix.reverse()) : realBase;
+  } catch {
+    return resolved;
+  }
+}
+
 function hasTrailingSep(p: string): boolean {
   if (p.length <= 1) return false;
   if (path.sep === '\\') {

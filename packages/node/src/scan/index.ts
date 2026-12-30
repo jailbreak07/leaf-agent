@@ -119,6 +119,7 @@ export {
   resolvePlatformUserDirs,
   resolvePosixStandardCliDirs,
   resolveWindowsStandardCliDirs,
+  shouldScanSystemDirs,
   stripUtf8Bom,
 } from './platform-paths.ts';
 export type {

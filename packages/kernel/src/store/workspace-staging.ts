@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fsyncDirBestEffort } from '../../../platform/src/index.ts';
+import { canonicalizeExistingRootPrefix, fsyncDirBestEffort } from '../../../platform/src/index.ts';
 import type { KernelDb } from './db.ts';
 import { reindexRestoredReports } from './search-index-writer.ts';
 import { upsertKernelMeta } from './schema.ts';
@@ -31,25 +31,11 @@ export function markActiveRestoreToken(token: string): () => void {
   };
 }
 
-export function canonicalizeExistingRootPrefix(targetDir: string): string {
-  const resolved = path.resolve(targetDir);
-  const suffix: string[] = [];
-  let current = resolved;
-  while (!fs.existsSync(current)) {
-    const parent = path.dirname(current);
-    if (parent === current) return resolved;
-    suffix.push(path.basename(current));
-    current = parent;
-  }
-  try {
-    const realBase = (fs.realpathSync.native ?? fs.realpathSync)(current);
-    return suffix.length > 0 ? path.join(realBase, ...suffix.reverse()) : realBase;
-  } catch {
-    return resolved;
-  }
-}
+export { canonicalizeExistingRootPrefix };
 
-function verifySamePhysicalDirectory(candidate: string): string | null {
+// Only the initial workspace path may use symlinked ancestors. Journal entries
+// and later operations must still match the physical path captured at staging.
+function verifySamePhysicalDirectory(candidate: string, allowAncestorLinks = false): string | null {
   const lst = fs.lstatSync(candidate, { bigint: true, throwIfNoEntry: false });
   if (!lst || lst.isSymbolicLink() || !lst.isDirectory()) return null;
   let real: string;
@@ -59,9 +45,10 @@ function verifySamePhysicalDirectory(candidate: string): string | null {
     return null;
   }
   if (real === candidate) return real;
-  if (real.toLowerCase() !== candidate.toLowerCase()) return null;
+  if (!allowAncestorLinks && real.toLowerCase() !== candidate.toLowerCase()) return null;
   const realSt = fs.lstatSync(real, { bigint: true, throwIfNoEntry: false });
   if (!realSt || realSt.isSymbolicLink() || realSt.dev !== lst.dev || realSt.ino !== lst.ino) return null;
+  if (allowAncestorLinks) return real;
   let cur = candidate;
   for (;;) {
     const curSt = fs.lstatSync(cur, { throwIfNoEntry: false });
@@ -206,7 +193,7 @@ export function beginWorkspaceStaging(
       missing.push(path.basename(existing));
       existing = path.dirname(existing);
     }
-    const realExisting = verifySamePhysicalDirectory(existing);
+    const realExisting = verifySamePhysicalDirectory(existing, true);
     if (!realExisting) {
       throw new Error('Invalid workspace directory');
     }

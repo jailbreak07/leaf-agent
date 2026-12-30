@@ -17,6 +17,7 @@ import {
   scanCodingClis,
   scanLocalModels,
   shortIdToCliCatalogId,
+  shouldScanSystemDirs,
   type CanonicalCliCatalogId,
   type CodingCliDiscovery,
   type LocalModelEndpointDiscovery,
@@ -337,11 +338,11 @@ export async function scanGatewayLocalTools(
   const deadline = started + (opts.cliScanDeadlineMs ?? defaultScanBudgetMs(platform));
   const remainingMs = () => Math.max(0, Math.ceil(deadline - performance.now()));
   const rawEnv = opts.env ?? process.env;
-  const includeSystemDirs = opts.includeSystemDirs ?? true;
+  const includeSystemDirs = opts.includeSystemDirs ?? shouldScanSystemDirs(rawEnv, platform);
   const scanEnv =
     includeSystemDirs === false
       ? rawEnv
-      : resolvePlatformScanEnv(rawEnv, undefined, platform);
+      : resolvePlatformScanEnv(rawEnv, undefined, platform, { includeSystemDirs });
 
   // Start async loopback local-model probes immediately in parallel with fast synchronous CLI PATH scan
   const localModelsPromise = scanLocalModels({

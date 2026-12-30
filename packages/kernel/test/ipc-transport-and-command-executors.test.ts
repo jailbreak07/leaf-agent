@@ -982,7 +982,7 @@ describe('Cross-platform command executors & writeScope enforcement', () => {
         platform: 'win32',
         env: { PATH: `${pwshDir};${psDir}`, PATHEXT: '.EXE;.CMD', ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
       });
-      assert.equal(specPwsh.bin, pwshExe);
+      assert.equal(specPwsh.bin, fs.realpathSync(pwshExe));
       assert.deepEqual(specPwsh.args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command']);
       assert.match(specPwsh.args[3]!, /UTF8Encoding.*\nWrite-Output hi$/);
 
@@ -990,7 +990,7 @@ describe('Cross-platform command executors & writeScope enforcement', () => {
         platform: 'win32',
         env: { PATH: psDir, PATHEXT: '.EXE;.CMD', ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
       });
-      assert.equal(specPs.bin, psExe);
+      assert.equal(specPs.bin, fs.realpathSync(psExe));
       assert.deepEqual(specPs.args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command']);
       assert.match(specPs.args[3]!, /UTF8Encoding.*\nGet-Date$/);
 

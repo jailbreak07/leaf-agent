@@ -1,7 +1,7 @@
-// Pure validation, normalization, record mapping, and node selection helpers for NodeRegistry.
+// Validation, normalization, record mapping, and node selection helpers for NodeRegistry.
 
 import path from 'node:path';
-import { findSecretViolation } from '../../../platform/src/index.ts';
+import { canonicalizeExistingRootPrefix, findSecretViolation } from '../../../platform/src/index.ts';
 import type {
   ActiveWorktreeLeaseToken, NodePlacement, NodeRecord, NodeRuntimeCapability, NodeRuntimeHealth,
   NodeStatus, NodeTransportMode, WorktreeLeaseRecord,
@@ -113,7 +113,8 @@ export function normalizeWorktreePath(raw: unknown, opts?: { remote?: boolean })
   // Windows drive (`C:\...`, `C:/...`) and UNC (`\\server\share\...`) paths:
   // always normalize with path.win32 regardless of opts.remote (never host path.resolve on Linux).
   if (WINDOWS_DRIVE_PATH_RE.test(trimmed) || WINDOWS_UNC_PATH_RE.test(trimmed)) {
-    let normalized = path.win32.normalize(trimmed);
+    let normalized = path.win32.normalize(!opts?.remote && process.platform === 'win32'
+      ? canonicalizeExistingRootPrefix(trimmed) : trimmed);
     if (WINDOWS_DRIVE_PATH_RE.test(normalized)) {
       normalized = normalized[0]!.toUpperCase() + normalized.slice(1);
       if (normalized.length > 3 && normalized.endsWith('\\')) {
@@ -140,8 +141,9 @@ export function normalizeWorktreePath(raw: unknown, opts?: { remote?: boolean })
     return cleanRest.length > 0 ? `~/${cleanRest}` : '~';
   }
 
-  // Absolute POSIX paths
+  // Remote names can refer to a different filesystem. Only resolve host paths.
   if (trimmed.startsWith('/')) {
+    if (!opts?.remote && process.platform !== 'win32') return canonicalizeExistingRootPrefix(trimmed);
     const normalized = path.posix.normalize(trimmed);
     if (normalized.length > 1 && normalized.endsWith('/')) {
       return normalized.replace(/\/+$/, '') || '/';
@@ -161,11 +163,7 @@ export function normalizeWorktreePath(raw: unknown, opts?: { remote?: boolean })
     return posixRelative;
   }
 
-  const normalized = path.resolve(trimmed);
-  if (normalized.length > 1 && normalized.endsWith('/')) {
-    return normalized.replace(/\/+$/, '') || '/';
-  }
-  return normalized;
+  return canonicalizeExistingRootPrefix(trimmed);
 }
 
 export function validateOptionalLeaseEpoch(raw: unknown): number | undefined {

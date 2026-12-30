@@ -400,7 +400,9 @@ async function executePlannedDispatch(
         nodeId: placement.node.nodeId,
         actorId,
         turnId,
-        worktreePath: managedWorktree.worktreePath,
+        // A remote executor leases the host worktree captured in its receipt.
+        // The Kernel treats remote paths lexically, so pin the same physical root here.
+        worktreePath: workspaceBinding?.worktree ? workspaceBinding.root : managedWorktree.worktreePath,
         ...(managedWorktree.branch ? { branch: managedWorktree.branch } : {}),
         ttlMs: runtime.worktreeLeaseTtlMs,
         ...(placement.node.transportMode === 'remote-cas' ? { remote: true } : {}),

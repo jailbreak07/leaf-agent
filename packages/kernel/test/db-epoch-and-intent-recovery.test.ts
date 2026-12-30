@@ -443,10 +443,20 @@ describe('db_epoch commit generation concurrency and sidecar FD hygiene', () => 
     const ready = openKernelDb(dbPath, { env });
     ready.close();
 
-    const sidecar = `${dbPath}-epoch-generation`;
-    const countSidecarFds = () => fs.readdirSync('/proc/self/fd').filter((entry) => {
-      try { return fs.readlinkSync(`/proc/self/fd/${entry}`) === sidecar; } catch { return false; }
-    }).length;
+    // Darwin exposes file descriptors in /dev/fd as device nodes, not symlinks.
+    const fdRoot = process.platform === 'darwin' ? '/dev/fd' : '/proc/self/fd';
+    if (!fs.existsSync(fdRoot)) return t.skip('[PLATFORM_ONLY] requires an enumerable file descriptor directory');
+    const countSidecarFds = (file = dbPath) => {
+      const sidecar = fs.statSync(file + '-epoch-generation', { bigint: true });
+      return fs.readdirSync(fdRoot).filter(entry => {
+        try {
+          const st = fs.fstatSync(Number(entry), { bigint: true });
+          return st.dev === sidecar.dev && st.ino === sidecar.ino;
+        } catch { return false; } // The directory descriptor itself may have closed.
+      }).length;
+    };
+    const probe = fs.openSync(dbPath + '-epoch-generation', 'r');
+    try { assert.equal(countSidecarFds(), 1); } finally { fs.closeSync(probe); }
 
     const lock = new DatabaseSync(dbPath, { timeout: 10 });
     try {
@@ -467,13 +477,10 @@ describe('db_epoch commit generation concurrency and sidecar FD hygiene', () => 
     const malformed = new DatabaseSync(badPath);
     malformed.exec('CREATE TABLE kernel_meta (key TEXT PRIMARY KEY)');
     malformed.close();
-    const badSidecar = `${badPath}-epoch-generation`;
     for (let i = 0; i < 5; i += 1) {
       assert.throws(() => openKernelDb(badPath, { env, busyTimeoutMs: 10 }));
     }
-    assert.equal(fs.readdirSync('/proc/self/fd').filter((entry) => {
-      try { return fs.readlinkSync(`/proc/self/fd/${entry}`) === badSidecar; } catch { return false; }
-    }).length, 0);
+    assert.equal(countSidecarFds(badPath), 0);
   });
 });
 
@@ -494,7 +501,8 @@ describe('epoch generation intent rollback and transaction cleanup', () => {
       LEAF_KERNEL_SOCKET: sockPath,
     };
     const highWater = () => Number(fs.readFileSync(`${dbPath}-epoch-generation`, 'utf8').trim());
-    return { dir, dbPath, env, highWater, intent: `${dbPath}-epoch-generation-intent` };
+    const intent = path.join(fs.realpathSync(dir), path.basename(dbPath) + '-epoch-generation-intent');
+    return { dir, dbPath, env, highWater, intent };
   }
 
   function meta(sql: DatabaseSync, key: string) {
@@ -538,7 +546,7 @@ describe('epoch generation intent rollback and transaction cleanup', () => {
             const open = fs.openSync;
             fs.openSync = (target, flags, ...args) => {
               const fd = open(target, flags, ...args);
-              if (target === file + '-epoch-generation-intent' && (flags & fs.constants.O_CREAT)) {
+              if (target === process.argv[2] && (flags & fs.constants.O_CREAT)) {
                 process.kill(process.pid, 'SIGKILL');
               }
               return fd;
@@ -553,7 +561,7 @@ describe('epoch generation intent rollback and transaction cleanup', () => {
             process.kill(process.pid, 'SIGKILL');
           };
           db.inTransaction(() => db.appendSyncAction('actor', 'interrupted', 'event'), { commitGeneration: true });
-        `, cut], { cwd: import.meta.dirname, env, encoding: 'utf8', timeout: 15_000 });
+        `, cut, intent], { cwd: import.meta.dirname, env, encoding: 'utf8', timeout: 15_000 });
         if (cut === 'unlink failed') fs.chmodSync(dir, 0o700);
         assert.equal(child.signal, 'SIGKILL', child.stderr);
         const pending = highWater();

@@ -41,6 +41,46 @@ import type { AtomicTrashFsOps } from '../src/fs-retry.ts';
 import { reapProcessTree } from '../src/process-tree.ts';
 import { isPidAlive, makeErrno, waitForAllDead, waitForFileJson, waitForFileText as waitForFile } from './helpers/process.ts';
 
+it('registers a Darwin foreground group even with an empty PATH', t => {
+  if (process.platform !== 'linux' && process.platform !== 'darwin') {
+    return t.skip('[PLATFORM_ONLY] requires POSIX ps with lstart');
+  }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-darwin-group-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  // Import in the child so the environment captured for ps also has an empty PATH.
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import cp from 'node:child_process';
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    if (process.platform === 'linux') {
+      // Only the Darwin sysctl keys need a stand-in. Use the real ps and process group.
+      const spawn = cp.spawnSync;
+      cp.spawnSync = (bin, args, opts) => {
+        if (bin === '/usr/sbin/sysctl' || bin === '/sbin/sysctl') {
+          return { status: 0, stdout: 'boot-session' };
+        }
+        return spawn(bin, args, opts);
+      };
+      syncBuiltinESMExports();
+    }
+    const { registerForegroundGroup } = await import('${import.meta.resolve('../src/foreground-groups.ts')}');
+    const child = cp.spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], {
+      detached: true, stdio: 'ignore',
+    });
+    try {
+      const dir = process.argv[1];
+      const unregister = registerForegroundGroup(dir, child.pid, { platform: 'darwin' });
+      assert.equal(fs.readdirSync(dir).length, 1);
+      unregister();
+      assert.deepEqual(fs.readdirSync(dir), []);
+    } finally {
+      child.kill();
+    }
+  `, tmp], { encoding: 'utf8', env: { ...process.env, PATH: '' }, timeout: 10_000 });
+  assert.equal(result.status, 0, result.stderr);
+});
+
 it(
   'pthread_exit can leave a Z leader with live CPU alongside a sleeping child',
   { skip: process.platform !== 'linux' && '[PLATFORM_ONLY] requires Linux /proc/<pid>/stat' },

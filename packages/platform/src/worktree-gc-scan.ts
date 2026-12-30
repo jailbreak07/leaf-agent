@@ -19,6 +19,11 @@ export const TERMINAL_WORKTREE_ACTOR_STATUSES: ReadonlySet<string> = new Set([
 
 const KNOWN_WORKTREE_CONTAINERS = new Set(['.leaf-worktrees', '.worktrees', 'leaf-worktrees']);
 const MANAGED_WORKTREE_REF_PREFIX = `refs/heads/${MANAGED_WORKTREE_BRANCH_PREFIX}`;
+const POSIX_SYSTEM_ROOTS = [
+  '/etc', '/private/etc', '/private', '/var', '/private/var', '/tmp', '/private/tmp',
+  '/usr', '/bin', '/sbin', '/lib', '/lib64', '/opt', '/dev', '/proc', '/sys', '/run',
+  '/System', '/Library', '/Applications', '/Users', '/Volumes', '/cores',
+] as const;
 
 export interface ManagedBranchInfo {
   readonly repo: string;
@@ -131,6 +136,14 @@ export function buildForbiddenWorktreeContainerDirs(
   ]) {
     const trimmed = rawDir?.trim();
     if (trimmed) forbidden.add(safeRealpathOrResolve(trimmed));
+  }
+  // Keep lexical and canonical spellings. macOS aliases `/etc` and `/var`
+  // through `/private`, and callers may pass either side of those links.
+  if (process.platform !== 'win32') {
+    for (const systemRoot of POSIX_SYSTEM_ROOTS) {
+      forbidden.add(path.resolve(systemRoot));
+      forbidden.add(safeRealpathOrResolve(systemRoot));
+    }
   }
   return forbidden;
 }

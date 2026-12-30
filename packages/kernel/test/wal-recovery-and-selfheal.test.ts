@@ -437,6 +437,29 @@ describe('Kernel regressions (F-01..F-06 backup/WAL/power-loss recovery & corrup
     }
   });
 
+  it('stages through a parent alias but pins the physical directory for publication and rejects a linked leaf', t => {
+    const dir = makeTmpDir('leaf-stage-alias-');
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const db = openKernelDb(path.join(dir, 'state.db'));
+    t.after(() => db.close());
+    const physical = path.join(dir, 'physical');
+    const work = path.join(physical, 'work');
+    const alias = path.join(dir, 'alias');
+    fs.mkdirSync(work, { recursive: true });
+    fs.symlinkSync(physical, alias, 'junction');
+    const staging = beginWorkspaceStaging(db, 'restore', () => {});
+    assert.throws(() => staging.stagePath(path.join(alias, 'file')), /Invalid workspace directory/);
+    const staged = staging.stagePath(path.join(alias, 'work', 'file'));
+    assert.equal(path.dirname(path.dirname(staged)), fs.realpathSync(work));
+    fs.writeFileSync(staged, 'restored');
+    const publish = db.inTransaction(() => staging.seal());
+    fs.unlinkSync(alias);
+    fs.mkdirSync(path.join(alias, 'work'), { recursive: true });
+    publish?.();
+    assert.equal(fs.readFileSync(path.join(work, 'file'), 'utf8'), 'restored');
+    assert.deepEqual(fs.readdirSync(path.join(alias, 'work')), []);
+  });
+
   it('F-03b: recovers history.reset via SQLITE_FULL escape hatch when disk/page limit blocks 32-table DELETE + FTS tombstones', () => {
     const dir = makeTmpDir('leaf-i5211-f03-sqlite-full-');
     const dbPath = path.join(dir, 'state.db');

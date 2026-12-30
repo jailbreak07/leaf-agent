@@ -760,6 +760,27 @@ describe('delegate $.steps CAS externalization and transparent read-side hydrati
 });
 
 describe('node forward-compatibility: global worktree exclusivity, desktop placement, manifest cap, and ownerConnId fencing', () => {
+  it('fences local worktree aliases even before the last directories exist', t => {
+    const tmp = openTempKernelDb('leaf-node-symlinked-wt-');
+    t.after(tmp.cleanup);
+    const physical = path.join(tmp.dir, 'physical');
+    const alias = path.join(tmp.dir, 'alias');
+    fs.mkdirSync(physical);
+    fs.symlinkSync(physical, alias, 'junction');
+    const registry = new NodeRegistry(tmp.db, { disableReapTimer: true });
+    t.after(() => registry.close());
+    const worktreePath = path.join(alias, 'trees', 'child');
+    const acquired = registry.acquireWorktreeLease({ nodeId: 'local', actorId: 'owner', worktreePath });
+    assert.ok(acquired.ok);
+    fs.mkdirSync(worktreePath, { recursive: true });
+    const real = fs.realpathSync(worktreePath);
+    assert.equal(acquired.lease.worktreePath, real);
+    assert.deepEqual(registry.acquireWorktreeLease({ nodeId: 'local', actorId: 'other', worktreePath: real }), {
+      ok: false, reason: 'worktree_locked', holderLeaseId: acquired.lease.leaseId, holderNodeId: 'local',
+    });
+    assert.equal(normalizeWorktreePath(worktreePath, { remote: true }), worktreePath);
+  });
+
   it('enforces global cross-node worktree_path exclusivity & monotonic epochs while normalizing remote paths without host cwd', () => {
     const tmp = openTempKernelDb('leaf-node-compat-wt-');
     const registry = new NodeRegistry(tmp.db, { disableReapTimer: true, defaultLeaseTtlMs: 60_000 });

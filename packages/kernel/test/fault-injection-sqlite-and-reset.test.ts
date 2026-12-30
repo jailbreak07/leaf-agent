@@ -475,13 +475,14 @@ describe('fault-injection (@leaf/kernel): SQLite WAL/SHM recovery, stale socket 
     // 3. Mid-staging ENOSPC and EACCES after deliverables have already moved
     for (const errno of ['ENOSPC', 'EACCES'] as const) {
       const origRenameSync = fs.renameSync;
+      const canonicalTraceRootPath = fs.realpathSync(w.traceRootPath);
       let stagedBeforeFault = 0;
       let faultHits = 0;
       const stub = mock.method(fs, 'renameSync', (oldPath: fs.PathLike, newPath: fs.PathLike) => {
         const src = String(oldPath);
         const dst = String(newPath);
         if (dst.includes('.delete-reset-')) {
-          if (src === w.traceRootPath) {
+          if (src === canonicalTraceRootPath) {
             faultHits += 1;
             throw makeErrno(errno, `Simulated ${errno} mid-staging`);
           }

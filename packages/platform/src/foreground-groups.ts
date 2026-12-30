@@ -7,7 +7,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isZombieState, readProcessIdentity, resolveWindowsPowerShellPath, type ProcessIdentity } from './process-table-probe.ts';
+import { isZombieState, readProcessIdentity, resolveDarwinProcessTool, resolveWindowsPowerShellPath, type ProcessIdentity } from './process-table-probe.ts';
 import { isProductionResourcePath, isTestRuntime } from './test-guard.ts';
 
 let cachedHostBootId: { platform: NodeJS.Platform; value: string } | null = null;
@@ -41,8 +41,9 @@ function readHostBootIdUncached(platform: NodeJS.Platform): string | undefined {
     }
   }
   if (platform === 'darwin') {
+    const sysctl = resolveDarwinProcessTool('sysctl');
     try {
-      const uuidRes = spawnSync('sysctl', ['-n', 'kern.bootsessionuuid'], {
+      const uuidRes = spawnSync(sysctl, ['-n', 'kern.bootsessionuuid'], {
         encoding: 'utf8',
         timeout: 2_000,
       });
@@ -52,7 +53,7 @@ function readHostBootIdUncached(platform: NodeJS.Platform): string | undefined {
       // Fall back to kern.boottime
     }
     try {
-      const bootRes = spawnSync('sysctl', ['-n', 'kern.boottime'], {
+      const bootRes = spawnSync(sysctl, ['-n', 'kern.boottime'], {
         encoding: 'utf8',
         timeout: 2_000,
       });

@@ -42,6 +42,7 @@ import {
   resolveHomeDir,
   resolveLoopbackBaseUrl,
   resolvePlatformUserDirs,
+  shouldScanSystemDirs,
   type PlatformUserDirs,
   type WindowsExecutableFsOps,
 } from './platform-paths.ts';
@@ -1306,8 +1307,7 @@ function buildCodingCliScanContext(opts: ScanCodingClisOptions) {
     (opts.preserveAmbientProviderKeys ?? true);
   const homeDir = resolveHomeDir({ homeDir: opts.homeDir, env: rawEnv, platform });
   const dirs = resolvePlatformUserDirs(homeDir, rawEnv, platform);
-  const includeSystemDirs =
-    opts.includeSystemDirs ?? (getEnvVar(rawEnv, 'LEAF_SCAN_SKIP_SYSTEM_DIRS', platform)?.trim() !== '1');
+  const includeSystemDirs = opts.includeSystemDirs ?? shouldScanSystemDirs(rawEnv, platform);
   const env = withUserNpmInstallBinsOnPath(rawEnv, opts, homeDir, dirs, platform, includeSystemDirs);
   // Resolve each directory once per name. Searching every suffix of PATH made
   // a missing tool quadratic, especially expensive with Windows directory listings.

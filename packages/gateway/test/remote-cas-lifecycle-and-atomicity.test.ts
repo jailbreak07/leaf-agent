@@ -3248,7 +3248,7 @@ it('genuine cancellation, post-restart actor hold, and still-running turns still
 
 for (const scenario of [
   'I4778 worktree', 'I4778 directory', 'I4778 unlink window', 'I4778 report window', 'I4778 git window',
-  'whitespace window',
+  'git worktree under a symlinked parent', 'whitespace window',
   'parallel patch whitespace',
   'I4778 raced ignored git file', 'I4778 raced ignored git directory',
   'I4779 restore replacement link kill', 'I4779 restore replaced-temp link kill',
@@ -3301,7 +3301,8 @@ for (const scenario of [
     const restartBeforeCommit = scenario === 'I4838 kernel restart before commit';
     const dropRequest = scenario === 'I4779 lost request' || restartKernel || rejectRetry || legacy || crash;
     const dropReply = scenario === 'I4779 lost reply' || crash;
-    const preempt = !dropRequest && !dropReply && !restartBeforeCommit;
+    const aliased = scenario === 'git worktree under a symlinked parent';
+    const preempt = !aliased && !dropRequest && !dropReply && !restartBeforeCommit;
     const { dir, dbPath, tracesDir } = makeTmpEnv('leaf-boundary-');
     const socketPath = path.join(dir, 'kernel.sock');
     const proxyPath = path.join(dir, 'proxy.sock');
@@ -3391,11 +3392,14 @@ for (const scenario of [
     }
     const now = Date.now();
     const realRoot = fs.realpathSync(root);
+    const aliasParent = path.join(dir, 'alias');
+    if (aliased) fs.symlinkSync(path.dirname(root), aliasParent, 'junction');
+    const actorRoot = aliased ? path.join(aliasParent, path.basename(root)) : realRoot;
     db.raw.prepare(`INSERT INTO actors (id, kind, name, status, model, work_dir, updated_at)
       VALUES ('coord', 'root', 'Coord', 'idle', 'codex/gpt-5', ?, ?)`).run(path.join(dir, 'coord'), now);
     db.raw.prepare(`INSERT INTO actors (id, kind, name, parent_id, issue_id, status, model, work_dir, workspace_json, updated_at)
-      VALUES (?, 'worker', 'Worker', 'coord', 'I4778', 'idle', 'codex/gpt-5', ?, ?, ?)`).run(actorId, realRoot,
-        git ? JSON.stringify({ kind: 'worktree', id: 'wt', root: realRoot, repo: fs.realpathSync(repo), branch, writeScope: ['**'] }) : null, now);
+      VALUES (?, 'worker', 'Worker', 'coord', ?, 'idle', 'codex/gpt-5', ?, ?, ?)`).run(actorId, path.basename(reports), actorRoot,
+        git ? JSON.stringify({ kind: 'worktree', id: 'wt', root: actorRoot, repo: fs.realpathSync(repo), branch, writeScope: ['**'] }) : null, now);
     db.raw.prepare(`INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, read_urgency, payload, created_at, deliver_at)
       VALUES (?, 'coord', 'delegate', 'I4778', 'now', ?, ?, ?)`).run(actorId,
         JSON.stringify({ text: 'edit files', requiredCapabilities: ['gpu-metal'] }), now, now);
@@ -3695,6 +3699,10 @@ PATH="${oldPath}" exec git "$@"
       assert.ok(reply?.ok && reply.data?.drained === 1, JSON.stringify(logs));
       assert.equal(status, 'completed');
       assert.ok(logs.some(e => e.event === 'gateway.node_turn_dispatcher.remote_cas_commit_reconciled'), JSON.stringify(logs));
+    } else if (aliased) {
+      assert.equal(status, 'completed', JSON.stringify(logs));
+      assert.equal(requests, 1);
+      assert.equal(logs.some(e => e.reason === 'host_writeback_superseded'), false);
     } else if (!window) {
       assert.equal(status, 'interrupted', JSON.stringify(logs));
       assert.ok(logs.some(e => e.event === 'gateway.node_turn_dispatcher.remote_cas_stale_commit_abandoned' &&
