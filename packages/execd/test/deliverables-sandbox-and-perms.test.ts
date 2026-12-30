@@ -12,6 +12,7 @@ import { createSandboxDriver, prepareStrictSandboxLaunch } from "../src/sandbox/
 import { generateSeatbeltProfile } from "../src/sandbox/seatbelt.ts";
 import { isDeliverablesPath } from "../src/tools/file-tools.ts";
 import { extractMountTargets as extractBinds } from "./helpers/bwrap.ts";
+import { prepareSetgidFixture } from "./helpers/tmp.ts";
 
 // --- Consolidated deliverables shared group perms tests ---
 function hasPosixAclTools(): boolean {
@@ -27,6 +28,7 @@ describe("deliverables/ shared-group permissions & POSIX ACL mask preservation",
 	function makeTmpDir(prefix = "leaf-i3709-"): string {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 		tempDirs.push(dir);
+		prepareSetgidFixture(dir);
 		return dir;
 	}
 

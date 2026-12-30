@@ -15,6 +15,8 @@ import { preparePrivateCopy, privateCopyGroup } from "./permissions.ts";
 import { isContainedRelativePath } from "./scope.ts";
 
 const execFile = promisify(execFileCb);
+// Homebrew's GNU cp may lead PATH on macOS and doesn't support Apple's -c.
+const APFS_CP = "/bin/cp";
 
 export const DEFAULT_ENV_ALLOWLIST = Object.freeze([
 	".env",
@@ -193,7 +195,7 @@ async function runCowProbeOnce(
 			platform === "darwin"
 				? ["-c", "--", resolvedSrc, resolvedDst]
 				: ["--reflink=always", "--", resolvedSrc, resolvedDst];
-		await run("cp", args, { timeout: timeoutMs, signal });
+		await run(platform === "darwin" ? APFS_CP : "cp", args, { timeout: timeoutMs, signal });
 		return {
 			supported: true,
 			kind: platform === "darwin" ? "apfs" : "reflink",
@@ -512,6 +514,8 @@ export interface WorktreeMaterializationReport {
 
 export interface MaterializeWorktreeDependenciesOptions {
 	sourceDir: string;
+	/** Original repository spelling for embedded venv paths only. Never used for filesystem access. */
+	sourceDirAlias?: string;
 	worktreeDir: string;
 	baseOid?: string;
 	signal?: AbortSignal;
@@ -1124,27 +1128,30 @@ async function copyPosixTree(
 	await defaultExec("cp", ["-R", "-P", "--", src, staged], { timeout: 120_000, signal });
 }
 
-function replacePathPrefix(text: string, source: string, target: string): string {
-	const variants = [source, source.replace(/\\/g, "/")].filter((value, index, all) => value && all.indexOf(value) === index);
-	let result = text;
-	for (const variant of variants.sort((a, b) => b.length - a.length)) {
-		result = result.split(variant).join(target);
-		if (variant.includes("/")) result = result.split(variant.replace(/\//g, "\\")).join(target.replace(/\//g, "\\"));
-	}
-	return result;
-}
-
 async function rewriteVirtualEnvPaths(
-	sourceDir: string,
-	sourceVenv: string,
-	worktreeDir: string,
-	targetVenv: string,
+	options: MaterializeWorktreeDependenciesOptions,
+	name: string,
 	stagedVenv: string,
 ): Promise<void> {
-	const replacements: Array<[string, string]> = [
-		[sourceVenv, targetVenv],
-		[sourceDir, worktreeDir],
-	];
+	// Python can embed the path passed to "venv" even when Git reports a
+	// canonical checkout. Match both in one pass so replacements aren't rewritten.
+	const { sourceDir, worktreeDir } = options;
+	const roots = new Set([sourceDir]);
+	if (options.sourceDirAlias) roots.add(options.sourceDirAlias);
+	if ((options.platform ?? process.platform) === "darwin") {
+		roots.add(sourceDir.replace(/^\/private(?=\/(?:tmp|var)\/)/, ""));
+	}
+	const replacements = new Map<string, string>();
+	for (const root of roots) {
+		for (const [source, target] of [[path.join(root, name), path.join(worktreeDir, name)], [root, worktreeDir]]) {
+			replacements.set(source, target);
+			replacements.set(source.replace(/\\/g, "/"), target);
+			replacements.set(source.replace(/\//g, "\\"), target.replace(/\//g, "\\"));
+		}
+	}
+	const variants = [...replacements.keys()].sort((a, b) => b.length - a.length)
+		.map(value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+	const pattern = new RegExp(String.raw`(^|file://|[!'"\s=:(;])(${variants.join("|")})(?=$|[/\\'"\s:;])`, "g");
 	const rewriteFile = async (filePath: string, onlyFirstLine: boolean): Promise<void> => {
 		const stat = await statEntry(filePath);
 		if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.size > 1 * 1024 * 1024) return;
@@ -1154,10 +1161,7 @@ async function rewriteVirtualEnvPaths(
 		const firstLineEnd = original.search(/\r?\n/);
 		const firstLine = firstLineEnd < 0 ? original : original.slice(0, firstLineEnd);
 		if (onlyFirstLine && !firstLine.startsWith("#!")) return;
-		let updated = original;
-		for (const [source, target] of replacements) {
-			updated = replacePathPrefix(updated, source, target);
-		}
+		const updated = original.replace(pattern, (_, prefix: string, root: string) => prefix + replacements.get(root)!);
 		if (updated !== original) await fsp.writeFile(filePath, updated, "utf8");
 	};
 
@@ -1316,7 +1320,8 @@ async function copyDirectory(
 		if (kind !== "none") {
 			const flags = kind === "apfs" ? ["-c", "-R", "-p"] : ["-a", "--reflink=always"];
 			try {
-				await (options.execFileFn ?? defaultExec)("cp", [...flags, "--", src, staged], { timeout: 60_000, signal });
+				const cp = kind === "apfs" ? APFS_CP : "cp";
+				await (options.execFileFn ?? defaultExec)(cp, [...flags, "--", src, staged], { timeout: 60_000, signal });
 				strategy = kind === "apfs" ? "cow_apfs" : "cow_reflink";
 			} catch {
 				// A successful probe doesn't guarantee every file supports reflinks.
@@ -1376,7 +1381,8 @@ async function copyDirectory(
 			// All symlinks were stripped and directories made user-writable above; repair
 			// any read-only regular files in one native pass instead of per-file JS lstat().
 			try {
-				await defaultExec("chmod", ["-R", "u+rw", "--", staged], { timeout: 60_000, signal });
+				// BSD chmod treats every argument after the mode as a filename.
+				await defaultExec("chmod", ["-R", "--", "u+rw", staged], { timeout: 60_000, signal });
 			} catch (err) {
 				signal?.throwIfAborted();
 				if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
@@ -1391,13 +1397,7 @@ async function copyDirectory(
 		}
 		if (await statEntry(dst)) return "already_exists";
 		if (path.basename(name) === ".venv" || path.basename(name) === "venv") {
-			await rewriteVirtualEnvPaths(
-				sourceDir,
-				path.join(sourceDir, name),
-				worktreeDir,
-				path.join(worktreeDir, name),
-				staged,
-			);
+			await rewriteVirtualEnvPaths(options, name, staged);
 		}
 		signal?.throwIfAborted();
 		await fsp.rename(staged, dst);
@@ -1421,6 +1421,7 @@ export async function materializeWorktreeDependencies(
 	signal?.throwIfAborted();
 	const sourceDir = await fsp.realpath(options.sourceDir);
 	const worktreeDir = await fsp.realpath(options.worktreeDir);
+	const sourceDirAlias = options.sourceDirAlias ?? path.resolve(options.sourceDir);
 	const envAllowlist = [
 		...(options.envAllowlist ?? DEFAULT_ENV_ALLOWLIST),
 		...(await discoverEnvFiles(sourceDir, signal)),
@@ -1526,7 +1527,7 @@ export async function materializeWorktreeDependencies(
 			continue;
 		}
 		const strategy = await copyDirectory(
-			{ ...options, sourceDir, worktreeDir },
+			{ ...options, sourceDir, worktreeDir, sourceDirAlias },
 			name,
 			report.cowKind,
 			published,

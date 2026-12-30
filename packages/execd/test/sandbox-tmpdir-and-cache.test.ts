@@ -18,12 +18,13 @@ import { createBashAdmissionController, filterRuntimeEnv } from "../src/tools/ba
 import { cancelDaemonDelegateOrActor, type DaemonToolHandlerDeps, handleDaemonExecuteTool, killDaemonActor } from "../src/tools/daemon-tool-handler.ts";
 import { WorkDirRefTracker } from "../src/worktree/validation.ts";
 import { DEFAULT_RO_ROOT_MAX_PATH_BYTES, isShadowedByLinuxBwrap, probeWritableTempParent, resolveRoRootTmpBase } from "./helpers/ro-root-tmpdir.ts";
+import { makeTempDir } from "./helpers/tmp.ts";
 
 // --- Consolidated bwrap cache and terminal eviction tests ---
 describe("bwrap ephemeral tool caches & execd terminal delegate-home eviction", () => {
 	const tmpDirs: string[] = [];
 	const mkTmp = (prefix: string): string => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+		const dir = makeTempDir(prefix);
 		tmpDirs.push(dir);
 		return dir;
 	};
@@ -440,6 +441,8 @@ describe("bwrap ephemeral tool caches & execd terminal delegate-home eviction", 
 
 // --- Consolidated ro root tmpdir fallback tests ---
 describe("ro-root-tmpdir probe and EROFS fallback", () => {
+	const varTmp = fs.existsSync("/var/tmp") ? fs.realpathSync("/var/tmp") : "/var/tmp";
+
 	it("detects /tmp and /dev subtrees shadowed by Linux bwrap", () => {
 		assert.equal(isShadowedByLinuxBwrap("/tmp"), true);
 		assert.equal(isShadowedByLinuxBwrap("/tmp/nested"), true);
@@ -458,11 +461,11 @@ describe("ro-root-tmpdir probe and EROFS fallback", () => {
 			tmpdir: "/tmp",
 			probeDir: (dir) => {
 				probed.push(dir);
-				return dir === "/var/tmp";
+				return dir === varTmp;
 			},
 		});
-		assert.equal(result, "/var/tmp");
-		assert.deepEqual(probed, ["/var/tmp"]);
+		assert.equal(result, varTmp);
+		assert.deepEqual(probed, [varTmp]);
 	});
 
 	it("falls back past EROFS /var/tmp, skips /tmp and /dev, and selects LEAF_TEST_RO_BASE or writable cwd", () => {
@@ -478,7 +481,7 @@ describe("ro-root-tmpdir probe and EROFS fallback", () => {
 			},
 		});
 		assert.equal(fromEnv, "/opt/writable-base");
-		assert.deepEqual(probedEnv, ["/var/tmp", "/opt/writable-base"]);
+		assert.deepEqual(probedEnv, [varTmp, "/opt/writable-base"]);
 
 		const probedCwd: string[] = [];
 		const fromCwd = resolveRoRootTmpBase({
@@ -492,7 +495,7 @@ describe("ro-root-tmpdir probe and EROFS fallback", () => {
 			},
 		});
 		assert.equal(fromCwd, "/opt/example-workspace/worktree");
-		assert.deepEqual(probedCwd, ["/var/tmp", "/opt/example-workspace/worktree"]);
+		assert.deepEqual(probedCwd, [varTmp, "/opt/example-workspace/worktree"]);
 	});
 
 	it("enforces maxPathLength and returns null when no non-/tmp non-/dev parent is writable", () => {
@@ -502,7 +505,7 @@ describe("ro-root-tmpdir probe and EROFS fallback", () => {
 			cwd: "/opt/example-workspace/very/long/worktree/path/that/would/overflow/af-unix-socket-length",
 			tmpdir: "/tmp",
 			maxPathLength: 40,
-			probeDir: (dir) => dir !== "/var/tmp",
+			probeDir: (dir) => dir !== varTmp,
 		});
 		assert.equal(tooLong, null);
 
@@ -571,9 +574,7 @@ describe("ro-root-tmpdir probe and EROFS fallback", () => {
 	it("NB2: resolves symlinks via fs.realpathSync, checks realpath UTF-8 byte length, and returns resolved path", () => {
 		const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "leaf-nb2-sym-"));
 		try {
-			const shortTarget = path.join(sandbox, "t");
 			const longTarget = path.join(sandbox, "very-long-real-directory-name-exceeding-unix-socket-budget-1234567890");
-			fs.mkdirSync(shortTarget, { recursive: true });
 			fs.mkdirSync(longTarget, { recursive: true });
 
 			// Symlink under sandbox pointing to longTarget -> realpathSync expands to > 64 bytes -> rejected
@@ -581,11 +582,12 @@ describe("ro-root-tmpdir probe and EROFS fallback", () => {
 			fs.symlinkSync(longTarget, shortLinkToLong);
 			// Even if we bypass /tmp shadowing check by using a custom dir or checking length directly,
 			// test a real symlink outside /tmp if available or test via realpath expansion with a non-/tmp parent or explicit check.
-			const realShortTarget = fs.realpathSync(shortTarget);
-			const realLongTarget = fs.realpathSync(longTarget);
+			const realLongTarget = fs.realpathSync(shortLinkToLong);
 			assert.ok(Buffer.byteLength(realLongTarget, "utf8") > 64);
-			// Symlink pointing into /tmp must be detected as shadowed via realpathSync
-			assert.equal(isShadowedByLinuxBwrap(shortLinkToLong), true);
+			// The host TMPDIR itself need not be under /tmp.
+			const tmpLink = path.join(sandbox, "tmp");
+			fs.symlinkSync("/tmp", tmpLink);
+			assert.equal(isShadowedByLinuxBwrap(tmpLink), true);
 
 			// Create a symlink inside a non-/tmp writable dir if available (e.g. /var/tmp or cwd) to test end-to-end return of resolved realpath
 			const nonTmpBase = resolveRoRootTmpBase({ maxPathLength: 200 });
@@ -601,7 +603,7 @@ describe("ro-root-tmpdir probe and EROFS fallback", () => {
 					const linkToTmp = path.join(holder, "t");
 					fs.symlinkSync(realDir, linkToReal);
 					fs.symlinkSync(longRealDir, linkToLong);
-					fs.symlinkSync(realShortTarget, linkToTmp);
+					fs.symlinkSync("/tmp", linkToTmp);
 
 					// 1. Symlink to /tmp target is rejected as shadowed
 					assert.equal(

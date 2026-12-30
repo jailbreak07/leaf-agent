@@ -924,7 +924,7 @@ describe("Linux bwrap bindAllowedProxySock enforces directory-prefix & glob deny
 			assert.equal(implicitMaskSpec.env.LEAF_CTX_PROXY_SOCK, undefined);
 			assert.equal(implicitMaskSpec.env.LEAF_BG_PROXY_SOCK, undefined);
 
-			// Case E: Non-denied legitimate proxy socket IS still bound and preserved
+			// Case E: Both spellings of an allowed socket use its real bind path.
 			const okSpec = buildBwrapArgs({
 				bwrapBin: "/usr/bin/bwrap",
 				command: "/bin/true",
@@ -934,12 +934,14 @@ describe("Linux bwrap bindAllowedProxySock enforces directory-prefix & glob deny
 				env: {
 					PATH: "/usr/bin:/bin",
 					LEAF_CTX_PROXY_SOCK: allowedSock,
+					LEAF_BG_PROXY_SOCK: aliasToAllowedSock,
 				},
 				hostEnv: { PATH: "/usr/bin:/bin" },
 				hostHomeDir: fakeHome,
 			});
 			assert.equal(hasRwBindFor(okSpec.args, fs.realpathSync(allowedSock)), true, "non-denied proxy socket must still be bound");
-			assert.equal(okSpec.env.LEAF_CTX_PROXY_SOCK, allowedSock);
+			assert.equal(okSpec.env.LEAF_CTX_PROXY_SOCK, fs.realpathSync(allowedSock));
+			assert.equal(okSpec.env.LEAF_BG_PROXY_SOCK, fs.realpathSync(allowedSock));
 		} finally {
 			for (const s of servers) {
 				await new Promise<void>((r) => s.close(() => r()));
