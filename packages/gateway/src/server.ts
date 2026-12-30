@@ -15,15 +15,26 @@ import {
   type GatewayNodeTurnDispatcherOptions,
   type GatewayNodeWssBridge,
   type NodeTokenInput,
+  type NodeTurnDispatcherStore,
   type NodeTurnResultRecord,
 } from '../../node/src/index.ts';
+import {
+  findRecoverableKernelRestartRemoteAttemptInDb,
+  tryLockHostWriteback,
+} from '../../kernel/src/index.ts';
 import {
   formatGatewayConnectUrl,
   EventLoopDelayTracker,
   KeyedLatencyTracker,
   recordRecentGatewayError,
 } from '../../platform/src/index.ts';
-import { databaseReportWorkspace, isTerminalActorInDb, prewarmWorkspaceExportWorker } from '../../store/src/index.ts';
+import {
+  createTurnDispatchBudgetCommands,
+  createTurnDispatchReads,
+  databaseReportWorkspace,
+  isTerminalActorInDb,
+  prewarmWorkspaceExportWorker,
+} from '../../store/src/index.ts';
 import { ImStateStore, resolveImStateDbPath } from './adapters/im-state-store.ts';
 import { ImAdapterRegistry, type ImAdapterContext } from './adapters/interface.ts';
 import { GatewayAuth } from './auth.ts';
@@ -339,15 +350,41 @@ export class GatewayServer {
           ? resolveNodeTurnResultsDbPath(this.config.stateDbPath)
           : ':memory:';
     this.nodeCas = new NodeCasPolicy(this.config.tracesDir, this.env);
+    const dispatcherStoreDb = (this.store as { db?: Parameters<typeof createTurnDispatchReads>[0] }).db;
+    const dispatcherStore: NodeTurnDispatcherStore = {
+      tracesDir: this.store.tracesDir,
+      ...(dispatcherStoreDb
+        ? {
+            reads: createTurnDispatchReads(dispatcherStoreDb),
+            budgetCommands: createTurnDispatchBudgetCommands(dispatcherStoreDb),
+            findRecoverableKernelRestartAttempt: (query, now) =>
+              findRecoverableKernelRestartRemoteAttemptInDb(dispatcherStoreDb, query, now),
+            tryLockHostWriteback: (input) =>
+              tryLockHostWriteback(
+                dispatcherStoreDb,
+                input.actorId,
+                input.workspaceRoot,
+                input.issueId,
+                input.mode,
+                input.deliverablesDir,
+              ),
+          }
+        : {}),
+      ...(typeof this.store.getDataVersion === 'function' ? { getDataVersion: () => this.store.getDataVersion() } : {}),
+      ...(typeof this.store.getLatestSyncSeq === 'function' ? { getLatestSyncSeq: () => this.store.getLatestSyncSeq() } : {}),
+      ...(typeof this.store.getSettings === 'function' ? { getSettings: () => this.store.getSettings() } : {}),
+      ...(typeof this.store.getSync === 'function' ? { getSync: (since, limit) => this.store.getSync(since, limit) } : {}),
+    };
     const turns = openGatewayTurnRuntime({
       config: this.config,
       resultDbPath: nodeTurnResultsDbPath,
       imStateDbPath,
       channelVault: this.channelVault,
       env: this.env,
+      resultStoreStore: this.store,
       dispatcher: {
         nodeBridge: this.nodeBridge,
-        store: this.store,
+        store: dispatcherStore,
         kernelSocketPath: this.config.socketPath,
         commitBoundary: this.bridge.commitBoundary?.bind(this.bridge),
         ...(typeof this.bridge.subscribeLive !== 'function'

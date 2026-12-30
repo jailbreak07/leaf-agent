@@ -1,7 +1,7 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import {
-  tryLockHostWriteback, canonicalHostRoot, type BoundaryRequest, type BoundarySpendAccountingItem,
+  canonicalHostRoot, type BoundaryRequest, type BoundarySpendAccountingItem,
 } from '../../../kernel/src/index.ts';
 import { readTurnUsage } from '../protocol.ts';
 import { isValidGitCommitSha } from '../git-sync.ts';
@@ -11,7 +11,6 @@ import {
 } from '../remote-cas-workspace.ts';
 import { parseActorWorkspaceBindingJson, redactSecrets } from '../../../platform/src/index.ts';
 import { isLocalModelId } from '@leaf/platform/provider-descriptors';
-import { resolveHostDeliverablesDir as resolveRemoteDeliverablesDir } from '../../../store/src/index.ts';
 import {
   isValidSha256Hex, parseRoutingMetaFromInboxPayload, queryAdoptedActorInboxSeqsFromDb,
   type DispatchedActorRecord, type NodeTurnResultRecord, type PendingHostUndo,
@@ -108,7 +107,7 @@ function isTurnNotOwnedError(err: unknown): boolean {
 
 export function createTurnReceipt(runtime: TurnRuntime) {
   function restorePendingDrains(): void {
-    if (runtime.store?.db && (runtime.commitBoundary || runtime.customDrainInbox || runtime.rpcFn)) {
+    if (runtime.dispatchReads && (runtime.commitBoundary || runtime.customDrainInbox || runtime.rpcFn)) {
       for (const receipt of runtime.turnResultStore?.pendingDrains?.() ?? []) {
         const saved = normalizeTurnResultRecord(receipt);
         if (saved.transportMode !== 'remote-cas' || saved.outcome === 'cancelled') continue;
@@ -121,7 +120,7 @@ export function createTurnReceipt(runtime: TurnRuntime) {
           continue;
         }
         const { actorId, turnId, kernelTurnLeaseEpoch } = saved;
-        const claimed = queryAdoptedActorInboxSeqsFromDb(runtime.store.db, runtime.stmtCache, actorId, turnId, kernelTurnLeaseEpoch);
+        const claimed = queryAdoptedActorInboxSeqsFromDb(runtime.dispatchReads, runtime.stmtCache, actorId, turnId, kernelTurnLeaseEpoch);
         const record = claimed ? normalizeTurnResultRecord({ ...saved, inboxSeqs: claimed }) : saved;
         const result = runtime.results.readPersistedTurnResult(turnId);
         if (!result || (claimed && result.kernelTurnLeaseEpoch === kernelTurnLeaseEpoch &&
@@ -235,7 +234,7 @@ export function createTurnReceipt(runtime: TurnRuntime) {
   ): Promise<void> | null {
     if (
       !runtime.commitBoundary ||
-      !runtime.store?.db ||
+      !runtime.dispatchReads ||
       !receipt.outputSha256 ||
       !isValidSha256Hex(receipt.outputSha256) ||
       !runtime.workspaceStore?.cas
@@ -296,7 +295,7 @@ export function createTurnReceipt(runtime: TurnRuntime) {
         throw err;
       }
     }
-    if (runtime.store?.db) {
+    if (runtime.dispatchReads) {
       if (kernelLease) {
         const attempt = runtime.leases.queryTurnAttemptStatus(actorId, turnId);
         if (attempt.state === 'found' && attempt.status !== 'running') {
@@ -653,8 +652,8 @@ export function createTurnReceipt(runtime: TurnRuntime) {
   // the same plain directory or issue without a worktree lease. A remote
   // executor tracked by this dispatcher can only publish through this lock.
   function assertNoOtherHostWriter(actorId: string, receipt: NodeTurnResultRecord): void {
-    const db = runtime.store?.db;
-    if (!db || !runtime.dispatchReads) return;
+    const reads = runtime.dispatchReads;
+    if (!reads) return;
     const roots = [receipt.workspaceBinding?.root, receipt.deliverablesBinding?.hostDir]
       .filter((dir): dir is string => !!dir).map(canonicalHostRoot);
     const issueId = receipt.deliverablesBinding?.issueId;
@@ -663,7 +662,7 @@ export function createTurnReceipt(runtime: TurnRuntime) {
       return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
     };
     const overlaps = (dir: string) => roots.some(root => contains(root, dir) || contains(dir, root));
-    const peers = runtime.dispatchReads.turnAttempts.listRunningPeerScopes(actorId);
+    const peers = reads.turnAttempts.listRunningPeerScopes(actorId);
     for (const peer of peers) {
       const other = runtime.dispatchedByActor.get(String(peer.actor_id));
       const pending = runtime.pendingDrains.get(String(peer.turn_id));
@@ -675,7 +674,7 @@ export function createTurnReceipt(runtime: TurnRuntime) {
       // Pre-upgrade local grants cannot prove disjointness. Include both
       // the canonical grant-time path (never resolve it again) and the
       // current binding. Root/project workdirs also cover reports.
-      const reports = peer.issue_id && resolveRemoteDeliverablesDir(db, String(peer.actor_id), runtime.env, 'grant');
+      const reports = peer.issue_id && reads.context.resolveHostDeliverablesDir(String(peer.actor_id), runtime.env, 'grant');
       if (!scope || [scope, ...(scope.additional ?? [])].some(grant =>
           (grant.workDir && overlaps(grant.workDir)) ||
           (grant.deliverablesDir && overlaps(grant.deliverablesDir)) ||
@@ -740,7 +739,7 @@ export function createTurnReceipt(runtime: TurnRuntime) {
         ? (s: number[]) => runtime.rpcFn!({ op: 'inbox.drain', seqs: s, ownerActorId: actorId })
         : null;
     if (!drainFn && !runtime.commitBoundary) return;
-    if (runtime.store?.db && !runtime.pendingDrains.has(rec.turnId)) {
+    if (runtime.dispatchReads && !runtime.pendingDrains.has(rec.turnId)) {
       const receipt = runtime.turnResultsById.get(rec.turnId);
       if (receipt?.outcome === 'ok') {
         runtime.pendingDrains.set(rec.turnId, receipt);
@@ -755,9 +754,14 @@ export function createTurnReceipt(runtime: TurnRuntime) {
       let boundaryCommitted = false;
       const receipt = runtime.pendingDrains.get(rec.turnId) ?? runtime.turnResultsById.get(rec.turnId);
       const lockHost = () => {
-        if (!runtime.store?.db || !(receipt?.workspaceBinding || receipt?.deliverablesBinding)) return () => {};
-        const unlock = tryLockHostWriteback(runtime.store.db, actorId,
-          receipt.workspaceBinding?.root ?? null, receipt.deliverablesBinding?.issueId ?? null, 'publish', receipt.deliverablesBinding?.hostDir);
+        if (!runtime.tryLockHostWriteback || !(receipt?.workspaceBinding || receipt?.deliverablesBinding)) return () => {};
+        const unlock = runtime.tryLockHostWriteback({
+          actorId,
+          workspaceRoot: receipt.workspaceBinding?.root ?? null,
+          issueId: receipt.deliverablesBinding?.issueId ?? null,
+          mode: 'publish',
+          deliverablesDir: receipt.deliverablesBinding?.hostDir,
+        });
         if (!unlock) throw new Error('remote_cas_writeback_busy');
         try {
           assertNoOtherHostWriter(actorId, receipt);
@@ -867,7 +871,7 @@ export function createTurnReceipt(runtime: TurnRuntime) {
 
         // Failed diagnostics may omit identity fields. Only recover a completed
         // answer and independent reports from an explicitly bound overflow result.
-        const useBoundary = Boolean(receipt && runtime.commitBoundary && runtime.store?.db);
+        const useBoundary = Boolean(receipt && runtime.commitBoundary && runtime.dispatchReads);
         const output = !compensating && useBoundary && receipt
           ? await readRemoteCasOutputAsync(receipt, rec.turnId, actorId, receipt.outcome === 'error')
           : null;
@@ -878,8 +882,8 @@ export function createTurnReceipt(runtime: TurnRuntime) {
         let deliverablesPlan: StagedApplyPlan<string[]> | null = null;
         const checkDeliverablesBinding = (purpose: 'remote' | 'publish') => {
           const binding = receipt?.deliverablesBinding;
-          if (!runtime.store?.db || !binding) return;
-          const expected = resolveRemoteDeliverablesDir(runtime.store.db, actorId, runtime.env, purpose);
+          if (!runtime.dispatchReads || !binding) return;
+          const expected = runtime.dispatchReads.context.resolveHostDeliverablesDir(actorId, runtime.env, purpose);
           if (!expected || expected.hostDir !== binding.hostDir || expected.issueId !== binding.issueId) {
             throw new Error('remote_cas_deliverables_rebound');
           }
@@ -990,7 +994,7 @@ export function createTurnReceipt(runtime: TurnRuntime) {
             await drainFn!(seqs);
             boundaryCommitted = true;
           } catch (drainErr) {
-            if (runtime.store?.db && seqs.every(seq => !runtime.polling.isInboxSeqStillUndrained(seq))) {
+            if (runtime.dispatchReads && seqs.every(seq => !runtime.polling.isInboxSeqStillUndrained(seq))) {
               boundaryCommitted = true;
             } else {
               if (drainErr instanceof Error && 'kernelRejected' in drainErr && drainErr.kernelRejected) {
@@ -1002,13 +1006,13 @@ export function createTurnReceipt(runtime: TurnRuntime) {
           await runtime.leases.releaseKernelTurnLease(actorId, rec.turnId, 'released');
         }
         if (receipt) await cleanupCommittedBackups(receipt, undo);
-        if (receipt?.outcome !== 'error' && runtime.store?.db && seqs.some((s) => runtime.polling.isInboxSeqStillUndrained(s))) {
+        if (receipt?.outcome !== 'error' && runtime.dispatchReads && seqs.some((s) => runtime.polling.isInboxSeqStillUndrained(s))) {
           runtime.polling.recordActorBackoff(actorId, runtime.now(), rec.oldestInboxSeq, allowWake && !runtime.stopping);
           return;
         }
         finishDrain(rec.turnId);
         runtime.actorBackoff.delete(actorId);
-        if (!runtime.store?.db && rec.oldestInboxSeq !== null) {
+        if (!runtime.dispatchReads && rec.oldestInboxSeq !== null) {
           setBoundedLru(runtime.lastOkSeqByActor, actorId, rec.oldestInboxSeq, runtime.maxTrackedActors);
         }
         shouldWake = allowWake && !runtime.stopping;

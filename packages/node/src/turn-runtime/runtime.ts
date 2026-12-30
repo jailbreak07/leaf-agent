@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import {
-  DEFAULT_WORKTREE_LEASE_TTL_MS, MIN_WORKTREE_LEASE_TTL_MS, type BoundaryRequest, type LiveEvent,
+  DEFAULT_WORKTREE_LEASE_TTL_MS, MIN_WORKTREE_LEASE_TTL_MS, findRecoverableKernelRestartRemoteAttemptInDb,
+  tryLockHostWriteback, type BoundaryRequest, type LiveEvent,
 } from '../../../kernel/src/index.ts';
 import { LazyKernelUdsRpcClient, type KernelRpcFn, createDispatchLeaseView } from '../kernel-bridge.ts';
 import type { WorkspaceStore } from '../remote-cas-workspace.ts';
@@ -9,8 +10,8 @@ import {
   type LeafRuntimePolicy, type NodeDispatchPolicy, type ResolvedNodeDispatchPolicy,
 } from '../../../platform/src/index.ts';
 import {
-  DEFAULT_SOON_WAKEUP_MS, createTurnDispatchReads, type TurnDispatchReadRepository, type DbVersionSnapshot,
-  type WorkspaceBudgetBlockDetail,
+  DEFAULT_SOON_WAKEUP_MS, resolveTurnDispatchStore, type DbVersionSnapshot,
+  type TurnDispatchBudgetCommands, type TurnDispatchReadRepository, type WorkspaceBudgetBlockDetail,
 } from '../../../store/src/index.ts';
 import {
   DEFAULT_ACTOR_BACKOFF_BASE_MS, DEFAULT_ACTOR_BACKOFF_MAX_MS, DEFAULT_CROSSING_HB_ACK_MARGIN_MS,
@@ -19,7 +20,8 @@ import {
   DEFAULT_NODE_PERSISTENT_TURN_MAX_DURATION_MS, DEFAULT_NODE_NACK_COOLDOWN_MS,
   DEFAULT_REMOTE_NODE_TURN_TIMEOUT_MS, MAX_REMOTE_NODE_TURN_TIMEOUT_MS, normalizeNodeDispatchPolicyInput,
   type DispatchedActorRecord, type NodeRuntimeCooldown, type NodeTurnDispatchBridge,
-  type NodeTurnDispatcherStore, type NodeTurnResultRecord, type NodeTurnResultStore, type PendingHostUndo,
+  type NodeTurnDispatcherStore, type NodeTurnDispatcherStoreInput, type NodeTurnKernelStoreHooks,
+  type NodeTurnResultRecord, type NodeTurnResultStore, type PendingHostUndo,
   type RemoteWorkerSessionState, type RunnableActorCandidate, type RunnableActorCursor,
   type RunnableQueryStmtCache, type SchedulerStateSnapshot,
 } from '../node-turn-routing.ts';
@@ -56,7 +58,9 @@ export interface PendingTurnRelease {
 export interface GatewayNodeTurnDispatcherOptions {
   readonly workspaceStore?: WorkspaceStore;
   readonly putInputManifest?: (data: Buffer) => string | Promise<string>;
-  readonly nodeBridge: NodeTurnDispatchBridge; readonly store?: NodeTurnDispatcherStore;
+  readonly nodeBridge: NodeTurnDispatchBridge; readonly store?: NodeTurnDispatcherStoreInput;
+  readonly findRecoverableKernelRestartAttempt?: NodeTurnKernelStoreHooks['findRecoverableKernelRestartAttempt'];
+  readonly tryLockHostWriteback?: NodeTurnKernelStoreHooks['tryLockHostWriteback'];
   readonly kernelSocketPath?: string; readonly kernelRequest?: KernelRpcFn;
   readonly commitBoundary?: (boundary: BoundaryRequest) => Promise<unknown>;
   readonly drainInbox?: (seqs: number[], ownerActorId: string) => Promise<unknown>;
@@ -158,6 +162,9 @@ export class TurnRuntime {
   readonly revokedNodes = new Set<string>();
   offlineCheck: ReturnType<typeof setTimeout> | null = null;
   readonly dispatchReads?: TurnDispatchReadRepository;
+  readonly budgetCommands?: TurnDispatchBudgetCommands;
+  readonly findRecoverableKernelRestartAttempt?: NodeTurnKernelStoreHooks['findRecoverableKernelRestartAttempt'];
+  readonly tryLockHostWriteback?: NodeTurnKernelStoreHooks['tryLockHostWriteback'];
   readonly dispatchedByActor = new Map<string, DispatchedActorRecord>();
   // Generic remote-cas runtimes advertise agentType="default". Keep the
   // resolved CLI separately so cliMaxConcurrent still accounts for them after
@@ -265,9 +272,20 @@ export class TurnRuntime {
     this.putInputManifest = opts.putInputManifest;
     this.nodeBridge = opts.nodeBridge;
     this.leaseView = createDispatchLeaseView(opts.nodeBridge);
-    this.store = opts.store;
-    this.dispatchReads = opts.store?.db ? createTurnDispatchReads(opts.store.db) : undefined;
-    this.stmtCache.tracesDir = opts.store?.tracesDir;
+    const resolvedStore = resolveTurnDispatchStore<NodeTurnKernelStoreHooks>(opts.store, (db) => ({
+      findRecoverableKernelRestartAttempt: (query, now) =>
+        findRecoverableKernelRestartRemoteAttemptInDb(db, query, now),
+      tryLockHostWriteback: (input) =>
+        tryLockHostWriteback(db, input.actorId, input.workspaceRoot, input.issueId, input.mode, input.deliverablesDir),
+    }));
+    this.store = resolvedStore;
+    this.dispatchReads = resolvedStore?.reads;
+    this.budgetCommands = resolvedStore?.budgetCommands;
+    this.findRecoverableKernelRestartAttempt =
+      opts.findRecoverableKernelRestartAttempt ?? resolvedStore?.findRecoverableKernelRestartAttempt;
+    this.tryLockHostWriteback =
+      opts.tryLockHostWriteback ?? resolvedStore?.tryLockHostWriteback;
+    this.stmtCache.tracesDir = resolvedStore?.tracesDir;
     this.customGetSchedulerState = opts.getSchedulerState; this.customListRunnable = opts.listRunnable;
     this.env = opts.env ?? process.env; this.getNodeDispatchPolicy = opts.getNodeDispatchPolicy;
     this.getPolicyDocument = opts.getPolicyDocument;

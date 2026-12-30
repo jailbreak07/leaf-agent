@@ -1,7 +1,6 @@
 import type { LeafRuntimePolicy } from '../../../platform/src/index.ts';
 import {
-  budgetLimits, getWorkspaceBudgetInFlightCents, readDbVersionSnapshot, releaseWorkspaceBudgetReservation,
-  workspaceBudgetBlockDetail, workspaceTurnReservationId, type WorkspaceBudgetBlockDetail,
+  budgetLimits, workspaceTurnReservationId, type WorkspaceBudgetBlockDetail,
 } from '../../../store/src/index.ts';
 import type { TurnRuntime } from './runtime.ts';
 import { setBoundedLru } from './bounded.ts';
@@ -24,8 +23,8 @@ export function createTurnBudget(runtime: TurnRuntime) {
           runtime.log({ event: 'gateway.node_turn_dispatcher.budget_release_error', ts: runtime.now(),
             actorId, turnId, error: err instanceof Error ? err.message : String(err) });
         }));
-    } else if (runtime.store?.db) {
-      releaseWorkspaceBudgetReservation(runtime.store.db, workspaceTurnReservationId(actorId, turnId));
+    } else if (runtime.budgetCommands) {
+      runtime.budgetCommands.release(workspaceTurnReservationId(actorId, turnId));
     }
     invalidateBudgetExhaustedState();
   }
@@ -44,15 +43,15 @@ export function createTurnBudget(runtime: TurnRuntime) {
     settings: Record<string, unknown>,
     now: number,
   ): WorkspaceBudgetBlockDetail | null {
-    const db = runtime.store?.db;
-    if (!db) return null;
+    const reads = runtime.dispatchReads;
+    if (!reads) return null;
     const limits = budgetLimits(settings);
     if (!limits.dailyBudgetCents && !limits.monthlyBudgetCents) {
       invalidateBudgetExhaustedState();
       return null;
     }
-    const dbVersion = readDbVersionSnapshot(db);
-    const currentInFlight = getWorkspaceBudgetInFlightCents(db, now);
+    const dbVersion = reads.state.readVersionSnapshot();
+    const currentInFlight = reads.budget.getInFlightCents(now);
     const cached = runtime.budgetExhaustedCache;
     if (
       cached &&
@@ -70,7 +69,7 @@ export function createTurnBudget(runtime: TurnRuntime) {
     ) {
       return cached.detail;
     }
-    const detail = workspaceBudgetBlockDetail(db, settings, 'billed', now);
+    const detail = reads.budget.getBlockDetail(settings, 'billed', now);
     if (!detail) {
       invalidateBudgetExhaustedState();
       return null;
@@ -92,7 +91,7 @@ export function createTurnBudget(runtime: TurnRuntime) {
     if (!backoff) return false;
     if (
       runtime.customListRunnable ||
-      !runtime.store?.db ||
+      !runtime.dispatchReads ||
       runtime.dispatchedByActor.size > 0 ||
       runtime.pendingDrains.size > 0 ||
       runtime.pendingTurnReleases.size > 0
@@ -117,11 +116,11 @@ export function createTurnBudget(runtime: TurnRuntime) {
       invalidateBudgetExhaustedState();
       return false;
     }
-    if (getWorkspaceBudgetInFlightCents(runtime.store.db, now) < backoff.inFlightCents) {
+    if (runtime.dispatchReads.budget.getInFlightCents(now) < backoff.inFlightCents) {
       invalidateBudgetExhaustedState();
       return false;
     }
-    const dbVersion = readDbVersionSnapshot(runtime.store.db);
+    const dbVersion = runtime.dispatchReads.state.readVersionSnapshot();
     if (
       !dbVersion ||
       dbVersion.dataVersion !== backoff.dbVersion.dataVersion ||
@@ -157,7 +156,7 @@ export function createTurnBudget(runtime: TurnRuntime) {
       !input.allBudgetBlocked ||
       !input.detail ||
       runtime.customListRunnable ||
-      !runtime.store?.db ||
+      !runtime.dispatchReads ||
       runtime.dispatchedByActor.size > 0 ||
       runtime.pendingDrains.size > 0 ||
       runtime.pendingTurnReleases.size > 0
@@ -165,7 +164,7 @@ export function createTurnBudget(runtime: TurnRuntime) {
       runtime.budgetExhaustedIdleBackoff = null;
       return;
     }
-    const dbVersion = readDbVersionSnapshot(runtime.store.db);
+    const dbVersion = runtime.dispatchReads.state.readVersionSnapshot();
     if (!dbVersion) {
       runtime.budgetExhaustedIdleBackoff = null;
       return;

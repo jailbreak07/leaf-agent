@@ -4,14 +4,16 @@
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import {
-  createStoreEmbedResolver, createTurnDispatchReads, expandEmbeds, parseJsonObject, withPinnedDbSchema, type DispatchRoutingInput,
+  expandEmbeds, parseJsonObject, resolveTurnDispatchReads,
+  type DispatchRoutingInput, type TurnDispatchReadRepository, type TurnDispatchReadSource,
+  type TurnDispatchStoreBindings, type TurnDispatchStoreInput,
 } from '../../store/src/index.ts';
-import type { DatabaseSync } from 'node:sqlite';
 import {
   actorEngineCandidates,
   normalizeEngineId,
   normalizeProviderCircuitKey,
   resolveActorProviderCircuitKey,
+  type RecoverableKernelRestartRemoteAttempt,
 } from '../../kernel/src/index.ts';
 import { validateActionScopeText } from './action-scope.ts';
 import { isValidSha256Hex } from './git-sync.ts';
@@ -80,15 +82,24 @@ export interface NodeTurnDispatchBridge {
     resetLeaseState?(reason?: string): void;
   };
 }
-export interface NodeTurnDispatcherStore {
-  readonly tracesDir?: string;
-  readonly db: DatabaseSync;
-  getDataVersion?(): number; getLatestSyncSeq?(): number; getSettings?(): Record<string, unknown>;
-  getSync?(since?: number, limit?: number): {
-    seq?: number; hasMore?: boolean;
-    actions: readonly { seq: number; entity_type?: string; entityType?: string; entity_id?: string; entityId?: string; op?: string; payload?: unknown }[];
-  };
+export interface NodeTurnHostWritebackLockInput {
+  readonly actorId: string;
+  readonly workspaceRoot: string | null;
+  readonly issueId: string | null;
+  readonly mode: 'grant' | 'publish';
+  readonly deliverablesDir?: string;
 }
+
+export interface NodeTurnKernelStoreHooks {
+  findRecoverableKernelRestartAttempt?(
+    query: { turnId: string; remoteNodeId: string; actorId?: string },
+    now: number,
+  ): RecoverableKernelRestartRemoteAttempt | null;
+  tryLockHostWriteback?(input: NodeTurnHostWritebackLockInput): (() => void) | null;
+}
+
+export interface NodeTurnDispatcherStore extends TurnDispatchStoreBindings, NodeTurnKernelStoreHooks {}
+export type NodeTurnDispatcherStoreInput = TurnDispatchStoreInput<NodeTurnKernelStoreHooks>;
 export interface NodeTurnDispatcherMetrics {
   readonly running: boolean; readonly mode: NodeDispatchMode; readonly dispatchedCount: number;
   readonly skippedCount: number; readonly failedDispatchCount: number; readonly inFlightGuardedActors: number;
@@ -1049,13 +1060,13 @@ function selectRemotePayloadRows(
 }
 
 function remoteBatchContent(
-  rows: readonly ParsedInboxRoutingRow[], db: DatabaseSync, viewerActorId: string, tracesDir?: string,
+  rows: readonly ParsedInboxRoutingRow[], reads: TurnDispatchReadRepository, viewerActorId: string, tracesDir?: string,
 ) {
   const prompt = rows.flatMap(row => {
     let text = row.prompt;
     if (!text) return [];
     if (text.includes('![[')) {
-      const resolver = createStoreEmbedResolver({ db, tracesDir }, { viewerActorId, source: row.source });
+      const resolver = reads.createEmbedResolver({ viewerActorId, source: row.source, tracesDir });
       text = expandEmbeds(text, resolver).text;
     }
     // Legacy IM file labels embed a host path. The remote executor appends
@@ -1089,7 +1100,7 @@ function remoteBatchContent(
  * Turn 2+ follow-ups, and post-restart lease adoption without allowing self-escalation).
  */
 export function queryActorTurnTimeoutOptionsFromDb(
-  db: DatabaseSync,
+  source: TurnDispatchReadSource,
   _stmtCache: RunnableQueryStmtCache,
   actorId: string,
   now: number,
@@ -1098,7 +1109,7 @@ export function queryActorTurnTimeoutOptionsFromDb(
   const cleanActorId = actorId.trim();
   if (!cleanActorId) return {};
   try {
-    const rows = createTurnDispatchReads(db).routing.listAuthoritativeDelegates(
+    const rows = resolveTurnDispatchReads(source).routing.listAuthoritativeDelegates(
       cleanActorId, now, now - Math.max(0, Math.floor(soonWakeupMs)),
     );
     for (const row of rows) {
@@ -1238,12 +1249,12 @@ export interface RunnableActorCursor {
 }
 
 export function queryRunnableActorsFromDb(
-  db: DatabaseSync, stmtCache: RunnableQueryStmtCache,
+  source: TurnDispatchReadSource, stmtCache: RunnableQueryStmtCache,
   now: number, soonWakeupMs: number, limit: number,
   sessionFor?: (actorId: string, issueId?: string) => Pick<RemoteWorkerSessionState, 'nodeId' | 'issueId'> | null,
   cursor?: RunnableActorCursor,
 ): RunnableActorCandidate[] {
-  const reads = createTurnDispatchReads(db);
+  const reads = resolveTurnDispatchReads(source);
   stmtCache.initialized = true;
   const soonCutoff = now - Math.max(0, Math.floor(soonWakeupMs));
   const pageSize = Math.max(1, Math.min(256, Math.floor(limit)));
@@ -1264,7 +1275,7 @@ export function queryRunnableActorsFromDb(
       delete cursor.throughSeq;
     }
   }
-  return withPinnedDbSchema(db, () => rows.map((r) => {
+  return reads.withPinnedSchema(() => rows.map((r) => {
     const workspace = parseActorWorkspaceBindingJson(r.workspaceJson);
     const capsOut: string[] = [];
     const capsSeen = new Set<string>();
@@ -1291,7 +1302,7 @@ export function queryRunnableActorsFromDb(
       appendValidBlobRefs(r.actorBlobRefs, blobsOut, blobsSeen, true);
     }
     const persistedOpts = r.kind === 'worker'
-      ? queryActorTurnTimeoutOptionsFromDb(db, stmtCache, r.actorId, now, soonWakeupMs)
+      ? queryActorTurnTimeoutOptionsFromDb(reads, stmtCache, r.actorId, now, soonWakeupMs)
       : {};
     const retryHead = r.firstRoutingSeq != null || r.hasInterrupt
       ? reads.routing.getLatestInterruptedHead(r.actorId)
@@ -1331,7 +1342,7 @@ export function queryRunnableActorsFromDb(
       });
       if (selectedRemoteRows.length > 0) {
         const primary = selectedRemoteRows[0]!;
-        const batch = remoteBatchContent(selectedRemoteRows, db, r.actorId, stmtCache.tracesDir);
+        const batch = remoteBatchContent(selectedRemoteRows, reads, r.actorId, stmtCache.tracesDir);
         remotePrompt = batch.prompt;
         context = batch.context;
         if (primary.refId) selectedIssueId = primary.refId;
@@ -1392,7 +1403,7 @@ export function queryRunnableActorsFromDb(
 
 /** Fetch the pending prompt batch for a worker with a persistent node pin or remote session. */
 export function queryActorPendingRemotePromptFromDb(
-  db: DatabaseSync,
+  source: TurnDispatchReadSource,
   stmtCache: RunnableQueryStmtCache,
   actorId: string,
   now: number,
@@ -1403,14 +1414,14 @@ export function queryActorPendingRemotePromptFromDb(
   const cleanActorId = actorId.trim();
   if (!cleanActorId) return null;
   try {
-    const reads = createTurnDispatchReads(db);
+    const reads = resolveTurnDispatchReads(source);
     const soonCutoff = now - Math.max(0, Math.floor(soonWakeupMs));
     const rows = reads.routing.listRoutingInputs(cleanActorId, 0, now, soonCutoff, oldestInboxSeq ?? 0);
     const selected = selectRemotePayloadRows(parseTrustedRoutingInboxRows(rows), { allowPlainHead: true, issueId });
     const primary = selected[0];
     if (!primary) return null;
     return {
-      ...remoteBatchContent(selected, db, cleanActorId, stmtCache.tracesDir),
+      ...remoteBatchContent(selected, reads, cleanActorId, stmtCache.tracesDir),
       seq: primary.seq,
       inboxSeqs: selected.map(row => row.seq),
       issueId: primary.refId,
@@ -1443,7 +1454,7 @@ export interface ClaimedRemoteBatch {
  * `claimedInboxSeqs` granted by Kernel `turn.acquire`.
  */
 export function queryClaimedRemoteBatchFromDb(
-  db: DatabaseSync,
+  source: TurnDispatchReadSource,
   stmtCache: RunnableQueryStmtCache,
   actorId: string,
   claimedInboxSeqs: readonly number[],
@@ -1457,7 +1468,8 @@ export function queryClaimedRemoteBatchFromDb(
   )].sort((a, b) => a - b);
   if (!cleanActorId || cleanSeqs.length === 0) return null;
   try {
-    const rows = createTurnDispatchReads(db).routing.listClaimedInputs(cleanActorId, cleanSeqs);
+    const reads = resolveTurnDispatchReads(source);
+    const rows = reads.routing.listClaimedInputs(cleanActorId, cleanSeqs);
     const trustedRows = parseTrustedRoutingInboxRows(rows);
     const selected = selectRemotePayloadRows(trustedRows, {
       allowPlainHead: opts?.allowPlainHead ?? true,
@@ -1486,7 +1498,7 @@ export function queryClaimedRemoteBatchFromDb(
       if (row.subagents !== undefined) subagents = row.subagents;
       if (row.timeoutMs !== undefined) timeoutMs = row.timeoutMs;
     }
-    const batch = remoteBatchContent(selected, db, cleanActorId, stmtCache.tracesDir);
+    const batch = remoteBatchContent(selected, reads, cleanActorId, stmtCache.tracesDir);
     return {
       ...(batch.prompt ? { prompt: batch.prompt } : {}),
       ...(Object.keys(batch.context).length > 0 ? { context: batch.context } : {}),
@@ -1510,14 +1522,14 @@ export function queryClaimedRemoteBatchFromDb(
 // Packaging precedes turn.acquire. Even rows created before the lease may
 // be absent from its manifest. Never infer membership from wall-clock time.
 export function queryAdoptedActorInboxSeqsFromDb(
-  db: DatabaseSync,
+  source: TurnDispatchReadSource,
   _stmtCache: RunnableQueryStmtCache,
   actorId: string,
   turnId: string,
   kernelTurnLeaseEpoch?: number,
 ): number[] | undefined {
   try {
-    return createTurnDispatchReads(db).routing.getAdoptedSeqs(actorId, turnId, kernelTurnLeaseEpoch);
+    return resolveTurnDispatchReads(source).routing.getAdoptedSeqs(actorId, turnId, kernelTurnLeaseEpoch);
   } catch {
     // Legacy stores may lack the ledger. Only persisted dispatch data can substitute.
   }

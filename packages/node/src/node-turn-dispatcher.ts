@@ -17,7 +17,8 @@ export {
   buildActorTurnAssignInput, resolveActorRoutingPlan, resolveCandidateAgentTypes, resolveNodeTurnMaxDurationMs,
   resolveRemoteNodeTurnTimeoutMs,
   type DispatchedActorRecord, type NodeTurnCompleteMeta, type NodeTurnDispatchBridge,
-  type NodeTurnDispatcherMetrics, type NodeTurnDispatcherStore, type NodeTurnResultRecord,
+  type NodeTurnDispatcherMetrics, type NodeTurnDispatcherStore, type NodeTurnDispatcherStoreInput,
+  type NodeTurnHostWritebackLockInput, type NodeTurnKernelStoreHooks, type NodeTurnResultRecord,
   type NodeTurnResultStore, type PersistedDispatchedTurnMeta, type RemoteTurnHistoryEntry,
   type RemoteWorkerSessionState, type RunnableActorCandidate, type SchedulerStateSnapshot,
 } from './node-turn-routing.ts';

@@ -4309,10 +4309,14 @@ export const blockOnly = 2;
     );
   });
 
-  it('(t) forbids raw SQLite .prepare( calls in Gateway routes and Node turn dispatch and routing', () => {
+  it('(t) forbids raw SQLite .prepare( in Gateway routes and enforces zero SQL/SQLite handle leakage across all packages/node/src/**/*.ts', () => {
     const routesDir = path.join(PACKAGES_DIR, 'gateway', 'src', 'routes');
     const routeFiles = walkCodeFiles(routesDir).filter((f) => f.endsWith('.ts'));
     assert.ok(routeFiles.length > 0, 'Expected .ts files in packages/gateway/src/routes/');
+
+    const nodeSrcDir = path.join(PACKAGES_DIR, 'node', 'src');
+    const nodeFiles = walkCodeFiles(nodeSrcDir).filter((f) => f.endsWith('.ts'));
+    assert.ok(nodeFiles.length > 0, 'Expected .ts files in packages/node/src/');
 
     const findRawPrepareCalls = (source: string): number[] => {
       const clean = stripComments(source);
@@ -4324,30 +4328,97 @@ export const blockOnly = 2;
       return lines;
     };
 
-    // Self-check: catches single-line & multiline .prepare( while ignoring comments
+    const NODE_FORBIDDEN_SQL_RULES: ReadonlyArray<{ readonly rule: string; readonly re: RegExp }> = [
+      { rule: 'node-sqlite-import', re: /\bnode:sqlite\b|\bDatabaseSync\b|\bStatementSync\b/g },
+      { rule: 'raw-prepare-call', re: /\.prepare\s*\(/g },
+      { rule: 'raw-db-exec-call', re: /\b(?:db|raw|conn|sqlite)\s*\??\.\s*exec\s*\(/g },
+      {
+        rule: 'raw-sql-literal',
+        re: /(['"`])(?:\\.|(?!\1)[^\\])*\b(?:CREATE\s+(?:TABLE|INDEX)\b|ALTER\s+TABLE\b|DROP\s+(?:TABLE|INDEX)\b|SELECT\s+.+\bFROM\b|INSERT\s+INTO\b|DELETE\s+FROM\b|UPDATE\s+\w+\s+SET\b|PRAGMA\s+\w+|BEGIN\s+IMMEDIATE\b)/gi,
+      },
+    ];
+
+    const findNodeSqlViolations = (source: string): Array<{ line: number; rule: string }> => {
+      const clean = stripComments(source);
+      const hits: Array<{ line: number; rule: string }> = [];
+      for (const { rule, re } of NODE_FORBIDDEN_SQL_RULES) {
+        re.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = re.exec(clean)) !== null) {
+          hits.push({ line: clean.slice(0, match.index).split('\n').length, rule });
+        }
+      }
+      return hits;
+    };
+
+    const findCoreDbHandleLeaks = (source: string): number[] => {
+      const clean = stripComments(source);
+      const lines: number[] = [];
+      for (const m of clean.matchAll(/(?:\?\.\s*db\b|\.\s*db\b|\breadonly\s+db\s*\??:)/g)) {
+        if (m.index === undefined) continue;
+        lines.push(clean.slice(0, m.index).split('\n').length);
+      }
+      return lines;
+    };
+
+    // Self-checks: catch single-line/multiline .prepare(, db.exec(, SQL DML/DDL, node:sqlite, and core .db handle leaks
+    // while ignoring comments and legitimate RegExp.exec(...) calls.
     assert.deepEqual(findRawPrepareCalls('const x = db.prepare("SELECT 1");'), [1]);
     assert.deepEqual(findRawPrepareCalls('const x = store.db\n  .prepare(\n    "SELECT 1"\n  );'), [2]);
     assert.deepEqual(findRawPrepareCalls('// db.prepare("SELECT 1")\nconst ok = queryLiveDbEpoch(db);'), []);
+    assert.deepEqual(
+      findNodeSqlViolations("import type { DatabaseSync } from 'node:sqlite';").map((h) => h.rule),
+      ['node-sqlite-import', 'node-sqlite-import'],
+    );
+    assert.deepEqual(
+      findNodeSqlViolations('db.exec("BEGIN IMMEDIATE");').map((h) => h.rule),
+      ['raw-db-exec-call', 'raw-sql-literal'],
+    );
+    assert.deepEqual(
+      findNodeSqlViolations('const q = "INSERT INTO messages_meta VALUES (?)";').map((h) => h.rule),
+      ['raw-sql-literal'],
+    );
+    assert.deepEqual(
+      findNodeSqlViolations('// db.exec("DELETE FROM inbox")\nconst m = /^ok$/.exec(input);'),
+      [],
+    );
+    assert.deepEqual(findCoreDbHandleLeaks('export interface S { readonly db: unknown; }\nconst x = runtime.store?.db;'), [1, 2]);
+    assert.deepEqual(findCoreDbHandleLeaks('// runtime.store?.db\nconst reads = runtime.dispatchReads;'), []);
 
     const violations: string[] = [];
-    const turnFiles = ['node-turn-dispatcher.ts', 'node-turn-routing.ts'].map(
-      name => path.join(PACKAGES_DIR, 'node', 'src', name),
-    );
-    const runtimeDir = path.join(PACKAGES_DIR, 'node', 'src', 'turn-runtime');
-    const runtimeFiles = walkCodeFiles(runtimeDir).filter(f => f.endsWith('.ts'));
-    assert.ok(runtimeFiles.length > 0, 'Expected .ts files in packages/node/src/turn-runtime/');
-    for (const file of [...routeFiles, ...turnFiles, ...runtimeFiles]) {
+    for (const file of routeFiles) {
       const raw = readFileUtf8(file);
       if (!raw.includes('.prepare')) continue;
       for (const line of findRawPrepareCalls(raw)) {
-        violations.push(`  - ${relPath(file)}:${line}`);
+        violations.push(`  - ${relPath(file)}:${line} [raw-prepare-call]`);
+      }
+    }
+
+    for (const file of nodeFiles) {
+      const raw = readFileUtf8(file);
+      for (const hit of findNodeSqlViolations(raw)) {
+        violations.push(`  - ${relPath(file)}:${hit.line} [${hit.rule}]`);
+      }
+    }
+
+    const coreTurnFiles = [
+      path.join(nodeSrcDir, 'node-turn-dispatcher.ts'),
+      path.join(nodeSrcDir, 'node-turn-routing.ts'),
+      path.join(nodeSrcDir, 'remote-cas-context.ts'),
+      ...walkCodeFiles(path.join(nodeSrcDir, 'turn-runtime')).filter((f) => f.endsWith('.ts')),
+    ];
+    assert.ok(coreTurnFiles.length > 3, 'Expected turn-runtime files in packages/node/src/turn-runtime/');
+    for (const file of coreTurnFiles) {
+      const raw = readFileUtf8(file);
+      for (const line of findCoreDbHandleLeaks(raw)) {
+        violations.push(`  - ${relPath(file)}:${line} [core-db-handle-leak]`);
       }
     }
 
     assert.equal(
       violations.length,
       0,
-      `Found raw .prepare( SQL in Gateway routes or Node turn dispatch and routing (move queries to @leaf/store):\n${violations.join('\n')}`,
+      `Found forbidden SQL/SQLite access or DB handle leakage (move SQL to @leaf/store and pass narrow typed repositories):\n${violations.join('\n')}`,
     );
   });
 

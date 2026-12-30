@@ -313,8 +313,8 @@ export function createTurnSessions(runtime: TurnRuntime) {
     // A persistent pin works even before the first successful session. Both
     // paths must dispatch and acknowledge the same complete follow-up batch.
     const needsPrompt = !candidate.remotePrompt && !candidate.inputManifestSha256 && !candidate.blobRefs?.length;
-    const pending = needsPrompt && runtime.store?.db
-      ? queryActorPendingRemotePromptFromDb(runtime.store.db, runtime.stmtCache, actorId, now, runtime.soonWakeupMs, candidateIssue, candidate.oldestInboxSeq)
+    const pending = needsPrompt && runtime.dispatchReads
+      ? queryActorPendingRemotePromptFromDb(runtime.dispatchReads, runtime.stmtCache, actorId, now, runtime.soonWakeupMs, candidateIssue, candidate.oldestInboxSeq)
       : null;
     const issueId = pending?.issueId ?? candidateIssue ?? existingRemote?.issueId;
     const sandboxMode = tightenSandboxMode(candidate.sandboxMode ?? existingRemote?.sandboxMode, pending?.sandboxMode);

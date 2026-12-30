@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { openKernelDb } from '../../kernel/src/index.ts';
-import { DEFAULT_MAX_USER_PROFILE_TOKENS } from '../../store/src/index.ts';
+import { createTurnDispatchReads, DEFAULT_MAX_USER_PROFILE_TOKENS } from '../../store/src/index.ts';
 import { LocalCasBlobStore, computeSha256 } from '../src/blob-store.ts';
 import { remoteContextAsync } from '../src/remote-cas-context.ts';
 
@@ -87,6 +87,11 @@ describe('remoteContextAsync <user-profile> and <memory> rendering', () => {
       );
 
       const both = await remoteContextAsync({ actorId: 'w-remote', kind: 'worker' }, db.raw);
+      const fromReads = await remoteContextAsync(
+        { actorId: 'w-remote', kind: 'worker' },
+        createTurnDispatchReads(db.raw),
+      );
+      assert.equal(fromReads.systemPrompt, both.systemPrompt);
       const profStart = both.systemPrompt.indexOf('<user-profile>\n');
       const memStart = both.systemPrompt.indexOf('<memory>\n');
       assert.ok(profStart > 0 && memStart > profStart, '<user-profile> must appear before <memory>');

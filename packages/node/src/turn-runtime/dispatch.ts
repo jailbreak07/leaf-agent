@@ -18,8 +18,7 @@ import type { PrepRequest, PrepResult } from '../remote-cas/prepare.ts';
 import type { BridgeTurnAssignInput } from '../kernel-bridge.ts';
 import type { DispatchTurnResult, RegisteredNodeState } from '../wss-server.ts';
 import {
-  budgetLimits, reserveWorkspaceBudget, resolveHostDeliverablesDir as resolveRemoteDeliverablesDir,
-  workspaceTurnReservationId, type WorkspaceBudgetBlockDetail, type WorkspaceBudgetReserveResult,
+  budgetLimits, workspaceTurnReservationId, type WorkspaceBudgetBlockDetail, type WorkspaceBudgetReserveResult,
 } from '../../../store/src/index.ts';
 import {
   MAX_REMOTE_NODE_TURN_TIMEOUT_MS, buildActorTurnAssignInput, buildRemainingConcurrencyMap, isActorEngineHalted,
@@ -144,7 +143,7 @@ async function executePlannedDispatch(
     readonly workspaceWarning?: string;
     readonly omittedUntracked?: NonNullable<PrepResult['gitSnapshot']>['omittedUntracked'];
     readonly skippedSymlinks?: NonNullable<PrepResult['gitSnapshot']>['skippedSymlinks'];
-    readonly resolvedDeliverables: ReturnType<typeof resolveRemoteDeliverablesDir>;
+    readonly resolvedDeliverables: { readonly issueId: string; readonly hostDir: string } | null;
     readonly reportsFiles?: NonNullable<PrepResult['snapshot']>['files'];
     readonly reportsTruncated?: boolean;
     readonly sessionPayload: Record<string, unknown>;
@@ -201,8 +200,8 @@ async function executePlannedDispatch(
         releaseReservedSlot(remKey);
         return 0;
       }
-      const resolvedDeliverables = runtime.store?.db
-        ? resolveRemoteDeliverablesDir(runtime.store.db, actorId, runtime.env)
+      const resolvedDeliverables = runtime.dispatchReads
+        ? runtime.dispatchReads.context.resolveHostDeliverablesDir(actorId, runtime.env)
         : null;
       if (candidate.remotePrompt?.trim() || gitSnapshot || snapshot || resolvedDeliverables) {
         if (!runtime.putInputManifest) throw new Error('remote_cas_store_unavailable');
@@ -238,7 +237,7 @@ async function executePlannedDispatch(
           ...(remoteTurnTimeoutMs !== undefined ? { timeoutMs: remoteTurnTimeoutMs } : {}),
           ...(candidate.effort !== undefined ? { effort: candidate.effort } : {}),
           ...(candidate.subagents !== undefined ? { subagents: candidate.subagents } : {}),
-          ...(await remoteContextAsync(candidate, runtime.store?.db, runtime.workspaceStore, resolvedDeliverables?.issueId)),
+          ...(await remoteContextAsync(candidate, runtime.dispatchReads, runtime.workspaceStore, resolvedDeliverables?.issueId)),
           ...(gitSnapshot ? { gitSync: gitSnapshot.gitSync } : snapshot ? { files: snapshot.files } : {}),
           ...(resolvedDeliverables ? { deliverables: {
             issueId: resolvedDeliverables.issueId,
@@ -295,7 +294,7 @@ async function executePlannedDispatch(
       if (interrupted()) return 0;
       runtime.failedDispatchCount += 1;
       runtime.lastError = err instanceof Error ? err.message : String(err);
-      if (candidateSeq !== null && runtime.store?.db && !runtime.polling.isInboxSeqStillUndrained(candidateSeq)) {
+      if (runtime.stopping || (candidateSeq !== null && runtime.dispatchReads && !runtime.polling.isInboxSeqStillUndrained(candidateSeq))) {
         runtime.log({ event: 'gateway.node_turn_dispatcher.remote_input_error', ts: errNow, actorId, error: runtime.lastError });
         return 0;
       }
@@ -530,7 +529,7 @@ async function executePlannedDispatch(
           const emptyNow = runtime.now();
           releaseAcquiredResources('no_claimed_inbox', { releaseKernel: true });
           runtime.skippedCount += 1;
-          if (candidateSeq !== null && runtime.store?.db && runtime.polling.isInboxSeqStillUndrained(candidateSeq)) {
+          if (candidateSeq !== null && runtime.dispatchReads && runtime.polling.isInboxSeqStillUndrained(candidateSeq)) {
             runtime.polling.recordActorBackoff(actorId, emptyNow, candidateSeq, runtime.running);
           }
           runtime.log({
@@ -545,7 +544,7 @@ async function executePlannedDispatch(
           dispatchedInboxSeqs.length === claimedInboxSeqs.length &&
           dispatchedInboxSeqs.every((seq, idx) => seq === claimedInboxSeqs[idx]);
         if (!requestedMatchesClaimed) {
-          if (dispatchedInboxSeqs === undefined && !runtime.store?.db) {
+          if (dispatchedInboxSeqs === undefined && !runtime.dispatchReads) {
             effectiveDispatchedInboxSeqs = claimedInboxSeqs;
             effectiveCandidateSeq = claimedInboxSeqs[0] ?? candidateSeq;
           } else {
@@ -564,8 +563,8 @@ async function executePlannedDispatch(
               return 0;
             };
             const rebuilt =
-              runtime.store?.db && packagedManifestBase && !candidate.inputManifestSha256 && runtime.putInputManifest
-                ? queryClaimedRemoteBatchFromDb(runtime.store.db, runtime.stmtCache, actorId, claimedInboxSeqs, {
+              runtime.dispatchReads && packagedManifestBase && !candidate.inputManifestSha256 && runtime.putInputManifest
+                ? queryClaimedRemoteBatchFromDb(runtime.dispatchReads, runtime.stmtCache, actorId, claimedInboxSeqs, {
                     allowPlainHead: true,
                     issueId: effectiveIssueId,
                     nodeId: placement.node.nodeId,
@@ -610,7 +609,7 @@ async function executePlannedDispatch(
               ...(nextSubagents !== undefined ? { subagents: nextSubagents } : {}),
               ...(await remoteContextAsync(
                 reconciledCandidate,
-                runtime.store?.db,
+                runtime.dispatchReads,
                 runtime.workspaceStore,
                 packagedManifestBase.resolvedDeliverables?.issueId,
               )),
@@ -683,7 +682,7 @@ async function executePlannedDispatch(
     // Atomically check and reserve in-flight workspace budget before dispatching so
     // concurrent turns in the same tick or overlapping remote turns cannot bypass the cap.
     const limits = budgetLimits(latestSettings);
-    if ((runtime.store?.db || runtime.rpcFn) && billing !== 'local_free' && billing !== 'subscription_estimated' &&
+    if ((runtime.budgetCommands || runtime.rpcFn) && billing !== 'local_free' && billing !== 'subscription_estimated' &&
         (limits.dailyBudgetCents || limits.monthlyBudgetCents)) {
       const budgetNow = runtime.now();
       if (acquiredKernelTurnLeaseEpoch === undefined) runtime.pendingBudgetTurns.set(turnId, actorId);
@@ -694,7 +693,7 @@ async function executePlannedDispatch(
               ? { leaseEpoch: acquiredKernelTurnLeaseEpoch }
               : { ttlMs: runtime.ackTimeoutMs + 60_000 }),
           })
-        : reserveWorkspaceBudget(runtime.store!.db!, latestSettings, {
+        : runtime.budgetCommands!.reserve(latestSettings, {
             reservationId: workspaceTurnReservationId(actorId, turnId), actorId, now: budgetNow,
             ...(turnMaxDurationMs > 0 ? { ttlMs: turnMaxDurationMs + 60_000 } : {}),
           });
@@ -919,8 +918,8 @@ export function createTurnDispatch(runtime: TurnRuntime) {
 
   async function fetchRunnableActors(now: number): Promise<readonly RunnableActorCandidate[]> {
     if (runtime.customListRunnable) return await runtime.customListRunnable({ now, limit: runtime.batchLimit, soonWakeupMs: runtime.soonWakeupMs });
-    if (runtime.store) return queryRunnableActorsFromDb(
-      runtime.store.db, runtime.stmtCache, now, runtime.soonWakeupMs, runtime.batchLimit,
+    if (runtime.dispatchReads) return queryRunnableActorsFromDb(
+      runtime.dispatchReads, runtime.stmtCache, now, runtime.soonWakeupMs, runtime.batchLimit,
       (actorId, issueId) => runtime.sessions.remoteSessionForCandidate(actorId, issueId),
       runtime.runnableCursor,
     );
@@ -950,11 +949,10 @@ export function createTurnDispatch(runtime: TurnRuntime) {
     // A revoked pin blocks both queued workers and workers between turns.
     // Match the Kernel's placement guard without waiting for a dispatch tick.
     const reads = runtime.dispatchReads;
-    if (!reads || !runtime.store?.db || !runtime.rpcFn || !workerDispatchEnabled()) return;
-    const db = runtime.store.db;
+    if (!reads || !runtime.rpcFn || !workerDispatchEnabled()) return;
     const now = runtime.now();
     for (const actorId of reads.actors.listIdleWorkerIds()) {
-      const opts = queryActorTurnTimeoutOptionsFromDb(db, runtime.stmtCache, actorId, now, runtime.soonWakeupMs);
+      const opts = queryActorTurnTimeoutOptionsFromDb(reads, runtime.stmtCache, actorId, now, runtime.soonWakeupMs);
       if (opts.preferredNodeId === nodeId) {
         const head = reads.inbox.findReadyHead(actorId, now);
         runtime.leases.trackLeaseOp(holdPlacement(actorId, head ?? null, `credential_revoked: ${nodeId}`));
@@ -1099,7 +1097,7 @@ export function createTurnDispatch(runtime: TurnRuntime) {
           dispatchedRec.transportMode !== 'remote-cas' &&
           dispatchedRec.ackedAt !== null &&
           now - dispatchedRec.ackedAt >= runtime.claimGraceMs &&
-          (dispatchedRec.observedKernelActive === true || !runtime.store?.db)
+          (dispatchedRec.observedKernelActive === true || !runtime.dispatchReads)
         ) {
           const candidateSeq = candidate.inboxSeqs?.[0] ?? candidate.oldestInboxSeq ?? null;
           reconcilableDispatched.push({ candidate, actorId, candidateSeq });
@@ -1321,7 +1319,7 @@ export function createTurnDispatch(runtime: TurnRuntime) {
       actorId: string,
       issueId?: string,
     ) => {
-      if (!runtime.store?.db) return false;
+      if (!runtime.dispatchReads) return false;
       if (billing === 'local_free' || billing === 'subscription_estimated') {
         runtime.budget.clearBudgetBlockedNotice(actorId);
         return false;

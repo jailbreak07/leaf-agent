@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
 import { computeSha256Async } from './blob-store.ts';
 import type { WorkspaceStore } from './remote-cas-workspace.ts';
 import {
@@ -11,19 +10,20 @@ import {
 import {
   DEFAULT_PINNED_NOTE_LIMIT,
   formatUserProfileBlock,
-  listPinnedNotesForActor,
   partitionUserProfilePins,
+  readPinnedNotesFromSource,
   renderMemoryBodyForPrompt,
+  type PinnedNotesSource,
 } from '../../store/src/index.ts';
 import type { RunnableActorCandidate } from './node-turn-routing.ts';
 
 function remoteSystemPrompt(
   candidate: RunnableActorCandidate,
-  db?: DatabaseSync,
+  pinnedNotes?: PinnedNotesSource,
   deliverablesIssueId?: string,
 ) {
   const { actorId: id, kind, projectId, workspace } = candidate;
-  const notes = db ? listPinnedNotesForActor(db, { id, kind, projectId }, Infinity) : [];
+  const notes = pinnedNotes ? readPinnedNotesFromSource(pinnedNotes, { id, kind, projectId }, Infinity) : [];
   const { userProfile, memoryNotes } = partitionUserProfilePins(notes);
   const profileBlock = userProfile ? formatUserProfileBlock(userProfile).block : null;
   const omitted = memoryNotes.length - DEFAULT_PINNED_NOTE_LIMIT;
@@ -139,11 +139,11 @@ function* attachmentSources(candidate: RunnableActorCandidate, store?: Workspace
 
 export async function remoteContextAsync(
   candidate: RunnableActorCandidate,
-  db?: DatabaseSync,
+  pinnedNotes?: PinnedNotesSource,
   store?: WorkspaceStore,
   deliverablesIssueId?: string,
 ) {
-  const systemPrompt = remoteSystemPrompt(candidate, db, deliverablesIssueId);
+  const systemPrompt = remoteSystemPrompt(candidate, pinnedNotes, deliverablesIssueId);
   const attachments = [];
   let remaining = 24 * 1024 * 1024;
   for (const { kind, url, legacy, root, expected, cas, inferred } of attachmentSources(candidate, store)) {

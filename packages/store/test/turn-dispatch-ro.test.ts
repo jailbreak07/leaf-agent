@@ -4,7 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { it, type TestContext } from 'node:test';
-import { createTurnDispatchReads } from '../src/index.ts';
+import {
+  createTurnDispatchBudgetCommands,
+  createTurnDispatchReads,
+  isTurnDispatchReadRepository,
+  readPinnedNotesFromSource,
+  resolveTurnDispatchReads,
+  resolveTurnDispatchStore,
+} from '../src/index.ts';
 
 function fixture(t: TestContext) {
   const db = new DatabaseSync(':memory:');
@@ -193,4 +200,75 @@ it('propagates prepare and busy errors and retries on the same read-only connect
     writer.exec('COMMIT');
   }
   assert.equal(reads.inbox.isUndrained(1), false);
+});
+
+it('exposes narrow read-only context/state/budget views, separate budget commands, and outer-boundary store resolution without leaking .db', t => {
+  const { db } = fixture(t);
+  db.exec(`
+    CREATE TABLE kernel_meta(key TEXT PRIMARY KEY, val TEXT);
+    CREATE TABLE messages_meta(id TEXT PRIMARY KEY, actor_id TEXT, turn_id TEXT, role TEXT, kind TEXT,
+      summary TEXT, trace_id TEXT, token_count INTEGER DEFAULT 0, cost_cents INTEGER DEFAULT 0,
+      created_at INTEGER DEFAULT 1, meta TEXT DEFAULT '{}');
+    CREATE TABLE api_spend(accounting_id TEXT PRIMARY KEY, actor_id TEXT, turn_id TEXT, model TEXT,
+      cost_microcents INTEGER DEFAULT 0, created_at INTEGER DEFAULT 1);
+    INSERT INTO kernel_meta VALUES ('db_epoch', 'epoch-test-1');
+    INSERT INTO messages_meta(id, actor_id, role, kind, summary, created_at, meta)
+      VALUES ('note-1', 'owner-actor', 'system', 'note', 'Keep pure', 10,
+        '{"systemPin":true,"scope":"global","topic":"Rule","content":"Keep pure"}');
+  `);
+
+  const reads = createTurnDispatchReads(db);
+  assert.equal(isTurnDispatchReadRepository(reads), true);
+  assert.equal(isTurnDispatchReadRepository(db), false);
+  assert.equal(resolveTurnDispatchReads(reads), reads);
+  assert.equal(resolveTurnDispatchReads(db), reads);
+
+  assert.equal(reads.state.getLiveDbEpoch(), 'epoch-test-1');
+  const snapshot = reads.state.readVersionSnapshot();
+  assert.ok(snapshot !== null);
+  assert.equal(reads.context.getDbFilePath(), null);
+  assert.equal(reads.context.getLatestCompactBoundaryId('worker'), 'genesis');
+  assert.equal(reads.context.listPinnedNotes({ id: 'worker', kind: 'worker' }, Infinity).length, 1);
+  assert.equal(readPinnedNotesFromSource(reads, { id: 'worker', kind: 'worker' }, Infinity).length, 1);
+  assert.equal(readPinnedNotesFromSource(db, { id: 'worker', kind: 'worker' }, Infinity).length, 1);
+  assert.equal(
+    readPinnedNotesFromSource(
+      { listPinnedNotes: () => [] },
+      { id: 'worker', kind: 'worker' },
+      Infinity,
+    ).length,
+    0,
+  );
+  assert.equal(reads.withPinnedSchema(() => reads.actors.getKind('worker')), 'worker');
+  assert.equal(typeof reads.createEmbedResolver({ viewerActorId: 'worker' }).resolve, 'function');
+
+  // Separate budget commands reserve and release without mixing writes into TurnDispatchReadRepository
+  assert.equal('reserve' in reads.budget, false);
+  assert.equal('release' in reads.budget, false);
+  const budgetCmds = createTurnDispatchBudgetCommands(db);
+  const res = budgetCmds.reserve({ dailyBudgetCents: 100 }, { reservationId: 'res-1', actorId: 'worker', now: 1_000, ttlMs: 60_000 });
+  assert.equal(res.ok, true);
+  assert.ok(reads.budget.getInFlightCents(1_000) > 0);
+  budgetCmds.release('res-1');
+  assert.equal(reads.budget.getInFlightCents(1_000), 0);
+
+  // Outer-boundary store resolver strips .db and preserves class prototype methods + kernel hook bindings
+  class FakeStore {
+    readonly db = db;
+    readonly tracesDir = '/tmp/traces';
+    private dv = 7;
+    getDataVersion() { return this.dv; }
+    getLatestSyncSeq() { return 42; }
+  }
+  const resolved = resolveTurnDispatchStore(new FakeStore(), (handle) => ({
+    customHook: () => handle === db,
+  }));
+  assert.ok(resolved);
+  assert.equal('db' in resolved, false);
+  assert.equal(resolved.reads, reads);
+  assert.equal(resolved.budgetCommands, budgetCmds);
+  assert.equal(resolved.tracesDir, '/tmp/traces');
+  assert.equal(resolved.getDataVersion?.(), 7);
+  assert.equal(resolved.getLatestSyncSeq?.(), 42);
+  assert.equal(resolved.customHook?.(), true);
 });

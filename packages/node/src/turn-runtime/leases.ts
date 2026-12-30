@@ -1,8 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  findRecoverableKernelRestartRemoteAttemptInDb, type LiveEvent, type RecoverableKernelRestartRemoteAttempt,
-  type WorktreeLeaseHeartbeatResponse,
+import type {
+  LiveEvent, RecoverableKernelRestartRemoteAttempt, WorktreeLeaseHeartbeatResponse,
 } from '../../../kernel/src/index.ts';
 import type { NodeHeartbeatFrame, TurnProgressFrame } from '../protocol.ts';
 import { isActiveLeaseState, type TurnLeaseRecord } from '../lease-state.ts';
@@ -10,8 +9,7 @@ import { extractInputManifestBlobRefs, extractOutputBlobRefs, touchCasBlob } fro
 import type { RegisteredNodeState } from '../wss-server.ts';
 import { redactSecrets } from '../../../platform/src/index.ts';
 import {
-  clearLiveActorContextTelemetry, queryActorPostCompactMetricsLight, recordLiveActorContextTelemetry,
-  resolveSqliteDbFilePath,
+  clearLiveActorContextTelemetry, recordLiveActorContextTelemetry,
 } from '../../../store/src/index.ts';
 import {
   isValidSha256Hex, type DispatchedActorRecord, type DispatchedWorktreeLease, type NodeTurnResultRecord,
@@ -293,12 +291,12 @@ export function createTurnLeases(runtime: TurnRuntime) {
     contextWindowTokens: number | undefined,
     now: number,
   ): void {
-    const db = runtime.store?.db;
-    if (!db) return;
-    const dbPath = resolveSqliteDbFilePath(db);
+    const reads = runtime.dispatchReads;
+    if (!reads) return;
+    const dbPath = reads.context.getDbFilePath();
     if (!dbPath) return;
     try {
-      const compactBoundary = queryActorPostCompactMetricsLight(db, actorId).latestCompactBoundaryId;
+      const compactBoundary = reads.context.getLatestCompactBoundaryId(actorId);
       recordLiveActorContextTelemetry({
         actorId,
         dbPath,
@@ -315,9 +313,9 @@ export function createTurnLeases(runtime: TurnRuntime) {
   }
 
   function clearRemoteLiveContextTelemetry(actorId: string, turnId: string): void {
-    const db = runtime.store?.db;
-    if (!db) return;
-    const dbPath = resolveSqliteDbFilePath(db);
+    const reads = runtime.dispatchReads;
+    if (!reads) return;
+    const dbPath = reads.context.getDbFilePath();
     if (!dbPath) return;
     try {
       clearLiveActorContextTelemetry({ actorId, dbPath, turnId, env: runtime.env });
@@ -1030,10 +1028,9 @@ export function createTurnLeases(runtime: TurnRuntime) {
     nodeId: string,
     actorId?: string,
   ): RecoverableKernelRestartRemoteAttempt | null {
-    if (!runtime.store?.db) return null;
+    if (!runtime.findRecoverableKernelRestartAttempt) return null;
     try {
-      return findRecoverableKernelRestartRemoteAttemptInDb(
-        runtime.store.db,
+      return runtime.findRecoverableKernelRestartAttempt(
         { turnId, remoteNodeId: nodeId, ...(actorId ? { actorId } : {}) },
         runtime.now(),
       );

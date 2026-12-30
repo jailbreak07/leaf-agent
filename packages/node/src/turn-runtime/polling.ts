@@ -1,4 +1,3 @@
-import { queryLiveDbEpoch } from '../../../store/src/index.ts';
 import {
   isActorEngineHalted, isDispatchRelevantSyncAction, type NodeTurnDispatcherMetrics, type NodeTurnResultStore,
 } from '../node-turn-routing.ts';
@@ -51,7 +50,7 @@ export function createTurnPolling(runtime: TurnRuntime) {
   function syncPollingTimers(): void {
     // Keep the normal tick and sync polls stopped with zero connections. A
     // sparse safety check covers new pinned work even with no live WS events.
-    const checkOffline = runtime.running && !runtime.stopping && runtime.rpcFn && runtime.store?.db &&
+    const checkOffline = runtime.running && !runtime.stopping && runtime.rpcFn && runtime.dispatchReads &&
       !runtime.nodeBridge.connectedNodeIds().length && runtime.dispatch.workerDispatchEnabled();
     if (checkOffline && !runtime.offlineCheck) {
       runtime.offlineCheck = setTimeout(() => {
@@ -223,7 +222,7 @@ export function createTurnPolling(runtime: TurnRuntime) {
   }
 
   function readStoreDbEpoch(): string | null {
-    return queryLiveDbEpoch(runtime.store?.db);
+    return runtime.dispatchReads?.state.getLiveDbEpoch() ?? null;
   }
 
   function maybeReconcileStoreEpoch(replaySyncFromZero: boolean): boolean {

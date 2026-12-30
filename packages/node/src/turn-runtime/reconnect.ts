@@ -128,8 +128,8 @@ export function createTurnReconnect(runtime: TurnRuntime) {
     const saved = runtime.results.getPersistedDispatchedTurn(turnId) ?? fallbackPersisted ?? null;
     const persisted = saved?.actorId === actorId ? saved : null;
     const transportMode = resolvedNode?.transportMode ?? persisted?.transportMode;
-    const claimed = runtime.store?.db && transportMode === 'remote-cas'
-      ? queryAdoptedActorInboxSeqsFromDb(runtime.store.db, runtime.stmtCache, actorId, turnId)
+    const claimed = runtime.dispatchReads && transportMode === 'remote-cas'
+      ? queryAdoptedActorInboxSeqsFromDb(runtime.dispatchReads, runtime.stmtCache, actorId, turnId)
       : undefined;
     if (claimed || persisted) {
       const seqs = claimed ?? (persisted && resolveDispatchedInboxSeqs(persisted, persisted.oldestInboxSeq));
@@ -144,7 +144,7 @@ export function createTurnReconnect(runtime: TurnRuntime) {
       };
     }
 
-    if (!runtime.store?.db && runtime.customListRunnable) {
+    if (!runtime.dispatchReads && runtime.customListRunnable) {
       try {
         const runnable = await runtime.customListRunnable({
           now: Number.isFinite(acquiredAt) && acquiredAt > 0 ? Math.floor(acquiredAt) : runtime.now(),
@@ -335,8 +335,8 @@ export function createTurnReconnect(runtime: TurnRuntime) {
           const adoptNow = runtime.now();
           const reflectedAckedAt = Math.min(wl.acquiredAt, adoptNow - runtime.crossingHbAckMarginMs);
           const reflectedNodeLastSeenAt = resolvedNode ? Math.max(0, resolvedNode.lastSeenAt - 1) : 0;
-          const adoptedTimeoutOpts = runtime.store?.db
-            ? queryActorTurnTimeoutOptionsFromDb(runtime.store.db, runtime.stmtCache, wl.actorId, adoptNow, runtime.soonWakeupMs)
+          const adoptedTimeoutOpts = runtime.dispatchReads
+            ? queryActorTurnTimeoutOptionsFromDb(runtime.dispatchReads, runtime.stmtCache, wl.actorId, adoptNow, runtime.soonWakeupMs)
             : {};
           const adoptedMaxDurationMs = resolveNodeTurnMaxDurationMs({
             baseMaxDurationMs: runtime.maxTurnDurationMs,
@@ -437,8 +437,8 @@ export function createTurnReconnect(runtime: TurnRuntime) {
           const adoptNow = runtime.now();
           const reflectedAckedAt = Math.min(acquiredAt, adoptNow - runtime.crossingHbAckMarginMs);
           const reflectedNodeLastSeenAt = resolvedNode ? Math.max(0, resolvedNode.lastSeenAt - 1) : 0;
-          const adoptedTimeoutOpts = runtime.store?.db
-            ? queryActorTurnTimeoutOptionsFromDb(runtime.store.db, runtime.stmtCache, actorId, adoptNow, runtime.soonWakeupMs)
+          const adoptedTimeoutOpts = runtime.dispatchReads
+            ? queryActorTurnTimeoutOptionsFromDb(runtime.dispatchReads, runtime.stmtCache, actorId, adoptNow, runtime.soonWakeupMs)
             : {};
           const adoptedMaxDurationMs = resolveNodeTurnMaxDurationMs({
             baseMaxDurationMs: runtime.maxTurnDurationMs,

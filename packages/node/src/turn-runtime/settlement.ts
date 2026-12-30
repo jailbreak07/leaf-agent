@@ -192,7 +192,7 @@ export function createTurnSettlement(runtime: TurnRuntime) {
   }
 
   function terminalRemoteError(actorId: string, seq: number, error: string, turnId?: string): boolean {
-    if (!runtime.commitBoundary || !runtime.store?.db) return false;
+    if (!runtime.commitBoundary || !runtime.dispatchReads) return false;
     if (turnId && runtime.terminalDiskFullTurns.has(turnId)) return true;
     const prior = runtime.actorBackoff.get(actorId);
     return /^remote_cas_snapshot_too_large\b/.test(error)
@@ -220,8 +220,8 @@ export function createTurnSettlement(runtime: TurnRuntime) {
     const lease = runtime.nodeBridge.getTurnLease(rec.turnId);
     // A reconnect may deliver turn.complete before worktree_lease.list returns.
     // Resolve the same Kernel membership for the receipt and the actual drain.
-    const claimed = rec.transportMode === 'remote-cas' && runtime.store?.db
-      ? queryAdoptedActorInboxSeqsFromDb(runtime.store.db, runtime.stmtCache, actorId, rec.turnId,
+    const claimed = rec.transportMode === 'remote-cas' && runtime.dispatchReads
+      ? queryAdoptedActorInboxSeqsFromDb(runtime.dispatchReads, runtime.stmtCache, actorId, rec.turnId,
           runtime.kernelTurnLeases.get(rec.turnId)?.leaseEpoch ?? rec.kernelTurnLeaseEpoch)
       : undefined;
     const resultInboxSeqs = claimed ?? rec.dispatchedInboxSeqs ??
@@ -379,7 +379,7 @@ export function createTurnSettlement(runtime: TurnRuntime) {
         return;
       }
       const candidateSeqs = [...(resultInboxSeqs ?? [])];
-      const seqsToDrain = runtime.store?.db
+      const seqsToDrain = runtime.dispatchReads
         ? candidateSeqs.filter((seq) => runtime.polling.isInboxSeqStillUndrained(seq))
         : candidateSeqs;
       if (seqsToDrain.length > 0) {
@@ -395,7 +395,7 @@ export function createTurnSettlement(runtime: TurnRuntime) {
     runtime.budget.releaseTurnBudgetReservation(rec.turnId);
     void runtime.leases.releaseKernelTurnLease(actorId, rec.turnId, 'released');
     if (rec.oldestInboxSeq !== null) {
-      if (runtime.store?.db) {
+      if (runtime.dispatchReads) {
         if (runtime.polling.isInboxSeqStillUndrained(rec.oldestInboxSeq)) { runtime.polling.recordActorBackoff(actorId, now, rec.oldestInboxSeq, allowWake); return; }
         runtime.actorBackoff.delete(actorId);
       } else setBoundedLru(runtime.lastOkSeqByActor, actorId, rec.oldestInboxSeq, runtime.maxTrackedActors);

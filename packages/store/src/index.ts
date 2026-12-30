@@ -8,11 +8,26 @@ export {
   type HostActorBinding,
 } from './host-deliverables.ts';
 export {
+  createTurnDispatchBudgetCommands,
   createTurnDispatchReads,
-  type TurnDispatchReadRepository,
-  type DispatchRoutingInput,
+  isTurnDispatchReadRepository,
+  readPinnedNotesFromSource,
+  resolveTurnDispatchReads,
+  resolveTurnDispatchStore,
   type DispatchDelegateRow,
+  type DispatchRoutingInput,
   type DispatchRunnableRow,
+  type LegacyTurnDispatchDbStore,
+  type PinnedNotesReader,
+  type PinnedNotesSource,
+  type TurnDispatchBudgetCommands,
+  type TurnDispatchEmbedResolverOptions,
+  type TurnDispatchReadRepository,
+  type TurnDispatchReadSource,
+  type TurnDispatchStoreBindings,
+  type TurnDispatchStoreInput,
+  type TurnDispatchSyncAction,
+  type TurnDispatchSyncStore,
 } from './turn-dispatch-ro.ts';
 export { isUploadReferenced } from './upload-references.ts';
 export {

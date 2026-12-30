@@ -1,8 +1,21 @@
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import { TRUSTED_ROUTING_INBOX_KINDS } from '../../platform/src/index.ts';
-import { getDbSchemaVersion, getTableColumns, hasTable, withPinnedDbSchema } from './db.ts';
+import { queryActorPostCompactMetricsLight } from './actor-watermark.ts';
+import {
+  getDbSchemaVersion, getTableColumns, hasTable, readDbVersionSnapshot, resolveSqliteDbFilePath, withPinnedDbSchema,
+  type DbVersionSnapshot,
+} from './db.ts';
+import { createStoreEmbedResolver } from './embed-resolver.ts';
+import type { EmbedResolver } from './embed.ts';
+import { queryLiveDbEpoch } from './gateway-ops-ro.ts';
+import { resolveHostDeliverablesDir } from './host-deliverables.ts';
 import { inboxDeliveryReadySql, nonCancelledInboxSqlPredicate } from './owner-inbox.ts';
+import { listPinnedNotesForActor, type PinnedNoteRecord, type ScopeActorDescriptor } from './pinned-notes.ts';
 import { soonInboxReadySql } from './queries.ts';
+import {
+  getWorkspaceBudgetInFlightCents, releaseWorkspaceBudgetReservation, reserveWorkspaceBudget, workspaceBudgetBlockDetail,
+  type WorkspaceBudgetBlockDetail, type WorkspaceBudgetReserveOptions, type WorkspaceBudgetReserveResult,
+} from './workspace-budget.ts';
 
 const TRUSTED_NULL_SENDER_SQL = `(
   sa.id IS NULL AND (
@@ -75,8 +88,69 @@ type PeerScope = TurnIdentity & {
   issue_id: string | null;
 };
 
+export interface TurnDispatchEmbedResolverOptions {
+  readonly viewerActorId: string;
+  readonly source?: {
+    readonly senderId: string;
+    readonly kind: string;
+    readonly payload: Record<string, unknown>;
+  };
+  readonly tracesDir?: string;
+}
+
+export interface PinnedNotesReader {
+  listPinnedNotes(actor: ScopeActorDescriptor, limit?: number): PinnedNoteRecord[];
+}
+
+export interface TurnDispatchBudgetCommands {
+  reserve(
+    settings: Record<string, unknown>,
+    opts: WorkspaceBudgetReserveOptions,
+  ): WorkspaceBudgetReserveResult;
+  release(reservationId: string, ownerId?: string): void;
+}
+
+export interface TurnDispatchSyncAction {
+  seq: number;
+  entity_type?: string;
+  entityType?: string;
+  entity_id?: string;
+  entityId?: string;
+  op?: string;
+  payload?: unknown;
+}
+
+export interface TurnDispatchSyncStore {
+  readonly tracesDir?: string;
+  getDataVersion?(): number;
+  getLatestSyncSeq?(): number;
+  getSettings?(): Record<string, unknown>;
+  getSync?(since?: number, limit?: number): {
+    seq?: number;
+    hasMore?: boolean;
+    actions: readonly TurnDispatchSyncAction[];
+  };
+}
+
+export interface TurnDispatchStoreBindings extends TurnDispatchSyncStore {
+  readonly reads?: TurnDispatchReadRepository;
+  readonly budgetCommands?: TurnDispatchBudgetCommands;
+}
+
+export interface LegacyTurnDispatchDbStore extends TurnDispatchSyncStore {
+  readonly db?: DatabaseSync;
+}
+
+export type TurnDispatchStoreInput<
+  TExtra extends object = Record<string, never>,
+> = (TurnDispatchStoreBindings & TExtra) | (LegacyTurnDispatchDbStore & Partial<TExtra>);
+
 export type TurnDispatchReadRepository = ReturnType<typeof buildTurnDispatchReads>;
+export type TurnDispatchReadSource = TurnDispatchReadRepository | DatabaseSync;
+export type PinnedNotesSource = PinnedNotesReader | TurnDispatchReadRepository | DatabaseSync;
+
 const repositories = new WeakMap<DatabaseSync, TurnDispatchReadRepository>();
+const budgetCommandAdapters = new WeakMap<DatabaseSync, TurnDispatchBudgetCommands>();
 
 /** Share statements per connection. Never cache row values or turn read errors into missing rows. */
 export function createTurnDispatchReads(db: DatabaseSync): TurnDispatchReadRepository {
@@ -86,6 +160,99 @@ export function createTurnDispatchReads(db: DatabaseSync): TurnDispatchReadRepos
     repositories.set(db, reads);
   }
   return reads;
+}
+
+/** Separate write command adapter for local no-RPC budget fallback; never mixed into read repositories. */
+export function createTurnDispatchBudgetCommands(db: DatabaseSync): TurnDispatchBudgetCommands {
+  let commands = budgetCommandAdapters.get(db);
+  if (!commands) {
+    commands = {
+      reserve(settings, opts) {
+        return reserveWorkspaceBudget(db, settings, opts);
+      },
+      release(reservationId, ownerId) {
+        releaseWorkspaceBudgetReservation(db, reservationId, ownerId);
+      },
+    };
+    budgetCommandAdapters.set(db, commands);
+  }
+  return commands;
+}
+
+export function isTurnDispatchReadRepository(value: unknown): value is TurnDispatchReadRepository {
+  return (
+    Boolean(value) &&
+    typeof value === 'object' &&
+    typeof (value as TurnDispatchReadRepository).withPinnedSchema === 'function' &&
+    typeof (value as TurnDispatchReadRepository).createEmbedResolver === 'function' &&
+    Boolean((value as TurnDispatchReadRepository).routing) &&
+    Boolean((value as TurnDispatchReadRepository).context)
+  );
+}
+
+export function resolveTurnDispatchReads(source: TurnDispatchReadSource): TurnDispatchReadRepository {
+  return isTurnDispatchReadRepository(source) ? source : createTurnDispatchReads(source);
+}
+
+export function readPinnedNotesFromSource(
+  source: PinnedNotesSource,
+  actor: ScopeActorDescriptor,
+  limit?: number,
+): PinnedNoteRecord[] {
+  if (isTurnDispatchReadRepository(source)) {
+    return source.context.listPinnedNotes(actor, limit);
+  }
+  if (typeof (source as PinnedNotesReader).listPinnedNotes === 'function') {
+    return (source as PinnedNotesReader).listPinnedNotes(actor, limit);
+  }
+  return listPinnedNotesForActor(source as DatabaseSync, actor, limit);
+}
+
+/**
+ * Outer-boundary compatibility adapter: accepts either a typed store binding
+ * (`reads` + optional write/kernel hooks) or a legacy `{ db }` store object and
+ * resolves it to narrow typed interfaces without exposing `.db` downstream.
+ */
+export function resolveTurnDispatchStore<
+  TKernelHooks extends object = Record<string, never>,
+>(
+  store: TurnDispatchStoreInput<TKernelHooks> | undefined,
+  bindKernelHooks?: (db: DatabaseSync) => TKernelHooks,
+): (TurnDispatchStoreBindings & Partial<TKernelHooks>) | undefined {
+  if (!store) return undefined;
+  const legacyDb = 'db' in store ? store.db : undefined;
+  const explicitReads = 'reads' in store ? store.reads : undefined;
+  const explicitBudgetCommands = 'budgetCommands' in store ? store.budgetCommands : undefined;
+  const reads = explicitReads ?? (legacyDb ? createTurnDispatchReads(legacyDb) : undefined);
+  const budgetCommands = explicitBudgetCommands ?? (legacyDb ? createTurnDispatchBudgetCommands(legacyDb) : undefined);
+  const kernelHooks = legacyDb && bindKernelHooks ? bindKernelHooks(legacyDb) : undefined;
+  const { db: _omittedDb, ...rest } = store as TurnDispatchStoreBindings & Partial<TKernelHooks> & { db?: unknown };
+  const resolved: Record<string, unknown> = {};
+  if (kernelHooks) {
+    for (const [k, v] of Object.entries(kernelHooks)) {
+      if (v !== undefined) resolved[k] = v;
+    }
+  }
+  for (const [k, v] of Object.entries(rest)) {
+    if (v !== undefined) resolved[k] = v;
+  }
+  if (store.tracesDir !== undefined) resolved.tracesDir = store.tracesDir;
+  if (reads) resolved.reads = reads;
+  if (budgetCommands) resolved.budgetCommands = budgetCommands;
+  // Bind sync methods to original store instance (supports class instances like GatewayRoStore).
+  if (typeof store.getDataVersion === 'function') {
+    resolved.getDataVersion = () => store.getDataVersion!();
+  }
+  if (typeof store.getLatestSyncSeq === 'function') {
+    resolved.getLatestSyncSeq = () => store.getLatestSyncSeq!();
+  }
+  if (typeof store.getSettings === 'function') {
+    resolved.getSettings = () => store.getSettings!();
+  }
+  if (typeof store.getSync === 'function') {
+    resolved.getSync = (since?: number, limit?: number) => store.getSync!(since, limit);
+  }
+  return resolved as TurnDispatchStoreBindings & Partial<TKernelHooks>;
 }
 
 function buildTurnDispatchReads(db: DatabaseSync) {
@@ -339,5 +506,70 @@ function buildTurnDispatchReads(db: DatabaseSync) {
       return undefined;
     },
   };
-  return { actors, inbox, worktreeLeases, turnAttempts, boundaries, nodes, routing };
+  const context = {
+    listPinnedNotes(actor: ScopeActorDescriptor, limit?: number): PinnedNoteRecord[] {
+      return listPinnedNotesForActor(db, actor, limit);
+    },
+    resolveHostDeliverablesDir(
+      actorId: string,
+      env?: NodeJS.ProcessEnv,
+      purpose?: 'remote' | 'grant' | 'publish',
+    ): { readonly issueId: string; readonly hostDir: string } | null {
+      return resolveHostDeliverablesDir(db, actorId, env, purpose);
+    },
+    getLatestCompactBoundaryId(actorId: string): string {
+      return queryActorPostCompactMetricsLight(db, actorId).latestCompactBoundaryId;
+    },
+    getDbFilePath(): string | null {
+      return resolveSqliteDbFilePath(db);
+    },
+  };
+
+  const state = {
+    getLiveDbEpoch(): string | null {
+      return queryLiveDbEpoch(db);
+    },
+    readVersionSnapshot(): DbVersionSnapshot | null {
+      return readDbVersionSnapshot(db);
+    },
+  };
+
+  const budget = {
+    getInFlightCents(now?: number): number {
+      return getWorkspaceBudgetInFlightCents(db, now);
+    },
+    getBlockDetail(
+      settings: Record<string, unknown>,
+      billingMode?: 'local_free' | 'subscription_estimated' | 'billed',
+      now?: number,
+    ): WorkspaceBudgetBlockDetail | null {
+      return workspaceBudgetBlockDetail(db, settings, billingMode, now);
+    },
+  };
+
+  function withPinnedSchema<T>(fn: () => T): T {
+    return withPinnedDbSchema(db, fn);
+  }
+
+  function createEmbedResolver(opts: TurnDispatchEmbedResolverOptions): EmbedResolver {
+    return createStoreEmbedResolver(
+      { db, tracesDir: opts.tracesDir },
+      { viewerActorId: opts.viewerActorId, source: opts.source },
+    );
+  }
+
+  return {
+    actors,
+    inbox,
+    worktreeLeases,
+    turnAttempts,
+    boundaries,
+    nodes,
+    routing,
+    context,
+    state,
+    budget,
+    withPinnedSchema,
+    createEmbedResolver,
+  };
 }

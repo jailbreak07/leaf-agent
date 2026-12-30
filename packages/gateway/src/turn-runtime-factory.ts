@@ -18,6 +18,8 @@ interface GatewayTurnRuntimeOptions {
   imStateDbPath: string;
   channelVault: Pick<ChannelVaultStore, 'vaultDir' | 'filePath'>;
   env: NodeJS.ProcessEnv;
+  /** Legacy database-backed callbacks used only to classify terminal actors. */
+  resultStoreStore?: GatewayNodeTurnDispatcherOptions['store'];
   dispatcher: GatewayNodeTurnDispatcherOptions;
 }
 
@@ -42,11 +44,12 @@ function openResultStore(dbPath: string, store: GatewayNodeTurnDispatcherOptions
 export function openGatewayTurnRuntime(opts: GatewayTurnRuntimeOptions) {
   const { config, imStateDbPath, channelVault, env } = opts;
   const injected = opts.dispatcher.turnResultStore;
+  const resultStoreStore = opts.resultStoreStore ?? opts.dispatcher.store;
   // Keep GatewayServer's concrete DB handle for existing callers. A custom
   // store owns persistence, so never open a second writer on its DB path.
   const resultStore = injected instanceof NodeTurnResultStoreDb
     ? injected
-    : openResultStore(injected ? ':memory:' : opts.resultDbPath, opts.dispatcher.store);
+    : openResultStore(injected ? ':memory:' : opts.resultDbPath, resultStoreStore);
   // A caller-provided concrete store still owns its own database. Keep that
   // path out of workspace snapshots even though the Gateway keeps a small
   // private adapter store for its legacy public property.
