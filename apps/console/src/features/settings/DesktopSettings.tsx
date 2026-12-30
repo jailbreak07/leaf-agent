@@ -47,9 +47,9 @@ function NotificationPreferences() {
 			<select data-setting-select="desktopNotifyLevel" value={enabled && allowed ? level : "off"} disabled={!allowed}
 				onChange={e => changeLevel(e.target.value)}
 				className="h-9 max-w-full rounded-lg border border-input-edge bg-input-surface px-3 text-caption font-normal text-ink focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-50">
-				<option value="action_required">仅待拍板与异常（推荐）</option>
-				<option value="all">全部新进展</option>
-				<option value="off">关闭通知</option>
+				<option value="action_required" className="bg-sheet text-ink">仅待拍板与异常（推荐）</option>
+				<option value="all" className="bg-sheet text-ink">全部新进展</option>
+				<option value="off" className="bg-sheet text-ink">关闭通知</option>
 			</select>
 		</label>
 		<div className="flex items-center justify-between gap-4">

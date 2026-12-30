@@ -105,7 +105,7 @@ function ChannelCard({ channel, cardCls, fetchImpl, onRefresh }: { channel: Chan
 						const savedSecret = configured && field.kind === "secret";
 						return <label key={field.key} className="block space-y-1.5"><span className="block text-caption font-medium text-ink-2">{field.label}{field.required && <span className="text-danger-ink"> *</span>}</span>
 							{field.kind === "select" ? <select value={String(value)} onChange={(event) => updateValue(field.key, event.target.value)} className="h-9 w-full rounded-lg border border-input-edge bg-input-surface px-3 text-caption text-ink focus-visible:outline-2 focus-visible:outline-focus">
-								{(field.options ?? []).map((option) => <option key={option} value={option}>{channelOptionLabel(field, option)}</option>)}
+								{(field.options ?? []).map((option) => <option key={option} value={option} className="bg-sheet text-ink">{channelOptionLabel(field, option)}</option>)}
 							</select>
 							: field.kind === "boolean" ? <input type="checkbox" checked={Boolean(value)} onChange={(event) => updateValue(field.key, event.target.checked)} />
 							: <input type={field.kind === "secret" ? "password" : field.kind === "url" ? "url" : "text"} value={savedSecret && value === "" ? "" : String(value)}

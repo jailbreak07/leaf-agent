@@ -491,8 +491,8 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 						<select data-review-merge-mode aria-label="合并改动" value={mergeMode} disabled={mergeDisabled}
 							onChange={(event) => setMergeMode(event.target.value === "squash" ? "squash" : "merge")}
 							className="h-7 rounded-sm border border-rule bg-sheet px-2 text-[11.5px] text-ink-2 disabled:opacity-60">
-							<option value="merge">保留提交合并</option>
-							<option value="squash">压缩为单次提交（Squash）</option>
+							<option value="merge" className="bg-sheet text-ink">保留提交合并</option>
+							<option value="squash" className="bg-sheet text-ink">压缩为单次提交（Squash）</option>
 						</select>
 						{mergeMode === "squash" && <input data-review-commit-message aria-label="可选：自定义提交说明" value={commitMessage} disabled={mergeDisabled}
 							onChange={(event) => setCommitMessage(event.target.value)} maxLength={4096}

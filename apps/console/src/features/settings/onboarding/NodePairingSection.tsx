@@ -395,8 +395,8 @@ export function NodePairingSection(props: NodePairingSectionProps) {
 								setCopyFeedback(null);
 							}}
 						>
-							<option value="unix">macOS / Linux</option>
-							<option value="windows">Windows</option>
+							<option value="unix" className="bg-sheet text-ink">macOS / Linux</option>
+							<option value="windows" className="bg-sheet text-ink">Windows</option>
 						</select>
 					</label>
 				)}
