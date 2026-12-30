@@ -5,11 +5,14 @@ import { safeParseJson, SQL_TRIM_CHARS } from './json.ts';
 // Zero duplicated Owner inbox predicate logic across packages.
 
 export {
+  extractImChannel,
   isOwnerInboxMessage,
   isReservedOwnerInboxKind,
   isTrustedOwnerSenderId,
   ownerInboxSqlPredicate,
+  parseImSenderId,
   type OwnerInboxMessageInput,
+  type ParsedImSenderId,
 } from '../../platform/src/owner-inbox.ts';
 
 /**

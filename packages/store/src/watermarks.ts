@@ -115,6 +115,7 @@ export const FEED_INBOX_SELECT = `
   ) END AS feed_detail,
   CASE WHEN json_valid(payload) THEN json_extract(payload, '$.status') ELSE NULL END AS feed_status,
   CASE WHEN json_valid(payload) THEN json_extract(payload, '$.clientMutationId') ELSE NULL END AS feed_cmid,
+  CASE WHEN json_valid(payload) THEN json_extract(payload, '$.channel') ELSE NULL END AS feed_channel,
   drained_at,
   created_at
 `;

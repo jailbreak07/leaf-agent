@@ -1,5 +1,5 @@
 import { redactSecrets } from '../../platform/src/index.ts';
-import { isOwnerInboxMessage } from './owner-inbox.ts';
+import { extractImChannel, isOwnerInboxMessage } from './owner-inbox.ts';
 import { normalizeOwnerSignal, type OwnerSignal } from './issue-status.ts';
 import { resolveMetaSteps } from './cas-ro.ts';
 import { buildInboxReceipt, type ActorReceiptInfo } from './receipts-ro.ts';
@@ -47,6 +47,7 @@ export interface RawInboxFeedRow {
   feed_event?: string | null;
   feed_status?: string | null;
   feed_cmid?: string | null;
+  feed_channel?: string | null;
   drained_at?: number | null;
   created_at: number;
 }
@@ -306,8 +307,12 @@ export function mapInboxFeedRow<TFile = unknown>(
   if (isFromUser) {
     const target = row.target_actor_id === 'root' ? rootActorId : row.target_actor_id;
     const trimmedSender = row.sender_id.trim();
+    const feedChannel =
+      typeof row.feed_channel === 'string' && row.feed_channel.trim()
+        ? row.feed_channel.trim().toLowerCase()
+        : null;
     const authorKind = trimmedSender.toLowerCase().startsWith('im:')
-      ? trimmedSender.slice(3).split(':')[0]?.toLowerCase() || 'im'
+      ? (feedChannel ?? extractImChannel(trimmedSender) ?? 'im')
       : 'web';
     const cmid = typeof row.feed_cmid === 'string' && row.feed_cmid.trim() ? row.feed_cmid.trim() : undefined;
     return {

@@ -603,12 +603,15 @@ export {
   OWNER_INBOX_KINDS,
   OWNER_INBOX_SENDER_IDS,
   chatStopScope,
+  extractImChannel,
   isOwnerInboxMessage,
   isReservedOwnerInboxKind,
   isSyntheticInboxKind,
   isTrustedOwnerSenderId,
   ownerInboxSqlPredicate,
+  parseImSenderId,
   type OwnerInboxMessageInput,
+  type ParsedImSenderId,
 } from './owner-inbox.ts';
 export {
   DEFAULT_MAX_DELIVERABLES_DEPTH,
