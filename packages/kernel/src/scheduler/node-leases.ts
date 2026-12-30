@@ -1,6 +1,7 @@
 // Cohesive SQLite control-plane worktree lease store extracted from NodeRegistry.
 
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import type {
   ActiveWorktreeLeaseToken,
   WorktreeLeaseAcquireResponse,
@@ -37,6 +38,14 @@ export const DEFAULT_WAITING_NODE_GRACE_MS = 90_000;
 export const DEFAULT_SYSTEM_WAKE_CLOCK_JUMP_THRESHOLD_MS = 15_000;
 const LIVE_WALL_CLOCK_TOLERANCE_MS = 5_000;
 const NATIVE_DATE_NOW = Date.now;
+const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:\\/;
+
+function isHostAbsolutePath(normalized: string): boolean {
+  if (process.platform === 'win32') {
+    return WINDOWS_DRIVE_PATH_RE.test(normalized) || normalized.startsWith('\\\\');
+  }
+  return normalized.startsWith('/');
+}
 
 function prepareLeaseStatements(db: KernelDb) {
   const p = (sql: string) => db.raw.prepare(sql);
@@ -347,7 +356,23 @@ export class WorktreeLeaseStore {
     const isRemote =
       input.remote ??
       (preNodeRow !== undefined && (preNodeRow.transport_mode !== 'local-fs' || preNodeRow.os !== process.platform));
-    const worktreePath = normalizeWorktreePath(input.worktreePath, { remote: isRemote });
+    const normalizedPath = normalizeWorktreePath(input.worktreePath, { remote: isRemote });
+    let worktreePath = normalizedPath;
+    let hostCanonicalFallback: string | null = null;
+    if (isRemote && isHostAbsolutePath(normalizedPath)) {
+      try {
+        if (fs.existsSync(normalizedPath)) {
+          worktreePath = normalizeWorktreePath(normalizedPath, { remote: false });
+        } else {
+          const hostCandidate = normalizeWorktreePath(normalizedPath, { remote: false });
+          if (hostCandidate !== normalizedPath) {
+            hostCanonicalFallback = hostCandidate;
+          }
+        }
+      } catch {
+        // Best-effort canonicalization: preserve normalized lexical path for remote-only paths.
+      }
+    }
     const turnId = optionalTrimmed(input.turnId);
     const branch = optionalTrimmed(input.branch);
     const ttlMs = this.resolveLeaseTtlMs(input.ttlMs);
@@ -365,11 +390,21 @@ export class WorktreeLeaseStore {
         return { ok: false, reason: 'node_not_online', nodeId, nodeStatus: nodeRow.status };
       }
 
+      let resolvedPath = worktreePath;
+      if (hostCanonicalFallback !== null) {
+        const fallbackEpoch = Number(
+          (this.stmts.selectMaxEpochByPath.get(hostCanonicalFallback) as { max_epoch: number }).max_epoch,
+        );
+        if (fallbackEpoch > 0) {
+          resolvedPath = hostCanonicalFallback;
+        }
+      }
+
       // Inline-expire any stale leases on this host worktreePath across all nodes before checking lock holders or inserting
-      this.expireExpiredLeasesByPathInTx(worktreePath, now);
-      const existing = this.stmts.selectActiveLeaseByPath.get(worktreePath) as WorktreeLeaseDbRow | undefined;
+      this.expireExpiredLeasesByPathInTx(resolvedPath, now);
+      const existing = this.stmts.selectActiveLeaseByPath.get(resolvedPath) as WorktreeLeaseDbRow | undefined;
       const maxEpoch = Number(
-        (this.stmts.selectMaxEpochByPath.get(worktreePath) as { max_epoch: number }).max_epoch,
+        (this.stmts.selectMaxEpochByPath.get(resolvedPath) as { max_epoch: number }).max_epoch,
       );
 
       if (existing) {
@@ -383,16 +418,16 @@ export class WorktreeLeaseStore {
         if (!requestedLeaseId || requestedLeaseId === existing.lease_id) {
           this.stmts.updateReacquiredLease.run(nodeId, turnId, nextBranch, nextEpoch, now, expiresAt, existing.lease_id);
           const lease = toLeaseRecord(this.stmts.selectLease.get(existing.lease_id) as WorktreeLeaseDbRow | undefined);
-          this.db.appendSyncAction('worktree_lease', lease.leaseId, 'upsert', { leaseId: lease.leaseId, nodeId, actorId, worktreePath, leaseEpoch: lease.leaseEpoch, status: lease.status }, now);
+          this.db.appendSyncAction('worktree_lease', lease.leaseId, 'upsert', { leaseId: lease.leaseId, nodeId, actorId, worktreePath: resolvedPath, leaseEpoch: lease.leaseEpoch, status: lease.status }, now);
           return { ok: true, lease, reacquired: true };
         }
         if (this.stmts.selectLease.get(requestedLeaseId)) {
           return { ok: false, reason: 'lease_conflict', leaseId: requestedLeaseId };
         }
         this.stmts.releaseLease.run(now, existing.lease_id);
-        this.stmts.insertLease.run(requestedLeaseId, nodeId, actorId, turnId, worktreePath, nextBranch, nextEpoch, now, now, expiresAt);
+        this.stmts.insertLease.run(requestedLeaseId, nodeId, actorId, turnId, resolvedPath, nextBranch, nextEpoch, now, now, expiresAt);
         const lease = toLeaseRecord(this.stmts.selectLease.get(requestedLeaseId) as WorktreeLeaseDbRow | undefined);
-        this.db.appendSyncAction('worktree_lease', lease.leaseId, 'upsert', { leaseId: lease.leaseId, nodeId, actorId, worktreePath, leaseEpoch: lease.leaseEpoch, status: lease.status }, now);
+        this.db.appendSyncAction('worktree_lease', lease.leaseId, 'upsert', { leaseId: lease.leaseId, nodeId, actorId, worktreePath: resolvedPath, leaseEpoch: lease.leaseEpoch, status: lease.status }, now);
         return { ok: true, lease, reacquired: true };
       }
 
@@ -400,9 +435,9 @@ export class WorktreeLeaseStore {
         return { ok: false, reason: 'lease_conflict', leaseId: requestedLeaseId };
       }
       const leaseId = requestedLeaseId ?? `wl-${crypto.randomUUID()}`;
-      this.stmts.insertLease.run(leaseId, nodeId, actorId, turnId, worktreePath, branch, maxEpoch + 1, now, now, expiresAt);
+      this.stmts.insertLease.run(leaseId, nodeId, actorId, turnId, resolvedPath, branch, maxEpoch + 1, now, now, expiresAt);
       const lease = toLeaseRecord(this.stmts.selectLease.get(leaseId) as WorktreeLeaseDbRow | undefined);
-      this.db.appendSyncAction('worktree_lease', lease.leaseId, 'upsert', { leaseId: lease.leaseId, nodeId, actorId, worktreePath, leaseEpoch: lease.leaseEpoch, status: lease.status }, now);
+      this.db.appendSyncAction('worktree_lease', lease.leaseId, 'upsert', { leaseId: lease.leaseId, nodeId, actorId, worktreePath: resolvedPath, leaseEpoch: lease.leaseEpoch, status: lease.status }, now);
       return { ok: true, lease, reacquired: false };
     });
   }

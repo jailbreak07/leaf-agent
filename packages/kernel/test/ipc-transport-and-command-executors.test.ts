@@ -1311,4 +1311,124 @@ describe('Local runner worktree lease cleanup', () => {
       fs.rmSync(wtRoot, { recursive: true, force: true });
     }
   });
+
+  it('canonicalizes symlinked host worktree paths consistently across local <-> remote-cas lease exclusivity and takeovers', async () => {
+    const h = await startTestKernel('leaf-symlink-wt-lease-');
+    const base = makeTmpDir('leaf-symlink-wt-base-');
+    const realRoot = path.join(base, 'real-root');
+    const symRoot = path.join(base, 'sym-root');
+    const realWt = path.join(realRoot, 'wt-shared');
+    const symWt = path.join(symRoot, 'wt-shared');
+    fs.mkdirSync(realWt, { recursive: true });
+    fs.symlinkSync(realRoot, symRoot, process.platform === 'win32' ? 'junction' : 'dir');
+    const canonicalWt = fs.realpathSync(realWt);
+
+    try {
+      await h.client.request({
+        op: 'node.register',
+        nodeId: 'node-remote-sym',
+        os: process.platform,
+        arch: process.arch,
+        runtimes: [{ agentType: 'leaf', models: ['*'], maxConcurrency: 2, availableConcurrency: 2, health: 'healthy' }],
+        status: 'online',
+        placement: 'server',
+        transportMode: 'remote-cas',
+      });
+
+      // 1. local acquires via symlinked path -> remote-cas is fenced while active, then takes over at epoch 2.
+      const localFirst = await h.client.request<WorktreeLeaseAcquireResponse>({
+        op: 'worktree_lease.acquire',
+        leaseId: 'wl-sym-local-1',
+        nodeId: 'local',
+        actorId: 'actor-local',
+        turnId: 'turn-local-1',
+        worktreePath: symWt,
+        ttlMs: 120_000,
+      });
+      assert.equal(localFirst.ok, true);
+      assert.equal(localFirst.lease.worktreePath, canonicalWt);
+      assert.equal(localFirst.lease.leaseEpoch, 1);
+
+      const blockedRemote = await h.client.request<WorktreeLeaseAcquireResponse>({
+        op: 'worktree_lease.acquire',
+        leaseId: 'wl-sym-remote-blocked',
+        nodeId: 'node-remote-sym',
+        actorId: 'actor-remote',
+        turnId: 'turn-remote-blocked',
+        worktreePath: symWt,
+        ttlMs: 120_000,
+      });
+      assert.deepEqual(blockedRemote, {
+        ok: false,
+        reason: 'worktree_locked',
+        holderLeaseId: 'wl-sym-local-1',
+        holderNodeId: 'local',
+      });
+
+      await h.client.request({ op: 'worktree_lease.release', leaseId: 'wl-sym-local-1', leaseEpoch: 1 });
+
+      const remoteTakeover = await h.client.request<WorktreeLeaseAcquireResponse>({
+        op: 'worktree_lease.acquire',
+        leaseId: 'wl-sym-remote-2',
+        nodeId: 'node-remote-sym',
+        actorId: 'actor-remote',
+        turnId: 'turn-remote-2',
+        worktreePath: symWt,
+        ttlMs: 120_000,
+      });
+      assert.equal(remoteTakeover.ok, true);
+      assert.equal(remoteTakeover.lease.worktreePath, canonicalWt);
+      assert.equal(remoteTakeover.lease.leaseEpoch, 2);
+
+      // 2. Reverse direction (remote-cas -> local) enforces lock and monotonically increments to epoch 3.
+      const blockedLocal = await h.client.request<WorktreeLeaseAcquireResponse>({
+        op: 'worktree_lease.acquire',
+        leaseId: 'wl-sym-local-blocked',
+        nodeId: 'local',
+        actorId: 'actor-local',
+        turnId: 'turn-local-blocked',
+        worktreePath: realWt,
+        ttlMs: 120_000,
+      });
+      assert.deepEqual(blockedLocal, {
+        ok: false,
+        reason: 'worktree_locked',
+        holderLeaseId: 'wl-sym-remote-2',
+        holderNodeId: 'node-remote-sym',
+      });
+
+      await h.client.request({ op: 'worktree_lease.release', leaseId: 'wl-sym-remote-2', leaseEpoch: 2 });
+
+      const localTakeover = await h.client.request<WorktreeLeaseAcquireResponse>({
+        op: 'worktree_lease.acquire',
+        leaseId: 'wl-sym-local-3',
+        nodeId: 'local',
+        actorId: 'actor-local',
+        turnId: 'turn-local-3',
+        worktreePath: symWt,
+        ttlMs: 120_000,
+      });
+      assert.equal(localTakeover.ok, true);
+      assert.equal(localTakeover.lease.worktreePath, canonicalWt);
+      assert.equal(localTakeover.lease.leaseEpoch, 3);
+
+      // 3. Remote-only non-existent path falls back safely to normalized lexical path.
+      const remoteOnlyPath = '/nonexistent-remote-host-root/./workspace/repo/';
+      const remoteOnly = await h.client.request<WorktreeLeaseAcquireResponse>({
+        op: 'worktree_lease.acquire',
+        leaseId: 'wl-sym-remote-only',
+        nodeId: 'node-remote-sym',
+        actorId: 'actor-remote-only',
+        turnId: 'turn-remote-only',
+        worktreePath: remoteOnlyPath,
+        ttlMs: 120_000,
+      });
+      assert.equal(remoteOnly.ok, true);
+      assert.equal(remoteOnly.lease.worktreePath, '/nonexistent-remote-host-root/workspace/repo');
+      assert.equal(remoteOnly.lease.leaseEpoch, 1);
+    } finally {
+      await h.cleanup();
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
 });
