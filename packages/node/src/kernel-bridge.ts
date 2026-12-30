@@ -4,7 +4,11 @@
 
 import type http from 'node:http';
 import type { Duplex } from 'node:stream';
-import type { CancelTurnResult, TurnLeaseRecord } from './lease-state.ts';
+import {
+  DEFAULT_GRACE_DISCONNECT_MS, isActiveLeaseState,
+  type CancelTurnResult, type LeaseTransitionEvent, type TurnLeaseRecord,
+} from './lease-state.ts';
+import type { NodeTurnDispatchBridge } from './node-turn-routing.ts';
 import type { LeafSigCredentialLookupResult } from './leaf-sig.ts';
 import {
   buildNodeRegisterRpcPayload,
@@ -34,6 +38,38 @@ export {
   type GatewayNodeWssBridgeOptions,
   type KernelRpcFn,
 } from './kernel-uds-rpc.ts';
+
+/** Keep both the normal and reopened lease streams behind one dispatch view.
+ * Injected bridges may only implement the original list method or expose a
+ * lease machine. Never cache its contents across calls or a workspace reset.
+ */
+export function createDispatchLeaseView(bridge: NodeTurnDispatchBridge) {
+  return {
+    get graceDisconnectMs() {
+      return bridge.wssServer?.leaseMachine?.graceDisconnectMs ?? DEFAULT_GRACE_DISCONNECT_MS;
+    },
+    reset(reason: string) {
+      bridge.wssServer?.resetLeaseState?.(reason);
+    },
+    subscribe(listener: (event: LeaseTransitionEvent) => void) {
+      const normal = bridge.wssServer?.leaseMachine?.onTransition(listener);
+      const reopened = bridge.wssServer?.onReopenedLeaseTransition?.(listener);
+      return () => { normal?.(); reopened?.(); };
+    },
+    listActive(nodeId: string): TurnLeaseRecord[] {
+      const normal = bridge.listActiveTurnLeases?.(nodeId) ??
+        bridge.wssServer?.leaseMachine?.listActiveLeases?.(nodeId) ?? [];
+      const reopened = bridge.wssServer?.listReopenedActiveLeases?.(nodeId) ?? [];
+      const byTurn = new Map<string, TurnLeaseRecord>();
+      for (const lease of [...normal, ...reopened]) {
+        if (lease.nodeId !== nodeId || !isActiveLeaseState(lease.state)) continue;
+        const prior = byTurn.get(lease.turnId);
+        if (!prior || prior.leaseEpoch <= lease.leaseEpoch) byTurn.set(lease.turnId, lease);
+      }
+      return [...byTurn.values()];
+    },
+  };
+}
 
 export class GatewayNodeWssBridge {
   readonly wssServer: ControlPlaneWssServer;
@@ -161,7 +197,13 @@ export class GatewayNodeWssBridge {
         opts.onNodeDisconnected?.(nodeId, closeReason, ownerConnId, affectedTurns);
       },
       onMissingTurns: opts.onMissingTurns,
-      onTurnAck: opts.onTurnAck,
+      onTurnAck: (frame, nodeId) => {
+        // The legacy dispatcher callback only receives a turn ID. Fence the
+        // full frame here, before the caller can drop node and epoch.
+        const lease = this.getTurnLease(frame.turnId);
+        if (lease?.nodeId !== nodeId || lease.leaseEpoch !== frame.leaseEpoch) return;
+        opts.onTurnAck?.(frame, nodeId);
+      },
       onTurnProgress: opts.onTurnProgress,
       onTurnComplete: opts.onTurnComplete,
     });
@@ -448,10 +490,13 @@ export class GatewayNodeWssBridge {
     return this.wssServer.dispatchTurn({ ...assignFrame, nodeId });
   }
 
-  cancelTurn(nodeId: string, turnId: string, reason = 'cancelled'): CancelTurnResult {
+  cancelTurn(nodeId: string, turnId: string, reason = 'cancelled', expectedEpoch?: number): CancelTurnResult {
     const lease = this.wssServer.getTurnLease(turnId);
     if (lease && lease.nodeId !== nodeId) {
       return { cancelled: false, reason: 'node_mismatch', lease };
+    }
+    if (lease && expectedEpoch !== undefined && lease.leaseEpoch !== expectedEpoch) {
+      return { cancelled: false, reason: 'stale_epoch', lease };
     }
     return this.wssServer.cancelTurn(turnId, reason);
   }

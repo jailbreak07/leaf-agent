@@ -1518,6 +1518,7 @@ export async function handleNodeRoutes(r: RouteRequest): Promise<boolean> {
     // The credential transaction also releases worktrees. Sync polling, a
     // guard check or a heartbeat can observe that release before the RPC
     // returns. Remember the active epochs, never historical cancellations.
+    const connectedBefore = ctx.nodeBridge?.connectedNodeIds().includes(nodeId) === true;
     const activeBefore = ctx.nodeBridge?.listActiveTurnLeases(nodeId) ?? [];
     const result = await ctx.bridge.revokeNodeCredential(nodeId, reason);
     if (!result.ok) {
@@ -1547,7 +1548,12 @@ export async function handleNodeRoutes(r: RouteRequest): Promise<boolean> {
         if (turn.cancelled) cancelled.add(lease.turnId);
       }
     }
-    const disconnected = ctx.nodeBridge ? ctx.nodeBridge.disconnectNode(nodeId, 'credential_revoked') : false;
+    // The revoke RPC may synchronously close the connection before this final
+    // call. Preserve the operation result from the pre-revoke snapshot in that
+    // race, while keeping false for nodes that were already offline.
+    const disconnected = ctx.nodeBridge
+      ? ctx.nodeBridge.disconnectNode(nodeId, 'credential_revoked') || connectedBefore
+      : false;
     publishSettingsUpdated(ctx, ['nodes']);
     sendJson(res, 200, {
       ok: true,

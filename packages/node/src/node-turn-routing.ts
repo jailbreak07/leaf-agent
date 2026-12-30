@@ -16,7 +16,7 @@ import {
 import { validateActionScopeText } from './action-scope.ts';
 import { isValidSha256Hex } from './git-sync.ts';
 import type { BridgeTurnAssignInput } from './kernel-bridge.ts';
-import type { LeaseStateMachine, TurnLeaseRecord } from './lease-state.ts';
+import type { LeaseStateMachine, LeaseTransitionEvent, TurnLeaseRecord } from './lease-state.ts';
 import { parsePlatformTag, platformTag } from './platform-tags.ts';
 import {
   assertProtocolHygiene,
@@ -71,10 +71,13 @@ export interface NodeTurnDispatchBridge {
   getTurnLease(turnId: string): TurnLeaseRecord | null;
   listActiveTurnLeases?(nodeId?: string): TurnLeaseRecord[];
   dispatchTurn(nodeId: string, assignFrame: BridgeTurnAssignInput): DispatchTurnResult;
-  cancelTurn?(nodeId: string, turnId: string, reason?: string): unknown;
+  cancelTurn?(nodeId: string, turnId: string, reason?: string, expectedEpoch?: number): unknown;
   cleanupWorkspace?(nodeId: string, req: { actorId: string; issueId?: string; reason?: string }): boolean;
   readonly wssServer?: {
     readonly leaseMachine?: Pick<LeaseStateMachine, 'onTransition'> & Partial<Pick<LeaseStateMachine, 'listActiveLeases' | 'graceDisconnectMs'>>;
+    onReopenedLeaseTransition?(listener: (event: LeaseTransitionEvent) => void): () => void;
+    listReopenedActiveLeases?(nodeId?: string): TurnLeaseRecord[];
+    resetLeaseState?(reason?: string): void;
   };
 }
 export interface NodeTurnDispatcherStore {
@@ -244,6 +247,8 @@ export interface DispatchedWorktreeLease {
   readonly ttlMs: number;
 }
 export interface DispatchedActorRecord {
+  /** Epoch on the node connection, independent of the Kernel execution epoch. */
+  readonly leaseEpoch?: number;
   readonly isRoot?: boolean;
   readonly workspaceBinding?: WorkspaceBinding;
   readonly deliverablesBinding?: DeliverablesBinding;

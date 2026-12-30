@@ -86,17 +86,7 @@ describe('control-plane WSS server & turn dispatcher bounded state maps', () => 
       rpc: async () => ({ ok: true }),
     });
 
-    const internal = dispatcher as unknown as {
-      reconciledNodeWakeEpoch: Map<string, number>;
-      reopenedCancelledTurnIds: Set<string>;
-      budgetBlockedNotified: Map<string, string>;
-      notifyBudgetBlocked: (
-        detail: { reason: string; period: string; resetAt: number },
-        actorId: string,
-        issueId: string | undefined,
-        now: number,
-      ) => void;
-    };
+    const internal = dispatcher['runtime'];
 
     // Trigger wakeEpoch > 0 and register 1,200 nodes
     dispatcher.notifySystemWake(10_000, 1_700_000_000_000);
@@ -111,8 +101,11 @@ describe('control-plane WSS server & turn dispatcher bounded state maps', () => 
 
     // Budget blocked notifications are bounded at 1,024 LRU and cleaned on forgetActor
     for (let i = 0; i < 1200; i += 1) {
-      internal.notifyBudgetBlocked(
-        { reason: 'daily limit', period: 'daily', resetAt: 1_700_086_400_000 },
+      internal.budget.notifyBudgetBlocked(
+        {
+          reason: 'daily limit', period: 'daily', resetAt: 1_700_086_400_000,
+          dailyBudgetCents: 1, monthlyBudgetCents: null, dailySpentCents: 1, monthlySpentCents: 1, inFlightCents: 0,
+        },
         `actor-${i}`,
         undefined,
         1_700_000_020_000,
@@ -152,33 +145,21 @@ describe('control-plane WSS server & turn dispatcher bounded state maps', () => 
       now: () => now,
       rpc: async () => ({ ok: true }),
     });
-    const internal = dispatcher as unknown as {
-      dispatchedByActor: Map<string, {
-        turnId: string; nodeId: string; agentType: string; dispatchedAt: number; nodeLastSeenAt: number;
-        oldestInboxSeq: number | null; ackedAt: number | null; transportMode: 'local-fs' | 'remote-cas';
-        effort?: 'high' | 'persistent'; maxDurationMs?: number;
-      }>;
-      pruneDispatchedGuards: (ts: number) => boolean;
-      resolveNoProgressTimeoutMs: (rec: {
-        transportMode: 'local-fs' | 'remote-cas';
-        effort?: 'high' | 'persistent';
-        maxDurationMs?: number;
-      }) => number;
-    };
+    const internal = dispatcher['runtime'];
     const rec = {
       turnId: 'turn-local-quiet', nodeId: 'node-local', agentType: 'default',
       dispatchedAt: 0, nodeLastSeenAt: 0, oldestInboxSeq: null, ackedAt: 0, transportMode: 'local-fs' as const,
     };
     internal.dispatchedByActor.set('actor-local-quiet', rec);
 
-    assert.equal(internal.resolveNoProgressTimeoutMs(rec), 0);
-    assert.equal(internal.resolveNoProgressTimeoutMs({ transportMode: 'remote-cas', effort: 'high' }), 20 * 60_000);
-    assert.equal(internal.resolveNoProgressTimeoutMs({ transportMode: 'remote-cas', effort: 'persistent' }), 40 * 60_000);
+    assert.equal(internal.leases.resolveNoProgressTimeoutMs(rec), 0);
+    assert.equal(internal.leases.resolveNoProgressTimeoutMs({ ...rec, transportMode: 'remote-cas', effort: 'high' }), 20 * 60_000);
+    assert.equal(internal.leases.resolveNoProgressTimeoutMs({ ...rec, transportMode: 'remote-cas', effort: 'persistent' }), 40 * 60_000);
     assert.equal(
-      internal.resolveNoProgressTimeoutMs({ transportMode: 'remote-cas', effort: 'persistent', maxDurationMs: 30 * 60_000 }),
+      internal.leases.resolveNoProgressTimeoutMs({ ...rec, transportMode: 'remote-cas', effort: 'persistent', maxDurationMs: 30 * 60_000 }),
       30 * 60_000,
     );
-    internal.pruneDispatchedGuards(now);
+    internal.leases.pruneDispatchedGuards(now);
     assert.equal(cancelCalls, 0, 'a quiet local-fs turn must not be cancelled by the remote lease watchdog');
     assert.equal(internal.dispatchedByActor.get('actor-local-quiet'), rec);
     await dispatcher.stop();

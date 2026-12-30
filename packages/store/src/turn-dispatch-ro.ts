@@ -26,7 +26,6 @@ const ROUTING_META_SQL_PREDICATE = `(
   OR instr(i.payload, 'input_manifest_sha256') > 0
   OR instr(i.payload, 'sandboxMode') > 0
   OR instr(i.payload, 'sandbox_mode') > 0
-  OR instr(i.payload, 'goals') > 0
   OR instr(i.payload, 'effort') > 0
   OR instr(i.payload, 'subagents') > 0
   OR instr(i.payload, 'timeoutMs') > 0

@@ -4333,7 +4333,10 @@ export const blockOnly = 2;
     const turnFiles = ['node-turn-dispatcher.ts', 'node-turn-routing.ts'].map(
       name => path.join(PACKAGES_DIR, 'node', 'src', name),
     );
-    for (const file of [...routeFiles, ...turnFiles]) {
+    const runtimeDir = path.join(PACKAGES_DIR, 'node', 'src', 'turn-runtime');
+    const runtimeFiles = walkCodeFiles(runtimeDir).filter(f => f.endsWith('.ts'));
+    assert.ok(runtimeFiles.length > 0, 'Expected .ts files in packages/node/src/turn-runtime/');
+    for (const file of [...routeFiles, ...turnFiles, ...runtimeFiles]) {
       const raw = readFileUtf8(file);
       if (!raw.includes('.prepare')) continue;
       for (const line of findRawPrepareCalls(raw)) {

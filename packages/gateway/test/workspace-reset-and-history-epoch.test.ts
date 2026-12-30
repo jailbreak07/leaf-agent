@@ -508,7 +508,7 @@ describe("Workspace-history epoch reconciliation wiring", () => {
       });
       assert.equal(putBeforeReset.status, 200);
       assert.ok(fs.readdirSync(pageStateDir).some((f) => f.endsWith('.json')));
-      (gateway.nodeTurnDispatcher as unknown as { syncCursor: number }).syncCursor = 999;
+      gateway.nodeTurnDispatcher['runtime'].syncCursor = 999;
 
       // 2. POST /api/workspace/reset?confirm=true -> must invoke nodeTurnDispatcher.onWorkspaceEpochChange & clear page-state
       const resetRes = await fetchJson(`${started.url}/api/workspace/reset?confirm=true`, {
@@ -520,7 +520,7 @@ describe("Workspace-history epoch reconciliation wiring", () => {
       const resetEpoch = String(resetRes.body.dbEpoch);
       assert.ok(resetEpoch.length > 0);
       assert.deepEqual(dispatcherEpochs, [resetEpoch]);
-      assert.equal((gateway.nodeTurnDispatcher as unknown as { syncCursor: number }).syncCursor, 0);
+      assert.equal(gateway.nodeTurnDispatcher['runtime'].syncCursor, 0);
       assert.deepEqual(
         fs.readdirSync(pageStateDir).filter((f) => f.endsWith('.json')),
         [],
@@ -539,7 +539,7 @@ describe("Workspace-history epoch reconciliation wiring", () => {
       assert.ok(fs.readdirSync(pageStateDir).some((f) => f.endsWith('.json')));
       // Clear deliverable file so import into clean workspace has no file collision
       fs.rmSync(path.join(workDir, 'deliverables'), { recursive: true, force: true });
-      (gateway.nodeTurnDispatcher as unknown as { syncCursor: number }).syncCursor = 777;
+      gateway.nodeTurnDispatcher['runtime'].syncCursor = 777;
 
       const backupPayload = JSON.stringify({
         version: 3,
@@ -578,7 +578,7 @@ describe("Workspace-history epoch reconciliation wiring", () => {
       assert.notEqual(importEpoch, resetEpoch);
       assert.deepEqual(dispatcherEpochs, [resetEpoch, importEpoch]);
       assert.equal(
-        (gateway.nodeTurnDispatcher as unknown as { lastDbEpoch: string | null }).lastDbEpoch,
+        gateway.nodeTurnDispatcher['runtime'].lastDbEpoch,
         importEpoch,
       );
       assert.deepEqual(

@@ -715,12 +715,6 @@ interface Rfc6455Internals {
   socket: { write: (chunk: unknown) => boolean };
 }
 
-interface DispatcherInternals {
-  dispatchedByActor: Map<string, unknown>;
-  actorByTurnId: Map<string, string>;
-  leaseHeartbeatTimers: Map<string, ReturnType<typeof setInterval>>;
-}
-
 function injectHalfOpenEpipe(server: ControlPlaneWssServer, nodeId: string): Rfc6455ServerConnection {
   const internals = server as unknown as WssServerInternals;
   const conn = internals.activeConns.get(nodeId);
@@ -1149,7 +1143,7 @@ describe('ControlPlaneWssServer.cancelTurn half-open write failure handling', ()
       });
 
       const turnId = await turnStarted.promise;
-      const dispInternals = gateway.nodeTurnDispatcher as unknown as DispatcherInternals;
+      const dispInternals = gateway.nodeTurnDispatcher['runtime'];
       await waitFor(() => dispInternals.dispatchedByActor.size === 1 && dispInternals.leaseHeartbeatTimers.size === 1);
       assert.equal(dispInternals.actorByTurnId.get(turnId), 'worker-i4017');
 

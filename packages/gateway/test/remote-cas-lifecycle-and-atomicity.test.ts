@@ -2374,7 +2374,7 @@ describe('R86 GatewayNodeTurnDispatcher idle timer gating', () => {
     });
 
     const hasActivePollingTimers = () => {
-      const d = dispatcher as unknown as { timer: unknown; syncTimer: unknown };
+      const d = dispatcher['runtime'];
       return d.timer !== null || d.syncTimer !== null;
     };
 

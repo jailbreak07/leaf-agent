@@ -1000,8 +1000,7 @@ describe('GatewayNodeTurnDispatcher terminal reconciliation & zombie turn cancel
     assert.equal(attempt1TurnId, 'gw-turn-remote-1');
     assert.ok(attempt1LeaseId.startsWith('wl-'));
 
-    const handleCancel = (action: unknown) =>
-      (dispatcher as unknown as { handleCancelSyncAction(a: unknown): void }).handleCancelSyncAction(action);
+    const handleCancel = dispatcher['runtime'].polling.handleCancelSyncAction;
     handleCancel({ entity_type: 'actor', entity_id: 'w-remote', op: 'upsert', payload: { id: 'w-remote', status: 'idle' } });
     handleCancel({ entity_type: 'actor', entity_id: 'w-remote', op: 'upsert', payload: { id: 'w-remote', status: 'idle', recoverySource: 'kernel_restart', reason: 'kernel_restart_mid_turn', turnId: 'gw-turn-stale-previous' } });
     assert.equal(cancelledTurns.length, 0);
@@ -1096,7 +1095,7 @@ describe('GatewayNodeTurnDispatcher terminal reconciliation & zombie turn cancel
 
     kdb.raw.prepare(`UPDATE turn_attempts SET status = 'completed', settled_at = ?, updated_at = ? WHERE actor_id = 'w-db' AND turn_id = ?`).run(nowMs, nowMs, attempt1TurnId);
     kdb.raw.prepare(`UPDATE actors SET status = 'idle', updated_at = ? WHERE id = 'w-db'`).run(nowMs);
-    (dispatcher as unknown as { handleCancelSyncAction(a: unknown): void }).handleCancelSyncAction({ entity_type: 'actor', entity_id: 'w-db', op: 'upsert', payload: { id: 'w-db', status: 'idle' } });
+    dispatcher['runtime'].polling.handleCancelSyncAction({ entity_type: 'actor', entity_id: 'w-db', op: 'upsert', payload: { id: 'w-db', status: 'idle' } });
     nowMs += 200;
     assert.equal(await dispatcher.tickOnce(), 0);
     assert.equal(cancelledTurns.length, 0);
@@ -1209,8 +1208,7 @@ describe('GatewayNodeTurnDispatcher terminal reconciliation & zombie turn cancel
 
     assert.equal(await dispatcher.tickOnce(), 1);
     const attempt1TurnId = dispatches[0]!.frame.turnId;
-    const handleCancel = (action: unknown) =>
-      (dispatcher as unknown as { handleCancelSyncAction(a: unknown): void }).handleCancelSyncAction(action);
+    const handleCancel = dispatcher['runtime'].polling.handleCancelSyncAction;
     handleCancel({ entity_type: 'actor', entity_id: 'w-delay', op: 'upsert', payload: { id: 'w-delay', status: 'idle', recoverySource: 'kernel_restart', reason: 'kernel_restart_mid_turn', turnId: attempt1TurnId } });
     assert.equal(await dispatcher.tickOnce(), 1);
     assert.equal(lockedCount, 0);
@@ -1708,7 +1706,7 @@ describe('GatewayNodeTurnDispatcher terminal reconciliation & zombie turn cancel
     const dispB = dispatches.find((d) => d.frame.actorId === 'w-b')!;
 
     // Stale sync action without leaseEpoch while active in DB MUST NOT cancel w-a.
-    (dispatcher as unknown as { handleCancelSyncAction(a: unknown): void }).handleCancelSyncAction({
+    dispatcher['runtime'].polling.handleCancelSyncAction({
       entity_type: 'worktree_lease',
       entity_id: dispA.frame.worktreeLeaseId!,
       op: 'upsert',
