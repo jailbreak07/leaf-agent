@@ -1,7 +1,7 @@
 import { ApiError } from "@/core/protocol/types.ts";
 import type { LocalImageDimensions } from "@/core/state/local-blob-cache.ts";
 import { createAbortError, raceWithAbort } from "@/core/state/utils.ts";
-import { notifyAuthIf401, resolveApiUrl } from "./api.ts";
+import { notifyAuthIf401, parseRetryAfterMs, resolveApiUrl } from "./api.ts";
 import { maybePrecompressComposerImage } from "./precompress-image.ts";
 import { PRECOMPRESS_MAX_BYTES } from "./upload-attachment.ts";
 
@@ -70,8 +70,11 @@ export function uploadWithProgressXhr(endpoint: string, headers: Record<string, 
 				const details = parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : undefined;
 				const code = typeof details?.code === "string" ? details.code : `http_${xhr.status}`;
 				const message = typeof details?.error === "string" ? details.error : typeof details?.message === "string" ? details.message : `HTTP ${xhr.status}`;
+				let retryAfterHeader: string | null = null;
+				try { retryAfterHeader = xhr.getResponseHeader?.("retry-after") ?? null; } catch { /* header inaccessible */ }
+				const retryAfterMs = parseRetryAfterMs(retryAfterHeader);
+				finish(reject, new ApiError(message, { status: xhr.status, code, details, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) }));
 				notifyAuthIf401(xhr.status, url, message);
-				finish(reject, new ApiError(message, { status: xhr.status, code, details }));
 			}
 		};
 		xhr.onerror = () => finish(reject, new Error("network error"));

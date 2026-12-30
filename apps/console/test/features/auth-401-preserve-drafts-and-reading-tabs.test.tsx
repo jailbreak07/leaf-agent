@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "@/app/App.tsx";
 import { injectArtifactDraft } from "@/app/artifact-draft.ts";
 import type { BootstrapResponse, WireIssueDetail } from "@/core/protocol/types.ts";
-import { appendDraftAttachments, readDraftAttachments, resetWorkspaceDrafts } from "@/core/state/draft-attachments.ts";
+import { appendDraftAttachments, readDraftAttachments, resetWorkspaceDrafts, RETRY_PREFIX } from "@/core/state/draft-attachments.ts";
 import { draftKeyForIssue, draftKeyForThread, readDraft, readDraftState, writeDraft } from "@/core/state/drafts.ts";
 import { readView, resetReadingMemory, savePane, saveView } from "@/core/state/reading-memory.ts";
 import { apiFetch } from "@/data/api.ts";
@@ -13,6 +13,7 @@ import { ColdCache, coldCache } from "@/data/cold-cache.ts";
 import { LiveLaneStore } from "@/data/live-lane.ts";
 import { SESSION_EXPIRED_REASON, SyncEngine, syncEngine } from "@/data/sync-engine.ts";
 import { SyncStore, syncStore } from "@/data/sync-store.ts";
+import { PRECOMPRESS_MAX_BYTES } from "@/data/upload-attachment.ts";
 import { flush, flushLazy, flushUntil, setInputValue, setTextareaValue } from "../helpers/dom.ts";
 import { FakeEventSource, jsonRes, makeBootstrap as makeBootstrapBase, makeIssue } from "../helpers/fixtures.ts";
 import { makeOwnerRail, railItemFromIssue } from "../helpers/owner-rail.ts";
@@ -232,10 +233,12 @@ describe("Passive 401 session expiry preserves drafts, attachments, reading tabs
 			appendDraftAttachments(mainKey, [
 				{ id: "att-main-1", kind: "file", name: "release-checklist.md", url: "/api/files/f-checklist-1", mime: "text/markdown", size: 512 },
 			]);
-			// In-memory scrubbed secret must NEVER persist to localStorage and must be scrubbed from memory on 401
-			writeDraft(secretKey, "sk-proj-" + "1234567890abcdefghijklmnop1234567890");
+			// In-memory scrubbed secret must NEVER persist to localStorage, while staying alive in memory across passive 401
+			const tokenDraft = `DEBUG_ENV=${["sk", "proj", "1234567890abcdefghijklmnop1234567890"].join("-")}\n请核对报错日志上下文`;
+			writeDraft(secretKey, tokenDraft);
 		});
-		expect(readDraft(secretKey)).toContain("sk-proj-");
+		expect(readDraft(secretKey)).toContain("请核对报错日志上下文");
+		expect(localStorage.getItem(secretKey)).toBeNull();
 
 		// Cookie expires -> wake/resync and concurrent API requests hit 401 with generic "请先登录后继续"
 		auth.signedIn = false;
@@ -250,10 +253,11 @@ describe("Passive 401 session expiry preserves drafts, attachments, reading tabs
 		expect(reasonText).toBe(EXPIRY_BANNER_COPY);
 		expect(reasonText).not.toContain(GENERIC_AUTH_COPY);
 
-		// 2. Sensitive in-memory caches are cleared, while all 4 localStorage groups remain intact
+		// 2. Sync caches clear, secret draft stays memory-only (never written to localStorage), and all 4 localStorage groups remain intact
 		expect(syncStore.issues.size).toBe(0);
 		expect(coldCache.size).toBe(0);
-		expect(readDraft(secretKey)).toBe("");
+		expect(localStorage.getItem(secretKey)).toBeNull();
+		expect(readDraft(secretKey)).toContain("请核对报错日志上下文");
 		expect(localStorage.getItem(issueKey)).not.toBeNull();
 		expect(localStorage.getItem(`leaf:draft-att:${issueKey}`)).toContain("latency-panel.png");
 		expect(localStorage.getItem(mainKey)).toBe("主对话未发长草稿：下周发布节奏确认");
@@ -262,7 +266,7 @@ describe("Passive 401 session expiry preserves drafts, attachments, reading tabs
 		expect(readDraftState(issueKey).choices).toHaveLength(1);
 		expect(readDraftState(issueKey).choices[0]?.itemId).toBe("opt-a");
 
-		// 3. Re-login restores /issue/I1 composer text, HTML choice, attachment chip, open deliverable tab, and main chat draft
+		// 3. Re-login restores /issue/I1 composer text, HTML choice, attachment chip, open deliverable tab, main chat draft, and memory-scrubbed secret draft
 		await signInViaLoginGate();
 		await flushLazy(() => container.querySelector("[data-artifacts-pane]") !== null && container.querySelector("textarea") !== null);
 
@@ -272,6 +276,8 @@ describe("Passive 401 session expiry preserves drafts, attachments, reading tabs
 		expect(container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(expectedIssueDraft);
 		expect(container.textContent).toContain("latency-panel.png");
 		expect(readDraftState(issueKey).choices[0]?.itemId).toBe("opt-a");
+		expect(localStorage.getItem(secretKey)).toBeNull();
+		expect(readDraft(secretKey)).toContain("请核对报错日志上下文");
 
 		// Switch to main chat and verify main chat draft + attachment survived unscathed
 		act(() => container.querySelector<HTMLButtonElement>("[data-inbox-main-chat]")!.click());
@@ -484,7 +490,12 @@ describe("Passive 401 session expiry preserves drafts, attachments, reading tabs
 			tab3.stop();
 		}
 
-		// Explicit user click on「退出登录」in /settings MUST wipe drafts, attachments, and reading memory clean
+		// Explicit user click on「退出登录」in /settings MUST wipe drafts (including memory-only secret drafts), attachments, and reading memory clean
+		const secretKey = draftKeyForThread("actor:explicit-signout");
+		writeDraft(secretKey, `API_TOKEN=${["sk", "proj", "99998888777766665555444433332222"].join("-")}`);
+		expect(localStorage.getItem(secretKey)).toBeNull();
+		expect(readDraft(secretKey)).toContain("API_TOKEN=");
+
 		const auth = { signedIn: true };
 		installGatewayFetchMock(auth);
 		window.history.replaceState(null, "", "/settings");
@@ -497,11 +508,305 @@ describe("Passive 401 session expiry preserves drafts, attachments, reading tabs
 
 		expect(localStorage.getItem(issueKey)).toBeNull();
 		expect(localStorage.getItem(mainKey)).toBeNull();
+		expect(localStorage.getItem(secretKey)).toBeNull();
 		expect(localStorage.getItem(`leaf:draft-att:${issueKey}`)).toBeNull();
 		expect(localStorage.getItem("leaf.reading.v1")).toBeNull();
 		expect(readDraft(issueKey)).toBe("");
 		expect(readDraft(mainKey)).toBe("");
+		expect(readDraft(secretKey)).toBe("");
 		expect(readDraftAttachments(issueKey)).toEqual([]);
 		expect(readView("issue:I1")).toBeUndefined();
+	});
+
+	it("Scenario 5: passive 401 during in-flight 600 KiB XHR upload preserves the upload for one-click retry after re-login without silent loss", async () => {
+		const auth = { signedIn: true };
+		const xhrRequests: Array<{
+			url: string;
+			body: File | null;
+			headers: Record<string, string>;
+			aborted: boolean;
+			respond: (status: number, body: unknown, headers?: Record<string, string>) => void;
+		}> = [];
+
+		class FakeXMLHttpRequest {
+			status = 0;
+			responseText = "";
+			withCredentials = false;
+			upload: { onprogress: ((ev: { lengthComputable: boolean; loaded: number }) => void) | null } = { onprogress: null };
+			onload: (() => void) | null = null;
+			onerror: (() => void) | null = null;
+			onabort: (() => void) | null = null;
+			private url = "";
+			private headers: Record<string, string> = {};
+			private resHeaders: Record<string, string> = {};
+			private entry?: typeof xhrRequests[number];
+
+			open(_method: string, url: string) { this.url = url; }
+			setRequestHeader(key: string, value: string) { this.headers[key.toLowerCase()] = value; }
+			getResponseHeader(name: string) { return this.resHeaders[name.toLowerCase()] ?? null; }
+			abort() {
+				if (this.entry) this.entry.aborted = true;
+				this.onabort?.();
+			}
+			send(body: File) {
+				const entry = {
+					url: this.url,
+					body,
+					headers: { ...this.headers },
+					aborted: false,
+					respond: (status: number, payload: unknown, headers: Record<string, string> = {}) => {
+						this.status = status;
+						this.resHeaders = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+						this.responseText = typeof payload === "string" ? payload : JSON.stringify(payload);
+						this.onload?.();
+					},
+				};
+				this.entry = entry;
+				xhrRequests.push(entry);
+			}
+		}
+
+		// Plain non-mock fetch wrapper so canUseProgressXhr() routes >=512 KiB uploads through XMLHttpRequest
+		const gatewayFetch: typeof fetch = async (input, init) => {
+			const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+			const method = init?.method ?? "GET";
+			if (url.endsWith("/api/session") && method === "GET") {
+				return jsonRes({ signedIn: auth.signedIn, needSignIn: !auth.signedIn, mode: auth.signedIn ? "owner" : "anonymous", role: auth.signedIn ? "owner" : "anonymous" });
+			}
+			if (url.endsWith("/api/session") && method === "POST") {
+				auth.signedIn = true;
+				return jsonRes({ ok: true, session: { signedIn: true, needSignIn: false, mode: "owner", role: "owner" } });
+			}
+			if (!auth.signedIn) return jsonRes({ ok: false, code: "signin", error: "请先登录后继续" }, 401);
+			if (url.includes("/api/bootstrap")) return jsonRes(buildWorkspaceBootstrap());
+			if (url.includes("/api/sync?")) return jsonRes({ epoch: "ep-auth-401", dbEpoch: "db-auth-401", seq: 12, actions: [], hasMore: false });
+			if (url.includes("/api/issues/owner-rail")) {
+				const boot = buildWorkspaceBootstrap();
+				return jsonRes(makeOwnerRail({ pending: boot.openIssues.map((i) => railItemFromIssue(i, { attentionKind: "needs_reply", openRequestCount: 1 })) }));
+			}
+			if (url.includes("/api/settings")) return jsonRes({ ok: true, models: [], settings: {}, fields: [], providers: [] });
+			if (url.includes("/api/monitor/spend")) return jsonRes({ window: "24h", totalUsd: 0, pools: [], breakdown: [], destinations: [] });
+			return jsonRes({ ok: true });
+		};
+		vi.stubGlobal("fetch", gatewayFetch);
+		vi.stubGlobal("XMLHttpRequest", FakeXMLHttpRequest);
+
+		const mainKey = draftKeyForThread("main");
+		act(() => root.render(<App />));
+		await flushLazy(() => container.querySelector("[data-chat-file-input]") !== null);
+
+		const largeBytes = new Uint8Array(Math.max(600 * 1024, PRECOMPRESS_MAX_BYTES + 64 * 1024));
+		const largeFile = new File([largeBytes], "bundle-600k.bin", { type: "application/octet-stream" });
+		const fileInput = container.querySelector<HTMLInputElement>("[data-chat-file-input]")!;
+		Object.defineProperty(fileInput, "files", { value: [largeFile], configurable: true });
+		act(() => fileInput.dispatchEvent(new Event("change", { bubbles: true })));
+		await flushUntil(() => xhrRequests.length === 1);
+		expect(xhrRequests[0]!.url).toBe("/api/files");
+
+		// Mid-upload passive 401 from /api/files XHR -> LoginGate appears and upload is persisted for retry (NOT silently dropped)
+		auth.signedIn = false;
+		act(() => {
+			xhrRequests[0]!.respond(401, { ok: false, code: "signin", error: "请先登录后继续" });
+		});
+		await flushUntil(() => container.querySelector("[data-auth-reason]") !== null);
+		expect(container.querySelector("[data-auth-reason]")?.textContent).toBe(EXPIRY_BANNER_COPY);
+		const retryLsKey = `${RETRY_PREFIX}upload:chat:${mainKey}`;
+		expect(localStorage.getItem(retryLsKey)).toContain("bundle-600k.bin");
+
+		// Re-login -> composer restores retryable upload banner with one-click retry button and gates Send until resolved
+		await signInViaLoginGate();
+		await flushLazy(() => container.querySelector("[data-composer-error]") !== null);
+		const errorRow = container.querySelector<HTMLElement>("[data-composer-error]")!;
+		expect(errorRow.textContent).toContain("bundle-600k.bin");
+		expect(container.querySelector<HTMLButtonElement>("[data-chat-send]")!.disabled).toBe(true);
+
+		const retryBtn = errorRow.querySelector<HTMLButtonElement>("[data-chat-error-retry]")!;
+		expect(retryBtn).not.toBeNull();
+		act(() => retryBtn.click());
+		await flushUntil(() => xhrRequests.length === 2);
+		expect(xhrRequests[1]!.body?.name).toBe("bundle-600k.bin");
+		expect(xhrRequests[1]!.body?.size).toBe(largeFile.size);
+
+		// Also verify unrelated passive 401 while XHR #2 is STILL pending aborts XHR and preserves retry state
+		auth.signedIn = false;
+		await act(async () => {
+			await syncEngine.resync();
+		});
+		await flushUntil(() => container.querySelector("[data-auth-reason]") !== null);
+		expect(xhrRequests[1]!.aborted).toBe(true);
+		expect(localStorage.getItem(retryLsKey)).toContain("bundle-600k.bin");
+
+		// Sign back in via sibling-tab wake (/api/session now signed in) -> exits LoginGate automatically and retries XHR #3 to completion
+		auth.signedIn = true;
+		Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+		act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+		await flushLazy(() => container.querySelector("[data-composer-error]") !== null);
+		const secondRetryBtn = container.querySelector<HTMLButtonElement>("[data-composer-error] [data-chat-error-retry]")!;
+		expect(secondRetryBtn).not.toBeNull();
+		act(() => secondRetryBtn.click());
+		await flushUntil(() => xhrRequests.length === 3);
+
+		act(() => {
+			xhrRequests[2]!.respond(200, { id: "f-bundle-600k", url: "/api/files/f-bundle-600k", name: "bundle-600k.bin", size: largeFile.size });
+		});
+		await flushUntil(() => container.querySelector("[data-composer-error]") === null);
+		expect(readDraftAttachments(mainKey).map((a) => a.name)).toEqual(["bundle-600k.bin"]);
+		expect(localStorage.getItem(retryLsKey)).toBeNull();
+		expect(container.querySelector<HTMLButtonElement>("[data-chat-send]")!.disabled).toBe(false);
+	});
+
+	it("Scenario 6: multi-tab 401 -> Tab A re-login automatically converges sibling tabs via BroadcastChannel, storage fallback, and throttled wake /api/session probe", async () => {
+		const bus = new FakeBroadcastBus();
+		const sources: FakeEventSource[] = [];
+		let signedIn = true;
+		let sessionProbeCalls = 0;
+
+		const makeFetch = () => async <T,>(path: string): Promise<T> => {
+			if (path === "/api/session") {
+				sessionProbeCalls += 1;
+				return { signedIn, needSignIn: !signedIn, mode: signedIn ? "owner" : "anonymous", role: signedIn ? "owner" : "anonymous" } as unknown as T;
+			}
+			if (!signedIn) {
+				return apiFetch<T>(path, {
+					fetchImpl: async () => jsonRes({ ok: false, code: "signin", error: "请先登录后继续" }, 401),
+				});
+			}
+			if (path === "/api/bootstrap") return buildWorkspaceBootstrap() as unknown as T;
+			return { epoch: "ep-auth-401", dbEpoch: "db-auth-401", seq: 12, actions: [], hasMore: false } as unknown as T;
+		};
+
+		const storeA = new SyncStore(), storeB = new SyncStore(), storeC = new SyncStore(), storeD = new SyncStore();
+		const tabA = new SyncEngine({
+			store: storeA, live: new LiveLaneStore(), cache: new ColdCache(),
+			fetchJson: makeFetch(),
+			createEventSource: (url) => { const es = new FakeEventSource(url); sources.push(es); return es; },
+			createChannel: bus.createChannel, channelName: "test-multitab-relogin",
+		});
+		const tabB = new SyncEngine({
+			store: storeB, live: new LiveLaneStore(), cache: new ColdCache(),
+			fetchJson: makeFetch(),
+			createEventSource: (url) => { const es = new FakeEventSource(url); sources.push(es); return es; },
+			createChannel: bus.createChannel, channelName: "test-multitab-relogin",
+		});
+		const tabC = new SyncEngine({
+			store: storeC, live: new LiveLaneStore(), cache: new ColdCache(),
+			fetchJson: makeFetch(),
+			createEventSource: (url) => { const es = new FakeEventSource(url); sources.push(es); return es; },
+			createChannel: () => null, channelName: "test-multitab-relogin",
+		});
+		const tabD = new SyncEngine({
+			store: storeD, live: new LiveLaneStore(), cache: new ColdCache(),
+			fetchJson: makeFetch(),
+			createEventSource: (url) => { const es = new FakeEventSource(url); sources.push(es); return es; },
+			createChannel: () => null, channelName: "test-multitab-relogin-wake",
+		});
+
+		const origNow = Date.now;
+		let fakeNow = origNow();
+		vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+		Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+
+		try {
+			tabA.start();
+			await flush(8);
+			sources[0]!.open();
+			tabB.start();
+			tabC.start();
+			tabD.start();
+			await flush(8);
+			for (const s of sources) if (!s.closed) s.open();
+			expect(storeA.getAuthState().authenticated).toBe(true);
+			expect(storeB.getAuthState().authenticated).toBe(true);
+			expect(storeC.getAuthState().authenticated).toBe(true);
+			expect(storeD.getAuthState().authenticated).toBe(true);
+
+			// 1. Session expires -> all tabs drop to auth_required
+			signedIn = false;
+			expect(await tabA.catchUpDelta()).toBe("auth_required");
+			const rawLogout = localStorage.getItem("test-multitab-relogin:logout");
+			expect(rawLogout).not.toBeNull();
+			window.dispatchEvent(new StorageEvent("storage", { key: "test-multitab-relogin:logout", newValue: rawLogout }));
+			expect(await tabD.catchUpDelta()).toBe("auth_required");
+			await flush(6);
+
+			expect(storeA.getAuthState()).toEqual({ authenticated: false, checked: true, reason: SESSION_EXPIRED_REASON });
+			expect(storeB.getAuthState()).toEqual({ authenticated: false, checked: true, reason: SESSION_EXPIRED_REASON });
+			expect(storeC.getAuthState()).toEqual({ authenticated: false, checked: true, reason: SESSION_EXPIRED_REASON });
+			expect(storeD.getAuthState()).toEqual({ authenticated: false, checked: true, reason: SESSION_EXPIRED_REASON });
+
+			// 2. Wake bursts before re-login probe /api/session ONCE (throttled) and stay unauthenticated
+			sessionProbeCalls = 0;
+			document.dispatchEvent(new Event("visibilitychange"));
+			window.dispatchEvent(new Event("focus"));
+			await flush(6);
+			expect(sessionProbeCalls).toBe(4); // one throttled probe per unauthed tab, NOT 8
+			expect(storeD.getAuthState().authenticated).toBe(false);
+
+			// 3. Tab A logs back in -> Tab B converges via BroadcastChannel, Tab C via localStorage storage event
+			signedIn = true;
+			tabA.onAuthChange(true);
+			const rawLogin = localStorage.getItem("test-multitab-relogin:login");
+			expect(rawLogin).not.toBeNull();
+			window.dispatchEvent(new StorageEvent("storage", { key: "test-multitab-relogin:login", newValue: rawLogin }));
+			await flush(8);
+			for (const s of sources) if (!s.closed) s.open();
+			await flush(4);
+
+			expect(storeA.getAuthState()).toEqual({ authenticated: true, checked: true });
+			expect(storeB.getAuthState()).toEqual({ authenticated: true, checked: true });
+			expect(storeC.getAuthState()).toEqual({ authenticated: true, checked: true });
+			expect(storeA.getConnectionStatus()).toBe("open");
+			expect(storeB.getConnectionStatus()).toBe("open");
+			expect(storeC.getConnectionStatus()).toBe("open");
+
+			// 4. Tab D (separate channel / missed broadcast) wakes after throttle window -> probes /api/session and recovers automatically
+			expect(storeD.getAuthState().authenticated).toBe(false);
+			fakeNow += 2_500;
+			document.dispatchEvent(new Event("visibilitychange"));
+			await flush(8);
+			for (const s of sources) if (!s.closed) s.open();
+			await flush(4);
+			expect(storeD.getAuthState()).toEqual({ authenticated: true, checked: true });
+			expect(storeD.getConnectionStatus()).toBe("open");
+		} finally {
+			tabA.stop();
+			tabB.stop();
+			tabC.stop();
+			tabD.stop();
+		}
+	});
+
+	it("Scenario 7: quota-fallback memory drafts survive passive 401 and are cleared on explicit logout", async () => {
+		const fallbackKey = draftKeyForThread("quota-fallback");
+		const origSetItem = Storage.prototype.setItem;
+		const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+			if (key === fallbackKey) throw new DOMException("Quota exceeded", "QuotaExceededError");
+			return origSetItem.call(this, key, value);
+		});
+
+		writeDraft(fallbackKey, "配额满时仅存于内存的长草稿");
+		expect(localStorage.getItem(fallbackKey)).toBeNull();
+		expect(readDraft(fallbackKey)).toBe("配额满时仅存于内存的长草稿");
+
+		const store = new SyncStore();
+		const engine = new SyncEngine({
+			store, live: new LiveLaneStore(), cache: new ColdCache(),
+			createChannel: () => null,
+			createEventSource: (url) => new FakeEventSource(url),
+			fetchJson: async <T,>(path: string) => (path === "/api/bootstrap" ? buildWorkspaceBootstrap() : { epoch: "ep-auth-401", seq: 12, actions: [], hasMore: false }) as unknown as T,
+		});
+		try {
+			engine.start();
+			await flush(6);
+			// Passive 401 preserves memoryFallbackDrafts
+			engine.onAuthChange(false, "请先登录后继续", { clearUserData: false });
+			expect(readDraft(fallbackKey)).toBe("配额满时仅存于内存的长草稿");
+			// Explicit sign-out wipes memoryFallbackDrafts
+			engine.onAuthChange(false, "已退出登录，请重新输入口令", { clearUserData: true });
+			expect(readDraft(fallbackKey)).toBe("");
+		} finally {
+			engine.stop();
+			setItemSpy.mockRestore();
+		}
 	});
 });

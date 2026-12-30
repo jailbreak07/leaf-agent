@@ -34,13 +34,20 @@ export function composerRequestError(err: unknown, fallback: string): string {
 	return /[\u4e00-\u9fff]/.test(message) ? message : fallback;
 }
 
+export function parseRetryAfterMs(raw: string | null | undefined): number | undefined {
+	const trimmed = raw?.trim();
+	if (!trimmed) return undefined;
+	const sec = Number(trimmed);
+	const ms = Number.isFinite(sec) ? sec * 1000 : Date.parse(trimmed) - Date.now();
+	return Number.isFinite(ms) && ms >= 0 ? ms : undefined;
+}
+
 export function throwHttpError(res: Response, parsed: unknown, fallbackMessage: string, reauth = true): never {
 	const obj = asRecord(parsed), errObj = asRecord(obj?.error), str = (...v: unknown[]) => v.find((x): x is string => typeof x === "string" && x.length > 0);
 	const code = str(obj?.code, errObj?.code) ?? `http_${res.status}`, message = str(obj?.error, errObj?.message, obj?.message, obj?.detail, obj?.reason) ?? fallbackMessage;
 	if (res.status === 401 && reauth) authRequiredHandler?.(message);
-	const rawRetry = res.headers.get("retry-after")?.trim(), sec = rawRetry ? Number(rawRetry) : NaN;
-	const retryAfterMs = Number.isFinite(sec) ? sec * 1000 : rawRetry ? Date.parse(rawRetry) - Date.now() : NaN;
-	throw new ApiError(message, { status: res.status, code, details: obj ?? parsed, retryAfterMs: Number.isFinite(retryAfterMs) && retryAfterMs >= 0 ? retryAfterMs : undefined });
+	const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"));
+	throw new ApiError(message, { status: res.status, code, details: obj ?? parsed, retryAfterMs });
 }
 
 // Fetch's Response.text() always uses UTF-8, even for a raw file with a declared charset.
