@@ -1457,28 +1457,130 @@ export function splitRunTestsCliArgs(rawArgs = []) {
   return { flags, positional };
 }
 
-function classifyPositionalTarget(rawTarget, repoRoot = REPO_ROOT) {
+const GLOB_META_RE = /[*?[\]{}]/;
+
+function safeStatSync(absPath) {
+  try {
+    return fs.statSync(absPath);
+  } catch {
+    return null;
+  }
+}
+
+function isVitestConsoleTestFile(relPosix) {
+  const norm = normalizeRelPosix(relPosix);
+  if (!norm.endsWith('.test.ts') && !norm.endsWith('.test.tsx')) return false;
+  const segments = norm.split('/');
+  if (segments.some((seg) => !seg || isIgnoredSegment(seg))) return false;
+  return (
+    isUnderDir(norm, 'apps/console/test') ||
+    (isUnderDir(norm, 'apps/console/src') && segments.includes('__tests__'))
+  );
+}
+
+function discoverVitestConsoleTestFiles(repoRoot, relDir) {
+  const normDir = normalizeRelPosix(relDir);
+  if (!normDir) return [];
+  const absRoot = path.join(repoRoot, ...normDir.split('/'));
+  const found = new Set();
+  const walk = (absDir, curRel) => {
+    if (!fs.existsSync(absDir)) return;
+    if (isUnderDir(curRel, 'apps/console/e2e/inspect')) return;
+    for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+      if (isIgnoredSegment(entry.name)) continue;
+      const childRel = `${curRel}/${entry.name}`;
+      if (isUnderDir(childRel, 'apps/console/e2e/inspect')) continue;
+      const childAbs = path.join(absDir, entry.name);
+      if (entry.isDirectory()) {
+        walk(childAbs, childRel);
+      } else if (entry.isFile() && isVitestConsoleTestFile(childRel)) {
+        found.add(childRel);
+      }
+    }
+  };
+  walk(absRoot, normDir);
+  return [...found].sort();
+}
+
+function discoverExternalNodeTestFiles(absDir) {
+  const found = new Set();
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (isIgnoredSegment(entry.name)) continue;
+      const childAbs = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(childAbs);
+      } else if (entry.isFile() && entry.name.endsWith('.test.ts')) {
+        found.add(childAbs);
+      }
+    }
+  };
+  walk(absDir);
+  return [...found].sort();
+}
+
+function expandGlobTarget(rawTarget, repoRoot) {
+  const pattern = rawTarget.replaceAll('\\', '/');
+  try {
+    const matches = fs.globSync(pattern, { cwd: repoRoot });
+    return [...new Set(matches.map((m) => String(m)))].sort();
+  } catch {
+    return [];
+  }
+}
+
+function classifyPositionalTarget(rawTarget, repoRoot = REPO_ROOT, { allowGlob = true } = {}) {
+  const trimmed = String(rawTarget).trim();
+  if (!trimmed) {
+    return [{ kind: 'missing', rawTarget: String(rawTarget), reason: 'empty path' }];
+  }
   const abs = path.resolve(repoRoot, rawTarget);
   const relRaw = path.relative(repoRoot, abs).replaceAll('\\', '/');
   const rel = normalizeRelPosix(relRaw);
   if (!rel || rel === '.') {
-    return { kind: 'repo-root', rel: '.' };
+    return [{ kind: 'repo-root', rel: '.' }];
   }
-  if (!rel.startsWith('..')) {
-    if (isUnderDir(rel, 'apps/console') && !isUnderDir(rel, 'apps/console/e2e/inspect')) {
-      const subTarget = rel === 'apps/console' ? '' : rel.slice('apps/console/'.length);
-      return { kind: 'vitest', appRelDir: 'apps/console', subTarget };
-    }
-    try {
-      if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) {
-        const expanded = discoverSuiteTestFiles(repoRoot, [rel], NODE_TEST_EXCLUDE_DIRS);
-        return { kind: 'node-test', targets: expanded, sourceRel: rel };
+
+  const stat = safeStatSync(abs);
+  if (!stat) {
+    if (allowGlob && GLOB_META_RE.test(rawTarget)) {
+      const matches = expandGlobTarget(rawTarget, repoRoot);
+      if (matches.length > 0) {
+        return matches.flatMap((m) => classifyPositionalTarget(m, repoRoot, { allowGlob: false }));
       }
-    } catch {
-      // Fall through to passing rawTarget directly to node --test
+      return [{ kind: 'missing', rawTarget, resolvedPath: abs, reason: 'glob matched 0 files' }];
     }
+    return [{ kind: 'missing', rawTarget, resolvedPath: abs, reason: 'path does not exist' }];
   }
-  return { kind: 'node-test', targets: [rawTarget], sourceRel: rel || rawTarget };
+
+  if (!rel.startsWith('..') && isUnderDir(rel, 'apps/console') && !isUnderDir(rel, 'apps/console/e2e/inspect')) {
+    if (stat.isDirectory()) {
+      const vitestFiles = discoverVitestConsoleTestFiles(repoRoot, rel);
+      if (vitestFiles.length === 0) {
+        return [{ kind: 'empty-dir', rawTarget, sourceRel: rel, suite: 'vitest' }];
+      }
+    } else if (!stat.isFile()) {
+      return [{ kind: 'missing', rawTarget, resolvedPath: abs, reason: 'not a regular file or directory' }];
+    }
+    const subTarget = rel === 'apps/console' ? '' : rel.slice('apps/console/'.length);
+    return [{ kind: 'vitest', appRelDir: 'apps/console', subTarget }];
+  }
+
+  if (stat.isDirectory()) {
+    const expanded = !rel.startsWith('..')
+      ? discoverSuiteTestFiles(repoRoot, [rel], NODE_TEST_EXCLUDE_DIRS)
+      : discoverExternalNodeTestFiles(abs);
+    if (expanded.length === 0) {
+      return [{ kind: 'empty-dir', rawTarget, sourceRel: !rel.startsWith('..') ? rel : rawTarget, suite: 'node:test' }];
+    }
+    return [{ kind: 'node-test', targets: expanded, sourceRel: !rel.startsWith('..') ? rel : rawTarget }];
+  }
+
+  if (!stat.isFile()) {
+    return [{ kind: 'missing', rawTarget, resolvedPath: abs, reason: 'not a regular file or directory' }];
+  }
+
+  return [{ kind: 'node-test', targets: [rawTarget], sourceRel: rel || rawTarget }];
 }
 
 const DESKTOP_PKG_NAME = `${WORKSPACE_SCOPE}desktop`;
@@ -1827,7 +1929,7 @@ export function resolveRunTestsCliPlan(rawArgs = [], repoRoot = REPO_ROOT) {
     };
   }
 
-  const classified = positional.map((p) => classifyPositionalTarget(p, repoRoot));
+  const classified = positional.flatMap((p) => classifyPositionalTarget(p, repoRoot));
   if (classified.every((c) => c.kind === 'repo-root') && flags.length === 0) {
     return { mode: 'all' };
   }
@@ -1840,15 +1942,56 @@ export function resolveRunTestsCliPlan(rawArgs = [], repoRoot = REPO_ROOT) {
     };
   }
 
+  const missingTargets = classified.filter((c) => c.kind === 'missing');
+  const emptyDirTargets = classified.filter((c) => c.kind === 'empty-dir');
+  if (missingTargets.length > 0 || emptyDirTargets.length > 0) {
+    const lines = [];
+    if (missingTargets.length > 0) {
+      const formatted = missingTargets.map((m) =>
+        m.reason && m.reason !== 'path does not exist'
+          ? `${m.rawTarget} (${m.reason})`
+          : m.rawTarget,
+      );
+      lines.push(
+        `[run-tests] Error: test target path(s) not found (${missingTargets.length}): ${formatted.join(', ')}`,
+      );
+    }
+    if (emptyDirTargets.length > 0) {
+      const formatted = emptyDirTargets.map((d) => d.rawTarget);
+      lines.push(
+        `[run-tests] Error: discovered 0 matching test files under directory target(s) (${emptyDirTargets.length}): ${formatted.join(', ')}`,
+      );
+    }
+    return {
+      mode: 'error',
+      code: 1,
+      message: lines.join('\n'),
+      missingTargets: missingTargets.map((m) => m.rawTarget),
+      emptyDirTargets: emptyDirTargets.map((d) => d.rawTarget),
+    };
+  }
+
   const vitestMap = new Map();
+  const vitestWholeApp = new Set();
+  const seenNodeTargetIds = new Set();
   const nodeTargets = [];
   for (const item of classified) {
     if (item.kind === 'vitest') {
       const list = vitestMap.get(item.appRelDir) ?? [];
-      if (item.subTarget) list.push(item.subTarget);
+      if (!item.subTarget) {
+        vitestWholeApp.add(item.appRelDir);
+        list.length = 0;
+      } else if (!vitestWholeApp.has(item.appRelDir) && !list.includes(item.subTarget)) {
+        list.push(item.subTarget);
+      }
       vitestMap.set(item.appRelDir, list);
     } else if (item.kind === 'node-test') {
-      nodeTargets.push(...item.targets);
+      for (const target of item.targets) {
+        const id = normalizeTestFileIdentity(target, repoRoot);
+        if (id && seenNodeTargetIds.has(id)) continue;
+        if (id) seenNodeTargetIds.add(id);
+        nodeTargets.push(target);
+      }
     }
   }
   const vitestGroups = [...vitestMap.entries()].map(([appRelDir, subTargets]) => ({
