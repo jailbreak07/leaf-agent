@@ -91,7 +91,7 @@ Browser / Tauri Desktop Shell (apps/console, apps/desktop)
 - `apps/console/` — Shared Web Console and desktop onboarding UI (React 19 + Vite + Tailwind v4)
 - `apps/desktop/` — Cross-platform Tauri v2 native shell, bundled Node 24 sidecar launcher, and static boot screen
 - `crates/leaf-proc/` — Native Rust OS process-envelope supervisor ensuring zero orphan subprocess trees across POSIX and Windows Job Objects
-- `skills/` — Bundled agent skills (`issue`, `compact`, `discovery`, `settings`, `skill-creator`)
+- `skills/` — Bundled agent skills (`issue`, `compact`, `discovery`, `settings`, `skill-creator`, `trace-xray`)
 - `docs/` — Bilingual user guides, [`self-hosting.md`](../docs/self-hosting.md), and [`console-api-contract.md`](../docs/console-api-contract.md)
 - `Dockerfile` and `compose.yaml` — [Self-hosting and systemd guide](../docs/self-hosting.md)
 - `test/` — Architecture ratchets (`npm run check:arch`), packaging smoke suites, and harness conformance tests

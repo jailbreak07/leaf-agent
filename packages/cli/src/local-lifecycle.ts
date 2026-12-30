@@ -1657,7 +1657,7 @@ async function performUninstall(opts: LeafUninstallOptions): Promise<LeafUninsta
         if (!recheck.isGitWorktree || !recheck.isDangling || recheck.isUnsafe || recheck.sourceRepo) {
           throw new Error(`Worktree is no longer a verified dangling worktree: ${wt.path}`);
         }
-        await fsp.rm(wt.path, { recursive: true, force: true });
+        await rmWithRetry(wt.path, { recursive: true, force: true }, { platform });
       } else {
         await fsp.rmdir(wt.path);
       }

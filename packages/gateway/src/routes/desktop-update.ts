@@ -827,7 +827,7 @@ export async function checkDesktopUpdate(
   // A remote client may have the same version as the gateway but a different build.
   const clientVersion = opts?.currentVersion;
   const { appVersion, buildCommit } = clientVersion === undefined
-    ? resolveAppVersionAndCommit(ctx)
+    ? await resolveAppVersionAndCommit(ctx)
     : { appVersion: clientVersion, buildCommit: parseSemver(clientVersion)?.build ?? '' };
   const currentSha = normalizeBuildSha(buildCommit);
   const currentBuiltAtMs = clientVersion === undefined

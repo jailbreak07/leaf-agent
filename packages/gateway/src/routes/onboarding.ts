@@ -7,7 +7,8 @@
 //   - Onboarding writes BOTH `rootRuntime` and `projectRuntime` and syncs active actors.
 
 import crypto from 'node:crypto';
-import fs from 'node:fs';
+import type { Stats } from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -32,6 +33,7 @@ import {
   OFFICIAL_PROVIDER_DEFAULT_MODELS,
   PolicyStore,
   allowsLocalAmbientCliEnv,
+  checkForbiddenWorkspacePath,
   checkResolvedDnsForSsrf,
   commitStagedProviderKeyInFile,
   createPinnedFetch,
@@ -66,8 +68,6 @@ import {
   redactSecrets,
   removeProviderKeyFromFile,
   resolveLeafRuntimeRoot,
-  resolveSafeWorkspaceDir,
-  safeRealpath,
   setDefaultProviderInKeyFile,
   shouldProxyUrl,
   stageProviderKeyInFile,
@@ -296,26 +296,48 @@ function findDisallowedEnvKeyProbeTargetReason(
   return `Refusing to probe external baseUrl "${parsed.origin}" using host environment key "${envName}"`;
 }
 
-let cachedPackageVersion: string | null = null;
-let cachedGitShortCommit: string | null | undefined = undefined;
+let cachedPackageVersionPromise: Promise<string> | null = null;
+let cachedGitShortCommitPromise: Promise<string | null> | null = null;
 const DEFAULT_PLACEHOLDER_BUILD_ID = 'leaf-agent';
 
-function readGitShortCommitFromRoot(runtimeRoot: string): string | null {
+async function safeRealpathAsync(targetPath: string): Promise<string | null> {
+  try {
+    return await fsp.realpath(targetPath);
+  } catch {
+    return null;
+  }
+}
+
+async function readFileIfExistsUtf8(filePath: string): Promise<string | null> {
+  try {
+    return await fsp.readFile(filePath, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+async function readGitShortCommitFromRoot(runtimeRoot: string): Promise<string | null> {
   try {
     const dotGitPath = path.join(runtimeRoot, '.git');
-    if (!fs.existsSync(dotGitPath)) return null;
-    const st = fs.lstatSync(dotGitPath);
+    let st: Stats;
+    try {
+      st = await fsp.lstat(dotGitPath);
+    } catch {
+      return null;
+    }
     let gitDir: string;
     if (st.isDirectory()) {
       gitDir = dotGitPath;
     } else if (st.isFile()) {
-      const match = /^gitdir:\s*(.+)$/im.exec(fs.readFileSync(dotGitPath, 'utf8'));
+      const dotGitText = await readFileIfExistsUtf8(dotGitPath);
+      const match = dotGitText ? /^gitdir:\s*(.+)$/im.exec(dotGitText) : null;
       if (!match?.[1]?.trim()) return null;
       gitDir = path.resolve(runtimeRoot, match[1].trim());
     } else {
       return null;
     }
-    const headRaw = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
+    const headRaw = (await readFileIfExistsUtf8(path.join(gitDir, 'HEAD')))?.trim();
+    if (!headRaw) return null;
     if (/^[0-9a-f]{7,40}$/i.test(headRaw)) return headRaw.slice(0, 8).toLowerCase();
     const refMatch = /^ref:\s*(.+)$/i.exec(headRaw);
     if (!refMatch?.[1]) return null;
@@ -323,23 +345,17 @@ function readGitShortCommitFromRoot(runtimeRoot: string): string | null {
     if (!refName || refName.includes('..') || path.isAbsolute(refName)) return null;
 
     let commonGitDir = gitDir;
-    const commonDirPath = path.join(gitDir, 'commondir');
-    if (fs.existsSync(commonDirPath)) {
-      const relCommon = fs.readFileSync(commonDirPath, 'utf8').trim();
-      if (relCommon) commonGitDir = path.resolve(gitDir, relCommon);
-    }
+    const relCommon = (await readFileIfExistsUtf8(path.join(gitDir, 'commondir')))?.trim();
+    if (relCommon) commonGitDir = path.resolve(gitDir, relCommon);
 
     for (const baseDir of [gitDir, commonGitDir]) {
-      const looseRefPath = path.join(baseDir, refName);
-      if (fs.existsSync(looseRefPath)) {
-        const sha = fs.readFileSync(looseRefPath, 'utf8').trim();
-        if (/^[0-9a-f]{7,40}$/i.test(sha)) return sha.slice(0, 8).toLowerCase();
-      }
+      const sha = (await readFileIfExistsUtf8(path.join(baseDir, refName)))?.trim();
+      if (sha && /^[0-9a-f]{7,40}$/i.test(sha)) return sha.slice(0, 8).toLowerCase();
     }
 
-    const packedRefsPath = path.join(commonGitDir, 'packed-refs');
-    if (fs.existsSync(packedRefsPath)) {
-      const lines = fs.readFileSync(packedRefsPath, 'utf8').split(/\r?\n/);
+    const packedRefsRaw = await readFileIfExistsUtf8(path.join(commonGitDir, 'packed-refs'));
+    if (packedRefsRaw !== null) {
+      const lines = packedRefsRaw.split(/\r?\n/);
       for (const line of lines) {
         if (!line || line.startsWith('#') || line.startsWith('^')) continue;
         const spaceIdx = line.indexOf(' ');
@@ -356,36 +372,40 @@ function readGitShortCommitFromRoot(runtimeRoot: string): string | null {
   return null;
 }
 
-function readFallbackGitShortCommit(): string | null {
-  if (cachedGitShortCommit !== undefined) return cachedGitShortCommit;
-  const runtimeRoot = resolveLeafRuntimeRoot(import.meta.url, '../../../..');
-  cachedGitShortCommit = readGitShortCommitFromRoot(runtimeRoot);
-  return cachedGitShortCommit;
+function readFallbackGitShortCommit(): Promise<string | null> {
+  if (!cachedGitShortCommitPromise) {
+    const runtimeRoot = resolveLeafRuntimeRoot(import.meta.url, '../../../..');
+    cachedGitShortCommitPromise = readGitShortCommitFromRoot(runtimeRoot);
+  }
+  return cachedGitShortCommitPromise;
 }
 
-function readFallbackPackageVersion(): string {
-  if (cachedPackageVersion !== null) return cachedPackageVersion;
-  try {
-    const runtimeRoot = resolveLeafRuntimeRoot(import.meta.url, '../../../..');
-    const candidates = [
-      // Desktop releases can advance independently of the repository package.
-      path.join(runtimeRoot, 'apps', 'desktop', 'package.json'),
-      path.join(runtimeRoot, 'package.json'),
-      path.join(runtimeRoot, 'packages', 'gateway', 'package.json'),
-    ];
-    for (const candidate of candidates) {
-      if (!fs.existsSync(candidate)) continue;
-      const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8')) as { version?: unknown };
-      if (typeof parsed.version === 'string' && parsed.version.trim()) {
-        cachedPackageVersion = parsed.version.trim();
-        return cachedPackageVersion;
+function readFallbackPackageVersion(): Promise<string> {
+  if (!cachedPackageVersionPromise) {
+    cachedPackageVersionPromise = (async () => {
+      try {
+        const runtimeRoot = resolveLeafRuntimeRoot(import.meta.url, '../../../..');
+        const candidates = [
+          // Desktop releases can advance independently of the repository package.
+          path.join(runtimeRoot, 'apps', 'desktop', 'package.json'),
+          path.join(runtimeRoot, 'package.json'),
+          path.join(runtimeRoot, 'packages', 'gateway', 'package.json'),
+        ];
+        for (const candidate of candidates) {
+          const raw = await readFileIfExistsUtf8(candidate);
+          if (raw === null) continue;
+          const parsed = JSON.parse(raw) as { version?: unknown };
+          if (typeof parsed.version === 'string' && parsed.version.trim()) {
+            return parsed.version.trim();
+          }
+        }
+      } catch {
+        // fallback below
       }
-    }
-  } catch {
-    // fallback below
+      return 'unknown';
+    })();
   }
-  cachedPackageVersion = 'unknown';
-  return cachedPackageVersion;
+  return cachedPackageVersionPromise;
 }
 
 export function resolveEnvHomeDir(
@@ -401,7 +421,7 @@ export interface OnboardingWorkspaceStatus {
   readonly workspaceError: string | null;
 }
 
-export function evaluateOnboardingWorkspaceStatus(
+export async function evaluateOnboardingWorkspaceStatus(
   candidatePath: string | null | undefined,
   opts: {
     env?: NodeJS.ProcessEnv;
@@ -411,7 +431,7 @@ export function evaluateOnboardingWorkspaceStatus(
     >;
     probeExists?: boolean;
   } = {},
-): OnboardingWorkspaceStatus {
+): Promise<OnboardingWorkspaceStatus> {
   const trimmed = typeof candidatePath === 'string' ? candidatePath.trim() : '';
   if (!trimmed) {
     return {
@@ -444,9 +464,9 @@ export function evaluateOnboardingWorkspaceStatus(
     };
   }
 
-  let linkStat: fs.Stats | null = null;
+  let linkStat: Stats | null = null;
   try {
-    linkStat = fs.lstatSync(checked.resolved);
+    linkStat = await fsp.lstat(checked.resolved);
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT') {
@@ -464,9 +484,9 @@ export function evaluateOnboardingWorkspaceStatus(
   }
 
   if (linkStat) {
-    let targetStat: fs.Stats;
+    let targetStat: Stats;
     try {
-      targetStat = fs.statSync(checked.resolved);
+      targetStat = await fsp.stat(checked.resolved);
     } catch {
       return {
         workspaceValid: false,
@@ -481,11 +501,8 @@ export function evaluateOnboardingWorkspaceStatus(
         workspaceError: '所选路径是文件而非目录，请选择一个有效的文件夹',
       };
     }
-    const safeResolved = resolveSafeWorkspaceDir(trimmed, checkOpts, {
-      ensureExists: false,
-      resolveCanonical: true,
-    });
-    if (!safeResolved) {
+    const canonical = await safeRealpathAsync(checked.resolved);
+    if (!canonical || checkForbiddenWorkspacePath(canonical, checkOpts)) {
       return {
         workspaceValid: false,
         workspaceExists: false,
@@ -506,7 +523,9 @@ export function evaluateOnboardingWorkspaceStatus(
   };
 }
 
-export function resolveAppVersionAndCommit(ctx: RouteContext): { appVersion: string; buildCommit: string } {
+export async function resolveAppVersionAndCommit(
+  ctx: RouteContext,
+): Promise<{ appVersion: string; buildCommit: string }> {
   const rawBuildId = nonEmpty(ctx.config.buildId);
   const envVersion = nonEmpty(ctx.env?.LEAF_APP_VERSION);
   const envCommit = nonEmpty(ctx.env?.LEAF_DESKTOP_BUILD_SHA);
@@ -521,9 +540,13 @@ export function resolveAppVersionAndCommit(ctx: RouteContext): { appVersion: str
   }
   const explicitBuildId =
     rawBuildId && rawBuildId !== DEFAULT_PLACEHOLDER_BUILD_ID ? rawBuildId : undefined;
+  const [fallbackVersion, fallbackCommit] = await Promise.all([
+    envVersion ? Promise.resolve(envVersion) : readFallbackPackageVersion(),
+    envCommit ?? explicitBuildId ? Promise.resolve(envCommit ?? explicitBuildId!) : readFallbackGitShortCommit(),
+  ]);
   return {
-    appVersion: envVersion ?? readFallbackPackageVersion(),
-    buildCommit: envCommit ?? explicitBuildId ?? readFallbackGitShortCommit() ?? 'dev',
+    appVersion: fallbackVersion,
+    buildCommit: fallbackCommit ?? 'dev',
   };
 }
 
@@ -995,7 +1018,7 @@ export async function verifyProviderConnectivity(opts: {
   const started = Date.now();
   const workspaceStatus =
     typeof opts.workspaceDir === 'string' && opts.workspaceDir.trim()
-      ? evaluateOnboardingWorkspaceStatus(opts.workspaceDir, {
+      ? await evaluateOnboardingWorkspaceStatus(opts.workspaceDir, {
           env: opts.env,
           config: opts.config,
           probeExists: true,
@@ -2325,7 +2348,7 @@ async function syncAndPersistSettings(
   ctx: RouteContext,
   settingsPatch: Record<string, unknown>,
   syncPatch: Record<string, unknown> = settingsPatch,
-  onRollback?: () => void,
+  onRollback?: () => void | Promise<void>,
 ): Promise<void> {
   const existing = readMergedSettings(ctx);
   const normalizedSettingsPatch = canonicalizeRootModelSettingsPatch(
@@ -2363,7 +2386,7 @@ async function syncAndPersistSettings(
       });
     } catch (err) {
       try { rollbackPolicy?.(); } catch { /* A concurrent policy edit takes precedence. */ }
-      onRollback?.();
+      await onRollback?.();
       await actorSync?.rollback();
       throw err;
     }
@@ -2891,12 +2914,12 @@ function normalizeWorkspacePathKey(p: string): string {
   return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
 }
 
-function hasGitMarkerInDirOrAncestor(dir: string, stopDirs: ReadonlySet<string>): boolean {
+async function hasGitMarkerInDirOrAncestor(dir: string, stopDirs: ReadonlySet<string>): Promise<boolean> {
   let current = path.resolve(dir);
   for (let depth = 0; depth < 12; depth += 1) {
     if (stopDirs.has(normalizeWorkspacePathKey(current))) return false;
     try {
-      const st = fs.lstatSync(path.join(current, '.git'));
+      const st = await fsp.lstat(path.join(current, '.git'));
       if (st.isDirectory() || st.isFile()) return true;
     } catch {
       // continue walking up
@@ -2908,23 +2931,20 @@ function hasGitMarkerInDirOrAncestor(dir: string, stopDirs: ReadonlySet<string>)
   return false;
 }
 
-function isExistingProjectDirectory(canonicalDir: string, homeDir: string): boolean {
+async function isExistingProjectDirectory(canonicalDir: string, homeDir: string): Promise<boolean> {
   const stopDirs = new Set<string>([
     normalizeWorkspacePathKey(homeDir),
     normalizeWorkspacePathKey(os.homedir()),
     normalizeWorkspacePathKey(os.tmpdir()),
   ]);
   for (const dir of [homeDir, os.homedir(), os.tmpdir()]) {
-    try {
-      stopDirs.add(normalizeWorkspacePathKey(fs.realpathSync(dir)));
-    } catch {
-      // ignore missing dirs
-    }
+    const real = await safeRealpathAsync(dir);
+    if (real) stopDirs.add(normalizeWorkspacePathKey(real));
   }
-  if (hasGitMarkerInDirOrAncestor(canonicalDir, stopDirs)) return true;
+  if (await hasGitMarkerInDirOrAncestor(canonicalDir, stopDirs)) return true;
   for (const marker of LAUNCH_PROJECT_MARKERS) {
     try {
-      const st = fs.lstatSync(path.join(canonicalDir, marker));
+      const st = await fsp.lstat(path.join(canonicalDir, marker));
       if (st.isFile()) return true;
     } catch {
       // continue
@@ -2933,7 +2953,7 @@ function isExistingProjectDirectory(canonicalDir: string, homeDir: string): bool
   return false;
 }
 
-function isWithinLeafOwnRuntimeRoot(candidateDir: string, env: NodeJS.ProcessEnv | undefined): boolean {
+async function isWithinLeafOwnRuntimeRoot(candidateDir: string, env: NodeJS.ProcessEnv | undefined): Promise<boolean> {
   const effectiveEnv = env ?? process.env;
   const roots = [
     resolveLeafRuntimeRoot(import.meta.url, '../../../..', {}),
@@ -2941,12 +2961,12 @@ function isWithinLeafOwnRuntimeRoot(candidateDir: string, env: NodeJS.ProcessEnv
     nonEmpty(effectiveEnv.LEAF_DESKTOP_RUNTIME_ROOT),
   ].filter((v): v is string => Boolean(v));
   const candVariants = [path.resolve(candidateDir)];
-  const realCand = safeRealpath(candidateDir);
+  const realCand = await safeRealpathAsync(candidateDir);
   if (realCand && !candVariants.includes(realCand)) candVariants.push(realCand);
   for (const rawRoot of roots) {
     const absRoot = path.resolve(rawRoot);
     const rootVariants = [absRoot];
-    const realRoot = safeRealpath(absRoot);
+    const realRoot = await safeRealpathAsync(absRoot);
     if (realRoot && !rootVariants.includes(realRoot)) rootVariants.push(realRoot);
     for (const c of candVariants) {
       for (const r of rootVariants) {
@@ -2957,7 +2977,7 @@ function isWithinLeafOwnRuntimeRoot(candidateDir: string, env: NodeJS.ProcessEnv
   return false;
 }
 
-function detectLaunchProjectWorkspaceDir(ctx: RouteContext): string | null {
+async function detectLaunchProjectWorkspaceDir(ctx: RouteContext): Promise<string | null> {
   let rawCandidate = nonEmpty(ctx.env?.LEAF_LAUNCH_CWD);
   if (!rawCandidate) {
     try {
@@ -2973,29 +2993,30 @@ function detectLaunchProjectWorkspaceDir(ctx: RouteContext): string | null {
     ...buildWorkspacePathCheckOptions(ctx.config, ctx.env),
     home: homeDir,
   };
-  const status = evaluateOnboardingWorkspaceStatus(rawCandidate, {
+  const checked = validateWorkspaceDirCandidate(rawCandidate, checkOpts);
+  if (!checked.ok) return null;
+
+  const status = await evaluateOnboardingWorkspaceStatus(rawCandidate, {
     env: ctx.env,
     config: ctx.config,
     probeExists: true,
   });
   if (!status.workspaceValid || !status.workspaceExists) return null;
 
-  const canonical = resolveSafeWorkspaceDir(rawCandidate, checkOpts, {
-    ensureExists: false,
-    resolveCanonical: true,
-  });
-  if (!canonical) return null;
-  if (isWithinLeafOwnRuntimeRoot(canonical, ctx.env)) return null;
-  return isExistingProjectDirectory(canonical, homeDir) ? canonical : null;
+  const canonical = await safeRealpathAsync(checked.resolved);
+  if (!canonical || checkForbiddenWorkspacePath(canonical, checkOpts)) return null;
+  if (await isWithinLeafOwnRuntimeRoot(canonical, ctx.env)) return null;
+  return (await isExistingProjectDirectory(canonical, homeDir)) ? canonical : null;
 }
 
-function containerWorkspaceDir(env: NodeJS.ProcessEnv, isolated: boolean): string | null {
+async function containerWorkspaceDir(env: NodeJS.ProcessEnv, isolated: boolean): Promise<string | null> {
   const dataDir = nonEmpty(env.LEAF_DATA_DIR) ?? nonEmpty(process.env.LEAF_DATA_DIR) ?? '/var/lib/leaf';
   const root = path.resolve(dataDir, 'workspaces');
   if (!isolated && root !== '/var/lib/leaf/workspaces') return null;
   try {
-    if (!fs.lstatSync(root).isDirectory()) return null;
-    const projects = fs.readdirSync(root, { withFileTypes: true })
+    if (!(await fsp.lstat(root)).isDirectory()) return null;
+    const entries = await fsp.readdir(root, { withFileTypes: true });
+    const projects = entries
       .filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
       .map(entry => entry.name)
       .sort();
@@ -3040,7 +3061,7 @@ function buildWorkspaceQuickPaths(opts: {
   return out;
 }
 
-function buildOnboardingStatusPayload(ctx: RouteContext, probeWorkspace = true): Record<string, unknown> {
+async function buildOnboardingStatusPayload(ctx: RouteContext, probeWorkspace = true): Promise<Record<string, unknown>> {
   const env = ctx.env ?? process.env;
   const managedRuntime = isManagedRuntimeMode(env);
   const merged = readMergedSettings(ctx);
@@ -3097,9 +3118,9 @@ function buildOnboardingStatusPayload(ctx: RouteContext, probeWorkspace = true):
   const workspaceDir = managedRuntime ? null : nonEmpty(merged.workspaceDir) ?? null;
   const isolatedWorkspace = !managedRuntime && ctx.env?.LEAF_ISOLATED_INSTANCE === '1' ? (nonEmpty(ctx.env.LEAF_WORKSPACE_DIR) ?? null) : null;
   const containerIsolated = env.LEAF_CONTAINER_ISOLATED === '1';
-  const containerWorkspace = !managedRuntime && probeWorkspace ? containerWorkspaceDir(env, containerIsolated) : null;
+  const containerWorkspace = !managedRuntime && probeWorkspace ? await containerWorkspaceDir(env, containerIsolated) : null;
   const defaultWorkspaceDir = managedRuntime ? null : containerWorkspace ?? path.join(resolveEnvHomeDir(ctx.env), 'LeafAgent');
-  const launchProjectDir = !managedRuntime && probeWorkspace && !isolatedWorkspace && !containerWorkspace ? detectLaunchProjectWorkspaceDir(ctx) : null;
+  const launchProjectDir = !managedRuntime && probeWorkspace && !isolatedWorkspace && !containerWorkspace ? await detectLaunchProjectWorkspaceDir(ctx) : null;
   const suggestedWorkspaceDir = managedRuntime ? null : workspaceDir ?? isolatedWorkspace ?? launchProjectDir ?? defaultWorkspaceDir;
   const workspaceQuickPaths = managedRuntime
     ? []
@@ -3111,11 +3132,11 @@ function buildOnboardingStatusPayload(ctx: RouteContext, probeWorkspace = true):
       });
   // Even validation alone resolves symlinks via lstat. The discovery
   // consent preview needs only the configured string, never a live probe.
-  const workspaceStatus = !managedRuntime && probeWorkspace ? evaluateOnboardingWorkspaceStatus(workspaceDir ?? suggestedWorkspaceDir!, {
+  const workspaceStatus = !managedRuntime && probeWorkspace ? await evaluateOnboardingWorkspaceStatus(workspaceDir ?? suggestedWorkspaceDir!, {
     env: ctx.env,
     config: ctx.config,
   }) : undefined;
-  const { appVersion, buildCommit } = resolveAppVersionAndCommit(ctx);
+  const { appVersion, buildCommit } = await resolveAppVersionAndCommit(ctx);
   const importsRec =
     merged['desktop.imports'] && typeof merged['desktop.imports'] === 'object' && !Array.isArray(merged['desktop.imports'])
       ? (merged['desktop.imports'] as Record<string, unknown>)
@@ -3329,14 +3350,26 @@ async function handleCliHistory({ ctx, req, res, method, url }: RouteRequest, ma
     homeDir: resolveEnvHomeDir(ctx.env),
     includeProjects: selections.map(selection => selection.projectPath),
   });
-  const canonicalSelection = (projectPath: string): string => {
-    let resolved = projectPath.trim();
-    try { resolved = fs.realpathSync.native(resolved); } catch { /* keep lexical path */ }
-    return normalizePathKey(resolved, process.platform);
+  const canonicalCache = new Map<string, string>();
+  const canonicalSelection = async (projectPath: string): Promise<string> => {
+    const trimmed = projectPath.trim();
+    const cached = canonicalCache.get(trimmed);
+    if (cached !== undefined) return cached;
+    let resolved = trimmed;
+    try { resolved = await fsp.realpath(resolved); } catch { /* keep lexical path */ }
+    const key = normalizePathKey(resolved, process.platform);
+    canonicalCache.set(trimmed, key);
+    return key;
   };
-  const selectionsByPath = new Map(selections.map(selection => [canonicalSelection(selection.projectPath), selection]));
-  const segments = preview.projects.flatMap(project => project.segments.filter(segment => {
-    const selection = selectionsByPath.get(canonicalSelection(project.projectPath));
+  const selectionEntries = await Promise.all(
+    selections.map(async (selection) => [await canonicalSelection(selection.projectPath), selection] as const),
+  );
+  const selectionsByPath = new Map(selectionEntries);
+  const projectKeys = await Promise.all(
+    preview.projects.map((project) => canonicalSelection(project.projectPath)),
+  );
+  const segments = preview.projects.flatMap((project, idx) => project.segments.filter(segment => {
+    const selection = selectionsByPath.get(projectKeys[idx]!);
     if (!selection) return false;
     return !selection?.source || selection.source === segment.source;
   }).map(segment => ({
@@ -3369,7 +3402,7 @@ export async function handleOnboardingRoutes(r: RouteRequest): Promise<boolean> 
   if (pathname === '/api/onboarding/status') {
     if (!admitRoute(r, ['GET'], 'owner')) return true;
     if (!managed) await refreshDeferredOnboardingReadiness(ctx);
-    sendJson(res, 200, buildOnboardingStatusPayload(ctx));
+    sendJson(res, 200, await buildOnboardingStatusPayload(ctx));
     return true;
   }
 
@@ -3906,12 +3939,12 @@ async function executeCustomApiProviderSave(
   const saved = await withRuntimeSettingsSyncQueue(ctx, async () => {
     let prevKeyFileRaw: string | null = null;
     let hadKeyFileBefore = false;
-    const upserted = await withSettingsWriteQueue(ctx, () => {
+    const upserted = await withSettingsWriteQueue(ctx, async () => {
       if (settingsPatch) {
         try {
-          const st = fs.lstatSync(providerKeysPath);
+          const st = await fsp.lstat(providerKeysPath);
           if (!st.isSymbolicLink() && st.isFile()) {
-            prevKeyFileRaw = fs.readFileSync(providerKeysPath, 'utf8');
+            prevKeyFileRaw = await fsp.readFile(providerKeysPath, 'utf8');
             hadKeyFileBefore = true;
           }
         } catch {
@@ -3929,12 +3962,12 @@ async function executeCustomApiProviderSave(
       clearWorkerOnTargetChange(previous, settingsPatch);
       const prevPolicyDefault = ctx.config.policyStore?.getSnapshot({ force: true }).policy.defaultModel;
       const syncPatch = model ? settingsPatch : { ...settingsPatch, clearDefaultModel: true };
-      await syncAndPersistSettings(ctx, settingsPatch, syncPatch, () => {
+      await syncAndPersistSettings(ctx, settingsPatch, syncPatch, async () => {
         try {
           if (hadKeyFileBefore && prevKeyFileRaw !== null) {
             writeProviderKeysRawAtomicSync(providerKeysPath, prevKeyFileRaw);
           } else if (!hadKeyFileBefore) {
-            fs.rmSync(providerKeysPath, { force: true });
+            await fsp.rm(providerKeysPath, { force: true });
           }
         } catch {
           // Best-effort provider-keys rollback
