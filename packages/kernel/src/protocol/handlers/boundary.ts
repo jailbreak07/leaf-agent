@@ -16,6 +16,7 @@ import { indexMessageMetaInTx, type PreExtractedDeliverableBody } from '../../st
 import {
   apiSpendIdentity,
   batchLoadSyncOwnerReportSeqsByTurnIds,
+  type ContextBlob,
   isOwnerInboxMessage,
   ownerInboxSqlPredicate,
   isReservedOwnerInboxKind,
@@ -212,30 +213,48 @@ function indexContextBlobs(ctx: KernelHandlerContext, msg: BoundaryMessageInput,
     throw makeInvalidParams('Invalid turn context manifest');
   }
   const db = ctx.db.raw;
-  const pin = db.prepare(`INSERT INTO trace_index
-    (id, sha256, bytes, compressed_bytes, codec, created_at, expires_at, pinned)
-    VALUES (?, ?, ?, ?, 'zstd', ?, ?, 0)
-    ON CONFLICT(id) DO UPDATE SET
-      sha256 = excluded.sha256,
-      bytes = excluded.bytes,
-      compressed_bytes = excluded.compressed_bytes,
-      codec = excluded.codec,
-      expires_at = CASE WHEN trace_index.pinned = 1 THEN NULL ELSE excluded.expires_at END`);
-  const link = db.prepare('INSERT OR IGNORE INTO trace_context_refs (message_id, sha256) VALUES (?, ?)');
-  db.prepare('DELETE FROM trace_context_refs WHERE message_id = ?').run(msg.id);
+  const unique = new Map<string, ContextBlob>();
   for (const blob of blobs) {
     if (!blob || typeof blob.sha256 !== 'string' || !SHA256_HEX_RE.test(blob.sha256)) {
       throw makeInvalidParams('Invalid turn context digest');
     }
-    pin.run(
-      `context:${blob.sha256}`,
-      blob.sha256,
-      toStrictNonNegInt(blob.bytes),
-      toStrictNonNegInt(blob.compressedBytes),
-      now,
-      now + DEFAULT_UNREFERENCED_TRACE_INDEX_RETENTION_MS,
-    );
-    link.run(msg.id, blob.sha256);
+    // Preserve the prior last-write-wins behavior if an untrusted caller sends
+    // duplicate digests with different size metadata.
+    unique.set(blob.sha256, blob);
+  }
+  // Validate and deduplicate first, then issue bounded multi-row statements.
+  // The previous loop invoked two SQLite statements per historical blob. A
+  // long API step still retains the same reference rows for trace reads and GC,
+  // but the single-writer transaction now crosses the boundary in O(batches)
+  // statements instead of O(blobs).
+  db.prepare('DELETE FROM trace_context_refs WHERE message_id = ?').run(msg.id);
+  const entries = [...unique.values()];
+  const batchSize = 256;
+  for (let offset = 0; offset < entries.length; offset += batchSize) {
+    const batch = entries.slice(offset, offset + batchSize);
+    const values = batch.map(() => '(?, ?, ?, ?, \'zstd\', ?, ?, 0)').join(', ');
+    const params: Array<string | number> = [];
+    for (const blob of batch) {
+      params.push(
+        `context:${blob.sha256}`,
+        blob.sha256,
+        toStrictNonNegInt(blob.bytes),
+        toStrictNonNegInt(blob.compressedBytes),
+        now,
+        now + DEFAULT_UNREFERENCED_TRACE_INDEX_RETENTION_MS,
+      );
+    }
+    db.prepare(`INSERT INTO trace_index
+      (id, sha256, bytes, compressed_bytes, codec, created_at, expires_at, pinned)
+      VALUES ${values}
+      ON CONFLICT(id) DO NOTHING`).run(...params);
+  }
+  for (let offset = 0; offset < entries.length; offset += batchSize) {
+    const batch = entries.slice(offset, offset + batchSize);
+    const values = batch.map(() => '(?, ?)').join(', ');
+    const params: string[] = [];
+    for (const blob of batch) params.push(msg.id, blob.sha256);
+    db.prepare(`INSERT OR IGNORE INTO trace_context_refs (message_id, sha256) VALUES ${values}`).run(...params);
   }
 }
 

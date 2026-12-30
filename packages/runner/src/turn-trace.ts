@@ -121,6 +121,16 @@ function snapshot<T>(data: T): T {
 export class TurnTrace {
   readonly requests: TraceRequest[] = [];
   readonly expansions = new Map<string, TraceEmbed>();
+  /**
+   * Content-addressed trace blobs are shared by successive API steps. Keep the
+   * small amount of CAS metadata in memory for this turn so a repeated history
+   * string does not get hashed, compressed, stat'ed, and utime-refreshed again.
+   * The map stores string keys only. The string itself is already retained by
+   * the model message history and is not cloned here.
+   */
+  private readonly contextBlobMemo = new Map<string, { sha256: string; bytes: number }>();
+  private readonly contextBlobs = new Map<string, ContextBlob>();
+  private readonly redactionMemo = new Map<string, string>();
   systemPrompt: string | null = null;
   memories = emptyMemory();
   /** Prefix values kept for a CLI resume even though the delta prompt omits
@@ -186,6 +196,9 @@ export class TurnTrace {
       mode: 'api', kind: compact ? 'compact' : 'main', model, systemPrompt: system,
       memories: this.memories.block && system.includes(this.memories.block) ? this.memories :
         this.memories.block ? emptyMemory() : this.memories,
+      // Freeze the request before tool execution appends the next result to
+      // the shared model history. The trace writer reuses this snapshot and
+      // performs the redacting copy at attach time without another clone.
       historyAndTools: snapshot({ messages, tools, options: { toolChoice, reasoningEffort, maxTokens, stream, background } }),
     });
     return request;
@@ -273,7 +286,13 @@ export class TurnTrace {
         requestKinds: [...new Set(this.requests.map(r => `${r.mode}·${r.kind}`))],
         headline, triggerPreview: trigger,
       };
-      const { sha256, blobs } = await writeContext(this.tracesDir, { version: 1, requests: this.requests });
+      const { sha256, blobs } = await writeContext(
+        this.tracesDir,
+        { version: 1, requests: this.requests },
+        this.contextBlobMemo,
+        this.contextBlobs,
+        this.redactionMemo,
+      );
       message.contextBlobs = blobs;
       message.meta = {
         ...message.meta, contextManifestCasSha256: sha256, contextSizes: totalSizes(this.requests), contextSummary: summary,
@@ -287,12 +306,34 @@ export class TurnTrace {
 
 // Separate identical text even where a CLI/provider has concatenated several
 // sections. Never interpret keys or objects supplied by a tool as references.
-async function writeContext(tracesDir: string, manifest: TurnContextManifest) {
-  const safe = redactSecretValue(snapshot(manifest));
+async function writeContext(
+  tracesDir: string,
+  manifest: TurnContextManifest,
+  textMemo: Map<string, { sha256: string; bytes: number }> = new Map(),
+  blobMemo: Map<string, ContextBlob> = new Map(),
+  redactionMemo: Map<string, string> = new Map(),
+) {
+  // redactSecretValue is a non-mutating structural transform. Calling
+  // snapshot() before it used to clone every history message a second time on
+  // every step, before the redactor cloned it again. Avoid that redundant full
+  // deep copy while retaining the exact redaction and JSON shape.
+  // Keep each request's redaction walk independent. The redactor uses a
+  // WeakSet to detect cycles, and sharing that set across requests would mark
+  // intentionally reused message objects as circular references.
+  const safe: TurnContextManifest = {
+    version: manifest.version,
+    requests: manifest.requests.map(request => redactSecretValue(request, 0, new WeakSet(), redactionMemo)),
+  };
   const strings = new Map<string, Buffer>();
-  const add = (text: string) => {
-    const sha = createHash('sha256').update(text).digest('hex');
-    if (!strings.has(sha)) strings.set(sha, Buffer.from(text));
+  const referenced = new Set<string>();
+  const add = (text: string, memoize = true) => {
+    const memo = memoize ? textMemo.get(text) : undefined;
+    const sha = memo?.sha256 ?? createHash('sha256').update(text).digest('hex');
+    referenced.add(sha);
+    if (memoize && !memo) textMemo.set(text, { sha256: sha, bytes: Buffer.byteLength(text) });
+    // A previous attach may have memoized the digest before a disk write
+    // failed. Retry such a blob until its successful CAS metadata is present.
+    if ((!memo || !blobMemo.has(sha)) && !strings.has(sha)) strings.set(sha, Buffer.from(text));
     return sha;
   };
   const anchors = [...new Set(safe.requests.flatMap(r =>
@@ -322,12 +363,34 @@ async function writeContext(tracesDir: string, manifest: TurnContextManifest) {
     }
     return TRACE_TEXT_REF + parts.flatMap(pieces).join('.');
   });
-  const sha256 = add(packed);
-  const entries = [...strings.values()];
-  const blobs: ContextBlob[] = [];
+  // A manifest changes on every step. Do not retain its full JSON as a memo
+  // key, while still memoizing reusable history/tool text above.
+  const sha256 = add(packed, false);
+  const entries = [...strings.entries()];
   for (let i = 0; i < entries.length; i += 8) {
-    const batch = await Promise.all(entries.slice(i, i + 8).map(bytes => writeTraceBlobAtomicAsync(tracesDir, bytes)));
-    for (const { sha256, bytes, compressedBytes } of batch) blobs.push({ sha256, bytes, compressedBytes });
+    await Promise.all(entries.slice(i, i + 8).map(async ([sha, bytes]) => {
+      const written = await writeTraceBlobAtomicAsync(tracesDir, bytes, Date.now(), sha);
+      const blob = { sha256: written.sha256, bytes: written.bytes, compressedBytes: written.compressedBytes };
+      blobMemo.set(sha, blob);
+    }));
   }
+  // The manifest itself is always new when the request/response changes. Add
+  // it after the externalized text so the CAS list is complete and ordered as
+  // before. Repeated text blobs resolve from memo without touching the disk.
+  const manifestBlob = blobMemo.get(sha256) ?? await (async () => {
+    const written = await writeTraceBlobAtomicAsync(tracesDir, Buffer.from(packed), Date.now(), sha256);
+    const blob = { sha256: written.sha256, bytes: written.bytes, compressedBytes: written.compressedBytes };
+    blobMemo.set(sha256, blob);
+    return blob;
+  })();
+  const blobs: ContextBlob[] = [];
+  for (const sha of referenced) {
+    const blob = blobMemo.get(sha);
+    if (blob) blobs.push(blob);
+  }
+  // `add(packed)` is the final insertion into `referenced`, matching the
+  // historical text-blobs-then-manifest order. Keep that stable for callers
+  // that display or instrument the emitted list.
+  if (!blobs.some(blob => blob.sha256 === manifestBlob.sha256)) blobs.push(manifestBlob);
   return { sha256, blobs };
 }
