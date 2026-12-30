@@ -18,8 +18,9 @@ import {
 import { probeWritableTempParent, resolveRoRootTmpBase } from '../../execd/test/helpers/ro-root-tmpdir.ts';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import { createActorToolExecutor, createHostTurnExecutor } from '../../runner/src/host-turn-executor.ts';
+import { isBundleFresh } from '../bin/cli-runtime.mjs';
 import { runCtxMain } from '../src/ctx/index.ts';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import net from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { parseWorktreeCommandArgs } from '../src/ctx/commands/work.ts';
@@ -29,7 +30,23 @@ import { queryOwnerLeftRail } from '../../store/src/index.ts';
 import { DEFAULT_PIPELINE_MAX_WORKTREE_PROBES, queryPipelineDbSnapshot, type PipelineScoreboard } from '../src/ctx/commands/work-ps-pipeline.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const CLI_BIN_DIR = path.join(REPO_ROOT, 'packages/cli/bin');
+const BIN_CTX_MJS = path.join(CLI_BIN_DIR, 'ctx.mjs');
+const CTX_BUNDLE_DIR = path.join(REPO_ROOT, 'packages/cli/dist/ctx-bundle');
 const CTX_CLI_ENTRY = path.join(REPO_ROOT, 'packages/cli/src/ctx/index.ts');
+
+function ensureCtxBundleBuilt(): boolean {
+  const bundleEntry = path.join(CTX_BUNDLE_DIR, 'index.js');
+  if (fs.existsSync(bundleEntry) && isBundleFresh(REPO_ROOT, CTX_BUNDLE_DIR)) {
+    return true;
+  }
+  const res = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'build-dist.mjs')], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+  return res.status === 0 && fs.existsSync(bundleEntry);
+}
 
 const MAX_UDS_BASE_BYTES = 64;
 const MAX_UDS_SOCKET_BYTES = 100;
@@ -339,13 +356,15 @@ describe('ctx bg CLI: host & strict bwrap sandbox E2E', () => {
     const kernelSock = path.join(base, 'kernel.sock');
     const execdSock = path.join(base, 'execd.sock');
 
+    assert.equal(ensureCtxBundleBuilt(), true, 'Expected packages/cli/dist/ctx-bundle to be available for strict bwrap ctx execution');
+    const daemonPath = `${CLI_BIN_DIR}:${process.env.PATH ?? '/usr/bin:/bin'}`;
     const db = openKernelDb(dbPath);
     const kernel = new KernelServer(db, { socketPath: kernelSock, execdSockPath: execdSock, groupCommitMs: 2 });
     const kClient = new KernelClient(kernelSock);
     const daemon = createExecdDaemon({
       socketPath: execdSock,
       sandboxMode: 'strict',
-      env: { PATH: process.env.PATH, LEAF_DATA_DIR: base, LEAF_KERNEL_SOCK: kernelSock, LEAF_STATE_DB: dbPath },
+      env: { PATH: daemonPath, LEAF_DATA_DIR: base, LEAF_KERNEL_SOCK: kernelSock, LEAF_STATE_DB: dbPath },
       log: () => {},
     });
     const execdClient = createExecdClient({ socketPath: execdSock });
@@ -414,11 +433,12 @@ describe('ctx bg CLI: host & strict bwrap sandbox E2E', () => {
 
       // Now run `ctx bg` commands from INSIDE Worker A's strict bwrap container:
       // 1) Prove direct connect to execd.sock fails (masked with /dev/null inside bwrap!)
-      // 2) Prove `ctx bg list --json` sees ONLY taskA (even if LEAF_ACTOR_ID=root is spoofed!)
-      // 3) Prove `ctx bg status <taskB>` is rejected with PERMISSION_DENIED
-      // 4) Prove `ctx bg extend <taskA> --by 10m --json` resets overdue -> running
-      // 5) Prove `ctx bg kill <taskA> --json` stops taskA cleanly!
-      const ctxCmd = `${JSON.stringify(process.execPath)} ${JSON.stringify(CTX_CLI_ENTRY)}`;
+      // 2) Prove raw source checkout stays hidden while bundled `bin/ctx.mjs` runs via PATH
+      // 3) Prove `ctx bg list --json` sees ONLY taskA (even if LEAF_ACTOR_ID=root is spoofed!)
+      // 4) Prove `ctx bg status <taskB>` is rejected with PERMISSION_DENIED
+      // 5) Prove `ctx bg extend <taskA> --by 10m --json` resets overdue -> running
+      // 6) Prove `ctx bg kill <taskA> --json` stops taskA cleanly!
+      const ctxCmd = `${JSON.stringify(process.execPath)} ${JSON.stringify(BIN_CTX_MJS)}`;
       const probeExecdMaskedJs = [
         "const net = require('node:net');",
         `const s = net.createConnection(${JSON.stringify(execdSock)});`,
@@ -428,6 +448,7 @@ describe('ctx bg CLI: host & strict bwrap sandbox E2E', () => {
 
       const inSandboxScript = [
         'set -e',
+        `test ! -e ${JSON.stringify(CTX_CLI_ENTRY)}`,
         `${JSON.stringify(process.execPath)} -e ${JSON.stringify(probeExecdMaskedJs)}`,
         `LEAF_ACTOR_ID=root ${ctxCmd} ps --bg --json > ${JSON.stringify(path.join(worktree, 'list.json'))}`,
         `if LEAF_ACTOR_ID=root ${ctxCmd} cancel ${taskB} --json > ${JSON.stringify(path.join(worktree, 'deny.err'))} 2>&1; then echo CROSS_KILL=LEAK; exit 1; else echo CROSS_KILL=BLOCKED; fi`,
@@ -445,7 +466,7 @@ describe('ctx bg CLI: host & strict bwrap sandbox E2E', () => {
           actorKind: 'worker',
           parentId: 'root',
           runtimeEnv: {
-            PATH: process.env.PATH ?? '/usr/bin:/bin',
+            PATH: daemonPath,
             LEAF_STATE_DB: dbPath,
             LEAF_EXECD_SOCK: execdSock,
           },
