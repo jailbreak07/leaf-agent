@@ -8,6 +8,7 @@ import {
   makeSnippet,
   normalizeSearchQuery,
   parseSearchScopes,
+  redactSecrets,
   type DetectedEntityId,
   type RrfCandidateList,
 } from '../../platform/src/index.ts';
@@ -229,7 +230,23 @@ function htmlReport(hit: RoFindHit): boolean {
 // results must be locatable in the reader, including for old flattened FTS
 // excerpts and raw rg matches. Never fall back to either for an HTML snippet.
 function consoleHtmlSnippet(body: string | null, query: string): string | null {
-  return body && excerptMatchesQuery(body, query) ? makeSnippet(body, query) : null;
+  const safeBody = body ? redactSecrets(body) : body;
+  return safeBody && excerptMatchesQuery(safeBody, query) ? makeSnippet(safeBody, query) : null;
+}
+
+function makeRedactedSnippet(text: string, query: string): string {
+  if (!text) return '';
+  if (text.length <= 2048 || text.includes('-----BEGIN')) {
+    return makeSnippet(redactSecrets(text), query);
+  }
+  const padded = makeSnippet(text, query, 512);
+  const hadPrefix = padded.startsWith('…');
+  const hadSuffix = padded.endsWith('…');
+  const inner = padded.slice(hadPrefix ? 1 : 0, hadSuffix ? -1 : undefined);
+  const clipped = makeSnippet(redactSecrets(inner), query);
+  const prefix = hadPrefix && !clipped.startsWith('…') ? '…' : '';
+  const suffix = hadSuffix && !clipped.endsWith('…') ? '…' : '';
+  return `${prefix}${clipped}${suffix}`;
 }
 
 function mapRgHitsToFindHits(rgHits: readonly RgFileHit[], rootId: string): RoFindHit[] {
@@ -237,8 +254,8 @@ function mapRgHitsToFindHits(rgHits: readonly RgFileHit[], rootId: string): RoFi
     kind: 'docs',
     id: `${h.filePath}:${h.lineNumber}`,
     name: h.fileName,
-    title: h.title || path.basename(h.filePath),
-    snippet: h.snippet,
+    title: redactSecrets(h.title || path.basename(h.filePath)),
+    snippet: redactSecrets(h.snippet),
     file_path: h.filePath,
     file_name: h.fileName,
     file_format: h.fileFormat,
@@ -923,11 +940,18 @@ function fuseScopeLists(
     const finalSnippet =
       bodySnippet ??
       (effectiveRawSnippet !== undefined
-        ? makeSnippet(effectiveRawSnippet, effectiveSnippetQuery)
+        ? makeRedactedSnippet(effectiveRawSnippet, effectiveSnippetQuery)
         : undefined);
+    const safeSnippet =
+      finalSnippet !== undefined
+        ? (extras.consoleFeed ? cleanDeliverableRefs(finalSnippet) : finalSnippet)
+        : typeof entry.item.snippet === 'string'
+          ? redactSecrets(entry.item.snippet)
+          : undefined;
     return {
       ...entry.item,
-      ...(finalSnippet !== undefined ? { snippet: extras.consoleFeed ? cleanDeliverableRefs(finalSnippet) : finalSnippet } : {}),
+      title: redactSecrets(entry.item.title),
+      ...(safeSnippet !== undefined ? { snippet: safeSnippet } : {}),
       score: Math.round(entry.score * 1_000_000) / 1_000_000,
     };
   });
@@ -1372,6 +1396,11 @@ export class SearchReadOnlyQueries<TFile = unknown> {
 
     if (opts.consoleFeed && canReadWorkspaceKnowledge && scopes.has('issues')) {
       attachConsoleIssueTitles(this.ctx.db, result.hits);
+      for (const hit of result.hits) {
+        if (typeof hit.issue_title === 'string') {
+          hit.issue_title = redactSecrets(hit.issue_title);
+        }
+      }
     }
     return {
       result,
@@ -1783,7 +1812,7 @@ export class SearchReadOnlyQueries<TFile = unknown> {
             prefetched,
           );
           if (bodySnippet && !opts.signal?.aborted) {
-            hit.snippet = opts.consoleFeed ? cleanDeliverableRefs(bodySnippet) : bodySnippet;
+            hit.snippet = redactSecrets(opts.consoleFeed ? cleanDeliverableRefs(bodySnippet) : bodySnippet);
           }
         },
         opts.signal,

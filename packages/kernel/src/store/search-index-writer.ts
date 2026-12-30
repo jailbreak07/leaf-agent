@@ -353,6 +353,26 @@ export function statIndexableDeliverableFile(
   }
 }
 
+function finalizeExtractedDeliverableBody(
+  raw: string,
+  diskStat: DeliverableDiskStat,
+): PreExtractedDeliverableBody {
+  const cleanRaw =
+    diskStat.mode === 'html'
+      ? extractCleanHtmlText(raw)
+      : raw.replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  const maskedRaw = redactSecrets(cleanRaw);
+  const cleanBody = truncateUtf8Bytes(maskedRaw, DELIVERABLE_FTS_V3_BODY_MAX_BYTES);
+  const hash = crypto.createHash('sha256').update(cleanBody).digest('hex').slice(0, 16);
+  const excerpt = cleanBody.slice(0, DELIVERABLE_CONTENT_EXCERPT_MAX_CHARS);
+  return {
+    normBody: normalizeSearchIndexText(cleanBody),
+    mtimeMs: diskStat.mtimeMs,
+    hash,
+    excerpt,
+  };
+}
+
 export function extractDeliverableBodyFromDisk(
   diskStat: DeliverableDiskStat,
 ): PreExtractedDeliverableBody | null {
@@ -363,19 +383,7 @@ export function extractDeliverableBodyFromDisk(
     ino: diskStat.ino,
   });
   if (raw === null) return null;
-  const cleanRaw =
-    diskStat.mode === 'html'
-      ? extractCleanHtmlText(raw)
-      : raw.replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
-  const cleanBody = truncateUtf8Bytes(cleanRaw, DELIVERABLE_FTS_V3_BODY_MAX_BYTES);
-  const hash = crypto.createHash('sha256').update(cleanBody).digest('hex').slice(0, 16);
-  const excerpt = cleanBody.slice(0, DELIVERABLE_CONTENT_EXCERPT_MAX_CHARS);
-  return {
-    normBody: normalizeSearchIndexText(cleanBody),
-    mtimeMs: diskStat.mtimeMs,
-    hash,
-    excerpt,
-  };
+  return finalizeExtractedDeliverableBody(raw, diskStat);
 }
 
 export interface PreExtractedDeliverableBody {
@@ -470,19 +478,7 @@ export async function extractDeliverableBodyFromDiskAsync(
     ino: diskStat.ino,
   });
   if (raw === null) return null;
-  const cleanRaw =
-    diskStat.mode === 'html'
-      ? extractCleanHtmlText(raw)
-      : raw.replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
-  const cleanBody = truncateUtf8Bytes(cleanRaw, DELIVERABLE_FTS_V3_BODY_MAX_BYTES);
-  const hash = crypto.createHash('sha256').update(cleanBody).digest('hex').slice(0, 16);
-  const excerpt = cleanBody.slice(0, DELIVERABLE_CONTENT_EXCERPT_MAX_CHARS);
-  return {
-    normBody: normalizeSearchIndexText(cleanBody),
-    mtimeMs: diskStat.mtimeMs,
-    hash,
-    excerpt,
-  };
+  return finalizeExtractedDeliverableBody(raw, diskStat);
 }
 
 export async function preExtractDeliverableBodyFromDiskAsync(
@@ -2129,9 +2125,9 @@ function syncDeliverableGraphAndTemporalInTx(
   }
 
   const snippetText = [
-    row.title ?? '',
+    redactSecrets(row.title ?? ''),
     row.filePath ?? '',
-    row.preExtractedBody?.excerpt ?? metaRow?.content_excerpt ?? '',
+    row.preExtractedBody?.excerpt ?? (metaRow?.content_excerpt ? redactSecrets(metaRow.content_excerpt) : ''),
   ]
     .filter(Boolean)
     .join('\n');
@@ -2587,7 +2583,7 @@ function indexDeliverableInTxInner(db: DatabaseSync, row: DeliverableIndexInput)
   if (!rowid) return;
   syncDeliverableGraphAndTemporalInTx(stmts, rowid, row);
   const refOrPath = [row.fileName, row.filePath, row.fromActor].filter(Boolean).join(' ');
-  const normTitle = normalizeSearchIndexText(row.title ?? '');
+  const normTitle = normalizeSearchIndexText(redactSecrets(row.title ?? ''));
   const normRefOrPath = normalizeSearchIndexText(refOrPath);
   const normSourceId = normalizeSearchIndexText(row.sourceId ?? '');
   const metaSig = computeDeliverableFtsMetaSig(normTitle, normRefOrPath, normSourceId);
@@ -2654,7 +2650,7 @@ function indexDeliverableInTxInner(db: DatabaseSync, row: DeliverableIndexInput)
           if (canonicalRow.content_hash !== null || canonicalRow.content_excerpt !== null) {
             stmts.updDeliverableHashAndExcerpt?.run(
               canonicalRow.content_hash,
-              canonicalRow.content_excerpt,
+              canonicalRow.content_excerpt !== null ? redactSecrets(canonicalRow.content_excerpt) : null,
               rowid,
             );
           }
@@ -2676,7 +2672,7 @@ function indexDeliverableInTxInner(db: DatabaseSync, row: DeliverableIndexInput)
         } else if (canonicalRow.content_hash !== null || canonicalRow.content_excerpt !== null) {
           stmts.updDeliverableHashAndExcerpt?.run(
             canonicalRow.content_hash,
-            canonicalRow.content_excerpt,
+            canonicalRow.content_excerpt !== null ? redactSecrets(canonicalRow.content_excerpt) : null,
             rowid,
           );
         }
@@ -2723,7 +2719,7 @@ function indexDeliverableInTxInner(db: DatabaseSync, row: DeliverableIndexInput)
           return null;
         }
         return typeof existingMeta?.content_excerpt === 'string' && existingMeta.content_excerpt.length > 0
-          ? normalizeSearchIndexText(existingMeta.content_excerpt)
+          ? normalizeSearchIndexText(redactSecrets(existingMeta.content_excerpt))
           : '';
       }
       if (
@@ -2732,7 +2728,7 @@ function indexDeliverableInTxInner(db: DatabaseSync, row: DeliverableIndexInput)
         typeof existingMeta.content_excerpt === 'string' &&
         existingMeta.content_excerpt.length > 0
       ) {
-        return normalizeSearchIndexText(existingMeta.content_excerpt);
+        return normalizeSearchIndexText(redactSecrets(existingMeta.content_excerpt));
       }
       return '';
     };
@@ -2781,7 +2777,7 @@ function indexDeliverableInTxInner(db: DatabaseSync, row: DeliverableIndexInput)
           return;
         }
         if (typeof existingMeta?.content_excerpt === 'string' && existingMeta.content_excerpt.length > 0) {
-          normBody = normalizeSearchIndexText(existingMeta.content_excerpt);
+          normBody = normalizeSearchIndexText(redactSecrets(existingMeta.content_excerpt));
         }
       }
       enqueuePendingDeliverableBodyRowid(db, rowid, stmts.isContentlessV3);

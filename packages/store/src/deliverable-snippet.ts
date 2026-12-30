@@ -14,6 +14,7 @@ import {
   isRelativeDeliverablePath,
   isSensitiveFilePath,
   makeSnippet,
+  redactSecrets,
   resolveAuthorizedAbsoluteDeliverablePath,
   resolveRelativeDeliverablePath,
 } from '../../platform/src/index.ts';
@@ -188,12 +189,12 @@ export function readBoundedDeliverableSnippetBody(
     }
     if (offset === 0) return '';
     const raw = buf.subarray(0, offset).toString('utf8');
-    if (realMode === 'html' && opts?.visibleHtmlOnly) return stripHtmlTagsAndDecode(raw);
+    if (realMode === 'html' && opts?.visibleHtmlOnly) return redactSecrets(stripHtmlTagsAndDecode(raw));
     const clean =
       realMode === 'html'
         ? extractCleanHtmlText(raw)
         : raw.replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
-    return clean.slice(0, MAX_SNIPPET_BODY_BYTES);
+    return redactSecrets(clean).slice(0, MAX_SNIPPET_BODY_BYTES);
   } catch {
     return null;
   } finally {
@@ -255,12 +256,12 @@ export async function readBoundedDeliverableSnippetBodyAsync(
     }
     if (offset === 0) return '';
     const raw = buf.subarray(0, offset).toString('utf8');
-    if (realMode === 'html' && opts?.visibleHtmlOnly) return stripHtmlTagsAndDecode(raw);
+    if (realMode === 'html' && opts?.visibleHtmlOnly) return redactSecrets(stripHtmlTagsAndDecode(raw));
     const clean =
       realMode === 'html'
         ? extractCleanHtmlText(raw)
         : raw.replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
-    return clean.slice(0, MAX_SNIPPET_BODY_BYTES);
+    return redactSecrets(clean).slice(0, MAX_SNIPPET_BODY_BYTES);
   } catch {
     return null;
   } finally {
@@ -292,7 +293,7 @@ export function buildDeliverableSnippet(
   fallbackText = '',
   opts?: DeliverableSnippetReadOptions,
 ): string {
-  let text = typeof excerpt === 'string' ? excerpt.trim() : '';
+  let text = typeof excerpt === 'string' ? redactSecrets(excerpt).trim() : '';
   // Older, already flattened HTML excerpts can still contain both headings
   // and control labels. Refresh those from the authorized source when possible.
   const repeated = getDeliverableMode(filePath) === 'html' && /^(.{2,160}?) \1(?: |$)/u.exec(text);
@@ -300,11 +301,11 @@ export function buildDeliverableSnippet(
   if (repeated || !text || !excerptMatchesQuery(text, query)) {
     const diskBody =
       opts?.prefetchedDiskBody !== undefined
-        ? opts.prefetchedDiskBody
+        ? (opts.prefetchedDiskBody ? redactSecrets(opts.prefetchedDiskBody) : opts.prefetchedDiskBody)
         : readBoundedDeliverableSnippetBody(filePath, opts);
     if (diskBody && (repeated || !text || excerptMatchesQuery(diskBody, query))) text = diskBody;
   }
-  return cleanDeliverableRefs(text ? makeSnippet(text, query) : fallbackText);
+  return redactSecrets(cleanDeliverableRefs(text ? makeSnippet(text, query) : fallbackText));
 }
 
 export async function buildDeliverableSnippetAsync(
@@ -314,15 +315,15 @@ export async function buildDeliverableSnippetAsync(
   fallbackText = '',
   opts?: DeliverableSnippetReadOptions,
 ): Promise<string> {
-  let text = typeof excerpt === 'string' ? excerpt.trim() : '';
+  let text = typeof excerpt === 'string' ? redactSecrets(excerpt).trim() : '';
   const repeated = getDeliverableMode(filePath) === 'html' && /^(.{2,160}?) \1(?: |$)/u.exec(text);
   if (repeated) text = text.slice(repeated[1]!.length + 1);
   if ((repeated || !text || !excerptMatchesQuery(text, query)) && !opts?.signal?.aborted) {
     const diskBody =
       opts?.prefetchedDiskBody !== undefined
-        ? opts.prefetchedDiskBody
+        ? (opts.prefetchedDiskBody ? redactSecrets(opts.prefetchedDiskBody) : opts.prefetchedDiskBody)
         : await readBoundedDeliverableSnippetBodyAsync(filePath, opts);
     if (diskBody && (repeated || !text || excerptMatchesQuery(diskBody, query))) text = diskBody;
   }
-  return cleanDeliverableRefs(text ? makeSnippet(text, query) : fallbackText);
+  return redactSecrets(cleanDeliverableRefs(text ? makeSnippet(text, query) : fallbackText));
 }

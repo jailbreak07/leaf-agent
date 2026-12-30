@@ -505,4 +505,110 @@ describe('report text previews', () => {
       roCtx.close();
     }
   });
+
+  it('redacts credentials in disk snippet readers, legacy unredacted excerpts, and SearchReadOnlyQueries projections', async () => {
+    const dir = makeTmpDir('leaf-deliv-snip-redact-');
+    const workDir = path.join(dir, 'workspace');
+    const delivDir = path.join(workDir, 'deliverables', 'audit');
+    const dbPath = path.join(dir, 'state.db');
+    const tracesDir = path.join(dir, 'traces');
+    fs.mkdirSync(delivDir, { recursive: true });
+    fs.mkdirSync(tracesDir, { recursive: true });
+
+    const apiKey = ['sk', 'proj', 'SnippetReadSecret1234567890ABCD'].join('-');
+    const stripeKey = ['sk', 'live', 'SnippetStripeSecret9876543210'].join('_');
+    const envVal = 'opaque-snippet-env-secret-7744';
+
+    const mdPath = path.join(delivDir, 'secrets.md');
+    const htmlPath = path.join(delivDir, 'secrets.html');
+    fs.writeFileSync(
+      mdPath,
+      `# Report\n\nSNIPPET_MD_ANCHOR_5510 key=${apiKey} OPENAI_API_KEY=${envVal}\n`,
+      'utf8',
+    );
+    fs.writeFileSync(
+      htmlPath,
+      `<!doctype html><html><body><h1>HTML Report</h1><p>SNIPPET_HTML_ANCHOR_5511 ${stripeKey} OPENAI_API_KEY=${envVal}</p></body></html>`,
+      'utf8',
+    );
+
+    const syncMd = readBoundedDeliverableSnippetBody(mdPath, { workspaceRoots: [workDir] });
+    const asyncMd = await readBoundedDeliverableSnippetBodyAsync(mdPath, { workspaceRoots: [workDir] });
+    const syncHtmlVisible = readBoundedDeliverableSnippetBody(htmlPath, { workspaceRoots: [workDir], visibleHtmlOnly: true });
+    const asyncHtmlVisible = await readBoundedDeliverableSnippetBodyAsync(htmlPath, { workspaceRoots: [workDir], visibleHtmlOnly: true });
+
+    for (const body of [syncMd, asyncMd]) {
+      assert.ok(body?.includes('SNIPPET_MD_ANCHOR_5510'));
+      assert.ok(body?.includes('[REDACTED]'));
+      assert.equal(body?.includes(apiKey), false);
+      assert.equal(body?.includes(envVal), false);
+    }
+    for (const body of [syncHtmlVisible, asyncHtmlVisible]) {
+      assert.ok(body?.includes('SNIPPET_HTML_ANCHOR_5511'));
+      assert.ok(body?.includes('[REDACTED]'));
+      assert.equal(body?.includes(stripeKey), false);
+      assert.equal(body?.includes(envVal), false);
+    }
+
+    const legacyExcerpt = `LEGACY_EXCERPT_ANCHOR_5512 token=${apiKey} OPENAI_API_KEY=${envVal}`;
+    const legacySyncSnip = buildDeliverableSnippet(legacyExcerpt, 'deliverables/audit/missing.md', 'LEGACY_EXCERPT_ANCHOR_5512');
+    const legacyAsyncSnip = await buildDeliverableSnippetAsync(legacyExcerpt, 'deliverables/audit/missing.md', 'LEGACY_EXCERPT_ANCHOR_5512');
+    for (const snip of [legacySyncSnip, legacyAsyncSnip]) {
+      assert.ok(snip.includes('LEGACY_EXCERPT_ANCHOR_5512'));
+      assert.ok(snip.includes('[REDACTED]'));
+      assert.equal(snip.includes(apiKey), false);
+      assert.equal(snip.includes(envVal), false);
+    }
+
+    const kdb = openKernelDb(dbPath);
+    try {
+      const now = Date.now();
+      kdb.raw
+        .prepare(
+          `INSERT INTO actors (id, kind, name, parent_id, project_id, status, work_dir, updated_at)
+           VALUES ('agent1', 'root', 'Coordinator', NULL, NULL, 'idle', ?, ?)`,
+        )
+        .run(workDir, now);
+      const insDeliv = kdb.raw.prepare(
+        `INSERT INTO deliverables
+          (source_kind, source_id, file_n, file_path, file_name, file_format, file_role, message_id, from_actor, at, from_feed, title, content_excerpt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'agent1', ?, 0, ?, ?)`,
+      );
+      insDeliv.run('issue', 'sample-10', 1, 'deliverables/audit/missing.md', 'missing.md', 'md', 'report', 'm1', now, `Legacy Audit ${apiKey}`, legacyExcerpt);
+      insDeliv.run('issue', 'sample-10', 2, 'deliverables/audit/secrets.html', 'secrets.html', 'html', 'report', 'm2', now, 'HTML Audit', null);
+      kdb.raw
+        .prepare(
+          `INSERT INTO deliverables_fts_v3 (rowid, title, ref_or_path, issue_id, body)
+           SELECT rowid, title, file_path, source_id,
+             CASE WHEN file_name = 'missing.md' THEN 'legacy excerpt anchor 5512' ELSE 'snippet html anchor 5511' END
+           FROM deliverables`,
+        )
+        .run();
+    } finally {
+      kdb.close();
+    }
+
+    const roCtx = new ReadOnlyStoreContext({ dbPath, tracesDir });
+    try {
+      const queries = new SearchReadOnlyQueries(roCtx, { defaultRoots: [workDir] });
+      const syncRes = queries.search('LEGACY_EXCERPT_ANCHOR_5512', 10, 'deliverables');
+      assert.equal(syncRes.hits.length, 1);
+      assert.ok(syncRes.hits[0]!.snippet.includes('LEGACY_EXCERPT_ANCHOR_5512'));
+      assert.equal(JSON.stringify(syncRes.hits[0]).includes(apiKey), false);
+      assert.equal(JSON.stringify(syncRes.hits[0]).includes(envVal), false);
+
+      const asyncRes = await queries.searchAsync('LEGACY_EXCERPT_ANCHOR_5512', 10, 'deliverables');
+      assert.equal(asyncRes.hits.length, 1);
+      assert.equal(JSON.stringify(asyncRes.hits[0]).includes(apiKey), false);
+      assert.equal(JSON.stringify(asyncRes.hits[0]).includes(envVal), false);
+
+      const consoleHtmlRes = await queries.searchAsync('SNIPPET_HTML_ANCHOR_5511', 10, 'deliverables', { consoleFeed: true });
+      assert.equal(consoleHtmlRes.hits.length, 1);
+      assert.ok(consoleHtmlRes.hits[0]!.snippet.includes('SNIPPET_HTML_ANCHOR_5511'));
+      assert.equal(JSON.stringify(consoleHtmlRes.hits[0]).includes(stripeKey), false);
+      assert.equal(JSON.stringify(consoleHtmlRes.hits[0]).includes(envVal), false);
+    } finally {
+      roCtx.close();
+    }
+  });
 });
