@@ -3,6 +3,13 @@
 // CLI authentication status is determined ONLY via official CLI
 // read-only status subcommands (returning `unknown` honestly when unavailable, deferring to on-demand official CLI verification).
 
+import {
+  listCliDescriptors,
+  localModels,
+  type CliFamilyDescriptor,
+  type LocalModelDescriptor,
+  type LocalModelId,
+} from '@leaf/platform/provider-descriptors';
 import { sanitizeCliProbeEnvWithOptions } from './cli-probe-env.ts';
 import {
   buildIsolatedCliProbeEnv,
@@ -67,9 +74,9 @@ interface OfficialCliAuthCommandSpec {
   readonly extraEnv?: Readonly<Record<string, string>>;
 }
 
-export const OFFICIAL_CLI_AUTH_STATUS_COMMANDS: Readonly<
-  Partial<Record<CodingCliDiscovery['id'], OfficialCliAuthCommandSpec>>
-> = {
+type CliAuthStrategyId = CliFamilyDescriptor['authStrategy'];
+
+const CLI_AUTH_STATUS_STRATEGIES: Readonly<Record<CliAuthStrategyId, OfficialCliAuthCommandSpec>> = {
   claude: {
     args: ['auth', 'status', '--json'],
     displayCommand: 'claude auth status',
@@ -112,6 +119,17 @@ export const OFFICIAL_CLI_AUTH_STATUS_COMMANDS: Readonly<
     defaultTimeoutMs: 2_500,
   },
 };
+
+const CLI_AUTH_STRATEGY_BY_ID: Readonly<Record<CodingCliDiscovery['id'], CliAuthStrategyId>> =
+  Object.fromEntries(
+    listCliDescriptors('scan').map((desc) => [desc.id, desc.authStrategy] as const),
+  ) as Readonly<Record<CodingCliDiscovery['id'], CliAuthStrategyId>>;
+
+export const OFFICIAL_CLI_AUTH_STATUS_COMMANDS: Readonly<
+  Partial<Record<CodingCliDiscovery['id'], OfficialCliAuthCommandSpec>>
+> = Object.fromEntries(
+  listCliDescriptors('scan').map((desc) => [desc.id, CLI_AUTH_STATUS_STRATEGIES[desc.authStrategy]] as const),
+);
 
 export function resolveCliAuthProbeTimeoutMs(
   cliId: CodingCliDiscovery['id'],
@@ -291,6 +309,9 @@ export function parseOfficialCliAuthStatusOutput(
   if (!output || output.timedOut) return 'unknown';
 
   const spec = OFFICIAL_CLI_AUTH_STATUS_COMMANDS[cliId];
+  const authStrategy = Object.hasOwn(CLI_AUTH_STRATEGY_BY_ID, cliId)
+    ? CLI_AUTH_STRATEGY_BY_ID[cliId]
+    : undefined;
   const stdout = stripAnsiEscapeSequences(typeof output.stdout === 'string' ? output.stdout : '');
   const stderr = stripAnsiEscapeSequences(typeof output.stderr === 'string' ? output.stderr : '');
 
@@ -319,12 +340,12 @@ export function parseOfficialCliAuthStatusOutput(
           if (typeof rec.authenticated === 'boolean') {
             return rec.authenticated ? 'authenticated' : 'unauthenticated';
           }
-          if (cliId === 'pi' && typeof rec.status === 'string') {
+          if (authStrategy === 'pi' && typeof rec.status === 'string') {
             const st = rec.status.trim().toLowerCase();
             if (st === 'ready') return 'authenticated';
             if (st === 'not_ready' || st === 'unauthenticated') return 'unauthenticated';
           }
-          if (cliId === 'kimi' && output.exitCode === 0 && rec.providers && typeof rec.providers === 'object' && !Array.isArray(rec.providers)) {
+          if (authStrategy === 'kimi' && output.exitCode === 0 && rec.providers && typeof rec.providers === 'object' && !Array.isArray(rec.providers)) {
             const providers = rec.providers as Record<string, unknown>;
             if (hasConfiguredKimiProvider(providers)) return 'authenticated';
             // `provider list --json` exits successfully with an empty map on a
@@ -338,13 +359,13 @@ export function parseOfficialCliAuthStatusOutput(
     }
   }
 
-  if (cliId === 'devin') {
+  if (authStrategy === 'devin') {
     // Stored login can still print "Logged in" when server verification failed.
     if (/^\s*Failed to fetch from server:.*invalid api key/im.test(combined)) return 'unauthenticated';
     if (/^\s*(?:Failed to fetch from server|Unavailable):/im.test(combined)) return 'unknown';
   }
 
-  if (cliId === 'opencode') {
+  if (authStrategy === 'opencode') {
     if (
       output.exitCode === 0 &&
       (OPENCODE_POSITIVE_COUNT_RE.test(combined) ||
@@ -360,7 +381,7 @@ export function parseOfficialCliAuthStatusOutput(
     return 'unknown';
   }
 
-  if (cliId === 'agy') {
+  if (authStrategy === 'agy') {
     if (output.exitCode === 0 && (POSITIVE_AUTH_STATUS_RE.test(combined) || AGY_MODEL_LIST_LINE_RE.test(stdout))) {
       return 'authenticated';
     }
@@ -1017,15 +1038,24 @@ function detectAntigravityIdeInstall(
   return detectAntigravityProfile(joinPathForHost(dirs.xdgConfig, 'Antigravity'));
 }
 
-const CODING_CLI_SPECS: readonly CodingCliSpec[] = [
-  { id: 'claude', binaryName: 'claude' },
-  { id: 'codex', binaryName: 'codex' },
-  { id: 'agy', binaryName: 'agy', detectCompanionIde: detectAntigravityIdeInstall },
-  { id: 'opencode', binaryName: 'opencode' },
-  { id: 'devin', binaryName: 'devin' },
-  { id: 'kimi', binaryName: 'kimi', fallbackBinaryNames: ['kimi-code'] },
-  { id: 'pi', binaryName: 'pi' },
-];
+type CompanionIdeId = Extract<CliFamilyDescriptor, { readonly companionIde: string }>['companionIde'];
+
+const COMPANION_IDE_DETECTORS: Readonly<
+  Record<CompanionIdeId, NonNullable<CodingCliSpec['detectCompanionIde']>>
+> = {
+  antigravity: detectAntigravityIdeInstall,
+};
+
+const CODING_CLI_SPECS: readonly CodingCliSpec[] = listCliDescriptors('scan').map((desc) => ({
+  id: desc.id,
+  binaryName: desc.binaryName,
+  ...('fallbackBinaryNames' in desc && desc.fallbackBinaryNames
+    ? { fallbackBinaryNames: desc.fallbackBinaryNames }
+    : {}),
+  ...('companionIde' in desc && desc.companionIde
+    ? { detectCompanionIde: COMPANION_IDE_DETECTORS[desc.companionIde] }
+    : {}),
+}));
 
 function buildCodingCliDiscoveryRecord(
   spec: CodingCliSpec,
@@ -1461,13 +1491,13 @@ function formatLocalModelProbeError(err: unknown, timedOut = false): string {
 }
 
 async function probeLocalModelEndpoint(
-  provider: 'ollama' | 'lmstudio',
+  spec: LocalModelDescriptor,
   baseUrl: string,
-  endpointPath: string,
   timeoutMs: number,
   fetchFn: FetchLike,
   now: () => number,
 ): Promise<LocalModelEndpointDiscovery> {
+  const provider = spec.id;
   const started = now();
   const controller = new AbortController();
   const expired = Promise.withResolvers<never>();
@@ -1477,7 +1507,7 @@ async function probeLocalModelEndpoint(
   }, timeoutMs);
 
   try {
-    const url = `${baseUrl.replace(/\/+$/, '')}${endpointPath}`;
+    const url = `${baseUrl.replace(/\/+$/, '')}${spec.modelsPath}`;
     const res = await Promise.race([expired.promise, fetchFn(url, {
       method: 'GET',
       redirect: 'manual',
@@ -1498,16 +1528,11 @@ async function probeLocalModelEndpoint(
     }
     const body = (await Promise.race([expired.promise, res.json()])) as Record<string, unknown>;
     const models: string[] = [];
-    if (provider === 'ollama' && Array.isArray(body?.models)) {
-      for (const m of body.models) {
-        if (m && typeof m === 'object' && typeof (m as Record<string, unknown>).name === 'string') {
-          models.push(((m as Record<string, unknown>).name as string).trim());
-        }
-      }
-    } else if (provider === 'lmstudio' && Array.isArray(body?.data)) {
-      for (const m of body.data) {
-        if (m && typeof m === 'object' && typeof (m as Record<string, unknown>).id === 'string') {
-          models.push(((m as Record<string, unknown>).id as string).trim());
+    const rawList = body && typeof body === 'object' ? body[spec.listKey] : undefined;
+    if (Array.isArray(rawList)) {
+      for (const m of rawList) {
+        if (m && typeof m === 'object' && typeof (m as Record<string, unknown>)[spec.modelField] === 'string') {
+          models.push(((m as Record<string, unknown>)[spec.modelField] as string).trim());
         }
       }
     }
@@ -1535,36 +1560,64 @@ async function probeLocalModelEndpoint(
   }
 }
 
+function resolveLegacyLocalModelBaseUrlOverride(
+  id: LocalModelId,
+  opts: Pick<NodeScanOptions, 'ollamaBaseUrl' | 'lmStudioBaseUrl'>,
+): string | undefined {
+  switch (id) {
+    case 'ollama':
+      return opts.ollamaBaseUrl;
+    case 'lmstudio':
+      return opts.lmStudioBaseUrl;
+  }
+}
+
 /**
- * (b) Passive short-timeout (<=400ms) probes for local Ollama & LM Studio servers.
+ * (b) Passive short-timeout (<=400ms) probes for local model HTTP servers.
  */
 export async function scanLocalModels(
   opts: Pick<
     NodeScanOptions,
-    'env' | 'platform' | 'skipLocalModels' | 'localModelTimeoutMs' | 'fetchFn' | 'ollamaBaseUrl' | 'lmStudioBaseUrl' | 'now'
+    | 'env'
+    | 'platform'
+    | 'skipLocalModels'
+    | 'localModelTimeoutMs'
+    | 'fetchFn'
+    | 'localModelBaseUrls'
+    | 'ollamaBaseUrl'
+    | 'lmStudioBaseUrl'
+    | 'now'
   > = {},
 ): Promise<LocalModelEndpointDiscovery[]> {
   const platform = opts.platform ?? process.platform;
-  const ollamaHostEnv = opts.env ? getEnvVar(opts.env, 'OLLAMA_HOST', platform) : undefined;
-  const lmStudioHostEnv = opts.env ? getEnvVar(opts.env, 'LMSTUDIO_HOST', platform) : undefined;
-  const ollamaBaseUrl = opts.ollamaBaseUrl ?? resolveLoopbackBaseUrl(ollamaHostEnv, 'http://127.0.0.1:11434');
-  const lmStudioBaseUrl = opts.lmStudioBaseUrl ?? resolveLoopbackBaseUrl(lmStudioHostEnv, 'http://127.0.0.1:1234');
+  const targets = localModels.map((spec) => {
+    const hostEnv = opts.env ? getEnvVar(opts.env, spec.hostEnv, platform) : undefined;
+    const baseUrl =
+      opts.localModelBaseUrls?.[spec.id] ??
+      resolveLegacyLocalModelBaseUrlOverride(spec.id, opts) ??
+      resolveLoopbackBaseUrl(hostEnv, spec.defaultOrigin);
+    return { spec, baseUrl };
+  });
 
   if (opts.skipLocalModels) {
-    return [
-      { provider: 'ollama', baseUrl: ollamaBaseUrl, reachable: false, models: [], latencyMs: 0, error: 'skipped', tier: 'tier1Safe' },
-      { provider: 'lmstudio', baseUrl: lmStudioBaseUrl, reachable: false, models: [], latencyMs: 0, error: 'skipped', tier: 'tier1Safe' },
-    ];
+    return targets.map(({ spec, baseUrl }) => ({
+      provider: spec.id,
+      baseUrl,
+      reachable: false,
+      models: [],
+      latencyMs: 0,
+      error: 'skipped',
+      tier: 'tier1Safe',
+    }));
   }
 
   const timeoutMs = Math.max(25, Math.min(opts.localModelTimeoutMs ?? 350, MAX_LOCAL_MODEL_TIMEOUT_MS));
   const fetchFn: FetchLike = opts.fetchFn ?? (globalThis.fetch as unknown as FetchLike);
   const now = opts.now ?? (() => Date.now());
 
-  return Promise.all([
-    probeLocalModelEndpoint('ollama', ollamaBaseUrl, '/api/tags', timeoutMs, fetchFn, now),
-    probeLocalModelEndpoint('lmstudio', lmStudioBaseUrl, '/v1/models', timeoutMs, fetchFn, now),
-  ]);
+  return Promise.all(
+    targets.map(({ spec, baseUrl }) => probeLocalModelEndpoint(spec, baseUrl, timeoutMs, fetchFn, now)),
+  );
 }
 
 /**

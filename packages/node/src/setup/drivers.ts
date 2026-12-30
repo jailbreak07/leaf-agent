@@ -11,6 +11,11 @@
 //   5. Uses @leaf/platform `resolveWindowsDirectLaunch` for safe zero-shell `.cmd`/`.bat` shims on win32.
 //   6. execute(request, signal) supports AbortSignal cancellation and timeout.
 
+import {
+  defaultDrivers,
+  driverOrder,
+  listCliDescriptors,
+} from '@leaf/platform/provider-descriptors';
 import { readTurnUsage, type RemoteTraceEvent, type TurnEffort, type TurnSandboxMode, type TurnTelemetry, type TurnUsage } from '../protocol.ts';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -51,7 +56,7 @@ import {
   resolvePlatformScanEnv,
 } from '../scan/platform-paths.ts';
 import type { FetchLike } from '../scan/types.ts';
-import { createCursorDriver, createLmStudioDriver, createOllamaDriver } from './local-drivers.ts';
+import { createCursorDriver, createLocalModelDriver, type LocalDriverDeps } from './local-drivers.ts';
 import type {
   DiscoveryContext,
   RuntimeCandidate,
@@ -139,15 +144,7 @@ const VERSION_EXTRACT_RE = /\bv?(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)\b/;
 const INVALID_MODEL_CHAR_RE = /[\x00-\x1f\x7f\s]/;
 const WINDOWS_SHIM_EXT_RE = /\.(?:cmd|bat|ps1)$/i;
 
-export const DEFAULT_RUNTIME_DRIVER_PRIORITY: readonly string[] = [
-  'claude',
-  'codex',
-  'gemini',
-  'agy',
-  'ollama',
-  'lmstudio',
-  'cursor',
-];
+export const DEFAULT_RUNTIME_DRIVER_PRIORITY: readonly string[] = driverOrder;
 
 /**
  * Validates a CLI `--model` identifier fail-closed against option injection and control characters.
@@ -1976,29 +1973,32 @@ function supportsCodexExecSubagentsFlag(
   return store(true);
 }
 
-interface CliDriverSpec {
-  readonly id: 'claude' | 'codex' | 'gemini' | 'agy';
-  readonly label: string;
-  readonly binaryName: string;
+type DefaultDriverDescriptor = (typeof defaultDrivers)[number];
+type CliDriverDescriptor = ReturnType<typeof listCliDescriptors<'driver'>>[number];
+type CliExecuteAdapterId = CliDriverDescriptor['executeAdapter'];
+type DesktopAppDriverDescriptor = Extract<DefaultDriverDescriptor, { readonly kind: 'desktop_app' }>;
+
+interface CliExecuteAdapterSpec {
   readonly versionArgs: readonly string[];
-  readonly sandboxModes: NonNullable<RuntimeDriver['sandboxModes']>;
-  readonly supportsSessionResume: boolean;
   readonly buildExecuteInvocation: (input: CliExecuteInvocationInput) => CliExecuteInvocation;
   readonly parseExecuteOutput?: (stdout: string) => ParsedCliExecuteOutput;
   readonly signInAction: string;
+}
+
+interface CliDriverSpec extends CliExecuteAdapterSpec {
+  readonly id: CliDriverDescriptor['id'];
+  readonly label: string;
+  readonly binaryName: string;
+  readonly sandboxModes: NonNullable<RuntimeDriver['sandboxModes']>;
+  readonly supportsSessionResume: boolean;
 }
 
 function shouldDeliverPromptViaStdin(prompt: string): boolean {
   return Buffer.byteLength(prompt, 'utf8') > CLI_PROMPT_ARGV_MAX_BYTES;
 }
 
-const CLI_DRIVER_SPECS: readonly CliDriverSpec[] = [
-  {
-    id: 'claude',
-    label: 'Claude Code',
-    binaryName: 'claude',
-    sandboxModes: ['full_access'],
-    supportsSessionResume: true,
+const CLI_EXECUTE_ADAPTERS: Readonly<Record<CliExecuteAdapterId, CliExecuteAdapterSpec>> = {
+  claude: {
     versionArgs: ['--version'],
     buildExecuteInvocation: ({ prompt, model, mode, effort, resumeSessionId }) => {
       const base = [
@@ -2017,12 +2017,7 @@ const CLI_DRIVER_SPECS: readonly CliDriverSpec[] = [
     parseExecuteOutput: parseClaudeExecuteOutput,
     signInAction: 'Run `claude` in your terminal to sign in with your official Anthropic account.',
   },
-  {
-    id: 'codex',
-    label: 'Codex CLI',
-    binaryName: 'codex',
-    sandboxModes: ['read_only', 'workspace_write', 'full_access'],
-    supportsSessionResume: true,
+  codex: {
     versionArgs: ['--version'],
     buildExecuteInvocation: ({ prompt, model, mode, effort, subagents, resumeSessionId, deliverablesDir, binaryPath, env, platform }) => {
       const subagentArgs =
@@ -2050,12 +2045,7 @@ const CLI_DRIVER_SPECS: readonly CliDriverSpec[] = [
     parseExecuteOutput: parseCodexExecuteOutput,
     signInAction: 'Run `codex login` in your terminal to sign in with your official OpenAI account.',
   },
-  {
-    id: 'gemini',
-    label: 'Gemini CLI',
-    binaryName: 'gemini',
-    sandboxModes: ['full_access'],
-    supportsSessionResume: false,
+  gemini: {
     versionArgs: ['--version'],
     // Bind short prompts to `--prompt=<text>` so a leading `-` prompt can never be parsed as a CLI option;
     // deliver long prompts on stdin to avoid OS argv E2BIG / Windows 32 KiB command-line limits.
@@ -2069,12 +2059,7 @@ const CLI_DRIVER_SPECS: readonly CliDriverSpec[] = [
     parseExecuteOutput: parseGeminiExecuteOutput,
     signInAction: 'Run `gemini` in your terminal to sign in with your official Google account.',
   },
-  {
-    id: 'agy',
-    label: 'Antigravity CLI',
-    binaryName: 'agy',
-    sandboxModes: ['full_access'],
-    supportsSessionResume: true,
+  agy: {
     versionArgs: ['--version'],
     // `agy` reads prompts from `-p=<text>` or stdin (never positional args after `--`);
     // always deliver prompts via `--input-format stream-json` on stdin to match `AgyStreamJsonDriver`
@@ -2094,7 +2079,18 @@ const CLI_DRIVER_SPECS: readonly CliDriverSpec[] = [
     parseExecuteOutput: parseAgyExecuteOutput,
     signInAction: 'Run `agy` in your terminal to sign in with your official account.',
   },
-];
+};
+
+function buildCliDriverSpec(descriptor: CliDriverDescriptor): CliDriverSpec {
+  return {
+    id: descriptor.id,
+    label: descriptor.driverLabel,
+    binaryName: descriptor.binaryName,
+    sandboxModes: descriptor.sandboxModes,
+    supportsSessionResume: descriptor.supportsSessionResume,
+    ...CLI_EXECUTE_ADAPTERS[descriptor.executeAdapter],
+  };
+}
 
 const SANDBOX_MODE_LABELS: Record<TurnSandboxMode, string> = {
   read_only: '只读沙箱（read_only）',
@@ -2664,24 +2660,63 @@ export class RuntimeDriverRegistry {
   }
 }
 
+const CLI_DRIVER_FACTORIES: Readonly<
+  Record<CliExecuteAdapterId, (descriptor: CliDriverDescriptor) => RuntimeDriver>
+> = {
+  claude: (descriptor) => createOfficialCliDriver(buildCliDriverSpec(descriptor)),
+  codex: (descriptor) => createOfficialCliDriver(buildCliDriverSpec(descriptor)),
+  gemini: (descriptor) => createOfficialCliDriver(buildCliDriverSpec(descriptor)),
+  agy: (descriptor) => createOfficialCliDriver(buildCliDriverSpec(descriptor)),
+};
+
+const DESKTOP_APP_DRIVER_FACTORIES: Readonly<
+  Record<DesktopAppDriverDescriptor['id'], (descriptor: DesktopAppDriverDescriptor, deps: LocalDriverDeps) => RuntimeDriver>
+> = {
+  cursor: (descriptor, deps) => createCursorDriver(deps, descriptor),
+};
+
+function createDefaultDriverFromDescriptor(
+  descriptor: DefaultDriverDescriptor,
+  localDeps: LocalDriverDeps,
+): RuntimeDriver {
+  switch (descriptor.kind) {
+    case 'cli':
+      return CLI_DRIVER_FACTORIES[descriptor.executeAdapter](descriptor);
+    case 'local_model':
+      return createLocalModelDriver(descriptor, localDeps);
+    case 'desktop_app':
+      return DESKTOP_APP_DRIVER_FACTORIES[descriptor.id](descriptor, localDeps);
+  }
+}
+
 export function createDefaultRuntimeDriverRegistry(): RuntimeDriverRegistry {
-  const localDeps = {
+  const localDeps: LocalDriverDeps = {
     buildContext: buildDiscoveryContext,
     defaultPathExists,
     lookupBinary: lookupBinaryOnPath,
   };
-  return new RuntimeDriverRegistry([
-    ...CLI_DRIVER_SPECS.map((spec) => createOfficialCliDriver(spec)),
-    createOllamaDriver(localDeps),
-    createLmStudioDriver(localDeps),
-    createCursorDriver(localDeps),
-  ]);
+  return new RuntimeDriverRegistry(
+    defaultDrivers.map((descriptor) => createDefaultDriverFromDescriptor(descriptor, localDeps)),
+  );
 }
+
+const REMOTE_DRIVER_ALIASES: Readonly<Record<string, string>> = Object.fromEntries(
+  defaultDrivers.flatMap((row) =>
+    'aliasesByInput' in row && 'remoteDriver' in row.aliasesByInput
+      ? row.aliasesByInput.remoteDriver.map((alias) => [alias, row.id] as const)
+      : [],
+  ),
+);
+
+const BARE_REMOTE_NON_FAMILY_DRIVER_IDS: ReadonlySet<string> = new Set(
+  defaultDrivers
+    .filter((row) => row.kind === 'local_model' || (row.kind === 'cli' && !('scanOrder' in row)))
+    .map((row) => row.id),
+);
 
 export function remoteRuntimeId(raw: string): string {
   const id = raw.trim().toLowerCase();
-  if (id === 'gemini-cli' || id === 'oar-gemini') return 'gemini';
-  if (id === 'lm-studio') return 'lmstudio';
+  if (Object.hasOwn(REMOTE_DRIVER_ALIASES, id)) return REMOTE_DRIVER_ALIASES[id]!;
   if (id === 'http-api') return 'api';
   return parseCliPrefixFromModel(id)?.cli ?? id;
 }
@@ -2704,7 +2739,7 @@ export function parseRemoteModel(raw?: string): { driverId?: string; model?: str
   const slash = value.indexOf('/');
   const prefix = slash > 0 ? value.slice(0, slash) : value;
   const driverId = remoteRuntimeId(prefix);
-  if (slash > 0 || parseCliPrefixFromModel(prefix)?.cli || ['gemini', 'lmstudio', 'ollama'].includes(driverId)) {
+  if (slash > 0 || parseCliPrefixFromModel(prefix)?.cli || BARE_REMOTE_NON_FAMILY_DRIVER_IDS.has(driverId)) {
     const model = slash > 0 ? value.slice(slash + 1).trim() : undefined;
     return { driverId, ...(model ? { model } : {}) };
   }
