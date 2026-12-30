@@ -128,10 +128,10 @@ interface CachedDbStmts {
   countAndMaxRowid?: ArrayCapableStmt; queryOnly?: ArrayCapableStmt; isQueryOnly?: boolean;
   newTailSince?: ArrayCapableStmt; newTailSinceFast?: ArrayCapableStmt; mutGens?: ArrayCapableStmt;
   mutTrackerStatus?: 'active' | 'unsupported'; mutTrackerEpoch?: number;
-  nthTailRowid?: ArrayCapableStmt; nthTailRowidBounded?: ArrayCapableStmt;
+  nthHeadRowidBounded?: ArrayCapableStmt; nthNextWindowRowid?: ArrayCapableStmt; nthTailRowidBounded?: ArrayCapableStmt;
   globalHeaders?: ArrayCapableStmt; globalHeadersBounded?: ArrayCapableStmt; globalHeadersAfter?: ArrayCapableStmt;
   globalSignals?: ArrayCapableStmt; globalSignalsBounded?: ArrayCapableStmt; globalSignalsAfter?: ArrayCapableStmt;
-  frictionMetaRange?: ArrayCapableStmt; frictionMetaFullChunk?: ArrayCapableStmt;
+  frictionMetaSingle?: ArrayCapableStmt; frictionMetaRange?: ArrayCapableStmt; frictionMetaFullChunk?: ArrayCapableStmt;
 }
 
 const dbStmtsCache = new WeakMap<object, CachedDbStmts>();
@@ -440,6 +440,23 @@ function mergeUniqueByRid<T extends readonly [number, ...unknown[]]>(
   limit?: number,
 ): T[] {
   if (added.length === 0) return limit !== undefined ? retained.slice(0, limit) : [...retained];
+  if (retained.length > 0) {
+    let strictlyDescAdded = true;
+    for (let i = 1; i < added.length; i += 1) {
+      if (Number(added[i - 1]![0]) <= Number(added[i]![0])) {
+        strictlyDescAdded = false;
+        break;
+      }
+    }
+    if (strictlyDescAdded && Number(added[added.length - 1]![0]) > Number(retained[0]![0])) {
+      if (limit !== undefined) {
+        if (added.length >= limit) return added.slice(0, limit);
+        const keep = limit - added.length;
+        return keep >= retained.length ? [...added, ...retained] : [...added, ...retained.slice(0, keep)];
+      }
+      return [...added, ...retained];
+    }
+  }
   const seen = new Set<number>();
   const merged: T[] = [];
   for (let i = 0; i < added.length; i += 1) {
@@ -539,6 +556,7 @@ export function scanGlobalMessageMetaHeaders(
 interface GlobalSignalsCacheBucket {
   signals: InvariantSignalTuple[] | null;
   limit: number;
+  windowMinRid: number | null;
   readonly delta: MessagesMetaWriteDeltaState;
 }
 
@@ -582,7 +600,7 @@ export function scanInvariantSignalRows(
 
     let bucket = globalSignalsCacheByDb.get(db);
     if (!bucket) {
-      bucket = { signals: null, limit: 0, delta: createWriteDeltaState() };
+      bucket = { signals: null, limit: 0, windowMinRid: null, delta: createWriteDeltaState() };
       globalSignalsCacheByDb.set(db, bucket);
     }
     const sync = syncMessagesMetaRowCache(db, bucket.delta, undefined, syncHint, allowReadOnlySnapshotTx);
@@ -606,14 +624,53 @@ export function scanInvariantSignalRows(
         );
         const added = execSignalTupleStmt(stmts.globalSignalsAfter, [sync.prevMaxRowid, sync.maxRowid, tailLimit]);
         let retained = bucket.signals;
-        if (retained.length > 0) {
-          stmts.nthTailRowidBounded ??= prepareTupleStmt(
-            db,
-            `SELECT rowid FROM messages_meta WHERE rowid <= ? ORDER BY rowid DESC LIMIT 1 OFFSET ?`,
-          );
-          const minWindowRid = readSingleInt(stmts.nthTailRowidBounded, sync.maxRowid, tailLimit - 1);
-          if (minWindowRid > 0) {
-            retained = retained.filter((r) => Number(r[0]) >= minWindowRid);
+        if (bucket.delta.lastRowCount <= tailLimit) {
+          bucket.windowMinRid = 0;
+        } else if (retained.length === 0) {
+          bucket.windowMinRid = null;
+        } else {
+          let minRetainedRid = Number.POSITIVE_INFINITY;
+          for (let i = 0; i < retained.length; i += 1) {
+            const rid = Number(retained[i]![0]);
+            if (rid < minRetainedRid) minRetainedRid = rid;
+          }
+          // Rowids are distinct integers, so [minRetainedRid, maxRowid] contains at most
+          // (maxRowid - minRetainedRid + 1) rows. When strictly within tailLimit, no retained
+          // signal can fall out of the window — skip scanning 5,000 table pages on every append.
+          const ridSpan = sync.maxRowid - minRetainedRid;
+          if (ridSpan < tailLimit && (bucket.windowMinRid === null || ridSpan < tailLimit - 128)) {
+            bucket.windowMinRid = null;
+          } else {
+            let minWindowRid: number;
+            if (bucket.windowMinRid === 0) {
+              const overflow = bucket.delta.lastRowCount - tailLimit;
+              stmts.nthHeadRowidBounded ??= prepareTupleStmt(
+                db,
+                `SELECT rowid FROM messages_meta WHERE rowid <= ? ORDER BY rowid ASC LIMIT 1 OFFSET ?`,
+              );
+              minWindowRid = readSingleInt(stmts.nthHeadRowidBounded, sync.maxRowid, overflow);
+            } else if (bucket.windowMinRid !== null && bucket.windowMinRid > 0) {
+              stmts.nthNextWindowRowid ??= prepareTupleStmt(
+                db,
+                `SELECT rowid FROM messages_meta WHERE rowid > ? AND rowid <= ? ORDER BY rowid ASC LIMIT 1 OFFSET ?`,
+              );
+              minWindowRid = readSingleInt(
+                stmts.nthNextWindowRowid,
+                bucket.windowMinRid,
+                sync.maxRowid,
+                sync.newCount - 1,
+              );
+            } else {
+              stmts.nthTailRowidBounded ??= prepareTupleStmt(
+                db,
+                `SELECT rowid FROM messages_meta WHERE rowid <= ? ORDER BY rowid DESC LIMIT 1 OFFSET ?`,
+              );
+              minWindowRid = readSingleInt(stmts.nthTailRowidBounded, sync.maxRowid, tailLimit - 1);
+            }
+            bucket.windowMinRid = minWindowRid > 0 ? minWindowRid : null;
+            if (minWindowRid > 0) {
+              retained = retained.filter((r) => Number(r[0]) >= minWindowRid);
+            }
           }
         }
         const merged = added.length > 0 ? mergeUniqueByRid(added, retained) : retained;
@@ -652,6 +709,20 @@ export function scanInvariantSignalRows(
     }
     bucket.signals = inTx ? null : fresh;
     bucket.limit = inTx ? 0 : tailLimit;
+    if (inTx) {
+      bucket.windowMinRid = null;
+    } else if (bucket.delta.lastRowCount <= tailLimit) {
+      bucket.windowMinRid = 0;
+    } else if (fresh.length > 0 && tailLimit > 0) {
+      stmts.nthTailRowidBounded ??= prepareTupleStmt(
+        db,
+        `SELECT rowid FROM messages_meta WHERE rowid <= ? ORDER BY rowid DESC LIMIT 1 OFFSET ?`,
+      );
+      const minWindowRid = readSingleInt(stmts.nthTailRowidBounded, sync.maxRowid, tailLimit - 1);
+      bucket.windowMinRid = minWindowRid > 0 ? minWindowRid : null;
+    } else {
+      bucket.windowMinRid = null;
+    }
     return fresh;
   } catch {
     return null;
@@ -682,6 +753,14 @@ export function fetchFrictionMetaByRowIds(db: DatabaseSync, rids: readonly numbe
   if (count === 0) return out;
   const stmts = getDbStmts(db);
   const ridSet = new Set<number>(rids);
+  if (count === 1) {
+    stmts.frictionMetaSingle ??= prepareTupleStmt(
+      db,
+      `SELECT rowid AS rid, meta FROM messages_meta WHERE rowid = ? AND ${FRICTION_MISS_FILTER_SQL}`,
+    );
+    forEachMetaRow(stmts.frictionMetaSingle, [rids[0]!], ridSet, out);
+    return out;
+  }
   let minRid = Number.POSITIVE_INFINITY;
   let maxRid = Number.NEGATIVE_INFINITY;
   for (let i = 0; i < count; i += 1) {

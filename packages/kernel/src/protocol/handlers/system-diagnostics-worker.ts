@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import {
@@ -158,6 +158,21 @@ export function redactSecretsDeep<T>(value: T, depth = 0, seen: WeakSet<object> 
   return out as T;
 }
 
+interface DbHealthCachedStmts {
+  globalActiveViewsFull?: StatementSync;
+  globalActiveViewsLegacy?: StatementSync;
+  scopedActiveViewsFull?: StatementSync;
+  scopedActiveViewsLegacy?: StatementSync;
+}
+
+const dbHealthStmtsByDb = new WeakMap<object, DbHealthCachedStmts>();
+
+function getDbHealthStmts(db: DatabaseSync): DbHealthCachedStmts {
+  let entry = dbHealthStmtsByDb.get(db);
+  if (!entry) dbHealthStmtsByDb.set(db, (entry = {}));
+  return entry;
+}
+
 export function evaluateDbHealthOnDb(
   db: DatabaseSync,
   dbPath: string,
@@ -219,18 +234,25 @@ export function evaluateDbHealthOnDb(
            AND v.token_count > ${DB_HEALTH_LARGE_VIEW_TOKENS} AND v.actor_id != ?
            AND a.status NOT IN ('closed', 'killed', 'exited')
            ${workerFilterSql}`;
-  const queryActiveViews = (workerFilterSql: string): { cnt?: number } | undefined =>
-    (isGlobal
-      ? db.prepare(buildActiveViewsSql(workerFilterSql)).get(RELEASE_CANARY_ACTOR_ID)
-      : db.prepare(buildActiveViewsSql(workerFilterSql)).get(scope.actorId, RELEASE_CANARY_ACTOR_ID)) as
-      | { cnt?: number }
-      | undefined;
+  const healthStmts = getDbHealthStmts(db);
+  const queryActiveViews = (useWorkerFilter: boolean): { cnt?: number } | undefined => {
+    if (isGlobal) {
+      const stmt = useWorkerFilter
+        ? (healthStmts.globalActiveViewsFull ??= db.prepare(buildActiveViewsSql(IDLE_COMPLETED_WORKER_EXCLUDE_SQL)))
+        : (healthStmts.globalActiveViewsLegacy ??= db.prepare(buildActiveViewsSql('')));
+      return stmt.get(RELEASE_CANARY_ACTOR_ID) as { cnt?: number } | undefined;
+    }
+    const stmt = useWorkerFilter
+      ? (healthStmts.scopedActiveViewsFull ??= db.prepare(buildActiveViewsSql(IDLE_COMPLETED_WORKER_EXCLUDE_SQL)))
+      : (healthStmts.scopedActiveViewsLegacy ??= db.prepare(buildActiveViewsSql('')));
+    return stmt.get(scope.actorId, RELEASE_CANARY_ACTOR_ID) as { cnt?: number } | undefined;
+  };
   try {
     let row: { cnt?: number } | undefined;
     try {
-      row = queryActiveViews(IDLE_COMPLETED_WORKER_EXCLUDE_SQL);
+      row = queryActiveViews(true);
     } catch {
-      row = queryActiveViews('');
+      row = queryActiveViews(false);
     }
     activeViewsGt100k = Number(row?.cnt ?? 0);
   } catch { /* legacy/missing table guard */ }
