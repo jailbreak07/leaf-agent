@@ -21,6 +21,14 @@
     "./turn-attempts": {
       "@leaf/source": "./src/scheduler/turn-attempts.ts",
       "default": "./dist/scheduler/turn-attempts.js"
+    },
+    "./turn-attempts/retry-history": {
+      "@leaf/source": "./src/scheduler/turn-attempts/retry-history.ts",
+      "default": "./dist/scheduler/turn-attempts/retry-history.js"
+    },
+    "./turn-attempts/types": {
+      "@leaf/source": "./src/scheduler/turn-attempts/types.ts",
+      "default": "./dist/scheduler/turn-attempts/types.js"
     }
   },
   "dependencies": {

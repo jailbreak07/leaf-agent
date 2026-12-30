@@ -190,6 +190,18 @@
       "@leaf/source": "./src/turn-target.ts",
       "default": "./dist/turn-target.js"
     },
+    "./turn-target/billing-mode": {
+      "@leaf/source": "./src/turn-target/billing-mode.ts",
+      "default": "./dist/turn-target/billing-mode.js"
+    },
+    "./turn-target/model-specs": {
+      "@leaf/source": "./src/turn-target/model-specs.ts",
+      "default": "./dist/turn-target/model-specs.js"
+    },
+    "./turn-target/release-sha": {
+      "@leaf/source": "./src/turn-target/release-sha.ts",
+      "default": "./dist/turn-target/release-sha.js"
+    },
     "./upload-paths": {
       "@leaf/source": "./src/upload-paths.ts",
       "default": "./dist/upload-paths.js"
