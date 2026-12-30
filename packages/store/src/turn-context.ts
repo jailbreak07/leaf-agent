@@ -47,6 +47,13 @@ export interface TraceRequest {
   at: number;
   systemPrompt: string | null;
   memories: TraceMemories;
+  /** Prefix captured on the session anchor and reused by a CLI resume call.
+   * These fields are deliberately separate from systemPrompt/memories so the
+   * request sizes continue to describe bytes sent in this request. */
+  inheritedSystemPrompt?: string | null;
+  inheritedMemories?: TraceMemories;
+  inheritedFrom?: { messageId: string; turnId: string; createdAt: number };
+  inheritedSizes?: Pick<ContextSizes, 'system' | 'memory'>;
   compactHandoff: string | null;
   worldSnapshot: string | null;
   embeds: TraceEmbed[];
@@ -83,6 +90,9 @@ export interface TraceSummary {
   issueIds: string[];
   actorName: string;
   parentId: string | null;
+  requestKinds?: string[];
+  headline?: string;
+  triggerPreview?: string;
 }
 
 export const annotationSections = [...contextSections, 'thinking', 'tool', 'turn'] as const;

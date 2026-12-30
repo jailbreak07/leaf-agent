@@ -32,8 +32,22 @@ export interface TraceTurnHeader extends TraceSummary {
   sizes: ContextSizes;
   annotationCount: number;
   contextManifestCasSha256: string;
+  /** SQL-only labels used by the timeline. They are intentionally available
+   * without hydrating the CAS manifest. */
+  headline: string;
+  preview: string;
+  triggerPreview: string;
+  requestKinds: string[];
+  delegatedActors: TraceDelegatedActor[];
   /** Set when the timeline row survives but its diagnostic CAS details were reclaimed. */
   detailsReclaimed?: boolean;
+}
+export interface TraceDelegatedActor {
+  id: string;
+  name: string;
+  status: string;
+  parentId: string | null;
+  issueIds: string[];
 }
 export interface TraceTurn extends TraceTurnHeader {
   manifest: TurnContextManifest;
@@ -102,6 +116,39 @@ function batchLoadAnnotationCounts(db: DatabaseSync, messageIds: readonly string
   return counts;
 }
 
+function cleanPreview(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const text = value.replace(/\s+/g, ' ').trim();
+  if (!text || text === '{}' || text === 'null' || text === 'undefined') return fallback;
+  return text.slice(0, 240);
+}
+
+function batchLoadDelegatedActors(db: DatabaseSync, actorIds: readonly string[]): Map<string, TraceDelegatedActor[]> {
+  const out = new Map<string, TraceDelegatedActor[]>();
+  if (!actorIds.length) return out;
+  forEachChunk(actorIds, SQL_IN_CHUNK_SIZE, (chunk) => {
+    const rows = db.prepare(`SELECT id,name,status,parent_id,issue_id FROM actors
+      WHERE id IN (${sqlPlaceholders(chunk.length)}) OR parent_id IN (${sqlPlaceholders(chunk.length)})`).all(...chunk, ...chunk) as Array<{
+      id: string; name: string; status: string; parent_id: string | null; issue_id: string | null;
+    }>;
+    for (const row of rows) {
+      const actor: TraceDelegatedActor = {
+        id: String(row.id), name: String(row.name), status: String(row.status),
+        parentId: row.parent_id == null ? null : String(row.parent_id),
+        issueIds: row.issue_id ? [String(row.issue_id)] : [],
+      };
+      const ownerIds = actor.parentId && chunk.includes(actor.parentId) ? [actor.parentId] :
+        chunk.includes(actor.id) ? [actor.id] : [];
+      for (const ownerId of ownerIds) {
+        const list = out.get(ownerId) ?? [];
+        if (!list.some((item) => item.id === actor.id)) list.push(actor);
+        out.set(ownerId, list);
+      }
+    }
+  });
+  return out;
+}
+
 // This predicate also selects the partial index. No history/step bodies or CAS
 // data are loaded for the timeline. Rows remain visible after their detail blob
 // is reclaimed so the retained summary can report that state explicitly.
@@ -144,9 +191,13 @@ export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): 
   args.push(limit + 1);
   const rawRows = db.prepare(`SELECT m.rowid AS rowId, m.id AS messageId, m.actor_id AS actorId, COALESCE(m.turn_id,m.id) AS turnId,
       m.created_at AS createdAt, COALESCE(a.status,'archived') AS status,
+      m.summary AS messageSummary, m.kind AS messageKind,
       json_extract(m.meta,'$.contextManifestCasSha256') AS contextManifestCasSha256,
       json_extract(m.meta,'$.detailsReclaimed') AS detailsReclaimed,
-      json_extract(m.meta,'$.contextSummary') AS summary, json_extract(m.meta,'$.contextSizes') AS sizes
+      json_extract(m.meta,'$.contextSummary') AS summary, json_extract(m.meta,'$.contextSizes') AS sizes,
+      json_extract(m.meta,'$.contextSummary.headline') AS summaryHeadline,
+      COALESCE(json_extract(m.meta,'$.triggerPreview'), json_extract(m.meta,'$.contextSummary.triggerPreview')) AS triggerPreview,
+      json_extract(m.meta,'$.requestKinds') AS requestKinds
     FROM messages_meta m LEFT JOIN actors a ON m.actor_id=a.id
     WHERE ${conditions.join(' AND ')} ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?`).all(...args) as Array<{
     rowId: number;
@@ -155,17 +206,23 @@ export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): 
     turnId: string;
     createdAt: number;
     status: string;
+    messageSummary: string;
+    messageKind: string;
     contextManifestCasSha256: string;
     detailsReclaimed: number;
     summary: string;
     sizes: string;
+    summaryHeadline: string | null;
+    triggerPreview: string | null;
+    requestKinds: string | null;
   }>;
   const hasMore = rawRows.length > limit;
   const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
   const lastRow = pageRows.at(-1);
   const nextCursor = hasMore && lastRow ? `${Number(lastRow.createdAt)}:${Number(lastRow.rowId)}` : null;
   const counts = batchLoadAnnotationCounts(db, pageRows.map((row) => String(row.messageId)));
-  const turns: TraceTurnHeader[] = pageRows.map(({ rowId: _rowId, summary, sizes, ...row }) => {
+  const delegated = batchLoadDelegatedActors(db, pageRows.map((row) => String(row.actorId)));
+  const turns: TraceTurnHeader[] = pageRows.map(({ rowId: _rowId, summary, sizes, messageSummary, messageKind, summaryHeadline, triggerPreview, requestKinds, ...row }) => {
     const parsedSummary = safeParseJson<TraceSummary>(String(summary), {
       mode: 'api',
       model: '',
@@ -176,6 +233,14 @@ export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): 
       parentId: null,
     });
     const parsedSizes = safeParseJson<ContextSizes>(String(sizes), EMPTY_SIZES);
+    const parsedKindsValue = safeParseJson<unknown>(String(requestKinds), parsedSummary.requestKinds ?? []);
+    const parsedKinds = Array.isArray(parsedKindsValue)
+      ? parsedKindsValue.filter((item): item is string => typeof item === 'string')
+      : (parsedSummary.requestKinds ?? []);
+    const fallbackKind = `${parsedSummary.mode || messageKind || 'request'}${parsedSummary.requestCount > 1 ? ` ×${parsedSummary.requestCount}` : ''}`;
+    const preview = cleanPreview(triggerPreview, cleanPreview(parsedSummary.triggerPreview, cleanPreview(messageSummary, `${parsedSummary.actorName || row.actorId} 的一次模型请求`)));
+    const headline = cleanPreview(summaryHeadline, cleanPreview(parsedSummary.headline, cleanPreview(messageSummary, preview)));
+    const actorLinks = delegated.get(String(row.actorId)) ?? [];
     const messageId = String(row.messageId);
     return {
       ...parsedSummary,
@@ -190,6 +255,11 @@ export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): 
         : {}),
       sizes: parsedSizes,
       annotationCount: counts.get(messageId) ?? 0,
+      headline,
+      preview,
+      triggerPreview: cleanPreview(triggerPreview, preview),
+      requestKinds: parsedKinds.length ? parsedKinds : [fallbackKind],
+      delegatedActors: actorLinks,
     };
   });
   return { turns, hasMore, nextCursor };
@@ -259,6 +329,26 @@ export function traceOverview(db: DatabaseSync, turns: TraceTurnHeader[], includ
     const recent = db.prepare(`SELECT id,title,status,updated_at FROM issues WHERE status IN ('todo','doing')
       OR id IN (SELECT id FROM issues ORDER BY updated_at DESC LIMIT 30)`).all();
     for (const row of recent) addIssue(String(row.id), String(row.title), String(row.status), Number(row.updated_at));
+    // The actor picker must remain useful when the current URL is filtered to
+    // one actor. Load the workspace directory separately from trace rows so
+    // parent/worker branches remain switchable even when they have no retained
+    // trace in the current page.
+    const actorRows = db.prepare(`SELECT id,name,status,parent_id,issue_id,updated_at FROM actors ORDER BY updated_at DESC, id`).all() as Array<{
+      id: string; name: string; status: string; parent_id: string | null; issue_id: string | null; updated_at: number;
+    }>;
+    for (const row of actorRows) {
+      if (actors.has(String(row.id))) continue;
+      const actor: TraceActor = {
+        id: String(row.id), name: String(row.name), status: String(row.status),
+        parentId: row.parent_id == null ? null : String(row.parent_id), issueIds: row.issue_id ? [String(row.issue_id)] : [],
+        updatedAt: Number(row.updated_at), ...totals(),
+      };
+      actors.set(actor.id, actor);
+      if (row.issue_id) {
+        const issue = issues.get(String(row.issue_id));
+        if (issue && !issue.actorIds.includes(actor.id)) issue.actorIds.push(actor.id);
+      }
+    }
   }
   const missingIssueIds = new Set<string>();
   for (const turn of turns) {
@@ -308,6 +398,89 @@ export class TraceUnavailableError extends Error {
 
 class TraceDetailsReclaimedError extends Error {
   constructor() { super('Trace details reclaimed by CAS quota'); }
+}
+
+type TraceManifestAnchor = { messageId: string; turnId: string; createdAt: number; manifest: TurnContextManifest };
+
+/** Best-effort bounded lookup for the session prefix used by CLI resume.
+ * Historical rows often contain only the delta request, so this deliberately
+ * walks a small indexed window and skips reclaimed/corrupt candidates. */
+async function findCliSessionAnchor(
+  db: DatabaseSync,
+  tracesDir: string,
+  header: TraceTurnHeader,
+): Promise<TraceManifestAnchor | null> {
+  const rows = db.prepare(`SELECT id, turn_id AS turnId, created_at AS createdAt,
+      json_extract(meta,'$.contextManifestCasSha256') AS sha
+    FROM messages_meta
+    WHERE actor_id = ? AND role = 'assistant' AND created_at <= ?
+      AND id <> ? AND instr(meta, '"contextManifestCasSha256"') > 0
+    ORDER BY created_at DESC, rowid DESC LIMIT 24`).all(header.actorId, header.createdAt, header.messageId) as Array<{
+      id: string; turnId: string | null; createdAt: number; sha: string | null;
+    }>;
+  for (const row of rows) {
+    if (!isValidTraceSha256(String(row.sha ?? ''))) continue;
+    try {
+      const refs = db.prepare('SELECT sha256 FROM trace_context_refs WHERE message_id=?').all(String(row.id));
+      const allowed = new Set(refs.map((ref) => String(ref.sha256)));
+      if (!allowed.has(String(row.sha))) continue;
+      const read = async (sha: string): Promise<string> => {
+        if (!isValidTraceSha256(sha) || !allowed.has(sha)) throw new TraceUnavailableError();
+        const body = await readTraceBlobAsync(tracesDir, sha);
+        if (!body || createHash('sha256').update(body).digest('hex') !== sha) throw new TraceUnavailableError();
+        return body.toString('utf8');
+      };
+      const raw = await read(String(row.sha));
+      const text = new Map<string, string>();
+      for (const sha of allowed) {
+        if (sha === row.sha) continue;
+        try { text.set(sha, await read(sha)); } catch { /* candidate may be reclaimed */ }
+      }
+      const manifest = JSON.parse(raw, (_key, value) => {
+        if (typeof value !== 'string' || !value.startsWith(TRACE_TEXT_REF)) return value;
+        return value.slice(TRACE_TEXT_REF.length).split('.').map((id) => text.get(id) ?? '').join('');
+      }) as TurnContextManifest;
+      const request = manifest?.requests?.find((item) => item.mode === 'cli' && item.kind === 'main' &&
+        (Boolean(item.systemPrompt) || Boolean(item.memories?.block)));
+      if (request) return {
+        messageId: String(row.id), turnId: String(row.turnId ?? row.id), createdAt: Number(row.createdAt), manifest,
+      };
+    } catch {
+      // A single reclaimed or malformed historical row must not hide later
+      // valid anchors or make the trace endpoint fail.
+    }
+  }
+  return null;
+}
+
+function attachInheritedPrefix(
+  manifest: TurnContextManifest,
+  anchor: TraceManifestAnchor,
+): TurnContextManifest {
+  const anchorRequest = anchor.manifest.requests.find((item) => item.mode === 'cli' && item.kind === 'main' &&
+    (Boolean(item.systemPrompt) || Boolean(item.memories?.block)));
+  if (!anchorRequest) return manifest;
+  return {
+    ...manifest,
+    requests: manifest.requests.map((request) => {
+      if (request.mode !== 'cli' || request.kind !== 'resume') return request;
+      const missingSystem = !request.systemPrompt;
+      const missingMemory = !request.memories?.block && request.memories?.included.length === 0;
+      if (!missingSystem && !missingMemory) return request;
+      return {
+        ...request,
+        ...(missingSystem && anchorRequest.systemPrompt ? { inheritedSystemPrompt: anchorRequest.systemPrompt } : {}),
+        ...(missingMemory && anchorRequest.memories ? { inheritedMemories: anchorRequest.memories } : {}),
+        inheritedSizes: {
+          system: { chars: anchorRequest.systemPrompt?.length ?? 0, estimatedTokens: Math.ceil((anchorRequest.systemPrompt?.length ?? 0) / 4) },
+          memory: { chars: anchorRequest.memories?.block?.length ?? 0, estimatedTokens: Math.ceil((anchorRequest.memories?.block?.length ?? 0) / 4) },
+        },
+        inheritedFrom: {
+          messageId: anchor.messageId, turnId: anchor.turnId, createdAt: anchor.createdAt,
+        },
+      };
+    }),
+  };
 }
 
 /** Verify membership and content before decoding. References are one level
@@ -364,6 +537,12 @@ export async function readTraceTurn(db: DatabaseSync, tracesDir: string, header:
       throw new TraceUnavailableError();
     }
     if (manifest?.version !== 1 || !Array.isArray(manifest.requests)) throw new TraceUnavailableError();
+    const needsAnchor = manifest.requests.some((request) => request.mode === 'cli' && request.kind === 'resume' &&
+      (!request.systemPrompt || (!request.memories?.block && request.memories?.included.length === 0)));
+    if (needsAnchor) {
+      const anchor = await findCliSessionAnchor(db, tracesDir, header);
+      if (anchor) manifest = attachInheritedPrefix(manifest, anchor);
+    }
     return { ...header, manifest, annotations };
   } catch (error) {
     if (!(error instanceof TraceDetailsReclaimedError)) throw error;
