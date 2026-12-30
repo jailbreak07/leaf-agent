@@ -262,13 +262,17 @@ const ARGV0_SHIM_BASENAMES = new Set([
   'asdf',
 ]);
 
+function realpathSyncNative(targetPath: string): string {
+  return (fs.realpathSync.native ?? fs.realpathSync)(targetPath);
+}
+
 export function resolveCanonicalBinPath(binPath: string): string {
   const cleaned = stripWindowsLongPathPrefix(binPath);
   const originalBase = path.basename(cleaned);
   try {
-    const real = stripWindowsLongPathPrefix(fs.realpathSync(cleaned));
+    const real = stripWindowsLongPathPrefix(realpathSyncNative(cleaned));
     const realBase = path.basename(real).toLowerCase();
-    const realParent = stripWindowsLongPathPrefix(fs.realpathSync(path.dirname(cleaned)));
+    const realParent = stripWindowsLongPathPrefix(realpathSyncNative(path.dirname(cleaned)));
     if (ARGV0_SHIM_BASENAMES.has(realBase) && realBase !== originalBase.toLowerCase()) {
       return path.join(realParent, originalBase);
     }
@@ -379,7 +383,7 @@ function safeRealpath(targetPath: string): string | null {
     return null;
   }
   try {
-    return fs.realpathSync(targetPath);
+    return realpathSyncNative(targetPath);
   } catch {
     return null;
   }
@@ -509,7 +513,7 @@ export function resolveDesktopRuntimeRoot(
 
 function safeRealpathLocal(targetPath: string): string | null {
   try {
-    return fs.realpathSync(targetPath);
+    return stripWindowsLongPathPrefix(realpathSyncNative(targetPath));
   } catch {
     return null;
   }

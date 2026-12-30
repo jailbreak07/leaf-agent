@@ -881,6 +881,46 @@ describe('cross-platform CLI install paths & WindowsApps reparse point resolutio
         lookupBinaryOnPath('/opt/tools/codex', { PATHEXT: '.EXE;.PS1' }, 'win32', ciFsOps),
         '/opt/tools/CodeX.EXE',
       );
+
+      // POSIX / macOS APFS: resolveCanonicalBinPath & lookupBinaryOnPath(..., 'darwin') must use
+      // fs.realpathSync.native so exact on-disk casing (e.g. `CoDeX`) is preserved when queried
+      // as lowercase `codex` on case-insensitive APFS.
+      if (process.platform !== 'win32') {
+        const darwinBinDir = path.join(tmp, 'darwin-apfs-bin');
+        const mixedBin = path.join(darwinBinDir, 'CoDeX');
+        const lowerQuery = path.join(darwinBinDir, 'codex');
+        writeExecutable(mixedBin, '#!/bin/sh\necho codex\n');
+
+        if (fs.existsSync(lowerQuery)) {
+          // Real case-insensitive filesystem (e.g. macOS APFS): verify end-to-end without mocks
+          const found = lookupBinaryOnPath('codex', { PATH: darwinBinDir }, 'darwin');
+          assert.ok(found, 'expected darwin APFS lookup to find CoDeX via lowercase codex');
+          assert.equal(path.basename(found), 'CoDeX');
+        } else {
+          // Case-sensitive host (e.g. Linux ext4): simulate APFS realpathSync vs realpathSync.native divergence
+          const realBin = path.join(darwinBinDir, 'codex');
+          writeExecutable(realBin, '#!/bin/sh\necho codex\n');
+          const origNative = fs.realpathSync.native;
+          const nativeCasedDir = path.join(fs.realpathSync(darwinBinDir), 'CoDeX');
+          (fs.realpathSync as typeof fs.realpathSync & { native: typeof fs.realpathSync.native }).native = ((
+            p: fs.PathLike,
+            opts?: fs.BufferEncodingOption | fs.EncodingOption,
+          ) => {
+            const out = origNative(p, opts as never);
+            if (typeof out === 'string' && path.basename(out) === 'codex') {
+              return nativeCasedDir;
+            }
+            return out;
+          }) as typeof fs.realpathSync.native;
+          try {
+            const found = lookupBinaryOnPath('codex', { PATH: darwinBinDir }, 'darwin');
+            assert.equal(found, nativeCasedDir);
+            assert.equal(path.basename(found ?? ''), 'CoDeX');
+          } finally {
+            (fs.realpathSync as typeof fs.realpathSync & { native: typeof fs.realpathSync.native }).native = origNative;
+          }
+        }
+      }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
