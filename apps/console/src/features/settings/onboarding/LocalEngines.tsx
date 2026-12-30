@@ -13,6 +13,7 @@ import { platformCredentialStoreLabel } from "@/data/desktop/platform-ui.ts";
 import { OnboardingModelPicker } from "./OnboardingModelPicker.tsx";
 import { Badge, Button, Icon, Notice, StatusDot } from "@/ui/desktop/primitives.tsx";
 import { useState } from "react";
+import { localModelByRuntimeId } from "@leaf/platform/provider-descriptors";
 
 import {
 	ANTIGRAVITY_IDE_ONLY_EXPLANATION,
@@ -309,7 +310,7 @@ export function LocalEngines({ state, cli, actions }: {
 							{selectableLocalModels.map((rt) => {
 								const isSelected = effectivePrimaryEngine?.kind === "local_model" && effectivePrimaryEngine.id === rt.id;
 								const isTabStop = tabStop?.id === rt.id;
-								const engineName = rt.runtime === "ollama" ? "Ollama" : "LM Studio";
+								const engineName = localModelByRuntimeId(rt.runtime)?.label ?? rt.runtime;
 								const chatModelNames = filterChatModels(rt.models.map((m) => m.name));
 								const fallbackLocalModel = selectVerifiedModel(chatModelNames) ?? chatModelNames[0] ?? "";
 								const savedModelForRt = activeSavedLocalModel?.id === rt.id ? activeSavedLocalModel.model?.trim() : undefined;
@@ -568,7 +569,7 @@ export function LocalEngines({ state, cli, actions }: {
 								<p className="ldk-mini-title">启动服务并加载对话模型后，请重新扫描。</p>
 								{unavailableLocalModels.map((rt) => (
 									<div key={rt.id} className="ldk-mini-item ldk-mini-item-static">
-										<span className="ldk-mini-name">{rt.runtime === "ollama" ? "Ollama" : "LM Studio"}</span>
+										<span className="ldk-mini-name">{localModelByRuntimeId(rt.runtime)?.label ?? rt.runtime}</span>
 										<span className="ldk-mini-meta" title={rt.endpoint}>
 											{rt.reachable
 												? rt.models.length > 0

@@ -48,6 +48,7 @@ import { redactSecretLike } from "./secrets.ts";
 import { createPairingMethods } from "./gateway-pairing.ts";
 import { scanSelection } from "./gateway-scan.ts";
 import { createGatewayEvents } from "./gateway-events.ts";
+import { localModelByRuntimeId } from "@leaf/platform/provider-descriptors";
 
 const ACTIVE_GATEWAY_ACTOR_STATUSES = new Set(["running"]);
 interface ActivityPage {
@@ -320,7 +321,9 @@ export function createGatewayHostBridge(
 			// without model names, probe Gateway's live `/api/onboarding/verify-provider` to hydrate real models.
 			await Promise.all(snapshot.localModels.map(async (lm) => {
 				if (!lm.reachable || lm.models.length > 0) return;
-				const kind = lm.runtime === "lm_studio" ? "lmstudio" : "ollama";
+				const descriptor = localModelByRuntimeId(lm.runtime);
+				if (!descriptor) return;
+				const kind = descriptor.verifyKind as "ollama" | "lmstudio";
 				const targetUrl = normalizeLocalModelEndpoint(lm.endpoint, kind);
 				const probeUrl = urlFor("/api/onboarding/verify-provider");
 				try {

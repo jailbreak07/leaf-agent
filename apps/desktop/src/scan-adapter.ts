@@ -24,6 +24,7 @@ import {
   type NodeScanSnapshot,
 } from '../../../packages/platform/src/desktop-contracts/contracts.ts';
 import { sanitizeFreeText } from './redact.ts';
+import { localModelByRuntimeId, type LocalModelRuntimeId } from '../../../packages/platform/src/provider-descriptors.ts';
 
 const CLI_CANONICAL_IDS: Readonly<Record<CodingCliDiscovery['id'], string>> = {
   claude: 'cli-claude-code',
@@ -211,18 +212,22 @@ function mapCodingClis(
 }
 
 function mapLocalModels(models: readonly LocalModelEndpointDiscovery[]): LocalModelRuntime[] {
-  return models.map((m) => ({
-    id: `rt-${m.provider}`,
-    runtime: m.provider === 'ollama' ? 'ollama' : 'lm_studio',
-    endpoint: m.baseUrl,
+	return models.flatMap((m) => {
+		const descriptor = localModelByRuntimeId(m.provider);
+		if (!descriptor) return [];
+		return [{
+		id: descriptor.runtimeId as LocalModelRuntimeId,
+		runtime: descriptor.desktopRuntime,
+		endpoint: m.baseUrl,
     reachable: m.reachable,
     models: m.models.map((name) => ({
       name: sanitizeFreeText(name),
       sizeBytes: 0,
       quantization: null,
       contextLength: null,
-    })),
-  }));
+		})),
+		}];
+	});
 }
 
 export function buildUiScanSnapshot(opts: {

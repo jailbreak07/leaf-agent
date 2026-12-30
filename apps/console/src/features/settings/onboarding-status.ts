@@ -3,6 +3,7 @@ import { asRecord, definedFields, pickNumber, pickString, raceWithAbort } from "
 import { probeOnboardingStatusRaw } from "./onboarding-probe.ts";
 import { coldCache } from "@/data/cold-cache.ts";
 import type { ApiProviderSlot, OnboardingStatus } from "@/data/desktop/contracts.ts";
+import { localModelByRuntimeId } from "@leaf/platform/provider-descriptors";
 
 function isApiSlot(value: unknown): value is ApiProviderSlot {
 	return value === "custom" || value === "openai" || value === "anthropic" || value === "gemini";
@@ -11,6 +12,7 @@ function isApiSlot(value: unknown): value is ApiProviderSlot {
 function normalizeProviderKind(raw: unknown): OnboardingStatus["providerKind"] {
 	const norm = pickString(raw)?.toLowerCase();
 	if (!norm) return null;
+	if (localModelByRuntimeId(norm)) return localModelByRuntimeId(norm)!.id as OnboardingStatus["providerKind"];
 	if (norm === "local_cli" || norm === "ollama" || norm === "lmstudio" || isApiSlot(norm)) return norm;
 	if (norm === "lm_studio" || norm === "lm-studio") return "lmstudio";
 	if (norm === "google") return "gemini";

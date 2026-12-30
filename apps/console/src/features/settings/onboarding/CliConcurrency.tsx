@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { errorMessage } from "@/data/desktop/hooks.ts";
 import { CLI_DISPLAY_NAMES, normalizeSavedPrimaryCliId } from "@/data/desktop/gateway-onboarding-client.ts";
 import { Button } from "@/ui/desktop/primitives.tsx";
+import { localModelByRuntimeId } from "@leaf/platform/provider-descriptors";
 
 export function validLimit(value: string | number) {
 	const n = Number(value);
@@ -51,7 +52,7 @@ export function readCliConcurrency(settings: Record<string, unknown>) {
 	const allocated = tools.reduce((sum, tool) => sum + (tool.limit ?? 0), 0);
 	const autoTotal = current === Math.min(64, allocated) && Object.keys(saved ?? {}).every(id => tools.some(t => t.id === id));
 	const defaultLimit = onboardingDefaultLimit({
-		localModel: settings.providerKind === "ollama" || settings.providerKind === "lmstudio",
+		localModel: Boolean(localModelByRuntimeId(settings.providerKind)),
 		apiBaseUrl: settings.providerBaseUrl,
 	});
 	return {

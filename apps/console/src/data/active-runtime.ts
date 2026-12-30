@@ -1,5 +1,6 @@
 // Keep labels and model parsing with chat and settings. Startup only needs the shared configuration.
 import { useRuntimeSnapshot, type RuntimeMode } from "./runtime-config.ts";
+import { localModelByRuntimeId } from "@leaf/platform/provider-descriptors";
 export * from "./runtime-config.ts";
 
 export interface ActiveRuntimeDisplay {
@@ -74,7 +75,7 @@ export function formatActiveRuntimeDisplay(opts: { runtimeMode: RuntimeMode; mod
 	const { inferredRuntime, bareModel } = stripModelPrefix(opts.model ?? "");
 	const mode: RuntimeMode = opts.runtimeMode === "harness" && inferredRuntime ? inferredRuntime : opts.runtimeMode;
 	const isLocalCli = !!RUNTIME_TO_CLI_ID[mode];
-	const runtimeLabel = mode === "api" && opts.providerKind?.toLowerCase() === "ollama" ? "Ollama" : getRuntimeModeMeta(mode).shortLabel;
+	const runtimeLabel = mode === "api" ? (localModelByRuntimeId(opts.providerKind ?? "")?.label ?? getRuntimeModeMeta(mode).shortLabel) : getRuntimeModeMeta(mode).shortLabel;
 	const modelLabel = bareModel ?? "默认模型";
 	return { runtimeMode: mode, runtimeLabel, modelLabel, displayLabel: `${runtimeLabel} · ${modelLabel}`, isLocalCli };
 }

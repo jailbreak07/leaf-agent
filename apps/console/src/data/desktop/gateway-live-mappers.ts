@@ -7,6 +7,7 @@ import { type CapabilityConfig, type OnboardingStatus } from "./contracts.ts";
 import { onboardingProviderFields } from "@leaf/platform/desktop-contracts/onboarding-probe";
 import { platformPanicHotkeyLabel } from "./platform-ui.ts";
 import { detectHostPlatform } from "./workspace-path.ts";
+import { localModelByRuntimeId, type LocalModelRuntimeId } from "@leaf/platform/provider-descriptors";
 
 export interface WorkspaceQuickPathOption {
 	label: string;
@@ -174,7 +175,7 @@ export function normalizeWireNodeDiscovery(node: WireNode): NormalizedNodeDiscov
 	const authedCliIds = new Set<string>();
 	const runtimeTokens = new Set<string>();
 	const cliMap = new Map<string, NormalizedNodeDiscovery["clis"][number]>();
-	const localModelMap = new Map<"rt-ollama" | "rt-lmstudio", NormalizedNodeDiscovery["localModels"][number]>();
+	const localModelMap = new Map<LocalModelRuntimeId, NormalizedNodeDiscovery["localModels"][number]>();
 	let hasExplicitCliCaps = false;
 
 	const upsertLocalModel = (
@@ -183,8 +184,10 @@ export function normalizeWireNodeDiscovery(node: WireNode): NormalizedNodeDiscov
 		modelNames: readonly string[],
 		customEndpoint?: string | null,
 	) => {
-		const id = kind === "ollama" ? "rt-ollama" : "rt-lmstudio";
-		const endpoint = customEndpoint?.trim() || (kind === "ollama" ? "http://127.0.0.1:11434" : "http://127.0.0.1:1234");
+		const descriptor = localModelByRuntimeId(kind);
+		if (!descriptor) return;
+		const id = descriptor.runtimeId as LocalModelRuntimeId;
+		const endpoint = customEndpoint?.trim() || descriptor.defaultOrigin;
 		const existing = localModelMap.get(id);
 		if (existing) {
 			existing.reachable = existing.reachable || reachable;
@@ -218,13 +221,9 @@ export function normalizeWireNodeDiscovery(node: WireNode): NormalizedNodeDiscov
 		if (!body) return null;
 		const colonIdx = body.indexOf(":");
 		const provider = (colonIdx === -1 ? body : body.slice(0, colonIdx)).trim().toLowerCase();
-		const kind =
-			provider === "ollama"
-				? "ollama"
-				: provider === "lmstudio" || provider === "lm_studio"
-					? "lm_studio"
-					: null;
-		if (!kind) return null;
+		const descriptor = localModelByRuntimeId(provider);
+		if (!descriptor) return null;
+		const kind = descriptor.desktopRuntime;
 		if (colonIdx === -1) return { kind, models: [] };
 		const rest = body.slice(colonIdx + 1).trim();
 		if (!rest) return { kind, models: [] };

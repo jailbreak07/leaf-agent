@@ -12,6 +12,7 @@ import {
 import { isKeylessLocalProviderBaseUrl } from "@leaf/platform/desktop-contracts/onboarding-probe";
 import { type ExtendedOnboardingStatus } from "@/data/desktop/gateway-live-mappers.ts";
 import { defaultWorkspaceExample } from "@/data/desktop/workspace-path.ts";
+import { localModelByRuntimeId } from "@leaf/platform/provider-descriptors";
 
 import {
 	type ConnectionMode,
@@ -393,10 +394,11 @@ export function useOnboardingLaunch(state: ReturnType<typeof useOnboardingState>
 			modelRuntimeIds: isLocalModelPrimary ? [primaryLocalModelEntry.id] : [],
 		};
 
-		const localModelBaseUrl = isLocalModelPrimary
+		const localModelDescriptor = isLocalModelPrimary ? localModelByRuntimeId(primaryLocalModelEntry.runtime) : undefined;
+		const localModelBaseUrl = isLocalModelPrimary && localModelDescriptor
 			? normalizeLocalModelEndpoint(
 					primaryLocalModelEntry.endpoint,
-					primaryLocalModelEntry.runtime === "lm_studio" ? "lmstudio" : "ollama",
+					localModelDescriptor.verifyKind as "ollama" | "lmstudio",
 				)
 			: undefined;
 		const effectiveLocalModel = isCliPrimary
@@ -606,9 +608,7 @@ export function useOnboardingLaunch(state: ReturnType<typeof useOnboardingState>
 						mode === "custom_api"
 							? protocol
 							: isLocalModelPrimary
-								? primaryLocalModelEntry.runtime === "lm_studio"
-									? "lmstudio"
-									: "ollama"
+								? (localModelDescriptor?.id ?? "custom")
 								: "local_cli",
 					providerBaseUrl:
 						mode === "custom_api" && urlValidation.valid
