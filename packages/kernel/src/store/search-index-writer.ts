@@ -36,6 +36,7 @@ import {
 } from '../../../store/src/index.ts';
 import {
   FTS5_LEXICAL_V2_DDL,
+  hasKernelMetaSentinel,
   hasTable,
   INBOX_FTS_MAX_CHARS,
   MESSAGES_META_FTS_CONTENT_MAX_CHARS,
@@ -1685,8 +1686,9 @@ export function extractInboxIndexText(
 }
 
 /**
- * Extracts combined indexable text for `messages_meta` (summary up to 4KB +
- * `meta.content` / `meta.text` up to 8KB), excluding tool/command/note-files rows.
+ * Extracts combined indexable text for `messages_meta` (summary + `meta.content` / `meta.text`,
+ * bounded at `MESSAGES_META_FTS_SUMMARY_MAX_CHARS` / `MESSAGES_META_FTS_CONTENT_MAX_CHARS`),
+ * excluding tool/command/note-files rows.
  */
 export function extractMessageMetaIndexText(
   role: string,
@@ -2283,6 +2285,128 @@ export function indexMessageMetaInTx(db: DatabaseSync, row: MessageMetaIndexInpu
     );
     syncNoteGraphAndTemporalInTx(stmts, rowid, row, safeText);
   });
+}
+
+const LEGACY_INBOX_FTS_MAX_CHARS = 8192;
+const LEGACY_MESSAGES_META_FTS_SUMMARY_MAX_CHARS = 4096;
+const LEGACY_MESSAGES_META_FTS_CONTENT_MAX_CHARS = 8192;
+
+export interface LongProseFtsBackfillCounts {
+  inbox: number;
+  messages: number;
+}
+
+/**
+ * One-time surgical backfill for workspaces upgraded from the legacy 4K/8K prose FTS5
+ * truncation ceilings to the 256K ceiling. Runs inside a single atomic transaction only
+ * when `sentinelKey` is absent, re-indexing ONLY rows whose prose exceeded the legacy
+ * limits and latching the sentinel so steady-state startups remain O(1) with zero writes.
+ */
+export function backfillLongProseFtsIfNeeded(
+  db: DatabaseSync,
+  sentinelKey: string,
+): LongProseFtsBackfillCounts {
+  const counts: LongProseFtsBackfillCounts = { inbox: 0, messages: 0 };
+  if (
+    !hasTable(db, 'kernel_meta') ||
+    !hasTable(db, 'inbox') ||
+    !hasTable(db, 'inbox_fts_v2') ||
+    !hasTable(db, 'messages_meta') ||
+    !hasTable(db, 'messages_meta_fts_v2')
+  ) {
+    return counts;
+  }
+  if (hasKernelMetaSentinel(db, sentinelKey)) {
+    return counts;
+  }
+
+  runChunkInTx(db, () => {
+    if (hasKernelMetaSentinel(db, sentinelKey)) return;
+
+    for (const raw of db
+      .prepare(
+        `SELECT seq, sender_id, target_actor_id, ref_id, kind, payload, deliver_at, drained_at
+         FROM inbox
+         WHERE octet_length(payload) > ${LEGACY_INBOX_FTS_MAX_CHARS}
+         ORDER BY seq ASC`,
+      )
+      .iterate()) {
+      const r = raw as {
+        seq: number;
+        sender_id: string;
+        target_actor_id: string;
+        ref_id: string | null;
+        kind: string;
+        payload: string;
+        deliver_at: number;
+        drained_at: number | null;
+      };
+      if (r.drained_at !== null && Number(r.drained_at) < Number(r.deliver_at)) continue;
+      if (inboxFtsSourceText(r.kind, r.payload).length <= LEGACY_INBOX_FTS_MAX_CHARS) continue;
+      indexInboxInTx(db, {
+        seq: Number(r.seq),
+        senderId: r.sender_id,
+        targetActorId: r.target_actor_id,
+        refId: r.ref_id,
+        kind: r.kind,
+        payload: r.payload,
+      });
+      counts.inbox += 1;
+    }
+
+    for (const raw of db
+      .prepare(
+        `SELECT rowid, id, role, kind, actor_id, summary, meta
+         FROM messages_meta
+         WHERE role != 'tool'
+           AND kind NOT IN ('tool', 'tool_result', 'tool_call', 'tool_output', 'command', 'note-files')
+           AND (octet_length(summary) > ${LEGACY_MESSAGES_META_FTS_SUMMARY_MAX_CHARS}
+                OR octet_length(meta) > ${LEGACY_MESSAGES_META_FTS_CONTENT_MAX_CHARS})
+         ORDER BY rowid ASC`,
+      )
+      .iterate()) {
+      const r = raw as {
+        rowid: number;
+        id: string;
+        role: string;
+        kind: string;
+        actor_id: string;
+        summary: string;
+        meta: string;
+      };
+      const { summaryText, contentText } = messageMetaFtsSourceTexts(r.summary, r.meta);
+      if (
+        summaryText.length <= LEGACY_MESSAGES_META_FTS_SUMMARY_MAX_CHARS &&
+        contentText.length <= LEGACY_MESSAGES_META_FTS_CONTENT_MAX_CHARS
+      ) {
+        continue;
+      }
+      indexMessageMetaInTx(db, {
+        rowid: Number(r.rowid),
+        id: r.id,
+        role: r.role,
+        kind: r.kind,
+        actorId: r.actor_id,
+        summary: r.summary,
+        meta: r.meta,
+      });
+      counts.messages += 1;
+    }
+
+    const now = Date.now();
+    upsertKernelMeta(
+      db,
+      sentinelKey,
+      JSON.stringify({
+        inboxReindexed: counts.inbox,
+        messagesReindexed: counts.messages,
+        completedAt: now,
+      }),
+      now,
+    );
+  });
+
+  return counts;
 }
 
 export const CLI_HISTORY_REINDEX_WATERMARK_KEY = 'cli_history_fts_v2_watermark';

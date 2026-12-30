@@ -20,6 +20,7 @@ import {
 } from './context-embeddings-indexer.ts';
 import { advanceDeliverablesWatermarkInTx } from './deliverables-backfill.ts';
 import {
+  backfillLongProseFtsIfNeeded,
   beginPendingDeliverableBodyTx,
   commitPendingDeliverableBodyTx,
   flushPendingDeliverableBodies,
@@ -32,6 +33,7 @@ import {
   canTakeSchemaFastPath,
   ensureReleaseTurnOutcomesSchemaIfNeeded,
   initializeCanonicalSchemaMetadata,
+  LONG_PROSE_FTS_BACKFILL_SENTINEL,
   reconcileCanonicalSchema,
   persistSchemaFingerprint,
   runSteadyStateStartupReconciliations,
@@ -708,6 +710,9 @@ export class KernelDb {
         runSteadyStateStartupReconciliations(this.raw, this.env);
       } else {
         this.raw.exec(SCHEMA_DDL);
+        // Backfill legacy >8 KiB inbox / >4-8 KiB messages_meta FTS entries while
+        // any prior partial tail indexes still match the legacy bounds.
+        backfillLongProseFtsIfNeeded(this.raw, LONG_PROSE_FTS_BACKFILL_SENTINEL);
         reconcileCanonicalSchema(this.raw, this.env);
         if (!hasMeta) this.advanceDbMarker('rollback');
         ensureReleaseTurnOutcomesSchemaIfNeeded(this.raw);

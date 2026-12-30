@@ -13,10 +13,12 @@ import {
 } from '../src/store/deliverables-backfill.ts';
 import {
   canTakeSchemaFastPath,
+  LONG_PROSE_FTS_BACKFILL_SENTINEL,
   SCHEMA_FINGERPRINT_META_KEY,
 } from '../src/store/migrations.ts';
 import {
   CLI_HISTORY_REINDEX_WATERMARK_KEY,
+  backfillLongProseFtsIfNeeded,
   reindexCliHistoryInTx,
 } from '../src/store/search-index-writer.ts';
 
@@ -376,6 +378,157 @@ describe('Steady-state KernelDb startup reconciliation', () => {
         assert.equal(after, before);
       } finally {
         db5.close();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('backfills legacy >8K inbox and >4K/8K messages_meta FTS tails once on upgrade and stays O(1) write-free on steady-state restarts', () => {
+    const dir = makeTmpDir('leaf-steady-long-prose-upgrade-');
+    const dbPath = path.join(dir, 'state.db');
+    try {
+      const now = Date.now();
+      const db1 = openKernelDb(dbPath);
+      try {
+        const longChatBody = `${'前置背景记录说明。'.repeat(1100)}最终决议：撤销南岸上线 LEGACY_INBOX_TAIL_TOKEN`;
+        const longReplyBody = `${'工单上下文背景说明。'.repeat(1100)}最终评审：拒绝青藤试点 LEGACY_REPLY_TAIL_TOKEN`;
+        const longNoteBody = `${'长篇架构笔记背景。'.repeat(1100)}归档锚点：冻结灰度开关 LEGACY_NOTE_TAIL_TOKEN`;
+        const longSummaryBody = `${'摘要前缀描述信息。'.repeat(600)}摘要结论：启用双轨校验 LEGACY_SUMMARY_TAIL_TOKEN`;
+        assert.ok(longChatBody.length > 9_500);
+        assert.ok(longReplyBody.length > 9_500);
+        assert.ok(longNoteBody.length > 9_500);
+        assert.ok(longSummaryBody.length > 5_000);
+
+        // Simulate a pre-upgrade workspace: rows stored in full, FTS5 entries truncated at legacy 8192/4096 caps,
+        // legacy partial tail indexes at 8192/4096, and missing LONG_PROSE_FTS_BACKFILL_SENTINEL.
+        db1.inTransaction(() => {
+          const seq1 = Number(
+            db1.raw
+              .prepare(
+                `INSERT INTO inbox (sender_id, target_actor_id, kind, ref_id, payload, created_at, deliver_at)
+                 VALUES ('user', 'root', 'user_message', NULL, ?, ?, ?)`,
+              )
+              .run(JSON.stringify({ text: longChatBody }), now, now).lastInsertRowid,
+          );
+          const seq2 = Number(
+            db1.raw
+              .prepare(
+                `INSERT INTO inbox (sender_id, target_actor_id, kind, ref_id, payload, created_at, deliver_at)
+                 VALUES ('user', 'root', 'issue_say', 'I42', ?, ?, ?)`,
+              )
+              .run(JSON.stringify({ text: longReplyBody }), now + 1, now + 1).lastInsertRowid,
+          );
+          db1.raw
+            .prepare(
+              `INSERT INTO inbox_fts_v2 (rowid, sender_id, target_actor_id, ref_id, kind, text)
+               VALUES (?, 'user', 'root', '', 'user_message', ?)`,
+            )
+            .run(seq1, normalizeSearchIndexText(longChatBody.slice(0, 8192)));
+          db1.raw
+            .prepare(
+              `INSERT INTO inbox_fts_v2 (rowid, sender_id, target_actor_id, ref_id, kind, text)
+               VALUES (?, 'user', 'root', 'I42', 'issue_say', ?)`,
+            )
+            .run(seq2, normalizeSearchIndexText(longReplyBody.slice(0, 8192)));
+
+          const noteRowid = Number(
+            db1.raw
+              .prepare(
+                `INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, created_at, meta)
+                 VALUES ('note-legacy-1', 'root', NULL, 'assistant', 'note', '长笔记', ?, ?)`,
+              )
+              .run(now + 2, JSON.stringify({ content: longNoteBody })).lastInsertRowid,
+          );
+          const sumRowid = Number(
+            db1.raw
+              .prepare(
+                `INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, created_at, meta)
+                 VALUES ('msg-legacy-2', 'root', NULL, 'assistant', 'say', ?, ?, '{}')`,
+              )
+              .run(longSummaryBody, now + 3).lastInsertRowid,
+          );
+          db1.raw
+            .prepare(
+              `INSERT INTO messages_meta_fts_v2 (rowid, id, kind, actor_id, text)
+               VALUES (?, 'note-legacy-1', 'note', 'root', ?)`,
+            )
+            .run(noteRowid, normalizeSearchIndexText(longNoteBody.slice(0, 8192)));
+          db1.raw
+            .prepare(
+              `INSERT INTO messages_meta_fts_v2 (rowid, id, kind, actor_id, text)
+               VALUES (?, 'msg-legacy-2', 'say', 'root', ?)`,
+            )
+            .run(sumRowid, normalizeSearchIndexText(longSummaryBody.slice(0, 4096)));
+
+          // Replace partial tail indexes with legacy 8192/4096 predicates and clear sentinel + fingerprint
+          db1.raw.exec(`
+            DROP INDEX IF EXISTS idx_inbox_fts_tail;
+            CREATE INDEX idx_inbox_fts_tail ON inbox(created_at DESC, seq DESC) WHERE octet_length(payload) > 8192;
+            DROP INDEX IF EXISTS idx_messages_fts_tail;
+            CREATE INDEX idx_messages_fts_tail ON messages_meta(created_at DESC) WHERE (octet_length(summary) > 4096 OR octet_length(meta) > 8192);
+          `);
+          db1.raw.prepare(`DELETE FROM kernel_meta WHERE key IN (?, ?)`).run(
+            LONG_PROSE_FTS_BACKFILL_SENTINEL,
+            SCHEMA_FINGERPRINT_META_KEY,
+          );
+        });
+
+        // Pre-upgrade FTS5 cannot find any of the 4 tail tokens
+        assert.equal(
+          db1.raw.prepare(`SELECT rowid FROM inbox_fts_v2 WHERE inbox_fts_v2 MATCH ?`).all('"LEGACY_INBOX_TAIL_TOKEN"').length,
+          0,
+        );
+        assert.equal(
+          db1.raw.prepare(`SELECT rowid FROM messages_meta_fts_v2 WHERE messages_meta_fts_v2 MATCH ?`).all('"LEGACY_NOTE_TAIL_TOKEN"').length,
+          0,
+        );
+      } finally {
+        db1.close();
+      }
+
+      // First reopen upgrades once: backfills truncated >8K/4K tails, updates partial indexes, and latches sentinel + fingerprint
+      const db2 = openKernelDb(dbPath);
+      try {
+        assert.equal(canTakeSchemaFastPath(db2.raw), true);
+        for (const token of ['撤销南岸上线', 'LEGACY_INBOX_TAIL_TOKEN', '拒绝青藤试点', 'LEGACY_REPLY_TAIL_TOKEN']) {
+          const hits = db2.raw
+            .prepare(`SELECT rowid FROM inbox_fts_v2 WHERE inbox_fts_v2 MATCH ?`)
+            .all(`"${normalizeSearchIndexText(token)}"`);
+          assert.equal(hits.length, 1, `upgraded inbox_fts_v2 must match ${token}`);
+        }
+        for (const token of ['冻结灰度开关', 'LEGACY_NOTE_TAIL_TOKEN', '启用双轨校验', 'LEGACY_SUMMARY_TAIL_TOKEN']) {
+          const hits = db2.raw
+            .prepare(`SELECT rowid FROM messages_meta_fts_v2 WHERE messages_meta_fts_v2 MATCH ?`)
+            .all(`"${normalizeSearchIndexText(token)}"`);
+          assert.equal(hits.length, 1, `upgraded messages_meta_fts_v2 must match ${token}`);
+        }
+        const sentinelRow = db2.raw
+          .prepare(`SELECT val FROM kernel_meta WHERE key = ?`)
+          .get(LONG_PROSE_FTS_BACKFILL_SENTINEL) as { val?: string } | undefined;
+        assert.ok(sentinelRow?.val, 'upgrade must latch long-prose FTS backfill sentinel');
+        const parsed = JSON.parse(sentinelRow.val) as { inboxReindexed: number; messagesReindexed: number };
+        assert.equal(parsed.inboxReindexed, 2);
+        assert.equal(parsed.messagesReindexed, 2);
+        // Re-invoking directly is an O(1) no-op
+        assert.deepEqual(backfillLongProseFtsIfNeeded(db2.raw, LONG_PROSE_FTS_BACKFILL_SENTINEL), {
+          inbox: 0,
+          messages: 0,
+        });
+      } finally {
+        db2.close();
+      }
+
+      // Steady-state cold reopen hits fast path with ZERO SQLite writes
+      const db3 = openKernelDb(dbPath);
+      try {
+        assert.equal(canTakeSchemaFastPath(db3.raw), true);
+        const changesOnOpen = Number(
+          (db3.raw.prepare(`SELECT total_changes() AS n`).get() as { n: number }).n,
+        );
+        assert.equal(changesOnOpen, 0, 'steady-state reopen after upgrade must perform zero writes');
+      } finally {
+        db3.close();
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

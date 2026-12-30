@@ -21,6 +21,7 @@ export { seedMissingDeliverableVersionHashes };
 export const FTS5_LEXICAL_V2_SENTINEL = 'fts5_lexical_v2_ready';
 export const INBOX_FTS_V2_DELEGATE_GOAL_BACKFILL_SENTINEL = 'inbox_fts_v2_delegate_goal_backfill_v1';
 export const INBOX_FTS_V2_ISSUE_REVISIT_BACKFILL_SENTINEL = 'inbox_fts_v2_issue_revisit_backfill_v1';
+export const LONG_PROSE_FTS_BACKFILL_SENTINEL = 'fts5_long_prose_backfill_v1';
 export const DELIVERABLES_FTS_V3_CONTENTLESS_SENTINEL = 'deliverables_fts_v3_contentless_dedup_v1';
 export const HEX_NOTE_IDS_MIGRATION_SENTINEL = 'migrated_hex_note_ids_v1';
 export { STATE_MACHINE_HYGIENE_SENTINEL };
@@ -75,6 +76,7 @@ export const REQUIRED_STEADY_STATE_SENTINELS = [
   FTS5_LEXICAL_V2_SENTINEL,
   INBOX_FTS_V2_DELEGATE_GOAL_BACKFILL_SENTINEL,
   INBOX_FTS_V2_ISSUE_REVISIT_BACKFILL_SENTINEL,
+  LONG_PROSE_FTS_BACKFILL_SENTINEL,
   HEX_NOTE_IDS_MIGRATION_SENTINEL,
 ] as const;
 
@@ -218,6 +220,7 @@ export function initializeCanonicalSchemaMetadata(raw: DatabaseSync): void {
     FTS5_LEXICAL_V2_SENTINEL,
     INBOX_FTS_V2_DELEGATE_GOAL_BACKFILL_SENTINEL,
     INBOX_FTS_V2_ISSUE_REVISIT_BACKFILL_SENTINEL,
+    LONG_PROSE_FTS_BACKFILL_SENTINEL,
     HEX_NOTE_IDS_MIGRATION_SENTINEL,
   ];
   const insertIgnoreMeta = raw.prepare(

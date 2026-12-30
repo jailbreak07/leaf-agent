@@ -843,4 +843,77 @@ it('accepts a dashed query before trailing search options', async () => {
     assert.equal(parsed.content, bodyText);
   });
 
+  it('finds >10,000-char user message and issue reply tails via default ctx search without -F', async () => {
+    const dir = tmp.makeDir('leaf-cli-long-prose-tail-');
+    const db = openKernelDb(path.join(dir, 'state.db'));
+    const now = Date.parse('2026-12-29T10:00:00.000Z');
+    let mainSeq = 0;
+    let replySeq = 0;
+    try {
+      db.raw.exec('BEGIN');
+      const longChat = `${'长篇会议背景与讨论记录明细。'.repeat(800)}\n最终拍板：撤销南岸上线 CLI_SOUTH_REVOKE_99。`;
+      const longReply = `${'工单长回复评审与风险排查记录。'.repeat(800)}\n终审决定：拒绝青藤试点 CLI_QINGTENG_REJECT_99。`;
+      assert.ok(longChat.length > 10_000);
+      assert.ok(longReply.length > 10_000);
+
+      const chatPayload = JSON.stringify({ text: longChat });
+      mainSeq = Number(
+        db.raw
+          .prepare(
+            `INSERT INTO inbox (sender_id, target_actor_id, kind, ref_id, payload, created_at, deliver_at)
+             VALUES ('user', 'root', 'user_message', NULL, ?, ?, ?)`,
+          )
+          .run(chatPayload, now, now).lastInsertRowid,
+      );
+      indexInboxInTx(db.raw, {
+        seq: mainSeq,
+        senderId: 'user',
+        targetActorId: 'root',
+        refId: null,
+        kind: 'user_message',
+        payload: chatPayload,
+      });
+
+      const replyPayload = JSON.stringify({ text: longReply });
+      replySeq = Number(
+        db.raw
+          .prepare(
+            `INSERT INTO inbox (sender_id, target_actor_id, kind, ref_id, payload, created_at, deliver_at)
+             VALUES ('user', 'root', 'issue_say', 'I99', ?, ?, ?)`,
+          )
+          .run(replyPayload, now + 1, now + 1).lastInsertRowid,
+      );
+      indexInboxInTx(db.raw, {
+        seq: replySeq,
+        senderId: 'user',
+        targetActorId: 'root',
+        refId: 'I99',
+        kind: 'issue_say',
+        payload: replyPayload,
+      });
+      db.raw.exec('COMMIT');
+    } finally {
+      db.close();
+    }
+
+    const env = makeReadOnlyEnv(dir);
+    for (const [q, expectedId] of [
+      ['撤销南岸上线', `inbox:${mainSeq}`],
+      ['CLI_SOUTH_REVOKE_99', `inbox:${mainSeq}`],
+      ['拒绝青藤试点', `inbox:${replySeq}`],
+      ['CLI_QINGTENG_REJECT_99', `inbox:${replySeq}`],
+    ] as const) {
+      const jsonRes = await runCtxMain(['search', q, '--scope', 'inbox', '--json'], { env, cwd: dir });
+      assert.equal(jsonRes.exitCode, 0, jsonRes.stderr);
+      const parsed = JSON.parse(jsonRes.stdout) as { hits: Array<{ id: string; snippet: string }> };
+      assert.deepEqual(parsed.hits.map((h) => h.id), [expectedId], `default ctx search --scope inbox missed ${q}`);
+      assert.ok(parsed.hits[0]!.snippet.includes(q), `default ctx search snippet missed ${q}: ${parsed.hits[0]!.snippet}`);
+
+      const textRes = await runCtxMain(['search', q], { env, cwd: dir });
+      assert.equal(textRes.exitCode, 0, textRes.stderr);
+      assert.ok(textRes.stdout.includes(expectedId), `default ctx search text output missed ${expectedId} for ${q}`);
+      assert.ok(textRes.stdout.includes(q), `default ctx search text output missed snippet ${q}`);
+    }
+  });
+
 });

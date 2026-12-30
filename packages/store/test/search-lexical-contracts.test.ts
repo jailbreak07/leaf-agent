@@ -20,6 +20,9 @@ import {
   buildLexicalFtsQueryPlan,
 } from '../../platform/src/index.ts';
 import {
+  INBOX_FTS_MAX_CHARS,
+  MESSAGES_META_FTS_CONTENT_MAX_CHARS,
+  MESSAGES_META_FTS_SUMMARY_MAX_CHARS,
   ReadOnlyStoreContext,
   SearchReadOnlyQueries,
   buildDeliverableSnippet,
@@ -88,12 +91,14 @@ describe('ICU CJK segmentation, 2-pass/3-pass layered RRF, -F fixed mode & RBAC 
     };
     let crossing: string, repeated: string;
     try {
-      crossing = add('🌱'.repeat(4095) + '跨界检索');
-      repeated = add('首尾同词' + '文'.repeat(8192) + '首尾同词');
-      add('文'.repeat(8192) + '跨界检索', { cc: 1 });
+      const surrogatePad = '🌱'.repeat(INBOX_FTS_MAX_CHARS / 2 - 1);
+      const asciiPad = 'a'.repeat(INBOX_FTS_MAX_CHARS);
+      crossing = add(surrogatePad + '跨界检索');
+      repeated = add('首尾同词' + asciiPad + '首尾同词');
+      add(asciiPad + '跨界检索', { cc: 1 });
       // Padding on a short unindexed message must never trigger a tail hit.
-      add('跨界检索', { padding: 'x'.repeat(9000) }, false);
-      add('文'.repeat(8188) + '跨界检索', {}, false);
+      add('跨界检索', { padding: 'x'.repeat(INBOX_FTS_MAX_CHARS + 1024) }, false);
+      add('a'.repeat(INBOX_FTS_MAX_CHARS - 4) + '跨界检索', {}, false);
       for (let n = 0; n < 31; n++) add(`短消息满额${n}`);
       const match = buildLexicalFtsQueryPlan('跨界检索', { fixed: true }).exactQuery!;
       assert.deepEqual(db.raw.prepare('SELECT rowid FROM inbox_fts_v2 WHERE inbox_fts_v2 MATCH ?').all(match), []);
@@ -111,11 +116,121 @@ describe('ICU CJK segmentation, 2-pass/3-pass layered RRF, -F fixed mode & RBAC 
       assert.deepEqual((await queries.searchAsync('检索', 10, 'inbox')).hits, []);
       assert.deepEqual((await queries.searchAsync('跨界检索', 10, 'inbox', { fixed: true, actorId: 'unknown' })).hits, []);
       assert.deepEqual(tailQueries(), []);
-      assert.deepEqual((await fixed('跨界检索')).hits.map(h => h.id), [crossing]);
+      const crossingRes = await fixed('跨界检索');
+      assert.deepEqual(crossingRes.hits.map(h => h.id), [crossing]);
+      assert.ok(crossingRes.hits[0]!.snippet.includes('跨界检索'));
       const plan = explainPlan(ctx.db, tailQueries()[0]!, ['跨界检索', 1000]).join('\n');
       assert.match(plan, /USING INDEX idx_inbox_fts_tail/);
       assert.doesNotMatch(plan, /TEMP B-TREE/);
       assert.deepEqual((await fixed('首尾同词')).hits.map(h => h.id), [repeated]);
+    } finally {
+      ctx.close();
+    }
+  });
+
+  it('indexes >10,000-char main chat messages, issue replies, and notes for default non-fixed lexical search and highlights tail snippets', async () => {
+    const { dbPath, tracesDir } = makeEnv();
+    const db = openKernelDb(dbPath);
+    const now = 1_785_000_000_000;
+    let mainChatId = '';
+    let issueReplyId = '';
+    try {
+      db.raw
+        .prepare(`INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('root', 'root', 'Root', 'idle', ?)`)
+        .run(now);
+      addIndexedIssue(db.raw, 'I77', 77, '发布评审讨论', '讨论各区域上线节奏。', now);
+
+      const longMeetingBody = `${'会议纪要与背景材料说明，记录前置调研细节。'.repeat(500)}\n最终决定：撤销南岸上线 SOUTH_ROLLOUT_REVOKE_2026。`;
+      const longReplyBody = `${'工单讨论背景与验收记录，逐项核对风险清单。'.repeat(500)}\n结论确认：拒绝青藤试点 QINGTENG_PILOT_REJECT_2026。`;
+      assert.ok(longMeetingBody.length > 10_000);
+      assert.ok(longReplyBody.length > 10_000);
+
+      const mainPayload = JSON.stringify({ text: longMeetingBody });
+      const mainSeq = Number(
+        db.raw
+          .prepare(
+            `INSERT INTO inbox (sender_id, target_actor_id, kind, ref_id, payload, created_at, deliver_at)
+             VALUES ('user', 'root', 'user_message', NULL, ?, ?, ?)`,
+          )
+          .run(mainPayload, now + 1, now + 1).lastInsertRowid,
+      );
+      indexInboxInTx(db.raw, {
+        seq: mainSeq,
+        senderId: 'user',
+        targetActorId: 'root',
+        refId: null,
+        kind: 'user_message',
+        payload: mainPayload,
+      });
+      mainChatId = `inbox:${mainSeq}`;
+
+      const replyPayload = JSON.stringify({ text: longReplyBody });
+      const replySeq = Number(
+        db.raw
+          .prepare(
+            `INSERT INTO inbox (sender_id, target_actor_id, kind, ref_id, payload, created_at, deliver_at)
+             VALUES ('user', 'root', 'issue_say', 'I77', ?, ?, ?)`,
+          )
+          .run(replyPayload, now + 2, now + 2).lastInsertRowid,
+      );
+      indexInboxInTx(db.raw, {
+        seq: replySeq,
+        senderId: 'user',
+        targetActorId: 'root',
+        refId: 'I77',
+        kind: 'issue_say',
+        payload: replyPayload,
+      });
+      issueReplyId = `inbox:${replySeq}`;
+
+      const longNoteContent = `${'架构评审长记录内容说明。'.repeat(900)}\n归档决议：冻结灰度网关开关 FREEZE_CANARY_GATE_2026。`;
+      assert.ok(longNoteContent.length > 10_000);
+      const noteMeta = JSON.stringify({ content: longNoteContent });
+      const noteRowid = Number(
+        db.raw
+          .prepare(
+            `INSERT INTO messages_meta (id, actor_id, role, kind, summary, token_count, cost_cents, created_at, meta)
+             VALUES ('note77', 'root', 'assistant', 'note', '长会议笔记', 100, 0, ?, ?)`,
+          )
+          .run(now + 3, noteMeta).lastInsertRowid,
+      );
+      indexMessageMetaInTx(db.raw, {
+        rowid: noteRowid,
+        id: 'note77',
+        role: 'assistant',
+        kind: 'note',
+        actorId: 'root',
+        summary: '长会议笔记',
+        meta: noteMeta,
+      });
+    } finally {
+      db.close();
+    }
+
+    const ctx = new ReadOnlyStoreContext({ dbPath, tracesDir });
+    try {
+      const queries = new SearchReadOnlyQueries(ctx);
+      for (const [q, expectedId] of [
+        ['撤销南岸上线', mainChatId],
+        ['SOUTH_ROLLOUT_REVOKE_2026', mainChatId],
+        ['拒绝青藤试点', issueReplyId],
+        ['QINGTENG_PILOT_REJECT_2026', issueReplyId],
+      ] as const) {
+        const defaultInbox = await queries.searchAsync(q, 20, 'inbox');
+        assert.deepEqual(defaultInbox.hits.map((h) => h.id), [expectedId], `default inbox search missed ${q}`);
+        assert.ok(defaultInbox.hits[0]!.snippet.includes(q), `default inbox snippet missed ${q}: ${defaultInbox.hits[0]!.snippet}`);
+
+        const consoleAll = await queries.searchAsync(q, 60, 'issues,messages,inbox,deliverables', { consoleFeed: true });
+        const hit = consoleAll.hits.find((h) => h.id === expectedId);
+        assert.ok(hit, `console default search missed ${q}`);
+        assert.ok(hit.snippet.includes(q), `console snippet missed ${q}: ${hit.snippet}`);
+      }
+
+      for (const q of ['冻结灰度网关开关', 'FREEZE_CANARY_GATE_2026']) {
+        const res = await queries.searchAsync(q, 20, 'messages');
+        assert.deepEqual(res.hits.map((h) => h.id), ['note77'], `default messages search missed ${q}`);
+        assert.ok(res.hits[0]!.snippet.includes(q), `default messages snippet missed ${q}: ${res.hits[0]!.snippet}`);
+      }
     } finally {
       ctx.close();
     }
@@ -1000,7 +1115,7 @@ describe('bounded pathological search query normalization, multi-phrase budget &
     }
   });
 
-  it('supplements >8 KiB messages_meta pure CJK -F tail hits via idx_messages_fts_tail and redacts secrets on FTS index write', async (t) => {
+  it('supplements >256K messages_meta pure CJK -F tail hits via idx_messages_fts_tail and redacts secrets on FTS index write', async (t) => {
     const dir = fs.mkdtempSync(path.join('/tmp', 'leaf-cjk-tail-'));
     const dbPath = path.join(dir, 'state.db');
     const tracesDir = path.join(dir, 'traces');
@@ -1036,7 +1151,9 @@ describe('bounded pathological search query normalization, multi-phrase budget &
           }
         };
 
-        const pad = '中'.repeat(9000);
+        const pad = 'a'.repeat(MESSAGES_META_FTS_CONTENT_MAX_CHARS + 512);
+        const summaryPad = 'a'.repeat(MESSAGES_META_FTS_SUMMARY_MAX_CHARS + 512);
+        const crossingPad = '🌱'.repeat(MESSAGES_META_FTS_CONTENT_MAX_CHARS / 2 - 1);
         addMsg('note60', 'assistant', 'note', '长笔记', { content: `${pad} 星际跃迁坐标 TAIL_ASCII_NOTE_NEEDLE_60` }, now + 1);
         addMsg(
           'note61',
@@ -1048,10 +1165,10 @@ describe('bounded pathological search query normalization, multi-phrase budget &
         );
         addMsg('compact62', 'assistant', 'compact', '压缩交接', { content: `${pad} 折跃边界交接 TAIL_ASCII_COMPACT_NEEDLE_62` }, now + 3);
         addMsg('msg_301', 'assistant', 'assistant', '长回复', { content: `${pad} 量子纠缠校准 TAIL_ASCII_MSG_NEEDLE_301` }, now + 4);
-        addMsg('note63', 'assistant', 'note', `${'摘'.repeat(4500)} 摘要尾部锚点`, {}, now + 5);
-        addMsg('note64', 'assistant', 'note', '跨界测试', { content: `${'🌱'.repeat(4095)}跨界笔记词` }, now + 6);
-        // Unindexed short content with >8 KiB unrelated JSON padding must NEVER trigger a false tail hit.
-        addMsg('note65', 'assistant', 'note', '短笔记', { content: '星际跃迁坐标', padding: 'x'.repeat(9000) }, now + 7, false);
+        addMsg('note63', 'assistant', 'note', `${summaryPad} 摘要尾部锚点`, {}, now + 5);
+        addMsg('note64', 'assistant', 'note', '跨界测试', { content: `${crossingPad}跨界笔记词` }, now + 6);
+        // Unindexed short content with >256K unrelated JSON padding must NEVER trigger a false tail hit.
+        addMsg('note65', 'assistant', 'note', '短笔记', { content: '星际跃迁坐标', padding: 'x'.repeat(MESSAGES_META_FTS_CONTENT_MAX_CHARS + 1024) }, now + 7, false);
         // Secret redaction defense-in-depth in indexMessageMetaInTx
         addMsg(
           'note66',

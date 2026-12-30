@@ -1,7 +1,7 @@
 import { redactSecrets } from '../../platform/src/index.ts';
 import { parseJsonObject } from './db.ts';
 
-export const INBOX_FTS_MAX_CHARS = 8192;
+export const INBOX_FTS_MAX_CHARS = 256 * 1024;
 export const INBOX_FTS_EXCLUDED_KINDS = ['idle_sweep', 'discovery_hint', 'issue.read'] as const;
 const excludedKinds = new Set<string>(INBOX_FTS_EXCLUDED_KINDS);
 
@@ -9,8 +9,8 @@ const excludedKinds = new Set<string>(INBOX_FTS_EXCLUDED_KINDS);
 // whereas the writer slices UTF-16 code units. Check the actual text below.
 export const INBOX_FTS_TAIL_WHERE = `octet_length(payload) > ${INBOX_FTS_MAX_CHARS}`;
 
-export const MESSAGES_META_FTS_SUMMARY_MAX_CHARS = 4096;
-export const MESSAGES_META_FTS_CONTENT_MAX_CHARS = 8192;
+export const MESSAGES_META_FTS_SUMMARY_MAX_CHARS = 256 * 1024;
+export const MESSAGES_META_FTS_CONTENT_MAX_CHARS = 256 * 1024;
 export const MESSAGES_META_FTS_TAIL_WHERE = `(octet_length(summary) > ${MESSAGES_META_FTS_SUMMARY_MAX_CHARS} OR octet_length(meta) > ${MESSAGES_META_FTS_CONTENT_MAX_CHARS})`;
 
 /** Shared source text extraction for `messages_meta` FTS writer and fixed CJK tail supplement. */

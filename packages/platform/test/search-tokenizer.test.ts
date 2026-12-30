@@ -152,6 +152,18 @@ describe('platform search-tokenizer, unified FTS5 query builder, multi-token sni
 
     const mixedSnippet = makeSnippet(longDoc, '讨论raft算法', 80);
     assert.ok(mixedSnippet.includes('讨论raft算法'));
+
+    // Long prose (>10,000 chars) and ultra-long (>256K chars) tail matches must anchor cleanly
+    const tenKDoc = `${'会议纪要背景讨论细节。'.repeat(1000)}最终决定：撤销南岸上线并归档 ROLLBACK_SOUTH_ANCHOR。`;
+    assert.ok(tenKDoc.length > 10_000);
+    const tenKSnippet = makeSnippet(tenKDoc, '撤销南岸上线', 120);
+    assert.ok(tenKSnippet.includes('撤销南岸上线'), `expected >10K tail snippet, got: ${tenKSnippet}`);
+    assert.ok(tenKSnippet.startsWith('…'));
+
+    const ultraLongDoc = `${'a'.repeat(262_144 + 4096)} 终稿决策：拒绝青藤试点 ULTRA_TAIL_NEEDLE`;
+    const ultraSnippet = makeSnippet(ultraLongDoc, '拒绝青藤试点', 120);
+    assert.ok(ultraSnippet.includes('拒绝青藤试点'), `expected >256K tail snippet, got: ${ultraSnippet}`);
+    assert.ok(ultraSnippet.startsWith('…'));
   });
 
   it('fuses multiple ranked lists via RRF (k=60) without starving downstream scopes and deduplicates shared keys', () => {

@@ -1533,7 +1533,7 @@ export function queryDbSearchScopes(
             const text = inboxFtsSourceText(ib.kind, ib.payload);
             // Include phrases that straddle the cut as well as those entirely past it.
             return text.length > INBOX_FTS_MAX_CHARS &&
-              matchesFixedText(text, INBOX_FTS_MAX_CHARS + 1 - effectiveRawQuery.length);
+              matchesFixedText(text, Math.max(0, INBOX_FTS_MAX_CHARS + 1 - effectiveRawQuery.length));
           },
         },
         jsonColumn: 'payload',
