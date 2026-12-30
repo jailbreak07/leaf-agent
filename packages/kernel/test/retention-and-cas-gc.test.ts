@@ -108,10 +108,11 @@ describe('state.db content quota', () => {
     const k = await startTestKernel({ serverOptions: { env } });
     t.after(k.cleanup);
     const { client, db } = k;
+    const realDbPath = fs.realpathSync(db.dbPath);
     const assertLocked = () => {
       for (const fd of fs.readdirSync('/proc/self/fd')) {
         try {
-          if (fs.readlinkSync(`/proc/self/fd/${fd}`) !== db.dbPath) continue;
+          if (fs.readlinkSync(`/proc/self/fd/${fd}`) !== realDbPath) continue;
           const info = fs.readFileSync(`/proc/self/fdinfo/${fd}`, 'utf8');
           if (/lock:.*POSIX\s+ADVISORY\s+READ.*1073741826 1073742335/.test(info)) return;
         } catch { /* a transient descriptor may already be gone */ }
@@ -124,7 +125,10 @@ describe('state.db content quota', () => {
 
     const stats = t.mock.method(fs, 'statSync');
     const opens = t.mock.method(fs, 'openSync');
-    const files = new Set([db.dbPath, db.dbPath + '-wal', db.dbPath + '-shm']);
+    const files = new Set([
+      db.dbPath, db.dbPath + '-wal', db.dbPath + '-shm',
+      realDbPath, realDbPath + '-wal', realDbPath + '-shm',
+    ]);
     await client.request({
       op: 'inbox.post',
       message: { targetActorId: 'root', senderId: 'user', kind: 'user_message', payload: { body: 'lock check' } },

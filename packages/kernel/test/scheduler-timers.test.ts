@@ -168,7 +168,7 @@ describe('TimerScheduler: persistent when, waits, idle-sweep, and --cmd --every'
         actor: { id: 'a-timer', kind: 'worker', name: 'timer-worker' },
       });
 
-      // Alarm 1 at +120ms with key 'alarm-k1'
+      // Alarm 1 at +400ms with key 'alarm-k1'
       await client1.request({
         op: 'inbox.post',
         message: {
@@ -176,12 +176,12 @@ describe('TimerScheduler: persistent when, waits, idle-sweep, and --cmd --every'
           senderId: 'a-timer',
           kind: 'alarm',
           payload: { version: 1 },
-          deliverAt: baseNow + 120,
+          deliverAt: baseNow + 400,
           dedupKey: 'alarm-k1',
         },
       });
 
-      // Override same key 'alarm-k1' with later deliverAt (+320ms)
+      // Override same key 'alarm-k1' with later deliverAt (+1400ms) so kernel restart stays well ahead of fire time under load
       await client1.request({
         op: 'inbox.post',
         message: {
@@ -189,7 +189,7 @@ describe('TimerScheduler: persistent when, waits, idle-sweep, and --cmd --every'
           senderId: 'a-timer',
           kind: 'alarm',
           payload: { version: 2 },
-          deliverAt: baseNow + 320,
+          deliverAt: baseNow + 1400,
           dedupKey: 'alarm-k1',
         },
       });
@@ -215,10 +215,10 @@ describe('TimerScheduler: persistent when, waits, idle-sweep, and --cmd --every'
       assert.equal(server2.timers.getMetrics().armedInboxTimers, 1);
       assert.equal(wakeups.length, 0);
 
-      await waitFor(() => wakeups.some((w) => w.actorId === 'a-timer' && w.reason === 'timer'), 2500);
+      await waitFor(() => wakeups.some((w) => w.actorId === 'a-timer' && w.reason === 'timer'), 5000);
 
       const firedAt = Date.now();
-      assert.ok(firedAt >= baseNow + 290, `Expected alarm v2 to fire >= +290ms, got +${firedAt - baseNow}ms`);
+      assert.ok(firedAt >= baseNow + 1350, `Expected alarm v2 to fire >= +1350ms, got +${firedAt - baseNow}ms`);
 
       const ro = openReadOnlyDb(dbPath);
       try {

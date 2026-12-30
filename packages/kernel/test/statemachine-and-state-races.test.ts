@@ -430,10 +430,10 @@ describe('4-state issue model, assignee guards, terminal wakeups, defer_until & 
       assert.equal(ownerSyncPayload.trigger, 'owner_inbox');
       assert.equal((k.db.raw.prepare(`SELECT COUNT(*) AS c FROM inbox WHERE target_actor_id = 'proj-owner' AND kind = 'wait.satisfied'`).get() as { c: number }).c, 0);
 
-      const dyingUntil = await k.client.request<{ id: string }>({ op: 'wait.register', wait: { actorId: 'w-dying', waitKind: 'until', untilAt: Date.now() + 80, nextHint: 'should cancel' } });
       const dyingIssue = await k.client.request<{ id: string }>({ op: 'wait.register', wait: { actorId: 'w-dying', waitKind: 'issue', targetId: 'I77', nextHint: 'should cancel issue' } });
       const dyingOwner = await k.client.request<{ id: string }>({ op: 'wait.register', wait: { actorId: 'w-dying', waitKind: 'owner', nextHint: 'should cancel owner' } });
       const observerWait = await k.client.request<{ id: string }>({ op: 'wait.register', wait: { actorId: 'w-observer', waitKind: 'agent', targetId: 'w-dying', nextHint: 'observer wakes' } });
+      const dyingUntil = await k.client.request<{ id: string }>({ op: 'wait.register', wait: { actorId: 'w-dying', waitKind: 'until', untilAt: Date.now() + 400, nextHint: 'should cancel' } });
 
       const armedBeforeKill = k.server.timers.getMetrics().armedWaitTimers;
       assert.ok(armedBeforeKill >= 3);
@@ -449,7 +449,7 @@ describe('4-state issue model, assignee guards, terminal wakeups, defer_until & 
       assert.equal((k.db.raw.prepare(`SELECT status FROM actor_waits WHERE id = ?`).get(observerWait.id) as { status: string }).status, 'fired');
 
       await k.client.request({ op: 'issue.update', issue: { id: 'I77', status: 'done' } });
-      await sleep(120);
+      await sleep(450);
       assert.equal((k.db.raw.prepare(`SELECT COUNT(*) AS c FROM inbox WHERE target_actor_id = 'w-dying'`).get() as { c: number }).c, 0);
     } finally {
       await k.cleanup();

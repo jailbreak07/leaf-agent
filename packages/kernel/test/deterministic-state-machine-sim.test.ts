@@ -4,7 +4,7 @@
 // order comes from the seed. No model, subprocess, or production endpoint.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { test, type TestContext } from 'node:test';
+import { describe, test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { BoundaryClient } from '../../runner/src/boundary-client.ts';
 import { ReadOnlyLocalStore, type ActorRecord, type InboxRecord } from '../../runner/src/store-ro.ts';
@@ -642,18 +642,20 @@ const seeds = (process.env.LEAF_SIM_SEEDS ?? '4995,42,3,0x12345678,0xdecafbad').
 const steps = Number(process.env.LEAF_SIM_STEPS ?? 512);
 assert.ok(Number.isSafeInteger(steps) && steps > 0, 'Expected positive LEAF_SIM_STEPS');
 
-test('deterministic Kernel + Runner simulation', async t => {
+describe('deterministic Kernel + Runner simulation', () => {
   const coverage = new Set<string>();
   for (const seed of seeds) {
-    await t.test(`seed=${seed}, steps=${steps}`, async t => simulate(t, seed, steps, coverage));
+    test(`seed=${seed}, steps=${steps}`, async t => simulate(t, seed, steps, coverage));
   }
   if (!process.env.LEAF_SIM_SEEDS && !process.env.LEAF_SIM_STEPS) {
-    for (const op of [
-      'concurrent', 'restart-running', 'disconnect', 'timeout', 'failure', 'preempt', 'immediate', 'step_boundary',
-      'delegate', 'report-now', 'report-soon', 'report-next', 'hold', 'resume', 'killed', 'closed', 'exited',
-      'worker-failed', 'cancel-terminal', 'contend', 'replace', 'success',
-      'compact', 'fired-agent', 'fired-issue', 'fired-until', 'fired-owner', 'cascade', 'cancel', 'replay-drained',
-      'issue.create', 'issue.update', 'needs-reply', 'issue.reply', 'issue.close', 'reopen',
-    ]) assert.ok(coverage.has(op), `default seeds missed ${op}`);
+    test('default seeds cover all simulation ops', () => {
+      for (const op of [
+        'concurrent', 'restart-running', 'disconnect', 'timeout', 'failure', 'preempt', 'immediate', 'step_boundary',
+        'delegate', 'report-now', 'report-soon', 'report-next', 'hold', 'resume', 'killed', 'closed', 'exited',
+        'worker-failed', 'cancel-terminal', 'contend', 'replace', 'success',
+        'compact', 'fired-agent', 'fired-issue', 'fired-until', 'fired-owner', 'cascade', 'cancel', 'replay-drained',
+        'issue.create', 'issue.update', 'needs-reply', 'issue.reply', 'issue.close', 'reopen',
+      ]) assert.ok(coverage.has(op), `default seeds missed ${op}`);
+    });
   }
 });

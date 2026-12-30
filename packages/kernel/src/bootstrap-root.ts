@@ -5,6 +5,7 @@ import {
   isSameOrWithinDir,
   isWithinLeafOwnRuntimeInstall,
   readSafeConfiguredSettingsWorkspaceDir,
+  resolveRealPathWithMissingLeaf,
   resolveSafeWorkspaceDir,
   safeRealpath,
   type WorkspacePathCheckOptions,
@@ -136,6 +137,16 @@ const LAUNCH_PROJECT_MARKERS = [
 function normalizeBootstrapPathKey(p: string): string {
   const resolved = path.resolve(p).replace(/[\\/]+$/, '') || p;
   return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
+}
+
+function canonicalizeBootstrapPath(rawPath: string): string {
+  const real = safeRealpath(rawPath);
+  if (real) return real;
+  try {
+    return resolveRealPathWithMissingLeaf(rawPath);
+  } catch {
+    return path.resolve(rawPath);
+  }
 }
 
 function isExistingLaunchProjectDir(canonicalDir: string, homeDir: string): boolean {
@@ -411,8 +422,8 @@ export async function ensureBootstrapRootActor(
         !hasExplicitSavedWorkspaceDir(settingsPath) &&
         !env.LEAF_WORKSPACE_DIR?.trim()
       ) {
-        const fallbackWorkDir = path.join(path.resolve(dataDir), 'workspace');
-        const existingWorkDir = existingRoot.work_dir ? safeRealpath(existingRoot.work_dir) ?? path.resolve(existingRoot.work_dir) : null;
+        const fallbackWorkDir = canonicalizeBootstrapPath(path.join(path.resolve(dataDir), 'workspace'));
+        const existingWorkDir = existingRoot.work_dir ? canonicalizeBootstrapPath(existingRoot.work_dir) : null;
         const launchProjectDir = detectSafeLaunchProjectWorkDir(env, homeDir, buildWorkspaceCheckContext({
           homeDir,
           dataDir,

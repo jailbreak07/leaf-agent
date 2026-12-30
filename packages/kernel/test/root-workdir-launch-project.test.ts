@@ -207,6 +207,66 @@ describe('resolveDefaultRootWorkDir and cold-start root workspace binding', () =
     }
   });
 
+  it('reconciles an idle data-dir fallback root when dataDir traverses a symlinked ancestor', async () => {
+    const tmp = makeTmpDir('leaf-launch-project-sym-reconcile-');
+    const physicalRoot = path.join(tmp, 'physical');
+    const aliasRoot = path.join(tmp, 'alias');
+    fs.mkdirSync(physicalRoot, { recursive: true });
+    fs.symlinkSync(physicalRoot, aliasRoot, 'junction');
+    const homeDir = path.join(aliasRoot, 'home');
+    const dataDir = path.join(aliasRoot, 'data');
+    const settingsPath = path.join(dataDir, 'settings.json');
+    const stateDbPath = path.join(dataDir, 'state.db');
+    const socketPath = path.join(tmp, 'kernel.sock');
+    const project = path.join(homeDir, 'projects', 'symlinked-app');
+    fs.mkdirSync(path.join(project, '.git'), { recursive: true });
+    fs.mkdirSync(homeDir, { recursive: true });
+    try {
+      const first = await startKernel(
+        {
+          stateDbPath,
+          tracesDir: path.join(dataDir, 'traces'),
+          socketPath,
+          disableTimers: true,
+          bootstrapRootActor: true,
+          bootstrapDataDir: dataDir,
+          bootstrapSettingsPath: settingsPath,
+        },
+        { HOME: homeDir, LEAF_DATA_DIR: dataDir, LEAF_TEST_FAST_SQLITE: '1', LEAF_ISOLATED_INSTANCE: '1' },
+      );
+      try {
+        const root = first.db.raw.prepare(`SELECT status, work_dir FROM actors WHERE kind = 'root'`).get() as { status: string; work_dir: string };
+        assert.equal(root.status, 'idle');
+        assert.equal(root.work_dir, path.join(dataDir, 'workspace'));
+      } finally {
+        await first.stop();
+      }
+
+      const second = await startKernel(
+        {
+          stateDbPath,
+          tracesDir: path.join(dataDir, 'traces'),
+          socketPath,
+          disableTimers: true,
+          bootstrapRootActor: true,
+          bootstrapDataDir: dataDir,
+          bootstrapSettingsPath: settingsPath,
+        },
+        { HOME: homeDir, LEAF_DATA_DIR: dataDir, LEAF_LAUNCH_CWD: project, LEAF_TEST_FAST_SQLITE: '1' },
+      );
+      try {
+        const root = second.db.raw.prepare(`SELECT work_dir FROM actors WHERE kind = 'root'`).get() as { work_dir: string };
+        assert.equal(root.work_dir, fs.realpathSync(project));
+        const saved = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as { workspaceDir?: string };
+        assert.equal(saved.workspaceDir, fs.realpathSync(project));
+      } finally {
+        await second.stop();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('leaves a symlinked settings path untouched during automatic attachment', async () => {
     const tmp = makeTmpDir('leaf-launch-project-settings-link-');
     const homeDir = path.join(tmp, 'home');
