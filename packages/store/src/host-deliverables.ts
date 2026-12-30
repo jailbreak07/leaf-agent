@@ -3,9 +3,20 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   coordinatorIssueDirectory,
+  ownedReportWorkspace,
   ISSUE_DELIVERABLES_ID_RE,
   resolveExistingCoordinatorWorkDir,
 } from '../../platform/src/index.ts';
+import { getCachedPreparedStatement } from './db.ts';
+
+export const REPORT_WORKSPACE_KEY = 'report_workspace';
+
+// Use the live database for previews, whole-tree backups and removal. A
+// missing or mismatched marker never authorizes a fallback to the old path.
+export function databaseReportWorkspace(db: DatabaseSync, env = process.env): string | null {
+  const row = getCachedPreparedStatement(db, 'SELECT val FROM kernel_meta WHERE key = ?')?.get(REPORT_WORKSPACE_KEY);
+  return ownedReportWorkspace(row?.val, env);
+}
 
 const MAX_DELIVERABLE_ANCESTOR_HOPS = 16;
 

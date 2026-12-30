@@ -1,4 +1,4 @@
-export { resolveHostDeliverablesDir } from './host-deliverables.ts';
+export { databaseReportWorkspace, REPORT_WORKSPACE_KEY, resolveHostDeliverablesDir } from './host-deliverables.ts';
 export { isUploadReferenced } from './upload-references.ts';
 export {
   buildDeliverableSnippet,

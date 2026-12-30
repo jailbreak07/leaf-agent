@@ -5,13 +5,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  managedReportWorkspace, isBackupReportPath, isRelativeDeliverablePath, validateExistingWritableMountDirSync, inboxUploadRefs, readFileSafelyForUpload,
+  isBackupReportPath, isRelativeDeliverablePath, validateExistingWritableMountDirSync, inboxUploadRefs, readFileSafelyForUpload,
   ISSUE_DELIVERABLES_ID_RE, isPortableAttachmentName, parseAttachmentDownloadUrl, portableUploadKey, redactSecrets, resolveAttachmentUrlToLocalPath,
   resolveAttachmentsDir, resolveUpload, resolveUploadDir, SCREEN_IMAGE_SUFFIX, sniffImageMagicMime, UploadSecurityError,
 } from '../../platform/src/index.ts';
 import { type TraceIndexRow } from './cas-ro.ts';
 import { parseJsonObject, safeParseJson, openReadOnlyDb } from './db.ts';
 import { DIRECT_WORKER_TURNS_SQL, workerReply, type WorkerReplyRow } from './gateway-rounds-ro.ts';
+import { databaseReportWorkspace } from './host-deliverables.ts';
 import { extractFeedText } from './record-helpers.ts';
 import { parseTabSeenJson } from './watermarks.ts';
 
@@ -1104,6 +1105,7 @@ function* scopedReports(
 }
 
 async function selectBackupReports(
+  db: ReturnType<typeof openReadOnlyDb>,
   dbPath: string,
   options: ExportOptions,
   roots: string[],
@@ -1118,7 +1120,7 @@ async function selectBackupReports(
   const directories = new Set<string>();
   if (!options.includeAttachments) return { selected, omitted, complete, directories };
   const hasDbScope = scope.issueIds.size > 0 || scope.nonIssuePaths.size > 0;
-  const managed = managedReportWorkspace(dbPath, options.env, 'existing');
+  const managed = databaseReportWorkspace(db, options.env);
   const managedReal = managed ? (resolveRealDirectoryOrNull(managed) ?? managed) : null;
   const dbDirReal = resolveRealDirectoryOrNull(path.dirname(path.resolve(dbPath)));
   let privateDataWorkspace: string | null = null;
@@ -1252,12 +1254,13 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
       }
     };
     if (options.includeAttachments) {
-      const managed = managedReportWorkspace(dbPath, options.env, 'existing');
+      const managed = databaseReportWorkspace(db, options.env);
       registerRoots([...preRoots, ...(options.historicalWorkFileRoots ?? []), ...(managed ? [managed] : [])]);
     }
     const matches: MatchReport = root => sourceRoots.has(root);
     const preScope = options.includeAttachments ? queryBackupReportScope(db, matches) : emptyScope;
     let { selected, omitted, complete: reportsComplete, directories } = await selectBackupReports(
+      db,
       dbPath,
       options,
       preRoots,
@@ -1275,6 +1278,7 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
         txOpen = false;
         registerRoots(txRoots);
         ({ selected, omitted, complete: reportsComplete, directories } = await selectBackupReports(
+          db,
           dbPath,
           options,
           txRoots,
