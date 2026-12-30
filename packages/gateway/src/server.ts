@@ -25,7 +25,7 @@ import {
   KeyedLatencyTracker,
   recordRecentGatewayError,
 } from '../../platform/src/index.ts';
-import { databaseReportWorkspace, isTerminalActorInDb } from '../../store/src/index.ts';
+import { databaseReportWorkspace, isTerminalActorInDb, prewarmWorkspaceExportWorker } from '../../store/src/index.ts';
 import { ImStateStore, resolveImStateDbPath } from './adapters/im-state-store.ts';
 import { ImAdapterRegistry, type ImAdapterContext } from './adapters/interface.ts';
 import { GatewayAuth } from './auth.ts';
@@ -552,6 +552,9 @@ export class GatewayServer {
     this.eventLoopDelay.start();
     await prewarmResourcesCpuSnapshot(this.store);
     this.startCliCatalogWarmup();
+    // Ensure the first large export starts with a loaded worker while keeping
+    // the worker lifetime bounded when a Gateway instance is never started.
+    await prewarmWorkspaceExportWorker();
     return this.address();
   }
 

@@ -7,7 +7,12 @@ import { purgeStoreSyncHistoryCache, resetWorkspaceSync } from './sync-and-sse.t
 import { getSyncEpoch } from './sync-vnext-compat.ts';
 import { clearDeliverablePageState } from './deliverables-page.ts';
 import { clearResponseCache } from './response-cache.ts';
-import { exportWorkspace, exportWorkspaceMarkdown, queryLiveDbEpoch, queryLiveHistoryCounts } from '../../../store/src/index.ts';
+import {
+  exportWorkspaceInWorker,
+  exportWorkspaceMarkdownInWorker,
+  queryLiveDbEpoch,
+  queryLiveHistoryCounts,
+} from '../../../store/src/index.ts';
 import { sendError, sendJson } from '../auth.ts';
 import { admitAuth, assertOriginCsrfHeaders, getTurnControl, readJsonBody, type RouteRequest } from './context.ts';
 
@@ -202,9 +207,12 @@ export async function handleWorkspaceHistory({ ctx, req, res, pathname, method, 
   }
   if (method === 'GET' && pathname === '/api/workspace/export' && url.searchParams.get('format') === 'markdown') {
     if (!admitAuth(ctx, req, res, 'owner')) return true;
+    const ac = new AbortController();
+    const onClose = () => { if (!res.writableEnded) ac.abort(); };
+    res.once('close', onClose);
     try {
       const issueId = url.searchParams.get('issue')?.trim() || undefined;
-      const markdown = exportWorkspaceMarkdown(ctx.store.db, { issueId });
+      const markdown = await exportWorkspaceMarkdownInWorker(ctx.config.stateDbPath, { issueId }, ac.signal);
       res.writeHead(200, {
         'Content-Disposition': 'attachment; filename="leaf-conversation.md"',
         'Content-Type': 'text/markdown; charset=utf-8',
@@ -213,7 +221,10 @@ export async function handleWorkspaceHistory({ ctx, req, res, pathname, method, 
       });
       res.end(markdown);
     } catch (err) {
+      if (ac.signal.aborted && res.destroyed) return true;
       sendError(res, 404, 'EXPORT_NOT_FOUND', err instanceof Error ? err.message : 'Conversation export failed');
+    } finally {
+      res.off('close', onClose);
     }
     return true;
   }
@@ -252,21 +263,23 @@ export async function handleWorkspaceHistory({ ctx, req, res, pathname, method, 
       idleTimer.unref?.();
     };
     const onDrain = () => resetIdleTimer();
+    const onClose = () => { if (!res.writableEnded) ac.abort(); };
     res.on('drain', onDrain);
+    res.once('close', onClose);
     resetIdleTimer();
     try {
       res.setHeader('Content-Disposition', 'attachment; filename="leaf-workspace.json"');
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       const includeAttachments = url.searchParams.get('attachments') === 'true';
-      const rawExport = exportWorkspace(ctx.config.stateDbPath, {
+      const rawExport = exportWorkspaceInWorker(ctx.config.stateDbPath, {
         env: ctx.env,
         includeAttachments,
         historicalWorkFileRoots: includeAttachments ? ctx.config.historicalWorkFileRoots : undefined,
         uploadsDir: ctx.config.uploadsDir,
         attachmentsDir: ctx.config.attachmentsDir,
         tracesDir: ctx.config.tracesDir,
-      });
+      }, ac.signal);
       async function* watchedExport() {
         for await (const chunk of rawExport) {
           resetIdleTimer();
@@ -276,7 +289,7 @@ export async function handleWorkspaceHistory({ ctx, req, res, pathname, method, 
       await pipeline(watchedExport(), res, { signal: ac.signal });
     } catch (err) {
       if (ac.signal.aborted) {
-        if (!res.headersSent) {
+        if (!res.headersSent && !res.destroyed) {
           sendError(res, 504, 'EXPORT_TIMEOUT', 'Workspace export stream timed out');
         } else if (!res.destroyed) {
           res.destroy();
@@ -286,6 +299,7 @@ export async function handleWorkspaceHistory({ ctx, req, res, pathname, method, 
       throw err;
     } finally {
       res.off('drain', onDrain);
+      res.off('close', onClose);
       if (idleTimer !== null) clearTimeout(idleTimer);
       backupInProgress.delete(ctx.store);
     }

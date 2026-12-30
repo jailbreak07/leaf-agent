@@ -20,6 +20,32 @@ function buildSyntheticSecrets() {
 }
 
 describe('workspace Markdown export', () => {
+  it('uses ref/source indexes for single-issue replies and deliverables', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-markdown-export-plan-'));
+    const db = openKernelDb(path.join(dir, 'state.db'));
+    try {
+      const keys = ['I1', 'i1', ' I1', 'i1 ', ' I1 '];
+      const placeholders = keys.map(() => '?').join(',');
+      const inboxPlan = db.raw.prepare(
+        `EXPLAIN QUERY PLAN SELECT seq FROM inbox WHERE ref_id IN (${placeholders})`,
+      ).all(...keys) as Array<{ detail?: string }>;
+      const deliverablePlan = db.raw.prepare(
+        `EXPLAIN QUERY PLAN SELECT file_path FROM deliverables
+         WHERE source_kind = 'issue' AND source_id IN (${placeholders})
+           AND COALESCE(removed_from_source, 0) = 0`,
+      ).all(...keys) as Array<{ detail?: string }>;
+      const inboxDetails = inboxPlan.map((row) => String(row.detail ?? '')).join('\n');
+      const deliverableDetails = deliverablePlan.map((row) => String(row.detail ?? '')).join('\n');
+      assert.match(inboxDetails, /idx_inbox_ref_id/);
+      assert.match(deliverableDetails, /sqlite_autoindex_deliverables_1/);
+      assert.doesNotMatch(inboxDetails, /SCAN inbox/i);
+      assert.doesNotMatch(deliverableDetails, /SCAN deliverables/i);
+    } finally {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps chronological main-chat text, emits target-actor ctx show anchors, and omits empty issue section', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-markdown-export-'));
     const db = openKernelDb(path.join(dir, 'state.db'));

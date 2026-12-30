@@ -56,6 +56,7 @@ const EXTRA_RUNTIME_ENTRYPOINTS = [
   ['harness/dist/oar/envelope-launcher', 'packages/harness/src/oar/envelope-launcher.ts'],
   ['harness/dist/oar/external-bridge', 'packages/harness/src/oar/external-bridge.ts'],
   ['platform/dist/screen-image-worker', 'packages/platform/src/screen-image-worker.ts'],
+  ['store/dist/export-worker', 'packages/store/src/export-worker.ts'],
   ['runner/dist/pi-core/pi-ai-loader', 'packages/runner/src/pi-core/pi-ai-loader.ts'],
 ];
 
