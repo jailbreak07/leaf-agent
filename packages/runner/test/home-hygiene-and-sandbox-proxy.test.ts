@@ -1018,11 +1018,12 @@ describe('one-shot ephemeral homes, active-turn leases, coordinator tool cache, 
     assert.ok(prepared.homeDir);
     const agyHomesDir = path.join(tmpDir, 'agy-homes');
     assert.equal(await hasLiveActiveLease(agyHomesDir, 'slot-1', 'root'), true, 'active lease must exist during turn');
-    assert.equal(prepared.env.XDG_CACHE_HOME, path.join(customCache, 'xdg'));
+    const realCustomCache = fs.realpathSync(customCache);
+    assert.equal(prepared.env.XDG_CACHE_HOME, path.join(realCustomCache, 'xdg'));
     assert.equal(prepared.env.NPM_CONFIG_CACHE, '/explicit/npm-cache', 'explicit baseEnv override must be respected');
-    assert.equal(prepared.env.PIP_CACHE_DIR, path.join(customCache, 'pip'));
-    assert.equal(prepared.env.UV_CACHE_DIR, path.join(customCache, 'uv'));
-    assert.equal(prepared.env.GOCACHE, path.join(customCache, 'gocache'));
+    assert.equal(prepared.env.PIP_CACHE_DIR, path.join(realCustomCache, 'pip'));
+    assert.equal(prepared.env.UV_CACHE_DIR, path.join(realCustomCache, 'uv'));
+    assert.equal(prepared.env.GOCACHE, path.join(realCustomCache, 'gocache'));
 
     await prepared.cleanup();
     assert.equal(await hasLiveActiveLease(agyHomesDir, 'slot-1', 'root'), false, 'cleanup must release active lease');

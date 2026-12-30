@@ -439,7 +439,7 @@ describe('Bug 1 regression: fresh CLI sessions MUST NEVER drop <leaf-system-cont
       assert.ok(scripted.calls[1]!.text.includes('<leaf-system-context>'), 'Turn 2 fresh session MUST inject <leaf-system-context>');
       assert.ok(scripted.calls[1]!.text.includes('<compact-handoff>'), 'Turn 2 fresh session MUST restore <compact-handoff>');
       assert.ok(scripted.calls[1]!.text.includes('<session-continuity-recovery>'), 'Turn 2 fresh session MUST restore <session-continuity-recovery>');
-      assert.equal(scripted.calls[1]!.text.split(image).length, 2, 'I3888: cold recovery restores attachment path once');
+      assert.equal(scripted.calls[1]!.text.split(fs.realpathSync(image)).length, 2, 'cold recovery restores attachment path once');
       assert.ok(scripted.calls[1]!.text.includes('哈喽？'), 'Turn 2 fresh session MUST preserve user message');
     } finally {
       await wl.shutdown();

@@ -97,6 +97,22 @@ export function resolveGroupGid(
 	return null;
 }
 
+function bestEffortRealpathSync(rawPath: string): string {
+	const resolved = path.resolve(rawPath);
+	const direct = safeRealpath(resolved);
+	if (direct) return direct;
+	const tail: string[] = [];
+	let cur = resolved;
+	for (;;) {
+		const parent = path.dirname(cur);
+		if (parent === cur) return resolved;
+		tail.unshift(path.basename(cur));
+		cur = parent;
+		const ancestorReal = safeRealpath(cur);
+		if (ancestorReal) return path.join(ancestorReal, ...tail);
+	}
+}
+
 /**
  * Resolves the Unix domain socket path for a WorkerCapabilityProxy instance with 128-bit random entropy
  * while strictly respecting POSIX `sun_path` byte limits (`<= 103B` darwin, `<= 107B` linux).
@@ -136,20 +152,22 @@ export function resolveProxySocketPath(options: {
 		env.TMPDIR?.trim() ||
 		os.tmpdir();
 	const rawDir = path.resolve(rawDirInput);
+	const effectiveDirBytes =
+		plat === process.platform
+			? Math.max(Buffer.byteLength(rawDir, "utf8"), Buffer.byteLength(bestEffortRealpathSync(rawDir), "utf8"))
+			: Buffer.byteLength(rawDir, "utf8");
 	const compactBase = `cp-${entropy}.sock`;
 	const legacyBase = `leaf-ctx-proxy-${process.pid}-${entropy}.sock`;
 	const preferCompactDir = path.basename(rawDir).startsWith(`${COMPACT_PROXY_DIR_PREFIX}-`);
 
 	if (!preferCompactDir) {
-		const legacyCandidate = path.join(rawDir, legacyBase);
-		if (Buffer.byteLength(legacyCandidate, "utf8") <= maxBytes) {
-			return legacyCandidate;
+		if (effectiveDirBytes + 1 + Buffer.byteLength(legacyBase, "utf8") <= maxBytes) {
+			return path.join(rawDir, legacyBase);
 		}
 	}
 
-	const compactCandidate = path.join(rawDir, compactBase);
-	if (Buffer.byteLength(compactCandidate, "utf8") <= maxBytes) {
-		return compactCandidate;
+	if (effectiveDirBytes + 1 + Buffer.byteLength(compactBase, "utf8") <= maxBytes) {
+		return path.join(rawDir, compactBase);
 	}
 
 	const fallback = resolveShortPrivateSocketDir({
@@ -417,9 +435,13 @@ export function resolveTrustedPreconfiguredProxySocket(
 		if (realExpected && realParentDir === realExpected) {
 			return canonicalSockPath;
 		}
-		// Allow verified short fallback dir ONLY when resolved explicitDir itself exceeded the platform sun_path budget.
+		// Allow verified short fallback dir ONLY when resolved explicitDir itself (or its canonical realpath) exceeded the platform sun_path budget.
+		const explicitMaxDirBytes = Math.max(
+			Buffer.byteLength(resolvedExplicitDir, "utf8"),
+			Buffer.byteLength(realExpected ?? bestEffortRealpathSync(resolvedExplicitDir), "utf8"),
+		);
 		const explicitExceedsBudget =
-			Buffer.byteLength(resolvedExplicitDir, "utf8") + 1 + COMPACT_PROXY_BASENAME_BYTES > getPosixSunPathMaxBytes();
+			explicitMaxDirBytes + 1 + COMPACT_PROXY_BASENAME_BYTES > getPosixSunPathMaxBytes();
 		return explicitExceedsBudget && isInFallbackShortPrivateDir ? canonicalSockPath : null;
 	}
 

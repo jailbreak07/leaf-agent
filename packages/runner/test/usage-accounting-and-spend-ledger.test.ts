@@ -3456,14 +3456,15 @@ describe('Proxy env leak, dark spend, contextTokens, SID resurrection, watermark
         t2.wd.dispose();
         assert.equal(out2.result.exitCode, 0);
 
+        const expectedProxySock = process.platform === 'win32' ? prePopulatedProxySock : fs.realpathSync(prePopulatedProxySock);
         assert.equal(seenOpenEnvs.length, 1, 'Turn 2 must reuse Turn 1 warm handle');
-        assert.equal(seenOpenEnvs[0]!.LEAF_CTX_PROXY_SOCK, prePopulatedProxySock);
+        assert.equal(seenOpenEnvs[0]!.LEAF_CTX_PROXY_SOCK, expectedProxySock);
         assert.equal(seenOpenEnvs[0]!.LEAF_KERNEL_SOCK, undefined, 'pre-populated openEnv MUST strip LEAF_KERNEL_SOCK');
         assert.equal(seenOpenEnvs[0]!.LEAF_ROOT_TOKEN_SECRET, undefined, 'pre-populated openEnv MUST strip LEAF_ROOT_TOKEN_SECRET');
 
         assert.ok(seenSetTurnEnvs.length >= 3, `expected >= 3 setTurnEnv calls, got ${seenSetTurnEnvs.length}`);
         for (const [i, envSnap] of seenSetTurnEnvs.entries()) {
-          assert.equal(envSnap.LEAF_CTX_PROXY_SOCK, prePopulatedProxySock, `setTurnEnv[${i}] MUST preserve pre-populated LEAF_CTX_PROXY_SOCK`);
+          assert.equal(envSnap.LEAF_CTX_PROXY_SOCK, expectedProxySock, `setTurnEnv[${i}] MUST preserve pre-populated LEAF_CTX_PROXY_SOCK`);
           assert.equal(envSnap.LEAF_KERNEL_SOCK, undefined, `setTurnEnv[${i}] MUST strip LEAF_KERNEL_SOCK`);
           assert.equal(envSnap.LEAF_ROOT_TOKEN_SECRET, undefined, `setTurnEnv[${i}] MUST strip LEAF_ROOT_TOKEN_SECRET`);
         }

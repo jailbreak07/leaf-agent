@@ -296,6 +296,27 @@ export function ensureShortPrivateSocketDir(dir: string, mode = 0o700): string {
   return targetDir;
 }
 
+function bestEffortRealpathSync(rawPath: string): string {
+  const resolved = path.resolve(rawPath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    const tail: string[] = [];
+    let cur = resolved;
+    for (;;) {
+      const parent = path.dirname(cur);
+      if (parent === cur) return resolved;
+      tail.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        return path.join(fs.realpathSync(cur), ...tail);
+      } catch {
+        // Keep walking up to deepest existing ancestor.
+      }
+    }
+  }
+}
+
 /**
  * Resolves a short private per-UID POSIX socket directory (`<tmpDir>/<dirPrefix>-<uid>`),
  * automatically falling back to `/tmp/<dirPrefix>-<uid>` when `tmpDir` is too long for the
@@ -315,13 +336,26 @@ export function resolveShortPrivateSocketDir(
   const paths = plat === 'win32' ? path.win32 : path.posix;
   const baseTmp = paths.resolve(opts.tmpDir?.trim() || os.tmpdir());
   const preferredDir = paths.join(baseTmp, dirName);
-  const preferredTotalBytes = Buffer.byteLength(preferredDir, 'utf8') + 1 + suffixBytes;
+  const checkHostRealpath = plat !== 'win32' && plat === process.platform;
+  const realPreferredDir = checkHostRealpath ? paths.join(bestEffortRealpathSync(baseTmp), dirName) : preferredDir;
+  const preferredDirBytes = Math.max(
+    Buffer.byteLength(preferredDir, 'utf8'),
+    Buffer.byteLength(realPreferredDir, 'utf8'),
+  );
+  const preferredTotalBytes = preferredDirBytes + 1 + suffixBytes;
 
   let dir = preferredDir;
   let usedFallbackTmp = false;
   if (preferredTotalBytes > budgetBytes) {
     const fallbackDir = paths.join(POSIX_FALLBACK_TMP_DIR, dirName);
-    if (Buffer.byteLength(fallbackDir, 'utf8') < Buffer.byteLength(preferredDir, 'utf8')) {
+    const realFallbackDir = checkHostRealpath
+      ? paths.join(bestEffortRealpathSync(POSIX_FALLBACK_TMP_DIR), dirName)
+      : fallbackDir;
+    const fallbackDirBytes = Math.max(
+      Buffer.byteLength(fallbackDir, 'utf8'),
+      Buffer.byteLength(realFallbackDir, 'utf8'),
+    );
+    if (fallbackDirBytes < preferredDirBytes) {
       dir = fallbackDir;
       usedFallbackTmp = true;
     }

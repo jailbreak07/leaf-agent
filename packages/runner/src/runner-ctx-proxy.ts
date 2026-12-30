@@ -28,6 +28,27 @@ import {
 import { isAuthorizedForRootToken } from './harness-child-env.ts';
 import { buildConfiguredApiProviderSummary } from './host-turn-runtime-env.ts';
 
+function bestEffortRealpathSync(rawPath: string): string {
+  const resolved = path.resolve(rawPath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    const tail: string[] = [];
+    let cur = resolved;
+    for (;;) {
+      const parent = path.dirname(cur);
+      if (parent === cur) return resolved;
+      tail.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        return path.join(fs.realpathSync(cur), ...tail);
+      } catch {
+        // Keep walking up to deepest existing ancestor.
+      }
+    }
+  }
+}
+
 export const DEFAULT_WORKER_PROXY_MODE = 0o660;
 
 export interface StartRunnerCtxProxyOptions {
@@ -147,7 +168,13 @@ export async function startRunnerCtxProxy(
   let rawSocketDir: string;
   if (explicitProxyDir) {
     const resolvedExplicitDir = path.resolve(explicitProxyDir);
-    if (Buffer.byteLength(resolvedExplicitDir, 'utf8') + 1 + compactBaseBytes <= maxSunPathBytes) {
+    const effectiveExplicitBytes = isWin32
+      ? Buffer.byteLength(resolvedExplicitDir, 'utf8')
+      : Math.max(
+          Buffer.byteLength(resolvedExplicitDir, 'utf8'),
+          Buffer.byteLength(bestEffortRealpathSync(resolvedExplicitDir), 'utf8'),
+        );
+    if (effectiveExplicitBytes + 1 + compactBaseBytes <= maxSunPathBytes) {
       rawSocketDir = resolvedExplicitDir;
     } else {
       rawSocketDir = resolveShortPrivateSocketDir({
@@ -162,7 +189,12 @@ export async function startRunnerCtxProxy(
   } else {
     const baseTmp = path.resolve(hostEnv.TMPDIR?.trim() || os.tmpdir());
     const legacyDir = path.join(baseTmp, `leaf-ctx-proxy-${uid}`);
-    if (Buffer.byteLength(legacyDir, 'utf8') + 1 + legacyBaseBytes <= maxSunPathBytes) {
+    const realLegacyDir = isWin32 ? legacyDir : path.join(bestEffortRealpathSync(baseTmp), `leaf-ctx-proxy-${uid}`);
+    const effectiveLegacyBytes = Math.max(
+      Buffer.byteLength(legacyDir, 'utf8'),
+      Buffer.byteLength(realLegacyDir, 'utf8'),
+    );
+    if (effectiveLegacyBytes + 1 + legacyBaseBytes <= maxSunPathBytes) {
       rawSocketDir = legacyDir;
     } else {
       rawSocketDir = resolveShortPrivateSocketDir({

@@ -2689,7 +2689,7 @@ describe('rescope_preserve_session & post-merge worktree ENOENT recovery', () =>
       assert.equal(recoveredTurn.reusedWarmSession, false);
       assert.equal(recoveredTurn.recycledReason, 'rescope_preserve_session');
       assert.equal(recoveredTurn.worktreeRebound, true);
-      assert.equal(recoveredTurn.worktreeRoot, path.resolve(baseRepo));
+      assert.equal(recoveredTurn.worktreeRoot, fs.realpathSync(baseRepo));
       assert.equal(recoveredTurn.resumeSessionId, 'sess-post-merge-1');
       assert.equal(mockWtHandle.closeCalls, 1);
 

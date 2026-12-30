@@ -14,10 +14,35 @@ import { isActorOwnedManagedWorktree } from './worktree-gc-coordinator.ts';
 type Worktree = Extract<ActorWorkspaceBinding, { kind: 'worktree' }>;
 type Client = Pick<BoundaryClient, 'request'>;
 
-function directoryKey(dir: string): string {
+function bestEffortRealpath(dir: string): string {
+  const resolved = path.resolve(dir);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    const tail: string[] = [];
+    let cur = resolved;
+    for (;;) {
+      const parent = path.dirname(cur);
+      if (parent === cur) return resolved;
+      tail.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        return path.join(fs.realpathSync(cur), ...tail);
+      } catch {
+        // Walk up to the deepest existing ancestor.
+      }
+    }
+  }
+}
+
+function directoryInfo(dir: string): { key: string; real: string } {
   const stat = fs.lstatSync(dir, { bigint: true });
-  if (!stat.isDirectory() || fs.realpathSync(dir) !== dir) throw new Error('Expected a canonical directory');
-  return `${stat.dev}:${stat.ino}`;
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('Expected a canonical directory');
+  return { key: `${stat.dev}:${stat.ino}`, real: fs.realpathSync(dir) };
+}
+
+function directoryKey(dir: string): string {
+  return directoryInfo(dir).key;
 }
 
 function managed(actorId: string, ws: Worktree, env: NodeJS.ProcessEnv) {
@@ -32,8 +57,8 @@ async function git(dir: string, ...args: string[]) {
 }
 
 async function verifyMerged(ws: Worktree, common: string): Promise<string> {
-  directoryKey(ws.repo);
-  if (common !== path.join(ws.repo, '.git')) throw new Error('Repository root changed');
+  const { real: realRepo } = directoryInfo(ws.repo);
+  if (common !== path.join(realRepo, '.git')) throw new Error('Repository root changed');
   const head = await git(ws.repo, 'rev-parse', '--verify', `refs/heads/${ws.branch}^{commit}`);
   await git(ws.repo, 'merge-base', '--is-ancestor', head, 'HEAD');
   if (ws.baseOid) await git(ws.repo, 'merge-base', '--is-ancestor', ws.baseOid, head);
@@ -41,6 +66,7 @@ async function verifyMerged(ws: Worktree, common: string): Promise<string> {
 }
 
 async function verifyTree(ws: Worktree, common: string, head: string) {
+  directoryKey(path.dirname(ws.root));
   const key = directoryKey(ws.root);
   const linked = await resolveLinkedWorktree(ws.root);
   if (linked?.commonDir !== common || await isWorktreeInitializing(ws.root) ||
@@ -75,8 +101,13 @@ export async function detachFinishedWorktrees(opts: {
     const actorId = String(row.id);
     const workspaceJson = String(row.workspace_json);
     const ws = parseActorWorkspaceBindingJson(workspaceJson);
+    const realWsRoot = ws?.kind === 'worktree' ? bestEffortRealpath(ws.root) : '';
     if (ws?.kind !== 'worktree' || !managed(actorId, ws, env) ||
-        (opts.roots.length && !opts.roots.some(root => ws.root.startsWith(path.resolve(root) + path.sep)))) continue;
+        (opts.roots.length && !opts.roots.some(root => {
+          const resolvedRoot = path.resolve(root);
+          const realRoot = bestEffortRealpath(resolvedRoot);
+          return ws.root.startsWith(resolvedRoot + path.sep) || realWsRoot.startsWith(realRoot + path.sep);
+        }))) continue;
     const unlock = tryLockHostWriteback(db, actorId, ws.root, null, 'publish');
     if (!unlock) continue;
     try {
@@ -121,7 +152,12 @@ export async function restoreWorkerWorktree(opts: {
   if (!unlock) return 'worktree_recovery_busy';
   try {
     try {
-      if (!managed(actorId, ws, env) || (opts.override && path.resolve(opts.override) !== ws.root)) {
+      const overrideMismatch = Boolean(
+        opts.override &&
+        path.resolve(opts.override) !== ws.root &&
+        bestEffortRealpath(opts.override) !== bestEffortRealpath(ws.root),
+      );
+      if (!managed(actorId, ws, env) || overrideMismatch) {
         throw new Error('Worktree path or write permissions changed');
       }
       directoryKey(path.dirname(ws.root));

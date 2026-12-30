@@ -1500,9 +1500,10 @@ describe('inbox_interrupt zero-backoff preemption parity & runner module export 
         await interrupted;
         return { exitCode: null, signal: 'SIGTERM', timedOut: false, aborted: true, stderr: 'context canceled', durationMs: 1 };
       } });
+      const realLocalPath = fs.realpathSync(localPath);
       assert.equal(first.reason, 'user_input_interrupt');
       assert.deepEqual(first.drainedInboxSeqs, []);
-      assert.ok(firstPrompt.includes(localPath));
+      assert.ok(firstPrompt.includes(realLocalPath));
       let prompt = '';
       const second = await runTurnLoop({ ...config, sessionId: 'both', agyCliExecutor: async (req) => {
         prompt = req.stdin ?? '';
@@ -1511,8 +1512,8 @@ describe('inbox_interrupt zero-backoff preemption parity & runner module export 
       } });
       assert.deepEqual(second.drainedInboxSeqs, [image.inboxSeq, nextSeq]);
       assert.deepEqual(prompt.match(/inbox:root:\d+/g), ['inbox:root:' + image.inboxSeq, 'inbox:root:' + nextSeq]);
-      assert.equal(prompt.split(localPath).length, 2);
-      assert.ok(prompt.indexOf(localPath) < prompt.indexOf('inspect this screenshot'));
+      assert.equal(prompt.split(realLocalPath).length, 2);
+      assert.ok(prompt.indexOf(realLocalPath) < prompt.indexOf('inspect this screenshot'));
     } finally {
       await admin.close();
       await server.close();

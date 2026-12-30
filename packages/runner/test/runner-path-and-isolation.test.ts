@@ -962,7 +962,8 @@ console.log(JSON.stringify({ event: "result", result: { conversation_id: "sid-r5
 
       // Seeded turn isolates all provider-specific home dirs and strips OAR_PI_AGENT_DIR
       const isoHome = calls[1]!.home!;
-      assert.ok(isoHome.startsWith(homesRoot), `expected isolated home under ${homesRoot}, got ${isoHome}`);
+      const realHomesRoot = fs.realpathSync(homesRoot);
+      assert.ok(isoHome.startsWith(realHomesRoot), `expected isolated home under ${realHomesRoot}, got ${isoHome}`);
       assert.equal(calls[1]!.kimiCodeHome, path.join(isoHome, '.kimi-code'));
       assert.equal(calls[1]!.piCodingAgentDir, path.join(isoHome, '.pi', 'agent'));
       assert.equal(calls[1]!.oarPiAgentDir, undefined, 'host OAR_PI_AGENT_DIR must be stripped under homeIsolation');

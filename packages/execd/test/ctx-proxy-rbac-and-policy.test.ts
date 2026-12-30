@@ -358,6 +358,26 @@ describe("WorkerCapabilityProxy RBAC, allowlists, pin scopes, subtree parity, an
 		});
 		assert.equal(path.dirname(pureSock), syntheticDir);
 		assert.equal(fs.existsSync(syntheticDir), false, "B4: resolveProxySocketPath must be pure and never mutate disk");
+
+		if (process.platform !== "win32") {
+			const symBase = makeTempDir("leaf-sym-sun-", "/tmp");
+			try {
+				const maxBytes = process.platform === "darwin" ? POSIX_SUN_PATH_MAX_DARWIN : POSIX_SUN_PATH_MAX_LINUX;
+				const longReal = path.join(symBase, "real-" + "r".repeat(60));
+				const shortLink = path.join(symBase, "s");
+				fs.mkdirSync(longReal, { recursive: true });
+				fs.symlinkSync(longReal, shortLink);
+				const resolved = resolveProxySocketPath({ socketDir: shortLink });
+				const realDir = fs.realpathSync(path.dirname(resolved));
+				const canonicalPath = path.join(realDir, path.basename(resolved));
+				assert.ok(
+					Buffer.byteLength(canonicalPath, "utf8") <= maxBytes,
+					`canonical proxy socket path must fit sun_path budget (${Buffer.byteLength(canonicalPath, "utf8")} > ${maxBytes}): ${canonicalPath}`,
+				);
+			} finally {
+				rmTempDir(symBase);
+			}
+		}
 	});
 
 	it("forwards socketGroup & enforces 0710 private dir on short-dir fallback", async (t) => {

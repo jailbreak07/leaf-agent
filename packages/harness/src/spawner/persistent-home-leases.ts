@@ -339,7 +339,7 @@ export async function acquirePersistentHomeLease(
   slotSeg: string,
   actorSeg: string,
 ): Promise<string> {
-  const canonicalRoot = bestEffortRealpathSync(realRoot);
+  const canonicalRoot = await ensureOwnedPrivateDir(realRoot);
   const leasesRoot = await ensureOwnedPrivateDir(path.join(canonicalRoot, PERSISTENT_LEASES_ROOT_DIR_NAME));
   if (!isStrictlyInsideRoot(leasesRoot, canonicalRoot)) {
     throw new Error(`Refusing persistent lease root escaping home root: ${leasesRoot}`);
@@ -505,11 +505,27 @@ export async function hasLiveActiveLease(
   ttlMs: number = DEFAULT_PERSISTENT_DELEGATE_HOME_TTL_MS,
   maxLeaseAgeMs: number = DEFAULT_MAX_LEASE_AGE_MS,
 ): Promise<boolean> {
-  realRoot = bestEffortRealpathSync(realRoot);
+  let rootStat: fs.Stats;
+  try {
+    rootStat = await fsp.lstat(realRoot);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    return true;
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return false;
+  let canonicalRoot: string;
+  try {
+    canonicalRoot = await fsp.realpath(realRoot);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    return true;
+  }
   if (slotSeg === null) {
     // Defense-in-depth (P2-3): if a depth-1 segment happens to match a slot directory under
     // `<realRoot>/.leases/<actorSeg>/<childActor>/`, treat any live lease under that slot as active.
-    const asSlotLeasesDir = path.join(realRoot, PERSISTENT_LEASES_ROOT_DIR_NAME, actorSeg);
+    const asSlotLeasesDir = path.join(canonicalRoot, PERSISTENT_LEASES_ROOT_DIR_NAME, actorSeg);
     let slotStat: fs.Stats;
     try {
       slotStat = await fsp.lstat(asSlotLeasesDir);
@@ -529,14 +545,14 @@ export async function hasLiveActiveLease(
     }
     for (const child of children) {
       if (child.isSymbolicLink() || !child.isDirectory()) continue;
-      if (await hasLiveLeaseInDir(realRoot, path.join(asSlotLeasesDir, child.name), nowMs, ttlMs, maxLeaseAgeMs)) {
+      if (await hasLiveLeaseInDir(canonicalRoot, path.join(asSlotLeasesDir, child.name), nowMs, ttlMs, maxLeaseAgeMs)) {
         return true;
       }
     }
     return false;
   }
-  const leasesDir = path.join(realRoot, PERSISTENT_LEASES_ROOT_DIR_NAME, slotSeg, actorSeg);
-  return hasLiveLeaseInDir(realRoot, leasesDir, nowMs, ttlMs, maxLeaseAgeMs);
+  const leasesDir = path.join(canonicalRoot, PERSISTENT_LEASES_ROOT_DIR_NAME, slotSeg, actorSeg);
+  return hasLiveLeaseInDir(canonicalRoot, leasesDir, nowMs, ttlMs, maxLeaseAgeMs);
 }
 
 export async function cleanupActorLeaseDir(
@@ -546,15 +562,18 @@ export async function cleanupActorLeaseDir(
   myUid: number | null,
 ): Promise<void> {
   if (slotSeg === null) return;
-  const leasesRoot = path.join(realRoot, PERSISTENT_LEASES_ROOT_DIR_NAME);
-  const leaseSlotDir = path.join(leasesRoot, slotSeg);
-  const leaseActorDir = path.join(leaseSlotDir, actorSeg);
   try {
+    const rootStat = await fsp.lstat(realRoot);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return;
+    const canonicalRoot = await fsp.realpath(realRoot);
+    const leasesRoot = path.join(canonicalRoot, PERSISTENT_LEASES_ROOT_DIR_NAME);
+    const leaseSlotDir = path.join(leasesRoot, slotSeg);
+    const leaseActorDir = path.join(leaseSlotDir, actorSeg);
     const st = await fsp.lstat(leaseActorDir);
     if (st.isSymbolicLink() || !st.isDirectory()) return;
     if (myUid !== null && st.uid !== myUid) return;
     const realActorLeaseDir = await fsp.realpath(leaseActorDir);
-    if (!isStrictlyInsideRoot(realActorLeaseDir, realRoot)) return;
+    if (!isStrictlyInsideRoot(realActorLeaseDir, canonicalRoot)) return;
     await fsp.chmod(realActorLeaseDir, 0o700).catch(() => {});
     await rmWithRetry(realActorLeaseDir, { recursive: true, force: true });
     await fsp.rmdir(leaseSlotDir).catch(() => {});

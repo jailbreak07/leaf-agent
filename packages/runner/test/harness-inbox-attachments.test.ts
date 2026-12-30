@@ -100,7 +100,7 @@ describe('runner/harness-turn-helpers: inbound image attachment local path forma
       `Look at ![shot.png](/api/images/${blob})`,
       { uploadsDir: tmpDir },
     );
-    assert.ok(prompt.includes(`[image: shot.png] (${diskPath})`), `expected resolved .png local path in prompt: ${prompt}`);
+    assert.ok(prompt.includes(`[image: shot.png] (${fs.realpathSync(diskPath)})`), `expected resolved .png local path in prompt: ${prompt}`);
   });
 
   it('promotes only explicit owner image uploads and never forwards client-provided paths or image data', () => {
@@ -442,8 +442,9 @@ describe('runner/harness-turn-helpers: inbound image attachment local path forma
     assert.equal(prompt.includes('msgId.png'), false, '/api/files/msgId/0 must not match msgId.png');
     assert.equal(prompt.includes('sym-upload.txt'), false, 'symlink upload must not be resolved');
     assert.equal(prompt.includes('shortid.png'), false, 'non-64-hex /api/images id must be rejected');
-    assert.ok(prompt.includes(path.join(imagesDir, `${bmpBlob}.bmp`)), 'must resolve .bmp fallback');
-    assert.ok(prompt.includes(path.join(imagesDir, `${avifBlob}.avif`)), 'must resolve .avif fallback');
+    const realImagesDir = fs.realpathSync(imagesDir);
+    assert.ok(prompt.includes(path.join(realImagesDir, `${bmpBlob}.bmp`)), 'must resolve .bmp fallback');
+    assert.ok(prompt.includes(path.join(realImagesDir, `${avifBlob}.avif`)), 'must resolve .avif fallback');
   });
 
   it('canonicalizes symlinked data/uploads parent directories (e.g. cutover/current -> v4) to real file path', () => {
@@ -597,7 +598,8 @@ it('only --keep replays the pre-compact user, including its attachment path once
         assert.ok(history);
         assert.ok(!history.includes('before compact'));
         assert.equal(handoff?.split('before compact').length, kept ? 2 : 1);
-        assert.equal(handoff?.split(localPath).length, kept ? 2 : 1);
+        const expectedPath = alreadyInText ? localPath : fs.realpathSync(localPath);
+        assert.equal(handoff?.split(expectedPath).length, kept ? 2 : 1);
       }
     }
   } finally {

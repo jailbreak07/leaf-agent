@@ -35,7 +35,7 @@ describe('video attachment keyframe prewarming', () => {
       };
       assert.equal(meta.mime, 'image/png');
       assert.equal(meta.source, 'video-keyframe');
-      assert.deepEqual(resolveInboxAttachments(item, { env: { LEAF_UPLOADS_DIR: root } }), [{ type: 'image', localPath: path.join(root, 'images', `${hash}.png`) }]);
+      assert.deepEqual(resolveInboxAttachments(item, { env: { LEAF_UPLOADS_DIR: root } }), [{ type: 'image', localPath: fs.realpathSync(path.join(root, 'images', `${hash}.png`)) }]);
     } finally { process.env.PATH = previous; }
   });
   it('fails closed for traversal and missing ffmpeg', async () => {

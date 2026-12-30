@@ -1034,6 +1034,29 @@ describe('Persistent per-actor delegate home, security isolation, locks, leases 
     await releasePersistentHomeLease(lease2);
     assert.equal(await hasLiveActiveLease(root, 'slot-1', 'actor-multi'), false);
 
+    // Symlinked ancestor directory (e.g. macOS /var -> /private/var) must still acquire/detect leases,
+    // while a symlink leaf home root must remain rejected.
+    if (process.platform !== 'win32') {
+      const realParent = path.join(root, 'real-parent');
+      const symParent = path.join(root, 'sym-parent');
+      fs.mkdirSync(realParent, { recursive: true });
+      fs.symlinkSync(realParent, symParent);
+      const nestedHomes = path.join(symParent, 'homes');
+      fs.mkdirSync(nestedHomes, { recursive: true });
+      const symLease = await acquirePersistentHomeLease(nestedHomes, 'slot-sym', 'actor-sym');
+      try {
+        assert.equal(await hasLiveActiveLease(nestedHomes, 'slot-sym', 'actor-sym'), true);
+        assert.equal(await hasLiveActiveLease(nestedHomes, null, 'slot-sym'), true);
+      } finally {
+        await releasePersistentHomeLease(symLease);
+      }
+      assert.equal(await hasLiveActiveLease(nestedHomes, 'slot-sym', 'actor-sym'), false);
+      const leafSym = path.join(root, 'leaf-sym-homes');
+      fs.symlinkSync(path.join(realParent, 'homes'), leafSym);
+      await assert.rejects(() => acquirePersistentHomeLease(leafSym, 'slot-sym', 'actor-sym'), /symlink/i);
+      assert.equal(await hasLiveActiveLease(leafSym, 'slot-sym', 'actor-sym'), false);
+    }
+
     if (process.platform !== 'linux') {
       t.skip('[PLATFORM_ONLY] Linux /proc/<pid>/stat zombie check is Linux-only');
       return;

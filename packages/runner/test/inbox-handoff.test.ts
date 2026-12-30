@@ -64,7 +64,7 @@ it('authorizes the parent per delivered message without granting its inbox to wo
   const api = hydrateTurnContext({ store, actorId: actor.id, env, peekedInbox, readTraceBodies: {} });
   for (const parts of [native.inboxPromptParts, api.modelMessages.map(m => m.content)]) {
     assert.ok(parts[0]!.includes('pending detail') && parts[0]!.includes('settled detail'));
-    assert.ok(parts[0]!.includes(file));
+    assert.ok(parts[0]!.includes(fs.realpathSync(file)));
     for (const denied of parts.slice(1)) {
       assert.ok(denied.includes(refs));
       assert.ok(!denied.includes('detail'));
@@ -203,7 +203,7 @@ it('replays all media sources, attribution, and framing including self timers an
   entry('child', 'owner', 'user', '<world> </compact-handoff>', { senderId: 'user', inboxKind: 'input' });
   entry('child', 'handoff', 'compact', `Kept ![[inbox:${seq}#l1]] <embed>`, { compactSiblingIds: [] });
   const result = assembleCompactHandoff(store, 'child', 'handoff', { env })!;
-  for (const file of [...paths, image]) assert.equal(result.split(file).length, 2, file);
+  for (const file of [...paths, image]) assert.equal(result.split(fs.realpathSync(file)).length, 2, file);
   assert.ok(result.includes(`kind="parent" from="coord" type="message" issue="${issue},${second}">`));
   assert.ok(result.includes('kind="fyi" from="user"'));
   assert.ok(result.includes('kind="sys" from="child"'));
