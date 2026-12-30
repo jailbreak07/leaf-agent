@@ -494,10 +494,16 @@ export function resolveLeafRuntimeRoot(
 
 // A tool shell can discard every parent variable. Identify the installed
 // desktop bundle independently of cwd, PATH and LEAF_RUNTIME_ROOT.
-export function resolveDesktopRuntimeRoot(): string | null {
-  const root = resolveLeafRuntimeRoot(import.meta.url, '../../..', {});
-  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  return pkg.name === 'leaf-agent-desktop-runtime' ? root : null;
+export function resolveDesktopRuntimeRoot(
+  metaUrl: string = import.meta.url,
+): string | null {
+  const root = resolveLeafRuntimeRoot(metaUrl, '../../..', {});
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    return pkg?.name === 'leaf-agent-desktop-runtime' ? root : null;
+  } catch {
+    return null;
+  }
 }
 
 function safeRealpathLocal(targetPath: string): string | null {

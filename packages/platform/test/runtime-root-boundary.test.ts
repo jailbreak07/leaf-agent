@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { resolveLeafRuntimeRoot } from '../src/index.ts';
+import { resolveDesktopRuntimeRoot, resolveLeafRuntimeRoot } from '../src/index.ts';
 import { isRuntimeRootWalkBoundary } from '../src/paths.ts';
 import { useTempDirs } from './helpers/tmp.ts';
 
@@ -236,5 +236,20 @@ describe('resolveLeafRuntimeRoot upward-walk temporary & filesystem root boundar
 
     // A bogus relative TMPDIR="." must not turn process.cwd() into a walk boundary
     assert.equal(isRuntimeRootWalkBoundary(process.cwd(), { TMPDIR: '.' }), false);
+  });
+
+  it('resolveDesktopRuntimeRoot returns null when package.json is hidden or non-desktop and returns root for desktop bundles', () => {
+    const outer = makeTempDir();
+    const bwrapBundleChunk = path.join(outer, 'packages', 'cli', 'dist', 'ctx-bundle', 'chunks', 'chunk.js');
+    fs.mkdirSync(path.dirname(bwrapBundleChunk), { recursive: true });
+    fs.writeFileSync(bwrapBundleChunk, 'export {};\n');
+    // Strict bwrap mounts only bin/ and dist/ctx-bundle/ without package.json: must return null instead of throwing ENOENT.
+    assert.equal(resolveDesktopRuntimeRoot(pathToFileURL(bwrapBundleChunk).href), null);
+
+    fs.writeFileSync(path.join(outer, 'package.json'), '{"name":"leaf-agent"}\n');
+    assert.equal(resolveDesktopRuntimeRoot(pathToFileURL(bwrapBundleChunk).href), null);
+
+    fs.writeFileSync(path.join(outer, 'package.json'), '{"name":"leaf-agent-desktop-runtime"}\n');
+    assert.equal(resolveDesktopRuntimeRoot(pathToFileURL(bwrapBundleChunk).href), outer);
   });
 });
