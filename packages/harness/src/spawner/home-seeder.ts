@@ -16,6 +16,7 @@ import {
   resolveProjectedRealpath,
   rmWithRetry,
   verifyProcessIdentity,
+  withFileLock,
   withFsRetrySync,
 } from '../../../platform/src/index.ts';
 import { extractFsErrnoCode } from './credential-errors.ts';
@@ -56,6 +57,7 @@ import {
 export * from './agy-home-policy.ts';
 export {
   DEFAULT_MAX_LEASE_AGE_MS,
+  DEFAULT_PERSISTENT_DELEGATE_HOME_MAX_BYTES,
   DEFAULT_PERSISTENT_DELEGATE_HOME_TTL_MS,
   GC_QUARANTINE_PREFIX,
   PERSISTENT_HOME_LOCK_FILE_NAME,
@@ -73,6 +75,7 @@ export {
   releasePersistentHomeLease,
   removeQuarantinedPath,
   resolvePersistentDelegateHomeRoot,
+  resolvePersistentDelegateHomeMaxBytes,
   resolvePersistentDelegateHomeTtlMs,
   resolvePersistentHomePath,
   sanitizePersistentHomeSegment,
@@ -81,6 +84,7 @@ export {
   type EvictActorPersistentHomesOptions,
   type EvictActorPersistentHomesReport,
   type PersistentHomePathInfo,
+  type PersistentHomeLeaseRecord,
   type SweepStalePersistentHomesOptions,
   type SweepStalePersistentHomesReport,
 } from './persistent-home-gc.ts';
@@ -131,12 +135,31 @@ export const DEFAULT_SEED_SKIP_FILE_PATTERNS: readonly RegExp[] = [
   /\.sock$/i,
   /-wal$/i,
   /-shm$/i,
+  /^\.leaf-home-generation$/i,
   /^conversation_summaries\.db/i,
   /^jetbox_summaries_proto\.pb$/i,
   /^jetski_state\.pbtxt$/i,
   /^history\.jsonl$/i,
   /^last_conversations\.json$/i,
 ];
+
+const SHARED_CODEX_PLUGINS_REL_PATH = '.codex/plugins';
+const SHARED_STATIC_CACHE_DIR_NAME = '.shared-static';
+const DISPOSABLE_HOME_REL_PATHS = Object.freeze([
+  '.npm',
+  '.cache',
+  '.codex/cache',
+  '.codex/tmp',
+  '.codex/temp',
+  '.codex/crash',
+  '.codex/crashes',
+  '.gemini/antigravity-cli/crash',
+  '.gemini/antigravity-cli/crashes',
+  'tmp',
+  'temp',
+  'crash',
+  'crashes',
+]);
 
 export interface SweepStaleEphemeralHomesOptions {
   readonly roots?: readonly string[];
@@ -269,6 +292,179 @@ export async function sweepStaleEphemeralHomes(
     }
   }
   return { removed, errors };
+}
+
+/**
+ * Removes disposable CLI caches after a persistent turn exits. Conversation/session state,
+ * credential files, and provider databases are intentionally outside this allowlist.
+ */
+export async function purgeDisposableHomeCaches(homeDir: string): Promise<number> {
+  const resolved = path.resolve(homeDir);
+  let realHome: string;
+  try {
+    const st = await fsp.lstat(resolved);
+    if (st.isSymbolicLink() || !st.isDirectory()) return 0;
+    realHome = await fsp.realpath(resolved);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const rel of DISPOSABLE_HOME_REL_PATHS) {
+    const candidate = path.join(realHome, ...rel.split('/'));
+    try {
+      const st = await fsp.lstat(candidate);
+      if (st.isSymbolicLink()) {
+        await fsp.unlink(candidate);
+        removed += 1;
+        continue;
+      }
+      if (!st.isDirectory() && !st.isFile()) continue;
+      const realCandidate = await fsp.realpath(candidate);
+      if (!isStrictlyInsideRoot(realCandidate, realHome)) continue;
+      await rmWithRetry(realCandidate, { recursive: st.isDirectory(), force: true });
+      removed += 1;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+        // Cache pruning is best effort. A read-only cache must never make a completed turn fail.
+      }
+    }
+  }
+  return removed;
+}
+
+async function writePersistentHomeGeneration(homeDir: string, leaseFilePath: string | null): Promise<void> {
+  if (!leaseFilePath) return;
+  const marker = path.join(homeDir, '.leaf-home-generation');
+  try {
+    const existing = await fsp.lstat(marker);
+    if (existing.isSymbolicLink() || !existing.isFile()) throw new Error('Refusing non-file persistent home generation marker');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw err;
+  }
+  const generation = path.basename(leaseFilePath, '.lease');
+  const temp = `${marker}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    await fsp.writeFile(temp, `${generation}\n`, { mode: 0o600, flag: 'wx' });
+    await renameWithRetry(temp, marker);
+  } catch (err) {
+    await rmWithRetry(temp, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+async function fingerprintStaticDirectory(sourceDir: string): Promise<string> {
+  const hash = crypto.createHash('sha256');
+  const walk = async (dir: string, relPrefix: string): Promise<void> => {
+    const entries = await fsp.readdir(dir, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        hash.update(`d:${rel}\0`);
+        await walk(full, rel);
+      } else if (entry.isFile()) {
+        const st = await fsp.lstat(full);
+        hash.update(`f:${rel}:${st.size}:${Math.floor(st.mtimeMs)}\0`);
+      }
+    }
+  };
+  await walk(sourceDir, '');
+  return hash.digest('hex').slice(0, 32);
+}
+
+async function copyStaticDirectoryReadOnly(sourceDir: string, targetDir: string): Promise<void> {
+  await fsp.mkdir(targetDir, { recursive: true, mode: 0o700 });
+  const entries = await fsp.readdir(sourceDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
+    const src = path.join(sourceDir, entry.name);
+    const dst = path.join(targetDir, entry.name);
+    if (entry.isDirectory()) {
+      await copyStaticDirectoryReadOnly(src, dst);
+      await fsp.chmod(dst, 0o700).catch(() => {});
+    } else if (entry.isFile()) {
+      await fsp.copyFile(src, dst);
+      await fsp.chmod(dst, 0o444).catch(() => {});
+    }
+  }
+  await fsp.chmod(targetDir, 0o700).catch(() => {});
+}
+
+async function ensureSharedCodexPlugins(sourceDir: string, sharedRoot: string): Promise<string> {
+  const realSource = await fsp.realpath(sourceDir);
+  const fingerprint = await fingerprintStaticDirectory(realSource);
+  const cacheRoot = await ensureOwnedPrivateDir(path.join(path.resolve(sharedRoot), SHARED_STATIC_CACHE_DIR_NAME));
+  const cacheDir = path.join(cacheRoot, `codex-plugins-${fingerprint}`);
+  const lockPath = path.join(cacheRoot, '.codex-plugins.lock');
+  await withFileLock(lockPath, async () => {
+    try {
+      const marker = await fsp.lstat(path.join(cacheDir, '.leaf-static-ready'));
+      if (marker.isFile()) return;
+    } catch {
+      // Build the cache below.
+    }
+    const tempDir = `${cacheDir}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+    await rmWithRetry(tempDir, { recursive: true, force: true }).catch(() => {});
+    try {
+      await copyStaticDirectoryReadOnly(realSource, tempDir);
+      await fsp.chmod(tempDir, 0o700).catch(() => {});
+      await fsp.writeFile(path.join(tempDir, '.leaf-static-ready'), '1\n', { mode: 0o400, flag: 'wx' });
+      await fsp.chmod(tempDir, 0o700).catch(() => {});
+      await renameWithRetry(tempDir, cacheDir);
+    } catch (err) {
+      await rmWithRetry(tempDir, { recursive: true, force: true }).catch(() => {});
+      // Another process may have completed the same fingerprint between the checks.
+      try {
+        const marker = await fsp.lstat(path.join(cacheDir, '.leaf-static-ready'));
+        if (!marker.isFile()) throw err;
+      } catch {
+        throw err;
+      }
+    }
+  }, { mode: 0o600 });
+  return cacheDir;
+}
+
+async function linkStaticDirectoryIntoHome(sourceDir: string, targetDir: string): Promise<number> {
+  try {
+    const existing = await fsp.lstat(targetDir);
+    if (existing.isSymbolicLink() || !existing.isDirectory()) return 0;
+    if ((await fsp.readdir(targetDir)).length > 0) return 0;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') return 0;
+    await fsp.mkdir(targetDir, { recursive: true, mode: 0o700 });
+  }
+  let linked = 0;
+  const walk = async (src: string, dst: string): Promise<void> => {
+    const entries = await fsp.readdir(src, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name === '.leaf-static-ready' || entry.isSymbolicLink()) continue;
+      const srcEntry = path.join(src, entry.name);
+      const dstEntry = path.join(dst, entry.name);
+      if (entry.isDirectory()) {
+        // Keep the destination writable while hard-linking. Individual shared files are
+        // read-only, while writable directories allow a provider to replace a plugin safely.
+        await fsp.mkdir(dstEntry, { recursive: true, mode: 0o700 });
+        await walk(srcEntry, dstEntry);
+        await fsp.chmod(dstEntry, 0o700).catch(() => {});
+      } else if (entry.isFile()) {
+        try {
+          await fsp.link(srcEntry, dstEntry);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'EOPNOTSUPP') throw err;
+          await fsp.copyFile(srcEntry, dstEntry);
+        }
+        await fsp.chmod(dstEntry, 0o444).catch(() => {});
+        linked += 1;
+      }
+    }
+  };
+  await walk(sourceDir, targetDir);
+  await fsp.chmod(targetDir, 0o700).catch(() => {});
+  return linked;
 }
 
 export interface HomeSeedOptions extends HomeIsolationOptions {
@@ -601,6 +797,8 @@ export interface SeedDirectoryOptions {
    */
   readonly deferCredentialsInto?: DeferredSeedFile[];
   readonly deferRelPaths?: ReadonlySet<string>;
+  /** Persistent root used to share immutable `.codex/plugins` trees across worker homes. */
+  readonly sharedStaticRoot?: string;
 }
 
 /**
@@ -699,6 +897,11 @@ export async function seedHomeDirectory(
       const relPosix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
 
       if (entry.isDirectory()) {
+        if (opts.sharedStaticRoot && relPosix === SHARED_CODEX_PLUGINS_REL_PATH) {
+          const sharedPlugins = await ensureSharedCodexPlugins(src, opts.sharedStaticRoot);
+          await linkStaticDirectoryIntoHome(sharedPlugins, dst);
+          continue;
+        }
         if (skipDirs.has(entry.name.toLowerCase())) continue;
         try {
           const existingDst = await lstatFn(dst);
@@ -1283,10 +1486,12 @@ export async function prepareSeededHome(options: HomeSeedOptions): Promise<Seede
 
   let homeDir: string;
   let leaseFilePath: string | null = null;
+  let persistentSharedStaticRoot: string | undefined;
   if (options.mode === 'persistent') {
     const root = options.persistentRootDir
       ? path.resolve(options.persistentRootDir)
       : resolvePersistentDelegateHomeRoot(baseEnv);
+    persistentSharedStaticRoot = root;
     const slotSeg = sanitizePersistentHomeSegment(options.slotId, 'default');
     const actorSeg = sanitizePersistentHomeSegment(options.actorId, 'actor');
     const prepared = await withPersistentHomeLock(root, slotSeg, actorSeg, async realRoot => {
@@ -1309,6 +1514,7 @@ export async function prepareSeededHome(options: HomeSeedOptions): Promise<Seede
     });
     homeDir = prepared.realHome;
     leaseFilePath = prepared.lease;
+    await writePersistentHomeGeneration(homeDir, leaseFilePath);
   } else {
     const root = options.ephemeralRootDir
       ? path.resolve(options.ephemeralRootDir)
@@ -1394,6 +1600,7 @@ export async function prepareSeededHome(options: HomeSeedOptions): Promise<Seede
           fsOps: options.seedFsOps,
           deferCredentialsInto: deferredCredentials,
           deferRelPaths,
+          sharedStaticRoot: persistentSharedStaticRoot,
         });
         // Phase 2 (locked): atomically copy only deferred credential files and capture the
         // credential writeback baseline under `withSlotCredentialLock`.
@@ -1446,6 +1653,7 @@ export async function prepareSeededHome(options: HomeSeedOptions): Promise<Seede
           refreshCredentials: options.refreshSeedCredentials,
           refreshFilePatterns: options.refreshSeedFilePatterns,
           fsOps: options.seedFsOps,
+          sharedStaticRoot: persistentSharedStaticRoot,
         });
       }
     }
@@ -1518,6 +1726,9 @@ export async function prepareSeededHome(options: HomeSeedOptions): Promise<Seede
         if (!preserveHome) await rmWithRetry(homeDir, { recursive: true, force: true });
       }
     } else {
+      // Keep resumable session databases and conversation logs while reclaiming disposable
+      // package/model caches before releasing the lease. The lease fences concurrent GC.
+      await purgeDisposableHomeCaches(homeDir).catch(() => {});
       if (leaseFilePath) {
         await releasePersistentHomeLease(leaseFilePath);
       }

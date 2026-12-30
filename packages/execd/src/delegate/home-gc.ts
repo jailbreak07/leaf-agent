@@ -12,6 +12,7 @@ import {
 	localAgyHomeIsolation,
 	resolveEphemeralHomeRoot,
 	resolvePersistentDelegateHomeRoot,
+	resolvePersistentDelegateHomeMaxBytes,
 	resolvePersistentDelegateHomeTtlMs,
 	resolvePersistentHomePath,
 	sweepStaleEphemeralHomes,
@@ -294,6 +295,7 @@ export async function sweepExecdDelegateHomes(
 	const rawPersistent = await sweepStalePersistentHomes({
 		roots: [resolvePersistentDelegateHomeRoot(env)],
 		ttlMs: resolvePersistentDelegateHomeTtlMs(env),
+		maxBytes: resolvePersistentDelegateHomeMaxBytes(env),
 		activeHomeDirs: getActive(),
 		getActiveHomeDirs: getActive,
 		...(log ? { log } : {}),
