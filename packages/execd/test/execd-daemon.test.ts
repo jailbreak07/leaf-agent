@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -156,7 +157,12 @@ describe("execd/daemon + client", () => {
 			log: () => {},
 		});
 		assert.notEqual(daemon.socketPath, path.resolve(longSocketPath));
-		assert.ok(daemon.socketPath.startsWith("/tmp/leaf-"));
+		assert.ok(Buffer.byteLength(daemon.socketPath, "utf8") < 104);
+		const tmpLeafPrefix = path.join(fs.realpathSync(os.tmpdir()), "leaf-");
+		assert.ok(
+			daemon.socketPath.startsWith("/tmp/leaf-") || daemon.socketPath.startsWith(tmpLeafPrefix),
+			`expected shortened socket under /tmp/leaf- or ${tmpLeafPrefix}, got ${daemon.socketPath}`,
+		);
 
 		await daemon.start();
 		try {

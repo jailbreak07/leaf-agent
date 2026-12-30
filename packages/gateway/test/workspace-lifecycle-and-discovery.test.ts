@@ -1415,7 +1415,7 @@ describe('Discovery takeover delivery & platform safety', () => {
     fs.writeFileSync(path.join(source.dir, 'sensitive.jsonl'), 'private');
     fs.writeFileSync(path.join(home, 'hidden.jsonl'), 'private');
     fs.symlinkSync(home, path.join(source.dir, 'nested'), 'junction');
-    const result = await snapshot(home, [source], Date.now(), new AbortController().signal);
+    const result = await snapshot(home, [source], Date.now(), new AbortController().signal, {});
     assert.equal(result.takeover.meta.sources[0].scannedFiles, 1);
     assert.match(JSON.stringify(result), /symlink/);
     assert.doesNotMatch(JSON.stringify(result), /sensitive|private|hidden/);
@@ -1511,7 +1511,7 @@ describe('Discovery takeover delivery & platform safety', () => {
         fs.appendFileSync(file, '\n' + JSON.stringify({type:'event_msg',timestamp:new Date().toISOString(),
           payload:{type:'token_count', rate_limits:{plan_type:'plus', primary:{used_percent:20,window_minutes:300}}}}));
       }
-      const result = await snapshot(home, [source], Date.now(), AbortSignal.timeout(2000));
+      const result = await snapshot(home, [source], Date.now(), AbortSignal.timeout(2000), {});
       assert.equal(result.takeover.projects.length, 0);
       assert.equal(result.takeover.unassignedMessages.length, 1, JSON.stringify(result));
       assert.ok(result.takeover.unassignedMessages[0].text.startsWith('resume ' + id));
@@ -1521,7 +1521,7 @@ describe('Discovery takeover delivery & platform safety', () => {
     const cursor = known.find(s => s.id === 'cursor')!;
     fs.writeFileSync(path.join(cursor.dir, 'project/agent-transcripts/older.txt'),
       'user:\n<user_query>\n检查导出接口\n</user_query>\nassistant:\n<user_query>hidden_reply</user_query>');
-    const parsed = await snapshot(home, [cursor], Date.now(), AbortSignal.timeout(2000));
+    const parsed = await snapshot(home, [cursor], Date.now(), AbortSignal.timeout(2000), {});
     assert.ok(parsed.takeover.unassignedMessages.some(m => m.text === '检查导出接口'));
     assert.doesNotMatch(JSON.stringify(parsed), /hidden_reply/);
     const ide = known.find(s => s.id === 'agy-ide')!;
@@ -1529,12 +1529,12 @@ describe('Discovery takeover delivery & platform safety', () => {
     const logs = path.join(ide.dir, 'brain/session/.system_generated/logs');
     fs.mkdirSync(logs, {recursive:true});
     fs.writeFileSync(path.join(logs, 'transcript.jsonl'), JSON.stringify({type:'USER_INPUT', text:'检查 IDE 报错'}));
-    const cliOnly = await snapshot(home, [agy], Date.now(), AbortSignal.timeout(2000));
+    const cliOnly = await snapshot(home, [agy], Date.now(), AbortSignal.timeout(2000), {});
     assert.doesNotMatch(JSON.stringify(cliOnly), /检查 IDE 报错/);
-    const ideCombined = await snapshot(home, [ide], Date.now(), AbortSignal.timeout(2000));
+    const ideCombined = await snapshot(home, [ide], Date.now(), AbortSignal.timeout(2000), {});
     assert.ok(ideCombined.takeover.unassignedMessages.some(m => m.text.startsWith('resume agy-ide')));
     assert.ok(ideCombined.takeover.unassignedMessages.some(m => m.text === '检查 IDE 报错'));
-    const workspaceOnly = await snapshot(home, [], Date.now(), AbortSignal.timeout(2000));
+    const workspaceOnly = await snapshot(home, [], Date.now(), AbortSignal.timeout(2000), {});
     assert.deepEqual(workspaceOnly.takeover.meta.sources, []);
   });
 
@@ -1608,7 +1608,7 @@ describe('Discovery takeover delivery & platform safety', () => {
     assert.equal(byId.get('kimi')?.dir, path.join(home, '.kimi-code/sessions'));
 
     // Snapshot scans both subdirs for merged agy / agy-ide / kimi without duplicates
-    const combined = await snapshot(home, [byId.get('agy')!, byId.get('agy-ide')!, byId.get('kimi')!], Date.now(), AbortSignal.timeout(4000));
+    const combined = await snapshot(home, [byId.get('agy')!, byId.get('agy-ide')!, byId.get('kimi')!], Date.now(), AbortSignal.timeout(4000), {});
     const texts = combined.takeover.unassignedMessages.map(m => m.text);
     for (const expected of [
       '排查 CLI 会话超时',
@@ -1638,7 +1638,7 @@ describe('Discovery takeover delivery & platform safety', () => {
     const brainPlan = await availableDiscoverySources(brainOnlyHome, brainOnlyHome, 'linux');
     assert.deepEqual(brainPlan.map(s => s.id), ['kimi', 'agy']);
     assert.equal(brainPlan.find(s => s.id === 'kimi')?.dir, path.join(brainOnlyHome, '.kimi/sessions'));
-    const brainSnap = await snapshot(brainOnlyHome, brainPlan, Date.now(), AbortSignal.timeout(4000));
+    const brainSnap = await snapshot(brainOnlyHome, brainPlan, Date.now(), AbortSignal.timeout(4000), {});
     const brainTexts = brainSnap.takeover.unassignedMessages.map(m => m.text);
     assert.ok(brainTexts.includes('仅 brain 目录对话'));
     assert.ok(brainTexts.includes('仅旧版 Kimi 会话'));
@@ -1647,7 +1647,7 @@ describe('Discovery takeover delivery & platform safety', () => {
     // Symlinked brain subdir inside agy must never be followed and must report a gap
     fs.rmSync(path.join(home, '.gemini/antigravity-cli/brain'), { recursive: true, force: true });
     fs.symlinkSync(path.join(home, '.gemini/antigravity/brain'), path.join(home, '.gemini/antigravity-cli/brain'), 'junction');
-    const symSnap = await snapshot(home, [byId.get('agy')!], Date.now(), AbortSignal.timeout(4000));
+    const symSnap = await snapshot(home, [byId.get('agy')!], Date.now(), AbortSignal.timeout(4000), {});
     assert.equal(symSnap.results[0]!.status, 'partial');
     assert.match(symSnap.results[0]!.gaps.join(), /目录无效或为链接.*brain/);
     assert.ok(symSnap.takeover.unassignedMessages.some(m => m.text === '排查 CLI 会话超时'));

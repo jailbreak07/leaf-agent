@@ -754,7 +754,7 @@ describe('Desktop cold-start, --data-dir isolation, LAN defaults, and legacy pro
         settings: { rootRuntime: 'api', projectRuntime: 'agy-cli' },
         env: {},
       });
-      assert.equal(workerPlan.transport, 'api');
+      assert.equal(workerPlan.transport, 'http-api');
       assert.equal(workerPlan.runtimeMode, 'api');
 
       db.raw.prepare("INSERT INTO kernel_meta(key, val, updated_at) VALUES ('autopilotUntil', ?, ?)").run(String(Number.MAX_SAFE_INTEGER), Date.now());

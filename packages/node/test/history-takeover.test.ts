@@ -1424,7 +1424,7 @@ exec "${realGit}" "$@"
       platform: 'darwin',
       sources: ['claude'],
       roots: [home, tccDirs[1]!],
-      env: { ...process.env, HOME: home },
+      env: { HOME: home },
       now: () => Date.parse('2026-12-19T12:00:00Z'),
     });
 

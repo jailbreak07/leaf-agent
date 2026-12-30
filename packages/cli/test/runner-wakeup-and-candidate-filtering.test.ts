@@ -129,7 +129,7 @@ describe('Runner UDS wakeup latency (<30ms after 1.5s idle) & counterexample inv
           name: 'WBg',
           parentId: 'agent1',
           projectId: 'agent1',
-          status: 'exited',
+          status: 'running',
           model: 'mock/test',
         },
       });
