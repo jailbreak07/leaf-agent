@@ -44,25 +44,73 @@ import {
   writeAtomicPrivateFileSync,
   type CanonicalCliFamily,
 } from '../../platform/src/index.ts';
+import {
+  doctorOrder,
+  listCliDescriptors,
+  localModels,
+  type CliFamilyDescriptor,
+  type LocalModelDescriptor,
+  type LocalModelId,
+} from '../../platform/src/provider-descriptors.ts';
 import { nonEmptyString as nonEmpty } from './cli-output.ts';
 import { stripExplicitDataDirEnv } from './config.ts';
 
 const MAX_SETTINGS_BYTES = 262_144;
-export type SyncableNodeRuntimeId = CanonicalCliFamily | 'ollama' | 'lmstudio';
+export type SyncableNodeRuntimeId = CanonicalCliFamily | LocalModelId;
+
+const LOCAL_MODEL_BY_ID: ReadonlyMap<string, LocalModelDescriptor> = new Map(
+  localModels.map((descriptor) => [descriptor.id, descriptor]),
+);
+
+export function isLocalModelId(value: string | null | undefined): value is LocalModelId {
+  return typeof value === 'string' && LOCAL_MODEL_BY_ID.has(value);
+}
+
+export function localModelById(id: string | null | undefined): LocalModelDescriptor | undefined {
+  return typeof id === 'string' ? LOCAL_MODEL_BY_ID.get(id) : undefined;
+}
+
+const CLI_LOGIN_HINTS: Readonly<Record<CliFamilyDescriptor['id'], string>> = {
+  claude: 'claude auth login',
+  codex: 'codex login',
+  agy: 'agy acp --login',
+  opencode: 'opencode auth login',
+  devin: 'devin auth login',
+  kimi: 'kimi login',
+  pi: 'pi auth login',
+};
 
 export const SUPPORTED_CLI_META: ReadonlyArray<{
   readonly id: CodingCliDiscovery['id'];
   readonly name: string;
+  readonly binaryName: string;
   readonly loginHint: string;
-}> = [
-  { id: 'claude', name: 'Claude Code', loginHint: 'claude auth login' },
-  { id: 'codex', name: 'Codex', loginHint: 'codex login' },
-  { id: 'agy', name: 'Antigravity', loginHint: 'agy acp --login' },
-  { id: 'opencode', name: 'OpenCode', loginHint: 'opencode auth login' },
-  { id: 'devin', name: 'Devin', loginHint: 'devin auth login' },
-  { id: 'kimi', name: 'Kimi Code', loginHint: 'kimi login' },
-  { id: 'pi', name: 'Pi CLI', loginHint: 'pi auth login' },
-];
+}> = Object.freeze(
+  listCliDescriptors('doctor').map((descriptor) => ({
+    id: descriptor.id,
+    name: descriptor.label,
+    binaryName: descriptor.binaryName,
+    loginHint: CLI_LOGIN_HINTS[descriptor.id],
+  })),
+);
+
+function formatRuntimeIdList(ids: readonly string[], style: 'comma' | 'or' | 'pipe'): string {
+  if (style === 'comma') return ids.join(', ');
+  if (style === 'pipe') return ids.join('|');
+  if (ids.length <= 1) return ids[0] ?? '';
+  if (ids.length === 2) return `${ids[0]} or ${ids[1]}`;
+  return `${ids.slice(0, -1).join(', ')}, or ${ids[ids.length - 1]}`;
+}
+
+export function formatUnifiedNodeRuntimeIds(style: 'comma' | 'or' | 'pipe' = 'comma'): string {
+  return formatRuntimeIdList(doctorOrder, style);
+}
+
+const UNIFIED_NODE_DOCTOR_RUNTIME_LIST_OR = formatUnifiedNodeRuntimeIds('or');
+const NODE_DEFAULT_DRIVER_RUNTIME_LIST_OR = formatRuntimeIdList(
+  [...listCliDescriptors('driver'), ...localModels].map((descriptor) => descriptor.id),
+  'or',
+);
 
 export interface CanonicalScannedCliInfo {
   readonly id: CodingCliDiscovery['id'];
@@ -106,7 +154,7 @@ export async function scanCanonicalCodingClis(opts: {
     ...(opts.timeoutMs !== undefined ? { cliAuthProbeTimeoutMs: opts.timeoutMs } : {}),
   });
   const now = opts.now ?? Date.now;
-  return SUPPORTED_CLI_META.map(({ id, name }) => {
+  return SUPPORTED_CLI_META.map(({ id, name, binaryName }) => {
     const cli = scanned.find((c) => c.id === id);
     let authStatus = cli?.authStatus ?? 'unknown';
     // Only a fresh positive for this executable and home can resolve an inconclusive live probe.
@@ -129,7 +177,7 @@ export async function scanCanonicalCodingClis(opts: {
       id,
       name,
       authStatus,
-      binaryName: cli?.binaryName ?? id,
+      binaryName: cli?.binaryName ?? binaryName,
       found: cli?.found ?? false,
       binaryPath: cli?.binaryPath ?? null,
       hasCredentialFile: authStatus === 'authenticated',
@@ -266,8 +314,8 @@ export function createUnifiedNodeRuntimeDriverRegistry(opts: {
     };
   });
 
-  const localModelDrivers = ['ollama', 'lmstudio']
-    .map((id) => defaultRegistry.get(id))
+  const localModelDrivers = localModels
+    .map((descriptor) => defaultRegistry.get(descriptor.id))
     .filter((d): d is RuntimeDriver => d !== undefined);
 
   return new RuntimeDriverRegistry([...cliDrivers, ...localModelDrivers]);
@@ -285,8 +333,12 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
 export function rewriteNodeCliCommands(text: string): string {
   return text
     .replace(
-      '(claude, codex, gemini, agy, ollama, or lmstudio)',
-      '(claude, codex, agy, opencode, devin, kimi, pi, ollama, or lmstudio)',
+      /(supported (?:local )?runtime \()[^)]+(\))/gi,
+      (_match, open: string, close: string) => `${open}${UNIFIED_NODE_DOCTOR_RUNTIME_LIST_OR}${close}`,
+    )
+    .replace(
+      `(${NODE_DEFAULT_DRIVER_RUNTIME_LIST_OR})`,
+      `(${UNIFIED_NODE_DOCTOR_RUNTIME_LIST_OR})`,
     )
     .replace(/\bleaf setup(?=\s+--)/g, 'leaf node setup')
     .replace(/\bleaf setup\b(?!\s+--)/g, 'leaf node setup --apply')
@@ -327,7 +379,7 @@ function normalizeNodeModel(rawModel: string | null | undefined): string | null 
 export interface LeafSetupNodeRuntimeInput {
   readonly effectiveRuntime: string;
   readonly model?: string | null;
-  readonly detectedLocalModelProvider?: 'ollama' | 'lmstudio';
+  readonly detectedLocalModelProvider?: LocalModelId;
   readonly detectedLocalModel?: string;
   readonly baseUrl?: string | null;
 }
@@ -345,7 +397,7 @@ export function resolveNodeRuntimeFromLeafSetup(
   if (input.effectiveRuntime === 'api') {
     const localProvider =
       input.detectedLocalModelProvider ?? inferLoopbackLocalModelRuntime(input.baseUrl ?? undefined);
-    if (localProvider === 'ollama' || localProvider === 'lmstudio') {
+    if (isLocalModelId(localProvider)) {
       return {
         runtimeId: localProvider,
         model: normalizeNodeModel(input.model ?? input.detectedLocalModel),

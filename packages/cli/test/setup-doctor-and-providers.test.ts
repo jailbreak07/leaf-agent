@@ -24,6 +24,7 @@ import {
   type SetupPlan,
 } from '../../node/src/index.ts';
 import { isProcessAlive, shouldRequireSandboxedDelegate } from '../../platform/src/index.ts';
+import { doctorOrder, vendorEnvRules } from '../../platform/src/provider-descriptors.ts';
 import {
   BoundaryClient,
   ReadOnlyLocalStore,
@@ -51,7 +52,11 @@ import {
   writeLocalInlineRuntimeState,
 } from '../src/local-lifecycle.ts';
 import { runLeafNodeCli, type RunLeafNodeCliOptions } from '../src/node-cli.ts';
-import { rewriteNodeCliCommands } from '../src/node-setup-sync.ts';
+import {
+  createUnifiedNodeRuntimeDriverRegistry,
+  formatUnifiedNodeRuntimeIds,
+  rewriteNodeCliCommands,
+} from '../src/node-setup-sync.ts';
 import { resolveHealthzProbeUrl, startLeafStack, waitForHealthz } from '../src/supervisor.ts';
 import { installAuthenticatedCli, installSignedOutCli } from './helpers/authenticated-cli.ts';
 import { cleanCtxTestEnv } from './helpers/clean-ctx-env.ts';
@@ -1447,6 +1452,201 @@ describe('CLI setup, doctor, provider inference, node setup parity, and uninstal
     const verified = await execNodeCli([...doctor, '--verify-inference'], opts);
     assert.equal(verified.code, 0, verified.stdout);
     assert.equal(JSON.parse(verified.stdout).inference, 'succeeded');
+  });
+
+  it('projects unified node doctor registry, runtime option lists, and command hints from provider-descriptors', async () => {
+    const registry = createUnifiedNodeRuntimeDriverRegistry();
+    assert.deepEqual(
+      registry.list().map((driver) => driver.id),
+      [...doctorOrder],
+      'Unified node doctor registry must match canonical doctorOrder from @leaf/platform/provider-descriptors',
+    );
+
+    const expectedComma = formatUnifiedNodeRuntimeIds('comma');
+    const expectedOr = formatUnifiedNodeRuntimeIds('or');
+    assert.equal(expectedComma, doctorOrder.join(', '));
+    assert.equal(
+      rewriteNodeCliCommands('Install a supported local runtime (claude, codex, gemini, agy, ollama, or lmstudio) and run `leaf setup`.'),
+      `Install a supported local runtime (${expectedOr}) and run \`leaf node setup --apply\`.`,
+    );
+    assert.equal(
+      rewriteNodeCliCommands('Select a supported runtime (future-a, future-b, or future-c).'),
+      `Select a supported runtime (${expectedOr}).`,
+    );
+    assert.equal(
+      rewriteNodeCliCommands(`Select a supported runtime (${expectedOr}).`),
+      `Select a supported runtime (${expectedOr}).`,
+    );
+
+    const help = await execNodeCli(['--help']);
+    assert.equal(help.code, 0, help.stderr);
+    assert.ok(
+      help.stdout.includes(`Explicit runtime driver id for \`setup\` (e.g. ${expectedComma})`),
+      `Expected leaf node --help to project runtime ids from doctorOrder:\n${help.stdout}`,
+    );
+  });
+
+  it('enforces vendorEnvRules("cli") origin boundaries in leaf setup across official, vendor, and loopback env vars', async () => {
+    const cliRules = vendorEnvRules('cli');
+    assert.equal(cliRules.length, 33);
+    const { root, hostHome, isolatedDir, baseEnv } = makeNodeSetupFixture();
+    const fakePiAi = makeFakePiAiStub(root);
+    const dummyKey = ['test', 'vendor', 'token', '012345'].join('-');
+    const env: NodeJS.ProcessEnv = {
+      ...baseEnv,
+      LEAF_PI_AI_PATH: fakePiAi,
+      DEEPSEEK_API_KEY: dummyKey,
+      GEMINI_API_KEY: dummyKey,
+      OLLAMA_API_KEY: dummyKey,
+      LMSTUDIO_API_KEY: dummyKey,
+    };
+
+    // DeepSeek key rejected on foreign origin, accepted on official api.deepseek.com
+    await assert.rejects(
+      () =>
+        runLeafSetup({
+          runtime: 'api',
+          provider: 'custom',
+          baseUrl: 'https://foreign.example/v1',
+          model: 'deepseek-chat',
+          apiKeyEnv: 'DEEPSEEK_API_KEY',
+          dataDir: path.join(isolatedDir, 'ds-bad'),
+          homeDir: hostHome,
+          env,
+          skipLocalModels: true,
+        }),
+      /restricted to its official origin/,
+    );
+    const dsOk = await runLeafSetup({
+      runtime: 'api',
+      provider: 'custom',
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-chat',
+      apiKeyEnv: 'DEEPSEEK_API_KEY',
+      dataDir: path.join(isolatedDir, 'ds-ok'),
+      homeDir: hostHome,
+      env,
+      skipLocalModels: true,
+    });
+    assert.equal(dsOk.ok, true);
+    assert.equal(dsOk.apiKeyEnv, 'DEEPSEEK_API_KEY');
+
+    // Gemini key rejected on foreign origin, accepted on official native Gemini origin
+    await assert.rejects(
+      () =>
+        runLeafSetup({
+          runtime: 'api',
+          provider: 'custom',
+          baseUrl: 'https://foreign.example/v1',
+          model: 'gemini-3-flash',
+          apiKeyEnv: 'GEMINI_API_KEY',
+          dataDir: path.join(isolatedDir, 'gem-bad'),
+          homeDir: hostHome,
+          env,
+          skipLocalModels: true,
+        }),
+      /restricted to its official origin/,
+    );
+    const gemOk = await runLeafSetup({
+      runtime: 'api',
+      provider: 'gemini',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      apiKeyEnv: 'GEMINI_API_KEY',
+      dataDir: path.join(isolatedDir, 'gem-ok'),
+      homeDir: hostHome,
+      env,
+      skipLocalModels: true,
+    });
+    assert.equal(gemOk.ok, true);
+    assert.equal(gemOk.apiKeyEnv, 'GEMINI_API_KEY');
+
+    // Ollama & LM Studio keys rejected on foreign origin, accepted on loopback
+    for (const envName of ['OLLAMA_API_KEY', 'LMSTUDIO_API_KEY'] as const) {
+      await assert.rejects(
+        () =>
+          runLeafSetup({
+            runtime: 'api',
+            provider: 'custom',
+            baseUrl: 'https://foreign.example/v1',
+            model: 'local-model',
+            apiKeyEnv: envName,
+            dataDir: path.join(isolatedDir, `${envName}-bad`),
+            homeDir: hostHome,
+            env,
+            skipLocalModels: true,
+          }),
+        /restricted to its official origin/,
+      );
+    }
+    const lmLoopbackOk = await runLeafSetup({
+      runtime: 'api',
+      provider: 'custom',
+      baseUrl: 'http://127.0.0.1:41990/v1',
+      model: 'local-model',
+      apiKeyEnv: 'LMSTUDIO_API_KEY',
+      dataDir: path.join(isolatedDir, 'lm-loopback-ok'),
+      homeDir: hostHome,
+      env,
+      fetchFn: createOfflineFetch({
+        'http://127.0.0.1:41990/v1/models': { status: 200, body: { data: [{ id: 'local-model' }] } },
+      }),
+    });
+    assert.equal(lmLoopbackOk.ok, true);
+    assert.equal(lmLoopbackOk.apiKeyEnv, 'LMSTUDIO_API_KEY');
+  });
+
+  it('preserves saved custom LM Studio port against other running local servers and keeps doctor and node setup --plan read-only on config files', async () => {
+    const { root, hostHome, isolatedDir, baseEnv } = makeNodeSetupFixture();
+    const env = { ...baseEnv, LEAF_PI_AI_PATH: makeFakePiAiStub(root) };
+    const customOrigin = 'http://127.0.0.1:41934';
+    const initialSetup = await runLeafSetup({
+      homeDir: hostHome,
+      dataDir: isolatedDir,
+      runtime: 'auto',
+      env: { ...env, LMSTUDIO_HOST: customOrigin },
+      fetchFn: createOfflineFetch({
+        [`${customOrigin}/v1/models`]: { status: 200, body: { data: [{ id: 'qwen-local' }] } },
+      }),
+    });
+    assert.equal(initialSetup.ok, true);
+    assert.equal(initialSetup.baseUrl, `${customOrigin}/v1`);
+
+    const configFiles = [
+      path.join(isolatedDir, 'settings.json'),
+      path.join(isolatedDir, 'policy.json'),
+      path.join(isolatedDir, 'provider-keys.json'),
+      path.join(isolatedDir, NODE_SETUP_POLICY_FILENAME),
+    ];
+    const beforeContents = Object.fromEntries(configFiles.map((f) => [f, fs.readFileSync(f, 'utf8')]));
+
+    // Another running Ollama (:11434) and default LM Studio (:1234) MUST NOT hijack the saved :41934 port.
+    const otherServersRunning = createOfflineFetch({
+      'http://127.0.0.1:11434/api/tags': { status: 200, body: { models: [{ name: 'llama3.2' }] } },
+      'http://127.0.0.1:1234/v1/models': { status: 200, body: { data: [{ id: 'other-lm' }] } },
+    });
+    const report = await runLeafDoctor({
+      homeDir: hostHome,
+      dataDir: isolatedDir,
+      env,
+      fetchFn: otherServersRunning,
+    });
+    assert.equal(report.ready, false);
+    assert.equal(report.runtimes.localModels.find((m) => m.provider === 'lmstudio')?.baseUrl, customOrigin);
+    assert.match(formatLeafDoctorHuman(report), /LM Studio.*41934.*unreachable/i);
+
+    // Dry-run plan (`leaf node setup --plan`) must not mutate settings.json, policy.json, provider-keys.json, or node-setup-policy.json.
+    const planRes = await execNodeCli(['setup', '--plan', '--data-dir', isolatedDir, '--json'], {
+      env,
+      homeDir: hostHome,
+      setupDrivers: makeRegistry([makeStubDriver('lmstudio', 'unverified')]),
+      localNodeState: 'running',
+      now: () => 1_700_000_000_000,
+    });
+    assert.equal(planRes.code, 0, planRes.stderr);
+
+    for (const f of configFiles) {
+      assert.equal(fs.readFileSync(f, 'utf8'), beforeContents[f], `${path.basename(f)} must remain unchanged`);
+    }
   });
 
   it('leaf setup --runtime auto authorizes all ready CLIs in preference order and explicit selection narrows the list', async () => {
