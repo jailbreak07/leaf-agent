@@ -1,9 +1,9 @@
 import type { ImAttachment } from '../../../gateway/src/index.ts';
 import { normalizeLineEndings } from '../../../platform/src/markdown-spans.ts';
 import type { FeishuApiMessageItem, FeishuBotIdentity } from '../types.ts';
-import { extractPostText } from './post.ts';
-import { parseFeishuTimestampMs, stripMentions } from './mentions.ts';
-import { formatAttachment } from './attachments.ts';
+import { extractPostText } from './post-and-mentions.ts';
+import { parseFeishuTimestampMs, stripMentions } from './post-and-mentions.ts';
+import { formatAttachment } from './attachments-and-mime.ts';
 
 export const DEFAULT_QUOTED_CONTEXT_MAX_CHARS = 1200;
 export const DEFAULT_MERGE_FORWARD_MAX_ITEMS = 30;
