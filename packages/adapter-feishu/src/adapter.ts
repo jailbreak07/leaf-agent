@@ -183,6 +183,8 @@ function attachmentDeliveryKey(baseKey: string, att: ImAttachment, isImage: bool
 export class FeishuAdapter implements ImAdapter, OutboundChannelAdapter {
   readonly channel = 'feishu' as const;
   readonly displayName = 'Feishu (Lark)';
+  readonly supportsLocalDeliverableUpload = true;
+  readonly handlesIssueRequestsViaSyncWatcher = true;
   readonly criticalErrorCodes: ReadonlySet<string> = new Set(['FEISHU_403', 'FEISHU_99991668', 'FEISHU_99991672']);
 
   private readonly config: ResolvedFeishuConfig;

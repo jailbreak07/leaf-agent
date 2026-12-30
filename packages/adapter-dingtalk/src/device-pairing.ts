@@ -27,6 +27,7 @@ interface RegistrationSession {
   readonly session: ChannelPairingSession;
   readonly deviceCode: string;
   readonly baseUrl: string;
+  authorizedConfig?: Record<string, unknown>;
 }
 
 function stringField(value: unknown): string {
@@ -236,6 +237,16 @@ export class DingTalkPairingProvider implements ChannelPairingProvider {
       };
     }
 
+    if (record.authorizedConfig) {
+      return {
+        status: 'authorized',
+        sessionId,
+        channel: 'dingtalk',
+        scope: this.scope,
+        config: { ...record.authorizedConfig },
+      };
+    }
+
     const pollResp = await postRegistrationJson(
       this.fetchImpl,
       `${record.baseUrl}/app/registration/poll`,
@@ -291,8 +302,8 @@ export class DingTalkPairingProvider implements ChannelPairingProvider {
     if (statusRaw === 'SUCCESS') {
       const clientId = stringField(pollResp.body.client_id);
       const clientSecret = stringField(pollResp.body.client_secret);
-      this.sessions.delete(sessionId);
       if (!clientId || !clientSecret) {
+        this.sessions.delete(sessionId);
         return {
           status: 'error',
           sessionId,
@@ -301,16 +312,21 @@ export class DingTalkPairingProvider implements ChannelPairingProvider {
           error: 'DingTalk authorization succeeded without returning credentials',
         };
       }
+      const config = {
+        clientId,
+        clientSecret,
+        inboundMode: 'stream',
+      };
+      // Keep the authorized credentials cached in-memory until commitCredentials() confirms
+      // that GatewayChannelManager.configureChannel() succeeded, so transient mount failures
+      // do not force the user to re-scan the QR code.
+      record.authorizedConfig = config;
       return {
         status: 'authorized',
         sessionId,
         channel: 'dingtalk',
         scope: this.scope,
-        config: {
-          clientId,
-          clientSecret,
-          inboundMode: 'stream',
-        },
+        config: { ...config },
       };
     }
 

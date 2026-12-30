@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
 import type {
   ChannelAdapter,
   ChannelConnectorScope,
@@ -5,13 +9,20 @@ import type {
   ImAdapterContext,
   ImAdapterHealth,
   ImAdapterPairingState,
+  ImAttachment,
   ImDeliveryReceipt,
   ImInboundMessage,
   ImOutboundMessage,
   ImStateStore,
   PluginDedupStore,
 } from '../../gateway/src/index.ts';
-import { timingSafeEqualStr } from '../../platform/src/index.ts';
+import {
+  UploadSecurityError,
+  findFencedCodeLines,
+  readFileSafelyForUpload,
+  resolveDefaultLocalDataDir,
+  timingSafeEqualStr,
+} from '../../platform/src/index.ts';
 import { DingTalkApiClient, DingTalkApiError, type DingTalkSendResponse } from './api-client.ts';
 import {
   maskDingTalkOwnerId,
@@ -22,8 +33,11 @@ import {
 import { runDingTalkStreamLoop } from './stream-client.ts';
 import {
   DEFAULT_DINGTALK_API_BASE,
+  DEFAULT_DINGTALK_OAPI_BASE,
   DINGTALK_DEFAULT_REQUEST_TIMEOUT_MS,
+  DINGTALK_MAX_INBOUND_MEDIA_BYTES,
   DINGTALK_MAX_MARKDOWN_CHARS,
+  DINGTALK_MAX_OUTBOUND_MEDIA_BYTES,
   DINGTALK_TOPIC_ROBOT,
   type DingTalkAdapterConfig,
   type DingTalkBotMessagePayload,
@@ -36,6 +50,203 @@ const DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_KNOWN_CONVERSATIONS = 512;
 const WEBHOOK_EXPIRY_MARGIN_MS = 10_000;
 const EXPLICIT_ISSUE_REF_RE = /\[\[(I\d+)\]\]/i;
+const DELIVERABLE_WIKI_RE = /(!)?\[\[(deliverables\/[^|\]]+?)(?:\|([^\]]+))?\]\]/g;
+const KNOWN_GROUP_IDS_KV_KEY = 'known_group_ids';
+const LAST_DM_CONVERSATION_KV_KEY = 'last_dm_conversation_id';
+const DM_STAFF_BY_CONVERSATION_KV_KEY = 'dm_staff_by_conversation';
+
+interface DingTalkInboundMediaRef {
+  readonly kind: 'image' | 'file' | 'audio';
+  readonly downloadCode: string;
+  readonly fileName?: string;
+}
+
+function sanitizeFileToken(raw: string): string {
+  const cleaned = raw
+    .replace(/[\x00-\x1f\x7f<>:"/\\|?*]+/g, '_')
+    .replace(/^\.+/, '')
+    .trim();
+  return cleaned.slice(0, 96) || 'file';
+}
+
+function sniffMimeFromBytes(buf: Buffer, headerType: string | null, kind: 'image' | 'file' | 'audio', fileName?: string): string {
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.length >= 6 && buf.subarray(0, 6).toString('ascii').startsWith('GIF8')) return 'image/gif';
+  if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+    return 'image/webp';
+  }
+  if (buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-') return 'application/pdf';
+  if (buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04) return 'application/zip';
+  const cleanHeader = headerType?.split(';')[0]?.trim().toLowerCase() ?? '';
+  if (cleanHeader && cleanHeader !== 'application/octet-stream') return cleanHeader;
+  const ext = fileName ? path.extname(fileName).toLowerCase() : '';
+  const byExt: Record<string, string> = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.bmp': 'image/bmp',
+    '.pdf': 'application/pdf',
+    '.txt': 'text/plain',
+    '.md': 'text/markdown',
+    '.json': 'application/json',
+    '.csv': 'text/csv',
+    '.zip': 'application/zip',
+    '.mp3': 'audio/mpeg',
+    '.ogg': 'audio/ogg',
+    '.amr': 'audio/amr',
+    '.wav': 'audio/wav',
+  };
+  if (ext && byExt[ext]) return byExt[ext]!;
+  if (kind === 'image') return 'image/png';
+  if (kind === 'audio') return 'audio/mpeg';
+  return 'application/octet-stream';
+}
+
+function extensionForMime(mime: string): string {
+  const map: Record<string, string> = {
+    'image/png': '.png',
+    'image/jpeg': '.jpg',
+    'image/gif': '.gif',
+    'image/webp': '.webp',
+    'image/bmp': '.bmp',
+    'application/pdf': '.pdf',
+    'text/plain': '.txt',
+    'text/markdown': '.md',
+    'application/json': '.json',
+    'text/csv': '.csv',
+    'application/zip': '.zip',
+    'audio/mpeg': '.mp3',
+    'audio/ogg': '.ogg',
+    'audio/amr': '.amr',
+    'audio/wav': '.wav',
+  };
+  return map[mime.toLowerCase()] ?? '.bin';
+}
+
+function isImageAttachment(att: ImAttachment): boolean {
+  if (att.kind === 'image' || att.type === 'image') return true;
+  const candidate = att.localPath || att.name || '';
+  return /\.(?:png|jpe?g|gif|webp|bmp)$/i.test(candidate);
+}
+
+function normalizeSafeDeliverableRelPath(rawPath: string): string | null {
+  const clean = rawPath.split(/[?#]/)[0]?.trim() ?? '';
+  if (!clean.startsWith('deliverables/') || clean.length <= 'deliverables/'.length || clean.length > 512) {
+    return null;
+  }
+  if (/[\x00-\x1f\x7f\\]/.test(clean)) return null;
+  const segs = clean.split('/');
+  if (segs.some((seg) => !seg || seg === '.' || seg === '..')) return null;
+  return clean;
+}
+
+function buildConsoleDeliverableUrl(cleanBase: string, relPath: string): string {
+  const encoded = encodeURIComponent(relPath);
+  const seg1 = relPath.split('/')[1] ?? '';
+  if (/\.html?$/i.test(relPath)) {
+    const issueQuery = /^I\d+$/.test(seg1) ? `&issueId=${encodeURIComponent(seg1)}` : '';
+    return `${cleanBase}/api/deliverables/${encoded}/1/page?standalone=1${issueQuery}`;
+  }
+  if (/\.(?:md|markdown)$/i.test(relPath)) {
+    const targetQuery = /^I\d+$/.test(seg1) ? `&issue=${encodeURIComponent(seg1)}` : `&ref=${encoded}`;
+    return `${cleanBase}/artifacts?path=${encoded}${targetQuery}`;
+  }
+  return `${cleanBase}/api/deliverables/${encoded}/1/raw`;
+}
+
+export function formatDingTalkDeliverableRefs(text: string, consoleBaseUrl?: string | null): string {
+  if (!text.includes('[[deliverables/')) return text;
+  const cleanBase = consoleBaseUrl?.trim().replace(/\/+$/, '') || '';
+  const lines = text.split('\n');
+  const fenced = findFencedCodeLines(lines);
+  return lines
+    .map((line, i) => {
+      if (fenced[i] || !line.includes('[[deliverables/')) return line;
+      return line.replace(DELIVERABLE_WIKI_RE, (full, _bang, rawRel: string, rawAlias?: string) => {
+        const safeRel = normalizeSafeDeliverableRelPath(rawRel);
+        if (!safeRel) return full;
+        const label = (rawAlias?.trim() || path.posix.basename(safeRel)).replace(/([[\]])/g, '\\$1');
+        if (cleanBase) {
+          return `[${label}](${buildConsoleDeliverableUrl(cleanBase, safeRel)})`;
+        }
+        return `📄 ${label} (\`${safeRel}\`)`;
+      });
+    })
+    .join('\n');
+}
+
+function extractDingTalkInboundMediaRefs(payload: DingTalkBotMessagePayload): DingTalkInboundMediaRef[] {
+  const msgtype = trimString(payload.msgtype) || 'text';
+  const contentObj = resolveContentRecord(payload.content);
+  const refs: DingTalkInboundMediaRef[] = [];
+  if (msgtype === 'picture') {
+    const downloadCode = trimString(contentObj?.downloadCode) || trimString(contentObj?.pictureDownloadCode);
+    if (downloadCode) refs.push({ kind: 'image', downloadCode });
+  } else if (msgtype === 'file') {
+    const downloadCode = trimString(contentObj?.downloadCode);
+    const fileName = trimString(contentObj?.fileName) || undefined;
+    if (downloadCode) refs.push({ kind: 'file', downloadCode, ...(fileName ? { fileName } : {}) });
+  } else if (msgtype === 'richText') {
+    const richItems = Array.isArray(contentObj?.richText)
+      ? contentObj.richText
+      : Array.isArray(payload.richText?.richTextList)
+        ? payload.richText.richTextList
+        : [];
+    for (const item of richItems) {
+      if (!isRecord(item)) continue;
+      const downloadCode = trimString(item.downloadCode) || trimString(item.pictureDownloadCode);
+      if (downloadCode) refs.push({ kind: 'image', downloadCode });
+    }
+  } else if (msgtype === 'audio') {
+    const downloadCode = trimString(contentObj?.downloadCode);
+    if (downloadCode) refs.push({ kind: 'audio', downloadCode });
+  } else if (msgtype === 'video') {
+    const downloadCode = trimString(contentObj?.downloadCode);
+    if (downloadCode) refs.push({ kind: 'file', downloadCode });
+  }
+  return refs;
+}
+
+function appendInboundAttachmentsToText(text: string, attachments: readonly ImAttachment[]): string {
+  if (attachments.length === 0) return text;
+  const lines = attachments.map((att) => `[${att.kind}: ${att.name}] (${att.localPath ?? att.fileKey ?? ''})`);
+  const trimmed = text.trim();
+  if (
+    !trimmed ||
+    trimmed === '[图片]' ||
+    trimmed === '[语音消息]' ||
+    trimmed === '[视频]' ||
+    /^\[文件:\s*[^\]]+\]$/.test(trimmed)
+  ) {
+    return lines.join('\n');
+  }
+  return `${text}\n${lines.join('\n')}`;
+}
+
+function ensureSafeAttachmentsDir(dir: string): string {
+  let preDir: fs.Stats | null = null;
+  try {
+    preDir = fs.lstatSync(dir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const st = preDir ?? fs.lstatSync(dir);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(`Refusing to write DingTalk attachment into symlink or non-directory: ${dir}`);
+  }
+  return fs.realpathSync(dir);
+}
+
+function resolveDefaultOapiBase(apiBase: string, explicitOapiBase?: string): string {
+  const cleanExplicit = trimString(explicitOapiBase).replace(/\/+$/, '');
+  if (cleanExplicit) return cleanExplicit;
+  if (apiBase === DEFAULT_DINGTALK_API_BASE) return DEFAULT_DINGTALK_OAPI_BASE;
+  return apiBase;
+}
 
 function trimString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -162,17 +373,36 @@ export function resolveDingTalkConfig(input: DingTalkAdapterConfig): ResolvedDin
   if (!clientId) throw new Error('DingTalk clientId is required');
   if (!clientSecret) throw new Error('DingTalk clientSecret is required');
   const apiBase = (trimString(input.apiBase) || DEFAULT_DINGTALK_API_BASE).replace(/\/+$/, '');
+  const oapiBase = resolveDefaultOapiBase(apiBase, input.oapiBase);
   const ownerStaffId = trimString(input.ownerStaffId) || undefined;
   const defaultConversationId = trimString(input.defaultConversationId) || undefined;
+  const attachmentsDir = trimString(input.attachmentsDir) || undefined;
+  const consoleBaseUrl = trimString(input.consoleBaseUrl) || undefined;
+  const uploadRoots = (input.uploadRoots ?? [])
+    .map((r) => trimString(r))
+    .filter((r) => r.length > 0);
   return {
     clientId,
     clientSecret,
     robotCode: trimString(input.robotCode) || clientId,
     inboundMode: input.inboundMode ?? 'stream',
     apiBase,
+    oapiBase,
     ...(ownerStaffId ? { ownerStaffId } : {}),
     ...(defaultConversationId ? { defaultConversationId } : {}),
     ...(input.dataDir ? { dataDir: input.dataDir } : {}),
+    ...(attachmentsDir ? { attachmentsDir } : {}),
+    uploadRoots,
+    ...(input.getWorkFileRoots ? { getWorkFileRoots: input.getWorkFileRoots } : {}),
+    ...(consoleBaseUrl ? { consoleBaseUrl } : {}),
+    maxInboundMediaBytes:
+      typeof input.maxInboundMediaBytes === 'number' && Number.isFinite(input.maxInboundMediaBytes) && input.maxInboundMediaBytes > 0
+        ? Math.floor(input.maxInboundMediaBytes)
+        : DINGTALK_MAX_INBOUND_MEDIA_BYTES,
+    maxOutboundMediaBytes:
+      typeof input.maxOutboundMediaBytes === 'number' && Number.isFinite(input.maxOutboundMediaBytes) && input.maxOutboundMediaBytes > 0
+        ? Math.floor(input.maxOutboundMediaBytes)
+        : DINGTALK_MAX_OUTBOUND_MEDIA_BYTES,
     ...(input.stateDbPath ? { stateDbPath: input.stateDbPath } : {}),
     ...(input.stateStore ? { stateStore: input.stateStore } : {}),
     ...(input.dedup ? { dedup: input.dedup } : {}),
@@ -228,14 +458,122 @@ export class DingTalkAdapter implements ChannelAdapter {
     this.connectorScope = this.config.connectorScope;
     this.apiClient = new DingTalkApiClient(this.config);
     this.stateStore = this.config.stateStore ?? null;
-    this.dedupStore = this.config.dedup ?? null;
+    this.dedupStore =
+      this.config.dedup ??
+      (this.stateStore && !this.stateStore.isClosed()
+        ? this.stateStore.createPluginStoreScope('dingtalk').dedup
+        : null);
     this.usesPairing = !this.config.ownerStaffId;
+    this.restorePersistedRoutingState(this.stateStore);
   }
 
   attachStateStore(store: ImStateStore): void {
     this.stateStore = store;
     if (!this.dedupStore) {
       this.dedupStore = store.createPluginStoreScope('dingtalk').dedup;
+    }
+    this.restorePersistedRoutingState(store);
+  }
+
+  private activeStore(store: ImStateStore | null = this.stateStore): ImStateStore | null {
+    return store && !store.isClosed() ? store : null;
+  }
+
+  private restorePersistedRoutingState(store: ImStateStore | null): void {
+    const active = this.activeStore(store);
+    if (!active || typeof active.getPluginKv !== 'function') return;
+    const now = this.config.now();
+    const savedGroups = active.getPluginKv<unknown>(this.channel, KNOWN_GROUP_IDS_KV_KEY, now);
+    if (Array.isArray(savedGroups)) {
+      for (const raw of savedGroups) {
+        if (typeof raw === 'string' && raw.trim()) {
+          const groupId = raw.trim();
+          this.knownGroupIds.add(groupId);
+          this.dmStaffByConversation.delete(groupId);
+        }
+      }
+    }
+    if (this.lastDmConversationId && this.knownGroupIds.has(this.lastDmConversationId)) {
+      this.lastDmConversationId = null;
+    }
+    const savedDmStaff = active.getPluginKv<unknown>(this.channel, DM_STAFF_BY_CONVERSATION_KV_KEY, now);
+    if (isRecord(savedDmStaff)) {
+      for (const [convId, staffId] of Object.entries(savedDmStaff)) {
+        const cleanConv = convId.trim();
+        const cleanStaff = typeof staffId === 'string' ? staffId.trim() : '';
+        if (cleanConv && cleanStaff && !this.knownGroupIds.has(cleanConv)) {
+          setBoundedMap(this.dmStaffByConversation, cleanConv, cleanStaff, MAX_KNOWN_CONVERSATIONS);
+        }
+      }
+    }
+    if (!this.usesPairing && !this.lastDmConversationId) {
+      const savedDm = active.getPluginKv<unknown>(this.channel, LAST_DM_CONVERSATION_KV_KEY, now);
+      if (typeof savedDm === 'string' && savedDm.trim() && !this.knownGroupIds.has(savedDm.trim())) {
+        this.lastDmConversationId = savedDm.trim();
+      }
+    }
+  }
+
+  private recordGroupConversationId(conversationId: string): void {
+    const trimmed = conversationId.trim();
+    if (!trimmed) return;
+    const hadDmStaff = this.dmStaffByConversation.delete(trimmed);
+    const clearedLastDm = this.lastDmConversationId === trimmed;
+    if (clearedLastDm) {
+      this.lastDmConversationId = null;
+    }
+    const alreadyKnown = this.knownGroupIds.has(trimmed);
+    if (!alreadyKnown) {
+      if (this.knownGroupIds.size >= MAX_KNOWN_CONVERSATIONS) {
+        const oldest = this.knownGroupIds.values().next().value;
+        if (oldest !== undefined) this.knownGroupIds.delete(oldest);
+      }
+      this.knownGroupIds.add(trimmed);
+    }
+    const store = this.activeStore();
+    if (store && typeof store.setPluginKv === 'function') {
+      const now = this.config.now();
+      if (!alreadyKnown) {
+        store.setPluginKv(this.channel, KNOWN_GROUP_IDS_KV_KEY, [...this.knownGroupIds], undefined, now);
+      }
+      if (hadDmStaff) {
+        store.setPluginKv(
+          this.channel,
+          DM_STAFF_BY_CONVERSATION_KV_KEY,
+          Object.fromEntries(this.dmStaffByConversation.entries()),
+          undefined,
+          now,
+        );
+      }
+      if (clearedLastDm && !this.usesPairing) {
+        store.setPluginKv(this.channel, LAST_DM_CONVERSATION_KV_KEY, null, undefined, now);
+      }
+    }
+  }
+
+  private recordDmConversation(conversationId: string, staffId?: string): void {
+    const trimmed = conversationId.trim();
+    if (!trimmed || this.knownGroupIds.has(trimmed)) return;
+    this.lastDmConversationId = trimmed;
+    const cleanStaff = staffId?.trim() || '';
+    if (cleanStaff) {
+      setBoundedMap(this.dmStaffByConversation, trimmed, cleanStaff, MAX_KNOWN_CONVERSATIONS);
+    }
+    const store = this.activeStore();
+    if (store && typeof store.setPluginKv === 'function') {
+      const now = this.config.now();
+      if (!this.usesPairing) {
+        store.setPluginKv(this.channel, LAST_DM_CONVERSATION_KV_KEY, trimmed, undefined, now);
+      }
+      if (cleanStaff) {
+        store.setPluginKv(
+          this.channel,
+          DM_STAFF_BY_CONVERSATION_KV_KEY,
+          Object.fromEntries(this.dmStaffByConversation.entries()),
+          undefined,
+          now,
+        );
+      }
     }
   }
 
@@ -264,22 +602,114 @@ export class DingTalkAdapter implements ChannelAdapter {
     this.deliveredKeys.add(key);
   }
 
-  private isDuplicate(key: string): boolean {
-    if (!key) return false;
+  private reserveDedupKeys(keys: readonly string[]): boolean {
+    const clean = [...new Set(keys.filter(Boolean))];
+    if (clean.length === 0) return true;
     if (this.dedupStore) {
       const nowMs = this.config.now();
-      const reserved = this.dedupStore.reserveDedup([key], nowMs, DEDUP_TTL_MS);
-      if (!reserved) return true;
-      this.dedupStore.commitDedup([key], nowMs, DEDUP_TTL_MS);
-      return false;
+      return this.dedupStore.reserveDedup(clean, nowMs, DEDUP_TTL_MS);
     }
-    if (this.seenDedupKeys.has(key)) return true;
-    if (this.seenDedupKeys.size >= MAX_INMEM_DEDUP) {
-      const oldest = this.seenDedupKeys.values().next().value;
-      if (oldest !== undefined) this.seenDedupKeys.delete(oldest);
+    for (const k of clean) {
+      if (this.seenDedupKeys.has(k)) return false;
     }
-    this.seenDedupKeys.add(key);
-    return false;
+    for (const k of clean) {
+      if (this.seenDedupKeys.size >= MAX_INMEM_DEDUP) {
+        const oldest = this.seenDedupKeys.values().next().value;
+        if (oldest !== undefined) this.seenDedupKeys.delete(oldest);
+      }
+      this.seenDedupKeys.add(k);
+    }
+    return true;
+  }
+
+  private commitDedupKeys(keys: readonly string[], meta?: { inboxSeq?: number; syncSeq?: number }): void {
+    const clean = [...new Set(keys.filter(Boolean))];
+    if (clean.length === 0) return;
+    if (this.dedupStore) {
+      this.dedupStore.commitDedup(clean, this.config.now(), DEDUP_TTL_MS, undefined, meta);
+    }
+  }
+
+  private releaseDedupKeys(keys: readonly string[]): void {
+    const clean = [...new Set(keys.filter(Boolean))];
+    if (clean.length === 0) return;
+    if (this.dedupStore) {
+      this.dedupStore.releaseDedup(clean);
+      return;
+    }
+    for (const k of clean) {
+      this.seenDedupKeys.delete(k);
+    }
+  }
+
+  private resolveAttachmentsDir(): string {
+    if (this.config.attachmentsDir) return path.resolve(this.config.attachmentsDir);
+    if (this.config.dataDir) return path.join(path.resolve(this.config.dataDir), 'attachments');
+    return path.join(resolveDefaultLocalDataDir(), 'attachments');
+  }
+
+  private resolveAllowedUploadRoots(): readonly string[] | undefined {
+    const roots = [
+      ...this.config.uploadRoots,
+      ...(this.config.getWorkFileRoots?.() ?? []),
+      ...(this.config.attachmentsDir ? [this.config.attachmentsDir] : []),
+      ...(this.config.dataDir ? [path.join(this.config.dataDir, 'attachments')] : []),
+    ]
+      .map((r) => trimString(r))
+      .filter((r) => r.length > 0);
+    return roots.length > 0 ? [...new Set(roots)] : undefined;
+  }
+
+  private async downloadInboundMedia(
+    msgId: string,
+    refs: readonly DingTalkInboundMediaRef[],
+  ): Promise<ImAttachment[]> {
+    if (refs.length === 0) return [];
+    const attachments: ImAttachment[] = [];
+    let realDir: string | null = null;
+    for (let i = 0; i < refs.length; i += 1) {
+      const ref = refs[i]!;
+      try {
+        const downloaded = await this.apiClient.downloadMessageFile(ref.downloadCode, {
+          maxBytes: this.config.maxInboundMediaBytes,
+        });
+        if (!realDir) {
+          realDir = ensureSafeAttachmentsDir(this.resolveAttachmentsDir());
+        }
+        const mimeType = sniffMimeFromBytes(downloaded.bytes, downloaded.contentType, ref.kind, ref.fileName);
+        const ext = extensionForMime(mimeType);
+        const sha256 = createHash('sha256').update(downloaded.bytes).digest('hex');
+        const safeMsg = sanitizeFileToken(msgId);
+        const baseFromName = ref.fileName ? sanitizeFileToken(path.win32.basename(ref.fileName)) : '';
+        const displayName = baseFromName
+          ? path.extname(baseFromName)
+            ? baseFromName
+            : `${baseFromName}${ext}`
+          : `${ref.kind}_${i + 1}_${sha256.slice(0, 8)}${ext}`;
+        const diskName = `${safeMsg}_${i + 1}_${displayName}`;
+        const finalPath = path.join(realDir, diskName);
+        const tmpPath = path.join(realDir, `.tmp_${safeMsg}_${i + 1}_${sha256.slice(0, 10)}`);
+        await fsp.writeFile(tmpPath, downloaded.bytes, { mode: 0o600 });
+        await fsp.rename(tmpPath, finalPath);
+        attachments.push({
+          kind: ref.kind,
+          type: ref.kind,
+          name: displayName,
+          mime: mimeType,
+          mimeType,
+          localPath: finalPath,
+          sizeBytes: downloaded.bytes.byteLength,
+          sha256,
+        });
+      } catch (err: unknown) {
+        this.config.log?.('warn', 'dingtalk.inbound.media_download_failed', {
+          msgId,
+          kind: ref.kind,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    return attachments;
   }
 
   async start(ctx: ImAdapterContext): Promise<void> {
@@ -426,7 +856,6 @@ export class DingTalkAdapter implements ChannelAdapter {
     if (topic && topic !== DINGTALK_TOPIC_ROBOT) return;
 
     const protocolId = trimString(frame.headers?.messageId);
-    if (protocolId && this.isDuplicate(`proto:${protocolId}`)) return;
 
     if (typeof frame.data !== 'string' || !frame.data.trim()) return;
     let payload: DingTalkBotMessagePayload;
@@ -438,100 +867,142 @@ export class DingTalkAdapter implements ChannelAdapter {
       return;
     }
 
-    const msgId = trimString(payload.msgId) || protocolId;
+    const businessMsgId = trimString(payload.msgId);
+    const msgId = businessMsgId || protocolId;
     if (!msgId) return;
-    if (payload.msgId && this.isDuplicate(`msg:${msgId}`)) return;
 
-    const conversationId = trimString(payload.conversationId);
-    if (!conversationId) return;
+    const dedupKeys: string[] = [];
+    if (protocolId) dedupKeys.push(`proto:${protocolId}`);
+    if (businessMsgId) dedupKeys.push(`msg:${businessMsgId}`);
+    if (!this.reserveDedupKeys(dedupKeys)) return;
 
-    const isGroup = trimString(payload.conversationType) === '2';
-    const senderStaffId = trimString(payload.senderStaffId);
-    const senderId = senderStaffId || trimString(payload.senderId);
-    if (!senderId) return;
-
-    const senderName = trimString(payload.senderNick) || senderId;
-    const text = extractDingTalkMessageText(payload);
-    if (!text) return;
-
-    this.lastEventAt = this.config.now();
-
-    const sessionWebhook = trimString(payload.sessionWebhook);
-    const webhookExpiry =
-      typeof payload.sessionWebhookExpiredTime === 'number' && Number.isFinite(payload.sessionWebhookExpiredTime)
-        ? payload.sessionWebhookExpiredTime
-        : this.config.now() + 15 * 60_000;
-    if (sessionWebhook) {
-      setBoundedMap(
-        this.webhooksByConversation,
-        conversationId,
-        { url: sessionWebhook, expiresAt: webhookExpiry },
-        MAX_KNOWN_CONVERSATIONS,
-      );
-    }
-
-    if (isGroup) {
-      this.knownGroupIds.add(conversationId);
-      // Group messages must mention the bot and come from the bound Owner.
-      if (payload.isInAtList === false) return;
-      if (!this.config.ownerStaffId || !timingSafeEqualStr(senderId, this.config.ownerStaffId)) {
+    let committed = false;
+    try {
+      const conversationId = trimString(payload.conversationId);
+      if (!conversationId) {
+        this.commitDedupKeys(dedupKeys);
+        committed = true;
         return;
       }
-    } else {
-      // Direct message: run single-Owner pairing gate when pairing is enabled.
-      if (this.pairingHandler) {
-        const pairingReply = this.pairingHandler(senderId, conversationId, text);
-        if (pairingReply !== null) {
-          if (pairingReply.length > 0) {
-            await this.replyPairingMessage(conversationId, senderStaffId || senderId, sessionWebhook, pairingReply);
-          }
+
+      const isGroup = trimString(payload.conversationType) === '2';
+      const senderStaffId = trimString(payload.senderStaffId);
+      const senderId = senderStaffId || trimString(payload.senderId);
+      if (!senderId) {
+        this.commitDedupKeys(dedupKeys);
+        committed = true;
+        return;
+      }
+
+      const senderName = trimString(payload.senderNick) || senderId;
+      const rawText = extractDingTalkMessageText(payload);
+      const mediaRefs = extractDingTalkInboundMediaRefs(payload);
+      if (!rawText && mediaRefs.length === 0) {
+        this.commitDedupKeys(dedupKeys);
+        committed = true;
+        return;
+      }
+
+      this.lastEventAt = this.config.now();
+
+      const sessionWebhook = trimString(payload.sessionWebhook);
+      const webhookExpiry =
+        typeof payload.sessionWebhookExpiredTime === 'number' && Number.isFinite(payload.sessionWebhookExpiredTime)
+          ? payload.sessionWebhookExpiredTime
+          : this.config.now() + 15 * 60_000;
+      if (sessionWebhook) {
+        setBoundedMap(
+          this.webhooksByConversation,
+          conversationId,
+          { url: sessionWebhook, expiresAt: webhookExpiry },
+          MAX_KNOWN_CONVERSATIONS,
+        );
+      }
+
+      if (isGroup) {
+        this.recordGroupConversationId(conversationId);
+        // Group messages must mention the bot and come from the bound Owner.
+        if (payload.isInAtList === false) {
+          this.commitDedupKeys(dedupKeys);
+          committed = true;
           return;
         }
+        if (!this.config.ownerStaffId || !timingSafeEqualStr(senderId, this.config.ownerStaffId)) {
+          this.commitDedupKeys(dedupKeys);
+          committed = true;
+          return;
+        }
+      } else {
+        // Direct message: run single-Owner pairing gate when pairing is enabled.
+        if (this.pairingHandler) {
+          const pairingReply = this.pairingHandler(senderId, conversationId, rawText);
+          if (pairingReply !== null) {
+            if (pairingReply.length > 0) {
+              await this.replyPairingMessage(conversationId, senderStaffId || senderId, sessionWebhook, pairingReply);
+            }
+            this.commitDedupKeys(dedupKeys);
+            committed = true;
+            return;
+          }
+        }
+        if (this.config.ownerStaffId && !timingSafeEqualStr(senderId, this.config.ownerStaffId)) {
+          this.commitDedupKeys(dedupKeys);
+          committed = true;
+          return;
+        }
+        this.recordDmConversation(conversationId, senderStaffId);
       }
-      if (this.config.ownerStaffId && !timingSafeEqualStr(senderId, this.config.ownerStaffId)) {
+
+      const activeCtx = this.ctx;
+      if (!activeCtx) {
+        this.releaseDedupKeys(dedupKeys);
         return;
       }
-      this.lastDmConversationId = conversationId;
-      if (senderStaffId) {
-        setBoundedMap(this.dmStaffByConversation, conversationId, senderStaffId, MAX_KNOWN_CONVERSATIONS);
+
+      const attachments = await this.downloadInboundMedia(msgId, mediaRefs);
+      const text = appendInboundAttachmentsToText(rawText, attachments);
+
+      const explicitIssueMatch = EXPLICIT_ISSUE_REF_RE.exec(text);
+      const explicitIssueId = explicitIssueMatch ? explicitIssueMatch[1]!.toUpperCase() : null;
+
+      const inbound: ImInboundMessage = {
+        channel: this.channel,
+        externalMessageId: msgId,
+        conversationId,
+        senderId,
+        senderName,
+        text,
+        ...(attachments.length > 0 ? { attachments } : {}),
+        receivedAt: this.config.now(),
+        ...(typeof payload.createAt === 'number' && Number.isFinite(payload.createAt) && payload.createAt > 0
+          ? { sourceCreatedAt: Math.floor(payload.createAt) }
+          : {}),
+        ...(explicitIssueId
+          ? {
+              routeHint: {
+                targetActorId: 'root',
+                issueId: explicitIssueId,
+                readUrgency: 'now',
+              },
+            }
+          : {}),
+        ...(this.connectorScope ? { connectorInstanceId: this.connectorScope.instanceId } : {}),
+        channelMeta: {
+          conversationType: isGroup ? 'group' : 'dm',
+          ...(senderStaffId ? { senderStaffId } : {}),
+          ...(payload.robotCode ? { robotCode: payload.robotCode } : {}),
+        },
+      };
+
+      const res = await activeCtx.onInbound(inbound);
+      this.commitDedupKeys(dedupKeys, { inboxSeq: res?.inboxSeq, syncSeq: res?.syncSeq });
+      committed = true;
+    } catch (err: unknown) {
+      if (!committed) {
+        this.releaseDedupKeys(dedupKeys);
       }
+      throw err;
     }
-
-    const activeCtx = this.ctx;
-    if (!activeCtx) return;
-
-    const explicitIssueMatch = EXPLICIT_ISSUE_REF_RE.exec(text);
-    const explicitIssueId = explicitIssueMatch ? explicitIssueMatch[1]!.toUpperCase() : null;
-
-    const inbound: ImInboundMessage = {
-      channel: this.channel,
-      externalMessageId: msgId,
-      conversationId,
-      senderId,
-      senderName,
-      text,
-      receivedAt: this.config.now(),
-      ...(typeof payload.createAt === 'number' && Number.isFinite(payload.createAt) && payload.createAt > 0
-        ? { sourceCreatedAt: Math.floor(payload.createAt) }
-        : {}),
-      ...(explicitIssueId
-        ? {
-            routeHint: {
-              targetActorId: 'root',
-              issueId: explicitIssueId,
-              readUrgency: 'now',
-            },
-          }
-        : {}),
-      ...(this.connectorScope ? { connectorInstanceId: this.connectorScope.instanceId } : {}),
-      channelMeta: {
-        conversationType: isGroup ? 'group' : 'dm',
-        ...(senderStaffId ? { senderStaffId } : {}),
-        ...(payload.robotCode ? { robotCode: payload.robotCode } : {}),
-      },
-    };
-
-    await activeCtx.onInbound(inbound);
   }
 
   private async replyPairingMessage(
@@ -606,6 +1077,99 @@ export class DingTalkAdapter implements ChannelAdapter {
     return null;
   }
 
+  private async deliverAttachment(params: {
+    readonly conversationId: string;
+    readonly attachment: ImAttachment;
+    readonly isGroup: boolean;
+    readonly mappedStaff: string;
+    readonly cachedWebhook?: { readonly url: string; readonly expiresAt: number };
+  }): Promise<DingTalkSendResponse | null> {
+    const { conversationId, attachment, isGroup, mappedStaff, cachedWebhook } = params;
+    const isLink = attachment.kind === 'link' || attachment.type === 'link';
+    if (isLink && attachment.url) {
+      const label = (attachment.name || attachment.url).replace(/([[\]])/g, '\\$1');
+      return this.deliverChunk({
+        conversationId,
+        chunk: `[${label}](${attachment.url})`,
+        isGroup,
+        mappedStaff,
+        cachedWebhook,
+        preferSessionWebhook: false,
+      });
+    }
+
+    const isImg = isImageAttachment(attachment);
+    const isAudio = attachment.kind === 'audio' || attachment.type === 'audio';
+    let mediaId = trimString(attachment.fileKey);
+    let fileName = trimString(attachment.name) || (attachment.localPath ? path.basename(attachment.localPath) : 'attachment');
+
+    if (!mediaId) {
+      const localPath = trimString(attachment.localPath);
+      if (!localPath) {
+        throw new DingTalkApiError('DingTalk outbound attachment requires localPath or fileKey', {
+          code: 'DINGTALK_MEDIA_INVALID',
+          retryable: false,
+        });
+      }
+      const allowRoots = this.resolveAllowedUploadRoots();
+      let buf: Buffer;
+      let resolvedPath: string;
+      try {
+        const read = readFileSafelyForUpload(localPath, {
+          maxBytes: this.config.maxOutboundMediaBytes,
+          ...(allowRoots ? { allowRoots } : {}),
+        });
+        buf = read.buffer;
+        resolvedPath = read.realPath;
+      } catch (err: unknown) {
+        if (err instanceof UploadSecurityError) {
+          throw new DingTalkApiError(err.message, {
+            code: `DINGTALK_MEDIA_${err.code}`,
+            retryable: false,
+          });
+        }
+        throw new DingTalkApiError(err instanceof Error ? err.message : String(err), {
+          code: 'DINGTALK_MEDIA_READ_FAILED',
+          retryable: false,
+        });
+      }
+      if (buf.byteLength <= 0) {
+        throw new DingTalkApiError(`DingTalk outbound attachment is empty: ${fileName}`, {
+          code: 'DINGTALK_MEDIA_EMPTY',
+          retryable: false,
+        });
+      }
+      if (!trimString(attachment.name)) {
+        fileName = path.basename(resolvedPath);
+      }
+      const mimeType = sniffMimeFromBytes(buf, attachment.mimeType ?? attachment.mime ?? null, isImg ? 'image' : isAudio ? 'audio' : 'file', fileName);
+      mediaId = await this.apiClient.uploadMedia({
+        type: isImg ? 'image' : isAudio ? 'voice' : 'file',
+        data: buf,
+        fileName,
+        mimeType,
+      });
+    }
+
+    const msgKey = isImg ? 'sampleImageMsg' : 'sampleFile';
+    const rawExt = path.extname(fileName).replace(/^\./, '').toLowerCase() || 'file';
+    const msgParam = isImg
+      ? JSON.stringify({ photoURL: mediaId })
+      : JSON.stringify({ mediaId, fileName, fileType: rawExt });
+
+    if (isGroup) {
+      return this.apiClient.sendGroupRobotMessage(conversationId, msgKey, msgParam);
+    }
+    if (mappedStaff) {
+      return this.apiClient.sendDirectRobotMessage(mappedStaff, msgKey, msgParam);
+    }
+    if (cachedWebhook) {
+      const fallbackText = isImg ? `[图片: ${fileName}]` : `[文件: ${fileName}]`;
+      return this.apiClient.sendSessionWebhook(cachedWebhook.url, fallbackText);
+    }
+    return null;
+  }
+
   async send(message: ImOutboundMessage): Promise<ImDeliveryReceipt> {
     const requestedInstance = message.connectorInstanceId?.trim();
     if (this.connectorScope && requestedInstance && requestedInstance !== this.connectorScope.instanceId) {
@@ -635,8 +1199,10 @@ export class DingTalkAdapter implements ChannelAdapter {
       };
     }
 
-    const chunks = splitDingTalkMarkdown(message.text);
-    if (chunks.length === 0) {
+    const formattedText = formatDingTalkDeliverableRefs(message.text, this.config.consoleBaseUrl);
+    const chunks = splitDingTalkMarkdown(formattedText);
+    const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+    if (chunks.length === 0 && attachments.length === 0) {
       return {
         ok: true,
         channel: this.channel,
@@ -660,7 +1226,7 @@ export class DingTalkAdapter implements ChannelAdapter {
       for (let i = 0; i < chunks.length; i += 1) {
         const chunk = chunks[i]!;
         const chunkKey = baseIdempotencyKey
-          ? chunks.length === 1
+          ? chunks.length === 1 && attachments.length === 0
             ? baseIdempotencyKey
             : `${baseIdempotencyKey}:p${i + 1}/${chunks.length}`
           : '';
@@ -690,6 +1256,41 @@ export class DingTalkAdapter implements ChannelAdapter {
         if (res.processQueryKey) lastQueryKey = res.processQueryKey;
         if (chunkKey) {
           this.recordDeliveredKey(chunkKey, this.config.now());
+        }
+      }
+
+      for (let i = 0; i < attachments.length; i += 1) {
+        const att = attachments[i]!;
+        const attDigest = createHash('sha256')
+          .update(JSON.stringify([att.kind, att.name, att.localPath ?? '', att.fileKey ?? '', att.url ?? '']))
+          .digest('hex')
+          .slice(0, 16);
+        const attKey = baseIdempotencyKey ? `${baseIdempotencyKey}:att:${i}:${attDigest}` : '';
+        if (attKey && this.hasDeliveredKey(attKey)) {
+          continue;
+        }
+        const res = await this.deliverAttachment({
+          conversationId,
+          attachment: att,
+          isGroup,
+          mappedStaff,
+          cachedWebhook: freshWebhook,
+        });
+        if (res === null) {
+          return {
+            ok: false,
+            channel: this.channel,
+            deliveredAt: this.config.now(),
+            error: {
+              code: 'NO_TARGET_STAFF_ID',
+              message: 'No DingTalk staffId or active sessionWebhook available for attachment delivery',
+              retryable: true,
+            },
+          };
+        }
+        if (res.processQueryKey) lastQueryKey = res.processQueryKey;
+        if (attKey) {
+          this.recordDeliveredKey(attKey, this.config.now());
         }
       }
 

@@ -68,4 +68,70 @@ describe('Feishu device pairing provider', () => {
     assert.equal(result.status, 'expired');
     assert.equal(requests, 0);
   });
+
+  it('aborts hung upstream registration requests when timeoutMs elapses', async () => {
+    let signalAborted = false;
+    const provider = new FeishuPairingProvider({
+      scope,
+      timeoutMs: 40,
+      fetchImpl: (_input, init) =>
+        new Promise((_resolve, reject) => {
+          const onAbort = () => {
+            signalAborted = true;
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+          };
+          if (init?.signal?.aborted) onAbort();
+          else init?.signal?.addEventListener('abort', onAbort, { once: true });
+        }),
+    });
+
+    await assert.rejects(() => provider.beginPairing(), /timed out/i);
+    assert.equal(signalAborted, true);
+  });
+
+  it('caches authorized credentials across retries until commitCredentials consumes the session', async () => {
+    let pollCalls = 0;
+    const appSecret = ['app', 'secret', 'retry'].join('-');
+    const provider = new FeishuPairingProvider({
+      scope,
+      fetchImpl: async (_input, init) => {
+        const action = new URLSearchParams(String(init?.body ?? '')).get('action') ?? '';
+        if (action === 'begin') {
+          return new Response(
+            JSON.stringify({
+              device_code: ['dev', 'retry'].join('-'),
+              user_code: 'RETRY-1',
+              verification_uri_complete: 'https://open.feishu.cn/page/cli?user_code=RETRY-1',
+              expire_in: 120,
+              interval: 1,
+            }),
+            { status: 200 },
+          );
+        }
+        pollCalls += 1;
+        return new Response(
+          JSON.stringify({
+            client_id: 'cli_retry_1',
+            client_secret: appSecret,
+          }),
+          { status: 200 },
+        );
+      },
+    });
+
+    const session = await provider.beginPairing();
+    const first = await provider.pollPairing(session.sessionId);
+    assert.equal(first.status, 'authorized');
+    assert.equal(pollCalls, 1);
+
+    // Retry poll before commitCredentials must reuse cached credentials without re-polling upstream.
+    const second = await provider.pollPairing(session.sessionId);
+    assert.equal(second.status, 'authorized');
+    assert.equal(second.config?.appId, 'cli_retry_1');
+    assert.equal(pollCalls, 1);
+
+    await provider.commitCredentials(session.sessionId, first.config!);
+    const afterCommit = await provider.pollPairing(session.sessionId);
+    assert.equal(afterCommit.status, 'expired');
+  });
 });

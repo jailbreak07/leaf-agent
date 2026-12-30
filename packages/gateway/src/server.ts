@@ -304,13 +304,18 @@ export class GatewayServer {
       store: this.store,
       bridge: this.bridge,
       adapters: this.adapters,
-      channel: defaultChannel,
+      ...(opts.outbound?.channel !== undefined ? { channel: opts.outbound.channel } : {}),
       stateStore: this.imStateStore,
       transformOutbound: this.config.consoleBaseUrl
-        ? (text) =>
-            linkifyOutboundIssueRefs(text, this.config.consoleBaseUrl, {
-              preserveLocalDeliverablesForAdapter: this.config.workFileRoots.length > 0,
-            })
+        ? (text, ctx) => {
+            const targetAdapter = this.adapters.get(ctx.channel) ?? this.outbound?.getAdapter(ctx.channel);
+            const preserveLocalDeliverablesForAdapter =
+              this.config.workFileRoots.length > 0 &&
+              Boolean(targetAdapter?.supportsLocalDeliverableUpload);
+            return linkifyOutboundIssueRefs(text, this.config.consoleBaseUrl, {
+              preserveLocalDeliverablesForAdapter,
+            });
+          }
         : undefined,
       defaultChatId: opts.outbound?.defaultChatId !== undefined ? opts.outbound.defaultChatId : defaultAdapter?.getDefaultConversationId?.() ?? undefined,
       workFileRoots: resolveOutboundWorkFileRoots,

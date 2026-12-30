@@ -324,6 +324,13 @@ export class GatewayRoStore {
   listPendingUserInbox(nowMs = Date.now(), limit = 64, afterSeq = 0): PendingUserInboxRow[] { return this.agentsStore.listPendingUserInbox(nowMs, limit, afterSeq); }
   getUserInboxMetrics(nowMs = Date.now()): UserInboxMetrics { return this.agentsStore.getUserInboxMetrics(nowMs); }
   getLatestInboundConversation(channel: string): string | null { return this.agentsStore.getLatestInboundConversation(channel); }
+  getLatestInboundRoute(opts?: {
+    refId?: string | null;
+    maxSeq?: number | null;
+    allowedChannels?: readonly string[] | ReadonlySet<string>;
+  }) {
+    return this.agentsStore.getLatestInboundRoute(opts);
+  }
   getHealth() { return this.agentsStore.getHealth(); }
   close(): void { this.ctx.close(); }
 }

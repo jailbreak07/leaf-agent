@@ -6,6 +6,8 @@ export const DEFAULT_DINGTALK_REGISTRATION_SOURCE = 'DING_DWS_CLAW';
 export const DINGTALK_TOPIC_ROBOT = '/v1.0/im/bot/messages/get';
 export const DINGTALK_DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 export const DINGTALK_MAX_MARKDOWN_CHARS = 15_000;
+export const DINGTALK_MAX_INBOUND_MEDIA_BYTES = 20 * 1024 * 1024;
+export const DINGTALK_MAX_OUTBOUND_MEDIA_BYTES = 20 * 1024 * 1024;
 
 export type DingTalkInboundMode = 'stream';
 
@@ -25,9 +27,16 @@ export interface DingTalkAdapterConfig {
   readonly robotCode?: string;
   readonly inboundMode?: DingTalkInboundMode;
   readonly apiBase?: string;
+  readonly oapiBase?: string;
   readonly ownerStaffId?: string;
   readonly defaultConversationId?: string;
   readonly dataDir?: string;
+  readonly attachmentsDir?: string | null;
+  readonly uploadRoots?: readonly string[];
+  readonly getWorkFileRoots?: () => readonly string[];
+  readonly consoleBaseUrl?: string | null;
+  readonly maxInboundMediaBytes?: number;
+  readonly maxOutboundMediaBytes?: number;
   readonly stateDbPath?: string;
   readonly stateStore?: ImStateStore;
   readonly dedup?: PluginDedupStore;
@@ -45,9 +54,16 @@ export interface ResolvedDingTalkConfig {
   readonly robotCode: string;
   readonly inboundMode: DingTalkInboundMode;
   readonly apiBase: string;
+  readonly oapiBase: string;
   ownerStaffId?: string;
   readonly defaultConversationId?: string;
   readonly dataDir?: string;
+  readonly attachmentsDir?: string;
+  readonly uploadRoots: readonly string[];
+  readonly getWorkFileRoots?: () => readonly string[];
+  readonly consoleBaseUrl?: string;
+  readonly maxInboundMediaBytes: number;
+  readonly maxOutboundMediaBytes: number;
   readonly stateDbPath?: string;
   readonly stateStore?: ImStateStore;
   readonly dedup?: PluginDedupStore;

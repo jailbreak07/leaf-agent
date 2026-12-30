@@ -163,29 +163,39 @@ export async function runDingTalkStreamLoop(
           }
 
           if (frame.type === 'CALLBACK') {
-            // Immediately acknowledge so DingTalk does not trigger 60s retries during long AI runs.
-            if (messageId) {
-              sendJsonSafe(socket, {
-                code: 200,
-                headers: {
-                  contentType: 'application/json',
-                  messageId,
-                },
-                message: 'OK',
-                data: JSON.stringify({ response: { success: true } }),
-              });
-            }
             const nextFrame: DingTalkStreamFrame = { ...frame, headers };
             const queued = callbackTail
-              .then(() => {
+              .then(async () => {
                 if (signal.aborted) return;
-                return onCallback(nextFrame);
+                await onCallback(nextFrame);
+                if (messageId && !signal.aborted) {
+                  sendJsonSafe(socket, {
+                    code: 200,
+                    headers: {
+                      contentType: 'application/json',
+                      messageId,
+                    },
+                    message: 'OK',
+                    data: JSON.stringify({ response: { success: true } }),
+                  });
+                }
               })
               .catch((err: unknown) => {
                 config.log?.('warn', 'dingtalk.stream.callback_failed', {
                   topic,
                   error: err instanceof Error ? err.message : String(err),
                 });
+                if (messageId && !signal.aborted) {
+                  sendJsonSafe(socket, {
+                    code: 500,
+                    headers: {
+                      contentType: 'application/json',
+                      messageId,
+                    },
+                    message: 'ERROR',
+                    data: JSON.stringify({ response: { success: false } }),
+                  });
+                }
               });
             callbackTail = queued;
           }

@@ -546,6 +546,25 @@ describe('Feishu long connection', () => {
     assert.doesNotMatch(JSON.stringify([f.logs, adapter.health()]), /private-ticket|private-fixture/);
   });
 
+  it('surfaces Feishu WS credential/auth errors (e.g. code 10003 / HTTP 401) in health().detail instead of generic disconnect text', async () => {
+    const f = fixture();
+    const adapter = f.create({
+      ownerOpenId: 'ou_owner_1',
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ code: 10003, msg: 'invalid app_secret: private-fixture' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+    await adapter.start(f.ctx);
+    await waitFor(() => adapter.health().detail?.includes('10003') === true);
+    const health = adapter.health();
+    assert.equal(health.status, 'degraded');
+    assert.match(health.detail ?? '', /鉴权失败.*code=10003/);
+    assert.notEqual(health.detail, '飞书长连接已断开，正在重试');
+    assert.doesNotMatch(JSON.stringify([f.logs, health]), /private-fixture/);
+  });
+
   it('runs bounded history backfill on WS reconnect, deduplicates already-ingested WS messages, and ignores backfill API errors without degrading WS', async () => {
     const f = fixture();
     const initialSec = 1_770_000_000;

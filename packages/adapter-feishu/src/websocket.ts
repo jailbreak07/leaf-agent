@@ -24,7 +24,50 @@ interface ClientConfig {
 
 interface EndpointResponse {
   code?: number;
+  msg?: string;
   data?: { URL?: string; ClientConfig?: ClientConfig };
+}
+
+const FEISHU_WS_AUTH_ERROR_CODES = new Set([
+  10001,
+  10002,
+  10003,
+  10012,
+  10013,
+  10014,
+  10029,
+  99991663,
+  99991668,
+  99991672,
+]);
+
+class FeishuWsEndpointError extends Error {
+  readonly isAuthError: boolean;
+  readonly detail: string;
+  readonly httpStatus?: number;
+  readonly code?: number;
+
+  constructor(
+    message: string,
+    opts: { readonly isAuthError: boolean; readonly detail: string; readonly httpStatus?: number; readonly code?: number },
+  ) {
+    super(message);
+    this.name = 'FeishuWsEndpointError';
+    this.isAuthError = opts.isAuthError;
+    this.detail = opts.detail;
+    this.httpStatus = opts.httpStatus;
+    this.code = opts.code;
+  }
+}
+
+function isFeishuWsAuthFailure(status: number, code: number | undefined, msg: string | undefined): boolean {
+  if (code !== undefined && FEISHU_WS_AUTH_ERROR_CODES.has(code)) return true;
+  if (status === 401 || status === 403) return true;
+  if (status === 400) {
+    if (code !== undefined && code !== 0) return true;
+    if (typeof msg === 'string' && /secret|app_?id|credential|auth|token|invalid\s+app/i.test(msg)) return true;
+  }
+  return false;
 }
 
 type Handler = (
@@ -52,9 +95,20 @@ async function endpoint(config: ResolvedFeishuConfig, signal: AbortSignal) {
     const { value } = await readJsonWithAbort(res, scope.signal, scope.createError);
     const response = value as EndpointResponse | null;
     if (!res.ok || response?.code !== 0 || !response.data?.URL) {
+      const errCode = typeof response?.code === 'number' ? response.code : undefined;
+      const errMsg = typeof response?.msg === 'string' ? response.msg : undefined;
       logFeishuSecurityWarn(config, 'feishu.ws.endpoint_failed', {
-        status: res.status, code: typeof response?.code === 'number' ? response.code : undefined,
+        status: res.status, code: errCode,
       });
+      if (isFeishuWsAuthFailure(res.status, errCode, errMsg)) {
+        const reasonTag = errCode !== undefined ? `code=${errCode}` : `HTTP ${res.status}`;
+        throw new FeishuWsEndpointError(`Feishu WS auth failed (${reasonTag})`, {
+          isAuthError: true,
+          detail: `飞书长连接鉴权失败（${reasonTag}），请检查 App ID 与 App Secret 是否有效`,
+          httpStatus: res.status,
+          code: errCode,
+        });
+      }
       throw new Error('Endpoint failed');
     }
     const address = new URL(response.data.URL);
@@ -341,18 +395,26 @@ export async function runFeishuWebSocket(
   }
 
   while (!signal.aborted) {
+    let authErrorDetail: string | null = null;
     try {
       const { address, service, settings } = await endpoint(config, signal);
       if (signal.aborted) break;
       configure(settings);
       await listen(address, service);
-    } catch {
-      // Bootstrap and handshake failures use the same bounded backoff as disconnects.
+    } catch (err: unknown) {
+      if (err instanceof FeishuWsEndpointError && err.isAuthError) {
+        authErrorDetail = err.detail;
+        logFeishuSecurityWarn(config, 'feishu.ws.auth_failed', {
+          status: err.httpStatus,
+          code: err.code,
+        });
+      }
+      // Bootstrap and handshake failures use bounded backoff; auth errors keep their explicit detail.
     }
     if (signal.aborted) break;
     if (retryLimit >= 0 && failures >= retryLimit) {
       const cooldownMs = Math.max(50, config.inboundMaxBackoffMs);
-      onStatus('飞书长连接重试次数已用完，等待自愈重连');
+      onStatus(authErrorDetail ?? '飞书长连接重试次数已用完，等待自愈重连');
       logFeishuSecurityWarn(config, 'feishu.ws.reconnect_exhausted_cooldown', {
         retryLimit,
         delayMs: cooldownMs,
@@ -366,7 +428,7 @@ export async function runFeishuWebSocket(
       Math.max(1_000, config.inboundMaxBackoffMs),
     );
     failures++;
-    onStatus('飞书长连接已断开，正在重试');
+    onStatus(authErrorDetail ?? '飞书长连接已断开，正在重试');
     logFeishuSecurityWarn(config, 'feishu.ws.reconnecting', { delayMs: delay });
     await sleep(delay, undefined, { signal, ref: false }).catch(() => {});
   }
