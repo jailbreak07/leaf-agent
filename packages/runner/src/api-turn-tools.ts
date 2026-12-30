@@ -285,7 +285,10 @@ export async function executeStepToolCalls(params: {
         params.stepTraces.push(outcome!.trace);
         params.spilledTraceIds.push(outcome!.trace.id);
       }
-      if (outcome!.outboundInbox.length > 0) params.stepOutboundInbox.push(...outcome!.outboundInbox);
+      if (outcome!.outboundInbox.length > 0) {
+        for (const outbound of outcome!.outboundInbox) params.trace?.observeOutbound(outbound);
+        params.stepOutboundInbox.push(...outcome!.outboundInbox);
+      }
       if (outcome!.waits && outcome!.waits.length > 0) params.stepWaits.push(...outcome!.waits);
       if (outcome!.endTurn) endedByPost = true;
       if (!isNotDispatchedExecdOutcome(outcome!.record)) {

@@ -609,22 +609,46 @@ class TraceDetailsReclaimedError extends Error {
 
 type TraceManifestAnchor = { messageId: string; turnId: string; createdAt: number; manifest: TurnContextManifest };
 
-/** Best-effort bounded lookup for the session prefix used by CLI resume.
- * Historical rows often contain only the delta request, so this deliberately
- * walks a small indexed window and skips reclaimed/corrupt candidates. */
+/** Resolve the session's original CLI request before attaching inherited data
+ * to a resume request. Session metadata gives us a direct indexed lookup, so a
+ * long-running session does not lose its root after an arbitrary row window. */
 async function findCliSessionAnchor(
   db: DatabaseSync,
   tracesDir: string,
   header: TraceTurnHeader,
 ): Promise<TraceManifestAnchor | null> {
-  const rows = db.prepare(`SELECT id, turn_id AS turnId, created_at AS createdAt,
-      json_extract(meta,'$.contextManifestCasSha256') AS sha
-    FROM messages_meta
-    WHERE actor_id = ? AND role = 'assistant' AND created_at <= ?
-      AND id <> ? AND instr(meta, '"contextManifestCasSha256"') > 0
-    ORDER BY created_at DESC, rowid DESC LIMIT 24`).all(header.actorId, header.createdAt, header.messageId) as Array<{
-      id: string; turnId: string | null; createdAt: number; sha: string | null;
-    }>;
+  const sessionRow = db.prepare(`SELECT
+      json_extract(meta,'$.agySessionId') AS agySessionId,
+      json_extract(meta,'$.externalSessionId') AS externalSessionId,
+      json_extract(meta,'$.conversationId') AS conversationId
+    FROM messages_meta WHERE id = ?`).get(header.messageId) as {
+      agySessionId?: unknown; externalSessionId?: unknown; conversationId?: unknown;
+    } | undefined;
+  const sessionIds = [...new Set([
+    sessionRow?.agySessionId, sessionRow?.externalSessionId, sessionRow?.conversationId,
+  ].filter((value): value is string => typeof value === 'string' && value.trim().length > 0))];
+  const rows = sessionIds.length > 0
+    ? db.prepare(`SELECT id, turn_id AS turnId, created_at AS createdAt,
+        json_extract(meta,'$.contextManifestCasSha256') AS sha
+      FROM messages_meta
+      WHERE actor_id = ? AND role = 'assistant' AND created_at <= ? AND id <> ?
+        AND instr(meta, '"contextManifestCasSha256"') > 0
+        AND (
+          json_extract(meta,'$.agySessionId') IN (${sessionIds.map(() => '?').join(',')}) OR
+          json_extract(meta,'$.externalSessionId') IN (${sessionIds.map(() => '?').join(',')}) OR
+          json_extract(meta,'$.conversationId') IN (${sessionIds.map(() => '?').join(',')})
+        )
+      ORDER BY created_at ASC, rowid ASC`).all(
+        header.actorId, header.createdAt, header.messageId, ...sessionIds, ...sessionIds, ...sessionIds,
+      ) as Array<{ id: string; turnId: string | null; createdAt: number; sha: string | null; }>
+    : db.prepare(`SELECT id, turn_id AS turnId, created_at AS createdAt,
+        json_extract(meta,'$.contextManifestCasSha256') AS sha
+      FROM messages_meta
+      WHERE actor_id = ? AND role = 'assistant' AND created_at <= ?
+        AND id <> ? AND instr(meta, '"contextManifestCasSha256"') > 0
+      ORDER BY created_at DESC, rowid DESC LIMIT 24`).all(header.actorId, header.createdAt, header.messageId) as Array<{
+        id: string; turnId: string | null; createdAt: number; sha: string | null;
+      }>;
   for (const row of rows) {
     if (!isValidTraceSha256(String(row.sha ?? ''))) continue;
     try {

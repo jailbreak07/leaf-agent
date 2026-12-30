@@ -1,7 +1,7 @@
 // One observer per Leaf turn. Nothing here supplies inputs to the model.
 import { createHash } from 'node:crypto';
 import type { RuntimeEventBody } from '../../harness/src/index.ts';
-import { writeTraceBlobAtomicAsync, type BoundaryMessageInput } from '../../kernel/src/index.ts';
+import { writeTraceBlobAtomicAsync, type BoundaryMessageInput, type InboxPostInput } from '../../kernel/src/index.ts';
 import { neutralizeChannelEnvelopeTags, redactSecretValue } from '../../platform/src/index.ts';
 import {
   contextSections, escapeXmlAttr, TRACE_TEXT_REF, type ActorRecord, type ContextBlob, type ContextSizes,
@@ -161,6 +161,17 @@ export class TurnTrace {
   observeIssue(item: InboxRecord) {
     const { issue, issueId, issueIds } = item.payload;
     for (const id of [issue, issueId, ...(Array.isArray(issueIds) ? issueIds : []), item.refId]) {
+      if (typeof id === 'string' && /^I\d+$/.test(id)) this.issueIds.add(id);
+    }
+  }
+
+  /** Include issues bound by messages emitted during the turn, not only issues
+   * present on the incoming inbox batch. */
+  observeOutbound(item: Pick<InboxPostInput, 'refId' | 'payload'>) {
+    const payload = item.payload && typeof item.payload === 'object'
+      ? item.payload as { issue?: unknown; issueId?: unknown; issueIds?: unknown }
+      : {};
+    for (const id of [payload.issue, payload.issueId, ...(Array.isArray(payload.issueIds) ? payload.issueIds : []), item.refId]) {
       if (typeof id === 'string' && /^I\d+$/.test(id)) this.issueIds.add(id);
     }
   }
