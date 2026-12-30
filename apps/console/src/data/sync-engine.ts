@@ -32,7 +32,7 @@ type OptimisticChange =
 	| { kind: "remove"; clientMutationId: string };
 type SyncBusMsg =
 	| { type: "optimistic"; from: string; to?: string; epoch: string; change: OptimisticChange }
-	| { type: "hello" | "bye" | "ping" | "reset" | "live_sync" | "settings_updated"; from: string; epoch?: string }
+	| { type: "hello" | "bye" | "ping" | "reset" | "live_sync" | "settings_updated" | "auth_restored"; from: string; epoch?: string }
 	| { type: "ui_prefs"; from: string; epoch: string; snapshot: UiSnapshot } | { type: "autopilot_updated"; from: string; epoch: string; status: AutopilotSnapshot }
 	| { type: "db_epoch"; from: string; epoch: string; dbEpoch?: string } | { type: "logout"; from: string; reason?: string; epoch?: string; clearUserData?: boolean }
 	| { type: "leader"; from: string; claim: string; status: ConnectionStatus; epoch: string; seq: number; open: boolean; to?: string; force?: boolean }
@@ -43,13 +43,13 @@ type SyncBusMsg =
 
 const DEFAULT_BASE_BACKOFF_MS = 500, DEFAULT_MAX_BACKOFF_MS = 30_000, DEFAULT_HEARTBEAT_TIMEOUT_MS = 35_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000, DEFAULT_BOOTSTRAP_TIMEOUT_MS = 8_000, DEFAULT_LEADER_HEARTBEAT_MS = 2_000, DEFAULT_LEADER_TIMEOUT_MS = 15_000;
-const DEFAULT_CHANNEL_NAME = "leaf-console-sync-v1", MAX_CATCHUP_PAGES = 20;
+const DEFAULT_CHANNEL_NAME = "leaf-console-sync-v1", MAX_CATCHUP_PAGES = 20, AUTH_WAKE_PROBE_MIN_INTERVAL_MS = 2_000;
 export const SESSION_EXPIRED_REASON = "会话已失效，请重新登录";
 const EXPLICIT_SIGN_OUT_REASON = "已退出登录，请重新输入口令";
 const GENERIC_SIGNIN_REASON_RE = /^(?:sign in required|请先登录(?:后继续)?)$/i;
 const isGenericSignInReason = (reason?: string): boolean => !reason?.trim() || GENERIC_SIGNIN_REASON_RE.test(reason.trim());
 const hasSavedWorkspaceContext = (): boolean => hasPersistedWorkspaceDrafts() || hasPersistedReadingMemory();
-let tabInstanceSeq = 0;
+let tabInstanceSeq = 0, authSignalSeq = 0;
 
 function normalizeApiBaseScope(raw: string): string {
 	const trimmed = raw.trim().replace(/\/+$/, "");
@@ -79,6 +79,7 @@ function syncProgress(actions: readonly SyncAction[], applied: number): [boolean
 export class SyncEngine {
 	readonly #store: SyncStore; readonly #live: LiveLaneStore; readonly #cache: ColdCache;
 	readonly #fetchJson: Required<SyncEngineDeps>["fetchJson"];
+	readonly #probeSession: (signal?: AbortSignal) => Promise<{ signedIn?: boolean }>;
 	readonly #createEventSource: Required<SyncEngineDeps>["createEventSource"];
 	readonly #createChannel: Required<SyncEngineDeps>["createChannel"];
 	readonly #explicitChannelName?: string; #activeChannelName = DEFAULT_CHANNEL_NAME;
@@ -95,6 +96,8 @@ export class SyncEngine {
 	#leaderHeartbeatTimer: ReturnType<typeof setInterval> | null = null; #leaderWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
 	#abortController: AbortController | null = null;
 	#resyncPromise: Promise<void> | null = null; #catchUpPromise: Promise<CatchUpResult> | null = null;
+	#authProbeController: AbortController | null = null; #authProbeTimer: ReturnType<typeof setTimeout> | null = null;
+	#authProbePromise: Promise<void> | null = null; #lastAuthProbeAt = 0;
 	#authHandler: ((reason?: string) => void) | null = null; #detachLifecycle: (() => void) | null = null;
 	#channel: BroadcastChannelLike | null = null; #channelListener: ((ev: { data: unknown }) => void) | null = null;
 	#queuedLive: LiveEvent[] = [];
@@ -110,6 +113,9 @@ export class SyncEngine {
 	constructor(deps: SyncEngineDeps = {}) {
 		this.#store = deps.store ?? syncStore; this.#live = deps.live ?? liveLane; this.#cache = deps.cache ?? coldCache;
 		this.#fetchJson = deps.fetchJson ?? ((path, signal) => apiFetch(path, { signal }));
+		this.#probeSession = deps.fetchJson
+			? (signal) => deps.fetchJson!<{ signedIn?: boolean }>("/api/session", signal)
+			: (signal) => apiFetch<{ signedIn?: boolean }>("/api/session", { reauth: false, signal });
 		this.#createEventSource = deps.createEventSource ?? defaultEventSourceFactory;
 		this.#createChannel = deps.createChannel ?? (name => typeof window === "undefined" || typeof BroadcastChannel !== "function" ? null : new BroadcastChannel(name));
 		this.#explicitChannelName = deps.channelName;
@@ -126,14 +132,16 @@ export class SyncEngine {
 		this.#running = true;
 		setAuthRequiredHandler((this.#authHandler = (reason?: string) => this.onAuthChange(false, reason, { clearUserData: false })));
 		this.#attachLifecycle();
-		if (this.#authed) { this.#openChannel(); void this.resync(); } else this.#store.setConnectionStatus("auth_required");
+		if (this.#authed) { this.#openChannel(); void this.resync(); } else { this.#ensureChannel(); this.#store.setConnectionStatus("auth_required"); }
 	}
 
 	stop(): void {
+		const wasAuthed = this.#authed;
 		this.#running = false; this.#authed = true; this.#hasOpenedStream = false; this.#streamTag = ""; this.#pendingFullReset = false; this.#pendingRetryAfterMs = 0;
+		this.#cancelAuthProbe(); this.#lastAuthProbeAt = 0;
 		clearAuthRequiredHandler(this.#authHandler); this.#authHandler = null;
 		this.#detachLifecycle?.(); this.#detachLifecycle = null;
-		this.#closeChannel(true); this.#teardownTransport(); this.#store.setConnectionStatus("idle");
+		this.#closeChannel(wasAuthed); this.#teardownTransport(); this.#store.setConnectionStatus("idle");
 	}
 
 	onAuthChange(authed: boolean, reason?: string, opts?: { clearUserData?: boolean }): void {
@@ -142,9 +150,20 @@ export class SyncEngine {
 			this.#signOutLocal(reason, true, clearUserData);
 			return;
 		}
+		this.#signInLocal(true);
+	}
+
+	#signInLocal(broadcast: boolean): void {
 		const wasAuthed = this.#authed;
 		this.#authed = true; setRumAuthState(true);
+		this.#cancelAuthProbe(); this.#lastAuthProbeAt = 0;
 		this.#store.setAuthState({ authenticated: true, checked: true });
+		if (broadcast && !wasAuthed && this.#running) {
+			this.#ensureChannel();
+			const payload = { from: this.#tabId };
+			this.#postBus({ type: "auth_restored", ...payload });
+			try { if (typeof window !== "undefined") window.localStorage?.setItem(`${this.#getChannelName()}:login`, JSON.stringify({ ...payload, ts: Date.now(), seq: ++authSignalSeq })); } catch { /* ignore */ }
+		}
 		if (wasAuthed && (this.#resyncPromise !== null || this.#store.appliedSeq > 0 || this.#stream !== null || this.#role === "follower")) return;
 		if (this.#running) { this.#openChannel(); void this.resync(); }
 	}
@@ -152,6 +171,7 @@ export class SyncEngine {
 	#signOutLocal(reason: string | undefined, broadcast: boolean, clearUserData: boolean): void {
 		const wasAuthed = this.#authed;
 		this.#authed = false; setRumAuthState(false);
+		this.#cancelAuthProbe(); this.#lastAuthProbeAt = 0;
 		if (!clearUserData) flushReadingMemory();
 		const prevAuth = this.#store.getAuthState(), incoming = reason?.trim();
 		const expired = prevAuth.authenticated || (!prevAuth.checked && hasSavedWorkspaceContext());
@@ -163,9 +183,9 @@ export class SyncEngine {
 		if (broadcast && (wasAuthed || clearUserData)) {
 			const payload = { from: this.#tabId, clearUserData, ...(this.#store.epoch ? { epoch: this.#store.epoch } : {}), ...(nextReason !== undefined ? { reason: nextReason } : {}) };
 			this.#postBus({ type: "logout", ...payload });
-			try { if (typeof window !== "undefined") window.localStorage?.setItem(`${this.#getChannelName()}:logout`, JSON.stringify({ ...payload, ts: Date.now() })); } catch { /* ignore */ }
+			try { if (typeof window !== "undefined") window.localStorage?.setItem(`${this.#getChannelName()}:logout`, JSON.stringify({ ...payload, ts: Date.now(), seq: ++authSignalSeq })); } catch { /* ignore */ }
 		}
-		this.#closeChannel(false); this.#teardownTransport(); this.#streamTag = "";
+		this.#suspendChannel(); if (this.#running) this.#ensureChannel(); this.#teardownTransport(); this.#streamTag = "";
 		this.#store.setAuthState({ authenticated: false, checked: true, ...(nextReason !== undefined ? { reason: nextReason } : {}) });
 		this.#store.setConnectionStatus("auth_required");
 		if (wasAuthed || prevAuth.authenticated || clearUserData) this.#clearLocalState(clearUserData);
@@ -413,24 +433,35 @@ export class SyncEngine {
 		const unsubscribeWake = subscribeDesktopWake(reconnect);
 		if (unsubscribeWake) cleanups.push(unsubscribeWake);
 		on(doc, "visibilitychange", () => { if (doc?.visibilityState === "visible") this.#handleWake("visible"); });
+		on(win, "focus", () => { if (!this.#authed) this.#handleWake("focus"); });
 		on(win, "pageshow", (ev) => this.#handleWake((ev as PageTransitionEvent).persisted ? "force" : "pageshow"));
-		const onUnload = () => { this.#emit("bye"); };
+		const onUnload = () => { if (this.#authed) this.#emit("bye"); };
 		on(win, "pagehide", onUnload); on(win, "beforeunload", onUnload);
 		on(win, "storage", (ev) => {
 			const se = ev as StorageEvent;
-			if (se.key !== `${this.#getChannelName()}:logout` || !se.newValue || !this.#running || !this.#authed) return;
-			try {
-				const data = JSON.parse(se.newValue) as { from?: string; reason?: string; epoch?: string; clearUserData?: boolean };
-				if (data?.from && data.from !== this.#tabId && !this.#isForeignEpoch(data.epoch)) {
-					this.#signOutLocal(data.reason, false, data.clearUserData ?? data.reason?.trim() === EXPLICIT_SIGN_OUT_REASON);
-				}
-			} catch { /* ignore */ }
+			if (!se.newValue || !this.#running) return;
+			const chName = this.#getChannelName();
+			if (se.key === `${chName}:logout` && this.#authed) {
+				try {
+					const data = JSON.parse(se.newValue) as { from?: string; reason?: string; epoch?: string; clearUserData?: boolean };
+					if (data?.from && data.from !== this.#tabId && !this.#isForeignEpoch(data.epoch)) {
+						this.#signOutLocal(data.reason, false, data.clearUserData ?? data.reason?.trim() === EXPLICIT_SIGN_OUT_REASON);
+					}
+				} catch { /* ignore */ }
+			} else if (se.key === `${chName}:login` && !this.#authed) {
+				try {
+					const data = JSON.parse(se.newValue) as { from?: string };
+					if (data?.from && data.from !== this.#tabId) this.#signInLocal(false);
+				} catch { /* ignore */ }
+			}
 		});
 		this.#detachLifecycle = () => { for (const fn of cleanups) fn(); };
 	}
 
-	#handleWake(reason: "force" | "visible" | "pageshow"): void {
-		if (!this.#running || !this.#authed || (typeof navigator !== "undefined" && navigator.onLine === false && !isLoopbackApiTarget())) return;
+	#handleWake(reason: "force" | "visible" | "pageshow" | "focus"): void {
+		if (!this.#running || (typeof navigator !== "undefined" && navigator.onLine === false && !isLoopbackApiTarget())) return;
+		if (!this.#authed) { this.#probeSessionOnWake(); return; }
+		if (reason === "focus") return;
 		const silentMs = Date.now() - this.#lastFrameAt;
 		const stale = this.#isFrameStale() || (this.#lastFrameAt > 0 && silentMs >= 5_000);
 		const leaderHeartbeatStale = this.#lastFrameAt > 0 && silentMs > 2_500;
@@ -490,31 +521,74 @@ export class SyncEngine {
 	#getChannelName(): string { return this.#channel ? this.#activeChannelName : resolveSyncChannelName(this.#explicitChannelName); }
 	#isForeignEpoch(epoch?: string): boolean { return Boolean(epoch && this.#store.epoch && epoch !== this.#store.epoch); }
 
-	#openChannel(): void {
-		if (this.#channel) return;
-		this.#activeChannelName = resolveSyncChannelName(this.#explicitChannelName);
-		let ch: BroadcastChannelLike | null = null;
-		try { ch = this.#createChannel(this.#activeChannelName); } catch { ch = null; }
-		if (!ch) { this.#role = "standalone"; return; }
-		this.#channel = ch; this.#channelListener = (ev) => this.#handleBusMessage(ev.data);
-		ch.addEventListener("message", this.#channelListener);
-		this.#offOptimistic = this.#store.subscribeMessages(() => this.#broadcastOptimisticChanges());
-		this.#broadcastOptimisticChanges();
-		this.#emit("hello");
+	#cancelAuthProbe(): void {
+		if (this.#authProbeTimer !== null) { clearTimeout(this.#authProbeTimer); this.#authProbeTimer = null; }
+		this.#authProbeController?.abort(); this.#authProbeController = null; this.#authProbePromise = null;
 	}
 
-	#clearLeaderState(): void { this.#role = "standalone"; this.#leaderId = null; this.#leaderClaim = ""; this.#leaderOpen = false; this.#leaderEpoch = ""; this.#leaderSeq = 0; }
-	#closeChannel(sendBye: boolean): void {
-		this.#flushLive(true);
-		this.#offOptimistic?.(); this.#offOptimistic = null; this.#localOptimistic.clear(); this.#clearPeerOptimistic();
-		if (sendBye) this.#emit("bye");
-		this.#clearLeaderHeartbeat(); this.#clearLeaderWatchdog();
+	#probeSessionOnWake(): void {
+		if (!this.#running || this.#authed || this.#authProbePromise) return;
+		const now = Date.now();
+		if (this.#lastAuthProbeAt > 0 && now - this.#lastAuthProbeAt < AUTH_WAKE_PROBE_MIN_INTERVAL_MS) return;
+		this.#lastAuthProbeAt = now;
+		const controller = new AbortController();
+		this.#authProbeController = controller;
+		const timeoutMs = posMs(this.#requestTimeoutMs) ? Math.min(DEFAULT_BOOTSTRAP_TIMEOUT_MS, this.#requestTimeoutMs) : DEFAULT_BOOTSTRAP_TIMEOUT_MS;
+		this.#authProbeTimer = setTimeout(() => { this.#authProbeTimer = null; controller.abort(new Error("timeout")); }, timeoutMs);
+		let settled = false, run: Promise<void> | null = null;
+		run = this.#probeSession(controller.signal).then((session) => {
+			if (controller.signal.aborted || !this.#running || this.#authed) return;
+			if (session && session.signedIn === true) this.#signInLocal(true);
+		}).catch(() => { /* still unauthenticated or offline */ }).finally(() => {
+			settled = true;
+			if (this.#authProbeController === controller) {
+				if (this.#authProbeTimer !== null) { clearTimeout(this.#authProbeTimer); this.#authProbeTimer = null; }
+				this.#authProbeController = null;
+			}
+			if (this.#authProbePromise === run) this.#authProbePromise = null;
+		});
+		if (!settled) this.#authProbePromise = run;
+	}
+
+	#ensureChannel(): void {
+		const targetName = resolveSyncChannelName(this.#explicitChannelName);
+		if (this.#channel && this.#activeChannelName === targetName) return;
 		if (this.#channel) {
 			if (this.#channelListener) this.#channel.removeEventListener?.("message", this.#channelListener);
 			try { this.#channel.close(); } catch { /* ignore */ }
 			this.#channel = null; this.#channelListener = null;
 		}
+		this.#activeChannelName = targetName;
+		let ch: BroadcastChannelLike | null = null;
+		try { ch = this.#createChannel(this.#activeChannelName); } catch { ch = null; }
+		if (!ch) return;
+		this.#channel = ch; this.#channelListener = (ev) => this.#handleBusMessage(ev.data);
+		ch.addEventListener("message", this.#channelListener);
+	}
+
+	#openChannel(): void {
+		this.#ensureChannel();
+		if (!this.#channel) { this.#role = "standalone"; return; }
+		if (!this.#offOptimistic) this.#offOptimistic = this.#store.subscribeMessages(() => this.#broadcastOptimisticChanges());
+		this.#broadcastOptimisticChanges();
+		this.#emit("hello");
+	}
+
+	#clearLeaderState(): void { this.#role = "standalone"; this.#leaderId = null; this.#leaderClaim = ""; this.#leaderOpen = false; this.#leaderEpoch = ""; this.#leaderSeq = 0; }
+	#suspendChannel(): void {
+		this.#flushLive(true);
+		this.#offOptimistic?.(); this.#offOptimistic = null; this.#localOptimistic.clear(); this.#clearPeerOptimistic();
+		this.#clearLeaderHeartbeat(); this.#clearLeaderWatchdog();
 		this.#clearLeaderState(); this.#resetFollowerGap();
+	}
+	#closeChannel(sendBye: boolean): void {
+		this.#suspendChannel();
+		if (sendBye) this.#emit("bye");
+		if (this.#channel) {
+			if (this.#channelListener) this.#channel.removeEventListener?.("message", this.#channelListener);
+			try { this.#channel.close(); } catch { /* ignore */ }
+			this.#channel = null; this.#channelListener = null;
+		}
 	}
 	#postBus(msg: SyncBusMsg): void { if (this.#channel) try { this.#channel.postMessage(msg); } catch { /* ignore */ } }
 	#emit(type: SyncBusMsg["type"], extra?: Record<string, unknown>): void {
@@ -622,9 +696,14 @@ export class SyncEngine {
 	}
 
 	#handleBusMessage(raw: unknown): void {
-		if (!this.#running || !this.#authed || !raw || typeof raw !== "object") return;
+		if (!this.#running || !raw || typeof raw !== "object") return;
 		const msg = raw as SyncBusMsg;
 		if (msg.from === this.#tabId) return;
+		if (!this.#authed) {
+			if (msg.type === "auth_restored") this.#signInLocal(false);
+			return;
+		}
+		if (msg.type === "auth_restored") return;
 		if (msg.type === "optimistic") {
 			if ((!msg.to || msg.to === this.#tabId) && this.#store.epoch && msg.epoch === this.#store.epoch && msg.change) this.#applyPeerOptimistic(msg.change, msg.from);
 			return;

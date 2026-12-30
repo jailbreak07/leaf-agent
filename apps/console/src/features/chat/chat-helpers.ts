@@ -5,7 +5,7 @@ type CropOriginRecord = CropOriginModule.CropOriginRecord;
 import { removeBlock } from "@/core/state/draft-injection.ts";
 import { hasUpload, inUploadOrder, localUploads, releaseUpload, remoteUploads, reserveUpload, subscribeUploads } from "@/core/state/draft-uploads.ts";
 import { useLatest } from "@/ui/use-latest.ts";
-import { appendDraftAttachments, cancellingDraftCmids, draftResetEpoch, dropPendingDraftCmid, onWorkspaceDraftsReset, readDraftAttachments, reconcilePendingDraftEcho, removeDraftAttachment, restoreDraftAttachments, RETRY_PREFIX, sanitizeAttachments, type DraftAttachment } from "@/core/state/draft-attachments.ts";
+import { appendDraftAttachments, cancellingDraftCmids, draftResetEpoch, dropPendingDraftCmid, onWorkspaceDraftsReset, onWorkspaceDraftsSuspend, readDraftAttachments, reconcilePendingDraftEcho, removeDraftAttachment, restoreDraftAttachments, RETRY_PREFIX, sanitizeAttachments, type DraftAttachment } from "@/core/state/draft-attachments.ts";
 import { formatQuotedMessage, type DraftQuote } from "@/core/state/draft-quote.ts";
 import { ApiError, type WireMessage } from "@/core/protocol/types.ts";
 import { type DraftChoice, type DraftState, clearDraftIfUnchanged, cutDraftBlock, getDraftVersion, getStorage, readDraftState, readStorage, sanitizeQuote, shiftChoices, writeDraftState, writeStorage } from "@/core/state/drafts.ts";
@@ -55,12 +55,22 @@ class RetryQueue<T extends RetryExtra> {
 	private entries: FailedSend<T>[] = []; private uploads: FailedUpload[] = []; private listeners = new Set<() => void>();
 	private inflight = new Map<string, InflightSend<T>>(); private inflightUploads = new Map<string, FailedUpload>();
 	private unloadDirty = new Set<string>(); private uploadUnloadDirty = new Set<string>();
-	private prefix: string; private uploadPrefix: string; private offReset?: () => void; seenEpoch = draftResetEpoch;
+	private prefix: string; private uploadPrefix: string; private offReset?: () => void; private offSuspend?: () => void; seenEpoch = draftResetEpoch;
 	constructor(scope: string, private sanitizeExtra: (raw: unknown) => T | null) { this.prefix = `${RETRY_PREFIX}${scope}:`; this.uploadPrefix = `${RETRY_PREFIX}upload:${scope}:`; this.entries = this.readAll(); this.uploads = this.readAllUploads(); }
 	private emit() { for (const fn of this.listeners) fn(); }
 	private hasAnyInflight() { return this.inflight.size > 0 || this.inflightUploads.size > 0; }
 	private bindUnload(on: boolean) { if (typeof window !== "undefined") { const op = on ? "addEventListener" : "removeEventListener"; window[op]("pagehide", this.onUnload); window[op]("beforeunload", this.onUnload); } }
-	private clearInflight() { if (this.hasAnyInflight()) { this.inflight.clear(); this.inflightUploads.clear(); this.bindUnload(false); } }
+	private bindSuspend(on: boolean) { if (on) { if (!this.offSuspend) this.offSuspend = onWorkspaceDraftsSuspend(() => this.suspendInflightUploads()); } else { this.offSuspend?.(); this.offSuspend = undefined; } }
+	private suspendInflightUploads() {
+		if (this.seenEpoch !== draftResetEpoch) { this.clearInflight(); return; }
+		if (this.inflightUploads.size === 0) return;
+		const interrupted = [...this.inflightUploads.values()];
+		this.inflightUploads.clear(); this.bindSuspend(false);
+		if (!this.hasAnyInflight()) this.bindUnload(false);
+		const message = composerRequestError(new ApiError("signin", { status: 401, code: "signin" }), "附件上传失败");
+		for (const u of interrupted) this.replaceUpload(undefined, { ...u, message });
+	}
+	private clearInflight() { this.bindSuspend(false); if (this.hasAnyInflight()) { this.inflight.clear(); this.inflightUploads.clear(); this.bindUnload(false); } }
 	private readKey(draftKey: string): FailedSend<T>[] {
 		const out: FailedSend<T>[] = [], seen = new Set<string>();
 		for (const item of readStoredArray(this.prefix + draftKey)) {
@@ -139,8 +149,8 @@ class RetryQueue<T extends RetryExtra> {
 	read = () => this.entries; readUploads = () => this.uploads;
 	trackInflight(entry: InflightSend<T>) { const wasEmpty = !this.hasAnyInflight(); this.inflight.set(entry.cmid, entry); if (wasEmpty) this.bindUnload(true); }
 	untrackInflight(cmid: string, draftKey: string, ctrl: AbortController) { if (this.inflight.get(cmid)?.ctrl !== ctrl) return; this.inflight.delete(cmid); if (!this.hasAnyInflight()) this.bindUnload(false); if (this.unloadDirty.delete(draftKey)) this.syncKey(draftKey); }
-	trackUpload(entry: FailedUpload) { const wasEmpty = !this.hasAnyInflight(); this.inflightUploads.set(entry.id, entry); if (wasEmpty) this.bindUnload(true); }
-	untrackUpload(id: string, draftKey: string, settled: boolean) { if (!this.inflightUploads.delete(id)) return; if (!this.hasAnyInflight()) this.bindUnload(false); if (settled && this.uploadUnloadDirty.delete(draftKey)) this.syncUploadKey(draftKey); }
+	trackUpload(entry: FailedUpload) { const wasEmpty = !this.hasAnyInflight(); this.inflightUploads.set(entry.id, entry); this.bindSuspend(true); if (wasEmpty) this.bindUnload(true); }
+	untrackUpload(id: string, draftKey: string, settled: boolean) { if (!this.inflightUploads.delete(id)) return; if (this.inflightUploads.size === 0) this.bindSuspend(false); if (!this.hasAnyInflight()) this.bindUnload(false); if (settled && this.uploadUnloadDirty.delete(draftKey)) this.syncUploadKey(draftKey); }
 	hasFailedUploads(draftKey: string) {
 		if (this.uploads.some(u => u.key === draftKey)) return true;
 		const stored = this.readUploadKey(draftKey);
@@ -562,7 +572,7 @@ export function useComposerSession<TExtra extends { cmid: string }>(
 			const thumbnail = isImage ? createLocalBlobUrl(file) : null;
 			const controller = reserveUpload(originKey, tempId, name, { kind, url: thumbnail ?? "", ...(file.type ? { mime: file.type } : {}), size: file.size });
 			if (thumbnail) activeImages.set(tempId, { file, controller });
-			queue.trackUpload({ id: tempId, key: originKey, name, kind, size: file.size, message: "上传因页面刷新中断" });
+			queue.trackUpload({ id: tempId, key: originKey, file, name, kind, size: file.size, message: "上传因页面刷新中断" });
 			return { file, tempId, controller, isImage, name, kind, thumbnail };
 		});
 		setErrorState((p) => (p?.key === originKey ? null : p));
@@ -581,6 +591,7 @@ export function useComposerSession<TExtra extends { cmid: string }>(
 						if (crops.cacheComposerImage(attachment.url, file, stale ? null : thumbnail, stale ? undefined : previewFile, original) && !stale) localBlobUrl = null;
 					}
 					appendDraftAttachments(originKey, [{ id: tempId, ...attachment }]);
+					queue.untrackUpload(tempId, originKey, true);
 				}, isImage ? "image" : originKey.includes(":thread:") && file.type === "application/pdf" ? "pdf" : "file");
 			} catch (err) {
 				if (controller.signal.aborted || !hasUpload(originKey, tempId)) return;
