@@ -287,6 +287,21 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
     // ignoring passive copies and keeping ordinary chat on its own channel.
     const threads = new Set(groupOwnerThreads(peekedInbox).keys());
     if (!threads.size && !peekedInbox.every(item => item.payload?.cc === true)) threads.add(null);
+    const outboundInbox = Array.from(threads, issueId => ({
+      targetActorId: replyTarget,
+      senderId: actor.id,
+      kind: issueId ? 'issue_say' : 'message',
+      ...(issueId ? { refId: issueId } : {}),
+      readUrgency: 'now',
+      payload: {
+        text: effectiveHintText,
+        reason,
+        tag: reason,
+        ...(cliOnly ? { terminalFailure: true } : {}),
+        ...(issueId ? { issueId } : {}),
+      },
+    } satisfies InboxPostInput));
+    for (const outbound of outboundInbox) trace.observeOutbound(outbound);
     const commitReply = await client.commitBoundary({
       ...await traceFailure(),
       actorId: config.actorId,
@@ -296,20 +311,7 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
       ...(holdForAutoResume
         ? (drainSeqs.length > 0 ? { drainInboxSeqs: drainSeqs } : {})
         : { actorStatus: 'idle', drainInboxSeqs: drainSeqs }),
-      outboundInbox: Array.from(threads, issueId => ({
-        targetActorId: replyTarget,
-        senderId: actor.id,
-        kind: issueId ? 'issue_say' : 'message',
-        ...(issueId ? { refId: issueId } : {}),
-        readUrgency: 'now',
-        payload: {
-          text: effectiveHintText,
-          reason,
-          tag: reason,
-          ...(cliOnly ? { terminalFailure: true } : {}),
-          ...(issueId ? { issueId } : {}),
-        },
-      })),
+      outboundInbox,
       turnAttemptSettlement: { status: 'failed', hadProgress: false, stepsCompleted: 0, failureReason: reason },
       ...(holdForAutoResume
         ? {
@@ -1782,6 +1784,7 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
           ? Math.floor(truncatedDisposition.retryAfterMs)
           : undefined;
       // 6d. Atomic boundary commit with conflict-class BoundaryStale handling
+      for (const outbound of stepOutboundInbox) trace.observeOutbound(outbound);
       const commitPayload: BoundaryRequest = {
         actorId: config.actorId,
         turnId,
