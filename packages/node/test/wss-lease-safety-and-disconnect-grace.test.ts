@@ -829,6 +829,31 @@ describe("WSS lease reset and reopened grace expiry", () => {
       }
     });
 
+    it('requires the same epoch to keep a reopened upload alive across socket replacement', async () => {
+      const nodeId = 'node-upload';
+      const upload = { turnId: 'turn-upload', leaseEpoch: 2, state: 'completing' as const };
+      const server = new ControlPlaneWssServer({
+        onHelloCommitted: async (_node, frame) => frame.activeLeases.map(continueTurn),
+      });
+      try {
+        await connectNode(server, nodeId);
+        assert.ok(dispatch(server, nodeId, upload.turnId, upload.leaseEpoch).ok);
+        assert.ok(server.cancelTurn(upload.turnId, 'test_cancel').cancelled);
+        await connectNode(server, nodeId, [upload]);
+        assert.equal(server.listReopenedActiveLeases(nodeId).length, 1);
+        const resumed = await connectNode(server, nodeId, [upload]);
+        assert.deepEqual(resumed.ack.reconciledLeases, [continueTurn(upload)]);
+        const stale = await connectNode(server, nodeId, [{ ...upload, leaseEpoch: 1 }]);
+        assert.deepEqual(stale.ack.reconciledLeases, [
+          { turnId: upload.turnId, leaseEpoch: 1, action: 'cancel_stale', reason: 'stale_epoch' },
+        ]);
+        assert.equal(server.listReopenedActiveLeases(nodeId).length, 0);
+        assert.equal(server.getTurnLease(upload.turnId)?.cancelReason, 'missing_after_reconnect');
+      } finally {
+        await server.close();
+      }
+    });
+
     it('expires a reopened completing lease through advanceTime and the real timer', async () => {
       let clock = 20_000;
       let disconnectWaiter: ReturnType<typeof createDeferred<unknown>> | null = null;

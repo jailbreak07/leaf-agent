@@ -253,9 +253,9 @@ function applyReconciledHandshakeLeases(
   commitNow: number,
 ): { mergedDirectives: LeaseReconcileDirective[]; missingTurnIds: string[] } {
   const completingTurns = new Set<string>();
-  const reportedTurns = new Set<string>();
+  const reportedReopenedTurns = new Set<string>();
   for (const tok of activeLeases) {
-    reportedTurns.add(tok.turnId);
+    if (reopenedLeases.get(tok.turnId)?.leaseEpoch === tok.leaseEpoch) reportedReopenedTurns.add(tok.turnId);
     if (tok.state === 'completing') completingTurns.add(tok.turnId);
   }
   const reconciled = leaseMachine.reconcileNodeHandshake(nodeId, activeLeases, commitNow);
@@ -264,7 +264,7 @@ function applyReconciledHandshakeLeases(
   }
   const missingSet = new Set<string>(reconciled.missingTurnIds);
   for (const [turnId, reopened] of reopenedLeases.entries()) {
-    if (reopened.nodeId === nodeId && isActiveLeaseState(reopened.state) && !reportedTurns.has(turnId)) {
+    if (reopened.nodeId === nodeId && isActiveLeaseState(reopened.state) && !reportedReopenedTurns.has(turnId)) {
       const from = reopened.state;
       reopened.state = 'cancelled';
       reopened.updatedAt = commitNow;

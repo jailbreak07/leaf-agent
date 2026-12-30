@@ -218,7 +218,6 @@ export class LeaseStateMachine {
     const reported = new Set<string>();
 
     for (const tok of activeLeases) {
-      reported.add(tok.turnId);
       const rec = this.leases.get(tok.turnId);
       const staleReason = !rec ? 'unknown_turn'
         : rec.nodeId !== nodeId ? 'node_mismatch'
@@ -230,6 +229,9 @@ export class LeaseStateMachine {
         staleTurnIds.push(tok.turnId);
         continue;
       }
+      // A rejected token does not prove that the replacement socket owns
+      // the current assignment, even if the turn ID was reused.
+      reported.add(tok.turnId);
       const prev = rec!.state;
       this.clearTimer(rec!.turnId);
       rec!.state = 'connected'; rec!.updatedAt = ts; rec!.disconnectedAt = null; rec!.graceExpiresAt = null;

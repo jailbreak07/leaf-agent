@@ -37,6 +37,7 @@ import {
   encodeFrame,
   generateNodeEd25519Keypair,
   signLeafSigRequest,
+  type ControlHelloAckFrame,
   type LeaseReconcileDirective,
   type NodeEd25519Keypair,
   type NodeTokenInput,
@@ -47,6 +48,7 @@ import {
   type TurnAssignFrame,
   type TurnCompleteFrame,
 } from '../src/index.ts';
+import { openNode24WebSocket } from '../src/rfc6455.ts';
 import { createDeferred, sleep, waitFor, withTimeout as withTimeoutPromise } from './helpers/async.ts';
 import { buildTarArchive, buildTarEntry, createPaxRecord, createWorkspaceTarball } from './helpers/tar.ts';
 import { makeTmpDir, rmTmpDir } from './helpers/tmp.ts';
@@ -1484,7 +1486,7 @@ describe('Multi-Node Bridge Offline Stress & Boundary Regression Suite', () => {
         kernelSocketPath: socketPath,
         onError: () => {},
         onNodeRegistered: (node) => dispatcher?.onNodeRegistered(node),
-        onNodeHeartbeat: (node) => dispatcher?.onNodeHeartbeat(node),
+        onNodeHeartbeat: (node, frame) => dispatcher?.onNodeHeartbeat(node, frame),
         onNodeDisconnected: (nodeId) => dispatcher?.onNodeDisconnected(nodeId),
         onTurnAck: (frame) => dispatcher?.onTurnAck(frame.turnId, frame.accepted, frame.reason),
         onTurnProgress: (frame, nodeId) => dispatcher?.onTurnProgress(frame, nodeId),
@@ -1524,6 +1526,7 @@ describe('Multi-Node Bridge Offline Stress & Boundary Regression Suite', () => {
         tmpDir,
         worktreesDir,
         socketPath,
+        kernel,
         kernelClient,
         nodeBridge,
         dispatcher,
@@ -1807,6 +1810,83 @@ describe('Multi-Node Bridge Offline Stress & Boundary Regression Suite', () => {
       } finally {
         for (const gate of inFlightGates.values()) gate.resolve();
         await Promise.all([gpuNode.close(), genericNode.close()].map((p) => p.catch(() => {})));
+        await harness.close();
+      }
+    });
+
+    it('reclaims missing remote turns at socket replacement and keeps only confirmed epochs', async () => {
+      const nodeId = 'node-replacement';
+      const authToken = 'replacement-token';
+      const actors = ['worker-left', 'worker-right'];
+      const work = actors.map((actorId) => ({
+        actorId, kind: 'worker', model: 'codex/gpt-5', inputManifestSha256: computeSha256(actorId),
+      }));
+      let runnable = work;
+      const harness = await startRoutingHarness({
+        prefix: 'leaf-replacement-',
+        nodeTokens: [{ nodeId, tokenSha256: hashTokenSha256(authToken) }],
+        listRunnable: () => runnable,
+      });
+      const { dispatcher, kernel, nodeBridge, wsUrl } = harness;
+      const runtimes = [{ agentType: 'codex', maxConcurrency: 2, availableConcurrency: 2, health: 'healthy' as const }];
+      const gate = createDeferred<void>();
+      const clientOptions = {
+        nodeId, authToken, url: wsUrl, transportMode: 'remote-cas' as const, runtimes,
+        onTurn: async () => { await gate.promise; return { outcome: 'cancelled' as const }; },
+      };
+      const original = new LeafNodeClient(clientOptions);
+      const fresh = new LeafNodeClient(clientOptions);
+      let replacement: TransportConnection | undefined;
+      try {
+        await harness.upsertActors(actors);
+        await original.connect(3_000);
+        original.disableReconnect();
+        dispatcher.start();
+        await waitFor(() => original.getActiveTurnCount() === 2);
+        runnable = [];
+        const [lost, live] = actors.map((id) => dispatcher.getActiveActorTurn(id)!.turnId);
+        const tokens = original.getActiveLeaseTokens();
+        const stale = { ...tokens.find((tok) => tok.turnId === lost)!, leaseEpoch: 99 };
+        const survivor = tokens.find((tok) => tok.turnId === live)!;
+        for (const actor of actors) assert.ok(kernel.scheduler.getActiveTurn(actor));
+
+        // Replace the open socket before its close reaches the gateway. One
+        // turn ID is still present, but the current assignment is absent.
+        replacement = await openNode24WebSocket(wsUrl, { authToken });
+        const hello = createDeferred<ControlHelloAckFrame>();
+        replacement.onMessage((wire) => {
+          const frame = decodeFrame(wire);
+          if (frame.type === 'control.hello_ack') hello.resolve(frame);
+        });
+        replacement.send(encodeFrame({
+          type: 'node.hello', protocolVersion: PROTOCOL_VERSION, nodeId, os: 'darwin', arch: 'arm64',
+          transportMode: 'remote-cas', runtimes, activeLeases: [stale, survivor], ts: Date.now(),
+        }));
+        const ack = await withTimeoutPromise(hello.promise, 3_000, 'replacement handshake');
+        assert.deepEqual(ack.reconciledLeases, [
+          { turnId: lost, leaseEpoch: stale.leaseEpoch, action: 'cancel_stale', reason: 'stale_epoch' },
+          { turnId: live, leaseEpoch: survivor.leaseEpoch, action: 'continue' },
+        ]);
+        assert.equal(nodeBridge.getTurnLease(lost!)?.cancelReason, 'missing_after_reconnect');
+        assert.equal(dispatcher.getMetrics().inFlightGuardedActors, 1);
+        await waitFor(() => !kernel.scheduler.getActiveTurn(actors[0]!));
+        assert.equal(kernel.scheduler.getActiveTurn(actors[1]!)?.turnId, live);
+
+        // A cold replacement has no active leases. Do not wait for its first
+        // heartbeat or for the previous connection's disconnect grace.
+        await fresh.connect(3_000);
+        assert.equal(nodeBridge.getTurnLease(live!)?.cancelReason, 'missing_after_reconnect');
+        assert.equal(dispatcher.getMetrics().inFlightGuardedActors, 0);
+        await waitFor(() => !kernel.scheduler.getActiveTurn(actors[1]!));
+        runnable = work;
+        dispatcher.wake();
+        await waitFor(() => fresh.getActiveTurnCount() === 2);
+        assert.ok(fresh.getActiveLeaseTokens().every((tok) => tok.turnId !== lost && tok.turnId !== live));
+      } finally {
+        runnable = [];
+        replacement?.close();
+        await Promise.all([original.close(), fresh.close()]);
+        gate.resolve();
         await harness.close();
       }
     });
