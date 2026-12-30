@@ -65,6 +65,7 @@ jobs:
               - 'packages/gateway/src/**'
               - 'scripts/build-console.mjs'
               - 'packages/platform/src/desktop-contracts/**'
+              - 'packages/platform/src/provider-descriptors.ts'
               - 'packages/platform/src/artifact-base-css.ts'
               - 'packages/platform/src/artifact-bridge.ts'
               - 'packages/platform/src/artifact-draft.ts'
