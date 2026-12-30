@@ -217,7 +217,16 @@ export async function runCliHistoryImport(
     return 0;
   }
   const preview = await scanCliHistoryImport({ env, projects: projects.length ? projects : undefined });
-  io.stdout(json ? `${JSON.stringify({ ...preview, selectedProjects: projects }, null, 2)}\n`
-    : preview.projects.map(p => `${p.projectName}\t${p.projectPath}\t${p.segmentCount} segments`).join('\n') + '\n');
+  if (json) {
+    io.stdout(`${JSON.stringify({ ...preview, selectedProjects: projects }, null, 2)}\n`);
+  } else if (preview.projects.length === 0) {
+    io.stdout(
+      projects.length > 0
+        ? 'No importable local Claude Code or Codex CLI history found for the specified project(s).\n'
+        : 'No importable local Claude Code or Codex CLI history found.\n',
+    );
+  } else {
+    io.stdout(`${preview.projects.map(p => `${p.projectName}\t${p.projectPath}\t${p.segmentCount} segments`).join('\n')}\n`);
+  }
   return 0;
 }

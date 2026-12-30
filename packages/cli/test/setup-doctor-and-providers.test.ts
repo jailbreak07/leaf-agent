@@ -4914,7 +4914,7 @@ describe('self-host defaults, wildcard /healthz probe, and leaf setup production
           assert.match(errBad.join(''), /requires a non-empty/);
         }
 
-        // Read-only preview without --apply still exits 0.
+        // Read-only preview without --apply still exits 0 and prints a clear empty-state message in text mode.
         const previewOut: string[] = [];
         const previewErr: string[] = [];
         const previewCode = await runCliHistoryImport(
@@ -4923,6 +4923,26 @@ describe('self-host defaults, wildcard /healthz probe, and leaf setup production
         );
         assert.equal(previewCode, 0, previewErr.join(''));
         assert.equal(Array.isArray(JSON.parse(previewOut.join('')).projects), true);
+
+        const emptyTextOut: string[] = [];
+        const emptyTextErr: string[] = [];
+        const emptyTextCode = await runCliHistoryImport(
+          [],
+          { stdout: (s) => emptyTextOut.push(s), stderr: (s) => emptyTextErr.push(s), env: { HOME: tmp }, fetchImpl },
+        );
+        assert.equal(emptyTextCode, 0, emptyTextErr.join(''));
+        assert.match(emptyTextOut.join(''), /No importable local Claude Code or Codex CLI history found\./);
+
+        const filteredEmptyOut: string[] = [];
+        const filteredEmptyCode = await runCliHistoryImport(
+          ['--project', path.join(tmp, 'nonexistent-project')],
+          { stdout: (s) => filteredEmptyOut.push(s), stderr: () => {}, env: { HOME: tmp }, fetchImpl },
+        );
+        assert.equal(filteredEmptyCode, 0);
+        assert.match(
+          filteredEmptyOut.join(''),
+          /No importable local Claude Code or Codex CLI history found for the specified project\(s\)\./,
+        );
 
         // --help / -h returns exit 0 with clear usage text.
         const helpOut: string[] = [];
@@ -4934,6 +4954,49 @@ describe('self-host defaults, wildcard /healthz probe, and leaf setup production
         assert.match(helpOut.join(''), /leaf setup import-history/);
         assert.match(helpOut.join(''), /--apply/);
         assert.match(helpOut.join(''), /--project <dir>/);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    it('refreshes embedded doctor snapshot after creating a brand-new data directory in `leaf setup`', async () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-setup-post-write-doctor-'));
+      try {
+        const freshDataDir = path.join(tmp, 'fresh-leaf-data');
+        const workspaceDir = path.join(tmp, 'demo-workspace');
+        fs.mkdirSync(workspaceDir, { recursive: true });
+        assert.equal(fs.existsSync(freshDataDir), false);
+
+        const setupRes = await runLeafSetup({
+          runtime: 'api',
+          provider: 'openai',
+          model: 'gpt-4.1-mini',
+          apiKeyFromStdin: ['test', 'openai', 'key', '12345678'].join('-'),
+          dataDir: freshDataDir,
+          homeDir: tmp,
+          workspace: workspaceDir,
+          skipLocalModels: true,
+          env: { HOME: tmp, PATH: process.env.PATH ?? '' },
+          nodeVersion: '24.15.0',
+          fetchFn: async () => {
+            throw new TypeError('offline');
+          },
+        });
+
+        assert.equal(setupRes.ok, true);
+        assert.equal(fs.existsSync(freshDataDir), true);
+        const dataDirCheck = setupRes.doctor.checks.find((c) => c.id === 'data_dir');
+        assert.equal(dataDirCheck?.status, 'ok');
+        assert.doesNotMatch(dataDirCheck?.detail ?? '', /not created yet/i);
+        assert.match(dataDirCheck?.detail ?? '', /writable/i);
+
+        const gwCheck = setupRes.doctor.checks.find((c) => c.id === 'gateway');
+        assert.doesNotMatch(gwCheck?.detail ?? '', /data directory not created yet/i);
+        assert.doesNotMatch(setupRes.doctor.gateway.detail, /data directory not created yet/i);
+        assert.equal(setupRes.doctor.runtimes.configured.onboardingCompleted, true);
+
+        const human = formatLeafSetupHuman(setupRes);
+        assert.doesNotMatch(human, /not created yet/i);
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }

@@ -744,11 +744,12 @@ describe('ctx delegate hard issue gate, --work-dir borrow guard, --base-ref, and
 
       const rootHelp = await runCtxMain(['--help'], { env: fx.env, cwd: fx.workDir });
       assert.equal(rootHelp.exitCode, 0);
-      assert.match(rootHelp.stdout, /delegate <cli\|auto>.*--issue Ixxxx/);
+      assert.match(rootHelp.stdout, /delegate <cli\|api\|auto>.*--issue Ixxxx/);
       assert.doesNotMatch(rootHelp.stdout, /delegate[^\n]*\[--issue/);
 
       const delHelp = await runCtxMain(['delegate', '--help'], { env: fx.env, cwd: fx.workDir });
       assert.equal(delHelp.exitCode, 0);
+      assert.match(delHelp.stdout, /Usage: ctx delegate <cli\|api\|auto>/);
       assert.match(delHelp.stdout, /--issue Ixxxx/);
       assert.doesNotMatch(delHelp.stdout, /\[--issue\b/);
 

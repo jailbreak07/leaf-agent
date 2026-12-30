@@ -17,7 +17,13 @@ import { KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import { ControlPlaneWssServer } from '../../node/src/index.ts';
 import { isProcessAlive, managedReportWorkspace, readProcessIdentity, resolveDefaultLocalDataDir, resolveIpcEndpoint, resolvePiAiEntrypoint } from '../../platform/src/index.ts';
 import { runLeafDoctor } from '../src/doctor-setup.ts';
-import { probeGatewayHealthz, sharedTempInUse, withLocalRuntimeStartup } from '../src/local-runtime-state.ts';
+import {
+  DEFAULT_PROBE_TIMEOUT_MS,
+  probeGatewayHealthz,
+  probeGatewayHealthzDetails,
+  sharedTempInUse,
+  withLocalRuntimeStartup,
+} from '../src/local-runtime-state.ts';
 import { listenForLocalShutdown } from '../src/local-shutdown.ts';
 import type { LocalInlineReadyInfo } from '../src/local-inline.ts';
 import {
@@ -3779,6 +3785,119 @@ describe('desktop-runtime.mjs lifecycle verification and residual unmerged/dangl
       await assert.rejects(() => git(repoDir, ['config', '--local', '--get', 'gc.auto']));
     } finally {
       await stack.stop('TEST_CLEANUP');
+    }
+  });
+
+  it('retries local healthz probe once on timeout under startup load without retrying non-timeout failures', async () => {
+    assert.ok(DEFAULT_PROBE_TIMEOUT_MS >= 2_000, `Expected default probe timeout >= 2000ms, got ${DEFAULT_PROBE_TIMEOUT_MS}`);
+
+    let hitCount = 0;
+    const stallingServer = http.createServer((req, res) => {
+      if (req.url !== '/healthz') {
+        res.statusCode = 404;
+        res.end();
+        return;
+      }
+      hitCount += 1;
+      if (hitCount === 1) {
+        // Simulate startup event-loop stall that exceeds the first probe timeout.
+        const timer = setTimeout(() => {
+          if (!res.writableEnded) {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, status: 'ok' }));
+          }
+        }, 500);
+        timer.unref();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, status: 'ok' }));
+    });
+    await new Promise<void>((resolve) => stallingServer.listen(0, '127.0.0.1', () => resolve()));
+    const stallingPort = (stallingServer.address() as net.AddressInfo).port;
+    const stallingUrl = `http://127.0.0.1:${stallingPort}`;
+
+    let errHitCount = 0;
+    const failingServer = http.createServer((_req, res) => {
+      errHitCount += 1;
+      res.writeHead(503, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: false }));
+    });
+    await new Promise<void>((resolve) => failingServer.listen(0, '127.0.0.1', () => resolve()));
+    const failingPort = (failingServer.address() as net.AddressInfo).port;
+    const failingUrl = `http://127.0.0.1:${failingPort}`;
+
+    try {
+      const recovered = await probeGatewayHealthzDetails(stallingUrl, 180, {
+        retryOnTimeout: true,
+        retryDelayMs: 20,
+      });
+      assert.equal(recovered.ok, true);
+      assert.equal(hitCount, 2, 'Should retry once after a timeout and recover');
+
+      const failedFast = await probeGatewayHealthzDetails(failingUrl, 500, {
+        retryOnTimeout: true,
+        retryDelayMs: 20,
+      });
+      assert.equal(failedFast.ok, false);
+      assert.equal(errHitCount, 1, 'HTTP 503 must fail fast without retrying');
+    } finally {
+      await new Promise<void>((resolve) => stallingServer.close(() => resolve()));
+      await new Promise<void>((resolve) => failingServer.close(() => resolve()));
+    }
+  });
+
+  it('skips foreign-owned shared temp worktree containers in scanLocalWorktreeLandscape and inspectLeafStatus', async (t) => {
+    if (process.platform === 'win32' || typeof process.getuid !== 'function') {
+      t.skip('POSIX uid ownership check only applies on Unix');
+      return;
+    }
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-uid-filter-'));
+    try {
+      const homeDir = path.join(root, 'home');
+      const tmpDir = path.join(root, 'tmp');
+      const sharedTempContainer = path.join(tmpDir, 'leaf-worktrees');
+      const repoDir = path.join(root, 'repo');
+      fs.mkdirSync(homeDir, { recursive: true });
+      fs.mkdirSync(sharedTempContainer, { recursive: true });
+      await initGitRepo(repoDir);
+
+      const wtDir = path.join(sharedTempContainer, 'foreign-worker-wt');
+      await git(repoDir, ['worktree', 'add', '-b', 'leaf/foreign-worker/head', wtDir]);
+
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        HOME: homeDir,
+        XDG_DATA_HOME: path.join(homeDir, '.local', 'share'),
+        TMPDIR: tmpDir,
+        LEAF_DATA_DIR: undefined,
+        LEAF_WORKTREE_BASE_DIR: undefined,
+        LEAF_WORKSPACE_DIR: undefined,
+        LEAF_REPO_DIR: undefined,
+      };
+      const defaultDataDir = resolveDefaultLocalDataDir({ env });
+      const actualUid = process.getuid();
+      const otherUid = actualUid + 12345;
+      const realSharedContainer = fs.realpathSync(sharedTempContainer);
+
+      // Owned by currentUid -> discovered normally.
+      const ownedScan = await scanLocalWorktreeLandscape({
+        dataDir: defaultDataDir,
+        env,
+        currentUid: actualUid,
+      });
+      assert.equal(ownedScan.containerDirs.includes(realSharedContainer), true);
+      assert.equal(ownedScan.worktrees.some((w) => w.path === fs.realpathSync(wtDir)), true);
+
+      // Owned by another OS uid -> skipped completely (never scanned or reported in containerDirs).
+      const foreignStatus = await inspectLeafStatus({
+        env,
+        currentUid: otherUid,
+      });
+      assert.equal(foreignStatus.worktrees.containerDirs.includes(realSharedContainer), false);
+      assert.equal(foreignStatus.worktrees.items.some((w) => w.path === fs.realpathSync(wtDir)), false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });

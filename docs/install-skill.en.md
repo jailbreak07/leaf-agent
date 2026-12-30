@@ -205,8 +205,9 @@ To completely uninstall and clean up local artifacts (**quit the Desktop app fir
    leaf uninstall --apply   # equivalent to --yes
    ```
    - Automatically stops any running local inline service first.
-   - Reuses the `--repo` and `--data-dir` options from the preview. Worktrees with uncommitted changes (including untracked files) or unverifiable status are preserved and listed even if `--force` is passed—commit or back up changes first, then preview again.
-   - Clean worktrees and branches with unmerged commits are skipped by default. Only pass `--force` on both preview and apply if you are sure those commits can be discarded. Archive refs are cleaned by default. If any worktree or branch is skipped, or repository cleanup encounters an error, the local data directory is preserved so you can retry.
+   - Reuses the `--repo` and `--data-dir` options from the preview. By default, worktrees with uncommitted changes or unmerged commits are preserved. Only pass `--force` on both preview and apply if you are sure clean unmerged branches and dangling checkouts whose source repository is gone can be discarded.
+   - With `--force`, inactive, verified `leaf/*` worktrees directly under `<data-dir>/worktrees/` have their tracked and non-sensitive untracked changes archived to `refs/leaf/archive/...` in the source repository before the worktree checkout and managed branch are removed. Git-ignored files and secret-matched untracked files such as `.env*` and `*.pem` are excluded from the archive and deleted when the worktree is removed—back them up separately before passing `--force`. Other dirty worktrees (including custom `LEAF_WORKTREE_BASE_DIR` and legacy `.leaf-worktrees/` locations) and worktrees with unverifiable status remain preserved and listed.
+   - Existing archive refs are cleaned by default, while newly created recovery refs are preserved and listed. If any worktree or branch is skipped, or repository cleanup encounters an error, the local data directory is preserved so you can retry.
    - Pass `--keep-data` to clean up repository worktrees, Git refs, and temp directories while keeping your local database and history.
 3. **Remove the Desktop application binary**:
    - macOS: move `/Applications/Leaf Agent.app` to Trash.

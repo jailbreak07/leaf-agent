@@ -144,7 +144,10 @@ either a pinned or an ordinary note.
 `GET /api/onboarding/local-tools` returns `codingClis`. Each detected CLI entry
 may include `loginCommand`, the exact local terminal command to authenticate
 that CLI, such as `codex login` or `claude auth login`. The command is a hint
-only. Leaf never reads or uploads third-party CLI credentials.
+only. Console HTTP/WS APIs never expose raw third-party CLI credential files to
+browser clients or upload them externally; when configured, local runtime
+discovery and worker profile isolation only read and stage local CLI auth state
+inside `<data-dir>` with `0600` permissions (see [`.github/SECURITY.md`](../.github/SECURITY.md#local-credentials)).
 
 ## Files and resources
 
@@ -192,7 +195,7 @@ only. Leaf never reads or uploads third-party CLI credentials.
 Execution nodes connect outbound via HTTP WebSocket upgrade on `WS /ws/node`
 (authenticated with signed `LeafSig` credentials or configured node tokens).
 
-## Context 与轨迹解剖台
+## Context & Trajectory X-Ray
 
 | # | Method | Path |
 |---:|:---|:---|

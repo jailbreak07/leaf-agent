@@ -1671,6 +1671,13 @@ interface StagedReadinessOverrides {
   readonly policyReadPath?: string;
 }
 
+interface ReadinessProbeCache {
+  clis?: LeafDoctorCliInfo[];
+  localModels?: Awaited<ReturnType<typeof scanLocalModels>>;
+  systemToolsCheck?: LeafDoctorCheck;
+  loopbackFailuresByProvider?: Map<RealApiProviderKind, { detail: string; fix: string }>;
+}
+
 async function inspectReadiness(
   opts: RunLeafDoctorOptions,
   proposedDefault?: string | null,
@@ -1678,6 +1685,7 @@ async function inspectReadiness(
   previouslyBoundCli?: string | null,
   onClisScanned?: (clis: readonly LeafDoctorCliInfo[]) => void,
   staged?: StagedReadinessOverrides,
+  probeCache?: ReadinessProbeCache,
 ): Promise<LeafDoctorReport> {
   const env = opts.env ?? process.env;
   const platform = opts.platform ?? process.platform;
@@ -1736,17 +1744,21 @@ async function inspectReadiness(
   const binding = opts.skipLocalModels ? undefined
     : configuredLocalModel(creds.fileData, env, platform, effectiveHomeDir, explicitDataDir ? dataDir : undefined);
   const [clis, localModels, gateway, systemToolsCheck] = await Promise.all([
-    scanSetupClis(opts, effectiveHomeDir, explicitDataDir ? dataDir : undefined),
-    scanLocalModels({
-      env,
-      platform,
-      ollamaBaseUrl: binding?.provider === 'ollama' ? binding.baseUrl : undefined,
-      lmStudioBaseUrl: binding?.provider === 'lmstudio' ? binding.baseUrl : undefined,
-      skipLocalModels: Boolean(opts.skipLocalModels),
-      localModelTimeoutMs,
-      fetchFn,
-      now,
-    }),
+    probeCache?.clis
+      ? Promise.resolve(probeCache.clis)
+      : scanSetupClis(opts, effectiveHomeDir, explicitDataDir ? dataDir : undefined),
+    probeCache?.localModels
+      ? Promise.resolve(probeCache.localModels)
+      : scanLocalModels({
+          env,
+          platform,
+          ollamaBaseUrl: binding?.provider === 'ollama' ? binding.baseUrl : undefined,
+          lmStudioBaseUrl: binding?.provider === 'lmstudio' ? binding.baseUrl : undefined,
+          skipLocalModels: Boolean(opts.skipLocalModels),
+          localModelTimeoutMs,
+          fetchFn,
+          now,
+        }),
     gatewayTarget.probe
       ? probeGatewayHealth(gatewayTarget.url, gatewayTimeoutMs, fetchFn, now)
       : Promise.resolve<LeafDoctorReport['gateway']>({
@@ -1754,8 +1766,15 @@ async function inspectReadiness(
           running: false,
           detail: gatewayTarget.skipDetail ?? `Not running at ${gatewayTarget.url}`,
         }),
-    probeSystemToolsCheck(env, effectiveHomeDir, platform, explicitTimeoutMs ?? SYSTEM_TOOL_PROBE_TIMEOUT_MS),
+    probeCache?.systemToolsCheck
+      ? Promise.resolve(probeCache.systemToolsCheck)
+      : probeSystemToolsCheck(env, effectiveHomeDir, platform, explicitTimeoutMs ?? SYSTEM_TOOL_PROBE_TIMEOUT_MS),
   ]);
+  if (probeCache) {
+    probeCache.clis = clis;
+    probeCache.localModels = localModels;
+    probeCache.systemToolsCheck = systemToolsCheck;
+  }
   checks.push(systemToolsCheck);
   onClisScanned?.(clis);
   const foundClis = clis.filter((c) => c.found);
@@ -1959,8 +1978,10 @@ async function inspectReadiness(
           fix: localModelFix(boundLocal),
         }
       : undefined;
-  const loopbackFailuresByProvider = new Map<RealApiProviderKind, { detail: string; fix: string }>();
-  if (!opts.skipLocalModels) {
+  const loopbackFailuresByProvider = new Map<RealApiProviderKind, { detail: string; fix: string }>(
+    probeCache?.loopbackFailuresByProvider ?? [],
+  );
+  if (!opts.skipLocalModels && !probeCache?.loopbackFailuresByProvider) {
     await Promise.all(
       configuredApiProviders.map(async (p) => {
         if (p.provider === 'custom' && boundLocal) return;
@@ -1981,6 +2002,9 @@ async function inspectReadiness(
         }
       }),
     );
+    if (probeCache) {
+      probeCache.loopbackFailuresByProvider = new Map(loopbackFailuresByProvider);
+    }
   }
   const readyApiProviders: LeafDoctorApiProviderInfo[] = [];
   const incompleteApiProviders: Array<{
@@ -3539,6 +3563,7 @@ export async function runLeafSetup(opts: RunLeafSetupOptions = {}): Promise<Leaf
       }
     };
     const stagedPolicyReadPath = policyCorrupt ? path.join(ensureStagingDir(), 'policy.json') : undefined;
+    const readinessProbeCache: ReadinessProbeCache = {};
     let doctor = await inspectReadiness(
       doctorOpts,
       proposedDefault,
@@ -3550,6 +3575,7 @@ export async function runLeafSetup(opts: RunLeafSetupOptions = {}): Promise<Leaf
         ...(stagedKeysPath ? { providerKeysReadPath: stagedKeysPath } : {}),
         ...(stagedPolicyReadPath ? { policyReadPath: stagedPolicyReadPath } : {}),
       },
+      readinessProbeCache,
     );
     if (effectiveRuntime !== 'api') {
       const cliMeta = SUPPORTED_CLI_META.find((m) => m.id === effectiveRuntime);
@@ -3707,18 +3733,18 @@ export async function runLeafSetup(opts: RunLeafSetupOptions = {}): Promise<Leaf
       }
     }
 
-    if (markOnboardingDone) {
-      doctor = {
-        ...doctor,
-        runtimes: {
-          ...doctor.runtimes,
-          configured: {
-            ...doctor.runtimes.configured,
-            onboardingCompleted: true,
-          },
-        },
-      };
-    } else {
+    // Re-evaluate readiness against the committed data directory and written config files
+    // so `leaf setup` reports the actual post-write state (never stale "not created yet" lines).
+    doctor = await inspectReadiness(
+      doctorOpts,
+      undefined,
+      localRuntime,
+      previouslyBoundCli,
+      undefined,
+      undefined,
+      readinessProbeCache,
+    );
+    if (!markOnboardingDone) {
       warnings.push(
         'No workspace directory configured yet. Open the Web Console on `leaf up` to pick your project directory, or pass `--workspace <dir>` for fully non-interactive setup.',
       );

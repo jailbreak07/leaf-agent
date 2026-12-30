@@ -10,6 +10,14 @@ Ask Leaf to check callers and run tests in parallel while you keep chatting. Imp
 
 The interface is primarily in Simplified Chinese. The desktop app and browser console run locally. Bring a signed-in CLI, an API key or a local model.
 
+## 1-prompt install with an AI CLI
+
+If you already use **Claude Code, Codex, Antigravity, or OpenCode**, send it this prompt:
+
+```text
+Read https://raw.githubusercontent.com/jailbreak07/leaf-agent/main/docs/install-skill.en.md and follow its deterministic steps to download, verify, and install Leaf Agent, complete first launch, and confirm my model connection works.
+```
+
 ## Download desktop
 
 [Open GitHub Releases](https://github.com/jailbreak07/leaf-agent/releases/latest) and get the installer and `SHA256SUMS.txt` from **the same release**. Desktop includes Node.js. You can skip the Node and Rust toolchains.

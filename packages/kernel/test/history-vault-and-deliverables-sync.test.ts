@@ -282,7 +282,7 @@ describe('Deliverables sync/backfill split & extractor parity', () => {
       'Ellipses: ![[...draft-1-truncation-metadata.md]] and [[.../live-project-system-prompt-2026-12-02.txt]]',
       'Spaced label: [[文件路径 / note ID]] and ![[messageN / noteN / toolN / inbox:...]]',
       'Genuine embeds: ![[/workspace/LeafAgent/deliver/real-report.html]] and ![[~/LeafAgent/deliver/spec.md]]',
-      'Real dir, git-range, and apostrophe: ![[~/LeafAgent/work/agent-content/top-c/]] ![[/tmp/example-workspace/x/版本对比-a123456789..b987654321-2025-01-15.md]] ![[/Users/mac/Owner\'s draft.md]]',
+      'Real dir, git-range, and apostrophe: ![[~/workspace/demo-app/]] ![[/tmp/example-workspace/x/版本对比-a123456789..b987654321-2025-01-15.md]] ![[/Users/mac/Owner\'s draft.md]]',
       'Traversal rejected: ![[~/LeafAgent/work/../example-lockbox/README.txt]]',
       'Legit relative link: [[docs/architecture-plan.md]]',
     ].join('\n');
@@ -293,7 +293,7 @@ describe('Deliverables sync/backfill split & extractor parity', () => {
       [
         { path: '/workspace/LeafAgent/deliver/real-report.html', role: 'embed' },
         { path: '~/LeafAgent/deliver/spec.md', role: 'embed' },
-        { path: '~/LeafAgent/work/agent-content/top-c/', role: 'embed' },
+        { path: '~/workspace/demo-app/', role: 'embed' },
         { path: '/tmp/example-workspace/x/版本对比-a123456789..b987654321-2025-01-15.md', role: 'embed' },
         { path: "/Users/mac/Owner's draft.md", role: 'embed' },
         { path: 'docs/architecture-plan.md', role: 'link' },
