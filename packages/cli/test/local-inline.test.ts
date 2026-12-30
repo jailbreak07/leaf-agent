@@ -143,7 +143,8 @@ describe('local inline stack startup, live-sync, and env hydration contracts', (
         if (!pass) {
           assert.equal(calls.length, 0);
           const probeEnv = await received.promise;
-          assert.equal(probeEnv.OPENAI_API_KEY, undefined);
+          // Local unsandboxed mode preserves ambient developer provider keys while stripping LEAF_* secrets.
+          assert.equal(probeEnv.OPENAI_API_KEY, 'host-secret');
           assert.equal(probeEnv.LEAF_TEST_SECRET, undefined);
           assert.equal((await fetch(stack.ready.gateway.url + '/healthz')).status, 200);
           release.resolve();
@@ -2006,6 +2007,17 @@ it('both KernelWriteBridge transports send every RPC with the same payload', asy
   const lease = { leaseId: 'lease', leaseEpoch: 0 };
   const cancelPending = { issueId: null, throughInboxSeq: 7 };
   const note = { actorId: actor.id, content: 'note' };
+  const traceAnnotation = {
+    actor_id: actor.id,
+    message_id: 'msg-1',
+    issue_id: issue.id,
+    section: 'history' as const,
+    severity: 'info' as const,
+    tag: 'check',
+    summary: 'summary',
+    evidence_refs: ['message:msg-1'],
+    created_by: 'owner' as const,
+  };
   const pairing = { deviceLabel: null, createdBy: actor.id, ttlMs: 1000 };
   const exchange = { code: 'code', publicKeyPem: 'key', nodeId: 'node', os: 'linux', arch: 'arm64', deviceLabel: null };
 
@@ -2023,6 +2035,8 @@ it('both KernelWriteBridge transports send every RPC with the same payload', asy
     restoreHistory: [[restore], { op: 'history.restore', target: restore }],
     resetHistory: [[reset], { op: 'history.reset', target: reset }],
     deleteHistory: [[deletion], { op: 'history.delete', target: deletion }],
+    createTraceAnnotation: [[traceAnnotation], { op: 'trace_annotation.create', input: traceAnnotation }],
+    deleteTraceAnnotation: [['ann-1'], { op: 'trace_annotation.delete', annotationId: 'ann-1' }],
     importCliHistory: [[cliImport], { op: 'cli_history.import', input: cliImport }],
     deleteCliHistory: [[cliDelete], { op: 'cli_history.delete', input: cliDelete }],
     setAutopilot: [[null, once], { op: 'autopilot.set', autopilotUntil: null, once }],

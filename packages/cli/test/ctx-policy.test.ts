@@ -195,15 +195,15 @@ describe('leaf policy CLI integration and 4-daemon hot-reload hooks', () => {
       LEAF_WORKTREE_ROOT: dir,
       LEAF_DATA_DIR: dir,
       LEAF_POLICY_FILE: policyPath,
-      LEAF_WORK_FILE_ROOTS: rootA,
       LEAF_PSI_CPU_MAX_AVG10: '60',
       LEAF_RUNNER_MAX_CONCURRENCY: '4',
       LEAF_DEFAULT_MODEL: 'openai/gpt-4o',
     };
 
-    // Gateway config falls back to env when policy.json is absent
+    // Gateway config falls back to env when policy.json is absent; explicit LEAF_WORK_FILE_ROOTS stays pinned
+    const gwCfgPinned = loadGatewayConfig({}, { ...env, LEAF_WORK_FILE_ROOTS: rootA });
+    assert.ok(gwCfgPinned.workFileRoots.includes(path.resolve(rootA)));
     const gwCfg = loadGatewayConfig({}, env);
-    assert.ok(gwCfg.workFileRoots.includes(path.resolve(rootA)));
     assert.deepEqual(gwCfg.workPathAliases, {});
 
     // Execd AdmissionController falls back to env when policy.json is absent
@@ -278,10 +278,13 @@ describe('leaf policy CLI integration and 4-daemon hot-reload hooks', () => {
     await waitFor(() => runner.maxConcurrency === 12 && registry.policyName === 'sticky-hrw' &&
       gwCfg.workFileRoots.includes(path.resolve(rootB)) && admission.psiThresholds.cpuSomeAvg10 === 85 &&
       readRuntimeCompactAtTokens({ dbPath, settingsPath, env }) === 175_000 &&
-      resolveActorModel(null, env, { dbPath }) === 'google/gemini-2.5-pro', 3000, 'all policy readers');
+      resolveActorModel(null, env, { dbPath }) === 'google/gemini-2.5-pro' &&
+      events.some((e) => e.event === 'runner.policy.reloaded' && e.field === 'runnerMaxConcurrency') &&
+      events.some((e) => e.event === 'runner.policy.reloaded' && e.field === 'runtimePolicy'), 3000, 'all policy readers');
 
-    // Gateway hot-reloaded without restart
+    // Gateway hot-reloaded without restart (while explicit LEAF_WORK_FILE_ROOTS remains pinned)
     assert.deepEqual(gwCfg.workFileRoots, [path.resolve(rootB)]);
+    assert.deepEqual(gwCfgPinned.workFileRoots, [path.resolve(rootA)]);
     assert.deepEqual(gwCfg.workPathAliases, { '@deliver': path.resolve(rootB) });
 
     // Execd hot-reloaded without restart
@@ -413,7 +416,8 @@ describe('leaf policy CLI integration and 4-daemon hot-reload hooks', () => {
     }
 
     await waitFor(() => runner.maxConcurrency === 2 && admission.psiThresholds.cpuSomeAvg10 === 77 &&
-      events.some((e) => e.event === 'runner.policy.reloaded' && e.next === 'schedule-window'), 3000, 'schedule cutover');
+      events.some((e) => e.event === 'runner.policy.reloaded' && e.next === 'schedule-window') &&
+      events.some((e) => e.event === 'runner.policy.reloaded' && e.field === 'runnerMaxConcurrency' && e.previous === 6 && e.next === 2), 3000, 'schedule cutover');
 
     assert.equal(runner.maxConcurrency, 2);
     assert.equal(runner.getSnapshot().maxConcurrency, 2);
@@ -895,18 +899,19 @@ describe('leaf policy CLI integration and 4-daemon hot-reload hooks', () => {
     // 3. Gateway dynamic defaultModel / availableModels + FeishuAdapter dynamic workFileRoots
     const settingsPath = path.join(dir, 'settings.json');
     fs.writeFileSync(settingsPath, JSON.stringify({ defaultModel: 'settings/model' }), 'utf8');
+    new PolicyStore({ dataDir: dir }).update({ workFileRoots: [rootA] }, { actorId: 'agent1' });
     const gwEnv: NodeJS.ProcessEnv = {
       HOME: dir,
       LEAF_WORKTREE_ROOT: dir,
       LEAF_DATA_DIR: dir,
       LEAF_STATE_DB: dbPath,
       LEAF_SETTINGS_PATH: settingsPath,
-      LEAF_WORK_FILE_ROOTS: rootA,
       LEAF_DEFAULT_MODEL: 'env/model',
     };
     const gw = await startGateway({ host: '127.0.0.1', port: 0, stateDbPath: dbPath, tracesDir, socketPath: sockPath, settingsPath, env: gwEnv });
     cleanups.push(async () => { await gw.close(); });
     assert.equal(gw.config.defaultModel, 'env/model');
+    assert.deepEqual(gw.config.workFileRoots, [path.resolve(rootA)]);
 
     // A policy update should refresh the Gateway model list and Feishu upload roots.
     const feishu = new FeishuAdapter({

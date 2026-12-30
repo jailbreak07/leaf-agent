@@ -93,6 +93,7 @@ export class BoundaryInflightTracker {
         this.deps.scheduler.finishDisconnectRecovery(turn.actorId, turn.leaseEpoch);
         return;
       }
+      this.deps.scheduler.refreshRuntimeSettingsCache();
       void this.deps.queue
         .enqueue((_db, tx) => {
           const now = Date.now();

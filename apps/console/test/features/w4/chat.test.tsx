@@ -958,8 +958,13 @@ describe("W4 Chat: ChatPane & MessageList", () => {
 
 			await act(async () => {
 				sendBtn!.click();
-				await new Promise((r) => setTimeout(r, 30));
 			});
+			const sendDeadline = Date.now() + 2_000;
+			while (sentPayloads.length === 0 && Date.now() < sendDeadline) {
+				await act(async () => {
+					await new Promise((r) => setTimeout(r, 15));
+				});
+			}
 
 			expect(sentPayloads).toHaveLength(1);
 			expect(sentPayloads[0]!.body).toContain("![shot.png](/api/images/img123)");

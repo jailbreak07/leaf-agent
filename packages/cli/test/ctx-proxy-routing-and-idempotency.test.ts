@@ -267,6 +267,7 @@ describe('sandbox & proxy ctx read/write split-brain and stripped-credential del
     delete standaloneEnv.LEAF_CTX_PROXY_SOCK;
     delete standaloneEnv.LEAF_STATE_DB;
     delete standaloneEnv.LEAF_DATA_DIR;
+    delete standaloneEnv.XDG_DATA_HOME;
     const standaloneShow = await runCtxMain(['show', 'I1'], { env: standaloneEnv, cwd: workDir });
     assert.equal(standaloneShow.exitCode, 0, standaloneShow.stderr);
     assert.match(standaloneShow.stdout, /WRONG PERSONAL HOME ISSUE/);

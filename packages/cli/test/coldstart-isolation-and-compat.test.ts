@@ -310,13 +310,13 @@ describe('Desktop cold-start, --data-dir isolation, LAN defaults, and legacy pro
           recentMessages?: Array<{ role?: string; text?: string; receipt?: { failed?: boolean; readAt?: number } }>;
         };
         return body.recentMessages?.some(
-          (m) => m.role !== 'user' && typeof m.text === 'string' && m.text.includes('尚未配置模型'),
+          (m) => m.role !== 'user' && typeof m.text === 'string' && m.text.includes('尚未完成模型或编程助手配置'),
         ) ? body.recentMessages : undefined;
       });
       const receipt = messages.find(m => m.role === 'user' && m.text === '哈喽?')?.receipt;
       assert.equal(receipt?.readAt, undefined);
-      assert.equal(receipt?.failed, true);
-      assert.ok(messages.some(m => m.role !== 'user' && m.text?.includes('立即配置')));
+      assert.equal(receipt?.failed, undefined);
+      assert.ok(messages.some(m => m.role !== 'user' && m.text?.includes('完成配置或登录')));
     } finally {
       await stack.stop();
     }
