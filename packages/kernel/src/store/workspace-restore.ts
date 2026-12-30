@@ -15,14 +15,15 @@ import { check, records, restoreDir, uploadKey, type BackupRow, type WorkspaceRe
 import {
   beginWorkspaceStaging, canonicalizeExistingRootPrefix, markActiveRestoreToken, reconcileWorkspaceStaging,
 } from './workspace-staging.ts';
-import { hasTable, upsertKernelMeta, recordDeletedIssueMax } from './schema.ts';
-import { isClosedIssueStatus, normalizeOwnerSignal, normalizeDeferUntil } from '../../../store/src/index.ts';
+import { DELETED_REQUEST_MAX_KEY, hasTable, readDeletedRequestMaxMap, upsertKernelMeta, recordDeletedIssueMax } from './schema.ts';
+import { isClosedIssueStatus, normalizeOwnerSignal, normalizeDeferUntil, parseTabSeenJson } from '../../../store/src/index.ts';
+import { MIN_PERIODIC_INTERVAL_MS, parsePositiveMs, validateInboxSchedule } from '../scheduler/time-parser.ts';
 
 const schema = {
   actors: ['actors', 'id kind name parent_id project_id issue_id model updated_at status'],
   issues: ['issues', 'id num title body status priority assignee_id parent_id created_by created_at updated_at owner_exposed_at owner_signal notify_at defer_until meta'],
   ownerRequests: ['owner_requests', 'inbox_seq issue_id request_num sender_id summary created_at resolved_at resolved_reason resolved_by resolved_source_seq'],
-  ownerIssueState: ['owner_issue_state', 'issue_id last_read_seq last_read_at manual_unread starred updated_at'],
+  ownerIssueState: ['owner_issue_state', 'issue_id last_read_seq last_read_at manual_unread starred updated_at tab_seen_json'],
   closeEvents: ['issue_close_events', 'id issue_id status summary closed_by inbox_seq created_at'],
   dependencies: ['issue_deps', 'issue_id blocked_by_id created_at'],
   inbox: ['inbox', 'seq target_actor_id sender_id kind ref_id created_at deliver_at payload drained_at delivered_at console_seen_at'],
@@ -101,7 +102,7 @@ function clearRestoreEpoch(sql: KernelDb['raw']): void {
   }
 }
 
-function displayMeta(row: BackupRow, inbox: boolean) {
+function displayMeta(row: BackupRow, inbox: boolean, schedule?: ReturnType<typeof validateInboxSchedule>) {
   const meta: BackupRow = {};
   const keys = inbox
     ? ['text', 'about', 'issueId', 'replyTo', 'status', 'turnId', 'signal', 'requestRef']
@@ -116,6 +117,7 @@ function displayMeta(row: BackupRow, inbox: boolean) {
   if (inbox && row.hasBody === true) meta.body = row.text;
   if (inbox && row.cc === true) meta.cc = true;
   if (inbox && row.cancelled === true) meta.cancelled = true;
+  if (schedule) meta._schedule = schedule;
   if (!inbox && typeof row.directReply === 'boolean') meta.directReply = row.directReply;
   if (!inbox && row.pinned === 1) meta.systemPin = true;
   else if (!inbox && row.systemPin === false) meta.systemPin = false;
@@ -158,6 +160,17 @@ function conflict(): never {
   throw new Error('RESTORE_CONFLICT: restore requires empty history and unused filenames');
 }
 
+// Existing installations own their root's runtime settings. Rebind only
+// identity fields in the imported history, never the user's prose.
+const actorReferences = [
+  'actor_id', 'project_id', 'assignee_id', 'created_by', 'sender_id', 'target_actor_id',
+  'resolved_by', 'closed_by', 'from_actor', 'pinnedBy', 'unpinnedBy', 'senderId', 'to',
+];
+
+function checkActorId(id: unknown): asserts id is string {
+  check(typeof id === 'string' && id && id.trim() === id && !/[\x00-\x1f]/.test(id) && !isTrustedOwnerSenderId(id));
+}
+
 export function restoreWorkspaceInTx(db: KernelDb, target: WorkspaceRestore,
   onRollback: (hook: () => void) => void, defaultRoot?: string) {
   check(target && path.resolve(target.workspace) === path.resolve(db.dbPath));
@@ -173,7 +186,8 @@ export function restoreWorkspaceInTx(db: KernelDb, target: WorkspaceRestore,
     }
   };
   assertDestinationHistoryEmpty();
-  const initialRoot = sql.prepare("SELECT work_dir FROM actors WHERE kind='root' ORDER BY updated_at DESC LIMIT 1").get();
+  const selectRoot = sql.prepare("SELECT id,work_dir FROM actors WHERE kind='root' ORDER BY updated_at DESC, rowid LIMIT 1");
+  const initialRoot = selectRoot.get();
   const workDir = initialRoot?.work_dir ?? defaultRoot;
   const uploads = canonicalizeExistingRootPrefix(resolveUploadDir({ dbPath: db.dbPath, uploadsDir: target.uploadsDir }));
   const legacy = canonicalizeExistingRootPrefix(
@@ -215,6 +229,8 @@ export function restoreWorkspaceInTx(db: KernelDb, target: WorkspaceRestore,
   };
   const reports = { root: '', paths: [] as string[] };
   const packagedReportPaths = new Set<string>();
+  const sourceRoot: { id: string; name: string; model: string | null } = { id: 'root', name: 'Leaf', model: null };
+  let hasSourceRoot = false;
   let files = 0, issues = 0, messages = 0;
   const restoreNow = Date.now();
 
@@ -223,6 +239,16 @@ export function restoreWorkspaceInTx(db: KernelDb, target: WorkspaceRestore,
   const stageFilesOutsideLock = () => {
     let resolvedReportBase: string | null = null;
     for (const [key, row] of records(dir)) {
+      if (key === 'rootActor') {
+        check(!hasSourceRoot);
+        checkActorId(row.id);
+        check(typeof row.name === 'string' && (row.model == null || typeof row.model === 'string'));
+        sourceRoot.id = row.id;
+        sourceRoot.name = row.name;
+        sourceRoot.model = row.model ?? null;
+        hasSourceRoot = true;
+        continue;
+      }
       if (key !== 'reportFiles' && key !== 'attachments') continue;
       const source = path.join(dir, String(++files));
       const stat = fs.lstatSync(source);
@@ -267,14 +293,18 @@ export function restoreWorkspaceInTx(db: KernelDb, target: WorkspaceRestore,
   // Re-verify empty destination tables and root workspace binding after re-acquiring BEGIN IMMEDIATE.
   assertDestinationHistoryEmpty();
   clearRestoreEpoch(sql);
-  const root = sql.prepare("SELECT work_dir FROM actors WHERE kind='root' ORDER BY updated_at DESC LIMIT 1").get();
-  if ((root?.work_dir ?? defaultRoot) !== workDir) conflict();
-  if (!root && defaultRoot) {
+  const root = selectRoot.get();
+  if (root?.id !== initialRoot?.id || (root?.work_dir ?? defaultRoot) !== workDir) conflict();
+  const rootId = typeof root?.id === 'string' ? root.id : sourceRoot.id;
+  if (!root && (defaultRoot || hasSourceRoot)) {
     // The offline CLI can restore before the first kernel bootstrap. Keep
     // subsequent exports and first startup on this same local workspace.
-    sql.prepare("INSERT INTO actors(id,kind,name,work_dir,updated_at) VALUES ('root','root','Leaf',?,?)")
-      .run(defaultRoot, Date.now());
+    const inserted = sql.prepare("INSERT INTO actors(id,kind,name,model,work_dir,updated_at) VALUES (?,'root',?,?,?,?) ON CONFLICT(id) DO NOTHING")
+      .run(rootId, sourceRoot.name, sourceRoot.model, defaultRoot ?? null, Date.now());
+    if (!inserted.changes) conflict();
   }
+  const rebindRoot = hasSourceRoot && sourceRoot.id !== rootId;
+  if (rebindRoot && sql.prepare('SELECT 1 FROM actors WHERE id=?').get(sourceRoot.id)) conflict();
 
   const statements = new Map<string, { fields: string[]; insert: StatementSync }>();
   const allSchema = { ...schema, ...optionalSchema };
@@ -286,14 +316,26 @@ export function restoreWorkspaceInTx(db: KernelDb, target: WorkspaceRestore,
   }
 
   const legacyMemories: BackupRow[] = [];
+  let requestMax: Map<string, number> | undefined;
   for (const [key, row] of records(dir)) {
-    if (key === 'reportFiles' || key === 'attachments') {
+    if (key === 'reportFiles' || key === 'attachments' || key === 'rootActor') {
       continue;
     }
     if (key === 'deletedIssueMax') {
       check(Number.isSafeInteger(row.num) && Number(row.num) > 0 && Number(row.num) < Number.MAX_SAFE_INTEGER);
       recordDeletedIssueMax(sql, Number(row.num));
       continue;
+    }
+    if (key === 'deletedRequestMax') {
+      check(typeof row.issue_id === 'string' && /^I[1-9]\d*$/.test(row.issue_id));
+      check(Number.isSafeInteger(row.num) && Number(row.num) > 0 && Number(row.num) < Number.MAX_SAFE_INTEGER);
+      requestMax ??= readDeletedRequestMaxMap(sql);
+      requestMax.set(row.issue_id, Math.max(requestMax.get(row.issue_id) ?? 0, Number(row.num)));
+      continue;
+    }
+    if (rebindRoot) {
+      for (const field of actorReferences) if (row[field] === sourceRoot.id) row[field] = rootId;
+      if (key === 'actors' && row.parent_id === sourceRoot.id) row.parent_id = rootId;
     }
     if (key === 'memories') {
       check(
@@ -310,8 +352,8 @@ export function restoreWorkspaceInTx(db: KernelDb, target: WorkspaceRestore,
     const statement = statements.get(key);
     check(statement);
     if (key === 'actors') {
-      check(typeof row.id === 'string' && row.id && row.id.trim() === row.id && !/[\x00-\x1f]/.test(row.id)
-        && row.id.toLowerCase() !== 'root' && !isTrustedOwnerSenderId(row.id));
+      checkActorId(row.id);
+      check(row.id.toLowerCase() !== 'root' && row.id !== sourceRoot.id);
       check(row.kind === 'worker' || row.kind === 'project' || row.kind === 'command');
       // v3 exports used project/command for non-root actors. Normalize those
       // historical roles to the current worker role while preserving the row.
@@ -372,28 +414,48 @@ export function restoreWorkspaceInTx(db: KernelDb, target: WorkspaceRestore,
     } else if (key === 'ownerRequests') {
       check(Number.isSafeInteger(row.inbox_seq) && Number(row.inbox_seq) > 0 &&
         Number.isSafeInteger(row.request_num) && Number(row.request_num) > 0);
+    } else if (key === 'ownerIssueState') {
+      check(row.tab_seen_json == null || typeof row.tab_seen_json === 'string');
+      row.tab_seen_json = JSON.stringify(parseTabSeenJson(row.tab_seen_json));
     } else if (key === 'inbox') {
       check(Number.isSafeInteger(row.seq) && Number(row.seq) > 0 && typeof row.text === 'string');
       check(row.deliver_at == null || Number.isSafeInteger(row.deliver_at));
       check(row.drained_at == null || Number.isSafeInteger(row.drained_at));
       check(row.delivered_at == null || Number.isSafeInteger(row.delivered_at));
       check(row.console_seen_at == null || Number.isSafeInteger(row.console_seen_at));
-      row.payload = displayMeta(row, true);
       // A restore must never enqueue an old command or already-due message.
       // Keep an undelivered future timer intact so it remains visible and can
       // fire after the restored workspace is reopened.
       const preserveFutureTimer =
+        row.cancelled !== true &&
         row.drained_at == null &&
         row.delivered_at == null &&
         Number.isSafeInteger(row.deliver_at) &&
         Number(row.deliver_at) > restoreNow;
+      let schedule;
       if (preserveFutureTimer) {
+        if (row._schedule !== undefined) {
+          try {
+            schedule = validateInboxSchedule(row._schedule, restoreNow, {
+              minPeriodMs: parsePositiveMs(process.env.LEAF_MIN_PERIOD_MS, MIN_PERIODIC_INTERVAL_MS),
+            });
+          } catch { check(false); }
+          if (schedule.kind === 'periodic') check(Number.isSafeInteger(schedule.everyMs));
+          if (rebindRoot && schedule.kind === 'conditional') {
+            for (const clause of schedule.condition.clauses) {
+              if (clause.kind === 'agent_idle' && clause.actorId === sourceRoot.id) clause.actorId = rootId;
+            }
+          }
+        }
         row.delivered_at = null;
         row.console_seen_at = null;
       } else {
-        row.delivered_at = row.console_seen_at = restoreNow;
+        row.delivered_at ??= restoreNow;
+        // Explicit null is unread. Earlier backups omitted this column entirely.
+        if (row.console_seen_at === undefined) row.console_seen_at = restoreNow;
         row.drained_at ??= row.delivered_at;
       }
+      row.payload = displayMeta(row, true, schedule);
       messages++;
     } else if (key === 'messages') {
       row.meta = displayMeta(row, false);
@@ -448,10 +510,11 @@ export function restoreWorkspaceInTx(db: KernelDb, target: WorkspaceRestore,
       sourceId: String(row.source_id), fileN: Number(row.file_n), filePath: String(row.file_path),
       fileName: String(row.file_name), fromActor: String(row.from_actor), title: String(row.title), preExtractedBody: null });
   }
+  if (requestMax) upsertKernelMeta(sql, DELETED_REQUEST_MAX_KEY, JSON.stringify(Object.fromEntries(requestMax)), restoreNow);
   if (legacyMemories.length > 0) {
     const insLegacyNote = sql.prepare(
       `INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, created_at, meta)
-       VALUES (?, 'root', NULL, 'system', 'note', ?, ?, ?)
+       VALUES (?, ?, NULL, 'system', 'note', ?, ?, ?)
        ON CONFLICT(id) DO NOTHING`,
     );
     for (const mem of legacyMemories) {
@@ -466,10 +529,10 @@ export function restoreWorkspaceInTx(db: KernelDb, target: WorkspaceRestore,
         scope,
         content,
         systemPin: true,
-        pinnedBy: 'root',
+        pinnedBy: rootId,
         pinnedAt: updatedAt,
       });
-      const res = insLegacyNote.run(id, topic || content.slice(0, 80), createdAt, meta);
+      const res = insLegacyNote.run(id, rootId, topic || content.slice(0, 80), createdAt, meta);
       if (res.changes) {
         messages++;
         indexMessageMetaInTx(sql, {
@@ -477,7 +540,7 @@ export function restoreWorkspaceInTx(db: KernelDb, target: WorkspaceRestore,
           id,
           role: 'system',
           kind: 'note',
-          actorId: 'root',
+          actorId: rootId,
           summary: topic || content.slice(0, 80),
           meta,
           isNew: true,

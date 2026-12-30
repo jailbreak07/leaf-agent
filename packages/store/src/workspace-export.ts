@@ -13,6 +13,7 @@ import { type TraceIndexRow } from './cas-ro.ts';
 import { parseJsonObject, safeParseJson, openReadOnlyDb } from './db.ts';
 import { DIRECT_WORKER_TURNS_SQL, workerReply, type WorkerReplyRow } from './gateway-rounds-ro.ts';
 import { extractFeedText } from './record-helpers.ts';
+import { parseTabSeenJson } from './watermarks.ts';
 
 // RFC 6265 cookie attribute names/flags that commonly appear in technical prose
 // (e.g. `cookie: SameSite=Lax; HttpOnly prevents CSRF.`) without carrying secret values.
@@ -59,11 +60,34 @@ const STRICT_NUMERIC_CREDENTIAL_RE =
 const SESSION_ID_SECRET_RE =
   /(?<![A-Za-z0-9_-])(session[-_]?id["']?[ \t]*[:=][ \t]*)("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[^\s'",;|<>()[\]{}]+)/gi;
 
-const EMBEDDED_DELIVERABLE_RE = /!\[\[(deliverables[\\/][^\]\n|#]+)((?:[#|][^\]\n]*)?)\]\]/g;
-const EMBEDDED_DELIVERABLE_FIELDS = new Set(['text', 'body', 'content', 'summary', 'result']);
+const EMBEDDED_DELIVERABLE_RE = /!?\[\[([^\]\n|#?]+)((?:[?#|][^\]\n]*)?)\]\]/g;
+const EMBEDDED_DELIVERABLE_FIELDS = new Set(['text', 'body', 'content', 'summary', 'result', 'content_excerpt', 'title']);
 
 function hasEmbeddedDeliverablePrefix(value: string): boolean {
-  return value.includes('![[deliverables/') || value.includes('![[deliverables\\');
+  return value.includes('[[') && value.includes('deliverables');
+}
+
+// An absolute path is a reference, never a file to open. Export knows the
+// source workspaces. Old v3 imports can only verify the packaged suffix.
+type MatchReport = (root: string, relative: string) => boolean;
+
+function relativeReport(raw: string, matches?: MatchReport): string | undefined {
+  const file = raw.trim().replaceAll('\\', '/');
+  if (isRelativeDeliverablePath(file)) return file;
+  if (!matches || !/^(?:[a-z]:)?\//i.test(file) || /(?:^|\/)\.\.?(?:\/|$)|[\x00-\x1f]/.test(file)) return;
+  const pos = file.lastIndexOf('/deliverables/');
+  if (pos < 0) return;
+  const relative = file.slice(pos + 1);
+  if (isRelativeDeliverablePath(relative) && matches(file.slice(0, pos), relative)) return relative;
+}
+
+function remapReportText(text: string, renamed: ReadonlyMap<string, string>, matches?: MatchReport): string {
+  if (!hasEmbeddedDeliverablePrefix(text)) return text;
+  return text.replace(EMBEDDED_DELIVERABLE_RE, (match, target: string, suffix: string) => {
+    const file = relativeReport(target, matches);
+    if (!file) return match;
+    return (match.startsWith('!') ? '![[' : '[[') + (renamed.get(file) ?? file) + suffix + ']]';
+  });
 }
 
 function unquoteValue(raw: string): string {
@@ -189,7 +213,7 @@ function clean(value: string, preserveDeliverableRefs = false): string {
     const start = match.index;
     const end = start + match[0].length;
     out += cleanText(value.slice(pos, start));
-    out += '![[' + target + (suffix ? cleanText(suffix) : '') + ']]';
+    out += (match[0].startsWith('!') ? '![[' : '[[') + target + (suffix ? cleanText(suffix) : '') + ']]';
     pos = end;
   }
   return pos === 0 ? cleanText(value) : out + cleanText(value.slice(pos));
@@ -226,7 +250,7 @@ function hasBinaryMagic(bytes: Buffer): boolean {
   return false;
 }
 
-function redactExportPayloadBuffer(bytes: Buffer, filename?: string, preserveDeliverableRefs = false): Buffer {
+function redactExportPayloadBuffer(bytes: Buffer, filename?: string, reportText?: (text: string) => string): Buffer {
   if (bytes.length === 0) return bytes;
   if ((filename && BINARY_EXPORT_EXT_RE.test(filename)) || hasBinaryMagic(bytes)) return bytes;
   const utf16 = detectUtf16Bom(bytes);
@@ -237,7 +261,7 @@ function redactExportPayloadBuffer(bytes: Buffer, filename?: string, preserveDel
     }
     try {
       const decoded = new TextDecoder(utf16, { fatal: true }).decode(bytes.subarray(2));
-      const redacted = redactSecrets(clean(decoded, preserveDeliverableRefs));
+      const redacted = redactSecrets(clean(reportText ? reportText(decoded) : decoded, !!reportText));
       return redacted === decoded ? bytes : Buffer.from(redacted, 'utf8');
     } catch {
       return bytes;
@@ -246,7 +270,7 @@ function redactExportPayloadBuffer(bytes: Buffer, filename?: string, preserveDel
   if (bytes.includes(0) || !isUtf8(bytes)) return bytes;
   const hasUtf8Bom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
   const decoded = (hasUtf8Bom ? bytes.subarray(3) : bytes).toString('utf8');
-  const redacted = redactSecrets(clean(decoded, preserveDeliverableRefs));
+  const redacted = redactSecrets(clean(reportText ? reportText(decoded) : decoded, !!reportText));
   if (redacted === decoded) return bytes;
   return Buffer.from(hasUtf8Bom ? `\ufeff${redacted}` : redacted, 'utf8');
 }
@@ -507,22 +531,71 @@ function readAttachment(ref: UploadRef, uploads: string, legacy: string) {
   }
 }
 
+// Keep the order used by the spend writer: replay compares serialized usage.
+const usageFields = new Set([
+  'model', 'issueId', 'billingMode', 'subscriptionEstimatedCents', 'pricingUnknown',
+  'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'inputTokensIncludesCache',
+]);
+
+function spendMeta(raw: string): string {
+  const meta: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(parseJsonObject(raw))) {
+    if (!usageFields.has(key)) continue;
+    if (typeof value === 'string') meta[key] = clean(value);
+    else if (typeof value === 'boolean' || typeof value === 'number' || value === null) meta[key] = value;
+  }
+  return JSON.stringify(meta);
+}
+
+function portableSchedule(schedule: Record<string, unknown>) {
+  const raw = typeof schedule.raw === 'string' ? clean(schedule.raw) : undefined;
+  if (schedule.kind === 'periodic' && Number.isSafeInteger(schedule.everyMs)) {
+    return { kind: schedule.kind, everyMs: schedule.everyMs, raw };
+  }
+  if (schedule.kind !== 'conditional') return;
+  const condition = schedule.condition as Record<string, unknown> | undefined;
+  if (!Array.isArray(condition?.clauses)) return;
+  const clauses = condition.clauses.map(clause => {
+    if (clause?.kind === 'agent_idle' && typeof clause.actorId === 'string') {
+      return { kind: clause.kind, actorId: clean(clause.actorId) };
+    }
+    if ((clause?.kind === 'load1' || clause?.kind === 'load5') && typeof clause.op === 'string'
+      && typeof clause.threshold === 'number') {
+      return { kind: clause.kind, op: clean(clause.op), threshold: clause.threshold };
+    }
+  });
+  const { holdMs, timeoutMs, timeoutAt } = condition;
+  if (!Number.isFinite(holdMs) || (timeoutMs != null && !Number.isFinite(timeoutMs)) ||
+      (timeoutAt != null && !Number.isFinite(timeoutAt))) return;
+  return { kind: schedule.kind, raw, condition: { clauses, holdMs, timeoutMs, timeoutAt } };
+}
+
 const queries = (withUploads: boolean, includeCliHistory = false) => ({
   // Actor names are display labels except for commands, where the label can
   // contain an arbitrary shell command. Never serialize the execution context.
-  ...(withUploads ? { actors: `SELECT id,kind,name,
-    parent_id,project_id,issue_id,model,updated_at FROM actors WHERE kind!='root' ORDER BY rowid` } : {}),
+  ...(withUploads ? {
+    actors: `SELECT id,kind,name,
+      parent_id,project_id,issue_id,model,updated_at FROM actors WHERE kind!='root' ORDER BY rowid`,
+    deletedRequestMax: `SELECT j.key AS issue_id, j.value AS num
+      FROM kernel_meta m, json_each(CASE WHEN json_valid(m.val) THEN m.val ELSE '{}' END) j
+      WHERE m.key='deleted_request_max' AND j.type='integer' AND j.value > 0`,
+    apiSpend: `SELECT accounting_id,actor_id,cost_microcents,cost_cents,remainder,created_at,meta
+      FROM api_spend ORDER BY rowid`,
+    providerSpendAccounting: `SELECT accounting_id,actor_id,turn_id,lease_epoch,kind,cost_cents,input_tokens,output_tokens,created_at
+      FROM provider_spend_accounting ORDER BY rowid`,
+    actorSpendTombstones: 'SELECT actor_id,project_id,spent_cents,deleted_at FROM actor_spend_tombstones ORDER BY rowid',
+  } : {}),
   issues: `SELECT id,num,title,body,status,priority,assignee_id,parent_id,
     created_by,created_at,updated_at,owner_exposed_at,owner_signal,notify_at,defer_until,meta
     FROM issues ORDER BY num`,
   ownerRequests: `SELECT inbox_seq,issue_id,request_num,sender_id,summary,created_at,
     resolved_at,resolved_reason,resolved_by,resolved_source_seq FROM owner_requests ORDER BY inbox_seq`,
-  ownerIssueState: `SELECT issue_id,last_read_seq,last_read_at,manual_unread,starred,updated_at
+  ownerIssueState: `SELECT issue_id,last_read_seq,last_read_at,manual_unread,starred,updated_at${withUploads ? ',tab_seen_json' : ''}
     FROM owner_issue_state ORDER BY issue_id`,
   closeEvents: `SELECT id,issue_id,status,summary,closed_by,inbox_seq,created_at
     FROM issue_close_events ORDER BY id`,
   dependencies: 'SELECT issue_id,blocked_by_id,created_at FROM issue_deps',
-  inbox: `SELECT seq,target_actor_id,sender_id,kind,ref_id,created_at,deliver_at,drained_at,payload
+  inbox: `SELECT seq,target_actor_id,sender_id,kind,ref_id,created_at,deliver_at,drained_at,payload${withUploads ? ',delivered_at,console_seen_at' : ''}
     FROM inbox ORDER BY seq`,
   messages: `SELECT id,actor_id,turn_id,role,kind,summary,created_at,
     CASE WHEN json_type(meta,'$.issue')='text' THEN meta ->> '$.issue' END AS issue,
@@ -698,27 +771,25 @@ export function backupReportRenames(paths: Iterable<string>, directories?: Reado
   return renamed;
 }
 
-export function remapBackupReportPaths(key: string, row: Record<string, unknown>, renamed: ReadonlyMap<string, string>) {
-  if (!renamed.size) return;
+export function remapBackupReportPaths(
+  key: string, row: Record<string, unknown>, renamed: ReadonlyMap<string, string>, matches?: MatchReport,
+) {
+  if (!renamed.size && !matches) return;
   if (key === 'reportFiles' && typeof row.path === 'string') {
     row.path = renamed.get(row.path) ?? renamed.get(row.path.replaceAll('\\', '/')) ?? row.path;
     return;
   }
   if (key === 'deliverables' && typeof row.file_path === 'string') {
-    const file = renamed.get(row.file_path) ?? renamed.get(row.file_path.replaceAll('\\', '/'));
-    if (file) {
+    const relative = relativeReport(row.file_path, matches);
+    const file = relative && (renamed.get(relative) ?? relative);
+    if (file && file !== row.file_path) {
       row.file_path = file;
       row.file_name = path.posix.basename(file);
     }
   }
   for (const field of EMBEDDED_DELIVERABLE_FIELDS) {
     const text = row[field];
-    if (typeof text !== 'string' || !hasEmbeddedDeliverablePrefix(text)) continue;
-    row[field] = text.replace(EMBEDDED_DELIVERABLE_RE, (match, target: string, suffix: string) => {
-      const trimmed = target.trim();
-      const file = renamed.get(trimmed) ?? renamed.get(trimmed.replaceAll('\\', '/'));
-      return file ? '![[' + file + suffix + ']]' : match;
-    });
+    if (typeof text === 'string') row[field] = remapReportText(text, renamed, matches);
   }
 }
 
@@ -862,9 +933,10 @@ function registerDeliverableRefIntoScope(
   issueIds: Set<string>,
   nonIssuePaths: Set<string>,
   nonIssueDirs: Set<string>,
+  matches: MatchReport,
 ): void {
-  const normalized = rawPath.trim().replaceAll('\\', '/');
-  if (!isRelativeDeliverablePath(normalized)) return;
+  const normalized = relativeReport(rawPath, matches);
+  if (!normalized) return;
   const parts = normalized.split('/');
   const firstSeg = parts[1] ?? '';
   if (ISSUE_DELIVERABLES_ID_RE.test(firstSeg)) {
@@ -884,14 +956,15 @@ function extractEmbeddedRefsIntoScope(
   issueIds: Set<string>,
   nonIssuePaths: Set<string>,
   nonIssueDirs: Set<string>,
+  matches: MatchReport,
 ): void {
   if (typeof text !== 'string' || !hasEmbeddedDeliverablePrefix(text)) return;
   for (const match of text.matchAll(EMBEDDED_DELIVERABLE_RE)) {
-    registerDeliverableRefIntoScope(match[1]!, issueIds, nonIssuePaths, nonIssueDirs);
+    registerDeliverableRefIntoScope(match[1]!, issueIds, nonIssuePaths, nonIssueDirs, matches);
   }
 }
 
-function queryBackupReportScope(db: ReturnType<typeof openReadOnlyDb>): BackupReportScope {
+function queryBackupReportScope(db: ReturnType<typeof openReadOnlyDb>, matches: MatchReport): BackupReportScope {
   const issueIds = new Set<string>();
   const nonIssuePaths = new Set<string>();
   const nonIssueDirs = new Set<string>();
@@ -916,25 +989,25 @@ function queryBackupReportScope(db: ReturnType<typeof openReadOnlyDb>): BackupRe
       issueIds.add(row.source_id);
     }
     if (typeof row.file_path === 'string') {
-      registerDeliverableRefIntoScope(row.file_path, issueIds, nonIssuePaths, nonIssueDirs);
+      registerDeliverableRefIntoScope(row.file_path, issueIds, nonIssuePaths, nonIssueDirs, matches);
     }
   }
   for (const row of db
     .prepare("SELECT body, meta FROM issues WHERE instr(body, 'deliverables') > 0 OR instr(meta, 'deliverables') > 0")
     .all() as Array<{ body?: unknown; meta?: unknown }>) {
-    extractEmbeddedRefsIntoScope(row.body, issueIds, nonIssuePaths, nonIssueDirs);
-    extractEmbeddedRefsIntoScope(row.meta, issueIds, nonIssuePaths, nonIssueDirs);
+    extractEmbeddedRefsIntoScope(row.body, issueIds, nonIssuePaths, nonIssueDirs, matches);
+    extractEmbeddedRefsIntoScope(row.meta, issueIds, nonIssuePaths, nonIssueDirs, matches);
   }
   for (const row of db
     .prepare("SELECT payload FROM inbox WHERE instr(payload, 'deliverables') > 0")
     .all() as Array<{ payload?: unknown }>) {
-    extractEmbeddedRefsIntoScope(row.payload, issueIds, nonIssuePaths, nonIssueDirs);
+    extractEmbeddedRefsIntoScope(row.payload, issueIds, nonIssuePaths, nonIssueDirs, matches);
   }
   for (const row of db
     .prepare("SELECT summary, meta FROM messages_meta WHERE instr(summary, 'deliverables') > 0 OR instr(meta, 'deliverables') > 0")
     .all() as Array<{ summary?: unknown; meta?: unknown }>) {
-    extractEmbeddedRefsIntoScope(row.summary, issueIds, nonIssuePaths, nonIssueDirs);
-    extractEmbeddedRefsIntoScope(row.meta, issueIds, nonIssuePaths, nonIssueDirs);
+    extractEmbeddedRefsIntoScope(row.summary, issueIds, nonIssuePaths, nonIssueDirs, matches);
+    extractEmbeddedRefsIntoScope(row.meta, issueIds, nonIssuePaths, nonIssueDirs, matches);
   }
   const hasCloseEvents = Boolean(
     db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='issue_close_events'").get(),
@@ -943,7 +1016,7 @@ function queryBackupReportScope(db: ReturnType<typeof openReadOnlyDb>): BackupRe
     for (const row of db
       .prepare("SELECT summary FROM issue_close_events WHERE instr(summary, 'deliverables') > 0")
       .all() as Array<{ summary?: unknown }>) {
-      extractEmbeddedRefsIntoScope(row.summary, issueIds, nonIssuePaths, nonIssueDirs);
+      extractEmbeddedRefsIntoScope(row.summary, issueIds, nonIssuePaths, nonIssueDirs, matches);
     }
   }
   return { issueIds, nonIssuePaths, nonIssueDirs };
@@ -1165,7 +1238,22 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
       nonIssueDirs: new Set(),
     };
     const preRoots = options.includeAttachments ? queryWorkDirs() : [];
-    const preScope = options.includeAttachments ? queryBackupReportScope(db) : emptyScope;
+    const sourceRoots = new Set<string>();
+    const registerRoots = (roots: string[]) => {
+      for (const root of roots) {
+        if (!path.isAbsolute(root)) continue;
+        const absolute = path.resolve(root);
+        sourceRoots.add(absolute.replaceAll('\\', '/'));
+        const real = resolveRealDirectoryOrNull(absolute);
+        if (real) sourceRoots.add(real.replaceAll('\\', '/'));
+      }
+    };
+    if (options.includeAttachments) {
+      const managed = managedReportWorkspace(dbPath, options.env, 'existing');
+      registerRoots([...preRoots, ...(options.historicalWorkFileRoots ?? []), ...(managed ? [managed] : [])]);
+    }
+    const matches: MatchReport = root => sourceRoots.has(root);
+    const preScope = options.includeAttachments ? queryBackupReportScope(db, matches) : emptyScope;
     let { selected, omitted, complete: reportsComplete, directories } = await selectBackupReports(
       dbPath,
       options,
@@ -1177,16 +1265,17 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
     txOpen = true;
     if (options.includeAttachments) {
       const txRoots = queryWorkDirs();
-      const txScope = queryBackupReportScope(db);
+      const txScope = queryBackupReportScope(db, matches);
       const preRootSet = new Set(preRoots);
       if (txRoots.some((r) => !preRootSet.has(r)) || scopeHasNewEntries(preScope, txScope)) {
         db.exec('ROLLBACK');
         txOpen = false;
+        registerRoots(txRoots);
         ({ selected, omitted, complete: reportsComplete, directories } = await selectBackupReports(
           dbPath,
           options,
           txRoots,
-          txScope,
+          queryBackupReportScope(db, matches),
         ));
         db.exec('BEGIN');
         txOpen = true;
@@ -1198,6 +1287,9 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
     const exportedAt = new Date().toISOString();
     const deleted = db.prepare("SELECT val FROM kernel_meta WHERE key='deleted_issue_max'").get();
     const deletedIssueMax = deleted ? Number(deleted.val) : null;
+    const root = options.includeAttachments ? db.prepare(
+      "SELECT id,name,model FROM actors WHERE kind='root' ORDER BY updated_at DESC, rowid LIMIT 1",
+    ).get() : undefined;
     const tableEntries = Object.entries(queries(!!options.includeAttachments, options.includeCliHistory === true));
     const tableNames = tableEntries.map(([name]) => name);
     let hasWorkerMeta = false;
@@ -1260,6 +1352,11 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
 
     // Phase 2: Async redaction, transformation, and bounded-chunk streaming outside SQLite.
     let pending = `{"version":${options.includeAttachments ? 3 : 1},"exportedAt":"${exportedAt}"`;
+    if (root) {
+      const rootActor = { id: clean(String(root.id)), name: clean(String(root.name)),
+        model: typeof root.model === 'string' ? clean(root.model) : null };
+      pending += ',"rootActor":' + JSON.stringify(rootActor);
+    }
     if (deletedIssueMax !== null) pending += `,"deletedIssueMax":${JSON.stringify(deletedIssueMax)}`;
     let count = 0;
     async function* flush() {
@@ -1272,6 +1369,7 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
       }
     }
     const renamed = backupReportRenames(selected.keys(), directories);
+    const renamedPaths = new Set(renamed.values());
     const replyContext = {
       tracesDir: options.tracesDir ?? path.join(path.dirname(dbPath), 'traces'),
       lookupTraceIndex: (id: string) => traceIndexById.get(id),
@@ -1295,7 +1393,11 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
         first = true;
       }
       for (const row of rows) {
-        if (name === 'messages') {
+        if (name === 'apiSpend') {
+          row.meta = spendMeta(String(row.meta));
+        } else if (name === 'ownerIssueState' && typeof row.tab_seen_json === 'string') {
+          row.tab_seen_json = JSON.stringify(parseTabSeenJson(row.tab_seen_json));
+        } else if (name === 'messages') {
           if (row.unpinned === 1) row.systemPin = false;
           delete row.unpinned;
           for (const optStrKey of ['topicSource', 'pinnedBy', 'unpinnedBy', 'unpinReason', 'supersededBy']) {
@@ -1376,10 +1478,15 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
             const schedule = message._schedule as Record<string, unknown> | undefined;
             if (message.cancelled === true || message.cancelled === 1 ||
               schedule?.cancelled === true || schedule?.cancelled === 1) row.cancelled = true;
+            if (schedule && !row.cancelled && !schedule.rearmed && row.drained_at == null &&
+                row.delivered_at == null && Number(row.deliver_at) > Number(row.created_at)) {
+              row._schedule = portableSchedule(schedule);
+            }
           }
           delete row.payload;
         }
         delete row.upload_meta;
+        if (options.includeAttachments) remapBackupReportPaths(name, row, renamed, matches);
         const deliverablesFilePath =
           name === 'deliverables' && typeof row.file_path === 'string' && isRelativeDeliverablePath(row.file_path)
             ? row.file_path
@@ -1389,11 +1496,12 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
           : null;
         for (const [key, value] of Object.entries(row)) {
           if (typeof value !== 'string') continue;
+          if (name === 'apiSpend' && key === 'meta') continue;
           const isDeliverableTextField = EMBEDDED_DELIVERABLE_FIELDS.has(key);
           if (options.includeAttachments && isDeliverableTextField) {
             for (const match of value.matchAll(EMBEDDED_DELIVERABLE_RE)) {
               const file = match[1]!.trim().replaceAll('\\', '/');
-              if (isRelativeDeliverablePath(file) && !selected.has(file)) embedded.add(file);
+              if (isRelativeDeliverablePath(file) && !selected.has(file) && !renamedPaths.has(file)) embedded.add(file);
             }
           }
           if (
@@ -1440,7 +1548,6 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
           if (refs.size) row.attachmentUrls = [...refs];
           rewriteRowUploadUrls(row, renamedUploads);
         }
-        remapBackupReportPaths(name, row, renamed);
         pending += (first ? '' : ',') + JSON.stringify(row);
         first = false;
         count++;
@@ -1479,7 +1586,7 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
           const redactedBytes = redactExportPayloadBuffer(
             bytes,
             redactOpts.filename,
-            redactOpts.preserveDeliverableRefs === true,
+            redactOpts.preserveDeliverableRefs ? text => remapReportText(text, renamed, matches) : undefined,
           );
           if (redactedBytes !== bytes) {
             if (redactedBytes.length > maxFileBytes) {

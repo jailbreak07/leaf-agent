@@ -17,14 +17,15 @@ test('v3 exports only portable actor identities and redacts names and model labe
   t.after(() => db.close());
   db.raw.exec(`
     INSERT INTO actors(id,kind,name,parent_id,project_id,issue_id,status,model,updated_at) VALUES
-      ('agent1','root','private-root',NULL,NULL,NULL,'idle','private-root-model',1),
+      ('agent1','root','Coordinator token=12345',NULL,NULL,NULL,'idle','Bearer private-root-model',1),
       ('p','worker','Project','agent1',NULL,NULL,'idle',NULL,2),
       ('w','worker','Worker token=12345','p','p','I1','running','Bearer private-model',3);
     UPDATE actors SET work_dir='/private-path',workspace_json='{"session":"private-session"}',
       status_line='private-status',description='private-instructions',
       budget_cents=100,spent_cents=25 WHERE id='w';
   `);
-  const snapshot = await json(exportWorkspace(db.dbPath, { includeAttachments: true })) as { actors: unknown[] };
+  const snapshot = await json(exportWorkspace(db.dbPath, { includeAttachments: true })) as { actors: unknown[]; rootActor: unknown };
+  assert.deepEqual(snapshot.rootActor, { id: 'agent1', name: 'Coordinator token=[REDACTED]', model: 'Bearer [REDACTED]' });
   assert.deepEqual(snapshot.actors, [
     { id: 'p', kind: 'worker', name: 'Project', parent_id: 'agent1', project_id: null, issue_id: null, model: null, updated_at: 2 },
     { id: 'w', kind: 'worker', name: 'Worker token=[REDACTED]', parent_id: 'p', project_id: 'p', issue_id: 'I1',
@@ -417,12 +418,12 @@ test('unsupported names, unmanaged paths, redirected files and nonportable issue
   assert.equal(unsupported.attachmentsComplete, false);
   assert.deepEqual(unsupported.attachments, Array(2).fill({ omitted: 'unsupported' }));
   db.raw.exec('DELETE FROM inbox');
-  db.raw.exec(`INSERT INTO issues(id,num,title,body,created_at,updated_at) VALUES ('I1',1,'pdf-check','',1,1)`);
+  db.raw.exec(`INSERT INTO issues(id,num,title,body,created_at,updated_at) VALUES ('I1',1,'unsupported','',1,1)`);
   fs.mkdirSync(path.join(dir, 'deliverables/I1'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'deliverables/I1/proof.pdf'), 'private');
+  fs.writeFileSync(path.join(dir, 'deliverables/I1/proof.bin'), 'private');
   const data = await snapshot();
   assert.equal(data.attachmentsComplete, false);
-  assert.deepEqual(data.reportFiles, [{ path: 'deliverables/I1/proof.pdf', omitted: 'unsupported' }]);
+  assert.deepEqual(data.reportFiles, [{ path: 'deliverables/I1/proof.bin', omitted: 'unsupported' }]);
 });
 
 test('reserve files and directories before resolving nested collisions in either root order', async t => {

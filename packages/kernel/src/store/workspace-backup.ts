@@ -22,6 +22,7 @@ const arrays = new Set([
   ...tables,
   'memories',
   'actors',
+  'deletedRequestMax',
   'ownerRequests',
   'ownerIssueState',
   'deliverables',
@@ -135,20 +136,22 @@ function isAmbiguousRestoreCommitError(err: unknown): boolean {
   );
 }
 
-// Older v3 backups could name both a file and a directory at the same path
-// or contain case-colliding report/upload names across case-insensitive OSes.
+// Older v3 backups could keep absolute paths in metadata, name both a file
+// and a directory at the same path or contain case-colliding names.
 // Only those backups need a second pass over the private metadata spool.
 // Numbered payloads and their order stay untouched.
-async function repairReportPaths(dir: string, paths: Set<string>, uploadRenames: ReadonlyMap<string, string>) {
+async function repairReportPaths(
+  dir: string, paths: Set<string>, uploadRenames: ReadonlyMap<string, string>, legacyPaths: boolean,
+) {
   const renamed = backupReportRenames(paths);
-  if (!renamed.size && !uploadRenames.size) return;
+  if (!renamed.size && !uploadRenames.size && !(legacyPaths && paths.size)) return;
   const fixed = path.join(dir, 'repaired');
   const fd = fs.openSync(fixed, 'wx', 0o600);
   try {
     let count = 0;
     for (const [key, row] of records(dir)) {
       if (++count % 256 === 0) await setImmediate();
-      remapBackupReportPaths(key, row, renamed);
+      remapBackupReportPaths(key, row, renamed, (_, relative) => paths.has(relative));
       remapBackupUploadUrls(key, row, uploadRenames);
       fs.writeFileSync(fd, JSON.stringify([key, row]) + '\n');
     }
@@ -210,7 +213,8 @@ async function readBackup(input: AsyncIterable<Uint8Array>, visit: (key: string,
   const info = JSON.parse(header + part + decoder.decode());
   check([1, 2, 3].includes(info.version) && typeof info.exportedAt === 'string'
     && Number.isFinite(Date.parse(info.exportedAt)) && tables.every(t => seen.has(t) && Array.isArray(info[t])));
-  check(Object.keys(info).every(key => seen.has(key) || ['version','exportedAt','deletedIssueMax','attachmentListTruncated','attachmentsComplete'].includes(key)));
+  check(Object.keys(info).every(key => seen.has(key) || ['version','exportedAt','rootActor','deletedIssueMax','attachmentListTruncated','attachmentsComplete'].includes(key)));
+  if (info.rootActor !== undefined) check(info.version === 3 && info.rootActor && typeof info.rootActor === 'object');
   if (info.version < 3) check(!seen.has('reportFiles') && !seen.has('actors'));
   if (info.version === 1) check(!seen.has('attachments'));
   if (info.version >= 2) check(seen.has('attachments') && typeof info.attachmentsComplete === 'boolean');
@@ -240,7 +244,7 @@ export async function stageWorkspaceBackup<T>(
     const claimedUploadLower = new Set<string>();
     const uploadRenames = new Map<string, string>();
     const reportPaths = new Set<string>();
-    let files = 0, omitted = false, unhashed = false;
+    let files = 0, omitted = false, unhashed = false, legacyPaths = false;
     const fd = fs.openSync(path.join(dir, 'records'), 'wx', 0o600);
     try {
       const info = await readBackup(input, (key, row) => {
@@ -276,16 +280,20 @@ export async function stageWorkspaceBackup<T>(
           check(++files <= 200000);
           fs.writeFileSync(path.join(dir, String(files)), bytes, { flag: 'wx', mode: 0o600 });
           delete row.base64;
+        } else if (!legacyPaths) {
+          legacyPaths = Object.values(row).some(value =>
+            typeof value === 'string' && /[\\/]deliverables[\\/]|deliverables\\/.test(value));
         }
         fs.writeFileSync(fd, JSON.stringify([key, row]) + '\n');
       });
       if (info.deletedIssueMax !== undefined) {
         fs.writeFileSync(fd, JSON.stringify(['deletedIssueMax', { num: info.deletedIssueMax }]) + '\n');
       }
+      if (info.rootActor) fs.writeFileSync(fd, JSON.stringify(['rootActor', info.rootActor]) + '\n');
       check(info.version !== 3 || !unhashed);
       omitted ||= info.version < 3 || !info.attachmentsComplete || !!info.attachmentListTruncated;
     } finally { fs.closeSync(fd); }
-    await repairReportPaths(dir, reportPaths, uploadRenames);
+    await repairReportPaths(dir, reportPaths, uploadRenames, legacyPaths);
     let result: T;
     try {
       result = await commit(target, { files, incomplete: omitted });

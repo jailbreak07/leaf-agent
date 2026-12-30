@@ -7,6 +7,7 @@
  * JS UDFs inside SQLite triggers (pure-SQL `AFTER DELETE` triggers handle GC/deletes).
  */
 
+import { isUtf8 } from 'node:buffer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -104,8 +105,13 @@ function getDeliverableIndexMode(filePath: string): 'html' | 'text' | null {
   const base = filePath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? filePath;
   const ext = path.posix.extname(base).toLowerCase();
   if (ext === '.html' || ext === '.htm') return 'html';
-  if (ext === '.md' || ext === '.markdown' || ext === '.txt') return 'text';
+  if (/^\.(md|markdown|txt|log|json|jsonl|ndjson|csv|tsv|ya?ml|xml|svg)$/.test(ext)) return 'text';
   return null;
+}
+
+function decodeDeliverableText(bytes: Buffer): string | null {
+  if (bytes.includes(0) || !isUtf8(bytes) || bytes.subarray(0, 5).equals(Buffer.from('%PDF-'))) return null;
+  return bytes.toString('utf8');
 }
 
 export function readBoundedUtf8File(
@@ -161,7 +167,7 @@ export function readBoundedUtf8File(
     if (offset === maxBytes) {
       end = trimTruncatedUtf8Length(buf, offset);
     }
-    return buf.subarray(0, end).toString('utf8');
+    return decodeDeliverableText(buf.subarray(0, end));
   } catch {
     return null;
   } finally {
@@ -237,7 +243,7 @@ export async function readBoundedUtf8FileAsync(
     if (offset === maxBytes) {
       end = trimTruncatedUtf8Length(buf, offset);
     }
-    return buf.subarray(0, end).toString('utf8');
+    return decodeDeliverableText(buf.subarray(0, end));
   } catch {
     return null;
   } finally {

@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
-import { openKernelDb } from '../../kernel/src/index.ts';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 
 test('leaf --help and leaf export --help both advertise markdown and issue export flags', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-export-help-'));
@@ -167,6 +168,141 @@ test('leaf import restores large portable backups to a new data directory withou
     }
     assert.equal(dest.raw.prepare('SELECT body FROM issues').get()?.body, '![[deliverables/I1/guide.md]]');
   } finally { dest.close(); }
+});
+
+test('portable v3 survives moving reports and restarts with recurring timers, request numbers and spend intact', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-v3-'));
+  let kernel: KernelServer | undefined;
+  let client: KernelClient | undefined;
+  let destDb: ReturnType<typeof openKernelDb> | undefined;
+  t.after(async () => {
+    await client?.close();
+    await kernel?.close();
+    destDb?.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const source = path.join(dir, 'source'), target = path.join(dir, 'target');
+  const work = path.join(source, 'workspace');
+  const archive = path.join(dir, 'backup.json');
+  const cli = path.resolve(import.meta.dirname, '../bin/leaf.mjs');
+  const run = (...args: string[]) => {
+    const res = spawnSync(process.execPath, [cli, ...args], {
+      env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, LEAF_CTX_USE_SRC: '1' }, encoding: 'utf8',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.doesNotMatch(res.stderr, /omitted|incomplete/i);
+    return res.stdout;
+  };
+  const prefix = 'deliverables/I1/';
+  const abs = path.join(work, prefix, 'deep.md');
+  const link = `![[${abs}#part|Read]]`;
+  const portable = `![[${prefix}deep.md#part|Read]]`;
+  const deep = 'detail '.repeat(500);
+  const pdf = Buffer.concat([Buffer.from('%PDF-1.7\nbinaryneedle token=12345'), Buffer.of(0xff, 0, 0xfe)]);
+  const files = new Map<string, string | Buffer>([
+    ['deep.md', deep + 'markdownneedle'], ['metrics.txt', deep + 'plaintextneedle'],
+    ['eval.jsonl', JSON.stringify({ value: deep + 'jsonlinesneedle' })],
+    ['summary.pdf', pdf], ['data.csv', 'key,value\n1,csvneedle'], ['chart.svg', '<svg><title>chartneedle</title></svg>'],
+    ['points.tsv', 'key\tvalue'], ['settings.yaml', 'flag: true'], ['results.log', 'complete'],
+    ['details.docx', Buffer.of(0x50, 0x4b, 3, 4, 0, 0xfe)], ['more.md', link],
+  ]);
+  const at = Date.now() - 60_000;
+  const later = at + 3_600_000;
+  const periodic = { kind: 'periodic', everyMs: 3_600_000, raw: 'every 1h' };
+  const conditional = { kind: 'conditional', condition: {
+    clauses: [{ kind: 'load1', op: '<', threshold: 0 }], holdMs: 0, timeoutMs: 3_600_000, timeoutAt: later,
+  } };
+  const src = openKernelDb(path.join(source, 'state.db'));
+  try {
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    src.raw.prepare("INSERT INTO actors(id,kind,name,model,work_dir,updated_at) VALUES ('lead','root','Coordinator','mock/model',?,1)").run(work);
+    src.raw.exec(`INSERT INTO actors(id,kind,name,parent_id,updated_at) VALUES ('w','worker','Helper','lead',2);
+      INSERT INTO kernel_meta VALUES ('deleted_issue_max','4',1),('deleted_request_max','{"I1":7}',1);
+      INSERT INTO api_spend VALUES
+        ('first','lead',1500000,2,-500000,2,'{"model":"mock/model","billingMode":"billed","debug":"privatevalue"}'),
+        ('second','lead',1200000,1,-300000,1,'{"billingMode":"billed"}');
+      INSERT INTO provider_spend_accounting VALUES ('first','lead','t',1,'main',2,10,20,2);
+      INSERT INTO actor_spend_tombstones VALUES ('former','project',3,3)`);
+    src.raw.prepare(`INSERT INTO issues(id,num,title,body,status,assignee_id,created_by,created_at,updated_at,meta)
+      VALUES ('I1',1,'Report',?,'doing','lead','lead',1,2,?)`).run(link, JSON.stringify({ result: link }));
+    src.raw.exec(`INSERT INTO owner_issue_state(issue_id,tab_seen_json,updated_at) VALUES ('I1','{"comments":5,"reports":3}',3)`);
+    const post = src.raw.prepare(`INSERT INTO inbox(seq,target_actor_id,sender_id,kind,ref_id,payload,created_at,deliver_at,delivered_at,console_seen_at)
+      VALUES (?,?,'lead',?,'I1',?,${at},?,?,?)`);
+    post.run(1, 'user', 'issue_say', JSON.stringify({ text: link }), at, at, null);
+    post.run(2, 'user', 'message', '{"text":"seen"}', at, at, at + 5);
+    post.run(3, 'lead', 'message', JSON.stringify({ text: 'hourly', _schedule: { ...periodic, debug: 'privatevalue' } }), later, null, null);
+    post.run(4, 'lead', 'message', JSON.stringify({ text: 'wait', _schedule: conditional }), later, null, null);
+    src.raw.exec(`INSERT INTO owner_requests VALUES (1,'I1',1,'lead','first',1,2,'answered','user',2)`);
+    src.raw.prepare(`INSERT INTO messages_meta(id,actor_id,role,kind,summary,created_at,meta)
+      VALUES ('m','lead','assistant','message',?,3,?)`).run(link, JSON.stringify({ content: link }));
+    const insert = src.raw.prepare(`INSERT INTO deliverables(source_kind,source_id,file_n,file_path,file_name,file_format,file_role,
+      message_id,from_actor,at,content_mtime,content_excerpt) VALUES ('issue','I1',?,?,?,?,'embed','body:I1','lead',2,123,'detail')`);
+    let n = 0;
+    for (const [name, bytes] of files) {
+      const file = path.join(work, prefix, name);
+      fs.writeFileSync(file, bytes);
+      insert.run(n++, file, name, path.extname(name).slice(1));
+    }
+  } finally { src.close(); }
+  const output = run('export', '--data-dir', source, '--include-attachments');
+  const snapshot = JSON.parse(output);
+  assert.equal(snapshot.attachmentsComplete, true);
+  assert.equal(snapshot.reportFiles.length, files.size);
+  assert.ok(!output.includes(JSON.stringify(source).slice(1, -1)));
+  assert.doesNotMatch(output, /privatevalue/);
+  fs.writeFileSync(archive, output);
+  fs.rmSync(source, { recursive: true });
+  run('import', archive, '--data-dir', target);
+  const db = destDb = openKernelDb(path.join(target, 'state.db'));
+  const sql = db.raw;
+  const dest = String(sql.prepare("SELECT work_dir FROM actors WHERE kind='root'").get()?.work_dir);
+  assert.equal(fs.realpathSync(dest), fs.realpathSync(path.join(target, 'workspace')));
+  assert.deepEqual(sql.prepare("SELECT id,name,model FROM actors WHERE kind='root'").all().map(row => ({ ...row })),
+    [{ id: 'lead', name: 'Coordinator', model: 'mock/model' }]);
+  assert.equal(sql.prepare("SELECT parent_id FROM actors WHERE id='w'").get()?.parent_id, 'lead');
+  assert.equal(sql.prepare("SELECT assignee_id FROM issues WHERE id='I1'").get()?.assignee_id, 'lead');
+  assert.equal(sql.prepare('SELECT body FROM issues').get()?.body, portable);
+  assert.equal(sql.prepare("SELECT json_extract(meta,'$.result') AS result FROM issues").get()?.result, portable);
+  assert.equal(sql.prepare("SELECT json_extract(meta,'$.content') AS content FROM messages_meta WHERE id='m'").get()?.content, portable);
+  assert.equal(sql.prepare("SELECT json_extract(payload,'$.text') AS text FROM inbox WHERE seq=1").get()?.text, portable);
+  assert.equal(sql.prepare("SELECT 1 FROM deliverables WHERE file_path NOT LIKE 'deliverables/%'").get(), undefined);
+  for (const [name, bytes] of files) {
+    const file = path.join(dest, prefix, name);
+    assert.deepEqual(fs.readFileSync(file), Buffer.from(name === 'more.md' ? portable : bytes));
+  }
+  const hit = sql.prepare(`SELECT d.file_path, d.content_mtime FROM deliverables_fts_v3 f
+    JOIN deliverables d ON d.rowid=f.rowid WHERE deliverables_fts_v3 MATCH ?`);
+  for (const [needle, name] of [['markdownneedle', 'deep.md'], ['plaintextneedle', 'metrics.txt'],
+    ['jsonlinesneedle', 'eval.jsonl'], ['csvneedle', 'data.csv'], ['chartneedle', 'chart.svg']]) {
+    const row = hit.get(needle);
+    assert.equal(row?.file_path, prefix + name, needle);
+    assert.equal(row.content_mtime, Math.trunc(fs.statSync(path.join(dest, prefix, name)).mtimeMs));
+  }
+  assert.equal(hit.get('binaryneedle'), undefined);
+  assert.deepEqual(sql.prepare('SELECT console_seen_at FROM inbox ORDER BY seq').all().map(r => r.console_seen_at),
+    [null, at + 5, null, null]);
+  assert.equal(sql.prepare('SELECT tab_seen_json FROM owner_issue_state').get()?.tab_seen_json, '{"comments":5,"reports":3}');
+  assert.deepEqual(sql.prepare('SELECT remainder FROM api_spend ORDER BY rowid').all().map(r => r.remainder), [-500000, -300000]);
+  assert.equal(sql.prepare('SELECT input_tokens FROM provider_spend_accounting').get()?.input_tokens, 10);
+  assert.equal(sql.prepare('SELECT spent_cents FROM actor_spend_tombstones').get()?.spent_cents, 3);
+  const timer = sql.prepare("SELECT payload FROM inbox WHERE seq=? AND target_actor_id='lead' AND drained_at IS NULL AND delivered_at IS NULL");
+  assert.deepEqual(JSON.parse(String(timer.get(3)?.payload))._schedule, periodic);
+  assert.deepEqual(JSON.parse(String(timer.get(4)?.payload))._schedule, conditional);
+  // Advance only the first deadline, then let the real scheduler hydrate and rearm it.
+  sql.prepare('UPDATE inbox SET deliver_at=? WHERE seq=3').run(Date.now() - 1);
+  const socketPath = path.join(dir, 'kernel.sock');
+  kernel = new KernelServer(db, { socketPath, groupCommitMs: 1 });
+  await kernel.start();
+  client = new KernelClient(socketPath);
+  await client.connect();
+  await client.request({ op: 'inbox.post', message: {
+    targetActorId: 'user', senderId: 'lead', kind: 'issue_say', refId: 'I1', needsReply: true, payload: { text: 'Next?' },
+  } });
+  assert.equal(sql.prepare('SELECT max(request_num) AS num FROM owner_requests').get()?.num, 8);
+  const next = sql.prepare(`SELECT deliver_at FROM inbox WHERE seq>4 AND target_actor_id='lead'
+    AND json_extract(payload,'$._schedule.kind')='periodic' AND drained_at IS NULL`);
+  for (let i = 0; i < 100 && !next.get(); i++) await sleep(20);
+  assert.ok(Number(next.get()?.deliver_at) > Date.now());
 });
 
 test('leaf import reads v1/v2 history, reports legacy omissions and rejects truncated input', t => {
