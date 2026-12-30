@@ -3,14 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { runCasGcAsync, type KernelDb } from '../../kernel/src/index.ts';
+import { PolicyStore } from '../../platform/src/index.ts';
 import {
-  PolicyStore,
   flushLiveActorContextTelemetry,
   markLiveActorContextTelemetrySettled,
   recordLiveActorContextTelemetry,
   resetLiveActorContextTelemetryMemoryForTests,
   resolveLiveTelemetrySidecarDir,
-} from '../../platform/src/index.ts';
+} from '../../store/src/index.ts';
 import { fetchJson, postJson } from './helpers/http.ts';
 import { startGatewayStack } from './helpers/stack.ts';
 

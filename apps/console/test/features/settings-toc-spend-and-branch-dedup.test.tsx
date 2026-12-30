@@ -195,25 +195,25 @@ describe("Settings TOC + balanced SpendQuotaView + deduplicated BranchConversati
 			statusLine: "正在核验 /board 与 /settings 视口层级",
 			updatedAt: NOW - 1_000,
 		};
-		const multiProject: WireActor = {
-			id: "proj-multi",
+		const multiWorker: WireActor = {
+			id: "w-multi",
 			name: "Console 多工单项目",
-			kind: "project",
+			kind: "worker",
 			status: "running",
 			parentId: "agent1",
 			issueId: "I101",
 			model: "delegate:agy/gemini-4-neon",
-			meta: { branch: "p-multi" },
+			meta: { branch: "w-multi" },
 			updatedAt: NOW - 2_000,
 		};
 		const issues: WireIssueSummary[] = [
-			makeIssue({ id: "I101", title: "拍板：顶栏视觉层级对齐方案", assigneeId: "w-single", projectId: "proj-multi",
+			makeIssue({ id: "I101", title: "拍板：顶栏视觉层级对齐方案", assigneeId: "w-single",
 				state: "in_progress", updatedAt: NOW - 1_000 }),
-			makeIssue({ id: "I102", title: "设置页目录与花费布局优化", projectId: "proj-multi", state: "todo", updatedAt: NOW - 2_000 }),
-			makeIssue({ id: "I103", title: "移动端排版复检", projectId: "proj-multi", state: "todo", updatedAt: NOW - 3_000 }),
+			makeIssue({ id: "I102", title: "设置页目录与花费布局优化", assigneeId: "w-multi", state: "todo", updatedAt: NOW - 2_000 }),
+			makeIssue({ id: "I103", title: "移动端排版复检", assigneeId: "w-multi", state: "todo", updatedAt: NOW - 3_000 }),
 		];
 		const store = new SyncStore();
-		store.hydrate(makeBootstrap({ actors: [rootActor, singleWorker, multiProject], openIssues: issues }));
+		store.hydrate(makeBootstrap({ actors: [rootActor, singleWorker, multiWorker], openIssues: issues }));
 		const lane = new LiveLaneStore();
 
 		vi.stubGlobal("fetch", vi.fn(async () => jsonRes({ entries: [], truncated: false })));
@@ -259,10 +259,10 @@ describe("Settings TOC + balanced SpendQuotaView + deduplicated BranchConversati
 		expect(container.querySelector("[data-linked-issue-strip]")).toBeNull();
 		expect(container.querySelector("[data-branch-summary-pane]")).toBeNull();
 
-		// 2) Multi-issue project with issuesOpen=true: strip excludes primary I101, right pane omits duplicate actor/
+		// 2) Multi-issue worker with issuesOpen=true: strip excludes primary I101, right pane omits duplicate actor/
 		// model header,
 		//    and the primary card and strip yield together to the summary only when the page has room.
-		renderPage("proj-multi");
+		renderPage("w-multi");
 		await flushMicrotasks();
 
 		expect(container.querySelector("[data-chat-toggle-issues]")).not.toBeNull();
