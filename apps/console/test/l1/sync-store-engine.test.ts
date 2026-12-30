@@ -1470,4 +1470,117 @@ describe("SyncStore + SyncEngine L1 property & performance tests", () => {
 		expect(store.messages.get("inbox:1")?.receipt?.readAt).toBe(t0 + 1_200);
 		expect(store.messages.get("inbox:2")?.receipt?.readAt).toBe(t0 + 1_200);
 	});
+
+	it("normalizes lowercase issueId and threadId into the canonical uppercase issue bucket", () => {
+		const store = new SyncStore();
+		store.hydrate(makeBootstrap("ep-case", 10, [makeIssue(42)]));
+		store.applyAction({
+			seq: 11,
+			op: "upsert",
+			entityType: "message",
+			entityId: "inbox:99",
+			payload: {
+				id: "inbox:99",
+				seq: 1_000_000_099,
+				threadId: "issue:i42",
+				issueId: "i42",
+				senderId: "agent1",
+				senderName: "Assistant",
+				role: "assistant",
+				text: "Canonical bucket check",
+				createdAt: 1_700_000_000_000,
+			},
+		});
+		const items = store.getThreadMessages("issue:I42");
+		expect(items).toHaveLength(1);
+		expect(items[0]?.issueId).toBe("I42");
+		expect(items[0]?.threadId).toBe("issue:I42");
+	});
+
+	it("retries gap catch-up once when joining a stale in-flight catchUpDelta for both SSE and follower tabs", async () => {
+		const store = new SyncStore();
+		const sources: FakeEventSource[] = [];
+		let releaseStale!: () => void;
+		const staleGate = new Promise<void>((r) => { releaseStale = r; });
+		let syncCalls = 0;
+
+		const engine = new SyncEngine({
+			store,
+			createChannel: () => null,
+			createEventSource: (url) => {
+				const es = new FakeEventSource(url);
+				sources.push(es);
+				return es;
+			},
+			fetchJson: async <T,>(path: string): Promise<T> => {
+				if (path === "/api/bootstrap") {
+					return makeBootstrap("ep-gap-join", 10, [makeIssue(7)]) as T;
+				}
+				if (path.startsWith("/api/sync?")) {
+					syncCalls += 1;
+					if (syncCalls === 1) {
+						await staleGate;
+						return { epoch: "ep-gap-join", seq: 10, minSeq: 1, hasMore: false, actions: [] } as T;
+					}
+					return {
+						epoch: "ep-gap-join",
+						seq: 12,
+						minSeq: 1,
+						hasMore: false,
+						actions: [
+							{
+								seq: 11,
+								op: "upsert",
+								entityType: "message",
+								entityId: "inbox:55",
+								payload: {
+									id: "inbox:55",
+									seq: 1_000_000_055,
+									threadId: "issue:I7",
+									issueId: "I7",
+									senderId: "agent1",
+									senderName: "Assistant",
+									role: "assistant",
+									text: "Recovered after stale join",
+									createdAt: 1_700_000_001_000,
+								},
+							},
+							{
+								seq: 12,
+								op: "upsert",
+								entityType: "issue",
+								entityId: "I7",
+								payload: { ...makeIssue(7), updatedAt: 1_700_000_001_000, latestUnreadSeq: 55 },
+							},
+						],
+					} as T;
+				}
+				throw new Error(`Unexpected path: ${path}`);
+			},
+		});
+
+		engine.start();
+		await vi.waitFor(() => expect(sources.length).toBe(1));
+		sources[0]!.onopen?.();
+
+		// Start a stale catchUpDelta before seq=11,12 arrive
+		const preflight = engine.catchUpDelta();
+		// SSE gap (seq=12 > appliedSeq=10+1) joins preflight
+		sources[0]!.emit("sync", JSON.stringify({
+			seq: 12,
+			op: "upsert",
+			entityType: "issue",
+			entityId: "I7",
+			payload: { ...makeIssue(7), updatedAt: 1_700_000_001_000, latestUnreadSeq: 55 },
+		}));
+		releaseStale();
+		await preflight;
+
+		await vi.waitFor(() => expect(store.appliedSeq).toBe(12));
+		expect(syncCalls).toBe(2);
+		expect(sources).toHaveLength(1);
+		expect(sources[0]!.closed).toBe(false);
+		expect(store.getThreadMessages("issue:I7").map((m) => m.id)).toEqual(["inbox:55"]);
+		engine.stop();
+	});
 });

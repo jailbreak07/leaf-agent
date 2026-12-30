@@ -1899,4 +1899,126 @@ describe('Slice V6-D: Gateway backend fixes (Items #3, #4, #7, #8)', () => {
     assert.equal(syncIssue?.payload?.meta?.steps?.length, 3, '/api/sync issue report must retain steps');
     assert.equal(syncMain?.payload?.meta?.steps?.length, 3, '/api/sync main report must retain steps');
   });
+
+  it('9. streams and delta-syncs issue_say replies with deliverables, needs_decision, and lowercase ref_id immediately under write churn without stale /api/sync coalescing', async () => {
+    const kdb = openKernelDb(dbPath);
+    const tBase = Date.now();
+    try {
+      kdb.raw
+        .prepare(
+          `INSERT INTO issues (id, num, title, status, priority, created_at, updated_at, owner_exposed_at)
+           VALUES ('I888', 888, 'Live issue reply sync regression', 'doing', 1, ?, ?, ?)`,
+        )
+        .run(tBase, tBase, tBase);
+
+      // Trigger active write churn (>= 6 SQLite data_version bumps within 500ms) so response-cache churn detection is active.
+      for (let i = 0; i < 6; i += 1) {
+        kdb.raw.prepare(`UPDATE issues SET updated_at = ? WHERE id = 'I888'`).run(tBase + i + 1);
+        const churnRes = await fetchJson<{ seq: number }>(`${baseUrl}/api/sync?since=0&limit=500`);
+        assert.equal(churnRes.status, 200);
+      }
+
+      const boot = await fetchJson<{ epoch: string; dbEpoch: string; seq: number }>(`${baseUrl}/api/bootstrap`);
+      assert.equal(boot.status, 200);
+      const cursor = boot.body.seq;
+
+      // Warm GET /api/sync?since=<cursor> with an empty delta right before the out-of-band issue_say commit.
+      const emptyBefore = await fetchJson<{ seq: number; actions: unknown[] }>(
+        `${baseUrl}/api/sync?since=${cursor}&epoch=${encodeURIComponent(boot.body.epoch)}&limit=500`,
+      );
+      assert.equal(emptyBefore.status, 200);
+      assert.equal(emptyBefore.body.actions.length, 0);
+
+      let insertedInboxSeq = 0;
+      const ssePromise = readSseEvents(
+        `${baseUrl}/api/sync/stream?since=${cursor}&epoch=${encodeURIComponent(boot.body.epoch)}&batch=1&liveBatch=1`,
+        {
+          count: 1,
+          timeoutMs: 4_000,
+          onConnected: () => {
+            const replyAt = Date.now();
+            kdb.inTransaction(() => {
+              const insInbox = kdb.raw.prepare(
+                `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, deliver_at, created_at)
+                 VALUES ('user', 'root', 'issue_say', 'i888', ?, ?, ?)`,
+              );
+              insertedInboxSeq = Number(
+                insInbox.run(
+                  JSON.stringify({
+                    text: '交付结论已就绪，请拍板：\n\n![[deliverables/I888/plan.html]]',
+                    signal: 'needs_decision',
+                  }),
+                  replyAt,
+                  replyAt,
+                ).lastInsertRowid,
+              );
+              kdb.raw
+                .prepare(`UPDATE issues SET owner_signal = 'needs_decision', notify_at = ?, updated_at = ? WHERE id = 'I888'`)
+                .run(replyAt, replyAt);
+              kdb.appendSyncAction(
+                'inbox',
+                String(insertedInboxSeq),
+                'upsert',
+                {
+                  seq: insertedInboxSeq,
+                  targetActorId: 'user',
+                  senderId: 'root',
+                  kind: 'issue_say',
+                  refId: 'i888',
+                  signal: 'needs_decision',
+                },
+                replyAt,
+              );
+              kdb.appendSyncAction(
+                'issue',
+                'I888',
+                'event',
+                { id: 'I888', updatedAt: replyAt, touchOnly: true, ownerSignal: 'needs_decision', notifyAt: replyAt },
+                replyAt,
+              );
+            });
+          },
+          predicate: (ev) => {
+            if (ev.event === 'sync') {
+              return (ev.data as { entityType?: string }).entityType === 'message';
+            }
+            if (ev.event === 'sync_batch' && Array.isArray(ev.data)) {
+              return (ev.data as Array<{ entityType?: string }>).some((a) => a.entityType === 'message');
+            }
+            return false;
+          },
+        },
+      );
+
+      const sseEvents = await ssePromise;
+      assert.equal(sseEvents.length, 1);
+      const sseActions = Array.isArray(sseEvents[0]!.data)
+        ? (sseEvents[0]!.data as Array<Record<string, unknown>>)
+        : [sseEvents[0]!.data];
+      const sseMsg = sseActions.find((a) => a.entityType === 'message' && a.entityId === `inbox:${insertedInboxSeq}`);
+      assert.ok(sseMsg, 'SSE must push newly persisted issue_say immediately');
+      const ssePayload = sseMsg.payload as Record<string, unknown>;
+      assert.equal(ssePayload.issueId, 'I888', 'lowercase ref_id must be canonicalized to uppercase I888');
+      assert.equal(ssePayload.threadId, 'I888');
+      assert.equal(ssePayload.signal, 'needs_decision');
+      assert.match(String(ssePayload.text ?? ''), /deliverables\/I888\/plan\.html/);
+
+      // Immediately fetch the SAME /api/sync URL (inside the old 250ms coalesce window): must NOT serve stale empty cache.
+      const deltaAfter = await fetchJson<{
+        seq: number;
+        actions: Array<{ entityType: string; entityId: string; op: string; payload?: Record<string, unknown> }>;
+      }>(`${baseUrl}/api/sync?since=${cursor}&epoch=${encodeURIComponent(boot.body.epoch)}&limit=500`);
+      assert.equal(deltaAfter.status, 200);
+      assert.ok(deltaAfter.body.seq > cursor, '/api/sync must advance cursor immediately under write churn');
+      const syncMsg = deltaAfter.body.actions.find(
+        (a) => a.entityType === 'message' && a.entityId === `inbox:${insertedInboxSeq}` && a.op === 'upsert',
+      );
+      assert.ok(syncMsg, '/api/sync must return the newly committed issue_say without waiting for coalesce window');
+      assert.equal(syncMsg.payload?.issueId, 'I888');
+      assert.equal(syncMsg.payload?.threadId, 'I888');
+      assert.equal(syncMsg.payload?.signal, 'needs_decision');
+    } finally {
+      kdb.close();
+    }
+  });
 });
