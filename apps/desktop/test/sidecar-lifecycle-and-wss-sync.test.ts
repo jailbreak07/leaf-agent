@@ -224,6 +224,8 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
     const fallback = createFakeNvmCodexAndGitBinDir(path.join(tmp, 'fallback'));
     const login = createFakeNvmCodexAndGitBinDir(path.join(tmp, 'login'));
     const worker = new Worker(SIDECAR_ENTRY, { env, argv: ['--socket', socketPath], stdout: true });
+    const unexpectedWorkerMessages: unknown[] = [];
+    worker.on('message', msg => { unexpectedWorkerMessages.push(msg); });
     const client = new DesktopIpcClient({ socketPath, authToken, requestTimeoutMs: 5_000 });
     t.after(async () => {
       await client.close();
@@ -248,6 +250,7 @@ describe('Desktop Sidecar cold-start shell PATH hydration & WSS capability synch
     });
     worker.postMessage({ type: 'leaf.env.snapshot', env: { PATH: login, LEAF_ENV_HYDRATED: '1', ...node } });
     await waitForCondition(() => refreshed);
+    assert.deepEqual(unexpectedWorkerMessages, []);
   });
 
   it('waits within bounded envReady budget on real ipc-transport.ts subprocess cold start (250ms .bash_profile) so initial WSS hello reports codex + git-sync:v1 immediately', async (t: TestContext) => {

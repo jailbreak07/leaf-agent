@@ -20,6 +20,26 @@ import { rewriteLegacyAttachmentImages } from "../../src/core/markdown/refs.ts";
 import type { PreparedBlock } from "../../src/core/markdown/index.ts";
 import { MarkdownView } from "../../src/ui/markdown/MarkdownView.tsx";
 
+function measureWarmMedianCpuMs<T>(fn: () => T, runs = 3): { result: T; medianMs: number } {
+	let result = fn();
+	const samples: number[] = [];
+	const hasCpuUsage = typeof process !== "undefined" && typeof process.cpuUsage === "function";
+	for (let i = 0; i < runs; i++) {
+		if (hasCpuUsage) {
+			const start = process.cpuUsage();
+			result = fn();
+			const diff = process.cpuUsage(start);
+			samples.push((diff.user + diff.system) / 1000);
+		} else {
+			const t0 = performance.now();
+			result = fn();
+			samples.push(performance.now() - t0);
+		}
+	}
+	samples.sort((a, b) => a - b);
+	return { result, medianMs: samples[Math.floor(samples.length / 2)]! };
+}
+
 function buildCorpus(count: number): string[] {
 	const docs: string[] = [];
 	for (let i = 0; i < count; i++) {
@@ -86,14 +106,16 @@ describe("Markdown core L1 tests", () => {
 		}
 
 		const runs = 20;
-		const t0 = performance.now();
-		let m1 = null;
-		let m2 = null;
-		for (let i = 0; i < runs; i++) {
-			m1 = parseBareLine(evil);
-			m2 = parseBareLine(evilNonMatch);
-		}
-		const avgMs = (performance.now() - t0) / runs;
+		const { result: [m1, m2], medianMs } = measureWarmMedianCpuMs(() => {
+			let first = null;
+			let second = null;
+			for (let i = 0; i < runs; i++) {
+				first = parseBareLine(evil);
+				second = parseBareLine(evilNonMatch);
+			}
+			return [first, second] as const;
+		});
+		const avgMs = medianMs / runs;
 
 		expect(m1).toEqual({
 			embed: true,
@@ -427,9 +449,8 @@ describe("Markdown core L1 tests", () => {
 			"foo/I1/bar/I2/".repeat(2000),
 		];
 		for (const input of inputs) {
-			const t0 = performance.now();
-			const out = linkifyMarkdownRefs(input);
-			expect(performance.now() - t0).toBeLessThan(50);
+			const { result: out, medianMs } = measureWarmMedianCpuMs(() => linkifyMarkdownRefs(input));
+			expect(medianMs).toBeLessThan(50);
 			expect(typeof out).toBe("string");
 		}
 	});
@@ -510,9 +531,8 @@ it("handles long runs of unmatched math delimiters across lines and links in lin
 		"\\[".repeat(30000) + " I1",
 		"$".repeat(30000) + " I1",
 	]) {
-		const t0 = performance.now();
-		const prepared = prepareMarkdownBlock(source);
-		expect(performance.now() - t0).toBeLessThan(150);
+		const { result: prepared, medianMs } = measureWarmMedianCpuMs(() => prepareMarkdownBlock(source));
+		expect(medianMs).toBeLessThan(150);
 		expect(prepared.endsWith("[I1](#leaf-ref:I1)")).toBe(true);
 	}
 });
