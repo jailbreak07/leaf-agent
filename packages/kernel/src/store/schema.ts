@@ -798,11 +798,11 @@ CREATE TABLE IF NOT EXISTS inbox (
 
 CREATE INDEX IF NOT EXISTS idx_inbox_pending ON inbox(target_actor_id, drained_at, deliver_at);
 -- Claim turns in recipient/priority/sequence order. The partial index keeps
--- drained history out of the hot path and lets the bounded claim stop after K
--- rows instead of sorting every due row for the recipient.
+-- drained history and Owner-targeted rows out of the hot path and lets the
+-- bounded claim stop after K rows instead of sorting every due row for the recipient.
 CREATE INDEX IF NOT EXISTS idx_inbox_claim_priority
   ON inbox(target_actor_id, drained_at, ${inboxClaimPrioritySql()}, seq)
-  WHERE drained_at IS NULL;
+  WHERE drained_at IS NULL AND target_actor_id != 'user';
 CREATE INDEX IF NOT EXISTS idx_inbox_worker_target_seq_desc ON inbox(target_actor_id, seq DESC)
   WHERE target_actor_id != 'user';
 CREATE INDEX IF NOT EXISTS idx_inbox_sender_created_seq_desc ON inbox(sender_id, created_at DESC, seq DESC);

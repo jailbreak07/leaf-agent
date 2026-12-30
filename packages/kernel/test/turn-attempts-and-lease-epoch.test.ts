@@ -50,17 +50,31 @@ describe('Durable TurnAttempt, monotonic leaseEpoch, conflict-class STALE, and a
     const h = openTempKernelDb('leaf-claim-plan-');
     try {
       const now = Date.now();
-      const plan = h.db.raw
-        .prepare(
-          `EXPLAIN QUERY PLAN
-           SELECT seq FROM inbox INDEXED BY idx_inbox_claim_priority
-           WHERE target_actor_id = ? AND drained_at IS NULL AND ${inboxDueSql()}
-           ORDER BY ${inboxClaimPrioritySql()}, seq ASC LIMIT ?`,
-        )
-        .all('worker', now, 4) as Array<{ detail: string }>;
-      const details = plan.map((row) => row.detail).join('\n');
-      assert.match(details, /idx_inbox_claim_priority/);
-      assert.doesNotMatch(details, /TEMP B-TREE FOR ORDER BY/);
+      const ins = h.db.raw.prepare(
+        `INSERT INTO inbox (target_actor_id, sender_id, kind, payload, deliver_at, drained_at, created_at)
+         VALUES (?, 'agent1', 'message', '{}', ?, NULL, ?)`,
+      );
+      ins.run('user', now, now);
+      ins.run('user', now, now);
+      ins.run('worker', now, now);
+      for (const phase of ['pre-ANALYZE', 'post-ANALYZE'] as const) {
+        if (phase === 'post-ANALYZE') h.db.raw.exec('ANALYZE');
+        const plan = h.db.raw
+          .prepare(
+            `EXPLAIN QUERY PLAN
+             SELECT seq FROM inbox INDEXED BY idx_inbox_claim_priority
+             WHERE target_actor_id = ? AND target_actor_id != 'user' AND drained_at IS NULL AND ${inboxDueSql()}
+             ORDER BY ${inboxClaimPrioritySql()}, seq ASC LIMIT ?`,
+          )
+          .all('worker', now, 4) as Array<{ detail: string }>;
+        const details = plan.map((row) => row.detail).join('\n');
+        assert.match(details, /idx_inbox_claim_priority/, phase);
+        assert.doesNotMatch(details, /TEMP B-TREE FOR ORDER BY/, phase);
+      }
+      const stat = h.db.raw
+        .prepare(`SELECT stat FROM sqlite_stat1 WHERE tbl = 'inbox' AND idx = 'idx_inbox_claim_priority'`)
+        .get() as { stat?: string } | undefined;
+      assert.equal(Number(stat?.stat?.split(' ')[0]), 1, 'idx_inbox_claim_priority must exclude Owner-targeted user rows');
     } finally {
       h.cleanup();
     }
