@@ -3884,6 +3884,7 @@ process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_err
             getInterrupted: () => ({ interrupted: false }),
             env: {
               PATH: process.env.PATH ?? '/usr/bin:/bin',
+              LEAF_MODE: 'server',
               LEAF_AGY_BIN: fakeAgy,
               LEAF_HARNESS_DRIVER: 'agy-stream-json',
               LEAF_DELEGATE_HOMES_DIR: path.join(tmp, 'homes'),

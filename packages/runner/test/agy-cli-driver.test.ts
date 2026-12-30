@@ -522,6 +522,8 @@ describe('Native agy CLI driver & runtime mode selection', () => {
 
       // Turn 3: host switches runtime to slot-backup (proxy 19103) -> fresh session (no cross-account --resume!)
       // and drains BOTH preserved msg 2 and new msg 3.
+      // Clear atomic headerless-429 retry quarantine so the immediate retry turn can acquire without sleeping.
+      await kClient.request({ op: 'actor.resume', actorId: 'proj-failover' });
       process.env.LEAF_DELEGATE_AGY_ACCOUNTS_JSON = JSON.stringify([
         { id: 'slot-backup', seedHomeDir: seed2, upstreamProxyUrl: 'http://127.0.0.1:19103' },
       ]);

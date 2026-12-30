@@ -787,6 +787,8 @@ if (prompt.includes("SLEEP_SIBLING")) {
       assert.equal(traceRowsAfter429.cnt, 0, '429 delegate retry must not write or pin traces');
       assert.equal(s1.spilledTraceIds?.length ?? 0, 0, '429 delegate retry must not spill trace blobs');
 
+      // Clear atomic headerless-429 retry quarantine so the immediate retry turn can acquire without sleeping.
+      await h.kc.request({ op: 'actor.resume', actorId: 'w-del-429' });
       const s2 = await runTurnLoop({
         dbPath: h.dbPath,
         tracesDir: h.tracesDir,

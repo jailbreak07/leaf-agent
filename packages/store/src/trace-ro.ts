@@ -223,7 +223,7 @@ export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): 
   const counts = batchLoadAnnotationCounts(db, pageRows.map((row) => String(row.messageId)));
   const delegated = batchLoadDelegatedActors(db, pageRows.map((row) => String(row.actorId)));
   const turns: TraceTurnHeader[] = pageRows.map(({ rowId: _rowId, summary, sizes, messageSummary, messageKind, summaryHeadline, triggerPreview, requestKinds, ...row }) => {
-    const parsedSummary = safeParseJson<TraceSummary>(String(summary), {
+    const defaultSummary: TraceSummary = {
       mode: 'api',
       model: '',
       requestCount: 0,
@@ -231,9 +231,18 @@ export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): 
       issueIds: [],
       actorName: String(row.actorId),
       parentId: null,
-    });
-    const parsedSizes = safeParseJson<ContextSizes>(String(sizes), EMPTY_SIZES);
-    const parsedKindsValue = safeParseJson<unknown>(String(requestKinds), parsedSummary.requestKinds ?? []);
+    };
+    const parsedSummaryValue = safeParseJson<TraceSummary>(typeof summary === 'string' ? summary : null, defaultSummary);
+    const parsedSummary: TraceSummary =
+      parsedSummaryValue && typeof parsedSummaryValue === 'object' && !Array.isArray(parsedSummaryValue)
+        ? parsedSummaryValue
+        : defaultSummary;
+    const parsedSizesValue = safeParseJson<ContextSizes>(typeof sizes === 'string' ? sizes : null, EMPTY_SIZES);
+    const parsedSizes: ContextSizes =
+      parsedSizesValue && typeof parsedSizesValue === 'object' && !Array.isArray(parsedSizesValue)
+        ? parsedSizesValue
+        : EMPTY_SIZES;
+    const parsedKindsValue = safeParseJson<unknown>(typeof requestKinds === 'string' ? requestKinds : null, parsedSummary.requestKinds ?? []);
     const parsedKinds = Array.isArray(parsedKindsValue)
       ? parsedKindsValue.filter((item): item is string => typeof item === 'string')
       : (parsedSummary.requestKinds ?? []);

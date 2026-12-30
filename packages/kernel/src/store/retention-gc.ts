@@ -77,17 +77,22 @@ export function measureStateDbUsage(db: KernelDb): StateDbUsage {
       : 0;
   let physicalDbBytes = 0;
   let walBytes = 0;
+  const readFileSize = (filePath: string): number => {
+    let fd: number | undefined;
+    try {
+      fd = fs.openSync(filePath, 'r');
+      return Number(fs.fstatSync(fd).size) || 0;
+    } catch {
+      return 0;
+    } finally {
+      if (fd !== undefined) {
+        try { fs.closeSync(fd); } catch { /* best effort */ }
+      }
+    }
+  };
   if (db.dbPath !== ':memory:') {
-    try {
-      physicalDbBytes = fs.statSync(db.dbPath).size;
-    } catch {
-      // Database may not have been materialized yet.
-    }
-    try {
-      walBytes = fs.statSync(`${db.dbPath}-wal`).size;
-    } catch {
-      // Rollback journal or a checkpointed WAL has no sidecar.
-    }
+    physicalDbBytes = readFileSize(db.dbPath);
+    walBytes = readFileSize(`${db.dbPath}-wal`);
   }
   return {
     effectivePageBytes,
