@@ -1107,6 +1107,7 @@ export async function finalizeHarnessTurnExecution(
   }
 
   if (params.trace?.requests.length && !isQuotaOrRateLimit) {
+    for (const outbound of outboundInbox) params.trace.observeOutbound(outbound);
     let assistant = stepMessages.find(m => m.role === 'assistant' && m.kind !== 'usage_watermark');
     if (!assistant) {
       assistant = { id: `msg:${params.turnId}:trace`, role: 'assistant', kind: 'error', meta: { failed: true } };
