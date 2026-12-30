@@ -483,6 +483,39 @@ export function isDistTreeFresh(root) {
   }
 }
 
+const LEAF_SOURCE_CONDITION = '@leaf/source';
+const LEAF_SOURCE_REEXEC_ENV = 'LEAF_CLI_SOURCE_REEXEC';
+
+export function hasLeafSourceCondition(execArgv = process.execArgv) {
+  for (let i = 0; i < execArgv.length; i += 1) {
+    const arg = execArgv[i];
+    if (arg === `--conditions=${LEAF_SOURCE_CONDITION}` || arg === `-C=${LEAF_SOURCE_CONDITION}`) return true;
+    if ((arg === '--conditions' || arg === '-C') && execArgv[i + 1] === LEAF_SOURCE_CONDITION) return true;
+  }
+  return false;
+}
+
+export function reexecWithSourceConditionIfNeeded(entry) {
+  if (
+    !entry?.endsWith('.ts') ||
+    hasLeafSourceCondition() ||
+    process.env[LEAF_SOURCE_REEXEC_ENV] === '1' ||
+    !process.argv[1]
+  ) {
+    return null;
+  }
+  const res = spawnSync(
+    process.execPath,
+    [`--conditions=${LEAF_SOURCE_CONDITION}`, ...process.execArgv, ...process.argv.slice(1)],
+    {
+      stdio: 'inherit',
+      env: { ...process.env, [LEAF_SOURCE_REEXEC_ENV]: '1' },
+    },
+  );
+  if (res.error) throw res.error;
+  return res.status ?? (res.signal ? 1 : 0);
+}
+
 export async function runCtx(root, argv, options) {
   const cli = path.join(root, 'packages', 'cli');
   const src = path.join(cli, 'src', 'ctx', 'index.ts');
@@ -502,6 +535,8 @@ export async function runCtx(root, argv, options) {
     process.stderr.write(`ctx: entrypoint not found at ${entry}\n`);
     return 1;
   }
+  const reexecCode = reexecWithSourceConditionIfNeeded(entry);
+  if (reexecCode !== null) return reexecCode;
   const { runCtxCli } = await import(pathToFileURL(entry).href);
   try {
     return await runCtxCli(argv, process.env, process.cwd(), options);

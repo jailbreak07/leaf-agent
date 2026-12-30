@@ -228,19 +228,43 @@ const linuxAgyUsage = async (
   const realEntry = fs.realpathSync(entry);
   const modules = path.resolve(realEntry, '../../../..');
   const state = path.join(home, '.gemini', 'antigravity-cli');
+  let realHome = home;
+  try {
+    realHome = fs.realpathSync(home);
+  } catch {
+    realHome = home;
+  }
+  const realState = path.join(realHome, '.gemini', 'antigravity-cli');
+  const acpAuthPath = path.join(state, 'cache', 'acp-auth-state.json');
+  const realAcpAuthPath = path.join(realState, 'cache', 'acp-auth-state.json');
+  const acpAllowArgs = [
+    '--allow-fs-read=' + acpAuthPath,
+    ...(realAcpAuthPath !== acpAuthPath ? ['--allow-fs-read=' + realAcpAuthPath] : []),
+  ];
+  let effectiveInstallation = installation;
+  if (typeof installation.command === 'string' && installation.command.trim()) {
+    try {
+      const realCmd = fs.realpathSync(installation.command);
+      if (realCmd !== installation.command) {
+        effectiveInstallation = { ...installation, command: realCmd };
+      }
+    } catch {
+      // Keep original command path if realpath is unavailable.
+    }
+  }
   const { stdout } = await promisify(execFile)(process.execPath, [
     '--permission', '--allow-child-process', '--allow-fs-read=/lib',
-    '--allow-fs-read=' + modules, '--allow-fs-read=' + path.join(state, 'cache', 'acp-auth-state.json'),
+    '--allow-fs-read=' + modules, ...acpAllowArgs,
     '--input-type=module', '-e', `
-      const [entry, token, installation, deadline] = process.argv.slice(1);
-      if (process.permission.has('fs.read', token)) process.exit(1);
+      const [entry, token, realToken, installation, deadline] = process.argv.slice(1);
+      if (process.permission.has('fs.read', token) || process.permission.has('fs.read', realToken)) process.exit(1);
       const { defaultRuntimes } = await import(entry);
       const timeoutMs = Number(deadline) - Date.now();
       if (timeoutMs < 100) process.exit(1);
       const { kind, reason, plan, rateLimited, windows, credits } =
         await defaultRuntimes.get('antigravity').accountUsage(JSON.parse(installation), { timeoutMs });
       console.log(JSON.stringify({ kind, reason, plan, rateLimited, windows, credits }));
-    `, pathToFileURL(realEntry).href, path.join(state, 'antigravity-oauth-token'), JSON.stringify(installation), String(Date.now() + timeoutMs - 150),
+    `, pathToFileURL(realEntry).href, path.join(state, 'antigravity-oauth-token'), path.join(realState, 'antigravity-oauth-token'), JSON.stringify(effectiveInstallation), String(Date.now() + timeoutMs - 150),
   ], {
     env: Object.fromEntries(Object.entries(env).filter((pair): pair is [string, string] => pair[1] !== null)),
     timeout: timeoutMs, maxBuffer: 256 * 1024, signal,
@@ -1937,10 +1961,19 @@ export function discoveryCliSummary(ctx: RouteRequest['ctx'], workspace: string)
   const bucket = ctx.probeCliModels ?? DEFAULT_CACHE_BUCKET;
   const home = path.resolve(resolveHomeDir({ env: ctx.env }));
   const normalizedWorkspace = path.resolve(workspace);
+  const safeReal = (p: string): string => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return p;
+    }
+  };
+  const realHome = safeReal(home);
+  const realWorkspace = safeReal(normalizedWorkspace);
   const scope = cliProbeProfileKey(ctx.env);
-  const tools = [];
   const cache = getCacheMap(bucket);
   const nowMs = Date.now();
+  const bestByCli = new Map<string, { priority: number; result: CliModelsProbeResult }>();
   for (const [key, entry] of cache) {
     if (entry.expiresAt <= nowMs) {
       cache.delete(key);
@@ -1950,12 +1983,24 @@ export function discoveryCliSummary(ctx: RouteRequest['ctx'], workspace: string)
     const { cliId, authState, source } = result;
     if (authState !== 'authenticated' || source !== 'live') continue;
     const prefix = `${cliId}|${scope}|`;
-    if (key !== prefix + normalizedWorkspace && key !== prefix + home) continue;
-    if (key === prefix + home && normalizedWorkspace !== home && cache.has(prefix + normalizedWorkspace)) continue;
+    if (!key.startsWith(prefix)) continue;
+    const entryCwd = key.slice(prefix.length);
+    const entryReal = safeReal(entryCwd);
+    const matchesWorkspace = entryCwd === normalizedWorkspace || entryReal === realWorkspace;
+    const matchesHome = entryCwd === home || entryReal === realHome;
+    if (!matchesWorkspace && !matchesHome) continue;
+    const priority = matchesWorkspace ? 2 : 1;
+    const prev = bestByCli.get(cliId);
+    if (!prev || priority > prev.priority) {
+      bestByCli.set(cliId, { priority, result });
+    }
+  }
+  const tools = [];
+  for (const { result } of bestByCli.values()) {
     const plan = result.subscriptionType;
     const expiry = result.subscriptionExpiresAt;
     tools.push({
-      cliId,
+      cliId: result.cliId,
       models: result.models.filter(m => m.source === 'live' && !m.disabledReason).slice(0, 8).map(m => sanitizeCliModelId(m.id)).filter(Boolean),
       ...(result.accountUsage && { accountUsage: result.accountUsage }),
       plan: typeof plan === 'string' && /^[a-z][a-z0-9 -]{0,23}$/i.test(plan) ? plan : null,

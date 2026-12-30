@@ -546,7 +546,13 @@ function streamReqToHandleAsync(
   idleTimeoutMs = DEFAULT_NODE_CAS_BODY_IDLE_TIMEOUT_MS,
 ): Promise<{ bytes: number; sha256: string }> {
   return new Promise((resolve, reject) => {
-    if (req.destroyed || req.aborted || req.readableAborted || req.errored) {
+    if (
+      req.destroyed ||
+      req.aborted ||
+      req.readableAborted ||
+      req.errored ||
+      (req.closed && !req.complete && !req.readableEnded)
+    ) {
       reject(req.errored ?? new Error('Request aborted before CAS upload started'));
       return;
     }
@@ -718,18 +724,64 @@ export async function streamCasBlobPutPrepareAsync(
     throw new CasPayloadTooLargeError(`Request body too large (${contentLength} > ${maxBytes} bytes)`);
   }
 
-  if (req.destroyed || req.aborted || req.readableAborted || req.errored) {
+  if (
+    req.destroyed ||
+    req.aborted ||
+    req.readableAborted ||
+    req.errored ||
+    (req.closed && !req.complete && !req.readableEnded)
+  ) {
     throw req.errored ?? new Error('Request aborted before CAS upload started');
   }
 
+  // Capture close/abort/error events synchronously across async filesystem prep
+  // (`mkdir` / `lstat` / `open`) so a mid-prep client disconnect can never be missed
+  // before `streamReqToHandleAsync` attaches its listeners.
+  let earlyCloseError: Error | null = null;
+  let earlyListenersAttached = false;
+  const onEarlyError = (err: Error) => {
+    if (!earlyCloseError) earlyCloseError = err;
+  };
+  const onEarlyAborted = () => {
+    if (!earlyCloseError) earlyCloseError = new Error('Request aborted before CAS upload started');
+  };
+  const onEarlyClose = () => {
+    if (!earlyCloseError && !req.complete && !req.readableEnded) {
+      earlyCloseError = new Error('Request closed before CAS upload started');
+    }
+  };
+  const detachEarlyListeners = () => {
+    if (!earlyListenersAttached) return;
+    earlyListenersAttached = false;
+    req.removeListener('error', onEarlyError);
+    req.removeListener('aborted', onEarlyAborted);
+    req.removeListener('close', onEarlyClose);
+  };
+  req.on('error', onEarlyError);
+  req.on('aborted', onEarlyAborted);
+  req.on('close', onEarlyClose);
+  earlyListenersAttached = true;
+
   const targetPath = resolveCasBlobPath(rootDir, expectedSha256, 'raw');
   const shardDir = path.dirname(targetPath);
-  await fsp.mkdir(shardDir, { recursive: true });
-  await assertNotSymlinkIfExistsAsync(shardDir);
-  await assertNotSymlinkIfExistsAsync(targetPath);
+  try {
+    await fsp.mkdir(shardDir, { recursive: true });
+    await assertNotSymlinkIfExistsAsync(shardDir);
+    await assertNotSymlinkIfExistsAsync(targetPath);
 
-  if (req.destroyed || req.aborted || req.readableAborted || req.errored) {
-    throw req.errored ?? new Error('Request aborted before CAS upload started');
+    if (
+      earlyCloseError ||
+      req.destroyed ||
+      req.aborted ||
+      req.readableAborted ||
+      req.errored ||
+      (req.closed && !req.complete && !req.readableEnded)
+    ) {
+      throw earlyCloseError ?? req.errored ?? new Error('Request aborted before CAS upload started');
+    }
+  } catch (err) {
+    detachEarlyListeners();
+    throw err;
   }
 
   const tmpPath = `${targetPath}.tmp.${process.pid}.${crypto.randomBytes(6).toString('hex')}`;
@@ -749,6 +801,10 @@ export async function streamCasBlobPutPrepareAsync(
 
   try {
     fh = await fsp.open(tmpPath, OPEN_WRITE_FLAGS, 0o600);
+    detachEarlyListeners();
+    if (earlyCloseError) {
+      throw earlyCloseError;
+    }
     const { bytes, sha256 } = await streamReqToHandleAsync(req, fh, maxBytes, idleTimeoutMs);
     if (process.platform !== 'win32') {
       await fh.chmod(0o600);
@@ -789,6 +845,7 @@ export async function streamCasBlobPutPrepareAsync(
 
     return { tmpPath, targetPath, sha256, bytes, cleanup, commit };
   } catch (err) {
+    detachEarlyListeners();
     await cleanup();
     throw err;
   }

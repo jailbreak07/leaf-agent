@@ -436,16 +436,16 @@ export function checkForbiddenWorkspacePath(
   }
 
   const normCandidate = normalizePathForCompare(resolved);
-  const exemptNormVariants = new Set<string>();
-  if (opts.exemptSubdirs && opts.exemptSubdirs.length > 0) {
+  const isExemptWorkspaceFallback = (): boolean => {
+    if (!opts.exemptSubdirs || opts.exemptSubdirs.length === 0) return false;
     for (const rawEx of opts.exemptSubdirs) {
       if (!rawEx || !rawEx.trim()) continue;
       for (const v of collectPathVariants(rawEx)) {
-        exemptNormVariants.add(normalizePathForCompare(v));
+        if (normalizePathForCompare(v) === normCandidate) return true;
       }
     }
-  }
-  const isExemptWorkspaceFallback = (): boolean => exemptNormVariants.has(normCandidate);
+    return false;
+  };
 
   if (opts.forbiddenSubtreeDirs && opts.forbiddenSubtreeDirs.length > 0) {
     for (const rawDir of opts.forbiddenSubtreeDirs) {
@@ -469,9 +469,10 @@ export function checkForbiddenWorkspacePath(
         // The container mounts projects in a sibling of the exact "workspace" fallback.
         // Apply this exception only to the owning data root. Nested protected roots
         // and the projected real path still go through the same checks.
+        const expectedWorkspaceNorm = normalizePathForCompare(path.join(v, 'workspace'));
+        const hasWorkspaceExempt = exemptNormVariants.has(expectedWorkspaceNorm);
         const projects = path.join(v, 'workspaces');
-        const projectTree = exemptNormVariants.has(normalizePathForCompare(path.join(v, 'workspace'))) &&
-          isSameOrWithinDir(resolved, projects);
+        const projectTree = hasWorkspaceExempt && isSameOrWithinDir(resolved, projects);
         if (!exempted && !projectTree && isSameOrWithinDir(resolved, v)) {
           return '工作目录不能位于 Leaf 运行数据目录内部';
         }

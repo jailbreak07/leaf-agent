@@ -110,7 +110,17 @@ function normStr(v: unknown): string | undefined {
 export function normalizeLiveTelemetryDbPath(rawDbPath?: string | null): string {
   const trimmed = normStr(rawDbPath);
   if (!trimmed || trimmed === ':memory:' || trimmed.startsWith('file:')) return '';
-  return path.resolve(trimmed);
+  const resolved = path.resolve(trimmed);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    try {
+      const realParent = fs.realpathSync(path.dirname(resolved));
+      return path.join(realParent, path.basename(resolved));
+    } catch {
+      return resolved;
+    }
+  }
 }
 
 const LIVE_TELEMETRY_DB_BUSY_TIMEOUT_MS = 250;

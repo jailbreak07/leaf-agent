@@ -503,7 +503,7 @@ describe('Owner-only read-only GET /api/issues/:id/diff functional, security & t
       method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ action, confirm }),
     });
     assert.equal((await post('path', undefined, editorHeaders)).status, 403);
-    assert.deepEqual(await (await post('path')).json(), { path: wt });
+    assert.deepEqual(await (await post('path')).json(), { path: fs.realpathSync(wt) });
     assert.equal((await post('discard')).status, 400);
     fs.writeFileSync(path.join(wt, 'README.md'), 'in index\n');
     git(wt, ['add', 'README.md']);

@@ -1343,7 +1343,8 @@ describe('Discovery takeover delivery & platform safety', () => {
     assert.equal(project.git.branch, 'main');
     assert.deepEqual(project.git.changedFiles, ['export.ts']);
     assert.equal(project.recentUserMessages[0].text, '请修复报表导出失败');
-    assert.equal(payload.discovery.results[0].dir, workspaceDir);
+    const realWorkspaceDir = fs.realpathSync(workspaceDir);
+    assert.equal(payload.discovery.results[0].dir, realWorkspaceDir);
     assert.doesNotMatch(row.payload as string, /sensitive/);
 
     const kc = new BoundaryClient(stack.socketPath);
@@ -1385,7 +1386,7 @@ describe('Discovery takeover delivery & platform safety', () => {
     const store = new ReadOnlyLocalStore({ dbPath: stack.dbPath, tracesDir: stack.tracesDir });
     try {
       const history = buildAgyContinuityHistory(store, 'root')!;
-      assert.ok(history.includes(workspaceDir), history);
+      assert.ok(history.includes(realWorkspaceDir), history);
       assert.match(history, /prepare exports/);
       assert.doesNotMatch(history, /one-shot proactive round|discovery skill|stop after this round/);
       const original = store.inbox.sentSince('user', run.started).find((item) => item.seq === run.seq)!;

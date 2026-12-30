@@ -62,7 +62,7 @@ function interruptPublication(imPath: string, tracesDir: string, point: string) 
     }));
   `;
   const dir = path.dirname(imPath);
-  const child = spawnSync(process.execPath, ['--input-type=module', '-e', source, imPath, tracesDir, point], {
+  const child = spawnSync(process.execPath, ['--conditions=@leaf/source', '--input-type=module', '-e', source, imPath, tracesDir, point], {
     encoding: 'utf8', timeout: 10_000,
     env: {
       HOME: dir, PATH: process.env.PATH, LEAF_STATE_DB: path.join(dir, 'state.db'),

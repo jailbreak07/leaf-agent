@@ -443,11 +443,8 @@ describe("Global search FTS5, path security, and pagination", () => {
 
     it('GET /api/diagnostics surfaces kernel backgroundErrorCounts and execd admissionErrorCounts', async () => {
       const errLogs: string[] = [];
-      const stack = await startSearchStack({
-        prefix: 'leaf-search-diag-',
-        kernelOptions: { errorLogStream: { write: (c) => errLogs.push(c) } },
-      });
-      const execdSock = path.join(stack.dir, 'execd.sock');
+      const execdDir = tmpDir('leaf-search-diag-execd-');
+      const execdSock = path.join(execdDir, 'execd.sock');
       const mockExecd = net.createServer((sock) => {
         sock.on('data', (chunk) => {
           for (const line of chunk.toString('utf8').split('\n').filter(Boolean)) {
@@ -470,8 +467,11 @@ describe("Global search FTS5, path security, and pagination", () => {
       });
       await new Promise<void>((resolve) => mockExecd.listen(execdSock, () => resolve()));
 
-      const prevExecd = process.env.LEAF_EXECD_SOCK;
-      process.env.LEAF_EXECD_SOCK = execdSock;
+      const stack = await startSearchStack({
+        prefix: 'leaf-search-diag-',
+        kernelOptions: { errorLogStream: { write: (c) => errLogs.push(c) } },
+        gatewayOptions: { env: { LEAF_EXECD_SOCK: execdSock } },
+      });
       try {
         (stack.kernel as unknown as { recordBackgroundError: (s: string, e: unknown) => void }).recordBackgroundError(
           'sync_actor_status_disconnect',
@@ -488,10 +488,9 @@ describe("Global search FTS5, path security, and pagination", () => {
         assert.equal('admission' in (res.body.execd as Record<string, unknown>), false);
         assert.ok(errLogs.some((l) => l.includes('simulated_disconnect_db_err')));
       } finally {
-        if (prevExecd === undefined) delete process.env.LEAF_EXECD_SOCK;
-        else process.env.LEAF_EXECD_SOCK = prevExecd;
         await new Promise<void>((resolve) => mockExecd.close(() => resolve()));
         await stack.cleanup();
+        fs.rmSync(execdDir, { recursive: true, force: true });
       }
     });
 

@@ -3373,7 +3373,7 @@ process.stdin.on('end', () => {
     assert.equal(capturedRuns.length, 0);
 
     // 2. When another holder (e.g. Runner) already holds `slot-cred-slot-claude-1.lock`, reauth fails closed (409)
-    const expectedLockPath = path.join(tmp, 'locks', 'slot-cred-slot-claude-1.lock');
+    const expectedLockPath = path.join(fs.realpathSync(tmp), 'locks', 'slot-cred-slot-claude-1.lock');
     assert.equal(
       resolveSlotCredentialLockPathForGateway(
         ({ config: gw.config, env: { HOME: tmp }, store: gw.store } as unknown) as Parameters<typeof resolveSlotCredentialLockPathForGateway>[0],

@@ -537,13 +537,37 @@ export function loadGatewayConfig(
       settingsWorkspaceCheckOpts,
     );
     if (settingsWorkspace) {
-      const alreadyIncluded = resolvedRoots.some((r) => {
+      const additions: string[] = [];
+      const alreadyHasCanonical = resolvedRoots.some((r) => {
         if (sameWorkspaceRoot(r, settingsWorkspace)) return true;
         const real = safeRealpath(r);
         return Boolean(real && sameWorkspaceRoot(real, settingsWorkspace));
       });
-      if (!alreadyIncluded) {
-        return [...resolvedRoots, settingsWorkspace];
+      if (!alreadyHasCanonical) {
+        additions.push(settingsWorkspace);
+      }
+      // Preserve the validated configured spelling when an ancestor (such as symlinked HOME/TMPDIR)
+      // differs from realpath, without widening symlinked workspace leaf directories.
+      const configuredWorkspace = readSafeConfiguredSettingsWorkspaceDir(
+        settingsPath,
+        settingsWorkspaceCheckOpts,
+        { resolveCanonical: false },
+      );
+      if (
+        configuredWorkspace &&
+        !sameWorkspaceRoot(configuredWorkspace, settingsWorkspace) &&
+        !resolvedRoots.some((r) => sameWorkspaceRoot(r, configuredWorkspace))
+      ) {
+        try {
+          if (!fs.lstatSync(configuredWorkspace).isSymbolicLink() && safeRealpath(configuredWorkspace) === settingsWorkspace) {
+            additions.push(configuredWorkspace);
+          }
+        } catch {
+          // Ignore race if configuredWorkspace disappeared after validation.
+        }
+      }
+      if (additions.length > 0) {
+        return [...resolvedRoots, ...additions];
       }
     } else if (forRead && getRootWorkDir && !pRoots) {
       // Until a workspace is saved, follow the kernel's current default (e.g.

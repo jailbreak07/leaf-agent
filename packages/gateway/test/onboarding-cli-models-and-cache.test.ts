@@ -2544,9 +2544,10 @@ describe('user-writable npm_config_prefix isolation for read-only global Node in
         skipLocalModels: true,
       });
       const gwCodex = gwTools.codingClis.find((c) => c.id === 'cli-codex');
+      const realUserPrefix = fs.realpathSync(userPrefix);
       assert.ok(
-        gwCodex?.binaryPath.startsWith(userPrefix),
-        `expected installed codex binary under ${userPrefix}, got ${gwCodex?.binaryPath}`,
+        gwCodex?.binaryPath.startsWith(userPrefix) || gwCodex?.binaryPath.startsWith(realUserPrefix),
+        `expected installed codex binary under ${userPrefix} (or ${realUserPrefix}), got ${gwCodex?.binaryPath}`,
       );
       assert.equal(gwCodex?.readiness, 'needs_sign_in');
 

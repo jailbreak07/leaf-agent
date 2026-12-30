@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import { lstat, readFile } from 'node:fs/promises';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { withFileLock } from './file-lock.ts';
 import { isWindowsPathLike, stripWindowsLongPathPrefix } from './paths.ts';
@@ -981,19 +981,28 @@ async function resolveCacheableGitConfigKey(cwd: string): Promise<string | null>
 
   if (!gitDir || !commonGitDir) return null;
 
-  const commonCfgSig = await inspectCacheableConfigSlot(path.join(commonGitDir, 'config'));
+  let canonicalCommonGitDir: string;
+  let canonicalGitDir: string;
+  try {
+    canonicalCommonGitDir = await realpath(commonGitDir);
+    canonicalGitDir = gitDir === commonGitDir ? canonicalCommonGitDir : await realpath(gitDir);
+  } catch {
+    return null;
+  }
+
+  const commonCfgSig = await inspectCacheableConfigSlot(path.join(canonicalCommonGitDir, 'config'));
   if (commonCfgSig === null) return null;
   const gitDirCfgSig =
-    gitDir !== commonGitDir ? await inspectCacheableConfigSlot(path.join(gitDir, 'config')) : '0';
+    canonicalGitDir !== canonicalCommonGitDir ? await inspectCacheableConfigSlot(path.join(canonicalGitDir, 'config')) : '0';
   if (gitDirCfgSig === null) return null;
-  const worktreeCfgSig = await inspectCacheableConfigSlot(path.join(gitDir, 'config.worktree'));
+  const worktreeCfgSig = await inspectCacheableConfigSlot(path.join(canonicalGitDir, 'config.worktree'));
   if (worktreeCfgSig === null) return null;
 
   // Linked worktrees without per-worktree overrides share the exact main-repo config signature.
   if (gitDirCfgSig === '0' && worktreeCfgSig === '0') {
-    return `${commonGitDir}|${commonCfgSig}|0|0`;
+    return `${canonicalCommonGitDir}|${commonCfgSig}|0|0`;
   }
-  return `${commonGitDir}|${gitDir}|${commonCfgSig}|${gitDirCfgSig}|${worktreeCfgSig}`;
+  return `${canonicalCommonGitDir}|${canonicalGitDir}|${commonCfgSig}|${gitDirCfgSig}|${worktreeCfgSig}`;
 }
 
 async function queryNeutralizedGitDriverArgsUncached(

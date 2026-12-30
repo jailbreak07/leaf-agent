@@ -13,6 +13,7 @@ import {
   isPathWithinOrEqual,
   isRelativeDeliverablePath,
   isSensitiveFilePath,
+  resolveProjectedRealpath,
   resolveRelativeDeliverablePath,
 } from '../../platform/src/index.ts';
 import type {
@@ -421,9 +422,12 @@ export function validateHttpSearchParams(
     const candidate = path.isAbsolute(trimmed)
       ? path.resolve(trimmed)
       : path.resolve(authorizedRoots[0]!, trimmed);
+    const projected = resolveProjectedRealpath(candidate);
     if (
       isBlockedSensitivePath(candidate) ||
-      isForbiddenSearchRoot(candidate, authorizedRoots)
+      !projected.ok ||
+      isBlockedSensitivePath(projected.projected) ||
+      isForbiddenSearchRoot(projected.projected, authorizedRoots)
     ) {
       return {
         ok: false,

@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import {
   mapScanBatch, scanLocalHistoryTakeover, TAKEOVER_SESSION_DIRS, type TakeoverHistorySource,
@@ -75,11 +76,47 @@ export function discoverySources(home: string, workspace: string, platform = pro
 
 type DirCheck = 'dir' | 'missing' | 'invalid' | 'error';
 
-// Stop at the first link. realpath() alone can already touch a denied target.
-async function checkRealDir(dir: string): Promise<DirCheck> {
-  let current = path.parse(dir).root;
-  if (!current || dir === current) return 'invalid';
-  for (const part of dir.slice(current.length).split(path.sep).filter(Boolean)) {
+// Stop at the first link below the trusted base root (home or system temp root).
+// realpath() alone can already touch a denied target, while ancestors above home
+// (such as macOS /var -> /private/var or a symlinked HOME/TMPDIR) are legitimate.
+async function checkRealDir(dir: string, trustedBase?: string): Promise<DirCheck> {
+  const resolvedDir = path.resolve(dir);
+  const root = path.parse(resolvedDir).root;
+  if (!root || resolvedDir === root) return 'invalid';
+
+  const bases: string[] = [];
+  if (trustedBase) bases.push(path.resolve(trustedBase));
+  const tmpDir = path.resolve(os.tmpdir());
+  if (!bases.includes(tmpDir)) bases.push(tmpDir);
+
+  for (const base of bases) {
+    const rel = path.relative(base, resolvedDir);
+    if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+      let realBase: string;
+      try {
+        const baseStat = await fs.stat(base);
+        if (!baseStat.isDirectory()) return 'invalid';
+        realBase = await fs.realpath(base);
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'error';
+      }
+      if (!rel) return 'dir';
+      let current = realBase;
+      for (const part of rel.split(path.sep).filter(Boolean)) {
+        current = path.join(current, part);
+        try {
+          const stat = await fs.lstat(current);
+          if (!stat.isDirectory()) return 'invalid';
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'error';
+        }
+      }
+      return 'dir';
+    }
+  }
+
+  let current = root;
+  for (const part of resolvedDir.slice(current.length).split(path.sep).filter(Boolean)) {
     current = path.join(current, part);
     try {
       const stat = await fs.lstat(current);
@@ -91,8 +128,8 @@ async function checkRealDir(dir: string): Promise<DirCheck> {
   return 'dir';
 }
 
-async function isRealDir(dir: string): Promise<boolean> {
-  return (await checkRealDir(dir)) === 'dir';
+async function isRealDir(dir: string, trustedBase?: string): Promise<boolean> {
+  return (await checkRealDir(dir, trustedBase)) === 'dir';
 }
 
 const MAX_PROBE_DEPTH = 6;
@@ -144,8 +181,9 @@ function shouldDescendAgentDir(member: TakeoverHistorySource | 'cursor-mac', dep
 async function hasAgentSessionFiles(
   rootDir: string,
   member: TakeoverHistorySource | 'cursor-mac',
+  trustedBase?: string,
 ): Promise<boolean> {
-  if (!(await isRealDir(rootDir))) return false;
+  if (!(await isRealDir(rootDir, trustedBase))) return false;
   const stack: { dir: string; rel: string; depth: number }[] = [{ dir: rootDir, rel: '', depth: 0 }];
   let visited = 0;
   while (stack.length && visited < MAX_PROBE_DIRS) {
@@ -198,24 +236,37 @@ export async function availableDiscoverySources(home: string, workspace: string,
         if (spec && spec.members.length > 0) {
           for (const member of spec.members) {
             const dir = memberDir(home, member);
-            if (await hasAgentSessionFiles(dir, member)) {
+            if (await hasAgentSessionFiles(dir, member, home)) {
               return spec.sharedDir ? source : { ...source, dir };
             }
           }
           return undefined;
         }
-        return (await hasAgentSessionFiles(source.dir, 'cursor-mac')) ? source : undefined;
+        return (await hasAgentSessionFiles(source.dir, 'cursor-mac', home)) ? source : undefined;
       }
-      return (await isRealDir(source.dir)) ? source : undefined;
+      return (await isRealDir(source.dir, home)) ? source : undefined;
     }),
-    isRealDir(home).then(ok => ok ? fs.readdir(home) : []).catch(() => [] as string[]),
+    isRealDir(home, home).then(ok => ok ? fs.readdir(home) : []).catch(() => [] as string[]),
   ]);
   const existing = resolved.filter((s): s is DiscoverySource => Boolean(s));
+  const existingDirs = new Set<string>(existing.map(s => path.resolve(s.dir)));
+  for (const s of existing) {
+    try {
+      existingDirs.add(await fs.realpath(s.dir));
+    } catch {
+      // Missing or inaccessible directories remain deduplicated by lexical path.
+    }
+  }
   const hasCursor = existing.some(s => s.id === 'cursor');
   const agents = existing.filter(s => s.kind === 'agent' && (s.id !== 'cursor-mac' || !hasCursor));
   const repos = await mapScanBatch(names.filter(n => safeName(n) && n.toLowerCase() !== 'leafagent').sort(), 16, async name => {
     const dir = path.join(home, name);
-    if (existing.some(s => s.dir === dir)) return;
+    if (existingDirs.has(path.resolve(dir))) return;
+    try {
+      if (existingDirs.has(await fs.realpath(dir))) return;
+    } catch {
+      // Keep lexical path check if realpath fails.
+    }
     const id = 'repo:' + name.toLowerCase();
     if (deferred(dir)) return { id, label: '常用目录 · ' + name, dir, kind: 'repo' as const };
     try {
@@ -247,19 +298,19 @@ export async function snapshot(
     signal.throwIfAborted();
     if (result.kind === 'agent') {
       if (result.id === 'cursor-mac') {
-        const state = await checkRealDir(result.dir);
+        const state = await checkRealDir(result.dir, home);
         if (state === 'dir') return gap(result, result.dir, '不读取二进制工作区数据库，请选择 Cursor 对话记录');
         return gap(result, result.dir, state === 'invalid' ? '目录无效或为链接' : '目录不存在或无权访问');
       }
       const spec = agentSpecById.get(result.id);
       if (!spec) {
-        const state = await checkRealDir(result.dir);
+        const state = await checkRealDir(result.dir, home);
         if (state !== 'dir') return gap(result, result.dir, state === 'invalid' ? '目录无效或为链接' : '目录不存在或无权访问');
         sources.push(result.id as TakeoverHistorySource);
         return;
       }
       if (spec.sharedDir) {
-        const rootState = await checkRealDir(result.dir);
+        const rootState = await checkRealDir(result.dir, home);
         if (rootState !== 'dir') {
           return gap(result, result.dir, rootState === 'invalid' ? '目录无效或为链接' : '目录不存在或无权访问');
         }
@@ -267,7 +318,7 @@ export async function snapshot(
       let added = 0;
       for (const member of spec.members) {
         const dir = memberDir(home, member);
-        const state = await checkRealDir(dir);
+        const state = await checkRealDir(dir, home);
         if (state === 'dir') {
           sources.push(member);
           added++;
@@ -282,7 +333,7 @@ export async function snapshot(
       }
       return;
     }
-    const state = await checkRealDir(result.dir);
+    const state = await checkRealDir(result.dir, home);
     if (state !== 'dir') {
       return gap(result, result.dir, state === 'invalid' ? '目录无效或为链接' : '目录不存在或无权访问');
     }

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { enableCliCompileCache, isDistTreeFresh, runCtx } from './cli-runtime.mjs';
+import { enableCliCompileCache, isDistTreeFresh, reexecWithSourceConditionIfNeeded, runCtx } from './cli-runtime.mjs';
 
 const MIN_NODE_MAJOR = 24;
 const MIN_NODE_MINOR = 15;
@@ -62,6 +62,8 @@ try {
     process.exit(await runCtx(pkgRoot, args, { applyFetchProxy: true }));
   }
   if (!fs.existsSync(entry)) fatal(`entrypoint not found at ${entry}`);
+  const reexecCode = reexecWithSourceConditionIfNeeded(entry);
+  if (reexecCode !== null) process.exit(reexecCode);
   const { runCli, shouldDefaultToUp } = await import(pathToFileURL(entry).href);
   const implicitUp = invokedName === 'leaf-agent' && shouldDefaultToUp(rawArgs);
   const code = await runCli(implicitUp ? ['up', ...rawArgs] : rawArgs);

@@ -620,6 +620,31 @@ interface CheckedUploadTarget {
   lstat: fs.Stats;
 }
 
+function canonicalizeAmbientAncestorAlias(
+  targetPath: string,
+  homeDir: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const darwinCanon = canonicalizeDarwinSystemAlias(targetPath, platform);
+  if (darwinCanon !== targetPath) return darwinCanon;
+  for (const base of [homeDir, os.tmpdir()]) {
+    if (!base) continue;
+    const absBase = path.resolve(base);
+    let realBase: string;
+    try {
+      realBase = fs.realpathSync(absBase);
+    } catch {
+      continue;
+    }
+    if (realBase === absBase) continue;
+    const rel = relativeWithin(absBase, targetPath, true, platform);
+    if (rel !== null) {
+      return rel ? path.join(realBase, ...rel.split('/')) : realBase;
+    }
+  }
+  return targetPath;
+}
+
 function resolveAndCheckUploadTarget(
   filePath: string,
   opts: { allowRoots?: readonly string[]; workFileRoots?: readonly string[]; homeDir?: string },
@@ -653,7 +678,6 @@ function resolveAndCheckUploadTarget(
     }
   }
 
-  const resolvedRawDarwinCanonical = canonicalizeDarwinSystemAlias(resolvedRaw);
   let lstat: fs.Stats;
   try {
     lstat = fs.lstatSync(resolvedRaw);
@@ -664,9 +688,10 @@ function resolveAndCheckUploadTarget(
         .filter((r) => Boolean(r && r.trim()))
         .map((r) => path.resolve(r))
         .filter((r) => !isForbiddenUploadRootPath(r));
+      const resolvedRawCanonicalAlias = canonicalizeAmbientAncestorAlias(resolvedRaw, homeDir);
       if (
         !realRoots.some((r) => isPathWithinDirectory(resolvedRaw, r)) &&
-        !realRoots.some((r) => isPathWithinDirectory(resolvedRawDarwinCanonical, r)) &&
+        !realRoots.some((r) => isPathWithinDirectory(resolvedRawCanonicalAlias, r)) &&
         !rawRoots.some((r) => isPathWithinDirectory(resolvedRaw, r))
       ) {
         throw new UploadSecurityError('PATH_DENIED', `Upload path is outside allowed roots: ${filePath}`);
@@ -701,7 +726,8 @@ function resolveAndCheckUploadTarget(
     }
     // Walk every intermediate path component from the matched allowed root down to the target.
     // Match against `matchedEntry.real`, any explicit raw alias in `matchedEntry.raws`, or a
-    // macOS system `/tmp`/`/var` -> `/private/*` alias while still blocking symlinks inside the root.
+    // symlinked ambient ancestor (`HOME` / `os.tmpdir()` / macOS `/tmp`,`/var` -> `/private/*`)
+    // while still blocking symlinks inside the root.
     let walkBase: string | null = null;
     let walkTarget = resolvedRaw;
     if (isPathWithinDirectory(resolvedRaw, matchedEntry.real)) {
@@ -710,12 +736,15 @@ function resolveAndCheckUploadTarget(
       const matchedRaw = matchedEntry.raws.find((raw) => isPathWithinDirectory(resolvedRaw, raw));
       if (matchedRaw) {
         walkBase = matchedRaw;
-      } else if (
-        resolvedRawDarwinCanonical !== resolvedRaw &&
-        isPathWithinDirectory(resolvedRawDarwinCanonical, matchedEntry.real)
-      ) {
-        walkBase = matchedEntry.real;
-        walkTarget = resolvedRawDarwinCanonical;
+      } else {
+        const resolvedRawCanonicalAlias = canonicalizeAmbientAncestorAlias(resolvedRaw, homeDir);
+        if (
+          resolvedRawCanonicalAlias !== resolvedRaw &&
+          isPathWithinDirectory(resolvedRawCanonicalAlias, matchedEntry.real)
+        ) {
+          walkBase = matchedEntry.real;
+          walkTarget = resolvedRawCanonicalAlias;
+        }
       }
     }
     const relWalk = walkBase ? relativeWithin(walkBase, walkTarget, false) : null;

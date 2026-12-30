@@ -2205,7 +2205,7 @@ describe('Discovery R86 P1 #2: Non-blocking async I/O for large Remote-CAS works
   });
 
   it('4. packages and applies a 16 MiB zstd-compressed workspace + deliverables without blocking event-loop timers', async (t) => {
-    const tmp = makeTmpDir('leaf-r86-async-io-');
+    const tmp = fs.realpathSync(makeTmpDir('leaf-r86-async-io-'));
     t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
     const workDir = path.join(tmp, 'workspace');
@@ -3395,6 +3395,8 @@ for (const scenario of [
     const aliasParent = path.join(dir, 'alias');
     if (aliased) fs.symlinkSync(path.dirname(root), aliasParent, 'junction');
     const actorRoot = aliased ? path.join(aliasParent, path.basename(root)) : realRoot;
+    const realReport = path.join(fs.realpathSync(reports), 'report.md');
+    const realDeleted = path.join(realRoot, 'deleted.txt');
     db.raw.prepare(`INSERT INTO actors (id, kind, name, status, model, work_dir, updated_at)
       VALUES ('coord', 'root', 'Coord', 'idle', 'codex/gpt-5', ?, ?)`).run(path.join(dir, 'coord'), now);
     db.raw.prepare(`INSERT INTO actors (id, kind, name, parent_id, issue_id, status, model, work_dir, workspace_json, updated_at)
@@ -3490,7 +3492,7 @@ for (const scenario of [
       const rename = fsp.rename;
       t.mock.method(fsp, 'rename', async (from: string, to: string) => {
         await rename(from, to);
-        if (to === report) {
+        if (to === realReport) {
           // Snapshot immediately after the syscall, before the dispatcher
           // can observe its success or write a published marker.
           fs.copyFileSync(imPath, imPath + '.snapshot');
@@ -3501,7 +3503,7 @@ for (const scenario of [
     if (transient) {
       const rename = fsp.rename;
       t.mock.method(fsp, 'rename', async (from: string, to: string) => {
-        if (!injected && to === report && from.includes('.leaf-rb-')) {
+        if (!injected && to === realReport && from.includes('.leaf-rb-')) {
           injected = true;
           throw Object.assign(new Error('test EBUSY'), { code: 'EBUSY' });
         }
@@ -3511,14 +3513,14 @@ for (const scenario of [
     if (raced) {
       const link = fsp.link;
       t.mock.method(fsp, 'link', async (from: string, to: string) => {
-        if (to === deleted && !injected) {
+        if (to === realDeleted && !injected) {
           // Run a separate writer at the last possible point, after all
           // path checks and immediately before the exclusive creation.
           execFileSync(process.execPath, ['-e', `
             const fs = require('node:fs');
             if (process.argv[2] === 'dir') fs.mkdirSync(process.argv[1]);
             fs.writeFileSync(process.argv[3], 'local-new-save');
-          `, deleted, ignoredDir ? 'dir' : 'file', ignoredDir ? path.join(deleted, 'local.txt') : deleted]);
+          `, realDeleted, ignoredDir ? 'dir' : 'file', ignoredDir ? path.join(realDeleted, 'local.txt') : realDeleted]);
           injected = true;
         }
         return link(from, to);
@@ -3545,13 +3547,13 @@ PATH="${oldPath}" exec git "$@"
       } else if (scenario === 'I4778 unlink window' || reportWorkspace || whitespace) {
         const unlink = fsp.unlink;
         t.mock.method(fsp, 'unlink', async (file: string) => {
-          if (file === path.join(root, 'nested/new.txt')) await pause();
+          if (file === path.join(realRoot, 'nested/new.txt')) await pause();
           return unlink(file);
         });
       } else {
         const rename = fsp.rename;
         t.mock.method(fsp, 'rename', async (from: string, to: string) => {
-          if (to === report && from.includes('.leaf-rb-')) await pause();
+          if (to === realReport && from.includes('.leaf-rb-')) await pause();
           return rename(from, to);
         });
       }
@@ -3717,7 +3719,7 @@ PATH="${oldPath}" exec git "$@"
       fs.writeFileSync(report, 'manually-saved');
     }
     im.close();
-    const linkTarget = killRestore ? deleted : killReport ? report : path.join(root, 'nested/new.txt');
+    const linkTarget = killRestore ? realDeleted : killReport ? realReport : path.join(realRoot, 'nested/new.txt');
     if (crash || killLink) {
       const source = `
         import fsp from 'node:fs/promises';
@@ -3756,7 +3758,7 @@ PATH="${oldPath}" exec git "$@"
         setInterval(() => {}, 1000);
       `;
       if (killLink) {
-        const child = spawn(process.execPath, ['--input-type=module', '-e', source], {
+        const child = spawn(process.execPath, ['--conditions=@leaf/source', '--input-type=module', '-e', source], {
           timeout: 10_000, stdio: ['ignore', 'ignore', 'inherit'],
         });
         const signal = await new Promise<NodeJS.Signals | null>((resolve, reject) => {

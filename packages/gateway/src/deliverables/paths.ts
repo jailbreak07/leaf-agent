@@ -603,6 +603,21 @@ export function verifyNoSymlinkPathUnderRoot(
       if (darwinCanonical !== resolvedCandidate && isWithinRoot(darwinCanonical, matchedRoot)) {
         walkBase = matchedRoot;
         walkTarget = darwinCanonical;
+      } else {
+        for (const ambientBase of [homeDir, os.tmpdir()]) {
+          if (!ambientBase) continue;
+          const absAmbient = path.resolve(ambientBase);
+          if (!isWithinRoot(resolvedCandidate, absAmbient)) continue;
+          const realAmbient = probeRealpath(absAmbient).real;
+          if (!realAmbient || realAmbient === absAmbient) continue;
+          const relAmbient = path.relative(absAmbient, resolvedCandidate);
+          const rebased = relAmbient ? path.join(realAmbient, relAmbient) : realAmbient;
+          if (isWithinRoot(rebased, matchedRoot)) {
+            walkBase = matchedRoot;
+            walkTarget = rebased;
+            break;
+          }
+        }
       }
     }
   }

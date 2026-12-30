@@ -618,7 +618,7 @@ describe('M4-D Gateway Security, Feishu, Console Contract & Symlink Regressions'
 
     try {
       const startedLine = await new Promise<string>((resolve, reject) => {
-        const child = spawn(process.execPath, [entryViaSymlink], {
+        const child = spawn(process.execPath, ['--conditions=@leaf/source', entryViaSymlink], {
           env: {
             ...scrubLiveLeafEnv(process.env, [], ['FEISHU_']),
             LEAF_DATA_DIR: dataDir,

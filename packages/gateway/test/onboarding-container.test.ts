@@ -33,7 +33,7 @@ it('suggests a container workspace, prefers visible project directories and pres
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settings: { workspaceDir } }),
   });
   assert.equal(saved.status, 200, saved.raw);
-  assert.equal((await status()).suggestedWorkspaceDir, workspaceDir);
+  assert.equal((await status()).suggestedWorkspaceDir, fs.realpathSync(workspaceDir));
 });
 
 for (const { isolated, loopback, override } of [

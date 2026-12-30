@@ -196,14 +196,15 @@ it('keeps an injected CAS writer with its owner for deliverables', async t => {
   };
   const pool = new PrepWorkerPool(store, 1);
   t.after(() => pool.close());
-  const { snapshot } = await pool.run({ kind: 'deliverables', dir }, new AbortController().signal);
+  const { snapshot } = await pool.run({ kind: 'deliverables', dir: fs.realpathSync(dir) }, new AbortController().signal);
   assert.equal(writes, 1);
   assert.deepEqual(snapshot?.files.map(file => file.path), ['readme.txt']);
 });
 
 const built = new URL('../../node/dist/index.js', import.meta.url);
+const builtWorker = new URL('../../node/dist/remote-cas/prep-worker.js', import.meta.url);
 it('resolves the built worker from the bundled dispatcher and writes a Git bundle to CAS', {
-  skip: !fs.existsSync(built) && 'build:dist required',
+  skip: (!fs.existsSync(built) || !fs.existsSync(builtWorker)) && 'build:dist required',
 }, async t => {
   const api: typeof source = await import(built.href);
   const gate = pausePrepReplies(t);

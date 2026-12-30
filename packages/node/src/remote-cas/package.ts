@@ -11,6 +11,7 @@ import {
   matchUnsafeRemoteWorkspaceRoot,
   openFileSafelyAsync,
   readFileSafelyAsync,
+  resolveProjectedRealpath,
   UploadSecurityError,
 } from '../../../platform/src/index.ts';
 import type { LocalCasBlobStore } from '../blob-store.ts';
@@ -165,10 +166,35 @@ export function isSafeWorkspaceRelPath(relPath: string, opts?: SafeWorkspacePath
   });
 }
 
+const expandedExcludedCache = new WeakMap<readonly string[], { key: string; prefixes: readonly string[] }>();
+
+function expandExcludedPrefixes(excluded: readonly string[]): readonly string[] {
+  if (excluded.length === 0) return excluded;
+  const key = excluded.join('\0');
+  const cached = expandedExcludedCache.get(excluded);
+  if (cached && cached.key === key) return cached.prefixes;
+  const seen = new Set<string>();
+  const prefixes: string[] = [];
+  for (const raw of excluded) {
+    if (!seen.has(raw)) {
+      seen.add(raw);
+      prefixes.push(raw);
+    }
+    const projected = resolveProjectedRealpath(path.resolve(raw));
+    if (projected.ok && !seen.has(projected.projected)) {
+      seen.add(projected.projected);
+      prefixes.push(projected.projected);
+    }
+  }
+  expandedExcludedCache.set(excluded, { key, prefixes });
+  return prefixes;
+}
+
 export function allowed(store: WorkspaceStore, root: string, name: string, opts?: SafeWorkspacePathOptions): boolean {
   if (!isSafeWorkspaceRelPath(name, opts)) return false;
   const target = path.join(root, name);
-  return !store.excluded.some(p => target === p || target.startsWith(p + path.sep) || target.startsWith(p + '-')) &&
+  const excluded = expandExcludedPrefixes(store.excluded);
+  return !excluded.some(p => target === p || target.startsWith(p + path.sep) || target.startsWith(p + '-')) &&
     !isSensitiveFilePath(target, { workFileRoots: [root] }).blocked;
 }
 
