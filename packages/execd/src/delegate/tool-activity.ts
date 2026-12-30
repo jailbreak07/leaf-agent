@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { isZombieState, readLinuxProcessChildren, readProcessIdentity, type ProcessIdentity } from "../../../platform/src/index.ts";
@@ -132,6 +132,37 @@ function readCrossPlatformProcessTable(platform: NodeJS.Platform): ReadonlyMap<n
 	} catch {
 		return null;
 	}
+}
+
+type ProcessTableCallback = (table: ReadonlyMap<number, CrossPlatformProcessRow> | null) => void;
+
+/** Asynchronous Windows snapshot used by the quiet sampler. PowerShell/CIM can
+ * take seconds on a busy host, so it must never run on the Runner event loop. */
+function readWindowsProcessTableAsync(callback: ProcessTableCallback): void {
+	let stdout = "";
+	let settled = false;
+	const child = spawn("powershell.exe", [
+		"-NoProfile",
+		"-NonInteractive",
+		"-Command",
+		`Get-CimInstance Win32_Process | ForEach-Object { $cd = if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { '' }; "$($_.ProcessId)\`t$($_.ParentProcessId)\`t$cd\`t$($_.KernelModeTime)\`t$($_.UserModeTime)\`t$($_.CommandLine)" }`,
+	], { windowsHide: true });
+	const timeout = setTimeout(() => {
+		if (settled) return;
+		try { child.kill(); } catch { /* Process already exited. */ }
+		settled = true;
+		callback(null);
+	}, CROSS_PLATFORM_PROBE_TIMEOUT_MS);
+	const finish = (table: ReadonlyMap<number, CrossPlatformProcessRow> | null) => {
+		if (settled) return;
+		settled = true;
+		clearTimeout(timeout);
+		callback(table);
+	};
+	child.stdout?.setEncoding("utf8");
+	child.stdout?.on("data", chunk => { stdout += chunk; });
+	child.once("error", () => finish(null));
+	child.once("close", code => finish(code === 0 ? parseWindowsToolTable(stdout) : null));
 }
 
 const SHELL_CMDLINE_RE = /(?:^|[\\/])(?:sh|dash|bash|zsh|ksh|ash|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?)\b/i;
@@ -395,24 +426,9 @@ export function monitorSilentTools(
 	let previous: ToolActivitySample | undefined;
 	let quietSince = 0;
 	let idleSince = 0;
+	let sampleInFlight = false;
 
-	function sample(): void {
-		const pid = getPid();
-		let current: ToolActivitySample | undefined;
-		if (useLinuxProc) {
-			if (root && pid === root.pid && scope) {
-				try { current = sampleCommand(scope); } catch { /* Incomplete /proc: use the long window. */ }
-			}
-			// Only the first quiet poll may complete a pending launch. A much
-			// later argv match could be an unrelated helper or a new invocation.
-			if (typeof scope?.target === "string") scope = null;
-		} else if (crossScope && pid === crossScope.rootPid) {
-			try {
-				const table = readTable();
-				if (table) current = sampleToolTreeFromTable(table, crossScope);
-			} catch { /* Unavailable process table: use the long window. */ }
-			if (typeof crossScope.target === "string") crossScope = null;
-		}
+	function recordSample(current: ToolActivitySample | undefined): void {
 		const now = performance.now();
 		// A disappeared/replaced compiler or unavailable process table is not evidence
 		// of a stall. Require an unchanged nonempty tree, including start times.
@@ -435,8 +451,44 @@ export function monitorSilentTools(
 		previous = current;
 	}
 
-	function reset(): void {
-		previous = undefined;
+	function sample(): void {
+		const pid = getPid();
+		let current: ToolActivitySample | undefined;
+		if (useLinuxProc) {
+			if (root && pid === root.pid && scope) {
+				try { current = sampleCommand(scope); } catch { /* Incomplete /proc: use the long window. */ }
+			}
+			// Only the first quiet poll may complete a pending launch. A much
+			// later argv match could be an unrelated helper or a new invocation.
+			if (typeof scope?.target === "string") scope = null;
+		} else if (crossScope && pid === crossScope.rootPid && platform === "win32" && !opts?.readProcessTable) {
+			if (sampleInFlight) return;
+			sampleInFlight = true;
+			readWindowsProcessTableAsync(table => {
+				sampleInFlight = false;
+				if (getPid() !== crossScope?.rootPid || !crossScope) return;
+				if (table) recordSample(sampleToolTreeFromTable(table, crossScope));
+				else recordSample(undefined);
+				// A pending launch gets one chance to bind. Once bound,
+				// sampleToolTreeFromTable replaces the argv target with a stable
+				// (pid, creation-time) identity for subsequent polls.
+				if (typeof crossScope?.target === "string") crossScope = null;
+			});
+			return;
+		} else if (crossScope && pid === crossScope.rootPid) {
+			try {
+				const table = readTable();
+				if (table) current = sampleToolTreeFromTable(table, crossScope);
+			} catch { /* Unavailable process table: use the long window. */ }
+			if (typeof crossScope.target === "string") crossScope = null;
+		}
+		recordSample(current);
+	}
+
+	function reset(sampleNow = true): void {
+		// A Windows output heartbeat only moves the deadlines. Keep the last
+		// confirmed sample so the next quiet poll can still compare CPU ticks.
+		if (sampleNow) previous = undefined;
 		if (!active.size) {
 			clearInterval(timer);
 			timer = undefined;
@@ -448,11 +500,11 @@ export function monitorSilentTools(
 		quietSince = idleSince = performance.now();
 		// Sample an already identified command now. If spawn is pending,
 		// leave the first scheduled poll to bind it as before.
-		if (useLinuxProc) {
+		if (sampleNow && useLinuxProc) {
 			if (scope && typeof scope.target !== "string") {
 				try { previous = sampleCommand(scope); } catch { /* Unconfirmed: keep the long window. */ }
 			}
-		} else if (crossScope && typeof crossScope.target !== "string") {
+		} else if (sampleNow && crossScope && typeof crossScope.target !== "string") {
 			try {
 				const table = readTable();
 				if (table) previous = sampleToolTreeFromTable(table, crossScope);
@@ -495,9 +547,15 @@ export function monitorSilentTools(
 				}
 				active.add(id);
 			}
-			reset();
+			// The Windows admission read above already produced the first baseline.
+			// Do not immediately rescan it synchronously after binding the PID.
+			reset(platform !== "win32");
 		},
-		update(id: string) { if (active.has(id)) reset(); },
+		// Streaming stdout/stderr is positive liveness evidence. On Windows, never
+		// synchronously walk the process table for each output chunk. The next
+		// scheduled quiet poll will establish a fresh baseline after the heartbeat
+		// deadline has expired.
+		update(id: string) { if (active.has(id)) reset(platform !== "win32"); },
 		end(id: string) { if (active.delete(id)) reset(); },
 		dispose() { active.clear(); reset(); },
 	};

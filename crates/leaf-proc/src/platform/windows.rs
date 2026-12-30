@@ -42,7 +42,7 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, GetExitCodeProcess, OpenProcess, ResumeThread, TerminateProcess,
+    CreateProcessW, GetExitCodeProcess, GetStartupInfoW, OpenProcess, ResumeThread, TerminateProcess,
     WaitForSingleObject, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
     CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, STARTUPINFOW,
 };
@@ -53,6 +53,13 @@ use crate::protocol::{
 };
 
 const BACKEND_NAME: &str = "windows-job";
+
+fn copy_inherited_fd_table(startup: &STARTUPINFOW) -> Vec<u8> {
+    if startup.cbReserved2 == 0 || startup.lpReserved2.is_null() {
+        return Vec::new();
+    }
+    unsafe { std::slice::from_raw_parts(startup.lpReserved2, startup.cbReserved2 as usize).to_vec() }
+}
 
 struct OwnedHandle(HANDLE);
 
@@ -172,8 +179,21 @@ pub fn run_windows_envelope(
     let cwd_wide: Option<Vec<u16>> = cfg.cwd.as_ref().map(|dir| to_wide_null_os(dir.as_os_str()));
     let cwd_ptr = cwd_wide.as_ref().map_or(ptr::null(), |v| v.as_ptr());
 
+    // Node/libuv places all inherited stdio entries beyond fd 2 in the CRT
+    // descriptor table carried by STARTUPINFO.cbReserved2/lpReserved2. The
+    // supervisor itself receives that table from its Node parent, so preserve
+    // the exact byte buffer when creating the wrapped process. Merely passing
+    // bInheritHandles=TRUE is insufficient because the child CRT otherwise
+    // has no fd-to-handle mapping for entries such as Pi's fd 3 RPC pipe.
+    let mut parent_si: STARTUPINFOW = unsafe { zeroed() };
+    unsafe { GetStartupInfoW(&mut parent_si) };
+    let mut inherited_fd_table = copy_inherited_fd_table(&parent_si);
     let mut si: STARTUPINFOW = unsafe { zeroed() };
     si.cb = size_of::<STARTUPINFOW>() as u32;
+    if !inherited_fd_table.is_empty() {
+        si.cbReserved2 = inherited_fd_table.len() as u16;
+        si.lpReserved2 = inherited_fd_table.as_mut_ptr();
+    }
     let mut pi: PROCESS_INFORMATION = unsafe { zeroed() };
 
     let mut creation_flags =
@@ -576,4 +596,26 @@ fn build_unicode_env_block(envelope_id: &str) -> Vec<u16> {
     }
     block.push(0);
     block
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copy_inherited_fd_table;
+    use std::mem::zeroed;
+    use windows_sys::Win32::System::Threading::STARTUPINFOW;
+
+    #[test]
+    fn copies_reserved_crt_descriptor_table_without_mutating_it() {
+        let source = vec![0x01, 0x00, 0x7f, 0x80, 0xff];
+        let mut startup: STARTUPINFOW = unsafe { zeroed() };
+        startup.cbReserved2 = source.len() as u16;
+        startup.lpReserved2 = source.as_ptr() as *mut u8;
+        assert_eq!(copy_inherited_fd_table(&startup), source);
+    }
+
+    #[test]
+    fn empty_reserved_table_is_safe() {
+        let startup: STARTUPINFOW = unsafe { zeroed() };
+        assert!(copy_inherited_fd_table(&startup).is_empty());
+    }
 }

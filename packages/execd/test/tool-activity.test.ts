@@ -225,14 +225,20 @@ it("parses POSIX ps and Windows CIM CPU time tables and distinguishes silent CPU
 	].join("\n"));
 
 	let winCurrentTable: ReadonlyMap<number, CrossPlatformProcessRow> = winSample1;
+	let winReads = 0;
 	const winEvents: Array<Extract<DelegateEvent, { type: "tool_activity" }>> = [];
 	const winMonitor = monitorSilentTools(() => 200, ev => winEvents.push(ev), false, undefined, {
 		platform: "win32",
-		readProcessTable: () => winCurrentTable,
+		readProcessTable: () => { winReads++; return winCurrentTable; },
 	});
 	try {
 		const interval = 240_000;
 		winMonitor.start("win-test", "run_command", { raw: "npm test" });
+		const readsBeforeOutput = winReads;
+		// A chatty command reports liveness through outputDelta. Updating the
+		// heartbeat must not synchronously rescan the Windows process table.
+		for (let i = 0; i < 12; i++) winMonitor.update("win-test");
+		assert.equal(winReads, readsBeforeOutput);
 		winCurrentTable = winSample2Advancing;
 		t.mock.timers.tick(interval);
 		assert.equal(winEvents[0]?.descendants, 2);
