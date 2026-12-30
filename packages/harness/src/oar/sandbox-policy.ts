@@ -202,7 +202,6 @@ const BWRAP_TWO_ARG_FLAGS = new Set([
   '--dev-bind-try',
   '--ro-bind',
   '--ro-bind-try',
-  '--remount-ro',
   '--symlink',
   '--file',
   '--bind-data',
@@ -212,6 +211,7 @@ const BWRAP_TWO_ARG_FLAGS = new Set([
 ]);
 
 const BWRAP_ONE_ARG_FLAGS = new Set([
+  '--remount-ro',
   '--tmpfs',
   '--proc',
   '--dev',
@@ -791,15 +791,14 @@ export function injectRoBindsIntoExistingBwrap(
   const sepIdx = args.indexOf('--');
   if (sepIdx === -1) return args;
 
-  let firstDenyMaskIdx = -1;
-  let chdirIdx = -1;
+  let insertIdx = sepIdx;
   const denyFileTargets = new Set<string>();
   const denyDirTargets: string[] = [];
 
   for (let i = 0; i < sepIdx; ) {
     const tok = args[i]!;
     if (tok === '--ro-bind' && i + 2 < sepIdx && args[i + 1] === '/dev/null') {
-      if (firstDenyMaskIdx === -1) firstDenyMaskIdx = i;
+      insertIdx = Math.min(insertIdx, i);
       const dest = args[i + 2]!;
       denyFileTargets.add(path.resolve(dest));
       const realDest = safeRealpath(dest);
@@ -808,7 +807,7 @@ export function injectRoBindsIntoExistingBwrap(
       continue;
     }
     if (tok === '--perms' && i + 3 < sepIdx && args[i + 1] === '0000' && args[i + 2] === '--tmpfs') {
-      if (firstDenyMaskIdx === -1) firstDenyMaskIdx = i;
+      insertIdx = Math.min(insertIdx, i);
       const dest = args[i + 3]!;
       const resolvedDest = path.resolve(dest);
       denyDirTargets.push(resolvedDest);
@@ -817,16 +816,12 @@ export function injectRoBindsIntoExistingBwrap(
       i += 4;
       continue;
     }
-    if (tok === '--chdir' && i + 1 < sepIdx) {
-      if (chdirIdx === -1) chdirIdx = i;
-      i += 2;
-      continue;
-    }
     if (BWRAP_TWO_ARG_FLAGS.has(tok) && i + 2 < sepIdx) {
       i += 3;
       continue;
     }
     if (BWRAP_ONE_ARG_FLAGS.has(tok) && i + 1 < sepIdx) {
+      if (tok === '--chdir' || tok === '--remount-ro') insertIdx = Math.min(insertIdx, i);
       i += 2;
       continue;
     }
@@ -845,7 +840,6 @@ export function injectRoBindsIntoExistingBwrap(
   }
   if (inserted.length === 0) return args;
 
-  const insertIdx = firstDenyMaskIdx !== -1 ? firstDenyMaskIdx : (chdirIdx !== -1 ? chdirIdx : sepIdx);
   return [...args.slice(0, insertIdx), ...inserted, ...args.slice(insertIdx)];
 }
 

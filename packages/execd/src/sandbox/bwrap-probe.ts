@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { linuxSystemMounts } from "./bwrap-runtime.ts";
 
 export class SandboxUnavailableError extends Error {
 	readonly code = "SANDBOX_UNAVAILABLE" as const;
@@ -117,11 +118,13 @@ export function probeBwrapAvailable(
 				"--unshare-ipc",
 				"--unshare-uts",
 				...(unshareNet ? ["--unshare-net"] : []),
-				"--ro-bind", "/", "/",
+				...linuxSystemMounts(),
 				"--dev", "/dev",
 				"--proc", "/proc",
 				"--tmpfs", "/tmp",
 				"--die-with-parent",
+				"--remount-ro", "/",
+				"--chdir", "/",
 				"--",
 				"/bin/true",
 			],

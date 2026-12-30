@@ -36,6 +36,13 @@ Leaf Agent runs a local control plane. It launches your installed CLIs using the
 
 Git worktrees are created on demand to separate parallel code edits, but do not restrict host access. For local inline `read_only` tasks, Codex uses its native sandbox. When the OS sandbox is unavailable, Claude Code, agy and OpenCode rely on CLI tool permissions or ACP approval controls. These controls do not provide OS-level isolation or file masking. Use strict sandbox mode when you require host isolation.
 
+Commands launched by the `leaf-execd` strict driver (`LEAF_SANDBOX_MODE=strict`) fail closed if the native sandbox is unavailable. Both platforms block network access by default and can grant access to specific local proxy sockets.
+
+- **Linux** starts `bwrap` with an empty filesystem, private PID, IPC and UTS namespaces, and a private `/tmp`. Commands see the worktree, verified linked Git metadata, read-only system and toolchain mounts, and paths granted for the task. Unrelated documents, sibling checkouts and host data outside those mounts are hidden. The write scope, approved writable directories and specific Git metadata can be writable. Treat the contents of mounted runtimes and caches as readable, including files under `/opt` and `~/.cache`.
+- **macOS** uses a default-deny Seatbelt profile. It permits general file metadata queries and limits file contents to system and CLI runtime paths, the worktree, private temporary storage and task grants. File writes are scoped to approved worktree paths, temporary storage, extra writable directories, designated sockets and `/dev/null`. Protected-path rules further restrict reads and writes.
+
+See [self-hosting isolation modes](../docs/self-hosting.md#isolation-modes-single-container-vs-bare-metal-bwrap--leaf-execd) for the runtime paths and network settings.
+
 Desktop tries to register a global emergency stop shortcut (`Cmd+Shift+Escape` on macOS, `Ctrl+Alt+Shift+Escape` on Windows, `Ctrl+Shift+Escape` on Linux). Registration can fail if the OS or another app reserves the shortcut.
 
 ### Local Credentials

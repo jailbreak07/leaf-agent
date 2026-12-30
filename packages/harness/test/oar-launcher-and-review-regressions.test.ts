@@ -229,11 +229,12 @@ rl.on('line', (line) => {
 
       const baseBwrapArgs = [
         '--unshare-pid',
-        '--ro-bind', '/', '/',
+        '--ro-bind', '/usr', '/usr',
         '--tmpfs', '/tmp',
         '--bind', '/work', '/work',
         '--ro-bind', '/dev/null', realDenied,
         '--perms', '0000', '--tmpfs', '/home/user/.ssh',
+        '--remount-ro', '/',
         '--chdir', '/work',
         '--',
         'claude',
@@ -256,6 +257,12 @@ rl.on('line', (line) => {
         }
       }
       assert.equal(deniedPairCount, 0, 'Must never inject --ro-bind for a path colliding with denyRead');
+      const noMasks = injectRoBindsIntoExistingBwrap(
+        '/usr/bin/bwrap',
+        ['--tmpfs', '/tmp', '--remount-ro', '/', '--chdir', '/work', '--', 'claude'],
+        [realMcp],
+      );
+      assert.ok(noMasks.indexOf(realMcp) > 0 && noMasks.indexOf(realMcp) < noMasks.indexOf('--remount-ro'));
     });
   });
 
