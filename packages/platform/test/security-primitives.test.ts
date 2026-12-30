@@ -7,6 +7,7 @@ import {
   PrivateFileError,
   SeatbeltProfileError,
   UploadSecurityError,
+  buildDiagnosticsBundle,
   ensureStrictHmacSecretFileSync,
   findSecretViolation,
   isPosixSubpath,
@@ -16,6 +17,7 @@ import {
   readFileSafelyForUpload,
   readInstanceRootTokenSecret,
   readLocalRuntimeGatewayUrl,
+  redactDiagnosticsText,
   redactSecrets,
   redactSecretValue,
   resolveDiagGatewayUrl,
@@ -682,5 +684,222 @@ describe('security-primitives (@leaf/platform): secret-guard, sensitive paths, s
       }),
       null,
     );
+  });
+
+  it('masks short (>=8 char) and special-character Bearer tokens alongside X-Leaf-Token/X-Leaf-Root-Token and preserves shared DAG references', () => {
+    const shortBearer = 'pass12345678';
+    const specialBearer = 's3cr3t!@#$%^&*+=~';
+    const shortSpecialBearer = 'p@ss!#12';
+    const leafToken = 'leafTok!@#$%^&*+=~';
+    const leafRootToken = 'rootTok!@#$%^&*+=~';
+    const sessionKey = 'sessKey!@#$%^&*+=~';
+
+    const secretInputs: ReadonlyArray<readonly [string, string, string]> = [
+      [`Authorization: Bearer ${shortBearer}`, shortBearer, 'Authorization: Bearer [REDACTED]'],
+      [`Authorization: Bearer ${specialBearer}`, specialBearer, 'Authorization: Bearer [REDACTED]'],
+      [`Authorization: Bearer ${shortSpecialBearer}`, shortSpecialBearer, 'Authorization: Bearer [REDACTED]'],
+      [`Proxy-Authorization: Bearer ${specialBearer}`, specialBearer, 'Proxy-Authorization: Bearer [REDACTED]'],
+      [`curl -H "Authorization: Bearer ${specialBearer}" https://api.example.com`, specialBearer, 'curl -H "Authorization: Bearer [REDACTED]" https://api.example.com'],
+      [`Bearer ${shortBearer}, retry=1`, shortBearer, 'Bearer [REDACTED], retry=1'],
+      [`Bearer ${specialBearer}; next`, specialBearer, 'Bearer [REDACTED]; next'],
+      [`X-Leaf-Token: ${leafToken}`, leafToken, 'X-Leaf-Token: [REDACTED]'],
+      [`X-Leaf-Root-Token: ${leafRootToken}`, leafRootToken, 'X-Leaf-Root-Token: [REDACTED]'],
+      [`X-Session-Key: ${sessionKey}`, sessionKey, 'X-Session-Key: [REDACTED]'],
+      [`curl -H "X-Leaf-Token: ${leafToken}" https://api.example.com`, leafToken, 'curl -H "X-Leaf-Token: [REDACTED]" https://api.example.com'],
+    ];
+
+    for (const [raw, secret, expected] of secretInputs) {
+      assert.ok(findSecretViolation(raw), `expected violation for: ${raw}`);
+      const redacted = redactSecrets(raw);
+      assert.equal(redacted, expected, `unexpected redaction for: ${raw}`);
+      assert.equal(redacted.includes(secret), false, `raw secret leaked in: ${redacted}`);
+      assert.equal(findSecretViolation(redacted), null, `redacted output must be clean: ${redacted}`);
+    }
+
+    // JSON and double-escaped JSON preserve valid structure while stopping before quotes/backslashes
+    const jsonAuth = JSON.stringify({
+      headers: {
+        Authorization: `Bearer ${specialBearer}`,
+        'X-Leaf-Token': leafToken,
+        'X-Leaf-Root-Token': leafRootToken,
+      },
+      nested: JSON.stringify({ Authorization: `Bearer ${shortSpecialBearer}` }),
+    });
+    assert.ok(findSecretViolation(jsonAuth));
+    const jsonAuthRedacted = redactSecrets(jsonAuth);
+    assert.equal(findSecretViolation(jsonAuthRedacted), null);
+    const parsedOuter = JSON.parse(jsonAuthRedacted) as {
+      headers: Record<string, string>;
+      nested: string;
+    };
+    assert.deepEqual(parsedOuter.headers, {
+      Authorization: 'Bearer [REDACTED]',
+      'X-Leaf-Token': '[REDACTED]',
+      'X-Leaf-Root-Token': '[REDACTED]',
+    });
+    assert.deepEqual(JSON.parse(parsedOuter.nested), {
+      Authorization: 'Bearer [REDACTED]',
+    });
+
+    // Structured object redaction + shared DAG preservation + circular cycle protection
+    const sharedLinks = [{ id: 'worker-1', name: `Worker Authorization: Bearer ${shortBearer}` }];
+    const structured = {
+      headers: {
+        Authorization: `Bearer ${specialBearer}`,
+        'Proxy-Authorization': `Bearer ${shortSpecialBearer}`,
+        'X-Leaf-Token': leafToken,
+        'X-Leaf-Root-Token': leafRootToken,
+      },
+      turnA: { delegatedActors: sharedLinks },
+      turnB: { delegatedActors: sharedLinks },
+    };
+    assert.ok(findSecretViolation(structured));
+    const redactedStruct = redactSecretValue(structured, 0, new WeakSet(), new Map());
+    assert.deepEqual(redactedStruct, {
+      headers: {
+        Authorization: 'Bearer [REDACTED]',
+        'Proxy-Authorization': 'Bearer [REDACTED]',
+        'X-Leaf-Token': '[REDACTED]',
+        'X-Leaf-Root-Token': '[REDACTED]',
+      },
+      turnA: { delegatedActors: [{ id: 'worker-1', name: 'Worker Authorization: Bearer [REDACTED]' }] },
+      turnB: { delegatedActors: [{ id: 'worker-1', name: 'Worker Authorization: Bearer [REDACTED]' }] },
+    });
+    assert.equal(findSecretViolation(redactedStruct), null);
+
+    const cyclic: Record<string, unknown> = { label: 'root' };
+    cyclic.self = cyclic;
+    const redactedCyclic = redactSecretValue(cyclic);
+    assert.equal(redactedCyclic.label, 'root');
+    assert.equal(redactedCyclic.self, '[REDACTED_CIRCULAR]');
+
+    // Benign prose & placeholders must never false-positive
+    for (const benign of [
+      'Valid LeafSig or node Bearer authentication required',
+      'Bearer session/editor token (or LEAF_SESSION_TOKEN)',
+      'Authorization: Bearer required',
+      'Authorization: Bearer missing',
+      'Authorization: Bearer placeholder',
+      'Authorization: Bearer [REDACTED]',
+      'Authorization: Bearer <your-token>',
+      'Authorization: Bearer ${API_TOKEN}',
+      'Authorization: Bearer $API_TOKEN',
+      'Authorization: Bearer ********',
+      'Authorization: Bearer ••••••••',
+      'X-Leaf-Token: [REDACTED]',
+      'X-Leaf-Root-Token: <token>',
+    ]) {
+      assert.equal(findSecretViolation(benign), null, `false positive on benign: ${benign}`);
+      assert.equal(redactSecrets(benign), benign, `mutated benign text: ${benign}`);
+    }
+  });
+
+  it('redactDiagnosticsText and buildDiagnosticsBundle mask all 10 credential classes without corrupting benign config lines', async () => {
+    const githubPat = ['ghp', '0123456789abcdefABCDEF0123'].join('_');
+    const githubFinePat = ['github', 'pat', '11ABCDEF0123456789_xyz9876543210'].join('_');
+    const stripeKey = ['sk', 'live', '0123456789abcdefABCDEF0123'].join('_');
+    const gitlabPat = ['glpat', '0123456789abcdef0123'].join('_');
+    const awsKeyId = ['AK', 'IA', '0123456789ABCDEF'].join('');
+    const aliyunKeyId = ['LT', 'AI', '5tAbCdEfGhIjKlMn'].join('');
+    const leafPairCode = ['lp', 'AbCdEfGhIjKlMnOpQrStUvWx01234567'].join('_');
+    const leafSessionTok = `owner.1766638579000.0123456789abcdef.${'a1b2c3d4'.repeat(8)}`;
+    const pemBlock = [
+      '-----BEGIN ' + 'PRIVATE KEY-----',
+      'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC',
+      '-----END ' + 'PRIVATE KEY-----',
+    ].join('\n');
+    const basicCred = 'dXNlcjpzZWNyZXRfcGFzcw==';
+    const tokenAuthVal = 'tok_header_secret_12345';
+    const bearerSpecial = 'b3ar3r!@#123';
+    const xSessionVal = 'sess_hdr_secret_98765';
+    const openaiEnvVal = 'env_openai_secret_111';
+    const leafAuthEnvVal = 'env_leaf_auth_secret_222';
+    const feishuEnvVal = 'env_feishu_secret_333';
+    const dbPassEnvVal = 'env_db_pass_secret_444';
+    const cookieLeafVal = 'cookie_leaf_session_secret_555';
+    const urlPass = 'url_embedded_pass_666';
+    const queryKeyVal = 'query_key_secret_777888';
+    const queryTokVal = 'query_tok_secret_888999';
+
+    const benignLines = [
+      'rootRuntime=api rootModel=gpt-4o workerModel=claude/sonnet',
+      'provider=openai baseUrl=https://[redacted] keyConfigured=false',
+      'max_tokens=4096 token_count=500 session_id=sess-123 cookie_name=leaf_session leaf_session_ttl_ms=2592000000',
+      'Valid LeafSig or node Bearer authentication required',
+      'configRejectionCode=client_400_non_retryable',
+    ];
+
+    const sampleInput = [
+      `OPENAI_API_KEY=${openaiEnvVal}`,
+      `LEAF_AUTH_TOKEN=${leafAuthEnvVal}`,
+      `FEISHU_APP_SECRET=${feishuEnvVal}`,
+      `DB_PASSWORD=${dbPassEnvVal}`,
+      `X-Session-Key: ${xSessionVal}`,
+      `Authorization: Basic ${basicCred}`,
+      `Authorization: Token ${tokenAuthVal}`,
+      `Authorization: Bearer ${bearerSpecial}`,
+      `Cookie: theme=dark; leaf_session=${cookieLeafVal}; locale=en`,
+      `Cookie: a=1; leaf_session=${leafSessionTok}`,
+      `tokens: ${githubPat} ${githubFinePat} ${stripeKey} ${gitlabPat}`,
+      `cloud: ${awsKeyId} ${aliyunKeyId}`,
+      pemBlock,
+      `leaf: ${leafPairCode} ${leafSessionTok}`,
+      `proxy: https://svcuser:${urlPass}@proxy.example.invalid:8443/v1`,
+      `endpoint: https://api.example.invalid/v1/models?key=${queryKeyVal}&token=${queryTokVal}&alt=sse`,
+      ...benignLines,
+    ].join('\n');
+
+    const redacted = redactDiagnosticsText(sampleInput);
+    const leakedValues = [
+      openaiEnvVal, leafAuthEnvVal, feishuEnvVal, dbPassEnvVal,
+      xSessionVal, basicCred, tokenAuthVal, bearerSpecial,
+      cookieLeafVal, leafSessionTok, githubPat, githubFinePat,
+      stripeKey, gitlabPat, awsKeyId, aliyunKeyId,
+      'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC',
+      leafPairCode, urlPass, queryKeyVal, queryTokVal,
+    ];
+    for (const secret of leakedValues) {
+      assert.equal(redacted.includes(secret), false, `redactDiagnosticsText leaked: ${secret}`);
+    }
+    assert.equal(findSecretViolation(redacted), null, `redacted diagnostics still flagged: ${redacted}`);
+    assert.ok(redacted.includes('OPENAI_API_KEY=[REDACTED]'));
+    assert.ok(redacted.includes('LEAF_AUTH_TOKEN=[REDACTED]'));
+    assert.ok(redacted.includes('FEISHU_APP_SECRET=[REDACTED]'));
+    assert.ok(redacted.includes('DB_PASSWORD=[REDACTED]'));
+    assert.ok(redacted.includes('X-Session-Key: [REDACTED]'));
+    assert.ok(redacted.includes('Authorization: Basic [REDACTED]'));
+    assert.ok(redacted.includes('Authorization: Token [REDACTED]'));
+    assert.ok(redacted.includes('Authorization: Bearer [REDACTED]'));
+    assert.ok(redacted.includes('Cookie: theme=[REDACTED]; leaf_session=[REDACTED]; locale=[REDACTED]'));
+    assert.ok(redacted.includes('[REDACTED_PRIVATE_KEY]'));
+    assert.ok(redacted.includes('https://[REDACTED]@proxy.example.invalid:8443/v1'));
+    assert.ok(redacted.includes('?key=[REDACTED]&token=[REDACTED]&alt=sse'));
+    for (const line of benignLines) {
+      assert.ok(redacted.includes(line), `benign diagnostics line mutated: ${line}`);
+    }
+
+    // Verify buildDiagnosticsBundle applies the same redaction to tailed log files
+    const diagDir = makeTempDir('leaf-diag-bundle-');
+    const logsDir = path.join(diagDir, 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(logsDir, 'gateway.log'),
+      [
+        `OPENAI_API_KEY=${openaiEnvVal}`,
+        `Cookie: a=1; leaf_session=${cookieLeafVal}`,
+        `Authorization: Basic ${basicCred}`,
+        `cloud=${awsKeyId} pair=${leafPairCode}`,
+      ].join('\n'),
+      'utf8',
+    );
+    const bundle = await buildDiagnosticsBundle({
+      dataDir: diagDir,
+      logNames: ['gateway.log'],
+      sections: { env: `X-Session-Key: ${xSessionVal}` },
+    });
+    for (const secret of [openaiEnvVal, cookieLeafVal, basicCred, awsKeyId, leafPairCode, xSessionVal]) {
+      assert.equal(bundle.includes(secret), false, `buildDiagnosticsBundle leaked: ${secret}`);
+    }
+    assert.equal(findSecretViolation(bundle), null);
   });
 });

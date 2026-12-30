@@ -93,8 +93,12 @@ function publishedMemories(value: TraceMemories) {
   };
 }
 
-function scrubPublished(value: TraceOverview | TraceTurn): unknown {
-  const redacted = redactSecretValue(value);
+function redactTracePayload<T>(value: T, stringMemo?: Map<string, string>): T {
+  return redactSecretValue(value, 0, new WeakSet(), stringMemo);
+}
+
+function scrubPublished(value: TraceOverview | TraceTurn, stringMemo?: Map<string, string>): unknown {
+  const redacted = redactTracePayload(value, stringMemo);
   // Remove exact copies first. A pin can quote closing tags, and inherited
   // prompts may embed an entire block without any markup.
   const blocks = new Map<string, string>();
@@ -131,8 +135,8 @@ function scrubPublished(value: TraceOverview | TraceTurn): unknown {
   return scrub(redacted);
 }
 
-function publishedTurn(turn: TraceTurn): TraceTurn {
-  return scrubPublished(turn) as TraceTurn;
+function publishedTurn(turn: TraceTurn, stringMemo?: Map<string, string>): TraceTurn {
+  return scrubPublished(turn, stringMemo) as TraceTurn;
 }
 
 async function mapWithConcurrency<T, R>(
@@ -390,11 +394,18 @@ export async function streamTraceExport(
     );
     if (writer.aborted) return;
 
+    const stringMemo = new Map<string, string>();
+    const boundedMemo = (): Map<string, string> => {
+      if (stringMemo.size > 2048) stringMemo.clear();
+      return stringMemo;
+    };
+
     const transform = (turn: TraceTurn) => {
       const scoped = meta.issueId
         ? { ...turn, annotations: turn.annotations.filter(a => inExportScope(a, meta.issueId)) }
         : turn;
-      return profile ? publishedTurn(scoped) : scoped;
+      const memo = boundedMemo();
+      return profile ? publishedTurn(scoped, memo) : redactTracePayload(scoped, memo);
     };
 
     const loadBatch = async (start: number): Promise<Array<TraceTurn | undefined> | null> => {
@@ -410,7 +421,9 @@ export async function streamTraceExport(
 
     if (format === 'html') {
       const overview = traceOverview(ctx.store.db, [...turns]);
-      const overviewPayload = profile ? scrubPublished(overview) : overview;
+      const overviewPayload = profile
+        ? scrubPublished(overview, boundedMemo())
+        : redactTracePayload(overview, boundedMemo());
       res.statusCode = 200;
       res.setHeader?.('Content-Type', 'text/html; charset=utf-8');
       res.setHeader?.(
@@ -550,7 +563,7 @@ export async function handleTraces(r: RouteRequest): Promise<boolean> {
   if (pathname === '/api/traces/overview' && method === 'GET') {
     const limit = parseBoundedLimit(q.get('limit'), DEFAULT_TRACE_TURN_LIMIT, MAX_TRACE_TURN_LIMIT);
     const page = listTraceTurnsPage(ctx.store.db, { ...filter, limit });
-    sendJson(res, 200, {
+    sendJson(res, 200, redactTracePayload({
       ...traceOverview(ctx.store.db, page.turns, {
         includeRecent: true,
         selectedActorId: filter.actorId,
@@ -559,11 +572,11 @@ export async function handleTraces(r: RouteRequest): Promise<boolean> {
       turns: page.turns,
       hasMore: page.hasMore,
       nextCursor: page.nextCursor,
-    });
+    }, new Map()));
     return true;
   }
   if (pathname === '/api/traces/annotations' && method === 'GET') {
-    sendJson(res, 200, { annotations: listTraceAnnotations(ctx.store.db, filter) });
+    sendJson(res, 200, { annotations: redactTracePayload(listTraceAnnotations(ctx.store.db, filter), new Map()) });
     return true;
   }
   if (pathname === '/api/traces/annotations' && method === 'POST') {
@@ -574,7 +587,7 @@ export async function handleTraces(r: RouteRequest): Promise<boolean> {
       sendError(res, 400, 'BAD_REQUEST', 'Invalid trace annotation');
       return true;
     }
-    sendJson(res, 201, await ctx.bridge.createTraceAnnotation(input));
+    sendJson(res, 201, redactTracePayload(await ctx.bridge.createTraceAnnotation(input), new Map()));
     return true;
   }
   const annMatch = /^\/api\/traces\/annotations\/([^/]+)$/.exec(pathname);
@@ -590,7 +603,7 @@ export async function handleTraces(r: RouteRequest): Promise<boolean> {
       sendError(res, 404, 'NOT_FOUND', 'Trace not found');
       return true;
     }
-    sendJson(res, 200, await readTraceTurn(ctx.store.db, ctx.store.tracesDir, headers[0]!));
+    sendJson(res, 200, redactTracePayload(await readTraceTurn(ctx.store.db, ctx.store.tracesDir, headers[0]!), new Map()));
     return true;
   }
   const actorMatch = /^\/api\/traces\/actors\/([^/]+)$/.exec(pathname);
@@ -613,7 +626,7 @@ export async function handleTraces(r: RouteRequest): Promise<boolean> {
           readTraceTurn(ctx.store.db, ctx.store.tracesDir, t),
         )
       : page.turns;
-    sendJson(res, 200, {
+    sendJson(res, 200, redactTracePayload({
       ...traceOverview(ctx.store.db, page.turns, {
         includeRecent: true,
         selectedActorId: actorId,
@@ -621,7 +634,7 @@ export async function handleTraces(r: RouteRequest): Promise<boolean> {
       turns,
       hasMore: page.hasMore,
       nextCursor: page.nextCursor,
-    });
+    }, new Map()));
     return true;
   }
   if (exportRoute) {

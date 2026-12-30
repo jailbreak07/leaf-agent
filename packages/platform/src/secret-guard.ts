@@ -10,6 +10,17 @@ export interface SecretPatternRule {
   readonly replacement: string | ((match: string, ...groups: string[]) => string);
 }
 
+// Non-whitespace credential characters for Authorization / Bearer payloads,
+// stopping cleanly before quotes, backslashes (escaped JSON), and structural delimiters.
+const AUTH_TOKEN_CHAR_CLASS = `[^\\s'"\`\\\\,;|<>()[\\]{}]`;
+const AUTH_TOKEN_END_LOOKAHEAD = `(?![^\\s'"\`\\\\,;|<>()[\\]{}])`;
+const AUTH_HEADER_BENIGN_LOOKAHEAD =
+  `(?!(?:true|false|none|null|unset|required|optional|present|missing|configured|expected|invalid|expired|rejected|disabled|enabled|placeholder|\\$[A-Za-z_][A-Za-z0-9_]*|•{3,}|\\*{3,})${AUTH_TOKEN_END_LOOKAHEAD})`;
+const AUTH_HEADER_SOURCE =
+  `(?<![A-Za-z0-9_-])((?:Proxy-)?Authorization(?:\\\\+"|\\\\+'|["'])?[ \\t]*[:=][ \\t]*(?:\\\\+"|\\\\+'|["'])?(?:Bearer|Basic|Token|ApiKey|Api-Key)[ \\t]+)${AUTH_HEADER_BENIGN_LOOKAHEAD}(${AUTH_TOKEN_CHAR_CLASS}{8,})`;
+const BEARER_TOKEN_SOURCE =
+  `(?<![A-Za-z0-9])(Bearer\\s+)${AUTH_HEADER_BENIGN_LOOKAHEAD}((?:(?=${AUTH_TOKEN_CHAR_CLASS}{0,14}[0-9!@#$%^&*_+=~])${AUTH_TOKEN_CHAR_CLASS}{8,}|${AUTH_TOKEN_CHAR_CLASS}{16,}))`;
+
 // Keep short, plain usernames (e.g. ssh://git@host) visible. Git credentials
 // can occupy either side of ':' or be a single percent-encoded userinfo field.
 const CREDENTIALED_URL_RE =
@@ -176,16 +187,14 @@ const SECRET_RULES: readonly SecretPatternRule[] = [
   },
   {
     name: 'authorization_header',
-    detect:
-      /(?<![A-Za-z0-9_-])((?:Proxy-)?Authorization(?:\\+"|\\+'|["'])?[ \t]*[:=][ \t]*(?:\\+"|\\+'|["'])?(?:Basic|Token|ApiKey|Api-Key)[ \t]+)(?!(?:true|false|none|null|unset|required|optional|present|missing|configured|expected|invalid|expired|rejected|disabled|enabled|placeholder)(?![A-Za-z0-9._~+/=-]))([A-Za-z0-9._~+/=-]{8,})(?![A-Za-z0-9._~+/=-])/i,
-    redact:
-      /(?<![A-Za-z0-9_-])((?:Proxy-)?Authorization(?:\\+"|\\+'|["'])?[ \t]*[:=][ \t]*(?:\\+"|\\+'|["'])?(?:Basic|Token|ApiKey|Api-Key)[ \t]+)(?!(?:true|false|none|null|unset|required|optional|present|missing|configured|expected|invalid|expired|rejected|disabled|enabled|placeholder)(?![A-Za-z0-9._~+/=-]))([A-Za-z0-9._~+/=-]{8,})(?![A-Za-z0-9._~+/=-])/gi,
+    detect: new RegExp(AUTH_HEADER_SOURCE, 'i'),
+    redact: new RegExp(AUTH_HEADER_SOURCE, 'gi'),
     replacement: (_m: string, prefix: string) => `${prefix}[REDACTED]`,
   },
   {
     name: 'bearer_token',
-    detect: /(?<![A-Za-z0-9])(Bearer\s+)([A-Za-z0-9._~+/=-]{16,})(?![A-Za-z0-9._~+/=-])/i,
-    redact: /(?<![A-Za-z0-9])(Bearer\s+)([A-Za-z0-9._~+/=-]{16,})(?![A-Za-z0-9._~+/=-])/gi,
+    detect: new RegExp(BEARER_TOKEN_SOURCE, 'i'),
+    redact: new RegExp(BEARER_TOKEN_SOURCE, 'gi'),
     replacement: (_m: string, prefix: string) => `${prefix}[REDACTED]`,
   },
   {
@@ -273,6 +282,8 @@ const SECRET_ASSIGN_OR_FLAG_SOURCE =
   '(?:(?<![A-Za-z0-9_-])(?:(--)?([A-Za-z0-9][A-Za-z0-9_-]{2,})(\\s*=\\s*|\\s*:(?!\\/\\/)\\s*)|(--)([A-Za-z0-9][A-Za-z0-9_-]{2,})([ \\t]+))|(?<!\\\\)(?:"([A-Za-z0-9][A-Za-z0-9_-]{2,})"|\'([A-Za-z0-9][A-Za-z0-9_-]{2,})\')(\\s*:\\s*)|(?:(\\\\+)"([A-Za-z0-9][A-Za-z0-9_-]{2,})\\10"|(\\\\+)\'([A-Za-z0-9][A-Za-z0-9_-]{2,})\\12\')(\\s*:\\s*))';
 const ENV_ASSIGN_VALUE_SOURCE =
   '("(?:[^"\\\\\\r\\n]|\\\\.)*"|\'(?:[^\'\\\\\\r\\n]|\\\\.)*\'|(?:(?!\\\\+["\'])[^\\s\'",;&#|])+)';
+const HEADER_ASSIGN_VALUE_SOURCE =
+  '("(?:[^"\\\\\\r\\n]|\\\\.)*"|\'(?:[^\'\\\\\\r\\n]|\\\\.)*\'|(?:(?!\\\\+["\'])[^\\s\'",;|])+)';
 
 function normalizeKeyToSnake(key: string): string {
   return key
@@ -632,6 +643,7 @@ function scanSecretEnvAssignments(
   }
   const keyRe = new RegExp(SECRET_ASSIGN_OR_FLAG_SOURCE, 'g');
   const valRe = new RegExp(ENV_ASSIGN_VALUE_SOURCE, 'y');
+  const headerValRe = new RegExp(HEADER_ASSIGN_VALUE_SOURCE, 'y');
   let keyMatch: RegExpExecArray | null;
   while ((keyMatch = keyRe.exec(text)) !== null) {
     let quotedKeyQuote: string | null = null;
@@ -660,11 +672,12 @@ function scanSecretEnvAssignments(
       rawVal = matchedVal;
       endIndex = keyRe.lastIndex + matchedVal.length;
     } else {
-      valRe.lastIndex = keyRe.lastIndex;
-      const valMatch = valRe.exec(text);
+      const activeValRe = !isSpaceFlag && Boolean(keyMatch[3]?.includes(':')) ? headerValRe : valRe;
+      activeValRe.lastIndex = keyRe.lastIndex;
+      const valMatch = activeValRe.exec(text);
       if (!valMatch) continue;
       rawVal = valMatch[1]!;
-      endIndex = valRe.lastIndex;
+      endIndex = activeValRe.lastIndex;
     }
     if (isSpaceFlag && isBenignSpaceFlagToken(key, rawVal, escapedValQuote)) continue;
     keyRe.lastIndex = endIndex;
@@ -840,38 +853,41 @@ export function redactSecretValue<T>(
   if (depth >= MAX_REDACT_VALUE_DEPTH) return '[REDACTED_DEPTH_LIMIT]' as T;
   if (seen.has(value)) return '[REDACTED_CIRCULAR]' as T;
   seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => redactSecretValue(item, depth + 1, seen, stringMemo)) as T;
+    }
 
-  if (Array.isArray(value)) {
-    return value.map((item) => redactSecretValue(item, depth + 1, seen, stringMemo)) as T;
-  }
-
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (isCookieHeaderKey(k)) {
-      if (typeof v === 'string') {
-        out[k] = redactCookieObjectValue(v);
-      } else if (Array.isArray(v)) {
-        out[k] = v.map((item) =>
-          typeof item === 'string' ? redactCookieObjectValue(item) : redactSecretValue(item, depth + 1, seen, stringMemo),
-        );
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (isCookieHeaderKey(k)) {
+        if (typeof v === 'string') {
+          out[k] = redactCookieObjectValue(v);
+        } else if (Array.isArray(v)) {
+          out[k] = v.map((item) =>
+            typeof item === 'string' ? redactCookieObjectValue(item) : redactSecretValue(item, depth + 1, seen, stringMemo),
+          );
+        } else {
+          out[k] = redactSecretValue(v, depth + 1, seen, stringMemo);
+        }
+      } else if (isAuthorizationHeaderKey(k) && typeof v === 'string') {
+        const prefix = `${k}: `;
+        const redacted = redactSecrets(prefix + v);
+        out[k] = redacted.startsWith(prefix) ? redacted.slice(prefix.length) : redactSecrets(v);
+      } else if (isSecretKeyName(k) && typeof v === 'string' && isSecretValue(v, false, k)) {
+        out[k] = '[REDACTED]';
+      } else if (
+        isSecretKeyName(k) &&
+        typeof v === 'number' &&
+        (isPinSecretKey(k) ? isSecretValue(String(v), false, k) : allowsNumericSecretValue(k))
+      ) {
+        out[k] = '[REDACTED]';
       } else {
         out[k] = redactSecretValue(v, depth + 1, seen, stringMemo);
       }
-    } else if (isAuthorizationHeaderKey(k) && typeof v === 'string') {
-      const prefix = `${k}: `;
-      const redacted = redactSecrets(prefix + v);
-      out[k] = redacted.startsWith(prefix) ? redacted.slice(prefix.length) : redactSecrets(v);
-    } else if (isSecretKeyName(k) && typeof v === 'string' && isSecretValue(v, false, k)) {
-      out[k] = '[REDACTED]';
-    } else if (
-      isSecretKeyName(k) &&
-      typeof v === 'number' &&
-      (isPinSecretKey(k) ? isSecretValue(String(v), false, k) : allowsNumericSecretValue(k))
-    ) {
-      out[k] = '[REDACTED]';
-    } else {
-      out[k] = redactSecretValue(v, depth + 1, seen, stringMemo);
     }
+    return out as T;
+  } finally {
+    seen.delete(value);
   }
-  return out as T;
 }

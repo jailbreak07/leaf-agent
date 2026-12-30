@@ -1895,4 +1895,175 @@ describe('Traces index query plans, bounded actor directories, and export backpr
     });
     assert.equal(editorPost.status, 403);
   });
+
+  it('redacts credentials across live /api/traces/* endpoints and non-published JSON/HTML/ATIF exports while preserving structure and metadata', async (t) => {
+    const baseTs = 1_768_000_000_000;
+    const shortBearer = 'shortTok1234';
+    const specialBearer = 's3cr3t!@#$%^&*+=~';
+    const leafHeaderToken = 'leafHdr!@#9876';
+    const leafRootHeaderToken = 'rootHdr!@#5432';
+    const cookieSessionVal = 'session_cookie_val_9988';
+    const syntheticPat = ['ghp', '0123456789abcdefABCDEF0123'].join('_');
+    const envKeyVal = 'env_openai_trace_secret_77';
+
+    const stack = await startGatewayStack({
+      prefix: 'leaf-traces-redact-',
+      seed(db, paths) {
+        db.raw.prepare(
+          `INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', ?, 'idle', ?)`,
+        ).run(`Coordinator Authorization: Bearer ${shortBearer}`, baseTs);
+        db.raw.prepare(
+          `INSERT INTO actors (id, kind, name, parent_id, status, updated_at) VALUES ('worker-1', 'worker', ?, 'agent1', 'idle', ?)`,
+        ).run(`Worker X-Leaf-Token: ${leafHeaderToken}`, baseTs + 1);
+        db.raw.prepare(
+          `INSERT INTO issues (id, num, title, body, status, priority, assignee_id, created_at, updated_at, meta)
+           VALUES ('I1', 1, ?, '', 'doing', 2, 'agent1', ?, ?, '{}')`,
+        ).run(`Debug Authorization: Bearer ${specialBearer}`, baseTs, baseTs);
+
+        for (const idx of [1, 2]) {
+          seedTracedTurn(db, paths.tracesDir, {
+            index: idx,
+            actorId: 'agent1',
+            actorName: `Coordinator Authorization: Bearer ${shortBearer}`,
+            issueId: 'I1',
+            hasHandoff: false,
+            withAnnotation: idx === 1,
+            createdAt: baseTs + idx * 1000,
+            configureRequest(req) {
+              req.systemPrompt = `System prompt OPENAI_API_KEY=${envKeyVal} keep-marker`;
+              req.memories.block = `Memory Cookie: a=1; leaf_session=${cookieSessionVal}`;
+              req.worldSnapshot = `<world>Authorization: Bearer ${specialBearer}</world>`;
+              req.historyAndTools = {
+                messages: [{ role: 'user', content: `X-Leaf-Root-Token: ${leafRootHeaderToken}` }],
+                payload: {
+                  headers: {
+                    Authorization: `Bearer ${specialBearer}`,
+                    'X-Leaf-Token': leafHeaderToken,
+                  },
+                },
+              };
+              req.steps = [
+                { kind: 'thinking', text: `Inspect token ${syntheticPat}` },
+                {
+                  kind: 'tool',
+                  callId: `call-redact-${idx}`,
+                  toolName: 'bash',
+                  input: {
+                    cmd: `curl -H "Authorization: Bearer ${shortBearer}" -H "X-Leaf-Root-Token: ${leafRootHeaderToken}" https://api.example.invalid`,
+                  },
+                  output: `Cookie: a=1; leaf_session=${cookieSessionVal} ok`,
+                  exitCode: 0,
+                  status: 'done',
+                },
+              ];
+              req.response = `Completed with Authorization: Bearer ${specialBearer}`;
+            },
+          });
+        }
+
+        db.raw.prepare(
+          `UPDATE trace_annotations SET summary = ? WHERE id = 'ann-1'`,
+        ).run(`Leaked header Authorization: Bearer ${shortBearer}`);
+      },
+    });
+    t.after(stack.cleanup);
+
+    const secrets = [
+      shortBearer,
+      specialBearer,
+      leafHeaderToken,
+      leafRootHeaderToken,
+      cookieSessionVal,
+      syntheticPat,
+      envKeyVal,
+    ];
+    const assertNoRawSecrets = (raw: string, label: string) => {
+      for (const secret of secrets) {
+        assert.equal(raw.includes(secret), false, `${label} leaked raw secret: ${secret}`);
+      }
+      assert.ok(raw.includes('[REDACTED]'), `${label} must include [REDACTED] markers`);
+    };
+
+    // 1. Live /api/traces/overview redacts issue titles, actor names, and turn headers while preserving structure & shared delegatedActors
+    const overviewRes = await fetch(`${stack.baseUrl}/api/traces/overview`);
+    assert.equal(overviewRes.status, 200);
+    const overviewRaw = await overviewRes.text();
+    assertNoRawSecrets(overviewRaw, 'GET /api/traces/overview');
+    const overviewJson = JSON.parse(overviewRaw) as {
+      actors: Array<{ id: string; name: string }>;
+      issues: Array<{ id: string; title: string; status: string }>;
+      turns: Array<{ messageId: string; turnId: string; actorId: string; delegatedActors: Array<{ id: string; name: string }> }>;
+    };
+    assert.equal(overviewJson.issues[0]?.id, 'I1');
+    assert.equal(overviewJson.issues[0]?.status, 'doing');
+    assert.equal(overviewJson.issues[0]?.title, 'Debug Authorization: Bearer [REDACTED]');
+    assert.equal(overviewJson.turns.length, 2);
+    assert.ok(Array.isArray(overviewJson.turns[0]!.delegatedActors), 'turn 0 delegatedActors must remain an array');
+    assert.ok(Array.isArray(overviewJson.turns[1]!.delegatedActors), 'turn 1 shared delegatedActors must not become [REDACTED_CIRCULAR]');
+
+    // 2. Live /api/traces/turns/:id redacts manifest, steps, headers, and annotations while preserving IDs/tool names/status
+    const turnRes = await fetch(`${stack.baseUrl}/api/traces/turns/msg-trace-0001`);
+    assert.equal(turnRes.status, 200);
+    const turnRaw = await turnRes.text();
+    assertNoRawSecrets(turnRaw, 'GET /api/traces/turns/:id');
+    const turnJson = JSON.parse(turnRaw) as TraceTurn;
+    assert.equal(turnJson.messageId, 'msg-trace-0001');
+    assert.equal(turnJson.turnId, 'turn-0001');
+    assert.equal(turnJson.actorId, 'agent1');
+    assert.equal(turnJson.manifest.version, 1);
+    const toolStep = turnJson.manifest.requests[0]!.steps.find((s) => s.kind === 'tool');
+    assert.equal(toolStep?.callId, 'call-redact-1');
+    assert.equal(toolStep?.toolName, 'bash');
+    assert.equal(toolStep?.exitCode, 0);
+    assert.equal(toolStep?.status, 'done');
+    assert.equal(turnJson.annotations[0]?.summary, 'Leaked header Authorization: Bearer [REDACTED]');
+
+    // 3. Live /api/traces/actors/:id (both summary and full=1) and /api/traces/annotations redact secrets
+    for (const route of [
+      '/api/traces/actors/agent1',
+      '/api/traces/actors/agent1?full=1',
+      '/api/traces/annotations',
+    ]) {
+      const res = await fetch(`${stack.baseUrl}${route}`);
+      assert.equal(res.status, 200, route);
+      assertNoRawSecrets(await res.text(), `GET ${route}`);
+    }
+
+    // 4. Non-published /api/traces/export (json, html, atif) redacts secrets while keeping non-secret metadata intact
+    const exportJsonRes = await fetch(`${stack.baseUrl}/api/traces/export?format=json&issueId=I1`);
+    assert.equal(exportJsonRes.status, 200);
+    const exportJsonRaw = await exportJsonRes.text();
+    assertNoRawSecrets(exportJsonRaw, 'GET /api/traces/export?format=json (non-published)');
+    const exportJson = JSON.parse(exportJsonRaw) as { turns: TraceTurn[] };
+    assert.equal(exportJson.turns.length, 2);
+    assert.ok(exportJson.turns[0]!.manifest.requests[0]!.systemPrompt!.includes('keep-marker'));
+
+    const exportHtmlRes = await fetch(`${stack.baseUrl}/api/traces/export?format=html&issueId=I1`);
+    assert.equal(exportHtmlRes.status, 200);
+    const exportHtmlRaw = await exportHtmlRes.text();
+    assertNoRawSecrets(exportHtmlRaw, 'GET /api/traces/export?format=html (non-published)');
+    const htmlMatch = /const INITIAL=(\{[\s\S]*?\});let overview/.exec(exportHtmlRaw);
+    assert.ok(htmlMatch?.[1]);
+    const htmlInitial = JSON.parse(htmlMatch[1]) as { overview: TraceOverview; turns: TraceTurn[] };
+    assert.equal(htmlInitial.overview.issues[0]?.title, 'Debug Authorization: Bearer [REDACTED]');
+    assert.equal(htmlInitial.turns.length, 2);
+
+    const exportAtifRes = await fetch(`${stack.baseUrl}/api/traces/export?format=atif&issueId=I1`);
+    assert.equal(exportAtifRes.status, 200);
+    const exportAtifRaw = await exportAtifRes.text();
+    assertNoRawSecrets(exportAtifRaw, 'GET /api/traces/export?format=atif (non-published)');
+    const exportAtif = JSON.parse(exportAtifRaw) as {
+      schema_version: string;
+      steps: Array<{ tool_calls: Array<{ tool_call_id: string; function_name: string }> }>;
+    };
+    assert.equal(exportAtif.schema_version, 'ATIF-v1.8');
+    assert.equal(exportAtif.steps.length, 2);
+    assert.equal(exportAtif.steps[0]!.tool_calls[0]!.function_name, 'bash');
+
+    // 5. Published export also redacts all secrets AND strips <world> / memory blocks
+    const pubRes = await fetch(`${stack.baseUrl}/api/traces/export?format=json&issueId=I1&profile=published`);
+    assert.equal(pubRes.status, 200);
+    const pubRaw = await pubRes.text();
+    assertNoRawSecrets(pubRaw, 'GET /api/traces/export?format=json&profile=published');
+  });
 });

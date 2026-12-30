@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { redactSecrets } from './secret-guard.ts';
 
 export interface DiagnosticsBundleOptions {
   readonly dataDir?: string;
@@ -15,11 +16,14 @@ const DEFAULT_LOGS = [
   'cli-stderr.log', 'rum-ring.json',
 ];
 
+const DIAGNOSTICS_BEARER_FALLBACK_RE =
+  /(?<![A-Za-z0-9])(Bearer[ \t]+)(?!\[REDACTED(?:[:_][^\]]+)?\]|(?:true|false|none|null|unset|required|optional|present|missing|configured|expected|invalid|expired|rejected|disabled|enabled|placeholder|authentication|authorization|credentials?|token|header|scheme|auth)(?=[\s'"`\\,;|<>()[\]{}]|$)|\$[A-Za-z_][A-Za-z0-9_]*(?=[\s'"`\\,;|<>()[\]{}]|$)|(?:•{3,}|\*{3,})(?=[\s'"`\\,;|<>()[\]{}]|$))([^\s'"`\\,;|<>()[\]{}]{4,})/gi;
+const DIAGNOSTICS_TRUNCATED_JWT_RE = /\beyJ[A-Za-z0-9_.-]{10,}\b/g;
+
 export function redactDiagnosticsText(input: string): string {
-  let out = input.replace(/Bearer\s+[^\s,;}]+/gi, 'Bearer [redacted]')
-    .replace(/(\b(?:api[_-]?key|token|secret|password|passphrase|cookie|authorization)\s*[:=])\s*[^\s,;}]+/gi, '$1 [redacted]')
-    .replace(/\b(?:sk|ghp|xox[baprs])-[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
-    .replace(/\beyJ[A-Za-z0-9_.-]{10,}\b/g, '[redacted]');
+  let out = redactSecrets(input)
+    .replace(DIAGNOSTICS_BEARER_FALLBACK_RE, '$1[REDACTED]')
+    .replace(DIAGNOSTICS_TRUNCATED_JWT_RE, '[REDACTED]');
   for (const candidate of [process.env.HOME, process.env.USERPROFILE, os.hostname()]) {
     if (candidate?.trim()) out = out.split(candidate).join('[local]');
   }
