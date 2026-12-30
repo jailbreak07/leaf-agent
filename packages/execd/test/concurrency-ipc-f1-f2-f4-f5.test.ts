@@ -228,7 +228,8 @@ describe("Execd concurrency & IPC regressions (F1, F2, F4, F5)", () => {
 			assert.ok(Number.isInteger(bgPid) && bgPid > 1);
 			assert.equal(isPidAlive(bgPid), true);
 
-			const statBefore = fs.lstatSync(sockPath);
+			const boundSockPath = daemon1.socketPath;
+			const statBefore = fs.lstatSync(boundSockPath);
 			let daemon2ReconcileCalls = 0;
 			const baseAdmission = createAdmissionController({ ...IDLE_PSI_PATHS, env: {} });
 			const spyAdmission = {
@@ -258,14 +259,14 @@ describe("Execd concurrency & IPC regressions (F1, F2, F4, F5)", () => {
 				"duplicate daemon2 MUST fail before running reconcileOrphans",
 			);
 
-			const statAfter = fs.lstatSync(sockPath);
+			const statAfter = fs.lstatSync(boundSockPath);
 			assert.equal(statAfter.ino, statBefore.ino, "live execd.sock inode must not be replaced");
 			assert.equal(isPidAlive(bgPid), true, "live background task on daemon1 must survive duplicate start");
 			const pong = await client1.ping();
 			assert.equal(pong.ok, true);
 
 			await daemon2.close();
-			assert.equal(fs.lstatSync(sockPath).ino, statBefore.ino);
+			assert.equal(fs.lstatSync(boundSockPath).ino, statBefore.ino);
 			assert.equal(isPidAlive(bgPid), true);
 		} finally {
 			if (bgTaskId) {
@@ -276,17 +277,18 @@ describe("Execd concurrency & IPC regressions (F1, F2, F4, F5)", () => {
 		}
 
 		// After daemon1 closes, lock file must be gone; simulate a crashed stale lock + dead socket and verify recovery
-		const lockPath = `${path.join(fs.realpathSync(tmp), "execd.sock")}.lock`;
+		const boundSockPath = daemon1.socketPath;
+		const lockPath = `${path.join(fs.realpathSync(path.dirname(boundSockPath)), path.basename(boundSockPath))}.lock`;
 		assert.equal(fs.existsSync(lockPath), false);
 		fs.writeFileSync(
 			lockPath,
 			`${JSON.stringify({ pid: 99999991, startTime: "1", token: "dead", acquiredAt: Date.now() - 10_000 })}\n`,
 		);
 		const deadServer = net.createServer();
-		await new Promise<void>((resolve) => deadServer.listen(sockPath, resolve));
+		await new Promise<void>((resolve) => deadServer.listen(boundSockPath, resolve));
 		// Capture dead socket file by closing listener via raw fd close simulation: just close and recreate stale file
 		await new Promise<void>((resolve) => deadServer.close(() => resolve()));
-		fs.writeFileSync(sockPath, "stale-leftover");
+		fs.writeFileSync(boundSockPath, "stale-leftover");
 
 		const daemon3 = createExecdDaemon({
 			admissionOptions: IDLE_PSI_PATHS,
@@ -486,7 +488,7 @@ describe("Execd concurrency & IPC regressions (F1, F2, F4, F5)", () => {
 			return origDaemonFlush();
 		};
 		try {
-			const rawSock = net.createConnection(sockPath);
+			const rawSock = net.createConnection(daemon.socketPath);
 			await new Promise<void>((resolve, reject) => {
 				rawSock.once("error", reject);
 				rawSock.once("connect", () => {

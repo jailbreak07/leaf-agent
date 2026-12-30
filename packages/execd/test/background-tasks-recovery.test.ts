@@ -612,13 +612,13 @@ describe("Background snapshot lifetime across exit and daemon replacement", () =
 	}, async (t) => {
 		const cwd = makeTempDir("leaf-i4967-roll-");
 		const socketPath = path.join(cwd, "execd.sock");
-		const stateFilePath = `${socketPath}.bg-tasks.json`;
 		const options = {
 			socketPath, sandboxMode: "local" as const, worktreeGc: false as const, delegateHomeGcIntervalMs: 0,
 			env: { ...daemonEnv, LEAF_DATA_DIR: cwd }, backgroundTaskOptions: { notifier: recorder([]) }, log: () => {},
 		};
 		const old = createExecdDaemon(options);
 		const next = createExecdDaemon(options);
+		const stateFilePath = old.backgroundTasks.stateFilePath;
 		const client = createExecdClient({ socketPath });
 		const drain = Promise.withResolvers<void>();
 		const dispose = old.delegateAdapter.dispose.bind(old.delegateAdapter);

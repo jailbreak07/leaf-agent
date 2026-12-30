@@ -564,6 +564,7 @@ describe('Codex 0.179.0 execd delegate args, CODEX_API_KEY isolation & bwrap hom
       fs.mkdirSync(dir, { recursive: true });
     }
 
+    const realOwnEph = fs.realpathSync(ownEphHome);
     const spec = buildBwrapArgs({
       bwrapBin: 'bwrap',
       command: '/usr/bin/env',
@@ -573,17 +574,16 @@ describe('Codex 0.179.0 execd delegate args, CODEX_API_KEY isolation & bwrap hom
         worktreeRoot,
         writeScope: ['**'],
       },
-      env: { PATH: '/usr/bin:/bin', HOME: ownEphHome, CODEX_HOME: path.join(ownEphHome, '.codex') },
+      env: { PATH: '/usr/bin:/bin', HOME: realOwnEph, CODEX_HOME: path.join(realOwnEph, '.codex') },
       hostEnv: {
         HOME: path.join(tmp, 'host-home'),
         LEAF_DATA_DIR: dataDir,
         LEAF_EPHEMERAL_HOME_ROOT: explicitEphRoot,
         LEAF_AGY_HOMES_DIR: explicitAgyHomes,
       },
-      extraWritablePaths: [ownEphHome],
+      extraWritablePaths: [realOwnEph],
     });
 
-    const realOwnEph = fs.realpathSync(ownEphHome);
     const realSiblingEph = fs.realpathSync(siblingEphHome);
     const realDelHomes = fs.realpathSync(delHomesDir);
     const realHarnessHomes = fs.realpathSync(harnessHomesDir);

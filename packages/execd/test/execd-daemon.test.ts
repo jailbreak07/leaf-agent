@@ -68,9 +68,6 @@ describe("execd/daemon + client", () => {
 		const logs: Record<string, unknown>[] = [];
 		const token = "execd-test-token-9f8e7d6c";
 
-		// Create a stale file at sockPath to verify daemon unlinks it on start.
-		fs.writeFileSync(sockPath, "stale-socket");
-
 		const daemon = createExecdDaemon({
 			admissionOptions: IDLE_PSI_PATHS,
 			socketPath: sockPath,
@@ -79,9 +76,13 @@ describe("execd/daemon + client", () => {
 			log: (entry) => logs.push(entry),
 		});
 
+		// Create a stale file at the resolved daemon socket path to verify daemon unlinks it on start.
+		fs.mkdirSync(path.dirname(daemon.socketPath), { recursive: true, mode: 0o700 });
+		fs.writeFileSync(daemon.socketPath, "stale-socket");
+
 		await daemon.start();
 		try {
-			const stat = fs.statSync(sockPath);
+			const stat = fs.statSync(daemon.socketPath);
 			assert.equal(stat.isSocket(), true);
 			assert.equal(stat.mode & 0o777, 0o666);
 
@@ -128,7 +129,7 @@ describe("execd/daemon + client", () => {
 		} finally {
 			await daemon.close("test-done");
 			assert.equal(logs.some((e) => e.event === "execd.stopped"), true);
-			assert.equal(fs.existsSync(sockPath), false);
+			assert.equal(fs.existsSync(daemon.socketPath), false);
 			await fsp.rm(tmp, { recursive: true, force: true });
 		}
 	});
@@ -158,10 +159,13 @@ describe("execd/daemon + client", () => {
 		});
 		assert.notEqual(daemon.socketPath, path.resolve(longSocketPath));
 		assert.ok(Buffer.byteLength(daemon.socketPath, "utf8") < 104);
-		const tmpLeafPrefix = path.join(fs.realpathSync(os.tmpdir()), "leaf-");
+		const resolvedTmpLeafPrefix = path.join(path.resolve(os.tmpdir()), "leaf-");
+		const realTmpLeafPrefix = path.join(fs.realpathSync(os.tmpdir()), "leaf-");
 		assert.ok(
-			daemon.socketPath.startsWith("/tmp/leaf-") || daemon.socketPath.startsWith(tmpLeafPrefix),
-			`expected shortened socket under /tmp/leaf- or ${tmpLeafPrefix}, got ${daemon.socketPath}`,
+			daemon.socketPath.startsWith("/tmp/leaf-") ||
+				daemon.socketPath.startsWith(resolvedTmpLeafPrefix) ||
+				daemon.socketPath.startsWith(realTmpLeafPrefix),
+			`expected shortened socket under /tmp/leaf-, ${resolvedTmpLeafPrefix}, or ${realTmpLeafPrefix}, got ${daemon.socketPath}`,
 		);
 
 		await daemon.start();
