@@ -714,6 +714,7 @@ export function ChatPane({
 	} : {
 	};
 	const statusWidth = centered ? "mx-auto w-full max-w-[768px]" : "w-full";
+	const offlineText = authRequired ? "访问口令或会话已失效，请重新登录" : connectionStatus === "reconnecting" || connectionStatus === "resetting" ? "正在后台重连…" : "连接已断开，消息暂时无法送达";
 	const [exporting, setExporting] = useState(false);
 	const { failed, authFailed, modelPermissionFailed, recallableId } = computeLatestMessageState({ visibleMessages, isLocalCli: activeRuntime?.isLocalCli, hasSearchMessages: Boolean(searchMessages),
 		canRecallActive: currentInflightCount > 0 || scopedActorRunning || awaitingReplySince !== null });
@@ -741,8 +742,8 @@ export function ChatPane({
 			{!isDisconnected && !activeIssueId && onOpenSetup && visibleMessages.length > 0 &&
 				<div role="status" data-chat-setup-banner=""
 					className="flex flex-wrap items-center justify-between gap-2 border-b border-warn-edge bg-warn-surface/80 px-4 py-2 text-caption text-warn-ink">
-					<span className="inline-flex min-w-0 items-center gap-2"><Wrench className="size-3.5 shrink-0" aria-hidden="true" />
-						<span className="truncate">尚未配置可用模型或本地工具，配置后即可正常对话。</span></span>
+					<span className="inline-flex min-w-0 flex-1 items-center gap-2"><Wrench className="size-3.5 shrink-0" aria-hidden="true" />
+						<span className="truncate" title="尚未配置可用模型或本地工具，配置后即可正常对话。">尚未配置可用模型或本地工具，配置后即可正常对话。</span></span>
 					<button type="button" data-chat-open-setup="" onClick={onOpenSetup}
 						className={"inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-warn-edge bg-sheet px-2.5 py-0.5 " +
 						"text-[11.5px] font-medium text-ink transition-colors hover:bg-hover"}><Wrench className="size-3" aria-hidden="true" /><span>立即配置</span></button>
@@ -816,12 +817,10 @@ export function ChatPane({
 						blockHints: Boolean(onOpenSetup || issueHistory.error || issueHistory.olderRepliesError || (canPaginateMainHistory && historyState.error)),
 						offline: inlineOffline && isDisconnected &&
 							<div role="status" data-chat-offline-banner="" data-connection-status={connectionStatus}
-								className="flex h-7 shrink-0 items-center justify-between gap-2 rounded-md border border-warn-edge bg-warn-surface px-3 text-caption text-warn-ink">
-								<span className="inline-flex min-w-0 items-center gap-2">
+								className={`${statusWidth} flex h-7 min-w-0 shrink-0 items-center justify-between gap-2 rounded-md border border-warn-edge bg-warn-surface px-3 text-caption text-warn-ink @max-[380px]:gap-1.5 @max-[380px]:px-2.5`}>
+								<span className="inline-flex min-w-0 flex-1 items-center gap-2 @max-[380px]:gap-1.5">
 									{authRequired ? <KeyRound className="size-3.5 shrink-0" aria-hidden="true" /> : <WifiOff className="size-3.5 shrink-0" aria-hidden="true" />}
-									<span className="truncate">
-										{authRequired ? "访问口令或会话已失效，请重新登录" : connectionStatus === "reconnecting" || connectionStatus === "resetting" ? "正在后台重连…" : "连接已断开，消息暂时无法送达"}
-									</span>
+									<span className="min-w-0 truncate" title={offlineText}>{offlineText}</span>
 								</span>
 								<button
 									type="button" data-chat-reconnect={authRequired ? undefined : ""} data-chat-reauth={authRequired ? "" : undefined}
@@ -838,8 +837,8 @@ export function ChatPane({
 						slow: threadSlowSends.map((item) => {
 							const preview = formatSlowSendPreview(item), cmid = item.payload.clientMutationId;
 							return <div key={cmid} role="status" data-chat-slow-send={cmid} data-chat-slow-centered={centered ? "true" : "false"}
-								className={`${statusWidth} flex h-7 items-center gap-3 rounded-md border border-card-edge bg-well px-3 text-caption text-muted`}>
-								<span className="min-w-0 flex-1 truncate" title={preview || undefined}>网络较慢，仍在发送…{preview
+								className={`${statusWidth} flex h-7 min-w-0 items-center gap-3 rounded-md border border-card-edge bg-well px-3 text-caption text-muted @max-[380px]:gap-2 @max-[380px]:px-2.5`}>
+								<span className="min-w-0 flex-1 truncate" title={preview ? `网络较慢，仍在发送…「${preview}」` : "网络较慢，仍在发送…"}>网络较慢，仍在发送…{preview
 									&& <span data-chat-slow-preview="" className="ml-1 text-ink-2">「{preview}」</span>}</span>
 								<button type="button" data-chat-slow-retry={cmid} aria-label={preview ? `重试发送「${preview}」` : "重试发送"} onClick={() => resolveSlowSend(item,
 									true)} className="shrink-0 font-medium text-ink-2 hover:text-ink">重试</button>
@@ -849,7 +848,7 @@ export function ChatPane({
 						}),
 						worker: !isDisconnected && issueWorkers.length > 0 &&
 							<div role="status" data-issue-worker-status={String(issueWorkers.length)}
-								className={`${statusWidth} flex h-7 items-center gap-2 rounded-md border border-card-edge bg-well/80 px-3 text-caption text-muted`}>
+								className={`${statusWidth} flex h-7 min-w-0 items-center gap-2 rounded-md border border-card-edge bg-well/80 px-3 text-caption text-muted @max-[380px]:gap-1.5 @max-[380px]:px-2.5`}>
 								<span aria-hidden="true" className="size-1.5 shrink-0 rounded-pill bg-live animate-heartbeat" />
 								<span className="min-w-0 flex-1 truncate" title="后台推进中 · 可随时补充">后台推进中 · 可随时补充</span>
 								<button type="button" data-issue-worker-stop="" disabled={stopping} onClick={handleStopWorkers} aria-label="停止本单任务" title="仅停止本工单的后台协作者任务，不影响全局推进"

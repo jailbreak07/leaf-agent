@@ -486,6 +486,127 @@ describe("Chat Pane, Main Chat & Composer Contracts", () => {
 			expect(tabRule?.style.getPropertyValue("min-inline-size")).toMatch(/^0(?:px)?$/);
 			expect(tabRule?.style.getPropertyValue("padding-inline") || tabRule?.style.paddingInlineStart).toBeTruthy();
 		});
+
+		it("keeps standard desktop ChatHeaderBar strictly 56px single-row nowrap for 360px narrow panes without losing accessible controls", () => {
+			const onOpenSettings = vi.fn();
+			const onCollapseDock = vi.fn();
+			const onTrailing = vi.fn();
+			dom.render(
+				<ChatHeaderBar
+					minimalHeader
+					issueTag={null}
+					issueTitle=""
+					title="主对话"
+					onCollapseDock={onCollapseDock}
+					onOpenSettings={onOpenSettings}
+					headerTrailing={<button type="button" data-trailing-ctrl="" aria-label="主动推进" onClick={onTrailing}>主动推进</button>}
+					activeRuntime={{
+						runtimeMode: "claude-cli",
+						runtimeLabel: "Claude Code",
+						modelLabel: "claude-sonnet-4-5",
+						displayLabel: "Claude Code · claude-sonnet-4-5",
+						isLocalCli: true,
+					}}
+				/>,
+			);
+
+			const header = dom.container.querySelector<HTMLElement>("[data-chat-context-bar]")!;
+			const leftGroup = header.querySelector<HTMLElement>("[data-chat-binding-label]")!.parentElement!;
+			const badge = header.querySelector<HTMLButtonElement>("[data-active-runtime-badge]")!;
+			const collapseBtn = header.querySelector<HTMLButtonElement>("[data-chat-collapse]")!;
+			const trailingGroup = collapseBtn.parentElement!;
+
+			expect(header.className).toContain("h-14");
+			expect(header.className).toContain("flex-nowrap");
+			expect(header.className).toContain("min-w-0");
+			expect(header.className).toContain("overflow-hidden");
+			expect(header.className).not.toContain("flex-wrap");
+			expect(header.className).not.toContain("min-h-14");
+			expect(leftGroup.className).toContain("min-w-0");
+			expect(leftGroup.className).toContain("flex-1");
+			expect(trailingGroup.className).toContain("flex-nowrap");
+			expect(trailingGroup.className).toContain("shrink-0");
+			expect(trailingGroup.className).not.toContain("flex-wrap");
+			expect(badge.className).toContain("min-w-0");
+			expect(badge.className).toContain("shrink");
+			expect(badge.className).toContain("overflow-hidden");
+			expect(badge.textContent).toBe("claude-sonnet-4-5");
+			expect(badge.getAttribute("title")).toContain("Claude Code · claude-sonnet-4-5");
+			expect(badge.getAttribute("aria-label")).toContain("Claude Code · claude-sonnet-4-5");
+			expect(collapseBtn.getAttribute("aria-label")).toBe("收起对话栏");
+
+			act(() => {
+				header.querySelector<HTMLButtonElement>("[data-trailing-ctrl]")!.click();
+				collapseBtn.click();
+			});
+			expect(onTrailing).toHaveBeenCalledTimes(1);
+			expect(onCollapseDock).toHaveBeenCalledTimes(1);
+
+			// Unconfigured setup badge also stays shrinkable and accessible
+			const onOpenSetup = vi.fn();
+			dom.render(
+				<ChatHeaderBar
+					minimalHeader
+					issueTag={null}
+					issueTitle=""
+					title="主对话"
+					onCollapseDock={onCollapseDock}
+					onOpenSetup={onOpenSetup}
+				/>,
+			);
+			const setupBadge = dom.container.querySelector<HTMLButtonElement>("[data-active-runtime-badge]")!;
+			expect(setupBadge.className).toContain("min-w-0");
+			expect(setupBadge.className).toContain("shrink");
+			expect(setupBadge.className).toContain("overflow-hidden");
+			expect(setupBadge.getAttribute("aria-label")).toBe("未配置，立即配置模型或本地工具");
+			act(() => setupBadge.click());
+			expect(onOpenSetup).toHaveBeenCalledTimes(1);
+
+			// base.css generalizes narrow-pane collaboration count & active autopilot stop compacting
+			const baseCss = loadConsoleCss("base.css");
+			expect(baseCss).toContain("[data-chat-context-bar] [data-collaboration-count]");
+			expect(baseCss).toContain('[data-chat-context-bar]:not([data-chat-dock-tabs]) [data-autopilot]:not([data-autopilot="daily"]) [data-autopilot-stop]');
+		});
+
+		it("keeps 360px narrow-pane bottom status strips and composer footer compact with truncation titles and zero overflow", () => {
+			const issue = makeIssue("I100", "窄栏底栏验证", { assigneeId: "root", status: "doing" });
+			const store = new SyncStore();
+			store.hydrate(makeBootstrap({
+				openIssues: [issue],
+				actors: [
+					{ id: "root", kind: "root", name: "Master", status: "idle", updatedAt: BASE_TS },
+					{ id: "w-narrow", kind: "worker", name: "worker-1", status: "running", issueId: issue.id, updatedAt: BASE_TS },
+				],
+			}));
+
+			// 1. Worker status strip + narrow composer shortcut footer (with unconfigured sendLabel)
+			dom.render(<ChatPane store={store} issueId={issue.id} messages={[]} onOpenSetup={() => {}} />);
+			const workerStrip = dom.container.querySelector<HTMLElement>("[data-issue-worker-status]")!;
+			expect(workerStrip.className).toContain("min-w-0");
+			expect(workerStrip.className).toContain("h-7");
+			expect(workerStrip.textContent).toContain("后台推进中 · 可随时补充");
+			expect(workerStrip.querySelector<HTMLElement>("span[title]")?.getAttribute("title")).toBe("后台推进中 · 可随时补充");
+			expect(workerStrip.querySelector<HTMLButtonElement>("[data-issue-worker-stop]")?.className).toContain("shrink-0");
+
+			const shortcutBtn = dom.container.querySelector<HTMLButtonElement>("[data-send-shortcut-hint]")!;
+			expect(shortcutBtn.className).toContain("min-w-0");
+			expect(shortcutBtn.className).toContain("truncate");
+			expect(shortcutBtn.querySelector("span")?.className).toContain("@max-[420px]:hidden");
+			expect(shortcutBtn.querySelector("span")?.textContent).toContain("Shift+Enter");
+			expect(dom.container.querySelector<HTMLButtonElement>("[data-chat-send]")?.className).toContain("shrink-0");
+			expect(dom.container.querySelector<HTMLElement>("[data-chat-pane]")!.scrollWidth).toBeLessThanOrEqual(
+				dom.container.querySelector<HTMLElement>("[data-chat-pane]")!.clientWidth,
+			);
+
+			// 2. Offline / auth-required status strip keeps min-w-0 truncation + full title tooltip
+			act(() => store.setConnectionStatus("offline"));
+			dom.render(<ChatPane store={store} issueId={issue.id} messages={[]} inlineOffline />);
+			const offlineStrip = dom.container.querySelector<HTMLElement>("[data-chat-offline-banner]")!;
+			expect(offlineStrip.className).toContain("min-w-0");
+			expect(offlineStrip.className).toContain("w-full");
+			expect(offlineStrip.querySelector<HTMLElement>("[title]")?.getAttribute("title")).toBe("连接已断开，消息暂时无法送达");
+			expect(offlineStrip.querySelector<HTMLButtonElement>("[data-chat-reconnect]")?.className).toContain("shrink-0");
+		});
 	});
 
 	describe("ChatHeaderBar onCollapseDock wiring & ChatPane scoped stop isolation", () => {
