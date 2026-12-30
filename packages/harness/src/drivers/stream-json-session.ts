@@ -35,8 +35,16 @@ export const DEFAULT_MAX_NDJSON_LINE_BYTES = 32 * 1024 * 1024;
 export const DEFAULT_MAX_TURN_TEXT_BYTES = 4 * 1024 * 1024;
 const MIN_MAX_TURN_TEXT_BYTES = 512;
 const TURN_TEXT_TRUNCATION_MARKER_BUDGET_BYTES = 64;
-const MAX_CAPTURED_STDERR_BYTES = 64 * 1024;
+export const MAX_CAPTURED_STDERR_BYTES = 64 * 1024;
+const MAX_RAW_UNSTRUCTURED_STDOUT_BYTES = 2048;
 const EXIT_CLOSE_FALLBACK_MS = 500;
+const MAX_SAFE_TIMER_MS = 2_147_483_647;
+const MAX_CANCEL_GRACE_MS = MAX_SAFE_TIMER_MS - 1_000;
+
+function clampSafeTimerMs(raw: number, fallback: number, minMs = 1, maxMs = MAX_SAFE_TIMER_MS): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
+  return Math.min(maxMs, Math.max(minMs, Math.floor(raw)));
+}
 
 export interface BoundedTurnTextBuffer {
   push(text: string): void;
@@ -66,6 +74,95 @@ function sliceUtf8TailSafe(buf: Buffer, maxBytes: number): Buffer {
   let start = buf.length - maxBytes;
   while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start += 1;
   return buf.subarray(start);
+}
+
+function sliceTextUtf8Safe(
+  text: string,
+  maxBytes: number,
+): { readonly text: string; readonly bytes: number; readonly droppedBytes: number } {
+  const totalBytes = Buffer.byteLength(text, 'utf8');
+  if (maxBytes <= 0 || totalBytes === 0) {
+    return { text: '', bytes: 0, droppedBytes: totalBytes };
+  }
+  if (totalBytes <= maxBytes) {
+    return { text, bytes: totalBytes, droppedBytes: 0 };
+  }
+  // Every UTF-16 code unit encodes to >= 1 UTF-8 byte, so `maxBytes` UTF-8 bytes
+  // always reside within the first `maxBytes` code units (+1 keeps a trailing surrogate pair intact).
+  const prefix = text.length > maxBytes + 1 ? text.slice(0, maxBytes + 1) : text;
+  const keptBuf = sliceUtf8HeadSafe(Buffer.from(prefix, 'utf8'), maxBytes);
+  const keptText = keptBuf.length > 0 ? keptBuf.toString('utf8') : '';
+  return {
+    text: keptText,
+    bytes: keptBuf.length,
+    droppedBytes: totalBytes - keptBuf.length,
+  };
+}
+
+export interface BoundedStderrBuffer {
+  push(text: string): {
+    readonly captured: string;
+    readonly capturedBytes: number;
+    readonly droppedBytes: number;
+  };
+  toString(): string;
+  readonly retainedBytes: number;
+  readonly droppedBytes: number;
+  readonly totalBytes: number;
+  readonly truncated: boolean;
+  readonly maxBytes: number;
+}
+
+/**
+ * Strictly UTF-8 byte-bounded prefix capture buffer for child-process stderr diagnostics.
+ * Never exceeds `maxBytes` even on a single multi-MB chunk and never splits multi-byte codepoints.
+ */
+export function createBoundedStderrBuffer(maxBytes = MAX_CAPTURED_STDERR_BYTES): BoundedStderrBuffer {
+  const effectiveMax = Number.isFinite(maxBytes) && maxBytes >= 0
+    ? Math.floor(maxBytes)
+    : MAX_CAPTURED_STDERR_BYTES;
+  const parts: string[] = [];
+  let retainedBytes = 0;
+  let droppedBytes = 0;
+  let totalBytes = 0;
+
+  return {
+    push(text: string) {
+      if (!text) return { captured: '', capturedBytes: 0, droppedBytes: 0 };
+      const chunkBytes = Buffer.byteLength(text, 'utf8');
+      if (chunkBytes === 0) return { captured: '', capturedBytes: 0, droppedBytes: 0 };
+      totalBytes += chunkBytes;
+      if (droppedBytes > 0 || retainedBytes >= effectiveMax) {
+        droppedBytes += chunkBytes;
+        return { captured: '', capturedBytes: 0, droppedBytes: chunkBytes };
+      }
+      const remaining = effectiveMax - retainedBytes;
+      if (chunkBytes <= remaining) {
+        parts.push(text);
+        retainedBytes += chunkBytes;
+        return { captured: text, capturedBytes: chunkBytes, droppedBytes: 0 };
+      }
+      const sliced = sliceTextUtf8Safe(text, remaining);
+      if (sliced.bytes > 0) {
+        parts.push(sliced.text);
+        retainedBytes += sliced.bytes;
+      }
+      droppedBytes += sliced.droppedBytes;
+      return {
+        captured: sliced.text,
+        capturedBytes: sliced.bytes,
+        droppedBytes: sliced.droppedBytes,
+      };
+    },
+    toString(): string {
+      return parts.join('');
+    },
+    get retainedBytes() { return retainedBytes; },
+    get droppedBytes() { return droppedBytes; },
+    get totalBytes() { return totalBytes; },
+    get truncated() { return droppedBytes > 0; },
+    get maxBytes() { return effectiveMax; },
+  };
 }
 
 export function createBoundedTurnTextBuffer(maxBytes = DEFAULT_MAX_TURN_TEXT_BYTES): BoundedTurnTextBuffer {
@@ -551,8 +648,7 @@ interface ActiveTurnState {
   turnEndedEmitted: boolean;
   emittedOutcome: 'completed' | 'cancelled' | 'failed' | null;
   lastFailure: ClassifiedFailure | null;
-  stderrBytes: number;
-  readonly stderrParts: string[];
+  readonly stderrBuf: BoundedStderrBuffer;
   readonly textBuf: BoundedTurnTextBuffer;
   sawStructuredJsonFrame: boolean;
   sawToolOrProtocolActivity: boolean;
@@ -567,10 +663,11 @@ interface ActiveTurnState {
 
 const waitBounded = (promise: Promise<void>, timeoutMs: number): Promise<void> => {
   let timer: ReturnType<typeof setTimeout> | null = null;
+  const safeMs = clampSafeTimerMs(timeoutMs, 1_000);
   return Promise.race([
     promise,
     new Promise<void>((r) => {
-      timer = setTimeout(r, timeoutMs);
+      timer = setTimeout(r, safeMs);
       timer.unref?.();
     }),
   ]).finally(() => {
@@ -636,7 +733,12 @@ export class StreamJsonSessionSpi implements HarnessSessionSpi {
     this._externalSessionId = config.initialExternalSessionId ?? null;
     this.rootSessionId = config.rootSessionId ?? this._externalSessionId ?? config.driverId;
     this.spawner = config.spawner ?? DEFAULT_LOCAL_SPAWNER;
-    this.cancelGraceMs = Math.max(50, config.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS);
+    this.cancelGraceMs = clampSafeTimerMs(
+      config.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS,
+      DEFAULT_CANCEL_GRACE_MS,
+      50,
+      MAX_CANCEL_GRACE_MS,
+    );
     this.maxLineBytes = Math.max(1024, config.maxLineBytes ?? DEFAULT_MAX_NDJSON_LINE_BYTES);
     this.maxTurnTextBytes = Math.max(MIN_MAX_TURN_TEXT_BYTES, config.maxTurnTextBytes ?? DEFAULT_MAX_TURN_TEXT_BYTES);
     this.stdoutMode = config.stdoutMode ?? 'ndjson';
@@ -719,11 +821,12 @@ export class StreamJsonSessionSpi implements HarnessSessionSpi {
     let timer: ReturnType<typeof setTimeout> | null = null;
     let removeAbort = (): void => {};
     let wakeOnAbort: (() => void) | null = null;
+    const safeTimeoutMs = clampSafeTimerMs(timeoutMs, this.cancelGraceMs);
     try {
       await Promise.race([
         prior.finishedPromise,
         new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, timeoutMs);
+          timer = setTimeout(resolve, safeTimeoutMs);
           timer.unref?.();
         }),
         new Promise<void>((resolve) => {
@@ -879,7 +982,7 @@ export class StreamJsonSessionSpi implements HarnessSessionSpi {
   }
 
   private enrichFailureWithStderr(turn: ActiveTurnState, base: ClassifiedFailure): ClassifiedFailure {
-    const stderrSummary = turn.stderrParts.join('').trim();
+    const stderrSummary = turn.stderrBuf.toString().trim();
     if (!stderrSummary) return base;
     const redactedStderr = redactSecrets(stderrSummary).slice(0, 1500).trim();
     if (!redactedStderr || base.message.includes(redactedStderr)) return base;
@@ -1159,7 +1262,7 @@ export class StreamJsonSessionSpi implements HarnessSessionSpi {
       spawnStartedAtMs, spawnedAtMs, warmWriteConfirmed: false, warmFallbackStarted,
       sessionReadyEmitted: false, promptAcceptedEmitted: false, sawModelOrToolOutput: false,
       cancelRequested: false, teardownSuppressed: false, abortReason: null, turnEndedEmitted: false,
-      emittedOutcome: null, lastFailure: null, stderrBytes: 0, stderrParts: [], textBuf: createBoundedTurnTextBuffer(this.maxTurnTextBytes),
+      emittedOutcome: null, lastFailure: null, stderrBuf: createBoundedStderrBuffer(MAX_CAPTURED_STDERR_BYTES), textBuf: createBoundedTurnTextBuffer(this.maxTurnTextBytes),
       sawStructuredJsonFrame: false, sawToolOrProtocolActivity: false, sawBusinessEvent: false, rawUnstructuredStdoutBytes: 0, rawUnstructuredStdoutParts: [],
       finalized: false, finishedPromise, resolveFinished: resolveFinished!, removeSignalListener: null,
     };
@@ -1301,13 +1404,37 @@ export class StreamJsonSessionSpi implements HarnessSessionSpi {
     return true;
   }
 
+  private emitStderrFrame(
+    text: string,
+    captureMeta?: { readonly capturedDroppedBytes?: number; readonly totalStderrDroppedBytes?: number },
+  ): void {
+    const sliced = sliceTextUtf8Safe(text, MAX_CAPTURED_STDERR_BYTES);
+    const native: Record<string, unknown> = { text: sliced.text };
+    if (sliced.droppedBytes > 0) {
+      native.droppedBytes = sliced.droppedBytes;
+    }
+    if (captureMeta?.capturedDroppedBytes && captureMeta.capturedDroppedBytes > 0) {
+      native.capturedDroppedBytes = captureMeta.capturedDroppedBytes;
+    }
+    if (captureMeta?.totalStderrDroppedBytes && captureMeta.totalStderrDroppedBytes > 0) {
+      native.totalStderrDroppedBytes = captureMeta.totalStderrDroppedBytes;
+    }
+    this.emitFrame(
+      'stream-json/stderr',
+      native,
+      sliced.text ? [{ type: 'stderr_chunk', text: sliced.text }] : [],
+    );
+  }
+
   private pushStderr(turn: ActiveTurnState, text: string): void {
     if (!text) return;
-    if (turn.stderrBytes < MAX_CAPTURED_STDERR_BYTES) {
-      turn.stderrParts.push(text);
-      turn.stderrBytes += Buffer.byteLength(text, 'utf8');
-    }
-    this.emitFrame('stream-json/stderr', { text }, [{ type: 'stderr_chunk', text }]);
+    const { droppedBytes } = turn.stderrBuf.push(text);
+    this.emitStderrFrame(
+      text,
+      droppedBytes > 0
+        ? { capturedDroppedBytes: droppedBytes, totalStderrDroppedBytes: turn.stderrBuf.droppedBytes }
+        : undefined,
+    );
   }
 
   private attachOneShotProcess(turn: ActiveTurnState, isRawTextStdout: boolean): void {
@@ -1363,7 +1490,7 @@ export class StreamJsonSessionSpi implements HarnessSessionSpi {
       if (active) {
         this.pushStderr(active, text);
       } else {
-        this.emitFrame('stream-json/stderr', { text }, [{ type: 'stderr_chunk', text }]);
+        this.emitStderrFrame(text);
       }
     };
     const onStdinError = () => {
@@ -1593,7 +1720,7 @@ export class StreamJsonSessionSpi implements HarnessSessionSpi {
     this.lastExitSignal = signal;
 
     let outcome: 'completed' | 'cancelled' | 'failed' = 'completed';
-    const stderrSummary = turn.stderrParts.join('').trim();
+    const stderrSummary = turn.stderrBuf.toString().trim();
     if (!turn.turnEndedEmitted) {
       let failure: ClassifiedFailure | undefined;
       if (turn.cancelRequested) outcome = 'cancelled';
@@ -1652,11 +1779,20 @@ export class StreamJsonSessionSpi implements HarnessSessionSpi {
         reason: 'exited_before_init',
       });
       const finalText = turn.textBuf.toString();
-      this.emitFrame('stream-json/turn_ended', { exitCode: code, signal, inputId: turn.inputId }, [{
-        type: 'turn_ended', outcome,
-        ...(failure ? { failure } : {}),
-        ...(outcome === 'completed' && finalText ? { finalText } : {}),
-      }]);
+      this.emitFrame(
+        'stream-json/turn_ended',
+        {
+          exitCode: code,
+          signal,
+          inputId: turn.inputId,
+          ...(turn.stderrBuf.droppedBytes > 0 ? { stderrDroppedBytes: turn.stderrBuf.droppedBytes } : {}),
+        },
+        [{
+          type: 'turn_ended', outcome,
+          ...(failure ? { failure } : {}),
+          ...(outcome === 'completed' && finalText ? { finalText } : {}),
+        }],
+      );
     } else if (turn.cancelRequested) outcome = 'cancelled';
     else if (turn.teardownSuppressed) outcome = turn.emittedOutcome ?? 'completed';
     else if (turn.emittedOutcome === 'failed' || turn.emittedOutcome === 'cancelled') outcome = turn.emittedOutcome;
@@ -1888,12 +2024,19 @@ export class StreamJsonSessionSpi implements HarnessSessionSpi {
       isUnstructuredRawLine &&
       !turn.sawStructuredJsonFrame &&
       !turn.sawToolOrProtocolActivity &&
-      turn.rawUnstructuredStdoutBytes < 2048
+      turn.rawUnstructuredStdoutBytes < MAX_RAW_UNSTRUCTURED_STDOUT_BYTES
     ) {
       const chunk = line.trim();
       if (chunk) {
-        turn.rawUnstructuredStdoutParts.push(chunk);
-        turn.rawUnstructuredStdoutBytes += Buffer.byteLength(chunk, 'utf8');
+        const remaining = MAX_RAW_UNSTRUCTURED_STDOUT_BYTES - turn.rawUnstructuredStdoutBytes;
+        const sliced = sliceTextUtf8Safe(chunk, remaining);
+        if (sliced.bytes > 0) {
+          turn.rawUnstructuredStdoutParts.push(sliced.text);
+          turn.rawUnstructuredStdoutBytes += sliced.bytes;
+        }
+        if (sliced.droppedBytes > 0) {
+          turn.rawUnstructuredStdoutBytes = MAX_RAW_UNSTRUCTURED_STDOUT_BYTES;
+        }
       }
     }
     const hasModelOrToolEvent = events.some(
