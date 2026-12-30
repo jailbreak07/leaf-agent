@@ -62,7 +62,7 @@ try {
     process.exit(await runCtx(pkgRoot, args, { applyFetchProxy: true }));
   }
   if (!fs.existsSync(entry)) fatal(`entrypoint not found at ${entry}`);
-  const reexecCode = reexecWithSourceConditionIfNeeded(entry);
+  const reexecCode = await reexecWithSourceConditionIfNeeded(entry);
   if (reexecCode !== null) process.exit(reexecCode);
   const { runCli, shouldDefaultToUp } = await import(pathToFileURL(entry).href);
   const implicitUp = invokedName === 'leaf-agent' && shouldDefaultToUp(rawArgs);

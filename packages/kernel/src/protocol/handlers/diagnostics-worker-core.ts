@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { resolveLeafRuntimeRoot, type SystemdDriftReport } from '../../../../platform/src/index.ts';
@@ -25,7 +26,7 @@ interface QueueEntryBase {
   settled: boolean;
 }
 
-interface PendingEvalJob extends QueueEntryBase {
+export interface PendingEvalJob extends QueueEntryBase {
   readonly kind: 'eval';
   readonly req: Extract<DiagnosticsWorkerRequest, { type: 'eval' }>;
   readonly resolve: (value: SelfAuditEvalOutput) => void;

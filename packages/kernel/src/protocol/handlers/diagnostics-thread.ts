@@ -8,6 +8,7 @@ import { evaluateSelfAuditOnDb, checkSystemdUnitDriftMemoized } from './diagnost
 import {
   type DiagnosticsWorkerRequest,
   type DiagnosticsWorkerResponse,
+  type SystemDiagnosticsSelfAudit,
 } from './system-diagnostics-worker.ts';
 
 const MAX_WORKER_OPEN_DBS = 4;

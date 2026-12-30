@@ -1,14 +1,18 @@
 import {
   diagWorker, pendingQueue,
   type DiagnosticsWorkerError, type SelfAuditEvalOutput,
-  type PendingCloseDbJob,
+  type PendingCloseDbJob, type PendingEvalJob,
   awaitTerminatingWorkers, clearWorkerIdleTimer, settleEntryAsFailed, resolveLeadingCloseDbJobs,
   failQueuedJobs, detachWorkerInstance, terminateWorkerTracked, pumpWorkerQueue,
   isOnDiskSqlitePath, makeWorkerError, getOrSpawnDiagnosticsWorker, armQueueWaitTimer,
   allocateWorkerJobId, getWorkerEvalTimeoutMs,
 } from './diagnostics-worker-core.ts';
 import type { MessagesMetaSyncHint } from './diagnostics-invariants-cache.ts';
-import type { DiagnosticsWorkerRequest } from './system-diagnostics-worker.ts';
+import type {
+  DiagnosticsWorkerEvalActor,
+  DiagnosticsWorkerRequest,
+  DiagnosticsWorkerSystemdOptions,
+} from './system-diagnostics-worker.ts';
 
 export async function closeSystemDiagnosticsWorkerDb(dbPath: string, timeoutMs = 2000): Promise<void> {
   if (!isOnDiskSqlitePath(dbPath)) return;

@@ -27,4 +27,4 @@ export type {
   DiscoverLocalWorktreeOptions,
   LocalWorktreePrunerOptions,
 } from './local-worktree-gc/inspect.ts';
-export type { ArchiveRefInfo, ManagedBranchInfo } from '../../../platform/src/index.ts';
+export type { ArchiveRefInfo, ManagedBranchInfo } from '../../platform/src/index.ts';

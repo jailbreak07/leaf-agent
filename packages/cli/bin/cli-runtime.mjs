@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import nodeModule from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -495,7 +495,27 @@ export function hasLeafSourceCondition(execArgv = process.execArgv) {
   return false;
 }
 
-export function reexecWithSourceConditionIfNeeded(entry) {
+function mergeLoadGraphReportAfterExit(childModules) {
+  const reportPath = process.env.LEAF_LOAD_GRAPH_REPORT;
+  if (!reportPath) return;
+  const childSet = new Set(Array.isArray(childModules) ? childModules : []);
+  process.on('exit', () => {
+    try {
+      const parentModules = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+      const merged = new Set(Array.isArray(parentModules) ? parentModules : []);
+      for (const modulePath of childSet) merged.add(modulePath);
+      fs.writeFileSync(reportPath, JSON.stringify([...merged].sort()), 'utf8');
+    } catch {
+      // The preload owns the initial report. A missing or malformed report must not
+      // prevent the CLI from preserving the child's exit status.
+    }
+  });
+}
+
+const FORWARDED_REEXEC_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
+const SIGNAL_EXIT_CODES = { SIGTERM: 15, SIGINT: 2, SIGHUP: 1 };
+
+export async function reexecWithSourceConditionIfNeeded(entry) {
   if (
     !entry?.endsWith('.ts') ||
     hasLeafSourceCondition() ||
@@ -504,7 +524,7 @@ export function reexecWithSourceConditionIfNeeded(entry) {
   ) {
     return null;
   }
-  const res = spawnSync(
+  const child = spawn(
     process.execPath,
     [`--conditions=${LEAF_SOURCE_CONDITION}`, ...process.execArgv, ...process.argv.slice(1)],
     {
@@ -512,8 +532,33 @@ export function reexecWithSourceConditionIfNeeded(entry) {
       env: { ...process.env, [LEAF_SOURCE_REEXEC_ENV]: '1' },
     },
   );
-  if (res.error) throw res.error;
-  return res.status ?? (res.signal ? 1 : 0);
+  const forwardSignal = (signal) => {
+    try {
+      if (child.exitCode === null && child.signalCode === null) child.kill(signal);
+    } catch {
+      // The child may have exited between the state check and kill().
+    }
+  };
+  for (const signal of FORWARDED_REEXEC_SIGNALS) process.on(signal, forwardSignal);
+  try {
+    const result = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('exit', (code, signal) => resolve({ code, signal }));
+    });
+    if (process.env.LEAF_LOAD_GRAPH_REPORT) {
+      let childModules = [];
+      try {
+        childModules = JSON.parse(fs.readFileSync(process.env.LEAF_LOAD_GRAPH_REPORT, 'utf8'));
+      } catch {
+        // The child may have exited before its preload could write a report.
+      }
+      mergeLoadGraphReportAfterExit(childModules);
+    }
+    if (result.code !== null) return result.code;
+    return 128 + (SIGNAL_EXIT_CODES[result.signal] ?? 1);
+  } finally {
+    for (const signal of FORWARDED_REEXEC_SIGNALS) process.removeListener(signal, forwardSignal);
+  }
 }
 
 export async function runCtx(root, argv, options) {
@@ -535,7 +580,7 @@ export async function runCtx(root, argv, options) {
     process.stderr.write(`ctx: entrypoint not found at ${entry}\n`);
     return 1;
   }
-  const reexecCode = reexecWithSourceConditionIfNeeded(entry);
+  const reexecCode = await reexecWithSourceConditionIfNeeded(entry);
   if (reexecCode !== null) return reexecCode;
   const { runCtxCli } = await import(pathToFileURL(entry).href);
   try {

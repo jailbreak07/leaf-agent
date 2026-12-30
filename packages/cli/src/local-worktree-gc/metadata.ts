@@ -3,7 +3,7 @@ import path from 'node:path';
 import { hasTableColumn, openReadOnlyDb } from '../../../store/src/index.ts';
 import { MANAGED_WORKTREE_BRANCH_PREFIX, TERMINAL_WORKTREE_ACTOR_STATUSES, WORKTREE_ARCHIVE_REF_PREFIX, listManagedLeafBranchRefs, listWorktreeCheckedOutBranches, parseActorWorkspaceBindingJson, parseWorktreeArchiveRefsOutput, resolveRepoMergeTargetRefs, checkCommitMergedIntoTargets, safeRealpathOrResolve, type ArchiveRefInfo, type ManagedBranchInfo, type WorktreeGitRunner, type WorktreeGitStdinRunner } from '../../../platform/src/index.ts';
 import { isManagedWorktreeBranch, resolveNamedHeadRef } from '../../../execd/src/index.ts';
-import { runCleanGit } from './inspect.ts';
+import { runCleanGit, runCleanGitWithStdin } from './inspect.ts';
 
 export interface DbWorktreeSnapshot {
   readonly activeBranches: Set<string>;
