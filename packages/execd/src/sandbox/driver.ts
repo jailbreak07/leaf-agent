@@ -38,8 +38,8 @@ import {
 import {
 	allocateDynamicPort, buildProxyEnv, containsGlobChars, DEFAULT_DENY_READ, DEFAULT_DENY_WRITE,
 	DELEGATE_AUTH_KEYS, ensureAccessibleChildTmpEnv, globPatternToRegex, LINUX_SENSITIVE_REL_PATHS,
-	parseSandboxDenyReadEnv, parseSandboxModeEnv, resetStrictSandboxModeWarningForTest,
-	removeExecdWorkerTmpDir, resolveExecdWorkerTmpDir, sanitizeSandboxChildEnv, warnStrictSandboxModeDeprecatedOnce,
+	parseSandboxAllowNetworkEnv, parseSandboxDenyReadEnv, parseSandboxModeEnv, resetStrictSandboxModeWarningForTest,
+	removeExecdWorkerTmpDir, resolveExecdWorkerTmpDir, resolveStrictAllowNetwork, sanitizeSandboxChildEnv, warnStrictSandboxModeDeprecatedOnce,
 	type SandboxMode, type SanitizeSandboxEnvOptions,
 } from "./env-sanitize.ts";
 import {
@@ -56,9 +56,9 @@ export {
 	allocateDynamicPort, BoundedOutputBuffer, buildBwrapArgs, buildProxyEnv, containsGlobChars,
 	DEFAULT_BG_MAX_STREAM_BYTES, DEFAULT_DENY_READ, DEFAULT_DENY_WRITE, DELEGATE_AUTH_KEYS,
 	ensureAccessibleChildTmpEnv, globPatternToRegex,
-	LINUX_SENSITIVE_REL_PATHS, parseSandboxDenyReadEnv, parseSandboxModeEnv, probeBwrapAvailable,
+	LINUX_SENSITIVE_REL_PATHS, parseSandboxAllowNetworkEnv, parseSandboxDenyReadEnv, parseSandboxModeEnv, probeBwrapAvailable,
 	resetBwrapProbeCacheForTest, resetStrictSandboxModeWarningForTest, removeExecdWorkerTmpDir, resolveBwrapBin, resolveExecdWorkerTmpDir,
-	resolveShellCommand, SandboxUnavailableError, sanitizeSandboxChildEnv, trimIncompleteUtf8Head,
+	resolveShellCommand, resolveStrictAllowNetwork, SandboxUnavailableError, sanitizeSandboxChildEnv, trimIncompleteUtf8Head,
 	trimIncompleteUtf8Tail, warnStrictSandboxModeDeprecatedOnce,
 	type BuildBwrapArgsInput, type BwrapExecSpec, type ResolvedShellCommand,
 	type ResolveShellCommandOptions, type SandboxBackgroundWaitOutcome,
@@ -86,6 +86,13 @@ export interface SandboxPolicy {
 	denyRead?: readonly string[];
 	denyWrite?: readonly string[];
 	allowGitConfig?: boolean;
+	/**
+	 * Optional strict OS sandbox network egress toggle.
+	 * Defaults to `false` (fail-closed: Linux `bwrap --unshare-net`, macOS Seatbelt `(deny network*)`).
+	 * When omitted, host `LEAF_SANDBOX_ALLOW_NETWORK=1|true` may opt in explicitly; explicit `false`
+	 * always blocks network regardless of host env.
+	 */
+	allowNetwork?: boolean;
 	upstreamProxyUrl?: string;
 	noProxy?: string;
 	allocatePort?: boolean;
@@ -302,13 +309,19 @@ export function prepareStrictSandboxLaunch(input: {
 	bwrapBin?: string;
 	seatbeltBin?: string;
 	seatbeltTempDir?: string;
+	allowNetwork?: boolean;
 	extraWritablePaths?: readonly string[];
 	extraReadOnlyPaths?: readonly string[];
 }): PreparedStrictLaunch {
 	const platform = input.platform ?? process.platform;
+	const allowNetwork = resolveStrictAllowNetwork({
+		allowNetwork: input.allowNetwork,
+		policyAllowNetwork: input.policy.allowNetwork,
+		hostEnv: input.hostEnv,
+	});
 	if (platform === "linux") {
 		const resolvedBin = resolveBwrapBin(input.bwrapBin, input.hostEnv ?? input.env);
-		probeBwrapAvailable(resolvedBin, platform);
+		probeBwrapAvailable(resolvedBin, platform, { allowNetwork });
 		const spec = buildBwrapArgs({
 			bwrapBin: resolvedBin,
 			command: input.command,
@@ -317,6 +330,7 @@ export function prepareStrictSandboxLaunch(input: {
 			policy: input.policy,
 			env: input.env,
 			hostEnv: input.hostEnv,
+			allowNetwork,
 			extraWritablePaths: input.extraWritablePaths,
 			extraReadOnlyPaths: input.extraReadOnlyPaths,
 		});
@@ -652,7 +666,7 @@ export function prepareStrictSandboxLaunch(input: {
 			});
 			const seatbeltPolicy = {
 				allowedWorktreeRoots: [realWorktree],
-				allowNetwork: true,
+				allowNetwork,
 				denyReadPaths: [
 					...HOST_HOME_CLI_CREDENTIAL_PATHS,
 					...hostRuntimeMasks,
@@ -686,6 +700,7 @@ export function prepareStrictSandboxLaunch(input: {
 				homeDir,
 				worktreePath: realWorktree,
 				policy: seatbeltPolicy,
+				allowNetwork,
 				tempDir: realSbTempDir,
 				writeScope: input.policy.writeScope,
 				extraReadPaths: extraReads,

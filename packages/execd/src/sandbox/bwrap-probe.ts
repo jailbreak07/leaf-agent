@@ -73,22 +73,28 @@ export function resolveBwrapBin(explicitBin?: string, env: NodeJS.ProcessEnv = p
 }
 
 /**
- * Verifies that `bwrap` can create user/mount/pid/ipc/uts namespaces on Linux.
- * Result is cached per `(bwrapBin, ino, mtimeMs, size)`. Throws `SandboxUnavailableError` on failure.
+ * Verifies that `bwrap` can create user/mount/pid/ipc/uts (and by default network) namespaces on Linux.
+ * Result is cached per `(bwrapBin, ino, mtimeMs, size, netMode)`. Throws `SandboxUnavailableError` on failure.
  */
-export function probeBwrapAvailable(bwrapBin: string, platform: NodeJS.Platform = process.platform): void {
+export function probeBwrapAvailable(
+	bwrapBin: string,
+	platform: NodeJS.Platform = process.platform,
+	opts?: { readonly allowNetwork?: boolean },
+): void {
 	if (platform !== "linux") {
 		throw new SandboxUnavailableError(
 			`bwrap strict sandbox requires Linux (current platform: ${platform})`,
 		);
 	}
-	let cacheKey = bwrapBin;
+	const unshareNet = opts?.allowNetwork !== true;
+	const netTag = unshareNet ? "net-unshare" : "net-allow";
+	let cacheKey = `${bwrapBin}:${netTag}`;
 	try {
 		const st = fs.statSync(bwrapBin);
 		if (!st.isFile()) {
 			throw new SandboxUnavailableError(`Strict Linux sandbox unavailable: "${bwrapBin}" is not a regular file`);
 		}
-		cacheKey = `${bwrapBin}:${st.ino}:${st.mtimeMs}:${st.size}`;
+		cacheKey = `${bwrapBin}:${st.ino}:${st.mtimeMs}:${st.size}:${netTag}`;
 	} catch (err) {
 		if (err instanceof SandboxUnavailableError) throw err;
 		throw new SandboxUnavailableError(
@@ -106,7 +112,19 @@ export function probeBwrapAvailable(bwrapBin: string, platform: NodeJS.Platform 
 	try {
 		execFileSync(
 			bwrapBin,
-			["--unshare-pid", "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--die-with-parent", "--", "/bin/true"],
+			[
+				"--unshare-pid",
+				"--unshare-ipc",
+				"--unshare-uts",
+				...(unshareNet ? ["--unshare-net"] : []),
+				"--ro-bind", "/", "/",
+				"--dev", "/dev",
+				"--proc", "/proc",
+				"--tmpfs", "/tmp",
+				"--die-with-parent",
+				"--",
+				"/bin/true",
+			],
 			{ stdio: "ignore", timeout: 3_000 },
 		);
 		probeCache.set(cacheKey, { ok: true });

@@ -113,9 +113,10 @@ Choose the isolation profile that matches your threat model:
 
 | Deployment | Effective sandbox | What is isolated |
 | --- | --- | --- |
-| **Docker Compose (`Dockerfile`)** | `LEAF_SANDBOX_MODE=lightweight` + `LEAF_CONTAINER_ISOLATED=1` | The container isolates the **host** (`read_only`, `cap_drop: ALL`, non-root UID `10001`). Inside the container, Gateway, Kernel, Runner, and agent tool processes share UID `10001` with no nested `bwrap`/`leaf-execd`, so tool commands can read `/var/lib/leaf` (`state.db`, `provider-keys.json`) and container env vars. |
+| **Docker Compose (`Dockerfile`)** | `LEAF_SANDBOX_MODE=lightweight` + `LEAF_CONTAINER_ISOLATED=1` | The container isolates the **host** (`read_only`, `cap_drop: ALL`, non-root UID `10001`). Inside the container, `lightweight` mode only applies environment sanitization and process-group lifecycle management (no nested `bwrap`/`leaf-execd` OS sandbox), so Gateway, Kernel, Runner, and agent tool processes share UID `10001` and can read `/var/lib/leaf` (`state.db`, `provider-keys.json`) and container env vars. |
 | **Simple systemd unit above (no `leaf-execd`)** | Falls back to `LEAF_SANDBOX_MODE=local` (`inline`) | Service-account isolation (`User=leaf`) only. When `--mode server` starts without `LEAF_EXECD_SOCK` or `LEAF_CONTAINER_ISOLATED=1`, Leaf logs a startup warning and runs commands directly as the `leaf` OS user without per-command `bwrap` sandboxing. |
-| **Bare-metal hardened (`leaf-execd` + `bwrap` / Seatbelt)** | `LEAF_SANDBOX_MODE=lightweight` or `strict` (`LEAF_PROCESS_MODEL=multi` + `LEAF_EXECD_SOCK`) | Per-command OS sandboxing via `bwrap` (Linux) or Seatbelt (macOS) managed by `leaf-execd`, isolating worker commands from `state.db`, `provider-keys.json`, and Gateway secrets. Use this mode on multi-tenant or exposed bare-metal servers where untrusted tool execution must be fenced off from the control plane. |
+| **Bare-metal `leaf-execd` (`lightweight`, default with `LEAF_EXECD_SOCK`)** | `LEAF_SANDBOX_MODE=lightweight` (`LEAF_PROCESS_MODEL=multi` + `LEAF_EXECD_SOCK`) | Environment-variable sanitization and process-group lifecycle management only (**no OS namespace/kernel sandbox**). Tool commands run directly on the host as the `leaf-execd` OS user without `bwrap` or Seatbelt confinement; isolate `leaf-execd` under a dedicated OS user or switch to `strict` if tool execution must be fenced off from the control plane. |
+| **Bare-metal hardened (`leaf-execd` + `strict`)** | `LEAF_SANDBOX_MODE=strict` (`LEAF_PROCESS_MODEL=multi` + `LEAF_EXECD_SOCK`) | Fail-closed per-command OS sandboxing via Linux `bwrap` (mount/PID/IPC/UTS/network namespaces with `--unshare-net`) or macOS `sandbox-exec` (Seatbelt `(deny default)` + `(deny network*)`), isolating worker commands from `state.db`, `provider-keys.json`, and Gateway secrets while blocking outbound, LAN, and host-loopback network access by default. Set `LEAF_SANDBOX_ALLOW_NETWORK=1` on `leaf-execd` only for controlled self-hosted deployments that explicitly require outbound network access. |
 
 ## HTTPS
 
@@ -238,10 +239,11 @@ Only the canonical public `LEAF_*` variables below are part of the supported ope
 | --- | --- | --- |
 | `LEAF_RUNNER_POOL_SIZE` | `1` (`local`) / `3` (`server`) | Number of runner worker processes in `multi` mode |
 | `LEAF_RUNNER_MAX_CONCURRENCY` | `8` (max `64`) | Maximum concurrent turns per runner |
-| `LEAF_SANDBOX_MODE` | `local` (`local`), `lightweight` (server with `LEAF_EXECD_SOCK` or `LEAF_CONTAINER_ISOLATED=1`) | Execution isolation level: `local`, `lightweight`, or `strict` |
+| `LEAF_SANDBOX_MODE` | `local` (`local`), `lightweight` (server with `LEAF_EXECD_SOCK` or `LEAF_CONTAINER_ISOLATED=1`) | Execution isolation level: `local` (direct host execution), `lightweight` (env sanitization and process-group lifecycle management only; no OS namespace/kernel sandbox), or `strict` (fail-closed Linux `bwrap` / macOS Seatbelt filesystem and default-deny network isolation) |
+| `LEAF_SANDBOX_ALLOW_NETWORK` | `0` (disabled) | In `LEAF_SANDBOX_MODE=strict`, set to `1`/`true` on `leaf-execd` to explicitly allow network access instead of default-deny network isolation (Linux `bwrap --unshare-net` / macOS Seatbelt `(deny network*)`) |
 | `LEAF_CONTAINER_ISOLATED` | Unset (`1` in official container) | Marks an outer hardened container boundary when running without nested `leaf-execd` |
 | `LEAF_ADMISSION_MODE` | `local-concurrency` (`linux-psi-cgroup` on Linux with `LEAF_EXECD_SOCK`) | Turn admission controller mode |
-| `LEAF_EXECD_SOCK` | Unset | Optional `leaf-execd` daemon socket for OS-level sandboxing |
+| `LEAF_EXECD_SOCK` | Unset | Optional `leaf-execd` daemon socket for process-isolated execution (pair with `LEAF_SANDBOX_MODE=strict` to enable Linux `bwrap` / macOS Seatbelt OS sandboxing) |
 | `LEAF_TOOL_RETENTION_DAYS` | `14` | Days to retain tool trace artifacts before cleanup |
 
 ### Models, providers, and local CLI overrides
