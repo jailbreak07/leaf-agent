@@ -157,4 +157,3 @@ export function clearExecutionLeaseBestEffort(proxy: WorkerCapabilityProxy | nul
 	if (!proxy) return;
 	try { proxy.setExecutionLease(null); } catch { /* ignore */ }
 }
-

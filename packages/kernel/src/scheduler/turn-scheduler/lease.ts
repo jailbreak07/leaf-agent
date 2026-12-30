@@ -116,7 +116,7 @@ export const lease = {
     return expired;
   },
 
-  heartbeatTurn(this: SchedulerContext, 
+  heartbeatTurn(this: SchedulerContext,
     actorId: string,
     turnId: string,
     leaseEpoch: number,
@@ -197,7 +197,7 @@ export const lease = {
     };
   },
 
-  hasLiveTurnLease(this: SchedulerContext, 
+  hasLiveTurnLease(this: SchedulerContext,
     actorId: string,
     turnId: string,
     leaseEpoch: number,
@@ -210,7 +210,7 @@ export const lease = {
     return true;
   },
 
-  touchActiveTurn(this: SchedulerContext, 
+  touchActiveTurn(this: SchedulerContext,
     actorId: string,
     ownerConnId: string,
     now: number = Date.now(),
@@ -227,7 +227,7 @@ export const lease = {
     return true;
   },
 
-  tryAcquireTurn(this: SchedulerContext, 
+  tryAcquireTurn(this: SchedulerContext,
     actorId: string,
     turnId: string,
     ownerConnId: string,

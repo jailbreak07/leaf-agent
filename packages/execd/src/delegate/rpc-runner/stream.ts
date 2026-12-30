@@ -465,4 +465,3 @@ export function createDelegateStreamCollector(opts: {
 		}, { afterSeq });
 	return { state, emit, attachSession, recordStructuredFailure, activateContext: trackContext.activate };
 }
-

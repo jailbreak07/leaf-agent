@@ -15,7 +15,7 @@ export const lease_recovery = {
     }
   },
 
-  markOwnedTurnsRecovering(this: SchedulerContext, 
+  markOwnedTurnsRecovering(this: SchedulerContext,
     ownerConnId: string,
     excludeActors?: ReadonlySet<string>,
   ): ActiveTurn[] {
@@ -48,7 +48,7 @@ export const lease_recovery = {
     return turn;
   },
 
-  markTurnRecoveringIfExpired(this: SchedulerContext, 
+  markTurnRecoveringIfExpired(this: SchedulerContext,
     actorId: string,
     turnId: string,
     leaseEpoch: number,
@@ -63,7 +63,7 @@ export const lease_recovery = {
     return turn;
   },
 
-  detachTurnForLeaseExpiry(this: SchedulerContext, 
+  detachTurnForLeaseExpiry(this: SchedulerContext,
     actorId: string,
     turnId: string,
     leaseEpoch: number,
@@ -93,7 +93,7 @@ export const lease_recovery = {
     this.logTurnLeaseExpired(expiredTurn, now, 'acquire_supersede');
   },
 
-  finishLeaseExpiryRecovery(this: SchedulerContext, 
+  finishLeaseExpiryRecovery(this: SchedulerContext,
     actorId: string,
     expectedLeaseEpoch: number,
     detachedTurn?: ActiveTurn,
@@ -116,7 +116,7 @@ export const lease_recovery = {
     return turn;
   },
 
-  detachTurnForDisconnectRecovery(this: SchedulerContext, 
+  detachTurnForDisconnectRecovery(this: SchedulerContext,
     actorId: string,
     ownerConnId: string,
     expectedLeaseEpoch: number,
@@ -169,7 +169,7 @@ export const lease_recovery = {
     return this.recoveringTurns.has(actorId);
   },
 
-  restoreActiveTurnOnRollback(this: SchedulerContext, 
+  restoreActiveTurnOnRollback(this: SchedulerContext,
     actorId: string,
     failedLeaseEpoch: number,
     previousTurn?: ActiveTurn,

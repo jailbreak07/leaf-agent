@@ -149,4 +149,3 @@ export class DelegateAdapter {
 
 	async run(req: DelegateRunRequest): Promise<DelegateRunResult> { return runDelegate(this, req); }
 }
-

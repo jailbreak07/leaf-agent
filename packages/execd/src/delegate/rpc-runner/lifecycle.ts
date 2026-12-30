@@ -244,4 +244,3 @@ export function validateRpcPayload<T extends { provider?: unknown; transport?: u
 export interface DelegateAdapterOptions {
 	readonly onOrphanWorkDirEvict?: (entry: RetainedDelegateSession) => Promise<void> | void;
 }
-

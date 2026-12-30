@@ -27,7 +27,7 @@ export const release_wakeup = {
     return { ok: false, reason, actorId };
   },
 
-  releaseTurn(this: SchedulerContext, 
+  releaseTurn(this: SchedulerContext,
     actorId: string,
     turnId?: string,
     now: number = Date.now(),
@@ -119,7 +119,7 @@ export const release_wakeup = {
     }
   },
 
-  onConnectionClosed(this: SchedulerContext, 
+  onConnectionClosed(this: SchedulerContext,
     ownerConnId: string,
     now: number = Date.now(),
     defer?: { actorIds?: ReadonlySet<string>; reservationIds?: ReadonlySet<string>; deferWakeup?: boolean },
@@ -170,7 +170,7 @@ export const release_wakeup = {
     return { releasedReservations: releasedRes.length, releasedTurns, wokenActors };
   },
 
-  releaseTurnIfOwned(this: SchedulerContext, 
+  releaseTurnIfOwned(this: SchedulerContext,
     actorId: string,
     ownerConnId: string,
     now: number = Date.now(),
@@ -209,7 +209,7 @@ export const release_wakeup = {
     }
   },
 
-  notifyInboxEnqueued(this: SchedulerContext, 
+  notifyInboxEnqueued(this: SchedulerContext,
     targetActorId: string,
     opts: { reason?: WakeupReason; refId?: string | null; inboxSeq?: number; deliverAt?: number; now?: number } = {},
   ): void {
@@ -238,7 +238,7 @@ export const release_wakeup = {
     }
   },
 
-  notifyExternalWakeup(this: SchedulerContext, 
+  notifyExternalWakeup(this: SchedulerContext,
     targetActorId: string,
     opts: { reason: WakeupReason; refId?: string | null; inboxSeq?: number; now?: number; requirePendingInbox?: boolean },
   ): boolean {
@@ -274,7 +274,7 @@ export const release_wakeup = {
     return row !== undefined;
   },
 
-  resolveIssueNotificationTarget(this: SchedulerContext, 
+  resolveIssueNotificationTarget(this: SchedulerContext,
     assigneeId: string | null,
     createdBy?: string | null,
     participants?: readonly string[],

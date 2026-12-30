@@ -100,7 +100,7 @@ export const quarantine_circuit = {
     }
   },
 
-  shouldEvictQuarantineEntry(this: SchedulerContext, 
+  shouldEvictQuarantineEntry(this: SchedulerContext,
     entry: ActorQuarantineEntry,
     dbEpoch: string | null,
   ): boolean {
@@ -116,7 +116,7 @@ export const quarantine_circuit = {
     return this.zeroStepReleaseState.delete(actorId);
   },
 
-  noteZeroStepRelease(this: SchedulerContext, 
+  noteZeroStepRelease(this: SchedulerContext,
     actorId: string,
     turnId: string,
     leaseEpoch: number,
@@ -173,7 +173,7 @@ export const quarantine_circuit = {
     return undefined;
   },
 
-  checkActorSchedulable(this: SchedulerContext, 
+  checkActorSchedulable(this: SchedulerContext,
     actorId: string,
     now: number = Date.now(),
     expectedProbe?: ProviderCircuitProbeIdentity,
@@ -297,7 +297,7 @@ export const quarantine_circuit = {
     };
   },
 
-  quarantineActor(this: SchedulerContext, 
+  quarantineActor(this: SchedulerContext,
     actorId: string,
     opts: {
       reason: string; fatal?: boolean; backoffMs?: number;
@@ -503,7 +503,7 @@ export const quarantine_circuit = {
     this.providerCircuits.resetAll(now);
   },
 
-  recordProviderTurnOutcome(this: SchedulerContext, 
+  recordProviderTurnOutcome(this: SchedulerContext,
     actorId: string,
     outcome: 'completed' | 'released' | 'interrupted' | 'failed',
     now: number = Date.now(),

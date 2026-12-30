@@ -823,5 +823,5 @@ export async function runDelegate(adapter: DelegateAdapter, req: DelegateRunRequ
 				trackedChildPid, sessionSealed: Boolean(activeSession?.isSealed), killGraceMs,
 			});
 		}
-	
+
 }
