@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { OFFICIAL_PROVIDER_DEFAULT_MODELS } from '../../platform/src/desktop-contracts/official-provider-defaults.ts';
+import { isKeylessLocalProviderBaseUrl } from '../../platform/src/desktop-contracts/onboarding-probe.ts';
 import { readRegularFileStrictSync } from '../../platform/src/fs-atomic-private.ts';
 import { resolveDefaultLocalDataDir } from '../../platform/src/paths.ts';
 import {
@@ -31,6 +32,7 @@ export type RealApiProviderKind = ProviderStorageKind;
 export type ProviderApiMode = 'chat' | 'responses' | 'anthropic';
 
 export interface ProviderKeysFileEntry {
+  readonly keylessLocal?: boolean;
   readonly apiKey?: string;
   readonly baseUrl?: string;
   readonly apiMode?: ProviderApiMode;
@@ -49,6 +51,7 @@ export interface ParsedProviderKeysFile {
 }
 
 export interface ResolvedProviderEnvInfo {
+  readonly keylessLocal?: boolean;
   readonly apiKey?: string;
   readonly baseUrl?: string;
   readonly apiMode?: ProviderApiMode;
@@ -344,17 +347,20 @@ export function readProviderKeysFile(
 
       const apiKey = firstValidSlot?.apiKey ?? blockApiKey;
       const baseUrl = firstValidSlot?.baseUrl ?? firstSlotWithUrl?.baseUrl ?? blockBaseUrl;
-      const headers =
-        blockHeaders || firstValidSlot?.headers
-          ? { ...(blockHeaders ?? {}), ...(firstValidSlot?.headers ?? {}) }
-          : undefined;
+      // Shared defaults must never include one slot's private headers.
+      // The key pool merges the selected slot at dispatch time.
+      const headers = blockHeaders;
       const hasSlots = Boolean(firstValidSlot);
       const hasCreds = Boolean(apiKey);
+      // A missing or rejected credential reference is never an anonymous slot.
+      const keylessLocal = kind === 'custom' && !hasCreds && !blockApiKeyEnv && !hasRejectedEnvSlot &&
+        !slotInfos.some(slot => slot.apiKeyEnv) && isKeylessLocalProviderBaseUrl(baseUrl);
 
       if (hasCreds || baseUrl || blockApiMode || headers) {
         const existing = byKind.get(kind);
         if (!existing || (!existing.hasCreds && hasCreds)) {
           byKind.set(kind, {
+            ...(keylessLocal ? { keylessLocal } : {}),
             ...(apiKey ? { apiKey } : {}),
             ...(baseUrl ? { baseUrl } : {}),
             ...(blockApiMode ? { apiMode: blockApiMode } : {}),
@@ -388,7 +394,6 @@ export function readProviderKeysFile(
         byKind.set('gemini', {
           apiKey: firstValidSlot.apiKey,
           baseUrl: firstValidSlot.baseUrl ?? topBaseUrl,
-          ...(firstValidSlot.headers ? { headers: firstValidSlot.headers } : {}),
           hasSlots: true,
           hasCreds: true,
           ...(validSlots.length > 0 ? { validSlots } : {}),
@@ -437,12 +442,21 @@ export function readProviderEnvForKind(
   if (kind === 'custom') {
     const customEnvApiKey = spec.primaryKeyVars.map((name) => nonEmpty(env[name])).find(Boolean);
     const openAiEnvApiKey = spec.fallbackKeyVars?.map((name) => nonEmpty(env[name])).find(Boolean);
+    const customBaseUrl = nonEmpty(env[spec.baseUrlVar]);
     const envBaseUrl =
       nonEmpty(env[spec.baseUrlVar]) ??
       spec.fallbackBaseUrlVars?.map((name) => nonEmpty(env[name])).find(Boolean);
     const baseUrl = envBaseUrl ?? fileEntry?.baseUrl;
-    const apiKey = customEnvApiKey ?? fileEntry?.apiKey ?? openAiEnvApiKey;
     const apiMode = parseProviderApiMode(env.LEAF_CUSTOM_GATEWAY_API_MODE) ?? fileEntry?.apiMode;
+    // Only the controlled proxy can authenticate Pi without an upstream key.
+    // In particular, never fall back to an unrelated ambient OpenAI key here.
+    const anonymousTarget = fileEntry
+      ? fileEntry.keylessLocal && (!envBaseUrl || envBaseUrl === fileEntry.baseUrl)
+      : isKeylessLocalProviderBaseUrl(envBaseUrl) && (customBaseUrl || !openAiEnvApiKey);
+    if (env.LEAF_API_VIA_OAR_PI === '1' && anonymousTarget && !customEnvApiKey && !nonEmpty(env[spec.poolKeyVar])) {
+      return { baseUrl, apiMode, fileEntry, keylessLocal: true, hasEnvCreds: Boolean(envBaseUrl), hasCreds: true };
+    }
+    const apiKey = customEnvApiKey ?? fileEntry?.apiKey ?? openAiEnvApiKey;
     const hasEnvCreds = Boolean(
       envBaseUrl && (customEnvApiKey || openAiEnvApiKey || nonEmpty(env[spec.poolKeyVar])),
     );
@@ -565,6 +579,7 @@ export function buildModelProviderConfigForKind(opts: {
     env: opts.effectiveEnv,
     ...(opts.contextWindow !== undefined ? { contextWindow: opts.contextWindow } : {}),
     ...(needsInlineFileKey ? { apiKey: envInfo.fileEntry!.apiKey } : {}),
+    ...(envInfo.keylessLocal ? { apiKey: '' } : {}),
     ...(envInfo.baseUrl ? { baseUrl: envInfo.baseUrl } : {}),
     ...(envInfo.apiMode ? { apiMode: envInfo.apiMode } : {}),
     ...(opts.piAiRuntime ? { piAiRuntime: opts.piAiRuntime } : {}),

@@ -340,7 +340,7 @@ export class TurnTrace {
     return request;
   }
 
-  api(req: ModelRequest, compact: boolean) {
+  api(req: ModelRequest, compact: boolean, payload?: Record<string, unknown>) {
     const { model, system, messages, tools, toolChoice, reasoningEffort, maxTokens, stream, background } = req;
     const request = this.start({
       mode: 'api', kind: compact ? 'compact' : 'main', model, systemPrompt: system,
@@ -349,7 +349,11 @@ export class TurnTrace {
       // Freeze the request before tool execution appends the next result to
       // the shared model history. The trace writer reuses this snapshot and
       // performs the redacting copy at attach time without another clone.
-      historyAndTools: snapshot({ messages, tools, options: { toolChoice, reasoningEffort, maxTokens, stream, background } }),
+      historyAndTools: snapshot({
+        messages, tools: Array.isArray(payload?.tools) ? payload.tools : tools,
+        options: { toolChoice, reasoningEffort, maxTokens, stream, background },
+        ...(payload ? { payload } : {}),
+      }),
     });
     return request;
   }
@@ -401,7 +405,8 @@ export class TurnTrace {
       const last = request.steps.at(-1);
       if (last?.kind === 'thinking') last.text += event.text;
       else this.step({ kind: 'thinking', ts, text: event.text });
-    } else if (event.type === 'text_delta' && !event.provisional) {
+    } else if (event.type === 'text_delta' && !event.provisional && request.mode === 'cli') {
+      // API-backed Pi already records the response from the upstream stream.
       request.response = (request.response ?? '') + event.text;
     } else if (event.type === 'tool_started') {
       this.step({ kind: 'tool', ts, callId: event.callId, toolName: event.toolName, input: event.input });

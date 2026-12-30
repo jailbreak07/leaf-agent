@@ -1655,6 +1655,13 @@ describe('Architecture mechanical ratchets', () => {
             v.snippet === "return url.host === 'api.anthropic.com' && url.pathname === '/v1/messages';" ||
             v.snippet === String.raw`&& /^\/v1beta\/models\/[\w.-]+:(?:streamGenerateContent|generateContent)$/.test(url.pathname);`
           )) ||
+          // Exact path allowlist on incoming bundled Pi SDK requests. The proxy
+          // forwards the original body and never builds a model request.
+          (v.file === 'packages/runner/src/controlled-provider-proxy.ts' && (
+            v.snippet === "case 'anthropic-messages': return '/v1/messages';" ||
+            v.snippet === "case 'openai-completions': return '/chat/completions';" ||
+            v.snippet === "case 'google-generative-ai': return '/models/' + encodeURIComponent(model) + ':streamGenerateContent?alt=sse';"
+          )) ||
           // Allow only onboarding 1-token connectivity probe path construction in onboarding.ts
           // (preserves SSRF preflight + redirect:'manual' + fetchImpl injection; never used for runtime LLM turns).
           (v.file === 'packages/gateway/src/routes/onboarding.ts' && (

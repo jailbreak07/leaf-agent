@@ -214,6 +214,35 @@ export class PiAiModelProvider implements ModelProvider {
     this.chunkIdleTimeoutMs = resolveTimeoutMs(opts.chunkIdleTimeoutMs, this.env.LEAF_LLM_CHUNK_IDLE_TIMEOUT_MS, DEFAULT_CHUNK_IDLE_TIMEOUT_MS);
   }
 
+  /** Runner only. The child receives just the protocol, model limits and a short-lived local token. */
+  controlledEndpoint(model: string) {
+    const baseUrl = this.baseUrl;
+    const providerId = this.api === 'anthropic-messages' ? 'anthropic' : this.api === 'google-generative-ai' ? 'google' : 'openai';
+    const contextWindow = this.explicitContextWindow ?? resolveModelDefaultContextWindow(this.kind, model, {
+      baseUrl, defaultAiStudioWindow: DEFAULT_AISTUDIO_CONTEXT_WINDOW,
+    });
+    const { maxTokens } = resolveOutputAndThinkingBudget({
+      api: this.api, modelId: model, envMaxOutputTokens: this.env.LEAF_MAX_OUTPUT_TOKENS, contextWindow,
+    });
+    const reasoning = this.compat?.supportsReasoningEffort ?? isReasoningModel(this.api, model);
+    return {
+      resolveUrl: async () => baseUrl ?? loadPiProviderBaseUrl(providerId, this.env),
+      apiKey: this.apiKey, headers: this.headers,
+      model: {
+        id: model, name: model, api: this.api, reasoning, contextWindow, maxTokens, input: ['text', 'image'],
+        ...(this.api === 'openai-completions' ? { compat: {
+          supportsUsageInStreaming: this.compat?.supportsUsageInStreaming ?? true,
+          supportsReasoningEffort: reasoning,
+          maxTokensField: resolveOpenAiMaxTokensField(model, this.compat, this.env),
+        } } : {}),
+      },
+      resolveFetch: (url: string) => this.resolveCustomEndpointFetch(url),
+      usage: (usage: PiStreamResultMessage['usage']) => buildPiUsage({
+        kind: this.kind, reqModel: model, msg: { usage }, env: this.env, pricing: this.pricing, baseUrl,
+      }),
+    };
+  }
+
   private async resolveCustomEndpointFetch(
     effectiveBaseUrl: string,
   ): Promise<{ readonly fetchFn?: typeof fetch; readonly disposable?: AsyncDisposable }> {
@@ -763,6 +792,7 @@ export function createModelProvider(config: ModelProviderConfig): ModelProvider 
   if (pool) {
     return new KeyPoolModelProvider({
       defaultBaseUrl,
+      baseProvider: new PiAiModelProvider({ ...config, kind: resolvedKind, api, apiKey: '', baseUrl: defaultBaseUrl }),
       kind: resolvedKind,
       pool,
       createSlotProvider: (slot, contextWindow, singleSlot) => {

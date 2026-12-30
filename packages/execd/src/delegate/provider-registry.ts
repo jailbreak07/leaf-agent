@@ -115,6 +115,7 @@ export type DelegateEvent =
 	| { type: "exit"; exitCode: number | null; signal: NodeJS.Signals | null; timedOut: boolean; aborted: boolean; durationMs: number; ts: number };
 
 export interface DelegateRunRequest {
+	controlledPi?: import("./controlled-pi.ts").ControlledPiConfig;
 	provider: DelegateProvider; prompt: string; imageUrls?: readonly string[]; cwd: string;
 	model?: string; conversationId?: string | null; forceFreshSession?: boolean; ctxProxyKey?: string;
 	persistedSessionWatermark?: string | null;
@@ -159,6 +160,7 @@ export interface DelegateRunResult {
 }
 
 export interface ExecdDelegateRunParams {
+	controlledPi?: import("./controlled-pi.ts").ControlledPiConfig;
 	runId?: string; provider: DelegateProvider; prompt: string; imageUrls?: readonly string[];
 	workDir?: string; worktreeRoot: string; cwd?: string; writeScope?: readonly string[];
 	actorId: string; actorKind?: string | null; parentId?: string | null; projectId?: string | null;

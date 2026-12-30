@@ -880,9 +880,10 @@ export async function finalizeHarnessTurnExecution(
     : null;
   const usage = mainRec?.usage;
   const computedWatermark = mainRec?.computedWatermark;
-  const costCents = mainRec?.costCents ?? 0;
+  const costCents = params.controlledPi?.items.reduce((sum, item) => sum + item.costCents, 0) ?? mainRec?.costCents ?? 0;
   const sessionCumulativeUsage = watermarkSessionId && computedWatermark ? computedWatermark : undefined;
-  const allSpendItems: BoundarySpendAccountingItem[] = [
+  // Reuse the upstream checkpoints verbatim so CLI estimates cannot bill them twice.
+  const allSpendItems: BoundarySpendAccountingItem[] = params.controlledPi?.items ?? [
     ...discardedSpendItems,
     ...(costCents > 0
       ? [{
@@ -920,7 +921,10 @@ export async function finalizeHarnessTurnExecution(
   const traces: BoundaryTraceInput[] = [];
 
   const terminalWorkerLog = actor.kind === 'worker' && isLiveTerminal && (usage !== undefined || endedByCtxPost || hadTurnProgress);
-  if (terminalWorkerLog || (!loginHold && !billingHold && !isQuotaOrRateLimit && !isSlotAuthFailover && !isFailoverAtCapacity)) {
+  // CLI retries and cooling pools without a request stay quiet. Keep the raw
+  // upstream attempts when the controlled Pi proxy exhausts its slots.
+  const retainAttempt = !isQuotaOrRateLimit || Boolean(params.controlledPi && params.trace?.requests.length);
+  if (terminalWorkerLog || (!loginHold && !billingHold && retainAttempt && !isSlotAuthFailover && !isFailoverAtCapacity)) {
     if (compactedInTurn) actorSyncSeq = store.actorLatestSyncSeq(actor.id);
     if (!willRetry && (!isInboxInterruptPreempt || drainedConfirmedIngestedPreempt)) {
       for (const u of pendingInboxPersist) {
@@ -1109,7 +1113,7 @@ export async function finalizeHarnessTurnExecution(
     stepMessages.push(...allWatermarkMessages);
   }
 
-  if (params.trace?.requests.length && !isQuotaOrRateLimit) {
+  if (params.trace?.requests.length && retainAttempt) {
     for (const outbound of outboundInbox) params.trace.observeOutbound(outbound);
     let assistant = stepMessages.find(m => m.role === 'assistant' && m.kind !== 'usage_watermark');
     if (!assistant) {

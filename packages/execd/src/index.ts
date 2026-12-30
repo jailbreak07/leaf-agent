@@ -352,3 +352,4 @@ export {
 	type ExecdWorktreeArchiveRemoveResult,
 	type ExecdWorktreeGcParams,
 } from "./client.ts";
+export type { ControlledPiConfig } from "./delegate/controlled-pi.ts";

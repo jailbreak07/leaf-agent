@@ -72,6 +72,7 @@ export interface BuildBwrapArgsInput {
 	readonly extraWritablePaths?: readonly string[];
 	/** Optional extra read-only paths (e.g. executable script outside worktreeRoot). */
 	readonly extraReadOnlyPaths?: readonly string[];
+	readonly providerSocket?: string;
 	/** Optional override for host homeDir (defaults to `os.homedir()`). */
 	readonly hostHomeDir?: string;
 	/** Optional override for worktree scan entry cap (defaults to 25,000; fail-closed on truncation). */
@@ -496,6 +497,9 @@ export function buildBwrapArgs(input: BuildBwrapArgsInput): BwrapExecSpec {
 		}
 		return { bound: null, denied: false };
 	};
+	if (input.providerSocket && !bindAllowedProxySock(input.providerSocket).bound) {
+		throw new SandboxUnavailableError("Controlled Pi socket missing or denied by sandbox policy");
+	}
 	const ctxProxySock = input.env.LEAF_CTX_PROXY_SOCK?.trim();
 	const ctxProxyRes = bindAllowedProxySock(ctxProxySock);
 	const boundCtxProxySock = ctxProxyRes.bound;

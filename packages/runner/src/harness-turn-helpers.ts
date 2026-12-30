@@ -103,6 +103,7 @@ export interface DelegateAccountFatalInfo {
 }
 
 export interface DelegateExecutionRequest {
+  controlledPi?: import('../../execd/src/index.ts').ExecdDelegateRunParams['controlledPi'];
   runId?: string;
   engine: string;
   provider: string;

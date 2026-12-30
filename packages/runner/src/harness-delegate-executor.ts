@@ -648,6 +648,7 @@ export async function executeDelegateMode(ctx: {
             });
             const projects = discoveryProjectRoots(params);
             readOnlyRoots.push(...projects);
+            if (params.controlledPi) readOnlyRoots.push(...params.controlledPi.packageDirs);
             const delegateSandboxPolicy =
               issueDeliverablesDirs.length > 0 || readOnlyRoots.length > 0
                 ? {
@@ -663,9 +664,10 @@ export async function executeDelegateMode(ctx: {
             steer = delegateExec.steerDelegate
               ? input => delegateExec.steerDelegate!({ runId, actorId: params.actor.id, ...input })
               : undefined;
-            params.trace?.cli(attemptPrompt, delegateModel ?? params.actor.model ?? rawCli, resumeSid ? 'resume' : 'main',
+            if (!params.controlledPi) params.trace?.cli(attemptPrompt, delegateModel ?? params.actor.model ?? rawCli, resumeSid ? 'resume' : 'main',
               { imageUrls, effort });
             const rpcRes = await delegateExec.runDelegate({
+              ...(params.controlledPi ? { controlledPi: params.controlledPi.config } : {}),
               ...(imageUrls.length ? { imageUrls } : {}),
               engine, provider: rawCli, ...(delegateModel ? { model: delegateModel } : {}), ...(effort ? { effort } : {}),
               ...(ctx.subagents !== undefined ? { subagents: ctx.subagents } : {}),
@@ -683,7 +685,7 @@ export async function executeDelegateMode(ctx: {
                 ...(ctx.expectedContextGeneration !== undefined ? { expectedContextGeneration: ctx.expectedContextGeneration } : {}),
                 ...(ctx.compactBoundary ? { expectedCompactBoundary: ctx.compactBoundary } : {}),
               },
-              runtimeEnv: runnerProxy.runtimeEnv, ...(delegateAuthEnv ? { delegateAuthEnv } : {}),
+              runtimeEnv: runnerProxy.runtimeEnv, ...(!params.controlledPi && delegateAuthEnv ? { delegateAuthEnv } : {}),
               ...(seedHomeDir ? {
                 seedHomeDir, credentialSyncPaths: resolveCredentialSyncPaths(localRuntime?.credentialSyncPaths, env, rawCli),
               } : {}),
@@ -695,6 +697,7 @@ export async function executeDelegateMode(ctx: {
               ...(ctx.expectedEffectiveModel !== undefined ? { expectedEffectiveModel: ctx.expectedEffectiveModel } : {}),
               timeoutMs, stalledToolTimeoutMs: watchdog.stalledToolTimeoutMs, signal: params.turnAbort.signal,
             }, onDelegateEvent, params.turnAbort.signal);
+            await params.controlledPi?.waitForAccounting();
             if (rpcRes.credentialsWritten && localRuntime && ctx.workerLifecycle) {
               await ctx.workerLifecycle.hibernateIdleSlotSessions(localRuntime.id, {
                 excludeActorId: params.actor.id, cliFamily: rawCli,

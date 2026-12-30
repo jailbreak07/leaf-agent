@@ -1,0 +1,84 @@
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { ControlledPiConfig } from '../../execd/src/index.ts';
+import type { BoundarySpendAccountingItem } from '../../kernel/src/index.ts';
+import type { ApiTurnContext } from './api-turn.ts';
+import { providerRoute, startControlledProviderProxy } from './controlled-provider-proxy.ts';
+import { normalizeAgyEffort, runDelegateTurn } from './harness-turn-runner.ts';
+import type { ModelProvider } from './pi-core/provider.ts';
+import { getBoundaryCommitInterruptedReason } from './boundary-client.ts';
+import { turnWorkspaceBudget } from './turn-workspace-budget.ts';
+import type { TurnTrace } from './turn-trace.ts';
+import { buildApiStepUsageTelemetry } from './usage-accounting.ts';
+
+export interface ControlledPiTurn {
+  config: ControlledPiConfig;
+  packageDirs: string[];
+  items: BoundarySpendAccountingItem[];
+  billing: 'local_free' | 'billed';
+  checkpointSeq: number;
+  waitForAccounting(): Promise<void>;
+}
+
+/** Pi owns the tool loop. The existing delegate path owns the lease, ctx
+ * proxy, session resume, prompt append, and final boundary commit. */
+export async function runBundledPiTurn(ctx: ApiTurnContext, trace: TurnTrace, provider: ModelProvider, model: string) {
+  const { actor, config, client, turnId, sessionId, leaseEpoch, turnIssueId } = ctx;
+  const route = providerRoute(provider, model);
+  const billing = route.localFree ? 'local_free' : 'billed';
+  const { check } = turnWorkspaceBudget(ctx, billing);
+  // Both bwrap and Seatbelt may deny outbound TCP. Bind just the turn socket
+  // there. Windows uses the authenticated ephemeral loopback port directly.
+  const socketDir = process.platform === 'win32' ? undefined : await mkdtemp(path.join(os.tmpdir(), 'leaf-pi-'));
+  const items: BoundarySpendAccountingItem[] = [];
+  try {
+    await using proxy = await startControlledProviderProxy({
+      route, trace, signal: ctx.turnAbort.signal, socketDir,
+      beforeRequest() {
+        const blocked = check();
+        if (blocked) throw new Error(blocked);
+      },
+      async checkpoint(usage, occurredAt) {
+        const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = buildApiStepUsageTelemetry(usage);
+        const item: BoundarySpendAccountingItem = {
+          accountingId: `acct:${sessionId}:${turnId}:e${leaseEpoch ?? 0}:pi:${items.length + 1}`,
+          kind: 'main', inputTokens, outputTokens, costCents: usage.costCents,
+          apiUsage: {
+            costMicrocents: Math.round((usage.rawCostCents ?? usage.costCents) * 1e6), occurredAt,
+            model, cacheReadTokens, cacheWriteTokens, ...(turnIssueId ? { issueId: turnIssueId } : {}),
+            ...(usage.billingMode === 'local_free' ? { localFree: true } : {}),
+            ...(usage.pricingUnknown ? { pricingUnknown: true } : {}),
+          },
+        };
+        items.push(item);
+        try {
+          const result = await client.commitBoundary({
+            actorId: actor.id, turnId, leaseEpoch, idempotencyKey: 'acct-checkpoint:' + item.accountingId,
+            spendItems: [item],
+          });
+          controlledPi.checkpointSeq = result.seq;
+        } catch (cause) {
+          if (getBoundaryCommitInterruptedReason(cause)) throw cause;
+          throw Object.assign(new Error('Durable spend checkpoint failed for ' + item.accountingId, { cause }),
+            { code: 'SPEND_CHECKPOINT_FAILED' });
+        }
+      },
+    });
+    const controlledPi: ControlledPiTurn = {
+      billing, items, checkpointSeq: 0, waitForAccounting: proxy.waitForAccounting,
+      packageDirs: [path.resolve(fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent/rpc-entry')), '../../..'),
+        path.dirname(createRequire(import.meta.resolve('@earendil-works/pi-coding-agent/rpc-entry')).resolve('jiti/package.json'))],
+      config: { model: route.endpoint.model, token: proxy.token, baseUrl: proxy.baseUrl, socketPath: proxy.socketPath },
+    };
+    return await runDelegateTurn({
+      ...ctx, trace, controlledPi, delegateExecutor: config.delegateExecutor, requireSandboxedDelegate: true,
+      ephemeralHome: false, runtimeRegistry: undefined, skillsDirs: config.skillsDirs, onEvent: config.onEvent,
+      effort: normalizeAgyEffort(config.reasoningEffort ?? ctx.roleEffort),
+    });
+  } finally {
+    if (socketDir) await rm(socketDir, { recursive: true, force: true });
+  }
+}

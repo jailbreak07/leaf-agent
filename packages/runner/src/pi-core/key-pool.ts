@@ -401,19 +401,21 @@ export class ProviderKeyPool {
 }
 
 export interface KeyPoolModelProviderOptions {
+  baseProvider?: ModelProvider;
   defaultBaseUrl?: string;
   kind: 'openai' | 'anthropic' | 'gemini' | 'custom'; pool: ProviderKeyPool;
   createSlotProvider: (slot: ResolvedKeySlot, contextWindow: number | undefined, singleSlot: boolean) => ModelProvider;
   onFailover?: (info: { fromSlotId: string; reason: ClassifiedError; slotReason: SlotFailureReason; newState: KeySlotState }) => void;
 }
 export class KeyPoolModelProvider implements ModelProvider {
+  readonly baseProvider?: ModelProvider;
   private readonly defaultBaseUrl?: string;
   get localFree() { return this.pool.allSlotsLocal(this.defaultBaseUrl); }
   readonly kind: 'openai' | 'anthropic' | 'gemini' | 'custom'; readonly pool: ProviderKeyPool;
   private readonly createSlotProvider: KeyPoolModelProviderOptions['createSlotProvider'];
   private readonly onFailover?: KeyPoolModelProviderOptions['onFailover'];
   private readonly providerCache = new Map<string, { sig: string; provider: ModelProvider }>();
-  constructor(opts: KeyPoolModelProviderOptions) { this.defaultBaseUrl = opts.defaultBaseUrl; this.kind = opts.kind; this.pool = opts.pool; this.createSlotProvider = opts.createSlotProvider; this.onFailover = opts.onFailover; }
+  constructor(opts: KeyPoolModelProviderOptions) { this.baseProvider = opts.baseProvider; this.defaultBaseUrl = opts.defaultBaseUrl; this.kind = opts.kind; this.pool = opts.pool; this.createSlotProvider = opts.createSlotProvider; this.onFailover = opts.onFailover; }
   async generate(req: ModelRequest, signal?: AbortSignal): Promise<ModelResponse> {
     const checkAbort = () => { if (signal?.aborted) { const e = new Error('The operation was aborted'); e.name = 'AbortError'; throw e; } };
     checkAbort();
@@ -437,7 +439,7 @@ export class KeyPoolModelProvider implements ModelProvider {
       }
     }
   }
-  private getOrCreateSlotProvider(slot: ResolvedKeySlot, contextWindow: number | undefined): ModelProvider {
+  getOrCreateSlotProvider(slot: ResolvedKeySlot, contextWindow: number | undefined): ModelProvider {
     const singleSlot = this.pool.singleSlot;
     const sig = `${slot.apiKey}\0${slot.baseUrl ?? ''}\0${slot.headers ? JSON.stringify(slot.headers) : ''}\0${contextWindow ?? ''}\0${singleSlot}`;
     const cached = this.providerCache.get(slot.id);

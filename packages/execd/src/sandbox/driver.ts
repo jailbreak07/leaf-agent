@@ -308,6 +308,7 @@ export function prepareStrictSandboxLaunch(input: {
 	allowNetwork?: boolean;
 	extraWritablePaths?: readonly string[];
 	extraReadOnlyPaths?: readonly string[];
+	providerSocket?: string;
 }): PreparedStrictLaunch {
 	const platform = input.platform ?? process.platform;
 	const allowNetwork = resolveStrictAllowNetwork({
@@ -329,6 +330,7 @@ export function prepareStrictSandboxLaunch(input: {
 			allowNetwork,
 			extraWritablePaths: input.extraWritablePaths,
 			extraReadOnlyPaths: input.extraReadOnlyPaths,
+			providerSocket: input.providerSocket,
 		});
 		return { bin: spec.bin, args: spec.args, env: spec.env, backend: "bwrap" };
 	}
@@ -533,6 +535,9 @@ export function prepareStrictSandboxLaunch(input: {
 			}
 			const ctxProxyDenied = addDarwinProxySocket(input.env.LEAF_CTX_PROXY_SOCK);
 			const bgProxyDenied = addDarwinProxySocket(input.env.LEAF_BG_PROXY_SOCK);
+			if (input.providerSocket && addDarwinProxySocket(input.providerSocket)) {
+				throw new SandboxUnavailableError("Controlled Pi socket denied by sandbox policy");
+			}
 
 			// Also allow any OAR-managed `<hostTmpDir>/oar-*` temp files already present in argv/env
 			// as strictly read-only literals (non-writable).

@@ -225,6 +225,8 @@ export type ProcessLaunchWrapper = (
 ) => ProcessLaunchPrefix | Promise<ProcessLaunchPrefix>;
 
 export interface HarnessOpenOptions {
+  /** Internal API-backed Pi subprocess. Only execd supplies this launch profile. */
+  readonly bundledPi?: { readonly socketPath?: string };
   readonly cwd: string;
   readonly sessionId?: string;
   readonly fork?: boolean | SessionForkOptions;

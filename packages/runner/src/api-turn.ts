@@ -77,6 +77,7 @@ import {
   resolveUserInterruptStepGraceMs, type StepBoundaryInterruptController,
 } from './turn-watchdog.ts';
 import { ownerReplyProgress } from './owner-reply-progress.ts';
+import { runBundledPiTurn } from './api-pi-turn.ts';
 import { ApiHarnessDriver, type ApiDispatchTools, type ApiGenerate } from './api-harness-driver.ts';
 import { nextApiMemory, pinBaseline } from './api-memory.ts';
 import { nextApiWorld } from './api-world.ts';
@@ -403,6 +404,11 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
     }
   }
 
+  const resolvedModel = stripApiModelPrefix(effectiveApiModelRaw, provider.kind);
+  if (env.LEAF_API_VIA_OAR_PI === '1' && provider.kind !== 'mock' && !isHandshake && !explicitMockRequested) {
+    return runBundledPiTurn(ctx, trace, provider, resolvedModel);
+  }
+
   // Hydrate active view_entries and read referenced tool traces locally
   progress.apiStepInterrupt = createStepBoundaryInterruptController(resolveUserInterruptStepGraceMs(env), (reason) => {
     // A follow-up may arrive while the provider is still unwinding an explicit stop.
@@ -470,7 +476,6 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
     ? rawStoredFrozenHead.workDir
     : rawStoredFrozenHead?.system.split('\n\n', 1)[0]?.match(/^- Working directory: (.+)$/m)?.[1] ?? null;
   const storedFrozenHead = isHandshake || storedWorkDir !== (actor.workDir || null) ? null : rawStoredFrozenHead;
-  const resolvedModel = stripApiModelPrefix(effectiveApiModelRaw, provider.kind);
   const resolvedTools = isHandshake
     ? []
     : (config.tools ?? (config.toolExecutor ? BUILTIN_TOOL_DECLARATIONS : DEFAULT_TOOLS));

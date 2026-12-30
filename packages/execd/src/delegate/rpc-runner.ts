@@ -2,6 +2,7 @@
 // (HarnessDriverRegistry + resolveHarnessExecutionPlan + createHarnessDriverForPlan)
 // backed by SandboxProcessSpawner / LocalProcessSpawner and PersistentDelegateSessionPool.
 
+import { prepareControlledPi } from "./controlled-pi.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -230,6 +231,7 @@ function buildDelegateSpawnerAndDriver(opts: {
 		const p: SandboxPolicy = req.sandbox.policy;
 		sandboxSpawner = createSandboxProcessSpawner({
 			driver: req.sandbox.driver, policy: p, baseEnv: effectiveBaseEnv, extraEnv: explicitChildEnv,
+			providerSocket: req.controlledPi?.socketPath,
 			delegateAuthEnv: req.delegateAuthEnv, upstreamProxyUrl: p.upstreamProxyUrl,
 			noProxy: p.noProxy, allocatePort: p.allocatePort, killGraceMs, onSpawn: req.onSpawn,
 			...(seededHome && seededHome.mode !== "inherit" ? { seededHomeDir: seededHome.homeDir } : {}),
@@ -719,8 +721,8 @@ async function prepareDelegateSeededHome(opts: {
 		req.onHomePrepared?.(seeded.homeDir, "ephemeral");
 	} else if (
 		trimmedActorId &&
-		!hasExplicitCallerHome &&
-		!(isLocalMode && !hasSeedHome && req.sandbox?.driver.mode !== "strict" && hostDevinCredentialsBuf === null)
+		(req.controlledPi || (!hasExplicitCallerHome &&
+		!(isLocalMode && !hasSeedHome && req.sandbox?.driver.mode !== "strict" && hostDevinCredentialsBuf === null)))
 	) {
 		seeded = await prepareSeededHome({
 			mode: "persistent", persistentRootDir: resolvePersistentDelegateHomeRoot(baseEnv),
@@ -921,7 +923,7 @@ export class DelegateAdapter {
 			return { provider: spec.provider, command: spec.bin, args, exitCode: null, signal: "SIGTERM", timedOut: false, aborted: true, durationMs: 0, text: "", stderr: "", events, artifacts: [] };
 		}
 
-		const seedHomeDir = req.seedHomeDir?.trim() || mergedEnv[`${providerEnvPrefix(req.provider)}_SEED_HOME`]?.trim();
+		const seedHomeDir = req.controlledPi ? undefined : req.seedHomeDir?.trim() || mergedEnv[`${providerEnvPrefix(req.provider)}_SEED_HOME`]?.trim();
 		const credentials = seedHomeDir ? {
 			seedHomeDir, slotId: req.runtimeId?.trim() || spec.provider,
 			dbPath: resolveSlotCredentialLockBase({ env: this.baseEnv, seedHomeDir }),
@@ -934,6 +936,7 @@ export class DelegateAdapter {
 		let credentialWritebackResult: WritebackSlotCredentialsResult | undefined;
 		let credentialWritebackFailure: CredentialWritebackFailure | undefined;
 		let seededHome: SeededHomeHandle | null = null;
+		let piConfig: Awaited<ReturnType<typeof prepareControlledPi>> | undefined;
 		let emitCredentialWritebackEvent: ((failure: CredentialWritebackFailure) => void) | null = null;
 		let credentialWritebackEventEmitted = false;
 		let markCredentialWritebackFailureOnState: () => void = () => {};
@@ -1104,7 +1107,9 @@ export class DelegateAdapter {
 			let incomingCtxProxySock = effectiveReqEnv?.LEAF_CTX_PROXY_SOCK?.trim() || "";
 			const envForceEphemeral = isEphemeralHomeForcedByEnv(this.baseEnv) || isEphemeralHomeForcedByEnv(mergedEnv);
 			const wantEphemeral = req.ephemeralHome === true || (req.ephemeralHome === undefined && envForceEphemeral);
-			const canPool = isPersistentOar && trimmedActorId && !wantEphemeral && !req.sandbox?.policy.readOnlyProjects?.length;
+			// A new provider capability is issued on each turn. Resume the native
+			// session file in a fresh RPC process, never the previous process.
+			const canPool = !req.controlledPi && isPersistentOar && trimmedActorId && !wantEphemeral && !req.sandbox?.policy.readOnlyProjects?.length;
 			const proxyKeySocket = incomingCtxProxySock || undefined;
 			const explicitPort = spec.extraEnv?.PORT ?? req.env?.PORT;
 			const computeRetentionKey = () => buildPersistentDelegateKey({
@@ -1190,6 +1195,14 @@ export class DelegateAdapter {
 				if (isAbortedOrTimedOut()) return buildCancelledResult();
 			}
 
+			if (req.controlledPi) {
+				if (!seededHome || !req.sandbox || spec.provider !== "pi" || route !== "oar" || req.delegateAuthEnv) {
+					throw new Error("Controlled Pi requires an isolated sandboxed Pi delegate");
+				}
+				piConfig = await prepareControlledPi(seededHome.homeDir, req.controlledPi);
+				effectiveReqEnv = { ...effectiveReqEnv, OAR_PI_AGENT_DIR: piConfig.agentDir, PI_CODING_AGENT_DIR: piConfig.agentDir };
+			}
+
 			// Direct adapter calls without a sandbox bypass SandboxProcessSpawner.
 			// Keep their lease with the CLI session, including warm pool checkouts.
 			if (!existingRetained && !req.sandbox) {
@@ -1245,6 +1258,10 @@ export class DelegateAdapter {
 					...(forwardDriverOpts && forwardedExtraArgs ? { extraArgs: forwardedExtraArgs } : {}),
 					...(seededHome?.agyProfileDir ? { agyProfileDir: seededHome.agyProfileDir } : {}),
 					...(spawnerSetup!.openEnv ? { env: spawnerSetup!.openEnv } : {}),
+					...(piConfig ? {
+						bundledPi: { socketPath: req.controlledPi?.socketPath },
+						env: { OAR_PI_AGENT_DIR: piConfig.agentDir, PI_CODING_AGENT_DIR: piConfig.agentDir },
+					} : {}),
 					spawner: spawnerSetup!.spawner, signal: openAc.signal,
 					onChildSpawn: ({ pid, args: spawnedArgs }) => {
 						spawnerSetup!.setActualSpawnedArgs(spawnedArgs);
@@ -1606,6 +1623,7 @@ export class DelegateAdapter {
 			// Includes open/dispatch exceptions and cancellations before HOME deletion.
 			await finishCredentials();
 			await settleCredentialWritebackFailure();
+			await piConfig?.cleanup().catch(() => {});
 			await finalizeDelegateTurnCleanup({
 				req, persistentPool: this.persistentPool, ownsNewForwarder, turnForwarder,
 				retargetedExistingForwarder, prevForwarderTarget, checkedOutPoolEntry, poolEntrySettled,
@@ -1666,7 +1684,10 @@ export async function runExecdDelegate(ctx: RunExecdDelegateContext): Promise<De
 	const writeScope = params.sandboxMode === "read_only" ? [] : Array.isArray(params.writeScope) ? params.writeScope.filter(isNonBlankScopeEntry) : ["."];
 	const rawActorId = typeof params.actorId === "string" && params.actorId.trim() ? params.actorId.trim() : undefined;
 	const actorId = rawActorId ?? "worker";
-	const runtimeId = typeof params.runtimeId === "string" && params.runtimeId.trim() ? params.runtimeId.trim() : undefined;
+	if (params.controlledPi && (provider !== "pi" || !rawActorId || params.customSpec || params.delegateAuthEnv || params.seedHomeDir)) {
+		throw ctx.validationError("INVALID_PARAMS", "Invalid controlled Pi delegate");
+	}
+	const runtimeId = params.controlledPi ? "builtin-api" : typeof params.runtimeId === "string" && params.runtimeId.trim() ? params.runtimeId.trim() : undefined;
 	const parentId = typeof params.parentId === "string" && params.parentId.trim() ? params.parentId.trim() : null;
 	const projectId = typeof params.projectId === "string" && params.projectId.trim() ? params.projectId.trim() : null;
 	const runId = typeof params.runId === "string" && params.runId.trim() ? params.runId.trim() : `del-${crypto.randomBytes(6).toString("hex")}`;
@@ -1870,6 +1891,7 @@ export async function runExecdDelegate(ctx: RunExecdDelegateContext): Promise<De
 		try {
 			return await adapter.run({
 				provider, prompt: params.prompt, imageUrls: params.imageUrls, cwd: realWorkDir, model: params.model, conversationId,
+				controlledPi: params.controlledPi,
 				forceFreshSession, ctxProxyKey, effort: params.effort, mode: params.mode,
 				persistedSessionWatermark: typeof params.persistedSessionWatermark === "string" ? params.persistedSessionWatermark : null,
 				...(params.dispatchGuard ? { dispatchGuard: params.dispatchGuard } : {}),

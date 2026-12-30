@@ -30,6 +30,7 @@ export interface TurnFailureSettlementTracker {
 }
 
 export interface HarnessTurnBaseParams {
+  controlledPi?: import('./api-pi-turn.ts').ControlledPiTurn;
   trace?: TurnTrace;
   actor: ActorRecord;
   peekedInbox: readonly InboxRecord[];

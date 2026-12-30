@@ -2,6 +2,7 @@
 // wrapped zero-fork in @leaf/platform ProcessEnvelope, OS read-only sandboxing, and ACP NDJSON filter.
 // Zero top-level static import of `@botiverse/oar` and zero top-level await (keeps ctx-bundle 0 KB heavier).
 
+import { bundledPiCommand } from './bundled-pi.ts';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -948,7 +949,18 @@ export async function openExternalOarSession(
   if (!mod) {
     throw new Error(`[${driverId}] Failed to load upstream @botiverse/oar runtime package`);
   }
-  const runtime = resolveExternalOarRuntime(mod, runtimeId);
+  if (options.bundledPi) {
+    if (runtimeId !== 'pi' || !options.launchWrapper || !options.env?.OAR_PI_AGENT_DIR) {
+      throw new Error('Bundled Pi requires an isolated execd launch');
+    }
+    params = { ...params, ...bundledPiCommand(options.bundledPi.socketPath) };
+  }
+  const runtime = options.bundledPi
+    ? (mod.createPiRuntime as (opts: Record<string, unknown>) => unknown)({
+        execution: 'subprocess', command: process.execPath,
+        projectTrusted: false, allowProjectPackageInstall: false,
+      }) as ExternalOarRuntime | undefined
+    : resolveExternalOarRuntime(mod, runtimeId);
   if (!runtime) {
     throw new Error(`[${driverId}] Upstream @botiverse/oar does not expose runtime "${runtimeId}"`);
   }

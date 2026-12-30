@@ -226,7 +226,7 @@ export async function runHarnessTurn(
   const liveIssueId = params.live?.getIssueId() ?? resolveLiveTurnIssueId({ actor, peekedInbox });
   if (params.live && liveIssueId && params.live.getIssueId() === null) params.live.setIssueId(liveIssueId);
   const turnIssueId = resolveEffectiveTurnIssueId({ liveIssueId, actor, peekedInbox });
-  const trace = new TurnTrace(actor, tracesDir, peekedInbox, turnIssueId);
+  const trace = params.trace ?? new TurnTrace(actor, tracesDir, peekedInbox, turnIssueId);
 
   // 1. Resolve pool/engine, role policy, workdir/worktree, prior session, and read inbox batch
   const delegateExecOpts = isDelegate
@@ -244,7 +244,7 @@ export async function runHarnessTurn(
     clampSandboxModeWithRolePolicy(params.sandboxMode, delegateExecOpts.sandboxMode),
     rolePolicy?.sandboxMode,
   );
-  const rawSpec = isDelegate ? (actor.model ?? 'delegate:custom').slice('delegate:'.length).trim() : '';
+  const rawSpec = params.controlledPi ? 'pi/leaf/' + params.controlledPi.config.model.id : isDelegate ? (actor.model ?? 'delegate:custom').slice('delegate:'.length).trim() : '';
   const slashIdx = rawSpec.indexOf('/');
   const delegateEngine = isDelegate
     ? ((slashIdx === -1 ? rawSpec : rawSpec.slice(0, slashIdx)).trim().toLowerCase() || 'custom')
@@ -357,7 +357,7 @@ export async function runHarnessTurn(
       params.runtimeRegistry?.hasRuntimesFor(rawCli),
     ),
   });
-  const billing = turnBillingMode(rawCli, cliBillingEnv);
+  const billing = params.controlledPi?.billing ?? turnBillingMode(rawCli, cliBillingEnv);
   const { check: checkBudget, reserve: reserveWorkspaceBudget } = turnWorkspaceBudget(params, billing);
   const budgetReason = checkBudget();
   if (budgetReason) return makeResult('blocked', { reason: budgetReason, workspaceBudgetBlocked: true });
@@ -761,7 +761,7 @@ export async function runHarnessTurn(
       localRuntime = toLocalRuntimeConfig(runtimeLease.runtime);
     } else {
       try {
-        localRuntime = resolveLocalRuntimeEnv(
+        localRuntime = params.controlledPi ? null : resolveLocalRuntimeEnv(
           rawCli,
           env,
           isDelegate
@@ -1156,8 +1156,8 @@ export async function runHarnessTurn(
         cliModel ?? resolvedModelRaw ?? actor.model ?? rawCli,
       );
       const baseAccountingId = `acct:${sessionId}:${turnId}:e${params.leaseEpoch ?? 0}:${isDelegate ? 'delegate' : 'harness'}`;
-      const spendItems: BoundarySpendAccountingItem[] = [];
-      for (const da of discardedAttemptUsages) {
+      const spendItems: BoundarySpendAccountingItem[] = [...(params.controlledPi?.items ?? [])];
+      for (const da of params.controlledPi ? [] : discardedAttemptUsages) {
         const rec = reconcileUsageAndCost({
           rawUsage: da.usage,
           ownerSessionId: da.usageOwnerSessionId ?? null,
@@ -1182,7 +1182,7 @@ export async function runHarnessTurn(
       }
       let primaryWatermark: UnconfirmedSpendSessionWatermark | null = null;
       let reconciledUsage = priorOutcome?.usage;
-      if (priorOutcome?.usage) {
+      if (priorOutcome?.usage && !params.controlledPi) {
         const ownerSid =
           priorOutcome.usageOwnerSessionId !== undefined && priorOutcome.usageOwnerSessionId !== null
             ? priorOutcome.usageOwnerSessionId
@@ -1449,7 +1449,7 @@ export async function runHarnessTurn(
           ? (tokens: number, messageId?: string, reportedContextWindow?: number, steer?: CompactHintSteerer) => {
               onLiveContextTokens?.(tokens, reportedContextWindow);
               attemptContextGuard.onStepContextTokens(tokens, messageId, reportedContextWindow, steer && (input => {
-                trace.cli(input.text, resolvedModelRaw, 'steer');
+                if (!params.controlledPi) trace.cli(input.text, resolvedModelRaw, 'steer');
                 return steer(input);
               }));
             }
@@ -2304,7 +2304,7 @@ export async function runHarnessTurn(
       pendingInboxPersist,
       pendingDrainSeqs,
       nextViewPos,
-      actorSyncSeq,
+      actorSyncSeq: Math.max(actorSyncSeq, params.controlledPi?.checkpointSeq ?? 0),
       ...(preTurnSnapshot ? { preTurnSnapshot } : {}),
       ...(frozenDbEpoch ? { dbEpoch: frozenDbEpoch } : {}),
       localRuntime,

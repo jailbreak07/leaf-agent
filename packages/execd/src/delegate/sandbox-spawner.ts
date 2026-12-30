@@ -51,6 +51,7 @@ export interface SandboxProcessSpawnerOptions {
 	 * caller-supplied `runtimeEnv.HOME` / `spawnEnv.HOME`.
 	 */
 	readonly seededHomeDir?: string;
+	readonly providerSocket?: string;
 	readonly workerProxy?: SandboxWorkerProxyOptions;
 	readonly killGraceMs?: number;
 	readonly onSpawn?: (pid: number) => void | Promise<void>;
@@ -320,6 +321,7 @@ export class SandboxProcessSpawner implements ProcessSpawner {
 					platform: strictDriver?.platform,
 					bwrapBin: strictDriver?.bwrapBin,
 					seatbeltBin: strictDriver?.seatbeltBin,
+					providerSocket: this.opts.providerSocket,
 					extraWritablePaths,
 					extraReadOnlyPaths,
 				});
