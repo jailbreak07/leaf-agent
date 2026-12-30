@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -7,10 +8,13 @@ import {
   lookPath,
   normalizeGatewayConnectUrl,
   redactSecrets,
+  readInstanceRootTokenSecret,
   resolveConfiguredPath,
   resolveDefaultLocalDataDir,
+  resolveSafeWorkspaceDir,
   safeRealpathOrResolve,
 } from '../../platform/src/index.ts';
+import { mintRootToken } from '../../kernel/src/index.ts';
 import {
   cliErrorWriter,
   DATA_DIR_HELP,
@@ -30,6 +34,7 @@ const LAUNCHER_TIMEOUT_MS = 5_000;
 const DETACHED_LAUNCH_GRACE_MS = 250;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const MAX_DEEP_LINK_WORKSPACE_LEN = 512;
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 
 export const LEAF_OPEN_HELP = `leaf open — Open or focus Leaf Agent workbench for a local project directory
 
@@ -106,6 +111,7 @@ export interface RunLeafOpenCliOptions {
   readonly resolveDesktopBinary?: (desktopPid: number, platform: NodeJS.Platform) => string | null;
   readonly launchTarget?: (req: OpenLaunchRequest) => Promise<OpenLaunchOutcome>;
   readonly lookPathFn?: (bin: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform) => string | null;
+  readonly bindWorkspace?: (gatewayUrl: string, workspaceDir: string, dataDir: string, env: NodeJS.ProcessEnv) => Promise<void>;
 }
 
 interface ParsedOpenArgs {
@@ -248,7 +254,7 @@ function validateGatewayBaseUrl(raw: string, label: string): string {
 
 export async function resolveOpenWorkspace(
   rawDir: string | undefined,
-  opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; dataDir?: string } = {},
 ): Promise<OpenWorkspaceInfo> {
   const baseCwd = opts.cwd ?? process.cwd();
   const env = opts.env ?? process.env;
@@ -267,6 +273,22 @@ export async function resolveOpenWorkspace(
   if (!stat.isDirectory()) {
     throw new OpenUsageError(`Path is not a directory: ${resolved}`);
   }
+
+  const validateWorkspace = (candidate: string): string => {
+    if (!opts.dataDir) return candidate;
+    const home = env.HOME?.trim() || env.USERPROFILE?.trim() || process.env.HOME?.trim() || process.env.USERPROFILE?.trim() || path.dirname(candidate);
+    const safe = resolveSafeWorkspaceDir(candidate, {
+      home,
+      protectedDirs: [path.resolve(opts.dataDir)],
+      forbiddenSubtreeDirs: [path.resolve(opts.dataDir)],
+    }, { ensureExists: false, resolveCanonical: true });
+    if (!safe) throw new OpenUsageError(`Workspace directory is not allowed: ${candidate}`);
+    return safe;
+  };
+  // Validate the user-supplied path before realpath resolution as well as the Git root below.
+  // This prevents a symlink located under Leaf's protected data directory from escaping into a
+  // seemingly harmless external project.
+  validateWorkspace(resolved);
 
   const canonicalCwd = fs.realpathSync(resolved);
   const gitEnv = buildCleanGitEnv(env, { stripLeafEnv: true });
@@ -304,7 +326,7 @@ export async function resolveOpenWorkspace(
     const rel = path.relative(repoRoot, canonicalCwd).replaceAll('\\', '/');
     const relativeCwd = rel && rel !== '.' && !rel.startsWith('..') ? rel : undefined;
     return {
-      workspaceDir: repoRoot,
+      workspaceDir: validateWorkspace(repoRoot),
       cwd: canonicalCwd,
       ...(relativeCwd ? { relativeCwd } : {}),
       isGitRepo: true,
@@ -313,7 +335,7 @@ export async function resolveOpenWorkspace(
   }
 
   return {
-    workspaceDir: canonicalCwd,
+    workspaceDir: validateWorkspace(canonicalCwd),
     cwd: canonicalCwd,
     isGitRepo: false,
   };
@@ -352,6 +374,72 @@ export function buildDesktopOpenDeepLink(workspaceDir: string): string | null {
   url.searchParams.set('workspace', workspaceDir);
   const rendered = url.toString();
   return rendered.length <= 2048 ? rendered : null;
+}
+
+function isLoopbackGatewayUrl(raw: string): URL | null {
+  try {
+    const parsed = new URL(normalizeGatewayConnectUrl(raw));
+    const host = parsed.hostname.replace(/^\[(.*)\]$/, '$1').toLowerCase();
+    if (parsed.protocol !== 'http:' || !LOOPBACK_HOSTS.has(host) || parsed.username || parsed.password ||
+        parsed.pathname !== '/' || parsed.search || parsed.hash) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Binds a local CLI-selected workspace before opening the Console. This is deliberately limited
+ * to loopback HTTP and the same root capability used by `leaf settings`, so a copied URL cannot
+ * make a remote Gateway switch its workspace.
+ */
+async function bindWorkspaceViaGateway(
+  gatewayUrl: string,
+  workspaceDir: string,
+  dataDir: string,
+  env: NodeJS.ProcessEnv,
+): Promise<void> {
+  const target = isLoopbackGatewayUrl(gatewayUrl);
+  if (!target) return;
+  const explicitToken = env.LEAF_ROOT_TOKEN?.trim();
+  const secret = explicitToken
+    ? null
+    : env.LEAF_ROOT_TOKEN_SECRET?.trim() || readInstanceRootTokenSecret(dataDir);
+  const token = explicitToken || (secret ? mintRootToken('root', secret, { actorKind: 'root', ttlMs: 60_000 }) : null);
+  const body = JSON.stringify({ settings: { workspaceDir } });
+  await new Promise<void>((resolve, reject) => {
+    const req = http.request({
+      protocol: target.protocol,
+      hostname: target.hostname,
+      port: target.port || 80,
+      path: '/api/settings',
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(body),
+        ...(token ? { 'x-leaf-root-token': token } : {}),
+      },
+      signal: AbortSignal.timeout(5_000),
+      agent: false,
+    }, (res) => {
+      let response = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { response += chunk; });
+      res.on('error', reject);
+      res.on('end', () => {
+        if (res.statusCode === 200) {
+          resolve();
+          return;
+        }
+        const err = new Error(`Gateway returned HTTP ${res.statusCode ?? 0} while binding workspace`);
+        (err as Error & { statusCode?: number }).statusCode = res.statusCode;
+        (err as Error & { detail?: string }).detail = response.slice(0, 240);
+        reject(err);
+      });
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
 }
 
 function isHeadlessLinuxEnv(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): boolean {
@@ -516,14 +604,6 @@ export async function runLeafOpenCli(
     return 0;
   }
 
-  let workspace: OpenWorkspaceInfo;
-  try {
-    workspace = await resolveOpenWorkspace(parsed.targetDir, { cwd: io.cwd, env });
-  } catch (err: unknown) {
-    stderr(`leaf open: ${redactSecrets(errorMessage(err))}\n`);
-    return err instanceof OpenUsageError ? err.exitCode : 2;
-  }
-
   const hasExplicitDataDir = Boolean(parsed.dataDir);
   const dataDir = parsed.dataDir
     ? resolveConfiguredPath(parsed.dataDir, platform)
@@ -532,6 +612,14 @@ export async function runLeafOpenCli(
         platform,
         ...(io.homeDir ? { homeDir: io.homeDir } : {}),
       });
+
+  let workspace: OpenWorkspaceInfo;
+  try {
+    workspace = await resolveOpenWorkspace(parsed.targetDir, { cwd: io.cwd, env, dataDir });
+  } catch (err: unknown) {
+    stderr(`leaf open: ${redactSecrets(errorMessage(err))}\n`);
+    return err instanceof OpenUsageError ? err.exitCode : 2;
+  }
 
   const nonInteractivePreview = parsed.printUrl || parsed.dryRun;
 
@@ -624,6 +712,17 @@ export async function runLeafOpenCli(
     const report = buildReport('printed', { kind: 'none', reason: 'suppressed by --print-url' });
     stdout(parsed.asJson ? `${JSON.stringify(report, null, 2)}\n` : formatOpenHuman(report));
     return 0;
+  }
+
+  // The CLI is the trusted local binding path. Browser URLs and desktop deep links remain
+  // navigation-only, while this request persists the selected workspace before launch.
+  if (gatewayUrl && gatewayReachable && !parsed.dryRun) {
+    try {
+      await (io.bindWorkspace ?? bindWorkspaceViaGateway)(gatewayUrl, workspace.workspaceDir, dataDir, env);
+    } catch (err: unknown) {
+      stderr(`leaf open: Unable to bind workspace: ${redactSecrets(errorMessage(err))}\n`);
+      return 1;
+    }
   }
 
   // Build ordered launch candidates (Desktop focus via single-instance/deep-link first when active,

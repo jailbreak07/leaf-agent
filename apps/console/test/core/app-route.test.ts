@@ -33,6 +33,13 @@ describe("app-route", () => {
 		expect(parseAppLocation("/", "", "#issue=I3511").location).toEqual({ ...HOME_LOCATION, issueId: "I3511" });
 	});
 
+	it("consumes the one-shot workspace hand-off and removes it from the canonical browser URL", () => {
+		const res = parseAppLocation("/?workspace=%2Ftmp%2Fproject");
+		expect(res.workspaceDir).toBe("/tmp/project");
+		expect(res.location).toEqual(HOME_LOCATION);
+		expect(res.canonical).toBe("/");
+	});
+
 	it("resolves legacy plural /issues/:id and redirects canonically to /issue/:id", () => {
 		const res = parseAppLocation("/issues/I3510");
 		expect(res.location).toEqual({ ...HOME_LOCATION, issueId: "I3510" });

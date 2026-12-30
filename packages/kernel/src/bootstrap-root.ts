@@ -193,6 +193,52 @@ function detectSafeLaunchProjectWorkDir(
   return isExistingLaunchProjectDir(canonical, homeDir) ? canonical : null;
 }
 
+function hasExplicitSavedWorkspaceDir(settingsPath: string): boolean {
+  try {
+    const stat = fs.lstatSync(settingsPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) return false;
+    const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as Record<string, unknown>;
+    return typeof parsed.workspaceDir === 'string' && parsed.workspaceDir.trim().length > 0;
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
+    // A malformed settings file is not safe to rewrite during bootstrap.
+    return true;
+  }
+}
+
+function persistWorkspaceDirIfUnconfigured(settingsPath: string, workspaceDir: string): boolean {
+  if (hasExplicitSavedWorkspaceDir(settingsPath)) return false;
+  let temp: string | null = null;
+  try {
+    let parsed: Record<string, unknown> = {};
+    if (fs.existsSync(settingsPath)) {
+      const currentStat = fs.lstatSync(settingsPath);
+      // Never replace a symlink or a non-regular settings path during automatic
+      // attachment. A symlink may point outside the Leaf data directory.
+      if (currentStat.isSymbolicLink() || !currentStat.isFile()) return false;
+      const raw = fs.readFileSync(settingsPath, 'utf8').trim();
+      if (raw) {
+        const candidate = JSON.parse(raw) as unknown;
+        if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return false;
+        parsed = { ...(candidate as Record<string, unknown>) };
+      }
+    }
+    parsed.workspaceDir = workspaceDir;
+    const dir = path.dirname(settingsPath);
+    fs.mkdirSync(dir, { recursive: true });
+    temp = path.join(dir, `.settings.${process.pid}.${Date.now()}.tmp`);
+    fs.writeFileSync(temp, `${JSON.stringify(parsed, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(temp, settingsPath);
+    temp = null;
+    return true;
+  } catch {
+    if (temp) {
+      try { fs.rmSync(temp, { force: true }); } catch { /* best effort */ }
+    }
+    return false;
+  }
+}
+
 /**
  * Resolves a safe default workspace directory for the root actor on a fresh DB:
  *  1. Honors safe `workspaceDir` already saved in `settings.json`.
@@ -354,6 +400,45 @@ export async function ensureBootstrapRootActor(
           'inproc:bootstrap',
         );
         return { action: 'reconciled', actorId: existingRoot.id, workDir: configuredWorkDir };
+      }
+
+      // Finder/Dock first launches have no project cwd and therefore start at the private
+      // data-dir fallback. When the same idle root is later started from a real project, bind
+      // that project once and persist it. An existing settings workspace or explicit env override
+      // remains pinned and is never replaced by a bare `leaf up`.
+      if (
+        existingRoot.status === 'idle' &&
+        !hasExplicitSavedWorkspaceDir(settingsPath) &&
+        !env.LEAF_WORKSPACE_DIR?.trim()
+      ) {
+        const fallbackWorkDir = path.join(path.resolve(dataDir), 'workspace');
+        const existingWorkDir = existingRoot.work_dir ? safeRealpath(existingRoot.work_dir) ?? path.resolve(existingRoot.work_dir) : null;
+        const launchProjectDir = detectSafeLaunchProjectWorkDir(env, homeDir, buildWorkspaceCheckContext({
+          homeDir,
+          dataDir,
+          dbDir,
+          settingsPath,
+          tracesDir,
+          env,
+        }));
+        if (
+          existingWorkDir &&
+          normalizeBootstrapPathKey(existingWorkDir) === normalizeBootstrapPathKey(fallbackWorkDir) &&
+          launchProjectDir &&
+          normalizeBootstrapPathKey(launchProjectDir) !== normalizeBootstrapPathKey(fallbackWorkDir) &&
+          persistWorkspaceDirIfUnconfigured(settingsPath, launchProjectDir)
+        ) {
+          await kernel.server.handleRequest(
+            {
+              id: 'kernel-attach-launched-root-workdir',
+              op: 'actor.patch',
+              actorId: existingRoot.id,
+              patch: { workDir: launchProjectDir },
+            },
+            'inproc:bootstrap',
+          );
+          return { action: 'reconciled', actorId: existingRoot.id, workDir: launchProjectDir };
+        }
       }
     }
     return { action: 'noop', actorId: existingRoot.id, workDir: existingRoot.work_dir };

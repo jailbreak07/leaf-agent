@@ -149,4 +149,116 @@ describe('resolveDefaultRootWorkDir and cold-start root workspace binding', () =
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('reconciles an idle data-dir fallback root to a later launched project and persists the binding', async () => {
+    const tmp = makeTmpDir('leaf-launch-project-reconcile-');
+    const homeDir = path.join(tmp, 'home');
+    const dataDir = path.join(tmp, 'data');
+    const settingsPath = path.join(dataDir, 'settings.json');
+    const stateDbPath = path.join(dataDir, 'state.db');
+    const socketPath = path.join(tmp, 'kernel.sock');
+    const project = path.join(homeDir, 'projects', 'later-app');
+    fs.mkdirSync(project, { recursive: true });
+    fs.mkdirSync(path.join(project, '.git'), { recursive: true });
+    fs.mkdirSync(homeDir, { recursive: true });
+    try {
+      const first = await startKernel(
+        {
+          stateDbPath,
+          tracesDir: path.join(dataDir, 'traces'),
+          socketPath,
+          disableTimers: true,
+          bootstrapRootActor: true,
+          bootstrapDataDir: dataDir,
+          bootstrapSettingsPath: settingsPath,
+        },
+        { HOME: homeDir, LEAF_DATA_DIR: dataDir, LEAF_TEST_FAST_SQLITE: '1', LEAF_ISOLATED_INSTANCE: '1' },
+      );
+      try {
+        const root = first.db.raw.prepare(`SELECT status, work_dir FROM actors WHERE kind = 'root'`).get() as { status: string; work_dir: string };
+        assert.equal(root.status, 'idle');
+        assert.equal(root.work_dir, path.join(dataDir, 'workspace'));
+      } finally {
+        await first.stop();
+      }
+
+      const second = await startKernel(
+        {
+          stateDbPath,
+          tracesDir: path.join(dataDir, 'traces'),
+          socketPath,
+          disableTimers: true,
+          bootstrapRootActor: true,
+          bootstrapDataDir: dataDir,
+          bootstrapSettingsPath: settingsPath,
+        },
+        { HOME: homeDir, LEAF_DATA_DIR: dataDir, LEAF_LAUNCH_CWD: project, LEAF_TEST_FAST_SQLITE: '1' },
+      );
+      try {
+        const root = second.db.raw.prepare(`SELECT work_dir FROM actors WHERE kind = 'root'`).get() as { work_dir: string };
+        assert.equal(root.work_dir, fs.realpathSync(project));
+        const saved = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as { workspaceDir?: string };
+        assert.equal(saved.workspaceDir, fs.realpathSync(project));
+      } finally {
+        await second.stop();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a symlinked settings path untouched during automatic attachment', async () => {
+    const tmp = makeTmpDir('leaf-launch-project-settings-link-');
+    const homeDir = path.join(tmp, 'home');
+    const dataDir = path.join(tmp, 'data');
+    const settingsPath = path.join(dataDir, 'settings.json');
+    const settingsTarget = path.join(tmp, 'settings-target.json');
+    const stateDbPath = path.join(dataDir, 'state.db');
+    const socketPath = path.join(tmp, 'kernel.sock');
+    const project = path.join(homeDir, 'projects', 'later-app');
+    fs.mkdirSync(project, { recursive: true });
+    fs.mkdirSync(path.join(project, '.git'), { recursive: true });
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(settingsTarget, JSON.stringify({ onboardingCompleted: true }), 'utf8');
+    fs.symlinkSync(settingsTarget, settingsPath);
+    try {
+      const first = await startKernel(
+        {
+          stateDbPath,
+          tracesDir: path.join(dataDir, 'traces'),
+          socketPath,
+          disableTimers: true,
+          bootstrapRootActor: true,
+          bootstrapDataDir: dataDir,
+          bootstrapSettingsPath: settingsPath,
+        },
+        { HOME: homeDir, LEAF_DATA_DIR: dataDir, LEAF_TEST_FAST_SQLITE: '1', LEAF_ISOLATED_INSTANCE: '1' },
+      );
+      await first.stop();
+
+      const second = await startKernel(
+        {
+          stateDbPath,
+          tracesDir: path.join(dataDir, 'traces'),
+          socketPath,
+          disableTimers: true,
+          bootstrapRootActor: true,
+          bootstrapDataDir: dataDir,
+          bootstrapSettingsPath: settingsPath,
+        },
+        { HOME: homeDir, LEAF_DATA_DIR: dataDir, LEAF_LAUNCH_CWD: project, LEAF_TEST_FAST_SQLITE: '1' },
+      );
+      try {
+        const root = second.db.raw.prepare(`SELECT work_dir FROM actors WHERE kind = 'root'`).get() as { work_dir: string };
+        assert.equal(root.work_dir, path.join(dataDir, 'workspace'));
+        assert.equal(fs.lstatSync(settingsPath).isSymbolicLink(), true);
+        assert.equal(fs.readFileSync(settingsTarget, 'utf8'), JSON.stringify({ onboardingCompleted: true }));
+      } finally {
+        await second.stop();
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

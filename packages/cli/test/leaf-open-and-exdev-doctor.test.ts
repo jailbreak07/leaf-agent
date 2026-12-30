@@ -134,6 +134,34 @@ describe('leaf open [dir] CLI subcommand', () => {
     }
   });
 
+  it('rejects filesystem roots, the home/data roots, and symlink escapes before constructing a launch URL', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-open-policy-'));
+    try {
+      const homeDir = path.join(tmpDir, 'home');
+      const dataDir = path.join(tmpDir, 'data');
+      const project = initGitRepo(path.join(tmpDir, 'project'));
+      fs.mkdirSync(homeDir, { recursive: true });
+      fs.mkdirSync(dataDir, { recursive: true });
+      const escape = path.join(dataDir, 'project-link');
+      fs.symlinkSync(project, escape, 'dir');
+      const env = makeCleanEnv(homeDir);
+      for (const forbidden of [path.parse(tmpDir).root, homeDir, dataDir, escape]) {
+        const errors: string[] = [];
+        const code = await runLeafOpenCli([forbidden, '--data-dir', dataDir, '--gateway-url', 'http://127.0.0.1:3140', '--print-url'], {
+          cwd: tmpDir,
+          env,
+          homeDir,
+          stdout: () => {},
+          stderr: (chunk) => errors.push(chunk),
+        });
+        assert.equal(code, 2, forbidden);
+        assert.match(errors.join(''), /not allowed/i);
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('builds injection-safe URLs, deep links, and platform argv commands (never shell-interpolated)', () => {
     const trickyPath = "/tmp/repo with spaces & $(rm -rf /) ; `id` 'quoted'";
     const consoleUrl = buildConsoleOpenUrl('http://127.0.0.1:3140/', trickyPath);
@@ -182,6 +210,11 @@ describe('leaf open [dir] CLI subcommand', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-open-behavior-'));
     const server = createServer((req, res) => {
       if (req.url === '/healthz') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (req.url === '/api/settings' && req.method === 'PUT') {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ ok: true }));
         return;
@@ -329,6 +362,37 @@ describe('leaf open [dir] CLI subcommand', () => {
       assert.equal(captured.join(''), LEAF_OPEN_HELP);
     } finally {
       server.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('binds a trusted local CLI workspace before opening while leaving dry runs side-effect free', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-open-bind-'));
+    try {
+      const repoDir = initGitRepo(path.join(tmpDir, 'repo'));
+      const gatewayUrl = 'http://127.0.0.1:3140';
+      const env = makeCleanEnv(tmpDir);
+      const calls: Array<{ gatewayUrl: string; workspaceDir: string; dataDir: string }> = [];
+      const base = {
+        cwd: tmpDir,
+        env: { ...env, DISPLAY: ':0' },
+        platform: 'linux' as const,
+        probeGateway: async () => ({ ok: true }),
+        lookPathFn: () => '/usr/bin/xdg-open',
+        launchTarget: async () => ({ ok: true as const }),
+        bindWorkspace: async (url: string, workspaceDir: string, dataDir: string) => {
+          calls.push({ gatewayUrl: url, workspaceDir, dataDir });
+        },
+        stdout: () => {},
+        stderr: () => {},
+      };
+      const dryCode = await runLeafOpenCli([repoDir, '--gateway-url', gatewayUrl, '--dry-run'], base);
+      assert.equal(dryCode, 0);
+      assert.deepEqual(calls, []);
+      const openCode = await runLeafOpenCli([repoDir, '--gateway-url', gatewayUrl], base);
+      assert.equal(openCode, 0);
+      assert.deepEqual(calls, [{ gatewayUrl, workspaceDir: repoDir, dataDir: path.join(tmpDir, '.local', 'share', 'leaf') }]);
+    } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

@@ -25,7 +25,7 @@ function decodeSegment(seg: string | undefined): string | null {
 }
 
 /** Parses a URL. `canonical` is set when the address should be rewritten (legacy or unknown paths). */
-export function parseAppLocation(pathname: string, search = "", hash = ""): { location: AppLocation; canonical: string | null } {
+export function parseAppLocation(pathname: string, search = "", hash = ""): { location: AppLocation; canonical: string | null; workspaceDir?: string } {
 	const hashIdx = pathname.indexOf("#");
 	if (hashIdx >= 0) { hash = pathname.slice(hashIdx + 1); pathname = pathname.slice(0, hashIdx); }
 	const qIdx = !search ? pathname.indexOf("?") : -1;
@@ -34,7 +34,11 @@ export function parseAppLocation(pathname: string, search = "", hash = ""): { lo
 	const tab = head, legacyIssue = new URLSearchParams(hash.replace(/^#/, "")).get("issue");
 	const loc = legacyIssue && ISSUE_ID_RE.test(legacyIssue) ? { ...HOME_LOCATION, issueId: legacyIssue } : resolveLocation(tab, second, segs, params), formatted = formatAppLocation(loc);
 	const current = `${pathname.replace(/\/+$/, "") || "/"}${search && search !== "?" ? search : ""}`;
-	return { location: loc, canonical: formatted === current ? null : formatted };
+	// `workspace` is a one-shot launch hand-off. Keep the value available to the caller while
+	// canonicalizing it out of browser history so an untrusted copied URL cannot remain a durable
+	// workspace-binding command. The trusted `leaf open` CLI binds before launching the URL.
+	const workspaceDir = params.get("workspace")?.trim() || "";
+	return { location: loc, canonical: formatted === current ? null : formatted, ...(workspaceDir ? { workspaceDir } : {}) };
 }
 
 function resolveLocation(tab: string | undefined, second: string | undefined, segs: string[], params: URLSearchParams): AppLocation {
