@@ -10,6 +10,8 @@ import {
 	CLAUDE_PARENT_SESSION_MARKER_KEYS,
 	DEFAULT_SENSITIVE_READ_PATTERNS,
 	DEFAULT_SENSITIVE_WRITE_PATTERNS,
+	HEADLESS_PAGER_ENV_KEYS,
+	applyHeadlessPagerEnvInPlace,
 	globPatternToRegex,
 	isLocalCliProviderEnvKey,
 } from "../../../platform/src/index.ts";
@@ -109,6 +111,7 @@ const BASE_ENV_ALLOWLIST = new Set([
 	"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
 	"GIT_TERMINAL_PROMPT", "GIT_ASKPASS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
 	"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+	...HEADLESS_PAGER_ENV_KEYS,
 	"CODEX_HOME", "CLAUDE_CONFIG_DIR",
 	...LINUX_TOOLCHAIN_ENV_KEYS,
 	"LEAF_NODE_BIN", "LEAF_CTX_PROXY_SOCK", "LEAF_STATE_DB", "LEAF_TRACES_DIR",
@@ -359,9 +362,8 @@ export function sanitizeSandboxChildEnv(
 			setDeduped(k, v, "delegate");
 		}
 	}
-	const gitPromptVal = readEnvCaseInsensitive(out, "GIT_TERMINAL_PROMPT");
-	if (Object.keys(baseEnv).length > 0 && !gitPromptVal?.trim()) {
-		setDeduped("GIT_TERMINAL_PROMPT", "0", "extra");
+	if (Object.keys(baseEnv).length > 0) {
+		applyHeadlessPagerEnvInPlace(out);
 	}
 	return out;
 }

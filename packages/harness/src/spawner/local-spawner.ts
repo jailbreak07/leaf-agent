@@ -22,6 +22,7 @@ import {
   sweepProcessEnvelopeFallback,
   sweepProcessEnvelopeSyncBestEffort,
   withCliRuntimeOnPath,
+  withHeadlessPagerEnv,
   type EnvelopeTeardownReason,
   type ProcessEnvelopeOptions,
 } from '../../../platform/src/index.ts';
@@ -170,7 +171,10 @@ export class LocalProcessSpawner implements ProcessSpawner {
     const launch = resolveLaunchCommand(
       req.bin,
       req.args,
-      withTraceparent(isolateWorkerInstanceEnv(req.env), (req as ProcessSpawnRequest & { traceparent?: unknown }).traceparent),
+      withTraceparent(
+        withHeadlessPagerEnv(isolateWorkerInstanceEnv(req.env)),
+        (req as ProcessSpawnRequest & { traceparent?: unknown }).traceparent,
+      ),
       this.platform,
     );
     return this.spawnPrepared({ ...req, bin: launch.command, args: launch.args, env: launch.env });

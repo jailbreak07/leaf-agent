@@ -816,6 +816,34 @@ async function createLightweightEnvelope({ bin, args, cwd, env, stdio, graceMs }
   };
 }
 
+const HEADLESS_PAGER_ENV_KEYS = ['GIT_PAGER', 'PAGER', 'GH_PAGER', 'MANPAGER', 'SYSTEMD_PAGER'];
+const SAFE_NON_INTERACTIVE_PAGER_RE = /^(?:(?:\/(?:usr\/)?bin\/)?(?:cat|true)|:)$/i;
+
+function applyHeadlessPagerEnv(env) {
+  const keysByUpper = new Map();
+  for (const key of Object.keys(env)) {
+    const upper = key.toUpperCase();
+    const bucket = keysByUpper.get(upper);
+    if (bucket) bucket.push(key);
+    else keysByUpper.set(upper, [key]);
+  }
+  for (const pagerKey of HEADLESS_PAGER_ENV_KEYS) {
+    const existingKeys = keysByUpper.get(pagerKey) ?? [];
+    const definedKeys = existingKeys.filter((k) => env[k] !== undefined);
+    if (definedKeys.length === 1 && typeof env[definedKeys[0]] === 'string' && SAFE_NON_INTERACTIVE_PAGER_RE.test(env[definedKeys[0]].trim())) {
+      continue;
+    }
+    for (const k of existingKeys) delete env[k];
+    env[pagerKey] = 'cat';
+  }
+  const promptKeys = keysByUpper.get('GIT_TERMINAL_PROMPT') ?? [];
+  const hasPrompt = promptKeys.some((k) => typeof env[k] === 'string' && env[k].trim().length > 0);
+  if (!hasPrompt) {
+    for (const k of promptKeys) delete env[k];
+    env.GIT_TERMINAL_PROMPT = '0';
+  }
+}
+
 async function runLauncher() {
   const initialPpid = process.ppid;
   const specPath = process.env[LEAF_OAR_ENVELOPE_SPEC_ENV]?.trim();
@@ -838,6 +866,7 @@ async function runLauncher() {
   delete childEnv[LEAF_OAR_ENVELOPE_SPEC_ENV];
   delete childEnv[LEAF_OAR_NODE_BIN_ENV];
   delete childEnv[LEAF_OAR_LAUNCHER_PATH_ENV];
+  applyHeadlessPagerEnv(childEnv);
 
   // Match envelope-launcher.ts. OAR inserts this switch after session setup.
   const forwardedArgs = spec.acpFilter?.stripAgyPermissionBypass
