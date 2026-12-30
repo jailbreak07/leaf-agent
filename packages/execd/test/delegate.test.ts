@@ -1386,7 +1386,7 @@ rl.on("line", (line) => {
 			const driver = createSandboxDriver({ mode: "local" });
 			let streamedBytes = 0;
 			const res = await driver.exec({
-				command: `node -e 'process.stdout.write("A".repeat(20000))'`,
+				command: `node -e 'process.stdout.write("H" + "A".repeat(19998) + "T")'`,
 				cwd: tmp,
 				policy: { worktreeRoot: tmp, writeScope: ["."] },
 				maxOutputBytes: 1024,
@@ -1395,7 +1395,10 @@ rl.on("line", (line) => {
 				},
 			});
 			assert.equal(res.exitCode, 0);
-			assert.equal(Buffer.byteLength(res.stdout, "utf8"), 1024);
+			assert.ok(Buffer.byteLength(res.stdout, "utf8") <= 1024 + 64);
+			assert.ok(res.stdout.startsWith("H"));
+			assert.ok(res.stdout.endsWith("T"));
+			assert.match(res.stdout, /\.\.\.\[omitted \d+ bytes\]\.\.\./);
 			assert.equal(streamedBytes, 20000);
 		} finally {
 			await fsp.rm(tmp, { recursive: true, force: true });

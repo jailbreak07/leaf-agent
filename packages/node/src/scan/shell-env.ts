@@ -894,6 +894,30 @@ export function restoreMacosZshenvPathPriority(params: {
   return reordered.join(':');
 }
 
+const POSIX_PROBE_EXIT_DRAIN_MS = 50;
+
+function createMarkerHitCounter(marker: string): (chunk: Buffer) => number {
+  const markerBuf = Buffer.from(marker, 'utf8');
+  const keepLen = Math.max(0, markerBuf.length - 1);
+  let overlap: Buffer = Buffer.alloc(0);
+  let hits = 0;
+
+  return (chunk: Buffer): number => {
+    if (chunk.length === 0 || markerBuf.length === 0) return hits;
+    const scan = overlap.length > 0 ? Buffer.concat([overlap, chunk]) : chunk;
+    let pos = 0;
+    while (pos <= scan.length - markerBuf.length) {
+      const idx = scan.indexOf(markerBuf, pos);
+      if (idx === -1) break;
+      hits += 1;
+      pos = idx + markerBuf.length;
+    }
+    const tailStart = Math.max(pos, scan.length - keepLen);
+    overlap = tailStart < scan.length ? Buffer.from(scan.subarray(tailStart)) : Buffer.alloc(0);
+    return hits;
+  };
+}
+
 function parseFramedRawValue(output: string, marker: string): string | null {
   if (!marker) return null;
   const cleaned = stripAnsiEscapeSequences(output);
@@ -921,7 +945,9 @@ function startMacosZshenvPathProbe(opts: {
     let settled = false;
     let totalBytes = 0;
     const chunks: Buffer[] = [];
+    const countMarkerHits = createMarkerHitCounter(marker);
     let cancelReap: (() => void) | null = null;
+    let exitDrainTimer: NodeJS.Timeout | null = null;
     let child: ReturnType<typeof spawn>;
 
     try {
@@ -936,7 +962,12 @@ function startMacosZshenvPathProbe(opts: {
       return;
     }
 
+    child.stdout?.on('error', () => {});
+    child.stderr?.on('error', () => {});
+
     const closePipes = () => {
+      child.stdout?.removeAllListeners('data');
+      child.stderr?.removeAllListeners('data');
       child.stdout?.destroy();
       child.stderr?.destroy();
     };
@@ -964,8 +995,16 @@ function startMacosZshenvPathProbe(opts: {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (shouldTerminate) terminateGroupGracefully();
-      else closePipes();
+      if (exitDrainTimer) {
+        clearTimeout(exitDrainTimer);
+        exitDrainTimer = null;
+      }
+      if (shouldTerminate) {
+        terminateGroupGracefully();
+      } else {
+        closePipes();
+        child.unref?.();
+      }
       resolve(value);
     };
 
@@ -981,6 +1020,12 @@ function startMacosZshenvPathProbe(opts: {
         return;
       }
       chunks.push(chunk);
+      if (countMarkerHits(chunk) >= 2) {
+        const parsed = parseFramedRawValue(Buffer.concat(chunks).toString('utf8'), marker);
+        if (parsed !== null) {
+          finish(parsed, false);
+        }
+      }
     });
     child.stderr?.on('data', (chunk: Buffer) => {
       if (settled) return;
@@ -994,6 +1039,18 @@ function startMacosZshenvPathProbe(opts: {
       cancelReap?.();
       cancelReap = null;
       finish(null, false);
+    });
+    child.once('exit', (code, signal) => {
+      if (settled) return;
+      if (code !== 0 || signal !== null) {
+        finish(null, false);
+        return;
+      }
+      exitDrainTimer = setTimeout(() => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        finish(parseFramedRawValue(raw, marker), false);
+      }, POSIX_PROBE_EXIT_DRAIN_MS);
+      exitDrainTimer.unref?.();
     });
     child.once('close', (code, signal) => {
       cancelReap?.();
@@ -1050,11 +1107,30 @@ export async function runFallbackPosixShellCapture(opts: {
         })
       : null;
 
+  const normalizeCapturedEnv = (
+    parsed: Record<string, string> | null,
+  ): Record<string, string> | null => {
+    if (!parsed) return null;
+    if (opts.env[LEAF_SHELL_PATH_PROBE_ENV] === undefined) {
+      delete parsed[LEAF_SHELL_PATH_PROBE_ENV];
+    }
+    if (needsElectronNodeMode) {
+      if (opts.env.ELECTRON_RUN_AS_NODE === undefined) {
+        delete parsed.ELECTRON_RUN_AS_NODE;
+      } else {
+        parsed.ELECTRON_RUN_AS_NODE = opts.env.ELECTRON_RUN_AS_NODE;
+      }
+    }
+    return parsed;
+  };
+
   const captured = await new Promise<Record<string, string> | null>((resolve) => {
     let settled = false;
     let totalBytes = 0;
     const chunks: Buffer[] = [];
+    const countMarkerHits = createMarkerHitCounter(marker);
     let cancelReap: (() => void) | null = null;
+    let exitDrainTimer: NodeJS.Timeout | null = null;
     let child: ReturnType<typeof spawn>;
 
     try {
@@ -1070,7 +1146,12 @@ export async function runFallbackPosixShellCapture(opts: {
       return;
     }
 
+    child.stdout?.on('error', () => {});
+    child.stderr?.on('error', () => {});
+
     const closePipes = () => {
+      child.stdout?.removeAllListeners('data');
+      child.stderr?.removeAllListeners('data');
       child.stdout?.destroy();
       child.stderr?.destroy();
     };
@@ -1102,11 +1183,19 @@ export async function runFallbackPosixShellCapture(opts: {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (exitDrainTimer) {
+        clearTimeout(exitDrainTimer);
+        exitDrainTimer = null;
+      }
       if (value === null) {
         zshenvProbe?.abort();
       }
-      if (shouldTerminate) terminateGroupGracefully();
-      else closePipes();
+      if (shouldTerminate) {
+        terminateGroupGracefully();
+      } else {
+        closePipes();
+        child.unref?.();
+      }
       resolve(value);
     };
 
@@ -1121,6 +1210,14 @@ export async function runFallbackPosixShellCapture(opts: {
         return;
       }
       chunks.push(chunk);
+      if (countMarkerHits(chunk) >= 2) {
+        const parsed = normalizeCapturedEnv(
+          parseFramedEnvJson(Buffer.concat(chunks).toString('utf8'), marker),
+        );
+        if (parsed !== null) {
+          finish(parsed, false);
+        }
+      }
     });
 
     // Silently drain stderr without retaining profile diagnostics (which may contain secrets).
@@ -1137,6 +1234,18 @@ export async function runFallbackPosixShellCapture(opts: {
       cancelReap = null;
       finish(null, false);
     });
+    child.once('exit', (code, signal) => {
+      if (settled) return;
+      if (code !== 0 || signal !== null) {
+        finish(null, false);
+        return;
+      }
+      exitDrainTimer = setTimeout(() => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        finish(normalizeCapturedEnv(parseFramedEnvJson(raw, marker)), false);
+      }, POSIX_PROBE_EXIT_DRAIN_MS);
+      exitDrainTimer.unref?.();
+    });
     child.once('close', (code, signal) => {
       cancelReap?.();
       cancelReap = null;
@@ -1145,18 +1254,7 @@ export async function runFallbackPosixShellCapture(opts: {
         return;
       }
       const raw = Buffer.concat(chunks).toString('utf8');
-      const parsed = parseFramedEnvJson(raw, marker);
-      if (parsed && opts.env[LEAF_SHELL_PATH_PROBE_ENV] === undefined) {
-        delete parsed[LEAF_SHELL_PATH_PROBE_ENV];
-      }
-      if (parsed && needsElectronNodeMode) {
-        if (opts.env.ELECTRON_RUN_AS_NODE === undefined) {
-          delete parsed.ELECTRON_RUN_AS_NODE;
-        } else {
-          parsed.ELECTRON_RUN_AS_NODE = opts.env.ELECTRON_RUN_AS_NODE;
-        }
-      }
-      finish(parsed, false);
+      finish(normalizeCapturedEnv(parseFramedEnvJson(raw, marker)), false);
     });
   });
 

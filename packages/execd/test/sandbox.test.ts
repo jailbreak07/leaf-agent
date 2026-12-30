@@ -412,16 +412,22 @@ describe("sandbox/driver (lightweight isolation)", () => {
 		try {
 			const driver = createSandboxDriver({ mode: "lightweight", env: { PATH: process.env.PATH } });
 
-			// 1. maxOutputBytes truncation caps retained stdout & stderr
+			// 1. maxOutputBytes truncation caps retained stdout & stderr while preserving head+tail and notice
 			const trunc = await driver.exec({
-				command: `node -e 'process.stdout.write("A".repeat(4096)); process.stderr.write("B".repeat(4096));'`,
+				command: `node -e 'process.stdout.write("HEAD_OUT:" + "A".repeat(4096) + ":TAIL_OUT"); process.stderr.write("HEAD_ERR:" + "B".repeat(4096) + ":TAIL_ERR");'`,
 				cwd: tmp,
 				policy: { worktreeRoot: tmp, writeScope: ["."] },
 				maxOutputBytes: 128,
 			});
 			assert.equal(trunc.exitCode, 0);
-			assert.equal(Buffer.byteLength(trunc.stdout, "utf8"), 128);
-			assert.equal(Buffer.byteLength(trunc.stderr, "utf8"), 128);
+			assert.ok(Buffer.byteLength(trunc.stdout, "utf8") <= 128 + 64);
+			assert.ok(Buffer.byteLength(trunc.stderr, "utf8") <= 128 + 64);
+			assert.ok(trunc.stdout.startsWith("HEAD_OUT:"));
+			assert.ok(trunc.stdout.endsWith(":TAIL_OUT"));
+			assert.match(trunc.stdout, /\.\.\.\[omitted \d+ bytes\]\.\.\./);
+			assert.ok(trunc.stderr.startsWith("HEAD_ERR:"));
+			assert.ok(trunc.stderr.endsWith(":TAIL_ERR"));
+			assert.match(trunc.stderr, /\.\.\.\[omitted \d+ bytes\]\.\.\./);
 
 			// 2. stdin delivery (string & Buffer)
 			const stdinRes = await driver.exec({

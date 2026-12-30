@@ -6,7 +6,8 @@ import { parseWhenSchedule } from "../../../kernel/src/index.ts";
 import { isReservedOwnerInboxKind } from "../../../platform/src/index.ts";
 import type { WorkerCapabilityProxy } from "../capability/ctx-proxy.ts";
 import { deriveKernelAndDbPaths, prepareWorkerProxySandboxPolicy } from "../capability/worker-proxy-policy.ts";
-import { parseBoundedTimeoutMs } from "../sandbox/background-process.ts";
+import { BoundedOutputBuffer, DEFAULT_BG_MAX_STREAM_BYTES, parseBoundedTimeoutMs } from "../sandbox/background-process.ts";
+import { estimateStringJsonEscapedBytes } from "../sandbox/binary-sniff.ts";
 import { SandboxUnavailableError, type SandboxExecResult, type SandboxPolicy } from "../sandbox/driver.ts";
 import { WriteScopeViolationError } from "../worktree/driver.ts";
 import {
@@ -227,6 +228,17 @@ export function runPost(
 	};
 }
 
+const MAX_BASH_RESULT_JSON_BYTES = 14 * 1024 * 1024;
+
+function boundCombinedBashText(text: string): string {
+	// Quick lower-bound check: even if every UTF-16 code unit expanded 6x, skip scanning short outputs.
+	if (text.length * 6 <= MAX_BASH_RESULT_JSON_BYTES) return text;
+	if (estimateStringJsonEscapedBytes(text) <= MAX_BASH_RESULT_JSON_BYTES) return text;
+	const rolling = new BoundedOutputBuffer(DEFAULT_BG_MAX_STREAM_BYTES);
+	rolling.append(Buffer.from(text, "utf8"));
+	return rolling.readSnapshot();
+}
+
 function formatCompletedBashResult(res: SandboxExecResult, timeoutMs: number): SharedToolResult {
 	const parts: string[] = [];
 	if (res.stdout.length > 0) parts.push(res.stdout.replace(/\n$/, ""));
@@ -247,7 +259,7 @@ function formatCompletedBashResult(res: SandboxExecResult, timeoutMs: number): S
 	}
 
 	return {
-		text: parts.join("\n"),
+		text: boundCombinedBashText(parts.join("\n")),
 		isError,
 		exitCode,
 		...(res.aborted ? { interrupted: true, interruptReason: "aborted" } : {}),

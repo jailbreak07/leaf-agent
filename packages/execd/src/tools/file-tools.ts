@@ -19,6 +19,13 @@ import {
 import type { WorkerProxyBgHandler } from "../capability/ctx-proxy.ts";
 import { appendStateDbDenyWrite, deriveKernelAndDbPaths } from "../capability/worker-proxy-policy.ts";
 import { hasWritableScope, isContainedRelativePath } from "../worktree/scope.ts";
+import {
+	BINARY_SNIFF_BYTES,
+	detectBinaryMime,
+	estimateJsonEscapedBytes,
+	inspectBinarySample,
+	trimIncompleteUtf8Tail,
+} from "../sandbox/binary-sniff.ts";
 import type { BackgroundTaskRegistry } from "./background-tasks.ts";
 import { IS_CASE_INSENSITIVE_FS, openContainedRegularFile, type SafeFileDenial } from "./safe-file-open.ts";
 import {
@@ -565,6 +572,58 @@ function verifyFileAccessPolicy(
 	return null;
 }
 
+const MAX_READ_TEXT_BYTES = 4 * 1024 * 1024;
+const MAX_READ_JSON_BYTES = 8 * 1024 * 1024;
+const READ_STREAM_CHUNK_BYTES = 64 * 1024;
+
+function slicePrefixWithinJsonBudget(buf: Buffer, maxJsonBytes: number): Buffer {
+	if (maxJsonBytes <= 0 || buf.byteLength === 0) return buf.subarray(0, 0);
+	let jsonBytes = 0;
+	let end = 0;
+	while (end < buf.byteLength) {
+		const b = buf[end]!;
+		let stepRaw = 1;
+		let stepJson = 1;
+		if (b >= 0x20 && b <= 0x7f) {
+			stepJson = b === 0x22 || b === 0x5c ? 2 : 1;
+		} else if (b < 0x20) {
+			stepJson = b === 0x08 || b === 0x09 || b === 0x0a || b === 0x0c || b === 0x0d ? 2 : 6;
+		} else if (b >= 0xc2 && b <= 0xdf && end + 1 < buf.byteLength && (buf[end + 1]! & 0xc0) === 0x80) {
+			stepRaw = 2;
+			stepJson = 2;
+		} else if (
+			b >= 0xe0 &&
+			b <= 0xef &&
+			end + 2 < buf.byteLength &&
+			(buf[end + 1]! & 0xc0) === 0x80 &&
+			(buf[end + 2]! & 0xc0) === 0x80 &&
+			!(b === 0xe0 && buf[end + 1]! < 0xa0) &&
+			!(b === 0xed && buf[end + 1]! >= 0xa0)
+		) {
+			stepRaw = 3;
+			stepJson = 3;
+		} else if (
+			b >= 0xf0 &&
+			b <= 0xf4 &&
+			end + 3 < buf.byteLength &&
+			(buf[end + 1]! & 0xc0) === 0x80 &&
+			(buf[end + 2]! & 0xc0) === 0x80 &&
+			(buf[end + 3]! & 0xc0) === 0x80 &&
+			!(b === 0xf0 && buf[end + 1]! < 0x90) &&
+			!(b === 0xf4 && buf[end + 1]! > 0x8f)
+		) {
+			stepRaw = 4;
+			stepJson = 4;
+		} else {
+			stepJson = 3;
+		}
+		if (jsonBytes + stepJson > maxJsonBytes) break;
+		jsonBytes += stepJson;
+		end += stepRaw;
+	}
+	return buf.subarray(0, end);
+}
+
 export async function runRead(
 	args: Record<string, unknown>,
 	ctx: SharedToolRuntimeContext,
@@ -596,33 +655,146 @@ export async function runRead(
 		});
 		if (!openRes.ok) return openRes.denial;
 
-		let content: string;
-		try {
-			const header = Buffer.alloc(64);
-			const { bytesRead } = await openRes.opened.fh.read(header, 0, header.length, 0);
-			const image = inspectBinaryImage(header.subarray(0, bytesRead));
-			if (image) {
-				const size = (await openRes.opened.fh.stat()).size;
-				const dimensions = image.width !== undefined && image.height !== undefined ? `, ${image.width}x${image.height}` : "";
-				return { text: `[Binary image: ${image.mime}, ${size} bytes${dimensions}]`, isError: false };
-			}
-			content = await openRes.opened.fh.readFile("utf8");
-		} finally {
-			await openRes.opened.close();
-		}
-		const lines = content.split("\n");
-		const offset =
+		const startLine =
 			typeof args.offset === "number" && Number.isFinite(args.offset) && args.offset >= 1
 				? Math.floor(args.offset)
 				: 1;
-		const limit =
-			typeof args.limit === "number" && Number.isFinite(args.limit) && args.limit > 0
-				? Math.floor(args.limit)
-				: lines.length;
+		const hasLimit =
+			typeof args.limit === "number" && Number.isFinite(args.limit) && args.limit > 0;
+		const endLineExclusive = hasLimit ? startLine + Math.floor(args.limit as number) : Number.POSITIVE_INFINITY;
 
-		const startIdx = Math.min(offset - 1, lines.length);
-		const endIdx = Math.min(startIdx + limit, lines.length);
-		return { text: lines.slice(startIdx, endIdx).join("\n"), isError: false };
+		try {
+			const fh = openRes.opened.fh;
+			const fileSize = (await fh.stat()).size;
+			const sniffLen = Math.min(fileSize, BINARY_SNIFF_BYTES);
+			const sniffBuf = Buffer.allocUnsafe(sniffLen);
+			let sniffRead = 0;
+			while (sniffRead < sniffLen) {
+				const { bytesRead } = await fh.read(sniffBuf, sniffRead, sniffLen - sniffRead, sniffRead);
+				if (bytesRead === 0) break;
+				sniffRead += bytesRead;
+			}
+			const sample = sniffBuf.subarray(0, sniffRead);
+
+			const image = inspectBinaryImage(sample);
+			if (image) {
+				const dimensions =
+					image.width !== undefined && image.height !== undefined
+						? `, ${image.width}x${image.height}`
+						: "";
+				return { text: `[Binary image: ${image.mime}, ${fileSize} bytes${dimensions}]`, isError: false };
+			}
+
+			const binary = inspectBinarySample(sample);
+			if (binary) {
+				return {
+					text: `[Binary file: ${binary.mime}, ${fileSize} bytes (${binary.reason})] — cannot read binary file as UTF-8 text`,
+					isError: true,
+				};
+			}
+
+			if (sniffRead === 0) {
+				return { text: "", isError: false };
+			}
+
+			const outChunks: Buffer[] = [];
+			let outBytes = 0;
+			let outJsonBytes = 0;
+			let currentLine = 1;
+			let lastEmittedLine = startLine - 1;
+			let done = false;
+			let truncated = false;
+
+			const appendSlice = (slice: Buffer): boolean => {
+				if (slice.byteLength === 0) return true;
+				const remainingRaw = MAX_READ_TEXT_BYTES - outBytes;
+				const remainingJson = MAX_READ_JSON_BYTES - outJsonBytes;
+				if (remainingRaw <= 0 || remainingJson <= 0) {
+					truncated = true;
+					return false;
+				}
+				const rawBounded = slice.byteLength <= remainingRaw ? slice : slice.subarray(0, remainingRaw);
+				const candJson = estimateJsonEscapedBytes(rawBounded);
+				if (candJson <= remainingJson) {
+					outChunks.push(Buffer.from(rawBounded));
+					outBytes += rawBounded.byteLength;
+					outJsonBytes += candJson;
+					if (rawBounded.byteLength < slice.byteLength) {
+						truncated = true;
+						return false;
+					}
+					return true;
+				}
+				const jsonBounded = slicePrefixWithinJsonBudget(rawBounded, remainingJson);
+				if (jsonBounded.byteLength > 0) {
+					outChunks.push(Buffer.from(jsonBounded));
+					outBytes += jsonBounded.byteLength;
+					outJsonBytes += estimateJsonEscapedBytes(jsonBounded);
+				}
+				truncated = true;
+				return false;
+			};
+
+			const processChunk = (chunk: Buffer): void => {
+				let pos = 0;
+				while (pos < chunk.byteLength && !done && !truncated) {
+					const nl = chunk.indexOf(0x0a, pos);
+					if (currentLine < startLine) {
+						if (nl === -1) return;
+						currentLine += 1;
+						pos = nl + 1;
+						continue;
+					}
+					lastEmittedLine = currentLine;
+					if (nl === -1) {
+						appendSlice(chunk.subarray(pos));
+						return;
+					}
+					const includeNewline = currentLine + 1 < endLineExclusive;
+					const sliceEnd = includeNewline ? nl + 1 : nl;
+					if (!appendSlice(chunk.subarray(pos, sliceEnd))) return;
+					currentLine += 1;
+					pos = nl + 1;
+					if (currentLine >= endLineExclusive) {
+						done = true;
+						return;
+					}
+				}
+			};
+
+			processChunk(sample);
+
+			if (!done && !truncated && sniffRead < fileSize) {
+				const chunkBuf = Buffer.allocUnsafe(READ_STREAM_CHUNK_BYTES);
+				let filePos = sniffRead;
+				while (!done && !truncated) {
+					const { bytesRead } = await fh.read(chunkBuf, 0, READ_STREAM_CHUNK_BYTES, filePos);
+					if (bytesRead === 0) break;
+					filePos += bytesRead;
+					const chunk = chunkBuf.subarray(0, bytesRead);
+					if (chunk.includes(0x00)) {
+						return {
+							text: `[Binary file: ${detectBinaryMime(sample)}, ${fileSize} bytes (contains NUL bytes)] — cannot read binary file as UTF-8 text`,
+							isError: true,
+						};
+					}
+					processChunk(chunk);
+				}
+			}
+
+			const combined = outChunks.length > 0 ? Buffer.concat(outChunks, outBytes) : Buffer.alloc(0);
+			const text = (truncated ? trimIncompleteUtf8Tail(combined) : combined).toString("utf8");
+			if (truncated) {
+				const endLineShown = Math.max(startLine, lastEmittedLine);
+				return {
+					text: `${text}\n...[truncated: output capped at ${outBytes} bytes of ${fileSize}-byte file (lines ${startLine}-${endLineShown}); pass offset/limit to read further]...`,
+					isError: false,
+				};
+			}
+			return { text, isError: false };
+		} finally {
+			await openRes.opened.close();
+		}
 	} catch (err) {
 		return {
 			text: `read failed for "${rawPath}": ${err instanceof Error ? err.message : String(err)}`,

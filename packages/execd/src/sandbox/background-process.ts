@@ -11,14 +11,29 @@ import { assertWorkDirWithinWriteScope, hasWritableScope } from "../worktree/sco
 import type { SandboxBackend, SandboxExecRequest, SandboxExecResult, SandboxMode } from "./driver.ts";
 import { prepareWorktreePorts } from "./port-lease.ts";
 import { buildProxyEnv, ensureAccessibleChildTmpEnv, sanitizeSandboxChildEnv } from "./env-sanitize.ts";
+import {
+	BINARY_HEADER_BYTES,
+	BINARY_SNIFF_BYTES,
+	detectBinaryMime,
+	estimateJsonEscapedBytes,
+	inspectBinarySample,
+	trimIncompleteUtf8Head,
+	trimIncompleteUtf8Tail,
+} from "./binary-sniff.ts";
 
 const DEFAULT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+// Keep each inline stream safely under ExecdDaemon's 16 MiB MAX_FRAME_BYTES
+// even after JSON escaping (\u00XX / \n / \"). Overflowing transitions into
+// the bounded head+tail rolling buffer (~256 KiB raw, <= 1.5 MiB worst-case JSON).
+const DEFAULT_MAX_STREAM_JSON_BYTES = 15 * 1024 * 1024;
 const DEFAULT_BG_HEAD_BYTES = 64 * 1024;
 const DEFAULT_BG_TAIL_BYTES = 192 * 1024;
 export const DEFAULT_BG_MAX_STREAM_BYTES = DEFAULT_BG_HEAD_BYTES + DEFAULT_BG_TAIL_BYTES;
 const KILL_GRACE_MS = 1_000;
 /** Maximum Node.js `setTimeout` 32-bit signed integer delay (`2^31 - 1` ms, ~24.85 days). */
 export const MAX_SAFE_TIMEOUT_MS = 2_147_483_647;
+
+export { trimIncompleteUtf8Head, trimIncompleteUtf8Tail };
 
 function formatTimeoutInput(raw: unknown): string {
 	if (typeof raw === "string") return JSON.stringify(raw);
@@ -105,62 +120,6 @@ export type SandboxBackgroundWaitOutcome =
 	| { readonly kind: "exited"; readonly result: SandboxExecResult }
 	| { readonly kind: "wait_timeout"; readonly handle: SandboxLiveProcessHandle };
 
-/** Skips 1–3 leading UTF-8 continuation bytes (`0x80..0xBF`) at a sliced buffer start. */
-export function trimIncompleteUtf8Head(buf: Buffer): Buffer {
-	let idx = 0;
-	while (idx < buf.byteLength && idx < 3 && (buf[idx]! & 0xc0) === 0x80) {
-		idx += 1;
-	}
-	return idx === 0 ? buf : buf.subarray(idx);
-}
-
-/** Trims 1–3 trailing bytes if they form an incomplete multi-byte UTF-8 sequence. */
-export function trimIncompleteUtf8Tail(buf: Buffer): Buffer {
-	const len = buf.byteLength;
-	if (len === 0) return buf;
-	let leadIdx = len - 1;
-	let contCount = 0;
-	while (leadIdx >= 0 && contCount < 3 && (buf[leadIdx]! & 0xc0) === 0x80) {
-		leadIdx -= 1;
-		contCount += 1;
-	}
-	if (leadIdx < 0) {
-		return buf.subarray(0, 0);
-	}
-	if (contCount === 3) {
-		const b4 = buf[leadIdx]!;
-		return (b4 & 0xf8) === 0xf0 ? buf : buf.subarray(0, len - 3);
-	}
-	const lead = buf[leadIdx]!;
-	const avail = len - leadIdx;
-	if ((lead & 0x80) === 0) return buf;
-	const expected =
-		(lead & 0xe0) === 0xc0
-			? 2
-			: (lead & 0xf0) === 0xe0
-				? 3
-				: (lead & 0xf8) === 0xf0
-					? 4
-					: 1;
-	return avail < expected ? buf.subarray(0, leadIdx) : buf;
-}
-
-function appendBounded(
-	chunks: Buffer[],
-	currentBytes: number,
-	maxBytes: number,
-	chunk: Buffer,
-): number {
-	if (currentBytes >= maxBytes) return currentBytes;
-	const remaining = maxBytes - currentBytes;
-	if (chunk.byteLength <= remaining) {
-		chunks.push(chunk);
-		return currentBytes + chunk.byteLength;
-	}
-	chunks.push(Buffer.from(chunk.subarray(0, remaining)));
-	return currentBytes + remaining;
-}
-
 // Work backwards so reading a small tail never copies the retained prefix.
 // Decode once across chunk boundaries, including a split multibyte character.
 function suffixBytes(chunks: Buffer[], size: number): Buffer {
@@ -193,9 +152,9 @@ export class BoundedOutputBuffer {
 	private snapshot?: string;
 
 	constructor(maxBytes: number = DEFAULT_BG_MAX_STREAM_BYTES) {
-		const effectiveMax = Math.max(1024, Math.floor(maxBytes));
+		const effectiveMax = Math.max(64, Math.floor(maxBytes));
 		this.headMaxBytes = Math.min(DEFAULT_BG_HEAD_BYTES, Math.floor(effectiveMax / 4));
-		this.tailMaxBytes = Math.max(512, effectiveMax - this.headMaxBytes);
+		this.tailMaxBytes = Math.max(32, effectiveMax - this.headMaxBytes);
 	}
 
 	get totalBytes(): number {
@@ -211,7 +170,7 @@ export class BoundedOutputBuffer {
 		this.snapshot = undefined;
 		this.totalBytesSeen += chunk.byteLength;
 		let rest = chunk;
-		if (this.headBytes < this.headMaxBytes) {
+		if (this.droppedBytes === 0 && this.headBytes < this.headMaxBytes) {
 			const take = Math.min(rest.byteLength, this.headMaxBytes - this.headBytes);
 			this.headChunks.push(Buffer.from(rest.subarray(0, take)));
 			this.headBytes += take;
@@ -245,7 +204,7 @@ export class BoundedOutputBuffer {
 	// When resizing, keep any missing bytes between the head and the rolling tail.
 	resize(maxBytes: number): BoundedOutputBuffer {
 		const next = new BoundedOutputBuffer(maxBytes);
-		if (next.tailMaxBytes === this.tailMaxBytes) return this;
+		if (next.headMaxBytes === this.headMaxBytes && next.tailMaxBytes === this.tailMaxBytes) return this;
 		for (const chunk of this.headChunks) next.append(chunk);
 		if (this.droppedBytes) {
 			next.droppedBytes += this.droppedBytes + next.tailBytes;
@@ -292,24 +251,107 @@ export class BoundedOutputBuffer {
 class ProcessOutput {
 	private readonly prefix: Buffer[] = [];
 	private prefixBytes = 0;
+	private prefixJsonBytes = 0;
+	private totalRawBytes = 0;
+	private readonly headerChunks: Buffer[] = [];
+	private headerBytes = 0;
+	private readonly sniffChunks: Buffer[] = [];
+	private sniffBytes = 0;
+	private sniffDone = false;
+	private binaryReason: string | null = null;
 	private rolling?: BoundedOutputBuffer;
 	private promoted = false;
 	private overflowed = false;
 	private readonly limit: number;
+	private readonly jsonLimit: number;
 
 	constructor(limit: number) {
 		this.limit = limit;
+		this.jsonLimit = Math.min(DEFAULT_MAX_STREAM_JSON_BYTES, Math.max(limit * 6, DEFAULT_BG_MAX_STREAM_BYTES));
+	}
+
+	private overflowRollingBytes(): number {
+		return Math.min(this.limit, DEFAULT_BG_MAX_STREAM_BYTES);
+	}
+
+	private enterBinaryMode(reason: string): void {
+		if (this.binaryReason !== null) return;
+		this.binaryReason = reason;
+		this.prefix.length = 0;
+		this.prefixBytes = 0;
+		this.prefixJsonBytes = 0;
+		this.rolling = undefined;
+		this.sniffChunks.length = 0;
+		this.sniffDone = true;
+	}
+
+	private formatBinarySummary(): string {
+		const header = this.headerBytes > 0 ? Buffer.concat(this.headerChunks, this.headerBytes) : Buffer.alloc(0);
+		const mime = detectBinaryMime(header);
+		return `[Binary output suppressed: ${this.totalRawBytes} bytes (${mime}, ${this.binaryReason})]`;
 	}
 
 	append(chunk: Buffer): void {
-		if (!this.rolling && this.prefixBytes + chunk.length > this.limit) {
+		if (chunk.byteLength === 0) return;
+		this.totalRawBytes += chunk.byteLength;
+
+		if (this.headerBytes < BINARY_HEADER_BYTES) {
+			const take = Math.min(chunk.byteLength, BINARY_HEADER_BYTES - this.headerBytes);
+			this.headerChunks.push(Buffer.from(chunk.subarray(0, take)));
+			this.headerBytes += take;
+		}
+
+		if (this.binaryReason !== null) return;
+
+		// Fast native memchr scan for NUL bytes across the entire stream prevents late
+		// binary floods from expanding 6x into \u0000 over the JSON RPC socket.
+		if (chunk.includes(0x00)) {
+			this.enterBinaryMode("contains NUL bytes");
+			return;
+		}
+
+		if (!this.sniffDone) {
+			const remaining = BINARY_SNIFF_BYTES - this.sniffBytes;
+			if (remaining > 0) {
+				const take = Math.min(chunk.byteLength, remaining);
+				this.sniffChunks.push(Buffer.from(chunk.subarray(0, take)));
+				this.sniffBytes += take;
+				const sample = this.sniffChunks.length === 1 ? this.sniffChunks[0]! : Buffer.concat(this.sniffChunks, this.sniffBytes);
+				const header = this.headerBytes > 0 ? Buffer.concat(this.headerChunks, this.headerBytes) : sample;
+				const detected = inspectBinarySample(sample, header);
+				if (detected) {
+					this.enterBinaryMode(detected.reason);
+					return;
+				}
+			}
+			if (this.sniffBytes >= BINARY_SNIFF_BYTES) {
+				this.sniffChunks.length = 0;
+				this.sniffDone = true;
+			}
+		}
+
+		if (this.rolling) {
+			this.rolling.append(chunk);
+			return;
+		}
+
+		const chunkJsonBytes = estimateJsonEscapedBytes(chunk);
+		if (
+			this.prefixBytes + chunk.byteLength > this.limit ||
+			this.prefixJsonBytes + chunkJsonBytes > this.jsonLimit
+		) {
 			this.overflowed = true;
-			this.rolling = this.copyPrefix();
+			this.rolling = this.copyPrefix(this.overflowRollingBytes());
+			this.prefix.length = 0;
+			this.prefixBytes = 0;
+			this.prefixJsonBytes = 0;
+			this.rolling.append(chunk);
+			return;
 		}
-		this.rolling?.append(chunk);
-		if (!this.promoted) {
-			this.prefixBytes = appendBounded(this.prefix, this.prefixBytes, this.limit, chunk);
-		}
+
+		this.prefix.push(Buffer.from(chunk));
+		this.prefixBytes += chunk.byteLength;
+		this.prefixJsonBytes += chunkJsonBytes;
 	}
 
 	private copyPrefix(maxBytes?: number): BoundedOutputBuffer {
@@ -319,13 +361,17 @@ class ProcessOutput {
 	}
 
 	promote(maxBytes: number): void {
+		this.promoted = true;
+		if (this.binaryReason !== null) return;
 		this.rolling = this.rolling?.resize(maxBytes) ?? this.copyPrefix(maxBytes);
 		this.prefix.length = 0;
-		this.promoted = true;
+		this.prefixBytes = 0;
+		this.prefixJsonBytes = 0;
 	}
 
 	read(): string {
-		if (this.promoted) return this.rolling!.readSnapshot();
+		if (this.binaryReason !== null) return this.formatBinarySummary();
+		if (this.promoted || this.overflowed) return this.rolling!.readSnapshot();
 		if (!this.prefix.length) return "";
 		if (this.prefix.length > 1) {
 			const combined = Buffer.concat(this.prefix, this.prefixBytes);
@@ -337,17 +383,22 @@ class ProcessOutput {
 
 	tail(bytes: number): string {
 		if (bytes <= 0) return "";
+		if (this.binaryReason !== null) {
+			const summary = this.formatBinarySummary();
+			if (Buffer.byteLength(summary, "utf8") <= bytes) return summary;
+			return trimIncompleteUtf8Tail(Buffer.from(summary, "utf8").subarray(0, Math.floor(bytes))).toString("utf8");
+		}
 		if (this.rolling) return this.rolling.readTail(bytes);
 		const buf = suffixBytes(this.prefix, Math.min(this.prefixBytes, Math.floor(bytes)));
 		return trimIncompleteUtf8Tail(trimIncompleteUtf8Head(buf)).toString("utf8");
 	}
 
 	get totalBytes(): number {
-		return this.rolling?.totalBytes ?? this.prefixBytes;
+		return this.totalRawBytes;
 	}
 
 	get truncated(): boolean {
-		return this.overflowed || !!this.rolling?.truncated;
+		return this.binaryReason !== null || this.overflowed || !!this.rolling?.truncated;
 	}
 }
 
