@@ -800,7 +800,7 @@ describe("Antigravity IDE-only explicit main card, 0-model local runtime denoisi
 		expect(steps.map((s) => s.getAttribute("data-onboarding-step"))).toEqual(["1", "2", "4", "3"]);
 		expect(steps[0]?.textContent).toContain("选择连接方式");
 		expect(steps[1]?.textContent).toContain("确认默认工作目录");
-		expect(steps[2]?.textContent).toContain("远程消息接入（飞书 / 钉钉，可选）");
+		expect(steps[2]?.textContent).toContain("连接飞书或钉钉（可选，支持手机远程发任务）");
 		expect(steps[3]?.textContent).toContain("开始使用");
 	});
 

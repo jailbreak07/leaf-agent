@@ -1248,25 +1248,19 @@ export async function dispatchKernelRequest(
           throw Object.assign(new Error('Invalid immediate delegation'), { code: 'INVALID_ARGUMENT' });
         }
         if (msg && payload) {
-          const rawPreferredNode = payload.preferredNodeId ?? payload.preferred_node_id;
-          const hasPreferredNode = typeof rawPreferredNode === 'string' && rawPreferredNode.trim().length > 0;
-          const rawCaps = payload.requiredCapabilities ?? payload.required_capabilities;
-          const hasRequiredCaps = Array.isArray(rawCaps) && rawCaps.some((c) => typeof c === 'string' && c.trim().length > 0);
-          if (hasPreferredNode || hasRequiredCaps) {
-            const candidateWorkDir =
-              typeof req.actor.workDir === 'string' && req.actor.workDir.trim()
-                ? req.actor.workDir
-                : req.actor.workspace && req.actor.workspace.kind !== 'none' && typeof req.actor.workspace.root === 'string'
-                  ? req.actor.workspace.root
-                  : null;
-            if (candidateWorkDir) {
-              const unsafeRoot = matchUnsafeRemoteWorkspaceRoot(candidateWorkDir);
-              if (unsafeRoot) {
-                throw Object.assign(
-                  new Error(formatUnsafeRemoteWorkspaceRootMessage(candidateWorkDir, unsafeRoot)),
-                  { code: 'INVALID_ARGUMENT' },
-                );
-              }
+          const candidateWorkDir =
+            typeof req.actor.workDir === 'string' && req.actor.workDir.trim()
+              ? req.actor.workDir
+              : req.actor.workspace && req.actor.workspace.kind !== 'none' && typeof req.actor.workspace.root === 'string'
+                ? req.actor.workspace.root
+                : null;
+          if (candidateWorkDir) {
+            const unsafeRoot = matchUnsafeRemoteWorkspaceRoot(candidateWorkDir);
+            if (unsafeRoot) {
+              throw Object.assign(
+                new Error(formatUnsafeRemoteWorkspaceRootMessage(candidateWorkDir, unsafeRoot)),
+                { code: 'INVALID_ARGUMENT' },
+              );
             }
           }
         }

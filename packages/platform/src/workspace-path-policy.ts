@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { collectEnvDeliverableRoots } from './deliverables-paths.ts';
 import { validateExistingWritableMountDirSync } from './issue-deliverables-dir.ts';
-import { isPathWithinOrEqual } from './paths.ts';
+import { isPathWithinOrEqual, isWindowsPathLike } from './paths.ts';
 import { isForbiddenUploadRootPath, isSensitiveFilePath } from './security-policy.ts';
 
 const WORKSPACE_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
@@ -14,7 +14,18 @@ const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:[\\/]/;
 const WINDOWS_UNC_PATH_RE = /^\\\\[^\\/]+\\[^\\/]+/;
 const WINDOWS_DRIVE_ROOT_RE = /^[a-z]:$/i;
 const WINDOWS_EXTENDED_DRIVE_ROOT_RE = /^\/\/[?.]\/[a-z]:$/i;
+const WINDOWS_UNC_ROOT_RE = /^\/\/[^/]+\/[^/]+$/;
 const BARE_TMP_DIRS = new Set(['/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp']);
+const BARE_SHARED_SYSTEM_ROOT_DIRS = new Set(['/var', '/private/var']);
+const FORBIDDEN_SYSTEM_ROOT_PREFIXES = [
+  '/etc',
+  '/private/etc',
+  '/proc',
+  '/sys',
+  '/dev',
+  '/run',
+  '/var/run',
+] as const;
 
 export type WorkspacePathParseResult =
   | { ok: true; resolved: string }
@@ -58,9 +69,54 @@ export function isSameOrWithinDir(candidate: string, dir: string): boolean {
   return c.startsWith(prefix);
 }
 
+function readEnvCaseInsensitive(env: NodeJS.ProcessEnv, key: string): string | undefined {
+  if (Object.hasOwn(env, key) && typeof env[key] === 'string') return env[key];
+  const upper = key.toUpperCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toUpperCase() === upper && typeof v === 'string') return v;
+  }
+  return undefined;
+}
+
+function normalizePolicyComparePath(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const winLike = isWindowsPathLike(trimmed);
+  let clean = trimmed
+    .replace(/\\/g, '/')
+    .replace(/^\/\/[?.]\/UNC\//i, '//')
+    .replace(/^\/\/[?.]\//, '');
+  if (winLike) {
+    if (clean.startsWith('//')) {
+      const rest = clean.slice(2);
+      const parts = rest.split('/');
+      const sharePrefix = parts.length >= 2 ? `//${parts[0]}/${parts[1]}` : clean;
+      const tail = parts.slice(2).join('/');
+      const normTail = tail ? path.posix.normalize(`/${tail}`).replace(/^\/+/, '') : '';
+      clean = normTail && normTail !== '.' ? `${sharePrefix}/${normTail}` : sharePrefix;
+    } else if (/^[A-Za-z]:(?:\/|$)/.test(clean)) {
+      const drive = clean.slice(0, 2);
+      const tail = clean.slice(2);
+      const normTail = tail ? path.posix.normalize(tail.startsWith('/') ? tail : `/${tail}`) : '/';
+      clean = `${drive}${normTail}`;
+    }
+  } else if (clean.startsWith('/')) {
+    clean = path.posix.normalize(clean);
+  }
+  clean = clean.replace(/\/+$/, '') || '/';
+  return process.platform === 'win32' || process.platform === 'darwin' || winLike
+    ? clean.toLowerCase()
+    : clean;
+}
+
 export function isFilesystemRootPath(resolved: string): boolean {
-  const clean = resolved.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
-  if (clean === '/' || WINDOWS_DRIVE_ROOT_RE.test(clean) || WINDOWS_EXTENDED_DRIVE_ROOT_RE.test(clean)) {
+  const norm = normalizePolicyComparePath(resolved);
+  if (
+    norm === '/' ||
+    WINDOWS_DRIVE_ROOT_RE.test(norm) ||
+    WINDOWS_EXTENDED_DRIVE_ROOT_RE.test(norm) ||
+    WINDOWS_UNC_ROOT_RE.test(norm)
+  ) {
     return true;
   }
   try {
@@ -75,6 +131,7 @@ export function isFilesystemRootPath(resolved: string): boolean {
 }
 
 export function safeRealpath(p: string): string | null {
+  if (process.platform !== 'win32' && isWindowsPathLike(p)) return null;
   try {
     // Match fs.promises.realpath even when Windows supplies an 8.3 TEMP path.
     return fs.realpathSync.native(p);
@@ -83,17 +140,39 @@ export function safeRealpath(p: string): string | null {
   }
 }
 
-export function isBareTempRootPath(resolved: string): boolean {
-  const norm = normalizePathForCompare(resolved);
+export function isBareTempRootPath(resolved: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const norm = normalizePolicyComparePath(resolved);
+  if (!norm) return false;
   if (BARE_TMP_DIRS.has(norm)) return true;
-  const sysTmp = path.resolve(os.tmpdir());
-  if (norm === normalizePathForCompare(sysTmp)) return true;
-  const realSysTmp = safeRealpath(sysTmp);
-  if (realSysTmp && norm === normalizePathForCompare(realSysTmp)) return true;
+
+  const candidates: string[] = [os.tmpdir()];
+  for (const key of ['TMPDIR', 'TMP', 'TEMP'] as const) {
+    const raw = readEnvCaseInsensitive(env, key)?.trim();
+    if (raw) candidates.push(raw);
+  }
+  for (const candidate of candidates) {
+    const winLike = isWindowsPathLike(candidate);
+    if (!winLike && !path.isAbsolute(candidate)) continue;
+    const resolvedCandidate = winLike ? path.win32.normalize(candidate) : path.resolve(candidate);
+    if (norm === normalizePolicyComparePath(resolvedCandidate)) return true;
+    const realCandidate = safeRealpath(resolvedCandidate);
+    if (realCandidate && norm === normalizePolicyComparePath(realCandidate)) return true;
+  }
   return false;
 }
 
-export type UnsafeRemoteWorkspaceRootKind = 'filesystem_root' | 'shared_temp_root';
+function isSharedOrForbiddenSystemRoot(resolved: string): boolean {
+  const norm = normalizePolicyComparePath(resolved);
+  if (!norm) return false;
+  const lower = norm.toLowerCase();
+  if (BARE_SHARED_SYSTEM_ROOT_DIRS.has(lower)) return true;
+  if (FORBIDDEN_SYSTEM_ROOT_PREFIXES.some((prefix) => lower === prefix || lower.startsWith(`${prefix}/`))) {
+    return true;
+  }
+  return false;
+}
+
+export type UnsafeRemoteWorkspaceRootKind = 'filesystem_root' | 'shared_temp_root' | 'system_root';
 
 export interface UnsafeRemoteWorkspaceRootMatch {
   readonly kind: UnsafeRemoteWorkspaceRootKind;
@@ -102,35 +181,53 @@ export interface UnsafeRemoteWorkspaceRootMatch {
 
 /**
  * Detects overly-broad root directories that must never be bound or snapshotted
- * directly as a remote-node workspace:
- * - Filesystem roots (`/`, `C:\`, `\\?\C:\`, etc.)
+ * directly as a workspace root:
+ * - Filesystem roots (`/`, `C:\`, `\\?\C:\`, `\\server\share`, etc.)
  * - Shared system temp roots (`/tmp`, `/private/tmp`, `/var/tmp`, `/private/var/tmp`,
- *   `os.tmpdir()`, and `realpath(os.tmpdir())`)
+ *   `os.tmpdir()`, `TMPDIR`/`TMP`/`TEMP`, and their realpaths)
+ * - Shared/forbidden system roots (`/var`, `/private/var`, `/etc`, `/proc`, `/sys`, `/dev`, `/run`, `/var/run`)
  *
- * Dedicated subdirectories underneath them (e.g. `/tmp/my-task.XXXXXX`) return `null`.
+ * Dedicated subdirectories underneath temp or `/var` (e.g. `/tmp/my-task.XXXXXX`,
+ * `/var/www/my-app`, `%TEMP%\my-proj`) return `null`.
  */
 export function matchUnsafeRemoteWorkspaceRoot(
   rawPath: string,
-  opts?: { cwd?: string },
+  opts?: { cwd?: string; env?: NodeJS.ProcessEnv },
 ): UnsafeRemoteWorkspaceRootMatch | null {
   const trimmed = rawPath.trim();
   if (!trimmed) return null;
+  const env = opts?.env ?? process.env;
+  const winLike = isWindowsPathLike(trimmed);
 
-  // Check raw path first so Windows drive roots like `C:\` are detected even on POSIX hosts.
+  // Check raw path first so Windows drive/UNC/%TEMP% roots are detected even on POSIX hosts.
   if (isFilesystemRootPath(trimmed)) {
     return { kind: 'filesystem_root', canonicalPath: trimmed };
   }
-  if (isBareTempRootPath(trimmed)) {
+  if (isBareTempRootPath(trimmed, env)) {
+    if (winLike && process.platform !== 'win32') {
+      return { kind: 'shared_temp_root', canonicalPath: path.win32.normalize(trimmed) };
+    }
     const resolved = path.resolve(trimmed);
     return { kind: 'shared_temp_root', canonicalPath: safeRealpath(resolved) ?? resolved };
+  }
+  if (isSharedOrForbiddenSystemRoot(trimmed)) {
+    const resolved = path.resolve(trimmed);
+    return { kind: 'system_root', canonicalPath: safeRealpath(resolved) ?? resolved };
+  }
+
+  if (winLike && process.platform !== 'win32') {
+    return null;
   }
 
   const resolved = opts?.cwd ? path.resolve(opts.cwd, trimmed) : path.resolve(trimmed);
   if (isFilesystemRootPath(resolved)) {
     return { kind: 'filesystem_root', canonicalPath: resolved };
   }
-  if (isBareTempRootPath(resolved)) {
+  if (isBareTempRootPath(resolved, env)) {
     return { kind: 'shared_temp_root', canonicalPath: safeRealpath(resolved) ?? resolved };
+  }
+  if (isSharedOrForbiddenSystemRoot(resolved)) {
+    return { kind: 'system_root', canonicalPath: safeRealpath(resolved) ?? resolved };
   }
 
   const real = safeRealpath(resolved);
@@ -138,8 +235,11 @@ export function matchUnsafeRemoteWorkspaceRoot(
     if (isFilesystemRootPath(real)) {
       return { kind: 'filesystem_root', canonicalPath: real };
     }
-    if (isBareTempRootPath(real)) {
+    if (isBareTempRootPath(real, env)) {
       return { kind: 'shared_temp_root', canonicalPath: real };
+    }
+    if (isSharedOrForbiddenSystemRoot(real)) {
+      return { kind: 'system_root', canonicalPath: real };
     }
   }
 
@@ -159,12 +259,18 @@ export function formatUnsafeRemoteWorkspaceRootMessage(
     match.canonicalPath !== trimmed ? ` (resolved: ${match.canonicalPath})` : '';
   if (match.kind === 'filesystem_root') {
     return (
-      `Refusing to use filesystem root ${JSON.stringify(rawPath)}${resolvedSuffix} as a remote node workspace. ` +
+      `Refusing to use filesystem root ${JSON.stringify(rawPath)}${resolvedSuffix} as a workspace root. ` +
       `Create and pass a dedicated subdirectory (e.g. ${exampleSubdir} via \`mktemp -d\`) instead of syncing the entire filesystem root.`
     );
   }
+  if (match.kind === 'system_root') {
+    return (
+      `Refusing to use shared system directory ${JSON.stringify(rawPath)}${resolvedSuffix} as a workspace root. ` +
+      `Create and pass a dedicated subdirectory (e.g. ${exampleSubdir} via \`mktemp -d\`) instead of binding a shared system root.`
+    );
+  }
   return (
-    `Refusing to use shared system temp root ${JSON.stringify(rawPath)}${resolvedSuffix} as a remote node workspace. ` +
+    `Refusing to use shared system temp root ${JSON.stringify(rawPath)}${resolvedSuffix} as a workspace root. ` +
     `Syncing an entire shared temp root risks permission errors on other users' private subdirectories and leaks unrelated temp files. ` +
     `Create and pass a dedicated subdirectory (e.g. ${exampleSubdir} via \`mktemp -d\`) instead.`
   );

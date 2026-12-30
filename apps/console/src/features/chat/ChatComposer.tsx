@@ -579,8 +579,8 @@ export function ChatComposer({
 								? "border-accent ring-2 ring-accent/20 bg-input-surface"
 								: "border-input-edge bg-input-surface",
 					].join(" ")}>
-					{(ferryFrom || showMainChatDockHint) && <div data-chat-context="" className="flex h-7 shrink-0 items-center gap-2 px-3 text-caption text-muted">
-						{showMainChatDockHint && <span className="truncate">发往主对话 · 不写入当前工单</span>}
+					{(ferryFrom || showMainChatDockHint) && <div data-chat-context="" className="flex h-7 min-w-0 shrink-0 items-center gap-2 px-3 text-caption text-muted">
+						{showMainChatDockHint && <span className="min-w-0 flex-1 truncate" title="发往主对话 · 不写入当前工单">发往主对话 · 不写入当前工单</span>}
 						{ferryFrom && <button type="button" data-draft-ferry="" onClick={moveDraft} className="ml-auto shrink-0 rounded-md px-1 font-medium text-accent hover:bg-hover">{issueTag ? "带回本单" : "带去主对话"}</button>}
 					</div>}
 					{draftKey && choices.length > 0 && <div className="flex shrink-0 gap-1.5 overflow-x-auto px-2.5 pt-2">
@@ -724,15 +724,15 @@ export function ChatComposer({
 						{hasFailedUpload && <div role="status" data-upload-send-blocked="" className="px-3.5 pb-1.5 text-[11.5px] text-warn-ink">存在上传失败的附件，请先重试或移除后再发送</div>}
 						{queuedSend && uploadInProgress && <div role="status" data-upload-queued-send="" className="px-3.5 pb-1.5 text-[11.5px] text-muted">{queuedUploadHint}</div>}
 					</div>
-					<div data-touch-compact="" className="flex shrink-0 items-center justify-between gap-2 px-2 pb-2">
-						{onUploadFiles && <div className="flex items-center gap-0.5">
+					<div data-touch-compact="" className="flex min-w-0 shrink-0 items-center justify-between gap-2 px-2 pb-2 @max-[380px]:gap-1.5">
+						{onUploadFiles && <div className="flex shrink-0 items-center gap-0.5">
 							<input ref={fileInputRef} type="file" multiple data-chat-file-input="" onChange={handleFileChange} className="hidden" />
 							<Button size="icon" variant="ghost" onClick={() => { replaceFailedIdRef.current = null; fileInputRef.current?.click(); }} data-chat-attach="" aria-label="上传图片或文件" title={`上传图片或文件（支持粘贴或拖拽，单个最大 ${COMPOSER_UPLOAD_LIMIT_LABEL}）`} className="size-8 text-muted max-md:size-11"><Paperclip className="size-4" /></Button>
 						</div>}
-						<div className="ml-auto flex min-w-0 items-center gap-2">
-							<button type="button" data-send-shortcut-hint={sendShortcut} className="h-7 truncate rounded-sm px-1 text-[11.5px] text-muted hover:bg-hover hover:text-ink max-md:hidden"
+						<div className="ml-auto flex min-w-0 items-center gap-2 @max-[380px]:gap-1.5">
+							<button type="button" data-send-shortcut-hint={sendShortcut} className="h-7 min-w-0 truncate rounded-sm px-1 text-[11.5px] text-muted hover:bg-hover hover:text-ink max-md:hidden"
 								title={`切换为 ${sendShortcut === "enter" ? mod : ""}Enter ${sendLabel}`} onMouseDown={e => e.preventDefault()} onClick={() => writeSendShortcut(sendShortcut === "enter" ? "mod-enter" : "enter")}>
-								<ArrowLeftRight className="mr-1 inline size-3" aria-hidden="true" /><kbd className="font-sans">{sendShortcut === "enter" ? "" : mod}Enter</kbd> {sendLabel}{sendShortcut === "enter" && " · Shift+Enter 换行"}
+								<ArrowLeftRight className="mr-1 inline size-3" aria-hidden="true" /><kbd className="font-sans">{sendShortcut === "enter" ? "" : mod}Enter</kbd> {sendLabel}{sendShortcut === "enter" && <span className="@max-[420px]:hidden"> · Shift+Enter 换行</span>}
 							</button>
 							{canStop && onStop &&
 								<button
@@ -742,12 +742,12 @@ export function ChatComposer({
 									data-chat-stop=""
 									aria-label="停止当前回复"
 									title="停止当前回复"
-									className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md border border-danger-edge bg-danger-surface px-3 text-[13px] font-medium text-danger-ink transition-colors hover:opacity-90 disabled:opacity-60 max-md:h-11 max-md:px-4"
+									className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md border border-danger-edge bg-danger-surface px-3 text-[13px] font-medium text-danger-ink transition-colors hover:opacity-90 disabled:opacity-60 @max-[380px]:px-2.5 max-md:h-11 max-md:px-4"
 								>
 									<Square className="size-3 fill-current" aria-hidden="true" /><span>{stopping ? "停止中…" : "停止回复"}</span>
 								</button>}
 								<button type="button" disabled={!canSend} onClick={() => sendMessage()} data-chat-send="" aria-label={sendLabel} title={hasFailedUpload ? "存在上传失败的附件，请先重试或移除后再发送" : `${sendLabel}（${sendShortcut === "enter" ? "" : mod}Enter）`}
-								className="inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-md bg-sig px-3 text-[13px] font-medium text-sig-ink transition-colors hover:bg-sig-hover disabled:cursor-not-allowed disabled:bg-active disabled:text-faint max-md:h-11 max-md:px-4">
+								className="inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-md bg-sig px-3 text-[13px] font-medium text-sig-ink transition-colors hover:bg-sig-hover disabled:cursor-not-allowed disabled:bg-active disabled:text-faint @max-[380px]:px-2.5 max-md:h-11 max-md:px-4">
 								<span>{sendLabel}</span>{sending ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <ArrowUp className="size-3.5" strokeWidth={2.25} aria-hidden="true" />}
 							</button>
 						</div>

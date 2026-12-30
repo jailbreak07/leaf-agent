@@ -100,6 +100,8 @@ export {
   type HostUndo,
   type PackageGitWorkspaceOptions,
   type PackageGitWorkspaceResult,
+  type PackageWorkspaceOptions,
+  type PackageWorkspaceUnreadableEntry,
   type RemoteCasTurnReceipt,
   type RestoreLink,
   type SkippedDeliverableReason,

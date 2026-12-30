@@ -43,7 +43,9 @@ function ActiveRuntimeBadge({ runtime, fetchImpl, onOpenSettings, main, compact 
 	const label = compact ? compactRuntimeModel(runtime.modelLabel !== "默认模型" ? runtime.modelLabel : runtime.displayLabel) : runtime.displayLabel;
 	const interactive = Boolean(onOpenSettings && !runtime.managedRuntime);
 	const cls = `inline-flex h-7 min-w-0 shrink items-center overflow-hidden rounded-md font-medium text-ink-2 transition-colors ${
-		compact ? "max-w-[min(168px,100%)] gap-0.5 px-1.5 text-[11.5px]" : "max-w-[min(380px,100%)] gap-1 px-2.5 text-[12px]"
+		compact
+			? "max-w-[min(168px,100%)] gap-0.5 px-1.5 text-[11.5px]"
+			: "max-w-[min(380px,100%)] gap-1 px-2.5 text-[12px] @max-[420px]:max-w-[min(168px,100%)] @max-[420px]:gap-0.5 @max-[420px]:px-1.5 @max-[420px]:text-[11.5px]"
 	} ${
 		interactive ? "cursor-pointer hover:bg-hover hover:text-ink" : "cursor-default"
 	}`;
@@ -80,10 +82,10 @@ export function ChatHeaderBar({
 	const macOverlay = isMacOsTauriDesktop(), drag = macOverlay ? "" : undefined;
 	const badge = onOpenSetup ? (
 		<button type="button" data-active-runtime-badge="" onClick={onOpenSetup} aria-haspopup="dialog" title="立即配置模型或本地工具" aria-label="未配置，立即配置模型或本地工具"
-			className="inline-flex h-7 min-w-0 items-center gap-1 rounded-md px-2 text-caption text-warn-ink hover:bg-hover">
-			<Wrench className="size-3.5 shrink-0" aria-hidden="true" /><span className="truncate">未配置</span>
+			className="inline-flex h-7 min-w-0 shrink items-center gap-1 overflow-hidden rounded-md px-2 text-caption text-warn-ink hover:bg-hover @max-[420px]:px-1.5">
+			<Wrench className="size-3.5 shrink-0" aria-hidden="true" /><span className="min-w-0 truncate">未配置</span>
 		</button>
-	) : activeRuntime && <ActiveRuntimeBadge key={activeRuntime.runtimeMode} fetchImpl={fetchImpl} runtime={activeRuntime} main={activeDockTab === "main" || (!hasContextIssue && !issueTag)} onOpenSettings={onOpenSettings} compact={mobileMode || !!(hasContextIssue && onDockTabChange)} />;
+	) : activeRuntime && <ActiveRuntimeBadge key={activeRuntime.runtimeMode} fetchImpl={fetchImpl} runtime={activeRuntime} main={activeDockTab === "main" || (!hasContextIssue && !issueTag)} onOpenSettings={onOpenSettings} compact={mobileMode || minimalHeader || !!(hasContextIssue && onDockTabChange)} />;
 	const mobileBackBtn = <button type="button" data-mobile-back="" aria-label="返回待处理" onClick={onMobileBack ?? onBack} className="inline-flex size-11 shrink-0 items-center justify-center rounded-[9px] text-ink-2 hover:bg-hover hover:text-ink"><ChevronLeft className="size-5" aria-hidden="true" /></button>;
 	const collapseBtn = onCollapseDock && <Button size="icon" variant="ghost" data-chat-collapse="" onClick={onCollapseDock} title="收起对话栏" aria-label="收起对话栏" className="size-8 shrink-0 text-muted"><PanelRightClose className="size-4" aria-hidden="true" /></Button>;
 	if (mobileMode && hasContextIssue && onMobileSegmentChange) {
@@ -112,7 +114,7 @@ export function ChatHeaderBar({
 		const issueId = issueTag?.replace(/^#/, "");
 		const issueTooltip = [issueId, issueTitle].filter(Boolean).join(" · ") || "当前工单";
 		return (
-			<header data-chat-context-bar="" data-chat-dock-tabs="" data-touch-compact="" data-tauri-drag-region={drag} className="flex h-14 w-full min-w-0 shrink-0 items-center justify-between gap-1 overflow-hidden border-b border-rule bg-sheet px-2.5 py-1.5">
+			<header data-chat-context-bar="" data-chat-dock-tabs="" data-touch-compact="" data-tauri-drag-region={drag} className="flex h-14 w-full min-w-0 shrink-0 flex-nowrap items-center justify-between gap-1 overflow-hidden border-b border-rule bg-sheet px-2.5 py-1.5">
 				<div data-tauri-drag-region={drag} className="flex min-w-0 flex-1 items-center gap-2">
 					<div role="tablist" aria-label="对话范围"
 						onKeyDown={(e) => rovingTabKey(e, activeDockTab === "main" ? 0 : 1, 2, (i) => onDockTabChange(i === 0 ? "main" : "issue"))}
@@ -140,14 +142,14 @@ export function ChatHeaderBar({
 	}
 	return (
 		<header data-chat-context-bar="" data-chat-minimal-header={minimalHeader ? "" : undefined} data-tauri-drag-region={drag}
-			className="flex min-h-14 w-full min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-rule bg-sheet px-4 py-2">
-			<div data-tauri-drag-region={drag} className="flex min-w-0 flex-[1_1_140px] items-center gap-2">
+			className="flex h-14 w-full min-w-0 shrink-0 flex-nowrap items-center justify-between gap-2 overflow-hidden border-b border-rule bg-sheet px-4 py-1.5 @max-[420px]:gap-1 @max-[420px]:px-2.5">
+			<div data-tauri-drag-region={drag} className="flex min-w-0 flex-1 items-center gap-2 @max-[420px]:gap-1">
 				{headerLeading}
 				{onBack && !headerLeading && <Button size="icon" variant="ghost" onClick={onBack} aria-label="返回" data-chat-back="" className="-ml-1 shrink-0 text-muted md:hidden"><ArrowLeft className="size-4" aria-hidden="true" /></Button>}
 				<span data-chat-binding-label="" className="shrink-0 truncate text-[14px] font-semibold text-ink">{issueTag ? "当前工单" : title}</span>
 				{badge}
 			</div>
-			{(headerTrailing || collapseBtn) && <div data-tauri-drag-region={drag} className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">{headerTrailing}{collapseBtn}</div>}
+			{(headerTrailing || collapseBtn) && <div data-tauri-drag-region={drag} className="ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-1">{headerTrailing}{collapseBtn}</div>}
 		</header>
 	);
 }

@@ -526,15 +526,12 @@ export async function cmdDelegate(argv: string[], ctxEnv: CtxEnv): Promise<numbe
   for (const boundIssueId of issueIds) {
     assertDelegateIssueOpenLocally(boundIssueId, ctxEnv);
   }
-  const isRemoteNodeDelegation = Boolean(
-    nodeRoutingFlags.preferredNodeId || nodeRoutingFlags.requiredCapabilities?.length,
-  );
-  if (isRemoteNodeDelegation && explicitWorkDir !== undefined) {
+  if (explicitWorkDir !== undefined) {
     const trimmed = explicitWorkDir.trim();
     if (!trimmed) {
       throw new Error('Invalid --work-dir: value must be a non-empty directory path.');
     }
-    const unsafeExplicit = matchUnsafeRemoteWorkspaceRoot(trimmed, { cwd: ctxEnv.cwd });
+    const unsafeExplicit = matchUnsafeRemoteWorkspaceRoot(trimmed, { cwd: ctxEnv.cwd, env: ctxEnv.rawEnv });
     if (unsafeExplicit) {
       throw new Error(formatUnsafeRemoteWorkspaceRootMessage(trimmed, unsafeExplicit));
     }
@@ -557,11 +554,9 @@ export async function cmdDelegate(argv: string[], ctxEnv: CtxEnv): Promise<numbe
     explicitWorkDir !== undefined && !hasWorktreeProvisionMode(parsed)
       ? assertValidExplicitNonWorktreeWorkDir({ actorId: id, explicitWorkDir, ctxEnv })
       : (resolvedExplicitWorkDir ?? issueBoundWorkDir ?? ctxEnv.cwd);
-  if (isRemoteNodeDelegation) {
-    const unsafeBase = matchUnsafeRemoteWorkspaceRoot(baseWorkDir, { cwd: ctxEnv.cwd });
-    if (unsafeBase) {
-      throw new Error(formatUnsafeRemoteWorkspaceRootMessage(explicitWorkDir ?? baseWorkDir, unsafeBase));
-    }
+  const unsafeBase = matchUnsafeRemoteWorkspaceRoot(baseWorkDir, { cwd: ctxEnv.cwd, env: ctxEnv.rawEnv });
+  if (unsafeBase) {
+    throw new Error(formatUnsafeRemoteWorkspaceRootMessage(explicitWorkDir ?? baseWorkDir, unsafeBase));
   }
 
   const result = await withProvisionedWorktree(id, baseWorkDir, parsed, ctxEnv, (workDir, worktree, trackUpsert) =>

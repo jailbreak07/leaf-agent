@@ -28,13 +28,13 @@ describe("CLI history import card", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("offers one click import only for the first visible nonempty project", async () => {
+	it("preselects only the visible project that matches the selected workspace", async () => {
 		const demo = preview.projects[0]!;
 		mockedApiFetch.mockResolvedValueOnce({ projects: [
 			{ ...demo, projectPath: "/work/empty", segmentCount: 0 }, demo,
 			{ ...demo, projectPath: "/work/other", projectName: "other" },
 		] });
-		await act(async () => { root.render(<CliHistoryImportCard onboarding />); });
+		await act(async () => { root.render(<CliHistoryImportCard onboarding workspaceDir="/work/demo" />); });
 		expect(container.textContent).toContain("顺手导入本机 Claude / Codex 历史会话");
 		expect(container.textContent).not.toContain("/work");
 		expect([...container.querySelectorAll("input")].map(i => i.checked)).toEqual([true, false]);
@@ -49,8 +49,25 @@ describe("CLI history import card", () => {
 		expect(container.querySelector('[role="status"]')?.textContent).toContain("已导入");
 	});
 
+	it("leaves unrelated discovered projects unchecked by default", async () => {
+		mockedApiFetch.mockResolvedValueOnce({ projects: [
+			{ ...preview.projects[0]!, projectPath: "/work/unrelated" },
+		] });
+		await act(async () => { root.render(<CliHistoryImportCard onboarding workspaceDir="/work/selected" />); });
+		expect(container.querySelector<HTMLInputElement>("input[type=checkbox]")?.checked).toBe(false);
+		expect(container.querySelector<HTMLButtonElement>("button")?.disabled).toBe(true);
+	});
+
+	it("matches normalized Windows paths and an enclosing discovered project", async () => {
+		mockedApiFetch.mockResolvedValueOnce({ projects: [
+			{ ...preview.projects[0]!, projectPath: "C:\\Users\\Ada\\LeafAgent" },
+		] });
+		await act(async () => { root.render(<CliHistoryImportCard onboarding workspaceDir="c:/users/ada/leafagent/app" />); });
+		expect(container.querySelector<HTMLInputElement>("input[type=checkbox]")?.checked).toBe(true);
+	});
+
 	it("honors deselection and skips without writes", async () => {
-		await act(async () => { root.render(<CliHistoryImportCard onboarding />); });
+		await act(async () => { root.render(<CliHistoryImportCard onboarding workspaceDir="/work/demo" />); });
 		act(() => container.querySelector("input")!.click());
 		expect(container.querySelector("button")!.disabled).toBe(true);
 		const skip = container.querySelectorAll("button")[1]!;
@@ -62,7 +79,7 @@ describe("CLI history import card", () => {
 
 	it("keeps onboarding clear when no history exists", async () => {
 		mockedApiFetch.mockResolvedValueOnce({ projects: [] });
-		await act(async () => { root.render(<CliHistoryImportCard onboarding />); });
+		await act(async () => { root.render(<CliHistoryImportCard onboarding workspaceDir="/work/demo" />); });
 		expect(container.textContent).toBe("");
 	});
 
@@ -92,7 +109,7 @@ describe("CLI history import card", () => {
 			if (path === "/api/onboarding/cli-history") return preview;
 			return { ok: true, imported: 0, skipped: 0 };
 		});
-		await act(async () => { root.render(<CliHistoryImportCard onboarding />); });
+		await act(async () => { root.render(<CliHistoryImportCard onboarding workspaceDir="/work/demo" />); });
 		const checkbox = () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
 		const importBtn = () => container.querySelectorAll<HTMLButtonElement>("button")[0]!;
 		expect(checkbox().checked).toBe(true);

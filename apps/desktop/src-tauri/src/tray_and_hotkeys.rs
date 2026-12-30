@@ -38,6 +38,7 @@ pub const QUICK_DISPATCH_SHORTCUT_LABEL: &str = "Ctrl+Alt+Space";
 
 const MENU_ID_STATUS: &str = "tray_status";
 const MENU_ID_SHOW_WINDOW: &str = "tray_show_window";
+const SHOW_WINDOW_LABEL: &str = "显示 Leaf Agent 主窗口";
 const MENU_ID_QUICK_DISPATCH: &str = "tray_quick_dispatch";
 const MENU_ID_TOGGLE_PAUSE: &str = "tray_toggle_pause";
 const MENU_ID_PANIC_STOP: &str = "tray_panic_stop";
@@ -245,6 +246,8 @@ pub(crate) fn refresh_quit_menu(app: &AppHandle) {
 /// Stores live tray menu item handles so status, quick-dispatch, pause & quit confirmation text reflect real runtime state.
 pub struct TrayMenuState {
     status_item: MenuItem<tauri::Wry>,
+    show_item: MenuItem<tauri::Wry>,
+    badge: Mutex<TrayBadge>,
     dispatch_item: MenuItem<tauri::Wry>,
     pause_item: MenuItem<tauri::Wry>,
     quit_item: MenuItem<tauri::Wry>,
@@ -253,6 +256,8 @@ pub struct TrayMenuState {
 
 impl TrayMenuState {
     pub fn set_status_text(&self, text: &str) {
+        // The runtime supplies its own crash/recovery tooltip until the next config refresh.
+        self.badge.lock().unwrap_or_else(|e| e.into_inner()).tooltip = None;
         let _ = self.status_item.set_text(text);
     }
 
@@ -270,6 +275,43 @@ impl TrayMenuState {
 
     pub fn is_panic_engaged(&self) -> bool {
         self.panic_engaged.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TrayBadge {
+    count: u32,
+    tooltip: Option<&'static str>,
+}
+
+impl TrayBadge {
+    fn label(self, base: &str) -> String {
+        match self.count {
+            0 => base.to_owned(),
+            n => format!("({n}) {base}"),
+        }
+    }
+}
+
+fn refresh_tray_badge(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(menu) = handle.try_state::<TrayMenuState>() else {
+            return;
+        };
+        let badge = *menu.badge.lock().unwrap_or_else(|e| e.into_inner());
+        // Linux tray implementations may ignore tooltips. Keep the count in the menu too.
+        let _ = menu.show_item.set_text(badge.label(SHOW_WINDOW_LABEL));
+        if let (Some(base), Some(tray)) = (badge.tooltip, handle.tray_by_id(TRAY_ID)) {
+            let _ = tray.set_tooltip(Some(badge.label(base)));
+        }
+    });
+}
+
+pub(crate) fn set_tray_unread_count(app: &AppHandle, count: u32) {
+    if let Some(menu) = app.try_state::<TrayMenuState>() {
+        menu.badge.lock().unwrap_or_else(|e| e.into_inner()).count = count;
+        refresh_tray_badge(app);
     }
 }
 
@@ -675,7 +717,7 @@ pub fn setup_tray_with_panic_label(
     let show_item = MenuItem::with_id(
         app,
         MENU_ID_SHOW_WINDOW,
-        "显示 Leaf Agent 主窗口",
+        SHOW_WINDOW_LABEL,
         true,
         None::<&str>,
     )?;
@@ -717,6 +759,11 @@ pub fn setup_tray_with_panic_label(
 
     app.manage(TrayMenuState {
         status_item: status_item.clone(),
+        show_item,
+        badge: Mutex::new(TrayBadge {
+            count: 0,
+            tooltip: Some(tooltip),
+        }),
         dispatch_item: dispatch_item.clone(),
         pause_item: pause_item.clone(),
         quit_item: quit_item.clone(),
@@ -888,11 +935,14 @@ pub fn refresh_tray_tooltip(app: &AppHandle, config: &Value) {
         .unwrap_or(false);
     if let Some(tray_menu) = app.try_state::<TrayMenuState>() {
         tray_menu.set_panic_engaged(panic_engaged);
-        tray_menu.set_status_text(status_text);
+        let _ = tray_menu.status_item.set_text(status_text);
         tray_menu.set_pause_text(format_pause_or_panic_tray_label(paused, panic_engaged));
-    }
-    if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let _ = tray.set_tooltip(Some(tooltip));
+        tray_menu
+            .badge
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tooltip = Some(tooltip);
+        refresh_tray_badge(app);
     }
     sync_quick_dispatch_hotkey(app, config);
 }
@@ -972,6 +1022,23 @@ pub fn sync_quick_dispatch_hotkey(app: &AppHandle, config: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unread_count_preserves_tray_status_and_clears_without_a_prefix() {
+        let (_, tooltip) = format_tray_status_and_tooltip(&json!({"panic": {"engaged": true}}));
+        let mut badge = TrayBadge {
+            count: 7,
+            tooltip: Some(tooltip),
+        };
+        assert_eq!(badge.label(tooltip), format!("(7) {tooltip}"));
+        assert_eq!(
+            badge.label(SHOW_WINDOW_LABEL),
+            format!("(7) {SHOW_WINDOW_LABEL}")
+        );
+        badge.count = 0;
+        assert_eq!(badge.label(tooltip), tooltip);
+        assert_eq!(badge.label(SHOW_WINDOW_LABEL), SHOW_WINDOW_LABEL);
+    }
 
     #[test]
     fn live_config_updates_tray_status_independently_of_hotkey_registration() {

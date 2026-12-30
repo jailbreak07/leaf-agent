@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -504,8 +505,8 @@ describe('remote-cas workspace build-output exclusion and error detail preservat
       fs.rmSync(outerTmp, { recursive: true, force: true });
     });
 
-    // Reject well-known bare temp roots and filesystem roots without scanning.
-    for (const unsafe of ['/tmp', '/private/tmp', '/var/tmp', '/', 'C:\\']) {
+    // Reject well-known bare temp roots, shared system roots, and filesystem roots without scanning.
+    for (const unsafe of ['/tmp', '/private/tmp', '/var/tmp', '/var', '/private/var', '/etc', '/var/lib/leaf', '/', 'C:\\']) {
       await assert.rejects(
         () => packageWorkspaceAsync(store, unsafe),
         /remote_cas_unsafe_root:.*dedicated subdirectory/i,
@@ -545,5 +546,135 @@ describe('remote-cas workspace build-output exclusion and error detail preservat
     const packaged = await packageWorkspaceAsync(store, dedicatedSubdir);
     assert.ok(packaged);
     assert.deepEqual(packaged.files.map((f) => f.path), ['hello.txt']);
+    assert.equal(packaged.skippedUnreadable.count, 0);
+  });
+
+  it('packageWorkspaceAsync gracefully skips unreadable nested subdirs/files on EACCES/EPERM with structured counts while failing closed on unreadable root', async (t) => {
+    const outerTmp = makeTempDir('leaf-cas-eacces-walk-');
+    const cas = new LocalCasBlobStore({ rootDir: path.join(outerTmp, 'cas') });
+    const store: WorkspaceStore = { cas, excluded: [] };
+    const workDir = path.join(outerTmp, 'project');
+    const readableSub = path.join(workDir, 'src');
+    const foreignDir = path.join(workDir, 'foreign-0700');
+    const nestedLockedDir = path.join(workDir, 'nested', 'locked-dir');
+    const lockedFile = path.join(workDir, 'locked-file.txt');
+    const unreadableRoot = path.join(outerTmp, 'unreadable-root');
+
+    fs.mkdirSync(readableSub, { recursive: true });
+    fs.mkdirSync(foreignDir, { recursive: true });
+    fs.mkdirSync(nestedLockedDir, { recursive: true });
+    fs.mkdirSync(unreadableRoot, { recursive: true });
+    fs.writeFileSync(path.join(workDir, 'readme.md'), '# ok\n');
+    fs.writeFileSync(path.join(readableSub, 'app.ts'), 'export const ok = true;\n');
+    fs.writeFileSync(path.join(foreignDir, 'private.txt'), 'hidden\n');
+    fs.writeFileSync(path.join(nestedLockedDir, 'secret.txt'), 'hidden\n');
+    fs.writeFileSync(lockedFile, 'cannot-read\n');
+
+    t.after(() => {
+      if (process.platform !== 'win32') {
+        for (const p of [foreignDir, nestedLockedDir, lockedFile, unreadableRoot]) {
+          try { fs.chmodSync(p, p === lockedFile ? 0o600 : 0o700); } catch { /* ignore */ }
+        }
+      }
+      fs.rmSync(outerTmp, { recursive: true, force: true });
+    });
+
+    // 1. Real OS chmod 000 fixture (non-root POSIX).
+    if (process.platform !== 'win32' && (typeof process.getuid !== 'function' || process.getuid() !== 0)) {
+      fs.chmodSync(foreignDir, 0o000);
+      fs.chmodSync(nestedLockedDir, 0o000);
+      fs.chmodSync(lockedFile, 0o000);
+      fs.chmodSync(unreadableRoot, 0o000);
+
+      const warnings: Array<[number, number]> = [];
+      const observedUnreadable: Array<{ path: string; code: string }> = [];
+      const packaged = await packageWorkspaceAsync(
+        store,
+        workDir,
+        (files, bytes) => warnings.push([files, bytes]),
+        'workspace',
+        { onUnreadableEntry: (entry) => observedUnreadable.push(entry) },
+      );
+      assert.ok(packaged);
+      assert.deepEqual(packaged.files.map((f) => f.path), ['readme.md', 'src/app.ts']);
+      assert.equal(packaged.skippedUnreadable.count, 3);
+      assert.deepEqual(
+        packaged.skippedUnreadable.entries.map((e) => e.path).sort(),
+        ['foreign-0700', 'locked-file.txt', 'nested/locked-dir'],
+      );
+      assert.ok(packaged.skippedUnreadable.entries.every((e) => e.code === 'EACCES'));
+      assert.equal(observedUnreadable.length, 3);
+      assert.equal(warnings.length, 1);
+      assert.equal(packaged.workspaceTruncation.truncated, true);
+      assert.equal(packaged.workspaceTruncation.reason, 'permission_denied');
+      assert.equal(packaged.workspaceTruncation.omittedFiles, 3);
+
+      // Sync snapshotWorkspace must also skip unreadable nested subdirectories gracefully.
+      const snap = snapshotWorkspace(workDir);
+      assert.ok(snap.files.has('readme.md'));
+      assert.ok(snap.files.has('src/app.ts'));
+      assert.ok(snap.skipped.has('foreign-0700'));
+      assert.ok(snap.skipped.has('nested/locked-dir'));
+
+      // Top-level workDir itself unreadable must fail closed with EACCES.
+      await assert.rejects(
+        () => packageWorkspaceAsync(store, unreadableRoot),
+        (err: unknown) => (err as NodeJS.ErrnoException)?.code === 'EACCES',
+      );
+
+      // Restore modes before simulated test below.
+      fs.chmodSync(foreignDir, 0o700);
+      fs.chmodSync(nestedLockedDir, 0o700);
+      fs.chmodSync(lockedFile, 0o600);
+      fs.chmodSync(unreadableRoot, 0o700);
+    }
+
+    // 2. Simulated EACCES / EPERM fixture (exercises cross-platform / root-container paths deterministically).
+    const origOpendir = fsp.opendir;
+    const origLstat = fsp.lstat;
+    const realForeignDir = fs.realpathSync(foreignDir);
+    const realLockedFile = fs.realpathSync(lockedFile);
+    const realUnreadableRoot = fs.realpathSync(unreadableRoot);
+    try {
+      fsp.opendir = (async (target: fs.PathLike, options?: fs.OpenDirOptions) => {
+        const targetStr = String(target);
+        if (targetStr === realForeignDir) {
+          throw Object.assign(new Error(`EPERM: operation not permitted, scandir '${targetStr}'`), { code: 'EPERM' });
+        }
+        if (targetStr === realUnreadableRoot) {
+          throw Object.assign(new Error(`EACCES: permission denied, scandir '${targetStr}'`), { code: 'EACCES' });
+        }
+        return origOpendir.call(fsp, target, options);
+      }) as typeof fsp.opendir;
+
+      fsp.lstat = (async (target: fs.PathLike, options?: fs.StatOptions) => {
+        const targetStr = String(target);
+        if (targetStr === realLockedFile) {
+          throw Object.assign(new Error(`EACCES: permission denied, lstat '${targetStr}'`), { code: 'EACCES' });
+        }
+        return origLstat.call(fsp, target, options);
+      }) as typeof fsp.lstat;
+
+      const simPkg = await packageWorkspaceAsync(store, workDir);
+      assert.ok(simPkg);
+      assert.ok(simPkg.files.some((f) => f.path === 'readme.md'));
+      assert.ok(simPkg.files.some((f) => f.path === 'src/app.ts'));
+      assert.equal(simPkg.skippedUnreadable.count, 2);
+      assert.deepEqual(
+        simPkg.skippedUnreadable.entries.map((e) => `${e.path}:${e.code}`).sort(),
+        ['foreign-0700:EPERM', 'locked-file.txt:EACCES'],
+      );
+      assert.equal(simPkg.workspaceTruncation.truncated, true);
+      assert.equal(simPkg.workspaceTruncation.reason, 'permission_denied');
+
+      // Simulated EACCES on top-level workDir itself must fail closed.
+      await assert.rejects(
+        () => packageWorkspaceAsync(store, unreadableRoot),
+        (err: unknown) => (err as NodeJS.ErrnoException)?.code === 'EACCES',
+      );
+    } finally {
+      fsp.opendir = origOpendir;
+      fsp.lstat = origLstat;
+    }
   });
 });

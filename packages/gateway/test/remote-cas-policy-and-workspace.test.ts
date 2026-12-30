@@ -1893,4 +1893,85 @@ describe('Node CAS access scope, rate limits, quotas & journal recovery', () => 
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('dispatches a dedicated workspace containing an unreadable nested subdirectory without holding the worker and logs a structured warning', async (t) => {
+    const { dir, dbPath, tracesDir } = makeTmpEnv('leaf-node-eacces-subdir-');
+    const kdb = openKernelDb(dbPath);
+    const cas = new LocalCasBlobStore({ rootDir: tracesDir });
+    const projectDir = path.join(dir, 'project');
+    const nestedUnreadableDir = path.join(projectDir, 'foreign-0700');
+    fs.mkdirSync(nestedUnreadableDir, { recursive: true });
+    fs.writeFileSync(path.join(projectDir, 'ok.txt'), 'dispatchable\n');
+    fs.writeFileSync(path.join(nestedUnreadableDir, 'hidden.txt'), 'restricted\n');
+
+    const now = 1_700_000_200_000;
+    const realProjectDir = fs.realpathSync(projectDir);
+    const canTestRealChmod = process.platform !== 'win32' && (typeof process.getuid !== 'function' || process.getuid() !== 0);
+    if (canTestRealChmod) {
+      fs.chmodSync(nestedUnreadableDir, 0o000);
+    }
+    t.after(() => {
+      if (canTestRealChmod) {
+        try { fs.chmodSync(nestedUnreadableDir, 0o700); } catch { /* ignore */ }
+      }
+    });
+
+    kdb.inTransaction(() => {
+      kdb.raw
+        .prepare(`INSERT INTO actors (id, kind, name, status, model, work_dir, updated_at) VALUES (?, ?, ?, 'idle', ?, ?, ?)`)
+        .run('coordinator', 'root', 'Coordinator', 'codex/gpt-5', realProjectDir, now);
+      kdb.raw
+        .prepare(`INSERT INTO actors (id, kind, name, parent_id, status, model, work_dir, updated_at) VALUES (?, ?, ?, ?, 'idle', ?, ?, ?)`)
+        .run('worker-with-locked-sub', 'worker', 'Worker', 'coordinator', 'codex/gpt-5', realProjectDir, now);
+      kdb.raw
+        .prepare(`INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, read_urgency, payload, created_at, deliver_at) VALUES (?, 'coordinator', 'delegate', 'I100', 'now', ?, ?, ?)`)
+        .run('worker-with-locked-sub', JSON.stringify({ goal: 'run despite unreadable subdir', preferredNodeId: 'mac-remote-1' }), now - 10, now - 10);
+    });
+
+    const store = new GatewayRoStore({ dbPath, tracesDir });
+    const macNode = makeRemoteNode('mac-remote-1', { lastSeenAt: now });
+    const { bridge, dispatches } = createMockBridge([macNode], { now: () => now });
+    const logs: Array<Record<string, unknown>> = [];
+    const boundaries: BoundaryRequest[] = [];
+    const dispatcher = new GatewayNodeTurnDispatcher({
+      workspaceStore: { cas, excluded: [] },
+      putInputManifest: async (data) => (await cas.put(data)).sha256,
+      nodeBridge: bridge,
+      store,
+      now: () => now,
+      getNodeDispatchPolicy: () => ({
+        mode: 'active',
+        maxConcurrentDispatches: 4,
+        remoteCasTransport: true,
+      }),
+      getSchedulerState: async () => ({ draining: false, quarantinedActorIds: [] }),
+      commitBoundary: async (req) => {
+        boundaries.push(req);
+        return { ok: true };
+      },
+      log: (entry) => logs.push(entry as Record<string, unknown>),
+    });
+
+    try {
+      await dispatcher.tickOnce();
+      assert.equal(dispatches.length, 1);
+      assert.equal(dispatches[0]!.frame.actorId, 'worker-with-locked-sub');
+      assert.equal(boundaries.filter((b) => b.actorStatus === 'held').length, 0);
+      if (canTestRealChmod) {
+        assert.equal(dispatches[0]!.frame.workspaceTruncation?.truncated, true);
+        assert.equal(dispatches[0]!.frame.workspaceTruncation?.reason, 'permission_denied');
+        const warnLog = logs.find((l) => l.event === 'gateway.node_turn_dispatcher.remote_workspace_unreadable_entries');
+        assert.ok(warnLog, 'Expected structured warning log for skipped unreadable entries');
+        assert.equal(warnLog.skippedUnreadableCount, 1);
+      }
+    } finally {
+      if (canTestRealChmod) {
+        try { fs.chmodSync(nestedUnreadableDir, 0o700); } catch { /* ignore */ }
+      }
+      await dispatcher.stop();
+      store.close();
+      kdb.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

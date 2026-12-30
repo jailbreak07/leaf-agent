@@ -404,6 +404,11 @@ async fn leaf_desktop_send_notification(
     notification::send(app, title, body, target.unwrap_or_else(|| "test".into())).await
 }
 
+#[tauri::command]
+fn leaf_desktop_set_unread_count(app: tauri::AppHandle, count: u32) {
+    notification::set_unread_count(&app, count);
+}
+
 fn show_and_focus_main_window(app: &tauri::AppHandle) {
     tray_and_hotkeys::reveal_main_window(app);
     if let Some(state) = app.try_state::<AppState>() {
@@ -456,6 +461,7 @@ pub fn remote_gateway_capability_permissions() -> Vec<String> {
     vec![
         "allow-leaf-desktop-focus-main-window".to_string(),
         "allow-leaf-desktop-send-notification".to_string(),
+        "allow-leaf-desktop-set-unread-count".to_string(),
         "allow-leaf-desktop-save-text-file".to_string(),
         "allow-leaf-desktop-confirm-quit".to_string(),
         "allow-leaf-desktop-cancel-quit".to_string(),
@@ -4414,6 +4420,7 @@ pub fn run() {
             leaf_desktop_restart_after_upgrade,
             leaf_desktop_save_text_file,
             leaf_desktop_send_notification,
+            leaf_desktop_set_unread_count,
             leaf_desktop_focus_main_window,
             leaf_desktop_take_pending_deep_links,
         ])
@@ -4902,7 +4909,7 @@ mod tests {
             .collect();
         assert_eq!(
             handler_cmds.len(),
-            18,
+            19,
             "registered Tauri command count changed unexpectedly"
         );
 
@@ -5643,6 +5650,7 @@ mod tests {
         let window_helpers = [
             "allow-leaf-desktop-focus-main-window",
             "allow-leaf-desktop-send-notification",
+            "allow-leaf-desktop-set-unread-count",
             "allow-leaf-desktop-save-text-file",
             "allow-leaf-desktop-confirm-quit",
             "allow-leaf-desktop-cancel-quit",
@@ -5652,7 +5660,7 @@ mod tests {
             assert!(remote_perms.iter().any(|p| p == helper), "missing {helper}");
         }
 
-        // Loopback HTTPS gets full local capability permissions; remote HTTPS gets only the 5 window helpers.
+        // Loopback HTTPS gets full local capability permissions; remote HTTPS gets only window helpers.
         assert_eq!(
             super::dynamic_gateway_capability_permissions(
                 &Url::parse("https://127.0.0.1:8443/workspace").unwrap()

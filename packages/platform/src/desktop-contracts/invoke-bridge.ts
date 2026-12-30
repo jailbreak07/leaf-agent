@@ -27,6 +27,7 @@ import {
 
 export const NOTIFICATION_COMMANDS = {
 	send: "leaf_desktop_send_notification",
+	unread: "leaf_desktop_set_unread_count",
 	focus: "leaf_desktop_focus_main_window",
 } as const;
 export const SAVE_TEXT_FILE_COMMAND = "leaf_desktop_save_text_file";
@@ -122,6 +123,7 @@ export function createInvokeHostBridge(options: InvokeHostBridgeOptions): LeafDe
 		...(options.kind === "tauri" ? {
 			pickWorkspaceDirectory: () => call("leaf_desktop_pick_workspace_directory", undefined, isOptionalPath),
 			sendNotification: (title, body, target) => call(NOTIFICATION_COMMANDS.send, { title, body, target }, isVoid),
+			setUnreadCount: (count) => call(NOTIFICATION_COMMANDS.unread, { count }, isVoid),
 			focusMainWindow: () => call(NOTIFICATION_COMMANDS.focus, undefined, isVoid),
 			async saveBinaryFile(name, open) {
 				const stream = crypto.randomUUID();

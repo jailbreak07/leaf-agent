@@ -211,10 +211,36 @@ function allowed(store: WorkspaceStore, root: string, name: string, opts?: SafeW
     !isSensitiveFilePath(target, { workFileRoots: [root] }).blocked;
 }
 
+const MAX_UNREADABLE_ENTRY_SAMPLES = 16;
+
+export interface PackageWorkspaceUnreadableEntry {
+  readonly path: string;
+  readonly code: 'EACCES' | 'EPERM';
+}
+
+export interface PackageWorkspaceOptions {
+  readonly onUnreadableEntry?: (entry: PackageWorkspaceUnreadableEntry) => void;
+}
+
+function extractPermissionDeniedCode(err: unknown): 'EACCES' | 'EPERM' | null {
+  const direct = (err as NodeJS.ErrnoException | null)?.code;
+  if (direct === 'EACCES' || direct === 'EPERM') return direct;
+  if (err instanceof UploadSecurityError && err.code === 'PATH_DENIED') {
+    const causeCode = (err.cause as NodeJS.ErrnoException | null)?.code;
+    if (causeCode === 'EACCES' || causeCode === 'EPERM') return causeCode;
+  }
+  return null;
+}
+
 function assertSafeRemoteWorkspaceRoot(dir: string): void {
   const unsafe = matchUnsafeRemoteWorkspaceRoot(dir);
   if (unsafe) {
     throw new Error(`remote_cas_unsafe_root: ${formatUnsafeRemoteWorkspaceRootMessage(dir, unsafe)}`);
+  }
+  if (dir.trim() && isForbiddenUploadRootPath(dir)) {
+    throw new Error(
+      `remote_cas_unsafe_root: Refusing to use forbidden system or internal state directory ${JSON.stringify(dir)} as a workspace root. Create and pass a dedicated subdirectory instead.`,
+    );
   }
 }
 
@@ -263,6 +289,7 @@ export async function packageWorkspaceAsync(
   dir: string,
   warn?: (files: number, bytes: number) => void,
   kind: 'workspace' | 'deliverables' = 'workspace',
+  opts?: PackageWorkspaceOptions,
 ) {
   const limit = kind === 'deliverables' ? DELIVERABLE_MAX_TOTAL_BYTES : MAX_INPUT;
   if (kind === 'workspace') assertSafeRemoteWorkspaceRoot(dir);
@@ -283,11 +310,45 @@ export async function packageWorkspaceAsync(
   const candidates: { name: string; rank: number }[] = [];
   let entries = 0, bytes = 0, omittedFiles = 0;
   let reason: string | undefined;
+  let skippedUnreadableCount = 0;
+  const skippedUnreadableSamples: PackageWorkspaceUnreadableEntry[] = [];
+  const recordUnreadable = (relPath: string, code: 'EACCES' | 'EPERM'): void => {
+    skippedUnreadableCount += 1;
+    omittedFiles += 1;
+    reason ??= 'permission_denied';
+    const sample: PackageWorkspaceUnreadableEntry = { path: relPath, code };
+    if (skippedUnreadableSamples.length < MAX_UNREADABLE_ENTRY_SAMPLES) {
+      skippedUnreadableSamples.push(sample);
+    }
+    opts?.onUnreadableEntry?.(sample);
+  };
   const dirs = [''];
   scan: for (const relative of dirs) {
     const folder = path.join(root, relative);
-    if ((await fsp.realpath(folder)) !== folder) throw new Error('remote_cas_unsafe_directory');
-    const handle = await fsp.opendir(folder);
+    const isTopLevel = relative === '';
+    let realFolder: string;
+    try {
+      realFolder = await fsp.realpath(folder);
+    } catch (err) {
+      const permCode = extractPermissionDeniedCode(err);
+      if (!isTopLevel && permCode) {
+        recordUnreadable(relative, permCode);
+        continue;
+      }
+      throw err;
+    }
+    if (realFolder !== folder) throw new Error('remote_cas_unsafe_directory');
+    let handle: fs.Dir;
+    try {
+      handle = await fsp.opendir(folder);
+    } catch (err) {
+      const permCode = extractPermissionDeniedCode(err);
+      if (!isTopLevel && permCode) {
+        recordUnreadable(relative, permCode);
+        continue;
+      }
+      throw err;
+    }
     const names: string[] = [];
     const children: string[] = [];
     try {
@@ -299,17 +360,34 @@ export async function packageWorkspaceAsync(
         if (entry.isDirectory()) children.push(name);
         else if (entry.isFile()) names.push(name);
       }
+    } catch (err) {
+      const permCode = extractPermissionDeniedCode(err);
+      if (!isTopLevel && permCode) {
+        recordUnreadable(relative, permCode);
+        continue;
+      }
+      throw err;
     } finally {
       await handle.close().catch(() => {});
     }
     dirs.push(...children.sort());
     names.sort().forEach((name, rank) => candidates.push({ name, rank }));
-    if (reason) break scan;
+    if (reason === 'entry_limit') break scan;
   }
   candidates.sort((a, b) => a.rank - b.rank);
   for (const { name } of candidates) {
     const target = path.join(root, name);
-    const stat = await fsp.lstat(target);
+    let stat: fs.Stats;
+    try {
+      stat = await fsp.lstat(target);
+    } catch (err) {
+      const permCode = extractPermissionDeniedCode(err);
+      if (permCode) {
+        recordUnreadable(name, permCode);
+        continue;
+      }
+      throw err;
+    }
     if (!stat.isFile() || stat.nlink !== 1) continue;
     const maxBytes = Math.min(limit - bytes, DELIVERABLE_MAX_FILE_BYTES);
     if (files.length >= MAX_FILES || stat.size > maxBytes) {
@@ -318,7 +396,18 @@ export async function packageWorkspaceAsync(
       continue;
     }
     if (kind === 'deliverables' && stat.size > DELIVERABLE_LEGACY_SINGLE_BLOB_BYTES) {
-      const { fh, st, realPath } = await openFileSafelyAsync(target, { allowRoots: [root], maxBytes });
+      let opened: Awaited<ReturnType<typeof openFileSafelyAsync>>;
+      try {
+        opened = await openFileSafelyAsync(target, { allowRoots: [root], maxBytes });
+      } catch (err) {
+        const permCode = extractPermissionDeniedCode(err);
+        if (permCode) {
+          recordUnreadable(name, permCode);
+          continue;
+        }
+        throw err;
+      }
+      const { fh, st, realPath } = opened;
       try {
         if (realPath !== target || !sameFileVersion(st, stat)) throw new Error('remote_cas_unsafe_path');
         const hash = createHash('sha256');
@@ -348,9 +437,20 @@ export async function packageWorkspaceAsync(
       }
       continue;
     }
-    const { buffer, realPath } = await readFileSafelyAsync(target, {
-      allowRoots: [root], maxBytes: Math.min(maxBytes, DELIVERABLE_LEGACY_SINGLE_BLOB_BYTES),
-    });
+    let readRes: Awaited<ReturnType<typeof readFileSafelyAsync>>;
+    try {
+      readRes = await readFileSafelyAsync(target, {
+        allowRoots: [root], maxBytes: Math.min(maxBytes, DELIVERABLE_LEGACY_SINGLE_BLOB_BYTES),
+      });
+    } catch (err) {
+      const permCode = extractPermissionDeniedCode(err);
+      if (permCode) {
+        recordUnreadable(name, permCode);
+        continue;
+      }
+      throw err;
+    }
+    const { buffer, realPath } = readRes;
     if (kind === 'deliverables' && realPath !== target) throw new Error('remote_cas_unsafe_path');
     const putRes = await store.cas.put(buffer);
     files.push({
@@ -365,7 +465,15 @@ export async function packageWorkspaceAsync(
   const workspaceTruncation: WorkspaceTruncation = {
     truncated: !!reason, omittedFiles, ...(reason ? { reason } : {}), includedFiles: files.length, includedBytes: bytes,
   };
-  return { binding, files, workspaceTruncation };
+  return {
+    binding,
+    files,
+    workspaceTruncation,
+    skippedUnreadable: {
+      count: skippedUnreadableCount,
+      entries: skippedUnreadableSamples,
+    },
+  };
 }
 
 export interface PackageGitWorkspaceResult {
@@ -873,10 +981,16 @@ export async function packageGitWorkspace(
         if (stat.size > maxUntrackedBytes - untrackedBytes) {
           throw new Error(`remote_cas_git_sync_untracked_too_large:${untrackedBytes + stat.size}`);
         }
-        const { buffer } = await readFileSafelyAsync(target, {
-          allowRoots: [root],
-          maxBytes: maxUntrackedBytes - untrackedBytes,
-        });
+        let buffer: Buffer;
+        try {
+          buffer = (await readFileSafelyAsync(target, {
+            allowRoots: [root],
+            maxBytes: maxUntrackedBytes - untrackedBytes,
+          })).buffer;
+        } catch (err) {
+          if (extractPermissionDeniedCode(err)) continue;
+          throw err;
+        }
         untrackedFiles.push({
           path: relPath,
           sha256: (await store.cas.put(buffer)).sha256,
@@ -2884,10 +2998,36 @@ function walkWorkspaceFiles(
   while (pending.length) {
     const relative = pending.pop()!;
     const dir = path.join(root, relative);
-    if (!fs.lstatSync(dir).isDirectory() || fs.realpathSync.native(dir) !== path.join(canonicalRoot, relative)) {
+    const isTopLevel = relative === '';
+    let dirStat: fs.Stats;
+    let dirReal: string;
+    try {
+      dirStat = fs.lstatSync(dir);
+      dirReal = fs.realpathSync.native(dir);
+    } catch (err) {
+      const permCode = extractPermissionDeniedCode(err);
+      if (!isTopLevel && permCode) {
+        opts?.onUnsafeEntry?.(relative, `unreadable_dir:${permCode}`);
+        skipped.add(relative);
+        continue;
+      }
+      throw err;
+    }
+    if (!dirStat.isDirectory() || dirReal !== path.join(canonicalRoot, relative)) {
       throw new Error('remote_cas_unsafe_directory');
     }
-    const handle = fs.opendirSync(dir);
+    let handle: fs.Dir;
+    try {
+      handle = fs.opendirSync(dir);
+    } catch (err) {
+      const permCode = extractPermissionDeniedCode(err);
+      if (!isTopLevel && permCode) {
+        opts?.onUnsafeEntry?.(relative, `unreadable_dir:${permCode}`);
+        skipped.add(relative);
+        continue;
+      }
+      throw err;
+    }
     try {
       for (let entry = handle.readSync(); entry; entry = handle.readSync()) {
         if (--entries < 0) throw new Error('remote_cas_snapshot_too_many_entries');
@@ -2921,6 +3061,12 @@ function walkWorkspaceFiles(
         try {
           stat = fs.lstatSync(target);
         } catch (err) {
+          const permCode = extractPermissionDeniedCode(err);
+          if (permCode) {
+            opts?.onUnsafeEntry?.(name, `stat_failed:${permCode}`);
+            skipped.add(name);
+            continue;
+          }
           failOrSkipUnsafe(name, `stat_failed:${(err as NodeJS.ErrnoException).code ?? 'error'}`, err);
           continue;
         }
@@ -2986,12 +3132,23 @@ export function snapshotWorkspace(
 ): Snapshot {
   const files = new Map<string, GitWorkspaceFileState>();
   let remaining = MAX_SNAPSHOT_BYTES;
+  const unreadableSkipped: string[] = [];
   const { skipped, symlinks } = walkWorkspaceFiles(root, canonicalRoot, (name, target, stat) => {
     if (stat.size > MAX_OUTPUT) throw new SnapshotTooLargeError('file', name, stat.size, MAX_OUTPUT);
     if (stat.size > remaining) {
       throw new SnapshotTooLargeError('snapshot', name, stat.size, MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_BYTES - remaining);
     }
-    const { data, mode } = readVerifiedRegularFileSync(target, stat, name);
+    let data: Buffer;
+    let mode: number;
+    try {
+      ({ data, mode } = readVerifiedRegularFileSync(target, stat, name));
+    } catch (err) {
+      if (extractPermissionDeniedCode(err)) {
+        unreadableSkipped.push(name);
+        return;
+      }
+      throw err;
+    }
     remaining -= data.length;
     const state: GitWorkspaceFileState = {
       sha256: computeSha256(data),
@@ -3000,6 +3157,7 @@ export function snapshotWorkspace(
     files.set(name, state);
     visit?.(name, state, data);
   }, opts);
+  for (const name of unreadableSkipped) skipped.add(name);
   return { canonicalRoot, files, skipped, symlinks };
 }
 
@@ -3112,10 +3270,36 @@ async function walkWorkspaceFilesAsync(
     opts?.signal?.throwIfAborted();
     const relative = pending.pop()!;
     const dir = path.join(root, relative);
-    if (!(await fsp.lstat(dir)).isDirectory() || (await fsp.realpath(dir)) !== path.join(canonicalRoot, relative)) {
+    const isTopLevel = relative === '';
+    let dirStat: fs.Stats;
+    let dirReal: string;
+    try {
+      dirStat = await fsp.lstat(dir);
+      dirReal = await fsp.realpath(dir);
+    } catch (err) {
+      const permCode = extractPermissionDeniedCode(err);
+      if (!isTopLevel && permCode) {
+        opts?.onUnsafeEntry?.(relative, `unreadable_dir:${permCode}`);
+        skipped.add(relative);
+        continue;
+      }
+      throw err;
+    }
+    if (!dirStat.isDirectory() || dirReal !== path.join(canonicalRoot, relative)) {
       throw new Error('remote_cas_unsafe_directory');
     }
-    const handle = await fsp.opendir(dir);
+    let handle: fs.Dir;
+    try {
+      handle = await fsp.opendir(dir);
+    } catch (err) {
+      const permCode = extractPermissionDeniedCode(err);
+      if (!isTopLevel && permCode) {
+        opts?.onUnsafeEntry?.(relative, `unreadable_dir:${permCode}`);
+        skipped.add(relative);
+        continue;
+      }
+      throw err;
+    }
     try {
       for await (const entry of handle) {
         opts?.signal?.throwIfAborted();
@@ -3151,6 +3335,12 @@ async function walkWorkspaceFilesAsync(
         try {
           stat = await fsp.lstat(target);
         } catch (err) {
+          const permCode = extractPermissionDeniedCode(err);
+          if (permCode) {
+            opts?.onUnsafeEntry?.(name, `stat_failed:${permCode}`);
+            skipped.add(name);
+            continue;
+          }
           failOrSkipUnsafe(name, `stat_failed:${(err as NodeJS.ErrnoException).code ?? 'error'}`, err);
           continue;
         }
@@ -3215,12 +3405,23 @@ async function snapshotWorkspaceAsync(
 ): Promise<Snapshot> {
   const files = new Map<string, GitWorkspaceFileState>();
   let remaining = MAX_SNAPSHOT_BYTES;
+  const unreadableSkipped: string[] = [];
   const { skipped, symlinks } = await walkWorkspaceFilesAsync(root, canonicalRoot, async (name, target, stat) => {
     if (stat.size > MAX_OUTPUT) throw new SnapshotTooLargeError('file', name, stat.size, MAX_OUTPUT);
     if (stat.size > remaining) {
       throw new SnapshotTooLargeError('snapshot', name, stat.size, MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_BYTES - remaining);
     }
-    const { data, mode } = await readVerifiedRegularFileAsync(target, stat, name, opts?.signal);
+    let data: Buffer;
+    let mode: number;
+    try {
+      ({ data, mode } = await readVerifiedRegularFileAsync(target, stat, name, opts?.signal));
+    } catch (err) {
+      if (extractPermissionDeniedCode(err)) {
+        unreadableSkipped.push(name);
+        return;
+      }
+      throw err;
+    }
     remaining -= data.length;
     const state: GitWorkspaceFileState = {
       sha256: await computeSha256Async(data),
@@ -3229,6 +3430,7 @@ async function snapshotWorkspaceAsync(
     files.set(name, state);
     if (visit) await visit(name, state, data);
   }, opts);
+  for (const name of unreadableSkipped) skipped.add(name);
   return { canonicalRoot, files, skipped, symlinks };
 }
 

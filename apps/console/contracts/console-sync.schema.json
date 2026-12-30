@@ -472,6 +472,8 @@
             "toastNotify": { "type": "boolean" },
             "cmdKShortcut": { "type": "boolean" },
             "desktopNotify": { "type": "boolean" },
+            "desktopNotifyLevel": { "type": "string", "enum": ["action_required", "all"] },
+            "desktopNotifyHidePreview": { "type": "boolean" },
             "hints": { "type": "boolean" },
             "railCollapsed": { "type": "boolean" }
           }

@@ -263,9 +263,13 @@ math mi[mathvariant="normal"] { font-style: normal; }
 }
 @container (max-width: 480px) {
   [data-workspace-header] { padding-inline: 4px; gap: 0; }
-  [data-workspace-header] [data-collaboration-count], [data-chat-dock-tabs] [data-collaboration-count] { font-size: 0; }
-  :is([data-workspace-header], [data-chat-dock-tabs]) [data-collaboration-count]::after { content: attr(data-collaboration-count); font-size: 12px; }
+  [data-workspace-header] [data-collaboration-count], [data-chat-context-bar] [data-collaboration-count] { font-size: 0; }
+  :is([data-workspace-header], [data-chat-context-bar]) [data-collaboration-count]::after { content: attr(data-collaboration-count); font-size: 12px; }
   [data-workspace-header] [data-chat-reopen], [data-workspace-header] [data-chat-overlay-toggle] { padding-inline: 6px; }
+}
+@container (max-width: 420px) {
+  [data-chat-context-bar]:not([data-chat-dock-tabs]) [data-autopilot]:not([data-autopilot="daily"]) [data-autopilot-trigger] { padding-inline: 6px; gap: 4px; }
+  [data-chat-context-bar]:not([data-chat-dock-tabs]) [data-autopilot]:not([data-autopilot="daily"]) [data-autopilot-stop] { font-size: 0; gap: 0; padding-inline: 6px; }
 }
 @container (max-width: 340px) {
   [data-stage-controls] { gap: 0; }

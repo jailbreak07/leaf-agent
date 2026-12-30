@@ -17,6 +17,7 @@ const APP_COMMANDS: &[&str] = &[
     "leaf_desktop_restart_after_upgrade",
     "leaf_desktop_save_text_file",
     "leaf_desktop_send_notification",
+    "leaf_desktop_set_unread_count",
     "leaf_desktop_focus_main_window",
     "leaf_desktop_take_pending_deep_links",
 ];

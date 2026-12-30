@@ -17,7 +17,7 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-it("leads with the ready CLI and reveals tools and paths only on demand", async () => {
+it("leads with the ready CLI, keeps workspace selection visible, and reveals tools on demand", async () => {
 	const bridge = createGatewayHostBridge({ fetchImpl: async input => {
 		const path = new URL(String(input), window.location.href).pathname;
 		if (path === "/api/onboarding/local-tools") return jsonRes({ ok: true, platform: "linux", codingClis: [
@@ -32,7 +32,7 @@ it("leads with the ready CLI and reveals tools and paths only on demand", async 
 	expect(container.querySelector("[data-ready-engine]")).toHaveTextContent("Codex");
 	const toggle = screen.getByRole("button", { name: "高级运行环境与目录设置" });
 	expect(toggle).toHaveAttribute("aria-expanded", "false");
-	expect(container.querySelector("[data-workspace-input]")).not.toBeVisible();
+	expect(container.querySelector("[data-workspace-input]")).toBeVisible();
 	expect(screen.queryByRole("tablist")).toBeNull();
 	expect(container.querySelector("[data-onboarding-verify]")).toBeEnabled();
 	await userEvent.click(toggle);
@@ -40,6 +40,22 @@ it("leads with the ready CLI and reveals tools and paths only on demand", async 
 	expect(container.querySelector("[data-workspace-input]")).toBeVisible();
 	await userEvent.click(toggle);
 	expect(container.querySelector("[data-ready-engine]")).toBeVisible();
+});
+
+it("keeps workspace selection visible when the suggested directory is not an existing binding", async () => {
+	const bridge = createGatewayHostBridge({ fetchImpl: async () => jsonRes({ ok: true, settings: {}, nodes: [] }) });
+	const initialStatus = {
+		...computeOnboardingStatus({ settings: {} }, { nodes: [] }),
+		workspaceDir: null,
+		launchWorkspaceDir: null,
+		suggestedWorkspaceDir: "/workspace/new-project",
+		workspaceExists: false,
+	};
+	const { container } = render(<ColdStartOnboardingWizard bridge={bridge} initialStatus={initialStatus} />);
+	const step = container.querySelector<HTMLElement>('[data-onboarding-step="2"]');
+	expect(step).not.toBeNull();
+	expect(step).not.toHaveAttribute("hidden");
+	expect(container.querySelector("[data-workspace-input]")).toBeVisible();
 });
 
 it("starts either optional channel in one click and keeps the dialog launch action independent", async () => {
@@ -59,7 +75,7 @@ it("starts either optional channel in one click and keeps the dialog launch acti
 	const bridge = createGatewayHostBridge({ fetchImpl: globalThis.fetch });
 	const initialStatus = { ...computeOnboardingStatus({ settings: {} }, { nodes: [] }), suggestedWorkspaceDir: "/workspace" };
 	const { container } = render(<ColdStartOnboardingWizard bridge={bridge} initialStatus={initialStatus} embeddedInDialog onDismiss={vi.fn()} />);
-	const channelsToggle = await screen.findByRole("button", { name: "远程消息接入（飞书 / 钉钉，可选）" });
+	const channelsToggle = await screen.findByRole("button", { name: "连接飞书或钉钉（可选，支持手机远程发任务）" });
 	expect(channelsToggle).toHaveAttribute("aria-expanded", "false");
 	expect(screen.queryByRole("button", { name: "飞书" })).toBeNull();
 	await userEvent.click(channelsToggle);
@@ -95,7 +111,7 @@ it("starts either optional channel in one click and keeps the dialog launch acti
 	expect(screen.getByRole("button", { name: "验证并进入主对话" })).toBeEnabled();
 });
 
-it("silently imports checked CLI history projects when clicking the primary launch button", async () => {
+it("does not import CLI history when clicking the primary launch button", async () => {
 	const importBodies: unknown[] = [];
 	vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 		const path = new URL(String(input), window.location.href).pathname;
@@ -128,7 +144,7 @@ it("silently imports checked CLI history projects when clicking the primary laun
 	const startBtn = screen.getByRole("button", { name: "开始使用" });
 	await userEvent.click(startBtn);
 	expect(onComplete).toHaveBeenCalledTimes(1);
-	expect(importBodies).toEqual([{ projects: ["/work/alpha"] }]);
+	expect(importBodies).toEqual([]);
 });
 
 it("reuses suggested workspace and settings on mount, then reads fresh settings on rescan", async () => {
@@ -146,7 +162,7 @@ it("reuses suggested workspace and settings on mount, then reads fresh settings 
 	const { container } = render(<ColdStartOnboardingWizard bridge={bridge} initialStatus={initialStatus} initialSettings={{}} />);
 	expect(screen.getByRole("heading", { name: "连接工具与工作区" })).toBeVisible();
 	expect(screen.getByRole("tablist")).toBeVisible();
-	expect(container.querySelector("[data-workspace-input]")).not.toBeVisible();
+	expect(container.querySelector("[data-workspace-input]")).toBeVisible();
 	const scan = container.querySelector<HTMLButtonElement>("[data-onboarding-scan]")!;
 	await waitFor(() => expect(scan).toBeEnabled());
 	expect(container.querySelector("[data-workspace-input]")).toHaveValue("/tmp/first");

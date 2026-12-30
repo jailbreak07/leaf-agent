@@ -524,11 +524,19 @@ describe('workspace-path-policy SSOT (@leaf/platform)', () => {
     const dedicatedSubdir = path.join(tmp, 'dedicated-task');
     fs.mkdirSync(dedicatedSubdir, { recursive: true });
 
-    for (const root of ['/', '///', 'C:\\', 'C:/', '\\\\?\\C:\\']) {
+    for (const root of ['/', '///', 'C:\\', 'C:/', '\\\\?\\C:\\', '\\\\.\\C:\\', '\\\\server\\share', '\\\\?\\UNC\\server\\share']) {
       const m = matchUnsafeRemoteWorkspaceRoot(root);
       assert.equal(m?.kind, 'filesystem_root', `Expected filesystem_root for ${JSON.stringify(root)}`);
       const msg = formatUnsafeRemoteWorkspaceRootMessage(root, m!);
       assert.match(msg, /filesystem root/i);
+      assert.match(msg, /dedicated subdirectory/i);
+    }
+
+    for (const sysRoot of ['/var', '/var/', '/var/.', '/private/var', '/etc', '/proc', '/sys', '/run', '/var/run']) {
+      const m = matchUnsafeRemoteWorkspaceRoot(sysRoot);
+      assert.equal(m?.kind, 'system_root', `Expected system_root for ${JSON.stringify(sysRoot)}`);
+      const msg = formatUnsafeRemoteWorkspaceRootMessage(sysRoot, m!);
+      assert.match(msg, /shared system directory/i);
       assert.match(msg, /dedicated subdirectory/i);
     }
 
@@ -541,12 +549,30 @@ describe('workspace-path-policy SSOT (@leaf/platform)', () => {
       assert.match(msg, /dedicated subdirectory/i);
     }
 
+    // Windows %TEMP% root (with mixed case, trailing slash, or \\?\ extended prefix) is rejected while a dedicated subdir is allowed.
+    const winEnv: NodeJS.ProcessEnv = { TEMP: 'C:\\Users\\dev\\AppData\\Local\\Temp' };
+    for (const winTempRoot of [
+      'C:\\Users\\dev\\AppData\\Local\\Temp',
+      'c:/users/dev/appdata/local/temp/',
+      '\\\\?\\C:\\Users\\dev\\AppData\\Local\\Temp',
+    ]) {
+      const m = matchUnsafeRemoteWorkspaceRoot(winTempRoot, { env: winEnv });
+      assert.equal(m?.kind, 'shared_temp_root', `Expected shared_temp_root for ${JSON.stringify(winTempRoot)}`);
+    }
+    assert.equal(
+      matchUnsafeRemoteWorkspaceRoot('C:\\Users\\dev\\AppData\\Local\\Temp\\my-isolated-proj-123', { env: winEnv }),
+      null,
+    );
+
     assert.equal(matchUnsafeRemoteWorkspaceRoot('.', { cwd: '/tmp' })?.kind, 'shared_temp_root');
     assert.equal(matchUnsafeRemoteWorkspaceRoot('.', { cwd: '/' })?.kind, 'filesystem_root');
+    assert.equal(matchUnsafeRemoteWorkspaceRoot('.', { cwd: '/var' })?.kind, 'system_root');
 
-    // Dedicated subdirectories underneath shared temp roots remain allowed.
+    // Dedicated subdirectories underneath shared temp roots or /var remain allowed.
     assert.equal(matchUnsafeRemoteWorkspaceRoot(dedicatedSubdir), null);
     assert.equal(matchUnsafeRemoteWorkspaceRoot(path.join('/tmp', 'my-remote-task.123456')), null);
+    assert.equal(matchUnsafeRemoteWorkspaceRoot('/var/www/my-app'), null);
+    assert.equal(matchUnsafeRemoteWorkspaceRoot('/var/lib/leaf/workspaces/my-app'), null);
 
     if (process.platform !== 'win32') {
       const linkToTmp = path.join(tmp, 'link-to-tmp');

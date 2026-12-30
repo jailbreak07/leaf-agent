@@ -7,6 +7,8 @@ export const uiPrefValues = {
   toastNotify: [true, false],
   cmdKShortcut: [true, false],
   desktopNotify: [true, false],
+  desktopNotifyLevel: ['action_required', 'all'],
+  desktopNotifyHidePreview: [false, true],
   hints: [true, false],
   railCollapsed: [false, true],
 } as const;

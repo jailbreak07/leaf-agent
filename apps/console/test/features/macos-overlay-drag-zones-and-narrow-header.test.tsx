@@ -1627,4 +1627,53 @@ describe("macOS Overlay top-band drag regions and narrow four-pane single-line i
 			engine.restore();
 		}
 	});
+
+	it("keeps standard ChatHeaderBar single-row 56px with unclipped controls at 360px narrow dock width", () => {
+		const onCollapse = vi.fn();
+		const onOpenSettings = vi.fn();
+		const onTrailing = vi.fn();
+		act(() => {
+			root.render(
+				<ChatHeaderBar
+					minimalHeader
+					issueTag={null}
+					issueTitle=""
+					title="主对话"
+					onCollapseDock={onCollapse}
+					onOpenSettings={onOpenSettings}
+					headerTrailing={<button type="button" data-narrow-trailing="" onClick={onTrailing} className="inline-flex h-8 shrink-0 items-center px-2">主动推进</button>}
+					activeRuntime={{
+						configured: true,
+						runtimeMode: "claude-cli",
+						runtimeLabel: "Claude Code",
+						modelLabel: "claude-sonnet-4-5",
+						displayLabel: "Claude Code · claude-sonnet-4-5",
+						isLocalCli: true,
+					}}
+				/>,
+			);
+		});
+
+		const engine = installGeometricLayoutEngine(container, 360, 800);
+		try {
+			const header = container.querySelector<HTMLElement>("[data-chat-context-bar]")!;
+			const badge = header.querySelector<HTMLButtonElement>("[data-active-runtime-badge]")!;
+			const trailing = header.querySelector<HTMLButtonElement>("[data-narrow-trailing]")!;
+			const collapseBtn = header.querySelector<HTMLButtonElement>("[data-chat-collapse]")!;
+
+			const hdrRect = engine.rectOf(header);
+			expect(hdrRect.height).toBe(56);
+			for (const btn of [badge, trailing, collapseBtn]) {
+				const r = engine.rectOf(btn);
+				expect(r.width).toBeGreaterThan(0);
+				expect(r.left).toBeGreaterThanOrEqual(hdrRect.left);
+				expect(r.right).toBeLessThanOrEqual(hdrRect.right + 0.5);
+				expect(r.bottom).toBeLessThanOrEqual(hdrRect.bottom + 0.5);
+			}
+			expect(engine.rectOf(badge).right).toBeLessThanOrEqual(engine.rectOf(trailing).left + 0.5);
+			expect(engine.rectOf(trailing).right).toBeLessThanOrEqual(engine.rectOf(collapseBtn).left + 0.5);
+		} finally {
+			engine.restore();
+		}
+	});
 });
