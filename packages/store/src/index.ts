@@ -721,3 +721,15 @@ export {
   type InsertImportedMessageOptions,
   type InsertImportedMessageResult,
 } from './cli-history-import-rw.ts';
+export {
+  DEFAULT_NODE_TURN_RESULTS_BUSY_TIMEOUT_MS,
+  DEFAULT_NODE_TURN_WAL_CHECKPOINT_INTERVAL_MS,
+  DEFAULT_NODE_TURN_WAL_TRUNCATE_THRESHOLD_BYTES,
+  openNodeTurnResultsRwStore,
+  resolveNodeTurnResultsDbPath,
+  type NodeTurnKvKeyRow,
+  type NodeTurnResultsRwStore,
+  type NodeTurnResultsRwStoreOptions,
+  type NodeTurnWalCheckpointMode,
+  type NodeTurnWalCheckpointResult,
+} from './node-turn-results-rw.ts';
