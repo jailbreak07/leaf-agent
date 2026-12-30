@@ -149,6 +149,88 @@ interface ParsedPostCompactCandidate {
   sid: string | null;
 }
 
+interface ViewEntryProbePair {
+  actorId: string;
+  entryId: string;
+}
+
+interface ExactViewEntryProbe {
+  actorId: string;
+  entryId: string;
+  position: number | null;
+  tokenCount: number | null;
+}
+
+function queryExactViewEntries(
+  db: DatabaseSync,
+  pairs: readonly ViewEntryProbePair[],
+  active: boolean,
+): Map<string, Map<string, ExactViewEntryProbe>> {
+  const out = new Map<string, Map<string, ExactViewEntryProbe>>();
+  if (pairs.length === 0) return out;
+
+  const deduped: ViewEntryProbePair[] = [];
+  const seen = new Set<string>();
+  for (const pair of pairs) {
+    if (!pair.actorId || !pair.entryId) continue;
+    const key = `${pair.actorId}\u0000${pair.entryId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(pair);
+  }
+
+  const activeSql = active ? 'active = 1' : 'active = 0';
+  const tableSql = active ? 'view_entries INDEXED BY idx_view_entries_active_entry' : 'view_entries';
+  forEachChunk(deduped, SQL_VALUES_CHUNK_SIZE, (chunk) => {
+    const pairSql = chunk.map(() => '(entry_id = ? AND actor_id = ?)').join(' OR ');
+    const params: string[] = [];
+    for (const pair of chunk) params.push(pair.entryId, pair.actorId);
+    const sql = `SELECT actor_id, entry_id, MAX(position) AS position, MAX(token_count) AS token_count
+                 FROM ${tableSql}
+                 WHERE ${activeSql} AND (${pairSql})
+                 GROUP BY actor_id, entry_id`;
+    let rows: unknown[];
+    try {
+      rows = db.prepare(sql).all(...params) as unknown[];
+    } catch {
+      // Minimal/legacy databases may not have the partial active-entry index yet.
+      try {
+        rows = db
+          .prepare(
+            `SELECT actor_id, entry_id, MAX(position) AS position, MAX(token_count) AS token_count
+             FROM view_entries
+             WHERE ${activeSql} AND (${pairSql})
+             GROUP BY actor_id, entry_id`,
+          )
+          .all(...params) as unknown[];
+      } catch {
+        return;
+      }
+    }
+    for (const raw of rows) {
+      const row = raw as {
+        actor_id?: unknown;
+        entry_id?: unknown;
+        position?: unknown;
+        token_count?: unknown;
+      };
+      if (typeof row.actor_id !== 'string' || typeof row.entry_id !== 'string') continue;
+      let byEntry = out.get(row.actor_id);
+      if (!byEntry) {
+        byEntry = new Map<string, ExactViewEntryProbe>();
+        out.set(row.actor_id, byEntry);
+      }
+      byEntry.set(row.entry_id, {
+        actorId: row.actor_id,
+        entryId: row.entry_id,
+        position: Number.isFinite(Number(row.position)) ? Number(row.position) : null,
+        tokenCount: Number.isFinite(Number(row.token_count)) ? Number(row.token_count) : null,
+      });
+    }
+  });
+  return out;
+}
+
 function isSqlTruthyJsonFlag(value: unknown): boolean {
   return value === true || value === 1 || value === 'true';
 }
@@ -269,7 +351,7 @@ function batchQueryActorPostCompactMetricsLight(
   compactCountByActor: ReadonlyMap<string, number>,
   latestCompactByActor: ReadonlyMap<string, BatchedLatestCompactBoundary>,
   activeViewEntriesByActor: ReadonlyMap<string, number>,
-  activeViewPosByActor: ReadonlyMap<string, Map<string, number>>,
+  activeViewPosByActor: Map<string, Map<string, number>>,
 ): Map<string, ActorPostCompactLightMetrics> {
   const out = new Map<string, ActorPostCompactLightMetrics>();
   if (assistantActorIds.length === 0) return out;
@@ -322,6 +404,40 @@ function batchQueryActorPostCompactMetricsLight(
   const fallbackCompactedIds: string[] = [...compactedIds];
   const fallbackUncompactedIds: string[] = [];
   const needModelWindowOnly = new Map<string, ParsedPostCompactCandidate>();
+  const inactiveViewEntriesByActor = new Map<string, Set<string>>();
+  const mergeInactiveViewProbe = (rows: Map<string, Map<string, ExactViewEntryProbe>>) => {
+    for (const [actorId, byEntry] of rows) {
+      let set = inactiveViewEntriesByActor.get(actorId);
+      if (!set) {
+        set = new Set<string>();
+        inactiveViewEntriesByActor.set(actorId, set);
+      }
+      for (const entryId of byEntry.keys()) set.add(entryId);
+    }
+  };
+  const mergeActiveViewProbe = (rows: Map<string, Map<string, ExactViewEntryProbe>>) => {
+    for (const [actorId, byEntry] of rows) {
+      let posMap = activeViewPosByActor.get(actorId);
+      if (!posMap) {
+        posMap = new Map<string, number>();
+        activeViewPosByActor.set(actorId, posMap);
+      }
+      for (const [entryId, row] of byEntry) {
+        if (row.position !== null && Number.isFinite(row.position)) {
+          const prev = posMap.get(entryId);
+          if (prev === undefined || row.position > prev) posMap.set(entryId, row.position);
+        }
+      }
+    }
+  };
+  const probeExactViewPairs = (pairs: readonly ViewEntryProbePair[]) => {
+    if (pairs.length === 0) return;
+    mergeActiveViewProbe(queryExactViewEntries(db, pairs, true));
+  };
+  const probeInactiveViewPairs = (pairs: readonly ViewEntryProbePair[]) => {
+    if (pairs.length === 0) return;
+    mergeInactiveViewProbe(queryExactViewEntries(db, pairs, false));
+  };
 
   try {
     if (uncompactedIds.length > 0) {
@@ -356,7 +472,8 @@ function batchQueryActorPostCompactMetricsLight(
         }
       });
 
-      const unverifiedActiveTop1: Array<{ actorId: string; cand: ParsedPostCompactCandidate }> = [];
+      const parsedTop1ByActor = new Map<string, ParsedPostCompactCandidate>();
+      const top1ViewPairs: ViewEntryProbePair[] = [];
       for (const actorId of uncompactedIds) {
         const compactCount = compactCountByActor.get(actorId) ?? 0;
         const top1 = top1ByActor.get(actorId);
@@ -377,6 +494,22 @@ function batchQueryActorPostCompactMetricsLight(
           fallbackUncompactedIds.push(actorId);
           continue;
         }
+        parsedTop1ByActor.set(actorId, cand);
+        if ((activeViewEntriesByActor.get(actorId) ?? 0) > 0) {
+          top1ViewPairs.push({ actorId, entryId: cand.id });
+        }
+      }
+
+      // Probe only the candidate IDs that can affect the active/inactive view guard.
+      // Actors with no active entries accept an absent view row by design.
+      probeExactViewPairs(top1ViewPairs);
+      probeInactiveViewPairs(
+        top1ViewPairs.filter((pair) => !activeViewPosByActor.get(pair.actorId)?.has(pair.entryId)),
+      );
+      for (const actorId of uncompactedIds) {
+        const cand = parsedTop1ByActor.get(actorId);
+        if (!cand) continue;
+        const compactCount = compactCountByActor.get(actorId) ?? 0;
         const hasActiveEntries = (activeViewEntriesByActor.get(actorId) ?? 0) > 0;
         const activeOk = !hasActiveEntries || activeViewPosByActor.get(actorId)?.has(cand.id) === true;
         if (activeOk) {
@@ -393,49 +526,20 @@ function batchQueryActorPostCompactMetricsLight(
           } else {
             needModelWindowOnly.set(actorId, cand);
           }
+        } else if (inactiveViewEntriesByActor.get(actorId)?.has(cand.id)) {
+          fallbackUncompactedIds.push(actorId);
+        } else if (cand.modelWindowTokens !== null) {
+          out.set(actorId, {
+            compactCount,
+            latestCompactBoundaryId: 'genesis',
+            contextWindowTokens: cand.ctxTokens,
+            modelContextWindowTokens: cand.modelWindowTokens,
+            latestCommittedTurnId: cand.turnId,
+            latestCommittedCreatedAt: Number.isFinite(cand.createdAt) ? cand.createdAt : null,
+            latestPostCompactSessionId: cand.sid,
+          });
         } else {
-          unverifiedActiveTop1.push({ actorId, cand });
-        }
-      }
-
-      if (unverifiedActiveTop1.length > 0) {
-        const checkIds = unverifiedActiveTop1.map((x) => x.actorId);
-        const top1InactiveByActor = new Map<string, Set<string>>();
-        forEachIdChunk(checkIds, (chunk, placeholders) => {
-          const rows = db
-            .prepare(
-              `SELECT actor_id, entry_id FROM view_entries
-               WHERE active = 0 AND actor_id IN (${placeholders})`,
-            )
-            .all(...chunk) as Array<{ actor_id: string; entry_id: string }>;
-          for (const r of rows) {
-            let set = top1InactiveByActor.get(r.actor_id);
-            if (!set) {
-              set = new Set<string>();
-              top1InactiveByActor.set(r.actor_id, set);
-            }
-            if (typeof r.entry_id === 'string') set.add(r.entry_id);
-          }
-        });
-        for (const { actorId, cand } of unverifiedActiveTop1) {
-          if (top1InactiveByActor.get(actorId)?.has(cand.id)) {
-            fallbackUncompactedIds.push(actorId);
-            continue;
-          }
-          const compactCount = compactCountByActor.get(actorId) ?? 0;
-          if (cand.modelWindowTokens !== null) {
-            out.set(actorId, {
-              compactCount,
-              latestCompactBoundaryId: 'genesis',
-              contextWindowTokens: cand.ctxTokens,
-              modelContextWindowTokens: cand.modelWindowTokens,
-              latestCommittedTurnId: cand.turnId,
-              latestCommittedCreatedAt: Number.isFinite(cand.createdAt) ? cand.createdAt : null,
-              latestPostCompactSessionId: cand.sid,
-            });
-          } else {
-            needModelWindowOnly.set(actorId, cand);
-          }
+          needModelWindowOnly.set(actorId, cand);
         }
       }
     }
@@ -474,6 +578,8 @@ function batchQueryActorPostCompactMetricsLight(
         }
       });
 
+      const parsedModelWindowByActor = new Map<string, ParsedPostCompactCandidate>();
+      const modelWindowViewPairs: ViewEntryProbePair[] = [];
       for (const [actorId, baseCand] of needModelWindowOnly) {
         const compactCount = compactCountByActor.get(actorId) ?? 0;
         const mwRaw = mwTop1ByActor.get(actorId);
@@ -490,9 +596,34 @@ function batchQueryActorPostCompactMetricsLight(
           continue;
         }
         const mwCand = parsePostCompactCandidateRow(mwRaw, undefined, compactCount);
+        if (mwCand && mwCand.modelWindowTokens !== null) {
+          parsedModelWindowByActor.set(actorId, mwCand);
+          if ((activeViewEntriesByActor.get(actorId) ?? 0) > 0) {
+            modelWindowViewPairs.push({ actorId, entryId: mwCand.id });
+          }
+        }
+      }
+
+      probeExactViewPairs(modelWindowViewPairs);
+      probeInactiveViewPairs(
+        modelWindowViewPairs.filter((pair) => !activeViewPosByActor.get(pair.actorId)?.has(pair.entryId)),
+      );
+      for (const [actorId, baseCand] of needModelWindowOnly) {
+        const compactCount = compactCountByActor.get(actorId) ?? 0;
+        const mwCand = parsedModelWindowByActor.get(actorId);
         const hasActiveEntries = (activeViewEntriesByActor.get(actorId) ?? 0) > 0;
         const activeOk = !hasActiveEntries || activeViewPosByActor.get(actorId)?.has(mwCand?.id ?? '') === true;
         if (mwCand && activeOk && mwCand.modelWindowTokens !== null) {
+          out.set(actorId, {
+            compactCount,
+            latestCompactBoundaryId: 'genesis',
+            contextWindowTokens: baseCand.ctxTokens,
+            modelContextWindowTokens: mwCand.modelWindowTokens,
+            latestCommittedTurnId: baseCand.turnId,
+            latestCommittedCreatedAt: Number.isFinite(baseCand.createdAt) ? baseCand.createdAt : null,
+            latestPostCompactSessionId: baseCand.sid,
+          });
+        } else if (mwCand && !activeOk && !inactiveViewEntriesByActor.get(actorId)?.has(mwCand.id)) {
           out.set(actorId, {
             compactCount,
             latestCompactBoundaryId: 'genesis',
@@ -510,39 +641,47 @@ function batchQueryActorPostCompactMetricsLight(
 
     if (fallbackCompactedIds.length > 0) {
       forEachChunk(fallbackCompactedIds, SQL_VALUES_CHUNK_SIZE, (chunk) => {
-        const valuesSql = chunk.map(() => '(?, ?, ?)').join(', ');
         const params: Array<string | number> = [];
-        for (const actorId of chunk) {
+        const branches = chunk.map((actorId, branchIndex) => {
           const c = latestCompactByActor.get(actorId)!;
           params.push(actorId, c.seq, c.created_at);
-        }
+          return `SELECT * FROM (
+                    SELECT m.actor_id, m.id, m.rowid AS seq, m.turn_id, m.created_at, m.kind, m.meta
+                    FROM messages_meta m
+                    WHERE m.actor_id = ? AND m.rowid > ? AND m.created_at >= ?
+                      AND +m.role = 'assistant'
+                      AND m.kind NOT IN (${POST_COMPACT_EXCLUDED_KINDS_SQL})
+                      AND ${metaPrefilterSql}
+                    ORDER BY m.created_at DESC, m.rowid DESC
+                    LIMIT ${MAX_MODEL_WINDOW_LOOKBACK_VALID_ROWS}
+                  ) AS bounded_${branchIndex}`;
+        }).join(' UNION ALL ');
         const rows = db
-          .prepare(
-            `SELECT m.actor_id, m.id, m.rowid AS seq, m.turn_id, m.created_at, m.kind, m.meta
-             FROM (VALUES ${valuesSql}) AS c
-             JOIN messages_meta m ON m.actor_id = CAST(c.column1 AS TEXT) AND m.created_at >= CAST(c.column3 AS INTEGER)
-             WHERE m.rowid > CAST(c.column2 AS INTEGER)
-               AND +m.role = 'assistant'
-               AND m.kind NOT IN (${POST_COMPACT_EXCLUDED_KINDS_SQL})
-               AND ${metaPrefilterSql}`,
-          )
+          .prepare(branches)
           .all(...params) as unknown as RawPostCompactCandidateRow[];
         for (const r of rows) pushRow(r);
       });
     }
 
     if (fallbackUncompactedIds.length > 0) {
-      forEachIdChunk(fallbackUncompactedIds, (chunk, placeholders) => {
+      forEachChunk(fallbackUncompactedIds, SQL_VALUES_CHUNK_SIZE, (chunk) => {
+        const params: string[] = [];
+        const branches = chunk.map((actorId, branchIndex) => {
+          params.push(actorId);
+          return `SELECT * FROM (
+                    SELECT m.actor_id, m.id, m.rowid AS seq, m.turn_id, m.created_at, m.kind, m.meta
+                    FROM messages_meta m
+                    WHERE m.actor_id = ?
+                      AND m.role = 'assistant'
+                      AND m.kind NOT IN (${POST_COMPACT_EXCLUDED_KINDS_SQL})
+                      AND ${metaPrefilterSql}
+                    ORDER BY m.created_at DESC, m.rowid DESC
+                    LIMIT ${MAX_MODEL_WINDOW_LOOKBACK_VALID_ROWS}
+                  ) AS bounded_${branchIndex}`;
+        }).join(' UNION ALL ');
         const rows = db
-          .prepare(
-            `SELECT m.actor_id, m.id, m.rowid AS seq, m.turn_id, m.created_at, m.kind, m.meta
-             FROM messages_meta m
-             WHERE m.actor_id IN (${placeholders})
-               AND m.role = 'assistant'
-               AND m.kind NOT IN (${POST_COMPACT_EXCLUDED_KINDS_SQL})
-               AND ${metaPrefilterSql}`,
-          )
-          .all(...chunk) as unknown as RawPostCompactCandidateRow[];
+          .prepare(branches)
+          .all(...params) as unknown as RawPostCompactCandidateRow[];
         for (const r of rows) pushRow(r);
       });
     }
@@ -565,9 +704,8 @@ function batchQueryActorPostCompactMetricsLight(
   }
 
   // First pass: sort per actor (newest first), parse metadata, and discover which actors
-  // actually require batched inactive view_entries or pre-compact session ID lookups.
+  // actually require exact inactive view_entries or pre-compact session ID lookups.
   const candidatesByActor = new Map<string, ParsedPostCompactCandidate[]>();
-  const actorsNeedingInactiveViews: string[] = [];
   const actorsNeedingPreCompactSids: string[] = [];
 
   for (const actorId of assistantActorIds) {
@@ -592,6 +730,20 @@ function batchQueryActorPostCompactMetricsLight(
     const hasActiveEntries = (activeViewEntriesByActor.get(actorId) ?? 0) > 0;
     const needsViewCheck = latestCompact ? latestCompact.active_view_pos !== null : hasActiveEntries;
     const activePosMap = needsViewCheck ? activeViewPosByActor.get(actorId) : undefined;
+
+    if (needsViewCheck) {
+      const viewProbePairs: ViewEntryProbePair[] = [];
+      for (const raw of rawRows) {
+        const cand = parsePostCompactCandidateRow(raw, latestCompact, compactCount);
+        if (cand && !activePosMap?.has(cand.id)) {
+          viewProbePairs.push({ actorId, entryId: cand.id });
+        }
+      }
+      probeExactViewPairs(viewProbePairs);
+      probeInactiveViewPairs(
+        viewProbePairs.filter((pair) => !activeViewPosByActor.get(pair.actorId)?.has(pair.entryId)),
+      );
+    }
 
     if (!needsViewCheck && !latestCompact) {
       // Fast path: no view_entries or pre-compact session filtering needed.
@@ -717,32 +869,7 @@ function batchQueryActorPostCompactMetricsLight(
     }
 
     candidatesByActor.set(actorId, parsedList);
-    if (needsInactive) actorsNeedingInactiveViews.push(actorId);
     if (needsPreCompact) actorsNeedingPreCompactSids.push(actorId);
-  }
-
-  const inactiveEntriesByActor = new Map<string, Set<string>>();
-  if (actorsNeedingInactiveViews.length > 0) {
-    try {
-      forEachIdChunk(actorsNeedingInactiveViews, (chunk, placeholders) => {
-        const rows = db
-          .prepare(
-            `SELECT actor_id, entry_id FROM view_entries
-             WHERE active = 0 AND actor_id IN (${placeholders})`,
-          )
-          .all(...chunk) as Array<{ actor_id: string; entry_id: string }>;
-        for (const r of rows) {
-          let set = inactiveEntriesByActor.get(r.actor_id);
-          if (!set) {
-            set = new Set<string>();
-            inactiveEntriesByActor.set(r.actor_id, set);
-          }
-          if (typeof r.entry_id === 'string') set.add(r.entry_id);
-        }
-      });
-    } catch {
-      // ignore if older schema
-    }
   }
 
   const preCompactSidsByActor = new Map<string, Set<string>>();
@@ -798,7 +925,7 @@ function batchQueryActorPostCompactMetricsLight(
     const hasActiveEntries = (activeViewEntriesByActor.get(actorId) ?? 0) > 0;
     const needsViewCheck = latestCompact ? latestCompact.active_view_pos !== null : hasActiveEntries;
     const activePosMap = needsViewCheck ? activeViewPosByActor.get(actorId) : undefined;
-    const inactiveSet = inactiveEntriesByActor.get(actorId);
+    const inactiveSet = inactiveViewEntriesByActor.get(actorId);
     const preCompactSids = preCompactSidsByActor.get(actorId);
 
     let contextWindowTokens: number | null = null;
@@ -1424,8 +1551,6 @@ function queryActorObservationsBatchPinned(
   const latestCompactByActor = new Map<string, BatchedLatestCompactBoundary>();
   const activeViewEntriesByActor = new Map<string, number>();
   const activeViewPosByActor = new Map<string, Map<string, number>>();
-  const activeViewTokensByActor = new Map<string, Map<string, number>>();
-  const actorsWithAssistantMsgs = new Set<string>();
 
   try {
     forEachIdChunk(actorIds, (chunk, placeholders) => {
@@ -1513,15 +1638,6 @@ function queryActorObservationsBatchPinned(
           });
         }
       }
-      const assistantRows = db
-        .prepare(
-          `SELECT DISTINCT actor_id FROM messages_meta
-           WHERE role = 'assistant' AND actor_id IN (${placeholders})`,
-        )
-        .all(...chunk) as Array<{ actor_id: string }>;
-      for (const r of assistantRows) {
-        actorsWithAssistantMsgs.add(r.actor_id);
-      }
     });
   } catch {
     // ignore if older schema
@@ -1529,54 +1645,39 @@ function queryActorObservationsBatchPinned(
 
   try {
     forEachIdChunk(actorIds, (chunk, placeholders) => {
-      const viewRows = db
+      const viewCounts = db
         .prepare(
-          `SELECT actor_id, entry_id, position, token_count FROM view_entries
-           WHERE active = 1 AND actor_id IN (${placeholders})`,
+          `SELECT actor_id, COUNT(*) AS c FROM view_entries
+           WHERE active = 1 AND actor_id IN (${placeholders})
+           GROUP BY actor_id`,
         )
-        .all(...chunk) as Array<{ actor_id: string; entry_id: string; position: number; token_count?: number }>;
-      for (const r of viewRows) {
-        activeViewEntriesByActor.set(r.actor_id, (activeViewEntriesByActor.get(r.actor_id) ?? 0) + 1);
-        let posMap = activeViewPosByActor.get(r.actor_id);
-        if (!posMap) {
-          posMap = new Map<string, number>();
-          activeViewPosByActor.set(r.actor_id, posMap);
-        }
-        const pos = Number(r.position);
-        if (Number.isFinite(pos)) {
-          const prevPos = posMap.get(r.entry_id);
-          if (prevPos === undefined || pos > prevPos) posMap.set(r.entry_id, pos);
-        }
-        const tok = Number(r.token_count ?? 0);
-        if (Number.isFinite(tok) && tok > 0) {
-          let tokMap = activeViewTokensByActor.get(r.actor_id);
-          if (!tokMap) {
-            tokMap = new Map<string, number>();
-            activeViewTokensByActor.set(r.actor_id, tokMap);
-          }
-          const prevTok = tokMap.get(r.entry_id);
-          if (prevTok === undefined || tok > prevTok) tokMap.set(r.entry_id, Math.trunc(tok));
-        }
+        .all(...chunk) as Array<{ actor_id: string; c: number }>;
+      for (const r of viewCounts) {
+        activeViewEntriesByActor.set(r.actor_id, Number(r.c ?? 0));
       }
     });
   } catch {
     // ignore if older schema
   }
 
+  const compactViewPairs: ViewEntryProbePair[] = [];
   for (const [actorId, latestCompact] of latestCompactByActor) {
-    const pos = activeViewPosByActor.get(actorId)?.get(latestCompact.id);
-    if (pos !== undefined && Number.isFinite(pos)) {
-      latestCompact.active_view_pos = pos;
+    compactViewPairs.push({ actorId, entryId: latestCompact.id });
+  }
+  const compactActiveViews = queryExactViewEntries(db, compactViewPairs, true);
+  for (const [actorId, latestCompact] of latestCompactByActor) {
+    const compactView = compactActiveViews.get(actorId)?.get(latestCompact.id);
+    if (compactView?.position !== null && compactView?.position !== undefined && Number.isFinite(compactView.position)) {
+      latestCompact.active_view_pos = compactView.position;
     }
-    if (latestCompact.token_count <= 0) {
-      const viewTok = activeViewTokensByActor.get(actorId)?.get(latestCompact.id);
-      if (viewTok && viewTok > 0) latestCompact.token_count = viewTok;
+    if (latestCompact.token_count <= 0 && compactView?.tokenCount !== null && compactView?.tokenCount !== undefined) {
+      if (compactView.tokenCount > 0) latestCompact.token_count = Math.trunc(compactView.tokenCount);
     }
   }
 
   const lightMetricsByActor = batchQueryActorPostCompactMetricsLight(
     db,
-    [...actorsWithAssistantMsgs],
+    actorIds,
     compactCountByActor,
     latestCompactByActor,
     activeViewEntriesByActor,
@@ -1605,54 +1706,34 @@ function queryActorObservationsBatchPinned(
     const compactBaselineTokens =
       latestCompact && latestCompact.token_count > 0 ? latestCompact.token_count : null;
 
-    if (actorsWithAssistantMsgs.has(actorId)) {
-      const baseLight = lightMetricsByActor.get(actorId) ?? {
-        compactCount,
-        latestCompactBoundaryId: latestCompact?.id ?? 'genesis',
-        contextWindowTokens: null,
-        modelContextWindowTokens: null,
-        latestCommittedTurnId: null,
-        latestCommittedCreatedAt: null,
-        latestPostCompactSessionId: null,
-      };
-      const light =
-        baseLight.compactBaselineTokens !== undefined
-          ? baseLight
-          : { ...baseLight, compactBaselineTokens };
-      const effective = resolveEffectiveActorContextMetrics(db, actorId, light, perActorCompactAtOpts, {
-        nowMs: opts.nowMs,
-        skipLiveTelemetry: !hasLiveCandidate,
-      });
-      used = effective.usedTokens ?? effective.compactBaselineTokens;
-      actorCap = effective.effectiveCompactAtTokens;
-      utilizationPct =
-        effective.contextUtilizationPct ??
-        (used !== null && actorCap > 0 ? Math.round((used / actorCap) * 1000) / 10 : null);
-      isFreshPostCompactSession = effective.isFreshPostCompactSession;
-      sessionId = light.latestPostCompactSessionId;
-    } else if (hasLiveCandidate || compactBaselineTokens !== null) {
-      const latestCompactBoundaryId = latestCompact?.id ?? 'genesis';
-      const emptyLight: ActorPostCompactLightMetrics = {
-        compactCount,
-        latestCompactBoundaryId,
-        compactBaselineTokens,
-        contextWindowTokens: null,
-        modelContextWindowTokens: null,
-        latestCommittedTurnId: null,
-        latestCommittedCreatedAt: null,
-        latestPostCompactSessionId: null,
-      };
-      const effective = resolveEffectiveActorContextMetrics(db, actorId, emptyLight, perActorCompactAtOpts, {
-        nowMs: opts.nowMs,
-        skipLiveTelemetry: !hasLiveCandidate,
-      });
-      used = effective.usedTokens ?? effective.compactBaselineTokens;
-      actorCap = effective.effectiveCompactAtTokens;
-      utilizationPct =
-        effective.contextUtilizationPct ??
-        (used !== null && actorCap > 0 ? Math.round((used / actorCap) * 1000) / 10 : null);
-      isFreshPostCompactSession = effective.isFreshPostCompactSession;
-    }
+    // The batched light query already probes assistant rows for every actor and
+    // returns an empty metric for actors without one. Resolving that empty
+    // metric here preserves live-telemetry and compact-baseline handling while
+    // avoiding a full messages_meta DISTINCT scan on every ctx ps refresh.
+    const baseLight = lightMetricsByActor.get(actorId) ?? {
+      compactCount,
+      latestCompactBoundaryId: latestCompact?.id ?? 'genesis',
+      contextWindowTokens: null,
+      modelContextWindowTokens: null,
+      latestCommittedTurnId: null,
+      latestCommittedCreatedAt: null,
+      latestPostCompactSessionId: null,
+    };
+    const light =
+      baseLight.compactBaselineTokens !== undefined
+        ? baseLight
+        : { ...baseLight, compactBaselineTokens };
+    const effective = resolveEffectiveActorContextMetrics(db, actorId, light, perActorCompactAtOpts, {
+      nowMs: opts.nowMs,
+      skipLiveTelemetry: !hasLiveCandidate,
+    });
+    used = effective.usedTokens ?? effective.compactBaselineTokens;
+    actorCap = effective.effectiveCompactAtTokens;
+    utilizationPct =
+      effective.contextUtilizationPct ??
+      (used !== null && actorCap > 0 ? Math.round((used / actorCap) * 1000) / 10 : null);
+    isFreshPostCompactSession = effective.isFreshPostCompactSession;
+    sessionId = light.latestPostCompactSessionId;
 
     const rawStatus = typeof actorRow.status === 'string' ? actorRow.status : 'unknown';
     const processState = normalizeProcessState(rawStatus, activeTurnId);

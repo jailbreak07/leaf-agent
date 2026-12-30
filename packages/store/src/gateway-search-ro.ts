@@ -129,6 +129,7 @@ interface SearchExecution {
 
 interface SearchCacheEntry extends SearchExecution {
   readonly createdAt: number;
+  readonly watermarkKey: string;
 }
 
 interface InFlightSearchEntry {
@@ -976,7 +977,6 @@ export class SearchReadOnlyQueries<TFile = unknown> {
   private readonly records: RecordReadOnlyReader<TFile>;
   private readonly stmts: PreparedSearchStatements;
 
-  private searchCacheWmKey: string | null = null;
   private readonly searchCache = new Map<string, SearchCacheEntry>();
   private readonly searchInFlight = new Map<string, InFlightSearchEntry>();
 
@@ -1005,13 +1005,105 @@ export class SearchReadOnlyQueries<TFile = unknown> {
     return `${this.ctx.getDbEpoch() ?? ''}:${dataVersion}:${schemaVersion}:${totalChanges}`;
   }
 
-  private observeSearchWatermark(): string | null {
-    const key = this.computeDbWatermarkKey();
-    if (key !== this.searchCacheWmKey) {
-      this.searchCache.clear();
-      this.searchCacheWmKey = key;
+  private computeSearchScopeWatermarkKey(scopes: ReadonlySet<string>): string | null {
+    if (this.ctx.db.isTransaction) return null;
+
+    // Workspace file search and deliverables can change outside the SQLite tails used
+    // below. Keep the old full-database revision for those scopes and for unmigrated DBs.
+    const supportedScopes = new Set(['issues', 'inbox', 'messages', 'memories']);
+    for (const scope of scopes) {
+      if (!supportedScopes.has(scope)) return this.computeDbWatermarkKey();
     }
-    return key;
+    const version = readDbVersionSnapshot(this.ctx.db);
+    if (!version) return this.computeDbWatermarkKey();
+
+    const tail = (sql: string, column: string): number | null => {
+      const stmt = getCachedPreparedStatement(this.ctx.db, sql);
+      if (!stmt) return null;
+      try {
+        const row = stmt.get() as Record<string, unknown> | undefined;
+        const value = Number(row?.[column] ?? 0);
+        return Number.isFinite(value) ? Math.trunc(value) : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const parts: string[] = [];
+    const addTail = (label: string, sql: string, column: string): boolean => {
+      const value = tail(sql, column);
+      if (value === null) return false;
+      parts.push(`${label}=${value}`);
+      return true;
+    };
+    const addCompositeTail = (label: string, sql: string, columns: readonly string[]): boolean => {
+      const stmt = getCachedPreparedStatement(this.ctx.db, sql);
+      if (!stmt) return false;
+      try {
+        const row = stmt.get() as Record<string, unknown> | undefined;
+        const values = columns.map((column) => Number(row?.[column] ?? 0));
+        if (values.some((value) => !Number.isFinite(value))) return false;
+        parts.push(`${label}=${values.map((value) => Math.trunc(value)).join(':')}`);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    // Actor visibility and graph/temporal edges affect scoped result membership even
+    // when the lexical hit table itself is unchanged.
+    if (!addTail('actors', 'SELECT COALESCE(MAX(rowid), 0) AS tail FROM actors', 'tail')) {
+      return this.computeDbWatermarkKey();
+    }
+    if (!addTail('actor_sync', "SELECT COALESCE(MAX(seq), 0) AS tail FROM sync_actions WHERE entity_type = 'actor'", 'tail')) {
+      return this.computeDbWatermarkKey();
+    }
+    if (!addCompositeTail(
+      'edges',
+      'SELECT COALESCE(MAX(updated_at), 0) AS updated, COUNT(*) AS count FROM search_edges',
+      ['updated', 'count'],
+    )) {
+      return this.computeDbWatermarkKey();
+    }
+    if (!addCompositeTail(
+      'temporal',
+      'SELECT COALESCE(MAX(updated_at), 0) AS updated, COUNT(*) AS count FROM search_temporal',
+      ['updated', 'count'],
+    )) {
+      return this.computeDbWatermarkKey();
+    }
+
+    const needsMessages = scopes.has('messages') || scopes.has('memories');
+    if (needsMessages) {
+      if (!addTail('messages', 'SELECT COALESCE(MAX(rowid), 0) AS tail FROM messages_meta', 'tail')) {
+        return this.computeDbWatermarkKey();
+      }
+      if (!addTail('message_sync', "SELECT COALESCE(MAX(seq), 0) AS tail FROM sync_actions WHERE entity_type = 'message'", 'tail')) {
+        return this.computeDbWatermarkKey();
+      }
+    }
+    if (scopes.has('issues')) {
+      if (!addTail('issues', 'SELECT COALESCE(MAX(rowid), 0) AS tail FROM issues', 'tail')) {
+        return this.computeDbWatermarkKey();
+      }
+      if (!addTail('issue_sync', "SELECT COALESCE(MAX(seq), 0) AS tail FROM sync_actions WHERE entity_type = 'issue'", 'tail')) {
+        return this.computeDbWatermarkKey();
+      }
+    }
+    if (scopes.has('inbox')) {
+      if (!addTail('inbox', 'SELECT COALESCE(MAX(seq), 0) AS tail FROM inbox', 'tail')) {
+        return this.computeDbWatermarkKey();
+      }
+      if (!addTail('inbox_sync', "SELECT COALESCE(MAX(seq), 0) AS tail FROM sync_actions WHERE entity_type = 'inbox'", 'tail')) {
+        return this.computeDbWatermarkKey();
+      }
+    }
+
+    return `${this.ctx.getDbEpoch() ?? ''}:${version.schemaVersion}:${parts.join('|')}`;
+  }
+
+  private observeSearchWatermark(scopes: ReadonlySet<string>): string | null {
+    return this.computeSearchScopeWatermarkKey(scopes);
   }
 
   private buildSearchCacheKey(
@@ -1074,9 +1166,14 @@ export class SearchReadOnlyQueries<TFile = unknown> {
     cacheKey: string,
     now: number,
     consoleFeed: boolean,
+    watermarkKey: string,
   ): SearchCacheEntry | null {
     const entry = this.searchCache.get(cacheKey);
     if (!entry) return null;
+    if (entry.watermarkKey !== watermarkKey) {
+      this.searchCache.delete(cacheKey);
+      return null;
+    }
     if (consoleFeed && now - entry.createdAt >= CONSOLE_SEARCH_CACHE_TTL_MS) {
       this.searchCache.delete(cacheKey);
       return null;
@@ -1084,13 +1181,13 @@ export class SearchReadOnlyQueries<TFile = unknown> {
     return entry;
   }
 
-  private writeSearchCache(cacheKey: string, execution: SearchExecution, now: number): void {
+  private writeSearchCache(cacheKey: string, execution: SearchExecution, now: number, watermarkKey: string): void {
     if (this.searchCache.size >= SEARCH_CACHE_MAX_ENTRIES && !this.searchCache.has(cacheKey)) {
       const oldest = this.searchCache.keys().next().value;
       if (oldest !== undefined) this.searchCache.delete(oldest);
     }
     this.searchCache.delete(cacheKey);
-    this.searchCache.set(cacheKey, { ...execution, createdAt: now });
+    this.searchCache.set(cacheKey, { ...execution, createdAt: now, watermarkKey });
   }
 
   private parseSearchInputs(
@@ -1307,10 +1404,11 @@ export class SearchReadOnlyQueries<TFile = unknown> {
       if ('offsetCapped' in parsed) return makeOffsetCappedSearchResult(parsed.offset);
       const { rawFixedQuery, trimmed, safeLimit, offset, scopes, candidateLimit, effectiveScopeOpts } = parsed;
 
-      const cacheable = this.canCacheSearch(parsed, opts) && this.observeSearchWatermark() !== null;
+      const watermarkKey = this.canCacheSearch(parsed, opts) ? this.observeSearchWatermark(parsed.scopes) : null;
+      const cacheable = watermarkKey !== null;
       const cacheKey = cacheable ? this.buildSearchCacheKey(parsed, opts, 'sync') : null;
       if (cacheKey) {
-        const hit = this.readSearchCache(cacheKey, Date.now(), Boolean(opts.consoleFeed));
+        const hit = this.readSearchCache(cacheKey, Date.now(), Boolean(opts.consoleFeed), watermarkKey!);
         if (hit) return hit.result;
       }
 
@@ -1336,7 +1434,7 @@ export class SearchReadOnlyQueries<TFile = unknown> {
         opts,
       });
 
-      if (cacheKey) this.writeSearchCache(cacheKey, execution, Date.now());
+      if (cacheKey) this.writeSearchCache(cacheKey, execution, Date.now(), watermarkKey!);
       return execution.result;
     });
   }
@@ -1369,10 +1467,10 @@ export class SearchReadOnlyQueries<TFile = unknown> {
     opts: SearchQueryOptions,
   ): Promise<SearchExecution> {
     if (opts.signal?.aborted) return Promise.resolve(makeEmptySearchExecution());
-    const wmKey = this.canCacheSearch(parsed, opts) ? this.observeSearchWatermark() : null;
+    const wmKey = this.canCacheSearch(parsed, opts) ? this.observeSearchWatermark(parsed.scopes) : null;
     if (wmKey === null) return this.executeSearchAsync(parsed, opts);
     const cacheKey = this.buildSearchCacheKey(parsed, opts, 'async');
-    const hit = this.readSearchCache(cacheKey, Date.now(), Boolean(opts.consoleFeed));
+    const hit = this.readSearchCache(cacheKey, Date.now(), Boolean(opts.consoleFeed), wmKey);
     if (hit) return Promise.resolve(hit);
 
     // A write during an async search must start a new revision-specific task.
@@ -1391,8 +1489,8 @@ export class SearchReadOnlyQueries<TFile = unknown> {
       };
       const task = this.executeSearchAsync(parsed, { ...opts, signal: controller.signal })
         .then((execution) => {
-          if (!controller.signal.aborted && wmKey === this.searchCacheWmKey) {
-            this.writeSearchCache(cacheKey, execution, Date.now());
+          if (!controller.signal.aborted && this.computeSearchScopeWatermarkKey(parsed.scopes) === wmKey) {
+            this.writeSearchCache(cacheKey, execution, Date.now(), wmKey);
           }
           return execution;
         })
