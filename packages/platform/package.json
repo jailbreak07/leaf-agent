@@ -90,10 +90,6 @@
       "@leaf/source": "./src/ipc-endpoint.ts",
       "default": "./dist/ipc-endpoint.js"
     },
-    "./live-context-telemetry": {
-      "@leaf/source": "./src/live-context-telemetry.ts",
-      "default": "./dist/live-context-telemetry.js"
-    },
     "./markdown-spans": {
       "@leaf/source": "./src/markdown-spans.ts",
       "default": "./dist/markdown-spans.js"

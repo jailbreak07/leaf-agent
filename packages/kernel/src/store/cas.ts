@@ -8,7 +8,6 @@ import {
   DEFAULT_CAS_STALE_TMP_GRACE_MS,
   hasLiveCasTmpWriter,
   redactSecrets,
-  sweepLiveActorContextTelemetrySidecarsAsync,
 } from '../../../platform/src/index.ts';
 import {
   CAS_CODEC,
@@ -16,6 +15,7 @@ import {
   getTraceBlobPath,
   readTrace,
   readTraceText,
+  sweepLiveActorContextTelemetrySidecarsAsync,
   type ReadTraceResult,
   type TraceIndexRow,
 } from '../../../store/src/index.ts';

@@ -1,12 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
   DEFAULT_COMPACT_AT_TOKENS,
-  readLiveActorContextTelemetry,
   resolveCompactThresholds,
   resolveRuntimeCompactAtTokens,
   type CompactThresholds,
   type ResolveCompactAtTokensOptions,
 } from '../../platform/src/index.ts';
+import { readLiveActorContextTelemetry } from './live-context-telemetry.ts';
 import {
   getCachedPreparedStatement,
   hasTableColumn,

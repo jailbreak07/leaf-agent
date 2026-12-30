@@ -42,21 +42,23 @@ import {
 } from './remote-cas-workspace.ts';
 import type { DispatchTurnResult, RegisteredNodeState } from './wss-server.ts';
 import {
-  DEFAULT_POLICY_STAT_CACHE_MS, PolicyStore, clampSandboxModeWithRolePolicy, clearLiveActorContextTelemetry,
+  DEFAULT_POLICY_STAT_CACHE_MS, PolicyStore, clampSandboxModeWithRolePolicy,
   formatUnsafeRemoteWorkspaceRootMessage, matchUnsafeRemoteWorkspaceRoot,
-  normalizePolicyEffort, parseActorWorkspaceBindingJson, recordLiveActorContextTelemetry, redactSecrets,
+  normalizePolicyEffort, parseActorWorkspaceBindingJson, redactSecrets,
   resolveActorManagedWorktree, resolveActorRoleModelPolicy, resolveNodeDispatchPolicy, resolvePolicyFilePath,
   type LeafRuntimePolicy, type NodeDispatchPolicy, type ResolvedNodeDispatchPolicy,
 } from '../../platform/src/index.ts';
 import {
   DEFAULT_SOON_WAKEUP_MS,
   budgetLimits,
+  clearLiveActorContextTelemetry,
   getWorkspaceBudgetInFlightCents,
   inboxDeliveryReadySql,
   nonCancelledInboxSqlPredicate,
   queryActorPostCompactMetricsLight,
   queryLiveDbEpoch,
   readDbVersionSnapshot,
+  recordLiveActorContextTelemetry,
   releaseWorkspaceBudgetReservation,
   reserveWorkspaceBudget,
   resolveHostDeliverablesDir as resolveRemoteDeliverablesDir,

@@ -1,4 +1,4 @@
-// Live in-flight actor context telemetry — canonical implementation lives in @leaf/platform
+// Live in-flight actor context telemetry — canonical implementation lives in @leaf/store
 // so @leaf/runner, @leaf/store, @leaf/kernel, and @leaf/gateway share one in-process map,
 // one sidecar protocol, and one directory-level sweeper.
 
@@ -27,4 +27,4 @@ export {
   type RecordLiveActorContextTelemetryInput,
   type SweepLiveContextTelemetryOptions,
   type SweepLiveContextTelemetryResult,
-} from '../../platform/src/live-context-telemetry.ts';
+} from '../../store/src/live-context-telemetry.ts';

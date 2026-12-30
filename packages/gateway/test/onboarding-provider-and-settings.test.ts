@@ -35,8 +35,7 @@ import {
   resolveCandidateAgentTypes,
   selectNodePlacement,
 } from '../../node/src/index.ts';
-import { isAllowedLoopbackHostHeader, type RouteContext } from '../src/routes/context.ts';
-import { handleFeedAndOverview } from '../src/routes/feed-and-overview.ts';
+import { isAllowedLoopbackHostHeader } from '../src/routes/context.ts';
 import {
   commitStagedProviderKeyInFile,
   endpointsMatchForApiModeInheritance,
@@ -336,49 +335,53 @@ describe('S2: runtime settings propagation, __leaf_release_canary__ isolation, a
     }
   });
 
-  it('PUT /api/settings degrades gracefully when bridge.upsertActor is absent or rejects in lightweight mock tests', async () => {
-    const req = new (await import('node:stream')).PassThrough() as import('node:stream').PassThrough & http.IncomingMessage;
-    req.headers = { 'content-type': 'application/json' };
-    req.end(JSON.stringify({ settings: { rootRuntime: 'codex-cli' } }));
+  it('PUT /api/settings fails closed when bridge.upsertActor rejects with UNSUPPORTED_OP and succeeds with contract-backed actor persistence', async () => {
+    const beforeModel = gw.store.getAgent('agent1')?.model ?? null;
+    const beforeSettings = await fetchJson<{ settings?: Record<string, unknown> }>(`${baseUrl}/api/settings`);
+    const prevRootRuntime = beforeSettings.body.settings?.rootRuntime;
 
-    let statusCode = 0;
-    let bodyOut = '';
-    const res = {
-      writeHead(code: number) { statusCode = code; },
-      end(chunk?: string) { bodyOut = chunk ?? ''; },
-      setHeader() {},
-    } as unknown as http.ServerResponse;
+    const origPatch = gw.bridge.patchActor;
+    const origUpsert = gw.bridge.upsertActor;
+    try {
+      (gw.bridge as { patchActor?: typeof gw.bridge.patchActor }).patchActor = undefined;
+      (gw.bridge as { upsertActor: typeof gw.bridge.upsertActor }).upsertActor = async () => {
+        throw new Error('UNSUPPORTED_OP');
+      };
 
-    const mockCtx = {
-      config: { maxBodyBytes: 65536, availableModels: ['gemini-4-neon'], defaultModel: 'gemini-4-neon', editorToken: null, buildId: 'mock' },
-      store: {
-        getSettings: () => ({}),
-        listAgents: () => ({
-          agents: [{ id: 'root', kind: 'root', name: 'Root', parent_id: null, project_id: null, issue_id: null, status: 'idle', model: 'agy-cli/gemini-4-neon', work_dir: null, budget_cents: -1, spent_cents: 0, updated_at: 1 }],
-        }),
-      },
-      bridge: {
-        postInbox: async () => ({ inboxSeq: 1, syncSeq: 1 }),
-        upsertActor: async () => { throw new Error('UNSUPPORTED_OP'); },
-      },
-      auth: { admit: () => ({ ok: true, session: { role: 'local' } }) },
-      adapters: { list: () => [] },
-      startedAt: Date.now(),
-      settingsOverlay: new Map(),
-      activeSseCloseFns: new Set(),
-    } as unknown as RouteContext;
+      const failRes = await fetchJson<{ code?: string; error?: { code?: string } | string }>(`${baseUrl}/api/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ settings: { rootRuntime: 'codex-cli' } }),
+      });
+      assert.equal(failRes.status, 502);
+      const failCode =
+        failRes.body.code ?? (typeof failRes.body.error === 'object' ? failRes.body.error?.code : undefined);
+      assert.equal(failCode, 'ACTOR_SYNC_FAILED');
+      assert.equal(gw.store.getAgent('agent1')?.model ?? null, beforeModel);
+      const afterFailSettings = await fetchJson<{ settings?: Record<string, unknown> }>(`${baseUrl}/api/settings`);
+      assert.equal(afterFailSettings.body.settings?.rootRuntime, prevRootRuntime);
+    } finally {
+      (gw.bridge as { patchActor?: typeof gw.bridge.patchActor }).patchActor = origPatch;
+      (gw.bridge as { upsertActor: typeof gw.bridge.upsertActor }).upsertActor = origUpsert;
+    }
 
-    const handled = await handleFeedAndOverview({
-      ctx: mockCtx,
-      req,
-      res,
+    const okRes = await fetchJson<{ ok?: boolean }>(`${baseUrl}/api/settings`, {
       method: 'PUT',
-      url: new URL('http://127.0.0.1/api/settings'),
-      pathname: '/api/settings',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings: { rootRuntime: 'codex-cli' } }),
     });
-    assert.equal(handled, true);
-    assert.equal(statusCode, 200);
-    assert.equal((JSON.parse(bodyOut) as { ok?: boolean }).ok, true);
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.body.ok, true);
+    assert.equal(gw.store.getAgent('agent1')?.model, 'codex-cli/gemini-4-neon');
+
+    if (typeof prevRootRuntime === 'string' && prevRootRuntime.length > 0) {
+      const restoreRes = await fetchJson<{ ok?: boolean }>(`${baseUrl}/api/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ settings: { rootRuntime: prevRootRuntime } }),
+      });
+      assert.equal(restoreRes.status, 200);
+    }
   });
 
   it('hides __leaf_release_canary__ from /api/bootstrap, /api/sync, /api/feed, and live SSE, and drops late running keepalives for idle actors (R2 NB2)', async () => {

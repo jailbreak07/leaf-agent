@@ -5,16 +5,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
-  buildGatewayResourcesPayload,
   buildHardenedGitPrefixArgs,
   buildSafeGitEnv,
   collectNeutralizedGitDriverArgs,
-  normalizeResourcesRange,
   queryKernelDiagnostics,
   resolveTrustedGitBinary,
   type EventLoopDelaySnapshot,
 } from '../../../platform/src/index.ts';
-import { queryActionableQueueDepth, queryActiveResourceWorkers } from '../../../store/src/index.ts';
+import {
+  buildGatewayResourcesPayload,
+  normalizeResourcesRange,
+  queryActionableQueueDepth,
+  queryActiveResourceWorkers,
+} from '../../../store/src/index.ts';
 import { sendJson } from '../auth.ts';
 import type { GatewayRoStore } from '../ro-store.ts';
 import { checkAuth, parseOptionalInt, type RouteContext, type RouteRequest } from './context.ts';

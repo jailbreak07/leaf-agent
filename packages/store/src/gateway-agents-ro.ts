@@ -1,10 +1,10 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
+import { escapeLikePattern } from '../../platform/src/index.ts';
 import {
   InvalidCursorError,
   encodeActorCursor,
-  escapeLikePattern,
   parseActorCursor,
-} from '../../platform/src/index.ts';
+} from './actor-queries.ts';
 import { queryActorObservationsBatch } from './actor-observation.ts';
 import {
   forEachChunk,
