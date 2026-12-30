@@ -819,7 +819,10 @@ CREATE TABLE IF NOT EXISTS messages_meta (
   token_count INTEGER NOT NULL DEFAULT 0,
   cost_cents INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
-  meta TEXT NOT NULL DEFAULT '{}'
+  meta TEXT NOT NULL DEFAULT '{}',
+  history_issue TEXT GENERATED ALWAYS AS (CASE WHEN json_valid(meta) THEN coalesce(
+    meta ->> '$.issue', meta ->> '$.issueId', meta ->> '$.refId', meta ->> '$.about'
+  ) END) STORED
 ) STRICT;
 
 -- SQLite appends rowid to each index key, so this supports per-actor rowid ranges.
@@ -846,6 +849,25 @@ CREATE INDEX IF NOT EXISTS idx_messages_feed_rowid ON messages_meta(${FEED_HIST_
   WHERE ${FEED_HIST_CONTENT_WHERE};
 CREATE INDEX IF NOT EXISTS idx_messages_note_issue ON messages_meta(json_extract(meta, '$.issue'), created_at) WHERE kind = 'note' AND json_extract(meta, '$.issue') IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_messages_note_about ON messages_meta(json_extract(meta, '$.about'), created_at) WHERE kind = 'note' AND json_extract(meta, '$.about') IS NOT NULL;
+-- Issue deletion resolves the historical issue association across all message
+-- kinds. Keep the same fallback expression used by history.delete indexed so a
+-- large unrelated history does not force a JSON parse/table scan.
+CREATE TABLE IF NOT EXISTS message_issue_refs (
+  message_id TEXT PRIMARY KEY,
+  issue_id TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_message_issue_refs_issue ON message_issue_refs(issue_id);
+CREATE TRIGGER IF NOT EXISTS trg_messages_meta_issue_ref_ai AFTER INSERT ON messages_meta
+WHEN NEW.history_issue IS NOT NULL BEGIN
+  INSERT INTO message_issue_refs(message_id, issue_id) VALUES (NEW.id, NEW.history_issue)
+  ON CONFLICT(message_id) DO UPDATE SET issue_id = excluded.issue_id;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_messages_meta_issue_ref_au AFTER UPDATE OF meta ON messages_meta
+WHEN OLD.history_issue IS NOT NEW.history_issue BEGIN
+  DELETE FROM message_issue_refs WHERE message_id = OLD.id;
+  INSERT INTO message_issue_refs(message_id, issue_id)
+    SELECT NEW.id, NEW.history_issue WHERE NEW.history_issue IS NOT NULL;
+END;
 -- Avoid parsing a month of reply JSON at each budget check. Older API
 -- sessions persisted the model only on the first reply with a frozen head.
 CREATE INDEX IF NOT EXISTS idx_messages_budget ON messages_meta(kind, created_at, cost_cents)

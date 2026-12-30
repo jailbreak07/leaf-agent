@@ -605,6 +605,23 @@ describe('Permanent issue history deletion: vault cleanup & atomic spend transfe
           false,
           `trace_index cleanup must not SCAN view_entries:\n${tracePlan.join('\n')}`,
         );
+
+        const historyIssuePlan = explainPlan(
+          db.raw,
+          `SELECT m.id FROM message_issue_refs r
+           JOIN messages_meta m ON m.id = r.message_id
+           WHERE r.issue_id = ?`,
+          'I1',
+        );
+        assert.ok(
+          historyIssuePlan.some((d) => d.includes('idx_message_issue_refs_issue')),
+          `issue history lookup must use idx_message_issue_refs_issue, got:\n${historyIssuePlan.join('\n')}`,
+        );
+        assert.equal(
+          historyIssuePlan.some((d) => /\bSCAN\s+messages_meta\b/i.test(d)),
+          false,
+          `issue history lookup must not scan messages_meta:\n${historyIssuePlan.join('\n')}`,
+        );
       } finally {
         db.close();
       }
