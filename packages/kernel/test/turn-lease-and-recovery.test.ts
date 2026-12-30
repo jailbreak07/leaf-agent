@@ -2,6 +2,8 @@
 // expired lease takeover invariants, and exclusive UDS startup lock.
 
 import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -67,7 +69,199 @@ function isAddrInUse(err: unknown): boolean {
   return code === 'EADDRINUSE' || msg.includes('EADDRINUSE');
 }
 
+function durablyTakeClaimedInbox(db: KernelDb, actorId: string, attemptId: string, seq: number, now: number): void {
+  db.raw.prepare(`UPDATE inbox SET drained_at = ? WHERE seq = ? AND target_actor_id = ?`).run(now, seq, actorId);
+  db.raw.prepare(`INSERT INTO turn_attempt_takes (actor_id, attempt_id, inbox_seq) VALUES (?, ?, ?)`).run(actorId, attemptId, seq);
+}
+
 describe('Per-seq turn crash recovery prevents draining unexecuted inbox messages', () => {
+  it('survives a real child SIGKILL immediately after ctx post --end and settles once on Kernel restart', async () => {
+    const h = await startTestKernel({ prefix: 'leaf-turn-rec-post-end-kill-', connectClient: false });
+    let restartedDb: KernelDb | undefined;
+    let restartedServer: KernelServer | undefined;
+    try {
+      const now = 1_760_000_030_000;
+      let seq = 0;
+      h.db.inTransaction(() => {
+        seedRootActor(h.db, 'root', { budgetCents: -1 });
+        seedWorkerActor(h.db, 'w-post-end-kill', 'PostEndKillWorker', now, 'running');
+        seq = seedInbox(h.db, 'w-post-end-kill', 'run and report', {
+          senderId: 'root', kind: 'delegate', now: now - 1_000,
+        });
+      });
+
+      const leaseClient = await h.connectClient();
+      const acquired = await leaseClient.request<AcquireTurnResult>({
+        op: 'turn.acquire', actorId: 'w-post-end-kill', turnId: 'turn-post-end-kill', maxAttempts: 3,
+      });
+      assert.equal(acquired.ok, true);
+      assert.deepEqual(acquired.claimedInboxSeqs, [seq]);
+      const attemptId = acquired.attemptId;
+      const leaseEpoch = acquired.leaseEpoch;
+
+      const child = fork(new URL('./helpers/post-end-before-crash.ts', import.meta.url), [JSON.stringify({
+        dbPath: h.dbPath,
+        socketPath: h.sockPath,
+        actorId: 'w-post-end-kill',
+        turnId: 'turn-post-end-kill',
+        leaseEpoch,
+      })]);
+      const [exitCode, signal] = await once(child, 'exit') as [number | null, NodeJS.Signals | null];
+      assert.equal(exitCode, null, 'child must not exit cleanly before the kill');
+      assert.equal(signal, 'SIGKILL');
+
+      await h.server.close();
+      h.db.close();
+      restartedDb = openKernelDb(h.dbPath);
+      restartedServer = new KernelServer(restartedDb, {
+        tracesDir: h.tracesDir,
+        socketPath: h.sockPath,
+        groupCommitMs: 2,
+        idleSweepIntervalMs: 0,
+        walCheckpointIntervalMs: 0,
+        casGcIntervalMs: 0,
+      });
+      await restartedServer.start();
+
+      const attempt = restartedDb.raw.prepare(
+        `SELECT status, failure_reason FROM turn_attempts WHERE attempt_id = ?`,
+      ).get(attemptId) as { status: string; failure_reason: string | null };
+      assert.equal(attempt.status, 'completed');
+      assert.equal(attempt.failure_reason, 'ctx_post_end_recovered');
+      assert.notEqual(
+        (restartedDb.raw.prepare(`SELECT drained_at FROM inbox WHERE seq = ?`).get(seq) as { drained_at: number | null }).drained_at,
+        null,
+      );
+      assert.equal(
+        (restartedDb.raw.prepare(`SELECT status FROM turn_attempt_inbox WHERE attempt_id = ? AND inbox_seq = ?`)
+          .get(attemptId, seq) as { status: string }).status,
+        'completed',
+      );
+      assert.equal(
+        restartedDb.raw.prepare(`SELECT COUNT(*) AS n FROM messages_meta WHERE actor_id = ? AND kind = 'turn_interrupted'`)
+          .get('w-post-end-kill')?.n,
+        0,
+      );
+    } finally {
+      await restartedServer?.close().catch(() => {});
+      try { restartedDb?.close(); } catch { /* already closed */ }
+      await h.cleanup();
+    }
+  });
+
+  it('recovers a durable ctx post --end as completed without replaying the claimed input', async () => {
+    const h = await startTestKernel({ prefix: 'leaf-turn-rec-post-end-', connectClient: false });
+    try {
+      const ctx = extractHandlerCtx(h.server);
+      const now = 1_760_000_000_000;
+      let seq = 0;
+      h.db.inTransaction(() => {
+        seedRootActor(h.db, 'root', { budgetCents: -1 });
+        seedWorkerActor(h.db, 'w-post-end', 'PostEndWorker', now, 'running');
+        seq = seedInbox(h.db, 'w-post-end', 'run and report', { senderId: 'root', kind: 'delegate', now: now - 1_000 });
+        const claim = claimTurnAttemptInTx(h.db.raw, {
+          actorId: 'w-post-end', turnId: 'turn-post-end', leaseEpoch: 11,
+          attemptId: 'attempt-post-end', ownerConnId: 'runner-post-end', now: now - 500, maxAttempts: 3,
+        });
+        durablyTakeClaimedInbox(h.db, 'w-post-end', claim.attemptId, seq, now - 250);
+        h.db.raw.prepare(`INSERT INTO inbox
+          (target_actor_id, sender_id, kind, payload, read_urgency, deliver_at, drained_at, created_at)
+          VALUES ('root', 'w-post-end', 'message', ?, 'now', ?, NULL, ?)`)
+          .run(JSON.stringify({ text: 'finished', end: true, turnId: 'turn-post-end', leaseEpoch: 11 }), now - 100, now - 100);
+      });
+
+      h.db.inTransaction(() => {
+        const recovered = recoverInterruptedActorsInTx(ctx, [{ id: 'w-post-end' }], 'kernel_restart', now);
+        assert.deepEqual(recovered.resumedActorIds, []);
+        assert.deepEqual(recovered.exhaustedActorIds, []);
+      });
+
+      const inbox = h.db.raw.prepare(`SELECT drained_at FROM inbox WHERE seq = ?`).get(seq) as { drained_at: number | null };
+      assert.notEqual(inbox.drained_at, null, 'post-end recovery must leave the claimed input drained');
+      const attempt = h.db.raw.prepare(`SELECT status, failure_reason FROM turn_attempts WHERE attempt_id = ?`).get('attempt-post-end') as { status: string; failure_reason: string | null };
+      assert.equal(attempt.status, 'completed');
+      assert.equal(attempt.failure_reason, 'ctx_post_end_recovered');
+      const child = h.db.raw.prepare(`SELECT status FROM turn_attempt_inbox WHERE attempt_id = ? AND inbox_seq = ?`).get('attempt-post-end', seq) as { status: string };
+      assert.equal(child.status, 'completed');
+      assert.equal(h.db.raw.prepare(`SELECT COUNT(*) AS n FROM messages_meta WHERE actor_id = 'w-post-end' AND kind = 'turn_interrupted'`).get()?.n, 0);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('does not let an older end=true turn settle a newer crashed turn, and restores the newer claim', async () => {
+    const h = await startTestKernel({ prefix: 'leaf-turn-rec-post-end-old-', connectClient: false });
+    try {
+      const ctx = extractHandlerCtx(h.server);
+      const base = 1_760_000_010_000;
+      let firstSeq = 0;
+      let secondSeq = 0;
+      h.db.inTransaction(() => {
+        seedRootActor(h.db, 'root', { budgetCents: -1 });
+        seedWorkerActor(h.db, 'w-post-end-old', 'PostEndOldWorker', base, 'running');
+        firstSeq = seedInbox(h.db, 'w-post-end-old', 'first', { senderId: 'root', kind: 'delegate', now: base - 2_000 });
+        const claim = claimTurnAttemptInTx(h.db.raw, {
+          actorId: 'w-post-end-old', turnId: 'turn-old', leaseEpoch: 21,
+          attemptId: 'attempt-old', ownerConnId: 'runner-old', now: base - 1_500, maxAttempts: 3,
+        });
+        durablyTakeClaimedInbox(h.db, 'w-post-end-old', claim.attemptId, firstSeq, base - 1_400);
+        h.db.raw.prepare(`INSERT INTO inbox
+          (target_actor_id, sender_id, kind, payload, read_urgency, deliver_at, drained_at, created_at)
+          VALUES ('root', 'w-post-end-old', 'message', ?, 'now', ?, NULL, ?)`)
+          .run(JSON.stringify({ text: 'old done', end: true, turnId: 'turn-old', leaseEpoch: 21 }), base - 1_300, base - 1_300);
+        recoverInterruptedActorsInTx(ctx, [{ id: 'w-post-end-old' }], 'kernel_restart', base - 1_000);
+      });
+
+      h.db.inTransaction(() => {
+        h.db.raw.prepare(`UPDATE actors SET status = 'running' WHERE id = 'w-post-end-old'`).run();
+        secondSeq = seedInbox(h.db, 'w-post-end-old', 'second', { senderId: 'root', kind: 'delegate', now: base - 900 });
+        const claim = claimTurnAttemptInTx(h.db.raw, {
+          actorId: 'w-post-end-old', turnId: 'turn-new', leaseEpoch: 22,
+          attemptId: 'attempt-new', ownerConnId: 'runner-new', now: base - 800, maxAttempts: 3,
+        });
+        durablyTakeClaimedInbox(h.db, 'w-post-end-old', claim.attemptId, secondSeq, base - 700);
+        const recovered = recoverInterruptedActorsInTx(ctx, [{ id: 'w-post-end-old' }], 'runner_disconnect', base - 600);
+        assert.deepEqual(recovered.resumedActorIds, ['w-post-end-old']);
+      });
+
+      assert.equal((h.db.raw.prepare(`SELECT drained_at FROM inbox WHERE seq = ?`).get(firstSeq) as { drained_at: number | null }).drained_at !== null, true);
+      assert.equal((h.db.raw.prepare(`SELECT drained_at FROM inbox WHERE seq = ?`).get(secondSeq) as { drained_at: number | null }).drained_at, null);
+      assert.equal((h.db.raw.prepare(`SELECT status FROM turn_attempts WHERE attempt_id = 'attempt-new'`).get() as { status: string }).status, 'interrupted');
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('restores the claimed input after a non-ending post followed by a crash', async () => {
+    const h = await startTestKernel({ prefix: 'leaf-turn-rec-post-progress-', connectClient: false });
+    try {
+      const ctx = extractHandlerCtx(h.server);
+      const now = 1_760_000_020_000;
+      let seq = 0;
+      h.db.inTransaction(() => {
+        seedRootActor(h.db, 'root', { budgetCents: -1 });
+        seedWorkerActor(h.db, 'w-post-progress', 'PostProgressWorker', now, 'running');
+        seq = seedInbox(h.db, 'w-post-progress', 'run and continue', { senderId: 'root', kind: 'delegate', now: now - 1_000 });
+        const claim = claimTurnAttemptInTx(h.db.raw, {
+          actorId: 'w-post-progress', turnId: 'turn-progress', leaseEpoch: 31,
+          attemptId: 'attempt-progress', ownerConnId: 'runner-progress', now: now - 500, maxAttempts: 3,
+        });
+        durablyTakeClaimedInbox(h.db, 'w-post-progress', claim.attemptId, seq, now - 250);
+        h.db.raw.prepare(`INSERT INTO inbox
+          (target_actor_id, sender_id, kind, payload, read_urgency, deliver_at, drained_at, created_at)
+          VALUES ('root', 'w-post-progress', 'message', ?, 'now', ?, NULL, ?)`)
+          .run(JSON.stringify({ text: 'progress', turnId: 'turn-progress', leaseEpoch: 31 }), now - 100, now - 100);
+        recoverInterruptedActorsInTx(ctx, [{ id: 'w-post-progress' }], 'runner_disconnect', now);
+      });
+
+      assert.equal((h.db.raw.prepare(`SELECT drained_at FROM inbox WHERE seq = ?`).get(seq) as { drained_at: number | null }).drained_at, null);
+      assert.equal((h.db.raw.prepare(`SELECT status FROM turn_attempts WHERE attempt_id = 'attempt-progress'`).get() as { status: string }).status, 'interrupted');
+      assert.equal((h.db.raw.prepare(`SELECT status FROM turn_attempt_inbox WHERE attempt_id = 'attempt-progress' AND inbox_seq = ?`).get(seq) as { status: string }).status, 'interrupted');
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it('drains only exhausted msg A on attempt 3/3 while leaving newly arrived msg B pending, untainted, and resumed', async () => {
     const h = await startTestKernel({
       prefix: 'leaf-turn-rec-p01-',
