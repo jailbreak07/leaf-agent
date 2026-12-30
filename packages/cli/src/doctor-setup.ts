@@ -299,7 +299,8 @@ const SETUP_HELP = `leaf setup — Primary single-host Leaf Agent configuration
 Usage:
   leaf setup [options]
   leaf setup scan-work [--days N] [--max-bytes N] [--max-projects N] [--roots <dir>] [--home <dir>] [--json]
-  leaf setup import-history [--project <dir> ...] [--apply] [--clear] [--source claude|codex] [--data-dir <dir>] [--gateway-url <url>] [--token <secret> | --passphrase <secret>] [--json]
+  leaf setup import-history [--project <dir> ...] [--apply | --clear] [--source claude|codex] [--data-dir <dir>] [--gateway-url <url>] [--token <secret> | --passphrase <secret>] [--json]
+                           (read-only preview by default; --apply requires at least one --project <dir>)
 
 Options:
   --runtime <auto|claude|codex|agy|opencode|devin|kimi|pi|api>  Runtime mode (default: auto)
@@ -1563,6 +1564,107 @@ function buildDesktopImports(
   };
 }
 
+function buildApiCredentialsCheck(
+  creds: ReturnType<typeof inspectProviderCredentials>,
+  providerKeysPath: string,
+): { readonly check: LeafDoctorCheck; readonly hasMissingEnvWarning: boolean } {
+  const configuredApiProviders = creds.providers.filter((p) => p.configured);
+  const rejectedEnvApiProviders = creds.providers.filter(
+    (p) => !p.configured && creds.rejectedEnvByKind.has(p.provider),
+  );
+  const unsetEnvApiProviders = creds.providers.filter(
+    (p) => !p.configured && p.apiKeyEnv && !creds.rejectedEnvByKind.has(p.provider),
+  );
+  if (!creds.fileValid) {
+    return {
+      hasMissingEnvWarning: false,
+      check: {
+        id: 'api_credentials',
+        label: 'API credentials',
+        status: 'fail',
+        detail: `Failed to parse ${providerKeysPath}: ${creds.fileError ?? 'invalid JSON'}`,
+        fix: `Back up ${providerKeysPath} and run \`leaf setup --force ...\` to rebuild clean config (or repair its JSON manually).`,
+      },
+    };
+  }
+  if (creds.insecureMode !== undefined) {
+    return {
+      hasMissingEnvWarning: false,
+      check: {
+        id: 'api_credentials',
+        label: 'API credentials',
+        status: 'warn',
+        detail: `${providerKeysPath} has loose permissions (0${creds.insecureMode.toString(8)}); expected 0600`,
+        fix: `chmod 600 "${providerKeysPath}"`,
+      },
+    };
+  }
+  if (configuredApiProviders.length > 0) {
+    const activeDetail = configuredApiProviders
+      .map((p) => `${p.provider} (${p.source}${p.keyFingerprint ? ` ${p.keyFingerprint}` : ''}${p.baseUrl ? ` @ ${p.baseUrl}` : ''})`)
+      .join('; ');
+    const unsetSuffix =
+      unsetEnvApiProviders.length > 0
+        ? `; unset env refs: ${unsetEnvApiProviders.map((p) => `${p.provider} ($${p.apiKeyEnv})`).join(', ')}`
+        : '';
+    const rejectedSuffix =
+      rejectedEnvApiProviders.length > 0
+        ? `; disallowed env refs: ${rejectedEnvApiProviders.map((p) => `${p.provider} ($${p.apiKeyEnv})`).join(', ')}`
+        : '';
+    return {
+      hasMissingEnvWarning: false,
+      check: {
+        id: 'api_credentials',
+        label: 'API credentials',
+        status: 'ok',
+        detail: `${activeDetail}${unsetSuffix}${rejectedSuffix}`,
+      },
+    };
+  }
+  if (rejectedEnvApiProviders.length > 0) {
+    const details = rejectedEnvApiProviders
+      .map((p) => {
+        const rej = creds.rejectedEnvByKind.get(p.provider)!;
+        return `${p.provider} ($${rej.envName}): ${rej.reason}`;
+      })
+      .join('; ');
+    return {
+      hasMissingEnvWarning: true,
+      check: {
+        id: 'api_credentials',
+        label: 'API credentials',
+        status: 'warn',
+        detail: `Disallowed apiKeyEnv referenced in ${providerKeysPath}: ${details}`,
+        fix: `Re-run \`leaf setup --runtime api --provider ${rejectedEnvApiProviders[0]!.provider} --api-key-env <UPPERCASE_API_KEY>\` with an allowed uppercase *_API_KEY or *_KEY variable name (e.g. OPENAI_API_KEY or CUSTOM_KEY).`,
+      },
+    };
+  }
+  if (unsetEnvApiProviders.length > 0) {
+    const missingVars = unsetEnvApiProviders.map((p) => p.apiKeyEnv!).join(', ');
+    return {
+      hasMissingEnvWarning: true,
+      check: {
+        id: 'api_credentials',
+        label: 'API credentials',
+        status: 'warn',
+        detail: `Provider key env var(s) referenced in ${providerKeysPath} are unset: ${unsetEnvApiProviders
+          .map((p) => `${p.provider} ($${p.apiKeyEnv})`)
+          .join(', ')}`,
+        fix: `Export ${missingVars} in your environment.`,
+      },
+    };
+  }
+  return {
+    hasMissingEnvWarning: false,
+    check: {
+      id: 'api_credentials',
+      label: 'API credentials',
+      status: 'info',
+      detail: 'No API key file or provider env vars configured',
+    },
+  };
+}
+
 interface StagedReadinessOverrides {
   readonly getSettingsData: () => Record<string, unknown>;
   readonly providerKeysReadPath?: string;
@@ -1747,82 +1849,12 @@ async function inspectReadiness(
 
   // 4. API key file & environment credentials
   const configuredApiProviders = creds.providers.filter((p) => p.configured);
-  let hasMissingEnvWarning = false;
-  const rejectedEnvApiProviders = creds.providers.filter(
-    (p) => !p.configured && creds.rejectedEnvByKind.has(p.provider),
-  );
   const unsetEnvApiProviders = creds.providers.filter(
     (p) => !p.configured && p.apiKeyEnv && !creds.rejectedEnvByKind.has(p.provider),
   );
-  if (!creds.fileValid) {
-    checks.push({
-      id: 'api_credentials',
-      label: 'API credentials',
-      status: 'fail',
-      detail: `Failed to parse ${providerKeysPath}: ${creds.fileError ?? 'invalid JSON'}`,
-      fix: `Back up ${providerKeysPath} and run \`leaf setup --force ...\` to rebuild clean config (or repair its JSON manually).`,
-    });
-  } else if (creds.insecureMode !== undefined) {
-    checks.push({
-      id: 'api_credentials',
-      label: 'API credentials',
-      status: 'warn',
-      detail: `${providerKeysPath} has loose permissions (0${creds.insecureMode.toString(8)}); expected 0600`,
-      fix: `chmod 600 "${providerKeysPath}"`,
-    });
-  } else if (configuredApiProviders.length > 0) {
-    const activeDetail = configuredApiProviders
-      .map((p) => `${p.provider} (${p.source}${p.keyFingerprint ? ` ${p.keyFingerprint}` : ''}${p.baseUrl ? ` @ ${p.baseUrl}` : ''})`)
-      .join('; ');
-    const unsetSuffix =
-      unsetEnvApiProviders.length > 0
-        ? `; unset env refs: ${unsetEnvApiProviders.map((p) => `${p.provider} ($${p.apiKeyEnv})`).join(', ')}`
-        : '';
-    const rejectedSuffix =
-      rejectedEnvApiProviders.length > 0
-        ? `; disallowed env refs: ${rejectedEnvApiProviders.map((p) => `${p.provider} ($${p.apiKeyEnv})`).join(', ')}`
-        : '';
-    checks.push({
-      id: 'api_credentials',
-      label: 'API credentials',
-      status: 'ok',
-      detail: `${activeDetail}${unsetSuffix}${rejectedSuffix}`,
-    });
-  } else if (rejectedEnvApiProviders.length > 0) {
-    hasMissingEnvWarning = true;
-    const details = rejectedEnvApiProviders
-      .map((p) => {
-        const rej = creds.rejectedEnvByKind.get(p.provider)!;
-        return `${p.provider} ($${rej.envName}): ${rej.reason}`;
-      })
-      .join('; ');
-    checks.push({
-      id: 'api_credentials',
-      label: 'API credentials',
-      status: 'warn',
-      detail: `Disallowed apiKeyEnv referenced in ${providerKeysPath}: ${details}`,
-      fix: `Re-run \`leaf setup --runtime api --provider ${rejectedEnvApiProviders[0]!.provider} --api-key-env <UPPERCASE_API_KEY>\` with an allowed uppercase *_API_KEY or *_KEY variable name (e.g. OPENAI_API_KEY or CUSTOM_KEY).`,
-    });
-  } else if (unsetEnvApiProviders.length > 0) {
-    hasMissingEnvWarning = true;
-    const missingVars = unsetEnvApiProviders.map((p) => p.apiKeyEnv!).join(', ');
-    checks.push({
-      id: 'api_credentials',
-      label: 'API credentials',
-      status: 'warn',
-      detail: `Provider key env var(s) referenced in ${providerKeysPath} are unset: ${unsetEnvApiProviders
-        .map((p) => `${p.provider} ($${p.apiKeyEnv})`)
-        .join(', ')}`,
-      fix: `Export ${missingVars} in your environment.`,
-    });
-  } else {
-    checks.push({
-      id: 'api_credentials',
-      label: 'API credentials',
-      status: 'info',
-      detail: 'No API key file or provider env vars configured',
-    });
-  }
+  const apiCredsResult = buildApiCredentialsCheck(creds, providerKeysPath);
+  const hasMissingEnvWarning = apiCredsResult.hasMissingEnvWarning;
+  checks.push(apiCredsResult.check);
 
   // 5. Settings & Policy config integrity
   const settingsRes = staged
@@ -3553,29 +3585,21 @@ export async function runLeafSetup(opts: RunLeafSetupOptions = {}): Promise<Leaf
         env,
         platform,
       });
-      const persistedSettings = settingsCorrupt ? {} : previousSettings;
       const reportedDoctor: LeafDoctorReport =
         filesWritten.length === 0
-          ? {
-              ...doctor,
-              runtimes: {
-                ...doctor.runtimes,
-                configured: {
-                  rootRuntime:
-                    nonEmpty(persistedSettings.rootRuntime) ??
-                    nonEmpty(persistedSettings['runtime.root']) ??
-                    null,
-                  defaultModel:
-                    nonEmpty(prevPolicy.defaultModel) ??
-                    nonEmpty(persistedSettings['model.root']) ??
-                    nonEmpty(persistedSettings.defaultModel) ??
-                    null,
-                  providerBaseUrl: nonEmpty(persistedSettings.providerBaseUrl) ?? null,
-                  workspaceDir: nonEmpty(persistedSettings.workspaceDir) ?? null,
-                  onboardingCompleted: persistedSettings.onboardingCompleted === true,
-                },
-              },
-            }
+          ? reconcileRolledBackDoctorReport(doctor, {
+              settingsPath,
+              policyPath,
+              providerKeysPath,
+              dataDir,
+              effectiveHomeDir,
+              cwd: opts.cwd,
+              env,
+              platform,
+              readDeviceId: opts.readDeviceId,
+              hadStagedKeys: Boolean(stagedKeysPath),
+              stagedRootRuntime: rootRuntime,
+            })
           : doctor;
       return {
         schemaVersion: 1,
@@ -3801,6 +3825,163 @@ function apiKeyPipe(platform: NodeJS.Platform): string {
   return platform === 'win32' ? '$env:API_KEY |' : `printf '%s' "$API_KEY" |`;
 }
 
+function reconcileRolledBackDoctorReport(
+  doctor: LeafDoctorReport,
+  opts: {
+    readonly settingsPath: string;
+    readonly policyPath: string;
+    readonly providerKeysPath: string;
+    readonly dataDir: string;
+    readonly effectiveHomeDir: string;
+    readonly cwd?: string;
+    readonly env: NodeJS.ProcessEnv;
+    readonly platform: NodeJS.Platform;
+    readonly readDeviceId?: (targetPath: string) => number | null;
+    readonly hadStagedKeys: boolean;
+    readonly stagedRootRuntime: string;
+  },
+): LeafDoctorReport {
+  const actualCreds = inspectProviderCredentials(opts.providerKeysPath, opts.env, opts.platform);
+  const actualSettingsRes = readJsonObjectSafe(opts.settingsPath);
+  const actualPolicySnap = new PolicyStore({
+    policyFilePath: opts.policyPath,
+    env: opts.env,
+    warnStream: { write: () => true },
+  }).getSnapshot();
+  const actualConfiguredApiProviders = actualCreds.providers.filter((p) => p.configured);
+  const persistedSettings = actualSettingsRes.ok ? actualSettingsRes.data : {};
+  const persistedConfigured: LeafDoctorReport['runtimes']['configured'] = {
+    rootRuntime:
+      nonEmpty(persistedSettings.rootRuntime) ??
+      nonEmpty(persistedSettings['runtime.root']) ??
+      null,
+    defaultModel:
+      nonEmpty(actualPolicySnap.policy.defaultModel) ??
+      nonEmpty(persistedSettings['model.root']) ??
+      nonEmpty(persistedSettings.defaultModel) ??
+      null,
+    providerBaseUrl:
+      nonEmpty(persistedSettings.providerBaseUrl) ??
+      actualConfiguredApiProviders.find((p) => p.baseUrl)?.baseUrl ??
+      null,
+    workspaceDir: nonEmpty(persistedSettings.workspaceDir) ?? null,
+    onboardingCompleted: persistedSettings.onboardingCompleted === true,
+  };
+
+  const actualInvalidFiles = [
+    ...(!actualSettingsRes.ok ? [opts.settingsPath] : []),
+    ...(actualPolicySnap.lastError ? [opts.policyPath] : []),
+  ];
+  const actualConfigOk = actualInvalidFiles.length === 0;
+  const persistedConfigCheck: LeafDoctorCheck = !actualConfigOk
+    ? {
+        id: 'config',
+        label: 'Leaf configuration',
+        status: 'fail',
+        detail: `Config error: ${actualSettingsRes.error ?? actualPolicySnap.lastError}`,
+        fix: `Back up ${actualInvalidFiles.join(', ')} and run \`leaf setup --force\` to rebuild clean config (or repair the JSON manually).`,
+      }
+    : persistedConfigured.rootRuntime || persistedConfigured.defaultModel
+      ? {
+          id: 'config',
+          label: 'Leaf configuration',
+          status: 'ok',
+          detail: `rootRuntime=${persistedConfigured.rootRuntime ?? 'unset'}${persistedConfigured.defaultModel ? `, defaultModel=${persistedConfigured.defaultModel}` : ''} (existing config preserved; staged setup not saved)`,
+        }
+      : {
+          id: 'config',
+          label: 'Leaf configuration',
+          status: 'info',
+          detail: 'Not initialized yet (no changes saved)',
+        };
+
+  const actualApiCheck = buildApiCredentialsCheck(actualCreds, opts.providerKeysPath).check;
+  const persistedWorkspaceCheck: LeafDoctorCheck | undefined =
+    persistedConfigured.workspaceDir && !isWorkspaceDirectory(persistedConfigured.workspaceDir)
+      ? {
+          id: 'workspace',
+          label: 'Workspace',
+          status: 'warn',
+          detail: `Missing or invalid workspace directory: ${persistedConfigured.workspaceDir}`,
+          fix: `Restore the workspace directory or update workspaceDir in ${opts.settingsPath}.`,
+        }
+      : undefined;
+  const persistedWorktreeCowCheck = checkWorktreeVolumeCow({
+    cwd: opts.cwd?.trim() ? path.resolve(opts.cwd.trim()) : process.cwd(),
+    configuredWorkspaceDir: persistedConfigured.workspaceDir,
+    dataDir: opts.dataDir,
+    homeDir: opts.effectiveHomeDir,
+    env: opts.env,
+    platform: opts.platform,
+    readDeviceId: opts.readDeviceId,
+  });
+
+  const checks: LeafDoctorCheck[] = [];
+  for (const check of doctor.checks) {
+    if (check.id === 'workspace' || check.id === 'worktree_cow') {
+      continue;
+    }
+    if (check.id === 'api_credentials' && opts.hadStagedKeys) {
+      if (!actualCreds.fileValid) {
+        checks.push(actualApiCheck);
+      } else if (check.status === 'warn') {
+        if (actualApiCheck.status === 'warn' && actualApiCheck.detail === check.detail) {
+          checks.push(actualApiCheck);
+        } else {
+          const unsetPrefix = `Provider key env var(s) referenced in ${opts.providerKeysPath} are unset:`;
+          const disallowedPrefix = `Disallowed apiKeyEnv referenced in ${opts.providerKeysPath}:`;
+          const detail = check.detail.startsWith(unsetPrefix)
+            ? `Requested provider key env var(s) are unset (not saved):${check.detail.slice(unsetPrefix.length)}`
+            : check.detail.startsWith(disallowedPrefix)
+              ? `Requested disallowed apiKeyEnv (not saved):${check.detail.slice(disallowedPrefix.length)}`
+              : check.detail;
+          checks.push({ ...check, detail });
+        }
+      } else {
+        checks.push(actualApiCheck);
+      }
+      continue;
+    }
+    if (check.id === 'config') {
+      checks.push(persistedConfigCheck);
+      if (persistedWorkspaceCheck) checks.push(persistedWorkspaceCheck);
+      if (persistedWorktreeCowCheck) checks.push(persistedWorktreeCowCheck);
+      continue;
+    }
+    if (
+      check.id === 'execution_backend' &&
+      persistedConfigured.rootRuntime !== opts.stagedRootRuntime &&
+      check.detail.startsWith('Configured rootRuntime ')
+    ) {
+      checks.push({
+        ...check,
+        detail: `Selected rootRuntime ${check.detail.slice('Configured rootRuntime '.length)}`,
+      });
+      continue;
+    }
+    checks.push(check);
+  }
+
+  const executionBackendFix = checks.find((c) => c.id === 'execution_backend')?.fix;
+  const fixes = dedupeDoctorFixes(
+    checks
+      .filter((c) => c.fix && (c.status === 'fail' || c.status === 'warn' || (!doctor.ready && c.id === 'execution_backend')))
+      .filter((c) => !(c.id === 'local_runtimes' && executionBackendFix?.includes(c.fix!)))
+      .map((c) => c.fix!),
+  );
+
+  return {
+    ...doctor,
+    runtimes: {
+      ...doctor.runtimes,
+      apiProviders: actualCreds.providers,
+      configured: persistedConfigured,
+    },
+    checks,
+    fixes,
+  };
+}
+
 function setupRecoveryGuidance(
   doctor: LeafDoctorReport,
   context: {
@@ -3821,41 +4002,41 @@ function setupRecoveryGuidance(
           ? `$env:${apiKeyEnv}="<your-api-key>"`
           : `export ${apiKeyEnv}="<your-api-key>"`;
       return {
-        hint: `环境变量 ${apiKeyEnv} 尚未设置，API 配置未保存。请先设置该环境变量后重试，或改用 --api-key-stdin / 网页向导保存密钥。`,
+        hint: `Environment variable ${apiKeyEnv} is not set; API configuration was not saved. Set it and retry, or store a key with --api-key-stdin or the web setup wizard.`,
         remediation: [
-          `设置 ${exportCmd}，然后重新运行 \`leaf setup --runtime api${providerFlag} --api-key-env ${apiKeyEnv}\``,
-          `直接通过标准输入保存密钥（${apiKeyPipe(platform)} leaf setup --runtime api${providerFlag} --api-key-stdin），或运行 \`leaf up\` 在网页向导中保存密钥`,
+          `Set \`${exportCmd}\`, then re-run \`leaf setup --runtime api${providerFlag} --api-key-env ${apiKeyEnv}\``,
+          `Save the key via stdin (\`${apiKeyPipe(platform)} leaf setup --runtime api${providerFlag} --api-key-stdin\`), or run \`leaf up\` to configure it in the web setup wizard`,
         ],
       };
     }
     return {
-      hint: 'API 运行时配置尚未就绪，未写入任何配置文件。请按上方警告补齐参数或凭据后重试，或运行 `leaf up` 在网页向导中配置。',
+      hint: 'API runtime configuration is not ready; no configuration files were written. Fix the missing options or credentials shown above and retry, or run `leaf up` to configure it in the web setup wizard.',
       remediation: [
-        `补齐所需 API 参数或凭据后重新运行 \`leaf setup --runtime api${providerFlag}\``,
-        '或运行 `leaf up` 在网页向导中保存 API 密钥并完成配置',
+        `Supply the required API options or credentials and re-run \`leaf setup --runtime api${providerFlag}\``,
+        'Or run `leaf up` to save your API key and finish setup in the web setup wizard',
       ],
     };
   }
 
-  const apiPath = `直接初始化 API Key，例如 \`${apiKeyPipe(platform)} leaf setup --runtime api --provider openai --api-key-stdin\`，或运行 \`leaf up\` 在网页向导中配置`;
+  const apiPath = `Initialize an API key directly, e.g. \`${apiKeyPipe(platform)} leaf setup --runtime api --provider openai --api-key-stdin\`, or run \`leaf up\` to configure it in the web setup wizard`;
   if (runtimeChoice !== 'auto' && effectiveRuntime) {
     const selectedCli = doctor.runtimes.clis.find((cli) => cli.id === effectiveRuntime);
     const meta = SUPPORTED_CLI_META.find((m) => m.id === effectiveRuntime);
     if (selectedCli?.found && selectedCli.authStatus === 'unauthenticated') {
       const loginHint = meta?.loginHint ?? `${effectiveRuntime} login`;
       return {
-        hint: `已检测到 ${effectiveRuntime} CLI，但登录凭据不可用。请先登录该 CLI 后重试，或改用 API Key / 网页向导完成初始化。`,
+        hint: `Detected ${effectiveRuntime} CLI, but local login credentials are unavailable; configuration was not saved. Log in and retry, or use an API key / web setup wizard.`,
         remediation: [
-          `运行 \`${loginHint}\`，然后重新运行 \`leaf setup --runtime ${effectiveRuntime}\``,
+          `Run \`${loginHint}\`, then re-run \`leaf setup --runtime ${effectiveRuntime}\``,
           apiPath,
         ],
       };
     }
     if (!selectedCli?.found) {
       return {
-        hint: `未在 PATH 中检测到 ${effectiveRuntime} CLI，配置未保存。请先安装该 CLI，或改用 API Key / 网页向导完成初始化。`,
+        hint: `${effectiveRuntime} CLI was not found on PATH; configuration was not saved. Install it first, or use an API key / web setup wizard.`,
         remediation: [
-          `安装 ${meta?.name ?? effectiveRuntime} 后重新运行 \`leaf setup --runtime ${effectiveRuntime}\``,
+          `Install ${meta?.name ?? effectiveRuntime}, then re-run \`leaf setup --runtime ${effectiveRuntime}\``,
           apiPath,
         ],
       };
@@ -3867,9 +4048,9 @@ function setupRecoveryGuidance(
   if (unauthenticated.length === 0) return undefined;
   const loginCommands = [...new Set(unauthenticated.map((cli) =>
     SUPPORTED_CLI_META.find((meta) => meta.id === cli.id)?.loginHint ?? `${cli.id} login`))];
-  const loginPath = `${loginCommands.join(' 或 ')}，然后重新运行 \`leaf setup --runtime auto\``;
+  const loginPath = `Run ${loginCommands.map((cmd) => `\`${cmd}\``).join(' or ')}, then re-run \`leaf setup --runtime auto\``;
   return {
-    hint: '已检测到本机 CLI，但登录凭据不可用。请选择登录 CLI 后重试，或改用 API Key / 网页向导完成初始化。',
+    hint: 'Detected local CLI(s), but local login credentials are unavailable; configuration was not saved. Log in and retry, or use an API key / web setup wizard.',
     remediation: [loginPath, apiPath],
   };
 }
@@ -4051,6 +4232,7 @@ export async function runLeafSetupCli(
       stdout: io.stdout ?? ((chunk: string) => process.stdout.write(chunk)),
       stderr: io.stderr ?? ((chunk: string) => process.stderr.write(chunk)),
       env: io.env,
+      platform: io.platform,
     });
   }
 

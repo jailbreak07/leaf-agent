@@ -309,6 +309,8 @@ Usage:
     --json                          Emit machine-readable JSON output
     leaf setup scan-work [--days N] [--max-bytes N] [--max-projects N] [--roots <dir>] [--home <dir>] [--json]
                                     Explicit read-only scan of recent local CLI user prompts & active Git projects
+    leaf setup import-history [--project <dir> ...] [--apply | --clear] [--source claude|codex] [--data-dir <dir>] [--gateway-url <url>] [--json]
+                                    Preview (default), import (--apply --project <dir>), or clear (--clear) local CLI history
 
   leaf settings get|set|reset|autopilot|lan ...  Targeted settings.json edits (workspace, UI, LAN, autopilot)
   leaf policy get|set|diff ... [--data-dir <dir>]  Targeted policy.json edits (models, budgets, host-ops)
@@ -530,6 +532,13 @@ export async function runCli(argv: string[]): Promise<number> {
     if (argv[1] === 'scan-work') {
       const { runSetupTakeoverScanCli } = await import('./setup-takeover-scan.ts');
       return await runSetupTakeoverScanCli(argv.slice(2));
+    }
+    if (argv[1] === 'import-history') {
+      const { runCliHistoryImport } = await import('./cli-history-import.ts');
+      return await runCliHistoryImport(argv.slice(2), {
+        stdout: (chunk) => process.stdout.write(chunk),
+        stderr: (chunk) => process.stderr.write(chunk),
+      });
     }
     const { runLeafSetupCli } = await import('./doctor-setup.ts');
     return await runLeafSetupCli(argv.slice(1));
