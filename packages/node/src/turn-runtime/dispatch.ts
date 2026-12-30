@@ -111,7 +111,7 @@ async function executePlannedDispatch(
   const preparation = plan.preparation;
   const interrupted = () => runtime.stopping || preparation?.controller.signal.aborted ||
     runtime.env.LEAF_LOCAL_INLINE_DISPATCH_HOLD === '1';
-  const inputDrained = () => runtime.store?.db &&
+  const inputDrained = () => runtime.dispatchReads &&
     preparation?.inboxSeqs?.some(seq => !runtime.polling.isInboxSeqStillUndrained(seq));
   if (interrupted()) {
     releaseReservedSlot(remKey);

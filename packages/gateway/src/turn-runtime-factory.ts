@@ -24,8 +24,9 @@ interface GatewayTurnRuntimeOptions {
 }
 
 function openResultStore(dbPath: string, store: GatewayNodeTurnDispatcherOptions['store']) {
+  const db = (store as { db?: Parameters<typeof isTerminalActorInDb>[0] } | undefined)?.db;
   const isTerminalActor = (actorId: string) =>
-    typeof store?.db?.prepare === 'function' && isTerminalActorInDb(store.db, actorId);
+    Boolean(db && typeof db.prepare === 'function' && isTerminalActorInDb(db, actorId));
   try {
     return new NodeTurnResultStoreDb(dbPath, { isTerminalActor });
   } catch (err) {
