@@ -1205,7 +1205,7 @@ export function lookupBinaryOnPath(
         const candidate = path.posix.join(dir, binaryName);
         try {
           fs.accessSync(candidate, fs.constants.X_OK);
-          if (fs.realpathSync(candidate) === resolved) {
+          if ((fs.realpathSync.native ?? fs.realpathSync)(candidate) === resolved) {
             return candidate;
           }
         } catch {

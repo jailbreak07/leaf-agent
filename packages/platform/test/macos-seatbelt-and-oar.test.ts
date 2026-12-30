@@ -351,6 +351,49 @@ describe('macOS Seatbelt, runtime PATH pairing, and OAR contracts (@leaf/platfor
     );
   });
 
+  it('resolveCanonicalBinPath and lookPath use fs.realpathSync.native to preserve APFS on-disk casing', (t) => {
+    if (process.platform === 'win32') {
+      t.skip('[PLATFORM_ONLY] POSIX APFS casing test requires POSIX');
+      return;
+    }
+    const tmp = makeTempDir('leaf-apfs-casing-');
+    const binDir = path.join(tmp, 'BinDir');
+    fs.mkdirSync(binDir, { recursive: true });
+    const mixedBin = path.join(binDir, 'CoDeX');
+    fs.writeFileSync(mixedBin, '#!/bin/sh\necho codex\n', { mode: 0o755 });
+
+    const lowerQuery = path.join(binDir, 'codex');
+    if (fs.existsSync(lowerQuery)) {
+      // Real case-insensitive filesystem (e.g. macOS APFS)
+      assert.equal(path.basename(resolveCanonicalBinPath(lowerQuery)), 'CoDeX');
+      const looked = lookPath('codex', { env: { PATH: binDir }, platform: 'darwin' });
+      assert.ok(looked);
+      assert.equal(path.basename(looked), 'CoDeX');
+      return;
+    }
+
+    // Case-sensitive host (e.g. Linux ext4): simulate APFS realpathSync.native returning exact on-disk casing
+    fs.writeFileSync(lowerQuery, '#!/bin/sh\necho codex\n', { mode: 0o755 });
+    const origNative = fs.realpathSync.native;
+    const expected = path.join(fs.realpathSync(binDir), 'CoDeX');
+    (fs.realpathSync as typeof fs.realpathSync & { native: typeof fs.realpathSync.native }).native = ((
+      p: fs.PathLike,
+      opts?: fs.BufferEncodingOption | fs.EncodingOption,
+    ) => {
+      const out = origNative(p, opts as never);
+      if (typeof out === 'string' && path.basename(out) === 'codex') {
+        return expected;
+      }
+      return out;
+    }) as typeof fs.realpathSync.native;
+    try {
+      assert.equal(resolveCanonicalBinPath(lowerQuery), expected);
+      assert.equal(lookPath('codex', { env: { PATH: binDir }, platform: 'darwin' }), expected);
+    } finally {
+      (fs.realpathSync as typeof fs.realpathSync & { native: typeof fs.realpathSync.native }).native = origNative;
+    }
+  });
+
   it('OAR only forwards an explicitly requested Pi RPC pipe, never an incidental open fd 3', () => {
     const url = new URL('../src/sandbox-seatbelt-rules.ts', import.meta.url);
     const code = `import { hasOarRpcPipe } from '${url.href}';

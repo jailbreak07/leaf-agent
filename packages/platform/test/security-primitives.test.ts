@@ -10,6 +10,7 @@ import {
   buildDiagnosticsBundle,
   ensureStrictHmacSecretFileSync,
   findSecretViolation,
+  isForbiddenUploadRootPath,
   isPosixSubpath,
   isSecretKeyName,
   isSensitiveFilePath,
@@ -139,6 +140,63 @@ describe('security-primitives (@leaf/platform): secret-guard, sensitive paths, s
     fs.mkdirSync(path.dirname(okFile), { recursive: true });
     fs.writeFileSync(okFile, 'ok\n', 'utf8');
     assert.equal(readFileSafelyForUpload(okFile, { maxBytes: 1024, allowRoots: [workDir], homeDir: fakeHome }).buffer.toString('utf8'), 'ok\n');
+
+    // Cross-platform Darwin policy: POSIX literal backslash dot-segments (`..\hidden`) AND
+    // case-insensitive prefix containment must hold simultaneously (never rewrite `\` -> `/` on darwin).
+    const darwinHome = '/Users/Alice';
+    const darwinWork = '/Users/Alice/Work';
+    const darwinOpts = {
+      homeDir: darwinHome,
+      workFileRoots: [darwinWork, '/private/tmp/WorkRoot', `${darwinHome}/.leaf/attachments`],
+      resolveSymlinks: false,
+      platform: 'darwin' as const,
+    };
+    for (const candidate of [
+      `${darwinHome}/..\\hidden/file.txt`,
+      '/users/alice/..\\hidden/file.txt',
+      '/USERS/ALICE/..\\hidden/file.txt',
+      '/users/alice/.hidden-dir/file.txt',
+      `${darwinWork}/..\\hidden/file.txt`,
+      '/users/alice/work/..\\hidden/file.txt',
+      '/tmp/workroot/..\\hidden/file.txt',
+      '~/..\\hidden/file.txt',
+      '..\\hidden/file.txt',
+      'sub/..\\hidden/file.txt',
+    ]) {
+      const res = isSensitiveFilePath(candidate, darwinOpts);
+      assert.equal(res.blocked, true, `expected darwin blocked: ${candidate}`);
+    }
+    for (const candidate of [
+      '/users/alice/work/deliver/report.html',
+      '/USERS/ALICE/WORK/.github/workflows/ci.yml',
+      '/tmp/workroot/deliver/report.html',
+      '/users/alice/.leaf/attachments/chart.png',
+      '/users/alice2/report.html',
+    ]) {
+      const res = isSensitiveFilePath(candidate, darwinOpts);
+      assert.equal(res.blocked, false, `expected darwin allowed: ${candidate} (got: ${res.reason})`);
+    }
+    assert.equal(
+      isSensitiveFilePath('/users/alice/.config/tool/out.txt', {
+        homeDir: darwinHome,
+        workFileRoots: ['/USERS/ALICE/.CONFIG/TOOL'],
+        resolveSymlinks: false,
+        platform: 'darwin',
+      }).blocked,
+      true,
+    );
+    assert.equal(isForbiddenUploadRootPath('/var/lib/leaf/workspaces/project/..\\hidden', 'darwin'), true);
+
+    // Windows path semantics keep `\` as a path separator alongside case-insensitive prefix checks.
+    const winOpts = {
+      homeDir: 'C:\\Users\\Alice',
+      workFileRoots: ['C:\\Users\\Alice\\Work'],
+      resolveSymlinks: false,
+      platform: 'win32' as const,
+    };
+    assert.equal(isSensitiveFilePath('c:\\users\\alice\\.hidden\\file.txt', winOpts).blocked, true);
+    assert.equal(isSensitiveFilePath('c:\\users\\alice\\work\\deliver\\report.html', winOpts).blocked, false);
+    assert.equal(isSensitiveFilePath('C:\\Users\\Alice\\..\\hidden\\file.txt', winOpts).blocked, false);
   });
 
   it('isPosixSubpath agrees across fast and slow paths for trailing slashes, ..-prefixed names, dot segments, and siblings', () => {
