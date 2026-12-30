@@ -1,4 +1,4 @@
-# Run only in the disposable windows-2022 job. Keep process handles open across
+﻿# Run only in the disposable windows-2022 job. Keep process handles open across
 # quit so a forced TerminateProcess cannot pass as a graceful child exit.
 $ErrorActionPreference = 'Stop'
 $check = Join-Path $PSScriptRoot 'smoke-windows-install.mjs'
@@ -45,13 +45,18 @@ try {
         if ($desktop.HasExited) { throw "Premature desktop exit $($desktop.ExitCode)" }
         Start-Sleep -Milliseconds 500
         try {
-            $port = [int](Get-Content -LiteralPath "$data\desktop-port" -Raw)
+            $port = if (Test-Path -LiteralPath "$data\desktop-port") {
+                [int](Get-Content -LiteralPath "$data\desktop-port" -Raw)
+            } else {
+                [int]((Get-Content -LiteralPath "$data\run\local-inline.json" -Raw | ConvertFrom-Json).port)
+            }
+            if ($port -lt 1024 -or $port -gt 65535) { continue }
             $url = "http://127.0.0.1:$port"
             $health = Invoke-RestMethod "$url/healthz" -TimeoutSec 3 -MaximumRedirection 0
             if ($health.ok -is [bool] -and $health.ok -and $health.status -ceq 'ok') { $base = $url }
         } catch { continue }
     } until ($base -or [DateTime]::UtcNow -ge $deadline)
-    if (!$base) { throw 'Timed out waiting for desktop-port and healthy Gateway' }
+    if (!$base) { throw 'Timed out waiting for local-inline.json/desktop-port and healthy Gateway' }
 
     if ($health.build -and $health.build -cne "$version+$env:LEAF_DESKTOP_BUILD_SHA") {
         throw 'Gateway did not report the expected build'

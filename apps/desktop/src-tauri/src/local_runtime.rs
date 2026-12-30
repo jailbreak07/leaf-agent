@@ -1519,9 +1519,16 @@ fn ready_gateway_url(line: &str, isolated_child: Option<(u32, &Path)>) -> Option
     let mut parsed_url = Url::parse(url).ok()?;
     if let Some((pid, dir)) = isolated_child {
         let db = Path::new(parsed.pointer("/kernel/stateDbPath")?.as_str()?);
+        let expected_db = dir.join("state.db");
+        let same_db = db == expected_db
+            || db
+                .canonicalize()
+                .ok()
+                .zip(expected_db.canonicalize().ok())
+                .is_some_and(|(a, b)| a == b);
         if parsed.pointer("/gateway/pid")?.as_u64()? != u64::from(pid)
             || parsed.pointer("/kernel/pid")?.as_u64()? != u64::from(pid)
-            || db != dir.join("state.db")
+            || !same_db
             || parsed_url.scheme() != "http"
             || parsed_url.host_str() != Some("127.0.0.1")
             || parsed_url.port().unwrap_or(0) == 0
