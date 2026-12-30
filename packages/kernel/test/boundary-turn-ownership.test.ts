@@ -696,17 +696,27 @@ describe('R61-1: boundary.commit atomic quarantine eliminates retry backoff TOCT
           'F5b: unpinned legacy trace with NULL expires_at must get a reclaimable expires_at',
         );
 
-        // 4. Run CAS GC at +15 days -> c-inactive, note-orig, tr-legacy-null-exp MUST be swept; c-active survives
+        // 4. Run CAS GC at +15 days:
+        //    - tr-legacy-null-exp (no messages_meta body) is swept immediately.
+        //    - c-inactive & note-orig stay readable while their messages_meta rows exist,
+        //      and are swept once messages_meta retention prunes their historical rows.
         const gcNow = Date.now() + 15 * DAY_MS;
         const gc1 = await runCasGcAsync(db, tracesDir, { now: gcNow });
-        assert.equal(gc1.sweptIndexRows, 3);
-        assert.equal(getTraceRow(db, 'c-inactive'), undefined);
-        assert.equal(getTraceRow(db, 'note-orig'), undefined);
+        assert.equal(gc1.sweptIndexRows, 1);
         assert.equal(getTraceRow(db, 'tr-legacy-null-exp'), undefined);
         assert.equal(fs.existsSync(legacyTrace.blobPath), false);
+        assert.ok(getTraceRow(db, 'c-inactive'), 'messages_meta-backed compact note stays readable until meta retention prunes it');
+        assert.ok(getTraceRow(db, 'note-orig'), 'messages_meta-backed note stays readable until meta retention prunes it');
         assert.ok(getTraceRow(db, 'c-active'), 'active compact note must survive GC while pinned');
 
-        // 5. A second compact deactivates c-active -> c-active becomes unpinned and is swept by GC
+        db.raw.prepare(`DELETE FROM messages_meta WHERE id IN ('c-inactive', 'note-orig')`).run();
+        const gc1AfterMetaPrune = await runCasGcAsync(db, tracesDir, { now: gcNow });
+        assert.equal(gc1AfterMetaPrune.sweptIndexRows, 2);
+        assert.equal(getTraceRow(db, 'c-inactive'), undefined);
+        assert.equal(getTraceRow(db, 'note-orig'), undefined);
+        assert.ok(getTraceRow(db, 'c-active'), 'active compact note must survive GC while pinned');
+
+        // 5. A second compact deactivates c-active -> once unpinned and pruned from messages_meta, it is swept by GC
         await client.request({
           op: 'compact.commit',
           compact: {
@@ -715,6 +725,7 @@ describe('R61-1: boundary.commit atomic quarantine eliminates retry backoff TOCT
           },
         });
         assert.equal(getTraceRow(db, 'c-active')?.pinned, 0);
+        db.raw.prepare(`DELETE FROM messages_meta WHERE id = 'c-active'`).run();
         const gc2 = await runCasGcAsync(db, tracesDir, { now: gcNow });
         assert.equal(gc2.sweptIndexRows, 1);
         assert.equal(getTraceRow(db, 'c-active'), undefined);
