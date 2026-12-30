@@ -2100,3 +2100,25 @@ it('both KernelWriteBridge transports send every RPC with the same payload', asy
   assert.deepEqual(await Promise.all(events.map(e => e.promise)), [event, event]);
   for (const stop of unsubscribe) stop();
 });
+
+it('emits an explicit unconfigured execution backend warning in leaf.ready on a fresh unconfigured profile', async (t) => {
+  const { env, config } = createInlineFixture(t, { prefix: 'leaf-unconfigured-ready-', runnerCount: 0 });
+  delete env.LEAF_MODEL_PROVIDER;
+  const stack = await startLocalInlineStack(config, env, true, {
+    hydrate: async () => env,
+    probe: async () => ({ harnesses: [], missingPi: false }),
+    discoveryDelayMs: 0,
+  });
+  try {
+    assert.equal(stack.ready.configured, false);
+    assert.ok(
+      stack.ready.warnings.some((w) =>
+        w.includes('Run "leaf setup" or open ') && w.includes(stack.ready.gateway.url) && w.includes('to connect a local CLI or API key'),
+      ),
+      `expected unconfigured backend warning in ready.warnings, got: ${JSON.stringify(stack.ready.warnings)}`,
+    );
+    await stack.discoveryDone;
+  } finally {
+    await stack.stop();
+  }
+});

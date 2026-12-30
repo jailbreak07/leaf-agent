@@ -124,7 +124,7 @@ describe("P1 regressions: main-chat empty pagination, issue-replies failure reco
 			await flushMicrotasks();
 		});
 
-		expect(container.textContent).not.toContain("排查并修复代码问题");
+		expect(container.textContent).not.toContain("盘点本机在做的项目");
 		expect(container.textContent).not.toContain("开始对话");
 		expect(container.textContent).toContain("近期消息均为工单讨论");
 		const loadOlderBtn = container.querySelector<HTMLButtonElement>("[data-chat-load-older]");
@@ -154,8 +154,18 @@ describe("P1 regressions: main-chat empty pagination, issue-replies failure reco
 
 		expect(container.textContent).toContain("开始对话");
 		expect(container.querySelector("[data-chat-load-older]")).toBeNull();
-		const starter = [...container.querySelectorAll("button")].find(button => button.textContent === "排查并修复代码问题")!;
-		expect(starter.title).toBeTruthy();
+		const starterLabels = [
+			["盘点本机在做的项目", "帮我扫一眼这台电脑上最近用 Claude Code 或 Codex 跑过的项目，理一份未收尾事项清单。"],
+			["生成可交互方案对比稿", "帮我做一份单页 HTML 交互对比报告：对比本地优先桌面应用在 SQLite、DuckDB 与 PGlite 之间的真实取舍，给出推荐结论供我点选拍板。"],
+			["多路并行深挖技术问题", "分派两路独立视角帮我拆解长周期 Agent 上下文压缩最容易丢信息的三个环节，并附上可验证的小实验设计。"],
+		] as const;
+		const buttons = [...container.querySelectorAll("button")];
+		for (const [label, prompt] of starterLabels) {
+			const match = buttons.find(button => button.textContent === label);
+			expect(match).toBeDefined();
+			expect(match!.title).toBe(prompt);
+		}
+		const starter = buttons.find(button => button.textContent === "盘点本机在做的项目")!;
 		act(() => starter.click());
 		expect(container.querySelector("textarea")?.value).toBe(starter.title);
 		expect(onSendMessage).not.toHaveBeenCalled();

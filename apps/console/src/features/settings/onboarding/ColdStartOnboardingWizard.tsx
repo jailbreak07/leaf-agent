@@ -1,4 +1,5 @@
 import "@/styles/components.css";
+import { apiFetch } from "@/data/api.ts";
 import { redactSecretLike } from "@/data/desktop/secrets.ts";
 import { workspacePathPlaceholder } from "@/data/desktop/workspace-path.ts";
 import { Button, Icon, Notice, StatusDot } from "@/ui/desktop/primitives.tsx";
@@ -9,7 +10,7 @@ import { useCliActions } from "./use-cli-actions.tsx";
 import { useOnboardingLaunch } from "./use-onboarding-launch.ts";
 import { LocalEngines } from "./LocalEngines.tsx";
 import { CustomApiSettings } from "./CustomApiSettings.tsx";
-import { lazy, Suspense, useId, useLayoutEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, CircleCheck, SlidersHorizontal } from "lucide-react";
 import ChannelPairingPanel from "../FeishuPairingPanel.tsx";
 
@@ -17,7 +18,23 @@ const HistoryImport = lazy(async () => ({ default: (await import("./CliHistoryIm
 export const READY_TITLE = "已就绪，直接开始对话";
 
 export function ColdStartOnboardingWizard(props: ColdStartOnboardingWizardProps & { onReadyChange?: (ready: boolean) => void }) {
-	const state = useOnboardingState(props);
+	const pendingHistoryProjectsRef = useRef<string[]>([]);
+	const handleSelectedHistoryChange = useCallback((projects: string[]) => {
+		pendingHistoryProjectsRef.current = projects;
+	}, []);
+	const { onComplete: externalOnComplete } = props;
+	const handleComplete = useCallback<NonNullable<ColdStartOnboardingWizardProps["onComplete"]>>((event) => {
+		const projects = pendingHistoryProjectsRef.current;
+		if (projects.length > 0) {
+			pendingHistoryProjectsRef.current = [];
+			void apiFetch("/api/onboarding/cli-history/import", {
+				method: "POST",
+				body: { projects },
+			}).catch(() => undefined);
+		}
+		externalOnComplete?.(event);
+	}, [externalOnComplete]);
+	const state = useOnboardingState({ ...props, onComplete: handleComplete });
 	const cli = useCliActions(state);
 	const actions = useOnboardingLaunch(state);
 	const {
@@ -32,7 +49,8 @@ export function ColdStartOnboardingWizard(props: ColdStartOnboardingWizardProps 
 		canLaunch,
 	} = actions;
 	const [expanded, setExpanded] = useState(false);
-	const advancedId = useId(), connectionId = useId();
+	const [channelsExpanded, setChannelsExpanded] = useState(false);
+	const advancedId = useId(), connectionId = useId(), channelsId = useId();
 	const primary = state.primaryCliEntry;
 	const ready = mode === "local_tools" && !!primary && canLaunch && cliReady(primary, state.getCliLiveState(primary.id).liveResult);
 	const open = expanded || !effectiveWorkspaceValid;
@@ -330,14 +348,26 @@ export function ColdStartOnboardingWizard(props: ColdStartOnboardingWizardProps 
 					</div>
 				</div>
 
-				<Suspense fallback={null}><HistoryImport onboarding /></Suspense>
+				<Suspense fallback={null}><HistoryImport onboarding onSelectedProjectsChange={handleSelectedHistoryChange} /></Suspense>
 
 				{canLaunch && <div data-onboarding-step="4" data-onboarding-channels="" className="ldk-step-block">
-					<div>
-						<h3 className="ldk-step-title">连接飞书或钉钉（可选）</h3>
-						<p className="ldk-field-hint mt-1">手机扫码即可随时远程发任务、收进展；也可跳过，稍后在「设置 → 消息通道」绑定。</p>
-					</div>
-					<ChannelPairingPanel onboarding />
+					<button
+						type="button"
+						className="ldk-advanced-toggle"
+						data-onboarding-channels-toggle=""
+						aria-controls={channelsId}
+						aria-expanded={channelsExpanded}
+						onClick={() => setChannelsExpanded((v) => !v)}
+					>
+						<span>远程消息接入（飞书 / 钉钉，可选）</span>
+						<ChevronDown className="ml-auto" size={16} strokeWidth={1.5} aria-hidden="true" />
+					</button>
+					{channelsExpanded ? (
+						<div id={channelsId} data-onboarding-channels-body="" className="flex flex-col gap-2">
+							<p className="ldk-field-hint">手机扫码即可随时远程发任务、收进展；也可跳过，稍后在「设置 → 消息通道」绑定。</p>
+							<ChannelPairingPanel onboarding />
+						</div>
+					) : null}
 				</div>}
 			</div>
 

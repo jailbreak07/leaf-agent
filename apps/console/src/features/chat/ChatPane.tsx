@@ -30,7 +30,7 @@ import { showToast } from "@/ui/feedback/Toast.tsx";
 import { useQuoteJump, useUndoActionQueue } from "@/ui/feedback/draft-undo-hooks.ts";
 import { useLatest } from "@/ui/use-latest.ts";
 import { registerMainChatReadOwner, useMainChatSeen, usePageVisible } from "@/ui/view-memory.ts";
-import { ArrowUpRight, Bug, FileChartColumn, ListChecks, KeyRound, RefreshCw, Square, WifiOff, Wrench } from "lucide-react";
+import { ArrowUpRight, FileChartColumn, GitBranch, ListChecks, KeyRound, RefreshCw, Square, WifiOff, Wrench } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
 	type ReactNode, type Ref } from "react";
 import { ChatPaneComposer, useAwaitingReply, type ComposerCtrl } from "./ChatComposer.tsx";
@@ -79,9 +79,9 @@ function shouldShowChannelWelcome(channels: readonly WelcomeChannel[] | undefine
 	return canScan && !configured;
 }
 const starters = [
-	[Bug, "排查并修复代码问题", "帮我排查当前项目里最影响稳定性的问题，在隔离分支修好并跑通测试后给我看结果。"],
-	[FileChartColumn, "并行调研并出交互报告", "帮我对比分析这套方案的优缺点与改动成本，产出一份可交互的 HTML 方案报告供我拍板。"],
-	[ListChecks, "清扫冗余代码与补齐测试", "帮我梳理当前仓库里的死代码和薄弱测试，给出高性价比的清理与加固清单。"],
+	[ListChecks, "盘点本机在做的项目", "帮我扫一眼这台电脑上最近用 Claude Code 或 Codex 跑过的项目，理一份未收尾事项清单。"],
+	[FileChartColumn, "生成可交互方案对比稿", "帮我做一份单页 HTML 交互对比报告：对比本地优先桌面应用在 SQLite、DuckDB 与 PGlite 之间的真实取舍，给出推荐结论供我点选拍板。"],
+	[GitBranch, "多路并行深挖技术问题", "分派两路独立视角帮我拆解长周期 Agent 上下文压缩最容易丢信息的三个环节，并附上可验证的小实验设计。"],
 ] as const;
 export function ChatPane({
 	mainSearch, issueSearch, onRevealSearch, onMainHistoryChange, mainHistoryResetSeq = 0, pendingVisit, selectedIssue = null, issueId: issueIdProp, issueTitle: issueTitleProp,

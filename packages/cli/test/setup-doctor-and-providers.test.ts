@@ -4597,5 +4597,141 @@ describe('self-host defaults, wildcard /healthz probe, and leaf setup production
         }
       }
     });
+
+    it('gives runtime-specific guidance for failed --runtime api --api-key-env and clears active runtime/model fields when unconfigured', async () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-setup-failed-guidance-'));
+      try {
+        const homeDir = path.join(tmp, 'home');
+        const binDir = path.join(tmp, 'bin');
+        const dataDir = path.join(tmp, 'data');
+        const fakePiAi = makeFakePiAiStub(tmp);
+        fs.mkdirSync(homeDir, { recursive: true });
+        fs.mkdirSync(binDir, { recursive: true });
+        const fakeCodex = path.join(binDir, process.platform === 'win32' ? 'codex.cmd' : 'codex');
+        fs.writeFileSync(
+          fakeCodex,
+          process.platform === 'win32'
+            ? '@if "%1"=="login" exit /b 1\r\n@echo codex 0.1.0\r\n'
+            : '#!/bin/sh\nif [ "$1" = "login" ]; then exit 1; fi\necho "codex 0.1.0"\n',
+          { mode: 0o755 },
+        );
+
+        const baseEnv: NodeJS.ProcessEnv = {
+          HOME: homeDir,
+          PATH: binDir,
+          LEAF_SCAN_SKIP_SYSTEM_DIRS: '1',
+          LEAF_SKIP_SHELL_ENV_HYDRATION: '1',
+          LEAF_PI_AI_PATH: fakePiAi,
+        };
+
+        const apiRes = await runLeafSetup({
+          runtime: 'api',
+          provider: 'openai',
+          model: 'gpt-test',
+          apiKeyEnv: 'MISSING_KEY',
+          dataDir,
+          homeDir,
+          env: baseEnv,
+          nodeVersion: '24.21.0',
+          skipLocalModels: true,
+          fetchFn: createOfflineFetch(),
+        });
+        assert.equal(apiRes.ok, false);
+        assert.equal(apiRes.configured, false);
+        assert.equal(apiRes.selectedRuntime, 'api');
+        assert.equal(apiRes.provider, 'openai');
+        assert.equal(apiRes.rootRuntime, null);
+        assert.equal(apiRes.projectRuntime, null);
+        assert.equal(apiRes.model, null);
+        assert.deepEqual(apiRes.filesWritten, []);
+        assert.match(apiRes.hint ?? '', /MISSING_KEY/);
+        assert.doesNotMatch(apiRes.hint ?? '', /codex login|agy acp --login|已检测到本机 CLI/);
+        assert.doesNotMatch((apiRes.remediation ?? []).join('\n'), /codex login|agy acp --login/);
+        assert.equal(apiRes.doctor.runtimes.configured.rootRuntime, null);
+        assert.equal(apiRes.doctor.runtimes.configured.defaultModel, null);
+
+        const autoRes = await runLeafSetup({
+          runtime: 'auto',
+          dataDir,
+          homeDir,
+          env: baseEnv,
+          nodeVersion: '24.21.0',
+          skipLocalModels: true,
+          fetchFn: createOfflineFetch(),
+        });
+        assert.equal(autoRes.ok, false);
+        assert.equal(autoRes.configured, false);
+        assert.equal(autoRes.selectedRuntime, 'codex');
+        assert.equal(autoRes.rootRuntime, null);
+        assert.equal(autoRes.projectRuntime, null);
+        assert.equal(autoRes.model, null);
+        assert.deepEqual(autoRes.filesWritten, []);
+        assert.equal(autoRes.doctor.runtimes.configured.rootRuntime, null);
+        assert.equal(autoRes.doctor.runtimes.configured.defaultModel, null);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    it('resolves local-inline.json gateway URL and auth credential in `leaf setup import-history --apply`', async () => {
+      const { runCliHistoryImport } = await import('../src/cli-history-import.ts');
+      const { writeLocalInlineRuntimeState } = await import('../src/local-runtime-state.ts');
+      const { readProcessIdentity } = await import('../../platform/src/index.ts');
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-import-history-cli-'));
+      try {
+        const dataDir = path.join(tmp, 'data');
+        fs.mkdirSync(dataDir, { recursive: true });
+        writeLocalInlineRuntimeState(dataDir, {
+          pid: process.pid,
+          ownerStartTime: readProcessIdentity(process.pid)?.startTime,
+          mode: 'local',
+          processModel: 'inline',
+          gatewayUrl: 'http://127.0.0.1:19876',
+          host: '127.0.0.1',
+          port: 19876,
+          dataDir,
+          stateDbPath: path.join(dataDir, 'state.db'),
+          socketPath: path.join(dataDir, 'kernel.sock'),
+          startedAt: Date.now(),
+          worktreeGcMounted: false,
+        });
+
+        const calls: Array<{ url: string; method?: string; auth?: string | null }> = [];
+        const fetchImpl: typeof fetch = async (input, init) => {
+          const headers = new Headers(init?.headers);
+          calls.push({ url: String(input), method: init?.method, auth: headers.get('authorization') });
+          return new Response(JSON.stringify({ ok: true, imported: 2 }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        };
+        const out: string[] = [];
+        const err: string[] = [];
+        const tokenValue = ['demo', 'session', 'token'].join('-');
+        const code = await runCliHistoryImport(
+          ['--apply', '--project', '/work/demo', '--data-dir', dataDir, '--token', tokenValue],
+          { stdout: (s) => out.push(s), stderr: (s) => err.push(s), env: { HOME: tmp }, fetchImpl },
+        );
+        assert.equal(code, 0, err.join(''));
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0]?.url, 'http://127.0.0.1:19876/api/onboarding/cli-history/import');
+        assert.equal(calls[0]?.method, 'POST');
+        assert.equal(calls[0]?.auth, `Bearer ${tokenValue}`);
+
+        // Fails cleanly when no local Gateway is running instead of targeting hardcoded 127.0.0.1:3140.
+        const emptyDataDir = path.join(tmp, 'empty-data');
+        fs.mkdirSync(emptyDataDir, { recursive: true });
+        const err2: string[] = [];
+        const code2 = await runCliHistoryImport(
+          ['--apply', '--project', '/work/demo', '--data-dir', emptyDataDir],
+          { stdout: () => {}, stderr: (s) => err2.push(s), env: { HOME: tmp }, fetchImpl },
+        );
+        assert.equal(code2, 2);
+        assert.match(err2.join(''), /No running Leaf Gateway found/);
+        assert.equal(calls.length, 1);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
   });
 });

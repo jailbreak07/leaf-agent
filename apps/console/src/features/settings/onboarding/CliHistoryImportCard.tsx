@@ -49,13 +49,22 @@ function buildProjectDisplayLabels(projects: readonly Project[]): Map<string, st
 	return labels;
 }
 
-export function CliHistoryImportCard({ onboarding = false }: { onboarding?: boolean }) {
+export function CliHistoryImportCard({
+	onboarding = false,
+	onSelectedProjectsChange,
+}: {
+	onboarding?: boolean;
+	onSelectedProjectsChange?: (projects: string[]) => void;
+}) {
 	const [projects, setProjects] = useState<Project[]>([]);
 	const [selected, setSelected] = useState<Set<string>>(new Set());
 	const [status, setStatus] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [dismissed, setDismissed] = useState(false);
 	const displayLabels = useMemo(() => buildProjectDisplayLabels(projects), [projects]);
+	useEffect(() => {
+		onSelectedProjectsChange?.(dismissed ? [] : [...selected]);
+	}, [dismissed, onSelectedProjectsChange, selected]);
 	const scan = useCallback(async (manual = false, signal?: AbortSignal) => {
 		try {
 			const result = await apiFetch<Preview>("/api/onboarding/cli-history", { signal });

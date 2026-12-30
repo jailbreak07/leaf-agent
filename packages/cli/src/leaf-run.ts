@@ -461,6 +461,59 @@ async function fetchGatewayJson<T>(
   return parsed as T;
 }
 
+interface OnboardingStatusWire {
+  readonly ok?: boolean;
+  readonly configured?: boolean;
+  readonly onboardingCompleted?: boolean;
+  readonly configuredRuntimeCount?: number;
+  readonly managedRuntime?: boolean;
+}
+
+async function assertGatewayExecutionBackendConfigured(opts: {
+  fetchImpl: typeof fetch;
+  gatewayUrl: string;
+  authCredential?: string;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const url = `${opts.gatewayUrl.replace(/\/+$/, '')}/api/onboarding/status`;
+  const headers: Record<string, string> = { accept: 'application/json' };
+  if (opts.authCredential) {
+    headers.authorization = `Bearer ${opts.authCredential}`;
+  }
+  const timeoutSignal = AbortSignal.timeout(DEFAULT_HTTP_TIMEOUT_MS);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
+
+  let response: Response;
+  try {
+    response = await opts.fetchImpl(url, { method: 'GET', headers, signal });
+  } catch (err: unknown) {
+    throw new TaskRuntimeError(
+      `Failed to reach Leaf Gateway at ${opts.gatewayUrl}: ${redactSecrets(errorMessage(err))}`,
+    );
+  }
+
+  if (response.status === 401) {
+    throw new TaskRuntimeError(
+      `Leaf Gateway at ${opts.gatewayUrl} requires authentication (HTTP 401). Set LEAF_AUTH_PASSPHRASE or pass --passphrase / --token.`,
+    );
+  }
+  if (response.status === 404 || response.status === 405 || response.status === 501 || !response.ok) {
+    return;
+  }
+
+  const parsed = parseJsonSafe<OnboardingStatusWire>(await response.text());
+  if (
+    parsed &&
+    parsed.managedRuntime !== true &&
+    parsed.configured === false &&
+    (typeof parsed.configuredRuntimeCount !== 'number' || parsed.configuredRuntimeCount === 0)
+  ) {
+    throw new TaskRuntimeError(
+      `No execution backend configured for this Leaf workspace. Run \`leaf setup\` or open ${opts.gatewayUrl} to connect a local CLI or API key, then retry.`,
+    );
+  }
+}
+
 interface IssueReplyWire {
   readonly seq?: number;
   readonly from?: string;
@@ -810,6 +863,12 @@ export async function runLeafTaskCli(
       env,
     });
     const authCredential = resolveAuthCredential(parsed, env, Boolean(parsed.dataDir));
+    await assertGatewayExecutionBackendConfigured({
+      fetchImpl,
+      gatewayUrl,
+      authCredential,
+      signal: opts.signal,
+    });
 
     let issueId = parsed.issueId;
     let created = false;

@@ -124,6 +124,91 @@ function readInlineSettings(settingsPath: string): Record<string, unknown> | nul
   }
 }
 
+function readInlineJsonObject(filePath: string): Record<string, unknown> | null {
+  try {
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function inlineNonEmpty(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+function hasConfiguredProviderKeysFile(providerKeysPath: string, env: NodeJS.ProcessEnv): boolean {
+  const doc = readInlineJsonObject(providerKeysPath);
+  if (!doc) return false;
+  const providersNode =
+    doc.providers && typeof doc.providers === 'object' && !Array.isArray(doc.providers)
+      ? (doc.providers as Record<string, unknown>)
+      : doc;
+  const inspectEntry = (entry: unknown): boolean => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+    const rec = entry as Record<string, unknown>;
+    if (inlineNonEmpty(rec.apiKey)) return true;
+    const keyEnv = inlineNonEmpty(rec.apiKeyEnv);
+    if (keyEnv && inlineNonEmpty(env[keyEnv])) return true;
+    if (Array.isArray(rec.keys)) {
+      return rec.keys.some((item) => inspectEntry(item));
+    }
+    return false;
+  };
+  for (const value of Object.values(providersNode)) {
+    if (inspectEntry(value)) return true;
+  }
+  return false;
+}
+
+function hasConfiguredExecutionBackend(opts: {
+  settingsPath: string;
+  dataDir: string;
+  gatewayConfig: GatewayServer['config'];
+  env: NodeJS.ProcessEnv;
+  explicitMockMode: boolean;
+  mode: LeafUpConfig['mode'];
+}): boolean {
+  if (opts.explicitMockMode) return true;
+  const managed = inlineNonEmpty(opts.env.LEAF_MANAGED_RUNTIME)?.toLowerCase();
+  if (managed === '1' || managed === 'true') return true;
+  if (opts.gatewayConfig.availableModels.length > 0 || Boolean(opts.gatewayConfig.defaultModel?.trim())) {
+    return true;
+  }
+  const settings = readInlineSettings(opts.settingsPath);
+  if (settings?.onboardingCompleted === true) return true;
+  const rootRuntime = (
+    inlineNonEmpty(settings?.rootRuntime) ?? inlineNonEmpty(settings?.['runtime.root'])
+  )?.toLowerCase();
+  if (rootRuntime && rootRuntime !== 'api') return true;
+  if (
+    inlineNonEmpty(settings?.['model.root']) ||
+    inlineNonEmpty(settings?.defaultModel) ||
+    inlineNonEmpty(settings?.providerBaseUrl)
+  ) {
+    return true;
+  }
+  const policyPath = inlineNonEmpty(opts.env.LEAF_POLICY_PATH) ?? path.join(opts.dataDir, 'policy.json');
+  const policy = readInlineJsonObject(policyPath);
+  if (inlineNonEmpty(policy?.defaultModel)) return true;
+  const providerKeysPath = opts.gatewayConfig.providerKeysPath ?? path.join(opts.dataDir, 'provider-keys.json');
+  if (hasConfiguredProviderKeysFile(providerKeysPath, opts.env)) return true;
+  const explicitEnvProvider = Boolean(
+    opts.mode === 'server' ||
+      inlineNonEmpty(opts.env.LEAF_ACTIVE_PROVIDER) ||
+      inlineNonEmpty(opts.env.LEAF_DEFAULT_PROVIDER) ||
+      inlineNonEmpty(opts.env.LEAF_PROVIDER),
+  );
+  if (
+    explicitEnvProvider &&
+    ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', 'OPENROUTER_API_KEY']
+      .some((key) => Boolean(inlineNonEmpty(opts.env[key])))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function readDesktopHoldReason(
   settingsPath: string,
   previous?: InlineDesktopHoldReason,
@@ -570,6 +655,7 @@ export function buildLocalInlineEnv(
 export interface LocalInlineReadyInfo extends ReadyInfo {
   readonly processModel: 'inline';
   readonly bootMs: number;
+  readonly configured: boolean;
   readonly runnerPending: boolean;
   readonly discoveryStatus: 'pending' | 'complete' | 'failed';
   readonly harnesses: readonly DiscoveredHarness[];
@@ -1395,6 +1481,22 @@ async function bootStack(
         'Web Console UI (apps/console/dist) is not built yet — run `npm run build:console` and restart `leaf up`.',
       );
     }
+    const gatewayConfig = gateway.config;
+    const checkExecutionBackendConfigured = (): boolean =>
+      hasConfiguredExecutionBackend({
+        settingsPath,
+        dataDir: config.dataDir,
+        gatewayConfig,
+        env: inlineEnv,
+        explicitMockMode,
+        mode: config.mode,
+      });
+    const noBackendWarning =
+      `No execution backend configured. Run "leaf setup" or open ${addr.url} to connect a local CLI or API key.`;
+    let executionBackendConfigured = checkExecutionBackendConfigured();
+    if (!executionBackendConfigured) {
+      warnings.push(noBackendWarning);
+    }
     const discoveryDelayMs = hooks.discoveryDelayMs ?? DEFAULT_INLINE_DISCOVERY_DELAY_MS;
     // Stagger background CLI probe worker & catalog warming past the initial ready window
     // so first-screen HTTP Brotli compression never contends for the libuv threadpool.
@@ -1406,6 +1508,10 @@ async function bootStack(
         if (stopping || discovery.signal.aborted) return;
         harnesses.push(...result.harnesses);
         discoveryStatus = 'complete';
+        executionBackendConfigured = checkExecutionBackendConfigured();
+        if (!executionBackendConfigured && !warnings.includes(noBackendWarning)) {
+          warn(noBackendWarning);
+        }
         if (process.stdout.isTTY && !process.argv.includes('--json')) {
           process.stderr.write(`  Harnesses: ${formatHarnesses(harnesses)}\n`);
         }
@@ -1429,6 +1535,7 @@ async function bootStack(
       mode: config.mode,
       processModel: 'inline',
       bootMs: Math.round(performance.now() - bootStartMs),
+      get configured() { return executionBackendConfigured; },
       get runnerPending() { return config.runnerCount > 0 && runnerInfos.length === 0; },
       get discoveryStatus() { return discoveryStatus; },
       harnesses,

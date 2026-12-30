@@ -295,7 +295,7 @@ const SETUP_HELP = `leaf setup — Primary single-host Leaf Agent configuration
 Usage:
   leaf setup [options]
   leaf setup scan-work [--days N] [--max-bytes N] [--max-projects N] [--roots <dir>] [--home <dir>] [--json]
-  leaf setup import-history [--project <dir> ...] [--apply] [--clear] [--source claude|codex] [--gateway-url <url>] [--json]
+  leaf setup import-history [--project <dir> ...] [--apply] [--clear] [--source claude|codex] [--data-dir <dir>] [--gateway-url <url>] [--token <secret> | --passphrase <secret>] [--json]
 
 Options:
   --runtime <auto|claude|codex|agy|opencode|devin|kimi|pi|api>  Runtime mode (default: auto)
@@ -2972,7 +2972,13 @@ export async function runLeafSetup(opts: RunLeafSetupOptions = {}): Promise<Leaf
 
   if (!effectiveRuntime) {
     const doctor = await runLeafDoctor(doctorOpts);
-    const guidance = setupRecoveryGuidance(doctor);
+    const guidance = setupRecoveryGuidance(doctor, {
+      runtimeChoice,
+      effectiveRuntime: null,
+      provider: null,
+      env,
+      platform,
+    });
     return {
       schemaVersion: 1,
       ok: false,
@@ -3415,16 +3421,47 @@ export async function runLeafSetup(opts: RunLeafSetupOptions = {}): Promise<Leaf
 
     // Do not persist half-baked settings.json / provider-keys.json without policy.json when readiness fails.
     if (!doctor.ready) {
-      const guidance = setupRecoveryGuidance(doctor);
+      const guidance = setupRecoveryGuidance(doctor, {
+        runtimeChoice,
+        effectiveRuntime,
+        provider: effectiveRuntime === 'api' ? providerLabel : null,
+        apiKeyEnv: opts.apiKeyEnv ?? apiKeyEnvWritten,
+        env,
+        platform,
+      });
+      const persistedSettings = settingsCorrupt ? {} : previousSettings;
+      const reportedDoctor: LeafDoctorReport =
+        filesWritten.length === 0
+          ? {
+              ...doctor,
+              runtimes: {
+                ...doctor.runtimes,
+                configured: {
+                  rootRuntime:
+                    nonEmpty(persistedSettings.rootRuntime) ??
+                    nonEmpty(persistedSettings['runtime.root']) ??
+                    null,
+                  defaultModel:
+                    nonEmpty(prevPolicy.defaultModel) ??
+                    nonEmpty(persistedSettings['model.root']) ??
+                    nonEmpty(persistedSettings.defaultModel) ??
+                    null,
+                  providerBaseUrl: nonEmpty(persistedSettings.providerBaseUrl) ?? null,
+                  workspaceDir: nonEmpty(persistedSettings.workspaceDir) ?? null,
+                  onboardingCompleted: persistedSettings.onboardingCompleted === true,
+                },
+              },
+            }
+          : doctor;
       return {
         schemaVersion: 1,
         ok: false,
         configured: false,
         selectedRuntime: effectiveRuntime,
-        rootRuntime,
-        projectRuntime,
-        provider: providerLabel,
-        model: persistedModel,
+        rootRuntime: null,
+        projectRuntime: null,
+        provider: effectiveRuntime === 'api' ? providerLabel : null,
+        model: null,
         baseUrl: persistedBaseUrl ? redactSecrets(persistedBaseUrl) : null,
         ...(keyFingerprint ? { keyFingerprint } : {}),
         ...(apiKeyEnvWritten ? { apiKeyEnv: apiKeyEnvWritten } : {}),
@@ -3432,7 +3469,7 @@ export async function runLeafSetup(opts: RunLeafSetupOptions = {}): Promise<Leaf
         filesWritten,
         warnings,
         ...(guidance ?? {}),
-        doctor,
+        doctor: reportedDoctor,
       };
     }
 
@@ -3600,8 +3637,9 @@ export function formatLeafSetupHuman(result: LeafSetupResult): string {
   lines.push(`Leaf Agent Setup — ${status}`);
   if (result.liveSync === 'applied') lines.push('  Running root actor updated live.');
   if (result.selectedRuntime) {
-    const runtimeDetail =
-      result.rootRuntime && result.projectRuntime && result.rootRuntime !== result.projectRuntime
+    const runtimeDetail = !result.configured
+      ? `${result.selectedRuntime} (not configured)`
+      : result.rootRuntime && result.projectRuntime && result.rootRuntime !== result.projectRuntime
         ? `${result.selectedRuntime} (root=${result.rootRuntime}, project=${result.projectRuntime})`
         : result.selectedRuntime;
     lines.push(`  Runtime:   ${runtimeDetail}`);
@@ -3639,13 +3677,73 @@ function apiKeyPipe(platform: NodeJS.Platform): string {
   return platform === 'win32' ? '$env:API_KEY |' : `printf '%s' "$API_KEY" |`;
 }
 
-function setupRecoveryGuidance(doctor: LeafDoctorReport): Pick<LeafSetupResult, 'hint' | 'remediation'> | undefined {
+function setupRecoveryGuidance(
+  doctor: LeafDoctorReport,
+  context: {
+    readonly runtimeChoice: SetupRuntimeChoice;
+    readonly effectiveRuntime: string | null;
+    readonly provider: string | null;
+    readonly apiKeyEnv?: string;
+    readonly env: NodeJS.ProcessEnv;
+    readonly platform: NodeJS.Platform;
+  },
+): Pick<LeafSetupResult, 'hint' | 'remediation'> | undefined {
+  const { runtimeChoice, effectiveRuntime, provider, apiKeyEnv, env, platform } = context;
+  if (effectiveRuntime === 'api' || runtimeChoice === 'api') {
+    const providerFlag = provider ? ` --provider ${provider}` : '';
+    if (apiKeyEnv && !nonEmpty(env[apiKeyEnv])) {
+      const exportCmd =
+        platform === 'win32'
+          ? `$env:${apiKeyEnv}="<your-api-key>"`
+          : `export ${apiKeyEnv}="<your-api-key>"`;
+      return {
+        hint: `环境变量 ${apiKeyEnv} 尚未设置，API 配置未保存。请先设置该环境变量后重试，或改用 --api-key-stdin / 网页向导保存密钥。`,
+        remediation: [
+          `设置 ${exportCmd}，然后重新运行 \`leaf setup --runtime api${providerFlag} --api-key-env ${apiKeyEnv}\``,
+          `直接通过标准输入保存密钥（${apiKeyPipe(platform)} leaf setup --runtime api${providerFlag} --api-key-stdin），或运行 \`leaf up\` 在网页向导中保存密钥`,
+        ],
+      };
+    }
+    return {
+      hint: 'API 运行时配置尚未就绪，未写入任何配置文件。请按上方警告补齐参数或凭据后重试，或运行 `leaf up` 在网页向导中配置。',
+      remediation: [
+        `补齐所需 API 参数或凭据后重新运行 \`leaf setup --runtime api${providerFlag}\``,
+        '或运行 `leaf up` 在网页向导中保存 API 密钥并完成配置',
+      ],
+    };
+  }
+
+  const apiPath = `直接初始化 API Key，例如 \`${apiKeyPipe(platform)} leaf setup --runtime api --provider openai --api-key-stdin\`，或运行 \`leaf up\` 在网页向导中配置`;
+  if (runtimeChoice !== 'auto' && effectiveRuntime) {
+    const selectedCli = doctor.runtimes.clis.find((cli) => cli.id === effectiveRuntime);
+    const meta = SUPPORTED_CLI_META.find((m) => m.id === effectiveRuntime);
+    if (selectedCli?.found && selectedCli.authStatus === 'unauthenticated') {
+      const loginHint = meta?.loginHint ?? `${effectiveRuntime} login`;
+      return {
+        hint: `已检测到 ${effectiveRuntime} CLI，但登录凭据不可用。请先登录该 CLI 后重试，或改用 API Key / 网页向导完成初始化。`,
+        remediation: [
+          `运行 \`${loginHint}\`，然后重新运行 \`leaf setup --runtime ${effectiveRuntime}\``,
+          apiPath,
+        ],
+      };
+    }
+    if (!selectedCli?.found) {
+      return {
+        hint: `未在 PATH 中检测到 ${effectiveRuntime} CLI，配置未保存。请先安装该 CLI，或改用 API Key / 网页向导完成初始化。`,
+        remediation: [
+          `安装 ${meta?.name ?? effectiveRuntime} 后重新运行 \`leaf setup --runtime ${effectiveRuntime}\``,
+          apiPath,
+        ],
+      };
+    }
+    return undefined;
+  }
+
   const unauthenticated = doctor.runtimes.clis.filter((cli) => cli.found && cli.authStatus === 'unauthenticated');
   if (unauthenticated.length === 0) return undefined;
   const loginCommands = [...new Set(unauthenticated.map((cli) =>
     SUPPORTED_CLI_META.find((meta) => meta.id === cli.id)?.loginHint ?? `${cli.id} login`))];
   const loginPath = `${loginCommands.join(' 或 ')}，然后重新运行 \`leaf setup --runtime auto\``;
-  const apiPath = '直接初始化 API Key，例如 `leaf setup --runtime api --provider openai --api-key-stdin`，或运行 `leaf up` 在网页向导中配置';
   return {
     hint: '已检测到本机 CLI，但登录凭据不可用。请选择登录 CLI 后重试，或改用 API Key / 网页向导完成初始化。',
     remediation: [loginPath, apiPath],
