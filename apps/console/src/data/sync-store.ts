@@ -37,19 +37,40 @@ const EMPTY_MESSAGES: readonly WireMessage[] = [], EMPTY_SNAP = { items: EMPTY_M
 const threadBucketKey = (m: Pick<WireMessage, "issueId" | "threadId">): string => m.issueId ? `issue:${m.issueId}` : (m.threadId || "main");
 const msgSeqKey = (m: WireMessage): number => normalizeInboxSeq(m.seq ?? 0) || Number.MAX_SAFE_INTEGER;
 const inIssue = (m: WireMessage) => m.issueId || m.threadId?.startsWith("issue:");
-// Receipt timestamps describe processing state and can arrive long after a
-// message was sent. They must never move an older main-chat message below
-// later user input or an assistant reply. Scheduled inbox messages already
-// carry their delivery time as `createdAt` in the wire projection, so the
-// message timestamp is the only stable ordering key for every thread.
+// The storage order must stay independent of transient claims. Bootstrap,
+// paged history and sync all project the same ordered bucket for display.
 export const effectiveMessageAt = (msg: WireMessage): number => msg.createdAt;
 // An issue can receive an answer before the next turn claims the question.
 // Keep legacy history before inbox rows and unacknowledged sends at the tail.
 export const issueInboxSeq = (m: WireMessage): number => resolveInboxMessageSeq(m) || (m.meta?.inboxSeq as number) || 0;
 const issueOrder = (m: WireMessage) => issueInboxSeq(m) || (m.pending ? Infinity : 0);
 export const compareMessages = (a: WireMessage, b: WireMessage): number =>
-	(inIssue(a) && inIssue(b) ? issueOrder(a) - issueOrder(b) : 0) || effectiveMessageAt(a) - effectiveMessageAt(b) || a.createdAt - b.createdAt || msgSeqKey(a) - msgSeqKey(b) || a.id.localeCompare(b.id);
+	(inIssue(a) && inIssue(b) ? issueOrder(a) - issueOrder(b) : 0) || a.createdAt - b.createdAt || msgSeqKey(a) - msgSeqKey(b) || a.id.localeCompare(b.id);
 const lowerBoundMsg = (b: readonly WireMessage[], t: WireMessage): number => { let lo = 0, hi = b.length; while (lo < hi) { const mid = (lo + hi) >>> 1; if (compareMessages(b[mid]!, t) < 0) lo = mid + 1; else hi = mid; } return lo; };
+
+// Merge backwards so a claim can move an input past earlier reports, but
+// never past a later input (even if that input is still unclaimed). Comparing
+// user pairs by send time and user/report pairs by claim time would be cyclic.
+function projectMainMessages(messages: readonly WireMessage[]): WireMessage[] {
+	const reports: WireMessage[] = [], reversed: WireMessage[] = [];
+	const answeredAt = new Map<string, number>();
+	let next = 0;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const msg = messages[i]!;
+		if (msg.role !== "user") {
+			reports.push(msg);
+			// An explicit reply proves the input was seen before a later claim.
+			if (typeof msg.meta?.replyTo === "string") answeredAt.set(msg.meta.replyTo, msg.createdAt);
+			continue;
+		}
+		const readAt = msg.receipt?.failed ? null : msg.receipt?.readAt;
+		const at = Math.min(readAt ?? msg.createdAt, answeredAt.get(msg.id) ?? Infinity);
+		while (next < reports.length && reports[next]!.createdAt >= at) reversed.push(reports[next++]!);
+		reversed.push(msg);
+	}
+	while (next < reports.length) reversed.push(reports[next++]!);
+	return reversed.reverse();
+}
 function matchesHydratedOwnerMessage(opt: WireMessage, candidate: WireMessage): boolean {
 	if (opt.role !== "user" || candidate.role !== "user") return false;
 	const optIssue = pickString(opt.issueId);
@@ -102,21 +123,7 @@ class MessageTable extends Map<string, WireMessage> {
 			if (seq > maxSeq) maxSeq = seq;
 			if (ts > maxTs || (ts === maxTs && msg.id > lastId)) { maxTs = ts; lastId = msg.id; }
 		}
-		const items = [...b];
-		// A main-chat report usually belongs to the previous turn. An explicit
-		// reply link proves the input was seen even if the next claim came later.
-		if (key === "main") for (let i = 0; i < items.length; i++) {
-			const reply = items[i]!, input = this.get(reply.meta?.replyTo as string);
-			if (!input) continue;
-			const inputIndex = items.findIndex(message => message.id === input.id);
-			if (inputIndex < 0 || inputIndex === i - 1) continue;
-			const pairStart = inputIndex < i ? inputIndex : i;
-			const high = Math.max(inputIndex, i), low = Math.min(inputIndex, i);
-			items.splice(high, 1);
-			items.splice(low, 1);
-			items.splice(pairStart, 0, input, reply);
-			i = pairStart + 1;
-		}
+		const items = key === "main" ? projectMainMessages(b) : [...b];
 		const next = { items, maxSeq, sig: `${count}:${maxTs}:${lastId}` }; this.snaps.set(key, next); return next;
 	}
 	trimBucket(key: string, limit: number, onDrop: (id: string) => void, settled?: ReadonlySet<string>): number {

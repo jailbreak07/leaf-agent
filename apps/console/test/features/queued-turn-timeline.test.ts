@@ -36,9 +36,8 @@ it.each([null, "I42"])("keeps queued inputs before their trace and reply, live a
 		startedAt: 220, updatedAt: 230, steps: [], latestSummary: null, streamedTokens: "" };
 	const timeline = (messages: readonly WireMessage[]) => buildTimeline(messages, true, [trace])
 		.map(item => item.kind === "message" ? item.msg.text : item.kind);
-	// Issue comments keep their inbox order. Main-chat messages keep send order
-	// even when a later receipt update carries a delayed readAt.
-	const expected = ["question 9", "question 10", "reply 11", "trace"];
+	// Only main chat moves the previous turn's reply ahead of its queued inputs.
+	const expected = issueId ? ["question 9", "question 10", "reply 11", "trace"] : ["reply 11", "question 9", "question 10", "trace"];
 	expect(timeline(store.getThreadMessages(key))).toEqual(expected);
 	sync(current);
 	sync(a);
@@ -49,6 +48,13 @@ it.each([null, "I42"])("keeps queued inputs before their trace and reply, live a
 	const cold = makeStore({ recentMessages: history }).getThreadMessages(key);
 	expect(timeline(cold)).toEqual(expected);
 	if (issueId) expect(timeline(mergeIssueMessages(history, [current]))).toEqual(expected);
+	else {
+		const paged = makeStore({ recentMessages: [previous, current] });
+		paged.prependFeedMessages([a, b].map(m => ({
+			kind: "user", ref: m.id, seq: m.seq!, text: m.text, at: m.createdAt, from: "user", to: "root", receipt: m.receipt,
+		})));
+		expect(timeline(paged.getThreadMessages(key))).toEqual(expected);
+	}
 });
 
 it("keeps only explicitly answered main inputs above a mid-turn report", () => {
@@ -70,6 +76,32 @@ it("keeps a delayed receipt update from burying later main-chat input or the fin
 	expect(messages.slice(-10).filter(message => message.role === "user").map(message => message.text)).toEqual(
 		Array.from({ length: 9 }, (_, index) => `BURST_MSG_${index + 332}`),
 	);
+});
+
+it("preserves the whole queue through a partial claim and converges with replay after rollback", () => {
+	const burst = Array.from({ length: 340 }, (_, i): WireMessage => ({
+		id: `inbox:${i + 1}`, seq: i + 1, threadId: "main", role: "user", text: String(i + 1), createdAt: i + 1,
+		receipt: { replyId: `inbox:${i + 1}`, deliveredAt: i + 1 },
+	}));
+	const live = makeStore({ recentMessages: burst }), replay = makeStore({ recentMessages: burst });
+	const upsert = (payload: WireMessage, seq: number) => ({
+		seq, entityType: "message" as const, entityId: payload.id, op: "upsert" as const, payload,
+	});
+	const head = burst.slice(0, 64);
+	const claim = head.map((m, i) => upsert({ ...m, receipt: { ...m.receipt, readAt: 341 } }, live.appliedSeq + i + 1));
+	for (const action of claim) live.applyAction(action);
+	expect(live.getThreadMessages().map(m => m.id)).toEqual(burst.map(m => m.id));
+	expect(live.getThreadMessages().filter(m => m.receipt?.readAt === 341)).toHaveLength(head.length);
+
+	const reply = upsert({ id: "answer", threadId: "main", role: "assistant", text: "FINAL_REPLY", createdAt: 342 }, live.appliedSeq + 1);
+	live.applyAction(reply);
+	const rollback = head.map((m, i) => upsert(m, live.appliedSeq + i + 1));
+	for (const action of rollback) live.applyAction(action);
+	// A tab replaying after release sees the current unread projection even for the claim events.
+	replay.applyBatch([...claim.map((a, i) => ({ ...a, payload: head[i]! })), reply, ...rollback]);
+	expect(replay.appliedSeq).toBe(live.appliedSeq);
+	expect(live.getThreadMessages()).toEqual([...burst, reply.payload]);
+	expect(replay.getThreadMessages()).toEqual(live.getThreadMessages());
 });
 
 it("reconciles a confirmed optimistic issue input by inbox sequence despite a missing mutation ID and clock skew", () => {
