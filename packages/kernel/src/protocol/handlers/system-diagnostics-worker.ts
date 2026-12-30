@@ -114,7 +114,8 @@ export * from './diagnostics-thread.ts';
 export * from './diagnostics-worker-core.ts';
 export * from './diagnostics-worker-api.ts';
 // Keep the worker-thread entrypoint reachable from the production module graph.
-import './diagnostics-thread.ts';
+import { installDiagnosticsWorkerThreadIfActive } from './diagnostics-thread.ts';
+installDiagnosticsWorkerThreadIfActive();
 
 export const DIAGNOSTICS_WORKER_KIND = 'system-diagnostics';
 export const MAX_WORKER_OPEN_DBS = 4;

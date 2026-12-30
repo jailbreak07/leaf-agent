@@ -21,13 +21,18 @@ interface CachedWorkerDb {
   readonly dev: number;
   lastUsedAt: number;
 }
+let diagnosticsWorkerThreadInstalled = false;
 
-
-if (
-  !isMainThread &&
-  parentPort &&
-  (workerData as { kind?: unknown } | undefined)?.kind === 'system-diagnostics'
-) {
+export function installDiagnosticsWorkerThreadIfActive(): boolean {
+  if (
+    diagnosticsWorkerThreadInstalled ||
+    isMainThread ||
+    !parentPort ||
+    (workerData as { kind?: unknown } | undefined)?.kind !== 'system-diagnostics'
+  ) {
+    return false;
+  }
+  diagnosticsWorkerThreadInstalled = true;
   const port = parentPort;
   const openDbs = new Map<string, CachedWorkerDb>();
 
@@ -151,6 +156,7 @@ if (
       }
     }
   });
+  return true;
 }
 
 // ---------------------------------------------------------------------------
