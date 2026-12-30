@@ -280,3 +280,44 @@ it('keeps busy slots queued, then interrupts active and holds pinned idle worker
   assert.equal(pending('between'), undefined);
   assert.equal(reports().filter(r => String(r.payload).includes('credential_revoked')).length, 3);
 });
+
+it('counts only active turns cancelled by the revoke across both sides of the credential RPC', async t => {
+  const { stack } = await setup(t);
+  const { bridge, nodeBridge } = stack.gateway;
+  const token = await loginOwner(stack.baseUrl);
+  const creds = stack.kernel.nodeCredentials;
+  const { code } = creds.createPairingToken({ deviceLabel: 'Revoke test' });
+  assert.ok(creds.exchangePairingToken({ code, nodeId, publicKeyPem: generateNodeEd25519Keypair().publicKeyPem }).ok);
+
+  const leases = nodeBridge.wssServer.leaseMachine;
+  for (const id of ['old', 'early', 'late', 'finished', 'manual', 'reused']) {
+    assert.ok(leases.assignTurn(id, nodeId).ok);
+  }
+  assert.ok(leases.assignTurn('other', 'other-node').ok);
+  assert.ok(leases.cancelTurn('old', 'worktree_lease_fast_release').cancelled);
+
+  // Force the lease release to win the race without relying on poll timing.
+  const revoke = bridge.revokeNodeCredential.bind(bridge);
+  t.mock.method(bridge, 'revokeNodeCredential', async (...args: Parameters<typeof revoke>) => {
+    const result = await revoke(...args);
+    if (result.ok && result.revoked) {
+      assert.ok(leases.cancelTurn('early', 'worktree_lease_fast_release').cancelled);
+      assert.ok(leases.completeTurn('finished', nodeId, 1, 'ok').accepted);
+      assert.ok(leases.cancelTurn('manual', 'manual_stop').cancelled);
+      assert.ok(leases.cancelTurn('reused', 'manual_stop').cancelled);
+      assert.ok(leases.assignTurn('reused', nodeId).ok);
+      assert.ok(leases.cancelTurn('reused', 'worktree_lease_fast_release').cancelled);
+    }
+    return result;
+  });
+
+  const request = () => postJson(`${stack.baseUrl}/api/nodes/${nodeId}/revoke`, {}, { Authorization: `Bearer ${token}` });
+  const first = await request();
+  assert.equal(first.status, 200);
+  assert.equal(first.body.cancelledTurns, 2);
+  assert.equal(leases.getLease('late')?.cancelReason, 'credential_revoked');
+  assert.equal(leases.getLease('other')?.state, 'connected');
+  const repeated = await request();
+  assert.equal(repeated.status, 200);
+  assert.equal(repeated.body.cancelledTurns, 0);
+});

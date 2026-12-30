@@ -4309,7 +4309,7 @@ export const blockOnly = 2;
     );
   });
 
-  it('(t) forbids raw SQLite .prepare( calls in packages/gateway/src/routes/**/*.ts (route SQL belongs in @leaf/store)', () => {
+  it('(t) forbids raw SQLite .prepare( calls in Gateway routes and Node turn dispatch and routing', () => {
     const routesDir = path.join(PACKAGES_DIR, 'gateway', 'src', 'routes');
     const routeFiles = walkCodeFiles(routesDir).filter((f) => f.endsWith('.ts'));
     assert.ok(routeFiles.length > 0, 'Expected .ts files in packages/gateway/src/routes/');
@@ -4330,7 +4330,13 @@ export const blockOnly = 2;
     assert.deepEqual(findRawPrepareCalls('// db.prepare("SELECT 1")\nconst ok = queryLiveDbEpoch(db);'), []);
 
     const violations: string[] = [];
-    for (const file of routeFiles) {
+    const turnFiles = ['node-turn-dispatcher.ts', 'node-turn-routing.ts'].map(
+      name => path.join(PACKAGES_DIR, 'node', 'src', name),
+    );
+    const runtimeDir = path.join(PACKAGES_DIR, 'node', 'src', 'turn-runtime');
+    const runtimeFiles = walkCodeFiles(runtimeDir).filter(f => f.endsWith('.ts'));
+    assert.ok(runtimeFiles.length > 0, 'Expected .ts files in packages/node/src/turn-runtime/');
+    for (const file of [...routeFiles, ...turnFiles, ...runtimeFiles]) {
       const raw = readFileUtf8(file);
       if (!raw.includes('.prepare')) continue;
       for (const line of findRawPrepareCalls(raw)) {
@@ -4341,7 +4347,7 @@ export const blockOnly = 2;
     assert.equal(
       violations.length,
       0,
-      `Found raw .prepare( SQL in packages/gateway/src/routes/ (migrate query helpers into @leaf/store):\n${violations.join('\n')}`,
+      `Found raw .prepare( SQL in Gateway routes or Node turn dispatch and routing (move queries to @leaf/store):\n${violations.join('\n')}`,
     );
   });
 

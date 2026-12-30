@@ -604,14 +604,14 @@ describe('Gateway query plan, bounded Maps, streaming CAS, and outbound error ha
     runnableActors = [];
     dispatcher.start();
     try {
-      await (dispatcher as unknown as { inFlightTickPromise: Promise<number> | null }).inFlightTickPromise;
+      await dispatcher['runtime'].inFlightTickPromise;
       syncSeq += 1; syncDv += 1;
       syncActions.push({ seq: syncSeq, entity_type: 'actor', entity_id: 'worker-8', op: 'upsert', payload: { id: 'worker-8', status: 'closed' } });
       syncSeq += 1; syncDv += 1;
       syncActions.push({ seq: syncSeq, entity_type: 'actor', entity_id: 'worker-9', op: 'delete', payload: { id: 'worker-9' } });
-      (dispatcher as unknown as { pollSyncActions(): void }).pollSyncActions();
+      dispatcher['runtime'].polling.pollSyncActions();
       assert.equal(dispatcher.getMetrics().stickyActors, 3);
-      await (dispatcher as unknown as { inFlightTickPromise: Promise<number> | null }).inFlightTickPromise;
+      await dispatcher['runtime'].inFlightTickPromise;
 
       // Advancing clock beyond backoff expiry grace prunes stale actorBackoff entries
       now += 400_000;
