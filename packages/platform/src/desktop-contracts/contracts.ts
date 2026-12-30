@@ -449,6 +449,7 @@ export interface LeafDesktopHostBridge {
 	completeOnboarding?(request: OnboardingCompleteRequest): Promise<{ ok: boolean; status: OnboardingStatus }>;
 	/** Native notifications navigate to an issue or "main". Tests only restore focus. */
 	sendNotification?(title: string, body: string, target?: string): Promise<void>;
+	setUnreadCount?(count: number): Promise<void>;
 	focusMainWindow?(): Promise<void>;
 	/** Native Save As. False means the user cancelled. */
 	saveBinaryFile?(name: string, open: () => Promise<ReadableStream<Uint8Array>>): Promise<boolean>;

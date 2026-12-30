@@ -1,6 +1,71 @@
 //! The desktop Tauri notification plugin drops activation callbacks. Keep these
 //! in the host so a suspended WebView can be revealed before it handles navigation.
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
+
+pub fn set_unread_count(app: &AppHandle, count: u32) {
+    if let Some(window) = app.get_webview_window("main") {
+        #[cfg(not(windows))]
+        let _ = window.set_badge_count((count > 0).then_some(i64::from(count)));
+        #[cfg(windows)]
+        let _ = window.set_overlay_icon(taskbar_badge(count));
+    }
+    crate::tray_and_hotkeys::set_tray_unread_count(app, count);
+}
+
+// Windows accepts an overlay image only. Draw a small device-independent counter
+// without relying on installed fonts, OS text metrics or any renderer-supplied pixels.
+#[cfg(any(windows, test))]
+fn taskbar_badge(count: u32) -> Option<tauri::image::Image<'static>> {
+    if count == 0 {
+        return None;
+    }
+    // Three-bit rows for digits 0..9 and the overflow '+'.
+    const GLYPHS: [[u8; 5]; 11] = [
+        [7, 5, 5, 5, 7],
+        [2, 6, 2, 2, 7],
+        [7, 1, 7, 4, 7],
+        [7, 1, 7, 1, 7],
+        [5, 5, 7, 1, 1],
+        [7, 4, 7, 1, 7],
+        [7, 4, 7, 5, 7],
+        [7, 1, 1, 1, 1],
+        [7, 5, 7, 5, 7],
+        [7, 5, 7, 1, 7],
+        [0, 2, 7, 2, 0],
+    ];
+    let digits = match count {
+        1..=9 => vec![count as usize],
+        10..=99 => vec![count as usize / 10, count as usize % 10],
+        _ => vec![9, 9, 10],
+    };
+    let width = if digits.len() == 3 { 2 } else { 4 };
+    let left = (32 - (digits.len() * 4 - 1) * width) / 2;
+    let mut rgba = vec![0; 32 * 32 * 4];
+    for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % 32, i / 32);
+        let radius = (x as f32 - 15.5).hypot(y as f32 - 15.5);
+        pixel.copy_from_slice(&[193, 51, 58, ((16.5 - radius) * 255.0) as u8]);
+        if x >= left && (6..26).contains(&y) {
+            let col = (x - left) / width;
+            if let Some(&digit) = digits.get(col / 4) {
+                if GLYPHS[digit][(y - 6) / 4] & (4 >> (col % 4)) != 0 {
+                    pixel.fill(255);
+                }
+            }
+        }
+    }
+    Some(tauri::image::Image::new_owned(rgba, 32, 32))
+}
+
+#[test]
+fn taskbar_counter_clears_and_caps_at_99_plus() {
+    assert!(taskbar_badge(0).is_none());
+    let pixels = |count| taskbar_badge(count).unwrap().rgba().to_vec();
+    assert_ne!(pixels(1), pixels(2));
+    assert_ne!(pixels(10), pixels(11));
+    assert_ne!(pixels(99), pixels(100));
+    assert_eq!(pixels(100), pixels(u32::MAX));
+}
 
 fn activated(app: &AppHandle, target: String) {
     super::leaf_desktop_focus_main_window(app.clone());
@@ -261,7 +326,9 @@ mod macos {
                     });
                     Center::currentNotificationCenter()
                         .requestAuthorizationWithOptions_completionHandler(
-                            UNAuthorizationOptions::Alert,
+                            UNAuthorizationOptions::Alert
+                                | UNAuthorizationOptions::Badge
+                                | UNAuthorizationOptions::Sound,
                             &auth,
                         );
                 }

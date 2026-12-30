@@ -213,6 +213,7 @@ describe("tab title badge, restrained desktop notifications, and SettingsPage to
 		expect(instances.length).toBe(1);
 
 		// Master delivery in main chat while hidden -> notification + transient tab badge cleared on return
+		localStorage.setItem("leaf.pref.desktopNotifyLevel", "all");
 		const deliveryMsg: WireMessage = {
 			id: "m-done", threadId: "main", role: "assistant", senderId: "agent1", text: "**深度调研**已完成，请查看结论。",
 				createdAt: NOW + 4000,
@@ -273,8 +274,163 @@ describe("tab title badge, restrained desktop notifications, and SettingsPage to
 		expect(instances.length).toBe(3);
 	});
 
+	it.each([null, "true", "false"])("respects legacy desktopNotify=%s, tracking passive counts while suppressing ordinary replies", (value) => {
+		if (value !== null) localStorage.setItem("leaf.pref.desktopNotify", value);
+		const { instances } = installMockNotification("granted");
+		const store = new SyncStore();
+		store.hydrate(makeBootstrap());
+		seedOwnerRail(store, {});
+		setDocumentHidden(true);
+		act(() => root.render(<AlertsHarness store={store} />));
+		act(() => store.applyAction({ seq: 11, op: "upsert", entityType: "message", entityId: "reply",
+			payload: { id: "reply", threadId: "main", role: "assistant", text: "FYI", createdAt: NOW + 1 } }));
+		const item = makeOwnerRailItem({ id: "I7", title: "Draft", attentionKind: "unread", latestVisibleSeq: 1 });
+		act(() => { seedOwnerRail(store, { pending: [item] }); });
+		expect(instances).toHaveLength(0);
+		expect(document.title).toBe("(2) Leaf Agent");
+
+		const request = { ...item, attentionKind: "needs_reply" as const, openRequestCount: 1 };
+		act(() => { seedOwnerRail(store, { pending: [request] }); });
+		act(() => { seedOwnerRail(store, { pending: [{ ...request, latestVisibleSeq: 2 }] }); });
+		act(() => store.applyAction({ seq: 12, op: "upsert", entityType: "message", entityId: "alarm",
+			payload: { id: "alarm", threadId: "main", role: "system", meta: { event: "runner.actor.auth_held" },
+				text: "Login required", createdAt: NOW + 2 } }));
+		act(() => store.applyAction({ seq: 13, op: "upsert", entityType: "actor", entityId: "worker",
+			payload: { id: "worker", kind: "worker", status: "error", name: "Worker", updatedAt: NOW + 3 } }));
+		expect(instances.map(n => n.title)).toEqual(value === "false" ? [] : ["需要你拍板 · I7", "后台任务异常告警", "后台任务异常停摆"]);
+		localStorage.setItem("leaf.pref.desktopNotify", "true");
+		localStorage.setItem("leaf.pref.desktopNotifyLevel", "all");
+		act(() => { seedOwnerRail(store, { pending: [request] }); });
+		expect(instances).toHaveLength(value === "false" ? 0 : 3);
+	});
+
+	it("notifies once per new owner-visible delivery in all mode, skipping initial, manual and unchanged unread items", () => {
+		localStorage.setItem("leaf.pref.desktopNotifyLevel", "all");
+		const { instances } = installMockNotification("granted");
+		const store = new SyncStore(), onNavigate = vi.fn();
+		const item = makeOwnerRailItem({ id: "I7", title: "Delivery", attentionKind: "unread", latestVisibleSeq: 1 });
+		store.hydrate(makeBootstrap());
+		seedOwnerRail(store, { pending: [item] });
+		setDocumentHidden(true);
+		act(() => root.render(<AlertsHarness store={store} onNavigate={onNavigate} />));
+		act(() => { seedOwnerRail(store, { pending: [item, { ...item, id: "I6", manualUnread: true }] }); });
+		expect(instances).toHaveLength(0);
+		const update = { ...item, latestVisibleSeq: 2 };
+		act(() => { seedOwnerRail(store, { pending: [update] }); });
+		act(() => { seedOwnerRail(store, { pending: [{ ...update, status: "done" }] }); });
+		expect(instances).toHaveLength(1);
+		expect(instances[0]?.options?.body).toBe("Delivery");
+		vi.spyOn(window, "focus").mockImplementation(() => {});
+		instances[0]!.onclick?.call(instances[0] as unknown as Notification, new Event("click"));
+		expect(onNavigate).toHaveBeenCalledWith({ kind: "issue", issueId: item.id });
+		const artifact = makeOwnerRailItem({ id: "I8", status: "done", title: "Report", attentionKind: "unread", hasUnreadDeliverable: true });
+		act(() => { seedOwnerRail(store, { pending: [artifact] }); });
+		expect(instances[1]?.options?.body).toBe("Report");
+		expect(document.title).toBe("(1) Leaf Agent");
+	});
+
+	it("masks batched decisions and progress in the browser while preserving the click destination", () => {
+		localStorage.setItem("leaf.pref.desktopNotifyHidePreview", "true");
+		localStorage.setItem("leaf.pref.desktopNotifyLevel", "all");
+		const { instances } = installMockNotification("granted");
+		const store = new SyncStore(), onNavigate = vi.fn();
+		store.hydrate(makeBootstrap());
+		seedOwnerRail(store, {});
+		setDocumentHidden(true);
+		act(() => root.render(<AlertsHarness store={store} onNavigate={onNavigate} />));
+		const pending = ["I7", "I8"].map(id => makeOwnerRailItem({ id, title: "Sensitive", attentionKind: "needs_reply" }));
+		act(() => {
+			store.applyAction({ seq: 11, op: "upsert", entityType: "actor", entityId: "worker",
+				payload: { id: "worker", kind: "worker", status: "error", name: "Sensitive", updatedAt: NOW + 1 } });
+			seedOwnerRail(store, { pending });
+		});
+		expect(instances).toHaveLength(1);
+		expect(instances[0]).toMatchObject({ title: "Leaf Agent", options: { body: "有 2 项待你拍板的事项" } });
+		vi.spyOn(window, "focus").mockImplementation(() => {});
+		instances[0]!.onclick?.call(instances[0] as unknown as Notification, new Event("click"));
+		expect(onNavigate).toHaveBeenCalledWith({ kind: "issue", issueId: pending[0]!.id });
+		act(() => store.applyAction({ seq: 12, op: "upsert", entityType: "message", entityId: "reply",
+			payload: { id: "reply", threadId: "main", role: "assistant", text: "Sensitive", createdAt: NOW + 2 } }));
+		expect(instances[1]).toMatchObject({ title: "Leaf Agent", options: { body: "后台任务有新进展" } });
+	});
+
+	it("mirrors the pending count and clears it in native hosts even with banners off", async () => {
+		localStorage.setItem("leaf.pref.desktopNotify", "false");
+		const invoke = vi.fn(async (_cmd: string, _args?: unknown) => null);
+		vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+		const store = new SyncStore();
+		store.hydrate(makeBootstrap());
+		seedOwnerRail(store, {});
+		setDocumentHidden(true);
+		await act(async () => root.render(<AlertsHarness store={store} />));
+		const pending = [makeOwnerRailItem({ id: "I7", attentionKind: "needs_reply" })];
+		await act(async () => { seedOwnerRail(store, { pending }); });
+		await act(async () => { seedOwnerRail(store, { pending }); });
+		await act(async () => { seedOwnerRail(store, {}); });
+		expect(invoke.mock.calls.filter(([cmd]) => cmd === "leaf_desktop_set_unread_count").map(([, args]) => args))
+			.toEqual([{ count: 0 }, { count: 1 }, { count: 0 }]);
+		expect(invoke.mock.calls.some(([cmd]) => cmd === "leaf_desktop_send_notification")).toBe(false);
+	});
+
+	it("keeps private text out of native IPC and tolerates hosts without badge support", async () => {
+		localStorage.setItem("leaf.pref.desktopNotifyHidePreview", "true");
+		const invoke = vi.fn(async (cmd: string, _args?: unknown) => {
+			if (cmd === "leaf_desktop_set_unread_count") throw new Error("unsupported");
+			return null;
+		});
+		vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+		const store = new SyncStore();
+		store.hydrate(makeBootstrap());
+		seedOwnerRail(store, {});
+		setDocumentHidden(true);
+		await act(async () => root.render(<AlertsHarness store={store} />));
+		const item = makeOwnerRailItem({ id: "I7", title: "Sensitive", attentionKind: "needs_reply" });
+		await act(async () => { seedOwnerRail(store, { pending: [item] }); });
+		expect(invoke).toHaveBeenCalledWith("leaf_desktop_send_notification",
+			{ title: "Leaf Agent", body: "有 1 项待你拍板的事项", target: item.id });
+		await act(async () => { store.applyAction({ seq: 11, op: "upsert", entityType: "message", entityId: "error",
+			payload: { id: "error", threadId: "main", role: "system", kind: "alert", text: "Sensitive", createdAt: NOW + 1 } }); });
+		expect(invoke).toHaveBeenCalledWith("leaf_desktop_send_notification",
+			{ title: "Leaf Agent", body: "后台任务有新进展", target: "main" });
+		expect(JSON.stringify(invoke.mock.calls)).not.toContain("Sensitive");
+		expect(document.title).toBe("(2) Leaf Agent");
+		await act(async () => root.render(<AlertsHarness store={store} enabled={false} />));
+		expect(invoke).toHaveBeenLastCalledWith("leaf_desktop_set_unread_count", { count: 0 });
+	});
+
+	it("keeps settings levels, permission switch, and privacy consistent on the real settings page", async () => {
+		const { instances } = installMockNotification("granted");
+		const fetchImpl = vi.fn(async () => Response.json({ settings: {} }));
+		await act(async () => root.render(<SettingsPage fetchImpl={fetchImpl} />));
+		const row = container.querySelector<HTMLElement>("[data-desktop-notify-row]")!;
+		const level = row.querySelector<HTMLSelectElement>('[data-setting-select="desktopNotifyLevel"]')!;
+		const privacy = row.querySelector<HTMLButtonElement>('[data-pref-switch="desktopNotifyHidePreview"]')!;
+		const toggle = row.querySelector<HTMLButtonElement>('[data-pref-switch="desktopNotify"]')!;
+		expect(level.value).toBe("action_required");
+		expect(Array.from(level.options, o => o.text)).toEqual(["仅待拍板与异常（推荐）", "全部新进展", "关闭通知"]);
+		expect(privacy.getAttribute("aria-checked")).toBe("false");
+		const select = (value: string) => act(() => { level.value = value; level.dispatchEvent(new Event("change", { bubbles: true })); });
+		select("all");
+		expect(localStorage.getItem("leaf.pref.desktopNotifyLevel")).toBe("all");
+		select("off");
+		expect(toggle.getAttribute("aria-checked")).toBe("false");
+		expect(row.querySelector("[data-desktop-notify-test]")).toBeNull();
+		act(() => toggle.click());
+		expect(level.value).toBe("all");
+		select("off");
+		select("action_required");
+		expect(localStorage.getItem("leaf.pref.desktopNotify")).toBe("true");
+		expect(localStorage.getItem("leaf.pref.desktopNotifyLevel")).toBe("action_required");
+		act(() => privacy.click());
+		expect(privacy.getAttribute("aria-checked")).toBe("true");
+		expect(localStorage.getItem("leaf.pref.desktopNotifyHidePreview")).toBe("true");
+		act(() => row.querySelector<HTMLButtonElement>("[data-desktop-notify-test]")!.click());
+		expect(instances[0]).toMatchObject({ title: "Leaf Agent", options: { body: "后台任务有新进展" } });
+	});
+
 	it("visible but unfocused Tauri window sends native alerts, restores tray focus and navigates only on click",
 		async () => {
+		localStorage.setItem("leaf.pref.desktopNotifyLevel", "all");
 		const { instances, requestPermission } = installMockNotification("denied");
 		const invoke = vi.fn(async () => null), unlisten = vi.fn(), onNavigate = vi.fn();
 		let emit!: (event: { payload: unknown }) => void;
@@ -292,6 +448,7 @@ describe("tab title badge, restrained desktop notifications, and SettingsPage to
 		act(() => store.applyAction({ seq: 11, op: "upsert", entityType: "message", entityId: "new",
 			payload: { id: "new", threadId: "main", role: "assistant", text: "收到新回复", createdAt: NOW + 1 } }));
 		expect(document.title).toBe("(1) Leaf Agent");
+		expect(invoke).toHaveBeenCalledWith("leaf_desktop_set_unread_count", { count: 1 });
 		expect(invoke).toHaveBeenCalledWith("leaf_desktop_send_notification", { title: "Leaf 有新回复",
 			body: "收到新回复", target: "main" });
 		expect(instances).toHaveLength(0);
@@ -302,6 +459,7 @@ describe("tab title badge, restrained desktop notifications, and SettingsPage to
 		vi.mocked(document.hasFocus).mockReturnValue(true);
 		act(() => { window.dispatchEvent(new Event("focus")); });
 		expect(document.title).toBe("Leaf Agent");
+		expect(invoke).toHaveBeenLastCalledWith("leaf_desktop_set_unread_count", { count: 0 });
 
 		act(() => setDocumentHidden(true));
 		act(() => seedOwnerRail(store, { pending: [makeOwnerRailItem({ id: "I4938", title: "审核",
@@ -320,6 +478,7 @@ describe("tab title badge, restrained desktop notifications, and SettingsPage to
 		expect(onNavigate).toHaveBeenLastCalledWith({ kind: "issue", issueId: "I4968" });
 		act(() => root.render(null));
 		expect(unlisten).toHaveBeenCalledOnce();
+		expect(invoke).toHaveBeenLastCalledWith("leaf_desktop_set_unread_count", { count: 0 });
 	});
 
 	it.each(["denied", "missing"])("Tauri settings bypass %s WebView notifications and respect the local toggle",
@@ -363,8 +522,10 @@ describe("tab title badge, restrained desktop notifications, and SettingsPage to
 		act(() => root.render(<SettingsPage fetchImpl={fetchImpl} />));
 		const sw = () => container.querySelector<HTMLButtonElement>('[data-pref-switch="desktopNotify"]')!;
 		const status = () => container.querySelector<HTMLElement>("[data-desktop-notify-status]")!;
+		const level = () => container.querySelector<HTMLSelectElement>('[data-setting-select="desktopNotifyLevel"]')!;
 
 		expect(status().textContent).toBe("未授权");
+		expect(level().disabled).toBe(true);
 		expect(sw().getAttribute("aria-checked")).toBe("false");
 		expect(container.querySelector("[data-desktop-notify-test]")).toBeNull();
 
@@ -374,6 +535,8 @@ describe("tab title badge, restrained desktop notifications, and SettingsPage to
 		});
 		expect(requestPermission).toHaveBeenCalledTimes(1);
 		expect(status().textContent).toBe("已开启");
+		expect(level().disabled).toBe(false);
+		expect(level().value).toBe("action_required");
 		expect(sw().getAttribute("aria-checked")).toBe("true");
 		expect(localStorage.getItem("leaf.pref.desktopNotify")).toBe("true");
 
@@ -392,11 +555,10 @@ describe("tab title badge, restrained desktop notifications, and SettingsPage to
 		expect(requestPermission).toHaveBeenCalledTimes(1);
 
 		// 2. Denied (blocked by browser): clear warning badge & disabled switch
-		act(() => root.unmount());
 		MockNotification.permission = "denied";
-		root = createRoot(container);
-		act(() => root.render(<SettingsPage fetchImpl={fetchImpl} />));
+		act(() => { window.dispatchEvent(new Event("focus")); });
 		expect(status().textContent).toBe("已被浏览器拦截");
+		expect(level().disabled).toBe(true);
 		expect(sw().disabled).toBe(true);
 		expect(sw().getAttribute("aria-checked")).toBe("false");
 	});

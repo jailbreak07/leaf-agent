@@ -290,6 +290,7 @@ describe("unread & desktop notification regressions", () => {
 	});
 
 	it("Bug 2: background full resync (runtime recovery or SSE reset) notifies for newly delivered main replies", () => {
+		localStorage.setItem("leaf.pref.desktopNotifyLevel", "all");
 		const { instances } = installMockNotification();
 		const store = new SyncStore();
 		const initialMsg: WireMessage = {
@@ -521,6 +522,7 @@ describe("unread & desktop notification regressions", () => {
 	});
 
 	it("Bug 4: loading older history messages while hidden does not trigger false notifications or inflate title badge", async () => {
+		localStorage.setItem("leaf.pref.desktopNotifyLevel", "all");
 		const { instances } = installMockNotification();
 		const store = new SyncStore();
 		const todayMsg: WireMessage = {

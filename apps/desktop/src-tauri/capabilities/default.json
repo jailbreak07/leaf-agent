@@ -42,6 +42,7 @@
     "allow-leaf-desktop-restart-after-upgrade",
     "allow-leaf-desktop-save-text-file",
     "allow-leaf-desktop-send-notification",
+    "allow-leaf-desktop-set-unread-count",
     "allow-leaf-desktop-focus-main-window",
     "allow-leaf-desktop-take-pending-deep-links"
   ]
