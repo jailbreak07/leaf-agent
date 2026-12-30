@@ -28,9 +28,6 @@ export default defineConfig({
 		// without sharing jsdom or test globals between files.
 		pool: "forks",
 		isolate: true,
-		poolOptions: {
-			forks: { isolate: true },
-		},
 		deps: {
 			optimizer: {
 				ssr: { enabled: true, include: SHARED_CONSOLE_DEPS },
