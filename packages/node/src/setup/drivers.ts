@@ -15,6 +15,7 @@ import {
   defaultDrivers,
   driverOrder,
   listCliDescriptors,
+  storageProviderEnvSpecs,
 } from '@leaf/platform/provider-descriptors';
 import { readTurnUsage, type RemoteTraceEvent, type TurnEffort, type TurnSandboxMode, type TurnTelemetry, type TurnUsage } from '../protocol.ts';
 import { execFileSync, spawn } from 'node:child_process';
@@ -2293,8 +2294,9 @@ function createOfficialCliDriver(spec: CliDriverSpec): RuntimeDriver {
       // In local/desktop modes, align with cli-probe-env and local-probes so
       // valid ambient API keys and cloud-provider env vars are recognized.
       const id = spec.id;
+      const geminiAuthEnvVars = storageProviderEnvSpecs.gemini.primaryKeyVars;
       const detectedAuthEnv = id === 'gemini'
-        ? (['GEMINI_API_KEY', 'GOOGLE_API_KEY'].find(key => getEnvVar(ctx.env, key, ctx.platform)?.trim()) ?? null)
+        ? (geminiAuthEnvVars.find(key => getEnvVar(ctx.env, key, ctx.platform)?.trim()) ?? null)
         : detectLocalCliAuthEnvVar(id, ctx.env, ctx.platform);
       const auth = id === 'gemini' ? undefined : OFFICIAL_CLI_AUTH_STATUS_COMMANDS[id];
       const authEnv = auth
@@ -2338,7 +2340,7 @@ function createOfficialCliDriver(spec: CliDriverSpec): RuntimeDriver {
           version: parseVersionString(res.stdout, res.stderr),
           state: 'needs_sign_in', inference: 'untested', reasonCode: 'AUTH_REQUIRED',
           nextAction: !isolatedKey ? spec.signInAction : id === 'gemini'
-            ? `Leaf isolates host API keys. Unset GEMINI_API_KEY and GOOGLE_API_KEY before retrying. ${spec.signInAction}`
+            ? `Leaf isolates host API keys. Unset ${geminiAuthEnvVars.join(' and ')} before retrying. ${spec.signInAction}`
             : `Leaf isolates host API keys. ${spec.signInAction}`,
         };
       }

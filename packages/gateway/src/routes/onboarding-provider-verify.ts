@@ -1,5 +1,6 @@
 import {
-  localModelByRuntime,
+  localModelById,
+  matchOfficialProviderHost,
   resolveProviderAlias,
   type VerifyProviderKind,
 } from '@leaf/platform/provider-descriptors';
@@ -11,9 +12,8 @@ export function normalizeGatewayVerifyProviderKind(raw: unknown, parsedUrl: URL)
   const input = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   const resolved = input ? resolveProviderAlias('gatewayVerify', input) : undefined;
   if (resolved) return resolved;
-  const host = parsedUrl.hostname.toLowerCase();
-  if (host === 'anthropic.com' || host.endsWith('.anthropic.com')) return 'anthropic';
-  if (host === 'openai.com' || host.endsWith('.openai.com')) return 'openai';
+  const matchedHost = matchOfficialProviderHost(parsedUrl.hostname);
+  if (matchedHost === 'anthropic' || matchedHost === 'openai') return matchedHost;
   return defaultLocalProvider(parsedUrl) ?? 'custom';
 }
 
@@ -30,7 +30,7 @@ export function buildGatewayProviderProbeTargets(
   let trimmed = rawBaseUrl;
   if (kind !== 'anthropic' && kind !== 'gemini') trimmed = normalizeOpenAiBaseUrl(trimmed);
   const isGeminiOpenAiCompat = kind === 'gemini' && /\/v1(?:alpha|beta)?\/openai$/i.test(trimmed);
-  const local = kind === 'ollama' || kind === 'lmstudio' ? localModelByRuntime(kind === 'lmstudio' ? 'lm_studio' : kind) : undefined;
+  const local = localModelById(kind);
   if (kind === 'anthropic' || kind === 'lmstudio') {
     return {
       candidateTargets: [{

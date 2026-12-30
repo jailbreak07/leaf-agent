@@ -7,7 +7,7 @@
 //   - Ollama/LM Studio with 0 models strictly reports `needs_selection` (`NO_LOCAL_MODELS`).
 //   - Zero third-party credential file reads, zero paid inference during discover/inspect.
 
-import { defaultDrivers, localModels, type LocalModelDescriptor } from '@leaf/platform/provider-descriptors';
+import { defaultDrivers, localModelById, type LocalModelDescriptor } from '@leaf/platform/provider-descriptors';
 import { readTurnUsage } from '../protocol.ts';
 import { redactSecrets } from '../../../platform/src/index.ts';
 import {
@@ -530,13 +530,11 @@ export function createLocalModelDriver(
 }
 
 export function createOllamaDriver(deps: LocalDriverDeps): RuntimeDriver {
-  const descriptor = localModels.find((entry) => entry.id === 'ollama')!;
-  return createLocalModelDriver(descriptor, deps);
+  return createLocalModelDriver(localModelById('ollama'), deps);
 }
 
 export function createLmStudioDriver(deps: LocalDriverDeps): RuntimeDriver {
-  const descriptor = localModels.find((entry) => entry.id === 'lmstudio')!;
-  return createLocalModelDriver(descriptor, deps);
+  return createLocalModelDriver(localModelById('lmstudio'), deps);
 }
 
 const DEFAULT_CURSOR_DESCRIPTOR: DesktopAppDriverDescriptor = defaultDrivers.find(

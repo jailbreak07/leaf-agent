@@ -136,11 +136,22 @@ import {
 import { inferRootRuntimeFromModel, isManagedRuntimeMode } from '../managed-runtime.ts';
 import {
   codingCliByImportId,
+  isLocalModelPlaceholderKey,
   listApiPresets,
-  localModelByRuntime,
+  localModelById,
+  localModelByLegacyCli,
+  localModelByPlaceholder,
+  localModelByPort,
+  localModels,
+  matchOfficialProviderHost,
+  matchVendorEnvRule,
+  matchesHostSuffix,
+  storageKinds,
+  storageProviderEnvSpecs,
   vendorEnvRules,
+  type ProviderStorageKind,
+  type StorageProviderEnvSpec,
 } from '@leaf/platform/provider-descriptors';
-import { OFFICIAL_PROVIDER_HOSTS } from '@leaf/platform/desktop-contracts/official-provider-defaults';
 
 export {
   checkResolvedDnsForSsrf,
@@ -149,7 +160,7 @@ export {
   type DnsLookupAllFn,
 };
 
-type CanonicalApiProvider = 'openai' | 'anthropic' | 'gemini' | 'custom';
+type CanonicalApiProvider = ProviderStorageKind;
 type VerifyProviderKind = GatewayVerifyProviderKind;
 type ProviderApiMode = 'chat' | 'responses' | 'anthropic';
 
@@ -194,7 +205,8 @@ export {
 const PROBE_TIMEOUT_MS = 2_000;
 const VERIFY_PROVIDER_DEFAULT_TIMEOUT_MS = 4_000;
 const VERIFY_PROVIDER_MAX_TIMEOUT_MS = 5_000;
-const PUBLIC_GEMINI_API_HOST = OFFICIAL_PROVIDER_HOSTS.gemini;
+const DEFAULT_LOCAL_MODEL = localModels[0]!;
+const DEFAULT_LOCAL_PLACEHOLDER_KEY = DEFAULT_LOCAL_MODEL.aliasesByInput.placeholder[0]!;
 
 const VENDOR_ENV_PROBE_RULES = vendorEnvRules('gateway');
 
@@ -207,9 +219,7 @@ function findDisallowedProviderApiKeyEnvTargetReason(
   const envCheck = validateProviderApiKeyEnv(envName);
   if (!envCheck.ok) return envCheck.error;
 
-  const matchedRule = VENDOR_ENV_PROBE_RULES.find(
-    (rule) => envCheck.name === rule.envPrefix || envCheck.name.startsWith(`${rule.envPrefix}_`),
-  );
+  const matchedRule = matchVendorEnvRule(envCheck.name, VENDOR_ENV_PROBE_RULES);
   if (!matchedRule) return null;
 
   if (!targetBaseUrl) {
@@ -230,9 +240,7 @@ function findDisallowedEnvKeyProbeTargetReason(
   const envCheck = validateProviderApiKeyEnv(envName);
   if (!envCheck.ok) return envCheck.error;
 
-  const matchedRule = VENDOR_ENV_PROBE_RULES.find(
-    (rule) => envName === rule.envPrefix || envName.startsWith(`${rule.envPrefix}_`),
-  );
+  const matchedRule = matchVendorEnvRule(envCheck.name, VENDOR_ENV_PROBE_RULES);
   if (!matchedRule) return null;
 
   let parsed: URL;
@@ -246,12 +254,12 @@ function findDisallowedEnvKeyProbeTargetReason(
   if (matchedRule.allowLoopback && isLoopback) return null;
 
   if (parsed.protocol === 'https:' && (!parsed.port || parsed.port === '443')) {
-    if (matchedRule.allowedHostSuffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`))) {
+    if (matchedRule.allowedHostSuffixes.some((suffix) => matchesHostSuffix(host, suffix))) {
       return null;
     }
   }
 
-  const configuredBaseUrlVars = [...(matchedRule.baseUrlEnvs ?? []), 'LEAF_CUSTOM_GATEWAY_BASE_URL'];
+  const configuredBaseUrlVars = [...(matchedRule.baseUrlEnvs ?? []), storageProviderEnvSpecs.custom.baseUrlVar];
   for (const baseUrlVar of configuredBaseUrlVars) {
     const rawConfigured = nonEmpty(env[baseUrlVar]);
     if (!rawConfigured) continue;
@@ -1354,10 +1362,7 @@ const makeOnboardingError = makeHttpError;
 
 function inferProviderFromBaseUrl(baseUrl: string): CanonicalApiProvider {
   try {
-    const host = new URL(baseUrl).hostname.toLowerCase();
-    if (host === 'openai.com' || host.endsWith('.openai.com')) return 'openai';
-    if (host === 'anthropic.com' || host.endsWith('.anthropic.com')) return 'anthropic';
-    if (host === PUBLIC_GEMINI_API_HOST || host.endsWith(`.${PUBLIC_GEMINI_API_HOST}`)) return 'gemini';
+    return matchOfficialProviderHost(new URL(baseUrl).hostname, { geminiSubdomains: true }) ?? 'custom';
   } catch {
     // validated earlier
   }
@@ -1373,38 +1378,8 @@ const primaryCredential = extractPrimaryProviderCredential;
 type ProviderKeyEntry = ProviderKeyUpsertEntry;
 
 export const PROVIDER_ENV_KEY_SPECS: Readonly<
-  Record<
-    CanonicalApiProvider,
-    {
-      readonly primaryKeyVars: readonly string[];
-      readonly fallbackKeyVars?: readonly string[];
-      readonly poolKeyVar: string;
-      readonly baseUrlVar: string;
-    }
-  >
-> = {
-  openai: {
-    primaryKeyVars: ['OPENAI_API_KEY'],
-    poolKeyVar: 'LEAF_OPENAI_KEYS',
-    baseUrlVar: 'OPENAI_BASE_URL',
-  },
-  anthropic: {
-    primaryKeyVars: ['ANTHROPIC_API_KEY'],
-    poolKeyVar: 'LEAF_ANTHROPIC_KEYS',
-    baseUrlVar: 'ANTHROPIC_BASE_URL',
-  },
-  gemini: {
-    primaryKeyVars: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
-    poolKeyVar: 'LEAF_GEMINI_KEYS',
-    baseUrlVar: 'GEMINI_BASE_URL',
-  },
-  custom: {
-    primaryKeyVars: ['LEAF_CUSTOM_GATEWAY_API_KEY'],
-    fallbackKeyVars: ['OPENAI_API_KEY'],
-    poolKeyVar: 'LEAF_CUSTOM_KEYS',
-    baseUrlVar: 'LEAF_CUSTOM_GATEWAY_BASE_URL',
-  },
-};
+  Record<CanonicalApiProvider, StorageProviderEnvSpec>
+> = storageProviderEnvSpecs;
 
 function parsePoolEnvKeys(raw: string | undefined, env: NodeJS.ProcessEnv, probeUrl?: string): string[] {
   const trimmed = nonEmpty(raw);
@@ -1553,7 +1528,7 @@ function summarizeProviderCredentials(doc: StoredProviderKeysDocument | undefine
     if (customSummaries.length > 0) recordOrder('custom');
   }
 
-  for (const provider of ['openai', 'anthropic', 'gemini', 'custom'] as const) {
+  for (const provider of storageKinds) {
     if (provider === 'custom' ? customSummaries.length > 0 : nonCustomSummaries.has(provider)) continue;
     const spec = PROVIDER_ENV_KEY_SPECS[provider];
     const baseUrl = nonEmpty(env[spec.baseUrlVar]);
@@ -1948,8 +1923,7 @@ export async function probeProviderEndpoint(opts: {
   const isAnthropic =
     opts.provider === 'anthropic' ||
     opts.apiMode === 'anthropic' ||
-    host === 'anthropic.com' ||
-    host.endsWith('.anthropic.com');
+    matchOfficialProviderHost(host) === 'anthropic';
   const isGemini = !isAnthropic && opts.provider === 'gemini';
   const probeKind: VerifyProviderKind = isAnthropic ? 'anthropic' : isGemini ? 'gemini' : 'openai';
 
@@ -2587,7 +2561,7 @@ function evaluateDeferredOnboardingReadinessSync(
       return { ready: false, needsAsyncProbe: false };
     }
     if (checkedUrl.isLoopback) {
-      const placeholderTag = slotKey === 'ollama' || slotKey === 'lm-studio' ? slotKey : 'keyed';
+      const placeholderTag = isLocalModelPlaceholderKey(slotKey) ? slotKey! : 'keyed';
       const cacheKey = `loopback:${checkedUrl.normalized}:${placeholderTag}`;
       const cached = readDeferredProbeCache(ctx.config, cacheKey);
       if (cached !== undefined) {
@@ -2622,21 +2596,25 @@ async function probeDeferredLoopbackReadiness(
   const timer = setTimeout(() => controller.abort(), DEFERRED_LOOPBACK_PROBE_TIMEOUT_MS);
   timer.unref?.();
   try {
-    const isLmStudio = slotKey === 'lm-studio' || parsed.port === '1234';
-    const isOllama = !isLmStudio && (slotKey === 'ollama' || parsed.port === '11434');
-    const hasPlaceholderKey = slotKey === 'ollama' || slotKey === 'lm-studio';
-    const probeUrl = isOllama
-      ? `${parsed.origin}/api/tags`
-      : isLmStudio
-        ? `${parsed.origin}/v1/models`
-        : `${baseUrl.replace(/\/+$/, '')}/models`;
+    const byPlaceholder = localModelByPlaceholder(slotKey);
+    const byPort = localModelByPort(parsed.port);
+    // Preserve precedence: unique non-default placeholders (e.g. `lm-studio`) win over port,
+    // while default port matches win over the default keyless placeholder (`ollama`).
+    const matchedLocal =
+      (byPlaceholder && byPlaceholder.id !== DEFAULT_LOCAL_MODEL.id ? byPlaceholder : undefined) ??
+      byPort ??
+      byPlaceholder;
+    const hasPlaceholderKey = byPlaceholder !== undefined;
+    const probeUrl = matchedLocal
+      ? `${parsed.origin}${matchedLocal.modelsPath}`
+      : `${baseUrl.replace(/\/+$/, '')}/models`;
     const res = await fetchFn(probeUrl, {
       method: 'GET',
       headers: { accept: 'application/json' },
       redirect: 'manual',
       signal: controller.signal,
     });
-    if (!isOllama && !isLmStudio) {
+    if (!matchedLocal) {
       return true;
     }
     if (!hasPlaceholderKey && (res.status === 401 || res.status === 403)) {
@@ -2644,23 +2622,13 @@ async function probeDeferredLoopbackReadiness(
     }
     if (!res.ok) return false;
     const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    if (isOllama) {
-      const models = Array.isArray(body?.models) ? body.models : [];
-      return models.some(
-        (m) =>
-          m &&
-          typeof m === 'object' &&
-          typeof (m as Record<string, unknown>).name === 'string' &&
-          !isNonChatUtilityModel(((m as Record<string, unknown>).name as string).trim()),
-      );
-    }
-    const data = Array.isArray(body?.data) ? body.data : [];
-    return data.some(
+    const items = Array.isArray(body?.[matchedLocal.listKey]) ? (body![matchedLocal.listKey] as unknown[]) : [];
+    return items.some(
       (m) =>
         m &&
         typeof m === 'object' &&
-        typeof (m as Record<string, unknown>).id === 'string' &&
-        !isNonChatUtilityModel(((m as Record<string, unknown>).id as string).trim()),
+        typeof (m as Record<string, unknown>)[matchedLocal.modelField] === 'string' &&
+        !isNonChatUtilityModel(((m as Record<string, unknown>)[matchedLocal.modelField] as string).trim()),
     );
   } catch {
     return false;
@@ -3116,16 +3084,18 @@ export function sanitizeDesktopImportsForPersistence(rawImports: Record<string, 
     return res;
   };
 
-  let hadLegacyOllamaCli = false;
+  const migratedLegacyRuntimeIds: string[] = [];
   if (Array.isArray(rawImports.codingCliIds)) {
     const cleanClis: string[] = [];
     const seen = new Set<string>();
     for (const rawId of rawImports.codingCliIds) {
       const trimmed = nonEmpty(rawId);
       if (!trimmed) continue;
-      const lower = trimmed.toLowerCase();
-      if (lower === 'cli-ollama') {
-        hadLegacyOllamaCli = true;
+      const legacyLocal = localModelByLegacyCli(trimmed);
+      if (legacyLocal) {
+        if (!migratedLegacyRuntimeIds.includes(legacyLocal.runtimeId)) {
+          migratedLegacyRuntimeIds.push(legacyLocal.runtimeId);
+        }
         continue;
       }
       const canonical = canonicalDesktopCliId(trimmed);
@@ -3146,9 +3116,11 @@ export function sanitizeDesktopImportsForPersistence(rawImports: Record<string, 
     delete out.primaryCodingCliId;
   }
 
-  if (Array.isArray(rawImports.modelRuntimeIds) || hadLegacyOllamaCli) {
+  if (Array.isArray(rawImports.modelRuntimeIds) || migratedLegacyRuntimeIds.length > 0) {
     const models = cleanStringList(rawImports.modelRuntimeIds);
-    if (hadLegacyOllamaCli && !models.includes('rt-ollama')) models.push('rt-ollama');
+    for (const runtimeId of migratedLegacyRuntimeIds) {
+      if (!models.includes(runtimeId)) models.push(runtimeId);
+    }
     out.modelRuntimeIds = models;
   }
   if (Array.isArray(rawImports.mcpServerIds)) out.mcpServerIds = cleanStringList(rawImports.mcpServerIds);
@@ -3165,9 +3137,10 @@ function onboardingScanner(ctx: RouteContext): GatewayLocalToolsScanner {
   if (env.LEAF_CONTAINER_ISOLATED !== '1') return scan;
   return async opts => {
     const result = await scan(opts);
-    const ollama = result.localModels.find(model => model.runtime === localModelByRuntime('ollama')?.desktopRuntime);
+    const ollamaDesc = localModelById('ollama');
+    const ollama = result.localModels.find(model => model.runtime === ollamaDesc.desktopRuntime);
     if (opts.skipLocalModels || !ollama || ollama.reachable) return result;
-    const baseUrl = nonEmpty(env.LEAF_OLLAMA_BASE_URL) ?? 'http://host.docker.internal:11434';
+    const baseUrl = nonEmpty(env.LEAF_OLLAMA_BASE_URL) ?? `http://host.docker.internal:${ollamaDesc.port}`;
     const { payload } = await verifyProviderConnectivity({
       providerKind: 'ollama', baseUrl, env, fetchImpl: opts.fetchImpl, timeoutMs: opts.localModelTimeoutMs ?? 600,
     });
@@ -3524,7 +3497,7 @@ async function discoverLoopbackLocalModel(
   await using transport = await createPinnedFetch(preflight.pin, fetchImpl, { env });
   const trimmed = baseUrl.replace(/\/+$/, '');
   const { candidateTargets } = buildProviderProbeTargets('openai', trimmed, parsed);
-  const candidates = [...candidateTargets.map((t) => t.url), `${parsed.origin}/api/tags`];
+  const candidates = [...candidateTargets.map((t) => t.url), `${parsed.origin}${localModelById('ollama').modelsPath}`];
   for (const url of candidates) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 600);
@@ -3641,7 +3614,7 @@ async function executeCustomApiProviderSave(
     normalizedBaseUrl && (isLoopbackBaseUrl || isKeylessLocalProviderTarget(normalizedBaseUrl, providerHint)),
   );
   const existingIsKeylessPlaceholder =
-    (existingKey === 'ollama' || existingKey === 'lm-studio') &&
+    isLocalModelPlaceholderKey(existingKey) &&
     Boolean(
       existingUrlCheck?.ok &&
         (existingUrlCheck.isLoopback || isKeylessLocalProviderTarget(existingUrlCheck.normalized)),
@@ -3663,7 +3636,7 @@ async function executeCustomApiProviderSave(
   }
 
   const effectiveApiKey =
-    apiKey ?? (!apiKeyEnv && allowKeylessLocal && !hasExistingCreds ? 'ollama' : undefined);
+    apiKey ?? (!apiKeyEnv && allowKeylessLocal && !hasExistingCreds ? DEFAULT_LOCAL_PLACEHOLDER_KEY : undefined);
 
   const setAsRuntime = body.setAsRuntime === undefined || body.setAsRuntime === true;
   const stageOnly = !setAsRuntime && body.stage === true;

@@ -30,6 +30,10 @@ import {
   resolveWindowsDirectLaunch,
   withCliRuntimeOnPath,
 } from '../../../platform/src/index.ts';
+import {
+  cliLoginCommand,
+  listCliDescriptors,
+} from '@leaf/platform/provider-descriptors';
 import { sendError, sendJson } from '../auth.ts';
 import { isManagedRuntimeMode } from '../managed-runtime.ts';
 import {
@@ -359,25 +363,21 @@ function buildWindowsInstallScript(installUrl: string): string {
   return `$ErrorActionPreference = 'Stop'; $s = irm -TimeoutSec 120 '${installUrl}'; if ([string]::IsNullOrWhiteSpace($s)) { Write-Error '安装脚本下载失败或内容为空'; exit 1 }; iex $s`;
 }
 
-const OFFICIAL_LOGIN_ARGS: Readonly<Record<CanonicalCliCatalogId, readonly string[]>> = {
-  'cli-claude-code': ['auth', 'login'],
-  'cli-codex': ['login'],
-  'cli-antigravity': ['acp', '--login'],
-  'cli-opencode': ['auth', 'login'],
-  'cli-devin': ['auth', 'login'],
-  'cli-kimi': ['login'],
-  'cli-pi': ['auth', 'login'],
-};
+function indexCliByCatalogId<V>(
+  project: (descriptor: ReturnType<typeof listCliDescriptors<'scan'>>[number]) => V,
+): Readonly<Record<CanonicalCliCatalogId, V>> {
+  const out = {} as Record<CanonicalCliCatalogId, V>;
+  for (const descriptor of listCliDescriptors('scan')) {
+    out[descriptor.catalogId] = project(descriptor);
+  }
+  return Object.freeze(out);
+}
 
-const OFFICIAL_LOGIN_DISPLAY: Readonly<Record<CanonicalCliCatalogId, string>> = {
-  'cli-claude-code': 'claude auth login',
-  'cli-codex': 'codex login',
-  'cli-antigravity': 'agy acp --login',
-  'cli-opencode': 'opencode auth login',
-  'cli-devin': 'devin auth login',
-  'cli-kimi': 'kimi login',
-  'cli-pi': 'pi auth login',
-};
+const OFFICIAL_LOGIN_ARGS: Readonly<Record<CanonicalCliCatalogId, readonly string[]>> =
+  indexCliByCatalogId((descriptor) => descriptor.loginArgs);
+
+const OFFICIAL_LOGIN_DISPLAY: Readonly<Record<CanonicalCliCatalogId, string>> =
+  indexCliByCatalogId((descriptor) => cliLoginCommand(descriptor));
 
 export function shouldUseCodexDeviceAuth(opts: {
   readonly deviceAuth?: boolean;

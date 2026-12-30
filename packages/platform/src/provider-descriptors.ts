@@ -34,6 +34,7 @@ interface CodingCli {
   readonly companionIde?: 'antigravity';
   readonly scanOrder: number;
   readonly authStrategy: string;
+  readonly loginArgs: readonly string[];
   readonly runtimeMode: string;
   readonly catalogId: string;
   readonly aliasesByInput: {
@@ -50,7 +51,7 @@ interface CodingCli {
 const families = freezeCatalog([
   {
     kind: 'cli', id: 'agy', label: 'Antigravity', binaryName: 'agy', companionIde: 'antigravity',
-    scanOrder: 3, authStrategy: 'agy', runtimeMode: 'agy-cli', catalogId: 'cli-antigravity',
+    scanOrder: 3, authStrategy: 'agy', loginArgs: ['acp', '--login'], runtimeMode: 'agy-cli', catalogId: 'cli-antigravity',
     driverOrder: 4, driverLabel: 'Antigravity CLI', executeAdapter: 'agy',
     sandboxModes: ['full_access'], supportsSessionResume: true,
     aliasesByInput: {
@@ -64,7 +65,7 @@ const families = freezeCatalog([
   },
   {
     kind: 'cli', id: 'codex', label: 'Codex', binaryName: 'codex',
-    scanOrder: 2, authStrategy: 'codex', runtimeMode: 'codex-cli', catalogId: 'cli-codex',
+    scanOrder: 2, authStrategy: 'codex', loginArgs: ['login'], runtimeMode: 'codex-cli', catalogId: 'cli-codex',
     driverOrder: 2, driverLabel: 'Codex CLI', executeAdapter: 'codex',
     sandboxModes: ['read_only', 'workspace_write', 'full_access'], supportsSessionResume: true,
     aliasesByInput: {
@@ -79,7 +80,7 @@ const families = freezeCatalog([
   },
   {
     kind: 'cli', id: 'claude', label: 'Claude Code', binaryName: 'claude',
-    scanOrder: 1, authStrategy: 'claude', runtimeMode: 'claude-cli', catalogId: 'cli-claude-code',
+    scanOrder: 1, authStrategy: 'claude', loginArgs: ['auth', 'login'], runtimeMode: 'claude-cli', catalogId: 'cli-claude-code',
     driverOrder: 1, driverLabel: 'Claude Code', executeAdapter: 'claude',
     sandboxModes: ['full_access'], supportsSessionResume: true,
     aliasesByInput: {
@@ -91,7 +92,7 @@ const families = freezeCatalog([
   },
   {
     kind: 'cli', id: 'opencode', label: 'OpenCode', binaryName: 'opencode',
-    scanOrder: 4, authStrategy: 'opencode', runtimeMode: 'opencode', catalogId: 'cli-opencode',
+    scanOrder: 4, authStrategy: 'opencode', loginArgs: ['auth', 'login'], runtimeMode: 'opencode', catalogId: 'cli-opencode',
     aliasesByInput: {
       codingCli: ['cli-opencode', 'opencode'],
       turnRuntime: ['opencode', 'opencode-acp', 'oar-opencode'],
@@ -101,7 +102,7 @@ const families = freezeCatalog([
   },
   {
     kind: 'cli', id: 'devin', label: 'Devin', binaryName: 'devin',
-    scanOrder: 5, authStrategy: 'devin', runtimeMode: 'devin', catalogId: 'cli-devin',
+    scanOrder: 5, authStrategy: 'devin', loginArgs: ['auth', 'login'], runtimeMode: 'devin', catalogId: 'cli-devin',
     aliasesByInput: {
       codingCli: ['cli-devin', 'devin'],
       turnRuntime: ['devin', 'devin-cli', 'devin-acp', 'oar-devin'],
@@ -113,7 +114,7 @@ const families = freezeCatalog([
   },
   {
     kind: 'cli', id: 'kimi', label: 'Kimi Code', binaryName: 'kimi', fallbackBinaryNames: ['kimi-code'],
-    scanOrder: 6, authStrategy: 'kimi', runtimeMode: 'kimi', catalogId: 'cli-kimi',
+    scanOrder: 6, authStrategy: 'kimi', loginArgs: ['login'], runtimeMode: 'kimi', catalogId: 'cli-kimi',
     aliasesByInput: {
       codingCli: ['cli-kimi', 'kimi', 'kimi-cli', 'kimi-code'],
       turnRuntime: ['kimi', 'kimi-cli', 'kimi-acp', 'oar-kimi'],
@@ -123,7 +124,7 @@ const families = freezeCatalog([
   },
   {
     kind: 'cli', id: 'pi', label: 'Pi CLI', binaryName: 'pi',
-    scanOrder: 7, authStrategy: 'pi', runtimeMode: 'pi', catalogId: 'cli-pi',
+    scanOrder: 7, authStrategy: 'pi', loginArgs: ['auth', 'login'], runtimeMode: 'pi', catalogId: 'cli-pi',
     aliasesByInput: {
       codingCli: ['cli-pi', 'pi', 'pi-cli'],
       turnRuntime: ['pi', 'pi-cli', 'pi-rpc', 'oar-pi'],
@@ -177,7 +178,18 @@ export function codingCliByImportId(id: string): CliFamilyDescriptor | undefined
   return families.find(row => row.aliasesByInput.codingCli.some(alias => alias === id));
 }
 
+export function cliLoginCommand(descriptor: Pick<CliFamilyDescriptor, 'binaryName' | 'loginArgs'>): string {
+  return `${descriptor.binaryName} ${descriptor.loginArgs.join(' ')}`;
+}
+
 export type ProviderStorageKind = OfficialProviderProtocol | 'custom';
+export interface StorageProviderEnvSpec {
+  readonly primaryKeyVars: readonly string[];
+  readonly fallbackKeyVars?: readonly string[];
+  readonly poolKeyVar: string;
+  readonly baseUrlVar: string;
+  readonly fallbackBaseUrlVars?: readonly string[];
+}
 export type VendorEnvSurface = 'gateway' | 'cli' | 'runner';
 export interface VendorEnvRule {
   readonly envPrefix: string;
@@ -266,6 +278,33 @@ const customSlot = freezeCatalog({
 
 export const storageProfiles = Object.freeze([...officialProfiles, customSlot] as const);
 export const storageKinds = ids(storageProfiles);
+
+export const storageProviderEnvSpecs: Readonly<Record<ProviderStorageKind, StorageProviderEnvSpec>> = freezeCatalog({
+  openai: {
+    primaryKeyVars: officialProfiles[0].env.names,
+    poolKeyVar: 'LEAF_OPENAI_KEYS',
+    baseUrlVar: officialProfiles[0].env.baseUrlEnvs[0],
+  },
+  anthropic: {
+    primaryKeyVars: officialProfiles[1].env.names,
+    poolKeyVar: 'LEAF_ANTHROPIC_KEYS',
+    baseUrlVar: officialProfiles[1].env.baseUrlEnvs[0],
+  },
+  gemini: {
+    // Primary runtime/gateway env vars exclude the legacy GOOGLE_GENERATIVE_AI_API_KEY alias,
+    // which stays in `vendorEnvRules` for origin-binding validation.
+    primaryKeyVars: officialProfiles[2].env.names.slice(0, 2),
+    poolKeyVar: 'LEAF_GEMINI_KEYS',
+    baseUrlVar: officialProfiles[2].env.baseUrlEnvs[0],
+  },
+  custom: {
+    primaryKeyVars: ['LEAF_CUSTOM_GATEWAY_API_KEY'],
+    fallbackKeyVars: officialProfiles[0].env.names,
+    poolKeyVar: 'LEAF_CUSTOM_KEYS',
+    baseUrlVar: 'LEAF_CUSTOM_GATEWAY_BASE_URL',
+    fallbackBaseUrlVars: officialProfiles[0].env.baseUrlEnvs,
+  },
+});
 
 export function isProviderStorageKind(value: unknown): value is ProviderStorageKind {
   return storageKinds.some(kind => kind === value);
@@ -395,6 +434,45 @@ export function listApiPresets(surface: 'onboarding' | 'settings', rows: readonl
   const presets = rows.filter(row => 'presetOrder' in row);
   return Object.freeze(presets.filter(row => surface === 'onboarding' || row.storageKind === 'custom')
     .sort((a, b) => a.presetOrder - b.presetOrder));
+}
+
+export function matchesHostSuffix(host: string, suffix: string): boolean {
+  return host === suffix || host.endsWith(`.${suffix}`);
+}
+
+export function matchVendorEnvRule(
+  envName: string,
+  rules: readonly VendorEnvRule[],
+): VendorEnvRule | undefined {
+  return rules.find(
+    (rule) => envName === rule.envPrefix || envName.startsWith(`${rule.envPrefix}_`),
+  );
+}
+
+/**
+ * Classifies a hostname against official API providers without merging the
+ * intentional per-surface Gemini subdomain policy (`gateway` allows subdomains
+ * of `OFFICIAL_PROVIDER_HOSTS.gemini`; `runner`, `cli`, and `platform` match
+ * the exact official host).
+ */
+export function matchOfficialProviderHost(
+  rawHost: string,
+  opts: { readonly geminiSubdomains?: boolean } = {},
+): OfficialProviderProtocol | undefined {
+  const host = rawHost.trim().toLowerCase();
+  if (!host) return undefined;
+  for (const profile of officialProfiles) {
+    const suffixes = opts.geminiSubdomains && 'gatewayHostSuffixes' in profile.env
+      ? profile.env.gatewayHostSuffixes
+      : profile.env.allowedHostSuffixes;
+    if (suffixes.some((suffix) => matchesHostSuffix(host, suffix))) {
+      return profile.id;
+    }
+    if (profile.id === 'gemini' && host === OFFICIAL_PROVIDER_HOSTS.gemini) {
+      return 'gemini';
+    }
+  }
+  return undefined;
 }
 
 export function vendorEnvRules(

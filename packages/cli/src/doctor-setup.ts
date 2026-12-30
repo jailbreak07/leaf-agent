@@ -21,7 +21,6 @@ import {
   SUPPORTED_CLI_META,
   formatCliPolicyModel,
   isCliProbeCrashNote,
-  localModelById,
   resolveNodeRuntimeFromLeafSetup,
   scanCanonicalCodingClis,
   syncNodeSetupPolicyFromLeafSetup,
@@ -92,10 +91,17 @@ import {
   type LocalRuntimeRunnersState,
 } from '../../platform/src/index.ts';
 import {
+  isLocalModelPlaceholderKey,
+  localModelById,
+  localModelByPlaceholder,
   localModelByPort,
   localModels,
+  matchOfficialProviderHost,
+  matchVendorEnvRule,
+  matchesHostSuffix,
   scanOrder,
   storageKinds,
+  storageProviderEnvSpecs,
   vendorEnvRules,
   type CliFamilyDescriptor,
   type LocalModelDescriptor,
@@ -296,9 +302,6 @@ const SETUP_NON_AUTO_RUNTIME_OPTIONS_HELP = [...SETUP_CLI_RUNTIME_IDS, 'api'].jo
 const SETUP_PROVIDER_OPTIONS_HELP = storageKinds.join('|');
 const LOCAL_MODEL_LABELS_SLASH = localModels.map((descriptor) => descriptor.label).join(' / ');
 const LOCAL_MODEL_LABELS_COMPACT = localModels.map((descriptor) => descriptor.label).join('/');
-const LOCAL_MODEL_PLACEHOLDER_KEYS = new Set<string>(
-  localModels.flatMap((descriptor) => descriptor.aliasesByInput.placeholder),
-);
 const DEFAULT_LOOPBACK_PLACEHOLDER_MODEL: LocalModelDescriptor = localModels[0]!;
 
 const DOCTOR_HELP = `leaf doctor — Deterministic local environment & runtime readiness check
@@ -656,18 +659,21 @@ const OFFICIAL_ENV_PREFIXES_BY_KIND: ReadonlyMap<RealApiProviderKind, readonly s
 })();
 
 function resolveApiProviderEnvVarName(kind: RealApiProviderKind, env: NodeJS.ProcessEnv): string | undefined {
+  const spec = storageProviderEnvSpecs[kind];
   if (kind === 'custom') {
-    if (nonEmpty(env.LEAF_CUSTOM_GATEWAY_API_KEY)) return 'LEAF_CUSTOM_GATEWAY_API_KEY';
-    if (nonEmpty(env.LEAF_CUSTOM_KEYS)) return 'LEAF_CUSTOM_KEYS';
-    const openaiPrimary = OFFICIAL_ENV_PREFIXES_BY_KIND.get('openai')?.[0];
-    if (openaiPrimary && nonEmpty(env[openaiPrimary])) return openaiPrimary;
+    for (const keyVar of spec.primaryKeyVars) {
+      if (nonEmpty(env[keyVar])) return keyVar;
+    }
+    if (nonEmpty(env[spec.poolKeyVar])) return spec.poolKeyVar;
+    for (const keyVar of spec.fallbackKeyVars ?? []) {
+      if (nonEmpty(env[keyVar])) return keyVar;
+    }
     return undefined;
   }
-  for (const envName of OFFICIAL_ENV_PREFIXES_BY_KIND.get(kind) ?? []) {
+  for (const envName of OFFICIAL_ENV_PREFIXES_BY_KIND.get(kind) ?? spec.primaryKeyVars) {
     if (nonEmpty(env[envName])) return envName;
   }
-  const poolVar = `LEAF_${kind.toUpperCase()}_KEYS`;
-  if (nonEmpty(env[poolVar])) return poolVar;
+  if (nonEmpty(env[spec.poolKeyVar])) return spec.poolKeyVar;
   return undefined;
 }
 
@@ -679,9 +685,7 @@ function findDisallowedSetupApiKeyEnvTargetReason(
 ): string | null {
   const check = validateProviderApiKeyEnv(envName);
   if (!check.ok) return check.error;
-  const matchedRule = SETUP_VENDOR_ENV_ORIGIN_RULES.find(
-    (rule) => check.name === rule.envPrefix || check.name.startsWith(`${rule.envPrefix}_`),
-  );
+  const matchedRule = matchVendorEnvRule(check.name, SETUP_VENDOR_ENV_ORIGIN_RULES);
   if (!matchedRule) return null;
   if (!targetBaseUrl) {
     if (matchedRule.officialKind === kind || (matchedRule.allowLoopback === true && kind === 'custom')) {
@@ -701,12 +705,12 @@ function findDisallowedSetupApiKeyEnvTargetReason(
   if (parsed.protocol === 'https:' && (!parsed.port || parsed.port === '443')) {
     if (
       (matchedRule.officialKind && inferApiProvider({ baseUrl: parsed.origin }) === matchedRule.officialKind) ||
-      matchedRule.allowedHostSuffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`))
+      matchedRule.allowedHostSuffixes.some((suffix) => matchesHostSuffix(host, suffix))
     ) {
       return null;
     }
   }
-  const configuredBaseUrlVars = [...(matchedRule.baseUrlEnvs ?? []), 'LEAF_CUSTOM_GATEWAY_BASE_URL'];
+  const configuredBaseUrlVars = [...(matchedRule.baseUrlEnvs ?? []), storageProviderEnvSpecs.custom.baseUrlVar];
   for (const baseUrlVar of configuredBaseUrlVars) {
     const rawConfigured = nonEmpty(env[baseUrlVar]);
     if (!rawConfigured) continue;
@@ -823,15 +827,16 @@ function inspectProviderCredentials(
     const envRef = fileEnvRefByKind.get(kind);
 
     // Avoid duplicating a phantom env-only `custom` entry when only OPENAI_API_KEY + official OPENAI_BASE_URL are set.
+    const customSpec = storageProviderEnvSpecs.custom;
     if (
       kind === 'custom' &&
       !fileEntry &&
       resolved.hasEnvCreds &&
-      !nonEmpty(env.LEAF_CUSTOM_GATEWAY_API_KEY) &&
-      !nonEmpty(env.LEAF_CUSTOM_KEYS) &&
-      !nonEmpty(env.LEAF_CUSTOM_GATEWAY_BASE_URL)
+      !customSpec.primaryKeyVars.some((name) => nonEmpty(env[name])) &&
+      !nonEmpty(env[customSpec.poolKeyVar]) &&
+      !nonEmpty(env[customSpec.baseUrlVar])
     ) {
-      const openAiBase = nonEmpty(env.OPENAI_BASE_URL);
+      const openAiBase = nonEmpty(env[storageProviderEnvSpecs.openai.baseUrlVar]);
       if (openAiBase && originsMatchForKeyInheritance('openai', undefined, openAiBase, false)) {
         continue;
       }
@@ -1237,10 +1242,6 @@ interface LoopbackApiProbeTarget {
   readonly baseUrl: string;
 }
 
-function isLocalModelPlaceholderKey(apiKey: string | undefined): boolean {
-  return typeof apiKey === 'string' && LOCAL_MODEL_PLACEHOLDER_KEYS.has(apiKey);
-}
-
 function placeholderKeyForLocalModel(provider?: LocalModelId): string {
   const descriptor = localModelById(provider) ?? DEFAULT_LOOPBACK_PLACEHOLDER_MODEL;
   return descriptor.aliasesByInput.placeholder[0] ?? DEFAULT_LOOPBACK_PLACEHOLDER_MODEL.aliasesByInput.placeholder[0]!;
@@ -1266,13 +1267,9 @@ function identifyConfiguredLocalModelEndpoint(
   if (!url || !baseUrl || !/^\/(v1\/?)?$/.test(url.pathname)) return;
 
   // Non-default placeholder keys (e.g. `lm-studio`) uniquely identify their local model server even on custom ports.
-  if (custom.apiKey) {
-    const byUniquePlaceholder = localModels.find(
-      (descriptor) =>
-        descriptor.id !== DEFAULT_LOOPBACK_PLACEHOLDER_MODEL.id &&
-        descriptor.aliasesByInput.placeholder.some((alias) => alias === custom.apiKey),
-    );
-    if (byUniquePlaceholder) return { provider: byUniquePlaceholder.id, baseUrl };
+  const byPlaceholder = localModelByPlaceholder(custom.apiKey);
+  if (byPlaceholder && byPlaceholder.id !== DEFAULT_LOOPBACK_PLACEHOLDER_MODEL.id) {
+    return { provider: byPlaceholder.id, baseUrl };
   }
 
   // Explicit loopback APIs targeting configured host env vars or default ports (even with a dummy --api-key-stdin)
@@ -1320,11 +1317,13 @@ function resolveConfiguredApiBaseUrl(
   fileData: ParsedProviderKeysFile,
   env: NodeJS.ProcessEnv,
 ): string | undefined {
+  const customSpec = storageProviderEnvSpecs.custom;
   return (
     explicitBaseUrl ??
     fileData.byKind.get(provider)?.baseUrl ??
     (provider === 'custom'
-      ? nonEmpty(env.LEAF_CUSTOM_GATEWAY_BASE_URL) ?? nonEmpty(env.OPENAI_BASE_URL)
+      ? nonEmpty(env[customSpec.baseUrlVar]) ??
+        customSpec.fallbackBaseUrlVars?.map((name) => nonEmpty(env[name])).find(Boolean)
       : undefined)
   );
 }
@@ -2654,14 +2653,13 @@ export function inferApiProvider(opts: {
   if (opts.baseUrl) {
     try {
       const parsed = new URL(opts.baseUrl);
-      const host = parsed.hostname.toLowerCase();
-      if (host === 'anthropic.com' || host.endsWith('.anthropic.com')) return 'anthropic';
-      if (host === 'openai.com' || host.endsWith('.openai.com')) return 'openai';
-      if (host === 'generativelanguage.googleapis.com') {
+      const matched = matchOfficialProviderHost(parsed.hostname);
+      if (matched === 'gemini') {
         // Native Gemini official endpoints (`/`, `/v1`, `/v1beta`) infer `gemini` to match Desktop;
         // OpenAI-compatible endpoints (`/v1beta/openai`) stay on `custom` (OpenAI Chat wire mode).
         return isGeminiOpenAiCompatPath(parsed.pathname) ? 'custom' : 'gemini';
       }
+      if (matched) return matched;
     } catch {
       // validated earlier
     }

@@ -45,40 +45,20 @@ import {
   type CanonicalCliFamily,
 } from '../../platform/src/index.ts';
 import {
+  cliLoginCommand,
   doctorOrder,
+  isLocalModelId,
   listCliDescriptors,
+  localModelById,
   localModels,
-  type CliFamilyDescriptor,
-  type LocalModelDescriptor,
   type LocalModelId,
 } from '../../platform/src/provider-descriptors.ts';
+export { isLocalModelId, localModelById };
 import { nonEmptyString as nonEmpty } from './cli-output.ts';
 import { stripExplicitDataDirEnv } from './config.ts';
 
 const MAX_SETTINGS_BYTES = 262_144;
 export type SyncableNodeRuntimeId = CanonicalCliFamily | LocalModelId;
-
-const LOCAL_MODEL_BY_ID: ReadonlyMap<string, LocalModelDescriptor> = new Map(
-  localModels.map((descriptor) => [descriptor.id, descriptor]),
-);
-
-export function isLocalModelId(value: string | null | undefined): value is LocalModelId {
-  return typeof value === 'string' && LOCAL_MODEL_BY_ID.has(value);
-}
-
-export function localModelById(id: string | null | undefined): LocalModelDescriptor | undefined {
-  return typeof id === 'string' ? LOCAL_MODEL_BY_ID.get(id) : undefined;
-}
-
-const CLI_LOGIN_HINTS: Readonly<Record<CliFamilyDescriptor['id'], string>> = {
-  claude: 'claude auth login',
-  codex: 'codex login',
-  agy: 'agy acp --login',
-  opencode: 'opencode auth login',
-  devin: 'devin auth login',
-  kimi: 'kimi login',
-  pi: 'pi auth login',
-};
 
 export const SUPPORTED_CLI_META: ReadonlyArray<{
   readonly id: CodingCliDiscovery['id'];
@@ -90,7 +70,7 @@ export const SUPPORTED_CLI_META: ReadonlyArray<{
     id: descriptor.id,
     name: descriptor.label,
     binaryName: descriptor.binaryName,
-    loginHint: CLI_LOGIN_HINTS[descriptor.id],
+    loginHint: cliLoginCommand(descriptor),
   })),
 );
 

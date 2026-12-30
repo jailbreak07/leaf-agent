@@ -64,6 +64,29 @@ export function isLocalModelId(value: unknown): value is LocalModelId {
   return localModels.some(row => row.id === value);
 }
 
+export function localModelById(id: LocalModelId): LocalModelDescriptor;
+export function localModelById(id: unknown): LocalModelDescriptor | undefined;
+export function localModelById(id: unknown): LocalModelDescriptor | undefined {
+  return typeof id === 'string' ? localModels.find(row => row.id === id) : undefined;
+}
+
+export function localModelByPlaceholder(value: unknown): LocalModelDescriptor | undefined {
+  return typeof value === 'string'
+    ? localModels.find(row => row.aliasesByInput.placeholder.some(alias => alias === value))
+    : undefined;
+}
+
+export function isLocalModelPlaceholderKey(value: unknown): boolean {
+  return localModelByPlaceholder(value) !== undefined;
+}
+
+export function localModelByLegacyCli(value: unknown): LocalModelDescriptor | undefined {
+  if (typeof value !== 'string') return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return undefined;
+  return localModels.find(row => row.aliasesByInput.legacyCli.some(alias => alias === normalized));
+}
+
 /** Remote dispatch and advertised slots use the same non-CLI runtime IDs. */
 export function isApiOrLocalRuntime(id: string): boolean {
   return id === 'api' || isLocalModelId(id);

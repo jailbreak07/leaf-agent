@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
-  billingProviderId, cliModelPrefixes, codingCliByImportId, defaultDrivers, doctorOrder, driverOrder, familyOrder,
-  isApiOrLocalRuntime, isLocalModelId,
-  listApiPresets, listCliDescriptors, localModelByPort, localModelByRuntime, localModels, providerAliases,
-  providerDescriptors, resolveProviderAlias, scanOrder, storageKinds, storageProfiles, vendorEnvRules,
+  billingProviderId, cliLoginCommand, cliModelPrefixes, codingCliByImportId, defaultDrivers, doctorOrder, driverOrder, familyOrder,
+  isApiOrLocalRuntime, isLocalModelId, isLocalModelPlaceholderKey,
+  listApiPresets, listCliDescriptors, localModelById, localModelByLegacyCli, localModelByPlaceholder, localModelByPort, localModelByRuntime, localModels,
+  matchOfficialProviderHost, matchVendorEnvRule, matchesHostSuffix, providerAliases,
+  providerDescriptors, resolveProviderAlias, scanOrder, storageKinds, storageProfiles, storageProviderEnvSpecs, vendorEnvRules,
   type CompatibleApiProfile, type VendorEnvRule,
 } from '@leaf/platform/provider-descriptors';
 import { OFFICIAL_PROVIDER_DEFAULT_MODELS, OFFICIAL_PROVIDER_HOSTS } from '../src/desktop-contracts/official-provider-defaults.ts';
@@ -92,6 +93,15 @@ describe('provider catalog', () => {
       .map(row => [row.id, row.fallbackBinaryNames]), [['kimi', ['kimi-code']]]);
     assert.deepEqual(listCliDescriptors('scan').filter(row => 'companionIde' in row)
       .map(row => [row.id, row.companionIde]), [['agy', 'antigravity']]);
+    assert.deepEqual(listCliDescriptors('scan').map(row => [row.id, cliLoginCommand(row)]), [
+      ['claude', 'claude auth login'],
+      ['codex', 'codex login'],
+      ['agy', 'agy acp --login'],
+      ['opencode', 'opencode auth login'],
+      ['devin', 'devin auth login'],
+      ['kimi', 'kimi login'],
+      ['pi', 'pi auth login'],
+    ]);
   });
 
   it('preserves provider storage, prefix, target, engine and verification namespaces', () => {
@@ -156,6 +166,16 @@ describe('provider catalog', () => {
     }
     for (const raw of ['rt-lmstudio', 'lm-studio', 'lmstudio', 'other']) assert.equal(localModelByRuntime(raw), undefined);
     assert.equal(localModelByPort('9999'), undefined);
+    assert.equal(localModelById('ollama')?.runtimeId, 'rt-ollama');
+    assert.equal(localModelById('lmstudio')?.desktopRuntime, 'lm_studio');
+    assert.equal(localModelById('lm_studio'), undefined);
+    assert.equal(localModelByPlaceholder('ollama')?.id, 'ollama');
+    assert.equal(localModelByPlaceholder('lm-studio')?.id, 'lmstudio');
+    assert.equal(localModelByPlaceholder('lmstudio'), undefined);
+    assert.equal(isLocalModelPlaceholderKey('lm-studio'), true);
+    assert.equal(isLocalModelPlaceholderKey('real-key'), false);
+    assert.equal(localModelByLegacyCli('CLI-OLLAMA')?.runtimeId, 'rt-ollama');
+    assert.equal(localModelByLegacyCli('cli-codex'), undefined);
   });
 
   it('preserves official slots and the two preset lists without surfacing env-only profiles', () => {
@@ -338,6 +358,48 @@ describe('provider catalog', () => {
     assert.ok(findBlockedProbeAddressReason('10.0.0.5'));
     assert.equal(findBlockedProviderAddressReason('10.0.0.5'), null);
     assert.ok(findBlockedProviderAddressReason('169.254.169.254'));
+  });
+
+  it('exposes storage provider env specs and official host matching without merging Gemini host policies', () => {
+    assert.deepEqual(storageProviderEnvSpecs, {
+      openai: {
+        primaryKeyVars: ['OPENAI_API_KEY'],
+        poolKeyVar: 'LEAF_OPENAI_KEYS',
+        baseUrlVar: 'OPENAI_BASE_URL',
+      },
+      anthropic: {
+        primaryKeyVars: ['ANTHROPIC_API_KEY'],
+        poolKeyVar: 'LEAF_ANTHROPIC_KEYS',
+        baseUrlVar: 'ANTHROPIC_BASE_URL',
+      },
+      gemini: {
+        primaryKeyVars: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+        poolKeyVar: 'LEAF_GEMINI_KEYS',
+        baseUrlVar: 'GEMINI_BASE_URL',
+      },
+      custom: {
+        primaryKeyVars: ['LEAF_CUSTOM_GATEWAY_API_KEY'],
+        fallbackKeyVars: ['OPENAI_API_KEY'],
+        poolKeyVar: 'LEAF_CUSTOM_KEYS',
+        baseUrlVar: 'LEAF_CUSTOM_GATEWAY_BASE_URL',
+        fallbackBaseUrlVars: ['OPENAI_BASE_URL'],
+      },
+    });
+    assert.ok(Object.isFrozen(storageProviderEnvSpecs));
+    assert.equal(matchOfficialProviderHost('api.openai.com'), 'openai');
+    assert.equal(matchOfficialProviderHost('openai.com'), 'openai');
+    assert.equal(matchOfficialProviderHost('evilopenai.com'), undefined);
+    assert.equal(matchOfficialProviderHost('api.anthropic.com'), 'anthropic');
+    assert.equal(matchOfficialProviderHost('anthropic.com'), 'anthropic');
+    assert.equal(matchOfficialProviderHost(OFFICIAL_PROVIDER_HOSTS.gemini), 'gemini');
+    assert.equal(matchOfficialProviderHost(`sub.${OFFICIAL_PROVIDER_HOSTS.gemini}`), undefined);
+    assert.equal(matchOfficialProviderHost(`sub.${OFFICIAL_PROVIDER_HOSTS.gemini}`, { geminiSubdomains: true }), 'gemini');
+    assert.equal(matchOfficialProviderHost('googleapis.com', { geminiSubdomains: true }), undefined);
+    assert.equal(matchesHostSuffix('api.deepseek.com', 'deepseek.com'), true);
+    assert.equal(matchesHostSuffix('evildeepseek.com', 'deepseek.com'), false);
+    const runnerRules = vendorEnvRules('runner');
+    assert.equal(matchVendorEnvRule('OPENAI_API_KEY_2', runnerRules)?.envPrefix, 'OPENAI_API_KEY');
+    assert.equal(matchVendorEnvRule('CUSTOM_KEY', runnerRules), undefined);
   });
 
   it('accepts only catalog vendor key variants and safe custom key names', () => {

@@ -5,7 +5,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { OFFICIAL_PROVIDER_HOSTS } from './desktop-contracts/official-provider-defaults.ts';
 import { isKeylessLocalProviderBaseUrl } from './desktop-contracts/onboarding-probe.ts';
 import { withFileLockSync } from './file-lock.ts';
 import {
@@ -13,7 +12,7 @@ import {
   readRegularFileStrictSync,
   writeAtomicPrivateFileSync,
 } from './fs-atomic-private.ts';
-import { localModels, providerAliases } from './provider-descriptors.ts';
+import { isLocalModelPlaceholderKey, matchOfficialProviderHost, providerAliases } from './provider-descriptors.ts';
 import { findSecretViolation, isSecretKeyName, redactSecrets } from './secret-guard.ts';
 import { findBlockedProviderAddressReason } from './ssrf.ts';
 import type { CanonicalApiProviderKind } from './turn-target.ts';
@@ -191,7 +190,7 @@ export function maskProviderApiKeyFingerprint(apiKey: string): string {
 // Local runtimes may require a nonempty SDK token even when the service needs no key.
 export function providerKeyDisplay(apiKey: string | undefined, baseUrl?: string) {
   if (!apiKey) return {};
-  return localModels.some(row => row.aliasesByInput.placeholder.some(alias => alias === apiKey))
+  return isLocalModelPlaceholderKey(apiKey)
     && isKeylessLocalProviderBaseUrl(baseUrl)
     ? { keyless: true }
     : { keyFingerprint: maskProviderApiKeyFingerprint(apiKey) };
@@ -317,11 +316,7 @@ export function validateProviderBaseUrl(
 
 export function isOfficialProviderDefaultOrigin(provider: CanonicalApiProviderKind, parsed: URL): boolean {
   if (parsed.protocol !== 'https:' || (parsed.port && parsed.port !== '443')) return false;
-  const host = parsed.hostname.toLowerCase();
-  if (provider === 'openai') return host === 'openai.com' || host.endsWith('.openai.com');
-  if (provider === 'anthropic') return host === 'anthropic.com' || host.endsWith('.anthropic.com');
-  if (provider === 'gemini') return host === OFFICIAL_PROVIDER_HOSTS.gemini;
-  return false;
+  return matchOfficialProviderHost(parsed.hostname) === provider;
 }
 
 export function originsMatchForKeyInheritance(

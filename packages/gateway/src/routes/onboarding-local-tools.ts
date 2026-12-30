@@ -24,7 +24,13 @@ import {
   type PassiveCliModelOption,
 } from '../../../node/src/index.ts';
 import { allowsLocalAmbientCliEnv, redactSecrets } from '../../../platform/src/index.ts';
-import { listCliDescriptors, localModelByRuntime } from '@leaf/platform/provider-descriptors';
+import {
+  cliLoginCommand,
+  listCliDescriptors,
+  localModelById,
+  type DesktopLocalRuntime,
+  type LocalModelRuntimeId,
+} from '@leaf/platform/provider-descriptors';
 import { sendError, sendJson } from '../auth.ts';
 import { isManagedRuntimeMode } from '../managed-runtime.ts';
 import { admitRoute, readEffectiveSettings, type RouteRequest } from './context.ts';
@@ -61,8 +67,8 @@ export interface GatewayLocalCodingCliEntry {
 }
 
 export interface GatewayLocalModelRuntimeEntry {
-  readonly id: 'rt-ollama' | 'rt-lmstudio';
-  readonly runtime: 'ollama' | 'lm_studio';
+  readonly id: LocalModelRuntimeId;
+  readonly runtime: DesktopLocalRuntime;
   readonly endpoint: string;
   readonly reachable: boolean;
   readonly models: readonly string[];
@@ -113,15 +119,11 @@ const CLI_DISPLAY_NAMES: Readonly<Record<CodingCliDiscovery['id'], string>> = {
 // Keep these commands in the browser-facing inventory so a detected but
 // unauthenticated CLI always has one exact next step. These are intentionally
 // the same commands used by `leaf setup --runtime auto`.
-const CLI_LOGIN_COMMANDS: Readonly<Record<CodingCliDiscovery['id'], string>> = {
-  claude: 'claude auth login',
-  codex: 'codex login',
-  agy: 'agy acp --login',
-  opencode: 'opencode auth login',
-  devin: 'devin auth login',
-  kimi: 'kimi login',
-  pi: 'pi auth login',
-};
+const CLI_LOGIN_COMMANDS: Readonly<Record<CodingCliDiscovery['id'], string>> = Object.freeze(
+  Object.fromEntries(
+    listCliDescriptors('scan').map((descriptor) => [descriptor.id, cliLoginCommand(descriptor)] as const),
+  ),
+) as Readonly<Record<CodingCliDiscovery['id'], string>>;
 
 const ANTIGRAVITY_IDE_ONLY_NOTE =
   '仅检测到 Antigravity 桌面端，缺少独立的 agy 命令行工具。请安装并登录 agy CLI，或直接选用其他已就绪的 CLI。';
@@ -467,15 +469,15 @@ export async function scanGatewayLocalTools(
   }
 
   const localModels: GatewayLocalModelRuntimeEntry[] = rawLocalModels.map((m) => {
-    const descriptor = localModelByRuntime(m.provider === 'ollama' ? 'ollama' : 'lm_studio');
+    const descriptor = localModelById(m.provider);
     return {
-    id: descriptor?.runtimeId ?? (m.provider === 'ollama' ? 'rt-ollama' : 'rt-lmstudio'),
-    runtime: descriptor?.desktopRuntime ?? (m.provider === 'ollama' ? 'ollama' : 'lm_studio'),
-    endpoint: m.baseUrl,
-    reachable: m.reachable,
-    models: m.models
-      .map((name) => sanitizeNote(name))
-      .filter((name): name is string => Boolean(name)),
+      id: descriptor.runtimeId,
+      runtime: descriptor.desktopRuntime,
+      endpoint: m.baseUrl,
+      reachable: m.reachable,
+      models: m.models
+        .map((name) => sanitizeNote(name))
+        .filter((name): name is string => Boolean(name)),
     };
   });
 

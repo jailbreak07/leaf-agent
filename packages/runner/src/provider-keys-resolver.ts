@@ -6,7 +6,17 @@ import path from 'node:path';
 import { OFFICIAL_PROVIDER_DEFAULT_MODELS } from '../../platform/src/desktop-contracts/official-provider-defaults.ts';
 import { readRegularFileStrictSync } from '../../platform/src/fs-atomic-private.ts';
 import { resolveDefaultLocalDataDir } from '../../platform/src/paths.ts';
-import { vendorEnvRules, type VendorEnvRule } from '../../platform/src/provider-descriptors.ts';
+import {
+  matchOfficialProviderHost,
+  matchVendorEnvRule,
+  matchesHostSuffix,
+  providerAliases,
+  storageKinds,
+  storageProviderEnvSpecs,
+  vendorEnvRules,
+  type ProviderStorageKind,
+  type VendorEnvRule,
+} from '../../platform/src/provider-descriptors.ts';
 import { validateProviderApiKeyEnv } from '../../platform/src/provider-url.ts';
 export { validateProviderApiKeyEnv };
 import { readRuntimeSettings } from './runtime-settings.ts';
@@ -17,7 +27,7 @@ import type {
   PiAiRuntime,
 } from './pi-core/provider.ts';
 
-export type RealApiProviderKind = 'openai' | 'anthropic' | 'gemini' | 'custom';
+export type RealApiProviderKind = ProviderStorageKind;
 export type ProviderApiMode = 'chat' | 'responses' | 'anthropic';
 
 export interface ProviderKeysFileEntry {
@@ -47,18 +57,7 @@ export interface ResolvedProviderEnvInfo {
   readonly hasCreds: boolean;
 }
 
-export const PROVIDER_KIND_ALIASES: Readonly<Record<string, RealApiProviderKind>> = {
-  openai: 'openai',
-  anthropic: 'anthropic',
-  gemini: 'gemini',
-  google: 'gemini',
-  aistudio: 'gemini',
-  custom: 'custom',
-  'openai-compatible': 'custom',
-  ollama: 'custom',
-  lmstudio: 'custom',
-  lm_studio: 'custom',
-};
+export const PROVIDER_KIND_ALIASES: Readonly<Record<string, RealApiProviderKind>> = providerAliases.modelPrefix;
 
 export const EMPTY_KEYS_FILE: ParsedProviderKeysFile = {
   kinds: [],
@@ -79,9 +78,7 @@ export function isAllowedProviderApiKeyEnvForTarget(
 ): boolean {
   const check = validateProviderApiKeyEnv(envName);
   if (!check.ok) return false;
-  const matchedRule = rules.find(
-    (rule) => check.name === rule.envPrefix || check.name.startsWith(`${rule.envPrefix}_`),
-  );
+  const matchedRule = matchVendorEnvRule(check.name, rules);
   if (!matchedRule) return true;
   if (!targetBaseUrl) {
     return matchedRule.officialKind === kind || (matchedRule.allowLoopback === true && kind === 'custom');
@@ -98,12 +95,12 @@ export function isAllowedProviderApiKeyEnvForTarget(
   if (parsed.protocol === 'https:' && (!parsed.port || parsed.port === '443')) {
     if (
       (matchedRule.officialKind && inferOfficialProviderFromBaseUrl(targetBaseUrl) === matchedRule.officialKind) ||
-      matchedRule.allowedHostSuffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`))
+      matchedRule.allowedHostSuffixes.some((suffix) => matchesHostSuffix(host, suffix))
     ) {
       return true;
     }
   }
-  const configuredBaseUrlVars = [...(matchedRule.baseUrlEnvs ?? []), 'LEAF_CUSTOM_GATEWAY_BASE_URL'];
+  const configuredBaseUrlVars = [...(matchedRule.baseUrlEnvs ?? []), storageProviderEnvSpecs.custom.baseUrlVar];
   for (const baseUrlVar of configuredBaseUrlVars) {
     const rawConfigured = nonEmpty(env[baseUrlVar]);
     if (!rawConfigured) continue;
@@ -132,12 +129,7 @@ export function inferOfficialProviderFromBaseUrl(
 ): RealApiProviderKind | undefined {
   if (!baseUrl) return undefined;
   try {
-    const host = new URL(baseUrl).hostname.toLowerCase();
-    if (host === 'generativelanguage.googleapis.com') {
-      return 'gemini';
-    }
-    if (host === 'openai.com' || host.endsWith('.openai.com')) return 'openai';
-    if (host === 'anthropic.com' || host.endsWith('.anthropic.com')) return 'anthropic';
+    return matchOfficialProviderHost(new URL(baseUrl).hostname);
   } catch {
     // ignore invalid URLs
   }
@@ -441,16 +433,18 @@ export function readProviderEnvForKind(
   fileData: ParsedProviderKeysFile,
 ): ResolvedProviderEnvInfo {
   const fileEntry = fileData.byKind.get(kind);
+  const spec = storageProviderEnvSpecs[kind];
   if (kind === 'custom') {
-    const customEnvApiKey = nonEmpty(env.LEAF_CUSTOM_GATEWAY_API_KEY);
-    const openAiEnvApiKey = nonEmpty(env.OPENAI_API_KEY);
+    const customEnvApiKey = spec.primaryKeyVars.map((name) => nonEmpty(env[name])).find(Boolean);
+    const openAiEnvApiKey = spec.fallbackKeyVars?.map((name) => nonEmpty(env[name])).find(Boolean);
     const envBaseUrl =
-      nonEmpty(env.LEAF_CUSTOM_GATEWAY_BASE_URL) ?? nonEmpty(env.OPENAI_BASE_URL);
+      nonEmpty(env[spec.baseUrlVar]) ??
+      spec.fallbackBaseUrlVars?.map((name) => nonEmpty(env[name])).find(Boolean);
     const baseUrl = envBaseUrl ?? fileEntry?.baseUrl;
     const apiKey = customEnvApiKey ?? fileEntry?.apiKey ?? openAiEnvApiKey;
     const apiMode = parseProviderApiMode(env.LEAF_CUSTOM_GATEWAY_API_MODE) ?? fileEntry?.apiMode;
     const hasEnvCreds = Boolean(
-      envBaseUrl && (customEnvApiKey || openAiEnvApiKey || nonEmpty(env.LEAF_CUSTOM_KEYS)),
+      envBaseUrl && (customEnvApiKey || openAiEnvApiKey || nonEmpty(env[spec.poolKeyVar])),
     );
     return {
       apiKey,
@@ -461,19 +455,16 @@ export function readProviderEnvForKind(
       hasCreds: Boolean(hasEnvCreds || fileEntry?.hasCreds),
     };
   }
-  const upper = kind.toUpperCase();
-  const envApiKey =
-    nonEmpty(env[`${upper}_API_KEY`]) ??
-    (kind === 'gemini' ? nonEmpty(env.GOOGLE_API_KEY) : undefined);
+  const envApiKey = spec.primaryKeyVars.map((name) => nonEmpty(env[name])).find(Boolean);
   const apiKey = envApiKey ?? fileEntry?.apiKey;
-  const baseUrl = nonEmpty(env[`${upper}_BASE_URL`]) ?? fileEntry?.baseUrl;
+  const baseUrl = nonEmpty(env[spec.baseUrlVar]) ?? fileEntry?.baseUrl;
   const mode = kind === 'openai' ? nonEmpty(env.LEAF_OPENAI_API_MODE)?.toLowerCase() : undefined;
   const apiMode =
     (mode === 'chat' || mode === 'responses' ? mode : undefined) ??
     (kind === 'openai' && (fileEntry?.apiMode === 'chat' || fileEntry?.apiMode === 'responses')
       ? fileEntry.apiMode
       : undefined);
-  const hasEnvCreds = Boolean(envApiKey || nonEmpty(env[`LEAF_${upper}_KEYS`]));
+  const hasEnvCreds = Boolean(envApiKey || nonEmpty(env[spec.poolKeyVar]));
   return {
     apiKey,
     baseUrl,
@@ -513,12 +504,12 @@ export function selectAutoConfiguredProviderKind(
   if (fileData.defaultProvider && readProviderEnvForKind(fileData.defaultProvider, env, fileData).hasCreds) {
     return fileData.defaultProvider;
   }
-  const fromEnv = (['openai', 'anthropic', 'gemini', 'custom'] as const).find(
+  const fromEnv = storageKinds.find(
     (k) => readProviderEnvForKind(k, env, fileData).hasEnvCreds,
   );
   if (fromEnv) return fromEnv;
   if (fileData.kinds.length > 0) return fileData.kinds[0];
-  return (['openai', 'anthropic', 'gemini', 'custom'] as const).find(
+  return storageKinds.find(
     (k) => readProviderEnvForKind(k, env, fileData).hasCreds,
   );
 }
