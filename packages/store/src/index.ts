@@ -127,6 +127,7 @@ export {
   type OwnerRailRequestSummary,
 } from './owner-rail-ro.ts';
 export {
+  extractImChannel,
   inboxDueSql,
   soonFlushedSql,
   isOwnerInboxMessage,
@@ -135,10 +136,12 @@ export {
   OWNER_AUTHORED_SENDER_RANGES,
   inboxClaimPrioritySql,
   ownerInboxSqlPredicate,
+  parseImSenderId,
   PENDING_CHAT_INPUT_SQL,
   PENDING_INBOX_TIMER_SQL,
   PENDING_SCHEDULED_INBOX_SQL,
   type OwnerInboxMessageInput,
+  type ParsedImSenderId,
 } from './owner-inbox.ts';
 
 export {
@@ -452,6 +455,7 @@ export {
   AgentsReadOnlyQueries,
   batchLoadAgentStats,
   buildAgentMessagesFingerprintSql,
+  buildLatestInboundByPrefixParams,
   buildLatestInboundByPrefixSql,
   type RoAgentListFilter,
   type RoPendingUserInboxRow,

@@ -474,6 +474,95 @@ describe('runner/harness-turn-helpers: inbound image attachment local path forma
     assert.ok(prompt.includes(`(${expectedReal})`), `expected canonical realpath ${expectedReal}, got: ${prompt}`);
     assert.equal(prompt.includes(symlinkDir), false, `must not emit uncanonicalized symlink dir: ${prompt}`);
   });
+
+  it('extracts and uploads verified local image attachments for 4-segment and legacy 3-segment IM senders across Feishu and DingTalk', async () => {
+    const root = fs.realpathSync(tmpDir);
+    const png = fs.readFileSync(new URL('../../../apps/console/e2e/golden/01-overview-3pane.png', import.meta.url));
+    const feishuFile = path.join(root, 'om_local_feishu_img.png');
+    const dingtalkFile = path.join(root, 'dt_local_dingtalk_img.png');
+    const outsideFile = path.join(path.dirname(root), `outside-${Date.now()}.png`);
+    fs.writeFileSync(feishuFile, png);
+    fs.writeFileSync(dingtalkFile, png);
+    fs.writeFileSync(outsideFile, png);
+    const symlinkFile = path.join(root, 'sym_outside.png');
+    fs.symlinkSync(outsideFile, symlinkFile);
+
+    try {
+      const validCases = [
+        { senderId: 'im:local:feishu:ou_owner_feishu', file: feishuFile },
+        { senderId: 'im:local:dingtalk:staff_owner_1', file: dingtalkFile },
+        { senderId: 'im:partner-dt:dingtalk:staff_partner_2', file: dingtalkFile },
+        { senderId: 'im:feishu:ou_legacy_1', file: feishuFile },
+        { senderId: 'im:dingtalk:staff_legacy_1', file: dingtalkFile },
+      ] as const;
+
+      for (const { senderId, file } of validCases) {
+        const expectedUrl = '/api/attachments/' + encodeURIComponent(path.basename(file));
+        const item = {
+          senderId,
+          kind: 'user_message',
+          payload: {
+            text: `[image: shot.png] (${file})`,
+            attachments: [{ kind: 'image', type: 'image', name: 'shot.png', localPath: file }],
+          },
+        };
+        const urls = inboxImageUrls([item], undefined, undefined, root);
+        assert.deepEqual(urls, [expectedUrl], `expected attachment URL for ${senderId}`);
+
+        // Verify resolveInboxAttachments does not duplicate the already-present localPath.
+        const resolved = resolveInboxAttachments(item, { env: { LEAF_ATTACHMENTS_DIR: root } });
+        assert.equal(resolved?.length, 1, `must not duplicate existing attachment for ${senderId}`);
+      }
+
+      // Exercise real CLI/OAR native multimodal image upload for 4-segment Feishu & DingTalk rows.
+      const feishuUrl = inboxImageUrls(
+        [{ senderId: 'im:local:feishu:ou_owner_feishu', kind: 'user_message', payload: { attachments: [{ kind: 'image', localPath: feishuFile }] } }],
+        undefined,
+        undefined,
+        root,
+      );
+      const dingtalkUrl = inboxImageUrls(
+        [{ senderId: 'im:local:dingtalk:staff_owner_1', kind: 'user_message', payload: { attachments: [{ kind: 'image', localPath: dingtalkFile }] } }],
+        undefined,
+        undefined,
+        root,
+      );
+      for (const [label, urls, file] of [
+        ['feishu-4seg', feishuUrl, feishuFile],
+        ['dingtalk-4seg', dingtalkUrl, dingtalkFile],
+      ] as const) {
+        const text = `[image: shot.png] (${file})`;
+        for (const driver of ['oar-claude', 'oar-codex', 'oar-agy', 'codex-exec', 'cli-codex', 'agy-stream-json']) {
+          using uploads = await oarUploadImages(driver, urls, { LEAF_ATTACHMENTS_DIR: root }, root, { roBinds: [root] });
+          const [screen] = uploads.temporaryFiles;
+          assert.ok(screen, `${label}/${driver} must produce a turn-scoped screen image`);
+          const promptOut = uploads.prompt(text);
+          assert.equal(promptOut.text, `[image: shot.png] (${screen})`);
+          if (driver !== 'agy-stream-json') {
+            assert.equal(promptOut.artifacts?.length, 1, `${label}/${driver} must attach native image artifact`);
+            assert.equal(promptOut.artifacts?.[0]?.path, screen);
+          }
+        }
+      }
+
+      // Non-IM owners, workers, malformed im: senders, symlinks, and non-images must stay blocked.
+      for (const bad of [
+        { senderId: 'user', kind: 'user_message', payload: { attachments: [{ kind: 'image', localPath: feishuFile }] } },
+        { senderId: 'owner', kind: 'user_message', payload: { attachments: [{ kind: 'image', localPath: feishuFile }] } },
+        { senderId: 'worker-1', kind: 'user_message', payload: { attachments: [{ kind: 'image', localPath: feishuFile }] } },
+        { senderId: 'im:', kind: 'user_message', payload: { attachments: [{ kind: 'image', localPath: feishuFile }] } },
+        { senderId: 'im:local::ou_1', kind: 'user_message', payload: { attachments: [{ kind: 'image', localPath: feishuFile }] } },
+        { senderId: 'im:feishu:', kind: 'user_message', payload: { attachments: [{ kind: 'image', localPath: feishuFile }] } },
+        { senderId: 'im:local:dingtalk:staff_1', kind: 'user_message', payload: { attachments: [{ kind: 'image', localPath: symlinkFile }] } },
+        { senderId: 'im:local:dingtalk:staff_1', kind: 'user_message', payload: { attachments: [{ kind: 'image', localPath: outsideFile }] } },
+        { senderId: 'im:local:feishu:ou_1', kind: 'user_message', payload: { attachments: [{ kind: 'file', localPath: feishuFile }] } },
+      ]) {
+        assert.deepEqual(inboxImageUrls([bad], undefined, undefined, root), [], `must reject ${bad.senderId}`);
+      }
+    } finally {
+      fs.rmSync(outsideFile, { force: true });
+    }
+  });
 });
 
 it('only --keep replays the pre-compact user, including its attachment path once', () => {
