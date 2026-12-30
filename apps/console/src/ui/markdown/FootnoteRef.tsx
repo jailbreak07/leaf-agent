@@ -106,9 +106,9 @@ export function IssueRefLink({ target, href, label, isEmbed = false, onRefClick,
 	// Keep the ID in the text flow so Chinese punctuation follows normal line-breaking rules.
 	return <a href={href} data-ref={target} data-ref-kind="issue" data-ref-embed={isEmbed ? "inline" : undefined} title={tooltip} aria-label={tooltip}
 		onClick={(ev) => { ev.preventDefault(); onRefClick?.(target); }}
-		className="mx-px inline-flex cursor-pointer items-baseline rounded-[5px] border border-rule bg-sheet px-1 align-baseline text-[0.86em] leading-tight whitespace-nowrap font-medium text-ink no-underline transition-colors hover:border-edge hover:bg-selected focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus">
-		<span className="font-mono num-tabular">{target}</span>
-			{alias && <span className="ml-1 inline-block max-w-[16em] truncate align-baseline font-normal leading-tight text-ink-2">{alias}</span>}
+		className="mx-px inline-flex max-w-full cursor-pointer items-center rounded-sm border border-rule bg-sheet px-1 align-baseline text-[0.86em] leading-tight whitespace-nowrap font-medium text-ink no-underline transition-colors hover:border-edge hover:bg-selected focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus">
+		<span className="shrink-0 font-mono num-tabular">{target}</span>
+		{alias && <span className="ml-1 max-w-[16em] truncate font-normal text-ink-2">{alias}</span>}
 	</a>;
 }
 

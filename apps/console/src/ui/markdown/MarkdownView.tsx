@@ -373,7 +373,7 @@ function MarkdownPre({ children, node: _node, ...rest }: ComponentPropsWithoutRe
 	const { copyState, copy } = useCopyFeedback();
 	const language = isValidElement<{ className?: string }>(children) ? children.props.className?.match(/\blanguage-(\S+)/)?.[1] : undefined;
 	const label = copyState === "copied" ? "已复制" : copyState === "error" ? "复制失败" : "复制代码";
-	const code = <InPreContext.Provider value={true}><pre {...rest} className="m-0 border-0 pt-0">{children}</pre></InPreContext.Provider>;
+	const code = <InPreContext.Provider value={true}><pre {...rest} className={cx("m-0 border-0", language ? "pt-1.5" : "mr-10")}>{children}</pre></InPreContext.Provider>;
 	const source = language?.toLowerCase() === "mermaid" ? extractNodeText(children) : "";
 	const copyButton = <button type="button" aria-live="polite" aria-label={label} onClick={() => void copy(extractNodeText(children).replace(/\n$/, ""))}
 		className={cx("inline-flex h-7 shrink-0 items-center gap-1 rounded-sm px-2 transition-opacity hover:bg-hover hover:text-ink",
@@ -383,7 +383,7 @@ function MarkdownPre({ children, node: _node, ...rest }: ComponentPropsWithoutRe
 	return <div className="group/code relative my-[0.6em] rounded-sm border border-rule bg-well">
 		{language ? <div data-touch-compact="" className="sticky -top-1 z-[1] flex items-center justify-between gap-2 rounded-t-sm border-b border-rule bg-well px-2 py-1 text-caption text-muted select-none">
 			<span className="truncate pl-1 font-mono">{language}</span>{copyButton}
-		</div> : <div className="absolute right-1 top-1 z-[1] rounded-sm bg-well/90">{copyButton}</div>}
+		</div> : <div data-touch-compact="" className="absolute right-1 top-1 z-[1] flex text-muted">{copyButton}</div>}
 		{source ? <MermaidDiagram source={source}>{code}</MermaidDiagram> : code}
 	</div>;
 }

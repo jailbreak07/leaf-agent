@@ -339,6 +339,11 @@ const renderChat = useCallback((ctx: WorkbenchPaneContext) => (
 		onMainHistoryChange={ctx.selectedIssueId ? undefined : ctx.onMainHistoryChange} mainHistoryResetSeq={ctx.mainHistoryResetSeq}
 		pendingVisit={ctx.pendingVisit} selectedIssue={ctx.selectedIssue ?? null} issueId={ctx.selectedIssueId} title="主对话" minimalHeader dockedTabs
 		mobileMode={ctx.isMobile} onMobileSegmentChange={ctx.setMobileSegment}
+		onRevealIssue={() => {
+			if (ctx.stageChat && ctx.selectedIssueId) openStageRef(ctx.selectedIssueId);
+			else if (ctx.isMobile) ctx.setMobileSegment("detail");
+			else if (ctx.paneState.workspace) ctx.activateArtifactTab("issue");
+		}}
 		onMobileBack={ctx.selectedIssueId ? (origin.origin ? closeIssue : ctx.mobileBackToInbox) : undefined} onCollapseDock={ctx.onCollapseDock}
 		headerTrailing={ctx.isMobile || ctx.selectedIssueId && location.tab === "overview" || ctx.stageChat ? ctx.collaborationTrigger : null}
 		stageChat={ctx.stageChat && { ...ctx.stageChat, mainHeaderTrailing: <AutopilotControl>{ctx.collaborationTrigger}</AutopilotControl> }} onBack={() => setCompactPane("main")}

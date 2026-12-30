@@ -50,7 +50,7 @@ import { useMainChatReadTracking } from "./use-main-chat-read.ts";
 export type { ChatSendPayload };
 interface ChatPaneProps {
 	mainSearch?: { id: string; seq: number; close: () => void }; issueSearch?: ReplyAnchor & { nonce: number; close: () => void };
-		onRevealSearch?: () => void; onMainHistoryChange?: (open: boolean) => void; mainHistoryResetSeq?: number;
+		onRevealSearch?: () => void; onRevealIssue?: () => void; onMainHistoryChange?: (open: boolean) => void; mainHistoryResetSeq?: number;
 	pendingVisit?: PendingVisit; selectedIssue?: WireIssueSummary | null; issueId?: string | null; issueTitle?: string;
 	messages?: readonly WireMessage[]; store?: SyncStore; liveLane?: LiveLaneStore; cache?: ColdCache; fetchImpl?: typeof fetch;
 	liveActorId?: string; undoWindowMs?: number; className?: string;
@@ -84,7 +84,7 @@ const starters = [
 	[GitBranch, "多路并行深挖技术问题", "分派两路独立视角帮我拆解长周期 Agent 上下文压缩最容易丢信息的三个环节，并附上可验证的小实验设计。"],
 ] as const;
 export function ChatPane({
-	mainSearch, issueSearch, onRevealSearch, onMainHistoryChange, mainHistoryResetSeq = 0, pendingVisit, selectedIssue = null, issueId: issueIdProp, issueTitle: issueTitleProp,
+	mainSearch, issueSearch, onRevealSearch, onRevealIssue, onMainHistoryChange, mainHistoryResetSeq = 0, pendingVisit, selectedIssue = null, issueId: issueIdProp, issueTitle: issueTitleProp,
 	messages: messagesProp, store = defaultSyncStore, liveLane = defaultLiveLane, cache = defaultColdCache, fetchImpl, liveActorId, undoWindowMs, className = "",
 	onSendMessage, onRefClick, activeArtifactTarget = null, onBack, title = "主对话", minimalHeader = false, centered = false,
 	headerLeading, headerTrailing, headerExtra, inlineOffline = false, dockedTabs = false, quoteRef, stageChat,
@@ -242,6 +242,17 @@ export function ChatPane({
 	const [issueQuote, setIssueQuote] = useState<typeof issueSearch>();
 	const handleQuoteJump = useCallback((messageId: string, sourceSeq?: number) => {
 		if (!messageId) return;
+		const section = /^issue-(body|result):(I\d+)$/.exec(messageId);
+		if (section) {
+			const [, part, issueId] = section;
+			if (activeIssueId !== issueId) { onRefClick?.(issueId!); return; }
+			onRevealIssue?.();
+			requestAnimationFrame(() => {
+				const pane = document.querySelector(`[data-issue-detail-pane="${issueId}"]`);
+				(pane?.querySelector(`[data-issue-${part}]`) ?? pane)?.scrollIntoView?.({ block: "start" });
+			});
+			return;
+		}
 		if (searchMessages?.some(m => matchesMessageId(m, messageId))) { jump(messageId); return; }
 		if (visibleMessages.some(m => matchesMessageId(m, messageId))) { historyAnchor?.close(); jump(messageId); return; }
 		if (messagesProp) { jump(messageId); return; }
@@ -251,7 +262,7 @@ export function ChatPane({
 		if (!seq) { jump(messageId); return; }
 		if (historyAnchor?.id === messageId && historyAnchor.seq === seq) return;
 		mainSearch?.close(); setQuoteAnchor({ id: messageId, seq, close: () => setQuoteAnchor(undefined) });
-	}, [activeIssueId, deletedMessages, historyAnchor, jump, mainSearch, messagesProp, searchMessages, visibleMessages]);
+	}, [activeIssueId, deletedMessages, historyAnchor, jump, mainSearch, messagesProp, onRefClick, onRevealIssue, searchMessages, visibleMessages]);
 	const jumpedIssueSearchRef = useRef(0), issueTarget = issueSearch ?? issueQuote;
 	useEffect(() => { setIssueQuote(undefined); }, [activeIssueId, issueSearch?.nonce]);
 	useEffect(() => {
@@ -301,6 +312,7 @@ export function ChatPane({
 	useEffect(() => subscribeDraftInjection((key, result) => {
 		if (contextIssueId && key === draftKeyForIssue(contextIssueId) && dockedTabs && effectiveDockTab === "main") setDockTab("issue");
 		else if (key !== draftKey) return;
+		if (result.status === "quoted") { revealInsertion({ key }); return; }
 		revealInsertion({ key, end: result.range.end });
 		if (result.status === "removed") setDraftHintKey(undefined);
 		else if (markHintDone("artifactDraft")) setDraftHintKey(key);

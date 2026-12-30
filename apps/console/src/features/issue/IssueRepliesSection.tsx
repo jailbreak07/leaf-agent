@@ -17,7 +17,7 @@ import { MarkdownView, TurnTraceBlock, useLocalToday } from "@/ui/index.ts";
 
 const ReplyIssueCard = ({ issueId, alias, store, onRefClick }: { issueId: string; alias?: string; store: SyncStore; onRefClick?: (refTarget: string) => void }) =>
   <IssueEmbedCard {...useIssueCardMeta(issueId, alias, store)} onRefClick={onRefClick} />;
-function ReplyBody({ source, store, ...mdProps }: { source: string; store: SyncStore } & Pick<IssueRepliesSectionProps, "activeArtifactTarget" | "newArtifactTargets" | "compactArtifactTargets" | "bodyUpdatedAt" | "artifactMetaByTarget" | "mobileMode" | "onRefClick">) {
+export function IssueMarkdown({ source, store, ...mdProps }: { source: string; store: SyncStore } & Pick<IssueRepliesSectionProps, "issueId" | "activeArtifactTarget" | "newArtifactTargets" | "compactArtifactTargets" | "bodyUpdatedAt" | "artifactMetaByTarget" | "mobileMode" | "onRefClick">) {
   const segments = useMemo(() => splitMessageSegments(source), [source]);
   return <>{segments.map((seg, idx) => seg.kind === "issue_embed" ? <ReplyIssueCard key={`issue-${seg.issueId}-${idx}`} issueId={seg.issueId} alias={seg.alias} store={store} onRefClick={mdProps.onRefClick} /> : <MarkdownView key={`md-${idx}`} source={seg.text} {...mdProps} />)}</>;
 }
@@ -44,7 +44,7 @@ function traceProps(expansion: ReturnType<typeof useTraceExpansion>, key: string
 
 function IssueReplyItem({ expansion, today, timeLabel, reply, replyKey, replySeq, highlighted, hasReplyText, replyTrace, liveActorId, renderReplyActions, store, mdProps }: {
   expansion: ReturnType<typeof useTraceExpansion>; today: number; timeLabel: string; reply: WireMessage; replyKey: string; replySeq: number; highlighted: boolean; hasReplyText: boolean; replyTrace?: TurnTrace;
-  liveActorId: string | undefined; renderReplyActions: IssueRepliesSectionProps["renderReplyActions"]; store: SyncStore; mdProps: Omit<Parameters<typeof ReplyBody>[0], "source" | "store">;
+  liveActorId: string | undefined; renderReplyActions: IssueRepliesSectionProps["renderReplyActions"]; store: SyncStore; mdProps: Omit<Parameters<typeof IssueMarkdown>[0], "source" | "store">;
 }) {
   const bodyRef = useRef<HTMLDivElement>(null), { selectedText, syncSelection, clearSelection } = useElementSelection(bodyRef, Boolean(renderReplyActions && hasReplyText), reply.id);
   const name = reply.role === "user" ? "你" : displayActorName(reply.senderName ?? reply.senderId, reply.senderId) || "代理";
@@ -58,7 +58,7 @@ function IssueReplyItem({ expansion, today, timeLabel, reply, replyKey, replySeq
       </div>
       <div ref={bodyRef} onMouseUp={syncSelection} onKeyUp={syncSelection} className="space-y-1">
         {replyTrace && replyTrace.steps.length > 0 && <TurnTraceBlock {...traceProps(expansion, replyKey)} trace={replyTrace} actorId={liveActorId} hasAnswer={hasReplyText} />}
-        {hasReplyText && <ReplyBody source={reply.text} store={store} {...mdProps} />}
+        {hasReplyText && <IssueMarkdown source={reply.text} store={store} {...mdProps} />}
       </div>
     </div>
   </li>;
@@ -118,7 +118,7 @@ export function IssueRepliesSection({
                       </span>
                       <span className="h-px flex-1 bg-rule" aria-hidden="true" />
                     </div>
-                    {!hasAssistantReply && hasReplyText && <div data-issue-close-summary="" className="max-w-[85%] text-[11.5px] leading-relaxed text-muted"><ReplyBody source={reply.text} store={store} {...mdProps} /></div>}
+                    {!hasAssistantReply && hasReplyText && <div data-issue-close-summary="" className="max-w-[85%] text-[11.5px] leading-relaxed text-muted"><IssueMarkdown source={reply.text} store={store} {...mdProps} /></div>}
                   </li>
                 );
               }
