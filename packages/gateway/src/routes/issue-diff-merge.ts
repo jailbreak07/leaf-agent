@@ -5,8 +5,9 @@ import {
 } from '../../../platform/src/index.ts';
 import { resolveDbDir } from '../config.ts';
 import type { RouteContext } from './context.ts';
+import { createReviewCommit } from './issue-diff-commit.ts';
 import {
-  checkMergeConflict, findIssueMerges, runSafeGit, type CandidateActorWorktreeRow, type VerifiedWorktreeTarget,
+  checkMergeConflict, findIssueMerges, REVIEW_STATUS_ARGS, runSafeGit, type CandidateActorWorktreeRow, type VerifiedWorktreeTarget,
 } from './issue-diff-git.ts';
 import { readBoundedRegularFileNoFollow, writeUploadPart } from './upload-io.ts';
 
@@ -273,17 +274,30 @@ export async function issueHistory(
   return result;
 }
 
-async function cleanTree(repo: string, nestedWorktree?: string | null) {
-  const status = await runSafeGit(repo, [
-    'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=none',
-  ]);
+async function cleanTree(repo: string, incoming?: ReadonlySet<string>) {
+  const status = await runSafeGit(repo, REVIEW_STATUS_ARGS);
   if (!status.ok || status.truncatedBytes) return false;
   if (!status.stdout.length) return true;
-  // An unignored linked checkout inside the project itself appears as one
-  // untracked directory. Do not exempt its siblings or other untracked files.
-  return Boolean(nestedWorktree && status.stdout.equals(Buffer.from(
-    '?? ' + path.relative(repo, nestedWorktree).split(path.sep).join('/') + '/\0',
-  )));
+  if (!incoming) return false;
+  // Latin-1 preserves raw Git path bytes, including non-UTF8 filenames. A
+  // nested repository is reported as an untracked path with a trailing slash.
+  const untracked = new Set<string>();
+  for (const entry of status.stdout.toString('latin1').split('\0')) {
+    if (!entry) continue;
+    if (!entry.startsWith('?? ')) return false;
+    untracked.add(entry.slice(3).replace(/\/$/, ''));
+  }
+  return !overlaps(incoming, untracked) && !overlaps(untracked, incoming);
+}
+
+function overlaps(paths: ReadonlySet<string>, files: ReadonlySet<string>) {
+  for (const name of paths) {
+    if (files.has(name)) return true;
+    for (let i = name.indexOf('/'); i !== -1; i = name.indexOf('/', i + 1)) {
+      if (files.has(name.slice(0, i))) return true;
+    }
+  }
+  return false;
 }
 
 async function checkedOut(repo: string, target: string, head: string) {
@@ -296,7 +310,7 @@ async function checkedOut(repo: string, target: string, head: string) {
 // pinned object, never a merge of a mutable client-supplied ref.
 export type MergeReviewResult =
   | { ok: true }
-  | { ok: false; reason: 'invalid' | 'target-branch' | 'dirty' | 'constraint' | 'conflict'; conflictFiles?: string[] };
+  | { ok: false; reason: 'invalid' | 'target-branch' | 'dirty' | 'constraint' | 'conflict' | 'identity' | 'signing'; conflictFiles?: string[] };
 
 const SAFE_CONFLICT_PATH_RE = /^(?![A-Za-z]:[\\/])(?![\\/])(?!.*(?:^|[\\/])\.\.(?:[\\/]|$))[^\x00-\x1f\x7f]+$/;
 
@@ -347,8 +361,7 @@ export async function mergeReview(ctx: RouteContext, issueId: string, review: Ve
   ]);
   if (config.exitCode !== 1 || config.timedOut || config.stdout.length) return { ok: false, reason: 'constraint' };
   if (worktreeReal && !await cleanTree(worktreeReal)) return { ok: false, reason: 'dirty' };
-  if (!await cleanTree(repo, worktreeReal)) return { ok: false, reason: 'dirty' };
-  let landed = head;
+  let destination = head;
   if (review.base !== targetHead) {
     const result = await runSafeGit(repo, [
       'merge-tree', '--write-tree', '--no-messages', targetHead, head,
@@ -361,12 +374,22 @@ export async function mergeReview(ctx: RouteContext, issueId: string, review: Ve
       }
       return { ok: false, reason: 'constraint' };
     }
-    const commit = await runSafeGit(repo, [
-      '-c', 'user.name=Leaf Agent', '-c', 'user.email=noreply@leafagent.app',
-      'commit-tree', '--no-gpg-sign', tree, '-p', targetHead, '-p', head, '-m', 'Merge reviewed changes',
-    ]);
-    landed = commit.stdout.toString().trim();
-    if (!commit.ok || !OID.test(landed)) return { ok: false, reason: 'constraint' };
+    destination = tree;
+  }
+  // Use the actual result tree so a divergent merge's directory renames
+  // cannot hide a collision. Disable rename detection to include both paths.
+  const changes = await runSafeGit(repo, [
+    'diff', '--no-renames', '--name-only', '-z', '--no-ext-diff', '--no-textconv', targetHead, destination, '--',
+  ]);
+  if (!changes.ok || changes.truncatedBytes) return { ok: false, reason: 'constraint' };
+  const incoming = new Set(changes.stdout.toString('latin1').split('\0').filter(Boolean));
+  if (!await cleanTree(repo, incoming)) return { ok: false, reason: 'dirty' };
+  let landed = head;
+  if (review.base !== targetHead) {
+    const commit = await createReviewCommit(repo, destination, targetHead, head, ctx.env ?? process.env);
+    if (!commit.ok) return commit;
+    landed = commit.oid;
+    if (!OID.test(landed)) return { ok: false, reason: 'constraint' };
   }
   const row: Landing = { repoTopLevel: repo, actorId, branch, target, base: targetHead, head: landed, mergedSourceHead: head };
   const previous = await readLandings(ctx, issueId);
@@ -375,8 +398,11 @@ export async function mergeReview(ctx: RouteContext, issueId: string, review: Ve
     if (Buffer.byteLength(data) > MAX_HISTORY_BYTES) throw new Error('Merge history too large');
     await writeUploadPart(historyDir(ctx), issueId + '.json', data, false, 0o600);
   };
-  if (!await checkedOut(repo, target, targetHead) || !await cleanTree(repo, worktreeReal)) {
+  if (!await checkedOut(repo, target, targetHead)) {
     return { ok: false, reason: 'constraint' };
+  }
+  if (!await cleanTree(repo, incoming)) {
+    return { ok: false, reason: 'dirty' };
   }
   // Write before moving HEAD. Readers additionally require reachability, so
   // a crash before the fast-forward cannot publish an unmerged review.
@@ -386,7 +412,7 @@ export async function mergeReview(ctx: RouteContext, issueId: string, review: Ve
     return { ok: false, reason: 'constraint' };
   }
   const merged = await runSafeGit(repo, [
-    'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', '--no-edit', '--no-gpg-sign', landed,
+    'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', '--no-edit', landed,
   ], { neutralizeDrivers: true, timeoutMs: 30_000 });
   if (!merged.ok && !await checkedOut(repo, target, landed)) {
     await save(previous).catch(() => {});

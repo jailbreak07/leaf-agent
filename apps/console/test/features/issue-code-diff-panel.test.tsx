@@ -355,12 +355,16 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 		expect(container.querySelector("[data-review-action]")).toBeNull();
 	});
 
-	it("reports a blocked merge without confusing it with a stale review or requesting cleanup", async () => {
+	it.each([
+		[undefined, "目标分支存在冲突或未提交改动，请先在工作树中处理后再合并"],
+		["signing", "合并失败：当前仓库开启了 Git 提交签名，但后台无法完成免交互签名。请先在终端解锁签名密钥，或在终端手动合并。"],
+		["identity", "合并失败：检测到不完整的 Git 身份配置（需同时配置 user.name 与 user.email）。请在终端补齐后再试。"],
+	] as const)("reports a blocked merge (%s) without confusing it with a stale review or requesting cleanup", async (reason, message) => {
 		const posts: unknown[] = [];
 		const fetchImpl: typeof fetch = async (url, init) => {
 			if (init?.method === "POST") {
 				posts.push(JSON.parse(String(init.body)));
-				return jsonResponse({ code: "MERGE_FAILED" }, 409);
+				return jsonResponse({ code: "MERGE_FAILED", reason, error: reason && message }, 409);
 			}
 			return jsonResponse(String(url).includes("?") ? { files: [] } : { reviews: [makeReview()] });
 		};
@@ -372,7 +376,7 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 		act(() => merge.click());
 		await flush();
 		expect(posts).toEqual([{ action: "merge" }]);
-		expect(container.textContent).toContain("目标分支存在冲突或未提交改动，请先在工作树中处理后再合并");
+		expect(container.textContent).toContain(message);
 		expect(container.querySelector("[data-code-diff-stale]")).toBeNull();
 		expect(merge.disabled).toBe(false);
 	});

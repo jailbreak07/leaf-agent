@@ -15,10 +15,11 @@ import {
   openKernelDb,
   type KernelDb,
 } from '../../kernel/src/index.ts';
-import { runHardenedGit } from '../../platform/src/index.ts';
+import { inspectRemoval, removeWorktreeWithLockRetry } from '../src/routes/issue-diff-cleanup.ts';
+import { removeDirViaAtomicTrash, runHardenedGit } from '../../platform/src/index.ts';
 import { createTurnStepCollector } from '../../runner/src/harness-turn-helpers.ts';
 import { startGateway, type GatewayServer } from '../src/index.ts';
-import { detachBufferSlice, splitBufferNull } from '../src/routes/issue-diff-git.ts';
+import { detachBufferSlice, runSafeGit, splitBufferNull } from '../src/routes/issue-diff-git.ts';
 import {
   type IssueDiffReviewSummary,
   ISSUE_DIFF_GIT_TIMEOUT_MS,
@@ -223,6 +224,7 @@ describe('Owner-only read-only GET /api/issues/:id/diff functional, security & t
       socketPath,
       requireAuth: true,
       authPassphrase: ownerPassphrase,
+      env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(tmpDir, 'gitconfig') },
       editorToken,
       workFileRoots: [path.join(tmpDir, 'workspace')],
     });
@@ -233,6 +235,7 @@ describe('Owner-only read-only GET /api/issues/:id/diff functional, security & t
     fs.rmSync(path.join(tmpDir, 'workspace'), { recursive: true, force: true });
     fs.rmSync(uncontrolledRepoDir, { recursive: true, force: true });
     fs.rmSync(path.join(tmpDir, 'issue-merges'), { recursive: true, force: true });
+    fs.rmSync(path.join(tmpDir, 'gitconfig'), { force: true });
     initGitRepo(repoDir);
     initGitRepo(uncontrolledRepoDir);
     resetKernelDb(db, path.join(tmpDir, 'workspace'));
@@ -898,7 +901,7 @@ describe('Owner-only read-only GET /api/issues/:id/diff functional, security & t
     assert.deepEqual((await list()).map(r => [r.state, r.commits]), [['active', 1], ['merged', 1]]);
   });
 
-  async function actionFixture() {
+  async function actionFixture(withCommits = true) {
     const num = 51, issueId = `I${num}`, id = 'review-actions', branch = `leaf/${id}/head`;
     await client.request({ op: 'issue.create', issue: { id: issueId, num, title: 'Accept', status: 'doing', createdBy: 'user' } });
     const wt = path.join(repoDir, '.worktrees', id);
@@ -908,11 +911,13 @@ describe('Owner-only read-only GET /api/issues/:id/diff functional, security & t
       id, issueId, workDir: wt,
       workspace: { kind: 'worktree', id, root: wt, repo: repoDir, branch, writeScope: ['.'], baseOid: base },
     });
-    fs.writeFileSync(path.join(wt, 'work.ts'), 'first\n');
-    git(wt, ['add', 'work.ts']);
-    git(wt, ['commit', '-m', 'first']);
-    fs.appendFileSync(path.join(wt, 'README.md'), 'second\n');
-    git(wt, ['commit', '-am', 'second']);
+    if (withCommits) {
+      fs.writeFileSync(path.join(wt, 'work.ts'), 'first\n');
+      git(wt, ['add', 'work.ts']);
+      git(wt, ['commit', '-m', 'first']);
+      fs.appendFileSync(path.join(wt, 'README.md'), 'second\n');
+      git(wt, ['commit', '-am', 'second']);
+    }
     const head = git(wt, ['rev-parse', 'HEAD']);
     const url = () => `${baseUrl}/api/issues/${issueId}/diff`;
     const list = async () => (await fetchJson(url(), ownerHeaders)).body.reviews as IssueDiffReviewSummary[];
@@ -941,11 +946,15 @@ describe('Owner-only read-only GET /api/issues/:id/diff functional, security & t
     });
     assert.equal((await post(review, 'merge', { cleanup: true })).status, 400);
     assert.equal(git(repoDir, ['rev-parse', 'HEAD']), base);
+    fs.writeFileSync(path.join(repoDir, 'scratch.md'), 'notes');
     const result = await post(review, 'merge', { cleanup: true, confirm: branch });
     assert.deepEqual(await result.json(), { ok: true, removed: true });
     assert.equal(git(repoDir, ['rev-parse', 'HEAD']), head);
     assert.equal(fs.existsSync(wt), false);
-    git(repoDir, ['branch', '-d', branch]);
+    assert.equal(fs.readFileSync(path.join(repoDir, 'scratch.md'), 'utf8'), 'notes');
+    assert.equal(git(repoDir, ['branch', '--list', branch]), '');
+    const actor = await client.request<{ workspace: { retainedBranch?: unknown } }>({ op: 'actor.get', actorId: id });
+    assert.equal(actor.workspace.retainedBranch, undefined);
     git(repoDir, ['commit', '--allow-empty', '-m', 'later']);
     git(repoDir, ['reflog', 'expire', '--expire=now', '--all']);
     db.raw.prepare("UPDATE actors SET workspace_json = NULL, issue_id = NULL WHERE id = ?").run(id);
@@ -956,6 +965,7 @@ describe('Owner-only read-only GET /api/issues/:id/diff functional, security & t
     gw = await startGateway({
       host: '127.0.0.1', port: 0, stateDbPath: path.join(tmpDir, 'state.db'), tracesDir: path.join(tmpDir, 'traces'),
       socketPath: path.join(tmpDir, 'kernel.sock'), requireAuth: true, authPassphrase: ownerPassphrase,
+      env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(tmpDir, 'gitconfig') },
       workFileRoots: [path.join(tmpDir, 'workspace')],
     });
     baseUrl = gw.address().url;
@@ -978,13 +988,226 @@ describe('Owner-only read-only GET /api/issues/:id/diff functional, security & t
     git(repoDir, ['commit', '-m', 'independent']);
     const base = git(repoDir, ['rev-parse', 'HEAD']);
     const [review] = await list();
+    fs.writeFileSync(path.join(repoDir, 'scratch.md'), 'notes');
+    git(repoDir, ['config', 'user.name', 'Local Developer']);
+    git(repoDir, ['config', 'user.email', 'local@example.org']);
     const results = await Promise.all([post(review, 'merge'), post(review, 'merge')]);
+    assert.equal(fs.readFileSync(path.join(repoDir, 'scratch.md'), 'utf8'), 'notes');
+    assert.equal(git(repoDir, ['log', '-1', '--format=%an <%ae>|%cn <%ce>']),
+      'Local Developer <local@example.org>|Local Developer <local@example.org>');
     assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
     assert.equal(git(repoDir, ['log', '-1', '--format=%P']), base + ' ' + head);
     assert.equal(git(repoDir, ['branch', '--show-current']), 'main');
     assert.equal(git(wt, ['rev-parse', 'HEAD']), head);
     assert.equal(fs.readFileSync(path.join(repoDir, 'work.ts'), 'utf8'), 'first\n');
     assert.deepEqual((await list()).map(r => [r.state, r.base, r.commits, r.totals.files]), [['merged', base, 2, 2]]);
+  });
+
+  it('rejects untracked path and directory collisions and unrelated staged edits before moving HEAD', async () => {
+    const { base, wt, list, post } = await actionFixture();
+    fs.mkdirSync(path.join(wt, 'src'));
+    fs.writeFileSync(path.join(wt, 'src', 'new.ts'), 'incoming');
+    git(wt, ['add', 'src']);
+    git(wt, ['commit', '-m', 'nested file']);
+    const [review] = await list();
+    const blocked = async (file: string) => {
+      fs.writeFileSync(file, 'local');
+      const response = await post(review, 'merge');
+      assert.equal(response.status, 409);
+      assert.equal((await response.json()).reason, 'dirty');
+      assert.equal(git(repoDir, ['rev-parse', 'HEAD']), base);
+      assert.equal(fs.readFileSync(file, 'utf8'), 'local');
+      fs.unlinkSync(file);
+    };
+    await blocked(path.join(repoDir, 'work.ts'));
+    await blocked(path.join(repoDir, 'src'));
+    fs.mkdirSync(path.join(repoDir, 'work.ts'));
+    await blocked(path.join(repoDir, 'work.ts', 'draft'));
+    fs.rmdirSync(path.join(repoDir, 'work.ts'));
+    fs.writeFileSync(path.join(repoDir, 'scratch.md'), 'draft');
+    git(repoDir, ['add', 'scratch.md']);
+    assert.equal((await (await post(review, 'merge')).json()).reason, 'dirty');
+    git(repoDir, ['commit', '-m', 'independent']);
+    fs.writeFileSync(path.join(repoDir, 'work.ts'), 'local');
+    const response = await post(review, 'merge');
+    assert.equal((await response.json()).reason, 'dirty');
+    assert.equal(fs.readFileSync(path.join(repoDir, 'work.ts'), 'utf8'), 'local');
+  });
+
+  it('rejects partial identity and uses global Git identity when local settings are absent', async () => {
+    const { list, post } = await actionFixture();
+    git(repoDir, ['commit', '--allow-empty', '-m', 'independent']);
+    git(repoDir, ['config', '--unset', 'user.email']);
+    const [review] = await list();
+    const partial = await post(review, 'merge');
+    assert.equal(partial.status, 409);
+    assert.equal((await partial.json()).reason, 'identity');
+    git(repoDir, ['config', '--unset', 'user.name']);
+    fs.writeFileSync(path.join(tmpDir, 'gitconfig'), '[user]\nname = Global Developer\nemail = global@example.org\n');
+    assert.equal((await post(review, 'merge')).status, 200);
+    assert.equal(git(repoDir, ['log', '-1', '--format=%an <%ae>|%cn <%ce>']),
+      'Global Developer <global@example.org>|Global Developer <global@example.org>');
+  });
+
+  it('uses the unsigned fallback only for a repository without local or global identity', async () => {
+    const { list, post } = await actionFixture();
+    git(repoDir, ['commit', '--allow-empty', '-m', 'independent']);
+    git(repoDir, ['config', '--unset', 'user.name']);
+    git(repoDir, ['config', '--unset', 'user.email']);
+    git(repoDir, ['config', 'commit.gpgsign', 'true']);
+    const [review] = await list();
+    assert.equal((await post(review, 'merge')).status, 200);
+    assert.equal(git(repoDir, ['log', '-1', '--format=%an <%ae>|%cn <%ce>']),
+      'Leaf Agent <noreply@leafagent.app>|Leaf Agent <noreply@leafagent.app>');
+    assert.doesNotMatch(git(repoDir, ['cat-file', 'commit', 'HEAD']), /^gpgsig /m);
+  });
+
+  it('fails closed on signing errors without running a repository signing command or cleaning the review', async () => {
+    const { wt, branch, list, post } = await actionFixture();
+    git(repoDir, ['commit', '--allow-empty', '-m', 'independent']);
+    const before = git(repoDir, ['rev-parse', 'HEAD']);
+    const marker = path.join(tmpDir, 'unexpected-signing-program');
+    const signer = path.join(tmpDir, 'signer');
+    fs.writeFileSync(signer, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, { mode: 0o755 });
+    git(repoDir, ['config', 'gpg.format', 'ssh']);
+    git(repoDir, ['config', 'gpg.ssh.program', signer]);
+    git(repoDir, ['config', 'user.signingkey', path.join(tmpDir, 'missing-key')]);
+    fs.writeFileSync(path.join(tmpDir, 'gitconfig'), '[commit]\ngpgsign = yes\n');
+    const [review] = await list();
+    const response = await post(review, 'merge', { cleanup: true, confirm: branch });
+    assert.equal(response.status, 409);
+    const body = await response.json();
+    assert.equal(body.reason, 'signing');
+    assert.match(body.error, /Git .*签名/);
+    assert.equal(fs.existsSync(marker), false);
+    assert.equal(git(repoDir, ['rev-parse', 'HEAD']), before);
+    assert.equal(fs.existsSync(wt), true);
+    git(repoDir, ['config', 'commit.gpgsign', 'false']);
+    assert.equal((await post(review, 'merge')).status, 200);
+  });
+
+  it('retains an unmerged review on discard and deletes its temporary branch after a later merge', async () => {
+    const { wt, branch, head, list, post } = await actionFixture();
+    const [review] = await list();
+    const dependencies = path.join(wt, 'node_modules');
+    fs.appendFileSync(path.join(repoDir, '.git/info/exclude'), '\nnode_modules/\n');
+    fs.mkdirSync(dependencies);
+    for (let n = 0; n < 512; n++) fs.writeFileSync(path.join(dependencies, String(n)), 'dependency');
+    // On POSIX without elevated privileges Git stops partway through deletion.
+    fs.chmodSync(dependencies, 0o500);
+    try {
+      assert.equal((await post(review, 'discard', { confirm: branch })).status, 200);
+      await removeDirViaAtomicTrash.flushPending();
+      assert.equal(fs.existsSync(wt), false);
+      assert.equal(fs.readdirSync(path.dirname(wt)).some(name => name.startsWith('.leaf-wt-trash-')), false);
+      assert.equal(git(repoDir, ['rev-parse', branch]), head);
+      const [retained] = await list();
+      assert.equal(retained.worktreeRemoved, true);
+      assert.equal((await post(retained, 'merge')).status, 200);
+      assert.equal(git(repoDir, ['branch', '--list', branch]), '');
+      assert.equal(git(repoDir, ['rev-parse', 'HEAD']), head);
+    } finally {
+      if (fs.existsSync(dependencies)) fs.chmodSync(dependencies, 0o700);
+    }
+  });
+
+  it('never restores a damaged checkout when trash cleanup also fails', async (t) => {
+    const { wt, branch, id, list, post } = await actionFixture();
+    const [review] = await list();
+    const deps = path.join(wt, 'node_modules');
+    fs.appendFileSync(path.join(repoDir, '.git/info/exclude'), '\nnode_modules/\n');
+    fs.mkdirSync(deps);
+    fs.writeFileSync(path.join(deps, 'dependency'), 'local');
+    fs.chmodSync(deps, 0o500);
+    const original = fs.realpathSync(wt);
+    const rename = fs.promises.rename;
+    t.mock.method(fs.promises, 'rename', async (src: string, dst: string) => {
+      if (src === original) throw Object.assign(new Error('trash unavailable'), { code: 'EIO' });
+      return rename(src, dst);
+    });
+    try {
+      const result = await post(review, 'discard', { confirm: branch });
+      // Root and Windows may be able to remove the read-only directory directly.
+      if (process.platform === 'win32' || process.getuid?.() === 0) {
+        assert.ok(result.status === 200 || result.status === 409);
+      } else {
+        assert.equal(result.status, 409);
+        assert.equal((await result.json()).code, 'REMOVE_FAILED');
+        assert.equal(fs.existsSync(deps), true);
+      }
+      const actor = await client.request<{ workDir: string; workspace: { kind: string } }>({ op: 'actor.get', actorId: id });
+      assert.equal(actor.workDir, fs.realpathSync(repoDir));
+      assert.equal(actor.workspace.kind, 'dir');
+    } finally {
+      if (fs.existsSync(deps)) fs.chmodSync(deps, 0o700);
+    }
+  });
+
+  it('drops a disposable branch already at main when its workspace is removed', async () => {
+    const { branch, list, post } = await actionFixture(false);
+    const [review] = await list();
+    assert.equal((await post(review, 'discard', { confirm: branch })).status, 200);
+    assert.equal(git(repoDir, ['branch', '--list', branch]), '');
+  });
+
+  it('keeps a landed branch when another checkout still uses it', async () => {
+    const { branch, wt, head, list, post } = await actionFixture();
+    const other = path.join(tmpDir, 'another-checkout');
+    git(repoDir, ['worktree', 'add', '--force', other, branch]);
+    const [review] = await list();
+    const response = await post(review, 'merge', { cleanup: true, confirm: branch });
+    assert.deepEqual(await response.json(), { ok: true, removed: true });
+    assert.equal(fs.existsSync(wt), false);
+    assert.equal(git(other, ['rev-parse', 'HEAD']), head);
+    assert.equal(git(repoDir, ['rev-parse', branch]), head);
+  });
+
+  it('prunes a timed-out partial removal but never follows a replaced checkout', async () => {
+    const fixture = await actionFixture();
+    const wt = fs.realpathSync(fixture.wt);
+    const { head } = fixture;
+    const removal = await inspectRemoval(wt, fs.realpathSync(path.join(repoDir, '.git')));
+    assert.ok(removal);
+    const timeout = { ok: false, stdout: Buffer.alloc(0), timedOut: true, truncatedBytes: false, truncatedLines: false, exitCode: null };
+    const moved = wt + '-old';
+    assert.equal(await removeWorktreeWithLockRetry(repoDir, wt, head, removal, async () => {
+      fs.renameSync(wt, moved);
+      fs.mkdirSync(wt);
+      fs.writeFileSync(path.join(wt, 'mine'), 'local');
+      return timeout;
+    }), false);
+    assert.equal(fs.readFileSync(path.join(wt, 'mine'), 'utf8'), 'local');
+    fs.renameSync(wt, wt + '-new');
+    fs.renameSync(moved, wt);
+    assert.equal(await removeWorktreeWithLockRetry(repoDir, wt, head, removal, async (cwd, args, opts) => {
+      if (args[0] !== 'worktree' || args[1] !== 'remove') return runSafeGit(cwd, args, opts);
+      assert.ok((opts?.timeoutMs ?? 0) >= 60_000);
+      fs.unlinkSync(path.join(wt, '.git'));
+      fs.unlinkSync(path.join(wt, 'work.ts'));
+      return timeout;
+    }), true);
+    await removeDirViaAtomicTrash.flushPending();
+    assert.equal(fs.existsSync(wt), false);
+    assert.equal(fs.existsSync(removal.gitDir), false);
+  });
+
+  it('leaves other missing worktree registrations intact during fallback cleanup', async () => {
+    const fixture = await actionFixture();
+    const wt = fs.realpathSync(fixture.wt);
+    const other = path.join(tmpDir, 'unmounted');
+    git(repoDir, ['worktree', 'add', '--detach', other, 'HEAD']);
+    const otherAdmin = git(other, ['rev-parse', '--git-dir']);
+    fs.renameSync(other, other + '-offline');
+    const removal = await inspectRemoval(wt, fs.realpathSync(path.join(repoDir, '.git')));
+    assert.ok(removal);
+    const removed = await removeWorktreeWithLockRetry(repoDir, wt, fixture.head, removal, async (cwd, args, opts) => {
+      if (args[1] !== 'remove' || !fs.existsSync(wt)) return runSafeGit(cwd, args, opts);
+      fs.renameSync(wt, wt + '-offline');
+      return { ok: false, stdout: Buffer.alloc(0), timedOut: true, truncatedBytes: false, truncatedLines: false, exitCode: null };
+    });
+    assert.equal(removed, true);
+    assert.equal(fs.existsSync(removal.gitDir), false);
+    assert.equal(fs.existsSync(otherAdmin), true);
   });
 
   it('blocks dirty, stale, unsafe and conflicting merges without changing target files or leaving a merge in progress', async () => {
