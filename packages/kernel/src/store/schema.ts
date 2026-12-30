@@ -825,6 +825,19 @@ CREATE TABLE IF NOT EXISTS messages_meta (
 -- SQLite appends rowid to each index key, so this supports per-actor rowid ranges.
 CREATE INDEX IF NOT EXISTS idx_messages_actor_rowid ON messages_meta(actor_id);
 CREATE INDEX IF NOT EXISTS idx_messages_actor_created ON messages_meta(actor_id, created_at);
+-- Actor context observations probe the newest assistant metadata row. Keep the
+-- candidate set narrow when older turns do not carry a context watermark.
+CREATE INDEX IF NOT EXISTS idx_messages_actor_context_probe
+  ON messages_meta(actor_id, created_at DESC)
+  WHERE role = 'assistant'
+    AND kind NOT IN ('compact', 'note', 'note-files', 'tool', 'tool_result', 'tool_call', 'tool_output', 'command', 'turn_interrupted', 'error')
+    AND (
+      instr(meta, 'contextTokens') > 0
+      OR instr(meta, 'contextWindowTokens') > 0
+      OR instr(meta, 'essionId') > 0
+      OR instr(meta, 'conversationId') > 0
+      OR instr(meta, '\\u') > 0
+    );
 CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages_meta(created_at, actor_id, token_count);
 CREATE INDEX IF NOT EXISTS idx_messages_actor_kind_created ON messages_meta(actor_id, kind, created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_kind_created ON messages_meta(kind, created_at);

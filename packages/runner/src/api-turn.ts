@@ -529,6 +529,12 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
   let effectiveSessionId = frozen.spec.sessionId;
   let activeCompactAnchorId = compactAnchorId;
   let frozenPersisted = frozenResolved.restored && canReuseStoredSystem;
+  // Resolve the model window before constructing any assistant metadata. Every
+  // persisted assistant row carries this value when known, so actor.ps can use
+  // the newest row directly instead of replaying the actor's full history.
+  const contextWindowTokens = resolveContextWindowTokens({
+    explicit: config.contextWindowTokens, env, providerKind: provider.kind, model: frozen.spec.model, defaultAiStudioWindow: DEFAULT_AISTUDIO_CONTEXT_WINDOW,
+  });
 
   const resetFrozenHeadAfterCompact = (fallbackSessionId: string, anchorId: string): FrozenHead => {
     prompt = preparePrompt(frozen.spec.model);
@@ -671,6 +677,7 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
   const assistantSessionMeta = (persistHead: boolean) => ({
     turnId, runtimeMode: 'api', model: frozen.spec.model, ...(turnIssueId ? { issueId: turnIssueId } : {}),
     sessionId: effectiveSessionId, prefixHash: frozen.spec.prefixHash,
+    ...(contextWindowTokens > 0 ? { contextWindowTokens } : {}),
     ...(!frozenPersisted && persistHead
       ? { frozenHead: toPersistedFrozenHead(frozen, activeCompactAnchorId, actor.workDir || null, prompt.pinnedNotesHash) }
       : {}),
@@ -865,9 +872,6 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
     settingsPath: config.settingsPath,
     dbPath: config.dbPath,
     env,
-  });
-  const contextWindowTokens = resolveContextWindowTokens({
-    explicit: config.contextWindowTokens, env, providerKind: provider.kind, model: frozen.spec.model, defaultAiStudioWindow: DEFAULT_AISTUDIO_CONTEXT_WINDOW,
   });
   const getCompactThresholds = () =>
     resolveCompactThresholds({
