@@ -57,6 +57,7 @@ interface FakeElement {
   href: string;
   download: string;
   onclick: (() => unknown) | null;
+  getAttribute: (name: string) => string | null;
   classList: {
     classes: Set<string>;
     add: (c: string) => void;
@@ -100,6 +101,10 @@ function createFakeElement(tagName: string, opts: { id?: string; dataset?: Recor
     href: '',
     download: '',
     onclick: null,
+    getAttribute(name: string) {
+      if (name.startsWith('data-')) return el.dataset[name.slice(5)] ?? null;
+      return null;
+    },
     classList: createClassList(opts.classes),
     innerHTML: '',
     textContent: '',
@@ -113,6 +118,10 @@ function createFakeElement(tagName: string, opts: { id?: string; dataset?: Recor
           });
           return item;
         });
+      }
+      if (selector === 'button[data-tab]') {
+        return [...el.innerHTML.matchAll(/<button class="tab" data-tab="([^"]+)"/g)]
+          .map((m) => createFakeElement('button', { dataset: { tab: m[1]! } }));
       }
       return [];
     },
@@ -158,6 +167,19 @@ function runTracesScriptInVm(
   const savedDownloads: Array<{ name: string; text: string; type: string }> = [];
   const turnChildrenCache: { html: string; items: FakeElement[] } = { html: '', items: [] };
   const turnsEl = byId.get('turns')!;
+  const detailEl = byId.get('detail')!;
+  const detailTabCache: { html: string; items: FakeElement[] } = { html: '', items: [] };
+  const detailOrigQueryAll = detailEl.querySelectorAll.bind(detailEl);
+  detailEl.querySelectorAll = (selector: string) => {
+    if (selector === 'button[data-tab]') {
+      if (detailTabCache.html !== detailEl.innerHTML) {
+        detailTabCache.html = detailEl.innerHTML;
+        detailTabCache.items = detailOrigQueryAll(selector);
+      }
+      return detailTabCache.items;
+    }
+    return detailOrigQueryAll(selector);
+  };
   const origQueryAll = turnsEl.querySelectorAll.bind(turnsEl);
   turnsEl.querySelectorAll = (selector: string) => {
     if (selector === '.turn') {
@@ -256,6 +278,7 @@ function seedTracedTurn(
     issueId: string;
     hasHandoff: boolean;
     withAnnotation: boolean;
+    inheritedResume?: boolean;
     blobBytes?: number;
     createdAt: number;
   },
@@ -323,6 +346,21 @@ function seedTracedTurn(
       },
     ],
   };
+  if (opts.inheritedResume) {
+    const request = manifest.requests[0]!;
+    request.kind = 'resume';
+    request.systemPrompt = null;
+    request.memories.block = null;
+    request.inheritedSystemPrompt = storeText(`SYSTEM_PROMPT_${opts.index} ${pad}`);
+    request.inheritedMemories = { ...request.memories, block: storeText(`MEMORY_BLOCK_${opts.index} ${pad}`) };
+    request.inheritedSizes = {
+      system: { chars: 68, estimatedTokens: 17 },
+      memory: { chars: 32, estimatedTokens: 8 },
+    };
+    request.sizes.system = { chars: 0, estimatedTokens: 0 };
+    request.sizes.memory = { chars: 0, estimatedTokens: 0 };
+    request.inheritedFrom = { messageId: 'msg-trace-0001', turnId: 'turn-0001', createdAt: opts.createdAt - 2000 };
+  }
   const packedManifest = Buffer.from(JSON.stringify(manifest), 'utf8');
   const manifestBlob = writeTraceBlobAtomic(tracesDir, packedManifest);
   blobs.set(manifestBlob.sha256, packedManifest.toString('utf8'));
@@ -573,7 +611,7 @@ describe('Traces bounded pagination, streaming export, offline viewer, and proxy
           }),
           seedTracedTurn(db, paths.tracesDir, {
             index: 3, actorId: 'agent1', actorName: 'Master', issueId: 'I2',
-            hasHandoff: true, withAnnotation: true, createdAt: baseTs + 3000,
+            hasHandoff: true, withAnnotation: true, inheritedResume: true, createdAt: baseTs + 3000,
           }),
         ];
       },
@@ -616,6 +654,28 @@ describe('Traces bounded pagination, streaming export, offline viewer, and proxy
       assert.ok(detailHtml.includes('EXPANDED_EMBED_3'), 'embeds must render');
       assert.ok(detailHtml.includes('HISTORY_MSG_3'), 'historyAndTools must render');
       assert.ok(detailHtml.includes('Annotation finding #3'), 'diagnostic annotations must render');
+      assert.match(detailHtml, /另沿用会话首轮前缀 25 tokens/, 'inherited prefix token totals must add numerically');
+      assert.doesNotMatch(detailHtml, /另沿用会话首轮前缀 178 tokens/, 'inherited prefix token totals must not concatenate');
+
+      const detailTabs = offlineVm.byId.get('detail')!.querySelectorAll('button[data-tab]');
+      const scopeTab = detailTabs.find((tab) => tab.dataset.tab === 'scope');
+      assert.ok(scopeTab);
+      scopeTab!.click();
+      await offlineVm.flush();
+      const scopeHtml = offlineVm.byId.get('detail')!.innerHTML;
+      assert.ok(scopeHtml.includes('SYSTEM_PROMPT_3'), 'scope tab must retain system prompt');
+      assert.ok(scopeHtml.includes('MEMORY_BLOCK_3'), 'scope tab must retain memory block');
+      assert.ok(scopeHtml.includes('scope-table') && scopeHtml.includes('笔记 ID'), 'scope tab must render memory scope table');
+      assert.doesNotMatch(scopeHtml, /HANDOFF_BODY_3|WORLD_SNAPSHOT_3|HISTORY_MSG_3/, 'scope tab must filter unrelated sections');
+
+      const worldTab = offlineVm.byId.get('detail')!.querySelectorAll('button[data-tab]').find((tab) => tab.dataset.tab === 'world');
+      assert.ok(worldTab);
+      worldTab!.click();
+      await offlineVm.flush();
+      const worldHtml = offlineVm.byId.get('detail')!.innerHTML;
+      assert.ok(worldHtml.includes('HANDOFF_BODY_3'), 'world tab must show handoff');
+      assert.ok(worldHtml.includes('WORLD_SNAPSHOT_3'), 'world tab must show world snapshot');
+      assert.doesNotMatch(worldHtml, /SYSTEM_PROMPT_3|MEMORY_BLOCK_3|HISTORY_MSG_3/, 'world tab must filter scope and input sections');
 
       // Toolbar filter: handoff (2 of 3 turns)
       offlineVm.filterButtons[1]!.click();
