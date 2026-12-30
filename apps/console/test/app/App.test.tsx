@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App } from "@/app/App.tsx";
+import { App, primeInitialAuthState } from "@/app/App.tsx";
 import type { BootstrapResponse, WireActor, WireIssueDetail } from "@/core/protocol/types.ts";
 import { publishActiveRuntimeConfig, resetActiveRuntimeCacheForTest } from "@/data/runtime-config.ts";
 import { coldCache } from "@/data/cold-cache.ts";
@@ -159,6 +159,20 @@ describe("App full wiring smoke tests", () => {
 		});
 		container.remove();
 		vi.restoreAllMocks();
+	});
+
+	it("primes local no-auth boot before React paints while protected boot stays fail-closed", () => {
+		syncStore.reset();
+		window.__LEAF_BOOT_AUTH__ = { mode: "local" };
+		primeInitialAuthState();
+		expect(syncStore.getAuthState()).toMatchObject({ authenticated: true, checked: true });
+
+		syncStore.reset();
+		syncStore.setAuthState({ authenticated: false, checked: false });
+		window.__LEAF_BOOT_AUTH__ = { mode: "protected" };
+		primeInitialAuthState();
+		expect(syncStore.getAuthState()).toMatchObject({ authenticated: false, checked: false });
+		delete window.__LEAF_BOOT_AUTH__;
 	});
 
 	it("renders LoginGate with real Leaf SVG logo, primary submit button, and error alert when checked and unauthenticated", async () => {

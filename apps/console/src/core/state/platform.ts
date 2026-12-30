@@ -3,6 +3,22 @@ import { readUi, subscribeUi, writeUi } from "./ui-prefs.ts";
 import { LOOPBACK_HOST_RE } from "./utils.ts";
 
 export type SendShortcutMode = "mod-enter" | "enter";
+
+export type BootAuthMode = "local" | "protected";
+
+declare global {
+	interface Window {
+		/** A non-secret hint emitted by the same-origin Gateway before the app bundle runs. */
+		__LEAF_BOOT_AUTH__?: { mode?: BootAuthMode };
+	}
+}
+
+export const readBootAuthMode = (): BootAuthMode | null => {
+	if (typeof window === "undefined") return null;
+	const mode = window.__LEAF_BOOT_AUTH__?.mode;
+	return mode === "local" || mode === "protected" ? mode : null;
+};
+
 export const readSendShortcut = () => readUi("sendShortcut"), subscribeSendShortcut = subscribeUi;
 export const writeSendShortcut = (mode: SendShortcutMode) => writeUi("sendShortcut", mode);
 

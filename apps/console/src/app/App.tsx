@@ -1,6 +1,6 @@
 import type { WireActor, WireArtifactTab } from "@/core/protocol/types.ts"; import type { DraftRequest } from "@/core/security/frame-bridge.ts"; import { readUi, writeUi } from "@/core/state/ui-prefs.ts";
 import { markRumIssueSwitch, recordRumError } from "@/core/telemetry/rum.ts"; import { isRootActor, isRootActorId } from "@/core/state/actor-label.ts";
-import { formatAppLocation, HOME_LOCATION, originLabelFor, parseAppLocation } from "@/core/state/app-route.ts"; import { isLocalHostAccess, isMacOsTauriDesktop, isNativeDesktopHost } from "@/core/state/platform.ts";
+import { formatAppLocation, HOME_LOCATION, originLabelFor, parseAppLocation } from "@/core/state/app-route.ts"; import { isLocalHostAccess, isMacOsTauriDesktop, isNativeDesktopHost, readBootAuthMode } from "@/core/state/platform.ts";
 import { extractDeliverableIssueId } from "@/core/state/issue-artifacts.ts";
 import { resetWorkspaceDrafts } from "@/core/state/draft-attachments.ts";
 import { draftKeyForIssue, draftKeyForThread, readStorage, writeStorage } from "@/core/state/drafts.ts"; import { resetReadingMemory } from "@/core/state/reading-memory.ts";
@@ -17,6 +17,19 @@ import { Component, Suspense, useCallback, useEffect, useLayoutEffect, useRef, u
 import { artifactTargetOf, injectArtifactDraft, useArtifactTabList } from "./artifact-draft.ts"; import { ArtifactsLibraryPage, ArtifactsPane, BranchConversation, ChatPane, IssueDetailPane, preloadRoutePanes } from "./load-core-panes.ts";
 import { isOnboardingReady, probeOnboardingStatusRaw } from "@/features/settings/onboarding-status.ts"; import { currentPath, useAppRouter } from "./use-app-router.ts";
 const lazyNamed = <M, K extends keyof M>(load: () => Promise<M>, k: K) => lazyWithReload(() => load().then((m) => ({ default: m[k] as M[K] extends ComponentType<any> ? M[K] : never })));
+
+/** Prime the auth state from the same-origin Gateway's non-secret boot hint.
+ * This runs while the module is evaluated, before React paints the first frame,
+ * so local no-auth workspaces never show the auth spinner while bootstrap loads.
+ * Protected gateways deliberately leave the state unchecked until /api/session
+ * or /api/bootstrap proves the request is authorized. */
+export function primeInitialAuthState(): void {
+	if (readBootAuthMode() === "local" && !syncStore.getAuthState().checked) {
+		syncStore.setAuthState({ authenticated: true, checked: true });
+	}
+}
+primeInitialAuthState();
+
 const NativeDesktopOverlays = lazyWithReload(() => import("@/features/desktop/overlays.ts").then(({ NativeRuntimeRecoveryBanner, NativeQuitConfirmationDialog }) => ({
 default: (props: ComponentProps<typeof NativeRuntimeRecoveryBanner>) => (<div data-native-banner-stack="" className="contents"><NativeRuntimeRecoveryBanner {...props} /><NativeQuitConfirmationDialog /></div>), })));
 const ConversationsPage = lazyNamed(() => import("@/features/conversations/ConversationsPage.tsx"), "ConversationsPage");
