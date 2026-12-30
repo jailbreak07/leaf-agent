@@ -50,6 +50,13 @@ import {
   type WorkspaceStore,
 } from './package.ts';
 import {
+  type BatchCaseEntry,
+  findBatchCaseCollision,
+  findHostCaseCollisionAsync,
+  isFilesystemCaseInsensitiveAsync,
+  normalizeCasePathKey,
+} from './path-case.ts';
+import {
   cleanupDeliverablesBackups,
   cleanupHostUndoBlobs,
   cleanWorktreeHead,
@@ -75,6 +82,15 @@ export interface StagedApplyPlan<TResult = void> {
   /** Includes directory creation and permission changes during commit. */
   readonly writesHost: boolean;
   readonly commit: (assertOwner?: () => void, checkpoint?: (undo: HostUndo) => void) => Promise<StagedApplyCommitResult<TResult>>;
+}
+
+export interface PrepareApplyOptions {
+  /**
+   * Override filesystem case-sensitivity detection (useful for deterministic cross-platform
+   * testing on case-sensitive Linux hosts). When omitted, probes the target directory
+   * filesystem without mutating disk.
+   */
+  readonly caseInsensitive?: boolean;
 }
 
 function unchangedPlan<TResult>(result: TResult): StagedApplyPlan<TResult> {
@@ -168,7 +184,25 @@ async function checkedTargetAsync(
       if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') break;
       throw err;
     }
-    if (stat.isSymbolicLink() || (await fsp.realpath(current)) !== current) throw new Error('remote_cas_unsafe_path');
+    if (stat.isSymbolicLink()) throw new Error('remote_cas_unsafe_path');
+    const real = await fsp.realpath(current);
+    if (real !== current) {
+      // On case-insensitive filesystems, a same-directory case-only rename (`delete a` + `add A`)
+      // resolves `lstat(A)` to `a` (or `lstat(a)` to `A` on idempotent replay). Permit this strictly
+      // for a regular, non-hardlinked final target in the exact same physical parent directory whose
+      // realpath is in `replacing`; all other realpath mismatches fail closed.
+      if (
+        current === target &&
+        stat.isFile() &&
+        stat.nlink === 1 &&
+        path.dirname(real) === path.dirname(current) &&
+        replacing?.has(real) &&
+        normalizeCasePathKey(path.basename(real)) === normalizeCasePathKey(path.basename(current))
+      ) {
+        return { target };
+      }
+      throw new Error('remote_cas_unsafe_path');
+    }
     if (current === target) return { target, stat };
     if (!stat.isDirectory()) {
       if (stat.isFile() && replacing?.has(current)) return { target, blockedBy: current };
@@ -350,6 +384,7 @@ export async function prepareWorkspaceApply(
   store: WorkspaceStore,
   binding: WorkspaceBinding,
   receipt: RemoteCasTurnReceipt,
+  options?: PrepareApplyOptions,
 ): Promise<StagedApplyPlan<void>> {
   const { root, manifest } = binding;
   if ((await identityAsync(root)) !== binding.identity) throw new Error('remote_cas_root_changed');
@@ -381,6 +416,7 @@ export async function prepareWorkspaceApply(
   const writes = new Set<string>();
   const deleteParents = new Set<string>();
   const addParents = new Set<string>();
+  const batchCaseEntries: BatchCaseEntry[] = [];
   const applyPathOpts: SafeWorkspacePathOptions | undefined = isGitSync ? { allowGeneratedDirs: true } : undefined;
   for (const a of output.artifacts) {
     if (typeof a?.path !== 'string' || !allowed(store, root, a.path, applyPathOpts)) throw new Error('remote_cas_invalid_path');
@@ -392,15 +428,43 @@ export async function prepareWorkspaceApply(
         throw new Error('remote_cas_invalid_artifact');
       }
       deletions.add(target);
+      batchCaseEntries.push({ relPath: a.path, action: 'delete' });
       for (let dir = path.dirname(target); dir !== root && !deleteParents.has(dir); dir = path.dirname(dir)) {
         deleteParents.add(dir);
       }
-    } else writes.add(target);
+    } else {
+      writes.add(target);
+      const original = isGitSync ? undefined : bases.get(a.path);
+      const allowDynamicBase = isGitSync || (isTruncated && !original);
+      const base = allowDynamicBase
+        ? (isValidSha256Hex(a.baseSha256) ? a.baseSha256 : undefined)
+        : original?.sha256;
+      batchCaseEntries.push({
+        relPath: a.path,
+        action: 'write',
+        isAddition: a.action === 'added' && base === undefined,
+      });
+    }
   }
   for (const target of writes) {
     for (let dir = path.dirname(target); dir !== root; dir = path.dirname(dir)) {
       if (writes.has(dir)) throw new Error('remote_cas_invalid_artifact');
       if (deletions.has(dir)) addParents.add(dir);
+    }
+  }
+  const caseInsensitive = options?.caseInsensitive ?? await isFilesystemCaseInsensitiveAsync(root);
+  if (caseInsensitive && batchCaseEntries.length > 0) {
+    const batchCollision = findBatchCaseCollision(batchCaseEntries, { allowExactFileDirReplacement: true });
+    if (batchCollision) {
+      throw new Error(
+        `remote_cas_workspace_conflict:case_collision:${batchCollision.pathB} (conflicts with ${batchCollision.pathA})`,
+      );
+    }
+    const hostCollision = await findHostCaseCollisionAsync(root, batchCaseEntries);
+    if (hostCollision) {
+      throw new Error(
+        `remote_cas_workspace_conflict:case_collision:${hostCollision.relPath} (conflicts with existing ${hostCollision.existingRelPath})`,
+      );
     }
   }
   const removeDirs: string[] = [];
@@ -662,8 +726,9 @@ export async function applyWorkspaceAsync(
   store: WorkspaceStore,
   binding: WorkspaceBinding,
   receipt: RemoteCasTurnReceipt,
+  options?: PrepareApplyOptions,
 ): Promise<void> {
-  const plan = await prepareWorkspaceApply(store, binding, receipt);
+  const plan = await prepareWorkspaceApply(store, binding, receipt, options);
   const applied = await plan.commit();
   await cleanupHostUndoBlobs(applied.undo, store);
 }
@@ -678,6 +743,7 @@ export async function prepareDeliverablesApply(
   store: WorkspaceStore,
   binding: DeliverablesBinding,
   receipt: RemoteCasTurnReceipt,
+  options?: PrepareApplyOptions,
 ): Promise<StagedApplyPlan<string[]>> {
   if (!ISSUE_DELIVERABLES_ID_RE.test(binding.issueId)) {
     throw new Error('remote_cas_deliverables_dir_unsafe');
@@ -734,9 +800,10 @@ export async function prepareDeliverablesApply(
   }[] = [];
   const seenPaths = new Set<string>();
   const parentDirs = new Set<string>();
+  const batchCaseEntries: BatchCaseEntry[] = [];
   let remaining = DELIVERABLE_MAX_TOTAL_BYTES;
 
-  const registerPath = (name: unknown) => {
+  const registerPath = (name: unknown): string => {
     if (
       typeof name !== 'string' || !allowed(store, binding.hostDir, name) ||
       name.split('/').some(seg => seg === '.' || seg === '..')
@@ -749,9 +816,31 @@ export async function prepareDeliverablesApply(
     for (let i = 1; i < parts.length; i += 1) {
       parentDirs.add(parts.slice(0, i).join('/'));
     }
+    return name;
   };
+  // Pre-validate path safety, exact duplicates, parent/child overlap, and cross-platform
+  // case-folded collisions unconditionally before streaming blobs or inspecting host disk.
   for (const entry of deliverables) {
-    registerPath(entry?.path);
+    const relPath = registerPath(entry?.path);
+    const isAddition = bases.get(relPath) === undefined && entry?.baseSha256 === undefined;
+    batchCaseEntries.push({ relPath, action: 'write', isAddition });
+  }
+  for (const entry of deletedDeliverables) {
+    const relPath = registerPath(entry?.path);
+    batchCaseEntries.push({ relPath, action: 'delete' });
+  }
+  for (const rel of seenPaths) {
+    if (parentDirs.has(rel)) {
+      throw new Error('remote_cas_invalid_deliverables');
+    }
+  }
+  const batchCollision = findBatchCaseCollision(batchCaseEntries, { allowExactFileDirReplacement: false });
+  if (batchCollision) {
+    throw new Error(
+      `remote_cas_invalid_deliverables:case_collision:${batchCollision.pathB} (conflicts with ${batchCollision.pathA})`,
+    );
+  }
+  for (const entry of deliverables) {
     if (
       !isValidSha256Hex(entry.sha256) ||
       typeof entry.sizeBytes !== 'number' ||
@@ -825,26 +914,45 @@ export async function prepareDeliverablesApply(
   // Absence from an output (especially a partial one) never implies
   // deletion. Even truncated dispatches must list the exact hydrated base.
   for (const entry of deletedDeliverables) {
-    registerPath(entry?.path);
     if (!isValidSha256Hex(entry.baseSha256) || entry.baseSha256 !== bases.get(entry.path)) {
       throw new Error('remote_cas_invalid_deliverables');
     }
     validated.push({ relPath: entry.path, sha256: null, sizeBytes: 0, expectedBase: entry.baseSha256 });
   }
-  for (const rel of seenPaths) {
-    if (parentDirs.has(rel)) {
-      throw new Error('remote_cas_invalid_deliverables');
-    }
-  }
+  // Apply deletions before writes so an explicit same-directory case-only rename
+  // (`deletedDeliverables: ['report.html']` + `deliverables: ['Report.html']`) vacates
+  // the old name before publishing the new one on case-insensitive hosts.
+  validated.sort((a, b) => Number(b.sha256 === null) - Number(a.sha256 === null));
 
   // Pre-validate existing host directory/target paths without mutating host disk.
   const { root, exists: issueDirExists } = await resolveDeliverablesDirectory(parsed.issueDir);
   const deliverablesDir = path.dirname(root);
   if (issueDirExists) await identityAsync(root);
+  const caseInsensitive = options?.caseInsensitive ?? await isFilesystemCaseInsensitiveAsync(root);
+  if (issueDirExists && caseInsensitive) {
+    const hostCollision = await findHostCaseCollisionAsync(root, batchCaseEntries);
+    if (hostCollision) {
+      throw new Error(
+        `remote_cas_workspace_conflict:case_collision:deliverables/${binding.issueId}/${hostCollision.relPath} (conflicts with existing ${hostCollision.existingRelPath})`,
+      );
+    }
+  }
+  const writeTargets = new Set<string>();
+  const deleteTargets = new Set<string>();
+  for (const change of validated) {
+    const absTarget = path.join(root, change.relPath);
+    if (change.sha256 === null) deleteTargets.add(absTarget);
+    else writeTargets.add(absTarget);
+  }
   let inlineUndoBytes = 0;
   for (const change of validated) {
     const { relPath, sha256 } = change;
-    const { target, stat } = await checkedTargetAsync(store, root, relPath);
+    const { target, stat } = await checkedTargetAsync(
+      store,
+      root,
+      relPath,
+      sha256 === null ? writeTargets : deleteTargets,
+    );
     if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error('remote_cas_unsafe_path');
     const conflict = 'remote_cas_workspace_conflict:deliverables/' + binding.issueId + '/' + relPath;
     if (stat && stat.size > DELIVERABLE_MAX_FILE_BYTES) throw new Error(conflict);
@@ -997,8 +1105,9 @@ export async function applyDeliverables(
   store: WorkspaceStore,
   binding: DeliverablesBinding,
   receipt: RemoteCasTurnReceipt,
+  options?: PrepareApplyOptions,
 ): Promise<string[]> {
-  const plan = await prepareDeliverablesApply(store, binding, receipt);
+  const plan = await prepareDeliverablesApply(store, binding, receipt, options);
   const applied = await plan.commit();
   await cleanupDeliverablesBackups(applied.undo, binding);
   return applied.result;
