@@ -378,4 +378,3 @@ export async function probeKernelSocketCached(
   kernelSocketProbeInflight.set(cacheKey, promise);
   return promise;
 }
-

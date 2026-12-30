@@ -391,4 +391,3 @@ export class ProcessOutput {
 		return this.binaryReason !== null || this.overflowed || !!this.rolling?.truncated;
 	}
 }
-

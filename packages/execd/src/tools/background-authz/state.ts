@@ -216,4 +216,3 @@ export interface InternalBackgroundTask {
 	teardownDone: Promise<void>;
 	resolveTeardownDone: () => void;
 }
-

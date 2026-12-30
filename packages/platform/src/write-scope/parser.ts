@@ -1,5 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isContainedRelativePath } from "../paths.ts";
+
+export { isContainedRelativePath };
 
 const MAX_BRACE_EXPANSIONS = 128;
 
@@ -15,11 +18,6 @@ export class WriteScopeViolationError extends Error {
 		this.targetPath = targetPath;
 		this.reason = reason;
 	}
-}
-
-// path.relative emits native separators. On POSIX a backslash is a legal filename character.
-export function isContainedRelativePath(rel: string): boolean {
-	return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 const IS_CASE_INSENSITIVE_FS = process.platform === "darwin" || process.platform === "win32";
@@ -398,4 +396,3 @@ export function parseWriteScopeEntry(worktreeRoot: string, rawEntry: string): Pa
 	}
 	return expanded.map((entry) => parseSingleScopePattern(worktreeRoot, entry));
 }
-

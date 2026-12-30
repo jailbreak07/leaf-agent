@@ -10,9 +10,8 @@ import {
   sniffImageMagicMime,
   type SniffedImageMimeType,
 } from '../../../platform/src/model-image.ts';
-import { resolveDefaultLocalDataDir } from '../../../platform/src/paths.ts';
+import { isContainedRelativePath, resolveDefaultLocalDataDir } from '../../../platform/src/paths.ts';
 import { isSensitiveFilePath } from '../../../platform/src/security-policy/sensitive-paths.ts';
-import { isContainedRelativePath } from '../../../platform/src/write-scope.ts';
 
 export const MAX_LOCAL_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MiB
 const UPLOADED_SCREEN_SOURCE_RE = /^([a-f0-9]{64})\.(?:png|jpe?g|webp)$/i;

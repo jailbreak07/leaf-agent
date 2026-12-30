@@ -4,7 +4,7 @@
 
 import crypto from "node:crypto";
 import net from "node:net";
-import { resolveIpcClientAddress } from "../../../platform/src/ipc-bind.ts";
+import { resolveIpcClientAddress } from "../../../platform/src/ipc-client-address.ts";
 
 export interface ReleaseExecdWorktreeSessionsOptions {
 	readonly env?: NodeJS.ProcessEnv;

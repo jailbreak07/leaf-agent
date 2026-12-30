@@ -14,7 +14,7 @@
 import crypto from "node:crypto";
 import net from "node:net";
 import { createNdjsonChunkHandler } from "../../../platform/src/stream-lines.ts";
-import { resolveIpcClientAddress } from "../../../platform/src/ipc-bind.ts";
+import { resolveIpcClientAddress } from "../../../platform/src/ipc-client-address.ts";
 
 export type DelegatePreDispatchAbortReason = "turn_not_owned" | "context_compacted_conflict";
 

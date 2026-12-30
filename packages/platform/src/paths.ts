@@ -6,6 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// path.relative emits native separators. On POSIX a backslash is a legal filename character.
+export function isContainedRelativePath(rel: string): boolean {
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
 export interface LocalDataDirOptions {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
