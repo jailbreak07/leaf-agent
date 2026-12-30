@@ -15,6 +15,7 @@ export function readUi<K extends UiPref>(k: K): UiPrefs[K] {
 	return (uiPrefValues[k].find(v => encode(k, v) === raw) ?? uiDefaults[k]) as UiPrefs[K];
 }
 export function writeUi<K extends UiPref>(k: K, value: UiPrefs[K]) {
+	if (k === "theme") saveLocal("leaf.traces.theme", "");
 	saveLocal(dirty(k), "1"); saveLocal(key(k), encode(k, value)); changes.emit(); edits.emit();
 }
 if (typeof window !== "undefined") window.addEventListener("storage", e => { if (!e.key || uiPrefKeys.some(k => key(k) === e.key)) changes.emit(); });

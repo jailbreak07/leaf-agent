@@ -71,6 +71,7 @@ export function platformQuickWorkspacePresets(
 interface WorkspacePathContext {
 	home?: string;
 	dataDir?: string;
+	containerIsolated?: boolean;
 	tempDir?: string;
 	caseInsensitive?: boolean;
 }
@@ -102,6 +103,13 @@ export function validateWorkspacePath(raw: string, context = workspaceContext())
 	}
 	const home = context.home && key(context.home);
 	const candidate = home && input.startsWith("~/") ? home + input.slice(1) : input;
+	const data = context.dataDir && key(context.dataDir);
+	// In isolated containers, workspaces is the project mount provided by the Gateway.
+	const mountedProject = context.containerIsolated && data &&
+		(candidate === data + "/workspaces" || candidate.startsWith(data + "/workspaces/"));
+	if (data && !mountedProject && (candidate === data || candidate.startsWith(data + "/"))) {
+		return { valid: false, error: "不能将 Leaf 内部数据目录设为工作目录，请另选项目文件夹。" };
+	}
 	if (input === "~" || (home && (candidate === home || home.startsWith(candidate + "/")))) {
 		return { valid: false, error: "工作目录不能直接设为用户主目录（~）或其上级目录，请指定具体子目录（例如 ~/LeafAgent）" };
 	}
@@ -112,12 +120,8 @@ export function validateWorkspacePath(raw: string, context = workspaceContext())
 	if (/^\/(?:etc|private\/etc|proc|sys|dev|root|run|var\/run)(?:\/|$)/i.test(candidate)) {
 		return { valid: false, error: "工作目录不能设为系统受保护目录或 Leaf 状态根目录" };
 	}
-	const data = context.dataDir && key(context.dataDir);
-	if (data && (candidate === data || data.startsWith(candidate + "/"))) {
+	if (data && data.startsWith(candidate + "/")) {
 		return { valid: false, error: "工作目录不能与 Leaf 运行数据目录重合或包含状态目录" };
-	}
-	if (data && candidate.startsWith(data + "/") && candidate !== data + "/workspace") {
-		return { valid: false, error: "工作目录不能位于 Leaf 运行数据目录内部" };
 	}
 	if (/(?:^|\/)(?:\.(?:git|ssh|gnupg|aws|kube|docker|config)|secrets?|vault|browser-runs|keychains?)(?:\/|$)/i.test(candidate) ||
 		/\/\.[^/]*$/.test(candidate) || /^~\/\./.test(input) || (home && candidate.startsWith(home + "/."))) {

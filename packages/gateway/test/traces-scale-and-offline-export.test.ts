@@ -324,7 +324,11 @@ function runTracesScriptInVm(
     matches: query.includes('prefers-color-scheme: dark') ? Boolean(opts.prefersDark) : false,
   });
 
+  let onStorage: ((event: { key: string }) => void) | undefined;
   const sandbox = {
+    addEventListener(type: string, listener: (event: { key: string }) => void) {
+      if (type === 'storage') onStorage = listener;
+    },
     document,
     location: locationObj,
     history,
@@ -357,6 +361,7 @@ function runTracesScriptInVm(
     navigations,
     historyUpdates,
     storageMap,
+    storageChanged: (key: string) => onStorage?.({ key }),
     getTurnNodes: () => turnsEl.querySelectorAll('.turn'),
     flush: async () => {
       for (let i = 0; i < 6; i++) {
@@ -1226,6 +1231,12 @@ describe('Traces bounded pagination, streaming export, offline viewer, and proxy
     assert.equal(liveVm.documentElement.dataset.theme, 'light');
     assert.equal(liveVm.byId.get('theme')!.getAttribute('aria-pressed'), 'false');
     assert.equal(liveVm.storageMap.get('leaf.traces.theme'), 'light');
+    storage.delete('leaf.traces.theme');
+    liveVm.storageChanged('leaf.traces.theme');
+    assert.equal(liveVm.documentElement.dataset.theme, 'dark');
+    storage.set('leaf.theme', 'system');
+    liveVm.storageChanged('leaf.theme');
+    assert.equal(liveVm.documentElement.dataset.theme, 'light');
   });
 
   it('creates search_temporal without superseded_by on new DBs and remains forward-compatible with legacy DBs that retain superseded_by', () => {

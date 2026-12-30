@@ -255,6 +255,8 @@ export type ApiProviderSlot = ProviderStorageKind;
 export interface OnboardingStatus {
 	configured: boolean;
 	workspaceDir: string | null;
+	/** Active Gateway runtime data root, used only to prevent selecting it as a workspace. */
+	dataDir?: string | null;
 	suggestedWorkspaceDir?: string | null;
 	workspaceExists?: boolean;
 	workspaceValid?: boolean;

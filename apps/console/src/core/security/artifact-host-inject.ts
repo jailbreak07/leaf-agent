@@ -5,13 +5,13 @@ import { DELIVERABLE_ARTIFACT_BASE_CSS } from "@leaf/platform/artifact-base-css"
 import { BRIDGE_RUNTIME, extractHtmlPlainText } from "@leaf/platform/artifact-bridge";
 
 interface InjectOptions { baseHref?: string; }
-const HOST_MARKERS = new Set(["data-leaf-artifact-csp", "data-leaf-artifact-base", "data-leaf-artifact-layout", "data-leaf-artifact-bridge", "data-leaf-artifact-clipboard"]);
+const HOST_MARKERS = new Set(["data-leaf-artifact-csp", "data-leaf-artifact-base", "data-leaf-artifact-layout", "data-leaf-artifact-bridge", "data-leaf-artifact-clipboard", "data-leaf-artifact-theme"]);
 const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
 const RAW_TEXT_TAGS = new Set(["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes"]);
 const HEAD_ONLY_TAGS = new Set(["base", "basefont", "bgsound", "link", "meta", "noframes", "noscript", "script", "style", "template", "title"]);
 const DELIVERABLE_CAP_BASE_PATH_RE = /^\/api\/deliverables\/[^/]+\/\d+\/page\/[A-Za-z0-9._-]+\/$/;
 const BASE_TAG_RE = /<base(?=[\s/>])/i;
-const HOST_MARKER_ATTR_RE = /data-leaf-artifact-(?:csp|base|layout|bridge|clipboard)(?=[\s=/>]|$)/i;
+const HOST_MARKER_ATTR_RE = /data-leaf-artifact-(?:csp|base|layout|bridge|clipboard|theme)(?=[\s=/>]|$)/i;
 const hasMarkerOrBase = (html: string): boolean => BASE_TAG_RE.test(html) || HOST_MARKER_ATTR_RE.test(html);
 const DOCTYPE_PREFIX = "<!doctype html>\n";
 
@@ -336,13 +336,56 @@ const REPORT_FIRST_CONTENT = `if (window.PerformanceObserver && PerformanceObser
   window.addEventListener("load", () => observer.disconnect(), { once: true });
 }`;
 
+// A sandboxed srcdoc can evaluate prefers-color-scheme against the OS even
+// when its iframe has an explicit color-scheme. Let the browser parse author CSS
+// and change only the media feature, retaining cascade order, layers, nested
+// conditions and keyframes. Never edit style text or script/template contents.
+const HOST_THEME_CSS = ':root[data-theme="dark"]{color-scheme:dark}:root[data-theme="light"]{color-scheme:light}';
+const BRIDGE_COLOR_SCHEME = String.raw`(() => {
+  const root = document.documentElement;
+  const originals = new WeakMap();
+  function syncRules(rules, theme) {
+    for (const rule of rules) {
+      if (rule instanceof CSSMediaRule) {
+        const original = originals.get(rule) ?? rule.media.mediaText;
+        if (original.includes("prefers-color-scheme")) {
+          originals.set(rule, original);
+          const query = theme === "dark" || theme === "light"
+            ? original.replace(/\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi,
+                (_, mode) => mode.toLowerCase() === theme ? "(min-width: 0px)" : "(max-width: -1px)")
+            : original;
+          if (rule.media.mediaText !== query) rule.media.mediaText = query;
+        }
+      }
+      if (rule.cssRules) syncRules(rule.cssRules, theme);
+    }
+  }
+  function syncStyle(style) {
+    if (style.sheet && !style.hasAttribute("data-leaf-artifact-base") && /prefers-color-scheme/i.test(style.textContent)) {
+      syncRules(style.sheet.cssRules, root.dataset.theme);
+    }
+  }
+  function syncAll() { document.querySelectorAll("style").forEach(syncStyle); }
+  // Process styles as the parser adds them, before paint, then only on theme changes.
+  const parser = new MutationObserver(records => {
+    for (const record of records) {
+      if (record.target.localName === "style") syncStyle(record.target);
+      else for (const node of record.addedNodes) if (node.localName === "style") syncStyle(node);
+    }
+  });
+  parser.observe(root, { childList: true, subtree: true });
+  document.addEventListener("DOMContentLoaded", () => { parser.disconnect(); syncAll(); }, { once: true });
+  new MutationObserver(syncAll).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+})();`;
+
 function buildInjectedHeadPrefix(base: URL | null, hasMetaCharset: boolean): string {
 	const csp = escapeHtmlAttr(buildArtifactCsp(base));
 	return [
 		`<meta http-equiv="Content-Security-Policy" content="${csp}" data-leaf-artifact-csp="1">`,
 		...(base ? [`<base href="${escapeHtmlAttr(base.href)}">`] : []),
 		`<style data-leaf-artifact-base="1">${DELIVERABLE_ARTIFACT_BASE_CSS}</style>`,
-		`<script data-leaf-artifact-bridge="1">\n${BRIDGE_RUNTIME}\n${REPORT_FIRST_CONTENT}\n</script>`,
+		`<script data-leaf-artifact-bridge="1">\n${BRIDGE_RUNTIME}\n${REPORT_FIRST_CONTENT}\n${BRIDGE_COLOR_SCHEME}\n</script>`,
+		`<style data-leaf-artifact-theme="1">${HOST_THEME_CSS}</style>`,
 		...(hasMetaCharset ? [] : [`<meta charset="utf-8">`]),
 	].join("");
 }

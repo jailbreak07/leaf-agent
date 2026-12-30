@@ -71,6 +71,26 @@ describe("first local chat visit", () => {
 		expect(localStorage.getItem(key)).toBe("1");
 	});
 
+	it("uses the visible mobile search control instead of a keyboard shortcut on coarse pointers", () => {
+		vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+			matches: query.includes("pointer: coarse"),
+			media: query,
+			onchange: null,
+			addListener: () => undefined,
+			removeListener: () => undefined,
+			addEventListener: () => undefined,
+			removeEventListener: () => undefined,
+			dispatchEvent: () => false,
+		}));
+		render(<Home />);
+		const hint = within(screen.getByRole("complementary"));
+		const next = hint.getByRole("button", { name: "下一步" });
+		fireEvent.click(next);
+		fireEvent.click(next);
+		expect(hint.getByText("随时点顶部搜索按钮查找全局工单、交付物与导入的旧会话。")).toBeVisible();
+		expect(screen.queryByText(/随时按 .*K 搜/)).toBeNull();
+	});
+
 	it("waits for the composer and skips a draft that arrived before the tour", () => {
 		const view = render(<LocalOnboardingTour />);
 		expect(localStorage.getItem(key)).toBeNull();

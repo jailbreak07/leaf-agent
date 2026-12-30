@@ -170,6 +170,7 @@ export function FrameHost({
   const callbacksRef = useLatest({ onDraft, onAnnotation, onRefClick, onTamper, onEscape, onFrameLoad, minHeight, maxHeight, fillHeight });
   const reactId = useId(), [stoppedReason, setStoppedReason] = useState<string | null>(null);
   const [frameHeight, setFrameHeight] = useState<number>(minHeight), [reloadNonce, setReloadNonce] = useState(0);
+  const [hostTheme, setHostTheme] = useState<"light" | "dark">(() => readHostThemeSnapshot().theme);
   const safeSrc = !srcDoc && isSafeOpenUrl(src) ? src : undefined;
   const stateUrl = useMemo(() => pageStateEndpoint(srcDoc ? pageUrl : safeSrc, issueId), [srcDoc, pageUrl, safeSrc, issueId]);
   const challengedKeyRef = useRef<string | null>(null), capabilityRef = useLatest(capability), issueIdRef = useLatest(issueId);
@@ -303,8 +304,10 @@ export function FrameHost({
     // Live theme / skin sync: push { leaf: "theme" } whenever <html> data-theme / data-skin changes.
     const unsubscribeTheme = subscribeHostTheme(() => {
       const entry = activeEntry();
+      const snapshot = readHostThemeSnapshot();
+      setHostTheme(snapshot.theme);
       if (!entry || entry.tampered) return;
-      safePostMessage(entry.contentWindow, buildThemeMessage(entry, readHostThemeSnapshot(), frameOptions.current));
+      safePostMessage(entry.contentWindow, buildThemeMessage(entry, snapshot, frameOptions.current));
     });
 
     const isLive = (entry: FrameEntry) => activeEntry() === entry && !entry.tampered;
@@ -456,7 +459,7 @@ export function FrameHost({
         inert={!!previous} aria-hidden={!current || undefined}
         className={cx(fillHeight ? "block h-full min-h-0 w-full min-w-0 flex-1 border-0 bg-sheet" : "block w-full min-w-0 border-0 bg-sheet",
           !current && "absolute inset-0 z-10 pointer-events-none")}
-        style={fillHeight ? undefined : { height: `${frameHeight}px`, minHeight: `${minHeight}px` }} />;
+        style={{ colorScheme: hostTheme, ...(fillHeight ? {} : { height: `${frameHeight}px`, minHeight: `${minHeight}px` }) }} />;
     })}
   </div>;
 }

@@ -24,6 +24,7 @@ import {
   getCliProbeProfile,
   getPassiveCliModelCatalog,
   invalidateCliProbeDiskCache,
+  isBlankLocalCliProfile,
   isCliProbeAuthCacheFresh,
   lookupBinaryOnPath,
   normalizeCliCatalogId,
@@ -1824,6 +1825,13 @@ export interface WarmCliCatalogsOptions {
   readonly platform?: NodeJS.Platform;
 }
 
+// Never downgrade a saved CLI selection to "needs_sign_in" on a passive scan.
+// Its login may be provided by a wrapper or a nonstandard profile location.
+export function canDeferBlankCliProfiles(settings: Record<string, unknown>): boolean {
+  return !settings['desktop.imports'] && !settings.onboardingCompleted &&
+    !settings.rootRuntime && !settings['runtime.root'];
+}
+
 /**
  * Lightweight background warmup/renewal for installed, authorized CLI catalogs.
  * Reuses the sanitized, single-flight onboarding prober and skips entries whose
@@ -1866,6 +1874,10 @@ export async function warmCliCatalogs(opts: WarmCliCatalogsOptions = {}): Promis
         now,
       });
       if (entry?.data?.authState === 'authenticated' && isCliProbeAuthCacheFresh(entry, now())) return;
+      // Warming before the first inventory can itself create CLI profile directories.
+      // Preserve configured imports and cache renewal, but leave a new home untouched.
+      if (!entry && canDeferBlankCliProfiles(settings) &&
+          isBlankLocalCliProfile(cliCatalogIdToShortId(cliId), scanEnv, platform)) return;
       if (opts.signal?.aborted) return;
       await resolveCliModelsCatalog({
         cliId,

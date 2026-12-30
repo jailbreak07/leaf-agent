@@ -30,7 +30,9 @@ it("retains dirty fields offline and sends edits made during a save without read
 });
 
 it("honors a newer SSE edit received before an older PUT resolves", async () => {
+	localStorage.setItem("leaf.traces.theme", "dark");
 	writeUi("theme", "light");
+	expect(localStorage.getItem("leaf.traces.theme")).toBeNull();
 	await flushUi(async patch => {
 		hydrateUi({ uiPrefs: { theme: "system" }, uiPrefsUpdatedAt: 6 });
 		return { uiPrefs: patch, uiPrefsUpdatedAt: 5 };

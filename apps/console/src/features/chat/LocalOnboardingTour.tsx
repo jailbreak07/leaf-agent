@@ -103,10 +103,14 @@ function FirstVisit({ onComplete }: { onComplete: () => void }) {
 	}, [step, visible]);
 
 	if (!visible || step < 0) return null;
+	const touchViewport = typeof window !== "undefined" && typeof window.matchMedia === "function" &&
+		window.matchMedia("(max-width: 767px), (pointer: coarse)").matches;
 	const messages = [
 		"直接说你想做的事，复杂任务会自动拆给后台并行推进。",
 		"需要你拍板或查阅的交付成果，都会安静收在这里。",
-		`随时按 ${modKeyLabel()}K 搜全局工单、交付物与导入的旧会话。`,
+		touchViewport
+			? "随时点顶部搜索按钮查找全局工单、交付物与导入的旧会话。"
+			: `随时按 ${modKeyLabel()}K 搜全局工单、交付物与导入的旧会话。`,
 	];
 	const last = step === messages.length - 1;
 	return createPortal(

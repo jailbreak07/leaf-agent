@@ -32,6 +32,7 @@ export {
   OFFICIAL_CLI_AUTH_STATUS_COMMANDS,
   detectCliAuthEnvVar,
   filterChatCapableModels,
+  isBlankLocalCliProfile,
   isNonChatUtilityModel,
   parseAgyModelsOutput,
   parseOfficialCliAuthStatusOutput,

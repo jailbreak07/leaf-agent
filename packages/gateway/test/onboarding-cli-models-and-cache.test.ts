@@ -3015,6 +3015,7 @@ else if (args[0] === 'acp' && args.includes('--gemini-dir') &&
 
 it('warms authorized standalone CLI catalogs on non-inline Gateway startup and renews stale disk entries', async () => {
   const dir = makeTmpDir();
+  fs.mkdirSync(path.join(dir, '.codex'));
   const binDir = path.join(dir, 'bin');
   const codexBin = writeExecFile(path.join(binDir, process.platform === 'win32' ? 'codex.cmd' : 'codex'), 'native');
   const cachePath = path.join(dir, 'cli-probe-cache.json');

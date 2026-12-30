@@ -512,6 +512,8 @@ export function parseOnboardingStatusWire(raw: unknown): ExtendedOnboardingStatu
 	}
 	const workspaceDir =
 		typeof rec.workspaceDir === "string" && rec.workspaceDir.trim() ? rec.workspaceDir.trim() : null;
+	const dataDir =
+		typeof rec.dataDir === "string" && rec.dataDir.trim() ? rec.dataDir.trim() : undefined;
 	const suggestedWorkspaceDir =
 		typeof rec.suggestedWorkspaceDir === "string" && rec.suggestedWorkspaceDir.trim()
 			? rec.suggestedWorkspaceDir.trim()
@@ -555,6 +557,7 @@ export function parseOnboardingStatusWire(raw: unknown): ExtendedOnboardingStatu
 		...(typeof rec.containerIsolated === "boolean" ? { containerIsolated: rec.containerIsolated } : {}),
 		...(typeof rec.rootRuntime === "string" ? { rootRuntime: rec.rootRuntime } : {}),
 		workspaceDir,
+		...(dataDir ? { dataDir } : {}),
 		configuredRuntimeCount,
 		configuredModels,
 		providerKind,

@@ -104,6 +104,7 @@ describe("close-event timeline divider, hide spec-drift on closed issues, and cl
 		const divider = el.querySelector("[data-issue-close-event]");
 		expect(divider).not.toBeNull();
 		expect(divider?.getAttribute("role")).toBe("separator");
+		expect(divider?.querySelector("time")?.classList.contains("opacity-80")).toBe(false);
 		expect(divider?.getAttribute("data-message-align")).toBe("center");
 		expect(divider?.getAttribute("data-issue-close-status")).toBe("done");
 		expect(divider?.getAttribute("data-unread-seq")).toBeNull();
@@ -150,6 +151,7 @@ describe("close-event timeline divider, hide spec-drift on closed issues, and cl
 		const divider = el.querySelector("[data-issue-close-event]");
 		expect(divider).not.toBeNull();
 		expect(divider?.getAttribute("role")).toBe("separator");
+		expect(divider?.querySelector("time")?.classList.contains("opacity-80")).toBe(false);
 		expect(el.textContent).not.toContain("Leaf Agent");
 		expect(el.textContent).toContain("已完成");
 	});
