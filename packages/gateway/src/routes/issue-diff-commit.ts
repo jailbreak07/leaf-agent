@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
-  buildSafeGitEnv, HARDENED_GIT_PREFIX_ARGS, redactSecrets, resolveTrustedGitBinary,
+  buildSafeGitEnv, HARDENED_GIT_PREFIX_ARGS, isWindowsPathLike, redactSecrets,
+  resolveTrustedGitBinary, stripWindowsLongPathPrefix,
 } from '../../../platform/src/index.ts';
 import { maskSecretText } from '../deliverables/paths.ts';
 import { ISSUE_DIFF_GIT_TIMEOUT_MS } from './issue-diff-git.ts';
@@ -17,6 +18,14 @@ const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
 const SAFE_COMMIT_ENV_KEYS = [
   'HOME',
   'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'PATHEXT',
+  'COMSPEC',
+  'TEMP',
+  'TMP',
+  'ProgramFiles',
+  'ProgramFiles(x86)',
   'XDG_CONFIG_HOME',
   'GIT_CONFIG_GLOBAL',
   'APPDATA',
@@ -31,34 +40,93 @@ const SAFE_COMMIT_ENV_KEYS = [
   'DBUS_SESSION_BUS_ADDRESS',
 ] as const;
 
+const DEFAULT_WINDOWS_PATHEXT = ['.exe', '.cmd', '.bat', '.com'] as const;
+
+function readCommitEnvVar(
+  source: NodeJS.ProcessEnv,
+  key: string,
+  platform: NodeJS.Platform,
+): string | undefined {
+  if (Object.hasOwn(source, key) && typeof source[key] === 'string') return source[key];
+  if (platform !== 'win32') return undefined;
+  const lower = key.toLowerCase();
+  for (const k of Object.keys(source)) {
+    if (k.toLowerCase() === lower && typeof source[k] === 'string') return source[k];
+  }
+  return undefined;
+}
+
+function stripOuterDoubleQuotes(raw: string): string {
+  return raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1).trim() : raw;
+}
+
+function isAbsoluteForCommitPlatform(rawPath: string, platform: NodeJS.Platform): boolean {
+  if (!rawPath || /[\x00-\x1f\x7f]/.test(rawPath)) return false;
+  if (platform === 'win32') {
+    if (isWindowsPathLike(rawPath)) return true;
+    // Allow POSIX temp paths when simulating `platform: 'win32'` on POSIX hosts.
+    return process.platform !== 'win32' && rawPath.startsWith('/') && !rawPath.startsWith('//');
+  }
+  return path.posix.isAbsolute(rawPath);
+}
+
+function joinCommitPath(dir: string, leaf: string, platform: NodeJS.Platform): string {
+  const useWin32 = platform === 'win32' && (process.platform === 'win32' || isWindowsPathLike(dir));
+  return useWin32 ? path.win32.join(dir, leaf) : path.join(dir, leaf);
+}
+
+function resolvePathextSuffixes(
+  name: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): string[] {
+  if (platform !== 'win32') return [''];
+  const rawPathext = readCommitEnvVar(env, 'PATHEXT', 'win32') ?? '';
+  const parsedExts: string[] = [];
+  const seen = new Set<string>();
+  for (const rawExt of rawPathext.split(';')) {
+    const ext = rawExt.trim().toLowerCase();
+    if (!/^\.[a-z0-9]+$/.test(ext) || seen.has(ext)) continue;
+    seen.add(ext);
+    parsedExts.push(ext);
+  }
+  const exts = parsedExts.length > 0 ? parsedExts : [...DEFAULT_WINDOWS_PATHEXT];
+  const lowerName = name.toLowerCase();
+  if (exts.some((ext) => lowerName.endsWith(ext))) {
+    return [''];
+  }
+  return [...exts, ''];
+}
+
 function buildHydratedCommitPath(source: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string {
-  const safeDefaults = (buildSafeGitEnv(platform).PATH ?? '').split(path.delimiter);
+  const delimiter = platform === 'win32' ? ';' : ':';
+  const safeDefaults = (buildSafeGitEnv(platform, source).PATH ?? '').split(delimiter);
   const darwinExtra = platform === 'darwin' ? ['/usr/local/MacGPG2/bin'] : [];
-  const rawSourcePath = source.PATH ?? (platform === 'win32' ? source.Path : undefined) ?? '';
-  const sourceEntries = rawSourcePath.split(path.delimiter);
+  const rawSourcePath = readCommitEnvVar(source, 'PATH', platform) ?? '';
+  const sourceEntries = rawSourcePath.split(delimiter);
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of [...sourceEntries, ...safeDefaults, ...darwinExtra]) {
-    const trimmed = raw.trim();
+    const trimmed = platform === 'win32' ? stripOuterDoubleQuotes(raw.trim()) : raw.trim();
     // Ignore empty or relative PATH entries so a repository cwd can never shadow a signer binary.
-    if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed) || !path.isAbsolute(trimmed)) continue;
-    const key = platform === 'win32' ? trimmed.toLowerCase() : trimmed;
+    if (!isAbsoluteForCommitPlatform(trimmed, platform)) continue;
+    const key = platform === 'win32' ? trimmed.replace(/[\\/]+$/, '').toLowerCase() : trimmed;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(trimmed);
   }
-  return out.join(path.delimiter);
+  return out.join(delimiter);
 }
 
 // Only config reads and creation of an explicitly requested merge commit need
 // developer settings. Keep checkout, diff, and background Git probes isolated.
-function commitEnv(source: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform) {
-  const env = buildSafeGitEnv(platform);
+export function commitEnv(source: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform) {
+  const env = buildSafeGitEnv(platform, source);
   delete env.GIT_CONFIG_GLOBAL;
   const hydratedPath = buildHydratedCommitPath(source, platform);
   if (hydratedPath) env.PATH = hydratedPath;
   for (const key of SAFE_COMMIT_ENV_KEYS) {
-    const value = source[key];
+    const value = readCommitEnvVar(source, key, platform);
     if (typeof value === 'string' && !/[\x00\r\n]/.test(value)) {
       env[key] = value;
     }
@@ -80,24 +148,24 @@ function isExecutableFileSync(candidate: string, platform: NodeJS.Platform = pro
   }
 }
 
-function resolveExecutableInPath(
+export function resolveExecutableInPath(
   name: string,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
+  isExec: (candidate: string) => boolean = (candidate) => isExecutableFileSync(candidate, platform),
 ): string | null {
   if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\') || /[\x00-\x1f\x7f]/.test(name)) {
     return null;
   }
-  const pathVal = env.PATH ?? (platform === 'win32' ? env.Path : undefined) ?? '';
-  const suffixes = platform === 'win32' && !/\.[a-z0-9]+$/i.test(name)
-    ? ['.exe', '.cmd', '.bat', '']
-    : [''];
-  for (const rawDir of pathVal.split(path.delimiter)) {
-    const dir = rawDir.trim();
-    if (!dir || !path.isAbsolute(dir) || /[\x00-\x1f\x7f]/.test(dir)) continue;
+  const delimiter = platform === 'win32' ? ';' : ':';
+  const pathVal = readCommitEnvVar(env, 'PATH', platform) ?? '';
+  const suffixes = resolvePathextSuffixes(name, env, platform);
+  for (const rawDir of pathVal.split(delimiter)) {
+    const dir = platform === 'win32' ? stripOuterDoubleQuotes(rawDir.trim()) : rawDir.trim();
+    if (!isAbsoluteForCommitPlatform(dir, platform)) continue;
     for (const suffix of suffixes) {
-      const candidate = path.join(dir, name + suffix);
-      if (isExecutableFileSync(candidate, platform)) return candidate;
+      const candidate = joinCommitPath(dir, name + suffix, platform);
+      if (isExec(candidate)) return candidate;
     }
   }
   return null;
@@ -114,32 +182,43 @@ function stripOuterQuotes(value: string): string {
   return value;
 }
 
-function resolveGlobalSigningProgram(
+export function resolveGlobalSigningProgram(
   raw: string | undefined,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
+  isExec: (candidate: string) => boolean = (candidate) => isExecutableFileSync(candidate, platform),
 ): string | null {
   if (!raw) return null;
   const trimmed = stripOuterQuotes(raw.trim());
   if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return null;
   let candidate = trimmed;
   if (candidate.startsWith('~/') || (platform === 'win32' && candidate.startsWith('~\\'))) {
-    const home = env.HOME ?? env.USERPROFILE;
-    if (!home || !path.isAbsolute(home)) return null;
-    candidate = path.join(home, candidate.slice(2));
+    const home =
+      platform === 'win32'
+        ? (readCommitEnvVar(env, 'USERPROFILE', 'win32') ?? readCommitEnvVar(env, 'HOME', 'win32'))
+        : (env.HOME ?? env.USERPROFILE);
+    if (!home || !isAbsoluteForCommitPlatform(home, platform)) return null;
+    candidate = joinCommitPath(home, candidate.slice(2), platform);
   }
-  if (path.isAbsolute(candidate)) {
-    return isExecutableFileSync(candidate, platform) ? candidate : null;
+  if (isAbsoluteForCommitPlatform(candidate, platform)) {
+    const baseName = platform === 'win32' ? path.win32.basename(candidate) : path.posix.basename(candidate);
+    const suffixes = resolvePathextSuffixes(baseName, env, platform);
+    for (const suffix of suffixes) {
+      const full = suffix ? candidate + suffix : candidate;
+      if (isExec(full)) return full;
+    }
+    return null;
   }
   // Never resolve repo-relative paths like ./signer.sh.
   if (candidate.includes('/') || candidate.includes('\\')) return null;
-  return resolveExecutableInPath(candidate, env, platform);
+  return resolveExecutableInPath(candidate, env, platform, isExec);
 }
 
-function resolveGlobalDefaultKeyCommand(
+export function resolveGlobalDefaultKeyCommand(
   raw: string | undefined,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
+  isExec?: (candidate: string) => boolean,
 ): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
@@ -153,14 +232,15 @@ function resolveGlobalDefaultKeyCommand(
     const space = trimmed.search(/\s/);
     token = space === -1 ? trimmed : trimmed.slice(0, space);
   }
-  if (!resolveGlobalSigningProgram(token, env, platform)) return null;
+  if (!resolveGlobalSigningProgram(token, env, platform, isExec)) return null;
   return trimmed;
 }
 
-function formatRedactedSigningError(
+export function formatRedactedSigningError(
   err: unknown,
   repo: string,
   source: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
 ): string | undefined {
   const rec = err as { stderr?: unknown } | null | undefined;
   const rawStderr = typeof rec?.stderr === 'string'
@@ -171,20 +251,34 @@ function formatRedactedSigningError(
   if (!rawStderr.trim()) return undefined;
 
   let text = rawStderr.replace(ANSI_ESCAPE_RE, '');
-  const roots = [
+  const rawRoots = [
     repo,
-    source.HOME,
-    source.USERPROFILE,
+    readCommitEnvVar(source, 'HOME', platform),
+    readCommitEnvVar(source, 'USERPROFILE', platform),
     os.homedir(),
     os.tmpdir(),
-  ]
-    .filter((root): root is string => typeof root === 'string' && root.trim().length > 1)
-    .map((root) => root.trim().replace(/[\\/]+$/, ''))
-    .sort((a, b) => b.length - a.length);
+  ];
+  const rootVariants = new Set<string>();
+  for (const rawRoot of rawRoots) {
+    if (typeof rawRoot !== 'string' || rawRoot.trim().length <= 1) continue;
+    const cleaned = stripWindowsLongPathPrefix(rawRoot.trim()).replace(/[\\/]+$/, '');
+    if (cleaned.length <= 1) continue;
+    rootVariants.add(cleaned);
+    if (platform === 'win32' || isWindowsPathLike(cleaned)) {
+      rootVariants.add(cleaned.replace(/\\/g, '/'));
+      rootVariants.add(cleaned.replace(/\//g, '\\'));
+    }
+  }
+  const roots = [...rootVariants].sort((a, b) => b.length - a.length);
 
+  const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   for (const root of roots) {
     if (!root) continue;
-    text = text.split(root).join('<path>');
+    if (platform === 'win32' || isWindowsPathLike(root)) {
+      text = text.replace(new RegExp(escapeRegex(root), 'gi'), '<path>');
+    } else {
+      text = text.split(root).join('<path>');
+    }
   }
   text = maskSecretText(redactSecrets(text));
 

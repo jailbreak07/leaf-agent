@@ -3,9 +3,13 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   coordinatorIssueDirectory,
+  isWindowsPathLike,
   ownedReportWorkspace,
   ISSUE_DELIVERABLES_ID_RE,
+  resolveConfiguredPath,
   resolveExistingCoordinatorWorkDir,
+  splitConfiguredPathList,
+  stripWindowsLongPathPrefix,
 } from '../../platform/src/index.ts';
 import { getCachedPreparedStatement } from './db.ts';
 
@@ -20,25 +24,64 @@ export function databaseReportWorkspace(db: DatabaseSync, env = process.env): st
 
 const MAX_DELIVERABLE_ANCESTOR_HOPS = 16;
 
-function resolveReadOnlyReleaseRoots(env: NodeJS.ProcessEnv): string[] {
+function readHostEnv(env: NodeJS.ProcessEnv, key: string, platform: NodeJS.Platform): string | undefined {
+  if (Object.hasOwn(env, key) && typeof env[key] === 'string') return env[key];
+  if (platform !== 'win32') return undefined;
+  const lower = key.toLowerCase();
+  for (const k of Object.keys(env)) {
+    if (k.toLowerCase() === lower && typeof env[k] === 'string') return env[k];
+  }
+  return undefined;
+}
+
+function normalizeReleaseComparePath(raw: string, platform: NodeJS.Platform): string {
+  const resolved = stripWindowsLongPathPrefix(resolveConfiguredPath(raw, platform));
+  const slash = resolved
+    .replace(/^\\\\[?.]\\UNC\\/i, '//')
+    .replace(/^\\\\[?.]\\/, '')
+    .replaceAll('\\', '/');
+  const trimmed =
+    slash === '/' || /^[a-z]:\/$/i.test(slash)
+      ? slash
+      : slash.replace(/\/+$/, '');
+  const caseInsensitive = platform === 'win32' || platform === 'darwin' || isWindowsPathLike(raw);
+  return caseInsensitive ? trimmed.toLowerCase() : trimmed;
+}
+
+export function resolveReadOnlyReleaseRoots(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
   const roots: string[] = [];
-  for (const raw of [env.LEAF_RELEASES_DIR, env.LEAF_CURRENT_DIR, env.LEAF_FORBIDDEN_WORKTREE_ROOTS]) {
+  for (const key of ['LEAF_RELEASES_DIR', 'LEAF_CURRENT_DIR', 'LEAF_FORBIDDEN_WORKTREE_ROOTS'] as const) {
+    const raw = readHostEnv(env, key, platform);
     if (!raw) continue;
-    for (const part of raw.split(',')) {
-      const trimmed = part.trim();
-      if (trimmed) roots.push(path.resolve(trimmed).replaceAll('\\', '/'));
+    for (const part of splitConfiguredPathList(raw)) {
+      const normalized = normalizeReleaseComparePath(part, platform);
+      if (normalized) roots.push(normalized);
     }
   }
   return [...new Set(roots)];
 }
 
-function isReleaseReadOnlyDir(candidatePath: string, releaseRoots: readonly string[]): boolean {
+export function isReleaseReadOnlyDir(
+  candidatePath: string,
+  releaseRoots: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   if (releaseRoots.length === 0) return false;
   const check = (p: string): boolean => {
-    const normalized = path.resolve(p).replaceAll('\\', '/');
-    return releaseRoots.some((root) => normalized === root || normalized.startsWith(`${root}/`));
+    const normalized = normalizeReleaseComparePath(p, platform);
+    return releaseRoots.some((root) => {
+      if (normalized === root) return true;
+      const prefix = root.endsWith('/') ? root : `${root}/`;
+      return normalized.startsWith(prefix);
+    });
   };
   if (check(candidatePath)) return true;
+  if (platform === 'win32' && process.platform !== 'win32' && isWindowsPathLike(candidatePath)) {
+    return false;
+  }
   try {
     return check(fs.realpathSync(candidatePath));
   } catch {
@@ -87,11 +130,11 @@ export function latestHostRootDir(db: DatabaseSync, excludeId?: string): string 
 
 /** Resolve in order, skipping unavailable or read-only release trees. */
 export function resolveHostCoordinatorDir(
-  dirs: Iterable<string>, env: NodeJS.ProcessEnv,
+  dirs: Iterable<string>, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform,
 ): string | null {
-  const roots = resolveReadOnlyReleaseRoots(env);
+  const roots = resolveReadOnlyReleaseRoots(env, platform);
   for (const dir of dirs) {
-    const existing = resolveExistingCoordinatorWorkDir(dir, p => isReleaseReadOnlyDir(p, roots));
+    const existing = resolveExistingCoordinatorWorkDir(dir, p => isReleaseReadOnlyDir(p, roots, platform));
     if (existing) return existing;
   }
   return null;

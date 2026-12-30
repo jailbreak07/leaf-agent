@@ -5,10 +5,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  managedReportWorkspace, isBackupReportPath, isRelativeDeliverablePath, validateExistingWritableMountDirSync, inboxUploadRefs, readFileSafelyForUpload,
-  ISSUE_DELIVERABLES_ID_RE, isPortableAttachmentName, isSafeLegacyAttachmentName, parseAttachmentDownloadUrl, portableUploadKey, redactSecrets,
-  resolveAttachmentUrlToLocalPath, resolveAttachmentsDir, resolveUpload, resolveUploadDir, SCREEN_IMAGE_SUFFIX, sniffImageMagicMime,
-  UploadSecurityError, validateAttachmentLocalPath,
+  managedReportWorkspace, isBackupReportPath, isRelativeDeliverablePath, isWindowsPathLike,
+  resolveConfiguredPath, stripWindowsLongPathPrefix, validateExistingWritableMountDirSync,
+  inboxUploadRefs, readFileSafelyForUpload, ISSUE_DELIVERABLES_ID_RE, isPortableAttachmentName,
+  isSafeLegacyAttachmentName, parseAttachmentDownloadUrl, portableUploadKey, redactSecrets,
+  resolveAttachmentUrlToLocalPath, resolveAttachmentsDir, resolveUpload, resolveUploadDir,
+  SCREEN_IMAGE_SUFFIX, sniffImageMagicMime, UploadSecurityError, validateAttachmentLocalPath,
 } from '../../platform/src/index.ts';
 import { type TraceIndexRow } from './cas-ro.ts';
 import { parseJsonObject, safeParseJson, openReadOnlyDb } from './db.ts';
@@ -76,14 +78,53 @@ function hasEmbeddedDeliverablePrefix(value: string): boolean {
 // source workspaces. Old v3 imports can only verify the packaged suffix.
 type MatchReport = (root: string, relative: string) => boolean;
 
-function relativeReport(raw: string, matches?: MatchReport): string | undefined {
-  const file = raw.trim().replaceAll('\\', '/');
+function stripExtendedSlashPrefix(slashPath: string): string {
+  return slashPath
+    .replace(/^\/\/[?.]\/UNC\//i, '//')
+    .replace(/^\/\/[?.]\//, '');
+}
+
+/**
+ * Normalizes a workspace root path for cross-platform report-relocation matching
+ * across Windows drive letters (`C:\...`, `c:/...`), UNC shares (`\\server\share\...`),
+ * extended-length prefixes (`\\?\C:\...`, `\\?\UNC\...`), and case-insensitive NTFS.
+ */
+export function normalizeWorkspaceRootKey(
+  raw: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const winLike = platform === 'win32' || isWindowsPathLike(trimmed);
+  const slash = stripExtendedSlashPrefix(stripWindowsLongPathPrefix(trimmed).replaceAll('\\', '/'));
+  const normalized = slash === '/' ? '/' : slash.replace(/\/+$/, '');
+  return winLike || platform === 'darwin' ? normalized.toLowerCase() : normalized;
+}
+
+function samePlatformPath(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+  const cleanA = stripExtendedSlashPrefix(stripWindowsLongPathPrefix(a).replaceAll('\\', '/'));
+  const cleanB = stripExtendedSlashPrefix(stripWindowsLongPathPrefix(b).replaceAll('\\', '/'));
+  if (platform === 'win32' || platform === 'darwin') {
+    return cleanA.toLowerCase() === cleanB.toLowerCase();
+  }
+  return cleanA === cleanB;
+}
+
+export function relativeReport(
+  raw: string,
+  matches?: MatchReport,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  const file = stripExtendedSlashPrefix(stripWindowsLongPathPrefix(raw.trim()).replaceAll('\\', '/'));
   if (isRelativeDeliverablePath(file)) return file;
   if (!matches || !/^(?:[a-z]:)?\//i.test(file) || /(?:^|\/)\.\.?(?:\/|$)|[\x00-\x1f]/.test(file)) return;
-  const pos = file.lastIndexOf('/deliverables/');
+  const caseInsensitive = platform === 'win32' || platform === 'darwin' || isWindowsPathLike(raw);
+  const haystack = caseInsensitive ? file.toLowerCase() : file;
+  const pos = haystack.lastIndexOf('/deliverables/');
   if (pos < 0) return;
-  const relative = file.slice(pos + 1);
-  if (isRelativeDeliverablePath(relative) && matches(file.slice(0, pos), relative)) return relative;
+  const relative = `deliverables/${file.slice(pos + '/deliverables/'.length)}`;
+  const rawRoot = file.slice(0, pos);
+  if (isRelativeDeliverablePath(relative) && matches(rawRoot, relative)) return relative;
 }
 
 function remapReportText(text: string, renamed: ReadonlyMap<string, string>, matches?: MatchReport): string {
@@ -388,8 +429,8 @@ function managedUploadRefFromLocalPath(
 ): UploadRef | null {
   const base = path.basename(local);
   const matchesUploadsImages =
-    Boolean(uploads && local === path.join(uploads, 'images', base)) ||
-    Boolean(realUploads && local === path.join(realUploads, 'images', base));
+    Boolean(uploads && samePlatformPath(local, path.join(uploads, 'images', base))) ||
+    Boolean(realUploads && samePlatformPath(local, path.join(realUploads, 'images', base)));
   if (matchesUploadsImages) {
     let stem: string | null = null;
     if (base.toLowerCase().endsWith(SCREEN_IMAGE_SUFFIX)) {
@@ -405,8 +446,8 @@ function managedUploadRefFromLocalPath(
   }
 
   const matchesUploadsFiles =
-    Boolean(uploads && local === path.join(uploads, 'files', base)) ||
-    Boolean(realUploads && local === path.join(realUploads, 'files', base));
+    Boolean(uploads && samePlatformPath(local, path.join(uploads, 'files', base))) ||
+    Boolean(realUploads && samePlatformPath(local, path.join(realUploads, 'files', base)));
   if (matchesUploadsFiles) {
     const m = FILE_UPLOAD_LOCAL_EXT_RE.exec(base);
     if (!m) return null;
@@ -472,8 +513,8 @@ function* referencedUploads(
         }
         const id = path.basename(local);
         const matchesLegacyRoot =
-          Boolean(legacy && local === path.join(legacy, id)) ||
-          Boolean(realLegacy && local === path.join(realLegacy, id));
+          Boolean(legacy && samePlatformPath(local, path.join(legacy, id))) ||
+          Boolean(realLegacy && samePlatformPath(local, path.join(realLegacy, id)));
         const portable = isPortableAttachmentName(id);
         if (!matchesLegacyRoot || (!portable && !isSafeLegacyAttachmentName(id)) || clean(id) !== id) {
           yield null;
@@ -555,7 +596,7 @@ function readAttachment(ref: UploadRef, uploads: string, legacy: string) {
     if (ref.legacyDiskName) {
       if (isSafeLegacyAttachmentName(ref.legacyDiskName)) {
         const candidate = path.resolve(realRoot, ref.legacyDiskName);
-        if (path.dirname(candidate) === realRoot) {
+        if (samePlatformPath(path.dirname(candidate), realRoot)) {
           file = validateAttachmentLocalPath(candidate, [realRoot]);
         }
       }
@@ -696,7 +737,7 @@ function* reports(workDir: string, directories: Set<string>, relative = 'deliver
   try {
     const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
     if (!stat) return;
-    if (!stat.isDirectory() || fs.realpathSync(dir) !== dir) { yield null; return; }
+    if (!stat.isDirectory() || !samePlatformPath(fs.realpathSync(dir), dir)) { yield null; return; }
     entries = fs.readdirSync(dir, { withFileTypes: true });
   } catch { yield null; return; }
   const issueFolder = ISSUE_DELIVERABLES_ID_RE.test(relative.split('/')[1] ?? '');
@@ -1092,7 +1133,7 @@ function* scopedReports(
   try {
     const stat = fs.lstatSync(baseDir, { throwIfNoEntry: false });
     if (!stat) return;
-    if (!stat.isDirectory() || fs.realpathSync(baseDir) !== baseDir) {
+    if (!stat.isDirectory() || !samePlatformPath(fs.realpathSync(baseDir), baseDir)) {
       yield null;
       return;
     }
@@ -1121,7 +1162,7 @@ function* scopedReports(
       try {
         const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
         if (!stat) return;
-        if (!stat.isDirectory() || fs.realpathSync(dir) !== dir) {
+        if (!stat.isDirectory() || !samePlatformPath(fs.realpathSync(dir), dir)) {
           yield null;
           return;
         }
@@ -1179,7 +1220,7 @@ async function selectBackupReports(
     const candidate = path.join(dbDirReal, 'workspace');
     try {
       const st = fs.lstatSync(candidate, { throwIfNoEntry: false });
-      if (st?.isDirectory() && !st.isSymbolicLink() && fs.realpathSync(candidate) === candidate) {
+      if (st?.isDirectory() && !st.isSymbolicLink() && samePlatformPath(fs.realpathSync(candidate), candidate)) {
         privateDataWorkspace = candidate;
       }
     } catch { /* ignore inaccessible workspace */ }
@@ -1190,8 +1231,8 @@ async function selectBackupReports(
     ...(options.historicalWorkFileRoots ?? []),
   ]);
   const isDbPrivateWorkDir = (dir: string): boolean => {
-    if (managed && dir === managed) return true;
-    if (privateDataWorkspace && path.resolve(dir) === privateDataWorkspace) return true;
+    if (managed && samePlatformPath(dir, managed)) return true;
+    if (privateDataWorkspace && samePlatformPath(path.resolve(dir), privateDataWorkspace)) return true;
     return false;
   };
   if (!hasDbScope && ![...workDirs].some(isDbPrivateWorkDir)) {
@@ -1205,8 +1246,8 @@ async function selectBackupReports(
     const root = validateExistingWritableMountDirSync(resolvedWorkDir);
     if (!root) { complete = false; continue; }
     const scanPrivate =
-      (managedReal !== null && root === managedReal) ||
-      (privateDataWorkspace !== null && root === privateDataWorkspace);
+      (managedReal !== null && samePlatformPath(root, managedReal)) ||
+      (privateDataWorkspace !== null && samePlatformPath(root, privateDataWorkspace));
     const iter = scanPrivate ? reports(root, directories) : scopedReports(root, directories, scope);
     for (const file of iter) {
       if (++scanned % 256 === 0) await setImmediate();
@@ -1238,7 +1279,7 @@ async function selectBackupReports(
     if (++hashed % 32 === 0) await setImmediate();
     try {
       const source = path.join(info.root, file);
-      if (fs.realpathSync(source) !== source) throw new Error('Report path changed');
+      if (!samePlatformPath(fs.realpathSync(source), source)) throw new Error('Report path changed');
       const { buffer } = readFileSafelyForUpload(source, {
         allowRoots: [path.join(info.root, 'deliverables')],
         maxBytes: maxFileBytes,
@@ -1297,18 +1338,22 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
     const sourceRoots = new Set<string>();
     const registerRoots = (roots: string[]) => {
       for (const root of roots) {
-        if (!path.isAbsolute(root)) continue;
-        const absolute = path.resolve(root);
-        sourceRoots.add(absolute.replaceAll('\\', '/'));
+        if (!path.isAbsolute(root) && !isWindowsPathLike(root)) continue;
+        const absolute = resolveConfiguredPath(root);
+        const normAbs = normalizeWorkspaceRootKey(absolute);
+        if (normAbs) sourceRoots.add(normAbs);
         const real = resolveRealDirectoryOrNull(absolute);
-        if (real) sourceRoots.add(real.replaceAll('\\', '/'));
+        if (real) {
+          const normReal = normalizeWorkspaceRootKey(real);
+          if (normReal) sourceRoots.add(normReal);
+        }
       }
     };
     if (options.includeAttachments) {
       const managed = databaseReportWorkspace(db, options.env);
       registerRoots([...preRoots, ...(options.historicalWorkFileRoots ?? []), ...(managed ? [managed] : [])]);
     }
-    const matches: MatchReport = root => sourceRoots.has(root);
+    const matches: MatchReport = root => sourceRoots.has(normalizeWorkspaceRootKey(root));
     const preScope = options.includeAttachments ? queryBackupReportScope(db, matches) : emptyScope;
     let { selected, omitted, complete: reportsComplete, directories } = await selectBackupReports(
       db,
@@ -1700,7 +1745,7 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
         let buffer: Buffer;
         try {
           const source = path.join(root, file);
-          if (fs.realpathSync(source) !== source) throw new Error('Report path changed');
+          if (!samePlatformPath(fs.realpathSync(source), source)) throw new Error('Report path changed');
           ({ buffer } = readFileSafelyForUpload(source, {
             allowRoots: [path.join(root, 'deliverables')], maxBytes: maxFileBytes,
           }));

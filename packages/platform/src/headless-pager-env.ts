@@ -24,17 +24,24 @@ export const HEADLESS_NON_INTERACTIVE_ENV_DEFAULTS: Readonly<
   GIT_TERMINAL_PROMPT: '0',
 });
 
-const SAFE_NON_INTERACTIVE_PAGER_RE = /^(?:(?:\/(?:usr\/)?bin\/)?(?:cat|true)|:)$/i;
+const SAFE_NON_INTERACTIVE_PAGER_RE = /^(?:(?:\/(?:usr\/)?bin\/)?(?:cat|true)(?:\.exe)?|:)$/i;
+const SAFE_WINDOWS_PAGER_PATH_RE =
+  /^"?(?:[A-Za-z]:[\\/][^"<>|*?;&\x00-\x1f\x7f]+[\\/])(?:cat|true)\.exe"?$/i;
 
 /**
- * Returns true only for explicitly non-interactive pager sinks (`cat`, `/bin/cat`,
- * `/usr/bin/cat`, `true`, `:`). Interactive pagers (`less`, `more`, `/usr/bin/pager`,
+ * Returns true only for explicitly non-interactive pager sinks (`cat`, `cat.exe`,
+ * `/bin/cat`, `/usr/bin/cat`, `true`, `true.exe`, `:`, or an explicit Windows path
+ * to `cat.exe`/`true.exe`). Interactive pagers (`less`, `more`, `/usr/bin/pager`,
  * `delta`, `bat`, `most`, `nvim`, etc.) and blank values return false so headless turns
  * replace them with `cat`.
  */
 export function isNonInteractivePagerValue(raw: string | undefined): boolean {
   if (typeof raw !== 'string') return false;
-  return SAFE_NON_INTERACTIVE_PAGER_RE.test(raw.trim());
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (SAFE_NON_INTERACTIVE_PAGER_RE.test(trimmed)) return true;
+  if (trimmed.startsWith('"') !== trimmed.endsWith('"')) return false;
+  return SAFE_WINDOWS_PAGER_PATH_RE.test(trimmed);
 }
 
 /**
@@ -57,6 +64,9 @@ export function applyHeadlessPagerEnvInPlace<T extends NodeJS.ProcessEnv>(env: T
     const existingKeys = keysByUpper.get(pagerKey) ?? [];
     const definedKeys = existingKeys.filter((k) => env[k] !== undefined);
     if (definedKeys.length === 1 && isNonInteractivePagerValue(env[definedKeys[0]!])) {
+      for (const k of existingKeys) {
+        if (k !== definedKeys[0]) delete env[k];
+      }
       continue;
     }
     for (const k of existingKeys) {

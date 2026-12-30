@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { lstat, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { withFileLock } from './file-lock.ts';
+import { isWindowsPathLike, stripWindowsLongPathPrefix } from './paths.ts';
 
 export const HARDENED_GIT_DEFAULT_TIMEOUT_MS = 3_000;
 export const HARDENED_GIT_DEFAULT_MAX_BYTES = 4 * 1024 * 1024;
@@ -128,6 +129,44 @@ function isExecutableRegularFileSync(candidate: string, platform: NodeJS.Platfor
   }
 }
 
+function readPlatformEnvValue(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  platform: NodeJS.Platform,
+): string | undefined {
+  if (Object.hasOwn(env, key) && typeof env[key] === 'string') return env[key];
+  if (platform !== 'win32') return undefined;
+  const lower = key.toLowerCase();
+  for (const k of Object.keys(env)) {
+    if (k.toLowerCase() === lower && typeof env[k] === 'string') return env[k];
+  }
+  return undefined;
+}
+
+function stripOuterDoubleQuotes(raw: string): string {
+  return raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1).trim() : raw;
+}
+
+function isAbsoluteDirForPlatform(dir: string, platform: NodeJS.Platform): boolean {
+  if (!dir || /[\x00-\x1f\x7f]/.test(dir)) return false;
+  if (platform === 'win32') {
+    if (isWindowsPathLike(dir)) return true;
+    // Allow POSIX temp directories when testing simulated `platform: 'win32'` on Linux/macOS.
+    return process.platform !== 'win32' && dir.startsWith('/') && !dir.startsWith('//');
+  }
+  return path.posix.isAbsolute(dir);
+}
+
+function resolveDirForPlatform(dir: string, platform: NodeJS.Platform): string {
+  const useWin32 = platform === 'win32' && (process.platform === 'win32' || isWindowsPathLike(dir));
+  return useWin32 ? path.win32.resolve(dir) : path.resolve(dir);
+}
+
+export interface ResolveTrustedGitLfsOptions {
+  /** Optional executable predicate for deterministic cross-platform unit tests. */
+  isExecutable?: (candidate: string) => boolean;
+}
+
 /**
  * Resolves a real, trusted `git-lfs` executable from safe absolute `PATH` directories
  * and standard system locations. Never reads repository-local `.git/config`.
@@ -135,32 +174,51 @@ function isExecutableRegularFileSync(candidate: string, platform: NodeJS.Platfor
 export function resolveTrustedGitLfsBinary(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
+  opts: ResolveTrustedGitLfsOptions = {},
 ): string | null {
   const binName = platform === 'win32' ? 'git-lfs.exe' : 'git-lfs';
-  const rawPath = env.PATH ?? (platform === 'win32' ? env.Path : undefined) ?? '';
+  const delimiter = platform === 'win32' ? ';' : ':';
+  const rawPath = readPlatformEnvValue(env, 'PATH', platform) ?? '';
   const seenDirs = new Set<string>();
   const dirs: string[] = [];
   const addDir = (raw: string): void => {
-    const trimmed = raw.trim();
-    if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed) || !path.isAbsolute(trimmed)) return;
-    const normalized = path.resolve(trimmed);
+    const trimmed = platform === 'win32' ? stripOuterDoubleQuotes(raw.trim()) : raw.trim();
+    if (!isAbsoluteDirForPlatform(trimmed, platform)) return;
+    const normalized = stripWindowsLongPathPrefix(resolveDirForPlatform(trimmed, platform));
     const key = platform === 'win32' ? normalized.toLowerCase() : normalized;
     if (seenDirs.has(key)) return;
     seenDirs.add(key);
     dirs.push(normalized);
   };
-  for (const entry of rawPath.split(path.delimiter)) {
+  for (const entry of rawPath.split(delimiter)) {
     addDir(entry);
   }
-  if (platform !== 'win32') {
+  if (platform === 'win32') {
+    const programFiles = readPlatformEnvValue(env, 'ProgramFiles', 'win32')?.trim();
+    const programFilesX86 = readPlatformEnvValue(env, 'ProgramFiles(x86)', 'win32')?.trim();
+    const localAppData = readPlatformEnvValue(env, 'LOCALAPPDATA', 'win32')?.trim();
+    const addWinSubdir = (base: string | undefined, ...parts: string[]) => {
+      if (!base || !isAbsoluteDirForPlatform(base, 'win32')) return;
+      const useWin32 = process.platform === 'win32' || isWindowsPathLike(base);
+      addDir(useWin32 ? path.win32.join(base, ...parts) : path.join(base, ...parts));
+    };
+    addWinSubdir(programFiles, 'Git LFS');
+    addWinSubdir(programFiles, 'Git', 'mingw64', 'bin');
+    addWinSubdir(programFiles, 'Git', 'cmd');
+    addWinSubdir(programFilesX86, 'Git LFS');
+    addWinSubdir(localAppData, 'Programs', 'Git LFS');
+    addWinSubdir(localAppData, 'Programs', 'Git', 'mingw64', 'bin');
+  } else {
     const defaults = platform === 'darwin' ? TRUSTED_DARWIN_LFS_DIRS : TRUSTED_POSIX_LFS_DIRS;
     for (const dir of defaults) addDir(dir);
   }
+  const checkExec = opts.isExecutable ?? ((candidate: string) => isExecutableRegularFileSync(candidate, platform));
   for (const dir of dirs) {
-    const candidate = path.join(dir, binName);
+    const useWin32 = platform === 'win32' && (process.platform === 'win32' || isWindowsPathLike(dir));
+    const candidate = useWin32 ? path.win32.join(dir, binName) : path.join(dir, binName);
     const segs = candidate.split(/[\\/]+/);
     if (segs.some((seg) => seg.toLowerCase() === '.git')) continue;
-    if (isExecutableRegularFileSync(candidate, platform)) {
+    if (checkExec(candidate)) {
       return candidate;
     }
   }
@@ -168,7 +226,7 @@ export function resolveTrustedGitLfsBinary(
 }
 
 function quoteGitFilterBinary(binPath: string, platform: NodeJS.Platform = process.platform): string {
-  const normalized = platform === 'win32' ? binPath.replace(/\\/g, '/') : binPath;
+  const normalized = platform === 'win32' ? stripWindowsLongPathPrefix(binPath).replace(/\\/g, '/') : binPath;
   return `'${normalized.replace(/'/g, `'\\''`)}'`;
 }
 
@@ -180,8 +238,9 @@ function quoteGitFilterBinary(binPath: string, platform: NodeJS.Platform = proce
 export function buildTrustedGitLfsConfigArgs(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
+  opts: ResolveTrustedGitLfsOptions = {},
 ): string[] {
-  const bin = resolveTrustedGitLfsBinary(platform, env);
+  const bin = resolveTrustedGitLfsBinary(platform, env, opts);
   if (!bin) return [];
   const quoted = quoteGitFilterBinary(bin, platform);
   return [
@@ -290,16 +349,20 @@ export function collectExactSafeDirectories(
   const addDir = (raw: string): void => {
     const trimmed = raw.trim();
     if (!trimmed || trimmed === '*' || /[\x00-\x1f\x7f]/.test(trimmed)) return;
-    const resolved = path.resolve(trimmed);
+    const useWin32 = platform === 'win32' && (process.platform === 'win32' || isWindowsPathLike(trimmed));
+    const pathMod = useWin32 ? path.win32 : path;
+    const resolved = stripWindowsLongPathPrefix(pathMod.resolve(trimmed));
     const candidates = [resolved];
-    try {
-      const real = fs.realpathSync(resolved);
-      if (real !== resolved) candidates.push(real);
-    } catch {
-      // Directory may not exist yet in unit tests.
+    if (!useWin32 || process.platform === 'win32') {
+      try {
+        const real = stripWindowsLongPathPrefix(fs.realpathSync(resolved));
+        if (real !== resolved) candidates.push(real);
+      } catch {
+        // Directory may not exist yet in unit tests.
+      }
     }
     for (const candidate of candidates) {
-      if (!candidate || path.basename(candidate) === '*' || /[\x00-\x1f\x7f]/.test(candidate)) continue;
+      if (!candidate || pathMod.basename(candidate) === '*' || /[\x00-\x1f\x7f]/.test(candidate)) continue;
       seen.add(platform === 'win32' ? candidate.replace(/\\/g, '/') : candidate);
     }
   };
@@ -307,6 +370,8 @@ export function collectExactSafeDirectories(
   // Linked worktrees reference metadata under `<commonDir>/worktrees/<id>` and `<commonDir>`.
   // Scope-trust those exact validated paths (never `*`) so cross-UID host cleanup/archival
   // does not fail `git config` / `git status` with dubious-ownership errors.
+  const useWin32Repo = platform === 'win32' && (process.platform === 'win32' || isWindowsPathLike(repoDir));
+  if (useWin32Repo && process.platform !== 'win32') return [...seen];
   const resolvedRepo = path.resolve(repoDir);
   const dotGitText = readSmallRegularFileSync(path.join(resolvedRepo, '.git'));
   const gitdirMatch = dotGitText ? /^gitdir:\s*(.+)$/.exec(dotGitText) : null;
@@ -436,12 +501,15 @@ export function buildHardenedGitPrefixArgs(platform: NodeJS.Platform = process.p
 
 export const HARDENED_GIT_PREFIX_ARGS: readonly string[] = buildHardenedGitPrefixArgs();
 
-export function buildSafeGitEnv(platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+export function buildSafeGitEnv(
+  platform: NodeJS.Platform = process.platform,
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
   if (platform === 'win32') {
-    return {
-      PATH: process.env.PATH ?? '',
-      SYSTEMROOT: process.env.SYSTEMROOT ?? '',
-      WINDIR: process.env.WINDIR ?? '',
+    const env: NodeJS.ProcessEnv = {
+      PATH: readPlatformEnvValue(sourceEnv, 'PATH', 'win32') ?? '',
+      SYSTEMROOT: readPlatformEnvValue(sourceEnv, 'SYSTEMROOT', 'win32') ?? '',
+      WINDIR: readPlatformEnvValue(sourceEnv, 'WINDIR', 'win32') ?? '',
       GIT_TERMINAL_PROMPT: '0',
       GIT_CONFIG_NOSYSTEM: '1',
       GIT_CONFIG_GLOBAL: 'NUL',
@@ -450,6 +518,11 @@ export function buildSafeGitEnv(platform: NodeJS.Platform = process.platform): N
       GIT_PAGER: 'cat',
       GIT_OPTIONAL_LOCKS: '0',
     };
+    for (const key of ['PATHEXT', 'TEMP', 'TMP'] as const) {
+      const val = readPlatformEnvValue(sourceEnv, key, 'win32');
+      if (val) env[key] = val;
+    }
+    return env;
   }
   return {
     PATH: platform === 'darwin'

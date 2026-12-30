@@ -9,6 +9,7 @@ import {
   parseActorWorkspaceBindingJson,
   redactSecrets,
   runHardenedGit,
+  stripWindowsLongPathPrefix,
   type SafeGitRunResult,
 } from '../../../platform/src/index.ts';
 import { maskSecretText } from '../deliverables/paths.ts';
@@ -245,9 +246,15 @@ export async function withReviewObjects<T>(
       'init', '--bare', '--template=', `--object-format=${format}`, '.',
     ], { timeoutMs: 1_000 });
     if (!init.ok) throw new Error('Cannot initialize review repository');
+    const objectsDir = path.join(repoCommonDir, 'objects');
+    const normalizedObjectsDir =
+      process.platform === 'win32'
+        ? stripWindowsLongPathPrefix(objectsDir).replace(/\\/g, '/')
+        : objectsDir;
     await fs.promises.writeFile(
       path.join(scratch, 'objects', 'info', 'alternates'),
-      path.join(repoCommonDir, 'objects') + '\n',
+      normalizedObjectsDir + '\n',
+      'utf8',
     );
     return await run(scratch);
   } finally {

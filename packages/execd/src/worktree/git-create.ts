@@ -3,7 +3,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { isProcessAlive, withFileLock } from "../../../platform/src/index.ts";
+import { isProcessAlive, stripWindowsLongPathPrefix, withFileLock } from "../../../platform/src/index.ts";
 import { runGit, spawnGit } from "./archive-inspect-git.ts";
 import { atomicTrashRemoveDir, pruneMissingWorktreeMetadata, resolveLinkedWorktree, withGitWorktreeLock, withTransientGitLockRetry } from "./git-lock.ts";
 import { writeWorktreePinnedHead } from "./permissions.ts";
@@ -30,7 +30,7 @@ async function inspectLease(file: string, now: number, sweep: boolean): Promise<
 		if (!stat.isFile() || stat.nlink !== 1) return false;
 		if (!Number.isFinite(now) || now - stat.mtimeMs < STALE_MS) return true;
 		if (stat.size > 4096) return false;
-		const handle = await fsp.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | fs.constants.O_NONBLOCK);
+		const handle = await fsp.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
 		try {
 			const opened = await handle.stat();
 			if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino || opened.mtimeMs !== stat.mtimeMs) return true;
@@ -137,6 +137,37 @@ function normalizeGitRelPath(p: string, platform?: NodeJS.Platform): string {
 	return (platform ?? process.platform) === "win32" ? p.replace(/\\/g, "/") : p;
 }
 
+/**
+ * Formats an absolute Git object directory path for `objects/info/alternates`.
+ * On Windows, Git expects forward slashes without extended-length `\\?\` prefixes
+ * so MSYS/MinGW Git never misinterprets backslashes as escape sequences.
+ */
+export function formatGitAlternatesPath(objectsDir: string, platform: NodeJS.Platform = process.platform): string {
+	const cleaned = stripWindowsLongPathPrefix(objectsDir);
+	if (/[\r\n\x00]/.test(cleaned)) {
+		throw new Error("Invalid Git alternates path");
+	}
+	if (platform === "win32") {
+		return cleaned
+			.replace(/^\\\\[?.]\\UNC\\/i, "//")
+			.replace(/^\\\\[?.]\\/, "")
+			.replace(/\\/g, "/");
+	}
+	return cleaned;
+}
+
+function sameResolvedPath(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+	const cleanA = stripWindowsLongPathPrefix(a);
+	const cleanB = stripWindowsLongPathPrefix(b);
+	if (platform === "win32") {
+		return cleanA.replace(/\\/g, "/").toLowerCase() === cleanB.replace(/\\/g, "/").toLowerCase();
+	}
+	if (platform === "darwin") {
+		return cleanA.toLowerCase() === cleanB.toLowerCase();
+	}
+	return cleanA === cleanB;
+}
+
 async function resolveParentModuleRoots(parentWorktree: string, explicitParentGitDir?: string): Promise<string[]> {
 	const roots = new Set<string>();
 	const addModulesDir = async (gitDir: string): Promise<void> => {
@@ -186,6 +217,7 @@ async function resolveInitializedParentSubmoduleGitDir(
 	parentWorktree: string,
 	parentModuleRoots: readonly string[],
 	relPath: string,
+	platform: NodeJS.Platform = process.platform,
 ): Promise<{ parentSubDir: string; parentSubGitDir: string } | null> {
 	if (!await hasNoSymlinkChain(parentWorktree, relPath)) return null;
 	const parentReal = await fsp.realpath(parentWorktree);
@@ -214,7 +246,7 @@ async function resolveInitializedParentSubmoduleGitDir(
 		} catch {
 			return null;
 		}
-		if (real !== resolved) return null;
+		if (!sameResolvedPath(real, resolved, platform)) return null;
 		if (!parentModuleRoots.some((root) => isSubpath(root, real))) return null;
 		subGitDir = real;
 	} else {
@@ -313,7 +345,12 @@ async function materializeLocalSubmodules(
 			if (existingEntries.length > 0) continue;
 		}
 
-		const parentSub = await resolveInitializedParentSubmoduleGitDir(parentWorktree, parentModuleRoots, relPath);
+		const parentSub = await resolveInitializedParentSubmoduleGitDir(
+			parentWorktree,
+			parentModuleRoots,
+			relPath,
+			opts.platform ?? process.platform,
+		);
 		if (!parentSub) continue;
 
 		// Require the exact gitlink commit to exist in the parent's local object store.
@@ -343,7 +380,11 @@ async function materializeLocalSubmodules(
 			);
 
 			const alternatesPath = path.join(targetSubGitDir, "objects", "info", "alternates");
-			await fsp.writeFile(alternatesPath, `${path.join(parentSub.parentSubGitDir, "objects")}\n`, "utf8");
+			const parentObjectsDir = formatGitAlternatesPath(
+				path.join(parentSub.parentSubGitDir, "objects"),
+				opts.platform ?? process.platform,
+			);
+			await fsp.writeFile(alternatesPath, `${parentObjectsDir}\n`, "utf8");
 
 			// Copy parent submodule's remote-tracking refs so archive/GC reachability checks
 			// recognize clean published commits without fetching over any transport.

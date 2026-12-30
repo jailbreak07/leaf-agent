@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
-import { resolveLeafRuntimeRoot } from '../../platform/src/paths.ts';
+import { isWindowsPathLike, resolveLeafRuntimeRoot, stripWindowsLongPathPrefix } from '../../platform/src/paths.ts';
 import { openReadOnlyDb } from './db.ts';
 import { exportWorkspace, type ExportOptions } from './workspace-export.ts';
 import { exportWorkspaceMarkdown, type MarkdownExportOptions } from './markdown-export.ts';
@@ -139,15 +139,52 @@ export function prewarmWorkspaceExportWorker(): Promise<void> {
   return getPooledWorker().ready.catch(() => {});
 }
 
-function resolveExportWorkerUrl(metaUrl: string = import.meta.url): URL {
-  const ext = new URL(metaUrl).pathname.endsWith('.ts') ? '.ts' : '.js';
-  const sibling = new URL(`./export-worker${ext}`, metaUrl);
+function toWorkerFileUrl(filePath: string, platform: NodeJS.Platform): URL {
+  if (platform === 'win32' && process.platform !== 'win32' && isWindowsPathLike(filePath)) {
+    const cleaned = stripWindowsLongPathPrefix(filePath);
+    const slash = cleaned.replace(/\\/g, '/');
+    const encoded = slash
+      .split('/')
+      .map((seg, idx) => (idx === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+      .join('/');
+    if (slash.startsWith('//')) {
+      const parts = slash.slice(2).split('/');
+      const host = parts.shift() ?? '';
+      return new URL(`file://${host}/${parts.map((seg) => encodeURIComponent(seg)).join('/')}`);
+    }
+    return new URL(`file:///${encoded}`);
+  }
+  return pathToFileURL(filePath);
+}
+
+export interface ResolveExportWorkerUrlOptions {
+  readonly existsSync?: (p: string) => boolean;
+  readonly runtimeRoot?: string;
+  readonly platform?: NodeJS.Platform;
+}
+
+export function resolveExportWorkerUrl(
+  metaUrl: string = import.meta.url,
+  opts: ResolveExportWorkerUrlOptions = {},
+): URL {
+  const platform = opts.platform ?? process.platform;
+  const exists = opts.existsSync ?? fs.existsSync;
+  const parsedMeta = new URL(metaUrl);
+  const ext = parsedMeta.pathname.toLowerCase().endsWith('.ts') ? '.ts' : '.js';
+  const sibling = new URL(`./export-worker${ext}`, parsedMeta);
   try {
-    if (fs.existsSync(fileURLToPath(sibling))) return sibling;
-    const runtimeRoot = resolveLeafRuntimeRoot(metaUrl, '../../../..');
+    const siblingPath =
+      platform === 'win32' && process.platform !== 'win32' && /^\/[A-Za-z]:\//.test(sibling.pathname)
+        ? decodeURIComponent(sibling.pathname.slice(1)).replace(/\//g, '\\')
+        : fileURLToPath(sibling);
+    if (exists(siblingPath)) return sibling;
+    const runtimeRoot = opts.runtimeRoot ?? resolveLeafRuntimeRoot(metaUrl, '../../../..');
     const codeSubdir = ext === '.ts' ? 'src' : 'dist';
-    const fallback = path.join(runtimeRoot, 'packages', 'store', codeSubdir, `export-worker${ext}`);
-    if (fs.existsSync(fallback)) return pathToFileURL(fallback);
+    const useWin32 = platform === 'win32' && (process.platform === 'win32' || isWindowsPathLike(runtimeRoot));
+    const fallback = useWin32
+      ? path.win32.join(runtimeRoot, 'packages', 'store', codeSubdir, `export-worker${ext}`)
+      : path.join(runtimeRoot, 'packages', 'store', codeSubdir, `export-worker${ext}`);
+    if (exists(fallback)) return toWorkerFileUrl(fallback, platform);
   } catch {
     // Keep the sibling URL for synthetic URLs used by tests.
   }

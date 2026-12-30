@@ -80,7 +80,8 @@ async function supervise() {
   let backoff = 200;
   while (!stopping) {
     const started = Date.now();
-    worker = new Worker(entry, { env, stdin: true, argv: ['--socket', socket, '--auth-stdin'] });
+    const entryUrl = entry.startsWith('file:') ? new URL(entry) : pathToFileURL(entry);
+    worker = new Worker(entryUrl, { env, stdin: true, argv: ['--socket', socket, '--auth-stdin'] });
     if (latestSnapshot) worker.postMessage(latestSnapshot);
     worker.on('error', err => console.error('Desktop IPC worker failed:', err.message));
     const exited = new Promise(resolve => worker.once('exit', resolve));

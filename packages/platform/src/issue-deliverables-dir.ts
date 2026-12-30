@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fsyncDirBestEffort, readRegularFileStrictSync, writeAtomicPrivateFileSync } from './fs-atomic-private.ts';
+import { isWindowsPathLike, stripWindowsLongPathPrefix } from './paths.ts';
 import { isSensitiveFilePath } from './security-policy.ts';
 
 export const ISSUE_DELIVERABLES_ID_RE = /^I\d+$/;
@@ -77,8 +78,49 @@ export function hasPathTraversalSegment(rawPath: string): boolean {
   return rawPath.split(/[\\/]/).some((seg) => seg === '..');
 }
 
+function sameCanonicalPlatformPath(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+  const cleanA = stripWindowsLongPathPrefix(a);
+  const cleanB = stripWindowsLongPathPrefix(b);
+  if (platform === 'win32') {
+    return cleanA.replace(/\\/g, '/').toLowerCase() === cleanB.replace(/\\/g, '/').toLowerCase();
+  }
+  if (platform === 'darwin') {
+    return cleanA.toLowerCase() === cleanB.toLowerCase();
+  }
+  return cleanA === cleanB;
+}
+
+function readHomeFromEnv(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string {
+  const readKey = (key: string): string | undefined => {
+    if (Object.hasOwn(env, key) && typeof env[key] === 'string' && env[key]!.trim()) return env[key]!.trim();
+    if (platform !== 'win32') return undefined;
+    const lower = key.toLowerCase();
+    for (const k of Object.keys(env)) {
+      if (k.toLowerCase() === lower && typeof env[k] === 'string' && env[k]!.trim()) return env[k]!.trim();
+    }
+    return undefined;
+  };
+  if (platform === 'win32') {
+    return readKey('USERPROFILE') || readKey('HOME') || os.homedir();
+  }
+  return readKey('HOME') || readKey('USERPROFILE') || os.homedir();
+}
+
+const WINDOWS_FORBIDDEN_EXACT_DIRS = new Set(['users']);
+const WINDOWS_FORBIDDEN_PREFIX_DIRS = new Set(['windows', 'program files', 'program files (x86)', 'programdata']);
+
+function isWindowsSystemMountPath(normalized: string): boolean {
+  const stripped = stripWindowsLongPathPrefix(normalized).replace(/\\/g, '/').replace(/\/+$/, '');
+  const driveMatch = /^[a-z]:\/(.+)$/i.exec(stripped);
+  if (!driveMatch) return false;
+  const rel = driveMatch[1]!.toLowerCase();
+  if (WINDOWS_FORBIDDEN_EXACT_DIRS.has(rel)) return true;
+  const firstSeg = rel.split('/', 1)[0] ?? '';
+  return WINDOWS_FORBIDDEN_PREFIX_DIRS.has(firstSeg);
+}
+
 function toLowerPosixClean(p: string): string {
-  return (p.replace(/\\/g, '/').replace(/\/+$/, '') || '/').toLowerCase();
+  return (stripWindowsLongPathPrefix(p).replace(/\\/g, '/').replace(/\/+$/, '') || '/').toLowerCase();
 }
 
 function normalizeHostDarwinAlias(absPath: string): string {
@@ -124,6 +166,9 @@ export function isForbiddenWritableMountPath(
   ) {
     return true;
   }
+  if ((process.platform === 'win32' || isWindowsPathLike(trimmed)) && isWindowsSystemMountPath(trimmed)) {
+    return true;
+  }
 
   const rawHostHome = resolveDefaultHostHome(opts?.hostHomeDir);
   if (rawHostHome) {
@@ -162,15 +207,11 @@ function verifyNoSymlinkComponentsSync(absDir: string): string | null {
 
   let real: string;
   try {
-    real = fs.realpathSync(normalized);
+    real = stripWindowsLongPathPrefix(fs.realpathSync(normalized));
   } catch {
     return null;
   }
-  const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
-  const samePath = caseInsensitive
-    ? real.toLowerCase() === normalized.toLowerCase()
-    : real === normalized;
-  if (!samePath) return null;
+  if (!sameCanonicalPlatformPath(real, normalized)) return null;
   return real;
 }
 
@@ -375,10 +416,10 @@ const OWNER_PREFIX = '.leaf-owner-';
 type ReportMode = 'resolve' | 'existing' | 'ensure';
 
 function reportDirectory(bucket: string, env: NodeJS.ProcessEnv, mode: ReportMode): string | null {
-  const rawHome = env.HOME || env.USERPROFILE || os.homedir();
+  const rawHome = readHomeFromEnv(env);
   if (!path.isAbsolute(rawHome)) return null;
   if (mode === 'existing' && !fs.existsSync(path.join(rawHome, 'LeafAgent-Reports', bucket))) return null;
-  const home = fs.realpathSync(rawHome);
+  const home = stripWindowsLongPathPrefix(fs.realpathSync(rawHome));
   const container = path.join(home, 'LeafAgent-Reports');
   const base = path.join(container, bucket);
   if (isForbiddenWritableMountPath(base, { hostHomeDir: home }) || isGitWorkspace(base)) return null;
@@ -466,9 +507,9 @@ export function managedReportWorkspace(
 ): string | null {
   if (!dbPath || dbPath === ':memory:') return null;
   try {
-    if (mode === 'existing' && !fs.existsSync(path.join(env.HOME || env.USERPROFILE || os.homedir(), 'LeafAgent-Reports'))) return null;
-    const db = fs.realpathSync(dbPath.startsWith('file:') ? fileURLToPath(dbPath) : dbPath);
-    const [fileId, id] = readRegularFileStrictSync(db + '-reports', { maxBytes: 256 }).split('\n');
+    if (mode === 'existing' && !fs.existsSync(path.join(readHomeFromEnv(env), 'LeafAgent-Reports'))) return null;
+    const db = stripWindowsLongPathPrefix(fs.realpathSync(dbPath.startsWith('file:') ? fileURLToPath(dbPath) : dbPath));
+    const [fileId, id] = readRegularFileStrictSync(db + '-reports', { maxBytes: 256 }).split(/\r?\n/);
     return fileId === reportFileId(db) ? ownedReportWorkspace(id, env, mode) : null;
   } catch {
     return null;
@@ -544,6 +585,6 @@ export function ensureIssueDeliverablesDirSync(
   if (!issueRes.ok) return null;
 
   const verified = validateExistingWritableMountDirSync(realIssueDir, opts);
-  if (!verified || verified !== realIssueDir) return null;
+  if (!verified || !sameCanonicalPlatformPath(verified, realIssueDir)) return null;
   return verified;
 }

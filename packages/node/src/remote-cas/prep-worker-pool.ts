@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { resolveLeafRuntimeRoot } from '../../../platform/src/index.ts';
+import { isWindowsPathLike, resolveLeafRuntimeRoot, stripWindowsLongPathPrefix } from '../../../platform/src/index.ts';
 import type { WorkspaceStore } from './package.ts';
 import {
   prepareSnapshot, type PrepCommand, type PrepReply, type PrepRequest, type PrepResult, type PrepStoreOptions,
@@ -10,23 +10,71 @@ import {
 const IDLE_MS = 30_000;
 const ABORT_GRACE_MS = 2_000;
 
-function workerEnvironment(): NodeJS.ProcessEnv {
+const WORKER_ENV_KEYS = [
+  'PATH', 'PATHEXT', 'COMSPEC', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'SystemRoot', 'WINDIR',
+  'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP', 'TMPDIR', 'XDG_CONFIG_HOME',
+  'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM',
+  'LANG', 'LC_ALL',
+] as const;
+
+function readWorkerEnvValue(
+  source: NodeJS.ProcessEnv,
+  key: string,
+  platform: NodeJS.Platform,
+): string | undefined {
+  if (Object.hasOwn(source, key) && source[key] !== undefined) return source[key];
+  if (platform !== 'win32') return undefined;
+  const lower = key.toLowerCase();
+  for (const k of Object.keys(source)) {
+    if (k.toLowerCase() === lower && source[k] !== undefined) return source[k];
+  }
+  return undefined;
+}
+
+export function buildPrepWorkerEnv(
+  source: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const key of [
-    'PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'SystemRoot', 'WINDIR',
-    'TEMP', 'TMP', 'TMPDIR', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM',
-    'LANG', 'LC_ALL',
-  ]) {
-    if (process.env[key] !== undefined) env[key] = process.env[key];
+  for (const key of WORKER_ENV_KEYS) {
+    const val = readWorkerEnvValue(source, key, platform);
+    if (val !== undefined) env[key] = val;
   }
   return env;
 }
 
-function workerUrl(): URL {
-  if (new URL(import.meta.url).pathname.endsWith('.ts')) return new URL('./prep-worker.ts', import.meta.url);
+function toPrepWorkerFileUrl(filePath: string, platform: NodeJS.Platform): URL {
+  if (platform === 'win32' && process.platform !== 'win32' && isWindowsPathLike(filePath)) {
+    const cleaned = stripWindowsLongPathPrefix(filePath);
+    const slash = cleaned.replace(/\\/g, '/');
+    if (slash.startsWith('//')) {
+      const parts = slash.slice(2).split('/');
+      const host = parts.shift() ?? '';
+      return new URL(`file://${host}/${parts.map((seg) => encodeURIComponent(seg)).join('/')}`);
+    }
+    const encoded = slash
+      .split('/')
+      .map((seg, idx) => (idx === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+      .join('/');
+    return new URL(`file:///${encoded}`);
+  }
+  return pathToFileURL(filePath);
+}
+
+export function resolvePrepWorkerUrl(
+  metaUrl: string = import.meta.url,
+  opts: { runtimeRoot?: string; platform?: NodeJS.Platform } = {},
+): URL {
+  const platform = opts.platform ?? process.platform;
+  const parsed = new URL(metaUrl);
+  if (parsed.pathname.toLowerCase().endsWith('.ts')) return new URL('./prep-worker.ts', parsed);
   // esbuild can place this module in a shared chunk under cli/dist/_chunks.
-  const root = resolveLeafRuntimeRoot(import.meta.url, '../../../..');
-  return pathToFileURL(path.join(root, 'packages', 'node', 'dist', 'remote-cas', 'prep-worker.js'));
+  const root = opts.runtimeRoot ?? resolveLeafRuntimeRoot(metaUrl, '../../../..');
+  const useWin32 = platform === 'win32' && (process.platform === 'win32' || isWindowsPathLike(root));
+  const workerPath = useWin32
+    ? path.win32.join(root, 'packages', 'node', 'dist', 'remote-cas', 'prep-worker.js')
+    : path.join(root, 'packages', 'node', 'dist', 'remote-cas', 'prep-worker.js');
+  return toPrepWorkerFileUrl(workerPath, platform);
 }
 
 interface Job {
@@ -103,11 +151,11 @@ export class PrepWorkerPool {
   }
 
   private spawn(): Slot {
-    const url = workerUrl();
+    const url = resolvePrepWorkerUrl();
     const worker = new Worker(url, {
       name: 'leaf-cas-prep',
-      env: workerEnvironment(),
-      execArgv: url.pathname.endsWith('.ts') ? ['--conditions=@leaf/source'] : [],
+      env: buildPrepWorkerEnv(),
+      execArgv: url.pathname.toLowerCase().endsWith('.ts') ? ['--conditions=@leaf/source'] : [],
       workerData: this.options,
     });
     const slot: Slot = { worker, exited: new Promise<void>(resolve => worker.once('exit', () => resolve())) };
