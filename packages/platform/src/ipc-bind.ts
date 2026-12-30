@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { withFileLock } from './file-lock.ts';
+import { resolveIpcClientAddress } from './ipc-client-address.ts';
 import {
   ensureShortPrivateSocketDir,
   isWindowsNamedPipe,
@@ -24,16 +25,7 @@ import { assertRuntimeResource } from './test-guard.ts';
 
 // Resolve at connection time: a directly bound peer can appear after client construction.
 // Check the requested path before the resolver can lstat it, then guard the actual target.
-export function resolveIpcClientAddress(
-  explicit: string,
-  role: IpcRole,
-  options: { platform?: NodeJS.Platform; tmpDir?: string; cwd?: string } = {},
-): string {
-  assertRuntimeResource(explicit, 'socket', 'client');
-  const { address } = resolveIpcEndpoint({ explicit, role, dataDir: options.cwd ?? process.cwd(), ...options });
-  if (address !== explicit) assertRuntimeResource(address, 'socket', 'client');
-  return address;
-}
+export { resolveIpcClientAddress };
 
 export interface BindIpcServerOptions {
   /** Final socket path or Windows Named Pipe address. */

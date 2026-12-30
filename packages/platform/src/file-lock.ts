@@ -7,7 +7,8 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { getErrnoCode } from './fs-retry.ts';
-import { isZombieState, readProcessIdentity } from './process-table-probe.ts';
+import { readProcessIdentity } from './process-table-probe/identity-and-selection.ts';
+import { isZombieState } from './process-table-probe/types-and-parsers.ts';
 
 export interface FileLockOptions {
   /** Max time to wait to acquire the lock before throwing (default 15_000ms). */

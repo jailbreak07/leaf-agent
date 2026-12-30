@@ -3,7 +3,7 @@
 
 import crypto from "node:crypto";
 import net from "node:net";
-import { resolveIpcClientAddress } from "../../../platform/src/ipc-bind.ts";
+import { resolveIpcClientAddress } from "@leaf/platform/ipc-client-address";
 import { parseWhenTime } from "../../../platform/src/time-parser.ts";
 
 const DURATION_UNIT_MS: Readonly<Record<string, number>> = {

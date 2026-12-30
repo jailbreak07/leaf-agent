@@ -94,6 +94,10 @@
       "@leaf/source": "./src/ipc-bind.ts",
       "default": "./dist/ipc-bind.js"
     },
+    "./ipc-client-address": {
+      "@leaf/source": "./src/ipc-client-address.ts",
+      "default": "./dist/ipc-client-address.js"
+    },
     "./ipc-endpoint": {
       "@leaf/source": "./src/ipc-endpoint.ts",
       "default": "./dist/ipc-endpoint.js"
