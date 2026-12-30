@@ -3,12 +3,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import zlib from 'node:zlib';
 import {
   ChannelConnectorRegistry,
   ImAdapterRegistry,
   ImStateStore,
   type ImInboundMessage,
 } from '../../gateway/src/index.ts';
+import {
+  MAX_MODEL_IMAGE_BASE64_BYTES,
+  isPortableAttachmentName,
+  parseAttachmentDownloadUrl,
+  sniffImageMagicMime,
+} from '../../platform/src/index.ts';
 import {
   DingTalkAdapter,
   DINGTALK_TOPIC_ROBOT,
@@ -875,6 +882,266 @@ describe('DingTalk Stream adapter & connector isolation', () => {
     } finally {
       await adapter1.stop();
       if (!store1.isClosed()) store1.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('sanitizes Base64 msgIds and non-portable filenames into portable disk names while preserving display names and pre-compressing oversize inbound images', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-dt-portable-'));
+    const attachmentsDir = path.join(tmpDir, 'attachments');
+    const fakeSecret = ['dt', 'portable', 'secret', '05'].join('-');
+
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n += 1) {
+      let c = n;
+      for (let k = 0; k < 8; k += 1) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[n] = c >>> 0;
+    }
+    const crc32 = (buf: Buffer): number => {
+      let c = 0xffffffff;
+      for (let i = 0; i < buf.length; i += 1) c = crcTable[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const makePngChunk = (type: string, data: Buffer): Buffer => {
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length, 0);
+      const typeBuf = Buffer.from(type, 'ascii');
+      const crcBuf = Buffer.alloc(4);
+      crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+      return Buffer.concat([len, typeBuf, data, crcBuf]);
+    };
+    const makeValidPng = (width: number, height: number, noisy = false): Buffer => {
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(width, 0);
+      ihdr.writeUInt32BE(height, 4);
+      ihdr[8] = 8; // bit depth
+      ihdr[9] = 2; // RGB
+      const stride = 1 + width * 3;
+      const raw = Buffer.alloc(stride * height);
+      for (let y = 0; y < height; y += 1) {
+        const rowStart = y * stride;
+        raw[rowStart] = 0;
+        if (noisy) {
+          let state = (y * 2654435761 + 17) >>> 0;
+          for (let x = 1; x < stride; x += 1) {
+            state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+            raw[rowStart + x] = (state >>> 24) & 0xff;
+          }
+        } else {
+          raw.fill((y * 13) & 0xff, rowStart + 1, rowStart + stride);
+        }
+      }
+      const idat = zlib.deflateSync(raw, { level: noisy ? 0 : 1 });
+      return Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        makePngChunk('IHDR', ihdr),
+        makePngChunk('IDAT', idat),
+        makePngChunk('IEND', Buffer.alloc(0)),
+      ]);
+    };
+
+    const smallPng = makeValidPng(8, 8);
+    // Wide image (>2048px) triggers dimension pre-compression to WebP.
+    const widePng = makeValidPng(2200, 64);
+    // Oversize raw PNG (>5MB base64 payload budget) triggers byte-budget pre-compression to WebP.
+    const oversizePng = makeValidPng(1300, 1020, true);
+    assert.ok(4 * Math.ceil(oversizePng.length / 3) > MAX_MODEL_IMAGE_BASE64_BYTES);
+    const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n', 'utf8');
+
+    const sockets: MockWebSocket[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/v1.0/gateway/connections/open')) {
+        return new Response(
+          JSON.stringify({ endpoint: 'wss://wss-open-connection.dingtalk.com/connect', ticket: 'ticket-portable' }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/v1.0/oauth2/accessToken')) {
+        return new Response(JSON.stringify({ accessToken: 'dt-portable-tok', expireIn: 7200 }), { status: 200 });
+      }
+      if (url.endsWith('/v1.0/robot/messageFiles/download')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { downloadCode?: string };
+        return new Response(
+          JSON.stringify({ downloadUrl: `https://files.dingtalk.com/dl/${encodeURIComponent(body.downloadCode ?? '')}` }),
+          { status: 200 },
+        );
+      }
+      if (url === 'https://files.dingtalk.com/dl/dl-small-png') {
+        return new Response(smallPng, { status: 200, headers: { 'content-type': 'image/png' } });
+      }
+      if (url === 'https://files.dingtalk.com/dl/dl-wide-png') {
+        return new Response(widePng, { status: 200, headers: { 'content-type': 'image/png' } });
+      }
+      if (url === 'https://files.dingtalk.com/dl/dl-oversize-png') {
+        return new Response(oversizePng, { status: 200, headers: { 'content-type': 'image/png' } });
+      }
+      if (url === 'https://files.dingtalk.com/dl/dl-tricky-pdf') {
+        return new Response(pdfBytes, { status: 200, headers: { 'content-type': 'application/pdf' } });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const inboundMessages: ImInboundMessage[] = [];
+    const adapter = new DingTalkAdapter({
+      clientId: 'ding_portable_01',
+      clientSecret: fakeSecret,
+      ownerStaffId: 'staff-portable-1',
+      dataDir: tmpDir,
+      attachmentsDir,
+      fetchImpl,
+      webSocketFactory: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        setTimeout(() => ws.open(), 2);
+        return ws;
+      },
+    });
+
+    try {
+      await adapter.start({
+        onInbound: async (msg) => {
+          inboundMessages.push(msg);
+          return { inboxSeq: inboundMessages.length, syncSeq: inboundMessages.length };
+        },
+        resolveRoute: async () => ({ targetActorId: 'root', readUrgency: 'now' }),
+      });
+      await flushMicrotasks();
+
+      const ws = sockets[0]!;
+      // 1. Base64 msgId + spaces/parens/intermediate `..` filename
+      ws.deliver({
+        type: 'CALLBACK',
+        headers: { topic: DINGTALK_TOPIC_ROBOT, messageId: 'cb-b64-file' },
+        data: JSON.stringify({
+          msgId: 'msgK2aB+cD/eF==',
+          msgtype: 'file',
+          conversationType: '1',
+          conversationId: 'cid-portable-dm',
+          senderStaffId: 'staff-portable-1',
+          content: { downloadCode: 'dl-small-png', fileName: 'Screenshot 2026 (1)..png' },
+        }),
+      });
+      // 2. Pure picture with Base64 msgId (no filename)
+      ws.deliver({
+        type: 'CALLBACK',
+        headers: { topic: DINGTALK_TOPIC_ROBOT, messageId: 'cb-b64-pic' },
+        data: JSON.stringify({
+          msgId: 'msgK2aB+cD/eF==',
+          msgtype: 'picture',
+          conversationType: '1',
+          conversationId: 'cid-portable-dm',
+          senderStaffId: 'staff-portable-1',
+          content: { downloadCode: 'dl-small-png' },
+        }),
+      });
+      // 3. Windows reserved device prefix msgId + leading dots + Unicode filename
+      ws.deliver({
+        type: 'CALLBACK',
+        headers: { topic: DINGTALK_TOPIC_ROBOT, messageId: 'cb-reserved' },
+        data: JSON.stringify({
+          msgId: 'CON.99+1==',
+          msgtype: 'file',
+          conversationType: '1',
+          conversationId: 'cid-portable-dm',
+          senderStaffId: 'staff-portable-1',
+          content: { downloadCode: 'dl-tricky-pdf', fileName: '...季度报告 (最终版)..pdf' },
+        }),
+      });
+      // 4. Oversized dimensions (>2048px) picture -> pre-compressed to WebP
+      ws.deliver({
+        type: 'CALLBACK',
+        headers: { topic: DINGTALK_TOPIC_ROBOT, messageId: 'cb-wide-pic' },
+        data: JSON.stringify({
+          msgId: 'msgWide+1/2==',
+          msgtype: 'picture',
+          conversationType: '1',
+          conversationId: 'cid-portable-dm',
+          senderStaffId: 'staff-portable-1',
+          content: { downloadCode: 'dl-wide-png' },
+        }),
+      });
+      // 5. Oversized byte payload (>5MB base64) picture -> pre-compressed to WebP within budget
+      ws.deliver({
+        type: 'CALLBACK',
+        headers: { topic: DINGTALK_TOPIC_ROBOT, messageId: 'cb-huge-pic' },
+        data: JSON.stringify({
+          msgId: 'msgHuge+3/4==',
+          msgtype: 'picture',
+          conversationType: '1',
+          conversationId: 'cid-portable-dm',
+          senderStaffId: 'staff-portable-1',
+          content: { downloadCode: 'dl-oversize-png' },
+        }),
+      });
+
+      const deadline = Date.now() + 15_000;
+      while (inboundMessages.length < 4 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      // Note: callback #2 shared business msgId with #1 so dedup skips it; send a distinct Base64 msgId for pure picture.
+      ws.deliver({
+        type: 'CALLBACK',
+        headers: { topic: DINGTALK_TOPIC_ROBOT, messageId: 'cb-b64-pic-2' },
+        data: JSON.stringify({
+          msgId: 'msgX9yZ+aB/cD==',
+          msgtype: 'picture',
+          conversationType: '1',
+          conversationId: 'cid-portable-dm',
+          senderStaffId: 'staff-portable-1',
+          content: { downloadCode: 'dl-small-png' },
+        }),
+      });
+      while (inboundMessages.length < 5 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+
+      assert.equal(inboundMessages.length, 5);
+
+      const byMsgId = new Map(inboundMessages.map((m) => [m.externalMessageId, m]));
+
+      const screenshotMsg = byMsgId.get('msgK2aB+cD/eF==');
+      const screenshotAtt = screenshotMsg?.attachments?.[0];
+      assert.ok(screenshotAtt?.localPath);
+      const screenshotDisk = path.basename(screenshotAtt.localPath);
+      assert.equal(isPortableAttachmentName(screenshotDisk), true, `Expected portable diskName, got ${screenshotDisk}`);
+      assert.equal(screenshotAtt.name, 'Screenshot 2026 (1)..png', 'original display name must be preserved in metadata');
+      assert.ok(screenshotAtt.url && parseAttachmentDownloadUrl(screenshotAtt.url), 'file attachment must expose signed download URL');
+
+      const purePicAtt = byMsgId.get('msgX9yZ+aB/cD==')?.attachments?.[0];
+      assert.ok(purePicAtt?.localPath);
+      assert.equal(isPortableAttachmentName(path.basename(purePicAtt.localPath)), true);
+      assert.match(byMsgId.get('msgX9yZ+aB/cD==')!.text, /^!\[.*\]\(\/api\/attachments\/[^)]+\)$/);
+
+      const reservedAtt = byMsgId.get('CON.99+1==')?.attachments?.[0];
+      assert.ok(reservedAtt?.localPath);
+      const reservedDisk = path.basename(reservedAtt.localPath);
+      assert.equal(isPortableAttachmentName(reservedDisk), true, `Expected portable diskName for reserved msgId, got ${reservedDisk}`);
+      assert.equal(reservedAtt.name, '...季度报告 (最终版)..pdf');
+      assert.ok(reservedDisk.endsWith('.pdf'));
+
+      const wideAtt = byMsgId.get('msgWide+1/2==')?.attachments?.[0];
+      assert.ok(wideAtt?.localPath);
+      assert.equal(isPortableAttachmentName(path.basename(wideAtt.localPath)), true);
+      assert.equal(wideAtt.mimeType, 'image/webp');
+      assert.ok(wideAtt.localPath.endsWith('.webp'));
+      const wideOutBytes = fs.readFileSync(wideAtt.localPath);
+      assert.equal(sniffImageMagicMime(wideOutBytes), 'image/webp');
+
+      const hugeAtt = byMsgId.get('msgHuge+3/4==')?.attachments?.[0];
+      assert.ok(hugeAtt?.localPath);
+      assert.equal(isPortableAttachmentName(path.basename(hugeAtt.localPath)), true);
+      assert.equal(hugeAtt.mimeType, 'image/webp');
+      assert.ok(hugeAtt.localPath.endsWith('.webp'));
+      const hugeOutBytes = fs.readFileSync(hugeAtt.localPath);
+      assert.equal(sniffImageMagicMime(hugeOutBytes), 'image/webp');
+      assert.ok(
+        4 * Math.ceil(hugeOutBytes.length / 3) <= MAX_MODEL_IMAGE_BASE64_BYTES,
+        `Pre-compressed image must fit within 5MB base64 model budget (got ${hugeOutBytes.length}B)`,
+      );
+      assert.ok(hugeOutBytes.length < oversizePng.length);
+    } finally {
+      await adapter.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

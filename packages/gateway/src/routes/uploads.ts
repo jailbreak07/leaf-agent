@@ -6,8 +6,9 @@ import { pipeline } from 'node:stream/promises';
 import { setImmediate } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
 import {
-  MAX_MODEL_IMAGE_BASE64_BYTES, MAX_UPLOADED_IMAGE_BYTES, SCREEN_IMAGE_SUFFIX, isPortableAttachmentName, matchesIfNoneMatch,
-  needsUploadNormalization, normalizeUploadImage, parseAttachmentDownloadUrl, renderScreenImage, sniffImageMagicMime,
+  MAX_MODEL_IMAGE_BASE64_BYTES, MAX_UPLOADED_IMAGE_BYTES, SCREEN_IMAGE_SUFFIX, isPortableAttachmentName,
+  isSafeLegacyAttachmentName, matchesIfNoneMatch, needsUploadNormalization, normalizeUploadImage,
+  parseAttachmentDownloadUrl, renderScreenImage, sniffImageMagicMime,
 } from '../../../platform/src/index.ts';
 import { parseNonNegativeIntEnv, parsePositiveIntEnv, resolveClientIp, sendError, sendJson } from '../auth.ts';
 import { formatDeliverableStatWeakEtag } from '../deliverables/readers.ts';
@@ -128,7 +129,7 @@ export async function reclaimAttachmentsDir(
     scanned += 1;
     const base = entry.name;
     const isTemp = isAttachmentTempStagingName(base);
-    if (!isTemp && !isPortableAttachmentName(base)) continue;
+    if (!isTemp && !isSafeLegacyAttachmentName(base)) continue;
 
     const fullPath = path.join(attachmentsDir, base);
     let stat: import('node:fs').Stats;

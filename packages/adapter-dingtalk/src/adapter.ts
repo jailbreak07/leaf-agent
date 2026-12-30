@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -17,10 +17,17 @@ import type {
   PluginDedupStore,
 } from '../../gateway/src/index.ts';
 import {
+  MAX_MODEL_IMAGE_BASE64_BYTES,
   UploadSecurityError,
   findFencedCodeLines,
+  isPortableAttachmentName,
+  needsUploadNormalization,
+  normalizeUploadImage,
+  parseAttachmentDownloadUrl,
   readFileSafelyForUpload,
+  renderScreenImage,
   resolveDefaultLocalDataDir,
+  sniffImageMagicMime,
   timingSafeEqualStr,
 } from '../../platform/src/index.ts';
 import { DingTalkApiClient, DingTalkApiError, type DingTalkSendResponse } from './api-client.ts';
@@ -61,21 +68,142 @@ interface DingTalkInboundMediaRef {
   readonly fileName?: string;
 }
 
-function sanitizeFileToken(raw: string): string {
+function truncateUtf8Safe(input: string, maxChars: number, maxBytes: number): string {
+  if (input.length <= maxChars && Buffer.byteLength(input, 'utf8') <= maxBytes) {
+    return input;
+  }
+  let out = '';
+  let chars = 0;
+  let bytes = 0;
+  for (const ch of input) {
+    const chChars = ch.length;
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (chars + chChars > maxChars || bytes + chBytes > maxBytes) break;
+    out += ch;
+    chars += chChars;
+    bytes += chBytes;
+  }
+  return out;
+}
+
+function sanitizePortableToken(raw: string, maxChars = 80, maxBytes = 128, fallback = 'file'): string {
   const cleaned = raw
-    .replace(/[\x00-\x1f\x7f<>:"/\\|?*]+/g, '_')
-    .replace(/^\.+/, '')
-    .trim();
-  return cleaned.slice(0, 96) || 'file';
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{N}\p{M}._-]+/gu, '_')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^\.+|\.+$/g, '')
+    .replace(/^\p{M}+/u, '')
+    .replace(/^_+|_+$/g, '')
+    .replace(/^\.+|\.+$/g, '');
+  if (!cleaned) return fallback;
+  if (cleaned.length <= maxChars && Buffer.byteLength(cleaned, 'utf8') <= maxBytes) {
+    return cleaned;
+  }
+  const ext = path.extname(cleaned);
+  const extBytes = Buffer.byteLength(ext, 'utf8');
+  if (ext.length > 1 && ext.length <= 16 && extBytes <= 32) {
+    const stem = cleaned.slice(0, -ext.length).replace(/\.+$/, '');
+    if (stem) {
+      const maxStemChars = Math.max(1, maxChars - ext.length);
+      const maxStemBytes = Math.max(1, maxBytes - extBytes);
+      const truncatedStem = truncateUtf8Safe(stem, maxStemChars, maxStemBytes).replace(/\.+$/, '');
+      return `${truncatedStem || fallback}${ext}`;
+    }
+  }
+  return truncateUtf8Safe(cleaned, maxChars, maxBytes).replace(/\.+$/, '') || fallback;
+}
+
+function buildPortableAttachmentNames(params: {
+  readonly msgId: string;
+  readonly index: number;
+  readonly fileName?: string;
+  readonly ext: string;
+  readonly kind: 'image' | 'file' | 'audio';
+  readonly sha256: string;
+  readonly forceExt: boolean;
+}): { displayName: string; diskName: string } {
+  const { msgId, index, fileName, ext, kind, sha256, forceExt } = params;
+  const safeExt = /^\.[a-z0-9]{1,12}$/i.test(ext) ? ext.toLowerCase() : '.bin';
+
+  // Preserve the user's original display filename in metadata while stripping
+  // path separators and ASCII control characters.
+  const rawBase = fileName
+    ? path.win32
+        .basename(fileName)
+        .replace(/[\x00-\x1f\x7f/\\]+/g, '_')
+        .trim()
+        .slice(0, 255)
+    : '';
+  const cleanDisplayBase = rawBase && rawBase !== '.' && rawBase !== '..' ? rawBase : '';
+  const displayExt = cleanDisplayBase ? path.extname(cleanDisplayBase) : '';
+  const displayName = cleanDisplayBase
+    ? displayExt && displayExt !== '.'
+      ? cleanDisplayBase
+      : `${cleanDisplayBase.replace(/\.+$/, '') || kind}${safeExt}`
+    : `${kind}_${index + 1}_${sha256.slice(0, 8)}${safeExt}`;
+
+  const cleanMsg = sanitizePortableToken(msgId, 48, 64, 'msg');
+  // Append a short digest when msgId had non-portable characters (e.g. Base64 +, /, =)
+  // so distinct message IDs never collide on disk.
+  const msgPrefix =
+    cleanMsg === msgId
+      ? cleanMsg
+      : `${cleanMsg}_${createHash('sha256').update(msgId).digest('hex').slice(0, 8)}`;
+
+  let portableBase: string;
+  if (cleanDisplayBase) {
+    const rawExt = path.extname(cleanDisplayBase).toLowerCase();
+    const validRawExt = /^\.[a-z0-9]{1,12}$/i.test(rawExt) ? rawExt : '';
+    const rawStem = validRawExt ? cleanDisplayBase.slice(0, -validRawExt.length) : cleanDisplayBase;
+    const cleanStem = sanitizePortableToken(rawStem, 96, 128, '').replace(/\.+$/, '').replace(/_+$/, '') || kind;
+    const chosenExt = forceExt
+      ? safeExt
+      : !validRawExt || (validRawExt === '.bin' && safeExt !== '.bin')
+        ? safeExt
+        : validRawExt;
+    portableBase = `${cleanStem}${chosenExt}`;
+  } else {
+    portableBase = `${kind}_${index + 1}_${sha256.slice(0, 8)}${safeExt}`;
+  }
+
+  const prefix = `${msgPrefix}_${index + 1}_`;
+  const finalExt = path.extname(portableBase);
+  const finalStem = finalExt ? portableBase.slice(0, -finalExt.length) : portableBase;
+  const maxStemChars = Math.max(1, 200 - prefix.length - finalExt.length);
+  const maxStemBytes = Math.max(1, 255 - Buffer.byteLength(prefix, 'utf8') - Buffer.byteLength(finalExt, 'utf8'));
+  const clippedStem = truncateUtf8Safe(finalStem, maxStemChars, maxStemBytes).replace(/\.+$/, '') || kind;
+  let candidate = `${prefix}${clippedStem}${finalExt}`;
+
+  if (!isPortableAttachmentName(candidate)) {
+    const prefixed = `dt_${candidate}`;
+    if (isPortableAttachmentName(prefixed)) {
+      candidate = prefixed;
+    } else {
+      candidate = `dt_${index + 1}_${sha256.slice(0, 12)}${safeExt}`;
+    }
+  }
+
+  return { displayName, diskName: candidate };
+}
+
+function sniffHeifOrAvifMagicMime(buf: Buffer): 'image/heic' | 'image/heif' | 'image/avif' | null {
+  if (buf.length < 12 || buf.subarray(4, 8).toString('ascii') !== 'ftyp') return null;
+  const declared = buf.readUInt32BE(0);
+  const end = Math.min(declared >= 12 ? declared : buf.length, buf.length, 64);
+  let foundHeif = false;
+  for (let off = 8; off + 4 <= end; off += off === 8 ? 8 : 4) {
+    const brand = buf.subarray(off, off + 4).toString('ascii').toLowerCase();
+    if (brand === 'avif' || brand === 'avis') return 'image/avif';
+    if (brand === 'heic' || brand === 'heix' || brand === 'hevc' || brand === 'hevx') return 'image/heic';
+    if (brand === 'mif1' || brand === 'msf1') foundHeif = true;
+  }
+  return foundHeif ? 'image/heif' : null;
 }
 
 function sniffMimeFromBytes(buf: Buffer, headerType: string | null, kind: 'image' | 'file' | 'audio', fileName?: string): string {
-  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
-  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
-  if (buf.length >= 6 && buf.subarray(0, 6).toString('ascii').startsWith('GIF8')) return 'image/gif';
-  if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
-    return 'image/webp';
-  }
+  const magicImg = sniffImageMagicMime(buf) ?? sniffHeifOrAvifMagicMime(buf);
+  if (magicImg) return magicImg;
+  if (buf.length >= 2 && buf[0] === 0x42 && buf[1] === 0x4d && buf.length >= 26) return 'image/bmp';
   if (buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-') return 'application/pdf';
   if (buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04) return 'application/zip';
   const cleanHeader = headerType?.split(';')[0]?.trim().toLowerCase() ?? '';
@@ -88,6 +216,9 @@ function sniffMimeFromBytes(buf: Buffer, headerType: string | null, kind: 'image
     '.gif': 'image/gif',
     '.webp': 'image/webp',
     '.bmp': 'image/bmp',
+    '.avif': 'image/avif',
+    '.heic': 'image/heic',
+    '.heif': 'image/heif',
     '.pdf': 'application/pdf',
     '.txt': 'text/plain',
     '.md': 'text/markdown',
@@ -112,6 +243,9 @@ function extensionForMime(mime: string): string {
     'image/gif': '.gif',
     'image/webp': '.webp',
     'image/bmp': '.bmp',
+    'image/avif': '.avif',
+    'image/heic': '.heic',
+    'image/heif': '.heif',
     'application/pdf': '.pdf',
     'text/plain': '.txt',
     'text/markdown': '.md',
@@ -210,9 +344,25 @@ function extractDingTalkInboundMediaRefs(payload: DingTalkBotMessagePayload): Di
   return refs;
 }
 
+function formatDingTalkInboundAttachment(att: ImAttachment): { line: string; url?: string } {
+  if (att.kind !== 'image' && att.url && parseAttachmentDownloadUrl(att.url)) {
+    const label = att.name.replace(/[\r\n]+/g, ' ').replace(/([\\[\]])/g, '\\$1');
+    return { line: `[${att.kind}: ${label}](${att.url})`, url: att.url };
+  }
+  if (att.kind === 'image' && att.localPath) {
+    const baseName = path.win32.basename(att.localPath);
+    if (baseName && isPortableAttachmentName(baseName)) {
+      const safeAlt = (att.name || baseName).replace(/[\r\n]+/g, ' ').trim().replace(/([\\[\]])/g, '\\$1') || 'image';
+      const url = `/api/attachments/${encodeURIComponent(baseName)}`;
+      return { line: `![${safeAlt}](${url})`, url };
+    }
+  }
+  return { line: `[${att.kind}: ${att.name}] (${att.localPath ?? att.fileKey ?? ''})` };
+}
+
 function appendInboundAttachmentsToText(text: string, attachments: readonly ImAttachment[]): string {
   if (attachments.length === 0) return text;
-  const lines = attachments.map((att) => `[${att.kind}: ${att.name}] (${att.localPath ?? att.fileKey ?? ''})`);
+  const formatted = attachments.map(formatDingTalkInboundAttachment);
   const trimmed = text.trim();
   if (
     !trimmed ||
@@ -221,9 +371,12 @@ function appendInboundAttachmentsToText(text: string, attachments: readonly ImAt
     trimmed === '[视频]' ||
     /^\[文件:\s*[^\]]+\]$/.test(trimmed)
   ) {
-    return lines.join('\n');
+    return formatted.map((item) => item.line).join('\n');
   }
-  return `${text}\n${lines.join('\n')}`;
+  const extra = formatted
+    .filter((item) => !item.url || !text.includes(item.url))
+    .map((item) => item.line);
+  return extra.length > 0 ? `${text}\n${extra.join('\n')}` : text;
 }
 
 function ensureSafeAttachmentsDir(dir: string): string {
@@ -676,29 +829,88 @@ export class DingTalkAdapter implements ChannelAdapter {
         if (!realDir) {
           realDir = ensureSafeAttachmentsDir(this.resolveAttachmentsDir());
         }
-        const mimeType = sniffMimeFromBytes(downloaded.bytes, downloaded.contentType, ref.kind, ref.fileName);
+        let finalBytes = downloaded.bytes;
+        let mimeType = sniffMimeFromBytes(finalBytes, downloaded.contentType, ref.kind, ref.fileName);
+        let sha256 = createHash('sha256').update(finalBytes).digest('hex');
+        let effectiveKind: 'image' | 'file' | 'audio' = ref.kind;
+        let transcoded = false;
+
+        // Pre-compress HEIC/HEIF camera photos and oversize inbound images
+        // (>5MB base64 payload budget or >2048px dimensions) cleanly for native
+        // multimodal channels, falling back safely to original bytes on error.
+        const isHeifImage = mimeType === 'image/heic' || mimeType === 'image/heif';
+        const isOversizeBytes =
+          ref.kind === 'image' && 4 * Math.ceil(finalBytes.byteLength / 3) > MAX_MODEL_IMAGE_BASE64_BYTES;
+        const needsDimOrFormatNorm =
+          ref.kind === 'image' && finalBytes.byteLength >= 24 && needsUploadNormalization(finalBytes, mimeType);
+        if (isHeifImage || isOversizeBytes || needsDimOrFormatNorm) {
+          try {
+            const rendered =
+              !isHeifImage && (mimeType === 'image/png' || mimeType === 'image/jpeg' || mimeType === 'image/webp')
+                ? (await renderScreenImage(finalBytes, mimeType, 'screen-v2', sha256).catch(() => null)) ??
+                  (await normalizeUploadImage(finalBytes).catch(() => null))
+                : await normalizeUploadImage(finalBytes).catch(() => null);
+            if (rendered?.data) {
+              const outBytes = Buffer.from(rendered.data, 'base64');
+              const fitsModelBudget = 4 * Math.ceil(outBytes.length / 3) <= MAX_MODEL_IMAGE_BASE64_BYTES;
+              const shouldAccept =
+                outBytes.length > 0 &&
+                (isHeifImage ||
+                  (fitsModelBudget && (isOversizeBytes ? outBytes.length < finalBytes.byteLength : true)));
+              if (shouldAccept) {
+                finalBytes = outBytes;
+                sha256 = createHash('sha256').update(outBytes).digest('hex');
+                mimeType = rendered.mimeType;
+                effectiveKind = 'image';
+                transcoded = true;
+              }
+            }
+          } catch {
+            // Safe fallback: preserve original downloaded bytes intact.
+          }
+        }
+
         const ext = extensionForMime(mimeType);
-        const sha256 = createHash('sha256').update(downloaded.bytes).digest('hex');
-        const safeMsg = sanitizeFileToken(msgId);
-        const baseFromName = ref.fileName ? sanitizeFileToken(path.win32.basename(ref.fileName)) : '';
-        const displayName = baseFromName
-          ? path.extname(baseFromName)
-            ? baseFromName
-            : `${baseFromName}${ext}`
-          : `${ref.kind}_${i + 1}_${sha256.slice(0, 8)}${ext}`;
-        const diskName = `${safeMsg}_${i + 1}_${displayName}`;
+        const { displayName, diskName } = buildPortableAttachmentNames({
+          msgId,
+          index: i,
+          fileName: ref.fileName,
+          ext,
+          kind: effectiveKind,
+          sha256,
+          forceExt: transcoded,
+        });
         const finalPath = path.join(realDir, diskName);
-        const tmpPath = path.join(realDir, `.tmp_${safeMsg}_${i + 1}_${sha256.slice(0, 10)}`);
-        await fsp.writeFile(tmpPath, downloaded.bytes, { mode: 0o600 });
-        await fsp.rename(tmpPath, finalPath);
+        if (path.dirname(finalPath) !== realDir || !isPortableAttachmentName(diskName)) {
+          throw new Error(`Invalid DingTalk attachment target name: ${diskName}`);
+        }
+        try {
+          const existingStat = fs.lstatSync(finalPath);
+          if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
+            throw new Error(`Refusing to overwrite symlink or non-regular attachment: ${diskName}`);
+          }
+        } catch (statErr) {
+          if ((statErr as NodeJS.ErrnoException)?.code !== 'ENOENT') throw statErr;
+        }
+        const tmpPath = path.join(realDir, `.tmp_${i + 1}_${sha256.slice(0, 10)}_${randomBytes(4).toString('hex')}.tmp`);
+        try {
+          await fsp.writeFile(tmpPath, finalBytes, { mode: 0o600, flag: 'wx' });
+          await fsp.rename(tmpPath, finalPath);
+        } catch (writeErr) {
+          await fsp.unlink(tmpPath).catch(() => {});
+          throw writeErr;
+        }
         attachments.push({
-          kind: ref.kind,
-          type: ref.kind,
+          kind: effectiveKind,
+          type: effectiveKind,
           name: displayName,
           mime: mimeType,
           mimeType,
           localPath: finalPath,
-          sizeBytes: downloaded.bytes.byteLength,
+          ...(effectiveKind !== 'image'
+            ? { url: `/api/attachments/${encodeURIComponent(diskName)}?download=${sha256}` }
+            : {}),
+          sizeBytes: finalBytes.byteLength,
           sha256,
         });
       } catch (err: unknown) {

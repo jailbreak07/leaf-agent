@@ -6,8 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   managedReportWorkspace, isBackupReportPath, isRelativeDeliverablePath, validateExistingWritableMountDirSync, inboxUploadRefs, readFileSafelyForUpload,
-  ISSUE_DELIVERABLES_ID_RE, isPortableAttachmentName, parseAttachmentDownloadUrl, portableUploadKey, redactSecrets, resolveAttachmentUrlToLocalPath,
-  resolveAttachmentsDir, resolveUpload, resolveUploadDir, SCREEN_IMAGE_SUFFIX, sniffImageMagicMime, UploadSecurityError,
+  ISSUE_DELIVERABLES_ID_RE, isPortableAttachmentName, isSafeLegacyAttachmentName, parseAttachmentDownloadUrl, portableUploadKey, redactSecrets,
+  resolveAttachmentUrlToLocalPath, resolveAttachmentsDir, resolveUpload, resolveUploadDir, SCREEN_IMAGE_SUFFIX, sniffImageMagicMime,
+  UploadSecurityError, validateAttachmentLocalPath,
 } from '../../platform/src/index.ts';
 import { type TraceIndexRow } from './cas-ro.ts';
 import { parseJsonObject, safeParseJson, openReadOnlyDb } from './db.ts';
@@ -299,6 +300,7 @@ interface UploadRef {
   url: string;
   lookupUrl?: string;
   source?: string;
+  legacyDiskName?: string;
   name?: string;
   sha256?: string;
 }
@@ -351,11 +353,15 @@ function rewriteRowUploadUrls(row: Record<string, unknown>, renamedUploads: Read
   }
 }
 
+const PORTABLE_BACKUP_IMAGE_EXT_RE = /^\.(?:png|jpe?g|gif|webp|bmp|avif)$/i;
+
 // Use the same portable file key for a live IM download and a legacy localPath.
-function imFileRef(id: string, sha256?: string, name?: string): UploadRef {
+function imFileRef(id: string, sha256?: string, name?: string, legacyNonPortable = false): UploadRef {
   return {
     url: '/api/files/im-' + createHash('sha256').update(id + '\0' + (sha256 ?? '')).digest('hex'),
-    source: '/api/attachments/' + encodeURIComponent(id),
+    ...(legacyNonPortable
+      ? { legacyDiskName: id }
+      : { source: '/api/attachments/' + encodeURIComponent(id) }),
     ...(name ? { name: path.win32.basename(name).slice(0, 255) } : {}),
     sha256,
   };
@@ -464,15 +470,37 @@ function* referencedUploads(
         const matchesLegacyRoot =
           Boolean(legacy && local === path.join(legacy, id)) ||
           Boolean(realLegacy && local === path.join(realLegacy, id));
-        if (!matchesLegacyRoot || !isPortableAttachmentName(id) || clean(id) !== id) {
+        const portable = isPortableAttachmentName(id);
+        if (!matchesLegacyRoot || (!portable && !isSafeLegacyAttachmentName(id)) || clean(id) !== id) {
           yield null;
           continue;
         }
-        const source = '/api/attachments/' + encodeURIComponent(id);
         const sha256 = typeof rec.sha256 === 'string' ? rec.sha256 : undefined;
-        if (rec.kind === 'image' || rec.type === 'image') yield { url: source, sha256 };
-        else {
-          const ref = imFileRef(id, sha256, typeof rec.name === 'string' ? rec.name : undefined);
+        const displayName = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : undefined;
+        if (rec.kind === 'image' || rec.type === 'image') {
+          if (portable) {
+            const source = '/api/attachments/' + encodeURIComponent(id);
+            if (typeof row.text === 'string') row.text = row.text.replaceAll('] (' + local + ')', '](' + source + ')');
+            yield { url: source, ...(displayName ? { name: path.win32.basename(displayName).slice(0, 255) } : {}), sha256 };
+          } else {
+            const rawExt = path.extname(id).toLowerCase();
+            if (!PORTABLE_BACKUP_IMAGE_EXT_RE.test(rawExt)) {
+              yield null;
+              continue;
+            }
+            const normExt = rawExt === '.jpeg' ? '.jpg' : rawExt;
+            const portableId = 'im-' + createHash('sha256').update(id + '\0' + (sha256 ?? '')).digest('hex').slice(0, 32) + normExt;
+            const portableUrl = '/api/attachments/' + portableId;
+            if (typeof row.text === 'string') row.text = row.text.replaceAll('] (' + local + ')', '](' + portableUrl + ')');
+            yield {
+              url: portableUrl,
+              legacyDiskName: id,
+              ...(displayName ? { name: path.win32.basename(displayName).slice(0, 255) } : {}),
+              sha256,
+            };
+          }
+        } else {
+          const ref = imFileRef(id, sha256, displayName, !portable);
           if (typeof row.text === 'string') row.text = row.text.replaceAll('] (' + local + ')', '](' + ref.url + ')');
           yield ref;
         }
@@ -515,17 +543,31 @@ function readAttachment(ref: UploadRef, uploads: string, legacy: string) {
     const lookupUrl = ref.lookupUrl ?? ref.url;
     const legacyImage = lookupUrl.startsWith('/api/attachments/');
     const source = ref.source ?? (legacyImage ? lookupUrl : null);
-    const configuredRoot = source ? legacy : uploads;
+    const configuredRoot = ref.legacyDiskName || source ? legacy : uploads;
     const realRoot = resolveRealDirectoryOrNull(configuredRoot);
     if (!realRoot) return { omitted: 'unavailable' };
-    const upload = source ? null : resolveUpload(lookupUrl, realRoot);
-    const file = source ? resolveAttachmentUrlToLocalPath(source, realRoot) : upload?.localPath;
+    let file: string | null | undefined;
+    let uploadName: string | undefined;
+    if (ref.legacyDiskName) {
+      if (isSafeLegacyAttachmentName(ref.legacyDiskName)) {
+        const candidate = path.resolve(realRoot, ref.legacyDiskName);
+        if (path.dirname(candidate) === realRoot) {
+          file = validateAttachmentLocalPath(candidate, [realRoot]);
+        }
+      }
+    } else if (source) {
+      file = resolveAttachmentUrlToLocalPath(source, realRoot);
+    } else {
+      const upload = resolveUpload(lookupUrl, realRoot);
+      file = upload?.localPath;
+      uploadName = upload?.name;
+    }
     if (!file) return { omitted: 'unavailable' };
     const { buffer } = readFileSafelyForUpload(file, {
       allowRoots: [realRoot], maxBytes: maxFileBytes,
     });
     if ((legacyImage || lookupUrl.startsWith('/api/images/')) && !sniffImageMagicMime(buffer)) return { omitted: 'unsupported' };
-    return { name: clean(ref.name || upload?.name || path.basename(file)), buffer };
+    return { name: clean(ref.name || uploadName || path.basename(file)), buffer };
   } catch (err) {
     if (err instanceof UploadSecurityError && err.code === 'FILE_TOO_LARGE') {
       return { omitted: 'file_limit' };
@@ -1537,13 +1579,14 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
                 renamedUploads.set(url, exportUrl);
               }
             }
-            if (!urls.has(exportUrl) || ref.source || ref.sha256) {
+            const prev = urls.get(exportUrl);
+            if (!prev || ref.source || ref.legacyDiskName || ref.sha256) {
               urls.set(exportUrl, {
-                ...urls.get(exportUrl),
+                ...prev,
                 ...ref,
                 url: exportUrl,
                 lookupUrl: url,
-                sha256: key.kind === 'images' ? key.id : ref.sha256,
+                sha256: key.kind === 'images' ? key.id : (ref.sha256 ?? prev?.sha256),
               });
             }
             refs.add(exportUrl);

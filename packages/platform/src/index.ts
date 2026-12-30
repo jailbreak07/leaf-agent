@@ -872,7 +872,7 @@ export {
 } from './provider-keys-store.ts';
 export { ctxBodyExample } from './ctx-body-example.ts';
 export * from './desktop-lan.ts';
-export { isPortableAttachmentName, parseAttachmentDownloadUrl, portableUploadKey, resolveUpload, resolveAttachmentUrlToLocalPath, validateAttachmentLocalPath } from './upload-paths.ts';
+export { isPortableAttachmentName, isSafeLegacyAttachmentName, parseAttachmentDownloadUrl, portableUploadKey, resolveUpload, resolveAttachmentUrlToLocalPath, validateAttachmentLocalPath } from './upload-paths.ts';
 export { PRODUCT_CONTEXT_BLOCK } from './product-context.ts';
 export {
   MACOS_TCC_PROTECTED_ABSOLUTE_PREFIXES,
