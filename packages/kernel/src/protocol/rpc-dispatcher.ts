@@ -918,7 +918,8 @@ export async function dispatchKernelRequest(
         return { ok: false, reason: 'turn_not_owned' };
       }
       // Priority 1a: verify live in-memory scheduler lease (rejects expired or recovering leases).
-      if (!deps.scheduler.hasLiveTurnLease(actorId, turnId, leaseEpoch, Date.now())) {
+      const active = deps.scheduler.getActiveTurn(actorId);
+      if (!active || !deps.scheduler.hasLiveTurnLease(actorId, turnId, leaseEpoch, Date.now())) {
         return { ok: false, reason: 'turn_not_owned' };
       }
       const stmts = getVerifyAuthorityStatements(deps.db.raw);
@@ -975,7 +976,9 @@ export async function dispatchKernelRequest(
           return { ok: false, reason: 'context_compacted_conflict' };
         }
       }
-      return { ok: true };
+      // Execd must be able to enforce the deadline even if the owning Runner
+      // is frozen. Reading the lease here never renews it.
+      return { ok: true, leaseExpiresAt: active.expiresAt };
     }
 
     case 'turn.release': {

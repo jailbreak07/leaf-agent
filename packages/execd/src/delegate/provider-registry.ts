@@ -30,6 +30,7 @@ import type {
 	DelegateDispatchAuthorityVerifier,
 	DelegateDispatchGuard,
 	DelegatePreDispatchAbortReason,
+	DelegateTurnLease,
 } from "./dispatch-guard.ts";
 
 export type {
@@ -215,6 +216,8 @@ export interface ExecdDelegateEvictStaleResult {
 
 export interface ActiveDelegateEntry {
 	actorId: string; controller: AbortController; lease: AdmissionLease | null; owner?: unknown;
+	/** Published only after the Kernel has authorized this execution. */
+	turnLease?: DelegateTurnLease;
 	worktreeRoot?: string; workDir?: string; persistentHomeDir?: string; evictHomeOnExit?: boolean; done?: Promise<void>;
 	childPid?: number; childPids?: Set<number>; forceCleanup?: () => Promise<void>;
 	steer?: (inputId: string, text: string) => Promise<ExecdDelegateSteerResult>;

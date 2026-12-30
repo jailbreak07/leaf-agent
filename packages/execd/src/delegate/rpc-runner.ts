@@ -34,9 +34,12 @@ import { hasWritableScope, isNonBlankScopeEntry, parseWriteScopeEntry } from "..
 import { monitorSilentTools } from "./tool-activity.ts";
 import { PersistentCtxProxyForwarder } from "./ctx-proxy-forwarder.ts";
 import {
+	resolveDelegateTurnLease,
 	verifyDelegateDispatchAuthority,
+	watchDelegateLease,
 	type DelegatePreDispatchAbortReason,
 } from "./dispatch-guard.ts";
+import { fenceDelegateTurn, waitForActiveDelegateDrain } from "./turn-fence.ts";
 import {
 	evictExecdActorPersistentHomes, isEphemeralHomeForcedByEnv, readHostDevinCredentialsFile,
 	recordPersistentHomeWorkDir, resolveDelegatePersistentSlotId, resolveHostDevinCredentialsFile,
@@ -1356,28 +1359,30 @@ export class DelegateAdapter {
 
 			// Bounded post-abort drain aligned with OAR disposeTimeoutMs + launcher kill grace so child trees die before HOME/lease cleanup.
 			let abortGraceTimer: NodeJS.Timeout | undefined;
-			let forceAbortDrained = false, forceSealTimedOut = false, promptAndTurnCompleted = false;
+			let forceAbortDrained = false, promptAndTurnCompleted = false;
 			const forceSealWaitMs = computeDelegateForceSealWaitMs(killGraceMs, isPersistentOar);
-			let resolveForceDrainRaw!: () => void;
-			const forceDrainPromise = new Promise<void>((r) => { resolveForceDrainRaw = r; });
-			const clearAbortGraceTimer = () => { if (abortGraceTimer) { clearTimeout(abortGraceTimer); abortGraceTimer = undefined; } };
-			const triggerForceTeardown = () => {
-				if (promptAndTurnCompleted || forceAbortDrained) return;
-				forceAbortDrained = true;
-				let sealTimer: NodeJS.Timeout | undefined;
-				void Promise.race([
-					session.seal({ reason: aborted ? "abort" : timedOut ? "timeout" : "stop" }).then(() => "sealed" as const).catch(() => "sealed" as const),
-					new Promise<"timeout">((r) => { sealTimer = setTimeout(() => r("timeout"), forceSealWaitMs); sealTimer.unref?.(); }),
-				]).then(async (outcome) => {
-					if (sealTimer) { clearTimeout(sealTimer); sealTimer = undefined; }
-					if (outcome === "timeout") forceSealTimedOut = true;
+			const sealSession = async (reason: string, force = false) => {
+				const closing = session.seal({ reason }).catch(() => {});
+				const drained = await waitForActiveDelegateDrain([closing], forceSealWaitMs);
+				if (force || !drained) {
 					const handle = getLastHandle();
 					if (handle) {
 						await handle.killTree(Math.min(250, killGraceMs)).catch(() => {});
 					} else if (!session.isSealed && trackedChildPid !== null && trackedChildPid > 1) {
 						killProcessGroupBestEffort(trackedChildPid, "SIGKILL", process.platform !== "win32");
 					}
-				}).finally(() => {
+				}
+				// OAR has its own bounded disposal and verified launcher sweep. An
+				// outer timeout cannot release the workspace while that is in flight.
+				if (!drained && req.dispatchGuard) await closing;
+			};
+			let resolveForceDrainRaw!: () => void;
+			const forceDrainPromise = new Promise<void>((r) => { resolveForceDrainRaw = r; });
+			const clearAbortGraceTimer = () => { if (abortGraceTimer) { clearTimeout(abortGraceTimer); abortGraceTimer = undefined; } };
+			const triggerForceTeardown = () => {
+				if (promptAndTurnCompleted || forceAbortDrained) return;
+				forceAbortDrained = true;
+				void sealSession(aborted ? "abort" : timedOut ? "timeout" : "stop", true).finally(() => {
 					if (state.exitCode === null && state.exitSignal === null) state.exitSignal = "SIGTERM";
 					resolveTurnEnded(); resolveForceDrainRaw();
 				});
@@ -1529,17 +1534,10 @@ export class DelegateAdapter {
 				promptAndTurnCompleted = true; clearAbortGraceTimer();
 				stopTurnTimers();
 				turnAc.signal.removeEventListener("abort", onTurnAbort); safeUnsub();
-				if (!retainSessionAfterTurn && !session.isSealed && !forceSealTimedOut) {
-					let finalSealTimer: NodeJS.Timeout | undefined;
-					try {
-						await Promise.race([
-							session.seal({ reason: aborted ? "abort" : timedOut ? "timeout" : "completed" }).catch(() => {}),
-							new Promise<void>((r) => { finalSealTimer = setTimeout(r, forceSealWaitMs); finalSealTimer.unref?.(); }),
-						]);
-					} finally {
-						if (finalSealTimer) clearTimeout(finalSealTimer);
-					}
-				}
+				// isSealed includes an in-flight dispose. Join the same seal promise
+				// before publishing completion to a waiting replacement run.
+				if (forceAbortDrained) await forceDrainPromise;
+				else if (!retainSessionAfterTurn) await sealSession(aborted ? "abort" : timedOut ? "timeout" : "completed");
 				await deliverablesTracker.flush({ forceTreePass: !deliverablesTracker.sawAnyTool() && route === "cli-template" });
 			}
 
@@ -1705,6 +1703,7 @@ export async function runExecdDelegate(ctx: RunExecdDelegateContext): Promise<De
 	};
 	ctx.activeDelegates.set(runId, activeEntry);
 
+	let stopLeaseWatch: (() => void) | undefined;
 	let lease: AdmissionLease | null = null, ctxProxy: WorkerCapabilityProxy | null = null, retainedDaemonCtxProxy: WorkerCapabilityProxy | null = null;
 	let retainedProxyHandedToAdapter = false;
 	let detachedCgroupCleanup: (() => Promise<void>) | null = null;
@@ -1811,15 +1810,19 @@ export async function runExecdDelegate(ctx: RunExecdDelegateContext): Promise<De
 			error: reason, preDispatchAbortReason: reason, stderr: "", events: [], artifacts: [],
 		});
 		const fallbackKernelSockPath = runtimeEnv.LEAF_KERNEL_SOCK?.trim() || ctx.env.LEAF_KERNEL_SOCK?.trim() || null;
-		const postAdmissionAuth = await verifyDelegateDispatchAuthority({
+		const verifyOptions = {
 			actorId,
 			guard: params.dispatchGuard,
 			fallbackKernelSockPath,
 			env: ctx.env,
-		});
+		};
+		const postAdmissionAuth = await verifyDelegateDispatchAuthority(verifyOptions);
 		if (!postAdmissionAuth.ok) {
 			return buildRpcPreDispatchAbort(postAdmissionAuth.reason);
 		}
+		const fence = await fenceDelegateTurn(activeEntry, ctx.activeDelegates.values(), resolveDelegateTurnLease(verifyOptions));
+		if (fence === "drain_timeout") throw ctx.validationError("DELEGATE_DRAIN_TIMEOUT", "Previous delegate has not exited");
+		if (fence !== "ready") return buildRpcPreDispatchAbort(fence);
 
 		const upstreamProxyUrl = params.upstreamProxyUrl?.trim() || params.sandboxPolicy?.upstreamProxyUrl?.trim() || "";
 		const noProxy = params.noProxy ?? params.sandboxPolicy?.noProxy;
@@ -1845,15 +1848,12 @@ export async function runExecdDelegate(ctx: RunExecdDelegateContext): Promise<De
 		}, realWorkDir, { pathEnv, deferProxyStart: adapter instanceof DelegateAdapter });
 		ctxProxy = preparedProxy.ctxProxy;
 		const childEnv: Record<string, string> = preparedProxy.childEnv;
-		const postProxyAuth = await verifyDelegateDispatchAuthority({
-			actorId,
-			guard: params.dispatchGuard,
-			fallbackKernelSockPath,
-			env: ctx.env,
-		});
+		const postProxyAuth = await verifyDelegateDispatchAuthority(verifyOptions);
 		if (!postProxyAuth.ok) {
 			return buildRpcPreDispatchAbort(postProxyAuth.reason);
 		}
+		stopLeaseWatch = watchDelegateLease(verifyOptions, controller, postProxyAuth.leaseExpiresAt);
+		if (controller.signal.aborted) return buildRpcPreDispatchAbort("turn_not_owned");
 
 		const effectiveSandboxMode: HarnessSandboxMode | undefined = isReadOnly ? "read_only" : params.sandboxMode;
 		const forceFreshSession = params.externalSessionId === null || params.conversationId === null || params.forceFreshSession === true;
@@ -1941,6 +1941,7 @@ export async function runExecdDelegate(ctx: RunExecdDelegateContext): Promise<De
 		}
 	} finally {
 		try {
+			stopLeaseWatch?.();
 			if (!retainedProxyHandedToAdapter) (retainedDaemonCtxProxy as WorkerCapabilityProxy | null)?.setExecutionLease(null);
 			if (ctxProxy) await ctxProxy.close().catch(() => {});
 			await releaseAdmissionLease();

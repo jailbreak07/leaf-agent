@@ -15,6 +15,7 @@ import {
 	type ExecdDelegateSteerParams,
 	type ExecdDelegateSteerResult,
 } from "../delegate/rpc-runner.ts";
+import { isDelegatePreemption, waitForActiveDelegateDrain } from "../delegate/turn-fence.ts";
 import { evictExecdActorPersistentHomes, type PersistentHomeWorkDirRecord } from "../delegate/home-gc.ts";
 import type { ExecdPingResult, ExecdResponse, ExecuteToolParams } from "../daemon.ts";
 import { ensureAccessibleChildTmpEnv, removeExecdWorkerTmpDir, type SandboxDriver } from "../sandbox/driver.ts";
@@ -245,27 +246,7 @@ const TERMINAL_ACTOR_CLOSE_REASONS = new Set([
 	"user_delete",
 ]);
 
-const DEFAULT_TERMINAL_DRAIN_WAIT_MS = 2_500;
 const CTX_POST_END_CUTOFF_REASON = "ctx_post_end_cutoff";
-
-async function waitForActiveDelegateDrain(
-	drainingPromises: readonly Promise<void>[],
-	maxWaitMs = DEFAULT_TERMINAL_DRAIN_WAIT_MS,
-): Promise<void> {
-	if (drainingPromises.length === 0) return;
-	let timer: NodeJS.Timeout | undefined;
-	try {
-		await Promise.race([
-			Promise.allSettled(drainingPromises),
-			new Promise<void>((resolve) => {
-				timer = setTimeout(resolve, maxWaitMs);
-				timer.unref?.();
-			}),
-		]);
-	} finally {
-		if (timer) clearTimeout(timer);
-	}
-}
 
 /**
  * Unconditional `delegate.cancel` sweep (`B4.1`):
@@ -296,6 +277,7 @@ export async function cancelDaemonDelegateOrActor(
 			: "delegate.cancel";
 	const isTerminal = cancelParams.terminal === true || TERMINAL_ACTOR_CLOSE_REASONS.has(cancelReason);
 	const isCleanPostEndCutoff = !isTerminal && cancelReason === CTX_POST_END_CUTOFF_REASON;
+	const waitForDrain = isTerminal || isCleanPostEndCutoff || isDelegatePreemption(cancelReason);
 
 	let cancelled = false;
 	const actorsToClose = new Set<string>();
@@ -306,7 +288,7 @@ export async function cancelDaemonDelegateOrActor(
 		if (direct) {
 			if (direct.actorId) actorsToClose.add(direct.actorId);
 			if (isTerminal) direct.evictHomeOnExit = true;
-			if ((isTerminal || isCleanPostEndCutoff) && direct.done) drainingPromises.add(direct.done);
+			if (waitForDrain && direct.done) drainingPromises.add(direct.done);
 			if (!direct.controller.signal.aborted) {
 				direct.controller.abort(cancelReason);
 				cancelled = true;
@@ -319,7 +301,7 @@ export async function cancelDaemonDelegateOrActor(
 		if (matchActor || matchRun) {
 			if (entry.actorId) actorsToClose.add(entry.actorId);
 			if (isTerminal) entry.evictHomeOnExit = true;
-			if ((isTerminal || isCleanPostEndCutoff) && entry.done) drainingPromises.add(entry.done);
+			if (waitForDrain && entry.done) drainingPromises.add(entry.done);
 			if (!entry.controller.signal.aborted) {
 				entry.controller.abort(cancelReason);
 				cancelled = true;
@@ -370,8 +352,8 @@ export async function cancelDaemonDelegateOrActor(
 			if (typeof closed === "number" && closed > 0) cancelled = true;
 		}
 	}
+	if (waitForDrain && !isCleanPostEndCutoff) await waitForActiveDelegateDrain([...drainingPromises]);
 	if (isTerminal) {
-		await waitForActiveDelegateDrain([...drainingPromises]);
 		const evictActors = rawActorId ? new Set([rawActorId, ...actorsToClose]) : actorsToClose;
 		for (const actorToEvict of evictActors) {
 			if (deps.delegateAdapter) {
