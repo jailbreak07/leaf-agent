@@ -8,7 +8,6 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { remoteContextAsync } from './remote-cas-context.ts';
-import type { StatementSync } from 'node:sqlite';
 import {
   DEFAULT_WORKTREE_LEASE_TTL_MS, MIN_WORKTREE_LEASE_TTL_MS, tryLockHostWriteback, canonicalHostRoot,
   findRecoverableKernelRestartRemoteAttemptInDb,
@@ -53,8 +52,8 @@ import {
   budgetLimits,
   clearLiveActorContextTelemetry,
   getWorkspaceBudgetInFlightCents,
-  inboxDeliveryReadySql,
-  nonCancelledInboxSqlPredicate,
+  createTurnDispatchReads,
+  type TurnDispatchReadRepository,
   queryActorPostCompactMetricsLight,
   queryLiveDbEpoch,
   readDbVersionSnapshot,
@@ -542,26 +541,12 @@ export class GatewayNodeTurnDispatcher {
   private readonly onTurnResult?: (result: NodeTurnResultRecord) => void;
   private readonly onLiveEvent?: (event: LiveEvent) => void;
   private readonly maxStoredTurnResults: number;
-  private readonly stmtCache: RunnableQueryStmtCache = { runnableStmt: null, inboxMetaStmt: null, initialized: false };
+  private readonly stmtCache: RunnableQueryStmtCache = { initialized: false };
   private readonly runnableCursor: RunnableActorCursor = {};
   private readonly placementGrace = new Map<string, { seq: number; since: number }>();
   private readonly revokedNodes = new Set<string>();
   private offlineCheck: ReturnType<typeof setTimeout> | null = null;
-  private stmtInboxUndrained: StatementSync | null = null;
-  private stmtTurnAttemptStatus: StatementSync | null = null;
-  private turnAttemptStatusPrepared = false;
-  private stmtActiveTurnAttempt: StatementSync | null = null;
-  private activeTurnAttemptPrepared = false;
-  private stmtLatestTurnAttempt: StatementSync | null = null;
-  private latestTurnAttemptPrepared = false;
-  private stmtRunningTurnAttemptByTurnId: StatementSync | null = null;
-  private runningTurnAttemptByTurnIdPrepared = false;
-  private stmtTurnAttemptLimitsByTurnId: StatementSync | null = null;
-  private turnAttemptLimitsByTurnIdPrepared = false;
-  private stmtTurnAttemptLimitsByInboxSeq: StatementSync | null = null;
-  private turnAttemptLimitsByInboxSeqPrepared = false;
-  private stmtWorktreeLeaseStatus: StatementSync | null = null;
-  private worktreeLeaseStatusPrepared = false;
+  private readonly dispatchReads?: TurnDispatchReadRepository;
   private readonly dispatchedByActor = new Map<string, DispatchedActorRecord>();
   // Generic remote-cas runtimes advertise agentType="default". Keep the
   // resolved CLI separately so cliMaxConcurrent still accounts for them after
@@ -648,6 +633,7 @@ export class GatewayNodeTurnDispatcher {
     this.workspaceStore = opts.workspaceStore;
     this.putInputManifest = opts.putInputManifest;
     this.nodeBridge = opts.nodeBridge; this.store = opts.store;
+    this.dispatchReads = opts.store?.db ? createTurnDispatchReads(opts.store.db) : undefined;
     this.stmtCache.tracesDir = opts.store?.tracesDir;
     this.customGetSchedulerState = opts.getSchedulerState; this.customListRunnable = opts.listRunnable;
     this.env = opts.env ?? process.env; this.getNodeDispatchPolicy = opts.getNodeDispatchPolicy;
@@ -1028,11 +1014,10 @@ export class GatewayNodeTurnDispatcher {
         if (item.actorId) knownActors.add(item.actorId);
       }
     } catch { /* best-effort */ }
-    if (this.store?.db) {
+    if (this.dispatchReads) {
       try {
-        const rows = this.store.db.prepare('SELECT id FROM actors').all() as Array<{ id?: unknown }>;
-        for (const row of rows) {
-          if (typeof row?.id === 'string' && row.id.trim()) knownActors.add(row.id.trim());
+        for (const id of this.dispatchReads.actors.listIds()) {
+          if (typeof id === 'string' && id.trim()) knownActors.add(id.trim());
         }
       } catch { /* optional in mock stores */ }
     }
@@ -3311,7 +3296,7 @@ export class GatewayNodeTurnDispatcher {
 
   private isAdoptedRoot(actorId: string): boolean {
     try {
-      return this.store?.db.prepare('SELECT kind FROM actors WHERE id = ?').get(actorId)?.kind === 'root';
+      return this.dispatchReads?.actors.getKind(actorId) === 'root';
     } catch {
       return false;
     }
@@ -3330,11 +3315,9 @@ export class GatewayNodeTurnDispatcher {
     // Legacy records may predate cliId. Re-run the normal actor routing plan
     // when the Kernel DB is available so the fallback follows current model /
     // settings policy instead of trusting a generic node advertisement.
-    if (this.store?.db) {
+    if (this.dispatchReads) {
       try {
-        const row = this.store.db.prepare('SELECT kind, model FROM actors WHERE id = ?').get(actorId) as
-          | { kind?: unknown; model?: unknown }
-          | undefined;
+        const row = this.dispatchReads.actors.getRouting(actorId);
         const candidate: RunnableActorCandidate = {
           actorId,
           kind: typeof row?.kind === 'string' && row.kind.trim() ? row.kind.trim() : 'worker',
@@ -3896,10 +3879,9 @@ export class GatewayNodeTurnDispatcher {
   }
 
   private isInboxSeqStillUndrained(seq: number): boolean {
-    if (!this.store?.db) return false;
+    if (!this.dispatchReads) return false;
     try {
-      if (!this.stmtInboxUndrained) this.stmtInboxUndrained = this.store.db.prepare(`SELECT 1 AS ok FROM inbox WHERE seq = ? AND drained_at IS NULL LIMIT 1`);
-      return this.stmtInboxUndrained.get(seq) !== undefined;
+      return this.dispatchReads.inbox.isUndrained(seq);
     } catch {
       // A transient SQLite read error is not evidence of a successful drain.
       return true;
@@ -3918,21 +3900,9 @@ export class GatewayNodeTurnDispatcher {
     | { readonly state: 'missing' }
     | { readonly state: 'unavailable' }
     | { readonly state: 'error' } {
-    if (!this.store?.db) return { state: 'unavailable' };
+    if (!this.dispatchReads) return { state: 'unavailable' };
     try {
-      if (!this.worktreeLeaseStatusPrepared) {
-        this.stmtWorktreeLeaseStatus = this.store.db.prepare(
-          `SELECT status, lease_epoch, expires_at
-           FROM worktree_leases
-           WHERE lease_id = ?
-           LIMIT 1`,
-        );
-        this.worktreeLeaseStatusPrepared = true;
-      }
-      if (!this.stmtWorktreeLeaseStatus) return { state: 'unavailable' };
-      const row = this.stmtWorktreeLeaseStatus.get(leaseId) as
-        | { status?: unknown; lease_epoch?: unknown; expires_at?: unknown }
-        | undefined;
+      const row = this.dispatchReads.worktreeLeases.getStatus(leaseId);
       if (!row || typeof row.status !== 'string' || !row.status.trim()) return { state: 'missing' };
       const leaseEpoch = Number(row.lease_epoch);
       const expiresAt = Number(row.expires_at);
@@ -3972,23 +3942,9 @@ export class GatewayNodeTurnDispatcher {
     | { readonly state: 'missing' }
     | { readonly state: 'unavailable' }
     | { readonly state: 'error' } {
-    if (!this.store?.db) return { state: 'unavailable' };
+    if (!this.dispatchReads) return { state: 'unavailable' };
     try {
-      if (!this.turnAttemptStatusPrepared) {
-        const stmt = this.store.db.prepare(
-          `SELECT status, failure_reason, recovery_source, settled_at
-           FROM turn_attempts
-           WHERE actor_id = ? AND turn_id = ?
-           ORDER BY lease_epoch DESC
-           LIMIT 1`,
-        );
-        this.stmtTurnAttemptStatus = stmt;
-        this.turnAttemptStatusPrepared = true;
-      }
-      if (!this.stmtTurnAttemptStatus) return { state: 'unavailable' };
-      const row = this.stmtTurnAttemptStatus.get(actorId, turnId) as
-        | { status?: unknown; failure_reason?: unknown; recovery_source?: unknown; settled_at?: unknown }
-        | undefined;
+      const row = this.dispatchReads.turnAttempts.getStatus(actorId, turnId);
       if (!row || typeof row.status !== 'string' || !row.status.trim()) return { state: 'missing' };
       return {
         state: 'found',
@@ -4010,36 +3966,9 @@ export class GatewayNodeTurnDispatcher {
     | { readonly state: 'missing' }
     | { readonly state: 'unavailable' }
     | { readonly state: 'error' } {
-    if (!this.store?.db) return { state: 'unavailable' };
+    if (!this.dispatchReads) return { state: 'unavailable' };
     try {
-      let stmt: StatementSync | null;
-      if (onlyRunning) {
-        if (!this.activeTurnAttemptPrepared) {
-          this.stmtActiveTurnAttempt = this.store.db.prepare(
-            `SELECT turn_id, lease_epoch
-             FROM turn_attempts
-             WHERE actor_id = ? AND status = 'running'
-             ORDER BY lease_epoch DESC
-             LIMIT 1`,
-          );
-          this.activeTurnAttemptPrepared = true;
-        }
-        stmt = this.stmtActiveTurnAttempt;
-      } else {
-        if (!this.latestTurnAttemptPrepared) {
-          this.stmtLatestTurnAttempt = this.store.db.prepare(
-            `SELECT turn_id, lease_epoch
-             FROM turn_attempts
-             WHERE actor_id = ?
-             ORDER BY lease_epoch DESC
-             LIMIT 1`,
-          );
-          this.latestTurnAttemptPrepared = true;
-        }
-        stmt = this.stmtLatestTurnAttempt;
-      }
-      if (!stmt) return { state: 'unavailable' };
-      const row = stmt.get(actorId) as { turn_id?: unknown; lease_epoch?: unknown } | undefined;
+      const row = this.dispatchReads.turnAttempts.getLatest(actorId, onlyRunning ? 'running' : 'all');
       if (!row || typeof row.turn_id !== 'string' || !row.turn_id.trim()) return { state: 'missing' };
       const leaseEpoch = Number(row.lease_epoch);
       return {
@@ -4063,22 +3992,9 @@ export class GatewayNodeTurnDispatcher {
   private queryRunningTurnAttemptByTurnId(
     turnId: string,
   ): { readonly actorId: string; readonly leaseEpoch: number; readonly startedAt: number } | null {
-    if (!this.store?.db) return null;
+    if (!this.dispatchReads) return null;
     try {
-      if (!this.runningTurnAttemptByTurnIdPrepared) {
-        this.stmtRunningTurnAttemptByTurnId = this.store.db.prepare(
-          `SELECT actor_id, lease_epoch, started_at
-           FROM turn_attempts
-           WHERE turn_id = ? AND status = 'running'
-           ORDER BY lease_epoch DESC
-           LIMIT 1`,
-        );
-        this.runningTurnAttemptByTurnIdPrepared = true;
-      }
-      if (!this.stmtRunningTurnAttemptByTurnId) return null;
-      const row = this.stmtRunningTurnAttemptByTurnId.get(turnId) as
-        | { actor_id?: unknown; lease_epoch?: unknown; started_at?: unknown }
-        | undefined;
+      const row = this.dispatchReads.turnAttempts.getRunningByTurn(turnId);
       if (!row || typeof row.actor_id !== 'string' || !row.actor_id.trim()) return null;
       const leaseEpoch = Number(row.lease_epoch);
       if (!Number.isInteger(leaseEpoch) || leaseEpoch <= 0) return null;
@@ -4233,12 +4149,8 @@ export class GatewayNodeTurnDispatcher {
   }
 
   private interruptedByKernelRestart(receipt: NodeTurnResultRecord | undefined, epoch: number | undefined): boolean {
-    if (!this.store?.db || !receipt?.actorId || !epoch || receipt.outcome !== 'ok') return false;
-    const row = this.store.db.prepare(`SELECT recovery_source, failure_reason FROM turn_attempts
-      WHERE actor_id=? AND turn_id=? AND lease_epoch=? AND status='interrupted'`)
-      .get(receipt.actorId, receipt.turnId, epoch) as
-      | { recovery_source?: unknown; failure_reason?: unknown }
-      | undefined;
+    if (!this.dispatchReads || !receipt?.actorId || !epoch || receipt.outcome !== 'ok') return false;
+    const row = this.dispatchReads.turnAttempts.getInterruption(receipt.actorId, receipt.turnId, epoch);
     return Boolean(row && isRecoverableRemoteAttemptInterruption(row.recovery_source, row.failure_reason));
   }
 
@@ -4375,7 +4287,7 @@ export class GatewayNodeTurnDispatcher {
   }
 
   private hasExhaustedTurnAttempts(actorId: string, seq: number, turnId?: string): boolean {
-    if (!this.store?.db) return false;
+    if (!this.dispatchReads) return false;
     const isExhausted = (row: { attempt_num?: unknown; max_attempts?: unknown } | undefined): boolean => {
       if (!row) return false;
       const attemptNum = Number(row.attempt_num);
@@ -4384,44 +4296,13 @@ export class GatewayNodeTurnDispatcher {
     };
     if (turnId) {
       try {
-        if (!this.turnAttemptLimitsByTurnIdPrepared) {
-          this.stmtTurnAttemptLimitsByTurnId = this.store.db.prepare(
-            `SELECT attempt_num, max_attempts
-             FROM turn_attempts
-             WHERE actor_id = ? AND turn_id = ?
-             ORDER BY lease_epoch DESC
-             LIMIT 1`,
-          );
-          this.turnAttemptLimitsByTurnIdPrepared = true;
-        }
-        if (this.stmtTurnAttemptLimitsByTurnId) {
-          const row = this.stmtTurnAttemptLimitsByTurnId.get(actorId, turnId) as
-            | { attempt_num?: unknown; max_attempts?: unknown }
-            | undefined;
-          if (isExhausted(row)) return true;
-        }
+        if (isExhausted(this.dispatchReads.turnAttempts.getLimitsByTurn(actorId, turnId))) return true;
       } catch {
         // Minimal/legacy DB without turn_attempts table.
       }
     }
     try {
-      if (!this.turnAttemptLimitsByInboxSeqPrepared) {
-        this.stmtTurnAttemptLimitsByInboxSeq = this.store.db.prepare(
-          `SELECT tai.attempt_num, ta.max_attempts
-           FROM turn_attempt_inbox tai
-           JOIN turn_attempts ta ON ta.actor_id = tai.actor_id AND ta.attempt_id = tai.attempt_id
-           WHERE tai.actor_id = ? AND tai.inbox_seq = ?
-           ORDER BY ta.lease_epoch DESC, tai.attempt_num DESC
-           LIMIT 1`,
-        );
-        this.turnAttemptLimitsByInboxSeqPrepared = true;
-      }
-      if (this.stmtTurnAttemptLimitsByInboxSeq) {
-        const row = this.stmtTurnAttemptLimitsByInboxSeq.get(actorId, seq) as
-          | { attempt_num?: unknown; max_attempts?: unknown }
-          | undefined;
-        if (isExhausted(row)) return true;
-      }
+      if (isExhausted(this.dispatchReads.turnAttempts.getLimitsByInboxSeq(actorId, seq))) return true;
     } catch {
       // Minimal/legacy DB without turn_attempt_inbox/turn_attempts tables.
     }
@@ -4481,11 +4362,9 @@ export class GatewayNodeTurnDispatcher {
     if (otherNodes.length === 0) return false;
     let actorKind = 'worker';
     let actorModel: string | null = null;
-    if (this.store?.db) {
+    if (this.dispatchReads) {
       try {
-        const row = this.store.db.prepare('SELECT kind, model FROM actors WHERE id = ?').get(actorId) as
-          | { kind?: unknown; model?: unknown }
-          | undefined;
+        const row = this.dispatchReads.actors.getRouting(actorId);
         if (typeof row?.kind === 'string' && row.kind.trim()) actorKind = row.kind.trim();
         if (typeof row?.model === 'string' && row.model.trim()) actorModel = row.model.trim();
       } catch { /* ignore */ }
@@ -4553,27 +4432,19 @@ export class GatewayNodeTurnDispatcher {
     artifactOverflow: boolean,
     kernelLease?: { actorId: string; leaseEpoch: number },
   ): BoundaryRequest | undefined {
-    const db = this.store!.db;
-    const actor = db.prepare('SELECT parent_id, kind FROM actors WHERE id=?').get(actorId);
-    const parent = actor?.parent_id ? 'parent' : (actor?.kind === 'worker'
-      ? db.prepare("SELECT id FROM actors WHERE kind='root' LIMIT 1").get()?.id : undefined);
+    const reads = this.dispatchReads!;
+    const actor = reads.actors.getParent(actorId);
+    const parent = actor?.parent_id ? 'parent' : (actor?.kind === 'worker' ? reads.actors.getRootId() : undefined);
     const { turnId, issueId } = receipt;
     const meta = { turnId, ...(issueId ? { issueId } : {}) };
     const messages: NonNullable<BoundaryRequest['messages']> = [];
     let deferredSeq: number | undefined;
-    const selectInput = db.prepare(
-      'SELECT kind, payload, sender_id, created_at, read_urgency FROM inbox WHERE target_actor_id=? AND seq=? AND drained_at IS NULL',
-    );
     for (const seq of seqs) {
-      const row = selectInput.get(actorId, seq);
+      const row = reads.inbox.getUndrainedInput(actorId, seq);
       if (!row) return;
       if (seq === seqs[0] && row.read_urgency === 'interrupt' && receipt.outcome === 'ok') {
         // Reconstruct the hold from durable membership, including after a restart.
-        deferredSeq = db.prepare(`SELECT i.seq FROM turn_attempt_inbox tai
-          JOIN inbox i ON i.target_actor_id=tai.actor_id AND i.seq=tai.inbox_seq
-          WHERE tai.actor_id=? AND tai.status='interrupted' AND i.drained_at IS NULL
-            AND i.seq < ? AND (i.ref_id IS NULL OR i.ref_id=? OR ? IS NULL)
-          ORDER BY i.seq LIMIT 1`).get(actorId, seq, issueId ?? null, issueId ?? null)?.seq as number | undefined;
+        deferredSeq = reads.inbox.findPriorInterrupted(actorId, seq, issueId);
       }
       const prompt = parseRoutingMetaFromInboxPayload(seq, String(row.kind), String(row.payload)).prompt;
       if (prompt) messages.push({
@@ -4740,7 +4611,7 @@ export class GatewayNodeTurnDispatcher {
   // executor tracked by this dispatcher can only publish through this lock.
   private assertNoOtherHostWriter(actorId: string, receipt: NodeTurnResultRecord): void {
     const db = this.store?.db;
-    if (!db) return;
+    if (!db || !this.dispatchReads) return;
     const roots = [receipt.workspaceBinding?.root, receipt.deliverablesBinding?.hostDir]
       .filter((dir): dir is string => !!dir).map(canonicalHostRoot);
     const issueId = receipt.deliverablesBinding?.issueId;
@@ -4749,9 +4620,7 @@ export class GatewayNodeTurnDispatcher {
       return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
     };
     const overlaps = (dir: string) => roots.some(root => contains(root, dir) || contains(dir, root));
-    const peers = db.prepare(`SELECT t.actor_id, t.turn_id, t.lease_epoch, t.host_scope_json, a.work_dir, a.issue_id
-      FROM turn_attempts t LEFT JOIN actors a ON a.id = t.actor_id
-      WHERE t.status = 'running' AND t.actor_id <> ?`).all(actorId);
+    const peers = this.dispatchReads.turnAttempts.listRunningPeerScopes(actorId);
     for (const peer of peers) {
       const other = this.dispatchedByActor.get(String(peer.actor_id));
       const pending = this.pendingDrains.get(String(peer.turn_id));
@@ -4780,22 +4649,18 @@ export class GatewayNodeTurnDispatcher {
   // a completed node releases its worktree lease before boundary.commit.
   // A newer path lease (even one since released) fences compensation too.
   private hostWriteGuard(actorId: string, receipt: NodeTurnResultRecord, epoch?: number): () => void {
-    const db = this.store?.db;
-    if (!db) return () => {};
-    const latest = db.prepare(`SELECT turn_id, lease_epoch, status FROM turn_attempts
-      WHERE actor_id = ? ORDER BY lease_epoch DESC LIMIT 1`);
+    const reads = this.dispatchReads;
+    if (!reads) return () => {};
     const workspace = receipt.workspaceBinding;
-    const pathLease = workspace?.worktree && db.prepare(`SELECT turn_id, lease_epoch FROM worktree_leases
-      WHERE worktree_path = ? ORDER BY lease_epoch DESC LIMIT 1`);
     return () => {
-      const turn = latest.get(actorId);
-      const lease = workspace && pathLease?.get(workspace.root);
+      const turn = reads.turnAttempts.getLatestOwner(actorId);
+      const lease = workspace?.worktree && reads.worktreeLeases.getLatestForPath(workspace.root);
       const turnChanged = turn && (turn.turn_id !== receipt.turnId ||
         (epoch !== undefined && (turn.lease_epoch !== epoch || turn.status !== 'running')));
       const pathChanged = lease && (lease.turn_id !== receipt.turnId || lease.lease_epoch !== receipt.leaseEpoch);
       // The socket-backed dispatcher and the Kernel share the same durable
       // store. Missing evidence there cannot authorize a host mutation.
-      const missingOwner = this.ownedRpcClient && (!epoch || !turn || (pathLease && !lease));
+      const missingOwner = this.ownedRpcClient && (!epoch || !turn || (workspace?.worktree && !lease));
       if (missingOwner || turnChanged || pathChanged) {
         throw Object.assign(new Error('TURN_NOT_OWNED: host writeback superseded'), { code: 'TURN_NOT_OWNED' });
       }
@@ -4807,18 +4672,17 @@ export class GatewayNodeTurnDispatcher {
   // prove rejection: GroupCommit may still be processing a disconnected RPC.
   private hasCommittedBoundary(boundary: Pick<BoundaryRequest, 'actorId' | 'turnId' | 'leaseEpoch' | 'idempotencyKey'>): boolean {
     if (!boundary.idempotencyKey) return false;
-    const row = this.store!.db.prepare(
-      'SELECT response_json FROM boundary_batches WHERE actor_id = ? AND idempotency_key = ?',
-    ).get(boundary.actorId, boundary.idempotencyKey);
-    if (!row) return false;
-    const meta = JSON.parse(String(row.response_json))._idemMeta;
+    const reads = this.dispatchReads!;
+    const response = reads.boundaries.getResponse(boundary.actorId, boundary.idempotencyKey);
+    if (response === undefined) return false;
+    const meta = JSON.parse(response)._idemMeta;
     if (meta?.op !== 'boundary.commit' || meta.spendReconciliationOnly || meta.turnId !== (boundary.turnId ?? null)) return false;
     if (meta.leaseEpoch === (boundary.leaseEpoch ?? null)) return true;
     // The Gateway journal always names the execution, even after a delivery
     // on a new epoch committed and the reply was lost.
-    return !!boundary.leaseEpoch && !!meta.leaseEpoch && !!this.store!.db.prepare(`SELECT 1 FROM turn_attempts
-      WHERE actor_id=? AND turn_id=? AND lease_epoch=? AND remote_receipt_epoch=?`)
-      .get(boundary.actorId, boundary.turnId!, meta.leaseEpoch, boundary.leaseEpoch);
+    return !!boundary.leaseEpoch && !!meta.leaseEpoch && reads.turnAttempts.hasReceiptEpoch(
+      boundary.actorId, boundary.turnId!, meta.leaseEpoch, boundary.leaseEpoch,
+    );
   }
 
   private drainRemoteCasInbox(
@@ -4941,11 +4805,9 @@ export class GatewayNodeTurnDispatcher {
         let workspacePlan: StagedApplyPlan<void> | null = null;
         if (receipt?.outcome === 'ok' && receipt.workspaceBinding) {
           if (!this.workspaceStore) throw new Error('remote_cas_store_unavailable');
-          if (this.store?.db) {
+          if (this.dispatchReads) {
             const binding = receipt.workspaceBinding;
-            const actor = this.store.db.prepare(binding.worktree
-              ? 'SELECT work_dir, workspace_json FROM actors WHERE id = ?'
-              : 'SELECT work_dir FROM actors WHERE id = ?').get(actorId);
+            const actor = this.dispatchReads.actors.getWorkspace(actorId, Boolean(binding.worktree));
             if (binding.worktree) {
               const current = parseActorWorkspaceBindingJson(typeof actor?.workspace_json === 'string' ? actor.workspace_json : null);
               if (current?.kind !== 'worktree' || current.branch !== binding.worktree.branch ||
@@ -5449,15 +5311,9 @@ export class GatewayNodeTurnDispatcher {
   }
 
   private queryLiveWorktreeLeaseForTurn(turnId: string, nodeId: string): DispatchedWorktreeLease | undefined {
-    if (!this.store?.db) return undefined;
+    if (!this.dispatchReads) return undefined;
     try {
-      const row = this.store.db.prepare(
-        `SELECT lease_id, lease_epoch, worktree_path
-         FROM worktree_leases
-         WHERE turn_id = ? AND node_id = ? AND status IN ('active', 'waiting_node')
-         ORDER BY lease_epoch DESC
-         LIMIT 1`,
-      ).get(turnId, nodeId) as { lease_id?: unknown; lease_epoch?: unknown; worktree_path?: unknown } | undefined;
+      const row = this.dispatchReads.worktreeLeases.findLiveForTurn(turnId, nodeId);
       if (!row || typeof row.lease_id !== 'string' || typeof row.worktree_path !== 'string') return undefined;
       const leaseEpoch = Number(row.lease_epoch);
       if (!Number.isInteger(leaseEpoch) || leaseEpoch <= 0) return undefined;
@@ -5704,19 +5560,15 @@ export class GatewayNodeTurnDispatcher {
   private holdIdleWorkersOnRevokedNode(nodeId: string): void {
     // A revoked pin blocks both queued workers and workers between turns.
     // Match the Kernel's placement guard without waiting for a dispatch tick.
-    if (!this.store?.db || !this.rpcFn || !this.workerDispatchEnabled()) return;
+    const reads = this.dispatchReads;
+    if (!reads || !this.store?.db || !this.rpcFn || !this.workerDispatchEnabled()) return;
     const db = this.store.db;
     const now = this.now();
-    const idle = db.prepare("SELECT id FROM actors WHERE kind = 'worker' AND status = 'idle'").all();
-    const ready = db.prepare(`SELECT i.seq FROM inbox i WHERE i.target_actor_id = ? AND i.drained_at IS NULL
-      AND i.deliver_at <= ? AND ${inboxDeliveryReadySql('i')} AND ${nonCancelledInboxSqlPredicate('i')}
-      AND i.read_urgency != 'next' ORDER BY i.seq LIMIT 1`);
-    for (const row of idle) {
-      const actorId = String(row.id);
+    for (const actorId of reads.actors.listIdleWorkerIds()) {
       const opts = queryActorTurnTimeoutOptionsFromDb(db, this.stmtCache, actorId, now, this.soonWakeupMs);
       if (opts.preferredNodeId === nodeId) {
-        const head = ready.get(actorId, now);
-        this.trackLeaseOp(this.holdPlacement(actorId, head ? Number(head.seq) : null, `credential_revoked: ${nodeId}`));
+        const head = reads.inbox.findReadyHead(actorId, now);
+        this.trackLeaseOp(this.holdPlacement(actorId, head ?? null, `credential_revoked: ${nodeId}`));
       }
     }
   }
@@ -5747,14 +5599,10 @@ export class GatewayNodeTurnDispatcher {
 
     const targets = pin ? nodes.filter(n => n.nodeId === pin) : nodes;
     let reconnecting = targets.some(n => !eligible.includes(n) || n.runtimes.some(rt => !isRuntimeHealthy(rt)));
-    const db = this.store?.db;
-    if (db && (!pin || !targets.length)) {
+    if (this.dispatchReads && (!pin || !targets.length)) {
       // The WSS cache starts empty and can evict disconnected nodes. Count
       // paired nodes even before hello and legacy nodes without credentials.
-      const registered = db.prepare(`SELECT node_id, status = 'revoked' AS revoked FROM node_credentials
-        WHERE (? IS NULL OR node_id = ?)
-        UNION ALL SELECT node_id, 0 FROM nodes WHERE (? IS NULL OR node_id = ?)
-        AND node_id NOT IN (SELECT node_id FROM node_credentials)`).all(pin ?? null, pin ?? null, pin ?? null, pin ?? null);
+      const registered = this.dispatchReads.nodes.listRegisteredPresence(pin);
       if (pin && registered.some(row => row.revoked)) return `credential_revoked: ${pin}`;
       reconnecting ||= registered.some(row => !row.revoked && !nodes.some(n => n.nodeId === row.node_id));
     }
