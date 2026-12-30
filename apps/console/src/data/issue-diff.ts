@@ -13,7 +13,7 @@ export interface IssueDiffReviewSummary {
 		checks: Array<{ label: string; exitCode: number; finishedAt: number }>;
 	};
 	totals: { files: number; added: number; deleted: number }; partial: boolean;
-	workspaceTotals?: IssueDiffReviewSummary["totals"]; sensitiveHiddenCount?: number;
+	workspaceTotals?: IssueDiffReviewSummary["totals"]; sensitiveHiddenCount?: number; githubCompareUrl?: string;
 }
 export interface IssueDiffFileEntry {
 	id: string; path: string; oldPath: string | null;
@@ -26,11 +26,21 @@ interface DiffFetchOptions { signal?: AbortSignal; fetchImpl?: typeof fetch; }
 
 const diffPath = (issueId: string, query?: string) => `/api/issues/${encodeURIComponent(issueId)}/diff${query ? `?${query}` : ""}`;
 
-export type ReviewAction = "path" | "preflight" | "discard" | "merge" | "open-in-editor";
-export function reviewAction(issueId: string, review: IssueDiffReviewSummary, action: ReviewAction, fetchImpl?: typeof fetch, cleanup = false) {
-	return apiFetch<{ path?: string; opened?: boolean; removed?: boolean; ok?: boolean }>(diffPath(issueId, `review=${encodeURIComponent(review.id)}`), {
-		method: "POST", fetchImpl, body: { action, confirm: action === "discard" || cleanup ? review.branch : undefined,
-			cleanup: cleanup || undefined },
+export type ReviewAction = "path" | "preflight" | "discard" | "merge" | "open-in-editor" | "apply_local" | "prepare_pr";
+export function reviewAction(
+	issueId: string,
+	review: IssueDiffReviewSummary,
+	action: ReviewAction,
+	fetchImpl?: typeof fetch,
+	cleanup = false,
+	options: { mode?: "merge" | "squash"; message?: string } = {},
+) {
+	return apiFetch<{ path?: string; opened?: boolean; removed?: boolean; ok?: boolean; githubCompareUrl?: string }>(diffPath(issueId, `review=${encodeURIComponent(review.id)}`), {
+		method: "POST", fetchImpl,
+		timeoutMs: action === "prepare_pr" || action === "apply_local" || action === "merge" ? 180_000 : undefined,
+		body: { action, confirm: action === "discard" || cleanup ? review.branch : undefined,
+			cleanup: cleanup || undefined, mode: action === "merge" && options.mode === "squash" ? "squash" : undefined,
+			message: action === "merge" && options.mode === "squash" && options.message?.trim() ? options.message : undefined },
 	});
 }
 

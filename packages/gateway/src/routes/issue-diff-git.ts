@@ -112,6 +112,7 @@ export interface VerifiedWorktreeTarget {
   // Historical diffs use the first parent as base. Count source commits up to
   // the second parent for a merge, or the commit itself for linear history.
   mergedSourceHead?: string;
+  mode?: 'merge' | 'squash';
   actorId: string;
   rawRepo: string;
   rawWorktree: string | null;
@@ -124,6 +125,23 @@ export interface VerifiedWorktreeTarget {
   head: string;
   base: string;
   worktreeRemoved: boolean;
+}
+
+export interface SquashLanding {
+  head: string;
+  base: string;
+  mergedSourceHead: string;
+  squashTree: string;
+}
+
+// A squash has no ancestry edge to the worker tip. Verify the exact one-parent
+// commit and its result tree, which can include independent target edits.
+export async function matchesSquashCommit(repo: string, landing: SquashLanding): Promise<boolean> {
+  const result = await runSafeGit(repo, [
+    '--no-replace-objects', 'show', '--no-patch', '--no-notes', '--no-show-signature',
+    '--format=%T %P', '--end-of-options', landing.head, '--',
+  ]);
+  return result.ok && result.stdout.toString().trim() === `${landing.squashTree} ${landing.base}`;
 }
 
 export function runSafeGit(
@@ -203,24 +221,35 @@ function branchRefFilePath(repoCommonDir: string, branch: string): string {
   return path.join(repoCommonDir, 'refs', 'heads', ...branch.split('/'));
 }
 
+// A temporary bare repository exposes the reviewed objects without importing
+// checkout-local hooks, remote configuration, or credential/SSH commands.
+export async function withReviewObjects<T>(
+  repoCommonDir: string, head: string, run: (scratch: string) => Promise<T>,
+): Promise<T> {
+  if (/[\r\n]/.test(repoCommonDir) || !FULL_GIT_SHA_RE.test(head)) throw new Error('Invalid review repository');
+  const scratch = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'leaf-diff-'));
+  try {
+    const format = head.length === 64 ? 'sha256' : 'sha1';
+    const init = await runSafeGit(scratch, [
+      'init', '--bare', '--template=', `--object-format=${format}`, '.',
+    ], { timeoutMs: 1_000 });
+    if (!init.ok) throw new Error('Cannot initialize review repository');
+    await fs.promises.writeFile(
+      path.join(scratch, 'objects', 'info', 'alternates'),
+      path.join(repoCommonDir, 'objects') + '\n',
+    );
+    return await run(scratch);
+  } finally {
+    await fs.promises.rm(scratch, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 async function checkMergeConflictInBareFallback(
   repoCommonDir: string,
   targetHead: string,
   head: string,
 ): Promise<'clean' | 'conflicted' | 'unknown'> {
-  if (/[\r\n]/.test(repoCommonDir)) return 'unknown';
-  let scratch: string | undefined;
-  try {
-    scratch = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'leaf-diff-'));
-    const format = head.length === 64 ? 'sha256' : 'sha1';
-    const init = await runSafeGit(scratch, [
-      'init', '--bare', '--template=', `--object-format=${format}`, '.',
-    ], { timeoutMs: 1_000 });
-    if (!init.ok) return 'unknown';
-    await fs.promises.writeFile(
-      path.join(scratch, 'objects', 'info', 'alternates'),
-      path.join(repoCommonDir, 'objects') + '\n',
-    );
+  return withReviewObjects<'clean' | 'conflicted' | 'unknown'>(repoCommonDir, head, async scratch => {
     const result = await runSafeGit(scratch, [
       'merge-tree', '--write-tree', '--no-messages', '--name-only', targetHead, head,
     ], { timeoutMs: 2_000 });
@@ -230,11 +259,7 @@ async function checkMergeConflictInBareFallback(
     if (result.exitCode === 0) return 'clean';
     if (result.exitCode === 1) return 'conflicted';
     return 'unknown';
-  } catch {
-    return 'unknown';
-  } finally {
-    if (scratch) await fs.promises.rm(scratch, { recursive: true, force: true }).catch(() => {});
-  }
+  }).catch(() => 'unknown' as const);
 }
 
 // Run `git merge-tree --write-tree` directly in the repository without touching the working tree

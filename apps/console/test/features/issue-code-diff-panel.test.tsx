@@ -338,8 +338,10 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 		await flush();
 		expect(writeText).toHaveBeenCalledWith("/work/verified");
 		expect(container.textContent).toContain("已复制工作树路径");
-		expect(button("merge").textContent).toBe("合并到目标分支");
+		expect(button("prepare_pr")).toBeNull();
+		expect(button("merge").textContent).toBe("合并改动");
 		act(() => container.querySelector<HTMLInputElement>('[data-code-diff-body] input[type="checkbox"]')!.click());
+		expect(button("merge").textContent).toBe("合并并清理");
 		act(() => button("merge").click());
 		act(() => document.querySelector<HTMLButtonElement>("[data-confirm-popover] button")!.click());
 		expect(posts).toHaveLength(2);
@@ -353,6 +355,64 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 		expect(container.textContent).toContain("代码已合并到目标分支");
 		expect(container.querySelector("[data-diff-merged]")?.textContent).toBe("已合入主干");
 		expect(container.querySelector("[data-review-action]")).toBeNull();
+	});
+
+	it("supports squash commit text, local apply, and GitHub PR preparation actions", async () => {
+		const review = makeReview({ githubCompareUrl: "https://github.com/acme/project/compare/main...leaf/worker-1?expand=1" });
+		const posts: Record<string, unknown>[] = [];
+		const open = vi.spyOn(window, "open").mockImplementation(() => null);
+		const fetchImpl: typeof fetch = async (url, init) => {
+			if (init?.method === "POST") {
+				posts.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+				const action = posts.at(-1)?.action;
+				return jsonResponse(action === "prepare_pr" ? { ok: true, githubCompareUrl: review.githubCompareUrl } : { ok: true });
+			}
+			return jsonResponse(String(url).includes("?") ? { files: [] } : { reviews: [review] });
+		};
+		act(() => root.render(<><IssueCodeDiffPanel issueId="review-actions" actorsMap={ACTORS} fetchImpl={fetchImpl} /><ToastHost /></>));
+		await flush();
+		act(() => (container.querySelector("[data-code-diff-toggle]") as HTMLButtonElement).click());
+		await flush();
+		const mode = container.querySelector<HTMLSelectElement>("[data-review-merge-mode]")!;
+		expect(mode.value).toBe("merge");
+		expect(posts).toHaveLength(0);
+		fireEvent.change(mode, { target: { value: "squash" } });
+		fireEvent.change(container.querySelector("[data-review-commit-message]")!, { target: { value: "Ship cleanly" } });
+		act(() => (container.querySelector('[data-review-action="apply_local"]') as HTMLButtonElement).click());
+		await flush();
+		act(() => (container.querySelector('[data-review-action="prepare_pr"]') as HTMLButtonElement).click());
+		await flush();
+		expect(container.querySelector<HTMLAnchorElement>('a[target="_blank"]')?.href).toBe(review.githubCompareUrl);
+		act(() => (container.querySelector('[data-review-action="merge"]') as HTMLButtonElement).click());
+		await flush();
+		expect(posts).toEqual([
+			{ action: "apply_local" },
+			{ action: "prepare_pr" },
+			{ action: "merge", mode: "squash", message: "Ship cleanly" },
+		]);
+		expect(open).toHaveBeenCalledWith(review.githubCompareUrl, "_blank", "noopener,noreferrer");
+		expect(container.textContent).toContain("已将改动应用到本地工作区（未自动提交）");
+	});
+
+	it.each([
+		["apply_local", 409, "APPLY_LOCAL_CONFLICT", "本地工作区存在冲突改动，未能自动应用，请先处理冲突文件"],
+		["prepare_pr", 502, "GITHUB_PUSH_FAILED", "推送远端分支失败，请检查本机 Git 远端权限"],
+	] as const)("reports %s failures without opening a page or invalidating the review", async (action, status, code, message) => {
+		const open = vi.spyOn(window, "open").mockImplementation(() => null);
+		const review = makeReview({ githubCompareUrl: "https://github.com/acme/project/compare/main...leaf/worker-1?expand=1" });
+		const fetchImpl: typeof fetch = async (url, init) => init?.method === "POST"
+			? jsonResponse({ ok: false, code, error: "failed" }, status)
+			: jsonResponse(String(url).includes("?") ? { files: [] } : { reviews: [review] });
+		act(() => root.render(<><IssueCodeDiffPanel issueId={`failed-review-${action}`} actorsMap={ACTORS} fetchImpl={fetchImpl} /><ToastHost /></>));
+		await flush();
+		act(() => container.querySelector<HTMLButtonElement>("[data-code-diff-toggle]")!.click());
+		await flush();
+		const button = container.querySelector<HTMLButtonElement>(`[data-review-action="${action}"]`)!;
+		act(() => button.click());
+		await flush();
+		expect(container.textContent).toContain(message);
+		expect(button.disabled).toBe(false);
+		expect(open).not.toHaveBeenCalled();
 	});
 
 	it.each([

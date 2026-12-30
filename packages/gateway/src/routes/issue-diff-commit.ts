@@ -22,7 +22,12 @@ function commitEnv(source: NodeJS.ProcessEnv) {
 }
 
 export async function createReviewCommit(
-  repo: string, tree: string, targetHead: string, head: string, source: NodeJS.ProcessEnv,
+  repo: string,
+  tree: string,
+  targetHead: string,
+  head: string,
+  source: NodeJS.ProcessEnv,
+  opts: { mode?: 'merge' | 'squash'; message?: string } = {},
 ): Promise<{ ok: true; oid: string } | { ok: false; reason: 'identity' | 'signing' | 'constraint' }> {
   const env = commitEnv(source);
   const options = {
@@ -57,9 +62,12 @@ export async function createReviewCommit(
       '-c', 'gpg.program=gpg', '-c', 'gpg.openpgp.program=gpg', '-c', 'gpg.x509.program=gpgsm',
       '-c', 'gpg.ssh.program=ssh-keygen', '-c', 'gpg.ssh.defaultKeyCommand=',
     ] : [];
+    const mode = opts.mode ?? 'merge';
+    const message = opts.message?.trim() || (mode === 'squash' ? 'Squash merge reviewed changes' : 'Merge reviewed changes');
+    const parents = mode === 'squash' ? ['-p', targetHead] : ['-p', targetHead, '-p', head];
     const { stdout } = await git(resolveTrustedGitBinary(), [
       ...HARDENED_GIT_PREFIX_ARGS, ...signing, 'commit-tree', ...(sign ? ['-S'] : fallback ? ['--no-gpg-sign'] : []),
-      tree, '-p', targetHead, '-p', head, '-m', 'Merge reviewed changes',
+      tree, ...parents, '-m', message,
     ], { ...options, timeout: 30_000 });
     return { ok: true, oid: stdout.trim() };
   } catch {
