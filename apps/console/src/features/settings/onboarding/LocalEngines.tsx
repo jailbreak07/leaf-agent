@@ -141,8 +141,10 @@ export function LocalEngines({ state, cli, actions }: {
 									? [plan, expires && expires + "到期", effectiveDefaultModel ? "默认 " + effectiveDefaultModel : !expires && "已登录"].filter(Boolean).join(" · ")
 									: effectiveDefaultModel ? "默认：" + effectiveDefaultModel : "已检测到本机登录态";
 								const usage = liveResult ? formatCliUsage(liveResult) : "";
-								const subtitle = isLiveUnsupported
-									? liveResult?.installationCode === "version_unsupported" ? "当前 CLI 版本过低，升级后即可使用" : "检测到的程序与官方 CLI 不兼容"
+								const missingDependency = isLiveUnsupported && liveResult?.installationCode === "dependency_missing";
+								const subtitle = missingDependency ? "当前运行环境缺少内置适配依赖，无需升级本机 CLI"
+									: isLiveUnsupported
+										? liveResult?.installationCode === "version_unsupported" ? "当前 CLI 版本过低，升级后即可使用" : "检测到的程序与官方 CLI 不兼容"
 									: isLiveNotFound ? "本机尚未安装，可一键安装或在终端配置后重新扫描"
 									: isLiveUnavailable ? (liveResult && cliSubscriptionBlock(liveResult) ? usage : "当前没有可用模型")
 									: effectiveReady ? [readyHint, usage || (!connected && !probe?.loading && "订阅或余量未确认")].filter(Boolean).join(" · ")
@@ -187,7 +189,7 @@ export function LocalEngines({ state, cli, actions }: {
 											<Badge
 												tone={isLiveUnavailable ? "warn" : effectiveReady ? "ok" : "neutral"}
 												title={
-													isLiveUnavailable
+													missingDependency ? subtitle : isLiveUnavailable
 														? liveResult?.note ?? "当前 CLI 版本不兼容或不可用，请升级或检查安装后重试"
 														: effectiveReady
 															? "已检测到本机登录态，可直接使用"
@@ -199,7 +201,7 @@ export function LocalEngines({ state, cli, actions }: {
 																		`未在常见路径检测到凭证文件（若已通过${platformCredentialStoreLabel(hostPlatform)}登录仍可直接选中）`
 												}
 											>
-												{isLiveUnsupported
+												{missingDependency ? "缺少运行组件" : isLiveUnsupported
 													? liveResult?.installationCode === "version_unsupported"
 														? "需升级"
 														: "不兼容"
@@ -213,7 +215,9 @@ export function LocalEngines({ state, cli, actions }: {
 																	? "待确认"
 																	: "需登录"}
 											</Badge>
-											<span className="ldk-engine-sub" title={subtitle}>{subtitle}</span>
+											<span className="ldk-engine-sub" title={subtitle} data-wrap={missingDependency || undefined}>
+												{subtitle}
+											</span>
 											<button
 												type="button" role="radio" disabled={isLiveUnavailable || isProbingAuth}
 												tabIndex={isTabStop ? 0 : -1} aria-checked={isSelected}
@@ -229,14 +233,16 @@ export function LocalEngines({ state, cli, actions }: {
 										</div>
 										{isLiveUnavailable ? (
 											<div className="ldk-engine-guide-body" data-cli-unavailable-guide={cli.id}>
-												<p className="ldk-engine-guide-text">
-													{liveResult?.note ||
-														(isLiveNotFound
-															? `当前运行环境未找到 ${cli.name} 可执行文件，请确认安装路径后重新检测。`
-															: isLiveUnsupported ? `${cli.name} 当前版本不兼容，请升级官方 CLI 后点击重新检测。` : subtitle)}
-												</p>
+												{!missingDependency ? (
+													<p className="ldk-engine-guide-text">
+														{liveResult?.note ||
+															(isLiveNotFound
+																? `当前运行环境未找到 ${cli.name} 可执行文件，请确认安装路径后重新检测。`
+																: isLiveUnsupported ? `${cli.name} 当前版本不兼容，请升级官方 CLI 后点击重新检测。` : subtitle)}
+													</p>
+												) : null}
 												<div className="ldk-engine-guide-actions">
-													{canRunCliAction && (isLiveNotFound || isLiveUnsupported) ? (
+													{canRunCliAction && !missingDependency && (isLiveNotFound || isLiveUnsupported) ? (
 														<Button
 															variant="secondary"
 															className="ldk-btn-sm"

@@ -400,6 +400,7 @@ dialog[data-dialog-kind="onboarding"] h2 { font-size: 20px; line-height: 1.45; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ldk-engine-sub[data-wrap] { white-space: normal; }
 .ldk-info-tip {
   flex: none;
   display: inline-flex;

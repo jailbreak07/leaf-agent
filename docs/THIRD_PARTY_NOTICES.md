@@ -37,6 +37,7 @@ declares no separate external npm runtime dependencies.
 | --- | --- | --- | --- | --- |
 | [`@botiverse/oar`](https://github.com/botiverse/oar) | `^0.153.0` | `0.153.0` | Apache-2.0 | Copyright 2026 Botiverse |
 | [`@earendil-works/pi-ai`](https://github.com/earendil-works/pi) *(optional)* | `^1.4.0` | `1.10.0` | MIT | Author: Mario Zechner (`package.json`) |
+| [`@earendil-works/pi-coding-agent`](https://github.com/earendil-works/pi) *(optional)* | `~1.9.0` | `1.9.1` | MIT | Author: Mario Zechner (`package.json`) |
 | [`@imagemagick/magick-wasm`](https://github.com/dlemstra/magick-wasm) | `0.0.47` | `0.0.47` | Apache-2.0 | Dirk Lemstra, ImageMagick Studio LLC. See the package's NOTICE for ImageMagick and codec licenses. |
 | [`@jsquash/webp`](https://github.com/jamsinclair/jSquash) | `1.5.0` | `1.5.0` | Apache-2.0 | Copyright [2023] jamsinclair |
 | [`@silvia-odwyer/photon-node`](https://github.com/silvia-odwyer/photon) | `0.3.4` | `0.3.4` | Apache-2.0 | Copyright 2023, Silvia O'Dwyer |
@@ -45,7 +46,8 @@ declares no separate external npm runtime dependencies.
 
 `package.json` and `@leaf/gateway` declare `marked` as a direct runtime
 dependency (Markdown parser). `@leaf/harness` uses `@botiverse/oar` to drive
-persistent external CLI sessions. `@leaf/runner` uses the optional
+persistent external CLI sessions. The desktop runtime includes
+`@earendil-works/pi-coding-agent` for Pi RPC host lookups. `@leaf/runner` uses the optional
 `@earendil-works/pi-ai` package for direct model API execution. `@leaf/platform`
 uses `@silvia-odwyer/photon-node` and `@jsquash/webp` for local image resizing
 and WebP encoding, and `undici` for HTTP proxy dispatch and verified DNS

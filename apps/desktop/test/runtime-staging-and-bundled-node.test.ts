@@ -1450,8 +1450,7 @@ describe('Zero-network deterministic runtime node_modules staging, template cach
       assert.equal(warmRes.prunedBytes, coldRes.prunedBytes);
       assert.ok((warmRes.prunedFiles as number) > 1_000);
 
-      // All direct dependencies + optional @earendil-works/pi-ai + non-optional peer zod are staged;
-      // non-platform optional bloat (@botiverse/bottega) and @types/* are omitted.
+      // Both Pi host packages are required even for an external CLI.
       for (const expectedPkg of [
         '@botiverse/oar',
         '@silvia-odwyer/photon-node',
@@ -1459,6 +1458,7 @@ describe('Zero-network deterministic runtime node_modules staging, template cach
         '@jsquash/webp',
         'undici',
         '@earendil-works/pi-ai',
+        '@earendil-works/pi-coding-agent',
         'zod',
       ]) {
         assert.equal(
@@ -1469,6 +1469,27 @@ describe('Zero-network deterministic runtime node_modules staging, template cach
       }
       assert.equal(fs.existsSync(path.join(warmDir, 'node_modules', '@botiverse', 'bottega')), false);
       assert.equal(fs.existsSync(path.join(warmDir, 'node_modules', '@types')), false);
+
+      const piPackages = path.join(warmDir, 'node_modules', '@earendil-works');
+      assert.equal(fs.existsSync(path.join(piPackages, 'pi-tui', 'native')), false);
+      assert.equal(fs.existsSync(path.join(piPackages, 'pi-coding-agent', 'docs')), false);
+      assert.equal(fs.existsSync(path.join(piPackages, 'pi-coding-agent', 'examples')), false);
+
+      // Probe the staged OAR module without any global Pi installation or repo imports.
+      const piProbe = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import assert from 'node:assert/strict';
+        import { piInstallationFor } from './node_modules/@botiverse/oar/dist/runtimes/pi/installation.js';
+        import agent from './node_modules/@earendil-works/pi-coding-agent/package.json' with { type: 'json' };
+        const cli = './node_modules/@earendil-works/pi-coding-agent/' + agent.bin.pi;
+        const external = await piInstallationFor({ execution: 'subprocess', command: process.execPath, args: [cli] })();
+        assert.equal(external.kind, 'available', JSON.stringify(external));
+        assert.equal(external.via, 'executable');
+        assert.equal(external.version, agent.version);
+        const bundled = await piInstallationFor({ execution: 'subprocess' })();
+        assert.equal(bundled.kind, 'available', JSON.stringify(bundled));
+        assert.equal(bundled.via, 'bundled');
+      `], { cwd: warmDir, env: offlineEnv, encoding: 'utf8' });
+      assert.equal(piProbe.status, 0, piProbe.stderr);
 
       // Staging must never share a writable file with another install or the cache.
       const manifest = path.join('node_modules', 'undici', 'package.json');
