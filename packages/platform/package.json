@@ -118,6 +118,10 @@
       "@leaf/source": "./src/paths.ts",
       "default": "./dist/paths.js"
     },
+    "./pi-ai-leaf": {
+      "@leaf/source": "./src/pi-ai-leaf.ts",
+      "default": "./dist/pi-ai-leaf.js"
+    },
     "./pi-ai-entrypoint": {
       "@leaf/source": "./src/pi-ai-entrypoint.ts",
       "default": "./dist/pi-ai-entrypoint.js"

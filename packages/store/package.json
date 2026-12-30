@@ -30,6 +30,10 @@
       "@leaf/source": "./src/cli-history-import-rw.ts",
       "default": "./dist/cli-history-import-rw.js"
     },
+    "./pi-ai-pricing": {
+      "@leaf/source": "./src/pi-ai-pricing.ts",
+      "default": "./dist/pi-ai-pricing.js"
+    },
     "./json": {
       "@leaf/source": "./src/json.ts",
       "default": "./dist/json.js"

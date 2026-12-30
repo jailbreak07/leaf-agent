@@ -1,10 +1,10 @@
-import { stripApiModelPrefix, usesGoogleThinkingLevel, isLoopbackBaseUrl, type PiApiName } from '../../../platform/src/pi-ai-leaf.ts';
-import { resolvePiAiEntrypoint } from '../../../platform/src/pi-ai-entrypoint.ts';
-import { safeParseJson } from '../../../store/src/json.ts';
-import { matchDefaultModelPricing, PROVIDER_FALLBACK_PRICING } from '../../../store/src/pi-ai-pricing.ts';
+import { stripApiModelPrefix, usesGoogleThinkingLevel, isLoopbackBaseUrl, type PiApiName } from '@leaf/platform/pi-ai-leaf';
+import { resolvePiAiEntrypoint } from '@leaf/platform/pi-ai-entrypoint';
+import { safeParseJson } from '@leaf/store/json';
+import { matchDefaultModelPricing, PROVIDER_FALLBACK_PRICING } from '@leaf/store/pi-ai-pricing';
 export { isLoopbackBaseUrl, resolvePiAiEntrypoint };
-export { probePiAiAvailable } from '../../../platform/src/pi-ai-entrypoint.ts';
-export { stripApiModelPrefix, usesGoogleThinkingLevel, type PiApiName } from '../../../platform/src/pi-ai-leaf.ts';
+export { probePiAiAvailable } from '@leaf/platform/pi-ai-entrypoint';
+export { stripApiModelPrefix, usesGoogleThinkingLevel, type PiApiName } from '@leaf/platform/pi-ai-leaf';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -169,7 +169,7 @@ export function estimateCostCents(
 
 const piAiCache = new Map<string, Promise<PiAiRuntime>>();
 
-export { loadPiProviderBaseUrl } from '../../../platform/src/pi-ai-entrypoint.ts';
+export { loadPiProviderBaseUrl } from '@leaf/platform/pi-ai-entrypoint';
 
 export function resetPiAiLoaderCacheForTest(): void {
   piAiCache.clear();
