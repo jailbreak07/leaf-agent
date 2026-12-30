@@ -469,7 +469,7 @@ function createFootnoteAdapter(mode: FootnoteRenderMode, scope: string, refs: re
 	return { plugin, footnoteReference };
 }
 const OFFSCREEN_BLOCK_STYLE: CSSProperties = { contentVisibility: "auto", containIntrinsicSize: "auto 120px" };
-const INTERNAL_FOOTNOTE_CANDIDATE_RE = /\[\[|`\s*(?:(?:input|message|note|tool|agent|round|ev|event|trace)\d|inbox:|body:I\d|note[:_-]|mem[-_])/i;
+const INTERNAL_FOOTNOTE_CANDIDATE_RE = /\[\[|`\s*(?:(?:input|message|note|tool|agent|round|ev|event|trace)\d|inbox:|body:I\d|note[:_-]|mem[-_]|cli-history-)/i;
 const EMPTY_FOOTNOTE_META = {
 	definitions: "",
 	refsByBlock: new Map<string, FootnoteReferenceInfo[]>(),

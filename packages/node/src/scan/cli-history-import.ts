@@ -17,6 +17,8 @@ import {
 
 export type CliHistorySource = Extract<TakeoverHistorySource, 'claude' | 'codex'>;
 
+const CLI_HISTORY_IMPORT_MAX_MESSAGE_CHARS = 4000;
+
 export interface CliHistoryProjectPreview {
   readonly projectPath: string;
   readonly projectName: string;
@@ -29,7 +31,27 @@ export interface CliHistoryProjectPreview {
     sessionId?: string;
     timestamp: string;
     text: string;
+    assistantSummary?: string;
+    touchedFiles?: readonly string[];
   }[];
+}
+
+function formatImportedSegmentText(segment: {
+  text: string;
+  assistantSummary?: string;
+  touchedFiles?: readonly string[];
+}): string {
+  const parts = [segment.text];
+  if (segment.assistantSummary && !segment.text.includes(`助手结论：${segment.assistantSummary}`)) {
+    parts.push(`助手结论：${segment.assistantSummary}`);
+  }
+  if (segment.touchedFiles && segment.touchedFiles.length > 0) {
+    const filesLine = `涉及文件：${segment.touchedFiles.join(', ')}`;
+    if (!segment.text.includes(filesLine)) {
+      parts.push(filesLine);
+    }
+  }
+  return parts.join('\n\n');
 }
 
 export interface CliHistoryImportPreview {
@@ -51,12 +73,21 @@ export async function scanCliHistoryImport(options: CliHistoryImportOptions = {}
     maxBytes: options.maxBytes ?? MAX_TAKEOVER_MAX_BYTES,
     maxProjects: options.maxProjects ?? 32,
     maxMessagesPerProject: options.maxMessagesPerProject ?? 50,
+    maxMessageChars: options.maxMessageChars ?? CLI_HISTORY_IMPORT_MAX_MESSAGE_CHARS,
+    includeAssistantSummary: options.includeAssistantSummary ?? true,
     approvedProjects: options.projects,
   });
   const projects = result.projects.map(project => {
     const segments = project.recentUserMessages
       .filter(item => item.source === 'claude' || item.source === 'codex')
-      .map(item => ({ source: item.source as CliHistorySource, sessionId: item.sessionId, timestamp: item.timestamp, text: item.text }));
+      .map(item => ({
+        source: item.source as CliHistorySource,
+        sessionId: item.sessionId,
+        timestamp: item.timestamp,
+        text: formatImportedSegmentText(item),
+        ...(item.assistantSummary ? { assistantSummary: item.assistantSummary } : {}),
+        ...(item.touchedFiles?.length ? { touchedFiles: item.touchedFiles } : {}),
+      }));
     return {
       projectPath: project.path,
       projectName: project.name,
@@ -95,7 +126,7 @@ export function importCliHistory(db: CliHistoryImportDb, preview: CliHistoryImpo
   for (const project of preview.projects) {
     if (!selected.has(project.projectPath)) continue;
     for (const segment of project.segments) {
-      const text = redactSecrets(segment.text).slice(0, 64 * 1024);
+      const text = redactSecrets(formatImportedSegmentText(segment)).slice(0, 64 * 1024);
       const id = 'cli-history-' + crypto.createHash('sha256')
         .update(`${segment.source}\0${segment.sessionId ?? ''}\0${segment.timestamp}\0${text}`).digest('hex').slice(0, 40);
       const meta = JSON.stringify({

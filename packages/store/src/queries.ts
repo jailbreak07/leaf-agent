@@ -58,6 +58,13 @@ export interface CatEntryResult {
   content: string;
   /** True when the historical CAS detail was reclaimed while metadata survived. */
   detailsReclaimed?: boolean;
+  /** Optional structured provenance for imported CLI history entries. */
+  kind?: string;
+  source?: string;
+  projectPath?: string;
+  projectName?: string;
+  sessionId?: string;
+  createdAt?: number;
 }
 
 export const TRACE_DETAILS_RECLAIMED_PLACEHOLDER = '[trace details reclaimed by CAS quota]';
@@ -404,19 +411,20 @@ export function resolveCatEntry(
     kind: string;
     summary: string;
     trace_id: string | null;
+    created_at?: number;
     meta: string;
   };
 
   const contextSha = /^context:([0-9a-f]{64})$/i.exec(targetId)?.[1] ?? null;
   let msg = db
-    .prepare(`SELECT id, actor_id, kind, summary, trace_id, meta FROM messages_meta WHERE id = ?`)
+    .prepare(`SELECT id, actor_id, kind, summary, trace_id, created_at, meta FROM messages_meta WHERE id = ?`)
     .get(targetId) as CatMsgRow | undefined;
   let matchedByAlias = false;
 
   if (!msg && /^\d+$/.test(targetId)) {
     msg = db
       .prepare(
-        `SELECT id, actor_id, kind, summary, trace_id, meta FROM messages_meta WHERE id = ? AND kind IN ('note', 'compact') LIMIT 1`,
+        `SELECT id, actor_id, kind, summary, trace_id, created_at, meta FROM messages_meta WHERE id = ? AND kind IN ('note', 'compact') LIMIT 1`,
       )
       .get(`note${targetId}`) as CatMsgRow | undefined;
     if (msg) matchedByAlias = true;
@@ -425,7 +433,7 @@ export function resolveCatEntry(
   if (!msg && /^(?:note|mem)-/i.test(targetId)) {
     msg = db
       .prepare(
-        `SELECT id, actor_id, kind, summary, trace_id, meta FROM messages_meta
+        `SELECT id, actor_id, kind, summary, trace_id, created_at, meta FROM messages_meta
          WHERE kind IN ('note', 'compact') AND json_valid(meta) AND json_extract(meta, '$.legacyId') = ?
          LIMIT 1`,
       )
@@ -539,12 +547,32 @@ export function resolveCatEntry(
     const expired = !!linked && !linked.hit && (isToolMsg || !inlineContent);
     const reclaimed = meta.detailsReclaimed === true || meta.detailsReclaimed === 1 ||
       (row.trace_id?.startsWith('steps:') && !linked?.hit);
+    const cliProvenance =
+      row.kind === 'cli_history'
+        ? {
+            kind: 'cli_history',
+            ...(typeof meta.source === 'string' && meta.source.trim() ? { source: meta.source.trim() } : {}),
+            ...(typeof meta.projectPath === 'string' && meta.projectPath.trim()
+              ? { projectPath: meta.projectPath.trim() }
+              : {}),
+            ...(typeof meta.projectName === 'string' && meta.projectName.trim()
+              ? { projectName: meta.projectName.trim() }
+              : {}),
+            ...(typeof meta.sessionId === 'string' && meta.sessionId.trim()
+              ? { sessionId: meta.sessionId.trim() }
+              : {}),
+            ...(typeof row.created_at === 'number' && Number.isFinite(row.created_at) && row.created_at > 0
+              ? { createdAt: row.created_at }
+              : {}),
+          }
+        : {};
     return {
       found: true,
       expired,
       id: row.id,
       content: linked?.hit ? linked.content : expired ? EXPIRED_TOOL_PLACEHOLDER : inlineContent,
       ...(reclaimed ? { detailsReclaimed: true } : {}),
+      ...cliProvenance,
     };
   };
 

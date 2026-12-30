@@ -328,6 +328,50 @@ describe("TurnTraceBlock duration formatting", () => {
 				vi.useRealTimers();
 			}
 		});
+
+		it("resolves /traces links through resolveApiUrl and extracts messageId from synthetic msg-trace: IDs", () => {
+			(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+			const meta = document.createElement("meta");
+			meta.name = "leaf-api-base";
+			meta.content = "http://127.0.0.1:3140";
+			document.head.appendChild(meta);
+			const el = document.createElement("div");
+			document.body.appendChild(el);
+			const root = createRoot(el);
+			try {
+				const steps: TurnTraceStep[] = [
+					{ id: "s1", kind: "tool", toolName: "bash", text: "bash: ls", detail: "ls", status: "done", ts: T0, endTs: T0 + 200 },
+				];
+				const syntheticTrace: TurnTrace = {
+					id: "msg-trace:msg-real-77",
+					turnId: undefined,
+					issueId: null,
+					live: false,
+					status: "completed",
+					startedAt: T0,
+					updatedAt: T0 + 200,
+					steps,
+					latestSummary: null,
+					streamedTokens: "",
+				};
+				act(() => root.render(<TurnTraceBlock trace={syntheticTrace} hasAnswer actorId="agent1" />));
+				const link1 = el.querySelector<HTMLAnchorElement>('a[href*="/traces?"]');
+				expect(link1?.getAttribute("href")).toBe("http://127.0.0.1:3140/traces?actor=agent1&messageId=msg-real-77");
+
+				const realTurnTrace: TurnTrace = {
+					...syntheticTrace,
+					id: "turn:turn-real-88",
+					turnId: "turn-real-88",
+				};
+				act(() => root.render(<TurnTraceBlock trace={realTurnTrace} hasAnswer actorId="agent1" />));
+				const link2 = el.querySelector<HTMLAnchorElement>('a[href*="/traces?"]');
+				expect(link2?.getAttribute("href")).toBe("http://127.0.0.1:3140/traces?actor=agent1&turn=turn-real-88");
+			} finally {
+				act(() => root.unmount());
+				el.remove();
+				meta.remove();
+			}
+		});
 	});
 
 	afterAll(() => {

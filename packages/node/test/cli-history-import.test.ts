@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import { openKernelDb } from '../../kernel/src/index.ts';
 import { normalizeSearchIndexText } from '../../platform/src/index.ts';
 import { importCliHistory, scanCliHistoryImport } from '../src/scan/cli-history-import.ts';
+import { scanLocalHistoryTakeover } from '../src/scan/history-takeover.ts';
 
 describe('CLI history import', () => {
   it('scans Claude and Codex JSONL without touching source files', async (t) => {
@@ -160,5 +161,157 @@ describe('CLI history import', () => {
     assert.equal(included.projects[0]?.projectPath, projectDirs[0]);
     assert.equal(included.projects[0]?.segmentCount, 1);
     assert.equal(included.projects[0]?.segments[0]?.text, 'continue work on project-0');
+  });
+
+  it('preserves prompts up to 4000 chars and retains assistant closing summary and touched files for Claude and Codex', async (t) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-history-rich-'));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const realHome = fs.realpathSync(home);
+    const repoClaude = path.join(realHome, 'repo-claude');
+    const repoCodex = path.join(realHome, 'repo-codex');
+    fs.mkdirSync(repoClaude, { recursive: true });
+    fs.mkdirSync(repoCodex, { recursive: true });
+
+    const claudeDir = path.join(realHome, '.claude/projects/repo-claude');
+    const codexDir = path.join(realHome, '.codex/sessions/2026/12/28');
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.mkdirSync(codexDir, { recursive: true });
+
+    const now = Date.now();
+    const longPrompt = `Detailed migration checklist: ${'step-detail '.repeat(120)}END_MARKER`;
+    assert.ok(longPrompt.length > 1200 && longPrompt.length < 4000);
+    const fakeSecret = ['sk', 'live', 'SecretToken1234567890'].join('_');
+
+    fs.writeFileSync(
+      path.join(claudeDir, 'session-rich.jsonl'),
+      [
+        JSON.stringify({
+          type: 'user',
+          cwd: repoClaude,
+          sessionId: 'claude-rich-1',
+          timestamp: new Date(now - 5000).toISOString(),
+          message: { role: 'user', content: longPrompt },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          cwd: repoClaude,
+          sessionId: 'claude-rich-1',
+          timestamp: new Date(now - 4000).toISOString(),
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'text', text: 'Inspecting files first...' },
+              { type: 'tool_use', name: 'Edit', input: { file_path: path.join(repoClaude, 'src/retry.ts') } },
+              { type: 'tool_use', name: 'Write', input: { file_path: path.join(repoClaude, '.env') } },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          cwd: repoClaude,
+          sessionId: 'claude-rich-1',
+          timestamp: new Date(now - 3000).toISOString(),
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', name: 'Write', input: { file_path: path.join(repoClaude, 'src/backoff.ts') } },
+              { type: 'text', text: `Switched retry loop to exponential backoff and rotated ${fakeSecret}.` },
+            ],
+          },
+        }),
+      ].join('\n') + '\n',
+    );
+
+    fs.writeFileSync(
+      path.join(codexDir, 'rollout-rich.jsonl'),
+      [
+        JSON.stringify({
+          type: 'session_meta',
+          timestamp: new Date(now - 6000).toISOString(),
+          payload: { id: 'codex-rich-1', cwd: repoCodex },
+        }),
+        JSON.stringify({
+          type: 'event_msg',
+          timestamp: new Date(now - 2000).toISOString(),
+          payload: { type: 'user_message', message: `Codex refactor plan: ${'module-note '.repeat(90)}CODEX_TAIL` },
+        }),
+        JSON.stringify({
+          type: 'response_item',
+          timestamp: new Date(now - 2000).toISOString(),
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: `Codex refactor plan: ${'module-note '.repeat(90)}CODEX_TAIL` }],
+          },
+        }),
+        JSON.stringify({
+          type: 'response_item',
+          timestamp: new Date(now - 1500).toISOString(),
+          payload: {
+            type: 'custom_tool_call',
+            name: 'apply_patch',
+            input: '*** Begin Patch\n*** Update File: packages/core/limiter.ts\n*** End Patch',
+          },
+        }),
+        JSON.stringify({
+          type: 'response_item',
+          timestamp: new Date(now - 1000).toISOString(),
+          payload: {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: 'Completed token bucket limiter cleanup and verified unit tests.' }],
+          },
+        }),
+      ].join('\n') + '\n',
+    );
+
+    // Lightweight takeover scan must keep default 400-char cap and omit assistant output.
+    const lightweight = await scanLocalHistoryTakeover({
+      homeDir: realHome,
+      env: { HOME: realHome },
+      platform: 'linux',
+      sources: ['claude', 'codex'],
+    });
+    const lightClaude = lightweight.projects.find(p => p.path === repoClaude);
+    assert.ok(lightClaude);
+    assert.ok((lightClaude.recentUserMessages[0]?.text.length ?? 0) <= 400);
+    assert.equal(lightClaude.recentUserMessages[0]?.assistantSummary, undefined);
+    assert.equal(lightClaude.recentUserMessages[0]?.touchedFiles, undefined);
+
+    // Full CLI history import preserves >400 char prompts and appends closing conclusions + touched files.
+    const preview = await scanCliHistoryImport({ homeDir: realHome, env: { HOME: realHome }, platform: 'linux' });
+    const claudeProject = preview.projects.find(p => p.projectPath === repoClaude);
+    const codexProject = preview.projects.find(p => p.projectPath === repoCodex);
+    assert.ok(claudeProject);
+    assert.ok(codexProject);
+
+    const claudeSeg = claudeProject.segments[0]!;
+    assert.ok(claudeSeg.text.includes('END_MARKER'), 'Claude prompt >400 chars must not be truncated');
+    assert.ok(claudeSeg.assistantSummary?.includes('exponential backoff'));
+    assert.ok(!claudeSeg.assistantSummary?.includes(fakeSecret), 'secret in assistant summary must be redacted');
+    assert.deepEqual(claudeSeg.touchedFiles, ['src/retry.ts', 'src/backoff.ts']);
+    assert.ok(claudeSeg.text.includes('助手结论：'));
+    assert.ok(claudeSeg.text.includes('涉及文件：src/retry.ts, src/backoff.ts'));
+
+    const codexSeg = codexProject.segments[0]!;
+    assert.ok(codexSeg.text.includes('CODEX_TAIL'), 'Codex prompt >400 chars must not be truncated');
+    assert.ok(codexSeg.assistantSummary?.includes('token bucket limiter cleanup'));
+    assert.deepEqual(codexSeg.touchedFiles, ['packages/core/limiter.ts']);
+    assert.ok(codexSeg.text.includes('涉及文件：packages/core/limiter.ts'));
+
+    // Imported FTS index makes assistant summary & touched file searchable.
+    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-history-rich-db-'));
+    t.after(() => fs.rmSync(dbDir, { recursive: true, force: true }));
+    const db = openKernelDb(path.join(dbDir, 'state.db'));
+    try {
+      const imported = importCliHistory(db.raw, preview, [repoClaude, repoCodex]);
+      assert.equal(imported.imported, 2);
+      const count = db.raw.prepare(
+        `SELECT COUNT(*) AS count FROM messages_meta_fts_v2 WHERE messages_meta_fts_v2 MATCH ?`,
+      ).get(normalizeSearchIndexText('limiter')) as { count: number };
+      assert.equal(Number(count.count), 1);
+    } finally {
+      db.close();
+    }
   });
 });

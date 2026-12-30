@@ -1,3 +1,4 @@
+import { describeCliHistorySource } from "@/core/markdown/ref-core.ts";
 import { formatArtifactShortPath, isForcedAttachmentTarget } from "@/core/state/issue-artifacts.ts";
 import { isSafeOpenUrl, isTrustedApiUrl } from "@/core/state/utils.ts";
 import { lazyWithReload } from "@/ui/lazy-with-reload.ts";
@@ -153,13 +154,21 @@ export function RecordArtifactView({ data }: { data: RecordArtifactPayload }) {
 		</div>;
 	}
 
+	const kindLabel = data.kind === "cli_history" || /^cli-history-/i.test(data.name)
+		? describeCliHistorySource(data.refs?.source ?? data.author)
+		: data.kind === "inbox" || /^inbox:/i.test(data.name)
+			? "你的原话"
+			: data.kind;
+
 	return <div data-artifact-record="" className="flex h-full min-h-0 flex-col bg-sheet">
-		<div className="flex shrink-0 items-center justify-between border-b border-rule bg-well/60 px-3.5 py-1.5 text-caption text-muted">
-			<div className="flex items-center gap-2">
-				<span className="font-mono font-medium text-ink">{data.name}</span>
-				<Badge tone="neutral">{data.kind}</Badge>
+		<div className="flex shrink-0 items-center justify-between gap-2 border-b border-rule bg-well/60 px-3.5 py-1.5 text-caption text-muted">
+			<div className="flex min-w-0 items-center gap-2">
+				<Badge tone="neutral">{kindLabel}</Badge>
+				<span className="truncate font-mono font-medium text-ink" title={data.refs?.projectPath || data.name}>
+					{data.refs?.projectPath || data.name}
+				</span>
 			</div>
-			{data.total !== undefined && <span className="num-tabular">{data.total} 字节</span>}
+			{data.total !== undefined && <span className="shrink-0 num-tabular">{data.total} 字节</span>}
 		</div>
 		<div className="min-h-0 flex-1 overflow-auto bg-code-surface scroll-stable">
 			<pre className="m-0 p-3.5 font-mono text-caption text-code-ink whitespace-pre-wrap break-words">{visibleText}</pre>

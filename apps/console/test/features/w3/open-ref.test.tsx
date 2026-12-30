@@ -6,6 +6,7 @@ import type { BootstrapResponse, WireMessage } from "@/core/protocol/types.ts";
 import { ColdCache } from "@/data/cold-cache.ts";
 import { SyncStore } from "@/data/sync-store.ts";
 import { ArtifactsPane } from "@/features/artifacts/ArtifactsPane.tsx";
+import { RecordArtifactView } from "@/features/artifacts/ArtifactRenderers.tsx";
 import { ChatPane } from "@/features/chat/ChatPane.tsx";
 import {
   WorkbenchShell,
@@ -127,6 +128,26 @@ describe("open-ref helper", () => {
       },
     });
 
+    expect(resolveRefAction("inbox:agent1:88")).toEqual({
+      kind: "artifact",
+      tab: {
+        id: "record:inbox:agent1:88",
+        kind: "record",
+        label: "你的原话 #88",
+        recordId: "inbox:agent1:88",
+      },
+    });
+
+    expect(resolveRefAction("cli-history-abcdef012345")).toEqual({
+      kind: "artifact",
+      tab: {
+        id: "record:cli-history-abcdef012345",
+        kind: "record",
+        label: "本地历史会话",
+        recordId: "cli-history-abcdef012345",
+      },
+    });
+
     expect(resolveRefAction("plain-unknown-token")).toBeNull();
   });
 
@@ -142,6 +163,11 @@ describe("open-ref helper", () => {
       { id: "record:note7", kind: "record", label: "笔记 #7", recordId: "note7" },
     ]);
 
+    expect(openRefTarget("cli-history-99aabbcc", { selectIssue, openArtifacts })).toBe(true);
+    expect(openArtifacts).toHaveBeenLastCalledWith([
+      { id: "record:cli-history-99aabbcc", kind: "record", label: "本地历史会话", recordId: "cli-history-99aabbcc" },
+    ]);
+
     expect(openRefTarget("deliver/summary.md", { selectIssue, openArtifacts })).toBe(true);
     expect(openArtifacts).toHaveBeenLastCalledWith([
       {
@@ -154,7 +180,47 @@ describe("open-ref helper", () => {
 
     expect(openRefTarget("not-a-ref", { selectIssue, openArtifacts })).toBe(false);
     expect(selectIssue).toHaveBeenCalledTimes(1);
-    expect(openArtifacts).toHaveBeenCalledTimes(2);
+    expect(openArtifacts).toHaveBeenCalledTimes(3);
+  });
+
+  it("renders human-friendly labels for cli_history and inbox in RecordArtifactView", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const viewRoot = createRoot(host);
+    try {
+      act(() => {
+        viewRoot.render(
+          <RecordArtifactView
+            data={{
+              name: "cli-history-demo",
+              kind: "cli_history",
+              text: "Refactor cache\n\n助手结论：Done",
+              author: "claude",
+              refs: { source: "claude", projectPath: "/work/demo" },
+            }}
+          />,
+        );
+      });
+      expect(host.textContent).toContain("Claude Code 历史");
+      expect(host.textContent).toContain("/work/demo");
+
+      act(() => {
+        viewRoot.render(
+          <RecordArtifactView
+            data={{
+              name: "inbox:agent1:12",
+              kind: "inbox",
+              text: "记住这条偏好",
+            }}
+          />,
+        );
+      });
+      expect(host.textContent).toContain("你的原话");
+      expect(host.textContent).not.toContain("收件记录");
+    } finally {
+      act(() => viewRoot.unmount());
+      host.remove();
+    }
   });
 });
 

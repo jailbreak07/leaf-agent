@@ -162,9 +162,21 @@ export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): 
     ))`,
   ];
   const args: Array<string | number> = [];
+  const normalizeTraceFilterId = (raw: string): string => {
+    const trimmed = raw.trim();
+    return trimmed.startsWith('msg-trace:') ? trimmed.slice('msg-trace:'.length).trim() : trimmed;
+  };
   if (filter.actorId) { conditions.push('m.actor_id = ?'); args.push(filter.actorId); }
-  if (filter.messageId) { conditions.push('m.id = ?'); args.push(filter.messageId); }
-  if (filter.turnId) { conditions.push('(m.turn_id = ? OR m.id = ?)'); args.push(filter.turnId, filter.turnId); }
+  if (filter.messageId) {
+    const messageId = normalizeTraceFilterId(filter.messageId);
+    conditions.push('m.id = ?');
+    args.push(messageId);
+  }
+  if (filter.turnId) {
+    const turnId = normalizeTraceFilterId(filter.turnId);
+    conditions.push('(m.turn_id = ? OR m.id = ?)');
+    args.push(turnId, turnId);
+  }
   if (filter.issueId) {
     conditions.push(`EXISTS (SELECT 1 FROM json_each(m.meta,'$.contextSummary.issueIds') j WHERE j.value=?)`);
     args.push(filter.issueId);

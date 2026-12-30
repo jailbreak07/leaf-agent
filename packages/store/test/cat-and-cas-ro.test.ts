@@ -20,6 +20,7 @@ import {
   getTraceBlobPath,
   isValidTraceCodec,
   isValidTraceSha256,
+  listTraceTurnsPage,
   readTrace,
   readTraceBlob,
   readTraceText,
@@ -1034,6 +1035,81 @@ describe('cas-ro strict sha256/codec validation, root boundary, and symlink defe
       } finally {
         ro.close();
       }
+    } finally {
+      rw.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolveCatEntry returns structured provenance for cli_history entries and listTraceTurnsPage strips synthetic msg-trace: prefix', () => {
+    const { dir, dbPath, tracesDir, rw } = createFullStoreFixture('leaf-provenance-trace-');
+    try {
+      const now = Date.parse('2026-12-28T08:15:00.000Z');
+      rw.prepare(`
+        INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, trace_id, created_at, meta)
+        VALUES (?, 'root', NULL, 'system', 'cli_history', ?, NULL, ?, ?)
+      `).run(
+        'cli-history-abcd1234',
+        'demo-app: Refactor cache layer',
+        now,
+        JSON.stringify({
+          source: 'claude',
+          projectPath: '/workspace/demo-app',
+          projectName: 'demo-app',
+          sessionId: 'sess-99',
+          content: 'Refactor cache layer\n\n助手结论：Switched to bounded LRU.',
+        }),
+      );
+
+      const manifestSha = 'a'.repeat(64);
+      rw.exec(`
+        CREATE TABLE IF NOT EXISTS trace_context_refs (
+          message_id TEXT NOT NULL,
+          sha256 TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS trace_annotations (
+          id TEXT PRIMARY KEY,
+          actor_id TEXT NOT NULL,
+          message_id TEXT NOT NULL,
+          section TEXT NOT NULL,
+          tag TEXT NOT NULL,
+          severity TEXT NOT NULL DEFAULT 'info',
+          summary TEXT NOT NULL,
+          evidence_refs TEXT NOT NULL DEFAULT '[]',
+          created_at INTEGER NOT NULL
+        );
+      `);
+      rw.prepare(`
+        INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, trace_id, created_at, meta)
+        VALUES ('msg-trace-target-1', 'agent1', NULL, 'assistant', 'assistant', 'Completed check', NULL, ?, ?)
+      `).run(
+        now + 1000,
+        JSON.stringify({
+          contextManifestCasSha256: manifestSha,
+          detailsReclaimed: 1,
+          contextSummary: { headline: 'Completed check' },
+        }),
+      );
+
+      withReadOnlyDb(dbPath, (ro) => {
+        const entry = resolveCatEntry(ro, tracesDir, 'cli-history-abcd1234', now);
+        assert.ok(entry);
+        assert.equal(entry.kind, 'cli_history');
+        assert.equal(entry.source, 'claude');
+        assert.equal(entry.projectPath, '/workspace/demo-app');
+        assert.equal(entry.projectName, 'demo-app');
+        assert.equal(entry.sessionId, 'sess-99');
+        assert.equal(entry.createdAt, now);
+        assert.match(entry.content, /Switched to bounded LRU/);
+
+        const bySyntheticTurn = listTraceTurnsPage(ro, { actorId: 'agent1', turnId: 'msg-trace:msg-trace-target-1' });
+        assert.equal(bySyntheticTurn.turns.length, 1);
+        assert.equal(bySyntheticTurn.turns[0]?.messageId, 'msg-trace-target-1');
+
+        const bySyntheticMsg = listTraceTurnsPage(ro, { actorId: 'agent1', messageId: 'msg-trace:msg-trace-target-1' });
+        assert.equal(bySyntheticMsg.turns.length, 1);
+        assert.equal(bySyntheticMsg.turns[0]?.messageId, 'msg-trace-target-1');
+      });
     } finally {
       rw.close();
       fs.rmSync(dir, { recursive: true, force: true });

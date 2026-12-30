@@ -112,6 +112,8 @@ export interface TakeoverUserMessage {
   readonly timestamp: string;
   readonly text: string;
   readonly sessionId?: string;
+  readonly assistantSummary?: string;
+  readonly touchedFiles?: readonly string[];
 }
 
 export interface TakeoverRuleDoc {
@@ -178,6 +180,9 @@ export interface HistoryTakeoverScanOptions {
   readonly maxMessagesPerProject?: number;
   readonly maxMessageChars?: number;
   readonly maxRuleChars?: number;
+  // Opt-in for full CLI history import: retain the closing assistant conclusion
+  // and edited file clues for each turn without affecting lightweight takeover scans.
+  readonly includeAssistantSummary?: boolean;
   readonly roots?: readonly string[];
   // Exact, already enumerated desktop project roots. No ancestor lookup or
   // filesystem access via historical cwd, even when the list is empty.
@@ -197,7 +202,11 @@ export const DEFAULT_TAKEOVER_MAX_BYTES = 32_768;
 export const DEFAULT_TAKEOVER_MAX_PROJECTS = 8;
 export const DEFAULT_TAKEOVER_MAX_MESSAGES_PER_PROJECT = 12;
 export const DEFAULT_TAKEOVER_MAX_MESSAGE_CHARS = 400;
+const MAX_TAKEOVER_MAX_MESSAGE_CHARS = 8000;
 export const DEFAULT_TAKEOVER_MAX_RULE_CHARS = 600;
+const MAX_ASSISTANT_SUMMARY_CHARS = 800;
+const MAX_TOUCHED_FILES_PER_SEGMENT = 8;
+const MAX_TOUCHED_FILE_CHARS = 160;
 export const MIN_TAKEOVER_MAX_BYTES = 1024;
 export const MAX_TAKEOVER_MAX_BYTES = 512_000;
 
@@ -269,6 +278,8 @@ interface RawUserMessage {
   text: string;
   cwd: string | null;
   sessionId?: string;
+  assistantSummary?: string;
+  touchedFiles?: string[];
 }
 
 interface MutableProject {
@@ -720,6 +731,151 @@ function extractTextFromContent(content: unknown): string | null {
   return null;
 }
 
+const EDIT_FILE_TOOL_NAMES = new Set([
+  'edit',
+  'write',
+  'multiedit',
+  'notebookedit',
+  'edit_file',
+  'write_file',
+  'create_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+  'apply_patch',
+]);
+
+function cleanAssistantText(raw: string): string | null {
+  let cleaned = raw;
+  for (const re of SYSTEM_BLOCK_PATTERNS) {
+    cleaned = cleaned.replace(re, ' ');
+  }
+  cleaned = cleaned.replace(/<\/?(?:USER_REQUEST|bash-input)>/gi, ' ').trim();
+  if (!cleaned) return null;
+  const compact = cleaned.replace(/\s+/g, ' ').trim();
+  if (compact.length < 2) return null;
+  return cleaned;
+}
+
+function extractAssistantTextFromContent(content: unknown): string | null {
+  if (typeof content === 'string') return cleanAssistantText(content);
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const block of content) {
+      if (typeof block === 'string') {
+        const cleaned = cleanAssistantText(block);
+        if (cleaned) parts.push(cleaned);
+        continue;
+      }
+      if (!block || typeof block !== 'object') continue;
+      const obj = block as Record<string, unknown>;
+      const blockType = typeof obj.type === 'string' ? obj.type.toLowerCase() : '';
+      if (
+        blockType === 'tool_result' ||
+        blockType === 'tool_use' ||
+        blockType === 'thinking' ||
+        blockType === 'image' ||
+        blockType === 'image_url' ||
+        blockType === 'input_image' ||
+        blockType === 'function_call' ||
+        blockType === 'function_call_output'
+      ) {
+        continue;
+      }
+      if (blockType === '' || blockType === 'text' || blockType === 'output_text') {
+        const txt = typeof obj.text === 'string' ? obj.text : typeof obj.content === 'string' ? obj.content : null;
+        if (txt) {
+          const cleaned = cleanAssistantText(txt);
+          if (cleaned) parts.push(cleaned);
+        }
+      }
+    }
+    return parts.length > 0 ? parts.join('\n') : null;
+  }
+  if (content && typeof content === 'object') {
+    const obj = content as Record<string, unknown>;
+    if (typeof obj.text === 'string') return cleanAssistantText(obj.text);
+    if (typeof obj.message === 'string') return cleanAssistantText(obj.message);
+  }
+  return null;
+}
+
+function sanitizeTouchedFilePath(
+  rawPath: string,
+  sessionCwd: string | null,
+  homeDir: string,
+  platform: NodeJS.Platform,
+): string | null {
+  const trimmed = rawPath.trim().replace(/^["'`]|["'`]$/g, '');
+  if (!trimmed || trimmed.includes('\0') || trimmed.includes('\n')) return null;
+  if (isSensitiveFilePath(trimmed, { homeDir }).blocked) return null;
+  let display = trimmed;
+  if (sessionCwd) {
+    const normCwd = normalizePathKey(sessionCwd, platform).replace(/[\\/]+$/, '');
+    const normTarget = normalizePathKey(trimmed, platform);
+    const sep = platform === 'win32' ? '\\' : '/';
+    if (normTarget.startsWith(`${normCwd}${sep}`)) {
+      display = trimmed.slice(sessionCwd.replace(/[\\/]+$/, '').length + 1);
+    }
+  }
+  display = display.replace(/\\/g, '/').replace(/^\.\//, '').trim();
+  if (!display || display.startsWith('..')) return null;
+  return normalizeTextSnippet(display, MAX_TOUCHED_FILE_CHARS) || null;
+}
+
+function addTouchedFile(
+  target: RawUserMessage,
+  rawPath: string,
+  sessionCwd: string | null,
+  homeDir: string,
+  platform: NodeJS.Platform,
+): void {
+  const cleaned = sanitizeTouchedFilePath(rawPath, sessionCwd, homeDir, platform);
+  if (!cleaned) return;
+  if (!target.touchedFiles) target.touchedFiles = [];
+  if (target.touchedFiles.length >= MAX_TOUCHED_FILES_PER_SEGMENT) return;
+  if (!target.touchedFiles.includes(cleaned)) target.touchedFiles.push(cleaned);
+}
+
+function extractPatchFilePaths(patchText: string): string[] {
+  const out: string[] = [];
+  const re = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+)$/gm;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(patchText)) !== null) {
+    const candidate = match[1]?.trim();
+    if (candidate) out.push(candidate);
+  }
+  return out;
+}
+
+function extractTouchedFilesFromToolInput(toolName: string, input: unknown): string[] {
+  const normalizedName = toolName.trim().toLowerCase();
+  if (!EDIT_FILE_TOOL_NAMES.has(normalizedName)) return [];
+  if (typeof input === 'string') {
+    if (normalizedName === 'apply_patch') {
+      const fromPatch = extractPatchFilePaths(input);
+      if (fromPatch.length > 0) return fromPatch;
+    }
+    try {
+      const parsed = JSON.parse(input);
+      return extractTouchedFilesFromToolInput(toolName, parsed);
+    } catch {
+      return [];
+    }
+  }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return [];
+  const obj = input as Record<string, unknown>;
+  const out: string[] = [];
+  for (const key of ['file_path', 'path', 'notebook_path', 'target_file', 'TargetFile']) {
+    const val = obj[key];
+    if (typeof val === 'string' && val.trim()) out.push(val.trim());
+  }
+  if (typeof obj.patch === 'string') out.push(...extractPatchFilePaths(obj.patch));
+  if (typeof obj.input === 'string' && normalizedName === 'apply_patch') {
+    out.push(...extractPatchFilePaths(obj.input));
+  }
+  return out;
+}
+
 function asNonEmptyString(v: unknown): string | null {
   return typeof v === 'string' && v.trim().length > 0 ? v.trim() : null;
 }
@@ -732,6 +888,7 @@ async function scanSessionHistory(
   cutoffMs: number,
   warnings: string[],
   signal?: AbortSignal,
+  includeAssistantSummary = false,
 ): Promise<{ messages: RawUserMessage[]; stats: TakeoverSourceStats }> {
   const rootDir = resolveTakeoverSessionDir(source, homeDir, env, platform);
   const { files, skipped } = await walkAllowedFiles(rootDir, {
@@ -754,6 +911,7 @@ async function scanSessionHistory(
     signal?.throwIfAborted();
     let sessionCwd: string | null = null;
     let badLines = 0;
+    let lastUserMsg: RawUserMessage | null = null;
     const defaultSid = truncateUnicodeSafe(path.basename(file.filePath, '.jsonl'), 32, '');
 
     const cursorText = source === 'cursor' && /\.txt$/i.test(file.filePath);
@@ -796,7 +954,7 @@ async function scanSessionHistory(
 
         if (rec.isMeta === true || rec.isSidechain === true) return;
         const recType = typeof rec.type === 'string' ? rec.type.toLowerCase() : '';
-        if (recType && recType !== 'user' && recType !== 'message') return;
+        if (recType && recType !== 'user' && recType !== 'assistant' && recType !== 'message') return;
 
         const msgObj =
           rec.message && typeof rec.message === 'object' && !Array.isArray(rec.message)
@@ -808,7 +966,35 @@ async function scanSessionHistory(
             ? rec.role.toLowerCase()
             : recType === 'user'
               ? 'user'
-              : '';
+              : recType === 'assistant'
+                ? 'assistant'
+                : '';
+
+        if (role === 'assistant') {
+          if (!includeAssistantSummary || source !== 'claude' || !lastUserMsg) return;
+          const sid = asNonEmptyString(rec.sessionId)
+            ? truncateUnicodeSafe(asNonEmptyString(rec.sessionId)!, 32, '')
+            : defaultSid;
+          if (lastUserMsg.sessionId && sid && lastUserMsg.sessionId !== sid) return;
+          if (recCwd && lastUserMsg.cwd && recCwd !== lastUserMsg.cwd) return;
+          const content = msgObj ? msgObj.content : rec.content;
+          if (Array.isArray(content)) {
+            for (const block of content) {
+              if (!block || typeof block !== 'object') continue;
+              const obj = block as Record<string, unknown>;
+              if (typeof obj.type === 'string' && obj.type.toLowerCase() === 'tool_use' && typeof obj.name === 'string') {
+                for (const filePath of extractTouchedFilesFromToolInput(obj.name, obj.input)) {
+                  addTouchedFile(lastUserMsg, filePath, recCwd ?? sessionCwd, homeDir, platform);
+                }
+              }
+            }
+          }
+          const assistantText = extractAssistantTextFromContent(content);
+          if (assistantText) {
+            lastUserMsg.assistantSummary = assistantText;
+          }
+          return;
+        }
         if (role !== 'user') return;
 
         const content = msgObj ? msgObj.content : rec.content;
@@ -824,13 +1010,15 @@ async function scanSessionHistory(
         const sid = asNonEmptyString(rec.sessionId)
           ? truncateUnicodeSafe(asNonEmptyString(rec.sessionId)!, 32, '')
           : defaultSid;
-        messages.push({
+        const entry: RawUserMessage = {
           source,
           timestampMs: ts,
           text,
           cwd: recCwd ?? sessionCwd,
           sessionId: sid,
-        });
+        };
+        messages.push(entry);
+        lastUserMsg = entry;
       },
       warnings, signal,
     );
@@ -859,6 +1047,7 @@ async function scanCodexHistory(
   cutoffMs: number,
   warnings: string[],
   signal?: AbortSignal,
+  includeAssistantSummary = false,
 ): Promise<{ messages: RawUserMessage[]; stats: TakeoverSourceStats }> {
   const rootDir = resolveTakeoverSessionDir('codex', homeDir, env, platform);
   const { files, skipped } = await walkAllowedFiles(rootDir, {
@@ -879,6 +1068,7 @@ async function scanCodexHistory(
     let sessionCwd: string | null = null;
     let sessionId: string = truncateUnicodeSafe(path.basename(file.filePath, '.jsonl'), 32, '');
     let badLines = 0;
+    let lastUserMsg: RawUserMessage | null = null;
     const seenInFile = new Set<string>();
 
     const recordCodexUserMsg = (rawContent: unknown, tsRaw: unknown, fallbackCwd: string | null) => {
@@ -889,13 +1079,24 @@ async function scanCodexHistory(
       const dedupeKey = `${Math.floor(ts / 5000)}:${text.replace(/\s+/g, ' ').trim().toLowerCase()}`;
       if (seenInFile.has(dedupeKey)) return;
       seenInFile.add(dedupeKey);
-      messages.push({
+      const entry: RawUserMessage = {
         source: 'codex',
         timestampMs: ts,
         text,
         cwd: fallbackCwd ?? sessionCwd,
         sessionId,
-      });
+      };
+      messages.push(entry);
+      lastUserMsg = entry;
+    };
+
+    const recordCodexAssistantMsg = (rawContent: unknown, fallbackCwd: string | null) => {
+      if (!includeAssistantSummary || !lastUserMsg) return;
+      if (fallbackCwd && lastUserMsg.cwd && fallbackCwd !== lastUserMsg.cwd) return;
+      const assistantText = extractAssistantTextFromContent(rawContent);
+      if (assistantText) {
+        lastUserMsg.assistantSummary = assistantText;
+      }
     };
 
     const res = await readBoundedJsonlLines(
@@ -950,6 +1151,8 @@ async function scanCodexHistory(
           }
           if (pType === 'user_message') {
             recordCodexUserMsg(payload?.message ?? payload?.text, rec.timestamp, topCwd);
+          } else if (pType === 'agent_message') {
+            recordCodexAssistantMsg(payload?.message ?? payload?.text, topCwd);
           }
           return;
         }
@@ -959,6 +1162,23 @@ async function scanCodexHistory(
           const pRole = typeof payload?.role === 'string' ? payload.role.toLowerCase() : '';
           if (pType === 'message' && pRole === 'user') {
             recordCodexUserMsg(payload?.content, rec.timestamp, topCwd);
+          } else if (pType === 'message' && pRole === 'assistant') {
+            recordCodexAssistantMsg(payload?.content, topCwd);
+          } else if (
+            includeAssistantSummary &&
+            lastUserMsg &&
+            (pType === 'function_call' || pType === 'custom_tool_call') &&
+            typeof payload?.name === 'string'
+          ) {
+            const effectiveCwd = topCwd ?? sessionCwd;
+            if (!topCwd || !lastUserMsg.cwd || topCwd === lastUserMsg.cwd) {
+              for (const filePath of extractTouchedFilesFromToolInput(
+                payload.name,
+                payload.arguments ?? payload.input,
+              )) {
+                addTouchedFile(lastUserMsg, filePath, effectiveCwd, homeDir, platform);
+              }
+            }
           }
           return;
         }
@@ -967,6 +1187,8 @@ async function scanCodexHistory(
         const flatRole = typeof rec.role === 'string' ? rec.role.toLowerCase() : '';
         if (flatRole === 'user' && (recType === '' || recType === 'message' || recType === 'user')) {
           recordCodexUserMsg(rec.content ?? rec.message, rec.timestamp, topCwd);
+        } else if (flatRole === 'assistant' && (recType === '' || recType === 'message' || recType === 'assistant')) {
+          recordCodexAssistantMsg(rec.content ?? rec.message, topCwd);
         }
       },
       warnings, signal,
@@ -2009,11 +2231,19 @@ function dedupeAndFormatMessages(
       break;
     }
     if (m.text.trim().length > maxChars) truncated = true;
+    const assistantSummary = m.assistantSummary
+      ? normalizeTextSnippet(m.assistantSummary, Math.min(MAX_ASSISTANT_SUMMARY_CHARS, maxChars))
+      : undefined;
+    const touchedFiles = m.touchedFiles?.length
+      ? m.touchedFiles.slice(0, MAX_TOUCHED_FILES_PER_SEGMENT)
+      : undefined;
     out.push({
       source: m.source,
       timestamp: new Date(m.timestampMs).toISOString(),
       text,
       ...(m.sessionId ? { sessionId: m.sessionId } : {}),
+      ...(assistantSummary ? { assistantSummary } : {}),
+      ...(touchedFiles?.length ? { touchedFiles } : {}),
     });
   }
   return { items: out, truncated };
@@ -2035,9 +2265,15 @@ function enforceByteBudget(
       recentCommits: [...p.git.recentCommits],
     },
     rules: p.rules.map((r) => ({ ...r })),
-    recentUserMessages: p.recentUserMessages.map((m) => ({ ...m })),
+    recentUserMessages: p.recentUserMessages.map((m) => ({
+      ...m,
+      ...(m.touchedFiles ? { touchedFiles: [...m.touchedFiles] } : {}),
+    })),
   }));
-  const unassigned = initial.unassignedMessages.map((m) => ({ ...m }));
+  const unassigned = initial.unassignedMessages.map((m) => ({
+    ...m,
+    ...(m.touchedFiles ? { touchedFiles: [...m.touchedFiles] } : {}),
+  }));
   const warnings = [...initial.meta.warnings];
   const sources = [...initial.meta.sources];
   let truncated = initial.meta.truncated;
@@ -2105,7 +2341,27 @@ function enforceByteBudget(
       while (git.recentCommits.length > 1 && !fits()) git.recentCommits.pop();
     }
 
-    // Stage 5: Shorten remaining message texts to 140 chars
+    // Stage 5: Trim optional assistant summaries/files, then shorten remaining message texts to 140 chars
+    for (let i = projects.length - 1; i >= 0 && !fits(); i -= 1) {
+      for (const msg of projects[i]!.recentUserMessages) {
+        if (msg.assistantSummary && msg.assistantSummary.length > 140) {
+          msg.assistantSummary = normalizeTextSnippet(msg.assistantSummary, 140);
+          if (fits()) break;
+        }
+      }
+    }
+    for (let i = projects.length - 1; i >= 0 && !fits(); i -= 1) {
+      for (const msg of projects[i]!.recentUserMessages) {
+        if (msg.assistantSummary !== undefined) {
+          delete (msg as { assistantSummary?: string }).assistantSummary;
+          if (fits()) break;
+        }
+        if (msg.touchedFiles !== undefined) {
+          delete (msg as { touchedFiles?: readonly string[] }).touchedFiles;
+          if (fits()) break;
+        }
+      }
+    }
     for (let i = projects.length - 1; i >= 0 && !fits(); i -= 1) {
       for (const msg of projects[i]!.recentUserMessages) {
         if (msg.text.length > 140) {
@@ -2170,8 +2426,9 @@ export async function scanLocalHistoryTakeover(
     options.maxMessageChars,
     DEFAULT_TAKEOVER_MAX_MESSAGE_CHARS,
     60,
-    2000,
+    MAX_TAKEOVER_MAX_MESSAGE_CHARS,
   );
+  const includeAssistantSummary = options.includeAssistantSummary === true;
   const maxRuleChars = clampInt(options.maxRuleChars, DEFAULT_TAKEOVER_MAX_RULE_CHARS, 80, 2000);
   const gitTimeoutMs = clampInt(options.gitTimeoutMs, DEFAULT_GIT_TIMEOUT_MS, 200, 10_000);
   const gitStatusMaxBytes = clampInt(
@@ -2195,13 +2452,13 @@ export async function scanLocalHistoryTakeover(
     signal?.throwIfAborted();
     const args = [homeDir, effectiveHistoryEnv, platform, cutoffMs, warnings, signal] as const;
     switch (source) {
-      case 'codex': return scanCodexHistory(...args);
+      case 'codex': return scanCodexHistory(...args, includeAssistantSummary);
       case 'opencode': return scanOpenCodeHistory(homeDir, env, platform, cutoffMs, warnings, signal);
       case 'agy': case 'agy-ide': case 'gemini':
         return scanConversationHistory(source, source === 'agy' && !approved, true, ...args);
       case 'agy-brain': case 'agy-ide-brain':
         return scanConversationHistory(source === 'agy-brain' ? 'agy' : 'agy-ide', true, false, ...args);
-      default: return scanSessionHistory(source, ...args);
+      default: return scanSessionHistory(source, ...args, includeAssistantSummary);
     }
   });
   for (const res of scans) {
