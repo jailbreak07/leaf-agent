@@ -147,7 +147,7 @@ export class RunnerSlotManager {
   private readonly drainWaiters = new Set<() => void>();
 
   private drainReason = 'SIGTERM';
-  private drainStartedAt = 0;
+  private drainStartedPerfMs: number | null = null;
   private drainOpts: DrainOptions = {};
   private drainPromise: Promise<DrainResult> | null = null;
   private escalatedToAbort = false;
@@ -415,7 +415,7 @@ export class RunnerSlotManager {
     this.drainOpts = { ...this.drainOpts, ...opts };
     if (this._state !== 'running') return;
     this.drainReason = reason;
-    this.drainStartedAt = Date.now();
+    this.drainStartedPerfMs = performance.now();
     this.transitionTo('draining');
     const snapshot = this.getSnapshot();
     safeSyncInvoke(this.drainOpts.onDraining ? () => this.drainOpts.onDraining!(snapshot, reason) : undefined);
@@ -505,13 +505,15 @@ export class RunnerSlotManager {
       const drainGraceMs = clampGraceMs(mergedOpts.drainGraceMs, DEFAULT_DRAIN_GRACE_MS);
       const abortGraceMs = clampGraceMs(mergedOpts.abortGraceMs, DEFAULT_ABORT_GRACE_MS);
 
-      // Phase 1: wait up to remaining drainGraceMs for all in-flight turns to finish naturally
-      // (or exit Phase 1 early if escalateAbort() transitions state to 'aborting').
-      if (this._state === 'draining' && this.inFlight.size > 0) {
-        const elapsed = this.drainStartedAt > 0 ? Math.max(0, Date.now() - this.drainStartedAt) : 0;
-        const remainingGraceMs = Math.max(0, drainGraceMs - elapsed);
+      // Phase 1: wait up to remaining drainGraceMs on a monotonic clock for all in-flight turns
+      // to finish naturally (or exit Phase 1 early if escalateAbort() transitions state to 'aborting').
+      while (this._state === 'draining' && this.inFlight.size > 0) {
+        const elapsed =
+          this.drainStartedPerfMs !== null ? Math.max(0, performance.now() - this.drainStartedPerfMs) : 0;
+        const remainingGraceMs = drainGraceMs - elapsed;
+        if (remainingGraceMs <= 0) break;
         await this.waitForDrainCondition(
-          remainingGraceMs,
+          Math.ceil(remainingGraceMs),
           () => this.inFlight.size === 0 || this._state !== 'draining',
         );
       }
@@ -521,25 +523,33 @@ export class RunnerSlotManager {
         this.escalateAbort('drain_timeout', this.drainOpts);
       }
 
-      // Phase 2: wait up to abortGraceMs for both aborted turns' finally cleanups
-      // and async onAbortSlot callbacks (e.g. execd cancelDelegate RPCs) to settle.
+      // Phase 2: wait up to abortGraceMs on a monotonic clock for both aborted turns' finally
+      // cleanups and async onAbortSlot callbacks (e.g. execd cancelDelegate RPCs) to settle.
       if (this._state === 'aborting') {
         const inFlightPromises = [...this.inFlight.values()].map((slot) => slot.promise);
         const pendingAbortWork: Promise<void>[] = [...inFlightPromises, ...this.abortSlotPromises];
         if (pendingAbortWork.length > 0 && abortGraceMs > 0) {
-          let timer: ReturnType<typeof setTimeout> | null = null;
-          try {
-            await Promise.race([
-              Promise.allSettled(pendingAbortWork),
-              new Promise<void>((resolve) => {
-                timer = setTimeout(resolve, abortGraceMs);
-              }),
-            ]);
-          } finally {
-            if (timer !== null) {
-              clearTimeout(timer);
-              timer = null;
+          const abortStartedPerfMs = performance.now();
+          const allSettled = Promise.allSettled(pendingAbortWork).then(() => true);
+          while (true) {
+            const remainingAbortMs = abortGraceMs - (performance.now() - abortStartedPerfMs);
+            if (remainingAbortMs <= 0) break;
+            let timer: ReturnType<typeof setTimeout> | null = null;
+            let settled = false;
+            try {
+              settled = await Promise.race([
+                allSettled,
+                new Promise<boolean>((resolve) => {
+                  timer = setTimeout(() => resolve(false), Math.ceil(remainingAbortMs));
+                }),
+              ]);
+            } finally {
+              if (timer !== null) {
+                clearTimeout(timer);
+                timer = null;
+              }
             }
+            if (settled) break;
           }
         }
       }
@@ -553,7 +563,10 @@ export class RunnerSlotManager {
         escalatedToAbort: this.escalatedToAbort,
         abortedActors: [...this.abortedActors],
         remainingActors,
-        durationMs: this.drainStartedAt > 0 ? Math.max(0, Date.now() - this.drainStartedAt) : 0,
+        durationMs:
+          this.drainStartedPerfMs !== null
+            ? Math.max(0, Math.round(performance.now() - this.drainStartedPerfMs))
+            : 0,
       };
 
       const snapshot = this.getSnapshot();

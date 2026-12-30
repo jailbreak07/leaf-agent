@@ -254,6 +254,34 @@ describe('RunnerSlotManager state machine & multi-slot async runner daemon', () 
     assert.equal(mgr.state, 'stopped');
   });
 
+  it('1b. RunnerSlotManager preserves monotonic drainGraceMs across wall-clock Date.now() jumps', async (t) => {
+    const mgr = new RunnerSlotManager(2);
+    const originalDateNow = Date.now;
+    let clockOffsetMs = 0;
+    Date.now = () => originalDateNow() + clockOffsetMs;
+    t.after(() => {
+      Date.now = originalDateNow;
+    });
+
+    assert.equal(
+      mgr.launch('actor-wallclock', 's-wc', async ({ abort }) => {
+        await abortableDelay(5_000, abort.signal);
+      }),
+      true,
+    );
+
+    const startedPerf = performance.now();
+    mgr.beginDrain('stdin_eof', { drainGraceMs: 120, abortGraceMs: 200 });
+    // Simulate a +1000ms Hyper-V / NTP wall-clock step forward before awaitDrain computes remainingGraceMs.
+    clockOffsetMs = 1_000;
+
+    const res = await mgr.awaitDrain({ drainGraceMs: 120, abortGraceMs: 200 });
+    const elapsedPerf = performance.now() - startedPerf;
+    assert.equal(res.escalatedToAbort, true);
+    assert.deepEqual(res.abortedActors, ['actor-wallclock']);
+    assert.ok(elapsedPerf >= 120, `expected monotonic drain >= 120ms despite Date.now jump, got ${elapsedPerf}ms`);
+  });
+
   it('2. achieves true 8-way in-process concurrency in 1 single startRunnerLoop({ maxConcurrency: 8 }) against real KernelServer', async () => {
     const fx = await createKernelFixture('leaf-multislot-8way-');
     try {

@@ -362,6 +362,8 @@ export function collectLinuxDescendantIdentities(root: ProcessIdentity, maxNodes
   return results;
 }
 
+let cachedSelfWin32Identity: ProcessIdentity | null = null;
+
 /** Reads live `(pid, startTime)` process identity on Linux, macOS, or Windows. */
 export function readProcessIdentity(
   pid: number,
@@ -387,14 +389,23 @@ export function readProcessIdentity(
       : null;
   }
   if (plat === 'win32') {
+    const isSelf = plat === process.platform && pid === process.pid;
+    if (isSelf && cachedSelfWin32Identity && cachedSelfWin32Identity.pid === pid) {
+      return { ...cachedSelfWin32Identity };
+    }
     const res = spawnSync(windowsPowerShellExecutable(), windowsProcessQueryArgs(pid), {
       encoding: 'utf8',
       windowsHide: true,
       timeout: 3_000,
     });
-    return res.status === 0 && res.stdout
-      ? parseWindowsCreationDateOutput(res.stdout).find((p) => p.pid === pid) ?? null
-      : null;
+    const found =
+      res.status === 0 && res.stdout
+        ? parseWindowsCreationDateOutput(res.stdout).find((p) => p.pid === pid) ?? null
+        : null;
+    if (isSelf && found) {
+      cachedSelfWin32Identity = { ...found };
+    }
+    return found;
   }
   return null;
 }
