@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { WireActor } from "@/core/protocol/types.ts";
 import { resetWorkspaceDrafts } from "@/core/state/draft-attachments.ts";
-import { fireEvent } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { clearDraft, draftKeyForIssue, flushDraftPersistence, readDraft, readDraftState, writeDraft } from "@/core/state/drafts.ts";
 import type { IssueDiffFileEntry, IssueDiffPatchResult, IssueDiffReviewSummary } from "@/data/issue-diff.ts";
 import { IssueCodeDiffPanel } from "@/features/issue/IssueCodeDiffPanel.tsx";
@@ -306,6 +306,40 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 		expect(container.querySelector("[data-issue-code-diff]")).toBeNull();
 	});
 
+	it.each(["passed", "unconfigured", "failed", "incomplete", "stale"] as const)(
+		"requires explicit merge confirmation for %s tests and sends nothing on cancel", async state => {
+			const review = makeReview();
+			review.tests.state = state;
+			if (state === "passed" || state === "failed") {
+				review.tests.checks.push({ label: "vitest", exitCode: state === "passed" ? 0 : 1, finishedAt: 1 });
+			}
+			const posts: unknown[] = [];
+			const fetchImpl: typeof fetch = async (url, init) => {
+				if (init?.method === "POST") {
+					posts.push(JSON.parse(String(init.body)));
+					return jsonResponse({ ok: true });
+				}
+				return jsonResponse(String(url).includes("?") ? { files: [] } : { reviews: [review] });
+			};
+			await act(async () => root.render(<IssueCodeDiffPanel issueId="review-confirm" actorsMap={ACTORS} fetchImpl={fetchImpl} />));
+			await act(async () => container.querySelector<HTMLButtonElement>("[data-code-diff-toggle]")!.click());
+			const merge = screen.getByRole("button", { name: "合并改动" });
+			fireEvent.click(merge);
+			const passed = state === "passed";
+			const dialog = screen.getByRole("dialog", { name: passed ? "确认合并代码改动？" : "尚未通过测试验证，确认仍要合并？" });
+			expect(dialog.textContent).toContain(passed ? "将把当前工单分支的提交合并入目标主分支。" : "当前分支测试尚未运行或未通过，合并后可能影响目标主分支。");
+			expect(dialog.textContent).toContain(`${review.branch} → ${review.target}`);
+			expect(posts).toHaveLength(0);
+			fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+			expect(screen.queryByRole("dialog")).toBeNull();
+			expect(posts).toHaveLength(0);
+			fireEvent.click(merge);
+			const confirm = screen.getByRole("button", { name: passed ? "确认合并" : "仍要合并" });
+			await act(async () => confirm.click());
+			expect(posts).toEqual([{ action: "merge" }]);
+			expect(screen.queryByRole("dialog")).toBeNull();
+		});
+
 	it("opens locally, copies only on fallback and refreshes a confirmed merge into a read-only review", async () => {
 		const review = makeReview({ tests: { state: "stale", head: "older", checks: [] } });
 		const posts: unknown[] = [], writeText = vi.fn();
@@ -343,10 +377,13 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 		act(() => container.querySelector<HTMLInputElement>('[data-code-diff-body] input[type="checkbox"]')!.click());
 		expect(button("merge").textContent).toBe("合并并清理");
 		act(() => button("merge").click());
-		act(() => document.querySelector<HTMLButtonElement>("[data-confirm-popover] button")!.click());
+		const dialog = screen.getByRole("dialog");
+		expect(dialog.textContent).toContain("尚未通过测试验证，确认仍要合并？");
+		expect(dialog.textContent).toContain(`${review.branch} → ${review.target} · 合并后清理工作区`);
+		fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
 		expect(posts).toHaveLength(2);
 		act(() => button("merge").click());
-		act(() => document.querySelector<HTMLButtonElement>("[data-confirm-popover] button:last-child")!.click());
+		fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "合并并清理" }));
 		expect(posts[2]).toEqual({ action: "merge", cleanup: true, confirm: review.branch });
 		expect(button("merge").textContent).toBe("正在合并…");
 		expect(button("merge").disabled).toBe(true);
@@ -384,6 +421,8 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 		await flush();
 		expect(container.querySelector<HTMLAnchorElement>('a[target="_blank"]')?.href).toBe(review.githubCompareUrl);
 		act(() => (container.querySelector('[data-review-action="merge"]') as HTMLButtonElement).click());
+		expect(posts).toHaveLength(2);
+		fireEvent.click(screen.getByRole("button", { name: "仍要合并" }));
 		await flush();
 		expect(posts).toEqual([
 			{ action: "apply_local" },
@@ -434,6 +473,7 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 		await flush();
 		const merge = container.querySelector<HTMLButtonElement>('[data-review-action="merge"]')!;
 		act(() => merge.click());
+		fireEvent.click(screen.getByRole("button", { name: "仍要合并" }));
 		await flush();
 		expect(posts).toEqual([{ action: "merge" }]);
 		expect(container.textContent).toContain(message);
@@ -605,12 +645,19 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 		await act(async () => root.render(<IssueCodeDiffPanel issueId={issueId} actorsMap={ACTORS} fetchImpl={fetchImpl} />));
 		await act(async () => container.querySelector<HTMLButtonElement>("[data-code-diff-toggle]")!.click());
 		await act(async () => container.querySelector<HTMLButtonElement>("[data-diff-file]")!.click());
+		expect(container.querySelector("[data-code-diff-annotation]")).toBeNull();
 		const selection = window.getSelection()!, range = document.createRange();
 		range.selectNodeContents(container.querySelector('[data-line-index="2"] span:last-child')!);
 		selection.removeAllRanges();
 		selection.addRange(range);
 		act(() => { document.dispatchEvent(new Event("selectionchange")); });
-		await act(async () => container.querySelector<HTMLButtonElement>("[data-code-diff-annotation]")!.click());
+		const patch = container.querySelector('[data-code-diff-patch="patch"]')!;
+		const quote = patch.querySelector<HTMLButtonElement>("[data-code-diff-quote-selection]")!;
+		const annotate = screen.getByRole("button", { name: "+ 批注" });
+		expect(quote.nextElementSibling).toBe(annotate);
+		expect(annotate.tabIndex).toBe(0);
+		expect(fireEvent.mouseDown(annotate)).toBe(false);
+		await act(async () => annotate.click());
 		await act(async () => { await vi.dynamicImportSettled(); });
 		const input = container.querySelector<HTMLTextAreaElement>("[data-artifact-annotation-rail] textarea")!;
 		fireEvent.change(input, { target: { value: "Check this line" } });
@@ -630,6 +677,8 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 		await act(async () => { await vi.dynamicImportSettled(); });
 		expect(container.querySelector("[data-artifact-annotation-rail]")).not.toBeNull();
 		selection.removeAllRanges();
+		fireEvent(document, new Event("selectionchange"));
+		expect(container.querySelector("[data-code-diff-annotation]")).toBeNull();
 		act(() => { clearDraft(key); });
 		expect(highlights.size).toBe(0);
 	});
@@ -775,6 +824,8 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 		expect(container.querySelector<HTMLButtonElement>('[data-review-action="path"]')?.disabled).toBe(true);
 		expect(container.querySelector<HTMLButtonElement>('[data-review-action="discard"]')?.disabled).toBe(true);
 
+		fireEvent.click(screen.getByRole("button", { name: "合并改动" }));
+		fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "取消" }));
 		act(() => (container.querySelector('[data-diff-file="f-committed"]') as HTMLButtonElement).click());
 		await flush();
 		expect(container.querySelector('[data-code-diff-patch="f-committed"]')?.textContent).toContain(
@@ -791,12 +842,14 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 			committedSensitiveHiddenCount: 1,
 		});
 		const blockedMsg = "含 1 个已隐藏的本地敏感文件，已阻止合入。请先从提交中移除敏感文件，或确认后再继续。";
+		const merges: unknown[] = [];
 		const fetchImpl: typeof fetch = async (url, init) => {
 			if (init?.method === "POST") {
 				const body = JSON.parse(String(init.body)) as { action?: string };
 				if (body.action === "preflight") {
 					return jsonResponse({ state: "clean", sensitiveHiddenCount: 1, committedSensitiveHiddenCount: 1 });
 				}
+				merges.push(body);
 				return jsonResponse({ ok: false, code: "SENSITIVE_FILES_PRESENT", reason: "sensitive", error: blockedMsg }, 409);
 			}
 			return jsonResponse(String(url).includes("?") ? { ...review, files: [] } : { reviews: [review] });
@@ -816,7 +869,10 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 
 		const mergeBtn = container.querySelector<HTMLButtonElement>('[data-review-action="merge"]')!;
 		act(() => mergeBtn.click());
+		expect(merges).toHaveLength(0);
+		fireEvent.click(screen.getByRole("button", { name: "仍要合并" }));
 		await flush();
+		expect(merges).toEqual([{ action: "merge" }]);
 		expect(container.textContent).toContain(blockedMsg);
 		expect(container.querySelector("[data-code-diff-stale]")).toBeNull();
 		expect(mergeBtn.disabled).toBe(false);

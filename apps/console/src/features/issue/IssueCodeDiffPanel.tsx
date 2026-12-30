@@ -1,3 +1,4 @@
+import { Dialog } from "@/ui/primitives/Dialog.tsx";
 import { ConfirmPopover } from "@/ui/primitives/Tooltip.tsx";
 import { revealArtifactMatch } from "@leaf/platform/artifact-bridge";
 import { ApiError, type WireActor } from "@/core/protocol/types.ts";
@@ -70,6 +71,24 @@ function DiffAlert({ tone = "danger", message, actionLabel = "重试", onAction,
 	</div>;
 }
 
+function MergeConfirmation({ review, cleanup, onClose, onConfirm }: {
+	review: IssueDiffReviewSummary; cleanup: boolean; onClose: () => void; onConfirm: () => void;
+}) {
+	const passed = review.tests.state === "passed";
+	return <Dialog open onClose={onClose} className="[--container-dialog:420px]"
+		title={passed ? "确认合并代码改动？" : "尚未通过测试验证，确认仍要合并？"}
+		description={passed ? "将把当前工单分支的提交合并入目标主分支。" : "当前分支测试尚未运行或未通过，合并后可能影响目标主分支。"}
+		footer={<>
+			<Button data-autofocus="" onClick={onClose}>取消</Button>
+			<Button variant={passed && !cleanup ? "primary" : "danger"} onClick={onConfirm}>
+				{cleanup ? "合并并清理" : passed ? "确认合并" : "仍要合并"}
+			</Button>
+		</>}>
+		<code className="break-all">{review.branch} → {review.target}</code>
+		{cleanup && <span> · 合并后清理工作区</span>}
+	</Dialog>;
+}
+
 function settleDiff<T>(ctrl: AbortController, request: Promise<T>, done: () => void,
 	success: (value: T) => void, failure: (error: unknown) => void, isCurrent = () => true) {
 	const current = () => !ctrl.signal.aborted && isCurrent();
@@ -95,7 +114,7 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 	const [focusAnnotation, setFocusAnnotation] = useState<DraftAnnotation | null>(null);
 	useEffect(() => { setAnnotations(readDraftAnnotations(annotationKey)); return subscribeDraftAnnotations(annotationKey, setAnnotations); }, [annotationKey]);
 	const [busy, setBusy] = useState<string | null>(null);
-	const mergeButton = useRef<HTMLButtonElement>(null), discardButton = useRef<HTMLButtonElement>(null);
+	const discardButton = useRef<HTMLButtonElement>(null);
 	const [confirmation, setConfirmation] = useState<{ review: IssueDiffReviewSummary; action: "merge" | "discard" }>();
 	const [cleanupId, setCleanupId] = useState<string | null>(null);
 	const [mergeMode, setMergeMode] = useState<"merge" | "squash">("merge");
@@ -137,7 +156,7 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 	}, []);
 
 	useEffect(() => () => patchCtrlRef.current?.abort(), []);
-	useEffect(() => setConfirmation(undefined), [issueId, open, selectedReviewId, refreshNonce, cleanupId]);
+	useEffect(() => setConfirmation(undefined), [issueId, open, selectedReviewId, refreshNonce, cleanupId, mergeMode, commitMessage]);
 	useEffect(() => {
 		if (!fetchImpl && typeof fetch !== "function") return;
 		const ctrl = new AbortController(), isRefresh = loadedIssueIdRef.current === issueId;
@@ -290,12 +309,12 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 	};
 
 	const refresh = () => { clearTimeout(refreshTimer.current); manualRefresh.current = true; setRefreshNonce(n => n + 1); };
+	const cleanup = activeReview?.id === cleanupId && !activeReview.worktreeRemoved;
 	const runAction = async (review: IssueDiffReviewSummary, action: "branch" | ReviewAction, confirmed = false) => {
-		const cleanup = action === "merge" && review.id === cleanupId;
-		if (!confirmed && (action === "discard" || cleanup)) return setConfirmation({ review, action });
+		if (!confirmed && (action === "discard" || action === "merge")) return setConfirmation({ review, action });
 		setBusy(action === "merge" ? review.id : action);
 		try {
-			const result = action === "branch" ? { path: review.branch } : await reviewAction(issueId, review, action, fetchImpl, cleanup, {
+			const result = action === "branch" ? { path: review.branch } : await reviewAction(issueId, review, action, fetchImpl, action === "merge" && cleanup, {
 				mode: mergeMode, message: commitMessage,
 			});
 			if (action === "merge") {
@@ -454,8 +473,6 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 						className="inline-flex h-6 items-center gap-1 rounded-sm border border-rule bg-sheet px-2 text-[11.5px] font-medium text-ink-2 transition-colors hover:border-edge hover:bg-hover hover:text-ink">
 						<MessageSquarePlus className="size-3" aria-hidden="true" /><span>引用验收</span>
 					</button>
-						{hasSelectedCode && <button type="button" data-code-diff-annotation="" onMouseDown={(e) => e.preventDefault()} onClick={annotateSelectedCode}
-							className="inline-flex h-6 items-center rounded-sm border border-accent bg-accent-surface px-2 text-[11.5px] font-medium text-accent hover:bg-hover">+ 批注</button>}
 					<button type="button" data-code-diff-refresh="" disabled={refreshing} aria-label="刷新代码变更" title="刷新代码变更" onClick={refresh}
 						className="inline-flex size-6 items-center justify-center rounded-sm text-muted transition-colors hover:bg-hover hover:text-ink disabled:opacity-60">
 						<RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} aria-hidden="true" />
@@ -503,11 +520,11 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 							onChange={(event) => setCommitMessage(event.target.value)} maxLength={4096}
 							placeholder="可选：自定义提交说明"
 							className="h-7 min-w-[180px] flex-1 rounded-sm border border-rule bg-sheet px-2 text-[11.5px] text-ink-2 placeholder:text-muted disabled:opacity-60" />}
-						<Button size="sm" variant="primary" ref={mergeButton} data-review-action="merge" disabled={mergeDisabled} onClick={() => void runAction(activeReview, "merge")}>
-							{busy === activeReview.id ? "正在合并…" : cleanupId === activeReview.id ? "合并并清理" : "合并改动"}
+						<Button size="sm" variant="primary" data-review-action="merge" disabled={mergeDisabled} onClick={() => void runAction(activeReview, "merge")}>
+							{busy === activeReview.id ? "正在合并…" : cleanup ? "合并并清理" : "合并改动"}
 						</Button>
 						{!activeReview.worktreeRemoved && <label className="inline-flex items-center gap-1 text-muted">
-							<input type="checkbox" disabled={mergeDisabled} checked={cleanupId === activeReview.id}
+							<input type="checkbox" disabled={mergeDisabled} checked={cleanup}
 								onChange={(event) => setCleanupId(event.target.checked ? activeReview.id : null)} />合并后清理工作区
 						</label>}
 						{(["open-in-editor", "apply_local", "prepare_pr", "preflight", "branch", "path", "discard"] as const).map(action => {
@@ -526,11 +543,13 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 									prepare_pr: "推送并创建 PR", preflight: "模拟合并", discard: "仅移除工作区" }[action]}
 							</Button>;
 						})}
-						{confirmation?.review === activeReview && !actionsDisabled && !activeReview.dirty && !activeReview.worktreeRemoved &&
-							<ConfirmPopover anchorRef={confirmation.action === "merge" ? mergeButton : discardButton}
-								message={confirmation.action === "merge" ? `${activeReview.branch} → ${activeReview.target} · 合并后清理工作区` : `确认移除 ${activeReview.branch} 的工作区？目录将被删除，分支和提交将保留。`}
-								label={confirmation.action === "merge" ? "合并并清理" : "确认丢弃"}
-								onClose={() => setConfirmation(undefined)} onConfirm={() => void runAction(activeReview, confirmation.action, true)} />}
+						{confirmation?.review === activeReview && confirmation.action === "merge" && !mergeDisabled &&
+							<MergeConfirmation review={activeReview} cleanup={cleanup} onClose={() => setConfirmation(undefined)}
+								onConfirm={() => { setConfirmation(undefined); void runAction(activeReview, "merge", true); }} />}
+						{confirmation?.review === activeReview && confirmation.action === "discard" && !actionsDisabled && !activeReview.dirty && !activeReview.worktreeRemoved &&
+							<ConfirmPopover anchorRef={discardButton}
+								message={`确认移除 ${activeReview.branch} 的工作区？目录将被删除，分支和提交将保留。`}
+								label="确认丢弃" onClose={() => setConfirmation(undefined)} onConfirm={() => void runAction(activeReview, "discard", true)} />}
 					</div>}
 					{activeReview.dirty && <div role="status" data-code-diff-dirty-notice="" className="text-warn-ink">未提交改动仅供预览，刷新可更新。模拟合并仅含已提交改动，清理前请先保存并提交。</div>}
 					{(activeReview.sensitiveHiddenCount ?? 0) > 0 && <div role="status" className="text-warn-ink">含 {activeReview.sensitiveHiddenCount} 个已隐藏的本地敏感文件</div>}
@@ -571,12 +590,16 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 
 							{selectedFile && <div ref={patchBoxRef} data-code-diff-patch={selectedFile.id} className="overflow-hidden rounded-md border border-rule">
 								<div className="flex items-center justify-between gap-2 border-b border-rule bg-well/60 px-2.5 py-1 text-[11.5px] text-muted">
-									<span className="truncate font-mono text-ink">{fileDisplayPath(selectedFile)}</span>
-									<div className="flex shrink-0 items-center gap-2">
-										{hasSelectedCode && <button type="button" data-code-diff-quote-selection="" onMouseDown={(e) => e.preventDefault()} onClick={handleQuoteSelection}
-											className="inline-flex h-6 items-center gap-1 rounded-sm border border-accent bg-accent-surface px-2 font-sans text-[11px] font-medium text-ink transition-colors hover:bg-hover">
-											<MessageSquarePlus className="size-3 text-accent" aria-hidden="true" /><span>引用选中代码</span>
-										</button>}
+									<span className="truncate font-mono text-ink" title={fileDisplayPath(selectedFile)}>{fileDisplayPath(selectedFile)}</span>
+									<div className="flex min-h-6 shrink-0 items-center gap-2 max-md:min-h-11">
+										{hasSelectedCode && <>
+											<button type="button" data-code-diff-quote-selection="" onMouseDown={(e) => e.preventDefault()} onClick={handleQuoteSelection}
+												className="inline-flex h-6 items-center gap-1 rounded-sm border border-accent bg-accent-surface px-2 font-sans text-[11px] font-medium text-ink transition-colors hover:bg-hover">
+												<MessageSquarePlus className="size-3 text-accent" aria-hidden="true" /><span>引用选中代码</span>
+											</button>
+											<button type="button" data-code-diff-annotation="" onMouseDown={(e) => e.preventDefault()} onClick={annotateSelectedCode}
+												className="inline-flex h-6 items-center rounded-sm border border-accent bg-accent-surface px-2 font-medium text-accent hover:bg-hover">+ 批注</button>
+										</>}
 										<span className="font-mono">{selectedFile.stage ? stageLabels[selectedFile.stage] : shortSha(activePatch?.head ?? activeReview.head)}</span>
 									</div>
 								</div>
