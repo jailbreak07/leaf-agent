@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { ControlledPiConfig } from '../../execd/src/index.ts';
@@ -32,7 +32,11 @@ export async function runBundledPiTurn(ctx: ApiTurnContext, trace: TurnTrace, pr
   const { check } = turnWorkspaceBudget(ctx, billing);
   // Both bwrap and Seatbelt may deny outbound TCP. Bind just the turn socket
   // there. Windows uses the authenticated ephemeral loopback port directly.
-  const socketDir = process.platform === 'win32' ? undefined : await mkdtemp(path.join(os.tmpdir(), 'leaf-pi-'));
+  // Sandboxed children receive the canonical socket bind. Keeping the symlinked
+  // TMPDIR spelling here makes bwrap mount the real socket while the child still
+  // resolves the unmounted alias, yielding ENOENT under symlinked temp roots.
+  const socketDir = process.platform === 'win32' ? undefined :
+    await realpath(await mkdtemp(path.join(os.tmpdir(), 'leaf-pi-')));
   const items: BoundarySpendAccountingItem[] = [];
   try {
     await using proxy = await startControlledProviderProxy({
