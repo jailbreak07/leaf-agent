@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import type http from 'node:http';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -760,5 +760,67 @@ describe("Scheduler quarantine clearing on workspace reset and history restore",
     });
     assert.equal(acquire.ok, true, acquire.reason);
     await client.request({ op: 'turn.release', actorId: 'root', turnId: 'i5393-restore-turn', leaseEpoch: (acquire as { leaseEpoch: number }).leaseEpoch });
+  });
+
+  test('times out stalled chunked /api/workspace/import after LEAF_IMPORT_STREAM_IDLE_TIMEOUT_MS and releases backupInProgress mutex and spool dir', async t => {
+    const stack = await startGatewayStack({
+      prefix: 'leaf-import-idle-timeout-',
+      gatewayOptions: {
+        env: { ...process.env, LEAF_IMPORT_STREAM_IDLE_TIMEOUT_MS: '150' },
+      },
+    });
+    t.after(() => stack.cleanup());
+
+    const parsed = new URL('/api/workspace/import', stack.baseUrl);
+    let req!: http.ClientRequest;
+    const importResPromise = new Promise<{ status: number; body: string }>((resolve, reject) => {
+      req = http.request(
+        {
+          hostname: parsed.hostname,
+          port: Number(parsed.port),
+          path: parsed.pathname,
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Transfer-Encoding': 'chunked',
+            Origin: stack.baseUrl,
+            'Sec-Fetch-Site': 'same-origin',
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+        },
+      );
+      req.on('error', reject);
+      req.write('{"version":3,');
+    });
+
+    // While the import stream is stalled mid-chunk, GET/HEAD /api/workspace/export sees 429 EXPORT_BUSY.
+    let sawBusy = false;
+    await waitFor(async () => {
+      const busyRes = await fetch(`${stack.baseUrl}/api/workspace/export`, { method: 'HEAD' });
+      if (busyRes.status === 429) {
+        sawBusy = true;
+        return true;
+      }
+      return false;
+    }, 2000, 15);
+    assert.equal(sawBusy, true, 'expected stalled import to hold backupInProgress lock before idle timeout');
+
+    // After the idle timeout fires, the stalled import returns 408 REQUEST_TIMEOUT.
+    const importRes = await importResPromise;
+    req.destroy();
+    assert.equal(importRes.status, 408, importRes.body);
+    assert.equal((JSON.parse(importRes.body) as { code?: string }).code, 'REQUEST_TIMEOUT');
+
+    // Staging spool directory must be cleaned up and backupInProgress mutex released.
+    const dbDir = path.dirname(path.resolve(stack.dbPath));
+    const leftoverSpools = fs.readdirSync(dbDir).filter((name) => name.startsWith('.restore-'));
+    assert.deepEqual(leftoverSpools, [], 'expected staged .restore-* spool dir to be removed on import timeout');
+
+    const exportAfter = await fetch(`${stack.baseUrl}/api/workspace/export`, { method: 'HEAD' });
+    assert.equal(exportAfter.status, 200, 'backupInProgress mutex must be released immediately after import idle timeout');
   });
 });

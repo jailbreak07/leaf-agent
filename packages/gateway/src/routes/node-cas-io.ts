@@ -22,6 +22,7 @@ const CHUNK_BYTES = 64 * 1024;
 const SMALL_BLOB_BUFFER_THRESHOLD_BYTES = 256 * 1024;
 
 export const DEFAULT_NODE_CAS_MAX_CONCURRENCY = 8;
+export const DEFAULT_NODE_CAS_BODY_IDLE_TIMEOUT_MS = 30_000;
 
 export interface AsyncCasStatResult {
   sha256: string;
@@ -46,6 +47,15 @@ export class CasPayloadTooLargeError extends Error {
   constructor(message = 'Request body too large') {
     super(message);
     this.name = 'CasPayloadTooLargeError';
+  }
+}
+
+export class CasRequestTimeoutError extends Error {
+  readonly status = 408;
+  readonly code = 'REQUEST_TIMEOUT';
+  constructor(message = 'CAS request body stream timed out') {
+    super(message);
+    this.name = 'CasRequestTimeoutError';
   }
 }
 
@@ -533,6 +543,7 @@ function streamReqToHandleAsync(
   req: IncomingMessage,
   fh: fsp.FileHandle,
   maxBytes: number,
+  idleTimeoutMs = DEFAULT_NODE_CAS_BODY_IDLE_TIMEOUT_MS,
 ): Promise<{ bytes: number; sha256: string }> {
   return new Promise((resolve, reject) => {
     if (req.destroyed || req.aborted || req.readableAborted || req.errored) {
@@ -544,13 +555,26 @@ function streamReqToHandleAsync(
       resolve({ bytes: 0, sha256: hasher.digest('hex') });
       return;
     }
+    const effectiveIdleTimeoutMs =
+      Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0
+        ? Math.floor(idleTimeoutMs)
+        : DEFAULT_NODE_CAS_BODY_IDLE_TIMEOUT_MS;
     let totalBytes = 0;
     let settled = false;
     let ended = false;
     let writing = false;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
     const queue: Buffer[] = [];
 
+    const clearIdleTimer = () => {
+      if (idleTimer !== null) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+    };
+
     const cleanupListeners = () => {
+      clearIdleTimer();
       req.removeListener('data', onData);
       req.removeListener('end', onEnd);
       req.removeListener('error', onError);
@@ -565,6 +589,15 @@ function streamReqToHandleAsync(
       cleanupListeners();
       req.pause();
       reject(err);
+    };
+
+    const armIdleTimer = () => {
+      if (settled || ended) return;
+      clearIdleTimer();
+      idleTimer = setTimeout(() => {
+        fail(new CasRequestTimeoutError(`CAS upload body stream idle after ${effectiveIdleTimeoutMs}ms`));
+      }, effectiveIdleTimeoutMs);
+      idleTimer.unref?.();
     };
 
     const finishIfDone = () => {
@@ -587,7 +620,10 @@ function streamReqToHandleAsync(
         .then(() => {
           writing = false;
           if (settled) return;
-          if (queue.length === 0 && !ended) req.resume();
+          if (queue.length === 0 && !ended) {
+            req.resume();
+            armIdleTimer();
+          }
           pump();
         })
         .catch((err) => {
@@ -606,12 +642,18 @@ function streamReqToHandleAsync(
       }
       hasher.update(chunk);
       queue.push(chunk);
-      if (writing || queue.length >= 2) req.pause();
+      if (writing || queue.length >= 2) {
+        clearIdleTimer();
+        req.pause();
+      } else {
+        armIdleTimer();
+      }
       pump();
     };
 
     const onEnd = () => {
       ended = true;
+      clearIdleTimer();
       finishIfDone();
     };
 
@@ -623,6 +665,7 @@ function streamReqToHandleAsync(
       }
     };
 
+    armIdleTimer();
     req.on('data', onData);
     req.on('end', onEnd);
     req.on('error', onError);
@@ -667,6 +710,7 @@ export async function streamCasBlobPutPrepareAsync(
   expectedSha256: string,
   req: IncomingMessage,
   maxBytes: number,
+  idleTimeoutMs = DEFAULT_NODE_CAS_BODY_IDLE_TIMEOUT_MS,
 ): Promise<StreamPutPrepared> {
   const contentLength = Number.parseInt(String(req.headers['content-length'] ?? ''), 10);
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
@@ -705,7 +749,7 @@ export async function streamCasBlobPutPrepareAsync(
 
   try {
     fh = await fsp.open(tmpPath, OPEN_WRITE_FLAGS, 0o600);
-    const { bytes, sha256 } = await streamReqToHandleAsync(req, fh, maxBytes);
+    const { bytes, sha256 } = await streamReqToHandleAsync(req, fh, maxBytes, idleTimeoutMs);
     if (process.platform !== 'win32') {
       await fh.chmod(0o600);
     }

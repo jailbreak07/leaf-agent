@@ -21,6 +21,7 @@ import {
   isActiveDeliverableMime,
   isBinaryDownloadFilename,
   resolveSafeWorkFilePath,
+  verifyNoSymlinkPathUnderRoot,
 } from '../deliverables/paths.ts';
 import {
   isStreamingDeliverableMime,
@@ -1097,6 +1098,7 @@ export async function handleDeliverables(r: RouteRequest): Promise<boolean> {
       'Cache-Control': DELIVERABLE_CACHE_CONTROL,
       ETag: meta.etag,
       'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
       'Content-Security-Policy': rawCsp,
     };
     if (mustAttach) {
@@ -1138,27 +1140,31 @@ export async function handleDeliverables(r: RouteRequest): Promise<boolean> {
     if (url.searchParams.get('status') === '1') {
       const resolved = resolveSafeWorkFilePath(decodedPath, workFileOpts);
       if (!resolved.ok) { sendError(res, resolved.status, resolved.code, resolved.error); return true; }
-      let stat: fs.Stats;
-      try {
-        stat = fs.lstatSync(resolved.candidatePath ?? resolved.realPath);
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException)?.code;
-        if (code === 'EACCES' || code === 'EPERM') { sendError(res, 403, 'forbidden', 'Permission denied'); return true; }
-        sendError(res, 404, 'not_found', `no file ${decodedPath}`);
+      const targetPath = resolved.candidatePath ?? resolved.realPath;
+      const linkCheck = verifyNoSymlinkPathUnderRoot(targetPath, resolved.root, workFileOpts);
+      if (!linkCheck.ok) {
+        if (linkCheck.reason === 'symlink') {
+          sendError(res, 403, 'forbidden', `SYMLINK_BLOCKED: Refusing symbolic link: ${decodedPath}`);
+        } else if (linkCheck.reason === 'denied') {
+          sendError(res, 403, 'forbidden', 'Permission denied');
+        } else {
+          sendError(res, 404, 'not_found', `no file ${decodedPath}`);
+        }
         return true;
       }
-      if (stat.isSymbolicLink()) { sendError(res, 403, 'forbidden', `SYMLINK_BLOCKED: Refusing symbolic link: ${decodedPath}`); return true; }
-      if (stat.isFile() && stat.nlink > 1) { sendError(res, 403, 'forbidden', `HARDLINK_BLOCKED: Refusing hardlinked deliverable: ${decodedPath}`); return true; }
+      const stat = linkCheck.leafStat;
+      if (stat.isFile() && stat.nlink > 1n) { sendError(res, 403, 'forbidden', `HARDLINK_BLOCKED: Refusing hardlinked deliverable: ${decodedPath}`); return true; }
       const delivMeta = ctx.store.getDeliverableOrigin(decodedPath, {
         aliases: ctx.config.workPathAliases,
         workFileRoots: workFileOpts.roots,
       });
       const versions = Math.max(version, delivMeta.versions ?? version);
+      const mtimeMs = Number(stat.mtimeNs / 1_000_000_000n) * 1000 + Number(stat.mtimeNs % 1_000_000_000n) / 1e6;
       sendJson(res, 200, {
         v: version, versions,
         latest: { message: delivMeta.message ?? `deliverable:${resolved.name}`, n: 0 },
         currentPath: decodedPath,
-        mtime: Math.floor(stat.mtimeMs),
+        mtime: Math.floor(mtimeMs),
       });
       return true;
     }

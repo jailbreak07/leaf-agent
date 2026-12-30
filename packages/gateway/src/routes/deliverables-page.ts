@@ -1,11 +1,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { artifactDraftTools } from '../../../platform/src/index.ts';
+import { UploadSecurityError, artifactDraftTools, openVerifiedRegularFile } from '../../../platform/src/index.ts';
 import { queryLiveDbEpoch, type DeliverableOriginResult } from '../../../store/src/index.ts';
 import { isLoopbackAddress } from '../config.ts';
 import { isTrustedProxyRequest, resolveClientIp, sendError, sendJson } from '../auth.ts';
 import {
+  isWithinRoot,
   parseAndVerifyDeliverableCap,
   resolveSafeWorkFilePath,
   type DeliverableCapScope,
@@ -169,18 +170,41 @@ function resolveDeliverableTarget(
   const resolved = resolveSafeWorkFilePath(decodedPath, workFileOpts);
   if (!resolved.ok) return resolved;
 
-  let stat: fs.Stats;
+  const targetPath = resolved.candidatePath ?? resolved.realPath;
+  const allowRoots = new Set<string>([resolved.root, ...workFileOpts.roots]);
+  if (workFileOpts.aliases) {
+    for (const target of Object.values(workFileOpts.aliases)) {
+      try {
+        if (isWithinRoot(fs.realpathSync(target), resolved.root)) allowRoots.add(path.resolve(target));
+      } catch { /* ignore */ }
+    }
+  }
   try {
-    stat = fs.statSync(resolved.realPath);
+    const opened = openVerifiedRegularFile(targetPath, {
+      allowRoots: [...allowRoots],
+      maxBytes: Number.MAX_SAFE_INTEGER,
+      homeDir: workFileOpts.home,
+    });
+    try {
+      // Verified non-symlink leaf/ancestors, regular file, nlink === 1, and Linux /proc/self/fd target.
+    } finally {
+      try { fs.closeSync(opened.fd); } catch { /* ignore */ }
+    }
   } catch (err) {
+    if (err instanceof UploadSecurityError) {
+      if (err.code === 'NOT_FOUND') {
+        return { ok: false, status: 404, code: 'NOT_FOUND', error: `Deliverable not found: ${decodedPath}` };
+      }
+      if (err.code === 'NOT_REGULAR_FILE') {
+        return { ok: false, status: 400, code: 'BAD_REQUEST', error: `${decodedPath} is not a regular file` };
+      }
+      return { ok: false, status: 403, code: 'forbidden', error: err.message };
+    }
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'EACCES' || code === 'EPERM') {
       return { ok: false, status: 403, code: 'forbidden', error: 'Permission denied' };
     }
     return { ok: false, status: 404, code: 'NOT_FOUND', error: `Deliverable not found: ${decodedPath}` };
-  }
-  if (!stat.isFile()) {
-    return { ok: false, status: 400, code: 'BAD_REQUEST', error: `${decodedPath} is not a regular file` };
   }
 
   const delivMeta = ctx.store.getDeliverableOrigin(decodedPath, {

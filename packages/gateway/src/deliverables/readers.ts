@@ -24,7 +24,7 @@ import { stripDeliverableHostPrefix } from '../../../store/src/index.ts';
 import { checkForbiddenWorkspacePath } from '../config.ts';
 import {
   addRemappedCandidates, basenameCrossPlatform, canonicalizeDeliverablePath, checkDeliverablePageAssetPath, checkSecretRelativePath, computeDeliverableCap, inferAssetMime,
-  inferFileFormat, isActiveDeliverableMime, isBinaryDownloadFilename, isWithinRoot, maskSecretText, resolveSafeWorkFilePath,
+  inferFileFormat, isActiveDeliverableMime, isBinaryDownloadFilename, isWithinRoot, maskSecretText, resolveSafeWorkFilePath, verifyNoSymlinkPathUnderRoot,
 } from './paths.ts';
 import {
   DELIVERABLE_BINARY_STREAM_MAX_BYTES, DELIVERABLE_RAW_MAX_BYTES, MARKDOWN_EXTS, WORK_FILE_MAX_BYTES,
@@ -142,6 +142,16 @@ export function readWorkFileView(
   let stat: fs.Stats;
   try { stat = fs.lstatSync(targetPath); } catch (err) { return mapSafeDeliverableError(err, askedPath); }
   if (stat.isDirectory()) {
+    const ancestorCheck = verifyNoSymlinkPathUnderRoot(targetPath, resolved.root, opts);
+    if (!ancestorCheck.ok) {
+      if (ancestorCheck.reason === 'symlink') {
+        return { ok: false, status: 403, code: 'forbidden', error: `SYMLINK_BLOCKED: Refusing symbolic link in path: ${askedPath}` };
+      }
+      if (ancestorCheck.reason === 'denied') {
+        return { ok: false, status: 403, code: 'forbidden', error: 'Permission denied' };
+      }
+      return { ok: false, status: 404, code: 'not_found', error: `no file ${askedPath}` };
+    }
     const page = opts.checkOnly ? { entries: [], size: 0 } : listDirectoryEntries(resolved.realPath, askedPath, opts);
     return { ok: true, view: { path: askedPath, name: resolved.name, kind: 'directory', text: '', ...page, hash: '', mtime: Math.floor(stat.mtimeMs) } };
   }
@@ -178,6 +188,16 @@ export function readDeliverableFileView(
   try { stat = fs.lstatSync(targetPath); } catch (err) { return mapSafeDeliverableError(err, askedPath); }
 
   if (stat.isDirectory()) {
+    const ancestorCheck = verifyNoSymlinkPathUnderRoot(targetPath, resolved.root, opts);
+    if (!ancestorCheck.ok) {
+      if (ancestorCheck.reason === 'symlink') {
+        return { ok: false, status: 403, code: 'forbidden', error: `SYMLINK_BLOCKED: Refusing symbolic link in path: ${askedPath}` };
+      }
+      if (ancestorCheck.reason === 'denied') {
+        return { ok: false, status: 403, code: 'forbidden', error: 'Permission denied' };
+      }
+      return { ok: false, status: 404, code: 'not_found', error: `no file ${askedPath}` };
+    }
     const page = listDirectoryEntries(resolved.realPath, askedPath, opts);
     const message = opts.message ?? `deliverable:${resolved.name}`;
     const from = opts.from ?? 'root';
@@ -1307,13 +1327,21 @@ export function createDeliverableInspectSession(baseOpts: WorkFileResolveOptions
       }
       if (!opts.roots || opts.roots.length === 0) return 'missing';
       if (fingerprintCache.has(askedPath)) return fingerprintCache.get(askedPath) ?? null;
-      const { result: resolved, realStat } = resolvePathInSession(askedPath);
+      const { result: resolved } = resolvePathInSession(askedPath);
       if (!resolved.ok) {
         fingerprintCache.set(askedPath, 'missing');
         return 'missing';
       }
-      const stat = realStat ?? probeLstat(resolved.realPath).stat ?? null;
-      const fp = formatStatFingerprintFromBigInt(resolved.realPath, stat);
+      const targetPath = resolved.candidatePath ?? resolved.realPath;
+      const linkCheck = verifyNoSymlinkPathUnderRoot(targetPath, resolved.root, opts, {
+        lstat: probeLstat,
+        realpath: realpathDirect,
+      });
+      if (!linkCheck.ok) {
+        fingerprintCache.set(askedPath, 'missing');
+        return 'missing';
+      }
+      const fp = formatStatFingerprintFromBigInt(resolved.realPath, linkCheck.leafStat);
       fingerprintCache.set(askedPath, fp);
       return fp;
     },
@@ -1323,13 +1351,26 @@ export function createDeliverableInspectSession(baseOpts: WorkFileResolveOptions
         return inspectDeliverableMeta(askedPath, format, opts);
       }
       if (!opts.roots || opts.roots.length === 0) return null;
-      const { result: resolved, realStat } = resolvePathInSession(askedPath);
+      const { result: resolved } = resolvePathInSession(askedPath);
       if (!resolved.ok) {
         fingerprintCache.set(askedPath, 'missing');
         return null;
       }
-      const preStat = realStat ?? probeLstat(resolved.realPath).stat ?? null;
-      const { meta, statForFingerprint, missing } = inspectResolvedDeliverableMeta(resolved.realPath, format, preStat);
+      const targetPath = resolved.candidatePath ?? resolved.realPath;
+      const linkCheck = verifyNoSymlinkPathUnderRoot(targetPath, resolved.root, opts, {
+        lstat: probeLstat,
+        realpath: realpathDirect,
+      });
+      if (!linkCheck.ok) {
+        fingerprintCache.set(askedPath, 'missing');
+        return null;
+      }
+      const { meta, statForFingerprint, missing } = inspectResolvedDeliverableMeta(
+        resolved.realPath,
+        targetPath,
+        format,
+        linkCheck.leafStat,
+      );
       fingerprintCache.set(
         askedPath,
         missing ? 'missing' : formatStatFingerprintFromBigInt(resolved.realPath, statForFingerprint),
@@ -1351,8 +1392,10 @@ export function getDeliverableStatFingerprint(
   if (!opts.roots || opts.roots.length === 0) return 'missing';
   const resolved = resolveSafeWorkFilePath(askedPath, opts);
   if (!resolved.ok) return 'missing';
-  const stat = safeLstatBigInt(resolved.realPath);
-  return formatStatFingerprintFromBigInt(resolved.realPath, stat);
+  const targetPath = resolved.candidatePath ?? resolved.realPath;
+  const linkCheck = verifyNoSymlinkPathUnderRoot(targetPath, resolved.root, opts);
+  if (!linkCheck.ok) return 'missing';
+  return formatStatFingerprintFromBigInt(resolved.realPath, linkCheck.leafStat);
 }
 
 function extractDocumentTitle(buffer: Buffer, format: WireFileFormat): string | undefined {
@@ -1377,8 +1420,40 @@ function extractDocumentTitle(buffer: Buffer, format: WireFileFormat): string | 
   return undefined;
 }
 
+function readBoundedRegularNoFollow(
+  targetPath: string,
+  preStat: fs.BigIntStats,
+  maxBytes: bigint,
+): { buffer: Buffer; fdStat: fs.BigIntStats } | null {
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+  let fd: number;
+  try {
+    fd = fs.openSync(targetPath, openFlags);
+  } catch {
+    return null;
+  }
+  try {
+    const fdStat = fs.fstatSync(fd, { bigint: true });
+    if (
+      !isCacheableRegularFileStat(fdStat, maxBytes) ||
+      fdStat.dev !== preStat.dev ||
+      fdStat.ino !== preStat.ino
+    ) {
+      return null;
+    }
+    const buffer = fs.readFileSync(fd);
+    if (BigInt(buffer.byteLength) > maxBytes) return null;
+    return { buffer, fdStat };
+  } catch {
+    return null;
+  } finally {
+    try { fs.closeSync(fd); } catch { /* ignore */ }
+  }
+}
+
 function inspectResolvedDeliverableMeta(
   realPath: string,
+  targetPath: string,
   format: WireFileFormat,
   preStat: fs.BigIntStats | null,
 ): { meta: DeliverableFileMeta | null; statForFingerprint: fs.BigIntStats | null; missing?: boolean } {
@@ -1388,7 +1463,7 @@ function inspectResolvedDeliverableMeta(
       : DELIVERABLE_RAW_MAX_BYTES_BI;
   if (!preStat || !isCacheableRegularFileStat(preStat, maxMetaBytes)) {
     deliverableMetaCache.delete(realPath);
-    return { meta: null, statForFingerprint: preStat };
+    return { meta: null, statForFingerprint: preStat, missing: true };
   }
 
   if (isRacyStat(preStat)) {
@@ -1416,32 +1491,45 @@ function inspectResolvedDeliverableMeta(
   let hash: string;
   let title: string | undefined;
   let actualSize = preSize;
+  let verifiedDev = preStat.dev;
+  let verifiedIno = preStat.ino;
   if (preSize > SYNC_HASH_MAX_BYTES || format === 'video' || isStreamingDeliverableMime(mime)) {
     hash = crypto.createHash('sha256').update(`stat:${realPath}:${preStat.dev}:${preStat.ino}:${preStat.size}:${preStat.mtimeNs}:${preStat.ctimeNs}`).digest('hex');
   } else {
-    let buf: Buffer;
-    try { buf = fs.readFileSync(realPath); } catch {
+    const opened = readBoundedRegularNoFollow(targetPath, preStat, maxMetaBytes);
+    if (!opened) {
       deliverableMetaCache.delete(realPath);
       return { meta: null, statForFingerprint: null, missing: true };
     }
+    const { buffer: buf, fdStat } = opened;
+    verifiedDev = fdStat.dev;
+    verifiedIno = fdStat.ino;
     actualSize = buf.byteLength;
     hash = crypto.createHash('sha256').update(buf).digest('hex');
     title = extractDocumentTitle(buf, format);
   }
 
-  // Always take a fresh post-read lstat to detect concurrent overwrites during readFileSync.
-  const postStat = safeLstatBigInt(realPath);
+  // Always take a fresh post-read lstat on candidatePath to detect symlink/hardlink swaps or concurrent overwrites.
+  const postStat = safeLstatBigInt(targetPath);
+  if (
+    !postStat ||
+    !isCacheableRegularFileStat(postStat, maxMetaBytes) ||
+    postStat.dev !== verifiedDev ||
+    postStat.ino !== verifiedIno
+  ) {
+    deliverableMetaCache.delete(realPath);
+    return { meta: null, statForFingerprint: null, missing: true };
+  }
   if (isSettledStatPair(preStat, postStat, actualSize, maxMetaBytes)) {
     lruSet(deliverableMetaCache, realPath, { stat: captureStatFingerprint(postStat), format, mime, hash, title }, MAX_DELIVERABLE_STAT_CACHE);
   } else {
     deliverableMetaCache.delete(realPath);
   }
 
-  const finalStat = postStat ?? preStat;
-  const mtimeMs = Math.floor(Number(finalStat.mtimeNs / 1_000_000n));
+  const mtimeMs = Math.floor(Number(postStat.mtimeNs / 1_000_000n));
   return {
     meta: { hash, size: actualSize, liveHash: hash, mtimeMs, mime, ...(title ? { title } : {}) },
-    statForFingerprint: finalStat,
+    statForFingerprint: postStat,
   };
 }
 
@@ -1459,7 +1547,10 @@ export function inspectDeliverableMeta(
   if (!opts.roots || opts.roots.length === 0) return null;
   const resolved = resolveSafeWorkFilePath(askedPath, opts);
   if (!resolved.ok) return null;
-  return inspectResolvedDeliverableMeta(resolved.realPath, format, safeLstatBigInt(resolved.realPath)).meta;
+  const targetPath = resolved.candidatePath ?? resolved.realPath;
+  const linkCheck = verifyNoSymlinkPathUnderRoot(targetPath, resolved.root, opts);
+  if (!linkCheck.ok) return null;
+  return inspectResolvedDeliverableMeta(resolved.realPath, targetPath, format, linkCheck.leafStat).meta;
 }
 
 function getOrCacheRawSha256(
@@ -1494,7 +1585,8 @@ export function probeDeliverableRawEtag(
   if (!resolved.ok) return null;
   const cacheKey = rawCacheKey(resolved.realPath, opts);
   const targetPath = resolved.candidatePath ?? resolved.realPath;
-  const stat = safeLstatBigInt(targetPath);
+  const linkCheck = verifyNoSymlinkPathUnderRoot(targetPath, resolved.root, opts);
+  const stat = linkCheck.ok ? linkCheck.leafStat : null;
   if (!stat || !isCacheableRegularFileStat(stat) || isRacyStat(stat)) {
     deliverableRawHashCache.delete(cacheKey);
     return null;
@@ -1734,7 +1826,8 @@ export function probeDeliverableHtmlPageEtag(
   const cap = computeDeliverableCap(capSecret, askedPath, version, capOpts);
   const cacheKey = buildHtmlPageCacheKey(resolved.realPath, version, cap, askedPath);
   const targetPath = resolved.candidatePath ?? resolved.realPath;
-  const stat = safeLstatBigInt(targetPath);
+  const linkCheck = verifyNoSymlinkPathUnderRoot(targetPath, resolved.root, opts);
+  const stat = linkCheck.ok ? linkCheck.leafStat : null;
   if (!stat || !isCacheableRegularFileStat(stat) || isRacyStat(stat)) {
     deleteHtmlPageCacheEntry(cacheKey);
     return null;

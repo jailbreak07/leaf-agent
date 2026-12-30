@@ -42,6 +42,8 @@ import {
 import {
   CasConcurrencyGate,
   CasPayloadTooLargeError,
+  CasRequestTimeoutError,
+  DEFAULT_NODE_CAS_BODY_IDLE_TIMEOUT_MS,
   DEFAULT_NODE_CAS_MAX_CONCURRENCY,
   statCasBlobAsync,
   streamCasBlobGetAsync,
@@ -53,6 +55,7 @@ import { isManagedRuntimeMode } from '../managed-runtime.ts';
 
 const SHA256_LOWER_HEX_RE = /^[0-9a-f]{64}$/;
 const DEFAULT_MAX_CAS_BLOB_BYTES = 32 * 1024 * 1024;
+const DEFAULT_NODE_CAS_MISSING_BODY_IDLE_TIMEOUT_MS = 15_000;
 const MAX_CAS_MISSING_BODY_BYTES = 256 * 1024;
 const MAX_CAS_MISSING_DIGESTS = 2048;
 const CAS_MISSING_STAT_CONCURRENCY = 16;
@@ -301,30 +304,67 @@ function isDecompressionLimitError(err: unknown): boolean {
   );
 }
 
-async function readBoundedRawBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+function resolveCasBodyIdleTimeoutMs(env: NodeJS.ProcessEnv | undefined, defaultMs: number): number {
+  return parsePositiveIntEnv(env, 'LEAF_NODE_CAS_BODY_IDLE_TIMEOUT_MS', defaultMs);
+}
+
+async function readBoundedRawBody(
+  req: IncomingMessage,
+  maxBytes: number,
+  idleTimeoutMs = DEFAULT_NODE_CAS_MISSING_BODY_IDLE_TIMEOUT_MS,
+): Promise<Buffer> {
   const contentLength = Number.parseInt(String(req.headers['content-length'] ?? ''), 10);
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
     req.pause();
     throw new CasPayloadTooLargeError('Request body too large');
   }
+  if (req.destroyed || req.aborted || req.readableAborted || req.errored) {
+    throw req.errored ?? new Error('Request aborted');
+  }
+  if (req.readableEnded) {
+    return Buffer.alloc(0);
+  }
+  const effectiveIdleTimeoutMs =
+    Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0
+      ? Math.floor(idleTimeoutMs)
+      : DEFAULT_NODE_CAS_MISSING_BODY_IDLE_TIMEOUT_MS;
   return await new Promise<Buffer>((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
     let settled = false;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearIdleTimer = () => {
+      if (idleTimer !== null) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+    };
     const cleanup = () => {
+      clearIdleTimer();
       req.removeListener('data', onData);
       req.removeListener('end', onEnd);
       req.removeListener('error', onError);
       req.removeListener('aborted', onAborted);
+      req.removeListener('close', onClose);
     };
     const fail = (err: Error) => {
       if (settled) return;
       settled = true;
+      chunks.length = 0;
       cleanup();
       req.pause();
       reject(err);
     };
+    const armIdleTimer = () => {
+      if (settled) return;
+      clearIdleTimer();
+      idleTimer = setTimeout(() => {
+        fail(new CasRequestTimeoutError(`CAS request body stream idle after ${effectiveIdleTimeoutMs}ms`));
+      }, effectiveIdleTimeoutMs);
+      idleTimer.unref?.();
+    };
     const onData = (chunk: Buffer | string) => {
+      if (settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.byteLength;
       if (total > maxBytes) {
@@ -332,6 +372,7 @@ async function readBoundedRawBody(req: IncomingMessage, maxBytes: number): Promi
         return;
       }
       chunks.push(buf);
+      armIdleTimer();
     };
     const onEnd = () => {
       if (settled) return;
@@ -341,10 +382,17 @@ async function readBoundedRawBody(req: IncomingMessage, maxBytes: number): Promi
     };
     const onError = (err: Error) => fail(err);
     const onAborted = () => fail(new Error('Request aborted'));
+    const onClose = () => {
+      if (!settled && !req.complete) {
+        fail(new Error('Request closed'));
+      }
+    };
+    armIdleTimer();
     req.on('data', onData);
     req.on('end', onEnd);
     req.on('error', onError);
     req.on('aborted', onAborted);
+    req.on('close', onClose);
   });
 }
 
@@ -385,11 +433,21 @@ async function handleNodeCasMissingRoute(r: RouteRequest): Promise<boolean> {
 
   let rawBody: Buffer;
   try {
-    rawBody = await readBoundedRawBody(req, MAX_CAS_MISSING_BODY_BYTES);
+    const idleTimeoutMs = resolveCasBodyIdleTimeoutMs(ctx.env, DEFAULT_NODE_CAS_MISSING_BODY_IDLE_TIMEOUT_MS);
+    rawBody = await readBoundedRawBody(req, MAX_CAS_MISSING_BODY_BYTES, idleTimeoutMs);
   } catch (err) {
     if (err instanceof CasPayloadTooLargeError) {
       res.setHeader('Connection', 'close');
       sendError(res, 413, 'PAYLOAD_TOO_LARGE', err.message);
+      return true;
+    }
+    if (err instanceof CasRequestTimeoutError) {
+      if (!res.writableEnded && !res.destroyed && !res.headersSent) {
+        res.setHeader('Connection', 'close');
+        sendError(res, 408, 'REQUEST_TIMEOUT', err.message);
+      } else if (!res.destroyed) {
+        res.destroy();
+      }
       return true;
     }
     if (!res.writableEnded && !res.destroyed && !res.headersSent) {
@@ -666,12 +724,22 @@ async function handleNodeCasRoute(r: RouteRequest, rawUrlPath: string): Promise<
       if (!space.ok) return rejectQuota(space.reason);
       releaseSpace = space.release;
       uploadLimit = space.limit;
-      prepared = await streamCasBlobPutPrepareAsync(ctx.config.tracesDir, rawSha, req, uploadLimit);
+      const idleTimeoutMs = resolveCasBodyIdleTimeoutMs(ctx.env, DEFAULT_NODE_CAS_BODY_IDLE_TIMEOUT_MS);
+      prepared = await streamCasBlobPutPrepareAsync(ctx.config.tracesDir, rawSha, req, uploadLimit, idleTimeoutMs);
     } catch (err) {
       if (err instanceof CasPayloadTooLargeError) {
         if (uploadLimit < maxCasBytes) return rejectQuota(`chunked_quota_limit: limit=${uploadLimit}`);
         res.setHeader('Connection', 'close');
         sendError(res, 413, 'PAYLOAD_TOO_LARGE', err.message);
+        return true;
+      }
+      if (err instanceof CasRequestTimeoutError) {
+        if (!res.writableEnded && !res.destroyed && !res.headersSent) {
+          res.setHeader('Connection', 'close');
+          sendError(res, 408, 'REQUEST_TIMEOUT', err.message);
+        } else if (!res.destroyed) {
+          res.destroy();
+        }
         return true;
       }
       if (!res.writableEnded && !res.destroyed && !res.headersSent && !req.aborted && !req.readableAborted) {

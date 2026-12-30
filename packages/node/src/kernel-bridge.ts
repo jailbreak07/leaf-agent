@@ -35,6 +35,13 @@ export {
   type KernelRpcFn,
 } from './kernel-uds-rpc.ts';
 
+function parsePositiveIntEnvValue(env: NodeJS.ProcessEnv | undefined, key: string): number | undefined {
+  const raw = env?.[key];
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const parsed = Number(raw.trim());
+  return Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : undefined;
+}
+
 export class GatewayNodeWssBridge {
   readonly wssServer: ControlPlaneWssServer;
   readonly path: string;
@@ -117,6 +124,13 @@ export class GatewayNodeWssBridge {
     });
     const authenticate = opts.authenticate ?? this.httpAuth.authenticateUpgrade;
 
+    const env = opts.env ?? process.env;
+    const maxConnections = opts.maxConnections ?? parsePositiveIntEnvValue(env, 'LEAF_NODE_WS_MAX_CONNECTIONS');
+    const authFailRateLimitMax =
+      opts.authFailRateLimitMax ?? parsePositiveIntEnvValue(env, 'LEAF_NODE_WS_AUTH_RATE_LIMIT_MAX');
+    const authFailRateLimitWindowMs =
+      opts.authFailRateLimitWindowMs ?? parsePositiveIntEnvValue(env, 'LEAF_NODE_WS_AUTH_RATE_LIMIT_WINDOW_MS');
+
     this.wssServer = new ControlPlaneWssServer({
       path: this.path,
       heartbeatIntervalMs: opts.heartbeatIntervalMs,
@@ -131,6 +145,10 @@ export class GatewayNodeWssBridge {
       maxFragments: opts.maxFragments,
       maxInboundQueueFrames: opts.maxInboundQueueFrames,
       maxInboundQueueBytes: opts.maxInboundQueueBytes,
+      ...(opts.trustProxy !== undefined ? { trustProxy: opts.trustProxy } : {}),
+      ...(maxConnections !== undefined ? { maxConnections } : {}),
+      ...(authFailRateLimitMax !== undefined ? { authFailRateLimitMax } : {}),
+      ...(authFailRateLimitWindowMs !== undefined ? { authFailRateLimitWindowMs } : {}),
       leaseMachine: opts.leaseMachine,
       authenticate,
       ...(!opts.authenticate

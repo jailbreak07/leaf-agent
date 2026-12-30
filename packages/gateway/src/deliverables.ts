@@ -34,7 +34,9 @@ export {
   maskSecretText,
   parseAndVerifyDeliverableCap,
   resolveSafeWorkFilePath,
+  verifyNoSymlinkPathUnderRoot,
   type ParsedDeliverableCap,
+  type SymlinkCheckResult,
 } from './deliverables/paths.ts';
 
 export {
