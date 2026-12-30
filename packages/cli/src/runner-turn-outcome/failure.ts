@@ -38,10 +38,14 @@ export function createGuardedModelProvider(opts: {
   const { actorId, effectiveProvider, client, actorFailures, flags } = opts;
   if (!effectiveProvider) return undefined;
   const resolvedProvider = opts.provider || (effectiveProvider.kind ? `api:${effectiveProvider.kind}` : undefined);
-  return {
-    kind: effectiveProvider.kind,
-    get localFree() { return effectiveProvider.localFree; },
-    generate: async (req, signal) => {
+  // Preserve the concrete provider prototype so the controlled proxy can
+  // still reach PiAiModelProvider.controlledEndpoint and KeyPoolModelProvider
+  // slot metadata after adding failure settlement around generate().
+  const guarded = Object.assign(
+    Object.create(Object.getPrototypeOf(effectiveProvider)) as ModelProvider,
+    effectiveProvider,
+  ) as ModelProvider & { generate: NonNullable<ModelProvider['generate']> };
+  guarded.generate = async (req, signal) => {
       try {
         return await effectiveProvider.generate(req, signal);
       } catch (err) {
@@ -85,8 +89,8 @@ export function createGuardedModelProvider(opts: {
         }
         throw err;
       }
-    },
-  };
+    };
+  return guarded;
 }
 
 export async function handleRunnerTurnFailure(opts: {
