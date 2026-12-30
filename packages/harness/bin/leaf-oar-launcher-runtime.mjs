@@ -968,12 +968,16 @@ async function runLauncher() {
   }
 
   let unregisterForeground = () => {};
-  if (process.platform !== 'win32' && envelope.pid && childEnv.LEAF_DATA_DIR?.trim()) {
+  const rawForegroundDataDir = childEnv.LEAF_DATA_DIR?.trim();
+  if (process.platform !== 'win32' && envelope.pid && rawForegroundDataDir) {
     try {
       const mod = await loadForegroundModule();
-      if (envelope.child.exitCode === null && envelope.child.signalCode === null) {
+      const skipProdInTest =
+        (mod.isTestRuntime?.(childEnv) || mod.isTestRuntime?.(process.env)) &&
+        mod.isProductionResourcePath?.(rawForegroundDataDir, 'path');
+      if (!skipProdInTest && envelope.child.exitCode === null && envelope.child.signalCode === null) {
         unregisterForeground = mod.registerForegroundGroup(
-          path.join(path.resolve(childEnv.LEAF_DATA_DIR), 'run', 'foreground'),
+          path.join(path.resolve(rawForegroundDataDir), 'run', 'foreground'),
           envelope.pid,
           { envelopeId: envelope.id },
         );

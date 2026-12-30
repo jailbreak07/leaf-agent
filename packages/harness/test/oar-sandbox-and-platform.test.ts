@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import { SEATBELT_ALLOWED_MACH_SERVICES, SeatbeltProfileError } from '../../platform/src/index.ts';
+import { SEATBELT_ALLOWED_MACH_SERVICES, SeatbeltProfileError, scrubLiveLeafEnv } from '../../platform/src/index.ts';
 import {
   isWindowsExecutableFile,
   resolveExternalOarBin,
@@ -183,7 +183,7 @@ describe('OAR standalone read_only OS sandbox hardening: Linux bwrap & macOS Sea
       options: { cwd, sandboxMode: 'read_only' }, platformOverride: 'win32', defaultEnv: { LEAF_MODE: 'local' },
       loader: makeSpecCapturingOarLoader([], (env) => {
         const child = spawnSync(process.execPath, [env.LEAF_OAR_LAUNCHER_PATH!, ...args], {
-          env: { ...process.env, LEAF_OAR_ENVELOPE_SPEC: env.LEAF_OAR_ENVELOPE_SPEC! }, encoding: 'utf8', timeout: 5000,
+          env: { ...scrubLiveLeafEnv(process.env), LEAF_OAR_ENVELOPE_SPEC: env.LEAF_OAR_ENVELOPE_SPEC! }, encoding: 'utf8', timeout: 5000,
         });
         assert.equal(child.status, 0, child.stderr);
         assert.deepEqual(JSON.parse(child.stdout), args.filter((arg: string) => arg !== '--dangerously-skip-permissions'));
@@ -915,7 +915,7 @@ describe('OAR Windows launcher shim & missing executable diagnostics', () => {
     });
     try {
       const child = spawnSync(process.execPath, [script, ...args], {
-        env: { ...process.env, LEAF_OAR_LAUNCHER_PATH: ctrl.launcherPath, LEAF_OAR_ENVELOPE_SPEC: ctrl.specPath },
+        env: { ...scrubLiveLeafEnv(process.env), LEAF_OAR_LAUNCHER_PATH: ctrl.launcherPath, LEAF_OAR_ENVELOPE_SPEC: ctrl.specPath },
         encoding: 'utf8', timeout: 15000,
       });
       assert.equal(child.status, 0, child.stderr);
@@ -931,7 +931,7 @@ describe('OAR Windows launcher shim & missing executable diagnostics', () => {
     });
     try {
       const child = spawnSync(process.execPath, [ctrl.launcherPath], {
-        env: { ...process.env, LEAF_OAR_ENVELOPE_SPEC: ctrl.specPath }, encoding: 'utf8', timeout: 5000,
+        env: { ...scrubLiveLeafEnv(process.env), LEAF_OAR_ENVELOPE_SPEC: ctrl.specPath }, encoding: 'utf8', timeout: 5000,
       });
       assert.notEqual(child.status, 0);
       assert.match(child.stderr, /ENOENT|not found|No such file/i);

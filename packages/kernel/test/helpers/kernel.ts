@@ -78,12 +78,19 @@ export async function startTestKernel(opts: StartTestKernelOptions = {}): Promis
     opts.seed(db, env);
   }
 
+  const defaultAuthToken =
+    opts.serverOptions?.authToken !== undefined
+      ? opts.serverOptions.authToken
+      : opts.serverOptions?.env !== undefined
+        ? undefined
+        : null;
   const server = new KernelServer(db, {
     tracesDir: env.tracesDir,
     groupCommitMs: 2,
     idleSweepIntervalMs: 0,
     walCheckpointIntervalMs: 0,
     casGcIntervalMs: 0,
+    ...(defaultAuthToken !== undefined ? { authToken: defaultAuthToken } : {}),
     ...opts.serverOptions,
     socketPath: opts.serverOptions?.socketPath ?? env.sockPath,
   });
@@ -91,7 +98,10 @@ export async function startTestKernel(opts: StartTestKernelOptions = {}): Promis
 
   const clients: KernelClient[] = [];
   const connectClient = async (): Promise<KernelClient> => {
-    const c = new KernelClient(opts.serverOptions?.socketPath ?? env.sockPath);
+    const c = new KernelClient(opts.serverOptions?.socketPath ?? env.sockPath, {
+      ...(opts.serverOptions?.env !== undefined ? { env: opts.serverOptions.env } : {}),
+      ...(defaultAuthToken !== undefined ? { authToken: defaultAuthToken } : {}),
+    });
     await c.connect();
     clients.push(c);
     return c;

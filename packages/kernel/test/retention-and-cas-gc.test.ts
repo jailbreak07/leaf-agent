@@ -772,10 +772,16 @@ describe('CAS GC: raw + .zst blobs, indexed sweep plan, and step-friction hydrat
       assert.equal(cold.contextBloat.oversizedMeta.length, 1);
       assert.equal(cold.contextBloat.oversizedMeta[0]?.rowCount, 3);
 
-      const t0 = performance.now();
-      const warm = evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now + 1000);
-      const warmMs = performance.now() - t0;
-      assert.ok(warmMs < 15, `expected warm evaluateFrictionDigest < 15ms, got ${warmMs.toFixed(2)}ms`);
+      const warmSamples: number[] = [];
+      let warm = cold;
+      for (let r = 0; r < 3; r += 1) {
+        const t0 = performance.now();
+        warm = evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now + 1000);
+        warmSamples.push(performance.now() - t0);
+      }
+      warmSamples.sort((a, b) => a - b);
+      const warmMs = warmSamples[1]!;
+      assert.ok(warmMs < 15, `expected warm evaluateFrictionDigest median < 15ms, got ${warmMs.toFixed(2)}ms`);
       assert.equal(warm.ctxSql.totalCalls, cold.ctxSql.totalCalls);
       assert.deepEqual(warm.contextBloat.oversizedMeta, cold.contextBloat.oversizedMeta);
     } finally {

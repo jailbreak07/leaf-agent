@@ -193,12 +193,20 @@ it('stop and sweep sharing a group commit never wake root, in either enqueue ord
   server.scheduler.onWakeup(event => wakes.push(event.reason));
   const stop = () => server.handleRequest({ id: 'stop', op: 'autopilot.set', autopilotUntil: null });
   const sweep = () => server.timers.sweepIdleProjects();
-  await Promise.all([server.handleRequest({ id: 'once', op: 'autopilot.set', autopilotUntil: null, once: {} }), stop()]);
+  const onceAndStop = Promise.all([
+    server.handleRequest({ id: 'once', op: 'autopilot.set', autopilotUntil: null, once: {} }),
+    stop(),
+  ]);
+  // Force a single unsplit group-commit transaction so CPU jitter cannot time-slice the pair.
+  server.queue.flushNow();
+  await onceAndStop;
   assert.equal(db.raw.prepare("SELECT seq FROM inbox WHERE drained_at IS NULL").get(), undefined);
   assert.deepEqual(wakes, []);
   for (const stopFirst of [true, false]) {
     seedAutopilot(db.raw);
-    await Promise.all(stopFirst ? [stop(), sweep()] : [sweep(), stop()]);
+    const pair = Promise.all(stopFirst ? [stop(), sweep()] : [sweep(), stop()]);
+    server.queue.flushNow();
+    await pair;
     assert.equal(readAutopilotUntil(db.raw), null);
     assert.equal(db.raw.prepare("SELECT seq FROM inbox WHERE drained_at IS NULL").get(), undefined);
     assert.deepEqual(wakes, []);

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { PhotonImage } from '@silvia-odwyer/photon-node';
+import { scrubLiveLeafEnv } from '../../platform/src/index.ts';
 import {
   LocalProcessSpawner,
   ModelConfirmationError,
@@ -1072,7 +1073,10 @@ describe('Upstream @botiverse/oar Codex, ACP, tombstone env & ProcessEnvelope or
       );
 
       // 3. Persistent multi-turn Codex session + tombstone env verification + steer + abort + usage + subagent stopTask
-      const { OAR_CODEX_SANDBOX: _hostSandbox, ...defaultEnv } = process.env;
+      const { OAR_CODEX_SANDBOX: _hostSandbox, ...defaultEnv } = scrubLiveLeafEnv(process.env, [
+        'LEAF_TEST_HOST_SECRET_TOKEN',
+        'LEAF_ADMIN_TOKEN',
+      ]);
       const driver = new OarCodexDriver({ defaultEnv, bin: process.execPath, baseArgs: [fakeCodex] });
       session = createHarnessSession(await driver.open({
         cwd: tmpDir, model: 'codex/gpt-6.3-astra',
@@ -1543,7 +1547,7 @@ rl.on('line', (line) => {
       const strictLinux = probeStandaloneBwrap().available;
       const drv = new OarCodexDriver({
         bin: process.execPath, baseArgs: [fakeCodex],
-        defaultEnv: { ...process.env, LEAF_MODE: 'local', LEAF_SANDBOX_MODE: strictLinux ? 'strict' : 'local' },
+        defaultEnv: { ...scrubLiveLeafEnv(process.env), LEAF_MODE: 'local', LEAF_SANDBOX_MODE: strictLinux ? 'strict' : 'local' },
       });
       const spi = await drv.open({ cwd: tmpDir, sandboxMode: 'read_only' });
       const sess = createHarnessSession(spi, { cwd: tmpDir });
