@@ -68,6 +68,7 @@ describe('Node CLI binary discovery, standard paths & desktop-bundle separation'
         homeDir: tmp,
         platform: 'darwin',
         includeSystemDirs: false,
+        skipCliAuthProbe: true,
         env: { HOME: tmp, PATH: binDir, AGY_HOME: customAgyHome, OPENCODE_API_KEY: 'placeholder-env-key' },
       });
       assert.deepEqual(
@@ -116,6 +117,7 @@ describe('Node CLI binary discovery, standard paths & desktop-bundle separation'
         homeDir: tmp1,
         platform: 'darwin',
         includeSystemDirs: false,
+        skipCliAuthProbe: true,
         env: { HOME: tmp1, PATH: binDir1 },
       }).find((c) => c.id === 'agy')!;
       assert.equal(agy1.found, true);
@@ -142,6 +144,8 @@ describe('Node CLI binary discovery, standard paths & desktop-bundle separation'
       const agy2 = scanCodingClis({
         homeDir: tmp2,
         platform: 'darwin',
+        includeSystemDirs: false,
+        skipCliAuthProbe: true,
         env: { HOME: tmp2, PATH: binDir2 },
       }).find((c) => c.id === 'agy')!;
       assert.equal(agy2.found, true);
@@ -165,7 +169,13 @@ describe('Node CLI binary discovery, standard paths & desktop-bundle separation'
         winUser,
         'win32',
       );
-      const agy3 = scanCodingClis({ homeDir: winUser, platform: 'win32', env: winEnv }).find((c) => c.id === 'agy')!;
+      const agy3 = scanCodingClis({
+        homeDir: winUser,
+        platform: 'win32',
+        includeSystemDirs: false,
+        skipCliAuthProbe: true,
+        env: winEnv,
+      }).find((c) => c.id === 'agy')!;
       assert.equal(agy3.found, false);
       assert.equal(agy3.binaryPath, null);
       assert.equal(agy3.hasCredentialFile, false);
@@ -707,6 +717,7 @@ describe('cross-platform CLI install paths & WindowsApps reparse point resolutio
       const clis = scanCodingClis({
         homeDir: userProfile,
         platform: 'win32',
+        includeSystemDirs: false,
         skipCliAuthProbe: true,
         env: scanEnv,
       });
@@ -830,8 +841,8 @@ describe('cross-platform CLI install paths & WindowsApps reparse point resolutio
     }
   });
 
-  it('preserves Windows PATHEXT precedence with mixed-case filenames on case-sensitive hosts', () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-i3835-pathext-case-'));
+  it('preserves Windows PATHEXT precedence and exact on-disk casing on both case-sensitive and case-insensitive filesystems', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-pathext-case-'));
     try {
       writeWinFile(path.join(tmp, 'CODEX.PS1'), 'Write-Host "ps1"\r\n');
       writeWinFile(path.join(tmp, 'codex.cmd'), '@echo off\r\n');
@@ -842,6 +853,34 @@ describe('cross-platform CLI install paths & WindowsApps reparse point resolutio
         'win32',
       );
       assert.equal(resolved, path.join(tmp, 'CODEX.PS1'));
+
+      // Simulate a case-insensitive filesystem (e.g. macOS APFS / Windows NTFS) where statSync
+      // matches synthetic lowercase `codex.ps1` / `codex.exe` directly: lookupBinaryOnPath must
+      // still return the exact on-disk directory entry casing from readdirSync.
+      const ciFsOps: WindowsExecutableFsOps = {
+        readdirSync: () => ['CODEX.PS1', 'codex.cmd', 'CodeX.EXE'],
+        statSync: (p) => {
+          const base = path.win32.basename(p).toLowerCase();
+          return { isFile: () => base === 'codex.ps1' || base === 'codex.cmd' || base === 'codex.exe' };
+        },
+        lstatSync: () => ({ isDirectory: () => false }),
+      };
+      assert.equal(
+        lookupBinaryOnPath('codex', { PATH: 'C:\\Tools', PATHEXT: '.PS1;.CMD' }, 'win32', ciFsOps),
+        'C:\\Tools\\CODEX.PS1',
+      );
+      assert.equal(
+        lookupBinaryOnPath('codex', { PATH: 'C:\\Tools', PATHEXT: '.EXE;.PS1' }, 'win32', ciFsOps),
+        'C:\\Tools\\CodeX.EXE',
+      );
+      assert.equal(
+        lookupBinaryOnPath('C:\\Tools\\codex', { PATHEXT: '.PS1;.CMD' }, 'win32', ciFsOps),
+        'C:\\Tools\\CODEX.PS1',
+      );
+      assert.equal(
+        lookupBinaryOnPath('/opt/tools/codex', { PATHEXT: '.EXE;.PS1' }, 'win32', ciFsOps),
+        '/opt/tools/CodeX.EXE',
+      );
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
