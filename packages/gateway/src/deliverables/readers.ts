@@ -186,6 +186,9 @@ export function readDeliverableFileView(
 
   const { format, mime } = inferFileFormat(resolved.realPath);
   let raw: Buffer | null = null;
+  let text: string | undefined;
+  let dataUrl: string | undefined;
+  let preStat: fs.BigIntStats | null = null;
   let totalSize = 0;
   let hash = '';
   if (isStreamingDeliverableMime(inferAssetMime(resolved.realPath))) {
@@ -196,9 +199,34 @@ export function readDeliverableFileView(
     hash = crypto.createHash('sha256').update(streamProbe.etag).digest('hex');
   } else {
     try {
-      raw = readFileSafelyForUpload(targetPath, { allowRoots, maxBytes: DELIVERABLE_RAW_MAX_BYTES, homeDir: opts.home }).buffer;
-      totalSize = raw.length;
-      hash = crypto.createHash('sha256').update(raw).digest('hex');
+      const options = { allowRoots, maxBytes: DELIVERABLE_RAW_MAX_BYTES, homeDir: opts.home };
+      const key = resolved.realPath;
+      preStat = stat.size <= MAX_CACHED_FILE_VIEW_BYTES ? safeLstatBigInt(targetPath) : null;
+      const cached = preStat && isCacheableRegularFileStat(preStat) && !isRacyStat(preStat)
+        ? lruGet(deliverableFileViewCache, key) : undefined;
+      let hit = false;
+      if (cached && preStat && matchesStatFingerprint(cached.stat, preStat)) {
+        // Revalidate the actual descriptor on hits too. Root, symlink,
+        // hardlink and permission checks must apply to every caller.
+        const opened = openVerifiedRegularFile(targetPath, options);
+        try {
+          const current = fs.fstatSync(opened.fd, { bigint: true });
+          hit = opened.realPath === key && isCacheableRegularFileStat(current) && matchesStatFingerprint(cached.stat, current);
+        } finally {
+          fs.closeSync(opened.fd);
+        }
+      }
+      if (cached && hit) {
+        totalSize = Number(cached.stat.size);
+        ({ hash, text, dataUrl } = cached);
+      } else {
+        deleteFileViewCacheEntry(key);
+        const read = readFileSafelyForUpload(targetPath, options);
+        if (read.realPath !== key) preStat = null;
+        raw = read.buffer;
+        totalSize = raw.length;
+        hash = crypto.createHash('sha256').update(raw).digest('hex');
+      }
     } catch (err) {
       if (
         err instanceof UploadSecurityError &&
@@ -222,11 +250,15 @@ export function readDeliverableFileView(
   const encodedPath = encodeURIComponent(askedPath);
   const rawUrl = `/api/deliverables/${encodedPath}/${version}/raw`;
   const pageUrl = format === 'html' ? `/api/deliverables/${encodedPath}/${version}/page` : undefined;
-  let text: string | undefined;
-  let dataUrl: string | undefined;
   if (raw !== null) {
     if (format === 'image') dataUrl = `data:${mime};base64,${maskAsset(raw, mime, resolved.realPath).buffer.toString('base64')}`;
     else if (format !== 'pdf' && raw.length <= WORK_FILE_MAX_BYTES && !isBinaryBuffer(raw)) text = maskSecretText(decodeFileText(raw).text);
+    if (preStat) {
+      const postStat = safeLstatBigInt(targetPath);
+      if (isSettledStatPair(preStat, postStat, totalSize, BigInt(MAX_CACHED_FILE_VIEW_BYTES))) {
+        cacheFileViewContent(resolved.realPath, postStat, hash, text, dataUrl);
+      }
+    }
   }
   const message = opts.message ?? `deliverable:${resolved.name}`;
   const from = opts.from ?? 'root';
@@ -763,11 +795,48 @@ interface RawMetadata {
 }
 interface DeliverableRawHashCacheEntry extends RawMetadata { stat: StatFingerprint }
 interface DeliverableHtmlPageCacheEntry { realPath: string; stat: StatFingerprint; buffer: Buffer | null; sha256: string; etag: string }
+// Keep only immutable, already masked content. Version, origin, URL, aliases
+// and other request-specific fields are assembled afresh for each response.
+interface DeliverableFileViewCacheEntry {
+  stat: StatFingerprint;
+  hash: string;
+  text?: string;
+  dataUrl?: string;
+  bytes: number;
+}
 
 const deliverableMetaCache = new Map<string, DeliverableMetaCacheEntry>();
 const deliverableRawHashCache = new Map<string, DeliverableRawHashCacheEntry>();
 const deliverableHtmlPageCache = new Map<string, DeliverableHtmlPageCacheEntry>();
+const deliverableFileViewCache = new Map<string, DeliverableFileViewCacheEntry>();
 let htmlPageCacheTotalBytes = 0;
+let deliverableFileViewCacheTotalBytes = 0;
+
+const MAX_CACHED_FILE_VIEW_BYTES = 4 * 1024 * 1024;
+const MAX_FILE_VIEW_CACHE_TOTAL_BYTES = 32 * 1024 * 1024;
+
+function deleteFileViewCacheEntry(key: string): void {
+  const previous = deliverableFileViewCache.get(key);
+  if (!previous) return;
+  deliverableFileViewCache.delete(key);
+  deliverableFileViewCacheTotalBytes -= previous.bytes;
+}
+
+function cacheFileViewContent(key: string, stat: fs.BigIntStats, hash: string, text?: string, dataUrl?: string): void {
+  // Account for UTF-16 strings, including the real path. Also bound the
+  // number of entries so small and metadata-only files stay inexpensive.
+  const payloadBytes = 2 * ((text?.length ?? 0) + (dataUrl?.length ?? 0));
+  if (payloadBytes > MAX_CACHED_FILE_VIEW_BYTES) return;
+  const bytes = payloadBytes + 2 * (key.length + hash.length);
+  while (deliverableFileViewCache.size >= MAX_DELIVERABLE_STAT_CACHE ||
+         deliverableFileViewCacheTotalBytes + bytes > MAX_FILE_VIEW_CACHE_TOTAL_BYTES) {
+    const oldest = deliverableFileViewCache.keys().next().value;
+    if (oldest === undefined) break;
+    deleteFileViewCacheEntry(oldest);
+  }
+  deliverableFileViewCache.set(key, { stat: captureStatFingerprint(stat), hash, text, dataUrl, bytes });
+  deliverableFileViewCacheTotalBytes += bytes;
+}
 
 const formatWeakSha256Etag = (sha256: string): string => `W/"sha256-${sha256}"`;
 const captureStatFingerprint = (st: fs.BigIntStats): StatFingerprint => ({

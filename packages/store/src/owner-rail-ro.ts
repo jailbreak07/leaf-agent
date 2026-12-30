@@ -10,6 +10,7 @@ import {
   hasTableColumn,
   parseJsonObject,
   readDbVersionSnapshot,
+  type DbVersionSnapshot,
   sqlPlaceholders,
   withPinnedDbSchema,
 } from './db.ts';
@@ -522,7 +523,7 @@ function createOwnerRailInboxIndex(db: DatabaseSync): OwnerRailInboxIndex {
     delayedBySeq: new Map(),
     delayedSeqsByIssue: new Map(),
     stmtSeqBounds: db.prepare(
-      `SELECT COALESCE(MIN(seq), 0) AS min_seq, COALESCE(MAX(seq), 0) AS max_seq FROM inbox`,
+      `SELECT (SELECT COALESCE(MIN(seq), 0) FROM inbox) AS min_seq, (SELECT COALESCE(MAX(seq), 0) FROM inbox) AS max_seq`,
     ),
     stmtUserCountAt: db.prepare(
       `SELECT
@@ -1083,6 +1084,11 @@ interface OwnerRailFreshnessProbeRow {
   max_inbox_seq: number;
   min_inbox_seq: number;
   max_unseen_user_seq: number;
+  max_owner_seen_at: number;
+  sync_seq: number;
+  message_rowid: number;
+  deliverable_rowid: number;
+  deliverable_sync_seq: number;
   max_req_rowid: number;
   min_open_req_issue: string;
   max_open_req_issue: string;
@@ -1099,6 +1105,8 @@ interface OwnerRailFreshnessState {
   token: string;
   exposedIssueGen: number;
   prevDirectOwnerEdges: string;
+  prevSyncSeq: number;
+  prevMessageRowid: number;
   prevIssueSyncSeq: number;
   prevInboxSyncSeq: number;
   prevMaxIssueTs: number;
@@ -1184,6 +1192,15 @@ function createOwnerRailFreshnessState(db: DatabaseSync): OwnerRailFreshnessStat
   const maxUnseenUserSeqExpr = hasConsoleUnseenIndex
     ? "(SELECT COALESCE(MAX(seq), 0) FROM inbox WHERE target_actor_id = 'user' AND console_seen_at IS NULL)"
     : '0';
+  const maxOwnerSeenAtExpr = hasConsoleUnseenIndex
+    ? "(SELECT COALESCE(MAX(console_seen_at), 0) FROM inbox WHERE target_actor_id = 'user' AND console_seen_at IS NOT NULL)"
+    : '0';
+  const syncSeqExpr = hasSyncActions ? '(SELECT COALESCE(MAX(seq), 0) FROM sync_actions)' : '0';
+  const messageRowidExpr = hasTable(db, 'messages_meta') ? '(SELECT COALESCE(MAX(rowid), 0) FROM messages_meta)' : '0';
+  const deliverableRowidExpr = hasTable(db, 'deliverables') ? '(SELECT COALESCE(MAX(rowid), 0) FROM deliverables)' : '0';
+  const deliverableSyncExpr = hasSyncEntitySeqIndex
+    ? "(SELECT COALESCE(MAX(seq), 0) FROM sync_actions WHERE entity_type = 'deliverable')"
+    : '0';
   const maxReqRowidExpr = hasOwnerRequests ? '(SELECT COALESCE(MAX(rowid), 0) FROM owner_requests)' : '0';
   const minOpenReqExpr = hasOpenReqIndex
     ? "(SELECT COALESCE(MIN(issue_id), '') FROM owner_requests WHERE resolved_at IS NULL)"
@@ -1203,6 +1220,8 @@ function createOwnerRailFreshnessState(db: DatabaseSync): OwnerRailFreshnessStat
     token: '',
     exposedIssueGen: 0,
     prevDirectOwnerEdges: '',
+    prevSyncSeq: -1,
+    prevMessageRowid: -1,
     prevIssueSyncSeq: -1,
     prevInboxSyncSeq: -1,
     prevMaxIssueTs: -1,
@@ -1220,6 +1239,11 @@ function createOwnerRailFreshnessState(db: DatabaseSync): OwnerRailFreshnessStat
          ${maxInboxSeqExpr} AS max_inbox_seq,
          ${minInboxSeqExpr} AS min_inbox_seq,
          ${maxUnseenUserSeqExpr} AS max_unseen_user_seq,
+         ${maxOwnerSeenAtExpr} AS max_owner_seen_at,
+         ${syncSeqExpr} AS sync_seq,
+         ${messageRowidExpr} AS message_rowid,
+         ${deliverableRowidExpr} AS deliverable_rowid,
+         ${deliverableSyncExpr} AS deliverable_sync_seq,
          ${maxReqRowidExpr} AS max_req_rowid,
          ${minOpenReqExpr} AS min_open_req_issue,
          ${maxOpenReqExpr} AS max_open_req_issue,
@@ -1273,6 +1297,10 @@ function noteKnownExposedIssueIds(db: DatabaseSync, ids: Iterable<string>): void
  */
 export function getOwnerRailFreshnessToken(db: DatabaseSync): string {
   const snap = readDbVersionSnapshot(db) ?? { dataVersion: 0, schemaVersion: 0, totalChanges: 0 };
+  return readOwnerRailFreshnessToken(db, snap);
+}
+
+function readOwnerRailFreshnessToken(db: DatabaseSync, snap: DbVersionSnapshot): string {
   let st = ownerRailFreshnessByDb.get(db);
   if (!st || (st.sv !== -1 && st.sv !== snap.schemaVersion)) {
     st = createOwnerRailFreshnessState(db);
@@ -1291,19 +1319,25 @@ export function getOwnerRailFreshnessToken(db: DatabaseSync): string {
   const maxInboxSeq = Number(p.max_inbox_seq ?? 0);
   const minInboxSeq = Number(p.min_inbox_seq ?? 0);
   const maxUnseenUserSeq = Number(p.max_unseen_user_seq ?? 0);
+  const maxOwnerSeenAt = Number(p.max_owner_seen_at ?? 0);
+  const syncSeq = Number(p.sync_seq ?? 0);
+  const messageRowid = Number(p.message_rowid ?? 0);
   const maxReqRowid = Number(p.max_req_rowid ?? 0);
   const minOpenReqIssue = String(p.min_open_req_issue ?? '');
   const maxOpenReqIssue = String(p.max_open_req_issue ?? '');
   const maxCloseId = Number(p.max_close_id ?? 0);
   const maxOisRowid = Number(p.max_ois_rowid ?? 0);
 
-  const directOwnerEdges = `${maxExposedTs}:${maxUnseenUserSeq}:${maxReqRowid}:${minOpenReqIssue}:${maxOpenReqIssue}:${maxCloseId}:${maxOisRowid}`;
+  const directOwnerEdges = `${maxExposedTs}:${maxUnseenUserSeq}:${maxOwnerSeenAt}:${p.deliverable_rowid}:${p.deliverable_sync_seq}:${maxReqRowid}:${minOpenReqIssue}:${maxOpenReqIssue}:${maxCloseId}:${maxOisRowid}`;
 
   if (!st.initialized) {
     st.initialized = true;
     st.seed = `${snap.schemaVersion}:${issueSyncSeq}:${inboxSyncSeq}:${maxIssueTs}:${maxIssueRowid}:${maxInboxSeq}:${minInboxSeq}:${directOwnerEdges}`;
   } else {
-    let railMutated = directOwnerEdges !== st.prevDirectOwnerEdges;
+    // Raw updates (e.g. a read receipt or an older issue edited in place)
+    // may leave every maximum unchanged. Rebuild on unexplained commits.
+    let railMutated = directOwnerEdges !== st.prevDirectOwnerEdges ||
+      (syncSeq === st.prevSyncSeq && maxInboxSeq === st.prevMaxInboxSeq && messageRowid === st.prevMessageRowid);
 
     if (!railMutated) {
       const issueTableMoved = maxIssueTs !== st.prevMaxIssueTs || maxIssueRowid !== st.prevMaxIssueRowid;
@@ -1389,6 +1423,8 @@ export function getOwnerRailFreshnessToken(db: DatabaseSync): string {
   }
 
   st.prevDirectOwnerEdges = directOwnerEdges;
+  st.prevSyncSeq = syncSeq;
+  st.prevMessageRowid = messageRowid;
   st.prevIssueSyncSeq = issueSyncSeq;
   st.prevInboxSyncSeq = inboxSyncSeq;
   st.prevMaxIssueTs = maxIssueTs;
@@ -1427,10 +1463,6 @@ interface CachedOpenRequestEntry {
   ibCreatedAt: number;
 }
 
-interface OwnerRailFastProbeRow extends OwnerRailFreshnessProbeRow {
-  max_sync_seq: number;
-}
-
 interface CachedOwnerRailProjectionEntry {
   prevTransitionAt: number;
   nextTransitionAt: number;
@@ -1438,12 +1470,7 @@ interface CachedOwnerRailProjectionEntry {
 }
 
 interface OwnerRailBaseSnapshot {
-  valid: boolean;
-  dv: number;
-  sv: number;
-  tc: number;
-  probeEdges: string;
-  maxSyncSeq: number;
+  railFreshnessToken: string;
   allExposedRows: CachedExposedIssueRow[];
   openRequestsRaw: CachedOpenRequestEntry[];
   latestCloseAtByIssue: Map<string, number>;
@@ -1474,32 +1501,10 @@ interface OwnerRailQueryCache {
   stmtLatestCloseForIssue: StatementSync | null;
   stmtUnreadCutoverAt: StatementSync | null;
   stmtOwnerIssueStateAll: StatementSync | null;
-  stmtFastProbe: StatementSync | null;
-  stmtRailSyncDeltaHit: StatementSync | null;
-  snapshot: OwnerRailBaseSnapshot;
+  snapshot: OwnerRailBaseSnapshot | null;
 }
 
 const ownerRailQueryCacheByDb = new WeakMap<DatabaseSync, OwnerRailQueryCache>();
-
-function createEmptyOwnerRailSnapshot(): OwnerRailBaseSnapshot {
-  return {
-    valid: false,
-    dv: -1,
-    sv: -1,
-    tc: -1,
-    probeEdges: '',
-    maxSyncSeq: -1,
-    allExposedRows: [],
-    openRequestsRaw: [],
-    latestCloseAtByIssue: new Map(),
-    latestCloseEventByIssue: new Map(),
-    latestDeliverableAtByClosedUnreadIssue: new Map(),
-    deliverableAtByClosedUnreadIssue: new Map(),
-    ownerStateByIssue: new Map(),
-    inboxIdx: null,
-    projectedByOpts: new Map(),
-  };
-}
 
 function createOwnerRailQueryCache(db: DatabaseSync, sv: number): OwnerRailQueryCache {
   const hasExposedCol = hasTableColumn(db, 'issues', 'owner_exposed_at');
@@ -1520,27 +1525,14 @@ function createOwnerRailQueryCache(db: DatabaseSync, sv: number): OwnerRailQuery
       stmtLatestCloseForIssue: null,
       stmtUnreadCutoverAt: null,
       stmtOwnerIssueStateAll: null,
-      stmtFastProbe: null,
-      stmtRailSyncDeltaHit: null,
-      snapshot: createEmptyOwnerRailSnapshot(),
+      snapshot: null,
     };
   }
 
   const hasIssueMeta = hasTableColumn(db, 'issues', 'meta');
   const metaSelect = hasIssueMeta ? 'meta' : 'NULL AS meta';
-  const issuesIndexes = getTableIndexes(db, 'issues');
-  const hasIssuesUpdatedIndex = issuesIndexes.has('idx_issues_updated');
-  const hasOwnerExposedIndex = issuesIndexes.has('idx_issues_owner_exposed');
-
   const hasInbox = hasTable(db, 'inbox');
-  const hasConsoleSeenCol = hasInbox && hasTableColumn(db, 'inbox', 'console_seen_at');
-  const inboxIndexes = hasInbox ? getTableIndexes(db, 'inbox') : new Set<string>();
-  const hasConsoleUnseenIndex = hasConsoleSeenCol && inboxIndexes.has('idx_inbox_console_unseen');
-
   const hasOwnerRequests = hasTable(db, 'owner_requests');
-  const reqIndexes = hasOwnerRequests ? getTableIndexes(db, 'owner_requests') : new Set<string>();
-  const hasOpenReqIndex = reqIndexes.has('idx_owner_requests_issue_open');
-
   const hasCloseEvents = hasTable(db, 'issue_close_events');
   const closeIndexes = hasCloseEvents ? getTableIndexes(db, 'issue_close_events') : new Set<string>();
   const hasCloseEventsIndex = closeIndexes.has('idx_issue_close_events_issue');
@@ -1548,10 +1540,6 @@ function createOwnerRailQueryCache(db: DatabaseSync, sv: number): OwnerRailQuery
   const hasOwnerIssueState = hasTable(db, 'owner_issue_state');
   const hasStarred = hasOwnerIssueState && hasTableColumn(db, 'owner_issue_state', 'starred');
   const starCol = hasStarred ? 'starred' : '0 AS starred';
-
-  const hasSyncActions = hasTable(db, 'sync_actions');
-  const syncIndexes = hasSyncActions ? getTableIndexes(db, 'sync_actions') : new Set<string>();
-  const hasSyncEntitySeqIndex = syncIndexes.has('idx_sync_actions_entity_seq');
 
   const hasDeliverables = hasTable(db, 'deliverables');
   const hasDeliverableRemovedCol =
@@ -1632,62 +1620,6 @@ function createOwnerRailQueryCache(db: DatabaseSync, sv: number): OwnerRailQuery
       )
     : null;
 
-  let stmtFastProbe: StatementSync | null = null;
-  let stmtRailSyncDeltaHit: StatementSync | null = null;
-  if (hasSyncActions) {
-    const issueSyncExpr = hasSyncEntitySeqIndex
-      ? "(SELECT COALESCE(MAX(seq), 0) FROM sync_actions WHERE entity_type = 'issue')"
-      : '(SELECT COALESCE(MAX(seq), 0) FROM sync_actions)';
-    const inboxSyncExpr = hasSyncEntitySeqIndex
-      ? "(SELECT COALESCE(MAX(seq), 0) FROM sync_actions WHERE entity_type = 'inbox')"
-      : '(SELECT COALESCE(MAX(seq), 0) FROM sync_actions)';
-    const maxIssueTsExpr = hasIssuesUpdatedIndex
-      ? '(SELECT COALESCE(MAX(updated_at), 0) FROM issues)'
-      : '0';
-    const maxExposedTsExpr = hasOwnerExposedIndex
-      ? '(SELECT COALESCE(MAX(owner_exposed_at), 0) FROM issues WHERE owner_exposed_at IS NOT NULL)'
-      : '0';
-    const maxInboxSeqExpr = hasInbox ? '(SELECT COALESCE(MAX(seq), 0) FROM inbox)' : '0';
-    const minInboxSeqExpr = hasInbox ? '(SELECT COALESCE(MIN(seq), 0) FROM inbox)' : '0';
-    const maxUnseenUserSeqExpr = hasConsoleUnseenIndex
-      ? "(SELECT COALESCE(MAX(seq), 0) FROM inbox WHERE target_actor_id = 'user' AND console_seen_at IS NULL)"
-      : '0';
-    const maxReqRowidExpr = hasOwnerRequests ? '(SELECT COALESCE(MAX(rowid), 0) FROM owner_requests)' : '0';
-    const minOpenReqExpr = hasOpenReqIndex
-      ? "(SELECT COALESCE(MIN(issue_id), '') FROM owner_requests WHERE resolved_at IS NULL)"
-      : "''";
-    const maxOpenReqExpr = hasOpenReqIndex
-      ? "(SELECT COALESCE(MAX(issue_id), '') FROM owner_requests WHERE resolved_at IS NULL)"
-      : "''";
-    const maxCloseIdExpr = hasCloseEvents ? '(SELECT COALESCE(MAX(id), 0) FROM issue_close_events)' : '0';
-    const maxOisRowidExpr = hasOwnerIssueState ? '(SELECT COALESCE(MAX(rowid), 0) FROM owner_issue_state)' : '0';
-
-    stmtFastProbe = db.prepare(
-      `SELECT
-         (SELECT COALESCE(MAX(seq), 0) FROM sync_actions) AS max_sync_seq,
-         ${issueSyncExpr} AS issue_sync_seq,
-         ${inboxSyncExpr} AS inbox_sync_seq,
-         ${maxIssueTsExpr} AS max_issue_ts,
-         (SELECT COALESCE(MAX(rowid), 0) FROM issues) AS max_issue_rowid,
-         ${maxExposedTsExpr} AS max_exposed_ts,
-         ${maxInboxSeqExpr} AS max_inbox_seq,
-         ${minInboxSeqExpr} AS min_inbox_seq,
-         ${maxUnseenUserSeqExpr} AS max_unseen_user_seq,
-         ${maxReqRowidExpr} AS max_req_rowid,
-         ${minOpenReqExpr} AS min_open_req_issue,
-         ${maxOpenReqExpr} AS max_open_req_issue,
-         ${maxCloseIdExpr} AS max_close_id,
-         ${maxOisRowidExpr} AS max_ois_rowid`,
-    );
-    stmtRailSyncDeltaHit = db.prepare(
-      `SELECT 1 AS hit
-       FROM sync_actions
-       WHERE seq > ?
-         AND entity_type NOT IN ('message', 'actor', 'turn_attempt', 'deliverable', 'memory', 'view')
-       LIMIT 1`,
-    );
-  }
-
   return {
     sv,
     hasExposedCol: true,
@@ -1704,23 +1636,15 @@ function createOwnerRailQueryCache(db: DatabaseSync, sv: number): OwnerRailQuery
     stmtLatestCloseForIssue,
     stmtUnreadCutoverAt,
     stmtOwnerIssueStateAll,
-    stmtFastProbe,
-    stmtRailSyncDeltaHit,
-    snapshot: createEmptyOwnerRailSnapshot(),
+    snapshot: null,
   };
-}
-
-function formatFastProbeEdges(p: OwnerRailFastProbeRow): string {
-  return `${Number(p.issue_sync_seq ?? 0)}:${Number(p.inbox_sync_seq ?? 0)}:${Number(p.max_issue_ts ?? 0)}:${Number(p.max_issue_rowid ?? 0)}:${Number(p.max_exposed_ts ?? 0)}:${Number(p.max_inbox_seq ?? 0)}:${Number(p.min_inbox_seq ?? 0)}:${Number(p.max_unseen_user_seq ?? 0)}:${Number(p.max_req_rowid ?? 0)}:${String(p.min_open_req_issue ?? '')}:${String(p.max_open_req_issue ?? '')}:${Number(p.max_close_id ?? 0)}:${Number(p.max_ois_rowid ?? 0)}`;
 }
 
 function loadOwnerRailBaseSnapshot(
   db: DatabaseSync,
   cache: OwnerRailQueryCache,
   nowMs: number,
-  dv: number,
-  sv: number,
-  tc: number,
+  railFreshnessToken: string,
 ): OwnerRailBaseSnapshot {
   const allExposedRows = (cache.stmtExposedAll?.all() ?? []) as unknown as CachedExposedIssueRow[];
   const exposedIdSet = new Set<string>();
@@ -1863,21 +1787,8 @@ function loadOwnerRailBaseSnapshot(
   const inboxIdx =
     allExposedRows.length > 0 && cache.hasInbox ? getOrSyncOwnerRailInboxIndex(db, nowMs) : null;
 
-  let probeEdges = '';
-  let maxSyncSeq = -1;
-  if (cache.stmtFastProbe) {
-    const p = cache.stmtFastProbe.get() as unknown as OwnerRailFastProbeRow;
-    probeEdges = formatFastProbeEdges(p);
-    maxSyncSeq = Number(p.max_sync_seq ?? 0);
-  }
-
   return {
-    valid: true,
-    dv,
-    sv,
-    tc,
-    probeEdges,
-    maxSyncSeq,
+    railFreshnessToken,
     allExposedRows,
     openRequestsRaw,
     latestCloseAtByIssue,
@@ -1989,58 +1900,18 @@ function queryOwnerLeftRailPinned(
   const nowMs =
     typeof opts.nowMs === 'number' && Number.isFinite(opts.nowMs) ? Math.trunc(opts.nowMs) : Date.now();
   const inTx = Boolean(db.isTransaction);
-
-  let snap: OwnerRailBaseSnapshot;
-  if (inTx) {
-    snap = loadOwnerRailBaseSnapshot(db, cache, nowMs, ver.dataVersion, ver.schemaVersion, ver.totalChanges);
-  } else {
-    const cur = cache.snapshot;
-    if (
-      cur.valid &&
-      cur.dv === ver.dataVersion &&
-      cur.sv === ver.schemaVersion &&
-      cur.tc === ver.totalChanges
-    ) {
-      if (cur.inboxIdx && cur.inboxIdx.delayedBySeq.size > 0) {
-        const beforeSize = cur.inboxIdx.delayedBySeq.size;
-        pruneSettledDelayedEntries(cur.inboxIdx, nowMs);
-        if (cur.inboxIdx.delayedBySeq.size !== beforeSize) cur.projectedByOpts.clear();
-      }
-      snap = cur;
-    } else if (
-      cur.valid &&
-      cur.sv === ver.schemaVersion &&
-      cur.tc === ver.totalChanges &&
-      ver.dataVersion > cur.dv &&
-      cache.stmtFastProbe &&
-      cache.stmtRailSyncDeltaHit
-    ) {
-      const p = cache.stmtFastProbe.get() as unknown as OwnerRailFastProbeRow;
-      const probeEdges = formatFastProbeEdges(p);
-      const maxSyncSeq = Number(p.max_sync_seq ?? 0);
-      const syncDelta = maxSyncSeq - cur.maxSyncSeq;
-      if (
-        probeEdges === cur.probeEdges &&
-        syncDelta > 0 &&
-        syncDelta <= 128 &&
-        !cache.stmtRailSyncDeltaHit.get(cur.maxSyncSeq)
-      ) {
-        cur.dv = ver.dataVersion;
-        cur.maxSyncSeq = maxSyncSeq;
-        if (cur.inboxIdx && cur.inboxIdx.delayedBySeq.size > 0) {
-          const beforeSize = cur.inboxIdx.delayedBySeq.size;
-          pruneSettledDelayedEntries(cur.inboxIdx, nowMs);
-          if (cur.inboxIdx.delayedBySeq.size !== beforeSize) cur.projectedByOpts.clear();
-        }
-        snap = cur;
-      } else {
-        snap = loadOwnerRailBaseSnapshot(db, cache, nowMs, ver.dataVersion, ver.schemaVersion, ver.totalChanges);
-        cache.snapshot = snap;
-      }
-    } else {
-      snap = loadOwnerRailBaseSnapshot(db, cache, nowMs, ver.dataVersion, ver.schemaVersion, ver.totalChanges);
-      cache.snapshot = snap;
-    }
+  // The query cache must follow the same Owner-visible mutation oracle as the
+  // public freshness token. Global inbox and sync watermarks include internal
+  // Worker traffic, so they cannot be used as a cache key by themselves.
+  const railFreshnessToken = inTx ? '' : readOwnerRailFreshnessToken(db, ver);
+  let snap = inTx ? null : cache.snapshot;
+  if (!snap || snap.railFreshnessToken !== railFreshnessToken) {
+    snap = loadOwnerRailBaseSnapshot(db, cache, nowMs, railFreshnessToken);
+    if (!inTx) cache.snapshot = snap;
+  } else if (snap.inboxIdx && snap.inboxIdx.delayedBySeq.size > 0) {
+    const beforeSize = snap.inboxIdx.delayedBySeq.size;
+    pruneSettledDelayedEntries(snap.inboxIdx, nowMs);
+    if (snap.inboxIdx.delayedBySeq.size !== beforeSize) snap.projectedByOpts.clear();
   }
 
   const optsKey = `${opts.limitPending ?? ''}|${opts.limitRecent ?? ''}|${opts.limitClosedRecent ?? ''}|${opts.offsetRecent ?? ''}|${opts.includeAllClosed === true ? '1' : '0'}`;

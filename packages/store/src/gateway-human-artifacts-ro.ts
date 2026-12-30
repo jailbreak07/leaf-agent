@@ -155,6 +155,14 @@ const DELIV_SELECT_COLS =
   `d.rowid AS row_id, d.source_id, d.file_n, d.file_path, d.file_name, d.file_role, d.message_id, d.at, d.human_exposed_at, i.num, i.title, i.status`;
 
 const markerSql = (col: string) => `(instr(${col}, '![[') > 0 OR instr(${col}, 'deliverables/') > 0)`;
+// A new chat row without any file references cannot change the library.
+// A referenced issue can still become exposed, or a quiet/scheduled reply
+// can affect deliverable visibility even when its text has no marker.
+const ARTIFACT_INBOX_APPEND_SQL = `(${ARTIFACTS_OWNER_INBOX_PREDICATE_SQL} AND (
+  ${markerSql('payload')} OR (ref_id IS NOT NULL AND (
+    kind = 'issue_say' OR EXISTS (SELECT 1 FROM issues i WHERE i.id = inbox.ref_id AND i.owner_exposed_at IS NULL)
+  ))
+))`;
 const prefixSenderRange = (rangeSql: string, alias: string) => rangeSql.replaceAll('sender_id', `${alias}.sender_id`);
 
 type NormalizedArtifactStatusFilter = 'all' | 'pending' | 'open' | 'closed';
@@ -391,11 +399,11 @@ function getOrCreateArtifactsFreshnessState(
       `SELECT seq, entity_id, op FROM sync_actions WHERE entity_type = 'inbox' AND seq > ? ORDER BY seq ASC LIMIT 51`,
     ),
     stmtInboxDeltaOwnerHit: db.prepare(
-      `SELECT 1 AS hit FROM inbox WHERE seq > ? AND ${ARTIFACTS_OWNER_INBOX_PREDICATE_SQL} LIMIT 1`,
+      `SELECT 1 AS hit FROM inbox WHERE seq > ? AND ${ARTIFACT_INBOX_APPEND_SQL} LIMIT 1`,
     ),
     stmtInboxDrainedOwnerHit: hasInboxDrainedAt
       ? db.prepare(
-          `SELECT 1 AS hit FROM inbox WHERE drained_at > ? AND ${ARTIFACTS_OWNER_INBOX_PREDICATE_SQL} LIMIT 1`,
+          `SELECT 1 AS hit FROM inbox WHERE drained_at > ? AND ${ARTIFACT_INBOX_APPEND_SQL} LIMIT 1`,
         )
       : null,
     stmtMinOwnerInboxSeq: db.prepare(
@@ -1062,6 +1070,8 @@ interface PreExtractedArtifactMention {
 }
 
 interface HumanArtifactsBaseCorpus {
+  /** Until expanded, only these latched issues plus all replies and unlatched sources are loaded. */
+  recent?: { ids: string[]; cutoff: number };
   normOpts?: DeliverablePathNormOptions;
   candidates: ArtifactSourceCandidate[] | null;
   openCandidateIndices: number[] | null;
@@ -1111,7 +1121,6 @@ interface HumanArtifactsProjectionCache {
   freshnessToken: string;
   minNowMs: number;
   maxValidNowMs: number;
-  firstPage?: { normKey: string; items: WireHumanArtifactItem[] };
   baseCorpusByNormKey: Map<string, HumanArtifactsBaseCorpus>;
   entries: Map<string, ResumableArtifactProjection>;
   pathEntries: Map<string, WireHumanArtifactItem[]>;
@@ -1242,6 +1251,45 @@ function hydrateCachedSinglePathItems(
   });
 }
 
+// A literal path (or its unchanged basename) is a necessary condition for
+// an older open source to replace a closed slot. Skip unrelated bodies before
+// Markdown parsing and path validation. If rewriting might synthesize the
+// needle, fall back to the full parser.
+function candidatePathFilter(keys: Iterable<string>, normOpts?: DeliverablePathNormOptions) {
+  const needles = new Set<string>();
+  const hasAliases = normOpts?.aliases && Object.keys(normOpts.aliases).length > 0;
+  for (const key of keys) {
+    const start = key.lastIndexOf('deliverables/');
+    const literal = !hasAliases && start >= 0 && !/\s/.test(key.slice(start))
+      ? key.slice(start) : extractSafePathNeedle(key, normOpts);
+    if (!literal) return () => true;
+    needles.add(literal);
+  }
+  return (candidate: ArtifactSourceCandidate) => {
+    const raw = candidate.sourceKind === 'deliverable' ? candidate.filePath : candidate.text;
+    if (raw.includes('\x60')) return true;
+    const text = raw.includes('\\') ? raw.replaceAll('\\', '/') : raw;
+    for (const needle of needles) if (text.includes(needle)) return true;
+    return false;
+  };
+}
+
+function mentionsForPath(corpus: HumanArtifactsBaseCorpus, target: string): readonly PreExtractedArtifactMention[] {
+  const indexed = getBaseCorpusMentionsByDedupKey(corpus);
+  if (indexed) return indexed.get(target) ?? [];
+  const matches = candidatePathFilter([target], corpus.normOpts);
+  const found: PreExtractedArtifactMention[] = [];
+  for (const [i, candidate] of corpus.candidates!.entries()) {
+    if (!matches(candidate)) continue;
+    const mentions = getBaseCorpusCandidateMentions(corpus, i);
+    // The final outstanding candidate may be followed by entries parsed
+    // during pagination. In that case the complete index is now available.
+    if (corpus.allMentions) return getBaseCorpusMentionsByDedupKey(corpus)!.get(target) ?? [];
+    for (const m of mentions) if (m.dedupKey === target) found.push(m);
+  }
+  return found;
+}
+
 function lookupSinglePathInBaseCorpus(
   db: DatabaseSync,
   corpus: HumanArtifactsBaseCorpus,
@@ -1255,11 +1303,9 @@ function lookupSinglePathInBaseCorpus(
     issueId?: string;
     nowMs: number;
   },
-): WireHumanArtifactItem[] | null {
-  const byDedupKey = getBaseCorpusMentionsByDedupKey(corpus);
-  if (!byDedupKey) return null;
-  const mentions = byDedupKey.get(target);
-  if (!mentions || mentions.length === 0) return [];
+): WireHumanArtifactItem[] {
+  const mentions = mentionsForPath(corpus, target);
+  if (mentions.length === 0) return [];
 
   let pendingIssueIds: Set<string> | null = null;
   if (opts.statusFilter === 'pending' || opts.statusFilter === 'open') {
@@ -1271,7 +1317,7 @@ function lookupSinglePathInBaseCorpus(
   }
 
   const needleTokens = opts.needle ? opts.needle.split(/\s+/).filter(Boolean) : [];
-  const ftsMatches = opts.needle
+  const ftsMatches = opts.needle && extractSafePathNeedle(target, corpus.normOpts) === null
     ? queryDeliverablesFtsMatchesForArtifacts(db, opts.rawQuery, corpus.normOpts)
     : null;
 
@@ -1400,13 +1446,6 @@ function getBaseCorpusCandidateMentions(
     if (embeds) return embeds;
     embeds = extractFileLinksFromText(artifactMarkdown(c.text), normOpts).filter((f) => f.kind === 'embed');
     textEmbedsCache.set(c, embeds);
-    for (const file of embeds) {
-      const alias = extractAliasLabel(file.ref, file.name);
-      if (alias !== file.name) {
-        const key = `${c.id}\0${canonicalizeDeliverablePath(file.deliverable?.path || file.path, normOpts)}`;
-        if (!aliasByIssuePath.has(key)) aliasByIssuePath.set(key, alias);
-      }
-    }
     return embeds;
   };
 
@@ -1414,7 +1453,15 @@ function getBaseCorpusCandidateMentions(
     if (aliasesParsedIssues.has(targetIssueId)) return;
     aliasesParsedIssues.add(targetIssueId);
     for (const c of textCandidatesByIssue.get(targetIssueId) ?? []) {
-      if (c.text.includes('![[') && c.text.includes('|')) parseTextCandidateEmbeds(c);
+      if (!c.text.includes('![[') || !c.text.includes('|')) continue;
+      // Path lookup may visit candidates out of order. Resolve aliases in
+      // source order, independent of which path was queried first.
+      for (const file of parseTextCandidateEmbeds(c)) {
+        const alias = extractAliasLabel(file.ref, file.name);
+        if (alias === file.name) continue;
+        const key = `${c.id}\0${canonicalizeDeliverablePath(file.deliverable?.path || file.path, normOpts)}`;
+        if (!aliasByIssuePath.has(key)) aliasByIssuePath.set(key, alias);
+      }
     }
   };
 
@@ -1451,7 +1498,7 @@ function getBaseCorpusCandidateMentions(
 
   extracted[candidateIdx] = mentions;
   corpus.extractedCandidateCount += 1;
-  if (corpus.extractedCandidateCount === candidates.length) {
+  if (!corpus.recent && corpus.extractedCandidateCount === candidates.length) {
     finalizeBaseCorpusMentions(corpus);
   }
   return mentions;
@@ -1593,8 +1640,18 @@ function advanceBaseCorpusProjection(
     return;
   }
 
+  // A text candidate cannot match a literal alphanumeric token absent
+  // from its source, issue id and title. Keep canonical rewrites, inline
+  // code, file aliases and full-text matches on the full extraction path.
+  const token = !ftsMatches?.issuePaths.size && !ftsMatches?.bodyCanonicalPaths.size &&
+    /^[a-z0-9]+$/.test(needle) ? extractSafeQSqlToken(needle, corpus.normOpts) : null;
   while (items.length < needCount && proj.scanIdx < candidates.length) {
+    const candidate = candidates[proj.scanIdx]!;
+    if (corpus.recent && candidate.at <= corpus.recent.cutoff) break;
     const cIdx = proj.scanIdx++;
+    if (token && candidate.sourceKind !== 'deliverable' && !candidate.text.includes('\x60') &&
+        !candidate.text.toLowerCase().includes(token) && !candidate.title.toLowerCase().includes(token) &&
+        !candidate.id.toLowerCase().includes(token)) continue;
     const mentions = getBaseCorpusCandidateMentions(corpus, cIdx);
     for (let j = 0; j < mentions.length; j += 1) {
       maybePushMention(mentions[j]!, false);
@@ -1605,6 +1662,13 @@ function advanceBaseCorpusProjection(
       proj.scanMode = 'mention';
       break;
     }
+  }
+
+  if (items.length < needCount && corpus.recent) {
+    // Only candidates strictly newer than the cutoff have been consumed.
+    // Their order and offsets survive expansion, including timestamp ties.
+    completeArtifactCorpus(db, nowMs, corpus);
+    return advanceBaseCorpusProjection(db, proj, needCount, nowMs);
   }
 
   if (proj.scanMode === 'mention' && corpus.allMentions !== null) {
@@ -1641,7 +1705,7 @@ function advanceBaseCorpusProjection(
   }
 
   if (proj.scanIdx >= candidates.length) {
-    proj.exhausted = true;
+    proj.exhausted = !corpus.recent;
     closedSlots.clear();
     return;
   }
@@ -1659,9 +1723,11 @@ function advanceBaseCorpusProjection(
         if (openIndices[mid]! < proj.scanIdx) lo = mid + 1;
         else hi = mid;
       }
+      const matches = candidatePathFilter(closedSlots.keys(), corpus.normOpts);
       for (let i = lo; i < openIndices.length; i += 1) {
         if (closedSlots.size === 0) break;
         const openIdx = openIndices[i]!;
+        if (!matches(candidates[openIdx]!)) continue;
         if (corpus.allMentions !== null) {
           const offsets = corpus.candidateMentionStartOffsets!;
           const start = offsets[openIdx]!;
@@ -1960,51 +2026,37 @@ function recentArtifactIssues(db: DatabaseSync, limit: number) {
   return { ids: [...ids], cutoff };
 }
 
-function loadUnfilteredBaseArtifactCorpus(
-  db: DatabaseSync,
-  nowMs: number,
-  normOpts: DeliverablePathNormOptions | undefined,
-  firstPageLimit: number,
-) {
-  const unlatched = queryUnlatchedExposedIssueIds(db, nowMs);
-  const replies = queryVisibleArtifactReplies(db, nowMs);
-  const recent = firstPageLimit > 0 ? recentArtifactIssues(db, firstPageLimit) : null;
-  if (recent) {
-    const corpus = loadArtifactSources(db, nowMs, normOpts, unlatched, replies, recent.ids);
-    // Only accept a complete prefix strictly newer than every omitted
-    // source. Ties, duplicates, retired paths and sparse pages fall back
-    // to the resumable corpus, reusing both inbox lookups.
-    const paths = new Set<string>();
-    const candidates = corpus.candidates ?? [];
-    for (let i = 0; i < candidates.length && candidates[i]!.at > recent.cutoff; i++) {
-      for (const m of getBaseCorpusCandidateMentions(corpus, i)) paths.add(m.dedupKey);
-      if (paths.size >= firstPageLimit) return { corpus, partial: true };
-    }
-  }
-  return { corpus: loadArtifactSources(db, nowMs, normOpts, unlatched, replies), partial: false };
+// A prefix already includes all open issues, replies and unlatched sources.
+// Merge only the omitted closed issues into the same shared corpus so every
+// projection keeps its cursor and previously extracted candidates.
+function completeArtifactCorpus(db: DatabaseSync, nowMs: number, corpus: HumanArtifactsBaseCorpus): void {
+  Object.assign(corpus, loadArtifactSources(db, nowMs, corpus.normOpts, undefined, corpus));
 }
 
 function loadArtifactSources(
   db: DatabaseSync,
   nowMs: number,
   normOpts: DeliverablePathNormOptions | undefined,
-  unlatchedExposedIdSet: Set<string>,
-  replyRows: RawHumanArtifactReplyRow[],
-  recentIds?: string[],
+  recent?: HumanArtifactsBaseCorpus['recent'],
+  prefix?: HumanArtifactsBaseCorpus,
 ): HumanArtifactsBaseCorpus {
+  const unlatchedExposedIdSet = prefix ? new Set<string>() : queryUnlatchedExposedIssueIds(db, nowMs);
+  const replyRows = prefix ? [] : queryVisibleArtifactReplies(db, nowMs);
   const hasAnyCloseEvents = artifactsFreshnessByDb.get(db)!.hasCloseEvents;
   const issueMarkersSql = hasAnyCloseEvents
     ? `(${markerSql('i.body')} OR ${markerSql('i.meta')} OR EXISTS (SELECT 1 FROM issue_close_events ce WHERE ce.issue_id = i.id AND ${markerSql('ce.summary')}))`
     : `(${markerSql('i.body')} OR ${markerSql('i.meta')})`;
 
-  const exposed = recentIds
-    ? [JSON.stringify([...recentIds, ...unlatchedExposedIdSet])]
+  const exposed = recent
+    ? [JSON.stringify([...recent.ids, ...unlatchedExposedIdSet])]
     : unlatchedExposedIdSet.size ? [null, JSON.stringify([...unlatchedExposedIdSet])] : [null];
   const issueRows: RawHumanArtifactIssueRow[] = [];
   const rawDelivRows: RawDeliverableJoinedRow[] = [];
   for (const ids of exposed) {
-    const where = ids === null ? 'i.owner_exposed_at IS NOT NULL' : 'i.id IN (SELECT value FROM json_each(?))';
-    const args = ids === null ? [] : [ids];
+    const where = prefix
+      ? "i.owner_exposed_at IS NOT NULL AND i.status IN ('done', 'cancelled') AND i.id NOT IN (SELECT value FROM json_each(?))"
+      : ids === null ? 'i.owner_exposed_at IS NOT NULL' : 'i.id IN (SELECT value FROM json_each(?))';
+    const args = prefix ? [JSON.stringify(prefix.recent!.ids)] : ids === null ? [] : [ids];
     const issues = db.prepare(
       `SELECT i.id, i.num, i.title, i.body, i.status, i.updated_at, i.meta
        FROM issues i WHERE ${where} AND ${issueMarkersSql}`,
@@ -2052,10 +2104,9 @@ function loadArtifactSources(
     candidates.push({ sourceKind: 'reply', at: Number(row.created_at), num: Number(row.num), seq: Number(row.seq), id: row.id, title: row.title, status: row.status, text });
   }
 
-  const retiredBodyKeys =
-    issueRows.length > 0 ? loadRetiredBodyDeliverableKeysForIssues(db, issueRows.map((r) => r.id), normOpts) : null;
+  const retiredBodyKeys = loadRetiredBodyDeliverableKeysForIssues(db, issueRows.map(r => r.id), normOpts);
 
-  const heRows = db
+  const heRows = prefix ? [] : db
     .prepare(
       `SELECT ${DELIV_SELECT_COLS}, 0 AS is_exposed
        FROM deliverables d
@@ -2122,6 +2173,18 @@ function loadArtifactSources(
     }
   }
 
+  // Candidate offsets change during the merge. Use the original objects to
+  // carry parsed mentions across it, including open-slot replacements.
+  const parsed = new Map<ArtifactSourceCandidate, readonly PreExtractedArtifactMention[]>();
+  if (prefix?.candidates) {
+    for (const [i, c] of prefix.candidates.entries()) {
+      candidates.push(c);
+      const mentions = prefix.extractedByCandidateIdx?.[i];
+      if (mentions) parsed.set(c, mentions);
+    }
+    for (const key of prefix.retiredBodyKeys ?? []) retiredBodyKeys.add(key);
+  }
+
   candidates.sort(
     (a, b) =>
       b.at - a.at ||
@@ -2142,24 +2205,25 @@ function loadArtifactSources(
   }
 
   const corpus: HumanArtifactsBaseCorpus = {
+    recent,
     normOpts,
     candidates,
     openCandidateIndices,
     textCandidatesByIssue,
-    aliasByIssuePath: new Map<string, string>(),
-    aliasesParsedIssues: new Set<string>(),
-    textEmbedsCache: new Map(),
+    aliasByIssuePath: prefix?.aliasByIssuePath ?? new Map(),
+    aliasesParsedIssues: prefix?.aliasesParsedIssues ?? new Set(),
+    textEmbedsCache: prefix?.textEmbedsCache ?? new Map(),
     retiredBodyKeys,
-    extractedByCandidateIdx: new Array<readonly PreExtractedArtifactMention[] | undefined>(candidates.length),
-    extractedCandidateCount: 0,
+    extractedByCandidateIdx: parsed.size ? candidates.map(c => parsed.get(c)) : new Array(candidates.length),
+    extractedCandidateCount: parsed.size,
     allMentions: null,
     mentionsByDedupKey: null,
     openMentionIndices: null,
     candidateMentionStartOffsets: null,
     pendingIssueIds: null,
-    openReqCountByIssue: new Map<string, number>(),
+    openReqCountByIssue: prefix?.openReqCountByIssue ?? new Map(),
   };
-  if (candidates.length === 0) {
+  if (!recent && parsed.size === candidates.length) {
     finalizeBaseCorpusMentions(corpus);
   }
   return corpus;
@@ -2212,39 +2276,18 @@ function readHumanEmbeddedArtifacts(
 
     const warmBaseCorpus = projectionCache.baseCorpusByNormKey.get(normKey);
     if (warmBaseCorpus) {
-      const fromFinalized = lookupSinglePathInBaseCorpus(db, warmBaseCorpus, target, {
-        statusFilter,
-        kindFilter,
-        formatFilter,
-        needle,
-        rawQuery: opts.q ?? '',
-        issueId: opts.issueId,
-        nowMs,
-      });
-      if (fromFinalized !== null) {
-        storePathProjectionEntry(projectionCache, pathProjectionKey, fromFinalized);
-        return fromFinalized.slice(offset, offset + limit).map((it) => ({ ...it }));
+      const filters = { statusFilter, kindFilter, formatFilter, needle, rawQuery: opts.q ?? '', issueId: opts.issueId, nowMs };
+      let items = lookupSinglePathInBaseCorpus(db, warmBaseCorpus, target, filters);
+      const winner = items[0];
+      // Missing sources are closed. Only a miss or a closed winner no
+      // newer than the cutoff can be affected by them.
+      if (warmBaseCorpus.recent && (!winner ||
+          (isClosedStatus(winner.issueStatus) && winner.updatedAt <= warmBaseCorpus.recent.cutoff))) {
+        completeArtifactCorpus(db, nowMs, warmBaseCorpus);
+        items = lookupSinglePathInBaseCorpus(db, warmBaseCorpus, target, filters);
       }
-      if (statusFilter === 'all' && !kindFilter && !formatFilter && !needle) {
-        const defaultProj = projectionCache.entries.get(`${normKey}\0all\0\0\0\0`);
-        if (defaultProj && defaultProj.closedSlots.size === 0) {
-          if (defaultProj.seenPaths.has(target)) {
-            const matched = defaultProj.items.find(
-              (it) =>
-                canonicalizeDeliverablePath(it.path, opts.normOpts) === target &&
-                (opts.issueId === undefined || it.issueId === opts.issueId),
-            );
-            if (matched) {
-              const hydrated = hydrateCachedSinglePathItems(db, [matched], warmBaseCorpus.openReqCountByIssue, nowMs);
-              storePathProjectionEntry(projectionCache, pathProjectionKey, hydrated);
-              return hydrated.slice(offset, offset + limit).map((it) => ({ ...it }));
-            }
-          } else if (defaultProj.exhausted) {
-            storePathProjectionEntry(projectionCache, pathProjectionKey, []);
-            return [];
-          }
-        }
-      }
+      storePathProjectionEntry(projectionCache, pathProjectionKey, items);
+      return items.slice(offset, offset + limit).map(it => ({ ...it }));
     }
   }
 
@@ -2268,22 +2311,12 @@ function readHumanEmbeddedArtifacts(
     // filters so interactive search keystrokes and format toggles avoid rescanning SQLite or re-parsing bodies.
     if (opts.issueId === undefined) {
       let baseCorpus = projectionCache.baseCorpusByNormKey.get(normKey);
-      let partial = false;
-      if (baseCorpus) {
-        // Refresh base corpus LRU position.
-        projectionCache.baseCorpusByNormKey.delete(normKey);
-        projectionCache.baseCorpusByNormKey.set(normKey, baseCorpus);
-      } else {
+      if (!baseCorpus) {
         const firstPage = offset === 0 && statusFilter === 'all' && !kindFilter && !formatFilter && !needle;
-        const cached = projectionCache.firstPage;
-        if (firstPage && cached?.normKey === normKey && cached.items.length >= limit) {
-          return cached.items.slice(0, limit).map(it => ({ ...it }));
-        }
-        const loaded = loadUnfilteredBaseArtifactCorpus(db, nowMs, opts.normOpts, firstPage ? limit : 0);
-        baseCorpus = loaded.corpus;
-        partial = loaded.partial;
-        if (!partial) storeBaseCorpus(projectionCache, normKey, baseCorpus);
+        const recent = firstPage ? recentArtifactIssues(db, limit) : null;
+        baseCorpus = loadArtifactSources(db, nowMs, opts.normOpts, recent ?? undefined);
       }
+      storeBaseCorpus(projectionCache, normKey, baseCorpus);
 
       const needleTokens = needle ? needle.split(/\s+/).filter(Boolean) : [];
       const ftsMatches = needle
@@ -2315,11 +2348,8 @@ function readHumanEmbeddedArtifacts(
         issueId: undefined,
       };
       advanceResumableArtifactProjection(db, proj, offset + limit, nowMs);
-      const page = hydrateAndSliceArtifactPage(db, proj, offset, limit, nowMs);
-      // A bounded prefix cannot serve path lookups or resume past its proof.
-      if (partial) projectionCache.firstPage = { normKey, items: page.map(it => ({ ...it })) };
-      else storeResumableArtifactProjection(projectionCache, projectionKey, proj);
-      return page;
+      storeResumableArtifactProjection(projectionCache, projectionKey, proj);
+      return hydrateAndSliceArtifactPage(db, proj, offset, limit, nowMs);
     }
   }
 
