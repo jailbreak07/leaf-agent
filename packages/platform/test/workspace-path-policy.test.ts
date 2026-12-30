@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFile as execFileCb, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { promisify } from 'node:util';
 import {
+  checkCommitMergedIntoRepoTargets,
   checkForbiddenWorkspacePath,
   formatUnsafeRemoteWorkspaceRootMessage,
   isBareTempRootPath,
@@ -30,6 +33,7 @@ import {
   listManagedLeafBranchRefs,
   listWorktreeCheckedOutBranches,
   parseWorktreeArchiveRefsOutput,
+  resolveRepoMergeTargetRefs,
   validateWorkspaceDirCandidate,
   type WorkspacePathCheckOptions,
 } from '../src/index.ts';
@@ -549,5 +553,122 @@ describe('workspace-path-policy SSOT (@leaf/platform)', () => {
       fs.symlinkSync(dedicatedSubdir, linkToSubdir);
       assert.equal(matchUnsafeRemoteWorkspaceRoot(linkToSubdir), null);
     }
+  });
+
+  it('checkCommitMergedIntoRepoTargets detects ancestor, squash, rebase, and switched-branch merges without false positives on empty commits or detached HEAD', async () => {
+    const execFile = promisify(execFileCb);
+    const repo = makeTempDir('leaf-merge-detect-');
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Leaf Agent',
+      GIT_AUTHOR_EMAIL: 'noreply@leafagent.app',
+      GIT_COMMITTER_NAME: 'Leaf Agent',
+      GIT_COMMITTER_EMAIL: 'noreply@leafagent.app',
+      GIT_TERMINAL_PROMPT: '0',
+    };
+    const runGit = async (cwd: string, args: readonly string[]) => {
+      const { stdout, stderr } = await execFile('git', ['-C', cwd, ...args], { env: gitEnv });
+      return { stdout: String(stdout), stderr: String(stderr) };
+    };
+    const runGitWithStdin = (cwd: string, args: readonly string[], stdin: string | Buffer) =>
+      new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+        const child = spawn('git', ['-C', cwd, ...args], { env: gitEnv, stdio: ['pipe', 'pipe', 'pipe'] });
+        const out: Buffer[] = [];
+        const err: Buffer[] = [];
+        child.stdout.on('data', (c: Buffer) => out.push(c));
+        child.stderr.on('data', (c: Buffer) => err.push(c));
+        child.once('error', reject);
+        child.once('close', (code) => {
+          if (code !== 0) reject(Object.assign(new Error(`git failed (${code})`), { code }));
+          else resolve({ stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
+        });
+        child.stdin.end(stdin);
+      });
+
+    await runGit(repo, ['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(repo, 'base.txt'), 'v0\n');
+    await runGit(repo, ['add', 'base.txt']);
+    await runGit(repo, ['commit', '-q', '-m', 'init']);
+
+    // 1. Unmerged branch -> not_merged
+    await runGit(repo, ['checkout', '-q', '-b', 'leaf/unmerged/head']);
+    fs.writeFileSync(path.join(repo, 'unmerged.txt'), 'wip\n');
+    await runGit(repo, ['add', 'unmerged.txt']);
+    await runGit(repo, ['commit', '-q', '-m', 'unmerged']);
+    const unmergedSha = (await runGit(repo, ['rev-parse', 'HEAD'])).stdout.trim();
+
+    // 2. Empty commit -> not_merged (must never false-positive as squash)
+    await runGit(repo, ['checkout', '-q', 'main']);
+    await runGit(repo, ['checkout', '-q', '-b', 'leaf/empty/head']);
+    await runGit(repo, ['commit', '-q', '--allow-empty', '-m', 'empty commit']);
+    const emptySha = (await runGit(repo, ['rev-parse', 'HEAD'])).stdout.trim();
+
+    // 3. Squash-merged branch followed by unrelated and same-file edits on main -> merged (squash)
+    await runGit(repo, ['checkout', '-q', 'main']);
+    await runGit(repo, ['checkout', '-q', '-b', 'leaf/squash/head']);
+    fs.writeFileSync(path.join(repo, 'base.txt'), 'v0\nworker1\n');
+    await runGit(repo, ['add', 'base.txt']);
+    await runGit(repo, ['commit', '-q', '-m', 'squash 1']);
+    fs.writeFileSync(path.join(repo, 'extra.txt'), 'extra\n');
+    await runGit(repo, ['add', 'extra.txt']);
+    await runGit(repo, ['commit', '-q', '-m', 'squash 2']);
+    const squashSha = (await runGit(repo, ['rev-parse', 'HEAD'])).stdout.trim();
+    await runGit(repo, ['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(repo, 'unrelated.txt'), 'main work\n');
+    await runGit(repo, ['add', 'unrelated.txt']);
+    await runGit(repo, ['commit', '-q', '-m', 'unrelated on main']);
+    await runGit(repo, ['merge', '-q', '--squash', 'leaf/squash/head']);
+    await runGit(repo, ['commit', '-q', '-m', 'squash merge']);
+    fs.writeFileSync(path.join(repo, 'base.txt'), 'v0\nworker1\nafter\n');
+    await runGit(repo, ['add', 'base.txt']);
+    await runGit(repo, ['commit', '-q', '-m', 'follow-up same file edit']);
+
+    // 4. Rebase/cherry-pick merged branch -> merged (rebase)
+    await runGit(repo, ['checkout', '-q', '-b', 'leaf/rebase/head']);
+    fs.writeFileSync(path.join(repo, 'rebased.txt'), 'rebased\n');
+    await runGit(repo, ['add', 'rebased.txt']);
+    await runGit(repo, ['commit', '-q', '-m', 'rebase commit']);
+    const rebaseSha = (await runGit(repo, ['rev-parse', 'HEAD'])).stdout.trim();
+    await runGit(repo, ['checkout', '-q', 'main']);
+    await runGit(repo, ['cherry-pick', rebaseSha]);
+
+    // 5. Merged into main before switching repo HEAD to an earlier feature branch (before squash/rebase landed)
+    await runGit(repo, ['checkout', '-q', '-b', 'feature-other', 'HEAD~3']);
+
+    const targets = await resolveRepoMergeTargetRefs(repo, runGit);
+    assert.deepEqual(targets.map((t) => t.ref), ['refs/heads/feature-other', 'refs/heads/main']);
+
+    assert.equal(
+      (await checkCommitMergedIntoRepoTargets(repo, unmergedSha, runGit, { excludeRef: 'refs/heads/leaf/unmerged/head', runGitWithStdin })).status,
+      'not_merged',
+    );
+    assert.equal(
+      (await checkCommitMergedIntoRepoTargets(repo, emptySha, runGit, { excludeRef: 'refs/heads/leaf/empty/head', runGitWithStdin })).status,
+      'not_merged',
+    );
+    const squashRes = await checkCommitMergedIntoRepoTargets(repo, squashSha, runGit, {
+      excludeRef: 'refs/heads/leaf/squash/head',
+      runGitWithStdin,
+    });
+    assert.equal(squashRes.status, 'merged');
+    if (squashRes.status === 'merged') {
+      assert.equal(squashRes.method, 'squash');
+      assert.equal(squashRes.targetRef, 'refs/heads/main');
+    }
+    const rebaseRes = await checkCommitMergedIntoRepoTargets(repo, rebaseSha, runGit, {
+      excludeRef: 'refs/heads/leaf/rebase/head',
+      runGitWithStdin,
+    });
+    assert.equal(rebaseRes.status, 'merged');
+    if (rebaseRes.status === 'merged') {
+      assert.equal(rebaseRes.targetRef, 'refs/heads/main');
+    }
+
+    // 6. Detached HEAD pointing at unmergedSha must NOT count as merged.
+    await runGit(repo, ['checkout', '-q', '--detach', unmergedSha]);
+    assert.equal(
+      (await checkCommitMergedIntoRepoTargets(repo, unmergedSha, runGit, { excludeRef: 'refs/heads/leaf/unmerged/head', runGitWithStdin })).status,
+      'not_merged',
+    );
   });
 });

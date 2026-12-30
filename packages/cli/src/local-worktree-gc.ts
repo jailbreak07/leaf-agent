@@ -18,6 +18,7 @@ import {
   resolveNamedHeadRef,
   resolveWorktreeBaseDir,
   runGit,
+  spawnGit,
   withGitWorktreeLock,
   withTransientGitLockRetry,
   type ExecdClient,
@@ -29,8 +30,9 @@ import {
   TERMINAL_WORKTREE_ACTOR_STATUSES,
   WORKTREE_ARCHIVE_REF_PREFIX,
   buildForbiddenWorktreeContainerDirs,
+  checkCommitMergedIntoRepoTargets,
+  checkCommitMergedIntoTargets,
   discoverHomeXwtWorktreeContainers,
-  isCommitAncestorOfRef,
   isDiscoveredWorktreeContainer,
   isManagedWorktreePath,
   isSafeWorktreeContainerDir,
@@ -40,6 +42,7 @@ import {
   parseActorWorkspaceBindingJson,
   parseWorktreeArchiveRefsOutput,
   resolveDefaultLocalDataDir,
+  resolveRepoMergeTargetRefs,
   resolveWorktreeEnvTmpDir,
   safeRealpathOrResolve,
   siblingLeafWorktreesDir,
@@ -47,6 +50,7 @@ import {
   type ArchiveRefInfo,
   type ManagedBranchInfo,
   type WorktreeGitRunner,
+  type WorktreeGitStdinRunner,
 } from '../../platform/src/index.ts';
 import { hasTableColumn, openReadOnlyDb } from '../../store/src/index.ts';
 
@@ -252,6 +256,23 @@ export async function runCleanGit(
   });
 }
 
+async function runCleanGitWithStdin(
+  cwd: string,
+  args: readonly string[],
+  stdin: string | Buffer,
+  env: NodeJS.ProcessEnv = process.env,
+  opts: { noOptionalLocks?: boolean; timeoutMs?: number } = {},
+): Promise<{ stdout: string; stderr: string }> {
+  const res = await spawnGit(cwd, args, {
+    safeDirectory: true,
+    noOptionalLocks: opts.noOptionalLocks,
+    env: buildCleanGitEnv(env, { noOptionalLocks: opts.noOptionalLocks }),
+    timeoutMs: opts.timeoutMs ?? GIT_TIMEOUT_MS,
+    stdin: typeof stdin === 'string' ? Buffer.from(stdin, 'utf8') : stdin,
+  });
+  return { stdout: res.stdout.toString('utf8'), stderr: res.stderr.toString('utf8') };
+}
+
 async function resolveWorktreeSourceRepo(worktreeDir: string): Promise<{
   sourceRepo: string | null;
   isDangling: boolean;
@@ -342,6 +363,8 @@ export async function inspectWorktreeChanges(
   if (!resolved.dotGitExists) return makeInspection(realWt);
 
   const gitNoLocks: WorktreeGitRunner = (cwd, args) => runCleanGit(cwd, args, env, { noOptionalLocks: true });
+  const gitStdinNoLocks: WorktreeGitStdinRunner = (cwd, args, stdin) =>
+    runCleanGitWithStdin(cwd, args, stdin, env, { noOptionalLocks: true });
   let hasDirtyChanges = false;
   let hasUnmergedCommits = false;
   let branch: string | null = null;
@@ -374,13 +397,13 @@ export async function inspectWorktreeChanges(
   }
 
   if (resolved.sourceRepo && wtHead) {
-    const target = await resolveNamedHeadRef(resolved.sourceRepo, env);
-    const ancestorCheck = target
-      ? await isCommitAncestorOfRef(resolved.sourceRepo, wtHead, target, gitNoLocks)
-      : 'not_ancestor';
-    if (ancestorCheck === 'not_ancestor') {
+    const mergeCheck = await checkCommitMergedIntoRepoTargets(resolved.sourceRepo, wtHead, gitNoLocks, {
+      excludeRef: branch ? `refs/heads/${branch}` : undefined,
+      runGitWithStdin: gitStdinNoLocks,
+    });
+    if (mergeCheck.status === 'not_merged') {
       hasUnmergedCommits = true;
-    } else if (ancestorCheck === 'error') {
+    } else if (mergeCheck.status === 'error') {
       return makeInspection(realWt, {
         isGitWorktree: true,
         sourceRepo: resolved.sourceRepo,
@@ -388,7 +411,7 @@ export async function inspectWorktreeChanges(
         hasDirtyChanges,
         hasUnmergedCommits: true,
         hasUnmergedChanges: true,
-        inspectionError: 'Failed to verify merge-base ancestry against source repository HEAD',
+        inspectionError: 'Failed to verify merge status against source repository target branches',
       });
     }
   } else if (resolved.isStandaloneGitDir || resolved.sourceRepo) {
@@ -534,24 +557,30 @@ export async function listRepoManagedBranches(
   const realRepo = safeRealpathOrResolve(repoDir);
   if (!fs.existsSync(realRepo)) return [];
   const gitNoLocks: WorktreeGitRunner = (cwd, args) => runCleanGit(cwd, args, env, { noOptionalLocks: true });
+  const gitStdinNoLocks: WorktreeGitStdinRunner = (cwd, args, stdin) =>
+    runCleanGitWithStdin(cwd, args, stdin, env, { noOptionalLocks: true });
   const checkedOutBranches = await listWorktreeCheckedOutBranches(realRepo, gitNoLocks).catch(
     () => new Set<string>(),
   );
   const target = await resolveNamedHeadRef(realRepo, env);
   if (target) checkedOutBranches.add(target.slice('refs/heads/'.length));
+  const mergeTargets = await resolveRepoMergeTargetRefs(realRepo, gitNoLocks);
 
   const rawRefs = await listManagedLeafBranchRefs(realRepo, gitNoLocks);
   const branches: ManagedBranchInfo[] = [];
   for (const { ref, branch, sha } of rawRefs) {
     if (!isManagedWorktreeBranch(branch)) continue;
-    const ancestor = target ? await isCommitAncestorOfRef(realRepo, ref, target, gitNoLocks) : null;
+    const candidateTargets = mergeTargets.filter((t) => t.ref !== ref);
+    const mergeStatus = await checkCommitMergedIntoTargets(realRepo, sha, candidateTargets, gitNoLocks, {
+      runGitWithStdin: gitStdinNoLocks,
+    });
     branches.push({
       repo: realRepo,
       branch,
       ref,
       sha,
       checkedOut: checkedOutBranches.has(branch),
-      merged: ancestor === 'ancestor',
+      merged: mergeStatus.status === 'merged',
     });
   }
   return branches.sort((a, b) => a.branch.localeCompare(b.branch));

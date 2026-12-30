@@ -3551,4 +3551,162 @@ describe('desktop-runtime.mjs lifecycle verification and residual unmerged/dangl
     assert.equal(result.removed.worktrees.includes(realDanglingPath), true);
     assert.equal(fs.existsSync(danglingWt.worktreeDir), false);
   });
+
+  it('background coordinator + local pruner reclaims expired closed unmerged/squash/rebase/switched-branch worktrees with workspace_json while protecting active/held workers and preserving repo gc.auto', async (t) => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-bg-gc-terminal-'));
+    t.after(() => fsp.rm(tmp, { recursive: true, force: true }));
+    const dataDir = path.join(tmp, 'data');
+    const repoDir = path.join(tmp, 'repo');
+    const worktreesDir = path.join(dataDir, 'worktrees');
+    await initGitRepo(repoDir);
+    await fsp.mkdir(worktreesDir, { recursive: true });
+    await fsp.writeFile(path.join(dataDir, 'settings.json'), JSON.stringify({ workspaceDir: repoDir }), 'utf8');
+
+    const env = makeIsolatedEnv(tmp, {
+      LEAF_DATA_DIR: dataDir,
+      LEAF_WORKTREE_BASE_DIR: worktreesDir,
+      LEAF_WORKTREE_GC_INTERVAL_MS: '0',
+    });
+
+    const driver = createWorktreeDriver('git', worktreesDir);
+
+    // 1. Unmerged closed worker -> soft-archived and removed past grace period.
+    const unmergedWt = await driver.create({
+      sourceDir: repoDir,
+      id: 'w-unmerged',
+      branch: 'leaf/w-unmerged/head',
+      baseDir: worktreesDir,
+    });
+    await fsp.writeFile(path.join(unmergedWt.worktreeDir, 'unmerged.ts'), 'export const keep = 42;\n', 'utf8');
+    await git(unmergedWt.worktreeDir, ['add', 'unmerged.ts']);
+    await git(unmergedWt.worktreeDir, ['commit', '-qm', 'unmerged worker commit']);
+
+    // 2. Squash-merged closed worker (even with a subsequent edit to the same file on main!) -> clean prune, no archive ref.
+    const squashWt = await driver.create({
+      sourceDir: repoDir,
+      id: 'w-squash-merged',
+      branch: 'leaf/w-squash-merged/head',
+      baseDir: worktreesDir,
+    });
+    await fsp.writeFile(path.join(squashWt.worktreeDir, 'squash.ts'), 'export const v = 1;\n', 'utf8');
+    await git(squashWt.worktreeDir, ['add', 'squash.ts']);
+    await git(squashWt.worktreeDir, ['commit', '-qm', 'squash part 1']);
+    await fsp.writeFile(path.join(squashWt.worktreeDir, 'squash.ts'), 'export const v = 2;\n', 'utf8');
+    await git(squashWt.worktreeDir, ['add', 'squash.ts']);
+    await git(squashWt.worktreeDir, ['commit', '-qm', 'squash part 2']);
+    await git(repoDir, ['merge', '--squash', 'leaf/w-squash-merged/head']);
+    await git(repoDir, ['commit', '-qm', 'squash merge worker']);
+    await fsp.writeFile(path.join(repoDir, 'squash.ts'), 'export const v = 2;\nexport const followUp = true;\n', 'utf8');
+    await git(repoDir, ['add', 'squash.ts']);
+    await git(repoDir, ['commit', '-qm', 'follow-up edit on main']);
+
+    // 3. Rebase/cherry-pick merged closed worker -> clean prune, no archive ref.
+    const rebaseWt = await driver.create({
+      sourceDir: repoDir,
+      id: 'w-rebase-merged',
+      branch: 'leaf/w-rebase-merged/head',
+      baseDir: worktreesDir,
+    });
+    await fsp.writeFile(path.join(rebaseWt.worktreeDir, 'rebased.ts'), 'export const r = 1;\n', 'utf8');
+    await git(rebaseWt.worktreeDir, ['add', 'rebased.ts']);
+    await git(rebaseWt.worktreeDir, ['commit', '-qm', 'rebased change']);
+    const rebaseSha = await git(rebaseWt.worktreeDir, ['rev-parse', 'HEAD']);
+    await git(repoDir, ['cherry-pick', rebaseSha]);
+
+    // 4. Merged into main (--no-ff), then main repo switched to an unrelated feature branch.
+    const switchedWt = await driver.create({
+      sourceDir: repoDir,
+      id: 'w-merged-switched',
+      branch: 'leaf/w-merged-switched/head',
+      baseDir: worktreesDir,
+    });
+    await fsp.writeFile(path.join(switchedWt.worktreeDir, 'switched.ts'), 'export const sw = true;\n', 'utf8');
+    await git(switchedWt.worktreeDir, ['add', 'switched.ts']);
+    await git(switchedWt.worktreeDir, ['commit', '-qm', 'feature landed on main']);
+    await git(repoDir, ['checkout', '-b', 'feature-branch']);
+    await git(repoDir, ['checkout', 'main']);
+    await git(repoDir, ['merge', '--no-ff', '--no-edit', 'leaf/w-merged-switched/head']);
+    await git(repoDir, ['checkout', 'feature-branch']);
+
+    // 5. Running and held workers -> strictly protected from pruning.
+    const runningWt = await driver.create({
+      sourceDir: repoDir,
+      id: 'w-active',
+      branch: 'leaf/w-active/head',
+      baseDir: worktreesDir,
+    });
+    const heldWt = await driver.create({
+      sourceDir: repoDir,
+      id: 'w-held',
+      branch: 'leaf/w-held/head',
+      baseDir: worktreesDir,
+    });
+
+    const oldTime = Date.now() - 48 * 60 * 60 * 1000;
+    for (const wt of [unmergedWt, squashWt, rebaseWt, switchedWt, runningWt, heldWt]) {
+      await backdateTree(wt.worktreeDir, oldTime);
+    }
+
+    const stack = await startLeafStack({ mode: 'local', dataDir, gatewayPort: 0, runnerCount: 0 }, env);
+    try {
+      const ready = stack.ready as LocalInlineReadyInfo;
+      const db = openKernelDb(ready.kernel.stateDbPath, { env });
+      try {
+        const now = Date.now();
+        const ins = db.raw.prepare(
+          `INSERT INTO actors (id, kind, name, status, work_dir, workspace_json, updated_at)
+           VALUES (?, 'worker', ?, ?, ?, ?, ?)`,
+        );
+        const addActor = (id: string, status: string, wtPath: string, branch: string) => {
+          ins.run(
+            id,
+            id,
+            status,
+            wtPath,
+            JSON.stringify({ kind: 'worktree', id, root: wtPath, repo: repoDir, branch, writeScope: ['.'] }),
+            now,
+          );
+        };
+        addActor('w-unmerged', 'closed', unmergedWt.worktreeDir, 'leaf/w-unmerged/head');
+        addActor('w-squash-merged', 'closed', squashWt.worktreeDir, 'leaf/w-squash-merged/head');
+        addActor('w-rebase-merged', 'closed', rebaseWt.worktreeDir, 'leaf/w-rebase-merged/head');
+        addActor('w-merged-switched', 'closed', switchedWt.worktreeDir, 'leaf/w-merged-switched/head');
+        addActor('w-active', 'running', runningWt.worktreeDir, 'leaf/w-active/head');
+        addActor('w-held', 'held', heldWt.worktreeDir, 'leaf/w-held/head');
+      } finally {
+        db.close();
+      }
+
+      const pass = await stack.worktreeGcCoordinator!.runOnce({ minAgeMs: 30 * 60 * 1000 });
+      assert.equal(pass.ran, true);
+      assert.ok(pass.report);
+      assert.deepEqual(pass.report.errors, []);
+      assert.equal(pass.report.scanned, 6);
+      assert.equal(pass.report.pruned.length, 4, JSON.stringify(pass.report));
+      assert.equal(pass.report.archived.length, 1, JSON.stringify(pass.report));
+      assert.equal(pass.report.skippedActive.length, 2, JSON.stringify(pass.report));
+
+      assert.equal(fs.existsSync(unmergedWt.worktreeDir), false);
+      assert.equal(fs.existsSync(squashWt.worktreeDir), false);
+      assert.equal(fs.existsSync(rebaseWt.worktreeDir), false);
+      assert.equal(fs.existsSync(switchedWt.worktreeDir), false);
+      assert.equal(fs.existsSync(runningWt.worktreeDir), true);
+      assert.equal(fs.existsSync(heldWt.worktreeDir), true);
+
+      const archiveRef = pass.report.archived[0]!.archiveRef;
+      assert.match(archiveRef, /^refs\/leaf\/archive\/w-unmerged-/);
+      assert.equal(await git(repoDir, ['show', `${archiveRef}:unmerged.ts`]), 'export const keep = 42;');
+
+      const remainingBranches = (await git(repoDir, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/leaf/']))
+        .split('\n')
+        .filter(Boolean)
+        .sort();
+      assert.deepEqual(remainingBranches, ['leaf/w-active/head', 'leaf/w-held/head']);
+
+      // User repo gc.auto must remain unset (never permanently mutated to 0).
+      await assert.rejects(() => git(repoDir, ['config', '--local', '--get', 'gc.auto']));
+    } finally {
+      await stack.stop('TEST_CLEANUP');
+    }
+  });
 });

@@ -11,7 +11,7 @@ import { cleanCtxTestEnv } from './helpers/clean-ctx-env.ts';
 import { git, initTempGitRepo } from './helpers/git.ts';
 
 describe('worktree-lifecycle & ctx actor kill unmerged-branch guard + lease release', () => {
-  it('sets gc.auto=0 on worktree provisioning, blocks --delete-branch on unmerged commits, allows --force-delete-branch, and releases residual worktree_leases', async () => {
+  it('preserves user repo gc.auto on worktree provisioning, blocks --delete-branch on unmerged commits, allows --force-delete-branch, and releases residual worktree_leases', async () => {
     const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-i4611-kill-guard-'));
     const repoDir = path.join(tmpDir, 'repo');
     const worktreesDir = path.join(tmpDir, 'worktrees');
@@ -51,7 +51,7 @@ describe('worktree-lifecycle & ctx actor kill unmerged-branch guard + lease rele
         .prepare(`INSERT OR IGNORE INTO issues (id, num, title, status, priority, created_at, updated_at) VALUES ('I4611', 4611, 'CLI slimming slice 1', 'doing', 2, ?, ?)`)
         .run(now, now);
 
-      // 1. Delegate worker with --worktree and verify gc.auto=0 is configured
+      // 1. Delegate worker with --worktree and verify user repo gc.auto is NOT mutated
       const delUnmerged = await runCtxMain(
         ['delegate', 'agy', 'Unmerged feature', '--issue', 'I4611', '--id', 'w-unmerged', '--worktree', '--json'],
         { env, cwd: repoDir },
@@ -61,7 +61,7 @@ describe('worktree-lifecycle & ctx actor kill unmerged-branch guard + lease rele
         workDir: string;
         worktree: { branch: string; worktreePath: string };
       };
-      assert.equal(await git(repoDir, ['config', '--get', 'gc.auto']), '0');
+      await assert.rejects(() => git(repoDir, ['config', '--local', '--get', 'gc.auto']));
 
       // Commit unmerged work on worker branch
       await fsp.writeFile(path.join(unmergedOut.workDir, 'unmerged.txt'), 'important work\n');
@@ -147,6 +147,31 @@ describe('worktree-lifecycle & ctx actor kill unmerged-branch guard + lease rele
       assert.equal(fs.existsSync(mergedOut.workDir), false);
       await assert.rejects(() =>
         git(repoDir, ['rev-parse', '--verify', `refs/heads/${mergedOut.worktree.branch}`]),
+      );
+
+      // 5. Squash-merged branch also deletes cleanly with plain `--delete-branch`
+      const delSquash = await runCtxMain(
+        ['delegate', 'agy', 'Squash merged work', '--issue', 'I4611', '--id', 'w-squash', '--worktree', '--json'],
+        { env, cwd: repoDir },
+      );
+      assert.equal(delSquash.exitCode, 0, delSquash.stderr);
+      const squashOut = JSON.parse(delSquash.stdout) as { workDir: string; worktree: { branch: string } };
+      await fsp.writeFile(path.join(squashOut.workDir, 'squashed.txt'), 'squash content\n');
+      await git(squashOut.workDir, ['add', 'squashed.txt']);
+      await git(squashOut.workDir, ['commit', '-q', '-m', 'feat: squash commit']);
+      await git(repoDir, ['merge', '--squash', squashOut.worktree.branch]);
+      await git(repoDir, ['commit', '-q', '-m', 'squash merge into main']);
+      const killSquash = await runCtxMain(
+        ['actor', 'kill', 'w-squash', '--delete-branch', '--json'],
+        { env, cwd: repoDir },
+      );
+      assert.equal(killSquash.exitCode, 0, killSquash.stderr);
+      const killSquashOut = JSON.parse(killSquash.stdout) as { worktreeRemoved: boolean; branchDeleted: boolean };
+      assert.equal(killSquashOut.worktreeRemoved, true);
+      assert.equal(killSquashOut.branchDeleted, true);
+      assert.equal(fs.existsSync(squashOut.workDir), false);
+      await assert.rejects(() =>
+        git(repoDir, ['rev-parse', '--verify', `refs/heads/${squashOut.worktree.branch}`]),
       );
     } finally {
       await kernel.stop();

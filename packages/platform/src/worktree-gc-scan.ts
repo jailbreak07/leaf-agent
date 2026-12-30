@@ -49,6 +49,36 @@ export type WorktreeGitRunner = (
   args: readonly string[],
 ) => Promise<{ stdout: string; stderr?: string }>;
 
+export type WorktreeGitStdinRunner = (
+  cwd: string,
+  args: readonly string[],
+  stdin: string | Buffer,
+) => Promise<{ stdout: string; stderr?: string }>;
+
+export interface RepoMergeTargetRef {
+  readonly ref: string;
+  readonly sha: string;
+}
+
+export type CommitMergeStatus =
+  | {
+      readonly status: 'merged';
+      readonly method: 'ancestor' | 'rebase' | 'squash';
+      readonly targetRef: string;
+      readonly targetSha: string;
+    }
+  | { readonly status: 'not_merged' }
+  | { readonly status: 'error' };
+
+export interface ResolveRepoMergeTargetsOptions {
+  readonly excludeRef?: string;
+  readonly explicitTargetBranch?: string;
+}
+
+export interface CheckCommitMergedOptions {
+  readonly runGitWithStdin?: WorktreeGitStdinRunner;
+}
+
 export function safeRealpathOrResolve(p: string): string {
   const abs = path.resolve(p);
   try {
@@ -258,6 +288,309 @@ export async function isCommitAncestorOfRef(
     if (code === 1) return 'not_ancestor';
     return 'error';
   }
+}
+
+const FULL_GIT_OID_RE = /^[0-9a-f]{40,64}$/i;
+const MAX_PATCH_ID_DIFF_BYTES = 2 * 1024 * 1024;
+const MAX_SQUASH_REV_LIST_CANDIDATES = 32;
+const MAX_SQUASH_PATCH_ID_PROBES = 16;
+
+function normalizeHeadRefName(raw: string | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('-') || /[\x00-\x1f\x7f\s]/.test(trimmed)) return null;
+  if (trimmed.startsWith('refs/')) return trimmed;
+  return `refs/heads/${trimmed}`;
+}
+
+async function tryRevParseObject(
+  repoDir: string,
+  spec: string,
+  runGit: WorktreeGitRunner,
+): Promise<string | null> {
+  try {
+    const { stdout } = await runGit(repoDir, ['rev-parse', '--verify', '-q', spec]);
+    const oid = stdout.trim();
+    return FULL_GIT_OID_RE.test(oid) ? oid : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves named branch targets in `repoDir` that legitimately retain merged commits:
+ * the repository's current checked-out named branch (never a detached HEAD), its default
+ * branch (`origin/HEAD` local branch when present), and `main` / `master`.
+ * When `explicitTargetBranch` is provided, only that explicit branch is considered.
+ */
+export async function resolveRepoMergeTargetRefs(
+  repoDir: string,
+  runGit: WorktreeGitRunner,
+  opts: ResolveRepoMergeTargetsOptions = {},
+): Promise<RepoMergeTargetRef[]> {
+  const excluded = normalizeHeadRefName(opts.excludeRef);
+  const candidateRefs: string[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (ref: string | null) => {
+    if (!ref || ref === excluded || seen.has(ref)) return;
+    seen.add(ref);
+    candidateRefs.push(ref);
+  };
+
+  if (opts.explicitTargetBranch?.trim()) {
+    addCandidate(normalizeHeadRefName(opts.explicitTargetBranch));
+  } else {
+    try {
+      const { stdout } = await runGit(repoDir, ['symbolic-ref', '--quiet', 'HEAD']);
+      const currentHead = stdout.trim();
+      if (currentHead.startsWith('refs/heads/')) {
+        addCandidate(currentHead);
+      }
+    } catch {
+      // Detached HEAD is never treated as a merge target.
+    }
+
+    try {
+      const { stdout } = await runGit(repoDir, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']);
+      const remoteHead = stdout.trim();
+      if (remoteHead.startsWith('refs/remotes/origin/')) {
+        const defaultName = remoteHead.slice('refs/remotes/origin/'.length).trim();
+        const localDefault = normalizeHeadRefName(defaultName);
+        if (localDefault && !localDefault.startsWith(MANAGED_WORKTREE_REF_PREFIX)) {
+          addCandidate(localDefault);
+        }
+      }
+    } catch {
+      // No origin/HEAD configured.
+    }
+
+    addCandidate('refs/heads/main');
+    addCandidate('refs/heads/master');
+  }
+
+  const resolved: RepoMergeTargetRef[] = [];
+  for (const ref of candidateRefs) {
+    const sha = await tryRevParseObject(repoDir, `${ref}^{commit}`, runGit);
+    if (sha) {
+      resolved.push({ ref, sha });
+    }
+  }
+  return resolved;
+}
+
+interface RawDiffTreeEntry {
+  readonly mode: string;
+  readonly sha: string;
+}
+
+function parseRawDiffTreeZ(stdout: string): Map<string, RawDiffTreeEntry> | null {
+  const entries = new Map<string, RawDiffTreeEntry>();
+  if (!stdout) return entries;
+  const tokens = stdout.split('\0');
+  for (let i = 0; i + 1 < tokens.length; i += 2) {
+    const meta = tokens[i]!;
+    const filePath = tokens[i + 1]!;
+    if (!meta) break;
+    if (!meta.startsWith(':')) return null;
+    const parts = meta.slice(1).split(' ');
+    if (parts.length < 5) return null;
+    const status = parts[4]!;
+    if (status.startsWith('R') || status.startsWith('C')) return null;
+    entries.set(filePath, { mode: parts[1]!, sha: parts[3]! });
+  }
+  return entries;
+}
+
+function parsePatchIdOutput(stdout: string): string | null {
+  const firstLine = stdout.split(/\r?\n/, 1)[0]?.trim() ?? '';
+  if (!firstLine) return null;
+  const patchId = firstLine.split(/\s+/, 1)[0] ?? '';
+  return FULL_GIT_OID_RE.test(patchId) ? patchId : null;
+}
+
+function pickSafeLiteralPath(paths: Iterable<string>): string | null {
+  for (const p of paths) {
+    if (!p || p.startsWith('-') || /[\x00-\x1f\x7f:*?[\]\\]/.test(p)) continue;
+    return p;
+  }
+  return null;
+}
+
+/**
+ * Determines whether `commitSha` is already landed in any named target branch in `targets`,
+ * recognizing fast-forward/merge commits (`merge-base --is-ancestor`), rebased/cherry-picked
+ * linear commits (`git cherry`), and squash merges (tree equality, changed-file tree entry
+ * equivalence, and zero-write `git patch-id --stable` matching). Never writes Git objects.
+ */
+export async function checkCommitMergedIntoTargets(
+  repoDir: string,
+  commitSha: string,
+  targets: readonly RepoMergeTargetRef[],
+  runGit: WorktreeGitRunner,
+  opts: CheckCommitMergedOptions = {},
+): Promise<CommitMergeStatus> {
+  const safeCommit = commitSha.trim();
+  if (!FULL_GIT_OID_RE.test(safeCommit) || targets.length === 0) {
+    return { status: 'not_merged' };
+  }
+
+  let hadError = false;
+  for (const { ref: targetRef, sha: targetSha } of targets) {
+    if (safeCommit === targetSha) {
+      return { status: 'merged', method: 'ancestor', targetRef, targetSha };
+    }
+    const ancestor = await isCommitAncestorOfRef(repoDir, safeCommit, targetSha, runGit);
+    if (ancestor === 'ancestor') {
+      return { status: 'merged', method: 'ancestor', targetRef, targetSha };
+    }
+    if (ancestor === 'error') {
+      hadError = true;
+      continue;
+    }
+
+    let mergeBase: string;
+    try {
+      const mbRes = await runGit(repoDir, ['merge-base', targetSha, safeCommit]);
+      mergeBase = mbRes.stdout.trim();
+      if (!FULL_GIT_OID_RE.test(mergeBase)) {
+        hadError = true;
+        continue;
+      }
+    } catch (err) {
+      const code = (err as { code?: unknown })?.code;
+      if (code === 1) continue; // unrelated histories
+      hadError = true;
+      continue;
+    }
+
+    // Empty / net-zero branches (e.g. `git commit --allow-empty`) must only count as merged
+    // through true commit ancestry above, never via tree/patch equivalence.
+    const [baseTree, headTree] = await Promise.all([
+      tryRevParseObject(repoDir, `${mergeBase}^{tree}`, runGit),
+      tryRevParseObject(repoDir, `${safeCommit}^{tree}`, runGit),
+    ]);
+    if (!baseTree || !headTree) {
+      hadError = true;
+      continue;
+    }
+    if (headTree === baseTree) {
+      continue;
+    }
+
+    // Fast path: squash merge landed cleanly at target tip with identical repository tree.
+    const targetTree = await tryRevParseObject(repoDir, `${targetSha}^{tree}`, runGit);
+    if (targetTree && headTree === targetTree) {
+      return { status: 'merged', method: 'squash', targetRef, targetSha };
+    }
+
+    // Rebase & Merge / Cherry-pick Merge: all commits in linear branch history are patch-equivalent in target.
+    try {
+      const mergeCountOut = (
+        await runGit(repoDir, ['rev-list', '--merges', '--count', `${mergeBase}..${safeCommit}`])
+      ).stdout.trim();
+      if (mergeCountOut === '0') {
+        const cherryOut = (await runGit(repoDir, ['cherry', targetSha, safeCommit])).stdout;
+        const cherryLines = cherryOut
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean);
+        if (cherryLines.length > 0 && cherryLines.every((line) => line.startsWith('- '))) {
+          return { status: 'merged', method: 'rebase', targetRef, targetSha };
+        }
+      }
+    } catch {
+      // Optional equivalence probe failed; continue fail-closed.
+    }
+
+    // Squash & Merge with concurrent unrelated commits on target: every path touched by the branch
+    // has the exact same mode and blob/gitlink OID in `targetSha`.
+    let branchFiles: Map<string, RawDiffTreeEntry> | null = null;
+    try {
+      const branchRaw = (
+        await runGit(repoDir, ['diff-tree', '-r', '--raw', '--no-renames', '-z', mergeBase, safeCommit])
+      ).stdout;
+      branchFiles = parseRawDiffTreeZ(branchRaw);
+      if (branchFiles && branchFiles.size > 0) {
+        const targetRaw = (
+          await runGit(repoDir, ['diff-tree', '-r', '--raw', '--no-renames', '-z', mergeBase, targetSha])
+        ).stdout;
+        const targetFiles = parseRawDiffTreeZ(targetRaw);
+        if (targetFiles) {
+          let allMatch = true;
+          for (const [filePath, bEntry] of branchFiles) {
+            const tEntry = targetFiles.get(filePath);
+            if (!tEntry || tEntry.mode !== bEntry.mode || tEntry.sha !== bEntry.sha) {
+              allMatch = false;
+              break;
+            }
+          }
+          if (allMatch) {
+            return { status: 'merged', method: 'squash', targetRef, targetSha };
+          }
+        }
+      }
+    } catch {
+      branchFiles = null;
+    }
+
+    // Squash & Merge where target also edited the same file(s) before or after the squash commit:
+    // match `git patch-id --stable` of the squashed diff against bounded candidate commits in `mergeBase..targetSha`.
+    if (opts.runGitWithStdin && branchFiles && branchFiles.size > 0) {
+      try {
+        const branchDiff = (
+          await runGit(repoDir, [
+            'diff-tree', '-p', '--no-ext-diff', '--no-textconv', '--no-renames', '--binary', mergeBase, safeCommit,
+          ])
+        ).stdout;
+        if (branchDiff.length > 0 && Buffer.byteLength(branchDiff, 'utf8') <= MAX_PATCH_ID_DIFF_BYTES) {
+          const branchPatchId = parsePatchIdOutput(
+            (await opts.runGitWithStdin(repoDir, ['patch-id', '--stable'], branchDiff)).stdout,
+          );
+          if (branchPatchId) {
+            const samplePath = pickSafeLiteralPath(branchFiles.keys());
+            const revListArgs = [
+              'rev-list', '--no-merges', '--first-parent', '-n', String(MAX_SQUASH_REV_LIST_CANDIDATES),
+              `${mergeBase}..${targetSha}`,
+              ...(samplePath ? ['--', samplePath] : []),
+            ];
+            const candidates = (await runGit(repoDir, revListArgs)).stdout
+              .split(/\r?\n/)
+              .map((s) => s.trim())
+              .filter((s) => FULL_GIT_OID_RE.test(s))
+              .slice(0, MAX_SQUASH_PATCH_ID_PROBES);
+            for (const cand of candidates) {
+              const candDiff = (
+                await runGit(repoDir, [
+                  'diff-tree', '-p', '--no-ext-diff', '--no-textconv', '--no-renames', '--binary', `${cand}^`, cand,
+                ])
+              ).stdout;
+              if (!candDiff || Buffer.byteLength(candDiff, 'utf8') > MAX_PATCH_ID_DIFF_BYTES) continue;
+              const candPatchId = parsePatchIdOutput(
+                (await opts.runGitWithStdin(repoDir, ['patch-id', '--stable'], candDiff)).stdout,
+              );
+              if (candPatchId === branchPatchId) {
+                return { status: 'merged', method: 'squash', targetRef, targetSha };
+              }
+            }
+          }
+        }
+      } catch {
+        // Optional patch-id probe failed; keep fail-closed.
+      }
+    }
+  }
+
+  return hadError ? { status: 'error' } : { status: 'not_merged' };
+}
+
+export async function checkCommitMergedIntoRepoTargets(
+  repoDir: string,
+  commitSha: string,
+  runGit: WorktreeGitRunner,
+  opts: ResolveRepoMergeTargetsOptions & CheckCommitMergedOptions = {},
+): Promise<CommitMergeStatus> {
+  const targets = await resolveRepoMergeTargetRefs(repoDir, runGit, opts);
+  return checkCommitMergedIntoTargets(repoDir, commitSha, targets, runGit, opts);
 }
 
 export function parseWorktreeArchiveRefsOutput(
