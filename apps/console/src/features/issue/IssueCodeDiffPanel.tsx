@@ -26,7 +26,7 @@ const selections = new BoundedMap<string, Selection>(32);
 onWorkspaceDraftsReset(() => selections.clear());
 // Gateway review IDs include the porcelain paths and workspace numstat.
 // Untracked line counts and hidden files also need explicit comparison.
-const fingerprint = (r: IssueDiffReviewSummary) => JSON.stringify([r.id, r.head, r.base, r.dirty, r.totals, r.workspaceTotals, r.sensitiveHiddenCount]);
+const fingerprint = (r: IssueDiffReviewSummary) => JSON.stringify([r.id, r.head, r.base, r.dirty, r.totals, r.workspaceTotals, r.sensitiveHiddenCount, r.committedSensitiveHiddenCount]);
 const TEST_META: Record<IssueDiffReviewSummary["tests"]["state"], { label: string; tone: BadgeTone }> = {
 	passed: { label: "测试通过", tone: "ok" }, failed: { label: "测试失败", tone: "danger" },
 	incomplete: { label: "测试不完整", tone: "warn" }, stale: { label: "测试验证已过期", tone: "warn" }, unconfigured: { label: "尚未运行测试验证", tone: "neutral" },
@@ -308,7 +308,10 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 				showToast({ tone: "ok", message: "已移除工作区" });
 				refresh();
 			} else if (action === "preflight") {
-				showToast({ tone: "ok", message: `${review.branch} → ${review.target} 无冲突，尚未合入` });
+				const hidden = result.committedSensitiveHiddenCount ?? 0;
+				showToast(hidden > 0
+					? { tone: "warn", message: `${review.branch} → ${review.target} 含 ${hidden} 个已隐藏的本地敏感文件` }
+					: { tone: "ok", message: `${review.branch} → ${review.target} 无冲突，尚未合入` });
 			} else if (action === "apply_local") {
 				if (!result.ok) throw new Error("操作失败，请刷新重试");
 				showToast({ tone: "ok", message: "已将改动应用到本地工作区（未自动提交）" });
@@ -336,6 +339,7 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 					: "目标分支存在冲突或未提交改动，请先在工作树中处理后再合并";
 				showToast({ tone: "danger", message });
 			}
+			else if (err instanceof ApiError && err.code === "SENSITIVE_FILES_PRESENT") showToast({ tone: "danger", message: err.message });
 			else if (err instanceof ApiError && err.code === "APPLY_LOCAL_CONFLICT") showToast({ tone: "danger", message: "本地工作区存在冲突改动，未能自动应用，请先处理冲突文件" });
 			else if (err instanceof ApiError && err.code === "GITHUB_PUSH_FAILED") showToast({ tone: "danger", message: "推送远端分支失败，请检查本机 Git 远端权限" });
 			else if (err instanceof ApiError && err.code === "APPLY_LOCAL_FAILED") showToast({ tone: "danger", message: "操作失败，请刷新重试" });
@@ -436,6 +440,7 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 					<span className="text-muted num-tabular">{activeReview.commits} 提交</span>
 					{(activeReview.totals.files > 0 || !activeReview.dirty) && <DiffTotals totals={activeReview.totals} />}
 					{activeReview.dirty && <Badge tone="warn" data-diff-dirty="">含未提交改动</Badge>}
+					{(activeReview.committedSensitiveHiddenCount ?? 0) > 0 && <Badge tone="warn" data-diff-sensitive-hidden="">含 {activeReview.committedSensitiveHiddenCount} 个已隐藏的本地敏感文件</Badge>}
 					{workspace && workspace.files > 0 && <DiffTotals totals={workspace} />}
 					{activeReview.tests.state !== "unconfigured" && <Badge tone={testMeta.tone} data-diff-tests-state={activeReview.tests.state}>{testMeta.label}</Badge>}
 					{!isActiveStale && activeReview.conflict.state !== "unknown" && <Badge tone={conflictMeta.tone} data-diff-conflict-state={activeReview.conflict.state}>{conflictMeta.label}</Badge>}

@@ -13,7 +13,7 @@ export interface IssueDiffReviewSummary {
 		checks: Array<{ label: string; exitCode: number; finishedAt: number }>;
 	};
 	totals: { files: number; added: number; deleted: number }; partial: boolean;
-	workspaceTotals?: IssueDiffReviewSummary["totals"]; sensitiveHiddenCount?: number; githubCompareUrl?: string;
+	workspaceTotals?: IssueDiffReviewSummary["totals"]; sensitiveHiddenCount?: number; committedSensitiveHiddenCount?: number; githubCompareUrl?: string;
 }
 export interface IssueDiffFileEntry {
 	id: string; path: string; oldPath: string | null;
@@ -33,12 +33,21 @@ export function reviewAction(
 	action: ReviewAction,
 	fetchImpl?: typeof fetch,
 	cleanup = false,
-	options: { mode?: "merge" | "squash"; message?: string } = {},
+	options: { mode?: "merge" | "squash"; message?: string; confirmSensitive?: boolean } = {},
 ) {
-	return apiFetch<{ path?: string; opened?: boolean; removed?: boolean; ok?: boolean; githubCompareUrl?: string }>(diffPath(issueId, `review=${encodeURIComponent(review.id)}`), {
+	return apiFetch<{
+		path?: string;
+		opened?: boolean;
+		removed?: boolean;
+		ok?: boolean;
+		githubCompareUrl?: string;
+		sensitiveHiddenCount?: number;
+		committedSensitiveHiddenCount?: number;
+	}>(diffPath(issueId, `review=${encodeURIComponent(review.id)}`), {
 		method: "POST", fetchImpl,
 		timeoutMs: action === "prepare_pr" || action === "apply_local" || action === "merge" ? 180_000 : undefined,
 		body: { action, confirm: action === "discard" || cleanup ? review.branch : undefined,
+			confirmSensitive: (action === "merge" || action === "apply_local") && options.confirmSensitive ? true : undefined,
 			cleanup: cleanup || undefined, mode: action === "merge" && options.mode === "squash" ? "squash" : undefined,
 			message: action === "merge" && options.mode === "squash" && options.message?.trim() ? options.message : undefined },
 	});

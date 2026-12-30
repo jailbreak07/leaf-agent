@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import {
   indexIssueByIdInTx,
   indexMessageMetaInTx,
+  mintRootToken,
   openKernelDb,
   writeTraceBlobAtomic,
 } from '../../kernel/src/index.ts';
@@ -1463,5 +1464,130 @@ describe('Traces index query plans, bounded actor directories, and export backpr
       db.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('authorizes loopback X-Leaf-Root-Token on /api/traces/* read and annotations endpoints under requireAuth while keeping editor tokens blocked', async (t) => {
+    const rootSecret = 'trace-root-token-secret';
+    const ownerPassphrase = 'trace-owner-passphrase';
+    const editorToken = 'trace-editor-token';
+    const baseTs = 1_767_000_000_000;
+    const stack = await startGatewayStack({
+      prefix: 'leaf-traces-root-auth-',
+      gatewayOptions: {
+        requireAuth: true,
+        authPassphrase: ownerPassphrase,
+        editorToken,
+        env: { LEAF_ROOT_TOKEN_SECRET: rootSecret },
+      },
+      seed(db, paths) {
+        db.raw.prepare(
+          `INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', 'Master', 'idle', ?)`,
+        ).run(baseTs);
+        db.raw.prepare(
+          `INSERT INTO actors (id, kind, name, parent_id, status, updated_at) VALUES ('worker-1', 'worker', 'Worker', 'agent1', 'idle', ?)`,
+        ).run(baseTs);
+        db.raw.prepare(
+          `INSERT INTO issues (id, num, title, body, status, priority, assignee_id, created_at, updated_at, meta)
+           VALUES ('I1', 1, 'Trace auth test', '', 'doing', 2, 'agent1', ?, ?, '{}')`,
+        ).run(baseTs, baseTs);
+        seedTracedTurn(db, paths.tracesDir, {
+          index: 1,
+          actorId: 'agent1',
+          actorName: 'Master',
+          issueId: 'I1',
+          hasHandoff: false,
+          withAnnotation: false,
+          createdAt: baseTs + 1000,
+        });
+      },
+    });
+    t.after(stack.cleanup);
+
+    const rootHeaders = { 'x-leaf-root-token': mintRootToken('agent1', rootSecret, { actorKind: 'root' }) };
+    const rootAliasHeaders = { 'x-leaf-root-token': mintRootToken('root', rootSecret, { actorKind: 'root' }) };
+    const workerHeaders = { 'x-leaf-root-token': mintRootToken('worker-1', rootSecret, { actorKind: 'worker' }) };
+    const editorHeaders = { Authorization: `Bearer ${editorToken}` };
+
+    // 1. Valid root token succeeds across all trace read endpoints (including query params) and alias token.
+    for (const [label, pathWithQuery, headers] of [
+      ['overview', '/api/traces/overview?limit=10', rootHeaders],
+      ['actor full', '/api/traces/actors/agent1?full=1', rootHeaders],
+      ['actor alias', '/api/traces/actors/agent1?summary=0', rootAliasHeaders],
+      ['turn detail', '/api/traces/turns/msg-trace-0001', rootHeaders],
+      ['annotations list', '/api/traces/annotations?issueId=I1', rootHeaders],
+      ['export json', '/api/traces/export?format=json&issueId=I1', rootHeaders],
+    ] as const) {
+      const res = await fetch(`${stack.baseUrl}${pathWithQuery}`, { headers });
+      assert.equal(res.status, 200, `${label} should allow valid X-Leaf-Root-Token`);
+    }
+
+    // 2. Valid root token can create and delete trace annotations.
+    const createRes = await fetch(`${stack.baseUrl}/api/traces/annotations`, {
+      method: 'POST',
+      headers: { ...rootHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        actor_id: 'agent1',
+        message_id: 'msg-trace-0001',
+        issue_id: 'I1',
+        section: 'history',
+        severity: 'info',
+        tag: 'root-audit',
+        summary: 'Root trace note',
+        evidence_refs: ['turn:msg-trace-0001'],
+      }),
+    });
+    assert.equal(createRes.status, 201, await createRes.clone().text());
+    const created = (await createRes.json()) as { id: string };
+    assert.ok(created.id);
+
+    const delRes = await fetch(`${stack.baseUrl}/api/traces/annotations/${encodeURIComponent(created.id)}`, {
+      method: 'DELETE',
+      headers: rootHeaders,
+    });
+    assert.equal(delRes.status, 200);
+
+    // 3. Worker/expired/proxied/origin-bearing root tokens, non-trace routes, and traversal paths are rejected with 403.
+    const expiredHeaders = { 'x-leaf-root-token': mintRootToken('agent1', rootSecret, { actorKind: 'root', nowMs: 1 }) };
+    for (const [label, urlPath, headers] of [
+      ['worker token', '/api/traces/overview', workerHeaders],
+      ['expired token', '/api/traces/overview', expiredHeaders],
+      ['forwarded header', '/api/traces/overview', { ...rootHeaders, 'x-forwarded-for': '192.0.2.1' }],
+      ['origin header', '/api/traces/overview', { ...rootHeaders, origin: 'http://127.0.0.1:4318' }],
+      ['html viewer', '/traces', rootHeaders],
+      ['unscoped bootstrap', '/api/bootstrap', rootHeaders],
+      ['encoded traversal', '/api/traces/actors/%2e%2e', rootHeaders],
+      ['nested slash', '/api/traces/actors/a%2fb', rootHeaders],
+    ] as const) {
+      const res = await fetch(`${stack.baseUrl}${urlPath}`, { headers });
+      assert.equal(res.status, 403, `${label} must be rejected with 403`);
+    }
+
+    // 4. Editor tokens stay blocked (403) and anonymous requests stay blocked (401) across /api/traces/*.
+    for (const urlPath of [
+      '/traces',
+      '/api/traces/overview',
+      '/api/traces/actors/agent1?full=1',
+      '/api/traces/turns/msg-trace-0001',
+      '/api/traces/annotations',
+      '/api/traces/export?format=json',
+    ]) {
+      const editorRes = await fetch(`${stack.baseUrl}${urlPath}`, { headers: editorHeaders });
+      assert.equal(editorRes.status, 403, `editor must be blocked on ${urlPath}`);
+      const anonRes = await fetch(`${stack.baseUrl}${urlPath}`);
+      assert.equal(anonRes.status, 401, `anonymous must be blocked on ${urlPath}`);
+    }
+    const editorPost = await fetch(`${stack.baseUrl}/api/traces/annotations`, {
+      method: 'POST',
+      headers: { ...editorHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        actor_id: 'agent1',
+        message_id: 'msg-trace-0001',
+        section: 'history',
+        tag: 'blocked',
+        summary: 'blocked',
+        evidence_refs: [],
+      }),
+    });
+    assert.equal(editorPost.status, 403);
   });
 });

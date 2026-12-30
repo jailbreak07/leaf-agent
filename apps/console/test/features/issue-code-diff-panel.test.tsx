@@ -780,4 +780,45 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 		expect(container.querySelector('[data-code-diff-patch="f-committed"]')?.textContent).toContain(
 			"+export const kept = true;");
 	});
+
+	it("shows a factual header badge for committed sensitive files and surfaces SENSITIVE_FILES_PRESENT without marking the review stale", async () => {
+		const review = makeReview({
+			id: "rev-sensitive",
+			commits: 1,
+			dirty: false,
+			totals: { files: 0, added: 0, deleted: 0 },
+			sensitiveHiddenCount: 1,
+			committedSensitiveHiddenCount: 1,
+		});
+		const blockedMsg = "含 1 个已隐藏的本地敏感文件，已阻止合入。请先从提交中移除敏感文件，或确认后再继续。";
+		const fetchImpl: typeof fetch = async (url, init) => {
+			if (init?.method === "POST") {
+				const body = JSON.parse(String(init.body)) as { action?: string };
+				if (body.action === "preflight") {
+					return jsonResponse({ state: "clean", sensitiveHiddenCount: 1, committedSensitiveHiddenCount: 1 });
+				}
+				return jsonResponse({ ok: false, code: "SENSITIVE_FILES_PRESENT", reason: "sensitive", error: blockedMsg }, 409);
+			}
+			return jsonResponse(String(url).includes("?") ? { ...review, files: [] } : { reviews: [review] });
+		};
+
+		act(() => root.render(<><IssueCodeDiffPanel issueId="I-SENSITIVE" actorsMap={ACTORS} fetchImpl={fetchImpl} /><ToastHost /></>));
+		await flush();
+
+		expect(container.querySelector("[data-diff-sensitive-hidden]")?.textContent).toBe("含 1 个已隐藏的本地敏感文件");
+
+		act(() => container.querySelector<HTMLButtonElement>("[data-code-diff-toggle]")!.click());
+		await flush();
+
+		act(() => container.querySelector<HTMLButtonElement>('[data-review-action="preflight"]')!.click());
+		await flush();
+		expect(container.textContent).toContain("leaf/worker-1 → main 含 1 个已隐藏的本地敏感文件");
+
+		const mergeBtn = container.querySelector<HTMLButtonElement>('[data-review-action="merge"]')!;
+		act(() => mergeBtn.click());
+		await flush();
+		expect(container.textContent).toContain(blockedMsg);
+		expect(container.querySelector("[data-code-diff-stale]")).toBeNull();
+		expect(mergeBtn.disabled).toBe(false);
+	});
 });
