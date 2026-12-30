@@ -1017,8 +1017,7 @@ export class GatewayAuth {
     // A CLI request never falls through to local no-auth mode or cookie auth.
     const token = req.headers['x-leaf-root-token'];
     if (token !== undefined) {
-      const scoped = ['GET /api/settings', 'PUT /api/settings', 'GET /api/autopilot', 'POST /api/autopilot',
-        'GET /api/nodes', 'POST /api/nodes/lan-config'].includes(`${req.method} ${req.url}`);
+      const scoped = isRootTokenScopedRequest(req.method, req.url);
       const local = isLoopbackAddress(req.socket.remoteAddress ?? '') &&
         !Object.keys(req.headers).some(k => /^(forwarded$|x-forwarded-|x-real-ip$|origin$)/i.test(k));
       const cap = local && scoped && typeof token === 'string' &&
@@ -1260,6 +1259,61 @@ export class GatewayAuth {
       `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SECONDS}${secureAttr}`,
     );
   }
+}
+
+const ROOT_TOKEN_EXACT_ROUTES = new Set([
+  'GET /api/settings',
+  'PUT /api/settings',
+  'GET /api/autopilot',
+  'POST /api/autopilot',
+  'GET /api/nodes',
+  'POST /api/nodes/lan-config',
+]);
+
+function isSafeSingleRouteSegment(raw: string): boolean {
+  if (!raw || raw.includes('/') || raw.includes('\\') || raw === '.' || raw === '..' || /[\x00-\x1f\x7f#]/.test(raw)) {
+    return false;
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    return false;
+  }
+  return Boolean(decoded) && decoded !== '.' && decoded !== '..' &&
+    !decoded.includes('/') && !decoded.includes('\\') && !/[\x00-\x1f\x7f]/.test(decoded);
+}
+
+function isRootTokenScopedRequest(method: string | undefined, rawUrl: string | undefined): boolean {
+  if (!method || !rawUrl) return false;
+  const upperMethod = method.toUpperCase();
+  if (ROOT_TOKEN_EXACT_ROUTES.has(`${upperMethod} ${rawUrl}`)) return true;
+  if (!rawUrl.startsWith('/api/traces/')) return false;
+  const qIdx = rawUrl.indexOf('?');
+  const rawPathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
+  if (rawPathname.includes('//') || rawPathname.includes('\\') || /[\x00-\x1f\x7f#]/.test(rawPathname)) return false;
+  if (upperMethod === 'GET') {
+    if (
+      rawPathname === '/api/traces/overview' ||
+      rawPathname === '/api/traces/annotations' ||
+      rawPathname === '/api/traces/export'
+    ) {
+      return true;
+    }
+    const actorMatch = /^\/api\/traces\/actors\/([^/]+)$/.exec(rawPathname);
+    if (actorMatch) return isSafeSingleRouteSegment(actorMatch[1]!);
+    const turnMatch = /^\/api\/traces\/turns\/([^/]+)$/.exec(rawPathname);
+    if (turnMatch) return isSafeSingleRouteSegment(turnMatch[1]!);
+    return false;
+  }
+  if (upperMethod === 'POST') {
+    return rawPathname === '/api/traces/annotations';
+  }
+  if (upperMethod === 'DELETE') {
+    const annMatch = /^\/api\/traces\/annotations\/([^/]+)$/.exec(rawPathname);
+    if (annMatch) return isSafeSingleRouteSegment(annMatch[1]!);
+  }
+  return false;
 }
 
 export function sendJson(res: ServerResponse, status: number, body: unknown): void {

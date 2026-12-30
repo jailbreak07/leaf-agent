@@ -459,6 +459,7 @@ export interface IssueDiffReviewSummary {
   partial: boolean;
   workspaceTotals?: IssueDiffTotals;
   sensitiveHiddenCount?: number;
+  committedSensitiveHiddenCount?: number;
   githubCompareUrl?: string;
 }
 
@@ -513,6 +514,7 @@ interface StoredReviewSnapshot {
   filesById: Map<string, InternalDiffFile>;
   workspaceTotals: IssueDiffTotals;
   sensitiveHiddenCount: number;
+  committedSensitiveHiddenCount: number;
   createdAt: number;
 }
 
@@ -771,6 +773,7 @@ async function buildReviewSnapshot(
   let totalAdded = 0;
   let totalDeleted = 0;
   let sensitiveHiddenCount = 0;
+  let committedSensitiveHiddenCount = 0;
   let hiddenNonEnvironmentCount = 0;
   let workspaceFilesCount = 0;
   let workspaceAdded = 0;
@@ -780,12 +783,18 @@ async function buildReviewSnapshot(
     : new Map<string, ParsedNumstatEntry>();
 
   for (const entry of rawEntries) {
-    if (isDiffPathBytesSensitive(entry.pathBytes)) continue;
-    if (entry.oldPathBytes && isDiffPathBytesSensitive(entry.oldPathBytes)) continue;
+    if (
+      isDiffPathBytesSensitive(entry.pathBytes) ||
+      (entry.oldPathBytes && isDiffPathBytesSensitive(entry.oldPathBytes))
+    ) {
+      committedSensitiveHiddenCount += 1;
+      sensitiveHiddenCount += 1;
+      continue;
+    }
 
     if (files.length >= ISSUE_DIFF_MAX_FILES) {
       partial = true;
-      break;
+      continue;
     }
 
     const isSymlink = entry.oldMode === '120000' || entry.newMode === '120000';
@@ -956,6 +965,7 @@ async function buildReviewSnapshot(
     partial,
     workspaceTotals: { files: workspaceFilesCount, added: workspaceAdded, deleted: workspaceDeleted },
     sensitiveHiddenCount,
+    committedSensitiveHiddenCount,
     ...(githubUrl ? { githubCompareUrl: githubUrl } : {}),
   };
 
@@ -980,6 +990,7 @@ async function buildReviewSnapshot(
     filesById,
     workspaceTotals: { files: workspaceFilesCount, added: workspaceAdded, deleted: workspaceDeleted },
     sensitiveHiddenCount,
+    committedSensitiveHiddenCount,
     createdAt: Date.now(),
   };
 }
@@ -1077,9 +1088,10 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
 
   const action = req.method === 'POST' ? await readJsonBody(req, ctx.config.maxBodyBytes) : null;
   if (action && (!reviewId || fileId || typeof action.action !== 'string' || !['path', 'preflight', 'discard', 'merge', 'open-in-editor', 'apply_local', 'prepare_pr'].includes(action.action)
-    || Object.keys(action).some(k => !['action', 'confirm', 'cleanup', 'editor', 'mode', 'message'].includes(k))
+    || Object.keys(action).some(k => !['action', 'confirm', 'confirmSensitive', 'cleanup', 'editor', 'mode', 'message'].includes(k))
     || (action.editor !== undefined && (action.action !== 'open-in-editor' || typeof action.editor !== 'string' || action.editor.length > 80))
     || (action.cleanup !== undefined && (action.action !== 'merge' || typeof action.cleanup !== 'boolean'))
+    || (action.confirmSensitive !== undefined && ((action.action !== 'merge' && action.action !== 'apply_local') || typeof action.confirmSensitive !== 'boolean'))
     || (action.mode !== undefined && (action.action !== 'merge' || (action.mode !== 'merge' && action.mode !== 'squash')))
     || (action.message !== undefined && (action.action !== 'merge' || typeof action.message !== 'string' || action.message.includes('\0') || Buffer.byteLength(action.message, 'utf8') > MAX_COMMIT_MESSAGE_BYTES)))) {
     sendError(res, 400, 'BAD_REQUEST', 'Invalid review action');
@@ -1229,7 +1241,9 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
         sendError(res, 400, 'BAD_REQUEST', '请确认待清理的分支。');
         return true;
       }
+      const confirmSensitive = action.confirmSensitive === true;
       let mergeConflictFiles: string[] | undefined;
+      let sensitiveCount = snapshot.committedSensitiveHiddenCount;
       const outcome = await withGitWorktreeLockOnCommonDir(snapshot.repoCommonDir, 'gateway.issue-diff.merge', async () => {
         const roots = collectControlledRepoRoots(ctx).controlledRoots;
         const lockedFresh = await verifySnapshotFreshness(ctx, existing.id, existing.assignee_id, snapshot, roots, {
@@ -1237,6 +1251,10 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
           allowTargetAdvance: true,
         });
         if (!lockedFresh.ok || !lockedFresh.verified) return 'stale';
+        if (snapshot.committedSensitiveHiddenCount > 0 && !confirmSensitive) {
+          sensitiveCount = snapshot.committedSensitiveHiddenCount;
+          return 'sensitive';
+        }
         // Use the live targetHead so sequential merges of non-overlapping sibling
         // branches flow through 3-way `git merge-tree` without fake STALE_SNAPSHOT.
         const mergeTarget: VerifiedWorktreeTarget = {
@@ -1249,9 +1267,13 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
           : await mergeReview(ctx, existing.id, mergeTarget, {
               mode: action.mode === 'squash' ? 'squash' : 'merge',
               message: typeof action.message === 'string' ? action.message : undefined,
+              allowSensitive: confirmSensitive,
             });
         if (!mergeResult.ok) {
           if (mergeResult.reason === 'conflict' && mergeResult.conflictFiles?.length) mergeConflictFiles = mergeResult.conflictFiles;
+          if (mergeResult.reason === 'sensitive' && mergeResult.sensitiveHiddenCount) {
+            sensitiveCount = Math.max(sensitiveCount, mergeResult.sensitiveHiddenCount);
+          }
           return mergeResult.reason;
         }
         if (snapshot.worktreeRemoved) await cleanupLandedBranch(ctx, mergeTarget, mergeResult.squash).catch(() => {});
@@ -1277,7 +1299,20 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
         constraint: '合入未完成：主分支状态发生变化或本地合并约束拦截，请刷新变更状态后再试。',
         invalid: '合入未完成：主分支状态发生变化或本地合并约束拦截，请刷新变更状态后再试。',
       };
-      if (outcome !== 'stale' && outcome !== 'merged' && outcome !== 'removed' && outcome !== 'busy' && outcome !== 'failed') {
+      if (outcome === 'sensitive') {
+        const committedCount = Math.max(snapshot.committedSensitiveHiddenCount, sensitiveCount);
+        sendError(
+          res,
+          409,
+          'SENSITIVE_FILES_PRESENT',
+          `含 ${committedCount} 个已隐藏的本地敏感文件，已阻止合入。请先从提交中移除敏感文件，或确认后再继续。`,
+          {
+            reason: 'sensitive',
+            sensitiveHiddenCount: Math.max(snapshot.sensitiveHiddenCount, committedCount),
+            committedSensitiveHiddenCount: committedCount,
+          },
+        );
+      } else if (outcome !== 'stale' && outcome !== 'merged' && outcome !== 'removed' && outcome !== 'busy' && outcome !== 'failed') {
         sendError(res, 409, 'MERGE_FAILED', mergeFailureMessages[outcome] ?? mergeFailureMessages.constraint, {
           reason: outcome,
           ...(mergeConflictFiles?.length ? { conflictFiles: mergeConflictFiles } : {}),
@@ -1290,6 +1325,7 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
       }
     } else if (action.action === 'apply_local' || action.action === 'prepare_pr') {
       const push = action.action === 'prepare_pr';
+      const confirmSensitive = !push && action.confirmSensitive === true;
       const outcome = await withGitWorktreeLockOnCommonDir(snapshot.repoCommonDir, `gateway.issue-diff.${action.action}`, async () => {
         const roots = collectControlledRepoRoots(ctx).controlledRoots;
         const locked = await verifySnapshotFreshness(ctx, existing.id, existing.assignee_id, snapshot, roots, {
@@ -1297,13 +1333,36 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
         });
         if (!locked.ok || !locked.verified) return { ok: false as const, reason: 'stale' as const };
         if (push) return prepareGithubPr(locked.verified, snapshot.summary.githubCompareUrl, ctx.env ?? process.env);
-        return applyReviewLocally(locked.verified);
+        if (snapshot.committedSensitiveHiddenCount > 0 && !confirmSensitive) {
+          return {
+            ok: false as const,
+            reason: 'sensitive' as const,
+            sensitiveHiddenCount: snapshot.committedSensitiveHiddenCount,
+          };
+        }
+        return applyReviewLocally(locked.verified, { allowSensitive: confirmSensitive });
       }).catch(() => ({ ok: false as const, reason: push ? 'push' as const : 'constraint' as const }));
       if (outcome.ok) {
         sendJson(res, 200, outcome);
       } else if (outcome.reason === 'stale') {
         deleteRegisteredSnapshot(registry, reviewId);
         sendError(res, 409, 'STALE_SNAPSHOT', 'Diff snapshot is stale; please refresh');
+      } else if (outcome.reason === 'sensitive') {
+        const committedCount = Math.max(
+          snapshot.committedSensitiveHiddenCount,
+          'sensitiveHiddenCount' in outcome ? (outcome.sensitiveHiddenCount ?? 0) : 0,
+        );
+        sendError(
+          res,
+          409,
+          'SENSITIVE_FILES_PRESENT',
+          `含 ${committedCount} 个已隐藏的本地敏感文件，已阻止应用到本地工作区。请先从提交中移除敏感文件，或确认后再继续。`,
+          {
+            reason: 'sensitive',
+            sensitiveHiddenCount: Math.max(snapshot.sensitiveHiddenCount, committedCount),
+            committedSensitiveHiddenCount: committedCount,
+          },
+        );
       } else if (outcome.reason === 'push') {
         sendError(res, 502, 'GITHUB_PUSH_FAILED', '推送远端分支失败，请检查本机 Git 远端权限');
       } else if (outcome.reason === 'conflict') {
@@ -1328,15 +1387,32 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
           }
         : snapshot;
       const result = await checkMergeConflictWithFiles(target);
+      let committedSensitiveCount = snapshot.committedSensitiveHiddenCount;
+      if (snapshot.summary.partial && committedSensitiveCount === 0) {
+        const branchChanges = await runSafeGit(target.repoTopLevel, [
+          'diff', '--no-renames', '--name-only', '-z', '--no-ext-diff', '--no-textconv', target.base, target.head, '--',
+        ]);
+        if (branchChanges.ok && !branchChanges.truncatedBytes) {
+          for (const pathBuf of splitBufferNull(branchChanges.stdout, false)) {
+            if (pathBuf.length > 0 && isDiffPathBytesSensitive(pathBuf)) committedSensitiveCount += 1;
+          }
+        }
+      }
+      const sensitiveMeta = committedSensitiveCount > 0
+        ? {
+            sensitiveHiddenCount: Math.max(snapshot.sensitiveHiddenCount, committedSensitiveCount),
+            committedSensitiveHiddenCount: committedSensitiveCount,
+          }
+        : {};
       if (result.state === 'clean') {
-        sendJson(res, 200, { state: result.state });
+        sendJson(res, 200, { state: result.state, ...sensitiveMeta });
       } else if (result.state === 'blocked') {
         sendError(
           res,
           409,
           'MERGE_CHECK_FAILED',
           '主代码目录当前不在目标主分支（处于分离 HEAD 状态），请先切回目标分支后再合并。',
-          { reason: result.reason },
+          { reason: result.reason, ...sensitiveMeta },
         );
       } else {
         sendError(
@@ -1346,6 +1422,7 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
           result.state === 'conflicted' ? '合并存在冲突，请先解决冲突再重试。' : '无法完成合并预检，请刷新重试。',
           {
             reason: result.state,
+            ...sensitiveMeta,
             ...(result.state === 'conflicted' && result.conflictFiles?.length ? { conflictFiles: result.conflictFiles } : {}),
           },
         );
