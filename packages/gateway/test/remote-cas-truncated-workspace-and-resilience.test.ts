@@ -17,8 +17,8 @@ describe("Truncated non-Git remote-CAS workspace and deliverables protection", (
     return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   }
 
-  describe('truncated (>256 files / >24 MiB) non-Git remote-cas workspace & deliverables', () => {
-    it('E2E (KernelServer + GatewayServer + startNodeDaemon): create -> truncated modify -> truncated delete -> true conflict fails closed cleanly', async (t) => {
+  describe('truncated (>8192 files / >24 MiB) non-Git remote-cas workspace & deliverables', () => {
+    it('E2E (KernelServer + GatewayServer + startNodeDaemon): create -> truncated modify -> truncated delete -> true conflict fails closed cleanly', { timeout: 180_000 }, async (t) => {
       const nodeId = 'remote-trunc-node';
       const token = 'i5280-trunc-token';
       const logs: Array<Record<string, unknown>> = [];
@@ -48,14 +48,12 @@ describe("Truncated non-Git remote-CAS workspace and deliverables protection", (
         }
       });
 
-      // Seed non-Git host workspace with exactly 256 files so turn 1 is untruncated
-      // and creating file #257 triggers truncation on turn 2+.
+      // Keep turn 1 below the workspace byte budget. Its two 13 MiB outputs
+      // then make turns 2-4 truncated while keeping this E2E focused on writeback.
       const workspaceDir = path.join(stack.workDir, 'project');
       fs.mkdirSync(workspaceDir, { recursive: true });
-      for (let i = 1; i <= 256; i += 1) {
-        const name = `file-${String(i).padStart(3, '0')}.txt`;
-        fs.writeFileSync(path.join(workspaceDir, name), `initial-${i}\n`, 'utf8');
-      }
+      fs.writeFileSync(path.join(workspaceDir, 'file-0001.txt'), 'initial-1\n', 'utf8');
+      const largeBytes = 13 * 1024 * 1024;
 
       const observedPrompts: string[] = [];
       let turnNum = 0;
@@ -75,30 +73,35 @@ describe("Truncated non-Git remote-CAS workspace and deliverables protection", (
             observedPrompts.push(req.prompt);
             const cwd = req.cwd!;
             if (turnNum === 1) {
-              // Turn 1: create file #257 and edit file-001.txt
-              fs.writeFileSync(path.join(cwd, 'zzz-created-in-turn1.txt'), 'turn1-created\n', 'utf8');
-              fs.writeFileSync(path.join(cwd, 'file-001.txt'), 'turn1-edit-001\n', 'utf8');
+              // Turn 1: create two files whose combined size exceeds the
+              // 24 MiB snapshot budget on the next turn.
+              fs.writeFileSync(path.join(cwd, 'zzz-created-in-turn1.bin'), Buffer.alloc(largeBytes, 0x41));
+              fs.writeFileSync(path.join(cwd, 'zzz-created-in-turn2.bin'), Buffer.alloc(largeBytes, 0x42));
+              fs.writeFileSync(path.join(cwd, 'file-0001.txt'), 'turn1-edit-001\n', 'utf8');
             } else if (turnNum === 2) {
-              // Turn 2 (truncated=true): modify retained omitted file #257 + included file-001.txt + add #258
+              // Turn 2 (truncated=true): modify the retained omitted file,
+              // update an included file, and create another omitted file.
               assert.match(req.prompt, /<workspace-truncation>/);
               assert.equal(
-                fs.readFileSync(path.join(cwd, 'zzz-created-in-turn1.txt'), 'utf8'),
-                'turn1-created\n',
+                fs.statSync(path.join(cwd, 'zzz-created-in-turn2.bin')).size,
+                largeBytes,
                 'retained prior-turn file must remain on remote when truncated',
               );
-              fs.writeFileSync(path.join(cwd, 'zzz-created-in-turn1.txt'), 'turn2-modified-omitted\n', 'utf8');
-              fs.writeFileSync(path.join(cwd, 'file-001.txt'), 'turn2-edit-001\n', 'utf8');
-              fs.writeFileSync(path.join(cwd, 'zzz-created-in-turn2.txt'), 'turn2-created\n', 'utf8');
+              fs.writeFileSync(path.join(cwd, 'zzz-created-in-turn2.bin'), Buffer.alloc(largeBytes, 0x43));
+              fs.writeFileSync(path.join(cwd, 'file-0001.txt'), 'turn2-edit-001\n', 'utf8');
+              fs.writeFileSync(path.join(cwd, 'zzz-created-in-turn3.bin'), Buffer.alloc(largeBytes, 0x44));
             } else if (turnNum === 3) {
-              // Turn 3 (truncated=true): delete retained omitted file #257, modify omitted #258 & included file-002.txt
+              // Turn 3 (truncated=true): delete the first omitted file,
+              // modify the second omitted file, and edit the included file.
               assert.match(req.prompt, /<workspace-truncation>/);
-              fs.unlinkSync(path.join(cwd, 'zzz-created-in-turn1.txt'));
-              fs.writeFileSync(path.join(cwd, 'zzz-created-in-turn2.txt'), 'turn3-modified-omitted-2\n', 'utf8');
-              fs.writeFileSync(path.join(cwd, 'file-002.txt'), 'turn3-edit-002\n', 'utf8');
+              fs.unlinkSync(path.join(cwd, 'zzz-created-in-turn1.bin'));
+              fs.writeFileSync(path.join(cwd, 'zzz-created-in-turn2.bin'), Buffer.alloc(largeBytes, 0x45));
+              fs.writeFileSync(path.join(cwd, 'file-0001.txt'), 'turn3-edit-001\n', 'utf8');
             } else if (turnNum === 4) {
-              // Turn 4 (truncated=true): simulate concurrent host modification to omitted file #258 before remote finishes
-              fs.writeFileSync(path.join(workspaceDir, 'zzz-created-in-turn2.txt'), 'host-concurrent-edit\n', 'utf8');
-              fs.writeFileSync(path.join(cwd, 'zzz-created-in-turn2.txt'), 'remote-stale-edit\n', 'utf8');
+              // Turn 4 (truncated=true): simulate a concurrent host edit to
+              // the remaining omitted file before the remote writeback.
+              fs.writeFileSync(path.join(workspaceDir, 'zzz-created-in-turn3.bin'), 'host-concurrent-edit\n', 'utf8');
+              fs.writeFileSync(path.join(cwd, 'zzz-created-in-turn3.bin'), Buffer.alloc(largeBytes, 0x46));
             }
             yield {
               type: 'completed',
@@ -135,32 +138,33 @@ describe("Truncated non-Git remote-CAS workspace and deliverables protection", (
             const undrained = db.prepare(`SELECT COUNT(*) AS n FROM inbox WHERE target_actor_id='worker' AND drained_at IS NULL`).get() as { n: number };
             return row.n >= expected && undrained.n === 0;
           },
-          10_000,
+          60_000,
           label,
         );
       };
 
-      // Turn 1: create file #257
-      enqueue('turn 1: create file 257');
+      // Turn 1: create the oversized file.
+      enqueue('turn 1: create oversized file');
       await waitCompletedCount(1, 'turn 1 completed');
-      assert.equal(fs.readFileSync(path.join(workspaceDir, 'zzz-created-in-turn1.txt'), 'utf8'), 'turn1-created\n');
-      assert.equal(fs.readFileSync(path.join(workspaceDir, 'file-001.txt'), 'utf8'), 'turn1-edit-001\n');
+      assert.equal(fs.statSync(path.join(workspaceDir, 'zzz-created-in-turn1.bin')).size, largeBytes);
+      assert.equal(fs.statSync(path.join(workspaceDir, 'zzz-created-in-turn2.bin')).size, largeBytes);
+      assert.equal(fs.readFileSync(path.join(workspaceDir, 'file-0001.txt'), 'utf8'), 'turn1-edit-001\n');
       assert.equal((db.prepare(`SELECT status FROM actors WHERE id='worker'`).get() as { status: string }).status, 'idle');
 
-      // Turn 2: truncated modify of omitted file #257 + included file-001.txt + create #258
-      enqueue('turn 2: modify omitted file 257');
+      // Turn 2: truncated modify of the first omitted file and create another.
+      enqueue('turn 2: modify omitted file');
       await waitCompletedCount(2, 'turn 2 completed');
-      assert.equal(fs.readFileSync(path.join(workspaceDir, 'zzz-created-in-turn1.txt'), 'utf8'), 'turn2-modified-omitted\n');
-      assert.equal(fs.readFileSync(path.join(workspaceDir, 'file-001.txt'), 'utf8'), 'turn2-edit-001\n');
-      assert.equal(fs.readFileSync(path.join(workspaceDir, 'zzz-created-in-turn2.txt'), 'utf8'), 'turn2-created\n');
+      assert.equal(fs.statSync(path.join(workspaceDir, 'zzz-created-in-turn2.bin')).size, largeBytes);
+      assert.equal(fs.readFileSync(path.join(workspaceDir, 'file-0001.txt'), 'utf8'), 'turn2-edit-001\n');
+      assert.equal(fs.statSync(path.join(workspaceDir, 'zzz-created-in-turn3.bin')).size, largeBytes);
       assert.equal((db.prepare(`SELECT status FROM actors WHERE id='worker'`).get() as { status: string }).status, 'idle');
 
-      // Turn 3: truncated delete of omitted file #257 + modify omitted #258 & included file-002.txt
-      enqueue('turn 3: delete omitted file 257');
+      // Turn 3: truncated delete of the first omitted file and modify the second.
+      enqueue('turn 3: delete omitted file');
       await waitCompletedCount(3, 'turn 3 completed');
-      assert.equal(fs.existsSync(path.join(workspaceDir, 'zzz-created-in-turn1.txt')), false);
-      assert.equal(fs.readFileSync(path.join(workspaceDir, 'zzz-created-in-turn2.txt'), 'utf8'), 'turn3-modified-omitted-2\n');
-      assert.equal(fs.readFileSync(path.join(workspaceDir, 'file-002.txt'), 'utf8'), 'turn3-edit-002\n');
+      assert.equal(fs.existsSync(path.join(workspaceDir, 'zzz-created-in-turn1.bin')), false);
+      assert.equal(fs.statSync(path.join(workspaceDir, 'zzz-created-in-turn2.bin')).size, largeBytes);
+      assert.equal(fs.readFileSync(path.join(workspaceDir, 'file-0001.txt'), 'utf8'), 'turn3-edit-001\n');
       assert.equal((db.prepare(`SELECT status FROM actors WHERE id='worker'`).get() as { status: string }).status, 'idle');
       assert.equal(
         logs.filter((e) => e.event === 'gateway.node_turn_dispatcher.remote_cas_drain_error').length,
@@ -175,7 +179,10 @@ describe("Truncated non-Git remote-CAS workspace and deliverables protection", (
         .prepare(`SELECT payload FROM inbox WHERE target_actor_id='coord' ORDER BY seq ASC`)
         .all()
         .map((r) => JSON.parse(String((r as { payload: string }).payload)).body);
-      assert.deepEqual(coordReplies, ['TURN-1-OK', 'TURN-2-OK', 'TURN-3-OK']);
+      assert.equal(coordReplies.length, 3);
+      assert.equal(coordReplies[0], 'TURN-1-OK');
+      assert.match(coordReplies[1]!, /^TURN-2-OK\n\n⚠️ 远端工作区同步告警：远端工作区快照不完整，已同步 2 个文件，省略 1 个文件。$/);
+      assert.match(coordReplies[2]!, /^TURN-3-OK\n\n⚠️ 远端工作区同步告警：远端工作区快照不完整，已同步 2 个文件，省略 2 个文件。$/);
 
       // Turn 4: true conflict on omitted file -> fails closed immediately on first attempt with remote_cas_workspace_conflict
       enqueue('turn 4: conflicting edit on omitted file');
@@ -193,9 +200,9 @@ describe("Truncated non-Git remote-CAS workspace and deliverables protection", (
       const failedAttempt = db
         .prepare(`SELECT failure_reason FROM turn_attempts WHERE actor_id='worker' AND status='failed'`)
         .get() as { failure_reason: string | null };
-      assert.match(failedAttempt.failure_reason ?? '', /remote_cas_workspace_conflict:zzz-created-in-turn2\.txt/);
+      assert.match(failedAttempt.failure_reason ?? '', /remote_cas_workspace_conflict:zzz-created-in-turn3\.bin/);
       assert.equal(
-        fs.readFileSync(path.join(workspaceDir, 'zzz-created-in-turn2.txt'), 'utf8'),
+        fs.readFileSync(path.join(workspaceDir, 'zzz-created-in-turn3.bin'), 'utf8'),
         'host-concurrent-edit\n',
         'concurrent host edit must be preserved on conflict',
       );
@@ -217,23 +224,28 @@ describe("Truncated non-Git remote-CAS workspace and deliverables protection", (
       const cas = new LocalCasBlobStore({ rootDir: path.join(tmp, 'cas') });
       const store = { cas, excluded: [] as string[] };
 
-      // Populate 258 files (256 included + 2 omitted) + 1 large >64 KiB omitted file for spilled undo test.
-      for (let i = 1; i <= 256; i += 1) {
-        fs.writeFileSync(path.join(root, `f-${String(i).padStart(3, '0')}.txt`), `v0-${i}`, 'utf8');
+      // Capture the new 8192-file workspace ceiling, then add three host files
+      // that were omitted by that snapshot for the writeback verification.
+      for (let i = 1; i <= 8192; i += 1) {
+        fs.writeFileSync(path.join(root, `f-${String(i).padStart(4, '0')}.txt`), `v0-${i}`, 'utf8');
       }
       const omittedSmallPath = 'zzz-omitted-small.txt';
       const omittedDeletePath = 'zzz-omitted-del.txt';
       const omittedLargePath = 'zzz-omitted-large.bin';
       const largeInitial = Buffer.alloc(96 * 1024, 0x41);
+
+      const pkg = (await packageWorkspaceAsync(store, root))!;
+      assert.deepEqual(pkg.workspaceTruncation, { truncated: false, omittedFiles: 0, includedFiles: 8192, includedBytes: pkg.workspaceTruncation.includedBytes });
       fs.writeFileSync(path.join(root, omittedSmallPath), 'small-v1', 'utf8');
       fs.writeFileSync(path.join(root, omittedDeletePath), 'delete-v1', 'utf8');
       fs.writeFileSync(path.join(root, omittedLargePath), largeInitial);
-
-      const pkg = (await packageWorkspaceAsync(store, root))!;
-      assert.equal(pkg.workspaceTruncation.truncated, true);
-      assert.equal(pkg.workspaceTruncation.reason, 'file_limit');
-      assert.equal(pkg.workspaceTruncation.includedFiles, 256);
-      assert.equal(pkg.workspaceTruncation.omittedFiles, 3);
+      const workspaceTruncation = {
+        truncated: true as const,
+        omittedFiles: 3,
+        reason: 'file_limit' as const,
+        includedFiles: 8192,
+        includedBytes: pkg.workspaceTruncation.includedBytes,
+      };
       const includedSet = new Set(pkg.files.map((f) => f.path));
       assert.equal(includedSet.has(omittedSmallPath), false);
       assert.equal(includedSet.has(omittedDeletePath), false);
@@ -243,7 +255,7 @@ describe("Truncated non-Git remote-CAS workspace and deliverables protection", (
         cas.putSync(
           JSON.stringify({
             files: pkg.files,
-            ...(opts?.includeTruncation !== false ? { workspaceTruncation: pkg.workspaceTruncation } : {}),
+            ...(opts?.includeTruncation !== false ? { workspaceTruncation } : {}),
           }),
         ).sha256;
 
@@ -256,7 +268,7 @@ describe("Truncated non-Git remote-CAS workspace and deliverables protection", (
       };
 
       const manifest = makeManifest();
-      const binding: WorkspaceBinding = { ...pkg.binding, manifest, workspaceTruncation: pkg.workspaceTruncation };
+      const binding: WorkspaceBinding = { ...pkg.binding, manifest, workspaceTruncation };
 
       // 1. Non-truncated manifest MUST still reject modified/deleted for unlisted files with remote_cas_invalid_artifact.
       const nonTruncManifest = makeManifest({ includeTruncation: false });
@@ -319,14 +331,14 @@ describe("Truncated non-Git remote-CAS workspace and deliverables protection", (
       );
 
       // 3. Manifest-included file cannot have its baseSha256 spoofed even in truncated mode.
-      const included001 = path.join(root, 'f-001.txt');
+      const included001 = path.join(root, 'f-0001.txt');
       fs.writeFileSync(included001, 'host-changed-001', 'utf8');
       await assert.rejects(
         prepareWorkspaceApply(
           store,
           binding,
           makeReceipt(manifest, [{
-            path: 'f-001.txt',
+            path: 'f-0001.txt',
             action: 'modified',
             sha256: newSmallBlob.sha256,
             baseSha256: computeSha256('host-changed-001'),

@@ -71,7 +71,7 @@ function workspaceFixture(t: TestContext) {
   const cas = new LocalCasBlobStore({ rootDir: path.join(tmp, 'cas') });
   const store = { cas, excluded: [] as string[], uploadsDir: path.join(tmp, 'uploads') };
   const snapshot = async (writeScope?: string[]) => {
-    const { binding, files } = (await packageWorkspaceAsync(store, dir, () => assert.fail('unexpected truncation')))!;
+    const { binding, files } = (await packageWorkspaceAsync(store, dir))!;
     const manifest = cas.putSync(JSON.stringify({ files })).sha256;
     const receipt = { turnId: 'turn', actorId: 'worker', nodeId: 'peer', outcome: 'ok' as const, completedAt: 1 };
     return async (artifacts: unknown[]) => {
@@ -1461,9 +1461,9 @@ describe('Remote-CAS workspace packaging, writeback & worktree snapshot returns'
     fs.truncateSync(path.join(dir, 'large'), 25 * 1024 * 1024);
     assert.deepEqual(await run(), []);
     fs.unlinkSync(path.join(dir, 'large'));
-    for (let i = 0; i < 257; i++) fs.writeFileSync(path.join(dir, String(i)), 'x');
-    assert.equal((await run()).length, 256);
-    assert.deepEqual(warnings, [[0, 0], [256, 256]]);
+    for (let i = 0; i < 8193; i++) fs.writeFileSync(path.join(dir, String(i)), 'x');
+    assert.equal((await run()).length, 8192);
+    assert.deepEqual(warnings, [[0, 0], [8192, 8192]]);
   });
 
   it('respects read-only and scoped writes', async (t) => {
@@ -1482,9 +1482,10 @@ describe('Remote-CAS workspace packaging, writeback & worktree snapshot returns'
       fs.mkdirSync(path.join(dir, folder));
       fs.writeFileSync(path.join(dir, folder, 'main.ts'), 'x');
     }
-    for (let i = 299; i >= 0; i--) fs.writeFileSync(path.join(dir, String(i)), 'x');
+    for (let i = 8180; i >= 0; i--) fs.writeFileSync(path.join(dir, String(i)), 'x');
     const snap = (await packageWorkspaceAsync(store, dir))!;
-    assert.deepEqual(snap.workspaceTruncation, { truncated: true, omittedFiles: 45, reason: 'file_limit', includedFiles: 256, includedBytes: 256 });
+    assert.deepEqual(snap.workspaceTruncation, { truncated: false, omittedFiles: 0, includedFiles: 8182, includedBytes: 8182 });
+    assert.equal(snap.files.length, 8182);
     assert.deepEqual(snap.files.map((f) => f.path).filter((p) => p.includes('/')), ['src/main.ts']);
     assert.deepEqual((await packageWorkspaceAsync(store, dir))!.files, snap.files);
   });

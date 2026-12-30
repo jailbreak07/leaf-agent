@@ -21,6 +21,7 @@ import {
   SnapshotTooLargeError,
   applyWorkspaceAsync,
   captureGitWorkspaceBefore,
+  classifyWorkspaceSymlink,
   collectGitWorkspaceChanges,
   computeSha256,
   createDefaultRuntimeDriverRegistry,
@@ -385,7 +386,11 @@ describe('remote-cas default executeRemoteTurn + DB dispatch + Gateway cancelTur
       const reports = (sender: string) => db.raw.prepare(
         "SELECT payload FROM inbox WHERE target_actor_id='root' AND sender_id=? AND kind='message' AND read_urgency='now'",
       ).all(sender).map(row => JSON.parse(String(row.payload)).body);
-      assert.deepEqual(reports('online'), ['done']);
+      const onlineReports = reports('online');
+      assert.equal(onlineReports.length, 1);
+      assert.match(onlineReports[0]!, /^done\n\n⚠️ 远端工作区同步告警：/);
+      assert.match(onlineReports[0]!, /outside/);
+      assert.match(onlineReports[0]!, /省略 2 个文件/);
       const reply = db.raw.prepare("SELECT cost_cents, meta FROM messages_meta WHERE actor_id='online' AND role='assistant'").get()!;
       assert.equal(reply.cost_cents, 13);
       assert.equal(db.raw.prepare("SELECT spent_cents FROM actors WHERE id='online'").get()?.spent_cents, 13);
@@ -417,9 +422,15 @@ describe('remote-cas default executeRemoteTurn + DB dispatch + Gateway cancelTur
       const messages = await conversation('online');
       assert.equal(messages.length, 2);
       assert.ok(messages.some(m => m.from === 'root' && m.text === goal));
-      assert.ok(messages.some(m => m.from === 'online' && m.text === 'done'));
-      assert.deepEqual(db.raw.prepare("SELECT role, summary FROM messages_meta WHERE actor_id='online' ORDER BY rowid")
-        .all().map(row => [row.role, row.summary]), [['user', goal], ['assistant', 'done']]);
+      const onlineMessage = messages.find(m => m.from === 'online');
+      assert.ok(onlineMessage);
+      assert.match(onlineMessage.text, /^done\n\n⚠️ 远端工作区同步告警：/);
+      const summaries = db.raw.prepare("SELECT role, summary FROM messages_meta WHERE actor_id='online' ORDER BY rowid")
+        .all().map(row => [String(row.role), String(row.summary)]);
+      assert.equal(summaries[0]?.[0], 'user');
+      assert.equal(summaries[0]?.[1], goal);
+      assert.equal(summaries[1]?.[0], 'assistant');
+      assert.match(summaries[1]?.[1] ?? '', /^done\n\n⚠️ 远端工作区同步告警：/);
       assert.equal(db.raw.prepare("SELECT status FROM actors WHERE id='online'").get()?.status, 'idle');
       assert.equal(prompts.length, 1);
       assert.ok(prompts[0]!.endsWith(goal));
@@ -429,9 +440,11 @@ describe('remote-cas default executeRemoteTurn + DB dispatch + Gateway cancelTur
         }
       }
       const workspaceTruncation = {
-        truncated: true, omittedFiles: 1, reason: 'byte_limit', includedFiles: posix ? 4 : 2,
+        truncated: true, omittedFiles: 2, reason: 'unsafe_entries', includedFiles: posix ? 4 : 2,
         includedBytes: 18 + (posix ? 2 * script.length : 0),
       };
+      const skippedSymlink = classifyWorkspaceSymlink(path.join(workspace, 'outside'), 'outside', workspace);
+      const workspaceWarning = 'remote_cas_workspace_partial: skipped 1 symbolic link(s) while creating the regular-file snapshot';
       const completed = await execution.mock.calls[0]!.result;
       assert.equal(completed?.telemetry?.usage?.contextTokens, meta.usage.contextTokens);
       const frame = execution.mock.calls[0]!.arguments[0];
@@ -451,7 +464,7 @@ describe('remote-cas default executeRemoteTurn + DB dispatch + Gateway cancelTur
       assert.ok(truncationTagIdx > 0, 'truncated workspace must inject <workspace-truncation> notice into model prompt');
       assert.match(
         prompts[0]!,
-        /<workspace-truncation>[\s\S]*truncated[\s\S]*omittedFiles=1[\s\S]*reason=byte_limit[\s\S]*<\/workspace-truncation>/,
+        /<workspace-truncation>[\s\S]*truncated[\s\S]*omittedFiles=2[\s\S]*reason=unsafe_entries[\s\S]*<\/workspace-truncation>/,
       );
       const systemPrompt = prompts[0]!.slice(0, truncationTagIdx);
       assert.match(systemPrompt, /<product-context>/);
@@ -466,7 +479,7 @@ describe('remote-cas default executeRemoteTurn + DB dispatch + Gateway cancelTur
           file('old.txt', 'obsolete'),
           ...(posix ? [file('run.sh', script, true)] : []),
         ],
-        resumeSession: false, workspaceTruncation,
+        resumeSession: false, workspaceTruncation, workspaceWarning, skippedSymlinks: [skippedSymlink],
       };
       assert.deepEqual(JSON.parse(input.data.toString('utf8')), expectedManifest);
       assert.deepEqual(input.data, Buffer.from(JSON.stringify(expectedManifest)));
@@ -3543,9 +3556,15 @@ describe('Git writeback from a linked worktree', () => {
       } else {
         assert.equal(head, sync.baseCommit);
         assert.equal(fs.readFileSync(path.join(host, 'base.txt'), 'utf8'), 'original');
-        assert.equal(result.outcome, 'error');
-        assert.match(result.error!, change.startsWith('gitlink') ? /lib:gitlink.*160000/ : /current link:symlink.*120000/);
-        assert.equal(result.outputSha256, undefined);
+        assert.equal(result.outcome, 'ok', result.error);
+        assert.ok(result.outputSha256);
+        const output = JSON.parse(cas.getSync(result.outputSha256)!.data.toString());
+        assert.deepEqual(output.artifacts, []);
+        assert.equal(output.text, 'done');
+        assert.match(
+          output.workspaceWarning ?? '',
+          change.startsWith('gitlink') ? /lib|new-lib/ : /current link:symlink/,
+        );
       }
       assert.equal(gitSync(host, ['rev-parse', 'HEAD:lib']), a);
       if (links) assert.equal(fs.readlinkSync(path.join(host, 'current link')), 'base.txt');
