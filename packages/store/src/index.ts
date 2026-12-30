@@ -752,3 +752,22 @@ export {
   type SweepLiveContextTelemetryOptions,
   type SweepLiveContextTelemetryResult,
 } from './live-context-telemetry.ts';
+export {
+  createCliHistoryImportStore,
+  deleteImportedMessages,
+  insertImportedFtsFallback,
+  insertImportedMessageIfAbsent,
+  isCliHistoryImportStore,
+  type CliHistoryImportDbLike,
+  type CliHistoryImportSource,
+  type CliHistoryImportStatementLike,
+  type CliHistoryImportStore,
+  type CliHistoryImportStoreOptions,
+  type DeleteImportedMessagesFilter,
+  type ImportedCliHistoryFtsFallbackInput,
+  type ImportedCliHistoryIndexFn,
+  type ImportedCliHistoryIndexPayload,
+  type ImportedCliHistoryMessageInput,
+  type InsertImportedMessageOptions,
+  type InsertImportedMessageResult,
+} from './cli-history-import-rw.ts';

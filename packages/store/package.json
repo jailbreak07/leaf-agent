@@ -26,6 +26,10 @@
       "@leaf/source": "./src/embed-resolver.ts",
       "default": "./dist/embed-resolver.js"
     },
+    "./cli-history-import-rw": {
+      "@leaf/source": "./src/cli-history-import-rw.ts",
+      "default": "./dist/cli-history-import-rw.js"
+    },
     "./json": {
       "@leaf/source": "./src/json.ts",
       "default": "./dist/json.js"
