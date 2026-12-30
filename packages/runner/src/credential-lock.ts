@@ -17,7 +17,5 @@ export {
   type SeedCredentialPreflightResult,
   type SyncSlotCredentialsOptions,
   type SyncSlotCredentialsResult,
-  assertNoSymlinkEscape,
-  validateRelativeCredentialPath,
 } from '../../harness/src/index.ts';
 export * from './credential-writeback.ts';
