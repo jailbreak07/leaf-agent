@@ -127,6 +127,7 @@ describe('multi-process workspace in-flight budget reservations and reclamation'
       const { stdout } = await promisify(execFile)(
         process.execPath,
         [
+          '--conditions=@leaf/source',
           '--input-type=module',
           '-e',
           `
