@@ -1,4 +1,4 @@
-import { measureStateDbUsage, resolveStateDbMaxBytes } from '../../store/retention-gc.ts';
+import { measureLiveStateDbBytes, resolveStateDbMaxBytes } from '../../store/retention-gc.ts';
 import { makeCodedError, type KernelHandlerContext } from './handler-context.ts';
 import type { IssueUpdateInput } from '../types.ts';
 
@@ -21,18 +21,14 @@ export function prepareContentWrite(
   if (!maxBytes) return () => {};
   const newBytes = 'create' in input ? Buffer.byteLength(JSON.stringify(input.create) ?? '') : 0;
   // Free pages are reusable and WAL frames can overwrite already-counted pages.
-  const liveBytes = () => {
-    const { effectivePageBytes, physicalDbBytes } = measureStateDbUsage(ctx.db);
-    return effectivePageBytes > 0 ? effectivePageBytes : physicalDbBytes;
-  };
   const check = () => {
     const incomingBytes = 'update' in input ? issueGrowth(ctx, input.update) : newBytes;
     if (incomingBytes <= 0) return;
-    let used = liveBytes();
+    let used = measureLiveStateDbBytes(ctx.db);
     if (used + incomingBytes <= maxBytes) return;
     ctx.timers.pruneExpiredForContentWrite(Date.now());
     if (!ctx.db.isInTransaction) ctx.db.reclaimStateDbSpace();
-    used = liveBytes();
+    used = measureLiveStateDbBytes(ctx.db);
     if (used + incomingBytes > maxBytes) {
       throw makeCodedError(
         'STATE_DB_QUOTA_EXCEEDED',

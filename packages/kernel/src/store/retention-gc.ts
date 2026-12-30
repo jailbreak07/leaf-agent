@@ -54,12 +54,7 @@ export interface StateDbUsage {
   bytes: number;
 }
 
-/**
- * Measure state.db without opening a second connection or forcing a blocking
- * checkpoint. The effective page count catches logical growth while db+WAL
- * catches bytes that still occupy disk before the next checkpoint.
- */
-export function measureStateDbUsage(db: KernelDb): StateDbUsage {
+function effectiveStateDbBytes(db: KernelDb): number {
   let pageSize = 0;
   let pageCount = 0;
   let freelistCount = 0;
@@ -71,29 +66,36 @@ export function measureStateDbUsage(db: KernelDb): StateDbUsage {
     // A closed or legacy connection reports zero logical usage. Physical sizes
     // below remain useful when available.
   }
-  const effectivePageBytes =
-    Number.isSafeInteger(pageSize) && pageSize > 0 && Number.isSafeInteger(pageCount) && pageCount >= 0
+  return Number.isSafeInteger(pageSize) && pageSize > 0 && Number.isSafeInteger(pageCount) && pageCount >= 0
       ? Math.max(0, pageCount - Math.max(0, freelistCount)) * pageSize
       : 0;
-  let physicalDbBytes = 0;
-  let walBytes = 0;
-  const readFileSize = (filePath: string): number => {
-    let fd: number | undefined;
-    try {
-      fd = fs.openSync(filePath, 'r');
-      return Number(fs.fstatSync(fd).size) || 0;
-    } catch {
-      return 0;
-    } finally {
-      if (fd !== undefined) {
-        try { fs.closeSync(fd); } catch { /* best effort */ }
-      }
-    }
-  };
-  if (db.dbPath !== ':memory:') {
-    physicalDbBytes = readFileSize(db.dbPath);
-    walBytes = readFileSize(`${db.dbPath}-wal`);
+}
+
+// Closing any independent descriptor for the main DB inode releases SQLite's
+// process-wide POSIX locks. Use stat(2) even when a connection is already open.
+function fileSize(filePath: string): number {
+  try {
+    return fs.statSync(filePath, { throwIfNoEntry: false })?.size ?? 0;
+  } catch {
+    return 0;
   }
+}
+
+/** Content admission counts live pages only, falling back to the main file. */
+export function measureLiveStateDbBytes(db: KernelDb): number {
+  const bytes = effectiveStateDbBytes(db);
+  return bytes > 0 || db.dbPath === ':memory:' ? bytes : fileSize(db.dbPath);
+}
+
+/**
+ * Measure state.db without opening a second connection or forcing a blocking
+ * checkpoint. The effective page count catches logical growth while db+WAL
+ * catches bytes that still occupy disk before the next checkpoint.
+ */
+export function measureStateDbUsage(db: KernelDb): StateDbUsage {
+  const effectivePageBytes = effectiveStateDbBytes(db);
+  const physicalDbBytes = db.dbPath === ':memory:' ? 0 : fileSize(db.dbPath);
+  const walBytes = db.dbPath === ':memory:' ? 0 : fileSize(`${db.dbPath}-wal`);
   return {
     effectivePageBytes,
     physicalDbBytes,

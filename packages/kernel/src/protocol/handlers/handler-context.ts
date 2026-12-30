@@ -1,6 +1,8 @@
 import path from 'node:path';
 import {
   compactInboxMeta,
+  coordinatorIssueDirectory,
+  ISSUE_DELIVERABLES_ID_RE,
   extractInboxPayloadText,
   isGitWorkspace,
   managedReportWorkspace,
@@ -10,7 +12,10 @@ import {
 } from '../../../../platform/src/index.ts';
 import {
   parseJsonObject,
-  resolveHostDeliverablesDir,
+  hostCoordinatorDirs,
+  latestHostRootDir,
+  resolveHostCoordinatorDir,
+  type HostActorBinding,
   ReadOnlyStoreContext,
   SearchReadOnlyQueries,
 } from '../../../../store/src/index.ts';
@@ -476,81 +481,38 @@ export function materializePendingKeepInboxEntries(
 
 const grantBatches = new WeakMap<GroupCommitTx, Set<string>>();
 
-function hostScopeDbFingerprint(
-  ctx: KernelHandlerContext,
-  actorId: string,
-  worktreePath?: string,
-): string {
-  const actor = ctx.stmts.stmtSelectActorById.get(actorId) as
-    | {
-        id?: string;
-        kind?: string;
-        name?: string | null;
-        parent_id?: string | null;
-        project_id?: string | null;
-        issue_id?: string | null;
-        work_dir?: string | null;
-      }
-    | undefined;
-  if (!actor) return JSON.stringify([actorId, null, worktreePath ?? null]);
-  const chain: Array<[string, string | null, string | null, string | null]> = [];
-  if (actor.kind === 'worker' && actor.issue_id) {
-    const visited = new Set<string>([actorId]);
-    let cursor = typeof actor.parent_id === 'string' && actor.parent_id.trim() ? actor.parent_id.trim() : null;
-    for (let hops = 0; cursor && hops < 16; hops += 1) {
-      if (visited.has(cursor)) break;
-      visited.add(cursor);
-      const anc = ctx.stmts.stmtSelectActorById.get(cursor) as
-        | { id?: string; kind?: string; parent_id?: string | null; work_dir?: string | null }
-        | undefined;
-      if (!anc) break;
-      chain.push([anc.id ?? cursor, anc.kind ?? null, anc.parent_id ?? null, anc.work_dir ?? null]);
-      cursor = typeof anc.parent_id === 'string' && anc.parent_id.trim() ? anc.parent_id.trim() : null;
-    }
-    const projId = typeof actor.project_id === 'string' && actor.project_id.trim() ? actor.project_id.trim() : null;
-    if (projId && !visited.has(projId)) {
-      const proj = ctx.stmts.stmtSelectActorById.get(projId) as
-        | { id?: string; kind?: string; parent_id?: string | null; work_dir?: string | null }
-        | undefined;
-      if (proj) {
-        chain.push([proj.id ?? projId, proj.kind ?? null, proj.parent_id ?? null, proj.work_dir ?? null]);
-      }
-    }
-    const rootRow = ctx.db.raw
-      .prepare(
-        `SELECT id, work_dir FROM actors
-         WHERE kind = 'root' AND work_dir IS NOT NULL AND TRIM(work_dir) != ''
-         ORDER BY updated_at DESC LIMIT 1`,
-      )
-      .get() as { id?: string; work_dir?: string | null } | undefined;
-    if (rootRow) {
-      chain.push([rootRow.id ?? '', 'latest_root', null, rootRow.work_dir ?? null]);
-    }
-  }
-  return JSON.stringify([
-    actorId,
-    actor.kind ?? null,
-    actor.name ?? null,
-    actor.parent_id ?? null,
-    actor.project_id ?? null,
-    actor.issue_id ?? null,
-    actor.work_dir ?? null,
-    worktreePath ?? null,
-    chain,
-  ]);
+/** Only the database inputs consumed by canonical path resolution belong in
+ * the fingerprint. An actor update may be queued behind another rebind. */
+function hostScopeInputs(
+  ctx: KernelHandlerContext, actorId: string, worktreePath?: string,
+  replacement?: HostActorBinding, fallback?: string | null,
+) {
+  const lookup = (id: string) => replacement?.id === id ? replacement :
+    ctx.stmts.stmtSelectActorById.get(id) as unknown as HostActorBinding | undefined;
+  const actor = lookup(actorId);
+  const issueId = actor?.issue_id?.trim().toUpperCase() ?? null;
+  const worker = actor?.kind === 'worker' && issueId && ISSUE_DELIVERABLES_ID_RE.test(issueId);
+  return {
+    workDir: (worktreePath ?? actor?.work_dir ?? '').trim(),
+    issueId,
+    root: actor?.kind === 'root',
+    coordinators: worker ? [...hostCoordinatorDirs(actor, lookup)] : [],
+    fallback: worker ? (fallback === undefined ? latestHostRootDir(ctx.db.raw) : fallback) : null,
+  };
 }
 
-function hostScope(ctx: KernelHandlerContext, actorId: string, worktreePath?: string) {
-  const actor = ctx.stmts.stmtSelectActorById.get(actorId);
-  const dir = (worktreePath ?? (typeof actor?.work_dir === 'string' ? actor.work_dir : '')).trim();
-  const reports = actor?.issue_id && resolveHostDeliverablesDir(ctx.db.raw, actorId, ctx.runtimeEnv, 'grant');
-  const managed = actor?.kind === 'root' && isGitWorkspace(dir)
-    ? managedReportWorkspace(ctx.db.dbPath, ctx.runtimeEnv) : null;
+type HostScopeInputs = ReturnType<typeof hostScopeInputs>;
+
+function hostScope(ctx: KernelHandlerContext, input: HostScopeInputs) {
+  const { workDir, issueId, root, coordinators, fallback } = input;
+  const owner = resolveHostCoordinatorDir(fallback ? [...coordinators, fallback] : coordinators, ctx.runtimeEnv);
+  const reports = owner && issueId && coordinatorIssueDirectory(owner, issueId, ctx.db.raw.location(), ctx.runtimeEnv);
+  const managed = root && isGitWorkspace(workDir) ? managedReportWorkspace(ctx.db.dbPath, ctx.runtimeEnv) : null;
   return {
-    workDir: dir ? canonicalHostRoot(dir) : null,
-    issueId: typeof actor?.issue_id === 'string' ? actor.issue_id.trim().toUpperCase() : null,
+    workDir: workDir ? canonicalHostRoot(workDir) : null,
+    issueId,
     deliverablesDir: managed ? canonicalHostRoot(path.join(managed, 'deliverables'))
-      : reports ? canonicalHostRoot(reports.hostDir) : null,
+      : reports ? canonicalHostRoot(reports) : null,
   };
 }
 
@@ -561,24 +523,98 @@ export interface PrecomputedHostScope {
   readonly scope: HostScope;
 }
 
-/**
- * Pre-computes canonical host scope (`realpathSync`/`statSync`/`isGitWorkspace`) strictly
- * OUTSIDE SQLite `BEGIN IMMEDIATE` so `guardHostLeaseGrant` inside a write transaction performs
- * zero filesystem syscalls when actor/coordinator bindings did not change while queued.
- */
 export function precomputeHostScope(
-  ctx: KernelHandlerContext,
-  actorId: string,
-  worktreePath?: string,
+  ctx: KernelHandlerContext, actorId: string, worktreePath?: string,
 ): PrecomputedHostScope | undefined {
   if (!ctx.db.raw.location()) return undefined;
   try {
-    const fingerprint = hostScopeDbFingerprint(ctx, actorId, worktreePath);
-    const scope = hostScope(ctx, actorId, worktreePath);
-    return { fingerprint, scope };
+    const input = hostScopeInputs(ctx, actorId, worktreePath);
+    return { fingerprint: JSON.stringify(input), scope: hostScope(ctx, input) };
   } catch {
     return undefined;
   }
+}
+
+interface HostBindingChange {
+  next: HostActorBinding;
+  changed: boolean;
+  descendants: boolean;
+  previousRoot?: string | null;
+}
+
+/** Snapshot the fallback before updating updated_at. In a multi-root workspace
+ * even a status edit can switch the latest root for an orphaned worker. */
+export function hostBindingChange(
+  ctx: KernelHandlerContext, before: HostActorBinding | undefined, next: HostActorBinding,
+): HostBindingChange | undefined {
+  const root = before?.kind === 'root' || next.kind === 'root';
+  const descendants = before?.kind !== next.kind || before.parent_id !== next.parent_id ||
+    (root && before.work_dir !== next.work_dir);
+  const changed = descendants || before?.project_id !== next.project_id ||
+    before?.work_dir !== next.work_dir || before?.issue_id !== next.issue_id;
+  if (!changed && !root) return undefined;
+  return { next, changed, descendants, previousRoot: root ? latestHostRootDir(ctx.db.raw) : undefined };
+}
+
+function affectedLeases(ctx: KernelHandlerContext, change: HostBindingChange, latest?: string | null) {
+  const { next, changed, descendants, previousRoot } = change;
+  const fallbackChanged = latest !== previousRoot;
+  if (!changed && !fallbackChanged) return [];
+  if (!descendants && !fallbackChanged) {
+    return ctx.db.raw.prepare(`SELECT actor_id, host_scope_json FROM turn_attempts
+      WHERE status = 'running' AND actor_id = ?`).all(next.id);
+  }
+  // Follow parent edges recursively (UNION breaks cycles). project_id is a
+  // direct fallback only. Unbound workers do not inherit a report directory.
+  return ctx.db.raw.prepare(`
+    WITH RECURSIVE affected(id) AS (
+      SELECT :actor WHERE :descendants
+      UNION SELECT a.id FROM actors a JOIN affected p ON a.parent_id = p.id
+    )
+    SELECT t.actor_id, t.host_scope_json,
+      (a.id NOT IN affected AND NOT (:descendants AND a.project_id IS :actor)) AS fallback_only
+    FROM turn_attempts t JOIN actors a ON a.id = t.actor_id
+    WHERE t.status = 'running' AND (
+      (a.id = :actor AND :changed) OR
+      (a.kind = 'worker' AND a.issue_id IS NOT NULL AND
+        (:fallbackChanged OR a.id IN affected OR (:descendants AND a.project_id = :actor)))
+    )`).all({
+      actor: next.id, descendants: Number(descendants), changed: Number(changed), fallbackChanged: Number(fallbackChanged),
+    });
+}
+
+type PreparedBinding = { fingerprint: string; scope: HostScope | null };
+export type PreparedBindings = ReadonlyMap<string, PreparedBinding>;
+
+/** Project the actual UPDATE into the parent walk, without writing to SQLite.
+ * Computing the old paths here would always miss the in-transaction check. */
+export function precomputeRunningHostScopes(
+  ctx: KernelHandlerContext, change: HostBindingChange | undefined,
+): PreparedBindings | undefined {
+  if (!change) return undefined;
+  const { next } = change;
+  const latest = change.previousRoot === undefined ? undefined :
+    next.kind === 'root' && next.work_dir?.trim() ? next.work_dir : latestHostRootDir(ctx.db.raw, next.id);
+  const prepared = new Map<string, PreparedBinding>();
+  const explicitOwners = new Map<string, boolean>();
+  for (const row of affectedLeases(ctx, change, latest)) {
+    const id = String(row.actor_id);
+    const input = hostScopeInputs(ctx, id, undefined, next, latest);
+    const fingerprint = JSON.stringify(input);
+    // Check each distinct explicit parent chain once when only the fallback moved.
+    if (row.fallback_only && input.coordinators.length) {
+      const key = JSON.stringify(input.coordinators);
+      if (!explicitOwners.has(key)) {
+        explicitOwners.set(key, !!resolveHostCoordinatorDir(input.coordinators, ctx.runtimeEnv));
+      }
+      if (explicitOwners.get(key)) {
+        prepared.set(id, { fingerprint, scope: null });
+        continue;
+      }
+    }
+    prepared.set(id, { fingerprint, scope: hostScope(ctx, input) });
+  }
+  return prepared;
 }
 
 /** Hold the exact granted paths until the transaction becomes visible. */
@@ -589,11 +625,9 @@ export function guardHostLeaseGrant(
 ): HostScope | null {
   let resolvedScope = scope;
   if (!resolvedScope) {
-    if (precomputed && hostScopeDbFingerprint(ctx, actorId, worktreePath) === precomputed.fingerprint) {
-      resolvedScope = precomputed.scope;
-    } else {
-      resolvedScope = hostScope(ctx, actorId, worktreePath);
-    }
+    const input = hostScopeInputs(ctx, actorId, worktreePath);
+    resolvedScope = precomputed && JSON.stringify(input) === precomputed.fingerprint
+      ? precomputed.scope : hostScope(ctx, input);
   }
   if (!ctx.db.raw.location()) return resolvedScope;
   let batch = grantBatches.get(tx);
@@ -609,12 +643,19 @@ export function guardHostLeaseGrant(
 /** Runner reloads the actor after acquire. Fence every binding visible during
  * this attempt, including report paths changed via a coordinator rebind.
  * Called after the actor UPDATE inside the same transaction; busy aborts it. */
-export function guardRunningHostBindings(ctx: KernelHandlerContext, tx: GroupCommitTx): void {
+export function guardRunningHostBindings(
+  ctx: KernelHandlerContext, tx: GroupCommitTx, change: HostBindingChange | undefined, prepared?: PreparedBindings,
+): void {
+  if (!change) return;
   const db = ctx.db.raw;
-  const running = db.prepare(`SELECT actor_id, host_scope_json FROM turn_attempts WHERE status = 'running'`).all();
-  for (const row of running) {
+  const latest = change.previousRoot === undefined ? undefined : latestHostRootDir(db);
+  for (const row of affectedLeases(ctx, change, latest)) {
     const id = String(row.actor_id);
-    const scope = hostScope(ctx, id);
+    const input = hostScopeInputs(ctx, id, undefined, undefined, latest);
+    const cached = prepared?.get(id);
+    const matches = cached && cached.fingerprint === JSON.stringify(input);
+    if (matches && row.fallback_only && !cached.scope) continue;
+    const scope = (matches && cached.scope) || hostScope(ctx, input);
     const original = typeof row.host_scope_json === 'string'
       ? JSON.parse(row.host_scope_json) as HostScope & { additional?: HostScope[] } : null;
     if (original && [original, ...(original.additional ?? [])].some(old =>

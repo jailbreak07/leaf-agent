@@ -1,4 +1,10 @@
-export { resolveHostDeliverablesDir } from './host-deliverables.ts';
+export {
+  hostCoordinatorDirs,
+  latestHostRootDir,
+  resolveHostCoordinatorDir,
+  resolveHostDeliverablesDir,
+  type HostActorBinding,
+} from './host-deliverables.ts';
 export { isUploadReferenced } from './upload-references.ts';
 export {
   buildDeliverableSnippet,

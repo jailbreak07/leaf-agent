@@ -35,85 +35,81 @@ function isReleaseReadOnlyDir(candidatePath: string, releaseRoots: readonly stri
   }
 }
 
-/**
- * Resolution of an issue-bound worker's authoritative host deliverables
- * directory (`<coordinatorPersistentWorkDir>/deliverables/<Ixxxx>`). Mirrors Runner's
- * `resolveActorIssueDeliverablesDir`: strictly scoped to `kind === 'worker'` and authoritative
- * `actors.issue_id`, walking `parent_id -> project_id -> root` while skipping read-only release paths.
- */
+export interface HostActorBinding {
+  id: string;
+  kind: string;
+  parent_id: string | null;
+  project_id: string | null;
+  issue_id: string | null;
+  work_dir: string | null;
+}
+
+/** Keep the grant fingerprint and remote publication on the same parent/project walk. */
+export function* hostCoordinatorDirs(
+  actor: HostActorBinding,
+  lookup: (id: string) => HostActorBinding | undefined,
+): Generator<string> {
+  const visited = new Set([actor.id]);
+  let cursor = actor.parent_id?.trim();
+  for (let hops = 0; cursor && hops < MAX_DELIVERABLE_ANCESTOR_HOPS; hops++) {
+    if (visited.has(cursor)) break;
+    visited.add(cursor);
+    const ancestor = lookup(cursor);
+    if (!ancestor) break;
+    if (ancestor.kind === 'root' && ancestor.work_dir) yield ancestor.work_dir;
+    cursor = ancestor.parent_id?.trim();
+  }
+  const projectId = actor.project_id?.trim();
+  if (projectId && !visited.has(projectId)) {
+    const project = lookup(projectId);
+    if (project?.kind === 'root' && project.work_dir) yield project.work_dir;
+  }
+}
+
+export function latestHostRootDir(db: DatabaseSync, excludeId?: string): string | null {
+  const row = db.prepare(`SELECT work_dir FROM actors
+    WHERE kind = 'root' AND work_dir IS NOT NULL AND TRIM(work_dir) != ''
+    ${excludeId ? 'AND id != ?' : ''}
+    ORDER BY updated_at DESC LIMIT 1`).get(...(excludeId ? [excludeId] : []));
+  return typeof row?.work_dir === 'string' ? row.work_dir : null;
+}
+
+/** Resolve in order, skipping unavailable or read-only release trees. */
+export function resolveHostCoordinatorDir(
+  dirs: Iterable<string>, env: NodeJS.ProcessEnv,
+): string | null {
+  const roots = resolveReadOnlyReleaseRoots(env);
+  for (const dir of dirs) {
+    const existing = resolveExistingCoordinatorWorkDir(dir, p => isReleaseReadOnlyDir(p, roots));
+    if (existing) return existing;
+  }
+  return null;
+}
+
+/** Mirrors Runner's parent -> project -> latest root resolution for issue-bound workers. */
 export function resolveHostDeliverablesDir(
   db: DatabaseSync,
   actorId: string,
   env: NodeJS.ProcessEnv = process.env,
   purpose: 'remote' | 'grant' | 'publish' = 'remote',
 ): { readonly issueId: string; readonly hostDir: string } | null {
-  let actor: {
-    id: string;
-    kind: string;
-    parent_id?: string | null;
-    project_id?: string | null;
-    issue_id?: string | null;
-  } | undefined;
+  let issueId: string;
+  let coordinator: string | null;
   try {
-    actor = db.prepare(
-      'SELECT id, kind, parent_id, project_id, issue_id FROM actors WHERE id = ?',
-    ).get(actorId) as typeof actor;
+    const select = db.prepare('SELECT id, kind, parent_id, project_id, issue_id, work_dir FROM actors WHERE id = ?');
+    const lookup = (id: string) => select.get(id) as unknown as HostActorBinding | undefined;
+    const actor = lookup(actorId);
+    if (actor?.kind !== 'worker') return null;
+    issueId = actor.issue_id?.trim().toUpperCase() ?? '';
+    if (!ISSUE_DELIVERABLES_ID_RE.test(issueId)) return null;
+
+    coordinator = resolveHostCoordinatorDir(hostCoordinatorDirs(actor, lookup), env)
+      ?? resolveHostCoordinatorDir([latestHostRootDir(db) ?? ''], env);
   } catch {
+    // Older snapshots can lack the actor binding columns.
     return null;
   }
-  if (!actor || actor.kind !== 'worker') return null;
-  const rawIssueId = typeof actor.issue_id === 'string' ? actor.issue_id.trim().toUpperCase() : '';
-  if (!ISSUE_DELIVERABLES_ID_RE.test(rawIssueId)) return null;
-
-  const releaseRoots = resolveReadOnlyReleaseRoots(env);
-  const selectActor = db.prepare('SELECT id, kind, parent_id, work_dir FROM actors WHERE id = ?');
-  let coordinatorWorkDir: string | null = null;
-
-  // 1. Walk up parent_id to nearest project/root coordinator with an existing persistent work_dir.
-  const visited = new Set<string>([actor.id]);
-  let cursorId = typeof actor.parent_id === 'string' && actor.parent_id.trim() ? actor.parent_id.trim() : null;
-  let hops = 0;
-  while (cursorId && hops < MAX_DELIVERABLE_ANCESTOR_HOPS && !coordinatorWorkDir) {
-    if (visited.has(cursorId)) break;
-    visited.add(cursorId);
-    hops += 1;
-    let anc: { id: string; kind: string; parent_id?: string | null; work_dir?: string | null } | undefined;
-    try {
-      anc = selectActor.get(cursorId) as typeof anc;
-    } catch {
-      break;
-    }
-    if (!anc) break;
-    if (anc.kind === 'root') {
-      coordinatorWorkDir = resolveExistingCoordinatorWorkDir(anc.work_dir, (p) => isReleaseReadOnlyDir(p, releaseRoots));
-    }
-    cursorId = typeof anc.parent_id === 'string' && anc.parent_id.trim() ? anc.parent_id.trim() : null;
-  }
-
-  // 2. Fallback to actor.project_id if distinct.
-  const projId = typeof actor.project_id === 'string' && actor.project_id.trim() ? actor.project_id.trim() : null;
-  if (!coordinatorWorkDir && projId && !visited.has(projId)) {
-    try {
-      const proj = selectActor.get(projId) as { kind: string; work_dir?: string | null } | undefined;
-      if (proj && proj.kind === 'root') {
-        coordinatorWorkDir = resolveExistingCoordinatorWorkDir(proj.work_dir, (p) => isReleaseReadOnlyDir(p, releaseRoots));
-      }
-    } catch { /* ignore */ }
-  }
-
-  // 3. Fallback to latest root actor's persistent work_dir.
-  if (!coordinatorWorkDir) {
-    try {
-      const rootRow = db.prepare(
-        `SELECT work_dir FROM actors
-         WHERE kind = 'root' AND work_dir IS NOT NULL AND TRIM(work_dir) != ''
-         ORDER BY updated_at DESC LIMIT 1`,
-      ).get() as { work_dir?: string | null } | undefined;
-      coordinatorWorkDir = resolveExistingCoordinatorWorkDir(rootRow?.work_dir, (p) => isReleaseReadOnlyDir(p, releaseRoots));
-    } catch { /* ignore */ }
-  }
-  if (!coordinatorWorkDir) return null;
-
-  const hostDir = coordinatorIssueDirectory(coordinatorWorkDir, rawIssueId, db.location(), env, purpose === 'publish');
-  return hostDir ? { issueId: rawIssueId, hostDir } : null;
+  if (!coordinator) return null;
+  const hostDir = coordinatorIssueDirectory(coordinator, issueId, db.location(), env, purpose === 'publish');
+  return hostDir ? { issueId, hostDir } : null;
 }

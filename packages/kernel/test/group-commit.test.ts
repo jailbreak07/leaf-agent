@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { performance } from 'node:perf_hooks';
 import { describe, it } from 'node:test';
 import {
@@ -730,6 +731,147 @@ describe('GroupCommitQueue time-slicing, fallbackQueue FIFO & rpc-dispatcher fas
     } finally {
       await h.cleanup();
     }
+  });
+
+  it('fails a contended writeback grant promptly and leaves the lease available for retry', async (t) => {
+    const h = await startTestKernel();
+    t.after(h.cleanup);
+    const peer = await h.connectClient();
+    const actorId = 'w-sidecar';
+    await h.client.request({ op: 'actor.upsert', actor: { id: actorId, kind: 'worker', name: 'Worker' } });
+    const acquire = { op: 'turn.acquire', actorId, turnId: 'sidecar-turn' } as const;
+    const coord = new DatabaseSync(`${h.db.dbPath}-writeback.lock`, { timeout: 0 });
+    try {
+      for (const mode of ['EXCLUSIVE', 'IMMEDIATE']) {
+        // Exercise both a cold open and an existing holder shared with a publisher.
+        const release = mode === 'IMMEDIATE' ? tryLockHostWriteback(h.db.raw, 'peer', null, null, 'publish') : null;
+        if (mode === 'IMMEDIATE') assert.ok(release);
+        try {
+          coord.exec(`BEGIN ${mode}`);
+          const samples: number[] = [];
+          for (let i = 0; i < 3; i++) {
+            const started = performance.now();
+            const result = await h.client.request(acquire);
+            const pong = await peer.request<{ ts: number }>({ op: 'ping' });
+            samples.push(performance.now() - started);
+            assert.deepEqual(result, { ok: false, reason: 'writeback_busy', actorId });
+            assert.ok(pong.ts > 0);
+          }
+          // Include both socket round trips. Allow an isolated scheduling stall on a busy builder.
+          samples.sort((a, b) => a - b);
+          assert.ok(samples[1]! < 50 && samples[2]! < 500, `turn.acquire + ping on ${mode} took ${samples}ms`);
+          assert.equal(h.db.raw.prepare("SELECT 1 FROM turn_attempts WHERE status = 'running'").get(), undefined);
+        } finally {
+          if (coord.isTransaction) coord.exec('ROLLBACK');
+          release?.();
+        }
+      }
+    } finally {
+      coord.close();
+    }
+    assert.ok((await h.client.request<{ ok: boolean }>(acquire)).ok);
+  });
+
+  it('rechecks queued parent changes and only moves fallback leases when the latest root switches', async (t) => {
+    const h = await startTestKernel();
+    t.after(h.cleanup);
+    const { db, client, dir } = h;
+    const first = path.join(dir, 'first');
+    const second = path.join(dir, 'second');
+    fs.mkdirSync(first);
+    fs.mkdirSync(second);
+    db.raw.prepare(`INSERT INTO actors (id, kind, name, status, work_dir, updated_at)
+      VALUES ('a', 'root', 'A', 'idle', ?, 1), ('b', 'root', 'B', 'idle', ?, 2)`).run(first, second);
+    db.raw.exec(`INSERT INTO actors (id, kind, name, status, parent_id, project_id, issue_id, updated_at) VALUES
+      ('parent', 'worker', 'Parent', 'idle', 'b', NULL, NULL, 1),
+      ('child', 'worker', 'Child', 'idle', 'parent', NULL, 'I1', 1),
+      ('project', 'worker', 'Project', 'idle', NULL, 'b', 'I2', 1),
+      ('orphan', 'worker', 'Orphan', 'idle', NULL, NULL, 'I3', 1)`);
+    for (const actorId of ['child', 'project', 'orphan']) {
+      assert.ok((await client.request<{ ok: boolean }>({ op: 'turn.acquire', actorId, turnId: actorId })).ok);
+    }
+    const additional = (id: string) => JSON.parse(String(db.raw.prepare(
+      "SELECT host_scope_json FROM turn_attempts WHERE status = 'running' AND actor_id = ?",
+    ).get(id)?.host_scope_json)).additional;
+    const expected = (issue: string) => {
+      const report = path.join(fs.realpathSync(first), 'deliverables', issue);
+      return process.platform === 'win32' ? report.toLowerCase() : report;
+    };
+    await client.request({ op: 'actor.patch', actorId: 'a', patch: { statusLine: 'active' } });
+    assert.equal(additional('orphan')[0].deliverablesDir, expected('I3'));
+    assert.equal(additional('child'), undefined);
+    assert.equal(additional('project'), undefined);
+
+    // Both requests can precompute against B. The queued issue change must use A.
+    await Promise.all([
+      client.request({ op: 'actor.upsert', actor: { id: 'parent', name: 'Parent', kind: 'worker', parentId: 'a' } }),
+      client.request({ op: 'actor.patch', actorId: 'child', patch: { issueId: 'I4' } }),
+    ]);
+    assert.deepEqual(additional('child').map((scope: { deliverablesDir: string }) => scope.deliverablesDir),
+      [expected('I1'), expected('I4')]);
+    assert.equal(additional('project'), undefined);
+  });
+
+  it('skips unrelated updates with 20 bound leases and fences worker and coordinator rebinds outside the writer lock', async (t) => {
+    const h = await startTestKernel();
+    t.after(h.cleanup);
+    const { db, client, dir } = h;
+    const now = Date.now();
+    db.raw.prepare(`INSERT INTO actors (id, kind, name, status, work_dir, updated_at)
+      VALUES ('coord', 'root', 'Coordinator', 'idle', ?, ?)`).run(dir, now);
+    const seed = db.raw.prepare(`INSERT INTO actors (id, kind, name, parent_id, issue_id, status, work_dir, updated_at)
+      VALUES (?, 'worker', 'Worker', 'coord', ?, 'idle', ?, ?)`);
+    const workers = Array.from({ length: 20 }, (_, i) => `worker-${i}`);
+    for (const [i, id] of workers.entries()) {
+      const workDir = path.join(dir, id);
+      fs.mkdirSync(workDir);
+      seed.run(id, `I${i + 1}`, workDir, now);
+    }
+    const acquired = await Promise.all(workers.map(actorId => client.request<{ ok: boolean }>({
+      op: 'turn.acquire', actorId, turnId: 'turn-' + actorId,
+    })));
+    assert.ok(acquired.every(result => result.ok));
+    const pathsInTx: string[] = [];
+    const realpath = fs.realpathSync;
+    const calls = t.mock.method(fs, 'realpathSync', (p: fs.PathLike, ...rest: unknown[]) => {
+      if (db.raw.isTransaction) pathsInTx.push(String(p));
+      return (realpath as (...args: unknown[]) => string)(p, ...rest);
+    });
+    await Promise.all(workers.map(id => client.request({
+      op: 'actor.upsert', actor: { id: 'other', kind: 'worker', name: 'Other', statusLine: id },
+    })));
+    await client.request({ op: 'actor.patch', actorId: 'coord', patch: { statusLine: 'patch' } });
+    await client.request({ op: 'actor.upsert', actor: { id: 'coord', kind: 'root', name: 'Coordinator', statusLine: 'upsert' } });
+    assert.equal(calls.mock.callCount(), 0, 'metadata writes must not resolve any running scopes');
+    assert.equal(db.raw.prepare("SELECT work_dir FROM actors WHERE id = 'coord'").get()?.work_dir, dir);
+
+    const grants = (id: string) => JSON.parse(String(db.raw.prepare(
+      "SELECT host_scope_json FROM turn_attempts WHERE status = 'running' AND actor_id = ?",
+    ).get(id)?.host_scope_json));
+    const release = tryLockHostWriteback(db.raw, 'publisher', null, 'I99', 'publish');
+    assert.ok(release);
+    const rebind = { op: 'actor.patch', actorId: 'worker-0', patch: { issueIds: ['I99'] } };
+    try {
+      await assert.rejects(client.request(rebind), /writeback_busy/);
+      assert.equal(grants('worker-0').additional, undefined);
+      assert.equal(db.raw.prepare("SELECT issue_id FROM actors WHERE id = 'worker-0'").get()?.issue_id, 'I1');
+    } finally {
+      release();
+    }
+    await client.request(rebind);
+    assert.equal(grants('worker-0').additional[0].issueId, 'I99');
+    assert.equal(grants('worker-1').additional, undefined);
+    assert.ok(!calls.mock.calls.some(call => call.arguments[0] === path.join(dir, 'worker-1')));
+
+    const moved = path.join(dir, 'moved');
+    fs.mkdirSync(moved);
+    await client.request({ op: 'actor.patch', actorId: 'coord', patch: { workspace: { kind: 'dir', root: moved } } });
+    for (const id of workers) {
+      const scope = grants(id).additional.at(-1);
+      const expected = path.join(realpath(moved), 'deliverables', scope.issueId);
+      assert.equal(scope.deliverablesDir, process.platform === 'win32' ? expected.toLowerCase() : expected);
+    }
+    assert.deepEqual(pathsInTx, [], 'both direct and inherited scope changes should reuse precomputed paths');
   });
 
   it('hoists synchronous fs I/O out of BEGIN IMMEDIATE across actor.upsert, actor.patch, turn.acquire, and execution.gate', async () => {
