@@ -1,4 +1,4 @@
-// Bounded per-DB B-tree header-index & sparse C-bitmask cache for Dream invariants & friction.
+// Bounded per-DB B-tree header-index & sparse C-bitmask cache for diagnostic invariants & friction.
 // - Uses connection-local TEMP triggers (`__leaf_mm_mut`) + `PRAGMA data_version` + `total_changes()` +
 //   tail `MAX(rowid)` tracking (with graceful read-only fallback) so cross-table writes (`inbox`, `actors`,
 //   `sync_actions`, `view_entries`, `issues`) never thrash `messages_meta` caches while every UPDATE/DELETE/
@@ -14,7 +14,7 @@ const FULL_CHUNK_PLACEHOLDERS = Array.from({ length: META_FETCH_CHUNK_SIZE }, ()
 
 export const MAX_OWNERSHIP_HOPS = 16;
 
-export const DREAM_SUBTREE_CTE = `WITH RECURSIVE subtree(id, depth) AS (
+export const SUBTREE_CTE = `WITH RECURSIVE subtree(id, depth) AS (
   SELECT ? AS id, 0 AS depth
   UNION
   SELECT a.id, s.depth + 1 FROM actors a
@@ -131,7 +131,7 @@ interface CachedDbStmts {
   nthTailRowid?: ArrayCapableStmt; nthTailRowidBounded?: ArrayCapableStmt;
   globalHeaders?: ArrayCapableStmt; globalHeadersBounded?: ArrayCapableStmt; globalHeadersAfter?: ArrayCapableStmt;
   globalSignals?: ArrayCapableStmt; globalSignalsBounded?: ArrayCapableStmt; globalSignalsAfter?: ArrayCapableStmt;
-  frictionMetaRange?: ArrayCapableStmt; frictionMetaFullChunk?: ArrayCapableStmt; inTxWipeCount?: number;
+  frictionMetaRange?: ArrayCapableStmt; frictionMetaFullChunk?: ArrayCapableStmt;
 }
 
 const dbStmtsCache = new WeakMap<object, CachedDbStmts>();
@@ -140,8 +140,6 @@ function getDbStmts(db: DatabaseSync): CachedDbStmts {
   if (!entry) dbStmtsCache.set(db, (entry = {}));
   return entry;
 }
-
-export function getMessagesMetaInTxWipeCount(db: DatabaseSync): number { return dbStmtsCache.get(db)?.inTxWipeCount ?? 0; }
 
 export function isReadOnlyQueryOnlyDb(db: DatabaseSync): boolean {
   const stmts = getDbStmts(db);
@@ -265,8 +263,6 @@ export function syncMessagesMetaRowCache(
   allowReadOnlySnapshotTx = false,
 ): WriteDeltaSyncResult {
   if (isDbInTransaction(db) && !allowReadOnlySnapshotTx) {
-    const stmts = getDbStmts(db);
-    stmts.inTxWipeCount = (stmts.inTxWipeCount ?? 0) + 1;
     rowCache?.clear();
     Object.assign(state, createWriteDeltaState());
     return { kind: 'invalidated', maxRowid: 0, inTransaction: true };
@@ -677,7 +673,7 @@ function forEachMetaRow(stmt: ArrayCapableStmt, args: readonly number[], ridSet:
 }
 
 /**
- * Fetches `meta` for missed step rows in `dream-friction-digest.ts`, filtering in C to only rows
+ * Fetches `meta` for missed step rows in `friction-digest.ts`, filtering in C to only rows
  * that contain friction JSON keys and using cached range/chunk prepared statements.
  */
 export function fetchFrictionMetaByRowIds(db: DatabaseSync, rids: readonly number[]): Map<number, string> {

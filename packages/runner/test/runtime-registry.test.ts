@@ -296,7 +296,7 @@ describe('RuntimeRegistry: OSS multi-runtime isolation, sticky handover, 429/403
       }
 
       const b4iiEph = registry.acquire({
-        agentType: 'agy', actorId: 'dream-1', actorKind: 'worker',
+        agentType: 'agy', actorId: 'cmd-1', actorKind: 'command',
         priorRuntimeId: 'rt-a', priorSessionId: 's-eph', priorLastTurnAtMs: tDrain - 1_000, priorCompacted: false, nowMs: tDrain,
       });
       assert.equal(b4iiEph.ok, true);

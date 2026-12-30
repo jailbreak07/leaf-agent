@@ -7,7 +7,7 @@ import { startKernel } from '../../kernel/src/index.ts';
 import { runCtxMain } from '../src/ctx/index.ts';
 import { cleanCtxTestEnv } from './helpers/clean-ctx-env.ts';
 
-describe('ctx friction ledger (add / list -> Dream input)', () => {
+describe('ctx friction ledger (add / list)', () => {
   it('records structured friction notes via note.create and filters them via ctx friction list', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-ctx-friction-'));
     const kernel = await startKernel({

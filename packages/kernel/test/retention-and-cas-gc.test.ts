@@ -21,11 +21,11 @@ import {
   type KernelDb,
 } from '../src/index.ts';
 import {
-  evaluateDreamFrictionDigest,
+  evaluateFrictionDigest,
   extractStepFrictionRecord,
   isStepFrictionRecord,
-} from '../src/protocol/handlers/dream-friction-digest.ts';
-import { evaluateDreamConservationInvariants } from '../src/protocol/handlers/dream-invariants.ts';
+} from '../src/protocol/handlers/friction-digest.ts';
+import { evaluateConservationInvariants } from '../src/protocol/handlers/diagnostics-invariants.ts';
 import { IdleProjectSweeper } from '../src/scheduler/idle-sweep.ts';
 import {
   DEFAULT_IDLE_WORKER_TTL_MS,
@@ -582,7 +582,7 @@ describe('CAS GC: raw + .zst blobs, indexed sweep plan, and step-friction hydrat
       assert.equal(parsed1.stepsCount, steps.length);
       assert.deepEqual(parsed1.stepFriction, extracted);
 
-      const digestNoTraces = evaluateDreamFrictionDigest(k.db.raw, { actorId: 'root', actorKind: 'root' }, now + 1000);
+      const digestNoTraces = evaluateFrictionDigest(k.db.raw, { actorId: 'root', actorKind: 'root' }, now + 1000);
       assert.equal(digestNoTraces.ctxSql.totalCalls, 6);
       assert.equal(digestNoTraces.ctxSql.errorCalls, 3);
       assert.equal(digestNoTraces.ctxSql.burstCount, 3);
@@ -596,7 +596,7 @@ describe('CAS GC: raw + .zst blobs, indexed sweep plan, and step-friction hydrat
     }
   });
 
-  it('hydrates legacy CAS-only rows (without stepFriction) via tracesDir, respects maxCasHydrationsPerCall, caches missing/corrupt blobs, and exposes diagnostics without triggering Dream', async () => {
+  it('hydrates legacy CAS-only rows (without stepFriction) via tracesDir, respects maxCasHydrationsPerCall, caches missing/corrupt blobs, and exposes diagnostics', async () => {
     const { dir, db, cleanup } = openTempKernelDb('leaf-cas-hydrate-');
     const tracesDir = path.join(dir, 'traces');
     fs.mkdirSync(tracesDir, { recursive: true });
@@ -629,22 +629,22 @@ describe('CAS GC: raw + .zst blobs, indexed sweep plan, and step-friction hydrat
       insMsg.run('msg-cas-missing', 't-miss', now - 4000, JSON.stringify({ stepsCasSha256: missingSha, stepsCount: 1 }));
       insMsg.run('msg-cas-corrupt', 't-corr', now - 3900, JSON.stringify({ stepsCasSha256: corruptSha, stepsCount: 1 }));
 
-      const noTraces = evaluateDreamFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now);
+      const noTraces = evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now);
       assert.equal(noTraces.ctxSql.totalCalls, 0);
 
-      const c1 = evaluateDreamFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now, {
+      const c1 = evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now, {
         tracesDir,
         maxCasHydrationsPerCall: 2,
       });
-      const c2 = evaluateDreamFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now, {
+      const c2 = evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now, {
         tracesDir,
         maxCasHydrationsPerCall: 2,
       });
-      const c3 = evaluateDreamFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now, {
+      const c3 = evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now, {
         tracesDir,
         maxCasHydrationsPerCall: 2,
       });
-      const c4 = evaluateDreamFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now, {
+      const c4 = evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now, {
         tracesDir,
         maxCasHydrationsPerCall: 2,
       });
@@ -655,7 +655,7 @@ describe('CAS GC: raw + .zst blobs, indexed sweep plan, and step-friction hydrat
       assert.equal(c4.ctxErrorClusters[0]?.count, 5);
 
       fs.unlinkSync(blob.blobPath);
-      const cachedHit = evaluateDreamFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now, {
+      const cachedHit = evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now, {
         tracesDir,
         maxCasHydrationsPerCall: 0,
       });
@@ -676,18 +676,6 @@ describe('CAS GC: raw + .zst blobs, indexed sweep plan, and step-friction hydrat
         });
         assert.equal(diag.selfAudit.frictionDigest.ctxSql.totalCalls, 10);
         assert.equal(diag.selfAudit.frictionDigest.ctxErrorClusters.length, 2);
-
-        const compactRes = await k2.client.request<{ dreamTriggered: boolean; dreamActorId?: string }>({
-          op: 'compact.commit',
-          compact: {
-            actorId: 'root',
-            dreamEvery: 1,
-            notes: [{ content: 'handoff summary for dream test' }],
-          },
-        });
-        assert.equal(compactRes.dreamTriggered, false);
-        assert.equal(compactRes.dreamActorId, undefined);
-        assert.equal(k2.db.raw.prepare("SELECT 1 FROM inbox WHERE kind = 'dream' LIMIT 1").get(), undefined);
       } finally {
         await k2.cleanup();
       }
@@ -721,15 +709,15 @@ describe('CAS GC: raw + .zst blobs, indexed sweep plan, and step-friction hydrat
         }
       });
 
-      const cold = evaluateDreamFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now + 1000);
+      const cold = evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now + 1000);
       assert.equal(cold.scannedRows, 2000);
       assert.equal(cold.contextBloat.oversizedMeta.length, 1);
       assert.equal(cold.contextBloat.oversizedMeta[0]?.rowCount, 3);
 
       const t0 = performance.now();
-      const warm = evaluateDreamFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now + 1000);
+      const warm = evaluateFrictionDigest(db.raw, { actorId: 'root', actorKind: 'root' }, now + 1000);
       const warmMs = performance.now() - t0;
-      assert.ok(warmMs < 15, `expected warm evaluateDreamFrictionDigest < 15ms, got ${warmMs.toFixed(2)}ms`);
+      assert.ok(warmMs < 15, `expected warm evaluateFrictionDigest < 15ms, got ${warmMs.toFixed(2)}ms`);
       assert.equal(warm.ctxSql.totalCalls, cold.ctxSql.totalCalls);
       assert.deepEqual(warm.contextBloat.oversizedMeta, cold.contextBloat.oversizedMeta);
     } finally {
@@ -1602,7 +1590,7 @@ describe('Kernel memory bounds, orphan command recovery, and SQL/vault hardening
     }
   });
 
-  it('dream-invariants.ts enforces case-sensitive GLOB dedup_key matching and guards malformed JSON with CASE WHEN json_valid', () => {
+  it('diagnostics-invariants.ts enforces case-sensitive GLOB dedup_key matching and guards malformed JSON with CASE WHEN json_valid', () => {
     const { db, cleanup } = openTempKernelDb('leaf-invariants-r1-');
     const now = Date.now();
 
@@ -1635,7 +1623,7 @@ describe('Kernel memory bounds, orphan command recovery, and SQL/vault hardening
         )
         .run(now - 50_000, now - 50_000, now - 40_000, now - 40_000, now - 30_000, now - 30_000);
 
-      const projReport = evaluateDreamConservationInvariants(
+      const projReport = evaluateConservationInvariants(
         db.raw,
         { actorId: 'proj-a', actorKind: 'project', projectId: 'proj-a' },
         now,
@@ -1712,7 +1700,7 @@ describe('Kernel memory bounds, orphan command recovery, and SQL/vault hardening
           'note-dead-pinned',
           'w-dead-1',
           'note',
-          'pinned_dream_memory_token',
+          'pinned_memory_token',
           JSON.stringify({ systemPin: 1 }),
         );
         seedMessage('msg-dead-2a', 'w-dead-2', 'assistant', 'dead_worker_two_token');

@@ -10,7 +10,7 @@ import type { TurnTrace } from './turn-trace.ts';
 //      reservation retention when unconfirmed or ledger write fails).
 //   3. `computeTurnRetryAndDrainDisposition` (+ thin `settleApiTurnRetryFailure`) — unified
 //      retryability, per-seq circuit-breaker partition, mixed-batch partial drain, retry-exhausted
-//      escalation alert, finalActorStatus, and turnAttemptSettlement calculation.
+//      escalation alert, and turnAttemptSettlement calculation.
 
 import { RELEASE_CANARY_ACTOR_ID } from '../../platform/src/turn-target.ts';
 import type {
@@ -354,7 +354,7 @@ export type CommitBoundaryRecoveryResult =
  * Executes `client.commitBoundary` with unified conflict-class recovery across all 3 `BoundaryStale`
  * classes (`actor_state_changed`, `context_generation_changed`, `view_watermark_changed`) plus
  * `actor_version_changed`, enforcing external-compact safety redlines (zero stale drain/outbound/
- * waits/viewEntries/Dream-close, `'released'` settlement, and 2x STALE non-consuming parity).
+ * waits/viewEntries, `'released'` settlement, and 2x STALE non-consuming parity).
  */
 export async function commitBoundaryWithConflictRecovery(
   opts: CommitBoundaryWithConflictRecoveryOptions,
@@ -671,14 +671,13 @@ export interface TurnRetryAndDrainDisposition {
   readonly billingHold?: { quarantine: BoundaryQuarantineInput; alert: InboxPostInput };
   readonly preserveInbox: boolean;
   readonly effectiveDrainInboxSeqs: number[] | undefined;
-  readonly finalActorStatus: 'idle' | 'closed';
   readonly turnAttemptSettlement: TurnAttemptSettlementInput;
 }
 
 /**
  * Single authoritative calculation of turn retryability, per-seq circuit-breaker partition,
  * mixed-batch partial drain (`exhaustedSeqs` only while retrying remaining seqs), retry-exhausted
- * escalation alert, `finalActorStatus`, and `turnAttemptSettlement` shared across API and Harness.
+ * escalation alert, and `turnAttemptSettlement` shared across API and Harness.
  */
 export function computeTurnRetryAndDrainDisposition(
   input: TurnRetryAndDrainDispositionInput,
@@ -837,11 +836,6 @@ export function computeTurnRetryAndDrainDisposition(
         : input.pendingDrainSeqs;
   const effectiveDrainInboxSeqs = rawDrainSeqs.length > 0 ? [...rawDrainSeqs] : undefined;
 
-  const isOneShotDream = input.actor.kind === 'worker' && input.actor.id.startsWith('dream-');
-  const finalActorStatus: 'idle' | 'closed' =
-    toolCallDuringHandshake ? 'idle'
-      : isOneShotDream && !preserveInbox && !input.effectiveInterrupted && !input.aborted && !retryableFailure ? 'closed' : 'idle';
-
   const turnAttemptSettlement: TurnAttemptSettlementInput = toolCallDuringHandshake
     ? { status: 'failed', hadProgress: false, stepsCompleted: 0, failureReason: 'tool_call_during_handshake' }
     : retryPartition
@@ -872,7 +866,7 @@ export function computeTurnRetryAndDrainDisposition(
     ...(retryExhaustedAlerts.length === 1 ? { retryExhaustedAlert: retryExhaustedAlerts[0] } : {}),
     ...(loginHold ? { loginHold } : {}),
     ...(billingHold ? { billingHold } : {}),
-    preserveInbox, effectiveDrainInboxSeqs, finalActorStatus, turnAttemptSettlement,
+    preserveInbox, effectiveDrainInboxSeqs, turnAttemptSettlement,
   };
 }
 

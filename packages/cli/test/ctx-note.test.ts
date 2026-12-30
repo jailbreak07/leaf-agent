@@ -5,7 +5,6 @@ import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import {
-  DREAM_PIN_CAPABILITY,
   createWorkerCapabilityProxy,
   sanitizeWorkerKernelRequest,
 } from '../../execd/src/index.ts';
@@ -81,28 +80,20 @@ describe('ctx note CLI & pinned-note audit contracts', () => {
       const st1 = JSON.parse(status1.out) as {
         pinnedNotes: { count: number; tokens: number };
         compactCount: number;
-        dreamEvery: number;
-        nextDreamIn: number | null;
       };
       assert.equal(st1.pinnedNotes.count, 2);
       assert.ok(st1.pinnedNotes.tokens > 0);
       assert.equal(st1.compactCount, 0);
-      assert.equal(st1.nextDreamIn, null);
 
       const statusText = await captureCtx(['status'], env, fx.dir);
       assert.ok(statusText.out.includes('pinned_notes: 2 notes'));
-      assert.doesNotMatch(statusText.out, /dream: next/);
       assert.ok(!statusText.out.includes('compacts:'));
-      const rootStatus = await captureCtx(['status'], rootEnv, fx.dir);
-      assert.doesNotMatch(rootStatus.out, /dream:/i);
 
       await captureCtx(['compact', '-m', 'First handoff', '--sources', createdObj.id], rootEnv, fx.dir);
       const st2 = JSON.parse((await captureCtx(['status', '--json'], rootEnv, fx.dir)).out) as {
         compactCount: number;
-        nextDreamIn: number | null;
       };
       assert.equal(st2.compactCount, 1);
-      assert.equal(st2.nextDreamIn, null);
 
       const unpinRes = await captureCtx(['note', 'unpin', plainObj.id, '--json'], env, fx.dir);
       assert.equal((JSON.parse(unpinRes.out) as { unpinned: boolean }).unpinned, true);
@@ -277,7 +268,7 @@ describe('ctx note CLI & pinned-note audit contracts', () => {
       assert.equal(isPinnedScopeVisibleToWorkers('[{"subtree":["agent1"]}]', ['agent1'], ['proj-live-1']), true);
 
       assert.equal(isActorAuthorizedForAllPinnedAudit(fx.db.raw, 'agent1'), true);
-      assert.equal(isActorAuthorizedForAllPinnedAudit(fx.db.raw, 'dream-w1'), true);
+      assert.equal(isActorAuthorizedForAllPinnedAudit(fx.db.raw, 'dream-w1'), false);
       assert.equal(isActorAuthorizedForAllPinnedAudit(fx.db.raw, 'worker-1'), false);
       assert.equal(isActorAuthorizedForAllPinnedAudit(fx.db.raw, 'worker-dead-1'), false);
       assert.equal(isActorAuthorizedForAllPinnedAudit(fx.db.raw, 'unregistered-actor'), false);
@@ -324,9 +315,7 @@ describe('ctx note CLI & pinned-note audit contracts', () => {
       await assert.rejects(() => captureCtx(['note', 'list', '--pinned', '--all'], fx.envFor('worker-1'), fx.dir), /Forbidden:.*--pinned --all/i);
       await assert.rejects(() => captureCtx(['note', 'list', '--pinned', '--all'], fx.envFor('unregistered-actor'), fx.dir), /Forbidden:.*--pinned --all/i);
 
-      const dreamLocalRes = await captureCtx(['note', 'list', '--pinned', '--all', '--json'], fx.envFor('dream-w1'), fx.dir);
-      assert.equal(dreamLocalRes.code, 0);
-      assert.equal((JSON.parse(dreamLocalRes.out) as AllPinnedNoteRecord[]).length, 7);
+      await assert.rejects(() => captureCtx(['note', 'list', '--pinned', '--all'], fx.envFor('dream-w1'), fx.dir), /Forbidden:.*--pinned --all/i);
 
       const workerPolicyRes = sanitizeWorkerKernelRequest(
         { id: 'r1', op: 'note.list_pinned_all', limit: 50 },
@@ -335,43 +324,6 @@ describe('ctx note CLI & pinned-note audit contracts', () => {
       assert.equal(workerPolicyRes.ok, false);
       assert.equal(workerPolicyRes.code, 'PERMISSION_DENIED');
 
-      const dreamPolicyRes = sanitizeWorkerKernelRequest(
-        { id: 'r2', op: 'note.list_pinned_all', limit: 50 },
-        {
-          actorId: 'dream-w1',
-          actorKind: 'worker',
-          parentId: 'agent1',
-          parentKind: 'root',
-          isDreamWorker: true,
-          capabilities: [DREAM_PIN_CAPABILITY],
-        },
-      );
-      assert.equal(dreamPolicyRes.ok, true);
-
-      const dreamProxySock = path.join(fx.dir, 'dream-proxy.sock');
-      const dreamProxy = createWorkerCapabilityProxy({
-        socketPath: dreamProxySock,
-        upstreamSocketPath: fx.sockPath,
-        actorId: 'dream-w1',
-        actorKind: 'worker',
-        parentId: 'agent1',
-        parentKind: 'root',
-        isDreamWorker: true,
-        capabilities: [DREAM_PIN_CAPABILITY],
-      });
-      await dreamProxy.start();
-      proxies.push(dreamProxy);
-
-      const dreamSandboxedEnv = cleanCtxTestEnv({
-        LEAF_CTX_PROXY_SOCK: dreamProxySock,
-        LEAF_STATE_DB: path.join(fx.dir, 'nonexistent-sandboxed.db'),
-        LEAF_TRACES_DIR: fx.tracesDir,
-        LEAF_ACTOR_ID: 'dream-w1',
-      });
-      const dreamProxyCli = await captureCtx(['note', 'list', '--pinned', '--all', '--json'], dreamSandboxedEnv, fx.dir);
-      assert.equal(dreamProxyCli.code, 0);
-      assert.equal((JSON.parse(dreamProxyCli.out) as AllPinnedNoteRecord[]).length, 7);
-
       const workerProxySock = path.join(fx.dir, 'worker-proxy.sock');
       const workerProxy = createWorkerCapabilityProxy({
         socketPath: workerProxySock,
@@ -379,7 +331,6 @@ describe('ctx note CLI & pinned-note audit contracts', () => {
         actorId: 'worker-1',
         actorKind: 'worker',
         parentId: 'agent1',
-        parentKind: 'root',
       });
       await workerProxy.start();
       proxies.push(workerProxy);

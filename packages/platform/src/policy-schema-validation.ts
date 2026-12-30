@@ -10,8 +10,6 @@ import { isForbiddenUploadRootPath, isSensitiveFilePath } from './security-polic
 export const POLICY_SCHEMA_VERSION = 1 as const;
 export const COMPACT_AT_TOKENS_MIN = 4_000;
 export const COMPACT_AT_TOKENS_MAX = 400_000;
-export const DREAM_EVERY_COMPACTS_MIN = 0;
-export const DREAM_EVERY_COMPACTS_MAX = 100;
 export const RUNNER_MAX_CONCURRENCY_MIN = 1;
 export const RUNNER_MAX_CONCURRENCY_MAX = 64;
 export const NODE_DISPATCH_FALLBACK_DELAY_MIN_MS = 0;
@@ -28,7 +26,6 @@ export type PolicyRoleName =
   | 'coder'
   | 'reviewer'
   | 'ui'
-  | 'dream'
   | 'tool'
   | 'root'
   | 'project'
@@ -71,7 +68,6 @@ export interface LeafRuntimePolicyFields {
   modelMap?: Record<string, string>;
   roleModels?: RoleModelsPolicy;
   compactAtTokens?: number;
-  dreamEveryCompacts?: number;
   runnerMaxConcurrency?: number;
   workFileRoots?: string[];
   /** Former settings workspaces retained for file reads only. */
@@ -137,7 +133,6 @@ export const ALLOWED_POLICY_ROLES = new Set<string>([
   'coder',
   'reviewer',
   'ui',
-  'dream',
   'tool',
   'root',
   'project',
@@ -152,7 +147,6 @@ export const ALLOWED_POLICY_FIELD_KEYS = new Set<string>([
   'modelMap',
   'roleModels',
   'compactAtTokens',
-  'dreamEveryCompacts',
   'runnerMaxConcurrency',
   'workFileRoots',
   'historicalWorkFileRoots',
@@ -439,12 +433,6 @@ export function validatePolicyDocument(raw: unknown): LeafRuntimePolicy {
   if (raw.roleModels !== undefined) out.roleModels = validateRoleModels(raw.roleModels);
   if (raw.compactAtTokens !== undefined) {
     out.compactAtTokens = validateIntInRange(raw.compactAtTokens, 'compactAtTokens', COMPACT_AT_TOKENS_MIN, COMPACT_AT_TOKENS_MAX);
-  }
-  if (raw.dreamEveryCompacts !== undefined) {
-    // Legacy policy files may still carry this retired scheduler setting. Validate
-    // its shape for corruption detection, then intentionally drop it from runtime
-    // policy so it cannot re-enable Dream scheduling.
-    validateIntInRange(raw.dreamEveryCompacts, 'dreamEveryCompacts', DREAM_EVERY_COMPACTS_MIN, DREAM_EVERY_COMPACTS_MAX);
   }
   if (raw.runnerMaxConcurrency !== undefined) {
     out.runnerMaxConcurrency = validateIntInRange(raw.runnerMaxConcurrency, 'runnerMaxConcurrency', RUNNER_MAX_CONCURRENCY_MIN, RUNNER_MAX_CONCURRENCY_MAX);

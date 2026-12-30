@@ -259,8 +259,8 @@ export class PinScopeValidationError extends Error {
 const GLOBAL_WILDCARD_PIN_SCOPES = new Set(['*', 'all', 'global', 'owner', 'workspace']);
 // Keep legacy `'project'` accepted in persisted `systemPin` scope rules so existing
 // workspace notes storing `{"roles":["project","root","worker"]}` continue to parse cleanly.
-const ROLE_PIN_SCOPES = new Set(['root', 'master', 'project', 'worker', 'dream']);
-const ALLOWED_RULE_ROLE_VALUES = new Set(['*', 'all', 'root', 'master', 'project', 'worker', 'dream']);
+const ROLE_PIN_SCOPES = new Set(['root', 'master', 'project', 'worker']);
+const ALLOWED_RULE_ROLE_VALUES = new Set(['*', 'all', 'root', 'master', 'project', 'worker']);
 const ALLOWED_PIN_RULE_KEYS = new Set(['roles', 'include', 'subtree', 'exclude']);
 const RESERVED_GARBAGE_LITERALS = new Set([
   'null',
@@ -343,6 +343,7 @@ function validatePinScopeToken(
 
 function validatePinScopeRuleObject(
   rawObj: Record<string, unknown>,
+  stored: boolean,
 ): { rule: PinScopeRuleObject; hasWildcard: boolean } {
   for (const key of Object.keys(rawObj)) {
     if (!ALLOWED_PIN_RULE_KEYS.has(key)) {
@@ -365,9 +366,11 @@ function validatePinScopeRuleObject(
         throw new PinScopeValidationError('Pin scope rule "roles" entries must be strings');
       }
       const norm = item.trim().toLowerCase();
+      // A retired role in an old pin must not suppress its other recipients.
+      if (stored && norm === 'dream') continue;
       if (!norm || !ALLOWED_RULE_ROLE_VALUES.has(norm)) {
         throw new PinScopeValidationError(
-          `Invalid role "${item}" in pin scope rule "roles" (allowed: *, all, root, master, project, worker, dream)`,
+          `Invalid role "${item}" in pin scope rule "roles" (allowed: *, all, root, master, project, worker)`,
         );
       }
       roles.push(norm);
@@ -448,6 +451,10 @@ function validatePinScopeRuleObject(
  *   `PinScopeValidationError` (`code = 'INVALID_ARGUMENT'`).
  */
 export function parseAndNormalizePinScope(rawScope: string): ParsedPinScope {
+  return parsePinScope(rawScope, false);
+}
+
+function parsePinScope(rawScope: string, stored: boolean): ParsedPinScope {
   if (typeof rawScope !== 'string') {
     throw new PinScopeValidationError('Pin scope must be a non-empty string');
   }
@@ -478,7 +485,7 @@ export function parseAndNormalizePinScope(rawScope: string): ParsedPinScope {
           if (validated.hasWildcard) hasWildcard = true;
           rules.push(validated.token);
         } else if (item && typeof item === 'object' && !Array.isArray(item)) {
-          const validated = validatePinScopeRuleObject(item as Record<string, unknown>);
+          const validated = validatePinScopeRuleObject(item as Record<string, unknown>, stored);
           if (validated.hasWildcard) hasWildcard = true;
           rules.push(validated.rule);
         } else {
@@ -496,7 +503,7 @@ export function parseAndNormalizePinScope(rawScope: string): ParsedPinScope {
     }
 
     if (parsed && typeof parsed === 'object') {
-      const validated = validatePinScopeRuleObject(parsed as Record<string, unknown>);
+      const validated = validatePinScopeRuleObject(parsed as Record<string, unknown>, stored);
       const rules: PinScopeRuleItem[] = [validated.rule];
       return {
         normalized: JSON.stringify(rules),
@@ -561,7 +568,6 @@ export function collectActorAncestors(db: DatabaseSync, actorId: string): string
 
 export function buildActorScopes(actor: ScopeActorDescriptor): string[] {
   const role = actor.kind === 'root' ? 'master' : actor.kind;
-  const isDream = actor.id.startsWith('dream-');
   const projectTokens: string[] = [];
   if (actor.projectId) {
     const projectLower = actor.projectId.toLowerCase();
@@ -578,7 +584,6 @@ export function buildActorScopes(actor: ScopeActorDescriptor): string[] {
       'workspace',
       actor.kind,
       role,
-      ...(isDream ? ['dream'] : []),
       actor.id,
       `actor:${actor.id}`,
       ...projectTokens,
@@ -623,7 +628,7 @@ export function matchesPinnedScopes(
 
   let parsed: ParsedPinScope;
   try {
-    parsed = parseAndNormalizePinScope(rawScope);
+    parsed = parsePinScope(rawScope, true);
   } catch {
     return false;
   }
@@ -799,25 +804,7 @@ export function isPinnedScopeVisibleToWorkers(
 /**
  * Checks whether `actorId` is authorized to run the workspace-wide pinned-note audit
  * (`ctx note list --pinned --all` / `note.list_pinned_all`).
- * Strictly fail-closed: permits only `root`, literal `'root'`/`'user'`,
- * or a verified Dream worker (a `worker` whose parent is `root` and which has received
- * a `kind='dream'` inbox trigger from that root parent).
  */
-export function hasVerifiedDreamTrigger(
-  db: DatabaseSync,
-  actorId: string,
-  parentId: string,
-): boolean {
-  const dreamTrigger = db
-    .prepare(
-      `SELECT 1 AS ok FROM inbox
-       WHERE target_actor_id = ? AND sender_id = ? AND kind = 'dream'
-       LIMIT 1`,
-    )
-    .get(actorId, parentId) as { ok: number } | undefined;
-  return Boolean(dreamTrigger);
-}
-
 export function isActorAuthorizedForAllPinnedAudit(
   db: DatabaseSync,
   actorId: string | null | undefined,
@@ -827,19 +814,9 @@ export function isActorAuthorizedForAllPinnedAudit(
   if (trimmed === 'root' || trimmed === 'user') return true;
   try {
     const row = db
-      .prepare(`SELECT id, kind, parent_id FROM actors WHERE id = ? LIMIT 1`)
-      .get(trimmed) as { id: string; kind: string; parent_id: string | null } | undefined;
-    if (!row) return false;
-    if (row.kind === 'root') return true;
-    if (row.kind === 'worker' && row.parent_id) {
-      const parent = db
-        .prepare(`SELECT id, kind FROM actors WHERE id = ? LIMIT 1`)
-        .get(row.parent_id) as { id: string; kind: string } | undefined;
-      if (parent?.kind === 'root' && hasVerifiedDreamTrigger(db, trimmed, parent.id)) {
-        return true;
-      }
-    }
-    return false;
+      .prepare(`SELECT kind FROM actors WHERE id = ? LIMIT 1`)
+      .get(trimmed) as { kind: string } | undefined;
+    return row?.kind === 'root';
   } catch {
     return false;
   }
@@ -877,7 +854,7 @@ function isPinnedScopeOrphaned(
 ): boolean {
   let parsed: ParsedPinScope;
   try {
-    parsed = parseAndNormalizePinScope(rawScope);
+    parsed = parsePinScope(rawScope, true);
   } catch {
     return true;
   }
@@ -888,7 +865,7 @@ function isPinnedScopeOrphaned(
 }
 
 /**
- * Lists ALL active system-pinned notes across every scope in the workspace DB (Root/Dream audit),
+ * Lists ALL active system-pinned notes across every scope in the workspace DB (root audit),
  * annotating each note with `workerVisible` and `orphanedTarget` so dead-actor zombie pins and
  * unintended worker-visibility gaps are immediately visible.
  */

@@ -6,12 +6,12 @@ import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { KernelClient, KernelServer, openKernelDb, writeTraceBlobAtomic } from '../src/index.ts';
 import { openReadOnlyDb } from '../../store/src/index.ts';
-import { evaluateDreamConservationInvariants } from '../src/protocol/handlers/dream-invariants.ts';
+import { evaluateConservationInvariants } from '../src/protocol/handlers/diagnostics-invariants.ts';
 import {
   captureMessagesMetaSyncHint,
   scanGlobalMessageMetaHeaders,
   scanInvariantSignalRows,
-} from '../src/protocol/handlers/dream-invariants-cache.ts';
+} from '../src/protocol/handlers/diagnostics-invariants-cache.ts';
 import type { KernelHandlerContext } from '../src/protocol/handlers/handler-context.ts';
 import {
   checkSystemdUnitDriftMemoized,
@@ -476,7 +476,7 @@ describe('off-thread system.diagnostics, systemd stat memoization & telemetry co
     assert.equal(payload.meta.contextTokens, 8_500);
     assert.equal((payload.meta.usage as { contextTokens?: number }).contextTokens, 8_500);
 
-    // Verify end-to-end against SQLite evaluateDreamConservationInvariants for step + API rows
+    // Verify end-to-end against SQLite evaluateConservationInvariants for step + API rows
     const db = openKernelDb(':memory:');
     const now = Date.now();
     try {
@@ -488,7 +488,7 @@ describe('off-thread system.diagnostics, systemd stat memoization & telemetry co
       );
       ins.run('m-payload', now - 1000, JSON.stringify(payload.meta));
       ins.run('m-api', now - 500, JSON.stringify({ usage: apiTelemetry, contextTokens: apiTelemetry.contextTokens, inputTokens: apiTelemetry.inputTokens }));
-      const report = evaluateDreamConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, now);
+      const report = evaluateConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, now);
       const tel = report.checks.find((c) => c.law === 'telemetry_conservation')!;
       assert.equal(tel.status, 'ok', tel.summary);
       assert.equal(tel.count, 0);

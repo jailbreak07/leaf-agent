@@ -235,7 +235,6 @@ describe('Kernel policy RPC (policy.get / policy.set / policy.diff) and root-onl
       rootToken,
       patch: {
         compactAtTokens: 160_000,
-        dreamEveryCompacts: 7,
         defaultModel: 'openai/gpt-5',
         modelMap: { 'legacy/*': 'anthropic/claude-sonnet' },
       },
@@ -264,7 +263,6 @@ describe('Kernel policy RPC (policy.get / policy.set / policy.diff) and root-onl
       expectedRevision: 0,
       patch: {
         compactAtTokens: 160_000,
-        dreamEveryCompacts: 7,
         defaultModel: 'openai/gpt-5',
         modelMap: { 'legacy/*': 'anthropic/claude-sonnet' },
       },
@@ -287,28 +285,15 @@ describe('Kernel policy RPC (policy.get / policy.set / policy.diff) and root-onl
       /revision conflict/i,
     );
 
-    // policy.get ignores the retired Dream cadence while preserving active settings
     const get1 = await client.request<PolicySnapshot>({
       op: 'policy.get',
       actorId: 'root-main',
       rootToken,
     });
     assert.equal(get1.policy.compactAtTokens, 160_000);
-    assert.equal(get1.policy.dreamEveryCompacts, undefined);
     assert.equal(get1.policy.defaultModel, 'openai/gpt-5');
     assert.deepEqual(get1.policy.modelMap, { 'legacy/*': 'anthropic/claude-sonnet' });
     assert.equal(set1.changes.length, 3);
-
-    // Compact commit never schedules the retired Dream worker
-    const compactRes = await client.request<{ dreamEvery: number; dreamTriggered: boolean }>({
-      op: 'compact.commit',
-      compact: {
-        actorId: 'root-main',
-        notes: [{ content: 'compacted summary', sources: [] }],
-      },
-    });
-    assert.equal(compactRes.dreamEvery, 0);
-    assert.equal(compactRes.dreamTriggered, false);
 
     // TurnScheduler resolves defaultModel & modelMap via PolicyStore for engine halts
     await client.request({
@@ -330,19 +315,11 @@ describe('Kernel policy RPC (policy.get / policy.set / policy.diff) and root-onl
       actorId: 'root-main',
       rootToken,
       expectedRevision: 1,
-      path: 'dreamEveryCompacts',
+      path: 'compactAtTokens',
       unset: true,
     });
     assert.equal(unsetRes.revision, 2);
-    assert.equal(unsetRes.policy.dreamEveryCompacts, undefined);
-    const compactAfterUnset = await client.request<{ dreamEvery: number }>({
-      op: 'compact.commit',
-      compact: {
-        actorId: 'root-main',
-        notes: [{ content: 'compacted summary 2', sources: ['note:compact-1'] }],
-      },
-    });
-    assert.equal(compactAfterUnset.dreamEvery, 0);
+    assert.equal(unsetRes.policy.compactAtTokens, undefined);
   });
 });
 

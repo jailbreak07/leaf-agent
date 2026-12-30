@@ -50,21 +50,18 @@ export function resolveHostDeliverablesDir(
   let actor: {
     id: string;
     kind: string;
-    name?: string | null;
     parent_id?: string | null;
     project_id?: string | null;
     issue_id?: string | null;
   } | undefined;
   try {
     actor = db.prepare(
-      'SELECT id, kind, name, parent_id, project_id, issue_id FROM actors WHERE id = ?',
+      'SELECT id, kind, parent_id, project_id, issue_id FROM actors WHERE id = ?',
     ).get(actorId) as typeof actor;
   } catch {
     return null;
   }
   if (!actor || actor.kind !== 'worker') return null;
-  // A display name cannot disprove a local runner's access to this issue.
-  if (purpose !== 'grant' && typeof actor.name === 'string' && actor.name.trim().toLowerCase() === 'dream') return null;
   const rawIssueId = typeof actor.issue_id === 'string' ? actor.issue_id.trim().toUpperCase() : '';
   if (!ISSUE_DELIVERABLES_ID_RE.test(rawIssueId)) return null;
 

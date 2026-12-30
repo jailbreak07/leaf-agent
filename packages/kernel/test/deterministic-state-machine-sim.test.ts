@@ -370,7 +370,7 @@ async function simulate(t: TestContext, seed: number, steps: number, coverage: S
     else assert.deepEqual(seqs, decision.exhaustedSeqs);
     const id = `msg-${step}`;
     const boundary = {
-      ...identity(turn), idempotencyKey: `final-${step}`, actorStatus: decision.finalActorStatus,
+      ...identity(turn), idempotencyKey: `final-${step}`, actorStatus: 'idle',
       turnAttemptSettlement: decision.turnAttemptSettlement, drainInboxSeqs: seqs,
       outboundInbox: decision.retryExhaustedAlerts,
       messages: [{ id, role: 'assistant', kind: 'text', summary: result }],
@@ -400,7 +400,7 @@ async function simulate(t: TestContext, seed: number, steps: number, coverage: S
     const snapshot = store.readActorContextSnapshot(actorId);
     trace('compact', actorId, snapshot.contextGeneration);
     const compact = {
-      ...identity(turn), notes: [{ id: `note-${step}`, content: `summary-${step}` }], skipDream: true,
+      ...identity(turn), notes: [{ id: `note-${step}`, content: `summary-${step}` }],
       watermarkPos: snapshot.viewWatermarkPos, expectedContextGeneration: snapshot.contextGeneration,
       idempotencyKey: `compact-${step}`,
     };

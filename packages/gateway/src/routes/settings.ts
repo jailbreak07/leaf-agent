@@ -901,23 +901,13 @@ export function syncSettingsPolicy(
     const normalizedTool =
       rawTool && rawTool.toLowerCase() !== 'auto' && rawTool.toLowerCase() !== 'default' ? rawTool : '';
     const prevToolModel = policy.roleModels?.tool?.model?.trim() || undefined;
-    const prevDreamModel = policy.roleModels?.dream?.model?.trim() || undefined;
-    const dreamAlignedWithTool = prevDreamModel === undefined || prevDreamModel === prevToolModel;
     if (normalizedTool) {
       const targetToolModel = resolvePolicyToolModelTarget(normalizedTool, effectiveSettings ?? readEffectiveSettings(ctx));
-      const nextRoleModels: Record<string, { model: string }> = {};
       if (targetToolModel !== prevToolModel) {
-        nextRoleModels.tool = { model: targetToolModel };
-      }
-      if (dreamAlignedWithTool && targetToolModel !== prevDreamModel) {
-        nextRoleModels.dream = { model: targetToolModel };
-      }
-      if (Object.keys(nextRoleModels).length > 0) {
-        changes.roleModels = nextRoleModels;
+        changes.roleModels = { tool: { model: targetToolModel } };
       }
     } else {
       if (prevToolModel !== undefined) unsetPaths.push('roleModels.tool.model');
-      if (prevDreamModel !== undefined && dreamAlignedWithTool) unsetPaths.push('roleModels.dream.model');
     }
   }
   const topLevelRestoreKeys = [...new Set([
@@ -938,7 +928,6 @@ export function syncSettingsPolicy(
         restore[key] = value;
         if (key === 'roleModels') {
           if (policy.roleModels?.tool?.model === undefined) remove.push('roleModels.tool.model');
-          if (policy.roleModels?.dream?.model === undefined) remove.push('roleModels.dream.model');
         }
       }
     }

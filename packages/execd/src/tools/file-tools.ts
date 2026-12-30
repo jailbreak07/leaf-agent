@@ -83,12 +83,8 @@ export interface SharedToolRuntimeContext {
 	sandboxPolicy?: Partial<Omit<SandboxPolicy, "worktreeRoot" | "writeScope">>;
 	/** Actor ID executing these tools (used as senderId for post). */
 	actorId: string;
-	/** Actor kind (`root` | `project` | `worker` | `dream`); drives the capability-proxy allowlist. */
+	/** Actor kind (`root` | `project` | `worker`); drives the capability-proxy allowlist. */
 	actorKind?: string | null;
-	/** Optional server-verified capabilities (e.g. `["dream:pin"]`); NEVER derived from caller input. */
-	capabilities?: readonly string[];
-	/** Explicit server-verified Dream worker flag; NEVER inferred from `actorId` prefix. */
-	isDreamWorker?: boolean;
 	/** Parent actor ID (target when post uses to: "parent"). */
 	parentId?: string | null;
 	/** Optional project ID associated with the executing actor. */

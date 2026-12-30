@@ -30,7 +30,7 @@ import { ensureRootDeliverablesDirSync } from '../../platform/src/index.ts';
 import { selectedRootWorkspace, findOwningCoordinatorWorkDir, provisionActorIssueDeliverablesDirs } from './issue-deliverables.ts';
 import type { LocalRuntimeConfig } from './local-runtime-env.ts';
 import { reconcileKernelAccountFatal } from './provider-error-classifier.ts';
-import { isVerifiedDreamActorTurn, resolveDreamCapabilities, startRunnerCtxProxy } from './runner-ctx-proxy.ts';
+import { startRunnerCtxProxy } from './runner-ctx-proxy.ts';
 import { readPersistedSessionWatermark } from './session-watermark.ts';
 import type { PromptTruncationInfo, TurnTimingTracker } from './turn-telemetry.ts';
 import type { ActiveToolKeyTracker, StepBoundaryInterruptController, TurnWatchdogHandle } from './turn-watchdog.ts';
@@ -267,7 +267,6 @@ export async function executeDelegateMode(ctx: {
   }
   // Build runtimeEnv AFTER beginTurn() using effectiveWtInfo.worktreeRoot so LEAF_WORKTREE_ROOT never retains a deleted worktree.
   const rawRuntimeEnv = buildDelegateRuntimeEnv(params, effectiveWtInfo.worktreeRoot, env);
-  const verifiedDreamTurn = isVerifiedDreamActorTurn(params.actor, params.peekedInbox, (id) => params.store.actors.get(id));
   const isReadOnlyDelegateTurn = effectiveSandboxMode === 'read_only' || (Array.isArray(effectiveWtInfo.writeScope) && effectiveWtInfo.writeScope.length === 0);
   const persistent = isReadOnlyDelegateTurn ? undefined : selectedRootWorkspace(params.actor, params.store, env, true);
   const rootReportsDir =
@@ -278,7 +277,7 @@ export async function executeDelegateMode(ctx: {
     ? []
     : persistent
       ? (rootReportsDir ? [rootReportsDir] : [])
-      : provisionActorIssueDeliverablesDirs({ actor: params.actor, store: params.store, env, isDreamWorker: verifiedDreamTurn });
+      : provisionActorIssueDeliverablesDirs({ actor: params.actor, store: params.store, env });
   const issueDeliverablesDir = issueDeliverablesDirs[0] ?? null;
   if (issueDeliverablesDir) rawRuntimeEnv.LEAF_DELIVERABLES_DIR = issueDeliverablesDir;
 
@@ -607,7 +606,6 @@ export async function executeDelegateMode(ctx: {
         const runnerProxy = await startRunnerCtxProxy({
           kernelSockPath, actorId: params.actor.id, actorKind: params.actor.kind ?? null,
           parentId: params.actor.parentId ?? null, projectId: params.actor.projectId ?? null,
-          isDreamWorker: verifiedDreamTurn, capabilities: resolveDreamCapabilities(verifiedDreamTurn),
           baseRuntimeEnv: runtimeEnv, ...(execdClient ? { execdClient } : {}),
           executionLease: params.turnId ? { turnId: params.turnId, ...(params.leaseEpoch !== undefined ? { leaseEpoch: params.leaseEpoch } : {}) } : null,
           env,

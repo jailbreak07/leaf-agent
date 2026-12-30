@@ -142,16 +142,6 @@ export {
   type HistoryDeleteReconcileResult,
 } from './protocol/handlers/history.ts';
 export {
-  DEFAULT_DREAM_EVERY_COMPACTS,
-  DREAM_CLEAN_SKIP_REASON,
-  evaluateDreamHygieneGate,
-  hasDreamConservationViolations,
-  hasDreamFrictionDigestSignals,
-  resolveDreamEveryCompacts,
-  type DreamHygieneGateResult,
-  type DreamHygieneGateScope,
-} from './protocol/handlers/dream.ts';
-export {
   KernelDb,
   openKernelDb,
   tryLockHostWriteback,

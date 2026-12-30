@@ -464,42 +464,26 @@ describe('resolveCatEntry & ReadOnlyLocalStore inline fallback on missing/expire
   });
 });
 
-describe('verified read-only Dream worker visibility for parent compact notes & inbox', () => {
-  const { makeStoreEnv } = useTempDirs('leaf-i3723-dream-vis-');
+describe('worker visibility for parent compact notes & inbox', () => {
+  const { makeStoreEnv } = useTempDirs('leaf-worker-vis-');
 
   function makeDb() {
-    const { dbPath, tracesDir, rw } = openCatCasFixture(makeStoreEnv, 'leaf-dream-vis-');
+    const { dbPath, tracesDir, rw } = openCatCasFixture(makeStoreEnv, 'leaf-worker-vis-');
     const now = 1_797_230_500_000;
     const insActor = rw.prepare(
       `INSERT INTO actors (id, kind, name, parent_id, project_id, status, read_only)
        VALUES (?, ?, ?, ?, ?, 'idle', ?)`,
     );
     insActor.run('agent1', 'root', 'Master', null, null, 0);
-    insActor.run('w-root-child', 'worker', 'RootChild', 'agent1', null, 0);
-    insActor.run('dream-agent1-c1', 'worker', 'dream-agent1-c1', 'agent1', null, 1);
-
     insActor.run('proj1', 'root', 'Project One', 'agent1', 'proj1', 0);
     insActor.run('w-proj1', 'worker', 'Proj1Worker', 'proj1', 'proj1', 0);
     insActor.run('w-proj1-ro', 'worker', 'Proj1RoWorker', 'proj1', 'proj1', 1);
-    insActor.run('dream-proj1-c3', 'worker', 'dream-proj1-c3', 'proj1', 'proj1', 1);
-    insActor.run('dream-proj1-wrongsender', 'worker', 'dream-proj1-wrongsender', 'proj1', 'proj1', 0);
-    insActor.run('dream-proj1-notrigger', 'worker', 'dream-proj1-notrigger', 'proj1', 'proj1', 0);
-
-    insActor.run('proj2', 'worker', 'Project Two', 'agent1', 'proj2', 0);
-    insActor.run('w-proj2', 'worker', 'Proj2Worker', 'proj2', 'proj2', 0);
-    insActor.run('proj-isolated', 'worker', 'Isolated Project', null, 'proj-isolated', 0);
-
     const insInbox = rw.prepare(
       `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, deliver_at, created_at)
        VALUES (?, ?, ?, NULL, ?, ?, ?)`,
     );
     insInbox.run('agent1', 'user', 'input', JSON.stringify({ text: 'Owner verbatim directive for agent1' }), now, now);
     insInbox.run('proj1', 'user', 'input', JSON.stringify({ text: 'Owner directive for proj1' }), now, now);
-    insInbox.run('proj2', 'user', 'input', JSON.stringify({ text: 'Secret proj2 directive' }), now, now);
-    insInbox.run('proj-isolated', 'user', 'input', JSON.stringify({ text: 'Isolated project secret' }), now, now);
-    insInbox.run('dream-agent1-c1', 'agent1', 'dream', JSON.stringify({ dream: true, sourceActorId: 'agent1' }), now, now);
-    insInbox.run('dream-proj1-c3', 'proj1', 'dream', JSON.stringify({ dream: true, sourceActorId: 'proj1' }), now, now);
-    insInbox.run('dream-proj1-wrongsender', 'w-proj1', 'dream', JSON.stringify({ dream: true, sourceActorId: 'proj1' }), now, now);
 
     const insMsg = rw.prepare(
       `INSERT INTO messages_meta (id, actor_id, role, kind, summary, trace_id, created_at, meta)
@@ -514,20 +498,8 @@ describe('verified read-only Dream worker visibility for parent compact notes & 
        VALUES (?, ?, ?, ?, 'raw', ?, NULL, 0)`,
     );
 
-    insMsg.run('note101', 'agent1', 'system', 'compact', 'Full agent1 compact handoff', null, now, JSON.stringify({ content: 'Full agent1 compact handoff' }));
-    insView.run('agent1', 'note101', 'compact', 1, null);
-
-    const agentViewBlob = writeCasBlob(tracesDir, 'Agent1 view-only trace payload', 'raw');
-    insTrace.run('tool-agent1-view', agentViewBlob.sha256, agentViewBlob.bytes, agentViewBlob.bytes, now);
-    insView.run('agent1', 'tool-agent1-view', 'tool', 2, 'tool-agent1-view');
-
     insMsg.run('note201', 'proj1', 'system', 'compact', 'Full proj1 compact handoff', null, now, JSON.stringify({ content: 'Full proj1 compact handoff' }));
     insView.run('proj1', 'note201', 'compact', 1, null);
-    insMsg.run('note202', 'w-proj1', 'system', 'note', 'Worker in proj1 note', null, now, JSON.stringify({ content: 'Worker in proj1 note' }));
-
-    insMsg.run('note301', 'proj2', 'system', 'compact', 'Secret proj2 compact handoff', null, now, JSON.stringify({ content: 'Secret proj2 compact handoff' }));
-    insMsg.run('note401', 'proj-isolated', 'system', 'compact', 'Secret isolated compact handoff', null, now, JSON.stringify({ content: 'Secret isolated compact handoff' }));
-
     const orphanBlob = writeCasBlob(tracesDir, 'ORPHAN_TRACE_SECRET', 'raw');
     insTrace.run('tool-orphan', orphanBlob.sha256, orphanBlob.bytes, orphanBlob.bytes, now);
 
@@ -535,105 +507,18 @@ describe('verified read-only Dream worker visibility for parent compact notes & 
     return { dbPath, tracesDir, now };
   }
 
-  it('allows verified read-only root Dream (dream-agent1-c1) to read parent compact note101, view_entries, and workspace inbox while blocking orphan traces', () => {
+  it('blocks orphan traces for workers and fails closed for unregistered actors', () => {
     const { dbPath, tracesDir, now } = makeDb();
     withReadOnlyDb(dbPath, (ro) => {
-      const scope = resolveActorVisibilityScope(ro, 'dream-agent1-c1');
-      assert.equal(scope.unrestricted, false);
-      assert.equal(scope.actorExists, true);
-      assert.equal(scope.dreamAuditParentId, 'agent1');
-      assert.equal(scope.visibleActorIds, null);
-
-      assert.equal(
-        resolveCatEntry(ro, tracesDir, 'note101', now, { viewerActorId: 'dream-agent1-c1' })?.content,
-        'Full agent1 compact handoff',
-      );
-      assert.equal(
-        resolveCatEntry(ro, tracesDir, '101', now, { viewerActorId: 'dream-agent1-c1' })?.content,
-        'Full agent1 compact handoff',
-      );
-      assert.equal(
-        resolveCatEntry(ro, tracesDir, 'tool-agent1-view', now, { viewerActorId: 'dream-agent1-c1' })?.content,
-        'Agent1 view-only trace payload',
-      );
-      assert.equal(
-        resolveCatEntry(ro, tracesDir, 'inbox:agent1:1', now, { viewerActorId: 'dream-agent1-c1' })?.content,
-        'Owner verbatim directive for agent1',
-      );
-      assert.equal(
-        resolveCatEntry(ro, tracesDir, 'inbox:1', now, { viewerActorId: 'dream-agent1-c1' })?.content,
-        'Owner verbatim directive for agent1',
-      );
-      assert.equal(
-        canActorReadInboxRow(ro, 'dream-agent1-c1', { target_actor_id: 'agent1', sender_id: 'user' }),
-        true,
-      );
-      assert.equal(canActorReadMemoryScope('actor:agent1', scope), true);
-
-      assert.equal(
-        resolveCatEntry(ro, tracesDir, 'note401', now, { viewerActorId: 'dream-agent1-c1' })?.content,
-        'Secret isolated compact handoff',
-      );
-      assert.equal(
-        resolveCatEntry(ro, tracesDir, 'inbox:proj-isolated:4', now, { viewerActorId: 'dream-agent1-c1' })?.content,
-        'Isolated project secret',
-      );
-      assert.equal(resolveCatEntry(ro, tracesDir, 'tool-orphan', now, { viewerActorId: 'dream-agent1-c1' }), null);
-    });
-  });
-
-  it('resolves verified root Dream (dream-proj1-c3) audit parent metadata and opens workspace read-only retrieval', () => {
-    const { dbPath, tracesDir, now } = makeDb();
-    withReadOnlyDb(dbPath, (ro) => {
-      const scope = resolveActorVisibilityScope(ro, 'dream-proj1-c3');
-      assert.equal(scope.unrestricted, false);
-      assert.equal(scope.actorExists, true);
-      assert.equal(scope.dreamAuditParentId, 'proj1');
-      assert.equal(scope.visibleActorIds, null);
-
-      assert.equal(
-        resolveCatEntry(ro, tracesDir, 'note201', now, { viewerActorId: 'dream-proj1-c3' })?.content,
-        'Full proj1 compact handoff',
-      );
-      assert.equal(
-        resolveCatEntry(ro, tracesDir, 'note202', now, { viewerActorId: 'dream-proj1-c3' })?.content,
-        'Worker in proj1 note',
-      );
-      assert.equal(
-        resolveCatEntry(ro, tracesDir, 'inbox:proj1:2', now, { viewerActorId: 'dream-proj1-c3' })?.content,
-        'Owner directive for proj1',
-      );
-      assert.equal(canActorReadMemoryScope('actor:proj1', scope), true);
-      assert.equal(canActorReadMemoryScope('actor:w-proj1', scope), true);
-      assert.equal(canActorReadMemoryScope('actor:proj2', scope), true);
-      assert.equal(canActorReadMemoryScope('root', scope), true);
-      assert.equal(
-        resolveCatEntry(ro, tracesDir, 'note101', now, { viewerActorId: 'dream-proj1-c3' })?.content,
-        'Full agent1 compact handoff',
-      );
-      assert.equal(
-        resolveCatEntry(ro, tracesDir, 'inbox:agent1:1', now, { viewerActorId: 'dream-proj1-c3' })?.content,
-        'Owner verbatim directive for agent1',
-      );
-      assert.equal(resolveCatEntry(ro, tracesDir, 'tool-orphan', now, { viewerActorId: 'dream-proj1-c3' }), null);
-    });
-  });
-
-  it('never grants Dream audit metadata to spoofed/triggerless dream-* actors or ordinary workers, and fails closed for unregistered actors', () => {
-    const { dbPath, tracesDir, now } = makeDb();
-    withReadOnlyDb(dbPath, (ro) => {
-      for (const nonDreamActor of ['dream-proj1-wrongsender', 'dream-proj1-notrigger', 'w-proj1-ro']) {
-        const scope = resolveActorVisibilityScope(ro, nonDreamActor);
-        assert.equal(scope.dreamAuditParentId, null, `${nonDreamActor} must NOT receive Dream audit metadata`);
+      for (const workerId of ['w-proj1', 'w-proj1-ro']) {
         assert.equal(
-          resolveCatEntry(ro, tracesDir, 'note201', now, { viewerActorId: nonDreamActor })?.content,
+          resolveCatEntry(ro, tracesDir, 'note201', now, { viewerActorId: workerId })?.content,
           'Full proj1 compact handoff',
         );
-        assert.equal(resolveCatEntry(ro, tracesDir, 'tool-orphan', now, { viewerActorId: nonDreamActor }), null);
+        assert.equal(resolveCatEntry(ro, tracesDir, 'tool-orphan', now, { viewerActorId: workerId }), null);
       }
-      for (const unknownActor of ['', '   ', 'dream-unregistered']) {
+      for (const unknownActor of ['', '   ', 'unregistered']) {
         const scope = resolveActorVisibilityScope(ro, unknownActor);
-        assert.equal(scope.dreamAuditParentId ?? null, null);
         assert.equal(scope.actorExists, false);
         assert.equal(resolveCatEntry(ro, tracesDir, 'note201', now, { viewerActorId: unknownActor }), null);
         assert.equal(resolveCatEntry(ro, tracesDir, 'inbox:proj1:2', now, { viewerActorId: unknownActor }), null);

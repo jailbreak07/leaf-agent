@@ -526,7 +526,7 @@ export class ScheduleWindowRotationPolicy implements RuntimeSelectorPolicy {
     }
 
     // Branch 4: Prior is DRAINING / DRAIN_OVERFLOW / RESTING (and healthy)
-    const role = ctx.actorRole ?? inferActorRoleClass(ctx.actorKind, ctx.actorId);
+    const role = ctx.actorRole ?? inferActorRoleClass(ctx.actorKind);
     const idleTtl = this.idleCacheTtlMs[role];
     const hardDeadlineMs = priorPhase.window
       ? priorPhase.window.shiftEndMs + this.hardDrainOffsetMs[role]

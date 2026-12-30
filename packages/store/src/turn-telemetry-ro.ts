@@ -7,7 +7,7 @@ import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { parseCliPrefixFromModel } from '../../platform/src/turn-target.ts';
 import { safeParseJson } from './json.ts';
 
-export type TurnTelemetryRole = 'root' | 'delegate' | 'dream';
+export type TurnTelemetryRole = 'root' | 'delegate';
 
 export interface LatencyPercentileSummary { count: number; p50: number | null; p95: number | null; }
 
@@ -206,11 +206,8 @@ export function parseExtractedJsonTuple(raw: unknown): unknown[] | null {
 }
 
 export function classifyActorRole(
-  actorId: string | null | undefined,
   actorKind: string | null | undefined,
 ): TurnTelemetryRole {
-  const id = typeof actorId === 'string' ? actorId.trim() : '';
-  if (id.startsWith('dream-')) return 'dream';
   const kind = typeof actorKind === 'string' ? actorKind.trim().toLowerCase() : '';
   if (kind === 'root') return 'root';
   return 'delegate';
@@ -355,7 +352,7 @@ function createWindowAcc(): WindowAcc {
   return {
     turnCount: 0, turnWallMs: [], inboxQueueWaitMs: [], harnessSpawnMs: [], llmTtftMs: [], thinkingMs: [], toolExecMs: [],
     input: 0, uncachedInput: 0, cacheRead: 0, cacheWrite: 0, output: 0,
-    byRole: { root: emptyRole(), delegate: emptyRole(), dream: emptyRole() },
+    byRole: { root: emptyRole(), delegate: emptyRole() },
     nonZeroExitCount: 0, alreadyActiveCount: 0, timeoutCount: 0, byErrorCode: new Map(), promptTruncationCount: 0,
   };
 }
@@ -458,7 +455,7 @@ function recordTupleRowIntoWindow(
 
 function finalizeWindow(acc: WindowAcc): TurnTelemetryWindowSummary {
   const byRole = {} as Record<TurnTelemetryRole, RoleTokenTelemetry>;
-  for (const role of ['root', 'delegate', 'dream'] as const) {
+  for (const role of ['root', 'delegate'] as const) {
     const rb = acc.byRole[role];
     byRole[role] = {
       turnCount: rb.turnCount,
@@ -560,7 +557,7 @@ export function queryTurnTelemetryDiagnostics(
   const acc24h = createWindowAcc();
 
   for (const row of sampled) {
-    const role = classifyActorRole(row.actor_id, row.actor_kind);
+    const role = classifyActorRole(row.actor_kind);
     const tuple = parseExtractedJsonTuple(row.ext);
     const tokens = extractPromptTokensFromTuple(tuple);
     const summaryAlreadyActive = row.summary_already_active === 1;

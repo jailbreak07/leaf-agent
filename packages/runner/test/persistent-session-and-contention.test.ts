@@ -915,7 +915,7 @@ process.stdin.on('end', () => {
 
     const hostEnv: NodeJS.ProcessEnv = {
       LEAF_ROOT_TOKEN_SECRET: secret,
-      LEAF_ROOT_ALLOWED_ACTORS: 'agent1,proj-ok,omitted-kind,unknown-kind,dream-1,cmd-1,bad.actor',
+      LEAF_ROOT_ALLOWED_ACTORS: 'agent1,proj-ok,omitted-kind,unknown-kind,other-1,cmd-1,bad.actor',
       LEAF_CTX_PROXY_DIR: proxyDir,
     };
 
@@ -926,7 +926,7 @@ process.stdin.on('end', () => {
     assert.equal(isAuthorizedForRootToken('omitted-kind', null, hostEnv), false);
     assert.equal(isAuthorizedForRootToken('omitted-kind', '', hostEnv), false);
     assert.equal(isAuthorizedForRootToken('unknown-kind', 'unknown', hostEnv), false);
-    assert.equal(isAuthorizedForRootToken('dream-1', 'dream', hostEnv), false);
+    assert.equal(isAuthorizedForRootToken('other-1', 'other', hostEnv), false);
     assert.equal(isAuthorizedForRootToken('cmd-1', 'command', hostEnv), false);
     assert.equal(isAuthorizedForRootToken('worker-1', 'worker', hostEnv), false);
     assert.equal(isAuthorizedForRootToken('bad.actor', 'root', hostEnv), false);
@@ -947,7 +947,7 @@ process.stdin.on('end', () => {
     const unknownKindProxy = await startRunnerCtxProxy({
       kernelSockPath: upstreamSock,
       actorId: 'unknown-kind',
-      actorKind: 'dream',
+      actorKind: 'other',
       env: hostEnv,
     });
 
@@ -972,7 +972,7 @@ process.stdin.on('end', () => {
       assert.equal((okRes.data as { actorId: string }).actorId, 'agent1');
       const hitsBeforeDenied = upstreamHits;
 
-      // Omitted & dream/unknown actorKind are strictly denied before upstream
+      // Omitted & unknown actorKind are strictly denied before upstream
       const deniedOmitted = await sendNdjsonRpc(omittedKindProxy.proxySocketPath!, {
         id: 'd1',
         op: 'policy.set',
@@ -981,13 +981,13 @@ process.stdin.on('end', () => {
       assert.equal(deniedOmitted.ok, false);
       assert.equal((deniedOmitted.error as { code: string }).code, 'PERMISSION_DENIED');
 
-      const deniedDream = await sendNdjsonRpc(unknownKindProxy.proxySocketPath!, {
+      const deniedOther = await sendNdjsonRpc(unknownKindProxy.proxySocketPath!, {
         id: 'd2',
         op: 'policy.set',
         patch: {},
       });
-      assert.equal(deniedDream.ok, false);
-      assert.equal((deniedDream.error as { code: string }).code, 'PERMISSION_DENIED');
+      assert.equal(deniedOther.ok, false);
+      assert.equal((deniedOther.error as { code: string }).code, 'PERMISSION_DENIED');
       assert.equal(upstreamHits, hitsBeforeDenied, 'denied omitted/unknown actorKind must never reach upstream');
     } finally {
       await rootProxy.close();
@@ -1918,7 +1918,7 @@ process.stdin.on('data', (chunk) => {
     }
   });
 
-  it('buildToolRuntimeEnv uses fail-closed isAuthorizedForRootToken & mintRootToken (blocks dream, null, undefined, and dotted actorId)', () => {
+  it('buildToolRuntimeEnv uses fail-closed isAuthorizedForRootToken & mintRootToken (blocks unrecognized roles, null, undefined, and dotted actorId)', () => {
     const secret = 'r2-b3-root-secret-0123456789abcdef';
     const baseOpts = {
       dbPath: '/tmp/state.db',
@@ -1929,11 +1929,11 @@ process.stdin.on('data', (chunk) => {
     const envWithAllowlist: NodeJS.ProcessEnv = {
       PATH: '/usr/bin',
       LEAF_ROOT_TOKEN_SECRET: secret,
-      LEAF_ROOT_ALLOWED_ACTORS: 'agent1,proj-ok,dream-actor,null-actor,undef-actor,dot.actor',
+      LEAF_ROOT_ALLOWED_ACTORS: 'agent1,proj-ok,other-actor,null-actor,undef-actor,dot.actor',
     };
 
     for (const badCase of [
-      { actorId: 'dream-actor', actorKind: 'dream' },
+      { actorId: 'other-actor', actorKind: 'other' },
       { actorId: 'null-actor', actorKind: null },
       { actorId: 'undef-actor', actorKind: undefined },
       { actorId: 'proj-ok', actorKind: 'worker' },

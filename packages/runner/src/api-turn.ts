@@ -120,15 +120,12 @@ function buildMaxStepsEscalationAlert(params: {
   const targetActorId = resolveEscalationTargetActorId(params.store, params.actor);
   const seqKey = params.pendingDrainSeqs.slice(0, 32).join(',') || params.turnId;
   const label = params.actor.name && params.actor.name !== params.actor.id ? `${params.actor.name} (${params.actor.id})` : params.actor.id;
-  const isDream = params.actor.kind === 'worker' && params.actor.id.startsWith('dream-');
   const isUserTarget = targetActorId === 'user' || targetActorId === 'owner';
   const text = isUserTarget
     ? params.actor.kind === 'root'
       ? `本轮任务步骤过多（已达单轮 ${params.maxSteps} 步上限），系统已自动暂停并恢复待命，不会继续空转。你可以直接发下一条消息让我接着处理，或把任务拆小一点。`
       : `后台任务因单轮步骤达到上限（${params.maxSteps} 步）已自动暂停，不会继续消耗资源。如需继续，可以重新发起该任务。`
-    : isDream
-      ? `ALERT: ${label} hit maxSteps (${params.maxSteps}) without completing its turn; marked non-retryable and closed.`
-      : `ALERT: ${label} hit maxSteps (${params.maxSteps}) without completing its turn; marked non-retryable and placed on hold (ctx actor resume ${params.actor.id} after inspection).`;
+    : `ALERT: ${label} hit maxSteps (${params.maxSteps}) without completing its turn; marked non-retryable and placed on hold (ctx actor resume ${params.actor.id} after inspection).`;
   return {
     targetActorId, senderId: params.actor.id, kind: 'alert', readUrgency: 'now',
     dedupKey: `max_steps_reached:${params.actor.id}:${seqKey}${params.issueId ? ':' + params.issueId : ''}`,
@@ -488,7 +485,6 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
       : prepareApiSystemPrompt({
           actor, model, store, env,
           workerScope: apiWorkerMeta.workerScope,
-          isDream: apiWorkerMeta.isDream,
           sandboxMode: effectiveApiSandboxMode,
           skillsDirs: config.skillsDirs, coreConfigPath: config.coreConfigPath,
           onTruncation: (info) => apiPromptTruncations.push(info),
@@ -1747,7 +1743,6 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
               actorId: config.actorId, trace, store, seenInboxSeqs, modelMessages, stepMessages, readTraceBodies,
             })
           : { mode: 'off' as const, drainedSeqs: [] as number[], injectedCount: 0 };
-      const isDreamWorker = actor.kind === 'worker' && actor.id.startsWith('dream-');
       const truncatedDrainSeqs: number[] = isOutputTruncatedFinal
         ? isHandshake
           ? [...pendingDrainSeqs]
@@ -1756,7 +1751,7 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
       let drainPendingOnCommit =
         !isStepInterrupted &&
         !isOutputTruncatedFinal &&
-        (isFinalStep || (hitMaxSteps && (actor.kind === 'root' || isDreamWorker)));
+        (isFinalStep || (hitMaxSteps && actor.kind === 'root'));
       const commitDrainSeqs = isOutputTruncatedFinal
         ? [
             ...new Set([
@@ -1801,9 +1796,9 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
         actualCostCents: stepCostCents,
         spendItems: [...stepSpendItems],
         actorStatus: isOutputTruncatedFinal
-          ? (isHandshake ? 'idle' : (truncatedDisposition?.finalActorStatus ?? 'idle'))
+          ? 'idle'
           : isFinalStep || hitMaxSteps || isStepInterrupted
-            ? (isDreamWorker && !isStepInterrupted ? 'closed' : hitMaxSteps && actor.kind !== 'root' ? 'held' : 'idle')
+            ? (hitMaxSteps && actor.kind !== 'root' ? 'held' : 'idle')
             : 'running',
         turnAttemptSettlement: isOutputTruncatedFinal
           ? (isHandshake

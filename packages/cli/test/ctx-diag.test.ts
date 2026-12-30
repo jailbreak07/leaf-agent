@@ -258,7 +258,7 @@ describe('ctx diag CLI, telemetry, RUM and refresh contracts', () => {
           cacheRead: 96_000,
           output: 4_500,
           weightedCacheHitRate: 0.8,
-          byRole: { root: { turnCount: 3 }, project: { turnCount: 2 }, delegate: { turnCount: 6 }, dream: { turnCount: 1 } },
+          byRole: { root: { turnCount: 3 }, project: { turnCount: 2 }, delegate: { turnCount: 6 } },
         },
         faults: {
           nonZeroExitCount: 2,
@@ -273,7 +273,6 @@ describe('ctx diag CLI, telemetry, RUM and refresh contracts', () => {
     assert.equal(ttLines.length, 3);
     assert.match(ttLines[0]!, /^turn_telemetry\(24h\): turns=12 wall=1500\/4200ms ttft=320\/900ms /);
     assert.match(ttLines[1]!, /tokens\(24h\): in=120000 cacheRead=96000\(hit=80%\) out=4500 roles\(root=3 proj=2 del=6\)$/);
-    assert.doesNotMatch(ttLines[1]!, /dream=/);
     assert.match(ttLines[2]!, /faults\(1h\/24h\): nonZero=1\/2\(25%\/16\.7%\) alreadyActive=1\/1 timeout=0\/1 trunc=1\/2 /);
     for (const line of ttLines) assert.doesNotMatch(line, /[\r\n]/);
 

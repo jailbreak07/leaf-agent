@@ -2663,7 +2663,7 @@ async function runD5Sub100Recover() {
       '    const { KernelClient } = await import(process.env.LEAF_KERNEL_CLIENT_MOD);',
       '    const kc = new KernelClient(process.env.LEAF_TEST_KERNEL_SOCK);',
       '    await kc.connect();',
-      '    await kc.request({ op: "compact.commit", compact: { actorId: "agent1", notes: [{ content: "D5 handoff summary", sources: [] }], idempotencyKey: "d5-cmp-100-ok", turnId: process.env.LEAF_TURN_ID, leaseEpoch: Number(process.env.LEAF_LEASE_EPOCH), skipDream: true } });',
+      '    await kc.request({ op: "compact.commit", compact: { actorId: "agent1", notes: [{ content: "D5 handoff summary", sources: [] }], idempotencyKey: "d5-cmp-100-ok", turnId: process.env.LEAF_TURN_ID, leaseEpoch: Number(process.env.LEAF_LEASE_EPOCH) } });',
       '    await kc.close();',
       '    console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: "sid-d5-100-ok", step_index: 2, state: "DONE", step_type: "tool", tool_name: "bash", call_id: "c-cmp", output: "compacted" } }));',
       '    console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: "sid-d5-100-ok", step_index: 3, state: "DONE", step_type: "agent_response", usage: { input_tokens: 6200, output_tokens: 20, cache_read_tokens: 100000 } } }));',

@@ -899,7 +899,7 @@ describe('agy-homes GC lineage safety, slot allowlists & quarantine renames', ()
         LEAF_EPHEMERAL_HOME_ROOT: ephRoot,
         LEAF_RUNNER_CACHE_DIR: operatorCacheDir,
       },
-      actor: { id: 'dream-root-c9', kind: 'worker', name: 'dream-root-c9' } as never,
+      actor: { id: RELEASE_CANARY_ACTOR_ID, kind: 'worker', name: 'Canary' } as never,
       cwd: tmpDir,
       turnId: 'turn-p2-6-7',
       runtime: { id: 'slot-1', seedHomeDir: seedHome },
@@ -940,7 +940,6 @@ describe('one-shot ephemeral homes, active-turn leases, coordinator tool cache, 
 
   it('classifies one-shot native actors and routes them to ephemeral homes that clean up with zero agy-homes dir', async () => {
     assert.equal(isOneShotNativeActor({ id: RELEASE_CANARY_ACTOR_ID, kind: 'worker' }), true);
-    assert.equal(isOneShotNativeActor({ id: 'dream-root-c3', kind: 'worker' }), true);
     assert.equal(isOneShotNativeActor({ id: 'root', kind: 'root' }), false);
     assert.equal(isOneShotNativeActor({ id: 'proj-1', kind: 'project' }), false);
     assert.equal(isOneShotNativeActor({ id: 'del-sim-1234', kind: 'worker' }), false);
@@ -954,29 +953,28 @@ describe('one-shot ephemeral homes, active-turn leases, coordinator tool cache, 
     const mockClient = { socketPath: path.join(tmpDir, 'kernel.sock') } as never;
     const mockStore = { dbPath } as never;
     const agyHomesDir = path.join(tmpDir, 'agy-homes');
-    for (const actorId of [RELEASE_CANARY_ACTOR_ID, 'dream-root-c7']) {
-      const prepared = await prepareAgyChildEnv({
-        tracesDir: tmpDir,
-        client: mockClient,
-        store: mockStore,
-        baseEnv: { PATH: '/usr/bin:/bin' },
-        actor: { id: actorId, kind: 'worker', name: actorId } as never,
-        cwd: tmpDir,
-        turnId: 'turn-oneshot-1',
-        runtime: { id: 'slot-1', seedHomeDir: seedHome },
-        dbPath,
-        ephemeralOneShot: true,
-        trackActiveLease: true,
-      });
+    const actorId = RELEASE_CANARY_ACTOR_ID;
+    const prepared = await prepareAgyChildEnv({
+      tracesDir: tmpDir,
+      client: mockClient,
+      store: mockStore,
+      baseEnv: { PATH: '/usr/bin:/bin' },
+      actor: { id: actorId, kind: 'worker', name: actorId } as never,
+      cwd: tmpDir,
+      turnId: 'turn-oneshot-1',
+      runtime: { id: 'slot-1', seedHomeDir: seedHome },
+      dbPath,
+      ephemeralOneShot: true,
+      trackActiveLease: true,
+    });
 
-      assert.equal(prepared.homeMode, 'ephemeral');
-      assert.ok(prepared.homeDir && fs.existsSync(prepared.homeDir));
-      assert.equal(fs.existsSync(agyHomesDir), false, `one-shot actor ${actorId} must NOT create agy-homes dir`);
-      assert.equal(prepared.env.HOME, prepared.homeDir);
+    assert.equal(prepared.homeMode, 'ephemeral');
+    assert.ok(prepared.homeDir && fs.existsSync(prepared.homeDir));
+    assert.equal(fs.existsSync(agyHomesDir), false, `one-shot actor ${actorId} must NOT create agy-homes dir`);
+    assert.equal(prepared.env.HOME, prepared.homeDir);
 
-      await prepared.cleanup();
-      assert.equal(fs.existsSync(prepared.homeDir!), false, `cleanup must delete ephemeral home for ${actorId}`);
-    }
+    await prepared.cleanup();
+    assert.equal(fs.existsSync(prepared.homeDir!), false, `cleanup must delete ephemeral home for ${actorId}`);
   });
 
   it('tracks active-turn leases for persistent native actors and configures coordinator tool cache with overrides & fail-safe fallback', async () => {

@@ -58,9 +58,6 @@ export interface ActorContextWatermark {
 export interface ActorStatusSnapshot extends ActorContextWatermark {
   actorId: string;
   actor: Record<string, unknown> | null;
-  dreamEvery: number;
-  nextDreamIn: number | null;
-  nextDreamInCompacts: number | null;
   inboxReady: number;
   inboxScheduled: number;
   openIssues: number;
@@ -766,7 +763,6 @@ export function queryActorStatusSnapshot(
   db: DatabaseSync,
   actorId: string,
   nowMs: number,
-  dreamEvery: number,
   opts?: number | ResolveCompactAtTokensOptions,
 ): ActorStatusSnapshot {
   const contextGenSelect = hasTableColumn(db, 'actors', 'context_generation')
@@ -826,19 +822,10 @@ export function queryActorStatusSnapshot(
     // ignore if older schema
   }
 
-  const actorKind = actor ? String(actor.kind) : actorId === 'root' ? 'root' : 'worker';
-  const dreamEligible =
-    actorKind === 'root' && !actorId.startsWith('dream-');
-  const nextDreamIn =
-    dreamEligible && dreamEvery > 0 ? dreamEvery - (watermark.compactCount % dreamEvery) : null;
-
   return {
     actorId,
     actor: actor ?? null,
     ...watermark,
-    dreamEvery,
-    nextDreamIn,
-    nextDreamInCompacts: nextDreamIn,
     inboxReady,
     inboxScheduled,
     openIssues,

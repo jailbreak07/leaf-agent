@@ -177,7 +177,6 @@ export class KernelServer {
   private readonly errorLogStream: { write: (chunk: string) => unknown };
   private readonly backgroundErrorCounts = new Map<string, number>();
   private readonly syncActionListeners = new Set<(actions: readonly KernelSyncActionEvent[]) => void>();
-  private readonly inflightDreamPrecomputes = new Set<Promise<void>>();
   private readonly runnerConnections = new Map<string, PersistedRunnerCapacityEntry>();
   // Tracks active local-node worktree leases owned by each UDS connection (`conn:...`) so
   // disconnecting/crashing local Runners release their leases immediately instead of waiting for TTL.
@@ -410,17 +409,6 @@ export class KernelServer {
       registerRunnerHello: (connId, runnerId, maxConcurrency) =>
         this.registerRunnerHello(connId, runnerId, maxConcurrency),
       isClosed: () => this.closed,
-      trackDreamPrecompute: <T>(promise: Promise<T>): Promise<T> => {
-        const settled = promise.then(
-          () => undefined,
-          () => undefined,
-        );
-        this.inflightDreamPrecomputes.add(settled);
-        void settled.finally(() => {
-          this.inflightDreamPrecomputes.delete(settled);
-        });
-        return promise;
-      },
     };
   }
 
@@ -639,9 +627,6 @@ export class KernelServer {
     this.nodeRegistry.close();
     await this.queue.close();
     await closeSystemDiagnosticsWorkerDb(this.db.dbPath).catch(() => {});
-    if (this.inflightDreamPrecomputes.size > 0) {
-      await Promise.allSettled([...this.inflightDreamPrecomputes]);
-    }
     await this.checkpointer.stop();
     this.scheduler.close();
     this.transport.unlinkSocket();

@@ -1,4 +1,4 @@
-// Deterministic read-only SQL & step friction pre-digest for Dream.
+// Deterministic read-only SQL & step friction digest for system diagnostics.
 // Guarantees: 0 LLM calls, 0 DB writes, 0 schema/table changes, bounded tail scan (LIMIT 2000), <15ms warm.
 
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
@@ -6,20 +6,20 @@ import { RELEASE_CANARY_ACTOR_ID } from '../../../../platform/src/index.ts';
 import { readTraceBlob, SHA256_HEX_RE } from '../../../../store/src/index.ts';
 import {
   createWriteDeltaState,
-  DREAM_SUBTREE_CTE as SUBTREE_CTE,
+  SUBTREE_CTE,
   fetchFrictionMetaByRowIds,
   syncMessagesMetaRowCache,
   type MessageMetaHeaderTuple,
   type MessagesMetaSyncHint,
   type MessagesMetaWriteDeltaState,
-} from './dream-invariants-cache.ts';
+} from './diagnostics-invariants-cache.ts';
 import {
   EMPTY_STEP_FRICTION_RECORD,
   extractStepFrictionRecord,
   hasFastStepFrictionSignal,
   isStepFrictionRecord,
   type StepFrictionRecord,
-} from './dream-step-friction.ts';
+} from './step-friction.ts';
 
 export { extractStepFrictionRecord, isStepFrictionRecord, type StepFrictionRecord };
 
@@ -39,25 +39,14 @@ export const IDLE_COMPLETED_WORKER_EXCLUDE_SQL = `AND NOT (
 const MAX_CACHED_ROWS = 4_096;
 const DEFAULT_MAX_CAS_HYDRATIONS_PER_CALL = 256;
 
-const XML_ESCAPE_MAP: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' };
-const escapeXml = (value: string): string =>
-  value.replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').trim().replace(/[&<>"']/g, (ch) => XML_ESCAPE_MAP[ch] ?? ch);
-
-export interface DreamFrictionScope { actorId: string; actorKind: string; projectId?: string | null; }
-export interface DreamFrictionDigestOptions {
+export interface FrictionScope { actorId: string; actorKind: string; projectId?: string | null; }
+export interface FrictionDigestOptions {
   tracesDir?: string | null;
   maxCasHydrationsPerCall?: number;
   preloadedGlobalHeaders?: readonly MessageMetaHeaderTuple[] | null;
   syncHint?: MessagesMetaSyncHint | null;
   allowReadOnlySnapshotTx?: boolean;
   onCasHydrated?: (sha256: string, record: StepFrictionRecord) => void;
-  /**
-   * Optional exclusive lower-bound epoch ms (`lastDreamAt`). When set, the 7d digest report is
-   * still generated in full, and `hasSignalsSince` is computed strictly from non-Dream rows/views
-   * created or updated strictly AFTER `signalSinceMs` so stale pre-Dream signals never defeat
-   * the Dream 0-LLM clean-skip gate.
-   */
-  signalSinceMs?: number | null;
 }
 export interface FrictionErrorCluster {
   key: string; target: string; signature: string;
@@ -77,12 +66,10 @@ export interface FrictionDigestReport {
   scopeLabel: string; generatedAt: number; scannedRows: number;
   ctxErrorClusters: FrictionErrorCluster[]; ctxSql: CtxSqlWorkaroundSummary;
   toolErrorClusters: FrictionErrorCluster[]; contextBloat: ContextBloatSummary;
-  signalSinceMs?: number;
-  hasSignalsSince?: boolean;
 }
 
 interface ClusterAcc {
-  target: string; signature: string; count: number; recent48h: number; postSinceCount: number;
+  target: string; signature: string; count: number; recent48h: number;
   turns: Set<string>; actors: Set<string>;
 }
 interface TableAcc { count: number; turns: Set<string>; actors: Set<string>; }
@@ -120,14 +107,9 @@ function getFrictionCacheBucket(db: object): FrictionCacheBucket {
   return bucket;
 }
 
-/** Read-only diagnostic helper exposing the main-connection friction rowCache size for tests. */
-export function getFrictionRowCacheSizeForTest(db: object): number {
-  return rowFrictionCacheByDb.get(db)?.rows.size ?? 0;
-}
-
 /**
  * Seeds immutable SHA-256 -> `StepFrictionRecord` entries hydrated in an off-thread worker
- * into the main connection's bounded CAS friction cache so in-process callers (e.g. Dream)
+ * into the main connection's bounded CAS friction cache so in-process callers
  * reuse hydrated blobs with zero redundant disk reads or zstd decompression.
  */
 export function seedCasFrictionCache(
@@ -223,23 +205,15 @@ function recordOversized(
 
 function addCluster(
   map: Map<string, ClusterAcc>, target: string, signature: string,
-  turnId: string, actorId: string, isRecent48h: boolean, isAfterSince: boolean,
+  turnId: string, actorId: string, isRecent48h: boolean,
 ): void {
   const key = `${target} :: ${signature}`;
   let acc = map.get(key);
-  if (!acc) map.set(key, (acc = { target, signature, count: 0, recent48h: 0, postSinceCount: 0, turns: new Set(), actors: new Set() }));
+  if (!acc) map.set(key, (acc = { target, signature, count: 0, recent48h: 0, turns: new Set(), actors: new Set() }));
   acc.count += 1;
   if (isRecent48h) acc.recent48h += 1;
-  if (isAfterSince) acc.postSinceCount += 1;
   acc.turns.add(turnId);
   acc.actors.add(actorId);
-}
-
-function hasPostSinceCluster(map: Map<string, ClusterAcc>): boolean {
-  for (const acc of map.values()) {
-    if (acc.count >= MIN_CLUSTER_COUNT && acc.postSinceCount > 0) return true;
-  }
-  return false;
 }
 
 function finalizeClusters(map: Map<string, ClusterAcc>): FrictionErrorCluster[] {
@@ -261,9 +235,7 @@ function foldStepFriction(
   rowId: string,
   actorId: string,
   isRecent48h: boolean,
-  isAfterSince: boolean,
   sqlStats: { totalCalls: number; errorCalls: number; burstCount: number; maxBurstLen: number; schemaDiscoveryCount: number },
-  postSinceStats: { sqlErrors: number; sqlBursts: number; schemaDiscovery: number },
   sqlTableMap: Map<string, TableAcc>,
   ctxErrMap: Map<string, ClusterAcc>,
   toolErrMap: Map<string, ClusterAcc>,
@@ -279,11 +251,6 @@ function foldStepFriction(
   sqlStats.errorCalls += rec.sqlErrors;
   sqlStats.schemaDiscoveryCount += rec.schemaDiscovery;
   sqlStats.burstCount += rec.burstCount;
-  if (isAfterSince) {
-    postSinceStats.sqlErrors += rec.sqlErrors;
-    postSinceStats.sqlBursts += rec.burstCount;
-    postSinceStats.schemaDiscovery += rec.schemaDiscovery;
-  }
   if (rec.maxBurstLen > sqlStats.maxBurstLen) sqlStats.maxBurstLen = rec.maxBurstLen;
   for (const tbl of rec.tables) {
     let acc = sqlTableMap.get(tbl);
@@ -293,10 +260,10 @@ function foldStepFriction(
     acc.actors.add(actorId);
   }
   for (const [target, signature] of rec.ctxErrors) {
-    addCluster(ctxErrMap, target, signature, rowId, actorId, isRecent48h, isAfterSince);
+    addCluster(ctxErrMap, target, signature, rowId, actorId, isRecent48h);
   }
   for (const [target, signature] of rec.toolErrors) {
-    addCluster(toolErrMap, target, signature, rowId, actorId, isRecent48h, isAfterSince);
+    addCluster(toolErrMap, target, signature, rowId, actorId, isRecent48h);
   }
 }
 
@@ -313,11 +280,11 @@ function hydrateCasStepFriction(tracesDir: string, sha256: string): StepFriction
   }
 }
 
-export function evaluateDreamFrictionDigest(
+export function evaluateFrictionDigest(
   db: DatabaseSync,
-  scope: DreamFrictionScope,
+  scope: FrictionScope,
   now: number = Date.now(),
-  opts?: DreamFrictionDigestOptions,
+  opts?: FrictionDigestOptions,
 ): FrictionDigestReport {
   const isGlobal = scope.actorKind === 'root';
   const scopeProjectId = scope.projectId ?? null;
@@ -337,18 +304,10 @@ export function evaluateDreamFrictionDigest(
       ? Math.floor(opts.maxCasHydrationsPerCall)
       : DEFAULT_MAX_CAS_HYDRATIONS_PER_CALL;
 
-  const signalSinceMs =
-    typeof opts?.signalSinceMs === 'number' && Number.isFinite(opts.signalSinceMs)
-      ? opts.signalSinceMs
-      : null;
-
   const ctxErrMap = new Map<string, ClusterAcc>();
   const toolErrMap = new Map<string, ClusterAcc>();
   const sqlTableMap = new Map<string, TableAcc>();
   const sqlStats = { totalCalls: 0, errorCalls: 0, burstCount: 0, maxBurstLen: 0, schemaDiscoveryCount: 0 };
-  const postSinceStats = { sqlErrors: 0, sqlBursts: 0, schemaDiscovery: 0 };
-  let postSinceOversizedMeta = false;
-  let postSinceLargeActiveViews = false;
   const oversizedMap = new Map<string, OversizedAcc>();
   const cacheBucket = getFrictionCacheBucket(db);
   const rowCache = cacheBucket.rows;
@@ -380,10 +339,8 @@ export function evaluateDreamFrictionDigest(
     ) => {
       scannedRows += 1;
       if (metaBytes <= 0) return;
-      const isAfterSince = signalSinceMs !== null && createdAt > signalSinceMs && !actorId.startsWith('dream-');
       if (metaBytes > LARGE_META_BYTES) {
         recordOversized(oversizedMap, actorId, kind, metaBytes);
-        if (isAfterSince) postSinceOversizedMeta = true;
       }
       if ((kind !== 'assistant' && kind !== 'delegate') || metaBytes <= 2) return;
 
@@ -399,8 +356,8 @@ export function evaluateDreamFrictionDigest(
           rowCache.set(rid, hit);
         }
         foldStepFriction(
-          hit.friction, id, actorId, createdAt >= cutoff48h, isAfterSince,
-          sqlStats, postSinceStats, sqlTableMap, ctxErrMap, toolErrMap,
+          hit.friction, id, actorId, createdAt >= cutoff48h,
+          sqlStats, sqlTableMap, ctxErrMap, toolErrMap,
         );
       } else {
         missedRows.push({ rid, id, actorId, kind, createdAt, metaBytes });
@@ -508,11 +465,9 @@ export function evaluateDreamFrictionDigest(
         if (shouldCache) {
           maybeStoreRow(row.rid, { id: row.id, kind: row.kind, metaBytes: row.metaBytes, friction });
         }
-        const isAfterSince =
-          signalSinceMs !== null && row.createdAt > signalSinceMs && !row.actorId.startsWith('dream-');
         foldStepFriction(
-          friction, row.id, row.actorId, row.createdAt >= cutoff48h, isAfterSince,
-          sqlStats, postSinceStats, sqlTableMap, ctxErrMap, toolErrMap,
+          friction, row.id, row.actorId, row.createdAt >= cutoff48h,
+          sqlStats, sqlTableMap, ctxErrMap, toolErrMap,
         );
       }
     }
@@ -532,17 +487,16 @@ export function evaluateDreamFrictionDigest(
   } catch { /* legacy guard */ }
 
   let largeActiveViews: ContextBloatSummary['largeActiveViews'] = [];
-  const buildLargeViewsSql = (workerFilterSql: string, includeMaxUpdated: boolean): string => {
-    const maxUpdatedCol = includeMaxUpdated ? ', MAX(v.updated_at) AS max_updated' : '';
+  const buildLargeViewsSql = (workerFilterSql: string): string => {
     return isGlobal
-      ? `SELECT v.actor_id, COUNT(*) AS entry_cnt, MAX(v.token_count) AS max_tok, SUM(v.token_count) AS sum_tok${maxUpdatedCol}
+      ? `SELECT v.actor_id, COUNT(*) AS entry_cnt, MAX(v.token_count) AS max_tok, SUM(v.token_count) AS sum_tok
          FROM view_entries v
          CROSS JOIN actors a ON a.id = v.actor_id
          WHERE v.active = 1 AND v.token_count > ${LARGE_VIEW_TOKENS} AND +v.actor_id != ?
            AND a.status NOT IN ('closed', 'killed', 'exited')
            ${workerFilterSql}
          GROUP BY +v.actor_id ORDER BY max_tok DESC, v.actor_id ASC LIMIT ${MAX_ITEMS}`
-      : `${ctePrefix}SELECT v.actor_id, COUNT(*) AS entry_cnt, MAX(v.token_count) AS max_tok, SUM(v.token_count) AS sum_tok${maxUpdatedCol}
+      : `${ctePrefix}SELECT v.actor_id, COUNT(*) AS entry_cnt, MAX(v.token_count) AS max_tok, SUM(v.token_count) AS sum_tok
          FROM view_entries v
          JOIN actors a ON a.id = v.actor_id
          WHERE v.actor_id IN (SELECT id FROM subtree) AND v.active = 1 AND v.token_count > ${LARGE_VIEW_TOKENS} AND v.actor_id != ?
@@ -556,19 +510,13 @@ export function evaluateDreamFrictionDigest(
       entry_cnt: number;
       max_tok: number;
       sum_tok: number;
-      max_updated?: number | null;
     }>;
     try {
-      rows = runScoped(buildLargeViewsSql(IDLE_COMPLETED_WORKER_EXCLUDE_SQL, true), RELEASE_CANARY_ACTOR_ID);
+      rows = runScoped(buildLargeViewsSql(IDLE_COMPLETED_WORKER_EXCLUDE_SQL), RELEASE_CANARY_ACTOR_ID);
     } catch {
-      rows = runScoped(buildLargeViewsSql('', false), RELEASE_CANARY_ACTOR_ID);
+      rows = runScoped(buildLargeViewsSql(''), RELEASE_CANARY_ACTOR_ID);
     }
     largeActiveViews = rows.map((r) => {
-      if (signalSinceMs !== null && !r.actor_id.startsWith('dream-')) {
-        if (r.max_updated === undefined || r.max_updated === null || Number(r.max_updated) > signalSinceMs) {
-          postSinceLargeActiveViews = true;
-        }
-      }
       return {
         actorId: r.actor_id, entryCount: Number(r.entry_cnt ?? 0),
         maxTokens: Number(r.max_tok ?? 0), totalTokens: Number(r.sum_tok ?? 0),
@@ -584,83 +532,11 @@ export function evaluateDreamFrictionDigest(
     .sort((a, b) => b.maxBytes - a.maxBytes || b.rowCount - a.rowCount || a.actorId.localeCompare(b.actorId))
     .slice(0, MAX_ITEMS);
 
-  const hasSignalsSince =
-    signalSinceMs !== null
-      ? hasPostSinceCluster(ctxErrMap) ||
-        hasPostSinceCluster(toolErrMap) ||
-        postSinceStats.sqlErrors > 0 ||
-        postSinceStats.sqlBursts > 0 ||
-        postSinceStats.schemaDiscovery > 0 ||
-        postSinceLargeActiveViews ||
-        postSinceOversizedMeta
-      : undefined;
-
   return {
     scopeLabel, generatedAt: now, scannedRows,
     ctxErrorClusters: finalizeClusters(ctxErrMap),
     ctxSql: { ...sqlStats, topTables },
     toolErrorClusters: finalizeClusters(toolErrMap),
     contextBloat: { highCompacts, largeActiveViews, oversizedMeta },
-    ...(signalSinceMs !== null ? { signalSinceMs, hasSignalsSince } : {}),
   };
-}
-
-export function hasDreamFrictionDigestSignals(report: FrictionDigestReport): boolean {
-  if (typeof report.hasSignalsSince === 'boolean') {
-    return report.hasSignalsSince;
-  }
-  return (
-    report.ctxErrorClusters.length > 0 ||
-    report.toolErrorClusters.length > 0 ||
-    report.ctxSql.errorCalls > 0 ||
-    report.ctxSql.burstCount > 0 ||
-    report.ctxSql.schemaDiscoveryCount > 0 ||
-    report.contextBloat.largeActiveViews.length > 0 ||
-    report.contextBloat.oversizedMeta.length > 0
-  );
-}
-
-export function formatFrictionDigestBlock(report: FrictionDigestReport): string {
-  const iso = new Date(report.generatedAt).toISOString();
-  const lines: string[] = [
-    `<tool-context-friction-digest scope="${escapeXml(report.scopeLabel)}" window="7d" scanned_rows="${report.scannedRows}" generated_at="${iso}">`,
-  ];
-  const fmtClusters = (label: string, clusters: FrictionErrorCluster[]) => {
-    if (clusters.length === 0) lines.push(`- ${label} (count>=${MIN_CLUSTER_COUNT}): none`);
-    else {
-      lines.push(`- ${label} (count>=${MIN_CLUSTER_COUNT}):`);
-      for (const c of clusters) {
-        lines.push(`  - ${escapeXml(c.target)} :: ${escapeXml(c.signature)} (count=${c.count}, turns=${c.distinctTurns}, actors=${c.distinctActors}, 48h=${c.recent48h})`);
-      }
-    }
-  };
-  fmtClusters('ctx_cli_errors', report.ctxErrorClusters);
-  const sql = report.ctxSql;
-  if (sql.totalCalls === 0) lines.push('- ctx_sql_workarounds: none');
-  else {
-    const tblStr = sql.topTables.length > 0
-      ? `; top_tables: ${sql.topTables.map((t) => `${escapeXml(t.table)}(${t.count}/${t.distinctTurns}t)`).join(', ')}`
-      : '';
-    lines.push(
-      `- ctx_sql_workarounds: total=${sql.totalCalls}, errors=${sql.errorCalls}, bursts(len>=2)=${sql.burstCount}(max=${sql.maxBurstLen}), schema_discovery=${sql.schemaDiscoveryCount}${tblStr}`,
-    );
-  }
-  fmtClusters('tool_failures', report.toolErrorClusters);
-  const { highCompacts, largeActiveViews, oversizedMeta } = report.contextBloat;
-  if (highCompacts.length === 0 && largeActiveViews.length === 0 && oversizedMeta.length === 0) {
-    lines.push('- context_bloat: none');
-  } else {
-    lines.push('- context_bloat:');
-    if (highCompacts.length > 0) {
-      lines.push(`  - high_compacts(>=${HIGH_COMPACT_COUNT} in 7d): ${highCompacts.map((h) => `${escapeXml(h.actorId)}(${h.count7d}, 48h=${h.count48h})`).join(', ')}`);
-    }
-    if (largeActiveViews.length > 0) {
-      lines.push(`  - large_active_views(>100k tok): ${largeActiveViews.map((v) => `${escapeXml(v.actorId)}(max=${Math.round(v.maxTokens / 1000)}k, entries=${v.entryCount})`).join(', ')}`);
-    }
-    if (oversizedMeta.length > 0) {
-      lines.push(`  - oversized_meta(>100KB): ${oversizedMeta.map((m) => `${escapeXml(m.actorId)}:${escapeXml(m.kind)}(max=${Math.round(m.maxBytes / 1024)}KB, rows=${m.rowCount})`).join(', ')}`);
-    }
-  }
-  lines.push('</tool-context-friction-digest>');
-  return lines.join('\n');
 }

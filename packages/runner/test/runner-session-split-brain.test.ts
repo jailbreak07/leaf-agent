@@ -972,7 +972,7 @@ describe('Multi-Runner resident warm-session split-brain guard', () => {
               actorId: 'agent1',
               notes: [{ content: 'External compact handoff during pre-dispatch await', sources: activeViewSources }],
               idempotencyKey: 'cmp-race-1',
-              skipDream: true,
+
             },
           });
         }

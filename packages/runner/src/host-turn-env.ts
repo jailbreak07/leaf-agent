@@ -76,7 +76,7 @@ export {
 export interface CreateActorToolExecutorOptions {
   dbPath: string; tracesDir: string; socketPath: string; actorId: string;
   actorKind?: string | null; parentId?: string | null; projectId?: string | null;
-  isDreamWorker?: boolean; capabilities?: readonly string[]; actorWorkDir?: string | null;
+  actorWorkDir?: string | null;
   actorWorktreeRoot?: string | null; writeScope?: readonly string[];
   deliverablesDir?: string | null;
   deliverablesDirs?: readonly string[];
@@ -347,8 +347,6 @@ export function createActorToolExecutor(opts: CreateActorToolExecutorOptions): A
           actorKind: opts.actorKind ?? null,
           parentId: opts.parentId ?? null,
           projectId: opts.projectId ?? env.LEAF_PROJECT_ID ?? null,
-          ...(opts.isDreamWorker !== undefined ? { isDreamWorker: opts.isDreamWorker } : {}),
-          ...(opts.capabilities ? { capabilities: opts.capabilities } : {}),
           baseRuntimeEnv: liveBaseRuntimeEnv,
           execdClient: execdExecutor.client,
           executionLease: activeExecutionLease,
@@ -494,8 +492,6 @@ export function createActorToolExecutor(opts: CreateActorToolExecutorOptions): A
       actorKind: opts.actorKind ?? null,
       parentId: opts.parentId ?? null,
       projectId: opts.projectId ?? env.LEAF_PROJECT_ID ?? null,
-      ...(opts.isDreamWorker !== undefined ? { isDreamWorker: opts.isDreamWorker } : {}),
-      ...(opts.capabilities ? { capabilities: opts.capabilities } : {}),
       env: runtimeEnv,
       pathEnv: env,
       includeEnvDenyRead: true,

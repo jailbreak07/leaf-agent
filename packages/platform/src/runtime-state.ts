@@ -631,7 +631,7 @@ function applyParsedRuntimeStateText(
   // Optional additive `pools: { [agentType]: string[] }` written by Runner.
   // When explicit `pools` is present, ONLY runtime IDs listed in `pools` are active;
   // retired/disabled legacy IDs lingering in `runtimes` or `locks/runtime-halted-*.json`
-  // are strictly excluded so they never mask active cooldowns or cause false Dream alerts.
+  // are strictly excluded so they never mask active cooldowns or cause false quota alerts.
   const poolsObj = asObj(parsed.pools);
   if (poolsObj) {
     acc.hasExplicitPools = true;

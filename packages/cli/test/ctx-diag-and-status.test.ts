@@ -397,7 +397,6 @@ describe('ctx diag systemd drift, ctx status context truth, /healthz auth fallba
       assert.match(statusText.stdout, /context: 25,584 \/ 200,000 tokens \(12\.8%, 3 active entries\)/);
       assert.doesNotMatch(statusText.stdout, /402 tokens/);
       assert.doesNotMatch(statusText.stdout, /compacts:/);
-      assert.doesNotMatch(statusText.stdout, /dream:/i);
 
       const statusJson = JSON.parse((await runCtxMain(['status', '--json'], { env, cwd: k.dir })).stdout) as Record<string, unknown>;
       assert.equal(statusJson.activeEntries, 3);
@@ -409,8 +408,6 @@ describe('ctx diag systemd drift, ctx status context truth, /healthz auth fallba
       assert.equal(statusJson.compactAtTokens, 200_000);
       assert.equal(statusJson.contextUtilizationPct, 12.8);
       assert.equal(statusJson.isFreshPostCompactSession, false);
-      assert.equal(statusJson.nextDreamIn, null);
-      assert.equal(statusJson.nextDreamInCompacts, null);
 
       const showText = await runCtxMain(['show', 'agent1'], { env, cwd: k.dir });
       assert.equal(showText.exitCode, 0, showText.stderr);
@@ -479,9 +476,9 @@ describe('ctx diag systemd drift, ctx status context truth, /healthz auth fallba
     }
   });
 
-  it('eliminates cumulative compacts noise for all actors, omits dream line for workers, and honors runtime compactAtTokens precedence', async () => {
+  it('eliminates cumulative compacts noise for all actors and honors runtime compactAtTokens precedence', async () => {
     const k = await startCtxKernel({
-      dir: tmp.makeDir('leaf-i3544-dream-policy-'),
+      dir: tmp.makeDir('leaf-compact-policy-'),
       actors: [
         { id: 'root', kind: 'root', name: 'Root', status: 'idle', model: 'gemini-4' },
         { id: 'worker-42', kind: 'worker', name: 'Worker42', parentId: 'root', status: 'running', model: 'gemini-4' },
@@ -498,7 +495,6 @@ describe('ctx diag systemd drift, ctx status context truth, /healthz auth fallba
       const rootOut1 = await runCtxMain(['status'], { env: rootEnv, cwd: k.dir });
       assert.equal(rootOut1.exitCode, 0, rootOut1.stderr);
       assert.match(rootOut1.stdout, /context: 32,000 \/ 160,000 tokens \(20\.0%, 0 active entries\)/);
-      assert.doesNotMatch(rootOut1.stdout, /^dream:/im);
       assert.doesNotMatch(rootOut1.stdout, /compacts:\s*\d+\s*completed|13 completed/i);
 
       insertMsg.run('cmp:14', 'root', null, 'system', 'compact', 'c14', null, 100, 0, baseTs + 200, '{}');
@@ -508,20 +504,17 @@ describe('ctx diag systemd drift, ctx status context truth, /healthz auth fallba
       const rootOut2 = await runCtxMain(['status'], { env: rootEnv, cwd: k.dir });
       assert.equal(rootOut2.exitCode, 0, rootOut2.stderr);
       assert.match(rootOut2.stdout, /threshold 128,000\)/);
-      assert.doesNotMatch(rootOut2.stdout, /^dream:/im);
       assert.doesNotMatch(rootOut2.stdout, /compacts:/);
 
       const workerEnv = k.envFor('worker-42');
       const workerText = await runCtxMain(['status'], { env: workerEnv, cwd: k.dir });
       assert.equal(workerText.exitCode, 0, workerText.stderr);
-      assert.doesNotMatch(workerText.stdout, /compacts:|dream:/);
+      assert.doesNotMatch(workerText.stdout, /compacts:/);
       assert.match(workerText.stdout, /threshold 128,000\)/);
 
       const workerJson = JSON.parse((await runCtxMain(['status', '--json'], { env: workerEnv, cwd: k.dir })).stdout) as Record<string, unknown>;
       assert.equal(workerJson.compactCount, 3);
       assert.equal(workerJson.completedCompacts, 3);
-      assert.equal(workerJson.nextDreamIn, null);
-      assert.equal(workerJson.nextDreamInCompacts, null);
       assert.equal(workerJson.compactAtTokens, 128_000);
       assert.equal(workerJson.isFreshPostCompactSession, true);
     } finally {

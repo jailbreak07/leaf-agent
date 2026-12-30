@@ -366,7 +366,7 @@ describe('actor-watermark post-compact query hardening (Stage 3)', () => {
       );
       insertView.run('root', 'msg:root:agy1', 'assistant', 2, 1, 110, baseTs + 200, baseTs + 200);
 
-      const rootSnap = queryActorStatusSnapshot(db, 'root', baseTs + 300, 4);
+      const rootSnap = queryActorStatusSnapshot(db, 'root', baseTs + 300);
       assert.equal(rootSnap.contextWindowTokens, 28_400);
       assert.equal(rootSnap.isFreshPostCompactSession, false);
       assert.equal(rootSnap.activeEntries, 2);
@@ -570,7 +570,7 @@ describe('actor-watermark post-compact query hardening (Stage 3)', () => {
       assert.equal(obs128.context.cap, 85_232);
       assert.equal(obs128.context.utilizationPct, 119.7);
 
-      const status200 = queryActorStatusSnapshot(db, 'w_200k', baseTs + 200, 4, 200_000);
+      const status200 = queryActorStatusSnapshot(db, 'w_200k', baseTs + 200, 200_000);
       assert.equal(status200.compactAtTokens, 157_232);
       assert.equal(status200.contextUtilizationPct, 101.8);
     } finally {

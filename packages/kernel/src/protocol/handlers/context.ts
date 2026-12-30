@@ -2,10 +2,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { redactSecrets } from '../../../../platform/src/index.ts';
 import { putTrace, writeTraceBlobAtomic, type WrittenTraceBlob } from '../../store/cas.ts';
 import { indexMessageMetaInTx } from '../../store/search-index-writer.ts';
-import type { GroupCommitTx } from '../../store/group-commit.ts';
 import { assertRunningTurnAttemptInTx, isValidExecutionIdentity } from '../../scheduler/turn-attempts.ts';
 import type { CompactCommitInput } from '../types.ts';
-import { maybeTriggerCompactDream, type PrecomputedCompactDream } from './dream.ts';
 import { allocateNextNoteId, assertNoteWriteTargetAllowed, execNoteCreate } from './note-pin.ts';
 import {
   execInboxDrain,
@@ -127,8 +125,6 @@ export function execCompactCommit(
   ctx: KernelHandlerContext,
   compact: CompactCommitInput,
   now: number,
-  tx?: GroupCommitTx,
-  precomputedDream?: PrecomputedCompactDream | null,
   caller?: KernelCallerIdentity,
   preWrittenNoteBlobs?: ReadonlyArray<WrittenTraceBlob | null>,
 ): {
@@ -147,10 +143,6 @@ export function execCompactCommit(
   compactNoteId: string;
   contextGeneration: number;
   compactCount: number;
-  dreamEvery: number;
-  dreamTriggered: boolean;
-  dreamActorId?: string;
-  dreamSuppressedReason?: string;
   seq: number;
   idempotent?: boolean;
 } {
@@ -166,7 +158,7 @@ export function execCompactCommit(
       | { actor_id: string; response_json: string }
       | undefined;
     if (existing) {
-      const parsed = JSON.parse(existing.response_json) as {
+      const cached = JSON.parse(existing.response_json) as {
         watermarkPos: number;
         activeWatermarkPos?: number;
         keptIds?: string[];
@@ -182,14 +174,10 @@ export function execCompactCommit(
         compactNoteId: string;
         contextGeneration?: number;
         compactCount?: number;
-        dreamEvery?: number;
-        dreamTriggered?: boolean;
-        dreamActorId?: string;
-        dreamSuppressedReason?: string;
         seq: number;
         _idemMeta?: { op?: string; turnId?: string | null; leaseEpoch?: number | null };
       };
-      const meta = parsed._idemMeta;
+      const meta = cached._idemMeta;
       const actorMatches = existing.actor_id === compact.actorId;
       const opMatches = meta ? meta.op === 'compact.commit' : true;
       const cachedTurnId = typeof meta?.turnId === 'string' && meta.turnId.trim().length > 0 ? meta.turnId.trim() : null;
@@ -209,7 +197,6 @@ export function execCompactCommit(
           `Idempotency key conflict for compact key=${idemKey} on actor=${compact.actorId}`,
         );
       }
-      const { _idemMeta: _ignoredMeta, ...cached } = parsed;
       const cachedKeptIds = Array.isArray(cached.keptIds) ? cached.keptIds : [];
       const cachedMissingKeepIds = Array.isArray(cached.missingKeepIds) ? cached.missingKeepIds : [];
       const cachedFilteredKeepIds = Array.isArray(cached.filteredKeepIds) ? cached.filteredKeepIds : [];
@@ -221,7 +208,13 @@ export function execCompactCommit(
           ? cached.filteredKeepReasons
           : undefined;
       return {
-        ...cached,
+        watermarkPos: cached.watermarkPos,
+        deactivated: cached.deactivated,
+        deactivatedCount: cached.deactivatedCount,
+        preservedCount: cached.preservedCount,
+        noteIds: cached.noteIds,
+        compactNoteId: cached.compactNoteId,
+        seq: cached.seq,
         activeWatermarkPos: cached.activeWatermarkPos ?? cached.watermarkPos,
         keptIds: cachedKeptIds,
         keptCount: cached.keptCount ?? cachedKeptIds.length,
@@ -231,8 +224,6 @@ export function execCompactCommit(
         ...(cachedFilteredKeepReasons ? { filteredKeepReasons: cachedFilteredKeepReasons } : {}),
         contextGeneration: cached.contextGeneration ?? 0,
         compactCount: cached.compactCount ?? 0,
-        dreamEvery: cached.dreamEvery ?? 3,
-        dreamTriggered: cached.dreamTriggered ?? false,
         idempotent: true,
       };
     }
@@ -547,19 +538,11 @@ export function execCompactCommit(
   }
 
   const compactNoteId = noteIds[noteIds.length - 1];
-  const lastHandoffContent = redactSecrets(compact.notes[compact.notes.length - 1]?.content ?? '');
-  const effectiveTx: GroupCommitTx = tx ?? { onCommit: (fn) => fn() };
-  const dream = maybeTriggerCompactDream(
-    ctx,
-    compact,
-    compactNoteId,
-    lastHandoffContent,
-    now,
-    effectiveTx,
-    (msg, ts, innerTx) => execInboxPost(ctx, msg, ts, innerTx, 'inbox'),
-    precomputedDream,
-    keptIds,
-  );
+  const countRow = ctx.db.raw
+    .prepare("SELECT COUNT(*) AS cnt FROM messages_meta WHERE actor_id = ? AND kind = 'compact'")
+    .get(compact.actorId) as { cnt: number };
+  const compactCount = Number(countRow.cnt);
+
   // Atomically advance actor's monotonic context_generation inside this compaction tx.
   ctx.stmts.stmtIncrementActorContextGeneration.run(now, compact.actorId);
   const genRow = ctx.stmts.stmtSelectActorContextGeneration.get(compact.actorId) as
@@ -590,10 +573,7 @@ export function execCompactCommit(
       noteIds,
       compactNoteId,
       contextGeneration,
-      compactCount: dream.compactCount,
-      dreamTriggered: dream.dreamTriggered,
-      ...(dream.dreamActorId ? { dreamActorId: dream.dreamActorId } : {}),
-      ...(dream.dreamSuppressedReason ? { dreamSuppressedReason: dream.dreamSuppressedReason } : {}),
+      compactCount,
     },
     now,
   );
@@ -612,11 +592,7 @@ export function execCompactCommit(
     noteIds,
     compactNoteId,
     contextGeneration,
-    compactCount: dream.compactCount,
-    dreamEvery: dream.dreamEvery,
-    dreamTriggered: dream.dreamTriggered,
-    ...(dream.dreamActorId ? { dreamActorId: dream.dreamActorId } : {}),
-    ...(dream.dreamSuppressedReason ? { dreamSuppressedReason: dream.dreamSuppressedReason } : {}),
+    compactCount,
     seq,
   };
   if (idemKey) {

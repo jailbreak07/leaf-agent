@@ -41,7 +41,6 @@ import {
   type ActorToolExecutor, type RealProviderKind,
 } from './host-turn-env.ts';
 import { findOwningCoordinatorWorkDir, provisionActorIssueDeliverablesDirs } from './issue-deliverables.ts';
-import { isVerifiedDreamActorTurn, resolveDreamCapabilities } from './runner-ctx-proxy.ts';
 import { clearEmittedCompactHints } from './pi-core/compact.ts';
 import type { ModelProvider, StreamEvent } from './pi-core/provider.ts';
 import { statProviderKeysSignature } from './provider-keys-resolver.ts';
@@ -564,11 +563,6 @@ export class HostTurnExecutor {
     const worktreeRoot = resolveActorWorktreeRoot(requestedWorktreeRoot, this.env);
 
     const pendingForActor = actorRow?.kind === 'worker' ? this.store.inbox.peek(req.actorId, 20) : undefined;
-    const verifiedDream = isVerifiedDreamActorTurn(
-      actorRow,
-      actorRow?.kind === 'worker' && actorRow.id.startsWith('dream-') ? pendingForActor : undefined,
-      (id) => this.store.actors.get(id),
-    );
     const runtimePolicy = this.policyStore.getSnapshot().policy;
     const delegateExecOpts = actorRow?.kind === 'worker'
       ? resolveDelegateExecutionOptions(actorRow, pendingForActor ?? [], this.store)
@@ -581,13 +575,12 @@ export class HostTurnExecutor {
       rolePolicy?.sandboxMode,
     );
     const deliverablesDirs =
-      effectiveSandboxMode === 'read_only' || verifiedDream || !actorRow
+      effectiveSandboxMode === 'read_only' || !actorRow
         ? []
         : provisionActorIssueDeliverablesDirs({
             actor: actorRow,
             store: this.store,
             env: this.env,
-            isDreamWorker: verifiedDream,
           });
     const deliverablesDir = deliverablesDirs[0] ?? null;
     const settingsPath = this.env.LEAF_SETTINGS_PATH ? path.resolve(this.env.LEAF_SETTINGS_PATH) : undefined;
@@ -756,7 +749,6 @@ export class HostTurnExecutor {
         dbPath: this.dbPath, tracesDir: this.tracesDir, socketPath: this.socketPath,
         actorId: req.actorId, actorKind: actorRow?.kind ?? null,
         parentId: actorRow?.parentId ?? null, projectId: actorRow?.projectId ?? null,
-        isDreamWorker: verifiedDream, capabilities: resolveDreamCapabilities(verifiedDream),
         coordinatorWorkDir: actorRow && findOwningCoordinatorWorkDir(actorRow, this.store, this.env),
         actorWorkDir: taskCwd ?? requestedWorkDir,
         actorWorktreeRoot: taskCwd ?? requestedWorktreeRoot,

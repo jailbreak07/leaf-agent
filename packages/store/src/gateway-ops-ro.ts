@@ -370,7 +370,7 @@ const DISCOVERY_REPLY_WITH_TURN_SQL = `
 const DISCOVERY_ACTIVE_WORK_SQL = `
   SELECT 1 FROM actors WHERE (id = ? AND status IN ('running', 'waiting'))
     OR (parent_id IN (?, 'root') AND kind = 'worker' AND status IN ('running', 'waiting')
-        AND id != ? AND id NOT GLOB 'dream-*')
+        AND id != ?)
   LIMIT 1
 `;
 

@@ -621,7 +621,7 @@ describe('Desktop cold-start, --data-dir isolation, LAN defaults, and legacy pro
       insActor.run('agent1', 'root', 'Master', null, null, 'idle', 'agy-cli/gemini-4', dir, 'Root coordinator', 'Idle', now);
       insActor.run('proj-legacy-closed', 'worker', 'OldPlatform', 'agent1', 'proj-legacy-closed', 'closed', 'agy-cli/gemini-4', dir, 'Retired platform project', 'Archived', now - 10_000);
       insActor.run('proj-legacy-held', 'worker', 'OldGrowth', 'agent1', 'proj-legacy-held', 'held', 'agy-cli/gemini-4', dir, 'Legacy held project', 'Held', now - 5_000);
-      insActor.run('dream-agent1-42', 'worker', 'Dream #42', 'agent1', null, 'running', null, dir, 'Dream consolidation worker', 'Consolidating', now);
+      insActor.run('worker-agent1-42', 'worker', 'Worker #42', 'agent1', null, 'running', null, dir, 'Worker consolidation worker', 'Consolidating', now);
       insActor.run('w-legacy-1', 'worker', 'LegacyWorker', 'proj-legacy-closed', 'proj-legacy-closed', 'exited', 'delegate:agy', dir, 'Historical worker', 'Done', now - 9_000);
 
       seedDb.raw
@@ -656,14 +656,14 @@ describe('Desktop cold-start, --data-dir isolation, LAN defaults, and legacy pro
       });
 
     try {
-      await client.request({ op: 'actor.patch', actorId: 'dream-agent1-42', patch: { status: 'running' } });
+      await client.request({ op: 'actor.patch', actorId: 'worker-agent1-42', patch: { status: 'running' } });
 
       const psAll = await runCtxMain(['ps', '--all', '--json'], { env: envFor('agent1'), cwd: dir });
       assert.equal(psAll.exitCode, 0, psAll.stderr);
       const allActors = (JSON.parse(psAll.stdout) as { actors: Array<{ id: string; kind: string; status: string }> }).actors;
       assert.ok(allActors.some((a) => a.id === 'proj-legacy-closed' && a.kind === 'worker'));
       assert.ok(allActors.some((a) => a.id === 'proj-legacy-held' && a.kind === 'worker'));
-      assert.ok(allActors.some((a) => a.id === 'dream-agent1-42' && a.kind === 'worker' && a.status === 'running'));
+      assert.ok(allActors.some((a) => a.id === 'worker-agent1-42' && a.kind === 'worker' && a.status === 'running'));
 
       const psProj = await runCtxMain(['ps', '--all', '--project', 'proj-legacy-closed', '--json'], { env: envFor('agent1'), cwd: dir });
       assert.equal(psProj.exitCode, 0, psProj.stderr);
@@ -729,7 +729,7 @@ describe('Desktop cold-start, --data-dir isolation, LAN defaults, and legacy pro
       assert.equal(patchedLegacy.actor.statusLine, 'Terminated cleanly');
 
       await assert.rejects(
-        () => client.request({ op: 'actor.move', actorId: 'dream-agent1-42', targetParentId: 'agent1' }),
+        () => client.request({ op: 'actor.move', actorId: 'worker-agent1-42', targetParentId: 'agent1' }),
         (err: unknown) => {
           assert.ok(err instanceof Error);
           assert.equal((err as { code?: string }).code, 'RETIRED_OP');
@@ -748,22 +748,22 @@ describe('Desktop cold-start, --data-dir isolation, LAN defaults, and legacy pro
       assert.equal(rootAfterSet.description, 'Updated root desc');
       assert.equal(rootAfterSet.status_line, 'S5 verified');
 
-      const dreamPlan = resolveTurnExecutionPlan({
-        actor: { id: 'dream-agent1-42', kind: 'worker', model: null },
+      const workerPlan = resolveTurnExecutionPlan({
+        actor: { id: 'worker-agent1-42', kind: 'worker', model: null },
         resolvedModel: 'gemini-4-neon',
         settings: { rootRuntime: 'api', projectRuntime: 'agy-cli' },
         env: {},
       });
-      assert.equal(dreamPlan.transport, 'native-cli');
-      assert.equal(dreamPlan.runtimeMode, 'agy-cli');
+      assert.equal(workerPlan.transport, 'api');
+      assert.equal(workerPlan.runtimeMode, 'api');
 
       db.raw.prepare("INSERT INTO kernel_meta(key, val, updated_at) VALUES ('autopilotUntil', ?, ?)").run(String(Number.MAX_SAFE_INTEGER), Date.now());
-      const sweepWhileDreamRunning = await server.timers.sweepIdleProjects(now + 1_000);
-      assert.deepEqual(sweepWhileDreamRunning.wokenProjects, []);
+      const sweepWhileWorkerRunning = await server.timers.sweepIdleProjects(now + 1_000);
+      assert.deepEqual(sweepWhileWorkerRunning.wokenProjects, []);
 
-      await client.request({ op: 'actor.patch', actorId: 'dream-agent1-42', patch: { status: 'exited' } });
-      const sweepAfterDreamExit = await server.timers.sweepIdleProjects(now + 2_000);
-      assert.deepEqual(sweepAfterDreamExit.wokenProjects, ['agent1']);
+      await client.request({ op: 'actor.patch', actorId: 'worker-agent1-42', patch: { status: 'exited' } });
+      const sweepAfterWorkerExit = await server.timers.sweepIdleProjects(now + 2_000);
+      assert.deepEqual(sweepAfterWorkerExit.wokenProjects, ['agent1']);
       const legacyInboxCount = Number(
         (
           db.raw

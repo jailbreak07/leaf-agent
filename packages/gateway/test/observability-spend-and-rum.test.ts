@@ -216,8 +216,8 @@ describe('Gateway Observability Phase 2: zero-cost OAuth/subscription attributio
       assert.equal(issue3590?.billingMode, 'billed');
 
       assert.equal(spend.byRole.root.inputTokens, 100_000);
-      assert.equal(spend.byRole.delegate.inputTokens, 70_000);
-      assert.equal(spend.byRole.dream.inputTokens, 20_000);
+      assert.equal(spend.byRole.delegate.inputTokens, 90_000);
+      assert.equal(spend.byRole.dream, undefined);
 
       const neonModel = spend.byModel.find((m: any) => m.id === 'agy/gemini-4-neon');
       assert.equal(neonModel?.inputTokens, 150_000);
@@ -245,7 +245,7 @@ describe('Gateway Observability Phase 2: zero-cost OAuth/subscription attributio
       assert.equal(tt.window24h.turnCount, 5);
       assert.equal(tt.window24h.tokens.input, 190_000);
       assert.equal(tt.window24h.tokens.cacheRead, 151_000);
-      assert.equal(tt.window24h.tokens.byRole.dream.turnCount, 1);
+      assert.equal(tt.window24h.tokens.byRole.delegate.turnCount, 4);
       assert.equal(tt.window24h.faults.nonZeroExitCount, 2);
       assert.equal(tt.window24h.faults.nonZeroExitRate, 0.4);
       assert.equal(tt.window24h.faults.alreadyActiveCount, 1);

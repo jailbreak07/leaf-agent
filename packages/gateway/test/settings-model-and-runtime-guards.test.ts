@@ -803,7 +803,7 @@ describe("Onboarding worker model override retention and retirement", () => {
     assert.deepEqual(settings(), { 'model.project': 'sonnet' });
   });
 
-  it('reads and saves model.tool, syncing policy.roleModels.tool and keeping uncustomized roleModels.dream aligned', async (t) => {
+  it('reads and saves model.tool, syncing policy.roleModels.tool only', async (t) => {
     const gw = await startGatewayStack({
       seed(db, { settingsPath, dir }) {
         writeJson(settingsPath, {
@@ -834,28 +834,28 @@ describe("Onboarding worker model override retention and retirement", () => {
         body: JSON.stringify({ settings }),
       });
 
-    // 1. Saving bare API model.tool syncs roleModels.tool and aligns roleModels.dream
+    // 1. Saving bare API model.tool syncs roleModels.tool
     const r1 = await putSettings({ 'model.tool': 'gpt-4o-mini' });
     assert.equal(r1.status, 200, r1.rawText);
     assert.equal(r1.body.settings?.['model.tool'], 'gpt-4o-mini');
     assert.equal(readPolicy().roleModels?.tool?.model, 'api:openai/gpt-4o-mini');
-    assert.equal(readPolicy().roleModels?.dream?.model, 'api:openai/gpt-4o-mini');
+    assert.equal(readPolicy().roleModels?.dream, undefined);
 
-    // 2. Updating model.tool updates both tool and aligned dream
+    // 2. Updating model.tool updates the tool role
     const r2 = await putSettings({ 'model.tool': 'agy-cli/gemini-helium' });
     assert.equal(r2.status, 200, r2.rawText);
     assert.equal(r2.body.settings?.['model.tool'], 'agy-cli/gemini-helium');
     assert.equal(readPolicy().roleModels?.tool?.model, 'agy-cli/gemini-helium');
-    assert.equal(readPolicy().roleModels?.dream?.model, 'agy-cli/gemini-helium');
+    assert.equal(readPolicy().roleModels?.dream, undefined);
 
-    // 3. Clearing model.tool back to auto removes settings key and unsets tool + aligned dream
+    // 3. Clearing model.tool back to auto removes settings key and unsets tool
     const r3 = await putSettings({ 'model.tool': '' });
     assert.equal(r3.status, 200, r3.rawText);
     assert.equal(r3.body.settings?.['model.tool'], undefined);
     assert.equal(readPolicy().roleModels?.tool?.model, undefined);
-    assert.equal(readPolicy().roleModels?.dream?.model, undefined);
+    assert.equal(readPolicy().roleModels?.dream, undefined);
 
-    // 4. Explicit custom roleModels.dream is preserved when saving or clearing model.tool
+    // 4. Retired role settings are discarded when saving or clearing model.tool
     writeJson(policyPath, {
       schemaVersion: 1,
       roleModels: { dream: { model: 'claude/claude-haiku-4-5', sandboxMode: 'read_only' } },
@@ -863,13 +863,12 @@ describe("Onboarding worker model override retention and retirement", () => {
     const r4 = await putSettings({ 'model.tool': 'gpt-4o-mini' });
     assert.equal(r4.status, 200, r4.rawText);
     assert.equal(readPolicy().roleModels?.tool?.model, 'api:openai/gpt-4o-mini');
-    assert.equal(readPolicy().roleModels?.dream?.model, 'claude/claude-haiku-4-5');
-    assert.equal(readPolicy().roleModels?.dream?.sandboxMode, 'read_only');
+    assert.equal(readPolicy().roleModels?.dream, undefined);
 
     const r5 = await putSettings({ 'model.tool': 'auto' });
     assert.equal(r5.status, 200, r5.rawText);
     assert.equal(readPolicy().roleModels?.tool?.model, undefined);
-    assert.equal(readPolicy().roleModels?.dream?.model, 'claude/claude-haiku-4-5');
+    assert.equal(readPolicy().roleModels?.dream, undefined);
 
     // 5. GET /api/settings surfaces policy.roleModels.tool.model when settings.json omits model.tool
     writeJson(policyPath, {

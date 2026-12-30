@@ -115,8 +115,6 @@ describe('PolicyStore closed schema, hot-reload, LKG, CAS, and atomic writes', (
     // Range checks
     assert.throws(() => validatePolicyDocument({ schemaVersion: 1, compactAtTokens: 3_999 }));
     assert.throws(() => validatePolicyDocument({ schemaVersion: 1, compactAtTokens: 400_001 }));
-    assert.throws(() => validatePolicyDocument({ schemaVersion: 1, dreamEveryCompacts: -1 }));
-    assert.throws(() => validatePolicyDocument({ schemaVersion: 1, dreamEveryCompacts: 101 }));
     assert.throws(() => validatePolicyDocument({ schemaVersion: 1, runnerMaxConcurrency: 0 }));
     assert.throws(() => validatePolicyDocument({ schemaVersion: 1, runnerMaxConcurrency: 65 }));
     assert.throws(() => validatePolicyDocument({ schemaVersion: 1, runtimePolicy: { maxAccountsPerProxy: 0 } }));
@@ -128,7 +126,6 @@ describe('PolicyStore closed schema, hot-reload, LKG, CAS, and atomic writes', (
       defaultModel: 'google/gemini-2.5-pro',
       modelMap: { 'legacy/*': 'google/gemini-2.5-pro' },
       compactAtTokens: 180_000,
-      dreamEveryCompacts: 5,
       runnerMaxConcurrency: 12,
       workFileRoots: ['/tmp/work'],
       workPathAliases: { work: '/tmp/work' },
@@ -223,6 +220,20 @@ describe('PolicyStore closed schema, hot-reload, LKG, CAS, and atomic writes', (
     assert.equal(warnings.length, 0);
   });
 
+  it('drops retired scheduler and role settings on read without discarding live policy', () => {
+    const store = new PolicyStore({ dataDir: mkTempDir() });
+    const tool = { model: 'example/fast' };
+    fs.writeFileSync(store.policyPath, JSON.stringify({
+      schemaVersion: 1, revision: 6, dreamEveryCompacts: 4, roleModels: { tool, dream: { model: 'legacy' } },
+    }));
+    const snapshot = store.getSnapshot();
+    assert.equal(snapshot.stale, false);
+    assert.deepEqual(snapshot.policy, { schemaVersion: 1, revision: 6, roleModels: { tool } });
+    assert.throws(() => store.update({ roleModels: { dream: tool } }, { actorId: 'root' }), /roleModels/);
+    store.update({ compactAtTokens: 150_000 }, { actorId: 'root', expectedRevision: 6 });
+    assert.doesNotMatch(fs.readFileSync(store.policyPath, 'utf8'), /dream/i);
+  });
+
   it('stat-caches reads for 250ms and retains LKG cached policy on corrupt JSON without crashing', () => {
     const dir = mkTempDir();
     let clock = 10_000;
@@ -235,7 +246,7 @@ describe('PolicyStore closed schema, hot-reload, LKG, CAS, and atomic writes', (
       warnStream: { write: (chunk) => warnings.push(chunk) },
     });
 
-    writer.update({ compactAtTokens: 150_000, dreamEveryCompacts: 4 }, { actorId: 'root' });
+    writer.update({ compactAtTokens: 150_000 }, { actorId: 'root' });
     const snap1 = reader.getSnapshot();
     assert.equal(snap1.revision, 1);
     assert.equal(snap1.policy.compactAtTokens, 150_000);
@@ -659,7 +670,7 @@ describe('PolicyStore closed schema, hot-reload, LKG, CAS, and atomic writes', (
         coder: { model: 'codex/gpt-6.3-astra', effort: 'xhigh', sandboxMode: 'workspace_write' },
         reviewer: { model: 'codex/gpt-6.3-astra', effort: 'high', sandboxMode: 'read_only' },
         ui: { model: 'agy/gemini-4-neon', effort: 'medium' },
-        dream: { model: 'agy/gemini-4-neon', effort: 'low', sandboxMode: 'read_only' },
+        tool: { model: 'agy/gemini-4-neon', effort: 'low', sandboxMode: 'read_only' },
       },
     });
     assert.deepEqual(resolveRoleModelPolicy(validated, 'coder'), {

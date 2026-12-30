@@ -3121,7 +3121,7 @@ it('restores soft hints across cold runners, including dips and live tool crossi
           op: 'compact.commit',
           compact: {
             actorId, turnId: req.runtimeEnv?.LEAF_TURN_ID, leaseEpoch: Number(req.runtimeEnv?.LEAF_LEASE_EPOCH),
-            notes: [{ content: 'fresh boundary' }], skipDream: true,
+            notes: [{ content: 'fresh boundary' }],
           },
         });
       }
@@ -3591,7 +3591,7 @@ describe('post-compact outbound ctx post / issue say continuity & counterexample
         '  const leaseEpoch = Number(process.env.LEAF_LEASE_EPOCH);',
         '  if (content.includes("TURN_1_COMPACT")) {',
         '    console.log(JSON.stringify({ event: "init", conversation_id: "sid-pre-compact", init: { model: "gemini-4-neon" } }));',
-        '    await kernelRpc({ op: "compact.commit", compact: { actorId: "agent1", turnId, leaseEpoch, notes: [{ content: "压缩交接：尚未试调第二个账号" }], skipDream: true } });',
+        '    await kernelRpc({ op: "compact.commit", compact: { actorId: "agent1", turnId, leaseEpoch, notes: [{ content: "压缩交接：尚未试调第二个账号" }] } });',
         '    console.log(JSON.stringify({ event: "result", result: { conversation_id: "sid-pre-compact", status: "SUCCESS", response: "" } }));',
         '    process.exit(0);',
         '  }',

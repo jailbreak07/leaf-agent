@@ -12,12 +12,12 @@ import {
   type GatewayDiagnosticsSnapshot,
   type SystemdDriftReport,
 } from '../../../../platform/src/index.ts';
-import { seedCasFrictionCache } from './dream-friction-digest.ts';
+import { seedCasFrictionCache } from './friction-digest.ts';
 import {
   captureMessagesMetaSyncHint,
   isDbInTransaction,
   type MessagesMetaSyncHint,
-} from './dream-invariants-cache.ts';
+} from './diagnostics-invariants-cache.ts';
 import { readQuarantinedActorIds, type KernelHandlerContext } from './handler-context.ts';
 import { requirePlatformCaller, type KernelCallerIdentity } from './subtree-authz.ts';
 import {

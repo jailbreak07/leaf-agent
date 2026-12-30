@@ -706,14 +706,10 @@ export function resolveSettingsRuntimeMode(
     normalizeTurnRuntimeMode(actorRuntimes?.[actor.id]);
   if (actorOverride) return actorOverride;
 
-  if (actor.kind === 'project' || (actor.kind === 'worker' && actor.id.startsWith('dream-'))) {
-    const isDream = actor.kind === 'worker';
+  if (actor.kind === 'project') {
     return (
       normalizeTurnRuntimeMode(settings.projectRuntime) ??
       normalizeTurnRuntimeMode(settings['runtime.project']) ??
-      (isDream
-        ? normalizeTurnRuntimeMode(settings.rootRuntime) ?? normalizeTurnRuntimeMode(settings['runtime.root'])
-        : undefined) ??
       normalizeTurnRuntimeMode(settings.runtimeMode)
     );
   }
@@ -761,18 +757,10 @@ export function desktopRootCliModel(
  * 6. Explicit CLI model prefixes (`agy-cli/<m>`, `agy/<m>`, `oar-agy/<m>`, `codex/<m>`, `claude/<m>`, `opencode/<m>`)
  *    ALWAYS route to `'native-cli'` — `LEAF_MODEL_PROVIDER` NEVER overrides them.
  * 7. `settings.json` (`actorRuntimes`, `rootRuntime`, `projectRuntime`, `runtimeMode`) selects native CLI for
- *    bare coordinator/dream models — `LEAF_MODEL_PROVIDER` NEVER overrides `settings.json`.
+ *    bare coordinator models — `LEAF_MODEL_PROVIDER` NEVER overrides `settings.json`.
  * 8. `LEAF_MODEL_PROVIDER` is strictly scoped to HTTP API vendor selection (and bare non-CLI fallback
  *    when `=== 'mock'` if no native runtime is configured).
  */
-function isDreamOrToolTarget(
-  actor: { readonly id: string; readonly kind: string },
-  role?: PolicyRoleName | (string & {}) | null,
-): boolean {
-  const normRole = typeof role === 'string' ? role.trim().toLowerCase() : '';
-  if (normRole === 'dream' || normRole === 'tool') return true;
-  return actor.kind === 'worker' && actor.id.trim().toLowerCase().startsWith('dream-');
-}
 
 function isAgyModelSpec(rawModel: string | null | undefined): boolean {
   const trimmed = nonEmpty(rawModel);
@@ -810,8 +798,8 @@ export function resolveTurnExecutionPlan(input: ResolveTurnExecutionPlanInput): 
   const rawActorModel = (input.actor.model ?? '').trim();
   const explicitModel = nonEmpty(input.explicitModel) ??
     (!rawActorModel ? desktopRootCliModel(input.actor, input.settings) : undefined);
-  const isDreamOrTool = isDreamOrToolTarget(input.actor, input.role);
-  const rawSettingsToolModel = isDreamOrTool ? nonEmpty(input.settings?.['model.tool']) : null;
+  const isTool = input.role?.trim().toLowerCase() === 'tool';
+  const rawSettingsToolModel = isTool ? nonEmpty(input.settings?.['model.tool']) : null;
   const settingsToolModel =
     rawSettingsToolModel &&
     rawSettingsToolModel.toLowerCase() !== 'auto' &&
@@ -824,10 +812,10 @@ export function resolveTurnExecutionPlan(input: ResolveTurnExecutionPlanInput): 
   const lowerConfiguredModel = (explicitOrRoleRaw ?? '').toLowerCase();
   const passedResolvedModel = nonEmpty(input.resolvedModel);
 
-  // When a Dream or Tool role runs on agy without an explicit dream/tool model pin,
+  // When the tool role runs on agy without an explicit tool model pin,
   // default to the low-cost fast agy-cli/gemini-helium model unless explicitly disabled.
-  let defaultDreamAgyModel: string | undefined;
-  if (isDreamOrTool && !explicitOrRoleRaw && !isAgyHeliumUnavailable(input.settings, env)) {
+  let defaultToolAgyModel: string | undefined;
+  if (isTool && !explicitOrRoleRaw && !isAgyHeliumUnavailable(input.settings, env)) {
     const explicitMode = normalizeTurnRuntimeMode(input.explicitRuntimeMode);
     const settingsMode = resolveSettingsRuntimeMode(input.actor, input.settings);
     const lowerPassed = (passedResolvedModel ?? '').toLowerCase();
@@ -859,7 +847,7 @@ export function resolveTurnExecutionPlan(input: ResolveTurnExecutionPlanInput): 
       (isAgyModelSpec(passedResolvedModel) ||
         (!passedResolvedModel && isAgyModelSpec(input.policy?.defaultModel)));
     if (agyByExplicitMode || agyBySettingsMode || agyByPassedOrPolicyModel) {
-      defaultDreamAgyModel = DEFAULT_AGY_TOOL_MODEL;
+      defaultToolAgyModel = DEFAULT_AGY_TOOL_MODEL;
     }
   }
 
@@ -871,10 +859,10 @@ export function resolveTurnExecutionPlan(input: ResolveTurnExecutionPlanInput): 
             (input.policy ? resolveModelFromPolicyAndEnv(rawActorModel, input.policy, env, rawActorModel) : rawActorModel))
         : roleModel
           ? (input.policy ? resolveModelFromPolicyAndEnv(roleModel, input.policy, env, roleModel) : roleModel)
-          : defaultDreamAgyModel
+          : defaultToolAgyModel
             ? (input.policy
-                ? resolveModelFromPolicyAndEnv(defaultDreamAgyModel, input.policy, env, defaultDreamAgyModel)
-                : defaultDreamAgyModel)
+                ? resolveModelFromPolicyAndEnv(defaultToolAgyModel, input.policy, env, defaultToolAgyModel)
+                : defaultToolAgyModel)
             : (passedResolvedModel ??
                 (input.policy ? resolveModelFromPolicyAndEnv(undefined, input.policy, env, '') : ''))
   ).trim();
@@ -1066,7 +1054,7 @@ export function resolveTurnExecutionPlan(input: ResolveTurnExecutionPlanInput): 
   // Also preserve explicit CLI prefix from rawActorModel / roleModel when policy/env modelMap
   // maps e.g. "agy-cli/<model>" -> "<model>" (bare alias without switching
   // transport to delegate:/api:/mock, handled in Steps 1/2/5/8).
-  const cliPrefixFallbackSource = explicitOrActorRaw ?? roleModel ?? defaultDreamAgyModel ?? '';
+  const cliPrefixFallbackSource = explicitOrActorRaw ?? roleModel ?? defaultToolAgyModel ?? '';
   const parsedResolvedCliPrefix = parseCliPrefixFromModel(modelRaw);
   const parsedRawCliPrefix =
     !parsedResolvedCliPrefix && lowerModel !== 'mock' && !lowerModel.startsWith('mock/')

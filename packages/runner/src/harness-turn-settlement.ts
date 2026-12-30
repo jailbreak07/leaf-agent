@@ -351,7 +351,6 @@ export function buildHarnessTurnPrompts(opts: {
   userMessageBlock: string;
   suggestCompactHint: boolean;
   workerScope?: string;
-  isDream?: boolean;
   sandboxMode?: string | null;
   backgroundCommands?: WorldBackgroundCommandsState;
   runtimeRegistry?: RuntimeRegistry;
@@ -391,7 +390,6 @@ export function buildHarnessTurnPrompts(opts: {
       : null;
   const workerMeta = resolveWorkerPromptMetadata(actor, store, {
     workerScope: opts.workerScope,
-    isDream: opts.isDream,
     sandboxMode: opts.sandboxMode,
   });
   const readWorld = () => buildWorldSnapshotWithDigest(store, actor, {
@@ -422,7 +420,6 @@ export function buildHarnessTurnPrompts(opts: {
       env,
       runtimeMode: isDelegate ? 'delegate' : effectiveNativeRuntimeMode,
       workerScope: workerMeta.workerScope,
-      isDream: workerMeta.isDream,
       sandboxMode: opts.sandboxMode,
       skillsDirs: nativeOpts.skillsDirs,
       coreConfigPath: nativeOpts.coreConfigPath,
@@ -1452,7 +1449,7 @@ export async function settlePreAcquireAllAuthRequiredTurn(opts: {
     ...(preTurnSnapshot?.contextGeneration !== undefined
       ? { expectedContextGeneration: preTurnSnapshot.contextGeneration }
       : {}),
-    actorStatus: disposition.finalActorStatus,
+    actorStatus: 'idle',
     turnAttemptSettlement: disposition.turnAttemptSettlement,
     messages: stepMessages,
     drainInboxSeqs: disposition.effectiveDrainInboxSeqs,

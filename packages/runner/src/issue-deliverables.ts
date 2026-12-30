@@ -2,7 +2,7 @@
 // persistent deliverables directory (`<persistentWorkDir>/deliverables/<Ixxxx>`).
 //
 // Invariants:
-// - Strictly scoped to `actor.kind === 'worker'`, non-Dream actors, and authoritative `actor.issueId`
+// - Strictly scoped to `actor.kind === 'worker'`, and authoritative `actor.issueId`
 //   (persisted on `actors.issue_id` by Kernel — NEVER inferred from untrusted inbox message text).
 // - Walks `parentId` (bounded, cycle-safe) -> `projectId` -> `root` actor in `ReadOnlyLocalStore`
 //   to locate the owning coordinator's persistent `workDir` (skipping read-only release paths).
@@ -129,7 +129,6 @@ export interface ResolveActorIssueDeliverablesOptions {
   };
   readonly store?: Pick<ReadOnlyLocalStore, 'actors' | 'db'>;
   readonly env?: NodeJS.ProcessEnv;
-  readonly isDreamWorker?: boolean;
 }
 
 /**
@@ -194,7 +193,7 @@ export function resolveActorIssueDeliverablesDir(opts: ResolveActorIssueDelivera
 }
 
 function issueDirectories(opts: ResolveActorIssueDeliverablesOptions, provision: boolean): string[] {
-  if (opts.actor.kind !== 'worker' || opts.isDreamWorker === true) return [];
+  if (opts.actor.kind !== 'worker') return [];
   const issueIds = resolveActorBoundIssueIds(opts.actor, opts.store);
   if (issueIds.length === 0) return [];
 

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { createHarnessDriverRegistry, prepareOarChildEnv } from '../../harness/src/index.ts';
-import { parseActorWorkspaceBindingJson } from '../../platform/src/index.ts';
+import { parseActorWorkspaceBindingJson, RELEASE_CANARY_ACTOR_ID } from '../../platform/src/index.ts';
 import { isSensitiveHostDaemonEnvKey, prepareAgyChildEnv, resolveDelegateWorktreePaths } from '../src/harness-child-env.ts';
 import { applyWorkerEnvHygiene, createActorToolExecutor, resolveWorkerTmpDir } from '../src/host-turn-env.ts';
 import {
@@ -258,12 +258,12 @@ describe('Single-User Host HOME Inheritance vs Multi-Account Pool Isolation', ()
     try {
       fs.mkdirSync(path.dirname(login), { recursive: true });
       fs.writeFileSync(login, 'original');
-      const homes = await Promise.all([prepare('root'), prepare('del-1', 'oar-agy'), prepare('dream-run')]);
-      const [root, worker, dream] = homes;
+      const homes = await Promise.all([prepare('root'), prepare('del-1', 'oar-agy'), prepare(RELEASE_CANARY_ACTOR_ID)]);
+      const [root, worker, canary] = homes;
       const state = (home: string) => path.join(home, '.gemini', 'antigravity-cli');
       try {
         assert.equal(new Set(homes.map(h => h.homeDir)).size, 3);
-        assert.equal(dream.homeMode, 'ephemeral');
+        assert.equal(canary.homeMode, 'ephemeral');
         for (const h of homes) {
           assert.equal(h.env.HOME, host);
           assert.equal(h.env.USERPROFILE, host);
@@ -282,7 +282,7 @@ describe('Single-User Host HOME Inheritance vs Multi-Account Pool Isolation', ()
       } finally {
         await Promise.all(homes.map(h => h.cleanup()));
       }
-      assert.equal(fs.existsSync(dream.homeDir!), false);
+      assert.equal(fs.existsSync(canary.homeDir!), false);
       assert.equal(fs.readFileSync(login, 'utf8'), 'original');
       fs.writeFileSync(login, 'new');
       const resumed = await prepare('root');

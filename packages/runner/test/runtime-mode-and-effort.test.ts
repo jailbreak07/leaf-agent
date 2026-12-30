@@ -100,7 +100,6 @@ describe('Runtime mode precedence & native CLI driver resolution', () => {
       assert.equal(resolveActorRuntimeMode({ id: 'agent1', kind: 'root', model: 'gemini-4-neon' }, { settingsPath, env: prodEnv }), 'agy-cli');
       assert.equal(resolveActorRuntimeMode({ id: 'agent1', kind: 'root', model: null }, { settingsPath, env: prodEnv }), 'agy-cli');
       assert.equal(resolveActorRuntimeMode({ id: 'agent208', kind: 'project', model: 'gemini-4-neon' }, { settingsPath, env: prodEnv }), 'agy-cli');
-      assert.equal(resolveActorRuntimeMode({ id: 'dream-nightly', kind: 'worker', model: 'gemini-4-neon' }, { settingsPath, env: prodEnv }), 'agy-cli');
       assert.equal(resolveActorRuntimeMode({ id: 'worker-special', kind: 'worker', model: 'gpt-5.4' }, { settingsPath, env: prodEnv }), 'codex-cli');
       assert.equal(resolveActorRuntimeMode({ id: 'dev-verify-hol-a', kind: 'worker', model: 'mock/leaf-agent' }, { settingsPath, env: { LEAF_MODEL_PROVIDER: 'mock' } }), 'api');
 

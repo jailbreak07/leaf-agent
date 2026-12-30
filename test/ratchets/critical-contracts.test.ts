@@ -150,12 +150,11 @@ describe('Ratchet: Critical Contracts Manifest & Semantic Invariants', () => {
   it('locks semantic invariants of skills/compact/SKILL.md', () => {
     const doc = readRepoFile('skills/compact/SKILL.md');
 
-    // 1. Calm multi-step 65%/80%/90% identical-fidelity cadence (ctx note -> --keep -> ctx compact; zero panic/Dream-every-3 noise)
+    // 1. Calm multi-step 65%/80%/90% identical-fidelity cadence (ctx note -> --keep -> ctx compact; zero panic noise)
     assert.match(doc, /\b65%/, 'skills/compact/SKILL.md must require calm compaction starting at the 65% notice');
     assert.match(doc, /\b80%/, 'skills/compact/SKILL.md must cover 80% notice behavior');
     assert.match(doc, /90%/, 'skills/compact/SKILL.md must warn against waiting until 90% and preserve identical 65%/80%/90% fidelity');
     assert.match(doc, /cap=/, 'skills/compact/SKILL.md must trust cap= from compact_hint rather than hardcoding 200K');
-    assert.doesNotMatch(doc, /Dream every 3/i, 'skills/compact/SKILL.md must not leak internal Dream-every-3 scheduler noise');
     assert.doesNotMatch(doc, /handoff quality degrades|STOP new work/i, 'skills/compact/SKILL.md must not use quality-degrading or panic wording');
     assert.match(
       doc,
@@ -614,7 +613,7 @@ describe('Ratchet: Critical Contracts Manifest & Semantic Invariants', () => {
     assert.match(workerTpl, /PERMISSION_DENIED/);
     assert.match(workerTpl, /never address `user` or sibling workers/i);
     assert.match(workerTpl, /ctx post --to parent[\s\S]{0,120}--end/);
-    assert.doesNotMatch(workerTpl, /Dream runtime grant|silent empty exit/i);
+    assert.doesNotMatch(workerTpl, /silent empty exit/i);
     assert.match(sharedTpl, /<world>/);
     assert.match(sharedTpl, /<world-delta>/);
     assert.match(sharedTpl, /<memory>/);

@@ -120,7 +120,6 @@ const REUNIFIED_DEEP_MODULES: readonly ReunifiedModuleSpec[] = [
     modulePath: 'packages/execd/src/capability/ctx-proxy.ts',
     removedSibling: 'packages/execd/src/capability/ctx-proxy-helpers.ts',
     requiredRuntimeExports: [
-      'DREAM_PIN_CAPABILITY',
       'PLATFORM_ALLOWED_KERNEL_OPS',
       'ROOT_ALLOWED_KERNEL_OPS',
       'TARGET_ACTOR_ID_OPS',
@@ -128,7 +127,6 @@ const REUNIFIED_DEEP_MODULES: readonly ReunifiedModuleSpec[] = [
       'WORKER_PROXY_BG_OPS',
       'WorkerCapabilityProxy',
       'createWorkerCapabilityProxy',
-      'hasVerifiedDreamCapability',
       'sanitizeWorkerKernelRequest',
     ],
   },
@@ -137,12 +135,10 @@ const REUNIFIED_DEEP_MODULES: readonly ReunifiedModuleSpec[] = [
     removedSibling: 'packages/execd/src/capability/ctx-proxy-policy-rules.ts',
     requiredRuntimeExports: [
       'CLOSED_ISSUE_STATUSES',
-      'DREAM_PIN_CAPABILITY',
       'PLATFORM_ALLOWED_KERNEL_OPS',
       'ROOT_ALLOWED_KERNEL_OPS',
       'TARGET_ACTOR_ID_OPS',
       'WORKER_ALLOWED_KERNEL_OPS',
-      'hasVerifiedDreamCapability',
       'isPlainObject',
       'isUserAssigneeValue',
       'sanitizeWorkerKernelRequest',

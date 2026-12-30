@@ -635,7 +635,7 @@ export async function cmdStatus(argv: string[], ctxEnv: CtxEnv): Promise<number>
   const status = await withReadOnlyDbOrProxy<ActorStatusSnapshot & { poolCapacity?: PoolCapacityEntry[] }>(
     ctxEnv,
     (db) => {
-      const snap = queryActorStatusSnapshot(db, actorId, now, 0, {
+      const snap = queryActorStatusSnapshot(db, actorId, now, {
         dbPath: ctxEnv.stateDbPath,
         cwd: ctxEnv.cwd,
         env: ctxEnv.rawEnv,

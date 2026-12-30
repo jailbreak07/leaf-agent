@@ -15,7 +15,7 @@ import {
   queryRootCapacitySnapshot,
 } from '../src/index.ts';
 import { queryOwnerLeftRail } from '../../store/src/index.ts';
-import { extractStepFrictionRecord } from '../src/protocol/handlers/dream-step-friction.ts';
+import { extractStepFrictionRecord } from '../src/protocol/handlers/step-friction.ts';
 import { deleteHistory, resetWorkspaceHistory } from '../src/protocol/handlers/history.ts';
 import * as deliverablesBackfill from '../src/store/deliverables-backfill.ts';
 import * as deliverablesSync from '../src/store/deliverables-sync.ts';

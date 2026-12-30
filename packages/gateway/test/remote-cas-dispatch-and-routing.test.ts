@@ -1142,13 +1142,11 @@ describe('Degraded node routing failover, manifest recovery & remote-cas deliver
     ins.run('w-ok', 'worker', 'audit-worker', 'proj-ro', 'proj-ro', null, 'I3519', now);
     ins.run('w-no-issue', 'worker', 'no-issue-worker', 'root-1', null, null, null, now);
     ins.run('w-bad-issue', 'worker', 'bad-issue-worker', 'root-1', null, null, '../I9999', now);
-    ins.run('w-dream', 'worker', 'dream', 'root-1', null, null, 'I3519', now);
 
     assert.deepEqual(resolveRemoteDeliverablesDir(db.raw, 'w-ok', { LEAF_CURRENT_DIR: releaseDir }), { issueId: 'I3519', hostDir: path.join(coordDir, 'deliverables', 'I3519') });
     assert.equal(resolveRemoteDeliverablesDir(db.raw, 'root-1', {}), null);
     assert.equal(resolveRemoteDeliverablesDir(db.raw, 'w-no-issue', {}), null);
     assert.equal(resolveRemoteDeliverablesDir(db.raw, 'w-bad-issue', {}), null);
-    assert.equal(resolveRemoteDeliverablesDir(db.raw, 'w-dream', {}), null);
 
     const outside = fs.mkdtempSync(path.join(dir, 'outside-'));
     fs.symlinkSync(outside, path.join(coordDir, 'deliverables'));

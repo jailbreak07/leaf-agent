@@ -2328,7 +2328,6 @@ describe('capability-aware API effort/output, context windows, and deterministic
 
 describe('API-mode worker unposted reply parent fallback & writeback guard', () => {
   const apiWorker = { id: 'w-api-1', name: 'ApiResearcher', kind: 'worker' as const, parentId: 'agent1' };
-  const dreamWorker = { id: 'dream-1', name: 'Dreamer', kind: 'worker' as const, parentId: 'agent1' };
   const delegateMsg = makeInbox({
     seq: 1,
     targetActorId: 'w-api-1',
@@ -2338,7 +2337,7 @@ describe('API-mode worker unposted reply parent fallback & writeback guard', () 
     payload: { text: 'Investigate and report back', issueId: 'I4661', returnRead: 'soon' },
   });
 
-  it('unit: evaluates API worker parent fallback across plain-text, empty, already-posted, compact, dream, and non-worker cases', () => {
+  it('unit: evaluates API worker parent fallback across plain-text, empty, already-posted, compact, and non-worker cases', () => {
     // 1. Plain-text unposted reply -> auto-relays reply to parent without overriding readUrgency
     const plainFallback = evaluateApiWorkerParentFallback({
       actor: apiWorker,
@@ -2479,17 +2478,6 @@ describe('API-mode worker unposted reply parent fallback & writeback guard', () 
       null,
     );
 
-    // 7. Dream worker uses readUrgency: 'next'; non-worker returns null
-    const dreamFallback = evaluateApiWorkerParentFallback({
-      actor: dreamWorker,
-      turnId: 't-dream',
-      peekedInbox: [delegateMsg],
-      sentDuringTurn: [],
-      pendingOutboundInbox: [],
-      replyText: 'Dream reflection',
-    });
-    assert.ok(dreamFallback);
-    assert.equal(dreamFallback.readUrgency, 'next');
 
     assert.equal(
       evaluateApiWorkerParentFallback({

@@ -10,7 +10,6 @@ import path from 'node:path';
 import {
   createExecdClient,
   createWorkerCapabilityProxy,
-  DREAM_PIN_CAPABILITY,
   ensurePrivateProxyDir,
   executePrivilegedBgNotify,
   resolveAllowedKernelOps,
@@ -26,40 +25,8 @@ import {
   POSIX_FALLBACK_TMP_DIR,
   resolveShortPrivateSocketDir,
 } from '../../platform/src/index.ts';
-import { withReadOnlyDb, type ActorRecord, type InboxRecord } from '../../store/src/index.ts';
 import { isAuthorizedForRootToken } from './harness-child-env.ts';
 import { buildConfiguredApiProviderSummary } from './host-turn-runtime-env.ts';
-
-/**
- * Verifies from kernel-owned actor + inbox state (NEVER from a raw `actorId.startsWith('dream-')`
- * string prefix alone) that a turn belongs to a genuine kernel-spawned Dream worker.
- */
-export function isVerifiedDreamActorTurn(
-  actor: Pick<ActorRecord, 'id' | 'kind' | 'parentId'> | null | undefined,
-  peekedInbox: readonly Pick<InboxRecord, 'kind' | 'senderId' | 'payload'>[] | undefined,
-  getActor?: (actorId: string) => Pick<ActorRecord, 'id' | 'kind'> | null | undefined,
-): boolean {
-  if (!actor || actor.kind !== 'worker' || !actor.id.startsWith('dream-') || !actor.parentId) {
-    return false;
-  }
-  const parent = getActor?.(actor.parentId);
-  if (parent && parent.kind !== 'root') {
-    return false;
-  }
-  if (!Array.isArray(peekedInbox) || peekedInbox.length === 0) {
-    return false;
-  }
-  return peekedInbox.some(
-    (msg) =>
-      msg.kind === 'dream' &&
-      msg.senderId === actor.parentId &&
-      msg.payload?.dream === true,
-  );
-}
-
-export function resolveDreamCapabilities(isDreamWorker: boolean): readonly string[] | undefined {
-  return isDreamWorker ? [DREAM_PIN_CAPABILITY] : undefined;
-}
 
 export const DEFAULT_WORKER_PROXY_MODE = 0o660;
 
@@ -70,41 +37,13 @@ export interface StartRunnerCtxProxyOptions {
   actorId: string;
   actorKind?: string | null;
   parentId?: string | null;
-  parentKind?: string | null;
   projectId?: string | null;
-  capabilities?: readonly string[];
-  isDreamWorker?: boolean;
   baseRuntimeEnv?: Record<string, string>;
   execdClient?: ExecdClient;
   bgHandler?: WorkerProxyBgHandler;
   /** Optional authoritative execution lease stamped onto self-scoped `compact.commit` RPCs. */
   executionLease?: WorkerExecutionLease | null;
   env?: NodeJS.ProcessEnv;
-}
-
-function resolveParentKindFromStateDb(
-  parentId: string | null | undefined,
-  dbCandidates: readonly (string | null | undefined)[],
-): string | null {
-  const pid = parentId?.trim();
-  if (!pid) return null;
-  for (const rawPath of dbCandidates) {
-    const dbPath = rawPath?.trim();
-    if (!dbPath || !fs.existsSync(dbPath)) continue;
-    try {
-      return withReadOnlyDb(dbPath, (db) => {
-        const row = db
-          .prepare(`SELECT kind FROM actors WHERE id = ? LIMIT 1`)
-          .get(pid) as { kind?: string } | undefined;
-        return typeof row?.kind === 'string' && row.kind.trim()
-          ? row.kind.trim().toLowerCase()
-          : null;
-      });
-    } catch {
-      // Fail-closed: try next candidate or return null
-    }
-  }
-  return null;
 }
 
 export interface StartedRunnerCtxProxy {
@@ -297,23 +236,6 @@ export async function startRunnerCtxProxy(
         }
       : undefined);
   const allowedOps: ReadonlySet<string> = resolveAllowedKernelOps(opts.actorKind);
-  const explicitParentKind = opts.parentKind?.trim().toLowerCase() || null;
-  const hasDreamPrivilege =
-    opts.isDreamWorker === true ||
-    (Array.isArray(opts.capabilities) &&
-      opts.capabilities.some((cap) => {
-        const norm = cap.trim().toLowerCase();
-        return norm === 'dream' || norm === DREAM_PIN_CAPABILITY;
-      }));
-  const resolvedParentKind =
-    explicitParentKind ??
-    (hasDreamPrivilege && opts.parentId?.trim()
-      ? resolveParentKindFromStateDb(opts.parentId, [
-          runtimeEnv.LEAF_STATE_DB,
-          hostEnv.LEAF_STATE_DB,
-          upstream ? path.join(path.dirname(upstream), 'state.db') : null,
-        ])
-      : null);
   const upstreamAuthToken =
     opts.kernelAuthToken !== undefined
       ? opts.kernelAuthToken?.trim() || undefined
@@ -324,10 +246,7 @@ export async function startRunnerCtxProxy(
     actorId: opts.actorId,
     actorKind: opts.actorKind ?? null,
     parentId: opts.parentId ?? null,
-    parentKind: resolvedParentKind,
     projectId: opts.projectId ?? null,
-    ...(opts.capabilities ? { capabilities: opts.capabilities } : {}),
-    ...(opts.isDreamWorker !== undefined ? { isDreamWorker: opts.isDreamWorker } : {}),
     ...(effectiveBgHandler ? { bgHandler: effectiveBgHandler } : {}),
     ...(canMintRootToken
       ? { mintRootToken: (_op: string, actorId: string) => mintRootToken(actorId, rootSecret) }

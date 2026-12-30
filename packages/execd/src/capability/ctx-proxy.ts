@@ -8,9 +8,7 @@ import { attachNdjsonLineReader, readRequestFrames } from "../ndjson.ts";
 import { assertRuntimeResource, isWindowsNamedPipe } from "../../../platform/src/index.ts";
 import { authorizeUpstreamIssueMutation } from "./ctx-proxy-issue-policy.ts";
 import {
-	DREAM_PIN_CAPABILITY,
 	filterWorkerActorQueryResponse,
-	hasVerifiedDreamCapability,
 	isPlainObject,
 	PLATFORM_ALLOWED_KERNEL_OPS,
 	ROOT_ALLOWED_KERNEL_OPS,
@@ -27,8 +25,6 @@ import {
 } from "./proxy-socket-perms.ts";
 
 export {
-	DREAM_PIN_CAPABILITY,
-	hasVerifiedDreamCapability,
 	PLATFORM_ALLOWED_KERNEL_OPS,
 	ROOT_ALLOWED_KERNEL_OPS,
 	sanitizeWorkerKernelRequest,
@@ -110,18 +106,12 @@ export interface WorkerCapabilityProxyOptions {
 	upstreamAuthToken?: string | null;
 	/** Server-side pinned actor ID for this worker session. */
 	actorId: string;
-	/** Actor kind (`root` | `project` | `worker` | `dream`); platform actors keep management primitives. */
+	/** Actor kind (`root` | `project` | `worker`); platform actors keep management primitives. */
 	actorKind?: string | null;
 	/** Server-side pinned parent actor ID (used when resolving target `"parent"`). */
 	parentId?: string | null;
-	/** Server-side pinned parent actor kind (`root` | `project` | ...); NEVER caller-supplied. */
-	parentKind?: string | null;
 	/** Optional server-side pinned project ID. */
 	projectId?: string | null;
-	/** Optional server-pinned capabilities (e.g. `["dream:pin"]`); NEVER caller-supplied. */
-	capabilities?: readonly string[];
-	/** Explicit server-verified Dream worker flag; NEVER inferred from `actorId` prefix. */
-	isDreamWorker?: boolean;
 	/** Optional explicit Unix socket path for the proxy (defaults to ephemeral temp socket). */
 	socketPath?: string;
 	/** Optional directory for ephemeral proxy sockets (defaults to `LEAF_CTX_PROXY_DIR` or `os.tmpdir()`). */
@@ -215,11 +205,8 @@ export class WorkerCapabilityProxy {
 		this.identity = {
 			actorId,
 			parentId: options.parentId ?? null,
-			parentKind: options.parentKind?.trim().toLowerCase() || null,
 			projectId: options.projectId ?? null,
 			actorKind: options.actorKind?.trim().toLowerCase() || null,
-			...(options.capabilities ? { capabilities: [...options.capabilities] } : {}),
-			...(options.isDreamWorker !== undefined ? { isDreamWorker: options.isDreamWorker } : {}),
 		};
 		this.socketPath = resolveProxySocketPath({
 			socketPath: options.socketPath,

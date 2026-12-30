@@ -204,7 +204,6 @@ export interface RpcDispatcherDeps {
     maxConcurrency: number,
   ) => Promise<unknown>;
   readonly isClosed?: () => boolean;
-  readonly trackDreamPrecompute?: <T>(promise: Promise<T>) => Promise<T>;
 }
 
 const UDS_RECOVERY_WAKEUP_REASONS = new Set<string>([
@@ -1803,8 +1802,8 @@ export async function dispatchKernelRequest(
         });
       }
       const preWrittenNoteBlobs = preWriteCompactNoteBlobs(deps.ctx, compact, Date.now(), caller);
-      return await deps.queue.enqueue((_db, tx) =>
-        execCompactCommit(deps.ctx, compact, Date.now(), tx, null, caller, preWrittenNoteBlobs),
+      return await deps.queue.enqueue(() =>
+        execCompactCommit(deps.ctx, compact, Date.now(), caller, preWrittenNoteBlobs),
       );
     }
 

@@ -150,18 +150,12 @@ export interface ToolRuntimeContext {
   sandboxPolicy?: Partial<Omit<SandboxPolicy, 'worktreeRoot' | 'writeScope'>>;
   /** Actor ID executing these tools (used as senderId for post). */
   actorId: string;
-  /** Actor kind (`root` | `project` | `worker` | `dream`); drives the capability-proxy allowlist. */
+  /** Actor kind (`root` | `project` | `worker`); drives the capability-proxy allowlist. */
   actorKind?: string | null;
   /** Parent actor ID (target when post uses to: "parent"). */
   parentId?: string | null;
-  /** Parent actor kind (`root` | `project` | ...); server-verified, NEVER caller-supplied. */
-  parentKind?: string | null;
   /** Optional project ID associated with the executing actor. */
   projectId?: string | null;
-  /** Optional server-verified capabilities (e.g. `["dream:pin"]`); NEVER derived from caller input. */
-  capabilities?: readonly string[];
-  /** Explicit server-verified Dream worker flag; NEVER inferred from `actorId` prefix. */
-  isDreamWorker?: boolean;
   /** Default timeout in ms for bash (default: 30_000). */
   defaultTimeoutMs?: number;
   /** Optional extra environment variables passed to sandboxed bash executions. */
@@ -310,10 +304,7 @@ export async function executeBuiltinTool(
           actorId: ctx.actorId,
           actorKind: ctx.actorKind ?? null,
           parentId: ctx.parentId ?? null,
-          parentKind: ctx.parentKind ?? null,
           projectId: ctx.projectId ?? mergedPathEnv?.LEAF_PROJECT_ID ?? null,
-          ...(ctx.isDreamWorker !== undefined ? { isDreamWorker: ctx.isDreamWorker } : {}),
-          ...(ctx.capabilities ? { capabilities: ctx.capabilities } : {}),
           baseRuntimeEnv,
           ...(hasLeaseScope ? { executionLease: resolvedExecutionLease } : {}),
           env: hostEnv,
@@ -428,8 +419,6 @@ export async function executeBuiltinTool(
         actorKind: ctx.actorKind ?? null,
         parentId: ctx.parentId,
         projectId: ctx.projectId ?? mergedPathEnv?.LEAF_PROJECT_ID ?? null,
-        ...(ctx.capabilities ? { capabilities: ctx.capabilities } : {}),
-        ...(ctx.isDreamWorker !== undefined ? { isDreamWorker: ctx.isDreamWorker } : {}),
         env: effectiveChildEnv,
         ...(mergedPathEnv ? { pathEnv: mergedPathEnv } : {}),
         defaultTimeoutMs: ctx.defaultTimeoutMs,

@@ -106,10 +106,7 @@ export function isSensitiveHostDaemonEnvKey(
 }
 
 export function isOneShotNativeActor(actor: Pick<ActorRecord, 'id' | 'kind'>): boolean {
-  return (
-    actor.id === RELEASE_CANARY_ACTOR_ID ||
-    (actor.kind === 'worker' && actor.id.startsWith('dream-'))
-  );
+  return actor.id === RELEASE_CANARY_ACTOR_ID;
 }
 
 export function resolvePersistentHomeRootDir(
@@ -427,7 +424,7 @@ export interface PrepareAgyChildEnvOptions extends BuildAgyChildEnvOptions {
   sandboxed?: boolean;
   /** Acquire an out-of-HOME active-turn lease on persistent homes (default true). */
   trackActiveLease?: boolean;
-  /** Route one-shot native actors (`__leaf_release_canary__` & `dream-*`) to ephemeral homes (default true). */
+  /** Route one-shot native actors (`__leaf_release_canary__`) to ephemeral homes (default true). */
   ephemeralOneShot?: boolean;
 }
 
