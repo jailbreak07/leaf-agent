@@ -133,7 +133,4 @@ export function setupGatewayTail(this: any, turns: any, opts: any, initialPlugin
         this.activeUpgradedSockets.delete(socket);
       });
     });
-    this.detachNodeBridge = this.nodeBridge.attachToHttpServer(this.server);
-    this.server.keepAliveTimeout = 125_000;
-    this.server.headersTimeout = 130_000;
 }
