@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  applyHeadlessPagerEnvInPlace,
   hasOarRpcPipe,
   hasProcessEnvelopeId,
   isMainModuleUrl,
@@ -656,6 +657,7 @@ async function runLauncher(): Promise<void> {
   delete childEnv[LEAF_OAR_ENVELOPE_SPEC_ENV];
   delete childEnv[LEAF_OAR_NODE_BIN_ENV];
   delete childEnv[LEAF_OAR_LAUNCHER_PATH_ENV];
+  applyHeadlessPagerEnvInPlace(childEnv);
 
   // OAR inserts this flag after the host supplies its session options. Without
   // an OS sandbox, agy must ask ACP for approval so the filter can cancel it.

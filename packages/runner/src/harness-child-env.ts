@@ -23,6 +23,7 @@ import { mintRootToken } from '../../kernel/src/index.ts';
 import {
   CLOUD_HOST_CREDENTIAL_ENV_KEYS,
   allowsLocalAmbientCliEnv,
+  applyHeadlessPagerEnvInPlace,
   isContainedRelativePath,
   isLocalCliProviderEnvKey,
   isPathWithinOrEqual,
@@ -568,6 +569,7 @@ export async function prepareAgyChildEnv(
   }
 
   applyCoordinatorToolCacheEnv(out, opts.baseEnv, effectiveDbPath);
+  applyHeadlessPagerEnvInPlace(out);
 
   return {
     env: out,
@@ -980,6 +982,7 @@ export function buildDelegateRuntimeEnv(
   }
   if (params.actor.projectId) out.LEAF_PROJECT_ID = params.actor.projectId;
   out.LEAF_WORKTREE_ROOT = worktreeRoot;
+  applyHeadlessPagerEnvInPlace(out);
   return out;
 }
 

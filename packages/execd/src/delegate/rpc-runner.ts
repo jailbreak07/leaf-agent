@@ -19,7 +19,7 @@ import {
 	type CredentialWritebackFailure, type WritebackSlotCredentialsResult,
 } from "../../../harness/src/index.ts";
 import {
-	createDeliverablesTurnTracker, isDeliverablesDirOrDescendant, isDeliverablesWithinRoot,
+	applyHeadlessPagerEnvInPlace, createDeliverablesTurnTracker, isDeliverablesDirOrDescendant, isDeliverablesWithinRoot,
 	isPathWithinOrEqual, isWindowsNamedPipe, killProcessGroupBestEffort, validateExistingWritableMountDirSync,
 } from "../../../platform/src/index.ts";
 import type { AdmissionLease } from "../admission/psi-cgroup.ts";
@@ -171,6 +171,7 @@ function buildDelegateSpawnerAndDriver(opts: {
 	for (const k of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_ASKPASS"] as const) {
 		if (!explicitChildEnv[k]?.trim() && baseEnv[k]?.trim()) explicitChildEnv[k] = baseEnv[k]!.trim();
 	}
+	applyHeadlessPagerEnvInPlace(explicitChildEnv);
 	// Local non-strict agy homes isolate only `.gemini` (`agyProfileDir`) while intentionally preserving
 	// the host HOME, XDG dirs, and other CLI config dirs computed by `localAgyHomeIsolation`.
 	const agyInheritsHostHome = Boolean(seededHome?.agyProfileDir);

@@ -408,6 +408,14 @@ export {
   type RuntimeRoutingPolicy,
 } from './policy-store.ts';
 export {
+  HEADLESS_NON_INTERACTIVE_ENV_DEFAULTS,
+  HEADLESS_PAGER_ENV_KEYS,
+  applyHeadlessPagerEnvInPlace,
+  isNonInteractivePagerValue,
+  withHeadlessPagerEnv,
+  type HeadlessPagerEnvKey,
+} from './headless-pager-env.ts';
+export {
   LIVE_LEAF_POLLUTION_ENV_KEYS,
   PROD_RESOURCE_PREFIXES,
   assertNotProdResourceInTest,

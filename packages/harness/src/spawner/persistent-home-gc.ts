@@ -78,7 +78,9 @@ async function getNewestShallowMtimeMs(dirPath: string): Promise<number> {
   try {
     const entries = await fsp.readdir(dirPath, { withFileTypes: true });
     for (const entry of entries) {
-      if (entry.isSymbolicLink()) continue;
+      // Ignore symlinks and Leaf-managed `.gitconfig` (seeded for headless pager safety)
+      // so static pager config seeding does not artificially pin stale homes against TTL GC.
+      if (entry.isSymbolicLink() || entry.name === '.gitconfig') continue;
       try {
         const st = await fsp.lstat(path.join(dirPath, entry.name));
         if (st.mtimeMs > newest) newest = st.mtimeMs;

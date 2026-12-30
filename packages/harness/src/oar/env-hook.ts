@@ -10,6 +10,7 @@ import {
   CLOUD_HOST_CREDENTIAL_ENV_KEYS,
   LOCAL_CLI_PROVIDER_CONFIG_ENV_KEYS,
   allowsLocalAmbientCliEnv,
+  applyHeadlessPagerEnvInPlace,
   isLocalCliProviderEnvKey,
 } from '../../../platform/src/index.ts';
 import fsp from 'node:fs/promises';
@@ -239,6 +240,7 @@ export async function prepareOarChildEnv(
       env[key] = value;
     }
   }
+  applyHeadlessPagerEnvInPlace(env);
 
   let cleaned = false;
   const cleanup = async (): Promise<void> => {
@@ -263,6 +265,7 @@ export async function prepareOarChildEnv(
     await cleanup();
     throw err;
   }
+  applyHeadlessPagerEnvInPlace(finalEnv);
 
   return { env: finalEnv, tmpDir, cleanup };
 }
