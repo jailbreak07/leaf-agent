@@ -16,6 +16,57 @@ const DEFAULT_BG_HEAD_BYTES = 64 * 1024;
 const DEFAULT_BG_TAIL_BYTES = 192 * 1024;
 export const DEFAULT_BG_MAX_STREAM_BYTES = DEFAULT_BG_HEAD_BYTES + DEFAULT_BG_TAIL_BYTES;
 const KILL_GRACE_MS = 1_000;
+/** Maximum Node.js `setTimeout` 32-bit signed integer delay (`2^31 - 1` ms, ~24.85 days). */
+export const MAX_SAFE_TIMEOUT_MS = 2_147_483_647;
+
+function formatTimeoutInput(raw: unknown): string {
+	if (typeof raw === "string") return JSON.stringify(raw);
+	if (
+		typeof raw === "number" ||
+		typeof raw === "boolean" ||
+		typeof raw === "bigint" ||
+		raw === null ||
+		raw === undefined
+	) {
+		return String(raw);
+	}
+	if (typeof raw === "symbol") return raw.toString();
+	return typeof raw;
+}
+
+/**
+ * Validates an explicit millisecond timeout/wait duration as a finite positive integer
+ * within Node.js's 32-bit signed timer range `[1, maxMs]`, preventing silent `setTimeout`
+ * overflow back to `1ms` (`TimeoutOverflowWarning`).
+ */
+export function parseBoundedTimeoutMs(
+	raw: unknown,
+	fieldName = "timeoutMs",
+	maxMs: number = MAX_SAFE_TIMEOUT_MS,
+): number {
+	const safeMax =
+		typeof maxMs === "number" && Number.isInteger(maxMs) && maxMs >= 1 && maxMs <= MAX_SAFE_TIMEOUT_MS
+			? maxMs
+			: MAX_SAFE_TIMEOUT_MS;
+	if (typeof raw !== "number" || !Number.isFinite(raw) || !Number.isInteger(raw)) {
+		throw new RangeError(
+			`invalid "${fieldName}": expected a finite integer in [1, ${safeMax}] ms, got ${formatTimeoutInput(raw)}`,
+		);
+	}
+	if (raw < 1 || raw > safeMax) {
+		throw new RangeError(
+			`invalid "${fieldName}": expected an integer in [1, ${safeMax}] ms, got ${raw}`,
+		);
+	}
+	return raw;
+}
+
+function clampSafeGraceMs(graceMs: number): number {
+	if (typeof graceMs !== "number" || !Number.isFinite(graceMs)) {
+		return KILL_GRACE_MS;
+	}
+	return Math.min(MAX_SAFE_TIMEOUT_MS, Math.max(50, Math.floor(graceMs)));
+}
 
 export interface SandboxLiveOutputSnapshot {
 	stdout: string;
@@ -354,6 +405,15 @@ export function spawnBackgroundableProcess(
 	},
 ): Promise<SandboxBackgroundWaitOutcome> {
 	const startedAt = Date.now();
+	let validatedTimeoutMs: number | undefined;
+	if (opts.timeoutMs !== undefined) {
+		try {
+			validatedTimeoutMs = parseBoundedTimeoutMs(opts.timeoutMs, "timeoutMs");
+		} catch (err) {
+			opts.onCloseCleanup?.();
+			return Promise.reject(err);
+		}
+	}
 	const fgMaxBytes =
 		opts.maxOutputBytes && opts.maxOutputBytes > 0 ? opts.maxOutputBytes : DEFAULT_MAX_OUTPUT_BYTES;
 	const meta = {
@@ -428,7 +488,7 @@ export function spawnBackgroundableProcess(
 
 		const terminate = (graceMs = KILL_GRACE_MS) => {
 			if (closed || orphanSwept) return;
-			const effectiveGraceMs = Math.max(50, graceMs);
+			const effectiveGraceMs = clampSafeGraceMs(graceMs);
 			const requestedDeadline = Date.now() + effectiveGraceMs;
 			if (sigkillDeadlineMs !== null) {
 				// Escalation already started: pin the initial SIGKILL deadline so repeated kill() calls
@@ -525,7 +585,7 @@ export function spawnBackgroundableProcess(
 			},
 		};
 
-		if (opts.timeoutMs && opts.timeoutMs > 0) {
+		if (validatedTimeoutMs !== undefined) {
 			waitTimer = setTimeout(() => {
 				waitTimer = undefined;
 				if (waitSettled || closed) return;
@@ -536,7 +596,7 @@ export function spawnBackgroundableProcess(
 				}
 				waitSettled = true;
 				resolveWait({ kind: "wait_timeout", handle });
-			}, opts.timeoutMs);
+			}, validatedTimeoutMs);
 			waitTimer.unref();
 		}
 

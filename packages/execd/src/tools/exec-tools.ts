@@ -6,6 +6,7 @@ import { parseWhenSchedule } from "../../../kernel/src/index.ts";
 import { isReservedOwnerInboxKind } from "../../../platform/src/index.ts";
 import type { WorkerCapabilityProxy } from "../capability/ctx-proxy.ts";
 import { deriveKernelAndDbPaths, prepareWorkerProxySandboxPolicy } from "../capability/worker-proxy-policy.ts";
+import { parseBoundedTimeoutMs } from "../sandbox/background-process.ts";
 import { SandboxUnavailableError, type SandboxExecResult, type SandboxPolicy } from "../sandbox/driver.ts";
 import { WriteScopeViolationError } from "../worktree/driver.ts";
 import {
@@ -277,6 +278,26 @@ export async function runBash(
 		}
 	}
 
+	let timeoutMs: number;
+	try {
+		const validatedWaitMs =
+			args.waitMs !== undefined && args.waitMs !== null
+				? parseBoundedTimeoutMs(args.waitMs, "waitMs")
+				: undefined;
+		const validatedTimeoutMs =
+			args.timeoutMs !== undefined && args.timeoutMs !== null
+				? parseBoundedTimeoutMs(args.timeoutMs, "timeoutMs")
+				: undefined;
+		const validatedDefaultTimeoutMs =
+			validatedWaitMs === undefined && validatedTimeoutMs === undefined && ctx.defaultTimeoutMs !== undefined
+				? parseBoundedTimeoutMs(ctx.defaultTimeoutMs, "defaultTimeoutMs")
+				: undefined;
+		timeoutMs = validatedWaitMs ?? validatedTimeoutMs ?? validatedDefaultTimeoutMs ?? 30_000;
+	} catch (err) {
+		const msg = err instanceof Error ? err.message : String(err);
+		return { text: `bash: ${msg}`, isError: true, exitCode: 2 };
+	}
+
 	const cwd =
 		typeof args.cwd === "string" && args.cwd.trim().length > 0
 			? resolveToolPath(ctx, args.cwd)
@@ -284,11 +305,6 @@ export async function runBash(
 	if (ctx.sandboxPolicy?.readOnlyProjects?.includes(cwd) && findDenyReadMatch(cwd, ctx)) {
 		return { text: "bash: project cwd blocked by denyRead", isError: true, exitCode: 1 };
 	}
-	const rawWait = args.waitMs !== undefined ? args.waitMs : args.timeoutMs;
-	const timeoutMs =
-		typeof rawWait === "number" && Number.isFinite(rawWait) && rawWait > 0
-			? rawWait
-			: (ctx.defaultTimeoutMs ?? 30_000);
 	const killOnTimeout = args.killOnTimeout === true;
 
 	let ctxProxy: WorkerCapabilityProxy | null = null;
