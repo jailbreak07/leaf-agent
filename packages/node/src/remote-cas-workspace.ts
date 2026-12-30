@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { computeSha256, computeSha256Async, sleepWithAbort, type LocalCasBlobStore } from './blob-store.ts';
 import { formatRemoteCasUploadError, isRetryableCasPushError } from './cas-http-client.ts';
 import { sanitizeOutboundText } from './guardrails/index.ts';
+import { normalizeExtractedTreePermissionsSync } from './tar-command.ts';
 import {
   GIT_SYNC_BUNDLE_CHUNK_BYTES,
   GIT_SYNC_LEGACY_SINGLE_BUNDLE_BYTES,
@@ -3178,8 +3179,28 @@ function walkWorkspaceFiles(
 }
 
 export function pruneUnlistedWorkspaceFiles(root: string, targets: ReadonlySet<string>): void {
-  walkWorkspaceFiles(root, fs.realpathSync.native(root), (_name, target) => {
-    if (!targets.has(target)) fs.unlinkSync(target);
+  const canonicalRoot = fs.realpathSync.native(root);
+  walkWorkspaceFiles(root, canonicalRoot, (_name, target) => {
+    if (targets.has(target)) return;
+    try {
+      fs.unlinkSync(target);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (process.platform !== 'win32' && (code === 'EACCES' || code === 'EPERM')) {
+        const parent = path.dirname(target);
+        if (isPathWithinOrEqual(parent, canonicalRoot)) {
+          try {
+            const pst = fs.lstatSync(parent);
+            if (!pst.isSymbolicLink() && pst.isDirectory() && (pst.mode & 0o700) !== 0o700) {
+              fs.chmodSync(parent, (pst.mode & 0o777) | 0o700);
+            }
+          } catch { /* retry unlink to surface underlying error */ }
+        }
+        fs.unlinkSync(target);
+        return;
+      }
+      throw err;
+    }
   });
 }
 
@@ -3817,8 +3838,21 @@ function clearNonSymlinkObstaclesSync(targetAbs: string, canonicalRoot: string, 
   }
   try {
     const st = fs.lstatSync(targetAbs);
-    if (st.isDirectory()) fs.rmSync(targetAbs, { recursive: true, force: true });
-    else if (removeExistingFile) fs.unlinkSync(targetAbs);
+    if (st.isDirectory()) {
+      try {
+        fs.rmSync(targetAbs, { recursive: true, force: true });
+      } catch (rmErr) {
+        const code = (rmErr as NodeJS.ErrnoException).code;
+        if (code === 'EACCES' || code === 'EPERM') {
+          normalizeExtractedTreePermissionsSync(targetAbs);
+          fs.rmSync(targetAbs, { recursive: true, force: true });
+        } else {
+          throw rmErr;
+        }
+      }
+    } else if (removeExistingFile) {
+      fs.unlinkSync(targetAbs);
+    }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }

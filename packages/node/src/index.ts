@@ -234,12 +234,13 @@ export * from './platform-tags.ts';
 export * from './guardrails/index.ts';
 export {
   DEFAULT_DESKTOP_BUILD_CHUNK_BYTES,
+  DEFAULT_MAX_TAR_ENTRIES,
   DesktopBuildGuardrailError,
   MAX_UNCOMPRESSED_TAR_BYTES,
   assertSafeTarArchiveSync,
   reassembleBase64Chunks,
 } from './tar-archive-validator.ts';
-export { buildTarCommand } from './tar-command.ts';
+export { buildTarCommand, normalizeExtractedTreePermissionsSync } from './tar-command.ts';
 export type {
   AssertSafeTarArchiveOptions,
   DesktopBuildGuardrailErrorCode,

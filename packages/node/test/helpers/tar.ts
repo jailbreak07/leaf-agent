@@ -38,11 +38,13 @@ export function buildRawTarHeaderBlock(
     linkname?: string;
     magic?: string;
     prefix?: string;
+    mode?: number;
   } = {},
 ): Buffer {
   const header = Buffer.alloc(512, 0);
   header.write(name, 0, 100, 'utf8');
-  header.write('0000644\0', 100, 'ascii');
+  const mode = opts.mode ?? 0o644;
+  header.write(`${mode.toString(8).padStart(7, '0')}\0`, 100, 'ascii');
   header.write('0000000\0', 108, 'ascii');
   header.write('0000000\0', 116, 'ascii');
   header.write(`${(opts.size ?? 0).toString(8).padStart(11, '0')}\0`, 124, 'ascii');
@@ -73,6 +75,7 @@ export function buildTarEntry(
     linkname?: string;
     content?: Buffer;
     prefix?: string;
+    mode?: number;
   } = {},
 ): Buffer {
   const content = opts.content ?? Buffer.alloc(0);
@@ -81,6 +84,7 @@ export function buildTarEntry(
     linkname: opts.linkname,
     size: content.byteLength,
     prefix: opts.prefix,
+    mode: opts.mode,
   });
   const paddedLen = Math.ceil(content.byteLength / 512) * 512;
   const body = Buffer.alloc(paddedLen, 0);
