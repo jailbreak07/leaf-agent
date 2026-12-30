@@ -612,8 +612,17 @@ export class WorkerCapabilityProxy {
 				if (hasTurnStamp) {
 					if (this.executionLease) {
 						payloadObj.turnId = this.executionLease.turnId;
+						if (this.executionLease.leaseEpoch !== undefined) {
+							// Persist the full execution identity in the durable inbox payload.
+							// Kernel recovery uses this fence to distinguish a previous turn's
+							// post-end report from the interrupted attempt.
+							payloadObj.leaseEpoch = this.executionLease.leaseEpoch;
+						} else {
+							delete payloadObj.leaseEpoch;
+						}
 					} else {
 						delete payloadObj.turnId;
+						delete payloadObj.leaseEpoch;
 					}
 					msgObj.payload = payloadObj;
 				}

@@ -581,6 +581,14 @@ export function execInboxPost(
     if (!payloadObj && typeof msg.payload === 'string') payloadObj = { text: msg.payload };
     if (payloadObj) payloadObj.turnId = reportTurnId;
   }
+  // Direct `ctx post` writes carry the lease on the envelope. Persist the same
+  // execution fence inside the durable payload so startup recovery can
+  // attribute an end report after the runner process disappears. Capability
+  // proxy writes already stamp these fields, and this assignment is idempotent.
+  if (payloadObj && msg.turnId !== undefined && msg.leaseEpoch !== undefined) {
+    payloadObj.turnId = msg.turnId;
+    payloadObj.leaseEpoch = msg.leaseEpoch;
+  }
   const delegateResolved = isDelegateInbox
     ? resolveAndValidateDelegateInboxIssues(ctx, {
         refId: msg.refId,

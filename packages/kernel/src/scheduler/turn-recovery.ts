@@ -23,6 +23,105 @@ import {
   type TurnAttemptStatus,
 } from './turn-attempts.ts';
 
+type RecoveryCompletionInboxRow = {
+  seq: number;
+  target_actor_id: string;
+  kind: string;
+  payload: string;
+  deliver_at: number;
+  created_at: number;
+};
+
+const NON_DELIVERY_COMPLETION_KINDS = new Set([
+  'alarm',
+  'idle_sweep',
+  'wait.satisfied',
+  'issue.read',
+  'drain',
+  'seen',
+  'compact',
+  'memory.changed',
+  'settings.update',
+  'delivery_hint',
+]);
+
+/**
+ * A post-end write is a durable completion boundary only when it carries the
+ * exact execution identity of the interrupted attempt.  In particular, a
+ * previous turn's `end=true` report must never settle a later turn that happens
+ * to be recovered in the same startup sweep.  `leaseEpoch` is stamped into the
+ * payload by the capability proxy or direct inbox handler for this recovery
+ * fence. Rows without that stamp are deliberately ignored because their turn
+ * identity is insufficient when callers reuse a turn id across leases.
+ */
+function hasDurableCompletionPostForAttempt(
+  ctx: KernelHandlerContext,
+  actor: { id: string; kind: string; parent_id: string | null },
+  attempt: { turnId: string; leaseEpoch: number },
+  now: number,
+): boolean {
+  const rows = ctx.db.raw
+    .prepare(
+      `SELECT seq, target_actor_id, kind, payload, deliver_at, created_at
+       FROM inbox
+       WHERE sender_id = ?
+         AND json_valid(payload)
+         AND json_extract(payload, '$.turnId') = ?
+         AND json_extract(payload, '$.leaseEpoch') = ?
+         AND (json_extract(payload, '$.end') = 1
+           OR json_extract(payload, '$.endTurn') = 1
+           OR json_extract(payload, '$.ctxPostEnd') = 1)
+         AND deliver_at <= ?`,
+    )
+    .all(actor.id, attempt.turnId, attempt.leaseEpoch, now) as RecoveryCompletionInboxRow[];
+  if (rows.length === 0) return false;
+
+  const rootRows = actor.kind === 'worker'
+    ? ctx.db.raw
+      .prepare(`SELECT id FROM actors WHERE kind = 'root' AND status NOT IN ('exited', 'killed', 'closed', 'held')`)
+      .all() as Array<{ id: string }>
+    : [];
+  const rootIds = new Set(rootRows.map((r) => r.id));
+  const parentId = actor.parent_id?.trim() || null;
+  const parentIsRoot = parentId
+    ? Boolean(ctx.db.raw
+      .prepare(`SELECT 1 FROM actors WHERE id = ? AND kind = 'root' AND status NOT IN ('exited', 'killed', 'closed', 'held')`)
+      .get(parentId))
+    : false;
+
+  return rows.some((row) => {
+    let payload: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(row.payload) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+      payload = parsed as Record<string, unknown>;
+    } catch {
+      return false;
+    }
+    if (!row.kind.trim() || NON_DELIVERY_COMPLETION_KINDS.has(row.kind.trim().toLowerCase())) return false;
+    const completionText = typeof payload.body === 'string' ? payload.body : payload.text;
+    if (typeof completionText !== 'string' || completionText.trim().length === 0) return false;
+    // A delayed or periodic post is not a completion of the current turn even
+    // when its delivery has become due by the time recovery runs.
+    if (
+      (typeof payload.when === 'string' ? payload.when.trim().length > 0 : payload.when !== undefined && payload.when !== null) ||
+      (payload._schedule !== undefined && payload._schedule !== null) ||
+      row.deliver_at > row.created_at
+    ) return false;
+    if (payload.turnId !== attempt.turnId || Number(payload.leaseEpoch) !== attempt.leaseEpoch) return false;
+    if (row.target_actor_id === actor.id) return false;
+    if (actor.kind === 'worker' && parentId) {
+      const targetsParent = row.target_actor_id === parentId ||
+        (parentId === 'root' && (row.target_actor_id === 'root' || rootIds.has(row.target_actor_id))) ||
+        (row.target_actor_id === 'root' && parentIsRoot);
+      if (!targetsParent) return false;
+    }
+    // `kind` is intentionally not used as an attribution key. The lease fence,
+    // sender, target, and completion marker above are the durable contract.
+    return true;
+  });
+}
+
 export type TurnRecoverySource = 'kernel_restart' | 'runner_disconnect' | 'runner_drain' | 'turn_lease_expired';
 
 export interface InterruptedActorRecoveryInput {
@@ -247,6 +346,15 @@ export function recoverInterruptedActorsInTx(
 
     const runningAttempt = getRunningTurnAttemptInDb(ctx.db.raw, actorRow.id);
 
+    // `ctx post --end` is committed independently of turn.release. If the
+    // worker is killed in that window, keep its already-consumed claim drained
+    // and settle every claimed child as completed. Both turnId and leaseEpoch
+    // are required so a previous turn can never settle a newer attempt.
+    const completedByPostEnd = Boolean(
+      runningAttempt &&
+      hasDurableCompletionPostForAttempt(ctx, actorRow, runningAttempt, now),
+    );
+
     if (actorRow.status === 'running') {
       ctx.stmts.stmtUpdateActorStatus.run('idle', now, actorRow.id);
       ctx.db.appendSyncAction(
@@ -267,7 +375,7 @@ export function recoverInterruptedActorsInTx(
 
     // Stop settles the attempt before the runner releases the actor. A stale
     // actor status alone is not evidence of a crash or of the owning release.
-    if (actorRow.status === 'running' && runningAttempt) {
+    if (actorRow.status === 'running' && runningAttempt && !completedByPostEnd) {
       execRecordReleaseTurnOutcome(ctx, {
         releaseSha: runningAttempt.releaseSha?.trim() || 'unknown',
         turnId: runningAttempt.turnId,
@@ -285,12 +393,38 @@ export function recoverInterruptedActorsInTx(
     // The tool result may never have reached the model. Restore these inputs
     // before the pending scan, including for actors awaiting explicit resume.
     const terminal = isTerminalActorStatus(actorRow.status);
-    if (runningAttempt && !terminal) {
+    if (runningAttempt && !terminal && !completedByPostEnd) {
       const restored = restoreInterruptedTakesInTx(ctx.db.raw, actorRow.id, runningAttempt.attemptId);
       emitUndrainedClaimReceiptSyncInTx(ctx.db.raw, actorRow.id, runningAttempt.attemptId, now);
       if (restored && tx) {
         ctx.timers.reconcileSoonInTx(actorRow.id, now, tx);
       }
+    }
+
+    if (runningAttempt && completedByPostEnd) {
+      const completedBySeq = new Map<number, { attemptNum: number; status: TurnAttemptStatus }>();
+      for (const seq of runningAttempt.inboxSeqs) {
+        completedBySeq.set(seq, { attemptNum: runningAttempt.attemptNum, status: 'completed' });
+        ctx.stmts.stmtDrainInbox.run(now, seq);
+      }
+      settleRecoveredRunningAttemptInTx(ctx, {
+        actorId: actorRow.id,
+        attemptId: runningAttempt.attemptId,
+        attemptStatusBySeq: completedBySeq,
+        attemptStatus: 'completed',
+        reason: 'ctx_post_end_recovered',
+        recoverySource,
+        now,
+      });
+      if (!terminal) {
+        if (tx) ctx.timers.reconcileSoonInTx(actorRow.id, now, tx);
+        tx?.onCommit(() => ctx.timers.recheckAfterRelease(actorRow.id));
+        const duePending = stmtPendingInbox.all(actorRow.id, now, soonCutoff) as Array<{
+          seq: number; sender_id: string; kind: string; payload: string;
+        }>;
+        if (duePending.length > 0) resumedActorIds.push(actorRow.id);
+      }
+      continue;
     }
 
     if (runningAttempt && actorRow.status !== 'running') {
