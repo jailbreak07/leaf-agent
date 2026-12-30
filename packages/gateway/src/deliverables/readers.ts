@@ -1727,7 +1727,7 @@ export function probeDeliverableHtmlPageEtag(
   capSecret: string,
   opts: WorkFileResolveOptions,
   capOpts?: DeliverableCapOptions,
-): { etag: string; sha256: string } | null {
+): { etag: string; sha256: string; baseHref: string } | null {
   const resolved = resolveSafeWorkFilePath(askedPath, opts);
   if (!resolved.ok) return null;
   if (!['html', 'md'].includes(inferFileFormat(resolved.name).format)) return null;
@@ -1741,19 +1741,22 @@ export function probeDeliverableHtmlPageEtag(
   }
   const cached = lruGet(deliverableHtmlPageCache, cacheKey);
   if (!cached || !matchesStatFingerprint(cached.stat, stat)) return null;
-  return { etag: cached.etag, sha256: cached.sha256 };
+  const baseHref = `/api/deliverables/${encodeURIComponent(askedPath)}/${version}/page/${cap}/`;
+  return { etag: cached.etag, sha256: cached.sha256, baseHref };
 }
 
 function makeHtmlPageOk(
   buffer: Buffer,
   sha256: string,
   etag: string,
-): { ok: true; html: string; buffer: Buffer; sha256: string; etag: string } {
+  baseHref: string,
+): { ok: true; html: string; buffer: Buffer; sha256: string; etag: string; baseHref: string } {
   return {
     ok: true,
     buffer,
     sha256,
     etag,
+    baseHref,
     get html() {
       return buffer.toString('utf8');
     },
@@ -1766,13 +1769,14 @@ export function readDeliverableHtmlPage(
   capSecret: string,
   opts: WorkFileResolveOptions,
   capOpts?: DeliverableCapOptions,
-): { ok: true; html: string; buffer: Buffer; sha256: string; etag: string } | { ok: false; status: number; code: string; error: string } {
+): { ok: true; html: string; buffer: Buffer; sha256: string; etag: string; baseHref: string } | { ok: false; status: number; code: string; error: string } {
   const resolved = resolveSafeWorkFilePath(askedPath, opts);
   if (!resolved.ok) return resolved;
 
   const targetPath = resolved.candidatePath ?? resolved.realPath;
   const preStat = safeLstatBigInt(targetPath);
   const cap = computeDeliverableCap(capSecret, askedPath, version, capOpts);
+  const baseHref = `/api/deliverables/${encodeURIComponent(askedPath)}/${version}/page/${cap}/`;
   const cacheKey = buildHtmlPageCacheKey(resolved.realPath, version, cap, askedPath);
   const preCacheable = preStat !== null && isCacheableRegularFileStat(preStat);
   const preRacy = preStat === null || isRacyStat(preStat);
@@ -1791,7 +1795,7 @@ export function readDeliverableHtmlPage(
     } else {
       const cached = lruGet(deliverableHtmlPageCache, cacheKey);
       if (cached && cached.buffer !== null && matchesStatFingerprint(cached.stat, preStat)) {
-        return makeHtmlPageOk(cached.buffer, cached.sha256, cached.etag);
+        return makeHtmlPageOk(cached.buffer, cached.sha256, cached.etag, baseHref);
       }
     }
   } else {
@@ -1814,7 +1818,6 @@ export function readDeliverableHtmlPage(
     };
   }
 
-  const baseHref = `/api/deliverables/${encodeURIComponent(askedPath)}/${version}/page/${cap}/`;
   if (format === 'md' && rawRes.sourceSize > WORK_FILE_MAX_BYTES) {
     return { ok: false, status: 413, code: 'PAYLOAD_TOO_LARGE', error: 'Markdown preview exceeds work file limit' };
   }
@@ -1836,7 +1839,7 @@ export function readDeliverableHtmlPage(
   } else {
     deleteHtmlPageCacheEntry(cacheKey);
   }
-  return makeHtmlPageOk(buffer, sha256, etag);
+  return makeHtmlPageOk(buffer, sha256, etag, baseHref);
 }
 
 export function probeDeliverablePageAssetEtag(

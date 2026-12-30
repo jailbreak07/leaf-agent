@@ -164,7 +164,7 @@ export const buildReadTextMessage = (entry: FrameEntry, id: string) =>
 
 export type DraftInjectMode = "replace_block" | "append" | "toggle";
 type DraftResultStatus = "replaced" | "appended" | "appended_after_user_edit" | "removed" | "kept_user_edit" | "rejected";
-const MAX_DRAFT_TEXT_LENGTH = 20_000, DRAFT_ITEM_ID_RE = /^[\w:.-]{1,128}$/, ISSUE_REF_RE = /^I\d{1,12}$/;
+const MAX_DRAFT_TEXT_LENGTH = 20_000, MAX_BRIDGE_COPY_LENGTH = 1_048_576, DRAFT_ITEM_ID_RE = /^[\w:.-]{1,128}$/, COPY_ID_RE = /^[\w:-]{1,128}$/, ISSUE_REF_RE = /^I\d{1,12}$/;
 
 export interface DraftResult { ok: boolean; status?: DraftResultStatus; error?: string; selected?: boolean; }
 export interface DraftRequest {
@@ -191,38 +191,30 @@ export function hasDraftUserGesture(opts?: { userActivationActive?: boolean }): 
 	return Boolean(activation && typeof activation.isActive === "boolean" && activation.isActive);
 }
 
-/** WebKit can activate the outer page without focusing the tapped iframe.
- * Never borrow activation from the host, including the click that mounted the frame. */
+/** Require host-verified iframe focus and active browser user activation.
+ * Never borrow activation from the outer host page or trust frame-supplied timestamps. */
 export function trackFrameGestures() {
-	let lastOuterInteractionAt = navigator.userActivation?.isActive ? Date.now() : -Infinity;
-	const record = () => { lastOuterInteractionAt = Date.now(); };
-	const events = ["pointerdown", "touchstart", "keydown"];
-	for (const type of events) window.addEventListener(type, record, { capture: true, passive: true });
 	return {
-		accept(frame: HTMLIFrameElement | null, frameGestureAt?: number) {
+		accept(frame: HTMLIFrameElement | null) {
 			const active = navigator.userActivation?.isActive;
 			// Retained artifact frames can finish an async request after their tab
 			// is hidden. Hidden or inert frames are never an interactive source.
 			if (!frame || !frame.isConnected || frame.hidden || frame.closest("[hidden],[inert]")) return false;
 			if (active === false) return false;
-			if (document.activeElement === frame) return true;
-			if (!active) return false;
-			const now = Date.now();
-			if (now - lastOuterInteractionAt > 5500) return true;
-			return typeof frameGestureAt === "number" && Number.isFinite(frameGestureAt) && frameGestureAt > 0
-				&& frameGestureAt > lastOuterInteractionAt && now - frameGestureAt >= -250 && now - frameGestureAt <= 1500;
+			return document.activeElement === frame;
 		},
-		dispose() { for (const type of events) window.removeEventListener(type, record, true); },
+		dispose() {},
 	};
 }
 
 type FrameAction =
 	| { kind: "ready" } | { kind: "scroll"; top: number } | { kind: "resize"; height: number }
 	| { kind: "viewState"; state: ArtifactViewState }
-	| { kind: "annotate"; id: string; text: string; beforeText?: string; afterText?: string; gestureAt?: number }
-	| { kind: "draft"; id: string; text: string; mode: DraftInjectMode; itemId?: string; group?: string; quote?: boolean; synced?: boolean; gestureAt?: number }
-	| { kind: "download"; url: string; name: string; gestureAt?: number }
-	| { kind: "openLink"; url: string; gestureAt?: number } | { kind: "openRef"; target: string; gestureAt?: number } | { kind: "escape" } | { kind: "commandPalette" } | { kind: "textResult"; id: string; text: string };
+	| { kind: "copyText"; id: string; text: string }
+	| { kind: "annotate"; id: string; text: string; beforeText?: string; afterText?: string }
+	| { kind: "draft"; id: string; text: string; mode: DraftInjectMode; itemId?: string; group?: string; quote?: boolean; synced?: boolean }
+	| { kind: "download"; url: string; name: string }
+	| { kind: "openLink"; url: string } | { kind: "openRef"; target: string } | { kind: "escape" } | { kind: "commandPalette" } | { kind: "textResult"; id: string; text: string };
 type FrameVerifyResult = { ok: true; action: FrameAction } | { ok: false; reason: "tampered" | "source_mismatch" | "origin_mismatch" | "invalid_payload" | "key_mismatch" | "cap_mismatch" | "unknown_action" };
 
 export function verifyFrameMessage(entry: FrameEntry, eventSource: unknown, data: unknown, eventOrigin: unknown): FrameVerifyResult {
@@ -236,8 +228,6 @@ export function verifyFrameMessage(entry: FrameEntry, eventSource: unknown, data
 	if (actionName === null) return { ok: false, reason: "invalid_payload" };
 	if (typeof msg.key !== "string" || msg.key !== entry.expectedKey) return { ok: false, reason: "key_mismatch" };
 	if (typeof msg.cap !== "string" || msg.cap !== entry.cap) return { ok: false, reason: "cap_mismatch" };
-
-	const gestureAt = typeof msg.gestureAt === "number" && Number.isFinite(msg.gestureAt) && msg.gestureAt > 0 ? msg.gestureAt : undefined;
 
 	switch (actionName) {
 		case "ready":
@@ -258,33 +248,38 @@ export function verifyFrameMessage(entry: FrameEntry, eventSource: unknown, data
 			const tabs = indices(state.tabs, 64), details = indices(state.details, 256);
 			return { ok: true, action: { kind: "viewState", state: { tabs, details } } };
 		}
+		case "copyText": {
+			const id = typeof msg.id === "string" && COPY_ID_RE.test(msg.id) ? msg.id : "";
+			const text = typeof msg.text === "string" ? msg.text : null;
+			if (!id || text === null || text.length > MAX_BRIDGE_COPY_LENGTH) return { ok: false, reason: "invalid_payload" };
+			return { ok: true, action: { kind: "copyText", id, text } };
+		}
 		case "draft": {
 			const id = typeof msg.id === "string" && msg.id.trim() ? msg.id : "", text = typeof msg.text === "string" ? msg.text : "";
 			const mode = msg.mode === undefined ? "replace_block" : msg.mode;
 			if (!id || !text.trim() || text.length > MAX_DRAFT_TEXT_LENGTH || (mode !== "replace_block" && mode !== "append" && mode !== "toggle")) return { ok: false, reason: "invalid_payload" };
 			const quote = msg.quote === true;
-			if (mode !== "toggle") return { ok: true, action: { kind: "draft", id, text, mode, ...(quote ? { quote: true } : {}), ...(gestureAt !== undefined ? { gestureAt } : {}) } };
+			if (mode !== "toggle") return { ok: true, action: { kind: "draft", id, text, mode, ...(quote ? { quote: true } : {}) } };
 			const itemId = typeof msg.itemId === "string" ? msg.itemId : "";
 			if (msg.group !== undefined && (typeof msg.group !== "string" || !DRAFT_ITEM_ID_RE.test(msg.group))) return { ok: false, reason: "invalid_payload" };
 			const group = typeof msg.group === "string" ? msg.group : undefined, synced = msg.synced === true;
-			return !DRAFT_ITEM_ID_RE.test(itemId) ? { ok: false, reason: "invalid_payload" } : { ok: true, action: { kind: "draft", id, text, mode, itemId, ...(group ? { group } : {}), ...(synced ? { synced: true } : {}), ...(gestureAt !== undefined ? { gestureAt } : {}) } };
+			return !DRAFT_ITEM_ID_RE.test(itemId) ? { ok: false, reason: "invalid_payload" } : { ok: true, action: { kind: "draft", id, text, mode, itemId, ...(group ? { group } : {}), ...(synced ? { synced: true } : {}) } };
 		}
 		case "annotate": {
 			const id = typeof msg.id === "string" && msg.id.trim() ? msg.id : "", text = typeof msg.text === "string" ? msg.text : "";
 			if (!id || !text.trim() || text.length > MAX_DRAFT_TEXT_LENGTH) return { ok: false, reason: "invalid_payload" };
 			const beforeText = typeof msg.beforeText === "string" ? msg.beforeText.slice(0, 512) : undefined;
 			const afterText = typeof msg.afterText === "string" ? msg.afterText.slice(0, 512) : undefined;
-			return { ok: true, action: { kind: "annotate", id, text, ...(beforeText ? { beforeText } : {}), ...(afterText ? { afterText } : {}), ...(gestureAt !== undefined ? { gestureAt } : {}) } };
+			return { ok: true, action: { kind: "annotate", id, text, ...(beforeText ? { beforeText } : {}), ...(afterText ? { afterText } : {}) } };
 		}
 		case "download":
 		case "openLink": {
 			const { url, name } = msg;
 			if (typeof url !== "string" || !url) return { ok: false, reason: "invalid_payload" };
-			const link = { url, ...(gestureAt !== undefined ? { gestureAt } : {}) };
-			if (actionName === "openLink") return { ok: true, action: { kind: actionName, ...link } };
-			return typeof name === "string" ? { ok: true, action: { kind: actionName, name, ...link } } : { ok: false, reason: "invalid_payload" };
+			if (actionName === "openLink") return { ok: true, action: { kind: actionName, url } };
+			return typeof name === "string" ? { ok: true, action: { kind: actionName, name, url } } : { ok: false, reason: "invalid_payload" };
 		}
-		case "openRef": { const target = typeof msg.target === "string" ? msg.target.trim() : ""; return !ISSUE_REF_RE.test(target) ? { ok: false, reason: "invalid_payload" } : { ok: true, action: { kind: "openRef", target, ...(gestureAt !== undefined ? { gestureAt } : {}) } }; }
+		case "openRef": { const target = typeof msg.target === "string" ? msg.target.trim() : ""; return !ISSUE_REF_RE.test(target) ? { ok: false, reason: "invalid_payload" } : { ok: true, action: { kind: "openRef", target } }; }
 		case "escape": return { ok: true, action: { kind: "escape" } };
 		case "commandPalette": return { ok: true, action: { kind: "commandPalette" } };
 		case "textResult": return typeof msg.id === "string" && msg.id.trim() && typeof msg.text === "string" && msg.text.length <= 2_000_002 ? { ok: true, action: { kind: "textResult", id: msg.id, text: msg.text } } : { ok: false, reason: "invalid_payload" };

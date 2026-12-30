@@ -356,6 +356,75 @@ export function allowDevCorsRequest(req: IncomingMessage): void {
   devCorsRequests.add(req);
 }
 
+export function isDevCorsRequest(req: IncomingMessage): boolean {
+  return devCorsRequests.has(req);
+}
+
+const DELIVERABLE_CAP_ASSET_PATH_RE = /^\/api\/deliverables\/[^/]+\/\d+\/page\/([^/]+)\/.+$/;
+const DELIVERABLE_PAGE_PATH_RE = /^\/api\/deliverables\/[^/]+\/\d+\/page$/;
+
+/**
+ * In local no-auth mode (`requireAuth: false`), rejects cross-site subresource reads
+ * (`Sec-Fetch-Site: cross-site`) and unauthorized opaque-origin (`Origin: null`) reads
+ * on `/api/*` endpoints so external pages or sandboxed deliverables cannot exfiltrate
+ * local workspace files via `<script>`, `<link>`, `<img>`, `<video>`, or `fetch()`.
+ * Preserves Console SPA, Tauri desktop WebView, configured dev-CORS loopback origins,
+ * top-level standalone HTML deliverable navigation, and capability-scoped `/page/<cap>/*` assets.
+ */
+export function checkLocalNoAuthReadIsolation(
+  ctx: Pick<RouteContext, 'config'>,
+  req: IncomingMessage,
+  method: string,
+  pathname: string,
+  url: URL,
+): { ok: true } | { ok: false; status: number; code: string; error: string } {
+  if (ctx.config.requireAuth) return { ok: true };
+  if (method !== 'GET' && method !== 'HEAD') return { ok: true };
+  if (pathname !== '/api' && !pathname.startsWith('/api/')) return { ok: true };
+  if (devCorsRequests.has(req)) return { ok: true };
+
+  // Capability-scoped deliverable assets enforce HMAC capability + foreign-HTTP-Origin checks
+  // in handleDeliverables and must remain reachable from sandboxed opaque-origin iframes.
+  const capAssetMatch = DELIVERABLE_CAP_ASSET_PATH_RE.exec(pathname);
+  if (capAssetMatch && capAssetMatch[1] !== 'reply' && capAssetMatch[1] !== 'state') {
+    return { ok: true };
+  }
+
+  const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim().toLowerCase() : '';
+  if (rawOrigin === 'null') {
+    return {
+      ok: false,
+      status: 403,
+      code: 'CROSS_SITE_READ_DENIED',
+      error: 'Sandboxed opaque-origin read request is not allowed in local no-auth mode',
+    };
+  }
+
+  const secFetchSite = typeof req.headers['sec-fetch-site'] === 'string'
+    ? req.headers['sec-fetch-site'].trim().toLowerCase()
+    : '';
+  if (secFetchSite === 'cross-site') {
+    const secFetchMode = typeof req.headers['sec-fetch-mode'] === 'string'
+      ? req.headers['sec-fetch-mode'].trim().toLowerCase()
+      : '';
+    const secFetchDest = typeof req.headers['sec-fetch-dest'] === 'string'
+      ? req.headers['sec-fetch-dest'].trim().toLowerCase()
+      : '';
+    const isTopLevelDocNav = secFetchMode === 'navigate' && secFetchDest === 'document';
+    if (isTopLevelDocNav && DELIVERABLE_PAGE_PATH_RE.test(pathname) && url.searchParams.get('frame') !== '1') {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      status: 403,
+      code: 'CROSS_SITE_READ_DENIED',
+      error: 'Cross-site read request is not allowed in local no-auth mode',
+    };
+  }
+
+  return { ok: true };
+}
+
 export function assertOriginCsrfHeaders(
   req: IncomingMessage,
   opts?: { trustProxy?: TrustProxySetting; consoleBaseUrl?: string | null },

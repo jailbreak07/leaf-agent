@@ -40,43 +40,46 @@ describe("Artifact bridge, Markdown, media, and Mermaid regression suite", () =>
 		vi.restoreAllMocks();
 	});
 
-	it("accepts valid in-frame WebKit gesture proof within 5.5s while rejecting raw spoofed messages", () => {
+	it("requires host-verified iframe focus and active userActivation, ignoring forged frame gestureAt", () => {
 		const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
 		vi.stubGlobal("navigator", { ...navigator, userActivation: { isActive: true } });
 		const frame = document.createElement("iframe");
 		document.body.appendChild(frame);
 		const gestures = trackFrameGestures();
 		try {
-			// Outer host click at t=10_000
+			// Outer host click at t=10_000 leaves focus outside the iframe.
 			window.dispatchEvent(new Event("pointerdown", { bubbles: true }));
 			clock.mockReturnValue(10_200);
 
-			// Raw spoofed message without iframe gesture proof is still blocked during 5.5s window
+			// Unfocused iframe MUST be blocked even while parent userActivation is active.
 			expect(gestures.accept(frame)).toBe(false);
-			// Stale iframe gesture before or equal to outer interaction is blocked
-			expect(gestures.accept(frame, 9_999)).toBe(false);
-			expect(gestures.accept(frame, 10_000)).toBe(false);
-			// Valid recent in-frame gesture after outer interaction is accepted immediately (0ms blackhole!)
-			expect(gestures.accept(frame, 10_150)).toBe(true);
-			// Expired (>1500ms) or far-future iframe gesture is rejected
-			clock.mockReturnValue(12_000);
-			expect(gestures.accept(frame, 10_150)).toBe(false);
-			expect(gestures.accept(frame, 13_000)).toBe(false);
+			// Waiting past 5.5s MUST NOT bypass focus validation either.
+			clock.mockReturnValue(20_000);
+			expect(gestures.accept(frame)).toBe(false);
 
-			// Explicit inactive userActivation always blocks even with gestureAt
+			// Genuine interaction focusing the iframe with active userActivation succeeds.
+			frame.focus();
+			expect(document.activeElement).toBe(frame);
+			expect(gestures.accept(frame)).toBe(true);
+
+			// Explicit inactive userActivation always blocks even when focused.
 			vi.stubGlobal("navigator", { ...navigator, userActivation: { isActive: false } });
-			expect(gestures.accept(frame, 11_990)).toBe(false);
+			expect(gestures.accept(frame)).toBe(false);
 
-			// verifyFrameMessage forwards gestureAt only when present
+			// verifyFrameMessage ignores any untrusted gestureAt and validates copyText.
 			const win = {};
 			const entry = createFrameEntry({ id: "f-g", contentWindow: win, cap: "cap-g", keyGenerator: () => "key-g" });
 			expect(verifyFrameMessage(entry, win, { leaf: "openRef", key: "key-g", cap: "cap-g", target: "I42", gestureAt: 10_150 }, "null")).toEqual({
 				ok: true,
-				action: { kind: "openRef", target: "I42", gestureAt: 10_150 },
-			});
-			expect(verifyFrameMessage(entry, win, { leaf: "openRef", key: "key-g", cap: "cap-g", target: "I42" }, "null")).toEqual({
-				ok: true,
 				action: { kind: "openRef", target: "I42" },
+			});
+			expect(verifyFrameMessage(entry, win, { leaf: "copyText", key: "key-g", cap: "cap-g", id: "cp-1", text: "hello", gestureAt: 10_150 }, "null")).toEqual({
+				ok: true,
+				action: { kind: "copyText", id: "cp-1", text: "hello" },
+			});
+			expect(verifyFrameMessage(entry, win, { leaf: "copyText", key: "key-g", cap: "cap-g", id: "cp-bad", text: "x".repeat(1_048_577) }, "null")).toEqual({
+				ok: false,
+				reason: "invalid_payload",
 			});
 		} finally {
 			gestures.dispose();
@@ -91,13 +94,13 @@ describe("Artifact bridge, Markdown, media, and Mermaid regression suite", () =>
 		holder.append(frame); document.body.append(holder);
 		const gestures = trackFrameGestures();
 		try {
-			window.dispatchEvent(new Event("pointerdown"));
-			expect(gestures.accept(frame, Date.now() + 1)).toBe(true);
+			frame.focus();
+			expect(gestures.accept(frame)).toBe(true);
 			holder.hidden = true;
-			expect(gestures.accept(frame, Date.now() + 1)).toBe(false);
+			expect(gestures.accept(frame)).toBe(false);
 			holder.hidden = false;
 			holder.setAttribute("inert", "");
-			expect(gestures.accept(frame, Date.now() + 1)).toBe(false);
+			expect(gestures.accept(frame)).toBe(false);
 		} finally {
 			gestures.dispose(); holder.remove();
 		}

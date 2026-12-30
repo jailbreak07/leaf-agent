@@ -306,7 +306,10 @@ describe("Console decoupled API base (leaf-api-base / VITE_API_BASE) regressions
 		expect(srcdoc).toContain('<script data-leaf-artifact-bridge="1">');
 		expect(srcdoc).toContain("window.leafBridge");
 		expect(srcdoc).toContain('<style data-leaf-artifact-base="1">');
-		expect(srcdoc).toContain(`script-src 'unsafe-inline' ${GATEWAY_BASE}`);
+		expect(srcdoc).toContain(
+			`script-src 'unsafe-inline' ${GATEWAY_BASE}/api/deliverables/deliver%2Fboard.html/1/page/cap_abc123/ ${GATEWAY_BASE}/artifact-libs/`,
+		);
+		expect(srcdoc).not.toMatch(new RegExp(`script-src[^;]*${GATEWAY_BASE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|;|$)`));
 		expect(srcdoc).toContain("connect-src 'none'");
 		expect(srcdoc).toContain(`<base href="${GATEWAY_BASE}/api/deliverables/deliver%2Fboard.html/1/page/cap_abc123/">`);
 		expect(srcdoc).toContain("<h1>独立部署交付物</h1>");

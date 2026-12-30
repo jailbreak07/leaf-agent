@@ -554,7 +554,7 @@ it('relays unindexed issue deliverables locally only for a single matching issue
   assert.deepEqual(rows(), []);
 });
 
-it('standalone links accept WebKit taps but reject recent host input and expired activation', () => {
+it('standalone links require focused iframe activation and reject unfocused or expired gestures', () => {
   const opened: string[][] = [];
   const events = new EventTarget();
   const host: any = { addEventListener: events.addEventListener.bind(events), open: (...args: string[]) => opened.push(args) };
@@ -577,9 +577,10 @@ it('standalone links accept WebKit taps but reject recent host input and expired
   post(external, {});
   post(external, child, location.origin);
   post({ ...ref, key: 'stale' });
+  // Unfocused iframe MUST be rejected even when outer userActivation is active or forged gestureAt is supplied.
   document.activeElement = {};
   post(external);
-  assert.equal(opened.pop()?.[0], external.url);
+  post({ ...external, gestureAt: Date.now() + 10 });
   events.dispatchEvent(new Event('pointerdown'));
   post(external);
   post(ref);
@@ -1339,7 +1340,7 @@ it('standalone review gates clipboard writes even with native support and sets a
   assert.deepEqual(nativeWrites, []);
 });
 
-it('standalone read-only pages send readOnly challenge, reject draft mutations, accept valid WebKit gesture proof, and preserve standalone shell on relative HTML links', () => {
+it('standalone read-only pages send readOnly challenge, reject draft mutations and forged gestureAt, and preserve standalone shell on relative HTML links', () => {
   const opened: string[][] = [];
   const posted: any[] = [];
   const events = new EventTarget();
@@ -1363,7 +1364,7 @@ it('standalone read-only pages send readOnly challenge, reject draft mutations, 
   host.onmessage({ source: child, origin: 'null', data: { key, leaf: 'draft', id: 'd-ro', mode: 'toggle', itemId: 'opt1', text: 'Plan A' } });
   assert.deepEqual(posted.at(-1), { leaf: 'draftResult', piplus: 'draftResult', key, id: 'd-ro', ok: false, status: 'rejected', error: 'read_only' });
 
-  // 2. Writable standalone: WebKit gestureAt proof within 5.5s window + relative HTML standalone shell preservation
+  // 2. Writable standalone: forged gestureAt when unfocused is rejected; focused clicks preserve standalone shell
   const opened2: string[][] = [];
   const posted2: any[] = [];
   const events2 = new EventTarget();
@@ -1379,22 +1380,26 @@ it('standalone read-only pages send readOnly challenge, reject draft mutations, 
   assert.equal(posted2[0].quote, true);
   host2.onmessage({ source: child2, origin: 'null', data: { key: key2, leaf: 'ready' } });
 
-  // Outer pointerdown at t=20_000, WebKit leaves activeElement !== frame
+  // Outer pointerdown leaves activeElement !== frame; forged gestureAt and >5.5s elapsed MUST BOTH be rejected.
   doc2.activeElement = {};
   events2.dispatchEvent(new Event('pointerdown'));
   now = 20_150;
-  // Raw openLink without gestureAt is rejected
+  host2.onmessage({ source: child2, origin: 'null', data: { key: key2, leaf: 'openLink', url: '/api/deliverables/deliverables%2FI7%2Fother.html/1/page' } });
+  host2.onmessage({ source: child2, origin: 'null', data: { key: key2, leaf: 'openLink', url: '/api/deliverables/deliverables%2FI7%2Fother.html/1/page', gestureAt: 20_100 } });
+  now = 30_000;
   host2.onmessage({ source: child2, origin: 'null', data: { key: key2, leaf: 'openLink', url: '/api/deliverables/deliverables%2FI7%2Fother.html/1/page' } });
   assert.equal(opened2.length, 0);
-  // Valid in-frame gestureAt (> lastOuterInteractionAt) is accepted immediately and preserves standalone=1&issueId=I7
-  host2.onmessage({ source: child2, origin: 'null', data: { key: key2, leaf: 'openLink', url: '/api/deliverables/deliverables%2FI7%2Fother.html/1/page', gestureAt: 20_100 } });
+
+  // Genuine focused iframe interaction is accepted and preserves standalone=1&issueId=I7.
+  doc2.activeElement = frame2;
+  host2.onmessage({ source: child2, origin: 'null', data: { key: key2, leaf: 'openLink', url: '/api/deliverables/deliverables%2FI7%2Fother.html/1/page' } });
   assert.deepEqual(opened2, [[
     'https://gateway.test/team/api/deliverables/deliverables%2FI7%2Fother.html/1/page?standalone=1&issueId=I7',
     '_blank',
     'noopener',
   ]]);
   // Sibling cap-scoped HTML URL is promoted to permanent standalone shell
-  host2.onmessage({ source: child2, origin: 'null', data: { key: key2, leaf: 'openLink', url: '/team/api/deliverables/deliverables%2FI7%2Findex.html/1/page/v2.cap1/sibling.html', gestureAt: 20_120 } });
+  host2.onmessage({ source: child2, origin: 'null', data: { key: key2, leaf: 'openLink', url: '/team/api/deliverables/deliverables%2FI7%2Findex.html/1/page/v2.cap1/sibling.html' } });
   assert.deepEqual(opened2.at(-1), [
     'https://gateway.test/team/api/deliverables/deliverables%2FI7%2Fsibling.html/1/page?standalone=1&issueId=I7',
     '_blank',

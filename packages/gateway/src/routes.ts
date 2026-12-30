@@ -5,9 +5,11 @@ import { normalizeGatewayLatencyRoute } from './route-observability.ts';
 import { handleAgentsAndOps } from './routes/agents-and-ops.ts';
 import { handleAuthAndWebhooks } from './routes/auth-and-session.ts';
 import {
+  checkLocalNoAuthReadIsolation,
   checkLoopbackHostInLocalNoAuthMode,
   handleWebhookError,
   handleKernelError,
+  isDevCorsRequest,
   parseGatewayRequestUrl,
   type RouteContext,
   type RouteRequest,
@@ -50,6 +52,17 @@ export async function handleGatewayRequest(
     const hostVerdict = checkLoopbackHostInLocalNoAuthMode(ctx, req);
     if (!hostVerdict.ok) {
       sendError(res, hostVerdict.status, hostVerdict.code, hostVerdict.error);
+      return;
+    }
+    if (pathname === '/api' || pathname.startsWith('/api/')) {
+      res.setHeader(
+        'Cross-Origin-Resource-Policy',
+        isDevCorsRequest(req) ? 'cross-origin' : 'same-origin',
+      );
+    }
+    const readIsolationVerdict = checkLocalNoAuthReadIsolation(ctx, req, method, pathname, url);
+    if (!readIsolationVerdict.ok) {
+      sendError(res, readIsolationVerdict.status, readIsolationVerdict.code, readIsolationVerdict.error);
       return;
     }
     const rawUrlPath = (req.url ?? '/').split('?')[0] ?? '/';

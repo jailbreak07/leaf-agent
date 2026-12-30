@@ -305,15 +305,11 @@ if(bring)bring.onclick=()=>{
   location.assign(location.origin+mount+(issueId?'/issue/'+issueId:'/'));
 };
 refresh();restore();
-let lastOuterInteractionAt=navigator.userActivation?.isActive?Date.now():-Infinity;
-for(const type of ['pointerdown','touchstart','keydown'])window.addEventListener?.(type,()=>{lastOuterInteractionAt=Date.now()},{capture:true,passive:true});
-function frameGesture(gestureAt){
-  const active=navigator.userActivation?.isActive, now=Date.now();
+function frameGesture(){
+  if(!frame||frame.isConnected===false||frame.hidden||frame.inert)return false;
+  const active=navigator.userActivation?.isActive;
   if(active===false)return false;
-  if(document.activeElement===frame)return true;
-  if(!active)return false;
-  if(now-lastOuterInteractionAt>5500)return true;
-  return typeof gestureAt==='number'&&Number.isFinite(gestureAt)&&gestureAt>0&&gestureAt>lastOuterInteractionAt&&now-gestureAt>=-250&&now-gestureAt<=1500;
+  return document.activeElement===frame;
 }
 const rootPrefixRe=/^([A-Za-z0-9._-]{2,}:~\/|~\/|[A-Za-z0-9._-]{2,}:\/|[A-Za-z]:\/|\/)(.*)$/;
 function resolveStandaloneHtmlUrl(url){
@@ -346,7 +342,7 @@ function resolveStandaloneHtmlUrl(url){
   if((currentSkin==='linen'||currentSkin==='slate'||currentSkin==='iris')&&!url.searchParams.has('skin'))url.searchParams.set('skin',currentSkin);
 }
 function openLink(m){
-  if(!frameGesture(m.gestureAt))return;
+  if(!frameGesture())return;
   if(m.leaf==='openRef'){
     if(typeof m.target==='string'&&/^I\d{1,12}$/.test(m.target))window.open(location.origin+mount+'/issue/'+m.target,'_blank','noopener');
     return;
@@ -403,7 +399,7 @@ window.onmessage=e=>{
   if(!connected)return;
   if((m.leaf==='copyText'||m.piplus==='copyText')&&(m.leaf===undefined||m.piplus===undefined||m.leaf===m.piplus)){
     const id=typeof m.id==='string'&&/^[\w:-]{1,128}$/.test(m.id)?m.id:'', text=typeof m.text==='string'?m.text:'';
-    const allowed=!!id&&text.length<=1048576&&frameGesture(m.gestureAt)&&canAcceptCopyRequest(Date.now());
+    const allowed=!!id&&text.length<=1048576&&frameGesture()&&canAcceptCopyRequest(Date.now());
     const replyCap=typeof m.cap==='string'?m.cap:'';
     Promise.resolve(allowed?copyTextInHost(text):false).then(ok=>{try{frame.contentWindow?.postMessage({leaf:'copyResult',piplus:'copyResult',key,cap:replyCap,id,ok},'*')}catch{}});
     return;
@@ -416,7 +412,7 @@ window.onmessage=e=>{
     return;
   }
   if(m.leaf==='annotate'){
-    if(!canReply||!frameGesture(m.gestureAt)||typeof m.text!=='string'||!m.text.trim()||m.text.length>20000)return;
+    if(!canReply||!frameGesture()||typeof m.text!=='string'||!m.text.trim()||m.text.length>20000)return;
     showAnnotation(m.text);
     return;
   }
@@ -425,8 +421,8 @@ window.onmessage=e=>{
   const mode=m.mode===undefined?'replace_block':m.mode, toggle=mode==='toggle';
   if(typeof m.id!=='string'||!m.id.trim())result.error='invalid_payload';
   else if(!canReply)result.error='read_only';
-  else if(!frameGesture(m.gestureAt))result.error='no_user_gesture';
   else if(restoring)result.error='restoring';
+  else if(!frameGesture())result.error='no_user_gesture';
   else if(typeof m.text!=='string'||(m.quote!==undefined&&typeof m.quote!=='boolean')||
     (m.synced!==undefined&&typeof m.synced!=='boolean')||(!toggle&&(m.itemId!==undefined||m.group!==undefined)))result.error='invalid_payload';
   else if(!m.text.trim())result.error='empty_text';

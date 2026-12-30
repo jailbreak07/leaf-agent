@@ -1055,9 +1055,6 @@ describe('Issue detail two-tier cache, stat-fingerprinted deliverable LRU, and w
       const encodedHtml = encodeURIComponent(htmlPath);
       const encodedHuge = encodeURIComponent(hugeHtmlPath);
       const encodedRaw = encodeURIComponent(rawPath);
-      const expectedPageCsp =
-        "sandbox allow-scripts allow-downloads; default-src 'none'; base-uri 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; frame-ancestors 'self'";
-
       const pageBr = await rawRequest(`${baseUrl}/api/deliverables/${encodedHtml}/1/page`, { headers: { 'Accept-Encoding': 'br' } });
       const pageGzip = await rawRequest(`${baseUrl}/api/deliverables/${encodedHtml}/1/page`, { headers: { 'Accept-Encoding': 'gzip' } });
       const pageId = await rawRequest(`${baseUrl}/api/deliverables/${encodedHtml}/1/page`, { headers: { 'Accept-Encoding': 'identity' } });
@@ -1069,6 +1066,11 @@ describe('Issue detail two-tier cache, stat-fingerprinted deliverable LRU, and w
       assert.equal(pageId.headers['content-encoding'], undefined);
       assert.equal(pageBr.headers['cache-control'], 'private, no-cache');
       assert.equal(pageBr.headers['x-content-type-options'], 'nosniff');
+      const capHrefMatch = /<base href="(\/api\/deliverables\/[^/]+\/1\/page\/[^/]+\/)">/.exec(pageId.body.toString('utf8'));
+      assert.ok(capHrefMatch?.[1]);
+      const capPrefix = `${baseUrl}${capHrefMatch[1]}`;
+      const expectedPageCsp =
+        `sandbox allow-scripts allow-downloads; default-src 'none'; base-uri ${capPrefix}; script-src 'unsafe-inline' ${capPrefix} ${baseUrl}/artifact-libs/; style-src 'unsafe-inline' ${capPrefix}; img-src ${capPrefix} data: blob:; font-src ${capPrefix} data:; media-src ${capPrefix} data: blob:; connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; frame-ancestors 'self'`;
       assert.equal(pageBr.headers['content-security-policy'], expectedPageCsp);
 
       const pageEtag = String(pageBr.headers.etag ?? '');

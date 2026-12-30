@@ -251,21 +251,34 @@ describe("artifact-host-inject: same-origin semantic stylesheet + bridge runtime
 		expect(css).not.toContain(":where(table){display:block");
 	});
 
-	it("emits a strict CSP with the explicit artifact origin (never 'self') and blocks connect/form exfiltration", () => {
-		const out = inject("<p>x</p>", "https://console.local/api/deliverables/r.html/1/page");
+	it("emits a strict CSP scoped to the deliverable capability prefix (never bare origin or 'self') and blocks connect/form exfiltration", () => {
+		const capPath = "/api/deliverables/r.html/1/page/v2.cap_abc-123/";
+		const capOriginPrefix = `https://console.local${capPath}`;
+		const out = inject(
+			`<!doctype html><html><head><base href="${capPath}"></head><body><p>x</p></body></html>`,
+			"https://console.local/api/deliverables/r.html/1/page",
+		);
 		const csp = parse(out).head.firstElementChild!;
 		expect(csp.tagName).toBe("META");
 		const policy = csp.getAttribute("content") ?? "";
 		expect(policy).toContain("default-src 'none'");
-		expect(policy).toContain("script-src 'unsafe-inline' https://console.local");
-		expect(policy).toContain("style-src 'unsafe-inline' https://console.local");
-		expect(policy).toContain("img-src https://console.local data: blob:");
-		expect(policy).toContain("font-src https://console.local data:");
-		expect(policy).toContain("media-src https://console.local data: blob:");
+		expect(policy).toContain(`script-src 'unsafe-inline' ${capOriginPrefix} https://console.local/artifact-libs/`);
+		expect(policy).toContain(`style-src 'unsafe-inline' ${capOriginPrefix}`);
+		expect(policy).toContain(`img-src ${capOriginPrefix} data: blob:`);
+		expect(policy).toContain(`font-src ${capOriginPrefix} data:`);
+		expect(policy).toContain(`media-src ${capOriginPrefix} data: blob:`);
 		expect(policy).toContain("connect-src 'none'");
 		expect(policy).toContain("form-action 'none'");
 		expect(policy).not.toContain("'self'");
-		expect(policy).not.toContain("/api/");
+		// Never permits the bare gateway origin or unscoped /raw paths.
+		expect(policy).not.toMatch(/https:\/\/console\.local(?:\s|;|$)/);
+		// Without a capability <base>, only offline /artifact-libs/ is allowed for scripts (never bare origin).
+		const noCapPolicy = parse(inject("<p>x</p>", "https://console.local/api/deliverables/r.html/1/page"))
+			.head.firstElementChild!.getAttribute("content") ?? "";
+		expect(noCapPolicy).toContain("script-src 'unsafe-inline' https://console.local/artifact-libs/; ");
+		expect(noCapPolicy).toContain("style-src 'unsafe-inline'; ");
+		expect(noCapPolicy).toContain("img-src data: blob:; ");
+		expect(noCapPolicy).not.toMatch(/https:\/\/console\.local(?:\s|;|$)/);
 		// Without a trusted base URL only inline code is allowed.
 		const bare = parse(inject("<p>x</p>")).head.firstElementChild!.getAttribute("content") ?? "";
 		expect(bare).toContain("script-src 'unsafe-inline'; ");
@@ -474,7 +487,7 @@ describe("artifact-host-inject: same-origin semantic stylesheet + bridge runtime
 		const out = inject(raw, "https://console.local/api/deliverables/chart.html/1/page");
 		const doc = parse(out);
 		const csp = doc.head.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content") ?? "";
-		expect(csp).toContain("script-src 'unsafe-inline' https://console.local");
+		expect(csp).toContain("script-src 'unsafe-inline' https://console.local/artifact-libs/");
 		expect(csp).not.toMatch(/script-src[^;]*\bhttps:\s/);
 		expect(csp).toContain("connect-src 'none'");
 		const chartScript = doc.querySelector('script[src="/artifact-libs/chart.umd.js"]');
@@ -695,51 +708,47 @@ describe("artifact-host-inject: same-origin semantic stylesheet + bridge runtime
 		expect(root.getAttribute("data-theme")).toBe("light");
 	});
 
-	it("clipboard runtime records trusted in-frame gestureAt so copyText passes trackFrameGestures within 5.5s of a host pointerdown and accepts omitted cap on copyResult", async () => {
+	it("clipboard runtime focuses on trusted input, never relies on untrusted gestureAt, and accepts omitted cap on copyResult", async () => {
 		const posted: Array<Record<string, unknown>> = [];
 		vi.spyOn(window.parent, "postMessage").mockImplementation((msg: unknown) => {
 			posted.push(msg as Record<string, unknown>);
 		});
 		vi.stubGlobal("navigator", { ...navigator, userActivation: { isActive: true, hasBeenActive: true } });
 
-		const baseNow = Date.now();
-		const nowSpy = vi.spyOn(Date, "now").mockReturnValue(baseNow);
 		const gestures = trackFrameGestures();
 		const iframe = document.createElement("iframe");
 		document.body.appendChild(iframe);
 
-		// Spy AFTER trackFrameGestures() so `iframeListeners` captures only the iframe's own clipboard listener (separate window in real browsers).
 		const iframeListeners: Record<string, Array<(ev: unknown) => void>> = {};
 		const origAdd = window.addEventListener.bind(window);
 		const addSpy = vi.spyOn(window, "addEventListener").mockImplementation(((type: string, fn: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) => {
 			if (typeof fn === "function") (iframeListeners[type] ??= []).push(fn as (ev: unknown) => void);
 			return origAdd(type, fn, opts);
 		}) as typeof window.addEventListener);
+		const hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+		const winFocusSpy = vi.spyOn(window, "focus").mockImplementation(() => {});
 
 		try {
-			// Host pointerdown happens at baseNow (simulating click that opened/focused the pane within 5.5s).
-			window.dispatchEvent(new Event("pointerdown"));
 			runBridge(inject("<p>copy me</p>"));
-
 			fromParent({ leaf: "challenge", key: "k-clip", cap: "cap-clip" });
 
-			// Advance clock slightly so the trusted in-frame gesture timestamp is strictly newer than host pointerdown.
-			nowSpy.mockReturnValue(baseNow + 25);
+			// Trusted in-frame pointerdown triggers window.focus() so WebKit transfers focus into the iframe.
 			for (const fn of iframeListeners.pointerdown ?? []) fn({ isTrusted: true });
+			expect(winFocusSpy).toHaveBeenCalledTimes(1);
 
 			const bridge = (window as unknown as { leafBridge: { copyText: (v: string) => Promise<boolean> } }).leafBridge;
 			const copyPromise = bridge.copyText("hello clipboard");
 			const copyMsg = posted.find((m) => m.leaf === "copyText");
 			expect(copyMsg).toBeDefined();
 			expect(copyMsg).toMatchObject({ leaf: "copyText", key: "k-clip", cap: "cap-clip", text: "hello clipboard" });
-			expect(typeof copyMsg!.gestureAt).toBe("number");
-			expect(copyMsg!.gestureAt).toBe(baseNow + 25);
+			expect(copyMsg).not.toHaveProperty("gestureAt");
 
-			// Host FrameHost gesture guard accepts copyText even when iframe is not document.activeElement.
+			// Host FrameHost gesture guard rejects unfocused iframe even when outer userActivation is active.
 			expect(document.activeElement).not.toBe(iframe);
-			expect(gestures.accept(iframe, copyMsg!.gestureAt as number)).toBe(true);
-			// Without gestureAt it would have been rejected inside the 5.5s window after host pointerdown.
-			expect(gestures.accept(iframe, undefined)).toBe(false);
+			expect(gestures.accept(iframe)).toBe(false);
+			// Once the browser focuses the iframe, host accepts the copy gesture.
+			iframe.focus();
+			expect(gestures.accept(iframe)).toBe(true);
 
 			// Standalone host copyResult omits cap; clipboard runtime still resolves the promise.
 			fromParent({ leaf: "copyResult", key: "k-clip", id: copyMsg!.id, ok: true });
@@ -747,8 +756,9 @@ describe("artifact-host-inject: same-origin semantic stylesheet + bridge runtime
 		} finally {
 			gestures.dispose();
 			iframe.remove();
+			hasFocusSpy.mockRestore();
+			winFocusSpy.mockRestore();
 			addSpy.mockRestore();
-			nowSpy.mockRestore();
 			vi.unstubAllGlobals();
 		}
 	});

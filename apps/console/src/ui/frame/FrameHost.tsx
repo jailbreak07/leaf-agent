@@ -34,7 +34,7 @@ interface FrameHostProps {
 }
 
 const DEFAULT_MIN_HEIGHT = 240, DEFAULT_MAX_HEIGHT = 2400, MAX_BRIDGE_TEXT_LENGTH = 20_000, DOUBLE_BUFFER_TIMEOUT_MS = 600;
-const MAX_BRIDGE_COPY_LENGTH = 1_048_576, COPY_RATE_WINDOW_MS = 10_000, MAX_COPY_REQUESTS = 8;
+const COPY_RATE_WINDOW_MS = 10_000, MAX_COPY_REQUESTS = 8;
 const copyRequestTimes: number[] = [];
 const artifactViewMemory = new BoundedMap<string, ArtifactViewState>(128);
 const TAMPER_MESSAGES: Record<string, string> = { key_mismatch: "页面验证失败，已停止显示", cap_mismatch: "页面验证失败，已停止显示", tampered: "页面通信异常，已停止显示" };
@@ -68,10 +68,13 @@ function hashString(value: string): string {
   return `${value.length.toString(36)}-${(hash >>> 0).toString(36)}`;
 }
 
-function rejectionFor(entry: FrameEntry, data: unknown): { action: "draft"; id: string; error: string } | null {
+function rejectionFor(entry: FrameEntry, data: unknown): { action: "draft"; id: string; error: string } | { action: "copyText"; id: string } | null {
   const msg = asRecord(data);
   if (!msg || msg.key !== entry.expectedKey || msg.cap !== entry.cap) return null;
   const action = typeof msg.leaf === "string" ? msg.leaf : msg.piplus;
+  if (action === "copyText" && entry.ready && typeof msg.id === "string" && /^[\w:-]{1,128}$/.test(msg.id)) {
+    return { action: "copyText", id: msg.id };
+  }
   if (action !== "draft" || typeof msg.id !== "string" || !msg.id.trim()) return null;
   const text = typeof msg.text === "string" ? msg.text : "";
   return { action, id: msg.id, error: !text.trim() ? "empty_text" : text.length > MAX_BRIDGE_TEXT_LENGTH ? "too_long" : "invalid_payload" };
@@ -329,19 +332,6 @@ export function FrameHost({
       }
       const entry = activeEntry();
       if (!entry) return;
-      const copyAction = payload && (payload.leaf === "copyText" || payload.piplus === "copyText") &&
-        (payload.leaf === undefined || payload.piplus === undefined || payload.leaf === payload.piplus);
-      if (copyAction) {
-        const id = typeof payload.id === "string" && /^[\w:-]{1,128}$/.test(payload.id) ? payload.id : "";
-        const text = typeof payload.text === "string" ? payload.text : "";
-        const copyGestureAt = typeof payload.gestureAt === "number" ? payload.gestureAt : undefined;
-        const allowed = payload.key === entry.expectedKey && payload.cap === entry.cap && Boolean(id) &&
-          text.length <= MAX_BRIDGE_COPY_LENGTH && gestures.accept(frameRef.current, copyGestureAt) && canAcceptCopyRequest(Date.now());
-        void (allowed ? copyTextInHost(text) : Promise.resolve(false)).then((ok) => {
-          safePostMessage(entry.contentWindow, { leaf: "copyResult", piplus: "copyResult", key: entry.expectedKey, cap: entry.cap, id, ok });
-        });
-        return;
-      }
 
       const result = verifyFrameMessage(entry, event.source, event.data, event.origin);
       if (!result.ok) {
@@ -359,6 +349,7 @@ export function FrameHost({
         } else if (result.reason === "invalid_payload") {
           const rej = rejectionFor(entry, event.data);
           if (rej?.action === "draft") postTo(entry, buildDraftResultMessage(entry, rej.id, { ok: false, status: "rejected", error: rej.error }));
+          else if (rej?.action === "copyText") postTo(entry, { leaf: "copyResult", piplus: "copyResult", key: entry.expectedKey, cap: entry.cap, id: rej.id, ok: false });
         }
         return;
       }
@@ -375,9 +366,18 @@ export function FrameHost({
         case "viewState":
           artifactViewMemory.set(session + ":" + sourceIdRef.current, result.action.state);
           break;
+        case "copyText": {
+          if (!entry.ready) break;
+          const { id, text } = result.action;
+          const allowed = gestures.accept(frameRef.current) && canAcceptCopyRequest(Date.now());
+          void (allowed ? copyTextInHost(text) : Promise.resolve(false)).then((ok) => {
+            postTo(entry, { leaf: "copyResult", piplus: "copyResult", key: entry.expectedKey, cap: entry.cap, id, ok });
+          });
+          break;
+        }
         case "download":
         case "openLink": {
-          const check = validateOpenLink(result.action.url, { userActivationActive: gestures.accept(frameRef.current, result.action.gestureAt) });
+          const check = validateOpenLink(result.action.url, { userActivationActive: gestures.accept(frameRef.current) });
           if (!check.ok) break;
           if (result.action.kind === "download") {
             if (!isTrustedDeliverableUrl(check.url)) break;
@@ -397,7 +397,7 @@ export function FrameHost({
           break;
         }
         case "openRef":
-          if (gestures.accept(frameRef.current, result.action.gestureAt)) callbacksRef.current.onRefClick?.(result.action.target);
+          if (gestures.accept(frameRef.current)) callbacksRef.current.onRefClick?.(result.action.target);
           break;
         case "escape":
           if (isFrameFocused()) callbacksRef.current.onEscape();
@@ -409,8 +409,8 @@ export function FrameHost({
           pendingTextRef.current.get(result.action.id)?.(result.action.text);
           break;
         case "draft": {
-          const { id: draftId, text, mode, itemId, group, quote, synced, gestureAt } = result.action;
-          if (!gestures.accept(frameRef.current, gestureAt)) {
+          const { id: draftId, text, mode, itemId, group, quote, synced } = result.action;
+          if (!gestures.accept(frameRef.current)) {
             postTo(entry, buildDraftResultMessage(entry, draftId, { ok: false, status: "rejected", error: "no_user_gesture" }));
             break;
           }
@@ -425,8 +425,8 @@ export function FrameHost({
           break;
         }
         case "annotate": {
-          const { text, beforeText, afterText, gestureAt } = result.action;
-          if (!gestures.accept(frameRef.current, gestureAt)) break;
+          const { text, beforeText, afterText } = result.action;
+          if (!gestures.accept(frameRef.current)) break;
           callbacksRef.current.onAnnotation?.({ frameId: entry.id, sourceId: sourceIdRef.current, text, ...(beforeText ? { beforeText } : {}), ...(afterText ? { afterText } : {}), createdAt: Date.now() });
           break;
         }
