@@ -7,18 +7,21 @@ export const OFFICIAL_PROVIDER_DEFAULT_MODELS = {
 
 export type OfficialProviderProtocol = 'openai' | 'anthropic' | 'gemini';
 
+export const OFFICIAL_PROVIDER_HOSTS = Object.freeze({
+  openai: ['api', 'openai', 'com'].join('.'),
+  anthropic: ['api', 'anthropic', 'com'].join('.'),
+  gemini: ['generativelanguage', 'googleapis', 'com'].join('.'),
+});
+
 export function defaultModelForOfficialProvider(protocol?: OfficialProviderProtocol, baseUrl?: string | null): string | undefined {
   const trimmedUrl = baseUrl?.trim() ?? '';
   if (trimmedUrl) {
     try {
       const host = new URL(trimmedUrl).hostname.toLowerCase();
-      const openaiHost = ['api', 'openai', 'com'].join('.');
-      const anthropicHost = ['api', 'anthropic', 'com'].join('.');
-      const geminiHost = ['generativelanguage', 'googleapis', 'com'].join('.');
-      if (host !== openaiHost && host !== anthropicHost && host !== geminiHost) return undefined;
-      if (host === anthropicHost) return OFFICIAL_PROVIDER_DEFAULT_MODELS.anthropic;
-      if (host === geminiHost) return OFFICIAL_PROVIDER_DEFAULT_MODELS.gemini;
-      return OFFICIAL_PROVIDER_DEFAULT_MODELS.openai;
+      if (host === OFFICIAL_PROVIDER_HOSTS.openai) return OFFICIAL_PROVIDER_DEFAULT_MODELS.openai;
+      if (host === OFFICIAL_PROVIDER_HOSTS.anthropic) return OFFICIAL_PROVIDER_DEFAULT_MODELS.anthropic;
+      if (host === OFFICIAL_PROVIDER_HOSTS.gemini) return OFFICIAL_PROVIDER_DEFAULT_MODELS.gemini;
+      return undefined;
     } catch { return undefined; }
   }
   return protocol ? OFFICIAL_PROVIDER_DEFAULT_MODELS[protocol] : undefined;

@@ -1,17 +1,6 @@
-export type PiApiName = 'anthropic-messages' | 'openai-completions' | 'openai-responses' | 'google-generative-ai';
+import { resolveProviderAlias } from './provider-descriptors.ts';
 
-const API_PROVIDER_PREFIX_ALIASES: Readonly<Record<string, string>> = {
-  openai: 'openai',
-  anthropic: 'anthropic',
-  gemini: 'gemini',
-  google: 'gemini',
-  aistudio: 'gemini',
-  custom: 'custom',
-  'openai-compatible': 'custom',
-  ollama: 'custom',
-  lmstudio: 'custom',
-  lm_studio: 'custom',
-};
+export type PiApiName = 'anthropic-messages' | 'openai-completions' | 'openai-responses' | 'google-generative-ai';
 
 /**
  * Strips routing-only `api:` prefix (and, when `providerKind` is supplied, a matching
@@ -25,14 +14,14 @@ export function stripApiModelPrefix(model: string, providerKind?: string | null)
   if (!/^api:/i.test(trimmed)) return trimmed;
   const afterApi = trimmed.slice(4).trim();
   const rawKind = providerKind?.trim().toLowerCase();
-  const normalizedKind = rawKind ? API_PROVIDER_PREFIX_ALIASES[rawKind] ?? rawKind : undefined;
+  const normalizedKind = rawKind ? resolveProviderAlias('modelPrefix', rawKind) ?? rawKind : undefined;
   if (!normalizedKind) return afterApi;
   const slash = afterApi.indexOf('/');
   if (slash <= 0) return afterApi;
   const prefix = afterApi.slice(0, slash).trim().toLowerCase();
   const rest = afterApi.slice(slash + 1).trim();
   if (!rest) return afterApi;
-  return API_PROVIDER_PREFIX_ALIASES[prefix] === normalizedKind ? rest : afterApi;
+  return resolveProviderAlias('modelPrefix', prefix) === normalizedKind ? rest : afterApi;
 }
 
 /** Matches upstream `@earendil-works/pi-ai` `google-shared.js:usesGoogleThinkingLevel`. */

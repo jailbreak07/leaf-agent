@@ -1,4 +1,5 @@
 /** Browser and native clients share the Gateway provider verification contract. */
+import type { LocalModelRuntimeId } from "../provider-descriptors.ts";
 import type { ConnectivityCheckRequest, ConnectivityCheckResult } from "./contracts.ts";
 import { inferVerifyProviderKind } from "./onboarding-probe.ts";
 import { redactSecretLike } from "./secrets.ts";
@@ -11,7 +12,7 @@ export interface ExtendedConnectivityCheckResult extends ConnectivityCheckResult
 	workspaceExists?: boolean;
 	workspaceValid?: boolean;
 	workspaceError?: string | null;
-	verifiedModelRuntimeId?: "rt-ollama" | "rt-lmstudio";
+	verifiedModelRuntimeId?: LocalModelRuntimeId;
 	verifiedBaseUrl?: string;
 }
 
