@@ -21,8 +21,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   formatGatewayConnectUrl,
   isProcessAlive,
+  isStaleLauncherControlDir,
   managedReportWorkspace,
   normalizeGatewayConnectUrl,
+  OAR_LAUNCHER_CTRL_DIR_PREFIX,
   readProcessIdentity,
   verifyProcessIdentity,
   isTestRuntime,
@@ -65,7 +67,6 @@ import {
   inspectWorktreeChanges,
   isManagedWorktreeBranch,
   isSafeWorktreeContainerDir,
-  listRepoArchiveRefs,
   listRepoManagedBranches,
   runCleanGit,
   safeRealpathOrResolve,
@@ -165,6 +166,8 @@ export interface UninstallWorktreeItem {
   readonly sourceRepo: string | null;
   readonly branch: string | null;
   readonly status: ScannedWorktreeEntry['status'];
+  readonly archiveEligible?: boolean;
+  readonly archiveRef?: string;
   readonly action: 'remove' | 'skip_unmerged' | 'skip_dirty' | 'skip_unverified';
 }
 
@@ -269,6 +272,25 @@ export function isSameOrChildPath(
   const sep = platform === 'win32' ? '\\' : path.posix.sep;
   const prefix = normParent.endsWith(sep) ? normParent : `${normParent}${sep}`;
   return normCandidate.startsWith(prefix);
+}
+
+function canArchiveDirtyWorktree(
+  wt: ScannedWorktreeEntry,
+  dataDir: string,
+  platform: NodeJS.Platform,
+): boolean {
+  if (wt.status !== 'residual_unmerged' || !wt.hasDirtyChanges || wt.inspectionError) return false;
+  if (!wt.sourceRepo || !isManagedWorktreeBranch(wt.branch)) return false;
+  // The recovery ref must survive deletion of the data directory. Reject a
+  // redirected worktrees root even when both paths resolve to the same alias.
+  const root = path.join(dataDir, 'worktrees');
+  try {
+    return fs.lstatSync(root).isDirectory() &&
+      sameDataDirPath(path.dirname(wt.path), root, platform) &&
+      !isSameOrChildPath(wt.sourceRepo, dataDir, platform);
+  } catch {
+    return false;
+  }
 }
 
 function resolveDesktopRuntimePidPath(dataDir: string): string {
@@ -1219,7 +1241,7 @@ export function isSafeUninstallDataDir(
   return true;
 }
 
-function discoverLeafTempDirs(env: NodeJS.ProcessEnv, explicitTmpDirs?: readonly string[]): string[] {
+async function discoverLeafTempDirs(env: NodeJS.ProcessEnv, explicitTmpDirs?: readonly string[]): Promise<string[]> {
   const tmpRoots = new Set<string>();
   if (explicitTmpDirs && explicitTmpDirs.length > 0) {
     for (const d of explicitTmpDirs) {
@@ -1256,16 +1278,11 @@ function discoverLeafTempDirs(env: NodeJS.ProcessEnv, explicitTmpDirs?: readonly
         // missing
       }
     }
-    // OAR control dirs are Leaf-owned temporary state too. Include only
-    // direct children with the fixed prefix and the current UID on POSIX.
     try {
-      for (const name of fs.readdirSync(root)) {
-        if (!name.startsWith('leaf-oar-ctrl-')) continue;
+      for (const name of await fsp.readdir(root)) {
+        if (!name.startsWith(OAR_LAUNCHER_CTRL_DIR_PREFIX)) continue;
         const full = path.join(root, name);
-        const st = fs.lstatSync(full);
-        if (st.isSymbolicLink() || !st.isDirectory()) continue;
-        if (currentUid !== null && st.uid !== currentUid) continue;
-        found.add(safeRealpathOrResolve(full));
+        if (await isStaleLauncherControlDir(full, 60_000)) found.add(full);
       }
     } catch {
       // missing or inaccessible temp root
@@ -1353,11 +1370,12 @@ async function performUninstall(opts: LeafUninstallOptions): Promise<LeafUninsta
     now: opts.now,
   });
 
+  const platform = opts.platform ?? process.platform;
   const worktrees: UninstallWorktreeItem[] = landscape.worktrees.map((wt) => {
+    const archiveEligible = safeDataDir && canArchiveDirtyWorktree(wt, dataDir, platform);
     let action: UninstallWorktreeItem['action'] = 'remove';
     if (wt.hasDirtyChanges) {
-      // Dirty worktrees (uncommitted modifications or untracked files) are never deleted, even with --force.
-      action = 'skip_dirty';
+      action = force && archiveEligible ? 'remove' : 'skip_dirty';
     } else if (!wt.sourceRepo) {
       if (!(wt.status === 'residual_dangling' && force)) {
         // Missing Git metadata cannot prove a non-empty directory is safe to discard without --force.
@@ -1376,12 +1394,12 @@ async function performUninstall(opts: LeafUninstallOptions): Promise<LeafUninsta
       sourceRepo: wt.sourceRepo,
       branch: wt.branch,
       status: wt.status,
+      ...(archiveEligible ? { archiveEligible } : {}),
       action,
     };
   });
 
   // Predict which container directories will become empty if eligible worktrees are removed.
-  const platform = opts.platform ?? process.platform;
   const skipped: Array<{ target: string; reason: string }> = [];
   const defaultDir = resolveDefaultLocalDataDir({ env: { ...env, LEAF_DATA_DIR: undefined } });
   const isDefault = sameDataDirPath(dataDir, defaultDir, platform);
@@ -1469,7 +1487,7 @@ async function performUninstall(opts: LeafUninstallOptions): Promise<LeafUninsta
   const protectedPaths = [dataDir, ...landscape.knownRepos, ...worktrees.map((w) => w.path)].map((p) =>
     safeRealpathOrResolve(p),
   );
-  const tempDirPaths = discoverLeafTempDirs(env, opts.tmpDirs).filter((dir) => {
+  const tempDirPaths = (await discoverLeafTempDirs(env, opts.tmpDirs)).filter((dir) => {
     if (!isDefault || status.running || sharedTempInUse(path.dirname(dir))) {
       skipped.push({ target: dir, reason: !isDefault ? 'shared_temp_non_default_data_dir' : 'shared_temp_in_use' });
       return false;
@@ -1514,6 +1532,7 @@ async function performUninstall(opts: LeafUninstallOptions): Promise<LeafUninsta
     dataDir: false,
   };
   const errors: Array<{ target: string; error: string }> = [];
+  const snapshots = new Map<string, { archiveRef: string; commitSha: string; headSha: string }>();
 
   for (const wt of worktrees) {
     if (wt.action === 'skip_dirty') {
@@ -1522,7 +1541,9 @@ async function performUninstall(opts: LeafUninstallOptions): Promise<LeafUninsta
         target: wt.path,
         reason: scanned?.inspectionError
           ? 'dirty_or_unreadable'
-          : 'dirty_worktree (uncommitted or untracked changes preserved even with --force)',
+          : wt.archiveEligible
+            ? 'dirty_worktree (pass --force to archive and remove)'
+            : 'dirty_worktree (uncommitted or untracked changes preserved even with --force)',
       });
     } else if (wt.action === 'skip_unverified') {
       skipped.push({
@@ -1579,7 +1600,10 @@ async function performUninstall(opts: LeafUninstallOptions): Promise<LeafUninsta
       removed: removed.reportWorkspace,
     } : null,
     knownRepos: landscape.knownRepos,
-    worktrees,
+    worktrees: worktrees.map(wt => {
+      const snapshot = snapshots.get(`${wt.sourceRepo}:${wt.branch}`);
+      return snapshot ? { ...wt, archiveRef: snapshot.archiveRef } : wt;
+    }),
     emptyContainers,
     branches,
     archiveRefs,
@@ -1633,24 +1657,51 @@ async function performUninstall(opts: LeafUninstallOptions): Promise<LeafUninsta
   }
 
   // 1. Remove eligible managed worktrees.
-  const { pruneMissingWorktreeMetadata, withGitWorktreeLock, withTransientGitLockRetry } = await import('../../execd/src/index.ts');
+  const {
+    createWorktreeDriver, deleteManagedBranchAfterWorktreeRemoval,
+    pruneMissingWorktreeMetadata, withGitWorktreeLock, withTransientGitLockRetry,
+  } = await import('../../execd/src/index.ts');
   const reposToPrune = new Set<string>(landscape.knownRepos);
   for (const wt of worktrees) {
     if (wt.action !== 'remove') continue;
     try {
       if (wt.sourceRepo) {
         const sourceRepo = wt.sourceRepo;
-        await withGitWorktreeLock(sourceRepo, 'local-uninstall.remove', async () => {
-          await withTransientGitLockRetry(() =>
-            runCleanGit(sourceRepo, ['worktree', 'unlock', '--', wt.path], env),
-          ).catch(() => {});
-          // Never pass `--force` to `git worktree remove`: Git rechecks dirtiness after shutdown
-          // so uncommitted edits or untracked files are always preserved even under `leaf uninstall --force`.
-          // Clean worktrees with unmerged commits are removable via plain `git worktree remove`.
-          await withTransientGitLockRetry(() =>
-            runCleanGit(sourceRepo, ['worktree', 'remove', '--', wt.path], env),
-          );
-        });
+        if (wt.archiveEligible) {
+          const current = await inspectWorktreeChanges(wt.path, env);
+          if (current.inspectionError || current.path !== wt.path ||
+              current.sourceRepo !== sourceRepo || current.branch !== wt.branch) {
+            throw new Error(`Worktree changed before archival: ${wt.path}`);
+          }
+          // The driver filters sensitive paths before staging, refuses oversize
+          // files and verifies the snapshot again before draining the checkout.
+          await createWorktreeDriver('git').cleanup(wt.path, {
+            skipExecdSessionEvict: true,
+            awaitTrashDrain: true,
+            now: opts.now,
+            onArchive({ archived, archiveRef, commitSha, inspection, repoDir }) {
+              if (inspection.skippedOversizeFiles.length) {
+                throw new Error(`Archive size limit exceeded. Back up large files before removing ${wt.path}`);
+              }
+              if (!archived || !archiveRef || !commitSha || !inspection.headSha ||
+                  repoDir !== sourceRepo || inspection.branch !== wt.branch) {
+                throw new Error(`Cannot verify recovery archive for ${wt.path}`);
+              }
+              snapshots.set(`${sourceRepo}:${wt.branch}`, { archiveRef, commitSha, headSha: inspection.headSha });
+            },
+          });
+        } else {
+          await withGitWorktreeLock(sourceRepo, 'local-uninstall.remove', async () => {
+            await withTransientGitLockRetry(() =>
+              runCleanGit(sourceRepo, ['worktree', 'unlock', '--', wt.path], env),
+            ).catch(() => {});
+            // Git rechecks dirtiness after shutdown. Never force-remove a checkout
+            // that appeared clean during discovery.
+            await withTransientGitLockRetry(() =>
+              runCleanGit(sourceRepo, ['worktree', 'remove', '--', wt.path], env),
+            );
+          });
+        }
         reposToPrune.add(sourceRepo);
       } else if (wt.status === 'residual_dangling' && force) {
         const recheck = await inspectWorktreeChanges(wt.path, env);
@@ -1719,6 +1770,13 @@ async function performUninstall(opts: LeafUninstallOptions): Promise<LeafUninsta
   const plannedDeleteBranches = new Set(
     branches.filter((b) => b.action === 'delete').map((b) => `${b.repo}:${b.branch}`),
   );
+  // A failed archive must not fall through to an unconditional branch deletion
+  // if the checkout was moved or its registration disappeared in the meantime.
+  for (const wt of worktrees) {
+    if (wt.archiveEligible && !removed.worktrees.includes(wt.path)) {
+      plannedDeleteBranches.delete(`${wt.sourceRepo}:${wt.branch}`);
+    }
+  }
   let hasRemainingRepoArtifacts = false;
   for (const repo of landscape.knownRepos) {
     const liveBranches = await listRepoManagedBranches(repo, env);
@@ -1734,15 +1792,24 @@ async function performUninstall(opts: LeafUninstallOptions): Promise<LeafUninsta
         }
         continue;
       }
-      if (!b.merged && !force) {
+      if (!plannedDeleteBranches.has(key) || (!b.merged && !force)) {
         hasRemainingRepoArtifacts = true;
         continue;
       }
-      const flag = b.merged ? '-d' : '-D';
       try {
-        await withTransientGitLockRetry(() =>
-          runCleanGit(repo, ['branch', flag, '--', b.branch], env),
-        );
+        const snapshot = snapshots.get(key);
+        if (snapshot) {
+          // Atomically verify the archive and original tip before deleting the branch.
+          const deleted = await deleteManagedBranchAfterWorktreeRemoval(repo, b.branch, {
+            snapshot: { ...snapshot, branch: b.branch, archived: true }, env,
+          });
+          if (!deleted) throw new Error(`Managed branch or recovery archive changed: ${b.branch}`);
+        } else {
+          const flag = b.merged ? '-d' : '-D';
+          await withTransientGitLockRetry(() =>
+            runCleanGit(repo, ['branch', flag, '--', b.branch], env),
+          );
+        }
         removed.branches.push(key);
       } catch (err) {
         hasRemainingRepoArtifacts = true;
@@ -1753,9 +1820,10 @@ async function performUninstall(opts: LeafUninstallOptions): Promise<LeafUninsta
       }
     }
 
-    const liveArchives = await listRepoArchiveRefs(repo, env, opts.now);
-    for (const arch of liveArchives) {
-      if (!arch.ref.startsWith(WORKTREE_ARCHIVE_REF_PREFIX)) continue;
+    // Only delete refs from discovery at their original SHAs. Never delete
+    // a recovery snapshot created by this uninstall or a concurrent cleanup.
+    for (const arch of archiveRefs) {
+      if (arch.repo !== repo || !arch.ref.startsWith(WORKTREE_ARCHIVE_REF_PREFIX)) continue;
       try {
         await withTransientGitLockRetry(() =>
           runCleanGit(repo, ['update-ref', '--no-deref', '-d', '--', arch.ref, arch.sha], env),
@@ -1783,6 +1851,8 @@ async function performUninstall(opts: LeafUninstallOptions): Promise<LeafUninsta
       const root = path.dirname(t.path);
       const cleaned = await withFileLock(tempLock(root), async () => {
         if (sharedTempInUse(root)) return false;
+        if (path.basename(t.path).startsWith(OAR_LAUNCHER_CTRL_DIR_PREFIX) &&
+            !await isStaleLauncherControlDir(t.path, 60_000)) return false;
         await rmWithRetry(t.path, { recursive: true, force: true }, { platform });
         return true;
       });
@@ -1890,7 +1960,7 @@ export function formatLeafUninstallHuman(report: LeafUninstallReport): string {
     const tag =
       wt.action === 'remove'
         ? report.dryRun
-          ? '[remove]'
+          ? (wt.archiveEligible ? '[archive then remove]' : '[remove]')
           : removedWtSet.has(wt.path)
             ? '[removed]'
             : '[failed]'
@@ -1900,6 +1970,7 @@ export function formatLeafUninstallHuman(report: LeafUninstallReport): string {
             ? '[skip: unverified]'
             : '[skip: unmerged]';
     lines.push(`    ${tag} ${wt.path}${wt.branch ? ` (${wt.branch})` : ''}`);
+    if (wt.archiveRef) lines.push(`      Recovery ref: ${wt.archiveRef} (${wt.sourceRepo})`);
   }
   if (report.emptyContainers.length > 0) {
     lines.push(
@@ -1966,13 +2037,14 @@ export function formatLeafUninstallHuman(report: LeafUninstallReport): string {
   if (
     skippedWts.some(
       (w) =>
+        (w.action === 'skip_dirty' && w.archiveEligible) ||
         w.action === 'skip_unmerged' ||
         (w.action === 'skip_unverified' && w.status === 'residual_dangling'),
     ) ||
     skippedBranches.some((b) => b.action === 'skip_unmerged')
   ) {
     lines.push(
-      'Pass `--force` as well if you also want to discard clean unmerged or dangling managed worktrees/branches (dirty worktrees are always preserved).',
+      'Pass `--force` as well to archive and remove eligible dirty managed worktrees, and to discard clean unmerged or dangling managed worktrees/branches.',
     );
   }
   return `${lines.join('\n')}\n`;
@@ -2018,8 +2090,10 @@ Options:
   --state-db <path>      Select the database for worktree discovery and managed report cleanup
   --repo <dir>           Additional git repository to scan for managed worktrees and leaf/* refs (repeatable)
   --keep-data            Keep the local data directory and managed reports while cleaning worktrees/refs/tmp
-  --force                Also discard clean unmerged or dangling managed worktrees and leaf/* branches
-                         Dirty worktrees and unverifiable directories remain protected
+  --force                Archive eligible dirty worktrees under <data-dir>/worktrees before removal
+                         Back up ignored files and local secrets separately. New recovery refs are listed.
+                         Also discard clean unmerged or dangling managed worktrees and leaf/* branches
+                         Unverifiable directories and dirty worktrees outside that scope remain protected
   --json                 Emit machine-readable JSON output
   -h, --help             Show this help
 `;

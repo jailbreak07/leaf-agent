@@ -226,6 +226,8 @@ leaf uninstall --apply
 
 `leaf uninstall --apply` 的安全边界：
 - 清理前会自动平滑停止仍在运行的本机 inline 服务。
-- 清理 `<data-dir>`、托管工作树（`<data-dir>/worktrees/` 或 `LEAF_WORKTREE_BASE_DIR`，以及关联仓库遗留的 `.leaf-worktrees/`）、已合并的 `leaf/*` 分支、`refs/leaf/archive/*` 归档引用及 `/tmp/leaf-workers*` 临时目录。
-- **绝不误删未提交代码**：含未提交修改或未跟踪文件的脏 Worktree 即使加了 `--force` 也会无条件保留并列出；含未合并提交的干净分支默认也会跳过（仅在预览和执行都显式加 `--force` 时才移除）。
+- 清理 `<data-dir>`、托管工作树、已合并的 `leaf/*` 分支和已有的 `refs/leaf/archive/*` 归档引用，同时清理当前用户空闲的 `leaf-workers*` 和已失效的 `leaf-oar-ctrl-*` 临时目录。
+- **默认保留有未提交改动或未合并提交的工作树。** 确认可以丢弃未合并的干净分支以及源仓库已消失的残留工作树后，再在预览和执行时都加上 `--force`。
+- 加上 `--force` 后，Leaf 会先归档再移除 `<data-dir>/worktrees/` 直属目录下已停用、可核实且有未提交改动的 `leaf/*` 工作树。其他位置（包括自定义 `LEAF_WORKTREE_BASE_DIR` 和旧的 `.leaf-worktrees/`）有未提交改动的工作树会保留。归档不含 Git 忽略的文件和 `.env.local`、`*.pem` 等敏感文件，请单独备份。
+- 卸载结果会列出本次在源仓库新建的归档引用。需要长期保留时，请在再次卸载或归档到期前，在源仓库执行 `git branch recovered <归档引用>`。
 - 若只想清理仓库 Worktree 和临时目录、保留 `<data-dir>/state.db` 历史记录，追加 `--keep-data` 即可。

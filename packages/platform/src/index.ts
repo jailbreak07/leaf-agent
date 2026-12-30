@@ -57,6 +57,7 @@ export {
   type ProcessEnvelopeOptions,
   type SweepEnvelopeOptions,
 } from './process-envelope.ts';
+export { isStaleLauncherControlDir, sweepStaleLauncherControlDirs } from './oar-control-dir.ts';
 export { DEFAULT_CAS_STALE_TMP_GRACE_MS, hasLiveCasTmpWriter } from './cas-gc.ts';
 export {
   isProcessAlive,

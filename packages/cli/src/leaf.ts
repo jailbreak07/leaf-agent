@@ -288,7 +288,8 @@ Usage:
                                     Preview (default --dry-run) or cleanly remove local data, managed
                                     worktrees (<data-dir>/worktrees or LEAF_WORKTREE_BASE_DIR),
                                     leaf/* & refs/leaf/archive/* refs, and temp dirs.
-                                    Dirty worktrees are preserved even with --force.
+                                    With --force, dirty managed worktrees under <data-dir>/worktrees are
+                                    soft-archived (with secrets filtered) before their checkout is removed.
 
   leaf doctor [--json] [--data-dir <dir>] [--home <dir>] [--gateway-url <url>] [--skip-local-models] [--timeout-ms <ms>]
                                     Deterministic environment & runtime readiness self-check

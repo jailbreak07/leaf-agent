@@ -226,6 +226,8 @@ leaf uninstall --apply
 
 Safety guarantees of `leaf uninstall --apply`:
 - Automatically stops any running local inline service first.
-- Removes `<data-dir>`, managed worktrees (`<data-dir>/worktrees/` or `LEAF_WORKTREE_BASE_DIR`, plus any legacy `.leaf-worktrees/` directories), merged `leaf/*` branches, `refs/leaf/archive/*` refs, and `/tmp/leaf-workers*` temp directories.
-- **Never deletes dirty worktrees**: worktrees with uncommitted or untracked files are preserved and listed even if `--force` is passed. Unmerged clean worktrees/branches are also skipped unless `--force` is passed on both preview and apply.
+- Removes `<data-dir>`, managed worktrees, merged `leaf/*` branches and existing `refs/leaf/archive/*` refs. It also cleans up idle `leaf-workers*` and stale `leaf-oar-ctrl-*` directories owned by the current user.
+- **By default, Leaf keeps worktrees with uncommitted changes or unmerged commits.** Use `--force` on both preview and apply only if you can discard clean unmerged branches and dangling checkouts whose source repository is gone.
+- With `--force`, Leaf archives changes from inactive, verified `leaf/*` worktrees directly under `<data-dir>/worktrees/` before removing them. Dirty worktrees elsewhere, including custom `LEAF_WORKTREE_BASE_DIR` and legacy `.leaf-worktrees/` locations, stay in place. Back up ignored files and local secrets such as `.env.local` and `*.pem` separately. The snapshot excludes them.
+- The uninstall report lists each new recovery ref in its source repository. To keep a snapshot before another uninstall or archive expiry, run `git branch recovered <recovery-ref>` in that repository.
 - Pass `--keep-data` to clean up repository worktrees and temp directories while keeping `<data-dir>/state.db`.
