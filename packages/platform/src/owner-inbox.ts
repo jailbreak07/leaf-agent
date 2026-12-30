@@ -34,6 +34,53 @@ export interface OwnerInboxMessageInput {
   kind?: string | null;
 }
 
+export interface ParsedImSenderId {
+  readonly connectorInstanceId: string | null;
+  readonly channel: string;
+  readonly sender: string;
+}
+
+/**
+ * Parses a Gateway IM `sender_id` in either the 4-segment connector-scoped format
+ * (`im:<connectorInstanceId>:<channel>:<sender>`) or the legacy 3-segment format
+ * (`im:<channel>:<sender>`). Returns `null` for non-IM or malformed sender IDs.
+ */
+export function parseImSenderId(senderId?: string | null): ParsedImSenderId | null {
+  if (typeof senderId !== 'string') return null;
+  const trimmed = senderId.trim();
+  if (!trimmed.toLowerCase().startsWith('im:')) return null;
+  const parts = trimmed.split(':');
+  if (parts.length >= 4) {
+    const connectorInstanceId = parts[1]?.trim() ?? '';
+    const channel = parts[2]?.trim().toLowerCase() ?? '';
+    const sender = parts.slice(3).join(':').trim();
+    if (!connectorInstanceId || !channel || !sender) return null;
+    return { connectorInstanceId, channel, sender };
+  }
+  if (parts.length === 3) {
+    const channel = parts[1]?.trim().toLowerCase() ?? '';
+    const sender = parts[2]?.trim() ?? '';
+    if (!channel || !sender) return null;
+    return { connectorInstanceId: null, channel, sender };
+  }
+  return null;
+}
+
+/**
+ * Extracts the normalized IM channel name from a 4-segment (`im:<instance>:<channel>:<user>`)
+ * or legacy 3-segment (`im:<channel>:<user>`) sender ID.
+ */
+export function extractImChannel(senderId?: string | null): string | null {
+  const parsed = parseImSenderId(senderId);
+  if (parsed) return parsed.channel;
+  if (typeof senderId !== 'string') return null;
+  const trimmed = senderId.trim();
+  if (!trimmed.toLowerCase().startsWith('im:')) return null;
+  const parts = trimmed.split(':');
+  const fallback = (parts.length >= 4 ? parts[2] : parts[1])?.trim().toLowerCase() ?? '';
+  return fallback || null;
+}
+
 export function isSyntheticInboxKind(kind?: string | null): boolean {
   if (typeof kind !== 'string') return false;
   const norm = kind.trim().toLowerCase();

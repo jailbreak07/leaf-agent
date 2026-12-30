@@ -16,6 +16,7 @@ import {
   buildCountShadowedDelayedInboxSql,
   buildDueScheduledIssueInboxDrainedSql,
   buildDueScheduledIssueInboxUndrainedSql,
+  buildLatestInboundByPrefixParams,
   buildLatestInboundByPrefixSql,
   buildLatestIssueInboxDeltaSql,
   buildLatestIssueInboxForIssueSql,
@@ -945,7 +946,7 @@ describe('EXPLAIN QUERY PLAN Anti-Full-Scan Automated Gate (Live Production SQL)
       const latestInboundPlan = explainPlan(
         writer.raw,
         buildLatestInboundByPrefixSql(true),
-        ['im:feishu:', 'im:feishu;'],
+        buildLatestInboundByPrefixParams('feishu'),
       )
         .map((r) => r.detail)
         .join('\n');

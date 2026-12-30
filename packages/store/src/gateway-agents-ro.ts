@@ -18,7 +18,7 @@ import {
   withPinnedDbSchema,
 } from './db.ts';
 import { AgentRoundsReadOnlyQueries } from './gateway-rounds-ro.ts';
-import { PENDING_CHAT_INPUT_SQL } from './owner-inbox.ts';
+import { extractImChannel, PENDING_CHAT_INPUT_SQL } from './owner-inbox.ts';
 import { CLOSED_ISSUE_SQL } from './issue-status.ts';
 import {
   TERMINAL_ACTOR_STATUSES,
@@ -30,17 +30,35 @@ import {
 } from './record-helpers.ts';
 import type { ReadOnlyStoreContext, RoActorRow } from './watermarks.ts';
 
+function escapeLikeLiteral(raw: string): string {
+  return raw.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
+}
+
+export function buildLatestInboundByPrefixParams(
+  channel: string,
+  beforeSeq: number | null = null,
+): [string, string, number | null, number | null] {
+  const escaped = escapeLikeLiteral(channel.trim().toLowerCase());
+  return [`im:${escaped}:%`, `im:%:${escaped}:%`, beforeSeq, beforeSeq];
+}
+
 /**
  * Single Source of Truth SQL for `AgentsReadOnlyQueries.getLatestInboundConversation`.
- * Replaces parameterized `sender_id LIKE ?` (which forced a full reverse `SCAN inbox`) with an
- * exact ASCII prefix range (`im:<channel>:` .. `im:<channel>;`) backed by `idx_inbox_sender_created_seq_desc`.
+ * Seeks the `im:` ASCII prefix range (`'im:'` .. `'im;'`) via `idx_inbox_sender_created_seq_desc`
+ * and matches both legacy 3-segment (`im:<channel>:%`) and connector-scoped 4-segment
+ * (`im:<instance>:<channel>:%`) sender IDs safely with `ESCAPE '\'` (avoiding full-table `SCAN inbox`).
  */
 export function buildLatestInboundByPrefixSql(hasSenderCreatedIndex = true): string {
-  return `SELECT payload
+  return `SELECT seq, sender_id, payload
 FROM inbox${hasSenderCreatedIndex ? ' INDEXED BY idx_inbox_sender_created_seq_desc' : ''}
-WHERE sender_id >= ? AND sender_id < ?
+WHERE sender_id >= 'im:' AND sender_id < 'im;'
+  AND (
+    sender_id LIKE ? ESCAPE '\\'
+    OR sender_id LIKE ? ESCAPE '\\'
+  )
+  AND (? IS NULL OR seq < ?)
 ORDER BY seq DESC
-LIMIT 1`;
+LIMIT 16`;
 }
 
 export interface RoAgentListFilter {
@@ -1527,23 +1545,40 @@ export class AgentsReadOnlyQueries {
   }
 
   getLatestInboundConversation(channel: string): string | null {
-    const row = this.stmtLatestInboundByPrefix.get(`im:${channel}:`, `im:${channel};`) as
-      | { payload: string }
-      | undefined;
-    if (!row) return null;
-    const parsed = safeParseJsonOrEmpty(row.payload);
-    const payload =
-      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : {};
-    if (typeof payload.conversationId === 'string' && payload.conversationId.trim()) {
-      return payload.conversationId.trim();
-    }
-    if (typeof payload.chatId === 'string' && payload.chatId.trim()) {
-      return payload.chatId.trim();
-    }
-    if (typeof payload.chat_id === 'string' && payload.chat_id.trim()) {
-      return payload.chat_id.trim();
+    const cleanChannel = typeof channel === 'string' ? channel.trim().toLowerCase() : '';
+    if (!cleanChannel) return null;
+    let beforeSeq: number | null = null;
+    for (let page = 0; page < 64; page += 1) {
+      const rows = this.stmtLatestInboundByPrefix.all(
+        ...buildLatestInboundByPrefixParams(cleanChannel, beforeSeq),
+      ) as Array<{ seq: number; sender_id: string; payload: string }>;
+      if (rows.length === 0) return null;
+      for (const row of rows) {
+        const parsed = safeParseJsonOrEmpty(row.payload);
+        const payload =
+          parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : {};
+        const payloadChannel =
+          typeof payload.channel === 'string' && payload.channel.trim()
+            ? payload.channel.trim().toLowerCase()
+            : '';
+        const rowChannel = payloadChannel || extractImChannel(row.sender_id) || '';
+        if (rowChannel !== cleanChannel) continue;
+        if (typeof payload.conversationId === 'string' && payload.conversationId.trim()) {
+          return payload.conversationId.trim();
+        }
+        if (typeof payload.chatId === 'string' && payload.chatId.trim()) {
+          return payload.chatId.trim();
+        }
+        if (typeof payload.chat_id === 'string' && payload.chat_id.trim()) {
+          return payload.chat_id.trim();
+        }
+      }
+      if (rows.length < 16) return null;
+      const lastSeq = Number(rows[rows.length - 1]!.seq);
+      if (!Number.isFinite(lastSeq) || (beforeSeq !== null && lastSeq >= beforeSeq)) return null;
+      beforeSeq = lastSeq;
     }
     return null;
   }
@@ -1577,9 +1612,8 @@ export class AgentsReadOnlyQueries {
           ? (parsed as Record<string, unknown>)
           : {};
       let channel = typeof payload.channel === 'string' ? payload.channel.trim() : '';
-      if (!channel && typeof row.sender_id === 'string' && row.sender_id.startsWith('im:')) {
-        const parts = row.sender_id.split(':');
-        channel = (parts.length >= 4 ? parts[2] : parts[1])?.trim() ?? '';
+      if (!channel) {
+        channel = extractImChannel(row.sender_id) ?? '';
       }
       if (!channel) continue;
       if (allowed && !allowed.has(channel)) continue;

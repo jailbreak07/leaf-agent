@@ -10,6 +10,7 @@ import { createFullStoreFixture } from './helpers/db.ts';
 import { MAX_CACHED_CAS_STEPS, turnStepsSql } from '../src/gateway-feed-ro.ts';
 import * as overviewDirect from '../src/gateway-overview-ro.ts';
 import {
+  AgentsReadOnlyQueries,
   DEFAULT_SENTINEL_BUDGET_CENTS,
   DELAYED_FEED_CURSOR_TAG,
   FeedReadOnlyQueries,
@@ -20,11 +21,13 @@ import {
   decodeFeedCursor,
   encodeFeedInboxCursor,
   extractFeedText,
+  extractImChannel,
   isSentinelBudgetCents,
   mapInboxFeedRow,
   mapInboxReplyRow,
   ownerPendingEligibleAiInboxSqlPredicate,
   ownerVisibleAiInboxSqlPredicate,
+  parseImSenderId,
   queryBootstrapRawSnapshot,
   queryNextScheduledOwnerInboxDeliverAt,
   queryOwnerLeftRail,
@@ -1241,6 +1244,144 @@ describe('agents batch cache invalidation', () => {
       }
     } finally {
       kernelDb.close();
+    }
+  });
+
+  it('parses 4-segment and legacy 3-segment IM sender IDs consistently across getLatestInboundConversation and feed author.kind', () => {
+    assert.deepEqual(parseImSenderId('im:local:feishu:ou_owner_1'), {
+      connectorInstanceId: 'local',
+      channel: 'feishu',
+      sender: 'ou_owner_1',
+    });
+    assert.deepEqual(parseImSenderId('im:partner-dt:dingtalk:staff:sub_1'), {
+      connectorInstanceId: 'partner-dt',
+      channel: 'dingtalk',
+      sender: 'staff:sub_1',
+    });
+    assert.deepEqual(parseImSenderId('im:feishu:ou_legacy'), {
+      connectorInstanceId: null,
+      channel: 'feishu',
+      sender: 'ou_legacy',
+    });
+    assert.equal(parseImSenderId('user'), null);
+    assert.equal(parseImSenderId('im:'), null);
+    assert.equal(parseImSenderId('im:local::ou_1'), null);
+    assert.equal(extractImChannel('im:local:feishu:ou_1'), 'feishu');
+    assert.equal(extractImChannel('im:partner-dt:dingtalk:staff_1'), 'dingtalk');
+    assert.equal(extractImChannel(' IM:Feishu:ou_1 '), 'feishu');
+
+    // Direct mapInboxFeedRow checks without feed_channel rely on extractImChannel (never 'local').
+    const mapped4SegFeishu = mapInboxFeedRow(
+      {
+        seq: 1,
+        target_actor_id: 'root',
+        sender_id: 'im:local:feishu:ou_owner_1',
+        kind: 'user_message',
+        ref_id: null,
+        feed_text: 'Feishu 4-seg',
+        feed_about: null,
+        feed_reply_to: null,
+        created_at: 1_765_000_000_000,
+      },
+      'agent1',
+    );
+    assert.deepEqual(mapped4SegFeishu.author, { kind: 'feishu', human: true });
+
+    const mapped4SegDingtalk = mapInboxFeedRow(
+      {
+        seq: 2,
+        target_actor_id: 'root',
+        sender_id: 'im:partner-dt:dingtalk:staff_1',
+        kind: 'user_message',
+        ref_id: null,
+        feed_text: 'DingTalk 4-seg',
+        feed_about: null,
+        feed_reply_to: null,
+        created_at: 1_765_000_001_000,
+      },
+      'agent1',
+    );
+    assert.deepEqual(mapped4SegDingtalk.author, { kind: 'dingtalk', human: true });
+
+    const mappedLegacy3Seg = mapInboxFeedRow(
+      {
+        seq: 3,
+        target_actor_id: 'root',
+        sender_id: 'im:feishu:ou_legacy',
+        kind: 'user_message',
+        ref_id: null,
+        feed_text: 'Feishu 3-seg',
+        feed_about: null,
+        feed_reply_to: null,
+        created_at: 1_765_000_002_000,
+      },
+      'agent1',
+    );
+    assert.deepEqual(mappedLegacy3Seg.author, { kind: 'feishu', human: true });
+
+    // Full SQLite verification for getLatestInboundConversation, wildcard safety, false-positive immunity, and unified feed.
+    const { dbPath, tracesDir } = makeStoreEnv('leaf-store-im-4seg-');
+    const writer = openKernelDb(dbPath);
+    try {
+      const now = Date.now() - 10_000;
+      const ins = writer.raw.prepare(
+        `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, read_urgency, deliver_at, drained_at, created_at)
+         VALUES ('root', ?, 'user_message', NULL, ?, 'now', ?, NULL, ?)`,
+      );
+      writer.inTransaction(() => {
+        // Legacy 3-segment Feishu & Slack rows
+        ins.run('im:feishu:ou_legacy', JSON.stringify({ text: 'legacy feishu', conversationId: 'oc_legacy_fs' }), now, now);
+        ins.run('im:slack:u_legacy', JSON.stringify({ text: 'legacy slack', conversationId: 'C_legacy_slack' }), now + 10, now + 10);
+        // Newer 4-segment Feishu & DingTalk rows (like real GatewayServer)
+        ins.run(
+          'im:local:feishu:ou_owner_feishu',
+          JSON.stringify({ text: 'scoped feishu', channel: 'feishu', conversationId: 'oc_scoped_fs' }),
+          now + 20,
+          now + 20,
+        );
+        ins.run(
+          'im:partner-dt:dingtalk:staff_owner_1',
+          JSON.stringify({ text: 'scoped dingtalk', channel: 'dingtalk', conversationId: 'cid_scoped_dt' }),
+          now + 30,
+          now + 30,
+        );
+        // Newer decoy rows: connectorInstanceId='feishu' on channel='dingtalk' AND user containing ':feishu:'
+        // (more than 16 decoys to also exercise pagination past the first SQL page).
+        for (let i = 0; i < 18; i += 1) {
+          ins.run(
+            i % 2 === 0 ? `im:feishu:dingtalk:staff_decoy_${i}` : `im:local:dingtalk:user:feishu:${i}`,
+            JSON.stringify({ text: `decoy ${i}`, conversationId: `cid_decoy_${i}` }),
+            now + 40 + i,
+            now + 40 + i,
+          );
+        }
+      });
+
+      const ro = new ReadOnlyStoreContext({ dbPath, tracesDir });
+      try {
+        const agentsRo = new AgentsReadOnlyQueries(ro);
+        assert.equal(agentsRo.getLatestInboundConversation('feishu'), 'oc_scoped_fs');
+        assert.equal(agentsRo.getLatestInboundConversation('slack'), 'C_legacy_slack');
+        assert.equal(agentsRo.getLatestInboundConversation('dingtalk'), 'cid_decoy_17');
+        // Wildcard characters in channel must be escaped literally and never match unrelated channels.
+        assert.equal(agentsRo.getLatestInboundConversation('%'), null);
+        assert.equal(agentsRo.getLatestInboundConversation('feish_'), null);
+        assert.equal(agentsRo.getLatestInboundConversation('feishu%'), null);
+
+        const feedRo = new FeedReadOnlyQueries(ro);
+        const feed = feedRo.readUnifiedRecentFeed(50, 'root');
+        const byText = new Map(feed.map((item) => [item.text, item]));
+        assert.deepEqual(byText.get('legacy feishu')?.author, { kind: 'feishu', human: true });
+        assert.deepEqual(byText.get('legacy slack')?.author, { kind: 'slack', human: true });
+        assert.deepEqual(byText.get('scoped feishu')?.author, { kind: 'feishu', human: true });
+        assert.deepEqual(byText.get('scoped dingtalk')?.author, { kind: 'dingtalk', human: true });
+        assert.deepEqual(byText.get('decoy 0')?.author, { kind: 'dingtalk', human: true });
+        assert.deepEqual(byText.get('decoy 1')?.author, { kind: 'dingtalk', human: true });
+      } finally {
+        ro.close();
+      }
+    } finally {
+      writer.close();
     }
   });
 });

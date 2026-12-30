@@ -6,7 +6,7 @@ import {
   resolveUploadDir,
 } from '../../platform/src/inbox-attachments.ts';
 import { SCREEN_IMAGE_SUFFIX } from '../../platform/src/model-image.ts';
-import { isOwnerInboxMessage } from '../../platform/src/owner-inbox.ts';
+import { isOwnerInboxMessage, parseImSenderId } from '../../platform/src/owner-inbox.ts';
 import { resolveAttachmentUrlToLocalPath, resolveUpload } from '../../platform/src/upload-paths.ts';
 import { safeRealpath } from '../../platform/src/workspace-path-policy.ts';
 import type { FormatAgyInboxPromptOptions } from './harness-inbox-format.ts';
@@ -245,7 +245,7 @@ export function inboxImageUrls(items: readonly ImageInbox[], actor?: Recipient, 
     }
     // CLI only. Pass a verified basename, never a caller-supplied path, to
     // execd. API messages already carry the original IM attachment.
-    if (attachmentsDir && !forwarded && item.senderId?.startsWith('im:feishu:') && Array.isArray(item.payload.attachments)) {
+    if (attachmentsDir && !forwarded && parseImSenderId(item.senderId) !== null && Array.isArray(item.payload.attachments)) {
       const root = safeRealpath(attachmentsDir);
       for (const entry of item.payload.attachments) {
         const att = asObj(entry);

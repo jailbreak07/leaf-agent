@@ -34,6 +34,7 @@ import {
   buildDelayedUserInboxDeltaSql,
   buildInactiveViewEntriesForActorSql,
   buildLatestCompactBoundarySql,
+  buildLatestInboundByPrefixParams,
   buildLatestInboundByPrefixSql,
   buildLatestUnreadSeqByIssueSql,
   buildNextScheduledOwnerInboxSql,
@@ -263,7 +264,7 @@ describe('SQLite hot-path EXPLAIN QUERY PLAN gates & index regressions (@leaf/st
           const ts = now - 6_000_000 + i * 500;
           const isUser = i % 10 === 0;
           const target = isUser ? 'user' : `worker-${i % 20}`;
-          const sender = i % 17 === 0 ? `im:feishu:u${i % 5}` : 'root';
+          const sender = i % 34 === 0 ? `im:local:feishu:u${i % 5}` : i % 17 === 0 ? `im:feishu:u${i % 5}` : 'root';
           const seen = isUser && i < 4_980 ? ts + 100 : null;
           insInbox.run(
             target, sender, 'issue_say', `I${(i % 50) + 1}`,
@@ -285,7 +286,7 @@ describe('SQLite hot-path EXPLAIN QUERY PLAN gates & index regressions (@leaf/st
         const deltaPlan = explainPlan(kdb.raw, buildDelayedUserInboxDeltaSql(), [5_000]);
         assert.ok(deltaPlan.some((d) => d.includes('INTEGER PRIMARY KEY') && d.includes('rowid>?')), `${phase}:\n${deltaPlan.join('\n')}`);
 
-        const outboundPlan = explainPlan(kdb.raw, buildLatestInboundByPrefixSql(true), ['im:feishu:', 'im:feishu;']);
+        const outboundPlan = explainPlan(kdb.raw, buildLatestInboundByPrefixSql(true), buildLatestInboundByPrefixParams('feishu'));
         assert.ok(outboundPlan.some((d) => d.includes('idx_inbox_sender_created_seq_desc') && d.includes('sender_id>?')), `${phase}:\n${outboundPlan.join('\n')}`);
         assert.equal(outboundPlan.some((d) => /\bSCAN\s+inbox\b/i.test(d)), false, `${phase}:\n${outboundPlan.join('\n')}`);
       };

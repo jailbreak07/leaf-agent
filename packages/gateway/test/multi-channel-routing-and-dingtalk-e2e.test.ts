@@ -4,6 +4,8 @@ import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { DingTalkAdapter, DINGTALK_TOPIC_ROBOT, type DingTalkWebSocketLike } from '../../adapter-dingtalk/src/index.ts';
 import { FeishuAdapter } from '../../adapter-feishu/src/index.ts';
+import type { ImDeliveryReceipt, ImOutboundMessage } from '../src/adapters/interface.ts';
+import { OutboundDispatcher, type OutboundChannelAdapter } from '../src/outbound-dispatcher.ts';
 import { startGatewayStack } from './helpers/stack.ts';
 import { makeTmpDir } from './helpers/tmp.ts';
 
@@ -331,6 +333,118 @@ describe('Multi-IM routing, deliverable formatting, and DingTalk needs-reply E2E
         drained_at: number | null;
       };
       assert.equal(fsReqRow.drained_at, null);
+    } finally {
+      await stack.cleanup();
+    }
+  });
+
+  it('recovers default Feishu & DingTalk conversation IDs after restart and reports true channel author.kind in GET /api/feed for 4-segment and legacy 3-segment IM rows', async () => {
+    const dir = trackTmp('leaf-im-4seg-e2e-');
+    const stack = await startGatewayStack({ dir });
+    try {
+      // 1. Seed a legacy 3-segment Feishu inbound row, then deliver real 4-segment Feishu & DingTalk rows via GatewayServer.
+      const legacyTs = Date.now() - 5_000;
+      stack.db.raw
+        .prepare(
+          `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, read_urgency, deliver_at, created_at)
+           VALUES ('root', 'im:feishu:ou_legacy_owner', 'user_message', NULL, ?, 'now', ?, ?)`,
+        )
+        .run(
+          JSON.stringify({ text: 'Legacy 3-segment Feishu msg', conversationId: 'oc_legacy_feishu_dm' }),
+          legacyTs,
+          legacyTs,
+        );
+
+      await stack.gateway.adapters.dispatchInbound({
+        channel: 'feishu',
+        externalMessageId: 'om_4seg_feishu_1',
+        conversationId: 'oc_4seg_feishu_dm',
+        senderId: 'ou_owner_feishu',
+        senderName: 'Owner',
+        text: 'Scoped 4-segment Feishu msg',
+        receivedAt: Date.now(),
+      });
+      await stack.gateway.adapters.dispatchInbound({
+        channel: 'dingtalk',
+        externalMessageId: 'dt_4seg_dingtalk_1',
+        conversationId: 'cid_4seg_dingtalk_dm',
+        senderId: 'staff_owner_1',
+        senderName: 'Owner',
+        text: 'Scoped 4-segment DingTalk msg',
+        receivedAt: Date.now(),
+      });
+
+      // Confirm GatewayServer persisted real 4-segment sender_id rows (`im:local:<channel>:<user>`).
+      const persistedSenders = stack.db.raw
+        .prepare(`SELECT sender_id FROM inbox ORDER BY seq ASC`)
+        .all() as Array<{ sender_id: string }>;
+      assert.deepEqual(
+        persistedSenders.map((r) => r.sender_id),
+        [
+          'im:feishu:ou_legacy_owner',
+          'im:local:feishu:ou_owner_feishu',
+          'im:local:dingtalk:staff_owner_1',
+        ],
+      );
+
+      // 2. Verify GET /api/feed attributes accurate channel author.kind ('feishu' / 'dingtalk'), never 'local'.
+      const feedRes = await fetch(`${stack.baseUrl}/api/feed?limit=20`);
+      assert.equal(feedRes.status, 200);
+      const feedBody = (await feedRes.json()) as {
+        feed: Array<{ text: string; author?: { kind: string; human: boolean } }>;
+      };
+      const feedByText = new Map(feedBody.feed.map((item) => [item.text, item]));
+      assert.deepEqual(feedByText.get('Legacy 3-segment Feishu msg')?.author, { kind: 'feishu', human: true });
+      assert.deepEqual(feedByText.get('Scoped 4-segment Feishu msg')?.author, { kind: 'feishu', human: true });
+      assert.deepEqual(feedByText.get('Scoped 4-segment DingTalk msg')?.author, { kind: 'dingtalk', human: true });
+
+      // 3. Verify store lookup recovers both channels from 4-segment rows (and legacy fallback when newer 4-seg absent).
+      assert.equal(stack.gateway.store.getLatestInboundConversation('feishu'), 'oc_4seg_feishu_dm');
+      assert.equal(stack.gateway.store.getLatestInboundConversation('dingtalk'), 'cid_4seg_dingtalk_dm');
+
+      // 4. Simulate Gateway restart: brand-new OutboundDispatcher + fresh stateless adapters (no in-memory lastConversationId, no defaultChatId).
+      const delivered: Array<{ channel: string; conversationId: string; text: string }> = [];
+      const makeStatelessAdapter = (channel: string): OutboundChannelAdapter => ({
+        channel,
+        getLastConversationId: () => null,
+        getDefaultConversationId: () => null,
+        send: async (message: ImOutboundMessage): Promise<ImDeliveryReceipt> => {
+          delivered.push({ channel, conversationId: message.conversationId, text: message.text });
+          return { ok: true, channel, externalMessageId: `ext_${delivered.length}`, deliveredAt: Date.now() };
+        },
+      });
+
+      const restartedDispatcher = new OutboundDispatcher({
+        store: stack.gateway.store,
+        bridge: stack.gateway.bridge,
+        pollIntervalMs: 60_000,
+      });
+      restartedDispatcher.registerAdapter(makeStatelessAdapter('feishu'));
+      restartedDispatcher.registerAdapter(makeStatelessAdapter('dingtalk'));
+
+      await stack.gateway.bridge.postInbox({
+        targetActorId: 'user',
+        senderId: 'root',
+        kind: 'message',
+        refId: null,
+        readUrgency: 'now',
+        payload: { channel: 'feishu', text: 'Post-restart Feishu outbound' },
+      });
+      await stack.gateway.bridge.postInbox({
+        targetActorId: 'user',
+        senderId: 'root',
+        kind: 'message',
+        refId: null,
+        readUrgency: 'now',
+        payload: { channel: 'dingtalk', text: 'Post-restart DingTalk outbound' },
+      });
+
+      const sentCount = await restartedDispatcher.pollOnce();
+      assert.equal(sentCount, 2, 'restarted OutboundDispatcher must recover default conversations for both channels');
+      assert.deepEqual(delivered, [
+        { channel: 'feishu', conversationId: 'oc_4seg_feishu_dm', text: 'Post-restart Feishu outbound' },
+        { channel: 'dingtalk', conversationId: 'cid_4seg_dingtalk_dm', text: 'Post-restart DingTalk outbound' },
+      ]);
     } finally {
       await stack.cleanup();
     }
