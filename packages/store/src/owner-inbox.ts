@@ -12,6 +12,20 @@ export {
   type OwnerInboxMessageInput,
 } from '../../platform/src/owner-inbox.ts';
 
+/**
+ * Stable priority expression used by the turn-attempt inbox claim query.
+ * Keep this expression in one place so the matching expression index and the
+ * claim's ORDER BY clause cannot drift apart.
+ */
+export function inboxClaimPrioritySql(columnPrefix = ''): string {
+  const p = columnPrefix ? `${columnPrefix}.` : '';
+  return `CASE
+    WHEN ${ownerInboxSqlPredicate(columnPrefix)} THEN 0
+    WHEN ${p}read_urgency = 'interrupt' OR ${p}kind IN ('alert', 'engine_halt_alert') THEN 1
+    WHEN ${p}read_urgency = 'now' THEN 2
+    ELSE 3 END`;
+}
+
 export const EXCLUDED_USER_REPLY_KINDS: ReadonlySet<string> = new Set([
   'alarm', 'idle_sweep', 'wait.satisfied', 'issue.read', 'issue.request', 'alert', 'engine_halt_alert', 'system_alert',
 ]);

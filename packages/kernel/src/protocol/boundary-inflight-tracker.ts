@@ -110,7 +110,7 @@ export class BoundaryInflightTracker {
             tx.onCommit(() => {
               this.deps.scheduler.finishDisconnectRecovery(turn.actorId, turn.leaseEpoch);
               try {
-                this.deps.scheduler.emitPostReleaseNotifications(turn.actorId, now);
+                this.deps.scheduler.emitPostReleaseNotifications(turn.actorId, now, true);
               } catch (err) {
                 this.deps.onBackgroundError('disconnect_recovery_post_release_notify', err, {
                   connId,
@@ -236,7 +236,7 @@ export class BoundaryInflightTracker {
           tx.onCommit(() => {
             this.deps.scheduler.finishLeaseExpiryRecovery(turn.actorId, turn.leaseEpoch);
             try {
-              this.deps.scheduler.emitPostReleaseNotifications(turn.actorId, now);
+              this.deps.scheduler.emitPostReleaseNotifications(turn.actorId, now, true);
             } catch (err) {
               this.deps.onBackgroundError('lease_expiry_post_release_notify', err, {
                 connId: turn.ownerConnId,

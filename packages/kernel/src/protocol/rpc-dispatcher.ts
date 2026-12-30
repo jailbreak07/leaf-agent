@@ -1019,7 +1019,7 @@ export async function dispatchKernelRequest(
               ...(req.failureReason ? { reason: req.failureReason } : {}),
               ...(prevTurn.providerKey ? { provider: prevTurn.providerKey } : {}),
             });
-            deps.scheduler.emitPostReleaseNotifications(req.actorId, now);
+            deps.scheduler.emitPostReleaseNotifications(req.actorId, now, true);
           });
           return res;
         }
@@ -1091,7 +1091,7 @@ export async function dispatchKernelRequest(
             deps.syncActorRunningStatus(req.actorId, 'idle', now, tx);
             if (maxEpoch <= req.leaseEpoch!) {
               tx.onCommit(() => {
-                deps.scheduler.emitPostReleaseNotifications(req.actorId, now);
+                deps.scheduler.emitPostReleaseNotifications(req.actorId, now, true);
               });
             }
           } else if (isAdministrative) {
@@ -1103,7 +1103,7 @@ export async function dispatchKernelRequest(
             });
             deps.syncActorRunningStatus(req.actorId, 'idle', now, tx);
             tx.onCommit(() => {
-              deps.scheduler.emitPostReleaseNotifications(req.actorId, now);
+              deps.scheduler.emitPostReleaseNotifications(req.actorId, now, true);
             });
           }
         }

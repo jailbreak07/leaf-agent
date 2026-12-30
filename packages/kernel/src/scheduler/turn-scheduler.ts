@@ -339,6 +339,10 @@ export class TurnScheduler {
   private readonly maxDrainingTtlMs: number;
   private readonly listeners = new Set<WakeupListener>();
   private readonly turnReleaseListeners = new Set<(actorId: string, now: number) => void>();
+  /** Actors released by the current post-commit batch awaiting one capacity sweep. */
+  private readonly pendingCapacityReleaseActors = new Set<string>();
+  private pendingCapacityReleaseNow = 0;
+  private capacityReleaseSweepQueued = false;
 
   private totalAcquires = 0;
   private totalContended = 0;
@@ -405,12 +409,16 @@ export class TurnScheduler {
        LIMIT 1`,
     );
     this.stmtPendingActorsForUndrain = db.raw.prepare(
-      `SELECT DISTINCT a.id, a.kind FROM actors a JOIN inbox i ON i.target_actor_id = a.id
+      `SELECT a.id, a.kind FROM actors a
        WHERE a.status IN ('idle', 'running')
-         AND i.drained_at IS NULL
-         AND ${inboxDueSql('i')}
-         AND i.read_urgency != 'next'
-         AND ${soonInboxReadySql('i')}`,
+         AND EXISTS (
+           SELECT 1 FROM inbox i INDEXED BY idx_inbox_pending
+           WHERE i.target_actor_id = a.id
+             AND i.drained_at IS NULL
+             AND ${inboxDueSql('i')}
+             AND i.read_urgency != 'next'
+             AND ${soonInboxReadySql('i')}
+         )`,
     );
     this.stmtUpdateDrainHandoff = db.raw.prepare(
       `SELECT 1 AS ok
@@ -1173,17 +1181,42 @@ export class TurnScheduler {
   }
 
   /** Only ordinary turns compete for workspace slots. Undrain still wakes both kinds. */
-  private wakePendingActorsAfterCapacityRelease(now: number, releasedActorId: string): void {
+  private wakePendingActorsAfterCapacityRelease(now: number, releasedActorIds: ReadonlySet<string>): void {
     try {
-      if (this.readActorStatus(releasedActorId)?.kind === 'root') return;
+      const nonRootReleasedIds = new Set<string>();
+      for (const actorId of releasedActorIds) {
+        if (this.readActorStatus(actorId)?.kind !== 'root') nonRootReleasedIds.add(actorId);
+      }
+      if (nonRootReleasedIds.size === 0) return;
       const rows = this.stmtPendingActorsForUndrain.all(now, now - this.getSoonWakeupMs()) as Array<{ id: string; kind: string }>;
       for (const row of rows) {
-        if (row.id === releasedActorId || row.kind === 'root') continue;
+        if (nonRootReleasedIds.has(row.id) || row.kind === 'root') continue;
         this.notifyExternalWakeup(row.id, { reason: 'capacity_recovered', now });
       }
     } catch {
       // Best-effort wakeup after a release; ignore on closed/minimal DB.
     }
+  }
+
+  /**
+   * Coalesce the global capacity probe for all release hooks in one commit.
+   * GroupCommitQueue runs post-commit hooks synchronously, so a microtask sees
+   * the complete hook batch while preserving the existing immediate wakeup
+   * behavior for the released actor itself.
+   */
+  private queueCapacityReleaseSweep(now: number, releasedActorId: string): void {
+    this.pendingCapacityReleaseActors.add(releasedActorId);
+    this.pendingCapacityReleaseNow = Math.max(this.pendingCapacityReleaseNow, now);
+    if (this.capacityReleaseSweepQueued) return;
+    this.capacityReleaseSweepQueued = true;
+    queueMicrotask(() => {
+      this.capacityReleaseSweepQueued = false;
+      const actorIds = new Set(this.pendingCapacityReleaseActors);
+      const sweepNow = this.pendingCapacityReleaseNow || Date.now();
+      this.pendingCapacityReleaseActors.clear();
+      this.pendingCapacityReleaseNow = 0;
+      this.wakePendingActorsAfterCapacityRelease(sweepNow, actorIds);
+    });
   }
 
   private hasUpdateDrainHandoff(actorId: string, now: number): boolean {
@@ -1941,7 +1974,7 @@ export class TurnScheduler {
     this.scheduleNextLeaseExpiryTimer();
 
     if (!deferNotifications) {
-      this.wakePendingActorsAfterCapacityRelease(now, actorId);
+      this.wakePendingActorsAfterCapacityRelease(now, new Set([actorId]));
       if (hasPending && this.isActorWakeupEligible(actorId, now)) {
         this.emitWakeup({ actorId, reason: 'turn_released_pending_inbox', ts: now });
       } else if (!hasPending) {
@@ -1977,9 +2010,15 @@ export class TurnScheduler {
   }
 
   /** Emit post-commit wakeup/released notification after a deferred-notification releaseTurn commits. */
-  emitPostReleaseNotifications(actorId: string, now: number = Date.now()): void {
+  emitPostReleaseNotifications(actorId: string, now: number = Date.now(), deferCapacitySweep = false): void {
     if (this.activeTurns.has(actorId) || this.recoveringTurns.has(actorId)) return;
-    this.wakePendingActorsAfterCapacityRelease(now, actorId);
+    if (this.readActorStatus(actorId)?.kind !== 'root') {
+      if (deferCapacitySweep) {
+        this.queueCapacityReleaseSweep(now, actorId);
+      } else {
+        this.wakePendingActorsAfterCapacityRelease(now, new Set([actorId]));
+      }
+    }
     const hasPending = this.hasPendingInbox(actorId, now);
     if (hasPending && this.isActorWakeupEligible(actorId, now)) {
       this.emitWakeup({ actorId, reason: 'turn_released_pending_inbox', ts: now });
@@ -2199,6 +2238,8 @@ export class TurnScheduler {
   close(): void {
     this.drainingRunners.clear();
     this.zeroStepReleaseState.clear();
+    this.pendingCapacityReleaseActors.clear();
+    this.pendingCapacityReleaseNow = 0;
     this.clearDrainingExpiryTimer();
     this.clearTurnLeaseExpiryTimer();
     this.providerCircuits.close();

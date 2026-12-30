@@ -617,6 +617,44 @@ describe('Bounded TurnScheduler draining lease', () => {
     }
   });
 
+  it('coalesces deferred post-commit capacity probes across one release wave', async () => {
+    const h = openTempKernelDb('leaf-sched-capacity-coalesce-');
+    const scheduler = new TurnScheduler(h.db, new SpendLedgerMap(), {
+      getSettings: () => ({ maxConcurrent: 2 }),
+    });
+    const wakeups: WakeupEvent[] = [];
+    scheduler.onWakeup((event) => wakeups.push(event));
+    try {
+      const now = Date.now();
+      h.db.raw.exec(`
+        INSERT INTO actors (id, kind, name, status, updated_at)
+          VALUES ('release-a', 'worker', 'Release A', 'idle', ${now}),
+                 ('release-b', 'worker', 'Release B', 'idle', ${now}),
+                 ('queued-capacity', 'worker', 'Queued', 'idle', ${now});
+        INSERT INTO inbox (target_actor_id, sender_id, kind, payload, read_urgency, deliver_at, created_at)
+          VALUES ('queued-capacity', 'release-a', 'task', '{"text":"queued"}', 'now', ${now}, ${now});
+      `);
+      const a = scheduler.tryAcquireTurn('release-a', 'turn-a', 'conn:a', now);
+      const b = scheduler.tryAcquireTurn('release-b', 'turn-b', 'conn:b', now);
+      assert.equal(a.ok, true);
+      assert.equal(b.ok, true);
+      assert.equal(scheduler.releaseTurn('release-a', 'turn-a', now + 1, a.ok ? a.leaseEpoch : undefined, true).released, true);
+      assert.equal(scheduler.releaseTurn('release-b', 'turn-b', now + 1, b.ok ? b.leaseEpoch : undefined, true).released, true);
+
+      scheduler.emitPostReleaseNotifications('release-a', now + 1, true);
+      scheduler.emitPostReleaseNotifications('release-b', now + 1, true);
+      await sleep(0);
+
+      assert.deepEqual(
+        wakeups.map((event) => [event.actorId, event.reason]),
+        [['queued-capacity', 'capacity_recovered']],
+      );
+    } finally {
+      scheduler.close();
+      h.cleanup();
+    }
+  });
+
   it('auto-expires draining after bounded TTL, supports renewal, clamps excessive TTL, and allows explicit undrain', () => {
     const h = openTempKernelDb('leaf-sched-drain-unit-');
     const scheduler = new TurnScheduler(h.db, new SpendLedgerMap());
