@@ -47,3 +47,16 @@ it('escapes source protocol tags before recursion without damaging generated wra
     '<embed id="outer" kind="note">\n' + (tags + close).replaceAll('<', '&lt;') +
     ' <embed id="inner" kind="user">\n<world>' + close.replaceAll('<', '&lt;') + '\n</embed>\n</embed>');
 });
+
+it('uses remaining bytes for a later line omitted from a truncated embed', () => {
+  const text = `first line\n${'界'.repeat(43_000)}\nwithdrawn`;
+  const resolver = { resolve: (id: string) => ({ id, kind: 'owner', text }) };
+  const result = expandEmbeds('![[source]] ![[source#L3-L3]] ![[source#L3]]', resolver);
+  assert.deepEqual(result.stats.references.map(ref => ref.status), ['truncated', 'expanded', 'duplicate']);
+  assert.ok(result.text.includes('>\nwithdrawn\n</embed>'));
+  assert.equal(result.stats.totalExpandedBytes, Buffer.byteLength('first linewithdrawn'));
+
+  const exhausted = expandEmbeds('![[source]] ![[source#L3]]', resolver, { maxTokens: 2 });
+  assert.deepEqual(exhausted.stats.references.map(ref => ref.status), ['truncated', 'budget']);
+  assert.doesNotMatch(exhausted.text, /already in your context/);
+});

@@ -181,13 +181,14 @@ describe('pi-core invariant engines (freeze, calls, seal, compact, embed, provid
   });
 
   it('embed.ts: enforces 32k embed budget, breaks cycles, and silently replaces expired toolN', () => {
-    const bigLine = `${'x'.repeat(1000)}\n`;
-    const over32k = bigLine.repeat(200); // ~200 KB > 128 KB (32k tokens)
+    const cycle = 'Cycle back to ![[noteA]]';
+    // Fill the exact remaining budget with the first line.
+    const over32k = 'x'.repeat(EMBED_MAX_TOKENS * 4 - Buffer.byteLength(cycle)) + '\nmore';
     const resolver: EmbedResolver = {
       resolve(id) {
         if (id === 'input1') return { id, kind: 'input', text: over32k };
         if (id === 'input2') return { id, kind: 'input', text: 'should be skipped after budget exhausted' };
-        if (id === 'noteA') return { id, kind: 'note', text: 'Cycle back to ![[noteA]]' };
+        if (id === 'noteA') return { id, kind: 'note', text: cycle };
         if (id === 'tool77') return { id, kind: 'tool', text: EXPIRED_TOOL_PLACEHOLDER, expired: true };
         return undefined;
       },

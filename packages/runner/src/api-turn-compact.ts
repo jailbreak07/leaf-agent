@@ -3,16 +3,16 @@ import { captureWorldRuntime } from './world-capabilities.ts';
 import { formatHydratedUserEntryContent } from './api-turn-context.ts';
 import {
   extractApiModelFromDelegatePrefix,
-  isOwnerInboxMessage,
   parseApiTargetSpec,
   parseCliPrefixFromModel,
   stripApiModelPrefix,
 } from '../../platform/src/index.ts';
+import { inboxReplayPayload } from '../../store/src/index.ts';
 import { formatRecoveryNotice, readRuntimeSettings } from './harness-turn-runner.ts';
 import { readRuntimePolicy } from './prompt-builder.ts';
 import {
   approxTokenCount, clearEmittedCompactHints, executeAutoCompact, extractRecentToolTurnTail,
-  isPriorityOwnerDirectiveText, truncateMiddle,
+  isCompactOwnerInput, isPriorityOwnerDirectiveText, truncateMiddle,
 } from './pi-core/compact.ts';
 import type { FrozenHead } from './pi-core/freeze.ts';
 import { ContextWindowExceededError } from './pi-core/key-pool.ts';
@@ -218,7 +218,7 @@ export async function compactApiView(params: {
     const pinnedIndices = new Set<number>();
     for (let idx = 0; idx < preservedPendingClaims.length; idx += 1) {
       const claim = preservedPendingClaims[idx]!;
-      const isOwner = isOwnerInboxMessage({ senderId: claim.senderId, kind: claim.inboxKind });
+      const isOwner = isCompactOwnerInput(claim);
       const hasAttachments = Boolean(claim.attachments && claim.attachments.length > 0);
       // Never pin claims carrying binary attachments verbatim — they must flow through
       // compaction so reactive attachment stripping and text-floor budget checks apply
@@ -298,16 +298,34 @@ export async function compactApiView(params: {
     return estWithTransient([handoffMsg, ...otherMsgs], head) <= contextWindowTokens;
   };
 
+  const latestPendingOwner = preservedPendingClaims.findLast(isCompactOwnerInput);
   const result = await executeAutoCompact({
     actorId: config.actorId, sessionId: config.sessionId, step, attempt: view.autoCompactCount,
     contextWindowTokens,
     ...(compactMaxSummaryTokens !== undefined ? { maxSummaryTokens: compactMaxSummaryTokens } : {}),
     excludePendingFromSummary,
+    replayingOwnerInput: preservedMidTurnUpdates.some(isCompactOwnerInput) ||
+      Boolean(latestPendingOwner && (excludePendingFromSummary || pinnedPendingClaims.includes(latestPendingOwner))),
     turnId,
     ...(activeLeaseEpoch !== undefined ? { leaseEpoch: activeLeaseEpoch } : {}),
     store: {
       getActiveViewEntries: visibleEntries,
-      getMessage: (id) => store.messages.get(id),
+      getMessage: (id) => {
+        const msg = store.messages.get(id);
+        // Native and older history can lack the persisted API rendering.
+        // Rebuild it under the same read snapshot, using sender metadata.
+        if (msg?.role !== 'user' || msg.meta?.renderedEnvelope || !msg.meta?.senderId) return msg;
+        const meta = msg.meta;
+        const renderedEnvelope = formatHydratedUserEntryContent(id, msg.kind,
+          typeof meta.content === 'string' ? meta.content : msg.summary, String(meta.senderId), {
+            actor, store, env,
+            inboxKind: typeof meta.inboxKind === 'string' ? meta.inboxKind : msg.kind,
+            createdAt: typeof meta.inboxCreatedAt === 'number' ? meta.inboxCreatedAt : msg.createdAt,
+            payload: inboxReplayPayload({ ...meta, discovery: undefined }),
+            allowPreEnveloped: false,
+          });
+        return { ...msg, meta: { ...meta, renderedEnvelope } };
+      },
       withReadSnapshot: (fn) => store.withReadSnapshot(fn),
       readActorContextSnapshot: (id) => store.readActorContextSnapshot(id),
     },
@@ -337,7 +355,9 @@ export async function compactApiView(params: {
       const baseSummaryMessages: ModelMessage[] = needsFreshSnapshotMessages
         ? snapshot!.entries.map((entry) => ({
             role: entry.kind === 'assistant' ? 'assistant' : 'user',
-            content: entry.text,
+            content: entry.renderedEnvelope ?? (entry.kind === 'input' || entry.kind === 'message'
+              ? formatHydratedUserEntryContent(entry.id, entry.kind, entry.text, entry.from, { actor, store, env })
+              : entry.text),
           }))
         : modelMessages;
       if (estHeadTokens(baseSummaryMessages, frozen) > contextWindowTokens) {

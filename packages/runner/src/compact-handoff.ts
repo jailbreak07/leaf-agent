@@ -675,7 +675,8 @@ export function assembleCompactHandoff(
       });
       const hasKeptEntries = items.some((item) => item.entry.entryKind !== 'compact');
       const embedState = createEmbedExpansionState({
-        initialSeen: items.filter((i) => i.entry.entryKind !== 'compact').map((i) => i.entry.entryId),
+        visible: new Map(items.filter(i => i.entry.entryKind !== 'compact')
+          .map(i => [i.entry.entryId, i.raw.trim()])),
       });
       const resolvedActor = opts?.actor ?? store.actors?.get?.(actorId) ?? null;
       const rendered = items.map(({ entry, raw }) => {

@@ -115,6 +115,8 @@ export interface CompactEntry {
   /** Origin actor/sender: 'user' / 'owner' for user inputs, actorId for agent messages, 'harness' for system facts. */
   from: string;
   text: string;
+  /** Exact input for summary requests. Keep directive checks on the body alone. */
+  renderedEnvelope?: string;
   active: boolean;
   isGoal?: boolean;
   hasImages?: boolean;
@@ -850,6 +852,12 @@ export interface AutoCompactPendingInboxItem {
   senderId: string;
   text: string;
   inboxKind?: string;
+  renderedEnvelope?: string;
+}
+
+export function isCompactOwnerInput(item: Pick<AutoCompactPendingInboxItem, 'senderId' | 'inboxKind' | 'renderedEnvelope'>): boolean {
+  return isOwnerInboxMessage({ senderId: item.senderId, kind: item.inboxKind }) &&
+    (!item.renderedEnvelope || /^<ch:owner[\s>]/.test(item.renderedEnvelope));
 }
 
 export interface AutoCompactResult {
@@ -899,6 +907,8 @@ export async function executeAutoCompact(opts: {
   maxSummaryTokens?: number;
   /** When true, exclude `pendingInbox` from compacted summary entries so verbatim replayed claims are not duplicated into the handoff note. */
   excludePendingFromSummary?: boolean;
+  /** A later Owner message will be replayed separately from the compacted history. */
+  replayingOwnerInput?: boolean;
   turnId?: string;
   leaseEpoch?: number;
   store: AutoCompactStoreAdapter;
@@ -968,16 +978,23 @@ export async function executeAutoCompact(opts: {
               kind: detectedNonOwner.kind,
               from: detectedNonOwner.from,
               text,
+              renderedEnvelope: text,
               active: true,
               isGoal: false,
             };
           }
           const senderId = rawMetaSender ?? 'user';
+          const renderedEnvelope = typeof msg?.meta?.renderedEnvelope === 'string' && msg.meta.renderedEnvelope
+            ? msg.meta.renderedEnvelope : undefined;
+          const owner = isCompactOwnerInput({ senderId, inboxKind, renderedEnvelope });
           return {
             id: ve.entryId,
-            kind: isOwnerInboxMessage({ senderId, kind: inboxKind }) ? 'input' : 'message',
+            kind: owner ? 'input' : 'message',
             from: senderId,
-            text,
+            // Preserve worker receipts, including their ctx show pointers, in
+            // both the deterministic handoff and the summary request.
+            text: owner ? text : renderedEnvelope ?? text,
+            renderedEnvelope,
             active: true,
             isGoal: idx === 0,
           };
@@ -1000,11 +1017,13 @@ export async function executeAutoCompact(opts: {
     if (!opts.excludePendingFromSummary) {
       for (const u of opts.pendingInbox) {
         const senderId = u.senderId || 'user';
+        const owner = isCompactOwnerInput({ ...u, senderId });
         entries.push({
           id: u.id,
-          kind: isOwnerInboxMessage({ senderId, kind: u.inboxKind }) ? 'input' : 'message',
+          kind: owner ? 'input' : 'message',
           from: senderId,
-          text: u.text,
+          text: owner ? u.text : u.renderedEnvelope ?? u.text,
+          renderedEnvelope: u.renderedEnvelope,
           active: true,
           isGoal: entries.length === 0,
         });
@@ -1037,7 +1056,13 @@ export async function executeAutoCompact(opts: {
       typeof opts.maxSummaryTokens === 'number' && Number.isFinite(opts.maxSummaryTokens)
         ? Math.max(64, Math.min(defaultFallbackBudget, Math.floor(opts.maxSummaryTokens)))
         : defaultFallbackBudget;
-    const handoff = buildAutoCompactHandoff(entries, {
+    // The summarizer needs the original chronology, but only the most recent
+    // Owner input can still need automatic directive recovery.
+    const latestOwner = opts.replayingOwnerInput ? undefined :
+      entries.findLast(e => e.active && isUserInputEntry(e.kind, e.from));
+    const handoffEntries = entries.filter(e => e === latestOwner ||
+      !isUserInputEntry(e.kind, e.from) || !isPriorityOwnerDirectiveText(e.text));
+    const handoff = buildAutoCompactHandoff(handoffEntries, {
       selfActorId: opts.actorId,
       maxSummaryTokens: fallbackBudget,
     });
@@ -1055,18 +1080,23 @@ export async function executeAutoCompact(opts: {
             })
           )?.trim() ?? '';
         if (llmText.length >= 40) {
-          const missingDigest = formatFactualAnchorDigest(extractFactualAnchors(entries), {
+          // Match whole IDs, so an acknowledgement of inbox:root:10 never
+          // counts as a disposition of inbox:root:1. Exclude resolved text
+          // from both rescue paths, including the factual anchor digest.
+          const citedIds = new Set(llmText.match(/[\w-]+(?:[.:][\w-]+)*/g));
+          const recoverable = handoffEntries.filter(e => e !== latestOwner ||
+            !isPriorityOwnerDirectiveText(e.text) || !citedIds.has(e.id));
+          const missingDigest = formatFactualAnchorDigest(extractFactualAnchors(recoverable), {
             existingText: llmText,
             maxChars: Math.min(1_600, Math.floor(fallbackBudget * 4 * 0.2)),
             header: '[compacted-anchors] Auto-preserved anchors omitted from LLM summary:',
           });
-          const missingDirectives = entries
-            .filter(
-              (e) =>
-                e.active &&
-                isUserInputEntry(e.kind, e.from) &&
-                isPriorityOwnerDirectiveText(e.text) &&
-                !llmText.includes(e.text.trim()),
+          const missingDirectives = recoverable
+            .filter((e) =>
+              e.active &&
+              isUserInputEntry(e.kind, e.from) &&
+              isPriorityOwnerDirectiveText(e.text) &&
+              !llmText.includes(e.text.trim()),
             )
             .map(
               (e) =>

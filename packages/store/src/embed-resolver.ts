@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { formatInboxBody, inboxUploadRefs } from '../../platform/src/inbox-attachments.ts';
 import { extractInboxPayloadText } from '../../platform/src/index.ts';
-import { isOwnerInboxMessage } from '../../platform/src/owner-inbox.ts';
+import { isOwnerInboxMessage, isSyntheticInboxKind } from '../../platform/src/owner-inbox.ts';
 import type { EmbedResolver, EmbedTargetContent } from './embed.ts';
 import { parseJsonObject } from './json.ts';
 import { parseAndNormalizePinScope } from './pinned-notes.ts';
@@ -51,14 +51,15 @@ interface MaterializedMessage {
   summary: string;
   traceId: string | null;
   meta: Payload;
+  createdAt: number;
 }
 
 function readMaterializedMessage(store: Store, id: string): MaterializedMessage | undefined {
   if ('messages' in store) return store.messages.get(id);
   const row = store.db.prepare(
-    `SELECT id, actor_id, kind, summary, trace_id, meta FROM messages_meta WHERE id = ? LIMIT 1`,
+    `SELECT id, actor_id, kind, summary, trace_id, meta, created_at FROM messages_meta WHERE id = ? LIMIT 1`,
   ).get(id) as {
-    id: string; actor_id: string; kind: string; summary: string; trace_id: string | null; meta: string;
+    id: string; actor_id: string; kind: string; summary: string; trace_id: string | null; meta: string; created_at: number;
   } | undefined;
   if (!row) return undefined;
   return {
@@ -68,6 +69,7 @@ function readMaterializedMessage(store: Store, id: string): MaterializedMessage 
     summary: row.summary,
     traceId: row.trace_id,
     meta: parseJsonObject(row.meta),
+    createdAt: row.created_at,
   };
 }
 
@@ -136,6 +138,21 @@ function canReadInbox(store: Store, target: string, { viewerActorId, source }: E
   return store.db.prepare('SELECT kind FROM actors WHERE id = ?').get(target)?.kind === 'root';
 }
 
+function inboxChannel(store: Store, target: string, senderId: string, kind: string, payload: Payload) {
+  if (payload.cc === true) return 'fyi';
+  if (kind === 'external' || kind.startsWith('external.') || kind.startsWith('watcher.') || payload.external === true) {
+    return 'external';
+  }
+  if (kind === 'dream' || payload.dream === true || senderId.startsWith('dream-')) return 'dream';
+  if (isOwnerInboxMessage({ senderId, kind })) return 'owner';
+  if (!senderId || senderId === target || ['kernel', 'system', 'harness'].includes(senderId) ||
+      isSyntheticInboxKind(kind) || kind === 'timer') return 'sys';
+  const parentId = 'actors' in store
+    ? store.actors.get(target)?.parentId
+    : store.db.prepare('SELECT parent_id FROM actors WHERE id = ?').get(target)?.parent_id;
+  return senderId === parentId || senderId === 'root' || kind === 'delegate' || kind === 'goal' ? 'parent' : 'worker';
+}
+
 function resolveInbox(store: Store, match: RegExpExecArray, opts: EmbedOptions): EmbedTargetContent | undefined {
   const seq = Number(match[2]);
   if (!Number.isSafeInteger(seq) || seq <= 0) return;
@@ -152,19 +169,28 @@ function resolveInbox(store: Store, match: RegExpExecArray, opts: EmbedOptions):
   const payload = inboxReplayPayload(meta, row?.payload);
   const senderId = row?.senderId ?? String(meta?.senderId ?? '');
   const kind = row?.kind ?? String(meta?.inboxKind ?? '');
-  const trusted = !payload.cc && !payload.external && !payload.dream && kind !== 'issue.revisit' &&
-    (isOwnerInboxMessage({ senderId, kind }) || ['kernel', 'system', 'harness'].includes(senderId));
-  const body = msg && 'messages' in store
-    ? store.messages.readBody(id)
-    : msg
-      ? resolveCatEntry(store.db, store.tracesDir ?? '', id, undefined, { viewerActorId: opts.viewerActorId })
-      : undefined;
-  let text = body
-    ? 'corrupt' in body
-      ? (!body.expired && !body.corrupt ? body.text : '')
-      : (body.found && !body.expired ? body.content : '')
-    : '';
-  if (!text && row) text = extractInboxPayloadText(row.payload);
+  const channel = inboxChannel(store, target, senderId, kind, payload);
+  const trusted = channel === 'owner' || (channel === 'sys' && kind !== 'issue.revisit' &&
+    ['kernel', 'system', 'harness'].includes(senderId));
+  const createdAt = row?.createdAt ?? (typeof meta?.inboxCreatedAt === 'number' ? meta.inboxCreatedAt : msg?.createdAt);
+
+  // Persisted summaries can contain multi-line embed expansions. Keep the
+  // original line coordinates even when attachment formatting adds lines.
+  const original = row ? extractInboxPayloadText(row.payload) :
+    typeof meta?.inboxOriginalText === 'string' ? meta.inboxOriginalText : undefined;
+  let text: string;
+  if (original !== undefined) {
+    text = original;
+  } else if ('messages' in store) {
+    const body = store.messages.readBody(id);
+    text = !body.expired && !body.corrupt ? body.text : '';
+  } else {
+    const body = resolveCatEntry(store.db, store.tracesDir ?? '', id, undefined, { viewerActorId: opts.viewerActorId });
+    text = body?.found && !body.expired ? body.content : '';
+  }
+  // Old rows can outlive the inbox without a raw copy. Never guess the
+  // original line numbers from a generated multi-line expansion.
+  const lineSource = original ?? (text.includes('<embed id="') ? null : text);
   if ('messages' in store) {
     text = formatInboxBody(payload, text, { dbPath: store.dbPath, env: opts.env });
   } else {
@@ -172,7 +198,7 @@ function resolveInbox(store: Store, match: RegExpExecArray, opts: EmbedOptions):
     const urls = Object.values(inboxUploadRefs(payload)).flat().map(item => item.url);
     text = [text, ...new Set(urls.filter(url => !text.includes(url)))].join('\n');
   }
-  return { id, kind: 'user', text, trusted };
+  return { id, kind: channel, senderId, createdAt, text, lineSource, trusted };
 }
 
 /** Read from the runner's batch cache or the gateway's existing SQLite connection. */

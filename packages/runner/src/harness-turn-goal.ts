@@ -119,6 +119,7 @@ export interface PendingInboxPersistEntry {
   readonly stopDiscoveryId?: unknown;
   readonly id: string;
   readonly text: string;
+  readonly originalText?: string;
   readonly tokenCount: number;
   readonly seq: number;
   readonly senderId: string;
@@ -188,6 +189,7 @@ export function collectHarnessTurnInboxBatch(opts: {
       pendingInboxPersist.push({
         id: inboxEntryId,
         text: body,
+        originalText: extractInboxPayloadText(item.payload),
         ...(item.senderId === 'user' && item.kind === 'user_message'
           ? { discovery: item.payload.discovery, stopDiscoveryId: item.payload.stopDiscoveryId } : {}),
         tokenCount: Math.ceil(Buffer.byteLength(body, 'utf8') / 4),

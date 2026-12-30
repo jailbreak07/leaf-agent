@@ -15,7 +15,7 @@ import {
   snapshotWorkerTelemetry,
 } from './harness-turn-runner.ts';
 import { resolveInboxAttachments } from './inbox-attachments.ts';
-import { expandInboxText } from './harness-turn-goal.ts';
+import { expandInboxText, extractInboxPayloadText } from './harness-turn-goal.ts';
 import { createEmbedExpansionState, createStoreEmbedResolver, expandEmbeds } from './pi-core/embed.ts';
 import type { FrozenHead, ViewMetaSnapshot } from './pi-core/freeze.ts';
 import { hydrateViewEntriesToModelMessages, type RawViewMessageEntry } from './pi-core/history-sanitizer.ts';
@@ -28,6 +28,8 @@ import { verifyAllCompactsSincePreBoundaryAreSelf } from './turn-settlement-core
 export interface PendingInboxPersist {
   id: string; text: string; tokenCount: number; seq: number;
   senderId: string; inboxKind: string; refId: string | null;
+  /** Original unexpanded payload text, used to keep later #L slices stable. */
+  originalText?: string;
   createdAt?: number; deliverAt?: number; dedupKey?: string | null;
   inboxPayloadMeta?: Record<string, unknown>;
   workerCtx?: string;
@@ -223,9 +225,8 @@ export function hydrateTurnContext(params: {
       const partial = `msg:${turnId}:partial`;
       if (existingViewEntryIds.has(partial)) hiddenStopEntryIds.add(partial);
     }
-    const embedState = createEmbedExpansionState({
-      initialSeen: activeView.filter(ve => ve.entryKind !== 'compact' && !hiddenStopEntryIds.has(ve.entryId)).map(ve => ve.entryId),
-    });
+    const visible = new Map<string, string>();
+    const embedState = createEmbedExpansionState({ visible });
     const expandNote = (text: string, id: string, kind: string) => {
       const result = expandEmbeds(neutralizeHandoffBody(text), embedResolver, { state: embedState });
       if (result.stats.references.length) params.trace?.expansion(id, kind, text, result);
@@ -261,13 +262,6 @@ export function hydrateTurnContext(params: {
         if (traced !== null) { text = traced; hydratedFromTrace = true; }
         if (!text && typeof msg?.meta?.content === 'string') text = msg.meta.content;
         if (!text && msg?.summary) text = msg.summary;
-      }
-      // Keep one recovery notice and one active boundary for the entire batch.
-      if (ve.entryKind === 'compact' && msg) {
-        const siblings = readCompactSiblings(store, actorId, msg, existingViewEntryIds);
-        text = [...siblings.map(entry => expandNote(entry.raw, entry.entry.entryId, ve.entryKind)), expandNote(text, ve.entryId, ve.entryKind)].join('\n\n');
-      } else if (ve.entryKind === 'note' || ve.entryKind === 'compact') {
-        text = expandNote(text, ve.entryId, ve.entryKind);
       }
       if (hydratedFromTrace && isTool && Array.isArray(msg?.meta?.midTurnUserUpdates) && msg.meta.midTurnUserUpdates.length > 0) {
         const updates = (msg.meta.midTurnUserUpdates as Array<Record<string, unknown>>)
@@ -352,6 +346,12 @@ export function hydrateTurnContext(params: {
               }))
           : text;
 
+      // A retained report can be reduced to a receipt by either the single
+      // report valve or the batch budget. Compare its rendering to the source
+      // on lookup, since even the persisted summary can be a preview.
+      if (ve.entryKind !== 'compact' && hydratedText && msg?.meta?.zeroDeliveryGuard !== true) {
+        visible.set(ve.entryId, hydratedText);
+      }
       rawViewEntries.push({
         entryId: ve.entryId,
         entryKind: ve.entryKind,
@@ -360,6 +360,17 @@ export function hydrateTurnContext(params: {
         createdAt: msg?.createdAt ?? ve.createdAt,
         meta: msg?.meta ?? null,
       });
+    }
+    // A note can refer forward to a kept entry, so defer expansion until
+    // all visible bodies (including legacy entries without envelopes) are known.
+    for (const entry of rawViewEntries) {
+      if (entry.entryKind !== 'note' && entry.entryKind !== 'compact') continue;
+      const msg = entry.entryKind === 'compact' ? store.messages.get(entry.entryId) : undefined;
+      const siblings = msg ? readCompactSiblings(store, actorId, msg, existingViewEntryIds) : [];
+      entry.text = [
+        ...siblings.map(s => expandNote(s.raw, s.entry.entryId, entry.entryKind)),
+        expandNote(entry.text, entry.entryId, entry.entryKind),
+      ].join('\n\n');
     }
     modelMessages.push(...hydrateViewEntriesToModelMessages(rawViewEntries, text => {
       params.trace?.handoff(text);
@@ -440,6 +451,7 @@ export function hydrateTurnContext(params: {
         const inboxPayloadMeta = pickInboxEnvelopePayloadMeta(item.payload);
         pendingInboxPersist.push({
           id: inboxEntryId, text: effectiveExpandedText,
+          originalText: extractInboxPayloadText(item.payload),
           tokenCount: Math.ceil(Buffer.byteLength(effectiveExpandedText, 'utf8') / 4),
           seq: item.seq, senderId: item.senderId, inboxKind: item.kind, refId: item.refId,
           createdAt: item.createdAt,
@@ -483,6 +495,7 @@ export function appendPendingInboxStepEntries(
       meta: {
         inboxSeq: u.seq, senderId: u.senderId, inboxKind: u.inboxKind,
         ...(u.refId ? { refId: u.refId } : {}),
+        ...(u.originalText !== undefined && u.originalText !== u.text ? { inboxOriginalText: u.originalText } : {}),
         ...(typeof u.createdAt === 'number' ? { inboxCreatedAt: u.createdAt } : {}),
         ...(typeof u.deliverAt === 'number' ? { inboxDeliverAt: u.deliverAt } : {}),
         ...(u.dedupKey ? { inboxDedupKey: u.dedupKey } : {}),
