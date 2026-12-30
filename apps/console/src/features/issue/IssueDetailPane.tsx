@@ -19,7 +19,7 @@ import {
 } from "@/core/state/issue-classify.ts";
 import { formatLocalTime, formatRelativeTime, formatShortMonthDayTime } from "@/core/state/relative-time.ts";
 import { attachHistoricalTurnTraces, filterParsedTurnsByIssue, findLatestMessageTimestamps, parseLiveTurns, reconcileLiveTurns } from "@/core/state/turn-trace.ts";
-import { asRecord, cx, definedFields, errorMessage, extractStringList, isAbortError, isRawIssueFreshForSummary, positiveInt, readRawUpdatedAt } from "@/core/state/utils.ts";
+import { asRecord, cx, definedFields, errorMessage, extractStringList, isAbortError, isRawIssueFreshForSummary, positiveInt, readRawUpdatedAt, resolveApiUrl } from "@/core/state/utils.ts";
 import { consumeRumIssueSwitch, recordRumUx } from "@/core/telemetry/rum.ts";
 import { getPendingHtmlDocPromise, resolveHtmlArtifactUrl, useArtifactMetaByTarget } from "@/data/artifact-html-cache.ts";
 import { coldCache, type ColdCache } from "@/data/cold-cache.ts";
@@ -410,7 +410,7 @@ function IssueDetailContent({
             </section> : (<>
           <header>
             <div className="flex items-start justify-between gap-3"><div className="min-w-0">{fields ? <IssueTitle {...fields} /> :
-              <h1 data-issue-title="" className="issue-title text-ink">{loading ? "加载中…" : issueId}</h1>}</div><a href={`/traces?issue=${encodeURIComponent(issueId)}`} target="_blank" rel="noreferrer" className="shrink-0 rounded px-1 text-[11px] text-muted hover:bg-hover hover:text-ink">查 Context</a></div>
+              <h1 data-issue-title="" className="issue-title text-ink">{loading ? "加载中…" : issueId}</h1>}</div><a href={resolveApiUrl(`/traces?issue=${encodeURIComponent(issueId)}`)} target="_blank" rel="noreferrer" className="shrink-0 rounded px-1 text-[11px] text-muted hover:bg-hover hover:text-ink">查 Context</a></div>
             <div className="issue-meta flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12.5px] leading-[19px] text-muted">
               {effectiveIssue && <span data-issue-status-badge="" className="inline-flex items-center gap-1" title={stateMeta.title}><IssueStatusIcon state={stateMeta} />{stateMeta.label}</span>}
               {fields && <IssuePriority {...fields} />}

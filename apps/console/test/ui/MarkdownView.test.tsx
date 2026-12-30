@@ -831,4 +831,107 @@ describe("MarkdownView UI security & ref wiring", () => {
 		expect(onRefClick).toHaveBeenNthCalledWith(1, "I3515");
 		expect(onRefClick).toHaveBeenNthCalledWith(2, "I3523");
 	});
+
+	it("renders cli-history-* and inbox:* refs with human-friendly source labels and clickable provenance previews", async () => {
+		const cache = new ColdCache();
+		const onRefClick = vi.fn();
+		const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.includes("/api/record/cli-history-claude01")) {
+				return new Response(
+					JSON.stringify({
+						name: "cli-history-claude01",
+						kind: "cli_history",
+						from: "claude",
+						text: "保留限流器退避策略",
+						refs: { source: "claude", projectPath: "/work/gateway" },
+					}),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				);
+			}
+			if (url.includes("/api/record/cli-history-codex02")) {
+				return new Response(
+					JSON.stringify({
+						name: "cli-history-codex02",
+						kind: "cli_history",
+						from: "codex",
+						text: "清理过期缓存任务",
+						refs: { source: "codex", projectPath: "/work/worker" },
+					}),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				);
+			}
+			if (url.includes("/api/record/cli-history-unknown03")) {
+				return new Response(
+					JSON.stringify({
+						name: "cli-history-unknown03",
+						kind: "cli_history",
+						text: "旧会话记录",
+					}),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				);
+			}
+			if (url.includes("/api/record/inbox%3Aagent1%3A42")) {
+				return new Response(
+					JSON.stringify({
+						name: "inbox:agent1:42",
+						kind: "inbox",
+						text: "请优先补齐单测",
+					}),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				);
+			}
+			return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+		}) as unknown as typeof fetch;
+
+		const loadRecordPreview = createColdRecordPreviewLoader(
+			new Proxy(cache, {
+				get(target, prop, receiver) {
+					if (prop === "fetchJson") {
+						return (key: string, path: string, opts?: Record<string, unknown>) =>
+							target.fetchJson(key, path, { ...opts, fetchImpl });
+					}
+					return Reflect.get(target, prop, receiver);
+				},
+			}),
+		);
+
+		const source = "沿用上次约定 [[inbox:agent1:42]]，并参考 [[cli-history-claude01]]、`cli-history-codex02` 与 [[cli-history-unknown03]]。";
+		act(() => {
+			root.render(<MarkdownView source={source} onRefClick={onRefClick} loadRecordPreview={loadRecordPreview} />);
+		});
+
+		const inboxLink = container.querySelector<HTMLAnchorElement>('[data-ref="inbox:agent1:42"]')!;
+		const claudeLink = container.querySelector<HTMLAnchorElement>('[data-ref="cli-history-claude01"]')!;
+		const codexLink = container.querySelector<HTMLAnchorElement>('[data-ref="cli-history-codex02"]')!;
+		const unknownLink = container.querySelector<HTMLAnchorElement>('[data-ref="cli-history-unknown03"]')!;
+		expect(inboxLink).not.toBeNull();
+		expect(claudeLink).not.toBeNull();
+		expect(codexLink).not.toBeNull();
+		expect(unknownLink).not.toBeNull();
+		expect(container.textContent).toContain("你的原话 #42");
+		expect(container.textContent).not.toContain("收件记录");
+
+		for (const [link, id, expectedLabel] of [
+			[inboxLink, "inbox:agent1:42", "你的原话"],
+			[claudeLink, "cli-history-claude01", "Claude Code 历史"],
+			[codexLink, "cli-history-codex02", "Codex 历史"],
+			[unknownLink, "cli-history-unknown03", "本地历史会话"],
+		] as const) {
+			await act(async () => {
+				link.focus();
+				await Promise.resolve();
+				await Promise.resolve();
+			});
+			const popover = document.querySelector<HTMLElement>(`[data-footnote-popover="${id}"]`);
+			expect(popover?.textContent).toContain(expectedLabel);
+		}
+
+		act(() => {
+			claudeLink.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+			codexLink.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+		});
+		expect(onRefClick).toHaveBeenNthCalledWith(1, "cli-history-claude01");
+		expect(onRefClick).toHaveBeenNthCalledWith(2, "cli-history-codex02");
+	});
 });

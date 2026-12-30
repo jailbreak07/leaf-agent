@@ -777,4 +777,70 @@ it('accepts a dashed query before trailing search options', async () => {
   assert.ok((JSON.parse(result.stdout) as { hits: Array<{ id: string }> }).hits.some(hit => hit.id === 'dash-query'));
 });
 
+  it('echoes cli_history source and project path in ctx search and structured header in ctx show', async () => {
+    const dir = tmp.makeDir('leaf-cli-history-provenance-');
+    const db = openKernelDb(path.join(dir, 'state.db'));
+    const createdAt = Date.parse('2026-12-28T09:30:00.000Z');
+    const historyId = 'cli-history-provenance001';
+    const bodyText = 'Investigate websocket backpressure drain\n\n助手结论：Added bounded queue watermark.\n\n涉及文件：src/ws/drain.ts';
+    try {
+      db.raw.exec('BEGIN');
+      const meta = JSON.stringify({
+        source: 'codex',
+        projectPath: '/work/realtime-hub',
+        projectName: 'realtime-hub',
+        sessionId: 'codex-s1',
+        content: bodyText,
+      });
+      const rowid = Number(
+        db.raw.prepare(`
+          INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, trace_id, created_at, meta)
+          VALUES (?, 'root', NULL, 'system', 'cli_history', ?, NULL, ?, ?)
+        `).run(historyId, 'realtime-hub: Investigate websocket backpressure drain', createdAt, meta).lastInsertRowid,
+      );
+      indexMessageMetaInTx(db.raw, {
+        rowid,
+        id: historyId,
+        role: 'system',
+        kind: 'cli_history',
+        actorId: 'root',
+        summary: 'realtime-hub: Investigate websocket backpressure drain',
+        meta,
+        isNew: true,
+      });
+      db.raw.exec('COMMIT');
+    } finally {
+      db.close();
+    }
+
+    const env = makeReadOnlyEnv(dir);
+    const searchRes = await runCtxMain(['search', 'backpressure', '--scope', 'messages'], { env, cwd: dir });
+    assert.equal(searchRes.exitCode, 0, searchRes.stderr);
+    assert.match(searchRes.stdout, /\[message\] cli-history-provenance001 \(cli_history\) \[codex · \/work\/realtime-hub\]/);
+
+    const showText = await runCtxMain(['show', historyId], { env, cwd: dir });
+    assert.equal(showText.exitCode, 0, showText.stderr);
+    assert.ok(showText.stdout.includes('Source: codex'));
+    assert.ok(showText.stdout.includes('Project: /work/realtime-hub'));
+    assert.ok(showText.stdout.includes('Timestamp: 2026-12-28T09:30:00.000Z'));
+    assert.ok(showText.stdout.includes('Added bounded queue watermark.'));
+
+    const showJson = await runCtxMain(['show', historyId, '--json'], { env, cwd: dir });
+    assert.equal(showJson.exitCode, 0, showJson.stderr);
+    const parsed = JSON.parse(showJson.stdout) as {
+      id: string;
+      kind?: string;
+      source?: string;
+      projectPath?: string;
+      createdAt?: number;
+      content: string;
+    };
+    assert.equal(parsed.id, historyId);
+    assert.equal(parsed.kind, 'cli_history');
+    assert.equal(parsed.source, 'codex');
+    assert.equal(parsed.projectPath, '/work/realtime-hub');
+    assert.equal(parsed.createdAt, createdAt);
+    assert.equal(parsed.content, bodyText);
+  });
+
 });

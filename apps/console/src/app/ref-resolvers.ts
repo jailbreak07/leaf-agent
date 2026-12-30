@@ -17,7 +17,13 @@ export function createColdRecordPreviewLoader(cache: ColdCache = coldCache) {
 		const rawTitle = rec.title ? cleanSnippet(rec.title, 72) : "";
 		const summary = rec.expired ? "该记录内容已归档，点击查看详情" : cleanSnippet(rec.text || rec.summary || "") || rawTitle || "点击查看关联记录完整内容";
 		const title = rawTitle && rawTitle !== summary ? rawTitle : undefined;
-		return { id: rec.name, sourceLabel: describeRefSource(recordId), summary, ...definedFields({ title, at: rec.at }), expired: Boolean(rec.expired) };
+		return {
+			id: rec.name,
+			sourceLabel: describeRefSource(recordId, { kind: rec.kind, source: rec.refs?.source ?? rec.author }),
+			summary,
+			...definedFields({ title, at: rec.at }),
+			expired: Boolean(rec.expired),
+		};
 	};
 }
 

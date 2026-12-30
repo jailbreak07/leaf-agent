@@ -149,16 +149,22 @@ export const coldCache = new ColdCache();
 export interface ColdRecordPayload {
 	name: string; kind: string; text: string; summary?: string; expired?: boolean;
 	from?: number | string; author?: string; title?: string; at?: number; start?: number; next?: number | null; total?: number;
+	refs?: { source?: string; projectPath?: string; projectName?: string };
 }
 export function adaptColdRecord(name: string, raw: unknown): ColdRecordPayload {
-	const data = asRecord(raw), quote = asRecord(data?.quote), rawFrom = data?.from, author = pickString(rawFrom);
+	const data = asRecord(raw), quote = asRecord(data?.quote), rawRefs = asRecord(data?.refs), rawFrom = data?.from, author = pickString(rawFrom);
 	const start = pickNumber(data?.start, rawFrom), total = pickNumber(data?.total, data?.size), title = pickString(data?.title), at = pickNumber(data?.at, quote?.at);
 	const summary = pickString(data?.summary, quote?.text);
+	const refSource = pickString(rawRefs?.source), refProjectPath = pickString(rawRefs?.projectPath), refProjectName = pickString(rawRefs?.projectName);
+	const refs = refSource || refProjectPath || refProjectName
+		? { ...(refSource ? { source: refSource } : {}), ...(refProjectPath ? { projectPath: refProjectPath } : {}), ...(refProjectName ? { projectName: refProjectName } : {}) }
+		: undefined;
 	return {
 		name: pickString(data?.name) ?? name, kind: pickString(data?.kind) ?? "record", text: typeof data?.text === "string" ? data.text : "", expired: Boolean(data?.expired),
 		from: typeof rawFrom === "number" || typeof rawFrom === "string" ? rawFrom : undefined,
 		...(author ? { author } : {}), ...(title ? { title } : {}), ...(summary ? { summary } : {}), ...(at !== undefined ? { at } : {}),
 		...(start !== undefined ? { start } : {}), next: typeof data?.next === "number" || data?.next === null ? (data.next as number | null) : undefined, ...(total !== undefined ? { total } : {}),
+		...(refs ? { refs } : {}),
 	};
 }
 export async function fetchColdRecord(rawName: string, cache: ColdCache = coldCache, opts: ColdFetchOptions & { noteFallback?: boolean } = {}): Promise<ColdRecordPayload | null> {

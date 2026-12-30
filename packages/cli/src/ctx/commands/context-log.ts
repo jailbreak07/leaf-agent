@@ -187,18 +187,37 @@ export async function cmdCat(argv: string[], ctxEnv: CtxEnv): Promise<number> {
     }
   }
 
+  const cliHistoryHeaderLines: string[] = [];
+  if (resolved.kind === 'cli_history' || resolved.source || resolved.projectPath) {
+    if (resolved.source) cliHistoryHeaderLines.push(`Source: ${resolved.source}`);
+    if (resolved.projectPath) cliHistoryHeaderLines.push(`Project: ${resolved.projectPath}`);
+    if (typeof resolved.createdAt === 'number' && Number.isFinite(resolved.createdAt) && resolved.createdAt > 0) {
+      cliHistoryHeaderLines.push(`Timestamp: ${new Date(resolved.createdAt).toISOString()}`);
+    }
+  }
+  const humanOutput =
+    cliHistoryHeaderLines.length > 0 && !resolved.expired
+      ? `${cliHistoryHeaderLines.join('\n')}\n\n${outputText}`
+      : outputText;
+
   writeOutput(
     {
       id: resolved.id,
       expired: resolved.expired,
       ...(resolved.detailsReclaimed ? { detailsReclaimed: true } : {}),
+      ...(resolved.kind ? { kind: resolved.kind } : {}),
+      ...(resolved.source ? { source: resolved.source } : {}),
+      ...(resolved.projectPath ? { projectPath: resolved.projectPath } : {}),
+      ...(resolved.projectName ? { projectName: resolved.projectName } : {}),
+      ...(resolved.sessionId ? { sessionId: resolved.sessionId } : {}),
+      ...(resolved.createdAt !== undefined ? { createdAt: resolved.createdAt } : {}),
       startLine: target.startLine,
       endLine: target.endLine,
       ...(truncated ? { truncated: true, totalLines, shownLines: DEFAULT_CAT_MAX_LINES } : {}),
       content: outputText,
     },
     asJson,
-    outputText,
+    humanOutput,
   );
   return 0;
 }

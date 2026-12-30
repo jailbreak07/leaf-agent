@@ -3,7 +3,7 @@ import { draftKeyForIssue, draftKeyForThread } from "@/core/state/drafts.ts";
 import type { TurnTrace, TurnTraceStep } from "@/core/state/turn-trace.ts";
 import { buildTurnPresentation, formatProcessDuration, formatTurnHeader, type ProcessView } from "@/core/state/turn-presentation.ts";
 import { formatToolDetail, formatToolTarget, humanizeToolName, isUnifiedDiffText, normalizeToolKey, truncateByLines } from "@/core/state/turn-trace-format.ts";
-import { toggleSetItem } from "@/core/state/utils.ts";
+import { resolveApiUrl, toggleSetItem } from "@/core/state/utils.ts";
 import { useLatest } from "@/ui/use-latest.ts";
 import { useCopyFeedback } from "./draft-undo-hooks.ts";
 import { showToast } from "./Toast.tsx";
@@ -248,6 +248,23 @@ export const TurnTraceBlock = memo(function TurnTraceBlock({
 		{canExpand && presentation.phase === "running" && <ChevronRight className={`size-3.5 shrink-0 text-faint transition-transform ${expanded ? "rotate-90" : ""}`} aria-hidden="true" />}
 	</>;
 
+	const tracesHref = actorId ? (() => {
+		const params = new URLSearchParams({ actor: actorId });
+		const rawTurnId = trace?.turnId?.trim();
+		const rawId = trace?.id?.trim();
+		if (rawTurnId) {
+			params.set("turn", rawTurnId);
+		} else if (rawId) {
+			if (rawId.startsWith("msg-trace:")) {
+				const messageId = rawId.slice("msg-trace:".length).trim();
+				if (messageId) params.set("messageId", messageId);
+			} else {
+				params.set("turn", rawId);
+			}
+		}
+		return resolveApiUrl(`/traces?${params.toString()}`);
+	})() : null;
+
 	return <div
 			data-touch-compact="" data-turn-trace={live ? "live" : "history"} data-turn-phase={presentation.phase} data-turn-trace-id={trace?.id} data-turn-trace-actor={actorId}
 			data-turn-trace-steps-count={presentation.stepCount} data-turn-trace-expanded={expanded && canExpand ? "true" : "false"} className={["turn-process", className].filter(Boolean).join(" ")}>
@@ -255,7 +272,7 @@ export const TurnTraceBlock = memo(function TurnTraceBlock({
 		{canExpand ?
 			<button type="button" aria-expanded={expanded} data-turn-trace-toggle="" onClick={handleToggle} className={`turn-process-trigger transition-colors hover:bg-hover ${headerToneClass}`}>{headerInner}</button> :
 			<div className={`turn-process-trigger ${headerToneClass}`}>{headerInner}</div>}
-		{actorId && <a href={`/traces?actor=${encodeURIComponent(actorId)}${trace?.id ? `&turn=${encodeURIComponent(trace.id)}` : ""}`} target="_blank" rel="noreferrer" className="ml-1 inline-flex items-center rounded px-1 text-[11px] text-muted hover:bg-hover hover:text-ink">查 Context</a>}
+		{tracesHref && <a href={tracesHref} target="_blank" rel="noreferrer" className="ml-1 inline-flex items-center rounded px-1 text-[11px] text-muted hover:bg-hover hover:text-ink">查 Context</a>}
 		{expanded && canExpand && <div data-turn-trace-steps="" className="turn-process-timeline">
 			<ol className="space-y-0.5">
 				{presentation.middle.map((entry) =>

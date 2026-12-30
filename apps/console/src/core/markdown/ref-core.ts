@@ -7,15 +7,23 @@ interface MarkdownRef { raw: string; target: string; embed: boolean; kind: Markd
 
 const ISSUE_RE = /^I\d+$/;
 export const INPUT_RE = /^(input\d+)(?:#L(\d+)(?:-L?(\d+))?)?$/;
-export const RECORD_RE = /^(?:(?:(?:message|note|tool|agent|round|ev|event|trace)\d+|inbox:(?:[a-z0-9._-]+:)?\d+|body:I\d+)(?:#L\d+(?:-L?\d+)?)?|note:[a-z0-9._-]+|(?:note|mem)[-_][a-z0-9._-]+)$/i;
+const CLI_HISTORY_RE = /^cli-history-[a-z0-9_-]+(?:#L\d+(?:-L?\d+)?)?$/i;
+export const RECORD_RE = /^(?:(?:(?:message|note|tool|agent|round|ev|event|trace)\d+|inbox:(?:[a-z0-9._-]+:)?\d+|body:I\d+|cli-history-[a-z0-9_-]+)(?:#L\d+(?:-L?\d+)?)?|note:[a-z0-9._-]+|(?:note|mem)[-_][a-z0-9._-]+)$/i;
 export const REF_TOKEN_RE = /(!?)\[\[([^\[\]]+)\]\]/g;
 const PLACEHOLDER_REF_RE = /^[a-z]+[A-Z]$|[<>{}…]|\.\.\.|^(?:input|message|note|tool|agent|round|ev|event|trace)[A-Z]+$/i;
 export const isPlaceholderRef = (name: string): boolean => { const t = name.trim(); return !t || PLACEHOLDER_REF_RE.test(t); };
 
 const RECORD_PREFIX_LABEL: Record<string, string> = {
 	note: "笔记", message: "消息", tool: "工具记录", agent: "代理", round: "对话轮次",
-	ev: "事件记录", event: "事件记录", trace: "追踪记录", inbox: "收件记录", body: "工单正文", input: "输入引用",
+	ev: "事件记录", event: "事件记录", trace: "追踪记录", inbox: "你的原话", body: "工单正文", input: "输入引用",
 };
+
+export function describeCliHistorySource(source?: string | null): string {
+	const normalized = source?.trim().toLowerCase();
+	if (normalized === "claude" || normalized === "claude-code" || normalized === "claude code") return "Claude Code 历史";
+	if (normalized === "codex") return "Codex 历史";
+	return "本地历史会话";
+}
 
 export const isBlankLine = (line: string): boolean => !/[^ \t\r]/.test(line);
 
@@ -167,13 +175,20 @@ export function visitWikiRefs(prose: string, visit: (ref: MarkdownRef) => void):
 	return prose;
 }
 
-export function describeRefSource(rawTarget: string): string {
+export function describeRefSource(rawTarget: string, meta?: { kind?: string | null; source?: string | null }): string {
 	const info = classifyRef(rawTarget);
+	if (meta?.kind === "cli_history" || CLI_HISTORY_RE.test(info.target)) {
+		return describeCliHistorySource(meta?.source);
+	}
 	if (info.kind === "issue") return "工单";
 	if (info.kind === "file") return "文件";
 	if (isInternalFootnoteKind(info.kind)) {
 		const prefix = /^[a-z]+/i.exec(info.target)?.[0]?.toLowerCase();
 		return (prefix && RECORD_PREFIX_LABEL[prefix]) || "关联记录";
+	}
+	if (meta?.kind) {
+		const kindKey = meta.kind.trim().toLowerCase();
+		if (RECORD_PREFIX_LABEL[kindKey]) return RECORD_PREFIX_LABEL[kindKey]!;
 	}
 	return "引用";
 }
@@ -190,6 +205,8 @@ export function formatRefLabel(rawTarget: string, alias?: string): string {
 		return `输入 #${num}${lineSuffix}`;
 	}
 	if (info.kind === "record") {
+		const cliMatch = /^cli-history-[a-z0-9_-]+(?:#(L\d+(?:-L?\d+)?))?$/i.exec(info.target);
+		if (cliMatch) return `${describeCliHistorySource()}${cliMatch[1] ? ` ${cliMatch[1]}` : ""}`;
 		const colonMatch = /^(inbox|body):(?:[a-z0-9._-]+:)?([A-Za-z]?\d+)(?:#(L\d+(?:-L?\d+)?))?$/i.exec(info.target);
 		if (colonMatch) return `${RECORD_PREFIX_LABEL[colonMatch[1]!.toLowerCase()] ?? colonMatch[1]!} #${colonMatch[2]!}${colonMatch[3] ? ` ${colonMatch[3]}` : ""}`;
 		const m = /^(message|note|tool|agent|round|event|ev|trace)(\d+)(?:#(L\d+(?:-L?\d+)?))?$/i.exec(info.target);
@@ -248,7 +265,7 @@ export function stripMarkdown(raw: string): string {
 		.replace(/!\[([^\[\]\n]*)\]\([^)\n(]*\)/g, (_, alt: string) => alt.trim() || "[图片]")
 		.replace(/\[([^\[\]\n]*)\]\([^)\n(]*\)/g, "$1")
 		.replace(/!?\[([^\[\]\n]*)\]\([^)\n(]*$/g, "$1")
-		.replace(/(^|[^\w/-])(?:inbox:(?:[a-z0-9._-]+:\d*|\d+)|body:I\d+|(?:message|note|tool|input|trace)\d{4,})(?:#L\d+(?:-L?\d+)?)?(?![\w-])/gi, "$1")
+		.replace(/(^|[^\w/-])(?:inbox:(?:[a-z0-9._-]+:\d*|\d+)|body:I\d+|cli-history-[a-z0-9_-]+|(?:message|note|tool|input|trace)\d{4,})(?:#L\d+(?:-L?\d+)?)?(?![\w-])/gi, "$1")
 		.replace(/[，,、；;·]\s*([）)])/g, "$1")
 		.replace(/([（(])\s*[，,、；;·]/g, "$1")
 		.replace(/[（(]\s*[）)]/g, "")

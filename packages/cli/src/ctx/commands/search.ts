@@ -279,6 +279,15 @@ function formatSearchHits(
         break;
       }
       case 'message': {
+        if (hit.message_kind === 'cli_history') {
+          const originParts = [
+            sanitizeInline(hit.source_kind || ''),
+            sanitizeInline(hit.source_id || ''),
+          ].filter(Boolean);
+          const originTag = originParts.length > 0 ? ` [${originParts.join(' · ')}]` : '';
+          lines.push(`[message] ${hit.id} (cli_history)${originTag} ${title}${snippetSuffix}`);
+          break;
+        }
         const metaParts = [hit.message_kind, hit.actor_id ? `@${hit.actor_id}` : ''].filter(Boolean);
         const metaTag = metaParts.length > 0 ? ` (${metaParts.join(' ')})` : '';
         lines.push(`[message] ${hit.id}${metaTag} ${title}${snippetSuffix}`);
