@@ -1228,50 +1228,86 @@ export function lookupBinaryOnPath(
   const existingExt = path.win32.extname(trimmed).toLowerCase();
   const candidateExts = existingExt ? [''] : exts;
   const winFs: WindowsExecutableFsOps = fsOps ?? fs;
-  const readDirFn = winFs.readdirSync ?? ((dirPath: string) => fs.readdirSync(dirPath));
+  const readDirFn = fsOps ? fsOps.readdirSync : (dirPath: string) => fs.readdirSync(dirPath);
+
+  const readDirLowerMap = (dirPath: string): Map<string, string[]> | null => {
+    if (!readDirFn) return null;
+    try {
+      const entries = readDirFn(dirPath);
+      const map = new Map<string, string[]>();
+      for (const name of entries) {
+        const lower = name.toLowerCase();
+        const existing = map.get(lower);
+        if (existing) existing.push(name);
+        else map.set(lower, [name]);
+      }
+      return map;
+    } catch {
+      return null;
+    }
+  };
+
+  // Resolve matched filenames against directory entries when accessible so case-insensitive
+  // filesystems (APFS, NTFS) and case-sensitive filesystems (ext4) both return exact on-disk
+  // entry casing while preserving PATHEXT precedence.
+  const resolveCandidateInDir = (
+    directName: string,
+    lowerMap: Map<string, string[]> | null,
+    buildPath: (entryName: string) => string,
+  ): string | null => {
+    if (lowerMap) {
+      const matches = lowerMap.get(directName.toLowerCase());
+      if (!matches || matches.length === 0) return null;
+      const ordered =
+        matches.length > 1 && matches.includes(directName)
+          ? [directName, ...matches.filter((m) => m !== directName)]
+          : matches;
+      for (const entryName of ordered) {
+        const full = buildPath(entryName);
+        if (path.win32.extname(full) && isWindowsExecutableFile(full, winFs)) {
+          return normalizeWindowsDriveLetter(full);
+        }
+      }
+      return null;
+    }
+    const directFull = buildPath(directName);
+    if (path.win32.extname(directFull) && isWindowsExecutableFile(directFull, winFs)) {
+      return normalizeWindowsDriveLetter(directFull);
+    }
+    return null;
+  };
 
   if (hasSeparator) {
+    const lastSep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+    const prefix = trimmed.slice(0, lastSep + 1);
+    const rawParent = trimmed.slice(0, lastSep);
+    const parentDir =
+      lastSep === 0
+        ? trimmed.slice(0, 1)
+        : rawParent.endsWith(':')
+          ? `${rawParent}\\`
+          : rawParent;
+    const baseName = trimmed.slice(lastSep + 1);
+    if (!baseName) return null;
+    const lowerMap = readDirLowerMap(parentDir);
     for (const ext of candidateExts) {
-      const full = `${trimmed}${ext}`;
-      if (!path.win32.extname(full)) continue;
-      if (isWindowsExecutableFile(full, winFs)) {
-        return normalizeWindowsDriveLetter(full);
-      }
+      const resolved = resolveCandidateInDir(`${baseName}${ext}`, lowerMap, (entryName) => `${prefix}${entryName}`);
+      if (resolved) return resolved;
     }
     return null;
   }
 
   const pathRaw = readPathEnv(env, 'win32');
-  const targetLower = trimmed.toLowerCase();
 
   for (const rawDir of pathRaw.split(';')) {
     const dir = rawDir.trim().replace(/^"|"$/g, '');
     if (!dir) continue;
 
-    // Read directory listing once (if accessible) to preserve exact PATHEXT precedence
-    // even for mixed-case filenames (e.g. `CODEX.PS1` vs `codex.cmd`) on case-sensitive hosts.
-    let lowerMap: Map<string, string> | null = null;
-    try {
-      const entries = readDirFn(dir);
-      lowerMap = new Map<string, string>();
-      for (const name of entries) lowerMap.set(name.toLowerCase(), name);
-    } catch {
-      lowerMap = null;
-    }
+    const lowerMap = readDirLowerMap(dir);
 
     for (const ext of candidateExts) {
-      const directName = `${trimmed}${ext}`;
-      const directFull = joinPathForHost(dir, directName);
-      if (path.win32.extname(directFull) && isWindowsExecutableFile(directFull, winFs)) {
-        return normalizeWindowsDriveLetter(directFull);
-      }
-      if (!lowerMap) continue;
-      const matched = lowerMap.get(`${targetLower}${ext}`);
-      if (!matched || matched === directName) continue;
-      const matchedFull = joinPathForHost(dir, matched);
-      if (path.win32.extname(matchedFull) && isWindowsExecutableFile(matchedFull, winFs)) {
-        return normalizeWindowsDriveLetter(matchedFull);
-      }
+      const resolved = resolveCandidateInDir(`${trimmed}${ext}`, lowerMap, (entryName) => joinPathForHost(dir, entryName));
+      if (resolved) return resolved;
     }
   }
   return null;
