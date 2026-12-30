@@ -37,7 +37,6 @@ import {
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = path.resolve(TEST_DIR, '..');
 const REPO_ROOT = path.resolve(DESKTOP_ROOT, '..', '..');
-const SRC_TAURI_SRC = path.join(DESKTOP_ROOT, 'src-tauri', 'src');
 
 async function waitFor<T>(
   check: () => Promise<T | false | null | undefined> | T | false | null | undefined,
@@ -351,12 +350,6 @@ describe('Desktop Sidecar unbind, pause crash-recovery, truthful panic abort, an
     });
     assert.equal(resumed.paused, false);
     assert.equal((await client3.call<{ paused: boolean }>(HOST_BRIDGE_COMMANDS.getNodeStatus)).paused, false);
-
-    // Verify Rust SidecarSupervisor also tracks and replays paused state on reconnect
-    const sidecarRs = fs.readFileSync(path.join(SRC_TAURI_SRC, 'sidecar.rs'), 'utf8');
-    assert.ok(sidecarRs.includes('node_paused: AtomicBool'));
-    assert.ok(sidecarRs.includes('self.node_paused.load(Ordering::SeqCst)'));
-    assert.ok(sidecarRs.includes('"leaf_desktop_pause_node"'));
   });
 
   it('3. failed/timed-out panic abort publishes localAbort=pending then unconfirmed (never falsely claiming confirmed) until reconcile succeeds', async (t) => {
@@ -413,13 +406,6 @@ describe('Desktop Sidecar unbind, pause crash-recovery, truthful panic abort, an
     assert.equal(reconciled.panic.engaged, true);
     assert.equal(reconciled.panic.localAbort, 'confirmed');
     assert.equal((await host.getCapabilityConfig()).panic.localAbort, 'confirmed');
-
-    // Verify Rust tray formatter distinguishes pending & unconfirmed from confirmed abort copy
-    const trayRs = fs.readFileSync(path.join(SRC_TAURI_SRC, 'tray_and_hotkeys.rs'), 'utf8');
-    assert.ok(trayRs.includes('"/panic/localAbort"'));
-    assert.ok(trayRs.includes('Some("unconfirmed")'));
-    assert.ok(trayRs.includes('未确认中止本机任务'));
-    assert.ok(trayRs.includes('Some("pending")'));
   });
 
   for (const fault of ['503', 'timeout', 'extended outage', 'sidecar restart'] as const) {
@@ -1017,55 +1003,5 @@ describe('Desktop Sidecar WASM externalization, state/window persistence, corrup
     assert.equal(fallbackRes.stripped, false);
     assert.equal(fallbackRes.bytesAfter, elfBytes.length);
     assert.deepEqual(fs.readFileSync(fakeElf), elfBytes);
-  });
-});
-
-describe('Native rfd folder picker & bounded rolling sidecar stderr log', () => {
-  it('Tauri leaf_desktop_pick_workspace_directory uses native rfd::AsyncFileDialog::pick_folder on main thread instead of Sidecar RPC', () => {
-    const libRs = fs.readFileSync(path.join(SRC_TAURI_SRC, 'lib.rs'), 'utf8');
-    const fnStart = libRs.indexOf('async fn leaf_desktop_pick_workspace_directory(');
-    assert.notEqual(fnStart, -1, 'lib.rs must define async fn leaf_desktop_pick_workspace_directory');
-    const fnEnd = libRs.indexOf('#[tauri::command]', fnStart + 1);
-    assert.notEqual(fnEnd, -1, 'lib.rs must have subsequent #[tauri::command] after picker');
-    const fnBody = libRs.slice(fnStart, fnEnd);
-
-    assert.ok(fnBody.includes('rfd::AsyncFileDialog::new()'), 'picker must use rfd::AsyncFileDialog::new()');
-    assert.ok(fnBody.includes('.pick_folder()'), 'picker must invoke .pick_folder()');
-    assert.ok(fnBody.includes('run_on_main_thread'), 'picker must construct rfd dialog on main UI thread');
-    assert.ok(
-      !fnBody.includes('.invoke("leaf_desktop_pick_workspace_directory"'),
-      'Tauri desktop picker must not forward to Sidecar RPC',
-    );
-  });
-
-  it('Tauri sidecar supervisor pipes stderr to bounded rolling sidecar-stderr.log instead of Stdio::inherit()', () => {
-    const sidecarRs = fs.readFileSync(path.join(SRC_TAURI_SRC, 'sidecar.rs'), 'utf8');
-    const spawnStart = sidecarRs.indexOf('async fn spawn_and_bridge_once(');
-    assert.notEqual(spawnStart, -1, 'sidecar.rs must define spawn_and_bridge_once');
-    const spawnEnd = sidecarRs.indexOf('async fn connect_and_pump(', spawnStart);
-    assert.notEqual(spawnEnd, -1, 'sidecar.rs must define connect_and_pump after spawn_and_bridge_once');
-    const spawnBody = sidecarRs.slice(spawnStart, spawnEnd);
-
-    assert.ok(
-      !spawnBody.includes('.stderr(Stdio::inherit())'),
-      'sidecar spawn must not use Stdio::inherit() for stderr',
-    );
-    assert.ok(
-      spawnBody.includes('.stderr(Stdio::piped())'),
-      'sidecar spawn must pipe stderr for bounded rolling log persistence',
-    );
-    assert.ok(
-      spawnBody.includes('resolve_sidecar_stderr_log_path') &&
-        spawnBody.includes('spawn_sidecar_stderr_logger'),
-      'sidecar spawn must attach bounded rolling stderr logger',
-    );
-    assert.ok(
-      sidecarRs.includes('pub const SIDECAR_STDERR_LOG_FILENAME: &str = "sidecar-stderr.log";'),
-      'sidecar.rs must define sidecar-stderr.log filename constant',
-    );
-    assert.ok(
-      sidecarRs.includes('struct BoundedRollingLogWriter'),
-      'sidecar.rs must implement BoundedRollingLogWriter',
-    );
   });
 });

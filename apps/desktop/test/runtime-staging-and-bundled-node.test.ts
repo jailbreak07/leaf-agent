@@ -936,13 +936,6 @@ describe('Esbuild chunked desktop runtime bundle & LEAF_RUNTIME_ROOT resolution'
     }
   });
 
-  it('Tauri passes the resolved runtime root to both Node processes', () => {
-    for (const file of ['local_runtime.rs', 'sidecar.rs']) {
-      const source = fs.readFileSync(path.join(DESKTOP_ROOT, 'src-tauri', 'src', file), 'utf8');
-      assert.ok(source.includes('.env("LEAF_RUNTIME_ROOT", &paths.runtime_root)'), file);
-    }
-  });
-
   it('resolveLeafRuntimeRoot honors LEAF_RUNTIME_ROOT, walks up from bundled _chunks/, and falls back cleanly', () => {
     const tmp = makeTempDir('leaf-i4638-root-');
     try {

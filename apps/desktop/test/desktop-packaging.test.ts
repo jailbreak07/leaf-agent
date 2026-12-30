@@ -47,7 +47,7 @@ describe('Desktop packaging: Unix signal teardown, PID orphan guard, runtime sli
     assert.ok(buildRs.includes('cargo:rerun-if-env-changed=LEAF_DESKTOP_BUILD_SHA'));
   });
 
-  it('injects compile-time LEAF_DESKTOP_BUILT_AT and LEAF_DESKTOP_BUILD_SEQ in build.rs and forwards them to local-inline gateway to block same-version downgrades on all 3 platforms', async () => {
+  it('declares compile-time LEAF_DESKTOP_BUILT_AT and LEAF_DESKTOP_BUILD_SEQ in build.rs and blocks same-version downgrades on all 3 platforms', async () => {
     const buildRs = fs.readFileSync(path.join(SRC_TAURI_DIR, 'build.rs'), 'utf8');
     assert.ok(buildRs.includes('cargo:rustc-env=LEAF_DESKTOP_BUILT_AT='));
     assert.ok(buildRs.includes('cargo:rerun-if-env-changed=LEAF_DESKTOP_BUILT_AT'));
@@ -56,13 +56,7 @@ describe('Desktop packaging: Unix signal teardown, PID orphan guard, runtime sli
     assert.ok(buildRs.includes('std::env::var("LEAF_DESKTOP_BUILT_AT")'));
     assert.ok(buildRs.includes('std::env::var("LEAF_DESKTOP_BUILD_SEQ")'));
 
-    const localRuntimeRs = fs.readFileSync(path.join(SRC_TAURI_DIR, 'src', 'local_runtime.rs'), 'utf8');
-    assert.ok(localRuntimeRs.includes('option_env!("LEAF_DESKTOP_BUILT_AT")'));
-    assert.ok(localRuntimeRs.includes('option_env!("LEAF_DESKTOP_BUILD_SEQ")'));
-    assert.ok(localRuntimeRs.includes('.env("LEAF_DESKTOP_BUILT_AT", DESKTOP_BUILT_AT)'));
-    assert.ok(localRuntimeRs.includes('.env("LEAF_DESKTOP_BUILD_SEQ", DESKTOP_BUILD_SEQ)'));
-
-    // Verify end-to-end with checkDesktopUpdate using the exact env shape injected by local_runtime.rs:
+    // Verify end-to-end with checkDesktopUpdate using the build metadata shape:
     // newer same-version local build on macOS/Windows/Linux must NOT be prompted to downgrade to older latest.json packages.
     const olderManifest = {
       version: '0.1.2',
@@ -355,9 +349,6 @@ describe('Desktop packaging: Unix signal teardown, PID orphan guard, runtime sli
     );
 
     const installSkill = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'install-skill.md'), 'utf8');
-    const trayRs = fs.readFileSync(path.join(SRC_TAURI_DIR, 'src', 'tray_and_hotkeys.rs'), 'utf8');
-    assert.ok(trayRs.includes('pub const EMERGENCY_STOP_SHORTCUT_LABEL: &str = "Ctrl+Alt+Shift+Escape";'));
-
     for (const term of ['--appimage-extract', 'setup scan-work', 'SSH 私钥', 'leaf status', 'leaf stop', 'leaf uninstall --apply']) {
       assert.ok(installSkill.includes(term), term);
     }
@@ -534,21 +525,14 @@ describe('Desktop packaging: Unix signal teardown, PID orphan guard, runtime sli
     }
   });
 
-  it('enforces single-instance dependency, no .deb recommends nodejs, and executable WebView ACL selftest script', async () => {
+  it('enforces single-instance dependency and no .deb recommends nodejs', () => {
     const cargoToml = fs.readFileSync(path.join(SRC_TAURI_DIR, 'Cargo.toml'), 'utf8');
-    const libRs = fs.readFileSync(path.join(SRC_TAURI_DIR, 'src', 'lib.rs'), 'utf8');
     const tauriConf = JSON.parse(
       fs.readFileSync(path.join(SRC_TAURI_DIR, 'tauri.conf.json'), 'utf8'),
     ) as { bundle?: { linux?: { deb?: { recommends?: string[] } }; longDescription?: string } };
 
-    // Single-instance crate declared and registered before global-shortcut plugin
+    // Single-instance crate is declared in the package manifest.
     assert.match(cargoToml, /^tauri-plugin-single-instance\s*=\s*"2"/m);
-    const singleIdx = libRs.indexOf('tauri_plugin_single_instance::init(');
-    const shortcutIdx = libRs.indexOf('tauri_plugin_global_shortcut::Builder::new().build()');
-    assert.ok(
-      singleIdx !== -1 && shortcutIdx !== -1 && singleIdx < shortcutIdx,
-      'lib.rs must register tauri_plugin_single_instance::init FIRST before other plugins',
-    );
 
     // No .deb recommends nodejs
     assert.equal(
@@ -557,18 +541,10 @@ describe('Desktop packaging: Unix signal teardown, PID orphan guard, runtime sli
       '.deb must never recommend distro nodejs (< 24 on Ubuntu/Debian)',
     );
     assert.ok(tauriConf.bundle?.longDescription?.includes('Node.js 24+'));
+  });
 
-    // Execute the actual embedded IPC_SELFTEST_SCRIPT JS snippet in vm to verify zero syntax errors,
-    // read-only command set, structured RPC error formatting, and ACL denial flagging.
-    const scriptMatch = /const IPC_SELFTEST_SCRIPT: &str = r#"([\s\S]*?)"#;/.exec(libRs);
-    assert.ok(scriptMatch, 'lib.rs must define IPC_SELFTEST_SCRIPT raw string');
-    const selftestJs = scriptMatch[1]!;
-    assert.equal(
-      selftestJs.includes('leaf_desktop_scan_local_tools'),
-      false,
-      'IPC_SELFTEST_SCRIPT must stay read-only (must not invoke side-effecting leaf_desktop_scan_local_tools)',
-    );
-
+  it('executes the WebView ACL selftest script with success, structured errors and access denials', async () => {
+    const selftestJs = fs.readFileSync(path.join(SRC_TAURI_DIR, 'src', 'ipc-selftest.js'), 'utf8');
     async function runSelftestSnippet(errorsByCommand: Record<string, unknown> = {}) {
       let emittedEvent: { event: string; payload: unknown } | null = null;
       const winObj: Record<string, unknown> = {

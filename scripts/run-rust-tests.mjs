@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs `cargo test` for crates/leaf-proc and apps/desktop/src-tauri when `cargo`
-// is installed, failing loudly on any cargo test failure (or when --require /
-// LEAF_REQUIRE_RUST_TESTS=1 is set and `cargo` is missing).
+// is installed. Use --require or LEAF_REQUIRE_RUST_TESTS=1 to make missing
+// prerequisites fatal too.
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -104,6 +104,10 @@ export function runRustTests(opts = {}) {
   });
   if (probe.error || probe.status !== 0) {
     const detail = probe.error ? probe.error.message : `exit status ${String(probe.status)}`;
+    if (probe.error?.code !== 'ENOENT') {
+      errorLog(`[test:rust] cargo --version failed (${detail}): ${probe.stderr?.trim() ?? ''}`);
+      return { ok: false, exitCode: 1, skipped: false, reason: 'cargo_probe_failed' };
+    }
     if (requireCargo) {
       errorLog(
         `[test:rust] cargo is required (--require / LEAF_REQUIRE_RUST_TESTS=1) but unavailable (${detail})`,
@@ -118,6 +122,24 @@ export function runRustTests(opts = {}) {
 
   const ranTargets = [];
   for (const target of targets) {
+    // Only the desktop crate needs GTK. A missing system package must not
+    // prevent leaf-proc from running, or hide a real cargo test failure.
+    if (target.id === 'desktop-tauri' && (opts.platform ?? process.platform) === 'linux') {
+      const missing = ['gtk+-3.0', 'webkit2gtk-4.1'].filter((pkg) => {
+        const probe = spawnSyncImpl(env.PKG_CONFIG || 'pkg-config', ['--exists', pkg], {
+          cwd, env, encoding: 'utf8', windowsHide: true,
+        });
+        return probe.error || probe.status !== 0;
+      });
+      if (missing.length > 0) {
+        const action = requireCargo ? 'desktop-tauri is required' : 'skipping desktop-tauri Rust tests';
+        errorLog(`[test:rust] pkg-config could not find Linux development files for ${missing.join(', ')}; ${action}`);
+        if (requireCargo) {
+          return { ok: false, exitCode: 1, skipped: false, reason: 'linux_headers_missing', ranTargets };
+        }
+        continue;
+      }
+    }
     const args = [...target.args, ...extraCargoArgs];
     log(`[test:rust] Running ${target.id}: ${cargoBin} ${args.join(' ')}`);
     const res = spawnSyncImpl(cargoBin, args, {
@@ -153,6 +175,9 @@ export function runRustTests(opts = {}) {
     ranTargets.push(target.id);
   }
 
+  if (ranTargets.length < targets.length) {
+    return { ok: true, exitCode: 0, skipped: true, reason: 'linux_headers_missing', ranTargets };
+  }
   return { ok: true, exitCode: 0, skipped: false, ranTargets };
 }
 

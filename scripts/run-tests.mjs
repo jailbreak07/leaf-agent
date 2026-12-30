@@ -9,6 +9,7 @@ import path from 'node:path';
 import { after } from 'node:test';
 import { tap } from 'node:test/reporters';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseRustTestArgs, runRustTests } from './run-rust-tests.mjs';
 import { LIVE_LEAF_POLLUTION_ENV_KEYS, scrubLiveLeafEnv } from '../packages/platform/src/index.ts';
 import {
   computeReverseDependencyClosure,
@@ -1262,6 +1263,16 @@ export function executeRatchetSuite(extraArgs = []) {
   return res.status ?? 1;
 }
 
+export function executeRustSuite(extraArgs = []) {
+  const env = makeCleanEnv(['LEAF_REQUIRE_RUST_TESTS']);
+  try {
+    return runRustTests({ ...parseRustTestArgs(extraArgs, env), env }).exitCode;
+  } catch (err) {
+    console.error(`[test:rust] ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
+}
+
 export async function runRatchetSuite(extraArgs = []) {
   process.exit(executeRatchetSuite(extraArgs));
 }
@@ -1735,6 +1746,9 @@ export function resolveRunTestsCliPlan(rawArgs = [], repoRoot = REPO_ROOT) {
   if (rawArgs[0] === '--ratchets') {
     return { mode: 'ratchets', extraArgs: rawArgs.slice(1) };
   }
+  if (rawArgs[0] === '--rust') {
+    return { mode: 'rust', extraArgs: rawArgs.slice(1) };
+  }
   if (rawArgs.length === 1 && rawArgs[0] === '--no-ui') {
     return { mode: 'all', includeUi: false };
   }
@@ -1966,6 +1980,11 @@ export async function runFullSuite({ includeUi = true } = {}) {
     process.exit(harnessCode);
   }
 
+  const rustCode = executeRustSuite();
+  if (rustCode !== 0) {
+    process.exit(rustCode);
+  }
+
   const desktopFiles = discoverSuiteTestFiles(REPO_ROOT, ['apps/desktop/test']);
   if (desktopFiles.length === 0) {
     console.error('[run-tests] Fail-closed guard: discovered 0 apps/desktop test files');
@@ -2016,6 +2035,8 @@ if (isDirectEntry()) {
     await runHarnessSuite(plan.extraArgs);
   } else if (plan.mode === 'ratchets') {
     await runRatchetSuite(plan.extraArgs);
+  } else if (plan.mode === 'rust') {
+    process.exit(executeRustSuite(plan.extraArgs));
   } else if (plan.mode === 'all') {
     await runFullSuite({ includeUi: plan.includeUi !== false });
   } else if (plan.mode === 'vitest') {

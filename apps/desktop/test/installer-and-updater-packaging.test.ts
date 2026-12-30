@@ -650,8 +650,8 @@ describe('Cross-platform packaging, updater manifest validation & release-tag pa
   });
 });
 
-describe('Cross-platform installer lock handling, macOS signing, WebView2/WebKitGTK fallback, and sidecar stdin-EOF exit', () => {
-  it('NSIS unlock timeout aborts/prompts retry before touching $INSTDIR and Rust reaps verified Windows node.exe orphans', () => {
+describe('Cross-platform installer lock handling, macOS signing, WebView2, and sidecar stdin-EOF exit', () => {
+  it('NSIS unlock timeout aborts/prompts retry before touching $INSTDIR', () => {
     const nsh = fs.readFileSync(path.join(TAURI_ROOT, 'windows', 'installer-hooks.nsh'), 'utf8');
     // Verify symmetric register push/pop ($0..$8) so NSIS stack is never corrupted on normal or Abort exit
     assert.match(
@@ -673,23 +673,6 @@ describe('Cross-platform installer lock handling, macOS signing, WebView2/WebKit
     assert.match(
       nsh,
       /\$\{ElseIf\} \$\{Cmd\} 'MessageBox MB_RETRYCANCEL\|MB_ICONEXCLAMATION[\s\S]*?\/SD IDCANCEL IDRETRY'[\s\S]*?StrCpy \$1 \$\{LEAF_FILE_UNLOCK_POLLS\}[\s\S]*?\$\{Else\}[\s\S]*?!insertmacro _LeafPopShutdownRegs[\s\S]*?Abort "Installation aborted because Leaf Agent runtime binaries under \$INSTDIR are still locked \(\$3\)\."/,
-    );
-
-    const winRs = fs.readFileSync(path.join(TAURI_ROOT, 'src', 'platform_windows.rs'), 'utf8');
-    assert.match(winRs, /pub\(crate\) fn reap_verified_windows_node_orphan\(/);
-    assert.match(winRs, /owner_exe == "leaf-desktop\.exe"/);
-    assert.match(winRs, /child_exe != "node\.exe"/);
-    assert.match(winRs, /query_process_creation_time\(child_pid\)/);
-
-    const sidecarRs = fs.readFileSync(path.join(TAURI_ROOT, 'src', 'sidecar.rs'), 'utf8');
-    assert.match(sidecarRs, /#\[cfg\(windows\)\]\s*pub\(crate\) async fn cleanup_stale_sidecar_pid\(/);
-    assert.match(sidecarRs, /#\[cfg\(any\(unix, windows\)\)\]\s*cleanup_stale_sidecar_pid\(/);
-
-    const localRuntimeRs = fs.readFileSync(path.join(TAURI_ROOT, 'src', 'local_runtime.rs'), 'utf8');
-    assert.match(localRuntimeRs, /#\[cfg\(windows\)\]\s*pub\(crate\) async fn cleanup_stale_local_runtime_pid\(/);
-    assert.match(
-      localRuntimeRs,
-      /#\[cfg\(any\(unix, windows\)\)\]\s*\{\s*let _ = cleanup_stale_local_runtime_pid\(/,
     );
   });
 
@@ -740,7 +723,7 @@ describe('Cross-platform installer lock handling, macOS signing, WebView2/WebKit
     assert.ok(workflow.includes('macosBundleLines(version, configJson)'));
   });
 
-  it('tauri.conf.json embeds WebView2 bootstrapper, enables https: media-src + deb gstreamer/xdg-utils, registers leaf://, and wires Linux WebKitGTK fallback', () => {
+  it('tauri.conf.json embeds WebView2 bootstrapper, enables https: media-src + deb gstreamer/xdg-utils, and registers leaf://', () => {
     const tauriConf = JSON.parse(fs.readFileSync(path.join(TAURI_ROOT, 'tauri.conf.json'), 'utf8'));
 
     // Embedded WebView2 bootstrapper + Windows fatal boot dialog & boot-fatal.log
@@ -773,23 +756,6 @@ describe('Cross-platform installer lock handling, macOS signing, WebView2/WebKit
     const nsh = fs.readFileSync(path.join(TAURI_ROOT, 'windows', 'installer-hooks.nsh'), 'utf8');
     assert.match(nsh, /!macro NSIS_HOOK_POSTINSTALL[\s\S]*?Software\\Classes\\leaf\\shell\\open\\command/);
     assert.match(nsh, /!macro NSIS_HOOK_POSTUNINSTALL[\s\S]*?DeleteRegKey SHCTX "Software\\Classes\\leaf"/);
-
-    // Rust host fatal boot & Linux WebKitGTK fallback wiring
-    const mainRs = fs.readFileSync(path.join(TAURI_ROOT, 'src', 'main.rs'), 'utf8');
-    assert.match(mainRs, /leaf_desktop_lib::prepare_host_environment\(\);\s*leaf_desktop_lib::run\(\);/);
-
-    const libRs = fs.readFileSync(path.join(TAURI_ROOT, 'src', 'lib.rs'), 'utf8');
-    assert.equal(
-      libRs.includes('.expect("failed to build Leaf Agent Tauri v2 desktop host")'),
-      false,
-      'lib.rs must replace silent .expect panic with boot-fatal.log + MessageBoxW handler',
-    );
-    assert.match(libRs, /handle_fatal_boot_failure\("tauri_host_build"/);
-    assert.match(libRs, /decide_linux_webkit_dmabuf_fallback\(/);
-    assert.match(libRs, /WEBKIT_DISABLE_DMABUF_RENDERER/);
-    assert.match(libRs, /webview-boot-inflight/);
-    assert.match(libRs, /parse_and_validate_leaf_deep_link\(/);
-    assert.match(libRs, /dispatch_validated_deep_links_from_args\(app, &args, "single_instance"\)/);
   });
 
   it('live sidecar process exits within bounded 3s timeout on stdin EOF even when socket close hangs', async (t) => {
