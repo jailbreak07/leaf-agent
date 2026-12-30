@@ -50,6 +50,18 @@ export interface LocalGatewayExecutionState {
   readonly panicEngagedAt: string | null;
 }
 
+const PANIC_GATEWAY_TOTAL_BUDGET_MS = 2_250;
+const PANIC_GATEWAY_STEP_MAX_MS = 1_650;
+const PANIC_GATEWAY_STEP_MIN_MS = 250;
+
+function computePanicStepTimeoutMs(deadlinePerfMs?: number): number {
+  if (deadlinePerfMs === undefined) return PANIC_GATEWAY_STEP_MAX_MS;
+  return Math.max(
+    PANIC_GATEWAY_STEP_MIN_MS,
+    Math.min(PANIC_GATEWAY_STEP_MAX_MS, Math.floor(deadlinePerfMs - performance.now())),
+  );
+}
+
 const ACTIVE_GATEWAY_ACTOR_STATUSES = new Set([
   'running',
   'busy',
@@ -545,10 +557,10 @@ export class DesktopExtendedController {
     return base ? normalizeGatewayConnectUrl(base) : null;
   }
 
-  async #listActiveActors(gatewayBase: string) {
+  async #listActiveActors(gatewayBase: string, timeoutMs = PANIC_GATEWAY_STEP_MAX_MS) {
     const fetchImpl = this.#opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 700);
+    const timer = setTimeout(() => controller.abort(), Math.max(PANIC_GATEWAY_STEP_MIN_MS, timeoutMs));
     timer.unref?.();
     const agents = new Map<string, { busy: boolean; action: 'interrupt' | 'stop' | null }>();
     const cursors = new Set<string>();
@@ -696,7 +708,12 @@ export class DesktopExtendedController {
    *   `POST /api/agents/:id/stop` so both active turns and child commands terminate immediately.
    * Always bounded inside `PANIC_RPC_TIMEOUT_MS` and never throws.
    */
-  async abortLocalGatewayActiveTurns(reason: string, requestedAt?: number, reconcile = false): Promise<LocalGatewayAbortResult> {
+  async abortLocalGatewayActiveTurns(
+    reason: string,
+    requestedAt?: number,
+    reconcile = false,
+    deadlinePerfMs?: number,
+  ): Promise<LocalGatewayAbortResult> {
     const gatewayBase = this.getGatewayUrl();
     if (!gatewayBase || !isLocalGatewayUrl(gatewayBase)) {
       return {
@@ -709,7 +726,10 @@ export class DesktopExtendedController {
       };
     }
     const fetchImpl = this.#opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
-    const { agents, headers: listHeaders, error } = await this.#listActiveActors(gatewayBase);
+    const { agents, headers: listHeaders, error } = await this.#listActiveActors(
+      gatewayBase,
+      computePanicStepTimeoutMs(deadlinePerfMs),
+    );
     const targets = Array.from(agents)
       .filter((entry): entry is [string, { busy: boolean; action: 'interrupt' | 'stop' }] => entry[1].action !== null)
       .map(([id, { action }]) => ({ id, action: reconcile ? 'interrupt' : action }));
@@ -728,7 +748,7 @@ export class DesktopExtendedController {
 
     const cleanReason = reason.trim() || 'panic_stop';
     const stopController = new AbortController();
-    const stopTimer = setTimeout(() => stopController.abort(), 1_000);
+    const stopTimer = setTimeout(() => stopController.abort(), computePanicStepTimeoutMs(deadlinePerfMs));
     stopTimer.unref?.();
     const bodyJson = JSON.stringify({ reason: cleanReason, requestedAt });
     const interruptedCoordinatorIds: string[] = [];
@@ -818,9 +838,10 @@ export class DesktopExtendedController {
         stoppedWorkerIds: [],
       };
     }
+    const deadlinePerfMs = performance.now() + PANIC_GATEWAY_TOTAL_BUDGET_MS;
     const fetchImpl = this.#opts.fetchImpl ?? globalThis.fetch.bind(globalThis);
     const gateController = new AbortController();
-    const gateTimer = setTimeout(() => gateController.abort(), 700);
+    const gateTimer = setTimeout(() => gateController.abort(), computePanicStepTimeoutMs(deadlinePerfMs));
     gateTimer.unref?.();
     let headers: Record<string, string>;
     let gateError: string | undefined;
@@ -855,12 +876,12 @@ export class DesktopExtendedController {
       clearTimeout(gateTimer);
     }
 
-    const abortRes = await this.abortLocalGatewayActiveTurns(reason, requestedAt, reconcile);
+    const abortRes = await this.abortLocalGatewayActiveTurns(reason, requestedAt, reconcile, deadlinePerfMs);
     // Abort the actors first so the durable execution gate below does not emit a second
     // synthetic interrupt for the same active turns. The settings latch was written above,
     // so new local turns remain blocked while this bounded transition completes.
     const drainController = new AbortController();
-    const drainTimer = setTimeout(() => drainController.abort(), 700);
+    const drainTimer = setTimeout(() => drainController.abort(), computePanicStepTimeoutMs(deadlinePerfMs));
     drainTimer.unref?.();
     try {
       const drainRes = await fetchImpl(`${gatewayBase}/api/desktop/update-drain`, {
