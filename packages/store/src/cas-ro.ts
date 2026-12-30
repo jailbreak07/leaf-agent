@@ -704,21 +704,12 @@ export async function readTraceBlobAsync(
  * - Expired, missing index, invalid sha256/codec, symlink/boundary violation, or blob purged ->
  *   silently returns EXPIRED_TOOL_PLACEHOLDER (no throw, no console.warn).
  */
-export function readTrace(
-  db: DbHandleLike,
+export function readTraceFromIndexRow(
+  row: TraceIndexRow | undefined,
   tracesDir: string,
   id: string,
   now: number = Date.now(),
 ): ReadTraceResult {
-  const rawDb = 'raw' in db ? db.raw : db;
-  const row = rawDb
-    .prepare(
-      `SELECT id, sha256, bytes, compressed_bytes, codec, created_at, expires_at, pinned
-       FROM trace_index
-       WHERE id = ?`,
-    )
-    .get(id) as TraceIndexRow | undefined;
-
   if (!row) {
     return { hit: false, id, content: EXPIRED_TOOL_PLACEHOLDER, reason: 'missing_index' };
   }
@@ -747,6 +738,24 @@ export function readTrace(
   } catch {
     return { hit: false, id, content: EXPIRED_TOOL_PLACEHOLDER, reason: 'missing_blob' };
   }
+}
+
+export function readTrace(
+  db: DbHandleLike,
+  tracesDir: string,
+  id: string,
+  now: number = Date.now(),
+): ReadTraceResult {
+  const rawDb = 'raw' in db ? db.raw : db;
+  const row = rawDb
+    .prepare(
+      `SELECT id, sha256, bytes, compressed_bytes, codec, created_at, expires_at, pinned
+       FROM trace_index
+       WHERE id = ?`,
+    )
+    .get(id) as TraceIndexRow | undefined;
+
+  return readTraceFromIndexRow(row, tracesDir, id, now);
 }
 
 /**

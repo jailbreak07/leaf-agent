@@ -115,7 +115,7 @@ export function RuntimeReauthDialog({
 
 	const dialogTitle = activeSlot ? `重新登录 ${CLI_LABEL[activeSlot.cli] ?? activeSlot.cli}` : "重新登录";
 	const account = locality === "remote" ? "远端服务账号" : "本机账号";
-	const slotLabel = activeSlot && !activeSlot.slotId.endsWith(":default") ? ` · 槽位 ${activeSlot.slotId}` : "";
+	const slotLabel = activeSlot && !activeSlot.slotId.endsWith(":default") ? ` · 账号 ${activeSlot.slotId}` : "";
 	const dialogDescription = activeSlot
 		? `${account} · ${MODE_LABEL[blocked ? "terminal_command" : mode]}${slotLabel}`
 		: undefined;
@@ -187,7 +187,7 @@ export function RuntimeReauthDialog({
 								<p className="font-medium">
 									{activeSlot.slotId.endsWith(":default")
 										? "登录已恢复，可继续使用"
-										: "登录已恢复，槽位已重新标为健康"}
+										: "登录已恢复，账号已恢复可用"}
 								</p>
 								<p className="mt-0.5 text-ink-2">{job.message}</p>
 							</div>

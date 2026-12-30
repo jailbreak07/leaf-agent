@@ -81,7 +81,7 @@ export function RuntimePoolsSection({
 				}
 			} catch (err: unknown) {
 				if (!signal?.aborted && mountedRef.current && !isAbortError(err)) {
-					setError(`读取账号与运行池状态失败：${errorMessage(err, "请稍后重试")}`);
+					setError(`读取账号状态失败：${errorMessage(err, "请稍后重试")}`);
 				}
 			} finally {
 				if (!signal?.aborted && mountedRef.current) {
@@ -127,11 +127,11 @@ export function RuntimePoolsSection({
 				if (target) {
 					void reauth.startReauth(target, res.locality);
 				} else {
-					setError("该工具当前槽位已停用或暂不支持自动重新登录。");
+					setError("该账号当前已停用，或暂不支持自动重新登录。");
 				}
 			} catch (err: unknown) {
 				if (mountedRef.current) {
-					setError(`读取账号与运行池状态失败：${errorMessage(err, "请稍后重试")}`);
+					setError(`读取账号状态失败：${errorMessage(err, "请稍后重试")}`);
 				}
 			}
 		})();
@@ -193,7 +193,7 @@ export function RuntimePoolsSection({
 				<div className="flex flex-wrap items-center gap-2">
 					<Users className="size-4 text-muted" aria-hidden="true" />
 					<h2 id="settings-runtime-pools-heading" className="text-meta font-semibold text-ink">
-						{concurrencyOnly ? concurrencyTitle : "账号与运行池"}
+						{concurrencyOnly ? concurrencyTitle : "工具账号状态"}
 					</h2>
 					{locality && (
 						<Badge tone="neutral" data-runtime-pools-locality={locality}>
@@ -226,10 +226,10 @@ export function RuntimePoolsSection({
 					</div>
 				)}
 				{loading && !locality && !children ? (
-					<p className="px-5 py-4 text-caption text-muted max-md:px-4">正在读取运行池账号状态…</p>
+					<p className="px-5 py-4 text-caption text-muted max-md:px-4">正在读取工具账号状态…</p>
 				) : slots.length === 0 && locality === "remote" && !error && !children ? (
 					<p data-runtime-pools-empty="" className="px-5 py-4 text-caption text-muted max-md:px-4">
-						暂未配置 CLI 运行池槽位。
+						暂未配置命令行工具账号。
 					</p>
 				) : (
 					rows.map(({ slot, reasonCopy }) => {

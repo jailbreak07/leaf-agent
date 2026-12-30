@@ -36,6 +36,7 @@ import {
 import { buildLeafStackEnv, loadLeafUpConfig } from '../src/config.ts';
 import {
   formatLeafDoctorHuman,
+  formatLeafSetupHuman,
   inferApiProvider,
   runLeafDoctor,
   runLeafDoctorCli,
@@ -4645,10 +4646,19 @@ describe('self-host defaults, wildcard /healthz probe, and leaf setup production
         assert.equal(apiRes.model, null);
         assert.deepEqual(apiRes.filesWritten, []);
         assert.match(apiRes.hint ?? '', /MISSING_KEY/);
-        assert.doesNotMatch(apiRes.hint ?? '', /codex login|agy acp --login|已检测到本机 CLI/);
+        assert.doesNotMatch(apiRes.hint ?? '', /codex login|agy acp --login|Detected local CLI/i);
         assert.doesNotMatch((apiRes.remediation ?? []).join('\n'), /codex login|agy acp --login/);
+        assert.doesNotMatch(apiRes.hint ?? '', /[\u4e00-\u9fff]/);
+        assert.doesNotMatch((apiRes.remediation ?? []).join('\n'), /[\u4e00-\u9fff]/);
         assert.equal(apiRes.doctor.runtimes.configured.rootRuntime, null);
         assert.equal(apiRes.doctor.runtimes.configured.defaultModel, null);
+        const apiConfigCheck = apiRes.doctor.checks.find((c) => c.id === 'config');
+        assert.equal(apiConfigCheck?.status, 'info');
+        assert.doesNotMatch(apiConfigCheck?.detail ?? '', /rootRuntime=/);
+        const apiHuman = formatLeafSetupHuman(apiRes);
+        assert.match(apiHuman, /Leaf Agent Setup — NOT CONFIGURED/);
+        assert.doesNotMatch(apiHuman, /\[OK\]\s+Leaf configuration:\s+rootRuntime=/);
+        assert.doesNotMatch(apiHuman, /[\u4e00-\u9fff]/);
 
         const autoRes = await runLeafSetup({
           runtime: 'auto',
@@ -4668,6 +4678,143 @@ describe('self-host defaults, wildcard /healthz probe, and leaf setup production
         assert.deepEqual(autoRes.filesWritten, []);
         assert.equal(autoRes.doctor.runtimes.configured.rootRuntime, null);
         assert.equal(autoRes.doctor.runtimes.configured.defaultModel, null);
+        const autoConfigCheck = autoRes.doctor.checks.find((c) => c.id === 'config');
+        assert.equal(autoConfigCheck?.status, 'info');
+        assert.doesNotMatch(autoConfigCheck?.detail ?? '', /rootRuntime=/);
+        const autoHuman = formatLeafSetupHuman(autoRes);
+        assert.match(autoHuman, /Leaf Agent Setup — NOT CONFIGURED/);
+        assert.doesNotMatch(autoHuman, /\[OK\]\s+Leaf configuration:\s+rootRuntime=/);
+        assert.doesNotMatch(autoHuman, /[\u4e00-\u9fff]/);
+
+        // Signed-out local CLI exercises all CLI recovery guidance branches in English without ghost green config.
+        const signedOutBin = path.join(tmp, 'signed-out-bin');
+        installSignedOutCli(signedOutBin, 'codex');
+        const signedOutEnv: NodeJS.ProcessEnv = { ...baseEnv, PATH: signedOutBin };
+        const autoSignedOut = await runLeafSetup({
+          runtime: 'auto',
+          dataDir,
+          homeDir,
+          env: signedOutEnv,
+          nodeVersion: '24.21.0',
+          skipLocalModels: true,
+          fetchFn: createOfflineFetch(),
+        });
+        assert.equal(autoSignedOut.ok, false);
+        assert.equal(autoSignedOut.configured, false);
+        assert.match(autoSignedOut.hint ?? '', /Detected local CLI/i);
+        assert.match((autoSignedOut.remediation ?? []).join('\n'), /codex login/);
+        assert.doesNotMatch(formatLeafSetupHuman(autoSignedOut), /\[OK\]\s+Leaf configuration:\s+rootRuntime=/);
+        assert.doesNotMatch(formatLeafSetupHuman(autoSignedOut), /[\u4e00-\u9fff]/);
+
+        const explicitSignedOut = await runLeafSetup({
+          runtime: 'codex',
+          dataDir,
+          homeDir,
+          env: signedOutEnv,
+          nodeVersion: '24.21.0',
+          skipLocalModels: true,
+          fetchFn: createOfflineFetch(),
+        });
+        assert.equal(explicitSignedOut.ok, false);
+        assert.equal(explicitSignedOut.configured, false);
+        assert.match(explicitSignedOut.hint ?? '', /Detected codex CLI/i);
+        assert.match((explicitSignedOut.remediation ?? []).join('\n'), /codex login/);
+        assert.doesNotMatch(formatLeafSetupHuman(explicitSignedOut), /[\u4e00-\u9fff]/);
+
+        const missingCliRes = await runLeafSetup({
+          runtime: 'claude',
+          dataDir,
+          homeDir,
+          env: signedOutEnv,
+          nodeVersion: '24.21.0',
+          skipLocalModels: true,
+          fetchFn: createOfflineFetch(),
+        });
+        assert.equal(missingCliRes.ok, false);
+        assert.equal(missingCliRes.configured, false);
+        assert.match(missingCliRes.hint ?? '', /claude CLI was not found on PATH/i);
+        assert.doesNotMatch(formatLeafSetupHuman(missingCliRes), /\[OK\]\s+Leaf configuration:\s+rootRuntime=/);
+        assert.doesNotMatch(formatLeafSetupHuman(missingCliRes), /[\u4e00-\u9fff]/);
+
+        // Staged --api-key-stdin that fails readiness (e.g. custom missing --base-url) must not report ghost saved API credentials or config.
+        const stagedKeyValue = ['sk', 'custom', 'staged', 'rollback', '1234'].join('-');
+        const customRollbackRes = await runLeafSetup({
+          runtime: 'api',
+          provider: 'custom',
+          apiKeyFromStdin: stagedKeyValue,
+          dataDir,
+          homeDir,
+          env: baseEnv,
+          nodeVersion: '24.21.0',
+          skipLocalModels: true,
+          fetchFn: createOfflineFetch(),
+        });
+        assert.equal(customRollbackRes.ok, false);
+        assert.equal(customRollbackRes.configured, false);
+        assert.deepEqual(customRollbackRes.filesWritten, []);
+        assert.equal(customRollbackRes.doctor.checks.find((c) => c.id === 'config')?.status, 'info');
+        assert.equal(customRollbackRes.doctor.checks.find((c) => c.id === 'api_credentials')?.status, 'info');
+        assert.equal(
+          customRollbackRes.doctor.runtimes.apiProviders.some((p) => p.source === 'provider-keys.json'),
+          false,
+        );
+        const customHuman = formatLeafSetupHuman(customRollbackRes);
+        assert.doesNotMatch(customHuman, /\[OK\]\s+Leaf configuration:\s+rootRuntime=/);
+        assert.doesNotMatch(customHuman, /\[OK\]\s+API credentials:.*provider-keys\.json/);
+        assert.doesNotMatch(customHuman, /[\u4e00-\u9fff]/);
+
+        // When disk already has a persisted config and a subsequent setup fails & rolls back,
+        // doctor's config check must reflect the preserved persisted config (never the discarded staged runtime).
+        const preservedDir = path.join(tmp, 'preserved-data');
+        fs.mkdirSync(preservedDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(preservedDir, 'settings.json'),
+          `${JSON.stringify({ rootRuntime: 'claude-cli', onboardingCompleted: true })}\n`,
+        );
+        fs.writeFileSync(
+          path.join(preservedDir, 'policy.json'),
+          `${JSON.stringify({ schemaVersion: 1, defaultModel: 'claude' })}\n`,
+        );
+        const preservedRollback = await runLeafSetup({
+          runtime: 'codex',
+          dataDir: preservedDir,
+          homeDir,
+          env: baseEnv,
+          nodeVersion: '24.21.0',
+          skipLocalModels: true,
+          fetchFn: createOfflineFetch(),
+        });
+        assert.equal(preservedRollback.ok, false);
+        assert.equal(preservedRollback.configured, false);
+        assert.equal(preservedRollback.doctor.runtimes.configured.rootRuntime, 'claude-cli');
+        assert.equal(preservedRollback.doctor.runtimes.configured.defaultModel, 'claude');
+        const preservedConfigCheck = preservedRollback.doctor.checks.find((c) => c.id === 'config');
+        assert.equal(preservedConfigCheck?.status, 'ok');
+        assert.match(preservedConfigCheck?.detail ?? '', /rootRuntime=claude-cli/);
+        assert.doesNotMatch(preservedConfigCheck?.detail ?? '', /codex-cli/);
+        assert.doesNotMatch(formatLeafSetupHuman(preservedRollback), /[\u4e00-\u9fff]/);
+
+        // When --force stages over corrupt settings.json and readiness fails before commit,
+        // doctor must report the actual corrupt config failure on disk instead of a ghost [OK].
+        const corruptDir = path.join(tmp, 'corrupt-data');
+        fs.mkdirSync(corruptDir, { recursive: true });
+        fs.writeFileSync(path.join(corruptDir, 'settings.json'), '{broken json', 'utf8');
+        const corruptRollback = await runLeafSetup({
+          runtime: 'codex',
+          force: true,
+          dataDir: corruptDir,
+          homeDir,
+          env: baseEnv,
+          nodeVersion: '24.21.0',
+          skipLocalModels: true,
+          fetchFn: createOfflineFetch(),
+        });
+        assert.equal(corruptRollback.ok, false);
+        assert.equal(corruptRollback.configured, false);
+        assert.deepEqual(corruptRollback.filesWritten, []);
+        const corruptConfigCheck = corruptRollback.doctor.checks.find((c) => c.id === 'config');
+        assert.equal(corruptConfigCheck?.status, 'fail');
+        assert.match(corruptConfigCheck?.detail ?? '', /Config error:/);
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
@@ -4729,6 +4876,64 @@ describe('self-host defaults, wildcard /healthz probe, and leaf setup production
         assert.equal(code2, 2);
         assert.match(err2.join(''), /No running Leaf Gateway found/);
         assert.equal(calls.length, 1);
+
+        // Fails closed with exit 2 when --apply omits --project instead of silently returning preview exit 0.
+        const outMissing: string[] = [];
+        const errMissing: string[] = [];
+        const codeMissing = await runCliHistoryImport(
+          ['--apply', '--data-dir', dataDir],
+          { stdout: (s) => outMissing.push(s), stderr: (s) => errMissing.push(s), env: { HOME: tmp }, fetchImpl },
+        );
+        assert.equal(codeMissing, 2);
+        assert.equal(outMissing.join(''), '');
+        assert.match(errMissing.join(''), /--apply requires at least one --project <dir>/);
+        assert.equal(calls.length, 1);
+
+        const outMissingJson: string[] = [];
+        const errMissingJson: string[] = [];
+        const codeMissingJson = await runCliHistoryImport(
+          ['--apply', '--json'],
+          { stdout: (s) => outMissingJson.push(s), stderr: (s) => errMissingJson.push(s), env: { HOME: tmp }, fetchImpl },
+        );
+        assert.equal(codeMissingJson, 2);
+        assert.equal(outMissingJson.join(''), '');
+        const parsedErr = JSON.parse(errMissingJson.join('')) as { event: string; error: string };
+        assert.equal(parsedErr.event, 'cli.error');
+        assert.match(parsedErr.error, /--apply requires at least one --project <dir>/);
+
+        // Rejects empty --data-dir / --gateway-url with exit 2.
+        for (const badFlags of [['--data-dir', '   '], ['--gateway-url', '']]) {
+          const errBad: string[] = [];
+          const codeBad = await runCliHistoryImport(badFlags, {
+            stdout: () => {},
+            stderr: (s) => errBad.push(s),
+            env: { HOME: tmp },
+            fetchImpl,
+          });
+          assert.equal(codeBad, 2);
+          assert.match(errBad.join(''), /requires a non-empty/);
+        }
+
+        // Read-only preview without --apply still exits 0.
+        const previewOut: string[] = [];
+        const previewErr: string[] = [];
+        const previewCode = await runCliHistoryImport(
+          ['--json'],
+          { stdout: (s) => previewOut.push(s), stderr: (s) => previewErr.push(s), env: { HOME: tmp }, fetchImpl },
+        );
+        assert.equal(previewCode, 0, previewErr.join(''));
+        assert.equal(Array.isArray(JSON.parse(previewOut.join('')).projects), true);
+
+        // --help / -h returns exit 0 with clear usage text.
+        const helpOut: string[] = [];
+        const helpCode = await runCliHistoryImport(
+          ['--help'],
+          { stdout: (s) => helpOut.push(s), stderr: () => {}, env: { HOME: tmp }, fetchImpl },
+        );
+        assert.equal(helpCode, 0);
+        assert.match(helpOut.join(''), /leaf setup import-history/);
+        assert.match(helpOut.join(''), /--apply/);
+        assert.match(helpOut.join(''), /--project <dir>/);
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }

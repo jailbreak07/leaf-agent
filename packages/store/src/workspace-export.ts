@@ -9,6 +9,7 @@ import {
   ISSUE_DELIVERABLES_ID_RE, isPortableAttachmentName, parseAttachmentDownloadUrl, portableUploadKey, redactSecrets, resolveAttachmentUrlToLocalPath,
   resolveAttachmentsDir, resolveUpload, resolveUploadDir, SCREEN_IMAGE_SUFFIX, sniffImageMagicMime, UploadSecurityError,
 } from '../../platform/src/index.ts';
+import { type TraceIndexRow } from './cas-ro.ts';
 import { parseJsonObject, safeParseJson, openReadOnlyDb } from './db.ts';
 import { DIRECT_WORKER_TURNS_SQL, workerReply, type WorkerReplyRow } from './gateway-rounds-ro.ts';
 import { extractFeedText } from './record-helpers.ts';
@@ -732,9 +733,10 @@ function writeAllSync(fd: number, buf: Buffer): void {
   }
 }
 
-// Spools the serialized SQLite table snapshot so the read transaction can COMMIT and
-// release WAL aReadMark BEFORE streaming chunks to a potentially slow consumer,
-// while preserving point-in-time consistency and bounded memory.
+// Spools raw SQLite table batches inside a strictly synchronous BEGIN...COMMIT
+// transaction so WAL aReadMark is released immediately before async redaction,
+// trace hydration, upload rewriting, and chunk streaming, while preserving
+// point-in-time consistency and bounded memory.
 class ExportTableSpool {
   private readonly maxMemoryBytes: number;
   private memChunks: Buffer[] = [];
@@ -780,31 +782,54 @@ class ExportTableSpool {
     }
   }
 
-  async *readChunks(chunkBytes: number): AsyncGenerator<Buffer> {
+  async *readBatches(chunkBytes: number): AsyncGenerator<[string, Record<string, unknown>[]]> {
     this.finishWriting();
     if (this.tempPath !== null) {
       const fd = fs.openSync(this.tempPath, 'r');
       try {
         const scratch = Buffer.allocUnsafe(chunkBytes);
+        let carry: Buffer[] = [];
         for (;;) {
           const n = fs.readSync(fd, scratch, 0, chunkBytes, null);
           if (n <= 0) break;
-          yield Buffer.from(scratch.subarray(0, n));
-          await setImmediate();
+          const view = scratch.subarray(0, n);
+          let start = 0;
+          while (start < n) {
+            const nl = view.indexOf(0x0a, start);
+            if (nl === -1) {
+              carry.push(Buffer.from(view.subarray(start, n)));
+              break;
+            }
+            const slice = view.subarray(start, nl);
+            const lineBuf = carry.length > 0 ? Buffer.concat([...carry, slice]) : slice;
+            carry = [];
+            if (lineBuf.length > 0) {
+              yield JSON.parse(lineBuf.toString('utf8')) as [string, Record<string, unknown>[]];
+              await setImmediate();
+            }
+            start = nl + 1;
+          }
+        }
+        if (carry.length > 0) {
+          const lineBuf = Buffer.concat(carry);
+          if (lineBuf.length > 0) {
+            yield JSON.parse(lineBuf.toString('utf8')) as [string, Record<string, unknown>[]];
+            await setImmediate();
+          }
         }
       } finally {
         fs.closeSync(fd);
       }
       return;
     }
-    for (const chunk of this.memChunks) {
-      for (let i = 0; i < chunk.length; i += chunkBytes) {
-        yield chunk.subarray(i, i + chunkBytes);
-        await setImmediate();
-      }
-    }
+    const chunks = this.memChunks;
     this.memChunks = [];
     this.memBytes = 0;
+    for (const chunk of chunks) {
+      if (chunk.length === 0) continue;
+      yield JSON.parse(chunk.toString('utf8')) as [string, Record<string, unknown>[]];
+      await setImmediate();
+    }
   }
 
   cleanup(): void {
@@ -1167,9 +1192,75 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
         txOpen = true;
       }
     }
-    let pending = `{"version":${options.includeAttachments ? 3 : 1},"exportedAt":"${new Date().toISOString()}"`;
+    // Phase 1: Strictly synchronous read snapshot inside BEGIN...COMMIT (zero awaits).
+    // Spool raw rows into bounded memory/temp storage, then COMMIT and close SQLite
+    // immediately so WAL aReadMark is never held across event-loop yields.
+    const exportedAt = new Date().toISOString();
     const deleted = db.prepare("SELECT val FROM kernel_meta WHERE key='deleted_issue_max'").get();
-    if (deleted) pending += `,"deletedIssueMax":${JSON.stringify(Number(deleted.val))}`;
+    const deletedIssueMax = deleted ? Number(deleted.val) : null;
+    const tableEntries = Object.entries(queries(!!options.includeAttachments, options.includeCliHistory === true));
+    const tableNames = tableEntries.map(([name]) => name);
+    let hasWorkerMeta = false;
+    const neededTraceIds = new Set<string>();
+    for (const [name, query] of tableEntries) {
+      let batchJson = `["${name}",[`;
+      let batchRows = 0;
+      for (const result of db.prepare(query).iterate()) {
+        if (options.includeAttachments && name === 'messages' && typeof result.worker_meta === 'string') {
+          hasWorkerMeta = true;
+          if (typeof result.trace_id === 'string' && result.trace_id) {
+            neededTraceIds.add(result.trace_id);
+          }
+        }
+        batchJson += (batchRows === 0 ? '' : ',') + JSON.stringify(result);
+        batchRows++;
+        if (batchJson.length >= chunkBytes || batchRows >= 256) {
+          batchJson += ']]\n';
+          spool.write(batchJson);
+          batchJson = `["${name}",[`;
+          batchRows = 0;
+        }
+      }
+      if (batchRows > 0) {
+        batchJson += ']]\n';
+        spool.write(batchJson);
+      }
+    }
+    const directTurns = new Set<string>();
+    const traceIndexById = new Map<string, TraceIndexRow>();
+    if (options.includeAttachments && hasWorkerMeta) {
+      for (const row of db.prepare(`SELECT DISTINCT actor_id, turn_id FROM (${DIRECT_WORKER_TURNS_SQL})`).all() as Array<{
+        actor_id: unknown;
+        turn_id: unknown;
+      }>) {
+        if (typeof row.actor_id === 'string' && typeof row.turn_id === 'string') {
+          directTurns.add(`${row.actor_id}\0${row.turn_id}`);
+        }
+      }
+      if (
+        neededTraceIds.size > 0 &&
+        db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='trace_index'").get()
+      ) {
+        const traceStmt = db.prepare(
+          `SELECT id, sha256, bytes, compressed_bytes, codec, created_at, expires_at, pinned
+           FROM trace_index
+           WHERE id = ?`,
+        );
+        for (const traceId of neededTraceIds) {
+          const row = traceStmt.get(traceId) as TraceIndexRow | undefined;
+          if (row) traceIndexById.set(traceId, row);
+        }
+      }
+    }
+    spool.finishWriting();
+    db.exec('COMMIT');
+    txOpen = false;
+    db.close();
+    dbClosed = true;
+
+    // Phase 2: Async redaction, transformation, and bounded-chunk streaming outside SQLite.
+    let pending = `{"version":${options.includeAttachments ? 3 : 1},"exportedAt":"${exportedAt}"`;
+    if (deletedIssueMax !== null) pending += `,"deletedIssueMax":${JSON.stringify(deletedIssueMax)}`;
     let count = 0;
     async function* flush() {
       const bytes = Buffer.from(pending);
@@ -1181,14 +1272,29 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
       }
     }
     const renamed = backupReportRenames(selected.keys(), directories);
-    const replyContext = { db, tracesDir: options.tracesDir ?? path.join(path.dirname(dbPath), 'traces') };
-    const directTurn = options.includeAttachments
-      ? db.prepare(`SELECT 1 FROM (${DIRECT_WORKER_TURNS_SQL}) WHERE actor_id=? AND turn_id=?`) : null;
-    for (const [name, query] of Object.entries(queries(!!options.includeAttachments, options.includeCliHistory === true))) {
-      pending += `,"${name}":[`;
-      let first = true;
-      for (const result of db.prepare(query).iterate()) {
-        const row: Record<string, unknown> = result;
+    const replyContext = {
+      tracesDir: options.tracesDir ?? path.join(path.dirname(dbPath), 'traces'),
+      lookupTraceIndex: (id: string) => traceIndexById.get(id),
+    };
+    let tableIdx = 0;
+    let inTable = false;
+    let first = true;
+    for await (const [name, rows] of spool.readBatches(chunkBytes)) {
+      while (tableIdx < tableNames.length && tableNames[tableIdx] !== name) {
+        if (inTable) {
+          pending += ']';
+          inTable = false;
+        } else {
+          pending += `,"${tableNames[tableIdx]}":[]`;
+        }
+        tableIdx++;
+      }
+      if (!inTable) {
+        pending += `,"${name}":[`;
+        inTable = true;
+        first = true;
+      }
+      for (const row of rows) {
         if (name === 'messages') {
           if (row.unpinned === 1) row.systemPin = false;
           delete row.unpinned;
@@ -1210,13 +1316,17 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
             }
           }
           delete row.sources_json;
-          if (directTurn) {
+          if (options.includeAttachments) {
             // Store the same final answer shown by /rounds. Only its display text
             // goes through the normal redaction path, never the trace or raw meta.
             if (typeof row.worker_meta === 'string') {
               const meta = parseJsonObject(row.worker_meta);
-              const message = result as unknown as WorkerReplyRow;
-              const direct = meta.directReply === true || directTurn.get(message.actor_id, message.turn_id);
+              const message = row as unknown as WorkerReplyRow;
+              const direct =
+                meta.directReply === true ||
+                (typeof message.actor_id === 'string' &&
+                  typeof message.turn_id === 'string' &&
+                  directTurns.has(`${message.actor_id}\0${message.turn_id}`));
               const reply = direct ? workerReply(replyContext, message, meta) : null;
               row.directReply = !!reply;
               if (reply && reply.text !== row.summary) row.content = reply.text;
@@ -1335,26 +1445,19 @@ export async function* exportWorkspace(dbPath: string, options: ExportOptions = 
         first = false;
         count++;
         if (pending.length >= chunkBytes || count >= 256) {
-          spool.write(pending);
-          pending = '';
-          count = 0;
-          await setImmediate();
+          yield* flush();
         }
       }
+    }
+    if (inTable) {
       pending += ']';
+      inTable = false;
+      tableIdx++;
     }
-    if (pending) {
-      spool.write(pending);
-      pending = '';
-      count = 0;
+    while (tableIdx < tableNames.length) {
+      pending += `,"${tableNames[tableIdx]}":[]`;
+      tableIdx++;
     }
-    spool.finishWriting();
-    db.exec('COMMIT');
-    txOpen = false;
-    db.close();
-    dbClosed = true;
-
-    yield* spool.readChunks(chunkBytes);
     spool.cleanup();
 
     if (options.includeAttachments) {

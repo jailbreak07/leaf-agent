@@ -1,5 +1,5 @@
 import type { StatementSync } from 'node:sqlite';
-import { readTrace, resolveMetaSteps } from './cas-ro.ts';
+import { readTrace, readTraceFromIndexRow, resolveMetaSteps, type TraceIndexRow } from './cas-ro.ts';
 import { safeParseJsonOrEmpty } from './record-helpers.ts';
 import { extractPromptTokensFromTuple } from './turn-telemetry-ro.ts';
 import { deliveredInboxNowSqlPredicate, FEED_INBOX_SELECT, FEED_INBOX_WHERE, type ReadOnlyStoreContext } from './watermarks.ts';
@@ -198,7 +198,11 @@ function normalizeTriggerMessages(
   });
 }
 
-type ReplyContext = Pick<ReadOnlyStoreContext, 'db' | 'tracesDir'>;
+type ReplyContext = {
+  db?: ReadOnlyStoreContext['db'];
+  tracesDir: string;
+  lookupTraceIndex?: (id: string) => TraceIndexRow | undefined;
+};
 export type WorkerReplyRow = Pick<RoundMessageRow, 'id' | 'actor_id' | 'turn_id' | 'role' | 'kind' | 'summary' | 'trace_id' | 'created_at'>;
 
 function resolveRowText(ctx: ReplyContext, r: WorkerReplyRow, meta: Record<string, unknown>): string {
@@ -206,8 +210,12 @@ function resolveRowText(ctx: ReplyContext, r: WorkerReplyRow, meta: Record<strin
   if (typeof meta.text === 'string' && meta.text.length > 0) return meta.text;
   if (r.trace_id) {
     try {
-      const traced = readTrace(ctx.db, ctx.tracesDir, r.trace_id);
-      if (traced.hit) return traced.content;
+      const traced = ctx.lookupTraceIndex
+        ? readTraceFromIndexRow(ctx.lookupTraceIndex(r.trace_id), ctx.tracesDir, r.trace_id)
+        : ctx.db
+          ? readTrace(ctx.db, ctx.tracesDir, r.trace_id)
+          : null;
+      if (traced?.hit) return traced.content;
     } catch {
       // ignore unreadable trace blob and fall back to summary
     }

@@ -32,7 +32,7 @@ export default function ChatRuntimeReauth({ actor, reason, runtimeMode, fallback
 			setLocality(loc);
 			void reauth.startReauth(target, loc);
 		}).catch((err: unknown) => {
-			if (!signal.aborted) onError(`读取运行池失败：${errorMessage(err, "请稍后重试")}`);
+			if (!signal.aborted) onError(`读取账号状态失败：${errorMessage(err, "请稍后重试")}`);
 		});
 		return () => controller.abort();
 	}, []);

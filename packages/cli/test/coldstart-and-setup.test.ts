@@ -663,10 +663,22 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     let setupHelp = '';
     assert.equal(await runLeafSetupCli(['--help'], { stdout: (c) => { setupHelp += c; } }), 0);
     assert.match(setupHelp, /leaf setup scan-work/);
+    assert.match(setupHelp, /leaf setup import-history/);
+
+    const rootHelpRes = await captureStdio(() => runCli(['--help']));
+    assert.equal(rootHelpRes.code, 0);
+    assert.match(rootHelpRes.stdout, /leaf setup scan-work/);
+    assert.match(rootHelpRes.stdout, /leaf setup import-history/);
 
     const dispatchRes = await captureStdio(() => runCli(['setup', 'scan-work', '--help']));
     assert.equal(dispatchRes.code, 0);
     assert.match(dispatchRes.stdout, /leaf setup scan-work/);
+
+    const importHelpRes = await captureStdio(() => runCli(['setup', 'import-history', '--help']));
+    assert.equal(importHelpRes.code, 0);
+    assert.match(importHelpRes.stdout, /leaf setup import-history/);
+    assert.match(importHelpRes.stdout, /--apply/);
+    assert.match(importHelpRes.stdout, /--project <dir>/);
   });
 
   it('runs end-to-end through bin/leaf.mjs setup scan-work --json with scrubbed env and tilde expansion', () => {
@@ -1075,7 +1087,7 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     for (const args of [
       ...['doctor', 'setup', 'status', 'stop', 'uninstall', 'up'].map((cmd) => [cmd, '--bad']),
       ['setup', '--api-key', 'test-sensitive-value'], ['setup', '--runtime', 'bogus'],
-      ['setup', 'scan-work', '--days', 'bad'], ['node', 'scan', '--bad'], ['node', 'connect'],
+      ['setup', 'scan-work', '--days', 'bad'], ['setup', 'import-history', '--apply'], ['node', 'scan', '--bad'], ['node', 'connect'],
     ]) {
       const result = leaf(...args, '--json');
       assert.equal(result.status, 2, result.stderr);

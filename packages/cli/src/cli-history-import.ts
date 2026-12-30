@@ -5,8 +5,31 @@ import {
   redactSecrets,
   resolveDefaultLocalDataDir,
 } from '../../platform/src/index.ts';
-import { cliErrorWriter, errorMessage, parseStrictCliArgs } from './cli-output.ts';
+import { DATA_DIR_HELP, cliErrorWriter, errorMessage, parseStrictCliArgs } from './cli-output.ts';
 import { inspectLocalRuntime } from './local-lifecycle.ts';
+
+const IMPORT_HISTORY_HELP = `leaf setup import-history — Preview, import, or clear local Claude/Codex CLI history
+
+Usage:
+  leaf setup import-history [--project <dir> ...] [--source claude|codex] [--json]
+  leaf setup import-history --apply --project <dir> [--project <dir> ...] [options]
+  leaf setup import-history --clear [--project <dir>] [--source claude|codex] [options]
+
+Options:
+  --project <dir>          Target project directory (repeatable; required with --apply)
+  --apply                  Import selected --project <dir> history into the running Leaf Gateway
+  --clear                  Remove previously imported CLI history (optionally scoped by one --project / --source)
+  --source <claude|codex>  Limit import or clear to a single CLI history source
+  --data-dir <dir>         Leaf data directory (${DATA_DIR_HELP})
+  --gateway-url <url>      Gateway base URL (default: running local Gateway or LEAF_GATEWAY_URL)
+  --token <secret>         Bearer session/editor token (or LEAF_SESSION_TOKEN / LEAF_EDITOR_TOKEN)
+  --passphrase <secret>    Owner passphrase for auth-enabled Gateways (or LEAF_AUTH_PASSPHRASE)
+  --json                   Emit machine-readable JSON output
+  -h, --help               Show this help
+
+Without --apply or --clear, runs a read-only preview of local CLI history projects.
+Exit codes: 0 success or help, 2 invalid arguments or Gateway error.
+`;
 
 function nonEmpty(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
@@ -87,6 +110,7 @@ export async function runCliHistoryImport(
     'gateway-url': { type: 'string' },
     token: { type: 'string' },
     passphrase: { type: 'string' },
+    help: { type: 'boolean', short: 'h', default: false },
   });
   if (!parsed) return 2;
   const {
@@ -99,7 +123,20 @@ export async function runCliHistoryImport(
     'gateway-url': rawGatewayUrl,
     token: rawToken,
     passphrase: rawPassphrase,
+    help,
   } = parsed.values;
+  if (help) {
+    io.stdout(IMPORT_HISTORY_HELP);
+    return 0;
+  }
+  if (typeof rawDataDir === 'string' && !rawDataDir.trim()) {
+    stderr(`${command}: --data-dir requires a non-empty directory path\n`);
+    return 2;
+  }
+  if (typeof rawGatewayUrl === 'string' && !rawGatewayUrl.trim()) {
+    stderr(`${command}: --gateway-url requires a non-empty URL\n`);
+    return 2;
+  }
   const projects = (project ?? []) as string[];
   if (source !== undefined && source !== 'claude' && source !== 'codex') {
     stderr(`${command}: --source must be claude or codex\n`);
@@ -109,7 +146,11 @@ export async function runCliHistoryImport(
     stderr(`${command}: use non-empty project paths and clear at most one project at a time without --apply\n`);
     return 2;
   }
-  if (clear || (apply && projects.length)) {
+  if (apply && projects.length === 0) {
+    stderr(`${command}: --apply requires at least one --project <dir> (omit --apply for read-only preview)\n`);
+    return 2;
+  }
+  if (clear || apply) {
     const explicitDataDir = nonEmpty(rawDataDir);
     const dataDir = explicitDataDir ?? resolveDefaultLocalDataDir({ env, platform });
     let gateway: string;

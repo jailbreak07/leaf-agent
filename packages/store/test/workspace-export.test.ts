@@ -684,6 +684,222 @@ describe('workspace export WAL snapshot, symlinked storage, and spool resilience
     }
   });
 
+  it('releases WAL aReadMark before async transform/stream so concurrent writes and PRAGMA wal_checkpoint(TRUNCATE) never block while preserving point-in-time consistency', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-export-wal-unpin-'));
+    const dbPath = path.join(dir, 'state.db');
+    const tracesDir = path.join(dir, 'traces');
+    const db = openKernelDb(dbPath, { walAutoCheckpoint: 0 });
+    const writer = openKernelDb(dbPath, { walAutoCheckpoint: 0 });
+    try {
+      db.raw.exec('PRAGMA busy_timeout = 100');
+      writer.raw.exec('PRAGMA busy_timeout = 100');
+
+      const rawSecret = 'sk-proj-' + 'WalExportSecretToken1234567890';
+      const workerReplyText = `Final hydrated worker answer token=${rawSecret}`;
+      const workerReplyBuf = Buffer.from(workerReplyText, 'utf8');
+      const workerTraceSha = createHash('sha256').update(workerReplyBuf).digest('hex');
+      const tracePrefixDir = path.join(tracesDir, workerTraceSha.slice(0, 2));
+      fs.mkdirSync(tracePrefixDir, { recursive: true });
+      fs.writeFileSync(path.join(tracePrefixDir, `${workerTraceSha}.raw`), workerReplyBuf);
+
+      const repDir = path.join(dir, 'deliverables', 'I1');
+      fs.mkdirSync(repDir, { recursive: true });
+      fs.writeFileSync(path.join(repDir, 'summary.md'), `# Report\nkey=${rawSecret}\n`, 'utf8');
+
+      const msgCount = 3_000;
+      const insertMsg = db.raw.prepare(
+        `INSERT INTO messages_meta(id, actor_id, turn_id, role, kind, summary, created_at, trace_id, meta)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      db.inTransaction(() => {
+        db.raw
+          .prepare("INSERT INTO actors(id, kind, name, work_dir, updated_at) VALUES ('root', 'root', 'root', ?, 1)")
+          .run(dir);
+        db.raw
+          .prepare(
+            "INSERT INTO actors(id, kind, name, parent_id, status, updated_at) VALUES ('w1', 'worker', 'Worker One', 'root', 'idle', 2)",
+          )
+          .run();
+        db.raw
+          .prepare(
+            "INSERT INTO issues(id, num, title, body, created_at, updated_at) VALUES ('I1', 1, 'Snapshot Anchor', ?, 1, 1)",
+          )
+          .run(`Original snapshot body ![[deliverables/I1/summary.md]] Bearer ${rawSecret}`);
+        db.raw
+          .prepare(
+            `INSERT INTO inbox(seq, target_actor_id, sender_id, kind, payload, deliver_at, delivered_at, created_at)
+             VALUES (1, 'w1', 'user', 'message', ?, 1, 1, 1)`,
+          )
+          .run(JSON.stringify({ text: 'direct question to worker' }));
+        db.raw
+          .prepare(
+            `INSERT INTO trace_index(id, sha256, bytes, compressed_bytes, codec, created_at, expires_at, pinned)
+             VALUES ('trace-worker-1', ?, ?, ?, 'raw', 1, NULL, 1)`,
+          )
+          .run(workerTraceSha, workerReplyBuf.byteLength, workerReplyBuf.byteLength);
+
+        insertMsg.run('w1-user-1', 'w1', 'turn-1', 'user', 'user', 'direct question to worker', 10, null, JSON.stringify({ inboxSeq: 1 }));
+        insertMsg.run(
+          'w1-asst-1',
+          'w1',
+          'turn-1',
+          'assistant',
+          'assistant',
+          'short summary',
+          11,
+          'trace-worker-1',
+          JSON.stringify({ stopReason: 'stop' }),
+        );
+        for (let i = 0; i < msgCount; i++) {
+          insertMsg.run(
+            `m-${i}`,
+            'root',
+            null,
+            'assistant',
+            'message',
+            `Snapshot row #${i} Authorization: Bearer ${rawSecret} payload padding `.repeat(3),
+            1000 + i,
+            null,
+            JSON.stringify({ content: `Snapshot content #${i} detail `.repeat(6), topic: 'wal-test' }),
+          );
+        }
+      });
+      assert.equal(db.checkpoint('TRUNCATE').busy, 0);
+
+      const writeConcurrentMsg = writer.raw.prepare(
+        `INSERT INTO messages_meta(id, actor_id, role, kind, summary, created_at, meta)
+         VALUES (?, 'root', 'user', 'message', 'concurrent-after-begin', ?, '{}')`,
+      );
+      const writeConcurrentIssue = writer.raw.prepare(
+        `INSERT INTO issues(id, num, title, body, created_at, updated_at)
+         VALUES (?, ?, 'Concurrent Post-Snapshot Issue', 'must not appear in snapshot', ?, ?)`,
+      );
+      const mutateAnchorIssue = writer.raw.prepare("UPDATE issues SET body = ? WHERE id = 'I1'");
+      const deleteTraceIndex = writer.raw.prepare("DELETE FROM trace_index WHERE id = 'trace-worker-1'");
+
+      const checkpointSamples: Array<{ phase: string; busy: number; log: number; checkpointed: number }> = [];
+      let writeSeq = 0;
+      const runConcurrentWriteAndTruncate = (phase: string) => {
+        writeSeq++;
+        writeConcurrentMsg.run(`conc-msg-${writeSeq}`, 90_000 + writeSeq);
+        if (writeSeq === 1) {
+          mutateAnchorIssue.run('MUTATED_AFTER_EXPORT_SNAPSHOT');
+          writeConcurrentIssue.run('I9999', 9999, 90_001, 90_001);
+          deleteTraceIndex.run();
+        }
+        const cp = writer.checkpoint('TRUNCATE');
+        checkpointSamples.push({ phase, busy: cp.busy, log: cp.log, checkpointed: cp.checkpointed });
+      };
+
+      // Exercise v3 export (includeAttachments: true) with concurrent writes & TRUNCATE checkpoints
+      // both on timer ticks during async transformation and between yielded output chunks.
+      let timerActive = true;
+      const timer = setInterval(() => {
+        if (timerActive) runConcurrentWriteAndTruncate('timer');
+      }, 15);
+
+      const v3Chunks: Buffer[] = [];
+      try {
+        for await (const chunk of exportWorkspace(dbPath, { includeAttachments: true, tracesDir })) {
+          assert.ok(chunk.length <= 65536, `chunk exceeded 64 KiB: ${chunk.length}`);
+          v3Chunks.push(chunk);
+          if (v3Chunks.length <= 6) {
+            runConcurrentWriteAndTruncate('stream-chunk');
+          }
+        }
+      } finally {
+        timerActive = false;
+        clearInterval(timer);
+      }
+
+      assert.ok(
+        checkpointSamples.length >= 6,
+        `expected >= 6 concurrent checkpoints during export, got ${checkpointSamples.length}`,
+      );
+      const busySamples = checkpointSamples.filter((s) => s.busy !== 0);
+      assert.deepEqual(
+        busySamples,
+        [],
+        `PRAGMA wal_checkpoint(TRUNCATE) must never be busy during async export transform/streaming: ${JSON.stringify(busySamples)}`,
+      );
+      assert.ok(
+        checkpointSamples.every((s) => s.log === 0),
+        `WAL must truncate cleanly to 0 frames after each concurrent write: ${JSON.stringify(checkpointSamples)}`,
+      );
+
+      const v3Raw = Buffer.concat(v3Chunks);
+      const v3Text = v3Raw.toString('utf8');
+      assert.doesNotMatch(v3Text, new RegExp(rawSecret));
+      assert.doesNotMatch(v3Text, /MUTATED_AFTER_EXPORT_SNAPSHOT|conc-msg-|I9999/);
+
+      const v3 = JSON.parse(v3Text) as {
+        version: number;
+        attachmentsComplete: boolean;
+        issues: Array<{ id: string; body: string }>;
+        messages: Array<{ id: string; summary: string; content?: string; directReply?: boolean }>;
+        reportFiles: Array<{ path: string; size?: number; sha256?: string; base64?: string }>;
+      };
+
+      assert.equal(v3.version, 3);
+      assert.equal(v3.attachmentsComplete, true);
+      assert.equal(v3.messages.length, msgCount + 2);
+      assert.equal(v3.issues.length, 1);
+      assert.equal(v3.issues[0]?.id, 'I1');
+      assert.equal(
+        v3.issues[0]?.body,
+        'Original snapshot body ![[deliverables/I1/summary.md]] Bearer [REDACTED]',
+      );
+
+      const workerMsg = v3.messages.find((m) => m.id === 'w1-asst-1');
+      assert.equal(workerMsg?.directReply, true);
+      assert.equal(workerMsg?.content, 'Final hydrated worker answer token=[REDACTED]');
+
+      const report = v3.reportFiles.find((r) => r.path === 'deliverables/I1/summary.md');
+      assert.ok(report?.base64);
+      const reportDecoded = Buffer.from(report.base64, 'base64').toString('utf8');
+      assert.equal(reportDecoded, '# Report\nkey=[REDACTED]\n');
+      assert.equal(report.sha256, createHash('sha256').update(reportDecoded, 'utf8').digest('hex'));
+
+      // Verify offline staging validates the exported v3 stream & hashes intact.
+      const restoreDir = path.join(dir, 'restore');
+      fs.mkdirSync(restoreDir, { recursive: true });
+      const staged = await stageWorkspaceBackup(
+        path.join(restoreDir, 'state.db'),
+        Readable.from([v3Raw]),
+        async (_target, meta) => meta,
+      );
+      assert.equal(staged.incomplete, false);
+      assert.equal(staged.files, 1);
+
+      // Also verify v1 export (includeAttachments: false) releases WAL aReadMark cleanly.
+      const v1StartCount = (writer.raw.prepare('SELECT COUNT(*) AS n FROM messages_meta').get() as { n: number }).n;
+      const v1Checkpoints: number[] = [];
+      const v1Chunks: Buffer[] = [];
+      for await (const chunk of exportWorkspace(dbPath)) {
+        assert.ok(chunk.length <= 65536);
+        v1Chunks.push(chunk);
+        if (v1Chunks.length <= 4) {
+          writeSeq++;
+          writeConcurrentMsg.run(`conc-v1-${writeSeq}`, 95_000 + writeSeq);
+          v1Checkpoints.push(writer.checkpoint('TRUNCATE').busy);
+        }
+      }
+      assert.ok(v1Checkpoints.length >= 4);
+      assert.ok(v1Checkpoints.every((b) => b === 0), `v1 checkpoints must not be busy: ${JSON.stringify(v1Checkpoints)}`);
+      const v1 = JSON.parse(Buffer.concat(v1Chunks).toString('utf8')) as {
+        version: number;
+        messages: Array<{ id: string }>;
+      };
+      assert.equal(v1.version, 1);
+      assert.equal(v1.messages.length, v1StartCount);
+      assert.equal(v1.messages.some((m) => m.id.startsWith('conc-v1-')), false);
+    } finally {
+      writer.close();
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('exports symlinked uploadsDir/attachmentsDir and disambiguates case-colliding reports & upload URLs for cross-OS portability', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-export-case-sym-'));
     const dbPath = path.join(dir, 'state.db');
