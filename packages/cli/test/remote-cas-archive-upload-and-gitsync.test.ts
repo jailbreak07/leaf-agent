@@ -21,6 +21,7 @@ import {
   computeSha256,
   generateNodeEd25519Keypair,
   hydrateGitSyncWorkspace,
+  normalizeExtractedTreePermissionsSync,
   packageGitWorkspace,
   prepareWorkspaceApply,
   snapshotWorkspace,
@@ -296,6 +297,137 @@ describe('RemoteCasTurnExecutor streaming workspace tar validation', () => {
     assert.equal(bombRes.outcome, 'error');
     assert.match(bombRes.error ?? '', /limit|exceeds/i);
     assert.equal(driverCalls, 1, 'driver must never execute when streaming tar validator rejects gzip bomb');
+  });
+
+  it('rejects pre-existing on-disk symlinks and excessive tar entry counts before extraction and normalizes 0555/0444/0000 modes for multi-turn re-extraction and cleanup', async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-remote-cas-tar-hardening-'));
+    t.after(() => {
+      normalizeExtractedTreePermissionsSync(tmpDir);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    const dataDir = path.join(tmpDir, 'node-data');
+    const blobStore = new LocalCasBlobStore({ rootDir: path.join(dataDir, 'cas') });
+    const workspaceManager = new RemoteCasWorkspaceManager(dataDir);
+
+    let driverCalls = 0;
+    const seenContents: string[] = [];
+    const registry = new RuntimeDriverRegistry([
+      makeFakeDriver('codex', async function* (req) {
+        driverCalls += 1;
+        const cwd = req.cwd ?? '';
+        const inner = fs.readFileSync(path.join(cwd, 'ro_dir/inner.txt'), 'utf8');
+        const nested = fs.readFileSync(path.join(cwd, 'zero_dir/nested.txt'), 'utf8');
+        seenContents.push(`${inner.trim()}|${nested.trim()}`);
+        // Simulate a tool re-locking directory permissions during Turn 1
+        if (driverCalls === 1 && process.platform !== 'win32') {
+          fs.chmodSync(path.join(cwd, 'ro_dir/inner.txt'), 0o444);
+          fs.chmodSync(path.join(cwd, 'ro_dir'), 0o555);
+          fs.chmodSync(path.join(cwd, 'zero_dir'), 0o000);
+        }
+        yield { type: 'completed', text: `turn-${driverCalls}`, runtimeId: 'codex', latencyMs: 1, timestamp: Date.now() };
+      }),
+    ]);
+
+    const executor = createDefaultRemoteCasTurnExecutor({
+      nodeId: 'node-tar-hardening',
+      dataDir,
+      workspaceManager,
+      capabilitiesConfigPath: false,
+      runtimeDrivers: registry,
+      env: {},
+    });
+
+    const runArchiveTurn = async (actorId: string, turnId: string, archiveBuf: Buffer) => {
+      const archiveSha = blobStore.putSync(archiveBuf).sha256;
+      const manifestSha = blobStore.putSync(
+        Buffer.from(JSON.stringify({ prompt: `run ${turnId}`, workspaceArchiveSha256: archiveSha }), 'utf8'),
+      ).sha256;
+      return executor(
+        {
+          type: 'turn.assign',
+          turnId,
+          leaseEpoch: 1,
+          agentType: 'codex',
+          actionScope: `actor_turn: kind=worker actor=${actorId}`,
+          ts: Date.now(),
+          timeoutMs: 15_000,
+          inputManifestSha256: manifestSha,
+          blobRefs: [manifestSha],
+        },
+        { actorId, sessionId: `s-${actorId}` },
+        new AbortController().signal,
+        blobStore,
+      );
+    };
+
+    // 1. Archive with 0555/0444/0000 modes extracts cleanly in Turn 1, survives re-extraction in Turn 2, and deletes without EACCES
+    const roTarV1 = zlib.gzipSync(
+      buildTarArchive([
+        buildTarEntry('ro_dir/', { typeflag: '5', mode: 0o555 }),
+        buildTarEntry('ro_dir/inner.txt', { typeflag: '0', mode: 0o444, content: Buffer.from('v1-inner\n') }),
+        buildTarEntry('zero_dir/', { typeflag: '5', mode: 0o000 }),
+        buildTarEntry('zero_dir/nested.txt', { typeflag: '0', mode: 0o000, content: Buffer.from('v1-nested\n') }),
+        buildTarEntry('exec.sh', { typeflag: '0', mode: 0o555, content: Buffer.from('#!/bin/sh\necho ok\n') }),
+      ]),
+    );
+    const turn1Res = await runArchiveTurn('w-ro-modes', 't-ro-1', roTarV1);
+    assert.equal(turn1Res.outcome, 'ok', turn1Res.error);
+    assert.deepEqual(seenContents, ['v1-inner|v1-nested']);
+
+    const roTarV2 = zlib.gzipSync(
+      buildTarArchive([
+        buildTarEntry('ro_dir/', { typeflag: '5', mode: 0o555 }),
+        buildTarEntry('ro_dir/inner.txt', { typeflag: '0', mode: 0o444, content: Buffer.from('v2-inner\n') }),
+        buildTarEntry('zero_dir/', { typeflag: '5', mode: 0o000 }),
+        buildTarEntry('zero_dir/nested.txt', { typeflag: '0', mode: 0o000, content: Buffer.from('v2-nested\n') }),
+      ]),
+    );
+    const turn2Res = await runArchiveTurn('w-ro-modes', 't-ro-2', roTarV2);
+    assert.equal(turn2Res.outcome, 'ok', turn2Res.error);
+    assert.deepEqual(seenContents, ['v1-inner|v1-nested', 'v2-inner|v2-nested']);
+
+    const roWs = workspaceManager.acquireWorkspace('w-ro-modes', undefined, Date.now());
+    const roWsDir = roWs.workspaceDir;
+    roWs.release();
+    if (process.platform !== 'win32') {
+      assert.equal(fs.lstatSync(path.join(roWsDir, 'ro_dir')).mode & 0o700, 0o700);
+      assert.equal(fs.lstatSync(path.join(roWsDir, 'zero_dir')).mode & 0o700, 0o700);
+      assert.equal(fs.lstatSync(path.join(roWsDir, 'exec.sh')).mode & 0o700, 0o700);
+    }
+    fs.rmSync(roWsDir, { recursive: true, force: true });
+    assert.equal(fs.existsSync(roWsDir), false);
+    assert.equal(workspaceManager.cleanupWorkspace({ actorId: 'w-ro-modes' }), 1);
+
+    // 2. Pre-existing symlink in persistent workspaceDir must reject benign tar before extraction or driver execution
+    const outsideDir = path.join(tmpDir, 'outside-target');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    const preAcq = workspaceManager.acquireWorkspace('w-pre-symlink', undefined, Date.now());
+    const preWsDir = preAcq.workspaceDir;
+    preAcq.release();
+    fs.symlinkSync(outsideDir, path.join(preWsDir, 'sub'));
+
+    const benignSubTar = zlib.gzipSync(
+      buildTarArchive([
+        buildTarEntry('sub/escape.txt', { typeflag: '0', content: Buffer.from('should-not-write') }),
+      ]),
+    );
+    const preSymlinkRes = await runArchiveTurn('w-pre-symlink', 't-pre-symlink', benignSubTar);
+    assert.equal(preSymlinkRes.outcome, 'error');
+    assert.match(preSymlinkRes.error ?? '', /pre-existing symlink/i);
+    assert.equal(fs.existsSync(path.join(outsideDir, 'escape.txt')), false, 'must never write outside workspaceDir');
+    assert.equal(driverCalls, 2, 'driver must not run when pre-existing symlink is detected');
+
+    // 3. Archive exceeding remote workspace maxEntries (32,768) zero-byte entries must fail fast on entry count before extract/driver
+    const manyEntries: Buffer[] = [];
+    for (let i = 0; i < 32_769; i += 1) {
+      manyEntries.push(buildTarEntry(`z/e${i}`, { typeflag: '0' }));
+    }
+    const manyEntriesGz = zlib.gzipSync(buildTarArchive(manyEntries), { level: 9 });
+    const manyEntriesRes = await runArchiveTurn('w-many-entries', 't-many-entries', manyEntriesGz);
+    assert.equal(manyEntriesRes.outcome, 'error');
+    assert.match(manyEntriesRes.error ?? '', /entry count/i);
+    assert.equal(driverCalls, 2, 'driver must not run when archive exceeds maxEntries');
   });
 });
 

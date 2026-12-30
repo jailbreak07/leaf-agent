@@ -44,6 +44,7 @@ import {
   assertSafeTarArchiveSync,
   buildDiscoveryContext,
   buildTarCommand,
+  normalizeExtractedTreePermissionsSync,
   captureGitWorkspaceBefore,
   collectDeliverables,
   collectGitWorkspaceChanges,
@@ -114,6 +115,7 @@ export const MAX_DELTA_BUFFER_BYTES = 8 * 1024 * 1024;
 const MIN_REMOTE_TURN_TIMEOUT_MS = 100;
 const MAX_MANIFEST_FILES = 8192;
 const MAX_TOTAL_MATERIALIZED_BYTES = 32 * 1024 * 1024;
+const MAX_REMOTE_WORKSPACE_TAR_ENTRIES = 32_768;
 const MAX_INLINE_TEXT_PROMPT_BYTES = 256 * 1024;
 const OUTPUT_TRUNCATION_NOTICE = '\n...[remote-cas output truncated]';
 const PROGRESS_THROTTLE_MS = 250;
@@ -692,6 +694,11 @@ function extractTarArchiveAsync(
     }
     const { args, cwd } = buildTarCommand(isGzip ? 'extract-gzip' : 'extract', archivePath, destDir);
     execFile('tar', args, { cwd, signal, timeout: 60_000, windowsHide: true }, (err) => {
+      try {
+        normalizeExtractedTreePermissionsSync(destDir);
+      } catch {
+        // Best-effort post-extract permission normalization; never mask tar failures.
+      }
       if (err) {
         reject(new Error(`remote_cas_archive_extract_failed: ${err.message}`));
         return;
@@ -1183,8 +1190,12 @@ export function createDefaultRemoteCasTurnExecutor(
           const isGzip = archiveBuf.byteLength >= 2 && archiveBuf[0] === 0x1f && archiveBuf[1] === 0x8b;
           const archivePath = path.join(turnDir, isGzip ? 'workspace.tar.gz' : 'workspace.tar');
           await fs.promises.writeFile(archivePath, archiveBuf, { mode: 0o600 });
+          if (!acquiredWorkspace.created) {
+            normalizeExtractedTreePermissionsSync(workspaceDir);
+          }
           const validated = await assertSafeTarArchiveSync.async(archivePath, workspaceDir, {
             maxUncompressedBytes: remainingBudget,
+            maxEntries: MAX_REMOTE_WORKSPACE_TAR_ENTRIES,
             signal: execAbort.signal,
           });
           await extractTarArchiveAsync(archivePath, workspaceDir, validated.isGzip, execAbort.signal);

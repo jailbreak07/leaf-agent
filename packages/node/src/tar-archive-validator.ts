@@ -10,6 +10,7 @@ import zlib from 'node:zlib';
 
 export const DEFAULT_DESKTOP_BUILD_CHUNK_BYTES = 256 * 1024; // 256 KiB raw (~341 KiB base64)
 export const MAX_UNCOMPRESSED_TAR_BYTES = 1024 * 1024 * 1024; // 1 GiB cap against gzip bombs
+export const DEFAULT_MAX_TAR_ENTRIES = 65_536; // Entry count ceiling against zero-byte entry heap inflation
 
 const TAR_UNSAFE_SEGMENT_RE = /(?:^|\/)\.\.(?:\/|$)/;
 const TAR_BLOCK_SIZE = 512;
@@ -235,6 +236,7 @@ const STREAM_CHUNK_BYTES = 64 * 1024;
 
 export interface AssertSafeTarArchiveOptions {
   readonly maxUncompressedBytes?: number;
+  readonly maxEntries?: number;
 }
 
 export interface AssertSafeTarArchiveAsyncOptions extends AssertSafeTarArchiveOptions {
@@ -270,18 +272,39 @@ function resolveMaxUncompressedBytesBudget(opts: AssertSafeTarArchiveOptions): n
   return Math.min(MAX_UNCOMPRESSED_TAR_BYTES, Math.floor(opts.maxUncompressedBytes));
 }
 
+function resolveMaxEntriesBudget(opts: AssertSafeTarArchiveOptions): number {
+  if (opts.maxEntries === undefined) return DEFAULT_MAX_TAR_ENTRIES;
+  if (
+    typeof opts.maxEntries !== 'number' ||
+    !Number.isFinite(opts.maxEntries) ||
+    opts.maxEntries < 1
+  ) {
+    throw new DesktopBuildGuardrailError(
+      'UNSAFE_WORKSPACE_ARCHIVE',
+      `Invalid maxEntries budget (${String(opts.maxEntries)})`,
+    );
+  }
+  return Math.min(DEFAULT_MAX_TAR_ENTRIES, Math.floor(opts.maxEntries));
+}
+
 /**
  * Incremental 512-byte USTAR / PAX (`x`/`g`) / GNU-LongLink (`L`/`K`) tar stream state machine.
- * Buffers only 512-byte headers and bounded metadata records while counting & discarding regular
- * file payload bytes in-flight (< 2 MiB constant memory regardless of archive size).
+ * Buffers only 512-byte headers, bounded metadata records, and a capped entry table (`maxEntries`)
+ * while counting & discarding regular file payload bytes in-flight and rejecting pre-existing
+ * on-disk symlinks along traversed destination paths.
  */
 class TarHeaderStreamValidator {
   private readonly resolvedStagingDir: string;
   private readonly maxUncompressedBytes: number;
+  private readonly maxEntries: number;
+  private readonly maxMetadataHeaders: number;
   private readonly isGzip: boolean;
+  private readonly stagingDirExists: boolean;
+  private readonly diskPathState = new Map<string, 'dir' | 'missing' | 'non_dir'>();
   private readonly headerBuf = Buffer.allocUnsafe(TAR_BLOCK_SIZE);
   private headerBytesFilled = 0;
   private uncompressedBytes = 0;
+  private metadataHeaderCount = 0;
 
   private mode: 'header' | 'metadata' | 'skip_payload' | 'eof_zeros' = 'header';
   private metaTypeflag: 'x' | 'g' | 'L' | 'K' | null = null;
@@ -296,10 +319,89 @@ class TarHeaderStreamValidator {
   private nextLongName: string | null = null;
   private nextLongLinkName: string | null = null;
 
-  constructor(resolvedStagingDir: string, maxUncompressedBytes: number, isGzip: boolean) {
+  constructor(
+    resolvedStagingDir: string,
+    maxUncompressedBytes: number,
+    maxEntries: number,
+    isGzip: boolean,
+  ) {
     this.resolvedStagingDir = resolvedStagingDir;
     this.maxUncompressedBytes = maxUncompressedBytes;
+    this.maxEntries = maxEntries;
+    this.maxMetadataHeaders = maxEntries * 4 + 16;
     this.isGzip = isGzip;
+    this.stagingDirExists = this.probeStagingDirSync();
+  }
+
+  private probeStagingDirSync(): boolean {
+    try {
+      const st = fs.lstatSync(this.resolvedStagingDir);
+      if (st.isSymbolicLink()) {
+        throw new DesktopBuildGuardrailError(
+          'UNSAFE_WORKSPACE_ARCHIVE',
+          'Refusing tar extraction into symlink stagingDir',
+        );
+      }
+      if (!st.isDirectory()) {
+        throw new DesktopBuildGuardrailError(
+          'UNSAFE_WORKSPACE_ARCHIVE',
+          'Refusing tar extraction into non-directory stagingDir',
+        );
+      }
+      return true;
+    } catch (err) {
+      if (err instanceof DesktopBuildGuardrailError) throw err;
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw new DesktopBuildGuardrailError(
+        'UNSAFE_WORKSPACE_ARCHIVE',
+        `Cannot verify destination stagingDir for pre-existing symlinks: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  private assertNoExistingDiskSymlink(resolvedTarget: string, label: string): void {
+    if (!this.stagingDirExists) return;
+    const rel = path.relative(this.resolvedStagingDir, resolvedTarget);
+    if (!rel || rel === '.') return;
+    const parts = rel.split(path.sep).filter(Boolean);
+    let cursor = this.resolvedStagingDir;
+    for (const part of parts) {
+      cursor = path.join(cursor, part);
+      const cached = this.diskPathState.get(cursor);
+      if (cached === 'dir') continue;
+      if (cached === 'missing' || cached === 'non_dir') return;
+      let st: fs.Stats;
+      try {
+        st = fs.lstatSync(cursor);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT') {
+          this.diskPathState.set(cursor, 'missing');
+          return;
+        }
+        if (code === 'ENOTDIR') {
+          this.diskPathState.set(cursor, 'non_dir');
+          return;
+        }
+        throw new DesktopBuildGuardrailError(
+          'UNSAFE_WORKSPACE_ARCHIVE',
+          `Cannot verify destination path "${label}" for pre-existing symlinks: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      if (st.isSymbolicLink()) {
+        const relCursor = path.relative(this.resolvedStagingDir, cursor).split(path.sep).join('/');
+        throw new DesktopBuildGuardrailError(
+          'UNSAFE_WORKSPACE_ARCHIVE',
+          `Refusing tar entry "${label}" traversing or colliding with pre-existing symlink "${relCursor}" on disk`,
+        );
+      }
+      if (st.isDirectory()) {
+        this.diskPathState.set(cursor, 'dir');
+      } else {
+        this.diskPathState.set(cursor, 'non_dir');
+        return;
+      }
+    }
   }
 
   push(chunk: Buffer): void {
@@ -431,6 +533,13 @@ class TarHeaderStreamValidator {
     const typeflag = typeByte === 0 ? '' : String.fromCharCode(typeByte);
 
     if (typeflag === 'x' || typeflag === 'g') {
+      this.metadataHeaderCount += 1;
+      if (this.metadataHeaderCount > this.maxMetadataHeaders) {
+        throw new DesktopBuildGuardrailError(
+          'UNSAFE_WORKSPACE_ARCHIVE',
+          `Workspace tar archive exceeds maximum allowed metadata header count (${this.metadataHeaderCount} > ${this.maxMetadataHeaders})`,
+        );
+      }
       if (typeflag === 'x' && (this.nextLongName !== null || this.nextLongLinkName !== null)) {
         throw new DesktopBuildGuardrailError(
           'UNSAFE_WORKSPACE_ARCHIVE',
@@ -454,6 +563,13 @@ class TarHeaderStreamValidator {
     }
 
     if (typeflag === 'L' || typeflag === 'K') {
+      this.metadataHeaderCount += 1;
+      if (this.metadataHeaderCount > this.maxMetadataHeaders) {
+        throw new DesktopBuildGuardrailError(
+          'UNSAFE_WORKSPACE_ARCHIVE',
+          `Workspace tar archive exceeds maximum allowed metadata header count (${this.metadataHeaderCount} > ${this.maxMetadataHeaders})`,
+        );
+      }
       if (this.nextPax !== null) {
         throw new DesktopBuildGuardrailError(
           'UNSAFE_WORKSPACE_ARCHIVE',
@@ -554,12 +670,20 @@ class TarHeaderStreamValidator {
     this.nextLongName = null;
     this.nextLongLinkName = null;
 
-    // Pass 1: validate every entry path against stagingDir
+    // Pass 1: validate every entry path against stagingDir and pre-existing disk symlinks
     const resolvedEntry = assertSafeTarEntryPath(entryPath, this.resolvedStagingDir);
     if (kind !== 'dir' && resolvedEntry === this.resolvedStagingDir) {
       throw new DesktopBuildGuardrailError(
         'UNSAFE_WORKSPACE_ARCHIVE',
         `Refusing non-directory tar entry "${entryPath}" targeting stagingDir root`,
+      );
+    }
+    this.assertNoExistingDiskSymlink(resolvedEntry, entryPath);
+
+    if (this.parsedEntries.length >= this.maxEntries) {
+      throw new DesktopBuildGuardrailError(
+        'UNSAFE_WORKSPACE_ARCHIVE',
+        `Workspace tar archive exceeds maximum allowed entry count (${this.parsedEntries.length + 1} > ${this.maxEntries} entries)`,
       );
     }
 
@@ -688,6 +812,7 @@ class TarHeaderStreamValidator {
               `Refusing chained symlink "${sym.entryPath} -> ${sym.target}" traversing symlink ancestor`,
             );
           }
+          this.assertNoExistingDiskSymlink(cursor, `${sym.entryPath} -> ${sym.target}`);
         } else {
           cursor = path.join(cursor, seg);
           if (!isInsideDir(cursor, this.resolvedStagingDir)) {
@@ -702,6 +827,7 @@ class TarHeaderStreamValidator {
               `Refusing chained symlink "${sym.entryPath} -> ${sym.target}" targeting or traversing another symlink`,
             );
           }
+          this.assertNoExistingDiskSymlink(cursor, `${sym.entryPath} -> ${sym.target}`);
         }
       }
     }
@@ -716,6 +842,7 @@ class TarHeaderStreamValidator {
           `Refusing hardlink "${hl.entryPath} -> ${hl.target}" targeting or traversing a symlink`,
         );
       }
+      this.assertNoExistingDiskSymlink(hl.resolvedTarget, `${hl.entryPath} -> ${hl.target}`);
     }
 
     return { uncompressedBytes: this.uncompressedBytes, isGzip: this.isGzip };
@@ -724,8 +851,9 @@ class TarHeaderStreamValidator {
 
 /**
  * Streaming async 512-byte USTAR/PAX/GNU-LongLink tar header validator (`createReadStream -> createGunzip`).
- * Bounds memory usage to < 2 MiB and yields to the Node event loop between chunks while enforcing the exact
- * same fail-closed tar-slip, symlink-chain, Unicode/case-folding, and uncompressed budget invariants.
+ * Bounds streaming I/O buffers and entry-table growth (`maxEntries`), yields to the Node event loop
+ * between chunks, and enforces fail-closed tar-slip, symlink-chain, pre-existing disk symlink,
+ * Unicode/case-folding, and uncompressed byte budget invariants.
  */
 export async function assertSafeTarArchiveAsync(
   archivePath: string,
@@ -737,6 +865,7 @@ export async function assertSafeTarArchiveAsync(
   }
   const resolvedStagingDir = path.resolve(stagingDir);
   const maxUncompressedBytes = resolveMaxUncompressedBytesBudget(opts);
+  const maxEntries = resolveMaxEntriesBudget(opts);
 
   let fh: fs.promises.FileHandle;
   try {
@@ -781,7 +910,7 @@ export async function assertSafeTarArchiveAsync(
     );
   }
 
-  const validator = new TarHeaderStreamValidator(resolvedStagingDir, maxUncompressedBytes, isGzip);
+  const validator = new TarHeaderStreamValidator(resolvedStagingDir, maxUncompressedBytes, maxEntries, isGzip);
 
   return new Promise<ValidatedTarArchiveInfo>((resolve, reject) => {
     const readStream = fh.createReadStream({
@@ -881,12 +1010,153 @@ export async function assertSafeTarArchiveAsync(
   });
 }
 
+interface ZlibSyncHandle {
+  writeSync(
+    flushFlag: number,
+    inBuf: Buffer,
+    inOff: number,
+    inLen: number,
+    outBuf: Buffer,
+    outOff: number,
+    outLen: number,
+  ): void;
+  onerror?: ((message: string, errno: number, code: string) => void) | null;
+}
+
+interface GunzipWithSyncHandle extends zlib.Gunzip {
+  readonly _handle?: ZlibSyncHandle | null;
+  readonly _writeState?: Uint32Array;
+}
+
+const EMPTY_BUFFER = Buffer.alloc(0);
+
+/**
+ * Incrementally decompresses a gzip file descriptor in fixed 64 KiB input/output chunks without
+ * buffering the whole compressed or uncompressed archive in RAM.
+ */
+function streamGunzipFdSync(
+  fd: number,
+  stSize: number,
+  maxUncompressedBytes: number,
+  validator: TarHeaderStreamValidator,
+): void {
+  const gunzip = zlib.createGunzip({ chunkSize: STREAM_CHUNK_BYTES }) as GunzipWithSyncHandle;
+  const handle = gunzip._handle;
+  const writeState = gunzip._writeState;
+
+  if (
+    typeof handle?.writeSync !== 'function' ||
+    !(writeState instanceof Uint32Array) ||
+    writeState.length < 2
+  ) {
+    try { gunzip.close(); } catch { /* ignore */ }
+    const rawArchive = Buffer.allocUnsafe(stSize);
+    let offset = 0;
+    while (offset < stSize) {
+      const n = fs.readSync(fd, rawArchive, offset, stSize - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    let tarBuf: Buffer;
+    try {
+      tarBuf = zlib.gunzipSync(
+        offset === rawArchive.byteLength ? rawArchive : rawArchive.subarray(0, offset),
+        { maxOutputLength: maxUncompressedBytes },
+      );
+    } catch (err) {
+      throw new DesktopBuildGuardrailError(
+        'UNSAFE_WORKSPACE_ARCHIVE',
+        `Failed to decompress workspace tarball (corrupt gzip or exceeds ${maxUncompressedBytes}-byte limit): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    validator.push(tarBuf);
+    return;
+  }
+
+  let zlibErr: Error | null = null;
+  const origOnError = handle.onerror;
+  handle.onerror = function onSyncZlibError(message: string, errno: number, code: string) {
+    zlibErr = Object.assign(new Error(message || 'zlib decompression failed'), { errno, code });
+    if (typeof origOnError === 'function') {
+      origOnError.call(this, message, errno, code);
+    }
+  };
+  // Prevent unhandled async 'error' event emitted when origOnError calls self.destroy(err).
+  gunzip.on('error', () => {});
+
+  const readBuf = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
+  const outBuf = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
+  const { Z_NO_FLUSH, Z_FINISH } = zlib.constants;
+
+  try {
+    let filePos = 0;
+    while (true) {
+      const bytesRead = fs.readSync(fd, readBuf, 0, STREAM_CHUNK_BYTES, filePos);
+      if (bytesRead <= 0) break;
+      filePos += bytesRead;
+      if (filePos > MAX_UNCOMPRESSED_TAR_BYTES) {
+        throw new DesktopBuildGuardrailError(
+          'UNSAFE_WORKSPACE_ARCHIVE',
+          `Failed to read workspace tarball: Archive exceeds maximum allowed size (${filePos} > ${MAX_UNCOMPRESSED_TAR_BYTES} bytes)`,
+        );
+      }
+
+      let inOff = 0;
+      let inLen = bytesRead;
+      while (true) {
+        handle.writeSync(Z_NO_FLUSH, readBuf, inOff, inLen, outBuf, 0, outBuf.byteLength);
+        if (zlibErr) throw zlibErr;
+        const availOutAfter = writeState[0]!;
+        const availInAfter = writeState[1]!;
+        const have = outBuf.byteLength - availOutAfter;
+        const consumed = inLen - availInAfter;
+        inOff += consumed;
+        inLen = availInAfter;
+        if (have > 0) {
+          validator.push(outBuf.subarray(0, have));
+        }
+        if (availOutAfter > 0 && inLen === 0) break;
+        if (have === 0 && consumed === 0) {
+          if (inLen > 0) {
+            throw Object.assign(new Error('unexpected trailing data after gzip stream'), { code: 'Z_DATA_ERROR' });
+          }
+          break;
+        }
+      }
+    }
+
+    while (true) {
+      handle.writeSync(Z_FINISH, EMPTY_BUFFER, 0, 0, outBuf, 0, outBuf.byteLength);
+      if (zlibErr) throw zlibErr;
+      const availOutAfter = writeState[0]!;
+      const have = outBuf.byteLength - availOutAfter;
+      if (have > 0) {
+        validator.push(outBuf.subarray(0, have));
+      }
+      if (availOutAfter > 0) break;
+    }
+  } catch (err) {
+    if (err instanceof DesktopBuildGuardrailError) throw err;
+    throw new DesktopBuildGuardrailError(
+      'UNSAFE_WORKSPACE_ARCHIVE',
+      `Failed to decompress workspace tarball (corrupt gzip or exceeds ${maxUncompressedBytes}-byte limit): ${err instanceof Error ? err.message : String(err)}`,
+    );
+  } finally {
+    try {
+      gunzip.close();
+    } catch {
+      // Ignore close errors
+    }
+  }
+}
+
 /**
  * Pure-Node, locale-independent 512-byte USTAR/PAX/GNU-LongLink tar header validator.
  * Supports both gzip-compressed (`.tar.gz`, magic `0x1f 0x8b`) and uncompressed (`.tar`) archives.
- * Fail-closed against gzip bombs, tar-slip (`..`, absolute, drive, `~`, NUL), disallowed
- * special-file typeflags (char/block/FIFO/unknown), hardlink escapes, and 1-hop/2-hop/N-hop
- * or out-of-order symlink-chain escapes. MUST be called BEFORE `tar -x` writes anything to disk.
+ * Fail-closed against gzip bombs, unbounded entry counts, tar-slip (`..`, absolute, drive, `~`, NUL),
+ * disallowed special-file typeflags (char/block/FIFO/unknown), hardlink escapes, pre-existing
+ * on-disk destination symlinks, and 1-hop/2-hop/N-hop or out-of-order symlink-chain escapes.
+ * MUST be called BEFORE `tar -x` writes anything to disk.
  *
  * Exposes `assertSafeTarArchiveSync.async` (`assertSafeTarArchiveAsync`) for non-blocking
  * streaming validation on async turn/build paths.
@@ -898,6 +1168,7 @@ function assertSafeTarArchiveSyncImpl(
 ): ValidatedTarArchiveInfo {
   const resolvedStagingDir = path.resolve(stagingDir);
   const maxUncompressedBytes = resolveMaxUncompressedBytesBudget(opts);
+  const maxEntries = resolveMaxEntriesBudget(opts);
 
   let fd: number;
   try {
@@ -935,7 +1206,7 @@ function assertSafeTarArchiveSyncImpl(
           `Workspace tar archive exceeds maximum allowed uncompressed size (${st.size} > ${maxUncompressedBytes} bytes)`,
         );
       }
-      const validator = new TarHeaderStreamValidator(resolvedStagingDir, maxUncompressedBytes, false);
+      const validator = new TarHeaderStreamValidator(resolvedStagingDir, maxUncompressedBytes, maxEntries, false);
       const chunkBuf = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
       let pos = 0;
       while (true) {
@@ -947,27 +1218,8 @@ function assertSafeTarArchiveSyncImpl(
       return validator.finish();
     }
 
-    const rawArchive = Buffer.allocUnsafe(st.size);
-    let offset = 0;
-    while (offset < st.size) {
-      const n = fs.readSync(fd, rawArchive, offset, st.size - offset, offset);
-      if (n <= 0) break;
-      offset += n;
-    }
-    let tarBuf: Buffer;
-    try {
-      tarBuf = zlib.gunzipSync(
-        offset === rawArchive.byteLength ? rawArchive : rawArchive.subarray(0, offset),
-        { maxOutputLength: maxUncompressedBytes },
-      );
-    } catch (err) {
-      throw new DesktopBuildGuardrailError(
-        'UNSAFE_WORKSPACE_ARCHIVE',
-        `Failed to decompress workspace tarball (corrupt gzip or exceeds ${maxUncompressedBytes}-byte limit): ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    const validator = new TarHeaderStreamValidator(resolvedStagingDir, maxUncompressedBytes, true);
-    validator.push(tarBuf);
+    const validator = new TarHeaderStreamValidator(resolvedStagingDir, maxUncompressedBytes, maxEntries, true);
+    streamGunzipFdSync(fd, st.size, maxUncompressedBytes, validator);
     return validator.finish();
   } finally {
     try {

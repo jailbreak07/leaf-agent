@@ -4,7 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import zlib, { gzipSync } from 'node:zlib';
-import { DesktopBuildGuardrailError, assertSafeTarArchiveSync } from '../src/index.ts';
+import {
+  DEFAULT_MAX_TAR_ENTRIES,
+  DesktopBuildGuardrailError,
+  assertSafeTarArchiveSync,
+  normalizeExtractedTreePermissionsSync,
+} from '../src/index.ts';
 import { assertSafeTarArchiveAsync } from '../src/tar-archive-validator.ts';
 import { buildTarCommand } from '../src/tar-command.ts';
 import { buildRawTarHeaderBlock, buildTarArchive, buildTarEntry, createPaxRecord } from './helpers/tar.ts';
@@ -395,5 +400,295 @@ describe('Node tar command building & archive safety validation', () => {
     const ac = new AbortController();
     ac.abort(new Error('turn_aborted'));
     await assert.rejects(assertSafeTarArchiveAsync(plainTarPath, stagingDir, { signal: ac.signal }), /turn_aborted/);
+  });
+
+  it('enforces maxEntries cap in both sync and async validators and rejects invalid budgets', async (t) => {
+    const tmpRoot = makeTmpDir('leaf-tar-max-entries-');
+    t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+    const stagingDir = path.join(tmpRoot, 'staging');
+    fs.mkdirSync(stagingDir, { recursive: true });
+
+    assert.ok(DEFAULT_MAX_TAR_ENTRIES >= 10_000 && DEFAULT_MAX_TAR_ENTRIES <= 131_072);
+
+    const makeZeroByteEntriesTar = (count: number): Buffer => {
+      const entries: Buffer[] = [];
+      for (let i = 0; i < count; i += 1) {
+        entries.push(buildTarEntry(`f/e-${i}.txt`, { typeflag: '0' }));
+      }
+      return buildTarArchive(entries);
+    };
+
+    const atLimitTar = makeZeroByteEntriesTar(12);
+    const overLimitTar = makeZeroByteEntriesTar(13);
+    const atLimitPath = path.join(tmpRoot, 'at-limit.tar');
+    const atLimitGzPath = path.join(tmpRoot, 'at-limit.tar.gz');
+    const overLimitPath = path.join(tmpRoot, 'over-limit.tar');
+    const overLimitGzPath = path.join(tmpRoot, 'over-limit.tar.gz');
+    fs.writeFileSync(atLimitPath, atLimitTar);
+    fs.writeFileSync(atLimitGzPath, zlib.gzipSync(atLimitTar));
+    fs.writeFileSync(overLimitPath, overLimitTar);
+    fs.writeFileSync(overLimitGzPath, zlib.gzipSync(overLimitTar));
+
+    assert.doesNotThrow(() => assertSafeTarArchiveSync(atLimitPath, stagingDir, { maxEntries: 12 }));
+    assert.doesNotThrow(() => assertSafeTarArchiveSync(atLimitGzPath, stagingDir, { maxEntries: 12 }));
+    await assert.doesNotReject(assertSafeTarArchiveAsync(atLimitPath, stagingDir, { maxEntries: 12 }));
+    await assert.doesNotReject(assertSafeTarArchiveAsync(atLimitGzPath, stagingDir, { maxEntries: 12 }));
+
+    for (const p of [overLimitPath, overLimitGzPath]) {
+      assert.throws(
+        () => assertSafeTarArchiveSync(p, stagingDir, { maxEntries: 12 }),
+        (err: unknown) =>
+          err instanceof DesktopBuildGuardrailError &&
+          err.code === 'UNSAFE_WORKSPACE_ARCHIVE' &&
+          /entry count/i.test(err.message),
+      );
+      await assert.rejects(
+        assertSafeTarArchiveAsync(p, stagingDir, { maxEntries: 12 }),
+        (err: unknown) =>
+          err instanceof DesktopBuildGuardrailError &&
+          err.code === 'UNSAFE_WORKSPACE_ARCHIVE' &&
+          /entry count/i.test(err.message),
+      );
+    }
+
+    for (const invalid of [0, -5, 0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.throws(
+        () => assertSafeTarArchiveSync(atLimitPath, stagingDir, { maxEntries: invalid }),
+        (err: unknown) => err instanceof DesktopBuildGuardrailError && err.code === 'UNSAFE_WORKSPACE_ARCHIVE',
+      );
+      await assert.rejects(
+        assertSafeTarArchiveAsync(atLimitPath, stagingDir, { maxEntries: invalid }),
+        (err: unknown) => err instanceof DesktopBuildGuardrailError && err.code === 'UNSAFE_WORKSPACE_ARCHIVE',
+      );
+    }
+
+    // Metadata header flood (empty global PAX headers) must also fail closed under maxEntries
+    const floodEntries: Buffer[] = [];
+    for (let i = 0; i < 65; i += 1) {
+      floodEntries.push(buildTarEntry('GlobalPax', { typeflag: 'g' }));
+    }
+    floodEntries.push(fileEntry('ok.txt', 'ok'));
+    const floodPath = path.join(tmpRoot, 'pax-flood.tar');
+    fs.writeFileSync(floodPath, buildTarArchive(floodEntries));
+    assert.throws(
+      () => assertSafeTarArchiveSync(floodPath, stagingDir, { maxEntries: 10 }),
+      (err: unknown) =>
+        err instanceof DesktopBuildGuardrailError &&
+        err.code === 'UNSAFE_WORKSPACE_ARCHIVE' &&
+        /metadata header count/i.test(err.message),
+    );
+  });
+
+  it('assertSafeTarArchiveSync streams .tar.gz in bounded chunks (0 gunzipSync/readFileSync calls) and rejects sync gzip bombs, corrupt, truncated, and trailing-garbage gzip', (t) => {
+    const tmpRoot = makeTmpDir('leaf-sync-stream-gz-');
+    t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+    const stagingDir = path.join(tmpRoot, 'staging');
+    fs.mkdirSync(stagingDir, { recursive: true });
+
+    const validRawTar = buildTarArchive([
+      buildTarEntry('big.bin', { typeflag: '0', content: Buffer.alloc(300 * 1024, 0x62) }),
+      fileEntry('note.txt', 'ok\n'),
+    ]);
+    const validGzPath = path.join(tmpRoot, 'valid.tar.gz');
+    const validGzBuf = zlib.gzipSync(validRawTar);
+    fs.writeFileSync(validGzPath, validGzBuf);
+
+    // Multi-member gzip concatenation of two valid halves of a tar archive
+    const splitAt = Math.floor(validRawTar.byteLength / 2);
+    const multiMemberGzPath = path.join(tmpRoot, 'multi-member.tar.gz');
+    fs.writeFileSync(
+      multiMemberGzPath,
+      Buffer.concat([
+        zlib.gzipSync(validRawTar.subarray(0, splitAt)),
+        zlib.gzipSync(validRawTar.subarray(splitAt)),
+      ]),
+    );
+
+    // High-ratio gzip bomb (16 MiB zeros -> ~16 KiB compressed)
+    const bombTar = buildTarArchive([
+      buildTarEntry('bomb.zero', { typeflag: '0', content: Buffer.alloc(16 * 1024 * 1024, 0) }),
+    ]);
+    const bombGzPath = path.join(tmpRoot, 'sync-bomb.tar.gz');
+    fs.writeFileSync(bombGzPath, zlib.gzipSync(bombTar, { level: 9 }));
+    assert.ok(fs.statSync(bombGzPath).size < 64 * 1024);
+
+    let gunzipSyncCalls = 0;
+    let readFileSyncCalls = 0;
+    const origGunzipSync = zlib.gunzipSync;
+    const origReadFileSync = fs.readFileSync;
+    zlib.gunzipSync = ((...args: Parameters<typeof zlib.gunzipSync>) => {
+      gunzipSyncCalls += 1;
+      return origGunzipSync(...args);
+    }) as typeof zlib.gunzipSync;
+    fs.readFileSync = ((...args: Parameters<typeof fs.readFileSync>) => {
+      readFileSyncCalls += 1;
+      return origReadFileSync(...args);
+    }) as typeof fs.readFileSync;
+
+    try {
+      const info = assertSafeTarArchiveSync(validGzPath, stagingDir);
+      assert.deepEqual(info, { uncompressedBytes: validRawTar.byteLength, isGzip: true });
+
+      const multiInfo = assertSafeTarArchiveSync(multiMemberGzPath, stagingDir);
+      assert.deepEqual(multiInfo, { uncompressedBytes: validRawTar.byteLength, isGzip: true });
+
+      assert.throws(
+        () => assertSafeTarArchiveSync(bombGzPath, stagingDir, { maxUncompressedBytes: 256 * 1024 }),
+        (err: unknown) =>
+          err instanceof DesktopBuildGuardrailError &&
+          err.code === 'UNSAFE_WORKSPACE_ARCHIVE' &&
+          /limit|exceeds/i.test(err.message),
+      );
+
+      assert.equal(gunzipSyncCalls, 0, 'sync gzip validator must stream chunks instead of calling gunzipSync');
+      assert.equal(readFileSyncCalls, 0, 'sync gzip validator must not buffer full file via readFileSync');
+    } finally {
+      zlib.gunzipSync = origGunzipSync;
+      fs.readFileSync = origReadFileSync;
+    }
+
+    // Corrupt CRC, truncated gzip, and trailing garbage must all fail closed
+    const badCrc = Buffer.from(validGzBuf);
+    badCrc[badCrc.byteLength - 5]! ^= 0xff;
+    const badCrcPath = path.join(tmpRoot, 'bad-crc.tar.gz');
+    fs.writeFileSync(badCrcPath, badCrc);
+
+    const truncPath = path.join(tmpRoot, 'trunc.tar.gz');
+    fs.writeFileSync(truncPath, validGzBuf.subarray(0, validGzBuf.byteLength - 8));
+
+    const trailingPath = path.join(tmpRoot, 'trailing.tar.gz');
+    fs.writeFileSync(trailingPath, Buffer.concat([validGzBuf, Buffer.from('TRAILING_NON_GZIP')]));
+
+    for (const p of [badCrcPath, truncPath, trailingPath]) {
+      assert.throws(
+        () => assertSafeTarArchiveSync(p, stagingDir),
+        (err: unknown) => err instanceof DesktopBuildGuardrailError && err.code === 'UNSAFE_WORKSPACE_ARCHIVE',
+        `Expected UNSAFE_WORKSPACE_ARCHIVE for ${path.basename(p)}`,
+      );
+    }
+  });
+
+  it('rejects pre-existing on-disk symlinks along traversed destination paths in both sync and async validators', async (t) => {
+    const tmpRoot = makeTmpDir('leaf-tar-disk-symlink-');
+    t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+    const outsideDir = path.join(tmpRoot, 'outside');
+    const wsDir = path.join(tmpRoot, 'ws');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.mkdirSync(path.join(wsDir, 'safe'), { recursive: true });
+    fs.writeFileSync(path.join(outsideDir, 'victim.txt'), 'original', 'utf8');
+    fs.symlinkSync('../outside', path.join(wsDir, 'sub'));
+    fs.symlinkSync('../outside', path.join(wsDir, 'unrelated_link'));
+
+    const writeTar = (name: string, entries: Buffer[]): string => {
+      const p = path.join(tmpRoot, `${name}.tar.gz`);
+      fs.writeFileSync(p, zlib.gzipSync(buildTarArchive(entries)));
+      return p;
+    };
+
+    const traverseFileTar = writeTar('traverse-file', [fileEntry('sub/pwn.txt', 'owned')]);
+    const collideDirTar = writeTar('collide-dir', [dirEntry('sub/')]);
+    const hardlinkThroughDiskSymlinkTar = writeTar('hl-disk-symlink', [
+      hardlinkEntry('safe/hl.txt', 'sub/victim.txt'),
+    ]);
+    const symlinkThroughDiskSymlinkTar = writeTar('sym-disk-symlink', [
+      symlinkEntry('safe/chain', '../sub/..'),
+    ]);
+    const safeUnrelatedTar = writeTar('safe-unrelated', [fileEntry('safe/ok.txt', 'ok')]);
+
+    for (const p of [traverseFileTar, collideDirTar, hardlinkThroughDiskSymlinkTar, symlinkThroughDiskSymlinkTar]) {
+      assert.throws(
+        () => assertSafeTarArchiveSync(p, wsDir),
+        (err: unknown) =>
+          err instanceof DesktopBuildGuardrailError &&
+          err.code === 'UNSAFE_WORKSPACE_ARCHIVE' &&
+          /pre-existing symlink/i.test(err.message),
+        `Expected sync rejection for ${path.basename(p)}`,
+      );
+      await assert.rejects(
+        assertSafeTarArchiveAsync(p, wsDir),
+        (err: unknown) =>
+          err instanceof DesktopBuildGuardrailError &&
+          err.code === 'UNSAFE_WORKSPACE_ARCHIVE' &&
+          /pre-existing symlink/i.test(err.message),
+        `Expected async rejection for ${path.basename(p)}`,
+      );
+    }
+
+    // Symlink stagingDir itself must be rejected
+    const symlinkStaging = path.join(tmpRoot, 'ws-link');
+    fs.symlinkSync(wsDir, symlinkStaging);
+    assert.throws(
+      () => assertSafeTarArchiveSync(safeUnrelatedTar, symlinkStaging),
+      (err: unknown) => err instanceof DesktopBuildGuardrailError && err.code === 'UNSAFE_WORKSPACE_ARCHIVE',
+    );
+    await assert.rejects(
+      assertSafeTarArchiveAsync(safeUnrelatedTar, symlinkStaging),
+      (err: unknown) => err instanceof DesktopBuildGuardrailError && err.code === 'UNSAFE_WORKSPACE_ARCHIVE',
+    );
+
+    // Unrelated pre-existing symlink not touched by archive entries stays allowed
+    assert.doesNotThrow(() => assertSafeTarArchiveSync(safeUnrelatedTar, wsDir));
+    await assert.doesNotReject(assertSafeTarArchiveAsync(safeUnrelatedTar, wsDir));
+
+    // Non-existent stagingDir (ENOENT) remains allowed
+    const freshStaging = path.join(tmpRoot, 'not-created-yet');
+    assert.doesNotThrow(() => assertSafeTarArchiveSync(safeUnrelatedTar, freshStaging));
+    await assert.doesNotReject(assertSafeTarArchiveAsync(safeUnrelatedTar, freshStaging));
+  });
+
+  it('normalizes extracted 0555/0444/0000 modes to owner rwx/rw without following symlinks so cleanup never fails with EACCES', (t) => {
+    if (!hasSystemTar) {
+      t.skip('[PLATFORM_ONLY] requires system tar binary');
+      return;
+    }
+    const tmpRoot = makeTmpDir('leaf-tar-ro-modes-');
+    t.after(() => {
+      normalizeExtractedTreePermissionsSync(tmpRoot);
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    });
+
+    const outsideDir = path.join(tmpRoot, 'outside');
+    const wsDir = path.join(tmpRoot, 'ws');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.mkdirSync(wsDir, { recursive: true });
+    const outsideFile = path.join(outsideDir, 'keep-ro.txt');
+    fs.writeFileSync(outsideFile, 'do-not-chmod', 'utf8');
+    if (process.platform !== 'win32') {
+      fs.chmodSync(outsideFile, 0o444);
+    }
+
+    const roArchive = buildTarArchive([
+      buildTarEntry('ro_dir/', { typeflag: '5', mode: 0o555 }),
+      buildTarEntry('ro_dir/inner.txt', { typeflag: '0', mode: 0o444, content: Buffer.from('inner\n') }),
+      buildTarEntry('zero_dir/', { typeflag: '5', mode: 0o000 }),
+      buildTarEntry('zero_dir/nested.txt', { typeflag: '0', mode: 0o000, content: Buffer.from('nested\n') }),
+      buildTarEntry('exec.sh', { typeflag: '0', mode: 0o555, content: Buffer.from('#!/bin/sh\necho ok\n') }),
+    ]);
+    const tarPath = path.join(tmpRoot, 'ro-modes.tar.gz');
+    fs.writeFileSync(tarPath, zlib.gzipSync(roArchive));
+
+    assert.doesNotThrow(() => assertSafeTarArchiveSync(tarPath, wsDir));
+    const extract = buildTarCommand('extract-gzip', tarPath, wsDir);
+    execFileSync('tar', extract.args, { cwd: extract.cwd });
+
+    // Place a symlink pointing to the outside 0444 file before normalizing to verify lstat safety
+    if (process.platform !== 'win32') {
+      fs.symlinkSync(outsideFile, path.join(wsDir, 'ext-link.txt'));
+    }
+
+    normalizeExtractedTreePermissionsSync(wsDir);
+
+    if (process.platform !== 'win32') {
+      assert.equal(fs.lstatSync(path.join(wsDir, 'ro_dir')).mode & 0o700, 0o700);
+      assert.equal(fs.lstatSync(path.join(wsDir, 'ro_dir/inner.txt')).mode & 0o600, 0o600);
+      assert.equal(fs.lstatSync(path.join(wsDir, 'zero_dir')).mode & 0o700, 0o700);
+      assert.equal(fs.lstatSync(path.join(wsDir, 'zero_dir/nested.txt')).mode & 0o600, 0o600);
+      assert.equal(fs.lstatSync(path.join(wsDir, 'exec.sh')).mode & 0o700, 0o700, 'must preserve +x on 0555 script');
+      assert.equal(fs.lstatSync(outsideFile).mode & 0o777, 0o444, 'must never follow symlinks to chmod external targets');
+    }
+
+    // Subsequent recursive removal must succeed cleanly with zero EACCES
+    fs.rmSync(wsDir, { recursive: true, force: true });
+    assert.equal(fs.existsSync(wsDir), false);
   });
 });

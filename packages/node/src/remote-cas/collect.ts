@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { isSensitiveFilePath } from '../../../platform/src/index.ts';
+import { isPathWithinOrEqual, isSensitiveFilePath } from '../../../platform/src/index.ts';
 import {
   computeSha256,
   computeSha256Async,
@@ -393,8 +393,28 @@ function walkWorkspaceFiles(
 }
 
 export function pruneUnlistedWorkspaceFiles(root: string, targets: ReadonlySet<string>): void {
-  walkWorkspaceFiles(root, fs.realpathSync.native(root), (_name, target) => {
-    if (!targets.has(target)) fs.unlinkSync(target);
+  const canonicalRoot = fs.realpathSync.native(root);
+  walkWorkspaceFiles(root, canonicalRoot, (_name, target) => {
+    if (targets.has(target)) return;
+    try {
+      fs.unlinkSync(target);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (process.platform !== 'win32' && (code === 'EACCES' || code === 'EPERM')) {
+        const parent = path.dirname(target);
+        if (isPathWithinOrEqual(parent, canonicalRoot)) {
+          try {
+            const pst = fs.lstatSync(parent);
+            if (!pst.isSymbolicLink() && pst.isDirectory() && (pst.mode & 0o700) !== 0o700) {
+              fs.chmodSync(parent, (pst.mode & 0o777) | 0o700);
+            }
+          } catch { /* retry unlink to surface underlying error */ }
+        }
+        fs.unlinkSync(target);
+        return;
+      }
+      throw err;
+    }
   });
 }
 

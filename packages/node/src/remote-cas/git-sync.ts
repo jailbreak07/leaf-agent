@@ -25,6 +25,7 @@ import {
 } from '../git-sync.ts';
 import { sanitizeOutboundText } from '../guardrails/index.ts';
 import type { GitSyncManifest, GitSyncUntrackedFile } from '../protocol.ts';
+import { normalizeExtractedTreePermissionsSync } from '../tar-command.ts';
 import {
   fetchMissingCasBlobsAsync,
   formatUntrackedOmissionWarning,
@@ -663,8 +664,19 @@ function clearNonSymlinkObstaclesSync(targetAbs: string, canonicalRoot: string, 
   }
   try {
     const st = fs.lstatSync(targetAbs);
-    if (st.isDirectory()) fs.rmSync(targetAbs, { recursive: true, force: true });
-    else if (removeExistingFile) fs.unlinkSync(targetAbs);
+    if (st.isDirectory()) {
+      try {
+        fs.rmSync(targetAbs, { recursive: true, force: true });
+      } catch (rmErr) {
+        const code = (rmErr as NodeJS.ErrnoException).code;
+        if (code === 'EACCES' || code === 'EPERM') {
+          normalizeExtractedTreePermissionsSync(targetAbs);
+          fs.rmSync(targetAbs, { recursive: true, force: true });
+        } else {
+          throw rmErr;
+        }
+      }
+    } else if (removeExistingFile) fs.unlinkSync(targetAbs);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }

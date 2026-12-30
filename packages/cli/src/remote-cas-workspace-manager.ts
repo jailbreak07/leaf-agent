@@ -16,7 +16,11 @@ import {
   type ProcessIdentity,
 } from '../../platform/src/index.ts';
 import { parseCumulativeRecord, type SessionCumulativeUsage } from '../../runner/src/index.ts';
-import { isValidGitCommitSha, sanitizeOutboundText } from '../../node/src/index.ts';
+import {
+  isValidGitCommitSha,
+  normalizeExtractedTreePermissionsSync,
+  sanitizeOutboundText,
+} from '../../node/src/index.ts';
 
 export const DEFAULT_REMOTE_WORKSPACE_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_REMOTE_TURN_ORPHAN_MAX_AGE_MS = 2 * 60 * 60 * 1000;
@@ -139,34 +143,12 @@ export function formatPriorTurnsContext(priorTurns: readonly RemoteWorkspacePrio
   return lines.join('\n');
 }
 
-function makeTreeRemovableSync(targetPath: string): void {
-  let st: fs.Stats;
-  try {
-    st = fs.lstatSync(targetPath);
-  } catch {
-    return;
-  }
-  if (st.isSymbolicLink()) return;
-  if (st.isDirectory()) {
-    try { fs.chmodSync(targetPath, 0o700); } catch { /* best-effort */ }
-    let entries: string[] = [];
-    try { entries = fs.readdirSync(targetPath); } catch { return; }
-    for (const entry of entries) {
-      makeTreeRemovableSync(path.join(targetPath, entry));
-    }
-  } else {
-    try { fs.chmodSync(targetPath, 0o600); } catch { /* best-effort */ }
-  }
-}
-
 function removeTreeSync(targetDir: string): void {
   try {
     fs.rmSync(targetDir, { recursive: true, force: true });
     return;
   } catch { /* fall through to chmod-assisted retry */ }
-  if (process.platform !== 'win32') {
-    makeTreeRemovableSync(targetDir);
-  }
+  normalizeExtractedTreePermissionsSync(targetDir);
   try {
     fs.rmSync(targetDir, { recursive: true, force: true });
   } catch { /* best-effort cleanup */ }
