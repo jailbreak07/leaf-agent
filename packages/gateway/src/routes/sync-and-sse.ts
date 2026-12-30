@@ -168,7 +168,7 @@ interface StoreSyncHub {
   syncPolling: boolean; hasDeferredSync: boolean;
   pendingSyncPoke: boolean; pendingForceSync: boolean; wakeScheduled: boolean;
   idlePollTicks: number; pollTickCounter: number;
-  workBasisRev: number; dbEpoch: string; syncGeneration: number;
+  workBasisRev: number; epoch: string; dbEpoch: string; syncGeneration: number;
   droppedLiveFrames: number;
   workPathAliases?: Readonly<Record<string, string>>;
   managedRuntime: boolean;
@@ -404,9 +404,11 @@ function fenceSyncSubscriberEpoch(
   store: GatewayRoStore,
   hub: StoreSyncHub,
   sub: SyncSubscriber,
+  knownEpoch?: { epoch: string; dbEpoch: string },
 ): boolean {
   if (sub.closed) return false;
-  const current = getSyncEpoch(store);
+  const current = knownEpoch ?? resolveCachedHubSyncEpoch(store, hub);
+  if (sub.closed) return false;
   if (sub.dbEpoch === current.dbEpoch && hub.dbEpoch === current.dbEpoch) return true;
   // Drop queued live frames before reconciliation. A partial sync frame has
   // already written an incomplete JSON event and can never safely receive a
@@ -417,7 +419,7 @@ function fenceSyncSubscriberEpoch(
     abortSlowSubscriber(sub);
     return false;
   }
-  reconcileSyncHubEpoch(store, hub, current.dbEpoch);
+  reconcileSyncHubEpoch(store, hub, current.dbEpoch, current.epoch);
   if (!sub.closed) {
     sendResetAndClose(sub, {
       epoch: current.epoch,
@@ -504,7 +506,7 @@ function deliverLiveFrameToSubscriber(
       abortSlowSubscriber(sub);
       return false;
     }
-    if (shouldShedLiveDisposableFrame(sub, frame.buf.byteLength)) {
+    if (shouldShedLiveDisposableFrame(sub, frame.event ? estimateLiveEventBytes(frame.event) : frame.buf.byteLength)) {
       sub.droppedLiveFrames += 1;
       hub.droppedLiveFrames += 1;
       return false;
@@ -557,28 +559,116 @@ function isInternalWorklogTokenEvent(ev: SyncLiveEvent): boolean {
   return ev.kind === 'token' && (ev.meta?.internal === true || ev.meta?.channel === 'worklog');
 }
 
-function mergeLiveDelta(a: SyncLiveEvent | undefined, b: SyncLiveEvent): SyncLiveEvent | undefined {
+const MERGE_LIVE_META_KEYS = [
+  'channel', 'internal', 'issueId', 'issue_id', 'refId', 'ref_id',
+  'itemId', 'item_id', 'messageId', 'message_id', 'callId', 'mainInputSeq', 'main_input_seq',
+] as const;
+
+function hasMergeMetaKeys(meta: Record<string, unknown> | undefined): boolean {
+  if (!meta) return false;
+  for (let i = 0; i < MERGE_LIVE_META_KEYS.length; i += 1) {
+    if (meta[MERGE_LIVE_META_KEYS[i]!] !== undefined) return true;
+  }
+  return false;
+}
+
+function canMergeLiveDelta(a: SyncLiveEvent | undefined, b: SyncLiveEvent, aSimpleMeta = false): boolean {
   if (!a || a.kind !== b.kind || (b.kind !== 'token' && b.kind !== 'thinking' && b.kind !== 'tool_stdout') ||
       a.turnId !== b.turnId || a.toolName !== b.toolName || !a.text || !b.text ||
       (b.kind === 'thinking' && b.ts - a.ts > 2_000) ||
-      a.liveSeq === undefined || b.liveSeq !== a.liveSeq + 1 || a.text.length + b.text.length > 64 * 1024) return;
-  for (const key of ['channel', 'internal', 'issueId', 'issue_id', 'refId', 'ref_id', 'itemId', 'item_id', 'messageId', 'message_id', 'callId', 'mainInputSeq', 'main_input_seq']) {
-    if (a.meta?.[key] !== b.meta?.[key]) return;
+      a.liveSeq === undefined || b.liveSeq !== a.liveSeq + 1 || a.text.length + b.text.length > 64 * 1024) return false;
+  const bMeta = b.meta;
+  if (aSimpleMeta && !bMeta) return true;
+  const aMeta = a.meta;
+  if (aMeta !== bMeta) {
+    for (let i = 0; i < MERGE_LIVE_META_KEYS.length; i += 1) {
+      const key = MERGE_LIVE_META_KEYS[i]!;
+      if (aMeta?.[key] !== bMeta?.[key]) return false;
+    }
   }
-  return { ...b, text: a.text + b.text, meta: { ...b.meta, liveSeqStart: a.meta?.liveSeqStart ?? a.liveSeq } };
+  return true;
+}
+
+function mergeLiveDelta(a: SyncLiveEvent | undefined, b: SyncLiveEvent): SyncLiveEvent | undefined {
+  if (!canMergeLiveDelta(a, b)) return;
+  const prev = a!;
+  const liveSeqStart = prev.meta?.liveSeqStart ?? prev.liveSeq;
+  const meta = b.meta ? { ...b.meta, liveSeqStart } : { liveSeqStart };
+  const merged: SyncLiveEvent = {
+    actorId: b.actorId,
+    kind: b.kind,
+    ts: b.ts,
+    liveSeq: b.liveSeq,
+    text: prev.text! + b.text!,
+    meta,
+  };
+  if (b.turnId !== undefined) merged.turnId = b.turnId;
+  if (b.toolName !== undefined) merged.toolName = b.toolName;
+  if (b.exitCode !== undefined) merged.exitCode = b.exitCode;
+  return merged;
+}
+
+class LazyLiveFrame implements BufferedLiveFrame {
+  readonly disposable: boolean;
+  readonly event: SyncLiveEvent;
+  readonly simpleMeta: boolean;
+  chunkStart?: number;
+  textEnd?: number;
+  snapshotted = false;
+  private _buf?: Buffer;
+
+  constructor(disposable: boolean, event: SyncLiveEvent, chunkStart?: number, textEnd?: number, simpleMeta?: boolean) {
+    this.disposable = disposable;
+    this.event = event;
+    this.chunkStart = chunkStart;
+    this.textEnd = textEnd;
+    this.simpleMeta = simpleMeta ?? !hasMergeMetaKeys(event.meta);
+  }
+
+  get hasBuf(): boolean {
+    return this._buf !== undefined;
+  }
+
+  get buf(): Buffer {
+    return (this._buf ??= Buffer.from(`event: live\ndata: ${JSON.stringify(this.event)}\n\n`));
+  }
+}
+
+// Lightweight UTF-8 wire-size estimate that avoids eagerly triggering lazy
+// single-frame JSON.stringify + Buffer allocation on batched or shed frames.
+function estimateLiveEventBytes(ev: SyncLiveEvent): number {
+  let bytes = 112 + ev.actorId.length;
+  if (ev.turnId) bytes += ev.turnId.length;
+  if (ev.toolName) bytes += ev.toolName.length;
+  if (ev.text) bytes += Buffer.byteLength(ev.text, 'utf8');
+  if (ev.meta) {
+    for (const k in ev.meta) {
+      if (!Object.prototype.hasOwnProperty.call(ev.meta, k)) continue;
+      const v = ev.meta[k];
+      bytes += k.length + 6;
+      if (typeof v === 'string') bytes += Buffer.byteLength(v, 'utf8');
+      else if (typeof v === 'number' || typeof v === 'boolean') bytes += 16;
+      else if (v !== null && v !== undefined) bytes += 64;
+    }
+  }
+  return bytes;
 }
 
 // Serialize a growing snapshot only when it actually has a reader.
-function serializeLiveFrame(ev: SyncLiveEvent, liveSeq: number, keepalive = false): BufferedLiveFrame {
+function serializeLiveFrame(ev: SyncLiveEvent, liveSeq: number, keepalive = false, ownedEvent = false): LazyLiveFrame {
   const disposable = keepalive || ev.kind === 'token' || ev.kind === 'thinking' || ev.kind === 'tool_stdout';
-  const event = { ...ev, liveSeq };
-  let buf: Buffer | undefined;
-  return { disposable, event, get buf() { return buf ??= Buffer.from(`event: live\ndata: ${JSON.stringify(event)}\n\n`); } };
+  const event = ownedEvent ? (ev.liveSeq = liveSeq, ev) : { ...ev, liveSeq };
+  return new LazyLiveFrame(disposable, event);
 }
 
-function flushLiveBatch(store: GatewayRoStore, hub: StoreSyncHub, sub: SyncSubscriber): void {
+function flushLiveBatch(
+  store: GatewayRoStore,
+  hub: StoreSyncHub,
+  sub: SyncSubscriber,
+  knownEpoch?: { epoch: string; dbEpoch: string },
+): boolean {
   const batch = sub.liveBatch;
-  if (!batch || !batch.events.length) return;
+  if (!batch || !batch.events.length) return false;
   if (batch.timer) clearTimeout(batch.timer);
   batch.timer = undefined;
   const events = batch.events;
@@ -586,11 +676,11 @@ function flushLiveBatch(store: GatewayRoStore, hub: StoreSyncHub, sub: SyncSubsc
   batch.lastFlushAt = Date.now();
   batch.lastByActor.clear();
   batch.bytes = 0;
-  if (sub.closed || !fenceSyncSubscriberEpoch(store, hub, sub)) return;
+  if (sub.closed || !fenceSyncSubscriberEpoch(store, hub, sub, knownEpoch)) return false;
   const payload = events.length === 1 ? sseFrame('live', events[0]) : sseFrame('live_batch', events);
   // Preserve complete text across a drain. The bounded catch-up queue will reset
   // a stalled subscriber if necessary instead of punching holes in a reply.
-  deliverLiveFrameToSubscriber(store, hub, sub, { buf: Buffer.from(payload), disposable: false }, sub.dbEpoch);
+  return deliverLiveFrameToSubscriber(store, hub, sub, { buf: Buffer.from(payload), disposable: false }, sub.dbEpoch);
 }
 
 // Sequence numbers count deltas, not characters. A turn-relative UTF-16 offset
@@ -602,31 +692,46 @@ function liveBatchEvent(frame: BufferedLiveFrame): SyncLiveEvent {
   };
 }
 
-function queueLiveDelta(store: GatewayRoStore, hub: StoreSyncHub, sub: SyncSubscriber, frame: BufferedLiveFrame): void {
+function queueLiveDelta(
+  store: GatewayRoStore,
+  hub: StoreSyncHub,
+  sub: SyncSubscriber,
+  frame: BufferedLiveFrame,
+  resolveEpoch: () => { epoch: string; dbEpoch: string },
+): boolean {
   const batch = sub.liveBatch!, event = liveBatchEvent(frame);
   const index = batch.lastByActor.get(event.actorId);
   // A live batch must never straddle two replay chunks. Otherwise a later
   // 64 KiB replay could overlap the middle of a chunk already on screen.
   const merged = index === undefined || frame.chunkStart !== batch.events[index]?.meta?.liveChunkStart
     ? undefined : mergeLiveDelta(batch.events[index], event);
-  if (merged) batch.events[index!] = merged;
-  else {
+  if (merged) {
+    batch.events[index!] = merged;
+    batch.bytes += event.text ? Buffer.byteLength(event.text, 'utf8') : 0;
+  } else {
     batch.lastByActor.set(event.actorId, batch.events.length);
     batch.events.push(event);
+    batch.bytes += estimateLiveEventBytes(event);
   }
-  batch.bytes += frame.buf.byteLength;
-  if (batch.bytes >= Math.min(128 * 1024, sub.liveShedHighWaterBytes)) flushLiveBatch(store, hub, sub);
-  else if (!batch.timer) {
+  if (batch.bytes >= Math.min(128 * 1024, sub.liveShedHighWaterBytes)) {
+    return flushLiveBatch(store, hub, sub, resolveEpoch());
+  }
+  if (!batch.timer) {
     const last = batch.lastFlushAt;
     const elapsed = last === undefined ? LIVE_BATCH_MS : Date.now() - last;
-    if (elapsed >= LIVE_BATCH_MS || elapsed < 0) return flushLiveBatch(store, hub, sub);
-    batch.timer = setTimeout(() => flushLiveBatch(store, hub, sub), LIVE_BATCH_MS - elapsed);
+    if (elapsed >= LIVE_BATCH_MS || elapsed < 0) return flushLiveBatch(store, hub, sub, resolveEpoch());
+    batch.timer = setTimeout(() => { flushLiveBatch(store, hub, sub); }, LIVE_BATCH_MS - elapsed);
     batch.timer.unref?.();
   }
+  return !sub.closed;
 }
 
-function recordActiveLiveFrame(store: GatewayRoStore, hub: StoreSyncHub, ev: SyncLiveEvent): BufferedLiveFrame | null {
-  if (isReleaseCanaryActorId(ev.actorId)) { hub.activeLiveTurns.delete(ev.actorId); return null; }
+function recordActiveLiveFrame(
+  store: GatewayRoStore,
+  hub: StoreSyncHub,
+  ev: SyncLiveEvent,
+  hasSubscribers: boolean,
+): BufferedLiveFrame | null {
   const now = Date.now();
   if (now >= hub.nextLiveSweep) {
     hub.nextLiveSweep = now + 60_000;
@@ -640,7 +745,7 @@ function recordActiveLiveFrame(store: GatewayRoStore, hub: StoreSyncHub, ev: Syn
   }
   // Kernel announces the stop immediately. A trailing runner flush or
   // terminal event for that turn must not reopen or settle the stream again.
-  if (ev.turnId && hub.interruptedTurns.get(ev.actorId) === ev.turnId) return null;
+  if (ev.turnId && hub.interruptedTurns.size > 0 && hub.interruptedTurns.get(ev.actorId) === ev.turnId) return null;
   if (ev.turnId && ev.kind === 'status' && ev.text === 'interrupted' && ev.meta?.controlOp === 'actor.interrupt') {
     hub.interruptedTurns.set(ev.actorId, ev.turnId, Buffer.byteLength(ev.actorId) + Buffer.byteLength(ev.turnId));
   }
@@ -649,7 +754,7 @@ function recordActiveLiveFrame(store: GatewayRoStore, hub: StoreSyncHub, ev: Syn
     const liveSeq = entry && (!entry.turnId || !ev.turnId || entry.turnId === ev.turnId) ? entry.nextLiveSeq : 1;
     hub.activeLiveTurns.delete(ev.actorId);
     hub.runningSnapshot?.ids.delete(ev.actorId);
-    return serializeLiveFrame(ev, liveSeq);
+    return hasSubscribers ? serializeLiveFrame(ev, liveSeq, false, true) : null;
   }
   const keepalive = isRunningStatusKeepalive(ev);
   if (keepalive) {
@@ -672,51 +777,81 @@ function recordActiveLiveFrame(store: GatewayRoStore, hub: StoreSyncHub, ev: Syn
     } else if (!entry.turnId && ev.turnId) {
       entry.turnId = ev.turnId;
     }
+    const prevUpdatedAt = entry.updatedAt;
     entry.updatedAt = now;
-    hub.activeLiveTurns.delete(ev.actorId);
-    hub.activeLiveTurns.set(ev.actorId, entry);
+    // Refresh Map LRU order when at hard capacity or after >=1s quiet so token
+    // bursts below the 2048-actor cap do not thrash Map delete/set on every delta.
+    if (hub.activeLiveTurns.size >= MAX_ACTIVE_LIVE_ACTORS || now - prevUpdatedAt >= 1000) {
+      hub.activeLiveTurns.delete(ev.actorId);
+      hub.activeLiveTurns.set(ev.actorId, entry);
+    }
   } else {
     if (!makeLiveTurnRoom(store, hub, ev.actorId, now)) return null;
     entry = { turnId: ev.turnId ?? null, nextLiveSeq: 1, textEnd: 0, updatedAt: now, frames: [], lastFrameKeepalive: false, truncatedStepsCount: 0 };
     hub.activeLiveTurns.set(ev.actorId, entry);
   }
-  if (ev.meta?.liveSeqStart !== undefined || ev.meta?.liveChunkStart !== undefined || ev.meta?.liveTextEnd !== undefined) {
+  if (ev.meta && (ev.meta.liveSeqStart !== undefined || ev.meta.liveChunkStart !== undefined || ev.meta.liveTextEnd !== undefined)) {
     // Only the gateway can declare a range of consecutive wire sequences.
     ev.meta = { ...ev.meta };
     delete ev.meta.liveSeqStart;
     delete ev.meta.liveChunkStart;
     delete ev.meta.liveTextEnd;
   }
-  const frame = serializeLiveFrame(ev, entry.nextLiveSeq++, keepalive);
-  if (frame.disposable && !keepalive && ev.text) {
-    frame.textEnd = entry.textEnd += ev.text.length;
-    frame.chunkStart = frame.event!.liveSeq;
+  const liveSeq = entry.nextLiveSeq++;
+  const disposable = keepalive || ev.kind === 'token' || ev.kind === 'thinking' || ev.kind === 'tool_stdout';
+  ev.liveSeq = liveSeq;
+  let textEnd: number | undefined;
+  let chunkStart: number | undefined;
+  if (disposable && !keepalive && ev.text) {
+    textEnd = entry.textEnd += ev.text.length;
+    chunkStart = liveSeq;
   }
   if (isInternalWorklogTokenEvent(ev)) {
-    return frame;
+    return hasSubscribers ? new LazyLiveFrame(disposable, ev, chunkStart, textEnd) : null;
   }
   if (keepalive && entry.frames.length > 0) {
+    const frame = new LazyLiveFrame(disposable, ev, chunkStart, textEnd);
     if (entry.lastFrameKeepalive) entry.frames[entry.frames.length - 1] = frame;
     else if (entry.frames.length < MAX_ACTIVE_LIVE_EVENTS_PER_ACTOR) {
       entry.frames.push(frame);
       entry.lastFrameKeepalive = true;
     }
-    return frame;
+    return hasSubscribers ? frame : null;
   }
-  const merged = mergeLiveDelta(entry.frames.at(-1)?.event, frame.event!);
-  if (merged) {
-    const snapshot = serializeLiveFrame(merged, merged.liveSeq!);
-    snapshot.textEnd = frame.textEnd;
-    snapshot.chunkStart = frame.chunkStart = entry.frames.at(-1)!.chunkStart;
-    entry.frames[entry.frames.length - 1] = snapshot;
-  } else {
-    if (entry.frames.length >= MAX_ACTIVE_LIVE_EVENTS_PER_ACTOR) {
-      evictOneActiveLiveFrame(entry);
+  const lastFrame = entry.frames.length > 0 ? entry.frames[entry.frames.length - 1] : undefined;
+  const lastSimpleMeta = lastFrame instanceof LazyLiveFrame ? lastFrame.simpleMeta : false;
+  if (lastFrame && canMergeLiveDelta(lastFrame.event, ev, lastSimpleMeta)) {
+    const mergedChunkStart = lastFrame.chunkStart;
+    if (lastFrame instanceof LazyLiveFrame && !lastFrame.snapshotted && !lastFrame.hasBuf) {
+      // Exclusive un-snapshotted tail frame: merge in place to avoid per-token wrapper allocations.
+      const tailEvent = lastFrame.event;
+      const prevSeq = tailEvent.liveSeq!;
+      tailEvent.text = tailEvent.text! + ev.text!;
+      tailEvent.liveSeq = liveSeq;
+      tailEvent.ts = ev.ts;
+      if (ev.exitCode !== undefined) tailEvent.exitCode = ev.exitCode;
+      if (!tailEvent.meta) {
+        tailEvent.meta = ev.meta ? { ...ev.meta, liveSeqStart: prevSeq } : { liveSeqStart: prevSeq };
+      } else if (ev.meta) {
+        tailEvent.meta = { ...ev.meta, liveSeqStart: tailEvent.meta.liveSeqStart ?? prevSeq };
+      } else if (tailEvent.meta.liveSeqStart === undefined) {
+        tailEvent.meta.liveSeqStart = prevSeq;
+      }
+      lastFrame.textEnd = textEnd;
+    } else {
+      const merged = mergeLiveDelta(lastFrame.event, ev)!;
+      entry.frames[entry.frames.length - 1] = new LazyLiveFrame(true, merged, mergedChunkStart, textEnd, lastSimpleMeta && !ev.meta);
     }
-    entry.frames.push(frame);
+    entry.lastFrameKeepalive = keepalive;
+    return hasSubscribers ? new LazyLiveFrame(disposable, ev, mergedChunkStart, textEnd, !ev.meta) : null;
   }
+  const frame = new LazyLiveFrame(disposable, ev, chunkStart, textEnd);
+  if (entry.frames.length >= MAX_ACTIVE_LIVE_EVENTS_PER_ACTOR) {
+    evictOneActiveLiveFrame(entry);
+  }
+  entry.frames.push(frame);
   entry.lastFrameKeepalive = keepalive;
-  return frame;
+  return hasSubscribers ? frame : null;
 }
 
 function evictOneActiveLiveFrame(entry: ActiveLiveTurnBuffer): void {
@@ -760,32 +895,52 @@ function evictOneActiveLiveFrame(entry: ActiveLiveTurnBuffer): void {
   entry.truncatedStepsCount += 1;
 }
 
-function snapshotActiveLiveTurns(hub: StoreSyncHub, liveBatch: boolean) {
-  const out: Array<{ actorId: string; turnId: string | null; frames: Buffer[] }> = [];
+interface ActiveLiveTurnSnapshot {
+  actorId: string;
+  turnId: string | null;
+  truncatedStepsCount: number;
+  frames: BufferedLiveFrame[];
+}
+
+function snapshotActiveLiveTurns(hub: StoreSyncHub): ActiveLiveTurnSnapshot[] {
+  const out: ActiveLiveTurnSnapshot[] = [];
   for (const [actorId, buf] of hub.activeLiveTurns) {
     if (buf.frames.length > 0) {
+      // Mark the tail frame snapshotted so subsequent in-place merges allocate a
+      // fresh LazyLiveFrame instead of mutating an active catch-up snapshot.
+      const tail = buf.frames[buf.frames.length - 1];
+      if (tail instanceof LazyLiveFrame) tail.snapshotted = true;
       out.push({
         actorId,
         turnId: buf.turnId,
-        frames: buf.frames.map((frame, index) => {
-          const needsBatchMeta = liveBatch && frame.chunkStart !== undefined;
-          const needsTruncatedMeta = index === 0 && buf.truncatedStepsCount > 0 && frame.event !== undefined;
-          if (!needsBatchMeta && !needsTruncatedMeta) return frame.buf;
-          const base = needsBatchMeta ? liveBatchEvent(frame) : frame.event!;
-          const ev = needsTruncatedMeta
-            ? { ...base, meta: { ...base.meta, truncatedStepsCount: buf.truncatedStepsCount } }
-            : base;
-          return Buffer.from(sseFrame('live', ev));
-        }),
+        truncatedStepsCount: buf.truncatedStepsCount,
+        frames: buf.frames.slice(),
       });
     }
   }
   return out;
 }
 
+function materializeReplayEvent(
+  frame: BufferedLiveFrame,
+  index: number,
+  truncatedStepsCount: number,
+  liveBatch: boolean,
+): SyncLiveEvent {
+  const needsBatchMeta = liveBatch && frame.chunkStart !== undefined;
+  const needsTruncatedMeta = index === 0 && truncatedStepsCount > 0;
+  const base = needsBatchMeta ? liveBatchEvent(frame) : frame.event!;
+  return needsTruncatedMeta
+    ? { ...base, meta: { ...base.meta, truncatedStepsCount } }
+    : base;
+}
+
+const MAX_LIVE_CATCHUP_BATCH_EVENTS = 256;
+const STANDALONE_LIVE_CHUNK_CHARS = 4096;
+
 function drainLiveCatchup(
   store: GatewayRoStore, hub: StoreSyncHub, sub: SyncSubscriber,
-  snapshot: ReturnType<typeof snapshotActiveLiveTurns>,
+  snapshot: ActiveLiveTurnSnapshot[],
 ): void {
   const running = snapshot.length ? runningActors(store, hub, Date.now(), true) : null;
   const replay = snapshot.filter((snap) => {
@@ -797,8 +952,75 @@ function drainLiveCatchup(
     return false;
   });
 
-  function* frames() {
-    for (const turn of replay) yield* turn.frames;
+  function* frames(): Generator<Buffer> {
+    if (!sub.liveBatch) {
+      for (const turn of replay) {
+        for (let i = 0; i < turn.frames.length; i += 1) {
+          const frame = turn.frames[i]!;
+          if (i === 0 && turn.truncatedStepsCount > 0 && frame.event !== undefined) {
+            yield Buffer.from(sseFrame('live', materializeReplayEvent(frame, i, turn.truncatedStepsCount, false)));
+          } else {
+            yield frame.buf;
+          }
+        }
+      }
+      // Set iteration stays in insertion order and sees frames added during drain waits.
+      for (const pending of sub.pendingFrames) {
+        sub.pendingFrames.delete(pending);
+        sub.pendingBytes -= pending.buf.byteLength;
+        yield pending.buf;
+      }
+      return;
+    }
+
+    const maxBatchBytes = Math.min(128 * 1024, syncCatchupBytes(sub));
+    let batchEvents: SyncLiveEvent[] = [];
+    let batchBytes = 0;
+    const flushBatchChunk = (): Buffer | null => {
+      if (batchEvents.length === 0) return null;
+      const events = batchEvents;
+      batchEvents = [];
+      batchBytes = 0;
+      return Buffer.from(events.length === 1 ? sseFrame('live', events[0]) : sseFrame('live_batch', events));
+    };
+
+    for (const turn of replay) {
+      for (let i = 0; i < turn.frames.length; i += 1) {
+        const frame = turn.frames[i]!;
+        if (!frame.event) {
+          const pendingChunk = flushBatchChunk();
+          if (pendingChunk) yield pendingChunk;
+          yield frame.buf;
+          continue;
+        }
+        const ev = materializeReplayEvent(frame, i, turn.truncatedStepsCount, true);
+        // Large already-coalesced text chunks stay standalone `event: live` frames
+        // so chunk boundaries remain crisp without extra array wrapping.
+        if (frame.chunkStart !== undefined && (ev.text?.length ?? 0) >= STANDALONE_LIVE_CHUNK_CHARS) {
+          const pendingChunk = flushBatchChunk();
+          if (pendingChunk) yield pendingChunk;
+          yield Buffer.from(sseFrame('live', ev));
+          continue;
+        }
+        const evBytes = estimateLiveEventBytes(ev);
+        if (
+          batchEvents.length > 0 &&
+          (batchEvents.length >= MAX_LIVE_CATCHUP_BATCH_EVENTS || batchBytes + evBytes > maxBatchBytes)
+        ) {
+          const chunk = flushBatchChunk();
+          if (chunk) yield chunk;
+        }
+        batchEvents.push(ev);
+        batchBytes += evBytes;
+        if (batchEvents.length >= MAX_LIVE_CATCHUP_BATCH_EVENTS || batchBytes >= maxBatchBytes) {
+          const chunk = flushBatchChunk();
+          if (chunk) yield chunk;
+        }
+      }
+    }
+    const tailChunk = flushBatchChunk();
+    if (tailChunk) yield tailChunk;
+
     // Set iteration stays in insertion order and sees frames added during drain waits.
     for (const pending of sub.pendingFrames) {
       sub.pendingFrames.delete(pending);
@@ -810,9 +1032,9 @@ function drainLiveCatchup(
   const iterator = frames();
   const resume = () => {
     if (sub.closed) return;
+    // Fence once per synchronous drain turn (and again after every backpressure drain wait).
     if (!fenceSyncSubscriberEpoch(store, hub, sub)) return;
     while (!sub.backpressured) {
-      if (!fenceSyncSubscriberEpoch(store, hub, sub)) return;
       const frame = iterator.next();
       if (frame.done) {
         sub.catchingUp = false;
@@ -866,7 +1088,7 @@ function getHub(store: GatewayRoStore): StoreSyncHub {
   let hub = hubsByStore.get(store);
   if (!hub) {
     const dv = store.getDataVersion();
-    const { dbEpoch } = getSyncEpoch(store);
+    const { epoch, dbEpoch } = getSyncEpoch(store);
     hub = {
       syncFrameCache: new SseCache(MAX_SYNC_FRAME_CACHE), nextLiveSweep: 0,
       recentSyncActions: new SseCache(MAX_SYNC_FRAME_CACHE), lastLoadedSyncSeq: -1,
@@ -877,7 +1099,7 @@ function getHub(store: GatewayRoStore): StoreSyncHub {
       syncPolling: false, hasDeferredSync: false,
       pendingSyncPoke: false, pendingForceSync: false, wakeScheduled: false,
       idlePollTicks: 0, pollTickCounter: 0,
-      workBasisRev: 0, dbEpoch, syncGeneration: 0,
+      workBasisRev: 0, epoch, dbEpoch, syncGeneration: 0,
       droppedLiveFrames: 0,
       managedRuntime: false,
     };
@@ -894,21 +1116,40 @@ function enableManagedRuntimeHub(hub: StoreSyncHub): void {
   hub.recentSyncActions.clear();
 }
 
-function resolveCachedHubDbEpoch(store: GatewayRoStore, hub: StoreSyncHub): string {
-  const dv = store.getDataVersion();
-  if (dv === hub.lastEpochCheckDv) return hub.dbEpoch;
-  const dbEpoch = getSyncEpoch(store).dbEpoch;
+function resolveCachedHubSyncEpoch(
+  store: GatewayRoStore,
+  hub: StoreSyncHub,
+  opts?: { force?: boolean; knownDv?: number },
+): { epoch: string; dbEpoch: string } {
+  const dv = opts?.knownDv ?? store.getDataVersion();
+  if (!opts?.force && dv === hub.lastEpochCheckDv) {
+    return { epoch: hub.epoch, dbEpoch: hub.dbEpoch };
+  }
+  const current = { ...getSyncEpoch(store) };
+  hub.epoch = current.epoch;
   hub.lastEpochCheckDv = dv;
-  reconcileSyncHubEpoch(store, hub, dbEpoch);
-  return hub.dbEpoch;
+  reconcileSyncHubEpoch(store, hub, current.dbEpoch, current.epoch);
+  return current;
+}
+
+function resolveCachedHubDbEpoch(store: GatewayRoStore, hub: StoreSyncHub): string {
+  return resolveCachedHubSyncEpoch(store, hub).dbEpoch;
 }
 
 function syncActionCacheKey(hub: StoreSyncHub, seq: number): string {
   return `${hub.dbEpoch}:${seq}`;
 }
 
-function reconcileSyncHubEpoch(store: GatewayRoStore, hub: StoreSyncHub, dbEpoch: string): boolean {
-  if (hub.dbEpoch === dbEpoch) return false;
+function reconcileSyncHubEpoch(
+  store: GatewayRoStore,
+  hub: StoreSyncHub,
+  dbEpoch: string,
+  knownEpoch?: string,
+): boolean {
+  if (hub.dbEpoch === dbEpoch) {
+    if (knownEpoch) hub.epoch = knownEpoch;
+    return false;
+  }
   // A data_version change is not sufficient here. Workspace reset can reuse
   // seq=1, so every in-memory sync artifact must carry the database epoch and
   // in-flight serializers must be fenced before they can publish old frames.
@@ -928,7 +1169,8 @@ function reconcileSyncHubEpoch(store: GatewayRoStore, hub: StoreSyncHub, dbEpoch
   // deltas. Drop those buffers before closing them so a drain callback cannot
   // write stale bytes after the reset. New subscribers created after this
   // reconciliation keep the current epoch and are left open.
-  const { epoch } = getSyncEpoch(store);
+  const epoch = knownEpoch ?? getSyncEpoch(store).epoch;
+  hub.epoch = epoch;
   const minSeq = getSyncMinSeq(store);
   for (const sub of hub.syncSubs) {
     if (sub.closed || sub.dbEpoch === dbEpoch) continue;
@@ -1195,26 +1437,121 @@ export function getSyncResponseCacheStats(store: GatewayRoStore) {
 
 export function publishLiveEvent(store: GatewayRoStore, event: SyncLiveEvent): number {
   const hub = getHub(store);
+  if (!event || typeof event.actorId !== 'string') return 0;
+
+  // Fast path for steady-state 0-subscriber delta bursts: merge directly into an
+  // exclusive un-snapshotted LazyLiveFrame tail with zero intermediate allocations
+  // and zero SQLite PRAGMA data_version polling.
+  if (
+    hub.syncSubs.size === 0 &&
+    !hub.managedRuntime &&
+    !event.meta &&
+    event.exitCode === undefined &&
+    hub.interruptedTurns.size === 0 &&
+    (event.kind === 'token' || event.kind === 'thinking' || event.kind === 'tool_stdout') &&
+    typeof event.text === 'string' &&
+    event.text.length > 0
+  ) {
+    const rawActorId = event.actorId;
+    const actorId =
+      rawActorId.length > 0 && rawActorId.charCodeAt(0) > 32 && rawActorId.charCodeAt(rawActorId.length - 1) > 32
+        ? rawActorId
+        : rawActorId.trim();
+    if (!actorId || actorId === RELEASE_CANARY_ACTOR_ID) return 0;
+    const entry = hub.activeLiveTurns.get(actorId);
+    if (entry && entry.frames.length > 0) {
+      const tail = entry.frames[entry.frames.length - 1];
+      if (tail instanceof LazyLiveFrame && !tail.snapshotted && !tail.hasBuf && tail.simpleMeta) {
+        const rawTurnId = event.turnId;
+        const turnId =
+          typeof rawTurnId === 'string'
+            ? (rawTurnId.length > 0 && rawTurnId.charCodeAt(0) > 32 && rawTurnId.charCodeAt(rawTurnId.length - 1) > 32
+                ? rawTurnId
+                : rawTurnId.trim()) || undefined
+            : undefined;
+        const rawToolName = event.toolName;
+        const toolName =
+          typeof rawToolName === 'string'
+            ? (rawToolName.length > 0 && rawToolName.charCodeAt(0) > 32 && rawToolName.charCodeAt(rawToolName.length - 1) > 32
+                ? rawToolName
+                : rawToolName.trim()) || undefined
+            : undefined;
+        const tailEvent = tail.event;
+        const now = Date.now();
+        const ts =
+          typeof event.ts === 'number' && Number.isFinite(event.ts) && event.ts >= 0
+            ? Math.floor(event.ts)
+            : now;
+        if (
+          now < hub.nextLiveSweep &&
+          hub.activeLiveTurns.size < MAX_ACTIVE_LIVE_ACTORS &&
+          entry.turnId === (turnId ?? null) &&
+          tailEvent.kind === event.kind &&
+          tailEvent.turnId === turnId &&
+          tailEvent.toolName === toolName &&
+          tailEvent.text &&
+          tailEvent.text.length + event.text.length <= 64 * 1024 &&
+          (event.kind !== 'thinking' || ts - tailEvent.ts <= 2_000) &&
+          tailEvent.liveSeq === entry.nextLiveSeq - 1
+        ) {
+          const prevSeq = tailEvent.liveSeq;
+          const liveSeq = entry.nextLiveSeq++;
+          tailEvent.text += event.text;
+          tailEvent.liveSeq = liveSeq;
+          tailEvent.ts = ts;
+          if (!tailEvent.meta) {
+            tailEvent.meta = { liveSeqStart: prevSeq };
+          } else if (tailEvent.meta.liveSeqStart === undefined) {
+            tailEvent.meta.liveSeqStart = prevSeq;
+          }
+          tail.textEnd = entry.textEnd += event.text.length;
+          entry.updatedAt = now;
+          entry.lastFrameKeepalive = false;
+          return 0;
+        }
+      }
+    }
+  }
+
   const normalized = normalizeLiveEvent(event);
-  if (!normalized || isReleaseCanaryActorId(normalized.actorId)) return 0;
+  if (!normalized || normalized.actorId === RELEASE_CANARY_ACTOR_ID) return 0;
   const safeEvent = hub.managedRuntime ? redactManagedLiveEvent(normalized) : normalized;
-  const currentDbEpoch = resolveCachedHubDbEpoch(store, hub);
-  const frame = recordActiveLiveFrame(store, hub, safeEvent);
+  const isDisposableDelta =
+    safeEvent.kind === 'token' || safeEvent.kind === 'thinking' || safeEvent.kind === 'tool_stdout';
+  let checkedEpoch: { epoch: string; dbEpoch: string } | undefined;
+  const ensureCheckedEpoch = (): { epoch: string; dbEpoch: string } =>
+    (checkedEpoch ??= resolveCachedHubSyncEpoch(store, hub));
+
+  // Avoid per-token PRAGMA data_version polling when there are no active subscribers
+  // or when all active subscribers buffer deltas via liveBatch (which fences on flush).
+  if (!isDisposableDelta) {
+    ensureCheckedEpoch();
+  } else if (hub.syncSubs.size > 0) {
+    for (const sub of hub.syncSubs) {
+      if (!sub.closed && !sub.liveBatch) {
+        ensureCheckedEpoch();
+        break;
+      }
+    }
+  }
+
+  const hasSubscribers = hub.syncSubs.size > 0;
+  const frame = recordActiveLiveFrame(store, hub, safeEvent, hasSubscribers);
   if (safeEvent.kind === 'status' && !isRunningStatusKeepalive(safeEvent)) {
     pokeStoreSyncHub(store);
   }
-  if (!frame || hub.syncSubs.size === 0) return 0;
+  if (!frame || !hasSubscribers) return 0;
+  const currentDbEpoch = checkedEpoch?.dbEpoch ?? hub.dbEpoch;
   let delivered = 0;
   for (const sub of hub.syncSubs) {
     if (sub.liveBatch && !sub.closed && sub.dbEpoch === currentDbEpoch) {
       if (frame.disposable && safeEvent.kind !== 'status') {
-        queueLiveDelta(store, hub, sub, frame);
-        delivered++;
+        if (queueLiveDelta(store, hub, sub, frame, ensureCheckedEpoch)) delivered++;
         continue;
       }
-      flushLiveBatch(store, hub, sub);
+      flushLiveBatch(store, hub, sub, ensureCheckedEpoch());
     }
-    if (deliverLiveFrameToSubscriber(store, hub, sub, frame, currentDbEpoch)) delivered++;
+    if (deliverLiveFrameToSubscriber(store, hub, sub, frame, ensureCheckedEpoch().dbEpoch)) delivered++;
   }
   return delivered;
 }
@@ -1400,6 +1737,7 @@ async function serializeSyncBatch(
         workPathAliases: hub.workPathAliases,
         workBasis,
         expectedDbEpoch: startDbEpoch,
+        readOnly: true,
       })) {
         compatBySeq.set(Number(c.seq), hub.managedRuntime && c.entityType === 'actor'
           ? { ...c, payload: redactManagedActorRecord(c.payload) }
@@ -1419,6 +1757,7 @@ async function serializeSyncBatch(
           workPathAliases: hub.workPathAliases,
           workBasis,
           expectedDbEpoch: startDbEpoch,
+          readOnly: true,
         })) {
           compatBySeq.set(Number(c.seq), hub.managedRuntime && c.entityType === 'actor'
             ? { ...c, payload: redactManagedActorRecord(c.payload) }
@@ -1503,7 +1842,7 @@ async function serializeSyncBatch(
   // A second Gateway can rotate db_epoch while the asynchronous Git probes
   // above are in flight. Never let that pre-reset batch write old frames into
   // the new epoch's cache or stream.
-  const liveDbEpoch = getSyncEpoch(store).dbEpoch;
+  const liveDbEpoch = resolveCachedHubDbEpoch(store, hub);
   if (liveDbEpoch !== hub.dbEpoch) reconcileSyncHubEpoch(store, hub, liveDbEpoch);
   if (!isCurrentEpoch()) {
     return {
@@ -1661,12 +2000,9 @@ async function flushSyncSubscribers(
   isCatchup = false,
   knownDv?: number,
 ): Promise<boolean> {
-  // getSyncEpoch returns a mutable per-store object that adopts a persisted
-  // rotation in place. Keep this poll's epoch as scalars so a later lookup
-  // cannot rewrite the snapshot used by stale-batch handling.
-  const syncEpoch = { ...getSyncEpoch(store) };
-  reconcileSyncHubEpoch(store, hub, syncEpoch.dbEpoch);
-  if (knownDv !== undefined) hub.lastEpochCheckDv = knownDv;
+  // Resolve against the hub's data_version-keyed epoch cache so catch-up and
+  // poll ticks reuse the verified epoch when SQLite has not advanced.
+  const syncEpoch = resolveCachedHubSyncEpoch(store, hub, { knownDv });
   const latestSyncSeq = store.getLatestSyncSeq();
   // The sync epoch is scoped to the store instance, just like this hub.
   if (latestSyncSeq < hub.lastLoadedSyncSeq) {
@@ -1789,7 +2125,7 @@ async function flushSyncSubscribers(
     for (const sub of activeSubs) {
       if (sub.closed) continue;
       if (!isCatchup && sub.liveBatch) {
-        flushLiveBatch(store, hub, sub);
+        flushLiveBatch(store, hub, sub, syncEpoch);
         if (sub.closed || sub.backpressured || sub.pendingFrames.size) continue;
       }
       const buf = sub.batch
@@ -1865,9 +2201,7 @@ function runSharedObserverTick(store: GatewayRoStore, hub: StoreSyncHub, immedia
   // increments `PRAGMA data_version`. Only probe `db_epoch` when `data_version` changed
   // or when explicitly woken (`immediate` / `forceSync`).
   if (dvChanged || immediate || forceSync) {
-    const dbEpoch = getSyncEpoch(store).dbEpoch;
-    hub.lastEpochCheckDv = dv;
-    reconcileSyncHubEpoch(store, hub, dbEpoch);
+    resolveCachedHubSyncEpoch(store, hub, { knownDv: dv });
     if (hub.syncSubs.size === 0) return;
     dvChanged = dv !== hub.lastSyncDv;
   }
@@ -2039,18 +2373,24 @@ async function openSseStream(
     else quotaState.byRoleIp.delete(roleIpKey);
   };
 
+  const hadHub = hubsByStore.has(ctx.store);
   const hub = getHub(ctx.store);
   const managedRuntime = isManagedRuntimeMode(ctx.env ?? process.env);
   if (managedRuntime) enableManagedRuntimeHub(hub);
   // Refresh the hub before taking any live-turn snapshot. Without this early
   // fence, a publish between workspace reset and reconnect could leave
   // pre-reset live frames in the new subscriber's catch-up snapshot.
-  const currentDbEpoch = getSyncEpoch(ctx.store).dbEpoch;
+  const currentEpoch = hadHub
+    ? resolveCachedHubSyncEpoch(ctx.store, hub, {
+        force: Boolean(expectedDbEpoch && hub.dbEpoch !== expectedDbEpoch),
+      })
+    : { epoch: hub.epoch, dbEpoch: hub.dbEpoch };
+  const currentDbEpoch = currentEpoch.dbEpoch;
   if (expectedDbEpoch && currentDbEpoch !== expectedDbEpoch) {
     sendSyncResetResponse(ctx.store, res);
     return;
   }
-  reconcileSyncHubEpoch(ctx.store, hub, currentDbEpoch);
+  reconcileSyncHubEpoch(ctx.store, hub, currentDbEpoch, currentEpoch.epoch);
   if (ctx.config.workPathAliases) hub.workPathAliases = ctx.config.workPathAliases;
   const lastEventHeader = req.headers['last-event-id'];
   const maxBackpressureBytes = resolveMaxSseBackpressureBytes(undefined, ctx.env);
@@ -2107,11 +2447,7 @@ async function openSseStream(
   const querySince = parseOptionalInt(url.searchParams.get('since')) ?? 0;
   const headerSince = typeof lastEventHeader === 'string' ? parseOptionalInt(lastEventHeader) ?? 0 : 0;
   const cursor = Math.max(querySince, headerSince);
-  const { dbEpoch } = getSyncEpoch(ctx.store);
-  if (expectedDbEpoch && dbEpoch !== expectedDbEpoch) {
-    sendSyncResetResponse(ctx.store, res);
-    return;
-  }
+  const dbEpoch = currentDbEpoch;
   req.socket?.setNoDelay?.(true);
   res.writeHead(200, { ...SSE_HEADERS, 'X-Leaf-DB-Epoch': dbEpoch });
   res.flushHeaders();
@@ -2162,12 +2498,12 @@ async function openSseStream(
   });
 
   // Snapshot active-turn live frames before registering `sub` so live events during catch-up only queue in `pendingFrames`.
-  const activeLiveSnapshot = snapshotActiveLiveTurns(hub, !!sub.liveBatch);
+  const activeLiveSnapshot = snapshotActiveLiveTurns(hub);
   hub.syncSubs.add(sub);
   registerActiveQuota();
   ensureHubTimers(ctx, hub);
 
-  const resetCheck = evaluateSyncReset(ctx.store, cursor, url.searchParams.get('epoch'));
+  const resetCheck = evaluateSyncReset(ctx.store, cursor, url.searchParams.get('epoch'), currentEpoch.epoch);
   const ui = !resetCheck.required ? currentUi(ctx) : null;
   const hello = (url.searchParams.has('dbEpoch') ? dbEpochFrame(dbEpoch) : '') + (ui?.uiPrefsUpdatedAt ? sseFrame('ui_prefs', ui) : '');
   if (writeSseChunk(sub, `: connected seq=${cursor}\n\n${hello}`)) {
@@ -2375,6 +2711,7 @@ export async function handleSyncAndSse(r: RouteRequest): Promise<boolean> {
         const value = buildCompatSyncResponse(ctx.store, since, limit, {
           workPathAliases: ctx.config.workPathAliases,
           workBasis,
+          readOnly: true,
         });
         if (value.dbEpoch !== dbEpoch) {
           throw new SyncEpochChangedError({ epoch, dbEpoch });
