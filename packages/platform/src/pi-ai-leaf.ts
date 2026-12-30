@@ -48,7 +48,9 @@ export function isLoopbackBaseUrl(baseUrl: unknown): boolean {
     const parsed = new URL(baseUrl.trim());
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
     const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const ipv4 = /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
+    const mapped = /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/i;
     return host === 'localhost' || host.endsWith('.localhost') || host === '::1' ||
-      host === '0:0:0:0:0:0:0:1' || /^127\.(?:25[0-5]\.){2}[0-9]{1,3}$/.test(host);
+      host === '0:0:0:0:0:0:0:1' || ipv4.test(host) || mapped.test(host);
   } catch { return false; }
 }
