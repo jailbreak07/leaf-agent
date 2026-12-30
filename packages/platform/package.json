@@ -118,6 +118,10 @@
       "@leaf/source": "./src/process-envelope.ts",
       "default": "./dist/process-envelope.js"
     },
+    "./provider-descriptors": {
+      "@leaf/source": "./src/provider-descriptors.ts",
+      "default": "./dist/provider-descriptors.js"
+    },
     "./provider-url": {
       "@leaf/source": "./src/provider-url.ts",
       "default": "./dist/provider-url.js"
