@@ -360,7 +360,6 @@ describe('ctx bg CLI: host & strict bwrap sandbox E2E', () => {
     const execdSock = path.join(base, 'execd.sock');
 
     assert.equal(ensureCtxBundleBuilt(), true, 'Expected packages/cli/dist/ctx-bundle to be available for strict bwrap ctx execution');
-    const daemonPath = `${CLI_BIN_DIR}:${process.env.PATH ?? '/usr/bin:/bin'}`;
     const db = openKernelDb(dbPath);
     const kernel = new KernelServer(db, { socketPath: kernelSock, execdSockPath: execdSock, groupCommitMs: 2 });
     const kClient = new KernelClient(kernelSock);
