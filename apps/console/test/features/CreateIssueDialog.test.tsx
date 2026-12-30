@@ -6,6 +6,15 @@ import { CreateIssueDialog } from "@/features/monitor/CreateIssueDialog.tsx";
 import { setInputValue, setTextareaValue } from "../helpers/dom.ts";
 import { jsonRes, makeIssue, makeStore } from "../helpers/fixtures.ts";
 
+it("lays out the four priority options in two columns below the small breakpoint", () => {
+	const view = render(<CreateIssueDialog open setOpen={vi.fn()} store={makeStore({ onboardingDone: true })} />);
+	try {
+		const group = view.getByRole("radiogroup", { name: "工单优先级" });
+		expect(group.querySelectorAll('[role="radio"]')).toHaveLength(4);
+		expect([...group.classList]).toEqual(expect.arrayContaining(["grid", "grid-cols-2", "sm:grid-cols-4"]));
+	} finally { view.unmount(); }
+});
+
 it("allows a new draft once created, before dispatch of the previous issue settles", async () => {
 	const store = makeStore({ onboardingDone: true });
 	const issue = makeIssue({ id: "first", title: "First" });

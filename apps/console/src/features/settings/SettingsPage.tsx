@@ -507,7 +507,7 @@ export function SettingsPage({
 		} catch (err) { if (mountedRef.current) { setQuickHotkeyOn(!next); showToast({ message: errorMessage(err, "全局热键设置保存失败"), tone: "danger" }); } }
 		finally { if (mountedRef.current) setQuickHotkeyBusy(false); }
 	};
-	const pageRef = useRef<HTMLElement>(null), { activeToc, setActiveToc, tocRef, bottomRef, tocClickLockRef, hasIO, handleScroll, tocItems } = useSettingsToc(pageRef, managedRuntime);
+	const pageRef = useRef<HTMLElement>(null), { activeToc, jumpToSection, tocRef, bottomRef, hasIO, handleScroll, tocItems } = useSettingsToc(pageRef, managedRuntime);
 	const cardCls = "scroll-mt-17 overflow-hidden rounded-xl border border-card-edge bg-sheet shadow-none", readyCliIds = localAccess ? Object.keys(localTools ?? {}).filter(id => localTools?.[id] === "已就绪") : [];
 
 	return (
@@ -537,8 +537,6 @@ export function SettingsPage({
 					{tocItems.map((item) => <a key={item.id} href={`#${item.id}`} data-settings-toc-item={item.id} aria-current={activeToc === item.id ? "location" : undefined}
 						onClick={(e) => {
 							e.preventDefault();
-							setActiveToc(item.id);
-							tocClickLockRef.current = { id: item.id, until: Date.now() + 1_500 };
 							if (!managedRuntime && item.id === "settings-sec-model") setProviderKeysExpandSeq((n) => n + 1);
 							const el = document.getElementById(item.id);
 							const details = el instanceof HTMLDetailsElement
@@ -547,7 +545,7 @@ export function SettingsPage({
 							for (const detail of details) {
 								if (!detail.open) { detail.open = true; detail.dispatchEvent(new Event("toggle")); }
 							}
-							if (el) { el.scrollIntoView?.({ behavior: "smooth", block: "start" }); if (!el.hasAttribute("tabindex")) el.tabIndex = -1; el.focus({ preventScroll: true }); } }}
+							if (el) jumpToSection(el); }}
 						className={`inline-flex h-9 shrink-0 items-center rounded-md px-3 text-caption font-medium whitespace-nowrap transition-colors ${activeToc === item.id ? "bg-selected text-ink" : "text-muted hover:bg-hover hover:text-ink"}`}>
 						{item.label}
 					</a>)}

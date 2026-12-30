@@ -20,6 +20,7 @@ describe("ConnectionNotice reconnect grace", () => {
 		root = null;
 		container = null;
 		vi.useRealTimers();
+		vi.restoreAllMocks();
 	});
 
 	function mount(store: SyncStore): HTMLElement {
@@ -29,6 +30,41 @@ describe("ConnectionNotice reconnect grace", () => {
 		act(() => root?.render(<Probe store={store} />));
 		return container.querySelector("[data-connection-notice]")!;
 	}
+
+	it("surfaces an offline browser at mount without overriding auth or transport state", () => {
+		const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+		const store = new SyncStore();
+		store.setConnectionStatus("open");
+		const output = mount(store);
+		expect(output.textContent).toBe("offline");
+		expect(store.getConnectionStatus()).toBe("open");
+		act(() => store.setConnectionStatus("auth_required"));
+		expect(output.textContent).toBe("auth_required");
+		act(() => store.setConnectionStatus("open"));
+		expect(output.textContent).toBe("offline");
+		online.mockReturnValue(true);
+		act(() => { window.dispatchEvent(new Event("online")); });
+		expect(output.textContent).toBe("open");
+	});
+
+	it.each(["open", "reconnecting"] as const)("bypasses grace immediately on offline during %s", (status) => {
+		vi.useFakeTimers();
+		const store = new SyncStore();
+		store.setConnectionStatus("open");
+		const output = mount(store);
+		act(() => store.setConnectionStatus(status));
+		expect(output.textContent).toBe("open");
+		act(() => { window.dispatchEvent(new Event("offline")); });
+		expect(output.textContent).toBe("offline");
+		act(() => store.setConnectionStatus("reconnecting"));
+		act(() => { window.dispatchEvent(new Event("online")); });
+		expect(output.textContent).toBe("reconnecting");
+		act(() => store.setConnectionStatus("open"));
+		expect(output.textContent).toBe("open");
+		act(() => store.setConnectionStatus("reconnecting"));
+		act(() => vi.advanceTimersByTime(44_999));
+		expect(output.textContent).toBe("open");
+	});
 
 	it("keeps the hook snapshot open while heartbeat recovery succeeds within 45 seconds", () => {
 		vi.useFakeTimers();

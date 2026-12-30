@@ -12,7 +12,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { jsonRes } from "../helpers/fixtures.ts";
 import { flushUntil, setInputValue } from "../helpers/dom.ts";
-import { loadConsoleCss, mountStylesheet } from "../helpers/cssom.ts";
+import { allStyleRules, findStyleRule, loadConsoleCss, mountStylesheet } from "../helpers/cssom.ts";
 
 function setSelectValue(select: HTMLSelectElement, value: string): void {
 	Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(select, value);
@@ -289,6 +289,23 @@ describe("console regressions", () => {
 				expect(container.textContent).toContain(`「${savedEffort}」`);
 			}
 		}
+	});
+
+	it("keeps saved annotations distinct from the page and readable across skins", () => {
+		const style = mountStylesheet(loadConsoleCss());
+		try {
+			const highlight = findStyleRule(allStyleRules(style), "::highlight(leaf-annotation)")!.style;
+			expect(highlight.color).toBe("var(--strong)");
+			expect(highlight.backgroundColor).toBe("var(--annotation-surface)");
+			for (const skin of ["estuary", "linen", "slate", "iris"]) {
+				for (const theme of ["light", "dark"] as const) {
+					const colors = resolveSkinThemeTokens(skin, theme, ["--strong", "--annotation-surface", "--sheet"]);
+					const fill = parseCssColor(colors["--annotation-surface"]!)!;
+					expect(contrastRatio(fill, parseCssColor(colors["--strong"]!)!), `${skin}/${theme} text`).toBeGreaterThanOrEqual(4.5);
+					expect(contrastRatio(fill, parseCssColor(colors["--sheet"]!)!), `${skin}/${theme} paper`).toBeGreaterThanOrEqual(2);
+				}
+			}
+		} finally { style.remove(); }
 	});
 
 	it("all supported skins x light/dark meet WCAG contrast for inverse, focus, sig, accent and keep dark scrim consistent",

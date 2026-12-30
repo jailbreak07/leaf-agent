@@ -28,6 +28,7 @@
   --shadow-menu:0 3px 12px -3px rgb(0 0 0 / .16);
   --shadow-dialog:0 1px 2px rgb(0 0 0 / .1);
   --hover:color-mix(in srgb,var(--ink) 6%,transparent); --active:color-mix(in srgb,var(--ink) 10%,transparent);
+  --annotation-surface:color-mix(in srgb,var(--accent) 43%,var(--sheet));
   --selection:color-mix(in srgb,var(--accent) 22%,transparent);
   --column:var(--well); --card-edge:var(--rule); --skeleton:var(--active);
   --tone-base:var(--sheet); --tone-fill:10%; --tone-border:34%;

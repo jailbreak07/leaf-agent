@@ -26,8 +26,9 @@
   h1, h2, h3 { text-wrap: balance; letter-spacing: var(--tracking-display, 0); }
   ::selection { background: var(--selection); }
   ::highlight(leaf-annotation) {
-    background-color: var(--accent-surface);
-    text-decoration: underline var(--accent);
+    color: var(--strong);
+    background-color: var(--annotation-surface);
+    text-decoration: underline;
   }
   :where(a, button, input, select, textarea, [role="button"], [tabindex]):focus:not(:focus-visible) { outline: none; }
   :where(a, button, input, select, textarea, [role="button"], [tabindex]):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
