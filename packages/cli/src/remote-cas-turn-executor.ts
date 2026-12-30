@@ -1235,7 +1235,10 @@ export function createDefaultRemoteCasTurnExecutor(
             inputs.push({ targetAbs, fileBuf, executable: f.executable });
           }
           if (execAbort.signal.aborted) return abortOutcome();
-          if (!acquiredWorkspace.created && !manifest.workspaceArchiveSha256) {
+          // A truncated snapshot is a partial view of the persistent workspace.
+          // Keep unlisted files so a later complete snapshot can reconcile them
+          // and remote turns can continue editing omitted files safely.
+          if (!acquiredWorkspace.created && !manifest.workspaceArchiveSha256 && !effectiveWorkspaceTruncation?.truncated) {
             pruneUnlistedWorkspaceFiles(workspaceDir, new Set(inputs.map(input => input.targetAbs)));
           }
           for (const { targetAbs, fileBuf, executable } of inputs) {
