@@ -377,4 +377,3 @@ export function resolveCodexWorktreeWritableRoots(
 
   return roots;
 }
-

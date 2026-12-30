@@ -117,4 +117,3 @@ export function matchDefaultModelPricing(model: string | null | undefined): Mode
 export const PROVIDER_FALLBACK_PRICING = {
   openai: [250, 1000, 125, 250], anthropic: [300, 1500, 30, 375], gemini: [125, 500, 13, 125],
 } as const;
-

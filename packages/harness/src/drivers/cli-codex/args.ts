@@ -330,4 +330,3 @@ const NON_ASSISTANT_BLOCK_TYPES = new Set<string>([
   'reasoning', 'reasoning_text', 'thinking', 'thought', 'summary_text', 'redacted_thinking',
   'tool_use', 'tool_call', 'function_call',
 ]);
-

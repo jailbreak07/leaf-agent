@@ -539,4 +539,3 @@ export function buildSafeGitEnv(
     GIT_OPTIONAL_LOCKS: '0',
   };
 }
-

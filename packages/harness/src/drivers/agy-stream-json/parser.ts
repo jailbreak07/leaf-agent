@@ -489,4 +489,3 @@ export function createTurnLineAdapter(contextWindow?: number): StreamJsonLineAda
     },
   };
 }
-

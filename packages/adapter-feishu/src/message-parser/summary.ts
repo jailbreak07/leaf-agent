@@ -528,4 +528,3 @@ export function extractFeishuRoutingText(
 }
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
-

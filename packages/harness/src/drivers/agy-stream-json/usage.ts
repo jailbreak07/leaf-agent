@@ -336,4 +336,3 @@ export function normalizeToolOutput(output: unknown, isError: boolean): Normaliz
     ...(summary ? { summary } : {}),
   };
 }
-

@@ -261,4 +261,3 @@ export function buildAgyCliArgs(req: AgyCliArgsRequest): string[] {
   assertNoForbiddenAgyAgentFlag(args);
   return args;
 }
-
