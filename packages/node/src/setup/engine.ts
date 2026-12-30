@@ -5,6 +5,7 @@
 // redacted error outputs (B5), and live-verified-only READY semantics (NB5).
 
 import crypto from 'node:crypto';
+import { defaultDrivers, type LocalModelId } from '@leaf/platform/provider-descriptors';
 import {
   inferLoopbackLocalModelRuntime,
   isCanonicalCliFamily,
@@ -44,6 +45,18 @@ import {
 } from './types.ts';
 
 const DEFAULT_DISCOVER_TIMEOUT_MS = 4_000;
+const SUPPORTED_INSTALL_RUNTIME_LABELS = defaultDrivers
+  .filter((driver) => driver.kind !== 'desktop_app')
+  .map((driver) => {
+    const label = 'driverLabel' in driver ? driver.driverLabel : driver.label;
+    return driver.id === 'ollama' ? `${label} (with a pulled model)` : label;
+  });
+
+function formatOrList(items: readonly string[]): string {
+  if (items.length <= 1) return items[0] ?? '';
+  if (items.length === 2) return `${items[0]} or ${items[1]}`;
+  return `${items.slice(0, -1).join(', ')}, or ${items[items.length - 1]}`;
+}
 
 export interface SharedSetupRuntimeOptions extends SetupStorePathOptions {
   readonly drivers?: RuntimeDriverRegistry;
@@ -386,7 +399,7 @@ export async function createSetupPlan(options: CreateSetupPlanOptions = {}): Pro
         );
         nextAction =
           actionable?.nextAction ??
-          'No supported local runtime was found. Install Claude Code, Codex CLI, Gemini CLI, Antigravity CLI, Ollama (with a pulled model), or LM Studio, then re-run `leaf setup`.';
+          `No supported local runtime was found. Install ${formatOrList(SUPPORTED_INSTALL_RUNTIME_LABELS)}, then re-run \`leaf setup\`.`;
         warnings.push({
           code: actionable?.reasonCode ?? 'NO_SUPPORTED_RUNTIME',
           severity: 'error',
@@ -634,7 +647,7 @@ export function applySetupPlan(
   };
 }
 
-export type SyncableNodeRuntimeId = CanonicalCliFamily | 'ollama' | 'lmstudio';
+export type SyncableNodeRuntimeId = CanonicalCliFamily | LocalModelId;
 
 function normalizeSyncableNodeModel(rawModel: string | null | undefined, cliPrefix?: string): string | null {
   let trimmed = typeof rawModel === 'string' ? rawModel.trim() : '';

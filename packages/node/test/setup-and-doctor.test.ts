@@ -4,8 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  defaultDrivers,
+  driverOrder,
+  listCliDescriptors,
+  localModels,
+  scanOrder,
+} from '@leaf/platform/provider-descriptors';
+import {
+  DEFAULT_RUNTIME_DRIVER_PRIORITY,
   DOCTOR_EXIT_CODES,
   MAX_LOCAL_HTTP_RESPONSE_BYTES,
+  OFFICIAL_CLI_AUTH_STATUS_COMMANDS,
   PrivilegedAccessGate,
   RuntimeDriverRegistry,
   SetupPolicyStoreError,
@@ -18,6 +27,8 @@ import {
   loadNodeCapabilitiesConfig,
   loadNodeSetupPolicy,
   loadPendingSetupPlan,
+  parseRemoteModel,
+  remoteRuntimeId,
   resolveNodeAuditLogPath,
   resolveNodeCapabilitiesConfigPath,
   resolveNodeSetupPlansPath,
@@ -28,6 +39,9 @@ import {
   saveNodeCapabilitiesConfig,
   saveNodeSetupPolicy,
   savePendingSetupPlan,
+  scanCodingClis,
+  scanLocalModels,
+  scanLocalNodeCapabilities,
   verifySetupRuntime,
   type FetchLike,
   type RuntimeCommandProbe,
@@ -36,7 +50,7 @@ import {
   type SetupPlan,
 } from '../src/index.ts';
 import { makeNodeCapabilitiesConfig } from './helpers/fixtures.ts';
-import { writeExecutable } from './helpers/tmp.ts';
+import { makeTmpDir, writeExecutable } from './helpers/tmp.ts';
 
 const unreachableFetch: FetchLike = async () => {
   throw new Error('ECONNREFUSED');
@@ -1836,5 +1850,220 @@ describe('Finding #14: Unified Local Data Dir Resolution across @leaf/node store
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Provider descriptor alignment across @leaf/node scan, setup, doctor, and CLI help', () => {
+  it('aligns scan order, auth command registry, Kimi fallback binary, and Antigravity IDE-only hints with provider-descriptors', () => {
+    const tmp = makeTmpDir('leaf-p2-scan-');
+    try {
+      const homeDir = path.join(tmp, 'home');
+      const binDir = path.join(tmp, 'bin');
+      fs.mkdirSync(homeDir, { recursive: true });
+      fs.mkdirSync(binDir, { recursive: true });
+
+      writeExecutable(path.join(binDir, 'kimi-code'), '#!/bin/sh\nexit 0\n');
+      const idePath = path.join(homeDir, '.local', 'bin', 'antigravity');
+      writeExecutable(idePath, '#!/bin/sh\nexit 0\n');
+
+      const scanned = scanCodingClis({
+        homeDir,
+        platform: 'linux',
+        includeSystemDirs: false,
+        env: { HOME: homeDir, PATH: binDir, LEAF_SCAN_SKIP_SYSTEM_DIRS: '1' },
+        cliAuthProbe: () => ({ exitCode: 1, stdout: '', stderr: '' }),
+      });
+
+      assert.deepEqual(scanned.map((entry) => entry.id), [...scanOrder]);
+      assert.deepEqual(
+        Object.keys(OFFICIAL_CLI_AUTH_STATUS_COMMANDS),
+        listCliDescriptors('scan').map((desc) => desc.id),
+      );
+
+      const kimi = scanned.find((entry) => entry.id === 'kimi');
+      assert.equal(kimi?.found, true);
+      assert.equal(kimi?.binaryPath, path.join(binDir, 'kimi-code'));
+      assert.equal(kimi?.authStatus, 'unknown');
+      assert.equal(kimi?.hasCredentialFile, false);
+
+      const agy = scanned.find((entry) => entry.id === 'agy');
+      assert.equal(agy?.found, false);
+      assert.equal(agy?.ideDetected, true);
+      assert.equal(agy?.ideInstallPath, idePath);
+      assert.equal(agy?.authStatus, 'unknown');
+      assert.equal(agy?.hasCredentialFile, false);
+
+      const claude = scanned.find((entry) => entry.id === 'claude');
+      assert.equal(claude?.found, false);
+      assert.equal(claude?.authStatus, 'unknown');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('drives local model scanning from provider-descriptors (env host, endpoints, empty lists, skip, and timeout)', async () => {
+    const requestedUrls: string[] = [];
+    const fetchFn: FetchLike = async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.endsWith('/api/tags')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ models: [{ name: 'qwen3:8b' }, { name: 'nomic-embed-text' }] }),
+        };
+      }
+      if (url.endsWith('/v1/models')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ data: [] }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+
+    const env: NodeJS.ProcessEnv = {
+      OLLAMA_HOST: 'http://127.0.0.1:21434',
+      LMSTUDIO_HOST: 'http://127.0.0.1:21234',
+    };
+    const results = await scanLocalModels({ env, platform: 'linux', fetchFn });
+    assert.deepEqual(results.map((entry) => entry.provider), localModels.map((desc) => desc.id));
+    assert.deepEqual(requestedUrls, [
+      'http://127.0.0.1:21434/api/tags',
+      'http://127.0.0.1:21234/v1/models',
+    ]);
+    assert.equal(results[0]?.reachable, true);
+    assert.deepEqual(results[0]?.models, ['qwen3:8b']);
+    assert.equal(results[1]?.reachable, true);
+    assert.deepEqual(results[1]?.models, []);
+
+    const skipped = await scanLocalModels({ env, platform: 'linux', skipLocalModels: true });
+    assert.deepEqual(
+      skipped.map((entry) => [entry.provider, entry.baseUrl, entry.reachable, entry.error]),
+      [
+        ['ollama', 'http://127.0.0.1:21434', false, 'skipped'],
+        ['lmstudio', 'http://127.0.0.1:21234', false, 'skipped'],
+      ],
+    );
+
+    const hangingFetch: FetchLike = (_input, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+    const timedOut = await scanLocalModels({
+      platform: 'linux',
+      localModelTimeoutMs: 25,
+      fetchFn: hangingFetch,
+    });
+    assert.equal(timedOut.every((entry) => !entry.reachable && entry.error === 'timeout'), true);
+
+    const fullScanHome = makeTmpDir('leaf-p2-fullscan-');
+    try {
+      const fullScan = await scanLocalNodeCapabilities({
+        platform: 'linux',
+        includeSystemDirs: false,
+        skipCliAuthProbe: true,
+        env: { HOME: fullScanHome, PATH: '', LEAF_SCAN_SKIP_SYSTEM_DIRS: '1' },
+        localModelBaseUrls: { ollama: 'http://127.0.0.1:31434', lmstudio: 'http://127.0.0.1:31234' },
+        skipLocalModels: true,
+      });
+      assert.deepEqual(
+        fullScan.localModels.map((entry) => [entry.provider, entry.baseUrl, entry.error]),
+        [
+          ['ollama', 'http://127.0.0.1:31434', 'skipped'],
+          ['lmstudio', 'http://127.0.0.1:31234', 'skipped'],
+        ],
+      );
+    } finally {
+      fs.rmSync(fullScanHome, { recursive: true, force: true });
+    }
+  });
+
+  it('aligns default driver registry, CLI help, setup/doctor hints, remoteRuntimeId, and LM Studio completions fallback with provider-descriptors', async () => {
+    assert.deepEqual([...DEFAULT_RUNTIME_DRIVER_PRIORITY], [...driverOrder]);
+    const registry = createDefaultRuntimeDriverRegistry();
+    assert.deepEqual(registry.list().map((driver) => driver.id), [...driverOrder]);
+
+    const expectedSelectable = defaultDrivers
+      .filter((driver) => driver.kind !== 'desktop_app')
+      .map((driver) => driver.id);
+    let helpOut = '';
+    const code = await runNodeCli(['--help'], { stdout: (chunk) => { helpOut += chunk; } });
+    assert.equal(code, 0);
+    assert.ok(helpOut.includes(`(e.g. ${expectedSelectable.join(', ')})`), helpOut);
+
+    const tmp = makeTmpDir('leaf-p2-hints-');
+    try {
+      const env = { HOME: tmp, PATH: '', LEAF_SCAN_SKIP_SYSTEM_DIRS: '1' };
+      const plan = await createSetupPlan({
+        homeDir: tmp,
+        configDir: tmp,
+        platform: 'linux',
+        env,
+        pathExists: () => false,
+        fetchFn: unreachableFetch,
+      });
+      assert.match(plan.nextAction ?? '', /Claude Code, Codex CLI, Gemini CLI, Antigravity CLI, Ollama \(with a pulled model\), or LM Studio/);
+
+      const doc = await runNodeDoctor({
+        homeDir: tmp,
+        dataDir: tmp,
+        configDir: tmp,
+        platform: 'linux',
+        env,
+        pathExists: () => false,
+        fetchFn: unreachableFetch,
+      });
+      assert.equal(doc.exitCode, DOCTOR_EXIT_CODES.NO_SUPPORTED_RUNTIME);
+      const selectionCheck = doc.checks.find((c) => c.id === 'runtime.selection');
+      assert.match(selectionCheck?.nextAction ?? '', /claude, codex, gemini, agy, ollama, or lmstudio/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+
+    assert.equal(remoteRuntimeId('gemini-cli'), 'gemini');
+    assert.equal(remoteRuntimeId('oar-gemini'), 'gemini');
+    assert.equal(remoteRuntimeId('lm-studio'), 'lmstudio');
+    assert.equal(remoteRuntimeId('lm_studio'), 'lm_studio');
+    assert.equal(remoteRuntimeId('http-api'), 'api');
+    assert.equal(remoteRuntimeId('constructor'), 'constructor');
+    assert.deepEqual(parseRemoteModel('lm-studio'), { driverId: 'lmstudio' });
+    assert.deepEqual(parseRemoteModel('gemini-cli'), { driverId: 'gemini' });
+    assert.deepEqual(parseRemoteModel('ollama'), { driverId: 'ollama' });
+    assert.deepEqual(parseRemoteModel('cursor'), { model: 'cursor' });
+    assert.deepEqual(parseRemoteModel('delegate:unknown-runtime:m1'), { driverId: 'unknown-runtime', model: 'm1' });
+
+    const lmCalls: string[] = [];
+    const lmFetch: FetchLike = async (input) => {
+      const url = String(input);
+      lmCalls.push(url);
+      if (url.endsWith('/api/v1/chat')) {
+        return { ok: false, status: 404, json: async () => ({}) };
+      }
+      if (url.endsWith('/v1/completions')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ choices: [{ text: 'READY_FALLBACK' }] }),
+        };
+      }
+      return { ok: false, status: 500, json: async () => ({}) };
+    };
+    const lmDriver = registry.get('lmstudio')!;
+    const events = await Array.fromAsync(
+      lmDriver.execute(
+        { runtimeId: 'lmstudio', model: 'qwen3-8b', prompt: 'ping', timeoutMs: 2000 },
+        new AbortController().signal,
+        { platform: 'linux', homeDir: '/tmp', env: {}, fetchFn: lmFetch },
+      ),
+    );
+    assert.deepEqual(lmCalls, [
+      'http://127.0.0.1:1234/api/v1/chat',
+      'http://127.0.0.1:1234/v1/completions',
+    ]);
+    const completed = events.find((event) => event.type === 'completed');
+    assert.ok(completed && completed.type === 'completed');
+    assert.equal(completed.text, 'READY_FALLBACK');
   });
 });

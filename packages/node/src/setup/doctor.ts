@@ -3,6 +3,7 @@
 // Reuses already-inspected evidence on `--verify-inference` (NB2), maps exit codes consistently (B4),
 // and redacts caught error messages (B5).
 
+import { defaultDrivers } from '@leaf/platform/provider-descriptors';
 import { redactSecrets } from '../../../platform/src/index.ts';
 import {
   buildDiscoveryContext,
@@ -25,6 +26,15 @@ import {
 } from './types.ts';
 
 const DEFAULT_DOCTOR_DISCOVER_TIMEOUT_MS = 4_000;
+const SUPPORTED_DOCTOR_DRIVER_IDS = defaultDrivers
+  .filter((driver) => driver.kind !== 'desktop_app')
+  .map((driver) => driver.id);
+
+function formatOrList(items: readonly string[]): string {
+  if (items.length <= 1) return items[0] ?? '';
+  if (items.length === 2) return `${items[0]} or ${items[1]}`;
+  return `${items.slice(0, -1).join(', ')}, or ${items[items.length - 1]}`;
+}
 
 export interface RunNodeDoctorOptions extends SharedSetupRuntimeOptions {
   readonly verifyInference?: boolean;
@@ -199,7 +209,7 @@ export async function runNodeDoctor(options: RunNodeDoctorOptions = {}): Promise
         id: 'runtime.selection',
         status: 'required',
         reasonCode: 'NO_SUPPORTED_RUNTIME',
-        nextAction: 'Install a supported local runtime (claude, codex, gemini, agy, ollama, or lmstudio) and run `leaf setup`.',
+        nextAction: `Install a supported local runtime (${formatOrList(SUPPORTED_DOCTOR_DRIVER_IDS)}) and run \`leaf setup\`.`,
       });
       return report('action_required', DOCTOR_EXIT_CODES.NO_SUPPORTED_RUNTIME, { defaultRuntime: null });
     }

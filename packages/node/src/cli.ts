@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { defaultDrivers } from '@leaf/platform/provider-descriptors';
 import { PrivateFileError, resolveDefaultLocalDataDir, findSecretViolation, readRegularFileStrictSync, redactSecrets } from '../../platform/src/index.ts';
 import { platformTag, sanitizePlatformCapabilities } from './platform-tags.ts';
 import { SAFE_LEAF_NODE_ID_RE, mergeAdvertisedCapabilities } from './leaf-sig.ts';
@@ -60,6 +61,11 @@ const STRING_OPTION_KEYS = [
 
 export type NodeCliMode = 'local' | 'remote-cas';
 
+const SETUP_RUNTIME_HELP_IDS = defaultDrivers
+  .filter((driver) => driver.kind !== 'desktop_app')
+  .map((driver) => driver.id)
+  .join(', ');
+
 const HELP = `leaf node — Leaf Execution Node (1 physical host = 1 node)
 
 Usage:
@@ -93,7 +99,7 @@ Options:
   --drain-ms <ms>                Graceful drain window on SIGTERM (default: 15000)
   --plan                         Compute deterministic setup plan without writing config (for \`setup\`)
   --apply                        Apply deterministic setup plan atomically (for \`setup\`)
-  --runtime <id>                 Explicit runtime driver id for \`setup\` (e.g. claude, codex, gemini, agy, ollama, lmstudio)
+  --runtime <id>                 Explicit runtime driver id for \`setup\` (e.g. ${SETUP_RUNTIME_HELP_IDS})
   --model <name>                 Optional model name for \`setup\`
   --config-dir <dir>             Override Node setup policy config directory (default: LEAF_CONFIG_DIR or <data-dir>)
   --verify-inference             Opt-in inference verification during \`doctor\` (default: disabled / zero paid calls)

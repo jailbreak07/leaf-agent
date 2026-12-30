@@ -47,13 +47,10 @@ export async function scanLocalNodeCapabilities(opts: NodeScanOptions = {}): Pro
 
   // Start async local model & parallel CLI auth probes immediately while running fast synchronous passive fs scans
   const localModelsPromise = scanLocalModels({
+    ...opts,
     env,
     platform,
-    skipLocalModels: opts.skipLocalModels,
     localModelTimeoutMs,
-    fetchFn: opts.fetchFn,
-    ollamaBaseUrl: opts.ollamaBaseUrl,
-    lmStudioBaseUrl: opts.lmStudioBaseUrl,
     now,
   });
 

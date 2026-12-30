@@ -1,5 +1,7 @@
 // Types for passive read-only local node capability discovery and reference-only config store.
 
+import type { CliFamilyDescriptor, LocalModelId } from '@leaf/platform/provider-descriptors';
+
 export type CapabilityTier =
   | 'tier1Safe'
   | 'tier2LocalCredentials'
@@ -25,7 +27,7 @@ export interface CodingCliModelOptionDiscovery {
 export type CodingCliAuthStatus = 'authenticated' | 'unauthenticated' | 'unknown';
 
 export interface CodingCliDiscovery {
-  id: 'claude' | 'codex' | 'agy' | 'opencode' | 'devin' | 'kimi' | 'pi';
+  id: CliFamilyDescriptor['id'];
   binaryName: string;
   found: boolean;
   binaryPath: string | null;
@@ -65,7 +67,7 @@ export interface CodingCliDiscovery {
 }
 
 export interface LocalModelEndpointDiscovery {
-  provider: 'ollama' | 'lmstudio';
+  provider: LocalModelId;
   baseUrl: string;
   reachable: boolean;
   models: string[];
@@ -160,6 +162,7 @@ export interface NodeScanOptions {
   localModelTimeoutMs?: number;
   skipLocalModels?: boolean;
   fetchFn?: FetchLike;
+  localModelBaseUrls?: Partial<Record<LocalModelId, string>>;
   ollamaBaseUrl?: string;
   lmStudioBaseUrl?: string;
   /**
