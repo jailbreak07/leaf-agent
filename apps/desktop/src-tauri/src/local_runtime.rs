@@ -685,11 +685,19 @@ fn is_loopback_port_available(host: &str, port: u16) -> bool {
     use socket2::{Domain, Socket, Type};
     use std::net::ToSocketAddrs;
 
-    let bind_host = if host.eq_ignore_ascii_case("localhost") {
+    let trimmed = host.trim();
+    let bind_host = if trimmed.eq_ignore_ascii_case("localhost") {
         "127.0.0.1"
+    } else if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.len() > 2 {
+        &trimmed[1..trimmed.len() - 1]
+    } else if trimmed.contains('[') || trimmed.contains(']') {
+        return false;
     } else {
-        host.trim_start_matches('[').trim_end_matches(']')
+        trimmed
     };
+    if bind_host.is_empty() {
+        return false;
+    }
     // Avoid std::net::TcpListener::bind (which enables SO_REUSEADDR on Unix and
     // lets 127.0.0.1:<port> bind on macOS even while 0.0.0.0:<port> is listening).
     // On Windows, SO_EXCLUSIVEADDRUSE must precede bind for the same reason.
