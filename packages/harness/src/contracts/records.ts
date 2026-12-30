@@ -324,7 +324,6 @@ export function addUsageSnapshots(base: UsageSnapshot, delta: UsageSnapshot): Us
   const deltaCtx = safeNonNegToken(delta.contextTokens);
   const baseCtx = safeNonNegToken(base.contextTokens);
   const contextTokens = deltaCtx > 0 ? deltaCtx : (baseCtx > 0 ? baseCtx : undefined);
-  const inputTokensIncludesCache = delta.inputTokensIncludesCache ?? base.inputTokensIncludesCache;
   const usageKind = delta.usageKind ?? base.usageKind;
   const baseCost = safeNonNegCost(base.costCents);
   const deltaCost = safeNonNegCost(delta.costCents);

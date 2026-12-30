@@ -1422,7 +1422,7 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
           result.state === 'conflicted' ? '合并存在冲突，请先解决冲突再重试。' : '无法完成合并预检，请刷新重试。',
           {
             reason: result.state,
-            ...(result.conflictFiles?.length ? { conflictFiles: result.conflictFiles } : {}),
+            ...(result.state === 'conflicted' && result.conflictFiles?.length ? { conflictFiles: result.conflictFiles } : {}),
             ...sensitiveMeta,
           },
         );
