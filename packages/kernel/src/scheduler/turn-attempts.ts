@@ -1,5 +1,5 @@
 import { chatStopScope } from '../../../platform/src/owner-inbox.ts';
-import { inboxDueSql, ownerInboxSqlPredicate } from '../../../store/src/owner-inbox.ts';
+import { inboxClaimPrioritySql, inboxDueSql, ownerInboxSqlPredicate } from '../../../store/src/owner-inbox.ts';
 // Durable TurnAttempt persistence, immutable inbox-batch claiming, and Kernel-owned
 // retry projection. `messages_meta.meta.turnRetry` is strictly a write-only
 // audit view; `turn_attempts` + `turn_attempt_inbox` are the SINGLE authoritative execution ledger.
@@ -908,13 +908,9 @@ export function claimTurnAttemptInTx(
     : cachedStmt(
         raw,
         'claimSelectDueInbox',
-        `SELECT ${CLAIM_COLUMNS} FROM inbox
+        `SELECT ${CLAIM_COLUMNS} FROM inbox INDEXED BY idx_inbox_claim_priority
          WHERE target_actor_id = ? AND drained_at IS NULL AND ${inboxDueSql()}
-         ORDER BY CASE
-           WHEN ${ownerInboxSqlPredicate()} THEN 0
-           WHEN read_urgency = 'interrupt' OR kind IN ('alert', 'engine_halt_alert') THEN 1
-           WHEN read_urgency = 'now' THEN 2
-           ELSE 3 END, seq ASC
+         ORDER BY ${inboxClaimPrioritySql()}, seq ASC
          LIMIT ?`,
       ).all(input.actorId, input.now, maxBatch)) as (ClaimedInputRoute & { task_cwd?: number })[];
   const first = candidates.find(row => row.main_chat) ?? candidates[0];

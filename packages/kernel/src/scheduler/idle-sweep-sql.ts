@@ -189,7 +189,7 @@ export function prepareIdleSweepStatements(db: KernelDb) {
       SELECT a.value AS actor_id
       FROM json_each(?) a
       WHERE EXISTS (
-        SELECT 1 FROM inbox
+        SELECT 1 FROM inbox INDEXED BY idx_inbox_pending
         WHERE target_actor_id = a.value
           AND drained_at IS NULL
           AND read_urgency != 'next'

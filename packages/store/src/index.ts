@@ -126,6 +126,7 @@ export {
   isReservedOwnerInboxKind,
   isTrustedOwnerSenderId,
   OWNER_AUTHORED_SENDER_RANGES,
+  inboxClaimPrioritySql,
   ownerInboxSqlPredicate,
   PENDING_CHAT_INPUT_SQL,
   PENDING_INBOX_TIMER_SQL,

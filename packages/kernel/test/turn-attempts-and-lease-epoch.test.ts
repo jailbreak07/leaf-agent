@@ -23,8 +23,9 @@ import {
   type AcquireTurnResult,
 } from '../src/index.ts';
 import { ReadOnlyLocalStore } from '../../store/src/index.ts';
+import { inboxClaimPrioritySql, inboxDueSql } from '../../store/src/owner-inbox.ts';
 import { reconcileCanonicalSchema } from '../src/store/migrations.ts';
-import { waitFor } from './helpers.ts';
+import { openTempKernelDb, waitFor } from './helpers.ts';
 
 describe('Durable TurnAttempt, monotonic leaseEpoch, conflict-class STALE, and additive migration', () => {
   const dirs: string[] = [];
@@ -44,6 +45,26 @@ describe('Durable TurnAttempt, monotonic leaseEpoch, conflict-class STALE, and a
       sockPath: path.join(dir, 'kernel.sock'),
     };
   }
+
+  it('uses the recipient-first claim priority index without a temporary sort', () => {
+    const h = openTempKernelDb('leaf-claim-plan-');
+    try {
+      const now = Date.now();
+      const plan = h.db.raw
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT seq FROM inbox INDEXED BY idx_inbox_claim_priority
+           WHERE target_actor_id = ? AND drained_at IS NULL AND ${inboxDueSql()}
+           ORDER BY ${inboxClaimPrioritySql()}, seq ASC LIMIT ?`,
+        )
+        .all('worker', now, 4) as Array<{ detail: string }>;
+      const details = plan.map((row) => row.detail).join('\n');
+      assert.match(details, /idx_inbox_claim_priority/);
+      assert.doesNotMatch(details, /TEMP B-TREE FOR ORDER BY/);
+    } finally {
+      h.cleanup();
+    }
+  });
 
   afterEach(() => {
     for (const d of dirs.splice(0)) {
