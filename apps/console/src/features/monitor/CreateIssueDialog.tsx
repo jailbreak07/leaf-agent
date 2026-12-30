@@ -612,7 +612,7 @@ export function CreateIssueDialog({
 						<div className="space-y-1.5">
 							<span className="text-caption font-medium text-ink-2">优先级</span>
 							<div role="radiogroup"
-								aria-label="工单优先级" className="grid grid-cols-4 gap-1.5"
+								aria-label="工单优先级" className="grid grid-cols-2 gap-1.5 sm:grid-cols-4"
 								onKeyDown={(e) => {
 									const next = nextFocusIndex(e.nativeEvent, newPriority, PRIORITY_OPTIONS.length, "both");
 									if (next >= 0) {

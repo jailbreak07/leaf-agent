@@ -101,10 +101,10 @@ export function ArtifactAnnotationRail({ annotations, pending, onSave, onCancel,
 					<div className="mt-1 line-clamp-3 text-caption leading-relaxed text-ink-2">{item.comment}</div>
 				</article>)}
 			</div>
-			<footer className="flex shrink-0 items-center gap-2 border-t border-rule px-3 py-2">
+			{annotations.length > 0 && <footer className="flex shrink-0 items-center gap-2 border-t border-rule px-3 py-2">
 				<button type="button" className="text-caption font-medium text-accent hover:underline" onClick={onPack}>带入回复框</button>
 				<button type="button" className="ml-auto text-caption text-muted hover:text-ink" onClick={onClear}>清空</button>
-			</footer>
+			</footer>}
 		</aside>
 	</div>;
 }

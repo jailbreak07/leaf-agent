@@ -9,6 +9,7 @@ import { SyncEngine } from "@/data/sync-engine.ts";
 import { SyncStore } from "@/data/sync-store.ts";
 import { ChatPane } from "@/features/chat/ChatPane.tsx";
 import { type ProviderCredentialSummary, ProviderKeysSection } from "@/features/settings/ProviderKeysSection.tsx";
+import { TopBar } from "@/features/workbench/TopBar.tsx";
 import { OfflineBanner } from "@/features/workbench/WorkbenchChrome.tsx";
 import { WorkbenchShell } from "@/features/workbench/WorkbenchShell.tsx";
 import { ToastHost } from "@/ui/feedback/Toast.tsx";
@@ -76,6 +77,27 @@ describe("console frontend fixes", () => {
 		act(() => { root.unmount(); });
 		container.remove();
 		vi.restoreAllMocks();
+	});
+
+	it("keeps the mobile dot and banner in sync even when the local stream stays open", () => {
+		const store = new SyncStore();
+		store.hydrate(makeBootstrap());
+		store.setConnectionStatus("open");
+		act(() => root.render(<><TopBar store={store} theme="light" /><OfflineBanner store={store} /></>));
+		const dot = () => container.querySelector<HTMLElement>("[data-connection-dot]")?.dataset.connectionDot;
+		const banner = () => container.querySelector<HTMLElement>("[data-offline-banner]")?.dataset.connectionStatus;
+		expect(dot()).toBe("open");
+		act(() => { window.dispatchEvent(new Event("offline")); });
+		expect(store.getConnectionStatus()).toBe("open");
+		expect(dot()).toBe("offline");
+		expect(banner()).toBe("offline");
+		act(() => { window.dispatchEvent(new Event("online")); });
+		expect(dot()).toBe("open");
+		expect(banner()).toBeUndefined();
+		act(() => store.setConnectionStatus("reconnecting"));
+		expect(dot()).toBe("open");
+		expect(banner()).toBeUndefined();
+		act(() => store.setConnectionStatus("open"));
 	});
 
 	it("keeps both warnings silent across short SSE drops and clears a sustained one on open", async () => {

@@ -13,7 +13,39 @@ export function useSettingsToc(pageRef: RefObject<HTMLElement | null>, managedRu
 	const [activeToc, setActiveToc] = useState<string>(tocItems[0]!.id);
 	const resolvedActiveToc = tocItems.some((item) => item.id === activeToc) ? activeToc : tocItems[0]!.id;
 	const tocRef = useRef<HTMLElement>(null), bottomRef = useRef<HTMLDivElement>(null);
-	const tocClickLockRef = useRef<{ id: string; until: number } | null>(null);
+	const requested = useRef<{ target: HTMLElement; top: number; until: number } | null>(null);
+	const jumpToSection = (target: HTMLElement) => {
+		setActiveToc(target.id);
+		requested.current = { target, top: target.offsetTop, until: Date.now() + 1_500 };
+		target.scrollIntoView?.({ behavior: "smooth", block: "start" });
+		if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
+		target.focus({ preventScroll: true });
+	};
+	useEffect(() => {
+		const sc = pageRef.current, content = tocRef.current?.parentElement;
+		if (!sc || !content) return;
+		// Quota and other cards can finish loading even after the smooth scroll ends.
+		// Only correct a moved anchor, and yield as soon as the reader takes over.
+		const release = () => { requested.current = null; };
+		const events = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
+		for (const event of events) sc.addEventListener(event, release, { passive: true, capture: true });
+		const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+			const anchor = requested.current;
+			if (!anchor || !sc.contains(anchor.target)) return;
+			const top = anchor.target.offsetTop;
+			if (top === anchor.top) return;
+			anchor.top = top;
+			anchor.until = Date.now() + 1_500;
+			setActiveToc(anchor.target.id);
+			anchor.target.scrollIntoView?.({ behavior: "instant", block: "start" });
+		});
+		observer?.observe(content);
+		return () => {
+			observer?.disconnect();
+			for (const event of events) sc.removeEventListener(event, release, true);
+			release();
+		};
+	}, [pageRef, tocItems]);
 	const hasIO = typeof IntersectionObserver === "function";
 	useEffect(() => {
 		const sc = pageRef.current;
@@ -33,8 +65,7 @@ export function useSettingsToc(pageRef: RefObject<HTMLElement | null>, managedRu
 			const nearBottom = sc.scrollHeight > sc.clientHeight + 2 && sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 24;
 			const atBottom = bottomVisible || nearBottom;
 			let next: string = atBottom ? tocItems[tocItems.length - 1]!.id : tocItems[0]!.id;
-			const clickLock = tocClickLockRef.current;
-			if (clickLock && Date.now() < clickLock.until) next = clickLock.id;
+			if (requested.current && Date.now() < requested.current.until) next = requested.current.target.id;
 			else if (!atBottom) {
 				const firstVisible = tocItems.find((item) => visible.has(item.id));
 				if (firstVisible) next = firstVisible.id;
@@ -55,11 +86,12 @@ export function useSettingsToc(pageRef: RefObject<HTMLElement | null>, managedRu
 		if (next !== null && Math.abs(next - nav.scrollLeft) >= 1) { if (typeof nav.scrollTo === "function") nav.scrollTo({ left: next, behavior: "smooth" }); else nav.scrollLeft = next; }
 	}, [resolvedActiveToc]);
 	const handleScroll = useCallback((event: UIEvent<HTMLElement>) => {
+		if (requested.current && Date.now() < requested.current.until) return;
 		const sc = event.currentTarget, atBottom = sc.scrollHeight > sc.clientHeight + 2 && sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2;
 		const tr = tocRef.current?.getBoundingClientRect(), top = (tr?.height ? tr.bottom : sc.getBoundingClientRect().top + 48) + 32;
 		let cur: string = atBottom ? (tocItems[tocItems.length - 1]?.id ?? tocItems[0]!.id) : tocItems[0]!.id;
 		if (!atBottom) for (const item of tocItems) { const el = document.getElementById(item.id); if (el && el.getBoundingClientRect().top <= top) cur = item.id; }
 		setActiveToc((prev) => (prev === cur ? prev : cur));
 	}, [tocItems]);
-	return { activeToc: resolvedActiveToc, setActiveToc, tocRef, bottomRef, tocClickLockRef, hasIO, handleScroll, tocItems };
+	return { activeToc: resolvedActiveToc, jumpToSection, tocRef, bottomRef, hasIO, handleScroll, tocItems };
 }

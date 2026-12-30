@@ -103,6 +103,46 @@ describe("Settings TOC + balanced SpendQuotaView + deduplicated BranchConversati
 		expect(wizard.classList.contains("ldk-wizard-embedded")).toBe(true);
 	});
 
+	it("realigns appearance after late quota growth and yields to manual scrolling", async () => {
+		let resize!: () => void;
+		vi.stubGlobal("ResizeObserver", class {
+			constructor(private callback: () => void) {}
+			observe(el: HTMLElement) {
+				if (el.querySelector("[data-settings-spend-section]")) resize = this.callback;
+			}
+			disconnect() {}
+		});
+		let resolveSpend!: (response: Response) => void;
+		const spend = new Promise<Response>(resolve => { resolveSpend = resolve; });
+		const fetchImpl = async (input: RequestInfo | URL) => String(input).includes("/api/monitor/spend")
+			? spend : jsonRes({ ok: true, settings: {}, models: [] });
+		act(() => root.render(<SettingsPage fetchImpl={fetchImpl} spendCache={new ColdCache()} />));
+		await flushUntil(() => !!container.querySelector("[data-spend-quota-view]"));
+		const page = container.querySelector<HTMLElement>("[data-settings-page]")!;
+		const link = page.querySelector<HTMLAnchorElement>('[data-settings-toc-item="settings-sec-appearance"]')!;
+		const target = page.querySelector<HTMLElement>("#settings-sec-appearance")!;
+		const scroll = vi.fn();
+		target.scrollIntoView = scroll;
+		let extraHeight = 0;
+		Object.defineProperty(target, "offsetTop", { get: () => 1000 + extraHeight + (page.querySelector("[data-spend-by-issue]") ? 800 : 0) });
+		act(() => { link.click(); resize(); });
+		expect(scroll).toHaveBeenCalledTimes(1);
+		vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2_000);
+		resolveSpend(jsonRes({ window: "24h", totalUsd: 1, byIssue: [{ issueId: "example", billedCostCents: 100 }] }));
+		await flushUntil(() => !!page.querySelector("[data-spend-by-issue]"));
+		act(() => { resize(); page.dispatchEvent(new Event("scroll")); });
+		expect(scroll).toHaveBeenLastCalledWith({ behavior: "instant", block: "start" });
+		expect(link.getAttribute("aria-current")).toBe("location");
+		act(() => {
+			page.dispatchEvent(new Event("wheel"));
+			extraHeight = 200;
+			resize();
+			page.dispatchEvent(new Event("scroll"));
+		});
+		expect(scroll).toHaveBeenCalledTimes(2);
+		expect(link.hasAttribute("aria-current")).toBe(false);
+	});
+
 	it("opens the same issue from attribution and actual spend while leaving other charges static", async () => {
 		const onOpenIssue = vi.fn();
 		const fetchImpl = async (input: RequestInfo | URL) => jsonRes(String(input).includes("/api/monitor/spend")
