@@ -18,6 +18,14 @@
       "@leaf/source": "./src/cas-ro.ts",
       "default": "./dist/cas-ro.js"
     },
+    "./embed": {
+      "@leaf/source": "./src/embed.ts",
+      "default": "./dist/embed.js"
+    },
+    "./embed-resolver": {
+      "@leaf/source": "./src/embed-resolver.ts",
+      "default": "./dist/embed-resolver.js"
+    },
     "./json": {
       "@leaf/source": "./src/json.ts",
       "default": "./dist/json.js"

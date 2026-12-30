@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { formatInboxBody, inboxUploadRefs } from '../../platform/src/inbox-attachments.ts';
-import { extractInboxPayloadText } from '../../platform/src/index.ts';
+import { extractInboxPayloadText } from '../../platform/src/inbox-payload.ts';
 import { isOwnerInboxMessage, isSyntheticInboxKind } from '../../platform/src/owner-inbox.ts';
 import type { EmbedResolver, EmbedTargetContent } from './embed.ts';
 import { parseJsonObject } from './json.ts';

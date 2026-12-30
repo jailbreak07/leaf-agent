@@ -22,7 +22,7 @@ import {
   COMPACT_HANDOFF_LLM_PROMPT,
   extractFactualAnchors,
   formatFactualAnchorDigest,
-} from '../compact-handoff.ts';
+} from '../compact-handoff-anchors.ts';
 import type { ReadOnlyLocalStore } from '../store-ro.ts';
 import { formatInlineMessageHeader } from './f3-view-hydration.ts';
 import { resolveModelDefaultContextWindow } from './model-capabilities.ts';

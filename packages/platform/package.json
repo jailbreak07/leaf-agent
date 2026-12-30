@@ -86,6 +86,10 @@
       "@leaf/source": "./src/inbox-attachments.ts",
       "default": "./dist/inbox-attachments.js"
     },
+    "./inbox-payload": {
+      "@leaf/source": "./src/inbox-payload.ts",
+      "default": "./dist/inbox-payload.js"
+    },
     "./ipc-endpoint": {
       "@leaf/source": "./src/ipc-endpoint.ts",
       "default": "./dist/ipc-endpoint.js"

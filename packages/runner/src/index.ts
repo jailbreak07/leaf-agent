@@ -366,7 +366,6 @@ export {
   type KeptInput,
 } from './pi-core/compact.ts';
 export {
-  createStoreEmbedResolver,
   EMBED_MAX_BYTES,
   EMBED_MAX_TOKENS,
   expandEmbeds,
@@ -376,6 +375,7 @@ export {
   type EmbedTargetContent,
   type ExpandEmbedsResult,
 } from './pi-core/embed.ts';
+export { createStoreEmbedResolver } from '../../store/src/embed-resolver.ts';
 export * from './pi-core/classify.ts';
 export {
   classifySlotFailureReason,

@@ -95,11 +95,17 @@
       ]
     },
     {
-      "path": "packages/runner/src/compact-handoff.ts",
-      "why": "Canonical 6-section compact handoff schema, deterministic factual anchor extractor/auditor, and <compact-handoff> assembly.",
+      "path": "packages/runner/src/compact-handoff-anchors.ts",
+      "why": "Canonical 6-section compact handoff schema, deterministic factual anchor extractor and auditor.",
       "requiredInvariants": [
         "COMPACT_HANDOFF_REQUIRED_SECTIONS and COMPACT_HANDOFF_LLM_PROMPT stay strictly aligned with skills/compact/SKILL.md 6-section schema (including Active Workers, Branches & Waits)",
-        "Deterministic factual anchor extraction preserves trusted-owner-only constraints, file:line paths, SHAs, worker/branch IDs, ruled-out errors, and verification counts",
+        "Deterministic factual anchor extraction preserves trusted-owner-only constraints, file:line paths, SHAs, worker/branch IDs, ruled-out errors, and verification counts"
+      ]
+    },
+    {
+      "path": "packages/runner/src/compact-handoff.ts",
+      "why": "Assembles compact handoff entries from the store.",
+      "requiredInvariants": [
         "assembleCompactHandoff preserves kept <entry> XML tags in view order and rescues multi-note (---) compact sibling notes without leaking post-compact entries"
       ]
     },

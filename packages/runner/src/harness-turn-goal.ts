@@ -10,11 +10,12 @@ import {
   type PolicyRoleName,
   type PolicySandboxMode,
 } from '../../platform/src/index.ts';
-import { safeParseJson } from '../../store/src/index.ts';
+import { createStoreEmbedResolver } from '../../store/src/embed-resolver.ts';
+import { safeParseJson } from '../../store/src/json.ts';
 import { formatInboxBody } from './inbox-attachments.ts';
 import { budgetInboxBatch, formatIssueRevisitText, wrapChannelBody } from './harness-inbox-format.ts';
 import { normalizeAgyEffort, type AgyEffortLevel } from './harness-turn-helpers.ts';
-import { createStoreEmbedResolver, expandEmbeds, type EmbedResolver } from './pi-core/embed.ts';
+import { expandEmbeds, type EmbedResolver } from './pi-core/embed.ts';
 import { asObj } from './runner-primitives.ts';
 import type { ActorRecord, InboxRecord, ReadOnlyLocalStore } from './store-ro.ts';
 

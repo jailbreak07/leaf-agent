@@ -1,7 +1,7 @@
 // 32k embed budget truncation + toolN cold read / expired silent placeholder.
 
 import { findFencedCodeLines, findInlineCodeSpans } from '../../platform/src/markdown-spans.ts';
-import { neutralizeHandoffBody } from '../../platform/src/index.ts';
+import { neutralizeHandoffBody } from '../../platform/src/inbox-payload.ts';
 import { EXPIRED_TOOL_PLACEHOLDER } from './cas-ro.ts';
 
 /**

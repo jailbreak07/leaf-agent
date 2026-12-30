@@ -21,7 +21,8 @@ import {
 import { isDiscoveryRequest } from './discovery.ts';
 import { extractInboxPayloadText } from './harness-turn-goal.ts';
 import { formatChannelEnvelope, readRuntimeSettings } from './harness-turn-helpers.ts';
-import { createStoreEmbedResolver, expandEmbeds } from './pi-core/embed.ts';
+import { createStoreEmbedResolver } from '../../store/src/embed-resolver.ts';
+import { expandEmbeds } from './pi-core/embed.ts';
 import type { ModelMessage } from './pi-core/provider.ts';
 import type { ActorRecord, InboxRecord, ReadOnlyLocalStore } from './store-ro.ts';
 

@@ -16,7 +16,8 @@ import {
 } from './harness-turn-runner.ts';
 import { resolveInboxAttachments } from './inbox-attachments.ts';
 import { expandInboxText, extractInboxPayloadText } from './harness-turn-goal.ts';
-import { createEmbedExpansionState, createStoreEmbedResolver, expandEmbeds } from './pi-core/embed.ts';
+import { createStoreEmbedResolver } from '../../store/src/embed-resolver.ts';
+import { createEmbedExpansionState, expandEmbeds } from './pi-core/embed.ts';
 import type { FrozenHead, ViewMetaSnapshot } from './pi-core/freeze.ts';
 import { hydrateViewEntriesToModelMessages, type RawViewMessageEntry } from './pi-core/history-sanitizer.ts';
 import { estimateRequestTokens } from './pi-core/key-pool.ts';
