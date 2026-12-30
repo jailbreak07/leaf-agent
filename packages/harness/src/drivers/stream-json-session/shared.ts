@@ -450,4 +450,3 @@ export interface StreamRawObserverEntry {
   replaying: boolean;
   pendingLive: RawRecord[] | null;
 }
-
