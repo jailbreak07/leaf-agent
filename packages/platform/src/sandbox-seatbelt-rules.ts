@@ -11,14 +11,14 @@ import { DEFAULT_SENSITIVE_READ_PATTERNS } from './security-policy.ts';
 
 /**
  * Only Pi RPC requests OAR's extra pipe. fd 3 otherwise often belongs to
- * libuv (kqueue on Darwin, epoll on Linux). fstat alone can succeed on
- * these internal descriptors even though posix_spawn cannot duplicate them.
+ * libuv. On Darwin, Node's duplex stdio pipe is a socket pair, while
+ * libuv can allocate a wakeup FIFO on the unused fd 3.
  */
 export function hasOarRpcPipe(env: NodeJS.ProcessEnv): boolean {
   if (!env.OAR_PI_RPC_DIRECTORY) return false;
   try {
     const fd = fs.fstatSync(3);
-    return fd.isSocket() || fd.isFIFO();
+    return fd.isSocket() || (process.platform !== 'darwin' && fd.isFIFO());
   } catch {
     return false;
   }
@@ -93,36 +93,29 @@ export const MACOS_CLI_APP_READ_SUBPATHS: readonly string[] = Object.freeze([
   '/Applications/Codex.app',
 ]);
 
-/**
- * Common macOS user-home version manager & CLI runtime directories allowed strictly read-only
- * (`file-read*` + `process-exec`; NEVER granted `file-write*`).
- */
+// Exceptions to the broad host credential read denies. Devin stores credentials.toml
+// next to cli/, and Antigravity stores login files and conversations next to bin/.
+// Keep both denials intact for writes and for explicit user policy.
+export const MACOS_HOME_RUNTIME_CARVEOUT_ENTRIES: ReadonlyArray<readonly [string, readonly string[]]> = Object.freeze([
+  ['~/.local', Object.freeze(['~/.local/bin', '~/.local/share/devin/cli', '~/.local/share/mise'])],
+  ['~/.gemini', Object.freeze(['~/.gemini/bin', '~/.gemini/antigravity-cli/bin'])],
+  ['~/.pi', Object.freeze(['~/.pi/agent/install'])],
+]);
+
+/** Common macOS version manager and CLI runtime directories allowed strictly read-only. */
 export const MACOS_HOME_RUNTIME_READ_SUBPATHS: readonly string[] = Object.freeze([
   '~/.nvm',
   '~/.fnm',
   '~/.volta',
-  '~/.local/share/mise',
-  '~/.local/bin',
+  ...MACOS_HOME_RUNTIME_CARVEOUT_ENTRIES.flatMap(([, children]) => children),
   '~/.kimi-code',
-  '~/.pi/agent/install',
   '~/Applications/Antigravity.app',
   '~/Applications/Claude.app',
   '~/Applications/Codex.app',
 ]);
 
-/**
- * Narrow read-only CLI runtime subpaths that live under broad credential-denied parent dirs
- * (`~/.local`, `~/.pi`). Used to carve out ONLY these read-only runtime dirs from the broad
- * parent `(deny file-read* ...)` via SBPL `(require-all (subpath ...) (require-not (subpath ...)))`
- * while keeping all sibling credential dirs, sensitive-file regexes, explicit user denies, and
- * `file-write*` hard denies 100% intact.
- */
-export const MACOS_HOME_RUNTIME_CARVEOUT_ENTRIES: ReadonlyArray<readonly [string, readonly string[]]> = Object.freeze([
-  ['~/.local', Object.freeze(['~/.local/bin', '~/.local/share/mise'])],
-  ['~/.pi', Object.freeze(['~/.pi/agent/install'])],
-]);
-
 export const SYSTEM_READ_LITERALS: readonly string[] = Object.freeze([
+  '/', // macOS 26 dyld reads the root directory at startup. Never grant it as a subpath.
   '/dev/null',
   '/dev/random',
   '/dev/urandom',
@@ -650,8 +643,7 @@ export function collectMacosHomeRuntimeReadSubpaths(
 
 /**
  * Builds `subpathExemptions` for `formatDenyFilterLines(readDeny, ...)` so broad parent denies
- * (`~/.local`, `~/.pi`) do not shadow narrow read-only CLI runtime subpaths (`~/.local/bin`,
- * `~/.local/share/mise`, `~/.pi/agent/install`) unless explicitly denied by user policy.
+ * do not shadow narrow read-only CLI runtime subpaths unless explicitly denied by user policy.
  * NEVER pass these exemptions to `writeDeny`.
  */
 export function buildMacosReadDenySubpathExemptions(

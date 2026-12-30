@@ -1377,61 +1377,87 @@ async function probeSingleSystemTool(
   const resolved = lookPath(tool, { env: scanEnv, platform });
   if (!resolved) return { state: 'missing' };
 
-  // Support cross-platform simulated tests on POSIX while skipping Windows .exe/.cmd shims on POSIX hosts.
-  const canExecuteOnHost =
-    platform === process.platform ||
-    (process.platform !== 'win32' && platform !== 'win32' && !/\.(?:exe|cmd|bat|ps1)$/i.test(resolved));
-  if (!canExecuteOnHost) {
-    return { state: 'ok', summary: 'present' };
+  // A macOS installation without Command Line Tools exposes an executable xcrun shim at
+  // /usr/bin/git. Probe every PATH candidate in order so a later Homebrew or /usr/local
+  // Git can satisfy doctor instead of reporting the shim as the only installation.
+  const candidates: string[] = [];
+  if (tool === 'git' && platform === 'darwin') {
+    const pathEntries = (scanEnv.PATH ?? '').split(':').map((entry) => entry.trim()).filter(Boolean);
+    const seen = new Set<string>();
+    for (const entry of pathEntries) {
+      const candidate = lookPath(tool, { env: { ...scanEnv, PATH: entry }, platform });
+      if (candidate && !seen.has(candidate)) {
+        seen.add(candidate);
+        candidates.push(candidate);
+      }
+    }
   }
+  if (candidates.length === 0) candidates.push(resolved);
 
-  try {
-    const pending = execFileAsync(resolved, [...args], {
-      env: scanEnv,
-      encoding: 'utf8',
-      timeout: timeoutMs,
-      maxBuffer: 16 * 1024,
-      windowsHide: true,
-    });
-    pending.child.stdin?.end();
-    const { stdout, stderr } = await pending;
-    const combined = `${typeof stdout === 'string' ? stdout : ''}\n${typeof stderr === 'string' ? stderr : ''}`;
-    if (MACOS_CLT_STUB_RE.test(combined)) {
-      return { state: 'macos_clt_stub' };
-    }
-    return {
-      state: 'ok',
-      summary: summarizeToolVersionLine(
-        tool,
-        typeof stdout === 'string' ? stdout : '',
-        typeof stderr === 'string' ? stderr : '',
-      ),
-    };
-  } catch (err: unknown) {
-    const e = err as NodeJS.ErrnoException & { stdout?: unknown; stderr?: unknown };
-    if (e?.code === 'ENOENT') return { state: 'missing' };
-    const stdout = typeof e?.stdout === 'string' ? e.stdout : '';
-    const stderr = typeof e?.stderr === 'string' ? e.stderr : '';
-    const combined = stripAnsiEscapeSequences(`${stdout}\n${stderr}`);
-    if (MACOS_CLT_STUB_RE.test(combined)) {
-      return { state: 'macos_clt_stub' };
-    }
-    if (tool === 'tar' && /(?:unrecognized|illegal|invalid|unknown)\s+option/i.test(combined)) {
+  // Support cross-platform simulated tests on POSIX while skipping Windows .exe/.cmd shims on POSIX hosts.
+  let lastResult: SystemToolProbeResult = { state: 'missing' };
+  for (const candidate of candidates) {
+    const canExecuteOnHost =
+      platform === process.platform ||
+      (process.platform !== 'win32' && platform !== 'win32' && !/\.(?:exe|cmd|bat|ps1)$/i.test(candidate));
+    if (!canExecuteOnHost) {
       return { state: 'ok', summary: 'present' };
     }
-    const line = redactSecrets(
-      combined
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .find((l) => l.length > 0) ?? errorMessage(err),
-    )
-      .replace(/[\x00-\x1f\x7f]+/g, ' ')
-      .trim();
-    return {
-      state: 'broken',
-      error: line.length > 120 ? `${line.slice(0, 117)}…` : line || 'probe failed',
-    };
+
+    try {
+      const pending = execFileAsync(candidate, [...args], {
+        env: scanEnv,
+        encoding: 'utf8',
+        timeout: timeoutMs,
+        maxBuffer: 16 * 1024,
+        windowsHide: true,
+      });
+      pending.child.stdin?.end();
+      const { stdout, stderr } = await pending;
+      const combined = `${typeof stdout === 'string' ? stdout : ''}\n${typeof stderr === 'string' ? stderr : ''}`;
+      if (MACOS_CLT_STUB_RE.test(combined)) {
+        lastResult = { state: 'macos_clt_stub' };
+        continue;
+      }
+      return {
+        state: 'ok',
+        summary: summarizeToolVersionLine(
+          tool,
+          typeof stdout === 'string' ? stdout : '',
+          typeof stderr === 'string' ? stderr : '',
+        ),
+      };
+    } catch (err: unknown) {
+      const e = err as NodeJS.ErrnoException & { stdout?: unknown; stderr?: unknown };
+      if (e?.code === 'ENOENT') {
+        lastResult = { state: 'missing' };
+        continue;
+      }
+      const stdout = typeof e?.stdout === 'string' ? e.stdout : '';
+      const stderr = typeof e?.stderr === 'string' ? e.stderr : '';
+      const combined = stripAnsiEscapeSequences(`${stdout}\n${stderr}`);
+      if (MACOS_CLT_STUB_RE.test(combined)) {
+        lastResult = { state: 'macos_clt_stub' };
+        continue;
+      }
+      if (tool === 'tar' && /(?:unrecognized|illegal|invalid|unknown)\s+option/i.test(combined)) {
+        return { state: 'ok', summary: 'present' };
+      }
+      const line = redactSecrets(
+        combined
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find((l) => l.length > 0) ?? errorMessage(err),
+      )
+        .replace(/[\x00-\x1f\x7f]+/g, ' ')
+        .trim();
+      return {
+        state: 'broken',
+        error: line.length > 120 ? `${line.slice(0, 117)}…` : line || 'probe failed',
+      };
+    }
   }
+  return lastResult;
 }
 
 async function probeSystemToolsCheck(

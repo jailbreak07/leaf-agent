@@ -2764,6 +2764,7 @@ pub(crate) fn posix_standard_cli_dirs(
     if let Some(home) = home_dir {
         dirs.push(home.join(".local").join("bin"));
         dirs.push(home.join(".gemini").join("bin"));
+        dirs.push(home.join(".gemini").join("antigravity-cli").join("bin"));
         dirs.push(home.join(".npm-global").join("bin"));
         dirs.push(home.join(".claude").join("bin"));
         dirs.push(home.join(".claude").join("local"));
@@ -5948,11 +5949,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn posix_cli_dirs_include_claude_and_go_bins() {
+    fn posix_cli_dirs_include_antigravity_claude_and_go_bins() {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
         for macos in [false, true] {
             let dirs = posix_standard_cli_dirs(Some(home), PosixStandardPathEnv::default(), macos);
+            assert!(dirs.contains(&home.join(".gemini").join("antigravity-cli").join("bin")));
             assert!(dirs.contains(&home.join(".claude").join("bin")));
             assert!(dirs.contains(&home.join("go").join("bin")));
         }
