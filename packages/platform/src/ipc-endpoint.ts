@@ -90,6 +90,7 @@ export interface ResolvedShortPrivateSocketDir {
 export interface ResolveShortPosixSocketPathOptions {
   readonly canonical: string;
   readonly shortPrefix: string;
+  readonly hashLength?: 16 | 32;
   readonly platform?: NodeJS.Platform;
   readonly tmpDir?: string;
   readonly dirPrefix?: string;
@@ -346,7 +347,7 @@ export function resolveShortPosixSocketPath(opts: ResolveShortPosixSocketPathOpt
     return { kind: 'unix-socket', address: opts.canonical };
   }
 
-  const hash = crypto.createHash('sha256').update(opts.canonical, 'utf8').digest('hex').slice(0, 16);
+  const hash = crypto.createHash('sha256').update(opts.canonical, 'utf8').digest('hex').slice(0, opts.hashLength ?? 16);
   const basename = `${opts.shortPrefix}-${hash}.sock`;
   const resolvedDir = resolveShortPrivateSocketDir({
     tmpDir: opts.tmpDir,
@@ -399,7 +400,8 @@ export function resolveIpcEndpoint(opts: ResolveIpcEndpointOptions): ResolvedIpc
   if (
     explicit &&
     reserveSiblingTemp &&
-    plat === process.platform &&
+    process.platform !== 'win32' &&
+    Buffer.byteLength(canonical, 'utf8') > getPosixSunPathSafeBytes(plat) &&
     Buffer.byteLength(canonical, 'utf8') <= getPosixSunPathMaxBytes(plat)
   ) {
     try {
@@ -413,7 +415,10 @@ export function resolveIpcEndpoint(opts: ResolveIpcEndpointOptions): ResolvedIpc
 
   return resolveShortPosixSocketPath({
     canonical,
-    shortPrefix: opts.role[0]!,
+    // Group-traversable proxy directories must stay separate from private kernel/execd sockets.
+    ...(opts.role === 'ctx-proxy'
+      ? { shortPrefix: 'cp', dirPrefix: 'leaf-cp', hashLength: 32 }
+      : { shortPrefix: opts.role[0]! }),
     platform: plat,
     tmpDir: opts.tmpDir,
     reserveSiblingTemp,

@@ -4,15 +4,12 @@
 
 import crypto from "node:crypto";
 import net from "node:net";
-import {
-	assertRuntimeResource,
-	isWindowsNamedPipe,
-	normalizeWindowsNamedPipe,
-} from "../../../platform/src/index.ts";
+import { resolveIpcClientAddress } from "../../../platform/src/ipc-bind.ts";
 
 export interface ReleaseExecdWorktreeSessionsOptions {
 	readonly env?: NodeJS.ProcessEnv;
 	readonly socketPath?: string;
+	readonly platform?: NodeJS.Platform;
 	readonly authToken?: string;
 	readonly timeoutMs?: number;
 }
@@ -38,9 +35,9 @@ export async function releaseExecdWorktreeSessionsBestEffort(
 		return { attempted: false, ok: false, evictedImmediate: 0, markedInUse: 0, total: 0 };
 	}
 
-	const socketPath = isWindowsNamedPipe(rawSock) ? normalizeWindowsNamedPipe(rawSock) : rawSock;
+	let socketPath: string;
 	try {
-		assertRuntimeResource(socketPath, "socket", "client");
+		socketPath = resolveIpcClientAddress(rawSock, "execd", { platform: options.platform, tmpDir: env.TMPDIR });
 	} catch {
 		return { attempted: false, ok: false, evictedImmediate: 0, markedInUse: 0, total: 0 };
 	}

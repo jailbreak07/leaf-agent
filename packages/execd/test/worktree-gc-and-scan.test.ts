@@ -1623,7 +1623,7 @@ describe("worktree GC: dangling .git recovery, trash drain observability, and bo
 // --- Consolidated from r2-execd-safety-fixes.test.ts ---
 describe("R2-E Execd worktree GC safety fixes", () => {
 	it("1. pruneOrphanWorktrees fails closed (prunes 0) when kernelSockPath is missing, unreachable, or no active source is provided", async () => {
-		const tmp = await makeTempDir("leaf-r2-gc-failclosed-");
+		const tmp = await makeTempDir("leaf-gc-", process.platform === "win32" ? undefined : "/tmp");
 		const baseDir = path.join(tmp, "worktrees");
 		const staleDir = path.join(baseDir, "wt-stale-1");
 		const staleFile = path.join(staleDir, "README.md");

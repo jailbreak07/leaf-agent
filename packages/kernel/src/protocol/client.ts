@@ -1,5 +1,5 @@
 import net from 'node:net';
-import { assertRuntimeResource } from '../../../platform/src/test-guard.ts';
+import { resolveIpcClientAddress } from '../../../platform/src/ipc-bind.ts';
 import { createNdjsonChunkHandler } from '../../../platform/src/stream-lines.ts';
 import type { KernelLivePush, KernelNotify, KernelRequest, KernelResponse, LiveEvent } from './types.ts';
 
@@ -13,10 +13,11 @@ export interface KernelClientOptions {
   maxFrameBytes?: number;
   authToken?: string | null;
   env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
 }
 
 export class KernelClient {
-  private readonly socketPath: string;
+  private readonly resolveSocketPath: () => string;
   private readonly timeoutMs: number;
   private readonly maxFrameBytes: number;
   private readonly authToken: string | undefined;
@@ -34,13 +35,15 @@ export class KernelClient {
   private readonly closeHandlers = new Set<() => void>();
 
   constructor(socketPath: string, options?: KernelClientOptions) {
-    this.socketPath = socketPath;
+    const env = options?.env ?? process.env;
+    const endpoint = { platform: options?.platform, tmpDir: env.TMPDIR, cwd: process.cwd() };
+    this.resolveSocketPath = () => resolveIpcClientAddress(socketPath, 'kernel', endpoint);
     const timeoutMs = options?.timeoutMs ?? 30_000;
     this.timeoutMs = Number.isFinite(timeoutMs) && timeoutMs >= 1 ? Math.floor(timeoutMs) : 30_000;
     this.maxFrameBytes = resolveMaxFrameBytes(options?.maxFrameBytes);
     const rawToken = options?.authToken !== undefined
       ? options.authToken
-      : (options?.env ?? process.env).LEAF_KERNEL_AUTH_TOKEN;
+      : env.LEAF_KERNEL_AUTH_TOKEN;
     this.authToken = typeof rawToken === 'string' && rawToken.trim().length > 0 ? rawToken.trim() : undefined;
   }
 
@@ -106,9 +109,9 @@ export class KernelClient {
         );
       });
     }
-    assertRuntimeResource(this.socketPath, 'socket', 'client');
+    const endpoint = this.resolveSocketPath();
     const epoch = ++this.connectEpoch;
-    const sock = net.createConnection({ path: this.socketPath, signal });
+    const sock = net.createConnection({ path: endpoint, signal });
     sock.setEncoding('utf8');
     this.connectingSocket = sock;
 

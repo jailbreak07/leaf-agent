@@ -175,6 +175,7 @@ export {
   probeKernelSocket,
   probeKernelSocketCached,
   probeUnixSocket,
+  resolveIpcClientAddress,
   startSocketInodeWatchdog,
   type BindIpcServerOptions,
   type BoundIpcHandle,

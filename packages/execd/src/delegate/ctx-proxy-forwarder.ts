@@ -9,6 +9,8 @@ import net from "node:net";
 import path from "node:path";
 import {
 	assertRuntimeResource,
+	resolveIpcClientAddress,
+	resolveShortPosixSocketPath,
 	ensureShortPrivateSocketDir,
 	isWindowsNamedPipe,
 	resolveShortPrivateSocketDir,
@@ -46,7 +48,13 @@ export class PersistentCtxProxyForwarder {
 	private closed = false;
 
 	constructor(initialTargetSocketPath: string | null = null, socketPath?: string) {
-		this.socketPath = socketPath?.trim() || allocateForwarderSocketPath();
+		const explicit = socketPath?.trim();
+		this.socketPath = explicit && !isWindowsNamedPipe(explicit)
+			? resolveShortPosixSocketPath({
+				canonical: path.resolve(explicit), shortPrefix: "f", dirPrefix: FORWARDER_DIR_PREFIX,
+				reserveSiblingTemp: false,
+			}).address
+			: explicit || allocateForwarderSocketPath();
 		this.targetSocketPath = initialTargetSocketPath?.trim() || null;
 	}
 
@@ -110,10 +118,11 @@ export class PersistentCtxProxyForwarder {
 			client.destroy();
 			return;
 		}
-		try { assertRuntimeResource(target, "socket", "client"); }
+		let endpoint: string;
+		try { endpoint = resolveIpcClientAddress(target, "ctx-proxy"); }
 		catch { client.destroy(); return; }
 		this.activeSockets.add(client);
-		const upstream = net.createConnection({ path: target, allowHalfOpen: true });
+		const upstream = net.createConnection({ path: endpoint, allowHalfOpen: true });
 		this.activeSockets.add(upstream);
 
 		// Propagate errors, half-close FIN, and lifecycle cleanup symmetrically in each direction.

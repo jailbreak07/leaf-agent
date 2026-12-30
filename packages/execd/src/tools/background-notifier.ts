@@ -3,7 +3,7 @@
 
 import crypto from "node:crypto";
 import net from "node:net";
-import { assertRuntimeResource } from "../../../platform/src/test-guard.ts";
+import { resolveIpcClientAddress } from "../../../platform/src/ipc-bind.ts";
 import { parseWhenTime } from "../../../platform/src/time-parser.ts";
 
 const DURATION_UNIT_MS: Readonly<Record<string, number>> = {
@@ -232,8 +232,8 @@ export function sendUnixKernelRpc(
 		const expectedId = String(payload.id ?? "");
 		const normalizedAuthToken = authToken?.trim() || undefined;
 		const wirePayload = normalizedAuthToken ? { ...payload, authToken: normalizedAuthToken } : payload;
-		assertRuntimeResource(socketPath, "socket", "client");
-		const sock = net.createConnection(socketPath);
+		const role = payload.op === "bg.notify" ? "ctx-proxy" : "kernel";
+		const sock = net.createConnection(resolveIpcClientAddress(socketPath, role));
 		sock.setEncoding("utf8");
 		let settled = false;
 		let buf = "";

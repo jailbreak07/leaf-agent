@@ -1122,10 +1122,17 @@ describe("Domain 2 adversarial remediation ([D2-B1..B8] & [D2-NB1..NB7])", () =>
 
 			// Unix domain socket & FIFO (POSIX only)
 			if (process.platform !== "win32") {
-				const sockPath = path.join(wt.worktreeDir, "live.sock");
+				// Bind at a short sibling, then move the live socket inode into the deep worktree.
+				const sockPath = path.join(tmp, "live.sock");
 				const srv = net.createServer();
-				await new Promise<void>((resolve) => srv.listen(sockPath, resolve));
+				await new Promise<void>((resolve, reject) => {
+					srv.once("error", reject);
+					srv.listen(sockPath, resolve);
+				});
 				servers.push(srv);
+				const liveSocket = path.join(wt.worktreeDir, "live.sock");
+				await fsp.rename(sockPath, liveSocket);
+				assert.ok((await fsp.lstat(liveSocket)).isSocket());
 				await execFile("mkfifo", [path.join(wt.worktreeDir, "pipe.fifo")]).catch(() => {});
 			}
 
@@ -1137,6 +1144,7 @@ describe("Domain 2 adversarial remediation ([D2-B1..B8] & [D2-NB1..NB7])", () =>
 			assert.ok(archived.archiveRef);
 
 			const restored = await restoreArchivedWorktree(repoDir, archived.archiveRef!, restoreDir);
+			assert.equal(fs.existsSync(path.join(restored.worktreeDir, "live.sock")), false);
 			assert.equal(await fsp.readFile(path.join(restored.worktreeDir, "foo[1].ts"), "utf8"), "export const bracket = 1;\n");
 			assert.equal(await fsp.readFile(path.join(restored.worktreeDir, ":notes.txt"), "utf8"), "colon magic\n");
 			assert.equal(await fsp.readFile(path.join(restored.worktreeDir, "ignored-dir", "forced.txt"), "utf8"), "force staged\n");

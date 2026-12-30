@@ -22,23 +22,20 @@ import { writeExecutable } from "./helpers/fake-cli.ts";
 import { makeTempDir, makeTempDirAsync, rmTempDir } from "./helpers/tmp.ts";
 
 // --- Consolidated phase2 execd codex claude tests ---
-async function createCaptureServer<T>(): Promise<{ port: number; items: T[]; close: () => Promise<void> }> {
-	const items: T[] = [];
-	const server = net.createServer((sock) => {
-		let buf = "";
-		sock.on("data", (c) => { buf += c.toString("utf8"); });
-		sock.on("end", () => {
-			for (const line of buf.split("\n")) {
-				if (line.trim()) items.push(JSON.parse(line) as T);
-			}
-		});
-	});
-	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-	const addr = server.address() as net.AddressInfo;
+// The read-only sandbox blocks network connections. Keep the parent's descriptor
+// open across ephemeral HOME cleanup so the child can report without any network.
+function createHomeCapture<T>() {
+	const files: number[] = [];
 	return {
-		port: addr.port,
-		items,
-		close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+		onHomePrepared(home: string) {
+			files.push(fs.openSync(path.join(home, "capture.json"), "wx+", 0o600));
+		},
+		read(index: number): T {
+			return JSON.parse(fs.readFileSync(files[index]!, "utf8")) as T;
+		},
+		close() {
+			for (const fd of files) fs.closeSync(fd);
+		},
 	};
 }
 
@@ -89,7 +86,7 @@ describe("execd native CLI provider spec & argument integration", () => {
 	it("runs native OarCodexDriver through DelegateAdapter with JSON-RPC prompt, CODEX_HOME isolation, read_only sandbox, resume, and subset usage", async () => {
 		const tmp = await makeTempDir("leaf-execd-codex-");
 		const mockCodex = path.join(tmp, "mock-codex.mjs");
-		const capture = await createCaptureServer<{
+		const capture = createHomeCapture<{
 			argv: string[];
 			stdin: string;
 			startParams: { model?: string; config?: { model_reasoning_effort?: string } };
@@ -102,7 +99,6 @@ describe("execd native CLI provider spec & argument integration", () => {
 				mockCodex,
 				`#!/usr/bin/env node
 import fs from "node:fs";
-import net from "node:net";
 import path from "node:path";
 import readline from "node:readline";
 let startParams = null;
@@ -123,17 +119,14 @@ rl.on("line", (line) => {
     const promptText = msg.params?.input?.[0]?.text ?? "";
     let roWriteErr = null;
     try { fs.writeFileSync(path.join(process.cwd(), "escape.txt"), "nope"); } catch (e) { roWriteErr = e?.code ?? String(e); }
-    const sock = net.connect(${capture.port}, "127.0.0.1", () => {
-      sock.end(JSON.stringify({
+    fs.writeFileSync(path.join(process.env.HOME, "capture.json"), JSON.stringify({
         argv: process.argv.slice(2),
         stdin: promptText,
         startParams,
         home: process.env.HOME,
         codexHome: process.env.CODEX_HOME,
         roWriteErr,
-      }) + "\\n");
-    });
-    sock.on("error", () => {});
+    }));
     console.log(JSON.stringify({ id: msg.id, result: { turn: { id: "t1" } } }));
     console.log(JSON.stringify({ method: "turn/started", params: { threadId: "thr-execd-1", turn: { id: "t1" } } }));
     console.log(JSON.stringify({ method: "item/started", params: { threadId: "thr-execd-1", item: { id: "cmd1", type: "commandExecution", command: "git status" } } }));
@@ -164,6 +157,7 @@ rl.on("line", (line) => {
 					effort: "max",
 					sandboxMode: "read_only",
 					ephemeralHome: true,
+					onHomePrepared: capture.onHomePrepared,
 					sandbox: { driver: sandbox, policy: { worktreeRoot: tmp, writeScope: [] } },
 				});
 
@@ -177,7 +171,7 @@ rl.on("line", (line) => {
 				assert.ok(res.events.some((e) => e.type === "tool_use" && e.name === "commandExecution"));
 				assert.ok(res.events.some((e) => e.type === "tool_result" && e.name === "commandExecution" && e.isError === false));
 
-				const cap = capture.items[0]!;
+				const cap = capture.read(0);
 				assert.ok(cap, "Expected capture payload from mockCodex");
 				assert.equal(cap.stdin, "check git status");
 				assert.equal(cap.argv[0], "app-server");
@@ -195,7 +189,7 @@ rl.on("line", (line) => {
 				await adapter.dispose();
 			}
 		} finally {
-			await capture.close();
+			capture.close();
 			await fsp.rm(tmp, { recursive: true, force: true });
 		}
 	});
@@ -203,7 +197,7 @@ rl.on("line", (line) => {
 	it("runs native OarClaudeDriver through DelegateAdapter with CLAUDE_CONFIG_DIR isolation, fail-closed read_only, and non-doubled step+turn_total usage", async () => {
 		const tmp = await makeTempDir("leaf-execd-claude-");
 		const mockClaude = path.join(tmp, "mock-claude.mjs");
-		const capture = await createCaptureServer<{
+		const capture = createHomeCapture<{
 			argv: string[];
 			stdin: string;
 			home: string;
@@ -215,7 +209,6 @@ rl.on("line", (line) => {
 				mockClaude,
 				`#!/usr/bin/env node
 import fs from "node:fs";
-import net from "node:net";
 import path from "node:path";
 import readline from "node:readline";
 const args = process.argv.slice(2);
@@ -243,16 +236,13 @@ rl.on("line", (line) => {
     const promptText = typeof c === "string" ? c : Array.isArray(c) ? c.map((b) => b?.text ?? "").join("") : "";
     let roWriteErr = null;
     try { fs.writeFileSync(path.join(process.cwd(), "escape.txt"), "nope"); } catch (e) { roWriteErr = e?.code ?? String(e); }
-    const sock = net.connect(${capture.port}, "127.0.0.1", () => {
-      sock.end(JSON.stringify({
+    fs.writeFileSync(path.join(process.env.HOME, "capture.json"), JSON.stringify({
         argv: args,
         stdin: promptText,
         home: process.env.HOME,
         claudeConfigDir: process.env.CLAUDE_CONFIG_DIR,
         roWriteErr,
-      }) + "\\n");
-    });
-    sock.on("error", () => {});
+    }));
     console.log(JSON.stringify({ type: "system", subtype: "init", session_id: sid }));
     console.log(JSON.stringify({
       type: "assistant",
@@ -299,6 +289,7 @@ rl.on("line", (line) => {
 					effort: "max",
 					sandboxMode: "read_only",
 					ephemeralHome: true,
+					onHomePrepared: capture.onHomePrepared,
 				});
 
 				assert.equal(res.exitCode, 0);
@@ -313,7 +304,7 @@ rl.on("line", (line) => {
 				assert.equal(res.usage?.contextTokens, 6_200, "contextTokens must reflect latest step context window (1200 + 5000)");
 				assert.equal(res.usage?.costUsd, 0.25);
 
-				const cap = capture.items[0]!;
+				const cap = capture.read(0);
 				assert.ok(cap, "Expected capture payload from mockClaude");
 				assert.equal(cap.stdin, "audit code");
 				assert.equal(cap.argv[cap.argv.indexOf("--permission-mode") + 1], "dontAsk");
@@ -338,13 +329,14 @@ rl.on("line", (line) => {
 				const writable = await adapter.run({
 					provider: "claude", prompt: "write report", cwd, sandboxMode: "workspace_write",
 					ephemeralHome: true,
+					onHomePrepared: capture.onHomePrepared,
 					sandbox: {
 						driver: createSandboxDriver({ mode: "lightweight" }),
 						policy: { worktreeRoot: cwd, writeScope: ["."], roBinds: [skill], rwBinds: [output] },
 					},
 				});
 				assert.equal(writable.exitCode, 0, writable.error);
-				const args = capture.items[1]!.argv;
+				const args = capture.read(1).argv;
 				// acceptEdits grants write access to --add-dir, so skills must only get a Read rule.
 				assert.deepEqual(args.filter((_, i) => args[i - 1] === "--add-dir"), [fs.realpathSync(output)]);
 				const skillPath = fs.realpathSync(skill).split(path.sep).join("/").replace(/^([a-z]):\//i, "/$1/");
@@ -357,7 +349,7 @@ rl.on("line", (line) => {
 				await adapter.dispose();
 			}
 		} finally {
-			await capture.close();
+			capture.close();
 			await fsp.rm(tmp, { recursive: true, force: true });
 		}
 	});

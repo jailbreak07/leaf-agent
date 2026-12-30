@@ -1413,6 +1413,7 @@ rl.on("line", (line) => {
 			const missingBwrapDriver = createSandboxDriver({
 				mode: "strict",
 				bwrapBin: "/nonexistent/leaf-bwrap-missing",
+				seatbeltBin: "/nonexistent/leaf-seatbelt-missing",
 			});
 			const lightweightDriver = createSandboxDriver({ mode: "lightweight" });
 			try {

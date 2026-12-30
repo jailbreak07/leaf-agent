@@ -48,6 +48,9 @@ describe("shared .git lock contention mitigation", () => {
 			GIT_INDEX_FILE: "/evil/index",
 			GIT_OPTIONAL_LOCKS: "1",
 			KEEP_ME: "yes",
+			LANG: "zh_CN.UTF-8",
+			LC_ALL: "zh_CN.UTF-8",
+			LANGUAGE: "zh_CN",
 		};
 
 		const readOnly = buildCleanGitEnv(polluted, { noOptionalLocks: true });
@@ -56,6 +59,9 @@ describe("shared .git lock contention mitigation", () => {
 		assert.equal(readOnly.GIT_INDEX_FILE, undefined);
 		assert.equal(readOnly.GIT_OPTIONAL_LOCKS, "0");
 		assert.equal(readOnly.KEEP_ME, "yes");
+		assert.equal(readOnly.LC_ALL, "C");
+		assert.equal(readOnly.LANG, "C");
+		assert.equal(readOnly.LANGUAGE, "C");
 		assert.equal((readOnly as Record<string, unknown>).noOptionalLocks, undefined);
 
 		const withIdx = buildCleanGitEnv(polluted, {

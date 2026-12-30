@@ -33,7 +33,7 @@ const skipPosix = process.platform === 'win32' && '[PLATFORM_ONLY] requires POSI
 
 async function createStaleUnixSocket(dir: string, name: string): Promise<string> {
   const target = path.join(dir, name);
-  const ephemeral = path.join(dir, `.seed-${process.pid}-${Math.random().toString(16).slice(2, 10)}.sock`);
+  const ephemeral = path.join(dir, ".seed.sock");
   const srv = net.createServer();
   await new Promise<void>((resolve, reject) => {
     srv.once('error', reject);

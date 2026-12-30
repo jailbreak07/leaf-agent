@@ -959,7 +959,7 @@ describe("execd/daemon + client", () => {
 				await close1Promise;
 				await slowRpc;
 
-				assert.equal(fs.existsSync(sockPath), true, "replacement daemon socket MUST still exist after old daemon finishes close()");
+				assert.equal(fs.existsSync(d2.socketPath), true, "replacement daemon socket MUST still exist after old daemon finishes close()");
 				const pong = await c2.ping() as unknown as Record<string, any>;
 				assert.equal(pong.ok, true, "replacement daemon MUST still accept RPCs on socketPath");
 				assert.equal(typeof pong.memory?.rssBytes, "number");
@@ -984,20 +984,20 @@ describe("execd/daemon + client", () => {
 				assert.equal((await c2.ping()).ok, true, "live daemon d2 must remain healthy after competing d3.start() is rejected");
 
 				const externalServer = net.createServer();
-				const stagedExternalSock = path.join(tmp, "external-replacement.sock");
+				const stagedExternalSock = path.join(path.dirname(d2.socketPath), `ext-${path.basename(tmp).slice(-6)}.sock`);
 				await new Promise<void>((resolve, reject) => {
 					externalServer.once("error", reject);
 					externalServer.listen(stagedExternalSock, () => resolve());
 				});
 				try {
-					fs.renameSync(stagedExternalSock, sockPath);
+					fs.renameSync(stagedExternalSock, d2.socketPath);
 					// Now close d2 (its recorded (dev, ino) no longer matches the replacement socket!)
 					await d2.close("superseded");
-					assert.equal(fs.existsSync(sockPath), true, "superseded daemon close() MUST NOT unlink replacement socket");
+					assert.equal(fs.existsSync(d2.socketPath), true, "superseded daemon close() MUST NOT unlink replacement socket");
 				} finally {
 					await new Promise<void>((resolve) => externalServer.close(() => resolve()));
 					try {
-						fs.unlinkSync(sockPath);
+						fs.unlinkSync(d2.socketPath);
 					} catch {
 						// ignore
 					}

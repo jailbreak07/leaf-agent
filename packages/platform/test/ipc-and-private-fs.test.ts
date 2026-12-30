@@ -47,7 +47,8 @@ describe('ipc-and-private-fs (@leaf/platform): IPC bind, sun_path budget, realpa
   it('tightens UID-owned private parent dirs (excluding os.tmpdir() root) to 0700 and binds UDS with 0600, preserving server mode 0750/0660', { skip: skipPosix }, async () => {
     const tmpRoot = os.tmpdir();
     const tmpRootModeBefore = permOf(tmpRoot);
-    const sandboxDir = makeTempDir('leaf-ipc-bind-s2-');
+    // This test needs the actual nested directories to be tightened by the low-level binder.
+    const sandboxDir = track(fs.mkdtempSync(path.join(POSIX_FALLBACK_TMP_DIR, 'leaf-ipc-bind-s2-')));
     const fakeHome = path.join(sandboxDir, 'home');
     const dotLeaf = path.join(fakeHome, '.leaf');
     const runDir = path.join(dotLeaf, 'run');

@@ -1388,7 +1388,8 @@ describe("Wave 4 Track 1: SEC-2 through R2-2 adversarial security regressions", 
 	});
 
 	it("A2 P0/P1 regressions: raw LEAF_KERNEL_SOCK never leaks from daemon env, write/edit block state.db*, execd.sock & .env are in denyRead, and seededHome cleans up on pre-exec throw", async () => {
-		const tmp = makeTempDirSync("leaf-a2-reg-");
+		// Keep the daemon socket inside the worktree so the denyRead check exercises the live inode.
+		const tmp = makeTempDirSync("leaf-a2-reg-", process.platform === "win32" ? undefined : "/tmp");
 		const wt = path.join(tmp, "wt");
 		const dataDir = path.join(wt, "data");
 		const rawKernelSock = path.join(dataDir, "kernel.sock");

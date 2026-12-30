@@ -192,7 +192,6 @@ export class KernelServer {
 
   constructor(db: KernelDb, opts: KernelServerOptions) {
     this.db = db;
-    this.socketPath = opts.socketPath;
     this.socketMode = opts.socketMode ?? 0o660;
     this.tracesDir = opts.tracesDir ?? null;
     this.casGcIntervalMs = opts.casGcIntervalMs ?? DEFAULT_CAS_GC_INTERVAL_MS;
@@ -324,7 +323,7 @@ export class KernelServer {
           }
         : undefined;
     this.transport = new KernelTransport(
-      this.socketPath,
+      opts.socketPath,
       this.socketMode,
       {
         handleRequest: (req, connId) => this.handleRequest(req, connId),
@@ -336,8 +335,9 @@ export class KernelServer {
         },
       },
       runtimeEnv.LEAF_MODE === 'local' ? 'local' : 'server',
-      transportOptions,
+      { ...transportOptions, tmpDir: runtimeEnv.TMPDIR },
     );
+    this.socketPath = this.transport.socketPath;
 
     this.timers = new TimerScheduler(
       db,

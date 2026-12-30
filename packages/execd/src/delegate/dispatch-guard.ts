@@ -14,7 +14,7 @@
 import crypto from "node:crypto";
 import net from "node:net";
 import { createNdjsonChunkHandler } from "../../../platform/src/stream-lines.ts";
-import { assertRuntimeResource } from "../../../platform/src/test-guard.ts";
+import { resolveIpcClientAddress } from "../../../platform/src/ipc-bind.ts";
 
 export type DelegatePreDispatchAbortReason = "turn_not_owned" | "context_compacted_conflict";
 
@@ -143,7 +143,7 @@ async function queryAuthority(opts: VerifyOptions): Promise<DelegateDispatchAuth
 	const actorId = opts.actorId.trim();
 	const lease = resolveDelegateTurnLease(opts);
 	if (!actorId || !lease) return denied;
-	const { kernelSockPath: sockPath, turnId, leaseEpoch } = lease;
+	const { kernelSockPath, turnId, leaseEpoch } = lease;
 
 	const rawToken =
 		opts.authToken !== undefined
@@ -151,7 +151,7 @@ async function queryAuthority(opts: VerifyOptions): Promise<DelegateDispatchAuth
 			: opts.env?.LEAF_KERNEL_AUTH_TOKEN?.trim() || process.env.LEAF_KERNEL_AUTH_TOKEN?.trim() || null;
 	const authToken = typeof rawToken === "string" && rawToken.trim().length > 0 ? rawToken.trim() : null;
 
-	assertRuntimeResource(sockPath, "socket", "client");
+	const sockPath = resolveIpcClientAddress(kernelSockPath, "kernel", { tmpDir: opts.env?.TMPDIR });
 	const id = crypto.randomUUID();
 	const line = JSON.stringify({
 		id, op: "turn.verify_authority", actorId, turnId, leaseEpoch,

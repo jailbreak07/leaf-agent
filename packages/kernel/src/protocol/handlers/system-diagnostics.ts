@@ -6,6 +6,7 @@ import {
   isTestRuntime,
   redactSecrets,
   resolveDiagGatewayUrl,
+  resolveIpcClientAddress,
   roundDurationMs,
   type ExecdDiagnosticsSnapshot,
   type ExecdPingSnapshot,
@@ -604,7 +605,11 @@ export async function execSystemDiagnostics(
           skipped: true,
         }),
     shouldProbeExecd
-      ? probeExecdFromKernel(execdSockPath, execdAuthToken, timeoutMs)
+      ? probeExecdFromKernel(
+          execdSockPath && resolveIpcClientAddress(execdSockPath, 'execd', { tmpDir: ctx.runtimeEnv.TMPDIR }),
+          execdAuthToken,
+          timeoutMs,
+        )
       : Promise.resolve<SystemDiagnosticsExecdResult>({
           configured: Boolean(execdSockPath),
           available: false,

@@ -6,6 +6,7 @@ import path from "node:path";
 import {
 	isWindowsNamedPipe,
 	normalizeWindowsNamedPipe,
+	resolveIpcClientAddress,
 	resolvePolicyFilePath,
 } from "../../../platform/src/index.ts";
 import type { SandboxPolicy } from "../sandbox/driver.ts";
@@ -85,18 +86,19 @@ export function deriveKernelAndDbPaths(env: NodeJS.ProcessEnv | undefined, cwd: 
 
 	const defaultDataDir = path.resolve(cwd, "data");
 	const defaultKernelSock = path.join(defaultDataDir, "kernel.sock");
-	if (fs.existsSync(defaultKernelSock)) pushKernel(defaultKernelSock);
+	pushKernel(defaultKernelSock);
 	const defaultStateDb = path.join(defaultDataDir, "state.db");
 	if (!stateDbPath && fs.existsSync(defaultStateDb)) {
 		stateDbPath = defaultStateDb;
 		addRawAndCanonical(allStateDbPaths, defaultStateDb);
 	}
 
+	// Keep the original path for sibling state.db discovery, but check the actual listener.
 	const upstreamKernelSock = explicitKernelSock
-		? isWindowsNamedPipe(explicitKernelSock)
-			? normalizeWindowsNamedPipe(explicitKernelSock)
-			: path.resolve(cwd, explicitKernelSock)
-		: (orderedKernelCandidates.find((c) => !isWindowsNamedPipe(c) && fs.existsSync(c)) ?? null);
+		? orderedKernelCandidates[0]!
+		: (orderedKernelCandidates.find((candidate) =>
+			!isWindowsNamedPipe(candidate) &&
+			fs.existsSync(resolveIpcClientAddress(candidate, "kernel", { tmpDir: env?.TMPDIR }))) ?? null);
 
 	if (!stateDbPath && upstreamKernelSock && !isWindowsNamedPipe(upstreamKernelSock)) {
 		const siblingDb = path.join(path.dirname(upstreamKernelSock), "state.db");
@@ -139,9 +141,10 @@ export async function prepareWorkerProxySandboxPolicy(
 		deferProxyStart?: boolean;
 	} = {},
 ): Promise<PreparedWorkerProxyPolicy> {
+	// The worker may have its own private TMPDIR. Resolve host sockets with the daemon's TMPDIR.
 	const pathEnv = options.pathEnv
 		?? (ctx.pathEnv
-			? { ...ctx.pathEnv, ...(options.baseEnv ?? ctx.env ?? {}) }
+			? { ...ctx.pathEnv, ...(options.baseEnv ?? ctx.env ?? {}), TMPDIR: ctx.pathEnv.TMPDIR }
 			: (options.baseEnv && ctx.env ? { ...ctx.env, ...options.baseEnv } : (options.baseEnv ?? ctx.env)));
 	const derived = deriveKernelAndDbPaths(pathEnv, cwd);
 	const childEnvSource = (options.inheritBaseEnv ?? true) ? (options.baseEnv ?? ctx.env) : options.baseEnv;
@@ -163,7 +166,10 @@ export async function prepareWorkerProxySandboxPolicy(
 		| undefined;
 	const preconfiguredRaw = proxyEnv.LEAF_CTX_PROXY_SOCK?.trim() || "";
 	const forbiddenPaths: string[] = [];
-	if (derived.upstreamKernelSock) forbiddenPaths.push(derived.upstreamKernelSock);
+	const upstream = derived.upstreamKernelSock
+		? resolveIpcClientAddress(derived.upstreamKernelSock, "kernel", { tmpDir: pathEnv?.TMPDIR })
+		: null;
+	if (derived.upstreamKernelSock && upstream) forbiddenPaths.push(derived.upstreamKernelSock, upstream);
 	if (pathEnv?.LEAF_KERNEL_SOCK?.trim()) forbiddenPaths.push(pathEnv.LEAF_KERNEL_SOCK.trim());
 	const expectedDir = (pathEnv ?? process.env).LEAF_CTX_PROXY_DIR?.trim() || undefined;
 	const trustedPreconfigured = preconfiguredRaw
@@ -186,6 +192,7 @@ export async function prepareWorkerProxySandboxPolicy(
 			}> => {
 				const startedProxy = createWorkerCapabilityProxy({
 					upstreamSocketPath: derived.upstreamKernelSock,
+					tmpDir: pathEnv?.TMPDIR,
 					...(upstreamAuthToken ? { upstreamAuthToken } : {}),
 					actorId: ctx.actorId,
 					parentId: ctx.parentId ?? null,
@@ -228,6 +235,7 @@ export async function prepareWorkerProxySandboxPolicy(
 	if (derived.upstreamKernelSock && !isWindowsNamedPipe(derived.upstreamKernelSock)) {
 		const kernelSockPaths = new Set<string>();
 		addRawAndCanonical(kernelSockPaths, derived.upstreamKernelSock);
+		if (upstream && upstream !== derived.upstreamKernelSock) addRawAndCanonical(kernelSockPaths, upstream);
 		for (const p of kernelSockPaths) pushUnique(denyRead, p);
 	}
 	const policy: SandboxPolicy = {
@@ -241,7 +249,7 @@ export async function prepareWorkerProxySandboxPolicy(
 		policy,
 		childEnv: proxyEnv,
 		ctxProxy,
-		upstreamKernelSock: derived.upstreamKernelSock,
+		upstreamKernelSock: upstream,
 		willStartDaemonProxy,
 		...(startDeferredProxy ? { startDeferredProxy } : {}),
 	};

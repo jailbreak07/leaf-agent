@@ -2292,7 +2292,6 @@ describe("upfront batch reaping before SQLite-locked notifications & honest pre-
 			const dbPath = path.join(dataDir, "state.db");
 			const kernelSock = path.join(runDir, "kernel.sock");
 			const execdSock = path.join(runDir, "execd.sock");
-			const stateFilePath = path.join(dataDir, "execd.sock.bg-tasks.json");
 			const pidAFile = path.join(worktree, "a.pid");
 			const pidBFile = path.join(worktree, "b.pid");
 			const gateBFile = path.join(worktree, "b.gate");
@@ -2320,7 +2319,7 @@ describe("upfront batch reaping before SQLite-locked notifications & honest pre-
 				LEAF_DATA_DIR: dataDir,
 				LEAF_STATE_DB: dbPath,
 				LEAF_TRACES_DIR: path.join(dataDir, "traces"),
-				LEAF_KERNEL_SOCK: kernelSock,
+				LEAF_KERNEL_SOCK: kernel.socketPath,
 				LEAF_EXECD_SOCK: execdSock,
 			};
 
@@ -2351,7 +2350,7 @@ describe("upfront batch reaping before SQLite-locked notifications & honest pre-
 						{ workDir: dir, worktreeRoot: dir, actorId: "worker-1", actorKind: "worker", parentId: "root" },
 					);
 					await daemon.backgroundTasks.flushState();
-					process.send({ ready: true, taskA: rA.taskId, taskB: rB.taskId });
+					process.send({ ready: true, stateFilePath: daemon.backgroundTasks.stateFilePath, taskA: rA.taskId, taskB: rB.taskId });
 				`,
 				],
 				{ env: isolatedEnv, stdio: ["ignore", "ignore", "inherit", "ipc"] },
@@ -2376,13 +2375,15 @@ describe("upfront batch reaping before SQLite-locked notifications & honest pre-
 			});
 
 			const oldExit = once(oldChild, "exit");
-			const [msg] = (await Promise.race([once(oldChild, "message"), oldExit])) as [{ ready?: boolean; taskA: string; taskB: string }];
+			const [msg] = (await Promise.race([once(oldChild, "message"), oldExit])) as [{ ready?: boolean; stateFilePath: string; taskA: string; taskB: string }];
 			assert.equal(msg?.ready, true);
 			await waitForCondition(() => fs.existsSync(pidAFile) && fs.existsSync(pidBFile), Boolean, 2_000, 15);
 			pidA = Number(fs.readFileSync(pidAFile, "utf8").trim());
 			pidB = Number(fs.readFileSync(pidBFile, "utf8").trim());
 			assert.ok(pidA > 1 && pidB > 1);
 
+			const { stateFilePath } = msg;
+			assert.equal(path.dirname(stateFilePath), dataDir);
 			const persisted = JSON.parse(fs.readFileSync(stateFilePath, "utf8")) as { tasks: Array<{ taskId: string; state: string; group?: { pid: number } }> };
 			assert.equal(persisted.tasks.length, 2);
 			assert.ok(persisted.tasks.every((item) => item.state === "active" && item.group && item.group.pid > 1));
@@ -2498,7 +2499,7 @@ describe("upfront batch reaping before SQLite-locked notifications & honest pre-
 				LEAF_DATA_DIR: dataDir,
 				LEAF_STATE_DB: dbPath,
 				LEAF_TRACES_DIR: path.join(dataDir, "traces"),
-				LEAF_KERNEL_SOCK: kernelSock,
+				LEAF_KERNEL_SOCK: kernel.socketPath,
 				LEAF_EXECD_SOCK: execdSock,
 			};
 

@@ -17,8 +17,23 @@ import {
   isWindowsNamedPipe,
   normalizeWindowsNamedPipe,
   POSIX_FALLBACK_TMP_DIR,
+  resolveIpcEndpoint,
+  type IpcRole,
 } from './ipc-endpoint.ts';
 import { assertRuntimeResource } from './test-guard.ts';
+
+// Resolve at connection time: a directly bound peer can appear after client construction.
+// Check the requested path before the resolver can lstat it, then guard the actual target.
+export function resolveIpcClientAddress(
+  explicit: string,
+  role: IpcRole,
+  options: { platform?: NodeJS.Platform; tmpDir?: string; cwd?: string } = {},
+): string {
+  assertRuntimeResource(explicit, 'socket', 'client');
+  const { address } = resolveIpcEndpoint({ explicit, role, dataDir: options.cwd ?? process.cwd(), ...options });
+  if (address !== explicit) assertRuntimeResource(address, 'socket', 'client');
+  return address;
+}
 
 export interface BindIpcServerOptions {
   /** Final socket path or Windows Named Pipe address. */
@@ -101,9 +116,9 @@ export function probeKernelSocket(
   timeoutMsOrOpts: number | ProbeKernelSocketOptions = 300,
 ): Promise<KernelProbeOutcome> {
   return new Promise<KernelProbeOutcome>((resolve) => {
-    assertRuntimeResource(socketPath, 'socket', 'client');
     const opts: ProbeKernelSocketOptions =
       typeof timeoutMsOrOpts === 'number' ? { timeoutMs: timeoutMsOrOpts } : (timeoutMsOrOpts ?? {});
+    const endpoint = resolveIpcClientAddress(socketPath, 'kernel', { tmpDir: opts.env?.TMPDIR });
     const timeoutMs = opts.timeoutMs ?? 300;
     const authToken = resolveKernelProbeAuthToken(opts);
     const pingFrame = authToken
@@ -115,7 +130,7 @@ export function probeKernelSocket(
     let buf = '';
     const decoder = new StringDecoder('utf8');
 
-    const sock = net.createConnection(socketPath);
+    const sock = net.createConnection(endpoint);
     const finish = (outcome: KernelProbeOutcome) => {
       if (settled) return;
       settled = true;
@@ -338,7 +353,8 @@ export async function probeKernelSocketCached(
   const authCacheTag = authToken
     ? `1:${crypto.createHash('sha256').update(authToken, 'utf8').digest('hex').slice(0, 16)}`
     : '0';
-  const cacheKey = `${trimmed}\0${authCacheTag}`;
+  const endpoint = resolveIpcClientAddress(trimmed, 'kernel', { tmpDir: opts.env?.TMPDIR });
+  const cacheKey = `${endpoint}\0${authCacheTag}`;
   const cached = ttlMs > 0 ? kernelSocketProbeCache.get(cacheKey) : undefined;
   if (cached && cached.expiresAt > now) {
     return cached.result;
@@ -350,7 +366,7 @@ export async function probeKernelSocketCached(
   const timeoutMs = Math.max(50, opts.timeoutMs ?? 300);
 
   const promise = (async (): Promise<KernelSocketHealth> => {
-    const outcome = await probeKernelSocket(trimmed, { timeoutMs, authToken });
+    const outcome = await probeKernelSocket(endpoint, { timeoutMs, authToken });
     const ok = outcome === 'connected';
     const result: KernelSocketHealth = { ok, outcome, healthy: ok };
     if (ttlMs > 0) {

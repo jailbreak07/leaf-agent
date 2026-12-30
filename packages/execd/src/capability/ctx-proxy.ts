@@ -5,7 +5,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { attachNdjsonLineReader, readRequestFrames } from "../ndjson.ts";
-import { assertRuntimeResource, isWindowsNamedPipe } from "../../../platform/src/index.ts";
+import { assertRuntimeResource, isWindowsNamedPipe, resolveIpcClientAddress } from "../../../platform/src/index.ts";
 import { authorizeUpstreamIssueMutation } from "./ctx-proxy-issue-policy.ts";
 import {
 	filterWorkerActorQueryResponse,
@@ -102,6 +102,9 @@ function normalizeWorkerExecutionLease(
 export interface WorkerCapabilityProxyOptions {
 	/** Path to the upstream `leaf-kernel` Unix domain socket (optional only when `bgHandler` is set). */
 	upstreamSocketPath?: string | null;
+	/** Platform and temporary directory used to resolve POSIX socket paths. */
+	platform?: NodeJS.Platform;
+	tmpDir?: string;
 	/** Optional shared IPC auth token for authenticating upstream `leaf-kernel` RPC frames (NEVER exposed to guest childEnv). */
 	upstreamAuthToken?: string | null;
 	/** Server-side pinned actor ID for this worker session. */
@@ -167,6 +170,7 @@ export class WorkerCapabilityProxy {
 	private leaseScoped: boolean;
 	private executionLease: WorkerExecutionLease | null;
 	private hadExecutionLease: boolean;
+	private readonly resolveUpstream: () => string;
 
 	private server: net.Server | null = null;
 	private readonly clientSockets = new Set<net.Socket>();
@@ -201,6 +205,8 @@ export class WorkerCapabilityProxy {
 			throw new Error("WorkerCapabilityProxy requires a non-empty upstreamSocketPath");
 		}
 		this.upstreamSocketPath = upstream;
+		const endpoint = { platform: options.platform, tmpDir: options.tmpDir, cwd: process.cwd() };
+		this.resolveUpstream = () => resolveIpcClientAddress(upstream, "kernel", endpoint);
 		this.upstreamAuthToken = options.upstreamAuthToken?.trim() || undefined;
 		this.identity = {
 			actorId,
@@ -212,6 +218,8 @@ export class WorkerCapabilityProxy {
 			socketPath: options.socketPath,
 			socketDir: options.socketDir,
 			socketGroup: options.socketGroup,
+			platform: options.platform,
+			tmpDir: options.tmpDir,
 		});
 		this.socketMode = options.socketMode ?? 0o600;
 		this.socketGroup = options.socketGroup;
@@ -832,9 +840,9 @@ export class WorkerCapabilityProxy {
 		const connectPromise = new Promise<net.Socket>((resolve, reject) => {
 			let sock: net.Socket;
 			try {
-				assertRuntimeResource(this.upstreamSocketPath, "socket", "client");
+				const endpoint = this.resolveUpstream();
 				this.totalUpstreamConnections += 1;
-				sock = net.createConnection(this.upstreamSocketPath);
+				sock = net.createConnection(endpoint);
 			} catch (err) {
 				settled = true;
 				reject(err instanceof Error ? err : new Error(String(err)));

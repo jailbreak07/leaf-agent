@@ -1205,7 +1205,7 @@ describe("Stage 2 Slice 3: Bash Wait-Timeout Backgrounding & Overdue Watchdog", 
 			log: () => {},
 		});
 		assert.equal(path.isAbsolute(daemon.socketPath), true);
-		assert.equal(daemon.socketPath, path.resolve(relExecdSock));
+		assert.equal(daemon.socketPath, createExecdClient({ socketPath: absExecdSock }).socketPath);
 
 		const client = createExecdClient({ socketPath: daemon.socketPath });
 		try {

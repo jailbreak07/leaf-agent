@@ -154,10 +154,10 @@ describe('Socket inode watchdog & fresh dial probe', () => {
 
     try {
       await transport.start();
-      const expectedInode = fs.statSync(socketPath).ino;
+      const expectedInode = fs.statSync(transport.socketPath).ino;
       assert.equal(transport.boundInode, expectedInode);
       assert.equal(typeof transport.boundInode, 'number');
-      assert.equal(await probeUnixSocket(socketPath, 300), 'connected');
+      assert.equal(await probeUnixSocket(transport.socketPath, 300), 'connected');
 
       await sleep(140);
       assert.equal(mismatches.length, 0, 'Healthy socket must not trigger inode mismatch');
@@ -179,14 +179,14 @@ describe('Socket inode watchdog & fresh dial probe', () => {
     });
 
     try {
-      const boundInode = fs.statSync(env.sockPath).ino;
-      fs.unlinkSync(env.sockPath);
+      const boundInode = fs.statSync(kernel.server.socketPath).ino;
+      fs.unlinkSync(kernel.server.socketPath);
 
       await waitFor(() => mismatches.length >= 1, 1_500);
       await sleep(100);
       assert.equal(mismatches.length, 1);
       assert.equal(mismatches[0]!.reason, 'missing');
-      assert.equal(mismatches[0]!.socketPath, env.sockPath);
+      assert.equal(mismatches[0]!.socketPath, kernel.server.socketPath);
       assert.equal(mismatches[0]!.expectedInode, boundInode);
       assert.equal(mismatches[0]!.observedInode, null);
       assert.equal(mismatches[0]!.error?.code, 'ENOENT');
@@ -198,7 +198,6 @@ describe('Socket inode watchdog & fresh dial probe', () => {
 
   it('triggers onSocketInodeMismatch ONCE with reason="inode_mismatch" and exact inodes when socketPath is replaced', async () => {
     const env = createTempEnv('leaf-ipc-replace-');
-    const replacementPath = path.join(env.dir, 'replacement.sock');
     const mismatches: SocketInodeMismatchInfo[] = [];
     const kernel = await startKernel({
       stateDbPath: env.dbPath,
@@ -208,29 +207,31 @@ describe('Socket inode watchdog & fresh dial probe', () => {
       onSocketInodeMismatch: (info) => mismatches.push(info),
     });
 
+    const replacementPath = path.join(path.dirname(kernel.server.socketPath), `r-${path.basename(env.dir).slice(-6)}.sock`);
     const rogueServer = net.createServer();
     try {
-      const originalInode = fs.statSync(env.sockPath).ino;
+      const originalInode = fs.statSync(kernel.server.socketPath).ino;
       await new Promise<void>((resolve, reject) => {
         rogueServer.once('error', reject);
         rogueServer.listen(replacementPath, () => resolve());
       });
       const replacementInode = fs.statSync(replacementPath).ino;
       assert.notEqual(replacementInode, originalInode);
-      fs.renameSync(replacementPath, env.sockPath);
+      fs.renameSync(replacementPath, kernel.server.socketPath);
 
       await waitFor(() => mismatches.length >= 1, 1_500);
       await sleep(100);
 
       assert.equal(mismatches.length, 1);
       assert.equal(mismatches[0]!.reason, 'inode_mismatch');
-      assert.equal(mismatches[0]!.socketPath, env.sockPath);
+      assert.equal(mismatches[0]!.socketPath, kernel.server.socketPath);
       assert.equal(mismatches[0]!.expectedInode, originalInode);
       assert.equal(mismatches[0]!.observedInode, replacementInode);
       assert.notEqual(mismatches[0]!.expectedInode, mismatches[0]!.observedInode);
     } finally {
       await kernel.stop();
       await new Promise<void>((resolve) => rogueServer.close(() => resolve()));
+      fs.rmSync(kernel.server.socketPath, { force: true });
       fs.rmSync(env.dir, { recursive: true, force: true });
     }
   });
@@ -247,12 +248,13 @@ describe('Socket inode watchdog & fresh dial probe', () => {
     });
 
     try {
-      assert.equal(fs.existsSync(env.sockPath), true);
+      assert.equal(fs.existsSync(kernel.server.socketPath), true);
       await kernel.stop();
-      assert.equal(fs.existsSync(env.sockPath), false);
+      assert.equal(fs.existsSync(kernel.server.socketPath), false);
 
-      fs.writeFileSync(env.sockPath, 'post-close-file');
+      fs.writeFileSync(kernel.server.socketPath, 'post-close-file', { flag: 'wx' });
       await sleep(120);
+      fs.unlinkSync(kernel.server.socketPath);
       assert.equal(mismatches.length, 0, 'Closed server must not emit post-close watchdog triggers');
     } finally {
       fs.rmSync(env.dir, { recursive: true, force: true });
@@ -680,10 +682,10 @@ describe('KernelClient & KernelServer malformed JSON & frame size cap', () => {
     const client = new KernelClient(sockPath);
     try {
       await transport.start();
-      const exact = await sendRawAndReadLines(sockPath, [request, padding, '\n'], 1);
+      const exact = await sendRawAndReadLines(transport.socketPath, [request, padding, '\n'], 1);
       assert.equal(JSON.parse(exact.lines[0]!).data, 'accepted');
       // Count trailing whitespace before trim, even without a terminating LF.
-      const over = await sendRawAndReadLines(sockPath, [request, padding, ' '], 1, true);
+      const over = await sendRawAndReadLines(transport.socketPath, [request, padding, ' '], 1, true);
       assert.equal(JSON.parse(over.lines[0]!).error.code, 'FRAME_TOO_LARGE');
       assert.equal(transport.requestsHandled, 1);
 
@@ -919,7 +921,7 @@ describe('KernelClient & KernelServer malformed JSON & frame size cap', () => {
 
     try {
       const badJson = await sendRawAndReadLines(
-        h.sockPath,
+        h.server.socketPath,
         ['null\n', '[]\n', '123\n', '{"id":42,"op":"not.a.real.op"}\n'],
         4,
       );
@@ -939,7 +941,7 @@ describe('KernelClient & KernelServer malformed JSON & frame size cap', () => {
       const utf8Line = `{"id":"u1","op":"ping","x":"${'😀'.repeat(35)}"}\n`;
       assert.ok(utf8Line.length < 128, 'test precondition: JS string length < 128');
       assert.ok(Buffer.byteLength(utf8Line, 'utf8') > 128, 'test precondition: UTF-8 byte length > 128');
-      const utf8Res = await sendRawAndReadLines(h.sockPath, [utf8Line], 1, true);
+      const utf8Res = await sendRawAndReadLines(h.server.socketPath, [utf8Line], 1, true);
       assert.equal(utf8Res.closed, true, 'server must close socket after oversized UTF-8 frame');
       assert.equal(utf8Res.lines.length, 1);
       const utf8Err = JSON.parse(utf8Res.lines[0]!) as { id: string; ok: boolean; error?: { code: string } };
@@ -947,7 +949,7 @@ describe('KernelClient & KernelServer malformed JSON & frame size cap', () => {
       assert.equal(utf8Err.ok, false);
       assert.equal(utf8Err.error?.code, 'FRAME_TOO_LARGE');
 
-      const streamRes = await sendRawAndReadLines(h.sockPath, ['😀'.repeat(20), '😀'.repeat(20)], 1, true);
+      const streamRes = await sendRawAndReadLines(h.server.socketPath, ['😀'.repeat(20), '😀'.repeat(20)], 1, true);
       assert.equal(streamRes.closed, true, 'server must close socket after unbounded newline-less frame');
       assert.equal(streamRes.lines.length, 1);
       const streamErr = JSON.parse(streamRes.lines[0]!) as { id: string; ok: boolean; error?: { code: string } };

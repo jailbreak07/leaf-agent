@@ -5,7 +5,7 @@ import fsp from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { IDLE_PSI_PATHS } from "../../../scripts/run-tests.mjs";
 import { createExecdClient, ExecdClientError } from "../src/client.ts";
 import { createExecdDaemon } from "../src/daemon.ts";
@@ -107,6 +107,26 @@ describe("file-tools runWrite & runEdit hardlink (nlink > 1) and non-regular fil
 		} finally {
 			await fsp.rm(tmp, { recursive: true, force: true });
 		}
+	});
+
+	it("maps Darwin socket open errors to regular-file denials", async (t) => {
+		const wt = makeTempDir("leaf-errno-");
+		t.after(() => fsp.rm(wt, { recursive: true, force: true }));
+		const target = path.join(wt, "socket");
+		fs.writeFileSync(target, "unchanged");
+		const open = fsp.open;
+		let error: NodeJS.ErrnoException;
+		t.mock.method(fsp, "open", async (p: string, flags: number, mode: number) => {
+			if (p === target) throw error;
+			return open(p, flags, mode);
+		});
+		for (const fields of [{ errno: -102 }, { code: "Unknown system error -102" }]) {
+			error = Object.assign(new Error("open failed"), fields);
+			const res = await runWrite({ path: "socket", content: "x" }, makeCtx(wt));
+			assert.equal(res.isError, true);
+			assert.match(res.text, /not a regular file/);
+		}
+		assert.equal(fs.readFileSync(target, "utf8"), "unchanged");
 	});
 
 	it("2. rejects FIFOs (without and with active reader), UNIX sockets, and directories non-blockingly in runWrite and runEdit", async () => {
@@ -1345,8 +1365,12 @@ describe("file-tools intermediate-directory symlink TOCTOU hardening", () => {
 		}
 	});
 
-	it("4. blocks runWrite parent mkdir penetration when ancestor or newly created intermediate dir is swapped to symlink", async () => {
-		const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), "leaf-i4280-mkdir-"));
+	it("4. rejects parent and child symlink swaps at mkdir", (t) => exerciseMkdirRaces(t, false));
+
+	it("4. rejects the same mkdir races without /proc/self/fd", (t) => exerciseMkdirRaces(t, true));
+
+	async function exerciseMkdirRaces(t: TestContext, forceNoProc: boolean) {
+		const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), "leaf-mkdir-"));
 		const wt = path.join(tmp, "wt");
 		const outside = path.join(tmp, "outside");
 		fs.mkdirSync(wt, { recursive: true });
@@ -1358,6 +1382,34 @@ describe("file-tools intermediate-directory symlink TOCTOU hardening", () => {
 
 		const origOpen = fsp.open;
 		const origMkdir = fsp.mkdir;
+		const origLstat = fsp.lstat;
+		const origReadlink = fsp.readlink;
+		const missingProc = () => Object.assign(new Error("procfs unavailable"), { code: "ENOENT" });
+		const useProc = process.platform === "linux" && !forceNoProc;
+		let beforeMkdir: ((name: string) => void) | undefined;
+		let missingStep: string | undefined;
+		let procReads = 0;
+		t.mock.method(fsp, "readlink", async (p: string, opts: never) => {
+			if (forceNoProc && String(p).startsWith("/proc/self/fd/")) {
+				procReads++;
+				throw missingProc();
+			}
+			return origReadlink(p, opts);
+		});
+		t.mock.method(fsp, "lstat", async (p: string, opts: never) => {
+			if (forceNoProc && p === "/proc/self/fd") throw missingProc();
+			const result = await origLstat(p, opts);
+			// Swap after the final ancestor check has sampled the old parent inode.
+			if (!useProc && missingStep && p === path.dirname(missingStep)) {
+				beforeMkdir?.(path.basename(missingStep));
+				missingStep = undefined;
+			}
+			return result;
+		});
+		t.mock.method(fsp, "mkdir", async (p: string, opts: never) => {
+			if (useProc) beforeMkdir?.(path.basename(p));
+			return origMkdir(p, opts);
+		});
 
 		try {
 			// 4a. Existing ancestor `base` swapped to symlink -> outside before nested mkdir `base/p1/p2/file.txt`
@@ -1385,24 +1437,28 @@ describe("file-tools intermediate-directory symlink TOCTOU hardening", () => {
 				assert.equal(fs.existsSync(path.join(realOutside, "p1")), false, "must never create dirs outside worktreeRoot");
 			}
 
-			// 4b. Concurrent symlink planted at missing segment `mid1` right before `fsp.mkdir` runs
+			t.mock.method(fsp, "open", async (p: string, flags: number, mode: number) => {
+				try {
+					return await origOpen(p, flags, mode);
+				} catch (err) {
+					if ((err as NodeJS.ErrnoException).code === "ENOENT") missingStep = String(p);
+					throw err;
+				}
+			});
+
+			// 4b. Plant a symlink at the missing segment just before creation.
 			{
 				const rootSub = path.join(realWt, "mk-race");
 				fs.mkdirSync(rootSub, { recursive: true });
-
 				let planted = false;
-				(fsp as { mkdir: typeof fsp.mkdir }).mkdir = (async (p, opts) => {
-					const ps = String(p);
-					if (!planted && (ps.endsWith("/mid1") || path.resolve(ps) === path.join(rootSub, "mid1"))) {
+				beforeMkdir = (name) => {
+					if (!planted && name === "mid1") {
 						planted = true;
 						fs.symlinkSync(realOutside, path.join(rootSub, "mid1"));
 					}
-					return origMkdir.call(fsp, p, opts as never);
-				}) as typeof fsp.mkdir;
+				};
 
 				const res = await runWrite({ path: "mk-race/mid1/mid2/file.txt", content: "ESCAPED\n" }, ctx);
-				(fsp as { mkdir: typeof fsp.mkdir }).mkdir = origMkdir;
-
 				assert.equal(planted, true);
 				assert.equal(res.isError, true, `runWrite must reject concurrently planted symlink dir: ${res.text}`);
 				assert.match(res.text, /symbolic link|ELOOP|diverged|changed/i);
@@ -1416,29 +1472,36 @@ describe("file-tools intermediate-directory symlink TOCTOU hardening", () => {
 				fs.mkdirSync(mkMove, { recursive: true });
 
 				let swapped = false;
-				(fsp as { mkdir: typeof fsp.mkdir }).mkdir = (async (p, opts) => {
-					const ps = String(p);
-					if (!swapped && (ps.endsWith("/child") || path.resolve(ps) === path.join(mkMove, "child"))) {
+				beforeMkdir = (name) => {
+					if (!swapped && name === "child") {
 						swapped = true;
 						swapDirToSymlink(mkMove, mkMoveBackup, realOutside);
 					}
-					return origMkdir.call(fsp, p, opts as never);
-				}) as typeof fsp.mkdir;
+				};
 
 				const res = await runWrite({ path: "mk-move/child/leaf/file.txt", content: "ESCAPED\n" }, ctx);
-				(fsp as { mkdir: typeof fsp.mkdir }).mkdir = origMkdir;
-
 				assert.equal(swapped, true);
 				assert.equal(res.isError, true, `runWrite must reject moved parent during mkdir: ${res.text}`);
 				assert.equal(fs.existsSync(path.join(realOutside, "child")), false, "fd-anchored mkdir must never touch outside");
 				assert.equal(fs.existsSync(path.join(realOutside, "leaf")), false);
 			}
+
+			beforeMkdir = undefined;
+			const cwd = process.cwd();
+			const writes = await Promise.all(["a", "-b", "c d"].map(async (dir) =>
+				runWrite({ path: `${dir}/nested/file.txt`, content: dir }, ctx)));
+			for (const res of writes) assert.equal(res.isError, false, res.text);
+			for (const dir of ["a", "-b", "c d"]) {
+				assert.equal(fs.readFileSync(path.join(realWt, dir, "nested/file.txt"), "utf8"), dir);
+			}
+			if (forceNoProc && process.platform === "linux") assert.ok(procReads > 0);
+			assert.deepEqual(fs.readdirSync(realOutside), []);
+			assert.equal(process.cwd(), cwd);
 		} finally {
 			(fsp as { open: typeof fsp.open }).open = origOpen;
-			(fsp as { mkdir: typeof fsp.mkdir }).mkdir = origMkdir;
 			await fsp.rm(tmp, { recursive: true, force: true });
 		}
-	});
+	}
 
 	it("5. real concurrent symlink-flip stress test leaks zero bytes and creates zero outside entries", async () => {
 		const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), "leaf-i4280-stress-"));

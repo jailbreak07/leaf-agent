@@ -3,13 +3,9 @@
 
 import crypto from "node:crypto";
 import net from "node:net";
-import path from "node:path";
 import {
-	assertRuntimeResource,
 	createNdjsonChunkHandler,
-	isWindowsNamedPipe,
-	normalizeWindowsNamedPipe,
-	resolveShortPosixSocketPath,
+	resolveIpcClientAddress,
 } from "../../platform/src/index.ts";
 import type { CgroupLimits } from "./admission/psi-cgroup.ts";
 import { MAX_FRAME_BYTES } from "./ndjson.ts";
@@ -146,7 +142,12 @@ interface PendingRequest {
 }
 
 export class ExecdClient {
-	readonly socketPath: string;
+	private readonly resolveSocketPath: () => string;
+
+	get socketPath(): string {
+		return this.resolveSocketPath();
+	}
+
 	readonly defaultTimeoutMs: number;
 	readonly maxFrameBytes: number;
 	private readonly authToken: string | undefined;
@@ -166,15 +167,8 @@ export class ExecdClient {
 			(env.LEAF_EXECD_SOCK && env.LEAF_EXECD_SOCK.trim() !== ""
 				? env.LEAF_EXECD_SOCK.trim()
 				: DEFAULT_EXECD_SOCKET_PATH);
-		this.socketPath = isWindowsNamedPipe(rawSock)
-			? normalizeWindowsNamedPipe(rawSock)
-			: resolveShortPosixSocketPath({
-					canonical: path.resolve(rawSock),
-					shortPrefix: "e",
-					platform: options.platform,
-					tmpDir: env.TMPDIR?.trim() || undefined,
-					reserveSiblingTemp: true,
-				}).address;
+		const endpoint = { platform: options.platform, tmpDir: env.TMPDIR, cwd: process.cwd() };
+		this.resolveSocketPath = () => resolveIpcClientAddress(rawSock, "execd", endpoint);
 		const rawToken = options.authToken ?? env.LEAF_EXECD_AUTH_TOKEN;
 		this.authToken =
 			typeof rawToken === "string" && rawToken.trim().length > 0 ? rawToken.trim() : undefined;
@@ -186,20 +180,20 @@ export class ExecdClient {
 	}
 
 	async connect(): Promise<void> {
-		assertRuntimeResource(this.socketPath, "socket", "client");
 		if (this.socket && !this.socket.destroyed) return;
 		if (this.connecting) return this.connecting;
 
 		const epoch = this.connectEpoch;
+		const endpoint = this.socketPath;
 		const connectPromise = new Promise<void>((resolve, reject) => {
 			let sock: net.Socket;
 			try {
-				sock = net.createConnection(this.socketPath);
+				sock = net.createConnection(endpoint);
 			} catch (err) {
 				reject(
 					new ExecdClientError(
 						"CONNECTION_FAILED",
-						`Failed to connect to leaf-execd at "${this.socketPath}": ${err instanceof Error ? err.message : String(err)}`,
+						`Failed to connect to leaf-execd at "${endpoint}": ${err instanceof Error ? err.message : String(err)}`,
 						{ dispatched: false },
 					),
 				);
@@ -222,7 +216,7 @@ export class ExecdClient {
 				reject(
 					new ExecdClientError(
 						"CONNECTION_FAILED",
-						`Failed to connect to leaf-execd at "${this.socketPath}": ${err.message}`,
+						`Failed to connect to leaf-execd at "${endpoint}": ${err.message}`,
 						{ dispatched: false },
 					),
 				);

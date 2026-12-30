@@ -14,6 +14,7 @@ import {
 	PROXY_SOCKET_BASENAME_RE,
 	SYSTEM_PROXY_DIR_BASENAME_RE,
 	resolveShortPrivateSocketDir,
+	resolveIpcEndpoint,
 } from "../../../platform/src/index.ts";
 
 const DEFAULT_ETC_GROUP_PATH = "/etc/group";
@@ -113,7 +114,13 @@ export function resolveProxySocketPath(options: {
 }): string {
 	const explicit = options.socketPath?.trim();
 	if (explicit) {
-		return isWindowsNamedPipe(explicit) ? normalizeWindowsNamedPipe(explicit) : explicit;
+		return resolveIpcEndpoint({
+			explicit,
+			role: "ctx-proxy",
+			dataDir: process.cwd(),
+			platform: options.platform,
+			tmpDir: options.tmpDir ?? options.env?.TMPDIR,
+		}).address;
 	}
 	const plat = options.platform ?? process.platform;
 	const entropy = crypto.randomBytes(16).toString("hex");

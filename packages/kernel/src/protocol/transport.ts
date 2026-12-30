@@ -4,6 +4,7 @@ import {
   assertRuntimeResource,
   bindIpcServer,
   createNdjsonChunkHandler,
+  resolveIpcEndpoint,
   startSocketInodeWatchdog,
   type BoundIpcHandle,
   type SocketInodeMismatchInfo,
@@ -46,6 +47,8 @@ export interface KernelTransportWatchdogOptions {
 }
 
 export interface KernelTransportOptions extends KernelTransportWatchdogOptions {
+  platform?: NodeJS.Platform;
+  tmpDir?: string;
   maxFrameBytes?: number;
   authToken?: string;
 }
@@ -92,7 +95,14 @@ export class KernelTransport {
     runtimeMode: 'local' | 'server' = 'server',
     options?: KernelTransportOptions,
   ) {
-    this.socketPath = socketPath;
+    assertRuntimeResource(socketPath, 'socket', 'server');
+    this.socketPath = resolveIpcEndpoint({
+      explicit: socketPath,
+      role: 'kernel',
+      dataDir: process.cwd(),
+      platform: options?.platform,
+      tmpDir: options?.tmpDir,
+    }).address;
     this.socketMode = socketMode;
     this.runtimeMode = runtimeMode;
     this.callbacks = callbacks;

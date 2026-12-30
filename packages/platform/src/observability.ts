@@ -3,10 +3,10 @@ import net from 'node:net';
 import path from 'node:path';
 import { isProcessAlive } from './file-lock.ts';
 import { readProcessIdentity } from './process-table-probe.ts';
-import { assertRuntimeResource } from './test-guard.ts';
+import { resolveIpcClientAddress } from './ipc-bind.ts';
 import { performance } from 'node:perf_hooks';
 import { StringDecoder } from 'node:string_decoder';
-import { isWindowsNamedPipe, normalizeWindowsNamedPipe } from './ipc-endpoint.ts';
+import { isWindowsNamedPipe } from './ipc-endpoint.ts';
 import {
   buildObservabilityPullSummary,
   type EventLoopDelaySnapshot,
@@ -434,18 +434,18 @@ export function resolveDiagGatewayUrl(opts: ResolveDiagGatewayUrlOptions = {}): 
 
 function sendNdjsonIpcRequest(
   socketPath: string,
+  role: 'kernel' | 'execd',
+  tmpDir: string | undefined,
   payload: Record<string, unknown>,
   timeoutMs = 1500,
 ): Promise<{ ok: true; response: Record<string, unknown>; latencyMs: number } | { ok: false; error: string; latencyMs: number }> {
   const t0 = performance.now();
   return new Promise((resolve) => {
     if (!socketPath) return resolve({ ok: false, error: 'socket_path_unset', latencyMs: 0 });
-    assertRuntimeResource(socketPath, 'socket', 'client');
-    const isPipe = isWindowsNamedPipe(socketPath);
-    if (!isPipe && !fs.existsSync(socketPath)) {
+    const connectPath = resolveIpcClientAddress(socketPath, role, { tmpDir });
+    if (!isWindowsNamedPipe(connectPath) && !fs.existsSync(connectPath)) {
       return resolve({ ok: false, error: 'socket_not_found', latencyMs: roundDurationMs(performance.now() - t0) });
     }
-    const connectPath = isPipe ? normalizeWindowsNamedPipe(socketPath) : socketPath;
     let settled = false;
     let buf = '';
     const decoder = new StringDecoder('utf8');
@@ -509,7 +509,7 @@ export async function queryKernelDiagnostics(
     opts.authToken !== undefined ? opts.authToken : opts.env?.LEAF_KERNEL_AUTH_TOKEN;
   const authToken = typeof rawToken === 'string' && rawToken.trim().length > 0 ? rawToken.trim() : null;
   const authField = authToken ? { authToken } : {};
-  const res = await sendNdjsonIpcRequest(socketPath, { id: 'diag-metrics', op: 'metrics', ...authField }, timeoutMs);
+  const res = await sendNdjsonIpcRequest(socketPath, 'kernel', opts.env?.TMPDIR, { id: 'diag-metrics', op: 'metrics', ...authField }, timeoutMs);
   if (!res.ok) return { available: false, socketPath, latencyMs: res.latencyMs, metrics: null, nodes: [], nodesSummary: null, error: res.error };
   if (res.response.ok !== true || !res.response.data || typeof res.response.data !== 'object') {
     const errObj = res.response.error as { message?: string; code?: string } | undefined;
@@ -521,7 +521,7 @@ export async function queryKernelDiagnostics(
     metrics.nodes && typeof metrics.nodes === 'object' && !Array.isArray(metrics.nodes)
       ? (metrics.nodes as KernelNodesSummary)
       : null;
-  const nodeRes = await sendNdjsonIpcRequest(socketPath, { id: 'diag-nodes', op: 'node.list', ...authField }, Math.min(timeoutMs, 800));
+  const nodeRes = await sendNdjsonIpcRequest(socketPath, 'kernel', opts.env?.TMPDIR, { id: 'diag-nodes', op: 'node.list', ...authField }, Math.min(timeoutMs, 800));
   if (nodeRes.ok && nodeRes.response.ok === true) {
     const data = nodeRes.response.data as { nodes?: Array<Record<string, unknown>>; summary?: KernelNodesSummary } | undefined;
     if (Array.isArray(data?.nodes)) nodes = data.nodes;
@@ -763,7 +763,7 @@ export async function probeExecdDiagnostics(opts: {
   const authToken = opts.authToken ?? (env.LEAF_EXECD_AUTH_TOKEN?.trim() || undefined);
   if (!socketPath) return { configured: false, available: false, socketPath: null, error: 'execd_socket_not_configured' };
 
-  const pingRes = await sendNdjsonIpcRequest(socketPath, { id: 'diag-ping', method: 'ping', ...(authToken ? { token: authToken } : {}) }, opts.timeoutMs ?? 1000);
+  const pingRes = await sendNdjsonIpcRequest(socketPath, 'execd', env.TMPDIR, { id: 'diag-ping', method: 'ping', ...(authToken ? { token: authToken } : {}) }, opts.timeoutMs ?? 1000);
   if (!pingRes.ok) return { configured: true, available: false, socketPath, latencyMs: pingRes.latencyMs, error: pingRes.error };
   if (pingRes.response.ok !== true) {
     const errObj = pingRes.response.error as { message?: string; code?: string } | undefined;

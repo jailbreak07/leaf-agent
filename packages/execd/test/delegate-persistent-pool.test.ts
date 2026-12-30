@@ -1793,7 +1793,7 @@ describe('WorkerCapabilityProxy worktree_lease.release policy & root-only author
         .prepare(`INSERT INTO actors (id, kind, name, parent_id, project_id, status, updated_at) VALUES (?, ?, ?, ?, ?, 'idle', ?)`)
         .run('w-b1', 'worker', 'WB1', 'proj-b', 'proj-b', now);
 
-      const leaseA = (await sendUdsRpc(kernelSock, {
+      const leaseA = (await sendUdsRpc(kernel.server.socketPath, {
         id: 'acq-a',
         op: 'worktree_lease.acquire',
         nodeId: 'local',
@@ -1803,7 +1803,7 @@ describe('WorkerCapabilityProxy worktree_lease.release policy & root-only author
       })) as { ok: boolean; data: { lease: { leaseId: string; leaseEpoch: number } } };
       assert.equal(leaseA.ok, true);
 
-      const leaseB = (await sendUdsRpc(kernelSock, {
+      const leaseB = (await sendUdsRpc(kernel.server.socketPath, {
         id: 'acq-b',
         op: 'worktree_lease.acquire',
         nodeId: 'local',

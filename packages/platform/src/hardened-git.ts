@@ -1261,6 +1261,11 @@ export function buildCleanGitEnv(
     }
   }
 
+  // Git can otherwise use the macOS system language even when no locale is inherited.
+  cleaned.LC_ALL = 'C';
+  cleaned.LANG = 'C';
+  cleaned.LANGUAGE = 'C';
+
   if (resolvedOpts.noOptionalLocks) {
     cleaned.GIT_OPTIONAL_LOCKS = '0';
   }

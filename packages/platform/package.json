@@ -90,6 +90,10 @@
       "@leaf/source": "./src/inbox-payload.ts",
       "default": "./dist/inbox-payload.js"
     },
+    "./ipc-bind": {
+      "@leaf/source": "./src/ipc-bind.ts",
+      "default": "./dist/ipc-bind.js"
+    },
     "./ipc-endpoint": {
       "@leaf/source": "./src/ipc-endpoint.ts",
       "default": "./dist/ipc-endpoint.js"

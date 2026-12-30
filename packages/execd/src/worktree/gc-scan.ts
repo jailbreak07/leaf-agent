@@ -7,8 +7,6 @@ import {
 	buildForbiddenWorktreeContainerDirs,
 	discoverHomeXwtWorktreeContainers,
 	isDiscoveredWorktreeContainer,
-	isWindowsNamedPipe,
-	normalizeWindowsNamedPipe,
 	safeRealpathOrResolve,
 	siblingLeafWorktreesDir,
 	tempWorktreeRoots,
@@ -42,11 +40,9 @@ async function loadActiveActorWorkDirs(
 	env?: NodeJS.ProcessEnv,
 ): Promise<ActiveActorLookupResult> {
 	if (signal?.aborted) return { ok: false, reason: "kernel_rpc_error", error: "Aborted" };
-	const endpoint = isWindowsNamedPipe(kernelSockPath) ? normalizeWindowsNamedPipe(kernelSockPath) : kernelSockPath;
-	if (!isWindowsNamedPipe(endpoint) && !fs.existsSync(endpoint)) {
-		return { ok: false, reason: "kernel_unavailable" };
-	}
-	const client = new KernelClient(endpoint, env ? { env } : undefined);
+	// Let the client resolve the live endpoint. The canonical path can be absent
+	// while a shortened socket is serving requests.
+	const client = new KernelClient(kernelSockPath, env ? { env } : undefined);
 	let settled = false;
 	let readingLeases = false;
 	let rejectControl: ((err: Error) => void) | null = null;
@@ -122,7 +118,7 @@ async function loadActiveActorWorkDirs(
 		return { ok: true, workDirs, activeActorIds, activeBranches, repoDirs };
 	} catch (err) {
 		const code = (err as NodeJS.ErrnoException)?.code;
-		if (isWindowsNamedPipe(endpoint) && code === "ENOENT") return { ok: false, reason: "kernel_unavailable" };
+		if (code === "ENOENT") return { ok: false, reason: "kernel_unavailable" };
 		return { ok: false, reason: readingLeases ? "worktree_leases_failed" : "kernel_rpc_error", error: err instanceof Error ? err.message : String(err) };
 	} finally {
 		clearTimeout(timer);

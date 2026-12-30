@@ -855,7 +855,7 @@ export async function runWrite(
 			onCreatedDir: async (dirFh, dirPath, existingAncestorStat) => {
 				if (process.platform === "win32") return;
 				const triggeredBySetgidAncestor = Boolean(
-					existingAncestorStat?.isDirectory() && (existingAncestorStat.mode & 0o2000) !== 0,
+					existingAncestorStat?.isDirectory() && (existingAncestorStat.mode & 0o2000n) !== 0n,
 				);
 				if (!triggeredBySetgidAncestor && !triggeredByDeliverables) return;
 				if (!triggeredBySetgidAncestor && !isDeliverablesDirOrDescendant(dirPath)) return;
@@ -863,7 +863,7 @@ export async function runWrite(
 					return;
 				}
 				const sharedTargetGid = existingAncestorStat?.isDirectory()
-					? existingAncestorStat.gid
+					? Number(existingAncestorStat.gid)
 					: undefined;
 				await applySharedGroupModeToDirHandle(dirFh, sharedTargetGid);
 			},
@@ -874,13 +874,13 @@ export async function runWrite(
 
 		const { opened } = openRes;
 		const triggeredBySetgidAncestor = Boolean(
-			opened.existingAncestorStat?.isDirectory() && (opened.existingAncestorStat.mode & 0o2000) !== 0,
+			opened.existingAncestorStat?.isDirectory() && (opened.existingAncestorStat.mode & 0o2000n) !== 0n,
 		);
 		const enforceSharedGroup =
 			process.platform !== "win32" && (triggeredBySetgidAncestor || triggeredByDeliverables);
 		const sharedTargetGid =
 			enforceSharedGroup && opened.existingAncestorStat?.isDirectory()
-				? opened.existingAncestorStat.gid
+				? Number(opened.existingAncestorStat.gid)
 				: undefined;
 
 		const outBuf = Buffer.from(args.content, "utf8");

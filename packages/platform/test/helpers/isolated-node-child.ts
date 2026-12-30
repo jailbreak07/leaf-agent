@@ -10,7 +10,7 @@ import { openReadOnlyDb } from '../../../store/src/index.ts';
 import { BoundaryClient } from '../../../runner/src/boundary-client.ts';
 import { startLeafStack } from '../../../cli/src/up.ts';
 import { createSandboxDriver } from '../../../execd/src/sandbox/driver.ts';
-import { assertRuntimeResource } from '../../../platform/src/index.ts';
+import { assertRuntimeResource, resolveIpcEndpoint } from '../../../platform/src/index.ts';
 import { cloneStateDbSafely } from '../../../../apps/console/e2e/inspect/seed.ts';
 import { cloneStateDbOnline, udsRpc } from '../../../../scripts/verify-dev-release.ts';
 
@@ -25,7 +25,7 @@ const localSocket = path.join(local, 'kernel.sock');
 assert.equal(process.env.NODE_TEST_CONTEXT, undefined);
 // A worker with only a capability proxy derives a second IPC address.
 const inherited = { ...process.env, LEAF_KERNEL_SOCK: undefined, LEAF_CTX_PROXY_SOCK: path.join(local, 'proxy.sock') };
-assert.equal(loadKernelConfig({}, inherited).socketPath, hostSocket);
+assert.equal(loadKernelConfig({}, inherited).socketPath, resolveIpcEndpoint({ dataDir: host, role: 'kernel' }).address);
 const real = fs.realpathSync;
 mock.method(fs, 'realpathSync', (p: string) => p === host ? '/var/lib/leaf-prod-guard-fixture' : real(p));
 const blocked = /LEAF_PROD_GUARD_BLOCKED/;

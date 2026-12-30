@@ -10,9 +10,11 @@
 // On macOS / non-`/proc` POSIX and Windows, performs single-segment non-following directory traversal and
 // single-level `mkdir`, plus post-open ancestor `lstat` (`dev`/`ino`) and `realpath` re-verification.
 
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { isContainedRelativePath } from "../worktree/scope.ts";
 
 type SafeFileOp = "read" | "write" | "edit";
@@ -24,8 +26,8 @@ export interface SafeFileDenial {
 
 interface AncestorIdentity {
 	path: string;
-	dev: number | bigint;
-	ino: number | bigint;
+	dev: bigint;
+	ino: bigint;
 }
 
 interface OpenContainedRegularFileOptions {
@@ -47,7 +49,7 @@ interface OpenContainedRegularFileOptions {
 	onCreatedDir?: (
 		dirFh: fsp.FileHandle,
 		dirPath: string,
-		existingAncestorStat: fs.Stats | null,
+		existingAncestorStat: fs.BigIntStats | null,
 	) => Promise<void>;
 	/** Re-validates containment and `denyRead`/`denyWrite`/`writeScope` policy on a kernel-resolved path. */
 	verifyCanonicalPolicy: (resolvedPath: string) => SafeFileDenial | null;
@@ -56,7 +58,7 @@ interface OpenContainedRegularFileOptions {
 interface OpenedContainedRegularFile {
 	fh: fsp.FileHandle;
 	canonicalPath: string;
-	existingAncestorStat: fs.Stats | null;
+	existingAncestorStat: fs.BigIntStats | null;
 	/** Re-verifies fd path, policy, regular-file type, `nlink === 1`, and leaf `lstat` `(dev, ino)` before mutation. */
 	verifyBeforeWrite: () => Promise<SafeFileDenial | null>;
 	/** Closes the file handle and any pinned parent directory handle. */
@@ -168,7 +170,9 @@ function mapOpenSpecialFileError(
 	if (code === "EISDIR") {
 		return { text: `${op}: "${rawPath}" is a directory`, isError: true };
 	}
-	if (code === "ENXIO" || code === "EOPNOTSUPP") {
+	// Darwin EOPNOTSUPP may pass through libuv as an unmapped negative errno.
+	const errno = (openErr as NodeJS.ErrnoException)?.errno;
+	if (code === "ENXIO" || code === "EOPNOTSUPP" || errno === -102 || code === "Unknown system error -102") {
 		return { text: `${op} denied for "${rawPath}": not a regular file`, isError: true };
 	}
 	if (code === "ELOOP" || code === "EMLINK") {
@@ -211,9 +215,9 @@ async function verifyAncestorChainNonProc(
 	rawPath: string,
 ): Promise<SafeFileDenial | null> {
 	for (const entry of ancestorChain) {
-		let st: fs.Stats;
+		let st: fs.BigIntStats;
 		try {
-			st = await fsp.lstat(entry.path);
+			st = await fsp.lstat(entry.path, { bigint: true });
 		} catch {
 			return makePathDivergedDenial(op, rawPath, "intermediate directory changed or disappeared while opening");
 		}
@@ -249,7 +253,7 @@ async function verifyWindowsAncestors(
 interface PinnedParentDir {
 	parentDirFh: fsp.FileHandle | null;
 	procFdAvailable: boolean;
-	existingAncestorStat: fs.Stats | null;
+	existingAncestorStat: fs.BigIntStats | null;
 	ancestorChain: AncestorIdentity[];
 	parentDirPath: string;
 }
@@ -388,6 +392,40 @@ async function verifyNonProcStep(
 	return verifyAncestorChainNonProc(ancestorChain, op, rawPath);
 }
 
+// Keep full-width device and inode values throughout the walk, including on APFS.
+// Node has no mkdirat(2). Pin the parent as a short-lived child's cwd: after
+// chdir, "." keeps referring to that directory even if an ancestor is renamed.
+// Verify its identity *inside* the child before mkdir. This also works for
+// +x-only parents and never changes the daemon's process-wide working directory.
+const execFileAsync = promisify(execFile);
+const MKDIR_IN_VERIFIED_PARENT = `
+const fs = require("node:fs");
+const [dev, ino, name] = process.argv.slice(1);
+const here = fs.statSync(".", { bigint: true });
+if (String(here.dev) !== dev || String(here.ino) !== ino) {
+	process.stdout.write("changed");
+} else {
+	try {
+		fs.mkdirSync("./" + name);
+		process.stdout.write("created");
+	} catch (err) {
+		process.stdout.write(err.code || "EIO");
+	}
+}
+`;
+
+async function mkdirInVerifiedParent(parent: AncestorIdentity, segment: string): Promise<boolean> {
+	const { stdout } = await execFileAsync(
+		process.execPath,
+		["--input-type=commonjs", "-e", MKDIR_IN_VERIFIED_PARENT, "--", String(parent.dev), String(parent.ino), segment],
+		{ cwd: parent.path, env: {}, encoding: "utf8" },
+	);
+	if (stdout === "created") return true;
+	if (stdout === "EEXIST") return false;
+	if (stdout === "changed") throw new Error("intermediate directory changed before mkdir");
+	throw Object.assign(new Error(`${stdout}: could not create intermediate directory`), { code: stdout });
+}
+
 async function openStepDirOrCreate(params: {
 	curFh: fsp.FileHandle | null;
 	curPath: string;
@@ -398,7 +436,7 @@ async function openStepDirOrCreate(params: {
 	op: SafeFileOp;
 	rawPath: string;
 }): Promise<
-	| { ok: true; nextFh: fsp.FileHandle | null; fallbackStat?: fs.Stats; createdThisDir: boolean }
+	| { ok: true; nextFh: fsp.FileHandle | null; fallbackStat?: fs.BigIntStats; createdThisDir: boolean }
 	| { ok: false; denial: SafeFileDenial }
 > {
 	const { curFh, curPath, stepPath, procFdAvailable, ancestorChain, createMissingDirs, op, rawPath } = params;
@@ -408,7 +446,7 @@ async function openStepDirOrCreate(params: {
 		const code = (openErr as NodeJS.ErrnoException)?.code;
 		// On non-Linux POSIX (e.g. macOS without O_PATH), preserve +x-only traversal on EACCES via lstat + realpath.
 		if (code === "EACCES" && !procFdAvailable && process.platform !== "linux") {
-			const lst = await fsp.lstat(stepPath);
+			const lst = await fsp.lstat(stepPath, { bigint: true });
 			if (lst.isSymbolicLink()) return { ok: false, denial: makeSymlinkDenial(op, rawPath) };
 			if (!lst.isDirectory()) {
 				return { ok: false, denial: makePathDivergedDenial(op, rawPath, "intermediate path component is not a directory") };
@@ -429,8 +467,12 @@ async function openStepDirOrCreate(params: {
 
 	let createdThisDir = false;
 	try {
-		await fsp.mkdir(stepPath);
-		createdThisDir = true;
+		if (procFdAvailable) {
+			await fsp.mkdir(stepPath);
+			createdThisDir = true;
+		} else {
+			createdThisDir = await mkdirInVerifiedParent(ancestorChain.at(-1)!, path.basename(stepPath));
+		}
 	} catch (mkdirErr) {
 		if ((mkdirErr as NodeJS.ErrnoException)?.code !== "EEXIST") {
 			const denial = await classifyDirOpenError(mkdirErr, stepPath, op, rawPath);
@@ -457,12 +499,12 @@ async function walkAndPinParentDirPosix(
 	onCreatedDir?: OpenContainedRegularFileOptions["onCreatedDir"],
 ): Promise<WalkParentResult> {
 	let curFh: fsp.FileHandle | null = null;
-	let anchorFallbackStat: fs.Stats | null = null;
+	let anchorFallbackStat: fs.BigIntStats | null = null;
 	try {
 		curFh = await openDirHandlePosix(anchorRoot);
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException)?.code === "EACCES" && process.platform !== "linux") {
-			const lst = await fsp.lstat(anchorRoot);
+			const lst = await fsp.lstat(anchorRoot, { bigint: true });
 			if (lst.isSymbolicLink()) return { ok: false, denial: makeSymlinkDenial(op, rawPath) };
 			if (!lst.isDirectory()) return { ok: false, denial: makePathDivergedDenial(op, rawPath, "anchor root is not a directory") };
 			anchorFallbackStat = lst;
@@ -482,7 +524,7 @@ async function walkAndPinParentDirPosix(
 	let curPath = anchorRoot;
 	const ancestorChain: AncestorIdentity[] = [];
 	try {
-		const anchorStat = curFh ? await curFh.stat() : anchorFallbackStat!;
+		const anchorStat = curFh ? await curFh.stat({ bigint: true }) : anchorFallbackStat!;
 		if (!anchorStat.isDirectory()) {
 			return fail(makePathDivergedDenial(op, rawPath, "anchor root is not a directory"));
 		}
@@ -506,7 +548,7 @@ async function walkAndPinParentDirPosix(
 		}
 
 		ancestorChain.push({ path: anchorRoot, dev: anchorStat.dev, ino: anchorStat.ino });
-		let existingAncestorStat: fs.Stats = anchorStat;
+		let existingAncestorStat: fs.BigIntStats = anchorStat;
 		let createdAny = false;
 
 		for (const seg of dirSegments) {
@@ -526,7 +568,7 @@ async function walkAndPinParentDirPosix(
 
 			const { nextFh, fallbackStat, createdThisDir } = stepRes;
 			try {
-				const nextStat = nextFh ? await nextFh.stat() : fallbackStat!;
+				const nextStat = nextFh ? await nextFh.stat({ bigint: true }) : fallbackStat!;
 				if (!nextStat.isDirectory()) {
 					return fail(makePathDivergedDenial(op, rawPath, "intermediate path component is not a directory"), nextFh);
 				}

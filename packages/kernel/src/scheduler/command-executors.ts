@@ -5,9 +5,8 @@ import net from 'node:net';
 import path from 'node:path';
 import {
   isolateWorkerInstanceEnv,
-  isWindowsNamedPipe,
   LEAF_ENVELOPE_ID_ENV,
-  normalizeWindowsNamedPipe,
+  resolveIpcClientAddress,
   resolveRealPathWithMissingLeaf,
   resolveShellCommand,
   sanitizeLocalCommandEnv,
@@ -138,7 +137,7 @@ function execdRpc<T>(
   }
   return new Promise<T>((resolve, reject) => {
     const id = `kcmd-${crypto.randomBytes(6).toString('hex')}`;
-    const sock = net.createConnection(sockPath);
+    const sock = net.createConnection(resolveIpcClientAddress(sockPath, 'execd'));
     sock.setEncoding('utf8');
     let settled = false;
     let buf = '';
@@ -218,12 +217,6 @@ export async function queryExecdActorHasActiveBgTasks(
   const trimmedSock = sockPath?.trim();
   const trimmedActor = actorId.trim();
   if (!trimmedSock || !trimmedActor) return false;
-  const endpoint = isWindowsNamedPipe(trimmedSock)
-    ? normalizeWindowsNamedPipe(trimmedSock)
-    : trimmedSock;
-  if (!isWindowsNamedPipe(endpoint) && !fs.existsSync(endpoint)) {
-    return false;
-  }
   const boundedTimeoutMs =
     typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
       ? Math.min(Math.floor(timeoutMs), 30_000)
@@ -235,7 +228,7 @@ export async function queryExecdActorHasActiveBgTasks(
       activeByActor?: Record<string, number>;
       tasks?: unknown[];
     }>(
-      endpoint,
+      trimmedSock,
       'bg.active',
       { actorId: trimmedActor },
       authToken,

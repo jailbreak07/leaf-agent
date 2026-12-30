@@ -6,6 +6,13 @@ import net from "node:net";
 import path from "node:path";
 import { describe, it, mock } from "node:test";
 import { IDLE_PSI_PATHS } from "../../../scripts/run-tests.mjs";
+import { KernelClient } from "../../kernel/src/protocol/client.ts";
+import { KernelTransport } from "../../kernel/src/protocol/transport.ts";
+import { probeExecdDiagnostics, probeKernelSocket, queryKernelDiagnostics, resolveIpcEndpoint, PROXY_SOCKET_BASENAME_RE } from "../../platform/src/index.ts";
+import { prepareWorkerProxySandboxPolicy } from "../src/capability/worker-proxy-policy.ts";
+import { PersistentCtxProxyForwarder } from "../src/delegate/ctx-proxy-forwarder.ts";
+import { createSandboxDriver } from "../src/sandbox/driver.ts";
+import { releaseExecdWorktreeSessionsBestEffort } from "../src/worktree/execd-notify.ts";
 import {
 	reconcilePersistedCgroupOrphans,
 	removeCgroupTree,
@@ -875,6 +882,134 @@ describe("Admission slotKey uniqueness, getActor RPC errors, UDS framing, client
 		});
 	});
 
+	it("uses the Darwin 88-byte budget for execd, worktree eviction, kernel and proxy calls", {
+		skip: process.platform === "win32" && "[PLATFORM_ONLY] POSIX socket paths",
+	}, async (t) => {
+		const dir = await makeTempDir("leaf-uds-", "/tmp");
+		t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+		const platform = "darwin";
+		const at91Bytes = (name: string) => {
+			const prefix = path.join(dir, `${name}-目录-`);
+			const socket = prefix + "x".repeat(91 - Buffer.byteLength(prefix));
+			assert.equal(Buffer.byteLength(socket), 91);
+			return socket;
+		};
+		const socketPath = at91Bytes("execd");
+		const daemon = createExecdDaemon({
+			socketPath, platform, admissionOptions: IDLE_PSI_PATHS, sandboxMode: "local", worktreeGc: false, log: () => {},
+		});
+		const client = createExecdClient({ socketPath, platform });
+		t.after(async () => { await client.close(); await daemon.close(); });
+		assert.notEqual(daemon.socketPath, socketPath);
+		assert.equal(client.socketPath, daemon.socketPath);
+		await daemon.start();
+		assert.equal((await client.ping()).ok, true);
+		const eviction = await releaseExecdWorktreeSessionsBestEffort(dir, { socketPath, platform });
+		assert.equal(eviction.ok, true);
+
+		const upstream = at91Bytes("kernel");
+		const resolved = resolveIpcEndpoint({ explicit: upstream, dataDir: dir, role: "kernel", platform });
+		assert.equal(resolved.shortenedFrom, upstream);
+		const transport = new KernelTransport(upstream, 0o600, {
+			handleRequest: async () => "delivered",
+			onConnectionClosed: () => {},
+		}, "local", { platform });
+		await transport.start();
+		t.after(() => transport.closeServer());
+		assert.equal(transport.socketPath, resolved.address);
+		const kernel = new KernelClient(upstream, { platform });
+		await kernel.connect();
+		assert.equal(await kernel.request({ op: "ping" }), "delivered");
+		await kernel.close();
+
+		const explicit = path.join(dir, "long".repeat(28), "proxy.sock");
+		const proxy = createWorkerCapabilityProxy({
+			socketPath: explicit, upstreamSocketPath: upstream, platform, actorId: "worker", parentId: "parent",
+		});
+		const actual = await proxy.start();
+		t.after(() => proxy.close());
+		assert.ok(Buffer.byteLength(actual) <= 103);
+		assert.match(path.basename(actual), PROXY_SOCKET_BASENAME_RE);
+		assert.equal(actual, resolveIpcEndpoint({ explicit, dataDir: dir, role: "ctx-proxy", platform }).address);
+		const forwarder = new PersistentCtxProxyForwarder(explicit, path.join(dir, "long".repeat(28), "forwarder.sock"));
+		await forwarder.start();
+		t.after(() => forwarder.close());
+		const peer = await connectUnix(forwarder.socketPath);
+		try {
+			const response = readNdjsonResponses(peer, 1);
+			peer.write(JSON.stringify({
+				id: "post", op: "inbox.post", message: { targetActorId: "parent", kind: "message", payload: {} },
+			}) + "\n");
+			assert.equal((await response)[0]?.data, "delivered");
+		} finally {
+			peer.destroy();
+		}
+	});
+
+	it("discovers shortened kernel and execd sockets for sandbox policies and diagnostics", {
+		skip: process.platform === "win32" && "[PLATFORM_ONLY] POSIX socket paths",
+	}, async (t) => {
+		const dir = await makeTempDir("leaf-discovery-", "/tmp");
+		t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+		const dataDir = path.join(dir, "d".repeat(110));
+		const kernelSock = path.join(dataDir, "kernel.sock");
+		const socketPath = path.join(dataDir, "execd.sock");
+		const env = { LEAF_DATA_DIR: dataDir, TMPDIR: dir };
+		const daemon = createExecdDaemon({
+			socketPath, env, admissionOptions: IDLE_PSI_PATHS, sandboxMode: "local", worktreeGc: false, log: () => {},
+		});
+		await daemon.start();
+		t.after(() => daemon.close());
+		assert.equal((await probeExecdDiagnostics({ socketPath, env })).available, true);
+		const transport = new KernelTransport(kernelSock, 0o600, {
+			handleRequest: async () => ({}),
+			onConnectionClosed: () => {},
+		}, "local", { tmpDir: dir });
+		await transport.start();
+		t.after(() => transport.closeServer());
+		assert.equal(await probeKernelSocket(kernelSock, { env }), "connected");
+		assert.equal((await queryKernelDiagnostics(kernelSock, 1500, { env })).available, true);
+
+		const prepared = await prepareWorkerProxySandboxPolicy({
+			actorId: "worker", cwd: dir, worktreeRoot: dir, writeScope: [],
+			sandbox: createSandboxDriver({ mode: "local" }), pathEnv: env, env: { TMPDIR: path.join(dir, "guest") },
+		}, dir, { deferProxyStart: true });
+		assert.equal(prepared.upstreamKernelSock, transport.socketPath);
+		assert.ok(prepared.policy.denyRead?.includes(transport.socketPath));
+		assert.ok(prepared.policy.denyRead?.includes(kernelSock));
+	});
+
+	it("rechecks directly bound canonical sockets at connect time under the Darwin budget", {
+		skip: process.platform === "win32" && "[PLATFORM_ONLY] POSIX socket paths",
+	}, async () => {
+		const dir = await makeTempDir("leaf-direct-", "/tmp");
+		const socketPath = path.join(dir, "s".repeat(96 - Buffer.byteLength(dir) - 1));
+		const platform = "darwin";
+		const client = createExecdClient({ socketPath, platform });
+		const kernel = new KernelClient(socketPath, { platform });
+		const server = net.createServer((sock) => {
+			sock.once("data", (line) => {
+				const { id, method } = JSON.parse(line.toString());
+				sock.end(JSON.stringify({ id, ok: true, data: "pong", result: { ok: true, method, total: 2 } }) + "\n");
+			});
+		});
+		try {
+			assert.notEqual(client.socketPath, socketPath);
+			await once(server.listen(socketPath), "listening");
+			assert.equal(client.socketPath, socketPath);
+			assert.equal((await client.ping()).ok, true);
+			await kernel.connect();
+			assert.equal(await kernel.request({ op: "ping" }), "pong");
+			const eviction = await releaseExecdWorktreeSessionsBestEffort(dir, { socketPath, platform });
+			assert.equal(eviction.total, 2);
+		} finally {
+			await client.close();
+			await kernel.close();
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+			await fsp.rm(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("ExecdClient accepts a chunked bash response larger than the 16 MiB request limit", async () => {
 		const dir = await makeTempDir("leaf-execd-response-");
 		const socketPath = path.join(dir, "execd.sock");
@@ -918,7 +1053,7 @@ describe("Admission slotKey uniqueness, getActor RPC errors, UDS framing, client
 			await daemon.start();
 
 			try {
-				const sock1 = await connectUnix(sockPath);
+				const sock1 = await connectUnix(daemon.socketPath);
 				try {
 					const respPromise = readNdjsonResponses(sock1, 2);
 					const pad9m = "a".repeat(9 * 1024 * 1024);
@@ -933,7 +1068,7 @@ describe("Admission slotKey uniqueness, getActor RPC errors, UDS framing, client
 					sock1.destroy();
 				}
 
-				const sock2 = await connectUnix(sockPath);
+				const sock2 = await connectUnix(daemon.socketPath);
 				try {
 					const respPromise = readNdjsonResponses(sock2, 1);
 					const closePromise = new Promise<void>((resolve) => sock2.once("close", () => resolve()));
@@ -946,7 +1081,7 @@ describe("Admission slotKey uniqueness, getActor RPC errors, UDS framing, client
 					sock2.destroy();
 				}
 
-				const sock3 = await connectUnix(sockPath);
+				const sock3 = await connectUnix(daemon.socketPath);
 				try {
 					const respPromise = readNdjsonResponses(sock3, 1);
 					const closePromise = new Promise<void>((resolve) => sock3.once("close", () => resolve()));
@@ -965,7 +1100,7 @@ describe("Admission slotKey uniqueness, getActor RPC errors, UDS framing, client
 		});
 
 		it("WorkerCapabilityProxy handles pipelined >16 MiB client & upstream frames and rejects single >16 MiB frames", async () => {
-			const tmpDir = await makeTempDir("leaf-i3670-proxy-frame-");
+			const tmpDir = await makeTempDir("leaf-frames-");
 			const upstreamSock = path.join(tmpDir, "upstream.sock");
 			const proxySock = path.join(tmpDir, "proxy.sock");
 
@@ -1014,7 +1149,7 @@ describe("Admission slotKey uniqueness, getActor RPC errors, UDS framing, client
 			await proxy.start();
 
 			try {
-				const c1 = await connectUnix(proxySock);
+				const c1 = await connectUnix(proxy.socketPath);
 				try {
 					const respPromise = readNdjsonResponses(c1, 2);
 					const pad9m = "p".repeat(9 * 1024 * 1024);
@@ -1029,7 +1164,7 @@ describe("Admission slotKey uniqueness, getActor RPC errors, UDS framing, client
 					c1.destroy();
 				}
 
-				const c2 = await connectUnix(proxySock);
+				const c2 = await connectUnix(proxy.socketPath);
 				try {
 					const respPromise = readNdjsonResponses(c2, 1);
 					const closePromise = new Promise<void>((resolve) => c2.once("close", () => resolve()));
@@ -1042,7 +1177,7 @@ describe("Admission slotKey uniqueness, getActor RPC errors, UDS framing, client
 					c2.destroy();
 				}
 
-				const c3 = await connectUnix(proxySock);
+				const c3 = await connectUnix(proxy.socketPath);
 				try {
 					const respPromise = readNdjsonResponses(c3, 1);
 					c3.write(`${JSON.stringify({ id: "up-pipelined-notify", op: "actor.get", actorId: "worker-1" })}\n`);
@@ -1053,7 +1188,7 @@ describe("Admission slotKey uniqueness, getActor RPC errors, UDS framing, client
 					c3.destroy();
 				}
 
-				const c4 = await connectUnix(proxySock);
+				const c4 = await connectUnix(proxy.socketPath);
 				try {
 					const respPromise = readNdjsonResponses(c4, 1);
 					c4.write(`${JSON.stringify({ id: "up-single-oversized", op: "actor.get", actorId: "worker-1" })}\n`);
@@ -1167,13 +1302,13 @@ describe("Admission slotKey uniqueness, getActor RPC errors, UDS framing, client
 				await assert.rejects(() => proxy.start(), /injected post-listen permission failure/);
 				assert.ok(capturedServer, "server should have been created");
 				assert.equal((capturedServer as net.Server).listening, false, "listening UDS server FD must be closed on post-listen failure");
-				assert.equal(fs.existsSync(sockPath), false, "orphaned UDS socket file must be unlinked on failure");
+				assert.equal(fs.existsSync(proxy.socketPath), false, "orphaned UDS socket file must be unlinked on failure");
 				assert.equal((proxy as unknown as { server: net.Server | null }).server, null);
 
 				await assert.rejects(
 					() =>
 						new Promise<void>((resolve, reject) => {
-							const s = net.createConnection(sockPath);
+							const s = net.createConnection(proxy.socketPath);
 							s.once("connect", () => { s.destroy(); resolve(); });
 							s.once("error", reject);
 						}),

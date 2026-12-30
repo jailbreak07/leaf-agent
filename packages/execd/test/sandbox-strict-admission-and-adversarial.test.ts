@@ -1296,8 +1296,8 @@ describe("Block B2: Strict OS Sandbox, ctx-proxy Security Boundaries, and bash A
 			});
 			await daemon.start();
 			await strictDaemon.start();
-			const client = createExecdClient({ socketPath: sockPath });
-			const strictClient = createExecdClient({ socketPath: strictSockPath });
+			const client = createExecdClient({ socketPath: sockPath, platform: "linux" });
+			const strictClient = createExecdClient({ socketPath: strictSockPath, platform: "linux" });
 
 			try {
 				assert.equal(daemon.sandbox.mode, "lightweight");
@@ -1622,7 +1622,7 @@ describe("Block B2: Strict OS Sandbox, ctx-proxy Security Boundaries, and bash A
 				log: () => {},
 			});
 			await daemon2.start();
-			const client2 = createExecdClient({ socketPath: sockPath2 });
+			const client2 = createExecdClient({ socketPath: sockPath2, platform: "linux" });
 			try {
 				await assert.rejects(
 					() =>

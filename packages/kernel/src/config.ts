@@ -86,6 +86,7 @@ export function loadKernelConfig(
     explicit,
     dataDir: dbDir,
     role: 'kernel',
+    tmpDir: env.TMPDIR,
   }).address;
 
   return {

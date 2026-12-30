@@ -25,6 +25,7 @@ import { cleanCtxTestEnv } from '../../cli/test/helpers/clean-ctx-env.ts';
 import { ExecdClient, ExecdDaemon } from '../../execd/src/index.ts';
 import {
   LIVE_LEAF_POLLUTION_ENV_KEYS,
+  resolveIpcEndpoint,
   assertNotProdResourceInTest,
   isProdResourcePath,
   isProductionResourcePath,
@@ -223,6 +224,7 @@ describe('test-guard-and-e2e-isolation (@leaf/platform): prod resource guards, e
   it('ctx/env.ts prevents inherited runner/host proxy sockets from hijacking ephemeral LEAF_KERNEL_SOCK in tests while keeping production & escape attempts unbypassable', () => {
     const tmp = makeTempDir('leaf-guard-ctx-env-');
     const tmpSock = path.join(tmp, 'kernel.sock');
+    const expected = resolveIpcEndpoint({ explicit: tmpSock, dataDir: tmp, role: 'kernel' }).address;
 
     const leakedProxies = [
       '/run/leaf-ctx/proxy.sock',
@@ -245,7 +247,7 @@ describe('test-guard-and-e2e-isolation (@leaf/platform): prod resource guards, e
         },
         process.cwd(),
       );
-      assert.equal(ctxEnv.socketPath, tmpSock, `ephemeral LEAF_KERNEL_SOCK must not be hijacked by inherited proxy ${leakedProxy}`);
+      assert.equal(ctxEnv.socketPath, expected, `ephemeral LEAF_KERNEL_SOCK must not be hijacked by inherited proxy ${leakedProxy}`);
     }
 
     for (const leakedProxy of leakedProxies) {
