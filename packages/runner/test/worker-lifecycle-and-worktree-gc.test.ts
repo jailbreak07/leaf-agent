@@ -72,7 +72,7 @@ import {
   type PersistentCliSessionHandle,
   type WorktreeArchiveRequest,
 } from '../src/worker-lifecycle.ts';
-import { collectAuthoritativeActiveWorktrees, isActorOwnedManagedWorktree } from '../src/worktree-gc-coordinator.ts';
+import { collectAuthoritativeActiveWorktrees, isActorOwnedManagedWorktree, runWithGcCoordinatorLock } from '../src/worktree-gc-coordinator.ts';
 import { createPersistentStubDriver, makeMockHandle } from './helpers/drivers.ts';
 import { createTestExecdDaemon } from './helpers/execd.ts';
 import { createTestStore } from './helpers/kernel.ts';
@@ -3064,5 +3064,55 @@ describe('rescope_preserve_session & post-merge worktree ENOENT recovery', () =>
       kdb.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('runWithGcCoordinatorLock retries transient EPERM during peer stamp atomic rename and honors peer cooldown', async (t) => {
+    const tmpDir = makeTmpDir('leaf-gc-stamp-retry-');
+    t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+    const lockPath = path.join(tmpDir, 'worktree-gc.lock');
+    const stampPath = `${lockPath}.last.json`;
+
+    const realRenameSync = fs.renameSync;
+    let stampRenameAttempts = 0;
+    t.mock.method(fs, 'renameSync', (oldPath: fs.PathLike, newPath: fs.PathLike) => {
+      if (String(newPath) === stampPath) {
+        stampRenameAttempts += 1;
+        if (stampRenameAttempts <= 2) {
+          const err = new Error('transient Windows delete-pending/AV lock') as NodeJS.ErrnoException;
+          err.code = 'EPERM';
+          throw err;
+        }
+      }
+      return realRenameSync.call(fs, oldPath, newPath);
+    });
+
+    const first = await runWithGcCoordinatorLock({
+      lockPath,
+      ownerId: 'runner-primary',
+      fn: async () => 'pass-ok',
+    });
+    assert.deepEqual(first, { acquired: true, skippedByPeerCooldown: false, value: 'pass-ok' });
+    assert.equal(stampRenameAttempts, 3, 'writeGcCoordinatorStamp must retry transient EPERM via renameWithRetrySync');
+    assert.equal(fs.existsSync(stampPath), true, 'peer completion stamp must be persisted after transient EPERM');
+    const leftovers = fs.readdirSync(tmpDir).filter((name) => name.includes('.tmp.'));
+    assert.deepEqual(leftovers, [], 'no temporary stamp file should leak after rename retry succeeds');
+
+    const parsedStamp = JSON.parse(fs.readFileSync(stampPath, 'utf8')) as { ownerId: string; pid: number; completedAt: number };
+    assert.equal(parsedStamp.ownerId, 'runner-primary');
+    assert.equal(parsedStamp.pid, process.pid);
+
+    let peerRan = false;
+    const second = await runWithGcCoordinatorLock({
+      lockPath,
+      ownerId: 'node-peer',
+      respectPeerCooldown: true,
+      peerCooldownMs: 60_000,
+      fn: async () => {
+        peerRan = true;
+        return 'should-skip';
+      },
+    });
+    assert.deepEqual(second, { acquired: true, skippedByPeerCooldown: true, peerOwnerId: 'runner-primary' });
+    assert.equal(peerRan, false);
   });
 });

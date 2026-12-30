@@ -77,6 +77,7 @@ export const REQUIRED_BUNDLED_SKILLS = Object.freeze([
   'issue',
   'settings',
   'skill-creator',
+  'trace-xray',
 ]);
 export const REQUIRED_GATEWAY_ASSETS = Object.freeze([
   'chart.umd.js',

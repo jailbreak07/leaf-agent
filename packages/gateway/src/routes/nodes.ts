@@ -1473,7 +1473,7 @@ export async function handleNodeRoutes(r: RouteRequest): Promise<boolean> {
     const persistedLan = readPersistedLanConfigState(dataDir, ctx.env);
     const isLoopback = isLoopbackAddress(ctx.config.host);
     const remoteNode = readRemoteNodeIdentitySummary(dataDir, ctx.env);
-    const { appVersion, buildCommit: rawBuildCommit } = resolveAppVersionAndCommit(ctx);
+    const { appVersion, buildCommit: rawBuildCommit } = await resolveAppVersionAndCommit(ctx);
     const buildCommit =
       rawBuildCommit !== 'dev' && rawBuildCommit !== 'leaf-agent'
         ? rawBuildCommit

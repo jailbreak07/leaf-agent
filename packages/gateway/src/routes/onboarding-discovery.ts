@@ -77,7 +77,11 @@ function isDiscoveryWorkActive(
   return hasActiveDiscoveryWorkInDb(ctx.store.db, target, RELEASE_CANARY_ACTOR_ID);
 }
 
-export async function discovery(r: RouteRequest, status: () => Record<string, unknown>, home: string) {
+export async function discovery(
+  r: RouteRequest,
+  status: () => Record<string, unknown> | Promise<Record<string, unknown>>,
+  home: string,
+) {
   const { ctx, req, res, method } = r;
   if (!admitAuth(ctx, req, res, 'owner')) return true;
   if (isManagedRuntimeMode(ctx.env ?? process.env)) {
@@ -91,7 +95,7 @@ export async function discovery(r: RouteRequest, status: () => Record<string, un
   }
   const body = method === 'GET' ? {} : await readJsonBody(req, 65536);
   const targetActorId = ctx.store.getRootActorId();
-  const s = status();
+  const s = await status();
   const receiver = s.rootRuntime === 'api' ? s.providerBaseUrl || s.providerKind : s.rootRuntime;
   if (!s.onboardingCompleted || !receiver) {
     sendError(res, 409, 'CONFLICT', '请先确认模型和接收服务');
@@ -132,9 +136,9 @@ export async function discovery(r: RouteRequest, status: () => Record<string, un
     return true;
   }
   if (rejectOverBudget(r, targetActorId)) return true;
-  const stillApproved = () => {
-    const latest = status();
-    return latest.onboardingCompleted && ctx.store.getRootActorId() === targetActorId &&
+  const stillApproved = async () => {
+    const latest = await status();
+    return Boolean(latest.onboardingCompleted) && ctx.store.getRootActorId() === targetActorId &&
       ['defaultModel', 'rootRuntime', 'providerBaseUrl', 'providerKind', 'workspaceDir'].every(k => latest[k] === s[k]);
   };
   const run: Run = { id: randomUUID(), started: Date.now(), empty: false };
@@ -150,7 +154,7 @@ export async function discovery(r: RouteRequest, status: () => Record<string, un
     const signal = AbortSignal.timeout(15000);
     const { results, takeover } = await snapshot(home, selected, run.started, signal, ctx.env);
     if (signal.aborted || req.destroyed && !req.complete) throw Error();
-    if (!stillApproved()) {
+    if (!(await stillApproved())) {
       clearRunTimer(entry);
       runs.delete(ctx.store);
       sendError(res, 400, 'BAD_REQUEST', '请重新核对模型与范围');
@@ -188,7 +192,7 @@ export async function discovery(r: RouteRequest, status: () => Record<string, un
       clearRunTimer(entry);
       if (entry.reported || entry.reporting || runs.get(ctx.store)?.run !== run) return;
       const now = Date.now();
-      if (now >= run.started + DISCOVERY_WINDOW_MS || !stillApproved()) return;
+      if (now >= run.started + DISCOVERY_WINDOW_MS || !(await stillApproved())) return;
       const row = latestDiscoveryInput(ctx, run, targetActorId);
       if (!row) return;
       if (row.drained_at !== null && (

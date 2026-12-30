@@ -323,7 +323,7 @@ function fallbackDbErrorsAndAlerts(ctx: RouteContext): string[] {
 }
 
 export async function buildDiagnosticsExport(ctx: RouteContext): Promise<string> {
-  const { appVersion, buildCommit } = resolveAppVersionAndCommit(ctx);
+  const { appVersion, buildCommit } = await resolveAppVersionAndCommit(ctx);
   const commit = /^(?:[a-f0-9]{7,40}|dev)$/i.test(buildCommit) ? buildCommit : unknown;
   const dataDir = ctx.env?.LEAF_DATA_DIR || resolveDbDir(ctx.config.stateDbPath, '');
   const dir = dataDir && path.join(dataDir, 'logs');

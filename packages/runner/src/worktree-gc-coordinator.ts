@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ExecdClient, ExecdWorktreeGcParams, OrphanWorktreeGcReport } from '../../execd/src/index.ts';
 import { tryLockHostWriteback } from '../../kernel/src/index.ts';
-import { isManagedWorktreePath, parseActorWorkspaceBindingJson, runHardenedGit, withFileLock } from '../../platform/src/index.ts';
+import { isManagedWorktreePath, parseActorWorkspaceBindingJson, renameWithRetrySync, runHardenedGit, withFileLock } from '../../platform/src/index.ts';
 import type { BoundaryClient } from './boundary-client.ts';
 import { errorMessage, getErrnoCode } from './runner-primitives.ts';
 import type { ReadOnlyLocalStore } from './store-ro.ts';
@@ -111,7 +111,7 @@ function writeGcCoordinatorStamp(stampPath: string, ownerId: string, nowMs: numb
   try {
     const payload = JSON.stringify({ completedAt: nowMs, ownerId, pid: process.pid });
     fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmpPath, stampPath);
+    renameWithRetrySync(tmpPath, stampPath);
   } catch {
     try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
   }

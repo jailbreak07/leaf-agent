@@ -3578,7 +3578,7 @@ describe('onboarding/status workspace directory safety parity with workspace-pat
     assert.match(body.workspaceError as string, /受保护|状态根目录/);
   });
 
-  it('evaluateOnboardingWorkspaceStatus handles valid, missing, forbidden, protected dataDir, regular file, and dangling symlink', () => {
+  it('evaluateOnboardingWorkspaceStatus handles valid, missing, forbidden, protected dataDir, regular file, and dangling symlink', async () => {
     const safeHome = path.join(tmpDir, 'safe-home');
     const dataDir = path.join(tmpDir, 'eval-data');
     fs.mkdirSync(safeHome, { recursive: true });
@@ -3587,22 +3587,22 @@ describe('onboarding/status workspace directory safety parity with workspace-pat
 
     // 1. Valid non-existent directory -> valid=true, exists=false
     const missingWs = path.join(safeHome, 'LeafAgent');
-    const rMissing = evaluateOnboardingWorkspaceStatus(missingWs, { env, probeExists: true });
+    const rMissing = await evaluateOnboardingWorkspaceStatus(missingWs, { env, probeExists: true });
     assert.deepEqual(rMissing, { workspaceValid: true, workspaceExists: false, workspaceError: null });
 
     // 2. Valid existing directory -> valid=true, exists=true
     fs.mkdirSync(missingWs, { recursive: true });
-    const rExisting = evaluateOnboardingWorkspaceStatus(missingWs, { env, probeExists: true });
+    const rExisting = await evaluateOnboardingWorkspaceStatus(missingWs, { env, probeExists: true });
     assert.deepEqual(rExisting, { workspaceValid: true, workspaceExists: true, workspaceError: null });
 
     // 3. Forbidden prefix (/dev/shm/...) -> valid=false, exists=false, explicit reason
-    const rForbidden = evaluateOnboardingWorkspaceStatus(forbiddenWorkspace, { env, probeExists: true });
+    const rForbidden = await evaluateOnboardingWorkspaceStatus(forbiddenWorkspace, { env, probeExists: true });
     assert.equal(rForbidden.workspaceValid, false);
     assert.equal(rForbidden.workspaceExists, false);
     assert.ok(rForbidden.workspaceError && rForbidden.workspaceError.length > 0);
 
     // 4. Protected Leaf dataDir -> valid=false, exists=false
-    const rDataDir = evaluateOnboardingWorkspaceStatus(path.join(dataDir, 'sub'), { env, probeExists: true });
+    const rDataDir = await evaluateOnboardingWorkspaceStatus(path.join(dataDir, 'sub'), { env, probeExists: true });
     assert.equal(rDataDir.workspaceValid, false);
     assert.equal(rDataDir.workspaceExists, false);
     assert.match(rDataDir.workspaceError ?? '', /Leaf 运行数据目录/);
@@ -3610,7 +3610,7 @@ describe('onboarding/status workspace directory safety parity with workspace-pat
     // 5. Regular file -> valid=false, exists=false
     const filePath = path.join(safeHome, 'not-a-dir');
     fs.writeFileSync(filePath, 'hello', 'utf8');
-    const rFile = evaluateOnboardingWorkspaceStatus(filePath, { env, probeExists: true });
+    const rFile = await evaluateOnboardingWorkspaceStatus(filePath, { env, probeExists: true });
     assert.equal(rFile.workspaceValid, false);
     assert.equal(rFile.workspaceExists, false);
     assert.match(rFile.workspaceError ?? '', /文件而非目录/);
@@ -3618,7 +3618,7 @@ describe('onboarding/status workspace directory safety parity with workspace-pat
     // 6. Dangling symlink -> valid=false, exists=false
     const danglingLink = path.join(safeHome, 'dangling-ws');
     fs.symlinkSync(path.join(safeHome, 'nonexistent-target'), danglingLink);
-    const rDangling = evaluateOnboardingWorkspaceStatus(danglingLink, { env, probeExists: true });
+    const rDangling = await evaluateOnboardingWorkspaceStatus(danglingLink, { env, probeExists: true });
     assert.equal(rDangling.workspaceValid, false);
     assert.equal(rDangling.workspaceExists, false);
     assert.ok(rDangling.workspaceError && rDangling.workspaceError.length > 0);

@@ -1327,7 +1327,7 @@ interface WireSettingEntry {
   applies: 'now' | 'new';
 }
 
-function buildWireSettingsPayload(ctx: RouteContext, isOwner = false): Record<string, unknown> {
+async function buildWireSettingsPayload(ctx: RouteContext, isOwner = false): Promise<Record<string, unknown>> {
   const managed = isManagedRuntimeMode(ctx.env ?? process.env);
   const baseSettings = { ...(ctx.settingsStore?.readAll() ?? ctx.store.getSettings()) };
   const overrideSettings: Record<string, unknown> = readEffectiveSettings(ctx);
@@ -1449,6 +1449,15 @@ function buildWireSettingsPayload(ctx: RouteContext, isOwner = false): Record<st
 
   const credentials = isOwner && !managed ? readRedactedProviderCredentials(ctx.config.providerKeysPath, ctx.env) : [];
   const managedQuota = readManagedQuotaStatusForContext(ctx);
+  const buildVersion = await (async () => {
+    const rawBuild = ctx.config.buildId?.trim() || null;
+    if (rawBuild && rawBuild !== 'leaf-agent') return rawBuild;
+    const { appVersion, buildCommit } = await resolveAppVersionAndCommit(ctx);
+    if (appVersion && appVersion !== 'unknown') {
+      return buildCommit && buildCommit !== 'dev' ? `${appVersion}+${buildCommit}` : appVersion;
+    }
+    return buildCommit || rawBuild;
+  })();
   return {
     ...(managed ? { managedRuntime: true } : {}),
     ...(managedQuota ? { managedQuota } : {}),
@@ -1462,15 +1471,7 @@ function buildWireSettingsPayload(ctx: RouteContext, isOwner = false): Record<st
       editor: { configured: ctx.config.editorToken !== null },
     },
     about: {
-      build: (() => {
-        const rawBuild = ctx.config.buildId?.trim() || null;
-        if (rawBuild && rawBuild !== 'leaf-agent') return rawBuild;
-        const { appVersion, buildCommit } = resolveAppVersionAndCommit(ctx);
-        if (appVersion && appVersion !== 'unknown') {
-          return buildCommit && buildCommit !== 'dev' ? `${appVersion}+${buildCommit}` : appVersion;
-        }
-        return buildCommit || rawBuild;
-      })(),
+      build: buildVersion,
       startedAt: new Date(ctx.startedAt).toISOString(),
       uptimeS: Math.max(0, Math.floor((Date.now() - ctx.startedAt) / 1000)),
       storeBytes: null, backups: [],
@@ -1484,7 +1485,7 @@ export async function handleSettingsRoute(r: RouteRequest): Promise<boolean> {
     const session = admitAuth(ctx, req, res, 'read');
     if (!session) return true;
     const isOwner = session.role === 'owner' || session.role === 'local';
-    sendJson(res, 200, buildWireSettingsPayload(ctx, isOwner));
+    sendJson(res, 200, await buildWireSettingsPayload(ctx, isOwner));
     return true;
   }
   if (method !== 'POST' && method !== 'PUT' && method !== 'PATCH') return false;
@@ -2138,7 +2139,7 @@ export async function handleSettingsRoute(r: RouteRequest): Promise<boolean> {
     | { rethrow: unknown }
     | undefined;
   let successPayload: Record<string, unknown> | undefined;
-  await withSettingsWriteQueue(ctx, () => {
+  await withSettingsWriteQueue(ctx, async () => {
   let prevDiskSettings: Record<string, unknown> | undefined;
   const persistToStore = () => {
     if (ctx.settingsStore) {
@@ -2319,7 +2320,7 @@ export async function handleSettingsRoute(r: RouteRequest): Promise<boolean> {
   if (replace || Object.hasOwn(patch, 'dailyBudgetCents') || Object.hasOwn(patch, 'monthlyBudgetCents')) {
     ctx.nodeTurnDispatcher?.onSettingsUpdated?.();
   }
-  successPayload = { ok: true, ...buildWireSettingsPayload(ctx, isOwner) };
+  successPayload = { ok: true, ...(await buildWireSettingsPayload(ctx, isOwner)) };
   });
   if (commitFailure) {
     await actorSync.rollback();
@@ -2339,7 +2340,7 @@ export async function handleSettingsRoute(r: RouteRequest): Promise<boolean> {
       actorIds: resumeActorIds,
     });
   }
-  sendJson(res, 200, successPayload ?? { ok: true, ...buildWireSettingsPayload(ctx, isOwner) });
+  sendJson(res, 200, successPayload ?? { ok: true, ...(await buildWireSettingsPayload(ctx, isOwner)) });
   return true;
   };
   return requiresRuntimeSyncQueue

@@ -3511,4 +3511,44 @@ describe('desktop-runtime.mjs lifecycle verification and residual unmerged/dangl
     assert.equal(fs.existsSync(hostXwtWt.worktreeDir), true);
     assert.equal(fs.existsSync(hostTempWt.worktreeDir), true);
   });
+
+  it('leaf uninstall --force removes residual_dangling worktree with read-only nested entries via rmWithRetry', async (t) => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-uninstall-dangling-retry-'));
+    const dataDir = path.join(tmp, 'data');
+    const worktreesDir = path.join(dataDir, 'worktrees');
+    const repoDeleted = path.join(tmp, 'repo-deleted');
+    let lockedSubDir: string | undefined;
+    let lockedFile: string | undefined;
+    t.after(async () => {
+      if (lockedSubDir) await fsp.chmod(lockedSubDir, 0o700).catch(() => {});
+      if (lockedFile) await fsp.chmod(lockedFile, 0o600).catch(() => {});
+      await fsp.rm(tmp, { recursive: true, force: true });
+    });
+
+    await initGitRepo(repoDeleted);
+    await fsp.mkdir(worktreesDir, { recursive: true });
+    const driver = createWorktreeDriver('git', worktreesDir);
+    const danglingWt = await driver.create({
+      sourceDir: repoDeleted,
+      id: 'del-worker-dangling-ro',
+      branch: 'leaf/del-worker-dangling-ro/head',
+      baseDir: worktreesDir,
+    });
+    lockedSubDir = path.join(danglingWt.worktreeDir, 'locked-cache');
+    lockedFile = path.join(lockedSubDir, 'readonly.bin');
+    await fsp.mkdir(lockedSubDir, { recursive: true });
+    await fsp.writeFile(lockedFile, 'readonly-artifact\n', 'utf8');
+    await fsp.chmod(lockedFile, 0o444);
+    await fsp.chmod(lockedSubDir, 0o555);
+    await fsp.rm(repoDeleted, { recursive: true, force: true });
+
+    const env = makeIsolatedEnv(tmp, { LEAF_DATA_DIR: dataDir });
+    const realDanglingPath = fs.realpathSync(danglingWt.worktreeDir);
+    const result = await runLeafUninstall({ dataDir, env, dryRun: false, force: true, keepData: true });
+
+    assert.equal(result.ok, true, JSON.stringify(result.errors));
+    assert.deepEqual(result.errors, []);
+    assert.equal(result.removed.worktrees.includes(realDanglingPath), true);
+    assert.equal(fs.existsSync(danglingWt.worktreeDir), false);
+  });
 });
