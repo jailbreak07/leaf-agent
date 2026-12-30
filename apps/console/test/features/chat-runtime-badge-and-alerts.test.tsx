@@ -77,7 +77,7 @@ describe("Real-Mac Bugs 3 & 4: Active runtime/model badge in chat, clearer Setti
 		expect(badge?.textContent).toContain("Antigravity CLI · 默认模型");
 		expect(badge?.textContent).toContain("LeafAgent");
 		expect(document.querySelector('[data-contextual-hint="workspace"]')?.textContent).toContain(
-			"当前模型与工作区点击可原地切换模型与思考档位；代码改动默认在隔离分支验证，高风险操作会先征求你确认。");
+			"当前模型与工作区点击可原地切换模型与思考档位；本地任务默认沿用本机命令行权限运行，并行改代码时可按需开启隔离分支。");
 		expect(document.activeElement).toBe(document.body);
 
 		expect(badge?.title).not.toContain("剩余");

@@ -141,7 +141,7 @@ export function ChatRuntimeStatusStrip({ disconnected, blockHints, offline, undo
 				<span className="min-w-0 flex-1 truncate font-medium">登录已恢复，正在继续刚才的任务</span>
 			</div> : visibleLiveState &&
 			<div role="status" data-chat-runtime-status={visibleLiveState.kind} data-chat-auth-recovery={isAuthHeld ? "true" : undefined} data-chat-runtime-centered={centered ? "true" : "false"} data-retry-at={visibleLiveState.retryAt ? String(visibleLiveState.retryAt) : undefined}
-				className={`${boxWidth} flex h-7 items-center gap-1.5 rounded-md border px-2 text-caption ${isWarn ? "border-warn-edge bg-warn-surface/70 text-warn-ink" : "border-card-edge bg-well/80 text-muted"}`}>
+				className={`${boxWidth} flex h-7 min-w-0 items-center gap-1.5 overflow-hidden rounded-md border px-2 text-caption ${isWarn ? "border-warn-edge bg-warn-surface/70 text-warn-ink" : "border-card-edge bg-well/80 text-muted"}`}>
 				<Icon className="size-3.5 shrink-0" aria-hidden="true" />
 				<span title={[label, reason].filter(Boolean).join(" · ")} className="min-w-0 flex-1 truncate num-tabular"><span className="font-medium">{label}</span>{reason && <span className="opacity-80"> · {reason}</span>}</span>
 				{isAuthHeld &&
@@ -150,11 +150,11 @@ export function ChatRuntimeStatusStrip({ disconnected, blockHints, offline, undo
 						className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-sig px-2.5 py-0.5 text-[11.5px] font-medium text-sig-ink transition-opacity hover:opacity-90 disabled:opacity-60">
 						<KeyRound className="size-3" aria-hidden="true" /><span>{login ? "正在准备…" : "重新登录"}</span>
 					</button>}
-				{showSettings && !isAuthHeld &&
+				{showSettings &&
 					<button
 						type="button" data-runtime-open-settings="" onClick={onOpenSettings}
 						className="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-warn-edge bg-sheet px-2 py-0.5 text-[11.5px] font-medium text-ink transition-colors hover:bg-hover">
-						<Settings className="size-3" aria-hidden="true" /><span>{denied ? "前往设置" : failure?.action ?? "更换工具"}</span>
+						<Settings className="size-3" aria-hidden="true" /><span>{denied ? "前往设置" : isAuthHeld ? "更换工具" : failure?.action ?? "更换工具"}</span>
 					</button>}
 				{inlineErr && <p key={inlineErr.n} role="alert" data-chat-auth-recovery-error="" data-error-attempt={inlineErr.n} className="sr-only">{inlineErr.msg}{inlineErr.n > 1 ? `（第 ${inlineErr.n} 次）` : ""}</p>}
 			</div>);

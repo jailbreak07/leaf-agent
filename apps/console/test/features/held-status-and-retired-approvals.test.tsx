@@ -142,8 +142,10 @@ describe("Held and auth-required pause status consistency", () => {
 			const inlineReauth = strip()?.querySelector<HTMLButtonElement>("[data-chat-inline-reauth]");
 			expect(inlineReauth?.disabled).toBe(false);
 			expect(inlineReauth?.textContent).toBe("重新登录");
-			expect(strip()?.querySelector("[data-runtime-open-settings]")).toBeNull();
-			expect(onOpenSettings).not.toHaveBeenCalled();
+			const switchToolBtn = strip()?.querySelector<HTMLButtonElement>("[data-runtime-open-settings]");
+			expect(switchToolBtn?.textContent).toBe("更换工具");
+			act(() => { switchToolBtn?.click(); });
+			expect(onOpenSettings).toHaveBeenCalledOnce();
 
 			// 4. After login & resume -> actor returns to running: sidebar & main chat restore active progress, strip clears
 			act(() => {

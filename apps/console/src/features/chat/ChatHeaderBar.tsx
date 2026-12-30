@@ -51,7 +51,7 @@ function ActiveRuntimeBadge({ runtime, fetchImpl, onOpenSettings, main, compact 
 	}`;
 	const path = dir && <span className="max-w-[40%] truncate @max-[380px]:hidden">{dir.split(/[\\/]/).filter(Boolean).pop()} ·</span>;
 	const inner = (<><Icon className="size-3.5 shrink-0 text-muted @max-[380px]:hidden" aria-hidden="true" />{path}<span className="min-w-0 truncate">{label}</span></>);
-	const guide = main && runtime.configured && !runtime.managedRuntime && <ContextualHint kind="workspace" anchorRef={anchor} title="当前模型与工作区">点击可原地切换模型与思考档位；代码改动默认在隔离分支验证，高风险操作会先征求你确认。</ContextualHint>;
+	const guide = main && runtime.configured && !runtime.managedRuntime && <ContextualHint kind="workspace" anchorRef={anchor} title="当前模型与工作区">点击可原地切换模型与思考档位；本地任务默认沿用本机命令行权限运行，并行改代码时可按需开启隔离分支。</ContextualHint>;
 	if (runtime.managedRuntime) return null;
 	return onOpenSettings ?
 		<><button ref={anchor} type="button" data-active-runtime-badge="" data-runtime-mode={runtime.runtimeMode} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? panelId : undefined}

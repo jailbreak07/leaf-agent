@@ -1,5 +1,7 @@
 # Leaf Agent 安装指南
 
+**[English](./install-skill.en.md)** · **简体中文**
+
 工作台默认只监听本机回环地址（`127.0.0.1`），对话、工单、索引和产物保存在本机 SQLite 数据库（`<data-dir>/state.db`）与本地磁盘。任务执行时，你选择的 CLI、模型和工具会按各自机制向对应的模型服务商发送提示词与任务上下文。
 
 
@@ -114,7 +116,7 @@ node ./packages/cli/bin/leaf.mjs up
   - `--provider` 支持 `openai | anthropic | gemini | custom`。使用 `--provider custom` 时必须同时指定 `--base-url <url>` 和 `--model <id>`，按需补充 `--api-mode chat|responses|anthropic`。
 - 安装助手应让用户自行登录。安装过程中，助手不得手动读取、复制或解析第三方凭据（`~/.claude/.credentials.json`、`~/.codex/auth.json`、`~/.config/opencode/`、Cookie、Keychain、`.env`、SSH 私钥）。不得静默修改用户既有工具配置。
 
-### 冷启动「乾坤大挪移」：征得同意后接手近期未收尾工作（可选但强烈推荐）
+### 冷启动工作接续：征得同意后梳理近期未收尾事项（可选）
 
 模型就绪后，不要把空工作台丢给用户，可通过内置 CLI `setup scan-work`（与桌面端首次启动引导共用同一本地扫描核心）帮用户把近期正在推进的事整理并交接进 Leaf Agent：
 

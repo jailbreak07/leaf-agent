@@ -17,7 +17,7 @@ describe("Runtime pools slot status and relogin modal", () => {
 		el.dispatchEvent(new Event("input", { bubbles: true }));
 	}
 
-	describe("Step 1: Settings 账号与运行池 status list, 3-step modal, race safety & retry", () => {
+	describe("Step 1: Settings 工具账号状态 status list, 3-step modal, race safety & retry", () => {
 		let container: HTMLDivElement;
 		let root: Root;
 
@@ -166,7 +166,7 @@ describe("Runtime pools slot status and relogin modal", () => {
 			await act(async () => { await vi.advanceTimersByTimeAsync(1300); });
 			expect(codexPostCount).toBe(1);
 			expect(codexPolls).toBe(2);
-			expect(container.querySelector('[data-reauth-succeeded]')?.textContent).toContain("登录已恢复");
+			expect(container.querySelector('[data-reauth-succeeded]')?.textContent).toContain("登录已恢复，账号已恢复可用");
 			await act(async () => { (container.querySelector('[data-reauth-done]') as HTMLButtonElement)
 				.click(); await Promise.resolve(); });
 			vi.useRealTimers();
@@ -521,7 +521,8 @@ describe("Inline chat auth recovery card", () => {
 					/>,
 				);
 			});
-			expect(container.textContent).toContain("本机账号 · 浏览器自动回跳");
+			expect(container.textContent).toContain("本机账号 · 浏览器自动回跳 · 账号 claude-1");
+			expect(container.textContent).not.toContain("槽位");
 			expect(container.querySelector("[data-reauth-close]")?.textContent).toBe("取消登录");
 			const toggle = container.querySelector<HTMLButtonElement>("[data-reauth-loopback-paste-toggle]");
 			expect(toggle).not.toBeNull();
@@ -670,8 +671,10 @@ describe("Halted fatal slot reauth target selection", () => {
 			expect(secondErr?.textContent).toContain("第 2 次");
 
 			expect(reauthBtn.disabled).toBe(false);
-			expect(container.querySelector("[data-runtime-open-settings]")).toBeNull();
-			expect(onOpenSettings).not.toHaveBeenCalled();
+			const switchToolBtn = container.querySelector<HTMLButtonElement>("[data-runtime-open-settings]");
+			expect(switchToolBtn?.textContent).toBe("更换工具");
+			act(() => { switchToolBtn?.click(); });
+			expect(onOpenSettings).toHaveBeenCalledOnce();
 		});
 
 		async function startWithPendingResume() {

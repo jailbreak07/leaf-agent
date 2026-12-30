@@ -1,0 +1,215 @@
+# Leaf Agent Installation Guide
+
+**English** · **[简体中文](./install-skill.md)**
+
+By default, the workbench listens only on the local loopback address (`127.0.0.1`), and stores conversations, issues, indexes, and outputs in a local SQLite database (`<data-dir>/state.db`) and on local disk. When tasks run, the CLI, model, and tools you select send prompts and task context directly to their respective model providers according to their own behavior.
+
+
+## Before You Install
+
+### Out of the Box
+
+- Covers macOS (Apple Silicon `arm64` `.dmg`), Windows (`x64` `-setup.exe`), and Linux (`x64` `.AppImage` / `.deb`).
+- **Primarily reuses your already signed-in local CLI subscriptions**, supporting Claude Code (`claude`), Codex (`codex`), Antigravity (`agy`), OpenCode (`opencode`), Devin (`devin`), Kimi Code (`kimi`), and Pi CLI (`pi`).
+- **Also supports Bring-Your-Own API Keys and local offline models**: connect OpenAI, Anthropic, Google Gemini, or any OpenAI- / Anthropic-compatible endpoint, as well as local offline models (Ollama, LM Studio).
+- **Usage note**: running multiple tasks in parallel increases request frequency to your selected model backend. Keep an eye on the official usage and rate-limit rules of your CLI subscription or API provider.
+- Automatic detection checks login status through CLI commands and environment settings. When running single-account Antigravity tasks, Leaf copies your existing local login files one-way into each worker's isolated profile directory under `<data-dir>/agy-homes/`. In multi-account mode, Leaf can copy configuration and credentials from each account's configured local directory and sync refreshed credentials back to that directory. Leaf does not upload these credentials to Leaf servers.
+- Your own API keys can be stored in the local data directory, or referenced by environment variable name only.
+
+### Runtime Environment & Permissions
+
+- The Desktop app bundles Node.js 24+, so you do not need to install Node or Rust separately to launch it.
+- Desktop installers are currently not commercially code-signed or Apple-notarized, so your OS requires a one-time first-launch approval; after that you can double-click to launch and follow the graphical onboarding flow.
+- The macOS installer is currently Apple Silicon (`arm64`) only and requires macOS 13.5 or later.
+- Leaf invokes your locally installed CLIs using each task's configured access mode. Local mode defaults to full parity with your local CLI permissions (`full_access`), allowing tasks to read/write files and run commands within your current OS user's permissions; by default it adds no extra kernel sandbox or per-command approval, does not mask `.env`, and does not disable MCP servers already enabled in your CLI. When editing code in parallel, isolated branches (Git worktrees) can be created on demand, and keeping a Git backup for code changes is recommended (note: worktrees separate code changes and do not provide host-level access isolation).
+- When the desktop workbench opens, it automatically checks `https://github.com/jailbreak07/leaf-agent/releases/latest/download/latest.json` for updates (silently staying on the current version if the check fails); you can disable update checks completely by setting `LEAF_NO_UPDATE_CHECK=1` before launch.
+- Default desktop emergency stop shortcuts:
+  - **macOS**: `Cmd+Shift+Escape`
+  - **Windows**: `Ctrl+Alt+Shift+Escape` (deliberately avoids Windows Task Manager `Ctrl+Shift+Esc`)
+  - **Linux**: `Ctrl+Shift+Escape`
+
+
+## Desktop Installation & Verification
+
+1. Open [GitHub Releases](https://github.com/jailbreak07/leaf-agent/releases/latest) and select the prebuilt installer for your OS and architecture: `.dmg` for macOS Apple Silicon, `-setup.exe` for Windows x64, and `.deb` or `.AppImage` for Linux x64. Copy the exact asset URL from that release and keep its filename.
+2. Download [`SHA256SUMS.txt`](https://github.com/jailbreak07/leaf-agent/releases/latest/download/SHA256SUMS.txt) from **the same release**.
+   - **Optional CLI download** (if GitHub CLI `gh` is installed):
+     ```bash
+     # View the latest release and asset list
+     gh release view --repo jailbreak07/leaf-agent
+     # Download the matching installer and SHA256SUMS.txt (adjust the pattern for your OS: *.dmg / *-setup.exe / *.deb / *.AppImage)
+     gh release download --repo jailbreak07/leaf-agent --pattern 'SHA256SUMS.txt' --pattern '*.dmg'
+     ```
+3. In the download directory, run the command for your OS with `FILE` replaced by the installer filename, and compare the full SHA-256 digest against the matching filename entry in `SHA256SUMS.txt`. Stop immediately and report an error if the entry is missing, the digest mismatches, the download fails, or the source is untrusted. Install only after verification succeeds.
+   - macOS: `shasum -a 256 "FILE"`
+   - Linux: `sha256sum "FILE"`
+   - Windows PowerShell: `Get-FileHash -Algorithm SHA256 -LiteralPath "FILE"`
+
+### First-Launch Gatekeeping & Startup (Unsigned Installers)
+
+After completing the one-time OS approval, double-click **Leaf Agent** and follow the in-app graphical wizard to start chatting—no terminal needed for day-to-day use:
+
+- **macOS**: Drag `Leaf Agent.app` into **Applications**, then handle the prompt once based on its message:
+  1. **"Cannot verify developer"**: Open **System Settings → Privacy & Security** and click **Open Anyway** (on older macOS versions, you can also right-click `Leaf Agent.app` in Applications → **Open**).
+  2. **"Leaf Agent is damaged and can't be opened"**: System Settings usually does not show **Open Anyway**; clear the quarantine attribute once in Terminal with `xattr -cr "/Applications/Leaf Agent.app"`, then double-click to open.
+- **Windows**: Run the downloaded Windows `*-setup.exe` installer from GitHub Releases; if Microsoft Defender SmartScreen appears, click **More info** → **Run anyway**.
+- **Linux**: On Ubuntu / Debian, **`.deb` is recommended**—run `sudo apt install -y ./Leaf-Agent-*.deb` (replace with the actual downloaded filename). If using `.AppImage`, mark it executable (`chmod +x ./Leaf-Agent-*.AppImage`) before launching (see troubleshooting below if FUSE 2 is missing).
+
+
+## Self-Hosting or Running from Source
+
+On a machine with Git installed, clone the public repository and pick one of the paths below:
+
+```bash
+git clone https://github.com/jailbreak07/leaf-agent.git
+cd leaf-agent
+```
+
+**Docker Compose** requires a login passphrase. From the repository root, run the commands below, set `LEAF_AUTH_PASSPHRASE` in your editor to a long random passphrase, save, and start the container.
+
+```bash
+cp .env.example .env
+chmod 600 .env
+vi .env
+docker compose up -d
+curl -fsS http://127.0.0.1:3140/healthz
+```
+
+For ports, HTTPS, backups, and single-process Linux deployments, see the [Self-Hosting Guide](./self-hosting.md).
+
+**Quickly launch the local browser workbench from source (Node.js `>= 24.15.0` and npm `>= 10.0.0`, no Rust required)**: run the commands below from the repository root and open the URL printed in the terminal (default `http://127.0.0.1:3140`).
+
+```bash
+npm ci
+npm run build
+node ./packages/cli/bin/leaf.mjs up
+```
+
+**Locally build the native desktop app from source (optional, requires Rust / Tauri v2)**: `npm run build` above only builds the Node runtime and browser console. To compile or bundle the native desktop app (`apps/desktop`) locally, install the Rust toolchain and system Tauri v2 prerequisites, then follow [`apps/desktop/README.md`](../apps/desktop/README.md) and [`.github/CONTRIBUTING.md`](../.github/CONTRIBUTING.md) to run `cargo tauri dev` or `cargo tauri build --no-sign` in `apps/desktop`.
+
+
+## Installation Guide for AI Agents
+
+Follow the installation path chosen by the user. For the desktop app, always download the installer and `SHA256SUMS.txt` from the same release and verify the SHA-256 hash before launching. If any step fails, report the actual error and exit code.
+
+### Bundled Node.js 24 in Desktop
+
+- When installing the desktop app or running the bundled CLI paths below, you do not need to check or install a system Node.js.
+- Only check `node -v` (major version `>= 24`) when an external Node CLI or source build environment is needed. If missing or below 24, ask for the user's consent first before installing via an official platform method (Homebrew / fnm / nvm on macOS; `winget install OpenJS.NodeJS.LTS` or fnm on Windows; fnm / nvm / NodeSource on Linux—never use an outdated distro `apt install nodejs` below 24), then re-run `node -v` to confirm.
+- macOS note: `brew install node` links directly into Homebrew's `bin`. If using pinned `brew install node@24`, it is **keg-only**—do not overwrite the user's global `node` with `--overwrite --force`. The desktop app automatically scans `/opt/homebrew/opt/node@24/bin/node` and `/usr/local/opt/node@24/bin/node` (for terminal usage too, add `$(brew --prefix node@24)/bin` to `~/.zshrc` or run `fnm install 24 && fnm default 24`).
+- If the bundled Node is unavailable, the desktop app automatically probes `PATH`, `/opt/homebrew/opt/node@24/bin/node`, `/usr/local/opt/node@24/bin/node`, Volta, fnm, nvm, mise, and asdf to pick an available Node.js `>= 24.15.0`.
+
+### Model Binding: Desktop Wizard (Default) or CLI Pre-Configuration (Optional)
+
+- By default, launch the desktop app directly and let the graphical onboarding wizard detect signed-in local CLIs or accept an API key.
+- If the user prefers to configure models in the terminal ahead of time: the installer **does not modify the system `PATH`**. Invoke the bundled CLI directly from the install directory (or use `leaf` directly if already linked globally):
+  - macOS: `"/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/node/bin/node" "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/bin/leaf.mjs"`
+  - Linux (.deb): `"/usr/lib/Leaf Agent/resources/runtime/node/bin/node" "/usr/lib/Leaf Agent/resources/runtime/bin/leaf.mjs"`
+  - Linux (.AppImage): in an empty directory, run the verified executable `"/abs/path/to/Leaf-Agent.AppImage" --appimage-extract` (replace with the actual path), then use `"./squashfs-root/usr/lib/Leaf Agent/resources/runtime/node/bin/node" "./squashfs-root/usr/lib/Leaf Agent/resources/runtime/bin/leaf.mjs"` in place of `leaf` below. If the extracted directory name differs, locate it with `find ./squashfs-root -path '*/resources/runtime/bin/leaf.mjs'`.
+  - Windows (PowerShell): `& "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\node\node.exe" "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\bin\leaf.mjs"` (for machine-wide installs, replace both `$env:LOCALAPPDATA` occurrences with `$env:ProgramFiles`).
+- Run `leaf setup --runtime auto --json` to auto-detect and bind available tools. `--runtime` supports `auto | claude | codex | agy | opencode | devin | kimi | pi | api`. Follow up with the read-only health check `leaf doctor --json`.
+  - Exit code `0` means `ready: true`. If exit code is `1`, inspect `checks[]`, `fixes[]`, and `runtimes` and address each item. Exit code `2` indicates invalid command or flag usage.
+  - When an installed CLI reports `authStatus: "unknown"`, login state could not yet be confirmed. Check network/proxy settings and retry with `leaf doctor --timeout-ms 15000 --json`.
+  - When `unauthenticated`, ask the user to run the official login command themselves (`claude auth login`, `codex login`, `agy acp --login`, `opencode auth login`, `devin auth login`, `kimi login`, `pi auth login`), or configure an API key and re-run `leaf doctor`.
+- When configuring your own API key, **never** pass plaintext `--api-key` on the command line (rejected with exit code `2`).
+  - Pipe the key via stdin: `printf '%s' "$API_KEY" | leaf setup --runtime api --provider openai --api-key-stdin --json`. By default keys are stored in `<data-dir>/provider-keys.json` (`0600` on macOS and Linux; user-directory isolated on Windows). Inspect `providerKeysPath` in `leaf doctor --json` for the resolved path.
+  - Store only an environment variable name: `leaf setup --runtime api --provider openai --api-key-env OPENAI_API_KEY --json`.
+  - `--provider` supports `openai | anthropic | gemini | custom`. When using `--provider custom`, both `--base-url <url>` and `--model <id>` are required, plus `--api-mode chat|responses|anthropic` as needed.
+- Always let the user sign in directly. During setup, an installing agent must never manually read, copy, or parse third-party credentials (`~/.claude/.credentials.json`, `~/.codex/auth.json`, `~/.config/opencode/`, cookies, Keychain, `.env`, SSH private keys) and must never silently modify the user's existing tool configuration.
+
+### Cold-Start Work Continuity: Organize Recent Unfinished Items with Consent (Optional)
+
+Once a model is ready, instead of leaving the user with an empty workbench, you can use the built-in CLI `setup scan-work` (which shares the same local scanning core as the desktop first-launch wizard) to organize recent in-progress work and hand it off to Leaf Agent:
+
+1. **Ask for explicit consent first (never scan without consent)**:
+   - Explain the exact read-only scope: extracts only **the user's own prompts and follow-ups** from the last 7–14 days across local third-party CLIs (Claude Code / Codex / Cursor / Antigravity / OpenCode / Kimi Code / Pi CLI / Gemini)—skipping long assistant outputs, sub-agent chains, and tool logs, automatically redacting secrets, and enforcing a strict byte budget—along with active Git branch names, dirty worktree summaries, the latest 3 commit subjects, and `CLAUDE.md` / `AGENTS.md` / `.cursorrules` summaries. It **never touches** OAuth tokens, cookies, Keychain, `.env`, or SSH private keys, and never executes repo `git` hooks, `fsmonitor`, filters, or GPG signing programs.
+2. **Run the deterministic read-only scan via the bundled CLI (or global `leaf`)**:
+   ```bash
+   # Example (macOS; substitute the platform-specific bundled Node and leaf.mjs paths above, or use leaf if globally linked):
+   "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/node/bin/node" "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/bin/leaf.mjs" \
+     setup scan-work --days 14 --max-bytes 32768 --json
+   ```
+   - Append `--roots <dir>` (repeatable) to target specific project directories, or reduce `--days 7` / `--max-bytes 16384` for a tighter summary.
+3. **Verify lightly against the repos and propose 3–5 evidence-backed items**:
+   - After reading the compact JSON, inspect key project files read-only as needed to verify current progress.
+   - Match the user's recent focus and wording to propose **3–5 unfinished items or likely next follow-ups**, each citing: project path and branch, concrete evidence (recent user follow-up / uncommitted changes / project rules), and a clear proposed next step.
+   - Ask the user to pick item numbers to hand off to Leaf Agent (or confirm all).
+4. **Hand off to the running Leaf Agent to create issues and execute in parallel**:
+   - **Recommended (works universally with dynamic desktop ports)**: format the confirmed list into a ready-to-paste launch prompt (with project paths, branches, evidence, and acceptance criteria) so the user can paste it straight into the open Leaf Agent main chat window and let Leaf create issues and dispatch background workers.
+   - **Optional (when Desktop or standalone `leaf up` is running and the local data directory is confirmed: macOS defaults to `~/.leaf`, or `$XDG_DATA_HOME/leaf` if `XDG_DATA_HOME` is an absolute path and either `$XDG_DATA_HOME/leaf` already exists or `~/.leaf` does not yet exist; Linux uses `$XDG_DATA_HOME/leaf` when `XDG_DATA_HOME` is absolute, otherwise `~/.leaf`; Windows uses `%LOCALAPPDATA%\leaf`; or custom `LEAF_DATA_DIR`)**: an external agent can batch-create issues directly through the bundled CLI (`leaf ctx` shares the same local data directory as Desktop and `leaf up`; pass `LEAF_DATA_DIR` explicitly if customized, and do not assume bare `ctx` is on `PATH`):
+     ```bash
+     # macOS / Linux (if an absolute XDG_DATA_HOME is set and $XDG_DATA_HOME/leaf is used, set LEAF_DATA_DIR="$XDG_DATA_HOME/leaf"; on Windows PowerShell set $env:LEAF_DATA_DIR="$env:LOCALAPPDATA\leaf"):
+     LEAF_DATA_DIR="${LEAF_DATA_DIR:-$HOME/.leaf}" \
+       "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/node/bin/node" "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/bin/leaf.mjs" \
+       ctx issue create --status todo --title "<item title>" --file - <<'EOF'
+     Project: <path> (branch: <branch>)
+     Evidence: <recent user follow-up and dirty worktree / commit evidence>
+     Next step: <clear, verifiable action>
+     EOF
+     ```
+     Created issues appear immediately in the workbench left sidebar; let the user know they can simply tell the main chat to dispatch those `todo` issues to background workers in parallel.
+
+### Launch & Connectivity Verification (Note Dynamic Desktop Ports)
+
+- **Desktop App (default)**: launch Leaf Agent (`open "/Applications/Leaf Agent.app"` on macOS, Start Menu on Windows, application menu or `.AppImage` on Linux). Desktop first reuses its last saved local port, otherwise probes free `127.0.0.1` ports in `17820..17829`, and falls back to an OS-assigned ephemeral port (`--port 0`) if all are busy—it **does not bind `:3140`**. Do not hard-code `curl 127.0.0.1:3140` against the desktop app; verify that the window opens cleanly into onboarding or the main workbench, and optionally confirm `ready: true` with `leaf doctor --json`.
+- **Standalone Terminal Mode (optional)**: only when the user manually runs `leaf up` does it default to `http://127.0.0.1:3140`, where `curl -fsS http://127.0.0.1:3140/healthz` should return `"ok":true`.
+- Deliver a brief wrap-up summary: installer and SHA-256 verification result, bound runtime/model status, and how to open the app.
+
+
+## What You Will See on First Launch
+
+When you double-click Leaf Agent, it prefers its bundled Node 24+, reuses the last local port or picks a free port (preferring `17820..17829`, falling back to an ephemeral port) to start the embedded service, and opens the onboarding wizard: confirm your workspace folder, connect your already signed-in local CLIs in one click or configure an API key / local model, and start chatting right away (if you ran `leaf setup scan-work` via the AI agent guide or terminal, you can also paste your confirmed list straight into the main chat). If neither bundled nor system Node is available, the window displays clear diagnostics, platform install commands, and the log path instead of a blank screen or crash.
+
+Three great things to try right after setup:
+
+1. **Parallel multi-option research by issue**: dispatch multiple read-only researchers to dig into competing approaches and edge cases in parallel and synthesize a structured comparison report, while keeping the main chat responsive for other questions.
+2. **On-demand isolated Git worktrees for parallel coding**: assign two non-conflicting edits to background workers in separate isolated branches to implement and test in parallel without polluting your main branch.
+3. **Long-horizon context recall and readable exports**: across multi-round tasks, ask Leaf to recall earlier verbatim quotes and decision evidence by embedded message ID, or export ID-preserving Markdown via **Settings → Notifications & Data → Export conversation (.md)** / `leaf export --markdown`.
+
+
+## Local Data, Troubleshooting & Clean Uninstallation
+
+### Local Data & Logs
+
+Stored in your local user directory by default (overridable via `LEAF_DATA_DIR`):
+
+- macOS: `~/.leaf/` by default; if `XDG_DATA_HOME` is an absolute path and either `$XDG_DATA_HOME/leaf` already exists or `~/.leaf` does not yet exist, uses `$XDG_DATA_HOME/leaf/` (startup log: `<data-dir>/logs/desktop-local-runtime.log`)
+- Linux: `$XDG_DATA_HOME/leaf/` if `XDG_DATA_HOME` is an absolute path, otherwise `~/.leaf/` (startup log: `<data-dir>/logs/desktop-local-runtime.log`)
+- Windows: `%LOCALAPPDATA%\leaf\` (startup log: `%LOCALAPPDATA%\leaf\logs\desktop-local-runtime.log`)
+
+### Common Troubleshooting
+
+- **macOS says "cannot verify developer"**: open **System Settings → Privacy & Security** and click **Open Anyway** (on older macOS versions, right-click the app in Applications and select **Open**).
+- **macOS says "Leaf Agent is damaged and can't be opened"**: System Settings usually does not show **Open Anyway**; run `xattr -cr "/Applications/Leaf Agent.app"` once in Terminal to clear quarantine, then reopen.
+- **`node -v` is 24+ in Terminal, but Desktop still reports missing Node 24**: GUI app launches do not inherit interactive shell environment variables. Ensure Node 24 is installed via Homebrew (including `/opt/homebrew/opt/node@24/bin/node`), `fnm default 24`, Volta, or nvm.
+- **Linux `.AppImage` does nothing or reports `libfuse.so.2`**: switch to `.deb`, or install your distro's FUSE 2 compatibility library (`sudo apt install -y libfuse2` on Ubuntu 22.04; `sudo apt install -y libfuse2t64` on Ubuntu 24.04).
+- **Startup timeout or error**: inspect `desktop-local-runtime.log` at the path above and check the recorded `version` and `build_sha`.
+
+### Runtime Management & Clean Uninstallation
+
+To inspect local runtime status or stop the local service cleanly (use `leaf` if globally linked, otherwise substitute the platform-specific bundled CLI command above):
+
+- Check runtime status, port, data directory, and active/residual worktree stats: `leaf status` (supports `--json`, `--repo <dir>`)
+- Safely stop the local inline service: `leaf stop`
+
+To completely uninstall and clean up local artifacts (**quit the Desktop app first, run the bundled CLI cleanup, then remove the app binary**):
+
+1. **Start with a read-only preview** (deletes no files or Git refs):
+   ```bash
+   # Use `leaf` if globally linked; otherwise substitute the bundled CLI command above
+   leaf uninstall --dry-run   # Running `leaf uninstall` without flags also previews only
+   ```
+   The preview lists the local data directory (macOS `~/.leaf/` or `$XDG_DATA_HOME/leaf/`, Linux `$XDG_DATA_HOME/leaf/` or `~/.leaf/`, Windows `%LOCALAPPDATA%\leaf\`), managed worktrees (`<data-dir>/worktrees/` or `LEAF_WORKTREE_BASE_DIR`, plus any legacy `.leaf-worktrees/` directories across repos), merged `leaf/*` branches, `refs/leaf/archive/*` soft-archive refs, and `leaf-workers-<UID>` / `leaf-workers` under your user temp directory (such as `/tmp/leaf-workers-1000`). Append `--repo <dir>` repeatedly to scan extra Git repositories.
+2. **Execute safe cleanup once confirmed**:
+   ```bash
+   leaf uninstall --apply   # equivalent to --yes
+   ```
+   - Automatically stops any running local inline service first.
+   - Reuses the `--repo` and `--data-dir` options from the preview. Worktrees with uncommitted changes (including untracked files) or unverifiable status are preserved and listed even if `--force` is passed—commit or back up changes first, then preview again.
+   - Clean worktrees and branches with unmerged commits are skipped by default. Only pass `--force` on both preview and apply if you are sure those commits can be discarded. Archive refs are cleaned by default. If any worktree or branch is skipped, or repository cleanup encounters an error, the local data directory is preserved so you can retry.
+   - Pass `--keep-data` to clean up repository worktrees, Git refs, and temp directories while keeping your local database and history.
+3. **Remove the Desktop application binary**:
+   - macOS: move `/Applications/Leaf Agent.app` to Trash.
+   - Windows: uninstall Leaf Agent in **Settings → Apps**.
+   - Linux: run `sudo apt remove leaf-agent` for `.deb`; delete the file directly for `.AppImage`.
+   - *(Removing only the application binary without running `leaf uninstall --apply` will not delete your local data or repository worktrees.)*

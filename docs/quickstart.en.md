@@ -13,7 +13,7 @@ Choose desktop or run the browser console from source. Both let you configure a 
 Desktop bundles **Node.js 24+** (`>= 24.15.0`) and starts a local service on `127.0.0.1`.
 
 1. **Download & verify SHA-256**:
-   Fetch the installer for your OS from [GitHub Releases](https://github.com/jailbreak07/leaf-agent/releases/latest) (or inspect [`install-skill.md`](./install-skill.md)) and verify its digest against [`SHA256SUMS.txt`](https://github.com/jailbreak07/leaf-agent/releases/latest/download/SHA256SUMS.txt):
+   Fetch the installer for your OS from [GitHub Releases](https://github.com/jailbreak07/leaf-agent/releases/latest) (or inspect [`install-skill.en.md`](./install-skill.en.md)) and verify its digest against [`SHA256SUMS.txt`](https://github.com/jailbreak07/leaf-agent/releases/latest/download/SHA256SUMS.txt):
    - **macOS (Apple Silicon, macOS 13.5+)**: `.dmg`
    - **Windows (x64)**: `-setup.exe`
    - **Linux (x64)**: `.deb` (recommended on Ubuntu/Debian) or `.AppImage`

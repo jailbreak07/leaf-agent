@@ -95,7 +95,7 @@ describe("CLI pool concurrency editor", () => {
 				{ nodeId: "n", slotId: "account", cli: "codex", status: "auth_required", reauthSupported: true,
 					reauthMode: "device_auth" },
 			] });
-			expect(container.querySelector("[data-settings-runtime-pools] h2")?.textContent).toBe("账号与运行池");
+			expect(container.querySelector("[data-settings-runtime-pools] h2")?.textContent).toBe("工具账号状态");
 			expect(container.querySelector('[data-slot-reauth="account"]')?.textContent).toBe("重新登录");
 		});
 
