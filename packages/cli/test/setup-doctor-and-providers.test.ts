@@ -5001,5 +5001,121 @@ describe('self-host defaults, wildcard /healthz probe, and leaf setup production
         fs.rmSync(tmp, { recursive: true, force: true });
       }
     });
+
+    it('hydrates POSIX login-shell PATH in `leaf doctor` under minimal GUI PATH while keeping custom opts.env isolated', async (t) => {
+      if (process.platform === 'win32') {
+        t.skip('POSIX login-shell hydration test only applies on Unix');
+        return;
+      }
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-doctor-shell-hydrate-'));
+      try {
+        const fakeHome = path.join(tmp, 'home');
+        const customBin = path.join(tmp, 'custom-tools-bin');
+        const dataDir = path.join(tmp, 'data');
+        fs.mkdirSync(fakeHome, { recursive: true });
+        fs.mkdirSync(customBin, { recursive: true });
+
+        const opencodeBin = path.join(customBin, 'opencode');
+        fs.writeFileSync(
+          opencodeBin,
+          '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "opencode 1.0.0"; exit 0; fi\nexit 0\n',
+          { mode: 0o755 },
+        );
+
+        const minimalPath = '/usr/bin:/bin:/usr/sbin:/sbin';
+        const profileLine = `export PATH="${customBin}:$PATH"\n`;
+        fs.writeFileSync(path.join(fakeHome, '.bash_profile'), profileLine, 'utf8');
+        fs.writeFileSync(path.join(fakeHome, '.zprofile'), profileLine, 'utf8');
+        fs.writeFileSync(path.join(fakeHome, '.zshrc'), profileLine, 'utf8');
+
+        // 1. Passing an explicit custom opts.env MUST stay isolated (no host login-shell hydration).
+        const isolatedReport = await runLeafDoctor({
+          dataDir,
+          homeDir: fakeHome,
+          skipLocalModels: true,
+          env: { HOME: fakeHome, PATH: minimalPath, SHELL: '/bin/bash' },
+          nodeVersion: '24.15.0',
+          fetchFn: async () => {
+            throw new TypeError('offline');
+          },
+        });
+        const isolatedOpencode = isolatedReport.runtimes.clis.find((c) => c.id === 'opencode');
+        assert.equal(isolatedOpencode?.found, false, 'Custom opts.env must remain strictly isolated');
+
+        // 2. Explicit hydrateEnv hook in runLeafDoctor discovers non-standard PATH CLI cleanly.
+        let hydrateCalls = 0;
+        const hydratedInProcess = await runLeafDoctor({
+          dataDir,
+          homeDir: fakeHome,
+          skipLocalModels: true,
+          env: { HOME: fakeHome, PATH: minimalPath, SHELL: '/bin/bash' },
+          nodeVersion: '24.15.0',
+          fetchFn: async () => {
+            throw new TypeError('offline');
+          },
+          hydrateEnv: async (baseEnv) => {
+            hydrateCalls += 1;
+            return { ...baseEnv, PATH: `${customBin}:${baseEnv.PATH ?? ''}`, LEAF_ENV_HYDRATED: '1' };
+          },
+        });
+        assert.equal(hydrateCalls, 1);
+        const hydratedOpencode = hydratedInProcess.runtimes.clis.find((c) => c.id === 'opencode');
+        assert.equal(hydratedOpencode?.found, true);
+        assert.equal(hydratedOpencode?.binaryPath, fs.realpathSync(opencodeBin));
+
+        // 3. Real CLI subprocess `leaf doctor --json` under minimal GUI PATH hydrates from login shell profiles.
+        const leafBin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../bin/leaf.mjs');
+        const shellsToTest: string[] = [];
+        if (fs.existsSync('/bin/bash')) shellsToTest.push('/bin/bash');
+        if (fs.existsSync('/bin/zsh')) shellsToTest.push('/bin/zsh');
+        assert.ok(shellsToTest.length > 0, 'Expected at least /bin/bash or /bin/zsh on POSIX host');
+
+        for (const shellPath of shellsToTest) {
+          const child = spawnSync(
+            process.execPath,
+            [leafBin, 'doctor', '--json', '--data-dir', dataDir, '--skip-local-models'],
+            {
+              env: {
+                HOME: fakeHome,
+                PATH: minimalPath,
+                SHELL: shellPath,
+                TMPDIR: tmp,
+                LANG: 'C.UTF-8',
+              },
+              encoding: 'utf8',
+              timeout: 15_000,
+            },
+          );
+          assert.ok(child.status === 0 || child.status === 1, `unexpected exit ${child.status}: ${child.stderr}`);
+          const parsed = JSON.parse(child.stdout) as LeafDoctorReport;
+          const cli = parsed.runtimes.clis.find((c) => c.id === 'opencode');
+          assert.equal(cli?.found, true, `Expected opencode found via ${shellPath} profile hydration: ${child.stdout}`);
+          assert.equal(cli?.binaryPath, fs.realpathSync(opencodeBin));
+        }
+
+        // 4. LEAF_SKIP_SHELL_ENV_HYDRATE=1 disables login-shell hydration deterministically.
+        const skippedChild = spawnSync(
+          process.execPath,
+          [leafBin, 'doctor', '--json', '--data-dir', dataDir, '--skip-local-models'],
+          {
+            env: {
+              HOME: fakeHome,
+              PATH: minimalPath,
+              SHELL: shellsToTest[0],
+              TMPDIR: tmp,
+              LANG: 'C.UTF-8',
+              LEAF_SKIP_SHELL_ENV_HYDRATE: '1',
+            },
+            encoding: 'utf8',
+            timeout: 15_000,
+          },
+        );
+        assert.ok(skippedChild.status === 0 || skippedChild.status === 1, skippedChild.stderr);
+        const skippedParsed = JSON.parse(skippedChild.stdout) as LeafDoctorReport;
+        assert.equal(skippedParsed.runtimes.clis.find((c) => c.id === 'opencode')?.found, false);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
   });
 });
