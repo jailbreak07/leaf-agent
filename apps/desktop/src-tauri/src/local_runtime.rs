@@ -149,7 +149,11 @@ impl LocalRuntimeBootStatus {
 #[serde(rename_all = "camelCase")]
 pub struct LocalRuntimePidRecord {
     pub desktop_pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_started_at: Option<String>,
     pub runtime_pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_started_at: Option<String>,
     pub pgid: u32,
     pub entry_script: String,
     pub data_dir: String,
@@ -632,8 +636,7 @@ pub fn read_persisted_desktop_port(data_dir: &Path) -> Option<u16> {
     }
 }
 
-pub(crate) fn write_private_state_file(path: &Path, contents: &str) -> std::io::Result<()> {
-    use std::io::Write;
+pub(crate) fn ensure_private_state_parent_dir(path: &Path) -> std::io::Result<&Path> {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
@@ -641,6 +644,15 @@ pub(crate) fn write_private_state_file(path: &Path, contents: &str) -> std::io::
     std::fs::create_dir_all(parent)?;
     #[cfg(unix)]
     let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+    Ok(parent)
+}
+
+pub(crate) fn write_private_state_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    let parent = ensure_private_state_parent_dir(path)?;
 
     // Create an exclusive sibling (0600 on Unix) and remove it on any error before persist.
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
@@ -1148,6 +1160,185 @@ fn unix_proc_is_zombie(pid: u32) -> bool {
     )
 }
 
+#[cfg(any(unix, test))]
+pub(crate) fn parse_linux_proc_stat_start_ticks(stat: &str) -> Option<u64> {
+    let rparen = stat.rfind(')')?;
+    let rest = stat.get(rparen + 1..)?.trim_start();
+    let mut fields = rest.split_ascii_whitespace();
+    let state = fields.next()?;
+    if matches!(state, "Z" | "X" | "x") {
+        return None;
+    }
+    // Field 3 (`state`) was consumed above; field 22 (`starttime`) is 19 fields later (index 18).
+    fields.nth(18)?.parse::<u64>().ok()
+}
+
+#[cfg(any(unix, test))]
+pub(crate) fn format_linux_start_fingerprint(boot_id: Option<&str>, start_ticks: u64) -> String {
+    match boot_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(boot) => format!("linux:{boot}:{start_ticks}"),
+        None => format!("linux:{start_ticks}"),
+    }
+}
+
+#[cfg(any(all(unix, not(target_os = "linux")), test))]
+pub(crate) fn parse_unix_ps_lstart_output(output: &str) -> Option<String> {
+    let line = output
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    if tokens.len() < 4 {
+        return None;
+    }
+    Some(format!("ps-lstart:{}", tokens.join(" ")))
+}
+
+#[cfg(unix)]
+fn linux_boot_id() -> Option<&'static str> {
+    static BOOT_ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    BOOT_ID
+        .get_or_init(|| {
+            let raw = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        })
+        .as_deref()
+}
+
+/// Captures a stable Unix process start-time fingerprint to guard against PID reuse:
+/// - Linux: `/proc/<pid>/stat` field 22 (`starttime` ticks since boot), qualified with kernel `boot_id`.
+/// - macOS / BSD: `LC_ALL=C TZ=UTC ps -p <pid> -o lstart=` (whitespace-normalized UTC start time).
+#[cfg(unix)]
+pub(crate) fn read_unix_process_start_time(pid: u32) -> Option<String> {
+    if pid <= 1 {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let ticks = parse_linux_proc_stat_start_ticks(&stat)?;
+        Some(format_linux_start_fingerprint(linux_boot_id(), ticks))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            let ticks = parse_linux_proc_stat_start_ticks(&stat)?;
+            return Some(format_linux_start_fingerprint(linux_boot_id(), ticks));
+        }
+        let output = std::process::Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "lstart="])
+            .env("LC_ALL", "C")
+            .env("TZ", "UTC")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        parse_unix_ps_lstart_output(&String::from_utf8_lossy(&output.stdout))
+    }
+}
+
+pub(crate) fn process_start_time_for_pid(pid: u32) -> Option<String> {
+    #[cfg(unix)]
+    {
+        read_unix_process_start_time(pid)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+pub(crate) fn current_process_start_time() -> Option<String> {
+    process_start_time_for_pid(std::process::id())
+}
+
+#[cfg(any(unix, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnixOwnerStatus {
+    Dead,
+    Alive,
+    PidReused,
+}
+
+#[cfg(any(unix, test))]
+pub(crate) fn classify_unix_owner_status(
+    pid_alive: bool,
+    recorded_started_at: Option<&str>,
+    live_started_at: Option<&str>,
+) -> UnixOwnerStatus {
+    if !pid_alive {
+        return UnixOwnerStatus::Dead;
+    }
+    let Some(recorded) = recorded_started_at
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        // Legacy PID file without `desktopStartedAt`: remain conservative when PID is alive.
+        return UnixOwnerStatus::Alive;
+    };
+    let Some(live) = live_started_at.map(str::trim).filter(|s| !s.is_empty()) else {
+        // Process is alive but start time could not be inspected; fail safe to avoid signaling
+        // a live desktop instance's children.
+        return UnixOwnerStatus::Alive;
+    };
+    if recorded == live {
+        UnixOwnerStatus::Alive
+    } else {
+        UnixOwnerStatus::PidReused
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn inspect_unix_owner_status(
+    desktop_pid: u32,
+    recorded_started_at: Option<&str>,
+) -> UnixOwnerStatus {
+    if !unix_pid_is_alive(desktop_pid) {
+        return UnixOwnerStatus::Dead;
+    }
+    let has_recorded = recorded_started_at
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    if !has_recorded {
+        return UnixOwnerStatus::Alive;
+    }
+    let live_started_at = read_unix_process_start_time(desktop_pid);
+    if live_started_at.is_none() && !unix_pid_is_alive(desktop_pid) {
+        return UnixOwnerStatus::Dead;
+    }
+    classify_unix_owner_status(true, recorded_started_at, live_started_at.as_deref())
+}
+
+#[cfg(any(unix, test))]
+pub(crate) fn unix_child_start_time_matches(
+    recorded_started_at: Option<&str>,
+    live_started_at: Option<&str>,
+) -> bool {
+    let Some(recorded) = recorded_started_at
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        // Legacy PID file without child start time: fall back to cmdline/env verification.
+        return true;
+    };
+    let Some(live) = live_started_at.map(str::trim).filter(|s| !s.is_empty()) else {
+        // A start-time fingerprint was recorded for this child; refuse to signal if live
+        // identity cannot be confirmed.
+        return false;
+    };
+    recorded == live
+}
+
 #[cfg(unix)]
 pub(crate) fn unix_pid_is_alive(pid: u32) -> bool {
     extern "C" {
@@ -1246,9 +1437,11 @@ pub(crate) async fn cleanup_stale_local_runtime_pid(data_dir: &Path, log_path: &
         return false;
     };
 
-    // Condition (a): owning desktop_pid MUST be confirmed dead. If alive, NEVER signal its runtime
-    // and NEVER remove the active instance's PID file.
-    if unix_pid_is_alive(record.desktop_pid) {
+    // Condition (a): owning desktop_pid MUST be confirmed dead or recycled to a different process.
+    // If the same desktop instance is still alive, NEVER signal its runtime and NEVER remove its PID file.
+    let owner_status =
+        inspect_unix_owner_status(record.desktop_pid, record.desktop_started_at.as_deref());
+    if owner_status == UnixOwnerStatus::Alive {
         ensure_log_dir_and_append(
             log_path,
             &format!(
@@ -1258,6 +1451,11 @@ pub(crate) async fn cleanup_stale_local_runtime_pid(data_dir: &Path, log_path: &
         );
         return false;
     }
+    let owner_reason = if owner_status == UnixOwnerStatus::PidReused {
+        "pid-reused"
+    } else {
+        "dead"
+    };
 
     // Condition (b): runtime_pid must be a distinct live process.
     if record.runtime_pid <= 1 || record.runtime_pid == std::process::id() {
@@ -1267,6 +1465,29 @@ pub(crate) async fn cleanup_stale_local_runtime_pid(data_dir: &Path, log_path: &
     if !unix_pid_is_alive(record.runtime_pid) {
         remove_local_runtime_pid_file_if_matches(&pid_path, Some(record.runtime_pid));
         return false;
+    }
+
+    if record
+        .runtime_started_at
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+    {
+        let live_runtime_started_at = read_unix_process_start_time(record.runtime_pid);
+        if !unix_child_start_time_matches(
+            record.runtime_started_at.as_deref(),
+            live_runtime_started_at.as_deref(),
+        ) {
+            ensure_log_dir_and_append(
+                log_path,
+                &format!(
+                    "[leaf-desktop] stale PID file runtime_pid={} failed start-time fingerprint verification; removing PID file without signaling",
+                    record.runtime_pid
+                ),
+            );
+            remove_local_runtime_pid_file_if_matches(&pid_path, Some(record.runtime_pid));
+            return false;
+        }
     }
 
     let Some(cmdline) = read_unix_process_cmdline(record.runtime_pid) else {
@@ -1317,7 +1538,7 @@ pub(crate) async fn cleanup_stale_local_runtime_pid(data_dir: &Path, log_path: &
     ensure_log_dir_and_append(
         log_path,
         &format!(
-            "[leaf-desktop] reaping verified stale local runtime orphan desktop_pid={} (dead) runtime_pid={} pgid={}",
+            "[leaf-desktop] reaping verified stale local runtime orphan desktop_pid={} ({owner_reason}) runtime_pid={} pgid={}",
             record.desktop_pid, record.runtime_pid, pgid
         ),
     );
@@ -1338,9 +1559,20 @@ pub(crate) async fn cleanup_stale_local_runtime_pid(data_dir: &Path, log_path: &
         sleep(Duration::from_millis(25)).await;
     }
 
-    let still_alive = unix_pid_is_alive(record.runtime_pid)
-        || (pgid == record.runtime_pid && process_group_is_alive(pgid));
-    if still_alive {
+    let runtime_pid_alive = unix_pid_is_alive(record.runtime_pid);
+    let runtime_pid_same_instance = runtime_pid_alive
+        && (record
+            .runtime_started_at
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(|s| s.is_empty())
+            || unix_child_start_time_matches(
+                record.runtime_started_at.as_deref(),
+                read_unix_process_start_time(record.runtime_pid).as_deref(),
+            ));
+    let group_alive = pgid == record.runtime_pid && process_group_is_alive(pgid);
+    let safe_to_signal_group = group_alive && (!runtime_pid_alive || runtime_pid_same_instance);
+    if runtime_pid_same_instance || safe_to_signal_group {
         ensure_log_dir_and_append(
             log_path,
             &format!(
@@ -1348,14 +1580,17 @@ pub(crate) async fn cleanup_stale_local_runtime_pid(data_dir: &Path, log_path: &
                 record.runtime_pid, pgid
             ),
         );
-        if pgid == record.runtime_pid {
+        if safe_to_signal_group {
             kill_process_group(pgid, SIGKILL);
         }
-        kill_single_pid(record.runtime_pid, SIGKILL);
+        if runtime_pid_same_instance {
+            kill_single_pid(record.runtime_pid, SIGKILL);
+        }
         let kill_deadline = Instant::now() + Duration::from_millis(250);
         while Instant::now() < kill_deadline {
-            let group_alive = pgid == record.runtime_pid && process_group_is_alive(pgid);
-            if !unix_pid_is_alive(record.runtime_pid) && !group_alive {
+            let pid_still = runtime_pid_same_instance && unix_pid_is_alive(record.runtime_pid);
+            let grp_still = safe_to_signal_group && process_group_is_alive(pgid);
+            if !pid_still && !grp_still {
                 break;
             }
             sleep(Duration::from_millis(20)).await;
@@ -3387,6 +3622,10 @@ impl LocalRuntimeManager {
         let runtime_bin_dir = paths.runtime_root.join("bin");
         let enriched_path =
             build_enriched_runtime_path(&node_bin, node_source, Some(&runtime_bin_dir));
+        let _ = ensure_private_state_parent_dir(&pid_path);
+        let desktop_pid = std::process::id();
+        let desktop_started_at = current_process_start_time();
+        let mut written_pid: Option<u32> = None;
         let mut io_pair: Option<(tokio::process::ChildStdout, tokio::process::ChildStderr)> = None;
         let job_object = self.job_object.as_ref();
         let spawn_result = self
@@ -3430,14 +3669,47 @@ impl LocalRuntimeManager {
                             ));
                         }
                     }
-                    let stdout = spawned
-                        .stdout
-                        .take()
-                        .ok_or_else(|| "本地运行环境标准输出管道初始化失败。".to_string())?;
-                    let stderr = spawned
-                        .stderr
-                        .take()
-                        .ok_or_else(|| "本地运行环境错误输出管道初始化失败。".to_string())?;
+                    // Persist PID metadata atomically right after spawn() to minimize the
+                    // crash window before the child is registered and handed its boot token.
+                    if let Some(pid) = spawned.id() {
+                        let record = LocalRuntimePidRecord {
+                            desktop_pid,
+                            desktop_started_at: desktop_started_at.clone(),
+                            runtime_pid: pid,
+                            runtime_started_at: process_start_time_for_pid(pid),
+                            pgid: pid,
+                            entry_script: paths.entry_script.to_string_lossy().into_owned(),
+                            data_dir: data_dir.to_string_lossy().into_owned(),
+                        };
+                        if let Err(err) = write_local_runtime_pid_file(&pid_path, &record) {
+                            ensure_log_dir_and_append(
+                                &log_path,
+                                &format!(
+                                    "[leaf-desktop] warning: could not write PID file {}: {err}",
+                                    pid_path.display()
+                                ),
+                            );
+                        } else {
+                            written_pid = Some(pid);
+                            self.record_tracked_pid(pid_path.clone(), pid);
+                        }
+                    }
+                    let Some(stdout) = spawned.stdout.take() else {
+                        let _ = spawned.start_kill();
+                        if let Some(pid) = written_pid.take() {
+                            remove_local_runtime_pid_file_if_matches(&pid_path, Some(pid));
+                        }
+                        self.cleanup_tracked_pid_file();
+                        return Err("本地运行环境标准输出管道初始化失败。".to_string());
+                    };
+                    let Some(stderr) = spawned.stderr.take() else {
+                        let _ = spawned.start_kill();
+                        if let Some(pid) = written_pid.take() {
+                            remove_local_runtime_pid_file_if_matches(&pid_path, Some(pid));
+                        }
+                        self.cleanup_tracked_pid_file();
+                        return Err("本地运行环境错误输出管道初始化失败。".to_string());
+                    };
                     io_pair = Some((stdout, stderr));
                     Ok(spawned)
                 },
@@ -3448,27 +3720,40 @@ impl LocalRuntimeManager {
         let (stdout, stderr, runtime_pid) = match spawn_result {
             Ok(Some(child_pid)) => match io_pair {
                 Some(pair) => {
-                    let record = LocalRuntimePidRecord {
-                        desktop_pid: std::process::id(),
-                        runtime_pid: child_pid,
-                        pgid: child_pid,
-                        entry_script: paths.entry_script.to_string_lossy().into_owned(),
-                        data_dir: data_dir.to_string_lossy().into_owned(),
-                    };
-                    if let Err(err) = write_local_runtime_pid_file(&pid_path, &record) {
-                        ensure_log_dir_and_append(
-                            &log_path,
-                            &format!(
-                                "[leaf-desktop] warning: could not write PID file {}: {err}",
-                                pid_path.display()
-                            ),
-                        );
-                    } else {
-                        self.record_tracked_pid(pid_path.clone(), child_pid);
+                    if written_pid != Some(child_pid) {
+                        let record = LocalRuntimePidRecord {
+                            desktop_pid,
+                            desktop_started_at: desktop_started_at.clone(),
+                            runtime_pid: child_pid,
+                            runtime_started_at: process_start_time_for_pid(child_pid),
+                            pgid: child_pid,
+                            entry_script: paths.entry_script.to_string_lossy().into_owned(),
+                            data_dir: data_dir.to_string_lossy().into_owned(),
+                        };
+                        if let Err(err) = write_local_runtime_pid_file(&pid_path, &record) {
+                            ensure_log_dir_and_append(
+                                &log_path,
+                                &format!(
+                                    "[leaf-desktop] warning: could not write PID file {}: {err}",
+                                    pid_path.display()
+                                ),
+                            );
+                        } else {
+                            self.record_tracked_pid(pid_path.clone(), child_pid);
+                        }
                     }
                     (pair.0, pair.1, child_pid)
                 }
                 None => {
+                    self.lifecycle
+                        .terminate_active_child(Duration::from_millis(
+                            LOCAL_RUNTIME_GRACEFUL_EXIT_TIMEOUT_MS,
+                        ))
+                        .await;
+                    if let Some(pid) = written_pid {
+                        remove_local_runtime_pid_file_if_matches(&pid_path, Some(pid));
+                    }
+                    self.cleanup_tracked_pid_file();
                     let msg = "本地运行环境管道初始化失败。".to_string();
                     let err_status = make_status(
                         "error",
@@ -3482,8 +3767,18 @@ impl LocalRuntimeManager {
                     return record_failure(err_status, true);
                 }
             },
-            Ok(None) => return LaunchAttemptOutcome::Superseded(self.status()),
+            Ok(None) => {
+                if let Some(pid) = written_pid {
+                    remove_local_runtime_pid_file_if_matches(&pid_path, Some(pid));
+                }
+                self.cleanup_tracked_pid_file();
+                return LaunchAttemptOutcome::Superseded(self.status());
+            }
             Err(err) => {
+                if let Some(pid) = written_pid {
+                    remove_local_runtime_pid_file_if_matches(&pid_path, Some(pid));
+                }
+                self.cleanup_tracked_pid_file();
                 ensure_log_dir_and_append(&log_path, &format!("[leaf-desktop] spawn error: {err}"));
                 let err_status = make_status(
                     "error",
@@ -4966,7 +5261,9 @@ exit 0"#,
 
         let record = LocalRuntimePidRecord {
             desktop_pid: 31337,
+            desktop_started_at: None,
             runtime_pid: 42424,
+            runtime_started_at: None,
             pgid: 42424,
             entry_script:
                 "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/bin/leaf.mjs"
@@ -5030,7 +5327,9 @@ exit 0"#,
         let data_dir = PathBuf::from("/home/ada/.leaf");
         let rec = LocalRuntimePidRecord {
             desktop_pid: 31337,
+            desktop_started_at: None,
             runtime_pid: 42424,
+            runtime_started_at: None,
             pgid: 42424,
             entry_script: linux_entry.to_string(),
             data_dir: "/home/ada/.leaf/".to_string(),
@@ -5069,7 +5368,9 @@ exit 0"#,
         let mac_ps = "/Library/Application Support/fnm/aliases/default/bin/node /Applications/Leaf Agent.app/Contents/Resources/resources/runtime/bin/desktop-runtime.mjs up --mode local --process-model inline --host 127.0.0.1 --port 0 --json";
         let mac_rec = LocalRuntimePidRecord {
             desktop_pid: 31337,
+            desktop_started_at: None,
             runtime_pid: 42424,
+            runtime_started_at: None,
             pgid: 42424,
             entry_script: mac_entry.to_string(),
             data_dir: "/Users/ada/.leaf".to_string(),
@@ -5180,7 +5481,9 @@ exit 0"#,
 
         let active_record = LocalRuntimePidRecord {
             desktop_pid: std::process::id(),
+            desktop_started_at: None,
             runtime_pid,
+            runtime_started_at: None,
             pgid: runtime_pid,
             entry_script: entry_script.to_string_lossy().into_owned(),
             data_dir: base.to_string_lossy().into_owned(),
@@ -5226,7 +5529,9 @@ exit 0"#,
 
         let orphan_record = LocalRuntimePidRecord {
             desktop_pid: dead_desktop_pid,
+            desktop_started_at: None,
             runtime_pid,
+            runtime_started_at: None,
             pgid: runtime_pid,
             entry_script: entry_script.to_string_lossy().into_owned(),
             data_dir: base.to_string_lossy().into_owned(),
@@ -5280,7 +5585,9 @@ exit 0"#,
         // Case 1: entry_script mismatch
         let bad_entry_record = LocalRuntimePidRecord {
             desktop_pid: dead_desktop_pid,
+            desktop_started_at: None,
             runtime_pid,
+            runtime_started_at: None,
             pgid: runtime_pid,
             entry_script: "/other/install/resources/runtime/bin/leaf.mjs".to_string(),
             data_dir: base.to_string_lossy().into_owned(),
@@ -5299,7 +5606,9 @@ exit 0"#,
         // Case 2: data_dir mismatch
         let bad_dir_record = LocalRuntimePidRecord {
             desktop_pid: dead_desktop_pid,
+            desktop_started_at: None,
             runtime_pid,
+            runtime_started_at: None,
             pgid: runtime_pid,
             entry_script: entry_script.to_string_lossy().into_owned(),
             data_dir: base.join("other-data-dir").to_string_lossy().into_owned(),
@@ -5343,7 +5652,9 @@ exit 0"#,
 
         let bogus = LocalRuntimePidRecord {
             desktop_pid: dead_desktop_pid,
+            desktop_started_at: None,
             runtime_pid: child_pid,
+            runtime_started_at: None,
             pgid: child_pid,
             entry_script:
                 "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/bin/leaf.mjs"
@@ -5810,7 +6121,9 @@ exit 0"#,
             &pid_path,
             &LocalRuntimePidRecord {
                 desktop_pid: std::process::id(),
+                desktop_started_at: current_process_start_time(),
                 runtime_pid: pid,
+                runtime_started_at: process_start_time_for_pid(pid),
                 pgid: pid,
                 entry_script: "/tmp/leaf.mjs".to_string(),
                 data_dir: base.to_string_lossy().into_owned(),
@@ -6965,7 +7278,9 @@ exit 0"#,
         let dead_desktop_pid = allocate_confirmed_dead_pid().await;
         let orphan_record = LocalRuntimePidRecord {
             desktop_pid: dead_desktop_pid,
+            desktop_started_at: None,
             runtime_pid,
+            runtime_started_at: None,
             pgid: runtime_pid,
             entry_script: entry_script.to_string_lossy().into_owned(),
             data_dir: base.to_string_lossy().into_owned(),
@@ -7043,7 +7358,9 @@ exit 0"#,
         // 2. Self-PID reuse (`runtime_pid == std::process::id()`) must NEVER signal self and must unlink stale file.
         let self_reuse = LocalRuntimePidRecord {
             desktop_pid: dead_desktop_pid,
+            desktop_started_at: None,
             runtime_pid: std::process::id(),
+            runtime_started_at: None,
             pgid: std::process::id(),
             entry_script: "/opt/leaf/bin/leaf.mjs".to_string(),
             data_dir: base.to_string_lossy().into_owned(),
@@ -7055,7 +7372,9 @@ exit 0"#,
         // 3. Both `desktop_pid` and `runtime_pid` already dead -> clean removal without error.
         let both_dead = LocalRuntimePidRecord {
             desktop_pid: dead_desktop_pid,
+            desktop_started_at: None,
             runtime_pid: dead_runtime_pid,
+            runtime_started_at: None,
             pgid: dead_runtime_pid,
             entry_script: "/opt/leaf/bin/leaf.mjs".to_string(),
             data_dir: base.to_string_lossy().into_owned(),
@@ -7067,7 +7386,9 @@ exit 0"#,
         // 4. Generation-fenced `remove_local_runtime_pid_file_if_matches` preserves a newer runtime PID.
         let active_new = LocalRuntimePidRecord {
             desktop_pid: std::process::id(),
+            desktop_started_at: None,
             runtime_pid: 42_424,
+            runtime_started_at: None,
             pgid: 42_424,
             entry_script: "/opt/leaf/bin/leaf.mjs".to_string(),
             data_dir: base.to_string_lossy().into_owned(),
@@ -7196,5 +7517,249 @@ exit 0"#,
             resolve_local_runtime_paths_from_candidates(&release_candidates).is_none(),
             "Incomplete bundle in Release must fail closed with None instead of falling back to checkout"
         );
+    }
+
+    #[test]
+    fn linux_proc_stat_start_ticks_parses_comm_with_spaces_and_parens_and_rejects_zombies() {
+        let normal = "238572 (bash) S 215196 238572 238572 34817 238572 4194304 160 0 0 0 0 0 0 0 20 0 1 0 126584739 7925760 864";
+        assert_eq!(parse_linux_proc_stat_start_ticks(normal), Some(126_584_739));
+
+        let tricky_comm = "4242 (Leaf (Desktop) v2) R 1 4242 4242 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 4 0 987654321 1024 128";
+        assert_eq!(
+            parse_linux_proc_stat_start_ticks(tricky_comm),
+            Some(987_654_321)
+        );
+
+        let zombie = "4242 (leaf-desktop) Z 1 4242 4242 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 4 0 987654321 1024 128";
+        assert_eq!(parse_linux_proc_stat_start_ticks(zombie), None);
+        assert_eq!(parse_linux_proc_stat_start_ticks("4242 (broken"), None);
+        assert_eq!(
+            parse_linux_proc_stat_start_ticks("4242 (short) S 1 2 3"),
+            None
+        );
+
+        assert_eq!(
+            format_linux_start_fingerprint(Some("boot-uuid-1"), 42),
+            "linux:boot-uuid-1:42"
+        );
+        assert_eq!(format_linux_start_fingerprint(None, 42), "linux:42");
+    }
+
+    #[test]
+    fn unix_ps_lstart_parser_normalizes_whitespace_and_rejects_headers() {
+        assert_eq!(
+            parse_unix_ps_lstart_output("  Tue Dec  3 05:10:19 2026\n"),
+            Some("ps-lstart:Tue Dec 3 05:10:19 2026".to_string())
+        );
+        assert_eq!(parse_unix_ps_lstart_output(""), None);
+        assert_eq!(parse_unix_ps_lstart_output("   \n\t "), None);
+        assert_eq!(parse_unix_ps_lstart_output("STARTED\n"), None);
+    }
+
+    #[test]
+    fn unix_owner_and_child_start_time_classification_handles_reuse_match_and_legacy() {
+        assert_eq!(
+            classify_unix_owner_status(false, Some("linux:boot:100"), Some("linux:boot:100")),
+            UnixOwnerStatus::Dead
+        );
+        assert_eq!(
+            classify_unix_owner_status(true, Some("linux:boot:100"), Some("linux:boot:100")),
+            UnixOwnerStatus::Alive
+        );
+        assert_eq!(
+            classify_unix_owner_status(true, Some("linux:boot:100"), Some("linux:boot:200")),
+            UnixOwnerStatus::PidReused
+        );
+        // Legacy PID file without desktopStartedAt stays conservative when PID is alive.
+        assert_eq!(
+            classify_unix_owner_status(true, None, Some("linux:boot:200")),
+            UnixOwnerStatus::Alive
+        );
+        // Fail safe when process is alive but live start time is unreadable.
+        assert_eq!(
+            classify_unix_owner_status(true, Some("linux:boot:100"), None),
+            UnixOwnerStatus::Alive
+        );
+
+        assert!(unix_child_start_time_matches(None, Some("linux:boot:100")));
+        assert!(unix_child_start_time_matches(None, None));
+        assert!(unix_child_start_time_matches(
+            Some("linux:boot:100"),
+            Some("linux:boot:100")
+        ));
+        assert!(!unix_child_start_time_matches(
+            Some("linux:boot:100"),
+            Some("linux:boot:999")
+        ));
+        assert!(!unix_child_start_time_matches(Some("linux:boot:100"), None));
+    }
+
+    #[test]
+    fn local_runtime_pid_record_deserializes_legacy_format_and_roundtrips_fingerprints() {
+        let legacy = r#"{"desktopPid":1234,"runtimePid":5678,"pgid":5678,"entryScript":"/opt/leaf/leaf.mjs","dataDir":"/tmp/leaf"}"#;
+        let parsed = parse_local_runtime_pid_file(legacy).expect("legacy pid file must parse");
+        assert_eq!(parsed.desktop_started_at, None);
+        assert_eq!(parsed.runtime_started_at, None);
+
+        let with_fingerprints = LocalRuntimePidRecord {
+            desktop_started_at: Some("linux:boot-a:111".to_string()),
+            runtime_started_at: Some("linux:boot-a:222".to_string()),
+            ..parsed
+        };
+        let encoded = serde_json::to_string(&with_fingerprints).expect("serialize");
+        assert!(encoded.contains("\"desktopStartedAt\":\"linux:boot-a:111\""));
+        assert!(encoded.contains("\"runtimeStartedAt\":\"linux:boot-a:222\""));
+        assert_eq!(
+            parse_local_runtime_pid_file(&encoded),
+            Some(with_fingerprints)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cleanup_stale_local_runtime_reaps_orphan_when_desktop_pid_reused_with_mismatched_start_time(
+    ) {
+        let base = std::env::temp_dir().join(format!(
+            "leaf-rust-reap-pid-reuse-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let log_path = resolve_local_runtime_log_path(&base);
+        let pid_path = resolve_local_runtime_pid_path(&base);
+
+        let (mut runtime_child, entry_script) =
+            spawn_fake_leaf_runtime_process(&base, Some(&base)).await;
+        let runtime_pid = runtime_child.id().expect("runtime pid");
+        let runtime_started_at =
+            read_unix_process_start_time(runtime_pid).expect("read runtime start time");
+        let live_desktop_started_at =
+            read_unix_process_start_time(std::process::id()).expect("read desktop start time");
+        let stale_desktop_started_at = format!("{live_desktop_started_at}-stale-previous-boot");
+
+        let orphan_record = LocalRuntimePidRecord {
+            desktop_pid: std::process::id(),
+            desktop_started_at: Some(stale_desktop_started_at),
+            runtime_pid,
+            runtime_started_at: Some(runtime_started_at),
+            pgid: runtime_pid,
+            entry_script: entry_script.to_string_lossy().into_owned(),
+            data_dir: base.to_string_lossy().into_owned(),
+        };
+        write_local_runtime_pid_file(&pid_path, &orphan_record).expect("write orphan pid file");
+
+        let waiter = tokio::spawn(async move { runtime_child.wait().await });
+        let reaped = cleanup_stale_local_runtime_pid(&base, &log_path).await;
+        assert!(
+            reaped,
+            "must recognize recycled desktop_pid via mismatched start time and reap verified orphan"
+        );
+        assert!(
+            !pid_path.exists(),
+            "stale PID file must be removed after reaping"
+        );
+
+        let exit_status = timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("orphan child wait timed out")
+            .expect("waiter task panicked")
+            .expect("wait on orphan child failed");
+        assert!(!exit_status.success());
+        assert!(!unix_pid_is_alive(runtime_pid));
+
+        let log_contents = std::fs::read_to_string(&log_path).unwrap_or_default();
+        assert!(
+            log_contents.contains("(pid-reused)"),
+            "expected pid-reused audit reason in log, got: {log_contents}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cleanup_stale_local_runtime_skips_when_desktop_pid_alive_with_matching_start_time() {
+        let base = std::env::temp_dir().join(format!(
+            "leaf-rust-reap-live-start-match-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let log_path = resolve_local_runtime_log_path(&base);
+        let pid_path = resolve_local_runtime_pid_path(&base);
+
+        let (mut runtime_child, entry_script) =
+            spawn_fake_leaf_runtime_process(&base, Some(&base)).await;
+        let runtime_pid = runtime_child.id().expect("runtime pid");
+
+        let active_record = LocalRuntimePidRecord {
+            desktop_pid: std::process::id(),
+            desktop_started_at: read_unix_process_start_time(std::process::id()),
+            runtime_pid,
+            runtime_started_at: read_unix_process_start_time(runtime_pid),
+            pgid: runtime_pid,
+            entry_script: entry_script.to_string_lossy().into_owned(),
+            data_dir: base.to_string_lossy().into_owned(),
+        };
+        write_local_runtime_pid_file(&pid_path, &active_record).expect("write active pid file");
+
+        let reaped = cleanup_stale_local_runtime_pid(&base, &log_path).await;
+        assert!(
+            !reaped,
+            "must preserve live runtime when desktop_pid is alive and start time matches"
+        );
+        assert!(pid_path.exists(), "must preserve active instance PID file");
+        assert!(unix_pid_is_alive(runtime_pid));
+
+        crate::sidecar::kill_process_group(runtime_pid, 9);
+        let _ = runtime_child.kill().await;
+        let _ = runtime_child.wait().await;
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cleanup_stale_local_runtime_refuses_to_signal_when_runtime_start_time_mismatches() {
+        let base = std::env::temp_dir().join(format!(
+            "leaf-rust-reap-child-start-mismatch-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let log_path = resolve_local_runtime_log_path(&base);
+        let pid_path = resolve_local_runtime_pid_path(&base);
+
+        let (mut runtime_child, entry_script) =
+            spawn_fake_leaf_runtime_process(&base, Some(&base)).await;
+        let runtime_pid = runtime_child.id().expect("runtime pid");
+        let live_desktop_started_at =
+            read_unix_process_start_time(std::process::id()).expect("read desktop start time");
+        let live_runtime_started_at =
+            read_unix_process_start_time(runtime_pid).expect("read runtime start time");
+
+        let mismatched_child_record = LocalRuntimePidRecord {
+            desktop_pid: std::process::id(),
+            desktop_started_at: Some(format!("{live_desktop_started_at}-old-owner")),
+            runtime_pid,
+            runtime_started_at: Some(format!("{live_runtime_started_at}-old-runtime")),
+            pgid: runtime_pid,
+            entry_script: entry_script.to_string_lossy().into_owned(),
+            data_dir: base.to_string_lossy().into_owned(),
+        };
+        write_local_runtime_pid_file(&pid_path, &mismatched_child_record)
+            .expect("write mismatched child pid file");
+
+        let reaped = cleanup_stale_local_runtime_pid(&base, &log_path).await;
+        assert!(
+            !reaped,
+            "must refuse to signal live child when runtime_started_at mismatches"
+        );
+        assert!(!pid_path.exists(), "stale PID file must be removed");
+        assert!(
+            unix_pid_is_alive(runtime_pid),
+            "process with mismatched runtime_started_at must remain alive"
+        );
+
+        crate::sidecar::kill_process_group(runtime_pid, 9);
+        let _ = runtime_child.kill().await;
+        let _ = runtime_child.wait().await;
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -78,7 +78,11 @@ pub const SIDECAR_STDERR_MAX_LINE_BYTES: usize = 64 * 1024;
 #[serde(rename_all = "camelCase")]
 pub struct SidecarPidRecord {
     pub desktop_pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_started_at: Option<String>,
     pub sidecar_pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidecar_started_at: Option<String>,
     pub pgid: u32,
     pub entry_script: String,
     pub socket_address: String,
@@ -302,7 +306,9 @@ pub(crate) async fn cleanup_stale_sidecar_pid(
     stderr_log_path: &Path,
 ) -> bool {
     use crate::local_runtime::{
-        extract_proc_environ_var, kill_single_pid, read_unix_process_cmdline, unix_pid_is_alive,
+        extract_proc_environ_var, inspect_unix_owner_status, kill_single_pid,
+        read_unix_process_cmdline, read_unix_process_start_time, unix_child_start_time_matches,
+        unix_pid_is_alive, UnixOwnerStatus,
     };
 
     let pid_path = resolve_sidecar_pid_path(data_dir);
@@ -314,8 +320,10 @@ pub(crate) async fn cleanup_stale_sidecar_pid(
         return false;
     };
 
-    // Condition (a): owning desktop_pid MUST be confirmed dead.
-    if unix_pid_is_alive(record.desktop_pid) {
+    // Condition (a): owning desktop_pid MUST be confirmed dead or recycled to a different process.
+    let owner_status =
+        inspect_unix_owner_status(record.desktop_pid, record.desktop_started_at.as_deref());
+    if owner_status == UnixOwnerStatus::Alive {
         append_sidecar_lifecycle_log(
             stderr_log_path,
             &format!(
@@ -325,6 +333,11 @@ pub(crate) async fn cleanup_stale_sidecar_pid(
         );
         return false;
     }
+    let owner_reason = if owner_status == UnixOwnerStatus::PidReused {
+        "pid-reused"
+    } else {
+        "dead"
+    };
 
     // Condition (b): sidecar_pid must be a distinct live process.
     if record.sidecar_pid <= 1 || record.sidecar_pid == std::process::id() {
@@ -334,6 +347,29 @@ pub(crate) async fn cleanup_stale_sidecar_pid(
     if !unix_pid_is_alive(record.sidecar_pid) {
         remove_sidecar_pid_file_if_matches(&pid_path, Some(record.sidecar_pid));
         return false;
+    }
+
+    if record
+        .sidecar_started_at
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+    {
+        let live_sidecar_started_at = read_unix_process_start_time(record.sidecar_pid);
+        if !unix_child_start_time_matches(
+            record.sidecar_started_at.as_deref(),
+            live_sidecar_started_at.as_deref(),
+        ) {
+            append_sidecar_lifecycle_log(
+                stderr_log_path,
+                &format!(
+                    "[leaf-desktop] stale sidecar PID file sidecar_pid={} failed start-time fingerprint verification; removing PID file without signaling",
+                    record.sidecar_pid
+                ),
+            );
+            remove_sidecar_pid_file_if_matches(&pid_path, Some(record.sidecar_pid));
+            return false;
+        }
     }
 
     let Some(cmdline) = read_unix_process_cmdline(record.sidecar_pid) else {
@@ -394,7 +430,7 @@ pub(crate) async fn cleanup_stale_sidecar_pid(
     append_sidecar_lifecycle_log(
         stderr_log_path,
         &format!(
-            "[leaf-desktop] reaping verified stale sidecar orphan desktop_pid={} (dead) sidecar_pid={} pgid={}",
+            "[leaf-desktop] reaping verified stale sidecar orphan desktop_pid={} ({owner_reason}) sidecar_pid={} pgid={}",
             record.desktop_pid, record.sidecar_pid, pgid
         ),
     );
@@ -415,9 +451,20 @@ pub(crate) async fn cleanup_stale_sidecar_pid(
         sleep(Duration::from_millis(25)).await;
     }
 
-    let still_alive = unix_pid_is_alive(record.sidecar_pid)
-        || (pgid == record.sidecar_pid && process_group_is_alive(pgid));
-    if still_alive {
+    let sidecar_pid_alive = unix_pid_is_alive(record.sidecar_pid);
+    let sidecar_pid_same_instance = sidecar_pid_alive
+        && (record
+            .sidecar_started_at
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(|s| s.is_empty())
+            || unix_child_start_time_matches(
+                record.sidecar_started_at.as_deref(),
+                read_unix_process_start_time(record.sidecar_pid).as_deref(),
+            ));
+    let group_alive = pgid == record.sidecar_pid && process_group_is_alive(pgid);
+    let safe_to_signal_group = group_alive && (!sidecar_pid_alive || sidecar_pid_same_instance);
+    if sidecar_pid_same_instance || safe_to_signal_group {
         append_sidecar_lifecycle_log(
             stderr_log_path,
             &format!(
@@ -425,14 +472,17 @@ pub(crate) async fn cleanup_stale_sidecar_pid(
                 record.sidecar_pid, pgid
             ),
         );
-        if pgid == record.sidecar_pid {
+        if safe_to_signal_group {
             kill_process_group(pgid, SIGKILL);
         }
-        kill_single_pid(record.sidecar_pid, SIGKILL);
+        if sidecar_pid_same_instance {
+            kill_single_pid(record.sidecar_pid, SIGKILL);
+        }
         let kill_deadline = Instant::now() + Duration::from_millis(250);
         while Instant::now() < kill_deadline {
-            let group_alive = pgid == record.sidecar_pid && process_group_is_alive(pgid);
-            if !unix_pid_is_alive(record.sidecar_pid) && !group_alive {
+            let pid_still = sidecar_pid_same_instance && unix_pid_is_alive(record.sidecar_pid);
+            let grp_still = safe_to_signal_group && process_group_is_alive(pgid);
+            if !pid_still && !grp_still {
                 break;
             }
             sleep(Duration::from_millis(20)).await;
@@ -4885,11 +4935,16 @@ impl SidecarSupervisor {
             .ok()
             .map(|v| !v.trim().is_empty())
             .unwrap_or(false);
+        let pid_path = resolve_sidecar_pid_path(&data_dir);
+        let _ = crate::local_runtime::ensure_private_state_parent_dir(&pid_path);
+        let desktop_pid = std::process::id();
+        let desktop_started_at = crate::local_runtime::current_process_start_time();
+        let mut written_pid: Option<u32> = None;
         let job_object = self.job_object.as_ref();
         let mut child_stdout: Option<tokio::process::ChildStdout> = None;
         let mut child_stderr: Option<tokio::process::ChildStderr> = None;
 
-        let Some(child_pid) = self
+        let spawn_result = self
             .lifecycle
             .spawn_and_register(
                 || {
@@ -4945,34 +5000,78 @@ impl SidecarSupervisor {
                             ));
                         }
                     }
+                    // Persist PID metadata atomically right after spawn() to minimize the
+                    // crash window before the child is registered and handed its auth token.
+                    if let Some(pid) = spawned.id() {
+                        let pid_record = SidecarPidRecord {
+                            desktop_pid,
+                            desktop_started_at: desktop_started_at.clone(),
+                            sidecar_pid: pid,
+                            sidecar_started_at: crate::local_runtime::process_start_time_for_pid(
+                                pid,
+                            ),
+                            pgid: pid,
+                            entry_script: entry.to_string_lossy().into_owned(),
+                            socket_address: endpoint_address.clone(),
+                            data_dir: data_dir.to_string_lossy().into_owned(),
+                        };
+                        if let Err(err) = write_sidecar_pid_file(&pid_path, &pid_record) {
+                            log_desktop_process_event(&format!(
+                                "warning: could not write sidecar PID file {}: {err}",
+                                pid_path.display()
+                            ));
+                        } else {
+                            written_pid = Some(pid);
+                            self.record_tracked_pid(pid_path.clone(), pid);
+                        }
+                    }
                     child_stdout = spawned.stdout.take();
                     child_stderr = spawned.stderr.take();
                     Ok(spawned)
                 },
                 Duration::from_millis(SIDECAR_GRACEFUL_EXIT_TIMEOUT_MS),
             )
-            .await?
-        else {
-            return Ok(());
-        };
+            .await;
 
-        let pid_path = resolve_sidecar_pid_path(&data_dir);
-        let pid_record = SidecarPidRecord {
-            desktop_pid: std::process::id(),
-            sidecar_pid: child_pid,
-            pgid: child_pid,
-            entry_script: entry.to_string_lossy().into_owned(),
-            socket_address: endpoint_address.clone(),
-            data_dir: data_dir.to_string_lossy().into_owned(),
+        let child_pid = match spawn_result {
+            Ok(Some(pid)) => {
+                if written_pid != Some(pid) {
+                    let pid_record = SidecarPidRecord {
+                        desktop_pid,
+                        desktop_started_at: desktop_started_at.clone(),
+                        sidecar_pid: pid,
+                        sidecar_started_at: crate::local_runtime::process_start_time_for_pid(pid),
+                        pgid: pid,
+                        entry_script: entry.to_string_lossy().into_owned(),
+                        socket_address: endpoint_address.clone(),
+                        data_dir: data_dir.to_string_lossy().into_owned(),
+                    };
+                    if let Err(err) = write_sidecar_pid_file(&pid_path, &pid_record) {
+                        log_desktop_process_event(&format!(
+                            "warning: could not write sidecar PID file {}: {err}",
+                            pid_path.display()
+                        ));
+                    } else {
+                        self.record_tracked_pid(pid_path.clone(), pid);
+                    }
+                }
+                pid
+            }
+            Ok(None) => {
+                if let Some(pid) = written_pid {
+                    remove_sidecar_pid_file_if_matches(&pid_path, Some(pid));
+                }
+                self.cleanup_tracked_pid_file();
+                return Ok(());
+            }
+            Err(err) => {
+                if let Some(pid) = written_pid {
+                    remove_sidecar_pid_file_if_matches(&pid_path, Some(pid));
+                }
+                self.cleanup_tracked_pid_file();
+                return Err(err);
+            }
         };
-        if let Err(err) = write_sidecar_pid_file(&pid_path, &pid_record) {
-            log_desktop_process_event(&format!(
-                "warning: could not write sidecar PID file {}: {err}",
-                pid_path.display()
-            ));
-        } else {
-            self.record_tracked_pid(pid_path, child_pid);
-        }
 
         if let Some(stderr) = child_stderr {
             spawn_sidecar_stderr_logger(stderr, stderr_log_path, Some(child_pid));
@@ -5991,5 +6090,292 @@ mod tests {
             assert!(paused.load(Ordering::SeqCst));
             assert_eq!(tasks.load(Ordering::SeqCst), 2);
         }
+    }
+
+    #[test]
+    fn sidecar_pid_record_deserializes_legacy_format_and_roundtrips_fingerprints() {
+        let legacy = r#"{"desktopPid":1234,"sidecarPid":5678,"pgid":5678,"entryScript":"/opt/leaf/ipc-transport.mjs","socketAddress":"/tmp/desktop-sidecar.sock","dataDir":"/tmp/leaf"}"#;
+        let parsed = parse_sidecar_pid_file(legacy).expect("legacy sidecar pid file must parse");
+        assert_eq!(parsed.desktop_started_at, None);
+        assert_eq!(parsed.sidecar_started_at, None);
+
+        let with_fingerprints = SidecarPidRecord {
+            desktop_started_at: Some("linux:boot-a:111".to_string()),
+            sidecar_started_at: Some("linux:boot-a:222".to_string()),
+            ..parsed
+        };
+        let encoded = serde_json::to_string(&with_fingerprints).expect("serialize");
+        assert!(encoded.contains("\"desktopStartedAt\":\"linux:boot-a:111\""));
+        assert!(encoded.contains("\"sidecarStartedAt\":\"linux:boot-a:222\""));
+        assert_eq!(parse_sidecar_pid_file(&encoded), Some(with_fingerprints));
+    }
+
+    #[cfg(unix)]
+    async fn spawn_fake_sidecar_process(
+        base: &Path,
+        socket_address: &str,
+    ) -> (tokio::process::Child, PathBuf) {
+        let bin_dir = base.join("fake-sidecar").join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir fake sidecar bin");
+        let fake_node = bin_dir.join("node");
+        let _ = std::fs::remove_file(&fake_node);
+        std::os::unix::fs::symlink("/bin/sh", &fake_node).expect("symlink fake node -> /bin/sh");
+        let entry_script = bin_dir.join("ipc-transport.mjs");
+        std::fs::write(&entry_script, "sleep 30\n").expect("write fake ipc-transport.mjs");
+
+        let mut cmd = Command::new(&fake_node);
+        cmd.arg(&entry_script)
+            .arg("--socket")
+            .arg(socket_address)
+            .arg(SIDECAR_AUTH_STDIN_FLAG)
+            .env("LEAF_DESKTOP_SIDECAR_SOCK", socket_address)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let child = cmd.spawn().expect("spawn fake sidecar process");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        (child, entry_script)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cleanup_stale_sidecar_reaps_orphan_when_desktop_pid_reused_with_mismatched_start_time()
+    {
+        use crate::local_runtime::{read_unix_process_start_time, unix_pid_is_alive};
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let socket_address = base
+            .join("run")
+            .join("desktop-sidecar.sock")
+            .to_string_lossy()
+            .into_owned();
+        let stderr_log = resolve_sidecar_stderr_log_path(base);
+        let pid_path = resolve_sidecar_pid_path(base);
+
+        let (mut sidecar_child, entry_script) =
+            spawn_fake_sidecar_process(base, &socket_address).await;
+        let sidecar_pid = sidecar_child.id().expect("sidecar pid");
+        let live_desktop_started_at =
+            read_unix_process_start_time(std::process::id()).expect("desktop start time");
+        let live_sidecar_started_at =
+            read_unix_process_start_time(sidecar_pid).expect("sidecar start time");
+
+        let record = SidecarPidRecord {
+            desktop_pid: std::process::id(),
+            desktop_started_at: Some(format!("{live_desktop_started_at}-previous-instance")),
+            sidecar_pid,
+            sidecar_started_at: Some(live_sidecar_started_at),
+            pgid: sidecar_pid,
+            entry_script: entry_script.to_string_lossy().into_owned(),
+            socket_address: socket_address.clone(),
+            data_dir: base.to_string_lossy().into_owned(),
+        };
+        write_sidecar_pid_file(&pid_path, &record).expect("write sidecar pid file");
+
+        let waiter = tokio::spawn(async move { sidecar_child.wait().await });
+        let reaped = cleanup_stale_sidecar_pid(base, &socket_address, &stderr_log).await;
+        assert!(
+            reaped,
+            "must detect recycled desktop_pid via mismatched start time and reap verified sidecar orphan"
+        );
+        assert!(
+            !pid_path.exists(),
+            "stale sidecar PID file must be removed after reaping"
+        );
+
+        let exit_status = timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("sidecar waiter timed out")
+            .expect("sidecar waiter join")
+            .expect("sidecar child wait");
+        assert!(!exit_status.success());
+        assert!(!unix_pid_is_alive(sidecar_pid));
+
+        let log_contents = std::fs::read_to_string(&stderr_log).unwrap_or_default();
+        assert!(
+            log_contents.contains("(pid-reused)"),
+            "expected pid-reused audit entry in stderr log, got: {log_contents}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cleanup_stale_sidecar_skips_when_desktop_pid_alive_with_matching_start_time_or_legacy()
+    {
+        use crate::local_runtime::{read_unix_process_start_time, unix_pid_is_alive};
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let socket_address = base
+            .join("run")
+            .join("desktop-sidecar.sock")
+            .to_string_lossy()
+            .into_owned();
+        let stderr_log = resolve_sidecar_stderr_log_path(base);
+        let pid_path = resolve_sidecar_pid_path(base);
+
+        let (mut sidecar_child, entry_script) =
+            spawn_fake_sidecar_process(base, &socket_address).await;
+        let sidecar_pid = sidecar_child.id().expect("sidecar pid");
+
+        // Case 1: Matching desktop_started_at protects the active sidecar.
+        let active_record = SidecarPidRecord {
+            desktop_pid: std::process::id(),
+            desktop_started_at: read_unix_process_start_time(std::process::id()),
+            sidecar_pid,
+            sidecar_started_at: read_unix_process_start_time(sidecar_pid),
+            pgid: sidecar_pid,
+            entry_script: entry_script.to_string_lossy().into_owned(),
+            socket_address: socket_address.clone(),
+            data_dir: base.to_string_lossy().into_owned(),
+        };
+        write_sidecar_pid_file(&pid_path, &active_record).expect("write active sidecar pid file");
+        assert!(
+            !cleanup_stale_sidecar_pid(base, &socket_address, &stderr_log).await,
+            "must preserve live sidecar when desktop_pid is alive and start time matches"
+        );
+        assert!(pid_path.exists());
+        assert!(unix_pid_is_alive(sidecar_pid));
+
+        // Case 2: Legacy PID file without desktop_started_at also stays conservative.
+        let legacy_record = SidecarPidRecord {
+            desktop_started_at: None,
+            sidecar_started_at: None,
+            ..active_record
+        };
+        write_sidecar_pid_file(&pid_path, &legacy_record).expect("write legacy sidecar pid file");
+        assert!(
+            !cleanup_stale_sidecar_pid(base, &socket_address, &stderr_log).await,
+            "must preserve live sidecar for legacy PID file without desktop_started_at"
+        );
+        assert!(pid_path.exists());
+        assert!(unix_pid_is_alive(sidecar_pid));
+
+        kill_process_group(sidecar_pid, 9);
+        let _ = sidecar_child.kill().await;
+        let _ = sidecar_child.wait().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cleanup_stale_sidecar_refuses_to_signal_when_sidecar_start_time_mismatches() {
+        use crate::local_runtime::{read_unix_process_start_time, unix_pid_is_alive};
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let socket_address = base
+            .join("run")
+            .join("desktop-sidecar.sock")
+            .to_string_lossy()
+            .into_owned();
+        let stderr_log = resolve_sidecar_stderr_log_path(base);
+        let pid_path = resolve_sidecar_pid_path(base);
+
+        let (mut sidecar_child, entry_script) =
+            spawn_fake_sidecar_process(base, &socket_address).await;
+        let sidecar_pid = sidecar_child.id().expect("sidecar pid");
+        let live_desktop_started_at =
+            read_unix_process_start_time(std::process::id()).expect("desktop start time");
+        let live_sidecar_started_at =
+            read_unix_process_start_time(sidecar_pid).expect("sidecar start time");
+
+        let mismatched_child_record = SidecarPidRecord {
+            desktop_pid: std::process::id(),
+            desktop_started_at: Some(format!("{live_desktop_started_at}-old-owner")),
+            sidecar_pid,
+            sidecar_started_at: Some(format!("{live_sidecar_started_at}-old-sidecar")),
+            pgid: sidecar_pid,
+            entry_script: entry_script.to_string_lossy().into_owned(),
+            socket_address: socket_address.clone(),
+            data_dir: base.to_string_lossy().into_owned(),
+        };
+        write_sidecar_pid_file(&pid_path, &mismatched_child_record)
+            .expect("write mismatched sidecar pid file");
+
+        assert!(
+            !cleanup_stale_sidecar_pid(base, &socket_address, &stderr_log).await,
+            "must refuse to signal live sidecar when sidecar_started_at mismatches"
+        );
+        assert!(!pid_path.exists(), "stale PID file must be removed");
+        assert!(
+            unix_pid_is_alive(sidecar_pid),
+            "process with mismatched sidecar_started_at must remain alive"
+        );
+
+        kill_process_group(sidecar_pid, 9);
+        let _ = sidecar_child.kill().await;
+        let _ = sidecar_child.wait().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn atomic_pid_file_write_during_spawn_cleans_up_on_shutdown_and_leaves_no_temp_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let pid_path = resolve_sidecar_pid_path(base);
+        let _ = crate::local_runtime::ensure_private_state_parent_dir(&pid_path);
+
+        let lifecycle = SidecarLifecycleCoordinator::new();
+        let mut written_pid: Option<u32> = None;
+
+        // Simulate concurrent shutdown triggered right after spawn() writes the PID file inside spawn_fn.
+        let spawn_result = lifecycle
+            .spawn_and_register(
+                || {
+                    let spawned = Command::new("/bin/sh")
+                        .args(["-c", "sleep 30"])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .process_group(0)
+                        .spawn()
+                        .map_err(|e| e.to_string())?;
+                    let pid = spawned.id().expect("spawned pid");
+                    let record = SidecarPidRecord {
+                        desktop_pid: std::process::id(),
+                        desktop_started_at: crate::local_runtime::current_process_start_time(),
+                        sidecar_pid: pid,
+                        sidecar_started_at: crate::local_runtime::process_start_time_for_pid(pid),
+                        pgid: pid,
+                        entry_script: "/opt/leaf/ipc-transport.mjs".to_string(),
+                        socket_address: base
+                            .join("run/desktop-sidecar.sock")
+                            .to_string_lossy()
+                            .into_owned(),
+                        data_dir: base.to_string_lossy().into_owned(),
+                    };
+                    write_sidecar_pid_file(&pid_path, &record).map_err(|e| e.to_string())?;
+                    assert!(
+                        pid_path.exists(),
+                        "PID file must already exist atomically before spawn_fn returns"
+                    );
+                    written_pid = Some(pid);
+                    // Trigger shutdown before `spawn_and_register` registers the child.
+                    lifecycle.shutting_down.store(true, Ordering::SeqCst);
+                    Ok(spawned)
+                },
+                Duration::from_millis(500),
+            )
+            .await
+            .expect("spawn_and_register should succeed with Ok(None)");
+
+        assert_eq!(spawn_result, None);
+        if let Some(pid) = written_pid {
+            remove_sidecar_pid_file_if_matches(&pid_path, Some(pid));
+        }
+        assert!(
+            !pid_path.exists(),
+            "PID file must be removed when concurrent shutdown rejects spawn"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(pid_path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "atomic write + cleanup must leave zero temp or pid files behind, found: {leftovers:?}"
+        );
     }
 }
