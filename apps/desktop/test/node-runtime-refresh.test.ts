@@ -329,3 +329,43 @@ it('a recovered driver accepts a turn and can finish it after being withdrawn', 
   const lease = bridge.getTurnLease(turnId);
   assert.equal(lease?.outcome, 'ok', lease?.error);
 });
+
+it('bounds initial envReady wait on slow startup and auto-refreshes once late envReady settles', async t => {
+  const { env, homeDir, cleanup } = await localModel(t, false);
+  const hydratedDir = path.join(homeDir, 'hydrated-bin');
+  fs.mkdirSync(hydratedDir);
+  installCli(hydratedDir, 'codex');
+
+  const lateEnv = deferred<void>();
+  const host = new DesktopSidecarHost({
+    env,
+    homeDir,
+    platform: process.platform,
+    enableHotReloadWatcher: false,
+    envReady: lateEnv.promise,
+    envReadyTimeoutMs: 60,
+    scanOptions: {
+      includeSystemDirs: false,
+      skipCliAuthProbe: true,
+    },
+  });
+  cleanup.defer(() => host.close());
+  cleanup.defer(() => lateEnv.resolve());
+
+  const emittedCodexPaths: Array<string | null> = [];
+  host.subscribe((event) => {
+    if (event.type === 'scan') {
+      emittedCodexPaths.push(event.snapshot.codingClis.find((c) => c.id === 'cli-codex')?.binaryPath ?? null);
+    }
+  });
+
+  const startedAt = performance.now();
+  const initial = await host.scanLocalTools();
+  const elapsedMs = performance.now() - startedAt;
+  assert.ok(elapsedMs < 3_000, `Expected bounded initial scan before 15s RPC timeout, took ${elapsedMs.toFixed(1)}ms`);
+  assert.equal(initial.codingClis.find((c) => c.id === 'cli-codex')?.binaryPath ?? null, null);
+
+  env.PATH = hydratedDir;
+  lateEnv.resolve();
+  await waitForCondition(() => emittedCodexPaths.some((p) => p !== null), 3_000, 20, 'auto-refresh after late envReady');
+});

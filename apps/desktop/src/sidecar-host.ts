@@ -59,7 +59,11 @@ export interface DesktopSidecarHostOptions {
   readonly fetchImpl?: typeof fetch;
   /** Optional promise settling once background login-shell env hydration completes. */
   readonly envReady?: Promise<void>;
+  /** Maximum initial wait for `envReady` before proceeding and scheduling a post-hydration refresh (default: 2500ms). */
+  readonly envReadyTimeoutMs?: number;
 }
+
+export const DEFAULT_SIDECAR_HOST_ENV_READY_TIMEOUT_MS = 2_500;
 
 const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -110,6 +114,9 @@ export class DesktopSidecarHost implements LeafDesktopHostBridge {
   readonly #ext: DesktopExtendedController;
   readonly #wssClient?: DesktopSidecarHostOptions['wssClient'];
   readonly #envReady?: Promise<void>;
+  readonly #envReadyTimeoutMs: number;
+  #envReadySettled = false;
+  #envReadyTimedOut = false;
   #scanStarted = false;
   #envRefresh?: Promise<NodeScanSnapshot>;
 
@@ -148,6 +155,16 @@ export class DesktopSidecarHost implements LeafDesktopHostBridge {
     const maxConcurrency = Math.max(1, opts.maxConcurrency ?? DESKTOP_DEFAULT_MAX_CONCURRENCY);
     this.#wssClient = opts.wssClient;
     this.#envReady = opts.envReady;
+    this.#envReadyTimeoutMs = Math.max(0, Math.trunc(opts.envReadyTimeoutMs ?? DEFAULT_SIDECAR_HOST_ENV_READY_TIMEOUT_MS));
+    if (this.#envReady) {
+      const onEnvReadySettled = () => {
+        this.#envReadySettled = true;
+        if (this.#envReadyTimedOut && !this.#closed) {
+          this.notifyEnvHydrated();
+        }
+      };
+      void this.#envReady.then(onEnvReadySettled, onEnvReadySettled);
+    }
     this.#online = opts.online ?? (opts.wssClient ? false : true);
 
     const identity = deriveSidecarIdentity(opts);
@@ -316,23 +333,38 @@ export class DesktopSidecarHost implements LeafDesktopHostBridge {
     return this.#ext.getGatewayUrl();
   }
   async #awaitEnvReady(signal?: AbortSignal): Promise<void> {
-    if (!this.#envReady) return;
+    if (!this.#envReady || this.#envReadySettled || this.#envReadyTimedOut || this.#closed) return;
     if (signal?.aborted) return;
-    if (!signal) {
-      await this.#envReady.catch(() => {});
+    if (this.#envReadyTimeoutMs <= 0) {
+      this.#envReadyTimedOut = true;
       return;
     }
-    let onAbort: (() => void) | undefined;
-    try {
-      await Promise.race([
-        this.#envReady.catch(() => {}),
-        new Promise<void>((resolve) => {
-          onAbort = () => resolve();
-          signal.addEventListener('abort', onAbort, { once: true });
-        }),
-      ]);
-    } finally {
-      if (onAbort) signal.removeEventListener('abort', onAbort);
+    const outcome = await new Promise<'ready' | 'timeout' | 'aborted'>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = () => {
+        if (timer !== undefined) clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+      };
+      const onAbort = () => {
+        cleanup();
+        resolve('aborted');
+      };
+      const onSettled = () => {
+        cleanup();
+        resolve('ready');
+      };
+      timer = setTimeout(() => {
+        cleanup();
+        resolve('timeout');
+      }, this.#envReadyTimeoutMs);
+      timer.unref?.();
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      void this.#envReady!.then(onSettled, onSettled);
+    });
+    if (outcome === 'ready') {
+      this.#envReadySettled = true;
+    } else if (outcome === 'timeout' && !this.#envReadySettled) {
+      this.#envReadyTimedOut = true;
     }
   }
   async invoke(command: string, args?: Record<string, unknown>): Promise<unknown> {

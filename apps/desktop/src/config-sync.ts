@@ -160,11 +160,19 @@ export class DesktopConfigSync {
   async runFullScan(quick = false): Promise<{ scan: NodeScanSummary; snapshot: NodeScanSnapshot }> {
     const scanEnv = buildDesktopScanEnv(this.#opts.env, this.#opts.homeDir, this.#opts.platform);
     // macOS cold starts need the individual CLI budgets, including Keychain access.
+    // On Windows, bound total CLI + local-model probe wall time strictly below the 15s Tauri RPC deadline.
     const timeout = this.#opts.platform === 'win32'
       ? (this.#hasCompletedFullScan ? 5_000 : 3_000)
       : this.#opts.platform === 'linux' && !this.#hasCompletedFullScan ? 1_200 : undefined;
+    const winBudgets = this.#opts.platform === 'win32'
+      ? {
+          cliScanDeadlineMs: this.#hasCompletedFullScan ? 9_500 : 7_500,
+          localModelTimeoutMs: this.#hasCompletedFullScan ? 1_200 : 800,
+        }
+      : undefined;
     const scan = await scanLocalNodeCapabilities({
       ...(timeout !== undefined ? { cliAuthProbeTimeoutMs: timeout } : {}),
+      ...winBudgets,
       ...this.#opts.scanOptions,
       ...(quick ? { skipCliAuthProbe: true } : {}),
       homeDir: this.#opts.homeDir,

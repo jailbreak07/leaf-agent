@@ -612,12 +612,40 @@ export async function getDiagnosticClis(ctx: RouteRequest['ctx']): Promise<reado
   return (await scan({ env: ctx.env, skipCliAuthProbe: true, skipLocalModels: true })).codingClis;
 }
 
+const CLI_ENV_READY_WAIT_BUDGET_MS = 4_000;
+
+async function awaitCliEnvReadyBounded(promise: Promise<void>): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.then(() => true, () => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), CLI_ENV_READY_WAIT_BUDGET_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 async function readInventory(
   ctx: RouteRequest['ctx'], scan: GatewayLocalToolsScanner, quick: boolean, refresh: boolean,
 ): Promise<GatewayLocalToolsScanResult> {
-  // The recovered shell PATH may differ from the one used by the early quick scan.
-  if (!quick && ctx.cliEnvironmentReady) await ctx.cliEnvironmentReady;
   const { store } = ctx;
+  // The recovered shell PATH may differ from the one used by the early quick scan,
+  // but never block HTTP onboarding past client fetch timeouts if shell hydration stalls.
+  let envReadySettled = true;
+  if (!quick && ctx.cliEnvironmentReady) {
+    envReadySettled = await awaitCliEnvReadyBounded(ctx.cliEnvironmentReady);
+    if (!envReadySettled) {
+      const invalidateOnHydrated = () => {
+        fullScans.delete(store);
+        quickScans.delete(store);
+      };
+      void ctx.cliEnvironmentReady.then(invalidateOnHydrated, invalidateOnHydrated);
+    }
+  }
   const cache = quick ? quickScans : fullScans;
   const previous = cache.get(store);
   const env = ctx.env ?? process.env;
@@ -637,6 +665,7 @@ async function readInventory(
       platform: process.platform,
       fetchImpl: ctx.fetchImpl,
       refresh,
+      ...(process.platform === 'win32' && !quick ? { cliScanDeadlineMs: 10_000, localModelTimeoutMs: 1_200 } : {}),
       ...(quick ? { skipCliAuthProbe: true, localModelTimeoutMs: 350 } : {}),
     }),
   };
@@ -645,6 +674,10 @@ async function readInventory(
     const result = await entry.result;
     // A forced scan or login may have superseded this one while it was running.
     if (cache.get(store) !== entry) return result;
+    if (!envReadySettled) {
+      cache.delete(store);
+      return result;
+    }
     entry.expiresAt = now() + INVENTORY_TTL_MS;
     if (!quick) {
       const at = Date.now();
