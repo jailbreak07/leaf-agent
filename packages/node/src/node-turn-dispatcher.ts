@@ -6280,7 +6280,7 @@ export class GatewayNodeTurnDispatcher {
             : undefined;
           const nodeSupportsGitSync = Boolean(placement.node.features?.includes(GIT_SYNC_FEATURE));
           if (candidate.workspace?.kind !== 'none' && candidate.workDir && this.workspaceStore) {
-            const unsafeRoot = matchUnsafeRemoteWorkspaceRoot(candidate.workDir);
+            const unsafeRoot = matchUnsafeRemoteWorkspaceRoot(candidate.workDir, { env: this.env });
             if (unsafeRoot) {
               throw new Error(`remote_cas_unsafe_root: ${formatUnsafeRemoteWorkspaceRootMessage(candidate.workDir, unsafeRoot)}`);
             }
@@ -6315,6 +6315,18 @@ export class GatewayNodeTurnDispatcher {
           const snapshot = !gitSnapshot && candidate.workspace?.kind !== 'none' && candidate.workDir && this.workspaceStore
             ? await packageWorkspaceAsync(this.workspaceStore, candidate.workDir)
             : undefined;
+          if (snapshot && snapshot.skippedUnreadable.count > 0) {
+            this.log({
+              event: 'gateway.node_turn_dispatcher.remote_workspace_unreadable_entries',
+              level: 'warn',
+              ts: this.now(),
+              actorId,
+              nodeId: placement.node.nodeId,
+              skippedUnreadableCount: snapshot.skippedUnreadable.count,
+              skippedUnreadableSamples: snapshot.skippedUnreadable.entries.map((e) => `${e.path} (${e.code})`),
+              message: 'Skipped unreadable entries while snapshotting remote workspace.',
+            });
+          }
           if (this.stopping) {
             releaseReservedSlot(remKey);
             return 0;

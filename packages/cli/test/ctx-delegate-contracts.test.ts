@@ -1896,52 +1896,72 @@ describe('ctx delegate --node and --cap routing flags + local Runner interceptio
 
     const client = new KernelClient(socketPath);
     try {
-      const rejectedCases: ReadonlyArray<readonly [string, string[], string]> = [
+      const rejectedCases: ReadonlyArray<readonly [string, string[], string, NodeJS.ProcessEnv?]> = [
         ['--node + /tmp', ['delegate', 'codex', 'run task', '--issue', 'I100', '--node', 'mac-b', '--work-dir', '/tmp'], dedicatedWorkDir],
         ['--node + /var/tmp', ['delegate', 'codex', 'run task', '--issue', 'I100', '--node', 'mac-b', '--work-dir', '/var/tmp'], dedicatedWorkDir],
+        ['--node + /var', ['delegate', 'codex', 'run task', '--issue', 'I100', '--node', 'mac-b', '--work-dir', '/var'], dedicatedWorkDir],
+        ['--node + /private/tmp', ['delegate', 'codex', 'run task', '--issue', 'I100', '--node', 'mac-b', '--work-dir', '/private/tmp'], dedicatedWorkDir],
         ['--node + os.tmpdir()', ['delegate', 'codex', 'run task', '--issue', 'I100', '--node', 'mac-b', '--work-dir', os.tmpdir()], dedicatedWorkDir],
         ['--node + /', ['delegate', 'codex', 'run task', '--issue', 'I100', '--node', 'mac-b', '--work-dir', '/'], dedicatedWorkDir],
         ['--node + C:\\', ['delegate', 'codex', 'run task', '--issue', 'I100', '--node', 'mac-b', '--work-dir', 'C:\\'], dedicatedWorkDir],
         ['--cap + /tmp', ['delegate', 'codex', 'run task', '--issue', 'I100', '--cap', 'gpu-metal', '--work-dir', '/tmp'], dedicatedWorkDir],
         ['--node with implicit cwd=/tmp', ['delegate', 'codex', 'run task', '--issue', 'I100', '--node', 'mac-b'], '/tmp'],
+        // Plain delegation (without --node / --cap) must also reject bare shared temp/system roots.
+        ['local + /tmp', ['delegate', 'codex', 'run task', '--issue', 'I100', '--work-dir', '/tmp'], dedicatedWorkDir],
+        ['local + /var/tmp', ['delegate', 'codex', 'run task', '--issue', 'I100', '--work-dir', '/var/tmp'], dedicatedWorkDir],
+        ['local + /var', ['delegate', 'codex', 'run task', '--issue', 'I100', '--work-dir', '/var'], dedicatedWorkDir],
+        ['local + /private/tmp', ['delegate', 'codex', 'run task', '--issue', 'I100', '--work-dir', '/private/tmp'], dedicatedWorkDir],
+        ['local + os.tmpdir()', ['delegate', 'codex', 'run task', '--issue', 'I100', '--work-dir', os.tmpdir()], dedicatedWorkDir],
+        ['local + /', ['delegate', 'codex', 'run task', '--issue', 'I100', '--work-dir', '/'], dedicatedWorkDir],
+        ['local + Windows %TEMP%', ['delegate', 'codex', 'run task', '--issue', 'I100', '--work-dir', 'C:\\Users\\dev\\AppData\\Local\\Temp'], dedicatedWorkDir, { ...env, TEMP: 'C:\\Users\\dev\\AppData\\Local\\Temp' }],
+        ['local with implicit cwd=/tmp', ['delegate', 'codex', 'run task', '--issue', 'I100'], '/tmp'],
         ...(process.platform !== 'win32'
-          ? [['--node + symlink to /tmp', ['delegate', 'codex', 'run task', '--issue', 'I100', '--node', 'mac-b', '--work-dir', symlinkToTmp], dedicatedWorkDir] as const]
+          ? [
+              ['--node + symlink to /tmp', ['delegate', 'codex', 'run task', '--issue', 'I100', '--node', 'mac-b', '--work-dir', symlinkToTmp], dedicatedWorkDir] as const,
+              ['local + symlink to /tmp', ['delegate', 'codex', 'run task', '--issue', 'I100', '--work-dir', symlinkToTmp], dedicatedWorkDir] as const,
+            ]
           : []),
       ];
 
-      for (const [label, args, cwd] of rejectedCases) {
-        const res = await runCtxMain(args, { env, cwd });
+      for (const [label, args, cwd, customEnv] of rejectedCases) {
+        const res = await runCtxMain(args, { env: customEnv ?? env, cwd });
         assert.notEqual(res.exitCode, 0, `${label} must be rejected`);
         assert.match(res.stderr, /dedicated subdirectory/i, `${label} stderr must guide caller to a dedicated subdirectory: ${res.stderr}`);
       }
 
-      // Direct Kernel IPC actor.upsert with remote delegation must enforce the same guard.
+      // Direct Kernel IPC actor.upsert with delegation (both remote and local) must enforce the same guard.
       await client.connect();
-      await assert.rejects(
-        () =>
-          client.request({
-            op: 'actor.upsert',
-            actor: {
-              id: 'del-direct-tmp',
-              kind: 'worker',
-              name: 'direct-tmp',
-              parentId: 'agent1',
-              status: 'idle',
-              workDir: '/tmp',
-              workspace: { kind: 'dir', root: '/tmp' },
-              issueId: 'I100',
-              requireOpenIssue: true,
-            },
-            delegation: {
-              targetActorId: 'del-direct-tmp',
-              senderId: 'agent1',
-              kind: 'delegate',
-              refId: 'I100',
-              payload: { cli: 'codex', goal: 'direct check', preferredNodeId: 'mac-b' },
-            },
-          }),
-        /shared system temp root.*dedicated subdirectory/i,
-      );
+      for (const [id, workDir, payload, expectedRe] of [
+        ['del-direct-tmp', '/tmp', { cli: 'codex', goal: 'direct check', preferredNodeId: 'mac-b' }, /shared system temp root.*dedicated subdirectory/i],
+        ['del-direct-local-tmp', '/tmp', { cli: 'codex', goal: 'direct local check' }, /shared system temp root.*dedicated subdirectory/i],
+        ['del-direct-var', '/var', { cli: 'codex', goal: 'direct var check' }, /shared system directory.*dedicated subdirectory/i],
+      ] as const) {
+        await assert.rejects(
+          () =>
+            client.request({
+              op: 'actor.upsert',
+              actor: {
+                id,
+                kind: 'worker',
+                name: id,
+                parentId: 'agent1',
+                status: 'idle',
+                workDir,
+                workspace: { kind: 'dir', root: workDir },
+                issueId: 'I100',
+                requireOpenIssue: true,
+              },
+              delegation: {
+                targetActorId: id,
+                senderId: 'agent1',
+                kind: 'delegate',
+                refId: 'I100',
+                payload,
+              },
+            }),
+          expectedRe,
+        );
+      }
 
       // No worker should have been created by any rejected attempt.
       const countRow = db.raw
@@ -1949,7 +1969,7 @@ describe('ctx delegate --node and --cap routing flags + local Runner interceptio
         .get() as { cnt: number };
       assert.equal(countRow.cnt, 0);
 
-      // A dedicated subdirectory underneath /tmp (or os.tmpdir()) must continue to succeed.
+      // A dedicated subdirectory underneath /tmp (or os.tmpdir()) must continue to succeed for both remote and local delegations.
       const okRes = await runCtxMain(
         ['delegate', 'codex', 'run in dedicated subdir', '--issue', 'I100', '--node', 'mac-b', '--work-dir', dedicatedWorkDir, '--json'],
         { env, cwd: dedicatedWorkDir },
@@ -1958,6 +1978,14 @@ describe('ctx delegate --node and --cap routing flags + local Runner interceptio
       const okJson = JSON.parse(okRes.stdout) as { id: string; workDir: string; preferredNodeId?: string };
       assert.equal(okJson.workDir, dedicatedWorkDir);
       assert.equal(okJson.preferredNodeId, 'mac-b');
+
+      const okLocalRes = await runCtxMain(
+        ['delegate', 'codex', 'run local in dedicated subdir', '--issue', 'I100', '--work-dir', dedicatedWorkDir, '--json'],
+        { env, cwd: dedicatedWorkDir },
+      );
+      assert.equal(okLocalRes.exitCode, 0, okLocalRes.stderr);
+      const okLocalJson = JSON.parse(okLocalRes.stdout) as { id: string; workDir: string };
+      assert.equal(okLocalJson.workDir, dedicatedWorkDir);
     } finally {
       try { await client.close(); } catch { /* ignore */ }
       await kernel.close().catch(() => {});

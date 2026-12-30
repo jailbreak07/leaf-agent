@@ -138,9 +138,9 @@ export class UploadSecurityError extends Error {
   constructor(
     code: UploadSecurityErrorCode,
     message: string,
-    extra?: { sizeBytes?: number; maxBytes?: number },
+    extra?: { sizeBytes?: number; maxBytes?: number; cause?: unknown },
   ) {
-    super(message);
+    super(message, extra?.cause !== undefined ? { cause: extra.cause } : undefined);
     this.name = 'UploadSecurityError';
     this.code = code;
     this.sizeBytes = extra?.sizeBytes;
@@ -730,7 +730,7 @@ export function openVerifiedRegularFile(
     if (code === 'ENOENT' || code === 'ENOTDIR') {
       throw new UploadSecurityError('NOT_FOUND', `Upload file not found: ${filePath}`);
     }
-    throw new UploadSecurityError('PATH_DENIED', `Failed to open upload file safely (${code ?? 'EIO'}): ${filePath}`);
+    throw new UploadSecurityError('PATH_DENIED', `Failed to open upload file safely (${code ?? 'EIO'}): ${filePath}`, { cause: err });
   }
 
   try {
@@ -848,7 +848,7 @@ export async function openFileSafelyAsync(
     if (code === 'ENOENT' || code === 'ENOTDIR') {
       throw new UploadSecurityError('NOT_FOUND', `Upload file not found: ${filePath}`);
     }
-    throw new UploadSecurityError('PATH_DENIED', `Failed to resolve upload path (${code ?? 'EIO'}): ${filePath}`);
+    throw new UploadSecurityError('PATH_DENIED', `Failed to resolve upload path (${code ?? 'EIO'}): ${filePath}`, { cause: err });
   }
   if (!realRoots.some((root) => relativeWithin(root, realPath, true) !== null)) {
     throw new UploadSecurityError('PATH_DENIED', `Upload target escaped allowed roots: ${filePath}`);
@@ -873,7 +873,7 @@ export async function openFileSafelyAsync(
     if (code === 'ENOENT' || code === 'ENOTDIR') {
       throw new UploadSecurityError('NOT_FOUND', `Upload file not found: ${filePath}`);
     }
-    throw new UploadSecurityError('PATH_DENIED', `Failed to open upload file safely (${code ?? 'EIO'}): ${filePath}`);
+    throw new UploadSecurityError('PATH_DENIED', `Failed to open upload file safely (${code ?? 'EIO'}): ${filePath}`, { cause: err });
   }
 
   try {
