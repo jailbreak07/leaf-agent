@@ -17,7 +17,7 @@ import {
 import { queryActionableQueueDepth, queryActiveResourceWorkers } from '../../../store/src/index.ts';
 import { sendJson } from '../auth.ts';
 import type { GatewayRoStore } from '../ro-store.ts';
-import { checkAuth, parseOptionalInt, type RouteContext, type RouteRequest } from './context.ts';
+import { checkAuth, getTurnControl, parseOptionalInt, type RouteContext, type RouteRequest } from './context.ts';
 import { buildMonitorSpendAsync, DEFAULT_SPEND_WINDOW, SPEND_WINDOWS } from './monitor-spend.ts';
 import { MANAGED_RUNTIME_HOST_LABEL, isManagedRuntimeMode } from '../managed-runtime.ts';
 
@@ -517,7 +517,7 @@ function queryActiveWorkers(
   const { activeRows, tokenMap } = snapshot;
   const remoteNodeByActor = new Map<string, string>();
   for (const a of activeRows) {
-    const activeRemoteTurn = ctx.nodeTurnDispatcher?.getActiveActorTurn?.(a.id) ?? null;
+    const activeRemoteTurn = getTurnControl(ctx)?.getActiveActorTurn(a.id) ?? null;
     const remoteNodeId =
       (activeRemoteTurn?.turnId && activeLeaseByTurnId.get(activeRemoteTurn.turnId)) ||
       activeNodeByActorFromLease.get(a.id) ||
@@ -633,7 +633,7 @@ export async function collectResourcesTelemetry(
     const repoCwd = ctx.config.workFileRoots?.[0] || process.cwd();
     const statSize = probes.statFileSize ?? defaultStatFileSize;
 
-    const hasRemoteNodes = Boolean(ctx.nodeBridge || ctx.nodeTurnDispatcher);
+    const hasRemoteNodes = Boolean(ctx.nodeBridge || getTurnControl(ctx));
     const [memInfo, darwinAvailMem, cpuSample, fsStats, processTable, gitInfo, kernelEl, dbSz, walSz, shmSz, credRes] = await Promise.all([
       (probes.readMemInfo ?? (() => defaultReadMemInfo(platform)))(),
       platform === 'darwin' ? (probes.readDarwinAvailableMem ?? (() => defaultReadDarwinAvailableMem()))() : Promise.resolve(null),

@@ -35,6 +35,7 @@ import {
   assertOriginCsrfHeaders,
   readJsonBody,
   safeDecodeURIComponent,
+  getTurnControl,
   type RouteContext,
   type RouteRequest,
 } from './context.ts';
@@ -1367,13 +1368,12 @@ export async function handleNodeRoutes(r: RouteRequest): Promise<boolean> {
     const allIds = new Set<string>([...credById.keys(), ...regById.keys()]);
     const staleCutoff = Date.now() - DEFAULT_NODE_STALE_MS;
     const activeTurnByTurnId = new Map<string, { actorId: string; issueId: string | null; startedAt?: number }>();
-    if (ctx.nodeTurnDispatcher) {
+    const turnControl = getTurnControl(ctx);
+    if (turnControl) {
       const listed = ctx.store.listAgents();
       const agents = Array.isArray(listed) ? listed : listed.agents;
       for (const agent of agents) {
-        const active = ctx.nodeTurnDispatcher.getActiveActorTurn(agent.id) as
-          | { turnId: string; nodeId: string; issueId?: string; startedAt?: number }
-          | null;
+        const active = turnControl.getActiveActorTurn(agent.id);
         if (active?.turnId) {
           const agentIssueId =
             (agent as { issueId?: string | null; issue_id?: string | null }).issueId ??
@@ -1389,14 +1389,6 @@ export async function handleNodeRoutes(r: RouteRequest): Promise<boolean> {
         }
       }
     }
-    const dispatcherWithSummary = ctx.nodeTurnDispatcher as
-      | (NonNullable<RouteContext['nodeTurnDispatcher']> & {
-          getDispatchedTurnSummary?: (
-            turnId: string,
-          ) => { actorId: string; nodeId: string; issueId?: string; startedAt: number } | null;
-        })
-      | undefined;
-
     const nodes = [...allIds].map((id) => {
       const cred = credById.get(id) ?? null;
       const reg = regById.get(id) ?? null;
@@ -1425,7 +1417,7 @@ export async function handleNodeRoutes(r: RouteRequest): Promise<boolean> {
           ? ctx.nodeBridge.listActiveTurnLeases(id)
           : [];
       const activeLeases = rawActiveLeases.map((lease) => {
-        const fromSummary = dispatcherWithSummary?.getDispatchedTurnSummary?.(lease.turnId) ?? null;
+        const fromSummary = turnControl?.getDispatchedTurnSummary?.(lease.turnId) ?? null;
         const fromAgent = activeTurnByTurnId.get(lease.turnId) ?? null;
         const leaseExtra = lease as unknown as { actorId?: unknown; issueId?: unknown };
         const actorId =
@@ -1529,8 +1521,9 @@ export async function handleNodeRoutes(r: RouteRequest): Promise<boolean> {
       return true;
     }
     let cancelledTurns = 0;
-    if (ctx.nodeTurnDispatcher) {
-      cancelledTurns = ctx.nodeTurnDispatcher
+    const turnControl = getTurnControl(ctx);
+    if (turnControl) {
+      cancelledTurns = turnControl
         .cancelNodeTurns(nodeId, 'credential_revoked')
         .filter((r) => r.cancelled).length;
     } else if (ctx.nodeBridge) {

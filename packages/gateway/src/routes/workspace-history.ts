@@ -9,7 +9,7 @@ import { clearDeliverablePageState } from './deliverables-page.ts';
 import { clearResponseCache } from './response-cache.ts';
 import { exportWorkspace, exportWorkspaceMarkdown, queryLiveDbEpoch, queryLiveHistoryCounts } from '../../../store/src/index.ts';
 import { sendError, sendJson } from '../auth.ts';
-import { admitAuth, assertOriginCsrfHeaders, readJsonBody, type RouteRequest } from './context.ts';
+import { admitAuth, assertOriginCsrfHeaders, getTurnControl, readJsonBody, type RouteRequest } from './context.ts';
 
 const backupInProgress = new WeakSet<RouteRequest['ctx']['store']>();
 const lateEpochWatchers = new WeakMap<RouteRequest['ctx']['store'], ReturnType<typeof setTimeout>>();
@@ -152,11 +152,9 @@ function reconcileGatewayWorkspaceEpoch(ctx: RouteRequest['ctx']): string {
   clearStaleUnconfirmedSpendLedger(ctx, dbEpoch, resetStartedAt);
   ctx.outbound?.onWorkspaceEpochChange(dbEpoch);
   ctx.adapters?.onWorkspaceEpochChange?.(dbEpoch);
-  (
-    ctx.nodeTurnDispatcher as
-      | { onWorkspaceEpochChange?: (dbEpoch?: string | null) => void }
-      | undefined
-  )?.onWorkspaceEpochChange?.(dbEpoch);
+  // Keep the legacy context slot working for embedders that have not adopted
+  // nodeTurnRuntime yet.
+  getTurnControl(ctx)?.onWorkspaceEpochChange?.(dbEpoch);
   if (typeof ctx.config?.settingsPath === 'string' && ctx.config.settingsPath) {
     clearDeliverablePageState(ctx.config.settingsPath);
   }
