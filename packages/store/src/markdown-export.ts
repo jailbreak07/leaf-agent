@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { isRelativeDeliverablePath, redactSecrets } from '../../platform/src/index.ts';
+import { isRelativeDeliverablePath, isSecretKeyName, redactSecrets } from '../../platform/src/index.ts';
 import { hasTable, hasTableColumn, parseJsonObject } from './db.ts';
 import { extractInboxPayloadBody } from './queries.ts';
 import { queryIssueDetail } from './queries-issues.ts';
@@ -61,7 +61,11 @@ const SPACED_API_KEY_RE =
 const STRICT_NUMERIC_CREDENTIAL_RE =
   /(?<![A-Za-z0-9_-])((?:(?:access|auth|refresh|api|bearer|oauth|session)[-_]?token|api[-_]?key)["']?[ \t]*[:=][ \t]*|token["']?[ \t]*=[ \t]*)(\d{1,7})(?=$|[\s'",;|<>()[\]{}])/gi;
 const SESSION_ID_SECRET_RE =
-  /(?<![A-Za-z0-9_-])(session[-_]?id["']?[ \t]*[:=][ \t]*)("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[^\s'",;|<>()[\]{}]+)/gi;
+  /(?<![A-Za-z0-9_-])(_*session[-_]?id["']?[ \t]*[:=][ \t]*)("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[^\s'",;|<>()[\]{}`]+)/gi;
+const UNDERSCORE_ENV_SECRET_RE =
+  /(?<![A-Za-z0-9_-])((?:["'])?(_+[A-Za-z][A-Za-z0-9_-]*[A-Za-z0-9])(?:["'])?[ \t]*([=:])(?!\/\/)[ \t]*)("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|\$\{[^}\r\n]+\}|\{\{[^}\r\n]+\}\}|<[^>\r\n]+>|\[REDACTED[^\]]*\]|[^\s'",;&#|<>()[\]{}`]+)/g;
+const ENV_PLACEHOLDER_VALUE_RE =
+  /^(?:\[REDACTED(?::[^\]]+|_[A-Z0-9_]+)?\]|•{3,}|\*{3,}|<[^<>]{1,64}>|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\{\{[^{}]{1,64}\}\})$/i;
 const EMBEDDED_DELIVERABLE_RE = /!\[\[(deliverables[\\/][^\]\n|#]+)((?:[#|][^\]\n]*)?)\]\]/g;
 
 function unquoteValue(raw: string): string {
@@ -164,6 +168,24 @@ function redactTextStrict(value: string): string {
       ) {
         return match;
       }
+      return `${prefix}${redactPreservingQuotes(rawVal)}`;
+    })
+    .replace(UNDERSCORE_ENV_SECRET_RE, (match, prefix: string, key: string, sep: string, rawVal: string) => {
+      if (!isSecretKeyName(key)) return match;
+      const unquoted = unquoteValue(rawVal).trim();
+      if (
+        !unquoted ||
+        ENV_PLACEHOLDER_VALUE_RE.test(unquoted) ||
+        BENIGN_CREDENTIAL_VALUES.has(unquoted.toLowerCase()) ||
+        /^-\d+$/.test(unquoted)
+      ) {
+        return match;
+      }
+      const lowerWords = key.replace(/^_+/, '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+      const isPin = lowerWords.length > 0 && lowerWords[lowerWords.length - 1] === 'pin';
+      if (isPin && !/^\d{4,12}$/.test(unquoted)) return match;
+      const isBareToken = lowerWords.length === 1 && lowerWords[0] === 'token';
+      if (isBareToken && sep === ':' && SMALL_NUMBER_RE.test(unquoted)) return match;
       return `${prefix}${redactPreservingQuotes(rawVal)}`;
     });
 }
