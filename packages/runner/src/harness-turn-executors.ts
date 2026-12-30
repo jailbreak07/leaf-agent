@@ -1236,24 +1236,37 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
       } catch (openErr) {
         await warmLeaseProxy?.close().catch(() => {});
         warmLeaseProxy = null; updateTurnLeaseProxyFn = undefined;
-        const errObj = openErr && typeof openErr === 'object' ? (openErr as { rpcCode?: unknown; stderrTail?: unknown; code?: unknown; timedOut?: unknown }) : null;
+        const errObj = openErr && typeof openErr === 'object' ? (openErr as { rpcCode?: unknown; stderrTail?: unknown; code?: unknown; reason?: unknown; timedOut?: unknown }) : null;
         const rawMsg = errorMessage(openErr);
         const errMsg = !isDelegateDirect && typeof errObj?.rpcCode === 'number' && !rawMsg.includes(String(errObj.rpcCode)) ? `${rawMsg} (${errObj.rpcCode})` : rawMsg;
         const stderrTail = typeof errObj?.stderrTail === 'string' ? errObj.stderrTail : (isDelegateDirect ? errMsg : '');
         const openErrorCode = typeof errObj?.code === 'string' ? errObj.code : undefined;
+        const openErrorReason = typeof errObj?.reason === 'string' ? errObj.reason : undefined;
         const isTimedOut = !isDelegateDirect && Boolean(watchdogTimedOutReason() || errObj?.timedOut === true);
         const isAborted = (params.turnAbort.signal.aborted || (openErr instanceof Error && openErr.name === 'AbortError')) && !isTimedOut;
+        const unresumableOpenError =
+          !isAborted &&
+          !isTimedOut &&
+          Boolean(cfg.resumeSid) &&
+          isResumeSessionNotFoundFailure({
+            exitCode: 1,
+            code: openErrorCode,
+            reason: openErrorReason,
+            error: errMsg,
+            stderr: stderrTail,
+          });
         const openStructuredFailure =
-          !isAborted && !isTimedOut
+          !isAborted && !isTimedOut && !unresumableOpenError
             ? classifyStructuredTurnFailureFromError(openErr, errMsg, stderrTail, openErrorCode)
             : null;
         if (errMsg) errorMessages.push(errMsg);
         if (stderrTail) stderrBuf.push(stderrTail);
         return makeResult({
           exitCode: isAborted ? null : 1, aborted: isAborted, timedOut: isTimedOut, error: errMsg,
+          ...(unresumableOpenError ? { capturedSessionId: null } : {}),
           ...(openErrorCode ? { openErrorCode } : {}),
           ...(openStructuredFailure ? { structuredFailure: openStructuredFailure } : {}),
-          evLog: [{ type: 'error', message: errMsg, ...(openErrorCode ? { code: openErrorCode } : {}) }],
+          evLog: [{ type: 'error', message: errMsg, ...(openErrorCode ? { code: openErrorCode } : {}), ...(openErrorReason ? { reason: openErrorReason } : {}) }],
         });
       } finally {
         params.turnAbort.signal.removeEventListener('abort', forwardOpenAbort);
@@ -1561,7 +1574,11 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
           const isAuthEventCtx = typeof ev.contextTokens === 'number' && Number.isFinite(ev.contextTokens) && ev.contextTokens > 0 && !isResultFrame;
           let liveStepCtx: number | undefined;
           if ((usageKind === 'step' || usageKind === undefined) && !isResultFrame) {
-            const ctxTok = authCtx ?? (ev.usage.inputTokens + (ev.usage.cacheReadTokens ?? 0) + (ev.usage.cacheWriteTokens ?? 0));
+            const ctxTok =
+              authCtx ??
+              (ev.usage.inputTokensIncludesCache === true
+                ? Math.max(ev.usage.inputTokens, (ev.usage.cacheReadTokens ?? 0) + (ev.usage.cacheWriteTokens ?? 0))
+                : ev.usage.inputTokens + (ev.usage.cacheReadTokens ?? 0) + (ev.usage.cacheWriteTokens ?? 0));
             if (Number.isFinite(ctxTok) && ctxTok > 0) {
               lastStepContextTokens = turnContextTokens = liveStepCtx = Math.floor(ctxTok);
               sawStepUsage = true;
@@ -1915,6 +1932,7 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
         ...(base.cacheWriteTokens ? { cacheWriteTokens: base.cacheWriteTokens } : {}),
         ...(base.totalTokens ? { totalTokens: base.totalTokens } : {}),
         ...(resolvedCtx !== undefined && resolvedCtx > 0 ? { contextTokens: resolvedCtx } : {}),
+        ...(typeof base.inputTokensIncludesCache === 'boolean' ? { inputTokensIncludesCache: base.inputTokensIncludesCache } : {}),
         ...(effKind !== undefined ? { usageKind: effKind } : {}),
         ...(base.costCents !== undefined ? { costCents: base.costCents } : {}),
         ...(observedBillingMode !== undefined ? { billingMode: observedBillingMode } : {}),

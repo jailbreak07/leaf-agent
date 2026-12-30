@@ -616,6 +616,13 @@ function sanitizeSessionEnv(env: NodeJS.ProcessEnv, capabilities: HarnessCapabil
   }
 }
 
+const RESUME_CWD_UNRESUMABLE_REASONS = new Set([
+  'not_listed',
+  'other_cwd',
+  'cwd_unreported',
+  'listing_unavailable',
+]);
+
 function mapUpstreamError(driverId: string, err: unknown, scrubber: SecretScrubber): Error {
   if (err instanceof ModelConfirmationError || err instanceof UnsupportedOptionError) return err;
   if (err instanceof Error) {
@@ -640,6 +647,25 @@ function mapUpstreamError(driverId: string, err: unknown, scrubber: SecretScrubb
     }
     if (err.name === 'UnsupportedOptionError') {
       const rawOpt = typeof rec.option === 'string' ? rec.option : 'mcpServers';
+      const resumeReason = typeof rec.reason === 'string' ? rec.reason.trim() : '';
+      // Upstream OAR ResumeCwdError extends UnsupportedOptionError on `cwd` when a stored
+      // session is omitted from `session/list` (`not_listed`) or cannot confirm its cwd.
+      // Surface it as an unresumable session error so Runner/execd invalidate the stale ID
+      // and recover cleanly to a fresh session instead of wedging on deterministic config refusal.
+      if (rawOpt === 'cwd' && RESUME_CWD_UNRESUMABLE_REASONS.has(resumeReason)) {
+        const wrapped = new Error(msg, { cause: err }) as Error & {
+          code: string;
+          reason: string;
+          sessionId?: string;
+        };
+        wrapped.name = 'SessionUnavailableError';
+        wrapped.reason = resumeReason;
+        wrapped.code = resumeReason === 'not_listed' ? 'session_not_found' : 'session_resume_unavailable';
+        if (typeof rec.sessionId === 'string') {
+          wrapped.sessionId = rec.sessionId;
+        }
+        return wrapped;
+      }
       const mappedOpt = (
         rawOpt === 'launchArgs'
           ? 'nativePermissions'

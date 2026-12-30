@@ -42,6 +42,7 @@ export interface UsageSnapshot {
   readonly cacheWriteTokens?: number;
   readonly totalTokens?: number;
   readonly contextTokens?: number;
+  readonly inputTokensIncludesCache?: boolean;
   readonly usageKind?: UsageKind;
   readonly costCents?: number;
 }
@@ -299,11 +300,17 @@ export function computeUsageTotalTokens(usage: UsageSnapshot): number {
   const cacheWrite = safeNonNegToken(usage.cacheWriteTokens);
   const contextTokens = safeNonNegToken(usage.contextTokens);
   const isSubsetCache =
-    contextTokens > 0 &&
-    cacheRead > 0 &&
-    contextTokens <= inputTokens + cacheWrite;
+    usage.inputTokensIncludesCache === true
+      ? true
+      : usage.inputTokensIncludesCache === false
+        ? false
+        : contextTokens > 0 &&
+          cacheRead > 0 &&
+          contextTokens <= inputTokens + cacheWrite;
   const inputPart = isSubsetCache
-    ? Math.max(inputTokens + cacheWrite, contextTokens)
+    ? usage.inputTokensIncludesCache === true
+      ? Math.max(inputTokens, cacheRead + cacheWrite)
+      : Math.max(inputTokens + cacheWrite, contextTokens)
     : inputTokens + cacheRead + cacheWrite;
   return inputPart + outputTokens + thinkingTokens;
 }
@@ -319,6 +326,7 @@ export function addUsageSnapshots(base: UsageSnapshot, delta: UsageSnapshot): Us
   const deltaCtx = safeNonNegToken(delta.contextTokens);
   const baseCtx = safeNonNegToken(base.contextTokens);
   const contextTokens = deltaCtx > 0 ? deltaCtx : (baseCtx > 0 ? baseCtx : undefined);
+  const inputTokensIncludesCache = delta.inputTokensIncludesCache ?? base.inputTokensIncludesCache;
   const usageKind = delta.usageKind ?? base.usageKind;
   const baseCost = safeNonNegCost(base.costCents);
   const deltaCost = safeNonNegCost(delta.costCents);
@@ -335,6 +343,7 @@ export function addUsageSnapshots(base: UsageSnapshot, delta: UsageSnapshot): Us
     cacheWriteTokens,
     totalTokens,
     ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(inputTokensIncludesCache !== undefined ? { inputTokensIncludesCache } : {}),
     ...(usageKind !== undefined ? { usageKind } : {}),
     ...(costCents !== undefined ? { costCents } : {}),
   };
@@ -393,6 +402,7 @@ export function subtractUsageSnapshots(
     ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
     ...(totalTokens !== undefined ? { totalTokens } : {}),
     ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(current.inputTokensIncludesCache !== undefined ? { inputTokensIncludesCache: current.inputTokensIncludesCache } : {}),
     ...(current.usageKind !== undefined ? { usageKind: current.usageKind } : {}),
     ...(costCents !== undefined ? { costCents } : {}),
   };

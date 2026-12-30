@@ -617,9 +617,11 @@ export function buildHarnessTurnAssistantPayload(opts: {
     : Math.max(1, Math.ceil(Buffer.byteLength(replyText, 'utf8') / 4));
   const normalizedCli = normalizeCliForAccounting(rawCli);
   const inputTokensIncludesCache =
-    normalizedCli === 'api' || normalizedCli === 'codex'
-      ? true
-      : (normalizedCli === 'agy' || normalizedCli === 'claude' ? false : undefined);
+    typeof usage?.inputTokensIncludesCache === 'boolean'
+      ? usage.inputTokensIncludesCache
+      : normalizedCli === 'api' || normalizedCli === 'codex'
+        ? true
+        : (normalizedCli === 'agy' || normalizedCli === 'claude' ? false : undefined);
   const usageTelemetryBase = usage
     ? {
         inputTokens: safeInputTokens,

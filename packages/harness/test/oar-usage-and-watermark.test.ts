@@ -361,6 +361,7 @@ describe('OarEventMapper per-process turn_total delta & cost accounting', () => 
     assert.ok(t1 && t1.type === 'usage_updated');
     assert.equal(t1.usageKind, 'turn_total');
     assert.equal(t1.usage.usageKind, 'turn_total');
+    assert.equal(t1.usage.inputTokensIncludesCache, true);
     assert.equal(t1.usage.inputTokens, 1_000);
     assert.equal(t1.usage.outputTokens, 500);
     assert.equal(t1.usage.costCents, 10);

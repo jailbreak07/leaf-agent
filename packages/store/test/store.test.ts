@@ -1238,6 +1238,24 @@ describe('@leaf/store Layer-1 Gateway read-only query modules', () => {
     ]);
     assert.equal(legacyPiCoreColdWrite.promptTokens, 50_000);
     assert.equal(legacyPiCoreColdWrite.cacheReadTokens, 0);
+
+    // 3. Antigravity ACP row with explicit subset flag (`inputTokensIncludesCache: true`):
+    //    even with `agySessionId` / `delegate:agy` markers present, cached tokens must NOT be double-added.
+    const agyAcpSubset = extractPromptTokensFromTuple([
+      {
+        inputTokens: 1_000,
+        outputTokens: 300,
+        cacheReadTokens: 800,
+        totalTokens: 1_300,
+        inputTokensIncludesCache: true,
+      },
+      1_000, null, 800, 0, 300, 1_000, 1_300, null,
+      'acp-sess-1', 'agy-cli', 'agy', 'agy', 'delegate:agy',
+    ]);
+    assert.equal(agyAcpSubset.promptTokens, 1_000);
+    assert.equal(agyAcpSubset.uncachedInputTokens, 200);
+    assert.equal(agyAcpSubset.cacheReadTokens, 800);
+    assert.equal(agyAcpSubset.outputTokens, 300);
   });
 
   it('P2-10: gates listAgents nextAfter by useRowidOrder', () => {
