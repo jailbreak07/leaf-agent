@@ -18,7 +18,7 @@ import { recordUnconfirmedSpendLedger, replayUnconfirmedSpendLedger } from '../.
 import { runTurnLoop } from '../../runner/src/runner-loop.ts';
 import { buildPiStreamResponse } from '../../runner/src/pi-core/provider-adapter.ts';
 import { GatewayNodeTurnDispatcher, type RunnableActorCandidate } from '../../node/src/index.ts';
-import type { RouteContext } from '../src/routes/context.ts';
+import { GatewayRoStore } from '../src/ro-store.ts';
 import { actorBudgetBlock } from '../src/routes/workspace-budget.ts';
 import { startGateway } from '../src/server.ts';
 import { createMockBridge, makeNode } from './helpers/bridge.ts';
@@ -614,16 +614,18 @@ const POLLUTED_HOST_ENV: NodeJS.ProcessEnv = {
 
 describe('R64 #1 (gateway): strip host AMBIENT_PROVIDER_API_KEYS before turnBillingMode', () => {
   it('1. actorBudgetBlock keeps subscription CLI actors unblocked despite host ambient API keys, while still blocking HTTP API actors', () => {
-    const { dir, dbPath } = makeTmpEnv('leaf-r64-gw-budget-');
+    const { dir, dbPath, tracesDir } = makeTmpEnv('leaf-r64-gw-budget-');
     const kdb = openKernelDb(dbPath);
+    let store: GatewayRoStore | null = null;
     try {
+      const now = Date.now();
       // Exhaust daily workspace API budget (10c cap, 10c spent)
       kdb.raw
         .prepare(
           `INSERT INTO api_spend (accounting_id, actor_id, cost_microcents, cost_cents, remainder, created_at, meta)
            VALUES ('seed-r64-cap', 'root', 10000000, 10, 0, ?, '{"billingMode":"billed","model":"openai/gpt-5"}')`,
         )
-        .run(Date.now());
+        .run(now);
 
       const actors = new Map<string, { id: string; kind: string; model: string }>([
         ['root', { id: 'root', kind: 'root', model: 'delegate:claude' }],
@@ -641,11 +643,24 @@ describe('R64 #1 (gateway): strip host AMBIENT_PROVIDER_API_KEYS before turnBill
         ['w-local-ollama', { id: 'w-local-ollama', kind: 'worker', model: 'ollama/qwen' }],
       ]);
 
-      const store = {
-        db: kdb.raw,
-        getRootActorId: () => 'root',
-        getAgent: (id: string) => actors.get(id) ?? null,
-      } as unknown as RouteContext['store'];
+      const insActor = kdb.raw.prepare(
+        `INSERT INTO actors (id, kind, name, parent_id, status, model, updated_at)
+         VALUES (?, ?, ?, ?, 'idle', ?, ?)`,
+      );
+      kdb.inTransaction(() => {
+        for (const actor of actors.values()) {
+          insActor.run(
+            actor.id,
+            actor.kind,
+            actor.id,
+            actor.kind === 'worker' ? 'root' : null,
+            actor.model,
+            now,
+          );
+        }
+      });
+
+      store = new GatewayRoStore({ dbPath, tracesDir });
 
       const settings = { dailyBudgetCents: 10, monthlyBudgetCents: 100 };
 
@@ -723,6 +738,7 @@ describe('R64 #1 (gateway): strip host AMBIENT_PROVIDER_API_KEYS before turnBill
         assert.match(reason, /每日/);
       }
     } finally {
+      store?.close();
       kdb.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }

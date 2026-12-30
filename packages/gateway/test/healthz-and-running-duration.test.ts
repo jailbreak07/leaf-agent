@@ -5,9 +5,9 @@ import { describe, it } from 'node:test';
 import { KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import { GatewayRoStore, GatewayServer } from '../src/index.ts';
 import { clearResourcesCache, collectResourcesTelemetry } from '../src/routes/resources.ts';
-import type { RouteContext } from '../src/routes/context.ts';
 import { buildCompatBootstrap, buildCompatSyncResponse } from '../src/routes/sync-vnext-compat.ts';
 import { fetchJson } from './helpers/http.ts';
+import { createTestRouteContext } from './helpers/route-context.ts';
 import { makeTmpDir } from './helpers/tmp.ts';
 
 describe('Honest /healthz degradation, /api/resources runningDurationSec anchor & activeTurnStartedAt sync', () => {
@@ -45,11 +45,13 @@ describe('Honest /healthz degradation, /api/resources runningDurationSec anchor 
 
     const store = new GatewayRoStore({ dbPath, tracesDir, buildId: 'res-dur-test' });
     try {
-      const fakeCtx = {
-        config: { stateDbPath: dbPath, socketPath: path.join(dir, 'missing.sock'), workFileRoots: [dir] },
+      const fakeCtx = createTestRouteContext({
         store,
+        dbPath,
+        tracesDir,
+        config: { socketPath: path.join(dir, 'missing.sock'), workFileRoots: [dir] },
         eventLoopDelay: undefined,
-      } as unknown as RouteContext;
+      });
 
       const resources = await collectResourcesTelemetry(fakeCtx, {
         probes: { sampleProcesses: async () => [], sampleGit: async () => null, probeKernelEventLoop: async () => null },
