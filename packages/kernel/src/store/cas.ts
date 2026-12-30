@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { setImmediate as yieldLoop } from 'node:timers/promises';
 import { zstdCompress, zstdCompressSync } from 'node:zlib';
 import {
   DEFAULT_CAS_STALE_TMP_GRACE_MS,
@@ -20,7 +21,10 @@ import {
 } from '../../../store/src/index.ts';
 import type { KernelDb } from './db.ts';
 import type { GroupCommitTx } from './group-commit.ts';
-import { DEFAULT_UNREFERENCED_TRACE_INDEX_RETENTION_MS, TRACE_INDEX_EXPIRY_SQL } from './schema.ts';
+import { casWriter, releaseHistoricalStepPins, sweepExpired, watchCasWrites, type CasWriteGuard } from './cas-gc-index.ts';
+import { evictQuotaRows, planQuota, type QuotaFile } from './cas-gc-quota.ts';
+
+export { SWEEP_EXPIRED_TRACE_INDEX_SQL } from './cas-gc-index.ts';
 
 export {
   CAS_CODEC,
@@ -63,27 +67,6 @@ function parseCasBlobSha256(prefixDirName: string, fileName: string): string | n
   }
   return null;
 }
-
-// Keep the active lookups separate so SQLite uses both partial indexes.
-// Steps may be linked through their owning message rather than a trace ID.
-function activeTraceSql(id: string): string {
-  return `EXISTS (SELECT 1 FROM view_entries v WHERE v.active = 1 AND v.trace_id IS NOT NULL AND v.trace_id = ${id})
-    OR EXISTS (SELECT 1 FROM view_entries v WHERE v.active = 1 AND v.entry_id = ${id})
-    OR (${id} GLOB 'steps:*' AND EXISTS (
-      SELECT 1 FROM view_entries v WHERE v.active = 1 AND v.entry_id = substr(${id}, 7)
-    ))`;
-}
-
-// The age of a shared blob is not the age of its last consumer. Only the
-// quota pass may release context references belonging to retained turns.
-export const SWEEP_EXPIRED_TRACE_INDEX_SQL = `SELECT t.id
- FROM trace_index t
- WHERE t.pinned = 0 AND ${TRACE_INDEX_EXPIRY_SQL} <= ?
-   AND NOT (${activeTraceSql('t.id')})
-   AND NOT (t.id GLOB 'context:*' AND EXISTS (
-     SELECT 1 FROM trace_context_refs r WHERE r.sha256 = t.sha256
-   ))
- LIMIT ?`;
 
 export interface PutTraceOptions {
   retentionDays?: number;
@@ -475,71 +458,6 @@ function resolveCasTargetBytes(maxBytes: number, rawTargetBytes?: number): numbe
   return Math.floor(maxBytes * DEFAULT_CAS_TARGET_WATERMARK_RATIO);
 }
 
-/** Release the implicit permanent pin left on historical diagnostic steps. */
-function releaseHistoricalStepPins(db: KernelDb): number {
-  const result = db.raw
-    .prepare(
-      `UPDATE trace_index
-       SET pinned = 0,
-           expires_at = COALESCE(expires_at, created_at + ?)
-       WHERE id GLOB 'steps:*'
-         AND pinned = 1
-         AND NOT (${activeTraceSql('trace_index.id')})
-         AND NOT EXISTS (
-           SELECT 1 FROM messages_meta m
-           WHERE m.trace_id = trace_index.id
-             AND m.kind = 'note'
-             AND json_valid(m.meta) = 1
-             AND json_extract(m.meta, '$.systemPin') = 1
-         )`,
-    )
-    .run(DEFAULT_UNREFERENCED_TRACE_INDEX_RETENTION_MS);
-  return Number(result.changes ?? 0);
-}
-
-// Historical message bodies (including externalized delegate replies) are
-// not diagnostic steps. A shared file inherits protection from every alias.
-const PROTECTED_TRACE_SQL = `t.pinned = 1 OR ${activeTraceSql('t.id')}
-    OR (t.id NOT GLOB 'steps:*' AND (
-      EXISTS (SELECT 1 FROM messages_meta m WHERE m.trace_id = t.id AND m.kind != 'tool')
-      OR EXISTS (SELECT 1 FROM messages_meta m WHERE m.id = t.id AND m.kind IN ('note', 'compact'))
-    ))`;
-
-const PROTECTED_TRACE_SHA256_SQL = `SELECT DISTINCT t.sha256 FROM trace_index t WHERE ${PROTECTED_TRACE_SQL}`;
-
-const EVICT_UNPINNED_TRACE_BY_SHA256_SQL = `DELETE FROM trace_index
- WHERE sha256 = ?
-   AND pinned = 0
-   AND NOT EXISTS (SELECT 1 FROM trace_index t WHERE t.sha256 = trace_index.sha256 AND (${PROTECTED_TRACE_SQL}))
-   AND NOT EXISTS (SELECT 1 FROM trace_context_refs r WHERE r.sha256 = trace_index.sha256)`;
-
-// Recheck inside the serialized write. An active or explicitly pinned turn
-// keeps all its references, including those shared with an older turn.
-const RECLAIMABLE_CONTEXT_SQL = `NOT EXISTS (
-    SELECT 1 FROM view_entries v WHERE v.active = 1 AND v.entry_id = m.id
-  ) AND NOT EXISTS (
-    SELECT 1 FROM view_entries v WHERE v.active = 1 AND v.trace_id IS NOT NULL AND v.trace_id = m.id
-  ) AND NOT EXISTS (
-    SELECT 1 FROM trace_context_refs r JOIN trace_index t ON t.id = 'context:' || r.sha256
-    WHERE r.message_id = m.id AND (t.pinned = 1 OR ${activeTraceSql('t.id')})
-  )`;
-
-const MARK_EVICTED_CONTEXT_MESSAGE_SQL = `UPDATE messages_meta AS m
- SET meta = json_set(meta, '$.detailsReclaimed', 1)
- WHERE m.id = ? AND m.created_at = ? AND json_valid(m.meta) AND json_type(m.meta) = 'object'
-   AND ${RECLAIMABLE_CONTEXT_SQL}`;
-
-// trace_context_release removes the index row only after the last owner lets go.
-const RELEASE_EVICTED_CONTEXT_REFS_SQL = 'DELETE FROM trace_context_refs WHERE message_id = ?';
-
-interface TrackedKeptCasBlob {
-  sha256: string;
-  fullPath: string;
-  size: number;
-  mtimeMs: number;
-  evictableByQuota: boolean;
-}
-
 type NodeUploadLedgerRecord = readonly [node: string, sha256: string, bytes: number];
 
 function nodeUploadBlobPath(tracesDir: string, sha256: string): string | null {
@@ -625,413 +543,245 @@ function reconcileNodeUploadLedger(
   return recent;
 }
 
-function collectLiveSha256OutsideWriteTx(
-  db: KernelDb,
-  excludedIds?: ReadonlySet<string> | null,
-): { keptIndexRows: number; liveSha256: Set<string> } {
-  let keptIndexRows = 0;
-  const liveSha256 = new Set<string>();
-  const stmt = db.raw.prepare(`SELECT id, sha256 FROM trace_index`);
-  for (const row of stmt.iterate() as Iterable<{ id: string; sha256: string }>) {
-    if (excludedIds && excludedIds.has(row.id)) continue;
-    keptIndexRows += 1;
-    liveSha256.add(row.sha256);
+// Read a few shards concurrently, keeping only this window of directory entries
+// alive on an ordinary sweep. Raw and staged files share the zstd directory.
+async function* casShards(tracesDir: string) {
+  let prefixes: fs.Dirent[];
+  try {
+    prefixes = await fs.promises.readdir(tracesDir, { withFileTypes: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw err;
   }
-  return { keptIndexRows, liveSha256 };
+  const window = 8;
+  for (let i = 0; i < prefixes.length; i += window) {
+    const shards = await Promise.all(prefixes.slice(i, i + window).map(async prefix => {
+      if (!prefix.isDirectory()) return;
+      const dir = path.join(tracesDir, prefix.name);
+      try {
+        const files = await fs.promises.readdir(dir, { withFileTypes: true });
+        return { dir, prefix: prefix.name, files };
+      } catch {
+        // A shard can disappear during the sweep.
+      }
+    }));
+    for (const shard of shards) if (shard) yield shard;
+  }
 }
 
-async function sweepTraceIndexRowsAsync(
-  db: KernelDb,
-  now: number,
-  dryRun: boolean,
-  batchLimit: number,
-  enqueueWrite?: <T>(fn: (tx: GroupCommitTx) => T) => Promise<T>,
-): Promise<{ sweptIndexRows: number; keptIndexRows: number; liveSha256: Set<string> }> {
-  const selectExpiredStmt = db.raw.prepare(SWEEP_EXPIRED_TRACE_INDEX_SQL);
-
-  if (dryRun) {
-    const expiredCandidates = selectExpiredStmt.all(now, -1) as Array<{ id: string }>;
-    const expiredIdSet = new Set(expiredCandidates.map((r) => r.id));
-    const { keptIndexRows, liveSha256 } = collectLiveSha256OutsideWriteTx(db, expiredIdSet);
-    return { sweptIndexRows: expiredCandidates.length, keptIndexRows, liveSha256 };
+// Preserve filename order so one indexed seek per physical file can be
+// batched into a single read transaction. A missing row is null, while a
+// zero size needs a stat (raw codec or older metadata without a length).
+function lookupSizes(db: KernelDb, excluded: Set<string>) {
+  const sizes = db.raw.prepare(`SELECT json_group_array((
+    SELECT CASE WHEN codec = 'zstd' THEN compressed_bytes ELSE 0 END
+    FROM trace_index WHERE sha256 = f.value LIMIT 1
+  )) AS sizes FROM json_each(?) f`);
+  if (!excluded.size) {
+    return (shas: string[]) => JSON.parse(String(sizes.get(JSON.stringify(shas))!.sizes)) as Array<number | null>;
   }
-
-  const delStmt = db.raw.prepare(`DELETE FROM trace_index WHERE id = ?`);
-  let sweptIndexRows = 0;
-  const runBatch = (): number => {
-    const candidates = selectExpiredStmt.all(now, batchLimit) as Array<{ id: string }>;
-    for (const row of candidates) {
-      delStmt.run(row.id);
+  // Only a TTL dry run needs to hide individual aliases without deleting them.
+  const aliases = db.raw.prepare('SELECT id, codec, compressed_bytes FROM trace_index WHERE sha256 = ?');
+  return (shas: string[]) => shas.map(sha => {
+    for (const row of aliases.iterate(sha)) {
+      if (!excluded.has(String(row.id))) return row.codec === CAS_CODEC ? Number(row.compressed_bytes) : 0;
     }
-    return candidates.length;
-  };
-
-  while (true) {
-    const deletedInBatch = enqueueWrite
-      ? await enqueueWrite(() => runBatch())
-      : db.inTransaction(() => runBatch());
-    sweptIndexRows += deletedInBatch;
-    if (deletedInBatch < batchLimit) break;
-    await yieldEventLoop();
-  }
-
-  const { keptIndexRows, liveSha256 } = collectLiveSha256OutsideWriteTx(db);
-  return { sweptIndexRows, keptIndexRows, liveSha256 };
+    return null;
+  });
 }
 
-function yieldEventLoop(): Promise<void> {
-  return new Promise((resolve) => setImmediate(resolve));
+async function* blobPages(tracesDir: string, lookup: ReturnType<typeof lookupSizes>) {
+  for await (const { dir, prefix, files } of casShards(tracesDir)) {
+    for (let start = 0; start < files.length; start += 128) {
+      if (start) await yieldLoop();
+      const shas: string[] = [];
+      const names: string[] = [];
+      const partials: string[] = [];
+      const end = Math.min(start + 128, files.length);
+      for (let i = start; i < end; i++) {
+        const file = files[i]!;
+        if (!file.isFile()) continue;
+        if (file.name.includes('.tmp.')) {
+          partials.push(file.name);
+          continue;
+        }
+        const sha = parseCasBlobSha256(prefix, file.name);
+        if (sha) {
+          shas.push(sha);
+          names.push(file.name);
+        }
+      }
+      yield { dir, shas, names, partials, sizes: lookup(shas) };
+    }
+  }
+}
+
+// An overestimate must never cause eviction. Confirm actual sizes and capture
+// timestamps only under pressure, with bounded concurrent filesystem work.
+async function measureQuotaFiles(
+  tracesDir: string, lookup: ReturnType<typeof lookupSizes>, recent: Set<string>,
+) {
+  const groups = new Map<string, QuotaFile[]>();
+  let bytes = 0;
+  const pending: Promise<void>[] = [];
+  async function measure(sha: string, fullPath: string) {
+    const stat = await fs.promises.stat(fullPath).catch(() => undefined);
+    if (!stat?.isFile()) return;
+    bytes += stat.size;
+    if (recent.has(sha)) return;
+    const files = groups.get(sha) ?? [];
+    files.push({ fullPath, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs });
+    groups.set(sha, files);
+  }
+  for await (const { dir, shas, names, sizes } of blobPages(tracesDir, lookup)) {
+    for (let i = 0; i < shas.length; i++) {
+      if (sizes[i] === null) continue;
+      pending.push(measure(shas[i]!, path.join(dir, names[i]!)));
+      if (pending.length >= ASYNC_GC_YIELD_BATCH) {
+        await Promise.all(pending);
+        pending.length = 0;
+      }
+    }
+  }
+  await Promise.all(pending);
+  return { groups, bytes };
 }
 
 /**
- * Async chunked Mark-and-Sweep GC for CAS traces.
- * Scans `tracesDir` via `fs.promises` and yields between directories and file batches
- * with `setImmediate` so disk I/O does not stall the Kernel event loop.
- *
- * Preserves:
- * 1. `trace_index` rows with `pinned = 1`
- * 2. `trace_index` rows within explicit or default retention
- * 3. `trace_index` rows referenced by any active `view_entries` (`active = 1`)
- *    via `view_entries.trace_id` or `view_entries.entry_id`
- * 4. Unreferenced `.zst` and raw CAS blobs newer than `unreferencedBlobGraceMs` (default 4 hours)
- *    so in-flight runner writes and remote-cas transfers are never deleted.
- *
- * Sweeps:
- * 1. Expired, unpinned, unreferenced `trace_index` rows
- * 2. Any `.zst` or raw CAS blob (`<aa>/<sha256>` / `<aa>/<sha256>.raw`) on disk whose
- *    `sha256` is no longer referenced by any surviving `trace_index` row and whose
- *    `mtimeMs` is at least `unreferencedBlobGraceMs` old
- * 3. Abandoned `.tmp.*` files older than `staleTmpGraceMs` (default 10 min) with no live writer
+ * Sweep expired trace rows, old unreferenced CAS files and abandoned partials.
+ * Only the quota pass can reclaim context owned by retained messages.
  */
 export async function runCasGcAsync(
   db: KernelDb,
   tracesDir: string,
   opts: CasGcOptions = {},
 ): Promise<CasGcStats> {
+  const guard = opts.dryRun ? undefined : watchCasWrites(db);
+  try {
+    return await sweepCas(db, tracesDir, opts, guard);
+  } finally {
+    guard?.stop();
+  }
+}
+
+async function sweepCas(
+  db: KernelDb, tracesDir: string, opts: CasGcOptions, guard: CasWriteGuard | undefined,
+): Promise<CasGcStats> {
   const now = opts.now ?? Date.now();
   const dryRun = opts.dryRun ?? false;
   const staleTmpGraceMs = opts.staleTmpGraceMs ?? DEFAULT_CAS_STALE_TMP_GRACE_MS;
-  const unreferencedBlobGraceMs =
-    opts.unreferencedBlobGraceMs ?? DEFAULT_UNREFERENCED_BLOB_GRACE_MS;
-
-  if (!dryRun) {
-    const release = () => releaseHistoricalStepPins(db);
-    if (opts.enqueueWrite) await opts.enqueueWrite(release);
-    else db.inTransaction(release);
-  }
-  const batchLimit = normalizeIndexBatchLimit(opts.indexBatchLimit);
+  const graceMs = opts.unreferencedBlobGraceMs ?? DEFAULT_UNREFERENCED_BLOB_GRACE_MS;
   const maxBytes = resolveCasMaxBytes(opts);
-  const initialSweep = await sweepTraceIndexRowsAsync(
-    db,
-    now,
-    dryRun,
-    batchLimit,
-    opts.enqueueWrite,
-  );
-  let sweptIndexRows = initialSweep.sweptIndexRows;
-  let keptIndexRows = initialSweep.keptIndexRows;
-  const indexLiveSha256 = new Set(initialSweep.liveSha256);
-  const liveSha256 = initialSweep.liveSha256;
+  const batchLimit = Math.min(normalizeIndexBatchLimit(opts.indexBatchLimit), 128);
+  const write = casWriter(db, opts.enqueueWrite, guard);
+  if (guard) await releaseHistoricalStepPins(db, write, guard, batchLimit);
+  const { swept, excluded } = await sweepExpired(db, write, guard, now, batchLimit);
+  const stats: CasGcStats = {
+    sweptIndexRows: swept, keptIndexRows: 0, sweptBlobFiles: 0, keptBlobFiles: 0,
+    sweptTmpFiles: 0, freedBytes: 0, dryRun,
+  };
 
-  let sweptBlobFiles = 0;
-  let sweptTmpFiles = 0;
-  let freedBytes = 0;
-  let keptBlobFiles = 0;
-  let totalKeptBytes = 0;
-  const keptBlobs: TrackedKeptCasBlob[] = [];
+  const recent = reconcileNodeUploadLedger(tracesDir, now, graceMs, dryRun);
+  const lookup = lookupSizes(db, excluded);
+  const live = db.raw.prepare(`SELECT 1 FROM trace_index WHERE sha256 = ?
+    UNION ALL SELECT 1 FROM trace_context_refs WHERE sha256 = ? LIMIT 1`);
 
-  const recentNodeUploadSha256 = reconcileNodeUploadLedger(
-    tracesDir,
-    now,
-    unreferencedBlobGraceMs,
-    dryRun,
-  );
-  for (const sha256 of recentNodeUploadSha256) liveSha256.add(sha256);
-
-  let prefixEntries: fs.Dirent[];
-  try {
-    prefixEntries = await fs.promises.readdir(tracesDir, { withFileTypes: true });
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-      await sweepLiveActorContextTelemetrySidecarsAsync(db.dbPath, { nowMs: now, dryRun }).catch(() => {});
-      return {
-        sweptIndexRows,
-        sweptBlobFiles,
-        sweptTmpFiles,
-        freedBytes,
-        keptIndexRows,
-        keptBlobFiles,
-        dryRun,
-      };
+  // The last reference check and unlink must be in one event-loop turn.
+  // A queued writer could otherwise acquire the file in the await gap.
+  function unlink(sha: string, fullPath: string, planned?: QuotaFile) {
+    guard?.checkVersion();
+    try {
+      const stat = fs.statSync(fullPath);
+      if (!stat.isFile()) return;
+      if (planned ? stat.ctimeMs !== planned.ctimeMs || stat.mtimeMs !== planned.mtimeMs
+        : now - stat.mtimeMs < graceMs) return;
+      if (live.get(sha, sha)) return;
+      fs.unlinkSync(fullPath);
+      stats.freedBytes += stat.size;
+      stats.sweptBlobFiles++;
+      stats.keptBlobFiles--;
+    } catch {
+      // A racing rename or an inaccessible file must not abort the sweep.
     }
-    throw err;
   }
 
-  const checkRefStmt = db.raw.prepare(`SELECT 1 FROM trace_index WHERE sha256 = ? LIMIT 1`);
-
-  for (const prefixEntry of prefixEntries) {
-    if (!prefixEntry.isDirectory()) continue;
-    await yieldEventLoop();
-
-    const prefixPath = path.join(tracesDir, prefixEntry.name);
-    let files: fs.Dirent[];
-    try {
-      files = await fs.promises.readdir(prefixPath, { withFileTypes: true });
-    } catch {
-      continue;
+  let indexedBytes = 0;
+  let otherBytes = 0;
+  async function inspect(sha: string, fullPath: string, indexed: boolean) {
+    const stat = await fs.promises.stat(fullPath).catch(() => undefined);
+    if (!stat) return;
+    if (indexed) {
+      indexedBytes += stat.size;
+    } else if (recent.has(sha) || now - stat.mtimeMs < graceMs) {
+      otherBytes += stat.size;
+    } else if (dryRun) {
+      stats.freedBytes += stat.size;
+      stats.sweptBlobFiles++;
+      stats.keptBlobFiles--;
+    } else {
+      unlink(sha, fullPath);
     }
-
-    let processedInDir = 0;
-    for (const file of files) {
-      if (!file.isFile()) continue;
-      if (processedInDir > 0 && processedInDir % ASYNC_GC_YIELD_BATCH === 0) {
-        await yieldEventLoop();
-      }
-      processedInDir += 1;
-
-      const fullPath = path.join(prefixPath, file.name);
-
-      if (file.name.includes('.tmp.')) {
-        try {
-          const stat = await fs.promises.stat(fullPath);
-          if (now - stat.mtimeMs >= staleTmpGraceMs && !hasLiveCasTmpWriter(file.name)) {
-            freedBytes += stat.size;
-            sweptTmpFiles += 1;
-            if (!dryRun) await fs.promises.unlink(fullPath);
-          }
-        } catch {
-          // Ignore races
-        }
-        continue;
-      }
-
-      const sha256 = parseCasBlobSha256(prefixEntry.name, file.name);
-      if (!sha256) continue;
-      if (liveSha256.has(sha256)) {
-        keptBlobFiles += 1;
-        if (maxBytes > 0) {
-          try {
-            const stat = await fs.promises.stat(fullPath);
-            totalKeptBytes += stat.size;
-            keptBlobs.push({
-              sha256,
-              fullPath,
-              size: stat.size,
-              mtimeMs: stat.mtimeMs,
-              evictableByQuota: indexLiveSha256.has(sha256) && !recentNodeUploadSha256.has(sha256),
-            });
-          } catch {
-            // Ignore races
-          }
-        }
-        continue;
-      }
-
+  }
+  const pending: Promise<void>[] = [];
+  for await (const { dir, shas, names, partials, sizes } of blobPages(tracesDir, lookup)) {
+    for (const name of partials) {
+      const fullPath = path.join(dir, name);
       try {
         const stat = await fs.promises.stat(fullPath);
-        if (now - stat.mtimeMs < unreferencedBlobGraceMs) {
-          keptBlobFiles += 1;
-          if (maxBytes > 0) totalKeptBytes += stat.size;
-          continue;
-        }
-        if (!dryRun) {
-          if (checkRefStmt.get(sha256) !== undefined) {
-            keptBlobFiles += 1;
-            if (maxBytes > 0) totalKeptBytes += stat.size;
-            continue;
-          }
-          const freshStat = fs.statSync(fullPath);
-          if (
-            now - freshStat.mtimeMs < unreferencedBlobGraceMs ||
-            checkRefStmt.get(sha256) !== undefined
-          ) {
-            keptBlobFiles += 1;
-            if (maxBytes > 0) totalKeptBytes += freshStat.size;
-            continue;
-          }
-          fs.unlinkSync(fullPath);
-          freedBytes += freshStat.size;
-          sweptBlobFiles += 1;
-        } else {
-          freedBytes += stat.size;
-          sweptBlobFiles += 1;
+        if (now - stat.mtimeMs >= staleTmpGraceMs && !hasLiveCasTmpWriter(name)) {
+          if (!dryRun) await fs.promises.unlink(fullPath);
+          stats.freedBytes += stat.size;
+          stats.sweptTmpFiles++;
         }
       } catch {
-        // Ignore races
+        // Ignore races with writers.
+      }
+    }
+    stats.keptBlobFiles += shas.length;
+    for (let i = 0; i < shas.length; i++) {
+      const size = sizes[i];
+      if (size !== null) {
+        if (!maxBytes) continue;
+        // The index stores the length of the immutable compressed payload.
+        // Charge once per physical file, regardless of the number of aliases.
+        if (size > 0 && names[i]!.endsWith('.zst')) {
+          indexedBytes += size;
+          continue;
+        }
+      }
+      pending.push(inspect(shas[i]!, path.join(dir, names[i]!), size !== null));
+      if (pending.length >= ASYNC_GC_YIELD_BATCH) {
+        await Promise.all(pending);
+        pending.length = 0;
       }
     }
   }
-
-  if (maxBytes > 0 && totalKeptBytes > maxBytes && keptBlobs.length > 0) {
-    const targetBytes = resolveCasTargetBytes(maxBytes, opts.targetBytes);
-    const protectedSha256 = new Set<string>(recentNodeUploadSha256);
-    for (const row of db.raw.prepare(PROTECTED_TRACE_SHA256_SQL).iterate() as Iterable<{ sha256: string }>) {
-      protectedSha256.add(row.sha256);
-    }
-
-    const traceMetaBySha256 = new Map<string, { createdAt: number; rowCount: number }>();
-    const unpinnedMetaStmt = db.raw.prepare(
-      `SELECT sha256, MAX(created_at) AS latest_created_at, COUNT(*) AS row_count
-       FROM trace_index
-       WHERE pinned = 0
-       GROUP BY sha256`,
-    );
-    for (const row of unpinnedMetaStmt.iterate() as Iterable<{
-      sha256: string;
-      latest_created_at: number | null;
-      row_count: number;
-    }>) {
-      traceMetaBySha256.set(row.sha256, {
-        createdAt: Number(row.latest_created_at ?? 0),
-        rowCount: Number(row.row_count ?? 0),
-      });
-    }
-
-    const groupsBySha = new Map<
-      string,
-      { sha256: string; files: TrackedKeptCasBlob[]; totalSize: number; sortTs: number; rowCount: number }
-    >();
-    for (const blob of keptBlobs) {
-      if (!blob.evictableByQuota || protectedSha256.has(blob.sha256)) continue;
-      const meta = traceMetaBySha256.get(blob.sha256);
-      if (!meta || meta.rowCount <= 0) continue;
-      let group = groupsBySha.get(blob.sha256);
-      if (!group) {
-        group = {
-          sha256: blob.sha256,
-          files: [],
-          totalSize: 0,
-          sortTs: meta.createdAt > 0 ? meta.createdAt : blob.mtimeMs,
-          rowCount: meta.rowCount,
-        };
-        groupsBySha.set(blob.sha256, group);
-      }
-      group.files.push(blob);
-      group.totalSize += blob.size;
-    }
-
-    // Charge each shared digest only to its last remaining owner. This keeps
-    // the quota projection accurate and avoids reclaiming half a manifest.
-    type Group = NonNullable<ReturnType<typeof groupsBySha.get>>;
-    type Candidate = { id: string; sortTs: number; groups: Group[]; context: boolean };
-    const turns = new Map<string, Candidate>();
-    const remainingRefs = new Map<string, number>();
-    const contextRows = db.raw.prepare(`
-      SELECT r.message_id, r.sha256, m.created_at, (${RECLAIMABLE_CONTEXT_SQL}) AS eligible
-      FROM trace_context_refs r JOIN messages_meta m ON m.id = r.message_id
-    `);
-    for (const row of contextRows.iterate()) {
-      const sha = String(row.sha256);
-      const group = groupsBySha.get(sha);
-      if (!group) continue;
-      remainingRefs.set(sha, (remainingRefs.get(sha) ?? 0) + 1);
-      if (!row.eligible) continue;
-      const id = String(row.message_id);
-      let turn = turns.get(id);
-      if (!turn) {
-        turn = { id, sortTs: Number(row.created_at), groups: [], context: true };
-        turns.set(id, turn);
-      }
-      turn.groups.push(group);
-    }
-    const candidates = [...turns.values()];
-    for (const group of groupsBySha.values()) {
-      if (remainingRefs.has(group.sha256)) continue;
-      candidates.push({ id: group.sha256, sortTs: group.sortTs, groups: [group], context: false });
-    }
-    candidates.sort((a, b) => a.sortTs - b.sortTs || a.id.localeCompare(b.id));
-
-    const selectedGroups: Group[] = [];
-    const selectedTurns: Candidate[] = [];
-    let projectedBytes = totalKeptBytes;
-    for (const candidate of candidates) {
-      if (projectedBytes <= targetBytes) break;
-      if (candidate.context) selectedTurns.push(candidate);
-      for (const group of candidate.groups) {
-        if (candidate.context) {
-          const remaining = remainingRefs.get(group.sha256)! - 1;
-          remainingRefs.set(group.sha256, remaining);
-          if (remaining > 0) continue;
+  await Promise.all(pending);
+  if (maxBytes > 0 && indexedBytes + otherBytes > maxBytes) {
+    const { groups, bytes } = await measureQuotaFiles(tracesDir, lookup, recent);
+    if (bytes + otherBytes > maxBytes && groups.size) {
+      const excess = bytes + otherBytes - resolveCasTargetBytes(maxBytes, opts.targetBytes);
+      const plan = await planQuota(db, groups, excluded, excess);
+      if (guard) stats.sweptIndexRows += await evictQuotaRows(db, write, guard, batchLimit, plan);
+      let attempted = 0;
+      for (const group of plan.selected) {
+        if (dryRun) {
+          stats.sweptIndexRows += group.rowCount;
+          stats.sweptBlobFiles += group.files.length;
+          stats.keptBlobFiles -= group.files.length;
+          stats.freedBytes += group.bytes;
+          continue;
         }
-        selectedGroups.push(group);
-        projectedBytes -= group.totalSize;
-      }
-    }
-
-    if (selectedGroups.length > 0) {
-      if (dryRun) {
-        for (const group of selectedGroups) {
-          sweptIndexRows += group.rowCount;
-          keptIndexRows = Math.max(0, keptIndexRows - group.rowCount);
-          sweptBlobFiles += group.files.length;
-          keptBlobFiles = Math.max(0, keptBlobFiles - group.files.length);
-          freedBytes += group.totalSize;
-        }
-      } else {
-        const selected = new Set(selectedGroups.map(group => group.sha256));
-        const markMessage = db.raw.prepare(MARK_EVICTED_CONTEXT_MESSAGE_SQL);
-        const releaseRefs = db.raw.prepare(RELEASE_EVICTED_CONTEXT_REFS_SQL);
-        const evictIndex = db.raw.prepare(EVICT_UNPINNED_TRACE_BY_SHA256_SQL);
-        const countIndex = db.raw.prepare('SELECT count(*) AS n FROM trace_index WHERE sha256 = ?');
-        // A turn whose entire content is still shared cannot save any space.
-        // Leave it intact unless at least one of its blobs will be reclaimed.
-        const releasing = selectedTurns.filter(turn => turn.groups.some(g => selected.has(g.sha256)));
-        const runBatches = async <T>(items: T[], apply: (item: T) => number) => {
-          for (let offset = 0; offset < items.length; offset += batchLimit) {
-            const slice = items.slice(offset, offset + batchLimit);
-            const run = () => slice.reduce((sum, item) => sum + apply(item), 0);
-            const deleted = opts.enqueueWrite ? await opts.enqueueWrite(run) : db.inTransaction(run);
-            sweptIndexRows += deleted;
-            keptIndexRows = Math.max(0, keptIndexRows - deleted);
-            if (offset + batchLimit < items.length) await yieldEventLoop();
-          }
-        };
-        await runBatches(releasing, turn => {
-          if (!markMessage.run(turn.id, turn.sortTs).changes) return 0;
-          releaseRefs.run(turn.id);
-          return 0;
-        });
-        await runBatches(selectedGroups, group => {
-          // Include context rows deleted by the last-reference trigger.
-          const remaining = Number(countIndex.get(group.sha256)?.n ?? 0);
-          return Math.max(0, group.rowCount - remaining) + Number(evictIndex.run(group.sha256).changes);
-        });
-
-        let unlinkedCount = 0;
-        for (const group of selectedGroups) {
-          if (unlinkedCount > 0 && unlinkedCount % ASYNC_GC_YIELD_BATCH === 0) {
-            await yieldEventLoop();
-          }
-          if (checkRefStmt.get(group.sha256) !== undefined) continue;
-          for (const file of group.files) {
-            try {
-              if (checkRefStmt.get(group.sha256) !== undefined) break;
-              const freshStat = fs.statSync(file.fullPath);
-              if (checkRefStmt.get(group.sha256) !== undefined) break;
-              fs.unlinkSync(file.fullPath);
-              freedBytes += freshStat.size;
-              sweptBlobFiles += 1;
-              keptBlobFiles = Math.max(0, keptBlobFiles - 1);
-              unlinkedCount += 1;
-            } catch {
-              // Ignore races
-            }
-          }
+        for (const file of group.files) {
+          if (++attempted % ASYNC_GC_YIELD_BATCH === 0) await yieldLoop();
+          unlink(group.sha256, file.fullPath, file);
         }
       }
     }
   }
-
-  reconcileNodeUploadLedger(tracesDir, now, unreferencedBlobGraceMs, dryRun);
+  stats.keptIndexRows = Number(db.raw.prepare('SELECT count(*) AS n FROM trace_index').get()!.n)
+    - (dryRun ? stats.sweptIndexRows : 0);
+  reconcileNodeUploadLedger(tracesDir, now, graceMs, dryRun);
   await sweepLiveActorContextTelemetrySidecarsAsync(db.dbPath, { nowMs: now, dryRun }).catch(() => {});
-
-  return {
-    sweptIndexRows,
-    sweptBlobFiles,
-    sweptTmpFiles,
-    freedBytes,
-    keptIndexRows,
-    keptBlobFiles,
-    dryRun,
-  };
+  return stats;
 }
