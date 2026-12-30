@@ -64,6 +64,7 @@ interface PersistentDelegateKeyParams {
 	readonly allowNetwork?: boolean;
 	readonly upstreamProxyUrl?: string;
 	readonly noProxy?: string;
+	readonly port?: string;
 	readonly delegateAuthEnv?: Readonly<Record<string, string>>;
 }
 
@@ -117,6 +118,7 @@ export function buildPersistentDelegateKey(p: PersistentDelegateKeyParams): stri
 		p.noProxy !== undefined ? p.noProxy.trim() : null,
 		digestDelegateAuthEnv(p.delegateAuthEnv),
 		p.credentialHash ?? null, p.reauthEpoch ?? null,
+		...(p.port !== undefined ? [p.port] : []),
 	]);
 }
 

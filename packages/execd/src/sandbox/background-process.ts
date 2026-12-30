@@ -9,7 +9,8 @@ import {
 import { assertWithinWorktreeRoot } from "../worktree/driver.ts";
 import { assertWorkDirWithinWriteScope, hasWritableScope } from "../worktree/scope.ts";
 import type { SandboxBackend, SandboxExecRequest, SandboxExecResult, SandboxMode } from "./driver.ts";
-import { allocateDynamicPort, buildProxyEnv, ensureAccessibleChildTmpEnv, sanitizeSandboxChildEnv } from "./env-sanitize.ts";
+import { prepareWorktreePorts } from "./port-lease.ts";
+import { buildProxyEnv, ensureAccessibleChildTmpEnv, sanitizeSandboxChildEnv } from "./env-sanitize.ts";
 
 const DEFAULT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const DEFAULT_BG_HEAD_BYTES = 64 * 1024;
@@ -354,7 +355,7 @@ export async function prepareSandboxExecContext(
 	baseEnv: NodeJS.ProcessEnv,
 	req: SandboxExecRequest,
 	opts?: { strict?: boolean },
-): Promise<{ safeCwd: string; childEnv: NodeJS.ProcessEnv; allocatedPort?: number; externalProject?: boolean }> {
+): Promise<{ safeCwd: string; childEnv: NodeJS.ProcessEnv; allocatedPort?: number; releasePort?: () => void; externalProject?: boolean }> {
 	// A read-only bind alone (uploads, skills, etc.) never authorizes a cwd.
 	const externalProject = req.policy.readOnlyProjects?.includes(req.cwd) && req.policy.roBinds?.includes(req.cwd)
 		&& !isSubpath(req.policy.worktreeRoot, req.cwd, { caseInsensitive: false });
@@ -365,25 +366,27 @@ export async function prepareSandboxExecContext(
 		? assertWithinWorktreeRoot(req.policy.worktreeRoot, req.cwd)
 		: assertWorkDirWithinWriteScope(req.policy.worktreeRoot, req.cwd, req.policy.writeScope);
 	const proxyEnv = buildProxyEnv(req.policy.upstreamProxyUrl, req.policy.noProxy);
-	let allocatedPort: number | undefined;
-	const portEnv: Record<string, string> = {};
-	if (req.allocatePort ?? req.policy.allocatePort) {
-		allocatedPort = await allocateDynamicPort();
-		portEnv.PORT = portEnv.LEAF_PORT = String(allocatedPort);
-	}
-	const childEnv = ensureAccessibleChildTmpEnv(
-		sanitizeSandboxChildEnv(
-			baseEnv,
-			{ ...(req.env ?? {}), ...proxyEnv, ...portEnv },
-			{
-				allowDelegateAuthEnv: req.allowDelegateAuthEnv,
-				delegateAuthEnv: req.delegateAuthEnv,
-				strict: opts?.strict,
-			},
-		),
-		{ actorId: req.env?.LEAF_ACTOR_ID ?? baseEnv.LEAF_ACTOR_ID, baseEnv },
+	const ports = externalProject ? undefined : await prepareWorktreePorts(
+		req.policy.worktreeRoot, baseEnv, req.env?.PORT, req.allocatePort ?? req.policy.allocatePort,
 	);
-	return { safeCwd, childEnv, allocatedPort, externalProject };
+	try {
+		const childEnv = ensureAccessibleChildTmpEnv(
+			sanitizeSandboxChildEnv(
+				baseEnv,
+				{ ...(req.env ?? {}), ...proxyEnv, ...ports?.env },
+				{
+					allowDelegateAuthEnv: req.allowDelegateAuthEnv,
+					delegateAuthEnv: req.delegateAuthEnv,
+					strict: opts?.strict,
+				},
+			),
+			{ actorId: req.env?.LEAF_ACTOR_ID ?? baseEnv.LEAF_ACTOR_ID, baseEnv },
+		);
+		return { safeCwd, childEnv, allocatedPort: ports?.basePort, releasePort: ports?.release, externalProject };
+	} catch (err) {
+		ports?.release();
+		throw err;
+	}
 }
 
 export function spawnBackgroundableProcess(

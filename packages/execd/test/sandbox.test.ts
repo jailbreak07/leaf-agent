@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import fsp from "node:fs/promises";
-import net from "node:net";
 import path from "node:path";
 import { describe, it } from "node:test";
 import {
-	allocateDynamicPort,
 	buildProxyEnv,
 	createSandboxDriver,
 	DEFAULT_DENY_READ,
@@ -314,18 +312,7 @@ describe("sandbox/driver (lightweight isolation)", () => {
 		}
 	});
 
-	it("allocates dynamic ephemeral localhost PORT and injects PORT / LEAF_PORT cleanly", async () => {
-		const port = await allocateDynamicPort();
-		assert.ok(Number.isInteger(port) && port > 0 && port <= 65535);
-
-		// Verify the probe socket was cleanly released and can be bound immediately
-		const srv = net.createServer();
-		await new Promise<void>((resolve, reject) => {
-			srv.once("error", reject);
-			srv.listen(port, "127.0.0.1", () => resolve());
-		});
-		await new Promise<void>((resolve) => srv.close(() => resolve()));
-
+	it("shares the explicitly requested workspace port across commands and delegate launches", async () => {
 		const tmp = await makeTempDir("leaf-sb-port-");
 		try {
 			const driver = createSandboxDriver({ mode: "lightweight", env: { PATH: process.env.PATH } });
@@ -346,7 +333,7 @@ describe("sandbox/driver (lightweight isolation)", () => {
 			assert.equal(r2.exitCode, 0);
 			assert.ok(r1.allocatedPort && r1.allocatedPort > 0);
 			assert.ok(r2.allocatedPort && r2.allocatedPort > 0);
-			assert.notEqual(r1.allocatedPort, r2.allocatedPort);
+			assert.equal(r1.allocatedPort, r2.allocatedPort);
 			assert.deepEqual(JSON.parse(r1.stdout), {
 				port: String(r1.allocatedPort),
 				leafPort: String(r1.allocatedPort),
@@ -356,7 +343,7 @@ describe("sandbox/driver (lightweight isolation)", () => {
 				leafPort: String(r2.allocatedPort),
 			});
 
-			// SandboxProcessSpawner also supports independent HOME + proxy env + dynamic PORT together
+			// SandboxProcessSpawner also supports independent HOME + proxy env + the same workspace port
 			const spawner = createSandboxProcessSpawner({
 				driver,
 				policy: { worktreeRoot: tmp, writeScope: ["."] },
@@ -369,7 +356,7 @@ describe("sandbox/driver (lightweight isolation)", () => {
 				bin: process.execPath,
 				args: ["-e", "process.stdout.write(JSON.stringify({home:process.env.HOME,port:process.env.PORT,leafPort:process.env.LEAF_PORT,proxy:process.env.HTTPS_PROXY,noProxy:process.env.NO_PROXY}))"],
 				cwd: tmp,
-				env: process.env,
+				env: { PATH: process.env.PATH },
 				stdio: "stdin-ignore",
 			});
 			const chunks: Buffer[] = [];
@@ -379,6 +366,7 @@ describe("sandbox/driver (lightweight isolation)", () => {
 				home: string; port: string; leafPort: string; proxy: string; noProxy: string;
 			};
 			assert.equal(spawned.home, spawner.lastSeededHomeDir);
+			assert.equal(spawner.lastAllocatedPort, r1.allocatedPort);
 			assert.equal(spawned.port, String(spawner.lastAllocatedPort));
 			assert.equal(spawned.leafPort, String(spawner.lastAllocatedPort));
 			assert.equal(spawned.proxy, "http://127.0.0.1:9998");
@@ -419,7 +407,7 @@ describe("sandbox/driver (lightweight isolation)", () => {
 		}
 	});
 
-	it("enforces maxOutputBytes truncation, pipes stdin, and keeps proxyEnv/portEnv precedence over stale req.env", async () => {
+	it("enforces maxOutputBytes truncation, pipes stdin, and preserves explicit PORT alongside policy overrides", async () => {
 		const tmp = await makeTempDir("leaf-sb-io-prec-");
 		try {
 			const driver = createSandboxDriver({ mode: "lightweight", env: { PATH: process.env.PATH } });
@@ -445,7 +433,7 @@ describe("sandbox/driver (lightweight isolation)", () => {
 			assert.equal(stdinRes.exitCode, 0);
 			assert.equal(stdinRes.stdout, "got:hello-from-stdin");
 
-			// 3. policy proxyEnv & portEnv win over stale req.env keys
+			// 3. Policy owns the proxy and LEAF_PORT, while the caller can choose PORT.
 			const precRes = await driver.exec({
 				command: `node -e 'process.stdout.write(JSON.stringify({http:process.env.HTTP_PROXY,https:process.env.HTTPS_PROXY,no:process.env.NO_PROXY,port:process.env.PORT,leafPort:process.env.LEAF_PORT,keep:process.env.KEEP_ME}))'`,
 				cwd: tmp,
@@ -470,7 +458,7 @@ describe("sandbox/driver (lightweight isolation)", () => {
 				http: "http://127.0.0.1:9444",
 				https: "http://127.0.0.1:9444",
 				no: "127.0.0.1,localhost",
-				port: String(precRes.allocatedPort),
+				port: "1",
 				leafPort: String(precRes.allocatedPort),
 				keep: "preserved",
 			});

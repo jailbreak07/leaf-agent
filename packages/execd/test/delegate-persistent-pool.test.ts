@@ -229,6 +229,7 @@ describe("Round-2 Domain 1 Execd Delegate Remediation ([NEW-B1], [D1-B2], [NB-D1
 		const kBase = buildPersistentDelegateKey(base);
 		assert.equal(kBase.includes("sk-secret-alpha-12345"), false, "Raw delegateAuthEnv secret MUST NEVER appear in key (SHA-256 digest only)");
 		assert.notEqual(kBase, buildPersistentDelegateKey({ ...base, cwd: "/wt/sub2" }));
+		assert.notEqual(kBase, buildPersistentDelegateKey({ ...base, port: "3005" }));
 		assert.notEqual(kBase, buildPersistentDelegateKey({ ...base, extraArgs: ["--bar"] }));
 		assert.notEqual(kBase, buildPersistentDelegateKey({ ...base, seedHomeDir: "/seed/b" }));
 		assert.notEqual(kBase, buildPersistentDelegateKey({ ...base, writeScope: [] }));

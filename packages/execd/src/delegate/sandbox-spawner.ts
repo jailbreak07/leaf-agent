@@ -1,5 +1,5 @@
 // Lightweight ProcessSpawner bridging @leaf/harness onto @leaf/execd:
-// independent HOME (prepareSeededHome), proxy env forwarding, dynamic PORT allocation,
+// independent HOME (prepareSeededHome), proxy env forwarding, worktree port leases,
 // secret-stripped env sanitization, optional WorkerCapabilityProxy, and process-tree cleanup.
 
 import crypto from "node:crypto";
@@ -18,11 +18,12 @@ import {
 } from "../../../platform/src/index.ts";
 import { prepareWorkerProxySandboxPolicy } from "../capability/worker-proxy-policy.ts";
 import {
-	allocateDynamicPort, buildProxyEnv, ensureAccessibleChildTmpEnv, prepareStrictSandboxLaunch,
+	buildProxyEnv, ensureAccessibleChildTmpEnv, prepareStrictSandboxLaunch,
 	sanitizeSandboxChildEnv, SandboxUnavailableError, StrictSandboxDriver,
 	type SandboxBackend, type SandboxDriver, type SandboxPolicy,
 } from "../sandbox/driver.ts";
 import { validateExistingExtraWritableDirSync } from "../sandbox/bwrap-masks.ts";
+import { prepareWorktreePorts } from "../sandbox/port-lease.ts";
 import { resolveSeatbeltOarWrapperPath } from "../sandbox/seatbelt-oar-wrapper.ts";
 import { assertWithinWorktreeRoot } from "../worktree/driver.ts";
 
@@ -223,10 +224,14 @@ export class SandboxProcessSpawner implements ProcessSpawner {
 				this.opts.noProxy ?? policy.noProxy,
 			));
 
-			if (this.opts.allocatePort ?? policy.allocatePort) {
-				const port = await allocateDynamicPort();
-				this.lastAllocatedPort = port;
-				extraEnv.PORT = extraEnv.LEAF_PORT = String(port);
+			const ports = await prepareWorktreePorts(
+				policy.worktreeRoot, this.opts.baseEnv ?? process.env, extraEnv.PORT ?? req.env?.PORT,
+				this.opts.allocatePort ?? policy.allocatePort,
+			);
+			this.lastAllocatedPort = ports?.basePort;
+			if (ports) {
+				cleanups.push(async () => ports.release());
+				Object.assign(extraEnv, ports.env);
 			}
 
 			let effectivePolicy: SandboxPolicy = policy;
