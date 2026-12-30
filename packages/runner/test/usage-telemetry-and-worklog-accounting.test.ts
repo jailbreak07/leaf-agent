@@ -42,6 +42,7 @@ import { settleHarnessTurnHealth } from '../src/harness-turn-settlement.ts';
 import { buildAgyContinuityHistory } from '../src/harness-session-continuity.ts';
 import { executeNativeMode, toStructuredTurnFailure } from '../src/harness-turn-executors.ts';
 import { executeDelegateMode } from '../src/harness-delegate-executor.ts';
+import { extractDelegateUsage } from '../src/harness-usage-and-fatal.ts';
 import {
   createTurnStepCollector,
   forwardDelegateEventToLive,
@@ -3876,5 +3877,344 @@ describe('delegate:* CLI prefix normalization across usage-accounting & turn-tel
       (health.turnRetryAfterMs ?? 0) >= 60_000,
       `expected >= 60000ms backoff from terminal turn/completed frame, got ${String(health.turnRetryAfterMs)}`,
     );
+  });
+
+  it('preserves contextTokens and telemetry_conservation across single-step OAR turn_total, multi-step usage_update, delegate fold/abort, and cold-resume pre-dispatch replay', async () => {
+    // 1. extractDelegateUsage preserves contextTokens across split usage_update + prompt response events (both orders)
+    const forward = extractDelegateUsage({
+      exitCode: 0,
+      text: 'ok',
+      events: [
+        { type: 'usage', usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens: 120_000, usageKind: 'turn_total' } },
+        { type: 'usage', usage: { inputTokens: 101_200, outputTokens: 450, cacheReadTokens: 80_000, inputTokensIncludesCache: true, usageKind: 'turn_total' } },
+      ],
+    });
+    assert.equal(forward?.inputTokens, 101_200);
+    assert.equal(forward?.contextTokens, 120_000);
+
+    const reverse = extractDelegateUsage({
+      exitCode: 0,
+      text: 'ok',
+      events: [
+        { type: 'usage', usage: { inputTokens: 101_200, outputTokens: 450, cacheReadTokens: 80_000, inputTokensIncludesCache: true, usageKind: 'turn_total' } },
+        { type: 'usage', usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens: 125_000, usageKind: 'turn_total' } },
+      ],
+    });
+    assert.equal(reverse?.inputTokens, 101_200);
+    assert.equal(reverse?.contextTokens, 125_000);
+
+    // 2. executeDelegateMode preserves contextTokens across non-step usage_update -> prompt usage on abort & omitted result context
+    const delTmp = makeTmpDir('leaf-del-fold-ctx-');
+    try {
+      const abortCtrl = new AbortController();
+      const abortedOutcome = await executeDelegateMode({
+        params: {
+          actor: { id: 'w-del-fold', kind: 'worker', workDir: delTmp, model: 'delegate:agy' },
+          peekedInbox: [],
+          store: { inbox: { listSentByActor: () => [], sentSince: () => [] } },
+          client: {},
+          tracesDir: delTmp,
+          turnId: 'turn-del-fold-abort',
+          sessionId: 'sess-del-fold',
+          turnAbort: abortCtrl,
+          getInterrupted: () => ({ interrupted: true, reason: 'user_abort' }),
+          live: { emit() {}, emitDelta() {} },
+        } as never,
+        rawCli: 'agy',
+        engine: 'delegate:agy',
+        wtInfo: { worktreeRoot: delTmp, delegateCwd: delTmp },
+        env: {},
+        localRuntime: null,
+        resumeSessionId: null,
+        prompt: 'check fold',
+        buildFreshPrompt: () => 'check fold',
+        timeoutMs: 5_000,
+        watchdog: createTurnWatchdog(resolveTurnTimeoutPolicy({}), () => {}),
+        stepInterrupt: createStepBoundaryInterruptController(50, () => {}),
+        toolKeys: createActiveToolKeyTracker(),
+        stepCollector: createTurnStepCollector(),
+        toolNameByCallId: new Map(),
+        watchdogTimedOutReason: () => null,
+        delegateExec: {
+          async runDelegate(_req, onEvent) {
+            onEvent?.({
+              type: 'usage',
+              usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens: 120_000, usageKind: 'turn_total' },
+              contextWindow: 1_000_000,
+              ts: Date.now(),
+            });
+            onEvent?.({
+              type: 'usage',
+              usage: { inputTokens: 101_200, outputTokens: 450, cacheReadTokens: 80_000, inputTokensIncludesCache: true, usageKind: 'turn_total' },
+              ts: Date.now(),
+            });
+            abortCtrl.abort('user_abort');
+            throw Object.assign(new Error('aborted'), { code: 'ABORTED' });
+          },
+        },
+      });
+      assert.equal(abortedOutcome.aborted, true);
+      assert.equal(abortedOutcome.usage?.inputTokens, 101_200);
+      assert.equal(abortedOutcome.usage?.contextTokens, 120_000);
+
+      const omittedCtxOutcome = await executeDelegateMode({
+        params: {
+          actor: { id: 'w-del-fold', kind: 'worker', workDir: delTmp, model: 'delegate:agy' },
+          peekedInbox: [],
+          store: { inbox: { listSentByActor: () => [], sentSince: () => [] } },
+          client: {},
+          tracesDir: delTmp,
+          turnId: 'turn-del-omitted-ctx',
+          sessionId: 'sess-del-fold-2',
+          turnAbort: new AbortController(),
+          getInterrupted: () => ({ interrupted: false }),
+          live: { emit() {}, emitDelta() {} },
+        } as never,
+        rawCli: 'agy',
+        engine: 'delegate:agy',
+        wtInfo: { worktreeRoot: delTmp, delegateCwd: delTmp },
+        env: {},
+        localRuntime: null,
+        resumeSessionId: null,
+        prompt: 'check omitted result ctx',
+        buildFreshPrompt: () => 'check omitted result ctx',
+        timeoutMs: 5_000,
+        watchdog: createTurnWatchdog(resolveTurnTimeoutPolicy({}), () => {}),
+        stepInterrupt: createStepBoundaryInterruptController(50, () => {}),
+        toolKeys: createActiveToolKeyTracker(),
+        stepCollector: createTurnStepCollector(),
+        toolNameByCallId: new Map(),
+        watchdogTimedOutReason: () => null,
+        delegateExec: {
+          async runDelegate(_req, onEvent) {
+            onEvent?.({
+              type: 'usage',
+              usage: { inputTokens: 50_000, outputTokens: 200, contextTokens: 50_000, inputTokensIncludesCache: true, usageKind: 'turn_total' },
+              ts: Date.now(),
+            });
+            return {
+              exitCode: 0,
+              text: 'done',
+              externalSessionId: 'del-fold-sid',
+              usage: { inputTokens: 50_000, outputTokens: 200, inputTokensIncludesCache: true, usageKind: 'turn_total' },
+            };
+          },
+        },
+      });
+      assert.equal(omittedCtxOutcome.usage?.inputTokens, 50_000);
+      assert.equal(omittedCtxOutcome.usage?.contextTokens, 50_000);
+    } finally {
+      fs.rmSync(delTmp, { recursive: true, force: true });
+    }
+
+    // 3. Native runTurnLoop E2E: single-step OAR turn_total without usage_update, multi-step usage_update refresh,
+    //    and cold-resume pre-dispatch replayed usage_updated on failed turn all satisfy telemetry_conservation === 'ok'.
+    const tmpDir = makeTmpDir('leaf-oar-telemetry-conservation-');
+    const dbPath = path.join(tmpDir, 'state.db');
+    const tracesDir = path.join(tmpDir, 'traces');
+    const sockPath = path.join(tmpDir, 'kernel.sock');
+    const settingsPath = path.join(tmpDir, 'settings.json');
+    fs.mkdirSync(tracesDir, { recursive: true });
+    fs.writeFileSync(settingsPath, JSON.stringify({ runtimeMode: 'agy-cli', compactAtTokens: 300_000 }), 'utf8');
+
+    let turnIndex = 0;
+    const oarCaps: HarnessCapabilities = {
+      transport: 'rpc',
+      supportsResume: true,
+      supportsFork: false,
+      supportsSteer: 'none',
+      supportsInteractiveApprovals: false,
+      supportsUserQuestions: false,
+      supportsArtifacts: false,
+      supportsNativeSubagents: false,
+      supportsPersistentSession: false,
+      supportsEffort: false,
+      spawnsPerTurn: true,
+    };
+    const oarDriver: HarnessDriver = {
+      id: 'oar-agy',
+      continuationKey: 'agy',
+      capabilities: () => oarCaps,
+      async detect(): Promise<DriverInstallation> {
+        return { installed: true, version: '1.5.20' };
+      },
+      async open(): Promise<HarnessSessionSpi> {
+        const myTurn = turnIndex++;
+        const listeners = new Set<(rec: RawRecord) => void>();
+        const emitted: RawRecord[] = [];
+        let seq = 0;
+        const emitFrame = (frameType: string, events: RuntimeEventBody[]) => {
+          const rec: RawRecord = {
+            kind: 'frame',
+            sessionId: 'oar-root',
+            agentPath: [],
+            seq: ++seq,
+            receivedAt: Date.now(),
+            frameType,
+            native: {},
+            events,
+          };
+          emitted.push(rec);
+          for (const fn of listeners) fn(rec);
+        };
+        if (myTurn === 2) {
+          // Simulate pre-dispatch replay emitted during open() on cold resume before prompt() is dispatched.
+          emitFrame('oar/usage', [{
+            type: 'usage_updated',
+            usageKind: 'turn_total',
+            contextTokens: 120_000,
+            usage: { inputTokens: 50_000, outputTokens: 200, totalTokens: 50_200, contextTokens: 120_000, inputTokensIncludesCache: true, usageKind: 'turn_total' },
+          }]);
+        }
+        return {
+          driverId: 'oar-agy',
+          rootSessionId: 'oar-root',
+          externalSessionId: myTurn === 0 ? null : 'oar-agy-sess-1',
+          capabilities: oarCaps,
+          subscribeRaw(fn, subOpts) {
+            const afterSeq = subOpts?.afterSeq ?? 0;
+            for (const rec of emitted) {
+              if (rec.seq > afterSeq) fn(rec);
+            }
+            listeners.add(fn);
+            return () => { listeners.delete(fn); };
+          },
+          records() { return emitted; },
+          setInteractionHandler() {},
+          async queue(): Promise<ControlOutcome> { return { ok: true, requestId: `q-${myTurn}` }; },
+          async prompt(): Promise<ControlOutcome> {
+            if (myTurn === 0) {
+              // Turn 0: single-step OAR ACP turn_total without usage_update
+              emitFrame('oar/frame', [
+                { type: 'session_opened', externalSessionId: 'oar-agy-sess-1', resumed: false },
+                { type: 'text_delta', text: 'single step answer', provisional: false },
+                {
+                  type: 'usage_updated',
+                  usageKind: 'turn_total',
+                  usage: { inputTokens: 101_200, outputTokens: 450, cacheReadTokens: 80_000, totalTokens: 101_650, inputTokensIncludesCache: true, usageKind: 'turn_total' },
+                },
+                { type: 'turn_ended', outcome: 'completed', finalText: 'single step answer' },
+              ]);
+            } else if (myTurn === 1) {
+              // Turn 1: multi-step OAR ACP with step 1 usage_update (120k) -> tool -> step 2 usage_update (135k) -> prompt usage (255k, no ctx)
+              emitFrame('oar/frame', [
+                { type: 'session_opened', externalSessionId: 'oar-agy-sess-1', resumed: true },
+                {
+                  type: 'usage_updated',
+                  usageKind: 'turn_total',
+                  contextTokens: 120_000,
+                  contextWindow: 1_000_000,
+                  usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens: 120_000, usageKind: 'turn_total' },
+                },
+                { type: 'tool_started', callId: 'c1', toolName: 'bash', input: { raw: 'echo ok' } },
+                { type: 'tool_ended', callId: 'c1', toolName: 'bash', output: { raw: 'ok', isError: false } },
+                {
+                  type: 'usage_updated',
+                  usageKind: 'turn_total',
+                  contextTokens: 135_000,
+                  contextWindow: 1_000_000,
+                  usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, contextTokens: 135_000, usageKind: 'turn_total' },
+                },
+                {
+                  type: 'usage_updated',
+                  usageKind: 'turn_total',
+                  usage: { inputTokens: 255_000, outputTokens: 900, cacheReadTokens: 200_000, totalTokens: 255_900, inputTokensIncludesCache: true, usageKind: 'turn_total' },
+                },
+                { type: 'turn_ended', outcome: 'completed', finalText: 'multi step answer' },
+              ]);
+            } else {
+              // Turn 2: fails immediately after pre-dispatch replay without emitting fresh turn usage
+              emitFrame('oar/frame', [
+                {
+                  type: 'turn_ended',
+                  outcome: 'failed',
+                  failure: { kind: 'provider', message: 'upstream transient error', retryable: false },
+                },
+              ]);
+            }
+            return { ok: true, requestId: `p-${myTurn}` };
+          },
+          async abort(): Promise<ControlOutcome> { return { ok: true, requestId: `a-${myTurn}` }; },
+          async dispose(): Promise<void> {},
+        };
+      },
+    };
+    const registry = new HarnessDriverRegistry();
+    registry.register(oarDriver);
+
+    const kdb = openKernelDb(dbPath);
+    const server = new KernelServer(kdb, { socketPath: sockPath, idleSweepIntervalMs: 0 });
+    const kClient = new KernelClient(sockPath);
+    try {
+      await server.start();
+      await kClient.connect();
+      await kClient.request({
+        op: 'actor.upsert',
+        actor: {
+          id: 'agent-oar-cons',
+          kind: 'root',
+          name: 'OAR Conservation',
+          status: 'idle',
+          model: 'agy/gemini-4-neon',
+          workDir: tmpDir,
+          budgetCents: 10_000,
+        },
+      });
+
+      const runOne = async (sid: string, text: string) => {
+        await kClient.request({
+          op: 'inbox.post',
+          message: { targetActorId: 'agent-oar-cons', senderId: 'user', kind: 'user_message', payload: { text } },
+        });
+        return runTurnLoop({
+          dbPath,
+          tracesDir,
+          socketPath: sockPath,
+          actorId: 'agent-oar-cons',
+          sessionId: sid,
+          settingsPath,
+          harnessRegistry: registry,
+          harnessDriverId: 'oar-agy',
+          retryMaxAttempts: 1,
+          env: { ...process.env, LEAF_DISABLE_LOCAL_RUNTIME_ENV: '1' },
+        });
+      };
+
+      const r0 = await runOne('oar-s1', 'turn 0');
+      assert.equal(r0.status, 'completed', r0.reason);
+      const r1 = await runOne('oar-s2', 'turn 1');
+      assert.equal(r1.status, 'completed', r1.reason);
+      const r2 = await runOne('oar-s3', 'turn 2');
+      assert.equal(r2.status, 'failed', r2.reason);
+
+      const ro = new ReadOnlyLocalStore({ dbPath, tracesDir });
+      try {
+        const asst = ro.messages.listByActor('agent-oar-cons').filter((m) => m.role === 'assistant');
+        assert.equal(asst.length, 3);
+        // Turn 0: single-step OAR turn_total populates exact contextTokens
+        assert.equal(asst[0]!.meta?.inputTokens, 101_200);
+        assert.equal(asst[0]!.meta?.contextTokens, 101_200);
+        assert.equal((asst[0]!.meta?.usage as { contextTokens?: number } | undefined)?.contextTokens, 101_200);
+        // Turn 1: step-2 usage_update refreshes lastStepContextTokens to 135k (not stale 120k, not 255k sum)
+        assert.equal(asst[1]!.meta?.inputTokens, 255_000);
+        assert.equal(asst[1]!.meta?.contextTokens, 135_000);
+        assert.equal((asst[1]!.meta?.usage as { contextTokens?: number } | undefined)?.contextTokens, 135_000);
+        // Turn 2: pre-dispatch replay never bleeds phantom inputTokens without contextTokens
+        assert.equal(asst[2]!.meta?.inputTokens, undefined);
+        assert.equal(asst[2]!.meta?.usage, undefined);
+      } finally {
+        ro.close();
+      }
+
+      const inv = evaluateConservationInvariants(kdb.raw, { actorId: 'agent-oar-cons', actorKind: 'root' });
+      const tel = inv.checks.find((c) => c.law === 'telemetry_conservation')!;
+      assert.equal(tel.status, 'ok', `expected telemetry_conservation ok, got: ${tel.summary}`);
+      assert.equal(tel.count, 0);
+    } finally {
+      await kClient.close();
+      await server.close();
+      kdb.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

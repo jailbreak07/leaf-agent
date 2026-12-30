@@ -6,6 +6,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { createExecdClient } from '../../execd/src/index.ts';
 import { KernelClient, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
+import { evaluateConservationInvariants } from '../../kernel/src/protocol/handlers/diagnostics-invariants.ts';
 import { extractPromptTokensFromTuple } from '../../store/src/index.ts';
 import {
   findPriorDelegateSession,
@@ -811,5 +812,123 @@ describe('ACP Antigravity usage accounting & stale session recovery', () => {
     } as unknown as ReadOnlyLocalStore;
     const prior = findPriorDelegateSession(fakeStore, 'a1', 'agy');
     assert.equal(prior.sessionId, null);
+  });
+
+  it('populates single-step ACP turn_total contextTokens when usage_update is absent and keeps telemetry_conservation ok', async () => {
+    const tmp = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-acp-single-step-ctx-')));
+    const dbPath = path.join(tmp, 'state.db');
+    const tracesDir = path.join(tmp, 'traces');
+    const kernelSock = path.join(tmp, 'kernel.sock');
+    const execdSock = path.join(tmp, 'execd.sock');
+    const workDir = path.join(tmp, 'worktree');
+    const homesRoot = path.join(tmp, 'homes');
+    const statePath = path.join(tmp, 'acp-state.json');
+    const logPath = path.join(tmp, 'acp-log.jsonl');
+    await fsp.mkdir(tracesDir, { recursive: true });
+    await fsp.mkdir(workDir, { recursive: true });
+    await fsp.mkdir(homesRoot, { recursive: true });
+
+    // Omit contextUsed so mock-agy emits only session/prompt response usage (no usage_update).
+    const usages: MockAcpUsageSpec[] = [
+      { inputTokens: 82_000, cachedReadTokens: 60_000, outputTokens: 320, totalTokens: 82_320 },
+    ];
+    fs.writeFileSync(statePath, JSON.stringify({ nextId: 0, listEmpty: false, sessions: [], promptIndex: 0, usages }), 'utf8');
+
+    const mockAgy = writeMockAcpBinary(tmp, 'mock-agy-no-ctx-update.mjs', {
+      provider: 'agy',
+      statePath,
+      logPath,
+      defaultModel: 'gemini-4-neon',
+    });
+
+    const db = openKernelDb(dbPath);
+    const kernel = new KernelServer(db, { socketPath: kernelSock, tracesDir });
+    await kernel.start();
+    const kc = new KernelClient(kernelSock);
+    await kc.connect();
+
+    const execdEnv: NodeJS.ProcessEnv = {
+      PATH: process.env.PATH,
+      HOME: tmp,
+      TMPDIR: tmp,
+      LEAF_DELEGATE_AGY_BIN: mockAgy,
+      LEAF_AGY_BIN: mockAgy,
+      LEAF_PERSISTENT_DELEGATE_HOMES_ROOT: homesRoot,
+      LEAF_DISABLE_LOCAL_RUNTIME_ENV: '1',
+    };
+    const daemon = createTestExecdDaemon({
+      socketPath: execdSock,
+      env: execdEnv,
+      sandboxMode: 'local',
+      worktreeGc: false,
+      log() {},
+    });
+    await daemon.start();
+    const execdClient = createExecdClient({ socketPath: execdSock });
+
+    try {
+      await kc.request({
+        op: 'actor.upsert',
+        actor: { id: 'root', kind: 'root', name: 'root', model: 'delegate:agy/gemini-4-neon', status: 'idle' },
+      });
+      await kc.request({
+        op: 'actor.upsert',
+        actor: {
+          id: 'w-acp-single-step',
+          kind: 'worker',
+          parentId: 'root',
+          name: 'ACP Single Step Worker',
+          status: 'idle',
+          model: 'delegate:agy/gemini-4-neon',
+          workDir,
+          budgetCents: 10_000,
+        },
+      });
+      await kc.request({
+        op: 'inbox.post',
+        message: {
+          targetActorId: 'w-acp-single-step',
+          senderId: 'user',
+          kind: 'user_message',
+          payload: { text: 'single step without usage_update' },
+        },
+      });
+
+      const res = await runTurnLoop({
+        dbPath,
+        tracesDir,
+        socketPath: kernelSock,
+        actorId: 'w-acp-single-step',
+        sessionId: 'single-step-sess-1',
+        turnId: 'single-step-turn-1',
+        delegateExecutor: execdClient as unknown as DelegateExecutor,
+        requireSandboxedDelegate: true,
+        env: execdEnv,
+      });
+      assert.equal(res.status, 'completed', res.reason);
+
+      const ro = new ReadOnlyLocalStore({ dbPath, tracesDir });
+      try {
+        const asst = ro.messages.listByActor('w-acp-single-step').filter((m) => m.role === 'assistant');
+        assert.equal(asst.length, 1);
+        assert.equal(asst[0]!.meta?.inputTokens, 82_000);
+        assert.equal(asst[0]!.meta?.contextTokens, 82_000);
+        assert.equal((asst[0]!.meta?.usage as { contextTokens?: number } | undefined)?.contextTokens, 82_000);
+      } finally {
+        ro.close();
+      }
+
+      const inv = evaluateConservationInvariants(db.raw, { actorId: 'w-acp-single-step', actorKind: 'root' });
+      const tel = inv.checks.find((c) => c.law === 'telemetry_conservation')!;
+      assert.equal(tel.status, 'ok', `expected telemetry_conservation ok, got: ${tel.summary}`);
+      assert.equal(tel.count, 0);
+    } finally {
+      await execdClient.close().catch(() => {});
+      await daemon.close();
+      await kc.close();
+      await kernel.close();
+      db.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

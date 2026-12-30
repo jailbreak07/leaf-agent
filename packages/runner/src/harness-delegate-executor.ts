@@ -345,7 +345,8 @@ export async function executeDelegateMode(ctx: {
       eventStructuredFailure = candidate;
     };
     let directSawStepUsage: boolean | undefined;
-    let directLastStepContextTokens = 0, eventLastStepContextTokens = 0;
+    let directLastStepContextTokens = 0, eventLastStepContextTokens = 0, eventExplicitContextTokens = 0;
+    let sawStaleUsageEvent = false;
     let directContextWindowTokens: number | undefined;
     let directPromptDispatched: boolean | undefined;
     let directSawSubstantiveTurnOutput: boolean | undefined;
@@ -362,6 +363,8 @@ export async function executeDelegateMode(ctx: {
     let accumulatedEventUsage: DelegateUsage | null = null;
 
     const foldDelegateEventUsage = (rec: Record<string, unknown>): void => {
+      const isStale = rec.stale === true;
+      if (isStale) sawStaleUsageEvent = true;
       const rawParsed = extractDelegateUsage({ exitCode: 0, text: '', events: [rec] });
       if (!rawParsed) return;
       const topKind =
@@ -369,7 +372,7 @@ export async function executeDelegateMode(ctx: {
           ? rec.usageKind
           : undefined;
       const topCtx =
-        !rec.stale && typeof rec.contextTokens === 'number' && Number.isFinite(rec.contextTokens) && rec.contextTokens > 0
+        !isStale && typeof rec.contextTokens === 'number' && Number.isFinite(rec.contextTokens) && rec.contextTokens > 0
           ? Math.floor(rec.contextTokens)
           : undefined;
       const parsed: DelegateUsage = {
@@ -379,12 +382,21 @@ export async function executeDelegateMode(ctx: {
           ? { contextTokens: topCtx }
           : {}),
       };
+      const prev = accumulatedEventUsage;
+      const prevPosCtx =
+        prev?.contextTokens !== undefined && prev.contextTokens > 0 ? prev.contextTokens : undefined;
+      const parsedPosCtx =
+        !isStale && parsed.contextTokens !== undefined && parsed.contextTokens > 0
+          ? parsed.contextTokens
+          : undefined;
       if (parsed.usageKind === 'step') {
-        if (!accumulatedEventUsage || accumulatedEventUsage.usageKind !== 'step') {
-          accumulatedEventUsage = { ...parsed };
+        if (!prev || prev.usageKind !== 'step') {
+          accumulatedEventUsage = {
+            ...parsed,
+            ...(parsedPosCtx === undefined && prevPosCtx !== undefined ? { contextTokens: prevPosCtx } : {}),
+          };
           return;
         }
-        const prev = accumulatedEventUsage;
         const addOpt = (a?: number, b?: number) =>
           a !== undefined || b !== undefined ? (a ?? 0) + (b ?? 0) : undefined;
         const thinkingTokens = addOpt(prev.thinkingTokens, parsed.thinkingTokens);
@@ -395,10 +407,7 @@ export async function executeDelegateMode(ctx: {
           prev.costCents !== undefined || parsed.costCents !== undefined
             ? Math.round(((prev.costCents ?? 0) + (parsed.costCents ?? 0)) * 1e6) / 1e6
             : undefined;
-        const contextTokens =
-          parsed.contextTokens !== undefined && parsed.contextTokens > 0
-            ? parsed.contextTokens
-            : prev.contextTokens;
+        const contextTokens = parsedPosCtx ?? prevPosCtx;
         const inputTokensIncludesCache =
           parsed.inputTokensIncludesCache === prev.inputTokensIncludesCache
             ? parsed.inputTokensIncludesCache
@@ -426,7 +435,26 @@ export async function executeDelegateMode(ctx: {
         };
         return;
       }
-      accumulatedEventUsage = { ...parsed };
+      const isContextOnlyUpdate =
+        parsedPosCtx !== undefined &&
+        parsed.inputTokens === 0 &&
+        parsed.outputTokens === 0 &&
+        (parsed.cacheReadTokens ?? 0) === 0 &&
+        (parsed.cacheWriteTokens ?? 0) === 0 &&
+        (parsed.thinkingTokens ?? 0) === 0 &&
+        (parsed.costCents ?? 0) === 0;
+      if (isContextOnlyUpdate && prev) {
+        accumulatedEventUsage = {
+          ...prev,
+          contextTokens: parsedPosCtx,
+          ...(parsed.billingMode !== undefined ? { billingMode: parsed.billingMode } : {}),
+        };
+        return;
+      }
+      accumulatedEventUsage = {
+        ...parsed,
+        ...(parsedPosCtx === undefined && prevPosCtx !== undefined ? { contextTokens: prevPosCtx } : {}),
+      };
     };
 
     const ensureRpcSpawnFallback = (): void => {
@@ -575,6 +603,7 @@ export async function executeDelegateMode(ctx: {
                 ctx.onLiveContextTokens?.(explicitCtx, eventContextWindowTokens);
               }
             } else if (explicitCtx !== undefined) {
+              eventExplicitContextTokens = explicitCtx;
               const isContextOnlyUpdate =
                 kind === 'turn_total' &&
                 (pos(u.inputTokens) ?? 0) === 0 &&
@@ -612,7 +641,8 @@ export async function executeDelegateMode(ctx: {
       directLastStepContextTokens = 0; directContextWindowTokens = undefined;
       directPromptDispatched = undefined; directSawSubstantiveTurnOutput = undefined;
       rpcPromptDispatched = false; rpcSpawnReadySeen = false; rpcSentAtMs = 0;
-      eventSawStepUsage = false; eventLastStepContextTokens = 0;
+      eventSawStepUsage = false; eventLastStepContextTokens = 0; eventExplicitContextTokens = 0;
+      sawStaleUsageEvent = false;
       eventContextWindowTokens = undefined;
       nativeCompaction = undefined;
       eventCapturedSessionId = null; lastUsageEvent = null; accumulatedEventUsage = null;
@@ -834,10 +864,45 @@ export async function executeDelegateMode(ctx: {
 
     const primaryText = (delegateRes.text ?? '').trim();
     const stderr = (delegateRes.stderr ?? '').trim();
-    const usage =
+    const resolvedToolCallsCount = Math.max(
+      toolCallsCount,
+      countDelegateBatchToolEvents(delegateRes.events),
+      getStepCollectorStepsSince(stepCollector, stepCheckpoint).filter((s) => s.kind === 'tool').length,
+    );
+    const rawResolvedUsage =
       extractDelegateUsage(delegateRes) ??
       accumulatedEventUsage ??
       (lastUsageEvent ? extractDelegateUsage({ exitCode: delegateRes.exitCode, text: '', events: [lastUsageEvent] }) : undefined);
+    const cumulativeUsage = rawResolvedUsage ? isCumulativeSessionUsage({ usage: rawResolvedUsage, rawCli }) : false;
+    let usage = rawResolvedUsage;
+    if (
+      usage &&
+      !(typeof usage.contextTokens === 'number' && Number.isFinite(usage.contextTokens) && usage.contextTokens > 0) &&
+      !cumulativeUsage
+    ) {
+      const observedCtx =
+        directSawStepUsage !== undefined
+          ? (directLastStepContextTokens > 0 ? directLastStepContextTokens : 0)
+          : (eventLastStepContextTokens > 0 ? eventLastStepContextTokens : eventExplicitContextTokens);
+      if (observedCtx > 0) {
+        usage = { ...usage, contextTokens: observedCtx };
+      } else if (
+        directSawStepUsage === undefined &&
+        usage.usageKind === 'turn_total' &&
+        resolvedToolCallsCount === 0 &&
+        !sawStaleUsageEvent &&
+        usage.inputTokens > 0
+      ) {
+        const singleStepCtx = Math.floor(
+          usage.inputTokensIncludesCache === true
+            ? Math.max(usage.inputTokens, (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0))
+            : usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0),
+        );
+        if (singleStepCtx > 0) {
+          usage = { ...usage, contextTokens: singleStepCtx };
+        }
+      }
+    }
     const rawCapturedSid = extractExternalSessionId(delegateRes) ?? eventCapturedSessionId;
     const usageOwnerSessionId = clearMismatchedSessionId ? (recoveredUsageOwnerSessionId ?? rawCapturedSid) : rawCapturedSid;
     capturedSessionId = clearMismatchedSessionId ? null : rawCapturedSid;
@@ -852,18 +917,12 @@ export async function executeDelegateMode(ctx: {
     });
     lifecycleSettled = settled.lifecycleSettled; retainedSessionHandle = settled.retainedSessionHandle; retainedProcessExited = settled.retainedProcessExited;
 
-    const cumulativeUsage = usage ? isCumulativeSessionUsage({ usage, rawCli }) : false;
     const resolvedSawStepUsage = directSawStepUsage !== undefined
       ? directSawStepUsage
       : eventSawStepUsage || (!cumulativeUsage && usage?.usageKind !== 'turn_total' && Boolean(usage?.contextTokens && usage.contextTokens > 0));
     const resolvedLastStepContextTokens = directSawStepUsage !== undefined
       ? directLastStepContextTokens
       : eventSawStepUsage ? eventLastStepContextTokens : resolvedSawStepUsage ? (usage?.contextTokens ?? 0) : 0;
-    const resolvedToolCallsCount = Math.max(
-      toolCallsCount,
-      countDelegateBatchToolEvents(delegateRes.events),
-      getStepCollectorStepsSince(stepCollector, stepCheckpoint).filter((s) => s.kind === 'tool').length,
-    );
     pendingAttempt.current = null;
 
     const resolvedContextWindowTokens = directContextWindowTokens ?? validContextWindow(delegateRes.usage?.contextWindow) ?? eventContextWindowTokens;

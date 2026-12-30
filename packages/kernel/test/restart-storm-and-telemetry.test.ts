@@ -1257,6 +1257,69 @@ describe('telemetry_conservation & observability export parity', () => {
     }
   });
 
+  it('boundary.commit normalizeMessageMeta strips non-positive top-level contextTokens symmetrically with usage.contextTokens', async () => {
+    const k = await startTestKernel({ prefix: 'leaf-norm-top-ctx-', serverOptions: { sandboxMode: 'local' } });
+    try {
+      await k.client.request({
+        op: 'actor.upsert',
+        actor: { id: 'agent1', kind: 'root', name: 'Root', status: 'idle' },
+      });
+      await k.client.request({
+        op: 'boundary.commit',
+        boundary: {
+          actorId: 'agent1',
+          messages: [
+            {
+              id: 'msg:top-zero-exempt',
+              role: 'assistant',
+              kind: 'assistant',
+              summary: 'aborted 0-step cumulative fallback with explicit top-level 0',
+              meta: {
+                runtimeMode: 'agy-cli',
+                aborted: true,
+                timedOut: false,
+                errorCode: 'user_abort',
+                timing: { toolCallCount: 0 },
+                sessionCumulativeUsage: { inputTokens: 10_000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 10_100 },
+                contextTokens: 0,
+                usage: { inputTokens: 1_500, outputTokens: 50, contextTokens: 0 },
+                inputTokens: 1_500,
+              },
+            },
+            {
+              id: 'msg:top-pos-promoted',
+              role: 'assistant',
+              kind: 'assistant',
+              summary: 'positive top-level contextTokens promoted to usage.contextTokens',
+              meta: {
+                contextTokens: 48_000,
+                usage: { inputTokens: 48_000, outputTokens: 120 },
+              },
+            },
+          ],
+        },
+      });
+
+      const rows = k.db.raw
+        .prepare(`SELECT id, meta FROM messages_meta WHERE actor_id = 'agent1' ORDER BY id ASC`)
+        .all() as Array<{ id: string; meta: string }>;
+      assert.equal(rows.length, 2);
+      const mPos = JSON.parse(rows[0]!.meta) as { contextTokens?: number; usage?: { contextTokens?: number } };
+      const mZero = JSON.parse(rows[1]!.meta) as { contextTokens?: number; usage?: { contextTokens?: number } };
+      assert.equal(mPos.contextTokens, 48_000);
+      assert.equal(mPos.usage?.contextTokens, 48_000);
+      assert.equal(mZero.contextTokens, undefined);
+      assert.equal(mZero.usage?.contextTokens, undefined);
+
+      const report = evaluateConservationInvariants(k.db.raw, { actorId: 'agent1', actorKind: 'root' });
+      const tel = report.checks.find((c) => c.law === 'telemetry_conservation')!;
+      assert.equal(tel.status, 'ok', `expected telemetry_conservation ok, got: ${tel.summary}`);
+      assert.equal(tel.count, 0);
+    } finally {
+      await k.cleanup();
+    }
+  });
+
   it('preserves 100% runtime export parity after observability decompression', () => {
     for (const key of [
       'buildObservabilityPullSummary',

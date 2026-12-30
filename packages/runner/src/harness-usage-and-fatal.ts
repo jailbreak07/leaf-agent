@@ -92,26 +92,80 @@ function parseUsagePreservingOptional(raw: unknown): DelegateUsage | undefined {
   };
 }
 
+function positiveContextFromEvent(ev: Record<string, unknown>): number | undefined {
+  if (ev.stale) return undefined;
+  const raw = ev.contextTokens ?? ev.context_tokens;
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : undefined;
+}
+
+function isContextOnlyUsage(u: DelegateUsage): boolean {
+  return (
+    u.contextTokens !== undefined &&
+    u.contextTokens > 0 &&
+    u.inputTokens === 0 &&
+    u.outputTokens === 0 &&
+    (u.cacheReadTokens ?? 0) === 0 &&
+    (u.cacheWriteTokens ?? 0) === 0 &&
+    (u.thinkingTokens ?? 0) === 0 &&
+    (u.costCents ?? 0) === 0
+  );
+}
+
 export function extractDelegateUsage(res: DelegateExecutionResult): DelegateUsage | undefined {
   if (res.usage) {
     const { inputTokens = 0, outputTokens = 0 } = res.usage;
     return parseUsagePreservingOptional(res.usage) ?? { ...res.usage, inputTokens, outputTokens };
   }
+  let latestUsage: DelegateUsage | undefined;
+  let latestStale = false;
+  let latestContextOnlyCtx: number | undefined;
   for (let i = (res.events?.length ?? 0) - 1; i >= 0; i -= 1) {
     const ev = asObj(res.events![i]);
     if (!ev) continue;
-    if (ev.type === 'usage' || ev.type === 'usage_updated') {
-      const p = parseUsagePreservingOptional(ev.usage ?? ev);
-      if (p && ev.stale) delete p.contextTokens;
-      if (p) return p;
+    let parsed: DelegateUsage | undefined;
+    const isUsageEvent = ev.type === 'usage' || ev.type === 'usage_updated';
+    if (isUsageEvent) {
+      parsed = parseUsagePreservingOptional(ev.usage ?? ev);
+      if (parsed) {
+        if (ev.stale) {
+          delete parsed.contextTokens;
+        } else if (!(parsed.contextTokens && parsed.contextTokens > 0)) {
+          const topCtx = positiveContextFromEvent(ev);
+          if (topCtx !== undefined) parsed.contextTokens = topCtx;
+        }
+      }
+    } else {
+      const data = asObj(ev.data) ?? ev;
+      if (data.usage) {
+        parsed = parseUsagePreservingOptional(data.usage);
+        if (parsed && ev.stale) delete parsed.contextTokens;
+      }
     }
-    const data = asObj(ev.data) ?? ev;
-    if (data.usage) {
-      const p = parseUsagePreservingOptional(data.usage);
-      if (p) return p;
+    if (!parsed) continue;
+    if (!latestUsage) {
+      if (isContextOnlyUsage(parsed)) {
+        latestContextOnlyCtx = parsed.contextTokens;
+        latestUsage = parsed;
+        continue;
+      }
+      latestUsage = parsed;
+      latestStale = Boolean(ev.stale);
+      if (latestStale || (latestUsage.contextTokens !== undefined && latestUsage.contextTokens > 0)) {
+        return latestUsage;
+      }
+      continue;
+    }
+    if (latestContextOnlyCtx !== undefined && !isContextOnlyUsage(parsed)) {
+      return { ...parsed, contextTokens: latestContextOnlyCtx };
+    }
+    if (!latestStale && !(latestUsage.contextTokens && latestUsage.contextTokens > 0)) {
+      const isSubagent = Array.isArray(ev.agentPath) && ev.agentPath.length > 0;
+      if (!ev.stale && !isSubagent && parsed.contextTokens !== undefined && parsed.contextTokens > 0) {
+        return { ...latestUsage, contextTokens: parsed.contextTokens };
+      }
     }
   }
-  return undefined;
+  return latestUsage;
 }
 
 function extractAccountFatalRecord(

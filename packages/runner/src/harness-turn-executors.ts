@@ -975,6 +975,10 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
   let resultTextFromSyntheticEnd = false;
   let capturedSessionId: string | null = cfg.resumeSid ?? null;
   let sawTurnUsage = false;
+  let sawRootUsage = false;
+  let sawSubagentUsage = false;
+  let sawToolCall = false;
+  let turnTotalUsageCount = 0;
   let sawStepUsage = false;
   let lastStepContextTokens = 0;
   let turnContextTokens: number | undefined;
@@ -1366,7 +1370,10 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
       if (rec.kind !== 'frame') return;
       workerLifecycle?.observeEvent(params.actor.id, rec);
       if (!isRootAgent) {
-        if (sawOurTurnStart && rec.events.some(ev => ev.type === 'usage_updated')) sawTurnUsage = true;
+        if (promptDispatched && sawOurTurnStart && rec.events.some(ev => ev.type === 'usage_updated')) {
+          sawTurnUsage = true;
+          sawSubagentUsage = true;
+        }
         return;
       }
 
@@ -1463,7 +1470,10 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
         if ((ev.type === 'turn_ended' || ev.type === 'compaction_updated') && isMismatchedTurnEnd) continue;
         if ((ev.type === 'compaction_updated' || ev.type === 'usage_updated') &&
             (!promptDispatched || context.stale || sawTurnEnd || isMismatchedTurnEnd)) {
-          if (ev.type === 'usage_updated') { rejectedContext = true; sawTurnUsage = true; }
+          if (ev.type === 'usage_updated') {
+            rejectedContext = true;
+            if (promptDispatched && !isMismatchedTurnEnd && !context.mismatched) sawTurnUsage = true;
+          }
           continue;
         }
         if (!isDelegateDirect) {
@@ -1500,7 +1510,7 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
           if (isDelegateDirect) currentSegmentBuf.push(ev.text);
           else { timingTracker?.markFirstStreamEvent(rec.receivedAt); params.live.emitDelta('token', ev.text, INTERNAL_WORKLOG_META); cfg.onEmitStream?.({ type: 'text_delta', text: ev.text }); }
         } else if (ev.type === 'tool_started') {
-          if (promptDispatched) sawSubstantiveTurnOutput = true;
+          if (promptDispatched) { sawSubstantiveTurnOutput = true; sawToolCall = true; }
           activity.start(ev.callId, ev.toolName, ev.input);
           deliverablesTracker?.onToolStarted(ev);
           if (isDelegateDirect) flushDelegateSegment();
@@ -1533,7 +1543,7 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
             cfg.onBumpStreamEvents?.();
           }
         } else if (ev.type === 'tool_ended') {
-          if (promptDispatched) sawSubstantiveTurnOutput = true;
+          if (promptDispatched) { sawSubstantiveTurnOutput = true; sawToolCall = true; }
           activity.end(ev.callId);
           deliverablesTracker?.onToolEnded(ev);
           if (isDelegateDirect) flushDelegateSegment();
@@ -1548,6 +1558,7 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
           forwardDelegateEventToLive({ ...ev, ts: rec.receivedAt }, params.live);
         } else if (ev.type === 'usage_updated') {
           sawTurnUsage = true;
+          sawRootUsage = true;
           const nativeBillingMode =
             rec.native && typeof rec.native === 'object'
               ? (rec.native as { billingMode?: unknown }).billingMode
@@ -1567,6 +1578,15 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
           if (ev.stale || (rec.frameType === 'codex/turn.completed' && usageKind === 'turn_total' && !explicitNativeCtx)) {
             rejectedContext = true;
             continue;
+          }
+          if (
+            usageKind === 'turn_total' &&
+            (ev.usage.inputTokens > 0 ||
+              ev.usage.outputTokens > 0 ||
+              (ev.usage.cacheReadTokens ?? 0) > 0 ||
+              (ev.usage.cacheWriteTokens ?? 0) > 0)
+          ) {
+            turnTotalUsageCount += 1;
           }
           observedContextWindow = validContextWindow(ev.contextWindow) ?? observedContextWindow;
           const rawAuthCtx = ev.contextTokens ?? ev.usage.contextTokens;
@@ -1606,7 +1626,7 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
             turnContextTokens = authCtx;
             if (!isResultFrame) liveStepCtx = authCtx;
           } else if (!isResultFrame && isAuthEventCtx && authCtx !== undefined) {
-            turnContextTokens = liveStepCtx = authCtx;
+            lastStepContextTokens = turnContextTokens = liveStepCtx = authCtx;
           }
           if (liveStepCtx !== undefined && liveStepCtx > 0) {
             if (authCtx !== undefined) {
@@ -1763,7 +1783,7 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
     }
     const useAfterTurnDelivery = Boolean(activeWarmHandle && !exited && (awaitingSpontaneousEnd || session.status().value.state === 'running'));
     if (useAfterTurnDelivery && !awaitingSpontaneousEnd) { awaitingSpontaneousEnd = true; sawOurTurnStart = false; }
-    if (!useAfterTurnDelivery && !awaitingSpontaneousEnd && !requireTurnStartedOnWarm && !sawOurTurnStart) {
+    if (!useAfterTurnDelivery && !awaitingSpontaneousEnd && !requireTurnStartedOnWarm) {
       preTurnUsage = session.usage().value.withChildren;
       sawOurTurnStart = true;
     }
@@ -1939,7 +1959,36 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
       if (!delta) return undefined;
       const { base, effKind, skipDelta } = delta;
       const rawRootCtx = !rejectedContext && !skipDelta && typeof base.contextTokens === 'number' && Number.isFinite(base.contextTokens) && base.contextTokens > 0 ? Math.floor(base.contextTokens) : undefined;
-      const resolvedCtx = turnContextTokens ?? (!skipDelta ? lastAuthoritativeCtx : undefined) ?? rawRootCtx;
+      const warmSubagentRootCtx =
+        !rejectedContext &&
+        !sawRootUsage &&
+        sawSubagentUsage &&
+        activeWarmHandle &&
+        typeof preTurnUsage?.contextTokens === 'number' &&
+        Number.isFinite(preTurnUsage.contextTokens) &&
+        preTurnUsage.contextTokens > 0
+          ? Math.floor(preTurnUsage.contextTokens)
+          : undefined;
+      const singleStepTurnTotalCtx =
+        !rejectedContext &&
+        !skipDelta &&
+        effKind === 'turn_total' &&
+        !sawToolCall &&
+        !sawSubagentUsage &&
+        turnTotalUsageCount <= 1 &&
+        base.inputTokens > 0
+          ? Math.floor(
+              base.inputTokensIncludesCache === true
+                ? Math.max(base.inputTokens, (base.cacheReadTokens ?? 0) + (base.cacheWriteTokens ?? 0))
+                : base.inputTokens + (base.cacheReadTokens ?? 0) + (base.cacheWriteTokens ?? 0),
+            )
+          : undefined;
+      const resolvedCtx =
+        turnContextTokens ??
+        (!skipDelta ? lastAuthoritativeCtx : undefined) ??
+        rawRootCtx ??
+        warmSubagentRootCtx ??
+        singleStepTurnTotalCtx;
       return {
         inputTokens: base.inputTokens, outputTokens: base.outputTokens,
         ...(base.thinkingTokens ? { thinkingTokens: base.thinkingTokens } : {}),

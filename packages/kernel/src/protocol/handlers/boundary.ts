@@ -594,9 +594,10 @@ function normalizeMessageMeta(
         ? topContextTokens
         : undefined;
   const hasPositiveContext = resolvedContextTokens !== undefined && resolvedContextTokens > 0;
+  const { contextTokens: _rawTopCtx, ...restNextMeta } = nextMeta;
   const { contextTokens: _rawUsageCtx, ...restExistingUsage } = existingUsage ?? {};
   return {
-    ...nextMeta,
+    ...restNextMeta,
     ...(hasPositiveContext ? { contextTokens: resolvedContextTokens } : {}),
     usage: {
       ...restExistingUsage,
