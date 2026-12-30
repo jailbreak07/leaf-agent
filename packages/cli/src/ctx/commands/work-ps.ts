@@ -54,6 +54,7 @@ const PS_DEFAULT_RECENT_IDLE_WINDOW_MS = 2 * 3600_000;
 const PS_DEFAULT_RECENT_HELD_WINDOW_MS = 24 * 3600_000;
 const PS_USAGE =
   'ctx ps [--all] [--full] [--project ID] [--parent ID] [--grep TEXT] [--since DUR|ISO] [--status CSV] [--kind CSV] [--limit N] [--page N] [--timers [--waits] | --waits | --bg | --pipeline] [--json]';
+const PS_PIPELINE_USAGE = 'Usage: ctx ps --pipeline [--parent ID] [--limit N] [--json]';
 
 function parseValidatedCsvFlag(
   parsed: ParsedCliArgs,
@@ -266,14 +267,33 @@ export async function cmdPs(argv: string[], ctxEnv: CtxEnv): Promise<number> {
   const parsed = parseCliArgs(argv, {
     booleanFlags: ['all', 'full', 'timers', 'waits', 'bg', 'pipeline'],
   });
-  if (getBoolFlag(parsed, 'help')) {
-    process.stdout.write(`Usage: ${PS_USAGE}\n`);
-    return 0;
-  }
   const wantTimers = getBoolFlag(parsed, 'timers');
   const wantWaits = getBoolFlag(parsed, 'waits');
   const wantBg = getBoolFlag(parsed, 'bg');
   const wantPipeline = getBoolFlag(parsed, 'pipeline');
+  if (getBoolFlag(parsed, 'help')) {
+    if (wantPipeline && !wantTimers && !wantWaits && !wantBg) {
+      process.stdout.write(`${PS_PIPELINE_USAGE}\n`);
+      return 0;
+    }
+    if (wantTimers && !wantPipeline && !wantBg) {
+      const rest = stripLongFlags(argv, ['timers', 'waits', 'bg']);
+      const { cmdTimers } = await import('./inbox.ts');
+      return cmdTimers(rest, ctxEnv);
+    }
+    if (wantWaits && !wantTimers && !wantPipeline && !wantBg) {
+      const rest = stripLongFlags(argv, ['timers', 'waits', 'bg']);
+      const { cmdWaitList } = await import('./wait-list.ts');
+      return cmdWaitList(rest, ctxEnv);
+    }
+    if (wantBg && !wantTimers && !wantWaits && !wantPipeline) {
+      const rest = stripLongFlags(argv, ['timers', 'waits', 'bg']);
+      const { cmdBgList } = await import('./wait-list.ts');
+      return cmdBgList(rest, ctxEnv);
+    }
+    process.stdout.write(`Usage: ${PS_USAGE}\n`);
+    return 0;
+  }
   if (wantPipeline && (wantTimers || wantWaits || wantBg)) {
     throw new Error(`Cannot combine --pipeline with --timers, --waits, or --bg. Example: ${PS_USAGE}`);
   }
@@ -639,7 +659,7 @@ export async function cmdPs(argv: string[], ctxEnv: CtxEnv): Promise<number> {
   return 0;
 }
 
-const HOLD_USAGE = 'Usage: ctx actor hold <actorId> [--reason TEXT] [--json]';
+const HOLD_USAGE = 'Usage: ctx actor hold <actorId> [--off] [--reason TEXT] [--json]';
 const HOLD_FLAGS = new Set(['help', 'json', 'reason']);
 const RESUME_USAGE = 'Usage: ctx actor resume <actorId> [--json]';
 const RESUME_FLAGS = new Set(['help', 'json']);

@@ -600,12 +600,9 @@ export async function cmdCompact(argv: string[], ctxEnv: CtxEnv): Promise<number
 
 export async function cmdStatus(argv: string[], ctxEnv: CtxEnv): Promise<number> {
   const parsed = parseCliArgs(argv, { booleanFlags: ['diag', 'summary', 'refresh'] });
-  if (getBoolFlag(parsed, 'help')) {
-    process.stdout.write(`${STATUS_USAGE}\n`);
-    return 0;
-  }
+  const wantHelp = getBoolFlag(parsed, 'help');
   if (getBoolFlag(parsed, 'diag')) {
-    if (parsed.flags.has('actor')) {
+    if (!wantHelp && parsed.flags.has('actor')) {
       throw new Error(
         '--actor is not supported with --diag on "ctx status" (diagnostics are system-wide).',
       );
@@ -613,6 +610,10 @@ export async function cmdStatus(argv: string[], ctxEnv: CtxEnv): Promise<number>
     const rest = stripLongFlags(argv, ['diag']);
     const { cmdDiag } = await import('./diag.ts');
     return cmdDiag(rest, ctxEnv);
+  }
+  if (wantHelp) {
+    process.stdout.write(`${STATUS_USAGE}\n`);
+    return 0;
   }
   const diagOnlyProvided = STATUS_DIAG_ONLY_FLAGS.filter((k) =>
     STATUS_DIAG_ONLY_BOOL_FLAGS.has(k) ? getBoolFlag(parsed, k) : parsed.flags.has(k),
