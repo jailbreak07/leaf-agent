@@ -86,6 +86,8 @@ const REUNIFIED_DEEP_MODULES: readonly ReunifiedModuleSpec[] = [
   {
     modulePath: 'packages/adapter-feishu/src/adapter.ts',
     removedSibling: 'packages/adapter-feishu/src/adapter-events.ts',
+    // The public entry point re-exports FeishuAdapter from the adapter/ modules.
+    minimumLoc: 1,
     requiredRuntimeExports: ['FeishuAdapter'],
   },
   {
