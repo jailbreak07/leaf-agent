@@ -13,9 +13,9 @@ import {
 import { createStoreEmbedResolver } from '../../store/src/embed-resolver.ts';
 import { safeParseJson } from '../../store/src/json.ts';
 import { formatInboxBody } from './inbox-attachments.ts';
-import { budgetInboxBatch, formatIssueRevisitText, wrapChannelBody } from './harness-inbox-format.ts';
+import { budgetInboxBatch, formatIssueRevisitText, WORKER_REPORT_OVERFLOW_THRESHOLD_CHARS, wrapChannelBody } from './harness-inbox-format.ts';
 import { normalizeAgyEffort, type AgyEffortLevel } from './harness-turn-helpers.ts';
-import { expandEmbeds, type EmbedResolver } from './pi-core/embed.ts';
+import { createEmbedExpansionState, expandEmbeds, type EmbedExpansionState, type EmbedResolver } from './pi-core/embed.ts';
 import { estimateTokens } from './pi-core/freeze.ts';
 import { asObj } from './runner-primitives.ts';
 import type { ActorRecord, InboxRecord, ReadOnlyLocalStore } from './store-ro.ts';
@@ -129,14 +129,24 @@ export interface PendingInboxPersistEntry {
   readonly payloadMeta?: Record<string, unknown>;
 }
 
-export function expandInboxText(item: InboxRecord, resolver: EmbedResolver, trace?: TurnTrace): string {
+export function expandInboxText(
+  item: InboxRecord,
+  resolver: EmbedResolver,
+  trace?: TurnTrace,
+  state?: EmbedExpansionState,
+): string {
   // Revisit excerpts quote existing issue text. Do not expand its links into
   // full documents, including in persisted history and compact input.
   if (item.kind === 'issue.revisit' && item.senderId === 'harness') {
     return formatIssueRevisitText(item.payload) || extractInboxPayloadText(item.payload);
   }
   const original = extractInboxPayloadText(item.payload);
-  const expanded = expandEmbeds(original, resolver);
+  const expanded = expandEmbeds(original, resolver, state ? { state } : {});
+  if (state && item.senderId !== 'user') {
+    for (const ref of expanded.stats.references) {
+      if (ref.status === 'expanded' || ref.status === 'truncated') (state.foldable ??= new Set()).add(ref.id);
+    }
+  }
   trace?.expansion(`inbox:${item.targetActorId}:${item.seq}`, item.kind, original, expanded, item.senderId);
   return expanded.text;
 }
@@ -155,6 +165,8 @@ export function collectHarnessTurnInboxBatch(opts: {
   readonly readTraceBodies: Record<string, { text: string; expired: boolean }>;
   readonly dbPath?: string;
   readonly env: NodeJS.ProcessEnv;
+  /** Shared across every inbox item in this batch. */
+  readonly embedState?: EmbedExpansionState;
 }): {
   readonly inboxPromptParts: string[];
   readonly pendingInboxPersist: PendingInboxPersistEntry[];
@@ -163,6 +175,11 @@ export function collectHarnessTurnInboxBatch(opts: {
   const inboxPromptParts: string[] = [];
   const pendingInboxPersist: PendingInboxPersistEntry[] = [];
   const persistIndexByItem = new Map<number, number>();
+  // On a resumed session inspect only referenced entries. IDs alone do not
+  // distinguish a complete report from a preview, folded receipt or stale trace.
+  const visible = new Map<string, string>();
+  const embedState = opts.embedState ?? createEmbedExpansionState({ visible });
+  const retained = new Set(existingViewIds);
 
   for (let idx = 0; idx < peekedInbox.length; idx += 1) {
     const item = peekedInbox[idx]!;
@@ -178,9 +195,20 @@ export function collectHarnessTurnInboxBatch(opts: {
         readTraceBodies[refId] = { text: b.text, expired: b.expired };
       }
     }
-    const expandedRaw = expandInboxText(item, createStoreEmbedResolver(store, {
-      viewerActorId: actor.id, source: item, env,
-    }), opts.trace);
+    const resolver = createStoreEmbedResolver(store, { viewerActorId: actor.id, source: item, env });
+    const expandedRaw = expandInboxText(item, {
+      resolve(id) {
+        const target = resolver.resolve(id);
+        if (!opts.embedState && target && retained.has(target.id) && !visible.has(target.id)) {
+          const entry = store.messages.get(target.id);
+          if (entry && !entry.meta.zeroDeliveryGuard && !entry.meta.systemPin) {
+            const rendered = entry.meta.renderedEnvelope ?? entry.meta.content ?? entry.summary;
+            if (typeof rendered === 'string' && rendered.length >= 1_024) visible.set(target.id, rendered);
+          }
+        }
+        return target;
+      },
+    }, opts.trace, embedState);
     const options = { actor, store, dbPath: dbPath ?? store.dbPath, env };
     const body = formatInboxBody(item.payload, expandedRaw, options);
     inboxPromptParts.push(wrapChannelBody(item, body, options));
@@ -209,12 +237,15 @@ export function collectHarnessTurnInboxBatch(opts: {
   const parts = budgetInboxBatch(peekedInbox, inboxPromptParts);
   parts.forEach((text, i) => {
     opts.trace?.received(peekedInbox[i]!, text);
-    if (text === inboxPromptParts[i]) return;
     const persistIdx = persistIndexByItem.get(i);
     if (persistIdx !== undefined) {
+      const valved = actor.kind === 'root' && text.startsWith('<ch:worker ') &&
+        pendingInboxPersist[persistIdx]!.text.length > WORKER_REPORT_OVERFLOW_THRESHOLD_CHARS;
+      if (text === inboxPromptParts[i] && !valved) return;
       pendingInboxPersist[persistIdx] = {
         ...pendingInboxPersist[persistIdx]!,
         tokenCount: estimateTokens(text),
+        payloadMeta: { ...pendingInboxPersist[persistIdx]!.payloadMeta, renderedEnvelope: text },
       };
     }
   });

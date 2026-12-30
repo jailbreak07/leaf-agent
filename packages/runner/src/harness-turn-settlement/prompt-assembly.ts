@@ -15,6 +15,7 @@ import {
   type PriorAgySessionInfo,
 } from '../harness-turn-helpers.ts';
 import type { LocalRuntimeConfig } from '../local-runtime-env.ts';
+import { createEmbedExpansionState, type EmbedExpansionState } from '../pi-core/embed.ts';
 import { consumeOneShotCompactHint } from '../pi-core/compact.ts';
 import type { PinFingerprint } from '../pi-core/freeze.ts';
 import { buildSystemPrompt, prepareApiSystemPrompt } from '../prompt-builder.ts';
@@ -64,6 +65,7 @@ export function buildHarnessTurnPrompts(opts: {
   preemptedUnaddressedSeqs?: readonly number[];
   contextWindowTokens?: number;
   userMessageBlock: string;
+  renderFreshInbox?: (state: EmbedExpansionState) => string;
   suggestCompactHint: boolean;
   workerScope?: string;
   sandboxMode?: string | null;
@@ -187,8 +189,11 @@ export function buildHarnessTurnPrompts(opts: {
   const buildFreshNativePrompt = (switchedRuntime: boolean): string => {
     nativeCompaction = undefined;
     const parts = [buildSystemBlock()];
+    // A fresh or recovered session sees only the entries actually replayed.
+    // Each attempt starts with a new budget, including after an in-turn compact.
+    const embedState = createEmbedExpansionState();
     const compactHandoff = assembleCompactHandoff(store, actor.id, compactBoundary, {
-      trace: opts.trace, fallbackHandoff: priorNative?.compactHandoff,
+      trace: opts.trace, embedState, fallbackHandoff: priorNative?.compactHandoff,
       env,
       actor,
     });
@@ -213,7 +218,10 @@ export function buildHarnessTurnPrompts(opts: {
         '</compact-handoff>',
       );
     }
+    const visible = new Map(embedState.visible);
+    embedState.visible = visible;
     const continuityHistory = buildAgyContinuityHistory(store, actor.id, {
+      visible,
       compactBoundary,
       excludeMessageIds: pendingInboxIds,
       ...(opts.preemptedUnaddressedSeqs && opts.preemptedUnaddressedSeqs.length > 0
@@ -255,7 +263,7 @@ export function buildHarnessTurnPrompts(opts: {
         : null;
     if (compactBgNotice) parts.push('', compactBgNotice);
     if (preemptResumeBlock) parts.push('', preemptResumeBlock);
-    parts.push('', userMessageBlock);
+    parts.push('', opts.renderFreshInbox?.(embedState) ?? userMessageBlock);
     turnWorldState = {
       boundary: compactBoundary,
       frame,

@@ -7,7 +7,7 @@ import { EXPIRED_TOOL_PLACEHOLDER } from './cas-ro.ts';
 export { escapeXmlAttr };
 
 /**
- * Total embed budget per message: 32k tokens (128,000 UTF-8 bytes at 4 bytes/token).
+ * Total embed budget per expansion state: 32k tokens (128,000 UTF-8 bytes at 4 bytes/token).
  */
 export const EMBED_MAX_TOKENS = 32_000;
 export const EMBED_MAX_BYTES = EMBED_MAX_TOKENS * 4;
@@ -54,6 +54,8 @@ export interface ExpandEmbedsResult {
 
 export interface EmbedExpansionState {
   seen: Set<string>;
+  /** A report can fold to a receipt after expansion. Do not promise that its body was delivered. */
+  foldable?: Set<string>;
   /** Retained entries may be previews. Compare to the resolved source before deduplicating. */
   visible?: ReadonlyMap<string, string>;
   remainingBytes: number;
@@ -149,7 +151,7 @@ export function truncateHeadLines(
 
 /**
  * Expand `![[id]]` and `![[id#Lstart-Lend]]` embeds under a strict 32k-token budget:
- * - Enforces total budget across all embeds of one message (default 32,000 tokens = 128,000 bytes).
+ * - Enforces total budget across all embeds sharing a state (default 32,000 tokens = 128,000 bytes).
  * - Deduplicates already-expanded targets and breaks cycles with `(already in your context)`.
  * - Expired / GC'd / missing `toolN` silently renders EXPIRED_TOOL_PLACEHOLDER with zero error and zero warning.
  */
@@ -192,6 +194,8 @@ export function expandEmbeds(
         (target.text && visible?.includes(target.text))) {
       report(key, depth, 'duplicate', target.text.length);
       stats.deduplicatedCount += 1;
+      const foldable = opts.state?.foldable;
+      if (foldable?.has(target.id) || foldable?.has(key)) return `[ctx show ${key}]`;
       return `[${key}: already in your context]`;
     }
 

@@ -11,11 +11,12 @@ import {
 import { neutralizeHandoffBody } from '../../platform/src/inbox-payload.ts';
 import { createStoreEmbedResolver, inboxReplayPayload, readInboxReference } from '../../store/src/embed-resolver.ts';
 import { formatInboxBody } from './inbox-attachments.ts';
-import { createEmbedExpansionState, escapeXmlAttr, expandEmbeds } from './pi-core/embed.ts';
+import { createEmbedExpansionState, escapeXmlAttr, expandEmbeds, type EmbedExpansionState } from './pi-core/embed.ts';
 import type { ActorRecord, MessageMetaRecord, ReadOnlyLocalStore } from './store-ro.ts';
 
 export interface AssembleCompactHandoffOptions {
   trace?: TurnTrace;
+  embedState?: EmbedExpansionState;
   env?: NodeJS.ProcessEnv;
   /** Legacy fallback handoff text (e.g., priorNative.compactHandoff) when view_entries lacks the compact row. */
   fallbackHandoff?: string | null;
@@ -221,7 +222,7 @@ export function assembleCompactHandoff(
 ): string | null {
   return store.withReadBatch(() => {
     const resolver = createStoreEmbedResolver(store, { viewerActorId: actorId, env: opts?.env });
-    const expand = (id: string, raw: string, trusted?: boolean, state?: ReturnType<typeof createEmbedExpansionState>) => {
+    const expand = (id: string, raw: string, trusted?: boolean, state = opts?.embedState) => {
       const result = expandEmbeds(neutralizeHandoffBody(raw, trusted), resolver, { state });
       if (result.stats.references.length) opts?.trace?.expansion(id, 'compact', raw, result);
       return result.text;
@@ -274,10 +275,12 @@ export function assembleCompactHandoff(
         return index === boundaryIdx ? [...siblings, ...current] : current;
       });
       const hasKeptEntries = items.some((item) => item.entry.entryKind !== 'compact');
-      const embedState = createEmbedExpansionState({
-        visible: new Map(items.filter(i => i.entry.entryKind !== 'compact')
-          .map(i => [i.entry.entryId, i.raw.trim()])),
-      });
+      const embedState = opts?.embedState ?? createEmbedExpansionState();
+      const visible = new Map(embedState.visible);
+      for (const { entry, raw } of items) {
+        if (entry.entryKind !== 'compact') visible.set(entry.entryId, raw.trim());
+      }
+      embedState.visible = visible;
       const resolvedActor = opts?.actor ?? store.actors?.get?.(actorId) ?? null;
       const rendered = items.map(({ entry, raw }) => {
         const { tag, trusted } = renderCompactEntryOpenTag(store, actorId, entry, resolvedActor);

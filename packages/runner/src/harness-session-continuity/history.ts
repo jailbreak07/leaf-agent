@@ -1,5 +1,5 @@
 import { isSyntheticInboxKind, redactSecrets } from '../../../platform/src/index.ts';
-import { neutralizeChannelEnvelopeTags } from '../harness-inbox-format.ts';
+import { collapseReportEmbeds, neutralizeChannelEnvelopeTags } from '../harness-inbox-format.ts';
 import { asObj } from '../runner-primitives.ts';
 import type { InboxRecord } from '../store-ro.ts';
 import { isMeaningfulInboxDeliveryKind } from '../turn-retry-policy.ts';
@@ -69,6 +69,8 @@ export function clipBodyHeadTailUtf8Safe(text: string, maxBytes: number, entryId
   if (maxBytes <= 0) return '';
   const buf = Buffer.from(text, 'utf8');
   if (buf.length <= maxBytes) return text;
+  const preview = collapseReportEmbeds(text);
+  if (preview !== text) return clipBodyHeadTailUtf8Safe(preview, maxBytes, entryId);
   if (maxBytes < CONTINUITY_HEAD_TAIL_MIN_BODY_BYTES) {
     return trimHeadToUtf8Bytes(text, maxBytes);
   }

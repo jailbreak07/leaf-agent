@@ -298,22 +298,23 @@ it('strips <world-delta>, <world />, and <session-continuity-recovery> control t
   }
 });
 
-it('measures valved neutralized &lt;embed blocks accurately and persists folded receipt tokenCount into view_entries', t => {
+it('measures delivered neutralized &lt;embed blocks accurately and persists folded receipt tokenCount into view_entries', t => {
   const { store, db, tracesDir, cleanup } = createTestStore();
   t.after(cleanup);
-  const noteBody = 'N'.repeat(8_100);
+  const noteBody = 'N'.repeat(4_100);
   db.raw.exec(`INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', 'Master', 'idle', 10)`);
-  db.raw.prepare(
+  const insertNote = db.raw.prepare(
     `INSERT INTO messages_meta (id, actor_id, role, kind, summary, created_at, meta)
-     VALUES ('note1', 'agent1', 'system', 'note', ?, 10, '{}')`,
-  ).run(noteBody);
+     VALUES (?, 'agent1', 'system', 'note', ?, 10, '{}')`,
+  );
+  for (let i = 1; i <= 6; i++) insertNote.run('note' + i, noteBody);
 
   const peekedInbox: InboxRecord[] = Array.from({ length: 6 }, (_, i) => ({
     seq: i + 1,
     targetActorId: 'agent1',
     senderId: `worker-${i + 1}`,
     kind: 'message',
-    payload: { text: `Report #${i + 1} referencing ![[note1]] end` },
+    payload: { text: `Report #${i + 1} referencing ![[note${i + 1}]] end` },
     createdAt: 100 + i,
     deliverAt: 100 + i,
     refId: null,
@@ -341,7 +342,7 @@ it('measures valved neutralized &lt;embed blocks accurately and persists folded 
   assert.equal(
     hydrated.pendingInboxPersist[5]!.tokenCount,
     estimateTokens(foldedDelivered),
-    'folded receipt pendingInboxPersist.tokenCount must reflect delivered receipt (~39 tok), not pre-fold ~2,046 tok',
+    'folded receipt pendingInboxPersist.tokenCount must reflect delivered receipt (~39 tok), not pre-fold ~1,040 tok',
   );
   assert.ok(hydrated.pendingInboxPersist[5]!.tokenCount < 60);
   assert.ok(hydrated.pendingInboxPersist[5]!.text.includes(noteBody), 'full expanded text remains preserved for ctx show');
@@ -353,7 +354,7 @@ it('measures valved neutralized &lt;embed blocks accurately and persists folded 
   assert.equal(stepViewEntries[5]!.tokenCount, estimateTokens(foldedDelivered));
   assert.equal(stepMessages[5]!.tokenCount, estimateTokens(foldedDelivered));
 
-  // 2. TurnTrace.measureContext attributes neutralized &lt;embed slices (valved parts 0-4) to `embed` instead of 0
+  // 2. TurnTrace.measureContext attributes neutralized &lt;embed bodies (parts 0-4) to `embed` instead of 0
   const req = apiTrace.api({
     model: 'mock',
     system: 'sys',
@@ -362,7 +363,7 @@ it('measures valved neutralized &lt;embed blocks accurately and persists folded 
     messages: hydrated.modelMessages.map(m => ({ role: m.role, content: String(m.content) })),
   }, false);
   const totalJoinedLen = hydrated.modelMessages.map(m => String(m.content)).join('\n').length;
-  assert.ok(req.sizes.embed.chars > 20_000, `expected >20k embed chars from 5 valved reports, got ${req.sizes.embed.chars}`);
+  assert.ok(req.sizes.embed.chars > 20_000, `expected >20k embed chars from 5 complete reports, got ${req.sizes.embed.chars}`);
   assert.ok(req.sizes.embed.estimatedTokens > 5_000);
   assert.equal(req.sizes.embed.chars + req.sizes.history.chars, totalJoinedLen);
 

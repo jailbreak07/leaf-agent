@@ -22,6 +22,7 @@ export function buildAgyContinuityHistory(
   opts: {
     compactBoundary?: string;
     excludeMessageIds?: ReadonlySet<string>;
+    visible?: Map<string, string>;
     priorityInboxSeqs?: readonly number[];
     maxBytes?: number;
     contextWindowTokens?: number;
@@ -263,6 +264,9 @@ export function buildAgyContinuityHistory(
     }
   }
 
+  for (const entry of kept) {
+    if (!entry.clipped) opts.visible?.set(entry.id, entry.text);
+  }
   const bodyParts = kept.map((k) => k.text);
   const result =
     bodyParts.length > 0

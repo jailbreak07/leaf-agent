@@ -22,7 +22,7 @@ import { isDiscoveryRequest } from './discovery.ts';
 import { extractInboxPayloadText } from './harness-turn-goal.ts';
 import { formatChannelEnvelope, readRuntimeSettings } from './harness-turn-helpers.ts';
 import { createStoreEmbedResolver } from '../../store/src/embed-resolver.ts';
-import { expandEmbeds } from './pi-core/embed.ts';
+import { createEmbedExpansionState, expandEmbeds } from './pi-core/embed.ts';
 import type { ModelMessage } from './pi-core/provider.ts';
 import type { ActorRecord, InboxRecord, ReadOnlyLocalStore } from './store-ro.ts';
 
@@ -213,7 +213,6 @@ export function drainMidTurnInboxIntoLastToolResult(
 
   const prepared: PreparedMidTurnUpdate[] = [];
   const limit = Math.max(1, params.maxDrain ?? 32);
-
   params.store.withReadBatch(() => {
     const actor = params.store.actors.get(params.actorId) ?? null;
     const peeked = params.store.inbox.peek(params.actorId, limit);
@@ -229,6 +228,18 @@ export function drainMidTurnInboxIntoLastToolResult(
           isTrustedRoutingInboxRow(item.senderId, item.kind, params.store.actors.get(item.senderId)?.kind)),
     );
     if (fresh.length === 0) return;
+
+    // The history is immutable. Check the resolved source against a delivered
+    // body, never assume that an ID in a receipt represents the full target.
+    const visible = new Map<string, string>();
+    if (fresh.some(item => extractInboxPayloadText(item.payload).includes('![['))) {
+      for (const { content } of params.modelMessages) {
+        for (const match of content.matchAll(/(?:<|&lt;)(?:embed|sys|ch:[a-z]+) [^>]*?\bid="([^"]+)"/g)) {
+          visible.set(match[1]!, content);
+        }
+      }
+    }
+    const embedState = createEmbedExpansionState({ visible });
 
     for (const item of fresh) {
       if (params.readTraceBodies) {
@@ -248,7 +259,7 @@ export function drainMidTurnInboxIntoLastToolResult(
       const rawText = extractInboxPayloadText(item.payload);
       const expanded = expandEmbeds(rawText, createStoreEmbedResolver(params.store, {
         viewerActorId: params.actorId, source: item, env: params.env,
-      }));
+      }), { state: embedState });
       params.trace?.expansion(`inbox:${params.actorId}:${item.seq}`, item.kind, rawText, expanded, item.senderId);
       params.trace?.observeIssue(item);
       prepared.push({

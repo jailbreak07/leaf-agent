@@ -2,6 +2,7 @@
 // remote payload batch selection, and embed/attachment prompt assembly.
 
 import {
+  createEmbedExpansionState,
   expandEmbeds,
   parseJsonObject,
   type DispatchRoutingInput,
@@ -252,12 +253,13 @@ export function selectRemotePayloadRows(
 export function remoteBatchContent(
   rows: readonly ParsedInboxRoutingRow[], reads: TurnDispatchReadRepository, viewerActorId: string, tracesDir?: string,
 ) {
+  const state = createEmbedExpansionState();
   const prompt = rows.flatMap(row => {
     let text = row.prompt;
     if (!text) return [];
     if (text.includes('![[')) {
       const resolver = reads.createEmbedResolver({ viewerActorId, source: row.source, tracesDir });
-      text = expandEmbeds(text, resolver).text;
+      text = expandEmbeds(text, resolver, { state }).text;
     }
     // Legacy IM file labels embed a host path. The remote executor appends
     // its own materialized paths, so retain only the original file label.

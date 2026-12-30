@@ -377,6 +377,13 @@ export function hydrateTurnContext(params: {
     modelMessages.push(...hydrateViewEntriesToModelMessages(rawViewEntries, text => {
       params.trace?.handoff(text);
     }, captured.compactBoundaryId));
+    // A pre-compact cold hydration historically re-expanded tiny retained
+    // entries when quoting them as ordinary inbox text. Keep that boundary
+    // while resumed/compacted turns share the active view's full visibility
+    // map, seen-set, and remaining byte budget.
+    embedState.visible = captured.compactBoundaryId === 'genesis'
+      ? new Map([...visible].filter(([, body]) => body.length >= 1_024))
+      : visible;
     const batchStart = modelMessages.length;
     const batchItems: InboxRecord[] = [];
 
@@ -390,11 +397,11 @@ export function hydrateTurnContext(params: {
         const body = store.traces.readBody(refId);
         readTraceBodies[refId] = { text: body.text, expired: body.expired };
       }
-      const effectiveExpandedText = expandInboxText(item, createStoreEmbedResolver(store, {
-        viewerActorId: actorId, source: item, env,
-      }), params.trace);
       const inboxEntryId = `inbox:${actorId}:${item.seq}`;
       if (!existingViewEntryIds.has(inboxEntryId)) {
+        const effectiveExpandedText = expandInboxText(item, createStoreEmbedResolver(store, {
+          viewerActorId: actorId, source: item, env,
+        }), params.trace, embedState);
         existingViewEntryIds.add(inboxEntryId);
         // Persist the rendering policy only on new images. Unversioned history must
         // keep sending its original pixels, even after an upgrade or a restart.

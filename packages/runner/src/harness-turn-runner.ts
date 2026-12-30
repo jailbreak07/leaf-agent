@@ -1,3 +1,4 @@
+import type { EmbedExpansionState } from './pi-core/embed.ts';
 import { TurnTrace } from './turn-trace.ts';
 import crypto from 'node:crypto';
 import { resolveCliBillingEnv, turnBillingMode } from '../../platform/src/index.ts';
@@ -414,7 +415,18 @@ export async function runHarnessTurn(
   let compactSeq = 0;
 
   let pendingInboxPersist: PendingInboxPersistEntry[] = [];
-  let inboxPromptParts: string[] = [];
+  let activeViewIds: Set<string>;
+  let inboxItems = peekedInbox;
+  const hasEmbeds = peekedInbox.some(item => extractInboxPayloadText(item.payload).includes('![['));
+  const renderInbox = (embedState?: EmbedExpansionState) => {
+    const batch = collectHarnessTurnInboxBatch({
+      actor, trace, peekedInbox: inboxItems, isDelegate, store, existingViewIds: new Set(activeViewIds),
+      readTraceBodies, dbPath: nativeParams.dbPath, env, embedState,
+    });
+    pendingInboxPersist = batch.pendingInboxPersist;
+    return batch.inboxPromptParts.join('\n\n');
+  };
+  let userMessageBlock = '';
   let priorDelegateSid: string | null = null;
   let priorDelegateRuntimeId: string | null = null;
   let priorDelegateContinuationKey: string | null = null;
@@ -436,7 +448,7 @@ export async function runHarnessTurn(
   const priorNative = runHydrateSnapshot(() => {
     let priorNative: ReturnType<typeof findPriorAgySession> = null;
     const activeView = store.view.entries(actor.id, true);
-    const existingViewIds = new Set(activeView.map((ve) => ve.entryId));
+    activeViewIds = new Set(activeView.map((ve) => ve.entryId));
     nextViewPos = (activeView.at(-1)?.position ?? 0) + 1;
     if (typeof store.readActorContextSnapshot === 'function') {
       preTurnSnapshot = store.readActorContextSnapshot(actor.id);
@@ -474,18 +486,7 @@ export async function runHarnessTurn(
       compactBoundary = priorNative?.compactBoundary ?? findLatestCompactId(store, actor.id);
       compactSeq = priorNative?.compactSeq ?? countActorCompacts(store, actor.id);
     }
-    const batch = collectHarnessTurnInboxBatch({
-      actor, trace,
-      peekedInbox,
-      isDelegate,
-      store,
-      existingViewIds,
-      readTraceBodies,
-      dbPath: nativeParams.dbPath,
-      env,
-    });
-    inboxPromptParts = batch.inboxPromptParts;
-    pendingInboxPersist = batch.pendingInboxPersist;
+    if (!hasEmbeds || isHandshake || priorDelegateSid || priorNative?.sessionId) userMessageBlock = renderInbox();
     return priorNative;
   });
 
@@ -823,7 +824,6 @@ export async function runHarnessTurn(
         ...(priorRetry.perSeqPrior ? { perSeqPrior: priorRetry.perSeqPrior } : {}),
       })
     : null;
-  let userMessageBlock = inboxPromptParts.join('\n\n');
     const requestedEffort = params.effort ?? (isDelegate ? delegateExecOpts.effort : undefined) ??
       normalizeAgyEffort(rolePolicy?.effort) ?? normalizeAgyEffort(settings.reasoningEffort) ??
       (isDelegate ? undefined : normalizeAgyEffort(env.LEAF_AGY_EFFORT));
@@ -895,7 +895,8 @@ export async function runHarnessTurn(
             delegateRuntimeChanged: delegateRtChanged,
             resumeSessionId: nextResumeSid,
             localRuntime: curRuntime,
-            pendingInboxIds: new Set(pendingInboxPersist.map((u) => u.id)),
+            pendingInboxIds: new Set(inboxItems.map(item => `inbox:${actor.id}:${item.seq}`)),
+            renderFreshInbox: hasEmbeds ? state => runHydrateSnapshot(() => renderInbox(state)) : undefined,
             retryRecoveryBanner,
             ...(priorPreemptedUnaddressedSeqs && priorPreemptedUnaddressedSeqs.length > 0
               ? { preemptedUnaddressedSeqs: priorPreemptedUnaddressedSeqs }
@@ -1786,9 +1787,9 @@ export async function runHarnessTurn(
             const kept = new Set(next.entries.map(entry => entry.entryId));
             // --keep may have materialized this very turn's inbox in the
             // handoff. Neither submit it again nor append a duplicate row.
-            userMessageBlock = inboxPromptParts.filter((_, index) =>
-              !kept.has(`inbox:${actor.id}:${peekedInbox[index]!.seq}`)).join('\n\n');
-            pendingInboxPersist = pendingInboxPersist.filter(entry => !kept.has(entry.id));
+            activeViewIds = kept;
+            inboxItems = peekedInbox.filter(item => !kept.has(`inbox:${actor.id}:${item.seq}`));
+            if (!hasEmbeds) userMessageBlock = runHydrateSnapshot(() => renderInbox());
             compactBoundary = preTurnSnapshot.compactBoundaryId;
             compactSeq = countActorCompacts(store, actor.id);
             priorDelegateSid = resumeSessionId = preTurnResumeSessionId = null;

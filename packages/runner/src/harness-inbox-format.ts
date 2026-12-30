@@ -89,6 +89,26 @@ function scanMiddleFailureLines(middle: string, maxChars: number): string {
   return picked.join('\n');
 }
 
+// Fold entire generated blocks before any character slicing or failure-line
+// scanning. Worker envelopes have already escaped the tags at receipt time.
+// Keep the target readable even when a short report contains only a reference.
+export function collapseReportEmbeds(body: string, escaped = false): string {
+  const tag = escaped
+    ? /&lt;embed id="([^"]+)"[^>]*>|&lt;\/embed>/g
+    : /<embed id="([^"]+)"[^>]*>|<\/embed>/g;
+  let depth = 0;
+  let offset = 0;
+  let result = '';
+  for (const match of body.matchAll(tag)) {
+    if (match[1]) {
+      if (depth++ === 0) result += body.slice(offset, match.index) + `[ctx show ${match[1]}]`;
+    } else if (depth > 0 && --depth === 0) {
+      offset = match.index + match[0].length;
+    }
+  }
+  return depth ? result : result + body.slice(offset);
+}
+
 /**
  * Inbound overflow valve for oversized `<ch:worker>` reports to coordinators.
  * Keeps Head 2,000 + Tail 2,500 chars when body > 6,000 chars, collapses the middle with a
@@ -97,6 +117,13 @@ function scanMiddleFailureLines(middle: string, maxChars: number): string {
  */
 export function applyWorkerReportOverflowValve(body: string, entryId: string | null): string {
   if (body.length <= WORKER_REPORT_OVERFLOW_THRESHOLD_CHARS) return body;
+
+  const preview = collapseReportEmbeds(body);
+  if (preview !== body) {
+    const pointer = entryId ? `\n[full report: ctx show ${entryId}]` : '';
+    if (preview.length + pointer.length <= WORKER_REPORT_OVERFLOW_THRESHOLD_CHARS) return preview + pointer;
+    body = preview;
+  }
 
   let headEnd = WORKER_REPORT_HEAD_CHARS;
   if (
@@ -733,11 +760,13 @@ export function budgetInboxBatch(items: readonly ChannelEnvelopeItem[], parts: r
       const split = part.indexOf('\n');
       if (id && split > 0) {
         const header = part.slice(0, split).replace(/ (?:id|ctx|ts)="[^"]*"/g, '');
-        const body = part.slice(split + 1, part.lastIndexOf('\n')).replace(/\s+/g, ' ').trim();
-        if (body.length > 84) {
+        const raw = part.slice(split + 1, part.lastIndexOf('\n'));
+        const body = collapseReportEmbeds(raw, true).replace(/\s+/g, ' ').trim();
+        if (body.length > 84 || raw.includes('&lt;embed id="')) {
           const head = body.slice(0, isHighSurrogate(body.charCodeAt(39)) ? 39 : 40);
           const tail = body.slice(isLowSurrogate(body.charCodeAt(body.length - 40)) ? -39 : -40);
-          const short = `${header}${head} … ${tail} [ctx show ${id}]</ch:worker>`;
+          const excerpt = body.length > 84 ? `${head} … ${tail}` : body;
+          const short = `${header}${excerpt} [ctx show ${id}]</ch:worker>`;
           if (short.length < part.length) receipt = short;
         }
       }

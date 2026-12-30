@@ -386,12 +386,12 @@ describe('pi-core invariant engines (freeze, calls, seal, compact, embed, provid
         assert.match(hydrated.modelMessages[5]!.content, /^<sys kind="note" id="note-42" ts="\d{2}-\d{2} \d{2}:\d{2}Z">\nCaptured root cause\n<\/sys>$/);
         assert.match(
           hydrated.modelMessages[6]!.content,
-          /^<ch:owner id="inbox:actor-id-test:2" ts="\d{2}-\d{2} \d{2}:\d{2}Z">\nInspect <embed id="tool15" kind="tool">\ntrace-payload-15\n<\/embed> and <embed id="note-42" kind="note">\nCaptured root cause\n<\/embed>\n<\/ch:owner>$/,
+          /^<ch:owner id="inbox:actor-id-test:2" ts="\d{2}-\d{2} \d{2}:\d{2}Z">\nInspect <embed id="tool15" kind="tool">\ntrace-payload-15\n<\/embed> and \[note-42: already in your context\]\n<\/ch:owner>$/,
         );
         // Persisted inbox summary stays clean (not double-prefixed) so subsequent view hydration stays byte-identical
         assert.equal(
           hydrated.pendingInboxPersist[0]?.text,
-          'Inspect <embed id="tool15" kind="tool">\ntrace-payload-15\n</embed> and <embed id="note-42" kind="note">\nCaptured root cause\n</embed>',
+          'Inspect <embed id="tool15" kind="tool">\ntrace-payload-15\n</embed> and [note-42: already in your context]',
         );
         const alreadyWrapped = '<ch:owner id="inbox:actor-id-test:1" ts="12-16 06:40Z">\nInitial owner request\n</ch:owner>';
         assert.equal(
