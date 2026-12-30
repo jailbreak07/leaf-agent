@@ -951,7 +951,8 @@ export async function handleAgentsAndOps(r: RouteRequest): Promise<boolean> {
       cursor: url.searchParams.get('cursor'),
       limit: parseOptionalInt(url.searchParams.get('limit')),
     });
-    const actorPage = isOwnerSession(session) && !managedRuntime
+    const exposeHost = isOwnerSession(session) && !managedRuntime;
+    const actorPage = exposeHost
       ? rawActorPage
       : {
           ...rawActorPage,
@@ -963,16 +964,18 @@ export async function handleAgentsAndOps(r: RouteRequest): Promise<boolean> {
       slowRequestThresholdMs: ctx.slowRequestThresholdMs, env: ctx.env, latencyTracker: ctx.latencyTracker,
       eventLoopDelay: ctx.eventLoopDelay, nodeDispatch: nodeDispatchProviderByStore.get(ctx.store)?.(),
     });
-    const safeDiag = managedRuntime
-      ? {
-          ...diag,
-          execd: { ...diag.execd, socketPath: null },
-          runner: (() => {
-            const { processes: _hiddenProcs, ...runnerRest } = diag.runner;
-            return runnerRest;
-          })(),
-        }
-      : diag;
+    const safeDiag = exposeHost ? diag : {
+      ...diag,
+      gateway: { ...diag.gateway, pid: undefined },
+      execd: {
+        ...diag.execd,
+        socketPath: null,
+        // Connection errors can also contain the socket path.
+        error: diag.execd.socketPath ? diag.execd.error?.replaceAll(diag.execd.socketPath, '[path]') : diag.execd.error,
+        ping: diag.execd.ping && { ...diag.execd.ping, pid: undefined, uid: undefined, gid: undefined },
+      },
+      runner: { ...diag.runner, pid: undefined, processes: undefined },
+    };
     sendJson(res, 200, {
       ...safeDiag,
       connections: { sse: sseMetrics(ctx.store).snapshot(), nodeWs: ctx.nodeBridge?.wssServer?.connections?.snapshot() ?? null },

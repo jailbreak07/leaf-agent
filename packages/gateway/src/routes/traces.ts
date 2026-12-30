@@ -10,7 +10,10 @@ import {
   readTraceTurn,
   traceOverview,
   TraceUnavailableError,
+  type TraceAnnotation,
   type TraceAnnotationInput,
+  type TraceMemories,
+  type TraceOverview,
   type TraceTurn,
   type TraceTurnHeader,
 } from '../../../store/src/index.ts';
@@ -36,23 +39,88 @@ function parseBoolParam(raw: string | null): boolean {
   return raw === '1' || raw === 'true';
 }
 
-function scrubPublished(value: unknown): unknown {
+function inExportScope(annotation: TraceAnnotation, issueId?: string): boolean {
+  return !issueId || !annotation.issue_id || annotation.issue_id === issueId;
+}
+
+// Live selectors include the workspace directory. Offline exports must use
+// only their own turns, including when one turn was bound to several issues.
+function exportHeaders(ctx: RouteRequest['ctx'], turns: TraceTurnHeader[], issueId?: string): TraceTurnHeader[] {
+  const actors = new Set(turns.map(turn => turn.actorId));
+  const issues = new Set(issueId ? [issueId] : turns.flatMap(turn => turn.issueIds));
+  const parentInScope = (id: string | null) => id && actors.has(id) ? id : null;
+  return turns.map(turn => ({
+    ...turn,
+    parentId: parentInScope(turn.parentId),
+    issueIds: issueId ? [issueId] : turn.issueIds,
+    annotationCount: issueId && turn.issueIds.length > 1 && turn.annotationCount
+      ? listTraceAnnotations(ctx.store.db, { messageId: turn.messageId }).filter(a => inExportScope(a, issueId)).length
+      : turn.annotationCount,
+    delegatedActors: turn.delegatedActors.filter(actor => actors.has(actor.id)).map(actor => ({
+      ...actor,
+      parentId: parentInScope(actor.parentId),
+      issueIds: actor.issueIds.filter(id => issues.has(id)),
+    })),
+  }));
+}
+
+function scrubPublishedText(text: string): string {
+  // CLI prompts, SDK payloads and history can repeat the same private blocks.
+  // Fold even truncated previews, but keep literal tag names in the prompt guide.
+  return text
+    .replace(/\x60<(memory|user-profile|world(?:-delta)?)>\x60/gi, '[$1]')
+    .replace(/(?:<|&lt;)(memory|user-profile|world(?:-delta)?)(?:\s[^<>]*?)?(?<!\/)(?:>|&gt;)[\s\S]*?(?:(?:<|&lt;)\/\1\s*(?:>|&gt;)|$)/gi, '[$1]')
+    .replace(/\b(?:ssh|https?|wss?):\/\/[^\s"'<>]+/gi, '[host]')
+    // Match both email and scp-style user@host:path, including single-label hosts.
+    .replace(/(?<![\w.%+-])[\w.%+-]+@(?:[\w.-]+|\[[\da-f:]+\])(?::[^\s"'<>]+)?/gi, '[address]')
+    .replace(/(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)(?::\d+)?/g, '[ip]')
+    .replace(/(?:[A-Za-z]:)?[\\/][^\s"']+/g, '[path]');
+}
+
+// Keep only the fields used to explain inclusion, exclusion and size. Topics,
+// sources and pre-truncation originals can be as sensitive as the rendered block.
+function publishedMemories(value: TraceMemories) {
+  return {
+    block: value.block == null ? null : '[memory]',
+    included: Array.isArray(value.included) ? value.included.map(pin => ({ id: pin?.id, chars: pin?.chars })) : [],
+    excluded: Array.isArray(value.excluded) ? value.excluded.map(pin => ({ id: pin?.id, reason: pin?.reason })) : [],
+  };
+}
+
+function scrubPublished(value: TraceOverview | TraceTurn): unknown {
   const redacted = redactSecretValue(value);
+  // Remove exact copies first. A pin can quote closing tags, and inherited
+  // prompts may embed an entire block without any markup.
+  const blocks = new Map<string, string>();
+  if ('manifest' in redacted) {
+    for (const req of redacted.manifest.requests) {
+      for (const block of [req.memories?.block, req.inheritedMemories?.block]) {
+        if (block) blocks.set(block, '[memory]');
+      }
+      if (req.worldSnapshot) blocks.set(req.worldSnapshot, '[world]');
+    }
+  }
   const scrub = (entry: unknown, key = ''): unknown => {
     if (Array.isArray(entry)) return entry.map((item) => scrub(item, key));
     if (entry && typeof entry === 'object') {
       const out: Record<string, unknown> = {};
       for (const [childKey, child] of Object.entries(entry)) {
         if (/^(hostname|host|pid|ppid|process(?:Id|Path)|cwd|workDir)$/i.test(childKey)) continue;
-        out[childKey] = scrub(child, childKey);
+        if (/^(?:inherited)?memories$/i.test(childKey) && child != null) {
+          out[childKey] = scrub(publishedMemories(child as TraceMemories));
+        } else {
+          out[scrubPublishedText(childKey)] = scrub(child, childKey);
+        }
       }
       return out;
     }
     if (typeof entry !== 'string') return entry;
     if (/path|dir|file|cwd|work/i.test(key)) return '[path]';
-    return entry
-      .replace(/(?:[A-Za-z]:)?[\\/](?:[^\s"']+[\\/])*[^\s"']+/g, '[path]')
-      .replace(/\b((?:https?|wss?):\/\/)([^/\s]+)/gi, '$1[host]');
+    let text = entry;
+    for (const [block, replacement] of blocks) {
+      if (text.length >= block.length) text = text.replaceAll(block, replacement);
+    }
+    return scrubPublishedText(text);
   };
   return scrub(redacted);
 }
@@ -140,6 +208,7 @@ async function streamTraceExport(
   r: RouteRequest,
   turns: readonly TraceTurnHeader[],
   meta: {
+    issueId?: string;
     profile: boolean;
     format: string;
     hasMore: boolean;
@@ -153,10 +222,15 @@ async function streamTraceExport(
     readTraceTurnOrUnavailable(ctx, t),
   );
 
-  const transform = (turn: TraceTurn) => (profile ? publishedTurn(turn) : turn);
+  const transform = (turn: TraceTurn) => {
+    const scoped = meta.issueId
+      ? { ...turn, annotations: turn.annotations.filter(a => inExportScope(a, meta.issueId)) }
+      : turn;
+    return profile ? publishedTurn(scoped) : scoped;
+  };
 
   if (format === 'html') {
-    const overview = traceOverview(ctx.store.db, [...turns], true);
+    const overview = traceOverview(ctx.store.db, [...turns]);
     const overviewPayload = profile ? scrubPublished(overview) : overview;
     res.statusCode = 200;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -262,17 +336,15 @@ async function streamTraceExport(
 
 export async function handleTraces(r: RouteRequest): Promise<boolean> {
   const { ctx, req, res, method, pathname, url } = r;
-  if (pathname !== '/traces' && !pathname.startsWith('/traces/') && !pathname.startsWith('/api/traces/')) return false;
-  if (pathname === '/traces' && method === 'GET') {
-    if (!admitAuth(ctx, req, res, 'owner')) return true;
+  const viewer = pathname === '/traces' && method === 'GET';
+  if (!viewer && !pathname.startsWith('/api/traces/')) return false;
+  if (!admitAuth(ctx, req, res, 'owner')) return true;
+  if (viewer) {
     res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'");
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.end(htmlDocument());
     return true;
   }
-  if (!pathname.startsWith('/api/traces/')) return false;
-  const owner = admitAuth(ctx, req, res, method === 'GET' ? 'read' : 'owner');
-  if (!owner) return true;
   const q = url.searchParams;
   const filter = {
     actorId: q.get('actorId') || q.get('actor') || undefined,
@@ -367,7 +439,8 @@ export async function handleTraces(r: RouteRequest): Promise<boolean> {
       cursor: filter.cursor,
       limit,
     });
-    await streamTraceExport(r, page.turns, {
+    await streamTraceExport(r, exportHeaders(ctx, page.turns, filter.issueId), {
+      issueId: filter.issueId,
       profile,
       format: q.get('format') || 'json',
       hasMore: page.hasMore,

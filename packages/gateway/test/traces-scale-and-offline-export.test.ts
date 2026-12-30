@@ -16,8 +16,11 @@ import {
   TRACE_TEXT_REF,
   listTraceTurnsPage,
   traceOverview,
+  type TraceOverview,
+  type TraceTurn,
   type TurnContextManifest,
 } from '../../store/src/index.ts';
+import { extractCookiePair, postJson } from './helpers/http.ts';
 import { startGatewayStack } from './helpers/stack.ts';
 import { makeTmpDir } from './helpers/tmp.ts';
 
@@ -276,6 +279,8 @@ function seedTracedTurn(
     actorId: string;
     actorName: string;
     issueId: string;
+    secondaryIssueId?: string;
+    configureRequest?: (request: TurnContextManifest['requests'][number]) => void;
     hasHandoff: boolean;
     withAnnotation: boolean;
     inheritedResume?: boolean;
@@ -361,6 +366,7 @@ function seedTracedTurn(
     request.sizes.memory = { chars: 0, estimatedTokens: 0 };
     request.inheritedFrom = { messageId: 'msg-trace-0001', turnId: 'turn-0001', createdAt: opts.createdAt - 2000 };
   }
+  opts.configureRequest?.(manifest.requests[0]!);
   const packedManifest = Buffer.from(JSON.stringify(manifest), 'utf8');
   const manifestBlob = writeTraceBlobAtomic(tracesDir, packedManifest);
   blobs.set(manifestBlob.sha256, packedManifest.toString('utf8'));
@@ -370,7 +376,7 @@ function seedTracedTurn(
     model: 'gpt-test',
     requestCount: 1,
     hasHandoff: opts.hasHandoff,
-    issueIds: [opts.issueId],
+    issueIds: opts.secondaryIssueId ? [opts.issueId, opts.secondaryIssueId] : [opts.issueId],
     actorName: opts.actorName,
     parentId: null,
   };
@@ -406,6 +412,160 @@ function seedTracedTurn(
   }
   return { msgId, turnId, manifestSha: manifestBlob.sha256 };
 }
+
+describe('Trace access and export privacy', () => {
+  it('requires an owner session for the viewer and every trace API', async (t) => {
+    const authPassphrase = crypto.randomUUID();
+    const editorToken = crypto.randomUUID();
+    const stack = await startGatewayStack({
+      prefix: 'leaf-trace-auth-',
+      gatewayOptions: { requireAuth: true, authPassphrase, editorToken },
+    });
+    t.after(stack.cleanup);
+    const { baseUrl } = stack;
+    const login = await postJson(`${baseUrl}/api/session`, { token: editorToken });
+    assert.equal(login.status, 200);
+    const headers = { Cookie: extractCookiePair(login.headers) };
+    for (const [method, route] of [
+      ['GET', '/traces'],
+      ['GET', '/api/traces/overview'],
+      ['GET', '/api/traces/actors/root'],
+      ['GET', '/api/traces/actors/root?full=1'],
+      ['GET', '/api/traces/turns/example'],
+      ['GET', '/api/traces/annotations'],
+      ['POST', '/api/traces/annotations'],
+      ['DELETE', '/api/traces/annotations/example'],
+      ['GET', '/api/traces/export?format=json'],
+      ['GET', '/api/traces/export?format=html&profile=published'],
+      ['GET', '/api/traces/export?format=atif'],
+    ] as const) {
+      const res = await fetch(baseUrl + route, { method, headers });
+      assert.equal(res.status, 403, `${method} ${route}`);
+      assert.equal((await res.json()).code, 'FORBIDDEN');
+    }
+    const url = baseUrl + '/api/traces/overview';
+    assert.equal((await fetch(url)).status, 401);
+    assert.equal((await fetch(url, { headers: { Authorization: `Bearer ${authPassphrase}` } })).status, 200);
+  });
+
+  it('builds offline directories only from exported turns, even for a shared turn or an empty page', async (t) => {
+    const stack = await startGatewayStack({
+      prefix: 'leaf-trace-scope-',
+      seed(db, paths) {
+        db.raw.exec(`
+          INSERT INTO actors (id, kind, name, parent_id, status, updated_at)
+            VALUES ('root', 'root', 'Coordinator', NULL, 'idle', 1),
+                   ('other', 'worker', 'UnrelatedWorker', 'root', 'idle', 2);
+          INSERT INTO issues (id, num, title, body, status, priority, created_at, updated_at, meta)
+            VALUES ('I1', 1, 'Selected topic', '', 'doing', 2, 1, 1, '{}'),
+                   ('I2', 2, 'Confidential topic', '', 'todo', 2, 2, 2, '{}'),
+                   ('I3', 3, 'Other topic', '', 'done', 2, 3, 3, '{}');
+        `);
+        seedTracedTurn(db, paths.tracesDir, {
+          index: 1, actorId: 'root', actorName: 'Coordinator', issueId: 'I1', secondaryIssueId: 'I2',
+          hasHandoff: false, withAnnotation: true, createdAt: 10,
+        });
+        seedTracedTurn(db, paths.tracesDir, {
+          index: 2, actorId: 'other', actorName: 'UnrelatedWorker', issueId: 'I3',
+          hasHandoff: false, withAnnotation: false, createdAt: 20,
+        });
+      },
+    });
+    t.after(stack.cleanup);
+    const getExport = async (query: string) => {
+      const res = await fetch(`${stack.baseUrl}/api/traces/export?format=html&${query}`);
+      assert.equal(res.status, 200);
+      const html = await res.text();
+      assert.ok(!html.includes('UnrelatedWorker') && !html.includes('Other topic'), query);
+      const data = /const INITIAL=(\{[\s\S]*?\});let overview/.exec(html);
+      assert.ok(data?.[1]);
+      return JSON.parse(data[1]) as { overview: TraceOverview; turns: TraceTurn[] };
+    };
+    for (const query of ['issueId=I1&profile=published', 'issue=I1', 'issueId=I1&actorId=root']) {
+      const data = await getExport(query);
+      assert.equal(JSON.stringify(data).includes('Confidential topic'), false);
+      assert.deepEqual(data.overview.issues.map(issue => issue.title), ['Selected topic']);
+      assert.deepEqual(data.overview.actors.map(actor => actor.name), ['Coordinator']);
+      assert.deepEqual(data.turns.map(turn => turn.issueIds), [['I1']]);
+      assert.equal(data.overview.annotationCount, 1);
+    }
+    const secondary = await getExport('issueId=I2&profile=published');
+    assert.equal(secondary.overview.annotationCount, 0);
+    assert.equal(secondary.turns[0]!.annotationCount, 0);
+    assert.deepEqual(secondary.turns[0]!.annotations, []);
+    const byActor = await getExport('actorId=root&profile=published');
+    assert.deepEqual(byActor.overview.actors.map(actor => actor.id), ['root']);
+    assert.deepEqual(byActor.overview.issues.map(issue => issue.id).sort(), ['I1', 'I2']);
+    const empty = await getExport('actorId=missing&profile=published');
+    assert.deepEqual(empty.overview.issues, []);
+    assert.deepEqual(empty.overview.actors, []);
+    assert.deepEqual(empty.turns, []);
+  });
+
+  it('scrubs private context and network identifiers in every published format while retaining measurements', async (t) => {
+    const contact = 'contact+team@example.invalid local@intranet git@forge.invalid:private-repo/app.git ssh://dev@build.invalid:22/repo';
+    const ips = ['10.20.30.40:8080', '172.16.1.2', '172.31.1.2', '192.168.1.2', '100.64.1.2', '100.127.1.2:443'];
+    const pins = '<user-profile>private-profile</user-profile>\n<memory>\nprivate-note\n</memory>';
+    const inheritedBlock = 'private-inherited-block';
+    const world = '<world>\n  <active_issues><doing>private-backlog</doing></active_issues>\n</world>';
+    const stack = await startGatewayStack({
+      prefix: 'leaf-trace-scrub-',
+      seed(db, paths) {
+        db.raw.exec("INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('root','root','Coordinator','idle',1)");
+        seedTracedTurn(db, paths.tracesDir, {
+          index: 1, actorId: 'root', actorName: 'Coordinator', issueId: 'I1',
+          hasHandoff: false, withAnnotation: false, createdAt: 10,
+          configureRequest(req) {
+            req.systemPrompt = 'Guide to `<memory>` pins. public-instructions ' + pins + ' public-tail';
+            req.memories = {
+              block: pins,
+              included: [{ id: 'note1', scope: 'global', chars: 12, sourceIds: [], topic: 'private-topic',
+                content: 'private-content', original: 'private-original' }],
+              excluded: [{ id: 'note2', scope: 'global', topic: 'private-excluded', reason: 'scope_mismatch' }],
+            };
+            req.worldSnapshot = world;
+            req.inheritedMemories = { ...req.memories, block: inheritedBlock };
+            req.inheritedSystemPrompt = 'previous prompt ' + inheritedBlock;
+            req.historyAndTools.messages.push({ role: 'user', content: req.systemPrompt + world });
+            req.historyAndTools.payload = {
+              prompt: '<world-delta workers="upsert"><worker name="private-worker" /></world-delta>',
+              quote: '&lt;memory&gt;private-quoted&lt;/memory&gt;',
+            };
+            req.steps = [
+              { kind: 'thinking', text: 'public-step ' + pins },
+              { kind: 'tool', input: { origin: contact, addresses: ips, 'private-key@example.invalid': 'value' } },
+            ];
+            req.response = 'public-response <memory>private-truncated';
+          },
+        });
+      },
+    });
+    t.after(stack.cleanup);
+    const url = stack.baseUrl + '/api/traces/export?issueId=I1';
+    const markers = [
+      'private-', 'contact+team', 'example.invalid', 'local@intranet', 'forge.invalid', 'build.invalid',
+      ...ips.map(ip => ip.split(':')[0]!),
+    ];
+    for (const format of ['html', 'atif', 'json']) {
+      const res = await fetch(`${url}&format=${format}&profile=published`);
+      assert.equal(res.status, 200);
+      const text = await res.text();
+      for (const marker of markers) assert.ok(!text.includes(marker), `${format} exposed ${marker}`);
+      assert.match(text, /public-step/);
+      assert.match(text, /public-response/);
+      if (format !== 'json') continue;
+      const [turn] = JSON.parse(text).turns as TraceTurn[];
+      const req = turn!.manifest.requests[0]!;
+      assert.match(req.systemPrompt!, /public-instructions.*public-tail/s);
+      assert.deepEqual(req.sizes.memory, { chars: 80, estimatedTokens: 20 });
+      assert.equal(req.memories.included[0]!.chars, 12);
+      assert.equal(req.memories.excluded[0]!.reason, 'scope_mismatch');
+    }
+    const raw = await (await fetch(url)).text();
+    for (const marker of markers) assert.ok(raw.includes(marker), `missing raw fixture ${marker}`);
+    assert.ok(raw.includes('private-original'));
+  });
+});
 
 describe('Traces bounded pagination, streaming export, offline viewer, and proxy contract', () => {
   it('handles 300 traced turns (6x32KB blobs each) with bounded pagination, batched overview, lightweight actor endpoint, and bounded streaming export', async () => {
@@ -648,9 +808,10 @@ describe('Traces bounded pagination, streaming export, offline viewer, and proxy
       assert.equal(offlineFetchCalls, 0, 'clicking a turn in offline static HTML must NOT call fetch()');
       const detailHtml = offlineVm.byId.get('detail')!.innerHTML;
       assert.ok(detailHtml.includes('SYSTEM_PROMPT_3'), 'systemPrompt must render');
-      assert.ok(detailHtml.includes('MEMORY_BLOCK_3'), 'memories must render');
+      assert.ok(!html.includes('MEMORY_BLOCK_') && !html.includes('MEM_3'), 'published memories must be folded, including inherited pins');
+      assert.ok(detailHtml.includes('[memory]'), 'published memory placeholder must render');
       assert.ok(detailHtml.includes('HANDOFF_BODY_3'), 'compactHandoff must render');
-      assert.ok(detailHtml.includes('WORLD_SNAPSHOT_3'), 'worldSnapshot must render');
+      assert.ok(detailHtml.includes('[world]'), 'the world section must render without workspace details');
       assert.ok(detailHtml.includes('EXPANDED_EMBED_3'), 'embeds must render');
       assert.ok(detailHtml.includes('HISTORY_MSG_3'), 'historyAndTools must render');
       assert.ok(detailHtml.includes('Annotation finding #3'), 'diagnostic annotations must render');
@@ -664,9 +825,9 @@ describe('Traces bounded pagination, streaming export, offline viewer, and proxy
       await offlineVm.flush();
       const scopeHtml = offlineVm.byId.get('detail')!.innerHTML;
       assert.ok(scopeHtml.includes('SYSTEM_PROMPT_3'), 'scope tab must retain system prompt');
-      assert.ok(scopeHtml.includes('MEMORY_BLOCK_3'), 'scope tab must retain memory block');
+      assert.ok(scopeHtml.includes('[memory]'), 'scope tab must retain the folded memory section');
       assert.ok(scopeHtml.includes('scope-table') && scopeHtml.includes('笔记 ID'), 'scope tab must render memory scope table');
-      assert.doesNotMatch(scopeHtml, /HANDOFF_BODY_3|WORLD_SNAPSHOT_3|HISTORY_MSG_3/, 'scope tab must filter unrelated sections');
+      assert.doesNotMatch(scopeHtml, /HANDOFF_BODY_3|\[world\]|HISTORY_MSG_3/, 'scope tab must filter unrelated sections');
 
       const worldTab = offlineVm.byId.get('detail')!.querySelectorAll('button[data-tab]').find((tab) => tab.dataset.tab === 'world');
       assert.ok(worldTab);
@@ -674,8 +835,8 @@ describe('Traces bounded pagination, streaming export, offline viewer, and proxy
       await offlineVm.flush();
       const worldHtml = offlineVm.byId.get('detail')!.innerHTML;
       assert.ok(worldHtml.includes('HANDOFF_BODY_3'), 'world tab must show handoff');
-      assert.ok(worldHtml.includes('WORLD_SNAPSHOT_3'), 'world tab must show world snapshot');
-      assert.doesNotMatch(worldHtml, /SYSTEM_PROMPT_3|MEMORY_BLOCK_3|HISTORY_MSG_3/, 'world tab must filter scope and input sections');
+      assert.ok(worldHtml.includes('[world]'), 'world tab must show the folded world snapshot');
+      assert.doesNotMatch(worldHtml, /SYSTEM_PROMPT_3|\[memory\]|HISTORY_MSG_3/, 'world tab must filter scope and input sections');
 
       // Toolbar filter: handoff (2 of 3 turns)
       offlineVm.filterButtons[1]!.click();
