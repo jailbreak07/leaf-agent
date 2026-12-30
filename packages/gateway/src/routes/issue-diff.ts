@@ -247,7 +247,11 @@ async function discardWorktree(
   // Align dirty detection with GET /diff (do not treat .gitignore-ignored files such as
   // materialized .env* / node_modules as uncommitted source edits), while still blocking
   // staged, unstaged, untracked source files, and dirty submodules.
-  const status = await runSafeGit(activeSnapshot.worktreeReal, REVIEW_STATUS_ARGS);
+  const status = await runSafeGit(activeSnapshot.worktreeReal, REVIEW_STATUS_ARGS, {
+    timeoutMs: 10_000,
+    allowTrustedGitLfs: true,
+    lfsEnv: ctx.env ?? process.env,
+  });
   if (!status.ok || hasVisibleWorkspaceChanges(status.stdout) || status.truncatedBytes) {
     return 'busy';
   }
@@ -293,13 +297,18 @@ async function discardWorktree(
   return 'removed';
 }
 
+function stripTrailingSlashBytes(buf: Buffer): Buffer {
+  return buf.length > 1 && buf[buf.length - 1] === 0x2f ? buf.subarray(0, buf.length - 1) : buf;
+}
+
 function hasVisibleWorkspaceChanges(status: Buffer): boolean {
   const records = splitBufferNull(status, true);
   for (let i = 0; i < records.length; i += 1) {
     const record = records[i]!;
     if (record.length < 4) continue;
     const xy = String.fromCharCode(record[0] ?? 0, record[1] ?? 0);
-    const pathBytes = record.subarray(3);
+    const rawPathBytes = record.subarray(3);
+    const pathBytes = xy === '??' ? stripTrailingSlashBytes(rawPathBytes) : rawPathBytes;
     if (!isDiffPathBytesSensitive(pathBytes)) return true;
     if (xy.includes('R') || xy.includes('C')) {
       const original = records[++i];
@@ -716,7 +725,7 @@ async function buildReviewSnapshot(
     target.worktreeReal
       ? runSafeGit(target.worktreeReal, [
           'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=dirty',
-        ])
+        ], { allowTrustedGitLfs: true, lfsEnv: ctx.env ?? process.env })
       : Promise.resolve({ ok: true, stdout: Buffer.alloc(0), truncatedBytes: false, truncatedLines: false, timedOut: false }),
     target.worktreeReal
       ? runSafeGit(target.worktreeReal, [
@@ -1243,6 +1252,7 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
       }
       const confirmSensitive = action.confirmSensitive === true;
       let mergeConflictFiles: string[] | undefined;
+      let mergeFailureDetail: string | undefined;
       let sensitiveCount = snapshot.committedSensitiveHiddenCount;
       const outcome = await withGitWorktreeLockOnCommonDir(snapshot.repoCommonDir, 'gateway.issue-diff.merge', async () => {
         const roots = collectControlledRepoRoots(ctx).controlledRoots;
@@ -1271,6 +1281,9 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
             });
         if (!mergeResult.ok) {
           if (mergeResult.reason === 'conflict' && mergeResult.conflictFiles?.length) mergeConflictFiles = mergeResult.conflictFiles;
+          if (mergeResult.reason === 'signing' && 'detail' in mergeResult && mergeResult.detail) {
+            mergeFailureDetail = mergeResult.detail;
+          }
           if (mergeResult.reason === 'sensitive' && mergeResult.sensitiveHiddenCount) {
             sensitiveCount = Math.max(sensitiveCount, mergeResult.sensitiveHiddenCount);
           }
@@ -1313,9 +1326,14 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
           },
         );
       } else if (outcome !== 'stale' && outcome !== 'merged' && outcome !== 'removed' && outcome !== 'busy' && outcome !== 'failed') {
-        sendError(res, 409, 'MERGE_FAILED', mergeFailureMessages[outcome] ?? mergeFailureMessages.constraint, {
+        const baseMessage = mergeFailureMessages[outcome] ?? mergeFailureMessages.constraint;
+        const message = outcome === 'signing' && mergeFailureDetail
+          ? `${baseMessage}（${mergeFailureDetail}）`
+          : baseMessage;
+        sendError(res, 409, 'MERGE_FAILED', message, {
           reason: outcome,
           ...(mergeConflictFiles?.length ? { conflictFiles: mergeConflictFiles } : {}),
+          ...(outcome === 'signing' && mergeFailureDetail ? { detail: mergeFailureDetail } : {}),
         });
       } else if (outcome === 'stale') {
         sendError(res, 409, 'STALE_SNAPSHOT', 'Diff snapshot is stale; please refresh');

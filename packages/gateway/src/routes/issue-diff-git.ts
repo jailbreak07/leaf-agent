@@ -15,7 +15,7 @@ import { maskSecretText } from '../deliverables/paths.ts';
 
 export const ISSUE_DIFF_GIT_TIMEOUT_MS = 3_000;
 export const REVIEW_STATUS_ARGS = [
-  'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=none',
+  'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=normal', '--ignore-submodules=none',
 ] as const;
 export const ISSUE_DIFF_MAX_FILES = 500;
 export const ISSUE_DIFF_MAX_PATCH_BYTES = 256 * 1024;
@@ -148,13 +148,22 @@ export async function matchesSquashCommit(repo: string, landing: SquashLanding):
 export function runSafeGit(
   cwd: string,
   args: readonly string[],
-  opts: { timeoutMs?: number; maxBytes?: number; maxLines?: number; neutralizeDrivers?: boolean } = {},
+  opts: {
+    timeoutMs?: number;
+    maxBytes?: number;
+    maxLines?: number;
+    neutralizeDrivers?: boolean;
+    allowTrustedGitLfs?: boolean;
+    lfsEnv?: NodeJS.ProcessEnv;
+  } = {},
 ): Promise<SafeGitRunResult> {
   return runHardenedGit(cwd, args, {
     timeoutMs: opts.timeoutMs ?? ISSUE_DIFF_GIT_TIMEOUT_MS,
     maxBytes: opts.maxBytes ?? MAX_META_STDOUT_BYTES,
     maxLines: opts.maxLines,
     neutralizeDrivers: opts.neutralizeDrivers,
+    allowTrustedGitLfs: opts.allowTrustedGitLfs,
+    lfsEnv: opts.lfsEnv,
   });
 }
 

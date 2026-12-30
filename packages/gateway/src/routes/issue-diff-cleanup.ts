@@ -57,7 +57,7 @@ export async function removeWorktreeWithLockRetry(
     if (fs.existsSync(previous.gitDir)) {
       const status = await runGit(repo, [
         '--git-dir', previous.gitDir, '--work-tree', worktree, ...REVIEW_STATUS_ARGS,
-      ], { neutralizeDrivers: true });
+      ], { neutralizeDrivers: true, allowTrustedGitLfs: true });
       if (!status.ok || status.truncatedBytes) return false;
       const changes = status.stdout.toString('latin1').split('\0').filter(Boolean);
       if (changes.some(entry => !entry.startsWith(' D '))) return false;

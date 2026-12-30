@@ -40,6 +40,23 @@ const TRUSTED_POSIX_TRUE_CANDIDATES = [
   '/bin/true',
 ] as const;
 
+const TRUSTED_POSIX_LFS_DIRS = [
+  '/usr/bin',
+  '/bin',
+  '/usr/local/bin',
+  '/opt/homebrew/bin',
+] as const;
+
+const TRUSTED_DARWIN_LFS_DIRS = [
+  '/opt/homebrew/bin',
+  '/usr/local/bin',
+  '/usr/bin',
+  '/bin',
+] as const;
+
+const MAX_GITATTRIBUTES_SCAN_BYTES = 256 * 1024;
+const GIT_LFS_ATTR_RE = /(?:^|\s)filter=lfs(?:\s|$)/m;
+
 let cachedGitBinary: string | null = null;
 let cachedNoopBinary: string | null = null;
 
@@ -95,6 +112,158 @@ export function resolveSafeNoopBinary(platform: NodeJS.Platform = process.platfo
   }
   if (platform === process.platform) cachedNoopBinary = resolved;
   return resolved;
+}
+
+function isExecutableRegularFileSync(candidate: string, platform: NodeJS.Platform): boolean {
+  if (!candidate || /[\x00-\x1f\x7f]/.test(candidate)) return false;
+  try {
+    const st = fs.statSync(candidate);
+    if (!st.isFile()) return false;
+    if (platform !== 'win32') {
+      fs.accessSync(candidate, fs.constants.X_OK);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves a real, trusted `git-lfs` executable from safe absolute `PATH` directories
+ * and standard system locations. Never reads repository-local `.git/config`.
+ */
+export function resolveTrustedGitLfsBinary(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  const binName = platform === 'win32' ? 'git-lfs.exe' : 'git-lfs';
+  const rawPath = env.PATH ?? (platform === 'win32' ? env.Path : undefined) ?? '';
+  const seenDirs = new Set<string>();
+  const dirs: string[] = [];
+  const addDir = (raw: string): void => {
+    const trimmed = raw.trim();
+    if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed) || !path.isAbsolute(trimmed)) return;
+    const normalized = path.resolve(trimmed);
+    const key = platform === 'win32' ? normalized.toLowerCase() : normalized;
+    if (seenDirs.has(key)) return;
+    seenDirs.add(key);
+    dirs.push(normalized);
+  };
+  for (const entry of rawPath.split(path.delimiter)) {
+    addDir(entry);
+  }
+  if (platform !== 'win32') {
+    const defaults = platform === 'darwin' ? TRUSTED_DARWIN_LFS_DIRS : TRUSTED_POSIX_LFS_DIRS;
+    for (const dir of defaults) addDir(dir);
+  }
+  for (const dir of dirs) {
+    const candidate = path.join(dir, binName);
+    const segs = candidate.split(/[\\/]+/);
+    if (segs.some((seg) => seg.toLowerCase() === '.git')) continue;
+    if (isExecutableRegularFileSync(candidate, platform)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function quoteGitFilterBinary(binPath: string, platform: NodeJS.Platform = process.platform): string {
+  const normalized = platform === 'win32' ? binPath.replace(/\\/g, '/') : binPath;
+  return `'${normalized.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Builds explicit pinned `-c filter.lfs.*` arguments pointing to a verified system `git-lfs`
+ * executable with fixed standard subcommands. Never reads command strings from `.git/config`.
+ * Returns an empty array when `git-lfs` is not installed (preserving pointer-only fallback).
+ */
+export function buildTrustedGitLfsConfigArgs(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const bin = resolveTrustedGitLfsBinary(platform, env);
+  if (!bin) return [];
+  const quoted = quoteGitFilterBinary(bin, platform);
+  return [
+    '-c', `filter.lfs.process=${quoted} filter-process`,
+    '-c', `filter.lfs.smudge=${quoted} smudge -- %f`,
+    '-c', `filter.lfs.clean=${quoted} clean -- %f`,
+    '-c', 'filter.lfs.required=false',
+  ];
+}
+
+function readGitAttributesHasLfsSync(filePath: string): boolean {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > MAX_GITATTRIBUTES_SCAN_BYTES) {
+      return false;
+    }
+    const content = fs.readFileSync(filePath, 'utf8');
+    return GIT_LFS_ATTR_RE.test(content);
+  } catch {
+    return false;
+  }
+}
+
+function resolveGitCommonDirForLfsSync(repoDir: string): string | null {
+  let cur = path.resolve(repoDir);
+  for (let depth = 0; depth < MAX_GIT_PARENT_WALK_DEPTH; depth += 1) {
+    const dotGit = path.join(cur, '.git');
+    let st: fs.Stats | null = null;
+    try {
+      st = fs.lstatSync(dotGit);
+    } catch {
+      st = null;
+    }
+    if (st) {
+      if (st.isSymbolicLink()) return null;
+      if (st.isDirectory()) return dotGit;
+      if (st.isFile()) {
+        const dotGitText = readSmallRegularFileSync(dotGit);
+        const match = dotGitText ? /^gitdir:\s*(.+)$/i.exec(dotGitText.trim()) : null;
+        const rawGitDir = match?.[1]?.trim();
+        if (!rawGitDir || /[\x00-\x1f\x7f]/.test(rawGitDir)) return null;
+        const linkedGitDir = path.resolve(cur, rawGitDir);
+        const commonRel = readSmallRegularFileSync(path.join(linkedGitDir, 'commondir'))?.trim();
+        if (commonRel && !/[\x00-\x1f\x7f]/.test(commonRel)) {
+          return path.resolve(linkedGitDir, commonRel);
+        }
+        return linkedGitDir;
+      }
+      return null;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
+/**
+ * Fast, read-only check for whether a repository uses Git LFS (`.gitattributes` with `filter=lfs`,
+ * `<commonDir>/info/attributes` with `filter=lfs`, or an existing `<commonDir>/lfs` store).
+ */
+export function repoUsesGitLfsSync(repoDir: string, extraDirs?: readonly string[]): boolean {
+  const dirs = [repoDir, ...(extraDirs ?? [])];
+  for (const dir of dirs) {
+    if (!dir) continue;
+    if (readGitAttributesHasLfsSync(path.join(path.resolve(dir), '.gitattributes'))) {
+      return true;
+    }
+  }
+  const commonDir = resolveGitCommonDirForLfsSync(repoDir);
+  if (commonDir) {
+    if (readGitAttributesHasLfsSync(path.join(commonDir, 'info', 'attributes'))) {
+      return true;
+    }
+    try {
+      const lfsDirSt = fs.lstatSync(path.join(commonDir, 'lfs'));
+      if (lfsDirSt.isDirectory() && !lfsDirSt.isSymbolicLink()) return true;
+    } catch {
+      // no local lfs directory
+    }
+  }
+  return false;
 }
 
 function readSmallRegularFileSync(filePath: string): string | null {
@@ -246,6 +415,7 @@ export function buildHardenedGitPrefixArgs(platform: NodeJS.Platform = process.p
     '-c', `core.hooksPath=${nullDevice}`,
     '-c', 'core.pager=cat',
     '-c', 'protocol.allow=never',
+    '-c', 'protocol.file.allow=never',
     '-c', 'protocol.ext.allow=never',
     '-c', 'log.showSignature=false',
     '-c', `gpg.program=${safeGpgProgram}`,
@@ -886,6 +1056,8 @@ export async function runHardenedGit(
     maxBytes?: number;
     maxLines?: number;
     neutralizeDrivers?: boolean;
+    allowTrustedGitLfs?: boolean;
+    lfsEnv?: NodeJS.ProcessEnv;
     configTimeoutMs?: number;
   } = {},
 ): Promise<SafeGitRunResult> {
@@ -895,7 +1067,14 @@ export async function runHardenedGit(
       timeoutMs: opts.configTimeoutMs ?? opts.timeoutMs,
     });
     if (!neutralized.safeToRun) return failedGitRun();
-    extraConfigArgs = neutralized.configArgs;
+    if (opts.allowTrustedGitLfs && repoUsesGitLfsSync(cwd)) {
+      const trustedLfsArgs = buildTrustedGitLfsConfigArgs(process.platform, opts.lfsEnv ?? process.env);
+      extraConfigArgs = trustedLfsArgs.length > 0
+        ? [...neutralized.configArgs, ...trustedLfsArgs]
+        : neutralized.configArgs;
+    } else {
+      extraConfigArgs = neutralized.configArgs;
+    }
   }
   return spawnHardenedGitRaw(cwd, args, { ...opts, extraConfigArgs });
 }
