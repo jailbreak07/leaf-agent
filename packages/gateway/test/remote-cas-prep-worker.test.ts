@@ -2,75 +2,16 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { it, type TestContext } from 'node:test';
-import threads, { type WorkerOptions } from 'node:worker_threads';
 import { KernelClient } from '../../kernel/src/index.ts';
 import * as source from '../../node/src/index.ts';
 import { PrepWorkerPool } from '../../node/src/remote-cas/prep-worker-pool.ts';
-import { waitFor } from './helpers/async.ts';
+import { pausePrepReplies } from './helpers/cas-prep.ts';
 import { createMockBridge, makeNode } from './helpers/bridge.ts';
 import { fetchJson, postJson, readSseEvents } from './helpers/http.ts';
 import { startGatewayStack } from './helpers/stack.ts';
 import { makeTmpDir } from './helpers/tmp.ts';
-
-// Stop inside the real worker after it has written its blobs but before the
-// dispatcher sees the reply. No timing assumptions about how long hashing takes.
-function pauseReplies(t: TestContext) {
-  const gate = new Int32Array(new SharedArrayBuffer(8));
-  const preload = `
-    import { parentPort, workerData } from 'node:worker_threads';
-    const post = parentPort.postMessage.bind(parentPort);
-    const gate = workerData.gate;
-    parentPort.postMessage = reply => {
-      if (reply.result) {
-        Atomics.add(gate, 0, 1);
-        if (Atomics.wait(gate, 1, 0, 15000) === 'timed-out') throw Error('stuck test gate');
-      }
-      post(reply);
-    };
-  `;
-  const original = threads.Worker;
-  const workers: InstanceType<typeof original>[] = [];
-  const urls: string[] = [];
-  let cancelled = false;
-  threads.Worker = class extends original {
-    constructor(url: string | URL, options?: WorkerOptions) {
-      if (options?.name !== 'leaf-cas-prep') {
-        super(url, options);
-        return;
-      }
-      super(url, {
-        ...options,
-        workerData: { ...options.workerData, gate },
-        execArgv: [...(options.execArgv ?? []), '--import=data:text/javascript,' + encodeURIComponent(preload)],
-      });
-      workers.push(this);
-      urls.push(String(url));
-      const post = this.postMessage.bind(this);
-      this.postMessage = (message, transferList) => {
-        if (message.cancel) cancelled = true;
-        post(message, transferList);
-      };
-    }
-  };
-  syncBuiltinESMExports();
-  const release = () => {
-    Atomics.store(gate, 1, 1);
-    Atomics.notify(gate, 1);
-  };
-  t.after(() => {
-    release();
-    threads.Worker = original;
-    syncBuiltinESMExports();
-  });
-  return {
-    workers, urls, release,
-    wait: () => waitFor(() => Atomics.load(gate, 0) > 0, 8_000, 'CAS worker reply'),
-    waitForCancellation: () => waitFor(() => cancelled, 4000, 'CAS cancellation'),
-  };
-}
 
 function fixture(t: TestContext, api = source) {
   const root = makeTmpDir('leaf-cas-prep-');
@@ -112,7 +53,7 @@ function dispatchFixture(t: TestContext, api = source, git = false) {
 }
 
 it('serves HTTP, SSE heartbeats and Stop while the Gateway CAS worker is blocked', async t => {
-  const gate = pauseReplies(t);
+  const gate = pausePrepReplies(t);
   const stack = await startGatewayStack({
     createWorkDir: true,
     gatewayOptions: {
@@ -169,7 +110,7 @@ it('serves HTTP, SSE heartbeats and Stop while the Gateway CAS worker is blocked
 
 for (const action of ['cancel', 'disconnect', 'revoke', 'pause', 'stop'] as const) {
   it(`discards a pending workspace on ${action} and never assigns the stale manifest`, async t => {
-    const gate = pauseReplies(t);
+    const gate = pausePrepReplies(t);
     const { dispatcher, dispatches, manifests, leaseMachine, dir, node, env } = dispatchFixture(t);
     const tick = dispatcher.tickOnce();
     await gate.wait();
@@ -218,7 +159,7 @@ for (const action of ['cancel', 'disconnect', 'revoke', 'pause', 'stop'] as cons
 }
 
 it('bounds active and queued jobs, replaces a crashed worker and drains on close', async t => {
-  const gate = pauseReplies(t);
+  const gate = pausePrepReplies(t);
   const { dir, store } = fixture(t);
   const pool = new PrepWorkerPool(store, 1);
   t.after(() => pool.close());
@@ -265,7 +206,7 @@ it('resolves the built worker from the bundled dispatcher and writes a Git bundl
   skip: !fs.existsSync(built) && 'build:dist required',
 }, async t => {
   const api: typeof source = await import(built.href);
-  const gate = pauseReplies(t);
+  const gate = pausePrepReplies(t);
   const { dir, store, dispatcher, manifests } = dispatchFixture(t, api, true);
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
   git('init', '-q');

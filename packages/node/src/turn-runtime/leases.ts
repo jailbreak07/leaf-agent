@@ -423,6 +423,7 @@ export function createTurnLeases(runtime: TurnRuntime) {
   }
 
   function onTurnAck(turnId: string, accepted: boolean, reason?: string): void {
+    if (runtime.dispatch.deferReply(turnId, () => onTurnAck(turnId, accepted, reason))) return;
     const actorId = runtime.actorByTurnId.get(turnId);
     const rec = actorId ? runtime.dispatchedByActor.get(actorId) : undefined;
     if (!actorId || !rec || rec.turnId !== turnId) return;
@@ -436,6 +437,7 @@ export function createTurnLeases(runtime: TurnRuntime) {
   function onTurnProgress(frame: TurnProgressFrame, nodeId?: string): void {
     const turnId = typeof frame?.turnId === 'string' ? frame.turnId.trim() : '';
     if (!turnId) return;
+    if (runtime.dispatch.deferReply(turnId, () => onTurnProgress(frame, nodeId))) return;
     const actorId = runtime.actorByTurnId.get(turnId);
     const rec = actorId ? runtime.dispatchedByActor.get(actorId) : undefined;
     if (!actorId || !rec || rec.turnId !== turnId) return;

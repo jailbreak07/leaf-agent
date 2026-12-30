@@ -15,6 +15,7 @@ import { normalizeCliCatalogId } from '../scan/cli-models.ts';
 import { resolveGitCommonDir, type DeliverablesBinding, type WorkspaceBinding } from '../remote-cas-workspace.ts';
 import { PrepWorkerPool } from '../remote-cas/prep-worker-pool.ts';
 import type { PrepRequest, PrepResult } from '../remote-cas/prepare.ts';
+import type { BridgeTurnAssignInput } from '../kernel-bridge.ts';
 import type { DispatchTurnResult, RegisteredNodeState } from '../wss-server.ts';
 import {
   budgetLimits, reserveWorkspaceBudget, resolveHostDeliverablesDir as resolveRemoteDeliverablesDir,
@@ -669,6 +670,7 @@ async function executePlannedDispatch(
     return 0;
   }
   let res: DispatchTurnResult;
+  const earlyReplies: Array<() => void> = [];
   try {
     const latestSettings = runtime.getSettings() ?? settings ?? {};
     const denied = cliDispatchBlockReason(latestSettings, cli);
@@ -710,7 +712,7 @@ async function executePlannedDispatch(
       releaseAcquiredResources('actor_busy', { releaseBudget: true, releaseKernel: true });
       return 0;
     }
-    res = runtime.nodeBridge.dispatchTurn(placement.node.nodeId, assignInput);
+    res = runtime.dispatch.sendAssignment(placement.node.nodeId, assignInput, earlyReplies);
   }
   catch (err) {
     const errNow = runtime.now();
@@ -812,6 +814,7 @@ async function executePlannedDispatch(
     }
     setBoundedLru(runtime.stickyNodeByActor, actorId, placement.node.nodeId, runtime.maxTrackedActors);
     runtime.dispatchedCount += 1; runtime.lastDispatchedAt = dispatchedAt; runtime.lastError = null;
+    for (const apply of earlyReplies) apply();
     return 1;
   } else {
     releaseAcquiredResources(`dispatch_${res.reason}`, { releaseBudget: true, releaseKernel: true });
@@ -821,6 +824,26 @@ async function executePlannedDispatch(
 }
 
 export function createTurnDispatch(runtime: TurnRuntime) {
+  // A transport can deliver an ACK or completion inside dispatchTurn. Buffer
+  // only that synchronous send, until the returned lease and actor are bound.
+  // A failed send discards its callbacks. No queue survives an async boundary.
+  let sending: { turnId: string; replies: Array<() => void> } | undefined;
+
+  function sendAssignment(nodeId: string, frame: BridgeTurnAssignInput, replies: Array<() => void>): DispatchTurnResult {
+    sending = { turnId: frame.turnId, replies };
+    try {
+      return runtime.nodeBridge.dispatchTurn(nodeId, frame);
+    } finally {
+      sending = undefined;
+    }
+  }
+
+  function deferReply(turnId: string, apply: () => void): boolean {
+    if (sending?.turnId !== turnId) return false;
+    sending.replies.push(apply);
+    return true;
+  }
+
   let pool: PrepWorkerPool | undefined;
   const pending = new Map<string, PendingPreparation>();
 
@@ -1480,7 +1503,7 @@ export function createTurnDispatch(runtime: TurnRuntime) {
   }
 
   return {
-    holdIdleWorkersOnRevokedNode, workerDispatchEnabled, runDispatchPass,
+    sendAssignment, deferReply, holdIdleWorkersOnRevokedNode, workerDispatchEnabled, runDispatchPass,
     prepareSnapshot, cancelPreparation, invalidatePreparations, closePreparations,
   };
 }

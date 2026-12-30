@@ -1,6 +1,5 @@
 import { restoreSavedConcurrency } from './routes/runner-concurrency.ts';
 import { actorBudgetBlock } from './routes/workspace-budget.ts';
-import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -8,10 +7,9 @@ import type { Duplex } from 'node:stream';
 import {
   DEFAULT_CLI_AUTH_CACHE_TTL_MS,
   createGatewayNodeWssBridge,
-  GatewayNodeTurnDispatcher,
-  LocalCasBlobStore,
+  type GatewayNodeTurnDispatcher,
   NodeCasPolicy,
-  NodeTurnResultStoreDb,
+  type NodeTurnResultStoreDb,
   resolveNodeTurnResultsDbPath,
   TURN_BUSY_FEATURE,
   type GatewayNodeTurnDispatcherOptions,
@@ -25,7 +23,6 @@ import {
   KeyedLatencyTracker,
   recordRecentGatewayError,
 } from '../../platform/src/index.ts';
-import { isTerminalActorInDb } from '../../store/src/index.ts';
 import { ImStateStore, resolveImStateDbPath } from './adapters/im-state-store.ts';
 import { ImAdapterRegistry, type ImAdapterContext } from './adapters/interface.ts';
 import { GatewayAuth } from './auth.ts';
@@ -56,7 +53,8 @@ import { registerNodeDispatchMetricsProvider } from './routes/agents-and-ops.ts'
 import { prewarmResourcesCpuSnapshot } from './routes/resources.ts';
 import { publishLiveEvent } from './routes/sync-and-sse.ts';
 import { RuntimeSettingsStore } from './settings-store.ts';
-import { createGatewayTurnRuntime, type RemoteTurnRuntime } from './turn-runtime.ts';
+import { openGatewayTurnRuntime } from './turn-runtime-factory.ts';
+import type { RemoteTurnRuntime } from './turn-runtime.ts';
 
 export type GatewayPluginEntry =
   | BuiltinChannelPlugin<any>
@@ -156,6 +154,7 @@ export class GatewayServer {
   readonly channelManager: GatewayChannelManager;
   readonly connectorScope: ChannelConnectorScope;
   private readonly nodeCas: NodeCasPolicy;
+  private readonly closeTurnStorage: () => void;
   readonly latencyTracker = new KeyedLatencyTracker();
   readonly eventLoopDelay = new EventLoopDelayTracker();
 
@@ -237,19 +236,19 @@ export class GatewayServer {
     this.nodeBridge = opts.nodeBridge ?? createGatewayNodeWssBridge({
       features: [TURN_BUSY_FEATURE],
       env: this.env, nodeTokens: opts.nodeTokens, kernelSocketPath: this.config.socketPath,
-      onNodeRegistered: (node) => this.nodeTurnDispatcher?.onNodeRegistered(node),
-      onNodeHeartbeat: (node, frame) => this.nodeTurnDispatcher?.onNodeHeartbeat(node, frame),
-      onNodeDisconnected: (nodeId) => this.nodeTurnDispatcher?.onNodeDisconnected(nodeId),
-      onTurnAck: (frame) => this.nodeTurnDispatcher?.onTurnAck(frame.turnId, frame.accepted, frame.reason),
-      onTurnProgress: (frame, nodeId) => this.nodeTurnDispatcher?.onTurnProgress(frame, nodeId),
-      onTurnComplete: (frame, nodeId) => this.nodeTurnDispatcher?.onTurnComplete(frame.turnId, frame.outcome, {
+      onNodeRegistered: (node) => this.nodeTurnRuntime?.onNodeRegistered(node),
+      onNodeHeartbeat: (node, frame) => this.nodeTurnRuntime?.onNodeHeartbeat(node, frame),
+      onNodeDisconnected: (nodeId) => this.nodeTurnRuntime?.onNodeDisconnected(nodeId),
+      onTurnAck: (frame) => this.nodeTurnRuntime?.onTurnAck(frame.turnId, frame.accepted, frame.reason),
+      onTurnProgress: (frame, nodeId) => this.nodeTurnRuntime?.onTurnProgress(frame, nodeId),
+      onTurnComplete: (frame, nodeId) => this.nodeTurnRuntime?.onTurnComplete(frame.turnId, frame.outcome, {
         ...(frame.outputSha256 !== undefined ? { outputSha256: frame.outputSha256 } : {}),
         ...(frame.error !== undefined ? { error: frame.error } : {}),
         nodeId,
         leaseEpoch: frame.leaseEpoch,
         completedAt: frame.ts,
       }),
-      getDispatchedTurnMeta: (turnId) => this.nodeTurnDispatcher?.getDispatchedTurnOwnership(turnId) ?? null,
+      getDispatchedTurnMeta: (turnId) => this.nodeTurnRuntime?.getDispatchedTurnOwnership(turnId) ?? null,
     });
     this.adapters =
       opts.adapters ??
@@ -337,67 +336,40 @@ export class GatewayServer {
         : opts.stateDbPath || !opts.store
           ? resolveNodeTurnResultsDbPath(this.config.stateDbPath)
           : ':memory:';
-    const isTerminalActor = (actorId: string): boolean => {
-      const db = (this.store as { db?: unknown }).db;
-      if (!db || typeof (db as { prepare?: unknown }).prepare !== 'function') return false;
-      return isTerminalActorInDb(this.store.db, actorId);
-    };
-    try {
-      this.nodeTurnResultStore = new NodeTurnResultStoreDb(nodeTurnResultsDbPath, {
-        isTerminalActor,
-      });
-    } catch (err) {
-      process.stderr.write(`${JSON.stringify({ event: 'gateway.node_turn_result_store_fallback', dbPath: nodeTurnResultsDbPath, error: err instanceof Error ? err.message : String(err) })}\n`);
-      this.nodeTurnResultStore = new NodeTurnResultStoreDb(':memory:', {
-        isTerminalActor,
-      });
-    }
     this.nodeCas = new NodeCasPolicy(this.config.tracesDir, this.env);
-    const turnInputs = new LocalCasBlobStore({ rootDir: this.config.tracesDir });
-    this.nodeTurnDispatcher = new GatewayNodeTurnDispatcher({
-      workspaceStore: {
-        cas: turnInputs, uploadsDir: this.config.uploadsDir, attachmentsDir: this.config.attachmentsDir,
-        excluded: [
-          this.config.stateDbPath,
-          imStateDbPath !== ':memory:' ? imStateDbPath : null,
-          this.nodeTurnResultStore.dbPath !== ':memory:' ? this.nodeTurnResultStore.dbPath : null,
-          this.nodeTurnResultStore.undoBlobDir,
-          this.config.tracesDir,
-          this.config.policyFilePath,
-          this.config.settingsPath,
-          this.config.providerKeysPath,
-          this.channelVault.vaultDir,
-          this.channelVault.filePath,
-          this.config.attachmentsDir,
-          this.config.uploadsDir,
-        ]
-          .filter((p): p is string => !!p).map(p => fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p)),
-      },
-      putInputManifest: async (data) => (await turnInputs.put(data)).sha256,
-      nodeBridge: this.nodeBridge,
-      store: this.store,
-      kernelSocketPath: this.config.socketPath,
-      commitBoundary: this.bridge.commitBoundary?.bind(this.bridge),
-      ...(typeof this.bridge.subscribeLive !== 'function'
-        ? { onLiveEvent: (event) => { publishLiveEvent(this.store, event); } }
-        : {}),
-      ...(!this.ownsBridge && typeof this.bridge.drainInbox === 'function'
-        ? { drainInbox: (seqs: number[], ownerActorId?: string) => this.bridge.drainInbox!(seqs, ownerActorId) }
-        : {}),
-      policyStore: this.config.policyStore,
-      policyFilePath: this.config.policyFilePath,
-      getNodeDispatchPolicy: opts.getNodeDispatchPolicy,
-      ...(opts.getPolicyDocument ? { getPolicyDocument: opts.getPolicyDocument } : {}),
-      getSettings: () => readEffectiveSettings({
-        store: this.store,
-        settingsStore: this.settingsStore,
-        settingsOverlay: this.settingsOverlay,
-      }),
-      turnResultStore: this.nodeTurnResultStore,
-      ...opts.nodeTurnDispatcher,
+    const turns = openGatewayTurnRuntime({
+      config: this.config,
+      resultDbPath: nodeTurnResultsDbPath,
+      imStateDbPath,
+      channelVault: this.channelVault,
       env: this.env,
+      dispatcher: {
+        nodeBridge: this.nodeBridge,
+        store: this.store,
+        kernelSocketPath: this.config.socketPath,
+        commitBoundary: this.bridge.commitBoundary?.bind(this.bridge),
+        ...(typeof this.bridge.subscribeLive !== 'function'
+          ? { onLiveEvent: (event) => { publishLiveEvent(this.store, event); } }
+          : {}),
+        ...(!this.ownsBridge && typeof this.bridge.drainInbox === 'function'
+          ? { drainInbox: (seqs: number[], ownerActorId?: string) => this.bridge.drainInbox!(seqs, ownerActorId) }
+          : {}),
+        policyStore: this.config.policyStore,
+        policyFilePath: this.config.policyFilePath,
+        getNodeDispatchPolicy: opts.getNodeDispatchPolicy,
+        ...(opts.getPolicyDocument ? { getPolicyDocument: opts.getPolicyDocument } : {}),
+        getSettings: () => readEffectiveSettings({
+          store: this.store,
+          settingsStore: this.settingsStore,
+          settingsOverlay: this.settingsOverlay,
+        }),
+        ...opts.nodeTurnDispatcher,
+      },
     });
-    this.nodeTurnRuntime = createGatewayTurnRuntime(this.nodeTurnDispatcher, this.nodeTurnResultStore);
+    this.nodeTurnDispatcher = turns.dispatcher;
+    this.nodeTurnRuntime = turns.runtime;
+    this.nodeTurnResultStore = turns.resultStore;
+    this.closeTurnStorage = turns.closeStorage;
     registerNodeDispatchMetricsProvider(this.store, () => {
       const m = this.nodeTurnRuntime?.getMetrics();
       if (!m) return undefined;
@@ -740,7 +712,7 @@ export class GatewayServer {
       await this.adapters.stopAll();
       await this.nodeCas.flush().catch(() => {});
       this.nodeCas.close();
-      this.nodeTurnResultStore.close();
+      this.closeTurnStorage();
       this.imStateStore.close();
       if (this.ownsBridge) await this.bridge.close();
       if (this.ownsStore) this.store.close();

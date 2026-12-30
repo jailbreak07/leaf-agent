@@ -23,6 +23,7 @@ export function isRemoteDiskFullError(error: string | undefined): boolean {
 
 export function createTurnSettlement(runtime: TurnRuntime) {
   function onTurnComplete(turnId: string, outcome: 'ok' | 'error' | 'cancelled' = 'ok', meta?: NodeTurnCompleteMeta): void {
+    if (runtime.dispatch.deferReply(turnId, () => onTurnComplete(turnId, outcome, meta))) return;
     const cleanTurnId = turnId.trim();
     if (!cleanTurnId) return;
     const actorId = runtime.actorByTurnId.get(cleanTurnId);
@@ -403,6 +404,7 @@ export function createTurnSettlement(runtime: TurnRuntime) {
   }
 
   function handleLeaseTransition(ev: LeaseTransitionEvent): void {
+    if (runtime.dispatch.deferReply(ev.turnId, () => handleLeaseTransition(ev))) return;
     runtime.polling.maybeDetectSystemWake(runtime.now());
     if (ev.to === 'connected' && ev.reason === 'adopted_on_reconnect') {
       if (!runtime.actorByTurnId.has(ev.turnId)) {
