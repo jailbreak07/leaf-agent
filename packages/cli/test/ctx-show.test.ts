@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { createWorkerCapabilityProxy } from '../../execd/src/index.ts';
 import { EXPIRED_TOOL_PLACEHOLDER, openKernelDb } from '../../kernel/src/index.ts';
+import { createStoreEmbedResolver, expandEmbeds } from '../../store/src/index.ts';
 import { runCtxMain } from '../src/ctx/index.ts';
 import { cleanCtxTestEnv } from './helpers/clean-ctx-env.ts';
 import { startCtxKernel } from './helpers/kernel.ts';
@@ -617,6 +618,243 @@ describe('ctx show CLI domain contracts', () => {
         (JSON.parse(batchJson.stdout) as Array<{ id: string }>).map((x) => x.id),
         ['I100', 'I101', `inbox:${inboxSeq}`],
       );
+    } finally {
+      await fx.close();
+    }
+  });
+
+  it('keeps 1-for-1 inbox line coordinates across plain show, --full, --lines, #L, and embed truncation pointers in unconsumed, consumed, and pruned states', async () => {
+    const dir = tmp.makeDir('inbox-line-coords-');
+    const dbPath = path.join(dir, 'state.db');
+    const db = openKernelDb(dbPath);
+    try {
+      const now = Date.now();
+      db.raw
+        .prepare(
+          `INSERT INTO actors (id, kind, name, parent_id, project_id, status, model, work_dir, budget_cents, spent_cents, updated_at)
+           VALUES ('agent1', 'root', 'Root', NULL, NULL, 'idle', 'test', ?, 0, 0, ?)`,
+        )
+        .run(dir, now);
+
+      const noteBody = Array.from({ length: 100 }, (_, i) => `note1 expanded line ${i + 1}`).join('\n');
+      db.raw
+        .prepare(
+          `INSERT INTO messages_meta (id, actor_id, role, kind, summary, trace_id, created_at, meta)
+           VALUES ('note1', 'agent1', 'assistant', 'note', ?, NULL, ?, ?)`,
+        )
+        .run(noteBody, now, JSON.stringify({ content: noteBody }));
+
+      const rawLines = [
+        'Line 1: alpha preamble for coordinate check',
+        '![[note1]]',
+        'Line 3: middle sentinel BRAVO-3',
+        'Line 4: trailing checkpoint CHARLIE-4',
+        'Line 5: final marker DELTA-5',
+      ];
+      const rawBody = rawLines.join('\n');
+      const expandedSummary = [
+        rawLines[0],
+        '<embed id="note1" kind="note">',
+        noteBody,
+        '</embed>',
+        ...rawLines.slice(2),
+      ].join('\n');
+
+      const insInbox = db.raw.prepare(
+        `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, deliver_at, dedup_key, drained_at, created_at)
+         VALUES ('agent1', 'user', 'message', NULL, ?, ?, NULL, ?, ?)`,
+      );
+      const unconsumedSeq = Number(
+        insInbox.run(JSON.stringify({ body: rawBody }), now, null, now).lastInsertRowid,
+      );
+      const consumedSeq = Number(
+        insInbox.run(JSON.stringify({ body: rawBody }), now, now + 50, now + 10).lastInsertRowid,
+      );
+      db.raw
+        .prepare(
+          `INSERT INTO messages_meta (id, actor_id, role, kind, summary, trace_id, created_at, meta)
+           VALUES (?, 'agent1', 'user', 'user', ?, NULL, ?, ?)`,
+        )
+        .run(
+          `inbox:agent1:${consumedSeq}`,
+          expandedSummary,
+          now + 50,
+          JSON.stringify({
+            inboxSeq: consumedSeq,
+            senderId: 'user',
+            inboxKind: 'message',
+            inboxCreatedAt: now + 10,
+            inboxDeliverAt: now,
+            inboxOriginalText: rawBody,
+          }),
+        );
+
+      const prunedSeq = 8888;
+      db.raw
+        .prepare(
+          `INSERT INTO messages_meta (id, actor_id, role, kind, summary, trace_id, created_at, meta)
+           VALUES (?, 'agent1', 'user', 'user', ?, NULL, ?, ?)`,
+        )
+        .run(
+          `inbox:agent1:${prunedSeq}`,
+          expandedSummary,
+          now + 80,
+          JSON.stringify({
+            inboxSeq: prunedSeq,
+            senderId: 'user',
+            inboxKind: 'message',
+            inboxCreatedAt: now + 20,
+            inboxDeliverAt: now + 20,
+            inboxOriginalText: rawBody,
+          }),
+        );
+
+      const env = cleanCtxTestEnv({ LEAF_STATE_DB: dbPath, LEAF_ACTOR_ID: 'agent1' });
+
+      const verifyCoordinates = async (seq: number, label: string) => {
+        for (const ref of [`inbox:agent1:${seq}`, `inbox:${seq}`]) {
+          const plain = await runCtxMain(['show', ref], { env, cwd: dir });
+          assert.equal(plain.exitCode, 0, `${label} plain ${ref}: ${plain.stderr}`);
+          const full = await runCtxMain(['show', ref, '--full'], { env, cwd: dir });
+          assert.equal(full.exitCode, 0, `${label} --full ${ref}: ${full.stderr}`);
+          assert.equal(full.stdout, plain.stdout, `${label} ${ref} --full must equal plain`);
+
+          const fullJson = await runCtxMain(['show', ref, '--full', '--json'], { env, cwd: dir });
+          assert.equal(fullJson.exitCode, 0, fullJson.stderr);
+          const jsonBody = (JSON.parse(fullJson.stdout) as { body: string }).body;
+          assert.equal(jsonBody, rawBody, `${label} ${ref} --full --json body must be canonical raw text`);
+
+          // Strip the single `-- inbox:<seq> · ...` metadata banner line to obtain body lines 1..N
+          const fullOutputLines = full.stdout.replace(/\n$/, '').split('\n');
+          assert.match(fullOutputLines[0]!, new RegExp(`^-- inbox:${seq} · `));
+          const fullBodyLines = fullOutputLines.slice(1);
+          assert.deepEqual(fullBodyLines, rawLines, `${label} ${ref} body lines must match raw payload 1-for-1`);
+          assert.ok(!full.stdout.includes('<embed id="note1"'), `${label} ${ref} must not leak expanded embed`);
+
+          // Full slice 1..N via --lines and #L must equal body lines 1..N of --full
+          const linesAll = await runCtxMain(['show', ref, '--lines', `1-${rawLines.length}`], { env, cwd: dir });
+          assert.equal(linesAll.exitCode, 0, linesAll.stderr);
+          assert.deepEqual(linesAll.stdout.replace(/\n$/, '').split('\n'), fullBodyLines);
+
+          const hashAll = await runCtxMain(['show', `${ref}#L1-L${rawLines.length}`], { env, cwd: dir });
+          assert.equal(hashAll.exitCode, 0, hashAll.stderr);
+          assert.equal(hashAll.stdout, linesAll.stdout);
+
+          // Mid-document slice 2..4 via --lines, #L, and -n
+          const expectedSlice = fullBodyLines.slice(1, 4);
+          const linesMid = await runCtxMain(['show', ref, '--lines', '2-4'], { env, cwd: dir });
+          assert.equal(linesMid.exitCode, 0, linesMid.stderr);
+          assert.deepEqual(linesMid.stdout.replace(/\n$/, '').split('\n'), expectedSlice);
+
+          const hashMid = await runCtxMain(['show', `${ref}#L2-L4`], { env, cwd: dir });
+          assert.equal(hashMid.exitCode, 0, hashMid.stderr);
+          assert.equal(hashMid.stdout, linesMid.stdout);
+
+          const numberedMid = await runCtxMain(['show', '-n', `${ref}#L2-L4`], { env, cwd: dir });
+          assert.equal(numberedMid.exitCode, 0, numberedMid.stderr);
+          assert.equal(
+            numberedMid.stdout.replace(/\n$/, ''),
+            expectedSlice.map((line, i) => `${i + 2}: ${line}`).join('\n'),
+          );
+        }
+      };
+
+      await verifyCoordinates(unconsumedSeq, 'unconsumed');
+      await verifyCoordinates(consumedSeq, 'consumed');
+      await verifyCoordinates(prunedSeq, 'pruned');
+
+      // End-to-end truncation pointer round-trip: follow `#Lstart-Lend` emitted by expandEmbeds
+      const resolver = createStoreEmbedResolver({ db: db.raw }, { viewerActorId: 'agent1' });
+      const expanded = expandEmbeds(`![[inbox:agent1:${consumedSeq}]]`, resolver, { maxTokens: 16 });
+      const pointerMatch = /read more: ctx show (inbox:agent1:\d+#L(\d+)-L(\d+))/.exec(expanded.text);
+      assert.ok(pointerMatch, `expected truncation pointer in: ${expanded.text}`);
+      const [, pointerTarget, nextLineStr, endLineStr] = pointerMatch!;
+      const nextLine = Number(nextLineStr);
+      const endLine = Number(endLineStr);
+      assert.equal(endLine, rawLines.length);
+
+      const followUp = await runCtxMain(['show', pointerTarget!], { env, cwd: dir });
+      assert.equal(followUp.exitCode, 0, followUp.stderr);
+      assert.deepEqual(
+        followUp.stdout.replace(/\n$/, '').split('\n'),
+        rawLines.slice(nextLine - 1, endLine),
+        'following the emitted #L truncation pointer must yield the exact remaining canonical lines',
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  it('keeps identical consumed and pruned inbox line coordinates over LEAF_CTX_PROXY_SOCK', async () => {
+    const fx = await startProxyShowFixture('inbox-line-proxy-', 'agent1');
+    try {
+      const now = Date.now();
+      fx.db.raw
+        .prepare(
+          `INSERT INTO actors (id, kind, name, parent_id, project_id, status, model, work_dir, budget_cents, spent_cents, updated_at)
+           VALUES ('agent1', 'root', 'Root', NULL, NULL, 'idle', 'test', ?, 0, 0, ?)`,
+        )
+        .run(fx.workDir, now);
+      const rawLines = ['Proxy line 1', '![[note1]]', 'Proxy line 3'];
+      const rawBody = rawLines.join('\n');
+      const expandedSummary = [
+        rawLines[0],
+        '<embed id="note1" kind="note">',
+        'expanded a',
+        'expanded b',
+        '</embed>',
+        rawLines[2],
+      ].join('\n');
+
+      const seq = Number(
+        fx.db.raw
+          .prepare(
+            `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, deliver_at, dedup_key, drained_at, created_at)
+             VALUES ('agent1', 'user', 'message', NULL, ?, ?, NULL, ?, ?)`,
+          )
+          .run(JSON.stringify({ body: rawBody }), now, now + 10, now).lastInsertRowid,
+      );
+      fx.db.raw
+        .prepare(
+          `INSERT INTO messages_meta (id, actor_id, role, kind, summary, trace_id, created_at, meta)
+           VALUES (?, 'agent1', 'user', 'user', ?, NULL, ?, ?)`,
+        )
+        .run(
+          `inbox:agent1:${seq}`,
+          expandedSummary,
+          now + 10,
+          JSON.stringify({ inboxSeq: seq, senderId: 'user', inboxKind: 'message', inboxOriginalText: rawBody }),
+        );
+
+      const prunedSeq = 9001;
+      fx.db.raw
+        .prepare(
+          `INSERT INTO messages_meta (id, actor_id, role, kind, summary, trace_id, created_at, meta)
+           VALUES (?, 'agent1', 'user', 'user', ?, NULL, ?, ?)`,
+        )
+        .run(
+          `inbox:agent1:${prunedSeq}`,
+          expandedSummary,
+          now + 20,
+          JSON.stringify({ inboxSeq: prunedSeq, senderId: 'user', inboxKind: 'message', inboxOriginalText: rawBody }),
+        );
+
+      for (const targetSeq of [seq, prunedSeq]) {
+        for (const ref of [`inbox:agent1:${targetSeq}`, `inbox:${targetSeq}`]) {
+          const full = await runCtxMain(['show', ref, '--full'], { env: fx.env, cwd: fx.workDir });
+          assert.equal(full.exitCode, 0, full.stderr);
+          const fullBodyLines = full.stdout.replace(/\n$/, '').split('\n').slice(1);
+          assert.deepEqual(fullBodyLines, rawLines);
+
+          const byLines = await runCtxMain(['show', ref, '--lines', '2-3'], { env: fx.env, cwd: fx.workDir });
+          assert.equal(byLines.exitCode, 0, byLines.stderr);
+          assert.deepEqual(byLines.stdout.replace(/\n$/, '').split('\n'), rawLines.slice(1, 3));
+
+          const byHash = await runCtxMain(['show', `${ref}#L2-L3`], { env: fx.env, cwd: fx.workDir });
+          assert.equal(byHash.exitCode, 0, byHash.stderr);
+          assert.equal(byHash.stdout, byLines.stdout);
+        }
+      }
     } finally {
       await fx.close();
     }

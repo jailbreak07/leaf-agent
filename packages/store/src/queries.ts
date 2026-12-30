@@ -312,6 +312,49 @@ function canActorReadMessageMetaRow(
   return true;
 }
 
+export interface PrunedInboxMessageRow {
+  id: string;
+  actor_id: string;
+  kind: string;
+  summary: string;
+  trace_id: string | null;
+  created_at: number;
+  meta: string;
+}
+
+/**
+ * Looks up a materialized `messages_meta` row for an inbox entry whose live `inbox` row
+ * was pruned. Matches canonical `inbox:<actor>:<seq>` when `explicitActor` is given, or
+ * exact `inbox:<seq>` / unambiguous `inbox:%:<seq>` otherwise.
+ */
+export function findMaterializedInboxMessageRow(
+  db: DatabaseSync,
+  seq: number,
+  explicitActor: string | null,
+): PrunedInboxMessageRow | undefined {
+  if (!Number.isSafeInteger(seq) || seq <= 0) return undefined;
+  if (explicitActor !== null) {
+    const row = db
+      .prepare(
+        `SELECT id, actor_id, kind, summary, trace_id, created_at, meta FROM messages_meta WHERE id = ? LIMIT 1`,
+      )
+      .get(`inbox:${explicitActor}:${seq}`) as PrunedInboxMessageRow | undefined;
+    return row && row.actor_id === explicitActor ? row : undefined;
+  }
+  const direct = db
+    .prepare(
+      `SELECT id, actor_id, kind, summary, trace_id, created_at, meta FROM messages_meta WHERE id = ? LIMIT 1`,
+    )
+    .get(`inbox:${seq}`) as PrunedInboxMessageRow | undefined;
+  if (direct) return direct;
+  const rows = db
+    .prepare(
+      `SELECT id, actor_id, kind, summary, trace_id, created_at, meta FROM messages_meta WHERE id LIKE ? ORDER BY rowid ASC LIMIT 2`,
+    )
+    .all(`inbox:%:${seq}`) as unknown as PrunedInboxMessageRow[];
+  return rows.length === 1 ? rows[0] : undefined;
+}
+
 /**
  * Resolves a context entry (`toolN`, `msgN`, `noteN`, `inbox:<seq>`, `inbox:<actor>:<seq>`)
  * from CAS traces, `messages_meta`, or `inbox`. Returns `null` if non-tool entry is not found
@@ -331,50 +374,104 @@ export function resolveCatEntry(
   if (viewerScope?.denied) return null;
   const enforceNonRootRbac = Boolean(viewerScope && !viewerScope.unrestricted);
 
-  // 0. Upfront RBAC gate for `inbox:<seq>` / `inbox:<actor>:<seq>` BEFORE CAS/messages_meta lookups
-  //    so drained/materialized `inbox:<actor>:<seq>` entries can never bypass actor visibility.
-  const inboxTwoPart = /^inbox:(\d+)$/i.exec(targetId);
+  // 0. Canonical inbox resolution + upfront RBAC gate for `inbox:<seq>`, `inbox:<actor>:<seq>`,
+  //    and `timer:<seq>` BEFORE CAS/messages_meta lookups.
+  //    When a live `inbox` row exists, its raw unexpanded payload is always authoritative so
+  //    `ctx show`, `--full`, `--lines`, `#L`, and embed truncation pointers share identical
+  //    1-indexed line coordinates across unconsumed and consumed states.
+  const inboxTwoPart = /^(?:inbox|timer):(\d+)$/i.exec(targetId);
   const inboxThreePart = inboxTwoPart ? null : /^inbox:(.+):(\d+)$/i.exec(targetId);
   const isInboxTarget = Boolean(inboxTwoPart || inboxThreePart);
-  let prefetchedInboxRow: { target_actor_id: string; sender_id: string; payload: string } | undefined;
 
   if (isInboxTarget) {
     const seq = Number(inboxTwoPart ? inboxTwoPart[1] : inboxThreePart![2]);
     const explicitActor = inboxThreePart ? inboxThreePart[1] : null;
-    if (Number.isSafeInteger(seq) && seq > 0) {
-      prefetchedInboxRow = (
-        explicitActor !== null
-          ? db
-              .prepare(
-                `SELECT target_actor_id, sender_id, payload FROM inbox WHERE target_actor_id = ? AND seq = ? LIMIT 1`,
-              )
-              .get(explicitActor, seq)
-          : db
-              .prepare(
-                `SELECT target_actor_id, sender_id, payload FROM inbox WHERE seq = ? LIMIT 1`,
-              )
-              .get(seq)
-      ) as { target_actor_id: string; sender_id: string; payload: string } | undefined;
+    if (!Number.isSafeInteger(seq) || seq <= 0) return null;
+
+    const liveInboxRow = db
+      .prepare(
+        `SELECT target_actor_id, sender_id, payload FROM inbox WHERE seq = ? LIMIT 1`,
+      )
+      .get(seq) as { target_actor_id: string; sender_id: string; payload: string } | undefined;
+
+    if (liveInboxRow) {
+      if (explicitActor !== null && liveInboxRow.target_actor_id !== explicitActor) {
+        return null;
+      }
+      if (options?.viewerActorId !== undefined) {
+        const viewer = options.viewerActorId.trim();
+        if (!viewer || !canActorReadInboxRow(db, viewer, liveInboxRow)) return null;
+      }
+      return {
+        found: true,
+        expired: false,
+        id: targetId,
+        content: extractInboxPayloadBody(liveInboxRow.payload),
+      };
     }
 
+    // Pruned from `inbox` table: fall back to materialized `messages_meta` / CAS trace,
+    // preferring `meta.inboxOriginalText` over expanded `summary` to preserve `#L` coordinates.
+    const prunedMsg = findMaterializedInboxMessageRow(db, seq, explicitActor);
     if (options?.viewerActorId !== undefined) {
       const viewer = options.viewerActorId.trim();
       if (!viewer) return null;
-      if (prefetchedInboxRow) {
-        if (!canActorReadInboxRow(db, viewer, prefetchedInboxRow)) return null;
-      } else if (explicitActor !== null) {
+      if (explicitActor !== null) {
         if (!canActorReadInboxActors(db, viewer, [explicitActor])) return null;
-      } else {
-        const metaOwner = db
-          .prepare(`SELECT actor_id FROM messages_meta WHERE id = ? LIMIT 1`)
-          .get(targetId) as { actor_id: string } | undefined;
-        if (metaOwner) {
-          if (!canActorReadInboxActors(db, viewer, [metaOwner.actor_id])) return null;
-        } else if (!isRootInboxViewer(db, viewer)) {
-          return null;
-        }
+      } else if (prunedMsg) {
+        if (!canActorReadInboxActors(db, viewer, [prunedMsg.actor_id])) return null;
+      } else if (!isRootInboxViewer(db, viewer)) {
+        return null;
       }
     }
+
+    if (prunedMsg) {
+      const meta = parseJsonObject(prunedMsg.meta);
+      if (typeof meta.inboxOriginalText === 'string') {
+        return {
+          found: true,
+          expired: false,
+          id: prunedMsg.id,
+          content: meta.inboxOriginalText,
+        };
+      }
+      const inlineContent =
+        typeof meta.content === 'string' && meta.content.length > 0
+          ? meta.content
+          : typeof prunedMsg.summary === 'string'
+            ? prunedMsg.summary
+            : '';
+      const linked = prunedMsg.trace_id
+        ? readTrace(db, tracesDir, prunedMsg.trace_id, now)
+        : null;
+      const expired = !!linked && !linked.hit && !inlineContent;
+      return {
+        found: true,
+        expired,
+        id: prunedMsg.id,
+        content: linked?.hit ? linked.content : expired ? EXPIRED_TOOL_PLACEHOLDER : inlineContent,
+      };
+    }
+
+    const canonicalTraceId = explicitActor !== null ? `inbox:${explicitActor}:${seq}` : targetId;
+    const directInboxTrace = readTrace(db, tracesDir, canonicalTraceId, now);
+    if (directInboxTrace.hit) {
+      return {
+        found: true,
+        expired: false,
+        id: canonicalTraceId,
+        content: directInboxTrace.content,
+      };
+    }
+    if (directInboxTrace.reason === 'expired' || directInboxTrace.reason === 'missing_blob') {
+      return {
+        found: true,
+        expired: true,
+        id: canonicalTraceId,
+        content: EXPIRED_TOOL_PLACEHOLDER,
+      };
+    }
+    return null;
   }
 
   // Pre-resolve messages_meta row so non-root RBAC runs BEFORE direct CAS trace lookup
@@ -424,7 +521,7 @@ export function resolveCatEntry(
     return prefetchedDirectTrace;
   };
 
-  if (enforceNonRootRbac && !isInboxTarget) {
+  if (enforceNonRootRbac) {
     if (msg && !matchedByAlias) {
       if (!canActorReadMessageMetaRow(db, msg, viewerScope!)) return null;
     } else {
@@ -576,16 +673,6 @@ export function resolveCatEntry(
       expired: true,
       id: targetId,
       content: EXPIRED_TOOL_PLACEHOLDER,
-    };
-  }
-
-  // 3b. Inbox entry lookup: supports both 2-part `inbox:<seq>` and 3-part `inbox:<actor>:<seq>`
-  if (prefetchedInboxRow) {
-    return {
-      found: true,
-      expired: false,
-      id: targetId,
-      content: extractInboxPayloadBody(prefetchedInboxRow.payload),
     };
   }
 

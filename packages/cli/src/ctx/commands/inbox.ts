@@ -5,8 +5,11 @@ import {
   canActorReadInboxActors,
   canActorReadInboxRow,
   collectVisibleInboxActorIds,
+  findMaterializedInboxMessageRow,
   queryPendingInboxRows,
   queryPendingTimedInboxRows,
+  resolveCatEntry,
+  type CatEntryResult,
   type PendingInboxRow,
 } from '../../../../store/src/index.ts';
 import {
@@ -30,6 +33,7 @@ import {
   firstLine,
   formatTimedLine,
   mapFullInboxItem,
+  mapPrunedInboxItem,
   parseInboxPayload,
   parseInboxRefToken,
   toTimedEntry,
@@ -279,7 +283,17 @@ export async function handleInboxShow(argv: string[], ctxEnv: CtxEnv): Promise<n
             }
           }
         }
-        if (!row || (ref.actor !== null && row.target_actor_id !== ref.actor)) throw new Error(`Inbox entry not found: ${ref.raw}`);
+        if (!row) {
+          const prunedMsg = findMaterializedInboxMessageRow(db, ref.seq, ref.actor);
+          if (!prunedMsg) throw new Error(`Inbox entry not found: ${ref.raw}`);
+          if (!canActorReadInboxActors(db, ctxEnv.actorId, [prunedMsg.actor_id])) {
+            throw new Error(`Permission denied: actor "${ctxEnv.actorId}" cannot view ${ref.actor !== null ? ref.raw : `inbox:${ref.seq}`}.`);
+          }
+          const resolved = resolveCatEntry(db, ctxEnv.tracesDir, prunedMsg.id, now, { viewerActorId: ctxEnv.actorId });
+          if (!resolved || !resolved.found) throw new Error(`Inbox entry not found: ${ref.raw}`);
+          return mapPrunedInboxItem(ref.seq, resolved.content, ctxEnv, prunedMsg);
+        }
+        if (ref.actor !== null && row.target_actor_id !== ref.actor) throw new Error(`Inbox entry not found: ${ref.raw}`);
         if (!canActorReadInboxRow(db, ctxEnv.actorId, row)) {
           throw new Error(`Permission denied: actor "${ctxEnv.actorId}" cannot view inbox:${ref.seq}.`);
         }
@@ -295,7 +309,19 @@ export async function handleInboxShow(argv: string[], ctxEnv: CtxEnv): Promise<n
           limit: 1,
         });
         const row = rows[0];
-        if (!row || (ref.actor !== null && row.target_actor_id !== ref.actor)) {
+        if (!row) {
+          const resolved = await client.request<CatEntryResult | null>({
+            op: 'entry.show',
+            entryId: ref.actor !== null ? `inbox:${ref.actor}:${ref.seq}` : `inbox:${ref.seq}`,
+          });
+          if (!resolved || !resolved.found) {
+            throw new Error(`Inbox entry not found: ${ref.raw}`);
+          }
+          const inferredActor = /^inbox:(.+):\d+$/i.exec(resolved.id)?.[1] ?? ref.actor;
+          out.push(mapPrunedInboxItem(ref.seq, resolved.content, ctxEnv, null, inferredActor));
+          continue;
+        }
+        if (ref.actor !== null && row.target_actor_id !== ref.actor) {
           throw new Error(`Inbox entry not found: ${ref.raw}`);
         }
         out.push(mapFullInboxItem(row, now, ctxEnv));
@@ -309,7 +335,7 @@ export async function handleInboxShow(argv: string[], ctxEnv: CtxEnv): Promise<n
       const header = [
         `-- ${item.id}`, `${item.from} -> ${item.to}`, `kind=${item.kind}`, `status=${item.status}`,
         ...(item.refId ? [`ref=${item.refId}`] : []), ...(item.key ? [`key=${item.key}`] : []),
-        `created=${item.at}`,
+        ...(item.at ? [`created=${item.at}`] : []),
         ...(item.status === 'scheduled' || item.deliverAt !== item.createdAt
           ? [`deliver=${formatCompactTimestamp(item.deliverAt)}`]
           : []),
