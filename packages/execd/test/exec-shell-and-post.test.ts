@@ -150,6 +150,7 @@ describe("Cross-platform shell, Windows env/pipes, ctx body guard, and post sche
 		const shell = process.platform === "win32" ? "powershell.exe" : path.join(cwd, "powershell.exe");
 		const command = 'Write-Output "中文 && 原文"\nif ($?) { [Console]::Error.WriteLine(\'日志 || 原文\') }';
 		if (process.platform !== "win32") {
+			fs.writeFileSync(path.join(cwd, "package.json"), '{"type":"commonjs"}\n', "utf8");
 			fs.writeFileSync(
 				shell,
 				`#!${process.execPath}

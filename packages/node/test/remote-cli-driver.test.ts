@@ -224,6 +224,8 @@ describe("Remote CLI driver streaming and process-group lifecycle", () => {
       const tmpDir = makeTmpDir('leaf-remote-cli-prompt-');
       t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
       const binDir = path.join(tmpDir, 'bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(path.join(binDir, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
       const longPrompt = `LONG_PROMPT_START_${'P'.repeat(200 * 1024)}_LONG_PROMPT_END`;
       const expectedBytes = Buffer.byteLength(longPrompt, 'utf8');
       assert.ok(expectedBytes > 128 * 1024);
@@ -286,6 +288,8 @@ describe("Remote CLI driver streaming and process-group lifecycle", () => {
       const tmpDir = makeTmpDir('leaf-remote-agy-short-prompt-');
       t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
       const binDir = path.join(tmpDir, 'bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(path.join(binDir, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
 
       // Mirror real `agy` CLI contract: reject positional args (e.g. `-p ... -- <prompt>`) and read stream-json from stdin.
       writeExecutable(
@@ -812,6 +816,8 @@ describe("Remote CLI driver streaming and process-group lifecycle", () => {
       const tmpDir = makeTmpDir('leaf-r67-realtime-stream-');
       t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
       const binDir = path.join(tmpDir, 'bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(path.join(binDir, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
 
       const codexReleaseFile = path.join(tmpDir, 'codex-release.flag');
       writeExecutable(
@@ -901,6 +907,8 @@ describe("Remote CLI driver streaming and process-group lifecycle", () => {
       const tmpDir = makeTmpDir('leaf-r67-stream-fail-');
       t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
       const binDir = path.join(tmpDir, 'bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(path.join(binDir, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
 
       // 1. Timeout after emitting progress (including a secret that must be redacted)
       writeExecutable(
@@ -971,6 +979,8 @@ describe("Remote CLI driver streaming and process-group lifecycle", () => {
       const tmpDir = makeTmpDir('leaf-r67-stream-bounds-');
       t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
       const binDir = path.join(tmpDir, 'bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(path.join(binDir, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
 
       // Flood 200 rapid delta lines totaling >100 KiB in a tight burst
       writeExecutable(
