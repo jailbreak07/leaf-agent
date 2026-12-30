@@ -35,6 +35,7 @@ import { createTurnStepCollector, forwardDelegateEventToLive } from '../src/harn
 import { runHarnessTurn, type DelegateExecutor } from '../src/harness-turn-runner.ts';
 import { HostTurnExecutor } from '../src/host-turn-executor.ts';
 import { runTurnLoop } from '../src/index.ts';
+import { flushLiveActorContextTelemetry } from '../src/live-context-telemetry.ts';
 import { capToolOutput } from '../src/pi-core/calls.ts';
 import { ProviderHttpError, StreamTruncatedError, classifyError } from '../src/pi-core/classify.ts';
 import {
@@ -318,7 +319,8 @@ console.log(JSON.stringify({
       await kc.close().catch(() => {});
       await kernel.close().catch(() => {});
       db.close();
-      await fsp.rm(tmp, { recursive: true, force: true });
+      await flushLiveActorContextTelemetry().catch(() => {});
+      await fsp.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
     }
   });
 
@@ -451,7 +453,8 @@ console.log(JSON.stringify({ event: "result", result: { conversation_id: "sid-ep
       await kc.close().catch(() => {});
       await kernel.close().catch(() => {});
       db.close();
-      await fsp.rm(tmp, { recursive: true, force: true });
+      await flushLiveActorContextTelemetry().catch(() => {});
+      await fsp.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
     }
   });
 
@@ -654,7 +657,8 @@ console.log(JSON.stringify({ event: "result", result: { conversation_id: "sid-un
       await kc.close().catch(() => {});
       await kernel.close().catch(() => {});
       db.close();
-      await fsp.rm(tmp, { recursive: true, force: true });
+      await flushLiveActorContextTelemetry().catch(() => {});
+      await fsp.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
     }
   });
 });
@@ -1071,7 +1075,8 @@ describe('OAR runner session continuity & error propagation regressions', () => 
     } finally {
       await kernel.close();
       db.close();
-      await fsp.rm(tmp, { recursive: true, force: true });
+      await flushLiveActorContextTelemetry().catch(() => {});
+      await fsp.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
     }
   });
 
@@ -1184,7 +1189,8 @@ describe('OAR runner session continuity & error propagation regressions', () => 
     } finally {
       await kernel.close();
       db.close();
-      await fsp.rm(tmp, { recursive: true, force: true });
+      await flushLiveActorContextTelemetry().catch(() => {});
+      await fsp.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
     }
   });
 });

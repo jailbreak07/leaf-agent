@@ -3372,7 +3372,7 @@ process.exit(1);
     });
     const bClient = new BoundaryClient(kernelSock);
     const store = new ReadOnlyLocalStore({ dbPath, tracesDir });
-    const execdClient = new ExecdClient({ socketPath: execdSock });
+    const execdClient = new ExecdClient({ socketPath: execdDaemon.socketPath });
 
     const readRecordedArgvs = (): string[][] => {
       if (!fs.existsSync(argvLogPath)) return [];
@@ -3675,9 +3675,10 @@ process.exit(1);
     const execdClient = new ExecdClient({ socketPath: fakeExecdSock, defaultTimeoutMs: 5_000 });
 
     try {
+      fs.mkdirSync(path.dirname(execdClient.socketPath), { recursive: true });
       await new Promise<void>((resolve, reject) => {
         mockServer.once('error', reject);
-        mockServer.listen(fakeExecdSock, () => resolve());
+        mockServer.listen(execdClient.socketPath, () => resolve());
       });
       await kernelServer.start();
       await bClient.connect();
@@ -3767,6 +3768,11 @@ process.exit(1);
       if (mockServer.listening) {
         await new Promise<void>((resolve) => mockServer.close(() => resolve()));
       }
+      try {
+        fs.unlinkSync(execdClient.socketPath);
+      } catch {
+        // ignore
+      }
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -3848,7 +3854,7 @@ process.exit(1);
         },
         log: () => {},
       });
-      const client = new ExecdClient({ socketPath: sock, defaultTimeoutMs: 10_000 });
+      const client = new ExecdClient({ socketPath: daemon.socketPath, defaultTimeoutMs: 10_000 });
       try {
         await daemon.start();
         await client.connect();

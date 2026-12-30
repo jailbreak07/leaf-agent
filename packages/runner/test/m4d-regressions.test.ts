@@ -701,9 +701,13 @@ rl.on('close', () => process.exit(0));
       await fsp.symlink(RUNNER_LOOP_PATH, linkPath);
       await assert.rejects(
         () =>
-          execFile(process.execPath, [linkPath], {
-            env: { PATH: process.env.PATH },
-            timeout: 5_000,
+          execFile(process.execPath, ['--conditions=@leaf/source', linkPath], {
+            env: {
+              PATH: process.env.PATH,
+              ...(process.env.NODE_COMPILE_CACHE ? { NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE } : {}),
+              ...(process.env.NODE_DISABLE_COMPILE_CACHE ? { NODE_DISABLE_COMPILE_CACHE: process.env.NODE_DISABLE_COMPILE_CACHE } : {}),
+            },
+            timeout: 20_000,
           }),
         (err: unknown) => {
           const e = err as { code?: number; stderr?: string };

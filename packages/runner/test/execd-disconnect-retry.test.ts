@@ -7,6 +7,7 @@ import { afterEach, describe, it } from 'node:test';
 import { createExecdToolExecutor } from '../../execd/src/client.ts';
 import { startKernel } from '../../kernel/src/index.ts';
 import type { LiveEvent } from '../../kernel/src/protocol/types.ts';
+import { resolveShortPosixSocketPath } from '../../platform/src/index.ts';
 import { BoundaryClient } from '../src/boundary-client.ts';
 import type { ModelProvider, ModelRequest } from '../src/pi-core/provider.ts';
 import {
@@ -28,8 +29,15 @@ function startMockExecdServer(
   handler: (req: { id: string; method: string; params?: Record<string, unknown> }, sock: net.Socket, attempt: number) => void,
 ): Promise<MockExecdServer> {
   return new Promise((resolve, reject) => {
+    const bindPath = resolveShortPosixSocketPath({
+      canonical: path.resolve(socketPath),
+      shortPrefix: 'e',
+      tmpDir: process.env.TMPDIR?.trim() || undefined,
+      reserveSiblingTemp: true,
+    }).address;
+    fs.mkdirSync(path.dirname(bindPath), { recursive: true });
     try {
-      fs.unlinkSync(socketPath);
+      fs.unlinkSync(bindPath);
     } catch {
       // Ignore if socket does not exist yet
     }
@@ -58,7 +66,7 @@ function startMockExecdServer(
       });
     });
     server.once('error', reject);
-    server.listen(socketPath, () => {
+    server.listen(bindPath, () => {
       resolve({
         getConnections: () => connections,
         getRequests: () => requests,
@@ -66,7 +74,7 @@ function startMockExecdServer(
           for (const s of sockets) s.destroy();
           await new Promise<void>((res) => server.close(() => res()));
           try {
-            fs.unlinkSync(socketPath);
+            fs.unlinkSync(bindPath);
           } catch {
             // Ignore cleanup race
           }

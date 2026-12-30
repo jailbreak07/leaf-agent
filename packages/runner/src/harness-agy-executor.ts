@@ -29,7 +29,8 @@ function toAgyParsedEvents(
     else if (ev.type === 'tool_started') out.push({ type: 'tool_start', toolName: ev.toolName, callId: ev.callId, input: ev.input?.raw, ts });
     else if (ev.type === 'tool_ended') out.push({ type: 'tool_end', toolName: ev.toolName, callId: ev.callId, output: ev.output?.raw, isError: ev.output?.isError, ts });
     else if (ev.type === 'usage_updated') {
-      const usage = scope === 'result' && !explicitCtx ? (({ contextTokens: _, ...rest }) => rest)(ev.usage) : ev.usage;
+      const baseUsage = scope === 'result' && !explicitCtx ? (({ contextTokens: _, ...rest }) => rest)(ev.usage) : ev.usage;
+      const usage = scope === 'result' ? { ...baseUsage, usageKind: 'cumulative_session' as const } : baseUsage;
       out.push({ type: 'usage', usage, ...(scope ? { scope } : {}), ts });
     } else if (ev.type === 'turn_ended') {
       if (ev.failure?.kind === 'account_fatal') out.push({ type: 'account_fatal', message: ev.failure.message, statusCode: ev.failure.httpStatus, code: ev.failure.code, ts });

@@ -409,24 +409,32 @@ describe('API reply streaming, mid-stream stop receipt, auth slot recovery & 5xx
             if (calls > 1) {
               return { text: '', toolCalls: [], stopReason: 'stop', usage: { inputTokens: 4, outputTokens: 1, costCents: 0 } };
             }
+            const waitForLiveText = async (channel: 'reply' | 'worklog', expected: string, timeoutMs = 2_000) => {
+              const deadline = Date.now() + timeoutMs;
+              while (Date.now() < deadline) {
+                const text = liveEvents
+                  .filter((e) => e.kind === 'token' && e.meta?.channel === channel)
+                  .map((e) => e.text ?? '')
+                  .join('');
+                if (text === expected) return text;
+                await new Promise((r) => setTimeout(r, 10));
+              }
+              return liveEvents
+                .filter((e) => e.kind === 'token' && e.meta?.channel === channel)
+                .map((e) => e.text ?? '')
+                .join('');
+            };
             req.onEvent?.({ type: 'text_delta', text: '内部草稿 A（待核实）' });
-            await new Promise((r) => setTimeout(r, 40));
+            worklogBeforePost = await waitForLiveText('worklog', '内部草稿 A（待核实）');
+            await new Promise((r) => setTimeout(r, 20));
             replyBeforePost = liveEvents
               .filter((e) => e.kind === 'token' && e.meta?.channel === 'reply')
-              .map((e) => e.text ?? '')
-              .join('');
-            worklogBeforePost = liveEvents
-              .filter((e) => e.kind === 'token' && e.meta?.channel === 'worklog')
               .map((e) => e.text ?? '')
               .join('');
             for (const part of ['{"to":"user","kind":"message","body":"确认', '结论 B","end":true}']) {
               req.onEvent?.({ type: 'tool_call_delta', callId: 'c-post', tool: 'post', argsDelta: part });
             }
-            await new Promise((r) => setTimeout(r, 30));
-            replyDuringPost = liveEvents
-              .filter((e) => e.kind === 'token' && e.meta?.channel === 'reply')
-              .map((e) => e.text ?? '')
-              .join('');
+            replyDuringPost = await waitForLiveText('reply', '确认结论 B');
             return {
               text: '内部草稿 A（待核实）',
               toolCalls: [{ callId: 'c-post', tool: 'post', args: { to: 'user', kind: 'message', body: '确认结论 B', end: true } }],

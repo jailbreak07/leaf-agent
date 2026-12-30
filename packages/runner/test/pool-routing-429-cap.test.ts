@@ -573,7 +573,7 @@ describe('Multi-account pool 429 batch dedup, half-open cap=1 probe, single stan
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
         }, { timeoutMs: 2000, pollMs: 5 });
       `;
-      const holder = spawn(process.execPath, ['--input-type=module', '-e', childScript, lockPath], {
+      const holder = spawn(process.execPath, ['--conditions=@leaf/source', '--input-type=module', '-e', childScript, lockPath], {
         stdio: ['ignore', 'pipe', 'inherit'],
       });
       await new Promise<void>((resolve, reject) => {
@@ -594,7 +594,7 @@ describe('Multi-account pool 429 batch dedup, half-open cap=1 probe, single stan
       const cliCap = RuntimeCapacity.forCli(path.join(tmpDir, 'settings.json'));
       const cliLockPath = path.join(tmpDir, 'locks', 'cli', 'runtime-capacity', 'admission.lock');
       fs.mkdirSync(path.dirname(cliLockPath), { recursive: true });
-      const cliHolder = spawn(process.execPath, ['--input-type=module', '-e', childScript, cliLockPath], {
+      const cliHolder = spawn(process.execPath, ['--conditions=@leaf/source', '--input-type=module', '-e', childScript, cliLockPath], {
         stdio: ['ignore', 'pipe', 'inherit'],
       });
       await new Promise<void>((resolve, reject) => {

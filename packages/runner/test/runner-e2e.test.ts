@@ -26,7 +26,7 @@ interface ChildRunResult {
 
 function spawnRunnerProcess(env: Record<string, string>): Promise<ChildRunResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [RUNNER_ENTRY], {
+    const child = spawn(process.execPath, ['--conditions=@leaf/source', RUNNER_ENTRY], {
       env: { ...runnerChildEnv(), ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });

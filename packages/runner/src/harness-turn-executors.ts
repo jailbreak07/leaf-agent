@@ -576,13 +576,20 @@ export function createAgyCliExecutorDriver(opts: {
                   else if (ev.type === 'usage') {
                     const isRes = ev.scope === 'result';
                     const nativeCtx = ev.usage.contextTokens !== undefined ? { contextTokens: ev.usage.contextTokens } : null;
-                    const uk = ev.usage.usageKind ?? (isRes ? 'cumulative_session' : undefined);
-                    emitFrame(isRes ? 'agy/result' : 'agy/step', nativeCtx, [{ type: 'usage_updated', usage: ev.usage, ...(uk !== undefined ? { usageKind: uk } : {}), ...(ev.usage.contextTokens !== undefined ? { contextTokens: ev.usage.contextTokens } : {}) }], ev.ts);
+                    // agy stream-json result frames report cumulative session totals across resumed turns,
+                    // even when parsed via generic parseAgyStreamLine (which defaults result scope to 'turn_total').
+                    const uk = isRes ? 'cumulative_session' : ev.usage.usageKind;
+                    const usage = isRes && ev.usage.usageKind !== 'cumulative_session'
+                      ? { ...ev.usage, usageKind: 'cumulative_session' as const }
+                      : ev.usage;
+                    emitFrame(isRes ? 'agy/result' : 'agy/step', nativeCtx, [{ type: 'usage_updated', usage, ...(uk !== undefined ? { usageKind: uk } : {}), ...(usage.contextTokens !== undefined ? { contextTokens: usage.contextTokens } : {}) }], ev.ts);
                   } else if (ev.type === 'result') {
                     if (ev.sessionId) { externalSessionId = ev.sessionId; emitFrame('agy/init', ev, [{ type: 'session_opened', externalSessionId: ev.sessionId, resumed: Boolean(openOpts.sessionId) }], ev.ts); }
                     if (ev.usage) {
                       const nativeCtx = ev.usage.contextTokens !== undefined ? { contextTokens: ev.usage.contextTokens } : null;
-                      emitFrame('agy/result', nativeCtx, [{ type: 'usage_updated', usage: ev.usage, usageKind: ev.usage.usageKind ?? 'cumulative_session', ...(ev.usage.contextTokens !== undefined ? { contextTokens: ev.usage.contextTokens } : {}) }], ev.ts);
+                      const uk = ev.usage.usageKind ?? 'cumulative_session';
+                      const usage = ev.usage.usageKind === undefined ? { ...ev.usage, usageKind: uk } : ev.usage;
+                      emitFrame('agy/result', nativeCtx, [{ type: 'usage_updated', usage, usageKind: uk, ...(usage.contextTokens !== undefined ? { contextTokens: usage.contextTokens } : {}) }], ev.ts);
                     }
                     if ((ev.text ?? ev.result) !== undefined) resultText = ev.text ?? ev.result;
                   } else if (ev.type === 'error' || ev.type === 'account_fatal') {
