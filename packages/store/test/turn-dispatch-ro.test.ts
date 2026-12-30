@@ -147,7 +147,7 @@ it('supports legacy columns, a full page plus lookahead and a frozen queue upper
     DROP TABLE turn_attempt_inbox;
     WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<257)
       INSERT INTO actors(id,kind,status) SELECT 'actor-'||i,'worker','idle' FROM ids;
-    INSERT INTO inbox(target_actor_id,payload) SELECT id,'{"goals":true}' FROM actors WHERE id LIKE 'actor-%';
+    INSERT INTO inbox(target_actor_id,payload) SELECT id,'{"effort":"high"}' FROM actors WHERE id LIKE 'actor-%';
   `);
   assert.deepEqual({ ...actors.getWorkspace('worker', false) }, { work_dir: 'repo ' });
   assert.throws(() => actors.getWorkspace('worker', true), /workspace_json/);
