@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   estimateEquivalentCostCents,
+  extractPromptTokensFromTuple,
   matchDefaultModelPricing,
   queryTurnTelemetryDiagnostics,
 } from '../src/index.ts';
@@ -243,6 +244,86 @@ describe('turn-telemetry-ro diagnostics classification', () => {
       assert.equal(diag.window1h.faults.nonZeroExitCount, 3, 'nonzero exit + failed flag + kind=error');
       assert.equal(diag.window24h.faults.alreadyActiveCount, 6);
       assert.equal(diag.window24h.faults.byErrorCode.turn_already_active, 6);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('prevents cache double-counting on current and historical OAR Claude/Agy rows while preserving genuine additive rows', () => {
+    // Historical OAR Claude & Agy rows persisted with buggy inputTokensIncludesCache:false despite totalTokens === input + output
+    for (const [engine, runtimeMode, contKey] of [
+      ['claude', 'claude-cli', 'claude'],
+      ['agy', 'agy-cli', 'agy'],
+    ] as const) {
+      const rescued = extractPromptTokensFromTuple([
+        {
+          inputTokens: 70_000,
+          outputTokens: 300,
+          cacheReadTokens: 65_000,
+          cacheWriteTokens: 0,
+          totalTokens: 70_300,
+          inputTokensIncludesCache: false,
+        },
+        70_000, null, 65_000, 0, 300, 70_000, 70_300, false, null, runtimeMode, contKey, null, engine,
+      ]);
+      assert.equal(rescued.promptTokens, 70_000, `${engine} must not double-count cacheReadTokens`);
+      assert.equal(rescued.uncachedInputTokens, 5_000);
+      assert.equal(rescued.cacheReadTokens, 65_000);
+      assert.equal(rescued.outputTokens, 300);
+    }
+
+    // Genuine legacy additive row where totalTokens === input + cacheRead + output stays additive
+    const legacyAdditive = extractPromptTokensFromTuple([
+      {
+        inputTokens: 12_000,
+        outputTokens: 854,
+        cacheReadTokens: 6_000,
+        cacheWriteTokens: 0,
+        totalTokens: 18_854,
+        inputTokensIncludesCache: false,
+      },
+      12_000, null, 6_000, 0, 854, 18_000, 18_854, false, null, 'agy-cli', 'agy', null, 'agy',
+    ]);
+    assert.equal(legacyAdditive.promptTokens, 18_000);
+    assert.equal(legacyAdditive.uncachedInputTokens, 12_000);
+
+    // End-to-end SQLite diagnostics match across Claude, Agy, Codex, Pi, and OpenCode
+    const { db, ins } = seedTelemetryDb();
+    const now = Date.now();
+    try {
+      for (const [id, engine, includesCache] of [
+        ['t-claude', 'claude', true],
+        ['t-agy', 'agy', true],
+        ['t-codex', 'codex', true],
+        ['t-pi', 'pi', true],
+        ['t-opencode', 'opencode', true],
+        ['t-hist-claude', 'claude', false],
+      ] as const) {
+        ins.run(
+          id, 'del-1', id, 'assistant', 'ok', now - 5_000,
+          JSON.stringify({
+            engine,
+            exitCode: 0,
+            inputTokens: 700,
+            cacheReadTokens: 400,
+            cacheWriteTokens: 0,
+            outputTokens: 30,
+            usage: {
+              inputTokens: 700,
+              cacheReadTokens: 400,
+              cacheWriteTokens: 0,
+              outputTokens: 30,
+              totalTokens: 730,
+              inputTokensIncludesCache: includesCache,
+            },
+          }),
+        );
+      }
+      const diag = queryTurnTelemetryDiagnostics(db, { nowMs: now });
+      assert.equal(diag.window1h.tokens.input, 700 * 6);
+      assert.equal(diag.window1h.tokens.uncachedInput, 300 * 6);
+      assert.equal(diag.window1h.tokens.cacheRead, 400 * 6);
+      assert.equal(diag.window1h.tokens.weightedCacheHitRate, Math.round((400 / 700) * 10_000) / 10_000);
     } finally {
       db.close();
     }

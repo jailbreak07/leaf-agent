@@ -37,8 +37,11 @@ import {
   resolveLiveTurnIssueId,
   type BoundaryClient,
 } from '../src/boundary-client.ts';
+import { createOarEventMapper } from '../../harness/src/oar/oar-event-mapper.ts';
+import { settleHarnessTurnHealth } from '../src/harness-turn-settlement.ts';
 import { buildAgyContinuityHistory } from '../src/harness-session-continuity.ts';
-import { executeNativeMode } from '../src/harness-turn-executors.ts';
+import { executeNativeMode, toStructuredTurnFailure } from '../src/harness-turn-executors.ts';
+import { executeDelegateMode } from '../src/harness-delegate-executor.ts';
 import {
   createTurnStepCollector,
   forwardDelegateEventToLive,
@@ -67,7 +70,7 @@ import {
   resolveEffectiveTurnIssueId,
   type PromptTruncationInfo,
 } from '../src/turn-telemetry.ts';
-import { createActiveToolKeyTracker, createStepBoundaryInterruptController, createTurnWatchdog } from '../src/turn-watchdog.ts';
+import { createActiveToolKeyTracker, createStepBoundaryInterruptController, createTurnWatchdog, resolveTurnTimeoutPolicy } from '../src/turn-watchdog.ts';
 import {
   buildApiStepUsageTelemetry,
   computeCacheHitRate,
@@ -3587,6 +3590,291 @@ describe('delegate:* CLI prefix normalization across usage-accounting & turn-tel
     assert.equal(
       classifyTurnErrorCode({ mode: 'harness', rawCli: 'delegate:agy', exitCode: 1, failed: true }),
       'agy_cli_exit_1',
+    );
+  });
+
+  it('prices and records OAR Claude and Antigravity cache-inclusive usage without double-counting', () => {
+    for (const spec of [
+      { rawCli: 'claude', driverId: 'oar-claude', runtimeMode: 'claude-cli' as const, contKey: 'claude', model: 'claude', expectedCents: 4 },
+      { rawCli: 'agy', driverId: 'oar-agy', runtimeMode: 'agy-cli' as const, contKey: 'agy', model: 'agy', expectedCents: 2 },
+    ]) {
+      const rec = reconcileUsageAndCost({
+        rawUsage: {
+          inputTokens: 70_000,
+          outputTokens: 300,
+          cacheReadTokens: 65_000,
+          cacheWriteTokens: 0,
+          totalTokens: 70_300,
+          contextTokens: 70_000,
+          usageKind: 'turn_total',
+        },
+        ownerSessionId: null,
+        rawCli: spec.rawCli,
+        driverId: spec.driverId,
+        model: spec.model,
+        targetContinuationKey: spec.contKey,
+        env: {},
+        turnSucceeded: true,
+        sawStepUsage: false,
+        lookupPriorWatermark: () => null,
+        runningWatermarks: new Map(),
+      });
+      assert.equal(rec.billingMode, 'subscription_estimated');
+      assert.equal(rec.costCents, 0);
+      assert.equal(rec.subscriptionEstimatedCents, spec.expectedCents, `${spec.rawCli} fallback estimate should discount cached reads`);
+
+      const payload = buildHarnessTurnAssistantPayload({
+        isDelegate: false,
+        rawCli: spec.rawCli,
+        engine: spec.rawCli,
+        effectiveNativeRuntimeMode: spec.runtimeMode,
+        driverId: spec.driverId,
+        targetContinuationKey: spec.contKey,
+        turnId: `turn-cache-${spec.rawCli}`,
+        exitCode: 0,
+        effectiveDurationMs: 100,
+        turnIssueId: null,
+        effectiveTimedOut: false,
+        effectiveInterrupted: false,
+        isFailedExit: false,
+        accountFatal: null,
+        replyText: 'ok',
+        stderr: '',
+        streamEventsCount: 1,
+        toolCallDuringHandshake: false,
+        isQuotaOrRateLimit: false,
+        persistedSteps: [],
+        compactedInTurn: false,
+        postTurnCompactId: 'genesis',
+        persistedSessionId: `sess-${spec.rawCli}`,
+        endedByCtxPost: false,
+        usage: rec.usage,
+        rawUsage: rec.usage,
+        sawStepUsage: false,
+        lastStepContextTokens: 0,
+        contextWindowTokens: 200_000,
+        billingMode: rec.billingMode,
+        subscriptionEstimatedCents: rec.subscriptionEstimatedCents,
+        resumeSessionId: null,
+        deltaAlreadyApplied: rec.deltaApplied,
+        timingTracker: createTurnTimingTracker({ turnStartedAtMs: Date.now() }),
+        promptTruncations: [],
+      });
+      const usageMeta = payload.meta.usage as Record<string, unknown>;
+      assert.equal(usageMeta.inputTokens, 70_000);
+      assert.equal(usageMeta.cacheReadTokens, 65_000);
+      assert.equal(usageMeta.inputTokensIncludesCache, true);
+      assert.equal(Math.round((usageMeta.cacheHitRate as number) * 1000) / 10, 92.9);
+      assert.equal(payload.meta.subscriptionEstimatedCents, spec.expectedCents);
+    }
+  });
+
+  it('persists context-only ACP usage_update readings across turns via executeDelegateMode while rejecting cumulative zero-delta stale context', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-kimi-acp-ctx-'));
+    try {
+      for (const ctxTokens of [70_000, 125_000]) {
+        const readings: Array<[number, number | undefined]> = [];
+        const outcome = await executeDelegateMode({
+          params: {
+            actor: { id: 'worker-kimi-1', kind: 'worker', workDir: tmpDir, model: 'delegate:kimi' },
+            peekedInbox: [],
+            store: { inbox: { listSentByActor: () => [], sentSince: () => [] } },
+            client: {},
+            tracesDir: tmpDir,
+            turnId: `turn-kimi-${ctxTokens}`,
+            sessionId: 'sess-kimi',
+            turnAbort: new AbortController(),
+            getInterrupted: () => ({ interrupted: false }),
+            live: { emit() {}, emitDelta() {} },
+          } as never,
+          rawCli: 'kimi',
+          engine: 'delegate:kimi',
+          wtInfo: { worktreeRoot: tmpDir, delegateCwd: tmpDir },
+          env: {},
+          localRuntime: null,
+          resumeSessionId: ctxTokens === 125_000 ? 'kimi-sess-1' : null,
+          prompt: 'check context',
+          buildFreshPrompt: () => 'check context',
+          timeoutMs: 5_000,
+          watchdog: createTurnWatchdog(resolveTurnTimeoutPolicy({}), () => {}),
+          stepInterrupt: createStepBoundaryInterruptController(50, () => {}),
+          toolKeys: createActiveToolKeyTracker(),
+          stepCollector: createTurnStepCollector(),
+          toolNameByCallId: new Map(),
+          watchdogTimedOutReason: () => null,
+          onStepContextTokens: (tokens, _id, window) => readings.push([tokens, window]),
+          delegateExec: {
+            async runDelegate(_req, onEvent) {
+              const usage = {
+                inputTokens: 0,
+                outputTokens: 0,
+                totalTokens: 0,
+                contextTokens: ctxTokens,
+                usageKind: 'turn_total' as const,
+              };
+              onEvent?.({ type: 'usage', usage, contextWindow: 200_000, ts: Date.now() });
+              return {
+                exitCode: 0,
+                text: 'ok',
+                externalSessionId: 'kimi-sess-1',
+                usage: { ...usage, contextWindow: 200_000 },
+                events: [{ type: 'usage', usage, contextWindow: 200_000, ts: Date.now() }],
+              };
+            },
+          },
+        });
+        assert.deepEqual(readings, [[ctxTokens, 200_000]]);
+        assert.equal(outcome.sawStepUsage, true);
+        assert.equal(outcome.lastStepContextTokens, ctxTokens);
+        assert.equal(outcome.contextWindowTokens, 200_000);
+
+        const payload = buildHarnessTurnAssistantPayload({
+          isDelegate: true,
+          rawCli: 'delegate:kimi',
+          engine: 'delegate:kimi',
+          effectiveNativeRuntimeMode: 'agy-cli',
+          driverId: 'oar-kimi',
+          targetContinuationKey: 'kimi',
+          turnId: `turn-kimi-${ctxTokens}`,
+          exitCode: 0,
+          effectiveDurationMs: 250,
+          turnIssueId: null,
+          effectiveTimedOut: false,
+          effectiveInterrupted: false,
+          isFailedExit: false,
+          accountFatal: null,
+          replyText: 'ok',
+          stderr: '',
+          streamEventsCount: 1,
+          toolCallDuringHandshake: false,
+          isQuotaOrRateLimit: false,
+          persistedSteps: [],
+          compactedInTurn: false,
+          postTurnCompactId: 'genesis',
+          persistedSessionId: 'kimi-sess-1',
+          endedByCtxPost: false,
+          usage: outcome.usage,
+          sawStepUsage: outcome.sawStepUsage,
+          lastStepContextTokens: outcome.lastStepContextTokens,
+          contextWindowTokens: outcome.contextWindowTokens,
+          resumeSessionId: ctxTokens === 125_000 ? 'kimi-sess-1' : null,
+          deltaAlreadyApplied: false,
+          timingTracker: createTurnTimingTracker({ turnStartedAtMs: Date.now() }),
+          promptTruncations: [],
+        });
+        assert.equal(payload.meta.contextTokens, ctxTokens);
+        assert.equal(payload.meta.contextWindowTokens, 200_000);
+        assert.equal((payload.meta.usage as { contextTokens?: number }).contextTokens, ctxTokens);
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // Cumulative zero-delta turns without step usage still suppress stale contextTokens
+    const staleCum = buildHarnessTurnAssistantPayload({
+      isDelegate: false,
+      rawCli: 'agy',
+      engine: 'agy',
+      effectiveNativeRuntimeMode: 'agy-cli',
+      driverId: 'agy',
+      targetContinuationKey: 'agy',
+      turnId: 'turn-cum-zero',
+      exitCode: 0,
+      effectiveDurationMs: 100,
+      turnIssueId: null,
+      effectiveTimedOut: false,
+      effectiveInterrupted: false,
+      isFailedExit: false,
+      accountFatal: null,
+      replyText: 'ok',
+      stderr: '',
+      streamEventsCount: 0,
+      toolCallDuringHandshake: false,
+      isQuotaOrRateLimit: false,
+      persistedSteps: [],
+      compactedInTurn: false,
+      postTurnCompactId: 'genesis',
+      persistedSessionId: 'agy-sess-1',
+      endedByCtxPost: false,
+      usage: {
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        contextTokens: 99_000,
+        usageKind: 'cumulative_session',
+      },
+      sawStepUsage: false,
+      lastStepContextTokens: 0,
+      resumeSessionId: 'agy-sess-1',
+      deltaAlreadyApplied: true,
+      timingTracker: createTurnTimingTracker({ turnStartedAtMs: Date.now() }),
+      promptTruncations: [],
+    });
+    assert.equal(staleCum.meta.contextTokens, undefined);
+  });
+
+  it('respects Codex turn/completed Retry-After 60s in settleHarnessTurnHealth when standalone error notification is missing', async () => {
+    const mapper = createOarEventMapper({ fromOarInputId: (id) => id });
+    const nowMs = 1_700_000_000_000;
+    const ended = mapper.mapEvent(
+      {
+        kind: 'turn_ended',
+        outcome: { kind: 'failed', reason: 'failed', failure: 'rate_limited' },
+      },
+      {
+        sessionId: 'codex-single-slot',
+        isRoot: true,
+        agentPath: [] as const,
+        receivedAt: nowMs,
+        frameType: 'turn/completed',
+        native: {
+          threadId: 'thr-single',
+          turn: {
+            id: 'turn-2',
+            status: 'failed',
+            error: {
+              message: 'Rate limit exceeded. Retry after 60 seconds.',
+              codexErrorInfo: 'rateLimitExceeded',
+            },
+          },
+        },
+        frameHasTurnEnded: true,
+      },
+    );
+    assert.ok(ended && ended.type === 'turn_ended' && ended.failure);
+    const structuredFailure = toStructuredTurnFailure(ended.failure);
+    assert.ok(structuredFailure);
+    assert.equal(structuredFailure.retryAfterMs, 60_000);
+
+    const health = await settleHarnessTurnHealth({
+      accountFatal: null,
+      isQuotaOrRateLimit: true,
+      isBillingFailure: false,
+      isFailoverAllCooldown: false,
+      isFailoverAllModelUnavailable: false,
+      modelUnavailable: null,
+      slotAuthExpired: null,
+      rawCli: 'codex',
+      resolvedModel: 'codex',
+      turnIssueId: null,
+      isHandshake: false,
+      runtimeLease: null,
+      localRuntime: null,
+      store: null as never,
+      client: null as never,
+      actor: { id: 'worker-codex-1', kind: 'worker', name: 'w', status: 'idle', model: 'codex', workDir: '/tmp' } as never,
+      engine: 'delegate:codex',
+      replyText: '',
+      diagText: ended.failure.message,
+      stderr: '',
+      structuredFailure,
+      env: {},
+      fallbackRetryAfterMs: 5_000,
+      nowMs,
+    });
+    assert.ok(
+      (health.turnRetryAfterMs ?? 0) >= 60_000,
+      `expected >= 60000ms backoff from terminal turn/completed frame, got ${String(health.turnRetryAfterMs)}`,
     );
   });
 });

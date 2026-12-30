@@ -156,6 +156,38 @@ export function resolveAccountingTarget(rawCli: string, model: string) {
   return { cli, model, isMock };
 }
 
+export function resolveInputTokensIncludesCache(opts: {
+  usage?: Pick<DelegateUsage, 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'totalTokens' | 'inputTokensIncludesCache' | 'usageKind'>;
+  rawCli: string;
+  driverId?: string;
+}): boolean | undefined {
+  const { usage, rawCli, driverId } = opts;
+  if (typeof usage?.inputTokensIncludesCache === 'boolean') {
+    return usage.inputTokensIncludesCache;
+  }
+  const input = nonNegInt(usage?.inputTokens) ?? 0;
+  const output = nonNegInt(usage?.outputTokens) ?? 0;
+  const cacheRead = nonNegInt(usage?.cacheReadTokens) ?? 0;
+  const cacheWrite = nonNegInt(usage?.cacheWriteTokens) ?? 0;
+  const total = nonNegInt(usage?.totalTokens);
+  if (
+    total !== undefined &&
+    (cacheRead > 0 || cacheWrite > 0) &&
+    input >= cacheRead + cacheWrite &&
+    total <= input + output
+  ) {
+    return true;
+  }
+  const normalizedDriver = driverId?.trim().toLowerCase() ?? '';
+  if (normalizedDriver.startsWith('oar-') && usage?.usageKind !== 'step') {
+    return true;
+  }
+  const normalizedCli = normalizeCliForAccounting(rawCli);
+  if (normalizedCli === 'api' || normalizedCli === 'codex') return true;
+  if (normalizedCli === 'agy' || normalizedCli === 'claude') return false;
+  return undefined;
+}
+
 /**
  * Returns true when the turn's raw usage carries cumulative session totals across resumed turns
  * (explicit `usageKind === 'cumulative_session'` or `agy-cli` / `delegate:agy` sessions).
@@ -273,7 +305,9 @@ function toCumulativeWatermark(usage: DelegateUsage): SessionCumulativeUsage {
   const cacheWriteTokens = nonNegInt(usage.cacheWriteTokens) ?? 0;
   const totalTokens =
     nonNegInt(usage.totalTokens) ??
-    (inputTokens + outputTokens + (thinkingTokens ?? 0) + cacheReadTokens + cacheWriteTokens);
+    (usage.inputTokensIncludesCache === true
+      ? inputTokens + outputTokens + (thinkingTokens ?? 0)
+      : inputTokens + outputTokens + (thinkingTokens ?? 0) + cacheReadTokens + cacheWriteTokens);
   const costCents = nonNegCostCents(usage.costCents);
   return {
     inputTokens,
@@ -480,7 +514,7 @@ export function reconcileCumulativeSessionUsage(
     inputTokens: currWatermark.inputTokens,
     cacheReadTokens: currWatermark.cacheReadTokens,
     cacheWriteTokens: currWatermark.cacheWriteTokens,
-    inputTokensIncludesCache: false,
+    inputTokensIncludesCache: rawUsage.inputTokensIncludesCache ?? false,
   });
   const priorPromptSum =
     priorWatermark.inputTokens + priorWatermark.cacheReadTokens + priorWatermark.cacheWriteTokens;
@@ -603,6 +637,7 @@ type ModelUsage = { model: string; usage: DelegateUsage };
 
 export function estimateFallbackTurnCostCents(opts: ModelUsage & {
   rawCli: string;
+  driverId?: string;
   env: NodeJS.ProcessEnv;
   modelUsage?: readonly ModelUsage[];
 }): number {
@@ -610,13 +645,13 @@ export function estimateFallbackTurnCostCents(opts: ModelUsage & {
   // Sum integer microcents so sub-cent model calls and half-cent ties survive aggregation.
   let microcents = 0;
   for (const part of opts.modelUsage) {
-    microcents += Math.round(estimateModelCost({ ...part, rawCli: opts.rawCli, env: opts.env }) * 1e6);
+    microcents += Math.round(estimateModelCost({ ...part, rawCli: opts.rawCli, driverId: opts.driverId, env: opts.env }) * 1e6);
   }
   return toStrictIntCents(microcents / 1e6);
 }
 
-function estimateModelCost(opts: ModelUsage & { rawCli: string; env: NodeJS.ProcessEnv }): number {
-  const { usage, rawCli, env } = opts;
+function estimateModelCost(opts: ModelUsage & { rawCli: string; driverId?: string; env: NodeJS.ProcessEnv }): number {
+  const { usage, rawCli, driverId, env } = opts;
   const { cli, model, isMock } = resolveAccountingTarget(rawCli, opts.model);
   if (isMock) return 0;
   const posIntOrZero = (v: number | undefined): number =>
@@ -627,7 +662,7 @@ function estimateModelCost(opts: ModelUsage & { rawCli: string; env: NodeJS.Proc
   const cacheRead = posIntOrZero(usage.cacheReadTokens);
   const cacheWrite = posIntOrZero(usage.cacheWriteTokens);
   if (inRaw === 0 && outRaw === 0 && thinkRaw === 0 && cacheRead === 0 && cacheWrite === 0) return 0;
-  const isSubsetInput = usage.inputTokensIncludesCache ?? (cli === 'codex' || cli === 'api');
+  const isSubsetInput = resolveInputTokensIncludesCache({ usage, rawCli, driverId }) === true;
   const uncachedInput = isSubsetInput ? Math.max(0, inRaw - cacheRead - cacheWrite) : inRaw;
   const effectiveOutput = cli === 'codex' ? Math.max(outRaw, thinkRaw) : outRaw + thinkRaw;
   return estimateExactCostCents(inferPricingKind(model, rawCli), model || rawCli, uncachedInput, effectiveOutput, {
@@ -657,6 +692,7 @@ export function reconcileUsageAndCost(opts: {
   modelUsage?: readonly ModelUsage[];
   ownerSessionId: string | null;
   rawCli: string;
+  driverId?: string;
   model: string;
   targetContinuationKey: string;
   env: NodeJS.ProcessEnv;
@@ -719,7 +755,7 @@ export function reconcileUsageAndCost(opts: {
     // Zero billed cost from a subscription CLI is not a price quote. Preserve
     // zero deltas from a positive cumulative quote on a resumed session.
     subscriptionEstimatedCents = usage.costCents === undefined || rawUsage.costCents === 0
-      ? estimateFallbackTurnCostCents({ usage, rawCli, model, env, modelUsage: opts.modelUsage })
+      ? estimateFallbackTurnCostCents({ usage, rawCli, driverId: opts.driverId, model, env, modelUsage: opts.modelUsage })
       : usage.costCents;
   } else if (billing === 'billed' || costCents > 0 || hasExplicitCost || rawUsage.billingMode === 'billed' || cli === 'api') {
     billingMode = 'billed';
@@ -727,7 +763,7 @@ export function reconcileUsageAndCost(opts: {
     // Subscription CLI returned costCents === 0 / undefined: NEVER overwrite billed `cost_cents`
     // with estimated dollars! Record equivalent estimate strictly as non-billed telemetry.
     billingMode = 'subscription_estimated';
-    subscriptionEstimatedCents = estimateFallbackTurnCostCents({ usage, rawCli, model, env, modelUsage: opts.modelUsage });
+    subscriptionEstimatedCents = estimateFallbackTurnCostCents({ usage, rawCli, driverId: opts.driverId, model, env, modelUsage: opts.modelUsage });
   }
 
   if (ownerSessionId && computedWatermark) {

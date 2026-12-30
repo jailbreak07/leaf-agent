@@ -295,25 +295,25 @@ export function extractPromptTokensFromTuple(t: readonly unknown[] | null): Extr
   const asBoolFlag = (v: unknown): boolean | undefined =>
     v === true || v === 1 ? true : v === false || v === 0 ? false : undefined;
   const includesCache = asBoolFlag(u?.inputTokensIncludesCache) ?? asBoolFlag(t[8]);
+  const ctx = nonNegFloorOrUndef(t[6] ?? u?.contextTokens) ?? 0;
+  const total = nonNegFloorOrUndef(u?.totalTokens ?? t[7]);
+  const subsetByTotal =
+    total !== undefined &&
+    (cacheReadTokens > 0 || cacheWriteTokens > 0) &&
+    input >= cacheReadTokens + cacheWriteTokens &&
+    total <= input + outputTokens;
   let promptTokens: number;
-  if (includesCache === true) {
+  if (includesCache === true || (includesCache === false && subsetByTotal)) {
     promptTokens = Math.max(input, cacheReadTokens + cacheWriteTokens);
   } else if (includesCache === false || isLegacyAdditiveTuple(t)) {
     promptTokens = input + cacheReadTokens + cacheWriteTokens;
   } else {
-    const ctx = nonNegFloorOrUndef(t[6] ?? u?.contextTokens) ?? 0;
-    const total = nonNegFloorOrUndef(u?.totalTokens ?? t[7]);
     const subsetByContext =
       ctx > 0 &&
       cacheReadTokens > 0 &&
       input >= cacheReadTokens &&
       ctx <= input + cacheWriteTokens &&
       (total === undefined || total < input + cacheReadTokens + outputTokens);
-    const subsetByTotal =
-      total !== undefined &&
-      (cacheReadTokens > 0 || cacheWriteTokens > 0) &&
-      input >= cacheReadTokens + cacheWriteTokens &&
-      total <= input + outputTokens;
     promptTokens =
       subsetByContext || subsetByTotal
         ? Math.max(input, cacheReadTokens + cacheWriteTokens)

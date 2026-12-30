@@ -9,7 +9,7 @@ import {
 	captureSlotCredentialTurn, computeSlotCredentialCombinedHash, resolveSlotCredentialLockBase, withSlotCredentialLock,
 	createCredentialWritebackFailure, hasFatalWritebackErrors,
 	credentialWritebackResultFromError,
-	computeExternalOarDisposeBudgetMs, createHarnessDriverForPlan, createHarnessSession, createTurnContextTracker, ensureProviderConfigDirBestEffort,
+	computeExternalOarDisposeBudgetMs, createHarnessDriverForPlan, createHarnessSession, activatesTurnContextOnPrompt, createTurnContextTracker, ensureProviderConfigDirBestEffort,
 	isDeterministicConfigRefusal, isManagedNonConfigFailureKind, localAgyHomeIsolation, oarUploadImages, prepareSeededHome, resolveEphemeralHomeRoot, resolveHarnessExecutionPlan,
 	resolvePersistentDelegateHomeRoot, sanitizeHomeSegment, subtractUsageSnapshots, validContextWindow,
 	type ClassifiedFailure, type ExtractedEffectiveModel, type HarnessDriver, type HarnessEffort,
@@ -104,6 +104,7 @@ function mapUsage(
 		...(u.cacheWriteTokens !== undefined && (present ? present.cacheWrite : true) ? { cacheWriteTokens: u.cacheWriteTokens } : {}),
 		...(contextTokens !== undefined ? { contextTokens } : {}),
 		...(u.totalTokens !== undefined ? { totalTokens: u.totalTokens } : {}),
+		...(typeof u.inputTokensIncludesCache === "boolean" ? { inputTokensIncludesCache: u.inputTokensIncludesCache } : {}),
 		...(u.costCents !== undefined && (present ? present.cost : true) ? { costUsd: Math.round((u.costCents / 100) * 1e8) / 1e8 } : {}),
 		...(u.usageKind !== undefined ? { usageKind: u.usageKind } : {}),
 	};
@@ -1379,8 +1380,7 @@ export class DelegateAdapter {
 			let reclaimAgyChild: SpawnedProcessHandle["child"] | undefined;
 			try {
 				reportPhase("prompt_pending");
-				if (typeof session.driverId === "string" &&
-					(session.driverId === "oar-agy" || session.driverId === "oar-opencode" || session.driverId.endsWith("-acp"))) {
+				if (activatesTurnContextOnPrompt(session.driverId)) {
 					collector.activateContext();
 				}
 				req.onSessionReady?.(async (inputId, text) => {

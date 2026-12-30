@@ -3,7 +3,7 @@
 //   adapter for injected `AgyCliProcessExecutor`) and `delegate-direct` modes.
 // - Shared session-recovery state machine, zero-loss discarded usage accounting, and worker lifecycle settlement.
 
-import { createTurnContextTracker } from '../../harness/src/index.ts';
+import { activatesTurnContextOnPrompt, createTurnContextTracker } from '../../harness/src/index.ts';
 import type { HarnessAttemptContextGuard } from './harness-context-guard.ts';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -1276,8 +1276,7 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
     const trackContext = createTurnContextTracker(params.turnId, {
       allowImplicitClaudeTurn: driver.continuationKey === 'claude',
     });
-    const activateContextOnPrompt = typeof session.driverId === 'string' &&
-      (session.driverId === 'oar-agy' || session.driverId === 'oar-opencode' || session.driverId.endsWith('-acp'));
+    const activateContextOnPrompt = activatesTurnContextOnPrompt(session.driverId);
     // HarnessSessionKernel keeps the SPI-provided root ID separately. Legacy
     // test drivers may omit it and emit their own synthetic session IDs, so only
     // enforce the immutable root match when the SPI supplied one explicitly.
@@ -1569,7 +1568,16 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
             }
           } else if (usageKind === 'turn_total' && !sawStepUsage && (!skipDelta || explicitNativeCtx || isAuthEventCtx) && authCtx !== undefined) {
             lastStepContextTokens = turnContextTokens = authCtx;
-            if (!isResultFrame) liveStepCtx = authCtx;
+            if (!isResultFrame) {
+              liveStepCtx = authCtx;
+              const isContextOnlyUpdate =
+                isAuthEventCtx &&
+                ev.usage.inputTokens === 0 &&
+                ev.usage.outputTokens === 0 &&
+                (ev.usage.cacheReadTokens ?? 0) === 0 &&
+                (ev.usage.cacheWriteTokens ?? 0) === 0;
+              if (isContextOnlyUpdate) sawStepUsage = true;
+            }
           } else if (!sawStepUsage && (!skipDelta || explicitNativeCtx || isAuthEventCtx) && authCtx !== undefined) {
             turnContextTokens = authCtx;
             if (!isResultFrame) liveStepCtx = authCtx;
@@ -1915,6 +1923,9 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
         ...(base.cacheWriteTokens ? { cacheWriteTokens: base.cacheWriteTokens } : {}),
         ...(base.totalTokens ? { totalTokens: base.totalTokens } : {}),
         ...(resolvedCtx !== undefined && resolvedCtx > 0 ? { contextTokens: resolvedCtx } : {}),
+        ...(typeof base.inputTokensIncludesCache === 'boolean'
+          ? { inputTokensIncludesCache: base.inputTokensIncludesCache }
+          : {}),
         ...(effKind !== undefined ? { usageKind: effKind } : {}),
         ...(base.costCents !== undefined ? { costCents: base.costCents } : {}),
         ...(observedBillingMode !== undefined ? { billingMode: observedBillingMode } : {}),
