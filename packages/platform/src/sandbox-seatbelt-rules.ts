@@ -534,11 +534,16 @@ function isSafeSeatbeltReadSubpathDir(dir: string, homeDir?: string): boolean {
     return false;
   }
   if (homeDir) {
-    const normHome = normalizeDarwinAliasPath(path.posix.normalize(homeDir).replace(/\/+$/, '')).toLowerCase();
     const normLower = norm.toLowerCase();
-    // Never promote homeDir itself or any ancestor of homeDir (e.g. /Users) to a read subpath.
-    if (normLower === normHome || isSeatbeltPosixSubpath(normLower, normHome)) {
-      return false;
+    const homeVariants = [homeDir];
+    const realHome = safeRealpathSync(homeDir);
+    if (realHome && realHome !== homeDir) homeVariants.push(realHome);
+    for (const candidateHome of homeVariants) {
+      const normHome = normalizeDarwinAliasPath(path.posix.normalize(candidateHome).replace(/\/+$/, '')).toLowerCase();
+      // Never promote homeDir itself or any ancestor of homeDir (e.g. /Users) to a read subpath.
+      if (normLower === normHome || isSeatbeltPosixSubpath(normLower, normHome)) {
+        return false;
+      }
     }
   }
   return true;

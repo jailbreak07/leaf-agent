@@ -222,7 +222,7 @@ describe('test-guard-and-e2e-isolation (@leaf/platform): prod resource guards, e
   });
 
   it('ctx/env.ts prevents inherited runner/host proxy sockets from hijacking ephemeral LEAF_KERNEL_SOCK in tests while keeping production & escape attempts unbypassable', () => {
-    const tmp = makeTempDir('leaf-guard-ctx-env-');
+    const tmp = fs.realpathSync(makeTempDir('leaf-guard-ctx-env-'));
     const tmpSock = path.join(tmp, 'kernel.sock');
     const expected = resolveIpcEndpoint({ explicit: tmpSock, dataDir: tmp, role: 'kernel' }).address;
 

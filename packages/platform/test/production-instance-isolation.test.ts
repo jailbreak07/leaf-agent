@@ -14,7 +14,7 @@ describe('production instance isolation', () => {
   const { makeTempDir } = useTempDirs('leaf-prod-iso-');
 
   it('only ctx recovers controller routes, with the capability proxy still authoritative', () => {
-    const dir = makeTempDir();
+    const dir = fs.realpathSync(makeTempDir());
     const routes = {
       LEAF_STATE_DB: '/var/lib/leaf/cutover/current/state.db',
       LEAF_DATA_DIR: '/var/lib/leaf',
@@ -50,7 +50,7 @@ describe('production instance isolation', () => {
     'keeps a plain node child off a protected DB even with a different free socket',
     { skip: process.platform !== 'linux' && '[PLATFORM_ONLY] requires Linux production instance isolation' },
     () => {
-    const dir = makeTempDir();
+    const dir = fs.realpathSync(makeTempDir());
     const host = path.join(dir, 'host');
     const local = path.join(dir, 'local');
     fs.mkdirSync(host);

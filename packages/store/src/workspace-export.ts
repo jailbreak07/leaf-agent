@@ -515,9 +515,15 @@ function* referencedUploads(
           continue;
         }
         const id = path.basename(local);
+        const parentDir = path.dirname(local);
+        const realParentDir =
+          realLegacy && !local.split(/[\\/]/).includes('..') && samePlatformPath(path.join(parentDir, id), local)
+            ? resolveRealDirectoryOrNull(parentDir)
+            : null;
         const matchesLegacyRoot =
           Boolean(legacy && samePlatformPath(local, path.join(legacy, id))) ||
-          Boolean(realLegacy && samePlatformPath(local, path.join(realLegacy, id)));
+          Boolean(realLegacy && samePlatformPath(local, path.join(realLegacy, id))) ||
+          Boolean(realLegacy && realParentDir && samePlatformPath(realParentDir, realLegacy));
         const portable = isPortableAttachmentName(id);
         if (!matchesLegacyRoot || (!portable && !isSafeLegacyAttachmentName(id)) || clean(id) !== id) {
           yield null;
@@ -1236,6 +1242,7 @@ async function selectBackupReports(
   const isDbPrivateWorkDir = (dir: string): boolean => {
     if (managed && samePlatformPath(dir, managed)) return true;
     const canonicalDir = resolveRealDirectoryOrNull(dir) ?? path.resolve(dir);
+    if (managedReal && samePlatformPath(canonicalDir, managedReal)) return true;
     if (privateDataWorkspace && samePlatformPath(canonicalDir, privateDataWorkspace)) return true;
     return false;
   };
