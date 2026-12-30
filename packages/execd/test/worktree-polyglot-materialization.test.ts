@@ -59,6 +59,73 @@ function makeSimulatedCowExec() {
 }
 
 describe("Polyglot Python and Rust worktree dependency materialization", () => {
+	it("copies nested env files and .worktreeinclude entries without following symlinks", async (t) => {
+		const tmp = await makeTempDir("leaf-wt-worktreeinclude-");
+		t.after(() => fsp.rm(tmp, { recursive: true, force: true }));
+		const repoDir = path.join(tmp, "repo");
+		const wtDir = path.join(tmp, "worktree");
+		await initGitRepo(repoDir, {
+			files: {
+				".gitignore": "apps/web/.env.local\nconfig/local.json\nconfig/escape.json\n",
+				".worktreeinclude": "config/local.json\napps/**/.env.local\nconfig/escape.json\n",
+				"package.json": '{"name":"include-fixture"}\n',
+				"package-lock.json": '{"lockfileVersion":3}\n',
+			},
+		});
+		await fsp.mkdir(path.join(repoDir, "apps/web"), { recursive: true });
+		await fsp.mkdir(path.join(repoDir, "config"), { recursive: true });
+		await fsp.writeFile(path.join(repoDir, "apps/web/.env.local"), "WEB_TOKEN=local\n");
+		await fsp.writeFile(path.join(repoDir, "config/local.json"), '{"local":true}\n');
+		await fsp.symlink(path.join(tmp, "outside-secret"), path.join(repoDir, "config/escape.json"));
+		await fsp.writeFile(path.join(tmp, "outside-secret"), "must not copy\n");
+		await execFile("git", ["-C", repoDir, "worktree", "add", "--detach", wtDir]);
+
+		const report = await materializeWorktreeDependencies({
+			sourceDir: repoDir,
+			worktreeDir: wtDir,
+			materializeNodeModules: false,
+		});
+		assert.deepEqual(report.envFilesCopied.sort(), ["apps/web/.env.local", "config/local.json"]);
+		assert.equal(await fsp.readFile(path.join(wtDir, "apps/web/.env.local"), "utf8"), "WEB_TOKEN=local\n");
+		assert.equal(await fsp.readFile(path.join(wtDir, "config/local.json"), "utf8"), '{"local":true}\n');
+		assert.equal(await pathExistsOrLink(path.join(wtDir, "config/escape.json")), false);
+	});
+
+	it("rewrites copied venv shebangs, activation paths, and editable package roots", async (t) => {
+		const tmp = await makeTempDir("leaf-wt-venv-rewrite-");
+		t.after(() => fsp.rm(tmp, { recursive: true, force: true }));
+		const repoDir = path.join(tmp, "repo");
+		const wtDir = path.join(tmp, "worktree");
+		await initGitRepo(repoDir, {
+			files: {
+				".gitignore": "venv/\n",
+				"pyproject.toml": "[project]\nname='rewrite_fixture'\n",
+				"requirements.txt": "# fixture\n",
+				"src/rewrite_fixture/__init__.py": "VALUE = 1\n",
+			},
+		});
+		const sourceVenv = path.join(repoDir, "venv");
+		await fsp.mkdir(path.join(sourceVenv, "bin"), { recursive: true });
+		await fsp.mkdir(path.join(sourceVenv, "lib/python3.12/site-packages"), { recursive: true });
+		await fsp.writeFile(path.join(sourceVenv, "bin/pytest"), `#!${sourceVenv}/bin/python\nprint('ok')\n`);
+		await fsp.writeFile(path.join(sourceVenv, "bin/activate"), `VIRTUAL_ENV='${sourceVenv}'\n`);
+		await fsp.writeFile(
+			path.join(sourceVenv, "lib/python3.12/site-packages/__editable___rewrite_fixture.pth"),
+			`${repoDir}/src\n`,
+		);
+		await execFile("git", ["-C", repoDir, "worktree", "add", "--detach", wtDir]);
+
+		const report = await materializeWorktreeDependencies({
+			sourceDir: repoDir,
+			worktreeDir: wtDir,
+			probeCow: async () => ({ supported: false, kind: "none", sameDevice: true }),
+		});
+		assert.equal(report.directories?.find((entry) => entry.path === "venv")?.strategy, "copy");
+		assert.equal(await fsp.readFile(path.join(wtDir, "venv/bin/pytest"), "utf8"), `#!${path.join(wtDir, "venv")}/bin/python\nprint('ok')\n`);
+		assert.equal(await fsp.readFile(path.join(wtDir, "venv/bin/activate"), "utf8"), `VIRTUAL_ENV='${path.join(wtDir, "venv")}'\n`);
+		assert.equal(await fsp.readFile(path.join(wtDir, "venv/lib/python3.12/site-packages/__editable___rewrite_fixture.pth"), "utf8"), `${path.join(wtDir, "src")}\n`);
+	});
+
 	it("recognizes JS, Python, and Rust lockfiles, manifests, and offline install hints", async (t) => {
 		const tmp = await makeTempDir("leaf-wt-polyglot-hints-");
 		t.after(() => fsp.rm(tmp, { recursive: true, force: true }));

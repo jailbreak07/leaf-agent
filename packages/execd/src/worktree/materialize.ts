@@ -523,11 +523,77 @@ export interface MaterializeWorktreeDependenciesOptions {
 }
 
 function isSafeEnvEntryName(entry: string): boolean {
-	const trimmed = entry.trim();
-	if (!trimmed || trimmed.includes("\0")) return false;
-	if (trimmed === "." || trimmed === ".." || trimmed.includes("..")) return false;
-	if (path.isAbsolute(trimmed) || trimmed.includes("/") || trimmed.includes("\\")) return false;
+	const trimmed = entry.trim().replace(/\\/g, "/");
+	if (!trimmed || trimmed.includes("\0") || path.isAbsolute(trimmed)) return false;
+	const segments = trimmed.split("/");
+	if (segments.length > 4 || segments.some((segment) => !segment || segment === "." || segment === ".." || segment.includes(".."))) {
+		return false;
+	}
+	if (segments.some((segment) => segment === ".git")) return false;
+	return /^\.env(?:\..+)?$/i.test(segments.at(-1) ?? "");
+}
+
+const MAX_WORKTREE_INCLUDE_FILE_BYTES = 8 * 1024 * 1024;
+const WORKTREE_INCLUDE_SKIP_DIRS = new Set([
+	".git", "node_modules", "dist", "target", "build", "out", "coverage", "vendor", "__pycache__",
+]);
+
+function normalizeWorktreeRelativePath(raw: string): string | null {
+	const normalized = raw.trim().replace(/\\/g, "/");
+	if (!normalized || normalized.includes("\0") || normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized)) return null;
+	const segments = normalized.split("/");
+	if (segments.length > 4 || segments.some((segment) => !segment || segment === "." || segment === "..")) return null;
+	if (segments.some((segment) => segment === ".git")) return null;
+	return segments.join("/");
+}
+
+function isWorktreeIncludeRuleMatch(rule: string, relativePath: string): boolean {
+	const normalized = relativePath.replace(/\\/g, "/");
+	const regex = globPatternToRegex(rule, { caseInsensitive: true });
+	return regex.test(normalized) || (!rule.includes("/") && regex.test(path.posix.basename(normalized)));
+}
+
+async function hasSafeParentChain(root: string, relativePath: string): Promise<boolean> {
+	const segments = relativePath.replace(/\\/g, "/").split("/");
+	let cursor = root;
+	for (const segment of segments.slice(0, -1)) {
+		cursor = path.join(cursor, segment);
+		const st = await statEntry(cursor);
+		if (!st || !st.isDirectory() || st.isSymbolicLink()) return false;
+	}
 	return true;
+}
+
+async function ensureSafeDestinationParent(root: string, relativePath: string): Promise<boolean> {
+	let cursor = root;
+	for (const segment of relativePath.replace(/\\/g, "/").split("/").slice(0, -1)) {
+		cursor = path.join(cursor, segment);
+		let st = await statEntry(cursor);
+		if (!st) {
+			await fsp.mkdir(cursor);
+			st = await statEntry(cursor);
+		}
+		if (!st || !st.isDirectory() || st.isSymbolicLink()) return false;
+	}
+	return true;
+}
+
+async function copyRegularWorktreeFile(sourceDir: string, worktreeDir: string, relativePath: string): Promise<boolean> {
+	const normalized = normalizeWorktreeRelativePath(relativePath);
+	if (!normalized || !(await hasSafeParentChain(sourceDir, normalized))) return false;
+	const sourcePath = path.join(sourceDir, ...normalized.split("/"));
+	const destinationPath = path.join(worktreeDir, ...normalized.split("/"));
+	const sourceStat = await statEntry(sourcePath);
+	if (!sourceStat || !sourceStat.isFile() || sourceStat.isSymbolicLink() || sourceStat.size > MAX_WORKTREE_INCLUDE_FILE_BYTES) return false;
+	if (await statEntry(destinationPath)) return false;
+	if (!(await ensureSafeDestinationParent(worktreeDir, normalized))) return false;
+	try {
+		await fsp.copyFile(sourcePath, destinationPath, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+		return true;
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException)?.code === "EEXIST") return false;
+		throw err;
+	}
 }
 
 const BENIGN_ENV_TEMPLATE_RE = /^\.env(?:\.[^/\\]+)?\.(?:example|sample|template|schema)$/i;
@@ -580,47 +646,99 @@ export async function copyAllowlistedEnvFiles(
 
 	for (const rawName of allowlist) {
 		if (!isSafeEnvEntryName(rawName)) continue;
-		const name = rawName.trim();
+		const name = rawName.trim().replace(/\\/g, "/");
 		if (seen.has(name)) continue;
 		seen.add(name);
+		if (await copyRegularWorktreeFile(sourceDir, worktreeDir, name)) copied.push(name);
+	}
 
-		const srcPath = path.join(sourceDir, name);
-		const dstPath = path.join(worktreeDir, name);
+	return copied;
+}
 
-		// Use lstat so tracked dangling symlinks at dstPath are detected and never written through.
-		let dstExists = false;
+async function discoverEnvFiles(sourceDir: string, signal?: AbortSignal): Promise<string[]> {
+	const found: string[] = [];
+	const queue: Array<{ dir: string; rel: string; depth: number }> = [{ dir: sourceDir, rel: "", depth: 0 }];
+	while (queue.length) {
+		signal?.throwIfAborted();
+		const current = queue.shift()!;
+		let entries: fs.Dirent[];
 		try {
-			await fsp.lstat(dstPath);
-			dstExists = true;
-		} catch (err) {
-			if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
-				throw err;
-			}
-		}
-		if (dstExists) continue;
-
-		let st: fs.Stats;
-		try {
-			st = await fsp.lstat(srcPath);
+			entries = await fsp.readdir(current.dir, { withFileTypes: true });
 		} catch {
 			continue;
 		}
-		if (!st.isFile() || st.isSymbolicLink()) continue;
-
-		// COPYFILE_EXCL prevents TOCTOU writes through symlinks; COPYFILE_FICLONE uses CoW when supported.
-		try {
-			await fsp.copyFile(
-				srcPath,
-				dstPath,
-				fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE,
-			);
-			copied.push(name);
-		} catch (err) {
-			if ((err as NodeJS.ErrnoException)?.code === "EEXIST") continue;
-			throw err;
+		for (const entry of entries) {
+			signal?.throwIfAborted();
+			if (entry.name === ".git") continue;
+			const rel = current.rel ? `${current.rel}/${entry.name}` : entry.name;
+			if (entry.isFile() && /^\.env(?:\..+)?$/i.test(entry.name) && isSafeEnvEntryName(rel)) {
+				found.push(rel);
+				continue;
+			}
+			if (isSensitiveWorktreeSegment(entry.name)) continue;
+			if (!entry.isDirectory() || current.depth >= 3 || WORKTREE_INCLUDE_SKIP_DIRS.has(entry.name)) continue;
+			queue.push({ dir: path.join(current.dir, entry.name), rel, depth: current.depth + 1 });
 		}
 	}
+	return found;
+}
 
+async function copyWorktreeIncludeFiles(sourceDir: string, worktreeDir: string, signal?: AbortSignal): Promise<string[]> {
+	const includePath = path.join(sourceDir, ".worktreeinclude");
+	const includeStat = await statEntry(includePath);
+	if (!includeStat || !includeStat.isFile() || includeStat.isSymbolicLink() || includeStat.size > 64 * 1024) return [];
+	let raw: string;
+	try {
+		raw = await fsp.readFile(includePath, "utf8");
+	} catch {
+		return [];
+	}
+	const includes: string[] = [];
+	const excludes: string[] = [];
+	for (const line of raw.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (!trimmed || trimmed.startsWith("#")) continue;
+		const negated = trimmed.startsWith("!");
+		const rule = normalizeWorktreeRelativePath(negated ? trimmed.slice(1) : trimmed);
+		if (!rule) continue;
+		(negated ? excludes : includes).push(rule.replace(/\/$/, ""));
+	}
+	if (!includes.length) return [];
+
+	const candidates: string[] = [];
+	const queue: Array<{ dir: string; rel: string; depth: number }> = [{ dir: sourceDir, rel: "", depth: 0 }];
+	while (queue.length) {
+		signal?.throwIfAborted();
+		const current = queue.shift()!;
+		let entries: fs.Dirent[];
+		try {
+			entries = await fsp.readdir(current.dir, { withFileTypes: true });
+		} catch {
+			continue;
+		}
+		for (const entry of entries) {
+			signal?.throwIfAborted();
+			if (entry.name === ".git" || entry.name === ".worktreeinclude") continue;
+			const rel = current.rel ? `${current.rel}/${entry.name}` : entry.name;
+			if (entry.isFile()) {
+				if (includes.some((rule) => isWorktreeIncludeRuleMatch(rule, rel)) &&
+					!excludes.some((rule) => isWorktreeIncludeRuleMatch(rule, rel)) &&
+					(await isGitIgnoredInSource(sourceDir, path.join(sourceDir, rel))) &&
+					(!isSensitiveWorktreeSegment(entry.name) || /^\.env(?:\..+)?$/i.test(entry.name))) {
+					candidates.push(rel);
+				}
+				continue;
+			}
+			if (isSensitiveWorktreeSegment(entry.name)) continue;
+			if (!entry.isDirectory() || current.depth >= 3 || WORKTREE_INCLUDE_SKIP_DIRS.has(entry.name)) continue;
+			queue.push({ dir: path.join(current.dir, entry.name), rel, depth: current.depth + 1 });
+		}
+	}
+	const copied: string[] = [];
+	for (const relativePath of candidates) {
+		signal?.throwIfAborted();
+		if (await copyRegularWorktreeFile(sourceDir, worktreeDir, relativePath)) copied.push(relativePath);
+	}
 	return copied;
 }
 
@@ -661,6 +779,7 @@ const SKIP_PACKAGE_SCAN_DIRS = new Set([
 	"node_modules",
 	"dist",
 	"target",
+	"venv",
 	"build",
 	"out",
 	"coverage",
@@ -715,7 +834,7 @@ async function packageRoots(source: string, target: string, signal?: AbortSignal
 			if (!depth || (depth === 2 && (rel.startsWith("apps/") || rel.startsWith("packages/"))) ||
 				(manifests.some(file => names.has(file.toLowerCase())) &&
 					ALL_ECOSYSTEMS.some(eco => hasAnyEcosystemFiles(path.join(source, rel), path.join(target, rel), eco))) ||
-				entries.some(e => e.name === ".venv" && e.isDirectory())) {
+				entries.some(e => (e.name === ".venv" || e.name === "venv") && e.isDirectory())) {
 				roots.push({ root: rel, names });
 			}
 			if (depth >= MAX_PACKAGE_ROOT_DEPTH) continue;
@@ -759,11 +878,10 @@ async function sourceMatchesCheckout(source: string, oid: string, signal?: Abort
 	const opts = { noOptionalLocks: true, safeDirectory: true, signal };
 	try {
 		const diff = await runGit(source, ["diff", "--quiet", "--no-ext-diff", oid, "--"], opts);
-		if (diff.stderr) return false;
-		// ls-files can exit 0 despite skipping unreadable directories. A partial
-		// scan cannot establish that a build contains only committed sources.
-		const { stdout, stderr } = await runGit(source, ["ls-files", "--others", "--exclude-standard", "-z"], opts);
-		return !stdout && !stderr;
+		// Untracked files are intentionally ignored here. A dirty developer checkout
+		// can contain local drafts while committed source changes still invalidate
+		// build output copied from the checkout.
+		return !diff.stderr;
 	} catch {
 		signal?.throwIfAborted();
 		return false;
@@ -853,7 +971,7 @@ async function localizeLink(
 	const dstLink = path.join(target, rel);
 	if (!(await statEntry(path.dirname(dstLink)))?.isDirectory() || (await statEntry(dstLink))) return;
 
-	const isVenv = path.basename(dirName) === ".venv";
+	const isVenv = path.basename(dirName) === ".venv" || path.basename(dirName) === "venv";
 	let cursor = srcLink;
 	let resolvedChain = false;
 	for (let hop = 0; hop < 40; hop += 1) {
@@ -953,6 +1071,73 @@ async function copyPosixTree(
 		}
 	}
 	await defaultExec("cp", ["-R", "-P", "--", src, staged], { timeout: 120_000, signal });
+}
+
+function replacePathPrefix(text: string, source: string, target: string): string {
+	const variants = [source, source.replace(/\\/g, "/")].filter((value, index, all) => value && all.indexOf(value) === index);
+	let result = text;
+	for (const variant of variants.sort((a, b) => b.length - a.length)) {
+		result = result.split(variant).join(target);
+		if (variant.includes("/")) result = result.split(variant.replace(/\//g, "\\")).join(target.replace(/\//g, "\\"));
+	}
+	return result;
+}
+
+async function rewriteVirtualEnvPaths(
+	sourceDir: string,
+	sourceVenv: string,
+	worktreeDir: string,
+	targetVenv: string,
+	stagedVenv: string,
+): Promise<void> {
+	const replacements: Array<[string, string]> = [
+		[sourceVenv, targetVenv],
+		[sourceDir, worktreeDir],
+	];
+	const rewriteFile = async (filePath: string, onlyFirstLine: boolean): Promise<void> => {
+		const stat = await statEntry(filePath);
+		if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.size > 1 * 1024 * 1024) return;
+		const buffer = await fsp.readFile(filePath);
+		if (buffer.includes(0)) return;
+		const original = buffer.toString("utf8");
+		const firstLineEnd = original.search(/\r?\n/);
+		const firstLine = firstLineEnd < 0 ? original : original.slice(0, firstLineEnd);
+		if (onlyFirstLine && !firstLine.startsWith("#!")) return;
+		let updated = original;
+		for (const [source, target] of replacements) {
+			updated = replacePathPrefix(updated, source, target);
+		}
+		if (updated !== original) await fsp.writeFile(filePath, updated, "utf8");
+	};
+
+	for (const binDirName of ["bin", "Scripts"]) {
+		const binDir = path.join(stagedVenv, binDirName);
+		let entries: fs.Dirent[];
+		try { entries = await fsp.readdir(binDir, { withFileTypes: true }); } catch { continue; }
+		for (const entry of entries) {
+			if (!entry.isFile() || (!entry.name.startsWith("activate") && !entry.name.startsWith("python"))) {
+				if (!entry.isFile()) continue;
+			}
+			const filePath = path.join(binDir, entry.name);
+			if (entry.name.startsWith("activate")) await rewriteFile(filePath, false);
+			else await rewriteFile(filePath, true);
+		}
+	}
+
+	const sitePackagesRoot = path.join(stagedVenv, "lib");
+	let pythonDirs: fs.Dirent[];
+	try { pythonDirs = await fsp.readdir(sitePackagesRoot, { withFileTypes: true }); } catch { return; }
+	for (const pythonDir of pythonDirs) {
+		if (!pythonDir.isDirectory() || !/^python\d+(?:\.\d+)*$/i.test(pythonDir.name)) continue;
+		const sitePackages = path.join(sitePackagesRoot, pythonDir.name, "site-packages");
+		let entries: fs.Dirent[];
+		try { entries = await fsp.readdir(sitePackages, { withFileTypes: true }); } catch { continue; }
+		for (const entry of entries) {
+			if (entry.isFile() && entry.name.startsWith("__editable__") && entry.name.endsWith(".pth")) {
+				await rewriteFile(path.join(sitePackages, entry.name), false);
+			}
+		}
+	}
 }
 
 // Limit concurrent filesystem requests and drain every batch before rollback.
@@ -1102,6 +1287,15 @@ async function copyDirectory(
 			localLinks.push(link);
 		}
 		if (await statEntry(dst)) return "already_exists";
+		if (path.basename(name) === ".venv" || path.basename(name) === "venv") {
+			await rewriteVirtualEnvPaths(
+				sourceDir,
+				path.join(sourceDir, name),
+				worktreeDir,
+				path.join(worktreeDir, name),
+				staged,
+			);
+		}
 		signal?.throwIfAborted();
 		await fsp.rename(staged, dst);
 		published.set(name, { identity, links: localLinks });
@@ -1124,7 +1318,12 @@ export async function materializeWorktreeDependencies(
 	signal?.throwIfAborted();
 	const sourceDir = await fsp.realpath(options.sourceDir);
 	const worktreeDir = await fsp.realpath(options.worktreeDir);
-	const envFilesCopied = await copyAllowlistedEnvFiles(sourceDir, worktreeDir, options.envAllowlist ?? DEFAULT_ENV_ALLOWLIST);
+	const envAllowlist = [
+		...(options.envAllowlist ?? DEFAULT_ENV_ALLOWLIST),
+		...(await discoverEnvFiles(sourceDir, signal)),
+	];
+	const envFilesCopied = await copyAllowlistedEnvFiles(sourceDir, worktreeDir, envAllowlist);
+	envFilesCopied.push(...await copyWorktreeIncludeFiles(sourceDir, worktreeDir, signal));
 	const report: WorktreeMaterializationReport = {
 		cowSupported: false, cowKind: "none", envFilesCopied, nodeModulesStrategy: "skipped_missing",
 	};
@@ -1147,12 +1346,13 @@ export async function materializeWorktreeDependencies(
 		hasAnyEcosystemFiles(sourceDir, worktreeDir, eco),
 	);
 	const candidateLeaves: ReadonlyArray<{
-		leaf: "node_modules" | "dist" | ".venv" | "target";
+		leaf: "node_modules" | "dist" | ".venv" | "venv" | "target";
 		ecosystem: DependencyEcosystem;
 	}> = [
 		{ leaf: "node_modules", ecosystem: "js" },
 		{ leaf: "dist", ecosystem: "js" },
 		{ leaf: ".venv", ecosystem: "python" },
+		{ leaf: "venv", ecosystem: "python" },
 		{ leaf: "target", ecosystem: "rust" },
 	];
 
@@ -1174,7 +1374,7 @@ export async function materializeWorktreeDependencies(
 				const reportRootMissing =
 					root === "" &&
 					(leaf === "node_modules" ||
-						(leaf === ".venv" && hasAnyEcosystemFiles(src, dst, "python")) ||
+						((leaf === ".venv" || leaf === "venv") && hasAnyEcosystemFiles(src, dst, "python")) ||
 						(leaf === "target" && hasAnyEcosystemFiles(src, dst, "rust")));
 				if (!reportRootMissing) continue;
 			}
@@ -1264,7 +1464,7 @@ export async function materializeWorktreeDependencies(
 		const eco: DependencyEcosystem | undefined =
 			base === "node_modules"
 				? "js"
-				: base === ".venv"
+				: base === ".venv" || base === "venv"
 					? "python"
 					: base === "target"
 						? "rust"
@@ -1281,7 +1481,7 @@ export async function materializeWorktreeDependencies(
 			report.nodeModulesStrategy = entry.strategy;
 			if (entry.offlineInstallHint) report.offlineInstallHint = entry.offlineInstallHint;
 		} else if (
-			(entry.path === ".venv" || entry.path === "target") &&
+			(entry.path === ".venv" || entry.path === "venv" || entry.path === "target") &&
 			!report.offlineInstallHint &&
 			entry.offlineInstallHint
 		) {

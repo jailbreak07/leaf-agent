@@ -51,6 +51,8 @@ export interface ActorWorktreeMeta {
   worktreeId?: string;
   createdAt?: number;
   materialization?: WorktreeHandle['materialization'];
+  /** Snapshot of local edits omitted when the worktree was created from HEAD. */
+  sourceDirty?: Array<{ repo: string; files: string[] }>;
 }
 
 export interface ProvisionWorktreeInput {
@@ -369,15 +371,31 @@ export async function provisionActorWorktree(
   const baseRepo = await mainWorktree(sourceRepo);
   // A new worktree contains only committed files. Check both the requested
   // checkout and the actual merge target before touching refs or Git config.
+  const sourceDirty: Array<{ repo: string; files: string[] }> = [];
   for (const repo of new Set([sourceRepo, baseRepo])) {
     const { stdout } = await runGit(repo, ['status', '--porcelain=v1', '--untracked-files=normal'], {
       noOptionalLocks: true, timeoutMs: 10_000,
     });
     if (!stdout) continue;
+    const files = stdout
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => line.slice(3).trim())
+      .filter(Boolean)
+      .slice(0, 32);
+    sourceDirty.push({ repo, files });
     const warning = `"${repo}" has uncommitted or untracked changes. A new checkout will omit them. ` +
       'Work serially in the original directory (--work-dir without --worktree) to preserve local edits. ' +
       'Ask before committing, stashing or discarding them.';
-    if (!input.baseRef) throw new Error('Cannot create worktree: ' + warning);
+    if (!input.baseRef) {
+      try {
+        await runGit(repo, ['rev-parse', '--verify', 'HEAD^{commit}'], { noOptionalLocks: true, timeoutMs: 5_000 });
+      } catch (err) {
+        throw new Error(`Cannot create worktree: ${warning} The repository has no valid HEAD commit.`, { cause: err });
+      }
+      process.stderr.write(`Warning: creating a clean worktree from HEAD. ${warning}\n`);
+      continue;
+    }
     // An explicit commit is already a deliberate snapshot, not an implicit HEAD.
     process.stderr.write(`Warning: --base-ref pins the committed snapshot. ${warning}\n`);
   }
@@ -476,6 +494,7 @@ export async function provisionActorWorktree(
       worktreeId: handle.id,
       createdAt: handle.createdAt,
       materialization: handle.materialization,
+      ...(sourceDirty.length > 0 ? { sourceDirty } : {}),
     };
   } catch (err) {
     await driver
