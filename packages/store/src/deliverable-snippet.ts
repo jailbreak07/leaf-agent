@@ -9,7 +9,6 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   MAX_SEARCH_TOKENS,
   collectEnvDeliverableRoots,
-  managedReportWorkspace,
   extractSnippetTerms,
   isRelativeDeliverablePath,
   isSensitiveFilePath,
@@ -18,6 +17,7 @@ import {
   resolveRelativeDeliverablePath,
 } from '../../platform/src/index.ts';
 import { activeDiscoveryProject } from './discovery-projects.ts';
+import { databaseReportWorkspace } from './host-deliverables.ts';
 import { extractCleanHtmlText, stripHtmlTagsAndDecode } from './html-text-scanner.ts';
 
 const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:[\\/]/;
@@ -86,7 +86,7 @@ export function collectDeliverableWorkspaceRoots(
   }
   if (db) {
     try {
-      const reports = managedReportWorkspace(db.location?.(), opts.env, 'existing');
+      const reports = databaseReportWorkspace(db, opts.env);
       if (reports) candidates.push(reports);
       const discovery = activeDiscoveryProject(db, opts.env);
       if (discovery?.selected) candidates.push(discovery.selected);

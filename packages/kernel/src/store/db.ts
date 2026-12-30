@@ -6,13 +6,15 @@ import { fileURLToPath } from 'node:url';
 import {
   assertRuntimeResource,
   LatencyHistogram,
-  managedReportWorkspace,
+  claimLegacyReportWorkspace,
+  newReportWorkspaceId,
+  ownedReportWorkspace,
+  publishReportWorkspaceId,
   PrivateFileError,
   readRegularFileStrictSync,
   writeAtomicPrivateFileSync,
 } from '../../../platform/src/index.ts';
-import {
-} from '../../../store/src/index.ts';
+import { REPORT_WORKSPACE_KEY } from '../../../store/src/index.ts';
 import {
   indexContextEmbeddingsBatch,
   type ContextEmbeddingBatchIndexOptions,
@@ -729,6 +731,7 @@ export class KernelDb {
         persistSchemaFingerprint(this.raw);
       }
 
+      if (this.normalizedDbPath) this.initializeReportWorkspace(this.normalizedDbPath, !!hasMeta);
       this.stmtInsertSync = this.raw.prepare(
         `INSERT INTO sync_actions (ts, entity_type, entity_id, op, payload) VALUES (?, ?, ?, ?, ?)`,
       );
@@ -744,8 +747,35 @@ export class KernelDb {
     }
   }
 
-  reportWorkspace(mode: 'existing' | 'resolve' = 'existing'): string | null {
-    return managedReportWorkspace(this.dbPath, this.env, mode);
+  // Keep this independent of db_epoch, which rotates on restore and inode changes.
+  // A new database (including a partially initialized schema) never probes the
+  // path-derived bucket. Only an existing workspace may migrate one in place.
+  private initializeReportWorkspace(db: string, existing: boolean): void {
+    let value = this.readKernelMetaValue(REPORT_WORKSPACE_KEY);
+    if (value === undefined) {
+      const legacy = existing && this.raw.prepare(`
+        SELECT 1 FROM actors WHERE kind='root' UNION ALL SELECT 1 FROM issues LIMIT 1
+      `).get();
+      this.raw.prepare('INSERT OR IGNORE INTO kernel_meta (key, val, updated_at) VALUES (?, ?, ?)')
+        .run(REPORT_WORKSPACE_KEY, newReportWorkspaceId(legacy ? db : null, this.env), Date.now());
+      this.syncWal();
+      value = this.readKernelMetaValue(REPORT_WORKSPACE_KEY);
+    }
+    if (typeof value !== 'string') return;
+    // Commit the intended owner before creating its marker. A crash on either
+    // side of the filesystem operation resumes with the same token. Once
+    // finalized, a missing marker never authorizes adoption of existing files.
+    const pending = value.startsWith('pending:');
+    const id = pending ? value.slice('pending:'.length) : value;
+    if (pending) {
+      if (!claimLegacyReportWorkspace(id, this.env)) return;
+      this.writeKernelMetaValue(REPORT_WORKSPACE_KEY, id, Date.now());
+    }
+    publishReportWorkspaceId(db, id);
+  }
+
+  reportWorkspace(mode: 'existing' | 'ensure' = 'existing'): string | null {
+    return ownedReportWorkspace(this.readKernelMetaValue(REPORT_WORKSPACE_KEY), this.env, mode);
   }
 
   get isInTransaction(): boolean {

@@ -25,7 +25,7 @@ import {
   KeyedLatencyTracker,
   recordRecentGatewayError,
 } from '../../platform/src/index.ts';
-import { isTerminalActorInDb } from '../../store/src/index.ts';
+import { databaseReportWorkspace, isTerminalActorInDb } from '../../store/src/index.ts';
 import { ImStateStore, resolveImStateDbPath } from './adapters/im-state-store.ts';
 import { ImAdapterRegistry, type ImAdapterContext } from './adapters/interface.ts';
 import { GatewayAuth } from './auth.ts';
@@ -187,7 +187,7 @@ export class GatewayServer {
     this.config = loadGatewayConfig(opts, opts.env, () => {
       const root = this.store.getAgent(this.store.getRootActorId());
       return root?.kind === 'root' ? root.work_dir : null;
-    });
+    }, () => this.store.db ? databaseReportWorkspace(this.store.db, this.env) : null);
     this.env = opts.env ?? process.env;
     this.connectorScope = resolveChannelConnectorScope(this.config.settingsPath, this.env, opts.connectorScope);
     this.cliEnvironmentReady = opts.cliEnvironmentReady;

@@ -69,6 +69,7 @@ export {
 } from './file-lock.ts';
 export {
   DEFAULT_MAX_PRIVATE_FILE_BYTES,
+  fsyncDirBestEffort,
   PrivateFileError,
   readRegularFileStrictSync,
   writeAtomicPrivateFileSync,
@@ -639,6 +640,10 @@ export {
   ensureRootDeliverablesDirSync,
   isGitWorkspace,
   managedReportWorkspace,
+  newReportWorkspaceId,
+  claimLegacyReportWorkspace,
+  ownedReportWorkspace,
+  publishReportWorkspaceId,
   ensureIssueDeliverablesDirSync,
   hasPathTraversalSegment,
   isForbiddenWritableMountPath,

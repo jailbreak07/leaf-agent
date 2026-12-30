@@ -12,6 +12,25 @@ export const DEFAULT_MAX_PRIVATE_FILE_BYTES = 1_048_576;
 const DEFAULT_PRIVATE_FILE_MODE = 0o600;
 const DEFAULT_PRIVATE_DIR_MODE = 0o700;
 
+export function fsyncDirBestEffort(dirPath: string): void {
+  if (process.platform === 'win32') return;
+  let fd = -1;
+  try {
+    fd = fs.openSync(dirPath, fs.constants.O_RDONLY);
+    fs.fsyncSync(fd);
+  } catch {
+    // Some filesystems (tmpfs/overlay/FUSE) reject directory fsync with EINVAL/EBADF; ignore.
+  } finally {
+    if (fd >= 0) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
 export type PrivateFileErrorCode =
   | 'ENOENT'
   | 'SYMLINK'
@@ -311,17 +330,7 @@ export function writeAtomicPrivateFileSync(
     renameWithRetrySync(tmpPath, filePath, { platform });
     tmpCreated = false;
 
-    if (!isWin && opts.fsyncParentDir !== false) {
-      let dirFd: number | null = null;
-      try {
-        dirFd = fs.openSync(dir, fs.constants.O_RDONLY);
-        fs.fsyncSync(dirFd);
-      } catch {
-        // Best-effort parent directory fsync
-      } finally {
-        if (dirFd !== null) { try { fs.closeSync(dirFd); } catch { /* ignore */ } }
-      }
-    }
+    if (!isWin && opts.fsyncParentDir !== false) fsyncDirBestEffort(dir);
   } catch (err: unknown) {
     if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
     if (tmpCreated) { try { fs.unlinkSync(tmpPath); } catch { /* ignore */ } }

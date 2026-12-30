@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fsyncDirBestEffort } from '../../../platform/src/index.ts';
 import type { KernelDb } from './db.ts';
 import { reindexRestoredReports } from './search-index-writer.ts';
 import { upsertKernelMeta } from './schema.ts';
@@ -70,25 +71,6 @@ function verifySamePhysicalDirectory(candidate: string): string | null {
     cur = next;
   }
   return real;
-}
-
-export function fsyncDirBestEffort(dirPath: string): void {
-  if (process.platform === 'win32') return;
-  let fd = -1;
-  try {
-    fd = fs.openSync(dirPath, fs.constants.O_RDONLY);
-    fs.fsyncSync(fd);
-  } catch {
-    // Some filesystems (tmpfs/overlay/FUSE) reject directory fsync with EINVAL/EBADF; ignore.
-  } finally {
-    if (fd >= 0) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        /* ignore */
-      }
-    }
-  }
 }
 
 function unlinkNumberedSpoolPayloads(spoolDir: string): void {

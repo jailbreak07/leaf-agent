@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   assertNotProdResourceInTest,
   assertRuntimeResource,
+  fsyncDirBestEffort,
   isBackupReportPath,
   isGitWorkspace,
   ISSUE_DELIVERABLES_ID_RE,
@@ -38,7 +39,6 @@ import { isSqliteFullError, type KernelDb } from '../../store/db.ts';
 import {
   beginWorkspaceStaging,
   canonicalizeExistingRootPrefix,
-  fsyncDirBestEffort,
   reconcileWorkspaceStaging,
 } from '../../store/workspace-staging.ts';
 import type { HistoryDeletion, WorkspaceReset } from '../types.ts';
