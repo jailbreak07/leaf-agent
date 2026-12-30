@@ -1,0 +1,314 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { openKernelDb, writeTraceBlobAtomic } from '../../kernel/src/index.ts';
+import {
+  TRACE_TEXT_REF,
+  listTraceTurns,
+  readTraceTurn,
+  traceOverview,
+  type ContextSizes,
+  type TurnContextManifest,
+} from '../src/index.ts';
+
+function estimateUtf8Tokens(text: string): number {
+  return Math.ceil(Buffer.byteLength(text, 'utf8') / 4);
+}
+
+function makeTestTraceDb() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-store-trace-ro-'));
+  const dbPath = path.join(dir, 'state.db');
+  const tracesDir = path.join(dir, 'traces');
+  fs.mkdirSync(tracesDir, { recursive: true });
+  const db = openKernelDb(dbPath);
+  return {
+    dir,
+    tracesDir,
+    db,
+    cleanup: () => {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+function persistManifestRow(
+  db: ReturnType<typeof openKernelDb>,
+  tracesDir: string,
+  opts: {
+    messageId: string;
+    actorId: string;
+    turnId: string;
+    createdAt: number;
+    manifest: TurnContextManifest;
+    sizes: ContextSizes;
+    mode: 'api' | 'cli';
+    requestCount: number;
+    issueIds?: string[];
+    externalSessionId?: string;
+  },
+) {
+  const manifestBuf = Buffer.from(JSON.stringify(opts.manifest), 'utf8');
+  const manifestBlob = writeTraceBlobAtomic(tracesDir, manifestBuf);
+  const meta: Record<string, unknown> = {
+    ...(opts.externalSessionId ? { externalSessionId: opts.externalSessionId } : {}),
+    contextManifestCasSha256: manifestBlob.sha256,
+    contextSummary: {
+      mode: opts.mode,
+      model: 'test-model',
+      requestCount: opts.requestCount,
+      hasHandoff: false,
+      issueIds: opts.issueIds ?? [],
+      actorName: 'Root',
+      parentId: null,
+    },
+    contextSizes: opts.sizes,
+  };
+  db.raw.prepare(
+    `INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, created_at, meta)
+     VALUES (?, ?, ?, 'assistant', 'assistant', ?, ?, ?)`,
+  ).run(opts.messageId, opts.actorId, opts.turnId, `summary ${opts.messageId}`, opts.createdAt, JSON.stringify(meta));
+  db.raw.prepare(`INSERT OR IGNORE INTO trace_context_refs (message_id, sha256) VALUES (?, ?)`).run(
+    opts.messageId,
+    manifestBlob.sha256,
+  );
+}
+
+describe('trace-ro inherited prefix sizing and multi-step overview accounting', () => {
+  it('subtracts <memory> from inheritedSizes.system on CLI resume and uses UTF-8 byte token estimates', async (t) => {
+    const { db, tracesDir, cleanup } = makeTestTraceDb();
+    t.after(cleanup);
+    db.raw.exec(`INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('root', 'root', 'Root', 'idle', 10)`);
+
+    const memoryBlock = `<memory>\n${'m'.repeat(4000)}\n</memory>`;
+    assert.equal(memoryBlock.length, 4019);
+    const systemPrefix = 'System rules header.\n\n';
+    const systemSuffix = '\n\nSystem rules footer with end.';
+    const fullSystemPrompt = `${systemPrefix}${memoryBlock}${systemSuffix}`;
+    assert.equal(fullSystemPrompt.length, 4072);
+    const pureSystem = fullSystemPrompt.replace(memoryBlock, '');
+    assert.equal(pureSystem.length, 53);
+
+    const anchorSizes: ContextSizes = {
+      system: { chars: pureSystem.length, estimatedTokens: estimateUtf8Tokens(pureSystem) },
+      memory: { chars: memoryBlock.length, estimatedTokens: estimateUtf8Tokens(memoryBlock) },
+      handoff: { chars: 0, estimatedTokens: 0 },
+      world: { chars: 0, estimatedTokens: 0 },
+      embed: { chars: 0, estimatedTokens: 0 },
+      history: { chars: 20, estimatedTokens: 5 },
+    };
+    const anchorManifest: TurnContextManifest = {
+      version: 1,
+      requests: [{
+        mode: 'cli',
+        kind: 'main',
+        model: 'cli-test',
+        at: 100,
+        systemPrompt: fullSystemPrompt,
+        memories: {
+          block: memoryBlock,
+          included: [{ id: 'note1', scope: 'global', topic: 'rules', chars: memoryBlock.length, sourceIds: [], content: memoryBlock }],
+          excluded: [],
+        },
+        compactHandoff: null,
+        worldSnapshot: null,
+        embeds: [],
+        historyAndTools: { messages: [{ role: 'user', content: 'turn 1' }] },
+        steps: [],
+        response: 'ok 1',
+        sizes: anchorSizes,
+      }],
+    };
+    persistManifestRow(db, tracesDir, {
+      messageId: 'msg-cli-1',
+      actorId: 'root',
+      turnId: 'turn-cli-1',
+      createdAt: 100,
+      manifest: anchorManifest,
+      sizes: anchorSizes,
+      mode: 'cli',
+      requestCount: 1,
+      externalSessionId: 'cli-sess-1',
+    });
+
+    const resumeSizes: ContextSizes = {
+      system: { chars: 0, estimatedTokens: 0 },
+      memory: { chars: 0, estimatedTokens: 0 },
+      handoff: { chars: 0, estimatedTokens: 0 },
+      world: { chars: 0, estimatedTokens: 0 },
+      embed: { chars: 0, estimatedTokens: 0 },
+      history: { chars: 24, estimatedTokens: 6 },
+    };
+    const resumeManifest: TurnContextManifest = {
+      version: 1,
+      requests: [{
+        mode: 'cli',
+        kind: 'resume',
+        model: 'cli-test',
+        at: 200,
+        systemPrompt: null,
+        memories: { block: null, included: [], excluded: [] },
+        compactHandoff: null,
+        worldSnapshot: null,
+        embeds: [],
+        historyAndTools: { messages: [{ role: 'user', content: 'turn 2 delta' }] },
+        steps: [],
+        response: 'ok 2',
+        sizes: resumeSizes,
+      }],
+    };
+    persistManifestRow(db, tracesDir, {
+      messageId: 'msg-cli-2',
+      actorId: 'root',
+      turnId: 'turn-cli-2',
+      createdAt: 200,
+      manifest: resumeManifest,
+      sizes: resumeSizes,
+      mode: 'cli',
+      requestCount: 1,
+      externalSessionId: 'cli-sess-1',
+    });
+
+    const headers = listTraceTurns(db.raw, { actorId: 'root' });
+    const resumeHeader = headers.find(h => h.messageId === 'msg-cli-2')!;
+    const resumeTurn = await readTraceTurn(db.raw, tracesDir, resumeHeader);
+    const req = resumeTurn.manifest.requests[0]!;
+    assert.deepEqual(req.inheritedSizes, {
+      system: { chars: 53, estimatedTokens: 14 },
+      memory: { chars: 4019, estimatedTokens: 1005 },
+    });
+    assert.equal(
+      req.inheritedSizes!.system.estimatedTokens + req.inheritedSizes!.memory.estimatedTokens,
+      1019,
+      'inherited system + memory must match Anchor Turn 1 (1,019 tok) without double-counting <memory>',
+    );
+
+    // Also verify UTF-8 byte-based token estimation on CJK <memory> content
+    const cjkMemory = `<memory>\n${'中'.repeat(100)}\n</memory>`;
+    const cjkSystem = `前缀\n${cjkMemory}\n后缀`;
+    const cjkPureSystem = cjkSystem.replace(cjkMemory, '');
+    const cjkAnchorSizes: ContextSizes = {
+      system: { chars: cjkPureSystem.length, estimatedTokens: estimateUtf8Tokens(cjkPureSystem) },
+      memory: { chars: cjkMemory.length, estimatedTokens: estimateUtf8Tokens(cjkMemory) },
+      handoff: { chars: 0, estimatedTokens: 0 },
+      world: { chars: 0, estimatedTokens: 0 },
+      embed: { chars: 0, estimatedTokens: 0 },
+      history: { chars: 8, estimatedTokens: 2 },
+    };
+    const textBlob = writeTraceBlobAtomic(tracesDir, Buffer.from(cjkSystem, 'utf8'));
+    const memBlob = writeTraceBlobAtomic(tracesDir, Buffer.from(cjkMemory, 'utf8'));
+    db.raw.prepare(`INSERT OR IGNORE INTO trace_context_refs (message_id, sha256) VALUES ('msg-cjk-1', ?), ('msg-cjk-1', ?)`).run(
+      textBlob.sha256,
+      memBlob.sha256,
+    );
+    persistManifestRow(db, tracesDir, {
+      messageId: 'msg-cjk-1',
+      actorId: 'root',
+      turnId: 'turn-cjk-1',
+      createdAt: 300,
+      manifest: {
+        version: 1,
+        requests: [{
+          mode: 'cli', kind: 'main', model: 'cli-test', at: 300,
+          systemPrompt: `${TRACE_TEXT_REF}${textBlob.sha256}`,
+          memories: { block: `${TRACE_TEXT_REF}${memBlob.sha256}`, included: [], excluded: [] },
+          compactHandoff: null, worldSnapshot: null, embeds: [],
+          historyAndTools: { messages: [{ role: 'user', content: 'cjk 1' }] },
+          steps: [], response: 'ok', sizes: cjkAnchorSizes,
+        }],
+      },
+      sizes: cjkAnchorSizes,
+      mode: 'cli',
+      requestCount: 1,
+      externalSessionId: 'cli-sess-cjk',
+    });
+    persistManifestRow(db, tracesDir, {
+      messageId: 'msg-cjk-2',
+      actorId: 'root',
+      turnId: 'turn-cjk-2',
+      createdAt: 400,
+      manifest: {
+        version: 1,
+        requests: [{
+          mode: 'cli', kind: 'resume', model: 'cli-test', at: 400,
+          systemPrompt: null, memories: { block: null, included: [], excluded: [] },
+          compactHandoff: null, worldSnapshot: null, embeds: [],
+          historyAndTools: { messages: [{ role: 'user', content: 'cjk 2' }] },
+          steps: [], response: 'ok', sizes: resumeSizes,
+        }],
+      },
+      sizes: resumeSizes,
+      mode: 'cli',
+      requestCount: 1,
+      externalSessionId: 'cli-sess-cjk',
+    });
+    const cjkResumeHeader = listTraceTurns(db.raw, { actorId: 'root' }).find(h => h.messageId === 'msg-cjk-2')!;
+    const cjkResumeTurn = await readTraceTurn(db.raw, tracesDir, cjkResumeHeader);
+    assert.deepEqual(cjkResumeTurn.manifest.requests[0]!.inheritedSizes, {
+      system: { chars: cjkPureSystem.length, estimatedTokens: estimateUtf8Tokens(cjkPureSystem) },
+      memory: { chars: cjkMemory.length, estimatedTokens: estimateUtf8Tokens(cjkMemory) },
+    });
+    // CJK UTF-8 bytes are 3x char count, so byte-based estimateTokens must exceed Math.ceil(chars / 4)
+    assert.ok(cjkResumeTurn.manifest.requests[0]!.inheritedSizes!.memory.estimatedTokens > Math.ceil(cjkMemory.length / 4));
+  });
+
+  it('aggregates 5-step API turn rows without duplicating requests or chars while preserving per-step drilldown', async (t) => {
+    const { db, tracesDir, cleanup } = makeTestTraceDb();
+    t.after(cleanup);
+    db.raw.exec(`INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('root', 'root', 'Root', 'idle', 10)`);
+
+    const stepChars = [12_000, 14_000, 16_000, 18_000, 20_135];
+    let expectedTotalChars = 0;
+    let expectedTotalTokens = 0;
+    for (let i = 0; i < stepChars.length; i += 1) {
+      const historyChars = stepChars[i]!;
+      const tokens = Math.ceil(historyChars / 4);
+      expectedTotalChars += historyChars;
+      expectedTotalTokens += tokens;
+      const sizes: ContextSizes = {
+        system: { chars: 0, estimatedTokens: 0 },
+        memory: { chars: 0, estimatedTokens: 0 },
+        handoff: { chars: 0, estimatedTokens: 0 },
+        world: { chars: 0, estimatedTokens: 0 },
+        embed: { chars: 0, estimatedTokens: 0 },
+        history: { chars: historyChars, estimatedTokens: tokens },
+      };
+      persistManifestRow(db, tracesDir, {
+        messageId: `msg-step-${i + 1}`,
+        actorId: 'root',
+        turnId: 'turn-multi-1',
+        createdAt: 1000 + i * 10,
+        manifest: {
+          version: 1,
+          requests: [{
+            mode: 'api', kind: 'main', model: 'api-test', at: 1000 + i * 10,
+            systemPrompt: '', memories: { block: null, included: [], excluded: [] },
+            compactHandoff: null, worldSnapshot: null, embeds: [],
+            historyAndTools: { messages: [{ role: 'user', content: `step-${i + 1}` }] },
+            steps: [], response: `resp-${i + 1}`, sizes,
+          }],
+        },
+        sizes,
+        mode: 'api',
+        requestCount: 1,
+        issueIds: i === 4 ? ['I999'] : [],
+      });
+    }
+
+    const turns = listTraceTurns(db.raw, { turnId: 'turn-multi-1' });
+    assert.equal(turns.length, 5);
+    assert.deepEqual(turns.map(turn => turn.requestCount), [1, 1, 1, 1, 1]);
+    assert.ok(turns[0]!.issueIds.includes('I999'));
+    const ov = traceOverview(db.raw, turns, false);
+    assert.equal(ov.turnCount, 1);
+    assert.equal(ov.requestCount, 5);
+    assert.equal(ov.totalChars, 80_135);
+    assert.equal(ov.totalChars, expectedTotalChars);
+    assert.equal(ov.estimatedTokens, expectedTotalTokens);
+    const stepDetail = await readTraceTurn(db.raw, tracesDir, turns[0]!);
+    assert.equal(stepDetail.manifest.requests.length, 1);
+    assert.equal(stepDetail.manifest.requests[0]!.response, 'resp-5');
+  });
+});

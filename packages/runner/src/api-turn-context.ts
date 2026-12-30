@@ -18,7 +18,7 @@ import { resolveInboxAttachments } from './inbox-attachments.ts';
 import { expandInboxText, extractInboxPayloadText } from './harness-turn-goal.ts';
 import { createStoreEmbedResolver } from '../../store/src/embed-resolver.ts';
 import { createEmbedExpansionState, expandEmbeds } from './pi-core/embed.ts';
-import type { FrozenHead, ViewMetaSnapshot } from './pi-core/freeze.ts';
+import { estimateTokens, type FrozenHead, type ViewMetaSnapshot } from './pi-core/freeze.ts';
 import { hydrateViewEntriesToModelMessages, type RawViewMessageEntry } from './pi-core/history-sanitizer.ts';
 import { estimateRequestTokens } from './pi-core/key-pool.ts';
 import type { ModelMessage } from './pi-core/provider.ts';
@@ -473,6 +473,7 @@ export function hydrateTurnContext(params: {
       if (part === rendered[i]) return;
       modelMessages[batchStart + i]!.content = part;
       pendingInboxPersist[i]!.renderedEnvelope = part;
+      pendingInboxPersist[i]!.tokenCount = estimateTokens(part);
     });
 
     return captured;
