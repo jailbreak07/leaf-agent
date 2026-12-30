@@ -270,7 +270,7 @@ describe('agy-cli cumulative session delta persistence & pi-core cache hit ratio
           message: { targetActorId: 'claude-a1', senderId: 'user', kind: 'user', payload: { text: `turn ${sid}` } },
         });
         const r = await runTurnLoop({ dbPath, tracesDir, socketPath: sockPath, actorId: 'claude-a1', sessionId: sid, harnessRegistry: registry, settingsPath,
-          env: { HOME: tmpDir, ANTHROPIC_API_KEY: sid === 'c2' ? 'test-key' : '' } });
+          env: { HOME: tmpDir, LEAF_MODE: 'server', ANTHROPIC_API_KEY: sid === 'c2' ? 'test-key' : '' } });
         assert.equal(r.status, 'completed');
       }
       const ro = new ReadOnlyLocalStore({ dbPath, tracesDir });
@@ -300,7 +300,7 @@ describe('agy-cli cumulative session delta persistence & pi-core cache hit ratio
           });
           const result = await runTurnLoop({
             dbPath, tracesDir, socketPath: sockPath, actorId: 'claude-a1', sessionId: key ? 'ambient-key' : 'oauth',
-            harnessRegistry: registry, settingsPath, env: { HOME: tmpDir, ANTHROPIC_API_KEY: key },
+            harnessRegistry: registry, settingsPath, env: { HOME: tmpDir, LEAF_MODE: 'server', ANTHROPIC_API_KEY: key },
           });
           assert.equal(result.status, 'completed', result.reason);
         }

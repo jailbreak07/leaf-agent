@@ -3825,6 +3825,8 @@ describe('Proxy env leak, dark spend, contextTokens, SID resurrection, watermark
       }
 
       // Turn 2 completes on the same cumulative session -> bills only 5c delta (total 15c, zero double-billing!)
+      // Clear atomic headerless-429 retry quarantine so the immediate retry turn can acquire without sleeping.
+      await kc.request({ op: 'actor.resume', actorId: 'w-429-wm' });
       const r2 = await runTurnLoop({
         dbPath, tracesDir, socketPath: sockPath,
         actorId: 'w-429-wm', sessionId: 'wm-s2', turnId: 'wm-t2',
