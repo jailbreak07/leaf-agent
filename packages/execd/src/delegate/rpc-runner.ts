@@ -167,8 +167,16 @@ function buildDelegateSpawnerAndDriver(opts: {
 	for (const k of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_ASKPASS"] as const) {
 		if (!explicitChildEnv[k]?.trim() && baseEnv[k]?.trim()) explicitChildEnv[k] = baseEnv[k]!.trim();
 	}
-	const resolvedHome = seededHome?.homeDir ?? (explicitChildEnv.HOME?.trim() || "");
-	const homeIsolated = Boolean(seededHome && seededHome.mode !== "inherit") || (Boolean(req.env?.HOME?.trim()) && req.env!.HOME!.trim() !== baseEnv.HOME?.trim());
+	// Local non-strict agy homes isolate only `.gemini` (`agyProfileDir`) while intentionally preserving
+	// the host HOME, XDG dirs, and other CLI config dirs computed by `localAgyHomeIsolation`.
+	const agyInheritsHostHome = Boolean(seededHome?.agyProfileDir);
+	const resolvedHome = agyInheritsHostHome
+		? (explicitChildEnv.HOME?.trim() || "")
+		: (seededHome?.homeDir ?? (explicitChildEnv.HOME?.trim() || ""));
+	const homeIsolated = !agyInheritsHostHome && (
+		Boolean(seededHome && seededHome.mode !== "inherit") ||
+		(Boolean(req.env?.HOME?.trim()) && req.env!.HOME!.trim() !== baseEnv.HOME?.trim())
+	);
 	const scrubbedBaseEnvKeys: string[] = [];
 	if (resolvedHome) {
 		if (homeIsolated) {

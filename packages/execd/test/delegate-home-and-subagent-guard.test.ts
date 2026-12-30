@@ -1320,4 +1320,328 @@ console.log(JSON.stringify({ type: "result", subtype: "success", result: payload
 			await adapter.dispose();
 		}
 	});
+
+	it("preserves all five custom CLI config dirs in local non-strict agy worktree turns over execd while isolating .gemini and keeping strict mode isolated", async (t) => {
+		const tmp = await makeTempDir("leaf-agy-cli-dirs-");
+		t.after(() => rmTempDir(tmp));
+		const realTmp = fs.realpathSync(tmp);
+		const worktree = path.join(realTmp, "wt");
+		const hostHome = path.join(realTmp, "host-home");
+		const hostXdg = path.join(realTmp, "host-xdg");
+		const hostProfile = path.join(realTmp, "host-gemini");
+		const dataDir = path.join(realTmp, "data");
+		const customDirs = {
+			CODEX_HOME: path.join(realTmp, "cfg-codex"),
+			CLAUDE_CONFIG_DIR: path.join(realTmp, "cfg-claude"),
+			KIMI_CODE_HOME: path.join(realTmp, "cfg-kimi"),
+			OPENCODE_CONFIG_DIR: path.join(realTmp, "cfg-opencode"),
+			PI_CODING_AGENT_DIR: path.join(realTmp, "cfg-pi"),
+		} as const;
+		const customOarPiDir = path.join(realTmp, "cfg-oar-pi");
+
+		await fsp.mkdir(worktree, { recursive: true });
+		await fsp.mkdir(hostHome, { recursive: true });
+		await fsp.mkdir(hostXdg, { recursive: true });
+		await fsp.mkdir(path.join(hostProfile, "antigravity-cli"), { recursive: true });
+		await fsp.writeFile(path.join(hostProfile, "antigravity-cli", "auth.json"), "local-login");
+		await fsp.mkdir(dataDir, { recursive: true });
+		await fsp.mkdir(customOarPiDir, { recursive: true });
+		for (const [key, dir] of Object.entries(customDirs)) {
+			await fsp.mkdir(dir, { recursive: true });
+			await fsp.writeFile(path.join(dir, "marker.txt"), `marker:${key}`);
+		}
+
+		const mockAgy = path.join(realTmp, "mock-agy-env.mjs");
+		await fsp.writeFile(
+			mockAgy,
+			`#!/usr/bin/env node
+import { execFileSync } from "node:child_process";
+
+const args = process.argv.slice(2);
+const chunks = [];
+if (!process.stdin.isTTY) {
+  for await (const c of process.stdin) chunks.push(c);
+}
+const profileIdx = args.indexOf("--gemini_dir");
+const geminiDirFlag = profileIdx >= 0 ? args[profileIdx + 1] : null;
+const childCode = \`
+const fs = require("node:fs");
+const path = require("node:path");
+const keys = ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "KIMI_CODE_HOME", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "OAR_PI_AGENT_DIR"];
+const env = {};
+const markers = {};
+for (const k of keys) {
+  env[k] = process.env[k] ?? null;
+  if (process.env[k]) {
+    const p = path.join(process.env[k], "marker.txt");
+    markers[k] = fs.existsSync(p) ? fs.readFileSync(p, "utf8") : null;
+  } else {
+    markers[k] = null;
+  }
+}
+process.stdout.write(JSON.stringify({
+  HOME: process.env.HOME ?? null,
+  XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME ?? null,
+  GEMINI_HOME: process.env.GEMINI_HOME ?? null,
+  GEMINI_CLI_HOME: process.env.GEMINI_CLI_HOME ?? null,
+  AGY_HOME: process.env.AGY_HOME ?? null,
+  env,
+  markers,
+}));
+\`;
+const observed = JSON.parse(execFileSync(process.execPath, ["-e", childCode], { encoding: "utf8" }));
+observed.geminiDirFlag = geminiDirFlag;
+const payload = JSON.stringify(observed);
+console.log(JSON.stringify({ event: "init", conversation_id: "sid-env-check" }));
+console.log(JSON.stringify({
+  event: "result",
+  result: {
+    conversation_id: "sid-env-check",
+    status: "SUCCESS",
+    response: payload,
+    usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+  },
+}));
+`,
+			{ mode: 0o755 },
+		);
+
+		const agyHomesPrefix = path.join(dataDir, "agy-homes") + path.sep;
+		const daemonEnv: NodeJS.ProcessEnv = {
+			PATH: process.env.PATH,
+			HOME: hostHome,
+			XDG_CONFIG_HOME: hostXdg,
+			GEMINI_HOME: hostProfile,
+			LEAF_MODE: "local",
+			LEAF_DATA_DIR: dataDir,
+			LEAF_DELEGATE_AGY_BIN: mockAgy,
+			LEAF_HARNESS_DRIVER: "agy-stream-json",
+			...customDirs,
+			OAR_PI_AGENT_DIR: customOarPiDir,
+		};
+
+		// 1. Local non-strict worktree turn via real execd daemon RPC (persistent + ephemeral)
+		const sockPath = path.join(realTmp, "execd.sock");
+		const daemon = createExecdDaemon({
+			admissionOptions: IDLE_PSI_PATHS,
+			socketPath: sockPath,
+			sandboxMode: "local",
+			worktreeGc: false,
+			env: daemonEnv,
+			log: () => {},
+		});
+		const client = createExecdClient({ socketPath: sockPath });
+		try {
+			await daemon.start();
+			for (const ephemeralHome of [false, true]) {
+				const run = await client.runDelegate({
+					provider: "agy",
+					prompt: "inspect cli config dirs",
+					worktreeRoot: worktree,
+					workDir: worktree,
+					cwd: worktree,
+					actorId: ephemeralHome ? "worker-local-eph" : "worker-local-persist",
+					ephemeralHome,
+					runtimeEnv: {
+						HOME: path.join(realTmp, "untrusted-home"),
+						GEMINI_HOME: path.join(realTmp, "untrusted-gemini"),
+					},
+				});
+				assert.equal(run.exitCode, 0, run.stderr);
+				const observed = JSON.parse(run.finalText ?? run.text) as {
+					HOME: string | null;
+					XDG_CONFIG_HOME: string | null;
+					GEMINI_HOME: string | null;
+					GEMINI_CLI_HOME: string | null;
+					AGY_HOME: string | null;
+					geminiDirFlag: string | null;
+					env: Record<string, string | null>;
+					markers: Record<string, string | null>;
+				};
+				const isolatedHome = ephemeralHome ? run.ephemeralHomeDir : run.persistentHomeDir;
+				assert.ok(isolatedHome, `expected isolated agy home for ephemeralHome=${ephemeralHome}`);
+				if (!ephemeralHome) {
+					assert.ok(isolatedHome.startsWith(agyHomesPrefix), `expected agy-homes prefix, got ${isolatedHome}`);
+				}
+				const expectedGeminiDir = path.join(isolatedHome, ".gemini");
+				assert.equal(observed.HOME, hostHome, "local non-strict agy must preserve host HOME");
+				assert.equal(observed.XDG_CONFIG_HOME, hostXdg, "local non-strict agy must preserve host XDG_CONFIG_HOME");
+				assert.equal(observed.GEMINI_HOME, expectedGeminiDir, "local agy must keep GEMINI_HOME isolated");
+				assert.equal(observed.GEMINI_CLI_HOME, expectedGeminiDir, "local agy must keep GEMINI_CLI_HOME isolated");
+				assert.equal(observed.AGY_HOME, path.join(expectedGeminiDir, "antigravity-cli"));
+				assert.equal(observed.geminiDirFlag, expectedGeminiDir, "local agy must pass isolated --gemini_dir");
+				for (const [key, dir] of Object.entries(customDirs)) {
+					assert.equal(observed.env[key], dir, `local non-strict agy must preserve ${key} instead of rewriting into agy-homes`);
+					assert.equal(observed.markers[key], `marker:${key}`, `subcommand must read marker from host ${key}`);
+				}
+				assert.equal(observed.env.OAR_PI_AGENT_DIR, customOarPiDir, "local non-strict agy must preserve OAR_PI_AGENT_DIR");
+				if (!ephemeralHome) {
+					assert.equal(fs.readFileSync(path.join(expectedGeminiDir, "antigravity-cli", "auth.json"), "utf8"), "local-login");
+					assert.ok(fs.existsSync(path.join(expectedGeminiDir, "config", "hooks.json")));
+					assert.ok(fs.existsSync(path.join(expectedGeminiDir, "config", "AGENTS.md")));
+				}
+			}
+			assert.equal(fs.existsSync(path.join(hostHome, ".gemini")), false, "host HOME/.gemini must remain untouched");
+		} finally {
+			await daemon.close("test_done").catch(() => {});
+		}
+
+		// 2. When host does not set the 5 CLI config vars, local non-strict agy must not fabricate agy-homes overrides
+		const unsetAdapter = createDelegateAdapter({
+			PATH: process.env.PATH,
+			HOME: hostHome,
+			GEMINI_HOME: hostProfile,
+			LEAF_MODE: "local",
+			LEAF_DATA_DIR: dataDir,
+			LEAF_DELEGATE_AGY_BIN: mockAgy,
+			LEAF_HARNESS_DRIVER: "agy-stream-json",
+		});
+		try {
+			const res = await unsetAdapter.run({
+				provider: "agy",
+				prompt: "inspect unset cli dirs",
+				cwd: worktree,
+				actorId: "worker-local-unset",
+			});
+			assert.equal(res.exitCode, 0, res.stderr);
+			const observed = JSON.parse(res.finalText ?? res.text) as { env: Record<string, string | null>; HOME: string | null; GEMINI_HOME: string | null };
+			assert.equal(observed.HOME, hostHome);
+			assert.ok(observed.GEMINI_HOME?.startsWith(agyHomesPrefix));
+			for (const key of Object.keys(customDirs)) {
+				assert.equal(observed.env[key], null, `unset ${key} must stay unset rather than pointing into agy-homes`);
+			}
+			assert.equal(observed.env.OAR_PI_AGENT_DIR, null);
+		} finally {
+			await unsetAdapter.dispose();
+		}
+
+		// 3. Default OAR ACP agy route over real execd daemon RPC in local non-strict mode
+		const mockAgyAcp = path.join(realTmp, "mock-agy-acp-env.mjs");
+		await fsp.writeFile(
+			mockAgyAcp,
+			`#!/usr/bin/env node
+import { execFileSync } from "node:child_process";
+import readline from "node:readline";
+const send = (obj) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...obj }) + "\\n");
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (msg.method === "session/new") {
+    send({ id: msg.id, result: { sessionId: "acp-env-1", configOptions: [] } });
+  } else if (msg.method === "session/prompt") {
+    const childCode = \`
+const fs = require("node:fs");
+const path = require("node:path");
+const keys = ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "KIMI_CODE_HOME", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "OAR_PI_AGENT_DIR"];
+const env = {};
+const markers = {};
+for (const k of keys) {
+  env[k] = process.env[k] ?? null;
+  markers[k] = process.env[k] && fs.existsSync(path.join(process.env[k], "marker.txt"))
+    ? fs.readFileSync(path.join(process.env[k], "marker.txt"), "utf8") : null;
+}
+process.stdout.write(JSON.stringify({
+  HOME: process.env.HOME ?? null,
+  XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME ?? null,
+  GEMINI_HOME: process.env.GEMINI_HOME ?? null,
+  AGY_HOME: process.env.AGY_HOME ?? null,
+  env,
+  markers,
+}));
+\`;
+    const observed = JSON.parse(execFileSync(process.execPath, ["-e", childCode], { encoding: "utf8" }));
+    observed.argv = process.argv.slice(2);
+    send({ method: "session/update", params: { sessionId: "acp-env-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(observed) } } } });
+    send({ id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+			{ mode: 0o755 },
+		);
+		const acpSockPath = path.join(realTmp, "execd-acp.sock");
+		const acpDaemonEnv: NodeJS.ProcessEnv = { ...daemonEnv, LEAF_DELEGATE_AGY_BIN: mockAgyAcp };
+		delete acpDaemonEnv.LEAF_HARNESS_DRIVER;
+		const acpDaemon = createExecdDaemon({
+			admissionOptions: IDLE_PSI_PATHS,
+			socketPath: acpSockPath,
+			sandboxMode: "local",
+			worktreeGc: false,
+			env: acpDaemonEnv,
+			log: () => {},
+		});
+		const acpClient = createExecdClient({ socketPath: acpSockPath });
+		try {
+			await acpDaemon.start();
+			const run = await acpClient.runDelegate({
+				provider: "agy",
+				prompt: "inspect acp cli dirs",
+				worktreeRoot: worktree,
+				workDir: worktree,
+				cwd: worktree,
+				actorId: "worker-local-acp",
+			});
+			assert.equal(run.exitCode, 0, run.error ?? run.stderr);
+			assert.ok(run.persistentHomeDir?.startsWith(agyHomesPrefix));
+			const expectedGeminiDir = path.join(run.persistentHomeDir!, ".gemini");
+			const observed = JSON.parse(run.finalText ?? run.text) as {
+				argv: string[];
+				HOME: string | null;
+				XDG_CONFIG_HOME: string | null;
+				GEMINI_HOME: string | null;
+				AGY_HOME: string | null;
+				env: Record<string, string | null>;
+				markers: Record<string, string | null>;
+			};
+			assert.equal(observed.argv[0], "acp");
+			assert.equal(observed.HOME, hostHome);
+			assert.equal(observed.XDG_CONFIG_HOME, hostXdg);
+			assert.equal(observed.GEMINI_HOME, expectedGeminiDir);
+			assert.equal(observed.AGY_HOME, path.join(expectedGeminiDir, "antigravity-cli"));
+			for (const [key, dir] of Object.entries(customDirs)) {
+				assert.equal(observed.env[key], dir, `default OAR ACP agy must preserve ${key}`);
+				assert.equal(observed.markers[key], `marker:${key}`, `OAR ACP subcommand must read marker from host ${key}`);
+			}
+			assert.equal(observed.env.OAR_PI_AGENT_DIR, customOarPiDir);
+		} finally {
+			await acpClient.close().catch(() => {});
+			await acpDaemon.close("test_done").catch(() => {});
+		}
+
+		// 4. Strict mode (via LEAF_SANDBOX_MODE=strict) must keep HOME, XDG, and all 5 CLI config dirs isolated inside agy-homes
+		const strictAdapter = createDelegateAdapter({
+			...daemonEnv,
+			LEAF_SANDBOX_MODE: "strict",
+		});
+		try {
+			const res = await strictAdapter.run({
+				provider: "agy",
+				prompt: "inspect strict cli dirs",
+				cwd: worktree,
+				actorId: "worker-strict-mode",
+			});
+			assert.equal(res.exitCode, 0, res.stderr);
+			assert.ok(res.persistentHomeDir?.startsWith(agyHomesPrefix));
+			const isolatedHome = res.persistentHomeDir!;
+			const observed = JSON.parse(res.finalText ?? res.text) as {
+				HOME: string | null;
+				XDG_CONFIG_HOME: string | null;
+				GEMINI_HOME: string | null;
+				env: Record<string, string | null>;
+			};
+			assert.equal(observed.HOME, isolatedHome, "strict agy must isolate HOME");
+			assert.equal(observed.XDG_CONFIG_HOME, path.join(isolatedHome, ".config"), "strict agy must isolate XDG_CONFIG_HOME");
+			assert.equal(observed.GEMINI_HOME, path.join(isolatedHome, ".gemini"), "strict agy must isolate GEMINI_HOME");
+			assert.equal(observed.env.CODEX_HOME, path.join(isolatedHome, ".codex"));
+			assert.equal(observed.env.CLAUDE_CONFIG_DIR, path.join(isolatedHome, ".claude"));
+			assert.equal(observed.env.KIMI_CODE_HOME, path.join(isolatedHome, ".kimi-code"));
+			assert.equal(observed.env.OPENCODE_CONFIG_DIR, path.join(isolatedHome, ".config", "opencode"));
+			assert.equal(observed.env.PI_CODING_AGENT_DIR, path.join(isolatedHome, ".pi", "agent"));
+			assert.equal(observed.env.OAR_PI_AGENT_DIR, null, "strict agy must scrub OAR_PI_AGENT_DIR");
+		} finally {
+			await strictAdapter.dispose();
+		}
+	});
 });
