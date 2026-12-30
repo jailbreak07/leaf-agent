@@ -512,7 +512,7 @@ describe('Tauri local-inline shutdown budget', () => {
     let modelInFlight = false;
     const model = http.createServer((req, res) => {
       req.resume();
-      if (req.method !== 'POST' || req.url !== '/v1/messages') {
+      if (req.method !== 'POST' || req.url?.split('?')[0] !== '/v1/messages') {
         res.writeHead(404).end();
         return;
       }
