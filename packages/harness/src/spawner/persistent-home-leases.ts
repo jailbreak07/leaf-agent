@@ -6,9 +6,18 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { isZombieState, readProcessIdentity, rmWithRetry, withFileLock } from '../../../platform/src/index.ts';
+import {
+  isZombieState,
+  readProcessIdentity,
+  resolveDefaultLocalDataDir,
+  rmWithRetry,
+  withFileLock,
+} from '../../../platform/src/index.ts';
 
-export const DEFAULT_PERSISTENT_DELEGATE_HOME_TTL_MS = 4 * 60 * 60 * 1000;
+/** Safety age for a cold home. Byte-budget eviction is preferred and this is only a generous backstop. */
+export const DEFAULT_PERSISTENT_DELEGATE_HOME_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** Total logical byte budget for persistent delegate homes, including shared hard-linked files once. */
+export const DEFAULT_PERSISTENT_DELEGATE_HOME_MAX_BYTES = 4 * 1024 * 1024 * 1024;
 /**
  * Legacy grace cap for partial/unparseable lease files. Live same-UID PIDs are NEVER evicted
  * solely for exceeding this duration while `isOwnedProcessAlive(pid)` remains true.
@@ -35,6 +44,13 @@ export interface PersistentHomePathInfo {
   readonly slotDir: string;
   readonly homeDir: string;
   readonly leaseDir: string;
+}
+
+export interface PersistentHomeLeaseRecord {
+  readonly pid: number;
+  readonly startedAt: number;
+  /** Random per-start generation. A stale release can only unlink its own token file. */
+  readonly generation?: string;
 }
 
 function bestEffortRealpathSync(p: string): string {
@@ -122,13 +138,13 @@ function canUsePersistentHomeCandidate(candidate: string): boolean {
 /**
  * Resolves the persistent per-actor delegate home root directory.
  * Priority: `LEAF_DELEGATE_HOMES_DIR` -> an instance-scoped root below an explicitly
- * configured `LEAF_DATA_DIR` or `LEAF_EXECD_STATE_DIR` -> per-UID `/dev/shm` on Linux
- * (the default single-instance path preserves tmpfs performance) -> per-UID `os.tmpdir()`.
+ * configured `LEAF_DATA_DIR` or `LEAF_EXECD_STATE_DIR` -> the platform persistent Leaf data
+ * directory (`LEAF_DATA_DIR`, `XDG_DATA_HOME/leaf`, or `~/.leaf`) -> a per-UID disk temp bucket.
  *
  * An explicit data/state directory is an instance boundary. It must never fall back to
- * the shared `/dev/shm/leaf-delegate-homes-<uid>` root, because another same-UID Leaf
- * instance may own homes there. When the configured directory is unavailable, use a
- * hashed tmpfs/temp bucket that remains distinct for that instance.
+ * a shared RAM-backed root, because another same-UID Leaf instance may own homes there.
+ * When the configured directory is unavailable, use a hashed disk-temp bucket that remains
+ * distinct for that instance.
  */
 export function resolvePersistentDelegateHomeRoot(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env.LEAF_DELEGATE_HOMES_DIR?.trim();
@@ -149,33 +165,27 @@ export function resolvePersistentDelegateHomeRoot(env: NodeJS.ProcessEnv = proce
       }
     }
 
-    // Keep the tmpfs benefit when possible while preserving the instance boundary.
+    // Keep the instance boundary when configured data roots are unavailable. This fallback is
+    // deliberately disk-backed so a reboot or tmpfs cleanup cannot erase resumable sessions.
     const instanceHash = crypto
       .createHash('sha256')
       .update(instanceDirs.join('\0'), 'utf8')
       .digest('hex')
       .slice(0, 16);
     const bucketName = `leaf-delegate-homes-${uid}-${instanceHash}`;
-    if (process.platform === 'linux') {
-      try {
-        fs.accessSync('/dev/shm', fs.constants.W_OK | fs.constants.X_OK);
-        return path.join('/dev/shm', bucketName);
-      } catch {
-        // /dev/shm unavailable or read-only; use an instance-specific temp bucket.
-      }
-    }
-    return path.join(os.tmpdir(), bucketName);
+    const tempRoot = os.tmpdir().startsWith(`${path.sep}dev${path.sep}shm${path.sep}`) ? '/tmp' : os.tmpdir();
+    return path.join(tempRoot, bucketName);
   }
 
-  if (process.platform === 'linux') {
-    try {
-      fs.accessSync('/dev/shm', fs.constants.W_OK | fs.constants.X_OK);
-      return path.join('/dev/shm', `leaf-delegate-homes-${uid}`);
-    } catch {
-      // /dev/shm unavailable or read-only; fall through to the per-UID temp root.
-    }
+  const defaultDataDir = resolveDefaultLocalDataDir({ env });
+  const defaultCandidate = path.join(defaultDataDir, 'delegate-homes');
+  // A host-provided HOME can itself be a short-lived sandbox/tmpfs path. Never turn that
+  // accidental location into the persistent session store when no explicit Leaf data root exists.
+  if (!defaultDataDir.startsWith(`${path.sep}dev${path.sep}shm${path.sep}`) && canUsePersistentHomeCandidate(defaultCandidate)) {
+    return defaultCandidate;
   }
-  return path.join(os.tmpdir(), `leaf-delegate-homes-${uid}`);
+  const tempRoot = os.tmpdir().startsWith(`${path.sep}dev${path.sep}shm${path.sep}`) ? '/tmp' : os.tmpdir();
+  return path.join(tempRoot, `leaf-delegate-homes-${uid}`);
 }
 
 export function resolvePersistentDelegateHomeTtlMs(env: NodeJS.ProcessEnv = process.env): number {
@@ -190,6 +200,15 @@ export function resolvePersistentDelegateHomeTtlMs(env: NodeJS.ProcessEnv = proc
     if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed * 3_600_000);
   }
   return DEFAULT_PERSISTENT_DELEGATE_HOME_TTL_MS;
+}
+
+export function resolvePersistentDelegateHomeMaxBytes(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.LEAF_DELEGATE_HOME_MAX_BYTES?.trim();
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed);
+  }
+  return DEFAULT_PERSISTENT_DELEGATE_HOME_MAX_BYTES;
 }
 
 /**
@@ -336,7 +355,7 @@ export async function acquirePersistentHomeLease(
   const leaseFilePath = path.join(leaseActorDir, `${token}.lease`);
   await fsp.writeFile(
     leaseFilePath,
-    JSON.stringify({ pid: process.pid, startedAt: Date.now() }),
+    JSON.stringify({ pid: process.pid, startedAt: Date.now(), generation: token }),
     { mode: 0o600, flag: 'wx' },
   );
   return leaseFilePath;
@@ -453,7 +472,9 @@ async function hasLiveLeaseInDir(
       return true;
     }
     try {
-      const parsed = JSON.parse(raw) as { pid?: unknown; startedAt?: unknown };
+      const parsed = JSON.parse(raw) as { pid?: unknown; startedAt?: unknown; generation?: unknown };
+      const expectedGeneration = entry.name.slice(0, -'.lease'.length);
+      if (parsed.generation !== undefined && parsed.generation !== expectedGeneration) continue;
       if (
         typeof parsed.pid === 'number' &&
         typeof parsed.startedAt === 'number' &&

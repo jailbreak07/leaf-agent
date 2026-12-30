@@ -12,6 +12,7 @@ import {
   isStrictlyInsideRoot,
   PERSISTENT_HOME_MARKER_DIRS,
   resolvePersistentDelegateHomeRoot,
+  resolvePersistentDelegateHomeMaxBytes,
   resolvePersistentDelegateHomeTtlMs,
   sanitizePersistentHomeSegment,
   withPersistentHomeRootLock,
@@ -46,6 +47,8 @@ export async function removeQuarantinedPath(
 export interface SweepStalePersistentHomesOptions {
   readonly roots?: readonly string[];
   readonly ttlMs?: number;
+  /** Optional total byte budget. Cold homes are evicted oldest-first when this is exceeded. */
+  readonly maxBytes?: number;
   readonly maxLeaseAgeMs?: number;
   readonly nowMs?: number;
   readonly activeHomeDirs?: ReadonlySet<string> | readonly string[];
@@ -66,32 +69,90 @@ export interface SweepStalePersistentHomesReport {
   readonly skippedRecent: number;
   readonly errors: number;
   readonly reclaimedPaths: readonly string[];
+  readonly totalBytes?: number;
+  readonly reclaimedBytes?: number;
 }
 
+const ACTIVITY_IGNORED_DIRS = new Set([
+  '.cache',
+  '.npm',
+  'cache',
+  'caches',
+  'tmp',
+  'temp',
+  'crash',
+  'crashes',
+  'containers',
+  '.leaf-active-leases',
+  '.local',
+]);
+
 async function getNewestShallowMtimeMs(dirPath: string): Promise<number> {
-  let newest = 0;
-  try {
-    newest = (await fsp.lstat(dirPath)).mtimeMs;
-  } catch {
-    return Date.now();
-  }
-  try {
-    const entries = await fsp.readdir(dirPath, { withFileTypes: true });
+  const walk = async (current: string, relPrefix: string): Promise<number> => {
+    let newest = 0;
+    try {
+      newest = (await fsp.lstat(current)).mtimeMs;
+    } catch {
+      return 0;
+    }
+    let entries: fs.Dirent[];
+    try {
+      entries = await fsp.readdir(current, { withFileTypes: true });
+    } catch {
+      return newest;
+    }
     for (const entry of entries) {
-      // Ignore symlinks and Leaf-managed `.gitconfig` (seeded for headless pager safety)
-      // so static pager config seeding does not artificially pin stale homes against TTL GC.
-      if (entry.isSymbolicLink() || entry.name === '.gitconfig') continue;
+      if (entry.isSymbolicLink() || entry.name === '.gitconfig' || entry.name === '.leaf-home-generation') continue;
+      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (rel === '.codex/plugins' || ACTIVITY_IGNORED_DIRS.has(entry.name.toLowerCase())) continue;
       try {
-        const st = await fsp.lstat(path.join(dirPath, entry.name));
+        const full = path.join(current, entry.name);
+        const st = await fsp.lstat(full);
         if (st.mtimeMs > newest) newest = st.mtimeMs;
+        if (st.isDirectory()) {
+          const nested = await walk(full, rel);
+          if (nested > newest) newest = nested;
+        }
       } catch {
         // Ignore transient entries.
       }
     }
+    return newest;
+  };
+  const newest = await walk(dirPath, '');
+  return newest || Date.now();
+}
+
+async function measureDirectoryBytes(dirPath: string, seenInodes: Set<string>): Promise<number> {
+  let total = 0;
+  let entries: fs.Dirent[];
+  try {
+    entries = await fsp.readdir(dirPath, { withFileTypes: true });
   } catch {
-    // Ignore unreadable listing.
+    return 0;
   }
-  return newest;
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
+    const full = path.join(dirPath, entry.name);
+    try {
+      const st = await fsp.lstat(full);
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        total += await measureDirectoryBytes(full, seenInodes);
+      } else if (st.isFile()) {
+        // Shared static plugin files are hard-linked into each home. Count their bytes once so
+        // the budget reflects actual disk consumption rather than N directory references.
+        const inodeKey = `${st.dev ?? ''}:${st.ino ?? ''}`;
+        if (!seenInodes.has(inodeKey)) {
+          seenInodes.add(inodeKey);
+          total += st.size;
+        }
+      }
+    } catch {
+      // Ignore concurrent cache churn. The final quarantine fence re-checks the home.
+    }
+  }
+  return total;
 }
 
 function buildActivePathSet(dirs: ReadonlySet<string> | readonly string[] | undefined): Set<string> {
@@ -296,6 +357,7 @@ export async function sweepStalePersistentHomes(
   opts: SweepStalePersistentHomesOptions = {},
 ): Promise<SweepStalePersistentHomesReport> {
   const ttlMs = Math.max(0, opts.ttlMs ?? resolvePersistentDelegateHomeTtlMs());
+  const maxBytes = Math.max(1, opts.maxBytes ?? resolvePersistentDelegateHomeMaxBytes());
   const maxLeaseAgeMs = Math.max(1_000, opts.maxLeaseAgeMs ?? DEFAULT_MAX_LEASE_AGE_MS);
   const nowMs = opts.nowMs ?? Date.now();
   const maxEntries = Math.max(1, opts.maxEntries ?? 4096);
@@ -306,6 +368,8 @@ export async function sweepStalePersistentHomes(
   const roots = [...new Set((opts.roots ?? [resolvePersistentDelegateHomeRoot()]).map((r) => path.resolve(r)))];
   let scanned = 0, removed = 0, skippedActive = 0, skippedRecent = 0, errors = 0;
   const reclaimedPaths: string[] = [];
+  let totalBytes = 0;
+  let reclaimedBytes = 0;
 
   for (const root of roots) {
     if (scanned >= maxEntries) break;
@@ -368,42 +432,106 @@ export async function sweepStalePersistentHomes(
       }
     }
 
-    for (const { actorDir, slotDir, slotSeg, actorSeg } of candidates) {
+    type CandidateState = (typeof candidates)[number] & {
+      realActorDir: string;
+      bytes: number;
+      newestMtimeMs: number;
+      active: boolean;
+      leased: boolean;
+      evictByAge: boolean;
+      evictByBudget: boolean;
+    };
+    const states: CandidateState[] = [];
+    const seenInodes = new Set<string>();
+    for (const candidate of candidates) {
       if (scanned >= maxEntries) break;
       scanned += 1;
       try {
-        const st = await fsp.lstat(actorDir);
+        const st = await fsp.lstat(candidate.actorDir);
         if (st.isSymbolicLink() || !st.isDirectory()) continue;
         if (myUid !== null && st.uid !== myUid) continue;
-        const realActorDir = await fsp.realpath(actorDir);
+        const realActorDir = await fsp.realpath(candidate.actorDir);
         if (!isStrictlyInsideRoot(realActorDir, realRoot)) continue;
-        if (isActiveNow(actorDir, realActorDir)) {
+        const bytes = await measureDirectoryBytes(realActorDir, seenInodes);
+        totalBytes += bytes;
+        const active = isActiveNow(candidate.actorDir, realActorDir);
+        const leased = active
+          ? true
+          : await hasLiveActiveLease(realRoot, candidate.slotSeg, candidate.actorSeg, nowMs, ttlMs, maxLeaseAgeMs);
+        if (active || leased) {
           skippedActive += 1;
-          continue;
-        }
-        if (await hasLiveActiveLease(realRoot, slotSeg, actorSeg, nowMs, ttlMs, maxLeaseAgeMs)) {
-          skippedActive += 1;
+          states.push({ ...candidate, realActorDir, bytes, newestMtimeMs: Number.POSITIVE_INFINITY, active, leased, evictByAge: false, evictByBudget: false });
           continue;
         }
         const newestMtimeMs = await getNewestShallowMtimeMs(realActorDir);
-        if (nowMs - newestMtimeMs < ttlMs) {
-          skippedRecent += 1;
-          continue;
-        }
-        if (dryRun) {
-          removed += 1;
-          reclaimedPaths.push(realActorDir);
-          continue;
-        }
+        states.push({
+          ...candidate,
+          realActorDir,
+          bytes,
+          newestMtimeMs,
+          active,
+          leased,
+          evictByAge: nowMs - newestMtimeMs >= ttlMs,
+          evictByBudget: false,
+        });
+      } catch (err) {
+        errors += 1;
+        logGcError(
+          opts.log,
+          'harness.persistent_home_gc.quarantine_remove_failed',
+          { path: candidate.actorDir },
+          err,
+          `[persistent-home-gc] persistent home inspection failed: ${candidate.actorDir}`,
+        );
+      }
+    }
 
+    // Safety-age candidates are always evictable. If the byte budget is exceeded, evict the
+    // oldest cold homes first while retaining active leases and homes currently in memory.
+    let projectedBytes = totalBytes;
+    for (const state of states) {
+      if (!state.active && !state.leased && state.evictByAge) projectedBytes -= state.bytes;
+    }
+    const budgetCandidates = states
+      .filter((state) => !state.active && !state.leased && !state.evictByAge)
+      .sort((a, b) => a.newestMtimeMs - b.newestMtimeMs);
+    for (const state of budgetCandidates) {
+      if (projectedBytes <= maxBytes) break;
+      state.evictByBudget = true;
+      projectedBytes -= state.bytes;
+    }
+
+    for (const state of states) {
+      if (state.active || state.leased) continue;
+      const selected = state.evictByAge || state.evictByBudget;
+      if (!selected) {
+        skippedRecent += 1;
+        continue;
+      }
+      if (dryRun) {
+        removed += 1;
+        reclaimedBytes += state.bytes;
+        reclaimedPaths.push(state.realActorDir);
+        continue;
+      }
+      try {
         const { outcome, quarantinePath } = await quarantineAndEvictHomeDir({
-          realRoot, actorDir, slotDir, slotSeg, actorSeg, myUid, nowMs,
-          leaseTtlMs: ttlMs, maxLeaseAgeMs, checkRecentTtlMs: ttlMs, isActiveNow,
-          doRename: opts.renameImpl ?? renameWithRetry, log: opts.log,
+          realRoot,
+          actorDir: state.actorDir,
+          slotDir: state.slotDir,
+          slotSeg: state.slotSeg,
+          actorSeg: state.actorSeg,
+          myUid,
+          nowMs,
+          leaseTtlMs: ttlMs,
+          maxLeaseAgeMs,
+          checkRecentTtlMs: state.evictByBudget ? undefined : ttlMs,
+          isActiveNow,
+          doRename: opts.renameImpl ?? renameWithRetry,
+          log: opts.log,
           renameFailEvent: 'harness.persistent_home_gc.quarantine_rename_failed',
           renameFailWarnPrefix: '[persistent-home-gc] quarantine rename failed (fail-closed, skipping deletion)',
         });
-
         if (outcome === 'active') {
           skippedActive += 1;
           continue;
@@ -417,20 +545,18 @@ export async function sweepStalePersistentHomes(
           continue;
         }
         if (outcome !== 'evicted') continue;
-
-        if (quarantinePath) {
-          await removeQuarantinedPath(quarantinePath, opts.rmImpl);
-        }
+        if (quarantinePath) await removeQuarantinedPath(quarantinePath, opts.rmImpl);
         removed += 1;
-        reclaimedPaths.push(realActorDir);
+        reclaimedBytes += state.bytes;
+        reclaimedPaths.push(state.realActorDir);
       } catch (err) {
         errors += 1;
         logGcError(
           opts.log,
           'harness.persistent_home_gc.quarantine_remove_failed',
-          { path: actorDir },
+          { path: state.actorDir },
           err,
-          `[persistent-home-gc] persistent home removal failed: ${actorDir}`,
+          `[persistent-home-gc] persistent home removal failed: ${state.actorDir}`,
         );
       }
     }
@@ -443,7 +569,7 @@ export async function sweepStalePersistentHomes(
       errors += orphanReport.errors;
     }
   }
-  return { scanned, removed, skippedActive, skippedRecent, errors, reclaimedPaths };
+  return { scanned, removed, skippedActive, skippedRecent, errors, reclaimedPaths, totalBytes, reclaimedBytes };
 }
 
 export interface EvictActorPersistentHomesOptions {

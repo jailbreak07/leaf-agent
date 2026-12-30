@@ -8,6 +8,7 @@ import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import {
   acquirePersistentHomeLease,
+  DEFAULT_PERSISTENT_DELEGATE_HOME_MAX_BYTES,
   DEFAULT_PERSISTENT_DELEGATE_HOME_TTL_MS,
   DEFAULT_SEED_REFRESH_CONFIG_PATTERNS,
   DEFAULT_SEED_SKIP_DIRS,
@@ -17,6 +18,7 @@ import {
   PERSISTENT_HOME_LOCK_FILE_NAME,
   PERSISTENT_LEASES_ROOT_DIR_NAME,
   prepareSeededHome,
+  purgeDisposableHomeCaches,
   releasePersistentHomeLease,
   resolveEphemeralHomeRoot,
   resolvePersistentDelegateHomeRoot,
@@ -597,16 +599,11 @@ describe('Persistent per-actor delegate home, security isolation, locks, leases 
     assert.notEqual(unavailableInstance, path.join('/dev/shm', `leaf-delegate-homes-${typeof process.getuid === 'function' ? process.getuid() : 'default'}`));
 
     const fallback = resolvePersistentDelegateHomeRoot({});
-    if (process.platform === 'linux' && fs.existsSync('/dev/shm')) {
-      const uid = typeof process.getuid === 'function' ? String(process.getuid()) : 'default';
-      const expectedShm = path.join('/dev/shm', `leaf-delegate-homes-${uid}`);
-      assert.equal(fallback, expectedShm);
-    } else {
-      assert.ok(fallback.startsWith(os.tmpdir()));
-    }
+    assert.equal(fallback.startsWith('/dev/shm'), false);
 
     assert.equal(resolvePersistentDelegateHomeTtlMs({}), DEFAULT_PERSISTENT_DELEGATE_HOME_TTL_MS);
-    assert.equal(DEFAULT_PERSISTENT_DELEGATE_HOME_TTL_MS, 4 * 60 * 60 * 1000);
+    assert.equal(DEFAULT_PERSISTENT_DELEGATE_HOME_TTL_MS, 30 * 24 * 60 * 60 * 1000);
+    assert.equal(DEFAULT_PERSISTENT_DELEGATE_HOME_MAX_BYTES, 4 * 1024 * 1024 * 1024);
     assert.equal(resolvePersistentDelegateHomeTtlMs({ LEAF_DELEGATE_HOME_TTL_MS: '120000' }), 120_000);
     assert.equal(resolvePersistentDelegateHomeTtlMs({ LEAF_DELEGATE_HOME_TTL_HOURS: '24' }), 24 * 3_600_000);
   });
@@ -631,6 +628,66 @@ describe('Persistent per-actor delegate home, security isolation, locks, leases 
     const longPrefix = 'actor-long-prefix-1234567890-1234567890-1234567890';
     assert.notEqual(sanitizePersistentHomeSegment(`${longPrefix}-alpha`, 'actor'), sanitizePersistentHomeSegment(`${longPrefix}-beta`, 'actor'));
     assert.throws(() => sanitizePersistentHomeSegment('bad\0actor', 'actor'), /NUL byte/);
+  });
+
+  it('stores persistent homes under the platform data root and shares immutable Codex plugins', async () => {
+    const dataDir = tracker.mkTmp('leaf-data-root-');
+    const root = path.join(dataDir, 'delegate-homes');
+    const seed = tracker.mkTmp('leaf-plugin-seed-');
+    fs.mkdirSync(path.join(seed, '.codex', 'plugins', 'demo'), { recursive: true });
+    fs.writeFileSync(path.join(seed, '.codex', 'plugins', 'demo', 'plugin.js'), 'export default 1;');
+
+    const resolved = resolvePersistentDelegateHomeRoot({ XDG_DATA_HOME: dataDir });
+    assert.equal(resolved.endsWith('delegate-homes'), true);
+
+    const h1 = await prepareSeededHome({ mode: 'persistent', persistentRootDir: root, slotId: 'codex', actorId: 'actor-a', seedHomeDir: seed });
+    const h2 = await prepareSeededHome({ mode: 'persistent', persistentRootDir: root, slotId: 'codex', actorId: 'actor-b', seedHomeDir: seed });
+    const pluginA = path.join(h1.homeDir, '.codex', 'plugins', 'demo', 'plugin.js');
+    const pluginB = path.join(h2.homeDir, '.codex', 'plugins', 'demo', 'plugin.js');
+    assert.equal(fs.readFileSync(pluginA, 'utf8'), 'export default 1;');
+    assert.equal(fs.readFileSync(pluginB, 'utf8'), 'export default 1;');
+    assert.equal(fs.statSync(pluginA).ino, fs.statSync(pluginB).ino);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(pluginA).mode & 0o222, 0);
+
+    fs.mkdirSync(path.join(h1.homeDir, '.npm'), { recursive: true });
+    fs.writeFileSync(path.join(h1.homeDir, '.npm', 'cache.bin'), 'discard');
+    fs.mkdirSync(path.join(h1.homeDir, '.codex', 'cache'), { recursive: true });
+    fs.writeFileSync(path.join(h1.homeDir, '.codex', 'cache', 'model.bin'), 'discard');
+    fs.mkdirSync(path.join(h1.homeDir, '.codex', 'sessions'), { recursive: true });
+    fs.writeFileSync(path.join(h1.homeDir, '.codex', 'sessions', 'resume.jsonl'), 'keep');
+    fs.mkdirSync(path.join(h1.homeDir, '.gemini', 'antigravity-cli', 'conversations'), { recursive: true });
+    fs.writeFileSync(path.join(h1.homeDir, '.gemini', 'antigravity-cli', 'conversations', 'turn.json'), 'keep');
+    await h1.cleanup();
+    assert.equal(fs.existsSync(path.join(h1.homeDir, '.npm')), false);
+    assert.equal(fs.existsSync(path.join(h1.homeDir, '.codex', 'cache')), false);
+    assert.equal(fs.existsSync(path.join(h1.homeDir, '.codex', 'sessions', 'resume.jsonl')), true);
+    assert.equal(fs.existsSync(path.join(h1.homeDir, '.gemini', 'antigravity-cli', 'conversations', 'turn.json')), true);
+    await h2.cleanup();
+  });
+
+  it('evicts oldest cold homes by byte budget while protecting a live lease', async () => {
+    const root = tracker.mkTmp('leaf-lru-root-');
+    const oldDate = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    const oldHome = await prepareSeededHome({ mode: 'persistent', persistentRootDir: root, slotId: 'codex', actorId: 'old' });
+    const recentHome = await prepareSeededHome({ mode: 'persistent', persistentRootDir: root, slotId: 'codex', actorId: 'recent' });
+    const protectedHome = await prepareSeededHome({ mode: 'persistent', persistentRootDir: root, slotId: 'codex', actorId: 'protected', trackActiveLease: true });
+    await oldHome.cleanup();
+    await recentHome.cleanup();
+    fs.utimesSync(oldHome.homeDir, oldDate, oldDate);
+    fs.writeFileSync(path.join(oldHome.homeDir, 'old.bin'), 'old payload');
+    fs.writeFileSync(path.join(recentHome.homeDir, 'recent.bin'), 'recent payload');
+    fs.utimesSync(path.join(oldHome.homeDir, 'old.bin'), oldDate, oldDate);
+    const report = await sweepStalePersistentHomes({
+      roots: [root],
+      ttlMs: 30 * 24 * 60 * 60 * 1000,
+      maxBytes: 1,
+      nowMs: Date.now(),
+    });
+    assert.equal(report.removed >= 2, true);
+    assert.equal(fs.existsSync(oldHome.homeDir), false);
+    assert.equal(fs.existsSync(recentHome.homeDir), false);
+    assert.equal(fs.existsSync(protectedHome.homeDir), true);
+    await protectedHome.cleanup();
   });
 
   it('preserves session state across turns, refreshes updated credentials safely, blocks symlink escape, and terminates attached child processes on cleanup', async () => {
