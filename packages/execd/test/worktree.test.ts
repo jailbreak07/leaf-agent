@@ -18,7 +18,7 @@ import {
 	unlinkSymlinksInWorktreeRoot,
 	WriteScopeViolationError,
 } from "../src/worktree/driver.ts";
-import { makeTempDirAsync as makeTempDir } from "./helpers/tmp.ts";
+import { makeTempDirAsync as makeTempDir, prepareSetgidFixture } from "./helpers/tmp.ts";
 import { initGitRepo as initGitRepoBase } from "./helpers/git.ts";
 
 const execFile = promisify(execFileCb);
@@ -155,6 +155,7 @@ describe("worktree/driver", () => {
 		const repoDir = path.join(tmp, "repo");
 		const baseDir = path.join(tmp, "worktrees");
 		try {
+			prepareSetgidFixture(tmp);
 			await fsp.mkdir(repoDir, { recursive: true });
 			await initGitRepo(repoDir);
 			await fsp.mkdir(path.join(repoDir, "scripts"), { recursive: true });
@@ -494,6 +495,39 @@ describe("Git worktree dependency and build output isolation", () => {
 
 describe("Git worktree materialization rollback and permissions", () => {
 	const posix = { skip: process.platform === "win32" };
+	it("uses BSD-compatible chmod and reports a failed repair without publishing the copy", posix, async t => {
+		const tmp = await makeTempDir("leaf-wt-chmod-");
+		const originalPath = process.env.PATH!;
+		t.after(async () => {
+			process.env.PATH = originalPath;
+			await fsp.rm(tmp, { recursive: true, force: true });
+		});
+		const sourceDir = path.join(tmp, "source");
+		const worktreeDir = path.join(tmp, "-work tree");
+		await fsp.mkdir(worktreeDir);
+		await fsp.mkdir(path.join(sourceDir, "dist"), { recursive: true });
+		const sourceFile = path.join(sourceDir, "dist/index.js");
+		await fsp.writeFile(sourceFile, "build", { mode: 0o444 });
+		const chmod = path.join(tmp, "chmod");
+		await fsp.writeFile(chmod, `#!/bin/sh
+[ "$#" = 4 ] && [ "$1" = -R ] && [ "$2" = -- ] && [ "$3" = u+rw ] || exit 2
+[ -f "$0.fail" ] && exit 1
+PATH="\${PATH#*:}" exec chmod "$@"
+`, { mode: 0o755 });
+		process.env.PATH = tmp + path.delimiter + originalPath;
+		const copy = () => materializeWorktreeDependencies({
+			sourceDir, worktreeDir, platform: "darwin",
+			probeCow: async () => ({ supported: false, kind: "none", sameDevice: true }),
+		});
+		await fsp.writeFile(chmod + ".fail", "");
+		assert.equal((await copy()).directories?.find(d => d.path === "dist")?.strategy, "copy_failed");
+		assert.deepEqual(await fsp.readdir(worktreeDir), []);
+		await fsp.unlink(chmod + ".fail");
+		assert.equal((await copy()).directories?.find(d => d.path === "dist")?.strategy, "copy");
+		assert.equal((await fsp.stat(path.join(worktreeDir, "dist/index.js"))).mode & 0o600, 0o600);
+		assert.equal((await fsp.stat(sourceFile)).mode & 0o200, 0);
+	});
+
 	it("keeps ordinary private dependency modes without synchronous traversal", posix, async t => {
 		const tmp = await makeTempDir("leaf-wt-private-");
 		t.after(() => fsp.rm(tmp, { recursive: true, force: true }));
@@ -539,6 +573,7 @@ describe("Git worktree materialization rollback and permissions", () => {
 
 	it("filters read-only output and restores group access only on private copies", posix, async t => {
 		const tmp = await makeTempDir("leaf-wt-readonly-");
+		prepareSetgidFixture(tmp);
 		const sourceDir = path.join(tmp, "source");
 		const output = path.join(sourceDir, "dist/output");
 		const mask = process.umask(0o022);

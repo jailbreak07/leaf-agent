@@ -109,7 +109,8 @@ describe("Polyglot Python and Rust worktree dependency materialization", () => {
 		await fsp.mkdir(path.join(sourceVenv, "lib/python3.12/site-packages"), { recursive: true });
 		await fsp.mkdir(path.join(sourceVenv, "lib64/python3.12/site-packages/demo.dist-info"), { recursive: true });
 		await fsp.mkdir(path.join(sourceVenv, "Lib/site-packages"), { recursive: true });
-		await fsp.writeFile(path.join(sourceVenv, "bin/pytest"), `#!${sourceVenv}/bin/python\nprint('ok')\n`);
+		const scriptVenv = process.platform === "darwin" ? sourceVenv.replace(/^\/private(?=\/(?:tmp|var)\/)/, "") : sourceVenv;
+		await fsp.writeFile(path.join(sourceVenv, "bin/pytest"), `#!${scriptVenv}/bin/python\nprint('ok')\n`);
 		await fsp.writeFile(path.join(sourceVenv, "bin/activate"), `VIRTUAL_ENV='${sourceVenv}'\n`);
 		await fsp.writeFile(
 			path.join(sourceVenv, "lib/python3.12/site-packages/__editable___rewrite_fixture.pth"),
@@ -119,7 +120,7 @@ describe("Polyglot Python and Rust worktree dependency materialization", () => {
 			path.join(sourceVenv, "lib64/python3.12/site-packages/__editable___rewrite_fixture_finder.py"),
 			`MAPPING = {'rewrite_fixture': '${repoDir}/src/rewrite_fixture'}\n`,
 		);
-		await fsp.writeFile(path.join(sourceVenv, "lib64/python3.12/site-packages/easy-install.pth"), `${repoDir}/src\n`);
+		await fsp.writeFile(path.join(sourceVenv, "lib64/python3.12/site-packages/easy-install.pth"), `${repoDir}/src\n${repoDir}-other/src\n`);
 		await fsp.writeFile(path.join(sourceVenv, "lib64/python3.12/site-packages/rewrite_fixture.egg-link"), `${repoDir}\n`);
 		await fsp.writeFile(
 			path.join(sourceVenv, "lib64/python3.12/site-packages/demo.dist-info/direct_url.json"),
@@ -138,7 +139,7 @@ describe("Polyglot Python and Rust worktree dependency materialization", () => {
 		assert.equal(await fsp.readFile(path.join(wtDir, "venv/bin/activate"), "utf8"), `VIRTUAL_ENV='${path.join(wtDir, "venv")}'\n`);
 		assert.equal(await fsp.readFile(path.join(wtDir, "venv/lib/python3.12/site-packages/__editable___rewrite_fixture.pth"), "utf8"), `${path.join(wtDir, "src")}\n`);
 		assert.match(await fsp.readFile(path.join(wtDir, "venv/lib64/python3.12/site-packages/__editable___rewrite_fixture_finder.py"), "utf8"), new RegExp(path.join(wtDir, "src/rewrite_fixture").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-		assert.equal(await fsp.readFile(path.join(wtDir, "venv/lib64/python3.12/site-packages/easy-install.pth"), "utf8"), `${path.join(wtDir, "src")}\n`);
+		assert.equal(await fsp.readFile(path.join(wtDir, "venv/lib64/python3.12/site-packages/easy-install.pth"), "utf8"), `${path.join(wtDir, "src")}\n${repoDir}-other/src\n`);
 		assert.equal(await fsp.readFile(path.join(wtDir, "venv/lib64/python3.12/site-packages/rewrite_fixture.egg-link"), "utf8"), `${wtDir}\n`);
 		assert.equal(await fsp.readFile(path.join(wtDir, "venv/lib64/python3.12/site-packages/demo.dist-info/direct_url.json"), "utf8"), `{"url":"file://${wtDir}"}\n`);
 		assert.equal(await fsp.readFile(path.join(wtDir, "venv/Lib/site-packages/windows-style.pth"), "utf8"), `${path.join(wtDir, "src")}\n`);
@@ -379,10 +380,12 @@ describe("Polyglot Python and Rust worktree dependency materialization", () => {
 		const apfsReport = await materializeWorktreeDependencies({
 			sourceDir: repoDir,
 			worktreeDir: nonCowHandle.worktreeDir,
+			platform: "darwin",
 			probeCow: async () => ({ supported: true, kind: "apfs", sameDevice: true }),
 			execFileFn: apfsSim.execFn,
 		});
 		assert.equal(apfsSim.calls.length, 1);
+		assert.equal(apfsSim.calls[0]!.file, "/bin/cp");
 		assert.deepEqual(apfsSim.calls[0]!.args.slice(0, 4), ["-c", "-R", "-p", "--"]);
 		assert.equal(
 			apfsReport.directories?.find((d) => d.path === "target")?.strategy,
@@ -603,6 +606,7 @@ describe("Polyglot Python and Rust worktree dependency materialization", () => {
 		t.after(() => fsp.rm(tmp, { recursive: true, force: true }));
 		const repoDir = path.join(tmp, "real-py-repo");
 		const baseDir = path.join(tmp, "worktrees");
+		const sourceDir = process.platform === "win32" ? repoDir : path.join(tmp, "linked+repo");
 
 		await initGitRepo(repoDir, {
 			files: {
@@ -613,7 +617,8 @@ describe("Polyglot Python and Rust worktree dependency materialization", () => {
 			},
 		});
 
-		await execFile(pythonCmd, ["-m", "venv", "--without-pip", path.join(repoDir, ".venv")], {
+		if (sourceDir !== repoDir) await fsp.symlink(repoDir, sourceDir);
+		await execFile(pythonCmd, ["-m", "venv", "--without-pip", path.join(sourceDir, ".venv")], {
 			timeout: 30_000,
 		});
 
@@ -633,7 +638,7 @@ describe("Polyglot Python and Rust worktree dependency materialization", () => {
 		for (const mode of ["copy", "cow"] as const) {
 			const sim = makeSimulatedCowExec();
 			const handle = await driver.create({
-				sourceDir: repoDir,
+				sourceDir,
 				id: `real-venv-${mode}`,
 				probeCow:
 					mode === "copy"
@@ -654,6 +659,13 @@ describe("Polyglot Python and Rust worktree dependency materialization", () => {
 			assert.equal(lines[0], expectedPrefix);
 			assert.notEqual(lines[0], await fsp.realpath(path.join(repoDir, ".venv")));
 			assert.equal(lines[1], "from-venv");
+			if (process.platform !== "win32") {
+				// Direct invocation alone won't catch an activation script pointing back to the source.
+				const activated = await execFile("/bin/sh", ["-c",
+					`. ./.venv/bin/activate && python -c 'import os, sys; print(os.path.realpath(sys.prefix))'`,
+				], { cwd: wt, timeout: 10_000 });
+				assert.equal(activated.stdout.trim(), expectedPrefix);
+			}
 
 			// Mutate package inside worktree .venv and confirm sourceDir .venv is untouched
 			const wtSitePackagesRel = path.relative(repoDir, srcSitePackages);

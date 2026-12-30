@@ -24,15 +24,16 @@ function resolveCandidateRealPath(dir: string): string {
 	}
 }
 
+// On macOS a Linux test's /tmp resolves to /private/tmp for existing paths.
+const shadowedRoots = new Set(["/tmp", "/dev", resolveCandidateRealPath("/tmp")]);
+
 /** Returns true if `dir` lives under `/tmp` or `/dev`, which Linux `bwrap` shadows with `--tmpfs /tmp` and `--dev /dev`. */
 export function isShadowedByLinuxBwrap(dir: string): boolean {
 	const resolved = resolveCandidateRealPath(dir);
-	return (
-		resolved === "/tmp" ||
-		resolved.startsWith("/tmp/") ||
-		resolved === "/dev" ||
-		resolved.startsWith("/dev/")
-	);
+	for (const root of shadowedRoots) {
+		if (resolved === root || resolved.startsWith(root + "/")) return true;
+	}
+	return false;
 }
 
 /** Ground-truth writability probe via `mkdtempSync` + `rmdirSync` (avoids `accessSync(W_OK)` false positives under RO-root mounts). */

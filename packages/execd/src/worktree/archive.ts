@@ -276,6 +276,7 @@ async function snapshotTrees(
 		// Re-stat candidate add paths via POSIX raw byte Buffer to avoid U+FFFD ENOENT on non-UTF8 paths
 		// and guard against concurrent disappearance or special files.
 		const safeAddBuffers: Buffer[] = [];
+		const gitlinks: Buffer[] = [];
 		const statPlatform = options.platform ?? process.platform;
 		for (const rawBuf of deduplicateBuffers(inspection.rawAddPathspecs ?? [])) {
 			// Never hash local secrets into the archive object database. This guard
@@ -291,8 +292,21 @@ async function snapshotTrees(
 			if (st.isFile() || st.isSymbolicLink()) {
 				safeAddBuffers.push(rawBuf);
 			} else if (st.isDirectory() && fs.existsSync(joinRawWorktreePath(fullPath, ".git"))) {
-				safeAddBuffers.push(rawBuf);
+				gitlinks.push(rawBuf);
 			}
+		}
+
+		// Git 2.55 can skip submodules with ignore=all during add. Record the
+		// inspected child HEADs directly in the private index, without parsing
+		// .gitmodules names or changing the repository's ignore settings.
+		if (gitlinks.length > 0) {
+			await spawnGit(realWtDir, ["update-index", "--add", "-z", "--stdin"], {
+				platform: options.platform,
+				safeDirectory: true,
+				env: indexEnv,
+				stdin: joinNulTerminated(gitlinks),
+				timeoutMs: options.timeoutMs,
+			});
 		}
 
 		if (safeAddBuffers.length > 0) {

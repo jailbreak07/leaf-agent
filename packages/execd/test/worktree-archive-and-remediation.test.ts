@@ -481,7 +481,7 @@ describe("Worktree CoW materialization, soft-archive, safe removal & git locking
 			});
 			assert.equal(macProbe.supported, true);
 			assert.equal(macProbe.kind, "apfs");
-			assert.equal(calls[0]!.file, "cp");
+			assert.equal(calls[0]!.file, "/bin/cp");
 			assert.equal(calls[0]!.args[0], "-c");
 			assert.equal(calls[0]!.args[1], "--");
 			assert.ok(calls[0]!.args[2]!.startsWith(path.resolve(repoDir)));
@@ -496,6 +496,7 @@ describe("Worktree CoW materialization, soft-archive, safe removal & git locking
 			});
 			assert.equal(linuxProbe.supported, true);
 			assert.equal(linuxProbe.kind, "reflink");
+			assert.equal(calls[1]!.file, "cp");
 			assert.equal(calls[1]!.args[0], "--reflink=always");
 			assert.equal(calls[1]!.args[1], "--");
 

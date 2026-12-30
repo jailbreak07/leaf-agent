@@ -391,12 +391,17 @@ describe("worktree archive safety for Git submodules", () => {
 		const childGit = (...args: string[]) => git(child, [
 			"-c", "user.name=Test", "-c", "user.email=test@leaf.local", ...args,
 		], { env });
-		return { ...parent, wt, rel, child, childGit, init, env, remote };
+		const stageChild = async () => {
+			// git add can report success while skipping an ignore=all submodule.
+			await git(wt, ["update-index", "--", rel], { env });
+			assert.equal(await git(wt, ["rev-parse", ":" + rel], { env }), await childGit("rev-parse", "HEAD"));
+		};
+		return { ...parent, wt, rel, child, childGit, stageChild, init, env, remote };
 	}
 
 	for (const scenario of ["modified", "staged", "untracked", "child commit", "both committed", "detached reflog"]) {
 		it(`RPC and GC preserve submodule work (${scenario})`, async (t) => {
-			const { wt, rel, child, childGit, init, env, gc, remove, git: parentGit } = await fixture(t);
+			const { wt, stageChild, child, childGit, init, env, gc, remove, git: parentGit } = await fixture(t);
 			await init();
 			const file = path.join(child, scenario === "untracked" ? "new.txt" : "README.md");
 			await fsp.writeFile(file, scenario);
@@ -406,7 +411,7 @@ describe("worktree archive safety for Git submodules", () => {
 				await childGit("commit", "-qam", "local child");
 				localCommit = await childGit("rev-parse", "HEAD");
 				if (scenario === "both committed") {
-					await git(wt, ["add", rel], { env });
+					await stageChild();
 					await git(wt, ["commit", "-qm", "point at local child"], { env });
 					assert.equal(await git(wt, ["status", "--porcelain", "--ignore-submodules=none"], { env }), "");
 				} else if (scenario === "detached reflog") {
@@ -480,17 +485,25 @@ describe("worktree archive safety for Git submodules", () => {
 		await assert.rejects(remove(wt), /unexpected submodule gitdir/i);
 	});
 
-	it("archives a staged gitlink after the child commit is pushed", async (t) => {
-		const { wt, rel, init, childGit, remove, env, git: parentGit } = await fixture(t);
-		await init();
-		await childGit("commit", "--allow-empty", "-qm", "published");
-		const published = await childGit("rev-parse", "HEAD");
-		await childGit("push", "origin", "HEAD:refs/heads/published");
-		await git(wt, ["add", rel], { env });
-		const result = await remove(wt);
-		assert.ok(result.removed && result.archived);
-		assert.equal(parentGit("rev-parse", result.archiveRef + ":" + rel), published);
-	});
+	for (const mixed of [false, true]) {
+		it(`archives a published ignore=all gitlink ${mixed ? "alongside unstaged edits" : "on its own"}`, async (t) => {
+			const { wt, rel, init, childGit, stageChild, remove, git: parentGit } = await fixture(t);
+			await init();
+			await childGit("commit", "--allow-empty", "-qm", "published");
+			const published = await childGit("rev-parse", "HEAD");
+			await childGit("push", "origin", "HEAD:refs/heads/published");
+			await stageChild();
+			if (mixed) await fsp.writeFile(path.join(wt, "tracked"), "unstaged");
+			const result = await remove(wt);
+			assert.ok(result.removed && result.archived);
+			assert.equal(parentGit("rev-parse", result.archiveRef + ":" + rel), published);
+			if (mixed) {
+				assert.equal(parentGit("rev-parse", result.archiveRef + "^2:" + rel), published);
+				assert.equal(parentGit("show", result.archiveRef + ":tracked"), "unstaged");
+				assert.equal(parentGit("show", result.archiveRef + "^2:tracked"), "original");
+			}
+		});
+	}
 
 	it("reclaims clean initialized and uninitialized submodules", async (t) => {
 		const { wt, create, init, remove, gc } = await fixture(t);

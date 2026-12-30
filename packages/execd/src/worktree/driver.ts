@@ -463,7 +463,8 @@ export class GitWorktreeDriver {
 	}
 
 	async create(req: WorktreeCreateRequest): Promise<WorktreeHandle> {
-		const resolvedSource = fs.realpathSync(path.resolve(req.sourceDir));
+		const requestedSource = path.resolve(req.sourceDir);
+		const resolvedSource = fs.realpathSync(requestedSource);
 		const sourceDir = (await resolveGitRepoRoot(resolvedSource)) ??
 			(await isBareRepoRoot(resolvedSource) ? resolvedSource : null);
 		if (!sourceDir) {
@@ -502,6 +503,7 @@ export class GitWorktreeDriver {
 
 			const materialization = await materializeWorktreeDependencies({
 				sourceDir, worktreeDir, baseOid, signal: req.signal, envAllowlist: req.envAllowlist,
+				sourceDirAlias: resolvedSource === sourceDir ? requestedSource : undefined,
 				materializeNodeModules: sharedDirs.includes("node_modules") ? false : req.materializeNodeModules,
 				probeCow: req.probeCow, execFileFn: req.cowExecFileFn,
 			});
