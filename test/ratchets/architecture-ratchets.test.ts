@@ -4344,4 +4344,73 @@ export const blockOnly = 2;
       `Found raw .prepare( SQL in packages/gateway/src/routes/ (migrate query helpers into @leaf/store):\n${violations.join('\n')}`,
     );
   });
+
+  it('(u) forbids node:sqlite and Kernel SQLite table queries in zero-dependency @leaf/platform (packages/platform/src/**/*.ts)', () => {
+    const platformSrcDir = path.join(PACKAGES_DIR, 'platform', 'src');
+    const platformFiles = walkCodeFiles(platformSrcDir).filter((f) => f.endsWith('.ts'));
+    assert.ok(platformFiles.length > 0, 'Expected .ts files in packages/platform/src/');
+
+    const findPlatformSqliteViolations = (source: string): Array<{ line: number; detail: string }> => {
+      const clean = stripComments(source);
+      const hits: Array<{ line: number; detail: string }> = [];
+      for (const m of clean.matchAll(
+        /\bnode:sqlite\b|\bDatabaseSync\b|\bopenKernelDb\b|\bopenReadOnlyDb\b|kernel\/src\/store\/db\b/g,
+      )) {
+        if (m.index === undefined) continue;
+        hits.push({
+          line: clean.slice(0, m.index).split('\n').length,
+          detail: `forbidden SQLite binding "${m[0]}"`,
+        });
+      }
+      // Only schema-agnostic `PRAGMA database_list` handle introspection is permitted on a
+      // duck-typed SQLite handle in @leaf/platform; any other `.prepare(...)` couples @leaf/platform
+      // to Kernel SQLite tables and belongs in @leaf/store.
+      for (const m of clean.matchAll(/\.prepare\s*\(/g)) {
+        if (m.index === undefined) continue;
+        const tail = clean.slice(m.index);
+        if (/^\.prepare\s*\(\s*['"]PRAGMA database_list['"]\s*\)/.test(tail)) {
+          continue;
+        }
+        hits.push({
+          line: clean.slice(0, m.index).split('\n').length,
+          detail: 'forbidden raw SQLite .prepare(...) query',
+        });
+      }
+      return hits;
+    };
+
+    // Self-check: catches node:sqlite imports, getBuiltinModule('node:sqlite'), and Kernel SQL .prepare(
+    // while ignoring comments and schema-agnostic PRAGMA database_list introspection.
+    assert.equal(findPlatformSqliteViolations("import type { DatabaseSync } from 'node:sqlite';").length, 2);
+    assert.equal(
+      findPlatformSqliteViolations("const mod = process.getBuiltinModule('node:sqlite');").length,
+      1,
+    );
+    assert.equal(
+      findPlatformSqliteViolations("db.prepare('SELECT id FROM actors').all();").length,
+      1,
+    );
+    assert.equal(
+      findPlatformSqliteViolations("db.prepare('PRAGMA database_list').all();").length,
+      0,
+    );
+    assert.equal(
+      findPlatformSqliteViolations("// DatabaseSync node:sqlite db.prepare('SELECT 1')\nexport const ok = 1;").length,
+      0,
+    );
+
+    const violations: string[] = [];
+    for (const file of platformFiles) {
+      const raw = readFileUtf8(file);
+      for (const hit of findPlatformSqliteViolations(raw)) {
+        violations.push(`  - ${relPath(file)}:${hit.line} (${hit.detail})`);
+      }
+    }
+
+    assert.equal(
+      violations.length,
+      0,
+      `Found forbidden SQLite/Kernel table access in packages/platform/src/ (relocate read-only SQL into @leaf/store):\n${violations.join('\n')}`,
+    );
+  });
 });

@@ -5,18 +5,16 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import {
+  DEFAULT_COMPACT_AT_TOKENS,
   clearLiveActorContextTelemetry,
   flushLiveActorContextTelemetry,
-  recordLiveActorContextTelemetry,
-  resetLiveActorContextTelemetryMemoryForTests,
-} from '../../platform/src/index.ts';
-import {
-  DEFAULT_COMPACT_AT_TOKENS,
   formatActorContextSummary,
   queryActorContextWatermark,
   queryActorObservation,
   queryActorObservationsBatch,
   queryActorStatusSnapshot,
+  recordLiveActorContextTelemetry,
+  resetLiveActorContextTelemetryMemoryForTests,
   resolveCompactThresholds,
 } from '../src/index.ts';
 

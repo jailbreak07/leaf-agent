@@ -22,6 +22,10 @@
       "@leaf/source": "./src/json.ts",
       "default": "./dist/json.js"
     },
+    "./live-context-telemetry": {
+      "@leaf/source": "./src/live-context-telemetry.ts",
+      "default": "./dist/live-context-telemetry.js"
+    },
     "./owner-inbox": {
       "@leaf/source": "./src/owner-inbox.ts",
       "default": "./dist/owner-inbox.js"

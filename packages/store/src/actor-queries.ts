@@ -1,52 +1,25 @@
 // Exact SQL GROUP BY actor aggregation & keyset cursor-based pagination helpers.
-// Shared across @leaf/gateway routes and @leaf/platform diagnostics so actor counts
-// and listings are never silently truncated at hardcoded limits (e.g. 1,000).
+// Owned by @leaf/store and shared with @leaf/gateway routes so actor counts and
+// listings are never silently truncated at hardcoded limits (e.g. 1,000).
 
 import os from 'node:os';
 import type { DatabaseSync } from 'node:sqlite';
+import type {
+  ActorAggregateSummary,
+  ActorModelAggregateRow,
+  CursorActorPage,
+  PaginatedActorItem,
+} from '../../platform/src/index.ts';
+
+export type {
+  ActorAggregateSummary,
+  ActorModelAggregateRow,
+  CursorActorPage,
+  PaginatedActorItem,
+};
 
 export const DEFAULT_ACTOR_PAGE_LIMIT = 100;
 export const MAX_ACTOR_PAGE_LIMIT = 500;
-
-export interface ActorModelAggregateRow {
-  model: string;
-  provider: string;
-  actors: number;
-  spentCents: number;
-}
-
-export interface ActorAggregateSummary {
-  total: number;
-  running: number;
-  idle: number;
-  exited: number;
-  byStatus: Record<string, number>;
-  byRole: Record<string, number>;
-  byEngine: Record<string, number>;
-  models: ActorModelAggregateRow[];
-}
-
-export interface PaginatedActorItem {
-  id: string;
-  kind: string;
-  name: string;
-  parent_id: string | null;
-  project_id: string | null;
-  status: string;
-  model: string | null;
-  work_dir: string | null;
-  budget_cents: number;
-  spent_cents: number;
-  updated_at: number;
-}
-
-export interface CursorActorPage {
-  items: PaginatedActorItem[];
-  total: number;
-  limit: number;
-  more: boolean;
-  nextCursor: string | null;
-}
 
 export interface ActorCursorSpec {
   updatedAt?: number;

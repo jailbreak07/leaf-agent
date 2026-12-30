@@ -21,9 +21,9 @@ import {
   resolveActorRoleModelPolicy,
   resolvePolicyFilePath,
   shouldRequireSandboxedDelegate,
-  sweepLiveActorContextTelemetrySidecarsAsync,
   type PolicySnapshot,
 } from '../../platform/src/index.ts';
+import { sweepLiveActorContextTelemetrySidecarsAsync } from './live-context-telemetry.ts';
 import { BoundaryClient } from './boundary-client.ts';
 import {
   readRuntimeSettings,
