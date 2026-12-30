@@ -744,6 +744,11 @@ function normalizeBuildSha(value: string | null): string | null {
   return stamped ? stamped[1]! : null;
 }
 
+// Desktop builds and release manifests may abbreviate the same Git commit.
+function sameCommit(a: string, b: string): boolean {
+  return a.startsWith(b) || b.startsWith(a);
+}
+
 function parseBuildTimestampMs(raw: unknown): number | null {
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
     return raw < 1e11 ? Math.trunc(raw * 1000) : Math.trunc(raw);
@@ -824,18 +829,23 @@ export async function checkDesktopUpdate(
   const env = ctx.env ?? process.env;
   const nowMs = ctx.now ? ctx.now() : Date.now();
   const checkedAt = new Date(nowMs).toISOString();
-  // A remote client may have the same version as the gateway but a different build.
-  const clientVersion = opts?.currentVersion;
-  const { appVersion, buildCommit } = clientVersion === undefined
-    ? await resolveAppVersionAndCommit(ctx)
-    : { appVersion: clientVersion, buildCommit: parseSemver(clientVersion)?.build ?? '' };
-  const currentSha = normalizeBuildSha(buildCommit);
-  const currentBuiltAtMs = clientVersion === undefined
-    ? resolveCurrentBuildTimestampMs(env, appVersion, ctx.config.buildId, buildCommit)
-    : parseBuildTimestampMs(buildCommit);
-  const currentBuildSeq = clientVersion === undefined ? resolveCurrentBuildSeq(env) : null;
+  const host = await resolveAppVersionAndCommit(ctx);
+  const appVersion = opts?.currentVersion ?? host.appVersion;
   const parsedCurrent = parseSemver(appVersion);
-  const currentVersion = parsedCurrent ? parsedCurrent.normalized : appVersion;
+  const currentVersion = parsedCurrent?.normalized ?? appVersion;
+  const buildCommit = opts?.currentVersion === undefined ? host.buildCommit : parsedCurrent?.build ?? '';
+  const currentSha = normalizeBuildSha(buildCommit);
+  const hostSha = normalizeBuildSha(host.buildCommit);
+  // Tauri sends version+sha even to its own gateway. Never borrow build ordering
+  // from the gateway for a different client or a version without a commit.
+  const useHostBuild = opts?.currentVersion === undefined || (
+    currentVersion === parseSemver(host.appVersion)?.normalized &&
+    currentSha !== null && hostSha !== null && sameCommit(currentSha, hostSha)
+  );
+  const currentBuiltAtMs = useHostBuild
+    ? resolveCurrentBuildTimestampMs(env, host.appVersion, ctx.config.buildId, host.buildCommit)
+    : parseBuildTimestampMs(buildCommit);
+  const currentBuildSeq = useHostBuild ? resolveCurrentBuildSeq(env) : null;
 
   function unavailable(
     status: 'disabled' | 'error' | 'offline',
@@ -1036,9 +1046,8 @@ export async function checkDesktopUpdate(
       const manifest = parsedManifest.manifest;
 
       const latestBuildSha = normalizeBuildSha(manifest.buildSha);
-      // The beta channel can republish a version. Either side may abbreviate the commit.
       const differentBuild = currentSha !== null && latestBuildSha !== null
-        && !currentSha.startsWith(latestBuildSha) && !latestBuildSha.startsWith(currentSha);
+        && !sameCommit(currentSha, latestBuildSha);
       const manifestBuiltAtMs = parseBuildTimestampMs(manifest.builtAt ?? manifest.publishedAt);
       const manifestBuildSeq = manifest.buildSeq ?? null;
       const olderOrSameBySeq =

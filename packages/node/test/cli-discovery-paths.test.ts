@@ -22,6 +22,29 @@ import { findNvmBinDirs } from '../src/scan/platform-paths.ts';
 import { makeTmpDir, writeExecutable, writeFile } from './helpers/tmp.ts';
 
 describe('Node CLI binary discovery, standard paths & desktop-bundle separation', () => {
+  it('bounds missing Windows CLI lookups to one PATH pass per name and stops at the scan deadline', () => {
+    const dirs = Array.from({ length: 70 }, (_, i) => `C:\\Tools${i}`);
+    let reads = 0;
+    const windowsFsOps: WindowsExecutableFsOps = {
+      readdirSync: () => { reads++; return []; },
+      statSync: () => ({ isFile: () => false }),
+      lstatSync: () => assert.fail('no aliases'),
+    };
+    const opts = {
+      platform: 'win32' as const, includeSystemDirs: false, skipCliAuthProbe: true,
+      env: { Path: dirs.join(';'), PATHEXT: '.EXE;.CMD' }, windowsFsOps,
+    };
+    const missing = scanCodingClis(opts);
+    assert.ok(missing.every(cli => !cli.found));
+    // Seven canonical names, the kimi-code fallback and the Gemini detection hint.
+    assert.ok(reads > 0 && reads <= dirs.length * 9, `unexpected directory reads: ${reads}`);
+    reads = 0;
+    const expired = scanCodingClis({ ...opts, cliScanDeadlineMs: 0 });
+    assert.equal(reads, 0);
+    assert.deepEqual(expired.map(cli => cli.id), missing.map(cli => cli.id));
+    assert.ok(expired.every(cli => cli.authStatus === 'unknown'));
+  });
+
   it('discovers canonical 7 CLIs, drops gemini/opencli, preserves clean POSIX symlinks, and never reads agy/opencode credentials', () => {
     const tmp = makeTmpDir('leaf-cli-discovery-');
     try {

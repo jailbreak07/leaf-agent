@@ -10,6 +10,7 @@ import {
   isCliProbeAuthCacheFresh,
   probeOfficialCliAuthStatusAsync,
   readCliProbeDiskCache,
+  resolveCliAuthProbeTimeoutMs,
   resolveHomeDir,
   resolvePlatformScanEnv,
   scanCodingClis,
@@ -80,6 +81,8 @@ export interface GatewayLocalToolsScanOptions {
   readonly skipCliAuthProbe?: boolean;
   readonly skipLocalModels?: boolean;
   readonly cliAuthProbeTimeoutMs?: number;
+  /** Shared wall-clock budget for PATH discovery and all auth probes, including pool homes. */
+  readonly cliScanDeadlineMs?: number;
   readonly localModelTimeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }
@@ -149,11 +152,18 @@ function mergeLiveProbeModels(
   return [{ id: configured, isDefault: true, source: 'local_config' }, ...liveModels];
 }
 
+function defaultScanBudgetMs(platform: NodeJS.Platform): number {
+  return platform === 'win32' ? 10_000 : 15_000;
+}
+
+const UNKNOWN_AUTH = { authState: 'unknown', locator: null, version: null } as const;
+
 async function probeCliAuthStatusAsync(
   cli: CodingCliDiscovery,
   opts: {
     readonly env: NodeJS.ProcessEnv;
     readonly platform: NodeJS.Platform;
+    readonly deadline: number;
     readonly timeoutOverrideMs?: number;
     readonly refresh?: boolean;
   },
@@ -165,11 +175,11 @@ async function probeCliAuthStatusAsync(
   readonly models?: readonly PassiveCliModelOption[];
 }> {
   const binaryPath = cli.binaryPath;
-  if (!binaryPath) return { authState: 'unknown', locator: null, version: null };
+  if (!binaryPath || performance.now() >= opts.deadline) return UNKNOWN_AUTH;
 
   const canonicalId = shortIdToCliCatalogId(cli.id);
   const spec = OFFICIAL_CLI_AUTH_STATUS_COMMANDS[cli.id];
-  if (!spec) return { authState: 'unknown', locator: null, version: null };
+  if (!spec) return UNKNOWN_AUTH;
 
   // Reuse a fresh short-TTL live `agy models` / `cli-models` probe to avoid running
   // duplicate slow `agy models` invocations back-to-back during onboarding.
@@ -195,13 +205,31 @@ async function probeCliAuthStatusAsync(
   // Always run the live non-blocking official CLI auth-status probe on rescan so external
   // terminal logouts or OAuth token expiry are detected immediately rather than masked for 24h
   // by the binary-fingerprint disk cache.
-  const probed = await probeOfficialCliAuthStatusAsync(cli.id, binaryPath, {
-    homeDir,
-    env: opts.env,
-    platform: opts.platform,
-    preserveAmbientProviderKeys: allowsLocalAmbientCliEnv(opts.env),
-    cliAuthProbeTimeoutMs: opts.timeoutOverrideMs,
+  const remaining = Math.ceil(opts.deadline - performance.now());
+  if (remaining <= 0) return UNKNOWN_AUTH;
+  const controller = new AbortController();
+  const expired = Promise.withResolvers<null>();
+  // A per-process timeout starts over for every pool home. Stop the whole chain
+  // at the scan deadline without waiting for child exit or inherited pipes.
+  const timer = setTimeout(() => {
+    expired.resolve(null);
+    controller.abort();
+  }, remaining);
+  const timeoutMs = resolveCliAuthProbeTimeoutMs(cli.id, {
+    binaryPath, platform: opts.platform, timeoutOverrideMs: opts.timeoutOverrideMs,
   });
+  const probed = await Promise.race([
+    expired.promise,
+    probeOfficialCliAuthStatusAsync(cli.id, binaryPath, {
+      homeDir,
+      env: opts.env,
+      platform: opts.platform,
+      preserveAmbientProviderKeys: allowsLocalAmbientCliEnv(opts.env),
+      cliAuthProbeTimeoutMs: Math.min(remaining, timeoutMs),
+      signal: controller.signal,
+    }),
+  ]).finally(() => clearTimeout(timer));
+  if (!probed || performance.now() >= opts.deadline) return UNKNOWN_AUTH;
 
   if (probed.status === 'unauthenticated') {
     if (canonicalId) {
@@ -285,8 +313,10 @@ async function probeCliAuthStatusAsync(
 export async function scanGatewayLocalTools(
   opts: GatewayLocalToolsScanOptions = {},
 ): Promise<GatewayLocalToolsScanResult> {
-  const started = Date.now();
+  const started = performance.now();
   const platform = opts.platform ?? process.platform;
+  const deadline = started + (opts.cliScanDeadlineMs ?? defaultScanBudgetMs(platform));
+  const remainingMs = () => Math.max(0, Math.ceil(deadline - performance.now()));
   const rawEnv = opts.env ?? process.env;
   const includeSystemDirs = opts.includeSystemDirs ?? true;
   const scanEnv =
@@ -296,10 +326,10 @@ export async function scanGatewayLocalTools(
 
   // Start async loopback local-model probes immediately in parallel with fast synchronous CLI PATH scan
   const localModelsPromise = scanLocalModels({
-    skipLocalModels: opts.skipLocalModels,
+    skipLocalModels: opts.skipLocalModels || remainingMs() === 0,
     env: scanEnv,
     platform,
-    localModelTimeoutMs: opts.localModelTimeoutMs ?? 600,
+    localModelTimeoutMs: Math.min(opts.localModelTimeoutMs ?? 600, remainingMs()),
     fetchFn: opts.fetchImpl,
   });
 
@@ -308,6 +338,7 @@ export async function scanGatewayLocalTools(
     platform,
     includeSystemDirs,
     skipCliAuthProbe: true,
+    cliScanDeadlineMs: remainingMs(),
   });
 
   const skipAuthProbe =
@@ -328,6 +359,7 @@ export async function scanGatewayLocalTools(
       const probed = await probeCliAuthStatusAsync(cli, {
         env: scanEnv,
         platform,
+        deadline,
         timeoutOverrideMs: opts.cliAuthProbeTimeoutMs,
         refresh: opts.refresh,
       });
@@ -424,7 +456,7 @@ export async function scanGatewayLocalTools(
     ok: true,
     platform: mapNodePlatformToUi(platform),
     scannedAt: new Date().toISOString(),
-    scanLatencyMs: Math.max(1, Date.now() - started),
+    scanLatencyMs: Math.max(1, Math.round(performance.now() - started)),
     codingClis,
     localModels,
   };
@@ -633,6 +665,7 @@ async function readInventory(
   ctx: RouteRequest['ctx'], scan: GatewayLocalToolsScanner, quick: boolean, refresh: boolean,
 ): Promise<GatewayLocalToolsScanResult> {
   const { store } = ctx;
+  const deadline = performance.now() + defaultScanBudgetMs(process.platform);
   // The recovered shell PATH may differ from the one used by the early quick scan,
   // but never block HTTP onboarding past client fetch timeouts if shell hydration stalls.
   let envReadySettled = true;
@@ -665,8 +698,12 @@ async function readInventory(
       platform: process.platform,
       fetchImpl: ctx.fetchImpl,
       refresh,
-      ...(process.platform === 'win32' && !quick ? { cliScanDeadlineMs: 10_000, localModelTimeoutMs: 1_200 } : {}),
-      ...(quick ? { skipCliAuthProbe: true, localModelTimeoutMs: 350 } : {}),
+      ...(quick
+        ? { skipCliAuthProbe: true, localModelTimeoutMs: 350 }
+        : {
+            cliScanDeadlineMs: Math.max(0, Math.ceil(deadline - performance.now())),
+            ...(process.platform === 'win32' ? { localModelTimeoutMs: 1_200 } : {}),
+          }),
     }),
   };
   cache.set(store, entry);

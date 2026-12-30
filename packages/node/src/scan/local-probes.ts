@@ -18,6 +18,7 @@ import {
   readPathEnv,
   redactSecrets,
   resolveWindowsDirectLaunch,
+  reapExitedProcessGroup,
   reapProcessTree,
   stripAnsiEscapeSequences,
   withCliRuntimeOnPath,
@@ -505,6 +506,7 @@ async function defaultOfficialCliAuthProbeAsync(
   req: CliAuthStatusProbeRequest,
   signal?: AbortSignal,
 ): Promise<CliAuthStatusProbeOutput | null> {
+  if (signal?.aborted) return null;
   const launch = prepareOfficialCliAuthLaunch(req);
   if (!launch) return null;
 
@@ -512,7 +514,6 @@ async function defaultOfficialCliAuthProbeAsync(
     let child;
     try {
       child = spawn(launch.bin, launch.args, {
-        signal,
         detached: process.platform !== 'win32',
         env: launch.pairedEnv,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -527,7 +528,6 @@ async function defaultOfficialCliAuthProbeAsync(
     const stderr: Buffer[] = [];
     let totalBytes = 0;
     let timedOut = false;
-    let escalationCancel: (() => void) | null = null;
     let killTimer: ReturnType<typeof setTimeout> | null = null;
     const append = (target: Buffer[], chunk: Buffer): void => {
       if (totalBytes >= MAX_CLI_AUTH_PROBE_BUFFER_BYTES) return;
@@ -539,48 +539,54 @@ async function defaultOfficialCliAuthProbeAsync(
     child.stdout?.on('data', (chunk: Buffer) => append(stdout, Buffer.from(chunk)));
     child.stderr?.on('data', (chunk: Buffer) => append(stderr, Buffer.from(chunk)));
     child.stdin?.end();
+    // Own cancellation here. Passing signal to spawn would kill a Windows
+    // shim before taskkill /T could follow its children.
     const terminate = (): void => {
-      if (!child.pid) return;
-      escalationCancel = reapProcessTree(child.pid, {
-        detached: process.platform !== 'win32',
-        graceMs: 50,
-      });
-    };
-    const timeoutTimer = setTimeout(() => {
+      if (timedOut) return;
       timedOut = true;
-      terminate();
-      // Ensure a platform that ignores SIGTERM never keeps this probe pending.
+      clearTimeout(timeoutTimer);
+      signal?.removeEventListener('abort', terminate);
+      if (process.platform === 'win32') {
+        // The live child handle identifies this process. Avoid synchronous
+        // PowerShell identity queries on the request's timeout path.
+        if (child.exitCode === null && child.signalCode === null) {
+          reapExitedProcessGroup(child.pid, { platform: 'win32' });
+        }
+      } else {
+        // Keep the verified group escalation even if the leader exits first.
+        reapProcessTree(child.pid, { detached: true, graceMs: 50 });
+      }
       killTimer = setTimeout(() => {
         if (child.exitCode === null && child.signalCode === null) {
           try { child.kill('SIGKILL'); } catch { /* already exited */ }
         }
-      }, 100);
+      }, process.platform === 'win32' ? 1_000 : 100);
       killTimer.unref?.();
-    }, req.timeoutMs);
-    timeoutTimer.unref?.();
-    const onAbort = () => {
-      timedOut = true;
-      terminate();
+      // A grandchild can hold either pipe open after the launcher exits.
+      child.stdout.destroy();
+      child.stderr.destroy();
+      resolve({ exitCode: null, stdout: '', stderr: '', timedOut: true });
     };
-    signal?.addEventListener('abort', onAbort, { once: true });
+    const timeoutTimer = setTimeout(terminate, req.timeoutMs);
+    timeoutTimer.unref?.();
+    signal?.addEventListener('abort', terminate, { once: true });
     const finish = (code: number | null, signalName: NodeJS.Signals | null): void => {
       clearTimeout(timeoutTimer);
       if (killTimer) clearTimeout(killTimer);
-      escalationCancel?.();
-      signal?.removeEventListener('abort', onAbort);
+      signal?.removeEventListener('abort', terminate);
+      if (timedOut) return;
       resolve({
         exitCode: code,
         stdout: Buffer.concat(stdout).toString('utf8'),
         stderr: Buffer.concat(stderr).toString('utf8'),
-        ...(timedOut || signalName === 'SIGTERM' || signalName === 'SIGKILL' ? { timedOut: true } : {}),
+        ...(signalName === 'SIGTERM' || signalName === 'SIGKILL' ? { timedOut: true } : {}),
       });
     };
     child.once('error', (err: NodeJS.ErrnoException) => {
       if (err.code === 'ENOENT' || err.code === 'EACCES' || err.code === 'ENOEXEC') {
         clearTimeout(timeoutTimer);
         if (killTimer) clearTimeout(killTimer);
-        escalationCancel?.();
-        signal?.removeEventListener('abort', onAbort);
+        signal?.removeEventListener('abort', terminate);
         resolve(null);
       }
     });
@@ -641,6 +647,7 @@ interface OfficialCliAuthProbeOptions {
   cliAuthProbe?: CliAuthStatusProber;
   skipCliAuthProbe?: boolean;
   cliAuthProbeTimeoutMs?: number;
+  deadline?: number;
   preserveAmbientProviderKeys?: boolean;
 }
 
@@ -763,12 +770,18 @@ export function probeOfficialCliAuthStatus(
   let firstProbeError: string | undefined;
 
   for (const candidate of resolveEffectiveCliAuthProbeHomeCandidates(cliId, opts)) {
+    if (opts.deadline !== undefined && performance.now() >= opts.deadline) return { status: 'unknown', locator: null };
     const req = buildCandidateAuthProbeRequest(cliId, binaryPath, spec, opts, candidate);
     if (!req) {
       sawUnknown = true;
       continue;
     }
     let out: CliAuthStatusProbeOutput | null = null;
+    if (opts.deadline !== undefined) {
+      const remaining = Math.ceil(opts.deadline - performance.now());
+      if (remaining <= 0) return { status: 'unknown', locator: null };
+      req.timeoutMs = Math.min(req.timeoutMs, remaining);
+    }
     try {
       out = probeFn(req);
     } catch {
@@ -1030,7 +1043,8 @@ function buildCodingCliDiscoveryRecord(
     env: NodeJS.ProcessEnv;
     includeSystemDirs: boolean;
     preserveAmbientProviderKeys: boolean;
-    windowsFsOps?: WindowsExecutableFsOps;
+    deadline: number;
+    findBinaries: (name: string, fallbackNames?: readonly string[], firstOnly?: boolean) => string[];
   },
 ): CodingCliDiscovery {
   const authStatus = binaryPath !== null ? probeResult.status : 'unknown';
@@ -1044,8 +1058,9 @@ function buildCodingCliDiscoveryRecord(
       : undefined;
 
   const hasCredentialFile = authStatus === 'authenticated';
-  const ideInstallPath =
-    spec.detectCompanionIde?.(ctx.homeDir, ctx.dirs, ctx.platform, ctx.env, ctx.includeSystemDirs) ?? null;
+  const ideInstallPath = performance.now() < ctx.deadline
+    ? spec.detectCompanionIde?.(ctx.homeDir, ctx.dirs, ctx.platform, ctx.env, ctx.includeSystemDirs) ?? null
+    : null;
   const ideDetected = ideInstallPath !== null;
   const isolatedAuth = binaryPath && !hasCredentialFile && detectLocalCliAuthEnvVar(spec.id, ctx.env, ctx.platform);
   const authHint = isolatedAuth
@@ -1063,7 +1078,7 @@ function buildCodingCliDiscoveryRecord(
   // Gemini CLI has its own protocol. Never run it as an agy login probe or
   // offer its path to the runtime as an Antigravity executable.
   const geminiCliDetected = spec.id === 'agy' && !binaryPath &&
-    Boolean(lookupBinaryOnPath('gemini', ctx.env, ctx.platform, ctx.windowsFsOps));
+    ctx.findBinaries('gemini', [], true).length > 0;
   const probeCrashNote = binaryPath !== null && !hasCredentialFile ? probeResult.probeError : undefined;
   const detectionNote =
     probeCrashNote && baseDetectionNote
@@ -1071,7 +1086,7 @@ function buildCodingCliDiscoveryRecord(
       : (probeCrashNote ?? baseDetectionNote);
 
   const modelCatalog =
-    binaryPath !== null
+    binaryPath !== null && performance.now() < ctx.deadline
       ? getPassiveCliModelCatalog(spec.id, { homeDir: ctx.homeDir, env: ctx.env, platform: ctx.platform })
       : null;
   const suggestedModels = (() => {
@@ -1108,57 +1123,6 @@ function buildCodingCliDiscoveryRecord(
       detectionNote: 'Found Gemini CLI (gemini). Leaf requires Antigravity CLI (agy). Install agy and sign in, or choose another engine.',
     } : detectionNote ? { detectionNote } : {}),
   };
-}
-
-function resolveCodingCliBinary(
-  spec: CodingCliSpec,
-  env: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform,
-  windowsFsOps?: WindowsExecutableFsOps,
-): string | null {
-  let rawBinaryPath = lookupBinaryOnPath(spec.binaryName, env, platform, windowsFsOps);
-  if (rawBinaryPath === null && spec.fallbackBinaryNames) {
-    for (const fallbackBin of spec.fallbackBinaryNames) {
-      rawBinaryPath = lookupBinaryOnPath(fallbackBin, env, platform, windowsFsOps);
-      if (rawBinaryPath !== null) break;
-    }
-  }
-  return rawBinaryPath && spec.id === 'agy' && isMisidentifiedAgyBinary(rawBinaryPath)
-    ? null
-    : rawBinaryPath;
-}
-
-function resolveCodingCliBinaries(
-  spec: CodingCliSpec,
-  env: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform,
-  windowsFsOps?: WindowsExecutableFsOps,
-): string[] {
-  const names = [spec.binaryName, ...(spec.fallbackBinaryNames ?? [])];
-  const separator = platform === 'win32' ? ';' : ':';
-  const pathKey = platform === 'win32'
-    ? (Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH')
-    : 'PATH';
-  const rawPath = platform === 'win32' ? readPathEnv(env, 'win32') : (env[pathKey] ?? '');
-  const entries = rawPath.split(separator).map((entry) => entry.trim()).filter(Boolean);
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (let i = 0; i < entries.length; i += 1) {
-    const suffix = entries.slice(i).join(separator);
-    const suffixEnv = { ...env, [pathKey]: suffix };
-    for (const name of names) {
-      const resolved = lookupBinaryOnPath(name, suffixEnv, platform, windowsFsOps);
-      if (!resolved || (spec.id === 'agy' && isMisidentifiedAgyBinary(resolved)) || seen.has(resolved)) continue;
-      seen.add(resolved);
-      out.push(resolved);
-    }
-  }
-  // Absolute configured binaries and PATH-less test environments still get one probe attempt.
-  if (out.length === 0) {
-    const resolved = resolveCodingCliBinary(spec, env, platform, windowsFsOps);
-    if (resolved) out.push(resolved);
-  }
-  return out;
 }
 
 function deduplicateCliBinaryTargets(candidates: readonly string[], platform: NodeJS.Platform): string[] {
@@ -1293,6 +1257,7 @@ function withUserNpmInstallBinsOnPath(
 }
 
 function buildCodingCliScanContext(opts: ScanCodingClisOptions) {
+  const deadline = performance.now() + (opts.cliScanDeadlineMs ?? Infinity);
   const rawEnv = opts.env ?? process.env;
   const platform = opts.platform ?? process.platform;
   const preserveAmbientProviderKeys =
@@ -1303,6 +1268,23 @@ function buildCodingCliScanContext(opts: ScanCodingClisOptions) {
   const includeSystemDirs =
     opts.includeSystemDirs ?? (getEnvVar(rawEnv, 'LEAF_SCAN_SKIP_SYSTEM_DIRS', platform)?.trim() !== '1');
   const env = withUserNpmInstallBinsOnPath(rawEnv, opts, homeDir, dirs, platform, includeSystemDirs);
+  // Resolve each directory once per name. Searching every suffix of PATH made
+  // a missing tool quadratic, especially expensive with Windows directory listings.
+  const entries = readPathEnv(env, platform).split(platform === 'win32' ? ';' : ':').filter(Boolean);
+  const PATHEXT = getEnvVar(env, 'PATHEXT', platform);
+  function findBinaries(name: string, fallbackNames: readonly string[] = [], firstOnly = false): string[] {
+    const found = new Set<string>();
+    for (const binary of [name, ...fallbackNames]) {
+      for (const dir of entries) {
+        if (performance.now() >= deadline) return [...found];
+        const resolved = lookupBinaryOnPath(binary, { PATH: dir, PATHEXT }, platform, opts.windowsFsOps);
+        if (!resolved || (binary === 'agy' && isMisidentifiedAgyBinary(resolved))) continue;
+        if (firstOnly) return [resolved];
+        found.add(resolved);
+      }
+    }
+    return [...found];
+  }
   const probeOpts: OfficialCliAuthProbeOptions = {
     homeDir,
     env,
@@ -1310,6 +1292,7 @@ function buildCodingCliScanContext(opts: ScanCodingClisOptions) {
     cliAuthProbe: opts.cliAuthProbe,
     skipCliAuthProbe: opts.skipCliAuthProbe,
     cliAuthProbeTimeoutMs: opts.cliAuthProbeTimeoutMs,
+    deadline,
     preserveAmbientProviderKeys,
   };
   return {
@@ -1320,7 +1303,8 @@ function buildCodingCliScanContext(opts: ScanCodingClisOptions) {
       env,
       includeSystemDirs,
       preserveAmbientProviderKeys,
-      windowsFsOps: opts.windowsFsOps,
+      deadline,
+      findBinaries,
     },
     probeOpts,
   };
@@ -1335,7 +1319,7 @@ function buildCodingCliScanContext(opts: ScanCodingClisOptions) {
 export function scanCodingClis(opts: ScanCodingClisOptions = {}): CodingCliDiscovery[] {
   const { ctx, probeOpts } = buildCodingCliScanContext(opts);
   return CODING_CLI_SPECS.map((spec) => {
-    const candidates = resolveCodingCliBinaries(spec, ctx.env, ctx.platform, opts.windowsFsOps);
+    const candidates = ctx.findBinaries(spec.binaryName, spec.fallbackBinaryNames, opts.skipCliAuthProbe);
     const selected = candidates.length > 0
       ? chooseBestCliProbeResult(candidates.map((binaryPath) => ({
           binaryPath,
@@ -1352,11 +1336,14 @@ export function scanCodingClis(opts: ScanCodingClisOptions = {}): CodingCliDisco
  * concurrently via `Promise.all` without blocking the Node.js event loop.
  */
 export async function scanCodingClisAsync(opts: ScanCodingClisOptions = {}): Promise<CodingCliDiscovery[]> {
-  const { ctx, probeOpts } = buildCodingCliScanContext(opts);
+  const { ctx, probeOpts } = buildCodingCliScanContext({
+    ...opts,
+    cliScanDeadlineMs: Math.min(opts.cliScanDeadlineMs ?? DEFAULT_CLI_SCAN_DEADLINE_MS, 15_000),
+  });
   const candidates = CODING_CLI_SPECS.map((spec) => ({
     spec,
     binaries: deduplicateCliBinaryTargets(
-      resolveCodingCliBinaries(spec, ctx.env, ctx.platform, opts.windowsFsOps),
+      ctx.findBinaries(spec.binaryName, spec.fallbackBinaryNames, opts.skipCliAuthProbe),
       ctx.platform,
     ),
   }));
@@ -1364,7 +1351,7 @@ export async function scanCodingClisAsync(opts: ScanCodingClisOptions = {}): Pro
   const controller = new AbortController();
   let next = 0;
   const runWorker = async (): Promise<void> => {
-    while (!controller.signal.aborted) {
+    while (!controller.signal.aborted && performance.now() < ctx.deadline) {
       const index = next++;
       const item = candidates[index];
       if (!item) return;
@@ -1380,13 +1367,14 @@ export async function scanCodingClisAsync(opts: ScanCodingClisOptions = {}): Pro
     }
   };
   const workers = Array.from({ length: Math.min(CLI_SCAN_MAX_CONCURRENCY, candidates.length) }, () => runWorker());
-  const deadlineMs = Math.max(100, Math.min(opts.cliScanDeadlineMs ?? DEFAULT_CLI_SCAN_DEADLINE_MS, 15_000));
-  const deadline = new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, deadlineMs);
-    timer.unref?.();
-  });
-  await Promise.race([Promise.all(workers), deadline]);
-  controller.abort();
+  const expired = Promise.withResolvers<void>();
+  const timer = setTimeout(expired.resolve, Math.max(0, ctx.deadline - performance.now()));
+  try {
+    await Promise.race([Promise.all(workers), expired.promise]);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
   return candidates.map((item, index) => results[index] ?? buildCodingCliDiscoveryRecord(
     item.spec,
     item.binaries[0] ?? null,
@@ -1482,17 +1470,20 @@ async function probeLocalModelEndpoint(
 ): Promise<LocalModelEndpointDiscovery> {
   const started = now();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  timer.unref?.();
+  const expired = Promise.withResolvers<never>();
+  const timer = setTimeout(() => {
+    controller.abort();
+    expired.reject(controller.signal.reason);
+  }, timeoutMs);
 
   try {
     const url = `${baseUrl.replace(/\/+$/, '')}${endpointPath}`;
-    const res = await fetchFn(url, {
+    const res = await Promise.race([expired.promise, fetchFn(url, {
       method: 'GET',
       redirect: 'manual',
       signal: controller.signal,
       headers: { Accept: 'application/json' },
-    });
+    })]);
     const latencyMs = Math.max(0, now() - started);
     if (!res.ok) {
       return {
@@ -1505,7 +1496,7 @@ async function probeLocalModelEndpoint(
         tier: 'tier1Safe',
       };
     }
-    const body = (await res.json()) as Record<string, unknown>;
+    const body = (await Promise.race([expired.promise, res.json()])) as Record<string, unknown>;
     const models: string[] = [];
     if (provider === 'ollama' && Array.isArray(body?.models)) {
       for (const m of body.models) {
