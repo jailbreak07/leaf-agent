@@ -4,6 +4,7 @@ import { Moon, Sun } from "lucide-react";
 import type { ThemeMode } from "@/core/protocol/types.ts";
 import { isMacOsTauriDesktop, modKeyLabel, resolveEffectiveTheme } from "@/core/state/platform.ts";
 import { apiFetch } from "@/data/api.ts";
+import { useConnectionNotice } from "@/data/connection-notice.ts";
 import { useOwnerRail } from "@/data/owner-rail.ts";
 import { syncStore, useSyncSlice, type SyncStore } from "@/data/sync-store.ts";
 import { Button, LeafMark } from "@/ui/primitives/index.ts";
@@ -24,10 +25,10 @@ function readExternalChannelWarning(health: GatewayHealth): ExternalChannelWarni
 export function TopBar({ onNavChange, theme, onThemeChange, onOpenCommandPalette, mainChat = false, store = syncStore }: {
 	onNavChange?: (nav: "overview") => void; theme: ThemeMode; onThemeChange?: (next: ThemeMode) => void; onOpenCommandPalette?: () => void; mainChat?: boolean; store?: SyncStore;
 }) {
-	const count = useOwnerRail(store)?.counts.pending ?? 0, connection = useSyncSlice((s) => s.getConnectionStatus(), Object.is, store);
+	const count = useOwnerRail(store)?.counts.pending ?? 0, transport = useSyncSlice((s) => s.getConnectionStatus(), Object.is, store);
 	const [externalChannelWarning, setExternalChannelWarning] = useState<ExternalChannelWarning>(null);
 	useEffect(() => {
-		if (connection !== "open") {
+		if (transport !== "open") {
 			setExternalChannelWarning(null);
 			return;
 		}
@@ -42,7 +43,8 @@ export function TopBar({ onNavChange, theme, onThemeChange, onOpenCommandPalette
 		};
 		let timer = setTimeout(read, 1_500);
 		return () => { clearTimeout(timer); controller.abort(); };
-	}, [connection]);
+	}, [transport]);
+	const connection = useConnectionNotice(store, false);
 	const connMeta = connection === "open" ? { label: "连接正常", dot: "bg-ok" } : connection === "offline" || connection === "auth_required" ? { label: "已离线", dot: "bg-danger" } : connection === "idle" ? null : { label: "连接中", dot: "bg-warn animate-breathe" };
 	const isDark = resolveEffectiveTheme(theme) === "dark", macOverlay = isMacOsTauriDesktop(), drag = macOverlay ? "" : undefined;
 	return <header data-topbar="" data-touch-compact="" data-macos-traffic-inset={macOverlay ? "true" : undefined} data-tauri-drag-region={drag}

@@ -112,7 +112,10 @@ describe("Deliverable selection quote, one-click copy, download/export, and libr
 		await act(async () => document.querySelector<HTMLButtonElement>("[data-artifact-annotation-selection]")!.click());
 		const input = container.querySelector<HTMLTextAreaElement>("[data-artifact-annotation-rail] textarea")!;
 		fireEvent.change(input, { target: { value: "Check the source" } });
+		const batchActions = () => container.querySelectorAll("[data-artifact-annotation-rail] footer button");
+		expect(batchActions()).toHaveLength(0);
 		fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+		expect(batchActions()).toHaveLength(2);
 		const queued = readDraftState(key).annotations;
 		expect(queued).toMatchObject([{ sourceId: tab.path, quote: "sample", comment: "Check the source" }]);
 		act(() => { writeDraft(key, "Updated reply"); });
