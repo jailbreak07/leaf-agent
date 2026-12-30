@@ -1,6 +1,6 @@
 export { monitorSilentTools } from "./delegate/tool-activity.ts";
 export { pruneMissingWorktreeMetadata } from "./worktree/git-lock.ts";
-export { resolveNamedHeadRef } from "./worktree/archive-inspect-git.ts";
+export { resolveNamedHeadRef, spawnGit } from "./worktree/archive-inspect-git.ts";
 export { reapForegroundGroups } from "./tools/foreground-groups.ts";
 
 export {

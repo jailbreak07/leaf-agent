@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ExecdClient, ExecdWorktreeGcParams, OrphanWorktreeGcReport } from '../../execd/src/index.ts';
 import { tryLockHostWriteback } from '../../kernel/src/index.ts';
-import { isManagedWorktreePath, parseActorWorkspaceBindingJson, renameWithRetrySync, runHardenedGit, withFileLock } from '../../platform/src/index.ts';
+import { isManagedWorktreePath, renameWithRetrySync, TERMINAL_WORKTREE_ACTOR_STATUSES, withFileLock } from '../../platform/src/index.ts';
 import type { BoundaryClient } from './boundary-client.ts';
 import { errorMessage, getErrnoCode } from './runner-primitives.ts';
 import type { ReadOnlyLocalStore } from './store-ro.ts';
@@ -20,54 +20,11 @@ export const DEFAULT_RUNNER_WORKTREE_GC_RPC_TIMEOUT_MS = 10_000;
 export const DEFAULT_GC_COORDINATOR_LOCK_TIMEOUT_MS = 150;
 export const DEFAULT_GC_COORDINATOR_LOCK_STALE_MS = 10 * 60 * 1000;
 
-const TERMINAL_ACTOR_STATUSES = new Set(['exited', 'closed', 'killed']);
-
 interface GcActor {
   id: string;
   status: string;
   workDir?: string | null;
   workspace?: { kind?: string; root?: string; repo?: string; branch?: string } | null;
-}
-
-async function gcGit(dir: string, ...args: string[]): Promise<string> {
-  const result = await runHardenedGit(dir, args, { timeoutMs: 1500, maxBytes: 256 * 1024 });
-  if (!result.ok || result.truncatedBytes) throw new Error('Incomplete worktree Git probe');
-  return result.stdout.toString('utf8').trim();
-}
-
-// Only run Git for terminal worktree bindings, with bounded parallelism per pass.
-// Any timeout, output overflow or unreadable checkout keeps the binding protected.
-async function protectedTerminalWorktrees(actors: GcActor[]): Promise<GcActor[]> {
-  const protectedActors: GcActor[] = [];
-  const bases = new Map<string, Promise<string>>();
-  const pending = actors.filter(a => TERMINAL_ACTOR_STATUSES.has(a.status) && a.workspace?.kind === 'worktree');
-  let next = 0;
-  async function inspect(): Promise<void> {
-    while (next < pending.length) {
-      const actor = pending[next++]!;
-      const ws = actor.workspace!;
-      if (!ws.root || !ws.repo) continue;
-      try {
-        const root = path.resolve(ws.root);
-        const repo = path.resolve(ws.repo);
-        if (!(await fs.promises.lstat(root)).isDirectory() ||
-            await gcGit(root, 'status', '--porcelain=v1', '--untracked-files=normal')) {
-          protectedActors.push(actor);
-          continue;
-        }
-        const head = await gcGit(root, 'rev-parse', '--verify', 'HEAD^{commit}');
-        const base = bases.get(repo) ?? gcGit(repo, 'rev-parse', '--verify', 'HEAD^{commit}');
-        bases.set(repo, base);
-        const baseOid = await base;
-        if (!head || !baseOid) protectedActors.push(actor);
-        else if (head !== baseOid) await gcGit(repo, 'merge-base', '--is-ancestor', head, baseOid);
-      } catch {
-        protectedActors.push(actor);
-      }
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(4, pending.length) }, inspect));
-  return protectedActors;
 }
 
 function safeRealpathOrResolve(p: string): string {
@@ -324,14 +281,16 @@ export async function collectAuthoritativeActiveWorktrees(deps: {
       ? deps.actorListTimeoutMs
       : DEFAULT_RUNNER_WORKTREE_GC_RPC_TIMEOUT_MS;
   let res: { actors?: GcActor[] } | null;
-  // Ask the Kernel for terminal bindings too. A worktree owned by a recently
-  // exited actor can still contain untracked or unmerged work that must stay
-  // protected until the Git check below proves it is safe to prune.
+  // Only non-terminal actors (running, idle, held, etc.) and active leases belong in
+  // `activeWorktrees`. Terminal workers (`exited`, `closed`, `killed`) are handed off to
+  // downstream pruners, which enforce grace-period protection, merge-equivalence checks,
+  // and 30-day soft-archival (`refs/leaf/archive/*`) before reclaiming disk space.
   const db = deps.store?.db;
   try {
     res = await requestWithTimeout(
       deps.client.request<{ actors?: GcActor[] }>({
         op: 'actor.list',
+        filter: { activeOnly: true },
       }),
       timeoutMs,
       'actor.list',
@@ -361,32 +320,37 @@ export async function collectAuthoritativeActiveWorktrees(deps: {
     };
   }
 
-  // During deletion keep all initial protections, including workers that have
-  // recently stopped (exited/killed/closed). Refresh live actors and leases without Git under the lock.
+  // Keep any initial active protections across mid-pass live rechecks while refreshing
+  // active actors and leases. Never classify terminal workers as active.
   const activeSet = new Set(deps.initial?.activeWorktrees);
   const activeActorIds = new Set(deps.initial?.activeActorIds);
   const activeBranches = new Set(deps.initial?.activeBranches);
   const sourceRepos = new Set(deps.initial?.sourceRepos);
-  const actors = res.actors.filter(actor => !TERMINAL_ACTOR_STATUSES.has(actor.status));
-  if (!deps.initial) {
-    let terminal = res.actors;
-    if (db) {
-      try {
-        const rows = db.prepare(
-          `SELECT id, status, work_dir, workspace_json FROM actors
-           WHERE status IN ('exited', 'closed', 'killed') AND workspace_json IS NOT NULL
-             AND json_valid(workspace_json) AND json_extract(workspace_json, '$.kind') = 'worktree'
-           ORDER BY updated_at DESC`,
-        ).all() as Array<{ id: string; status: string; work_dir: string | null; workspace_json: string }>;
-        terminal = rows.map(row => ({
-          id: row.id, status: row.status, workDir: row.work_dir,
-          workspace: parseActorWorkspaceBindingJson(row.workspace_json),
-        }));
-      } catch (err) {
-        return { ok: false, reason: 'actor_list_failed', error: errorMessage(err) };
+  const actors: GcActor[] = [];
+  for (const actor of res.actors) {
+    if (TERMINAL_WORKTREE_ACTOR_STATUSES.has(actor.status)) {
+      if (actor.workspace?.kind === 'worktree' && typeof actor.workspace.repo === 'string' && actor.workspace.repo.trim() !== '') {
+        sourceRepos.add(actor.workspace.repo.trim());
       }
+      continue;
     }
-    actors.push(...await protectedTerminalWorktrees(terminal));
+    actors.push(actor);
+  }
+  if (db && !deps.initial) {
+    try {
+      const rows = db.prepare(
+        `SELECT DISTINCT json_extract(workspace_json, '$.repo') AS repo FROM actors
+         WHERE status IN ('exited', 'closed', 'killed') AND workspace_json IS NOT NULL
+           AND json_valid(workspace_json) AND json_extract(workspace_json, '$.kind') = 'worktree'`,
+      ).all() as Array<{ repo?: string | null }>;
+      for (const row of rows) {
+        if (typeof row.repo === 'string' && row.repo.trim() !== '') {
+          sourceRepos.add(row.repo.trim());
+        }
+      }
+    } catch {
+      // Best-effort repo discovery for orphan branch/archive expiry; active protection comes from Kernel/leases.
+    }
   }
   for (const actor of actors) {
     if (typeof actor.id === 'string' && actor.id.trim() !== '') {

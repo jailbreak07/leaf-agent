@@ -83,9 +83,9 @@ async function listRefs(repoDir: string, prefix: string): Promise<string[]> {
   return out ? out.split('\n').map((s) => s.trim()).filter(Boolean) : [];
 }
 
-describe('Terminal worktree retention for killed/closed/exited actors during WorktreeGcCoordinator scans', () => {
-  it('retains killed and closed worktrees with unmerged commits or uncommitted dirty files while pruning clean merged ones', async () => {
-    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-term-wt-retain-'));
+describe('Terminal worktree lifecycle during WorktreeGcCoordinator scans', () => {
+  it('archives and prunes expired terminal unmerged/dirty worktrees, prunes squash/rebase/switched-branch merged ones without archive bloat, and protects active/held/recent worktrees', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-term-wt-gc-'));
     const repoDir = path.join(tmp, 'repo');
     const baseDir = path.join(tmp, 'worktrees');
     const dbPath = path.join(tmp, 'state.db');
@@ -124,7 +124,7 @@ describe('Terminal worktree retention for killed/closed/exited actors during Wor
 
       const driver = createWorktreeDriver('git', baseDir);
 
-      // 1. Killed actor with an unmerged commit.
+      // 1. Killed actor with an unmerged commit (expired -> soft-archived + pruned).
       const killedCommitted = await driver.create({
         sourceDir: repoDir,
         id: 'w-killed-unmerged',
@@ -134,7 +134,7 @@ describe('Terminal worktree retention for killed/closed/exited actors during Wor
       await git(killedCommitted.worktreeDir, ['add', 'killed-feature.ts']);
       await git(killedCommitted.worktreeDir, ['commit', '-m', 'unmerged work from killed actor']);
 
-      // 2. Closed actor with uncommitted dirty + untracked files (no commit ahead of main).
+      // 2. Closed actor with uncommitted dirty + untracked files (expired -> soft-archived + pruned).
       const closedDirty = await driver.create({
         sourceDir: repoDir,
         id: 'w-closed-dirty',
@@ -142,31 +142,58 @@ describe('Terminal worktree retention for killed/closed/exited actors during Wor
       });
       await fsp.writeFile(path.join(closedDirty.worktreeDir, 'uncommitted-notes.txt'), 'draft changes\n', 'utf8');
 
-      // 3. Killed actor with uncommitted dirty modification to tracked file.
-      const killedDirty = await driver.create({
+      // 3. Closed actor whose work was squash-merged into main (expired -> pruned cleanly, no archive needed).
+      const squashMerged = await driver.create({
         sourceDir: repoDir,
-        id: 'w-killed-dirty',
-        branch: 'leaf/w-killed-dirty/head',
+        id: 'w-squash-merged',
+        branch: 'leaf/w-squash-merged/head',
       });
-      await fsp.appendFile(path.join(killedDirty.worktreeDir, 'README.md'), '\nWIP edit\n', 'utf8');
+      await fsp.writeFile(path.join(squashMerged.worktreeDir, 'squashed.ts'), 'export const s = 1;\n', 'utf8');
+      await git(squashMerged.worktreeDir, ['add', 'squashed.ts']);
+      await git(squashMerged.worktreeDir, ['commit', '-m', 'squash part 1']);
+      await fsp.writeFile(path.join(squashMerged.worktreeDir, 'squashed.ts'), 'export const s = 2;\n', 'utf8');
+      await git(squashMerged.worktreeDir, ['add', 'squashed.ts']);
+      await git(squashMerged.worktreeDir, ['commit', '-m', 'squash part 2']);
+      await git(repoDir, ['merge', '--squash', 'leaf/w-squash-merged/head']);
+      await git(repoDir, ['commit', '-m', 'feat: squash merged worker']);
 
-      // 4. Clean merged killed actor (should be pruned).
-      const killedClean = await driver.create({
+      // 4. Closed actor merged into main (--no-ff) before main repo switches to another feature branch.
+      const mergedSwitched = await driver.create({
         sourceDir: repoDir,
-        id: 'w-killed-clean',
-        branch: 'leaf/w-killed-clean/head',
+        id: 'w-merged-switched',
+        branch: 'leaf/w-merged-switched/head',
       });
+      await fsp.writeFile(path.join(mergedSwitched.worktreeDir, 'landed.ts'), 'export const landed = true;\n', 'utf8');
+      await git(mergedSwitched.worktreeDir, ['add', 'landed.ts']);
+      await git(mergedSwitched.worktreeDir, ['commit', '-m', 'landed feature']);
+      await git(repoDir, ['checkout', '-b', 'other-feature']);
+      await git(repoDir, ['checkout', 'main']);
+      await git(repoDir, ['merge', '--no-ff', '--no-edit', 'leaf/w-merged-switched/head']);
+      await git(repoDir, ['checkout', 'other-feature']);
 
-      // 5. Clean merged closed actor (should be pruned).
-      const closedClean = await driver.create({
+      // 5. Recently exited dirty actor still inside the 30-minute grace period (must stay on disk as skippedRecent).
+      const recentExited = await driver.create({
         sourceDir: repoDir,
-        id: 'w-closed-clean',
-        branch: 'leaf/w-closed-clean/head',
+        id: 'w-recent-exited',
+        branch: 'leaf/w-recent-exited/head',
+      });
+      await fsp.writeFile(path.join(recentExited.worktreeDir, 'recent-wip.txt'), 'still fresh\n', 'utf8');
+
+      // 6. Active (running) and suspended (held) actors (must remain strictly protected as skippedActive).
+      const runningWt = await driver.create({
+        sourceDir: repoDir,
+        id: 'w-running',
+        branch: 'leaf/w-running/head',
+      });
+      const heldWt = await driver.create({
+        sourceDir: repoDir,
+        id: 'w-held',
+        branch: 'leaf/w-held/head',
       });
 
-      // Backdate all worktrees past the 30-minute GC minAgeMs window.
+      // Backdate expired worktrees past the 30-minute GC minAgeMs window; keep recentExited fresh.
       const oldTime = new Date(Date.now() - 2 * 60 * 60 * 1000);
-      for (const wt of [killedCommitted, closedDirty, killedDirty, killedClean, closedClean]) {
+      for (const wt of [killedCommitted, closedDirty, squashMerged, mergedSwitched, runningWt, heldWt]) {
         await backdateTree(wt.worktreeDir, oldTime);
       }
 
@@ -180,7 +207,7 @@ describe('Terminal worktree retention for killed/closed/exited actors during Wor
 
       const registerWorktreeActor = async (
         id: string,
-        status: 'killed' | 'closed',
+        status: 'running' | 'held' | 'killed' | 'closed' | 'exited',
         wtDir: string,
         branch: string,
       ) => {
@@ -204,9 +231,11 @@ describe('Terminal worktree retention for killed/closed/exited actors during Wor
 
       await registerWorktreeActor('w-killed-unmerged', 'killed', killedCommitted.worktreeDir, 'leaf/w-killed-unmerged/head');
       await registerWorktreeActor('w-closed-dirty', 'closed', closedDirty.worktreeDir, 'leaf/w-closed-dirty/head');
-      await registerWorktreeActor('w-killed-dirty', 'killed', killedDirty.worktreeDir, 'leaf/w-killed-dirty/head');
-      await registerWorktreeActor('w-killed-clean', 'killed', killedClean.worktreeDir, 'leaf/w-killed-clean/head');
-      await registerWorktreeActor('w-closed-clean', 'closed', closedClean.worktreeDir, 'leaf/w-closed-clean/head');
+      await registerWorktreeActor('w-squash-merged', 'closed', squashMerged.worktreeDir, 'leaf/w-squash-merged/head');
+      await registerWorktreeActor('w-merged-switched', 'closed', mergedSwitched.worktreeDir, 'leaf/w-merged-switched/head');
+      await registerWorktreeActor('w-recent-exited', 'exited', recentExited.worktreeDir, 'leaf/w-recent-exited/head');
+      await registerWorktreeActor('w-running', 'running', runningWt.worktreeDir, 'leaf/w-running/head');
+      await registerWorktreeActor('w-held', 'held', heldWt.worktreeDir, 'leaf/w-held/head');
 
       const coordinator = startWorktreeGcCoordinator({
         client: boundaryClient,
@@ -226,33 +255,39 @@ describe('Terminal worktree retention for killed/closed/exited actors during Wor
       assert.equal(fs.existsSync(path.join(tmp, 'gc-monitor-ran')), false);
       assert.equal(pass.ran, true);
       assert.ok(pass.report);
-      assert.equal(pass.report.errors.length, 0);
-      assert.equal(pass.report.scanned, 5);
-      assert.equal(pass.report.pruned.length, 2, 'only the 2 clean merged terminal worktrees should be pruned');
+      assert.equal(pass.report.errors.length, 0, JSON.stringify(pass.report.errors));
+      assert.equal(pass.report.scanned, 7);
+      assert.equal(pass.report.pruned.length, 4, 'expired terminal worktrees should be pruned after archive/merge check');
+      assert.equal(pass.report.archived.length, 2, 'only genuinely unmerged/dirty worktrees should create archive refs');
+      assert.equal(pass.report.skippedActive.length, 2, 'only running and held worktrees should be skippedActive');
+      assert.equal(pass.report.skippedRecent.length, 1, 'recently exited worktree within grace period should be skippedRecent');
 
-      // Protected worktrees and their branches remain completely intact on disk.
-      assert.equal(fs.existsSync(killedCommitted.worktreeDir), true, 'killed unmerged worktree must be retained');
-      assert.equal(fs.existsSync(closedDirty.worktreeDir), true, 'closed dirty worktree must be retained');
-      assert.equal(fs.existsSync(killedDirty.worktreeDir), true, 'killed dirty worktree must be retained');
+      // Active, held, and recent worktrees stay intact on disk.
+      assert.equal(fs.existsSync(runningWt.worktreeDir), true);
+      assert.equal(fs.existsSync(heldWt.worktreeDir), true);
+      assert.equal(fs.existsSync(recentExited.worktreeDir), true);
 
-      // Clean merged terminal worktrees are pruned as expected.
-      assert.equal(fs.existsSync(killedClean.worktreeDir), false, 'clean killed worktree must be pruned');
-      assert.equal(fs.existsSync(closedClean.worktreeDir), false, 'clean closed worktree must be pruned');
+      // Expired terminal worktrees are reclaimed from disk.
+      assert.equal(fs.existsSync(killedCommitted.worktreeDir), false);
+      assert.equal(fs.existsSync(closedDirty.worktreeDir), false);
+      assert.equal(fs.existsSync(squashMerged.worktreeDir), false);
+      assert.equal(fs.existsSync(mergedSwitched.worktreeDir), false);
+
+      // Unmerged/dirty terminal worktrees are 100% preserved in soft-archive refs before branch deletion.
+      const archivedByDir = new Map(pass.report.archived.map((entry) => [entry.worktreeDir, entry]));
+      const killedArchive = archivedByDir.get(fs.realpathSync(baseDir) + path.sep + 'w-killed-unmerged');
+      const dirtyArchive = archivedByDir.get(fs.realpathSync(baseDir) + path.sep + 'w-closed-dirty');
+      assert.ok(killedArchive, 'killed unmerged worktree must be soft-archived');
+      assert.ok(dirtyArchive, 'closed dirty worktree must be soft-archived');
+      assert.equal(await git(repoDir, ['show', `${killedArchive!.archiveRef}:killed-feature.ts`]), 'export const k = 1;');
+      assert.equal(await git(repoDir, ['show', `${dirtyArchive!.archiveRef}:uncommitted-notes.txt`]), 'draft changes');
 
       const remainingBranches = (await listRefs(repoDir, 'refs/heads/leaf/')).sort();
       assert.deepEqual(remainingBranches, [
-        'refs/heads/leaf/w-closed-dirty/head',
-        'refs/heads/leaf/w-killed-dirty/head',
-        'refs/heads/leaf/w-killed-unmerged/head',
+        'refs/heads/leaf/w-held/head',
+        'refs/heads/leaf/w-recent-exited/head',
+        'refs/heads/leaf/w-running/head',
       ]);
-
-      // Verify the retained dirty file and commit content are untouched.
-      assert.equal(
-        fs.readFileSync(path.join(closedDirty.worktreeDir, 'uncommitted-notes.txt'), 'utf8'),
-        'draft changes\n',
-      );
-      const aheadCount = await git(repoDir, ['rev-list', '--count', 'main..refs/heads/leaf/w-killed-unmerged/head']);
-      assert.equal(aheadCount, '1');
     } finally {
       roStore.close();
       await execdClient.close().catch(() => {});

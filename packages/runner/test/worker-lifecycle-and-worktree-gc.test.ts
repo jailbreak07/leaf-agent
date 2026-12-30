@@ -1423,62 +1423,82 @@ describe('Warm-worker Turn-2 body extraction, worktree writeScope recovery, and 
 });
 
 describe('Runner authoritative worktree.gc coordinator & HostTurnExecutor archiveAndRemoveWorktree wiring', () => {
-  it('checks exited bindings for untracked work with a local store or RPC and reuses protection during deletion', async t => {
-    const { dir, db, store, cleanup } = createTestStore('leaf-untracked-gc-');
+  it('excludes terminal worktrees from activeWorktrees while forwarding sourceRepos and preserving active/held actors', async t => {
+    const { dir, db, store, cleanup } = createTestStore('leaf-terminal-gc-boundary-');
     t.after(cleanup);
     const repo = path.join(dir, 'repo');
     await initGitRepo(repo);
-    const id = 'exited-worker';
-    const branch = 'leaf/exited-worker';
-    const { worktreeDir: root } = await createWorktreeDriver('git', path.join(dir, 'xwt')).create({ sourceDir: repo, id, branch });
-    const workspace = { kind: 'worktree', id, branch, repo, root, writeScope: ['.'] };
+    const baseDir = path.join(dir, 'xwt');
+    const driver = createWorktreeDriver('git', baseDir);
+    const exitedWt = await driver.create({ sourceDir: repo, id: 'exited-worker', branch: 'leaf/exited-worker/head' });
+    const heldWt = await driver.create({ sourceDir: repo, id: 'held-worker', branch: 'leaf/held-worker/head' });
+    await fsp.writeFile(path.join(exitedWt.worktreeDir, 'untracked.txt'), 'preserve via archive');
+    const exitedWs = { kind: 'worktree', id: 'exited-worker', branch: 'leaf/exited-worker/head', repo, root: exitedWt.worktreeDir, writeScope: ['.'] };
+    const heldWs = { kind: 'worktree', id: 'held-worker', branch: 'leaf/held-worker/head', repo, root: heldWt.worktreeDir, writeScope: ['.'] };
     db.raw.prepare(`INSERT INTO actors (id, kind, name, status, work_dir, workspace_json, updated_at)
-      VALUES (?, 'worker', ?, 'exited', ?, ?, ?)`).run(id, id, root, JSON.stringify(workspace), Date.now());
+      VALUES (?, 'worker', ?, ?, ?, ?, ?)`).run('exited-worker', 'exited-worker', 'exited', exitedWt.worktreeDir, JSON.stringify(exitedWs), Date.now());
+    db.raw.prepare(`INSERT INTO actors (id, kind, name, status, work_dir, workspace_json, updated_at)
+      VALUES (?, 'worker', ?, ?, ?, ?, ?)`).run('held-worker', 'held-worker', 'held', heldWt.worktreeDir, JSON.stringify(heldWs), Date.now());
     const client = {
       request: async ({ op, filter }: { op: string; filter?: { activeOnly?: boolean } }) => {
         if (op !== 'actor.list') return { leases: [] };
-        const live = { id: 'parent', status: 'idle' };
-        return { actors: filter?.activeOnly ? [live] : [live, { id, status: 'exited', workDir: root, workspace }] };
+        const live = [
+          { id: 'parent', status: 'idle', workDir: repo },
+          { id: 'held-worker', status: 'held', workDir: heldWt.worktreeDir, workspace: heldWs },
+        ];
+        return {
+          actors: filter?.activeOnly
+            ? live
+            : [...live, { id: 'exited-worker', status: 'exited', workDir: exitedWt.worktreeDir, workspace: exitedWs }],
+        };
       },
     } as unknown as Pick<BoundaryClient, 'request'>;
     for (const local of [store, null]) {
-      const file = path.join(root, 'untracked.txt');
-      await fsp.writeFile(file, 'preserve');
-      const initial = await collectAuthoritativeActiveWorktrees({ client, store: local });
-      assert.ok(initial.ok && initial.activeWorktrees.includes(root));
-      await fsp.unlink(file);
-      const fresh = await collectAuthoritativeActiveWorktrees({ client, initial });
-      assert.ok(fresh.ok && fresh.activeWorktrees.includes(root));
-      const nextPass = await collectAuthoritativeActiveWorktrees({ client, store: local });
-      assert.ok(nextPass.ok && !nextPass.activeWorktrees.includes(root));
+      const snap = await collectAuthoritativeActiveWorktrees({ client, store: local });
+      assert.equal(snap.ok, true);
+      if (snap.ok) {
+        assert.ok(snap.activeWorktrees.includes(heldWt.worktreeDir), 'held worker must remain protected');
+        assert.ok(snap.activeActorIds.includes('held-worker'));
+        assert.ok(snap.activeBranches.includes('leaf/held-worker/head'));
+        assert.ok(!snap.activeWorktrees.includes(exitedWt.worktreeDir), 'terminal worktree must not be locked as active');
+        assert.ok(!snap.activeActorIds.includes('exited-worker'));
+        assert.ok(!snap.activeBranches.includes('leaf/exited-worker/head'));
+        assert.ok(snap.sourceRepos.includes(repo), 'source repo should still be forwarded for orphan cleanup');
+        const recheck = await collectAuthoritativeActiveWorktrees({ client, initial: snap });
+        assert.ok(recheck.ok && recheck.activeWorktrees.includes(heldWt.worktreeDir));
+        assert.ok(recheck.ok && !recheck.activeWorktrees.includes(exitedWt.worktreeDir));
+      }
     }
   });
 
-  it('protects an exited worker worktree while its branch is unmerged, then releases it after fast-forward merge', async () => {
+  it('does not mark closed/killed unmerged worktrees as active even when the mock actor.list omits activeOnly filtering', async () => {
     const tmp = await makeTempDir('leaf-exited-gc-');
     const repo = path.join(tmp, 'repo');
     const baseDir = path.join(tmp, 'xwt');
     try {
       await initGitRepo(repo);
-      const wt = await createWorktreeDriver('git', baseDir).create({ sourceDir: repo, id: 'exited-worker', branch: 'leaf/exited-worker' });
+      const wt = await createWorktreeDriver('git', baseDir).create({ sourceDir: repo, id: 'closed-worker', branch: 'leaf/closed-worker/head' });
       await fsp.writeFile(path.join(wt.worktreeDir, 'worker.txt'), 'unmerged\n');
       await execFile('git', ['-C', wt.worktreeDir, 'add', 'worker.txt']);
       await execFile('git', ['-C', wt.worktreeDir, 'commit', '-m', 'worker change']);
       const client = {
         request: async (request: { op: string }) => request.op === 'actor.list'
-          ? { actors: [{ id: 'exited-worker', status: 'exited', workDir: wt.worktreeDir, workspace: { kind: 'worktree', root: wt.worktreeDir, repo, branch: 'leaf/exited-worker' } }] }
+          ? {
+              actors: [
+                { id: 'root', status: 'idle', workDir: repo },
+                { id: 'closed-worker', status: 'closed', workDir: wt.worktreeDir, workspace: { kind: 'worktree', root: wt.worktreeDir, repo, branch: 'leaf/closed-worker/head' } },
+              ],
+            }
           : { leases: [] },
       } as unknown as Pick<BoundaryClient, 'request'>;
-      const beforeMerge = await collectAuthoritativeActiveWorktrees({ client });
-      assert.equal(beforeMerge.ok, true);
-      assert.ok(beforeMerge.ok && beforeMerge.activeWorktrees.includes(wt.worktreeDir));
-      assert.ok(beforeMerge.ok && beforeMerge.activeActorIds.includes('exited-worker'));
-
-      await execFile('git', ['-C', repo, 'merge', '--ff-only', 'leaf/exited-worker']);
-      const afterMerge = await collectAuthoritativeActiveWorktrees({ client });
-      assert.equal(afterMerge.ok, true);
-      assert.ok(afterMerge.ok && !afterMerge.activeWorktrees.includes(wt.worktreeDir));
-      assert.ok(afterMerge.ok && !afterMerge.activeActorIds.includes('exited-worker'));
+      const snap = await collectAuthoritativeActiveWorktrees({ client });
+      assert.equal(snap.ok, true);
+      if (snap.ok) {
+        assert.ok(!snap.activeWorktrees.includes(wt.worktreeDir));
+        assert.ok(!snap.activeActorIds.includes('closed-worker'));
+        assert.ok(!snap.activeBranches.includes('leaf/closed-worker/head'));
+        assert.ok(snap.sourceRepos.includes(repo));
+      }
     } finally {
       await fsp.rm(tmp, { recursive: true, force: true });
     }

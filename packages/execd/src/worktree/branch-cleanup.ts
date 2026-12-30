@@ -7,9 +7,11 @@ import path from "node:path";
 import { promisify } from "node:util";
 import {
 	MANAGED_WORKTREE_BRANCH_PREFIX,
+	checkCommitMergedIntoRepoTargets,
 	listManagedLeafBranchRefs,
 	listWorktreeCheckedOutBranches,
 	type WorktreeGitRunner,
+	type WorktreeGitStdinRunner,
 } from "../../../platform/src/index.ts";
 import type { WorktreeArchiveResult } from "./archive-git.ts";
 import { resolveNamedHeadRef, runGit, spawnGit } from "./archive-inspect-git.ts";
@@ -82,18 +84,32 @@ export async function deleteBranchAtSnapshot(
 	if (!headSha || snapshot.branch !== branch) return false;
 	const opts = { env: buildCleanGitEnv(env), safeDirectory: true, timeoutMs: 10_000 };
 	const git = async (...args: string[]) => (await runGit(repo, args, opts)).stdout.trimEnd();
+	const gitRunner: WorktreeGitRunner = (cwd, args) => runGit(cwd, args, { ...opts, noOptionalLocks: true });
+	const gitStdinRunner: WorktreeGitStdinRunner = async (cwd, args, stdin) => {
+		const res = await spawnGit(cwd, args, {
+			...opts,
+			noOptionalLocks: true,
+			stdin: typeof stdin === "string" ? Buffer.from(stdin, "utf8") : stdin,
+		});
+		return { stdout: res.stdout.toString("utf8"), stderr: res.stderr.toString("utf8") };
+	};
 	return withTransientGitLockRetry(async () => {
-		const target = await resolveNamedHeadRef(repo, env);
-		if (!target || target === ref) return false;
-		const targetSha = await git("rev-parse", "--verify", `${target}^{commit}`);
 		const row = await git("for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)", ref);
 		if (row !== [ref, headSha, "", ""].join("\0")) return false;
-		const transaction = ["verify " + target, targetSha];
+		const transaction: string[] = [];
 		if (force && snapshot.archived) {
+			const target = await resolveNamedHeadRef(repo, env);
+			if (!target || target === ref) return false;
+			const targetSha = await git("rev-parse", "--verify", `${target}^{commit}`);
 			if (!archiveRef || !commitSha || await git("rev-parse", "--verify", `${commitSha}^1`) !== headSha) return false;
-			transaction.push("verify " + archiveRef, commitSha);
+			transaction.push("verify " + target, targetSha, "verify " + archiveRef, commitSha);
 		} else {
-			await git("merge-base", "--is-ancestor", headSha, targetSha);
+			const merged = await checkCommitMergedIntoRepoTargets(repo, headSha, gitRunner, {
+				excludeRef: ref,
+				runGitWithStdin: gitStdinRunner,
+			});
+			if (merged.status !== "merged") return false;
+			transaction.push("verify " + merged.targetRef, merged.targetSha);
 		}
 		transaction.push("delete " + ref, headSha, "");
 		await spawnGit(repo, ["update-ref", "--no-deref", "--stdin", "-z"], {
@@ -116,14 +132,39 @@ export async function deleteManagedBranchAfterWorktreeRemoval(
 		if (options.archived) return false;
 		const safeBranch = validateGitRefArg(branch, "branch");
 		const ref = `refs/heads/${safeBranch}`;
-		const git = (args: string[]) => runGit(sourceRepo, args, {
-			env: buildCleanGitEnv(options.env), safeDirectory: true, timeoutMs: 10_000,
-		});
+		const opts = { env: buildCleanGitEnv(options.env), safeDirectory: true, timeoutMs: 10_000 };
+		const gitRunner: WorktreeGitRunner = (cwd, args) => runGit(cwd, args, { ...opts, noOptionalLocks: true });
+		const gitStdinRunner: WorktreeGitStdinRunner = async (cwd, args, stdin) => {
+			const res = await spawnGit(cwd, args, {
+				...opts,
+				noOptionalLocks: true,
+				stdin: typeof stdin === "string" ? Buffer.from(stdin, "utf8") : stdin,
+			});
+			return { stdout: res.stdout.toString("utf8"), stderr: res.stderr.toString("utf8") };
+		};
 		return await withTransientGitLockRetry(async () => {
-			const target = await resolveNamedHeadRef(sourceRepo, options.env);
-			if (!target || target === ref) return false;
-			await git(["merge-base", "--is-ancestor", ref, target]);
-			await git(["branch", "-d", "--", safeBranch]);
+			const row = (
+				await runGit(
+					sourceRepo,
+					["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)", ref],
+					{ ...opts, noOptionalLocks: true },
+				)
+			).stdout.trimEnd();
+			const parts = row.split("\0");
+			if (parts.length !== 4 || parts[0] !== ref || !parts[1] || parts[2] !== "" || parts[3] !== "") {
+				return false;
+			}
+			const headSha = parts[1];
+			const merged = await checkCommitMergedIntoRepoTargets(sourceRepo, headSha, gitRunner, {
+				excludeRef: ref,
+				runGitWithStdin: gitStdinRunner,
+			});
+			if (merged.status !== "merged") return false;
+			const transaction = ["verify " + merged.targetRef, merged.targetSha, "delete " + ref, headSha, ""];
+			await spawnGit(sourceRepo, ["update-ref", "--no-deref", "--stdin", "-z"], {
+				...opts,
+				stdin: Buffer.from(transaction.join("\0")),
+			});
 			return true;
 		});
 	} catch {

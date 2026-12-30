@@ -23,6 +23,7 @@ const GIT_SUBCOMMANDS_SKIP_DRIVER_NEUTRALIZATION = new Set<string>([
 	"merge-base",
 	"rev-list",
 	"update-ref",
+	"patch-id",
 ]);
 
 async function resolveDriverNeutralizationArgs(

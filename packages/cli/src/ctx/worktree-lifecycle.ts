@@ -5,17 +5,17 @@ import {
   isManagedWorktreeBranch,
   MANAGED_WORKTREE_BRANCH_PREFIX,
   resolveGitRepoRoot,
-  resolveNamedHeadRef,
   runGit,
+  spawnGit,
   resolveWorktreeBaseCommitOid,
   resolveWorktreeBaseDir,
   validateCommitOidArg,
   verifyWorktreeHeadOid,
-  withGitWorktreeLock,
   type WorktreeHandle,
 } from '../../../execd/src/index.ts';
 import {
   assertWorkDirWithinWriteScope,
+  checkCommitMergedIntoRepoTargets,
   hasWritableScope,
   isPathWithinOrEqual,
   normalizeSubdirWriteScope,
@@ -23,6 +23,8 @@ import {
   WriteScopeViolationError,
   type ActorWorkspaceBinding,
   type PendingWorktreeCleanup,
+  type WorktreeGitRunner,
+  type WorktreeGitStdinRunner,
 } from '../../../platform/src/index.ts';
 import { hasTableColumn } from '../../../store/src/index.ts';
 import type { ActorRecord } from '../../../kernel/src/index.ts';
@@ -441,28 +443,6 @@ export async function provisionActorWorktree(
     // An explicit commit is already a deliberate snapshot, not an implicit HEAD.
     process.stderr.write(`Warning: --base-ref pins the committed snapshot. ${warning}\n`);
   }
-  // Prevent `git gc --auto` from packing/pruning loose sibling refs under `refs/heads/leaf/*`.
-  // Check read-only first and serialize local config mutation under `withGitWorktreeLock`
-  // so concurrent spawns never collide on `.git/config.lock`.
-  const currentGcAuto = await runGit(baseRepo, ['config', '--local', '--get', 'gc.auto'], {
-    noOptionalLocks: true,
-    timeoutMs: 5_000,
-  })
-    .then((res) => res.stdout.trim())
-    .catch(() => '');
-  if (currentGcAuto !== '0') {
-    await withGitWorktreeLock(baseRepo, 'worktree.config.gc_auto', async () => {
-      const rechecked = await runGit(baseRepo, ['config', '--local', '--get', 'gc.auto'], {
-        noOptionalLocks: true,
-        timeoutMs: 5_000,
-      })
-        .then((res) => res.stdout.trim())
-        .catch(() => '');
-      if (rechecked !== '0') {
-        await runGit(baseRepo, ['config', '--local', 'gc.auto', '0']);
-      }
-    }).catch(() => {});
-  }
   const explicitBaseOid =
     input.baseRef !== undefined
       ? await resolveWorktreeBaseCommitOid(baseRepo, input.baseRef, {
@@ -773,7 +753,8 @@ export function buildPendingWorktreeCleanupRecord(
 
 /**
  * Checks whether `refs/heads/<branch>` exists in `baseRepo` and whether all of its commits
- * are already reachable from `HEAD` (i.e. merged or zero commits ahead).
+ * are already landed in a named target branch (current named HEAD or default branch via
+ * ancestor, rebase/cherry-pick, or squash equivalence).
  */
 export async function checkManagedBranchMergedIntoHead(
   baseRepo: string,
@@ -782,24 +763,36 @@ export async function checkManagedBranchMergedIntoHead(
   if (!branch || !fs.existsSync(baseRepo)) {
     return { exists: false, merged: true };
   }
+  let branchSha: string;
   try {
-    await runGit(baseRepo, ['rev-parse', '--verify', `refs/heads/${branch}`]);
+    branchSha = (
+      await runGit(baseRepo, ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`], {
+        noOptionalLocks: true,
+        timeoutMs: 10_000,
+      })
+    ).stdout.trim();
+    if (!branchSha) return { exists: false, merged: true };
   } catch {
     return { exists: false, merged: true };
   }
-  try {
-    // A detached HEAD may point at the worker tip without any target branch retaining it.
-    const target = await resolveNamedHeadRef(baseRepo);
-    if (!target || target === `refs/heads/${branch}`) return { exists: true, merged: false };
-    await runGit(baseRepo, ['merge-base', '--is-ancestor', `refs/heads/${branch}`, target]);
-    return { exists: true, merged: true };
-  } catch (err: unknown) {
-    const code = (err as { code?: number | string } | null)?.code;
-    if (code === 1) {
-      return { exists: true, merged: false };
-    }
-    throw err;
+  const gitRunner: WorktreeGitRunner = (cwd, args) =>
+    runGit(cwd, args, { noOptionalLocks: true, timeoutMs: 10_000 });
+  const gitStdinRunner: WorktreeGitStdinRunner = async (cwd, args, stdin) => {
+    const res = await spawnGit(cwd, args, {
+      noOptionalLocks: true,
+      timeoutMs: 10_000,
+      stdin: typeof stdin === 'string' ? Buffer.from(stdin, 'utf8') : stdin,
+    });
+    return { stdout: res.stdout.toString('utf8'), stderr: res.stderr.toString('utf8') };
+  };
+  const mergeStatus = await checkCommitMergedIntoRepoTargets(baseRepo, branchSha, gitRunner, {
+    excludeRef: `refs/heads/${branch}`,
+    runGitWithStdin: gitStdinRunner,
+  });
+  if (mergeStatus.status === 'error') {
+    throw new Error(`Failed to verify merge status for branch "${branch}" in "${baseRepo}"`);
   }
+  return { exists: true, merged: mergeStatus.status === 'merged' };
 }
 
 export async function listActorWorktreeLeases(

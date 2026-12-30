@@ -3,6 +3,11 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import {
+	checkCommitMergedIntoRepoTargets,
+	type WorktreeGitRunner,
+	type WorktreeGitStdinRunner,
+} from "../../../platform/src/index.ts";
+import {
 	buildRawWorktreePath,
 	collectNestedSubrepoFiles,
 	joinRawWorktreePath,
@@ -437,6 +442,34 @@ export async function inspectGitWorktree(
 				commitsAhead = Number.parseInt(trimmed, 10);
 			} else {
 				commitsAhead = 1;
+			}
+			if (commitsAhead > 0 && realRepoDir && !isSelfRepo) {
+				const probeGit: WorktreeGitRunner = (cwd, args) =>
+					runGit(cwd, args, {
+						platform: options.platform,
+						noOptionalLocks: true,
+						safeDirectory: true,
+						timeoutMs: options.timeoutMs,
+					});
+				const probeGitStdin: WorktreeGitStdinRunner = async (cwd, args, stdin) => {
+					const res = await spawnGit(cwd, args, {
+						platform: options.platform,
+						noOptionalLocks: true,
+						safeDirectory: true,
+						timeoutMs: options.timeoutMs,
+						stdin: typeof stdin === "string" ? Buffer.from(stdin, "utf8") : stdin,
+					});
+					return { stdout: res.stdout.toString("utf8"), stderr: res.stderr.toString("utf8") };
+				};
+				const merged = await checkCommitMergedIntoRepoTargets(realRepoDir, headSha, probeGit, {
+					excludeRef: branch ? `refs/heads/${branch}` : undefined,
+					explicitTargetBranch: options.targetBranch,
+					runGitWithStdin: probeGitStdin,
+				});
+				if (merged.status === "merged") {
+					targetRef = merged.targetRef;
+					commitsAhead = 0;
+				}
 			}
 		}
 	}

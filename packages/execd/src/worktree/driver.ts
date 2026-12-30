@@ -16,8 +16,7 @@ import {
 	type AtomicTrashRemoveResult,
 } from "./git-lock.ts";
 import { archiveWorktreeBeforeDelete, removeArchivedWorktree, type WorktreeArchiveResult } from "./archive.ts";
-import { branchSnapshot, deleteBranchAtSnapshot } from "./branch-cleanup.ts";
-import { resolveNamedHeadRef } from "./archive-inspect-git.ts";
+import { branchSnapshot, deleteBranchAtSnapshot, deleteManagedBranchAfterWorktreeRemoval } from "./branch-cleanup.ts";
 import { initializeGitWorktree } from "./git-create.ts";
 import {
 	materializeWorktreeDependencies, type CowExecFn, type CowProbeResult, type WorktreeMaterializationReport,
@@ -581,14 +580,15 @@ export class GitWorktreeDriver {
 					// current branch tip was archived. Only an explicit archive
 					// bypass can still request unconditional deletion here.
 					const flag = options.skipArchive && options.forceDeleteBranch ? "-D" : "-d";
-					await withTransientGitLockRetry(async () => {
-						if (flag === "-d") {
-							const target = await resolveNamedHeadRef(sourceDir);
-							if (!target) throw new Error("Cannot delete branch without a named target HEAD");
-							await execFile("git", buildGitArgs(sourceDir, ["merge-base", "--is-ancestor", `refs/heads/${safeBranch}`, target]), { env: buildCleanGitEnv() });
+					if (flag === "-d") {
+						if (!await deleteManagedBranchAfterWorktreeRemoval(sourceDir, safeBranch, { archived: false })) {
+							throw new Error(`Refusing to delete unmerged or protected branch "${safeBranch}"`);
 						}
-						await execFile("git", buildGitArgs(sourceDir, ["branch", flag, "--", safeBranch]), { env: buildCleanGitEnv() });
-					});
+					} else {
+						await withTransientGitLockRetry(async () => {
+							await execFile("git", buildGitArgs(sourceDir, ["branch", "-D", "--", safeBranch]), { env: buildCleanGitEnv() });
+						});
+					}
 				}
 			});
 		} catch (err) {

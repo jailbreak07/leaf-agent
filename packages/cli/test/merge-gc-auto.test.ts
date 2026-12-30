@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { promisify } from 'node:util';
+import { runGit } from '../../execd/src/index.ts';
 import { startKernel } from '../../kernel/src/index.ts';
 import { runCtxMain } from '../src/ctx/index.ts';
 
@@ -27,8 +28,8 @@ function findBlobPayloadsWithPrefix(prefixHex: string, count: number): string[] 
   return found;
 }
 
-describe('worktree provisioning suppresses gc.auto', () => {
-  it('sets gc.auto=0 so a repo with gc.auto=1 does not pack/prune loose sibling refs during merge', async () => {
+describe('worktree provisioning preserves repo gc.auto while Leaf git commands pass -c gc.auto=0', () => {
+  it('leaves user repo gc.auto untouched while Leaf git commands suppress auto-gc per invocation', async () => {
     const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-merge-gc-'));
     const repoDir = path.join(tmpDir, 'repo');
     const worktreesDir = path.join(tmpDir, 'worktrees');
@@ -41,7 +42,7 @@ describe('worktree provisioning suppresses gc.auto', () => {
     await execFile('git', ['init', '-q', '-b', 'main', repoDir]);
     await git(repoDir, ['config', 'user.email', 'test@leaf.local']);
     await git(repoDir, ['config', 'user.name', 'Leaf Test']);
-    // Configure gc.auto=1 + gc.autoDetach=false so an unprotected `git merge` synchronously runs `git gc --auto` -> `pack-refs --all --prune`.
+    // Configure gc.auto=1 + gc.autoDetach=false so an unprotected git command would synchronously pack/prune loose refs.
     await git(repoDir, ['config', 'gc.auto', '1']);
     await git(repoDir, ['config', 'gc.autoDetach', 'false']);
     await fsp.writeFile(path.join(repoDir, 'README.md'), '# Repo\n');
@@ -79,22 +80,23 @@ describe('worktree provisioning suppresses gc.auto', () => {
         .prepare(`INSERT OR IGNORE INTO actors (id, kind, name, status, work_dir, updated_at) VALUES ('root', 'root', 'root', 'idle', ?, ?)`)
         .run(repoDir, Date.now());
       kernel.db.raw
-        .prepare(`INSERT OR IGNORE INTO issues (id, num, title, status, priority, created_at, updated_at) VALUES ('I3700', 3700, 'GC auto merge test', 'doing', 2, ?, ?)`)
+        .prepare(`INSERT OR IGNORE INTO issues (id, num, title, status, priority, created_at, updated_at) VALUES ('I1', 1, 'GC auto merge test', 'doing', 2, ?, ?)`)
         .run(Date.now(), Date.now());
 
       const delRes = await runCtxMain(
-        ['delegate', 'agy', 'Work on feature', '--issue', 'I3700', '--id', 'w-gc-test', '--worktree', '--json'],
+        ['delegate', 'agy', 'Work on feature', '--issue', 'I1', '--id', 'w-gc-test', '--worktree', '--json'],
         { cwd: repoDir, env: cleanCtxTestEnv(env) },
       );
       assert.equal(delRes.exitCode, 0, delRes.stderr);
       const delData = JSON.parse(delRes.stdout) as { worktree: { branch: string }; workDir: string };
-      assert.equal(await git(repoDir, ['config', '--get', 'gc.auto']), '0');
+      // User repo's `.git/config` gc.auto MUST remain untouched (never permanently overwritten to 0).
+      assert.equal(await git(repoDir, ['config', '--local', '--get', 'gc.auto']), '1');
 
       await fsp.writeFile(path.join(delData.workDir, 'worker.txt'), 'hello\n');
       await git(delData.workDir, ['add', 'worker.txt']);
       await git(delData.workDir, ['commit', '-q', '-m', 'worker change']);
 
-      // Advance main so `git merge` performs a true non-fast-forward merge commit (which invokes git gc --auto unless gc.auto=0).
+      // Advance main so `git merge` performs a true non-fast-forward merge commit (which invokes git gc --auto unless `-c gc.auto=0` is passed).
       await fsp.writeFile(path.join(repoDir, 'main-only.txt'), 'main\n');
       await git(repoDir, ['add', 'main-only.txt']);
       await git(repoDir, ['commit', '-q', '-m', 'main advance']);
@@ -110,22 +112,23 @@ describe('worktree provisioning suppresses gc.auto', () => {
         'expected >= 2 loose objects in objects/17 to trip gc.auto=1',
       );
 
-      await git(repoDir, ['merge', '--no-edit', delData.worktree.branch]);
+      // Leaf's own `runGit` injects per-command `-c gc.auto=0` so loose sibling refs stay unpruned
+      // without mutating the user's `.git/config`.
+      await runGit(repoDir, ['merge', '--no-edit', delData.worktree.branch], { safeDirectory: true });
       assert.equal(await fsp.readFile(path.join(repoDir, 'worker.txt'), 'utf8'), 'hello\n');
-
-      // Loose sibling ref MUST NOT have been packed/pruned by `git gc --auto`!
       assert.equal(
         fs.existsSync(siblingLooseRefPath),
         true,
-        'native merge after delegation must NOT pack/prune loose sibling refs even when repo gc.auto=1',
+        'Leaf per-command -c gc.auto=0 must prevent packing/pruning loose sibling refs even when repo gc.auto=1',
       );
+      assert.equal(await git(repoDir, ['config', '--local', '--get', 'gc.auto']), '1');
     } finally {
       await kernel.stop();
       await fsp.rm(tmpDir, { recursive: true, force: true });
     }
   });
 
-  it('serializes concurrent gc.auto=0 writes across parallel worker delegations without .git/config.lock races', async () => {
+  it('handles parallel worker delegations without mutating .git/config or tripping .git/config.lock races', async () => {
     const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-concurrent-gc-lock-'));
     const repoDir = path.join(tmpDir, 'repo');
     const worktreesDir = path.join(tmpDir, 'worktrees');
@@ -185,7 +188,7 @@ describe('worktree provisioning suppresses gc.auto', () => {
         assert.equal(res.exitCode, 0, res.stderr);
         assert.doesNotMatch(res.stderr, /config\.lock/);
       }
-      assert.equal(await git(repoDir, ['config', '--get', 'gc.auto']), '0');
+      assert.equal(await git(repoDir, ['config', '--local', '--get', 'gc.auto']), '1');
     } finally {
       await kernel.stop();
       await fsp.rm(tmpDir, { recursive: true, force: true });
