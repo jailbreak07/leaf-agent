@@ -1,7 +1,7 @@
 import { isActiveLeaseState, type LeaseStateMachine, type LeaseTransitionEvent, type TurnLeaseRecord } from '../lease-state.ts';
 import { Rfc6455ServerConnection, type TransportConnection } from '../rfc6455.ts';
 import type { LeaseReconcileDirective, NodeHelloFrame, NodePlacement, RuntimeCapability } from '../protocol.ts';
-import type { ConnectionAuthScope, RegisteredNodeState } from '../wss-server.ts';
+import type { ConnectionAuthScope, RegisteredNodeState } from './contracts.ts';
 
 
 const cloneRuntime = (r: RuntimeCapability): RuntimeCapability => ({

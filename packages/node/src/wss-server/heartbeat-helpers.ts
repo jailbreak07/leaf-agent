@@ -1,5 +1,5 @@
 import type { NodeHeartbeatFrame, RuntimeCapability } from '../protocol.ts';
-import type { RegisteredNodeState } from '../wss-server.ts';
+import type { RegisteredNodeState } from './contracts.ts';
 
 const cloneRuntime = (r: RuntimeCapability): RuntimeCapability => ({
   ...r,

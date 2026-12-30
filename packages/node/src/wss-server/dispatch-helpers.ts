@@ -1,6 +1,6 @@
 import { validateActionScopeText } from '../action-scope.ts';
 import { assertProtocolHygiene, type TurnAssignFrame, type TurnEffort, type TurnSandboxMode, type TurnTelemetry } from '../protocol.ts';
-import type { DispatchTurnRequest } from '../wss-server.ts';
+import type { DispatchTurnRequest } from './contracts.ts';
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const VALID_SANDBOX_MODES = new Set<TurnSandboxMode>(['read_only', 'workspace_write', 'full_access']);

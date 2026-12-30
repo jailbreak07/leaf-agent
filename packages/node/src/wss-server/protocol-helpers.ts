@@ -1,6 +1,6 @@
 import { classifyAuthFailure, type AuthFailureHttpResponse, type AuthResult, type TransportConnection } from '../rfc6455.ts';
 import { encodeFrame } from '../protocol.ts';
-import type { ConnectionAuthScope } from '../wss-server.ts';
+import type { ConnectionAuthScope } from './contracts.ts';
 
 export function trimAllowedCapabilities(rawCaps: readonly string[], allowedCapabilities?: readonly string[]): string[] {
   const allowedSet = allowedCapabilities !== undefined ? new Set(allowedCapabilities) : null;
