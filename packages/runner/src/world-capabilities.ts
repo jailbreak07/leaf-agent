@@ -14,6 +14,7 @@ import {
   resolveActorCanonicalEngineKey, resolveActorRoleModelPolicy,
   resolveRuntimeModelFamily, selectDelegateTarget, type LeafRuntimePolicy,
 } from '../../platform/src/index.ts';
+import { isApiOrLocalRuntime } from '@leaf/platform/provider-descriptors';
 import { safeParseJson } from '../../store/src/index.ts';
 import { resolveSettingsFilePath } from './harness-turn-helpers.ts';
 import { readRuntimePolicy } from './prompt-builder.ts';
@@ -281,7 +282,7 @@ function remoteNodeSection(
       if (rt?.health === 'unavailable' || typeof rt?.agentType !== 'string' ||
           !Number.isSafeInteger(rt.maxConcurrency) || rt.maxConcurrency <= 0) continue;
       const id = remoteRuntimeId(rt.agentType);
-      if (authorized && !authorized.has(id) && !['api', 'ollama', 'lmstudio'].includes(id)) continue;
+      if (authorized && !authorized.has(id) && !isApiOrLocalRuntime(id)) continue;
       names.add(id);
       slots += rt.maxConcurrency;
     }

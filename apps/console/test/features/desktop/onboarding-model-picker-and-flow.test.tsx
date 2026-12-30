@@ -1109,6 +1109,16 @@ describe("Desktop Onboarding Redesign: real model catalog, clean radio cards, ze
 		unmount();
 	});
 
+	it("matches Gateway concurrency defaults for exact provider IDs and loopback endpoints", () => {
+		for (const providerKind of ["ollama", "lmstudio"]) {
+			expect(readCliConcurrency({ providerKind }).defaultLimit).toBe(1);
+		}
+		for (const providerKind of ["lm_studio", "lm-studio", "rt-ollama", "OLLAMA", "vllm", "custom"]) {
+			expect(readCliConcurrency({ providerKind, providerBaseUrl: "https://relay.example:11434/v1" }).defaultLimit).toBe(3);
+		}
+		expect(readCliConcurrency({ providerKind: "custom", providerBaseUrl: "http://localhost:8000/v1" }).defaultLimit).toBe(1);
+	});
+
 	it("fetches real upstream models in-place in Custom API mode via 测试并拉取模型 and eliminates 0600 / 30 秒 jargon", async () => {
 		const user = userEvent.setup();
 		const completed: OnboardingCompleteRequest[] = [];

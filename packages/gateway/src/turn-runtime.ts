@@ -4,6 +4,7 @@ import type {
   NodeTurnCompleteMeta,
   NodeTurnDispatcherMetrics,
   NodeTurnResultRecord,
+  NodeTurnResultStore,
   RegisteredNodeState,
   TurnProgressFrame,
 } from '../../node/src/index.ts';
@@ -71,11 +72,11 @@ export interface RemoteTurnRuntime extends TurnControl {
  */
 export class GatewayTurnRuntimeAdapter implements RemoteTurnRuntime {
   private readonly dispatcher: GatewayNodeTurnDispatcher;
-  private readonly resultStore?: { pendingDrains(): NodeTurnResultRecord[] };
+  private readonly resultStore?: Pick<NodeTurnResultStore, 'pendingDrains'>;
 
   constructor(
     dispatcher: GatewayNodeTurnDispatcher,
-    resultStore?: { pendingDrains(): NodeTurnResultRecord[] },
+    resultStore?: Pick<NodeTurnResultStore, 'pendingDrains'>,
   ) {
     this.dispatcher = dispatcher;
     this.resultStore = resultStore;
@@ -129,12 +130,12 @@ export class GatewayTurnRuntimeAdapter implements RemoteTurnRuntime {
   listTurnResults(opts?: { actorId?: string; limit?: number }): NodeTurnResultRecord[] {
     return this.dispatcher.listTurnResults(opts);
   }
-  pendingDrains(): NodeTurnResultRecord[] { return this.resultStore?.pendingDrains() ?? []; }
+  pendingDrains(): NodeTurnResultRecord[] { return this.resultStore?.pendingDrains?.() ?? []; }
 }
 
 export function createGatewayTurnRuntime(
   dispatcher: GatewayNodeTurnDispatcher,
-  resultStore?: { pendingDrains(): NodeTurnResultRecord[] },
+  resultStore?: Pick<NodeTurnResultStore, 'pendingDrains'>,
 ): RemoteTurnRuntime {
   return new GatewayTurnRuntimeAdapter(dispatcher, resultStore);
 }

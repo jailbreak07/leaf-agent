@@ -5,16 +5,17 @@ import {
   stripAmbientProviderApiKeys, turnBillingMode, formatUnsafeRemoteWorkspaceRootMessage,
   matchUnsafeRemoteWorkspaceRoot, redactSecrets, resolveActorManagedWorktree, type ResolvedNodeDispatchPolicy,
 } from '../../../platform/src/index.ts';
+import { isApiOrLocalRuntime } from '@leaf/platform/provider-descriptors';
 import { remoteContextAsync } from '../remote-cas-context.ts';
 import type { WorktreeLeaseAcquireResponse } from '../../../kernel/src/index.ts';
 import { GIT_SYNC_FEATURE } from '../protocol.ts';
 import { cliDispatchBlockCode, cliDispatchBlockReason } from '../cli-dispatch.ts';
 import { remoteRuntimeId } from '../setup/drivers.ts';
 import { normalizeCliCatalogId } from '../scan/cli-models.ts';
-import {
-  cleanWorktreeHead, packageGitWorkspace, packageWorkspaceAsync, resolveGitCommonDir, type DeliverablesBinding,
-  type WorkspaceBinding,
-} from '../remote-cas-workspace.ts';
+import { resolveGitCommonDir, type DeliverablesBinding, type WorkspaceBinding } from '../remote-cas-workspace.ts';
+import { PrepWorkerPool } from '../remote-cas/prep-worker-pool.ts';
+import type { PrepRequest, PrepResult } from '../remote-cas/prepare.ts';
+import type { BridgeTurnAssignInput } from '../kernel-bridge.ts';
 import type { DispatchTurnResult, RegisteredNodeState } from '../wss-server.ts';
 import {
   budgetLimits, reserveWorkspaceBudget, resolveHostDeliverablesDir as resolveRemoteDeliverablesDir,
@@ -37,7 +38,15 @@ import { resolveDispatchedInboxSeqs } from './reconnect.ts';
 
 export const NODE_STARTUP_GRACE_MS = 5_000;
 
+interface PendingPreparation {
+  readonly controller: AbortController;
+  readonly nodeId: string;
+  readonly inboxSeqs?: readonly number[];
+  turnId?: string;
+}
+
 interface PlannedCandidateDispatch {
+  readonly preparation?: PendingPreparation;
   readonly candidate: RunnableActorCandidate;
   readonly actorId: string;
   readonly candidateSeq: number | null;
@@ -100,7 +109,12 @@ async function executePlannedDispatch(
     managedWorktree,
     wtKey,
   } = plan;
-  if (runtime.stopping) {
+  const preparation = plan.preparation;
+  const interrupted = () => runtime.stopping || preparation?.controller.signal.aborted ||
+    runtime.env.LEAF_LOCAL_INLINE_DISPATCH_HOLD === '1';
+  const inputDrained = () => runtime.store?.db &&
+    preparation?.inboxSeqs?.some(seq => !runtime.polling.isInboxSeqStillUndrained(seq));
+  if (interrupted()) {
     releaseReservedSlot(remKey);
     return 0;
   }
@@ -125,64 +139,51 @@ async function executePlannedDispatch(
   let workspaceBinding: WorkspaceBinding | undefined;
   let deliverablesBinding: DeliverablesBinding | undefined;
   let packagedManifestBase: {
-    readonly gitSync?: NonNullable<Awaited<ReturnType<typeof packageGitWorkspace>>>['gitSync'];
-    readonly files?: NonNullable<Awaited<ReturnType<typeof packageWorkspaceAsync>>>['files'];
+    readonly gitSync?: NonNullable<PrepResult['gitSnapshot']>['gitSync'];
+    readonly files?: NonNullable<PrepResult['snapshot']>['files'];
     readonly workspaceWarning?: string;
-    readonly omittedUntracked?: NonNullable<Awaited<ReturnType<typeof packageGitWorkspace>>>['omittedUntracked'];
-    readonly skippedSymlinks?: NonNullable<Awaited<ReturnType<typeof packageGitWorkspace>>>['skippedSymlinks'];
+    readonly omittedUntracked?: NonNullable<PrepResult['gitSnapshot']>['omittedUntracked'];
+    readonly skippedSymlinks?: NonNullable<PrepResult['gitSnapshot']>['skippedSymlinks'];
     readonly resolvedDeliverables: ReturnType<typeof resolveRemoteDeliverablesDir>;
-    readonly reportsFiles?: NonNullable<Awaited<ReturnType<typeof packageWorkspaceAsync>>>['files'];
+    readonly reportsFiles?: NonNullable<PrepResult['snapshot']>['files'];
     readonly reportsTruncated?: boolean;
     readonly sessionPayload: Record<string, unknown>;
     readonly metadata: Record<string, unknown>;
   } | undefined;
   let packagedGitCommonDir: string | undefined;
-  if (placement.node.transportMode === 'remote-cas' && !candidate.inputManifestSha256) {
+  if (preparation && !candidate.inputManifestSha256) {
     const latestBeforePrepare = runtime.leases.queryLatestTurnAttemptId(actorId);
     const preAcquireBaselineEpoch =
       latestBeforePrepare.state === 'found' ? latestBeforePrepare.leaseEpoch : 0;
     try {
       if (!candidate.remotePrompt?.trim() && !candidate.blobRefs?.length) throw new Error('remote_cas_missing_prompt');
-      const worktree = runtime.workspaceStore && candidate.workspace?.kind === 'worktree' && candidate.sandboxMode !== 'read_only'
-        ? { branch: candidate.workspace.branch, head: await cleanWorktreeHead(candidate.workspace.root, candidate.workspace.branch) }
-        : undefined;
-      const nodeSupportsGitSync = Boolean(placement.node.features?.includes(GIT_SYNC_FEATURE));
-      if (candidate.workspace?.kind !== 'none' && candidate.workDir && runtime.workspaceStore) {
-        const unsafeRoot = matchUnsafeRemoteWorkspaceRoot(candidate.workDir, { env: runtime.env });
+      const signal = preparation.controller.signal;
+      const worktreeRef = candidate.workspace?.kind === 'worktree' && candidate.sandboxMode !== 'read_only'
+        ? { branch: candidate.workspace.branch, root: candidate.workspace.root } : undefined;
+      const dir = candidate.workspace?.kind !== 'none' && runtime.workspaceStore ? candidate.workDir ?? undefined : undefined;
+      let git: PrepRequest['git'];
+      if (dir) {
+        const unsafeRoot = matchUnsafeRemoteWorkspaceRoot(dir, { env: runtime.env });
         if (unsafeRoot) {
-          throw new Error(`remote_cas_unsafe_root: ${formatUnsafeRemoteWorkspaceRootMessage(candidate.workDir, unsafeRoot)}`);
+          throw new Error(`remote_cas_unsafe_root: ${formatUnsafeRemoteWorkspaceRootMessage(dir, unsafeRoot)}`);
+        }
+        if (placement.node.features?.includes(GIT_SYNC_FEATURE)) {
+          // Session history and node acknowledgements belong to this runtime.
+          const realWorkDir = await fsp.realpath(dir).catch(() => undefined);
+          const commonDir = realWorkDir ? await resolveGitCommonDir(realWorkDir, signal) : undefined;
+          signal.throwIfAborted();
+          git = {
+            lastSyncedCommit: remoteSession?.nodeId === placement.node.nodeId && realWorkDir &&
+              remoteSession.lastSyncedRepoRoot === realWorkDir ? remoteSession.lastSyncedCommit : undefined,
+            syncedCommits: runtime.sessions.getNodeRepoSyncedCommits(placement.node.nodeId, commonDir),
+          };
         }
       }
-      let gitSnapshot: Awaited<ReturnType<typeof packageGitWorkspace>> = null;
-      if (nodeSupportsGitSync && candidate.workspace?.kind !== 'none' && candidate.workDir && runtime.workspaceStore) {
-        let realWorkDir: string | undefined;
-        try { realWorkDir = await fsp.realpath(candidate.workDir); } catch { /* ignore */ }
-        const gitCommonDir = realWorkDir ? await resolveGitCommonDir(realWorkDir) : undefined;
-        const lastSyncedCommit =
-          remoteSession &&
-          remoteSession.nodeId === placement.node.nodeId &&
-          remoteSession.lastSyncedCommit &&
-          realWorkDir &&
-          remoteSession.lastSyncedRepoRoot === realWorkDir
-            ? remoteSession.lastSyncedCommit
-            : undefined;
-        const syncedCommits = runtime.sessions.getNodeRepoSyncedCommits(placement.node.nodeId, gitCommonDir);
-        gitSnapshot = await packageGitWorkspace(runtime.workspaceStore, candidate.workDir, {
-          lastSyncedCommit,
-          ...(syncedCommits.length > 0 ? { syncedCommits } : {}),
-        });
-        if (gitSnapshot) {
-          packagedGitCommonDir = gitSnapshot.gitCommonDir;
-          setBoundedLru(runtime.gitCommonDirByRoot, gitSnapshot.binding.root, gitSnapshot.gitCommonDir, MAX_NODE_REPO_SYNCED_ENTRIES);
-        }
-        if (runtime.stopping) {
-          releaseReservedSlot(remKey);
-          return 0;
-        }
-      }
-      const snapshot = !gitSnapshot && candidate.workspace?.kind !== 'none' && candidate.workDir && runtime.workspaceStore
-        ? await packageWorkspaceAsync(runtime.workspaceStore, candidate.workDir)
-        : undefined;
+      const { gitSnapshot, snapshot, worktree }: PrepResult = runtime.workspaceStore && (dir || worktreeRef)
+        ? await runtime.dispatch.prepareSnapshot({ kind: 'workspace', dir, git, worktree: worktreeRef }, signal)
+        : {};
+      signal.throwIfAborted();
+      packagedGitCommonDir = gitSnapshot?.gitCommonDir;
       if (snapshot && snapshot.skippedUnreadable.count > 0) {
         runtime.log({
           event: 'gateway.node_turn_dispatcher.remote_workspace_unreadable_entries',
@@ -195,7 +196,8 @@ async function executePlannedDispatch(
           message: 'Skipped unreadable entries while snapshotting remote workspace.',
         });
       }
-      if (runtime.stopping) {
+      // Owner Stop can drain a pending inbox row before a turn ID exists.
+      if (interrupted() || inputDrained()) {
         releaseReservedSlot(remKey);
         return 0;
       }
@@ -205,8 +207,9 @@ async function executePlannedDispatch(
       if (candidate.remotePrompt?.trim() || gitSnapshot || snapshot || resolvedDeliverables) {
         if (!runtime.putInputManifest) throw new Error('remote_cas_store_unavailable');
         const reports = resolvedDeliverables && runtime.workspaceStore
-          ? await packageWorkspaceAsync(runtime.workspaceStore, resolvedDeliverables.hostDir, undefined, 'deliverables')
+          ? (await runtime.dispatch.prepareSnapshot({ kind: 'deliverables', dir: resolvedDeliverables.hostDir }, signal)).snapshot
           : undefined;
+        signal.throwIfAborted();
         const workspaceWarning = gitSnapshot?.workspaceWarning ?? snapshot?.workspaceWarning;
         const omittedUntracked = gitSnapshot?.omittedUntracked;
         const skippedSymlinks = gitSnapshot?.skippedSymlinks ?? snapshot?.skippedSymlinks;
@@ -246,7 +249,12 @@ async function executePlannedDispatch(
           ...metadata,
         }));
         if (bytes.length > 2 * 1024 * 1024) throw new Error('remote_cas_manifest_too_large');
+        if (interrupted() || inputDrained()) {
+          releaseReservedSlot(remKey);
+          return 0;
+        }
         const manifest = await runtime.putInputManifest(bytes);
+        signal.throwIfAborted();
         inputCandidate = { ...inputCandidate, inputManifestSha256: manifest };
         if (resolvedDeliverables) {
           deliverablesBinding = {
@@ -284,9 +292,10 @@ async function executePlannedDispatch(
     } catch (err) {
       const errNow = runtime.now();
       releaseReservedSlot(remKey);
+      if (interrupted()) return 0;
       runtime.failedDispatchCount += 1;
       runtime.lastError = err instanceof Error ? err.message : String(err);
-      if (runtime.stopping || (candidateSeq !== null && runtime.store?.db && !runtime.polling.isInboxSeqStillUndrained(candidateSeq))) {
+      if (candidateSeq !== null && runtime.store?.db && !runtime.polling.isInboxSeqStillUndrained(candidateSeq)) {
         runtime.log({ event: 'gateway.node_turn_dispatcher.remote_input_error', ts: errNow, actorId, error: runtime.lastError });
         return 0;
       }
@@ -306,7 +315,7 @@ async function executePlannedDispatch(
     }
   }
 
-  if (runtime.stopping || runtime.dispatchedByActor.has(actorId) || runtime.drainingActors.has(actorId)) {
+  if (interrupted() || runtime.dispatchedByActor.has(actorId) || runtime.drainingActors.has(actorId)) {
     releaseReservedSlot(remKey);
     return 0;
   }
@@ -318,12 +327,15 @@ async function executePlannedDispatch(
   if (placement.node.transportMode === 'remote-cas') {
     const liveNode = runtime.nodeBridge.getNode?.(placement.node.nodeId) ??
       runtime.nodeBridge.listNodes().find((n) => n.nodeId === placement.node.nodeId);
-    const liveEligible = liveNode && !runtime.revokedNodes.has(liveNode.nodeId) && liveNode.connected !== false &&
+    const liveEligible = liveNode && liveNode.sessionId === placement.node.sessionId &&
+      liveNode.transportMode === 'remote-cas' && !runtime.revokedNodes.has(liveNode.nodeId) && liveNode.connected !== false &&
       liveNode.status !== 'draining' && liveNode.status !== 'offline' ? liveNode : undefined;
     const liveRemaining = new Map<string, number>([[remKey, 1]]);
+    let capabilityRevoked = false;
     const livePlacement = liveEligible
       ? selectNodePlacement(candidate, routing, [liveEligible], liveRemaining,
-        runtime.stickyNodeByActor, runtime.nodeRuntimeNackCooldown, runtime.now())
+        runtime.stickyNodeByActor, runtime.nodeRuntimeNackCooldown, runtime.now(),
+        reason => { capabilityRevoked ||= /^capability_(missing|denied):/.test(reason); })
       : null;
     if (!livePlacement) {
       const deniedNow = runtime.now();
@@ -332,7 +344,8 @@ async function executePlannedDispatch(
       runtime.polling.recordActorBackoff(actorId, deniedNow, candidateSeq, runtime.running);
       runtime.reschedulePending = true;
       runtime.log({
-        event: 'gateway.node_turn_dispatcher.remote_node_changed_during_prepare',
+        event: capabilityRevoked ? 'gateway.node_turn_dispatcher.remote_capability_revoked'
+          : 'gateway.node_turn_dispatcher.remote_node_changed_during_prepare',
         ts: deniedNow, actorId, nodeId: placement.node.nodeId,
         plannedManifestRev: placement.node.manifestRev, liveManifestRev: liveNode?.manifestRev,
         requiredCapabilities: candidate.requiredCapabilities,
@@ -342,20 +355,17 @@ async function executePlannedDispatch(
   }
 
   const turnId = runtime.generateTurnId(actorId);
-  const dispatchedInboxSeqs = placement.node.transportMode === 'remote-cas'
-    ? resolveDispatchedInboxSeqs(candidate, candidateSeq) : undefined;
+  if (preparation) preparation.turnId = turnId;
+  const dispatchedInboxSeqs = preparation?.inboxSeqs;
   let effectiveDispatchedInboxSeqs = dispatchedInboxSeqs;
   let effectiveCandidateSeq = candidateSeq;
   let effectiveRemotePrompt = candidate.remotePrompt;
   let effectiveSandboxMode = candidate.sandboxMode ?? undefined;
   // Preparation and the live-node recheck can yield while Stop drains input.
   // Do this before acquiring a worktree lease so a drained turn owns no lease.
-  if (runtime.store?.db && dispatchedInboxSeqs?.some(seq => !runtime.polling.isInboxSeqStillUndrained(seq))) {
+  if (inputDrained()) {
     releaseReservedSlot(remKey);
     return 0;
-  }
-  if (packagedGitCommonDir) {
-    setBoundedLru(runtime.gitCommonDirByTurnId, turnId, packagedGitCommonDir, runtime.maxTrackedActors);
   }
   let acquiredLease: DispatchedWorktreeLease | undefined;
   // Every aborted path releases in dependency order. Budget reservations
@@ -374,11 +384,11 @@ async function executePlannedDispatch(
     const pendingReleases = runtime.pendingWorktreeReleases.get(wtKey);
     if (pendingReleases && pendingReleases.size > 0) {
       await Promise.allSettled([...pendingReleases]);
-      if (runtime.stopping) {
+      if (interrupted()) {
         releaseReservedSlot(remKey);
         return 0;
       }
-      if (runtime.store?.db && dispatchedInboxSeqs?.some(seq => !runtime.polling.isInboxSeqStillUndrained(seq))) {
+      if (inputDrained()) {
         releaseReservedSlot(remKey);
         return 0;
       }
@@ -441,7 +451,7 @@ async function executePlannedDispatch(
       worktreePath: acqRes.lease.worktreePath,
       ttlMs: runtime.worktreeLeaseTtlMs,
     };
-    if (runtime.stopping) {
+    if (interrupted()) {
       releaseAcquiredResources('dispatcher_stopping');
       return 0;
     }
@@ -463,7 +473,7 @@ async function executePlannedDispatch(
     });
   }
   // The worktree acquire itself can yield while Stop commits.
-  if (runtime.store?.db && dispatchedInboxSeqs?.some(seq => !runtime.polling.isInboxSeqStillUndrained(seq))) {
+  if (inputDrained()) {
     releaseAcquiredResources('input_drained');
     return 0;
   }
@@ -505,7 +515,7 @@ async function executePlannedDispatch(
       ) {
         acquiredKernelTurnLeaseEpoch = acqTurnRes.leaseEpoch;
         runtime.kernelTurnLeases.set(turnId, { actorId, leaseEpoch: acquiredKernelTurnLeaseEpoch });
-        if (runtime.stopping) {
+        if (interrupted()) {
           releaseAcquiredResources('dispatcher_stopping', { releaseKernel: true });
           return 0;
         }
@@ -623,7 +633,7 @@ async function executePlannedDispatch(
               return abortClaimMismatch('remote_cas_manifest_too_large');
             }
             const rebuiltManifest = await runtime.putInputManifest(rebuiltBytes);
-            if (runtime.stopping) {
+            if (interrupted()) {
               releaseAcquiredResources('dispatcher_stopping', { releaseKernel: true });
               return 0;
             }
@@ -655,11 +665,12 @@ async function executePlannedDispatch(
       return 0;
     }
   }
-  if (runtime.stopping || runtime.dispatchedByActor.has(actorId) || runtime.drainingActors.has(actorId)) {
+  if (interrupted() || runtime.dispatchedByActor.has(actorId) || runtime.drainingActors.has(actorId)) {
     releaseAcquiredResources('actor_busy', { releaseKernel: true });
     return 0;
   }
   let res: DispatchTurnResult;
+  const earlyReplies: Array<() => void> = [];
   try {
     const latestSettings = runtime.getSettings() ?? settings ?? {};
     const denied = cliDispatchBlockReason(latestSettings, cli);
@@ -695,12 +706,13 @@ async function executePlannedDispatch(
         return 0;
       }
       runtime.budget.clearBudgetBlockedNotice(actorId);
-      if (runtime.stopping || runtime.dispatchedByActor.has(actorId) || runtime.drainingActors.has(actorId)) {
-        releaseAcquiredResources('actor_busy', { releaseBudget: true, releaseKernel: true });
-        return 0;
-      }
     }
-    res = runtime.nodeBridge.dispatchTurn(placement.node.nodeId, assignInput);
+    // A disconnect, revoke or inline pause may race the final budget RPC.
+    if (interrupted() || runtime.dispatchedByActor.has(actorId) || runtime.drainingActors.has(actorId)) {
+      releaseAcquiredResources('actor_busy', { releaseBudget: true, releaseKernel: true });
+      return 0;
+    }
+    res = runtime.dispatch.sendAssignment(placement.node.nodeId, assignInput, earlyReplies);
   }
   catch (err) {
     const errNow = runtime.now();
@@ -752,6 +764,10 @@ async function executePlannedDispatch(
       maxDurationMs: turnMaxDurationMs,
       ...(inputCandidate.effort !== undefined ? { effort: inputCandidate.effort } : {}),
     };
+    if (packagedGitCommonDir && workspaceBinding) {
+      setBoundedLru(runtime.gitCommonDirByRoot, workspaceBinding.root, packagedGitCommonDir, MAX_NODE_REPO_SYNCED_ENTRIES);
+      setBoundedLru(runtime.gitCommonDirByTurnId, turnId, packagedGitCommonDir, runtime.maxTrackedActors);
+    }
     runtime.dispatchedByActor.set(actorId, dispatchedRec);
     runtime.resolvedCliIdByActor.set(actorId, resolvedCliId);
     runtime.actorByTurnId.set(turnId, actorId);
@@ -798,6 +814,7 @@ async function executePlannedDispatch(
     }
     setBoundedLru(runtime.stickyNodeByActor, actorId, placement.node.nodeId, runtime.maxTrackedActors);
     runtime.dispatchedCount += 1; runtime.lastDispatchedAt = dispatchedAt; runtime.lastError = null;
+    for (const apply of earlyReplies) apply();
     return 1;
   } else {
     releaseAcquiredResources(`dispatch_${res.reason}`, { releaseBudget: true, releaseKernel: true });
@@ -807,6 +824,57 @@ async function executePlannedDispatch(
 }
 
 export function createTurnDispatch(runtime: TurnRuntime) {
+  // A transport can deliver an ACK or completion inside dispatchTurn. Buffer
+  // only that synchronous send, until the returned lease and actor are bound.
+  // A failed send discards its callbacks. No queue survives an async boundary.
+  let sending: { turnId: string; replies: Array<() => void> } | undefined;
+
+  function sendAssignment(nodeId: string, frame: BridgeTurnAssignInput, replies: Array<() => void>): DispatchTurnResult {
+    sending = { turnId: frame.turnId, replies };
+    try {
+      return runtime.nodeBridge.dispatchTurn(nodeId, frame);
+    } finally {
+      sending = undefined;
+    }
+  }
+
+  function deferReply(turnId: string, apply: () => void): boolean {
+    if (sending?.turnId !== turnId) return false;
+    sending.replies.push(apply);
+    return true;
+  }
+
+  let pool: PrepWorkerPool | undefined;
+  const pending = new Map<string, PendingPreparation>();
+
+  function prepareSnapshot(request: PrepRequest, signal: AbortSignal): Promise<PrepResult> {
+    signal.throwIfAborted();
+    pool ??= new PrepWorkerPool(runtime.workspaceStore!, runtime.dispatchPrepareConcurrency);
+    return pool.run(request, signal);
+  }
+
+  function cancelPreparation(actorId: string, expectedTurnId?: string, inboxSeq?: number) {
+    const entry = pending.get(actorId);
+    if (!entry || entry.controller.signal.aborted || (expectedTurnId && expectedTurnId !== entry.turnId) ||
+        (inboxSeq !== undefined && entry.inboxSeqs?.includes(inboxSeq))) return;
+    entry.controller.abort();
+    return { cancelled: true, turnId: entry.turnId, nodeId: entry.nodeId };
+  }
+
+  function invalidatePreparations(nodeId?: string): void {
+    for (const entry of pending.values()) {
+      if (nodeId === undefined || entry.nodeId === nodeId) entry.controller.abort();
+    }
+  }
+
+  async function closePreparations(): Promise<void> {
+    invalidatePreparations();
+    const closing = pool;
+    if (!closing) return;
+    await closing.close();
+    if (pool === closing) pool = undefined;
+  }
+
   async function fetchSchedulerState(): Promise<SchedulerStateSnapshot> {
     if (runtime.customGetSchedulerState) {
       const state = await runtime.customGetSchedulerState();
@@ -1300,7 +1368,7 @@ export function createTurnDispatch(runtime: TurnRuntime) {
         : undefined;
       // Remote CAS can pin a driver independently of the local actor runtime.
       const cli = placement.node.transportMode === 'remote-cas'
-        ? (expectedRuntimeId && ['api', 'ollama', 'lmstudio'].includes(expectedRuntimeId)
+        ? (expectedRuntimeId && isApiOrLocalRuntime(expectedRuntimeId)
           ? null : expectedRuntimeId ?? routing.executionPlan.rawCli ?? 'default')
         : routing.executionPlan.rawCli;
       const denied = cliDispatchBlockReason(settings, cli);
@@ -1353,6 +1421,10 @@ export function createTurnDispatch(runtime: TurnRuntime) {
       const wtKey = managedWorktree ? canonicalWorktreeKey(managedWorktree.worktreePath) : null;
 
       plannedDispatches.push({
+        preparation: placement.node.transportMode === 'remote-cas' ? {
+          controller: new AbortController(), nodeId: placement.node.nodeId,
+          inboxSeqs: resolveDispatchedInboxSeqs(candidate, candidateSeq),
+        } : undefined,
         candidate,
         actorId,
         candidateSeq,
@@ -1400,35 +1472,38 @@ export function createTurnDispatch(runtime: TurnRuntime) {
     // concurrently up to `dispatchPrepareConcurrency` without head-of-line blocking.
     const groups = groupPlannedDispatches(plannedDispatches);
 
-    let dispatched = 0;
-    const workerCount = Math.min(runtime.dispatchPrepareConcurrency, groups.length);
-    if (workerCount <= 1) {
-      for (const group of groups) {
-        for (const plan of group) {
-          dispatched += await executePlannedDispatch(runtime, plan, settings, releaseReservedSlot);
-        }
-      }
-      return dispatched;
+    // Register queued plans too. A disconnect and immediate reconnect must
+    // invalidate work still waiting behind another actor in this pass.
+    for (const plan of plannedDispatches) {
+      if (plan.preparation) pending.set(plan.actorId, plan.preparation);
     }
-
     let nextGroupIdx = 0;
+    const workerCount = Math.min(runtime.dispatchPrepareConcurrency, groups.length);
     const workers = Array.from({ length: workerCount }, async () => {
-      let localDispatched = 0;
-      while (true) {
-        const idx = nextGroupIdx++;
-        if (idx >= groups.length) return localDispatched;
-        const group = groups[idx]!;
-        for (const plan of group) {
-          localDispatched += await executePlannedDispatch(runtime, plan, settings, releaseReservedSlot);
+      let count = 0;
+      while (nextGroupIdx < groups.length) {
+        for (const plan of groups[nextGroupIdx++]!) {
+          try {
+            count += await executePlannedDispatch(runtime, plan, settings, releaseReservedSlot);
+          } finally {
+            pending.delete(plan.actorId);
+          }
         }
       }
+      return count;
     });
-    const counts = await Promise.all(workers);
-    for (const c of counts) dispatched += c;
-    return dispatched;
+    // Don't clear cancellation handles or allow a new poll while another
+    // group is still unwinding after a dispatch failure.
+    const results = await Promise.allSettled(workers);
+    pending.clear();
+    return results.reduce((count, result) => {
+      if (result.status === 'rejected') throw result.reason;
+      return count + result.value;
+    }, 0);
   }
 
   return {
-    holdIdleWorkersOnRevokedNode, workerDispatchEnabled, runDispatchPass,
+    sendAssignment, deferReply, holdIdleWorkersOnRevokedNode, workerDispatchEnabled, runDispatchPass,
+    prepareSnapshot, cancelPreparation, invalidatePreparations, closePreparations,
   };
 }

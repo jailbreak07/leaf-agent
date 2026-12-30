@@ -10,6 +10,7 @@ import {
   prepareWorkspaceApply, rollbackHostUndo, sweepOrphanHostUndoBlobs, type StagedApplyPlan,
 } from '../remote-cas-workspace.ts';
 import { parseActorWorkspaceBindingJson, redactSecrets } from '../../../platform/src/index.ts';
+import { isLocalModelId } from '@leaf/platform/provider-descriptors';
 import { resolveHostDeliverablesDir as resolveRemoteDeliverablesDir } from '../../../store/src/index.ts';
 import {
   isValidSha256Hex, parseRoutingMetaFromInboxPayload, queryAdoptedActorInboxSeqsFromDb,
@@ -188,7 +189,7 @@ export function createTurnReceipt(runtime: TurnRuntime) {
     }
     const usage = readTurnUsage(output.usage);
     if (!usage) return { costCents: 0, metrics };
-    const local = output.runtimeId === 'ollama' || output.runtimeId === 'lmstudio';
+    const local = isLocalModelId(output.runtimeId);
     const costMicrocents = local ? 0 : Math.round((usage.costUsd ?? 0) * 1e8);
     const costCents = Math.round(costMicrocents / 1e6);
     metrics.usage = { ...usage, costCents };

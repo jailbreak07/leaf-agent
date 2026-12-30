@@ -2,6 +2,7 @@ import {
   onboardingDefaultLimit, parseCanonicalCliDriverName, RUNNER_MAX_CONCURRENCY_MAX, RUNNER_MAX_CONCURRENCY_MIN,
   type PolicyStore,
 } from '../../../platform/src/index.ts';
+import { isLocalModelId } from '@leaf/platform/provider-descriptors';
 import { normalizeCliCatalogId } from '../../../node/src/index.ts';
 import { makeHttpError } from './context.ts';
 
@@ -51,7 +52,7 @@ export function defaultMaxConcurrent(settings: Settings, plan?: unknown): number
   const cli = typeof runtime === 'string' ? parseCanonicalCliDriverName(runtime) : null;
   return onboardingDefaultLimit(cli ? { plan, cliId: cli } : {
     apiBaseUrl: settings.providerBaseUrl,
-    localModel: settings.providerKind === 'ollama' || settings.providerKind === 'lmstudio',
+    localModel: isLocalModelId(settings.providerKind),
   });
 }
 

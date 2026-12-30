@@ -10,6 +10,7 @@ import {
   billingProviderId,
   cliModelPrefixes,
   familyOrder,
+  isLocalModelId,
   listCliDescriptors,
   resolveProviderAlias,
   storageProfiles,
@@ -1210,10 +1211,9 @@ export function turnBillingMode(target: string, env: NodeJS.ProcessEnv) {
   const trimmed = target.trim().toLowerCase();
   const explicitApi = trimmed.startsWith('api:');
   const id = trimmed.replace(/^(?:delegate:|api:)/, '').split('/')[0];
-  if (id === 'local') return 'local_free';
-  switch (billingProviderId(id)) {
-    case 'ollama': case 'lmstudio':
-      return 'local_free';
+  const provider = billingProviderId(id);
+  if (id === 'local' || isLocalModelId(provider)) return 'local_free';
+  switch (provider) {
     case 'claude':
       if (explicitApi) return 'billed';
       return env.ANTHROPIC_API_KEY?.trim() || env.ANTHROPIC_AUTH_TOKEN?.trim() ? 'billed' : 'subscription_estimated';

@@ -408,6 +408,9 @@ export async function createShallowGitBundleAsync(
   }
 
   try {
+    // Cancellation can land while the shallow file is being written, before
+    // the child processes exist and their abort listener has been attached.
+    if (opts.signal?.aborted) throw new Error('git_sync_aborted');
     return await new Promise<{ readonly sizeBytes: number }>((resolve, reject) => {
       let settled = false;
       let writtenBytes = headerBuf.byteLength;

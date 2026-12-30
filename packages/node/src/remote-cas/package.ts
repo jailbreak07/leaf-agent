@@ -180,6 +180,7 @@ export interface PackageWorkspaceUnreadableEntry {
 }
 
 export interface PackageWorkspaceOptions {
+  readonly signal?: AbortSignal;
   readonly onUnreadableEntry?: (entry: PackageWorkspaceUnreadableEntry) => void;
 }
 
@@ -300,6 +301,7 @@ export async function packageWorkspaceAsync(
   };
   const dirs = [''];
   scan: for (const relative of dirs) {
+    opts?.signal?.throwIfAborted();
     const folder = path.join(root, relative);
     const isTopLevel = relative === '';
     let realFolder: string;
@@ -329,6 +331,7 @@ export async function packageWorkspaceAsync(
     const children: string[] = [];
     try {
       for await (const entry of handle) {
+        opts?.signal?.throwIfAborted();
         if (++entries > MAX_ENTRIES) { reason = 'entry_limit'; break; }
         if (ignoreWorkspaceEntry(entry.name, entry.isDirectory())) continue;
         const name = relative ? relative + '/' + entry.name : entry.name;
@@ -356,6 +359,7 @@ export async function packageWorkspaceAsync(
   }
   candidates.sort((a, b) => a.rank - b.rank);
   for (const { name } of candidates) {
+    opts?.signal?.throwIfAborted();
     const target = path.join(root, name);
     let stat: fs.Stats;
     try {
@@ -399,6 +403,7 @@ export async function packageWorkspaceAsync(
         const hash = createHash('sha256');
         const chunks: string[] = [];
         for (let offset = 0; offset < st.size; offset += DELIVERABLE_CHUNK_BYTES) {
+          opts?.signal?.throwIfAborted();
           const buf = Buffer.allocUnsafe(Math.min(DELIVERABLE_CHUNK_BYTES, st.size - offset));
           let filled = 0;
           while (filled < buf.length) {

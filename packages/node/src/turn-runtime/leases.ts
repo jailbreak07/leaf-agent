@@ -186,7 +186,8 @@ export function createTurnLeases(runtime: TurnRuntime) {
     const cleanActorId = actorId.trim();
     if (!cleanActorId) return { cancelled: false, reason: 'invalid_actor_id' };
     const rec = runtime.dispatchedByActor.get(cleanActorId);
-    if (!rec) return { cancelled: false, reason: 'no_active_node_turn' };
+    if (!rec) return runtime.dispatch.cancelPreparation(cleanActorId, opts?.expectedTurnId) ??
+      { cancelled: false, reason: 'no_active_node_turn' };
     if (opts?.expectedTurnId && rec.turnId !== opts.expectedTurnId) {
       return { cancelled: false, reason: 'turn_changed' };
     }
@@ -242,6 +243,7 @@ export function createTurnLeases(runtime: TurnRuntime) {
     const cleanNodeId = nodeId.trim();
     if (!cleanNodeId) return [];
     const cleanReason = reason.trim() || 'node_cancelled';
+    runtime.dispatch.invalidatePreparations(cleanNodeId);
     // This is the authenticated revoke route, including revocation of an
     // already disconnected node. Never trust a peer-supplied close reason.
     const revoked = cleanReason === 'credential_revoked';
@@ -421,6 +423,7 @@ export function createTurnLeases(runtime: TurnRuntime) {
   }
 
   function onTurnAck(turnId: string, accepted: boolean, reason?: string): void {
+    if (runtime.dispatch.deferReply(turnId, () => onTurnAck(turnId, accepted, reason))) return;
     const actorId = runtime.actorByTurnId.get(turnId);
     const rec = actorId ? runtime.dispatchedByActor.get(actorId) : undefined;
     if (!actorId || !rec || rec.turnId !== turnId) return;
@@ -434,6 +437,7 @@ export function createTurnLeases(runtime: TurnRuntime) {
   function onTurnProgress(frame: TurnProgressFrame, nodeId?: string): void {
     const turnId = typeof frame?.turnId === 'string' ? frame.turnId.trim() : '';
     if (!turnId) return;
+    if (runtime.dispatch.deferReply(turnId, () => onTurnProgress(frame, nodeId))) return;
     const actorId = runtime.actorByTurnId.get(turnId);
     const rec = actorId ? runtime.dispatchedByActor.get(actorId) : undefined;
     if (!actorId || !rec || rec.turnId !== turnId) return;

@@ -9,8 +9,12 @@ import { startGateway } from '../src/server.ts';
 import { waitFor } from './helpers/async.ts';
 import { makeTmpEnv } from './helpers/tmp.ts';
 
-for (const [costUsd, cents] of [[0.004, 4], [0.005, 5], [0.006, 6]] as const) {
-  it(`totals ten successful Remote-CAS workers at $${costUsd} before rounding`, async t => {
+const mixedRuntimes = [
+  'ollama', 'lmstudio', 'lm_studio', 'lm-studio', 'rt-ollama', 'rt-lmstudio', 'api', 'vllm', 'custom', 'codex',
+];
+for (const [costUsd, cents, runtimes] of [[0.004, 4], [0.005, 5], [0.006, 6], [0.01, 8, mixedRuntimes]] as const) {
+  it(runtimes ? 'only waives Remote-CAS receipt costs for exact local runtime IDs'
+    : `totals ten successful Remote-CAS workers at $${costUsd} before rounding`, async t => {
     const { dir, dbPath, tracesDir } = makeTmpEnv('remote-spend-');
     const socketPath = path.join(dir, 'kernel.sock');
     const db = openKernelDb(dbPath);
@@ -39,7 +43,8 @@ for (const [costUsd, cents] of [[0.004, 4], [0.005, 5], [0.006, 6]] as const) {
       onTurn: async turn => {
         calls.add(turn.actorId);
         const body = Buffer.from(JSON.stringify({
-          schemaVersion: 1, turnId: turn.turnId, actorId: turn.actorId, nodeId, runtimeId: 'codex',
+          schemaVersion: 1, turnId: turn.turnId, actorId: turn.actorId, nodeId,
+          runtimeId: runtimes?.[Number(turn.actorId.slice('worker-'.length))] ?? 'codex',
           inputBlobRefs: [turn.inputManifestSha256], artifacts: [], text: 'done',
           usage: { inputTokens: 20, outputTokens: 3, costUsd },
         }));
@@ -68,7 +73,11 @@ for (const [costUsd, cents] of [[0.004, 4], [0.005, 5], [0.006, 6]] as const) {
     assert.equal(calls.size, 10);
     const charges = db.raw.prepare(`SELECT count(*) n FROM api_spend s JOIN turn_attempts t
       ON s.accounting_id = 'remote-cas:' || t.turn_id AND s.actor_id = t.actor_id WHERE cost_microcents = ?`);
-    assert.equal(charges.get(Math.round(costUsd * 1e8))?.n, 10);
+    assert.equal(charges.get(Math.round(costUsd * 1e8))?.n, runtimes ? 8 : 10);
+    if (runtimes) {
+      const free = db.raw.prepare("SELECT actor_id FROM messages_meta WHERE json_extract(meta, '$.localFree') = 1 ORDER BY actor_id").all();
+      assert.deepEqual(free.map(row => row.actor_id), ['worker-0', 'worker-1']);
+    }
     for (const window of ['24h', 'all']) {
       const response = await fetch(url + '/api/monitor/spend?window=' + window);
       assert.equal(response.status, 200);

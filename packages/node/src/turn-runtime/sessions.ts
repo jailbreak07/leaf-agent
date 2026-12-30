@@ -588,6 +588,7 @@ export function createTurnSessions(runtime: TurnRuntime) {
   }
 
   function forgetActor(actorId: string): void {
+    runtime.dispatch.cancelPreparation(actorId);
     runtime.placementGrace.delete(actorId);
     cleanupActorWorkspace(actorId, undefined, 'actor_terminal');
     runtime.stickyNodeByActor.delete(actorId);

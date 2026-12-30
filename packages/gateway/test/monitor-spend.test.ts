@@ -213,6 +213,30 @@ describe('GET /api/monitor/spend (Console vNext S2)', () => {
     assert.equal(unknown.body.window, '24h');
   });
 
+  it('preserves legacy zero-cost local prefixes without waiving paid, CLI or non-loopback rows', async t => {
+    t.after(() => kernelDb.raw.exec("DELETE FROM messages_meta WHERE id LIKE 'local-spend:%'"));
+    const insert = kernelDb.raw.prepare(`INSERT INTO messages_meta(id,actor_id,role,kind,cost_cents,created_at,meta)
+      VALUES (?, 'root', 'assistant', 'assistant', ?, ?, ?)`);
+    const add = (model: string, meta: object, cents = 0) => insert.run('local-spend:' + model, cents, Date.now(),
+      JSON.stringify({ model, inputTokens: 10, billingMode: 'billed', ...meta }));
+    add('lm_studio/chat', {});
+    add('local/chat', {});
+    add('legacy', { engine: 'LM_STUDIO' });
+    add('vllm/loopback', { baseUrl: 'http://127.0.0.1:8000/v1' });
+    add('ollama/paid', { engine: 'ollama' }, 1);
+    add('custom/chat', { baseUrl: 'https://relay.example:11434/v1' });
+    add('vllm/chat', { engine: 'vllm', baseUrl: 'http://192.168.1.10:8000/v1' });
+    add('lm-studio/chat', { engine: 'lm-studio' });
+    add('ollama', { engine: 'rt-ollama' });
+    add('codex', { engine: 'pool:codex', billingMode: 'subscription_estimated' });
+    const res = await fetchJson<{ byModel: { id: string; billingMode: string }[] }>(baseUrl + '/api/monitor/spend?window=24h');
+    assert.equal(res.status, 200);
+    const modes = new Map(res.body.byModel.map(row => [row.id, row.billingMode]));
+    for (const id of ['lm_studio/chat', 'local/chat', 'legacy', 'vllm/loopback']) assert.equal(modes.get(id), 'local_free', id);
+    for (const id of ['ollama/paid', 'custom/chat', 'vllm/chat', 'lm-studio/chat', 'ollama']) assert.equal(modes.get(id), 'billed', id);
+    assert.equal(modes.get('codex'), 'subscription_estimated');
+  });
+
   it('recovers legacy CLI placeholder rows only when the driver and pool agree', async t => {
     t.after(() => kernelDb.raw.exec("DELETE FROM messages_meta WHERE id LIKE 'legacy-cli:%'"));
     const insert = kernelDb.raw.prepare(`INSERT INTO messages_meta(id,actor_id,role,kind,cost_cents,created_at,meta)

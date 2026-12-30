@@ -14,6 +14,7 @@ import {
   safeRealpath,
   stripApiModelPrefix,
 } from '../../../platform/src/index.ts';
+import { resolveProviderAlias } from '@leaf/platform/provider-descriptors';
 import { cliCatalogIdToShortId, cliDispatchBlockReason } from '../../../node/src/index.ts';
 import {
   activeDiscoveryProject,
@@ -227,11 +228,7 @@ function isKeylessLocalBaseUrl(raw: string | undefined, providerHint?: string): 
 
 function normalizeApiProviderSlot(raw: string | undefined): 'openai' | 'anthropic' | 'gemini' | 'custom' | null {
   const lower = raw?.trim().toLowerCase();
-  if (!lower) return null;
-  if (lower === 'openai' || lower === 'anthropic' || lower === 'gemini' || lower === 'custom') return lower;
-  if (lower === 'google') return 'gemini';
-  if (lower === 'ollama' || lower === 'lmstudio' || lower === 'lm_studio' || lower === 'openai-compatible') return 'custom';
-  return null;
+  return lower ? resolveProviderAlias('settingsSlot', lower) ?? null : null;
 }
 
 function isUsableApiModel(raw: string | null | undefined): boolean {

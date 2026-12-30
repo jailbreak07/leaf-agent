@@ -49,6 +49,7 @@ export function createTurnReconnect(runtime: TurnRuntime) {
   }
 
   function onNodeDisconnected(nodeId: string): void {
+    runtime.dispatch.invalidatePreparations(nodeId);
     runtime.polling.maybeDetectSystemWake(runtime.now());
     clearTimeout(runtime.adoptionRetries.get(nodeId));
     runtime.adoptionRetries.delete(nodeId);
