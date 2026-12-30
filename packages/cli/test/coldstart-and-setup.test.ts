@@ -957,9 +957,9 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
         const res = await fetch(`${stack.ready.gateway.url}/api/feed`);
         if (!res.ok) return null;
         const body = (await res.json()) as { feed?: Array<{ text?: string }> };
-        return body.feed?.find((item) => typeof item.text === 'string' && item.text.includes('尚未配置模型'));
+        return body.feed?.find((item) => typeof item.text === 'string' && item.text.includes('尚未完成模型或编程助手配置'));
       });
-      assert.ok(reply.text?.includes('设置'));
+      assert.ok(reply.text?.includes('完成配置或登录'));
     } finally {
       await stack.stop();
     }
@@ -1530,7 +1530,7 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     });
     assert.equal(explicitFlagReport.gateway.url, 'http://127.0.0.1:3140');
     assert.equal(explicitFlagReport.gateway.running, true);
-    assert.deepEqual(probedUrls, ['http://127.0.0.1:3140/healthz']);
+    assert.deepEqual(probedUrls, ['http://127.0.0.1:3140/healthz', 'http://127.0.0.1:3140/api/diagnostics/perf']);
 
     probedUrls.length = 0;
     const explicitEnvUrlReport = await runLeafDoctor({
@@ -1542,7 +1542,7 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     });
     assert.equal(explicitEnvUrlReport.gateway.url, 'http://127.0.0.1:4321');
     assert.equal(explicitEnvUrlReport.gateway.running, true);
-    assert.deepEqual(probedUrls, ['http://127.0.0.1:4321/healthz']);
+    assert.deepEqual(probedUrls, ['http://127.0.0.1:4321/healthz', 'http://127.0.0.1:4321/api/diagnostics/perf']);
 
     // Invalid/SSRF LEAF_GATEWAY_URL fails closed via CLI with exit code 2.
     let badEnvErr = '';
@@ -1576,7 +1576,7 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     });
     assert.equal(liveOwnReport.gateway.url, 'http://127.0.0.1:18432');
     assert.equal(liveOwnReport.gateway.running, true);
-    assert.deepEqual(probedUrls, ['http://127.0.0.1:18432/healthz']);
+    assert.deepEqual(probedUrls, ['http://127.0.0.1:18432/healthz', 'http://127.0.0.1:18432/api/diagnostics/perf']);
 
     // 7. leaf setup on a brand-new --data-dir does not misclassify a foreign :3140 listener as restart-required.
     probedUrls.length = 0;

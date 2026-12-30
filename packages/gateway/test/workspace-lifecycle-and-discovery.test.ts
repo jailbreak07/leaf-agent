@@ -2115,9 +2115,9 @@ describe('Workspace switching & cold-start lifecycle', () => {
       rejectUnconfiguredMockFallback: true,
     });
     assert.equal(result.reason, 'model_not_configured');
-    assert.match(result.finalReplyText ?? '', /主对话.*立即配置/);
+    assert.match(result.finalReplyText ?? '', /尚未完成模型或编程助手配置.*自动继续处理/);
     const replies = stack.db.raw
-      .prepare("SELECT kind, ref_id FROM inbox WHERE target_actor_id = 'user' AND payload LIKE '%立即配置%' ORDER BY seq")
+      .prepare("SELECT kind, ref_id FROM inbox WHERE target_actor_id = 'user' AND payload LIKE '%尚未完成模型或编程助手配置%' ORDER BY seq")
       .all();
     assert.deepEqual(
       replies.map((row) => [row.kind, row.ref_id]),

@@ -1912,13 +1912,13 @@ describe('R92 Artifacts Library status filter & targeted cache invalidation', ()
       assert.ok((await frameAfterEdit.text()).includes('Summary v2'));
 
       // 3. ?standalone=1 returns strong ETag + 304 without clobbering nonce CSP, and invalidates on skin/status/session changes
-      const unbound = await fetch(`${pageBase}?standalone=1&issueId=I78&skin=leaf`, { headers: { Cookie: sessionA } });
+      const unbound = await fetch(`${pageBase}?standalone=1&issueId=I78&skin=estuary`, { headers: { Cookie: sessionA } });
       assert.equal(unbound.status, 200);
       const unboundShell = await unbound.text();
       assert.doesNotMatch(unboundShell, /<footer|<textarea|<button|<a id="workbench(?:Relay|Return)"/);
       const staleShellEtag = unbound.headers.get('etag')!;
       assert.match(staleShellEtag, /^"standalone-[0-9a-f]{32}"$/);
-      const standalone1 = await fetch(`${pageBase}?standalone=1&issueId=I77&skin=leaf`, {
+      const standalone1 = await fetch(`${pageBase}?standalone=1&issueId=I77&skin=estuary`, {
         headers: { Cookie: sessionA, 'If-None-Match': staleShellEtag },
       });
       assert.equal(standalone1.status, 200);
@@ -1930,13 +1930,13 @@ describe('R92 Artifacts Library status filter & targeted cache invalidation', ()
       const shell = await standalone1.text();
       assert.doesNotMatch(shell, /<input\b|工单 I77/);
       assert.match(shell, /<a id="workbenchReturn" href="\/issue\/I77">返回工作台 · I77<\/a>/);
-      assert.match(shell, /<footer>[\s\S]*<textarea[^>]*placeholder="针对这份报告补充意见或直接追问…"[\s\S]*<button type="button" disabled>带回工作台<\/button>/);
+      assert.match(shell, /<footer>[\s\S]*<textarea[^>]*placeholder="针对这份报告补充意见或直接追问…"[\s\S]*<button[^>]*id="bringDraft"[^>]*type="button"[^>]*disabled>带回工作台<\/button>/);
       assert.match(shell, /<a id="workbenchRelay" href="\/issue\/I77" hidden>/);
       const draftCookie = standalone1.headers.get('set-cookie')?.split(';')[0] ?? '';
       assert.ok(draftCookie.startsWith('leaf_draft='), 'bound issue standalone view should issue leaf_draft cookie');
       const sessionAWithDraft = `${sessionA}; ${draftCookie}`;
 
-      const standalone304 = await fetch(`${pageBase}?standalone=1&issueId=I77&skin=leaf`, {
+      const standalone304 = await fetch(`${pageBase}?standalone=1&issueId=I77&skin=estuary`, {
         headers: { Cookie: sessionAWithDraft, 'If-None-Match': standaloneEtag },
       });
       assert.equal(standalone304.status, 304);
@@ -1945,14 +1945,14 @@ describe('R92 Artifacts Library status filter & targeted cache invalidation', ()
       assert.equal(standalone304.headers.get('referrer-policy'), 'same-origin');
 
       // Different skin invalidates standalone ETag
-      const standaloneSkin = await fetch(`${pageBase}?standalone=1&issueId=I77&skin=wada`, {
+      const standaloneSkin = await fetch(`${pageBase}?standalone=1&issueId=I77&skin=linen`, {
         headers: { Cookie: sessionAWithDraft, 'If-None-Match': standaloneEtag },
       });
       assert.equal(standaloneSkin.status, 200);
       assert.notEqual(standaloneSkin.headers.get('etag'), standaloneEtag);
 
       // Cross-session standalone request NEVER hits 304
-      const standaloneSessionB = await fetch(`${pageBase}?standalone=1&issueId=I77&skin=leaf`, {
+      const standaloneSessionB = await fetch(`${pageBase}?standalone=1&issueId=I77&skin=estuary`, {
         headers: { Cookie: sessionB, 'If-None-Match': standaloneEtag },
       });
       assert.equal(standaloneSessionB.status, 200);
@@ -1960,13 +1960,13 @@ describe('R92 Artifacts Library status filter & targeted cache invalidation', ()
 
       // Issue status change invalidates standalone ETag while keeping the follow-up footer enabled for closed issues
       kdb.raw.prepare(`UPDATE issues SET status = 'done', updated_at = ? WHERE id = 'I77'`).run(fakeNowMs + 1);
-      const standaloneAfterClose = await fetch(`${pageBase}?standalone=1&issueId=I77&skin=leaf`, {
+      const standaloneAfterClose = await fetch(`${pageBase}?standalone=1&issueId=I77&skin=estuary`, {
         headers: { Cookie: sessionAWithDraft, 'If-None-Match': standaloneEtag },
       });
       assert.equal(standaloneAfterClose.status, 200);
       assert.notEqual(standaloneAfterClose.headers.get('etag'), standaloneEtag);
       const closedShell = await standaloneAfterClose.text();
-      assert.match(closedShell, /<footer>[\s\S]*<textarea[^>]*placeholder="针对这份报告补充意见或直接追问…"[\s\S]*<button type="button" disabled>带回工作台<\/button>/);
+      assert.match(closedShell, /<footer>[\s\S]*<textarea[^>]*placeholder="针对这份报告补充意见或直接追问…"[\s\S]*<button[^>]*id="bringDraft"[^>]*type="button"[^>]*disabled>带回工作台<\/button>/);
       assert.match(closedShell, /<a id="workbenchRelay" href="\/issue\/I77" hidden>/);
     } finally {
       await gw.close();

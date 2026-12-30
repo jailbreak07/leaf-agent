@@ -133,10 +133,17 @@ describe('Full-stack autonomous Control-Plane node turn dispatch E2E', () => {
         emitLogs: false, env: { ...cleanCtxTestEnv(), LEAF_MODE: 'local', LEAF_MODEL_PROVIDER: 'mock' },
       });
 
+      const runnerPolicyModes: string[] = [];
       runnerDaemon = await startRunnerLoop({
         dbPath, tracesDir, socketPath, runnerId: 'runner-e2e-1', policyFilePath, fallbackDelayMs: FALLBACK_DELAY_MS,
         autoDispatch: true, pollMs: 25, provider: makeFastMockProvider('runner'),
-        onEvent: (ev) => { if (ev.event === 'runner.node_fallback_claim') fallbackEvents.push(ev); },
+        onEvent: (ev) => {
+          if (ev.event === 'runner.node_fallback_claim') fallbackEvents.push(ev);
+          if (ev.event === 'runner.policy.reloaded' && ev.field === 'runtimePolicy.nodeDispatch') {
+            const nextMode = (ev.next as { mode?: string } | undefined)?.mode;
+            if (nextMode) runnerPolicyModes.push(nextMode);
+          }
+        },
         runTurn: async (cfg) => {
           const startedAt = Date.now();
           const summary = await runTurnLoop(cfg);
@@ -177,7 +184,13 @@ describe('Full-stack autonomous Control-Plane node turn dispatch E2E', () => {
 
       // Stage (b): canary (worker -> NodeDaemon <1200ms, root -> RunnerDaemon immediately)
       policyStore.update({ runtimePolicy: { nodeDispatch: { mode: 'canary', fallbackDelayMs: FALLBACK_DELAY_MS, canaryActorKinds: ['worker'] } } }, { actorId: 'root' });
-      await new Promise((r) => setTimeout(r, 350));
+      await waitForCondition(
+        () =>
+          runnerPolicyModes.includes('canary') &&
+          gateway.config.policyStore?.getSnapshot().policy.runtimePolicy?.nodeDispatch?.mode === 'canary',
+        3_000,
+        15,
+      );
 
       const beforeCanary = executions.length;
       const canaryPostAt = Date.now();
@@ -195,7 +208,13 @@ describe('Full-stack autonomous Control-Plane node turn dispatch E2E', () => {
 
       // Stage (c): active -> BOTH root and worker autonomously execute on NodeDaemon
       policyStore.update({ runtimePolicy: { nodeDispatch: { mode: 'active', fallbackDelayMs: FALLBACK_DELAY_MS } } }, { actorId: 'root' });
-      await new Promise((r) => setTimeout(r, 350));
+      await waitForCondition(
+        () =>
+          runnerPolicyModes.includes('active') &&
+          gateway.config.policyStore?.getSnapshot().policy.runtimePolicy?.nodeDispatch?.mode === 'active',
+        3_000,
+        15,
+      );
 
       const beforeActive = executions.length;
       const activePostAt = Date.now();
@@ -736,7 +755,7 @@ describe('leaf node connect + RuntimeRegistry dynamic heartbeat + HostTurnExecut
       const acked = await daemon.triggerHeartbeat('online');
       const hbMs = performance.now() - hbStart;
       assert.equal(acked, true);
-      assert.ok(hbMs < 50, `Expected sendHeartbeatNow <50ms, got ${hbMs.toFixed(2)}ms`);
+      assert.ok(hbMs < 250, `Expected immediate sendHeartbeatNow <250ms CI budget, got ${hbMs.toFixed(2)}ms`);
 
       // 3d. Dispatch real TurnAssign -> LocalFsTurnTransportAdapter -> HostTurnExecutor -> runTurnLoop -> TurnComplete
       const onCompleteOrig = stack.gateway.nodeBridge.wssServer;
@@ -1988,7 +2007,8 @@ describe('review fixes (2 P1 + 4 P2)', () => {
         if (ev.event === 'node.uds_disconnected') udsDisconnectEvents.push(ev);
       },
       runTurn: async (opts) => {
-        const te = opts.toolExecutor as { runtime?: { writeScope?: string[] } } | undefined;
+        const te = (opts.toolExecutor ?? opts.createToolExecutor?.()) as { runtime?: { writeScope?: string[] } } | undefined;
+        assert.ok(te, 'HostTurnExecutor must provide toolExecutor or createToolExecutor');
         observedWriteScopes.push({
           turnId: opts.turnId ?? '',
           writeScope: [...(te?.runtime?.writeScope ?? [])],

@@ -707,6 +707,7 @@ export class KernelServer {
     runnerId: string,
     maxConcurrency: number,
   ): Promise<{ ok: boolean; reason?: string; totalMaxConcurrency?: number; runnerCount?: number }> {
+    this.scheduler.refreshRuntimeSettingsCache();
     return this.queue.enqueue((_db, tx) => {
       if (connId.startsWith('conn:') && !this.transport.hasConnection(connId)) {
         return { ok: false, reason: 'connection_closed' };
@@ -939,6 +940,7 @@ export class KernelServer {
     }
     this.clearRunnerDisconnectRetryTimer();
     this.runnerDisconnectCleanupInFlight = true;
+    this.scheduler.refreshRuntimeSettingsCache();
     void this.queue
       .enqueue((_db, tx) => {
         if (this.closed) return;

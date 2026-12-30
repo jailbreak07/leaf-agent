@@ -437,7 +437,7 @@ describe('ctx bg CLI: host & strict bwrap sandbox E2E', () => {
       ].join('\n');
 
       const insideRes = await execdClient.execute(
-        { callId: 'bwrap-ctx-bg', tool: 'bash', args: { command: inSandboxScript, timeoutMs: 10_000 } },
+        { callId: 'bwrap-ctx-bg', tool: 'bash', args: { command: inSandboxScript, timeoutMs: 30_000 } },
         {
           workDir: worktree,
           worktreeRoot: worktree,
@@ -452,6 +452,7 @@ describe('ctx bg CLI: host & strict bwrap sandbox E2E', () => {
         },
       );
       assert.equal(insideRes.isError, false, `In-sandbox ctx bg script failed: ${insideRes.text}`);
+      assert.notEqual(insideRes.meta?.backgrounded, true, `In-sandbox ctx bg script timed out into background: ${insideRes.text}`);
       assert.match(insideRes.text, /EXECD_DIRECT=MASKED/);
       assert.match(insideRes.text, /CROSS_KILL=BLOCKED/);
 
@@ -868,7 +869,8 @@ describe('ctx bg CLI: host & strict bwrap sandbox E2E', () => {
         mode: 'local',
         env: { PATH: process.env.PATH, LEAF_DATA_DIR: base, LEAF_EXECD_SOCK: execdSock },
         runTurn: (async (turnOpts) => {
-          const te = turnOpts.toolExecutor as unknown as ReturnType<typeof createActorToolExecutor>;
+          const te = (turnOpts.toolExecutor ?? turnOpts.createToolExecutor?.()) as unknown as ReturnType<typeof createActorToolExecutor>;
+          assert.ok(te, 'HostTurnExecutor must provide toolExecutor or createToolExecutor');
           const outcome = await te.executeCall(makeBatch('ht1'), {
             callId: 'host-bg-1',
             tool: 'bash',
