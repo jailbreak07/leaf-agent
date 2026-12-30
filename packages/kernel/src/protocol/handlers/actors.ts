@@ -37,6 +37,9 @@ import {
 import {
   deactivateActorViewEntriesAndUnpin,
   guardRunningHostBindings,
+  hostBindingChange,
+  precomputeRunningHostScopes,
+  type PreparedBindings,
   type KernelHandlerContext,
 } from './handler-context.ts';
 import {
@@ -69,7 +72,7 @@ interface ActorDbRow {
   spent_cents: number;
   description: string | null;
   status_line: string | null;
-  issue_id?: string | null;
+  issue_id: string | null;
   hold_reason?: string | null;
   workspace_json?: string | null;
   context_generation?: number | null;
@@ -331,6 +334,34 @@ function assertValidActorModelSyntax(rawModel: string | null | undefined, fieldN
   }
 }
 
+/** Predict the post-write binding. Authoritative validation and fencing still
+ * happen in the serialized handler, including on concurrent queued updates. */
+export function precomputeActorHostBindings(
+  ctx: KernelHandlerContext, actorId: string, input: Partial<ActorUpsertInput>,
+): PreparedBindings | undefined {
+  if (typeof actorId !== 'string' || !actorId.trim() || !input) return;
+  const id = actorId.trim();
+  try {
+    const before = ctx.stmts.stmtSelectActorById.get(id) as ActorDbRow | undefined;
+    const workspace = input.workspace && validateActorWorkspaceBinding(input.workspace);
+    const workDir = input.workDir !== undefined ? input.workDir :
+      workspace ? (workspace.kind === 'none' ? null : workspace.root) :
+        input.workspace === null && 'id' in input ? null : before?.work_dir ?? null;
+    const issueId = input.issueId !== undefined ? requireValidIssueId(input.issueId) :
+      input.issueIds !== undefined ? requireValidIssueIds(input.issueIds)[0] ?? null : before?.issue_id ?? null;
+    const change = hostBindingChange(ctx, before, {
+      id, kind: input.kind ?? before?.kind ?? 'worker',
+      parent_id: input.parentId !== undefined ? input.parentId?.trim() || null : before?.parent_id ?? null,
+      project_id: input.projectId !== undefined ? input.projectId?.trim() || null : before?.project_id ?? null,
+      work_dir: workDir, issue_id: issueId,
+    });
+    return precomputeRunningHostScopes(ctx, change);
+  } catch {
+    // Invalid payloads and transient read errors are handled by the authoritative write.
+    return undefined;
+  }
+}
+
 export function execActorUpsert(
   ctx: KernelHandlerContext,
   actor: ActorUpsertInput,
@@ -338,6 +369,7 @@ export function execActorUpsert(
   now: number = Date.now(),
   caller?: KernelCallerIdentity,
   preResolvedRealpaths?: ReadonlyMap<string, string | null>,
+  precomputedHostScopes?: PreparedBindings,
 ): { id: string; seq: number } {
   requirePlatformCaller(ctx.db.raw, caller, 'actor.upsert');
   if ('readOnly' in actor && actor.readOnly === true) {
@@ -388,7 +420,9 @@ export function execActorUpsert(
           ? normalizeActorHoldReason(rawHoldReason)
           : normalizeActorHoldReason(existingRow?.hold_reason))
       : null;
-  let effectiveWorkDir: string | null = actor.workDir ?? null;
+  // Omitted workspace fields preserve the actor's binding on metadata updates.
+  let effectiveWorkDir = actor.workDir !== undefined ? actor.workDir :
+    actor.workspace === null ? null : existingRow?.work_dir ?? null;
   let workspaceObj: ActorWorkspaceBinding | null = null;
   let workspaceJson: string | null = null;
   if (actor.workspace !== undefined) {
@@ -439,6 +473,10 @@ export function execActorUpsert(
       }
     }
   }
+  const change = hostBindingChange(ctx, existingRow, {
+    id: actorId, kind: effectiveKind, parent_id: parentId, project_id: projectId,
+    work_dir: effectiveWorkDir, issue_id: issueId,
+  });
   if (actor.requireOpenIssue) {
     assertOpenIssueExists(ctx, actor.issueId !== undefined ? actor.issueId : explicitIssueIds?.[0], 'actor.upsert(delegate)');
     for (const id of combinedBoundIssueIds.slice(1)) {
@@ -453,7 +491,7 @@ export function execActorUpsert(
   );
   ctx.db.raw.prepare(`UPDATE actors SET hold_reason = ? WHERE id = ?`).run(holdReason, actorId);
 
-  guardRunningHostBindings(ctx, tx);
+  guardRunningHostBindings(ctx, tx, change, precomputedHostScopes);
   let newlyBoundIssueIds: string[] = [];
   if (hasExplicitIssueIds) {
     const bindMode = actor.requireOpenIssue && existingRow ? 'add' : 'replace';
@@ -537,6 +575,7 @@ export function execActorPatch(
   now: number = Date.now(),
   caller?: KernelCallerIdentity,
   preResolvedRealpaths?: ReadonlyMap<string, string | null>,
+  precomputedHostScopes?: PreparedBindings,
 ): { id: string; updatedFields: string[]; actor: ActorRecord; seq: number } {
   requirePlatformCaller(ctx.db.raw, caller, 'actor.patch');
   const trimmedActorId = typeof actorId === 'string' ? actorId.trim() : '';
@@ -676,15 +715,17 @@ export function execActorPatch(
     syncPayload.statusLine = null;
   }
 
+  const change = hostBindingChange(ctx, existingRow, {
+    ...existingRow,
+    work_dir: syncPayload.workDir === undefined ? existingRow.work_dir : syncPayload.workDir as string | null,
+    issue_id: patchedPrimaryIssueId === undefined ? existingRow.issue_id : patchedPrimaryIssueId,
+  });
   if (setClauses.length > 0) {
     setClauses.push('updated_at = ?');
     params.push(now, trimmedActorId);
     ctx.db.raw.prepare(`UPDATE actors SET ${setClauses.join(', ')} WHERE id = ?`).run(...params);
   }
-  if (hasExplicitWorkspace || hasExplicitWorkDir || hasExplicitPatchIssueId ||
-      hasExplicitPatchIssueIds || patch.name !== undefined || existingRow.kind === 'root') {
-    guardRunningHostBindings(ctx, tx);
-  }
+  guardRunningHostBindings(ctx, tx, change, precomputedHostScopes);
   let newlyBoundPatchIssueIds: string[] = [];
   if (parsedPatchIssueIds !== null) {
     const combined = patchedPrimaryIssueId

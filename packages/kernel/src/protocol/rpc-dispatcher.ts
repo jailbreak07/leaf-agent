@@ -66,6 +66,7 @@ import {
   execActorQuarantine,
   execActorResume,
   execActorUpsert,
+  precomputeActorHostBindings,
   preResolveActorWorkspacePaths,
 } from './handlers/actors.ts';
 import { guardHostLeaseGrant, precomputeHostScope } from './handlers/handler-context.ts';
@@ -1219,6 +1220,7 @@ export async function dispatchKernelRequest(
               'root' in req.actor.workspace ? req.actor.workspace.root : null,
             ])
           : undefined;
+      const scopes = precomputeActorHostBindings(deps.ctx, req.actor?.id, req.actor);
       return trackActorMutation(deps, req.actor?.id, deps.queue.enqueue((_db, tx) => {
         const now = Date.now();
         const msg = req.delegation;
@@ -1250,7 +1252,7 @@ export async function dispatchKernelRequest(
           }
         }
         checkQuota?.();
-        const actor = execActorUpsert(deps.ctx, req.actor, tx, now, caller, preResolvedRealpaths);
+        const actor = execActorUpsert(deps.ctx, req.actor, tx, now, caller, preResolvedRealpaths, scopes);
         if (!msg) return actor;
         return execInboxPost(deps.ctx, msg, now, tx, 'inbox', caller);
       }));
@@ -1282,8 +1284,9 @@ export async function dispatchKernelRequest(
         }
         preResolvedRealpaths = preResolveActorWorkspacePaths(pathCandidates);
       }
+      const scopes = precomputeActorHostBindings(deps.ctx, req.actorId, req.patch);
       return trackActorMutation(deps, req.actorId, deps.queue.enqueue((_db, tx) =>
-        execActorPatch(deps.ctx, req.actorId, req.patch, tx, Date.now(), caller, preResolvedRealpaths),
+        execActorPatch(deps.ctx, req.actorId, req.patch, tx, Date.now(), caller, preResolvedRealpaths, scopes),
       ));
     }
 

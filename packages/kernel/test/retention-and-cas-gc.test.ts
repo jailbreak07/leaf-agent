@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -113,6 +114,63 @@ describe('state.db content quota', () => {
       env: { LEAF_STATE_DB_MAX_BYTES: '2000', LEAF_STATE_DB_TARGET_BYTES: '123' },
     }).stateDbTargetBytes, 123);
     assert.equal(resolveRetentionGcOptions({ env: {}, stateDbMaxBytes: 0 }).stateDbTargetBytes, 0);
+  });
+
+  it('keeps the SQLite POSIX lock across quota checks, inbox.post and actor mutations', async (t) => {
+    if (process.platform !== 'linux' || !fs.existsSync('/proc/self/fdinfo')) {
+      t.skip('requires Linux /proc/self/fdinfo POSIX lock reporting');
+      return;
+    }
+    const env = { LEAF_STATE_DB_MAX_BYTES: String(Number.MAX_SAFE_INTEGER) };
+    const k = await startTestKernel({ serverOptions: { env } });
+    t.after(k.cleanup);
+    const { client, db } = k;
+    const assertLocked = () => {
+      for (const fd of fs.readdirSync('/proc/self/fd')) {
+        try {
+          if (fs.readlinkSync(`/proc/self/fd/${fd}`) !== db.dbPath) continue;
+          const info = fs.readFileSync(`/proc/self/fdinfo/${fd}`, 'utf8');
+          if (/lock:.*POSIX\s+ADVISORY\s+READ.*1073741826 1073742335/.test(info)) return;
+        } catch { /* a transient descriptor may already be gone */ }
+      }
+      assert.fail('state.db lost the SQLite shared byte range lock');
+    };
+    const actor = { id: 'root', kind: 'root', name: 'Root', status: 'idle' };
+    await client.request({ op: 'actor.upsert', actor });
+    assertLocked();
+
+    const stats = t.mock.method(fs, 'statSync');
+    const opens = t.mock.method(fs, 'openSync');
+    const files = new Set([db.dbPath, db.dbPath + '-wal', db.dbPath + '-shm']);
+    await client.request({
+      op: 'inbox.post',
+      message: { targetActorId: 'root', senderId: 'user', kind: 'user_message', payload: { body: 'lock check' } },
+    });
+    assertLocked();
+    assert.ok(!stats.mock.calls.some(call => files.has(String(call.arguments[0]))), 'use live pages for admission');
+    await client.request({ op: 'actor.upsert', actor: { ...actor, statusLine: 'updated' } });
+    assertLocked();
+    await client.request({ op: 'actor.patch', actorId: 'root', patch: { statusLine: 'patched' } });
+    assertLocked();
+    assert.ok(measureStateDbUsage(db).physicalDbBytes > 0);
+    assertLocked();
+    const sync = db.raw.prepare('PRAGMA synchronous').get()?.synchronous;
+    db.syncWal();
+    assert.equal(db.raw.prepare('PRAGMA synchronous').get()?.synchronous, sync);
+    assertLocked();
+    assert.ok(!opens.mock.calls.some(call => files.has(String(call.arguments[0]))));
+
+    // A second connection in this process would share SQLite's inode bookkeeping.
+    // Exercise the actual OS lock with a separate process and no active RPC.
+    execFileSync(process.execPath, ['-e', `
+      const db = new (require('node:sqlite').DatabaseSync)(process.argv[1], {timeout: 0});
+      try {
+        require('node:assert/strict').throws(
+          () => db.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE'),
+          { errcode: 5 },
+        );
+      } finally { db.close(); }
+    `, db.dbPath]);
   });
 
   it('admits posts and issues despite overwrite frames and reusable pages in a legacy WAL database', async (t) => {

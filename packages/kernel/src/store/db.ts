@@ -299,11 +299,14 @@ function writebackSlotPath(lockBase: string, slot: number): string {
   return `${lockBase}-writeback-s${slot}.lock`;
 }
 
-function openWritebackCoordDb(coordPath: string): DatabaseSync {
+function openWritebackCoordDb(
+  coordPath: string,
+  busyTimeoutMs: number,
+): DatabaseSync {
   const openOnce = () => {
-    const coordDb = new DatabaseSync(coordPath, { timeout: WRITEBACK_COORD_BUSY_TIMEOUT_MS });
+    const coordDb = new DatabaseSync(coordPath, { timeout: busyTimeoutMs });
     try {
-      coordDb.exec(`PRAGMA synchronous = OFF; PRAGMA busy_timeout = ${WRITEBACK_COORD_BUSY_TIMEOUT_MS};`);
+      coordDb.exec(`PRAGMA synchronous = OFF; PRAGMA busy_timeout = ${busyTimeoutMs};`);
       const hasLockTable = coordDb.prepare(
         `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'writeback_locks'`,
       ).get();
@@ -386,7 +389,10 @@ function closeWritebackHolder(holder: WritebackHolderState): void {
   try { holder.slotDb.close(); } catch { /* ignore */ }
 }
 
-function getOrCreateWritebackHolder(lockBase: string): WritebackHolderState | null {
+function getOrCreateWritebackHolder(
+  lockBase: string,
+  busyTimeoutMs: number,
+): WritebackHolderState | null {
   const existing = writebackHolders.get(lockBase);
   if (existing) return existing;
 
@@ -395,7 +401,7 @@ function getOrCreateWritebackHolder(lockBase: string): WritebackHolderState | nu
 
   let coordDb: DatabaseSync;
   try {
-    coordDb = openWritebackCoordDb(`${lockBase}-writeback.lock`);
+    coordDb = openWritebackCoordDb(`${lockBase}-writeback.lock`, busyTimeoutMs);
   } catch (err) {
     try { claimed.slotDb.close(); } catch { /* ignore */ }
     throw err;
@@ -501,14 +507,18 @@ export function tryLockHostWriteback(
   const lockBase = resolveWritebackLockBase(db, location);
   let holder: WritebackHolderState | null = null;
   try {
-    holder = getOrCreateWritebackHolder(lockBase);
+    // Lease grants run under the main SQLite write lock. Contention must
+    // return writeback_busy immediately, including during sidecar setup.
+    const busyTimeoutMs = mode === 'grant' ? 0 : WRITEBACK_COORD_BUSY_TIMEOUT_MS;
+    holder = getOrCreateWritebackHolder(lockBase, busyTimeoutMs);
     if (!holder) return null;
 
     const lockId = randomUUID();
     const checkedSlots = new Map<number, boolean>();
     let inCoordTx = false;
     try {
-      holder.coordDb.exec('BEGIN IMMEDIATE');
+      // A publisher and a grant can share the same process-local holder.
+      holder.coordDb.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}; BEGIN IMMEDIATE`);
       inCoordTx = true;
 
       holder.stmtDeleteStaleForSlot.run(holder.slot, holder.token);
@@ -576,7 +586,7 @@ export function tryLockHostWriteback(
       activeHolder.localIds.delete(lockId);
       const isLast = activeHolder.localIds.size === 0;
       try {
-        activeHolder.coordDb.exec('BEGIN IMMEDIATE');
+        activeHolder.coordDb.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}; BEGIN IMMEDIATE`);
         try {
           if (isLast) {
             activeHolder.stmtDeleteByOwner.run(activeHolder.slot, activeHolder.token);
@@ -883,29 +893,21 @@ export class KernelDb {
    * before physical erasure of vault secrets, deliverables, uploads, or attachments.
    */
   syncWal(): void {
-    const base = this.normalizedDbPath ?? normalizeWalDbPath(this.dbPath);
-    if (!base) return;
-    const syncFile = (filePath: string): boolean => {
-      let fd = -1;
-      try {
-        try {
-          fd = fs.openSync(filePath, fs.constants.O_RDWR);
-        } catch {
-          fd = fs.openSync(filePath, fs.constants.O_RDONLY);
-        }
-        fs.fsyncSync(fd);
-        return true;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
-        return true;
-      } finally {
-        if (fd >= 0) {
-          try { fs.closeSync(fd); } catch { /* ignore */ }
-        }
-      }
-    };
-    if (!syncFile(`${base}-wal`)) {
-      syncFile(base);
+    if (!this.normalizedDbPath) return;
+    // Use SQLite's own descriptors. A PASSIVE checkpoint can make no progress
+    // behind a pinned reader. A FULL-synchronous generation commit flushes the
+    // preceding WAL frames too, without copying an unbounded WAL into state.db.
+    const previous = Number(this.raw.prepare('PRAGMA synchronous').get()!.synchronous);
+    this.raw.exec('PRAGMA synchronous = FULL');
+    try {
+      this.beginImmediate();
+      this.reconcileDbGenerationIntent();
+      this.commitDbGenerationFast(this.readDbCommitGeneration());
+    } catch (err) {
+      this.rollbackWriteTransaction();
+      throw err; // Keep the staged files for recovery if the barrier failed.
+    } finally {
+      this.raw.exec(`PRAGMA synchronous = ${previous}`);
     }
   }
 

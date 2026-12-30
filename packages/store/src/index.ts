@@ -1,4 +1,12 @@
-export { databaseReportWorkspace, REPORT_WORKSPACE_KEY, resolveHostDeliverablesDir } from './host-deliverables.ts';
+export {
+  databaseReportWorkspace,
+  hostCoordinatorDirs,
+  latestHostRootDir,
+  REPORT_WORKSPACE_KEY,
+  resolveHostCoordinatorDir,
+  resolveHostDeliverablesDir,
+  type HostActorBinding,
+} from './host-deliverables.ts';
 export {
   createTurnDispatchReads,
   type TurnDispatchReadRepository,
