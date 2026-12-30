@@ -22,8 +22,12 @@ export function parseWorldFrame(value: unknown): WorldFrame | undefined {
   return frame;
 }
 
-export function renderWorldFrame(block: string, previous?: WorldFrame, unchanged = false) {
-  const base = previous && previous.age + 1 < BASELINE_INTERVAL ? previous : undefined;
+export function renderWorldFrame(
+  block: string, previous?: WorldFrame, unchanged = false, history: 'cli' | 'persisted' = 'cli',
+) {
+  // A CLI may have evicted old turns. API requests replay the complete epoch.
+  const durable = history === 'persisted';
+  const base = previous && (durable || previous.age + 1 < BASELINE_INTERVAL) ? previous : undefined;
   if (base && unchanged) return { text: '', frame: { ...base, age: base.age + 1 } };
   const frame: WorldFrame = { age: 0, sections: Object.create(null), workers: Object.create(null) };
   const changes: string[] = [];
@@ -56,7 +60,8 @@ export function renderWorldFrame(block: string, previous?: WorldFrame, unchanged
   }
   const delta = ['<world-delta workers="upsert by id, remove from view; self-closing clears" other="replace listed sections">',
     ...changes, '</world-delta>'].join('\n');
-  if (!base || !changes.length || delta.length >= block.length) return { text: block, frame };
-  frame.age = base.age + 1;
+  if (!base || (!durable && (!changes.length || delta.length >= block.length))) return { text: block, frame };
+  if (!changes.length) return { text: '', frame };
+  if (!durable) frame.age = base.age + 1;
   return { text: delta, frame };
 }

@@ -5,6 +5,8 @@
 //   3. Wrap calls with `classify.ts` `withRetry` + `ConcurrencyGate` (hard-locking HTTP 400 to 0 retries).
 //   4. Provide `DeterministicMockProvider` (offline tests) & `estimateCostCents` (integer budget billing).
 
+import { replayScope } from './assistant-replay.ts';
+import { anchorClaudeHistory, isOpenRouterClaude } from './claude-cache.ts';
 import { createProviderFetch } from './request-compression.ts';
 import {
   createPinnedFetch,
@@ -359,7 +361,11 @@ export class PiAiModelProvider implements ModelProvider {
         : { ...this.env, LEAF_PI_AI_PATH: process.env.LEAF_PI_AI_PATH };
     const runtime = this.piAiRuntime ?? (await loadPiAi(loaderEnv));
     const apiMod = await runtime.loadApi(this.api);
-    const providerId = this.api === 'anthropic-messages' ? 'anthropic' : this.api === 'google-generative-ai' ? 'google' : 'openai';
+    const defaultProvider = this.api === 'anthropic-messages' ? 'anthropic' : this.api === 'google-generative-ai' ? 'google' : 'openai';
+    const baseUrl = this.baseUrl ?? await loadPiProviderBaseUrl(defaultProvider, loaderEnv);
+    const routerClaude = this.api === 'openai-completions' && isOpenRouterClaude(baseUrl, reqModel);
+    const providerId = routerClaude ? 'openrouter' : defaultProvider;
+    const scope = replayScope(this.api, reqModel, baseUrl);
     const modelSupportsReasoning = isReasoningModel(this.api, reqModel);
     const canSendReasoning =
       this.api === 'openai-completions' && this.compat?.supportsReasoningEffort !== undefined
@@ -413,16 +419,21 @@ export class PiAiModelProvider implements ModelProvider {
     const model: Record<string, unknown> = {
       id: reqModel, name: reqModel, api: this.api, provider: providerId,
       // pi-ai checks model.baseUrl for provider features before the HTTP client runs.
-      baseUrl: this.baseUrl ?? await loadPiProviderBaseUrl(providerId, loaderEnv),
+      baseUrl,
       reasoning: canSendReasoning, input: ['text', 'image'],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: effectiveContextWindow, maxTokens,
       ...(Object.keys(this.headers).length > 0 ? { headers: this.headers } : {}),
       ...(openAiCompat ? { compat: openAiCompat } : {}),
       ...(omitResponsesReasoningWhenOff ? { thinkingLevelMap: { off: null } } : {}),
     };
+    const messages = await toPiMessages(req.messages, this.api, providerId, reqModel, this.env, signal, scope);
+    const transientCount = req.messages.length - 1 - req.messages.findLastIndex(m => !m.transient);
+    const hasApiWorld = req.messages.some(m => m.apiWorld !== undefined);
+    const needsClaudeHistory = routerClaude || (this.api === 'anthropic-messages' &&
+      (transientCount > 0 || hasApiWorld || messages.some(m => m.role === 'toolResult')));
     const ctx = runtime.normalizeContext({
       systemPrompt: req.system,
-      messages: await toPiMessages(req.messages, this.api, providerId, reqModel, this.env, signal),
+      messages,
       tools: (req.tools ?? []).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })),
     });
     const pricingOptions = { kind: this.kind, reqModel, pricing: this.pricing, env: this.env, baseUrl: this.baseUrl };
@@ -480,9 +491,10 @@ export class PiAiModelProvider implements ModelProvider {
         needsResponsesBackground && !this.hasExplicitTtftTimeout ? 0 : this.ttftTimeoutMs;
       armWatchdog(effectiveTtftTimeoutMs, 'stream_ttft_timeout');
       const onPayload =
-        needsResponsesBackground || needsGoogleCachedContent || needsToolChoice || req.onPayload || this.api === 'google-generative-ai'
+        needsClaudeHistory || needsResponsesBackground || needsGoogleCachedContent || needsToolChoice || req.onPayload || this.api === 'google-generative-ai'
           ? async (payload: Record<string, unknown>, payloadModel: Record<string, unknown>) => {
               let nextPayload = payload;
+              if (needsClaudeHistory) anchorClaudeHistory(nextPayload, routerClaude, transientCount);
               if (this.api === 'google-generative-ai' && nextPayload && Array.isArray((nextPayload as any).contents)) {
                 sanitizeGeminiPayloadContents((nextPayload as any).contents);
               }
@@ -597,7 +609,7 @@ export class PiAiModelProvider implements ModelProvider {
       if (msg.usage) latest = msg;
       if (timeoutReason !== null && !signal?.aborted) throw streamAbort.signal.reason;
       return buildPiStreamResponse({
-        ...pricingOptions, req, msg, responseRetryAfterMs, signal, requestDispatchedAtMs, firstEventAtMs,
+        ...pricingOptions, req, msg, scope, responseRetryAfterMs, signal, requestDispatchedAtMs, firstEventAtMs,
       });
     } catch (err) {
       clearWatchdog();

@@ -30,7 +30,7 @@ function normalizeMessage(m: ModelMessage): ModelMessage | null {
       const parsedF3 = parseF3AssistantContent(text);
       if (parsedF3) { text = parsedF3.text; if (toolCalls.length === 0) toolCalls = parsedF3.toolCalls; }
     }
-    return !text.trim() && toolCalls.length === 0 ? null : { role: 'assistant', content: text, ...(toolCalls.length > 0 ? { toolCalls } : {}) };
+    return !text.trim() && toolCalls.length === 0 ? null : { role: 'assistant', content: text, ...(m.replay && text === content ? { replay: m.replay } : {}), ...(toolCalls.length > 0 ? { toolCalls } : {}) };
   }
   if (m.role === 'tool') {
     const toolCallId = typeof m.toolCallId === 'string' ? m.toolCallId.trim() : '';
@@ -63,7 +63,7 @@ export function sanitizeToolHistory(messages: readonly ModelMessage[]): ModelMes
       }
       const matchedCalls = curr.toolCalls.filter((tc) => matchedById.has(tc.callId));
       if (matchedCalls.length > 0) {
-        out.push({ role: 'assistant', content: curr.content, toolCalls: matchedCalls });
+        out.push({ ...curr, toolCalls: matchedCalls });
         for (const tc of matchedCalls) out.push(matchedById.get(tc.callId)!);
       } else if (curr.content.trim()) {
         out.push({ role: 'assistant', content: curr.content });

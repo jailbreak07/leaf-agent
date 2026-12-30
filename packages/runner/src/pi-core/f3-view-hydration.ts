@@ -2,6 +2,9 @@
 
 import { safeParseJson } from '../../../store/src/json.ts';
 import { asObj } from '../runner-primitives.ts';
+import { readApiMemory } from '../api-memory.ts';
+import { restoreApiWorld } from '../api-world.ts';
+import { readAssistantReplay } from './assistant-replay.ts';
 import type { ToolCallSpec } from './calls.ts';
 import { escapeXmlAttr } from './embed.ts';
 import type { ModelMessage } from './provider.ts';
@@ -217,6 +220,7 @@ export function formatZeroDeliveryGuardStub(entryId: string, reason?: string | n
 export function hydrateViewEntriesToModelMessages(
   entries: readonly RawViewMessageEntry[],
   onCompact?: (text: string) => void,
+  apiBoundary?: string,
 ): ModelMessage[] {
   const modelMessages: ModelMessage[] = [];
 
@@ -291,10 +295,24 @@ export function hydrateViewEntriesToModelMessages(
         text = formatZeroDeliveryGuardStub(entry.entryId, reason);
       }
 
+      const completed = meta.aborted !== true && meta.outputTruncated !== true && meta.stopReason !== 'aborted';
+      if (apiBoundary && completed) {
+        restoreApiWorld(modelMessages, meta.apiWorld, apiBoundary);
+        const memory = readApiMemory(meta.apiMemory, apiBoundary);
+        if (memory) modelMessages.push(memory);
+        const notices = asObj(meta.apiNotices);
+        if (notices?.boundary === apiBoundary && Array.isArray(notices.texts)) {
+          for (const content of notices.texts) {
+            if (typeof content === 'string') modelMessages.push({ role: 'user', content, transient: true });
+          }
+        }
+      }
       if (!text && toolCalls.length === 0) continue;
+      const replay = completed && text === rawText && meta.zeroDeliveryGuard !== true && readAssistantReplay(meta.replay);
       modelMessages.push({
         role: 'assistant',
         content: text,
+        ...(replay ? { replay } : {}),
         ...(toolCalls.length > 0 ? { toolCalls } : {}),
       });
       continue;

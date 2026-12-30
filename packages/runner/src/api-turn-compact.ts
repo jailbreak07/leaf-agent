@@ -1,5 +1,4 @@
 import type { TurnTrace } from './turn-trace.ts';
-import { captureWorldRuntime } from './world-capabilities.ts';
 import { formatHydratedUserEntryContent } from './api-turn-context.ts';
 import {
   extractApiModelFromDelegatePrefix,
@@ -17,7 +16,6 @@ import {
 import type { FrozenHead } from './pi-core/freeze.ts';
 import { ContextWindowExceededError } from './pi-core/key-pool.ts';
 import type { ModelMessage, ModelProvider, ModelResponse } from './pi-core/provider.ts';
-import { buildWorldSnapshot, type WorldBackgroundCommandsState } from './world-snapshot.ts';
 import type { InboxRecord } from './store-ro.ts';
 import type { ApiGenerate } from './api-harness-driver.ts';
 import { buildStepRequestMessages, createApiView, estHeadTokens, hydrateTurnContext } from './api-turn-context.ts';
@@ -133,12 +131,12 @@ export async function compactApiView(params: {
   step: number;
   stepRecoveryBanner: string | null;
   reactive: boolean;
-  backgroundCommands?: WorldBackgroundCommandsState;
+  worldBlockForBudget?: string | null;
 }): Promise<void> {
   const { ctx, view, modelMessages, frozen, contextWindowTokens, compactHintScopeKey, resetFrozenHeadAfterCompact,
     resolvePendingInboxRecords, providerKind, generate, checkpoint, step, stepRecoveryBanner, reactive,
-    backgroundCommands } = params;
-  const { config, actor, env, store, client, isHandshake, turnId, leaseEpoch: activeLeaseEpoch, readTraceBodies, progress } = ctx;
+    worldBlockForBudget } = params;
+  const { config, actor, env, store, client, turnId, leaseEpoch: activeLeaseEpoch, readTraceBodies, progress } = ctx;
   view.autoCompactCount += 1;
   // Replay budgeting: collect ALL not-yet-sampled inbox claims (both initial step claims
   // in `pendingInboxPersist` and mid-turn `tool_result_note` updates in `unsampledMidTurnUpdates`)
@@ -179,12 +177,6 @@ export async function compactApiView(params: {
   const visibleEntries = (id: string) => store.view.entries(id, true)
     .filter(entry => !view.hiddenStopEntryIds.has(entry.entryId));
   const activeViewBeforeCompact = visibleEntries(config.actorId);
-  const worldBlockForBudget = !isHandshake
-    ? buildWorldSnapshot(store, actor, {
-        runtime: actor.kind === 'root' ? captureWorldRuntime(ctx) : undefined,
-        ...(backgroundCommands ? { backgroundCommands } : {}),
-      })
-    : null;
   const estWithTransient = (msgs: readonly ModelMessage[], head: FrozenHead): number =>
     estHeadTokens(buildStepRequestMessages(msgs, stepRecoveryBanner, worldBlockForBudget), head);
   const baseWithTransientTokens = estWithTransient([], frozen);

@@ -379,7 +379,7 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
     }
   });
 
-  it('a worker keeps one prefix across tool steps, then refreshes even with a reused caller session ID', async (t) => {
+  it('a worker appends scoped unpins once across tool steps and turns with a reused caller session ID', async (t) => {
     const fx = await bootKernelFixture('leaf-pins-step-');
     t.after(fx.cleanup);
     const actorId = 'worker-pins';
@@ -421,12 +421,18 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
     assert.equal(requests[1].system, requests[0].system);
     assert.equal(requests[1].sessionId, requests[0].sessionId);
     const second = await turn(first.committedSeq);
-    assert.doesNotMatch(requests[2].system, /First worker rule/);
-    assert.notEqual(second.sessionId, first.sessionId);
-    assert.notEqual(second.frozenPrefixHash, first.frozenPrefixHash);
+    assert.ok(!requests[1].messages.some(m => m.content.includes('<memory-delta>')));
+    assert.equal(requests[2].system, requests[0].system);
+    assert.equal(second.sessionId, first.sessionId);
+    assert.equal(second.frozenPrefixHash, first.frozenPrefixHash);
+    const delta = requests[2].messages.at(-1)!;
+    assert.equal(delta.role, 'user');
+    assert.equal(delta.content, `<memory-delta>\n<unpinned id="${pin.id}" />\n</memory-delta>`);
     const third = await turn(second.committedSeq);
     assert.equal(third.sessionId, second.sessionId);
     assert.equal(third.frozenPrefixHash, second.frozenPrefixHash);
+    assert.equal(requests[3].system, requests[0].system);
+    assert.deepEqual(requests[3].messages.filter(m => m.apiMemory), [delta]);
   });
 
   it('emits 65% and 85% compact hints without mutating frozen system prompt, and auto-compacts via kernel compact.commit at >=90% without crashing', async () => {

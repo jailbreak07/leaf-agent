@@ -637,7 +637,7 @@ export class ApiHarnessSessionSpi implements HarnessSessionSpi {
         };
         const resp = await generate(req);
         if (isCancelled() || resp.stopReason === 'aborted') { cancelTurn(); return; }
-        this.pushHistoryMessage({ role: 'assistant', content: resp.text, ...(resp.toolCalls.length > 0 ? { toolCalls: resp.toolCalls } : {}) });
+        this.pushHistoryMessage({ role: 'assistant', content: resp.text, ...(resp.replay ? { replay: resp.replay } : {}), ...(resp.toolCalls.length > 0 ? { toolCalls: resp.toolCalls } : {}) });
         if (resp.stopReason !== 'tool_calls' || resp.toolCalls.length === 0) {
           if (resp.stopReason === 'length') {
             this.restoreHistory(priorHistory);

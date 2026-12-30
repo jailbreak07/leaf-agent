@@ -87,6 +87,9 @@ export function estimateRequestTokens(req: ModelRequest): number {
   let tokens = req.system ? approxTokenCount(req.system) : 0;
   for (const m of req.messages) {
     if (m.content) tokens += approxTokenCount(m.content);
+    for (const part of m.replay?.parts ?? []) {
+      if (part.type === 'thinking') tokens += approxTokenCount(part.thinking || part.thinkingSignature);
+    }
     if (m.toolCalls?.length) tokens += approxTokenCount(JSON.stringify(m.toolCalls));
     tokens += ((m.images?.length ?? 0) + (m.attachments?.length ?? 0)) * IMAGE_ATTACHMENT_TOKEN_ESTIMATE;
   }

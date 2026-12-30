@@ -414,6 +414,14 @@ export function estimateModelMessageBytes(msg: ModelMessage): number {
   if (msg.attachments) {
     for (const att of msg.attachments) total += estimateAttachmentBytes(att);
   }
+  if (msg.replay) {
+    total += safeUtf8Bytes(msg.replay.scope);
+    for (const p of msg.replay.parts) {
+      total += MESSAGE_BASE_OVERHEAD_BYTES + (p.type === 'thinking'
+        ? safeUtf8Bytes(p.thinking) + safeUtf8Bytes(p.thinkingSignature)
+        : p.type === 'text' ? safeUtf8Bytes(p.textSignature) : safeUtf8Bytes(p.id));
+    }
+  }
   if (msg.toolCalls) {
     const budget = { remaining: MAX_ARGS_WALK_NODES, seen: null as WeakSet<object> | null };
     for (const call of msg.toolCalls) {

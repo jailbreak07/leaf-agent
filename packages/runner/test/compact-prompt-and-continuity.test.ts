@@ -1732,11 +1732,9 @@ describe('compact background state control-plane injection, required delegate --
       });
       assert.equal(r2.status, 'completed', `r2 failed: ${r2.reason}`);
       assert.ok(seenApiPrompts[1]!.includes('id="bg_api_1"'), 'live <background_commands> stays in <world>');
-      assert.equal(
-        seenApiPrompts[1]!.includes('<sys kind="compact_background_state">'),
-        false,
-        'API Turn 2 after compact must NOT repeat compact_background_state notice',
-      );
+      assert.ok(seenApiPrompts[1]!.startsWith(seenApiPrompts[0]!), 'keep the first recovery notice in place');
+      assert.equal(seenApiPrompts[1]!.match(/<sys kind="compact_background_state">/g)?.length, 1,
+        'API Turn 2 must not append another compact background notice');
 
       // Failing execd query on API Turn 3 -> explicit unavailable="true" in <world>
       await client.request({

@@ -47,10 +47,8 @@ import { prepareApiSystemPrompt } from './prompt-builder.ts';
 import { prewarmInboxVideoKeyframes, resolveUploadDir } from './inbox-attachments.ts';
 import { queryActorLiveBackgroundCommands } from './world-bg-tasks.ts';
 import {
-  buildWorldSnapshot,
   buildWorldSnapshotWithDigest,
   formatCompactBackgroundControlNotice,
-  type WorldBackgroundCommandsState,
 } from './world-snapshot.ts';
 import { PROVIDER_KIND_ALIASES, resolveConfiguredProviderModel } from './provider-keys-resolver.ts';
 import {
@@ -80,6 +78,8 @@ import {
 } from './turn-watchdog.ts';
 import { ownerReplyProgress } from './owner-reply-progress.ts';
 import { ApiHarnessDriver, type ApiDispatchTools, type ApiGenerate } from './api-harness-driver.ts';
+import { nextApiMemory, pinBaseline } from './api-memory.ts';
+import { nextApiWorld } from './api-world.ts';
 import { compactApiView } from './api-turn-compact.ts';
 import {
   appendPendingInboxStepEntries, buildStepRequestMessages, createApiView, estHeadTokens, hydrateTurnContext,
@@ -492,13 +492,12 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
           onTruncation: (info) => apiPromptTruncations.push(info),
         });
   // Only sample pins at turn/compact boundaries, never between tool steps.
-  // Changed or unversioned pins require a fresh comparison. The existing
-  // freeze verifier rotates the session only if the actual prefix differs.
+  // Visible changes append to the turn, leaving the system and cache key intact.
   let prompt = preparePrompt(resolvedModel);
   const storedWorkerDeliverablesDirs =
     actor.kind === 'worker' && storedFrozenHead
       ? Array.from(
-          (storedFrozenHead.system.split(/\n\n<(?:memory|skills)>/, 1)[0] ?? storedFrozenHead.system).matchAll(
+          (storedFrozenHead.system.split(/\n\n<(?:user-profile|memory|skills)>/, 1)[0] ?? storedFrozenHead.system).matchAll(
             /^- Deliverables dir(?: \([^)]+\))?: (.+)$/gm,
           ),
           (m) => m[1]!,
@@ -509,13 +508,11 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
     (storedWorkerDeliverablesDirs.length === prompt.deliverablesDirs.length &&
       storedWorkerDeliverablesDirs.every((dir, idx) => dir === prompt.deliverablesDirs[idx]));
   const canReuseStoredSystem = storedFrozenHead?.spec.model === resolvedModel
-    && storedFrozenHead.pinnedNotesHash === prompt.pinnedNotesHash
     && workerDeliverablesMatch;
   const assembledSystem = canReuseStoredSystem ? storedFrozenHead.system : prompt.build();
   // Some callers reuse the same base ID across turns. Never assign its old
   // provider cache key to a different system prompt in the active history.
-  const fallbackSessionId = storedFrozenHead && assembledSystem !== storedFrozenHead.system
-    && viewMetaSnapshots.some((entry) => entry.meta?.sessionId === config.sessionId)
+  const fallbackSessionId = rawStoredFrozenHead && viewMetaSnapshots.some((entry) => entry.meta?.sessionId === config.sessionId)
     ? `${config.sessionId}:t${turnId}` : config.sessionId;
   let frozenResolved = resolveOrFreezeSessionHead({
     actorId: config.actorId, fallbackSessionId, model: resolvedModel,
@@ -523,7 +520,7 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
   });
   if (!frozenResolved.restored && canReuseStoredSystem) {
     frozenResolved = resolveOrFreezeSessionHead({
-      actorId: config.actorId, fallbackSessionId: config.sessionId, model: resolvedModel,
+      actorId: config.actorId, fallbackSessionId, model: resolvedModel,
       system: prompt.build(), tools: resolvedTools, toolChoice: 'auto', stored: null,
     });
   }
@@ -531,6 +528,12 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
   let effectiveSessionId = frozen.spec.sessionId;
   let activeCompactAnchorId = compactAnchorId;
   let frozenPersisted = frozenResolved.restored && canReuseStoredSystem;
+  // A new model/tool/workspace head already contains the current pins. Never
+  // reapply a superseded head's memory changes over this new snapshot.
+  for (let i = modelMessages.length - 1; i >= 0; --i) {
+    const memory = modelMessages[i]!.apiMemory;
+    if (memory && (!frozenPersisted || memory.sessionId !== effectiveSessionId)) modelMessages.splice(i, 1);
+  }
   // Resolve the model window before constructing any assistant metadata. Every
   // persisted assistant row carries this value when known, so actor.ps can use
   // the newest row directly instead of replaying the actor's full history.
@@ -683,7 +686,10 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
     sessionId: effectiveSessionId, prefixHash: frozen.spec.prefixHash,
     ...(contextWindowTokens > 0 ? { contextWindowTokens } : {}),
     ...(!frozenPersisted && persistHead
-      ? { frozenHead: toPersistedFrozenHead(frozen, activeCompactAnchorId, actor.workDir || null, prompt.pinnedNotesHash) }
+      ? { frozenHead: toPersistedFrozenHead(
+          frozen, activeCompactAnchorId, actor.workDir || null, prompt.pinnedNotesHash,
+          'memories' in prompt ? pinBaseline(prompt.memories()) : undefined,
+        ) }
       : {}),
   });
   // The provider can throw on cancellation without ever returning a ModelResponse.
@@ -1150,39 +1156,42 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
     const runAutoCompact = (
       stepRecoveryBanner: string | null,
       reactive = false,
-      backgroundCommands?: WorldBackgroundCommandsState,
+      worldBlockForBudget: string | null = null,
     ) => compactApiView({
       ctx, trace, view, modelMessages, frozen, contextWindowTokens, compactHintScopeKey, resetFrozenHeadAfterCompact,
       resolvePendingInboxRecords, providerKind: provider.kind, step, stepRecoveryBanner, reactive,
-      ...(backgroundCommands ? { backgroundCommands } : {}),
+      worldBlockForBudget,
       generate: withAccounting(checkpointCompact, true), checkpoint: checkpointCompact,
     });
     try {
       // 6a. Context pressure check + model invocation with single auto-compact retry
       const stepRecoveryBanner = step === 1 ? apiRecoveryBanner : null;
-      const stepBackgroundCommands = !isHandshake
-        ? await queryActorLiveBackgroundCommands({
-            actor,
-            execdClient: config.execdClient,
-            delegateExecutor: config.delegateExecutor,
-            env,
-          })
-        : undefined;
+      const sampleWorld = async () => {
+        if (isHandshake) return null;
+        const backgroundCommands = await queryActorLiveBackgroundCommands({
+          actor, execdClient: config.execdClient, delegateExecutor: config.delegateExecutor, env,
+        });
+        return buildWorldSnapshotWithDigest(store, actor, {
+          runtime: actor.kind === 'root' ? captureWorldRuntime(ctx) : undefined,
+          ...(backgroundCommands ? { backgroundCommands } : {}),
+        });
+      };
       const hadCompactWithoutPostCompactAssistant = Boolean(
-        step === 1 &&
-          activeCompactAnchorId &&
-          activeCompactAnchorId !== 'genesis' &&
+        activeCompactAnchorId && activeCompactAnchorId !== 'genesis' && !frozenPersisted &&
           !modelMessages.some((m) => m.role === 'assistant'),
       );
       let compactedThisStep = false;
-      const preCompactWorldBlock = !isHandshake
-        ? buildWorldSnapshot(store, actor, {
-            runtime: actor.kind === 'root' ? captureWorldRuntime(ctx) : undefined,
-            ...(stepBackgroundCommands ? { backgroundCommands: stepBackgroundCommands } : {}),
-          })
-        : null;
+      // A normal tool continuation observes neither SQLite world churn nor
+      // execd. A reset head needs a baseline even when compact ran as a tool.
+      let stepWorldSnap = step === 1 || !frozenPersisted || pendingMidTurnDrainSeqs.length
+        ? await sampleWorld() : null;
+      let worldUpdate = nextApiWorld(modelMessages, stepWorldSnap, view.snapshot.compactBoundaryId);
+      let memoryUpdate = step === 1 && frozenPersisted && storedFrozenHead && 'memories' in prompt
+        ? nextApiMemory(modelMessages, storedFrozenHead, view.snapshot.compactBoundaryId, prompt.memories())
+        : undefined;
+      let notices: ModelMessage[] = [];
       const estTokens = estHeadTokens(
-        buildStepRequestMessages(modelMessages, stepRecoveryBanner, preCompactWorldBlock),
+        buildStepRequestMessages(modelMessages, worldUpdate?.content, memoryUpdate?.content, stepRecoveryBanner),
         frozen,
       );
       const pressure = consumeOneShotCompactHint({
@@ -1203,7 +1212,8 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
         !hasVisibleHistory &&
         estTokens <= contextWindowTokens;
       if (pressure.level === 'auto_100' && !skipProactiveEmptyHistoryCompact) {
-        await runAutoCompact(stepRecoveryBanner, false, stepBackgroundCommands);
+        stepWorldSnap ??= await sampleWorld();
+        await runAutoCompact(stepRecoveryBanner, false, stepWorldSnap?.block ?? null);
         compactedThisStep = true;
       } else if (
         (pressure.level === 'hint_65' || pressure.level === 'hint_80' || pressure.level === 'hint_90') &&
@@ -1228,27 +1238,25 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
         stepModelCallSeq += 1;
         apiTimingTracker.markSpawnReady();
         apiTimingTracker.markPromptDispatched();
-        // Supply live `<world>` snapshot (including execd background commands) dynamically
-        // outside the frozen KV prefix on API task turns, plus one-line compact managed-state notice on recovery first screen.
-        const stepWorldSnap = !isHandshake
-          ? buildWorldSnapshotWithDigest(store, actor, {
-              runtime: actor.kind === 'root' ? captureWorldRuntime(ctx) : undefined,
-              ...(stepBackgroundCommands ? { backgroundCommands: stepBackgroundCommands } : {}),
-            })
-          : null;
-        const stepWorldBlock = stepWorldSnap?.block ?? null;
-        trace.worldSnapshot = stepWorldBlock;
+        // Rebase only after a view change. A discarded attempt never advances history.
+        if (compactedThisStep || stepModelCallSeq > 1) {
+          if (stepModelCallSeq > 1 && !compactedThisStep) stepWorldSnap = await sampleWorld();
+          memoryUpdate = undefined;
+          worldUpdate = nextApiWorld(modelMessages, stepWorldSnap, preRequestSnapshot.compactBoundaryId);
+        }
+        trace.worldSnapshot = worldUpdate?.content ?? null;
         const stepCompactBgNotice =
           !isHandshake && (compactedThisStep || hadCompactWithoutPostCompactAssistant)
             ? formatCompactBackgroundControlNotice(stepWorldSnap)
             : null;
-        const stepWorldTransient =
-          stepWorldBlock && stepCompactBgNotice
-            ? `${stepWorldBlock}\n\n${stepCompactBgNotice}`
-            : (stepWorldBlock ?? stepCompactBgNotice);
+        notices = buildStepRequestMessages([], stepRecoveryBanner, stepCompactHint, stepCompactBgNotice);
+        const history = [...modelMessages];
+        if (worldUpdate) history.push(worldUpdate);
+        if (memoryUpdate) history.push(memoryUpdate);
+        history.push(...notices);
         const result = await generate({
           model: frozen.spec.model, sessionId: effectiveSessionId, system: frozen.system,
-          messages: buildStepRequestMessages(modelMessages, stepRecoveryBanner, stepCompactHint, stepWorldTransient),
+          messages: history,
           tools: frozen.tools, toolChoice: frozen.spec.toolChoice, stream: true, onEvent: onStreamEvent,
           ...(apiReasoningEffort ? { reasoningEffort: apiReasoningEffort } : {}),
         });
@@ -1280,7 +1288,8 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
         if (!isCtxExceeded || compactedThisStep || turnAbort.signal.aborted) throw err;
         partialText = '';
         replyStream.resetForStep();
-        await runAutoCompact(stepRecoveryBanner, true, stepBackgroundCommands);
+        stepWorldSnap ??= await sampleWorld();
+        await runAutoCompact(stepRecoveryBanner, true, stepWorldSnap?.block ?? null);
         compactedThisStep = true; stepCompactHint = null;
         preRequestSnapshot = view.snapshot;
         view.actorSyncSeq = preRequestSnapshot.actorVersion;
@@ -1446,6 +1455,8 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
         usageTelemetry.cacheHitRate = computeCacheHitRate(usageTelemetry);
       }
       const stepBillingMode = response.usage.billingMode;
+      const completed = !isOutputTruncated && response.stopReason !== 'aborted';
+      const replay = completed && response.replay;
       const assistantStepMsg: BoundaryMessageInput = {
         id: assistantId, role: 'assistant', kind: 'assistant',
         summary: response.text, tokenCount: response.usage.outputTokens, costCents: stepCostCents,
@@ -1463,6 +1474,12 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
               }
             : {}),
           toolCalls: response.toolCalls,
+          ...(replay ? { replay } : {}),
+          ...(completed && worldUpdate ? { apiWorld: worldUpdate } : {}),
+          ...(completed && memoryUpdate ? { apiMemory: memoryUpdate } : {}),
+          ...(completed && notices.length ? {
+            apiNotices: { boundary: preStepCompactId, texts: notices.map(m => m.content) },
+          } : {}),
           usage: usageTelemetry, contextTokens: usageTelemetry.contextTokens,
           inputTokens: usageTelemetry.inputTokens, uncachedInputTokens: usageTelemetry.uncachedInputTokens,
           outputTokens: usageTelemetry.outputTokens, cacheReadTokens: usageTelemetry.cacheReadTokens,
@@ -1476,7 +1493,13 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
         stepViewEntries.push({
           entryId: assistantId, entryKind: 'assistant', position: view.nextViewPos++, active: true, tokenCount: response.usage.outputTokens,
         });
-        modelMessages.push({ role: 'assistant', content: response.text, toolCalls: response.toolCalls });
+        if (completed) {
+          if (worldUpdate) modelMessages.push(worldUpdate);
+          if (memoryUpdate) modelMessages.push(memoryUpdate);
+          modelMessages.push(...notices);
+        }
+        modelMessages.push({ role: 'assistant', content: response.text,
+          ...(replay ? { replay } : {}), toolCalls: response.toolCalls });
       }
 
       // 6c. Execute tool calls with live + timing telemetry

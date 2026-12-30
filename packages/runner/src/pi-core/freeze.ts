@@ -165,9 +165,22 @@ export function restoreFrozenHead(
   };
 }
 
+export interface PinFingerprint {
+  id: string;
+  hash: string;
+  profile?: true;
+}
+
+export function isPinBaseline(value: unknown): value is PinFingerprint[] {
+  return Array.isArray(value) && value.every(pin => typeof pin?.id === 'string' &&
+    typeof pin.hash === 'string' && /^[0-9a-f]{64}$/.test(pin.hash) &&
+    (pin.profile === undefined || pin.profile === true));
+}
+
 export interface PersistedFrozenHead {
   workDir?: string | null;
-  /** Scoped systemPin inputs at build time. Older heads need a one-time live comparison. */
+  /** Rendered scoped pins at freeze time. No extra copy of the note bodies. */
+  pinnedNotes?: PinFingerprint[];
   pinnedNotesHash?: string;
   spec: FrozenSpec;
   system: string;
@@ -254,6 +267,7 @@ export function extractActiveFrozenHead(entries: readonly ViewMetaSnapshot[]): {
     if (anchor !== latestCompactId) continue;
     stored = {
       ...(typeof candidate.workDir === 'string' || candidate.workDir === null ? { workDir: candidate.workDir } : {}),
+      ...(isPinBaseline(candidate.pinnedNotes) ? { pinnedNotes: candidate.pinnedNotes } : {}),
       ...(typeof candidate.pinnedNotesHash === 'string' ? { pinnedNotesHash: candidate.pinnedNotesHash } : {}),
       spec: candidate.spec,
       system: candidate.system,
@@ -270,9 +284,11 @@ export function toPersistedFrozenHead(
   compactAnchorId: string | null,
   workDir?: string | null,
   pinnedNotesHash?: string,
+  pinnedNotes?: PinFingerprint[],
 ): PersistedFrozenHead {
   return {
     ...(workDir !== undefined ? { workDir } : {}),
+    ...(pinnedNotes ? { pinnedNotes } : {}),
     ...(pinnedNotesHash !== undefined ? { pinnedNotesHash } : {}),
     spec: head.spec,
     system: head.system,

@@ -1,6 +1,9 @@
 // Shared ModelProvider types, message/image converters, Gemini payload sanitization,
 // reasoning/compat option resolvers, and pi-ai stream response parsing helpers.
 
+import { captureAssistantReplay, piAssistantBlocks, type AssistantReplay } from './assistant-replay.ts';
+import type { ApiMemoryState } from '../api-memory.ts';
+import type { ApiWorldState } from '../api-world.ts';
 import type { ToolCallSpec } from './calls.ts';
 import { type ConcurrencyGate, ProviderHttpError, type RetryOptions } from './classify.ts';
 import type { ToolChoiceMode, ToolDeclaration } from './freeze.ts';
@@ -41,6 +44,10 @@ export interface ModelMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'; content: string;
   images?: ModelImageAttachment[]; attachments?: ModelImageAttachment[];
   toolCallId?: string; toolName?: string; toolCalls?: ToolCallSpec[];
+  replay?: AssistantReplay;
+  apiWorld?: ApiWorldState;
+  apiMemory?: ApiMemoryState;
+  transient?: true;
 }
 
 export type StreamEvent =
@@ -111,6 +118,7 @@ export interface ModelResponse {
   text: string; thinking?: string; toolCalls: ToolCallSpec[]; usage: ModelUsage;
   stopReason: 'stop' | 'tool_calls' | 'length' | 'aborted';
   timing?: ModelResponseTiming;
+  replay?: AssistantReplay;
 }
 
 export interface ModelProvider {
@@ -162,6 +170,8 @@ export interface PiStreamResultMessage {
     type: string;
     text?: string;
     thinking?: string;
+    thinkingSignature?: string;
+    redacted?: boolean;
     id?: string;
     name?: string;
     arguments?: Record<string, unknown>;
@@ -246,6 +256,7 @@ export async function toPiMessages(
   model: string,
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal,
+  scope?: string,
 ): Promise<Array<Record<string, unknown>>> {
   const now = Date.now();
   const out: Array<Record<string, unknown>> = [];
@@ -257,9 +268,6 @@ export async function toPiMessages(
       prev.content.push(...blocks);
       return;
     }
-    if (api === 'anthropic-messages' && prev?.role === 'toolResult') {
-      out.push({ role: 'assistant', content: [{ type: 'text', text: '(continue)' }], api, provider, model, usage: zeroUsage, stopReason: 'stop', timestamp: now });
-    }
     out.push({ role: 'user', content: blocks, timestamp: now });
   };
   for (const m of sanitizeToolHistory(messages)) {
@@ -267,12 +275,15 @@ export async function toPiMessages(
       if (m.content.trim()) pushUser([{ type: 'text', text: m.content }]);
     } else if (m.role === 'user') {
       const blocks: Array<Record<string, unknown>> = [...(m.content.trim() ? [{ type: 'text', text: m.content }] : []), ...await toPiImages(m, env, signal)];
-      pushUser(blocks);
+      // Anthropic requires a tool_result followed by any runtime text in the
+      // same user message. OpenAI Chat/Responses and Gemini accept a following
+      // user/content item, which keeps the runtime frame out of the tool output
+      // text and leaves cache markers on the stable tool result block.
+      const prev = out.at(-1);
+      if (m.apiWorld && api === 'anthropic-messages' && prev?.role === 'toolResult' && Array.isArray(prev.content)) prev.content.push(...blocks);
+      else pushUser(blocks);
     } else if (m.role === 'assistant') {
-      const blocks: Array<Record<string, unknown>> = [
-        ...(m.content.trim() ? [{ type: 'text', text: m.content }] : []),
-        ...(m.toolCalls ?? []).map((tc) => ({ type: 'toolCall', id: tc.callId, name: tc.tool, arguments: tc.args ?? {}, ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}) })),
-      ];
+      const blocks = piAssistantBlocks(m, api, scope);
       if (blocks.length === 0) continue;
       const prev = out[out.length - 1];
       if (api === 'anthropic-messages' && prev?.role === 'assistant' && Array.isArray(prev.content)) {
@@ -501,6 +512,7 @@ export function buildPiUsage({ kind, reqModel, msg, pricing, env, baseUrl }: PiU
 
 export function buildPiStreamResponse(opts: PiUsageOptions & {
   req: ModelRequest;
+  scope?: string;
   responseRetryAfterMs?: number;
   signal?: AbortSignal;
   requestDispatchedAtMs: number;
@@ -522,7 +534,8 @@ export function buildPiStreamResponse(opts: PiUsageOptions & {
   }
   const blocks = msg.content ?? [];
   const text = blocks.filter((b) => b.type === 'text' && b.text).map((b) => b.text!).join('');
-  const thinking = blocks.filter((b) => b.type === 'thinking' && b.thinking).map((b) => b.thinking!).join('');
+  const replay = opts.scope && captureAssistantReplay(blocks, opts.scope);
+  const thinking = blocks.filter((b) => b.type === 'thinking' && !b.redacted && b.thinking).map((b) => b.thinking!).join('');
   const toolCalls: ToolCallSpec[] = blocks.filter((b) => b.type === 'toolCall' && b.id && b.name)
     .map((b) => ({ callId: b.id!, tool: b.name!, args: b.arguments ?? {}, ...(b.thoughtSignature ? { thoughtSignature: b.thoughtSignature } : {}) }));
   const rawStopReason = typeof msg.stopReason === 'string' ? msg.stopReason.trim().toLowerCase() : '';
@@ -542,5 +555,5 @@ export function buildPiStreamResponse(opts: PiUsageOptions & {
   };
   req.onEvent?.({ type: 'usage', usage });
   req.onEvent?.({ type: 'done', stopReason });
-  return { text, ...(thinking ? { thinking } : {}), toolCalls, usage, stopReason, timing };
+  return { text, ...(thinking ? { thinking } : {}), ...(replay ? { replay } : {}), toolCalls, usage, stopReason, timing };
 }

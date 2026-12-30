@@ -376,7 +376,7 @@ export function hydrateTurnContext(params: {
     }
     modelMessages.push(...hydrateViewEntriesToModelMessages(rawViewEntries, text => {
       params.trace?.handoff(text);
-    }));
+    }, captured.compactBoundaryId));
     const batchStart = modelMessages.length;
     const batchItems: InboxRecord[] = [];
 
@@ -599,7 +599,7 @@ export function buildStepRequestMessages(
 ): ModelMessage[] {
   const out: ModelMessage[] = [...baseMessages];
   for (const note of transientUserNotes) {
-    if (typeof note === 'string' && note.length > 0) out.push({ role: 'user', content: note });
+    if (typeof note === 'string' && note.length > 0) out.push({ role: 'user', content: note, transient: true });
   }
   return out;
 }
