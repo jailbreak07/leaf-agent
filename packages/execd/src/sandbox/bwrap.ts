@@ -1,6 +1,6 @@
 // Linux bubblewrap (`bwrap`) strict OS sandbox backend for @leaf/execd.
 // Enforces kernel mount/PID/IPC/UTS/network namespace containment (`--unshare-net` by default)
-// with read-only root (`/`), fresh `/tmp`, scoped writable binds (`worktreeRoot` / `writeScope`),
+// with a private root, read-only runtimes, fresh `/tmp`, scoped writable binds (`worktreeRoot` / `writeScope`),
 // validated git-worktree metadata binds, and last-mount-wins `denyWrite` (`--ro-bind`) + `denyRead`
 // masking (`--perms 0000 --tmpfs` for directories, `--ro-bind /dev/null` for files/sockets).
 // Strict fail-closed: missing/broken `bwrap` or unsupported platform ALWAYS throws
@@ -15,6 +15,7 @@ import {
 } from "../../../platform/src/index.ts";
 import { assertWithinWorktreeRoot } from "../worktree/driver.ts";
 import { hasWritableScope, isNonBlankScopeEntry, parseWriteScopeEntry } from "../worktree/scope.ts";
+import { linuxSystemMounts, planToolchainMounts } from "./bwrap-runtime.ts";
 import { planGitWorktreeBinds } from "./bwrap-git-worktree.ts";
 import {
 	collapseTruncatedDirs,
@@ -92,7 +93,7 @@ const SENSITIVE_REL_WRITE_PATHS = LINUX_SENSITIVE_REL_PATHS.filter((p) => p !== 
 /**
  * Deterministically builds Linux `bwrap` argv and sanitized child env enforcing:
  * - `--unshare-pid --unshare-ipc --unshare-uts` + `--unshare-net` (unless `allowNetwork` is enabled) + `--die-with-parent`
- * - Read-only root (`--ro-bind / /`), minimal `/dev`, `/proc`, clean writable `--tmpfs /tmp`
+ * - Private root with read-only system and developer runtimes, minimal `/dev`, `/proc`, clean writable `--tmpfs /tmp`
  * - Scoped writable binds for `worktreeRoot` / `writeScope` and verified git worktree metadata
  * - Explicit `--ro-bind` for `roBinds`, `denyWrite`, and `.git/hooks` + `.git/config`
  * - Last-mount-wins `denyRead` masking (`--perms 0000 --tmpfs` for dirs, `--ro-bind /dev/null` for files/sockets)
@@ -129,7 +130,7 @@ export function buildBwrapArgs(input: BuildBwrapArgsInput): BwrapExecSpec {
 		"--unshare-ipc",
 		"--unshare-uts",
 		...(allowNetwork ? [] : ["--unshare-net"]),
-		"--ro-bind", "/", "/",
+		...linuxSystemMounts(),
 		"--dev", "/dev",
 		"--proc", "/proc",
 		"--tmpfs", "/tmp",
@@ -140,6 +141,12 @@ export function buildBwrapArgs(input: BuildBwrapArgsInput): BwrapExecSpec {
 		"--perms", "0700", "--dir", "/tmp/.gocache",
 		"--die-with-parent",
 	];
+
+	// Only the daemon's environment can grant runtime mounts. A command can override
+	// PATH or XDG variables in its own environment without changing host visibility.
+	const tools = planToolchainMounts(hostHomeDir, input.hostEnv ?? {}, realWorktreeRoot);
+	for (const dir of tools.roots) args.push("--ro-bind", dir, dir);
+	args.push(...tools.nixLink);
 
 	const writableRoots: string[] = [];
 	const pushRwBind = (target: string): void => {
@@ -248,11 +255,8 @@ export function buildBwrapArgs(input: BuildBwrapArgsInput): BwrapExecSpec {
 	const gitProtectedMaskDirs = gitPlan.protectedMaskDirs;
 	const gitProtectedMaskFiles = gitPlan.protectedMaskFiles;
 
-	// Security: NEVER auto-bind `worktreeRoot/node_modules` symlinks pointing outside
-	// `realWorktreeRoot`. Symlinking `node_modules` was abolished, normal host paths are
-	// already readable via `--ro-bind / /`, and auto-binding an untrusted worktree symlink would
-	// pierce `--dev /dev` (`/dev/shm`), `--tmpfs /tmp`, and bypass `denyRead` / glob masking.
-
+	// Never auto-bind worktree symlink targets (including node_modules).
+	// Only policy grants and validated runtime paths may add host mounts.
 	// Build explicit denyRead matcher + default/host-cred denyRead matcher before binding extra
 	// rwBinds / extraWritablePaths / runtime paths so denied paths (state.db*, traces/, proxy sockets,
 	// secrets) are never RW/RO-bound or kept in child env.
@@ -334,7 +338,7 @@ export function buildBwrapArgs(input: BuildBwrapArgsInput): BwrapExecSpec {
 	const effectivePreBindChildEnv: NodeJS.ProcessEnv = allowDirectTracesDirMount
 		? input.env
 		: { ...input.env, LEAF_TRACES_DIR: undefined };
-	const extraDenyReadMasks: string[] = [];
+	const extraDenyReadMasks: string[] = [...tools.denyRead];
 	const preBindProtectAncestors = [realWorktreeRoot, realCwd];
 	const {
 		stateDbEnv,
@@ -647,12 +651,23 @@ export function buildBwrapArgs(input: BuildBwrapArgsInput): BwrapExecSpec {
 		}
 	}
 
+	// ~/.local can also contain CLI credentials. Replace it with a private tree
+	// containing only runtime subdirectories, even under a broader read grant.
+	// Do this BEFORE resolving denies so an explicit child mask always wins.
+	const local = path.join(hostHomeDir, ".local");
+	// A worktree under ~/.local/share already has private synthetic parents.
+	// Mounting a new tmpfs over those parents would hide the worktree.
+	const overlayLocal = tools.local.length > 0 &&
+		!protectAncestorsOf.some((root) => isPosixSubpath(local, root));
+	if (overlayLocal) args.push("--tmpfs", local);
+	for (const dir of tools.local) pushRoBind(dir);
+
 	// 6. denyRead masks (applied LAST: last-mount-wins guarantees unreadable & unwritable)
 	const hostGitconfigAbs = path.join(hostHomeDir, ".gitconfig");
 	const hostGitconfigReal = safeRealpath(hostGitconfigAbs);
 	const denyReadEntries: string[] = [
 		...DEFAULT_DENY_READ,
-		...HOST_HOME_CLI_CREDENTIAL_PATHS,
+		...HOST_HOME_CLI_CREDENTIAL_PATHS.filter((entry) => !overlayLocal || entry !== "~/.local"),
 		...extraDenyReadMasks,
 		...envDenyReadEntries,
 		...(input.policy.denyRead ?? []),
@@ -726,6 +741,9 @@ export function buildBwrapArgs(input: BuildBwrapArgsInput): BwrapExecSpec {
 		}
 	}
 
-	args.push("--chdir", realCwd, "--", input.command, ...input.args);
+	// Lock synthetic parents after creating mount points. This is non-recursive,
+	// so scoped writable binds and the private /tmp stay writable.
+	if (overlayLocal) args.push("--remount-ro", local);
+	args.push("--remount-ro", "/", "--chdir", realCwd, "--", input.command, ...input.args);
 	return { bin: input.bwrapBin, args, env: finalEnv };
 }

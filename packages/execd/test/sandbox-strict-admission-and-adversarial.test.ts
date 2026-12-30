@@ -981,7 +981,7 @@ describe("Block B2: Strict OS Sandbox, ctx-proxy Security Boundaries, and bash A
 				return;
 			}
 			// Create base outside /tmp and /dev (not shadowed by --tmpfs /tmp or --dev /dev)
-			// so the test exercises real --ro-bind / / write rejection AND real denyRead masking on host files.
+			// so the private /tmp and /dev mounts alone cannot satisfy these checks.
 			const roRootBase = resolveRoRootTmpBase();
 			if (!roRootBase) {
 				t.skip("[CAPABILITY_SKIP] No writable non-/tmp, non-/dev host directory available for real Linux bwrap test (/var/tmp is read-only)");

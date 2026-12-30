@@ -1383,6 +1383,89 @@ describe("Phase 0 Wave 3: bwrap git-worktree & secret-mask security hotfixes", (
 		}
 	});
 
+	it("isolates host documents and sibling projects while running developer tools and linked Git worktrees", async (t) => {
+		const bwrapBin = tryResolveLiveBwrap();
+		if (!bwrapBin) {
+			t.skip("Linux bubblewrap is unavailable");
+			return;
+		}
+		// Use the checkout filesystem so this also exercises /srv on server installations.
+		const base = await fsp.mkdtemp(path.join(process.cwd(), ".tmp-bwrap-host-isolation-"));
+		t.after(() => fsp.rm(base, { recursive: true, force: true }));
+		const home = path.join(base, "home");
+		const wt = path.join(home, "projects", "worktree");
+		const repo = path.join(base, "source");
+		initGitRepoSync(repo);
+		execFileSync("git", ["worktree", "add", "-q", "-b", "leaf/isolation/head", wt], { cwd: repo });
+
+		const dataHome = path.join(base, "custom-data");
+		const cargoHome = path.join(base, "custom-cargo");
+		const tools = [
+			path.join(home, ".cargo", "bin"),
+			path.join(home, ".nvm", "versions", "node", "bin"),
+			path.join(home, ".local", "bin"),
+			path.join(base, "custom-sdk", "bin"),
+		];
+		for (const [i, dir] of tools.entries()) {
+			await fsp.mkdir(dir, { recursive: true });
+			await fsp.writeFile(path.join(dir, `tool-${i}`), `#!/bin/sh\nprintf tool-${i}\n`, { mode: 0o755 });
+		}
+		const writeMarker = async (file: string) => {
+			await fsp.mkdir(path.dirname(file), { recursive: true });
+			await fsp.writeFile(file, "marker");
+		};
+		await writeMarker(path.join(dataHome, "mise", "runtime"));
+		await writeMarker(path.join(cargoHome, "registry", "index"));
+		await writeMarker(path.join(cargoHome, "credentials.toml"));
+		const sibling = path.join(home, "projects", "other-private-repo");
+		const unrelated = path.join(base, "unrelated-data");
+		const privateFiles = [
+			path.join(home, "Documents", "secret-notes.md"),
+			path.join(home, "Desktop", "notes.txt"),
+			path.join(home, "Downloads", "archive.txt"),
+			path.join(sibling, "src", "index.ts"),
+			path.join(unrelated, "business-data.txt"),
+			path.join(home, ".local", "share", "private", "data"),
+			path.join(dataHome, "other-app", "data"),
+			path.join(home, "go", "src", "other-project", "main.go"),
+			path.join(home, ".leaf", "reports", "private.md"),
+		];
+		for (const file of privateFiles) await writeMarker(file);
+		await fsp.symlink(unrelated, path.join(home, ".pyenv"));
+		privateFiles.push(path.join(repo, "README.md"), path.join(home, ".pyenv", "business-data.txt"));
+		const env = {
+			PATH: [...tools, sibling, path.dirname(process.execPath), "/usr/bin", "/bin"].join(":"),
+			HOME: home, GIT_CONFIG_NOSYSTEM: "1", XDG_DATA_HOME: dataHome, CARGO_HOME: cargoHome,
+		};
+		const spec = buildBwrapArgs({
+			bwrapBin,
+			command: "/bin/sh",
+			args: ["-ec", [
+				"node --version >/dev/null",
+				"git --version >/dev/null",
+				...tools.map((_, i) => `test "$(tool-${i})" = tool-${i}`),
+				'test "$(cat "$XDG_DATA_HOME/mise/runtime")" = marker',
+				'test "$(cat "$CARGO_HOME/registry/index")" = marker',
+				'test ! -s "$CARGO_HOME/credentials.toml"',
+				'if touch "$CARGO_HOME/write" 2>/dev/null; then exit 20; fi',
+				'for file do if cat "$file" >/dev/null 2>&1; then echo "$file is readable" >&2; exit 21; fi; done',
+				"test ! -e /etc/hostname",
+				"git status --short >/dev/null",
+				"printf changed >> README.md",
+				"git diff --name-only | grep -qx README.md",
+				"git commit -qm isolated -- README.md",
+				"git log -1 --pretty=%s | grep -qx isolated",
+			].join("\n"), "sh", ...privateFiles],
+			cwd: wt,
+			policy: { worktreeRoot: wt, writeScope: ["."] },
+			env: { ...env, RUSTUP_HOME: unrelated, PATH: `${unrelated}:${env.PATH}` },
+			hostEnv: env,
+			hostHomeDir: home,
+		});
+		assert.equal(extractRoSelfTargets(spec.args).has("/"), false);
+		execFileSync(spec.bin, [...spec.args], { env: spec.env });
+	});
+
 	it("P0-2: planGitWorktreeBinds never materializes/mutates packed sibling refs and fails closed when a packed sibling shares the ref subdir", async () => {
 		const tmp = await makeTempDirAsync("leaf-p0-2-packed-refs-");
 		try {

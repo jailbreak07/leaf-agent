@@ -55,7 +55,7 @@ export function probeWritableTempParent(dir: string): boolean {
 }
 
 /**
- * Resolves a writable base directory outside `/tmp` and `/dev` for real Linux `bwrap --ro-bind / /` tests.
+ * Resolves a writable base directory outside `/tmp` and `/dev` for real Linux `bwrap` host-path tests.
  * Prefers `/var/tmp` when actually writable (preserving host/CI behavior), falls back cleanly when `/var/tmp`
  * is `EROFS` inside an outer RO-root sandbox, resolves symlinks via `fs.realpathSync`, enforces UTF-8 byte
  * length against `maxPathLength` (default 64 bytes for AF_UNIX `sun_path` headroom), and returns `null` if
