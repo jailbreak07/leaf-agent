@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFile as execFileCb } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
@@ -336,9 +337,13 @@ describe("Git worktree dependency and build output isolation", () => {
 		});
 		const local = path.join(handle.worktreeDir, "node_modules");
 		assert.equal(handle.materialization?.nodeModulesStrategy, "shallow");
-		for (const name of [".bin", "@leaf", "@mixed"]) assert.ok((await fsp.lstat(path.join(local, name))).isDirectory());
+		for (const name of [".bin", "@leaf", "@mixed", "@vendor"]) {
+			const st = await fsp.lstat(path.join(local, name));
+			assert.ok(st.isDirectory() && !st.isSymbolicLink(), `expected ${name} to be a real directory`);
+		}
 		assert.equal(fs.existsSync(path.join(local, ".cache")), false);
-		for (const name of ["@vendor", "@mixed/dep"]) {
+		for (const name of ["@vendor/cli", "@mixed/dep"]) {
+			assert.ok((await fsp.lstat(path.join(local, name))).isSymbolicLink(), `expected ${name} to be a symlink`);
 			assert.equal(await fsp.realpath(path.join(local, name)), await fsp.realpath(path.join(nm, name)));
 		}
 		if (process.platform === "win32") assert.ok((await fsp.lstat(path.join(local, ".bin/run.cmd"))).isFile());
@@ -490,6 +495,314 @@ describe("Git worktree dependency and build output isolation", () => {
 		assert.equal(report.nodeModulesStrategy, "shallow");
 		assert.deepEqual(await fsp.readdir(worktreeDir), ["node_modules"]);
 		assert.deepEqual(await fsp.readdir(path.join(worktreeDir, "node_modules")), ["file"]);
+	});
+
+	it("isolates base node_modules from npm install, npm audit fix, npm uninstall, and local cache writes on non-CoW worktrees", async t => {
+		const tmp = await makeTempDir("leaf-wt-npm-isolation-");
+		const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
+		const npmCache = path.join(tmp, "npm-cache");
+		const tarDir = path.join(tmp, "tarballs");
+		let server: http.Server | undefined;
+		t.after(async () => {
+			server?.closeAllConnections?.();
+			server?.close();
+			await GitWorktreeDriver.flushPendingDrains();
+			await fsp.rm(tmp, { recursive: true, force: true });
+		});
+
+		await fsp.mkdir(tarDir, { recursive: true });
+		interface FixturePkg {
+			name: string;
+			version: string;
+			tgzName: string;
+			data: Buffer;
+			deps: Record<string, string>;
+			bin?: Record<string, string>;
+		}
+		const makeTarball = async (
+			name: string,
+			version: string,
+			deps: Record<string, string> = {},
+			bin?: Record<string, string>,
+		): Promise<FixturePkg> => {
+			const dir = path.join(tmp, `pkg-${name.replace(/[^a-z0-9]/gi, "_")}-${version}`);
+			await fsp.mkdir(dir, { recursive: true });
+			await fsp.writeFile(path.join(dir, "package.json"), JSON.stringify({
+				name,
+				version,
+				main: "index.js",
+				types: "index.d.ts",
+				...(Object.keys(deps).length ? { dependencies: deps } : {}),
+				...(bin ? { bin } : {}),
+			}, null, 2));
+			await fsp.writeFile(path.join(dir, "index.js"), `module.exports = ${JSON.stringify(`${name}@${version}`)};\n`);
+			await fsp.writeFile(path.join(dir, "index.d.ts"), `export declare const version: ${JSON.stringify(version)};\n`);
+			if (bin) {
+				for (const binFile of Object.values(bin)) {
+					const fullBin = path.join(dir, binFile);
+					await fsp.mkdir(path.dirname(fullBin), { recursive: true });
+					await fsp.writeFile(fullBin, `#!/usr/bin/env node\nconsole.log(${JSON.stringify(`${name}@${version}`)});\n`, { mode: 0o755 });
+				}
+			}
+			const { stdout } = await execFile(npmCmd, ["pack", "--pack-destination", tarDir, "--silent"], {
+				cwd: dir,
+				shell: process.platform === "win32",
+			});
+			const tgzName = stdout.trim().split(/\r?\n/).pop()!.trim();
+			const data = await fsp.readFile(path.join(tarDir, tgzName));
+			return { name, version, tgzName, data, deps, bin };
+		};
+
+		const fixturePkgs: FixturePkg[] = [
+			await makeTarball("vuln-pkg", "1.0.0"),
+			await makeTarball("vuln-pkg", "1.0.1"),
+			await makeTarball("vuln-pkg", "2.0.0"),
+			await makeTarball("outer-pkg", "1.0.0", { "vuln-pkg": "^1.0.0" }),
+			await makeTarball("@types/node", "20.0.0"),
+			await makeTarball("@types/node", "22.0.0"),
+			await makeTarball("@rollup/rollup-linux-x64-gnu", "4.0.0"),
+			await makeTarball("@nodelib/fs.walk", "1.2.8"),
+			await makeTarball("plain-cli", "1.0.0", {}, { "plain-cli": "bin/cli.js" }),
+		];
+
+		const byName = new Map<string, FixturePkg[]>();
+		for (const p of fixturePkgs) {
+			const list = byName.get(p.name) ?? [];
+			list.push(p);
+			byName.set(p.name, list);
+		}
+		const byTgz = new Map(fixturePkgs.map(p => [p.tgzName, p]));
+
+		server = http.createServer((req, res) => {
+			const urlPath = decodeURIComponent((req.url ?? "/").split("?")[0]!);
+			if (urlPath === "/-/npm/v1/security/advisories/bulk") {
+				req.resume();
+				req.on("end", () => {
+					res.writeHead(200, { "content-type": "application/json" });
+					res.end(JSON.stringify({
+						"vuln-pkg": [{
+							id: 100001,
+							url: "https://example.invalid/advisories/1",
+							title: "Synthetic advisory for worktree isolation test",
+							severity: "high",
+							vulnerable_versions: "<1.0.1",
+							cwe: ["CWE-79"],
+							cvss: { score: 7.5, vectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N" },
+						}],
+					}));
+				});
+				return;
+			}
+			if (urlPath.startsWith("/-/tarball/")) {
+				const tgz = byTgz.get(path.basename(urlPath));
+				if (!tgz) { res.writeHead(404); res.end(); return; }
+				res.writeHead(200, { "content-type": "application/octet-stream" });
+				res.end(tgz.data);
+				return;
+			}
+			const pkgName = urlPath.replace(/^\//, "");
+			const list = byName.get(pkgName);
+			if (!list) { res.writeHead(404); res.end(JSON.stringify({ error: "not found" })); return; }
+			const addr = server!.address();
+			const port = typeof addr === "object" && addr ? addr.port : 0;
+			const baseUrl = `http://127.0.0.1:${port}`;
+			const versions: Record<string, unknown> = {};
+			for (const p of list) {
+				versions[p.version] = {
+					name: p.name,
+					version: p.version,
+					...(Object.keys(p.deps).length ? { dependencies: p.deps } : {}),
+					...(p.bin ? { bin: p.bin } : {}),
+					dist: { tarball: `${baseUrl}/-/tarball/${p.tgzName}` },
+				};
+			}
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end(JSON.stringify({
+				name: pkgName,
+				"dist-tags": { latest: list.at(-1)!.version },
+				versions,
+			}));
+		});
+		await new Promise<void>(resolve => server!.listen(0, "127.0.0.1", resolve));
+		const addr = server.address();
+		assert.ok(addr && typeof addr === "object");
+		const registryUrl = `http://127.0.0.1:${addr.port}`;
+
+		const repo = path.join(tmp, "repo");
+		const baseDir = path.join(tmp, "worktrees");
+		await initGitRepoBase(repo, {
+			files: {
+				".gitignore": "node_modules/\npackages/app/node_modules/\n",
+				"package.json": JSON.stringify({
+					name: "npm-isolation-fixture",
+					private: true,
+					workspaces: ["packages/*"],
+					dependencies: {
+						"vuln-pkg": "2.0.0",
+						"outer-pkg": "1.0.0",
+						"@types/node": "20.0.0",
+						"@rollup/rollup-linux-x64-gnu": "4.0.0",
+						"@nodelib/fs.walk": "1.2.8",
+						"plain-cli": "1.0.0",
+					},
+				}, null, 2) + "\n",
+				"packages/app/package.json": JSON.stringify({
+					name: "@demo/app",
+					version: "1.0.0",
+				}, null, 2) + "\n",
+			},
+		});
+
+		const runNpm = (cwd: string, args: string[]) => execFile(
+			npmCmd,
+			[...args, "--registry", registryUrl, "--no-fund", "--cache", npmCache],
+			{ cwd, shell: process.platform === "win32" },
+		);
+
+		await runNpm(repo, ["install", "--no-audit"]);
+		// Pin nested outer-pkg/node_modules/vuln-pkg to 1.0.0 so npm audit fix upgrades it inside the worktree.
+		const lockPath = path.join(repo, "package-lock.json");
+		const lockData = JSON.parse(await fsp.readFile(lockPath, "utf8")) as {
+			packages: Record<string, { version?: string; resolved?: string; integrity?: string }>;
+		};
+		const nestedEntry = lockData.packages["node_modules/outer-pkg/node_modules/vuln-pkg"];
+		assert.ok(nestedEntry, "expected nested outer-pkg/node_modules/vuln-pkg in lockfile");
+		nestedEntry.version = "1.0.0";
+		nestedEntry.resolved = `${registryUrl}/-/tarball/vuln-pkg-1.0.0.tgz`;
+		delete nestedEntry.integrity;
+		await fsp.writeFile(lockPath, JSON.stringify(lockData, null, 2) + "\n");
+		await runNpm(repo, ["ci", "--no-audit"]);
+
+		// Add hidden ORM/cache artifacts, a retired temp entry under @types, and a subpackage scoped dependency.
+		await fsp.mkdir(path.join(repo, "node_modules/.prisma/client"), { recursive: true });
+		await fsp.writeFile(path.join(repo, "node_modules/.prisma/client/index.js"), "module.exports = 'prisma';\n");
+		await fsp.mkdir(path.join(repo, "node_modules/.cache"), { recursive: true });
+		await fsp.writeFile(path.join(repo, "node_modules/.cache/stale.txt"), "stale\n");
+		await fsp.mkdir(path.join(repo, "node_modules/@types/.node-retired"), { recursive: true });
+		await fsp.writeFile(path.join(repo, "node_modules/@types/.node-retired/index.d.ts"), "stale\n");
+		await fsp.mkdir(path.join(repo, "packages/app/node_modules/@subscope/helper"), { recursive: true });
+		await fsp.writeFile(
+			path.join(repo, "packages/app/node_modules/@subscope/helper/index.d.ts"),
+			'export declare const helper: "base";\n',
+		);
+
+		await execFile("git", ["-C", repo, "add", "package-lock.json"]);
+		await execFile("git", ["-C", repo, "commit", "-qm", "commit lockfile"]);
+
+		const snapshotTree = async (root: string): Promise<Record<string, string>> => {
+			const result: Record<string, string> = {};
+			const walk = async (cur: string, rel = ""): Promise<void> => {
+				for (const entry of await fsp.readdir(cur, { withFileTypes: true })) {
+					const nextRel = rel ? `${rel}/${entry.name}` : entry.name;
+					const full = path.join(cur, entry.name);
+					if (entry.isSymbolicLink()) {
+						result[nextRel] = `SYMLINK:${await fsp.readlink(full)}`;
+					} else if (entry.isDirectory()) {
+						result[nextRel] = "DIR";
+						await walk(full, nextRel);
+					} else if (entry.isFile()) {
+						result[nextRel] = `FILE:${(await fsp.readFile(full)).toString("base64")}`;
+					}
+				}
+			};
+			await walk(root);
+			return result;
+		};
+
+		const baseRootBefore = await snapshotTree(path.join(repo, "node_modules"));
+		const baseSubBefore = await snapshotTree(path.join(repo, "packages/app/node_modules"));
+		const baseTypesDtsBefore = await fsp.readFile(path.join(repo, "node_modules/@types/node/index.d.ts"), "utf8");
+		assert.equal(baseTypesDtsBefore, 'export declare const version: "20.0.0";\n');
+
+		const driver = createWorktreeDriver("git", baseDir);
+		const handle = await driver.create({
+			sourceDir: repo,
+			id: "npm-non-cow",
+			probeCow: async () => ({ supported: false, kind: "none", sameDevice: true, reason: "cow_unsupported" }),
+		});
+
+		const wt = handle.worktreeDir;
+		const wtNm = path.join(wt, "node_modules");
+		const wtSubNm = path.join(wt, "packages/app/node_modules");
+		assert.equal(handle.materialization?.nodeModulesStrategy, "shallow");
+		assert.equal(
+			handle.materialization?.directories?.find(d => d.path === "packages/app/node_modules")?.strategy,
+			"shallow",
+		);
+
+		// Verify root node_modules, subpackage node_modules, and all @scope dirs are real directories.
+		for (const realDir of [
+			wtNm,
+			path.join(wtNm, ".bin"),
+			path.join(wtNm, "@types"),
+			path.join(wtNm, "@rollup"),
+			path.join(wtNm, "@nodelib"),
+			path.join(wtNm, "@demo"),
+			wtSubNm,
+			path.join(wtSubNm, "@subscope"),
+		]) {
+			const st = await fsp.lstat(realDir);
+			assert.ok(st.isDirectory() && !st.isSymbolicLink(), `expected real directory at ${realDir}`);
+		}
+		for (const pkgLink of [
+			path.join(wtNm, "@types/node"),
+			path.join(wtNm, "@rollup/rollup-linux-x64-gnu"),
+			path.join(wtNm, "@nodelib/fs.walk"),
+			path.join(wtSubNm, "@subscope/helper"),
+		]) {
+			assert.ok((await fsp.lstat(pkgLink)).isSymbolicLink(), `expected package symlink at ${pkgLink}`);
+		}
+		assert.equal(fs.existsSync(path.join(wtNm, ".cache")), false);
+		assert.equal(fs.existsSync(path.join(wtNm, "@types/.node-retired")), false);
+		assert.equal(
+			await fsp.readFile(path.join(wtNm, ".prisma/client/index.js"), "utf8"),
+			"module.exports = 'prisma';\n",
+		);
+
+		// 1. Write Vite/Vitest caches locally inside worktree node_modules.
+		await fsp.mkdir(path.join(wtNm, ".vite-temp"), { recursive: true });
+		await fsp.writeFile(path.join(wtNm, ".vite-temp/vitest.config.mjs"), "export default {};\n");
+		await fsp.mkdir(path.join(wtNm, ".cache"), { recursive: true });
+		await fsp.writeFile(path.join(wtNm, ".cache/worktree.txt"), "local-cache\n");
+
+		// 2. Run real npm audit fix, scoped npm install upgrade, and scoped npm uninstall inside the worktree.
+		await runNpm(wt, ["audit", "fix"]);
+		await runNpm(wt, ["install", "@types/node@22.0.0", "--no-audit"]);
+		await runNpm(wt, ["uninstall", "@nodelib/fs.walk", "--no-audit"]);
+
+		// 3. Confirm npm pruned the extraneous scoped subpackage link locally (without touching baseRepo),
+		//    then recreate a local override inside packages/app/node_modules/@subscope.
+		const wtSubHelper = path.join(wtSubNm, "@subscope/helper");
+		assert.equal(fs.existsSync(wtSubHelper), false);
+		await fsp.mkdir(wtSubHelper, { recursive: true });
+		await fsp.writeFile(path.join(wtSubHelper, "index.d.ts"), 'export declare const helper: "worktree";\n');
+
+		// Verify worktree mutations succeeded locally.
+		assert.equal(
+			JSON.parse(await fsp.readFile(path.join(wtNm, "outer-pkg/node_modules/vuln-pkg/package.json"), "utf8")).version,
+			"1.0.1",
+		);
+		assert.equal(
+			await fsp.readFile(path.join(wtNm, "@types/node/index.d.ts"), "utf8"),
+			'export declare const version: "22.0.0";\n',
+		);
+		assert.equal(fs.existsSync(path.join(wtNm, "@nodelib/fs.walk")), false);
+		assert.equal(
+			await fsp.readFile(path.join(wtNm, ".vite-temp/vitest.config.mjs"), "utf8"),
+			"export default {};\n",
+		);
+
+		// Verify base repo node_modules and subpackage node_modules remain 100% byte-identical and intact.
+		assert.equal(await fsp.readFile(path.join(repo, "node_modules/@types/node/index.d.ts"), "utf8"), baseTypesDtsBefore);
+		assert.deepEqual(await snapshotTree(path.join(repo, "node_modules")), baseRootBefore);
+		assert.deepEqual(await snapshotTree(path.join(repo, "packages/app/node_modules")), baseSubBefore);
+
+		// Cleanup worktree and confirm fast drain leaves base repo untouched.
+		await driver.cleanup(handle, { skipExecdSessionEvict: true });
+		await GitWorktreeDriver.flushPendingDrains();
+		assert.equal(fs.existsSync(wt), false);
+		assert.deepEqual(await snapshotTree(path.join(repo, "node_modules")), baseRootBefore);
+		assert.deepEqual(await snapshotTree(path.join(repo, "packages/app/node_modules")), baseSubBefore);
 	});
 });
 

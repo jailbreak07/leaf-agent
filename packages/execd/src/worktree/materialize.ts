@@ -1230,14 +1230,18 @@ async function linkInBatches(links: string[], signal: AbortSignal | undefined, l
 	}
 }
 
-// Keep the Node resolution root local. Workspace links and binaries are rebuilt
-// after publication by localizeLink. Only real package directories are shared,
-// relying on the sandbox's read-only source mount. Never chmod their targets.
+// Keep the Node resolution root and every `@scope` directory local so package
+// managers (`npm install`, `npm audit fix`, `npm uninstall`, etc.) unlink
+// per-package symlinks inside the worktree instead of traversing a symlinked
+// `@scope` directory and mutating the source checkout. Workspace links and
+// binaries are rebuilt after publication by localizeLink. Never chmod shared
+// package targets.
 async function stageNodeModules(
 	src: string, staged: string, dst: string, links: string[], signal?: AbortSignal,
 ): Promise<void> {
 	await fsp.mkdir(staged);
 	const packages: string[] = [];
+	const scopes: string[] = [];
 	const copyTree = async (parent: string, rel = ""): Promise<void> => {
 		signal?.throwIfAborted();
 		const entries = await fsp.readdir(path.join(parent, rel), { withFileTypes: true });
@@ -1266,30 +1270,32 @@ async function stageNodeModules(
 			const name = entry.name;
 			const rel = path.join(parent, name);
 			// Keep package-manager metadata and generated ORM/build directories local.
-			// Other caches are deliberately omitted to avoid copying arbitrary state.
-			if (name.startsWith(".") && !copyHidden.has(name)) continue;
+			// Other caches and hidden temp/retired entries (including under `@scope`)
+			// are deliberately omitted so tools create local writable state.
+			if (name.startsWith(".") && (parent || !copyHidden.has(name))) continue;
 			if (entry.isSymbolicLink()) {
 				links.push(rel);
 			} else if (entry.isFile()) {
 				// Includes Windows command shims. Do not share writable files.
 				await fsp.copyFile(path.join(src, rel), path.join(staged, rel), fs.constants.COPYFILE_EXCL);
-			} else if (entry.isDirectory() && (name === ".bin" || name === ".pnpm" || name === ".prisma" || name === ".vite")) {
+			} else if (!parent && entry.isDirectory() && (name === ".bin" || name === ".pnpm" || name === ".prisma" || name === ".vite")) {
 				await fsp.mkdir(path.join(staged, rel), { recursive: true });
 				await copyTree(src, rel);
-			} else if (entry.isDirectory() && parent !== ".bin") {
-				if (!parent && (name === ".bin" || name.startsWith("@"))) {
-					const children = await fsp.readdir(path.join(src, rel), { withFileTypes: true });
-					if (name === ".bin" || name === "@leaf" || children.some(child => !child.isDirectory())) {
-						await fsp.mkdir(path.join(staged, rel));
-						await visit(children, rel);
-						continue;
-					}
+			} else if (entry.isDirectory()) {
+				if (!parent && name.startsWith("@")) {
+					scopes.push(rel);
+					continue;
 				}
 				packages.push(rel);
 			}
 		}
 	};
 	await visit(await fsp.readdir(src, { withFileTypes: true }));
+	await linkInBatches(scopes, signal, async scope => {
+		const children = await fsp.readdir(path.join(src, scope), { withFileTypes: true });
+		await fsp.mkdir(path.join(staged, scope));
+		await visit(children, scope);
+	});
 	await linkInBatches(packages, signal, rel => {
 		const original = path.join(src, rel);
 		const link = path.join(staged, rel);
