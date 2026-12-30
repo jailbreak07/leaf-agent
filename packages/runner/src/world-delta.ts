@@ -5,6 +5,8 @@ export interface WorldFrame {
   age: number;
   sections: Record<string, string>;
   workers: Record<string, string>;
+  /** Previously delivered IDs still active outside the rendered window. */
+  deferredWorkers?: string[];
 }
 
 const BASELINE_INTERVAL = 12;
@@ -19,18 +21,23 @@ export function parseWorldFrame(value: unknown): WorldFrame | undefined {
   }
   if (Object.keys(frame.sections).some(key => !/^[a-z_]+$/.test(key)) ||
       Object.keys(frame.workers).some(key => /["<>\r\n]/.test(key))) return;
+  if (frame.deferredWorkers !== undefined && (!Array.isArray(frame.deferredWorkers) ||
+      frame.deferredWorkers.some(id => typeof id !== 'string' || !id || /["<>\r\n]/.test(id)))) return;
   return frame;
 }
 
 export function renderWorldFrame(
   block: string, previous?: WorldFrame, unchanged = false, history: 'cli' | 'persisted' = 'cli',
+  hiddenWorkerIds?: ReadonlySet<string>,
 ) {
-  // A CLI may have evicted old turns. API requests replay the complete epoch.
   const durable = history === 'persisted';
+  // CLI sessions may evict old turns. Keep their periodic baseline refresh.
   const base = previous && (durable || previous.age + 1 < BASELINE_INTERVAL) ? previous : undefined;
-  if (base && unchanged) return { text: '', frame: { ...base, age: base.age + 1 } };
+  const age = durable ? 0 : (base?.age ?? 0) + 1;
+  if (base && unchanged) return { text: '', frame: { ...base, age } };
   const frame: WorldFrame = { age: 0, sections: Object.create(null), workers: Object.create(null) };
   const changes: string[] = [];
+  let deferredRemoval: string | undefined;
   // Top-level tags have two spaces, children four. All text is whitespace-normalized.
   const sections = block.split('\n').slice(1, -1).join('\n').split(/\n(?=  <[a-z])/);
   for (const section of sections) {
@@ -50,18 +57,31 @@ export function renderWorldFrame(
       frame.workers[id] = fingerprint(line);
       if (base?.workers[id] !== frame.workers[id]) edits.push(line);
     }
-    for (const id of Object.keys(base?.workers ?? {})) {
-      if (!(id in frame.workers)) edits.push(`    <remove id="${id}" />`);
+    // A displaced worker must be upserted on re-entry even if its row is
+    // byte-identical. Track only IDs the model has actually seen.
+    for (const id of [...Object.keys(base?.workers ?? {}), ...base?.deferredWorkers ?? []]) {
+      if (id in frame.workers) continue;
+      if (hiddenWorkerIds?.has(id)) (frame.deferredWorkers ??= []).push(id);
+      else edits.push(`    <remove id="${id}" />`);
     }
-    if (changed) changes.push([...edits, '  </workers>'].join('\n'));
+    const update = [...edits, '  </workers>'].join('\n');
+    if (changed) changes.push(update);
+    else if (edits.length > 1) deferredRemoval = update;
   }
   for (const name of Object.keys(base?.sections ?? {})) {
     if (!(name in frame.sections)) changes.push(`  <remove section="${name}" />`);
   }
+  if (!base) return { text: block, frame };
+  // Overflow digests can change without any visible changes. Keep the last
+  // delivered state until we can reconcile it on a visible update.
+  if (!changes.length) return { text: '', frame: { ...base, age } };
+  if (deferredRemoval) changes.push(deferredRemoval);
   const delta = ['<world-delta workers="upsert by id, remove from view; self-closing clears" other="replace listed sections">',
     ...changes, '</world-delta>'].join('\n');
-  if (!base || (!durable && (!changes.length || delta.length >= block.length))) return { text: block, frame };
-  if (!changes.length) return { text: '', frame };
-  if (!durable) frame.age = base.age + 1;
+  if (!durable && delta.length >= block.length) {
+    delete frame.deferredWorkers;
+    return { text: block, frame };
+  }
+  frame.age = age;
   return { text: delta, frame };
 }

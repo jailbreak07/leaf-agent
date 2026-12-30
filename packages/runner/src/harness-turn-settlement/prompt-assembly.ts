@@ -334,7 +334,9 @@ export function buildHarnessTurnPrompts(opts: {
       prompt = resumeAfterCompaction(resumeSessionId, resumeUserBlock, worldSnap);
     } else if (worldBlock && worldDigest) {
       const prior = prevMatchesSession && !retryRecoveryBanner ? prevWorld?.frame : undefined;
-      const { text, frame } = renderWorldFrame(worldBlock, prior, sameInjectedWorld);
+      const { text, frame } = renderWorldFrame(
+        worldBlock, prior, sameInjectedWorld, opts.controlledPi ? 'persisted' : 'cli', worldSnap.hiddenWorkerIds,
+      );
       const injected = Boolean(text);
       if (opts.trace) opts.trace.worldSnapshot = text || null;
       if (injected) {

@@ -20,7 +20,7 @@ export function nextApiWorld(
   const previous = history.findLast(m => m.apiWorld?.boundary === boundary)?.apiWorld;
   const { block, digest } = snapshot;
   if (digest === (previous?.digest ?? null)) return;
-  const { text, frame } = block ? renderWorldFrame(block, previous?.frame, false, 'persisted') : { text: '<world />', frame: undefined };
+  const { text, frame } = block ? renderWorldFrame(block, previous?.frame, false, 'persisted', snapshot.hiddenWorkerIds) : { text: '<world />', frame: undefined };
   if (!text) return;
   const apiWorld: ApiWorldState = { boundary, digest, ...(frame ? { frame } : {}),
     ...(text !== block && previous?.digest && block ? { baseDigest: previous.digest } : {}) };

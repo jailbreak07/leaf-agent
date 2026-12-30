@@ -67,6 +67,8 @@ export interface WorldSnapshotResult {
   block: string | null;
   /** Change-detection digest covering BOTH rendered XML and any truncated overflow items. */
   digest: string | null;
+  /** Escaped live IDs excluded by the worker window, never injected into the prompt. */
+  hiddenWorkerIds?: ReadonlySet<string>;
   /** Total active registered waits for this actor (including any truncated beyond maxWaits). */
   activeWaitsCount: number;
   /** Total pending future scheduled messages involving this actor (including any truncated). */
@@ -359,6 +361,7 @@ export function buildWorldSnapshotWithDigest(
            WHERE id = ?
            LIMIT 1`,
         );
+        const renderedBoundIssues: string[] = [];
         for (const boundId of boundIssueIds) {
           const issueRow = stmtSelectBoundIssue.get(explicitNowMs, boundId) as
             | {
@@ -379,8 +382,17 @@ export function buildWorldSnapshotWithDigest(
                 : []),
             ].join(' ');
             const titleText = escapeXmlText(truncateClean(issueRow.title, Math.min(maxSummaryChars, 512)));
-            sections.push(`  <issue ${attrs}>${titleText}</issue>`);
+            renderedBoundIssues.push(`  <issue ${attrs}>${titleText}</issue>`);
           }
+        }
+        if (renderedBoundIssues.length === 1) {
+          sections.push(renderedBoundIssues[0]!);
+        } else if (renderedBoundIssues.length > 1) {
+          sections.push([
+            '  <bound_issues>',
+            ...renderedBoundIssues.map((line) => `  ${line}`),
+            '  </bound_issues>',
+          ].join('\n'));
         }
       } catch {
         // ignore if issues table unavailable
@@ -544,6 +556,7 @@ export function buildWorldSnapshotWithDigest(
   //    - Drop stale historical `idle`/`closed`/`killed`/`exited` rows completely and NEVER hash invisible
   //      overflow/historical workers into `digest` so background GC never triggers fake `<world>` re-injection.
   const shownWorkerIds = new Set<string>();
+  const hiddenWorkerIds = new Set<string>();
   if (hasDb && actor.kind === 'root') {
     try {
       const capSnap =
@@ -769,6 +782,13 @@ export function buildWorldSnapshotWithDigest(
           }
           shownWorkerIds.add(w.id);
           lines.push(line);
+        }
+        // A missing row might still be running just below the cutoff. Finished
+        // rows are only retained for display and must not mask a real exit.
+        for (const { row } of [...otherLive, ...runningLive, ...warmIdle]) {
+          if (!shownWorkerIds.has(row.id) && !['closed', 'killed', 'exited'].includes(row.status)) {
+            hiddenWorkerIds.add(worldAttr(row.id));
+          }
         }
         lines.push('  </workers>');
         sections.push(lines.join('\n'));
@@ -1022,6 +1042,7 @@ export function buildWorldSnapshotWithDigest(
   return {
     block,
     digest,
+    ...(hiddenWorkerIds.size ? { hiddenWorkerIds } : {}),
     activeWaitsCount,
     scheduledMessagesCount,
     liveBackgroundCommandsCount,
