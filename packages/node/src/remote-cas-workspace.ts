@@ -68,8 +68,13 @@ export interface RemoteCasTurnReceipt {
   readonly outputSha256?: string;
 }
 
-// The executor accepts 256 files and 32 MiB including the manifest and other inputs.
-const MAX_FILES = 256;
+// Workspace snapshots are bounded by the entry and byte budgets. Keep the
+// workspace cap aligned with MAX_ENTRIES so ordinary monorepos do not silently
+// lose files. Deliverables retain their smaller cap to keep report fan-out
+// bounded independently of source workspaces.
+const MAX_WORKSPACE_FILES = 8192;
+const MAX_DELIVERABLE_FILES = 256;
+const MAX_FILES = MAX_DELIVERABLE_FILES;
 const MAX_INPUT = 24 * 1024 * 1024;
 const MAX_OUTPUT = 32 * 1024 * 1024;
 const MAX_ENTRIES = 8192;
@@ -88,7 +93,7 @@ export type WorkspaceBinding = {
   manifest: string;
   workspaceTruncation?: WorkspaceTruncation;
   writeScope?: readonly string[];
-  gitSync?: { baseCommit: string; branch?: string; head?: string; shallow?: boolean; incremental?: boolean; parentCommit?: string };
+  gitSync?: { baseCommit: string; branch?: string; head?: string; shallow?: boolean; incremental?: boolean; parentCommit?: string; workspaceSubdir?: string };
 };
 export type DeliverablesBinding = {
   readonly issueId: string;
@@ -222,6 +227,18 @@ export interface PackageWorkspaceOptions {
   readonly onUnreadableEntry?: (entry: PackageWorkspaceUnreadableEntry) => void;
 }
 
+function formatWorkspaceSnapshotWarning(
+  skippedHardlinks: number,
+  skippedSymlinks: readonly WorkspaceSymlinkInfo[],
+): string | undefined {
+  const parts: string[] = [];
+  if (skippedHardlinks > 0) parts.push(`${skippedHardlinks} hard-linked regular file(s)`);
+  if (skippedSymlinks.length > 0) parts.push(`${skippedSymlinks.length} symbolic link(s)`);
+  return parts.length > 0
+    ? `remote_cas_workspace_partial: skipped ${parts.join(' and ')} while creating the regular-file snapshot`
+    : undefined;
+}
+
 function extractPermissionDeniedCode(err: unknown): 'EACCES' | 'EPERM' | null {
   const direct = (err as NodeJS.ErrnoException | null)?.code;
   if (direct === 'EACCES' || direct === 'EPERM') return direct;
@@ -292,6 +309,7 @@ export async function packageWorkspaceAsync(
   opts?: PackageWorkspaceOptions,
 ) {
   const limit = kind === 'deliverables' ? DELIVERABLE_MAX_TOTAL_BYTES : MAX_INPUT;
+  const maxFiles = kind === 'deliverables' ? MAX_DELIVERABLE_FILES : MAX_WORKSPACE_FILES;
   if (kind === 'workspace') assertSafeRemoteWorkspaceRoot(dir);
   if (!path.isAbsolute(dir)) return;
   let root: string;
@@ -311,6 +329,8 @@ export async function packageWorkspaceAsync(
   let entries = 0, bytes = 0, omittedFiles = 0;
   let reason: string | undefined;
   let skippedUnreadableCount = 0;
+  let skippedHardlinks = 0;
+  const skippedSymlinks: WorkspaceSymlinkInfo[] = [];
   const skippedUnreadableSamples: PackageWorkspaceUnreadableEntry[] = [];
   const recordUnreadable = (relPath: string, code: 'EACCES' | 'EPERM'): void => {
     skippedUnreadableCount += 1;
@@ -358,7 +378,11 @@ export async function packageWorkspaceAsync(
         const name = relative ? relative + '/' + entry.name : entry.name;
         if (!allowed(store, root, name)) continue;
         if (entry.isDirectory()) children.push(name);
-        else if (entry.isFile()) names.push(name);
+        else if (entry.isSymbolicLink()) {
+          skippedSymlinks.push(classifyWorkspaceSymlink(path.join(root, name), name, root));
+          omittedFiles += 1;
+          reason ??= 'unsafe_entries';
+        } else if (entry.isFile()) names.push(name);
       }
     } catch (err) {
       const permCode = extractPermissionDeniedCode(err);
@@ -388,10 +412,16 @@ export async function packageWorkspaceAsync(
       }
       throw err;
     }
-    if (!stat.isFile() || stat.nlink !== 1) continue;
+    if (!stat.isFile()) continue;
+    if (stat.nlink !== 1) {
+      skippedHardlinks += 1;
+      omittedFiles += 1;
+      reason ??= 'unsafe_entries';
+      continue;
+    }
     const maxBytes = Math.min(limit - bytes, DELIVERABLE_MAX_FILE_BYTES);
-    if (files.length >= MAX_FILES || stat.size > maxBytes) {
-      reason ??= files.length >= MAX_FILES ? 'file_limit' : 'byte_limit';
+    if (files.length >= maxFiles || stat.size > maxBytes) {
+      reason ??= files.length >= maxFiles ? 'file_limit' : 'byte_limit';
       omittedFiles++;
       continue;
     }
@@ -465,6 +495,7 @@ export async function packageWorkspaceAsync(
   const workspaceTruncation: WorkspaceTruncation = {
     truncated: !!reason, omittedFiles, ...(reason ? { reason } : {}), includedFiles: files.length, includedBytes: bytes,
   };
+  const workspaceWarning = formatWorkspaceSnapshotWarning(skippedHardlinks, skippedSymlinks);
   return {
     binding,
     files,
@@ -473,6 +504,8 @@ export async function packageWorkspaceAsync(
       count: skippedUnreadableCount,
       entries: skippedUnreadableSamples,
     },
+    ...(skippedSymlinks.length > 0 ? { skippedSymlinks } : {}),
+    ...(workspaceWarning ? { workspaceWarning } : {}),
   };
 }
 
@@ -480,6 +513,9 @@ export interface PackageGitWorkspaceResult {
   readonly binding: { root: string; identity: string };
   readonly gitCommonDir: string;
   readonly gitSync: GitSyncManifest & { branch?: string; head?: string; repoKey?: string };
+  readonly skippedSymlinks?: WorkspaceSymlinkInfo[];
+  readonly omittedUntracked?: GitWorkspaceOmittedUntracked[];
+  readonly workspaceWarning?: string;
 }
 
 export interface PackageGitWorkspaceOptions {
@@ -672,13 +708,14 @@ export async function packageGitWorkspace(
     return null;
   }
   if (!dirStat.isDirectory()) throw new Error('remote_cas_unsafe_root');
-  const root = await fsp.realpath(dir);
-  const rootId = await identityAsync(root);
+  const requestedRoot = await fsp.realpath(dir);
 
-  // Only engage gitSync when `root` is itself the top-level Git repository/worktree root.
+  // Bind Git synchronization to the repository root even when the requested
+  // workspace is a monorepo subdirectory. The relative subdirectory is carried
+  // separately so the remote driver starts in the same working directory.
   let topLevelRaw: string;
   try {
-    topLevelRaw = (await execGitAsync(['rev-parse', '--show-toplevel'], { cwd: root, signal: opts?.signal })).trim();
+    topLevelRaw = (await execGitAsync(['rev-parse', '--show-toplevel'], { cwd: requestedRoot, signal: opts?.signal })).trim();
   } catch {
     return null;
   }
@@ -689,7 +726,10 @@ export async function packageGitWorkspace(
   } catch {
     return null;
   }
-  if (topLevelReal !== root) return null;
+  const workspaceSubdir = path.relative(topLevelReal, requestedRoot).replaceAll(path.sep, '/');
+  if (workspaceSubdir.split('/').some((part) => part === '..')) return null;
+  const root = topLevelReal;
+  const rootId = await identityAsync(root);
 
   const gitCommonDir = await resolveGitCommonDir(root, opts?.signal);
   const repoKey = computeGitRepoKey(gitCommonDir);
@@ -947,7 +987,7 @@ export async function packageGitWorkspace(
       if (patchBuf.byteLength > GIT_SYNC_MAX_PATCH_BYTES) {
         throw new Error(`remote_cas_git_sync_patch_too_large:${patchBuf.byteLength}`);
       }
-      assertSafeGitPatch(patchBuf, root);
+      assertSafeGitPatch(patchBuf, root, { allowRelativeSymlinks: true });
       patchSha256 = (await store.cas.put(patchBuf)).sha256;
     }
 
@@ -956,6 +996,8 @@ export async function packageGitWorkspace(
       signal: opts?.signal,
     });
     const untrackedFiles: GitSyncUntrackedFile[] = [];
+    const omittedUntracked: GitWorkspaceOmittedUntracked[] = [];
+    const skippedSymlinks: WorkspaceSymlinkInfo[] = [];
     if (untrackedRaw.byteLength > 0) {
       const relPaths = untrackedRaw.toString('utf8').split('\0').filter(Boolean).sort();
       let untrackedBytes = 0;
@@ -974,7 +1016,16 @@ export async function packageGitWorkspace(
         } catch {
           continue;
         }
-        if (!stat.isFile() || stat.nlink !== 1) continue;
+        if (stat.isSymbolicLink()) {
+          const info = classifyWorkspaceSymlink(target, relPath, root);
+          skippedSymlinks.push(info);
+          continue;
+        }
+        if (!stat.isFile()) continue;
+        if (stat.nlink !== 1) {
+          omittedUntracked.push({ path: sanitizeOutboundText(relPath), sizeBytes: stat.size, reason: 'hardlink' });
+          continue;
+        }
         if (untrackedFiles.length >= maxUntrackedFiles) {
           throw new Error(`remote_cas_git_sync_too_many_untracked_files:${untrackedFiles.length + 1}`);
         }
@@ -1032,12 +1083,20 @@ export async function packageGitWorkspace(
         ? { bundleChunks: [...bundleChunks], ...(bundleSizeBytes ? { bundleBytes: bundleSizeBytes } : {}) }
         : {}),
       ...(patchSha256 ? { patchSha256 } : {}),
+      ...(workspaceSubdir ? { workspaceSubdir } : {}),
       ...(untrackedFiles.length > 0 ? { untrackedFiles } : {}),
     };
+    const warning = omittedUntracked.length > 0 || skippedSymlinks.length > 0
+      ? formatUntrackedOmissionWarning(omittedUntracked, false) ??
+        `remote_cas_workspace_partial: skipped ${skippedSymlinks.length} symbolic link(s)`
+      : undefined;
     return {
       binding: { root, identity: rootId },
       gitCommonDir,
       gitSync,
+      ...(skippedSymlinks.length > 0 ? { skippedSymlinks } : {}),
+      ...(omittedUntracked.length > 0 ? { omittedUntracked } : {}),
+      ...(warning ? { workspaceWarning: warning } : {}),
     };
   }
 
@@ -4227,7 +4286,7 @@ export async function hydrateGitSyncWorkspace(input: {
     if (patchBuf.byteLength > GIT_SYNC_MAX_PATCH_BYTES) {
       throw new Error(`remote_cas_git_sync_patch_too_large:${patchBuf.byteLength}`);
     }
-    assertSafeGitPatch(patchBuf, canonicalRoot);
+    assertSafeGitPatch(patchBuf, canonicalRoot, { allowRelativeSymlinks: true });
     if (patchBuf.byteLength > 0) {
       const patchPath = path.join(turnDir, 'sync.patch');
       await fsp.writeFile(patchPath, patchBuf, { mode: 0o600 });
@@ -4326,11 +4385,14 @@ export async function hydrateGitSyncWorkspace(input: {
   }
 }
 
-function assertSupportedGitModes(relPath: string, modes: string[]): void {
+function assertSupportedGitModes(relPath: string, modes: string[], workspaceDir?: string): void {
   for (const mode of modes) {
-    if (mode === '120000' || mode === '160000') {
-      const kind = mode === '120000' ? 'symlink' : 'gitlink';
-      throw new Error(`remote_cas_unsafe_artifact:${relPath}:${kind} (Git mode ${mode} cannot be written back, entire workspace batch rejected)`);
+    if (mode === '160000') {
+      throw new Error(`remote_cas_unsafe_artifact:${relPath}:gitlink (Git mode ${mode} cannot be written back, entire workspace batch rejected)`);
+    }
+    if (mode === '120000' && workspaceDir) {
+      const info = classifyWorkspaceSymlink(path.join(workspaceDir, relPath), relPath, workspaceDir);
+      if (!info.safe) throw new Error(`remote_cas_unsafe_artifact:${relPath}:symlink (${info.reason})`);
     }
   }
 }
@@ -4359,7 +4421,7 @@ async function dirtyGitPaths(
     const unmerged = fields[0] === 'u';
     const relPath = fields.slice(unmerged ? 10 : 8).join(' ');
     if ((!unmerged && fields[0] !== '1') || !relPath) throw new Error('remote_cas_git_sync_invalid_status');
-    if (phase === 'after') assertSupportedGitModes(relPath, fields.slice(3, unmerged ? 7 : 6));
+    if (phase === 'after') assertSupportedGitModes(relPath, fields.slice(3, unmerged ? 7 : 6), cwd);
     tracked.add(relPath);
   }
   return { tracked, untracked };
@@ -4389,7 +4451,10 @@ export async function captureGitWorkspaceBefore(
     if (readRes.kind === 'file') dirtyStates.set(relPath, readRes.state);
     else if (readRes.kind === 'missing') dirtyStates.set(relPath, null);
     else if (readRes.kind === 'too_large') throw new SnapshotTooLargeError('file', relPath, readRes.sizeBytes, MAX_OUTPUT);
-    else if (readRes.reason !== 'directory') throw new Error(`remote_cas_unsafe_artifact:${relPath}:${readRes.reason}`);
+    else if (readRes.kind === 'uncollectable' && readRes.reason === 'symlink') {
+      const info = classifyWorkspaceSymlink(path.join(canonicalRoot, relPath), relPath, canonicalRoot);
+      if (!info.safe) throw new Error(`remote_cas_unsafe_artifact:${relPath}:symlink (${info.reason})`);
+    } else if (readRes.reason !== 'directory') throw new Error(`remote_cas_unsafe_artifact:${relPath}:${readRes.reason}`);
     lastYieldMs = await maybeYieldEventLoop(lastYieldMs);
   }
   for (const relPath of untracked) {
@@ -4399,6 +4464,10 @@ export async function captureGitWorkspaceBefore(
     const readRes = await readWorkspaceFileSafelyAsync(canonicalRoot, relPath, MAX_OUTPUT, MAX_OUTPUT, undefined, signal);
     if (readRes.kind === 'file') dirtyStates.set(relPath, readRes.state);
     else if (readRes.kind === 'missing') dirtyStates.set(relPath, null);
+    else if (readRes.kind === 'uncollectable' && readRes.reason === 'symlink') {
+      const info = classifyWorkspaceSymlink(path.join(canonicalRoot, relPath), relPath, canonicalRoot);
+      if (!info.safe) throw new Error(`remote_cas_unsafe_artifact:${relPath}:symlink (${info.reason})`);
+    }
     // Pre-existing untracked symlinks or oversized generated files must not block starting a new turn.
     lastYieldMs = await maybeYieldEventLoop(lastYieldMs);
   }
@@ -4492,7 +4561,7 @@ async function* workspaceBaselines(
         if (tab < 0 || !lookup.has(name) || !mode || !isValidGitCommitSha(sha)) {
           throw new Error('remote_cas_git_sync_invalid_tree');
         }
-        assertSupportedGitModes(name, [mode]);
+        assertSupportedGitModes(name, [mode], cwd);
         if (type === 'tree') continue;
         const size = Number(rawSize);
         if (type !== 'blob' || !Number.isSafeInteger(size)) throw new Error('remote_cas_git_sync_invalid_tree');
@@ -4536,7 +4605,7 @@ export async function collectGitWorkspaceChanges(
       const header = fields[i]!;
       const relPath = fields[i + 1];
       if (!header.startsWith(':') || !relPath) throw new Error('remote_cas_git_sync_invalid_diff');
-      assertSupportedGitModes(relPath, header.slice(1).split(' ', 2));
+      assertSupportedGitModes(relPath, header.slice(1).split(' ', 2), canonicalRoot);
       primaryPaths.add(relPath);
     }
   }
@@ -4588,6 +4657,15 @@ export async function collectGitWorkspaceChanges(
       afterRead = { kind: 'missing' };
     }
     if (afterRead.kind === 'uncollectable') {
+      if (afterRead.reason === 'symlink') {
+        const info = classifyWorkspaceSymlink(path.join(canonicalRoot, relPath), relPath, canonicalRoot);
+        if (info.safe) {
+          skippedSymlinks.push(info);
+          opts?.onSymlink?.(info);
+          continue;
+        }
+        throw new Error(`remote_cas_unsafe_artifact:${relPath}:symlink (${info.reason})`);
+      }
       throw new Error(`remote_cas_unsafe_artifact:${relPath}:${afterRead.reason}`);
     }
     if (afterRead.kind === 'too_large') {

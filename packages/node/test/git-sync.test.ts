@@ -114,6 +114,69 @@ describe('@leaf/node git-sync security validators & async git runner', () => {
     assert.throws(() => assertSafeGitPatch(submodulePatch, '/tmp/ws'), /forbidden file mode/);
   });
 
+  it('accepts safe relative symlink patches while rejecting escaping targets and allowing removal/conversion', t => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-git-safe-link-'));
+    t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(workspace, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(workspace, 'src', 'app.ts'), 'export const ok = true;\n');
+
+    const safeAdded = Buffer.from([
+      'diff --git a/bin/app b/bin/app',
+      'new file mode 120000',
+      'index 0000000..1111111',
+      '--- /dev/null',
+      '+++ b/bin/app',
+      '@@ -0,0 +1 @@',
+      '+src/app.ts',
+      '',
+    ].join('\n'));
+    assert.doesNotThrow(() => assertSafeGitPatch(safeAdded, workspace, { allowRelativeSymlinks: true }));
+
+    const safeRetarget = Buffer.from([
+      'diff --git a/bin/app b/bin/app',
+      'index 1111111..2222222 120000',
+      '--- a/bin/app',
+      '+++ b/bin/app',
+      '@@ -1 +1 @@',
+      '-src/old.ts',
+      '+src/app.ts',
+      '',
+    ].join('\n'));
+    assert.doesNotThrow(() => assertSafeGitPatch(safeRetarget, workspace, { allowRelativeSymlinks: true }));
+
+    const escaped = Buffer.from(safeAdded.toString().replace('+src/app.ts', '+../../outside'), 'utf8');
+    assert.throws(
+      () => assertSafeGitPatch(escaped, workspace, { allowRelativeSymlinks: true }),
+      /symlink target escapes workspace/,
+    );
+
+    const deleted = Buffer.from([
+      'diff --git a/bin/app b/bin/app',
+      'deleted file mode 120000',
+      'index 1111111..0000000',
+      '--- a/bin/app',
+      '+++ /dev/null',
+      '@@ -1 +0,0 @@',
+      '-src/app.ts',
+      '',
+    ].join('\n'));
+    assert.doesNotThrow(() => assertSafeGitPatch(deleted, workspace, { allowRelativeSymlinks: true }));
+
+    const converted = Buffer.from([
+      'diff --git a/bin/app b/bin/app',
+      'old mode 120000',
+      'new mode 100644',
+      'index 1111111..2222222',
+      '--- a/bin/app',
+      '+++ b/bin/app',
+      '@@ -1 +1 @@',
+      '-src/app.ts',
+      '+regular file',
+      '',
+    ].join('\n'));
+    assert.doesNotThrow(() => assertSafeGitPatch(converted, workspace, { allowRelativeSymlinks: true }));
+  });
+
   it('strictly parses GitSyncManifest and rejects invalid SHAs or unsafe untracked paths', () => {
     const sha40 = 'a'.repeat(40);
     const sha64 = 'b'.repeat(64);
