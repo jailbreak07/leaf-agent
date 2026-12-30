@@ -121,13 +121,14 @@ describe('Runner UDS wakeup latency (<30ms after 1.5s idle) & counterexample inv
         op: 'actor.upsert',
         actor: { id: 'agent1', kind: 'root', name: 'Master', status: 'idle', model: 'mock/test', budgetCents: 1_000 },
       });
+      // Non-child peer (no parentId) so its `--read soon` message stays unmatured
+      // rather than triggering the last-exited-child-worker early-drain rule.
       await admin.request({
         op: 'actor.upsert',
         actor: {
           id: 'w-bg',
           kind: 'worker',
           name: 'WBg',
-          parentId: 'agent1',
           projectId: 'agent1',
           status: 'exited',
           model: 'mock/test',
@@ -245,6 +246,149 @@ describe('Runner UDS wakeup latency (<30ms after 1.5s idle) & counterexample inv
           .get(nextPost.inboxSeq, soonPost.inboxSeq, nowPost.inboxSeq) as { c: number };
         return undrained.c === 0;
       }, 2_000, 'all 3 messages drained in woken turn');
+      assert.ok(generateTimestamps.length >= 1);
+    } finally {
+      await runner?.stop('test_done').catch(() => {});
+      await admin.close().catch(() => {});
+      await server.close().catch(() => {});
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('early-drains --read soon via immediate UDS wakeup when the sole exited direct child worker reports to an idle parent with no remaining active children', async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-runner-wakeup-early-drain-'));
+    const dbPath = path.join(dir, 'state.db');
+    const tracesDir = path.join(dir, 'traces');
+    const sockPath = path.join(dir, 'kernel.sock');
+    fs.mkdirSync(tracesDir, { recursive: true });
+
+    const env: NodeJS.ProcessEnv = {
+      HOME: dir,
+      TMPDIR: dir,
+      LEAF_WORKTREE_ROOT: dir,
+      LEAF_DATA_DIR: dir,
+      LEAF_STATE_DB: dbPath,
+      LEAF_TRACES_DIR: tracesDir,
+      LEAF_KERNEL_SOCK: sockPath,
+      LEAF_KERNEL_SOCKET: sockPath,
+    };
+
+    const observer = observeRunner(t);
+    const iterateSpy = t.mock.method(ReadOnlyLocalStore.prototype, 'iterateCandidateActors');
+    const runTurnTimestamps: number[] = [];
+    const generateTimestamps: number[] = [];
+
+    const db = openKernelDb(dbPath);
+    const server = new KernelServer(db, {
+      socketPath: sockPath,
+      tracesDir,
+      env,
+      groupCommitMs: 1,
+      idleSweepIntervalMs: 0,
+      walCheckpointIntervalMs: 0,
+      logStream: { write: () => {} },
+    });
+    const admin = new KernelClient(sockPath);
+    let runner: Awaited<ReturnType<typeof startRunnerLoop>> | null = null;
+
+    try {
+      await server.start();
+      await admin.connect();
+
+      await admin.request({
+        op: 'actor.upsert',
+        actor: { id: 'agent1', kind: 'root', name: 'Master', status: 'idle', model: 'mock/test', budgetCents: 1_000 },
+      });
+      await admin.request({
+        op: 'actor.upsert',
+        actor: {
+          id: 'w-last-child',
+          kind: 'worker',
+          name: 'WLastChild',
+          parentId: 'agent1',
+          projectId: 'agent1',
+          status: 'exited',
+          model: 'mock/test',
+        },
+      });
+
+      runner = await startRunnerLoop({
+        dbPath,
+        tracesDir,
+        socketPath: sockPath,
+        runnerId: 'runner-wakeup-early-drain',
+        mode: 'local',
+        pollMs: 50,
+        worktreeGcIntervalMs: 0,
+        agyHomesGcIntervalMs: 0,
+        autoDispatch: true,
+        env,
+        emitLogs: false,
+        runTurn: async (turnOpts) => {
+          runTurnTimestamps.push(performance.now());
+          return runTurnLoop(turnOpts);
+        },
+        provider: {
+          kind: 'mock',
+          async generate() {
+            generateTimestamps.push(performance.now());
+            return {
+              text: 'handled final child report immediately',
+              toolCalls: [],
+              stopReason: 'stop',
+              usage: { inputTokens: 12, outputTokens: 6, costCents: 0 },
+            };
+          },
+        },
+      });
+
+      await observer.waitForBackoff(1);
+
+      const scansBeforeSoon = iterateSpy.mock.callCount();
+      const soonPost = await admin.request<{ inboxSeq: number }>({
+        op: 'inbox.post',
+        message: {
+          targetActorId: 'agent1',
+          senderId: 'w-last-child',
+          kind: 'message',
+          readUrgency: 'soon',
+          payload: { text: 'final child worker report' },
+        },
+      });
+      const tPostDone = performance.now();
+
+      await waitFor(() => runTurnTimestamps.length >= 1, 1_000, 'runTurn entered via early-drain UDS wakeup');
+      const postToRunTurnMs = runTurnTimestamps[0]! - tPostDone;
+      assert.ok(
+        postToRunTurnMs < 250,
+        `expected last-exited-child --read soon early-drain wakeup well below 1000ms idle backoff, got ${postToRunTurnMs.toFixed(2)}ms`,
+      );
+      assert.ok(
+        iterateSpy.mock.callCount() > scansBeforeSoon,
+        'early-drain wakeup must trigger an immediate candidate scan',
+      );
+
+      await waitFor(() => {
+        const row = db.raw
+          .prepare(`SELECT drained_at FROM inbox WHERE seq = ?`)
+          .get(soonPost.inboxSeq) as { drained_at: number | null } | undefined;
+        return row?.drained_at !== null && row?.drained_at !== undefined;
+      }, 2_000, 'early-drained --read soon message consumed in woken turn');
+
+      const flushedRow = db.raw
+        .prepare(`SELECT payload FROM inbox WHERE seq = ?`)
+        .get(soonPost.inboxSeq) as { payload: string } | undefined;
+      const parsedPayload = JSON.parse(flushedRow?.payload ?? '{}') as { _soonFlushedAt?: unknown };
+      assert.equal(
+        typeof parsedPayload._soonFlushedAt,
+        'number',
+        'early-drained --read soon message must carry _soonFlushedAt marker',
+      );
       assert.ok(generateTimestamps.length >= 1);
     } finally {
       await runner?.stop('test_done').catch(() => {});
