@@ -16,6 +16,11 @@ on:
           - linux
           - macos
           - windows
+      macos_runner:
+        description: 'Optional macOS runner label override (defaults to vars.LEAF_MACOS_RUNNER or macos-latest)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -47,7 +52,12 @@ jobs:
       matrix:
         # jobs.<job>.if runs before matrix expansion. Filter the axis here.
         platform: ${{ fromJSON((!inputs.platform || inputs.platform == 'all') && '["linux","macos","windows"]' || format('["{0}"]', inputs.platform)) }}
-    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","macos":"macos-15","windows":"windows-2022"}')[matrix.platform] }}
+    runs-on: >-
+      ${{
+      matrix.platform == 'macos' &&
+      (inputs.macos_runner || vars.LEAF_MACOS_RUNNER || 'macos-latest') ||
+      fromJSON('{"linux":"ubuntu-24.04","windows":"windows-2022"}')[matrix.platform]
+      }}
     timeout-minutes: 45
     env:
       TAURI_TARGET: ${{ fromJSON('{"linux":"x86_64-unknown-linux-gnu","macos":"aarch64-apple-darwin","windows":"x86_64-pc-windows-msvc"}')[matrix.platform] }}
@@ -147,6 +157,7 @@ jobs:
             apps/desktop/src-tauri -> target
             crates/leaf-proc -> target
           key: desktop-tauri-${{ matrix.platform }}-${{ env.TAURI_TARGET }}
+          cache-on-failure: true
 
       - name: Install Tauri CLI v2 (prebuilt binary via taiki-e/install-action)
         uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2

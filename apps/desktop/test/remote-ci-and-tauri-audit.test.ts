@@ -825,7 +825,9 @@ describe('Cross-Platform Desktop Tauri v2 Audit, Remote CI Orchestrator & 3-OS W
 
     assert.doesNotMatch(yml, /^    if: .*matrix\./m);
     assert.ok(yml.includes('["linux","macos","windows"]'));
-    assert.ok(yml.includes('"linux":"ubuntu-24.04","macos":"macos-15","windows":"windows-2022"'));
+    assert.doesNotMatch(yml, /["']macos-15["']/);
+    assert.ok(yml.includes("inputs.macos_runner || vars.LEAF_MACOS_RUNNER || 'macos-latest'"));
+    assert.ok(yml.includes('"linux":"ubuntu-24.04","windows":"windows-2022"'));
     assert.ok(yml.includes('"linux":"x86_64-unknown-linux-gnu","macos":"aarch64-apple-darwin","windows":"x86_64-pc-windows-msvc"'));
     assert.ok(yml.includes('"linux":"deb,appimage","macos":"app","windows":"nsis"'));
 
