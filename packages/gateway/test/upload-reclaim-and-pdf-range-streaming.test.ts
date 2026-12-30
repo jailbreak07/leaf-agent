@@ -11,8 +11,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { KernelServer, openKernelDb } from '../../kernel/src/index.ts';
 import type { RegisteredNodeState, TurnLeaseRecord } from '../../node/src/index.ts';
 import { ImStateStore } from '../src/adapters/im-state-store.ts';
-import { GatewayAuth } from '../src/auth.ts';
-import { loadGatewayConfig } from '../src/config.ts';
 import { computeDeliverableCap, inspectDeliverableMeta, readDeliverableFileView } from '../src/deliverables.ts';
 import { openDeliverableRawStream } from '../src/deliverables/readers.ts';
 import { DELIVERABLE_RAW_MAX_BYTES } from '../src/deliverables/types.ts';
@@ -38,6 +36,7 @@ import {
 } from '../src/routes/uploads.ts';
 import { NodeTurnResultStoreDb } from '../../node/src/index.ts';
 import { GatewayServer } from '../src/server.ts';
+import { createTestRouteContext } from './helpers/route-context.ts';
 import { FakeSseResponse, fetchJson } from './helpers/http.ts';
 
 function rawHttpGet(
@@ -73,25 +72,11 @@ function rawHttpGet(
 }
 
 function makeRouteCtx(store: GatewayRoStore, dbPath: string): RouteContext {
-  const config = loadGatewayConfig({
-    stateDbPath: dbPath,
-    tracesDir: path.join(path.dirname(dbPath), 'traces'),
-    socketPath: path.join(path.dirname(dbPath), 'kernel.sock'),
-    host: '127.0.0.1',
-    port: 0,
-    ssePollMs: 25,
-    sseHeartbeatMs: 60_000,
-  });
-  return {
-    config,
+  return createTestRouteContext({
     store,
-    bridge: {} as RouteContext['bridge'],
-    auth: new GatewayAuth(config),
-    adapters: {} as RouteContext['adapters'],
-    startedAt: Date.now(),
-    settingsOverlay: new Map(),
-    activeSseCloseFns: new Set(),
-  };
+    dbPath,
+    config: { ssePollMs: 25, sseHeartbeatMs: 60_000 },
+  });
 }
 
 describe('Gateway: F-05 upload orphan reclaim, F-06 PDF Range/If-Range, F-07 SSE active compaction/gap reset, F-01 epoch isolation', () => {

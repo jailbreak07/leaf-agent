@@ -31,8 +31,8 @@ import {
   type GatewayCliOnboardingActionRunner,
   type RuntimePoolSlotView,
 } from '../src/index.ts';
-import type { RouteContext } from '../src/routes/context.ts';
 import { postJson } from './helpers/http.ts';
+import { createIsolatedRouteContext } from './helpers/route-context.ts';
 import { startGatewayStack, type GatewayStackHandle } from './helpers/stack.ts';
 import { createTmpDirTracker, writeJson } from './helpers/tmp.ts';
 
@@ -922,32 +922,36 @@ describe('Pure loopback interception, callback paste fallback & token redaction'
       return { cancel: () => undefined };
     };
 
-    const ctx = {
-      store: {} as RouteContext['store'],
+    const isolated = createIsolatedRouteContext({
+      dir: tmp,
       env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` },
       runCliOnboardingAction: runner,
-    } as unknown as RouteContext;
-
-    const job = await startCliOnboardingActionJob({
-      ctx,
-      cliId: 'cli-codex',
-      action: 'login',
-      deviceAuth: false,
-      clientLocality: 'remote',
-      onSettled: () => { settled = true; },
     });
+    const { ctx } = isolated;
+    try {
+      const job = await startCliOnboardingActionJob({
+        ctx,
+        cliId: 'cli-codex',
+        action: 'login',
+        deviceAuth: false,
+        clientLocality: 'remote',
+        onSettled: () => { settled = true; },
+      });
 
-    const finalJob = await getCliOnboardingActionJobAsync(ctx, job.jobId);
-    assert.ok(finalJob);
-    assert.equal(aborted, true, 'must abort dead loopback subprocess immediately');
-    assert.equal(settled, true, 'must release onSettled lock after interception');
-    assert.equal(finalJob.status, 'failed');
-    assert.equal(finalJob.authUrl, null, 'must never expose dead loopback authUrl in remote mode');
-    assert.equal(finalJob.loopbackRedirect, true);
-    assert.equal(finalJob.loopbackBlocked, true);
-    assert.equal(finalJob.reauthMode, 'terminal_command');
-    assert.match(finalJob.message, /回环回调|拦截死链/);
-    assert.equal(finalJob.fallbackCommand, 'codex login');
+      const finalJob = await getCliOnboardingActionJobAsync(ctx, job.jobId);
+      assert.ok(finalJob);
+      assert.equal(aborted, true, 'must abort dead loopback subprocess immediately');
+      assert.equal(settled, true, 'must release onSettled lock after interception');
+      assert.equal(finalJob.status, 'failed');
+      assert.equal(finalJob.authUrl, null, 'must never expose dead loopback authUrl in remote mode');
+      assert.equal(finalJob.loopbackRedirect, true);
+      assert.equal(finalJob.loopbackBlocked, true);
+      assert.equal(finalJob.reauthMode, 'terminal_command');
+      assert.match(finalJob.message, /回环回调|拦截死链/);
+      assert.equal(finalJob.fallbackCommand, 'codex login');
+    } finally {
+      isolated.cleanup();
+    }
   });
 
   it('switches to manual callback paste in remote mode when CLI accepts stdin and redacts echoed callback tokens', async () => {
@@ -973,37 +977,41 @@ describe('Pure loopback interception, callback paste fallback & token redaction'
       };
     };
 
-    const ctx = {
-      store: {} as RouteContext['store'],
+    const isolated = createIsolatedRouteContext({
+      dir: tmp,
       env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}` },
       runCliOnboardingAction: runner,
-    } as unknown as RouteContext;
-
-    const job = await startCliOnboardingActionJob({
-      ctx,
-      cliId: 'cli-claude-code',
-      action: 'login',
-      clientLocality: 'remote',
-      reauthMode: 'browser_url',
     });
+    const { ctx } = isolated;
+    try {
+      const job = await startCliOnboardingActionJob({
+        ctx,
+        cliId: 'cli-claude-code',
+        action: 'login',
+        clientLocality: 'remote',
+        reauthMode: 'browser_url',
+      });
 
-    assert.equal(job.status, 'running');
-    assert.equal(job.loopbackRedirect, true);
-    assert.equal(job.loopbackBlocked, undefined);
-    assert.equal(job.awaitingInput, true);
-    assert.equal(job.reauthMode, 'manual_code');
-    assert.match(job.message, /localhost\/127\.0\.0\.1/);
+      assert.equal(job.status, 'running');
+      assert.equal(job.loopbackRedirect, true);
+      assert.equal(job.loopbackBlocked, undefined);
+      assert.equal(job.awaitingInput, true);
+      assert.equal(job.reauthMode, 'manual_code');
+      assert.match(job.message, /localhost\/127\.0\.0\.1/);
 
-    const pastedCallback = 'http://localhost:54321/callback?code=SUPER_SECRET_CODE&access_token=SECRET_ACCESS_TOK';
-    assert.equal(submitCliOnboardingActionInput(ctx, job.jobId, pastedCallback).ok, true);
-    assert.deepEqual(receivedInputs, [pastedCallback]);
+      const pastedCallback = 'http://localhost:54321/callback?code=SUPER_SECRET_CODE&access_token=SECRET_ACCESS_TOK';
+      assert.equal(submitCliOnboardingActionInput(ctx, job.jobId, pastedCallback).ok, true);
+      assert.deepEqual(receivedInputs, [pastedCallback]);
 
-    const doneJob = await getCliOnboardingActionJobAsync(ctx, job.jobId);
-    assert.ok(doneJob);
-    assert.equal(doneJob.status, 'succeeded');
-    const serialized = JSON.stringify(doneJob);
-    assert.ok(!serialized.includes('SUPER_SECRET_CODE'), 'pasted OAuth code must never leak into job JSON');
-    assert.ok(!serialized.includes('SECRET_ACCESS_TOK'), 'pasted access_token must never leak into job JSON');
+      const doneJob = await getCliOnboardingActionJobAsync(ctx, job.jobId);
+      assert.ok(doneJob);
+      assert.equal(doneJob.status, 'succeeded');
+      const serialized = JSON.stringify(doneJob);
+      assert.ok(!serialized.includes('SUPER_SECRET_CODE'), 'pasted OAuth code must never leak into job JSON');
+      assert.ok(!serialized.includes('SECRET_ACCESS_TOK'), 'pasted access_token must never leak into job JSON');
+    } finally {
+      isolated.cleanup();
+    }
   });
 });
 

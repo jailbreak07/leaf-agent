@@ -7,8 +7,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { openKernelDb } from '../../kernel/src/index.ts';
-import { GatewayAuth } from '../src/auth.ts';
-import { loadGatewayConfig } from '../src/config.ts';
 import { GatewayRoStore } from '../src/ro-store.ts';
 import type { RouteContext } from '../src/routes/context.ts';
 import {
@@ -24,28 +22,15 @@ import {
 import { GatewayServer } from '../src/server.ts';
 import { sleep } from './helpers/async.ts';
 import { FakeSseResponse } from './helpers/http.ts';
+import { createTestRouteContext } from './helpers/route-context.ts';
 import { makeTmpDir } from './helpers/tmp.ts';
 
 function makeRouteCtx(store: GatewayRoStore, dbPath: string): RouteContext {
-  const config = loadGatewayConfig({
-    stateDbPath: dbPath,
-    tracesDir: path.join(path.dirname(dbPath), 'traces'),
-    socketPath: path.join(path.dirname(dbPath), 'kernel.sock'),
-    host: '127.0.0.1',
-    port: 0,
-    ssePollMs: 5_000,
-    sseHeartbeatMs: 60_000,
-  });
-  return {
-    config,
+  return createTestRouteContext({
     store,
-    bridge: {} as RouteContext['bridge'],
-    auth: new GatewayAuth(config),
-    adapters: {} as RouteContext['adapters'],
-    startedAt: Date.now(),
-    settingsOverlay: new Map(),
-    activeSseCloseFns: new Set(),
-  };
+    dbPath,
+    config: { ssePollMs: 5_000, sseHeartbeatMs: 60_000 },
+  });
 }
 
 describe('P0 Group 2: SSE catch-up backpressure & zero-progress spin protection', () => {
@@ -270,27 +255,12 @@ function makeBackpressureRouteCtx(
   env: NodeJS.ProcessEnv = {},
   ssePollMs = 20,
 ): RouteContext {
-  const config = loadGatewayConfig({
-    stateDbPath: dbPath,
-    tracesDir: path.join(path.dirname(dbPath), 'traces'),
-    socketPath: path.join(path.dirname(dbPath), 'kernel.sock'),
-    host: '127.0.0.1',
-    port: 0,
-    ssePollMs,
-    sseHeartbeatMs: 60_000,
-    requireAuth: false,
-  });
-  return {
-    config,
+  return createTestRouteContext({
     store,
-    bridge: {} as RouteContext['bridge'],
-    auth: new GatewayAuth(config),
-    adapters: {} as RouteContext['adapters'],
-    startedAt: Date.now(),
-    settingsOverlay: new Map(),
-    activeSseCloseFns: new Set(),
+    dbPath,
     env,
-  };
+    config: { ssePollMs, sseHeartbeatMs: 60_000, requireAuth: false },
+  });
 }
 
 describe('R70 #3: Online SSE live backpressure shedding', () => {

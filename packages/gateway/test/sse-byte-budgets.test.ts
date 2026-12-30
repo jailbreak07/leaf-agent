@@ -7,13 +7,12 @@ import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { openKernelDb } from '../../kernel/src/index.ts';
-import { GatewayAuth } from '../src/auth.ts';
-import { loadGatewayConfig } from '../src/config.ts';
 import { GatewayRoStore } from '../src/ro-store.ts';
 import type { RouteContext } from '../src/routes/context.ts';
 import { getSyncResponseCacheStats, handleSyncAndSse, MAX_SSE_CACHE_BYTES, MAX_SYNC_BATCH_BYTES, publishLiveEvent, RELEASE_CANARY_ACTOR_ID, SSE_DRAIN_TIMEOUT_MS } from '../src/routes/sync-and-sse.ts';
 import { sleep } from './helpers/async.ts';
 import { FakeSseResponse } from './helpers/http.ts';
+import { createTestRouteContext } from './helpers/route-context.ts';
 import { makeTmpEnv } from './helpers/tmp.ts';
 
 describe("Negotiated live burst coalescing and byte budgets", () => {
@@ -21,15 +20,13 @@ describe("Negotiated live burst coalescing and byte budgets", () => {
     const { dir, dbPath, tracesDir } = makeTmpEnv('sse-budget-');
     const db = openKernelDb(dbPath);
     const store = new GatewayRoStore({ dbPath, tracesDir });
-    const config = loadGatewayConfig({
-      stateDbPath: dbPath, tracesDir, socketPath: path.join(dir, 'kernel.sock'),
-      ssePollMs: 60_000, sseHeartbeatMs: 60_000, requireAuth: false,
+    const ctx = createTestRouteContext({
+      store,
+      dbPath,
+      tracesDir,
+      env,
+      config: { ssePollMs: 60_000, sseHeartbeatMs: 60_000, requireAuth: false },
     });
-    const ctx: RouteContext = {
-      config, store, env, auth: new GatewayAuth(config), activeSseCloseFns: new Set(),
-      bridge: {} as RouteContext['bridge'], adapters: {} as RouteContext['adapters'],
-      startedAt: Date.now(), settingsOverlay: new Map(),
-    };
     t.after(() => {
       for (const close of ctx.activeSseCloseFns) close();
       store.close();
@@ -701,27 +698,12 @@ describe("SSE pre-write backpressure cap, shared hydration, and ping suppression
     ssePollMs = 15,
     sseHeartbeatMs = 60_000,
   ): RouteContext {
-    const config = loadGatewayConfig({
-      stateDbPath: dbPath,
-      tracesDir: path.join(path.dirname(dbPath), 'traces'),
-      socketPath: path.join(path.dirname(dbPath), 'kernel.sock'),
-      host: '127.0.0.1',
-      port: 0,
-      ssePollMs,
-      sseHeartbeatMs,
-      requireAuth: false,
-    });
-    return {
-      config,
+    return createTestRouteContext({
       store,
-      bridge: {} as RouteContext['bridge'],
-      auth: new GatewayAuth(config),
-      adapters: {} as RouteContext['adapters'],
-      startedAt: Date.now(),
-      settingsOverlay: new Map(),
-      activeSseCloseFns: new Set(),
+      dbPath,
       env,
-    };
+      config: { ssePollMs, sseHeartbeatMs, requireAuth: false },
+    });
   }
 
   function extractSyncIds(chunks: string[]): number[] {

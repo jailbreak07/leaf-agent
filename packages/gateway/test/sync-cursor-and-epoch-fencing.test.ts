@@ -8,8 +8,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import { KernelClient, type KernelDb, KernelServer, openKernelDb } from '../../kernel/src/index.ts';
-import { GatewayAuth } from '../src/auth.ts';
-import { loadGatewayConfig } from '../src/config.ts';
 import { GatewayServer } from '../src/index.ts';
 import { GatewayRoStore } from '../src/ro-store.ts';
 import type { RouteContext } from '../src/routes/context.ts';
@@ -18,6 +16,7 @@ import { buildCompatBootstrap, buildCompatSyncResponse } from '../src/routes/syn
 import { ActorWorkBasisBatch, clearActorWorkBasisCache, fenceActorWorkBasisEpoch, registerWorkBasisChangeListener } from '../src/routes/sync-vnext-mappers.ts';
 import { waitFor } from './helpers/async.ts';
 import { fetchJson, readSseEvents } from './helpers/http.ts';
+import { createTestRouteContext } from './helpers/route-context.ts';
 import { startGatewayStack } from './helpers/stack.ts';
 
 describe("High-concurrency sync write churn and 250ms projection cache", () => {
@@ -371,28 +370,12 @@ describe("Sync cursor sharing and SSE epoch ring fencing", () => {
   }
 
   function makeContext(store: GatewayRoStore, dbPath: string): RouteContext {
-    const dir = path.dirname(dbPath);
-    const config = loadGatewayConfig({
-      stateDbPath: dbPath,
-      tracesDir: path.join(dir, 'traces'),
-      socketPath: path.join(dir, 'kernel.sock'),
-      host: '127.0.0.1',
-      port: 0,
-      ssePollMs: 20,
-      sseHeartbeatMs: 60_000,
-      requireAuth: false,
-    });
-    return {
-      config,
+    return createTestRouteContext({
       store,
-      bridge: {} as RouteContext['bridge'],
-      auth: new GatewayAuth(config),
-      adapters: {} as RouteContext['adapters'],
-      startedAt: Date.now(),
-      settingsOverlay: new Map(),
-      activeSseCloseFns: new Set(),
+      dbPath,
       env: {},
-    };
+      config: { ssePollMs: 20, sseHeartbeatMs: 60_000, requireAuth: false },
+    });
   }
 
   function makeRequest(): IncomingMessage {
@@ -565,28 +548,12 @@ describe("Sync page retry, object isolation, and drain epoch fencing", () => {
   }
 
   function makeContext(store: GatewayRoStore, dbPath: string): RouteContext {
-    const dir = path.dirname(dbPath);
-    const config = loadGatewayConfig({
-      stateDbPath: dbPath,
-      tracesDir: path.join(dir, 'traces'),
-      socketPath: path.join(dir, 'kernel.sock'),
-      host: '127.0.0.1',
-      port: 0,
-      ssePollMs: 20,
-      sseHeartbeatMs: 60_000,
-      requireAuth: false,
-    });
-    return {
-      config,
+    return createTestRouteContext({
       store,
-      bridge: {} as RouteContext['bridge'],
-      auth: new GatewayAuth(config),
-      adapters: {} as RouteContext['adapters'],
-      startedAt: Date.now(),
-      settingsOverlay: new Map(),
-      activeSseCloseFns: new Set(),
+      dbPath,
       env: {},
-    };
+      config: { ssePollMs: 20, sseHeartbeatMs: 60_000, requireAuth: false },
+    });
   }
 
   function makeRequest(): IncomingMessage {
@@ -993,28 +960,12 @@ describe("Bootstrap, shared projection, and SSE open epoch fences", () => {
   }
 
   function makeContext(store: GatewayRoStore, dbPath: string): RouteContext {
-    const dir = path.dirname(dbPath);
-    const config = loadGatewayConfig({
-      stateDbPath: dbPath,
-      tracesDir: path.join(dir, 'traces'),
-      socketPath: path.join(dir, 'kernel.sock'),
-      host: '127.0.0.1',
-      port: 0,
-      ssePollMs: 20,
-      sseHeartbeatMs: 60_000,
-      requireAuth: false,
-    });
-    return {
-      config,
+    return createTestRouteContext({
       store,
-      bridge: {} as RouteContext['bridge'],
-      auth: new GatewayAuth(config),
-      adapters: {} as RouteContext['adapters'],
-      startedAt: Date.now(),
-      settingsOverlay: new Map(),
-      activeSseCloseFns: new Set(),
+      dbPath,
       env: {},
-    };
+      config: { ssePollMs: 20, sseHeartbeatMs: 60_000, requireAuth: false },
+    });
   }
 
   function createFixture(prefix: string, dbEpoch: string): Fixture {

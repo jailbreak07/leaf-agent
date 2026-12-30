@@ -27,6 +27,7 @@ import {
 } from '../src/routes/resources.ts';
 import { GatewayServer } from '../src/server.ts';
 import { fetchJson } from './helpers/http.ts';
+import { createTestRouteContext } from './helpers/route-context.ts';
 import { startGatewayStack, type GatewayStackHandle } from './helpers/stack.ts';
 import { makeTmpDir } from './helpers/tmp.ts';
 
@@ -115,11 +116,13 @@ async function withResourcesStore(
   fs.mkdirSync(tracesDir, { recursive: true });
   seed(dbPath);
   const store = new GatewayRoStore({ dbPath, tracesDir, buildId });
-  const fakeCtx = {
-    config: { stateDbPath: dbPath, socketPath: path.join(dir, 'missing.sock'), workFileRoots: [dir] },
+  const fakeCtx = createTestRouteContext({
     store,
+    dbPath,
+    tracesDir,
+    config: { socketPath: path.join(dir, 'missing.sock'), workFileRoots: [dir] },
     eventLoopDelay: undefined,
-  } as unknown as RouteContext;
+  });
   try {
     await fn({ dir, dbPath, tracesDir, store, fakeCtx });
   } finally {
