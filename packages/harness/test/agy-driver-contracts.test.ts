@@ -572,7 +572,7 @@ describe('isolated agy HOME PreToolUse tool-blocking hooks and AGENTS.md rules o
     await assert.rejects(prepareSeededHome({ ...opts, actorId: 'other', agyLoginDir: link }), /invalid agy login directory/);
   });
 
-  it('preserves host third-party CLI config dirs in localAgyHomeIsolation when inheritHost is true', async () => {
+  it('preserves host third-party CLI config dirs in localAgyHomeIsolation when inheritHost is true and isolates them in strict mode', async () => {
     const root = mkTmp('leaf-local-agy-cli-dirs-');
     const hostHome = path.join(root, 'home');
     const env = {
@@ -583,20 +583,44 @@ describe('isolated agy HOME PreToolUse tool-blocking hooks and AGENTS.md rules o
       CLAUDE_CONFIG_DIR: path.join(root, 'custom-claude'),
       KIMI_CODE_HOME: path.join(root, 'custom-kimi'),
       PI_CODING_AGENT_DIR: path.join(root, 'custom-pi'),
+      OAR_PI_AGENT_DIR: path.join(root, 'custom-oar-pi'),
       OPENCODE_CONFIG_DIR: path.join(root, 'custom-opencode'),
     };
     const iso = localAgyHomeIsolation({ env, actorId: 'worker' });
     const h = await prepareSeededHome({ ...iso, baseEnv: {} });
     try {
+      assert.equal(h.agyProfileDir, path.join(h.homeDir, '.gemini'));
       assert.equal(h.env.HOME, hostHome);
       assert.equal(h.env.GEMINI_HOME, path.join(h.homeDir, '.gemini'));
       assert.equal(h.env.CODEX_HOME, env.CODEX_HOME);
       assert.equal(h.env.CLAUDE_CONFIG_DIR, env.CLAUDE_CONFIG_DIR);
       assert.equal(h.env.KIMI_CODE_HOME, env.KIMI_CODE_HOME);
       assert.equal(h.env.PI_CODING_AGENT_DIR, env.PI_CODING_AGENT_DIR);
+      assert.equal(h.env.OAR_PI_AGENT_DIR, env.OAR_PI_AGENT_DIR);
       assert.equal(h.env.OPENCODE_CONFIG_DIR, env.OPENCODE_CONFIG_DIR);
     } finally {
       await h.cleanup();
+    }
+
+    for (const strictOpts of [
+      { env, actorId: 'worker-strict-flag', sandboxed: true },
+      { env: { ...env, LEAF_SANDBOX_MODE: 'strict' }, actorId: 'worker-strict-env' },
+    ]) {
+      const strictIso = localAgyHomeIsolation(strictOpts);
+      const strictHome = await prepareSeededHome({ ...strictIso, baseEnv: {} });
+      try {
+        assert.equal(strictHome.agyProfileDir, undefined);
+        assert.equal(strictHome.env.HOME, strictHome.homeDir);
+        assert.equal(strictHome.env.GEMINI_HOME, path.join(strictHome.homeDir, '.gemini'));
+        assert.equal(strictHome.env.CODEX_HOME, path.join(strictHome.homeDir, '.codex'));
+        assert.equal(strictHome.env.CLAUDE_CONFIG_DIR, path.join(strictHome.homeDir, '.claude'));
+        assert.equal(strictHome.env.KIMI_CODE_HOME, path.join(strictHome.homeDir, '.kimi-code'));
+        assert.equal(strictHome.env.PI_CODING_AGENT_DIR, path.join(strictHome.homeDir, '.pi', 'agent'));
+        assert.equal(strictHome.env.OAR_PI_AGENT_DIR, undefined);
+        assert.equal(strictHome.env.OPENCODE_CONFIG_DIR, path.join(strictHome.homeDir, '.config', 'opencode'));
+      } finally {
+        await strictHome.cleanup();
+      }
     }
   });
 
