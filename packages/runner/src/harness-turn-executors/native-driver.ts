@@ -246,8 +246,27 @@ export function createAgyCliExecutorDriver(opts: {
                     hasAssistantPart = true;
                     emitFrame('agy-legacy/assistant_text', { text: ev.text }, [], ev.ts);
                   }
-                  else if (ev.type === 'tool_start') emitFrame('agy/tool_start', ev, [{ type: 'tool_started', callId: ev.callId ?? '', toolName: ev.toolName, input: { raw: ev.input } }], ev.ts);
-                  else if (ev.type === 'tool_end') emitFrame('agy/tool_end', ev, [{ type: 'tool_ended', callId: ev.callId ?? '', toolName: ev.toolName ?? 'tool', output: { raw: ev.output, isError: Boolean(ev.isError) } }], ev.ts);
+                  else if (ev.type === 'tool_start') {
+                    emitFrame(
+                      'agy/tool_start',
+                      ev,
+                      [{ type: 'tool_started', callId: ev.callId ?? '', toolName: ev.toolName, input: { raw: ev.input } }],
+                      ev.ts,
+                    );
+                  }
+                  else if (ev.type === 'tool_end') {
+                    emitFrame(
+                      'agy/tool_end',
+                      ev,
+                      [{
+                        type: 'tool_ended',
+                        callId: ev.callId ?? '',
+                        toolName: ev.toolName ?? 'tool',
+                        output: { raw: ev.output, isError: Boolean(ev.isError) },
+                      }],
+                      ev.ts,
+                    );
+                  }
                   else if (ev.type === 'usage') {
                     const isRes = ev.scope === 'result';
                     const nativeCtx = ev.usage.contextTokens !== undefined ? { contextTokens: ev.usage.contextTokens } : null;
@@ -257,14 +276,42 @@ export function createAgyCliExecutorDriver(opts: {
                     const usage = isRes && ev.usage.usageKind !== 'cumulative_session'
                       ? { ...ev.usage, usageKind: 'cumulative_session' as const }
                       : ev.usage;
-                    emitFrame(isRes ? 'agy/result' : 'agy/step', nativeCtx, [{ type: 'usage_updated', usage, ...(uk !== undefined ? { usageKind: uk } : {}), ...(usage.contextTokens !== undefined ? { contextTokens: usage.contextTokens } : {}) }], ev.ts);
+                    emitFrame(
+                      isRes ? 'agy/result' : 'agy/step',
+                      nativeCtx,
+                      [{
+                        type: 'usage_updated',
+                        usage,
+                        ...(uk !== undefined ? { usageKind: uk } : {}),
+                        ...(usage.contextTokens !== undefined ? { contextTokens: usage.contextTokens } : {}),
+                      }],
+                      ev.ts,
+                    );
                   } else if (ev.type === 'result') {
-                    if (ev.sessionId) { externalSessionId = ev.sessionId; emitFrame('agy/init', ev, [{ type: 'session_opened', externalSessionId: ev.sessionId, resumed: Boolean(openOpts.sessionId) }], ev.ts); }
+                    if (ev.sessionId) {
+                      externalSessionId = ev.sessionId;
+                      emitFrame(
+                        'agy/init',
+                        ev,
+                        [{ type: 'session_opened', externalSessionId: ev.sessionId, resumed: Boolean(openOpts.sessionId) }],
+                        ev.ts,
+                      );
+                    }
                     if (ev.usage) {
                       const nativeCtx = ev.usage.contextTokens !== undefined ? { contextTokens: ev.usage.contextTokens } : null;
                       const uk = ev.usage.usageKind ?? 'cumulative_session';
                       const usage = ev.usage.usageKind === undefined ? { ...ev.usage, usageKind: uk } : ev.usage;
-                      emitFrame('agy/result', nativeCtx, [{ type: 'usage_updated', usage, usageKind: uk, ...(usage.contextTokens !== undefined ? { contextTokens: usage.contextTokens } : {}) }], ev.ts);
+                      emitFrame(
+                        'agy/result',
+                        nativeCtx,
+                        [{
+                          type: 'usage_updated',
+                          usage,
+                          usageKind: uk,
+                          ...(usage.contextTokens !== undefined ? { contextTokens: usage.contextTokens } : {}),
+                        }],
+                        ev.ts,
+                      );
                     }
                     if ((ev.text ?? ev.result) !== undefined) resultText = ev.text ?? ev.result;
                   } else if (ev.type === 'error' || ev.type === 'account_fatal') {
@@ -293,10 +340,27 @@ export function createAgyCliExecutorDriver(opts: {
               const finalText = resultText ?? (!sawTextDelta && hasAssistantPart ? assistantBuf.toString() : undefined);
               const isTimedOut = Boolean(out.timedOut);
               const outcome: 'completed' | 'cancelled' | 'failed' = isTimedOut || out.aborted ? 'cancelled' : out.exitCode === 0 ? 'completed' : 'failed';
-              emitFrame('stream-json/turn_ended', { exitCode: out.exitCode, inputId: input.inputId, ...(isTimedOut ? { timedOut: true } : {}), ...(out.durationMs !== undefined ? { durationMs: out.durationMs } : {}) }, [{ type: 'turn_ended', outcome, ...(finalText !== undefined ? { finalText } : {}) }]);
+              emitFrame(
+                'stream-json/turn_ended',
+                {
+                  exitCode: out.exitCode,
+                  inputId: input.inputId,
+                  ...(isTimedOut ? { timedOut: true } : {}),
+                  ...(out.durationMs !== undefined ? { durationMs: out.durationMs } : {}),
+                },
+                [{ type: 'turn_ended', outcome, ...(finalText !== undefined ? { finalText } : {}) }],
+              );
               emitExit(input.inputId, out.exitCode, out.signal ?? null);
             } catch (err) {
-              emitFrame('stream-json/turn_ended', { exitCode: 1, inputId: input.inputId }, [{ type: 'turn_ended', outcome: 'failed', failure: { kind: 'unknown', message: errorMessage(err), retryable: false } }]);
+              emitFrame(
+                'stream-json/turn_ended',
+                { exitCode: 1, inputId: input.inputId },
+                [{
+                  type: 'turn_ended',
+                  outcome: 'failed',
+                  failure: { kind: 'unknown', message: errorMessage(err), retryable: false },
+                }],
+              );
               emitExit(input.inputId, 1, null);
             } finally {
               input.signal?.removeEventListener('abort', onAbort);

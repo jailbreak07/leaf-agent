@@ -90,11 +90,36 @@ import {
 
 import type { DirectHarnessAttemptResult } from '../harness-turn-executors/direct-support.ts';
 import { runDirectHarnessAttempt } from '../harness-turn-executors.ts';
-import { attachDiscardedAttemptUsagesToError, captureStepCollectorCheckpoint, getDiscardedAttemptUsagesFromError, getStepCollectorStepsSince, recordDiscardedUsageIfBillable, resetStepCollector, resolveEffectiveResumeSessionId, runAttemptWithSessionRecovery, sanitizeProxyTurnEnv, settleWorkerLifecycleEnd, evictAndCloseWarmHandle } from '../harness-turn-executors/recovery.ts';
-import type { DiscardedAttemptUsage, PreDispatchVerifier, TurnExecutionOutcome, SessionRecoveryLoopOptions, SessionRecoveryLoopOutcome } from '../harness-turn-executors/recovery.ts';
+import {
+  attachDiscardedAttemptUsagesToError,
+  captureStepCollectorCheckpoint,
+  getDiscardedAttemptUsagesFromError,
+  getStepCollectorStepsSince,
+  recordDiscardedUsageIfBillable,
+  resetStepCollector,
+  resolveEffectiveResumeSessionId,
+  runAttemptWithSessionRecovery,
+  sanitizeProxyTurnEnv,
+  settleWorkerLifecycleEnd,
+  evictAndCloseWarmHandle,
+} from '../harness-turn-executors/recovery.ts';
+import type {
+  DiscardedAttemptUsage,
+  PreDispatchVerifier,
+  TurnExecutionOutcome,
+  SessionRecoveryLoopOptions,
+  SessionRecoveryLoopOutcome,
+} from '../harness-turn-executors/recovery.ts';
 import { createAgyCliExecutorDriver, resolveHandshakeExtraArgs, resolveNativeDriverInvocation } from '../harness-turn-executors/native-driver.ts';
 import type { ResolvedNativeDriverInvocation } from '../harness-turn-executors/native-driver.ts';
-import { backfillStepCollectorToolInput, classifyStructuredTurnFailureFromError, registerAttemptToolInputBackfill, structuredFailurePriority, toStructuredTurnFailure, attemptToolInputBackfillBySignal } from '../harness-turn-executors/direct-support.ts';
+import {
+  backfillStepCollectorToolInput,
+  classifyStructuredTurnFailureFromError,
+  registerAttemptToolInputBackfill,
+  structuredFailurePriority,
+  toStructuredTurnFailure,
+  attemptToolInputBackfillBySignal,
+} from '../harness-turn-executors/direct-support.ts';
 export {
   createBoundedEventLog, createBoundedStderrBuffer, createBoundedTextBuffer, createRunnerHarnessRegistry,
   defaultAgyCliExecutor, DEFAULT_TURN_EVENT_LOG_MAX_BYTES, DEFAULT_TURN_EVENT_LOG_MAX_ENTRIES,
@@ -138,7 +163,11 @@ export async function executeNativeMode(ctx: {
   onSessionId?: (sessionId: string | null) => void; discardedAttemptUsages?: DiscardedAttemptUsage[];
   verifyPreDispatch?: PreDispatchVerifier;
 }): Promise<TurnExecutionOutcome> {
-  const { params, cwd, env, localRuntime, cliModel, effort, resolvedModelRaw, resumeSessionId, prompt, timeoutMs, watchdog, stepInterrupt, toolKeys, stepCollector, toolNameByCallId } = ctx;
+  const {
+    params, cwd, env, localRuntime, cliModel, effort, resolvedModelRaw,
+    resumeSessionId, prompt, timeoutMs, watchdog, stepInterrupt, toolKeys,
+    stepCollector, toolNameByCallId,
+  } = ctx;
   const stepCheckpoint = captureStepCollectorCheckpoint(stepCollector);
   const preAttemptSentMaxSeq = typeof params.store?.inbox?.sentSince === 'function'
     ? params.store.inbox.sentSince(params.actor.id, Date.now()).reduce((maxSeq, m) => (typeof m.seq === 'number' && m.seq > maxSeq ? m.seq : maxSeq), 0)
@@ -287,7 +316,9 @@ export async function executeNativeMode(ctx: {
         params.client.socketPath?.trim() ||
         env.LEAF_KERNEL_SOCK?.trim() ||
         (requireWorkerProxy ? (deriveKernelAndDbPaths({ ...env, ...childEnv }, cwd).upstreamKernelSock ?? '') : '');
-      const acquirePersistentWarmLease = preparedChildEnv.homeMode === 'persistent' && preparedChildEnv.acquireAdditionalLease ? preparedChildEnv.acquireAdditionalLease : undefined;
+      const acquirePersistentWarmLease = preparedChildEnv.homeMode === 'persistent' && preparedChildEnv.acquireAdditionalLease
+        ? preparedChildEnv.acquireAdditionalLease
+        : undefined;
 
       const recovery = await runAttemptWithSessionRecovery<DirectHarnessAttemptResult>({
         env, actorId: params.actor.id, turnId: params.turnId, leaseEpoch: params.leaseEpoch, workerLifecycle: activeLifecycle,
@@ -326,11 +357,44 @@ export async function executeNativeMode(ctx: {
         getRetainedHandle: () => retainedSessionHandle,
         clearRetainedHandle: (ex) => { retainedSessionHandle = null; retainedProcessExited = ex; },
         getCapturedSessionId: (r) => r.capturedSessionId,
-        getFailureSignals: (r) => ({ exitCode: r.exitCode, aborted: r.aborted, timedOut: r.timedOut, hasAccountFatal: Boolean(r.accountFatal), code: r.openErrorCode, text: nonEmpty(r.primaryText) ?? (r.error || r.errorMessages.join('\n')), error: r.error, stderr: r.stderr }),
-        shouldRetryWarmBusy: (r) => Boolean(r.usedWarmHandle && toolCallsCount === 0 && getStepCollectorStepsSince(stepCollector, stepCheckpoint).length === 0 && !r.primaryText && !params.turnAbort.signal.aborted && !ctx.watchdogTimedOutReason() && !r.aborted && !r.timedOut && !r.accountFatal && r.exitCode !== 0 && isTurnAlreadyActiveFailure({ code: r.promptRejectCode, text: r.error || r.errorMessages.join('\n'), stderr: r.stderr })),
-        hasSideEffects: (_r, startedAt) => toolCallsCount > 0 || getStepCollectorStepsSince(stepCollector, stepCheckpoint).some((s) => s.kind === 'tool') || (typeof params.store?.inbox?.sentSince === 'function' ? params.store.inbox.sentSince(params.actor.id, startedAt).some((m) => typeof m.seq !== 'number' || m.seq > preAttemptSentMaxSeq) : false),
+        getFailureSignals: (r) => ({
+          exitCode: r.exitCode,
+          aborted: r.aborted,
+          timedOut: r.timedOut,
+          hasAccountFatal: Boolean(r.accountFatal),
+          code: r.openErrorCode,
+          text: nonEmpty(r.primaryText) ?? (r.error || r.errorMessages.join('\n')),
+          error: r.error,
+          stderr: r.stderr,
+        }),
+        shouldRetryWarmBusy: (r) => Boolean(
+          r.usedWarmHandle && toolCallsCount === 0 &&
+          getStepCollectorStepsSince(stepCollector, stepCheckpoint).length === 0 &&
+          !r.primaryText && !params.turnAbort.signal.aborted &&
+          !ctx.watchdogTimedOutReason() && !r.aborted && !r.timedOut &&
+          !r.accountFatal && r.exitCode !== 0 && isTurnAlreadyActiveFailure({
+            code: r.promptRejectCode,
+            text: r.error || r.errorMessages.join('\n'),
+            stderr: r.stderr,
+          })
+        ),
+        hasSideEffects: (_r, startedAt) => toolCallsCount > 0 ||
+          getStepCollectorStepsSince(stepCollector, stepCheckpoint).some((s) => s.kind === 'tool') ||
+          (typeof params.store?.inbox?.sentSince === 'function'
+            ? params.store.inbox.sentSince(params.actor.id, startedAt)
+              .some((m) => typeof m.seq !== 'number' || m.seq > preAttemptSentMaxSeq)
+            : false),
         onDiscardAttempt: (r, ownerSid) => { recordDiscardedUsageIfBillable(discardedAttemptUsages, r.usage, ownerSid); pendingAttempt.current = null; },
-        onResetAttempt: () => { if (typeof params.live?.resetStream === 'function') params.live.resetStream(); resetStepCollector(stepCollector, stepCheckpoint); toolNameByCallId.clear(); handshakeErrorMessages = []; streamEventsCount = 0; toolCallsCount = 0; watchdog.resetSetup?.(); ctx.timingTracker?.resetAttempt(); },
+        onResetAttempt: () => {
+          if (typeof params.live?.resetStream === 'function') params.live.resetStream();
+          resetStepCollector(stepCollector, stepCheckpoint);
+          toolNameByCallId.clear();
+          handshakeErrorMessages = [];
+          streamEventsCount = 0;
+          toolCallsCount = 0;
+          watchdog.resetSetup?.();
+          ctx.timingTracker?.resetAttempt();
+        },
         buildFreshPrompt: () => ctx.buildFreshNativePrompt(false),
         onSessionId: ctx.onSessionId,
         onAttemptResult: (r, ownerSid) => { pendingAttempt.current = { usage: r.usage, ownerSid }; },
@@ -378,13 +442,27 @@ export async function executeNativeMode(ctx: {
         ...(settled.activeBackgroundTasks !== undefined ? { activeBackgroundTasks: settled.activeBackgroundTasks } : {}),
       };
     } catch (err) {
-      if (pendingAttempt.current) { recordDiscardedUsageIfBillable(discardedAttemptUsages, pendingAttempt.current.usage, pendingAttempt.current.ownerSid); pendingAttempt.current = null; }
+      if (pendingAttempt.current) {
+        recordDiscardedUsageIfBillable(
+          discardedAttemptUsages,
+          pendingAttempt.current.usage,
+          pendingAttempt.current.ownerSid,
+        );
+        pendingAttempt.current = null;
+      }
       attachDiscardedAttemptUsagesToError(err, discardedAttemptUsages);
       throw err;
     } finally {
       if (activeLifecycle && !lifecycleSettled) {
         lifecycleSettled = true;
-        await activeLifecycle.onTurnEnd(params.actor.id, { turnId: params.turnId, leaseEpoch: params.leaseEpoch, sessionId: capturedSessionId, sessionHandle: retainedSessionHandle, processExited: retainedProcessExited, persistedSessionWatermark: preTurnPersistedWatermark }).catch(() => {});
+        await activeLifecycle.onTurnEnd(params.actor.id, {
+          turnId: params.turnId,
+          leaseEpoch: params.leaseEpoch,
+          sessionId: capturedSessionId,
+          sessionHandle: retainedSessionHandle,
+          processExited: retainedProcessExited,
+          persistedSessionWatermark: preTurnPersistedWatermark,
+        }).catch(() => {});
       }
     }
   } finally {
@@ -416,4 +494,16 @@ export async function executeNativeMode(ctx: {
   }
 }
 
-export { attachDiscardedAttemptUsagesToError, captureStepCollectorCheckpoint, getDiscardedAttemptUsagesFromError, getStepCollectorStepsSince, recordDiscardedUsageIfBillable, resetStepCollector, resolveEffectiveResumeSessionId, runAttemptWithSessionRecovery, sanitizeProxyTurnEnv, settleWorkerLifecycleEnd, evictAndCloseWarmHandle };
+export {
+  attachDiscardedAttemptUsagesToError,
+  captureStepCollectorCheckpoint,
+  getDiscardedAttemptUsagesFromError,
+  getStepCollectorStepsSince,
+  recordDiscardedUsageIfBillable,
+  resetStepCollector,
+  resolveEffectiveResumeSessionId,
+  runAttemptWithSessionRecovery,
+  sanitizeProxyTurnEnv,
+  settleWorkerLifecycleEnd,
+  evictAndCloseWarmHandle,
+};

@@ -255,7 +255,13 @@ export async function settleWorkerLifecycleEnd(opts: {
       sessionHandle: retainedSessionHandle, processExited: retainedProcessExited,
       ...(opts.persistedSessionWatermark !== undefined ? { persistedSessionWatermark: opts.persistedSessionWatermark } : {}),
     });
-    return { lifecycleSettled: true, lifecycleState: endRes.record.state, activeBackgroundTasks: endRes.liveness.activeBackgroundTasks, retainedSessionHandle, retainedProcessExited };
+    return {
+      lifecycleSettled: true,
+      lifecycleState: endRes.record.state,
+      activeBackgroundTasks: endRes.liveness.activeBackgroundTasks,
+      retainedSessionHandle,
+      retainedProcessExited,
+    };
   };
   const isCleanPostEndCutoffAbort =
     typeof opts.turnAbortSignal.reason === 'string' &&

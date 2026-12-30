@@ -90,11 +90,36 @@ import {
 
 import { runDirectHarnessAttempt } from '../harness-turn-executors.ts';
 
-import { attachDiscardedAttemptUsagesToError, captureStepCollectorCheckpoint, getDiscardedAttemptUsagesFromError, getStepCollectorStepsSince, recordDiscardedUsageIfBillable, resetStepCollector, resolveEffectiveResumeSessionId, runAttemptWithSessionRecovery, sanitizeProxyTurnEnv, settleWorkerLifecycleEnd, evictAndCloseWarmHandle } from '../harness-turn-executors/recovery.ts';
-import type { DiscardedAttemptUsage, PreDispatchVerifier, TurnExecutionOutcome, SessionRecoveryLoopOptions, SessionRecoveryLoopOutcome } from '../harness-turn-executors/recovery.ts';
+import {
+  attachDiscardedAttemptUsagesToError,
+  captureStepCollectorCheckpoint,
+  getDiscardedAttemptUsagesFromError,
+  getStepCollectorStepsSince,
+  recordDiscardedUsageIfBillable,
+  resetStepCollector,
+  resolveEffectiveResumeSessionId,
+  runAttemptWithSessionRecovery,
+  sanitizeProxyTurnEnv,
+  settleWorkerLifecycleEnd,
+  evictAndCloseWarmHandle,
+} from '../harness-turn-executors/recovery.ts';
+import type {
+  DiscardedAttemptUsage,
+  PreDispatchVerifier,
+  TurnExecutionOutcome,
+  SessionRecoveryLoopOptions,
+  SessionRecoveryLoopOutcome,
+} from '../harness-turn-executors/recovery.ts';
 import { createAgyCliExecutorDriver, resolveHandshakeExtraArgs, resolveNativeDriverInvocation } from '../harness-turn-executors/native-driver.ts';
 import type { ResolvedNativeDriverInvocation } from '../harness-turn-executors/native-driver.ts';
-import { backfillStepCollectorToolInput, classifyStructuredTurnFailureFromError, registerAttemptToolInputBackfill, structuredFailurePriority, toStructuredTurnFailure, attemptToolInputBackfillBySignal } from '../harness-turn-executors/direct-support.ts';
+import {
+  backfillStepCollectorToolInput,
+  classifyStructuredTurnFailureFromError,
+  registerAttemptToolInputBackfill,
+  structuredFailurePriority,
+  toStructuredTurnFailure,
+  attemptToolInputBackfillBySignal,
+} from '../harness-turn-executors/direct-support.ts';
 import type { DirectHarnessAttemptConfig, DirectHarnessAttemptResult } from '../harness-turn-executors/direct-support.ts';
 
 export {
@@ -119,7 +144,10 @@ export interface DirectDelegateAttemptInput {
   readonly timeoutMs?: number; readonly seedHomeDir?: string; readonly ephemeralHome?: boolean; readonly upstreamProxyUrl?: string;
   readonly compactBoundary?: string; readonly compactSeq?: number; readonly hasRootToken: boolean; readonly rootTokenExpiresAtMs: number | null;
   readonly resumeSid: string | null; readonly attemptPrompt: string; readonly attemptStartedAt: number;
-  readonly watchdog: TurnWatchdogHandle; readonly stepInterrupt?: StepBoundaryInterruptController; readonly watchdogTimedOutReason: () => string | null; readonly timingTracker?: TurnTimingTracker;
+  readonly watchdog: TurnWatchdogHandle;
+  readonly stepInterrupt?: StepBoundaryInterruptController;
+  readonly watchdogTimedOutReason: () => string | null;
+  readonly timingTracker?: TurnTimingTracker;
   readonly registry: { resolve(id: string): HarnessDriver | undefined };
   readonly resolveSecurity: (drv: HarnessDriver) => { readonly sandboxMode: HarnessSandboxMode; readonly permissionMode: RuntimePermissionMode };
   readonly onDelegateEvent: (ev: unknown) => void; readonly onStepContextTokens?: HarnessAttemptContextGuard['onStepContextTokens'];
@@ -202,7 +230,14 @@ export async function runDirectHarnessDelegateAttempt(input: DirectDelegateAttem
     };
     homeIsolation = ephemeralHome === true || !trimmedActorId
       ? { ...shared, mode: 'ephemeral', ephemeralRootDir: resolveEphemeralHomeRoot(env, { avoidDevShm: rawCli === 'codex' }), slotId: localRuntime?.id }
-      : { ...shared, mode: 'persistent', persistentRootDir: resolvePersistentDelegateHomeRoot(env), slotId: localRuntime ? `${rawCli}-${localRuntime.id}` : rawCli, refreshSeedCredentials: true, trackActiveLease: true };
+      : {
+        ...shared,
+        mode: 'persistent',
+        persistentRootDir: resolvePersistentDelegateHomeRoot(env),
+        slotId: localRuntime ? `${rawCli}-${localRuntime.id}` : rawCli,
+        refreshSeedCredentials: true,
+        trackActiveLease: true,
+      };
   }
   if (homeIsolation && !(homeIsolation.agyLoginDir && homeIsolation.agyHostEnv)) {
     if (!runtimeEnv.CODEX_HOME) delete localEnv.CODEX_HOME;
