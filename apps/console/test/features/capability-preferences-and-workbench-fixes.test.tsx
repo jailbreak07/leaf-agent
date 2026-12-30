@@ -425,10 +425,12 @@ describe("console regressions", () => {
 		syncStore.setAuthState({ checked: true, authenticated: true });
 		window.history.replaceState(null, "", "/issue/I4125");
 		act(() => { root.render(<App />); });
-		await flushUntil(() => container.querySelector("[data-workspace-actions]") !== null &&
-			container.querySelector("[data-chat-collapse]") !== null);
-
-		act(() => { container.querySelector<HTMLButtonElement>("[data-chat-collapse]")!.click(); });
+		// The stage, chat and issue actions load independently. The stage's
+		// empty portal host can appear while either pane is still importing.
+		await act(async () => { await vi.dynamicImportSettled(); });
+		const collapse = container.querySelector<HTMLButtonElement>("[data-chat-collapse]");
+		expect(collapse).not.toBeNull();
+		act(() => { collapse!.click(); });
 		const shell = container.querySelector<HTMLElement>("[data-workbench-shell]")!;
 		expect(shell.dataset.chatMode).toBe("collapsed");
 		const reopen = container.querySelectorAll<HTMLButtonElement>("[data-chat-reopen]");
@@ -440,7 +442,8 @@ describe("console regressions", () => {
 		const openArtifactSelector = '[data-ref-embed-card="deliverables/I4125/report.md"] [data-ref-action="open-pane"]';
 		await flushUntil(() => container.querySelector(openArtifactSelector) !== null);
 		act(() => { container.querySelector<HTMLButtonElement>(openArtifactSelector)!.click(); });
-		await flushUntil(() => container.querySelector("[data-workspace-actions] [data-artifact-more]") !== null);
+		await act(async () => { await vi.dynamicImportSettled(); });
+		expect(container.querySelector("[data-workspace-actions] [data-artifact-more]")).not.toBeNull();
 		expect(shell.dataset.artifactsOpen).toBe("true");
 		expect(container.querySelectorAll("[data-chat-reopen]")).toHaveLength(1);
 		expect(container.querySelector("[data-stage-controls] [data-chat-reopen]")).toBe(reopen[0]);
