@@ -86,6 +86,8 @@ export class LeafNodeClient {
     this.turns = new LocalTurns(host, this.profile, this.recovery, this.delivery);
   }
 
+  get handshakeComplete(): boolean { return this.transport.handshakeComplete; }
+  set handshakeComplete(value: boolean) { this.transport.handshakeComplete = value; }
   isConnected(): boolean { return this.transport.handshakeComplete && this.conn !== null && this.conn.isOpen(); }
   isDraining(): boolean { return this.profile.isDraining(); }
   markDegraded(reason: string, capabilities?: readonly string[], opts: { immediate?: boolean; timeoutMs?: number } = {}): Promise<boolean> {

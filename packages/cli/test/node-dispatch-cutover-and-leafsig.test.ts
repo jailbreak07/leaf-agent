@@ -70,7 +70,7 @@ interface TurnExecutionRecord {
 
 describe('Full-stack autonomous Control-Plane node turn dispatch E2E', () => {
   it('1. proves all 4 rollout stages live (shadow -> canary -> active -> node disconnect hot-fallback) with ZERO manual dispatchTurn calls', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-i3519-s3-e2e-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-node-s3-e2e-'));
     const dbPath = path.join(dir, 'state.db');
     const tracesDir = path.join(dir, 'traces');
     const socketPath = path.join(dir, 'kernel.sock');
@@ -256,7 +256,7 @@ describe('Full-stack autonomous Control-Plane node turn dispatch E2E', () => {
   });
 
   it('2. B1 + B2 + E2E: dispatches agy-cli/gemini-4-neon (modelMap), bare, vendor, and settings-overridden actors on real RuntimeRegistry (agy+codex, NO default), blocks quarantined actor with 0 dispatches, and backs off no-progress actor', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-i3519-s3-b1b2-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-node-s3-b1b2-'));
     const dbPath = path.join(dir, 'state.db');
     const tracesDir = path.join(dir, 'traces');
     const socketPath = path.join(dir, 'kernel.sock');
@@ -391,7 +391,7 @@ async function startRealControlStack(opts: {
   nodeTokens: Record<string, string>;
   onTurnComplete?: (f: TurnCompleteFrame) => void;
 }) {
-  const dir = makeTmpDir('leaf-i3519-s2-');
+  const dir = makeTmpDir('leaf-node-s2-');
   const dbPath = path.join(dir, 'state.db');
   const tracesDir = path.join(dir, 'traces');
   const socketPath = path.join(dir, 'kernel.sock');
@@ -1471,7 +1471,7 @@ describe('leaf node connect + RuntimeRegistry dynamic heartbeat + HostTurnExecut
 const makeReviewScope = (goal: string) => makeWorkerScope(goal, '7424608');
 
 async function startControlStack(nodeTokens: Record<string, string>) {
-  const dir = makeTmpDir('leaf-i3519-fix-');
+  const dir = makeTmpDir('leaf-node-fix-');
   const dbPath = path.join(dir, 'state.db');
   const tracesDir = path.join(dir, 'traces');
   const socketPath = path.join(dir, 'kernel.sock');
@@ -2131,7 +2131,7 @@ const LEAF_CLI_ENTRY = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 const makeLeafSigScope = (goal: string) => makeWorkerScope(goal, 'cb6330e');
 
 async function startZeroTokenStack(customDir?: string) {
-  const dir = customDir ?? makeTmpDir('leaf-i3519-zc-');
+  const dir = customDir ?? makeTmpDir('leaf-node-zc-');
   const v4Dir = path.join(dir, 'v4');
   const dbPath = path.join(v4Dir, 'state.db');
   const tracesDir = path.join(v4Dir, 'traces');
@@ -2211,7 +2211,7 @@ describe('Zero-config local LeafSig Stage 1 bootstrap & paired Desktop --private
   });
 
   it('2. @leaf/node CLI validates --private-key-file / LEAF_NODE_PRIVATE_KEY_FILE strictly and rejects dual token+key auth', async () => {
-    const dir = makeTmpDir('leaf-i3519-pkcli-');
+    const dir = makeTmpDir('leaf-node-pkcli-');
     try {
       const kp = generateNodeEd25519Keypair();
       const validPemPath = path.join(dir, 'node-ed25519.pem');
@@ -2463,7 +2463,7 @@ describe('Zero-config local LeafSig Stage 1 bootstrap & paired Desktop --private
   });
 
   it('4. re-bootstraps on DB wipe, nodeId change, revocation, key-mismatch, or unsafe file; handles unwritable/missing dataDir & standalone WSS compat', async () => {
-    const baseDir = makeTmpDir('leaf-i3519-edge-');
+    const baseDir = makeTmpDir('leaf-node-edge-');
     let stack = await startZeroTokenStack(baseDir);
     const dataDir = path.dirname(stack.dbPath);
     const idPath = path.join(dataDir, LOCAL_NODE_IDENTITY_FILENAME);
@@ -2678,7 +2678,7 @@ describe('Zero-config local LeafSig Stage 1 bootstrap & paired Desktop --private
 
   it('5. paired Desktop --mode remote-cas CLI E2E: pair -> 0600 --private-key-file -> runNodeCli -> startNodeDaemon + LeafSig HTTP CAS round-trip', async () => {
     const stack = await startZeroTokenStack();
-    const desktopDir = makeTmpDir('leaf-i3519-desktop-');
+    const desktopDir = makeTmpDir('leaf-node-desktop-');
     try {
       // 1. Login owner & create pairing code over Gateway HTTP
       const loginRes = await fetch(`${stack.baseUrl}/api/session`, {
@@ -2851,7 +2851,7 @@ describe('Zero-config local LeafSig Stage 1 bootstrap & paired Desktop --private
 
   it('6. Round-1 review regressions (B1–B4,–): non-SAFE nodeId, symlinked dataDir, standalone custom adapter, >95B socket shortening, and fail-fast nodeId/PEM checks', async () => {
     const stack = await startZeroTokenStack();
-    const extraDir = makeTmpDir('leaf-i3519-r1-');
+    const extraDir = makeTmpDir('leaf-node-r1-');
     try {
       // (4 / B4) >95-byte explicitSock shortened deterministically via resolveIpcEndpoint
       const v4Db = path.resolve(extraDir, 'v4', 'state.db');

@@ -225,7 +225,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
 
   for (const source of ['--code', 'LEAF_NODE_PAIRING_CODE']) {
     it(`node pair trims pasted ${source} and rejects internal whitespace before exchange`, async () => {
-      const dir = tmp.makeDir('leaf-i4476-');
+      const dir = tmp.makeDir('leaf-node-pair-');
       const sent: string[] = [];
       const pair = async (value: string) => {
         const io = captureIo();
@@ -302,10 +302,10 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
   });
 
   it('leaf node pair persists 0600 identity, handles 409 conflict auto-retry vs explicit failure without burning code, redacts codes, and rejects symlinks/insecure perms', async () => {
-    const stack = await startRealControlPlane('leaf-i3533-s3-cp-');
-    const clientDir1 = tmp.makeDir('leaf-i3533-pair-1-');
-    const clientDir2 = tmp.makeDir('leaf-i3533-pair-2-');
-    const clientDir3 = tmp.makeDir('leaf-i3533-pair-3-');
+    const stack = await startRealControlPlane('leaf-node-s3-cp-');
+    const clientDir1 = tmp.makeDir('leaf-node-pair-1-');
+    const clientDir2 = tmp.makeDir('leaf-node-pair-2-');
+    const clientDir3 = tmp.makeDir('leaf-node-pair-3-');
     try {
       const code1 = await stack.mintPairingCode('MacBook-Studio');
       const pair1Res = await captureStdio(() =>
@@ -376,7 +376,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
       assert.equal(invalidRes.stdout.includes(fakeSecretCode), false);
 
       if (process.platform !== 'win32') {
-        const permDir = tmp.makeDir('leaf-i3533-perm-');
+        const permDir = tmp.makeDir('leaf-node-perm-');
         const permPath = path.join(permDir, REMOTE_NODE_IDENTITY_FILENAME);
         fs.copyFileSync(idPath1, permPath);
         fs.chmodSync(permPath, 0o644);
@@ -388,7 +388,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
         assert.throws(() => loadRemoteNodeIdentity({ identityPath: hardAlias, env: {} }), /hardlink/i);
       }
 
-      const symDir = tmp.makeDir('leaf-i3533-sym-');
+      const symDir = tmp.makeDir('leaf-node-sym-');
       const symPath = path.join(symDir, REMOTE_NODE_IDENTITY_FILENAME);
       fs.symlinkSync(idPath1, symPath);
       assert.throws(() => loadRemoteNodeIdentity({ dataDir: symDir, env: {} }), /symlinks are forbidden/i);
@@ -404,9 +404,9 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
   });
 
   it('zero-flag leaf node connect --mode remote-cas authenticates via LeafSig, syncs CAS blobs, and hot-syncs capability manifest into Kernel DB in <2s', async () => {
-    const stack = await startRealControlPlane('leaf-i3533-zeroflag-cp-');
-    const desktopDir = tmp.makeDir('leaf-i3533-desktop-zeroflag-');
-    const fakeHome = tmp.makeDir('leaf-i3533-home-');
+    const stack = await startRealControlPlane('leaf-node-zeroflag-cp-');
+    const desktopDir = tmp.makeDir('leaf-node-desktop-zeroflag-');
+    const fakeHome = tmp.makeDir('leaf-node-home-');
     try {
       const code = await stack.mintPairingCode('Desktop-ZeroFlag');
       const pairRes = await captureStdio(() =>
@@ -609,7 +609,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
     assert.match(findSecretViolation(sampleLpCode) ?? '', /leaf_pairing_code/);
     assert.equal(redactSecrets(`code=${sampleLpCode}`), 'code=[REDACTED]');
 
-    const dir = tmp.makeDir('leaf-i3533-r2b3-');
+    const dir = tmp.makeDir('leaf-node-r2b3-');
     const leakedCode = 'lp_LeakedServerCode_0123456789ABCDEF';
     const leakedKey = 'sk-ant-' + 'api03-LeakedHeaderSecret1234567890';
     const straddleCode = 'lp_StraddleCodeAt200_ABCDEFGHIJ123456';
@@ -729,8 +729,8 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
   });
 
   it('end-to-end --identity-file & LEAF_NODE_IDENTITY_FILE connect via startNodeDaemon, rejects conflicting keys/flags, and scopes ambient dataDir', async () => {
-    const stack = await startRealControlPlane('leaf-i3533-r2b1-cp-');
-    const dir = tmp.makeDir('leaf-i3533-r2b1-');
+    const stack = await startRealControlPlane('leaf-node-r2b1-cp-');
+    const dir = tmp.makeDir('leaf-node-r2b1-');
     const customIdentityPath = path.join(dir, 'custom-dir', 'my-remote-id.json');
     try {
       const code = await stack.mintPairingCode('R2B1-Check-Node');
@@ -777,7 +777,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
       assert.throws(() => resolveRemoteDaemonIdentity({ mode: 'remote-cas', identityPath: customIdentityPath, privateKeyPem: paired.identity.privateKeyPem, nodeId: 'wrong-node', explicitNodeId: false, env: {} }), /Node ID mismatch/i);
       assert.throws(() => resolveRemoteDaemonIdentity({ mode: 'remote-cas', identityPath: customIdentityPath, privateKeyPem: paired.identity.privateKeyPem, url: 'https://evil.example.invalid', env: {} }), /does not match requested url/i);
 
-      const ambientDir = tmp.makeDir('leaf-i3533-r2nb1-ambient-');
+      const ambientDir = tmp.makeDir('leaf-node-r2nb1-ambient-');
       const codeAmb = await stack.mintPairingCode('Ambient-Env-Node');
       await pairRemoteNode({ url: stack.baseUrl, code: codeAmb, nodeId: 'r2nb1-ambient-node', explicitNodeId: true, dataDir: ambientDir, env: process.env });
       const scan = await scanLocalNodeCapabilities({ homeDir: ambientDir, env: { HOME: ambientDir, PATH: '' }, skipLocalModels: true });
@@ -853,7 +853,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
       const casSync = deriveCasHttpSync('wss://host.example/leaf/ws/node//', 'n1', undefined, 'tok');
       assert.equal((casSync as unknown as { baseUrl?: string })?.baseUrl, 'https://host.example/leaf');
 
-      const symCapHome = tmp.makeDir('leaf-i3533-symcap-');
+      const symCapHome = tmp.makeDir('leaf-node-symcap-');
       const realTarget = path.join(symCapHome, 'target-cap.json');
       fs.writeFileSync(realTarget, '{}', 'utf8');
       fs.symlinkSync(realTarget, path.join(dir, 'node-capabilities.json'));
@@ -871,7 +871,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
   });
 
   it('honors env.HOME on POSIX, enforces prod guard, flushes handshake-window updates, and resets lastSentManifestRev on disconnect', async () => {
-    const fakeHome = tmp.makeDir('leaf-i3533-b5-home-');
+    const fakeHome = tmp.makeDir('leaf-node-b5-home-');
     assert.equal(resolveDefaultLocalDataDir({ platform: 'linux', env: { HOME: fakeHome } }), path.posix.join(fakeHome, '.leaf'));
     assert.equal(resolveDefaultLocalDataDir({ platform: 'darwin', env: { HOME: fakeHome } }), path.posix.join(fakeHome, '.leaf'));
     assert.equal(resolveNodeCapabilitiesConfigPath({ platform: 'linux', env: { HOME: fakeHome } }), path.join(fakeHome, '.leaf', 'node-capabilities.json'));
@@ -879,7 +879,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
     const customCapPath = path.join(fakeHome, 'custom-caps.json');
     assert.equal(resolveNodeCapabilitiesConfigPath({ env: { LEAF_NODE_CAPABILITIES_PATH: customCapPath } }), path.resolve(customCapPath));
 
-    const stack = await startRealControlPlane('leaf-i3533-b5-cp-');
+    const stack = await startRealControlPlane('leaf-node-b5-cp-');
     try {
       const code = await stack.mintPairingCode('Home-Env-Node');
       await pairRemoteNode({ url: stack.baseUrl, code, nodeId: 'b5-home-env-node', explicitNodeId: true, env: { HOME: fakeHome } });
@@ -999,7 +999,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
   // ── Inline-mode multi-node pairing, pair-code CLI, connect --url mode resolution, LAN settings ──
 
   it('InProcessKernelBridge implements full node pairing, credential, and node registry parity', async () => {
-    const dir = tmp.makeDir('leaf-i4342-inproc-');
+    const dir = tmp.makeDir('leaf-node-inproc-');
     const db = openKernelDb(path.join(dir, 'state.db'));
     const server = new KernelServer(db, {
       socketPath: path.join(dir, 'kernel.sock'),
@@ -1055,9 +1055,9 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
   });
 
   it('E2E default inline leaf up: pair-code (auto-discovered) -> pair -> connect --url (auto remote-cas) -> GET /api/nodes -> revoke', async () => {
-    const stackDir = tmp.makeDir('leaf-i4342-inline-stack-');
-    const remoteDir = tmp.makeDir('leaf-i4342-remote-node-');
-    const fakeHome = tmp.makeDir('leaf-i4342-remote-home-');
+    const stackDir = tmp.makeDir('leaf-node-inline-stack-');
+    const remoteDir = tmp.makeDir('leaf-node-remote-node-');
+    const fakeHome = tmp.makeDir('leaf-node-remote-home-');
     const stackEnv: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: fakeHome, LEAF_MODEL_PROVIDER: 'mock' };
 
     const stack = await startLeafStack({ mode: 'local', dataDir: stackDir, gatewayPort: 0, runnerCount: 0 }, stackEnv);
@@ -1192,7 +1192,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
   });
 
   it('leaf node connect mode resolution defaults to remote-cas when --url is given and respects explicit --mode / LEAF_NODE_MODE', async () => {
-    const emptyDataDir = tmp.makeDir('leaf-i4342-mode-res-');
+    const emptyDataDir = tmp.makeDir('leaf-node-mode-res-');
     const runConnect = async (args: string[], env: NodeJS.ProcessEnv = {}) => {
       let captured: NodeCliConnectParams | null = null;
       const io = captureIo();
@@ -1235,7 +1235,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
   });
 
   it('leaf node pair-code handles authenticated server mode (passphrase + token) and validation errors cleanly', async () => {
-    const stack = await startRealControlPlane('leaf-i4342-paircode-auth-');
+    const stack = await startRealControlPlane('leaf-node-paircode-auth-');
     try {
       const unauthIo = captureIo();
       assert.equal(await runLeafNodeCli(['pair-code', '--url', stack.baseUrl], { env: {}, stdout: unauthIo.stdoutFn, stderr: unauthIo.stderrFn }), 1);
@@ -1258,7 +1258,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
       }), 2);
       assert.match(badTtlIo.stderr, /--ttl-ms/);
 
-      const emptyDir = tmp.makeDir('leaf-i4342-nogw-');
+      const emptyDir = tmp.makeDir('leaf-node-nogw-');
       const noGwIo = captureIo();
       assert.equal(await runLeafNodeCli(['pair-code', '--data-dir', emptyDir], {
         env: {}, stdout: noGwIo.stdoutFn, stderr: noGwIo.stderrFn,
@@ -1270,7 +1270,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
   });
 
   it('persisted LAN settings enable authenticated inline up and local node administration', async t => {
-    const dir = tmp.makeDir('leaf-i4575-lan-');
+    const dir = tmp.makeDir('leaf-node-lan-');
     const pass = 'private-test-passphrase';
     fs.writeFileSync(path.join(dir, 'desktop-lan-bind.json'), '{"enabled":true}', { mode: 0o600 });
     fs.writeFileSync(path.join(dir, 'desktop-lan-auth-passphrase'), pass + '\n', { mode: 0o600 });
@@ -1306,7 +1306,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
   });
 
   it('node administration honors explicit credentials and keeps saved credentials local', async () => {
-    const dir = tmp.makeDir('leaf-i4575-creds-');
+    const dir = tmp.makeDir('leaf-node-creds-');
     fs.writeFileSync(path.join(dir, 'desktop-lan-auth-passphrase'), 'saved-private-passphrase', { mode: 0o600 });
     for (const args of [['list'], ['revoke', 'n1'], ['pair-code']]) {
       for (const [url, flag, envPass, expected] of [
@@ -1483,8 +1483,8 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
   });
 
   it('Paired `leaf node connect` (no --url, no --mode) connects cleanly, survives server restart, auto-reconnects, and exits 0 on SIGTERM', async () => {
-    const remoteDir = tmp.makeDir('leaf-i4355-e2e-reconnect-');
-    const fakeHome = tmp.makeDir('leaf-i4355-e2e-home-');
+    const remoteDir = tmp.makeDir('leaf-node-e2e-reconnect-');
+    const fakeHome = tmp.makeDir('leaf-node-e2e-home-');
     const nodeId = 'paired-reconnect-mac';
     const kp = generateNodeEd25519Keypair();
 
@@ -1578,9 +1578,9 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
   });
 
   it('Real inline stack E2E: pair -> zero-flag `leaf node connect` subprocess -> live POST /api/nodes/:nodeId/revoke triggers node.fatal_disconnect and clean exit 1', async () => {
-    const stackDir = tmp.makeDir('leaf-i4355-inline-stack-');
-    const remoteDir = tmp.makeDir('leaf-i4355-remote-node-');
-    const fakeHome = tmp.makeDir('leaf-i4355-revoke-home-');
+    const stackDir = tmp.makeDir('leaf-node-revoke-stack-');
+    const remoteDir = tmp.makeDir('leaf-node-revoke-node-');
+    const fakeHome = tmp.makeDir('leaf-node-revoke-home-');
     const stackEnv: NodeJS.ProcessEnv = cleanCtxTestEnv({ HOME: fakeHome, LEAF_MODEL_PROVIDER: 'mock' });
 
     const stack = await startLeafStack({ mode: 'local', dataDir: stackDir, gatewayPort: 0, runnerCount: 0 }, stackEnv);
@@ -1735,7 +1735,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
     let daemon: RunningNodeDaemon | undefined;
     try {
       daemon = await startNodeDaemon({
-        nodeId, url, token, mode: 'remote-cas', dataDir: tmp.makeDir('leaf-i4878-'),
+        nodeId, url, token, mode: 'remote-cas', dataDir: tmp.makeDir('leaf-node-rcas-'),
         capabilitiesConfigPath: false, emitLogs: false,
         onEvent: ev => events.push(ev), executeRemoteTurn: async () => ({ outcome: 'ok' }),
       });
@@ -1756,7 +1756,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
   });
 
   it('startNodeDaemon skips drain wait and aborts active turns cleanly on live `credential_revoked` without reconnecting', async () => {
-    const dir = tmp.makeDir('leaf-i4355-live-revoke-turn-');
+    const dir = tmp.makeDir('leaf-node-live-revoke-turn-');
     const nodeId = 'node-live-revoke-turn';
     const token = 'tok-live-revoke-turn';
     let upgradeCount = 0;
@@ -1824,7 +1824,7 @@ describe('Remote node admin, pairing, capability hot-sync, inline pairing, recon
   for (const desktopFirst of [true, false]) {
     it(`inline paired handoff, ${desktopFirst ? 'Sidecar' : 'CLI'} first`, async () => {
       const { DesktopIpcClient, SIDECAR_SHELL_METHODS } = await import('../../../apps/desktop/src/ipc-client.ts');
-      const home = tmp.makeDir('leaf-i4381-');
+      const home = tmp.makeDir('leaf-node-auth-home-');
       const stackDir = path.join(home, 'stack');
       // Both processes need a discoverable runtime even on a signed-out host.
       const bin = path.join(home, 'bin');

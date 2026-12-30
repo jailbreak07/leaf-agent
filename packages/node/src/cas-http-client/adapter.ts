@@ -34,6 +34,10 @@ export class CasHttpBlobSyncAdapter implements RemoteBlobSyncAdapter {
     registerCasAdapterForTransport(this, this.transport.baseUrl, this.transport.nodeId);
   }
 
+  get baseUrl(): string {
+    return this.transport.baseUrl;
+  }
+
   /** Monotonic generation incremented each time the control-plane transport reconnects. */
   getTransportGeneration(): number {
     return this.transport.getTransportGeneration();
