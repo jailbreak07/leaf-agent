@@ -575,8 +575,12 @@ export async function applyReviewLocally(
     return { ok: false, reason: 'sensitive', sensitiveHiddenCount: sensitiveCount };
   }
   const finish = async (apply: () => Promise<boolean>): Promise<ApplyLocalResult> => {
-    const failure = await withReviewGitlinks(repo, targetHead, entries, true, async () =>
-      await checkedOut(repo, target, targetHead) && !operationInProgress(repoCommonDir) && await apply());
+    const failure = await withReviewGitlinks(repo, targetHead, entries, true, async () => {
+      const currentCheckout = await resolveHeadRefAndOid(repo);
+      const sameCheckout = Boolean(currentCheckout &&
+        currentCheckout.targetRef === initialCheckout.targetRef && currentCheckout.headOid === initialCheckout.headOid);
+      return sameCheckout && !operationInProgress(repoCommonDir) && await apply();
+    });
     return failure ? { ok: false, reason: failure } : { ok: true };
   };
   if (entries.every(isGitlink)) return finish(async () => true);
