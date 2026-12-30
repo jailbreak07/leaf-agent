@@ -42,21 +42,23 @@ import {
 } from './remote-cas-workspace.ts';
 import type { DispatchTurnResult, RegisteredNodeState } from './wss-server.ts';
 import {
-  DEFAULT_POLICY_STAT_CACHE_MS, PolicyStore, clampSandboxModeWithRolePolicy, clearLiveActorContextTelemetry,
+  DEFAULT_POLICY_STAT_CACHE_MS, PolicyStore, clampSandboxModeWithRolePolicy,
   formatUnsafeRemoteWorkspaceRootMessage, matchUnsafeRemoteWorkspaceRoot,
-  normalizePolicyEffort, parseActorWorkspaceBindingJson, recordLiveActorContextTelemetry, redactSecrets,
+  normalizePolicyEffort, parseActorWorkspaceBindingJson, redactSecrets,
   resolveActorManagedWorktree, resolveActorRoleModelPolicy, resolveNodeDispatchPolicy, resolvePolicyFilePath,
   type LeafRuntimePolicy, type NodeDispatchPolicy, type ResolvedNodeDispatchPolicy,
 } from '../../platform/src/index.ts';
 import {
   DEFAULT_SOON_WAKEUP_MS,
   budgetLimits,
+  clearLiveActorContextTelemetry,
   getWorkspaceBudgetInFlightCents,
   inboxDeliveryReadySql,
   nonCancelledInboxSqlPredicate,
   queryActorPostCompactMetricsLight,
   queryLiveDbEpoch,
   readDbVersionSnapshot,
+  recordLiveActorContextTelemetry,
   releaseWorkspaceBudgetReservation,
   reserveWorkspaceBudget,
   resolveHostDeliverablesDir as resolveRemoteDeliverablesDir,
@@ -4648,6 +4650,42 @@ export class GatewayNodeTurnDispatcher {
       if (receipt.outputSha256) metrics.outputSha256 = receipt.outputSha256;
       metrics.deliverablesWarning = warningText;
     }
+    if (!failed) {
+      const workspaceWarnings: string[] = [];
+      if (typeof output?.workspaceWarning === 'string' && output.workspaceWarning.trim()) {
+        workspaceWarnings.push(redactSecrets(output.workspaceWarning.trim()).slice(0, 2_048));
+      }
+      const omittedUntracked = (Array.isArray(output?.omittedUntracked) ? output.omittedUntracked : [])
+        .filter((entry) => Boolean(entry && typeof entry === 'object' &&
+          typeof (entry as { path?: unknown }).path === 'string' &&
+          typeof (entry as { sizeBytes?: unknown }).sizeBytes === 'number'))
+        .slice(0, 64) as { path: string; sizeBytes: number; reason?: string }[];
+      const skippedSymlinks = (Array.isArray(output?.skippedSymlinks) ? output.skippedSymlinks : [])
+        .filter((entry) => Boolean(entry && typeof entry === 'object' &&
+          typeof (entry as { path?: unknown }).path === 'string'))
+        .slice(0, 64) as { path: string; safe?: boolean; kind?: string }[];
+      if (omittedUntracked.length > 0) {
+        const examples = omittedUntracked.slice(0, 3).map((entry) =>
+          `${redactSecrets(entry.path).slice(0, 256)} (${Math.max(0, Math.trunc(entry.sizeBytes))} bytes)`).join(', ');
+        workspaceWarnings.push(`远端工作区有 ${omittedUntracked.length} 个未跟踪文件未同步：${examples}`);
+        metrics.omittedUntracked = omittedUntracked;
+      }
+      if (skippedSymlinks.length > 0) {
+        const examples = skippedSymlinks.slice(0, 3).map((entry) => redactSecrets(entry.path).slice(0, 256)).join(', ');
+        workspaceWarnings.push(`远端工作区跳过了 ${skippedSymlinks.length} 个符号链接：${examples}`);
+        metrics.skippedSymlinks = skippedSymlinks;
+      }
+      if (receipt.workspaceTruncation?.truncated || output?.workspaceTruncation && typeof output.workspaceTruncation === 'object') {
+        const truncation = receipt.workspaceTruncation ?? (output?.workspaceTruncation as Record<string, unknown>);
+        const included = typeof truncation.includedFiles === 'number' ? Math.trunc(truncation.includedFiles) : 0;
+        const omitted = typeof truncation.omittedFiles === 'number' ? Math.trunc(truncation.omittedFiles) : 0;
+        workspaceWarnings.push(`远端工作区快照不完整，已同步 ${included} 个文件，省略 ${omitted} 个文件。`);
+        metrics.workspaceTruncation = truncation;
+      }
+      if (workspaceWarnings.length > 0) body += `\n\n⚠️ 远端工作区同步告警：${workspaceWarnings.join('；')}`;
+      if (workspaceWarnings.length > 0 && receipt.outputSha256) metrics.outputSha256 = receipt.outputSha256;
+      if (workspaceWarnings.length > 0) metrics.workspaceWarning = workspaceWarnings.join('；');
+    }
     if (deferredSeq != null) {
       body += `\n\n纠偏消息已单独处理。原任务 inbox:${deferredSeq} 已暂停，原始输入和附件已保留。`;
     }
@@ -6262,6 +6300,9 @@ export class GatewayNodeTurnDispatcher {
       let packagedManifestBase: {
         readonly gitSync?: NonNullable<Awaited<ReturnType<typeof packageGitWorkspace>>>['gitSync'];
         readonly files?: NonNullable<Awaited<ReturnType<typeof packageWorkspaceAsync>>>['files'];
+        readonly workspaceWarning?: string;
+        readonly omittedUntracked?: NonNullable<Awaited<ReturnType<typeof packageGitWorkspace>>>['omittedUntracked'];
+        readonly skippedSymlinks?: NonNullable<Awaited<ReturnType<typeof packageGitWorkspace>>>['skippedSymlinks'];
         readonly resolvedDeliverables: ReturnType<typeof resolveRemoteDeliverablesDir>;
         readonly reportsFiles?: NonNullable<Awaited<ReturnType<typeof packageWorkspaceAsync>>>['files'];
         readonly reportsTruncated?: boolean;
@@ -6339,7 +6380,15 @@ export class GatewayNodeTurnDispatcher {
             const reports = resolvedDeliverables && this.workspaceStore
               ? await packageWorkspaceAsync(this.workspaceStore, resolvedDeliverables.hostDir, undefined, 'deliverables')
               : undefined;
-            const metadata = snapshot?.workspaceTruncation.truncated ? { workspaceTruncation: snapshot.workspaceTruncation } : {};
+            const workspaceWarning = gitSnapshot?.workspaceWarning ?? snapshot?.workspaceWarning;
+            const omittedUntracked = gitSnapshot?.omittedUntracked;
+            const skippedSymlinks = gitSnapshot?.skippedSymlinks ?? snapshot?.skippedSymlinks;
+            const metadata = {
+              ...(snapshot?.workspaceTruncation.truncated ? { workspaceTruncation: snapshot.workspaceTruncation } : {}),
+              ...(workspaceWarning ? { workspaceWarning } : {}),
+              ...(omittedUntracked?.length ? { omittedUntracked } : {}),
+              ...(skippedSymlinks?.length ? { skippedSymlinks } : {}),
+            };
             const sessionPayload = {
               resumeSession: Boolean(reusableSessionId),
               ...(reusableSessionId ? { sessionId: reusableSessionId } : {}),
@@ -6394,6 +6443,7 @@ export class GatewayNodeTurnDispatcher {
                   ...(gitSnapshot.gitSync.shallow ? { shallow: true } : {}),
                   ...(gitSnapshot.gitSync.incremental ? { incremental: true } : {}),
                   ...(gitSnapshot.gitSync.parentCommit ? { parentCommit: gitSnapshot.gitSync.parentCommit } : {}),
+                  ...(gitSnapshot.gitSync.workspaceSubdir ? { workspaceSubdir: gitSnapshot.gitSync.workspaceSubdir } : {}),
                 },
               };
             } else if (snapshot) {

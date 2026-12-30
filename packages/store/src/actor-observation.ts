@@ -13,16 +13,18 @@ import {
   withPinnedDbSchema,
 } from './db.ts';
 import {
-  hasLiveActorContextTelemetryInMemory,
-  listLiveActorContextTelemetrySidecarFiles,
   parseActorWorkspaceBindingJson,
-  resolveLiveTelemetrySidecarFilename,
   runHardenedGit,
   runHardenedGitSync,
   type ActorWorkspaceBinding,
   type ResolveCompactAtTokensOptions,
   type SafeGitRunResult,
 } from '../../platform/src/index.ts';
+import {
+  hasLiveActorContextTelemetryInMemory,
+  listLiveActorContextTelemetrySidecarFiles,
+  resolveLiveTelemetrySidecarFilename,
+} from './live-context-telemetry.ts';
 import {
   queryActorContextWatermark,
   queryActorPostCompactMetricsLight,

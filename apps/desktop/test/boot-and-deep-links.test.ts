@@ -527,19 +527,78 @@ describe('Local runtime bounded auto-restart, circuit breaker, and tray/frontend
     );
   });
 
-  it('includes Rust unit tests for backoff, circuit breaker, non-retryable errors, tray status, and event payload', () => {
-    assert.ok(
-      localRuntimeRs.includes('fn r69_restart_tracker_applies_bounded_exponential_backoff_and_trips_circuit_breaker('),
-      'local_runtime.rs must unit-test bounded exponential backoff and circuit breaker',
+  it('wires root npm run test:rust to execute cargo test for leaf-proc and desktop-tauri and fails loudly on cargo errors', async () => {
+    const rootPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')) as {
+      scripts?: Record<string, string>;
+    };
+    assert.equal(rootPkg.scripts?.['test:rust'], 'node scripts/run-rust-tests.mjs');
+
+    const { RUST_TEST_TARGETS, runRustTests } = await import('../../../scripts/run-rust-tests.mjs');
+    assert.deepEqual(
+      RUST_TEST_TARGETS.map((t: { id: string; manifestPath: string }) => [t.id, t.manifestPath]),
+      [
+        ['leaf-proc', 'crates/leaf-proc/Cargo.toml'],
+        ['desktop-tauri', 'apps/desktop/src-tauri/Cargo.toml'],
+      ],
     );
-    assert.ok(
-      localRuntimeRs.includes('fn r69_non_retryable_boot_errors_are_classified_distinctly('),
-      'local_runtime.rs must unit-test non-retryable boot error classification',
-    );
-    assert.ok(
-      localRuntimeRs.includes('fn r69_tray_status_and_runtime_exited_payload_reflect_restarting_and_circuit_open_states('),
-      'local_runtime.rs must unit-test tray status formatting and runtime-exited payload serialization',
-    );
+    for (const target of RUST_TEST_TARGETS) {
+      assert.ok(fs.existsSync(path.join(REPO_ROOT, target.manifestPath)), `missing ${target.manifestPath}`);
+    }
+
+    // 1. When cargo is installed and passes, both crates run with --locked.
+    const calls: Array<{ bin: string; args: readonly string[] }> = [];
+    const passRes = runRustTests({
+      cwd: REPO_ROOT,
+      log: () => {},
+      errorLog: () => {},
+      spawnSyncImpl: (bin: string, args: readonly string[]) => {
+        calls.push({ bin, args });
+        return { status: 0, signal: null, stdout: 'cargo 1.85.0\n', stderr: '' };
+      },
+    });
+    assert.equal(passRes.ok, true);
+    assert.equal(passRes.skipped, false);
+    assert.deepEqual(passRes.ranTargets, ['leaf-proc', 'desktop-tauri']);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls[1]?.args, ['test', '--locked', '--manifest-path', 'crates/leaf-proc/Cargo.toml']);
+    assert.deepEqual(calls[2]?.args, ['test', '--locked', '--manifest-path', 'apps/desktop/src-tauri/Cargo.toml', '--lib']);
+
+    // 2. When cargo test fails on desktop-tauri, runner MUST fail loudly with non-zero exit code.
+    let failIdx = 0;
+    const failRes = runRustTests({
+      cwd: REPO_ROOT,
+      log: () => {},
+      errorLog: () => {},
+      spawnSyncImpl: () => {
+        failIdx += 1;
+        if (failIdx === 3) return { status: 101, signal: null, stdout: '', stderr: 'test failed' };
+        return { status: 0, signal: null, stdout: '', stderr: '' };
+      },
+    });
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.exitCode, 101);
+    assert.equal(failRes.failedTarget, 'desktop-tauri');
+
+    // 3. Missing cargo skips gracefully by default, and fails closed when requireCargo=true.
+    const enoent = () => ({
+      status: null,
+      signal: null,
+      error: Object.assign(new Error('spawn cargo ENOENT'), { code: 'ENOENT' }),
+      stdout: '',
+      stderr: '',
+    });
+    const missingSoft = runRustTests({ cwd: REPO_ROOT, log: () => {}, errorLog: () => {}, spawnSyncImpl: enoent });
+    assert.equal(missingSoft.ok, true);
+    assert.equal(missingSoft.skipped, true);
+    const missingHard = runRustTests({
+      cwd: REPO_ROOT,
+      requireCargo: true,
+      log: () => {},
+      errorLog: () => {},
+      spawnSyncImpl: enoent,
+    });
+    assert.equal(missingHard.ok, false);
+    assert.equal(missingHard.exitCode, 1);
   });
 
   it('keeps production runtime error/restart copy clean Chinese without bilingual slash suffixes or contradictory restart prompts', () => {

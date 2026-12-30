@@ -29,7 +29,7 @@ export const DEFAULT_GIT_SYNC_TIMEOUT_MS = 60_000;
 
 const GIT_COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
-const SYMLINK_OR_SUBMODULE_MODE_RE = /^(?:(?:new|old) file mode (?:120000|160000)|index [0-9a-f]+\.\.[0-9a-f]+ (?:120000|160000))$/;
+const SYMLINK_OR_SUBMODULE_MODE_RE = /^(?:(?:(?:new|old|deleted) file mode|(?:new|old) mode) (?:120000|160000)|index [0-9a-f]+\.\.[0-9a-f]+ (?:120000|160000))$/;
 
 const SAFE_GIT_CONFIG_ARGS: readonly string[] = [
   '-c', 'core.hooksPath=' + (process.platform === 'win32' ? 'NUL' : '/dev/null'),
@@ -621,15 +621,53 @@ function stripDiffPrefix(rawPath: string, expectedPrefix: 'a/' | 'b/'): string {
   return stripped;
 }
 
-function assertSafePatchTarget(rawPath: string, expectedPrefix: 'a/' | 'b/' | null, workspaceDir?: string): void {
+function assertSafePatchTarget(rawPath: string, expectedPrefix: 'a/' | 'b/' | null, workspaceDir?: string): string {
   const candidate = expectedPrefix ? stripDiffPrefix(rawPath, expectedPrefix) : unquoteGitPath(rawPath);
-  if (candidate === '/dev/null') return;
+  if (candidate === '/dev/null') return candidate;
   const safe = assertSafeGitRelPath(candidate);
   if (workspaceDir) {
     const resolvedRoot = path.resolve(workspaceDir);
     const resolvedTarget = path.resolve(resolvedRoot, safe);
     if (resolvedTarget === resolvedRoot || !isPathWithinOrEqual(resolvedTarget, resolvedRoot)) {
       throw new Error(`remote_cas_git_sync_unsafe_patch: escapes workspace "${safe}"`);
+    }
+  }
+  return safe;
+}
+
+function assertSafeRelativeSymlinkTarget(targetPath: string, rawTarget: string, workspaceDir?: string): void {
+  if (!rawTarget || rawTarget.includes('\\') || rawTarget.includes('\0') || rawTarget.includes('\r') || rawTarget.includes('\n') ||
+      path.isAbsolute(rawTarget) || rawTarget.startsWith('~') || /^[A-Za-z]:/.test(rawTarget)) {
+    throw new Error('remote_cas_git_sync_unsafe_patch: unsafe symlink target');
+  }
+  const base = workspaceDir ? path.resolve(workspaceDir) : undefined;
+  if (!base) {
+    return;
+  }
+  const linkAbs = path.resolve(base, targetPath);
+  const resolved = path.resolve(path.dirname(linkAbs), rawTarget);
+  if (!isPathWithinOrEqual(resolved, base)) {
+    throw new Error('remote_cas_git_sync_unsafe_patch: symlink target escapes workspace');
+  }
+  // Existing targets and symlinked ancestors must remain inside the workspace.
+  try {
+    const real = fs.realpathSync.native(resolved);
+    if (!isPathWithinOrEqual(real, base)) throw new Error('remote_cas_git_sync_unsafe_patch: symlink target escapes workspace');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    let probe = path.dirname(resolved);
+    while (isPathWithinOrEqual(probe, base)) {
+      try {
+        if (!isPathWithinOrEqual(fs.realpathSync.native(probe), base)) {
+          throw new Error('remote_cas_git_sync_unsafe_patch: symlink target escapes workspace');
+        }
+        break;
+      } catch (ancestorErr) {
+        if ((ancestorErr as NodeJS.ErrnoException).code !== 'ENOENT') throw ancestorErr;
+        const parent = path.dirname(probe);
+        if (parent === probe) break;
+        probe = parent;
+      }
     }
   }
 }
@@ -639,7 +677,11 @@ function assertSafePatchTarget(rawPath: string, expectedPrefix: 'a/' | 'b/' | nu
  * Rejects path traversal (`..`), absolute paths, `.git` edits, symlink mode `120000`,
  * submodule mode `160000`, and oversized patches.
  */
-export function assertSafeGitPatch(patchBuf: Buffer, workspaceDir?: string): void {
+export function assertSafeGitPatch(
+  patchBuf: Buffer,
+  workspaceDir?: string,
+  opts?: { readonly allowRelativeSymlinks?: boolean },
+): void {
   if (patchBuf.byteLength > GIT_SYNC_MAX_PATCH_BYTES) {
     throw new Error(`remote_cas_git_sync_patch_too_large:${patchBuf.byteLength}`);
   }
@@ -647,10 +689,23 @@ export function assertSafeGitPatch(patchBuf: Buffer, workspaceDir?: string): voi
   const lines = text.split('\n');
   let inHeader = false;
   let sawDiffHeader = false;
+  let currentPath: string | undefined;
+  let symlinkMode = false;
+  let symlinkTarget: string | undefined;
+  const finishSymlink = (): void => {
+    if (!symlinkMode) return;
+    if (!opts?.allowRelativeSymlinks || !currentPath || !symlinkTarget) {
+      throw new Error('remote_cas_git_sync_unsafe_patch: symlink target missing or unsupported');
+    }
+    assertSafeRelativeSymlinkTarget(currentPath, symlinkTarget, workspaceDir);
+    symlinkMode = false;
+    symlinkTarget = undefined;
+  };
 
   for (const rawLine of lines) {
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
     if (line.startsWith('diff --git ')) {
+      finishSymlink();
       sawDiffHeader = true;
       inHeader = true;
       const rest = line.slice('diff --git '.length);
@@ -658,15 +713,20 @@ export function assertSafeGitPatch(patchBuf: Buffer, workspaceDir?: string): voi
       const quotedMatch = /^("(?:[^"\\]|\\.)+") ("(?:[^"\\]|\\.)+")$/.exec(rest);
       if (quotedMatch) {
         assertSafePatchTarget(quotedMatch[1]!, 'a/', workspaceDir);
-        assertSafePatchTarget(quotedMatch[2]!, 'b/', workspaceDir);
+        currentPath = assertSafePatchTarget(quotedMatch[2]!, 'b/', workspaceDir);
       } else {
         const splitIdx = rest.indexOf(' b/');
         if (splitIdx <= 0 || !rest.startsWith('a/')) {
           throw new Error('remote_cas_git_sync_unsafe_patch: malformed diff header');
         }
         assertSafePatchTarget(rest.slice(0, splitIdx), 'a/', workspaceDir);
-        assertSafePatchTarget(rest.slice(splitIdx + 1), 'b/', workspaceDir);
+        currentPath = assertSafePatchTarget(rest.slice(splitIdx + 1), 'b/', workspaceDir);
       }
+      continue;
+    }
+    if (symlinkMode && line.startsWith('+') && !line.startsWith('+++ ')) {
+      if (symlinkTarget !== undefined) throw new Error('remote_cas_git_sync_unsafe_patch: multiple symlink targets');
+      symlinkTarget = line.slice(1);
       continue;
     }
     if (!inHeader) continue;
@@ -675,7 +735,18 @@ export function assertSafeGitPatch(patchBuf: Buffer, workspaceDir?: string): voi
       continue;
     }
     if (SYMLINK_OR_SUBMODULE_MODE_RE.test(line)) {
-      throw new Error(`remote_cas_git_sync_unsafe_patch: forbidden file mode "${line}"`);
+      if (/160000/.test(line) || !opts?.allowRelativeSymlinks) {
+        throw new Error(`remote_cas_git_sync_unsafe_patch: forbidden file mode "${line}"`);
+      }
+      // An old/deleted 120000 mode does not require a symlink target. Only
+      // modes describing the final tree entry (or an index whose final mode
+      // remains 120000) should enter target validation. This permits safe
+      // symlink deletion/conversion without weakening the default rejection.
+      if (/^(?:new file mode|new mode|index [0-9a-f]+\.\.[0-9a-f]+) 120000$/.test(line)) {
+        symlinkMode = true;
+        symlinkTarget = undefined;
+      }
+      continue;
     }
     if (line.startsWith('--- ')) {
       const target = line.slice(4).split('\t')[0]!;
@@ -705,6 +776,8 @@ export function assertSafeGitPatch(patchBuf: Buffer, workspaceDir?: string): voi
     }
   }
 
+  finishSymlink();
+
   if (patchBuf.byteLength > 0 && !sawDiffHeader) {
     throw new Error('remote_cas_git_sync_unsafe_patch: missing diff --git header');
   }
@@ -719,6 +792,12 @@ export function parseGitSyncManifest(raw: unknown): GitSyncManifest | null {
     mode: 'bundle',
     baseCommit: obj.baseCommit,
   };
+  if (obj.workspaceSubdir !== undefined) {
+    if (typeof obj.workspaceSubdir !== 'string' || !obj.workspaceSubdir || obj.workspaceSubdir === '.' ||
+        obj.workspaceSubdir.startsWith('/') || obj.workspaceSubdir.includes('\\') ||
+        obj.workspaceSubdir.split('/').some((part) => !part || part === '.' || part === '..')) return null;
+    out.workspaceSubdir = obj.workspaceSubdir;
+  }
   if (obj.checkoutEol !== undefined) {
     if (obj.checkoutEol !== 'autocrlf' && obj.checkoutEol !== 'input' && obj.checkoutEol !== 'crlf') return null;
     out.checkoutEol = obj.checkoutEol;

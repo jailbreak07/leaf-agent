@@ -1234,11 +1234,6 @@ export async function syncActorsForRuntimeSettings(
         applied.push(actorEntry);
       } else {
         const msg = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
-        // Allow legacy lightweight mock tests where only `upsertActor` is stubbed with `UNSUPPORTED_OP`
-        // for non-workspace project runtime updates; ALWAYS fail closed on workspaceDir/root/patchActor errors (P0-01).
-        if (!patchedRootWorkDir && !canPatch && actorEntry.nextWorkDir === undefined && msg === 'UNSUPPORTED_OP') {
-          continue;
-        }
         // If a partial mutation still landed on this actor before read-back failed, include it in compensation.
         if (canReadBack) {
           try {

@@ -27,6 +27,75 @@ function makeTempDir(prefix: string): string {
 }
 
 describe('remote-cas workspace build-output exclusion and error detail preservation', () => {
+  it('keeps large workspaces complete, accounts for hardlinks, binds Git subdirectories, and validates tracked symlinks', async t => {
+    const tmp = makeTempDir('leaf-cas-scale-');
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    const cas = new LocalCasBlobStore({ rootDir: path.join(tmp, 'cas') });
+    const store: WorkspaceStore = { cas, excluded: [] };
+
+    const plain = path.join(tmp, 'plain');
+    fs.mkdirSync(plain, { recursive: true });
+    for (let index = 0; index < 300; index += 1) {
+      fs.writeFileSync(path.join(plain, `file-${String(index).padStart(3, '0')}.txt`), `${index}\n`);
+    }
+    const plainSnapshot = await packageWorkspaceAsync(store, plain);
+    assert.ok(plainSnapshot);
+    assert.equal(plainSnapshot.files.length, 300);
+    assert.equal(plainSnapshot.workspaceTruncation.truncated, false);
+
+    const hardlinks = path.join(tmp, 'hardlinks');
+    fs.mkdirSync(hardlinks, { recursive: true });
+    fs.writeFileSync(path.join(hardlinks, 'original.txt'), 'shared\n');
+    fs.linkSync(path.join(hardlinks, 'original.txt'), path.join(hardlinks, 'alias.txt'));
+    const hardlinkSnapshot = await packageWorkspaceAsync(store, hardlinks);
+    assert.ok(hardlinkSnapshot);
+    assert.equal(hardlinkSnapshot.workspaceTruncation.truncated, true);
+    assert.equal(hardlinkSnapshot.workspaceTruncation.omittedFiles, 2);
+    assert.match(hardlinkSnapshot.workspaceWarning ?? '', /hard-linked regular file/);
+
+    const repo = path.join(tmp, 'repo');
+    const web = path.join(repo, 'packages', 'web');
+    fs.mkdirSync(web, { recursive: true });
+    await execGitAsync(['init', '-q'], { cwd: repo });
+    await execGitAsync(['config', 'user.name', 'Leaf Test'], { cwd: repo });
+    await execGitAsync(['config', 'user.email', 'test@example.com'], { cwd: repo });
+    fs.writeFileSync(path.join(repo, 'README.md'), 'repo\n');
+    for (let index = 0; index < 300; index += 1) {
+      fs.writeFileSync(path.join(web, `module-${String(index).padStart(3, '0')}.ts`), `export const n = ${index};\n`);
+    }
+    await execGitAsync(['add', '.'], { cwd: repo });
+    await execGitAsync(['commit', '-qm', 'initial'], { cwd: repo });
+    const subdirSnapshot = await packageGitWorkspace(store, web);
+    assert.ok(subdirSnapshot);
+    assert.equal(subdirSnapshot.binding.root, fs.realpathSync(repo));
+    assert.equal(subdirSnapshot.gitSync.workspaceSubdir, 'packages/web');
+
+    const symlinkRepo = path.join(tmp, 'symlink-repo');
+    fs.mkdirSync(symlinkRepo, { recursive: true });
+    await execGitAsync(['init', '-q'], { cwd: symlinkRepo });
+    await execGitAsync(['config', 'user.name', 'Leaf Test'], { cwd: symlinkRepo });
+    await execGitAsync(['config', 'user.email', 'test@example.com'], { cwd: symlinkRepo });
+    fs.writeFileSync(path.join(symlinkRepo, 'target.txt'), 'target\n');
+    fs.writeFileSync(path.join(symlinkRepo, 'link.txt'), 'placeholder\n');
+    fs.writeFileSync(path.join(symlinkRepo, 'escape.txt'), 'placeholder\n');
+    await execGitAsync(['add', '.'], { cwd: symlinkRepo });
+    await execGitAsync(['commit', '-qm', 'initial'], { cwd: symlinkRepo });
+    fs.unlinkSync(path.join(symlinkRepo, 'link.txt'));
+    fs.symlinkSync('target.txt', path.join(symlinkRepo, 'link.txt'));
+    const safePatch = await packageGitWorkspace(store, symlinkRepo);
+    assert.ok(safePatch);
+    assert.ok(safePatch.gitSync.patchSha256);
+    fs.unlinkSync(path.join(symlinkRepo, 'link.txt'));
+    fs.writeFileSync(path.join(symlinkRepo, 'link.txt'), 'placeholder\n');
+    await execGitAsync(['checkout', '--', 'link.txt'], { cwd: symlinkRepo });
+    fs.unlinkSync(path.join(symlinkRepo, 'escape.txt'));
+    fs.symlinkSync('../outside', path.join(symlinkRepo, 'escape.txt'));
+    await assert.rejects(
+      () => packageGitWorkspace(store, symlinkRepo),
+      /remote_cas_git_sync_unsafe_patch: symlink target escapes workspace/,
+    );
+  });
+
   it('excludes heavy build artifact directories unless explicitly requested as an output path', () => {
     assert.equal(isExcludedBuildArtifactPath('target/debug/leaf'), true);
     assert.equal(isExcludedBuildArtifactPath('apps/desktop/src-tauri/target/release/bundle/app'), true);
