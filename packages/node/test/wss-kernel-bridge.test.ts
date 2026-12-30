@@ -9,6 +9,7 @@ import { performance } from 'node:perf_hooks';
 import { describe, it } from 'node:test';
 import { GatewayServer } from '../../gateway/src/index.ts';
 import { KernelClient, KernelServer, openKernelDb, type KernelDb } from '../../kernel/src/index.ts';
+import { resolveIpcEndpoint } from '../../platform/src/ipc-endpoint.ts';
 import {
   ControlPlaneWssServer,
   GatewayNodeWssBridge,
@@ -53,7 +54,7 @@ async function startRealStack(opts: { env?: NodeJS.ProcessEnv; nodeTokens?: Reco
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-i3519-'));
   const dbPath = path.join(tmpDir, 'state.db');
   const tracesDir = path.join(tmpDir, 'traces');
-  const socketPath = path.join(tmpDir, 'kernel.sock');
+  const socketPath = resolveIpcEndpoint({ dataDir: tmpDir, role: 'kernel' }).address;
 
   const kernelEnv = opts.env ?? {};
   const db = openKernelDb(dbPath);
@@ -119,7 +120,7 @@ async function startRealKernelEnv(): Promise<RealKernelEnv> {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-i3519-hard-'));
   const dbPath = path.join(tmpDir, 'state.db');
   const tracesDir = path.join(tmpDir, 'traces');
-  const socketPath = path.join(tmpDir, 'kernel.sock');
+  const socketPath = resolveIpcEndpoint({ dataDir: tmpDir, role: 'kernel' }).address;
 
   const db = openKernelDb(dbPath);
   const kernel = new KernelServer(db, {
@@ -1074,7 +1075,7 @@ describe('Review P1/P2 Hardening — Zero-Mock Regression Suite', () => {
 
   it('resets a timed-out acquisition before Kernel group commit and reconnects without a ghost attempt', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-queued-'));
-    const socketPath = path.join(dir, 'kernel.sock');
+    const socketPath = resolveIpcEndpoint({ dataDir: dir, role: 'kernel' }).address;
     const db = openKernelDb(path.join(dir, 'state.db'));
     const kernel = new KernelServer(db, { socketPath, tracesDir: path.join(dir, 'traces'), groupCommitMs: 200 });
     const client = new LazyKernelUdsRpcClient(socketPath, 2_000);
@@ -1494,7 +1495,7 @@ describe('node.hello appVersion and nodeSha propagation + legacy backward compat
   it('propagates appVersion and nodeSha from node.hello to Kernel.NodeRegistry while keeping legacy nodes without version fields 100% compatible', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-i4650-hello-ver-'));
     const dbPath = path.join(tmp, 'state.db');
-    const socketPath = path.join(tmp, 'kernel.sock');
+    const socketPath = resolveIpcEndpoint({ dataDir: tmp, role: 'kernel' }).address;
     const kdb = openKernelDb(dbPath);
     const kernel = new KernelServer(kdb, { socketPath });
     await kernel.start();
@@ -1566,7 +1567,7 @@ describe('node.hello completing state propagation across Kernel+Gateway restart'
   it('propagates state=completing to Kernel reconcile_node, adopts lease with completing=true on kernel_restart_mid_turn, and keeps genuine cancels already_cancelled', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-i4997-bridge-'));
     const dbPath = path.join(tmp, 'state.db');
-    const socketPath = path.join(tmp, 'kernel.sock');
+    const socketPath = resolveIpcEndpoint({ dataDir: tmp, role: 'kernel' }).address;
     const pendingRoot = path.join(tmp, 'node-state');
     const kdb = openKernelDb(dbPath);
     let kernel = new KernelServer(kdb, { socketPath });

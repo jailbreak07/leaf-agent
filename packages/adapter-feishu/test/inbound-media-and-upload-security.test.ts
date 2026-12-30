@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { GatewayServer } from '../../gateway/src/index.ts';
 import { KernelServer, openKernelDb, type KernelDb } from '../../kernel/src/index.ts';
+import { resolveIpcEndpoint } from '../../platform/src/ipc-endpoint.ts';
 import { loadFeishuConfigFromEnv, normalizeUploadRoots, parseFeishuUploadRoots, resolveFeishuConfig } from '../src/config.ts';
 import { FeishuAdapter, FeishuApiClient, feishuControlPlugin } from '../src/index.ts';
 import { FeishuMediaValidationError } from '../src/api-client.ts';
@@ -517,7 +518,7 @@ describe('Feishu inbound Markdown image syntax, Windows drive-colon roots, and b
   it('generates standard Markdown ![alt](/api/attachments/file) for inbound images, preserves post text+image, normalizes .., and serves end-to-end via Gateway', async () => {
     const dbPath = path.join(tmpDir, 'state.db');
     const tracesDir = path.join(tmpDir, 'traces');
-    const socketPath = path.join(tmpDir, 'kernel.sock');
+    const socketPath = resolveIpcEndpoint({ dataDir: tmpDir, role: 'kernel' }).address;
     fs.mkdirSync(tracesDir, { recursive: true });
 
     const kernelDb: KernelDb = openKernelDb(dbPath);
@@ -869,7 +870,7 @@ describe('Feishu inbound media (video), audio (voice), and post embedded {tag:"m
 
     const dbPath = path.join(tmpDir, 'state.db');
     const tracesDir = path.join(tmpDir, 'traces');
-    const sockPath = path.join(tmpDir, 'kernel.sock');
+    const sockPath = resolveIpcEndpoint({ dataDir: tmpDir, role: 'kernel' }).address;
     const attachDir = path.join(tmpDir, 'attachments');
     fs.mkdirSync(tracesDir, { recursive: true });
     fs.mkdirSync(attachDir, { recursive: true });

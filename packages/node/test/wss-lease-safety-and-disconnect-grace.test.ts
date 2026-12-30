@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { KernelServer, openKernelDb } from '../../kernel/src/index.ts';
+import { resolveIpcEndpoint } from '../../platform/src/ipc-endpoint.ts';
 import { ControlPlaneWssServer, decodeFrame, encodeFrame, GatewayNodeWssBridge, generateNodeEd25519Keypair, LazyKernelUdsRpcClient, LeafNodeClient, type LeaseReconcileDirective, PROTOCOL_VERSION, type TransportConnection } from '../src/index.ts';
 import { createDeferred } from './helpers/async.ts';
 import { createTcpProxy, makeScope, openRawWs } from './helpers/wss.ts';
@@ -115,7 +116,7 @@ describe("Handshake pre-commit verification and lease safety", () => {
     it('1) checks verifyNodeActive BEFORE any Kernel write so a revoked LeafSig hello never registers or releases active worktree_leases', async () => {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-i5193-revoked-hello-'));
       const db = openKernelDb(path.join(tmpDir, 'kernel.sqlite'));
-      const sockPath = path.join(tmpDir, 'kernel.sock');
+      const sockPath = resolveIpcEndpoint({ dataDir: tmpDir, role: 'kernel' }).address;
       const kernel = new KernelServer(db, {
         socketPath: sockPath,
         groupCommitMs: 1,
@@ -252,7 +253,7 @@ describe("Handshake pre-commit verification and lease safety", () => {
     it('2) aborted duplicate handshake (mid-hello TCP drop & mid-register revocation) never releases connA active worktree_leases, and gates dispatchTurn until control.hello_ack', async () => {
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-i5193-abort-lease-'));
       const db = openKernelDb(path.join(tmpDir, 'kernel.sqlite'));
-      const sockPath = path.join(tmpDir, 'kernel.sock');
+      const sockPath = resolveIpcEndpoint({ dataDir: tmpDir, role: 'kernel' }).address;
       const kernel = new KernelServer(db, {
         socketPath: sockPath,
         groupCommitMs: 1,

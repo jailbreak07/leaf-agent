@@ -118,9 +118,17 @@ process.on('exit', () => {
   const entryUrl = pathToFileURL(absEntry).href;
   const evalScript = `const mod = await import(${JSON.stringify(entryUrl)});\n${verifySnippet}\n`;
 
+  const nodeArgs = [
+    ...(relEntryPath.endsWith('.ts') ? ['--conditions=@leaf/source'] : []),
+    '--import',
+    pathToFileURL(preloadPath).href,
+    '--input-type=module',
+    '-e',
+    evalScript,
+  ];
   const res = spawnSync(
     process.execPath,
-    ['--import', pathToFileURL(preloadPath).href, '--input-type=module', '-e', evalScript],
+    nodeArgs,
     {
       cwd: REPO_ROOT,
       env: makeIsolatedEnv(dir, reportPath),
@@ -274,7 +282,7 @@ describe('@leaf/adapter-feishu and @leaf/runner narrow subpath load-graph regres
       ['packages/runner/src/pi-core/key-pool.ts', 55],
       ['packages/runner/src/pi-core/provider.ts', 65],
       ['packages/runner/src/provider-error-classifier.ts', 6],
-      ['packages/runner/src/provider-keys-resolver.ts', 10],
+      ['packages/runner/src/provider-keys-resolver.ts', 12],
       ['packages/runner/src/live-context-telemetry.ts', 10],
       ['packages/runner/src/boundary-client.ts', 12],
       ['packages/runner/src/release-turn-outcome.ts', 14],

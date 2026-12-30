@@ -175,6 +175,17 @@ describe('@leaf/node git-sync security validators & async git runner', () => {
       '',
     ].join('\n'));
     assert.doesNotThrow(() => assertSafeGitPatch(converted, workspace, { allowRelativeSymlinks: true }));
+
+    // Also verify symlinked workspace roots (e.g. macOS /var -> /private/var) accept safe relative symlinks and still block escapes.
+    const linkedParent = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-git-link-root-'));
+    t.after(() => fs.rmSync(linkedParent, { recursive: true, force: true }));
+    const linkedWorkspace = path.join(linkedParent, 'ws-link');
+    fs.symlinkSync(workspace, linkedWorkspace);
+    assert.doesNotThrow(() => assertSafeGitPatch(safeAdded, linkedWorkspace, { allowRelativeSymlinks: true }));
+    assert.throws(
+      () => assertSafeGitPatch(escaped, linkedWorkspace, { allowRelativeSymlinks: true }),
+      /symlink target escapes workspace/,
+    );
   });
 
   it('strictly parses GitSyncManifest and rejects invalid SHAs or unsafe untracked paths', () => {

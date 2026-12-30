@@ -647,6 +647,12 @@ function assertSafeRelativeSymlinkTarget(targetPath: string, rawTarget: string, 
   if (!base) {
     return;
   }
+  let realBase = base;
+  try {
+    realBase = fs.realpathSync.native(base);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
   const linkAbs = path.resolve(base, targetPath);
   const resolved = path.resolve(path.dirname(linkAbs), rawTarget);
   if (!isPathWithinOrEqual(resolved, base)) {
@@ -655,13 +661,13 @@ function assertSafeRelativeSymlinkTarget(targetPath: string, rawTarget: string, 
   // Existing targets and symlinked ancestors must remain inside the workspace.
   try {
     const real = fs.realpathSync.native(resolved);
-    if (!isPathWithinOrEqual(real, base)) throw new Error('remote_cas_git_sync_unsafe_patch: symlink target escapes workspace');
+    if (!isPathWithinOrEqual(real, realBase)) throw new Error('remote_cas_git_sync_unsafe_patch: symlink target escapes workspace');
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     let probe = path.dirname(resolved);
     while (isPathWithinOrEqual(probe, base)) {
       try {
-        if (!isPathWithinOrEqual(fs.realpathSync.native(probe), base)) {
+        if (!isPathWithinOrEqual(fs.realpathSync.native(probe), realBase)) {
           throw new Error('remote_cas_git_sync_unsafe_patch: symlink target escapes workspace');
         }
         break;

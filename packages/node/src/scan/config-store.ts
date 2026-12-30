@@ -257,6 +257,15 @@ export interface HotSyncWssClientLike {
 }
 
 
+function readConfigStatSignature(filePath: string): string | null {
+  try {
+    const st = fs.statSync(filePath);
+    return `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+  } catch {
+    return null;
+  }
+}
+
 export interface NodeCapabilitiesWatcherOptions {
   configPath?: string;
   homeDir?: string;
@@ -329,9 +338,27 @@ export class NodeCapabilitiesWatcher {
       // Linux can exhaust the per-user inotify quota even with file descriptors available.
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== 'EMFILE' && code !== 'ENOSPC') throw err;
-      const onChange = () => this.scheduleSync();
+      const initialSig = readConfigStatSignature(this.configPath);
+      let sawWatchFileEvent = false;
+      const onChange = () => {
+        sawWatchFileEvent = true;
+        this.scheduleSync();
+      };
       fs.watchFile(this.configPath, { persistent: false, interval: 500 }, onChange);
-      this.stopWatching = () => fs.unwatchFile(this.configPath, onChange);
+      // `fs.watchFile` captures its baseline stat asynchronously on the libuv threadpool,
+      // so a write immediately after `start()` can be absorbed into that baseline and never
+      // emit an event. Re-check once against the synchronous pre-watch snapshot.
+      const startupCheckTimer = setTimeout(() => {
+        if (this.closed || sawWatchFileEvent) return;
+        if (readConfigStatSignature(this.configPath) !== initialSig) {
+          this.scheduleSync();
+        }
+      }, 50);
+      startupCheckTimer.unref?.();
+      this.stopWatching = () => {
+        clearTimeout(startupCheckTimer);
+        fs.unwatchFile(this.configPath, onChange);
+      };
       this.onError?.(err);
     }
   }

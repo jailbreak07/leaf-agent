@@ -678,7 +678,7 @@ process.exit(0);\n`,
     try {
       srv1 = await startWss(0);
       const port = srv1.port;
-      child = spawn(process.execPath, [scriptPath], {
+      child = spawn(process.execPath, ['--conditions=@leaf/source', scriptPath], {
         env: { PATH: process.env.PATH ?? '', TEST_NODE_ID: nodeId, TEST_WS_URL: `ws://127.0.0.1:${port}/ws/node`, TEST_TOKEN: token },
         stdio: ['ignore', 'pipe', 'pipe'],
       });

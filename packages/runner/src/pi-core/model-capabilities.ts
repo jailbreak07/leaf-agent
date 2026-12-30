@@ -1,7 +1,7 @@
 // Canonical model capability metadata for API-direct providers:
 // reasoning support, output token hard caps, default context windows, and vendor effort/thinking mappings.
 
-import { isLoopbackBaseUrl } from './pi-ai-loader.ts';
+import { isLoopbackBaseUrl } from '../../../platform/src/provider-url.ts';
 import { extractBareModelId, stripApiModelPrefix, type PiApiName } from '../../../platform/src/model-effort.ts';
 export {
   DEFAULT_THINKING_BUDGETS, isReasoningModel, resolveGoogleThinkingOption, resolveOpenAiReasoningEffort,

@@ -1095,7 +1095,7 @@ describe("Windows shim resolution, UNC lookup, and POSIX detached child reaping"
         ));
         assert.equal(events.at(-1)?.type, 'completed');
         assert.equal(captured.stdin, prompt);
-        assert.ok(captured.paths.at(-1)?.split(':')[0] === cliDir);
+        assert.equal(fs.realpathSync(captured.paths.at(-1)!.split(':')[0]!), fs.realpathSync(cliDir));
       } finally {
         rmTmpDir(root);
       }

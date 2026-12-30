@@ -1499,7 +1499,7 @@ it('official CLIs advertise only enforceable sandbox modes and map full access t
     const codex = registry.get('codex')!;
     const realDeliverablesParent = path.join(dir, 'real-deliverables');
     const symlinkedParent = path.join(dir, 'symlinked-deliverables');
-    const deliverablesDir = path.join(symlinkedParent, 'I4386');
+    const deliverablesDir = path.join(symlinkedParent, 'I1');
     fs.mkdirSync(realDeliverablesParent, { recursive: true });
     fs.symlinkSync(realDeliverablesParent, symlinkedParent);
     const calls: Array<{ args: readonly string[]; env?: NodeJS.ProcessEnv }> = [];
@@ -1513,7 +1513,7 @@ it('official CLIs advertise only enforceable sandbox modes and map full access t
       { homeDir: dir, platform: 'darwin', env: { HOME: dir, PATH: dir }, runCommand },
     ));
     assert.equal((await events).at(-1)?.type, 'completed');
-    const expectedRoot = path.join(realDeliverablesParent, 'I4386');
+    const expectedRoot = path.join(fs.realpathSync(realDeliverablesParent), 'I1');
     assert.ok(calls[0]?.args.includes(`sandbox_workspace_write.writable_roots=${JSON.stringify([expectedRoot])}`));
     assert.equal(calls[0]?.env?.LEAF_DELIVERABLES_DIR, deliverablesDir);
   } finally {
@@ -1882,7 +1882,7 @@ describe('Provider descriptor alignment across @leaf/node scan, setup, doctor, a
 
       const kimi = scanned.find((entry) => entry.id === 'kimi');
       assert.equal(kimi?.found, true);
-      assert.equal(kimi?.binaryPath, path.join(binDir, 'kimi-code'));
+      assert.equal(kimi?.binaryPath, fs.realpathSync(path.join(binDir, 'kimi-code')));
       assert.equal(kimi?.authStatus, 'unknown');
       assert.equal(kimi?.hasCredentialFile, false);
 

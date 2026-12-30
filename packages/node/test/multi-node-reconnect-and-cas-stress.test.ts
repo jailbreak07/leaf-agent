@@ -6,6 +6,7 @@ import type net from 'node:net';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { GatewayServer } from '../../gateway/src/index.ts';
+import { resolveIpcEndpoint } from '../../platform/src/ipc-endpoint.ts';
 import {
   KernelClient,
   KernelServer,
@@ -114,7 +115,7 @@ async function startRealBridgeStack(opts: {
   const tmpDir = makeTmpDir(opts.prefix ?? 'leaf-i3519-stress-');
   const dbPath = path.join(tmpDir, 'state.db');
   const tracesDir = path.join(tmpDir, 'traces');
-  const socketPath = path.join(tmpDir, 'kernel.sock');
+  const socketPath = resolveIpcEndpoint({ dataDir: tmpDir, role: 'kernel' }).address;
   const worktreesDir = path.join(tmpDir, 'worktrees');
   fs.mkdirSync(tracesDir, { recursive: true });
   fs.mkdirSync(worktreesDir, { recursive: true });
@@ -222,7 +223,7 @@ describe('Multi-Node Bridge Offline Stress & Boundary Regression Suite', () => {
       const completions = new Map<string, TurnCompleteFrame[]>();
       const bridgeTmp = makeTmpDir('leaf-i3519-storm-');
       const dbPath = path.join(bridgeTmp, 'state.db');
-      const socketPath = path.join(bridgeTmp, 'kernel.sock');
+      const socketPath = resolveIpcEndpoint({ dataDir: bridgeTmp, role: 'kernel' }).address;
       const db = openKernelDb(dbPath);
       const kernel = new KernelServer(db, {
         socketPath,
@@ -641,7 +642,7 @@ describe('Multi-Node Bridge Offline Stress & Boundary Regression Suite', () => {
       let serverNow = 1_000_000;
       const tmpDir = makeTmpDir('leaf-i3519-hb-');
       const db = openKernelDb(path.join(tmpDir, 'state.db'));
-      const sockPath = path.join(tmpDir, 'kernel.sock');
+      const sockPath = resolveIpcEndpoint({ dataDir: tmpDir, role: 'kernel' }).address;
       const kernel = new KernelServer(db, {
         socketPath: sockPath,
         tracesDir: path.join(tmpDir, 'traces'),
@@ -1452,7 +1453,7 @@ describe('Multi-Node Bridge Offline Stress & Boundary Regression Suite', () => {
       const tmpDir = makeTmpDir(opts.prefix);
       const dbPath = path.join(tmpDir, 'state.db');
       const tracesDir = path.join(tmpDir, 'traces');
-      const socketPath = path.join(tmpDir, 'kernel.sock');
+      const socketPath = resolveIpcEndpoint({ dataDir: tmpDir, role: 'kernel' }).address;
       const worktreesDir = path.join(tmpDir, 'worktrees');
       fs.mkdirSync(tracesDir, { recursive: true });
       fs.mkdirSync(worktreesDir, { recursive: true });

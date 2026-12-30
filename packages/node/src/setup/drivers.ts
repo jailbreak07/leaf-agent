@@ -2126,14 +2126,33 @@ export function formatUnsupportedSandboxMessage(input: {
 const MAX_CLI_AUTH_QUARANTINE_ENTRIES = 64;
 const cliRuntimeAuthFailureQuarantine = new Map<string, number>();
 
+function canonicalizePathForQuarantineKey(rawPath: string, platform: NodeJS.Platform): string {
+  if (platform === 'win32') {
+    const normalized = path.win32.normalize(rawPath);
+    if (process.platform === 'win32') {
+      try {
+        return fs.realpathSync.native(normalized).toLowerCase();
+      } catch {
+        // Fall back to lexical normalization when path does not exist on host.
+      }
+    }
+    return normalized.toLowerCase();
+  }
+  const resolved = path.resolve(rawPath);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
 function buildCliAuthQuarantineKey(
   driverId: CliDriverSpec['id'],
   binaryPath: string,
   ctx: DiscoveryContext,
 ): string {
-  const normBin =
-    ctx.platform === 'win32' ? path.win32.normalize(binaryPath).toLowerCase() : path.resolve(binaryPath);
-  const normHome = ctx.platform === 'win32' ? ctx.homeDir.toLowerCase() : ctx.homeDir;
+  const normBin = canonicalizePathForQuarantineKey(binaryPath, ctx.platform);
+  const normHome = canonicalizePathForQuarantineKey(ctx.homeDir, ctx.platform);
   return `${driverId}|${ctx.platform}|${normBin}|${normHome}`;
 }
 
