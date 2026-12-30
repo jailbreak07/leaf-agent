@@ -19,7 +19,6 @@ import { asObj } from './runner-primitives.ts';
 import type { ActorRecord, InboxRecord, ReadOnlyLocalStore } from './store-ro.ts';
 
 export interface DelegateExecutionOptions {
-  readonly goals?: boolean;
   readonly subagents?: boolean;
   readonly effort?: AgyEffortLevel;
   readonly timeoutMs?: number;
@@ -29,7 +28,6 @@ export interface DelegateExecutionOptions {
 
 function parseDelegateOptionsPayload(payload: Record<string, unknown> | null | undefined): DelegateExecutionOptions {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return {};
-  const goals = typeof payload.goals === 'boolean' ? payload.goals : undefined;
   const subagents = typeof payload.subagents === 'boolean' ? payload.subagents : undefined;
   const effort = normalizeAgyEffort(payload.effort);
   const rawTimeout = payload.timeoutMs;
@@ -40,7 +38,6 @@ function parseDelegateOptionsPayload(payload: Record<string, unknown> | null | u
   const role = normalizePolicyRoleName(payload.role);
   const sandboxMode = normalizePolicySandboxMode(payload.sandboxMode);
   return {
-    ...(goals !== undefined ? { goals } : {}),
     ...(subagents !== undefined ? { subagents } : {}),
     ...(effort !== undefined ? { effort } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
@@ -68,7 +65,7 @@ function isAuthoritativeDelegateProvisioner(
 }
 
 /**
- * Resolves persistent Turn-1 delegate execution options (`goals`, `subagents`, `effort`, `timeoutMs`)
+ * Resolves persistent Turn-1 delegate execution options (`subagents`, `effort`, `timeoutMs`)
  * from authoritative `delegate`/`goal` inbox rows, checking `peekedInbox` first and falling back
  * to `store.db` so Turn 2+ follow-ups preserve the worker's configured native options.
  */

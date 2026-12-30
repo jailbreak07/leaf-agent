@@ -739,7 +739,7 @@ describe('Issue dependency RBAC, wait.register & privileged control-plane authz'
     }
   });
 
-  it('enforces requirePlatformCaller on scheduler.setDraining, issue.owner_state, inbox.seen, engine.halt, engine.reset, and release.record_turn_outcome', async () => {
+  it('enforces requirePlatformCaller on issue.owner_state, inbox.seen, engine.halt, engine.reset, and release.record_turn_outcome', async () => {
     const h = await startTestKernel({ prefix: 'leaf-sec-priv-rpcs-', serverOptions: { groupCommitMs: 1 } });
     try {
       await seedActors(h.client, { workers: ['worker-1'] });
@@ -759,7 +759,6 @@ describe('Issue dependency RBAC, wait.register & privileged control-plane authz'
       for (const caller of nonRootCallers) {
         for (const req of [
           { op: 'runner.drain' },
-          { op: 'scheduler.setDraining', draining: true, ttlMs: 30_000 },
           { op: 'issue.owner_state', issueId: 'I101', lastReadSeq: posted.inboxSeq, starred: true },
           { op: 'inbox.seen', seqs: [posted.inboxSeq] },
           { op: 'engine.halt', engine: 'delegate:agy', reason: 'spoofed_halt' },
@@ -774,7 +773,6 @@ describe('Issue dependency RBAC, wait.register & privileged control-plane authz'
         }
       }
 
-      assert.equal(h.server.scheduler.getMetrics().draining, false);
       assert.equal(h.db.raw.prepare(`SELECT issue_id FROM owner_issue_state WHERE issue_id = 'I101'`).get(), undefined);
       assert.equal(
         (h.db.raw.prepare(`SELECT console_seen_at FROM inbox WHERE seq = ?`).get(posted.inboxSeq) as { console_seen_at: number | null }).console_seen_at,
@@ -784,8 +782,6 @@ describe('Issue dependency RBAC, wait.register & privileged control-plane authz'
       assert.equal(Number((h.db.raw.prepare(`SELECT COUNT(*) AS cnt FROM release_turn_outcomes`).get() as { cnt: number }).cnt), 0);
 
       for (const allowedCaller of [{ callerActorId: 'agent1' }, { callerActorId: 'root' }, {}]) {
-        assert.equal((await h.client.request<{ draining: boolean }>({ op: 'scheduler.setDraining', draining: true, ttlMs: 30_000, ...allowedCaller } as never)).draining, true);
-        assert.equal((await h.client.request<{ draining: boolean }>({ op: 'scheduler.setDraining', draining: false, ...allowedCaller } as never)).draining, false);
         const ownerState = await h.client.request<{ issueId: string; starred: boolean }>({ op: 'issue.owner_state', issueId: 'I101', starred: true, ...allowedCaller } as never);
         assert.equal(ownerState.issueId, 'I101');
         assert.equal(ownerState.starred, true);

@@ -208,9 +208,9 @@ describe("ConversationsPage (/chat slim layout, persisted panels & inline rename
 	it("buildActorIssueIndex matches issuesForActor semantics and avoids O(N^2) work when collapsed or searching large actor sets", () => {
 		localStorage.setItem("leaf.chat.treeOpen", "false");
 		const rootActor: WireActor = { id: "agent1", name: "Leaf Agent", kind: "root", status: "idle", updatedAt: NOW };
-		const projActor: WireActor = { id: "proj-1", name: "Console Line", kind: "project", status: "running", parentId: "agent1", updatedAt: NOW - 1_000 };
-		const workerA: WireActor = { id: "w-a", name: "Worker A", kind: "worker", status: "running", parentId: "proj-1", projectId: "proj-1", issueId: "I100", updatedAt: NOW - 2_000 };
-		const workerB: WireActor = { id: "w-b", name: "Worker B", kind: "worker", status: "idle", parentId: "agent1", projectId: "proj-1", updatedAt: NOW - 3_000 };
+		const leadWorker: WireActor = { id: "w-lead", name: "Console Lead", kind: "worker", status: "running", parentId: "agent1", updatedAt: NOW - 1_000 };
+		const workerA: WireActor = { id: "w-a", name: "Worker A", kind: "worker", status: "running", parentId: "w-lead", issueId: "I100", updatedAt: NOW - 2_000 };
+		const workerB: WireActor = { id: "w-b", name: "Worker B", kind: "worker", status: "idle", parentId: "w-lead", updatedAt: NOW - 3_000 };
 		const extraWorkers: WireActor[] = Array.from({ length: 1_200 }, (_, i) => ({
 			id: `w-hist-${i}`,
 			name: `Worker Hist ${i}`,
@@ -220,10 +220,10 @@ describe("ConversationsPage (/chat slim layout, persisted panels & inline rename
 			issueId: `I${2000 + (i % 80)}`,
 			updatedAt: NOW - (i + 10) * 1_000,
 		}));
-		const actors: WireActor[] = [rootActor, projActor, workerA, workerB, ...extraWorkers];
+		const actors: WireActor[] = [rootActor, leadWorker, workerA, workerB, ...extraWorkers];
 		const issues: WireIssueSummary[] = [
 			{ id: "I100", title: "Direct worker issue", state: "in_progress", priority: 1, assigneeId: "root", updatedAt: NOW - 100, hasArtifacts: false, artifactCount: 0, sources: [] },
-			{ id: "I101", title: "Project owned issue", state: "todo", priority: 2, projectId: "proj-1", updatedAt: NOW - 200, hasArtifacts: false, artifactCount: 0, sources: [] },
+			{ id: "I101", title: "Lead worker owned issue", state: "todo", priority: 2, assigneeId: "w-lead", updatedAt: NOW - 200, hasArtifacts: false, artifactCount: 0, sources: [] },
 			{ id: "I102", title: "Child worker issue", state: "in_progress", priority: 1, assigneeId: "w-b", updatedAt: NOW - 300, hasArtifacts: false, artifactCount: 0, sources: [] },
 			{ id: "I103", title: "Root assigned issue", state: "todo", priority: 2, assigneeId: "agent1", updatedAt: NOW - 400, hasArtifacts: false, artifactCount: 0, sources: [] },
 			...Array.from({ length: 80 }, (_, i): WireIssueSummary => ({
@@ -240,19 +240,19 @@ describe("ConversationsPage (/chat slim layout, persisted panels & inline rename
 		];
 
 		const index = buildActorIssueIndex(actors, issues);
-		for (const actor of [rootActor, projActor, workerA, workerB, extraWorkers[42]!]) {
+		for (const actor of [rootActor, leadWorker, workerA, workerB, extraWorkers[42]!]) {
 			expect(index.getIssuesForActor(actor).map((i) => i.id)).toEqual(
 				issuesForActor(actor, actors, issues).map((i) => i.id),
 			);
 		}
 		expect(index.getPrimaryIssue(workerA)?.id).toBe("I100");
-		expect(index.getPrimaryIssue(projActor)?.id).toBe("I101");
+		expect(index.getPrimaryIssue(leadWorker)?.id).toBe("I101");
 
 		const store = makeStoreBase({ epoch: "ep-i4617", serverTime: NOW, actors, openIssues: issues });
 		act(() => {
 			root.render(
 				<ConversationsPage
-					actorId="proj-1"
+					actorId="w-lead"
 					store={store}
 					onSelectActor={() => {}}
 					onOpenIssue={() => {}}
@@ -278,8 +278,8 @@ describe("ConversationsPage (/chat slim layout, persisted panels & inline rename
 					seq: 100 + step,
 					op: "upsert",
 					entityType: "actor",
-					entityId: "proj-1",
-					payload: { ...projActor, updatedAt: NOW + step * 1_000 },
+					entityId: "w-lead",
+					payload: { ...leadWorker, updatedAt: NOW + step * 1_000 },
 				});
 			});
 		}

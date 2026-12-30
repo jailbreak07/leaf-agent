@@ -189,7 +189,7 @@ describe('@leaf/node protocol', () => {
     );
   });
 
-  it('validates and round-trips turn.assign effort, goals, and subagents fields', () => {
+  it('validates and round-trips turn.assign effort and subagents fields', () => {
     for (const effort of ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'persistent'] as const) {
       const frame = validateFrame({
         type: 'turn.assign',
@@ -199,14 +199,12 @@ describe('@leaf/node protocol', () => {
         actionScope: 'actor_turn: kind=worker actor=w1',
         model: 'delegate:codex/gpt-5.4',
         effort,
-        goals: effort === 'persistent',
         subagents: false,
         timeoutMs: 900_000,
         ts: 1,
       });
       assert.equal(frame.type, 'turn.assign');
       assert.equal(frame.effort, effort);
-      assert.equal(frame.goals, effort === 'persistent');
       assert.equal(frame.subagents, false);
       const roundTripped = decodeFrame(encodeFrame(frame));
       assert.deepEqual(roundTripped, frame);

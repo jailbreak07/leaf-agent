@@ -133,17 +133,15 @@ export function normalizeWireIssueSummary(raw: unknown, opts: { fallbackId?: str
 	const artifactTabs = extractRawArtifactTabs(base, fb);
 	const hasArtifacts = Boolean(get("hasArtifacts") || fb?.hasArtifacts || artifactTabs.length > 0);
 	const artifactCount = artifactTabs.length > 0 ? artifactTabs.length : (pickNumber(get("artifactCount"), fb?.artifactCount) ?? 0);
-	const projectStatus = pickNullableString(get("projectStatus"), fb?.projectStatus);
-	const projectHeld = get("projectHeld") === true || projectStatus === "held" || fb?.projectHeld === true;
 	const sources = Array.isArray(base?.sources) ? base.sources.filter((s): s is string => typeof s === "string") : (fb?.sources ?? []);
 	const summary: WireIssueSummary = {
 		id, title: scrubRootName(pickString(get("title"), fb?.title) ?? id),
 		status: pickString(get("status"), fb?.status) ?? state, state, priority: pickNumber(get("priority"), fb?.priority) ?? 2,
-		...definedFields({ num, column, projectId, assigneeId, parentId, createdBy, projectStatus, createdAt,
+		...definedFields({ num, column, projectId, assigneeId, parentId, createdBy, createdAt,
 			deferUntil, defer_until: deferUntil, ownerSignal: isOwnerSignal(rawSig) ? rawSig : undefined, notifyAt, tabSeenAt, meta,
 			openRequestCount: pickNumber(get("openRequestCount")),
 			participants: participants.length ? participants : undefined, artifactTabs: artifactTabs.length ? artifactTabs : undefined,
-			projectHeld: projectHeld || undefined, bodyPreview: rawPreview ? normalizeEscapedNewlines(rawPreview) : undefined }),
+			bodyPreview: rawPreview ? normalizeEscapedNewlines(rawPreview) : undefined }),
 		updatedAt, hasArtifacts, artifactCount, sources,
 		latestReceipt: normalizeReceipt((get("latestReceipt") as WireIssueSummary["latestReceipt"]) ?? fb?.latestReceipt) ?? null,
 	};

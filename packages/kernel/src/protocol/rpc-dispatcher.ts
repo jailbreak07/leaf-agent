@@ -659,24 +659,6 @@ export async function dispatchKernelRequest(
       return deps.registerRunnerHello(connId, runnerId, req.maxConcurrency);
     }
 
-    case 'scheduler.setDraining': {
-      requirePlatformCaller(
-        deps.ctx.db.raw,
-        extractCallerIdentity(req),
-        'scheduler.setDraining',
-      );
-      const rawTtl = req.ttlMs;
-      if (
-        rawTtl !== undefined &&
-        (typeof rawTtl !== 'number' || !Number.isFinite(rawTtl) || rawTtl <= 0)
-      ) {
-        const err = new Error(`Invalid draining ttlMs: ${String(rawTtl)}`) as Error & { code: string };
-        err.code = 'INVALID_ARGUMENT';
-        throw err;
-      }
-      return deps.scheduler.setDraining(Boolean(req.draining), rawTtl !== undefined ? { ttlMs: rawTtl } : undefined);
-    }
-
     case 'turn.recover_remote_receipt':
     case 'turn.acquire': {
       registerWakeupSubscriberConn(deps, connId, 'recovery_only');

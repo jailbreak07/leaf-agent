@@ -86,7 +86,6 @@ export interface PersistentCliSessionHandle {
   readonly worktreeRoot: string;
   readonly model?: string | null;
   readonly effort?: string | null;
-  readonly goals?: boolean | null;
   readonly subagents?: boolean | null;
   readonly sandboxMode?: string | null;
   readonly permissionMode?: string | null;

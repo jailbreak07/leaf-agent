@@ -831,7 +831,6 @@ export async function runHarnessTurn(
       rawCli, hasEffectiveModelForFamily ? effectiveModelForFamily ?? '' : cliModel ?? '',
       requestedEffort, probeWorkspace ? path.resolve(probeWorkspace) : cwd, env,
     );
-    const effectiveGoals = params.goals ?? delegateExecOpts.goals;
     const effectiveSubagents = params.subagents ?? delegateExecOpts.subagents;
     const effectiveHardTimeoutMs = delegateExecOpts.timeoutMs ?? params.timeoutMs;
     const priorIncompatibleContinuation = isDelegate
@@ -950,7 +949,7 @@ export async function runHarnessTurn(
     });
     // OAR usage can be cumulative or arrive only at settlement. Count live tool
     // starts across segments and failovers, independent of the capped step log.
-    const longRunning = effectiveGoals === true || effort === 'persistent';
+    const longRunning = effort === 'persistent';
     let subscriptionToolCalls = 0;
     const onToolStarted = billing === 'subscription_estimated' && !longRunning && requestedEffort !== 'persistent'
       ? () => {
@@ -968,7 +967,7 @@ export async function runHarnessTurn(
       params.timeoutPolicy ??
       resolveTurnTimeoutPolicy(env, {
         ...(effectiveHardTimeoutMs !== undefined ? { hardTurnTimeoutMs: effectiveHardTimeoutMs } : {}),
-        ...(longRunning ? { goals: true } : {}),
+        ...(longRunning ? { persistent: true } : {}),
       });
     const observePostEnd = actor.kind === 'worker' && !isHandshake
       ? createPostEndObserver({
@@ -1539,7 +1538,6 @@ export async function runHarnessTurn(
                 params: { ...delegateParams, trace, turnAbort: attemptAbort },
                 rawCli, engine, delegateModel,
                 ...(effort ? { effort } : {}),
-                ...(effectiveGoals !== undefined ? { goals: effectiveGoals } : {}),
                 ...(effectiveSubagents !== undefined ? { subagents: effectiveSubagents } : {}),
                 ...(delegateExpectedEffectiveModel !== undefined ? { expectedEffectiveModel: delegateExpectedEffectiveModel } : {}),
                 sandboxMode: effectiveSandboxMode,
@@ -1582,7 +1580,6 @@ export async function runHarnessTurn(
                 ...(resolvedDriverInvocation ? { resolvedDriverInvocation } : {}),
                 isHandshake,
                 sandboxMode: effectiveSandboxMode,
-                ...(effectiveGoals !== undefined ? { goals: effectiveGoals } : {}),
                 ...(effectiveSubagents !== undefined ? { subagents: effectiveSubagents } : {}),
                 workerLifecycle: params.workerLifecycle, forceFreshSession: isHandshake || forceFreshSession,
                 compactBoundary, compactSeq,

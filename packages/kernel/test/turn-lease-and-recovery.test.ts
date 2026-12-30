@@ -321,14 +321,14 @@ describe('Per-seq turn crash recovery prevents draining unexecuted inbox message
       assert.deepEqual(claim.seqPriorAttempts, { [a]: 1, [b]: 0 });
       assert.equal(claim.priorRetry?.perSeqPrior?.[a]?.errorSignature, 'real-error');
       assert.equal(claim.priorRetry?.perSeqPrior?.[a]?.consecutiveSameErrorCount, 1);
-      await h.client.request({ op: 'scheduler.setDraining', draining });
+      h.server.scheduler.setDraining(draining);
       await runner.close();
       const outcome = () => db.prepare('SELECT outcome_class FROM release_turn_outcomes WHERE turn_id = ?').get(turnId);
       await waitFor(() => Boolean(outcome()));
       assert.equal(outcome()?.outcome_class, draining ? 'user_abort' : 'local_fault');
       assert.equal(isInboxDrained(h.db, a), !draining);
       assert.equal(isInboxDrained(h.db, b), false);
-      await h.client.request({ op: 'scheduler.setDraining', draining: false });
+      h.server.scheduler.setDraining(false);
     }
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE kind = 'alert'").get()?.n, 1);
   });

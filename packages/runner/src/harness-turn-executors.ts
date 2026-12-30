@@ -634,7 +634,7 @@ export type DirectHarnessAttemptConfig = (
   | { readonly mode: 'delegate-direct'; readonly params: DelegateTurnParams }
 ) & {
   readonly driver: HarnessDriver; readonly rawCli: string;
-  readonly model?: string; readonly effort?: AgyEffortLevel; readonly goals?: boolean; readonly subagents?: boolean; readonly extraArgs?: readonly string[];
+  readonly model?: string; readonly effort?: AgyEffortLevel; readonly subagents?: boolean; readonly extraArgs?: readonly string[];
   readonly cwd: string; readonly worktreeRoot: string; readonly env: NodeJS.ProcessEnv; readonly childEnv: NodeJS.ProcessEnv;
   readonly kernelSockPath: string; readonly forceStripKernelSocket: boolean; readonly requireProxyWhenKernelSock: boolean;
   readonly homeIsolation?: HomeIsolationOptions;
@@ -1214,7 +1214,7 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
         spi = await driver.open({
           cwd, env: openEnv as Record<string, string>,
           ...(cfg.model ? { model: cfg.model } : {}), ...(cfg.effort ? { effort: cfg.effort } : {}),
-          ...(cfg.goals !== undefined ? { goals: cfg.goals } : {}), ...(cfg.subagents !== undefined ? { subagents: cfg.subagents } : {}),
+          ...(cfg.subagents !== undefined ? { subagents: cfg.subagents } : {}),
           ...(cfg.resumeSid ? { sessionId: cfg.resumeSid } : {}),
           ...(cfg.extraArgs?.length ? { extraArgs: cfg.extraArgs } : {}),
           ...(cfg.homeIsolation ? { homeIsolation: cfg.homeIsolation } : {}),
@@ -1883,7 +1883,7 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
         }
         retainedSessionHandle = activeWarmHandle ?? ({
           driverId: cfg.retainedDriverId, continuationKey: cfg.retainedContinuationKey, runtimeId: localRuntime?.id ?? null,
-          worktreeRoot, model: cfg.model ?? null, effort: cfg.effort ?? null, goals: cfg.goals ?? null, subagents: cfg.subagents ?? null,
+          worktreeRoot, model: cfg.model ?? null, effort: cfg.effort ?? null, subagents: cfg.subagents ?? null,
           sandboxMode: cfg.retainedSandboxMode ?? security.sandboxMode, permissionMode: security.permissionMode,
           envFingerprint: currentEnvFingerprint,
           reauthEpoch: cfg.reauthEpoch ?? null,
@@ -2005,7 +2005,7 @@ export async function runDirectHarnessAttempt(cfg: DirectHarnessAttemptConfig): 
 
 export interface DirectDelegateAttemptInput {
   readonly params: DelegateTurnParams; readonly rawCli: string;
-  readonly delegateModel?: string; readonly effort?: AgyEffortLevel; readonly goals?: boolean; readonly subagents?: boolean;
+  readonly delegateModel?: string; readonly effort?: AgyEffortLevel; readonly subagents?: boolean;
   readonly effectiveSandboxMode?: HarnessSandboxMode; readonly strictIsolationPolicy?: boolean;
   readonly additionalWritableDirs?: readonly string[];
   readonly workerLifecycle?: PersistentWorkerLifecycleManager; readonly reusableWarmHandle: PersistentCliSessionHandle | null;
@@ -2219,7 +2219,7 @@ export async function runDirectHarnessDelegateAttempt(input: DirectDelegateAttem
   try {
     out = await runDirectHarnessAttempt({
       mode: 'delegate-direct', driver: drv, rawCli, model: input.delegateModel, effort: input.effort,
-      goals: input.goals, subagents: input.subagents, cwd: wtInfo.delegateCwd, worktreeRoot: wtInfo.worktreeRoot,
+      subagents: input.subagents, cwd: wtInfo.delegateCwd, worktreeRoot: wtInfo.worktreeRoot,
       env, childEnv: localEnv, kernelSockPath, forceStripKernelSocket: true, requireProxyWhenKernelSock: true,
       homeIsolation: effectiveHomeIsolation, security: delegateSecurity,
       ...(input.additionalWritableDirs?.length ? { additionalWritableDirs: input.additionalWritableDirs } : {}),
@@ -2304,7 +2304,7 @@ export function resolveSlotReauthEpoch(
 export async function executeNativeMode(ctx: {
   params: AgyCliTurnParams; rawCli?: string; engine?: string; driverId?: string;
   resolvedDriverInvocation?: ResolvedNativeDriverInvocation; isHandshake?: boolean; sandboxMode?: HarnessSandboxMode;
-  goals?: boolean; subagents?: boolean; strictIsolationPolicy?: boolean; workerLifecycle?: PersistentWorkerLifecycleManager;
+  subagents?: boolean; strictIsolationPolicy?: boolean; workerLifecycle?: PersistentWorkerLifecycleManager;
   forceFreshSession?: boolean; compactBoundary?: string; compactSeq?: number; cwd: string; env: NodeJS.ProcessEnv;
   localRuntime: LocalRuntimeConfig | null; cliModel?: string; effort?: AgyEffortLevel; resolvedModelRaw: string;
   resumeSessionId?: string | null; prompt: string; buildFreshNativePrompt: (switchedRuntime: boolean) => string;
@@ -2374,7 +2374,7 @@ export async function executeNativeMode(ctx: {
       turnId: params.turnId, leaseEpoch: params.leaseEpoch ?? null, requiresPerTurnLeaseEnv: Boolean(params.turnId && params.leaseEpoch !== undefined),
       driverId: driver.id, continuationKey: driver.continuationKey, runtimeId: localRuntime?.id ?? null, worktreeRoot: cwd,
       resumeSessionId, compactBoundary: ctx.compactBoundary ?? null, compactSeq: ctx.compactSeq ?? null, hasRootToken,
-      model: driverModel ?? null, effort: effort ?? null, goals: ctx.goals ?? null, subagents: ctx.subagents ?? null,
+      model: driverModel ?? null, effort: effort ?? null, subagents: ctx.subagents ?? null,
       sandboxMode: openSecurity.sandboxMode, permissionMode: openSecurity.permissionMode,
       envFingerprint: computePersistentChildEnvFingerprint(childEnv),
       reauthEpoch: slotReauthEpoch,
@@ -2480,7 +2480,7 @@ export async function executeNativeMode(ctx: {
             (!hasPerTurnLease || typeof beginInfo.sessionHandle.updateTurnEnv === 'function' || typeof beginInfo.sessionHandle.updateTurnLeaseProxy === 'function')
               ? beginInfo.sessionHandle : null;
           const out = await runDirectHarnessAttempt({
-            mode: 'native', driver, rawCli: effectiveRawCli, model: driverModel, effort, goals: ctx.goals, subagents: ctx.subagents,
+            mode: 'native', driver, rawCli: effectiveRawCli, model: driverModel, effort, subagents: ctx.subagents,
             agyProfileDir: preparedChildEnv.agyProfileDir,
             extraArgs: resolveHandshakeExtraArgs(driver.id, ctx.isHandshake),
             cwd, worktreeRoot: cwd, env, childEnv, kernelSockPath,

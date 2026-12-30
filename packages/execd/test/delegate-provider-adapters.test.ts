@@ -612,14 +612,14 @@ describe('Codex 0.179.0 execd delegate args, CODEX_API_KEY isolation & bwrap hom
     assert.equal(masked.has(realExplicitAgy), true, `expected LEAF_AGY_HOMES_DIR masked: ${realExplicitAgy}`);
   });
 
-  it('LEAF_SANDBOX_MODE=lightweight never wraps worker in bwrap and forwards Codex native sandbox, goals, max/persistent effort & subagents', async () => {
+  it('LEAF_SANDBOX_MODE=lightweight never wraps worker in bwrap and forwards Codex native sandbox, max/persistent effort & subagents', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-i3716-lw-codex-'));
     tempDirs.push(tmp);
     const wt = path.join(tmp, 'wt');
     fs.mkdirSync(wt, { recursive: true });
 
     // 1. buildCliProviderArgs sets explicit safe baseline (danger-full-access + approval_policy="never")
-    //    and forwards goals/persistent/subagents; workspace_write + LEAF_CTX_PROXY_SOCK enables network_access=true
+    //    and forwards persistent/subagents; workspace_write + LEAF_CTX_PROXY_SOCK enables network_access=true
     const spec = resolveDelegateSpec('codex', {});
     const baselineArgs = buildCliProviderArgs(
       spec,
@@ -628,14 +628,12 @@ describe('Codex 0.179.0 execd delegate args, CODEX_API_KEY isolation & bwrap hom
         cwd: wt,
         model: 'codex/gpt-6.3-astra',
         effort: 'persistent',
-        goals: true,
         subagents: true,
       },
     );
     assert.equal(baselineArgs[baselineArgs.indexOf('--sandbox') + 1], 'danger-full-access');
     assert.ok(baselineArgs.includes('approval_policy="never"'));
     assert.ok(baselineArgs.includes('model_reasoning_effort="persistent"'));
-    assert.ok(baselineArgs.includes('features.goals=true'));
     assert.ok(baselineArgs.includes('--subagents'));
 
     const wsCtxArgs = buildCliProviderArgs(
@@ -664,7 +662,7 @@ describe('Codex 0.179.0 execd delegate args, CODEX_API_KEY isolation & bwrap hom
     assert.ok(roCtxArgs.includes('approval_policy="never"'));
     assert.equal(roCtxArgs.some((a) => a.includes('network_access')), false);
 
-    // 2. persistentPool key isolates goals & subagents
+    // 2. persistentPool key isolates effort & subagents
     const baseKey = buildPersistentDelegateKey({
       actorId: 'del-model-1',
       provider: 'codex',
@@ -680,7 +678,7 @@ describe('Codex 0.179.0 execd delegate args, CODEX_API_KEY isolation & bwrap hom
       sandboxMode: 'native',
       interactionMode: 'default',
       bin: 'codex',
-      goals: true,
+      effort: 'persistent',
     }));
     assert.notEqual(baseKey, buildPersistentDelegateKey({
       actorId: 'del-model-1',
@@ -709,8 +707,7 @@ rl.on("line", (line) => {
     return;
   }
   if (msg.method === "config/read") {
-    const goalsEnabled = argv.includes("features.goals=true");
-    console.log(JSON.stringify({ id: msg.id, result: { config: { features: { goals: goalsEnabled } } } }));
+    console.log(JSON.stringify({ id: msg.id, result: { config: {} } }));
     return;
   }
   if (msg.method === "thread/start") {
@@ -761,7 +758,6 @@ rl.on("line", (line) => {
         actorKind: 'worker',
         model: 'codex/gpt-6.3-astra',
         effort: 'max',
-        goals: true,
         subagents: true,
         ephemeralHome: true,
       });
@@ -773,8 +769,7 @@ rl.on("line", (line) => {
         kernelSock: string | null;
       };
       assert.equal(report.argv[0], 'app-server');
-      assert.equal(report.argv.some((a) => a.includes('sandbox_mode="danger-full-access"')), true, 'I3748 explicit safe baseline MUST pass sandbox_mode="danger-full-access" (never unguarded inherit)');
-      assert.equal(report.argv.includes('features.goals=true'), true, 'must pass features.goals=true via @botiverse/oar');
+      assert.equal(report.argv.some((a) => a.includes('sandbox_mode="danger-full-access"')), true, 'explicit safe baseline MUST pass sandbox_mode="danger-full-access" (never unguarded inherit)');
       assert.equal(report.argv.includes('--enable') && report.argv.includes('multi_agent_v2'), true, 'must enable multi_agent_v2 for subagents');
       assert.equal(report.startParams.model, 'gpt-6.3-astra');
       assert.equal(report.startParams.config?.model_reasoning_effort, 'max');

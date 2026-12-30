@@ -56,7 +56,6 @@ export interface HarnessTurnBaseParams {
   timeoutMs?: number;
   timeoutPolicy?: TurnTimeoutPolicy;
   effort?: AgyEffortLevel;
-  goals?: boolean;
   subagents?: boolean;
   registerStepBoundaryInterrupt?: (handler: (reason: string) => void) => void;
   harnessRegistry?: HarnessDriverRegistry;

@@ -34,7 +34,7 @@ export interface WireIssueSummary {
 	latestUnreadSeq?: number; lastReadSeq?: number; lastReadAt?: number; manualUnread?: boolean; hasUnseenDelayed?: boolean; flagged?: boolean;
 	tabSeenAt?: Record<string, number>; bodyUpdatedAt?: number; dueAt?: number | null; bodyPreview?: string;
 	hasArtifacts: boolean; artifactCount: number; artifactTabs?: WireArtifactTab[];
-	approvalVersion?: number; projectStatus?: string | null; projectHeld?: boolean;
+	approvalVersion?: number;
 	spendAmount?: number; meta?: Record<string, unknown>; latestReceipt?: WireReceipt | null; sources?: readonly string[]; clientMutationId?: string;
 }
 export interface WireIssueHistoryItem { id: string; kind: string; actorId?: string | null; summary: string; ts: number; meta?: Record<string, unknown>; }

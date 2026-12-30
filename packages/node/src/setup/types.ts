@@ -99,7 +99,6 @@ export interface TurnRequest {
   readonly prompt: string;
   readonly model?: string;
   readonly effort?: TurnEffort;
-  readonly goals?: boolean;
   readonly subagents?: boolean;
   readonly cwd?: string;
   /** Optional per-turn deliverables staging directory outside `cwd` (remote-cas). */

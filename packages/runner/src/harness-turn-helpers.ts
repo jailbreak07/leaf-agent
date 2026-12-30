@@ -110,7 +110,6 @@ export interface DelegateExecutionRequest {
   effort?: AgyEffortLevel;
   mode?: 'auto' | 'accept-edits' | 'plan';
   sandboxMode?: HarnessSandboxMode;
-  goals?: boolean;
   subagents?: boolean;
   prompt: string;
   imageUrls?: readonly string[];

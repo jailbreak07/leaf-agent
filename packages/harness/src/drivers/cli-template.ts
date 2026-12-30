@@ -170,7 +170,6 @@ export interface CliProviderArgsRequest {
   readonly mode?: string;
   readonly sandboxMode?: HarnessSandboxMode;
   readonly readOnly?: boolean;
-  readonly goals?: boolean;
   readonly subagents?: boolean;
   readonly vars?: Readonly<Record<string, string>>;
   readonly additionalWritableDirs?: readonly string[];
@@ -253,7 +252,7 @@ export function buildCliProviderArgs(spec: CliProviderSpec, req: CliProviderArgs
       sandboxMode: isReadOnly ? 'read_only' : req.sandboxMode,
       permissionMode: req.mode === 'supervised' ? 'supervised' : undefined,
       interactionMode: req.mode === 'plan' ? 'plan' : 'default',
-      goals: req.goals, subagents: req.subagents, cwd: req.cwd, additionalWritableDirs: req.additionalWritableDirs, env: req.env, modelFlag: spec.modelFlag ?? '',
+      subagents: req.subagents, cwd: req.cwd, additionalWritableDirs: req.additionalWritableDirs, env: req.env, modelFlag: spec.modelFlag ?? '',
       skipModelInjection: hasModel, skipEffortInjection: hasEffort, skipResumeInjection: hasConv,
       preserveTrailingToken: lastTok === '{{prompt}}' || lastTok === '-', imagePaths: req.imagePaths, extraArgs: req.extraArgs,
     });
@@ -668,7 +667,7 @@ export class TemplateCliDriver implements HarnessDriver {
               prompt: ctx.input.text, cwd: openOpts.cwd, model: openOpts.model,
               conversationId: ctx.externalSessionId ?? openOpts.sessionId, effort: openOpts.effort,
               mode: openOpts.interactionMode === 'plan' ? 'plan' : openOpts.permissionMode,
-              sandboxMode: openOpts.sandboxMode, goals: openOpts.goals, subagents: openOpts.subagents,
+              sandboxMode: openOpts.sandboxMode, subagents: openOpts.subagents,
               additionalWritableDirs: openOpts.additionalWritableDirs,
               ...(imagePaths?.length ? { imagePaths } : {}),
               extraArgs: openOpts.extraArgs, env: turnEnv,

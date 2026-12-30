@@ -120,7 +120,7 @@ export interface DelegateRunRequest {
 	dispatchGuard?: DelegateDispatchGuard;
 	verifyDispatchAuthority?: DelegateDispatchAuthorityVerifier;
 	effort?: DelegateEffort; mode?: DelegateAgyMode; sandboxMode?: HarnessSandboxMode;
-	goals?: boolean; subagents?: boolean; transport?: DelegateTransportKind;
+	subagents?: boolean; transport?: DelegateTransportKind;
 	actorId?: string; runId?: string; runtimeId?: string; seedHomeDir?: string; ephemeralHome?: boolean;
 	credentialSyncPaths?: readonly string[]; reauthEpoch?: number | null;
 	onHomePrepared?: (homeDir: string, mode: "persistent" | "ephemeral") => void;
@@ -165,7 +165,7 @@ export interface ExecdDelegateRunParams {
 	persistedSessionWatermark?: string | null;
 	dispatchGuard?: DelegateDispatchGuard;
 	effort?: DelegateEffort; mode?: DelegateAgyMode; sandboxMode?: HarnessSandboxMode;
-	goals?: boolean; subagents?: boolean; transport?: DelegateTransportKind;
+	subagents?: boolean; transport?: DelegateTransportKind;
 	runtimeId?: string; seedHomeDir?: string; ephemeralHome?: boolean;
 	credentialSyncPaths?: readonly string[]; reauthEpoch?: number | null;
 	vars?: Readonly<Record<string, string>>; extraArgs?: readonly string[];
@@ -179,7 +179,7 @@ export interface ExecdDelegateRunParams {
 
 export interface ExecdDelegateResolvePlanParams {
 	provider: DelegateProvider; model?: string; effort?: DelegateEffort; mode?: DelegateAgyMode;
-	sandboxMode?: HarnessSandboxMode; goals?: boolean; subagents?: boolean; transport?: DelegateTransportKind;
+	sandboxMode?: HarnessSandboxMode; subagents?: boolean; transport?: DelegateTransportKind;
 	cwd?: string; vars?: Readonly<Record<string, string>>; extraArgs?: readonly string[];
 	customSpec?: Partial<Omit<DelegateCliSpec, "provider">>; runtimeEnv?: Record<string, string>;
 }

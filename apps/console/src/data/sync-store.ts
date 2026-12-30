@@ -187,7 +187,7 @@ export class SyncStore {
 	readArrivalsSince(cursor: number): WireMessage[] { const out: WireMessage[] = []; if (cursor < this.arrivalSeq) for (const [seq, msg] of this.arrivals) if (seq > cursor) out.push(msg); return out; }
 	getIssueClassifier(): (issue: WireIssueSummary) => IssueClass {
 		if (this.cachedClassifier?.rev === this.issuesRev) return this.cachedClassifier.fn;
-		const index = buildIssueDeps(this.issues, this.issueDeps.values(), this.actors), memo = new WeakMap<WireIssueSummary, IssueClass>();
+		const index = buildIssueDeps(this.issues, this.issueDeps.values()), memo = new WeakMap<WireIssueSummary, IssueClass>();
 		const fn = (issue: WireIssueSummary) => { let hit = memo.get(issue); if (!hit) memo.set(issue, (hit = classifyIssue(issue, index))); return hit; };
 		return (this.cachedClassifier = { rev: this.issuesRev, fn }).fn;
 	}

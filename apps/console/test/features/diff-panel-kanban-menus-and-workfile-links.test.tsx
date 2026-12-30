@@ -296,20 +296,18 @@ describe("Console UX regressions", () => {
 		expect(scrollIntoView).toHaveBeenCalled();
 	});
 
-	it("clears column/stage/legacy approval when moving to todo, blocks live-held project moves, and rolls back cleanly despite concurrent SSE/owner writes", async () => {
+	it("clears column/stage/legacy approval when moving to todo, and rolls back cleanly despite concurrent SSE/owner writes", async () => {
 		const store = new SyncStore();
-		const projActor: WireActor = { id: "proj-held", name: "暂停项目", kind: "project", status: "held", updatedAt: NOW };
 		const doingSticky = makeIssue("I11", "带 stage 与 column 的进行中单", {
 			state: "doing", status: "doing", column: "doing",
 			meta: { stage: "doing", approval: "pending" },
 		});
-		const liveHeldIssue = makeIssue("I12", "实时搁置项目单", { state: "todo", status: "todo", projectId: "proj-held" });
 		const rollbackIssue = makeIssue("I13", "并发回滚单", { state: "todo", status: "todo", priority: 2 });
 		const closedSticky = makeIssue("I14", "已关闭带 stage 单", { state: "done", status: "done", meta: { stage: "doing" } });
 
 		store.hydrate(makeBootstrap({
-			actors: [{ id: "agent1", name: "Leaf Agent", kind: "root", status: "idle", updatedAt: NOW }, projActor],
-			openIssues: [doingSticky, liveHeldIssue, rollbackIssue, closedSticky],
+			actors: [{ id: "agent1", name: "Leaf Agent", kind: "root", status: "idle", updatedAt: NOW }],
+			openIssues: [doingSticky, rollbackIssue, closedSticky],
 		}));
 
 		const calls: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
@@ -357,16 +355,7 @@ describe("Console UX regressions", () => {
 		expect(calls.some((c) => c.url === "/api/issues/I14" && c.method === "PATCH")).toBe(false);
 		expect(container.querySelector('[data-kanban-column="todo"] [data-kanban-card="I14"]')).not.toBeNull();
 
-		// 3) Live-held project issue I12 (no static projectHeld flag) -> blocked before any API call!
-		const callsBeforeHeld = calls.length;
-		act(() => container.querySelector<HTMLButtonElement>('[data-kanban-move-trigger="I12"]')!.click());
-		act(() => container.querySelector<HTMLButtonElement>('[data-kanban-move-menu="I12"] [data-kanban-move-to="todo"]')!.click());
-		await flush();
-		expect(calls.length).toBe(callsBeforeHeld);
-		expect(container.querySelector('[data-kanban-column="parked"] [data-kanban-card="I12"]')).not.toBeNull();
-		expect(container.textContent).toContain("所属项目当前已搁置");
-
-		// 4) Concurrent SSE message + local owner state write during in-flight move failure -> rollback still restores status & keeps concurrent state!
+		// 3) Concurrent SSE message + local owner state write during in-flight move failure -> rollback still restores status & keeps concurrent state!
 		act(() => container.querySelector<HTMLButtonElement>('[data-kanban-move-trigger="I13"]')!.click());
 		act(() => container.querySelector<HTMLButtonElement>('[data-kanban-move-menu="I13"] [data-kanban-move-to="doing"]')!.click());
 		expect(store.getIssueById("I13")?.status).toBe("doing");

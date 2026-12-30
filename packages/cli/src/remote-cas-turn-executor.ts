@@ -424,7 +424,6 @@ interface ParsedRemoteTurnManifest {
   runtimeId?: string;
   model?: string;
   effort?: TurnEffort;
-  goals?: boolean;
   subagents?: boolean;
   timeoutMs?: number;
   sessionId?: string;
@@ -557,10 +556,6 @@ function tryParseManifestObject(buf: Buffer): ParsedRemoteTurnManifest | null {
     if (!parsedEffort) return null;
     out.effort = parsedEffort;
   }
-  if (obj.goals !== undefined) {
-    if (typeof obj.goals !== 'boolean') return null;
-    out.goals = obj.goals;
-  }
   if (obj.subagents !== undefined) {
     if (typeof obj.subagents !== 'boolean') return null;
     out.subagents = obj.subagents;
@@ -674,7 +669,6 @@ function tryParseManifestObject(buf: Buffer): ParsedRemoteTurnManifest | null {
     out.runtimeId !== undefined ||
     out.model !== undefined ||
     out.effort !== undefined ||
-    out.goals !== undefined ||
     out.subagents !== undefined ||
     out.timeoutMs !== undefined ||
     out.sessionId !== undefined ||
@@ -1451,7 +1445,6 @@ export function createDefaultRemoteCasTurnExecutor(
       };
 
       const effectiveEffort = manifest?.effort ?? turn.effort;
-      const effectiveGoals = manifest?.goals ?? turn.goals;
       const effectiveSubagents = manifest?.subagents ?? turn.subagents;
 
       const runDriverAttempt = async (resumeId: string | undefined) => {
@@ -1462,7 +1455,6 @@ export function createDefaultRemoteCasTurnExecutor(
           prompt: buildAttemptPrompt(resumeId),
           ...(resolved.model ? { model: resolved.model } : {}),
           ...(effectiveEffort !== undefined ? { effort: effectiveEffort } : {}),
-          ...(effectiveGoals !== undefined ? { goals: effectiveGoals } : {}),
           ...(effectiveSubagents !== undefined ? { subagents: effectiveSubagents } : {}),
           ...(resumeId ? { resumeSessionId: resumeId } : {}),
           cwd: executionCwd,
@@ -1506,7 +1498,7 @@ export function createDefaultRemoteCasTurnExecutor(
         const pendingReports = new Map<string, ParentReport>();
         const watchdogPolicy = resolveTurnTimeoutPolicy(env, {
           hardTurnTimeoutMs: effectiveTimeoutMs,
-          ...(effectiveGoals ? { goals: true } : {}),
+          ...(effectiveEffort === 'persistent' ? { persistent: true } : {}),
         });
         const watchdog = createTurnWatchdog(
           watchdogPolicy,

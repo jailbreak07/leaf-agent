@@ -667,21 +667,19 @@ describe('Bounded TurnScheduler draining lease', () => {
     }
   });
 
-  it('auto-expires draining over RPC after ttlMs, wakes pending actors, and rejects invalid ttlMs', async () => {
-    const k = await startTestKernel({ prefix: 'leaf-sched-drain-rpc-', serverOptions: { groupCommitMs: 1 } });
+  it('auto-expires draining after ttlMs and wakes pending actors', async () => {
+    const k = await startTestKernel({ prefix: 'leaf-sched-drain-ttl-', serverOptions: { groupCommitMs: 1 } });
     const wakeups: WakeupEvent[] = [];
     k.server.scheduler.onWakeup((ev) => wakeups.push(ev));
 
     try {
       await upsertActor(k.client, { id: 'master', kind: 'root', name: 'Master', status: 'idle' });
-      await assert.rejects(() => k.client.request({ op: 'scheduler.setDraining', draining: true, ttlMs: 0 }), /Invalid draining ttlMs/i);
-      await assert.rejects(() => k.client.request({ op: 'scheduler.setDraining', draining: true, ttlMs: -50 }), /Invalid draining ttlMs/i);
 
-      const d1 = await k.client.request<{ draining: boolean; drainingUntil: number | null }>({ op: 'scheduler.setDraining', draining: true, ttlMs: 120 });
+      const d1 = k.server.scheduler.setDraining(true, { ttlMs: 120 });
       assert.equal(d1.draining, true);
       assert.equal(typeof d1.drainingUntil, 'number');
 
-      const d2 = await k.client.request<{ draining: boolean; drainingUntil: number | null }>({ op: 'scheduler.setDraining', draining: true, ttlMs: 160 });
+      const d2 = k.server.scheduler.setDraining(true, { ttlMs: 160 });
       assert.equal(d2.draining, true);
       assert.ok((d2.drainingUntil ?? 0) >= (d1.drainingUntil ?? 0));
 

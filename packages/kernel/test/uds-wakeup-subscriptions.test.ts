@@ -430,7 +430,7 @@ describe('Kernel UDS routine ready wakeups & counterexample invariants', () => {
       await sleep(50);
       assert.equal(collectWakeups(runnerNotifies, 'w-turn').length, 0, 'held actor must emit 0 routine UDS wakeups');
 
-      await k.client.request({ op: 'scheduler.setDraining', draining: true, ttlMs: 10_000 });
+      k.server.scheduler.setDraining(true, { ttlMs: 10_000 });
       await k.client.request({
         op: 'inbox.post',
         message: {

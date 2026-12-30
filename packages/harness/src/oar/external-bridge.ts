@@ -1548,7 +1548,6 @@ export async function openExternalOarSession(
       ...(options.outputSchema ? { outputSchema: options.outputSchema } : {}),
       ...(mcpServers ? { mcpServers } : {}),
       ...(launchArgs && launchArgs.length > 0 ? { launchArgs } : {}),
-      ...(runtimeId === 'codex' && options.goals === true ? { goals: true } : {}),
       ...(options.endTurnProcessesOnAbort !== undefined || runtimeId === 'codex'
         ? { endTurnProcessesOnAbort: options.endTurnProcessesOnAbort ?? true }
         : {}),

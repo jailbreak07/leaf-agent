@@ -485,7 +485,6 @@ export async function runL3UxGeometrySuite(browser, baseUrl) {
 						title: "SSE Real-Time Push Issue",
 						state: "open",
 						priority: 1,
-						projectId: "proj-console",
 						assigneeId: "user",
 						parentId: null,
 						updatedAt: Date.now(),

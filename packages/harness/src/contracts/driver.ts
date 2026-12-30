@@ -255,8 +255,6 @@ export interface HarnessOpenOptions {
   /** Additional host directories explicitly granted write access in `workspace_write` sandbox mode (ignored in `read_only`). */
   readonly additionalWritableDirs?: readonly string[];
   readonly outputSchema?: Readonly<Record<string, unknown>>;
-  /** When true, enables native persistent goals mode (e.g. Codex 0.179.0 `features.goals=true`). */
-  readonly goals?: boolean;
   /** When set, enables (`true`) or disables (`false`) native multi-agent subagents (e.g. Codex `--subagents` / `multi_agent_v2`). */
   readonly subagents?: boolean;
   readonly env?: Readonly<Record<string, string>>;

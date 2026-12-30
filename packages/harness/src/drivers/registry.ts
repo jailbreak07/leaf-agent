@@ -553,7 +553,6 @@ export interface ResolveHarnessExecutionPlanInput {
   readonly mode?: string;
   readonly sandboxMode?: HarnessSandboxMode;
   readonly readOnly?: boolean;
-  readonly goals?: boolean;
   readonly subagents?: boolean;
   readonly vars?: Readonly<Record<string, string>>;
   readonly additionalWritableDirs?: readonly string[];
@@ -638,7 +637,7 @@ export function resolveHarnessExecutionPlan(
           : buildCliProviderArgs(spec, {
               prompt: input.prompt, cwd: input.cwd, model: input.model, conversationId: reqConversationId,
               effort: input.effort, mode: input.mode, sandboxMode, readOnly: isReadOnlyMode,
-              goals: input.goals, subagents: input.subagents, vars: input.vars,
+              subagents: input.subagents, vars: input.vars,
               additionalWritableDirs: input.additionalWritableDirs, extraArgs: input.extraArgs, env: input.env,
             });
   const effectiveModel: ExtractedEffectiveModel =

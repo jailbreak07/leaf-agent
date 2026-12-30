@@ -60,7 +60,7 @@ export interface DispatchTurnRequest {
   model?: string; sandboxMode?: TurnSandboxMode; requiredCapabilities?: readonly string[];
   actorId?: string; issueId?: string; sessionId?: string; worktreeLeaseId?: string; worktreePath?: string; branch?: string;
   workspaceTruncation?: TurnAssignFrame['workspaceTruncation'];
-  blobRefs?: readonly string[]; inputManifestSha256?: string; timeoutMs?: number; goals?: boolean;
+  blobRefs?: readonly string[]; inputManifestSha256?: string; timeoutMs?: number;
   effort?: TurnEffort; subagents?: boolean;
   traceparent?: string; telemetry?: TurnTelemetry;
 }
@@ -459,9 +459,6 @@ function validateDispatchTurnInput(req: DispatchTurnRequest): boolean {
   if (req.timeoutMs !== undefined && (typeof req.timeoutMs !== 'number' || !Number.isInteger(req.timeoutMs) || req.timeoutMs < 1)) {
     return false;
   }
-  if (req.goals !== undefined && typeof req.goals !== 'boolean') {
-    return false;
-  }
   if (req.effort !== undefined && (typeof req.effort !== 'string' || !VALID_TURN_EFFORTS.has(req.effort))) {
     return false;
   }
@@ -492,7 +489,6 @@ function buildTurnAssignFrame(
     ...(req.workspaceTruncation ? { workspaceTruncation: req.workspaceTruncation } : {}),
     ...(req.inputManifestSha256 !== undefined ? { inputManifestSha256: req.inputManifestSha256 } : {}),
     ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
-    ...(req.goals !== undefined ? { goals: req.goals } : {}),
     ...(req.effort !== undefined ? { effort: req.effort } : {}),
     ...(req.subagents !== undefined ? { subagents: req.subagents } : {}),
     ...(req.traceparent !== undefined ? { traceparent: req.traceparent } : {}),

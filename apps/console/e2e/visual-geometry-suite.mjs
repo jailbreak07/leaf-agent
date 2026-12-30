@@ -45,7 +45,6 @@ async function seedNarrowPaneFixtureIssue(baseUrl) {
 				state: "open",
 				column: "you",
 				priority: 0,
-				projectId: "proj-console",
 				assigneeId: "user",
 				parentId: null,
 				updatedAt: Date.now(),

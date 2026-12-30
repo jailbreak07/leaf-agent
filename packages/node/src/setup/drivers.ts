@@ -1871,7 +1871,6 @@ interface CliExecuteInvocationInput {
   readonly model?: string;
   readonly mode?: TurnRequest['sandboxMode'];
   readonly effort?: TurnEffort;
-  readonly goals?: boolean;
   readonly subagents?: boolean;
   readonly resumeSessionId?: string;
   readonly deliverablesDir?: string;
@@ -2025,7 +2024,7 @@ const CLI_DRIVER_SPECS: readonly CliDriverSpec[] = [
     sandboxModes: ['read_only', 'workspace_write', 'full_access'],
     supportsSessionResume: true,
     versionArgs: ['--version'],
-    buildExecuteInvocation: ({ prompt, model, mode, effort, goals, subagents, resumeSessionId, deliverablesDir, binaryPath, env, platform }) => {
+    buildExecuteInvocation: ({ prompt, model, mode, effort, subagents, resumeSessionId, deliverablesDir, binaryPath, env, platform }) => {
       const subagentArgs =
         subagents !== undefined && supportsCodexExecSubagentsFlag(binaryPath, env, platform)
           ? (subagents === true ? ['--subagents'] : ['--no-subagents'])
@@ -2041,7 +2040,6 @@ const CLI_DRIVER_SPECS: readonly CliDriverSpec[] = [
         '--skip-git-repo-check',
         ...(model ? ['--model', model] : []),
         ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []),
-        ...(goals === true ? ['-c', 'features.goals=true'] : []),
         ...subagentArgs,
         ...(resumeSessionId ? ['resume', resumeSessionId] : []),
       ];
@@ -2475,7 +2473,6 @@ function createOfficialCliDriver(spec: CliDriverSpec): RuntimeDriver {
         model: effectiveModel,
         mode: request.sandboxMode,
         effort: effectiveEffort,
-        goals: request.goals,
         subagents: request.subagents,
         resumeSessionId: sessionCheck.value,
         deliverablesDir: sandboxDeliverablesDir,

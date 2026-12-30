@@ -180,7 +180,6 @@ export interface RunnerLoopConfig {
   timeoutPolicy?: TurnTimeoutPolicy;
   /** Optional bounded RPC timeout (ms) for `turn.acquire` (defaults to `LEAF_ACQUIRE_TURN_TIMEOUT_MS` or `DEFAULT_ACQUIRE_TURN_RPC_TIMEOUT_MS`). */
   acquireTurnTimeoutMs?: number;
-  goals?: boolean;
   /** Optional bounded non-429 retry configuration (default max 3 attempts, 5s/15s/45s backoff). */
   retryMaxAttempts?: number;
   retryBackoffMs?: readonly number[];
@@ -971,7 +970,7 @@ export async function runTurnLoop(config: RunnerLoopConfig): Promise<TurnSummary
       leaseEpoch: activeLeaseEpoch, kernelAttemptNum, kernelSeqPriorAttempts, kernelPriorRetry, failureSettlement,
       turnAbort, getInterrupted: () => ({ interrupted: progress.interrupted, reason: progress.interruptReason }),
       live, registerStepBoundaryInterrupt, tracesDir: config.tracesDir, sessionId: config.sessionId, env,
-      onEngineHaltAlert: config.onEngineHaltAlert, timeoutMs: config.timeoutMs, timeoutPolicy: config.timeoutPolicy, goals: config.goals,
+      onEngineHaltAlert: config.onEngineHaltAlert, timeoutMs: config.timeoutMs, timeoutPolicy: config.timeoutPolicy,
       harnessRegistry: config.harnessRegistry, harnessDriverId: config.harnessDriverId, runtimeRegistry: config.runtimeRegistry,
       workerLifecycle: config.workerLifecycle, settingsPath: config.settingsPath, policyFilePath: config.policyFilePath,
       dbPath: config.dbPath, compactAtTokens: config.compactAtTokens, sandboxMode: effectiveSandboxMode,

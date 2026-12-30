@@ -7,7 +7,7 @@ import { LocalFsTurnTransportAdapter } from '../../cli/src/node-transport-adapte
 import { createDefaultRemoteCasTurnExecutor } from '../../cli/src/remote-cas-turn-executor.ts';
 import { KernelClient, KernelServer, openKernelDb, type BoundaryRequest } from '../../kernel/src/index.ts';
 import {
-  DEFAULT_NODE_GOALS_TURN_MAX_DURATION_MS,
+  DEFAULT_NODE_PERSISTENT_TURN_MAX_DURATION_MS,
   DEFAULT_NODE_TURN_MAX_DURATION_MS,
   DEFAULT_REMOTE_NODE_TURN_TIMEOUT_MS,
   GatewayNodeTurnDispatcher,
@@ -98,43 +98,43 @@ async function setupCasPolicyStack(t: TestContext, env: NodeJS.ProcessEnv = {}) 
   return { ...stack, request, put };
 }
 
-describe('Node turn --goals/--timeout ceiling & forwarding', () => {
+describe('Node turn persistent/--timeout ceiling & forwarding', () => {
   it('resolveNodeTurnMaxDurationMs matches runner timeout policy precedence and clamps upper bound', () => {
     assert.equal(DEFAULT_NODE_TURN_MAX_DURATION_MS, 10_800_000);
-    assert.equal(DEFAULT_NODE_GOALS_TURN_MAX_DURATION_MS, 14_400_000);
-    assert.equal(resolveNodeTurnMaxDurationMs({ baseMaxDurationMs: 10_800_000, goalsMaxDurationMs: 14_400_000 }), 10_800_000);
-    assert.equal(resolveNodeTurnMaxDurationMs({ baseMaxDurationMs: 1_800_000, goalsMaxDurationMs: 14_400_000, goals: true }), 14_400_000);
-    assert.equal(resolveNodeTurnMaxDurationMs({ baseMaxDurationMs: 1_800_000, goalsMaxDurationMs: 14_400_000, timeoutMs: 7_200_000 }), 7_200_000);
-    assert.equal(resolveNodeTurnMaxDurationMs({ baseMaxDurationMs: 1_800_000, goalsMaxDurationMs: 14_400_000, goals: true, timeoutMs: 21_600_000 }), 21_600_000);
-    assert.equal(resolveNodeTurnMaxDurationMs({ baseMaxDurationMs: 1_800_000, goalsMaxDurationMs: 14_400_000, goals: true, timeoutMs: 5_400_000 }), 5_400_000);
-    assert.equal(resolveNodeTurnMaxDurationMs({ baseMaxDurationMs: 0, goalsMaxDurationMs: 14_400_000, goals: true }), 0);
-    assert.equal(resolveNodeTurnMaxDurationMs({ baseMaxDurationMs: 0, goalsMaxDurationMs: 14_400_000, timeoutMs: 60_000 }), 60_000);
-    assert.equal(resolveNodeTurnMaxDurationMs({ baseMaxDurationMs: 1_800_000, goalsMaxDurationMs: 14_400_000, timeoutMs: 999_999_999_999 }), MAX_NODE_TURN_MAX_DURATION_MS);
+    assert.equal(DEFAULT_NODE_PERSISTENT_TURN_MAX_DURATION_MS, 14_400_000);
+    assert.equal(resolveNodeTurnMaxDurationMs({ baseMaxDurationMs: 10_800_000, persistentMaxDurationMs: 14_400_000 }), 10_800_000);
+    assert.equal(resolveNodeTurnMaxDurationMs({ baseMaxDurationMs: 1_800_000, persistentMaxDurationMs: 14_400_000, effort: 'persistent' }), 14_400_000);
+    assert.equal(resolveNodeTurnMaxDurationMs({ baseMaxDurationMs: 1_800_000, persistentMaxDurationMs: 14_400_000, timeoutMs: 7_200_000 }), 7_200_000);
+    assert.equal(resolveNodeTurnMaxDurationMs({ baseMaxDurationMs: 1_800_000, persistentMaxDurationMs: 14_400_000, effort: 'persistent', timeoutMs: 21_600_000 }), 21_600_000);
+    assert.equal(resolveNodeTurnMaxDurationMs({ baseMaxDurationMs: 1_800_000, persistentMaxDurationMs: 14_400_000, effort: 'persistent', timeoutMs: 5_400_000 }), 5_400_000);
+    assert.equal(resolveNodeTurnMaxDurationMs({ baseMaxDurationMs: 0, persistentMaxDurationMs: 14_400_000, effort: 'persistent' }), 0);
+    assert.equal(resolveNodeTurnMaxDurationMs({ baseMaxDurationMs: 0, persistentMaxDurationMs: 14_400_000, timeoutMs: 60_000 }), 60_000);
+    assert.equal(resolveNodeTurnMaxDurationMs({ baseMaxDurationMs: 1_800_000, persistentMaxDurationMs: 14_400_000, timeoutMs: 999_999_999_999 }), MAX_NODE_TURN_MAX_DURATION_MS);
   });
 
-  it('forwards goals and timeoutMs cleanly through buildActorTurnAssignInput and TurnAssignFrame protocol validation', () => {
+  it('forwards effort and timeoutMs cleanly through buildActorTurnAssignInput and TurnAssignFrame protocol validation', () => {
     const assign = buildActorTurnAssignInput(
-      { actorId: 'del-model-goals', kind: 'worker', model: 'delegate:codex', goals: true, timeoutMs: 7_200_000 },
+      { actorId: 'del-model-persistent', kind: 'worker', model: 'delegate:codex', effort: 'persistent', timeoutMs: 7_200_000 },
       'codex',
-      'gw-turn-goals-1',
+      'gw-turn-persistent-1',
       'delegate:codex',
     );
-    assert.equal(assign.goals, true);
+    assert.equal(assign.effort, 'persistent');
     assert.equal(assign.timeoutMs, 7_200_000);
 
     const validated = validateFrame({ type: 'turn.assign', ...assign, leaseEpoch: 1, ts: 123_456 }) as TurnAssignFrame;
-    assert.equal(validated.goals, true);
+    assert.equal(validated.effort, 'persistent');
     assert.equal(validated.timeoutMs, 7_200_000);
 
     assert.throws(() => validateFrame({ type: 'turn.assign', turnId: 'gw-bad-1', leaseEpoch: 1, ts: 1, agentType: 'codex', actionScope: 'actor_turn: kind=worker', timeoutMs: 0 }));
-    assert.throws(() => validateFrame({ type: 'turn.assign', turnId: 'gw-bad-2', leaseEpoch: 1, ts: 1, agentType: 'codex', actionScope: 'actor_turn: kind=worker', goals: 'yes' }));
+    assert.throws(() => validateFrame({ type: 'turn.assign', turnId: 'gw-bad-2', leaseEpoch: 1, ts: 1, agentType: 'codex', actionScope: 'actor_turn: kind=worker', effort: 'turbo' }));
   });
 
-  it('SQLite -> GatewayNodeTurnDispatcher honors --goals (4h), --timeout (2h), --effort persistent, Turn 2+ recovery, root delegation, and blocks self-escalation', async (t) => {
-    const { dir, dbPath } = makeTmpEnv('leaf-goals-timeout-');
-    const wtGoals = path.join(dir, 'xwt', 'repo', 'w-goals');
+  it('SQLite -> GatewayNodeTurnDispatcher honors --effort persistent (4h), --timeout (2h), Turn 2+ recovery, root delegation, and blocks self-escalation', async (t) => {
+    const { dir, dbPath } = makeTmpEnv('leaf-persistent-timeout-');
+    const wtPersistent = path.join(dir, 'xwt', 'repo', 'w-persistent');
     const wtTimeout = path.join(dir, 'xwt', 'repo', 'w-timeout');
-    fs.mkdirSync(wtGoals, { recursive: true });
+    fs.mkdirSync(wtPersistent, { recursive: true });
     fs.mkdirSync(wtTimeout, { recursive: true });
     const kdb = openKernelDb(dbPath);
     t.after(() => {
@@ -151,41 +151,37 @@ describe('Node turn --goals/--timeout ceiling & forwarding', () => {
       );
       insActor.run('agent1', 'root', 'Master', 'agy/gemini-4-neon', dir, null, nowMs);
       insActor.run('root-2', 'root', 'Second root', 'agy/gemini-4-neon', dir, null, nowMs);
-      insActor.run('w-goals', 'worker', 'Goals Worker', 'delegate:codex', wtGoals, JSON.stringify({ kind: 'worktree', id: 'w-goals', root: wtGoals, repo: dir, branch: 'leaf/w-goals', writeScope: ['.'] }), nowMs);
+      insActor.run('w-persistent', 'worker', 'Persistent Worker', 'delegate:codex', wtPersistent, JSON.stringify({ kind: 'worktree', id: 'w-persistent', root: wtPersistent, repo: dir, branch: 'leaf/w-persistent', writeScope: ['.'] }), nowMs);
       insActor.run('w-timeout', 'worker', 'Timeout Worker', 'delegate:agy', wtTimeout, JSON.stringify({ kind: 'worktree', id: 'w-timeout', root: wtTimeout, repo: dir, branch: 'leaf/w-timeout', writeScope: ['.'] }), nowMs);
-      insActor.run('w-persistent', 'worker', 'Persistent Worker', 'delegate:codex', dir, null, nowMs);
       insActor.run('w-normal', 'worker', 'Normal Worker', 'delegate:agy', dir, null, nowMs);
       insActor.run('w-turn2', 'worker', 'Turn2 Worker', 'delegate:codex', dir, null, nowMs);
-      insActor.run('w-root-del', 'worker', 'Proj Delegated', 'delegate:agy', dir, null, nowMs);
+      insActor.run('w-root-del', 'worker', 'Root Delegated', 'delegate:agy', dir, null, nowMs);
       insActor.run('w-self-escalate', 'worker', 'Self Escalate', 'delegate:agy', dir, null, nowMs);
 
       const insInbox = kdb.raw.prepare(
         `INSERT INTO inbox (target_actor_id, sender_id, kind, payload, read_urgency, deliver_at, drained_at, created_at) VALUES (?, ?, ?, ?, 'now', ?, ?, ?)`,
       );
-      insInbox.run('w-goals', 'agent1', 'delegate', JSON.stringify({ cli: 'codex', goal: 'deep research', goals: true }), nowMs - 100, null, nowMs - 100);
+      insInbox.run('w-persistent', 'agent1', 'delegate', JSON.stringify({ cli: 'codex', goal: 'persistent refactor', effort: 'persistent' }), nowMs - 100, null, nowMs - 100);
       insInbox.run('w-timeout', 'agent1', 'delegate', JSON.stringify({ cli: 'agy', goal: 'full build', timeoutMs: 7_200_000 }), nowMs - 90, null, nowMs - 90);
-      insInbox.run('w-persistent', 'agent1', 'delegate', JSON.stringify({ cli: 'codex', goal: 'persistent refactor', effort: 'persistent' }), nowMs - 80, null, nowMs - 80);
       insInbox.run('w-normal', 'agent1', 'delegate', JSON.stringify({ cli: 'agy', goal: 'quick fix' }), nowMs - 70, null, nowMs - 70);
-      insInbox.run('w-turn2', 'agent1', 'delegate', JSON.stringify({ cli: 'codex', goal: 'phase 1', goals: true }), nowMs - 500, nowMs - 400, nowMs - 500);
+      insInbox.run('w-turn2', 'agent1', 'delegate', JSON.stringify({ cli: 'codex', goal: 'phase 1', effort: 'persistent' }), nowMs - 500, nowMs - 400, nowMs - 500);
       insInbox.run('w-turn2', 'agent1', 'message', JSON.stringify({ body: 'continue phase 2' }), nowMs - 60, null, nowMs - 60);
-      insInbox.run('w-root-del', 'root-2', 'delegate', JSON.stringify({ cli: 'agy', goal: 'root task', goals: true, timeoutMs: 5_400_000 }), nowMs - 50, null, nowMs - 50);
-      insInbox.run('w-self-escalate', 'w-self-escalate', 'delegate', JSON.stringify({ cli: 'agy', goal: 'self extend', goals: true, timeoutMs: 86_400_000, sandboxMode: 'workspace_write', requiredCapabilities: ['gpu-metal'] }), nowMs - 40, null, nowMs - 40);
+      insInbox.run('w-root-del', 'root-2', 'delegate', JSON.stringify({ cli: 'agy', goal: 'root task', effort: 'persistent', timeoutMs: 5_400_000 }), nowMs - 50, null, nowMs - 50);
+      insInbox.run('w-self-escalate', 'w-self-escalate', 'delegate', JSON.stringify({ cli: 'agy', goal: 'self extend', effort: 'persistent', timeoutMs: 86_400_000, sandboxMode: 'workspace_write', requiredCapabilities: ['gpu-metal'] }), nowMs - 40, null, nowMs - 40);
     });
 
     const cache: RunnableQueryStmtCache = { runnableStmt: null, inboxMetaStmt: null, initialized: false };
     const byId = new Map(queryRunnableActorsFromDb(kdb.raw, cache, nowMs, 30_000, 64).map((r) => [r.actorId, r]));
-    assert.equal(byId.get('w-goals')?.goals, true);
-    assert.equal(byId.get('w-goals')?.timeoutMs, undefined);
-    assert.equal(byId.get('w-timeout')?.timeoutMs, 7_200_000);
     assert.equal(byId.get('w-persistent')?.effort, 'persistent');
-    assert.equal(byId.get('w-persistent')?.goals, undefined);
-    assert.equal(byId.get('w-normal')?.goals, undefined);
-    assert.equal(byId.get('w-turn2')?.goals, true);
-    assert.equal(byId.get('w-root-del')?.goals, true);
+    assert.equal(byId.get('w-persistent')?.timeoutMs, undefined);
+    assert.equal(byId.get('w-timeout')?.timeoutMs, 7_200_000);
+    assert.equal(byId.get('w-normal')?.effort, undefined);
+    assert.equal(byId.get('w-turn2')?.effort, 'persistent');
+    assert.equal(byId.get('w-root-del')?.effort, 'persistent');
     assert.equal(byId.get('w-root-del')?.timeoutMs, 5_400_000);
     assert.equal(byId.get('w-self-escalate')?.sandboxMode, undefined);
     assert.equal(byId.get('w-self-escalate')?.requiredCapabilities, undefined);
-    assert.equal(byId.get('w-self-escalate')?.goals, undefined);
+    assert.equal(byId.get('w-self-escalate')?.effort, undefined);
     assert.equal(byId.get('w-self-escalate')?.timeoutMs, undefined);
 
     const node = makeNode(
@@ -221,19 +217,17 @@ describe('Node turn --goals/--timeout ceiling & forwarding', () => {
       env: {},
     });
 
-    assert.equal(await dispatcher.tickOnce(), 7);
+    assert.equal(await dispatcher.tickOnce(), 6);
     const frameByActor = new Map(dispatches.map((d) => [d.frame.actorId!, d.frame]));
-    assert.equal(frameByActor.get('w-goals')!.goals, true);
-    assert.equal(frameByActor.get('w-timeout')!.timeoutMs, 7_200_000);
     assert.equal(frameByActor.get('w-persistent')!.effort, 'persistent');
-    assert.equal(frameByActor.get('w-persistent')!.goals, undefined);
-    assert.equal(frameByActor.get('w-turn2')!.goals, true);
-    assert.equal(frameByActor.get('w-root-del')!.goals, true);
+    assert.equal(frameByActor.get('w-timeout')!.timeoutMs, 7_200_000);
+    assert.equal(frameByActor.get('w-turn2')!.effort, 'persistent');
+    assert.equal(frameByActor.get('w-root-del')!.effort, 'persistent');
     assert.equal(frameByActor.get('w-root-del')!.timeoutMs, 5_400_000);
-    assert.equal(frameByActor.get('w-normal')!.goals, undefined);
+    assert.equal(frameByActor.get('w-normal')!.effort, undefined);
     assert.equal(frameByActor.get('w-normal')!.timeoutMs, undefined);
 
-    const goalsLeaseId = frameByActor.get('w-goals')!.worktreeLeaseId!;
+    const persistentLeaseId = frameByActor.get('w-persistent')!.worktreeLeaseId!;
     const timeoutLeaseId = frameByActor.get('w-timeout')!.worktreeLeaseId!;
     for (const frame of frameByActor.values()) dispatcher.onTurnAck(frame.turnId, true);
     kdb.raw.prepare('UPDATE inbox SET drained_at = ? WHERE drained_at IS NULL').run(nowMs);
@@ -246,30 +240,30 @@ describe('Node turn --goals/--timeout ceiling & forwarding', () => {
     nowMs += 5_400_000;
     await dispatcher.tickOnce();
     assert.deepEqual(new Set(cancelledActorIds()), new Set(['w-root-del']));
-    assert.equal(releasedLeaseIds.includes(goalsLeaseId), false);
+    assert.equal(releasedLeaseIds.includes(persistentLeaseId), false);
     assert.equal(releasedLeaseIds.includes(timeoutLeaseId), false);
 
     nowMs += 1_800_000;
     await dispatcher.tickOnce();
     assert.deepEqual(new Set(cancelledActorIds()), new Set(['w-root-del', 'w-timeout']));
-    assert.equal(releasedLeaseIds.includes(goalsLeaseId), false);
+    assert.equal(releasedLeaseIds.includes(persistentLeaseId), false);
 
     nowMs += 3_600_000;
     await dispatcher.tickOnce();
     assert.deepEqual(new Set(cancelledActorIds()), new Set(['w-normal', 'w-self-escalate', 'w-root-del', 'w-timeout']));
-    assert.equal(releasedLeaseIds.includes(goalsLeaseId), false);
+    assert.equal(releasedLeaseIds.includes(persistentLeaseId), false);
 
     nowMs += 3_600_000;
     await dispatcher.tickOnce();
-    assert.deepEqual(new Set(cancelledActorIds()), new Set(['w-normal', 'w-self-escalate', 'w-root-del', 'w-timeout', 'w-goals', 'w-persistent', 'w-turn2']));
+    assert.deepEqual(new Set(cancelledActorIds()), new Set(['w-normal', 'w-self-escalate', 'w-root-del', 'w-timeout', 'w-persistent', 'w-turn2']));
 
     await dispatcher.stop();
     assert.ok(releasedLeaseIds.includes(timeoutLeaseId));
-    assert.ok(releasedLeaseIds.includes(goalsLeaseId));
+    assert.ok(releasedLeaseIds.includes(persistentLeaseId));
   });
 
-  it('preserves --goals ceiling across post-restart worktree lease adoption', async (t) => {
-    const { dir, dbPath } = makeTmpEnv('leaf-goals-adopt-');
+  it('preserves persistent effort ceiling across post-restart worktree lease adoption', async (t) => {
+    const { dir, dbPath } = makeTmpEnv('leaf-persistent-adopt-');
     const kdb = openKernelDb(dbPath);
     t.after(() => {
       kdb.close();
@@ -280,11 +274,11 @@ describe('Node turn --goals/--timeout ceiling & forwarding', () => {
     const nowMs = acquiredAt + 45 * 60_000;
     kdb.inTransaction(() => {
       kdb.raw
-        .prepare(`INSERT INTO actors (id, kind, name, status, model, work_dir, read_only, updated_at) VALUES ('agent1', 'root', 'Master', 'idle', 'agy/gemini-4-neon', ?, 0, ?), ('w-adopted-goals', 'worker', 'Adopted Goals', 'running', 'delegate:codex', ?, 0, ?)`)
+        .prepare(`INSERT INTO actors (id, kind, name, status, model, work_dir, read_only, updated_at) VALUES ('agent1', 'root', 'Master', 'idle', 'agy/gemini-4-neon', ?, 0, ?), ('w-adopted-persistent', 'worker', 'Adopted Persistent', 'running', 'delegate:codex', ?, 0, ?)`)
         .run(dir, acquiredAt, dir, acquiredAt);
       kdb.raw
-        .prepare(`INSERT INTO inbox (target_actor_id, sender_id, kind, payload, read_urgency, deliver_at, drained_at, created_at) VALUES ('w-adopted-goals', 'agent1', 'delegate', ?, 'now', ?, ?, ?)`)
-        .run(JSON.stringify({ cli: 'codex', goal: '4h deep task', goals: true }), acquiredAt, acquiredAt, acquiredAt);
+        .prepare(`INSERT INTO inbox (target_actor_id, sender_id, kind, payload, read_urgency, deliver_at, drained_at, created_at) VALUES ('w-adopted-persistent', 'agent1', 'delegate', ?, 'now', ?, ?, ?)`)
+        .run(JSON.stringify({ cli: 'codex', goal: '4h deep task', effort: 'persistent' }), acquiredAt, acquiredAt, acquiredAt);
     });
 
     const node = makeNode('node-adopt-1', [{ agentType: 'codex', maxConcurrency: 2, availableConcurrency: 1, health: 'healthy' }], { lastSeenAt: nowMs });
@@ -298,7 +292,7 @@ describe('Node turn --goals/--timeout ceiling & forwarding', () => {
       getSchedulerState: () => ({ draining: false }),
       kernelRequest: async <T>(req: Record<string, unknown> & { op: string }): Promise<T> => {
         if (req.op === 'worktree_lease.list') {
-          return { leases: [{ leaseId: 'wl-adopted-1', leaseEpoch: 1, nodeId: 'node-adopt-1', actorId: 'w-adopted-goals', turnId: 'gw-turn-adopted-1', worktreePath: dir, status: 'active', acquiredAt, heartbeatAt: nowMs, expiresAt: nowMs + 60_000 }] } as T;
+          return { leases: [{ leaseId: 'wl-adopted-1', leaseEpoch: 1, nodeId: 'node-adopt-1', actorId: 'w-adopted-persistent', turnId: 'gw-turn-adopted-1', worktreePath: dir, status: 'active', acquiredAt, heartbeatAt: nowMs, expiresAt: nowMs + 60_000 }] } as T;
         }
         return { ok: true } as T;
       },
@@ -309,7 +303,7 @@ describe('Node turn --goals/--timeout ceiling & forwarding', () => {
     dispatcher.onNodeRegistered(node);
     await dispatcher.tickOnce();
     assert.equal(cancelledTurns.length, 0);
-    assert.deepEqual(dispatcher.getActiveActorTurn('w-adopted-goals'), { turnId: 'gw-turn-adopted-1', nodeId: 'node-adopt-1', startedAt: acquiredAt });
+    assert.deepEqual(dispatcher.getActiveActorTurn('w-adopted-persistent'), { turnId: 'gw-turn-adopted-1', nodeId: 'node-adopt-1', startedAt: acquiredAt });
     await dispatcher.stop();
   });
 
@@ -585,7 +579,7 @@ describe('Node turn --goals/--timeout ceiling & forwarding', () => {
     await dispatcher.stop();
   });
 
-  it('LocalFsTurnTransportAdapter forwards turn.timeoutMs and turn.goals into HostTurnExecutor.executeTurn', async () => {
+  it('LocalFsTurnTransportAdapter forwards turn.timeoutMs into HostTurnExecutor.executeTurn', async () => {
     const captured: HostExecuteTurnInput[] = [];
     const fakeHostExecutor = {
       ensureConnected: async () => {},
@@ -605,17 +599,16 @@ describe('Node turn --goals/--timeout ceiling & forwarding', () => {
     const turn: TurnAssignFrame = {
       type: 'turn.assign', turnId: 'gw-turn-local-1', leaseEpoch: 1, ts: Date.now(),
       agentType: 'codex', actionScope: 'actor_turn: kind=worker actor=del-model-1', actorId: 'del-model-1',
-      worktreeLeaseId: 'wl-preacquired-1', timeoutMs: 7_200_000, goals: true,
+      worktreeLeaseId: 'wl-preacquired-1', timeoutMs: 7_200_000, effort: 'persistent',
     };
     const prepared = await adapter.prepareTurn(turn);
     const outcome = await adapter.executeTurn(turn, prepared, new AbortController().signal);
     assert.equal(outcome.outcome, 'ok');
     assert.equal(captured.length, 1);
     assert.equal(captured[0]!.timeoutMs, 7_200_000);
-    assert.equal(captured[0]!.goals, true);
   });
 
-  it('resolveRemoteNodeTurnTimeoutMs defaults to 30m, honors explicit/goals/env ceilings up to 3600s, and bounds by turnMaxDurationMs', () => {
+  it('resolveRemoteNodeTurnTimeoutMs defaults to 30m, honors explicit/persistent/env ceilings up to 3600s, and bounds by turnMaxDurationMs', () => {
     assert.equal(DEFAULT_REMOTE_NODE_TURN_TIMEOUT_MS, 1_800_000);
     assert.equal(MAX_REMOTE_NODE_TURN_TIMEOUT_MS, 3_600_000);
     assert.equal(
@@ -623,7 +616,7 @@ describe('Node turn --goals/--timeout ceiling & forwarding', () => {
       1_800_000,
     );
     assert.equal(
-      resolveRemoteNodeTurnTimeoutMs({ defaultTimeoutMs: DEFAULT_REMOTE_NODE_TURN_TIMEOUT_MS, turnMaxDurationMs: DEFAULT_NODE_GOALS_TURN_MAX_DURATION_MS, goals: true }),
+      resolveRemoteNodeTurnTimeoutMs({ defaultTimeoutMs: DEFAULT_REMOTE_NODE_TURN_TIMEOUT_MS, turnMaxDurationMs: DEFAULT_NODE_PERSISTENT_TURN_MAX_DURATION_MS, effort: 'persistent' }),
       3_600_000,
     );
     assert.equal(
@@ -647,7 +640,7 @@ describe('Node turn --goals/--timeout ceiling & forwarding', () => {
       1_800_000,
     );
     assert.equal(
-      resolveRemoteNodeTurnTimeoutMs({ defaultTimeoutMs: DEFAULT_REMOTE_NODE_TURN_TIMEOUT_MS, turnMaxDurationMs: 0, goals: true }),
+      resolveRemoteNodeTurnTimeoutMs({ defaultTimeoutMs: DEFAULT_REMOTE_NODE_TURN_TIMEOUT_MS, turnMaxDurationMs: 0, effort: 'persistent' }),
       3_600_000,
     );
     assert.equal(
@@ -656,8 +649,8 @@ describe('Node turn --goals/--timeout ceiling & forwarding', () => {
     );
   });
 
-  it('Gateway forwards 30m default (and goals/explicit/env ceilings) in both TurnAssignFrame and remote-cas manifest, executed cleanly by remote-cas executor', async (t) => {
-    const dir = makeTmpDir('leaf-i4657-remote-timeout-');
+  it('Gateway forwards 30m default (and persistent/explicit/env ceilings) in both TurnAssignFrame and remote-cas manifest, executed cleanly by remote-cas executor', async (t) => {
+    const dir = makeTmpDir('leaf-remote-timeout-');
     const casStore = new LocalCasBlobStore({ rootDir: path.join(dir, 'cas') });
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -677,7 +670,7 @@ describe('Node turn --goals/--timeout ceiling & forwarding', () => {
       getSchedulerState: () => ({ draining: false }),
       listRunnable: () => [
         { actorId: 'w-rem-default', kind: 'worker', model: 'codex-cli/gpt-5', requiredCapabilities: ['macos'], remotePrompt: 'run e2e build', oldestInboxSeq: 1 },
-        { actorId: 'w-rem-goals', kind: 'worker', model: 'codex-cli/gpt-5', requiredCapabilities: ['macos'], remotePrompt: 'long goals e2e', goals: true, oldestInboxSeq: 2 },
+        { actorId: 'w-rem-persistent', kind: 'worker', model: 'codex-cli/gpt-5', requiredCapabilities: ['macos'], remotePrompt: 'long persistent e2e', effort: 'persistent', oldestInboxSeq: 2 },
         { actorId: 'w-rem-explicit-15m', kind: 'worker', model: 'codex-cli/gpt-5', requiredCapabilities: ['macos'], remotePrompt: '15m task', timeoutMs: 900_000, oldestInboxSeq: 3 },
         { actorId: 'w-rem-explicit-2h', kind: 'worker', model: 'codex-cli/gpt-5', requiredCapabilities: ['macos'], remotePrompt: '2h task', timeoutMs: 7_200_000, oldestInboxSeq: 4 },
         { actorId: 'w-rem-prebuilt', kind: 'worker', model: 'codex-cli/gpt-5', requiredCapabilities: ['macos'], inputManifestSha256: prebuiltManifestSha, oldestInboxSeq: 5 },
@@ -697,8 +690,8 @@ describe('Node turn --goals/--timeout ceiling & forwarding', () => {
 
     assert.equal(frameByActor.get('w-rem-default')!.timeoutMs, 1_800_000);
     assert.equal(readManifest('w-rem-default').timeoutMs, 1_800_000);
-    assert.equal(frameByActor.get('w-rem-goals')!.timeoutMs, 3_600_000);
-    assert.equal(readManifest('w-rem-goals').timeoutMs, 3_600_000);
+    assert.equal(frameByActor.get('w-rem-persistent')!.timeoutMs, 3_600_000);
+    assert.equal(readManifest('w-rem-persistent').timeoutMs, 3_600_000);
     assert.equal(frameByActor.get('w-rem-explicit-15m')!.timeoutMs, 900_000);
     assert.equal(readManifest('w-rem-explicit-15m').timeoutMs, 900_000);
     assert.equal(frameByActor.get('w-rem-explicit-2h')!.timeoutMs, 3_600_000);
@@ -903,7 +896,7 @@ describe('Remote-CAS exact inbox draining & turnId -> outputSha256 persistence',
       VALUES ('solo', 'worker', 'Solo', 'idle', 'codex-cli/gpt-5', 1)`);
     const insert = db.raw.prepare(`INSERT INTO inbox (target_actor_id, sender_id, kind, payload, read_urgency, deliver_at, created_at)
       VALUES (?, 'root', ?, ?, 'now', ?, 1)`);
-    insert.run('worker', 'delegate', JSON.stringify({ goal: 'later', preferredNodeId: 'mac', goals: true, timeoutMs: 60000 }), 60001);
+    insert.run('worker', 'delegate', JSON.stringify({ goal: 'later', preferredNodeId: 'mac', effort: 'persistent', timeoutMs: 60000 }), 60001);
     insert.run('worker', 'message', JSON.stringify({ body: 'first' }), 1);
     insert.run('worker', 'message', JSON.stringify({ body: 'second' }), 1);
     insert.run('solo', 'delegate', JSON.stringify({ goal: 'solo-later', preferredNodeId: 'mac' }), 60001);
@@ -911,14 +904,14 @@ describe('Remote-CAS exact inbox draining & turnId -> outputSha256 persistence',
     const current = queryRunnableActorsFromDb(db.raw, cache, 1, 30_000, 10);
     assert.deepEqual(current.map((c) => c.actorId), ['worker']);
     assert.equal(current[0]!.preferredNodeId, undefined);
-    assert.equal(current[0]!.goals, undefined);
+    assert.equal(current[0]!.effort, undefined);
     assert.equal(current[0]!.timeoutMs, undefined);
     assert.equal(current[0]!.remotePrompt, undefined);
     // Past deliver_at without Kernel delivered_at: scheduled delegations remain invisible to routing.
     const pastDueUndelivered = queryRunnableActorsFromDb(db.raw, cache, 60001, 30_000, 10);
     assert.deepEqual(pastDueUndelivered.map((c) => c.actorId), ['worker']);
     assert.equal(pastDueUndelivered[0]!.preferredNodeId, undefined);
-    assert.equal(pastDueUndelivered[0]!.goals, undefined);
+    assert.equal(pastDueUndelivered[0]!.effort, undefined);
     assert.equal(pastDueUndelivered[0]!.timeoutMs, undefined);
     assert.equal(pastDueUndelivered[0]!.remotePrompt, undefined);
     // Once Kernel commits delivered_at, scheduled delegations become runnable and configure routing.
@@ -926,7 +919,7 @@ describe('Remote-CAS exact inbox draining & turnId -> outputSha256 persistence',
     const delivered = queryRunnableActorsFromDb(db.raw, cache, 60001, 30_000, 10);
     assert.deepEqual(delivered.map((c) => c.actorId), ['worker', 'solo']);
     assert.equal(delivered[0]!.preferredNodeId, 'mac');
-    assert.equal(delivered[0]!.goals, true);
+    assert.equal(delivered[0]!.effort, 'persistent');
     assert.equal(delivered[0]!.timeoutMs, 60000);
     assert.equal(delivered[0]!.remotePrompt, 'later\n\nfirst\n\nsecond');
     assert.equal(delivered[1]!.preferredNodeId, 'mac');
@@ -939,7 +932,7 @@ describe('Remote-CAS exact inbox draining & turnId -> outputSha256 persistence',
       const afterCancel = queryRunnableActorsFromDb(db.raw, cache, now, 30_000, 10);
       assert.deepEqual(afterCancel.map((c) => c.actorId), ['worker']);
       assert.equal(afterCancel[0]!.preferredNodeId, undefined);
-      assert.equal(afterCancel[0]!.goals, undefined);
+      assert.equal(afterCancel[0]!.effort, undefined);
       assert.equal(afterCancel[0]!.timeoutMs, undefined);
       assert.equal(afterCancel[0]!.remotePrompt, undefined);
     }

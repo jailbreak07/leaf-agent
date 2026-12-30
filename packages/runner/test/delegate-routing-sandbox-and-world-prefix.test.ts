@@ -1,4 +1,4 @@
-// Consolidated domain suite: delegate routing (Codex/Devin), sandbox & goals timeout policy,
+// Consolidated domain suite: delegate routing (Codex/Devin), sandbox & persistent timeout policy,
 // worker fallback dedup & final-segment extraction, <world> snapshot & KV prefix stability,
 // watchdog/error-rules/credential-sync, and usage/thinking/shift regressions.
 
@@ -38,7 +38,7 @@ import {
 } from '../src/harness-turn-settlement.ts';
 import {
   DEFAULT_TURN_TIMEOUT_POLICY,
-  GOALS_TURN_TIMEOUT_POLICY,
+  PERSISTENT_TURN_TIMEOUT_POLICY,
   PersistentWorkerLifecycleManager,
   ProviderHttpError,
   ProviderKeyPool,
@@ -263,7 +263,7 @@ describe('OSS boundary cleanups, watchdog & timeout reporting, delegate slot-swi
   it('keeps short stall detection separate from unobserved tools and the hard cap', () => {
     for (const [policy, minutes] of [
       [DEFAULT_TURN_TIMEOUT_POLICY, [20, 30, 150, 180]],
-      [GOALS_TURN_TIMEOUT_POLICY, [40, 60, 210, 240]],
+      [PERSISTENT_TURN_TIMEOUT_POLICY, [40, 60, 210, 240]],
     ] as const) {
       assert.deepEqual(
         [policy.stalledToolTimeoutMs, policy.idleNoOutputTimeoutMs, policy.activeToolGraceMs, policy.hardTurnTimeoutMs],
@@ -2353,7 +2353,7 @@ describe('<world> Live Snapshot, Snapshot Visibility & KV Prefix Cache Stability
 });
 
 
-describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recovery & native sandbox pass-through', () => {
+describe('Codex persistent timeout policy, delegate option recovery & native sandbox pass-through', () => {
   const tempDirs: string[] = [];
 
   afterEach(() => {
@@ -2362,32 +2362,32 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
     }
   });
 
-  it('relaxes hardTurnTimeoutMs & idleNoOutputTimeoutMs for goals tasks and explicit long timeouts without regressing defaults', () => {
+  it('relaxes hardTurnTimeoutMs & idleNoOutputTimeoutMs for persistent tasks and explicit long timeouts without regressing defaults', () => {
     // 1. Default policy uses 3h outer fallback ceiling (deferring normal timeouts to underlying harness)
     const def = resolveTurnTimeoutPolicy({});
     assert.deepEqual(def, DEFAULT_TURN_TIMEOUT_POLICY);
     assert.equal(def.hardTurnTimeoutMs, 10_800_000);
-    assert.deepEqual(resolveTurnTimeoutPolicy({}, { goals: true }), GOALS_TURN_TIMEOUT_POLICY);
+    assert.deepEqual(resolveTurnTimeoutPolicy({}, { persistent: true }), PERSISTENT_TURN_TIMEOUT_POLICY);
     const longer = resolveTurnTimeoutPolicy({}, 21_600_000);
     assert.deepEqual(longer, { ...def, hardTurnTimeoutMs: 21_600_000 });
 
-    // 2. goals: true breaks a lower LEAF_TURN_HARD_TIMEOUT_MS env override
-    const goalsPolicy = resolveTurnTimeoutPolicy(
+    // 2. persistent: true breaks a lower LEAF_TURN_HARD_TIMEOUT_MS env override
+    const persistentPolicy = resolveTurnTimeoutPolicy(
       { LEAF_TURN_HARD_TIMEOUT_MS: '1800000', LEAF_TURN_IDLE_TIMEOUT_MS: '480000' },
-      { goals: true },
+      { persistent: true },
     );
-    assert.equal(goalsPolicy.hardTurnTimeoutMs, GOALS_TURN_TIMEOUT_POLICY.hardTurnTimeoutMs);
-    assert.equal(goalsPolicy.idleNoOutputTimeoutMs, GOALS_TURN_TIMEOUT_POLICY.idleNoOutputTimeoutMs);
-    assert.equal(goalsPolicy.activeToolGraceMs, GOALS_TURN_TIMEOUT_POLICY.activeToolGraceMs);
-    assert.ok(goalsPolicy.hardTurnTimeoutMs >= 7_200_000, 'goals policy must support >= 2h research tasks');
+    assert.equal(persistentPolicy.hardTurnTimeoutMs, PERSISTENT_TURN_TIMEOUT_POLICY.hardTurnTimeoutMs);
+    assert.equal(persistentPolicy.idleNoOutputTimeoutMs, PERSISTENT_TURN_TIMEOUT_POLICY.idleNoOutputTimeoutMs);
+    assert.equal(persistentPolicy.activeToolGraceMs, PERSISTENT_TURN_TIMEOUT_POLICY.activeToolGraceMs);
+    assert.ok(persistentPolicy.hardTurnTimeoutMs >= 7_200_000, 'persistent policy must support >= 2h research tasks');
 
-    // 3. Explicit LEAF_GOALS_TURN_* env overrides and explicit hardTurnTimeoutMs win for goals tasks
-    const envGoals = resolveTurnTimeoutPolicy(
-      { LEAF_GOALS_TURN_HARD_TIMEOUT_MS: '21600000', LEAF_GOALS_TURN_IDLE_TIMEOUT_MS: '2700000' },
-      { goals: true },
+    // 3. Higher generic LEAF_TURN_* env overrides and explicit hardTurnTimeoutMs win for persistent tasks
+    const envPersistent = resolveTurnTimeoutPolicy(
+      { LEAF_TURN_HARD_TIMEOUT_MS: '21600000', LEAF_TURN_IDLE_TIMEOUT_MS: '5400000' },
+      { persistent: true },
     );
-    assert.equal(envGoals.hardTurnTimeoutMs, 21_600_000);
-    assert.equal(envGoals.idleNoOutputTimeoutMs, 2_700_000);
+    assert.equal(envPersistent.hardTurnTimeoutMs, 21_600_000);
+    assert.equal(envPersistent.idleNoOutputTimeoutMs, 5_400_000);
 
     const explicit2h = resolveTurnTimeoutPolicy({}, { hardTurnTimeoutMs: 7_200_000 });
     assert.equal(explicit2h.hardTurnTimeoutMs, 7_200_000);
@@ -2403,10 +2403,8 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
     assert.equal(explicitEnvIdle.activeToolGraceMs, 900_000);
     assert.equal(explicitEnvIdle.stalledToolTimeoutMs, undefined);
     assert.equal(resolveTurnTimeoutPolicy({}, { activeToolGraceMs: 3_600_000 }).stalledToolTimeoutMs, undefined);
-    assert.equal(resolveTurnTimeoutPolicy({ LEAF_GOALS_TURN_ACTIVE_TOOL_GRACE_MS: '3600000' },
-      { goals: true }).stalledToolTimeoutMs, undefined);
     assert.deepEqual(resolveTurnTimeoutPolicy({ LEAF_TURN_ACTIVE_TOOL_GRACE_MS: '900000' },
-      { goals: true }), GOALS_TURN_TIMEOUT_POLICY);
+      { persistent: true }), PERSISTENT_TURN_TIMEOUT_POLICY);
 
     // 4. Short numeric override still clamps idle/setup cleanly (backwards compatibility)
     const shortNumeric = resolveTurnTimeoutPolicy({}, 30_000);
@@ -2417,8 +2415,8 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
     assert.equal(shortNumeric.setupTimeoutMs, 30_000);
   });
 
-  it('recovers Turn-1 delegate options across Turn 1 and Turn 2+ and forwards goals, subagents, persistent effort, long timeout & native sandbox', async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-runner-i3716-goals-'));
+  it('recovers Turn-1 delegate options across Turn 1 and Turn 2+ and forwards subagents, persistent effort, long timeout & native sandbox', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-runner-persistent-'));
     tempDirs.push(tmp);
     const dbPath = path.join(tmp, 'state.db');
     const tracesDir = path.join(tmp, 'traces');
@@ -2445,14 +2443,14 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
       });
       await kClient.request({
         op: 'issue.create',
-        issue: { id: 'I3716', num: 3716, title: 'Codex goals runner test', status: 'doing', assigneeId: 'root' },
+        issue: { id: 'I3716', num: 3716, title: 'Codex persistent runner test', status: 'doing', assigneeId: 'root' },
       });
       await kClient.request({
         op: 'actor.upsert',
         actor: {
-          id: 'del-model-goals-1',
+          id: 'del-model-persistent-1',
           kind: 'worker',
-          name: 'codex-goals',
+          name: 'codex-persistent',
           parentId: 'root',
           status: 'idle',
           model: 'delegate:codex/gpt-6.3-astra',
@@ -2463,7 +2461,7 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
       await kClient.request({
         op: 'inbox.post',
         message: {
-          targetActorId: 'del-model-goals-1',
+          targetActorId: 'del-model-persistent-1',
           senderId: 'root',
           kind: 'delegate',
           refId: 'I3716',
@@ -2471,7 +2469,6 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
             cli: 'codex/gpt-6.3-astra',
             goal: 'run 2-hour persistent research',
             workDir,
-            goals: true,
             subagents: true,
             effort: 'persistent',
             timeoutMs: 7_200_000,
@@ -2479,10 +2476,9 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
         },
       });
 
-      const actor = store.actors.get('del-model-goals-1')!;
-      const turn1Inbox = store.inbox.peek('del-model-goals-1', 10);
+      const actor = store.actors.get('del-model-persistent-1')!;
+      const turn1Inbox = store.inbox.peek('del-model-persistent-1', 10);
       assert.deepEqual(resolveDelegateExecutionOptions(actor, turn1Inbox, store), {
-        goals: true,
         subagents: true,
         effort: 'persistent',
         timeoutMs: 7_200_000,
@@ -2490,13 +2486,12 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
 
       // Turn 2+ follow-up (empty/message peekedInbox) still recovers authoritative Turn-1 options from store.db
       assert.deepEqual(resolveDelegateExecutionOptions(actor, [], store), {
-        goals: true,
         subagents: true,
         effort: 'persistent',
         timeoutMs: 7_200_000,
       });
 
-      // End-to-end runDelegateTurn forwards goals, subagents, effort:'persistent', timeoutMs:7_200_000,
+      // End-to-end runDelegateTurn forwards subagents, effort:'persistent', timeoutMs:7_200_000,
       // passes full_access under LEAF_SANDBOX_MODE=lightweight,
       // and preserves RunnerCtxProxy + env hygiene!
       const capturedReqs: DelegateExecutionRequest[] = [];
@@ -2506,7 +2501,7 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
           return {
             exitCode: 0,
             text: 'research completed',
-            externalSessionId: 'thr-codex-goals-99',
+            externalSessionId: 'thr-codex-persistent-99',
           };
         },
       };
@@ -2515,7 +2510,7 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
       const bClient = new BoundaryClient(socketPath);
       await bClient.connect();
       try {
-        const acq = await bClient.acquireTurn('del-model-goals-1', 'turn-goals-1');
+        const acq = await bClient.acquireTurn('del-model-persistent-1', 'turn-persistent-1');
         assert.equal(acq.ok, true);
         const res = await runDelegateTurn({
           actor,
@@ -2523,8 +2518,8 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
           store,
           client: bClient,
           tracesDir,
-          sessionId: 'sess-goals-1',
-          turnId: 'turn-goals-1',
+          sessionId: 'sess-persistent-1',
+          turnId: 'turn-persistent-1',
           leaseEpoch: acq.leaseEpoch,
           reserveCents: 0,
           committedSeq: 0,
@@ -2546,7 +2541,6 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
         assert.equal(req.provider, 'codex');
         assert.equal(req.model, 'gpt-6.3-astra');
         assert.equal(req.effort, 'persistent');
-        assert.equal(req.goals, true);
         assert.equal(req.subagents, true);
         assert.equal(req.timeoutMs, 7_200_000);
         assert.equal(req.sandboxMode, 'full_access', 'I3748 explicit safe baseline passes full_access in lightweight mode (never unguarded inherit)');
@@ -2825,7 +2819,7 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
         actor: { id: 'del-model-redispatch', kind: 'worker', name: 'codex-rd', parentId: 'root', status: 'idle', model: 'delegate:codex', workDir, issueId: 'I3716' },
       });
 
-      // Turn 1: initial dispatch with goals=true, subagents=true, effort=persistent, timeoutMs=2h
+      // Turn 1: initial dispatch with subagents=true, effort=persistent, timeoutMs=2h
       await kClient.request({
         op: 'inbox.post',
         message: {
@@ -2833,10 +2827,10 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
           senderId: 'root',
           kind: 'delegate',
           refId: 'I3716',
-          payload: { cli: 'codex', goal: 'turn 1', goals: true, subagents: true, effort: 'persistent', timeoutMs: 7_200_000 },
+          payload: { cli: 'codex', goal: 'turn 1', subagents: true, effort: 'persistent', timeoutMs: 7_200_000 },
         },
       });
-      // Turn 2: parent re-dispatches with explicit goals=false, subagents=false, effort=medium, timeoutMs=30m
+      // Turn 2: parent re-dispatches with explicit subagents=false, effort=medium, timeoutMs=30m
       await kClient.request({
         op: 'inbox.post',
         message: {
@@ -2844,7 +2838,7 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
           senderId: 'root',
           kind: 'delegate',
           refId: 'I3716',
-          payload: { cli: 'codex', goal: 'turn 2 override', goals: false, subagents: false, effort: 'medium', timeoutMs: 1_800_000 },
+          payload: { cli: 'codex', goal: 'turn 2 override', subagents: false, effort: 'medium', timeoutMs: 1_800_000 },
         },
       });
       // Hostile self-post MUST be ignored
@@ -2855,7 +2849,7 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
           senderId: 'del-model-redispatch',
           kind: 'delegate',
           refId: 'I3716',
-          payload: { cli: 'codex', goal: 'spoof', goals: true, effort: 'max', timeoutMs: 99_999_999 },
+          payload: { cli: 'codex', goal: 'spoof', effort: 'max', timeoutMs: 99_999_999 },
         },
       });
 
@@ -2863,14 +2857,12 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
       const bothPeeked = store.inbox.peek('del-model-redispatch', 10);
       // Reverse peekedInbox scan picks latest authoritative Turn-2 override (ignoring hostile self-post)
       assert.deepEqual(resolveDelegateExecutionOptions(actor, bothPeeked, store), {
-        goals: false,
         subagents: false,
         effort: 'medium',
         timeoutMs: 1_800_000,
       });
       // DB fallback (empty peekedInbox on follow-up turn) uses ORDER BY seq DESC and returns Turn-2 override, NOT Turn-1!
       assert.deepEqual(resolveDelegateExecutionOptions(actor, [], store), {
-        goals: false,
         subagents: false,
         effort: 'medium',
         timeoutMs: 1_800_000,
@@ -2896,7 +2888,7 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
     }
   });
 
-  it('PersistentWorkerLifecycleManager recycles warm handles when goals or subagents change across turns', async () => {
+  it('PersistentWorkerLifecycleManager recycles warm handles when effort or subagents change across turns', async () => {
     const mgr = new PersistentWorkerLifecycleManager();
     let closedCount = 0;
     const makeHandle = (overrides: Partial<PersistentCliSessionHandle>): PersistentCliSessionHandle => ({
@@ -2906,7 +2898,6 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
       worktreeRoot: '/tmp/wt',
       model: 'gpt-6.3-astra',
       effort: 'high',
-      goals: null,
       subagents: null,
       sandboxMode: 'full_access',
       permissionMode: 'full_access',
@@ -2918,37 +2909,37 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
       ...overrides,
     });
 
-    // 1. Same goals/subagents reuses warm handle
-    const h1 = makeHandle({ goals: true, subagents: false });
-    mgr.beginTurn('w1', { turnId: 't1', driverId: 'oar-codex', continuationKey: 'codex', worktreeRoot: '/tmp/wt', model: 'gpt-6.3-astra', effort: 'high', goals: true, subagents: false });
+    // 1. Same effort/subagents reuses warm handle
+    const h1 = makeHandle({ effort: 'persistent', subagents: false });
+    mgr.beginTurn('w1', { turnId: 't1', driverId: 'oar-codex', continuationKey: 'codex', worktreeRoot: '/tmp/wt', model: 'gpt-6.3-astra', effort: 'persistent', subagents: false });
     mgr.attachSessionHandle('w1', h1, { turnId: 't1' });
     await mgr.onTurnEnd('w1', { turnId: 't1', sessionHandle: h1 });
 
-    const b2 = mgr.beginTurn('w1', { turnId: 't2', driverId: 'oar-codex', continuationKey: 'codex', worktreeRoot: '/tmp/wt', model: 'gpt-6.3-astra', effort: 'high', goals: true, subagents: false, resumeSessionId: 'sid-1' });
+    const b2 = mgr.beginTurn('w1', { turnId: 't2', driverId: 'oar-codex', continuationKey: 'codex', worktreeRoot: '/tmp/wt', model: 'gpt-6.3-astra', effort: 'persistent', subagents: false, resumeSessionId: 'sid-1' });
     assert.equal(b2.reusedWarmSession, true);
     assert.equal(closedCount, 0);
     await mgr.onTurnEnd('w1', { turnId: 't2', sessionHandle: h1 });
 
-    // 2. Changing goals (true -> false) recycles warm handle as incompatible
-    const b3 = mgr.beginTurn('w1', { turnId: 't3', driverId: 'oar-codex', continuationKey: 'codex', worktreeRoot: '/tmp/wt', model: 'gpt-6.3-astra', effort: 'high', goals: false, subagents: false, resumeSessionId: 'sid-1' });
+    // 2. Changing effort (persistent -> high) recycles warm handle as incompatible
+    const b3 = mgr.beginTurn('w1', { turnId: 't3', driverId: 'oar-codex', continuationKey: 'codex', worktreeRoot: '/tmp/wt', model: 'gpt-6.3-astra', effort: 'high', subagents: false, resumeSessionId: 'sid-1' });
     assert.equal(b3.reusedWarmSession, false);
     assert.equal(b3.recycledReason, 'incompatible');
     await b3.detachedClosePromise;
     assert.equal(closedCount, 1);
 
     // 3. Changing subagents (false -> true) also recycles warm handle as incompatible
-    const h2 = makeHandle({ goals: false, subagents: false, externalSessionId: 'sid-2' });
+    const h2 = makeHandle({ effort: 'high', subagents: false, externalSessionId: 'sid-2' });
     mgr.attachSessionHandle('w1', h2, { turnId: 't3' });
     await mgr.onTurnEnd('w1', { turnId: 't3', sessionHandle: h2 });
 
-    const b4 = mgr.beginTurn('w1', { turnId: 't4', driverId: 'oar-codex', continuationKey: 'codex', worktreeRoot: '/tmp/wt', model: 'gpt-6.3-astra', effort: 'high', goals: false, subagents: true, resumeSessionId: 'sid-2' });
+    const b4 = mgr.beginTurn('w1', { turnId: 't4', driverId: 'oar-codex', continuationKey: 'codex', worktreeRoot: '/tmp/wt', model: 'gpt-6.3-astra', effort: 'high', subagents: true, resumeSessionId: 'sid-2' });
     assert.equal(b4.reusedWarmSession, false);
     assert.equal(b4.recycledReason, 'incompatible');
     await b4.detachedClosePromise;
     assert.equal(closedCount, 2);
 
-    // 4. End-to-end direct Codex delegate with workerLifecycle recycles when goals flips across turns
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-runner-i3716-p2-1-'));
+    // 4. End-to-end direct Codex delegate with workerLifecycle recycles when subagents flips across turns
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-runner-p2-1-'));
     tempDirs.push(tmp);
     const dbPath = path.join(tmp, 'state.db');
     const tracesDir = path.join(tmp, 'traces');
@@ -2978,10 +2969,10 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
       });
       const lifecycle = new PersistentWorkerLifecycleManager();
 
-      // Turn 1: goals=true, subagents=true
+      // Turn 1: subagents=true
       await kClient.request({
         op: 'inbox.post',
-        message: { targetActorId: 'del-warm-codex', senderId: 'root', kind: 'delegate', refId: 'I3716', payload: { cli: 'codex', goal: 't1', goals: true, subagents: true } },
+        message: { targetActorId: 'del-warm-codex', senderId: 'root', kind: 'delegate', refId: 'I3716', payload: { cli: 'codex', goal: 't1', subagents: true } },
       });
       const a1 = await bClient.acquireTurn('del-warm-codex', 'tw1');
       assert.ok(a1.ok);
@@ -3008,16 +2999,14 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
       assert.equal(r1.status, 'completed', r1.reason);
       await bClient.releaseTurn('del-warm-codex', 'tw1', a1.leaseEpoch);
       assert.equal(spy.openCalls.length, 1);
-      assert.equal(spy.openCalls[0]!.goals, true);
       assert.equal(spy.openCalls[0]!.subagents, true);
       const retained1 = lifecycle.getLiveSessionHandle('del-warm-codex');
-      assert.equal(retained1?.goals, true);
       assert.equal(retained1?.subagents, true);
 
-      // Turn 2: re-dispatch with goals=false, subagents=false -> MUST recycle warm handle & re-open driver!
+      // Turn 2: re-dispatch with subagents=false -> MUST recycle warm handle & re-open driver!
       await kClient.request({
         op: 'inbox.post',
-        message: { targetActorId: 'del-warm-codex', senderId: 'root', kind: 'delegate', refId: 'I3716', payload: { cli: 'codex', goal: 't2', goals: false, subagents: false } },
+        message: { targetActorId: 'del-warm-codex', senderId: 'root', kind: 'delegate', refId: 'I3716', payload: { cli: 'codex', goal: 't2', subagents: false } },
       });
       const a2 = await bClient.acquireTurn('del-warm-codex', 'tw2');
       assert.ok(a2.ok);
@@ -3043,18 +3032,16 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
       });
       assert.equal(r2.status, 'completed', r2.reason);
       await bClient.releaseTurn('del-warm-codex', 'tw2', a2.leaseEpoch);
-      assert.equal(spy.openCalls.length, 2, 'changing goals/subagents MUST recycle warm process and open fresh driver');
+      assert.equal(spy.openCalls.length, 2, 'changing subagents MUST recycle warm process and open fresh driver');
       assert.equal(spy.disposedCount(), 1, 'prior warm session process MUST be disposed on recycle');
-      assert.equal(spy.openCalls[1]!.goals, false);
       assert.equal(spy.openCalls[1]!.subagents, false);
       assert.equal(spy.openCalls[1]!.sessionId, undefined, 'incompatible recycle starts fresh session');
       const retained2 = lifecycle.getLiveSessionHandle('del-warm-codex');
-      assert.equal(retained2?.goals, false);
       assert.equal(retained2?.subagents, false);
 
       await lifecycle.closeWorker('del-warm-codex', { reason: 'actor_closed' });
 
-      // 5. End-to-end native Codex (`runAgyCliTurn`) with workerLifecycle also recycles when goals/subagents flip
+      // 5. End-to-end native Codex (`runAgyCliTurn`) with workerLifecycle also recycles when subagents flip
       await kClient.request({
         op: 'actor.upsert',
         actor: { id: 'nat-warm-codex', kind: 'worker', name: 'nat-warm-codex', parentId: 'root', status: 'idle', model: 'codex/gpt-6.3-astra', workDir },
@@ -3089,14 +3076,12 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
         getInterrupted: () => ({ interrupted: false }),
         harnessRegistry: natRegistry,
         workerLifecycle: lifecycle,
-        goals: true,
         subagents: true,
         env: { PATH: process.env.PATH, HOME: tmp, LEAF_SANDBOX_MODE: 'lightweight' },
       });
       assert.equal(nr1.status, 'completed', nr1.reason);
       await bClient.releaseTurn('nat-warm-codex', 'tnw1', na1.leaseEpoch);
       assert.equal(natSpy.openCalls.length, 1);
-      assert.equal(lifecycle.getLiveSessionHandle('nat-warm-codex')?.goals, true);
       assert.equal(lifecycle.getLiveSessionHandle('nat-warm-codex')?.subagents, true);
 
       await kClient.request({
@@ -3123,15 +3108,13 @@ describe('Codex 0.179.0 goals/persistent timeout policy, delegate option recover
         getInterrupted: () => ({ interrupted: false }),
         harnessRegistry: natRegistry,
         workerLifecycle: lifecycle,
-        goals: false,
         subagents: false,
         env: { PATH: process.env.PATH, HOME: tmp, LEAF_SANDBOX_MODE: 'lightweight' },
       });
       assert.equal(nr2.status, 'completed', nr2.reason);
       await bClient.releaseTurn('nat-warm-codex', 'tnw2', na2.leaseEpoch);
-      assert.equal(natSpy.openCalls.length, 2, 'native Codex MUST recycle warm handle when goals/subagents change');
+      assert.equal(natSpy.openCalls.length, 2, 'native Codex MUST recycle warm handle when subagents change');
       assert.equal(natSpy.disposedCount(), 1);
-      assert.equal(lifecycle.getLiveSessionHandle('nat-warm-codex')?.goals, false);
       assert.equal(lifecycle.getLiveSessionHandle('nat-warm-codex')?.subagents, false);
       await lifecycle.closeWorker('nat-warm-codex', { reason: 'actor_closed' });
     } finally {
