@@ -587,7 +587,11 @@ export async function handleTraces(r: RouteRequest): Promise<boolean> {
       sendError(res, 400, 'BAD_REQUEST', 'Invalid trace annotation');
       return true;
     }
-    sendJson(res, 201, redactTracePayload(await ctx.bridge.createTraceAnnotation(input), new Map()));
+    const normalizedInput: TraceAnnotationInput =
+      typeof input.issue_id === 'string' && input.issue_id.trim() === ''
+        ? { ...input, issue_id: null }
+        : input;
+    sendJson(res, 201, redactTracePayload(await ctx.bridge.createTraceAnnotation(normalizedInput), new Map()));
     return true;
   }
   const annMatch = /^\/api\/traces\/annotations\/([^/]+)$/.exec(pathname);

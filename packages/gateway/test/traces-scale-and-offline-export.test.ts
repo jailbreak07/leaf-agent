@@ -26,6 +26,8 @@ import {
   type TraceTurnHeader,
   type TurnContextManifest,
 } from '../../store/src/index.ts';
+import { GatewayAuth } from '../src/auth.ts';
+import { loadGatewayConfig } from '../src/config.ts';
 import { createStreamWriteController, streamTraceExport, type ExportWritableStream } from '../src/routes/traces.ts';
 import { extractCookiePair, postJson } from './helpers/http.ts';
 import { startGatewayStack } from './helpers/stack.ts';
@@ -378,7 +380,7 @@ function seedTracedTurn(
     index: number;
     actorId: string;
     actorName: string;
-    issueId: string;
+    issueId?: string | null;
     secondaryIssueId?: string;
     configureRequest?: (request: TurnContextManifest['requests'][number]) => void;
     hasHandoff: boolean;
@@ -476,7 +478,9 @@ function seedTracedTurn(
     model: 'gpt-test',
     requestCount: 1,
     hasHandoff: opts.hasHandoff,
-    issueIds: opts.secondaryIssueId ? [opts.issueId, opts.secondaryIssueId] : [opts.issueId],
+    issueIds: opts.issueId
+      ? (opts.secondaryIssueId ? [opts.issueId, opts.secondaryIssueId] : [opts.issueId])
+      : [],
     actorName: opts.actorName,
     parentId: null,
   };
@@ -504,7 +508,7 @@ function seedTracedTurn(
       `ann-${opts.index}`,
       opts.actorId,
       msgId,
-      opts.issueId,
+      opts.issueId ?? null,
       `Annotation finding #${opts.index}`,
       JSON.stringify([`message:${msgId}#request:1:memory`]),
       opts.createdAt + 1,
@@ -1862,21 +1866,78 @@ describe('Traces index query plans, bounded actor directories, and export backpr
     });
     assert.equal(delRes.status, 200);
 
-    // 3. Worker/expired/proxied/origin-bearing root tokens, non-trace routes, and traversal paths are rejected with 403.
+    // 3. Worker/expired/invalid/proxied/browser-metadata root tokens, out-of-scope owner routes, disallowed methods, and traversal paths are rejected with 403.
     const expiredHeaders = { 'x-leaf-root-token': mintRootToken('agent1', rootSecret, { actorKind: 'root', nowMs: 1 }) };
-    for (const [label, urlPath, headers] of [
-      ['worker token', '/api/traces/overview', workerHeaders],
-      ['expired token', '/api/traces/overview', expiredHeaders],
-      ['forwarded header', '/api/traces/overview', { ...rootHeaders, 'x-forwarded-for': '192.0.2.1' }],
-      ['origin header', '/api/traces/overview', { ...rootHeaders, origin: 'http://127.0.0.1:4318' }],
-      ['html viewer', '/traces', rootHeaders],
-      ['unscoped bootstrap', '/api/bootstrap', rootHeaders],
-      ['encoded traversal', '/api/traces/actors/%2e%2e', rootHeaders],
-      ['nested slash', '/api/traces/actors/a%2fb', rootHeaders],
+    const wrongSecretHeaders = { 'x-leaf-root-token': mintRootToken('agent1', 'wrong-root-secret', { actorKind: 'root' }) };
+    for (const [label, method, urlPath, headers, body] of [
+      ['worker token', 'GET', '/api/traces/overview', workerHeaders, undefined],
+      ['expired token', 'GET', '/api/traces/overview', expiredHeaders, undefined],
+      ['wrong secret token', 'GET', '/api/traces/overview', wrongSecretHeaders, undefined],
+      ['empty token', 'GET', '/api/traces/overview', { 'x-leaf-root-token': '' }, undefined],
+      ['malformed token', 'GET', '/api/traces/overview', { 'x-leaf-root-token': 'not-a-root-token' }, undefined],
+      ['invalid token on POST annotations', 'POST', '/api/traces/annotations', { ...wrongSecretHeaders, 'content-type': 'application/json' }, '{}'],
+      ['forwarded header', 'GET', '/api/traces/overview', { ...rootHeaders, 'x-forwarded-for': '192.0.2.1' }, undefined],
+      ['origin header', 'GET', '/api/traces/overview', { ...rootHeaders, origin: 'http://127.0.0.1:4318' }, undefined],
+      ['sec-fetch-site header', 'GET', '/api/traces/overview', { ...rootHeaders, 'sec-fetch-site': 'cross-site' }, undefined],
+      ['origin header on POST annotations', 'POST', '/api/traces/annotations', { ...rootHeaders, origin: 'http://127.0.0.1:4318', 'content-type': 'application/json' }, '{}'],
+      ['html viewer', 'GET', '/traces', rootHeaders, undefined],
+      ['unscoped bootstrap', 'GET', '/api/bootstrap', rootHeaders, undefined],
+      ['owner provider-keys list', 'GET', '/api/settings/provider-keys', rootHeaders, undefined],
+      ['owner provider-keys delete', 'DELETE', '/api/settings/provider-keys/openai', rootHeaders, undefined],
+      ['owner workspace reset', 'POST', '/api/workspace/reset', { ...rootHeaders, 'content-type': 'application/json' }, '{}'],
+      ['owner workspace export', 'GET', '/api/workspace/export', rootHeaders, undefined],
+      ['owner workspace import', 'POST', '/api/workspace/import', { ...rootHeaders, 'content-type': 'application/json' }, '{}'],
+      ['disallowed PUT annotations', 'PUT', '/api/traces/annotations', { ...rootHeaders, 'content-type': 'application/json' }, '{}'],
+      ['disallowed POST overview', 'POST', '/api/traces/overview', { ...rootHeaders, 'content-type': 'application/json' }, '{}'],
+      ['disallowed DELETE turn', 'DELETE', '/api/traces/turns/msg-trace-0001', rootHeaders, undefined],
+      ['encoded traversal', 'GET', '/api/traces/actors/%2e%2e', rootHeaders, undefined],
+      ['nested slash', 'GET', '/api/traces/actors/a%2fb', rootHeaders, undefined],
     ] as const) {
-      const res = await fetch(`${stack.baseUrl}${urlPath}`, { headers });
+      const res = await fetch(`${stack.baseUrl}${urlPath}`, { method, headers, body });
       assert.equal(res.status, 403, `${label} must be rejected with 403`);
     }
+
+    // 3b. JSON Content-Type CSRF guard still applies to POST /api/traces/annotations with valid root token.
+    const wrongMediaRes = await fetch(`${stack.baseUrl}/api/traces/annotations`, {
+      method: 'POST',
+      headers: { ...rootHeaders, 'content-type': 'text/plain' },
+      body: JSON.stringify({
+        actor_id: 'agent1',
+        message_id: 'msg-trace-0001',
+        section: 'history',
+        severity: 'info',
+        tag: 'csrf',
+        summary: 'wrong content type',
+        evidence_refs: [],
+      }),
+    });
+    assert.equal(wrongMediaRes.status, 415);
+
+    // 3c. Non-loopback clients and unconfigured secret fail closed even with a valid root token.
+    const authConfig = loadGatewayConfig({
+      requireAuth: true,
+      authPassphrase: ownerPassphrase,
+      sessionSecret: 'test-session-secret-traces-auth',
+    }, { LEAF_DATA_DIR: stack.dataDir });
+    const unitAuth = new GatewayAuth(authConfig, { LEAF_ROOT_TOKEN_SECRET: rootSecret }, { rootActorId: () => 'agent1' });
+    const remoteVerdict = unitAuth.admit({
+      method: 'GET',
+      url: '/api/traces/overview',
+      headers: { 'x-leaf-root-token': rootHeaders['x-leaf-root-token'] },
+      socket: { remoteAddress: '192.0.2.10' } as never,
+    }, 'owner');
+    assert.equal(remoteVerdict.ok, false);
+    if (!remoteVerdict.ok) assert.equal(remoteVerdict.status, 403);
+
+    const noSecretAuth = new GatewayAuth(authConfig, {}, { rootActorId: () => 'agent1' });
+    const noSecretVerdict = noSecretAuth.admit({
+      method: 'GET',
+      url: '/api/traces/overview',
+      headers: { 'x-leaf-root-token': rootHeaders['x-leaf-root-token'] },
+      socket: { remoteAddress: '127.0.0.1' } as never,
+    }, 'owner');
+    assert.equal(noSecretVerdict.ok, false);
+    if (!noSecretVerdict.ok) assert.equal(noSecretVerdict.status, 403);
 
     // 4. Editor tokens stay blocked (403) and anonymous requests stay blocked (401) across /api/traces/*.
     for (const urlPath of [
@@ -1892,19 +1953,152 @@ describe('Traces index query plans, bounded actor directories, and export backpr
       const anonRes = await fetch(`${stack.baseUrl}${urlPath}`);
       assert.equal(anonRes.status, 401, `anonymous must be blocked on ${urlPath}`);
     }
+    const annotationPayload = JSON.stringify({
+      actor_id: 'agent1',
+      message_id: 'msg-trace-0001',
+      section: 'history',
+      severity: 'info',
+      tag: 'blocked',
+      summary: 'blocked',
+      evidence_refs: [],
+    });
     const editorPost = await fetch(`${stack.baseUrl}/api/traces/annotations`, {
       method: 'POST',
       headers: { ...editorHeaders, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        actor_id: 'agent1',
-        message_id: 'msg-trace-0001',
-        section: 'history',
-        tag: 'blocked',
-        summary: 'blocked',
-        evidence_refs: [],
-      }),
+      body: annotationPayload,
     });
     assert.equal(editorPost.status, 403);
+    const anonPost = await fetch(`${stack.baseUrl}/api/traces/annotations`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: annotationPayload,
+    });
+    assert.equal(anonPost.status, 401);
+
+    // 5. Login rate-limit protections remain intact on /api/traces/* for repeated invalid Bearer credentials.
+    const rateLimitedAuth = new GatewayAuth(
+      authConfig,
+      { LEAF_ROOT_TOKEN_SECRET: rootSecret, LEAF_LOGIN_MAX_FAILURES: '2' },
+      { rootActorId: () => 'agent1' },
+    );
+    for (let i = 0; i < 2; i += 1) {
+      const r = rateLimitedAuth.admit({
+        method: 'GET',
+        url: '/api/traces/overview',
+        headers: { authorization: 'Bearer wrong-passphrase' },
+        socket: { remoteAddress: '198.51.100.7' } as never,
+      }, 'owner');
+      assert.equal(r.ok, false);
+      if (!r.ok) assert.equal(r.status, 401);
+    }
+    const throttled = rateLimitedAuth.admit({
+      method: 'GET',
+      url: '/api/traces/overview',
+      headers: { authorization: 'Bearer wrong-passphrase' },
+      socket: { remoteAddress: '198.51.100.7' } as never,
+    }, 'owner');
+    assert.equal(throttled.ok, false);
+    if (!throttled.ok) {
+      assert.equal(throttled.status, 429);
+      assert.equal(throttled.code, 'RATE_LIMITED');
+    }
+  });
+
+  it('normalizes empty or whitespace issue_id on POST /api/traces/annotations in LAN passphrase mode while rejecting non-belonging issue_id', async (t) => {
+    const rootSecret = 'trace-lan-root-secret';
+    const baseTs = 1_767_500_000_000;
+    const stack = await startGatewayStack({
+      prefix: 'leaf-traces-lan-ann-',
+      gatewayOptions: {
+        authPassphrase: 'lan-mode-passphrase',
+        env: { LEAF_ROOT_TOKEN_SECRET: rootSecret },
+      },
+      seed(db, paths) {
+        db.raw.prepare(
+          `INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', 'Master', 'idle', ?)`,
+        ).run(baseTs);
+        db.raw.prepare(
+          `INSERT INTO issues (id, num, title, body, status, priority, assignee_id, created_at, updated_at, meta)
+           VALUES ('I1', 1, 'Bound issue', '', 'doing', 2, 'agent1', ?, ?, '{}')`,
+        ).run(baseTs, baseTs);
+        seedTracedTurn(db, paths.tracesDir, {
+          index: 1,
+          actorId: 'agent1',
+          actorName: 'Master',
+          issueId: 'I1',
+          hasHandoff: false,
+          withAnnotation: false,
+          createdAt: baseTs + 1000,
+        });
+        seedTracedTurn(db, paths.tracesDir, {
+          index: 2,
+          actorId: 'agent1',
+          actorName: 'Master',
+          issueId: null,
+          hasHandoff: false,
+          withAnnotation: false,
+          createdAt: baseTs + 2000,
+        });
+      },
+    });
+    t.after(stack.cleanup);
+
+    const rootHeaders = {
+      'x-leaf-root-token': mintRootToken('agent1', rootSecret, { actorKind: 'root' }),
+      'content-type': 'application/json',
+    };
+
+    // LAN passphrase mode implicitly enforces requireAuth for anonymous callers.
+    const anonOverview = await fetch(`${stack.baseUrl}/api/traces/overview`);
+    assert.equal(anonOverview.status, 401);
+    const rootOverview = await fetch(`${stack.baseUrl}/api/traces/overview`, { headers: rootHeaders });
+    assert.equal(rootOverview.status, 200);
+
+    const postAnn = (payload: Record<string, unknown>) => fetch(`${stack.baseUrl}/api/traces/annotations`, {
+      method: 'POST',
+      headers: rootHeaders,
+      body: JSON.stringify({
+        actor_id: 'agent1',
+        section: 'history',
+        severity: 'info',
+        tag: 'issue-id-check',
+        summary: 'Normalize blank issue_id cleanly',
+        evidence_refs: ['turn:check'],
+        ...payload,
+      }),
+    });
+
+    // 1. Unbound turn accepts "", whitespace-only "   ", and omitted issue_id, persisting issue_id: null.
+    for (const [label, extra] of [
+      ['empty string', { message_id: 'msg-trace-0002', issue_id: '' }],
+      ['whitespace string', { message_id: 'msg-trace-0002', issue_id: '   ' }],
+      ['omitted issue_id', { message_id: 'msg-trace-0002' }],
+    ] as const) {
+      const res = await postAnn(extra);
+      assert.equal(res.status, 201, `${label} should succeed: ${await res.clone().text()}`);
+      const created = (await res.json()) as { id: string; issue_id: string | null };
+      assert.ok(created.id);
+      assert.equal(created.issue_id, null, `${label} should normalize to null on unbound turn`);
+    }
+
+    // 2. Single-issue bound turn with "" normalizes to null and lets kernel resolve the turn's single bound issue.
+    const boundBlankRes = await postAnn({ message_id: 'msg-trace-0001', issue_id: '' });
+    assert.equal(boundBlankRes.status, 201, await boundBlankRes.clone().text());
+    const boundBlank = (await boundBlankRes.json()) as { id: string; issue_id: string | null };
+    assert.equal(boundBlank.issue_id, 'I1');
+
+    // 3. Real non-belonging issue_id and non-string issue_id remain strictly rejected with 400 INVALID_PARAMS.
+    for (const [label, extra] of [
+      ['non-belonging on unbound turn', { message_id: 'msg-trace-0002', issue_id: 'I999' }],
+      ['non-belonging on bound turn', { message_id: 'msg-trace-0001', issue_id: 'I999' }],
+      ['non-string issue_id', { message_id: 'msg-trace-0001', issue_id: 123 }],
+    ] as const) {
+      const res = await postAnn(extra);
+      assert.equal(res.status, 400, `${label} must be rejected with 400`);
+      const body = (await res.json()) as { ok: boolean; code: string };
+      assert.equal(body.ok, false);
+      assert.equal(body.code, 'INVALID_PARAMS');
+    }
   });
 
   it('redacts credentials across live /api/traces/* endpoints and non-published JSON/HTML/ATIF exports while preserving structure and metadata', async (t) => {

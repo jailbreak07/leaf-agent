@@ -1019,7 +1019,7 @@ export class GatewayAuth {
     if (token !== undefined) {
       const scoped = isRootTokenScopedRequest(req.method, req.url);
       const local = isLoopbackAddress(req.socket.remoteAddress ?? '') &&
-        !Object.keys(req.headers).some(k => /^(forwarded$|x-forwarded-|x-real-ip$|origin$)/i.test(k));
+        !Object.keys(req.headers).some(k => /^(forwarded$|x-forwarded-|x-real-ip$|origin$|sec-fetch-site$)/i.test(k));
       const cap = local && scoped && typeof token === 'string' &&
         verifyRootToken(token, (env ?? this.env)?.LEAF_ROOT_TOKEN_SECRET?.trim(), nowMs);
       const ok = cap && cap.ok && (!cap.actorKind || cap.actorKind === 'root') && (cap.actorId === this.rootActorId() || cap.actorId === 'root');
@@ -1159,7 +1159,7 @@ export class GatewayAuth {
     }
     const { session } = inspected;
     if (!session.signedIn) {
-      if (req.headers['x-leaf-root-token'] !== undefined) return { ok: false, status: 403, code: 'FORBIDDEN', error: 'Root settings access denied' };
+      if (req.headers['x-leaf-root-token'] !== undefined) return { ok: false, status: 403, code: 'FORBIDDEN', error: 'Root token access denied' };
       return {
         ok: false,
         status: 401,
