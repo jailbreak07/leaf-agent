@@ -2285,37 +2285,264 @@ export function indexMessageMetaInTx(db: DatabaseSync, row: MessageMetaIndexInpu
   });
 }
 
-/**
- * Re-index imported CLI history rows through the canonical lexical contract.
- * Older releases wrote these rows with raw SQL and therefore missed CJK
- * normalization. The bounded startup pass repairs those rows in place.
- */
-export function reindexCliHistoryInTx(db: DatabaseSync): number {
-  const rows = db.prepare(`
-    SELECT rowid, id, role, kind, actor_id, summary, meta
-    FROM messages_meta
-    WHERE kind = 'cli_history'
-  `).all() as Array<{
-    rowid: number;
-    id: string;
-    role: string;
-    kind: string;
-    actor_id: string;
-    summary: string;
-    meta: string;
-  }>;
-  for (const row of rows) {
-    indexMessageMetaInTx(db, {
-      rowid: Number(row.rowid),
-      id: row.id,
-      role: row.role,
-      kind: row.kind,
-      actorId: row.actor_id,
-      summary: row.summary,
-      meta: row.meta,
-    });
+export const CLI_HISTORY_REINDEX_WATERMARK_KEY = 'cli_history_fts_v2_watermark';
+const CLI_HISTORY_REINDEX_SCHEMA_VERSION = 1;
+const CLI_HISTORY_FTS_SENTINEL_KEY = 'fts5_lexical_v2_ready';
+const CLI_HISTORY_ROWID_SUM_MOD = 1_000_000_007;
+
+export interface ReindexCliHistoryOptions {
+  /** Force a full single-transaction reindex of all `cli_history` rows (e.g. schema/FTS upgrade). */
+  force?: boolean;
+}
+
+interface CliHistoryReindexWatermark {
+  v: number;
+  ftsSentinel: string | null;
+  maxRowid: number;
+  count: number;
+  sumRowid: number;
+  maxId: string | null;
+  indexedRowid: number | null;
+}
+
+interface CliHistoryMessageRow {
+  rowid: number;
+  id: string;
+  role: string;
+  kind: string;
+  actor_id: string;
+  summary: string;
+  meta: string;
+}
+
+function parseCliHistoryWatermark(raw: string | undefined): CliHistoryReindexWatermark | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const v = parsed.v;
+    const maxRowid = parsed.maxRowid;
+    const count = parsed.count;
+    const sumRowid = parsed.sumRowid;
+    const ftsSentinel = parsed.ftsSentinel;
+    const maxId = parsed.maxId;
+    const indexedRowid = parsed.indexedRowid;
+    if (
+      typeof v !== 'number' || !Number.isSafeInteger(v) ||
+      typeof maxRowid !== 'number' || !Number.isSafeInteger(maxRowid) || maxRowid < 0 ||
+      typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0 ||
+      typeof sumRowid !== 'number' || !Number.isSafeInteger(sumRowid) || sumRowid < 0 ||
+      (ftsSentinel !== null && typeof ftsSentinel !== 'string') ||
+      (maxId !== null && typeof maxId !== 'string') ||
+      (indexedRowid !== null && (typeof indexedRowid !== 'number' || !Number.isSafeInteger(indexedRowid) || indexedRowid <= 0))
+    ) {
+      return null;
+    }
+    return { v, ftsSentinel, maxRowid, count, sumRowid, maxId, indexedRowid };
+  } catch {
+    return null;
   }
-  return rows.length;
+}
+
+function isCliHistoryFtsRowPresent(db: DatabaseSync, rowid: number | null): boolean {
+  if (rowid === null) return true;
+  if (!hasTable(db, 'messages_meta_fts_v2')) return false;
+  try {
+    return Boolean(
+      db.prepare(`SELECT rowid FROM messages_meta_fts_v2 WHERE rowid = ?`).get(rowid),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Re-index imported CLI history rows through the canonical lexical contract
+ * inside a single atomic SQLite transaction, guarded by a watermark + schema
+ * version sentinel so steady-state startups skip in O(1) with zero writes,
+ * newly imported rows index incrementally, and FTS/schema rebuilds still
+ * reindex the full set.
+ */
+export function reindexCliHistoryInTx(
+  db: DatabaseSync,
+  opts?: ReindexCliHistoryOptions,
+): number {
+  if (!hasTable(db, 'messages_meta')) return 0;
+
+  const hasKernelMeta = hasTable(db, 'kernel_meta');
+  let ftsSentinel: string | null = null;
+  let wm: CliHistoryReindexWatermark | null = null;
+  if (hasKernelMeta) {
+    const metaRows = db
+      .prepare(`SELECT key, val FROM kernel_meta WHERE key IN (?, ?)`)
+      .all(CLI_HISTORY_REINDEX_WATERMARK_KEY, CLI_HISTORY_FTS_SENTINEL_KEY) as Array<{
+      key: string;
+      val: string;
+    }>;
+    for (const r of metaRows) {
+      if (r.key === CLI_HISTORY_FTS_SENTINEL_KEY) ftsSentinel = r.val;
+      else if (r.key === CLI_HISTORY_REINDEX_WATERMARK_KEY) wm = parseCliHistoryWatermark(r.val);
+    }
+  }
+
+  const readCliHistoryAggregate = () => {
+    const agg = db
+      .prepare(
+        `SELECT
+           COALESCE(MAX(rowid), 0) AS max_rowid,
+           COUNT(*) AS cnt,
+           COALESCE(SUM(rowid % ${CLI_HISTORY_ROWID_SUM_MOD}), 0) % ${CLI_HISTORY_ROWID_SUM_MOD} AS sum_rowid
+         FROM messages_meta
+         WHERE kind = 'cli_history'`,
+      )
+      .get() as { max_rowid: number; cnt: number; sum_rowid: number };
+    return {
+      maxRowid: Number(agg.max_rowid),
+      count: Number(agg.cnt),
+      sumRowid: Number(agg.sum_rowid),
+    };
+  };
+
+  const persistWatermark = (next: CliHistoryReindexWatermark): void => {
+    if (!hasKernelMeta) return;
+    upsertKernelMeta(db, CLI_HISTORY_REINDEX_WATERMARK_KEY, JSON.stringify(next), Date.now());
+  };
+
+  const cur = readCliHistoryAggregate();
+  const force = Boolean(opts?.force);
+
+  if (cur.count === 0) {
+    const alreadyZero =
+      wm !== null &&
+      wm.v === CLI_HISTORY_REINDEX_SCHEMA_VERSION &&
+      wm.ftsSentinel === ftsSentinel &&
+      wm.maxRowid === 0 &&
+      wm.count === 0 &&
+      wm.sumRowid === 0 &&
+      wm.maxId === null &&
+      wm.indexedRowid === null;
+    if (!force && (wm === null || alreadyZero)) {
+      return 0;
+    }
+    runChunkInTx(db, () => {
+      persistWatermark({
+        v: CLI_HISTORY_REINDEX_SCHEMA_VERSION,
+        ftsSentinel,
+        maxRowid: 0,
+        count: 0,
+        sumRowid: 0,
+        maxId: null,
+        indexedRowid: null,
+      });
+    });
+    return 0;
+  }
+
+  const watermarkMatchesSchema =
+    !force &&
+    wm !== null &&
+    wm.v === CLI_HISTORY_REINDEX_SCHEMA_VERSION &&
+    wm.ftsSentinel === ftsSentinel;
+
+  if (
+    watermarkMatchesSchema &&
+    cur.maxRowid === wm.maxRowid &&
+    cur.count === wm.count &&
+    cur.sumRowid === wm.sumRowid
+  ) {
+    const anchor = db
+      .prepare(`SELECT id FROM messages_meta WHERE rowid = ?`)
+      .get(cur.maxRowid) as { id?: string } | undefined;
+    if (anchor?.id === wm.maxId && isCliHistoryFtsRowPresent(db, wm.indexedRowid)) {
+      return 0;
+    }
+  }
+
+  const canIncremental =
+    watermarkMatchesSchema &&
+    cur.maxRowid > wm.maxRowid &&
+    isCliHistoryFtsRowPresent(db, wm.indexedRowid) &&
+    (wm.maxRowid === 0 ||
+      (wm.maxId !== null &&
+        (
+          db.prepare(`SELECT id FROM messages_meta WHERE rowid = ?`).get(wm.maxRowid) as
+            | { id?: string }
+            | undefined
+        )?.id === wm.maxId));
+
+  let indexedCount = 0;
+  runChunkInTx(db, () => {
+    const rows = (
+      canIncremental
+        ? db
+            .prepare(
+              `SELECT rowid, id, role, kind, actor_id, summary, meta
+               FROM messages_meta
+               WHERE kind = 'cli_history' AND rowid > ?
+               ORDER BY rowid ASC`,
+            )
+            .all(wm!.maxRowid)
+        : db
+            .prepare(
+              `SELECT rowid, id, role, kind, actor_id, summary, meta
+               FROM messages_meta
+               WHERE kind = 'cli_history'
+               ORDER BY rowid ASC`,
+            )
+            .all()
+    ) as unknown as CliHistoryMessageRow[];
+
+    let lastIndexedRowid: number | null = canIncremental ? wm!.indexedRowid : null;
+    for (const row of rows) {
+      const rowid = Number(row.rowid);
+      indexMessageMetaInTx(db, {
+        rowid,
+        id: row.id,
+        role: row.role,
+        kind: row.kind,
+        actorId: row.actor_id,
+        summary: row.summary,
+        meta: row.meta,
+      });
+      if (extractMessageMetaIndexText(row.role, row.kind, row.summary, row.meta).indexable) {
+        lastIndexedRowid = rowid;
+      }
+    }
+    indexedCount = rows.length;
+
+    const finalAgg = canIncremental
+      ? readCliHistoryAggregate()
+      : (() => {
+          let sum = 0;
+          let maxR = 0;
+          for (const row of rows) {
+            const r = Number(row.rowid);
+            if (r > maxR) maxR = r;
+            sum = (sum + (r % CLI_HISTORY_ROWID_SUM_MOD)) % CLI_HISTORY_ROWID_SUM_MOD;
+          }
+          return { maxRowid: maxR, count: rows.length, sumRowid: sum };
+        })();
+    const maxId =
+      finalAgg.maxRowid > 0
+        ? ((
+            db.prepare(`SELECT id FROM messages_meta WHERE rowid = ?`).get(finalAgg.maxRowid) as
+              | { id?: string }
+              | undefined
+          )?.id ?? null)
+        : null;
+
+    persistWatermark({
+      v: CLI_HISTORY_REINDEX_SCHEMA_VERSION,
+      ftsSentinel,
+      maxRowid: finalAgg.maxRowid,
+      count: finalAgg.count,
+      sumRowid: finalAgg.sumRowid,
+      maxId,
+      indexedRowid: lastIndexedRowid,
+    });
+  });
+
+  return indexedCount;
 }
 
 export interface DeliverableIndexInput {

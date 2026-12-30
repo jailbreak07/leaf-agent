@@ -232,11 +232,17 @@ export function initializeCanonicalSchemaMetadata(raw: DatabaseSync): void {
     .run(FTS5_LEXICAL_V2_SENTINEL, marker);
 }
 
+export interface SteadyStateStartupReconciliationOptions {
+  /** Force a full CLI history lexical reindex (used when schema/FTS upgrade fallback runs). */
+  forceCliHistoryReindex?: boolean;
+}
+
 // Only reconcile state that can change between runs on the current schema.
 export function runSteadyStateStartupReconciliations(
   raw: DatabaseSync,
   env: NodeJS.ProcessEnv = process.env,
+  opts?: SteadyStateStartupReconciliationOptions,
 ): void {
   backfillDeliverablesIfNeeded(raw, { v3Verified: true, env });
-  reindexCliHistoryInTx(raw);
+  reindexCliHistoryInTx(raw, opts?.forceCliHistoryReindex ? { force: true } : undefined);
 }
