@@ -1,13 +1,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  isForbiddenUploadRootPath, isPathWithinOrEqual, isSensitiveFilePath, parseActorWorkspaceBindingJson,
+  isForbiddenUploadRootPath, isSensitiveFilePath, parseActorWorkspaceBindingJson,
 } from '../../../platform/src/index.ts';
 import { resolveDbDir } from '../config.ts';
 import type { RouteContext } from './context.ts';
 import { createReviewCommit } from './issue-diff-commit.ts';
 import {
-  checkMergeConflict, findIssueMerges, REVIEW_STATUS_ARGS, runSafeGit, type CandidateActorWorktreeRow, type VerifiedWorktreeTarget,
+  checkMergeConflict,
+  collectAuthorizedEnclosingRepoRoots,
+  findIssueMerges,
+  isControlledGitRepo,
+  resolveEnclosingGitRepoTopLevelSync,
+  REVIEW_STATUS_ARGS,
+  runSafeGit,
+  type CandidateActorWorktreeRow,
+  type VerifiedWorktreeTarget,
 } from './issue-diff-git.ts';
 import { readBoundedRegularFileNoFollow, writeUploadPart } from './upload-io.ts';
 
@@ -124,8 +132,8 @@ async function readLandings(ctx: RouteContext, issueId: string): Promise<Landing
     [row.base, row.head, row.mergedSourceHead].every(s => typeof s === 'string' && OID.test(s)));
 }
 
-function isMainCheckout(repo: string, roots: readonly string[]) {
-  if (!path.isAbsolute(repo) || !roots.some(root => isPathWithinOrEqual(repo, root)) ||
+function isMainCheckout(repo: string, roots: readonly string[], enclosingRepoRoots?: ReadonlySet<string>) {
+  if (!path.isAbsolute(repo) || !isControlledGitRepo(repo, roots, enclosingRepoRoots) ||
       isForbiddenUploadRootPath(repo) || isSensitiveFilePath(repo).blocked) return false;
   try {
     return fs.realpathSync(repo) === repo && fs.lstatSync(path.join(repo, '.git')).isDirectory();
@@ -167,6 +175,7 @@ export async function issueHistory(
   ctx: RouteContext, issueId: string, actors: readonly CandidateActorWorktreeRow[],
   roots: readonly string[], candidates: readonly string[],
 ) {
+  const enclosingRepoRoots = collectAuthorizedEnclosingRepoRoots(roots);
   const saved = await readLandings(ctx, issueId).catch(() => []);
   const repos = new Set(saved.map(row => row.repoTopLevel));
   const branches = new Map<string, { actorId: string; repo?: string }>();
@@ -177,14 +186,23 @@ export async function issueHistory(
     const rawRepo = binding?.repo ?? (ws?.kind === 'dir' ? ws.root : undefined);
     let repo: string | undefined;
     if (rawRepo) {
-      try { repo = fs.realpathSync(rawRepo); } catch { continue; }
+      try {
+        const real = fs.realpathSync(rawRepo);
+        repo = resolveEnclosingGitRepoTopLevelSync(real) ?? real;
+      } catch { continue; }
       repos.add(repo);
     }
     for (const name of binding ? [binding.branch] : [`leaf/${actor.id}`, `leaf/${actor.id}/head`]) {
       branches.set(name, { actorId: actor.id, repo });
     }
   }
-  for (const candidate of candidates) repos.add(candidate);
+  for (const candidate of candidates) {
+    repos.add(candidate);
+    const enclosing = resolveEnclosingGitRepoTopLevelSync(candidate);
+    if (enclosing && enclosingRepoRoots.has(enclosing)) {
+      repos.add(enclosing);
+    }
+  }
   const fingerprint = [
     statSignature(path.join(historyDir(ctx), issueId + '.json')),
     ...[...repos].sort().map(repo => `${repo}:${repoHistoryFingerprint(repo)}`),
@@ -211,7 +229,7 @@ export async function issueHistory(
 
   const savedPromise = mapBounded(saved, HISTORY_CONCURRENCY, async (row) => {
     const repo = row.repoTopLevel;
-    if (!isMainCheckout(repo, roots)) return null;
+    if (!isMainCheckout(repo, roots, enclosingRepoRoots)) return null;
     const repoHead = await getRepoHead(repo);
     if (!repoHead) return null;
     const [inHead, baseOk, sourceOk] = await Promise.all([
@@ -224,7 +242,7 @@ export async function issueHistory(
 
   const reflogRepos = branches.size ? [...repos].slice(0, 8) : [];
   const reflogPromise = mapBounded(reflogRepos, HISTORY_CONCURRENCY, async (repo) => {
-    if (!isMainCheckout(repo, roots)) return [] as VerifiedWorktreeTarget[];
+    if (!isMainCheckout(repo, roots, enclosingRepoRoots)) return [] as VerifiedWorktreeTarget[];
     const repoHead = await getRepoHead(repo);
     if (!repoHead || !repoHead.targetRef.startsWith('refs/heads/')) return [] as VerifiedWorktreeTarget[];
     const log = await runSafeGit(repo, [

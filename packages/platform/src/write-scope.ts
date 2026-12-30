@@ -42,11 +42,13 @@ export function isNonBlankScopeEntry(entry: unknown): entry is string {
 }
 
 export function hasWritableScope(writeScope: readonly string[] | undefined): boolean {
-	return Array.isArray(writeScope) && writeScope.some(isNonBlankScopeEntry);
+	return Array.isArray(writeScope) && writeScope.some((entry) => isNonBlankScopeEntry(entry) && !entry.trim().startsWith("!"));
 }
 
 function hasScopeTraversalSegment(rawPath: string): boolean {
-	return rawPath.split(/[\\/]+/).some((seg) => seg === "..");
+	const trimmed = rawPath.trimStart();
+	const body = trimmed.startsWith("!") ? trimmed.slice(1).trimStart() : trimmed;
+	return body.split(/[\\/]+/).some((seg) => seg === "..");
 }
 
 function containsWriteScopeGlobChars(pattern: string): boolean {
@@ -165,6 +167,8 @@ export interface ParsedWriteScopePattern {
 	readonly hadTrailingGlobstar: boolean;
 	/** Relative POSIX glob pattern under `basePrefix` when `isSubtreeMatch === false`. */
 	readonly globSuffix?: string;
+	/** `true` when the pattern came from a `!`-prefixed exclusion rule. */
+	readonly negated?: boolean;
 }
 
 function isAbsoluteOrRootLikeScope(trimmed: string): boolean {
@@ -198,6 +202,36 @@ function parseSingleScopePattern(realRoot: string, rawEntry: string): ParsedWrit
 			rawEntry,
 			"configured writeScope entry contains null byte",
 		);
+	}
+	if (trimmed.startsWith("!")) {
+		const inner = trimmed.slice(1).trim();
+		if (inner === "") {
+			throw new WriteScopeViolationError(
+				realRoot,
+				rawEntry,
+				"configured writeScope negation entry must not be empty",
+			);
+		}
+		if (inner.startsWith("!")) {
+			throw new WriteScopeViolationError(
+				realRoot,
+				rawEntry,
+				`configured writeScope entry "${rawEntry}" contains nested negation`,
+			);
+		}
+		if (hasScopeTraversalSegment(inner)) {
+			throw new WriteScopeViolationError(
+				realRoot,
+				rawEntry,
+				`configured writeScope entry "${rawEntry}" contains forbidden traversal segment ".."`,
+			);
+		}
+		const parsedInner = parseSingleScopePattern(realRoot, inner);
+		return {
+			...parsedInner,
+			raw: trimmed,
+			negated: true,
+		};
 	}
 
 	const isAbs = isAbsoluteOrRootLikeScope(trimmed);
@@ -468,12 +502,14 @@ export function assertWithinWorktreeRoot(worktreeRoot: string, targetPath: strin
  * Supports plain paths, directory globs (`src/**`, `**`, `./**`), file/single-level globs
  * (`src/*.ts`, `src/*`, middle wildcards), and brace alternation (`packages/{a,b}/**`).
  */
-function matchesAnyWriteScope(
+function evaluateWriteScope(
 	realRoot: string,
 	writeScope: readonly string[],
-	predicate: (realScopeBase: string, parsed: ParsedWriteScopePattern) => boolean,
+	positivePredicate: (realScopeBase: string, parsed: ParsedWriteScopePattern) => boolean,
+	negatedPredicate: (realScopeBase: string, parsed: ParsedWriteScopePattern) => boolean,
 	replacingFile?: string,
 ): boolean {
+	let matchedPositive = false;
 	for (const scopeEntry of writeScope) {
 		if (!isNonBlankScopeEntry(scopeEntry) || scopeEntry.includes("\0")) continue;
 		let parsedList: ParsedWriteScopePattern[];
@@ -484,10 +520,15 @@ function matchesAnyWriteScope(
 		}
 		for (const parsed of parsedList) {
 			const realScopeBase = resolveContainedScopeBase(realRoot, parsed.basePrefix, replacingFile);
-			if (realScopeBase && predicate(realScopeBase, parsed)) return true;
+			if (!realScopeBase) continue;
+			if (parsed.negated) {
+				if (negatedPredicate(realScopeBase, parsed)) return false;
+			} else if (!matchedPositive && positivePredicate(realScopeBase, parsed)) {
+				matchedPositive = true;
+			}
 		}
 	}
-	return false;
+	return matchedPositive;
 }
 
 export function assertWithinWriteScope(
@@ -510,7 +551,15 @@ export function assertWithinWriteScope(
 	if (!hasWritableScope(writeScope)) {
 		throw new WriteScopeViolationError(realRoot, targetPath, "writeScope is empty (read-only)");
 	}
-	if (matchesAnyWriteScope(realRoot, writeScope, (realScope, parsed) => matchesResolvedScopePattern(realScope, realTarget, parsed), replacingFile)) {
+	if (
+		evaluateWriteScope(
+			realRoot,
+			writeScope,
+			(realScope, parsed) => matchesResolvedScopePattern(realScope, realTarget, parsed),
+			(realScope, parsed) => matchesResolvedScopePattern(realScope, realTarget, parsed),
+			replacingFile,
+		)
+	) {
 		return realTarget;
 	}
 
@@ -524,9 +573,10 @@ export function assertWithinWriteScope(
 /**
  * Validates a working directory (`workDir` / `cwd`) for a writable operation under `writeScope`:
  * - `workDir` MUST resolve strictly inside `worktreeRoot`.
- * - `writeScope` MUST contain at least one valid entry contained within `worktreeRoot`.
+ * - `writeScope` MUST contain at least one valid positive entry contained within `worktreeRoot`.
  * - `workDir` MUST be either an ancestor of (including `worktreeRoot` itself) or inside at least
- *   one valid `writeScope` base directory. Disjoint sibling directories outside `writeScope`
+ *   one valid positive `writeScope` base directory, and MUST NOT sit inside a negated subtree.
+ *   Disjoint sibling directories outside `writeScope`
  *   (e.g. `cwd = /wt/forbidden` with `writeScope = ["allowed"]`) are rejected fail-closed.
  */
 export function assertWorkDirWithinWriteScope(
@@ -540,7 +590,14 @@ export function assertWorkDirWithinWriteScope(
 	if (!hasWritableScope(writeScope)) {
 		throw new WriteScopeViolationError(realRoot, workDir, "writeScope is empty (read-only)");
 	}
-	if (matchesAnyWriteScope(realRoot, writeScope, (realScopeBase) => isSubpath(realWorkDir, realScopeBase) || isSubpath(realScopeBase, realWorkDir))) {
+	if (
+		evaluateWriteScope(
+			realRoot,
+			writeScope,
+			(realScopeBase) => isSubpath(realWorkDir, realScopeBase) || isSubpath(realScopeBase, realWorkDir),
+			(realScopeBase, parsed) => parsed.isSubtreeMatch && isSubpath(realScopeBase, realWorkDir),
+		)
+	) {
 		return realWorkDir;
 	}
 
@@ -549,6 +606,119 @@ export function assertWorkDirWithinWriteScope(
 		workDir,
 		`working directory "${realWorkDir}" is outside allowed writeScope [${writeScope.join(", ")}]`,
 	);
+}
+
+function deepestExistingPrefixDepth(baseDir: string, segs: readonly string[]): number {
+	let cur = baseDir;
+	let depth = 0;
+	for (const seg of segs) {
+		cur = path.join(cur, seg);
+		try {
+			fs.lstatSync(cur);
+			depth += 1;
+		} catch {
+			break;
+		}
+	}
+	return depth;
+}
+
+/**
+ * Normalizes `writeScope` patterns supplied from a subdirectory (`relSubdir`) of a Git repository
+ * into repository-root-relative patterns so runtime `assertWorkDirWithinWriteScope` and
+ * `assertWithinWriteScope` evaluate consistently against `worktreeRoot`:
+ * - Relative subdirectory patterns (e.g. `src/**`, `./src/**`, `*.ts`, `new-dir/**`) map to
+ *   `<relSubdir>/<pattern>` (e.g. `apps/web/src/**`).
+ * - Patterns already anchored at `<relSubdir>` (e.g. `apps/web/src/**`, `apps/web`) are preserved
+ *   without double-prefixing.
+ * - Explicit cross-package repository-root paths whose static prefix exists under `repoRoot` and
+ *   not under `subdirPath` (e.g. `packages/shared/**`, `README.md`) remain repo-root-relative.
+ * - Leading `!` negation prefixes are preserved and their inner pattern normalized identically.
+ * - Path traversal (`..`), empty negations (`!`), and nested negations (`!!`) are rejected fail-closed.
+ */
+export function normalizeSubdirWriteScope(
+	writeScope: readonly string[],
+	relSubdir: string,
+	repoRoot: string,
+	subdirPath: string,
+): string[] {
+	const relSubdirPosix = relSubdir
+		.replace(/\\/g, "/")
+		.replace(/^\/+|\/+$/g, "");
+	if (!relSubdirPosix || relSubdirPosix === ".") {
+		return [...writeScope];
+	}
+	if (hasScopeTraversalSegment(relSubdirPosix)) {
+		throw new Error(`Invalid subdirectory "${relSubdir}": path traversal segment ".." is forbidden`);
+	}
+
+	const out: string[] = [];
+	const seen = new Set<string>();
+	for (const rawEntry of writeScope) {
+		const trimmed = rawEntry.trim();
+		if (!trimmed) continue;
+		if (trimmed.includes("\0")) {
+			throw new Error(`Invalid worktree writeScope "${rawEntry}": null byte is forbidden`);
+		}
+		for (const expandedEntry of expandWriteScopeBraces(trimmed)) {
+			const entry = expandedEntry.trim();
+			if (!entry) continue;
+			let negated = false;
+			let body = entry;
+			if (body.startsWith("!")) {
+				negated = true;
+				body = body.slice(1).trim();
+				if (!body) {
+					throw new Error(`Invalid worktree writeScope "${rawEntry}": empty negation pattern is forbidden`);
+				}
+				if (body.startsWith("!")) {
+					throw new Error(`Invalid worktree writeScope "${rawEntry}": nested negation is forbidden`);
+				}
+			}
+			if (hasScopeTraversalSegment(body)) {
+				throw new Error(`Invalid worktree writeScope "${rawEntry}": path traversal segment ".." is forbidden`);
+			}
+
+			let normalizedBody: string;
+			if (isAbsoluteOrRootLikeScope(body)) {
+				normalizedBody = body;
+			} else {
+				const posixBody = body.replace(/\\/g, "/");
+				const hadDotSlash = posixBody === "." || posixBody === "./" || posixBody.startsWith("./");
+				let stripped = posixBody;
+				while (stripped.startsWith("./")) stripped = stripped.slice(2);
+				stripped = stripped.replace(/\/+$/, "");
+
+				if (stripped === "" || stripped === ".") {
+					normalizedBody = relSubdirPosix;
+				} else if (hadDotSlash) {
+					normalizedBody = `${relSubdirPosix}/${stripped}`;
+				} else if (stripped === relSubdirPosix || stripped.startsWith(`${relSubdirPosix}/`)) {
+					normalizedBody = stripped;
+				} else {
+					const segs = stripped.split("/").filter(Boolean);
+					const firstGlobIdx = segs.findIndex((seg) => containsWriteScopeGlobChars(seg));
+					const staticSegs = firstGlobIdx === -1 ? segs : segs.slice(0, firstGlobIdx);
+					if (staticSegs.length === 0) {
+						normalizedBody = `${relSubdirPosix}/${stripped}`;
+					} else {
+						const subdirDepth = deepestExistingPrefixDepth(subdirPath, staticSegs);
+						const repoDepth = deepestExistingPrefixDepth(repoRoot, staticSegs);
+						normalizedBody = subdirDepth === 0 && repoDepth > 0
+							? stripped
+							: `${relSubdirPosix}/${stripped}`;
+					}
+				}
+			}
+
+			const finalEntry = negated ? `!${normalizedBody}` : normalizedBody;
+			if (!seen.has(finalEntry)) {
+				seen.add(finalEntry);
+				out.push(finalEntry);
+			}
+		}
+	}
+	return out;
 }
 
 export function isWithinWriteScope(
@@ -604,10 +774,17 @@ export function normalizeWriteScopes(worktreeRoot: string, rawScopes?: readonly 
 					`configured writeScope entry "${rawEntry}" escapes worktree root`,
 				);
 			}
-			if (!resolved.includes(real)) {
+			if (!parsed.negated && !resolved.includes(real)) {
 				resolved.push(real);
 			}
 		}
+	}
+	if (scopes.length > 0 && resolved.length === 0) {
+		throw new WriteScopeViolationError(
+			realRoot,
+			scopes.join(", "),
+			"writeScope must include at least one positive include pattern",
+		);
 	}
 	return resolved;
 }
