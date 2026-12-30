@@ -5,7 +5,7 @@ import path from 'node:path';
 import { it, type TestContext } from 'node:test';
 import { openKernelDb } from '../../kernel/src/index.ts';
 import { createStoreEmbedResolver, expandEmbeds } from '../../store/src/index.ts';
-import { hydrateTurnContext } from '../src/api-turn-context.ts';
+import { appendPendingInboxStepEntries, hydrateTurnContext } from '../src/api-turn-context.ts';
 import { assembleCompactHandoff } from '../src/compact-handoff.ts';
 import { augmentDelegateTurnPrompt } from '../src/harness-session-continuity.ts';
 import { collectHarnessTurnInboxBatch } from '../src/harness-turn-goal.ts';
@@ -38,7 +38,12 @@ function fixture(t: TestContext) {
     db.prepare(`INSERT INTO view_entries (actor_id, entry_id, entry_kind, position, active, created_at, updated_at)
                 VALUES (?, ?, ?, ?, 1, 10, 10)`).run(actor, id, kind, ++pos);
   };
-  return { store, env, media, post, entry };
+  function persist(inbox: ReturnType<typeof hydrateTurnContext>['pendingInboxPersist']) {
+    const messages: Parameters<typeof appendPendingInboxStepEntries>[1] = [];
+    appendPendingInboxStepEntries(inbox, messages, [], pos + 1);
+    for (const m of messages) entry('coord', m.id, m.kind, m.summary!, m.meta!);
+  }
+  return { db, store, env, media, post, entry, persist };
 }
 
 it('authorizes the parent per delivered message without granting its inbox to worker notes or compacts', t => {
@@ -110,6 +115,68 @@ it('expands materialized inbox shorthand and keeps private pinned embeds scoped 
   assert.ok(expandEmbeds('![[inbox:coord:801]]', parentDeliveryResolver).text.includes('MATERIALIZED_PARENT_MESSAGE'));
 });
 
+it('keeps original inbox lines and source channels through API persistence and inbox pruning', t => {
+  const { db, store, env, post, entry, persist } = fixture(t);
+  entry('coord', 'nested-source', 'note', 'another speaker\nother line', {});
+  const original = 'first\n![[nested-source]]\nwithdrawn';
+  const owner = post('coord', 'user', 'user_message', { text: original });
+  const worker = post('coord', 'child', 'message', { body: 'report' });
+  const external = post('coord', 'bridge', 'external', { text: 'outside' });
+  post('child', 'coord', 'delegate', {
+    goal: `![[inbox:${owner}#L3-L3]] ![[inbox:${worker}]] ![[inbox:${external}]]`,
+  });
+  const child = store.actors.get('child')!;
+  const verify = () => {
+    const opts = { store, env, peekedInbox: store.inbox.peek('child'), readTraceBodies: {} };
+    const native = collectHarnessTurnInboxBatch({ ...opts, actor: child, existingViewIds: new Set(), isDelegate: true });
+    const api = hydrateTurnContext({ ...opts, actorId: child.id });
+    for (const text of [native.inboxPromptParts[0]!, api.modelMessages[0]!.content]) {
+      assert.match(text, /#L3-L3" kind="owner" from="user" ts="01-01 00:00Z">\nwithdrawn/);
+      assert.match(text, /kind="worker" from="child" ts="01-01 00:00Z">\nreport/);
+      assert.match(text, /kind="external" from="bridge" ts="01-01 00:00Z">\noutside/);
+      assert.doesNotMatch(text, /another speaker/);
+    }
+  };
+  verify();
+  const peekedInbox = store.inbox.peek('coord');
+  const api = hydrateTurnContext({ store, env, actorId: 'coord', peekedInbox, readTraceBodies: {} });
+  assert.equal(api.pendingInboxPersist[0]!.text.split('\n')[2], 'another speaker');
+  persist(api.pendingInboxPersist);
+  verify();
+  db.exec("DELETE FROM inbox WHERE target_actor_id = 'coord'");
+  verify();
+  const remote = createStoreEmbedResolver({ db }, { viewerActorId: 'coord' });
+  assert.match(expandEmbeds(`![[inbox:${owner}#L2]]`, remote).text, />\n!\[\[nested-source\]\]\n<\/embed>/);
+  db.prepare("UPDATE messages_meta SET meta = json_remove(meta, '$.inboxOriginalText') WHERE id = ?")
+    .run(`inbox:coord:${owner}`);
+  const legacy = expandEmbeds(`![[inbox:${owner}#L3]]`, remote);
+  assert.equal(legacy.stats.references[0]!.status, 'unresolved');
+  assert.doesNotMatch(legacy.text, /another speaker/);
+});
+
+it('expands a kept worker line when the API envelope omits it but deduplicates a complete report', t => {
+  const { db, store, env, post, entry, persist } = fixture(t);
+  const folded = post('coord', 'child', 'message', { body: `${'x'.repeat(3200)}\nhidden evidence\n${'y'.repeat(3200)}` });
+  const full = post('coord', 'child', 'message', { body: 'first\nvisible evidence' });
+  const opts = { store, env, actorId: 'coord', readTraceBodies: {} };
+  const initial = hydrateTurnContext({ ...opts, peekedInbox: store.inbox.peek('coord') });
+  assert.ok(initial.modelMessages[0]!.content.includes(`ctx show inbox:coord:${folded}`));
+  assert.doesNotMatch(initial.modelMessages[0]!.content, /hidden evidence/);
+  persist(initial.pendingInboxPersist);
+  entry('coord', 'handoff', 'compact', `![[inbox:${folded}#L2]] ![[inbox:${full}#L2]]`, { compactSiblingIds: [] });
+  const restored = hydrateTurnContext({ ...opts, peekedInbox: [] });
+  const handoff = restored.modelMessages.at(-1)!.content;
+  assert.match(handoff, />\nhidden evidence\n<\/embed>/);
+  assert.ok(handoff.includes(`[inbox:coord:${full}#L2-L2: already in your context]`));
+  assert.match(assembleCompactHandoff(store, 'coord', 'handoff')!, /hidden evidence/);
+
+  // A short materialized preview can itself be completely visible while the
+  // original inbox body is not. The source is still available for both paths.
+  db.prepare('UPDATE messages_meta SET summary = ? WHERE id = ?').run('x'.repeat(40), `inbox:coord:${folded}`);
+  assert.match(hydrateTurnContext({ ...opts, peekedInbox: [] }).modelMessages.at(-1)!.content, /hidden evidence/);
+  assert.match(assembleCompactHandoff(store, 'coord', 'handoff')!, />\nhidden evidence\n<\/embed>/);
+});
+
 it('replays all media sources, attribution, and framing including self timers and expired traces', t => {
   const { store, env, media, post, entry } = fixture(t);
   const paths = ['inline.pdf', 'nested.png', 'fallback.pdf', 'top.pdf'].map(media);
@@ -119,9 +186,10 @@ it('replays all media sources, attribution, and framing including self timers an
   fs.writeFileSync(image, 'image');
   const issue = 'I' + 5;
   const second = 'I' + 6;
-  const seq = post('child', 'coord', 'message', { body: 'pending' });
+  const body = '<world> </entry> /api/attachments/inline.pdf';
+  const seq = post('child', 'coord', 'message', { body });
   const kept = `inbox:child:${seq}`;
-  entry('child', kept, 'user', '<world> </entry> /api/attachments/inline.pdf', {
+  entry('child', kept, 'user', body, {
     senderId: 'coord', inboxKind: 'message', issueId: issue, files: ['/api/attachments/top.pdf'],
     inboxPayloadMeta: { issueIds: [issue, second], files: ['/api/attachments/nested.png'], images: ['/api/images/' + imageId] },
   });

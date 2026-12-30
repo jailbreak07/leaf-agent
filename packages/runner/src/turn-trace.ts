@@ -2,9 +2,9 @@
 import { createHash } from 'node:crypto';
 import type { RuntimeEventBody } from '../../harness/src/index.ts';
 import { writeTraceBlobAtomicAsync, type BoundaryMessageInput } from '../../kernel/src/index.ts';
-import { redactSecretValue } from '../../platform/src/index.ts';
+import { neutralizeChannelEnvelopeTags, redactSecretValue } from '../../platform/src/index.ts';
 import {
-  contextSections, TRACE_TEXT_REF, type ActorRecord, type ContextBlob, type ContextSizes,
+  contextSections, escapeXmlAttr, TRACE_TEXT_REF, type ActorRecord, type ContextBlob, type ContextSizes,
   type ExpandEmbedsResult, type InboxRecord, type TraceEmbed, type TraceMemories,
   type TraceRequest, type TraceStep, type TraceSummary, type TurnContextManifest,
 } from '../../store/src/index.ts';
@@ -39,7 +39,9 @@ function triggerPreview(requests: readonly TraceRequest[]): string {
         content = content
           .replace(/<leaf-system-context>[\s\S]*?<\/leaf-system-context>/g, '')
           .replace(/<compact-handoff>[\s\S]*?<\/compact-handoff>/g, '')
-          .replace(/<world>[\s\S]*?<\/world>/g, '');
+          .replace(/<world>[\s\S]*?<\/world>/g, '')
+          .replace(/<sys\b[^>]*\bkind="compact_hint"[^>]*>[\s\S]*?<\/sys>/gi, '')
+          .replace(/<harness-compact-hint\b[^>]*>[\s\S]*?<\/harness-compact-hint>/gi, '');
         const preview = previewText(content);
         if (preview) return preview;
       }
@@ -56,16 +58,39 @@ function measureContext(input: RequestInputs): ContextSizes {
   const system = input.systemPrompt ?? '';
   const memory = input.memories.block ?? '';
   const world = input.worldSnapshot ?? '';
-  const handoff = input.compactHandoff ?? '';
+  let handoff = input.compactHandoff ?? '';
   if (input.mode === 'cli' && system) history = history.replace(system, '');
   if (world) history = history.replace(world, '');
   if (handoff) history = history.replace(handoff, '');
   let embeds = '';
   for (const item of input.embeds) {
     const text = item.received ?? item.expanded;
-    if (!text || !history.includes(text)) continue;
-    history = history.replace(text, '');
-    embeds += text;
+    if (!text) continue;
+    const inHandoff = handoff.includes(text);
+    if (!inHandoff && !history.includes(text)) continue;
+    // Count only the emitted body. Nested references are already included
+    // in their parent's expandedChars. A receipt may omit the body entirely.
+    let cursor = 0;
+    let rest = text;
+    for (const ref of item.stats.references) {
+      if (ref.depth !== 0 || !ref.expandedChars || !['expanded', 'truncated'].includes(ref.status)) continue;
+      const open = item.expanded.indexOf(`<embed id="${escapeXmlAttr(ref.id)}" `, cursor);
+      if (open < 0) continue;
+      const openEnd = item.expanded.indexOf('>\n', open);
+      if (openEnd < 0) continue;
+      const start = openEnd + 2;
+      cursor = start + ref.expandedChars;
+      const block = item.expanded.slice(open, cursor);
+      const escaped = !rest.includes(block);
+      const visible = escaped ? neutralizeChannelEnvelopeTags(block) : block;
+      if (!rest.includes(visible)) continue;
+      const header = item.expanded.slice(open, start);
+      const prefix = escaped ? neutralizeChannelEnvelopeTags(header) : header;
+      rest = rest.replace(visible, () => prefix);
+      embeds += visible.slice(prefix.length);
+    }
+    if (inHandoff) handoff = handoff.replace(text, () => rest);
+    else history = history.replace(text, () => rest);
   }
   if (tools?.length) history += JSON.stringify(tools);
   for (const { role: _role, content: _content, ...rest } of messages) {
@@ -105,11 +130,13 @@ export class TurnTrace {
   worldSnapshot: string | null = null;
   compactHandoff: string | null = null;
   readonly issueIds = new Set<string>();
+  readonly hasAssignment: boolean;
   readonly actor: ActorRecord;
   readonly tracesDir: string;
 
   constructor(actor: ActorRecord, tracesDir: string, inbox: readonly InboxRecord[], issueId?: string | null) {
     this.actor = actor;
+    this.hasAssignment = inbox.some(item => item.kind === 'delegate' || item.kind === 'goal');
     this.tracesDir = tracesDir;
     for (const id of [issueId, actor.issueId]) if (id) this.issueIds.add(id);
     for (const item of inbox) this.observeIssue(item);
@@ -129,6 +156,7 @@ export class TurnTrace {
   }
 
   expansion(id: string, kind: string, original: string, result: ExpandEmbedsResult, senderId?: string) {
+    if (result.stats.references.length === 0) return;
     this.expansions.set(id, { id, kind, senderId, original, expanded: result.text, stats: result.stats });
   }
 
@@ -240,8 +268,7 @@ export class TurnTrace {
       const trigger = triggerPreview(this.requests) || headline;
       const summary: TraceSummary = {
         mode: last.mode, model: last.model, requestCount: this.requests.length,
-        hasHandoff: this.requests.some(r => !!r.compactHandoff ||
-          r.embeds.some(e => e.kind === 'delegate' || e.kind === 'goal')),
+        hasHandoff: this.hasAssignment || this.requests.some(r => !!r.compactHandoff),
         issueIds: [...this.issueIds], actorName: this.actor.name, parentId: this.actor.parentId,
         requestKinds: [...new Set(this.requests.map(r => `${r.mode}·${r.kind}`))],
         headline, triggerPreview: trigger,

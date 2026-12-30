@@ -933,6 +933,7 @@ export async function finalizeHarnessTurnExecution(
             ...(u.stopDiscoveryId ? { stopDiscoveryId: u.stopDiscoveryId } : {}),
             inboxSeq: u.seq, senderId: u.senderId, inboxKind: u.inboxKind,
             ...(u.refId ? { refId: u.refId } : {}),
+            ...(u.originalText !== undefined && u.originalText !== u.text ? { inboxOriginalText: u.originalText } : {}),
             ...u.payloadMeta,
             inboxCreatedAt: u.createdAt, inboxDeliverAt: u.deliverAt,
             ...(drainedConfirmedIngestedPreempt ? { preemptedBeforeReply: true } : {}),

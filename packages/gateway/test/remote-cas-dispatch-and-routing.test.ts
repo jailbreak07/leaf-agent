@@ -2966,7 +2966,9 @@ describe('Gateway single delivery truth & turn.acquire claimedInboxSeqs reconcil
     });
     const source = `inbox:coord:${pending.inboxSeq}`;
     const followup = `SURVIVING_FOLLOWUP_PROMPT ![[${source}]]`;
-    const expanded = `SURVIVING_FOLLOWUP_PROMPT <embed id="${source}" kind="user">\nOwner brief\n</embed>`;
+    const createdAt = kdb.raw.prepare('SELECT created_at FROM inbox WHERE seq = ?').get(pending.inboxSeq)!.created_at;
+    const ts = new Date(Number(createdAt)).toISOString().slice(5, 16).replace('T', ' ') + 'Z';
+    const expanded = `SURVIVING_FOLLOWUP_PROMPT <embed id="${source}" kind="owner" from="user" ts="${ts}">\nOwner brief\n</embed>`;
     const first = await kClient.request<{ inboxSeq: number }>({
       op: 'inbox.post',
       message: {

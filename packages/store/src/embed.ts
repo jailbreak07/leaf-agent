@@ -16,6 +16,10 @@ export interface EmbedTargetContent {
   text: string;
   expired?: boolean;
   trusted?: boolean;
+  /** Inbox text before attachment lines and condition warnings are added. */
+  lineSource?: string | null;
+  senderId?: string;
+  createdAt?: number;
 }
 
 export interface EmbedResolver {
@@ -48,14 +52,17 @@ export interface ExpandEmbedsResult {
 
 export interface EmbedExpansionState {
   seen: Set<string>;
+  /** Retained entries may be previews. Compare to the resolved source before deduplicating. */
+  visible?: ReadonlyMap<string, string>;
   remainingBytes: number;
 }
 
 export function createEmbedExpansionState(
-  opts: { maxTokens?: number; initialSeen?: Iterable<string> } = {},
+  opts: { maxTokens?: number; initialSeen?: Iterable<string>; visible?: ReadonlyMap<string, string> } = {},
 ): EmbedExpansionState {
   return {
     seen: new Set(opts.initialSeen),
+    visible: opts.visible,
     remainingBytes: (opts.maxTokens ?? EMBED_MAX_TOKENS) * 4,
   };
 }
@@ -66,6 +73,12 @@ export function escapeXmlAttr(value: string): string {
     .replaceAll('"', '&quot;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;');
+}
+
+function formatEmbedTimestamp(ms: number): string {
+  const date = new Date(ms);
+  if (!Number.isFinite(date.getTime())) return String(ms);
+  return date.toISOString().slice(5, 16).replace('T', ' ') + 'Z';
 }
 
 const TOOL_ID_RE = /^tool\d+$/;
@@ -180,7 +193,9 @@ export function expandEmbeds(
     lineRange: [number, number] | undefined,
     depth: number,
   ): string => {
-    if (expandedKeys.has(target.id) || expandedKeys.has(key) || activeStack.has(key)) {
+    const visible = opts.state?.visible?.get(target.id);
+    if (expandedKeys.has(target.id) || expandedKeys.has(key) || activeStack.has(key) ||
+        (target.text && visible?.includes(target.text))) {
       report(key, depth, 'duplicate', target.text.length);
       stats.deduplicatedCount += 1;
       return `[${key}: already in your context]`;
@@ -189,7 +204,6 @@ export function expandEmbeds(
     if (target.expired === true) {
       report(key, depth, 'expired');
       stats.expiredToolCount += 1;
-      expandedKeys.add(key);
       return EXPIRED_TOOL_PLACEHOLDER;
     }
 
@@ -199,7 +213,9 @@ export function expandEmbeds(
       return `[${key}: omitted, 32k embed budget reached; read with ctx show ${key}]`;
     }
 
-    const source = lineRange ? target.text.split('\n').slice(lineRange[0] - 1, lineRange[1]).join('\n') : target.text;
+    const source = lineRange
+      ? (target.lineSource ?? target.text).split('\n').slice(lineRange[0] - 1, lineRange[1]).join('\n')
+      : target.text;
     const rawContent = neutralizeHandoffBody(source, target.trusted);
     const isModelWritten = target.kind === 'note' || target.kind === 'message';
     const perEmbedCap = isModelWritten ? remainingBytes : Math.min(remainingBytes, EMBED_MAX_BYTES);
@@ -211,15 +227,16 @@ export function expandEmbeds(
       return `[${key}: omitted, 32k embed budget reached; read with ctx show ${key}]`;
     }
 
-    remainingBytes = cut.truncated && cut.outputLines > 0 ? 0 : Math.max(0, remainingBytes - cut.outputBytes);
+    // A long next line may leave room for a later, explicitly requested slice.
+    remainingBytes -= cut.outputBytes;
     stats.expandedCount += 1;
     stats.totalExpandedBytes += cut.outputBytes;
     if (cut.truncated) stats.truncatedCount += 1;
-    expandedKeys.add(key);
+    if (!cut.truncated) expandedKeys.add(key);
 
     const ref = report(key, depth, cut.truncated ? 'truncated' : 'expanded', source.length);
     let rendered = cut.content;
-    if (isModelWritten && depth < maxDepth && remainingBytes > 0) {
+    if (!cut.truncated && isModelWritten && depth < maxDepth && remainingBytes > 0) {
       activeStack.add(key);
       rendered = expandText(rendered, depth + 1);
       activeStack.delete(key);
@@ -227,7 +244,15 @@ export function expandEmbeds(
 
     ref.expandedChars = rendered.length;
     const kind = target.kind || 'unknown';
-    const openTag = `<embed id="${escapeXmlAttr(key)}" kind="${escapeXmlAttr(kind)}">`;
+    const attrs = [
+      `id="${escapeXmlAttr(key)}"`,
+      `kind="${escapeXmlAttr(kind)}"`,
+      ...(target.senderId ? [`from="${escapeXmlAttr(target.senderId)}"`] : []),
+      ...(typeof target.createdAt === 'number' && Number.isFinite(target.createdAt)
+        ? [`ts="${escapeXmlAttr(formatEmbedTimestamp(target.createdAt))}"`]
+        : []),
+    ];
+    const openTag = `<embed ${attrs.join(' ')}>`;
     if (cut.truncated) {
       const startLine = lineRange ? lineRange[0] : 1;
       const nextLine = startLine + cut.outputLines;
@@ -261,7 +286,11 @@ export function expandEmbeds(
           return full;
         }
 
-        if (lineRange && !target.expired && lineRange[0] > target.text.split('\n').length) {
+        if (lineRange && target.lineSource === null) {
+          report(full.slice(3, -2), depth, 'unresolved');
+          return full;
+        }
+        if (lineRange && !target.expired && lineRange[0] > (target.lineSource ?? target.text).split('\n').length) {
           report(full.slice(3, -2), depth, 'invalid_range');
           return full;
         }

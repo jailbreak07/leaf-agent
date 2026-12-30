@@ -174,6 +174,7 @@ interface PreparedMidTurnUpdate {
   createdAt: number;
   payload: Record<string, unknown>;
   text: string;
+  originalText: string;
   tokenCount: number;
   actor?: ActorRecord | null;
 }
@@ -259,6 +260,7 @@ export function drainMidTurnInboxIntoLastToolResult(
         createdAt: item.createdAt,
         payload: item.payload,
         text: expanded.text,
+        originalText: rawText,
         tokenCount: Math.ceil(Buffer.byteLength(expanded.text, 'utf8') / 4),
         actor,
       });
@@ -335,6 +337,8 @@ export function drainMidTurnInboxIntoLastToolResult(
         senderId: u.senderId,
         inboxKind: u.inboxKind,
         ...(u.refId ? { refId: u.refId } : {}),
+        inboxCreatedAt: u.createdAt,
+        ...(u.originalText !== u.text ? { inboxOriginalText: u.originalText } : {}),
         midTurnInjected: true,
         ...(lastStepToolMsg ? { midTurnInjectedIntoToolId: lastStepToolMsg.id } : {}),
       },

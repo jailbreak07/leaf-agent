@@ -4,7 +4,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { openKernelDb } from '../../kernel/src/index.ts';
 import { compactApiView, resolveApiCompactToolModel } from '../src/api-turn-compact.ts';
-import { createApiView, hydrateTurnContext } from '../src/api-turn-context.ts';
+import { appendPendingInboxStepEntries, createApiView, hydrateTurnContext } from '../src/api-turn-context.ts';
 import {
   buildWorldSnapshotWithDigest,
   formatCompactBackgroundControlNotice,
@@ -197,6 +197,88 @@ describe('Compact thresholds, 6-section handoff schema & factual anchor recall',
     ].join('\n'));
     assert.equal(complete.committed.includes('[compacted-anchors]'), false);
     assert.equal(formatFactualAnchorDigest(extractFactualAnchors([{ text: 'plain short note' }])), '');
+  });
+
+  it('sends only historical channel envelopes and folded receipts to the API summarizer with pending replay', async t => {
+    const { dbPath, kClient, store, cleanup } = await createKernelWithClient('leaf-compact-replay-');
+    t.after(cleanup);
+    await kClient.request({ op: 'actor.upsert', actor: { id: 'root', kind: 'root', name: 'Root', status: 'idle' } });
+    const actor = store.actors.get('root')!;
+    const item = (seq: number, senderId: string, kind: string, text: string) => ({
+      seq, senderId, kind, targetActorId: 'root', payload: { text }, readUrgency: 'soon',
+      createdAt: 10, deliverAt: 10, refId: null, drainedAt: null, dedupKey: null,
+    });
+    const opts = { store, actorId: 'root', readTraceBodies: {}, env: {} };
+    const history = hydrateTurnContext({ ...opts, peekedInbox: [
+      item(1, 'user', 'user_message', '暂停本地测试'),
+      item(2, 'user', 'user_message', '上条撤回，继续跑本地测试'),
+      item(3, 'bridge', 'external', 'outside'),
+      ...Array.from({ length: 8 }, (_, n) => item(4 + n, 'child', 'message', `${n}:${'x'.repeat(5500)}`)),
+    ] });
+    const messages: Parameters<typeof appendPendingInboxStepEntries>[1] = [];
+    const viewEntries: Parameters<typeof appendPendingInboxStepEntries>[2] = [];
+    appendPendingInboxStepEntries(history.pendingInboxPersist, messages, viewEntries, 1);
+    // Native history can have sender and timestamp but no cached rendering.
+    delete messages[2]!.meta!.renderedEnvelope;
+    await kClient.request({ op: 'boundary.commit', boundary: { actorId: 'root', messages, viewEntries } });
+    const pending = item(12, 'child', 'message', 'pending replay');
+    const hydrated = hydrateTurnContext({ ...opts, peekedInbox: [pending] });
+    const frozen = { spec: { model: 'mock', sessionId: 'compact' }, system: 'system', tools: [] } as unknown as Parameters<typeof compactApiView>[0]['frozen'];
+    const summary = '## Handoff Summary\n- Owner withdrew the pause. Continue testing locally.';
+    let submitted: string[] = [];
+    let committed = '';
+    await compactApiView({
+      ctx: {
+        config: { actorId: 'root', sessionId: 'compact', dbPath }, actor, store, env: {},
+        client: { commitCompact: async (compact: { notes: { content: string }[] }) => {
+          committed = compact.notes[0]!.content;
+          return kClient.request({ op: 'compact.commit', compact });
+        } },
+        isHandshake: true, readTraceBodies: {}, progress: { interrupted: false },
+      } as unknown as Parameters<typeof compactApiView>[0]['ctx'],
+      view: createApiView(hydrated), modelMessages: hydrated.modelMessages, frozen,
+      contextWindowTokens: 32_000, compactHintScopeKey: 'test::compact-replay',
+      resetFrozenHeadAfterCompact: () => frozen, resolvePendingInboxRecords: () => [pending],
+      providerKind: 'mock', step: 1, stepRecoveryBanner: null, reactive: false,
+      generate: async req => {
+        submitted = req.messages.slice(0, -1).map(m => m.content);
+        return { text: summary, toolCalls: [], stopReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, costCents: 0 } };
+      },
+      checkpoint: async () => {},
+    });
+    assert.deepEqual(submitted, history.modelMessages.map(m => m.content));
+    assert.match(submitted[0]!, /^<ch:owner id="inbox:root:1"/);
+    assert.match(submitted[2]!, /^<ch:external id="inbox:root:3"/);
+    assert.equal(submitted.filter(text => text.startsWith('<ch:worker') && text.includes('ctx show inbox:root:')).length, 4);
+    assert.ok(committed.includes(summary));
+    assert.doesNotMatch(committed, /暂停本地测试|compacted-directives/);
+    assert.match(hydrated.modelMessages.at(-1)!.content, /pending replay/);
+  });
+
+  it('respects supersession and exact Owner ID disposition under a narrow handoff budget', async () => {
+    const stop = '不要修改本地文件，暂停测试 ' + 'x'.repeat(1650);
+    const run = async (citation: string | null, newerOwner?: 'history' | 'replay') => {
+      const ids = newerOwner === 'history' ? ['inbox:root:1', 'inbox:root:2'] : ['inbox:root:1'];
+      const result = await executeAutoCompact({
+        actorId: 'root', sessionId: 'session', step: 1, attempt: 1, contextWindowTokens: 32_000, maxSummaryTokens: 100,
+        store: {
+          getActiveViewEntries: () => ids.map((entryId, position) => ({ entryId, entryKind: 'user', position })),
+          getMessage: id => ({ role: 'user', summary: id === ids[0] ? stop : '恢复测试', meta: { senderId: 'user' } }),
+        },
+        pendingInbox: [], modelMessages: [], fallbackNextViewPos: 3, replayingOwnerInput: newerOwner === 'replay',
+        commitCompact: async () => ({ watermarkPos: 2, compactNoteId: 'compact', seq: 1 }),
+        summarizeWithLlm: async () => citation === null ? null : `## Handoff Summary\n- SUPERSEDED ${citation}. Continue testing locally.`,
+      });
+      return result.handoffBody;
+    };
+    for (const text of [await run('', 'history'), await run('', 'replay'), await run('inbox:root:1')]) {
+      assert.match(text, /Continue testing locally/);
+      assert.doesNotMatch(text, /暂停测试|compacted-directives/);
+    }
+    const fallback = await run(null, 'history');
+    assert.match(fallback, /恢复测试/);
+    assert.doesNotMatch(fallback, /暂停测试/);
+    assert.match(await run('inbox:root:10'), /暂停测试/);
   });
 
   it('restores each multi-note compact batch once in view order across native & API hydration without expanding sources', async () => {
