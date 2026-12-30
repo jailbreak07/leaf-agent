@@ -56,6 +56,7 @@ import { registerNodeDispatchMetricsProvider } from './routes/agents-and-ops.ts'
 import { prewarmResourcesCpuSnapshot } from './routes/resources.ts';
 import { publishLiveEvent } from './routes/sync-and-sse.ts';
 import { RuntimeSettingsStore } from './settings-store.ts';
+import { createGatewayTurnRuntime, type RemoteTurnRuntime } from './turn-runtime.ts';
 
 export type GatewayPluginEntry =
   | BuiltinChannelPlugin<any>
@@ -147,6 +148,8 @@ export class GatewayServer {
   readonly adapters: ImAdapterRegistry;
   readonly outbound: OutboundDispatcher;
   readonly nodeTurnDispatcher: GatewayNodeTurnDispatcher;
+  /** Structural runtime boundary used by Gateway lifecycle and routes. */
+  readonly nodeTurnRuntime: RemoteTurnRuntime;
   readonly nodeTurnResultStore: NodeTurnResultStoreDb;
   readonly imStateStore: ImStateStore;
   readonly channelVault: ChannelVaultStore;
@@ -394,8 +397,9 @@ export class GatewayServer {
       ...opts.nodeTurnDispatcher,
       env: this.env,
     });
+    this.nodeTurnRuntime = createGatewayTurnRuntime(this.nodeTurnDispatcher, this.nodeTurnResultStore);
     registerNodeDispatchMetricsProvider(this.store, () => {
-      const m = this.nodeTurnDispatcher?.getMetrics();
+      const m = this.nodeTurnRuntime?.getMetrics();
       if (!m) return undefined;
       return { mode: m.mode, running: m.running, dispatchedCount: m.dispatchedCount, skippedCount: m.skippedCount, failedDispatchCount: m.failedDispatchCount, inFlightCount: m.inFlightGuardedActors, stickyBindings: m.stickyActors, backedOffActors: m.backedOffActors, nackCooldownNodes: m.nackCooledRuntimes, lastDispatchedAt: m.lastDispatchedAt, lastError: m.lastError };
     });
@@ -426,6 +430,7 @@ export class GatewayServer {
       bridge: this.bridge,
       nodeBridge: this.nodeBridge,
       nodeTurnDispatcher: this.nodeTurnDispatcher,
+      nodeTurnRuntime: this.nodeTurnRuntime,
       nodeCas: this.nodeCas,
       ...(opts.nodeCasMaxBytes !== undefined ? { nodeCasMaxBytes: opts.nodeCasMaxBytes } : {}),
       auth: this.auth,
@@ -523,11 +528,11 @@ export class GatewayServer {
       }
     }
     this.outbound.start();
-    this.nodeTurnDispatcher.start();
+    this.nodeTurnRuntime.start();
     if (!this.unsubscribeLive && hasLiveWakeup) {
       this.unsubscribeLive = this.bridge.subscribeLive((event) => {
         publishLiveEvent(this.store, event);
-        this.nodeTurnDispatcher.onKernelLiveEvent(event);
+        this.nodeTurnRuntime.onKernelLiveEvent(event);
         if (event.kind !== 'token' && event.kind !== 'thinking' && event.kind !== 'tool_stdout') {
           this.outbound.wake();
           for (const adapter of this.adapters.list()) {
@@ -616,11 +621,11 @@ export class GatewayServer {
   }
 
   getNodeTurnResult(turnId: string): NodeTurnResultRecord | null {
-    return this.nodeTurnDispatcher.getTurnResult(turnId);
+    return this.nodeTurnRuntime.getTurnResult(turnId);
   }
 
   listNodeTurnResults(opts?: { actorId?: string; limit?: number }): NodeTurnResultRecord[] {
-    return this.nodeTurnDispatcher.listTurnResults(opts);
+    return this.nodeTurnRuntime.listTurnResults(opts);
   }
 
   address(): { host: string; port: number; url: string } {
@@ -672,7 +677,7 @@ export class GatewayServer {
       // so upgraded /ws/node sockets do not stall server.close(). Defer closing nodeBridge
       // (and its owned UDS RPC client) until after HTTP drain finishes so in-flight node HTTP
       // requests (e.g. /api/node/cas/* LeafSig auth) still succeed during drain.
-      await this.nodeTurnDispatcher.stop();
+      await this.nodeTurnRuntime.stop();
       this.detachNodeBridge();
       if (this.ownsNodeBridge) await this.nodeBridge.wssServer?.close();
       for (const closeSse of [...this.activeSseCloseFns]) closeSse();

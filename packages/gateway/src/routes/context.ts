@@ -1,11 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
-import type {
-  GatewayNodeTurnDispatcher,
-  GatewayNodeWssBridge,
-  NodeCasPolicy,
-} from '../../../node/src/index.ts';
+import type { GatewayNodeWssBridge, NodeCasPolicy } from '../../../node/src/index.ts';
 import type { EventLoopDelayTracker, KeyedLatencyTracker } from '../../../platform/src/index.ts';
 import type { ImAdapterRegistry } from '../adapters/interface.ts';
 import {
@@ -26,6 +22,7 @@ import type { GatewayChannelController } from './channels.ts';
 import type { GatewayCliModelsProber } from './onboarding-cli-models.ts';
 import type { GatewayCliOnboardingActionRunner } from './onboarding-cli-actions.ts';
 import type { GatewayLocalToolsScanner } from './onboarding-local-tools.ts';
+import type { TurnControl } from '../turn-runtime.ts';
 
 export type GatewaySlotReauthenticatedHook = (event: {
   readonly nodeId: string;
@@ -48,8 +45,9 @@ export interface RouteContext {
   store: GatewayRoStore;
   bridge: KernelWriteBridge;
   nodeBridge?: GatewayNodeWssBridge;
-  nodeTurnDispatcher?: Pick<GatewayNodeTurnDispatcher, 'getActiveActorTurn' | 'cancelActorTurn' | 'cancelNodeTurns'> &
-    Partial<Pick<GatewayNodeTurnDispatcher, 'onSettingsUpdated'>>;
+  /** @deprecated Keep this alias for integrations while routes use the structural contract. */
+  nodeTurnDispatcher?: TurnControl;
+  nodeTurnRuntime?: TurnControl;
   nodeCas?: NodeCasPolicy;
   nodeCasMaxBytes?: number;
   auth: GatewayAuth;
@@ -73,6 +71,13 @@ export interface RouteContext {
   eventLoopDelay?: EventLoopDelayTracker;
   now?: () => number;
   deliverableCapTtlMs?: number;
+}
+
+/** Resolve the new runtime slot while retaining the legacy dispatcher alias. */
+export function getTurnControl(
+  ctx: Pick<RouteContext, 'nodeTurnRuntime' | 'nodeTurnDispatcher'>,
+): TurnControl | undefined {
+  return ctx.nodeTurnRuntime ?? ctx.nodeTurnDispatcher;
 }
 
 export interface RouteRequest {

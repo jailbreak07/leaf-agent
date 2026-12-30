@@ -21,6 +21,12 @@ export {
   GatewayServer, startGateway,
   type GatewayServerOptions,
 } from './server.ts';
+export {
+  GatewayTurnRuntimeAdapter,
+  createGatewayTurnRuntime,
+  type RemoteTurnRuntime,
+  type TurnControl,
+} from './turn-runtime.ts';
 export { handleGatewayRequest, type RouteContext } from './routes.ts';
 export { agentSettingKeys, validAgentSetting } from './agent-settings.ts';
 export { RuntimeSettingsStore, findSecretViolation } from './settings-store.ts';
