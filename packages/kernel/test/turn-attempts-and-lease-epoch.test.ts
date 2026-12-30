@@ -2379,7 +2379,7 @@ describe('Durable TurnAttempt, monotonic leaseEpoch, conflict-class STALE, and a
       });
       assert.equal(okFirst.ok, false);
 
-      const okLive = await client.request<{ ok: boolean }>({
+      const okLive = await client.request<{ ok: boolean; leaseExpiresAt: number }>({
         op: 'turn.verify_authority',
         actorId: 'w-auth-cache',
         turnId: 't-auth-1',
@@ -2387,6 +2387,7 @@ describe('Durable TurnAttempt, monotonic leaseEpoch, conflict-class STALE, and a
         expectedContextGeneration: 0,
       });
       assert.equal(okLive.ok, true);
+      assert.equal(okLive.leaseExpiresAt, acq.leaseExpiresAt, 'verification reports the original lease without renewing it');
 
       // Spy on db.raw.prepare and execute 50 more verify_authority calls across all 3 statements -> 0 SQL recompilations!
       const prepareSpy = t.mock.method(db.raw, 'prepare');

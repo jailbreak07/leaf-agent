@@ -35,6 +35,7 @@ import type {
 	ExecdDelegateEvictStaleParams,
 	ExecdDelegateEvictStaleResult,
 } from "./delegate/rpc-runner.ts";
+import { isDelegatePreemption } from "./delegate/turn-fence.ts";
 import type { SandboxPolicy } from "./sandbox/driver.ts";
 import type { ActiveBackgroundTasksQueryResult, BackgroundTaskSnapshot } from "./tools/index.ts";
 import type { OrphanWorktreeGcReport } from "./worktree/gc.ts";
@@ -346,7 +347,7 @@ export class ExecdClient {
 		let cancelWaitMs = 2_000;
 		const onAbortCancel = () => {
 			const reason = typeof signal?.reason === "string" && signal.reason.trim() ? signal.reason : "client_abort";
-			if (reason === "ctx_post_end_cutoff") cancelWaitMs = 3_500;
+			if (reason === "ctx_post_end_cutoff" || isDelegatePreemption(reason)) cancelWaitMs = 3_500;
 			cancelPromise = this.cancelDelegate(runId, reason).catch(() => undefined);
 		};
 		signal?.addEventListener("abort", onAbortCancel, { once: true });

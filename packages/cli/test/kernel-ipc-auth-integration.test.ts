@@ -232,6 +232,7 @@ describe('Kernel IPC auth token integration across internal clients, capability 
       const acquired = await boundaryClient.request<{
         ok: boolean;
         leaseEpoch: number;
+        leaseExpiresAt: number;
       }>({
         op: 'turn.acquire',
         actorId: 'worker-1',
@@ -261,7 +262,7 @@ describe('Kernel IPC auth token integration across internal clients, capability 
         },
         env: hostEnv,
       });
-      assert.deepEqual(authedVerify, { ok: true });
+      assert.deepEqual(authedVerify, { ok: true, leaseExpiresAt: acquired.leaseExpiresAt });
 
       // 10. queryKernelDiagnostics authenticates both metrics and node.list against authToken-enabled KernelServer.
       const unauthedDiag = await queryKernelDiagnostics(socketPath, 2_000, { authToken: null });

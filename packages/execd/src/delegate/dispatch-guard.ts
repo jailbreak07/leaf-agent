@@ -1,4 +1,4 @@
-// Execd-side pre-dispatch authority verifier (R81 P0-R2 Gap 1).
+// Execd-side dispatch and lease authority checks.
 //
 // Queries Kernel over UDS (`turn.verify_authority`) right before opening/prompting a
 // delegate child process — keeping execd 100% free of direct SQLite access (Ratchet j) —
@@ -19,7 +19,7 @@ import { assertRuntimeResource } from "../../../platform/src/test-guard.ts";
 export type DelegatePreDispatchAbortReason = "turn_not_owned" | "context_compacted_conflict";
 
 export type DelegateDispatchAuthorityResult =
-	| { readonly ok: true }
+	| { readonly ok: true; readonly leaseExpiresAt?: number }
 	| { readonly ok: false; readonly reason: DelegatePreDispatchAbortReason };
 
 export type DelegateDispatchAuthorityVerifier = () => DelegateDispatchAuthorityResult;
@@ -32,12 +32,20 @@ export interface DelegateDispatchGuard {
 	readonly expectedCompactBoundary?: string | null;
 }
 
+export interface DelegateTurnLease {
+	readonly kernelSockPath: string;
+	readonly turnId: string;
+	readonly leaseEpoch: number;
+}
+
 const DEFAULT_VERIFY_TIMEOUT_MS = 2_000;
 const MAX_VERIFY_FRAME_BYTES = 16 * 1024 * 1024;
 
 const VERIFY_IDLE_MS = 1_000;
 const denied = { ok: false, reason: "turn_not_owned" } as const;
-type Verdict = (result: DelegateDispatchAuthorityResult) => void;
+// A lost transport cannot authorize a dispatch or extend a running lease.
+// It also does not revoke an already verified, unexpired lease.
+type Verdict = (result: DelegateDispatchAuthorityResult | null) => void;
 const connections = new Map<string, ReturnType<typeof openVerifyConnection>>();
 
 // Only the transport is shared. The kernel checks the token, lease and
@@ -50,7 +58,7 @@ function openVerifyConnection(socketPath: string) {
 		if (connections.get(socketPath)?.socket === socket) connections.delete(socketPath);
 		clearTimeout(idle);
 		socket.destroy();
-		for (const finish of pending.values()) finish(denied);
+		for (const finish of pending.values()) finish(null);
 	};
 	socket.setEncoding("utf8");
 	socket.once("error", close);
@@ -72,11 +80,16 @@ function openVerifyConnection(socketPath: string) {
 			if (!finish) return;
 			const body = frame.data ?? frame.result;
 			if (frame.ok !== true) return finish(denied);
-			if (body?.ok === true) return finish({ ok: true });
+			if (body?.ok === true) {
+				const { leaseExpiresAt } = body;
+				if (leaseExpiresAt === undefined) return finish({ ok: true });
+				return finish(Number.isFinite(leaseExpiresAt) && leaseExpiresAt > Date.now()
+					? { ok: true, leaseExpiresAt } : denied);
+			}
 			finish(body?.reason === "context_compacted_conflict" ? { ok: false, reason: body.reason } : denied);
 		},
 	}));
-	function request(id: string, line: string): Promise<DelegateDispatchAuthorityResult> {
+	function request(id: string, line: string): Promise<DelegateDispatchAuthorityResult | null> {
 		clearTimeout(idle);
 		socket.ref();
 		return new Promise(resolve => {
@@ -100,32 +113,37 @@ function openVerifyConnection(socketPath: string) {
 	return { socket, request };
 }
 
-export async function verifyDelegateDispatchAuthority(opts: {
+interface VerifyOptions {
 	readonly actorId: string;
 	readonly guard?: DelegateDispatchGuard | null;
 	readonly fallbackKernelSockPath?: string | null;
 	readonly authToken?: string | null;
 	readonly env?: NodeJS.ProcessEnv;
-}): Promise<DelegateDispatchAuthorityResult> {
+}
+
+export async function verifyDelegateDispatchAuthority(opts: VerifyOptions): Promise<DelegateDispatchAuthorityResult> {
+	return await queryAuthority(opts) ?? denied;
+}
+
+export function resolveDelegateTurnLease({ guard, fallbackKernelSockPath }: VerifyOptions): DelegateTurnLease | undefined {
+	if (!guard) return;
+	const kernelSockPath = guard.kernelSockPath?.trim() || fallbackKernelSockPath?.trim();
+	const turnId = typeof guard.turnId === "string" ? guard.turnId.trim() : "";
+	const leaseEpoch = typeof guard.leaseEpoch === "number" ? Math.floor(guard.leaseEpoch) : 0;
+	if (!kernelSockPath || !turnId || !Number.isFinite(leaseEpoch) || leaseEpoch <= 0) return;
+	return { kernelSockPath, turnId, leaseEpoch };
+}
+
+async function queryAuthority(opts: VerifyOptions): Promise<DelegateDispatchAuthorityResult | null> {
 	const guard = opts.guard;
 	if (guard === undefined || guard === null) return { ok: true };
 
 	// Strict fail-closed: once `dispatchGuard` is explicitly supplied, missing/invalid
 	// lease identity or unreachable kernel socket MUST abort with `turn_not_owned`.
 	const actorId = opts.actorId.trim();
-	const turnId = typeof guard.turnId === "string" ? guard.turnId.trim() : "";
-	const leaseEpoch =
-		typeof guard.leaseEpoch === "number" && Number.isFinite(guard.leaseEpoch) && guard.leaseEpoch > 0
-			? Math.floor(guard.leaseEpoch)
-			: null;
-	if (!actorId || !turnId || leaseEpoch === null) {
-		return { ok: false, reason: "turn_not_owned" };
-	}
-
-	const sockPath = guard.kernelSockPath?.trim() || opts.fallbackKernelSockPath?.trim() || "";
-	if (!sockPath) {
-		return { ok: false, reason: "turn_not_owned" };
-	}
+	const lease = resolveDelegateTurnLease(opts);
+	if (!actorId || !lease) return denied;
+	const { kernelSockPath: sockPath, turnId, leaseEpoch } = lease;
 
 	const rawToken =
 		opts.authToken !== undefined
@@ -147,4 +165,50 @@ export async function verifyDelegateDispatchAuthority(opts: {
 		connections.set(sockPath, connection);
 	}
 	return connection.request(id, line + "\n");
+}
+
+/** Observe Runner renewals without sending a heartbeat on the Runner's behalf.
+ * Context checks apply only to dispatch. A running turn may compact normally. */
+export function watchDelegateLease(
+	opts: VerifyOptions,
+	controller: AbortController,
+	expiresAt: number | undefined,
+): () => void {
+	const lease = resolveDelegateTurnLease(opts);
+	if (!lease || controller.signal.aborted) return () => {};
+	let stopped = false;
+	let deadline: NodeJS.Timeout | undefined;
+	let poll: NodeJS.Timeout | undefined;
+	const stop = () => {
+		stopped = true;
+		clearTimeout(deadline);
+		clearTimeout(poll);
+		controller.signal.removeEventListener("abort", stop);
+	};
+	const expire = () => controller.abort("turn_lease_expired");
+	const check = async () => {
+		const result = await queryAuthority({ ...opts, guard: lease }).catch(() => null);
+		if (stopped) return;
+		if (expiresAt !== undefined && Date.now() >= expiresAt) return expire();
+		if (result === null) {
+			if (expiresAt === undefined) return expire();
+		} else if (!result.ok) {
+			return expire();
+		} else if (result.leaseExpiresAt !== undefined) {
+			expiresAt = result.leaseExpiresAt;
+		}
+		arm();
+	};
+	const arm = () => {
+		clearTimeout(deadline);
+		// Older kernels omit the deadline. Keep checking ownership in that case.
+		const remaining = expiresAt === undefined ? Infinity : expiresAt - Date.now();
+		if (remaining <= 0) return expire();
+		if (remaining <= 2_147_483_647) deadline = setTimeout(expire, remaining).unref();
+		const interval = Math.min(60_000, Math.max(1, Math.floor(remaining / 2)));
+		if (interval < remaining) poll = setTimeout(check, interval).unref();
+	};
+	controller.signal.addEventListener("abort", stop, { once: true });
+	arm();
+	return stop;
 }
