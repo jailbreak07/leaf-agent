@@ -3079,7 +3079,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
         'utf8',
       );
       const childExit = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
-        const child = spawn(process.execPath, [childScript], { env: runnerChildEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+        const child = spawn(process.execPath, ['--conditions=@leaf/source', childScript], { env: runnerChildEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
         child.on('error', reject);
         child.on('exit', (code, signal) => resolve({ code, signal }));
       });
@@ -5415,7 +5415,7 @@ describe('Execution lease epoch interrupts, atomic RuntimeRegistry lease.settle,
               });
               if (!r.persisted) throw new Error('child write failed: ' + r.error);
             `;
-            execFileSync(process.execPath, ['--input-type=module', '-e', childScript], { stdio: 'pipe' });
+            execFileSync(process.execPath, ['--conditions=@leaf/source', '--input-type=module', '-e', childScript], { stdio: 'pipe' });
           }
           return reply;
         },

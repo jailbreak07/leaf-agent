@@ -1644,7 +1644,7 @@ describe('Runner Turn Telemetry (5-stage timing, issueId inheritance, errorCode,
             usage: { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 800, cacheWriteTokens: 0, costCents: 0 },
           });
           req.onEvent({ type: 'result', text: 'Done!' });
-          return { exitCode: 0, stderr: '', durationMs: 200 };
+          return { exitCode: 0, stderr: '', durationMs: 10_000 };
         },
       });
       assert.equal(okRes.status, 'completed', `expected completed, got ${okRes.status} (${okRes.reason})`);

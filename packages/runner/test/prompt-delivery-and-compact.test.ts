@@ -314,7 +314,7 @@ describe('Runner & CLI Regressions (403 curl stderr, delegate suffix, OpenAI rea
       });
       const runnerLoopPath = fileURLToPath(new URL('../src/runner-loop.ts', import.meta.url));
       const exitCode = await new Promise<number | null>((resolve, reject) => {
-        const child = spawn(process.execPath, [runnerLoopPath], {
+        const child = spawn(process.execPath, ['--conditions=@leaf/source', runnerLoopPath], {
           env: {
             ...runnerChildEnv(),
             LEAF_STATE_DB: h.dbPath,
@@ -367,7 +367,7 @@ describe('Runner & CLI Regressions (403 curl stderr, delegate suffix, OpenAI rea
       delete cleanEnv.LEAF_EXECD_SOCK;
       delete cleanEnv.LEAF_CONTAINER_ISOLATED;
       const lines: string[] = [];
-      const child = spawn(process.execPath, [daemonPath], {
+      const child = spawn(process.execPath, ['--conditions=@leaf/source', daemonPath], {
         env: {
           ...cleanEnv,
           LEAF_STATE_DB: h.dbPath,
@@ -443,7 +443,7 @@ describe('Runner & CLI Regressions (403 curl stderr, delegate suffix, OpenAI rea
       delete cleanEnv.LEAF_EXECD_SOCK;
       delete cleanEnv.LEAF_CONTAINER_ISOLATED;
       const lines: string[] = [];
-      const child = spawn(process.execPath, [daemonPath], {
+      const child = spawn(process.execPath, ['--conditions=@leaf/source', daemonPath], {
         env: {
           ...cleanEnv,
           LEAF_STATE_DB: h.dbPath,

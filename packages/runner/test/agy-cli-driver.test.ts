@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
+import { scrubLiveLeafEnv } from '../../platform/src/index.ts';
 import { isRateLimitBackoffReason } from '../../cli/src/runner-daemon-helpers.ts';
 import { verifyRootToken } from '../../kernel/src/index.ts';
 import {
@@ -39,6 +40,28 @@ import {
 import { reconcileKernelAccountFatal } from '../src/provider-error-classifier.ts';
 import { ReadOnlyLocalStore } from '../src/store-ro.ts';
 import { makeTmpDir as makeTempDir } from './helpers/tmp.ts';
+
+const savedAmbientEnv = new Map<string, string | undefined>();
+before(() => {
+  const clean = scrubLiveLeafEnv(
+    process.env,
+    ['LEAF_TEST_FAST_SQLITE', 'LEAF_PI_AI_PATH'],
+    ['FEISHU_', 'AGY_', 'CODEX_', 'CLAUDE_'],
+  );
+  for (const key of Object.keys(process.env)) {
+    if (!(key in clean)) {
+      savedAmbientEnv.set(key, process.env[key]);
+      delete process.env[key];
+    }
+  }
+});
+after(() => {
+  for (const [key, val] of savedAmbientEnv) {
+    if (val === undefined) delete process.env[key];
+    else process.env[key] = val;
+  }
+  savedAmbientEnv.clear();
+});
 
 describe('Native agy CLI driver & runtime mode selection', () => {
   it('keeps stream-json-only handshake flags off the ACP route', () => {

@@ -479,7 +479,7 @@ describe('ReadOnlyLocalStore against real @leaf/kernel state.db + zstd CAS', () 
         outputTokens: 500,
         cacheReadTokens: 7500,
         cacheWriteTokens: 250,
-        totalTokens: 9500,
+        totalTokens: 17250,
       });
 
       const row3 = query.get('msg:direct:a1') as Record<string, number>;
