@@ -577,11 +577,12 @@ describe('Runner adversarial regressions (sandbox, billing, view hydration, wait
 
     try {
       await fsp.mkdir(binDir, { recursive: true });
+      await fsp.writeFile(path.join(binDir, 'package.json'), '{"type":"module"}\n', 'utf8');
       await fsp.writeFile(
         path.join(binDir, 'claude'),
         `#!${process.execPath}
-const fs = require('node:fs');
-const readline = require('node:readline');
+import fs from 'node:fs';
+import readline from 'node:readline';
 
 const args = process.argv.slice(2);
 if (args.includes('--version') || args.includes('-v')) {

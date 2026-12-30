@@ -399,4 +399,54 @@ describe('ScheduleWindowRotationPolicy: 72h (4,320-tick) 4-account staggered shi
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('balances fresh bursts across co-duty ACTIVE shifts by weighted least load without saturating busy sticky slots', () => {
+    const tmpDir = makeTmpDir('leaf-shift-fresh-balance-');
+    try {
+      const profiles = makeFourAccountProfiles(tmpDir);
+      // At 10:00 CST with zero jitter: rt-01 (cap 4) and rt-02 (cap 5) are both ACTIVE.
+      const now = Date.parse('2026-12-12T10:00:00+08:00');
+      const policy = new ScheduleWindowRotationPolicy({
+        ...makeProductionShapeSchedule('fresh-balance-seed'),
+        maxJitterMinutes: 0,
+      });
+      const registry = new RuntimeRegistry({ profiles, policy, now: () => now });
+
+      // Two sticky actors already occupy rt-01 (2/4), while rt-02 is idle (0/5).
+      const stickyLeases: RuntimeLease[] = [];
+      for (const id of ['coord-1', 'worker-1']) {
+        const res = registry.acquire({
+          agentType: 'agy', actorId: id, actorKind: 'worker',
+          priorRuntimeId: 'rt-01', priorSessionId: `s-${id}`, priorLastTurnAtMs: now - 60_000, priorCompacted: false, nowMs: now,
+        });
+        assert.equal(res.ok, true);
+        if (res.ok) {
+          assert.equal(res.lease.runtime.id, 'rt-01');
+          stickyLeases.push(res.lease);
+        }
+      }
+
+      // Burst of 4 fresh ephemeral commands must fill idle rt-02 first rather than saturating rt-01 (4/4).
+      const burstLeases: RuntimeLease[] = [];
+      for (let b = 0; b < 4; b += 1) {
+        const res = registry.acquire({
+          agentType: 'agy', actorId: `cmd-burst-overlap-${b}`, actorKind: 'command',
+          priorRuntimeId: null, priorSessionId: null, priorLastTurnAtMs: null, priorCompacted: false, nowMs: now,
+        });
+        assert.equal(res.ok, true);
+        if (res.ok) burstLeases.push(res.lease);
+      }
+      const snaps = registry.getSnapshots('agy', now);
+      const rt01 = snaps.find((s) => s.profile.id === 'rt-01')!;
+      const rt02 = snaps.find((s) => s.profile.id === 'rt-02')!;
+      assert.ok(rt01.inFlight < rt01.profile.maxConcurrency, `expected rt-01 to retain headroom, got ${rt01.inFlight}/${rt01.profile.maxConcurrency}`);
+      assert.equal(rt02.inFlight, 3);
+      assert.equal(rt01.inFlight, 3);
+
+      for (const l of burstLeases) l.release();
+      for (const l of stickyLeases) l.release();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

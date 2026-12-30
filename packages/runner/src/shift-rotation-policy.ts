@@ -64,6 +64,48 @@ export {
   type ShiftWindowSpec,
 };
 
+/**
+ * Select the least-loaded accepting runtime for a fresh actor with no cache affinity.
+ * Minimizes projected weighted load `(inFlight + 1) / weight`, breaking ties by
+ * lowest slot utilization (`inFlight / cap`), oldest `lastUsedAt` (never-used first),
+ * and lexicographical `profile.id`.
+ */
+function selectWeightedLeastLoadedRuntime(
+  candidates: readonly RuntimeSnapshot[],
+  capMap: ReadonlyMap<string, number>,
+): RuntimeSnapshot | null {
+  let best: RuntimeSnapshot | null = null;
+  let bestWeightedLoad = Number.POSITIVE_INFINITY;
+  let bestUtil = Number.POSITIVE_INFINITY;
+  let bestLastUsedAt = Number.POSITIVE_INFINITY;
+  for (const snap of candidates) {
+    const cap = capMap.get(snap.profile.id) ?? snap.profile.maxConcurrency;
+    if (snap.inFlight >= cap) continue;
+    const inFlight = Math.max(0, snap.inFlight);
+    const weight = Number.isFinite(snap.profile.weight) && snap.profile.weight > 0 ? snap.profile.weight : 1;
+    const weightedLoad = (inFlight + 1) / weight;
+    const util = inFlight / Math.max(1, cap);
+    const lastUsedAt = snap.lastUsedAt === null ? Number.NEGATIVE_INFINITY : snap.lastUsedAt;
+    const loadCmp = Math.abs(weightedLoad - bestWeightedLoad) <= 1e-12 ? 0 : weightedLoad < bestWeightedLoad ? -1 : 1;
+    const utilCmp = Math.abs(util - bestUtil) <= 1e-12 ? 0 : util < bestUtil ? -1 : 1;
+    if (
+      best === null ||
+      loadCmp < 0 ||
+      (loadCmp === 0 &&
+        (utilCmp < 0 ||
+          (utilCmp === 0 &&
+            (lastUsedAt < bestLastUsedAt ||
+              (lastUsedAt === bestLastUsedAt && snap.profile.id < best.profile.id)))))
+    ) {
+      best = snap;
+      bestWeightedLoad = weightedLoad;
+      bestUtil = util;
+      bestLastUsedAt = lastUsedAt;
+    }
+  }
+  return best;
+}
+
 export class ScheduleWindowRotationPolicy implements RuntimeSelectorPolicy {
   readonly name = 'schedule-window';
 
@@ -432,8 +474,12 @@ export class ScheduleWindowRotationPolicy implements RuntimeSelectorPolicy {
         );
         return alert ? { ...unavail, alert } : unavail;
       }
+      const selectFromPool = (poolCapMap: ReadonlyMap<string, number>): RuntimeSnapshot | null =>
+        reason === 'fresh_assign'
+          ? selectWeightedLeastLoadedRuntime(weightedAccepting, poolCapMap)
+          : selectWeightedBoundedLoadHrw(weightedAccepting, ctx.actorId, poolCapMap);
       const normalChosen = !hostAtNormalCap
-        ? selectWeightedBoundedLoadHrw(weightedAccepting, ctx.actorId, capMap)
+        ? selectFromPool(capMap)
         : null;
       if (normalChosen) {
         return {
@@ -461,7 +507,7 @@ export class ScheduleWindowRotationPolicy implements RuntimeSelectorPolicy {
             };
           }
         }
-        const rootChosen = selectWeightedBoundedLoadHrw(weightedAccepting, ctx.actorId, rootCapMap);
+        const rootChosen = selectFromPool(rootCapMap);
         if (rootChosen) {
           return {
             ok: true,
