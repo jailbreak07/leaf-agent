@@ -51,8 +51,8 @@ export class SearchReadOnlyQueries<TFile = unknown> {
     this.stmts = prepareSearchStatements(ctx.db);
   }
 
-  getAuthorizedSearchRoots(extraRoots?: readonly string[]): string[] {
-    return collectAuthorizedSearchRoots(this.ctx.db, extraRoots ?? this.defaultRoots);
+  getAuthorizedSearchRoots(extraRoots?: readonly string[], env?: NodeJS.ProcessEnv): string[] {
+    return collectAuthorizedSearchRoots(this.ctx.db, extraRoots ?? this.defaultRoots, env);
   }
 
   /**
