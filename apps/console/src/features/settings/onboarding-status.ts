@@ -1,6 +1,6 @@
 import { BoundedMap } from "@/core/state/bounded-map.ts";
 import { asRecord, definedFields, pickNumber, pickString, raceWithAbort } from "@/core/state/utils.ts";
-import { apiFetch } from "@/data/api.ts";
+import { probeOnboardingStatusRaw } from "./onboarding-probe.ts";
 import { coldCache } from "@/data/cold-cache.ts";
 import type { ApiProviderSlot, OnboardingStatus } from "@/data/desktop/contracts.ts";
 
@@ -77,17 +77,6 @@ function normalizeProbe(raw: unknown) {
 			workspaceError,
 		}),
 	};
-}
-export function isOnboardingReady(raw: unknown): boolean {
-	const rec = asRecord(raw);
-	return Boolean(rec && (rec.configured === true || rec.onboardingCompleted === true || (pickNumber(rec.configuredRuntimeCount) ?? 0) > 0));
-}
-
-// Keep the wizard off the configured startup path, including when native IPC fails.
-export async function probeOnboardingStatusRaw(): Promise<unknown> {
-	const bridge = (globalThis as { __LEAF_DESKTOP_BRIDGE__?: { getOnboardingStatus?: () => Promise<unknown> } }).__LEAF_DESKTOP_BRIDGE__;
-	try { const raw = await bridge?.getOnboardingStatus?.(); if (asRecord(raw)) return raw; } catch { /* fall back to HTTP */ }
-	return apiFetch("/api/onboarding/status").catch(() => null);
 }
 
 export async function probeOnboardingStatusLight() {

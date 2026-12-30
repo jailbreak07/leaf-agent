@@ -8,6 +8,12 @@ type TimelineItem =
 	| { kind: "notices"; key: string; at: number; msgs: WireMessage[] }
 	| { kind: "trace"; key: string; at: number; trace: TurnTrace };
 
+const messageRows = new WeakMap<WireMessage, Extract<TimelineItem, { kind: "message" }>>();
+type TraceRow = Extract<TimelineItem, { kind: "trace" }>;
+const traceRows = new WeakMap<TurnTrace, TraceRow>();
+const mergedRows = new WeakMap<TraceRow, WeakMap<TurnTrace, TraceRow>>();
+const noticeRows = new WeakMap<WireMessage, Extract<TimelineItem, { kind: "notices" }>>();
+
 function canMergeTraces(prev: TurnTrace, next: TurnTrace): boolean {
 	const prevTurn = prev.turnId?.trim();
 	const nextTurn = next.turnId?.trim();
@@ -59,7 +65,13 @@ export function buildTimeline(
 	let run: WireMessage[] = [];
 	const flush = () => {
 		if (run.length === 0) return;
-		out.push({ kind: "notices", key: `notices:${run[0]!.id}`, at: effectiveMessageAt(run[0]!), msgs: run });
+		const first = run[0]!, cached = noticeRows.get(first);
+		if (cached && cached.msgs.length === run.length && run.every((msg, i) => msg === cached.msgs[i])) out.push(cached);
+		else {
+			const row = { kind: "notices" as const, key: `notices:${first.id}`, at: effectiveMessageAt(first), msgs: run };
+			noticeRows.set(first, row);
+			out.push(row);
+		}
 		run = [];
 	};
 	const drainTracesBefore = (at: number, includeEqual = true) => {
@@ -67,8 +79,20 @@ export function buildTimeline(
 			flush();
 			const entry = traces[ti++]!, prev = out[out.length - 1];
 			if (prev?.kind === "trace" && canMergeTraces(prev.trace, entry.trace)) {
-				prev.trace = mergeAdjacentTraces(prev.trace, entry.trace);
-			} else out.push({ kind: "trace", key: claimKey(entry.trace.turnId, `trace:${entry.trace.id}`), ...entry });
+				let merged = mergedRows.get(prev);
+				if (!merged) mergedRows.set(prev, merged = new WeakMap());
+				let row = merged.get(entry.trace);
+				if (!row) merged.set(entry.trace, row = { ...prev, trace: mergeAdjacentTraces(prev.trace, entry.trace) });
+				out[out.length - 1] = row;
+			} else {
+				const key = claimKey(entry.trace.turnId, `trace:${entry.trace.id}`), cached = traceRows.get(entry.trace);
+				if (cached && cached.key === key && cached.at === entry.at) out.push(cached);
+				else {
+					const row = { kind: "trace" as const, key, ...entry };
+					traceRows.set(entry.trace, row);
+					out.push(row);
+				}
+			}
 		}
 	};
 	for (const msg of messages) {
@@ -86,7 +110,13 @@ export function buildTimeline(
 		const reply = info.role === "assistant" || info.role === "agent";
 		const turnId = reply ? extractMessageTurnId(msg) ?? attachedTracesByMessageId?.get(msg.id)?.turnId : undefined;
 		const replyId = reply && !msg.pending && msg.text.trim() ? msg.id : undefined;
-		out.push({ kind: "message", key: claimKey(turnId, msg.id), at: effectiveAt, msg, replyId });
+		const key = claimKey(turnId, msg.id), cached = messageRows.get(msg);
+		if (cached && cached.key === key && cached.at === effectiveAt && cached.replyId === replyId) out.push(cached);
+		else {
+			const row = { kind: "message" as const, key, at: effectiveAt, msg, replyId };
+			messageRows.set(msg, row);
+			out.push(row);
+		}
 	}
 	drainTracesBefore(Number.POSITIVE_INFINITY);
 	flush();

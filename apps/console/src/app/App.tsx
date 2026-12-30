@@ -15,7 +15,7 @@ import { useVisualViewportHeight } from "@/ui/feedback/use-visual-viewport.ts"; 
 import { lazyWithReload, retryFailedViews } from "@/ui/lazy-with-reload.ts"; import { useViewportBelow, viewMemory } from "@/ui/view-memory.ts";
 import { Component, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ComponentType, type ErrorInfo, type FormEvent, type ReactNode } from "react";
 import { artifactTargetOf, injectArtifactDraft, useArtifactTabList } from "./artifact-draft.ts"; import { ArtifactsLibraryPage, ArtifactsPane, BranchConversation, ChatPane, IssueDetailPane, preloadRoutePanes } from "./load-core-panes.ts";
-import { isOnboardingReady, probeOnboardingStatusRaw } from "@/features/settings/onboarding-status.ts"; import { currentPath, useAppRouter } from "./use-app-router.ts";
+import { isOnboardingReady, probeOnboardingStatusRaw } from "@/features/settings/onboarding-probe.ts"; import { currentPath, useAppRouter } from "./use-app-router.ts";
 const lazyNamed = <M, K extends keyof M>(load: () => Promise<M>, k: K) => lazyWithReload(() => load().then((m) => ({ default: m[k] as M[K] extends ComponentType<any> ? M[K] : never })));
 
 /** Prime the auth state from the same-origin Gateway's non-secret boot hint.

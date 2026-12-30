@@ -201,6 +201,7 @@ export function hydrateTurnContext(params: {
     const activeView = store.view.entries(actorId, true);
     const captured = store.readActorContextSnapshot(actorId);
     const existingViewEntryIds = new Set(activeView.map((ve) => ve.entryId));
+    store.messages.prefetch(existingViewEntryIds);
     const retries = new Map(peekedInbox.filter(item => item.senderId === 'user' && item.kind === 'user_message' && item.payload.discovery)
       .map(item => [`inbox:${actorId}:${item.seq}`, item]));
     const stopped = new Set<string>();

@@ -127,6 +127,8 @@ export default defineConfig({
 					if (normalizedId.endsWith("/src/data/sync-engine.ts") || normalizedId.endsWith("/platform/src/artifact-draft.ts")) return "sync-engine";
 					if (normalizedId.endsWith("/platform/src/artifact-bridge.ts") || normalizedId.endsWith("/src/core/security/artifact-host-inject.ts")) return "artifact-host-inject";
 					if (normalizedId.endsWith("/src/features/chat/ManagedRuntimeWelcome.tsx") || normalizedId.endsWith("/src/features/chat/ManagedOnboardingTour.tsx")) return "managed-onboarding";
+					// Otherwise Rollup coalesces native contract helpers with chat's IME guard.
+					if (normalizedId.endsWith("/platform/src/desktop-contracts/contracts.ts") || normalizedId.endsWith("/platform/src/desktop-contracts/secrets.ts")) return "desktop-contracts";
 					// The small login helpers otherwise merge with always-loaded composer utilities.
 					if (normalizedId.endsWith("/src/features/chat/chat-runtime-recovery.ts") || normalizedId.endsWith("/src/data/runtime-reauth.ts")) return "runtime-reauth";
 					if (

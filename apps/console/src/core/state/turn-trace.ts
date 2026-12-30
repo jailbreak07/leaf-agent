@@ -1,3 +1,4 @@
+import { BoundedMap } from "./bounded-map.ts";
 import type { LiveEvent, WireMessage } from "../protocol/types.ts";
 import { MAX_DETAIL_CHARS, MAX_OUTPUT_CHARS, appendCapped, capBlock, clipLine, computeSummary, firstMeaningfulLine, formatStepHumanSummary, formatToolDetail, formatToolDisplay, isUserPostCommand, pickBlock, stringifyCompactArg, trimBlock } from "./turn-trace-format.ts";
 import { asRecord, pickNumber, pickString } from "./utils.ts";
@@ -70,7 +71,40 @@ function finalizeTurn(turn: TurnTrace, status: string, endTs: number): TurnTrace
 	return { ...turn, narrations: undefined, live: false, status, updatedAt: Math.max(turn.updatedAt, endTs), steps, latestSummary: computeSummary(steps), streamedTokens: "" };
 }
 
-function applyLiveToolEvent(items: TurnTraceStep[], ev: LiveEvent, index: number): TurnTraceStep | null {
+// A replay or eviction loses the first-event key. Keep only weak references
+// to the last completed snapshot and verify the whole result before sharing.
+const previousHistory = new BoundedMap<string, WeakRef<readonly TurnTrace[]>>(64);
+
+function sameFields<T extends object>(left: T, right: T): boolean {
+	for (const key in left) if (!Object.hasOwn(right, key) || !Object.is(left[key], right[key])) return false;
+	return Object.keys(left).length === Object.keys(right).length;
+}
+
+function sameCompletedTurn(a: TurnTrace, b: TurnTrace): boolean {
+	const { steps, issueStarts, ...fields } = a;
+	const { steps: other, issueStarts: starts, ...rest } = b;
+	if (!sameFields(fields, rest) || steps.length !== other.length || issueStarts?.size !== starts?.size) return false;
+	if (issueStarts) for (const [id, ts] of issueStarts) if (starts?.get(id) !== ts) return false;
+	return steps.every((step, i) => sameFields(step, other[i]!));
+}
+
+function shareCompletedTurns(key: string, turns: TurnTrace[], replay: boolean): readonly TurnTrace[] {
+	const prev = replay && previousHistory.get(key)?.deref();
+	if (prev) {
+		const byId = new Map(prev.map(turn => [turn.id, turn]));
+		for (const [i, turn] of turns.entries()) {
+			const old = byId.get(turn.id);
+			if (old && sameCompletedTurn(old, turn)) turns[i] = old;
+		}
+		if (prev.length === turns.length && prev.every((turn, i) => turn === turns[i])) return prev;
+	}
+	previousHistory.set(key, new WeakRef(turns));
+	return turns;
+}
+
+function applyLiveToolEvent(items: TurnTraceStep[], ev: LiveEvent): TurnTraceStep | null {
+	// Turn-local positions keep step keys stable when older turns leave the ring.
+	const index = items.length;
 	const meta = asRecord(ev.meta), callId = pickString(meta?.callId);
 	const rawToolName = ev.toolName ?? pickString(meta?.toolName), toolName = rawToolName ?? "工具";
 	const exitCode = ev.exitCode ?? pickNumber(meta?.exitCode), isError = (exitCode !== undefined && exitCode !== 0) || meta?.isError === true;
@@ -170,7 +204,7 @@ export function parseLiveTurns(events: readonly LiveEvent[], opts?: { includeWor
 					turn.steps[turn.steps.length - 1] = { ...last, text: last.text + (needsBreak ? "\n" : "") + raw, endTs: ev.ts, status: "running" };
 				} else {
 					settleThinking(turn, ev.ts);
-					turn.steps.push({ id: `th:${i}:${ev.ts}`, kind: "thinking", text: raw, status: "running", ts: ev.ts });
+					turn.steps.push({ id: `th:${turn.steps.length}:${ev.ts}`, kind: "thinking", text: raw, status: "running", ts: ev.ts });
 				}
 				cursor.thinking = turn.steps.length - 1;
 				turn.latestSummary = "正在思考…";
@@ -178,7 +212,7 @@ export function parseLiveTurns(events: readonly LiveEvent[], opts?: { includeWor
 				if (ev.kind !== "tool_stdout") cursor.narrating = false;
 				if (ev.kind === "tool_start") settleThinking(turn, ev.ts);
 				editSteps(turn, ev.liveSeq);
-				const step = applyLiveToolEvent(turn.steps, ev, i);
+				const step = applyLiveToolEvent(turn.steps, ev);
 				if (ev.kind === "tool_start" && step) turn.latestSummary = formatStepHumanSummary(step);
 			} else if (ev.kind === "token" && ev.meta?.channel === "worklog") {
 				const list = turn.narrations?.slice() ?? [], last = list.at(-1);
@@ -193,7 +227,7 @@ export function parseLiveTurns(events: readonly LiveEvent[], opts?: { includeWor
 		},
 	});
 	if (beforeTail) beforeTail.turnSeq = cursor.turnSeq;
-	if (mutableCompleted) completedTurns = mutableCompleted;
+	if (mutableCompleted) completedTurns = shareCompletedTurns(`${includeWorklogNarrations}:${firstEvent.actorId}`, mutableCompleted, !hit);
 	const prefix = cached?.prefix ?? [];
 	prefix.length = shared;
 	for (let i = shared; i < events.length; i++) prefix.push(events[i]!);
@@ -268,23 +302,41 @@ export function extractMessageTurnTrace(message: WireMessage): TurnTrace | null 
 	return trace;
 }
 
+const completedReports = new WeakMap<TurnTrace, BoundedMap<string, TurnTrace>>();
+
 /** Bound a report to its own interval. Only a settled final report owns the remaining tail. */
 export function reportTrace(turn: TurnTrace, previousAt: number | undefined, end: number): TurnTrace | undefined {
+	const interval = `${previousAt}:${end}`;
+	let reports = !turn.live ? completedReports.get(turn) : undefined;
+	const cached = reports?.get(interval);
+	if (cached) return cached;
 	const steps = turn.steps.filter(step => (previousAt === undefined || step.ts > previousAt) && step.ts <= end);
 	if (!steps.length) return;
 	const startedAt = previousAt ?? turn.startedAt;
-	return { ...turn, live: false, steps, startedAt, updatedAt: end, latestSummary: computeSummary(steps),
+	const result = { ...turn, live: false, steps, startedAt, updatedAt: end, latestSummary: computeSummary(steps),
 		turnDurationMs: Math.max(0, end - startedAt) };
+	if (!turn.live) {
+		if (!reports) completedReports.set(turn, reports = new BoundedMap(64));
+		reports.set(interval, result);
+	}
+	return result;
 }
 
 export function attachHistoricalTurnTraces(messages: readonly WireMessage[], completedTurns: readonly TurnTrace[], opts?: { activeIssueId?: string | null; nextTurnStartedAt?: number | null }): AttachedHistoryTraces {
 	const targetIssue = opts && Object.prototype.hasOwnProperty.call(opts, "activeIssueId") ? normalizeTraceIssueId(opts.activeIssueId) : undefined;
 	const scopedCompletedTurns = targetIssue !== undefined ? completedTurns.filter((turn) => matchesIssueScope(turn.issueId, targetIssue)) : completedTurns;
 	const byMessageId = new Map<string, TurnTrace>(), assistantMessages: WireMessage[] = [], userTimes: number[] = [];
+	const reportsByTurn = new Map<string, WireMessage[]>();
 	for (const msg of messages) {
 		if (msg.pending || msg.role === "system") continue;
 		if (msg.role === "user") { if (msg.createdAt > 0) userTimes.push(msg.createdAt); continue; }
 		assistantMessages.push(msg);
+		const turnId = scopedCompletedTurns.length && extractMessageTurnId(msg);
+		if (turnId) {
+			const reports = reportsByTurn.get(turnId);
+			if (reports) reports.push(msg);
+			else reportsByTurn.set(turnId, [msg]);
+		}
 		const metaTrace = extractMessageTurnTrace(msg);
 		if (metaTrace) byMessageId.set(msg.id, metaTrace);
 	}
@@ -293,8 +345,8 @@ export function attachHistoricalTurnTraces(messages: readonly WireMessage[], com
 	for (let ti = 0; ti < scopedCompletedTurns.length; ti += 1) {
 		const turn = scopedCompletedTurns[ti]!;
 		if (!turn.steps.length || !turn.turnId) continue;
-		const reports = assistantMessages.filter(msg => !usedMessageIds.has(msg.id) && extractMessageTurnId(msg) === turn.turnId);
-		if (!reports.length) continue;
+		const reports = reportsByTurn.get(turn.turnId)?.filter(msg => !usedMessageIds.has(msg.id));
+		if (!reports?.length) continue;
 		reports.sort((a, b) => a.createdAt - b.createdAt);
 		for (const [i, msg] of reports.entries()) {
 			usedMessageIds.add(msg.id);
