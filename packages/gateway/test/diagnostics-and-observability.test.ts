@@ -31,6 +31,19 @@ function getClosedLoopbackUrl(): Promise<string> {
   });
 }
 
+async function startMockExecd(socketPath: string): Promise<net.Server> {
+  const server = net.createServer((socket) => {
+    socket.on('data', (chunk) => {
+      const req = JSON.parse(chunk.toString('utf8').trim()) as { id: string; method?: string };
+      if (req.method === 'ping') {
+        socket.write(`${JSON.stringify({ id: req.id, ok: true, result: { ok: true, pid: 9876, uid: 1000, gid: 1000, uptimeMs: 5555 } })}\n`);
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(socketPath, () => resolve()));
+  return server;
+}
+
 async function startObsEnv(opts: {
   prefix: string;
   withKernel?: boolean;
@@ -278,15 +291,7 @@ describe('Gateway & Kernel Observability: histograms, Server-Timing, /api/diagno
     });
 
     const execdSock = path.join(env.dir, 'execd.sock');
-    const mockExecd = net.createServer((socket) => {
-      socket.on('data', (chunk) => {
-        const req = JSON.parse(chunk.toString('utf8').trim()) as { id: string; method?: string };
-        if (req.method === 'ping') {
-          socket.write(`${JSON.stringify({ id: req.id, ok: true, result: { ok: true, pid: 9876, uid: 1000, gid: 1000, uptimeMs: 5555 } })}\n`);
-        }
-      });
-    });
-    await new Promise<void>((resolve) => mockExecd.listen(execdSock, () => resolve()));
+    const mockExecd = await startMockExecd(execdSock);
 
     const prevExecdEnv = process.env.LEAF_EXECD_SOCK;
     process.env.LEAF_EXECD_SOCK = execdSock;
@@ -401,8 +406,21 @@ describe('Gateway & Kernel Observability: histograms, Server-Timing, /api/diagno
     }
   });
 
-  it('enforces read-level auth on GET /api/diagnostics and redacts actor work_dir for non-owner read/editor sessions', async () => {
-    const secretWorkDir = '/tmp/example-workspace/private-host/owner-workspace-path';
+  it('keeps host paths and process diagnostics private to the local owner on GET /api/diagnostics', async (t) => {
+    const dataDir = makeTmpDir('leaf-obs-sidecar-');
+    const secretWorkDir = path.join(dataDir, 'work');
+    const execdSocket = path.join(dataDir, 'execd.sock');
+    const mockExecd = await startMockExecd(execdSocket);
+    t.after(async () => {
+      await new Promise<void>((resolve) => mockExecd.close(() => resolve()));
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    });
+    fs.mkdirSync(path.join(dataDir, 'run'));
+    fs.writeFileSync(path.join(dataDir, 'run', 'runner-diag-test.json'), JSON.stringify({
+      pid: process.pid, runnerId: 'private-runner', updatedAt: Date.now(), activeWarmSessions: 1,
+      memory: { rssBytes: 1024, heapUsedBytes: 128 },
+      eventLoopDelay: { p95Ms: 1, p99Ms: 2, maxMs: 3, exceeds: 0 },
+    }));
     const env = await startObsEnv({
       prefix: 'leaf-obs-auth-',
       seed: (kdb) => {
@@ -417,6 +435,7 @@ describe('Gateway & Kernel Observability: histograms, Server-Timing, /api/diagno
         requireAuth: true,
         authPassphrase: 'secret-owner-passphrase',
         editorToken: 'secret-editor-token',
+        env: { ...process.env, LEAF_DATA_DIR: dataDir, LEAF_EXECD_SOCK: execdSocket },
       },
     });
 
@@ -428,7 +447,14 @@ describe('Gateway & Kernel Observability: histograms, Server-Timing, /api/diagno
       const editorBody = JSON.parse(editorRes.body.toString('utf8')) as Record<string, any>;
       assert.equal(editorBody.ok, true);
       assert.equal(editorBody.actors.items[0]?.work_dir, null, 'non-owner diagnostics must not expose raw host work_dir');
-      assert.ok(!JSON.stringify(editorBody.actors).includes(secretWorkDir));
+      assert.equal(editorBody.execd.socketPath, null);
+      assert.deepEqual(editorBody.execd.ping, { ok: true, uptimeMs: 5555 });
+      assert.equal('processes' in editorBody.runner, false);
+      assert.equal('pid' in editorBody.runner, false);
+      assert.equal('pid' in editorBody.gateway, false);
+      assert.equal(editorBody.runner.activeWarmSessions, 1);
+      assert.ok(!JSON.stringify(editorBody).includes(dataDir));
+      assert.ok(!JSON.stringify(editorBody).includes('private-runner'));
 
       const ownerRes = await rawGet(`${env.url}/api/diagnostics`, { Authorization: 'Bearer secret-owner-passphrase' });
       assert.equal(ownerRes.status, 200);
@@ -436,6 +462,10 @@ describe('Gateway & Kernel Observability: histograms, Server-Timing, /api/diagno
       assert.equal(ownerBody.ok, true);
       assert.equal(ownerBody.kernel.available, false);
       assert.equal(ownerBody.actors.items[0]?.work_dir, secretWorkDir);
+      assert.equal(ownerBody.execd.socketPath, execdSocket);
+      assert.equal(ownerBody.execd.ping.pid, 9876);
+      assert.equal(ownerBody.runner.processes[0].runnerId, 'private-runner');
+      assert.equal(ownerBody.gateway.pid, process.pid);
     } finally {
       await env.cleanup();
     }
