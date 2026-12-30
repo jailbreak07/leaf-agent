@@ -59,9 +59,13 @@ it("starts either optional channel in one click and keeps the dialog launch acti
 	const bridge = createGatewayHostBridge({ fetchImpl: globalThis.fetch });
 	const initialStatus = { ...computeOnboardingStatus({ settings: {} }, { nodes: [] }), suggestedWorkspaceDir: "/workspace" };
 	const { container } = render(<ColdStartOnboardingWizard bridge={bridge} initialStatus={initialStatus} embeddedInDialog onDismiss={vi.fn()} />);
+	const channelsToggle = await screen.findByRole("button", { name: "远程消息接入（飞书 / 钉钉，可选）" });
+	expect(channelsToggle).toHaveAttribute("aria-expanded", "false");
+	expect(screen.queryByRole("button", { name: "飞书" })).toBeNull();
+	await userEvent.click(channelsToggle);
+	expect(channelsToggle).toHaveAttribute("aria-expanded", "true");
 	const feishu = await screen.findByRole("button", { name: "飞书" });
 	const dingtalk = screen.getByRole("button", { name: "钉钉" });
-	expect(screen.getByRole("heading", { name: "连接飞书或钉钉（可选）" })).toBeVisible();
 	expect(container.querySelector("[data-onboarding-channels]")).toHaveTextContent("手机扫码即可随时远程发任务、收进展；也可跳过，稍后在「设置 → 消息通道」绑定。");
 	expect(container.querySelectorAll("footer button")).toHaveLength(2);
 	expect(screen.getByRole("button", { name: "稍后再配置" })).toBeVisible();
@@ -89,6 +93,42 @@ it("starts either optional channel in one click and keeps the dialog launch acti
 	expect(screen.queryByRole("img", { name: "钉钉授权二维码" })).toBeNull();
 	expect(dingtalk).toHaveAttribute("aria-pressed", "false");
 	expect(screen.getByRole("button", { name: "验证并进入主对话" })).toBeEnabled();
+});
+
+it("silently imports checked CLI history projects when clicking the primary launch button", async () => {
+	const importBodies: unknown[] = [];
+	vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+		const path = new URL(String(input), window.location.href).pathname;
+		if (path === "/api/onboarding/local-tools") return jsonRes({ ok: true, platform: "linux", codingClis: [
+			{ id: "cli-codex", name: "Codex", binaryPath: "/bin/codex", readiness: "ready" },
+		] });
+		if (path === "/api/onboarding/cli-models") return jsonRes({ ok: true, cliId: "cli-codex", authState: "authenticated" });
+		if (path === "/api/onboarding/cli-history") return jsonRes({
+			projects: [
+				{ projectPath: "/work/alpha", projectName: "alpha", sources: ["codex"], segmentCount: 3, lastActiveAt: null },
+				{ projectPath: "/work/beta", projectName: "beta", sources: ["claude"], segmentCount: 2, lastActiveAt: null },
+			],
+		});
+		if (path === "/api/onboarding/cli-history/import" && init?.method === "POST") {
+			importBodies.push(JSON.parse(String(init.body ?? "{}")));
+			return jsonRes({ ok: true, imported: 3 });
+		}
+		if (path === "/api/onboarding/verify") return jsonRes({ ok: true, latencyMs: 5, gatewayOk: true, workspaceExists: true, workspaceValid: true });
+		if (path === "/api/onboarding/complete") return jsonRes({
+			ok: true,
+			status: { configured: true, onboardingCompleted: true, workspaceDir: "/workspace", configuredRuntimeCount: 1, configuredModels: [], providerKind: "local_cli", providerBaseUrl: null, platform: "linux" },
+		});
+		return jsonRes({ ok: true, settings: {}, nodes: [] });
+	});
+	const onComplete = vi.fn();
+	const bridge = createGatewayHostBridge({ fetchImpl: globalThis.fetch });
+	const initialStatus = { ...computeOnboardingStatus({ settings: {} }, { nodes: [] }), suggestedWorkspaceDir: "/workspace" };
+	render(<ColdStartOnboardingWizard bridge={bridge} initialStatus={initialStatus} onComplete={onComplete} />);
+	expect(await screen.findByText("顺手导入本机 Claude / Codex 历史会话")).toBeVisible();
+	const startBtn = screen.getByRole("button", { name: "开始使用" });
+	await userEvent.click(startBtn);
+	expect(onComplete).toHaveBeenCalledTimes(1);
+	expect(importBodies).toEqual([{ projects: ["/work/alpha"] }]);
 });
 
 it("reuses suggested workspace and settings on mount, then reads fresh settings on rescan", async () => {

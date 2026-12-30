@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { resolveCliRuntimeRoot } from '../cli-meta.ts';
 import {
   CliUsageError,
   extractGlobalCtxFlags,
@@ -75,6 +76,25 @@ export async function runCtxCli(
   }
 }
 
+function readCtxVersion(env: NodeJS.ProcessEnv = process.env): string {
+  const runtimeRoot = resolveCliRuntimeRoot(import.meta.url, '../../../..', env);
+  for (const candidate of [
+    path.join(runtimeRoot, 'package.json'),
+    path.join(runtimeRoot, 'packages', 'cli', 'package.json'),
+  ]) {
+    try {
+      const raw = readFileSync(candidate, 'utf8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(raw) as { version?: unknown };
+      if (typeof parsed.version === 'string' && parsed.version.trim()) {
+        return parsed.version.trim();
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return '0.1.0';
+}
+
 async function dispatchCtx(
   argv: string[],
   env: NodeJS.ProcessEnv,
@@ -86,6 +106,19 @@ async function dispatchCtx(
 
   if (!cmd || cmd === '-h' || cmd === '--help' || cmd === 'help') {
     process.stdout.write(renderCtxHelpText());
+    return 0;
+  }
+
+  if (
+    (cmd === '-v' || cmd === '-V' || cmd === '--version') &&
+    (rest.length === 0 || (rest.length === 1 && rest[0] === '--json'))
+  ) {
+    const version = readCtxVersion(env);
+    if (globalJson || rest[0] === '--json') {
+      process.stdout.write(`${JSON.stringify({ name: 'ctx', version })}\n`);
+    } else {
+      process.stdout.write(`ctx v${version}\n`);
+    }
     return 0;
   }
 

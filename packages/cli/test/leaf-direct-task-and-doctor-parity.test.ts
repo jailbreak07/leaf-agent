@@ -92,6 +92,12 @@ describe('Direct terminal task submission & multi-repo workspace binding', () =>
     let detailReads = 0;
     const fetchImpl: typeof fetch = async (input, init) => {
       const pathname = new URL(String(input)).pathname;
+      if (pathname === '/api/onboarding/status') {
+        return new Response(
+          JSON.stringify({ ok: true, configured: true, configuredRuntimeCount: 1 }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
       if (pathname.endsWith('/say') && init?.method === 'POST') {
         submission += 1;
         return new Response(JSON.stringify({
@@ -146,6 +152,12 @@ describe('Direct terminal task submission & multi-repo workspace binding', () =>
 
     const fetchImpl: typeof fetch = async (input, init) => {
       const pathname = new URL(String(input)).pathname;
+      if (pathname === '/api/onboarding/status') {
+        return new Response(
+          JSON.stringify({ ok: true, configured: true, configuredRuntimeCount: 1 }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
       if (pathname.endsWith('/say') && init?.method === 'POST') {
         sayBodies.push(JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>);
         return new Response(
@@ -613,6 +625,59 @@ describe('Unified leaf doctor & leaf node doctor truth + CLI/env contract', () =
     const opencodeNode = nodeReport.candidates.find((c) => c.runtimeId === 'opencode');
     assert.equal(opencodeNode?.state, 'needs_sign_in');
     assert.match(opencodeNode?.nextAction ?? '', /opencode auth login/);
+  });
+
+  it('fails fast with exit 1 instead of returning ok:true when Gateway reports no configured execution backend', async () => {
+    const calledPaths: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      const pathname = new URL(String(input)).pathname;
+      calledPaths.push(pathname);
+      if (pathname === '/api/onboarding/status') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            configured: false,
+            onboardingCompleted: false,
+            configuredRuntimeCount: 0,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      throw new Error(`should not submit when unconfigured: ${pathname}`);
+    };
+
+    const stdoutJson: string[] = [];
+    const stderrJson: string[] = [];
+    const exitJson = await runLeafTaskCli(
+      ['hello from fresh up', '--gateway-url', 'http://127.0.0.1:17820', '--json'],
+      { fetchImpl, stdout: (c) => stdoutJson.push(c), stderr: (c) => stderrJson.push(c) },
+    );
+    assert.equal(exitJson, 1);
+    assert.equal(stdoutJson.join(''), '');
+    assert.deepEqual(calledPaths, ['/api/onboarding/status']);
+    const errPayload = JSON.parse(stderrJson.join('')) as { error?: string };
+    assert.match(errPayload.error ?? '', /leaf setup/i);
+    assert.match(errPayload.error ?? '', /http:\/\/127\.0\.0\.1:17820/);
+  });
+
+  it('supports `ctx --version` and `ctx -V` matching `leaf --version` without requiring a state database', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-ctx-version-'));
+    try {
+      const env = makeCleanEnv(tmpDir);
+      const leafVer = spawnSync(process.execPath, [BIN_LEAF, '--version'], { env, encoding: 'utf8' });
+      assert.equal(leafVer.status, 0, leafVer.stderr);
+      const semverMatch = leafVer.stdout.trim().match(/^leaf (v\S+)$/);
+      assert.ok(semverMatch, `unexpected leaf --version output: ${leafVer.stdout}`);
+      const expectedVersion = semverMatch[1]!;
+
+      for (const flag of ['--version', '-V']) {
+        const ctxVer = spawnSync(process.execPath, [BIN_CTX, flag], { env, encoding: 'utf8' });
+        assert.equal(ctxVer.status, 0, `ctx ${flag} stderr=${ctxVer.stderr}`);
+        assert.equal(ctxVer.stdout.trim(), `ctx ${expectedVersion}`);
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it('provides focused `leaf up --help` / `leaf run --help`, aligns `leaf node --help` runtimes, and documents canonical LEAF_* env contract in docs/self-hosting.md', () => {
