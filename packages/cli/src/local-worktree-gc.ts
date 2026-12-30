@@ -89,6 +89,16 @@ function hasSymlinkComponentWithin(rawPath: string, boundaryPath: string): boole
   return false;
 }
 
+function isForeignOwnedDir(dirPath: string, currentUid: number | null): boolean {
+  if (currentUid === null) return false;
+  try {
+    const st = fs.lstatSync(dirPath);
+    return st.uid !== currentUid;
+  } catch {
+    return false;
+  }
+}
+
 function hasRawSymlink(rawPath: string): boolean {
   try {
     return fs.lstatSync(path.resolve(rawPath)).isSymbolicLink();
@@ -229,6 +239,7 @@ export interface DiscoverLocalWorktreeOptions {
   readonly activeWorktrees?: readonly string[];
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: number;
+  readonly currentUid?: number | null;
 }
 
 export interface LocalWorktreePrunerOptions {
@@ -720,12 +731,24 @@ export async function scanLocalWorktreeLandscape(
     for (const xwtDir of discoverHomeXwtWorktreeContainers(env, opts.env !== undefined)) registerContainer(xwtDir);
   }
 
+  const currentUid =
+    opts.currentUid !== undefined
+      ? opts.currentUid
+      : typeof process.getuid === 'function'
+        ? process.getuid()
+        : null;
+  const sharedSystemTmpContainers = new Set<string>([
+    ...tempWorktreeRoots(os.tmpdir(), true).map((dir) => safeRealpathOrResolve(dir)),
+    ...tempWorktreeRoots(resolveWorktreeEnvTmpDir(env), true).map((dir) => safeRealpathOrResolve(dir)),
+  ]);
+
   const isolatedTestEnv =
     (isTestRuntime(process.env) || isTestRuntime(env)) &&
     opts.env !== undefined &&
     !env.LEAF_WORKTREE_BASE_DIR?.trim();
   if (!skipHostWideWorktreeFallback) {
     for (const root of tempWorktreeRoots(resolveWorktreeEnvTmpDir(env), !isolatedTestEnv && process.platform !== 'win32')) {
+      if (isForeignOwnedDir(root, currentUid)) continue;
       registerContainer(root);
     }
   }
@@ -753,11 +776,13 @@ export async function scanLocalWorktreeLandscape(
 
   const worktrees: ScannedWorktreeEntry[] = [];
   const seenWorktrees = new Set<string>();
-  const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
-  const sharedSystemTmpContainers = new Set<string>(tempWorktreeRoots().map((dir) => safeRealpathOrResolve(dir)));
 
   for (const containerDir of [...containerSet].sort()) {
     const isSharedSystemContainer = sharedSystemTmpContainers.has(containerDir);
+    if (isSharedSystemContainer && isForeignOwnedDir(containerDir, currentUid)) {
+      containerSet.delete(containerDir);
+      continue;
+    }
     let entries: fs.Dirent[];
     try {
       entries = await fsp.readdir(containerDir, { withFileTypes: true });

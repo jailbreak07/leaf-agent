@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        For security vulnerabilities, please report privately via **[GitHub Security Advisories](https://github.com/jailbreak07/leaf-agent/security/advisories/new)** (see [`SECURITY.md`](../SECURITY.md)).
+        For security vulnerabilities, please report privately via **[GitHub Security Advisories](https://github.com/jailbreak07/leaf-agent/security/advisories/new)** (see [`SECURITY.md`](https://github.com/jailbreak07/leaf-agent/blob/main/.github/SECURITY.md)).
         **Never paste API keys, OAuth tokens, or private paths** into issue text, logs, or screenshots.
   - type: dropdown
     id: mode

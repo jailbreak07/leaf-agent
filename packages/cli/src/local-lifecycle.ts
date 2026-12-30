@@ -576,7 +576,9 @@ export async function inspectLocalRuntime(opts: {
   const desktopUnverified = desktopSupervisor.kind === 'unverified';
   const desktopPid = desktopAlive || desktopUnverified ? desktopSupervisor.desktopPid : null;
 
-  const kernelReachable = await probeKernelSocket(socketPath, timeoutMs);
+  const kernelReachable = await probeKernelSocket(socketPath, timeoutMs, {
+    retryOnTimeout: pidAlive || desktopAlive,
+  });
   if (
     pidAlive &&
     !kernelReachable &&
@@ -636,6 +638,7 @@ export async function inspectLeafStatus(opts: {
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: number;
   readonly platform?: NodeJS.Platform;
+  readonly currentUid?: number | null;
   readonly inspectCmdline?: (pid: number, platform: NodeJS.Platform) => Promise<string | null>;
 } = {}): Promise<LeafStatusReport> {
   const env = opts.env ?? process.env;
@@ -669,7 +672,11 @@ export async function inspectLeafStatus(opts: {
     // missing
   }
 
-  const gatewayProbe = gatewayUrl ? await probeGatewayHealthzDetails(gatewayUrl, timeoutMs) : { ok: false };
+  const gatewayProbe = gatewayUrl
+    ? await probeGatewayHealthzDetails(gatewayUrl, timeoutMs, {
+        retryOnTimeout: pidAlive || desktopAlive || kernelReachable,
+      })
+    : { ok: false };
   const gatewayHealthy = gatewayProbe.ok;
   const runners = (pidAlive && runtimeState?.runners) || gatewayProbe.runners || null;
   const runnersDegraded = Boolean(runners?.degraded);
@@ -697,6 +704,7 @@ export async function inspectLeafStatus(opts: {
     extraRepos: opts.extraRepos,
     env,
     now: opts.now,
+    ...(opts.currentUid !== undefined ? { currentUid: opts.currentUid } : {}),
   });
 
   return {

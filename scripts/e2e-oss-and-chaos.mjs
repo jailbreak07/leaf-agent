@@ -1686,11 +1686,11 @@ export async function runProbeD2() {
     await kClient.connect();
     await kClient.request({
       op: 'actor.upsert',
-      actor: { id: 'agent1', kind: 'root', name: 'Master', status: 'idle', model: 'api:custom/mock-gpt-5', workDir: tmpDir },
+      actor: { id: 'root-actor', kind: 'root', name: 'coordinator', status: 'idle', model: 'api:custom/mock-gpt-5', workDir: tmpDir },
     });
     const { inboxSeq } = await kClient.request({
       op: 'inbox.post',
-      message: { targetActorId: 'agent1', senderId: 'user', kind: 'input', payload: { text: 'trigger 401' } },
+      message: { targetActorId: 'root-actor', senderId: 'user', kind: 'input', payload: { text: 'trigger 401' } },
     });
 
     const badProvider = createModelProvider({
@@ -1714,7 +1714,7 @@ export async function runProbeD2() {
       dbPath,
       tracesDir,
       socketPath: sockPath,
-      actorId: 'agent1',
+      actorId: 'root-actor',
       sessionId: 'd2-401-turn',
       settingsPath,
       policyFilePath,
@@ -1741,7 +1741,7 @@ export async function runProbeD2() {
       .prepare(
         `SELECT actor_id, outcome_class, failure_kind, reply_excerpt
          FROM release_turn_outcomes
-         WHERE actor_id = 'agent1'
+         WHERE actor_id = 'root-actor'
          ORDER BY id DESC
          LIMIT 1`,
       )
@@ -1759,7 +1759,7 @@ export async function runProbeD2() {
     );
 
     const msgRows = kdb.raw
-      .prepare(`SELECT id, role, kind, meta FROM messages_meta WHERE actor_id = 'agent1'`)
+      .prepare(`SELECT id, role, kind, meta FROM messages_meta WHERE actor_id = 'root-actor'`)
       .all();
     for (const row of msgRows) {
       const parsedMeta = row.meta ? JSON.parse(String(row.meta)) : null;
@@ -1848,11 +1848,11 @@ export async function runProbeD3() {
 
     await kClient.request({
       op: 'actor.upsert',
-      actor: { id: 'agent1', kind: 'root', name: 'Master', status: 'idle', model: 'agy/gemini-4-neon', workDir: tmpDir },
+      actor: { id: 'root-actor', kind: 'root', name: 'coordinator', status: 'idle', model: 'agy/gemini-2.5-pro', workDir: tmpDir },
     });
     await kClient.request({
       op: 'issue.create',
-      issue: { id: 'I127', num: 127, title: 'D3 family cooldown chaos', status: 'doing', projectId: 'agent1' },
+      issue: { id: 'I127', num: 127, title: 'D3 family cooldown chaos', status: 'doing', projectId: 'root-actor' },
     });
     await kClient.request({
       op: 'actor.upsert',
@@ -1860,9 +1860,9 @@ export async function runProbeD3() {
         id: 'del-sim-claude-1',
         kind: 'worker',
         name: 'ClaudeWorker',
-        parentId: 'agent1',
+        parentId: 'root-actor',
         status: 'idle',
-        model: 'delegate:agy/claude-opus-5-5-high',
+        model: 'delegate:agy/claude-sonnet-4',
         workDir: tmpDir,
         issueId: 'I127',
       },
@@ -1873,7 +1873,7 @@ export async function runProbeD3() {
         id: 'del-sim-gpt-1',
         kind: 'worker',
         name: 'GptWorker',
-        parentId: 'agent1',
+        parentId: 'root-actor',
         status: 'idle',
         model: 'delegate:agy/gpt-5.4',
         workDir: tmpDir,
@@ -1927,7 +1927,7 @@ export async function runProbeD3() {
       op: 'inbox.post',
       message: {
         targetActorId: 'del-sim-claude-1',
-        senderId: 'agent1',
+        senderId: 'root-actor',
         kind: 'delegate',
         refId: 'I127',
         payload: { goal: 'claude task 1' },
@@ -1986,15 +1986,15 @@ export async function runProbeD3() {
     // 2. Immediately run same-slot `gemini` on `agy-01` -> 0-delay pass!
     await kClient.request({
       op: 'inbox.post',
-      message: { targetActorId: 'agent1', senderId: 'user', kind: 'user', payload: { text: 'gemini ping' } },
+      message: { targetActorId: 'root-actor', senderId: 'user', kind: 'user', payload: { text: 'gemini ping' } },
     });
     const geminiStart = performance.now();
     const geminiSlots = [];
-    const acqGem = await client.acquireTurn('agent1', 'd3-gemini-1');
+    const acqGem = await client.acquireTurn('root-actor', 'd3-gemini-1');
     assert.ok(acqGem.ok, JSON.stringify(acqGem));
     const resGem = await runAgyCliTurn({
-      actor: store.actors.get('agent1'),
-      peekedInbox: store.inbox.peek('agent1'),
+      actor: store.actors.get('root-actor'),
+      peekedInbox: store.inbox.peek('root-actor'),
       store,
       client,
       tracesDir,
@@ -2007,7 +2007,7 @@ export async function runProbeD3() {
       readTraceBodies: {},
       turnAbort: new AbortController(),
       getInterrupted: () => ({ interrupted: false }),
-      live: new LiveEventPublisher(client, 'agent1', 'd3-gemini-1'),
+      live: new LiveEventPublisher(client, 'root-actor', 'd3-gemini-1'),
       runtimeMode: 'agy-cli',
       runtimeRegistry: registry,
       executor: async (req) => {
@@ -2021,7 +2021,7 @@ export async function runProbeD3() {
       env: d3Env,
     });
     const geminiLatencyMs = Math.round(performance.now() - geminiStart);
-    await client.releaseTurn('agent1', 'd3-gemini-1', acqGem.leaseEpoch);
+    await client.releaseTurn('root-actor', 'd3-gemini-1', acqGem.leaseEpoch);
     assert.equal(resGem.status, 'completed');
     assert.deepEqual(geminiSlots, [proxy1.url], 'gemini must pass through agy-01 with zero delay');
     assert.ok(geminiLatencyMs < 5_000, `gemini latency unexpectedly high (${geminiLatencyMs}ms)`);
@@ -2030,7 +2030,7 @@ export async function runProbeD3() {
     // 3. Immediately run same-slot `gpt` on `agy-01` -> 0-delay pass!
     await kClient.request({
       op: 'inbox.post',
-      message: { targetActorId: 'del-sim-gpt-1', senderId: 'agent1', kind: 'delegate', refId: 'I127', payload: { goal: 'gpt task' } },
+      message: { targetActorId: 'del-sim-gpt-1', senderId: 'root-actor', kind: 'delegate', refId: 'I127', payload: { goal: 'gpt task' } },
     });
     const gptStart = performance.now();
     const gptSlots = [];
@@ -2277,54 +2277,54 @@ export async function runProbeD4() {
     await client.connect();
 
     await client.upsertActor({
-      id: 'agent1',
+      id: 'root-actor',
       kind: 'root',
-      name: 'Master',
+      name: 'coordinator',
       status: 'idle',
-      model: 'agy/gemini-4-neon',
+      model: 'agy/gemini-2.5-pro',
       workDir,
     });
     await client.upsertActor({
       id: 'w-alpha',
       kind: 'worker',
       name: 'Alpha',
-      parentId: 'agent1',
+      parentId: 'root-actor',
       status: 'running',
     });
     // Second root actor sharing the exact same state.db for dual-session isolation verification
     await client.upsertActor({
-      id: 'agent2',
+      id: 'root-actor-2',
       kind: 'root',
-      name: 'RootTwo',
+      name: 'coordinator-2',
       status: 'idle',
-      model: 'agy/gemini-4-neon',
+      model: 'agy/gemini-2.5-pro',
       workDir,
     });
     await client.upsertActor({
       id: 'w-beta',
       kind: 'worker',
       name: 'Beta',
-      parentId: 'agent2',
+      parentId: 'root-actor-2',
       status: 'running',
     });
 
-    const digestA = buildWorldSnapshotWithDigest(runnerA.store, runnerA.store.actors.get('agent1')).digest;
+    const digestA = buildWorldSnapshotWithDigest(runnerA.store, runnerA.store.actors.get('root-actor')).digest;
     assert.ok(digestA, 'State A must produce a non-empty digest');
 
     // Turn 1 on Runner A (fresh session): injects <world> State A and persists digest in messages_meta
-    const t1 = await runOnRunner(runnerA, 'agent1', 'sess-shared-1', 'turn-1-state-A');
+    const t1 = await runOnRunner(runnerA, 'root-actor', 'sess-shared-1', 'turn-1-state-A');
     assert.equal(t1.summary.status, 'completed');
     assert.equal(t1.resumeArg, null);
     assert.ok(t1.prompt.includes('<world>') && t1.prompt.includes('id="w-alpha"'));
     assert.equal(runnerB.cache.size, 0, 'Runner B process-local cache must start cold (size 0)');
 
-    const persistedAfterT1 = readPriorInjectedWorldFromStore(runnerB.store, 'agent1', 'genesis', 'sess-shared-1');
+    const persistedAfterT1 = readPriorInjectedWorldFromStore(runnerB.store, 'root-actor', 'genesis', 'sess-shared-1');
     assert.equal(persistedAfterT1.status, 'known', 'Turn 1 must persist worldSnapshot in messages_meta');
     assert.equal(persistedAfterT1.entry.digest, digestA, 'Turn 1 must persist worldSnapshot digest in messages_meta');
     assertions.push('Turn 1 on Runner A injected <world> State A and persisted digest in state.db messages_meta');
 
     // Turn 2 on Runner B (cold in-memory cache, same session, UNCHANGED State A): MUST hit messages_meta dedup!
-    const t2 = await runOnRunner(runnerB, 'agent1', 'sess-shared-1', 'turn-2-unchanged-A');
+    const t2 = await runOnRunner(runnerB, 'root-actor', 'sess-shared-1', 'turn-2-unchanged-A');
     assert.equal(t2.summary.status, 'completed');
     assert.equal(t2.resumeArg, 'sess-shared-1');
     assert.equal(t2.prompt.includes('<world>'), false, 'Turn 2 on Runner B must skip redundant <world> via messages_meta');
@@ -2336,31 +2336,31 @@ export async function runProbeD4() {
     await client.request({
       op: 'wait.register',
       wait: {
-        actorId: 'agent1',
+        actorId: 'root-actor',
         waitKind: 'agent',
         targetId: 'w-alpha',
         nextHint: 'verify alpha output',
       },
     });
-    const digestB = buildWorldSnapshotWithDigest(runnerB.store, runnerB.store.actors.get('agent1')).digest;
+    const digestB = buildWorldSnapshotWithDigest(runnerB.store, runnerB.store.actors.get('root-actor')).digest;
     assert.notEqual(digestB, digestA, 'Mutated world State B must produce a distinct digest');
 
     // Turn 3 on Runner B (CHANGED State B): MUST refresh and re-inject <world>
-    const t3 = await runOnRunner(runnerB, 'agent1', 'sess-shared-1', 'turn-3-changed-B');
+    const t3 = await runOnRunner(runnerB, 'root-actor', 'sess-shared-1', 'turn-3-changed-B');
     assert.equal(t3.summary.status, 'completed');
     assert.equal(t3.resumeArg, 'sess-shared-1');
     assert.ok(t3.prompt.includes('<world>') && t3.prompt.includes('verify alpha output'), 'Turn 3 must inject refreshed <world> State B');
 
-    const persistedAfterT3 = readPriorInjectedWorldFromStore(runnerA.store, 'agent1', 'genesis', 'sess-shared-1');
+    const persistedAfterT3 = readPriorInjectedWorldFromStore(runnerA.store, 'root-actor', 'genesis', 'sess-shared-1');
     assert.equal(persistedAfterT3.status, 'known', 'Turn 3 must persist updated worldSnapshot in messages_meta');
     assert.equal(persistedAfterT3.entry.digest, digestB, 'Turn 3 must update worldSnapshot digest in messages_meta');
     assertions.push('Turn 3 on Runner B detected State B mutation, refreshed <world>, and updated messages_meta');
 
-    // Dual-session check on shared state.db: Session 2 (`agent2` / `sess-shared-2`) starts fresh and injects its own <world>
-    const s2t1 = await runOnRunner(runnerA, 'agent2', 'sess-shared-2', 'session2-turn-1');
+    // Dual-session check on shared state.db: Session 2 (`root-actor-2` / `sess-shared-2`) starts fresh and injects its own <world>
+    const s2t1 = await runOnRunner(runnerA, 'root-actor-2', 'sess-shared-2', 'session2-turn-1');
     assert.equal(s2t1.summary.status, 'completed');
     assert.ok(s2t1.prompt.includes('<world>') && s2t1.prompt.includes('id="w-beta"'));
-    const s2t2 = await runOnRunner(runnerB, 'agent2', 'sess-shared-2', 'session2-turn-2');
+    const s2t2 = await runOnRunner(runnerB, 'root-actor-2', 'sess-shared-2', 'session2-turn-2');
     assert.equal(s2t2.summary.status, 'completed');
     assert.equal(s2t2.prompt.includes('<world>'), false, 'Session 2 Turn 2 on Runner B must independently dedup via messages_meta');
     assertions.push('Dual-session shared state.db independently tracked and deduped sess-shared-1 and sess-shared-2');
@@ -2421,7 +2421,7 @@ async function runD5Sub65() {
       'rl.once("line", (line) => {',
       '  const parsed = JSON.parse(line);',
       '  fs.appendFileSync(logPath, JSON.stringify({ argv: process.argv.slice(2), content: parsed.message?.content ?? "" }) + "\\n");',
-      '  console.log(JSON.stringify({ event: "init", conversation_id: "sid-d5-65", init: { model: "gemini-4-neon" } }));',
+      '  console.log(JSON.stringify({ event: "init", conversation_id: "sid-d5-65", init: { model: "gemini-2.5-pro" } }));',
       '  console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: "sid-d5-65", step_index: 1, state: "RUNNING", step_type: "tool", tool_name: "bash", call_id: "c65-1", input: { command: "echo hi" }, usage: { input_tokens: 2000, output_tokens: 30, cache_read_tokens: 66000 } } }));',
       '  setTimeout(() => {',
       '    console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: "sid-d5-65", step_index: 1, state: "DONE", step_type: "tool", tool_name: "bash", call_id: "c65-1", output: "hi" } }));',
@@ -2450,20 +2450,20 @@ async function runD5Sub65() {
     await kClient.connect();
     await kClient.request({
       op: 'actor.upsert',
-      actor: { id: 'agent1', kind: 'root', name: 'Master', status: 'idle', model: 'agy/gemini-4-neon', workDir: tmpDir },
+      actor: { id: 'root-actor', kind: 'root', name: 'coordinator', status: 'idle', model: 'agy/gemini-2.5-pro', workDir: tmpDir },
     });
     const harnessRegistry = createHarnessDriverRegistry({ includeBuiltins: false });
     harnessRegistry.register(new AgyStreamJsonDriver({ bin: mockBin, defaultEnv: env }), ['agy']);
 
     await kClient.request({
       op: 'inbox.post',
-      message: { targetActorId: 'agent1', senderId: 'user', kind: 'input', payload: { text: 'd5 turn 1 (70%)' } },
+      message: { targetActorId: 'root-actor', senderId: 'user', kind: 'input', payload: { text: 'd5 turn 1 (70%)' } },
     });
     const r1 = await runTurnLoop({
       dbPath,
       tracesDir,
       socketPath: sockPath,
-      actorId: 'agent1',
+      actorId: 'root-actor',
       sessionId: 'd5-65-1',
       settingsPath,
       policyFilePath,
@@ -2477,13 +2477,13 @@ async function runD5Sub65() {
 
     await kClient.request({
       op: 'inbox.post',
-      message: { targetActorId: 'agent1', senderId: 'user', kind: 'input', payload: { text: 'd5 turn 2' } },
+      message: { targetActorId: 'root-actor', senderId: 'user', kind: 'input', payload: { text: 'd5 turn 2' } },
     });
     const r2 = await runTurnLoop({
       dbPath,
       tracesDir,
       socketPath: sockPath,
-      actorId: 'agent1',
+      actorId: 'root-actor',
       sessionId: 'd5-65-2',
       settingsPath,
       policyFilePath,
@@ -2500,7 +2500,7 @@ async function runD5Sub65() {
       'Turn 2 must receive gentle between-turn 65% compact_hint',
     );
   } finally {
-    clearEmittedCompactHints(`${dbPath}::agent1`);
+    clearEmittedCompactHints(`${dbPath}::root-actor`);
     await kClient.close().catch(() => {});
     await server.close().catch(() => {});
     kdb.close();
@@ -2540,7 +2540,7 @@ async function runD5Sub80() {
       'rl.once("line", (line) => {',
       '  const parsed = JSON.parse(line);',
       '  fs.appendFileSync(logPath, JSON.stringify({ argv, content: parsed.message?.content ?? "" }) + "\\n");',
-      '  console.log(JSON.stringify({ event: "init", conversation_id: "sid-d5-80", init: { model: "gemini-4-neon" } }));',
+      '  console.log(JSON.stringify({ event: "init", conversation_id: "sid-d5-80", init: { model: "gemini-2.5-pro" } }));',
       '  if (!isResumed) {',
       '    console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: "sid-d5-80", step_index: 1, state: "RUNNING", step_type: "tool", tool_name: "read_file", call_id: "c80-1", input: { path: "a.ts" }, usage: { input_tokens: 2000, output_tokens: 60, cache_read_tokens: 80000 } } }));',
       '    setTimeout(() => {',
@@ -2576,20 +2576,20 @@ async function runD5Sub80() {
     await kClient.connect();
     await kClient.request({
       op: 'actor.upsert',
-      actor: { id: 'agent1', kind: 'root', name: 'Master', status: 'idle', model: 'agy/gemini-4-neon', workDir: tmpDir },
+      actor: { id: 'root-actor', kind: 'root', name: 'coordinator', status: 'idle', model: 'agy/gemini-2.5-pro', workDir: tmpDir },
     });
     const harnessRegistry = createHarnessDriverRegistry({ includeBuiltins: false });
     harnessRegistry.register(new AgyStreamJsonDriver({ bin: mockBin, defaultEnv: env }), ['agy']);
 
     await kClient.request({
       op: 'inbox.post',
-      message: { targetActorId: 'agent1', senderId: 'user', kind: 'input', payload: { text: 'd5 80% task' } },
+      message: { targetActorId: 'root-actor', senderId: 'user', kind: 'input', payload: { text: 'd5 80% task' } },
     });
     const res = await runTurnLoop({
       dbPath,
       tracesDir,
       socketPath: sockPath,
-      actorId: 'agent1',
+      actorId: 'root-actor',
       sessionId: 'd5-80-1',
       settingsPath,
       policyFilePath,
@@ -2608,7 +2608,7 @@ async function runD5Sub80() {
 
     const ro = new ReadOnlyLocalStore({ dbPath, tracesDir });
     try {
-      const msg = ro.messages.listByActor('agent1').find((m) => m.role === 'assistant');
+      const msg = ro.messages.listByActor('root-actor').find((m) => m.role === 'assistant');
       assert.ok(msg?.meta);
       assert.equal(msg.meta.stepsCount, 2);
       const stepsBlob = readTraceText(kdb, tracesDir, `steps:${msg.id}`);
@@ -2619,7 +2619,7 @@ async function runD5Sub80() {
       ro.close();
     }
   } finally {
-    clearEmittedCompactHints(`${dbPath}::agent1`);
+    clearEmittedCompactHints(`${dbPath}::root-actor`);
     await kClient.close().catch(() => {});
     await server.close().catch(() => {});
     kdb.close();
@@ -2656,14 +2656,14 @@ async function runD5Sub100Recover() {
       'rl.once("line", async (line) => {',
       '  const parsed = JSON.parse(line);',
       '  fs.appendFileSync(logPath, JSON.stringify({ argv, content: parsed.message?.content ?? "" }) + "\\n");',
-      '  console.log(JSON.stringify({ event: "init", conversation_id: "sid-d5-100-ok", init: { model: "gemini-4-neon" } }));',
+      '  console.log(JSON.stringify({ event: "init", conversation_id: "sid-d5-100-ok", init: { model: "gemini-2.5-pro" } }));',
       '  if (!isResumed) {',
       '    console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: "sid-d5-100-ok", step_index: 1, state: "DONE", step_type: "agent_response", usage: { input_tokens: 5000, output_tokens: 40, cache_read_tokens: 100000 } } }));',
       '    console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: "sid-d5-100-ok", step_index: 2, state: "RUNNING", step_type: "tool", tool_name: "bash", call_id: "c-cmp", input: { command: "ctx compact" }, usage: { input_tokens: 6000, output_tokens: 60, cache_read_tokens: 100000 } } }));',
       '    const { KernelClient } = await import(process.env.LEAF_KERNEL_CLIENT_MOD);',
       '    const kc = new KernelClient(process.env.LEAF_TEST_KERNEL_SOCK);',
       '    await kc.connect();',
-      '    await kc.request({ op: "compact.commit", compact: { actorId: "agent1", notes: [{ content: "D5 handoff summary", sources: [] }], idempotencyKey: "d5-cmp-100-ok", turnId: process.env.LEAF_TURN_ID, leaseEpoch: Number(process.env.LEAF_LEASE_EPOCH) } });',
+      '    await kc.request({ op: "compact.commit", compact: { actorId: "root-actor", notes: [{ content: "D5 handoff summary", sources: [] }], idempotencyKey: "d5-cmp-100-ok", turnId: process.env.LEAF_TURN_ID, leaseEpoch: Number(process.env.LEAF_LEASE_EPOCH) } });',
       '    await kc.close();',
       '    console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: "sid-d5-100-ok", step_index: 2, state: "DONE", step_type: "tool", tool_name: "bash", call_id: "c-cmp", output: "compacted" } }));',
       '    console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: "sid-d5-100-ok", step_index: 3, state: "DONE", step_type: "agent_response", usage: { input_tokens: 6200, output_tokens: 20, cache_read_tokens: 100000 } } }));',
@@ -2697,20 +2697,20 @@ async function runD5Sub100Recover() {
     await kClient.connect();
     await kClient.request({
       op: 'actor.upsert',
-      actor: { id: 'agent1', kind: 'root', name: 'Master', status: 'idle', model: 'agy/gemini-4-neon', workDir: tmpDir },
+      actor: { id: 'root-actor', kind: 'root', name: 'coordinator', status: 'idle', model: 'agy/gemini-2.5-pro', workDir: tmpDir },
     });
     const harnessRegistry = createHarnessDriverRegistry({ includeBuiltins: false });
     harnessRegistry.register(new AgyStreamJsonDriver({ bin: mockBin, defaultEnv: env }), ['agy']);
 
     await kClient.request({
       op: 'inbox.post',
-      message: { targetActorId: 'agent1', senderId: 'user', kind: 'input', payload: { text: 'd5 100% recover' } },
+      message: { targetActorId: 'root-actor', senderId: 'user', kind: 'input', payload: { text: 'd5 100% recover' } },
     });
     const res = await runTurnLoop({
       dbPath,
       tracesDir,
       socketPath: sockPath,
-      actorId: 'agent1',
+      actorId: 'root-actor',
       sessionId: 'd5-100-ok-1',
       settingsPath,
       policyFilePath,
@@ -2725,7 +2725,7 @@ async function runD5Sub100Recover() {
     const calls = fs.readFileSync(logPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.equal(calls.length, 1);
   } finally {
-    clearEmittedCompactHints(`${dbPath}::agent1`);
+    clearEmittedCompactHints(`${dbPath}::root-actor`);
     await kClient.close().catch(() => {});
     await server.close().catch(() => {});
     kdb.close();
@@ -2762,7 +2762,7 @@ async function runD5Sub100Refuse() {
       'rl.once("line", (line) => {',
       '  const parsed = JSON.parse(line);',
       '  fs.appendFileSync(logPath, JSON.stringify({ argv, content: parsed.message?.content ?? "" }) + "\\n");',
-      '  console.log(JSON.stringify({ event: "init", conversation_id: "sid-d5-100-stop", init: { model: "gemini-4-neon" } }));',
+      '  console.log(JSON.stringify({ event: "init", conversation_id: "sid-d5-100-stop", init: { model: "gemini-2.5-pro" } }));',
       '  if (!isResumed) {',
       '    console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: "sid-d5-100-stop", step_index: 1, state: "DONE", step_type: "agent_response", usage: { input_tokens: 4000, output_tokens: 20, cache_read_tokens: 100000 } } }));',
       '    console.log(JSON.stringify({ event: "step_update", step_update: { conversation_id: "sid-d5-100-stop", step_index: 2, state: "DONE", step_type: "agent_response", usage: { input_tokens: 4500, output_tokens: 20, cache_read_tokens: 100000 } } }));',
@@ -2804,20 +2804,20 @@ async function runD5Sub100Refuse() {
     await kClient.connect();
     await kClient.request({
       op: 'actor.upsert',
-      actor: { id: 'agent1', kind: 'root', name: 'Master', status: 'idle', model: 'agy/gemini-4-neon', workDir: tmpDir },
+      actor: { id: 'root-actor', kind: 'root', name: 'coordinator', status: 'idle', model: 'agy/gemini-2.5-pro', workDir: tmpDir },
     });
     const harnessRegistry = createHarnessDriverRegistry({ includeBuiltins: false });
     harnessRegistry.register(new AgyStreamJsonDriver({ bin: mockBin, defaultEnv: env }), ['agy']);
 
     await kClient.request({
       op: 'inbox.post',
-      message: { targetActorId: 'agent1', senderId: 'user', kind: 'input', payload: { text: 'd5 100% refuse' } },
+      message: { targetActorId: 'root-actor', senderId: 'user', kind: 'input', payload: { text: 'd5 100% refuse' } },
     });
     const res = await runTurnLoop({
       dbPath,
       tracesDir,
       socketPath: sockPath,
-      actorId: 'agent1',
+      actorId: 'root-actor',
       sessionId: 'd5-100-stop-1',
       settingsPath,
       policyFilePath,
@@ -2838,7 +2838,7 @@ async function runD5Sub100Refuse() {
 
     const ro = new ReadOnlyLocalStore({ dbPath, tracesDir });
     try {
-      const msg = ro.messages.listByActor('agent1').find((m) => m.role === 'assistant');
+      const msg = ro.messages.listByActor('root-actor').find((m) => m.role === 'assistant');
       assert.ok(msg?.meta);
       assert.equal(msg.meta.errorCode, undefined);
       assert.equal(msg.meta.accountFatal, undefined);
@@ -2847,7 +2847,7 @@ async function runD5Sub100Refuse() {
       ro.close();
     }
   } finally {
-    clearEmittedCompactHints(`${dbPath}::agent1`);
+    clearEmittedCompactHints(`${dbPath}::root-actor`);
     await kClient.close().catch(() => {});
     await server.close().catch(() => {});
     kdb.close();
