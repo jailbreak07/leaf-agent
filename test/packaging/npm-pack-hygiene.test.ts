@@ -36,6 +36,7 @@ it('npm pack includes the CLI and docs without deployment scripts, credentials o
     fs.mkdirSync(fixtureDir, { recursive: true });
     const actual = packFiles(REPO_ROOT, tempDir);
     for (const file of ['packages/cli/bin/leaf.mjs', 'packages/cli/bin/ctx.mjs', 'docs/README.en.md',
+      'docs/assets/parallel-work.svg', 'docs/distribution.md',
       'docs/THIRD_PARTY_NOTICES.md', 'docs/install-skill.md', 'docs/self-hosting.md']) {
       assert.ok(actual.has(file), `missing ${file}`);
     }

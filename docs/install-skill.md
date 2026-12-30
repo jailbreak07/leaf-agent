@@ -45,7 +45,7 @@
 
 ### 首次放行与启动（未签名安装包）
 
-首次系统放行完成后，直接双击打开 **Leaf Agent**，按窗口内 30 秒图形化引导即可开聊，日常使用无需敲命令行：
+首次系统放行完成后，直接双击打开 **Leaf Agent**，按窗口内图形化引导即可开聊，日常使用无需敲命令行：
 
 - **macOS**：把 `Leaf Agent.app` 拖进「应用程序」后，按弹窗类型处理一次即可：
   1. **提示“无法验证开发者”**：在「系统设置 → 隐私与安全性」点击「仍要打开」（旧版 macOS 也可在「应用程序」中右键点击 `Leaf Agent.app` → 选择「打开」）；
@@ -75,13 +75,11 @@ curl -fsS http://127.0.0.1:3140/healthz
 
 端口、HTTPS、备份及 Linux 单进程部署见[自托管指南](./self-hosting.md)。
 
-**从源码快速启动本地浏览器工作台（仅需 Node.js 24+ 与 npm 10+，无需 Rust）**：在仓库根目录执行以下命令，按终端提示打开浏览器工作台（默认 `http://127.0.0.1:3140`）。
+**从源码快速启动本地浏览器工作台（Node.js `>= 24.15.0` 与 npm `>= 10.0.0`，无需 Rust）**：在仓库根目录执行以下命令，按终端提示打开浏览器工作台（默认 `http://127.0.0.1:3140`）。
 
 ```bash
 npm ci
 npm run build
-node ./packages/cli/bin/leaf.mjs setup --runtime auto --json
-node ./packages/cli/bin/leaf.mjs doctor --json
 node ./packages/cli/bin/leaf.mjs up
 ```
 
@@ -96,11 +94,11 @@ node ./packages/cli/bin/leaf.mjs up
 - 安装桌面端或运行下方随包提供的 CLI 时，无需检查或安装系统 Node.js。
 - 仅在需要使用外部 Node 的命令行或构建环境中检查 `node -v`，主版本号须 `>= 24`。若缺失或低于 24，先征得用户同意再用对应平台官方方式安装（macOS 用 Homebrew / fnm / nvm，Windows 用 `winget install OpenJS.NodeJS.LTS` 或 fnm，Linux 用 fnm / nvm / NodeSource，切勿使用发行版自带的 `apt install nodejs`，其版本低于 24），装完重新执行 `node -v` 确认。
 - macOS 特别注意：`brew install node` 会直接链接到 Homebrew `bin`；如果使用固定版本 `brew install node@24`，它是 **keg-only** 的，无需使用 `--overwrite --force` 覆盖用户全局 `node`，桌面端会自动扫描 `/opt/homebrew/opt/node@24/bin/node` 与 `/usr/local/opt/node@24/bin/node`（如需终端也使用可把 `$(brew --prefix node@24)/bin` 加入 `~/.zshrc` 或使用 `fnm install 24 && fnm default 24`）。
-- 若内置 Node 不可用，桌面端会自动扫描 PATH、`/opt/homebrew/opt/node@24/bin/node`、`/usr/local/opt/node@24/bin/node`、Volta、fnm、nvm、mise 与 asdf，并挑选可用的 Node 24+。
+- 若内置 Node 不可用，桌面端会自动扫描 PATH、`/opt/homebrew/opt/node@24/bin/node`、`/usr/local/opt/node@24/bin/node`、Volta、fnm、nvm、mise 与 asdf，并挑选可用的 Node.js `>= 24.15.0`。
 
 ### 模型绑定：桌面引导（默认）或 CLI 预配置（可选）
 
-- 默认推荐直接启动桌面端，由 30 秒图形化引导自动识别本机已登录 CLI 或填入 API Key。
+- 默认推荐直接启动桌面端，由图形化引导自动识别本机已登录 CLI 或填入 API Key。
 - 若用户希望在终端提前配好模型：安装包**不会自动修改系统 `PATH`**，可直接调用安装目录内置的 CLI（已全局安装时直接用 `leaf`）：
   - macOS：`"/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/node/bin/node" "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/bin/leaf.mjs"`
   - Linux (.deb)：`"/usr/lib/Leaf Agent/resources/runtime/node/bin/node" "/usr/lib/Leaf Agent/resources/runtime/bin/leaf.mjs"`
@@ -157,7 +155,7 @@ node ./packages/cli/bin/leaf.mjs up
 
 ## 首次打开会看到什么
 
-双击打开 Leaf Agent 后，应用会优先使用内置 Node 24+，在本地复用上次端口或自动挑选空闲端口（优先 `17820..17829`，不可用时回退临时端口）拉起内置服务，并打开 30 秒引导页：确认工作目录、一键接入你本机已登录的 CLI，或配置自有 API Key / 本地模型，连上就能直接开始对话（如通过上方 AI 安装指引或命令行执行了 `leaf setup scan-work`，也可将确认的近期待收尾清单直接粘进主聊天让它接手）。如果内置与系统 Node 都不可用，窗口会直接展示清晰的诊断提示、对应系统的安装命令和日志路径，不会白屏或闪退。
+双击打开 Leaf Agent 后，应用会优先使用内置 Node 24+，在本地复用上次端口或自动挑选空闲端口（优先 `17820..17829`，不可用时回退临时端口）拉起内置服务，并打开 引导页：确认工作目录、一键接入你本机已登录的 CLI，或配置自有 API Key / 本地模型，连上就能直接开始对话（如通过上方 AI 安装指引或命令行执行了 `leaf setup scan-work`，也可将确认的近期待收尾清单直接粘进主聊天让它接手）。如果内置与系统 Node 都不可用，窗口会直接展示清晰的诊断提示、对应系统的安装命令和日志路径，不会白屏或闪退。
 
 装好后，最适合立刻体验的三件事：
 

@@ -2,20 +2,20 @@
 
 **English** · **[简体中文](./quickstart.zh.md)** · [Back to README](./README.en.md) · [Multi-Node Guide](./multi-node.en.md)
 
-Get Leaf Agent running locally in 3 minutes via the Desktop app or terminal CLI, verify runtime readiness with `leaf doctor`, and resolve proxy, login, or port issues deterministically.
+Choose desktop or run the browser console from source. Both let you configure a runtime on first launch.
 
 ---
 
 ## 1. Choose Your Setup Path
 
-### Path A: Desktop App (Zero External Dependencies)
+### Path A: Desktop App
 
-The Desktop app bundles **Node.js 24+** (`>= 24.15.0`) and runs its local control plane in-process on `127.0.0.1`.
+Desktop bundles **Node.js 24+** (`>= 24.15.0`) and starts a local service on `127.0.0.1`.
 
 1. **Download & verify SHA-256**:
    Fetch the installer for your OS from [GitHub Releases](https://github.com/jailbreak07/leaf-agent/releases/latest) (or inspect [`install-skill.md`](./install-skill.md)) and verify its digest against [`SHA256SUMS.txt`](https://github.com/jailbreak07/leaf-agent/releases/latest/download/SHA256SUMS.txt):
    - **macOS (Apple Silicon, macOS 13.5+)**: `.dmg`
-   - **Windows (x64)**: `.exe`
+   - **Windows (x64)**: `-setup.exe`
    - **Linux (x64)**: `.deb` (recommended on Ubuntu/Debian) or `.AppImage`
 
 2. **Complete one-time OS gatekeeping (unsigned builds)**:
@@ -30,7 +30,7 @@ The Desktop app bundles **Node.js 24+** (`>= 24.15.0`) and runs its local contro
      - `.deb`: `sudo apt install -y ./Leaf-Agent-*.deb` (no FUSE 2 needed).
      - `.AppImage`: install FUSE 2 if missing (`sudo apt install -y libfuse2t64` on Ubuntu 24.04; `sudo apt install -y libfuse2` on Ubuntu 22.04), then run `chmod +x ./Leaf-Agent-*.AppImage && ./Leaf-Agent-*.AppImage`.
 
-3. **Finish the 30-second onboarding wizard**:
+3. **Finish the onboarding wizard**:
    Launch **Leaf Agent**. Pick your default workspace folder and bind either your already signed-in local coding CLIs, a local Ollama / LM Studio server, or an API key.
 
 > **Using the CLI Bundled Inside the Desktop App**  
@@ -56,7 +56,7 @@ The Desktop app bundles **Node.js 24+** (`>= 24.15.0`) and runs its local contro
 
 ### Path B: Terminal CLI (Build and Run from Source, Node.js 24+)
 
-Building and running the standalone terminal CLI from source requires **Node.js `>= 24.15.0`** and **npm `>= 10.0.0`** (`node -v`). Do not use outdated distro packages (`apt install nodejs` on older LTS distros); install Node 24+ from [nodejs.org](https://nodejs.org/), `fnm`, `nvm`, Homebrew, or `winget install OpenJS.NodeJS.LTS`.
+Building and running the browser console from source requires Git, **Node.js `>= 24.15.0`** and **npm `>= 10.0.0`** (`node -v`). Do not use outdated distro packages (`apt install nodejs` on older LTS distros); install Node 24+ from [nodejs.org](https://nodejs.org/), `fnm`, `nvm`, Homebrew, or `winget install OpenJS.NodeJS.LTS`.
 
 #### Clone, Build, and Launch from Source
 
@@ -65,22 +65,21 @@ git clone https://github.com/jailbreak07/leaf-agent.git
 cd leaf-agent
 npm ci
 npm run build
-node ./packages/cli/bin/leaf.mjs setup --runtime auto
-node ./packages/cli/bin/leaf.mjs doctor
 node ./packages/cli/bin/leaf.mjs up
-# Or bind a custom port (pass `--workspace /path/to/project` to `setup` to skip the first-run browser workspace picker):
-# node ./packages/cli/bin/leaf.mjs up --port 8080
 ```
 
-Once started, open the printed URL in your browser (defaults to `http://127.0.0.1:3140`).
+Open the printed URL (default `http://127.0.0.1:3140`) to choose a workspace and runtime. Append `--port 8080` to `up` for a custom port.
 
-> **`leaf` command & npm release status**: `leaf-agent` is not published on `registry.npmjs.org` yet (npm release coming soon). Run commands directly via `node ./packages/cli/bin/leaf.mjs <subcommand>` from the cloned repository, or run `npm link` once in the repository root to add `leaf` to your `PATH` (used as shorthand in the examples below). If you prefer not to install Node.js 24+, download the bundled Desktop installer in **Path A** above ([GitHub Releases](https://github.com/jailbreak07/leaf-agent/releases/latest)).
+> **`leaf` command & npm release status**: `leaf-agent` is not published on `registry.npmjs.org` yet. Run commands directly via `node ./packages/cli/bin/leaf.mjs <subcommand>` from the cloned repository, or run `npm link` once in the repository root to add `leaf` to your `PATH` (used as shorthand in the examples below). If you prefer not to install Node.js 24+, download the bundled Desktop installer in **Path A** above ([GitHub Releases](https://github.com/jailbreak07/leaf-agent/releases/latest)).
 
-#### Deterministic Runtime Binding (`leaf setup`)
+#### Optional terminal setup
+
+Before launch, pick one setup method and run `leaf doctor` afterwards. When auto selects a CLI it enables all detected signed-in CLIs.
 
 - **Bind all signed-in local CLIs (`claude`, `codex`, `agy`, `opencode`, `devin`, `kimi`, `pi`)**:
   ```bash
-  leaf setup --runtime auto
+  node ./packages/cli/bin/leaf.mjs setup --runtime auto
+  node ./packages/cli/bin/leaf.mjs doctor
   ```
 - **Bind a single CLI**:
   ```bash
@@ -91,10 +90,14 @@ Once started, open the printed URL in your browser (defaults to `http://127.0.0.
   ```bash
   # Note: if you installed with `--omit=optional`, pure API mode also requires `@earendil-works/pi-ai`
   printf '%s' "$OPENAI_API_KEY" | leaf setup --runtime api --provider openai --model gpt-5 --api-key-stdin
+  ```
 
+  ```bash
   # Or store only the env var reference (zero key bytes written to disk):
   leaf setup --runtime api --provider anthropic --model claude-sonnet-4-5 --api-key-env ANTHROPIC_API_KEY
+  ```
 
+  ```bash
   # Custom OpenAI/Anthropic-compatible endpoint (--base-url and --model are both required):
   printf '%s' "$CUSTOM_KEY" | leaf setup --runtime api --provider custom \
     --base-url https://api.example.com/v1 --model my-model-id --api-mode chat --api-key-stdin

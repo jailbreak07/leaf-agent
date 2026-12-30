@@ -1,6 +1,6 @@
 # Contributing to Leaf Agent
 
-Thank you for contributing to **Leaf Agent**!
+Start with the [browser console](#run-the-browser-console). It uses the same React app as desktop. For a documentation change, check both the [Chinese](../README.md) and [English](../docs/README.en.md) entry points. The [distribution guide](../docs/distribution.md) links feature claims to the code.
 
 ## Development Prerequisites
 
@@ -11,23 +11,23 @@ Thank you for contributing to **Leaf Agent**!
 - **Git**
 - *(Optional — only for the native Desktop shell)* **Rust** (MSRV `>= 1.85`; CI toolchain pinned in [`rust-toolchain.toml`](../rust-toolchain.toml)), **Tauri v2 CLI** (`cargo tauri`), and OS Tauri v2 dependencies when modifying or packaging `apps/desktop/src-tauri/` or `crates/leaf-proc/`
 
-## Quick-Start Local Browser Console from Source (No Rust Required)
+## Run the browser console
 
 ```bash
-# 1. Clone the repository and install root workspace dependencies
 git clone https://github.com/jailbreak07/leaf-agent.git
 cd leaf-agent
 npm ci
-
-# 2. Build the Web Console and package dist outputs (`build:console && build:dist`)
 npm run build
+node ./packages/cli/bin/leaf.mjs up
+```
 
-# 3. Auto-detect local runtimes and verify readiness (add --json for scripts/CI; pass --workspace <dir> to skip browser picker)
+Open the printed URL (default `http://127.0.0.1:3140`). Choose a trusted folder and runtime in the browser. Local tasks default to [full access](./SECURITY.md#local-execution). Stop with Ctrl+C before starting another instance with the same data directory.
+
+If you prefer terminal setup, run these **before** `up`. When auto selects a CLI it enables all detected signed-in CLIs. Use `--runtime codex` for Codex alone. See the [quickstart](../docs/quickstart.en.md) for API configuration and troubleshooting.
+
+```bash
 node ./packages/cli/bin/leaf.mjs setup --runtime auto
 node ./packages/cli/bin/leaf.mjs doctor
-
-# 4. Launch the local browser Console stack (default: http://127.0.0.1:3140; alias: `npm start` / `npm run dev`)
-node ./packages/cli/bin/leaf.mjs up
 ```
 
 ## Local UI Development (Browser Hot Reload)
@@ -87,11 +87,12 @@ Browser / Tauri Desktop Shell (apps/console, apps/desktop)
 - `packages/store/` — Shared read-only SQLite queries, full-text search index readers, readable Markdown conversation/issue export (`leaf export --markdown [--issue <id>]`), and JSON workspace backup/restore (`leaf export` / `leaf import`)
 - `packages/node/` — Local CLI/model discovery probes (`leaf doctor` / `leaf setup`) and LAN/VPN multi-node CAS execution daemon (`leaf node`)
 - `packages/platform/` — Zero-side-effect shared contracts, security/path policies, model target parsing, and secret redaction
+- `packages/adapter-dingtalk/` — Optional DingTalk channel plugin
 - `packages/adapter-feishu/` — Optional Gateway IM channel plugin (`leaf-plugin.json`) for Feishu/Lark bot integration (disabled by default in local mode)
 - `apps/console/` — Shared Web Console and desktop onboarding UI (React 19 + Vite + Tailwind v4)
 - `apps/desktop/` — Cross-platform Tauri v2 native shell, bundled Node 24 sidecar launcher, and static boot screen
-- `crates/leaf-proc/` — Native Rust OS process-envelope supervisor ensuring zero orphan subprocess trees across POSIX and Windows Job Objects
-- `skills/` — Bundled agent skills (`issue`, `compact`, `discovery`, `settings`, `skill-creator`)
+- `crates/leaf-proc/` — Native Rust OS process-envelope supervisor for POSIX process trees and Windows Job Objects
+- `skills/` — Bundled agent skills (`issue`, `compact`, `discovery`, `settings`, `skill-creator`, `trace-xray`)
 - `docs/` — Bilingual user guides, [`self-hosting.md`](../docs/self-hosting.md), and [`console-api-contract.md`](../docs/console-api-contract.md)
 - `Dockerfile` and `compose.yaml` — [Self-hosting and systemd guide](../docs/self-hosting.md)
 - `test/` — Architecture ratchets (`npm run check:arch`), packaging smoke suites, and harness conformance tests
@@ -138,7 +139,14 @@ npm --prefix apps/desktop test
 npm run test:packaging
 ```
 
-Tests must always run against isolated temporary directories and sockets—never point test runs at a live `~/.leaf` or `/var/lib/leaf` workspace.
+Use temporary homes, data directories and sockets for tests. Keep them separate from live workspaces.
+
+For documentation changes, check the README links between languages, source commands and packaged files after building.
+
+```bash
+node scripts/run-tests.mjs --test-name-pattern="README|docs metadata|multi-node guides" packages/cli/test/coldstart-and-setup.test.ts
+node scripts/run-tests.mjs test/packaging/npm-pack-hygiene.test.ts
+```
 
 ## Commit Messages
 

@@ -1,21 +1,21 @@
-# 3 分钟快速上手与排障指南
+# 快速上手与排障指南
 
 **[English](./quickstart.en.md)** · **简体中文** · [返回 README](../README.md) · [多机协同节点指南](./multi-node.zh.md)
 
-本文档基于 Leaf Agent 桌面端与 CLI 真实源码，提供 3 分钟安装配置步骤，以及代理网络、CLI 登录三态、端口冲突与干净卸载的确定性排查方法。
+桌面端与 CLI 配置、代理环境变量、登录态与端口冲突排查。
 
 ---
 
 ## 1. 选择你的启动方式
 
-### 方式 A：桌面端应用（零外部依赖，开箱即用）
+### 方式 A：桌面端应用
 
 桌面端已内置 **Node.js 24+**（`>= 24.15.0`），启动后自动在本机回环地址 `127.0.0.1` 拉起本地服务，无需手动安装 Node。
 
 1. **下载并校验 SHA-256**：
    从 [GitHub Releases](https://github.com/jailbreak07/leaf-agent/releases/latest)（或 [`install-skill.md`](./install-skill.md)）下载对应系统的安装包，并与 [`SHA256SUMS.txt`](https://github.com/jailbreak07/leaf-agent/releases/latest/download/SHA256SUMS.txt) 核对哈希：
    - **macOS（Apple Silicon，需 macOS 13.5+）**：`.dmg`
-   - **Windows（x64）**：`.exe`
+   - **Windows（x64）**：`-setup.exe`
    - **Linux（x64）**：`.deb`（Ubuntu / Debian 优先推荐）或 `.AppImage`
 
 2. **首次打开未签名安装包的系统放行（仅需一次）**：
@@ -30,7 +30,7 @@
      - `.deb`：`sudo apt install -y ./Leaf-Agent-*.deb`（替换为实际文件名，免 FUSE 2 依赖）。
      - `.AppImage`：先确认已装 FUSE 2（Ubuntu 24.04 执行 `sudo apt install -y libfuse2t64`；Ubuntu 22.04 执行 `sudo apt install -y libfuse2`），再执行 `chmod +x ./Leaf-Agent-*.AppImage && ./Leaf-Agent-*.AppImage`。
 
-3. **完成 30 秒图形化引导**：
+3. **完成图形化引导**：
    打开 **Leaf Agent**，确认默认工作目录，一键绑定本机已登录的 CLI 工具、本地 Ollama / LM Studio 模型或自有 API Key 即可开聊。
 
 > **如何调用桌面端内置的 `leaf` 命令行？**  
@@ -56,7 +56,7 @@
 
 ### 方式 B：终端 CLI（从源码构建运行，Node.js 24+）
 
-从源码构建并独立运行终端 CLI 需本机安装 **Node.js `>= 24.15.0`** 与 **npm `>= 10.0.0`**（用 `node -v` 核验；切勿使用旧版发行版仓库自带的低版本 `apt install nodejs`，请通过 [nodejs.org](https://nodejs.org/)、`fnm`、`nvm`、Homebrew 或 `winget install OpenJS.NodeJS.LTS` 安装）。
+从源码启动浏览器工作台需本机安装 Git、**Node.js `>= 24.15.0`** 与 **npm `>= 10.0.0`**（用 `node -v` 核验；切勿使用旧版发行版仓库自带的低版本 `apt install nodejs`，请通过 [nodejs.org](https://nodejs.org/)、`fnm`、`nvm`、Homebrew 或 `winget install OpenJS.NodeJS.LTS` 安装）。
 
 #### 从源码克隆、构建并启动
 
@@ -65,22 +65,21 @@ git clone https://github.com/jailbreak07/leaf-agent.git
 cd leaf-agent
 npm ci
 npm run build
-node ./packages/cli/bin/leaf.mjs setup --runtime auto
-node ./packages/cli/bin/leaf.mjs doctor
 node ./packages/cli/bin/leaf.mjs up
-# 如需指定端口，可传 --port 8080；如需跳过首次打开浏览器时的工作目录选择，可在 setup 时传 --workspace /path/to/project：
-# node ./packages/cli/bin/leaf.mjs up --port 8080
 ```
 
-启动后在浏览器打开终端输出的地址（默认 `http://127.0.0.1:3140`）。
+启动后在浏览器打开终端输出的地址（默认 `http://127.0.0.1:3140`），按网页向导完成初始化。如需指定端口，可在 `up` 时传 `--port 8080`。
 
-> **关于 `leaf` 命令与 npm 发布状态**：`leaf-agent` 尚未发布至 `registry.npmjs.org`（npm 包即将发布）。当前可在仓库根目录直接运行 `node ./packages/cli/bin/leaf.mjs <子命令>`，或运行一次 `npm link` 将本地构建的 `leaf` 注册到 `PATH`（下文示例以 `leaf` 简写）。如果不想在本机安装 Node.js 24+，请直接使用上方「方式 A」从 [GitHub Releases](https://github.com/jailbreak07/leaf-agent/releases/latest) 下载桌面端安装包。
+> **关于 `leaf` 命令与 npm 发布状态**：`leaf-agent` 尚未发布至 `registry.npmjs.org`。当前可在仓库根目录直接运行 `node ./packages/cli/bin/leaf.mjs <子命令>`，或运行一次 `npm link` 将本地构建的 `leaf` 注册到 `PATH`（下文示例以 `leaf` 简写）。如果不想在本机安装 Node.js 24+，请直接使用上方「方式 A」从 [GitHub Releases](https://github.com/jailbreak07/leaf-agent/releases/latest) 下载桌面端安装包。
 
-#### 非交互确定性绑定模型（`leaf setup`）
+#### CLI 预配置（可选）
+
+也可在启动前运行 `leaf setup`，随后运行 `leaf doctor`。选用 CLI 时，`auto` 会启用所有已登录的 CLI。
 
 - **自动探测并授权所有已登录的本机 CLI（`claude`、`codex`、`agy`、`opencode`、`devin`、`kimi`、`pi`）**：
   ```bash
-  leaf setup --runtime auto
+  node ./packages/cli/bin/leaf.mjs setup --runtime auto
+  node ./packages/cli/bin/leaf.mjs doctor
   ```
 - **仅绑定指定单一 CLI 与默认工作区**：
   ```bash
@@ -91,10 +90,14 @@ node ./packages/cli/bin/leaf.mjs up
   ```bash
   # 注：如曾使用 --omit=optional 安装依赖，纯 API 模式需补装 `@earendil-works/pi-ai`
   printf '%s' "$OPENAI_API_KEY" | leaf setup --runtime api --provider openai --model gpt-5 --api-key-stdin
+  ```
 
+  ```bash
   # 或仅记录环境变量名（密钥不落盘）：
   leaf setup --runtime api --provider anthropic --model claude-sonnet-4-5 --api-key-env ANTHROPIC_API_KEY
+  ```
 
+  ```bash
   # 自定义 OpenAI / Anthropic 兼容接口（--provider custom 必须同时传 --base-url 与 --model）：
   printf '%s' "$CUSTOM_KEY" | leaf setup --runtime api --provider custom \
     --base-url https://api.example.com/v1 --model my-model-id --api-mode chat --api-key-stdin
