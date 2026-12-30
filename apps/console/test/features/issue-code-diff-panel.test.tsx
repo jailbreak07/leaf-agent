@@ -67,6 +67,46 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 		vi.unstubAllGlobals();
 	});
 
+	it("restores each file's virtual window across file switches and remounts, isolated by issue and revision", async () => {
+		const files = ["one", "two"].map(id => ({ id, path: `${id}.ts`, oldPath: null, status: "added", added: 874, deleted: 0, binary: false }));
+		const patch = Array.from({ length: 874 }, (_, i) => `+line ${i}`).join("\n");
+		let review = makeReview();
+		const fetchImpl: typeof fetch = async url => jsonResponse(String(url).includes("&file=")
+			? { head: review.head, patch, truncated: false, reason: null }
+			: String(url).includes("?review=") ? { ...review, files } : { reviews: [review] });
+		const render = async (issueId: string) => {
+			act(() => root.render(<IssueCodeDiffPanel issueId={issueId} actorsMap={ACTORS} fetchImpl={fetchImpl} />));
+			await flush();
+		};
+		const click = async (selector: string) => {
+			fireEvent.click(container.querySelector(selector)!);
+			await flush();
+		};
+		const code = () => container.querySelector<HTMLElement>("[data-artifact-code]")!;
+		await render("first");
+		await click("[data-code-diff-toggle]");
+		await click('[data-diff-file="one"]');
+		fireEvent.scroll(code(), { target: { scrollTop: 4200 } });
+		await click('[data-diff-file="two"]');
+		expect(code().scrollTop).toBe(0);
+		fireEvent.scroll(code(), { target: { scrollTop: 860 } });
+		await click('[data-diff-file="one"]');
+		expect(code().scrollTop).toBe(4200);
+		act(() => root.render(null));
+		await render("first");
+		expect(code().scrollTop).toBe(4200);
+		expect(code().querySelector('[data-line-index="211"]')).not.toBeNull();
+		await click('[data-diff-file="two"]');
+		expect(code().scrollTop).toBe(860);
+		await render("other");
+		await click("[data-code-diff-toggle]");
+		await click('[data-diff-file="two"]');
+		expect(code().scrollTop).toBe(0);
+		review = makeReview({ head: "123456789abc" });
+		await render("first");
+		expect(code().scrollTop).toBe(0);
+	});
+
 	it("reserves the last collapsed height on return and refreshes only on newer activity or worker completion", async () => {
 		vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 74));
 		const fetchImpl = vi.fn(async (url: RequestInfo | URL) =>

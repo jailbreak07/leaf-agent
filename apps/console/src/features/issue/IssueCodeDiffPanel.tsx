@@ -624,7 +624,10 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 											<div data-code-diff-patch-reason={activePatch.reason ?? "truncated"} className="border-b border-warn-edge bg-warn-surface/70 px-3 py-1.5 text-[11.5px] text-warn-ink">
 												{activePatch.reason ? PATCH_REASON_TEXT[activePatch.reason] : "补丁已截断，仅展示部分差异。"}
 											</div>}
-										{activePatch.patch ? <div ref={diffCodeRef} onMouseUp={syncDiffSelection} onKeyUp={syncDiffSelection}><CodeDiffView text={activePatch.patch} isDiff className="max-h-[420px]" /></div> : !activePatch.reason ? <div className="p-3 text-center text-muted">该文件无文本差异内容。</div> : null}
+										{activePatch.patch ? <div ref={diffCodeRef} onMouseUp={syncDiffSelection} onKeyUp={syncDiffSelection}>
+											<CodeDiffView text={activePatch.patch} isDiff className="max-h-[420px]"
+												scrollKey={JSON.stringify([issueId, activeReview.id, activeReview.base, activePatch.head, selectedFile.id])} />
+										</div> : !activePatch.reason ? <div className="p-3 text-center text-muted">该文件无文本差异内容。</div> : null}
 									</> : activePatchError ?
 									<DiffAlert attrs={{ "data-code-diff-patch-error": "" }} btnAttr={{ "data-code-diff-patch-retry": "" }} className="p-3 text-danger-ink" message={activePatchError} withIcon onAction={() => loadFilePatch(activeReview.id, selectedFile.id)} /> : null}
 							</div>}

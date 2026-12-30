@@ -17,7 +17,7 @@ import { NavigationIcon } from "@/ui/primitives/NavigationIcon.tsx";
 import { ProjectTag } from "@/ui/primitives/ProjectTag.tsx";
 import { PortalPopover, useMenuFocus } from "@/ui/primitives/Tooltip.tsx";
 import { onReadingMemoryReset } from "@/core/state/reading-memory.ts";
-import { useMinuteNow, useViewportBelow } from "@/ui/view-memory.ts";
+import { BoundedMap, useMinuteNow, useViewportBelow } from "@/ui/view-memory.ts";
 import {
 	AlertCircle, ArrowLeftRight, Check, Paperclip, Plus, RefreshCw, X,
 } from "lucide-react";
@@ -44,10 +44,10 @@ const COLUMN_STATUS: Record<IssueColumn, { glyph: "todo" | "running" | "blocked"
 	blocked: { glyph: "blocked", cls: "text-muted" }, parked: { glyph: "parked", cls: "text-faint" }, closed: { glyph: "done", cls: "text-ok" },
 };
 const BOARD_COLUMNS: readonly IssueColumn[] = [...ACTIVE_ISSUE_COLUMNS, "closed"];
-const boardViewMemory = new Map<SyncStore, { query: string; filter: KanbanQuickFilter; col: IssueColumn }>();
+const boardViewMemory = new Map<SyncStore, { query: string; filter: KanbanQuickFilter; col: IssueColumn; heights: Map<string, number> }>();
 const getBoardViewMemory = (store: SyncStore) => {
 	let memory = boardViewMemory.get(store);
-	if (!memory) { memory = { query: "", filter: "all", col: "todo" }; boardViewMemory.set(store, memory); }
+	if (!memory) { memory = { query: "", filter: "all", col: "todo", heights: new BoundedMap(512) }; boardViewMemory.set(store, memory); }
 	return memory;
 };
 onReadingMemoryReset(() => boardViewMemory.clear());
@@ -284,7 +284,8 @@ export function KanbanBoard({
 								</div>
 							)}
 							<VirtualList items={colRows} pinnedIndex={ids.indexOf(menu?.id ?? restore?.id ?? pinned ?? "")} getKey={(row) => row.id}
-								estimateSize={112} overscan={6} scrollKey={`kanban:${col}`} scrollClassName="overscroll-contain px-2 pt-1 pb-2 @max-[180px]:px-1" empty={colEmptyNode}
+								estimateSize={112} overscan={2} scrollKey={`kanban:${col}`} persistScroll rowHeights={boardMemory.heights}
+								scrollClassName="overscroll-contain px-2 pt-1 pb-2 @max-[180px]:px-1" empty={colEmptyNode}
 								renderItem={(row: KanbanColumnRow) => {
 									if (row.kind === "load_more") {
 										const totalCount = doneTotal !== null ? Math.max(doneTotal, items.length) : null;

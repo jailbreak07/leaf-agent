@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { viewMemory } from "../view-memory.ts";
 
 const WINDOW_THRESHOLD = 400, ROW_HEIGHT = 20, OVERSCAN = 8, BLOCK_SIZE = 256;
 const DIFF_ROW_TONE: Record<string, string> = {
@@ -82,30 +83,45 @@ function indexLines(text: string, isDiff: boolean) {
 	};
 }
 
-export function CodeDiffView({ text, isDiff, className = "" }: { text: string; isDiff: boolean; className?: string }) {
+const savedTop = (key?: string) => key ? viewMemory.scroll.get(key) ?? 0 : 0;
+
+export function CodeDiffView({ text, isDiff, className = "", scrollKey }: { text: string; isDiff: boolean; className?: string; scrollKey?: string }) {
 	const index = useMemo(() => indexLines(text, isDiff), [text, isDiff]);
 	const virtual = index.count > WINDOW_THRESHOLD;
 	const viewport = useRef<HTMLDivElement>(null);
-	const [first, setFirst] = useState(0), [visible, setVisible] = useState(32);
+	const [first, setFirst] = useState(() => Math.floor(savedTop(scrollKey) / ROW_HEIGHT));
+	const [visible, setVisible] = useState(32);
 	useLayoutEffect(() => {
 		const node = viewport.current;
 		if (!node) return;
-		node.scrollTop = 0;
-		setFirst(0);
-		if (!virtual) return;
-		const measure = () => { if (node.clientHeight) setVisible(Math.ceil(node.clientHeight / ROW_HEIGHT) + 1); };
+		const saved = savedTop(scrollKey);
+		let pending = true;
+		const measure = () => {
+			if (pending) {
+				node.scrollTop = saved;
+				// An issue may finish loading behind a deliverable tab. Retry
+				// when it gets a viewport instead of clamping its offset to zero.
+				pending = node.scrollTop < saved && !node.clientHeight;
+				if (!pending) setFirst(Math.floor(node.scrollTop / ROW_HEIGHT));
+			}
+			if (virtual && node.clientHeight) setVisible(Math.ceil(node.clientHeight / ROW_HEIGHT) + 1);
+		};
 		measure();
-		if (typeof ResizeObserver === "undefined") return;
+		if ((!pending && !virtual) || typeof ResizeObserver === "undefined") return;
 		const observer = new ResizeObserver(measure);
 		observer.observe(node);
 		return () => observer.disconnect();
-	}, [index, virtual]);
+	}, [index, virtual, scrollKey]);
 	const start = virtual ? Math.max(0, Math.min(first, index.count - visible) - OVERSCAN) : 0;
 	const stop = virtual ? Math.min(index.count, first + visible + OVERSCAN) : index.count;
 	const { lines, scan, skip } = useMemo(() => index.window(start, stop), [index, start, stop]);
 
 	return <div ref={viewport} data-artifact-code={isDiff ? "diff" : "code"} data-code-lines={index.count}
-		onScroll={virtual ? e => setFirst(Math.max(0, Math.floor(e.currentTarget.scrollTop / ROW_HEIGHT))) : undefined}
+		onScroll={virtual || scrollKey ? e => {
+			const top = Math.max(0, e.currentTarget.scrollTop);
+			if (scrollKey) viewMemory.scroll.set(scrollKey, top);
+			if (virtual) setFirst(Math.floor(top / ROW_HEIGHT));
+		} : undefined}
 		className={["h-full overflow-auto bg-code-surface font-mono text-caption text-code-ink scroll-stable", className].filter(Boolean).join(" ")}>
 		<div className="w-max min-w-full py-2" style={virtual ? { paddingTop: start * ROW_HEIGHT + 8, paddingBottom: (index.count - stop) * ROW_HEIGHT + 8, overflowAnchor: "none" } : undefined}>
 			{lines.map((line, i) => {

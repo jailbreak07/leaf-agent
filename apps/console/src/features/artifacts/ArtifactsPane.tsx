@@ -139,12 +139,13 @@ export function ArtifactStage({ tab, tabs, active = true, onContentReady, onRefC
 }
 
 export function ArtifactsPane({
-	issue, issueId: issueIdProp, draftKey, tabs: tabsProp, overviewTabs: overviewTabsProp, historyTabs: historyTabsProp, onOpenTab, activeTabId: controlledActiveId, isDominant = false, visible = true, capability,
+	issue, issueId: issueIdProp, draftKey, tabs: tabsProp, overviewTabs: overviewTabsProp, historyTabs: historyTabsProp, onOpenTab, activeTabId: controlledActiveId, isDominant = false, visible: paneVisible = true, capability,
 	cache, fetchImpl, store = defaultSyncStore,
 	onSelectTab, onCloseTab, onToggleDominant, onReturnToIssue, onClose, onDismissIssue, onOpenIssue, onRefClick, onHtmlDraft, collaborationSlot, headerTrailing, isNarrowMobile = false,
 }: ArtifactsPaneProps) {
 	const paneRef = useRef<HTMLElement>(null);
 	const workspace = useContext(WorkspaceHeader);
+	const visible = paneVisible && workspace !== null;
 	const [adjacentIssueId, setAdjacentIssueId] = useState<string>();
 	const rawTabs = useMemo(() => tabsProp ?? collectIssueArtifactTabs(issue), [tabsProp, issue]);
 	const boundIssueId = issueIdProp ?? issue?.id;
