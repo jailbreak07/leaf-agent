@@ -92,7 +92,7 @@ import {
   type GatewayProviderProbeTarget,
   type GatewayVerifyProviderKind,
 } from './onboarding-provider-verify.ts';
-import { buildWorkspacePathCheckOptions, isLoopbackAddress, type GatewayConfig } from '../config.ts';
+import { buildWorkspacePathCheckOptions, isLoopbackAddress, resolveGatewayDataDir, type GatewayConfig } from '../config.ts';
 import {
   RuntimeSettingsStore,
   findPrototypePollutionKey,
@@ -1243,9 +1243,7 @@ export async function verifyProviderConnectivity(opts: {
     throw new Error(`No candidate probe URLs resolved for ${label}`);
   } catch (err: unknown) {
     const latencyMs = Math.max(1, Date.now() - started);
-    const detail = controller.signal.aborted
-      ? `连接模型端点超时（超过 ${timeoutMs} ms），请确认服务已启动或检查网络连接`
-      : `无法连接模型端点 ${lastEndpointChecked}（${sanitizeErrorText(err, trimmedKey)}），请确认本地或远程服务正在运行`;
+    const detail = onboardingNetworkErrorDetail(err, lastEndpointChecked, controller.signal);
     return probeResult(200, lastEndpointChecked, detail, { latencyMs });
   } finally {
     clearTimeout(timer);
@@ -1264,6 +1262,31 @@ function sanitizeErrorText(err: unknown, secret?: string | null): string {
     msg = msg.split(secret).join(maskApiKeyFingerprint(secret));
   }
   return redactSecrets(msg).trim() || 'Onboarding request failed';
+}
+
+function onboardingNetworkErrorDetail(
+  err: unknown,
+  endpoint: string,
+  signal: AbortSignal,
+): string {
+  const error = err as { name?: unknown; code?: unknown; cause?: { name?: unknown; code?: unknown } } | null;
+  const cause = error?.cause;
+  const code = String(cause?.code ?? error?.code ?? '').toUpperCase();
+  if (signal.aborted || error?.name === 'AbortError' || cause?.name === 'AbortError' ||
+      code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT') {
+    return `连接模型端点 ${endpoint} 超时，请确认服务响应正常后重试`;
+  }
+  if (code.startsWith('CERT_') || code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
+      code === 'DEPTH_ZERO_SELF_SIGNED_CERT' || code === 'SELF_SIGNED_CERT_IN_CHAIN' || code === 'ERR_TLS_CERT_ALTNAME_INVALID') {
+    return `无法建立安全连接 ${endpoint}（证书校验失败），请检查 HTTPS 证书配置`;
+  }
+  if (code === 'ECONNREFUSED') {
+    return `无法连接模型端点 ${endpoint}（目标端口拒绝连接），请确认本地或远程服务已启动`;
+  }
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+    return `无法连接模型端点 ${endpoint}（域名无法解析），请检查地址拼写或网络连接`;
+  }
+  return `无法连接模型端点 ${endpoint}，请确认本地或远程服务正在运行且地址可达`;
 }
 
 const normalizeCanonicalProvider = normalizeCanonicalProviderKey;
@@ -3056,6 +3079,7 @@ async function buildOnboardingStatusPayload(ctx: RouteContext, probeWorkspace = 
     providerKind,
     activeProviderKind: nonEmpty(merged.activeProviderKind) ?? null,
     providerBaseUrl: providerBaseUrl ? redactSecrets(providerBaseUrl) : null,
+    ...(!managedRuntime ? { dataDir: resolveGatewayDataDir(env) } : {}),
     defaultModel,
     workspaceDir,
     suggestedWorkspaceDir,

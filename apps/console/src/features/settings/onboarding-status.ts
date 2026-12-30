@@ -71,7 +71,7 @@ function normalizeProbe(raw: unknown) {
 		workspaceDir: pickString(rec.workspaceDir) ?? null, providerBaseUrl: pickString(rec.providerBaseUrl) ?? null, platform, providerKind,
 		...normalizeSavedProviders(rec.providers, active ?? providerKind, rec.providerApiMode, { allowEnv: rec.managedRuntime !== true }),
 		...definedFields({
-			rootRuntime: pickString(rec.rootRuntime),
+			dataDir: pickString(rec.dataDir), rootRuntime: pickString(rec.rootRuntime),
 			suggestedWorkspaceDir: pickString(rec.suggestedWorkspaceDir), defaultWorkspaceDir: pickString(rec.defaultWorkspaceDir), launchWorkspaceDir: pickString(rec.launchWorkspaceDir),
 			workspaceQuickPaths: workspaceQuickPaths.length ? workspaceQuickPaths : undefined,
 			workspaceExists: typeof rec.workspaceExists === "boolean" ? rec.workspaceExists : undefined,

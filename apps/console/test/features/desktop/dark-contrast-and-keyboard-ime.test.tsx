@@ -115,6 +115,9 @@ describe("Desktop accent and secondary text contrast", () => {
 					const well = resolveColorVar(tokens, "--well");
 					const accentText = resolveColorVar(tokens, "--ldk-accent-text");
 					const faint = resolveColorVar(tokens, "--faint");
+					if (skin === "linen" && mode === "dark") {
+						expect(contrastRatio(faint, resolveColorVar(tokens, "--selected"))).toBeGreaterThanOrEqual(4.6);
+					}
 
 					expect(contrastRatio(accentText, sheet), `${label} .ldk-link-btn accent text vs --sheet`).toBeGreaterThanOrEqual(4.5);
 					expect(contrastRatio(accentText, well), `${label} .ldk-link-btn accent text vs --well`).toBeGreaterThanOrEqual(4.5);

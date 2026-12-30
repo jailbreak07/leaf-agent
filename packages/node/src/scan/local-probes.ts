@@ -31,7 +31,7 @@ import {
   withCliRuntimeOnPath,
 } from '../../../platform/src/index.ts';
 
-import { getPassiveCliModelCatalog, sanitizeCliModelId, type PassiveCliModelOption } from './cli-models.ts';
+import { getPassiveCliModelCatalog, hasCliProfileDirectory, sanitizeCliModelId, type PassiveCliModelOption } from './cli-models.ts';
 import {
   extractCrossPlatformBasename,
   getEnvVar,
@@ -247,6 +247,17 @@ export function detectLocalCliAuthEnvVar(
   platform: NodeJS.Platform,
 ): string | null {
   return detectCliAuthEnvVar(cliId, env, platform) ?? detectLocalCloudAuthEnvVar(cliId, env, platform);
+}
+
+// Only defer automatic probes where the absence of a profile is meaningful.
+// A desktop credential store, environment login or pool still needs the CLI.
+export function isBlankLocalCliProfile(
+  id: CodingCliDiscovery['id'], env: NodeJS.ProcessEnv, platform: NodeJS.Platform,
+): boolean {
+  if (platform !== 'linux' || env.DBUS_SESSION_BUS_ADDRESS || detectLocalCliAuthEnvVar(id, env, platform)) return false;
+  const home = resolveHomeDir({ env, platform });
+  return !hasCliProfileDirectory(id, home, env, platform) &&
+    !resolveCliAuthProbeHomeCandidates(id, env, { platform }).some(candidate => candidate.isolated);
 }
 
 export function isInvalidCliAuthStatusOutput(output: Pick<CliAuthStatusProbeOutput, 'stdout' | 'stderr'> | null | undefined): boolean {

@@ -290,9 +290,11 @@ export function useOnboardingState({
 	)?.match(/^(.+)[\\/]LeafAgent$/)?.[1];
 	const pathValidation = useMemo(() => validateWorkspacePath(workspaceDir, {
 		home: suggestedHome,
+		dataDir: onboardingStatus?.dataDir ?? undefined,
+		containerIsolated: onboardingStatus?.containerIsolated,
 		caseInsensitive: hostPlatform === "macos" || hostPlatform === "windows",
 		platform: hostPlatform,
-	}), [workspaceDir, suggestedHome, hostPlatform]);
+	}), [workspaceDir, suggestedHome, hostPlatform, onboardingStatus?.dataDir, onboardingStatus?.containerIsolated]);
 	const matchingCheckedWorkspace =
 		pathValidation.valid && checkedWorkspace && checkedWorkspace.path === pathValidation.normalized
 			? checkedWorkspace

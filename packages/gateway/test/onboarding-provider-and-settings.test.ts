@@ -913,6 +913,7 @@ describe('Track A: Gateway verify-provider Proxy, Real Suggested Workspace & Loo
     assert.equal(res1.status, 200);
     const body1 = (await res1.json()) as Record<string, unknown>;
     assert.equal(body1.ok, true);
+    assert.equal(body1.dataDir, path.join(tmpDir, 'data'));
     assert.equal(body1.suggestedWorkspaceDir, path.join(fakeHome, 'LeafAgent'));
     assert.notEqual(body1.suggestedWorkspaceDir, '/home/owner/workspace');
     assert.equal(body1.workspaceExists, false);
@@ -1301,6 +1302,31 @@ describe('Track A: Gateway verify-provider Proxy, Real Suggested Workspace & Loo
     assert.equal(emptyLm.payload.ok, false);
     assert.equal(emptyLm.payload.providerOk, false);
     assert.match(emptyLm.payload.detail, /未检测到已加载的可用模型/);
+  });
+
+  it('maps undici network failures without exposing fetch errors', async () => {
+    for (const [code, expected] of [
+      ['ECONNREFUSED', '目标端口拒绝连接'],
+      ['ENOTFOUND', '域名无法解析'],
+      ['EAI_AGAIN', '域名无法解析'],
+      ['CERT_HAS_EXPIRED', '证书校验失败'],
+      ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', '证书校验失败'],
+      ['DEPTH_ZERO_SELF_SIGNED_CERT', '证书校验失败'],
+      ['ETIMEDOUT', '超时'],
+      ['UND_ERR_CONNECT_TIMEOUT', '超时'],
+      ['AbortError', '超时'],
+      ['', '请确认本地或远程服务正在运行且地址可达'],
+    ] as const) {
+      const failure = code === 'AbortError' ? new DOMException('aborted', code) : new TypeError('fetch failed', { cause: { code } });
+      const result = await verifyProviderConnectivity({
+        providerKind: 'custom',
+        baseUrl: 'http://127.0.0.1:8000/v1',
+        fetchImpl: async () => { throw failure; },
+      });
+      assert.equal(result.payload.ok, false);
+      assert.match(result.payload.detail, new RegExp(expected));
+      assert.doesNotMatch(result.payload.detail, /fetch failed/i);
+    }
   });
 
   it('Astra P1-10 & P2-02: switching primary CLI with clearDefaultModel clears stale actor model override, and retired IDs are stripped from persisted desktop.imports', async () => {

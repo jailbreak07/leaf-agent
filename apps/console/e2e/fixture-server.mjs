@@ -40,7 +40,15 @@ export const XSS_REDTEAM_MARKDOWN = [
 
 const SAMPLE_HTML_ARTIFACT = `<!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><title>Workbench Preview</title></head>
+<head><meta charset="utf-8"><title>Workbench Preview</title>
+<style>
+  @layer preview {
+    body { background: #fcfcfc }
+    @media screen and (prefers-color-scheme: dark) { body { background: #171717 } }
+    @media print and (prefers-color-scheme: dark) { body { background: red } }
+    @media (prefers-color-scheme: light) { body { color: #111 } }
+  }
+</style></head>
 <body style="font-family:sans-serif;padding:12px;margin:0">
   <h2 id="artifact-heading">Workbench HTML Preview</h2>
   <p id="rt-status">ready</p>

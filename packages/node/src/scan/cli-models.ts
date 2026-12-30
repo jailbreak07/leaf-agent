@@ -2,6 +2,7 @@
 // + L2 curated fallback model catalog for the 5 primary OAR Coding CLIs.
 
 import fs from 'node:fs';
+import path from 'node:path';
 import {
   CURATED_CLI_MODELS,
   redactSecrets,
@@ -329,6 +330,22 @@ function getConfigCandidatesForCli(
     ];
   }
   return [];
+}
+
+// Inventory may defer model lookup for a pristine profile. Only check the
+// directories used for non-secret CLI settings, never individual auth files.
+export function hasCliProfileDirectory(
+  id: SupportedCliShortId, home: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform,
+): boolean {
+  const dirs = resolvePlatformUserDirs(home, env, platform);
+  const paths = getConfigCandidatesForCli(id, home, dirs, platform, env).map(file => path.dirname(file));
+  if (id === 'opencode') paths.push(joinPathForHost(dirs.xdgData, 'opencode'));
+  if (id === 'agy') paths.push(joinPathForHost(home, '.gemini'));
+  if (id === 'kimi') paths.push(joinPathForHost(home, '.kimi'));
+  return !paths.length || paths.some(dir => {
+    try { return !!fs.statSync(dir, { throwIfNoEntry: false }); }
+    catch { return true; } // Inaccessible profiles still need the official CLI check.
+  });
 }
 
 function parseKimiPassiveModelToml(content: string): string | null {

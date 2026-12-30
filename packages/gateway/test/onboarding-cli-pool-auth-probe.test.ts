@@ -12,6 +12,7 @@ import {
   clearCliModelsCacheForTests,
   probeOarCliModels,
   resolveCliModelsCatalog,
+  warmCliCatalogs,
   type CliModelsProbeResult,
 } from '../src/routes/onboarding-cli-models.ts';
 import { scanGatewayLocalTools } from '../src/routes/onboarding-local-tools.ts';
@@ -24,6 +25,45 @@ function writeExec(filePath: string, body: string): void {
 }
 
 describe('Gateway onboarding CLI auth & model probes with runtime pools / seed homes', () => {
+  it('defers model probes only for blank profiles and still checks on refresh', async t => {
+    if (process.platform !== 'linux') return t.skip('[PLATFORM_ONLY] Linux without a desktop credential store');
+    const dir = makeTmpDir('leaf-quick-inventory-');
+    const home = path.join(dir, 'home');
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(home);
+    const env = { HOME: home, PATH: bin, LEAF_DATA_DIR: dir, LEAF_SCAN_SKIP_SYSTEM_DIRS: '1' };
+    for (const name of ['codex', 'claude', 'agy', 'devin']) {
+      writeExec(path.join(bin, name), `#!/bin/sh
+echo called >> "${dir}/calls"
+echo "Not logged in" >&2
+exit 1
+`);
+    }
+    await warmCliCatalogs({ env });
+    assert.equal(fs.existsSync(path.join(dir, 'calls')), false);
+    const stack = await startGatewayStack({ dir, gatewayOptions: {
+      env, scanLocalOnboardingTools: opts => scanGatewayLocalTools({ ...opts, includeSystemDirs: false, skipLocalModels: true }),
+    } });
+    t.after(stack.cleanup);
+    const endpoint = stack.baseUrl + '/api/onboarding/local-tools';
+    const blank = await (await fetch(endpoint + '?quick=1')).json();
+    assert.deepEqual(blank.codingClis.map((cli: { readiness: string }) => cli.readiness), Array(4).fill('needs_sign_in'));
+    assert.equal(fs.existsSync(path.join(dir, 'calls')), false);
+
+    fs.mkdirSync(path.join(home, '.codex'));
+    const pool = path.join(dir, 'agy-home');
+    fs.mkdirSync(pool);
+    fs.mkdirSync(path.join(home, '.devin'));
+    const configured = await scanGatewayLocalTools({
+      env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: 'present' }, includeSystemDirs: false,
+      skipCliAuthProbe: true, deferBlankProfiles: true, skipLocalModels: true,
+    });
+    assert.deepEqual(configured.codingClis.map(cli => cli.readiness), Array(4).fill('unknown'));
+    assert.equal(fs.existsSync(path.join(dir, 'calls')), false);
+    assert.equal((await fetch(endpoint + '?refresh=1')).status, 200);
+    assert.equal(fs.existsSync(path.join(dir, 'calls')), true);
+  });
+
   it('GET /api/onboarding/local-tools reports ready for agy/codex/devin when host HOME is logged out but pool/data-dir homes are logged in', async (t) => {
     if (process.platform === 'win32') return t.skip('[PLATFORM_ONLY] requires POSIX filesystem/process semantics');
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-gw-pool-local-tools-'));

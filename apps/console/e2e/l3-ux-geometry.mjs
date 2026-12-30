@@ -197,6 +197,32 @@ export async function runL3UxGeometrySuite(browser, baseUrl) {
 		await page.locator('[data-tab-id="art-prototype-html"]').click();
 		await page.locator("[data-artifact-html] iframe").waitFor({ state: "visible" });
 
+		// Exercise both OS/Console mismatches on the same retained srcdoc.
+		const frame = await (await page.locator("[data-artifact-html] iframe").elementHandle()).contentFrame();
+		await frame.locator("#artifact-heading").waitFor();
+		assert.equal(frame.url(), "about:srcdoc");
+		const savedTheme = await page.evaluate(() => localStorage.getItem("leaf.theme"));
+		const selectTheme = theme => page.evaluate(mode => {
+			if (mode) localStorage.setItem("leaf.theme", mode);
+			else localStorage.removeItem("leaf.theme");
+			window.dispatchEvent(new StorageEvent("storage", { key: "leaf.theme", newValue: mode }));
+		}, theme);
+		for (const [system, theme, background] of [
+			["light", "dark", "rgb(23, 23, 23)"],
+			["dark", "light", "rgb(252, 252, 252)"],
+		]) {
+			await page.emulateMedia({ colorScheme: system });
+			await selectTheme(theme);
+			await page.waitForFunction(mode => document.documentElement.dataset.theme === mode &&
+				document.querySelector("[data-artifact-html] iframe")?.style.colorScheme === mode, theme);
+			await frame.waitForFunction(([mode, bg]) => document.documentElement.dataset.theme === mode &&
+				getComputedStyle(document.documentElement).colorScheme === mode &&
+				getComputedStyle(document.body).backgroundColor === bg, [theme, background]);
+			if (theme === "light") assert.equal(await frame.evaluate(() => getComputedStyle(document.body).color), "rgb(17, 17, 17)");
+		}
+		await page.emulateMedia({ colorScheme: null });
+		await selectTheme(savedTheme);
+
 		// IMG tab -> raw <img> with naturalWidth > 0 and src not ending with /page
 		await page.locator('[data-tab-id="art-baseline-img"]').click();
 		const imgInfo = await page.evaluate(async () => {
@@ -368,13 +394,31 @@ export async function runL3UxGeometrySuite(browser, baseUrl) {
 			await page.locator(`[data-settings-page] [data-skin-option="${skinId}"]`).click();
 			assert.equal(await page.evaluate(() => document.documentElement.dataset.skin), skinId);
 		}
+		await page.evaluate(() => localStorage.setItem("leaf.traces.theme", "light"));
 		await page.locator('[data-settings-page] [data-theme-option="dark"]').click();
+		assert.equal(await page.evaluate(() => localStorage.getItem("leaf.traces.theme")), null);
 		assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "dark");
 
 		await page.reload({ waitUntil: "load" });
 		assert.equal(await page.evaluate(() => document.documentElement.dataset.skin), "iris");
 		assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "dark");
 
+		await page.locator('[data-settings-page] [data-skin-option="linen"]').click();
+		const contrast = await page.evaluate(() => {
+			const colors = getComputedStyle(document.documentElement);
+			const pixel = document.createElement("canvas").getContext("2d");
+			const luminance = token => {
+				pixel.fillStyle = colors.getPropertyValue(token);
+				pixel.fillRect(0, 0, 1, 1);
+				const [r, g, b] = Array.from(pixel.getImageData(0, 0, 1, 1).data, byte => {
+					const c = byte / 255;
+					return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+				});
+				return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+			};
+			return (luminance("--faint") + 0.05) / (luminance("--warn-surface") + 0.05);
+		});
+		assert.ok(contrast >= 4.6, `Dark linen rail contrast was ${contrast}`);
 		await page.locator('[data-settings-page] [data-skin-option="estuary"]').click();
 		await page.locator('[data-settings-page] [data-theme-option="light"]').click();
 		assert.equal(await page.evaluate(() => document.documentElement.dataset.skin), "estuary");

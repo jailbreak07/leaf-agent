@@ -235,7 +235,7 @@ export const MessageRow = memo(function MessageRow({
 				<span className="h-px flex-1 bg-rule" aria-hidden="true" />
 				<span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-faint">
 					<span>{closeStatusLabel}</span>
-					{timeLabel ? <><span aria-hidden="true">·</span><time className="num-tabular opacity-80">{timeLabel}</time></> : null}
+					{timeLabel ? <><span aria-hidden="true">·</span><time className="num-tabular">{timeLabel}</time></> : null}
 				</span>
 				<span className="h-px flex-1 bg-rule" aria-hidden="true" />
 			</div>

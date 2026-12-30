@@ -249,6 +249,10 @@ function canonicalizeConfiguredSymlinkDir(dir: string): string {
   }
 }
 
+export function resolveGatewayDataDir(env: NodeJS.ProcessEnv): string {
+  return path.resolve(env.LEAF_DATA_DIR?.trim() || 'data');
+}
+
 export function buildWorkspacePathCheckOptions(
   config?: Pick<
     GatewayConfig,
@@ -257,9 +261,7 @@ export function buildWorkspacePathCheckOptions(
   env: NodeJS.ProcessEnv = process.env,
 ): WorkspacePathCheckOptions {
   const home = resolveEnvHome(env);
-  const rawDataDir = env.LEAF_DATA_DIR?.trim()
-    ? path.resolve(env.LEAF_DATA_DIR.trim())
-    : path.resolve(process.cwd(), 'data');
+  const rawDataDir = resolveGatewayDataDir(env);
   const dataDir = canonicalizeConfiguredSymlinkDir(rawDataDir);
   const protectedDirs: string[] = [rawDataDir, dataDir];
   const forbiddenSubtreeDirs: string[] = [];

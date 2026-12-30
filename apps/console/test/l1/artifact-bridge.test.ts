@@ -240,7 +240,27 @@ describe("artifact-host-inject: same-origin semantic stylesheet + bridge runtime
 		expect(doc.querySelector("[data-leaf-artifact-layout]")).toBeNull();
 		expect(doc.querySelector("section > table")).not.toBeNull();
 		expect(doc.querySelector("section")?.style.gridTemplateColumns).toBe("25% 75%");
-		expect(doc.querySelector("style:not([data-leaf-artifact-base])")?.textContent).toContain("31% 69%");
+		expect(doc.querySelector("style:not([data-leaf-artifact-base],[data-leaf-artifact-theme])")?.textContent).toContain("31% 69%");
+	});
+
+	it("preserves author CSS and script literals across repeated theme injection", () => {
+		const css = `@layer author {
+			/* @media (prefers-color-scheme: dark) { } */
+			@media screen and (prefers-color-scheme: dark) {
+				:root { --label: "@media (prefers-color-scheme: dark) { }" }
+				@keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+				[data-theme="dark"] .card:hover { animation: fade 1s }
+			}
+			@media print { body { color: black } }
+		}`;
+		const script = `const template = '<style>${css.replaceAll("\n", "")}</style>';`;
+		const doc = parse(inject(inject(`<html><head><style id="author">${css}</style></head>
+			<body><script id="template">${script}</script></body></html>`)));
+		expect(doc.getElementById("author")?.textContent).toBe(css);
+		expect(doc.getElementById("template")?.textContent).toBe(script);
+		expect(doc.querySelectorAll("style[data-leaf-artifact-theme]")).toHaveLength(1);
+		const host = doc.querySelector("style[data-leaf-artifact-theme]")?.textContent;
+		for (const mode of ["dark", "light"]) expect(host).toContain(`:root[data-theme="${mode}"]{color-scheme:${mode}}`);
 	});
 
 	it("offers screen-only scrolling to explicit table containers without clipping the viewport", () => {

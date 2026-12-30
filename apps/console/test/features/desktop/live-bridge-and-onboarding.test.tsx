@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "./setup.ts";
 import { renderAdvanced } from "./helpers/render-advanced.ts";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ColdStartOnboardingWizard } from "@/features/settings/onboarding/ColdStartOnboardingWizard.tsx";
@@ -40,6 +40,39 @@ it("leads with the ready CLI, keeps workspace selection visible, and reveals too
 	expect(container.querySelector("[data-workspace-input]")).toBeVisible();
 	await userEvent.click(toggle);
 	expect(container.querySelector("[data-ready-engine]")).toBeVisible();
+});
+
+it("blocks launch inside the Gateway data directory and only probes configured tools", async () => {
+	const probes: string[] = [];
+	const bridge = createGatewayHostBridge({ fetchImpl: async (input, init) => {
+		const url = new URL(String(input), window.location.href);
+		if (url.pathname === "/api/onboarding/status") return jsonRes({
+			ok: true, configured: false, platform: "linux", dataDir: "/data/runtime", suggestedWorkspaceDir: "/work/project",
+		});
+		if (url.pathname === "/api/onboarding/local-tools") return jsonRes({ ok: true, platform: "linux", codingClis: [
+			{ id: "cli-codex", name: "Codex", binaryPath: "/bin/codex", readiness: "ready" },
+			{ id: "cli-claude-code", name: "Claude", binaryPath: "/bin/claude", readiness: "needs_sign_in" },
+			{ id: "cli-antigravity", name: "Antigravity", binaryPath: "/bin/agy", readiness: "needs_sign_in" },
+		] });
+		if (url.pathname === "/api/onboarding/cli-models") {
+			const { cliId } = JSON.parse(String(init?.body));
+			probes.push(cliId);
+			return jsonRes({ ok: true, cliId, authState: "authenticated" });
+		}
+		return jsonRes({ ok: true, settings: {}, nodes: [] });
+	} });
+	const initialStatus = await bridge.getOnboardingStatus!();
+	expect(initialStatus.dataDir).toBe("/data/runtime");
+	const { container } = render(<ColdStartOnboardingWizard bridge={bridge} initialStatus={initialStatus} />);
+	const launch = container.querySelector("[data-onboarding-verify]");
+	await waitFor(() => expect(launch).toBeEnabled());
+	const input = container.querySelector("[data-workspace-input]")!;
+	fireEvent.change(input, { target: { value: "/data/runtime/state" } });
+	expect(container.querySelector("[data-workspace-error]")).toHaveTextContent("不能将 Leaf 内部数据目录设为工作目录，请另选项目文件夹。");
+	expect(launch).toBeDisabled();
+	fireEvent.change(input, { target: { value: "/data/runtime-project" } });
+	expect(launch).toBeEnabled();
+	expect(probes).toEqual(["cli-codex"]);
 });
 
 it("keeps workspace selection visible when the suggested directory is not an existing binding", async () => {
@@ -204,6 +237,17 @@ describe("Workspace path & custom Base URL cross-platform validation", () => {
 		expect(validateWorkspacePath("relative/path").valid).toBe(false);
 		expect(validateWorkspacePath("/Users/ada/../etc").valid).toBe(false);
 		expect(validateWorkspacePath("C:\\Users\\bad<name>").valid).toBe(false);
+		const dataDir = "/data/runtime";
+		for (const input of [dataDir, dataDir + "/workspace", dataDir + "/state/logs"]) {
+			expect(validateWorkspacePath(input, { dataDir })).toEqual({
+				valid: false, error: "不能将 Leaf 内部数据目录设为工作目录，请另选项目文件夹。",
+			});
+		}
+		expect(validateWorkspacePath("/data", { dataDir }).valid).toBe(false);
+		expect(validateWorkspacePath("/data/runtime-project", { dataDir }).valid).toBe(true);
+		expect(validateWorkspacePath("~/runtime/state", { home: "/data", dataDir }).valid).toBe(false);
+		expect(validateWorkspacePath("C:/DATA/state", { dataDir: "c:\\data" }).valid).toBe(false);
+		expect(validateWorkspacePath(dataDir + "/workspaces/project", { dataDir, containerIsolated: true }).valid).toBe(true);
 	});
 
 	it("validates custom OpenAI/Anthropic Base URLs and blocks embedded credentials", () => {

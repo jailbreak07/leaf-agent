@@ -7,6 +7,7 @@ import {
   OFFICIAL_CLI_AUTH_STATUS_COMMANDS,
   cliCatalogIdToShortId,
   cliProbeProfileKey,
+  isBlankLocalCliProfile,
   isCliProbeAuthCacheFresh,
   probeOfficialCliAuthStatusAsync,
   readCliProbeDiskCache,
@@ -25,8 +26,9 @@ import { allowsLocalAmbientCliEnv, redactSecrets } from '../../../platform/src/i
 import { listCliDescriptors, localModelByRuntime } from '@leaf/platform/provider-descriptors';
 import { sendError, sendJson } from '../auth.ts';
 import { isManagedRuntimeMode } from '../managed-runtime.ts';
-import { admitRoute, type RouteRequest } from './context.ts';
+import { admitRoute, readEffectiveSettings, type RouteRequest } from './context.ts';
 import {
+  canDeferBlankCliProfiles,
   invalidateCliProbeCacheForCli,
   nextCliObservationSeq,
   readRecentCliProbeSnapshot,
@@ -80,6 +82,8 @@ export interface GatewayLocalToolsScanOptions {
   readonly refresh?: boolean;
   readonly includeSystemDirs?: boolean;
   readonly skipCliAuthProbe?: boolean;
+  /** Defer first-paint model probes only for profiles with no local setup. */
+  readonly deferBlankProfiles?: boolean;
   readonly skipLocalModels?: boolean;
   readonly cliAuthProbeTimeoutMs?: number;
   /** Shared wall-clock budget for PATH discovery and all auth probes, including pool homes. */
@@ -314,6 +318,17 @@ async function probeCliAuthStatusAsync(
   };
 }
 
+function canDeferModelProbe(cli: CodingCliDiscovery, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): boolean {
+  if (cli.authStatus === 'unauthenticated') return true;
+  if (!cli.binaryPath || cli.configuredModel || !isBlankLocalCliProfile(cli.id, env, platform)) return false;
+  const cliId = shortIdToCliCatalogId(cli.id);
+  if (!cliId) return false;
+  const cached = readCliProbeDiskCache<CliModelsProbeResult>({
+    cliId, env, platform, binaryPath: cli.binaryPath, cwd: resolveHomeDir({ env, platform }), allowOtherCwds: true,
+  });
+  return cached.entry?.data.authState !== 'authenticated';
+}
+
 export async function scanGatewayLocalTools(
   opts: GatewayLocalToolsScanOptions = {},
 ): Promise<GatewayLocalToolsScanResult> {
@@ -353,7 +368,11 @@ export async function scanGatewayLocalTools(
       if (!cli.found || !cli.binaryPath || cli.hasCredentialFile || skipAuthProbe) {
         return {
           cli,
-          authState: cli.hasCredentialFile ? ('authenticated' as const) : ('unknown' as const),
+          authState: cli.hasCredentialFile
+            ? ('authenticated' as const)
+            : opts.deferBlankProfiles && cli.found && canDeferModelProbe(cli, scanEnv, platform)
+              ? ('unauthenticated' as const)
+              : ('unknown' as const),
           locator: cli.credentialLocator ?? null,
           version: null as string | null,
           subscriptionType: undefined,
@@ -706,7 +725,11 @@ async function readInventory(
       fetchImpl: ctx.fetchImpl,
       refresh,
       ...(quick
-        ? { skipCliAuthProbe: true, localModelTimeoutMs: 350 }
+        ? {
+            skipCliAuthProbe: true,
+            deferBlankProfiles: !refresh && !isManagedRuntimeMode(env) && canDeferBlankCliProfiles(readEffectiveSettings(ctx)),
+            localModelTimeoutMs: 350,
+          }
         : {
             cliScanDeadlineMs: Math.max(0, Math.ceil(deadline - performance.now())),
             ...(process.platform === 'win32' ? { localModelTimeoutMs: 1_200 } : {}),
