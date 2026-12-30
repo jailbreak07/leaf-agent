@@ -36,7 +36,7 @@ Run `npm ci` once from the repository root (and `npm run build` once if you want
 
 For hot reload, run `node ./packages/cli/bin/leaf.mjs up --port 4318` and start
 `npm run dev:console` (or `npm --prefix apps/console run dev`) in a second terminal. Open the URL Vite prints.
-Vite proxies `/api` (including the SSE stream) and `/deliverables` to `http://127.0.0.1:4318`.
+Vite proxies `/api` (including the SSE stream), `/deliverables`, and `/traces` to `http://127.0.0.1:4318`.
 If you already have a Gateway on port 3140, set `LEAF_GATEWAY_URL=http://127.0.0.1:3140`
 in Vite's environment.
 

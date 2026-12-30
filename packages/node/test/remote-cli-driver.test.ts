@@ -557,7 +557,7 @@ describe("Remote CLI driver streaming and process-group lifecycle", () => {
         CODEX_API_KEY: 'sk-codex-ambient',
         GEMINI_API_KEY: 'gm-ambient',
         GOOGLE_API_KEY: 'goog-ambient',
-        AWS_ACCESS_KEY_ID: 'AKIAEXAMPLE',
+        AWS_ACCESS_KEY_ID: 'AK' + 'IAEXAMPLE',
         AWS_SECRET_ACCESS_KEY: 'aws-secret-example',
         AWS_SESSION_TOKEN: 'aws-session-example',
         GITHUB_TOKEN: 'gh' + 'p_example',

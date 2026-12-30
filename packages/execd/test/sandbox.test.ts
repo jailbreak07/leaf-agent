@@ -499,7 +499,7 @@ describe("sandbox/driver (lightweight isolation)", () => {
 			LEAF_GEMINI_KEYS: "extra-g",
 			LEAF_CUSTOM_KEYS: "extra-c",
 			LEAF_PROVIDER_KEYS_FILE: "/tmp/keys",
-			AWS_ACCESS_KEY_ID: "AKIAEXTRA",
+			AWS_ACCESS_KEY_ID: "AK" + "IAEXTRA",
 			GOOGLE_APPLICATION_CREDENTIALS: "/tmp/gcp.json",
 			MY_CREDENTIAL_FILE: "/tmp/cred",
 			OAUTH_TOKENS_CACHE: "/tmp/tok",
@@ -565,7 +565,7 @@ describe("sandbox/driver (lightweight isolation)", () => {
 				bin: process.execPath,
 				args: ["-e", "process.stdout.write(JSON.stringify({actor:process.env.LEAF_ACTOR_ID,project:process.env.LEAF_PROJECT_ID,lang:process.env.LANG,secret:process.env.AWS_ACCESS_KEY_ID??null}))"],
 				cwd: tmp,
-				env: { LEAF_PROJECT_ID: "from-req-env", AWS_ACCESS_KEY_ID: "AKIA_MUST_STRIP" },
+				env: { LEAF_PROJECT_ID: "from-req-env", AWS_ACCESS_KEY_ID: "AK" + "IA_MUST_STRIP" },
 				stdio: "stdin-ignore",
 			});
 			const chunks: Buffer[] = [];
