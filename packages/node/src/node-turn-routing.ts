@@ -3,8 +3,10 @@
 
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { createStoreEmbedResolver, expandEmbeds, parseJsonObject, inboxDeliveryReadySql, nonCancelledInboxSqlPredicate, soonInboxReadySql } from '../../store/src/index.ts';
-import type { DatabaseSync, StatementSync } from 'node:sqlite';
+import {
+  createStoreEmbedResolver, createTurnDispatchReads, expandEmbeds, parseJsonObject, withPinnedDbSchema, type DispatchRoutingInput,
+} from '../../store/src/index.ts';
+import type { DatabaseSync } from 'node:sqlite';
 import {
   actorEngineCandidates,
   normalizeEngineId,
@@ -27,7 +29,7 @@ import type { DispatchTurnResult, RegisteredNodeState } from './wss-server.ts';
 export { isValidSha256Hex };
 import {
   CONTROL_CHAR_RE, MAX_CAPABILITY_LEN, MAX_REQUIRED_CAPABILITIES, ROUTING_MESSAGE_KINDS,
-  TRUSTED_ROUTING_INBOX_KINDS, TRUSTED_ROUTING_SENDER_IDS,
+  TRUSTED_ROUTING_SENDER_IDS,
   appendValidCapabilities, findSecretViolation, inboxRequiredCapabilities, isTrustedOwnerSenderId,
   isTrustedRoutingInboxRow, normalizePolicyEffort, normalizePolicyRoleName, parseActorWorkspaceBindingJson, parseCliPrefixFromModel,
   resolveModelFromPolicyAndEnv, resolveNodeDispatchPolicy, resolveTurnExecutionPlan, validateDelegateModelSyntax,
@@ -222,12 +224,10 @@ export interface RunnableActorCandidate extends RemoteMessageContext {
 }
 export interface RunnableQueryStmtCache {
   tracesDir?: string;
-  runnableStmt: StatementSync | null;
-  inboxMetaStmt?: StatementSync | null;
-  claimedBatchStmt?: StatementSync | null;
-  interruptedHeadStmt?: StatementSync | null;
-  adoptedInboxStmt?: StatementSync | null;
-  delegateTimeoutStmt?: StatementSync | null;
+  // Existing callers can still pass the original empty cache. The Store now
+  // owns prepared statements for the lifetime of the connection.
+  runnableStmt?: null;
+  inboxMetaStmt?: null;
   initialized: boolean;
 }
 export interface SchedulerStateSnapshot {
@@ -973,28 +973,7 @@ function isAuthoritativeDelegateTimeoutRow(
   return TRUSTED_ROUTING_SENDER_IDS.has(lowerSender) || isTrustedOwnerSenderId(senderId);
 }
 
-const TRUSTED_NULL_SENDER_SQL = `(
-  sa.id IS NULL AND (
-    LOWER(TRIM(COALESCE(i.sender_id, ''))) IN ('root', 'system', 'kernel', 'gateway', 'control_plane', 'control-plane', 'user', 'owner')
-    OR (SUBSTR(LOWER(TRIM(COALESCE(i.sender_id, ''))), 1, 3) = 'im:' AND LENGTH(TRIM(COALESCE(i.sender_id, ''))) > 3)
-  )
-)`;
-
-const trustedKindsSql = [...TRUSTED_ROUTING_INBOX_KINDS].map(kind => `'${kind.replaceAll("'", "''")}'`).join(', ');
-const TRUSTED_ROUTING_INBOX_FILTER_SQL = `LOWER(TRIM(COALESCE(i.kind, ''))) IN (${trustedKindsSql})
-  AND (LOWER(TRIM(COALESCE(sa.kind, ''))) = 'root' OR ${TRUSTED_NULL_SENDER_SQL})`;
-
-type RawRoutingInboxRow = {
-  seq: number;
-  urgency: string;
-  senderId: string | null;
-  kind: string | null;
-  refId?: string | null;
-  senderActorKind: string | null;
-  payload: string;
-};
-
-function parseTrustedRoutingInboxRows(payloadRows: readonly RawRoutingInboxRow[]): ParsedInboxRoutingRow[] {
+function parseTrustedRoutingInboxRows(payloadRows: readonly DispatchRoutingInput[]): ParsedInboxRoutingRow[] {
   const trustedRows: ParsedInboxRoutingRow[] = [];
   for (const pr of payloadRows) {
     if (!isTrustedRoutingInboxRow(pr.senderId, pr.kind, pr.senderActorKind)) continue;
@@ -1114,7 +1093,7 @@ function remoteBatchContent(
  */
 export function queryActorTurnTimeoutOptionsFromDb(
   db: DatabaseSync,
-  stmtCache: RunnableQueryStmtCache,
+  _stmtCache: RunnableQueryStmtCache,
   actorId: string,
   now: number,
   soonWakeupMs: number,
@@ -1122,40 +1101,9 @@ export function queryActorTurnTimeoutOptionsFromDb(
   const cleanActorId = actorId.trim();
   if (!cleanActorId) return {};
   try {
-    if (stmtCache.delegateTimeoutStmt === undefined) {
-      const inboxCols = db.prepare(`PRAGMA table_info(inbox)`).all() as Array<{ name?: string }>;
-      const inboxColSet = new Set(inboxCols.map((c) => c.name).filter((n): n is string => typeof n === 'string'));
-      const canQuery = inboxColSet.has('payload') && inboxColSet.has('sender_id') && inboxColSet.has('kind');
-      const hasDeliveredAt = inboxColSet.has('delivered_at');
-      stmtCache.delegateTimeoutStmt = canQuery
-        ? db.prepare(
-            `SELECT i.sender_id AS senderId, i.kind AS kind, sa.kind AS senderActorKind, i.payload AS payload
-             FROM inbox i
-             LEFT JOIN actors sa ON sa.id = i.sender_id
-             WHERE i.target_actor_id = ?
-               AND LOWER(TRIM(COALESCE(i.kind, ''))) IN ('delegate', 'goal')
-               AND i.sender_id IS NOT NULL AND TRIM(i.sender_id) != ?
-               AND ${inboxDeliveryReadySql('i', hasDeliveredAt)}
-               AND ${nonCancelledInboxSqlPredicate('i')}
-               AND (i.drained_at >= i.deliver_at OR (
-                 i.drained_at IS NULL AND i.deliver_at <= ? AND i.read_urgency != 'next' AND ${soonInboxReadySql('i')}
-               ))
-               AND (
-                 LOWER(TRIM(COALESCE(sa.kind, ''))) = 'root'
-                 OR ${TRUSTED_NULL_SENDER_SQL}
-               )
-             ORDER BY i.seq DESC
-             LIMIT 20`,
-          )
-        : null;
-    }
-    if (!stmtCache.delegateTimeoutStmt) return {};
-    const rows = stmtCache.delegateTimeoutStmt.all(cleanActorId, cleanActorId, now, now - Math.max(0, Math.floor(soonWakeupMs))) as Array<{
-      senderId: string | null;
-      kind: string | null;
-      senderActorKind: string | null;
-      payload: string;
-    }>;
+    const rows = createTurnDispatchReads(db).routing.listAuthoritativeDelegates(
+      cleanActorId, now, now - Math.max(0, Math.floor(soonWakeupMs)),
+    );
     for (const row of rows) {
       if (!isAuthoritativeDelegateTimeoutRow(cleanActorId, row.senderId, row.kind, row.senderActorKind)) continue;
       if (typeof row.payload !== 'string' || !row.payload || row.payload === '{}') return {};
@@ -1183,26 +1131,6 @@ export function queryActorTurnTimeoutOptionsFromDb(
   }
   return {};
 }
-
-const ROUTING_META_SQL_PREDICATE = `(
-  instr(i.payload, 'requiredCapabilities') > 0
-  OR instr(i.payload, 'required_capabilities') > 0
-  OR instr(i.payload, 'preferredNodeId') > 0
-  OR instr(i.payload, 'preferred_node_id') > 0
-  OR instr(i.payload, 'blobRefs') > 0
-  OR instr(i.payload, 'blob_refs') > 0
-  OR instr(i.payload, 'inputManifestSha256') > 0
-  OR instr(i.payload, 'input_manifest_sha256') > 0
-  OR instr(i.payload, 'sandboxMode') > 0
-  OR instr(i.payload, 'sandbox_mode') > 0
-  OR instr(i.payload, 'goals') > 0
-  OR instr(i.payload, 'effort') > 0
-  OR instr(i.payload, 'subagents') > 0
-  OR instr(i.payload, 'timeoutMs') > 0
-  OR instr(i.payload, 'timeout_ms') > 0
-  OR instr(i.payload, 'persistent') > 0
-  OR LOWER(TRIM(COALESCE(i.kind, ''))) = 'remote_turn'
-)`;
 
 interface ParsedInboxRoutingRow {
   readonly source?: { senderId: string; kind: string; payload: Record<string, unknown> };
@@ -1322,99 +1250,14 @@ export function queryRunnableActorsFromDb(
   sessionFor?: (actorId: string, issueId?: string) => Pick<RemoteWorkerSessionState, 'nodeId' | 'issueId'> | null,
   cursor?: RunnableActorCursor,
 ): RunnableActorCandidate[] {
-  if (!stmtCache.initialized) {
-    stmtCache.initialized = true;
-    const actorCols = db.prepare(`PRAGMA table_info(actors)`).all() as Array<{ name?: string }>;
-    const actorColSet = new Set(actorCols.map((c) => c.name).filter((n): n is string => typeof n === 'string'));
-    const inboxCols = db.prepare(`PRAGMA table_info(inbox)`).all() as Array<{ name?: string }>;
-    const inboxColSet = new Set(inboxCols.map((c) => c.name).filter((n): n is string => typeof n === 'string'));
-    const canExtractInboxMeta =
-      inboxColSet.has('payload') && inboxColSet.has('sender_id') && inboxColSet.has('kind');
-    const hasDeliveredAt = inboxColSet.has('delivered_at');
-    const wsSelect = actorColSet.has('workspace_json') ? 'a.workspace_json AS workspaceJson' : 'NULL AS workspaceJson';
-    const roSelect = actorColSet.has('read_only') ? 'a.read_only AS readOnly' : '0 AS readOnly';
-    const sandboxSelect = actorColSet.has('sandbox_mode')
-      ? 'a.sandbox_mode AS actorSandboxMode'
-      : 'NULL AS actorSandboxMode';
-    const capSelect = actorColSet.has('required_capabilities')
-      ? 'a.required_capabilities AS actorRequiredCapabilities'
-      : 'NULL AS actorRequiredCapabilities';
-    const blobSelect = actorColSet.has('blob_refs') ? 'a.blob_refs AS actorBlobRefs' : 'NULL AS actorBlobRefs';
-    const issueSelect = actorColSet.has('issue_id') ? 'a.issue_id AS actorIssueId' : 'NULL AS actorIssueId';
-    const refIdSelect = inboxColSet.has('ref_id') ? 'i.ref_id AS refId' : 'NULL AS refId';
-    const firstMetaSelect = canExtractInboxMeta
-      ? `MIN(CASE WHEN ${ROUTING_META_SQL_PREDICATE} THEN i.seq END) AS firstRoutingSeq`
-      : 'NULL AS firstRoutingSeq';
-    stmtCache.runnableStmt = db.prepare(
-      `SELECT a.id AS actorId, a.kind AS kind, a.model AS model, a.work_dir AS workDir,
-              ${actorColSet.has('project_id') ? 'a.project_id' : 'NULL'} AS projectId, ${wsSelect}, ${roSelect}, ${sandboxSelect}, ${capSelect}, ${blobSelect}, ${issueSelect}, ${firstMetaSelect},
-              MIN(i.seq) AS oldestInboxSeq, MAX(i.read_urgency = 'interrupt') AS hasInterrupt,
-              (SELECT MAX(seq) FROM inbox) AS maxInboxSeq
-       FROM inbox i INNER JOIN actors a ON a.id = i.target_actor_id
-       WHERE i.drained_at IS NULL AND i.target_actor_id != 'user' AND i.deliver_at <= ?
-         AND ${inboxDeliveryReadySql('i', hasDeliveredAt)}
-         AND ${nonCancelledInboxSqlPredicate('i')}
-         AND i.read_urgency != 'next'
-         AND ${soonInboxReadySql('i')}
-         AND a.status NOT IN ('running', 'held', 'exited', 'killed', 'closed')
-       GROUP BY a.id HAVING MIN(i.seq) > ? AND MIN(i.seq) <= ?
-       ORDER BY MIN(i.seq) ASC LIMIT ?`,
-    );
-    // The aggregate gates the extra lookup for local actors. Once routed, read
-    // trusted follow-ups too, including plain ctx post bodies without metadata.
-    stmtCache.inboxMetaStmt = canExtractInboxMeta
-      ? db.prepare(
-          `SELECT i.seq AS seq, i.read_urgency AS urgency, i.sender_id AS senderId, i.kind AS kind, ${refIdSelect}, sa.kind AS senderActorKind, i.payload AS payload
-           FROM inbox i
-           LEFT JOIN actors sa ON sa.id = i.sender_id
-           WHERE i.target_actor_id = ? AND i.seq >= ? AND i.drained_at IS NULL AND i.deliver_at <= ?
-             AND ${inboxDeliveryReadySql('i', hasDeliveredAt)}
-             AND ${nonCancelledInboxSqlPredicate('i')}
-             AND i.read_urgency != 'next'
-             AND ${soonInboxReadySql('i')}
-             AND ${TRUSTED_ROUTING_INBOX_FILTER_SQL}
-           ORDER BY (i.seq = ?) DESC, (i.read_urgency = 'interrupt') DESC,
-                    CASE WHEN i.read_urgency = 'interrupt' THEN -i.seq ELSE i.seq END
-           LIMIT 64`,
-        )
-      : null;
-    // Only the latest interrupted attempt can supply a retry head. The
-    // pending query still checks the sender, urgency and delivery time.
-    const hasAttempts = db.prepare(`SELECT COUNT(*) AS n FROM sqlite_master
-      WHERE type = 'table' AND name IN ('turn_attempts', 'turn_attempt_inbox')`).get()?.n === 2;
-    stmtCache.interruptedHeadStmt = hasAttempts ? db.prepare(
-      `SELECT MIN(tai.inbox_seq) AS seq
-       FROM (SELECT actor_id, attempt_id, status FROM turn_attempts
-             WHERE actor_id = ? ORDER BY lease_epoch DESC LIMIT 1) ta
-       JOIN turn_attempt_inbox tai USING (actor_id, attempt_id)
-       JOIN inbox i ON i.target_actor_id = tai.actor_id AND i.seq = tai.inbox_seq
-       WHERE ta.status = 'interrupted' AND i.drained_at IS NULL
-         AND ${inboxDeliveryReadySql('i', hasDeliveredAt)}
-         AND ${nonCancelledInboxSqlPredicate('i')}`,
-    ) : null;
-  }
+  const reads = createTurnDispatchReads(db);
+  stmtCache.initialized = true;
   const soonCutoff = now - Math.max(0, Math.floor(soonWakeupMs));
   const pageSize = Math.max(1, Math.min(256, Math.floor(limit)));
-  const rows = stmtCache.runnableStmt!.all(
+  const rows = reads.routing.listRunnablePage(
     now, soonCutoff, cursor?.afterSeq ?? 0, cursor?.throughSeq ?? Number.MAX_SAFE_INTEGER,
     cursor ? pageSize + 1 : pageSize,
-  ) as Array<{
-    actorId: string;
-    kind: string;
-    model: string | null;
-    workDir: string | null;
-    workspaceJson: string | null;
-    projectId: string | null;
-    readOnly: number | null;
-    actorSandboxMode: string | null;
-    actorRequiredCapabilities: string | null;
-    actorBlobRefs: string | null;
-    actorIssueId: string | null;
-    firstRoutingSeq: number | null;
-    hasInterrupt: number;
-    oldestInboxSeq: number;
-    maxInboxSeq: number;
-  }>;
+  );
   // Advance even when placement rejects the whole page. Use the grouped queue
   // key, since routing below may select a later message for the same actor.
   if (cursor) {
@@ -1428,7 +1271,7 @@ export function queryRunnableActorsFromDb(
       delete cursor.throughSeq;
     }
   }
-  return rows.map((r) => {
+  return withPinnedDbSchema(db, () => rows.map((r) => {
     const workspace = parseActorWorkspaceBindingJson(r.workspaceJson);
     const capsOut: string[] = [];
     const capsSeen = new Set<string>();
@@ -1459,11 +1302,11 @@ export function queryRunnableActorsFromDb(
       ? queryActorTurnTimeoutOptionsFromDb(db, stmtCache, r.actorId, now, soonWakeupMs)
       : {};
     const retryHead = r.firstRoutingSeq != null || r.hasInterrupt
-      ? stmtCache.interruptedHeadStmt?.get(r.actorId)?.seq as number | null | undefined
+      ? reads.routing.getLatestInterruptedHead(r.actorId)
       : undefined;
     const from = retryHead ?? r.firstRoutingSeq;
-    if (from != null && stmtCache.inboxMetaStmt) {
-      const payloadRows = stmtCache.inboxMetaStmt.all(r.actorId, from, now, soonCutoff, from) as RawRoutingInboxRow[];
+    if (from != null) {
+      const payloadRows = reads.routing.listRoutingInputs(r.actorId, from, now, soonCutoff);
       const trustedRows = parseTrustedRoutingInboxRows(payloadRows);
 
       const applyRowMeta = (row: ParsedInboxRoutingRow): void => {
@@ -1555,7 +1398,7 @@ export function queryRunnableActorsFromDb(
       ...(remotePrompt && !inboxState.inputManifestSha256 ? { remotePrompt } : {}),
       oldestInboxSeq: effectiveOldestSeq,
     };
-  });
+  }));
 }
 
 /** Fetch the pending prompt batch for a worker with a persistent node pin or remote session. */
@@ -1571,10 +1414,9 @@ export function queryActorPendingRemotePromptFromDb(
   const cleanActorId = actorId.trim();
   if (!cleanActorId) return null;
   try {
-    if (!stmtCache.initialized) queryRunnableActorsFromDb(db, stmtCache, 0, soonWakeupMs, 1);
-    if (!stmtCache.inboxMetaStmt) return null;
+    const reads = createTurnDispatchReads(db);
     const soonCutoff = now - Math.max(0, Math.floor(soonWakeupMs));
-    const rows = stmtCache.inboxMetaStmt.all(cleanActorId, 0, now, soonCutoff, oldestInboxSeq ?? 0) as RawRoutingInboxRow[];
+    const rows = reads.routing.listRoutingInputs(cleanActorId, 0, now, soonCutoff, oldestInboxSeq ?? 0);
     const selected = selectRemotePayloadRows(parseTrustedRoutingInboxRows(rows), { allowPlainHead: true, issueId });
     const primary = selected[0];
     if (!primary) return null;
@@ -1627,29 +1469,7 @@ export function queryClaimedRemoteBatchFromDb(
   )].sort((a, b) => a - b);
   if (!cleanActorId || cleanSeqs.length === 0) return null;
   try {
-    if (stmtCache.claimedBatchStmt === undefined) {
-      const inboxCols = db.prepare(`PRAGMA table_info(inbox)`).all() as Array<{ name?: string }>;
-      const inboxColSet = new Set(inboxCols.map((c) => c.name).filter((n): n is string => typeof n === 'string'));
-      const canQuery = inboxColSet.has('payload') && inboxColSet.has('sender_id') && inboxColSet.has('kind');
-      const refIdSelect = inboxColSet.has('ref_id') ? 'i.ref_id AS refId' : 'NULL AS refId';
-      const hasDeliveredAt = inboxColSet.has('delivered_at');
-      stmtCache.claimedBatchStmt = canQuery
-        ? db.prepare(
-            `SELECT i.seq AS seq, i.read_urgency AS urgency, i.sender_id AS senderId, i.kind AS kind, ${refIdSelect}, sa.kind AS senderActorKind, i.payload AS payload
-             FROM inbox i
-             LEFT JOIN actors sa ON sa.id = i.sender_id
-             WHERE i.target_actor_id = ?
-               AND i.seq IN (SELECT value FROM json_each(?))
-               AND i.drained_at IS NULL
-               AND ${inboxDeliveryReadySql('i', hasDeliveredAt)}
-               AND ${nonCancelledInboxSqlPredicate('i')}
-               AND ${TRUSTED_ROUTING_INBOX_FILTER_SQL}
-             ORDER BY i.seq ASC`,
-          )
-        : null;
-    }
-    if (!stmtCache.claimedBatchStmt) return null;
-    const rows = stmtCache.claimedBatchStmt.all(cleanActorId, JSON.stringify(cleanSeqs)) as RawRoutingInboxRow[];
+    const rows = createTurnDispatchReads(db).routing.listClaimedInputs(cleanActorId, cleanSeqs);
     const trustedRows = parseTrustedRoutingInboxRows(rows);
     const selected = selectRemotePayloadRows(trustedRows, {
       allowPlainHead: opts?.allowPlainHead ?? true,
@@ -1706,24 +1526,13 @@ export function queryClaimedRemoteBatchFromDb(
 // be absent from its manifest. Never infer membership from wall-clock time.
 export function queryAdoptedActorInboxSeqsFromDb(
   db: DatabaseSync,
-  stmtCache: RunnableQueryStmtCache,
+  _stmtCache: RunnableQueryStmtCache,
   actorId: string,
   turnId: string,
   kernelTurnLeaseEpoch?: number,
 ): number[] | undefined {
   try {
-    stmtCache.adoptedInboxStmt ??= db.prepare(
-      `SELECT tai.inbox_seq
-       FROM (SELECT actor_id, attempt_id FROM turn_attempts WHERE actor_id = ? AND turn_id = ?
-               AND (? IS NULL OR lease_epoch = ?)
-             ORDER BY lease_epoch DESC LIMIT 1) ta
-       LEFT JOIN turn_attempt_inbox tai USING (actor_id, attempt_id)
-       ORDER BY tai.inbox_seq`,
-    );
-    const epoch = kernelTurnLeaseEpoch ?? null;
-    const rows = stmtCache.adoptedInboxStmt.all(actorId, turnId, epoch, epoch);
-    // An explicit empty claim also overrides stale dispatch metadata.
-    if (rows.length) return rows.flatMap(row => row.inbox_seq == null ? [] : [Number(row.inbox_seq)]);
+    return createTurnDispatchReads(db).routing.getAdoptedSeqs(actorId, turnId, kernelTurnLeaseEpoch);
   } catch {
     // Legacy stores may lack the ledger. Only persisted dispatch data can substitute.
   }
