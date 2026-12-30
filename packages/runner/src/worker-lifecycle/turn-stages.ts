@@ -350,8 +350,13 @@ export async function interruptWorkerTurn(
   }
   const turnSeqBeforeAwait = entry.turnSeq;
   let aborted = false;
-  if (opts.abortActiveTurn) { await opts.abortActiveTurn(); aborted = true; }
-  else if (entry.sessionHandle && !entry.sessionHandle.isExited()) { await entry.sessionHandle.abortTurn('stop'); aborted = true; }
+  if (opts.abortActiveTurn) {
+    await opts.abortActiveTurn();
+    aborted = true;
+  } else if (entry.sessionHandle && !entry.sessionHandle.isExited()) {
+    await entry.sessionHandle.abortTurn('stop');
+    aborted = true;
+  }
   else if (entry.activeTurn) aborted = true;
 
   // Re-verify turn/lease ownership and worker state after async abort so an expired/superseded

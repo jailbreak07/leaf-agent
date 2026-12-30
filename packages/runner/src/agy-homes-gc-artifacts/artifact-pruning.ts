@@ -278,7 +278,10 @@ export async function quarantineArtifactsInsideLock(opts: {
     for (const f of liveDbFiles) {
       try {
         const st = fs.lstatSync(f);
-        if (st.isSymbolicLink() || !st.isFile()) { ok = false; break; }
+        if (st.isSymbolicLink() || !st.isFile()) {
+          ok = false;
+          break;
+        }
         if ((myUid !== null && st.uid !== myUid) || nowMs - st.mtimeMs < inactiveConversationMinAgeMs) {
           ok = false;
           break;
@@ -289,7 +292,10 @@ export async function quarantineArtifactsInsideLock(opts: {
         }
         existingDbFiles.push(f);
       } catch (err) {
-        if (getErrnoCode(err) !== 'ENOENT') { ok = false; break; }
+        if (getErrnoCode(err) !== 'ENOENT') {
+          ok = false;
+          break;
+        }
       }
     }
     let brainExists = false;
@@ -377,7 +383,10 @@ export async function quarantineArtifactsInsideLock(opts: {
         }
         liveSummaryFiles.push(f);
       } catch (err) {
-        if (getErrnoCode(err) !== 'ENOENT') { ok = false; break; }
+        if (getErrnoCode(err) !== 'ENOENT') {
+          ok = false;
+          break;
+        }
       }
     }
     if (ok && liveSummaryFiles.length > 0) {

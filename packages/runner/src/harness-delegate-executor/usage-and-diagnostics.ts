@@ -52,7 +52,9 @@ export function countDelegateStreamEvent(
     let count = 0;
     for (const re of parseAgyStreamObject(rec.data as Record<string, unknown>, { nowMs: evTs }).events) {
       if ((re.type === 'text_delta' && !re.provisional) || re.type === 'thinking_delta' || re.type === 'tool_started') {
-        count += 1; onBeforeFirstStreamEvent?.(); timingTracker?.markFirstStreamEvent(evTs);
+        count += 1;
+        onBeforeFirstStreamEvent?.();
+        timingTracker?.markFirstStreamEvent(evTs);
       } else if (re.type === 'tool_updated' || re.type === 'tool_ended') count += 1;
     }
     return count;

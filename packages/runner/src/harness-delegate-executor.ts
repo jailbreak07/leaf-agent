@@ -158,9 +158,12 @@ export async function executeDelegateMode(ctx: ExecuteDelegateModeContext): Prom
       if (direct.preDispatchAbortReason) {
         preDispatchAborted = direct.preDispatchAbortReason;
       }
-      retainedSessionHandle = direct.retainedSessionHandle; retainedProcessExited = direct.retainedProcessExited;
-      lastPromptRejectCode = direct.lastPromptRejectCode; directStructuredFailure = direct.structuredFailure ?? null;
-      directSawStepUsage = direct.sawStepUsage; directLastStepContextTokens = direct.lastStepContextTokens;
+      retainedSessionHandle = direct.retainedSessionHandle;
+      retainedProcessExited = direct.retainedProcessExited;
+      lastPromptRejectCode = direct.lastPromptRejectCode;
+      directStructuredFailure = direct.structuredFailure ?? null;
+      directSawStepUsage = direct.sawStepUsage;
+      directLastStepContextTokens = direct.lastStepContextTokens;
       directContextWindowTokens = direct.contextWindowTokens;
       directPromptDispatched = direct.promptDispatched;
       directSawSubstantiveTurnOutput = direct.sawSubstantiveTurnOutput;
@@ -178,7 +181,10 @@ export async function executeDelegateMode(ctx: ExecuteDelegateModeContext): Prom
         verifyPreDispatch: ctx.verifyPreDispatch,
         isPreDispatchAborted: (dRes) => preDispatchAborted ?? dRes.preDispatchAbortReason,
         getRetainedHandle: () => retainedSessionHandle,
-        clearRetainedHandle: (ex) => { retainedSessionHandle = null; retainedProcessExited = ex; },
+        clearRetainedHandle: (ex) => {
+          retainedSessionHandle = null;
+          retainedProcessExited = ex;
+        },
         getCapturedSessionId: (dRes) => extractExternalSessionId(dRes),
         getFailureSignals: (dRes) => ({
           exitCode: dRes.exitCode, aborted: Boolean(dRes.aborted), timedOut: Boolean(dRes.timedOut), rawForMatchers: dRes,
@@ -199,7 +205,10 @@ export async function executeDelegateMode(ctx: ExecuteDelegateModeContext): Prom
             ...(preAttemptSentMaxSeq !== undefined ? { preTurnSentMaxSeq: preAttemptSentMaxSeq } : {}),
             turnId: params.turnId,
           }),
-        onDiscardAttempt: (dRes, ownerSid) => { recordDiscardedUsageIfBillable(discardedAttemptUsages, extractDelegateUsage(dRes), ownerSid); pendingAttempt.current = null; },
+        onDiscardAttempt: (dRes, ownerSid) => {
+          recordDiscardedUsageIfBillable(discardedAttemptUsages, extractDelegateUsage(dRes), ownerSid);
+          pendingAttempt.current = null;
+        },
         onResetAttempt: () => {
           if (typeof params.live?.resetStream === 'function') params.live.resetStream();
           observer.resetForRetry();
@@ -213,8 +222,10 @@ export async function executeDelegateMode(ctx: ExecuteDelegateModeContext): Prom
         buildFreshPrompt: buildFreshDelegatePrompt, onSessionId: ctx.onSessionId,
         onAttemptResult: (dRes, ownerSid) => { pendingAttempt.current = { res: dRes, ownerSid }; },
       });
-      delegateRes = recovery.result; clearMismatchedSessionId = recovery.resumeSessionMismatched;
-      recoveredToFreshSession = recovery.recoveredToFreshSession; recoveredUsageOwnerSessionId = recovery.usageOwnerSessionId;
+      delegateRes = recovery.result;
+      clearMismatchedSessionId = recovery.resumeSessionMismatched;
+      recoveredToFreshSession = recovery.recoveredToFreshSession;
+      recoveredUsageOwnerSessionId = recovery.usageOwnerSessionId;
       const finalAbortReason = preDispatchAborted ?? recovery.preDispatchAbortReason ?? delegateRes.preDispatchAbortReason;
       if (finalAbortReason) {
         return makePreDispatchAbortOutcome(finalAbortReason, turnStartedAt);
@@ -274,7 +285,9 @@ export async function executeDelegateMode(ctx: ExecuteDelegateModeContext): Prom
       turnAbortSignal: params.turnAbort.signal, timedOut: Boolean(delegateRes.timedOut),
       watchdogTimedOutReason: ctx.watchdogTimedOutReason, getInterruptedReason: () => params.getInterrupted().reason,
     });
-    lifecycleSettled = settled.lifecycleSettled; retainedSessionHandle = settled.retainedSessionHandle; retainedProcessExited = settled.retainedProcessExited;
+    lifecycleSettled = settled.lifecycleSettled;
+    retainedSessionHandle = settled.retainedSessionHandle;
+    retainedProcessExited = settled.retainedProcessExited;
     pendingAttempt.current = null;
 
     const resolvedPromptDispatched = directPromptDispatched !== undefined ? directPromptDispatched : obs.rpcPromptDispatched;

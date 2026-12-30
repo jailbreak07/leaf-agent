@@ -110,7 +110,10 @@ export function createTurnStepCollector(opts?: { initialBytes?: number }): TurnS
       if (idx === undefined) {
         for (let i = steps.length - 1; i >= sealedStepCount; i -= 1) {
           const s = steps[i]!;
-          if (s.kind === 'tool' && s.status === 'running' && (!callId || !s.callId) && (!toolName || toolName === 'tool' || s.toolName === toolName)) { idx = i; break; }
+          if (s.kind === 'tool' && s.status === 'running' && (!callId || !s.callId) && (!toolName || toolName === 'tool' || s.toolName === toolName)) {
+            idx = i;
+            break;
+          }
         }
       }
       if (idx !== undefined && steps[idx]) {
@@ -261,10 +264,22 @@ export function forwardDelegateEventToLive(
     live?.emit({ kind: 'status', meta: { nativeCompaction: { phase, beforeTokens, afterTokens, compactionId, requestId, trigger, reason, ts } } });
     return;
   }
-  if (type === 'thinking_delta' || type === 'tool_started' || type === 'tool_updated' || type === 'tool_ended') { emitRuntime(ev as unknown as RuntimeEventBody); return; }
-  if (type === 'thinking' && typeof ev.text === 'string' && ev.text) { emitRuntime({ type: 'thinking_delta', text: ev.text }); return; }
-  if (type === 'text_delta' && typeof ev.text === 'string' && ev.text && ev.provisional !== true) { emitRuntime({ type: 'text_delta', text: ev.text }); return; }
-  if (type === 'tool_stdout' && typeof ev.text === 'string' && ev.text) { live?.emitDelta('tool_stdout', ev.text); return; }
+  if (type === 'thinking_delta' || type === 'tool_started' || type === 'tool_updated' || type === 'tool_ended') {
+    emitRuntime(ev as unknown as RuntimeEventBody);
+    return;
+  }
+  if (type === 'thinking' && typeof ev.text === 'string' && ev.text) {
+    emitRuntime({ type: 'thinking_delta', text: ev.text });
+    return;
+  }
+  if (type === 'text_delta' && typeof ev.text === 'string' && ev.text && ev.provisional !== true) {
+    emitRuntime({ type: 'text_delta', text: ev.text });
+    return;
+  }
+  if (type === 'tool_stdout' && typeof ev.text === 'string' && ev.text) {
+    live?.emitDelta('tool_stdout', ev.text);
+    return;
+  }
   if (type === 'tool_use') {
     const toolName = nonEmpty(ev.name) ?? nonEmpty(ev.toolName) ?? 'tool';
     const callId = nonEmpty(ev.callId) ?? nonEmpty(ev.id) ?? '';

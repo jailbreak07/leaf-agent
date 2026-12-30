@@ -159,7 +159,10 @@ export function createDelegateEventObserver(deps: {
       if (earlyType === 'compaction_updated') {
         streamedCompactions++;
         const completion = completedNativeCompaction(ev);
-        if (completion) { nativeCompaction = completion; onNativeCompaction?.(completion); }
+        if (completion) {
+          nativeCompaction = completion;
+          onNativeCompaction?.(completion);
+        }
         workerLifecycle?.observeEvent(params.actor.id, ev);
         forwardDelegateEventToLive(ev, params.live);
         return;
@@ -234,7 +237,10 @@ export function createDelegateEventObserver(deps: {
     watchdog.onActivity(isProgressEvent ? undefined : { setupOnly: true });
     workerLifecycle?.observeEvent(params.actor.id, ev);
     const sid = extractEventSessionId(ev);
-    if (sid) { eventCapturedSessionId = sid; onSessionId?.(sid); }
+    if (sid) {
+      eventCapturedSessionId = sid;
+      onSessionId?.(sid);
+    }
     if (ev && typeof ev === 'object') {
       const rec = ev as Record<string, unknown>;
       if (rec.type === 'usage_updated' || rec.type === 'usage') {
@@ -276,12 +282,21 @@ export function createDelegateEventObserver(deps: {
         ensureRpcSpawnFallback();
         toolCallsCount += 1;
         const k = toolKeys.start(name, callId);
-        watchdog.onToolStart(k, name, detail); stepInterrupt.onToolStart(k); timingTracker?.onToolStart(k);
+        watchdog.onToolStart(k, name, detail);
+        stepInterrupt.onToolStart(k);
+        timingTracker?.onToolStart(k);
       },
       onEnd: (name, callId) => {
         const k = toolKeys.end(name, callId);
-        if (k) { watchdog.onToolEnd(k); timingTracker?.onToolEnd(k); stepInterrupt.onToolEnd(k); }
-        else { toolCallsCount += 1; timingTracker?.onToolEnd(undefined); stepInterrupt.onToolEnd(`unmatched:${name ?? 'tool'}:${callId ?? ''}`); }
+        if (k) {
+          watchdog.onToolEnd(k);
+          timingTracker?.onToolEnd(k);
+          stepInterrupt.onToolEnd(k);
+        } else {
+          toolCallsCount += 1;
+          timingTracker?.onToolEnd(undefined);
+          stepInterrupt.onToolEnd(`unmatched:${name ?? 'tool'}:${callId ?? ''}`);
+        }
       },
     }, params.trace);
   };
@@ -335,7 +350,10 @@ export function createDelegateEventObserver(deps: {
       compactions?.forEach((ev, index) => {
         if (index < streamedCompactions) return;
         const completion = completedNativeCompaction(ev);
-        if (completion) { nativeCompaction = completion; onNativeCompaction?.(completion); }
+        if (completion) {
+          nativeCompaction = completion;
+          onNativeCompaction?.(completion);
+        }
         forwardDelegateEventToLive(ev, params.live);
       });
     },

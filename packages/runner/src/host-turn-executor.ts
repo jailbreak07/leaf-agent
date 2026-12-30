@@ -128,12 +128,19 @@ export class HostTurnExecutor {
     onRuntimeAlert: (alert: RuntimeRegistryAlert) => void;
   }) {
     const { opts, env, explicitEnvProvided, mode, dataDir, policyFilePath, policyStore, initialSnap, emit, onRuntimeAlert } = init;
-    this.dbPath = opts.dbPath; this.tracesDir = opts.tracesDir; this.socketPath = opts.socketPath;
-    this.workerId = opts.workerId; this.mode = mode; this.env = env; this.dataDir = dataDir;
+    this.dbPath = opts.dbPath;
+    this.tracesDir = opts.tracesDir;
+    this.socketPath = opts.socketPath;
+    this.workerId = opts.workerId;
+    this.mode = mode;
+    this.env = env;
+    this.dataDir = dataDir;
     this.eventPrefix = opts.eventPrefix ?? 'runner';
     this.emit = emit;
-    this.policyFilePath = policyFilePath; this.policyStore = policyStore;
-    this.runtimeRegistry = init.runtimeRegistry; this.workerLifecycle = init.workerLifecycle;
+    this.policyFilePath = policyFilePath;
+    this.policyStore = policyStore;
+    this.runtimeRegistry = init.runtimeRegistry;
+    this.workerLifecycle = init.workerLifecycle;
     this.unsubscribeRuntimeStateChange = init.unsubscribeRuntimeStateChange;
     this.executeTurnFn = opts.runTurn ?? runTurnLoop;
     this.spendReplayIntervalMs = Math.max(10, Math.floor(opts.spendReplayIntervalMs ?? HostTurnExecutor.SPEND_REPLAY_INTERVAL_MS));
@@ -382,10 +389,16 @@ export class HostTurnExecutor {
     this.closeAbort.abort(createExecutorClosedError());
     this.clearPendingReleaseRetries();
     this.spendReplay.clearTimer();
-    if (this.idleSweepTimer) { clearInterval(this.idleSweepTimer); this.idleSweepTimer = null; }
-    this.unsubscribeRuntimeStateChange?.(); this.unsubscribeRuntimeStateChange = undefined;
-    this.unsubscribeClientNotify?.(); this.unsubscribeClientNotify = undefined;
-    this.unsubscribeClientDisconnect?.(); this.unsubscribeClientDisconnect = undefined;
+    if (this.idleSweepTimer) {
+      clearInterval(this.idleSweepTimer);
+      this.idleSweepTimer = null;
+    }
+    this.unsubscribeRuntimeStateChange?.();
+    this.unsubscribeRuntimeStateChange = undefined;
+    this.unsubscribeClientNotify?.();
+    this.unsubscribeClientNotify = undefined;
+    this.unsubscribeClientDisconnect?.();
+    this.unsubscribeClientDisconnect = undefined;
     await closeHostExecutorResources({
       workerLifecycle: this.workerLifecycle, activeToolExecutors: this.activeToolExecutors,
       execdClient: this.execdClient, piExecd: this.piExecd, client: this.client, store: this.store,

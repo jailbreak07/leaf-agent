@@ -105,7 +105,10 @@ export async function shutdownWorkersForCore(core: WorkerLifecycleCore): Promise
     }));
     clearActiveTurn(entry);
     clearActorLeaseTracking(core, entry.actorId);
-    if (entry.state !== 'closed') { entry.state = 'hibernated'; entry.hibernatedAt = core.now(); }
+    if (entry.state !== 'closed') {
+      entry.state = 'hibernated';
+      entry.hibernatedAt = core.now();
+    }
   }
   await Promise.allSettled(closes);
 }
