@@ -1727,4 +1727,157 @@ describe('Shell/Registry env hydration regressions', () => {
       clearShellEnvHydrationCacheForTests();
     }
   });
+
+  it('(POSIX): resolves login shell and macOS zshenv env probes promptly when profile spawns a background child inheriting stdout', async (t) => {
+    if (process.platform === 'win32') {
+      t.skip('[PLATFORM_ONLY] POSIX background stdout inheritance test requires POSIX');
+      return;
+    }
+    const bashPath = fs.existsSync('/bin/bash') ? '/bin/bash' : null;
+    if (!bashPath) {
+      t.skip('[CAPABILITY_SKIP] /bin/bash unavailable in test environment');
+      return;
+    }
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-bg-stdout-probe-'));
+    const bgPidFiles: string[] = [];
+    t.after(() => {
+      for (const pidFile of bgPidFiles) {
+        try {
+          if (fs.existsSync(pidFile)) {
+            for (const line of fs.readFileSync(pidFile, 'utf8').split('\n')) {
+              const pid = Number(line.trim());
+              if (Number.isInteger(pid) && pid > 0) {
+                try {
+                  process.kill(pid, 'SIGKILL');
+                } catch {
+                  // Already exited
+                }
+              }
+            }
+          }
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+      fs.rmSync(tmp, { recursive: true, force: true });
+    });
+
+    // 1. Real /bin/bash login profile spawning `(exec sleep 10) &` inheriting stdout must resolve in <150ms (not timeout at 600ms)
+    const bashBgPid = path.join(tmp, 'bash-bg.pid');
+    bgPidFiles.push(bashBgPid);
+    const rcContent = [
+      'export PATH="/opt/nvm-bg-test/bin:/opt/homebrew/bin:$PATH"',
+      `(exec sleep 10) &`,
+      `echo $! >> ${JSON.stringify(bashBgPid)}`,
+    ].join('\n');
+    fs.writeFileSync(path.join(tmp, '.bash_profile'), `${rcContent}\n`);
+    fs.writeFileSync(path.join(tmp, '.bashrc'), `${rcContent}\n`);
+
+    // Warm up binary/page cache once so timing measures probe resolution rather than cold fork
+    const warmup = await runFallbackPosixShellCapture({
+      shell: bashPath,
+      env: { HOME: tmp, PATH: process.env.PATH ?? '/usr/bin:/bin' },
+      timeoutMs: 600,
+    });
+    assert.ok(warmup !== null, 'expected warmup capture with background child to succeed');
+
+    const t0 = Date.now();
+    const captured = await runFallbackPosixShellCapture({
+      shell: bashPath,
+      env: { HOME: tmp, PATH: process.env.PATH ?? '/usr/bin:/bin' },
+      timeoutMs: 600,
+    });
+    const elapsedMs = Date.now() - t0;
+
+    assert.ok(captured !== null, 'expected login shell capture to succeed despite background child holding stdout');
+    assert.ok(
+      (captured!.PATH ?? '').includes('/opt/nvm-bg-test/bin'),
+      `expected hydrated PATH to include /opt/nvm-bg-test/bin, got ${captured!.PATH}`,
+    );
+    assert.ok(
+      elapsedMs < 150,
+      `expected login shell probe to resolve in <150ms instead of hanging until 600ms timeout, took ${elapsedMs}ms`,
+    );
+
+    // 2. macOS zsh + startMacosZshenvPathProbe with background `(sleep 10) &` in `.zshenv` also resolves in <150ms
+    const zshBgPid = path.join(tmp, 'zsh-bg.pid');
+    bgPidFiles.push(zshBgPid);
+    const fakeZsh = path.join(tmp, 'zsh');
+    fs.writeFileSync(
+      fakeZsh,
+      [
+        '#!/bin/sh',
+        'export PATH="/opt/zshenv-bg-test/bin:$PATH"',
+        `(exec sleep 10) &`,
+        `echo $! >> ${JSON.stringify(zshBgPid)}`,
+        'cmd=""',
+        'while [ "$#" -gt 0 ]; do',
+        '  if [ "$1" = "-c" ]; then cmd="$2"; break; fi',
+        '  shift',
+        'done',
+        'eval "$cmd"',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    fs.chmodSync(fakeZsh, 0o755);
+
+    const t1 = Date.now();
+    const zshCaptured = await runFallbackPosixShellCapture({
+      shell: fakeZsh,
+      env: { HOME: tmp, PATH: process.env.PATH ?? '/usr/bin:/bin' },
+      timeoutMs: 600,
+      platform: 'darwin',
+    });
+    const zshElapsedMs = Date.now() - t1;
+    assert.ok(zshCaptured !== null, 'expected darwin zsh + zshenv probe with background child to succeed');
+    assert.ok((zshCaptured!.PATH ?? '').includes('/opt/zshenv-bg-test/bin'));
+    assert.ok(
+      zshElapsedMs < 150,
+      `expected darwin zsh + zshenv probe to resolve in <150ms instead of timing out at 600ms, took ${zshElapsedMs}ms`,
+    );
+
+    // Clean up any multi-line PIDs recorded by fakeZsh
+    if (fs.existsSync(zshBgPid)) {
+      for (const line of fs.readFileSync(zshBgPid, 'utf8').split('\n')) {
+        const pid = Number(line.trim());
+        if (Number.isInteger(pid) && pid > 0) {
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch {
+            // Already exited
+          }
+        }
+      }
+    }
+
+    // 3. Shell that exits non-zero while a background child holds stdout must resolve null promptly (not hang until 600ms)
+    const failBgPid = path.join(tmp, 'fail-bg.pid');
+    bgPidFiles.push(failBgPid);
+    const failingShell = path.join(tmp, 'failing-bg-shell');
+    fs.writeFileSync(
+      failingShell,
+      [
+        '#!/bin/sh',
+        '(exec sleep 10) &',
+        `echo $! >> ${JSON.stringify(failBgPid)}`,
+        'exit 1',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    fs.chmodSync(failingShell, 0o755);
+
+    const t2 = Date.now();
+    const failedRes = await runFallbackPosixShellCapture({
+      shell: failingShell,
+      env: { HOME: tmp, PATH: process.env.PATH ?? '/usr/bin:/bin' },
+      timeoutMs: 600,
+    });
+    const failElapsedMs = Date.now() - t2;
+    assert.equal(failedRes, null);
+    assert.ok(
+      failElapsedMs < 150,
+      `expected non-zero shell exit with background child to settle in <150ms, took ${failElapsedMs}ms`,
+    );
+  });
 });
