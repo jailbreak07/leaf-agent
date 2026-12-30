@@ -1,4 +1,11 @@
 export { resolveHostDeliverablesDir } from './host-deliverables.ts';
+export {
+  createTurnDispatchReads,
+  type TurnDispatchReadRepository,
+  type DispatchRoutingInput,
+  type DispatchDelegateRow,
+  type DispatchRunnableRow,
+} from './turn-dispatch-ro.ts';
 export { isUploadReferenced } from './upload-references.ts';
 export {
   buildDeliverableSnippet,
