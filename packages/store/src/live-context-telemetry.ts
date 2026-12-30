@@ -114,11 +114,18 @@ export function normalizeLiveTelemetryDbPath(rawDbPath?: string | null): string 
   try {
     return fs.realpathSync(resolved);
   } catch {
-    try {
-      const realParent = fs.realpathSync(path.dirname(resolved));
-      return path.join(realParent, path.basename(resolved));
-    } catch {
-      return resolved;
+    const tail: string[] = [];
+    let cur = resolved;
+    for (;;) {
+      const parent = path.dirname(cur);
+      if (parent === cur) return resolved;
+      tail.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        return path.join(fs.realpathSync(cur), ...tail);
+      } catch {
+        // Keep walking upward to the deepest existing ancestor.
+      }
     }
   }
 }

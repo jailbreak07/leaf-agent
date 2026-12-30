@@ -1466,7 +1466,10 @@ describe('delegate-direct credential locking, baseline sampling, utimesSync, nes
       const testEnv: NodeJS.ProcessEnv = {
         LEAF_DELEGATE_HOMES_DIR: persistentRoot,
       };
-      assert.equal(resolvePersistentDelegateHomeRoot(testEnv), persistentRoot);
+      assert.equal(
+        fs.realpathSync(resolvePersistentDelegateHomeRoot(testEnv)),
+        fs.realpathSync(persistentRoot),
+      );
 
       const openedHomeIsolations: Array<HarnessOpenOptions['homeIsolation']> = [];
       let actorFileContentAtPrompt = '';
