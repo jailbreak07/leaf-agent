@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BootstrapResponse, WireIssueSummary } from "@/core/protocol/types.ts";
-import { SyncEngine } from "@/data/sync-engine.ts";
+import { type EventSourceLike, SyncEngine } from "@/data/sync-engine.ts";
 import { SyncStore } from "@/data/sync-store.ts";
 import { viewMemory } from "@/ui/view-memory.ts";
 import {
@@ -37,6 +39,7 @@ function makeBootstrap(overrides: Partial<BootstrapResponse> = {}): BootstrapRes
 }
 
 class FakeBroadcastBus {
+	readonly sent: unknown[] = [];
 	private readonly peers = new Set<{ closed: boolean; deliver: (data: unknown) => void }>();
 	private readonly asyncMode: boolean;
 
@@ -56,6 +59,7 @@ class FakeBroadcastBus {
 		this.peers.add(peer);
 		return {
 			postMessage: (msg: unknown) => {
+				this.sent.push(msg);
 				const cloned = structuredClone(msg);
 				const targets = [...this.peers].filter((p) => p !== peer);
 				if (this.asyncMode) {
@@ -91,6 +95,94 @@ function setApiBaseMeta(content: string | null): void {
 		meta.content = content;
 		document.head.appendChild(meta);
 	}
+}
+
+class LoopbackEventSource implements EventSourceLike {
+	readonly url: string;
+	readyState = 0;
+	onopen: (() => void) | null = null;
+	onerror: (() => void) | null = null;
+	private closed = false;
+	private request: http.ClientRequest | null = null;
+	private response: http.IncomingMessage | null = null;
+	private readonly listeners = new Map<string, Array<(ev: { data?: string }) => void>>();
+
+	constructor(url: string) {
+		this.url = url;
+		this.request = http.get(url, (response) => {
+			this.response = response;
+			if ((response.statusCode ?? 500) >= 400) { this.readyState = 2; this.onerror?.(); return; }
+			this.readyState = 1; this.onopen?.();
+			response.setEncoding("utf8");
+			let buffer = "", eventType = "message", data: string[] = [];
+			const dispatch = () => {
+				if (data.length > 0) {
+					for (const listener of this.listeners.get(eventType) ?? []) listener({ data: data.join("\n") });
+				}
+				eventType = "message"; data = [];
+			};
+			response.on("data", (chunk: string) => {
+				buffer += chunk;
+				const lines = buffer.split("\n"); buffer = lines.pop() ?? "";
+				for (const rawLine of lines) {
+					const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+					if (!line) { dispatch(); continue; }
+					if (line.startsWith("event:")) eventType = line.slice(6).trim();
+					else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
+				}
+			});
+			response.on("end", () => { if (!this.closed) { this.readyState = 2; this.onerror?.(); } });
+			response.on("error", () => { if (!this.closed) { this.readyState = 2; this.onerror?.(); } });
+		});
+		this.request.on("error", () => { if (!this.closed) { this.readyState = 2; this.onerror?.(); } });
+	}
+
+	addEventListener(type: string, listener: (ev: { data?: string }) => void): void {
+		const listeners = this.listeners.get(type) ?? [];
+		listeners.push(listener); this.listeners.set(type, listeners);
+	}
+
+	close(): void {
+		this.closed = true; this.readyState = 2;
+		this.response?.destroy(); this.request?.destroy();
+	}
+}
+
+async function startLoopbackSseServer() {
+	const streams = new Set<http.ServerResponse>();
+	const server = http.createServer((request, response) => {
+		const url = new URL(request.url ?? "/", "http://127.0.0.1");
+		if (request.method === "GET" && url.pathname === "/api/bootstrap") {
+			response.writeHead(200, { "content-type": "application/json" });
+			response.end(JSON.stringify(makeBootstrap({ seq: 10 })));
+			return;
+		}
+		if (request.method === "GET" && url.pathname === "/api/sync") {
+			response.writeHead(200, { "content-type": "application/json" });
+			response.end(JSON.stringify({ epoch: "ep-i3753", minSeq: 1, seq: 10, hasMore: false, actions: [] }));
+			return;
+		}
+		if (request.method === "GET" && url.pathname === "/api/sync/stream") {
+			response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+			response.flushHeaders();
+			streams.add(response); request.on("close", () => streams.delete(response));
+			return;
+		}
+		response.writeHead(404); response.end();
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const port = (server.address() as AddressInfo).port;
+	return {
+		baseUrl: `http://127.0.0.1:${port}`,
+		streams,
+		broadcast(action: unknown) {
+			for (const stream of streams) stream.write(`event: sync\ndata: ${JSON.stringify(action)}\n\n`);
+		},
+		close: async () => {
+			for (const stream of streams) stream.destroy();
+			await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+		},
+	};
 }
 
 describe("Multi-tab BroadcastChannel failover and leader election recovery", () => {
@@ -594,4 +686,138 @@ describe("Multi-tab BroadcastChannel failover and leader election recovery", () 
 			followerB.stop();
 			leaderB.close();
 		});
+
+	it("13. [P0]: a 40s blackholed leader yields on foreground wake without a fake open broadcast", async () => {
+		const bus = new FakeBroadcastBus();
+		const sources: FakeEventSource[] = [];
+		const makeFetch = () => async <T,>(path: string): Promise<T> => {
+			if (path === "/api/bootstrap") return makeBootstrap({ seq: 10 }) as T;
+			if (path.startsWith("/api/sync?")) return {
+				epoch: "ep-i3753", minSeq: 1, seq: 10, hasMore: false, actions: [],
+			} as T;
+			throw new Error(`Unexpected path: ${path}`);
+		};
+		const makeEs = (url: string) => { const source = new FakeEventSource(url); sources.push(source); return source; };
+		const leaderStore = new SyncStore();
+		const followerStore = new SyncStore();
+		const leader = new SyncEngine({
+			store: leaderStore, fetchJson: makeFetch(), createEventSource: makeEs, createChannel: bus.createChannel,
+			channelName: "test-wake-failover", heartbeatTimeoutMs: 35_000, leaderHeartbeatMs: 60_000, leaderTimeoutMs: 15_000,
+		});
+		const follower = new SyncEngine({
+			store: followerStore, fetchJson: makeFetch(), createEventSource: makeEs, createChannel: bus.createChannel,
+			channelName: "test-wake-failover", heartbeatTimeoutMs: 35_000, leaderHeartbeatMs: 60_000, leaderTimeoutMs: 15_000,
+		});
+		const now = Date.now();
+		try {
+			leader.start();
+			await vi.waitFor(() => expect(sources).toHaveLength(1));
+			sources[0]!.onopen?.();
+			follower.start();
+			await vi.waitFor(() => expect(followerStore.getConnectionStatus()).toBe("open"));
+
+			// The connection is blackholed while the background tab's watchdog is
+			// throttled. The foreground wake observes the real 40s silence.
+			sources[0]!.close();
+			const clock = vi.spyOn(Date, "now").mockReturnValue(now + 40_000);
+			const sentAtWake = bus.sent.length;
+			setDocumentVisibility("hidden");
+			setDocumentVisibility("visible");
+			document.dispatchEvent(new Event("visibilitychange"));
+			await vi.waitFor(() => expect(sources).toHaveLength(2));
+			expect(sources[0]!.closed).toBe(true);
+			const wakeFrames = bus.sent.slice(sentAtWake) as Array<{ type?: string; from?: string; status?: string; open?: boolean }>;
+			expect(wakeFrames.some((frame) => frame.type === "leader" && frame.from && frame.open === true)).toBe(false);
+			expect(leaderStore.getConnectionStatus()).toBe("reconnecting");
+			expect(followerStore.getConnectionStatus()).toBe("reconnecting");
+
+			sources[1]!.onopen?.();
+			await vi.waitFor(() => expect(followerStore.getConnectionStatus()).toBe("open"));
+			sources[1]!.emit("sync", JSON.stringify({
+				seq: 11, op: "upsert", entityType: "issue", entityId: "I11", payload: makeIssue("I11"),
+			}));
+			await vi.waitFor(() => expect(followerStore.issues.has("I11")).toBe(true));
+			expect(leaderStore.issues.has("I11")).toBe(true);
+			clock.mockRestore();
+		} finally {
+			leader.stop();
+			follower.stop();
+		}
+	});
+
+	it("14. [P0]: real loopback SSE survives a blackholed leader and delivers wake catch-up within 500ms", async () => {
+		const server = await startLoopbackSseServer();
+		const bus = new FakeBroadcastBus();
+		const sources: LoopbackEventSource[] = [];
+		const fetchJson = async <T,>(path: string, signal?: AbortSignal): Promise<T> => new Promise<T>((resolve, reject) => {
+			const request = http.get(`${server.baseUrl}${path}`, (response) => {
+				let body = "";
+				response.setEncoding("utf8");
+				response.on("data", (chunk: string) => { body += chunk; });
+				response.on("end", () => {
+					if ((response.statusCode ?? 500) >= 400) reject(new Error(`HTTP ${response.statusCode}`));
+					else resolve(JSON.parse(body) as T);
+				});
+				response.on("error", reject);
+			});
+			const onAbort = () => request.destroy();
+			if (signal?.aborted) { onAbort(); return; }
+			signal?.addEventListener("abort", onAbort, { once: true });
+			request.on("error", reject);
+			request.on("close", () => signal?.removeEventListener("abort", onAbort));
+		});
+		const makeEngine = (store: SyncStore) => new SyncEngine({
+			store, fetchJson, createChannel: bus.createChannel, channelName: "test-loopback-failover",
+			heartbeatTimeoutMs: 35_000, leaderHeartbeatMs: 60_000, leaderTimeoutMs: 15_000,
+			createEventSource: (url) => {
+				const source = new LoopbackEventSource(`${server.baseUrl}${url}`);
+				sources.push(source); return source;
+			},
+		});
+		const leaderStore = new SyncStore(), followerStore = new SyncStore();
+		const leader = makeEngine(leaderStore), follower = makeEngine(followerStore);
+		const originalNow = Date.now;
+		try {
+			// Keep the simulated background tab from handling the foreground tab's
+			// visibility event. A real browser has one visibility lifecycle per tab.
+			const nativeAddEventListener = document.addEventListener.bind(document);
+			const addEventListenerSpy = vi.spyOn(document, "addEventListener").mockImplementation((type, listener, options) => {
+				if (type === "visibilitychange") return;
+				nativeAddEventListener(type, listener, options);
+			});
+			leader.start();
+			addEventListenerSpy.mockRestore();
+			await vi.waitFor(() => expect(server.streams.size).toBe(1));
+			await vi.waitFor(() => expect(leaderStore.getConnectionStatus()).toBe("open"));
+			follower.start();
+			await vi.waitFor(() => expect(followerStore.getConnectionStatus()).toBe("open"));
+			expect(server.streams.size).toBe(1);
+			const initialLeaderId = (bus.sent.find((frame) => {
+				const candidate = frame as { type?: string; open?: boolean };
+				return candidate.type === "leader" && candidate.open === true;
+			}) as { from?: string } | undefined)?.from;
+			expect(initialLeaderId).toBeTruthy();
+
+			// Leave the first TCP stream connected but silent, like a blackholed
+			// background EventSource while the browser sleeps for 40 seconds.
+			vi.spyOn(Date, "now").mockReturnValue(originalNow() + 40_000);
+			const wakeStart = performance.now();
+			const sentAtWake = bus.sent.length;
+			document.dispatchEvent(new Event("visibilitychange"));
+			await vi.waitFor(() => expect(sources).toHaveLength(2));
+			const framesBeforeReplacementOpen = bus.sent.slice(sentAtWake) as Array<{ type?: string; from?: string; open?: boolean }>;
+			expect(framesBeforeReplacementOpen.some((frame) => frame.type === "leader" && frame.from === initialLeaderId && frame.open === true)).toBe(false);
+			await vi.waitFor(() => expect(followerStore.getConnectionStatus()).toBe("open"));
+			expect(sources[0]!.readyState).toBe(2);
+			expect(server.streams.size).toBe(1);
+
+			server.broadcast({ seq: 11, op: "upsert", entityType: "issue", entityId: "I11", payload: makeIssue("I11") });
+			await vi.waitFor(() => expect(followerStore.issues.has("I11")).toBe(true));
+			expect(performance.now() - wakeStart).toBeLessThan(500);
+		} finally {
+			leader.stop(); follower.stop();
+			vi.restoreAllMocks();
+			await server.close();
+		}
+	});
 });

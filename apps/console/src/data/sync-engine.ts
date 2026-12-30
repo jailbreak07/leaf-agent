@@ -105,7 +105,7 @@ export class SyncEngine {
 	#liveTimer: ReturnType<typeof setTimeout> | null = null;
 	readonly #localOptimistic = new Map<string, WireMessage>();
 	#offOptimistic: (() => void) | null = null;
-	#role: TabRole = "standalone"; #leaderId: string | null = null; #leaderClaim = "";
+	#role: TabRole = "standalone"; #leaderId: string | null = null; #leaderClaim = ""; #leaderForced = false;
 	#leaderOpen = false; #leaderStatus: ConnectionStatus = "connecting"; #leaderEpoch = "";
 	#leaderSeq = 0; #recoverGen = 0; #followerGapGen = 0; #followerCatchingUp = false;
 	#pendingFullReset: boolean | string = false; #pendingRetryAfterMs = 0;
@@ -574,7 +574,7 @@ export class SyncEngine {
 		this.#emit("hello");
 	}
 
-	#clearLeaderState(): void { this.#role = "standalone"; this.#leaderId = null; this.#leaderClaim = ""; this.#leaderOpen = false; this.#leaderEpoch = ""; this.#leaderSeq = 0; }
+	#clearLeaderState(): void { this.#role = "standalone"; this.#leaderId = null; this.#leaderClaim = ""; this.#leaderForced = false; this.#leaderOpen = false; this.#leaderEpoch = ""; this.#leaderSeq = 0; }
 	#suspendChannel(): void {
 		this.#flushLive(true);
 		this.#offOptimistic?.(); this.#offOptimistic = null; this.#localOptimistic.clear(); this.#clearPeerOptimistic();
@@ -600,7 +600,7 @@ export class SyncEngine {
 	}
 	#becomeLeader(force = false): void {
 		this.#flushLive();
-		this.#role = "leader"; this.#leaderId = this.#tabId; this.#leaderClaim = this.#claim; this.#leaderOpen = false;
+		this.#role = "leader"; this.#leaderId = this.#tabId; this.#leaderClaim = this.#claim; this.#leaderForced = force; this.#leaderOpen = false;
 		this.#clearLeaderWatchdog(); this.#startLeaderHeartbeat(); this.#announceLeader(undefined, force);
 	}
 	#assumeLeaderAndOpenStream(force = false): void {
@@ -611,14 +611,26 @@ export class SyncEngine {
 	#hasOpenOwnStream(): boolean { return this.#stream !== null && this.#store.getConnectionStatus() === "open" && !this.#isFrameStale(); }
 
 	#announceLeader(to?: string, force = false): void {
-		this.#emit("leader", { claim: this.#claim, ...(to ? { to } : {}), ...(force ? { force: true } : {}), status: this.#store.getConnectionStatus(), epoch: this.#store.epoch, seq: this.#store.appliedSeq, open: this.#hasOpenOwnStream() });
+		const open = this.#hasOpenOwnStream();
+		// A half-open EventSource can leave the store green until the watchdog or
+		// the next wake runs. Never tell another tab that this leader is open while
+		// the transport is already stale. Keep the claim visible as reconnecting so
+		// followers do not adopt a false green light.
+		const status = !open && this.#store.getConnectionStatus() === "open" ? "reconnecting" : this.#store.getConnectionStatus();
+		if (status !== this.#store.getConnectionStatus()) this.#store.setConnectionStatus(status);
+		this.#emit("leader", { claim: this.#claim, ...(to ? { to } : {}), ...(force ? { force: true } : {}), status, epoch: this.#store.epoch, seq: this.#store.appliedSeq, open });
 		if (to) this.#broadcastLiveSnapshot(to);
+		if (!open && this.#stream && this.#isFrameStale() && this.#role === "leader") this.#recoverNow();
 	}
 	#startLeaderHeartbeat(): void {
 		this.#clearLeaderHeartbeat();
 		if (!posMs(this.#leaderHeartbeatMs)) return;
 		this.#leaderHeartbeatTimer = setInterval(() => {
-			if (this.#role === "leader" && this.#running && this.#authed) this.#emit("leader_hb", { status: this.#store.getConnectionStatus(), epoch: this.#store.epoch, seq: this.#store.appliedSeq });
+			if (this.#role !== "leader" || !this.#running || !this.#authed) return;
+			const open = this.#hasOpenOwnStream();
+			const status = !open && this.#store.getConnectionStatus() === "open" ? "reconnecting" : this.#store.getConnectionStatus();
+			if (status !== this.#store.getConnectionStatus()) this.#store.setConnectionStatus(status);
+			this.#emit("leader_hb", { status, epoch: this.#store.epoch, seq: this.#store.appliedSeq });
 		}, this.#leaderHeartbeatMs);
 	}
 	#noteLeaderProgress(epoch: string, seq: number): void {
@@ -629,7 +641,7 @@ export class SyncEngine {
 		const switchedLeader = this.#role !== "follower" || this.#leaderId !== leaderId;
 		if (switchedLeader) this.#flushLive();
 		this.#recoverGen += 1; this.#clearLeaderHeartbeat(); this.#closeStream();
-		this.#role = "follower"; this.#leaderId = leaderId; this.#leaderClaim = claim; this.#leaderOpen = open; this.#leaderStatus = status;
+		this.#role = "follower"; this.#leaderId = leaderId; this.#leaderClaim = claim; this.#leaderForced = false; this.#leaderOpen = open; this.#leaderStatus = status;
 		this.#noteLeaderProgress(epoch, seq); this.#lastFrameAt = Date.now(); this.#resetLeaderWatchdog();
 		if (switchedLeader && open && !snapshotImminent && this.#store.epoch && (!epoch || epoch === this.#store.epoch)) this.#emit("live_sync");
 		if (this.#store.epoch) {
@@ -640,7 +652,11 @@ export class SyncEngine {
 	}
 	#promoteToLeader(): void {
 		if (!this.#running || !this.#authed || this.#role === "leader") return;
-		this.#resetFollowerGap(); this.#store.setConnectionStatus("reconnecting"); this.#becomeLeader(); this.#attempt = 0; this.#recoverNow();
+		this.#resetFollowerGap(); this.#store.setConnectionStatus("reconnecting");
+		// Wake-driven promotion must outrank an incumbent whose stream is no
+		// longer healthy. A healthy incumbent still wins because its open stream
+		// takes precedence in the claim arbitration below.
+		this.#becomeLeader(true); this.#attempt = 0; this.#recoverNow();
 	}
 	#resetLeaderWatchdog(): void {
 		this.#clearLeaderWatchdog();
@@ -730,7 +746,14 @@ export class SyncEngine {
 		if (msg.type === "leader") {
 			if (this.#isForeignEpoch(msg.epoch) && (this.#role !== "follower" || msg.from !== this.#leaderId)) return;
 			const snapImminent = msg.to === this.#tabId;
-			const beats = (curOpen: boolean, curClaim: string) => (msg.open && !curOpen) || (!curOpen && msg.force) || (msg.open === curOpen && msg.claim < curClaim);
+			const beats = (curOpen: boolean, curClaim: string) => {
+				if (msg.open && !curOpen) return true;
+				// A forced wake claim must displace a stale ordinary incumbent. If
+				// two stale followers promote at the same time, compare their forced
+				// claims so exactly one remains leader instead of both stepping down.
+				if (!curOpen && msg.force) return !this.#leaderForced || msg.claim > curClaim;
+				return msg.open === curOpen && msg.claim < curClaim;
+			};
 			if (this.#role === "leader") {
 				if (beats(this.#hasOpenOwnStream(), this.#claim)) this.#stepDownToFollower(msg.from, msg.claim, msg.open, msg.status, msg.epoch, msg.seq, snapImminent);
 				else this.#announceLeader(msg.from);
