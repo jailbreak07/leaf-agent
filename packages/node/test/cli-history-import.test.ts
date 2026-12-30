@@ -5,7 +5,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { openKernelDb } from '../../kernel/src/index.ts';
 import { normalizeSearchIndexText } from '../../platform/src/index.ts';
-import { importCliHistory, scanCliHistoryImport } from '../src/scan/cli-history-import.ts';
+import { deleteImportedCliHistory, importCliHistory, scanCliHistoryImport } from '../src/scan/cli-history-import.ts';
 import { scanLocalHistoryTakeover } from '../src/scan/history-takeover.ts';
 
 describe('CLI history import', () => {
@@ -310,6 +310,15 @@ describe('CLI history import', () => {
         `SELECT COUNT(*) AS count FROM messages_meta_fts_v2 WHERE messages_meta_fts_v2 MATCH ?`,
       ).get(normalizeSearchIndexText('limiter')) as { count: number };
       assert.equal(Number(count.count), 1);
+
+      // Verify deleteImportedCliHistory filters cleanly by projectPath and source through @leaf/store.
+      assert.equal(deleteImportedCliHistory(db.raw, { projectPath: repoCodex }), 1);
+      const afterCodexDelete = db.raw.prepare(
+        `SELECT COUNT(*) AS count FROM messages_meta_fts_v2 WHERE messages_meta_fts_v2 MATCH ?`,
+      ).get(normalizeSearchIndexText('limiter')) as { count: number };
+      assert.equal(Number(afterCodexDelete.count), 0);
+      assert.equal(deleteImportedCliHistory(db.raw, { source: 'claude' }), 1);
+      assert.equal(deleteImportedCliHistory(db.raw), 0);
     } finally {
       db.close();
     }

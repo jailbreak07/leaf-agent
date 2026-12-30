@@ -702,3 +702,22 @@ export { createStoreEmbedResolver, inboxReplayPayload, readInboxReference } from
 
 export * from './turn-context.ts';
 export * from './trace-ro.ts';
+export {
+  createCliHistoryImportStore,
+  deleteImportedMessages,
+  insertImportedFtsFallback,
+  insertImportedMessageIfAbsent,
+  isCliHistoryImportStore,
+  type CliHistoryImportDbLike,
+  type CliHistoryImportSource,
+  type CliHistoryImportStatementLike,
+  type CliHistoryImportStore,
+  type CliHistoryImportStoreOptions,
+  type DeleteImportedMessagesFilter,
+  type ImportedCliHistoryFtsFallbackInput,
+  type ImportedCliHistoryIndexFn,
+  type ImportedCliHistoryIndexPayload,
+  type ImportedCliHistoryMessageInput,
+  type InsertImportedMessageOptions,
+  type InsertImportedMessageResult,
+} from './cli-history-import-rw.ts';
