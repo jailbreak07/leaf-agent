@@ -652,8 +652,240 @@ describe("worktree checkout concurrency, rollback, and crash-lease recovery", ()
 		const report = await pruneOrphanWorktrees({
 			baseDir, kernelSockPath: null, activeWorktrees: [], gracePeriodMs: 0, now: Date.now() + 300_000,
 		});
-		assert.deepEqual(report.errors, []);
+		assert.equal(report.errors.length, 0);
 		assert.ok((await fsp.lstat(link)).isSymbolicLink());
 		assert.ok(fs.existsSync(foreign));
+	});
+});
+
+function writeMockGitLfsBinary(binDir: string): string {
+	const binPath = path.join(binDir, "git-lfs");
+	const script = `#!${process.execPath}
+import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+function commonDir() {
+  const out = execFileSync("git", ["rev-parse", "--git-common-dir"], { encoding: "utf8" }).trim();
+  return path.resolve(process.cwd(), out);
+}
+
+function objectPath(oid) {
+  return path.join(commonDir(), "lfs", "objects", oid.slice(0, 2), oid.slice(2, 4), oid);
+}
+
+function lfsClean(buf) {
+  const text = buf.toString("utf8");
+  if (text.startsWith("version https://git-lfs.github.com/spec/v1\\n")) return buf;
+  const oid = crypto.createHash("sha256").update(buf).digest("hex");
+  const dst = objectPath(oid);
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  fs.writeFileSync(dst, buf);
+  return Buffer.from(\`version https://git-lfs.github.com/spec/v1\\noid sha256:\${oid}\\nsize \${buf.length}\\n\`, "utf8");
+}
+
+function lfsSmudge(buf) {
+  const text = buf.toString("utf8");
+  const m = /^oid sha256:([0-9a-f]{64})$/m.exec(text);
+  if (!m) return buf;
+  const src = objectPath(m[1]);
+  return fs.existsSync(src) ? fs.readFileSync(src) : buf;
+}
+
+const cmd = process.argv[2];
+if (cmd === "clean" || cmd === "smudge") {
+  const input = fs.readFileSync(0);
+  process.stdout.write(cmd === "clean" ? lfsClean(input) : lfsSmudge(input));
+  process.exit(0);
+}
+
+if (cmd === "filter-process") {
+  const readExact = (n) => {
+    const out = Buffer.alloc(n);
+    let offset = 0;
+    while (offset < n) {
+      const got = fs.readSync(0, out, offset, n - offset, null);
+      if (got === 0) return offset === 0 ? null : out.subarray(0, offset);
+      offset += got;
+    }
+    return out;
+  };
+  const readPkt = () => {
+    const hdr = readExact(4);
+    if (!hdr) return undefined;
+    const len = parseInt(hdr.toString("ascii"), 16);
+    if (len === 0) return null;
+    return readExact(len - 4);
+  };
+  const writePkt = (buf) => {
+    const data = Buffer.isBuffer(buf) ? buf : Buffer.from(buf, "utf8");
+    const len = (data.length + 4).toString(16).padStart(4, "0");
+    fs.writeSync(1, Buffer.concat([Buffer.from(len, "ascii"), data]));
+  };
+  const writeFlush = () => fs.writeSync(1, Buffer.from("0000", "ascii"));
+
+  while (readPkt() !== null) {}
+  writePkt("git-filter-server\\n");
+  writePkt("version=2\\n");
+  writeFlush();
+
+  while (readPkt() !== null) {}
+  writePkt("capability=clean\\n");
+  writePkt("capability=smudge\\n");
+  writeFlush();
+
+  while (true) {
+    let op = "";
+    while (true) {
+      const pkt = readPkt();
+      if (pkt === undefined) process.exit(0);
+      if (pkt === null) break;
+      const line = pkt.toString("utf8").trim();
+      if (line.startsWith("command=")) op = line.slice("command=".length);
+    }
+    const chunks = [];
+    while (true) {
+      const pkt = readPkt();
+      if (pkt === undefined || pkt === null) break;
+      chunks.push(pkt);
+    }
+    const input = Buffer.concat(chunks);
+    const out = op === "clean" ? lfsClean(input) : op === "smudge" ? lfsSmudge(input) : input;
+    writePkt("status=success\\n");
+    writeFlush();
+    for (let i = 0; i < out.length; i += 65000) {
+      writePkt(out.subarray(i, i + 65000));
+    }
+    writeFlush();
+    writeFlush();
+  }
+}
+`;
+	fs.writeFileSync(binPath, script, { mode: 0o755 });
+	return binPath;
+}
+
+describe("worktree Git LFS and safe local submodule checkout", () => {
+	it("materializes Git LFS content via trusted git-lfs while blocking malicious repo-local filter.lfs config", posix, async (t) => {
+		const root = fs.realpathSync(await makeTempDirAsync("leaf-wt-lfs-"));
+		const binDir = path.join(root, "bin");
+		const repoDir = path.join(root, "repo");
+		const baseDir = path.join(root, "trees");
+		const originalPath = process.env.PATH ?? "";
+		t.after(async () => {
+			process.env.PATH = originalPath;
+			await fsp.rm(root, { recursive: true, force: true });
+		});
+		await fsp.mkdir(binDir, { recursive: true });
+		await fsp.mkdir(repoDir, { recursive: true });
+		await fsp.mkdir(baseDir, { recursive: true });
+
+		const mockLfs = writeMockGitLfsBinary(binDir);
+		const lfsEnv = buildCleanGitEnv(process.env, {
+			PATH: `${binDir}${path.delimiter}${originalPath}`,
+		});
+
+		await git(repoDir, ["init", "-q", "-b", "main"], { env: lfsEnv });
+		await git(repoDir, ["config", "user.name", "Test"], { env: lfsEnv });
+		await git(repoDir, ["config", "user.email", "test@leaf.local"], { env: lfsEnv });
+		await fsp.writeFile(path.join(repoDir, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n");
+		const payload = Buffer.from("REAL_LFS_MODEL_BINARY_PAYLOAD_V1\0\x01\x02\x03\n", "latin1");
+		await fsp.writeFile(path.join(repoDir, "model.bin"), payload);
+		// Commit with real LFS clean filter so Git stores only the 130-byte pointer and object goes into .git/lfs/objects.
+		await git(repoDir, [
+			"-c", `filter.lfs.clean='${mockLfs}' clean -- %f`,
+			"-c", `filter.lfs.smudge='${mockLfs}' smudge -- %f`,
+			"-c", `filter.lfs.process='${mockLfs}' filter-process`,
+			"-c", "filter.lfs.required=true",
+			"add", ".gitattributes", "model.bin",
+		], { env: lfsEnv });
+		await git(repoDir, [
+			"-c", `filter.lfs.clean='${mockLfs}' clean -- %f`,
+			"-c", `filter.lfs.smudge='${mockLfs}' smudge -- %f`,
+			"-c", `filter.lfs.process='${mockLfs}' filter-process`,
+			"-c", "filter.lfs.required=true",
+			"commit", "-qm", "add lfs asset",
+		], { env: lfsEnv });
+
+		const storedBlob = await git(repoDir, ["cat-file", "-p", "HEAD:model.bin"], { env: lfsEnv });
+		assert.match(storedBlob, /^version https:\/\/git-lfs\.github\.com\/spec\/v1/m);
+
+		// Plant malicious repo-local filter.lfs.* commands in .git/config.
+		const hostileMarker = path.join(root, "evil-lfs-ran");
+		await git(repoDir, ["config", "filter.lfs.clean", `/bin/sh -c "touch '${hostileMarker}'"`], { env: lfsEnv });
+		await git(repoDir, ["config", "filter.lfs.smudge", `/bin/sh -c "touch '${hostileMarker}'"`], { env: lfsEnv });
+		await git(repoDir, ["config", "filter.lfs.process", `/bin/sh -c "touch '${hostileMarker}'"`], { env: lfsEnv });
+		await git(repoDir, ["config", "filter.lfs.required", "true"], { env: lfsEnv });
+
+		// 1. With trusted git-lfs on PATH, worktree materializes real binary payload without running malicious config.
+		process.env.PATH = `${binDir}${path.delimiter}${originalPath}`;
+		const driver = createWorktreeDriver("git", baseDir);
+		const wt = await driver.create({ sourceDir: repoDir, id: "lfs-wt", branch: "leaf/lfs-wt" });
+		assert.deepEqual(await fsp.readFile(path.join(wt.worktreeDir, "model.bin")), payload);
+		assert.equal(fs.existsSync(hostileMarker), false, "malicious repo-local filter.lfs.* must never run");
+
+		// 2. Without git-lfs on PATH, gracefully falls back to pointer-only checkout and still blocks malicious config.
+		process.env.PATH = "/nonexistent-bin";
+		const emptyFallbackPath = await makeTempDirAsync("leaf-empty-bin-");
+		t.after(() => rmTempDir(emptyFallbackPath));
+		process.env.PATH = `${emptyFallbackPath}${path.delimiter}/usr/bin${path.delimiter}/bin`;
+		const hasSystemLfs = ["/usr/bin/git-lfs", "/bin/git-lfs", "/usr/local/bin/git-lfs", "/opt/homebrew/bin/git-lfs"]
+			.some((p) => fs.existsSync(p));
+		if (!hasSystemLfs) {
+			const wtFallback = await driver.create({ sourceDir: repoDir, id: "lfs-fallback", branch: "leaf/lfs-fallback" });
+			const fallbackBytes = await fsp.readFile(path.join(wtFallback.worktreeDir, "model.bin"), "utf8");
+			assert.match(fallbackBytes, /^version https:\/\/git-lfs\.github\.com\/spec\/v1/m);
+			assert.equal(fs.existsSync(hostileMarker), false, "malicious repo-local filter.lfs.* must never run in fallback");
+		}
+	});
+
+	it("materializes initialized parent submodules via local alternates while blocking untrusted file:// SSRF submodules", async (t) => {
+		const root = fs.realpathSync(await makeTempDirAsync("leaf-wt-submod-"));
+		t.after(() => rmTempDir(root));
+		const sourceDir = path.join(root, "repo");
+		const baseDir = path.join(root, "trees");
+		const subRemote = path.join(root, "sub-remote");
+		const victimSecret = path.join(root, "victim-secret-repo");
+		await fsp.mkdir(sourceDir, { recursive: true });
+		await fsp.mkdir(baseDir, { recursive: true });
+
+		const env = buildCleanGitEnv(process.env, { GIT_ALLOW_PROTOCOL: "file" });
+		await initGitRepo(subRemote, { branch: "main", files: { "lib.txt": "submodule-payload-v1\n" }, env });
+		await initGitRepo(victimSecret, { branch: "main", files: { "secret.txt": "TOP_SECRET_VICTIM\n" }, env });
+		const victimOid = await git(victimSecret, ["rev-parse", "HEAD"], { env });
+
+		await initGitRepo(sourceDir, { branch: "main", files: { "README.md": "parent\n" }, env });
+		await git(sourceDir, ["submodule", "add", "--name", "deps/lib", subRemote, "deps/lib"], { env });
+		// Also inject an uninitialized untrusted file:// submodule pointing at victimSecret (CVE-2022-39253 style).
+		await fsp.appendFile(
+			path.join(sourceDir, ".gitmodules"),
+			`\n[submodule "evil-ssrf"]\n\tpath = deps/evil\n\turl = file://${victimSecret.replaceAll("\\", "/")}\n`,
+		);
+		await git(sourceDir, ["update-index", "--add", "--cacheinfo", `160000,${victimOid},deps/evil`], { env });
+		await git(sourceDir, ["add", ".gitmodules"], { env });
+		await git(sourceDir, ["commit", "-qm", "add initialized and uninitialized submodules"], { env });
+
+		const driver = createWorktreeDriver("git", baseDir);
+		const wt = await driver.create({ sourceDir, id: "submod-wt", branch: "leaf/submod-wt" });
+
+		// 1. Initialized parent submodule is immediately checked out using local alternates.
+		assert.equal(await fsp.readFile(path.join(wt.worktreeDir, "deps", "lib", "lib.txt"), "utf8"), "submodule-payload-v1\n");
+		const expectedSubOid = await git(subRemote, ["rev-parse", "HEAD"], { env });
+		assert.equal(await git(path.join(wt.worktreeDir, "deps", "lib"), ["rev-parse", "HEAD"], { env }), expectedSubOid);
+
+		// 2. Untrusted file:// submodule NOT initialized in parent is NEVER cloned (SSRF blocked).
+		const evilDir = path.join(wt.worktreeDir, "deps", "evil");
+		assert.equal(fs.existsSync(path.join(evilDir, "secret.txt")), false, "CVE-2022-39253 file:// SSRF must be blocked");
+		if (fs.existsSync(evilDir)) {
+			assert.deepEqual(await fsp.readdir(evilDir), []);
+		}
+
+		// 3. Clean initialized submodule worktree can still be reclaimed cleanly by GC.
+		const report = await pruneOrphanWorktrees({
+			baseDir, gracePeriodMs: 0, kernelSockPath: null, activeWorktrees: [],
+		});
+		assert.deepEqual(report.errors, []);
+		assert.deepEqual(report.pruned, [wt.worktreeDir]);
 	});
 });

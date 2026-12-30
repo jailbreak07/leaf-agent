@@ -4,6 +4,10 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
+	buildTrustedGitLfsConfigArgs,
+	repoUsesGitLfsSync,
+} from "../../../platform/src/index.ts";
+import {
 	assertNeutralizedGitDriverArgs,
 	buildCleanGitEnv,
 	buildGitArgs,
@@ -24,6 +28,7 @@ const GIT_SUBCOMMANDS_SKIP_DRIVER_NEUTRALIZATION = new Set<string>([
 	"rev-list",
 	"update-ref",
 	"patch-id",
+	"cat-file",
 ]);
 
 async function resolveDriverNeutralizationArgs(
@@ -33,20 +38,30 @@ async function resolveDriverNeutralizationArgs(
 		platform?: NodeJS.Platform;
 		safeDirectory?: boolean;
 		extraConfigArgs?: readonly string[];
+		allowTrustedGitLfs?: boolean;
+		lfsSourceDir?: string;
+		env?: NodeJS.ProcessEnv;
 	},
 ): Promise<string[]> {
 	const subcmd = subArgs[0]?.trim().toLowerCase() ?? "";
 	const registerOnly = subcmd === "worktree" && subArgs[1] === "add" &&
 		subArgs[2] === "--no-checkout" && (subArgs[3] === "--detach" ? subArgs[4] === "--" :
 			subArgs[3] === "-b" && subArgs[5] === "--");
+	const bareInit = subcmd === "init" && subArgs.includes("--bare") && subArgs.includes("--template=");
 	const neutralized =
-		subcmd && !registerOnly && !GIT_SUBCOMMANDS_SKIP_DRIVER_NEUTRALIZATION.has(subcmd)
+		subcmd && !registerOnly && !bareInit && !GIT_SUBCOMMANDS_SKIP_DRIVER_NEUTRALIZATION.has(subcmd)
 			? await assertNeutralizedGitDriverArgs(dir, {
 					platform: options.platform,
 					safeDirectory: options.safeDirectory,
 				})
 			: [];
-	return options.extraConfigArgs?.length ? [...neutralized, ...options.extraConfigArgs] : neutralized;
+	const trustedLfs =
+		options.allowTrustedGitLfs &&
+		repoUsesGitLfsSync(dir, options.lfsSourceDir ? [options.lfsSourceDir] : undefined)
+			? buildTrustedGitLfsConfigArgs(options.platform, options.env ?? process.env)
+			: [];
+	if (!trustedLfs.length && !options.extraConfigArgs?.length) return neutralized;
+	return [...neutralized, ...trustedLfs, ...(options.extraConfigArgs ?? [])];
 }
 
 export interface UntrackedCandidate {
@@ -63,6 +78,8 @@ interface ArchiveGitExecOptions {
 	noOptionalLocks?: boolean;
 	safeDirectory?: boolean;
 	extraConfigArgs?: readonly string[];
+	allowTrustedGitLfs?: boolean;
+	lfsSourceDir?: string;
 	env?: NodeJS.ProcessEnv;
 	timeoutMs?: number;
 }

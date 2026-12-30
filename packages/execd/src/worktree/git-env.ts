@@ -107,6 +107,7 @@ export function buildGitArgs(
 		"-c", "core.alternateRefsCommand=",
 		"-c", `core.sshCommand=${safeNoop}`,
 		"-c", "protocol.allow=never",
+		"-c", "protocol.file.allow=never",
 		"-c", "protocol.ext.allow=never",
 		"-c", "diff.external=",
 		"-c", "submodule.recurse=false",

@@ -303,8 +303,12 @@ export async function issueHistory(
   return result;
 }
 
-async function cleanTree(repo: string, incoming?: ReadonlySet<string>) {
-  const status = await runSafeGit(repo, REVIEW_STATUS_ARGS);
+async function cleanTree(repo: string, incoming?: ReadonlySet<string>, lfsEnv?: NodeJS.ProcessEnv) {
+  const status = await runSafeGit(repo, REVIEW_STATUS_ARGS, {
+    timeoutMs: 10_000,
+    allowTrustedGitLfs: true,
+    lfsEnv,
+  });
   if (!status.ok || status.truncatedBytes) return false;
   if (!status.stdout.length) return true;
   if (!incoming) return false;
@@ -363,6 +367,7 @@ export type MergeReviewResult =
   | {
       ok: false;
       reason: 'invalid' | 'target-branch' | 'dirty' | 'constraint' | 'conflict' | 'identity' | 'signing' | 'sensitive';
+      detail?: string;
       conflictFiles?: string[];
       sensitiveHiddenCount?: number;
     };
@@ -433,7 +438,8 @@ export async function mergeReview(
     'config', '--includes', '--name-only', '--get-regexp', '^branch\\..*\\.mergeoptions$',
   ]);
   if (config.exitCode !== 1 || config.timedOut || config.stdout.length) return { ok: false, reason: 'constraint' };
-  if (worktreeReal && !await cleanTree(worktreeReal)) return { ok: false, reason: 'dirty' };
+  const lfsEnv = ctx.env ?? process.env;
+  if (worktreeReal && !await cleanTree(worktreeReal, undefined, lfsEnv)) return { ok: false, reason: 'dirty' };
   let destination = head;
   if (review.base !== targetHead) {
     const result = await runSafeGit(repo, [
@@ -493,7 +499,7 @@ export async function mergeReview(
   }
   const incoming = new Set(entries.flatMap(entry => [entry.pathBytes, entry.oldPathBytes].filter(Boolean) as Buffer[])
     .map(pathBuf => pathBuf.toString('latin1')));
-  if (!await cleanTree(repo, incoming)) return { ok: false, reason: 'dirty' };
+  if (!await cleanTree(repo, incoming, lfsEnv)) return { ok: false, reason: 'dirty' };
   let landed = head;
   if (review.base !== targetHead || mode === 'squash') {
     const commit = await createReviewCommit(repo, destination, targetHead, head, ctx.env ?? process.env, {
@@ -515,7 +521,7 @@ export async function mergeReview(
   if (!await checkedOut(repo, target, targetHead)) {
     return { ok: false, reason: 'constraint' };
   }
-  if (!await cleanTree(repo, incoming)) {
+  if (!await cleanTree(repo, incoming, lfsEnv)) {
     return { ok: false, reason: 'dirty' };
   }
   // Write before moving HEAD. Readers additionally require reachability, so
@@ -529,7 +535,7 @@ export async function mergeReview(
     if (entries.some(isGitlink) && (!await checkedOut(repo, target, targetHead) || operationInProgress(repoCommonDir))) return false;
     const merged = await runSafeGit(repo, [
       'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', '--no-edit', landed,
-    ], { neutralizeDrivers: true, timeoutMs: 30_000 });
+    ], { neutralizeDrivers: true, allowTrustedGitLfs: true, lfsEnv, timeoutMs: 30_000 });
     return merged.ok || await checkedOut(repo, target, landed);
   });
   if (failure) {
