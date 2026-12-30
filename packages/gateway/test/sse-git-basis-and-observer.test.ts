@@ -10,15 +10,13 @@ import { performance } from 'node:perf_hooks';
 import { afterEach, describe, it } from 'node:test';
 import { openKernelDb } from '../../kernel/src/index.ts';
 import { buildHardenedGitPrefixArgs, clearHardenedGitCache, readFastGitHeadBasisSync, runHardenedGit } from '../../platform/src/index.ts';
-import { GatewayAuth } from '../src/auth.ts';
-import { loadGatewayConfig } from '../src/config.ts';
 import { GatewayRoStore } from '../src/index.ts';
-import type { RouteContext } from '../src/routes/context.ts';
 import { handleSyncAndSse, getSyncResponseCacheStats, invalidateSyncReadDomains, LIVE_TURN_ROOM_REFRESH_COOLDOWN_MS, MAX_ACTIVE_LIVE_ACTORS, publishLiveEvent, publishSettingsUpdated, RUNNING_ACTORS_SQL } from '../src/routes/sync-and-sse.ts';
 import { buildCompatBootstrap, buildCompatSyncResponse } from '../src/routes/sync-vnext-compat.ts';
 import { clearActorWorkBasisCache, GIT_WORK_BASIS_IDLE_TTL_MS, GIT_WORK_BASIS_RUNNING_TTL_MS } from '../src/routes/sync-vnext-mappers.ts';
 import { sleep, waitFor } from './helpers/async.ts';
 import { FakeSseResponse, fetchJson } from './helpers/http.ts';
+import { createTestRouteContext } from './helpers/route-context.ts';
 import { startGatewayStack } from './helpers/stack.ts';
 import { makeTmpDir, writeJson } from './helpers/tmp.ts';
 
@@ -823,25 +821,13 @@ describe("Unified SSE data_version observer and 32-worktree SWR polling", () => 
       fs.mkdirSync(tracesDir, { recursive: true });
       const kdb = openKernelDb(dbPath);
       const store = new GatewayRoStore({ dbPath, tracesDir });
-      const config = loadGatewayConfig({
-        stateDbPath: dbPath,
-        tracesDir,
-        socketPath: path.join(dir, 'kernel.sock'),
-        ssePollMs: 50,
-        sseHeartbeatMs: 60_000,
-        requireAuth: false,
-      });
-      const ctx: RouteContext = {
-        config,
+      const ctx = createTestRouteContext({
         store,
+        dbPath,
+        tracesDir,
         env: { LEAF_AUTH_MODE: 'none' },
-        auth: new GatewayAuth(config),
-        activeSseCloseFns: new Set(),
-        bridge: {} as RouteContext['bridge'],
-        adapters: {} as RouteContext['adapters'],
-        startedAt: Date.now(),
-        settingsOverlay: new Map(),
-      };
+        config: { ssePollMs: 50, sseHeartbeatMs: 60_000, requireAuth: false },
+      });
 
       t.mock.timers.enable({ apis: ['setInterval'] });
 
@@ -949,25 +935,14 @@ describe("Unified SSE data_version observer and 32-worktree SWR polling", () => 
         .prepare(`INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('root', 'root', 'Root', 'running', ?)`)
         .run(now);
       const store = new GatewayRoStore({ dbPath, tracesDir });
-      const config = loadGatewayConfig({
-        stateDbPath: dbPath,
-        tracesDir,
-        socketPath: path.join(dir, 'kernel.sock'),
-        requireAuth: false,
-        ssePollMs: 50,
-        sseHeartbeatMs: 60_000,
-      });
-      const ctx: RouteContext = {
-        config,
+      const ctx = createTestRouteContext({
         store,
-        bridge: {} as RouteContext['bridge'],
-        adapters: {} as RouteContext['adapters'],
-        auth: new GatewayAuth(config),
-        activeSseCloseFns: new Set<() => void>(),
+        dbPath,
+        tracesDir,
         startedAt: now,
-        settingsOverlay: new Map<string, unknown>(),
         env: { LEAF_AUTH_MODE: 'none' },
-      };
+        config: { requireAuth: false, ssePollMs: 50, sseHeartbeatMs: 60_000 },
+      });
 
       try {
         // Prime hub at initial epoch A with 0 SSE subscribers

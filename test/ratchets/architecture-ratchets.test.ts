@@ -4413,4 +4413,54 @@ export const blockOnly = 2;
       `Found forbidden SQLite/Kernel table access in packages/platform/src/ (relocate read-only SQL into @leaf/store):\n${violations.join('\n')}`,
     );
   });
+
+  it('(v) forbids UNSUPPORTED_OP test-only error-swallowing branches and comments in packages/gateway/src/routes/**/*.ts', () => {
+    const routesDir = path.join(PACKAGES_DIR, 'gateway', 'src', 'routes');
+    const routeFiles = walkCodeFiles(routesDir).filter((f) => f.endsWith('.ts'));
+    assert.ok(routeFiles.length > 0, 'Expected .ts files in packages/gateway/src/routes/');
+
+    const findUnsupportedOpBackdoors = (source: string): Array<{ line: number; detail: string }> => {
+      const hits: Array<{ line: number; detail: string }> = [];
+      const lines = source.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i += 1) {
+        const lineText = lines[i] ?? '';
+        if (/\bUNSUPPORTED_OP\b/.test(lineText)) {
+          hits.push({ line: i + 1, detail: `UNSUPPORTED_OP reference: ${lineText.trim().slice(0, 120)}` });
+        } else if (/\blightweight\s+mock\s+tests?\b/i.test(lineText)) {
+          hits.push({ line: i + 1, detail: `mock-test backdoor comment: ${lineText.trim().slice(0, 120)}` });
+        }
+      }
+      return hits;
+    };
+
+    // Self-check: catches both UNSUPPORTED_OP branches and legacy mock-test comments while allowing normal error handling.
+    assert.equal(
+      findUnsupportedOpBackdoors("if (!canPatch && msg === 'UNSUPPORTED_OP') continue;").length,
+      1,
+    );
+    assert.equal(
+      findUnsupportedOpBackdoors('// Allow legacy lightweight mock tests where only upsertActor is stubbed').length,
+      1,
+    );
+    assert.equal(
+      findUnsupportedOpBackdoors(
+        "const unsupportedOption = /unsupported_option/i;\nthrow makeSettingsError(502, 'ACTOR_SYNC_FAILED', msg);",
+      ).length,
+      0,
+    );
+
+    const violations: string[] = [];
+    for (const file of routeFiles) {
+      const raw = readFileUtf8(file);
+      for (const hit of findUnsupportedOpBackdoors(raw)) {
+        violations.push(`  - ${relPath(file)}:${hit.line} (${hit.detail})`);
+      }
+    }
+
+    assert.equal(
+      violations.length,
+      0,
+      `Found forbidden UNSUPPORTED_OP / mock-test error-swallowing backdoor in packages/gateway/src/routes/:\n${violations.join('\n')}`,
+    );
+  });
 });

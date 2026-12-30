@@ -47,6 +47,7 @@ import { publishLiveEvent, RELEASE_CANARY_ACTOR_ID } from '../src/routes/sync-an
 import { RuntimeSettingsStore } from '../src/settings-store.ts';
 import { makeNode } from './helpers/bridge.ts';
 import { fetchJson, sendRawHttpRequest } from './helpers/http.ts';
+import { createTestRouteContext } from './helpers/route-context.ts';
 import { startGatewayStack, type GatewayStackHandle } from './helpers/stack.ts';
 import { makeTmpDir, writeJson } from './helpers/tmp.ts';
 
@@ -335,7 +336,7 @@ describe('S2: runtime settings propagation, __leaf_release_canary__ isolation, a
     }
   });
 
-  it('PUT /api/settings fails closed when bridge.upsertActor rejects with UNSUPPORTED_OP and succeeds with contract-backed actor persistence', async () => {
+  it('PUT/POST/PATCH /api/settings fail closed when bridge.upsertActor rejects with UNSUPPORTED_OP or transport errors and succeed with contract-backed actor persistence', async () => {
     const beforeModel = gw.store.getAgent('agent1')?.model ?? null;
     const beforeSettings = await fetchJson<{ settings?: Record<string, unknown> }>(`${baseUrl}/api/settings`);
     const prevRootRuntime = beforeSettings.body.settings?.rootRuntime;
@@ -343,23 +344,44 @@ describe('S2: runtime settings propagation, __leaf_release_canary__ isolation, a
     const origPatch = gw.bridge.patchActor;
     const origUpsert = gw.bridge.upsertActor;
     try {
-      (gw.bridge as { patchActor?: typeof gw.bridge.patchActor }).patchActor = undefined;
-      (gw.bridge as { upsertActor: typeof gw.bridge.upsertActor }).upsertActor = async () => {
-        throw new Error('UNSUPPORTED_OP');
-      };
+      const failureCases: Array<{
+        method: 'PUT' | 'POST' | 'PATCH';
+        body: Record<string, unknown>;
+        errorMessage: string;
+      }> = [
+        { method: 'PUT', body: { settings: { rootRuntime: 'codex-cli' } }, errorMessage: 'UNSUPPORTED_OP' },
+        { method: 'POST', body: { key: 'rootRuntime', value: 'codex-cli' }, errorMessage: 'UNSUPPORTED_OP' },
+        { method: 'PATCH', body: { rootRuntime: 'codex-cli' }, errorMessage: 'UNSUPPORTED_OP' },
+        { method: 'POST', body: { settings: { rootRuntime: 'codex-cli' } }, errorMessage: 'KERNEL_WRITE_TIMEOUT' },
+        { method: 'PATCH', body: { settings: { rootRuntime: 'codex-cli' } }, errorMessage: 'KERNEL_WRITE_TIMEOUT' },
+      ];
 
-      const failRes = await fetchJson<{ code?: string; error?: { code?: string } | string }>(`${baseUrl}/api/settings`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ settings: { rootRuntime: 'codex-cli' } }),
-      });
-      assert.equal(failRes.status, 502);
-      const failCode =
-        failRes.body.code ?? (typeof failRes.body.error === 'object' ? failRes.body.error?.code : undefined);
-      assert.equal(failCode, 'ACTOR_SYNC_FAILED');
-      assert.equal(gw.store.getAgent('agent1')?.model ?? null, beforeModel);
-      const afterFailSettings = await fetchJson<{ settings?: Record<string, unknown> }>(`${baseUrl}/api/settings`);
-      assert.equal(afterFailSettings.body.settings?.rootRuntime, prevRootRuntime);
+      for (const tc of failureCases) {
+        (gw.bridge as { patchActor?: typeof gw.bridge.patchActor }).patchActor = undefined;
+        (gw.bridge as { upsertActor: typeof gw.bridge.upsertActor }).upsertActor = async () => {
+          throw new Error(tc.errorMessage);
+        };
+
+        const failRes = await fetchJson<{ code?: string; error?: { code?: string; message?: string } | string }>(
+          `${baseUrl}/api/settings`,
+          {
+            method: tc.method,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(tc.body),
+          },
+        );
+        assert.equal(
+          failRes.status,
+          502,
+          `${tc.method} /api/settings must surface 502 instead of fake 200 when bridge.upsertActor throws ${tc.errorMessage}`,
+        );
+        const failCode =
+          failRes.body.code ?? (typeof failRes.body.error === 'object' ? failRes.body.error?.code : undefined);
+        assert.equal(failCode, 'ACTOR_SYNC_FAILED');
+        assert.equal(gw.store.getAgent('agent1')?.model ?? null, beforeModel);
+        const afterFailSettings = await fetchJson<{ settings?: Record<string, unknown> }>(`${baseUrl}/api/settings`);
+        assert.equal(afterFailSettings.body.settings?.rootRuntime, prevRootRuntime);
+      }
     } finally {
       (gw.bridge as { patchActor?: typeof gw.bridge.patchActor }).patchActor = origPatch;
       (gw.bridge as { upsertActor: typeof gw.bridge.upsertActor }).upsertActor = origUpsert;
@@ -1175,18 +1197,19 @@ describe('Track A: Gateway verify-provider Proxy, Real Suggested Workspace & Loo
     assert.equal(gw.store.getAgent('root')?.work_dir, fs.realpathSync(dirC));
 
     // 4. Direct syncActorsForRuntimeSettings MUST NOT swallow patchActor failures
-    const mockCtx = {
-      store: { listAgents: () => ({ agents: [{ id: 'root', kind: 'root', work_dir: dirA }] }) },
-      bridge: {
+    const failSyncCtx = createTestRouteContext({
+      store: gw.store,
+      dbPath: path.join(tmpDir, 'data', 'state.db'),
+      tracesDir: path.join(tmpDir, 'data', 'traces'),
+      bridgeOverrides: {
         patchActor: async () => {
           throw new Error('kernel write failed');
         },
       },
-      settingsOverlay: new Map(),
-      env: process.env,
-    } as unknown as Parameters<typeof syncActorsForRuntimeSettings>[0];
+      env: { ...process.env, HOME: fakeHome },
+    });
     await assert.rejects(
-      () => syncActorsForRuntimeSettings(mockCtx, { workspaceDir: dirB }),
+      () => syncActorsForRuntimeSettings(failSyncCtx, { workspaceDir: dirB }),
       (err: unknown) => err instanceof Error && /kernel write failed/.test(err.message),
     );
   });

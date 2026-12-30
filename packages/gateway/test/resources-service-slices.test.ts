@@ -10,6 +10,7 @@ import {
   collectResourcesTelemetry,
   type ResourcesTelemetryProbes,
 } from '../src/routes/resources.ts';
+import { createTestRouteContext } from './helpers/route-context.ts';
 import { makeTmpDir } from './helpers/tmp.ts';
 
 async function withIsolatedResourcesCtx(
@@ -22,11 +23,13 @@ async function withIsolatedResourcesCtx(
   const kdb = openKernelDb(dbPath);
   kdb.close();
   const store = new GatewayRoStore({ dbPath, tracesDir, buildId: 'res-slices-test' });
-  const fakeCtx = {
-    config: { stateDbPath: dbPath, socketPath: path.join(dir, 'missing.sock'), workFileRoots: [dir] },
+  const fakeCtx = createTestRouteContext({
     store,
+    dbPath,
+    tracesDir,
+    config: { socketPath: path.join(dir, 'missing.sock'), workFileRoots: [dir] },
     eventLoopDelay: undefined,
-  } as unknown as RouteContext;
+  });
   try {
     await fn(fakeCtx);
   } finally {

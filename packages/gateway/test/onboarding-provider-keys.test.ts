@@ -10,7 +10,6 @@ import { PolicyStore } from '../../platform/src/index.ts';
 import { resolveModelProviderFromEnv, resolveProviderForActorModel } from '../../runner/src/host-turn-env.ts';
 import { resolveCandidateAgentTypes } from '../../node/src/index.ts';
 import { getCliOnboardingFallbackCommand } from '../src/routes/onboarding-cli-actions.ts';
-import type { RouteContext } from '../src/routes/context.ts';
 import {
   probeProviderEndpoint,
   readMergedSettings,
@@ -19,7 +18,9 @@ import {
 import { defaultMaxConcurrent } from '../src/routes/runner-concurrency.ts';
 import { applyRuntimeModeToActorModel } from '../src/routes/settings.ts';
 import { GatewayServer, startGateway } from '../src/server.ts';
+import { RuntimeSettingsStore } from '../src/settings-store.ts';
 import { fetchJson, postJson } from './helpers/http.ts';
+import { createIsolatedRouteContext } from './helpers/route-context.ts';
 import { startGatewayStack } from './helpers/stack.ts';
 import { makeTmpDir, writeJson } from './helpers/tmp.ts';
 
@@ -1833,14 +1834,21 @@ describe('read-only settings provider catalog', () => {
 
     // File-backed readMergedSettings fallback reads settings.json even when RouteContext omits settingsStore
     const directDir = makeTmpDir('leaf-merged-settings-file-');
-    t.after(() => fs.rmSync(directDir, { recursive: true, force: true }));
     const directSettingsPath = path.join(directDir, 'settings.json');
+    const staleStoreSettingsPath = path.join(directDir, 'stale-store-settings.json');
     writeJson(directSettingsPath, { onboardingCompleted: true, rootRuntime: 'api', 'model.root': 'gpt-5' });
-    const mergedFromDisk = readMergedSettings({
+    writeJson(staleStoreSettingsPath, { staleStubKey: 'ignored' });
+    const isolated = createIsolatedRouteContext({
+      dir: directDir,
       config: { settingsPath: directSettingsPath },
       settingsOverlay: new Map([['theme', 'dark']]),
-      store: { getSettings: () => ({ staleStubKey: 'ignored' }) },
-    } as unknown as RouteContext);
+      storeSettingsStore: new RuntimeSettingsStore(staleStoreSettingsPath),
+    });
+    t.after(() => {
+      isolated.cleanup();
+      fs.rmSync(directDir, { recursive: true, force: true });
+    });
+    const mergedFromDisk = readMergedSettings(isolated.ctx);
     assert.equal(mergedFromDisk.onboardingCompleted, true);
     assert.equal(mergedFromDisk['model.root'], 'gpt-5');
     assert.equal(mergedFromDisk.theme, 'dark');

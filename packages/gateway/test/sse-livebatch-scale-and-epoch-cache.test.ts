@@ -7,13 +7,11 @@ import { performance } from 'node:perf_hooks';
 import { describe, it, type TestContext } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { openKernelDb } from '../../kernel/src/index.ts';
-import { GatewayAuth } from '../src/auth.ts';
-import { loadGatewayConfig } from '../src/config.ts';
 import { GatewayRoStore } from '../src/ro-store.ts';
-import type { RouteContext } from '../src/routes/context.ts';
 import { handleSyncAndSse, publishLiveEvent } from '../src/routes/sync-and-sse.ts';
 import { buildCompatSyncResponse, toCompatSyncActions } from '../src/routes/sync-vnext-compat.ts';
 import { FakeSseResponse } from './helpers/http.ts';
+import { createTestRouteContext } from './helpers/route-context.ts';
 import { makeTmpEnv } from './helpers/tmp.ts';
 
 interface ParsedLiveEvent {
@@ -56,25 +54,13 @@ function createFixture(t: TestContext, prefix: string) {
   const { dir, dbPath, tracesDir } = makeTmpEnv(prefix);
   const db = openKernelDb(dbPath);
   const store = new GatewayRoStore({ dbPath, tracesDir });
-  const config = loadGatewayConfig({
-    stateDbPath: dbPath,
-    tracesDir,
-    socketPath: path.join(dir, 'kernel.sock'),
-    ssePollMs: 60_000,
-    sseHeartbeatMs: 60_000,
-    requireAuth: false,
-  });
-  const ctx: RouteContext = {
-    config,
+  const ctx = createTestRouteContext({
     store,
+    dbPath,
+    tracesDir,
     env: {},
-    auth: new GatewayAuth(config),
-    activeSseCloseFns: new Set(),
-    bridge: {} as RouteContext['bridge'],
-    adapters: {} as RouteContext['adapters'],
-    startedAt: Date.now(),
-    settingsOverlay: new Map(),
-  };
+    config: { ssePollMs: 60_000, sseHeartbeatMs: 60_000, requireAuth: false },
+  });
   t.after(() => {
     for (const close of [...ctx.activeSseCloseFns]) close();
     store.close();

@@ -312,7 +312,7 @@ describe('Gateway P1-5, P2-1, P2-2, P2-4 regressions', () => {
     });
     const store = stack.gateway.store;
 
-    const ctx = {
+    const ctx: RouteContext = {
       config: stack.gateway.config,
       env: { LEAF_MODE: 'local' },
       store,
@@ -322,7 +322,7 @@ describe('Gateway P1-5, P2-1, P2-2, P2-4 regressions', () => {
       startedAt: Date.now(),
       settingsOverlay: new Map(),
       activeSseCloseFns: new Set(),
-    } as RouteContext;
+    };
 
     const warmDomains = async () => {
       for (const domain of ['bootstrap', 'sync', 'feed', 'issues', 'agents', 'overview'] as const) {

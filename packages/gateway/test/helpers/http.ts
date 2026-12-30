@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import net from 'node:net';
-import type { RouteContext } from '../../src/routes/context.ts';
 import { handleStaticAndFallback } from '../../src/routes/static-console.ts';
+import { createIsolatedRouteContext } from './route-context.ts';
 
 export interface ParsedSseEvent {
   id: string | null;
@@ -259,9 +259,11 @@ export async function withStaticServer(
   fn: (baseUrl: string) => Promise<void>,
   opts: { requireAuth?: boolean } = {},
 ): Promise<void> {
-  const ctx = {
+  const isolated = createIsolatedRouteContext({
+    prefix: 'leaf-gw-static-',
     config: { consoleDistDir, requireAuth: opts.requireAuth ?? false },
-  } as unknown as RouteContext;
+  });
+  const { ctx } = isolated;
 
   const server = http.createServer((req, res) => {
     const method = req.method ?? 'GET';
@@ -298,5 +300,6 @@ export async function withStaticServer(
     await fn(baseUrl);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    isolated.cleanup();
   }
 }
