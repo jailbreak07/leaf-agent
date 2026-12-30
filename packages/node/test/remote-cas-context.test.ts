@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { openKernelDb } from '../../kernel/src/index.ts';
 import { DEFAULT_MAX_USER_PROFILE_TOKENS } from '../../store/src/index.ts';
+import { LocalCasBlobStore, computeSha256 } from '../src/blob-store.ts';
 import { remoteContextAsync } from '../src/remote-cas-context.ts';
 
 function estimateTokens(text: string): number {
@@ -121,6 +122,105 @@ describe('remoteContextAsync <user-profile> and <memory> rendering', () => {
       assert.ok(match[0].includes('ctx show note-prof-huge'));
     } finally {
       db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts IM attachments inside symlinked parent attachmentsDir via realpath parity while still rejecting symlink escapes and symlinked attachmentsDir itself', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-remote-cas-att-sym-'));
+    try {
+      // Simulate macOS /var -> /private/var symlinked parent directory containing a real attachments directory.
+      const realParent = path.join(dir, 'private-var');
+      const symParent = path.join(dir, 'var');
+      const realAttachmentsDir = path.join(realParent, 'attachments');
+      const configuredAttachmentsDir = path.join(symParent, 'attachments');
+      const casDir = path.join(dir, 'cas');
+      const uploadsDir = path.join(dir, 'uploads');
+      fs.mkdirSync(realAttachmentsDir, { recursive: true });
+      fs.mkdirSync(uploadsDir, { recursive: true });
+      fs.symlinkSync(realParent, symParent, 'dir');
+
+      const pngBytes = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        'base64',
+      );
+      const pngSha = computeSha256(pngBytes);
+      const portableName = 'msgK2aB_cD_eF_a1b2c3d4_1_Screenshot_2026_1.png';
+      const realFilePath = path.join(fs.realpathSync(realAttachmentsDir), portableName);
+      fs.writeFileSync(realFilePath, pngBytes);
+
+      const outsideFile = path.join(dir, 'outside-secret.png');
+      fs.writeFileSync(outsideFile, pngBytes);
+      fs.symlinkSync(outsideFile, path.join(realAttachmentsDir, 'escaped.png'));
+      fs.linkSync(outsideFile, path.join(realAttachmentsDir, 'hardlinked.png'));
+
+      const store = {
+        cas: new LocalCasBlobStore(casDir),
+        excluded: [],
+        uploadsDir,
+        attachmentsDir: configuredAttachmentsDir,
+      };
+
+      // 1. IM adapter recorded fs.realpathSync(attachmentsDir) while store uses symlinked parent path -> succeeds.
+      const fromReal = await remoteContextAsync(
+        {
+          actorId: 'w-remote',
+          kind: 'worker',
+          attachments: [{ kind: 'image', name: 'Screenshot 2026 (1)..png', localPath: realFilePath, sha256: pngSha }],
+        },
+        undefined,
+        store,
+      );
+      assert.equal(fromReal.attachments?.length, 1);
+      assert.equal(fromReal.attachments?.[0]?.kind, 'image');
+      assert.equal(fromReal.attachments?.[0]?.sha256, pngSha);
+
+      // 2. Configured path under symlinked parent also succeeds.
+      const fromConfigured = await remoteContextAsync(
+        {
+          actorId: 'w-remote',
+          kind: 'worker',
+          attachments: [{ kind: 'image', localPath: path.join(configuredAttachmentsDir, portableName), sha256: pngSha }],
+        },
+        undefined,
+        store,
+      );
+      assert.equal(fromConfigured.attachments?.length, 1);
+      assert.equal(fromConfigured.attachments?.[0]?.sha256, pngSha);
+
+      // 3. Symlink file escaping outside realpath(attachmentsDir), hardlinked file, and outside path MUST reject.
+      for (const badPath of [
+        path.join(fs.realpathSync(realAttachmentsDir), 'escaped.png'),
+        path.join(configuredAttachmentsDir, 'escaped.png'),
+        path.join(fs.realpathSync(realAttachmentsDir), 'hardlinked.png'),
+        outsideFile,
+      ]) {
+        await assert.rejects(
+          remoteContextAsync(
+            { actorId: 'w-remote', kind: 'worker', attachments: [{ kind: 'image', localPath: badPath }] },
+            undefined,
+            store,
+          ),
+          /remote_cas_invalid_attachment/,
+        );
+      }
+
+      // 4. Directly symlinked attachmentsDir itself (not merely a symlinked parent) MUST still reject.
+      const directSymlinkAttachments = path.join(dir, 'sym-attachments-leaf');
+      fs.symlinkSync(realAttachmentsDir, directSymlinkAttachments, 'dir');
+      await assert.rejects(
+        remoteContextAsync(
+          {
+            actorId: 'w-remote',
+            kind: 'worker',
+            attachments: [{ kind: 'image', localPath: path.join(directSymlinkAttachments, portableName), sha256: pngSha }],
+          },
+          undefined,
+          { ...store, attachmentsDir: directSymlinkAttachments },
+        ),
+        /remote_cas_invalid_attachment/,
+      );
+    } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

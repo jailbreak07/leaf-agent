@@ -9,6 +9,12 @@ import {
   KernelServer,
   openKernelDb,
 } from '../../kernel/src/index.ts';
+import {
+  DINGTALK_TOPIC_ROBOT,
+  DingTalkAdapter,
+  type DingTalkWebSocketLike,
+} from '../../adapter-dingtalk/src/index.ts';
+import type { ImInboundMessage } from '../src/index.ts';
 import { GatewayServer, startGateway } from '../src/index.ts';
 import { sniffAttachmentImageMime } from '../src/routes/uploads.ts';
 import { fetchJson } from './helpers/http.ts';
@@ -287,6 +293,161 @@ describe('Gateway read-only attachment route GET /api/attachments/:file', () => 
       assert.equal(okRes.status, 200);
       assert.deepEqual(Buffer.from(await okRes.arrayBuffer()), SAMPLE_PNG);
     } finally {
+      await stack.cleanup();
+    }
+  });
+
+  it('serves DingTalk inbound attachments with Base64 msgId and tricky original filenames with HTTP 200 for both image previews and signed file downloads', async () => {
+    const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n', 'utf8');
+    let attachmentsDir = '';
+    const stack = await startGatewayStack({
+      prefix: 'leaf-att-dt-e2e-',
+      gatewayOptions: (paths) => {
+        attachmentsDir = path.join(paths.dir, 'attachments');
+        fs.mkdirSync(attachmentsDir, { recursive: true });
+        return {
+          attachmentsDir,
+          policyFilePath: path.join(paths.dir, 'policy.json'),
+          requireAuth: false,
+          outbound: { pollMs: 60_000 },
+        };
+      },
+    });
+    const listeners = new Map<string, Set<(ev: unknown) => void>>();
+    const mockWs: DingTalkWebSocketLike = {
+      readyState: 0,
+      addEventListener(type, fn) {
+        let s = listeners.get(type);
+        if (!s) { s = new Set(); listeners.set(type, s); }
+        s.add(fn);
+      },
+      removeEventListener(type, fn) {
+        listeners.get(type)?.delete(fn);
+      },
+      send() {},
+      close() {
+        mockWs.readyState = 3;
+      },
+    };
+    const emitWs = (type: string, ev: unknown) => {
+      for (const fn of listeners.get(type) ?? []) fn(ev);
+    };
+    const inbound: ImInboundMessage[] = [];
+    const adapter = new DingTalkAdapter({
+      clientId: 'ding_gw_att_01',
+      clientSecret: ['dt', 'gw', 'att', 'sec'].join('-'),
+      ownerStaffId: 'staff-gw-1',
+      attachmentsDir,
+      fetchImpl: async (input, init) => {
+        const u = String(input);
+        if (u.endsWith('/v1.0/gateway/connections/open')) {
+          return new Response(JSON.stringify({ endpoint: 'wss://wss.example.test/connect', ticket: 't1' }), { status: 200 });
+        }
+        if (u.endsWith('/v1.0/oauth2/accessToken')) {
+          return new Response(JSON.stringify({ accessToken: 'tok-1', expireIn: 7200 }), { status: 200 });
+        }
+        if (u.endsWith('/v1.0/robot/messageFiles/download')) {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { downloadCode?: string };
+          return new Response(JSON.stringify({ downloadUrl: `https://files.example.test/${body.downloadCode}` }), { status: 200 });
+        }
+        if (u === 'https://files.example.test/code-img') {
+          return new Response(SAMPLE_PNG, { status: 200, headers: { 'content-type': 'image/png' } });
+        }
+        if (u === 'https://files.example.test/code-pdf') {
+          return new Response(pdfBytes, { status: 200, headers: { 'content-type': 'application/pdf' } });
+        }
+        throw new Error(`Unexpected URL: ${u}`);
+      },
+      webSocketFactory: () => {
+        setTimeout(() => { mockWs.readyState = 1; emitWs('open', {}); }, 2);
+        return mockWs;
+      },
+    });
+    try {
+      await adapter.start({
+        onInbound: async (msg) => {
+          inbound.push(msg);
+          return { inboxSeq: inbound.length, syncSeq: inbound.length };
+        },
+        resolveRoute: async () => ({ targetActorId: 'root', readUrgency: 'now' }),
+      });
+      await new Promise((r) => setTimeout(r, 15));
+
+      emitWs('message', {
+        data: JSON.stringify({
+          type: 'CALLBACK',
+          headers: { topic: DINGTALK_TOPIC_ROBOT, messageId: 'cb-img-1' },
+          data: JSON.stringify({
+            msgId: 'msgK2aB+cD/eF==',
+            msgtype: 'picture',
+            conversationType: '1',
+            conversationId: 'cid-gw-1',
+            senderStaffId: 'staff-gw-1',
+            content: { downloadCode: 'code-img' },
+          }),
+        }),
+      });
+      emitWs('message', {
+        data: JSON.stringify({
+          type: 'CALLBACK',
+          headers: { topic: DINGTALK_TOPIC_ROBOT, messageId: 'cb-file-1' },
+          data: JSON.stringify({
+            msgId: 'msgZ9yX+wV/uT==',
+            msgtype: 'file',
+            conversationType: '1',
+            conversationId: 'cid-gw-1',
+            senderStaffId: 'staff-gw-1',
+            content: { downloadCode: 'code-img', fileName: 'Screenshot 2026 (1)..png' },
+          }),
+        }),
+      });
+      emitWs('message', {
+        data: JSON.stringify({
+          type: 'CALLBACK',
+          headers: { topic: DINGTALK_TOPIC_ROBOT, messageId: 'cb-pdf-1' },
+          data: JSON.stringify({
+            msgId: 'msgP1qR+sT/uV==',
+            msgtype: 'file',
+            conversationType: '1',
+            conversationId: 'cid-gw-1',
+            senderStaffId: 'staff-gw-1',
+            content: { downloadCode: 'code-pdf', fileName: 'Quarterly (2026)..pdf' },
+          }),
+        }),
+      });
+
+      const deadline = Date.now() + 5_000;
+      while (inbound.length < 3 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      assert.equal(inbound.length, 3);
+
+      const base = stack.baseUrl;
+      const picDisk = path.basename(inbound[0]!.attachments![0]!.localPath!);
+      const picRes = await fetch(`${base}/api/attachments/${encodeURIComponent(picDisk)}`);
+      assert.equal(picRes.status, 200);
+      assert.equal(picRes.headers.get('content-type'), 'image/png');
+      assert.deepEqual(Buffer.from(await picRes.arrayBuffer()), SAMPLE_PNG);
+
+      const screenshotAtt = inbound[1]!.attachments![0]!;
+      const screenshotDisk = path.basename(screenshotAtt.localPath!);
+      const screenshotPreview = await fetch(`${base}/api/attachments/${encodeURIComponent(screenshotDisk)}`);
+      assert.equal(screenshotPreview.status, 200);
+      assert.equal(screenshotPreview.headers.get('content-type'), 'image/png');
+      assert.deepEqual(Buffer.from(await screenshotPreview.arrayBuffer()), SAMPLE_PNG);
+      assert.ok(screenshotAtt.url);
+      const screenshotDl = await fetch(`${base}${screenshotAtt.url}`);
+      assert.equal(screenshotDl.status, 200);
+      assert.deepEqual(Buffer.from(await screenshotDl.arrayBuffer()), SAMPLE_PNG);
+
+      const pdfAtt = inbound[2]!.attachments![0]!;
+      assert.ok(pdfAtt.url);
+      const pdfDl = await fetch(`${base}${pdfAtt.url}`);
+      assert.equal(pdfDl.status, 200);
+      assert.equal(pdfDl.headers.get('content-type'), 'application/octet-stream');
+      assert.deepEqual(Buffer.from(await pdfDl.arrayBuffer()), pdfBytes);
+    } finally {
+      await adapter.stop();
       await stack.cleanup();
     }
   });

@@ -793,4 +793,50 @@ describe('Gateway: F-05 upload orphan reclaim, F-06 PDF Range/If-Range, F-07 SSE
     );
     await delay(25);
   });
+
+  it('reclaimAttachmentsDir sweeps both portable and safe legacy DingTalk orphans after +31d while skipping dotfiles and reserved names', async (t) => {
+    resetAttachmentsCleanupCooldownForTests();
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-att-gc-dt-'));
+    const attDir = path.join(tmpDir, 'attachments');
+    await fsp.mkdir(attDir, { recursive: true });
+    t.after(async () => {
+      resetAttachmentsCleanupCooldownForTests();
+      await fsp.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const createdAt = Date.now();
+    const portableDingTalk = path.join(attDir, 'msgK2aB_cD_eF_a1b2c3d4_1_Screenshot_2026_1.png');
+    const legacyDingTalkPic = path.join(attDir, 'msgK2aB+cD_eF==_1_image_1_ebf4f635.png');
+    const legacyDingTalkSpaced = path.join(attDir, 'msgK2aB+cD_eF==_1_Screenshot 2026 (1)..png');
+    const legacyReferenced = path.join(attDir, 'msgK2aB+cD_eF==_1_keep (1).png');
+    const hiddenDotfile = path.join(attDir, '.hidden.png');
+    const reservedName = path.join(attDir, 'CON.txt');
+
+    for (const file of [
+      portableDingTalk,
+      legacyDingTalkPic,
+      legacyDingTalkSpaced,
+      legacyReferenced,
+      hiddenDotfile,
+      reservedName,
+    ]) {
+      await fsp.writeFile(file, 'payload');
+      const stamp = new Date(createdAt);
+      await fsp.utimes(file, stamp, stamp);
+    }
+
+    const res = await reclaimAttachmentsDir(attDir, {
+      nowMs: createdAt + 31 * 86_400_000,
+      isReferenced: (name) => name === path.basename(legacyReferenced),
+    });
+
+    assert.equal(res.removedOrphanCount, 3);
+    assert.equal(res.skippedReferencedCount, 1);
+    assert.equal(fs.existsSync(portableDingTalk), false);
+    assert.equal(fs.existsSync(legacyDingTalkPic), false);
+    assert.equal(fs.existsSync(legacyDingTalkSpaced), false);
+    assert.equal(fs.existsSync(legacyReferenced), true);
+    assert.equal(fs.existsSync(hiddenDotfile), true);
+    assert.equal(fs.existsSync(reservedName), true);
+  });
 });
