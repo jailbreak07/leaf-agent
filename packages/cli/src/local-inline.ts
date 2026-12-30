@@ -668,7 +668,7 @@ export { resolveDefaultRootWorkDir };
 
 function probeCapabilities(env: NodeJS.ProcessEnv, checkPi: boolean, signal: AbortSignal): Promise<InlineProbeResult> {
   return new Promise((resolve, reject) => {
-    const extension = path.extname(fileURLToPath(import.meta.url));
+    const extension = new URL(import.meta.url).pathname.endsWith('.ts') ? '.ts' : '.js';
     const siblingUrl = new URL(`./local-inline-probe${extension}`, import.meta.url);
     let workerUrl = siblingUrl;
     if (!fs.existsSync(fileURLToPath(siblingUrl))) {

@@ -47,6 +47,7 @@ const REQUIRED_DIST_ENTRYPOINT_EXPORTS = [
   ["packages/harness/dist/oar/envelope-launcher.js", ["resolveEnvelopeLauncherPath"]],
   ["packages/harness/dist/oar/external-bridge.js", []],
   ["packages/platform/dist/screen-image-worker.js", ["resizeInWorker"]],
+  ["packages/store/dist/export-worker.js", ["exportWorkspaceInWorker", "exportWorkspaceMarkdownInWorker", "prewarmWorkspaceExportWorker"]],
   ["packages/runner/dist/pi-core/pi-ai-loader.js", []],
 ];
 

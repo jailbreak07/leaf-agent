@@ -6,7 +6,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isMainThread, parentPort, Worker } from 'node:worker_threads';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import {
   checkSystemdUnitDrift,
   isSecretKeyName,
@@ -412,7 +412,13 @@ interface CachedWorkerDb {
   lastUsedAt: number;
 }
 
-if (!isMainThread && parentPort) {
+const DIAGNOSTICS_WORKER_KIND = 'system-diagnostics';
+
+if (
+  !isMainThread &&
+  parentPort &&
+  (workerData as { kind?: unknown } | undefined)?.kind === DIAGNOSTICS_WORKER_KIND
+) {
   const port = parentPort;
   const openDbs = new Map<string, CachedWorkerDb>();
 
@@ -860,7 +866,10 @@ function getOrSpawnDiagnosticsWorker(): ActiveDiagnosticsWorker | null {
   const workerUrl = workerUrlOverride ?? resolveDiagnosticsWorkerUrl();
   try {
     if (!fs.existsSync(fileURLToPath(workerUrl))) return null;
-    const worker = new Worker(workerUrl, { execArgv: buildWorkerExecArgv() });
+    const worker = new Worker(workerUrl, {
+      workerData: { kind: DIAGNOSTICS_WORKER_KIND },
+      execArgv: buildWorkerExecArgv(),
+    });
     worker.unref();
     const instance: ActiveDiagnosticsWorker = {
       worker,

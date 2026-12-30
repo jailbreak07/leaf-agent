@@ -36,11 +36,22 @@ let pooledWorker: {
 } | null = null;
 let nextJobId = 1;
 
+const WORKSPACE_EXPORT_WORKER_KIND = 'workspace-export';
+
+function isWorkspaceExportWorkerData(
+  data: unknown,
+): data is { kind: typeof WORKSPACE_EXPORT_WORKER_KIND; mode: 'idle' } | ExportWorkerRequest {
+  if (!data || typeof data !== 'object') return false;
+  const rec = data as Record<string, unknown>;
+  if (rec.kind === WORKSPACE_EXPORT_WORKER_KIND) return true;
+  return (rec.mode === 'json' || rec.mode === 'markdown') && typeof rec.dbPath === 'string';
+}
+
 function getPooledWorker() {
   if (pooledWorker) return pooledWorker;
   const worker = new Worker(resolveExportWorkerUrl(), {
     execArgv: workerExecArgv(),
-    workerData: { mode: 'idle' },
+    workerData: { kind: WORKSPACE_EXPORT_WORKER_KIND, mode: 'idle' },
   });
   worker.unref();
   const jobs = new Map<number, ExportWorkerJob>();
@@ -59,6 +70,7 @@ function getPooledWorker() {
         void worker.terminate();
       }
     }, 1_000);
+    pool.idleTimer.unref?.();
   };
   const pool = {
     worker,
@@ -260,10 +272,9 @@ export function exportWorkspaceMarkdownInWorker(
   });
 }
 
-if (!isMainThread) {
+if (!isMainThread && parentPort && isWorkspaceExportWorkerData(workerData)) {
   const port = parentPort;
-  if (!port) throw new Error('Workspace export worker requires parentPort');
-  if ((workerData as { mode?: string } | undefined)?.mode === 'idle') {
+  if ((workerData as { mode?: string }).mode === 'idle') {
     const aborted = new Set<number>();
     const ackWaiters = new Map<number, () => void>();
     let queue = Promise.resolve();

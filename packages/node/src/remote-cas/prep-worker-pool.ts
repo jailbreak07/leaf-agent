@@ -23,7 +23,7 @@ function workerEnvironment(): NodeJS.ProcessEnv {
 }
 
 function workerUrl(): URL {
-  if (import.meta.url.endsWith('.ts')) return new URL('./prep-worker.ts', import.meta.url);
+  if (new URL(import.meta.url).pathname.endsWith('.ts')) return new URL('./prep-worker.ts', import.meta.url);
   // esbuild can place this module in a shared chunk under cli/dist/_chunks.
   const root = resolveLeafRuntimeRoot(import.meta.url, '../../../..');
   return pathToFileURL(path.join(root, 'packages', 'node', 'dist', 'remote-cas', 'prep-worker.js'));

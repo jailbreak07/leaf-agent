@@ -175,7 +175,7 @@ export async function execSqlRead(
     query: req.query, limit: normalizeLimit(req.limit), maxBytes: normalizeMaxBytes(req.maxBytes),
   };
   if (activeReads >= MAX_CONCURRENT_READS) throw makeFailedPrecondition('Too many concurrent SQL reads');
-  const entry = import.meta.url.endsWith('.ts')
+  const entry = new URL(import.meta.url).pathname.endsWith('.ts')
     ? new URL('./sql-read-worker.ts', import.meta.url)
     : path.join(resolveLeafRuntimeRoot(import.meta.url, '../../../..'), 'packages/kernel/dist/protocol/handlers/sql-read-worker.js');
   activeReads++;
