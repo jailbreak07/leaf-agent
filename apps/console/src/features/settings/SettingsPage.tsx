@@ -42,7 +42,7 @@ import { MemoryAndTimers } from "./MemoryAndTimers.tsx";
 import { RuntimePoolsSection } from "./RuntimePoolsSection.tsx";
 import { SpendQuotaView } from "./SpendQuotaView.tsx";
 import { onboardingFetch } from "./onboarding-status.ts";
-import { SETTINGS_TOC, useSettingsToc } from "./use-settings-toc.ts";
+import { useSettingsToc } from "./use-settings-toc.ts";
 const ChannelsSection = lazy(() => import("./ChannelsSection.tsx"));
 type CliStatus = NonNullable<CliCatalogState["status"]> | "待确认" | "未配置";
 interface SettingsPageProps {
@@ -98,11 +98,12 @@ function SegmentedGroup<T extends string>({ label, options, value, onChange, dis
 			className={[compactPad ? "rounded-[6px] px-2.5 py-1 text-caption font-medium transition-all max-md:px-3 max-md:py-1.5" : "rounded-[6px] px-3 py-1 text-caption font-medium whitespace-nowrap transition-all max-md:py-1.5", value === opt.id ? "bg-segment-on text-ink" : "text-muted hover:text-ink"].join(" ")}>{opt.label}</button>)}
 	</div>;
 }
-function RuntimePillGroup({ label, value, onChange, disabled, keyPrefix, statuses }: {
+function RuntimePillGroup({ label, value, onChange, disabled, keyPrefix, statuses, options }: {
+	options: readonly { id: RuntimeMode; label: string; shortLabel: string; hint: string }[];
 	statuses: Partial<Record<RuntimeMode, CliStatus>>; label: string; value: RuntimeMode; onChange: (next: RuntimeMode) => void; disabled?: boolean; keyPrefix: "rootRuntime" | "projectRuntime";
 }) {
 	return <div role="group" aria-label={label} data-touch-compact="" className="flex flex-wrap items-center gap-1.5">
-		{RUNTIME_MODE_OPTIONS.map((opt) => <button key={opt.id} type="button" disabled={disabled} aria-pressed={value === opt.id} title={opt.hint} onClick={() => onChange(opt.id)} data-runtime-option={`${keyPrefix}:${opt.id}`}
+		{options.map((opt) => <button key={opt.id} type="button" disabled={disabled} aria-pressed={value === opt.id} title={opt.hint} onClick={() => onChange(opt.id)} data-runtime-option={`${keyPrefix}:${opt.id}`}
 			className={`inline-flex h-8 items-center rounded-lg border px-3 text-caption font-medium whitespace-nowrap transition-all ${value === opt.id ? "border-transparent bg-selected text-ink" : "border-rule bg-well/40 text-muted hover:border-card-edge hover:bg-hover hover:text-ink"} ${disabled ? "opacity-60" : ""}`}
 			>{opt.shortLabel}{(RUNTIME_TO_CLI_ID[opt.id] || opt.id === "api") && statuses[opt.id] &&
 				<span className="shrink-0 truncate text-left" title={statuses[opt.id]}>{` · ${statuses[opt.id]}`}</span>}</button>)}
@@ -186,7 +187,7 @@ export function SettingsPage({
 	const [pickingWorkspace, setPickingWorkspace] = useState(false), [pickerError, setPickerError] = useState(false);
 	const [version, setVersion] = useState(() => initCached?.ver ?? ""), [advancedOpen, setAdvancedOpen] = useState(false), [providerKeysExpandSeq, setProviderKeysExpandSeq] = useState(0);
 	const openProviderKeys = () => { setProviderKeysExpandSeq((n) => n + 1); document.querySelector<HTMLElement>("[data-settings-provider-keys]")?.scrollIntoView?.({ behavior: "smooth", block: "start" }); };
-	const canShowDesktopCapabilities = !managedRuntime && (showDesktopCapabilities ?? isLocalHostAccess()), canShowDesktopUpdateCheck = showDesktopUpdateCheck ?? isNativeDesktopHost();
+	const localAccess = showDesktopCapabilities ?? isLocalHostAccess(), canShowDesktopCapabilities = !managedRuntime && localAccess, canShowDesktopUpdateCheck = showDesktopUpdateCheck ?? isNativeDesktopHost();
 	const updateState = useDesktopUpdateState();
 	const [loadingModelConfig, setLoadingModelConfig] = useState(() => !initCached), [hydratedModelConfig, setHydratedModelConfig] = useState(() => Boolean(initCached)), [savingModelConfig, setSavingModelConfig] = useState(false);
 	const [modelConfigLoadAttempt, setModelConfigLoadAttempt] = useState(0), [modelError, setModelError] = useState<string | null>(null), [modelSavedMsg, setModelSavedMsg] = useState<string | null>(null);
@@ -376,9 +377,27 @@ export function SettingsPage({
 		else if (status === "不支持") readiness[cli] = "unsupported";
 	}
 	if (apiUnconfigured) statuses.api = "未配置";
+	const formatRuntimeOption = (opt: (typeof RUNTIME_MODE_OPTIONS)[number]) =>
+		localAccess || !RUNTIME_TO_CLI_ID[opt.id] ? opt : { ...opt, hint: opt.hint.replaceAll("本机", "服务端") };
+	const runtimeHint = (mode: RuntimeMode) => {
+		const hint = getRuntimeModeMeta(mode).hint;
+		return localAccess || !RUNTIME_TO_CLI_ID[mode] ? hint : hint.replaceAll("本机", "服务端");
+	};
+	// On remote browsers, hide unready local CLI choices while keeping ready or already-selected server CLIs accessible.
+	const runtimeOptionsFor = (current: RuntimeMode, saved?: RuntimeMode) => (localAccess
+		? RUNTIME_MODE_OPTIONS
+		: RUNTIME_MODE_OPTIONS.filter((opt) => !RUNTIME_TO_CLI_ID[opt.id] || statuses[opt.id] === "已就绪" || opt.id === current || opt.id === saved)
+	).map(formatRuntimeOption);
+	const rootRuntimeOptions = runtimeOptionsFor(rootRuntime, savedSnapshot?.rootRt);
+	const projectRuntimeOptions = runtimeOptionsFor(projectRuntime, savedSnapshot?.projRt);
+	const hasVisibleRemoteCli = !localAccess && rootRuntimeOptions.some((opt) => Boolean(RUNTIME_TO_CLI_ID[opt.id]));
 	const runtimeWarning = (id: RuntimeMode, explicitModel?: string) => {
 		if (id === "api" && serverCredentials !== null) {
-			if (!activeApiCred) return "API 未配置可用凭证，请先在下方「模型服务与 API Key」添加并保存服务商配置，或选择已就绪的本机工具。";
+			if (!activeApiCred) return localAccess
+				? "API 未配置可用凭证，请先在下方「模型服务与 API Key」添加并保存服务商配置，或选择已就绪的本机工具。"
+				: hasVisibleRemoteCli
+					? "API 未配置可用凭证，请先在下方「模型服务与 API Key」添加并保存服务商配置，或选择服务端已就绪的工具。"
+					: "API 未配置可用凭证，请先在下方「模型服务与 API Key」添加并保存服务商配置。";
 			if (!explicitModel && !apiDefault && activeApiCred.provider === "custom") return "API 尚未设置默认模型，请先选择或自定义默认模型后再保存。";
 		}
 		const state = statuses[id];
@@ -488,8 +507,8 @@ export function SettingsPage({
 		} catch (err) { if (mountedRef.current) { setQuickHotkeyOn(!next); showToast({ message: errorMessage(err, "全局热键设置保存失败"), tone: "danger" }); } }
 		finally { if (mountedRef.current) setQuickHotkeyBusy(false); }
 	};
-	const pageRef = useRef<HTMLElement>(null), { activeToc, setActiveToc, tocRef, bottomRef, tocClickLockRef, hasIO, handleScroll } = useSettingsToc(pageRef);
-	const cardCls = "scroll-mt-17 overflow-hidden rounded-xl border border-card-edge bg-sheet shadow-none", readyCliIds = canShowDesktopCapabilities ? Object.keys(localTools ?? {}).filter(id => localTools?.[id] === "已就绪") : [];
+	const pageRef = useRef<HTMLElement>(null), { activeToc, setActiveToc, tocRef, bottomRef, tocClickLockRef, hasIO, handleScroll, tocItems } = useSettingsToc(pageRef, managedRuntime);
+	const cardCls = "scroll-mt-17 overflow-hidden rounded-xl border border-card-edge bg-sheet shadow-none", readyCliIds = localAccess ? Object.keys(localTools ?? {}).filter(id => localTools?.[id] === "已就绪") : [];
 
 	return (
 		<section ref={pageRef} data-settings-page="" onScroll={hasIO ? undefined : handleScroll} className="h-full min-h-0 flex-1 overflow-y-auto overscroll-contain bg-bg px-4 text-ink scroll-stable sm:px-8">
@@ -501,7 +520,7 @@ export function SettingsPage({
 					</div>
 					<div className="flex flex-wrap items-center gap-2">
 						{onOpenResources && <Button size="sm" variant="secondary" data-open-resources="" onClick={guardLeave(onOpenResources)} className="rounded-lg"><Activity className="size-3.5" aria-hidden="true" /><span>资源监控</span></Button>}
-						{!managedRuntime && onOpenDiscovery && <Button size="sm" variant="secondary" data-open-discovery="" onClick={guardLeave(onOpenDiscovery)} className="rounded-lg"><FolderOpen className="size-3.5" aria-hidden="true" /><span>盘点本机项目</span></Button>}
+						{canShowDesktopCapabilities && onOpenDiscovery && <Button size="sm" variant="secondary" data-open-discovery="" onClick={guardLeave(onOpenDiscovery)} className="rounded-lg"><FolderOpen className="size-3.5" aria-hidden="true" /><span>盘点本机项目</span></Button>}
 						{!managedRuntime && onOpenSetup && <Button size="sm" variant="secondary" data-open-onboarding="" onClick={guardLeave(onOpenSetup)} className="rounded-lg"><Wrench className="size-3.5" aria-hidden="true" /><span>重新配置</span></Button>}
 					</div>
 				</header>
@@ -515,7 +534,7 @@ export function SettingsPage({
 				</div>}
 
 				<nav ref={tocRef} aria-label="设置目录" data-settings-toc="" data-touch-compact="" className="sticky top-0 z-10 -mx-2 flex items-center gap-1.5 overflow-x-auto bg-bg px-2 py-2 no-scrollbar">
-					{SETTINGS_TOC.map((item) => <a key={item.id} href={`#${item.id}`} data-settings-toc-item={item.id} aria-current={activeToc === item.id ? "location" : undefined}
+					{tocItems.map((item) => <a key={item.id} href={`#${item.id}`} data-settings-toc-item={item.id} aria-current={activeToc === item.id ? "location" : undefined}
 						onClick={(e) => {
 							e.preventDefault();
 							setActiveToc(item.id);
@@ -530,7 +549,7 @@ export function SettingsPage({
 							}
 							if (el) { el.scrollIntoView?.({ behavior: "smooth", block: "start" }); if (!el.hasAttribute("tabindex")) el.tabIndex = -1; el.focus({ preventScroll: true }); } }}
 						className={`inline-flex h-9 shrink-0 items-center rounded-md px-3 text-caption font-medium whitespace-nowrap transition-colors ${activeToc === item.id ? "bg-selected text-ink" : "text-muted hover:bg-hover hover:text-ink"}`}>
-						{managedRuntime && item.id === "settings-sec-model" ? "托管模型与共享额度" : item.label}
+						{item.label}
 					</a>)}
 				</nav>
 
@@ -549,11 +568,11 @@ export function SettingsPage({
 						<div className="divide-y divide-rule">
 							<div data-settings-runtime-group="" className="space-y-3 px-5 py-4 max-md:px-4">
 								<div className="flex flex-wrap items-center justify-between gap-2">
-									<div><div className="flex items-center gap-2"><p className="text-meta font-medium text-ink">主对话使用</p><Badge tone={rootRuntime !== "api" ? "info" : "neutral"} data-runtime-badge="rootRuntime">{getRuntimeModeMeta(rootRuntime).shortLabel}</Badge></div><p className="mt-0.5 text-caption text-muted">{getRuntimeModeMeta(rootRuntime).hint}</p></div>
+									<div><div className="flex items-center gap-2"><p className="text-meta font-medium text-ink">主对话使用</p><Badge tone={rootRuntime !== "api" ? "info" : "neutral"} data-runtime-badge="rootRuntime">{getRuntimeModeMeta(rootRuntime).shortLabel}</Badge></div><p className="mt-0.5 text-caption text-muted">{runtimeHint(rootRuntime)}</p></div>
 									{canLoginRootCli && rootLoginCli && <Button type="button" size="sm" variant={statuses[rootRuntime] === "需登录" ? "primary" : "secondary"} data-settings-cli-login={rootRuntime} onClick={() => requestCliLogin(rootLoginCli)} className="rounded-lg">{statuses[rootRuntime] === "需登录" ? "立即登录" : "重新登录"}</Button>}
 								</div>
-								<RuntimePillGroup statuses={rootPillStatuses} label="主对话使用" value={rootRuntime} disabled={modelConfigDisabled} keyPrefix="rootRuntime" onChange={switchRoot} />
-								{hydratedModelConfig && activeCliHealthy && apiUnconfigured && <p data-settings-api-optional-hint="" className="text-caption text-muted">API 密钥未配置（当前使用本地 CLI）</p>}
+								<RuntimePillGroup options={rootRuntimeOptions} statuses={rootPillStatuses} label="主对话使用" value={rootRuntime} disabled={modelConfigDisabled} keyPrefix="rootRuntime" onChange={switchRoot} />
+								{hydratedModelConfig && activeCliHealthy && apiUnconfigured && <p data-settings-api-optional-hint="" className="text-caption text-muted">{localAccess ? "API 密钥未配置（当前使用本地 CLI）" : "API 密钥未配置（当前使用服务端 CLI）"}</p>}
 							</div>
 							{warnings.map(({ id, text }) => <div key={id} role="alert" className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-caption text-warn-ink max-md:px-4">
 								<span>{text}</span>
@@ -597,8 +616,8 @@ export function SettingsPage({
 								<div className="space-y-5 border-t border-rule bg-well/25 px-5 py-4 max-md:px-4">
 									<div className="space-y-2.5">
 										<div className="flex flex-wrap items-center gap-2"><p className="text-meta font-medium text-ink">后台任务工具</p><Badge tone={projectRuntime !== "api" ? "info" : "neutral"} data-runtime-badge="projectRuntime">{getRuntimeModeMeta(projectRuntime).label}</Badge></div>
-										<p className="text-caption text-muted">并行推进工单与后台任务时使用的执行工具（{getRuntimeModeMeta(projectRuntime).hint}）</p>
-										<RuntimePillGroup statuses={projPillStatuses} label="后台任务工具" value={projectRuntime} disabled={modelConfigDisabled} keyPrefix="projectRuntime" onChange={(next) => { if (next !== projectRuntime) patchForm({ projRt: next, worker: next === savedSnapshot?.projRt ? savedSnapshot.worker : "" }, true); }} />
+										<p className="text-caption text-muted">并行推进工单与后台任务时使用的执行工具（{runtimeHint(projectRuntime)}）</p>
+										<RuntimePillGroup options={projectRuntimeOptions} statuses={projPillStatuses} label="后台任务工具" value={projectRuntime} disabled={modelConfigDisabled} keyPrefix="projectRuntime" onChange={(next) => { if (next !== projectRuntime) patchForm({ projRt: next, worker: next === savedSnapshot?.projRt ? savedSnapshot.worker : "" }, true); }} />
 									</div>
 									<label className="block min-w-0 space-y-1.5 border-t border-rule/80 pt-4 sm:max-w-md">
 										<span className="block text-meta font-medium text-ink">后台与子任务模型</span>
@@ -678,7 +697,7 @@ export function SettingsPage({
 					</section>
 				)}
 				{!managedRuntime && <ProviderKeysSection
-					fetchImpl={fetchImpl} defaultExpanded={!canShowDesktopCapabilities} expandSeq={providerKeysExpandSeq} initialProviders={serverCredentials ?? (loadingModelConfig ? null : undefined)} activeProviderKind={providerKind}
+					fetchImpl={fetchImpl} defaultExpanded={!localAccess} expandSeq={providerKeysExpandSeq} initialProviders={serverCredentials ?? (loadingModelConfig ? null : undefined)} activeProviderKind={providerKind}
 					activeModel={savedSnapshot?.root || fileRootModel} onDirtyChange={dirtyHandlers.provider}
 					onChanged={(opts) => { if (opts?.providers) setServerCredentials([...opts.providers]); setProviderRefresh(n => n + 1); syncFromServerRef.current(opts?.forceRuntime ?? false); }} cardCls={cardCls} />}
 				</section>
@@ -697,8 +716,20 @@ export function SettingsPage({
 				</section>
 				<section id="settings-sec-spend" data-settings-spend-section="" aria-labelledby="settings-spend-heading" className={cardCls}>
 					<div className="flex items-center gap-2 border-b border-rule px-5 py-4 max-md:px-4"><Coins className="size-4 text-muted" aria-hidden="true" /><h2 id="settings-spend-heading" className="text-meta font-semibold text-ink">额度与花费</h2></div>
-					{cliConcurrency.tools.map(({ id, label }) => cliCatalogs[id]?.detail && <p key={id} className="px-5 pt-3 text-caption text-ink-2 num-tabular">{label} · {cliCatalogs[id]?.detail}</p>)}
-					<div className="p-5 max-md:p-4"><SpendQuotaView onOpenIssue={guardedOpenIssue} onRefresh={() => setUsageRefresh(n => n + 1)} onBudgetDirtyChange={dirtyHandlers.budget} timeWindow={spendWindow} onWindowChange={(next) => { setInnerSpendWindow(next); onSpendWindowChange?.(next); }} cache={spendCache} fetchImpl={fetchImpl} refreshSeq={spendRefresh} /></div>
+					{!managedRuntime && cliConcurrency.tools.map(({ id, label }) => cliCatalogs[id]?.detail && <p key={id} className="px-5 pt-3 text-caption text-ink-2 num-tabular">{label} · {cliCatalogs[id]?.detail}</p>)}
+					<div className="p-5 max-md:p-4">
+						<SpendQuotaView
+							managedRuntime={managedRuntime}
+							onOpenIssue={guardedOpenIssue}
+							onRefresh={() => { if (!managedRuntime) setUsageRefresh(n => n + 1); }}
+							onBudgetDirtyChange={managedRuntime ? undefined : dirtyHandlers.budget}
+							timeWindow={spendWindow}
+							onWindowChange={(next) => { setInnerSpendWindow(next); onSpendWindowChange?.(next); }}
+							cache={spendCache}
+							fetchImpl={fetchImpl}
+							refreshSeq={spendRefresh}
+						/>
+					</div>
 				</section>
 
 				<section id="settings-sec-appearance" data-settings-appearance-section="" aria-labelledby="settings-appearance-heading" className={cardCls}>
@@ -723,7 +754,7 @@ export function SettingsPage({
 					</div>
 				</section>
 
-				<section id="settings-sec-nodes" data-settings-nodes-group="" className="scroll-mt-17 space-y-6">
+				{!managedRuntime && <section id="settings-sec-nodes" data-settings-nodes-group="" className="scroll-mt-17 space-y-6">
 				<DesktopSettings cardCls={cardCls} canShowDesktopCapabilities={canShowDesktopCapabilities}
 					fetchImpl={fetchImpl} onConfig={() => syncFromServerRef.current(false)}
 					readiness={readiness} onSnapshot={scan => { ++scanSeq.current; updateInventory(scan.codingClis); }}
@@ -736,7 +767,7 @@ export function SettingsPage({
 						void apiFetch<WireSettingsResponse>("/api/settings", { method: "PUT", body: { settings: { ...(needRoot ? { rootRuntime: "api" } : {}), ...(needProj ? { projectRuntime: "api" } : {}), activeProviderKind: activeApiCred.provider, providerKind: activeApiCred.provider } }, fetchImpl })
 							.then((res) => { if (!mountedRef.current) return; if (res?.ok === false) fallbackDraft(); else syncFromServerRef.current(true); }).catch(() => { if (mountedRef.current) fallbackDraft(); });
 					}} />
-				</section>
+				</section>}
 
 				<section id="settings-sec-system" data-settings-system-group="" className="scroll-mt-17 space-y-6">
 				<section data-settings-notify-section="" aria-labelledby="settings-notify-heading" className={cardCls}>
@@ -774,14 +805,14 @@ export function SettingsPage({
 					</ul>
 				</section>
 
-				<WorkspaceBackupSection className={cardCls} fetchImpl={fetchImpl} />
-				{runtimeSnapshot?.loaded && !managedRuntime && <div data-settings-cli-history-card="" className={`${cardCls} px-5 py-4 max-md:px-4`}><CliHistoryImportCard /></div>}
-				<DiagnosticsSection className={cardCls} fetchImpl={fetchImpl} />
+				<WorkspaceBackupSection className={cardCls} fetchImpl={fetchImpl} managedRuntime={managedRuntime} />
+				{runtimeSnapshot?.loaded && canShowDesktopCapabilities && <div data-settings-cli-history-card="" className={`${cardCls} px-5 py-4 max-md:px-4`}><CliHistoryImportCard /></div>}
+				{!managedRuntime && <DiagnosticsSection className={cardCls} fetchImpl={fetchImpl} />}
 				<section data-settings-about="" aria-labelledby="settings-about-heading" className={cardCls}>
 					<div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 max-md:px-4">
 						<div className="flex items-center gap-2"><Info className="size-4 text-muted" aria-hidden="true" /><h2 id="settings-about-heading" className="text-meta font-semibold text-ink">关于 Leaf Agent</h2></div>
 						<div className="flex flex-wrap items-center gap-2.5">
-							<span data-settings-version="" className="font-mono text-caption text-muted num-tabular">{formatDisplayVersion(version || updateState.currentVersion) ?? "本地运行版"}</span>
+							<span data-settings-version="" className="font-mono text-caption text-muted num-tabular">{formatDisplayVersion(version || updateState.currentVersion) ?? (managedRuntime ? "云端托管版" : "本地运行版")}</span>
 							{canShowDesktopUpdateCheck && <Button type="button" size="sm" variant="secondary" data-settings-check-update="" loading={updateState.checking} onClick={() => void checkDesktopUpdate({ force: true, fetchImpl })}><RefreshCw className="size-3.5" aria-hidden="true" /><span>{updateState.checking ? "检查中…" : "检查更新"}</span></Button>}
 						</div>
 					</div>

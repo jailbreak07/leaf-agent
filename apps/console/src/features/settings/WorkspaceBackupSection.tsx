@@ -46,7 +46,7 @@ export function WorkspaceBackupSection({ className, fetchImpl, managedRuntime = 
 		{pendingFile && <ConfirmPopover anchorRef={importRef} message="只导入可信来源的备份。恢复历史记录和文件到当前空工作区？" label="确认"
 			onClose={() => setPendingFile(undefined)} onConfirm={() => void runAction("import", pendingFile)} />}
 		{resetConfirm !== null && <div className="flex basis-full flex-wrap items-center gap-2 rounded-lg border border-danger-edge bg-danger-surface px-3.5 py-2 text-caption text-danger-ink">
-			<span>将永久清空全部对话、工单、记忆、报告和附件（保留代码目录与模型配置），请输入「清空」确认：</span>
+			<span>{managedRuntime ? "将永久清空全部对话、工单、记忆、报告和附件，请输入「清空」确认：" : "将永久清空全部对话、工单、记忆、报告和附件（保留代码目录与模型配置），请输入「清空」确认："}</span>
 			<input type="text" value={resetConfirm} onChange={e => setResetConfirm(e.target.value)} placeholder="输入「清空」" aria-label="确认清空工作区" className="h-7 w-28 rounded-sm border border-input-edge bg-sheet px-2 text-caption text-ink" />
 			<Button size="sm" variant="danger" loading={busy === "reset"} disabled={!!busy || resetConfirm.trim() !== "清空"} onClick={() => void runAction("reset")}>确认清空</Button>
 			<Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setResetConfirm(null)}>取消</Button>
