@@ -9,7 +9,11 @@ import {
 
 export const DEFAULT_TRACE_TURN_LIMIT = 100;
 export const MAX_TRACE_TURN_LIMIT = 500;
+export const DEFAULT_RECENT_TRACE_ACTOR_LIMIT = 50;
+export const MAX_RECENT_TRACE_ACTOR_LIMIT = 200;
+const MAX_DELEGATED_ACTORS_PER_PARENT = 32;
 const SQL_IN_CHUNK_SIZE = 200;
+const TERMINAL_ACTOR_STATUS_SET = new Set(['exited', 'closed', 'killed']);
 
 export interface TraceFilter {
   actorId?: string;
@@ -123,36 +127,91 @@ function cleanPreview(value: unknown, fallback: string): string {
   return text.slice(0, 240);
 }
 
+function clampRecentActorLimit(raw?: number): number {
+  if (raw === undefined || !Number.isFinite(raw)) return DEFAULT_RECENT_TRACE_ACTOR_LIMIT;
+  return Math.max(1, Math.min(MAX_RECENT_TRACE_ACTOR_LIMIT, Math.trunc(raw)));
+}
+
+function isActiveActorStatus(status: string): boolean {
+  return !TERMINAL_ACTOR_STATUS_SET.has(status);
+}
+
 function batchLoadDelegatedActors(db: DatabaseSync, actorIds: readonly string[]): Map<string, TraceDelegatedActor[]> {
   const out = new Map<string, TraceDelegatedActor[]>();
-  if (!actorIds.length) return out;
-  forEachChunk(actorIds, SQL_IN_CHUNK_SIZE, (chunk) => {
+  const uniqueIds = [...new Set(actorIds.filter(Boolean))];
+  if (!uniqueIds.length) return out;
+  const pageIdSet = new Set(uniqueIds);
+  const addLink = (ownerId: string, actor: TraceDelegatedActor) => {
+    let list = out.get(ownerId);
+    if (!list) out.set(ownerId, list = []);
+    if (!list.some((item) => item.id === actor.id)) list.push(actor);
+  };
+  const toDelegated = (row: {
+    id: string; name: string; status: string; parent_id: string | null; issue_id: string | null;
+  }): TraceDelegatedActor => ({
+    id: String(row.id),
+    name: String(row.name),
+    status: String(row.status),
+    parentId: row.parent_id == null ? null : String(row.parent_id),
+    issueIds: row.issue_id ? [String(row.issue_id)] : [],
+  });
+  // Always load every actor referenced directly on the current page.
+  forEachChunk(uniqueIds, SQL_IN_CHUNK_SIZE, (chunk) => {
     const rows = db.prepare(`SELECT id,name,status,parent_id,issue_id FROM actors
-      WHERE id IN (${sqlPlaceholders(chunk.length)}) OR parent_id IN (${sqlPlaceholders(chunk.length)})`).all(...chunk, ...chunk) as Array<{
+      WHERE id IN (${sqlPlaceholders(chunk.length)})`).all(...chunk) as Array<{
       id: string; name: string; status: string; parent_id: string | null; issue_id: string | null;
     }>;
     for (const row of rows) {
-      const actor: TraceDelegatedActor = {
-        id: String(row.id), name: String(row.name), status: String(row.status),
-        parentId: row.parent_id == null ? null : String(row.parent_id),
-        issueIds: row.issue_id ? [String(row.issue_id)] : [],
-      };
-      const ownerIds = actor.parentId && chunk.includes(actor.parentId) ? [actor.parentId] :
-        chunk.includes(actor.id) ? [actor.id] : [];
-      for (const ownerId of ownerIds) {
-        const list = out.get(ownerId) ?? [];
-        if (!list.some((item) => item.id === actor.id)) list.push(actor);
-        out.set(ownerId, list);
-      }
+      const actor = toDelegated(row);
+      const ownerId = actor.parentId && pageIdSet.has(actor.parentId) ? actor.parentId : actor.id;
+      addLink(ownerId, actor);
     }
   });
+  // Bound child expansion per parent so root turns never embed thousands of exited historical workers.
+  const activeChildrenStmt = db.prepare(`SELECT id,name,status,parent_id,issue_id FROM actors
+    WHERE parent_id = ? AND status NOT IN ('exited','closed','killed')
+    ORDER BY updated_at DESC, id LIMIT ?`);
+  const recentChildrenStmt = db.prepare(`SELECT id,name,status,parent_id,issue_id FROM actors
+    WHERE parent_id = ?
+    ORDER BY updated_at DESC, id LIMIT ?`);
+  for (const parentId of uniqueIds) {
+    const activeRows = activeChildrenStmt.all(parentId, MAX_DELEGATED_ACTORS_PER_PARENT) as Array<{
+      id: string; name: string; status: string; parent_id: string | null; issue_id: string | null;
+    }>;
+    let addedChildren = 0;
+    for (const row of activeRows) {
+      addLink(parentId, toDelegated(row));
+      addedChildren += 1;
+    }
+    if (addedChildren < MAX_DELEGATED_ACTORS_PER_PARENT) {
+      const recentRows = recentChildrenStmt.all(parentId, MAX_DELEGATED_ACTORS_PER_PARENT) as Array<{
+        id: string; name: string; status: string; parent_id: string | null; issue_id: string | null;
+      }>;
+      for (const row of recentRows) {
+        const list = out.get(parentId);
+        if (list && list.length >= MAX_DELEGATED_ACTORS_PER_PARENT) break;
+        addLink(parentId, toDelegated(row));
+      }
+    }
+  }
   return out;
 }
 
-// This predicate also selects the partial index. No history/step bodies or CAS
-// data are loaded for the timeline. Rows remain visible after their detail blob
-// is reclaimed so the retained summary can report that state explicitly.
-export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): TraceTurnPage {
+const TRACE_TURN_SELECT_COLUMNS = `m.rowid AS rowId, m.id AS messageId, m.actor_id AS actorId, COALESCE(m.turn_id,m.id) AS turnId,
+      m.created_at AS createdAt, COALESCE(a.status,'archived') AS status,
+      m.summary AS messageSummary, m.kind AS messageKind,
+      json_extract(m.meta,'$.contextManifestCasSha256') AS contextManifestCasSha256,
+      json_extract(m.meta,'$.detailsReclaimed') AS detailsReclaimed,
+      json_extract(m.meta,'$.contextSummary') AS summary, json_extract(m.meta,'$.contextSizes') AS sizes,
+      json_extract(m.meta,'$.contextSummary.headline') AS summaryHeadline,
+      COALESCE(json_extract(m.meta,'$.triggerPreview'), json_extract(m.meta,'$.contextSummary.triggerPreview')) AS triggerPreview,
+      json_extract(m.meta,'$.requestKinds') AS requestKinds`;
+
+export function buildTraceTurnsQuery(filter: TraceFilter = {}): {
+  sql: string;
+  args: Array<string | number>;
+  limit: number;
+} {
   const conditions = [
     `m.role = 'assistant' AND instr(m.meta, '"contextManifestCasSha256"') > 0
       AND json_valid(m.meta) AND json_type(m.meta, '$.contextManifestCasSha256') = 'text'`,
@@ -177,10 +236,6 @@ export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): 
     conditions.push('(m.turn_id = ? OR m.id = ?)');
     args.push(turnId, turnId);
   }
-  if (filter.issueId) {
-    conditions.push(`EXISTS (SELECT 1 FROM json_each(m.meta,'$.contextSummary.issueIds') j WHERE j.value=?)`);
-    args.push(filter.issueId);
-  }
   if (filter.handoffOnly) {
     conditions.push(`json_extract(m.meta,'$.contextSummary.hasHandoff') = 1`);
   }
@@ -196,22 +251,68 @@ export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): 
   }
   const cursor = parseTraceCursor(filter.cursor);
   if (cursor) {
-    conditions.push('(m.created_at < ? OR (m.created_at = ? AND m.rowid < ?))');
-    args.push(cursor.createdAt, cursor.createdAt, cursor.rowid);
+    conditions.push('(m.created_at, m.rowid) < (?, ?)');
+    args.push(cursor.createdAt, cursor.rowid);
   }
   const limit = clampTraceLimit(filter.limit);
-  args.push(limit + 1);
-  const rawRows = db.prepare(`SELECT m.rowid AS rowId, m.id AS messageId, m.actor_id AS actorId, COALESCE(m.turn_id,m.id) AS turnId,
-      m.created_at AS createdAt, COALESCE(a.status,'archived') AS status,
-      m.summary AS messageSummary, m.kind AS messageKind,
-      json_extract(m.meta,'$.contextManifestCasSha256') AS contextManifestCasSha256,
-      json_extract(m.meta,'$.detailsReclaimed') AS detailsReclaimed,
-      json_extract(m.meta,'$.contextSummary') AS summary, json_extract(m.meta,'$.contextSizes') AS sizes,
-      json_extract(m.meta,'$.contextSummary.headline') AS summaryHeadline,
-      COALESCE(json_extract(m.meta,'$.triggerPreview'), json_extract(m.meta,'$.contextSummary.triggerPreview')) AS triggerPreview,
-      json_extract(m.meta,'$.requestKinds') AS requestKinds
+  const fetchLimit = limit + 1;
+
+  if (filter.issueId && !filter.messageId) {
+    // Partition issue matches into primary-issue index seeks + narrow multi-issue scan,
+    // pushing ORDER BY + LIMIT into each branch so SQLite never scans all traced history.
+    const branchFrom = filter.published
+      ? 'FROM messages_meta m LEFT JOIN actors a ON m.actor_id=a.id'
+      : 'FROM messages_meta m';
+    const sharedWhere = conditions.join(' AND ');
+    const sql = `WITH cand AS (
+      SELECT rid, cat FROM (
+        SELECT m.rowid AS rid, m.created_at AS cat ${branchFrom}
+        WHERE ${sharedWhere}
+          AND json_type(m.meta, '$.contextSummary.issueIds[0]') = 'text'
+          AND json_extract(m.meta, '$.contextSummary.issueIds[0]') = ?
+        ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?
+      )
+      UNION ALL
+      SELECT rid, cat FROM (
+        SELECT m.rowid AS rid, m.created_at AS cat ${branchFrom}
+        WHERE ${sharedWhere}
+          AND json_type(m.meta, '$.contextSummary.issueIds') = 'array'
+          AND json_array_length(m.meta, '$.contextSummary.issueIds') > 1
+          AND json_extract(m.meta, '$.contextSummary.issueIds[0]') IS NOT ?
+          AND EXISTS (SELECT 1 FROM json_each(m.meta, '$.contextSummary.issueIds') j WHERE j.value = ?)
+        ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?
+      )
+    )
+    SELECT ${TRACE_TURN_SELECT_COLUMNS}
+    FROM cand JOIN messages_meta m ON m.rowid = cand.rid LEFT JOIN actors a ON m.actor_id=a.id
+    ORDER BY cand.cat DESC, cand.rid DESC LIMIT ?`;
+    return {
+      sql,
+      args: [
+        ...args, filter.issueId, fetchLimit,
+        ...args, filter.issueId, filter.issueId, fetchLimit,
+        fetchLimit,
+      ],
+      limit,
+    };
+  }
+
+  if (filter.issueId) {
+    conditions.push(`EXISTS (SELECT 1 FROM json_each(m.meta,'$.contextSummary.issueIds') j WHERE j.value=?)`);
+    args.push(filter.issueId);
+  }
+  const sql = `SELECT ${TRACE_TURN_SELECT_COLUMNS}
     FROM messages_meta m LEFT JOIN actors a ON m.actor_id=a.id
-    WHERE ${conditions.join(' AND ')} ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?`).all(...args) as Array<{
+    WHERE ${conditions.join(' AND ')} ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?`;
+  return { sql, args: [...args, fetchLimit], limit };
+}
+
+// This predicate also selects the partial index. No history/step bodies or CAS
+// data are loaded for the timeline. Rows remain visible after their detail blob
+// is reclaimed so the retained summary can report that state explicitly.
+export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): TraceTurnPage {
+  const { sql, args, limit } = buildTraceTurnsQuery(filter);
+  const rawRows = db.prepare(sql).all(...args) as Array<{
     rowId: number;
     messageId: string;
     actorId: string;
@@ -324,7 +425,30 @@ export interface TraceOverview extends Totals {
   issues: TraceIssue[];
 }
 
-export function traceOverview(db: DatabaseSync, turns: TraceTurnHeader[], includeRecent = false): TraceOverview {
+export interface TraceOverviewOptions {
+  includeRecent?: boolean;
+  selectedActorId?: string;
+  selectedIssueId?: string;
+  recentActorLimit?: number;
+}
+
+type OverviewActorRow = {
+  id: string;
+  name: string;
+  status: string;
+  parent_id: string | null;
+  issue_id: string | null;
+  updated_at: number;
+};
+
+export function traceOverview(
+  db: DatabaseSync,
+  turns: TraceTurnHeader[],
+  options: boolean | TraceOverviewOptions = false,
+): TraceOverview {
+  const opts: TraceOverviewOptions = typeof options === 'boolean' ? { includeRecent: options } : options;
+  const includeRecent = Boolean(opts.includeRecent);
+  const recentActorLimit = clampRecentActorLimit(opts.recentActorLimit);
   const actors = new Map<string, TraceActor>();
   const issues = new Map<string, TraceIssue>();
   const overview = totals();
@@ -342,32 +466,90 @@ export function traceOverview(db: DatabaseSync, turns: TraceTurnHeader[], includ
     }
   }
   const addIssue = (id: string, title: string, status: string, updatedAt: number): TraceIssue => {
+    const existing = issues.get(id);
+    if (existing) return existing;
     const issue = { id, title, status, updatedAt, actorIds: [], ...totals() };
     issues.set(id, issue);
     return issue;
+  };
+  const addActorRow = (row: OverviewActorRow): TraceActor => {
+    const id = String(row.id);
+    const existing = actors.get(id);
+    if (existing) return existing;
+    const actor: TraceActor = {
+      id,
+      name: String(row.name),
+      status: String(row.status),
+      parentId: row.parent_id == null ? null : String(row.parent_id),
+      issueIds: row.issue_id ? [String(row.issue_id)] : [],
+      updatedAt: Number(row.updated_at),
+      ...totals(),
+    };
+    actors.set(actor.id, actor);
+    if (row.issue_id) {
+      const issue = issues.get(String(row.issue_id));
+      if (issue && !issue.actorIds.includes(actor.id)) issue.actorIds.push(actor.id);
+    }
+    return actor;
   };
   if (includeRecent) {
     const recent = db.prepare(`SELECT id,title,status,updated_at FROM issues WHERE status IN ('todo','doing')
       OR id IN (SELECT id FROM issues ORDER BY updated_at DESC LIMIT 30)`).all();
     for (const row of recent) addIssue(String(row.id), String(row.title), String(row.status), Number(row.updated_at));
-    // The actor picker must remain useful when the current URL is filtered to
-    // one actor. Load the workspace directory separately from trace rows so
-    // parent/worker branches remain switchable even when they have no retained
-    // trace in the current page.
-    const actorRows = db.prepare(`SELECT id,name,status,parent_id,issue_id,updated_at FROM actors ORDER BY updated_at DESC, id`).all() as Array<{
-      id: string; name: string; status: string; parent_id: string | null; issue_id: string | null; updated_at: number;
-    }>;
-    for (const row of actorRows) {
-      if (actors.has(String(row.id))) continue;
-      const actor: TraceActor = {
-        id: String(row.id), name: String(row.name), status: String(row.status),
-        parentId: row.parent_id == null ? null : String(row.parent_id), issueIds: row.issue_id ? [String(row.issue_id)] : [],
-        updatedAt: Number(row.updated_at), ...totals(),
-      };
-      actors.set(actor.id, actor);
-      if (row.issue_id) {
-        const issue = issues.get(String(row.issue_id));
-        if (issue && !issue.actorIds.includes(actor.id)) issue.actorIds.push(actor.id);
+    if (opts.selectedIssueId && !issues.has(opts.selectedIssueId)) {
+      const selectedIssue = db.prepare(`SELECT id,title,status,updated_at FROM issues WHERE id = ?`).get(opts.selectedIssueId) as {
+        id: string; title: string; status: string; updated_at: number;
+      } | undefined;
+      if (selectedIssue) {
+        addIssue(String(selectedIssue.id), String(selectedIssue.title), String(selectedIssue.status), Number(selectedIssue.updated_at));
+      }
+    }
+    // Keep the live actor selector useful without loading thousands of exited historical workers:
+    // include root + active actors, a bounded recent window, filter-scoped actors, and actors on the current page.
+    const activeCap = Math.max(recentActorLimit * 4, MAX_RECENT_TRACE_ACTOR_LIMIT);
+    const activeActorRows = db.prepare(`SELECT id,name,status,parent_id,issue_id,updated_at FROM actors
+      WHERE kind = 'root' OR (kind = 'worker' AND status IN ('idle','running','held','waiting'))
+      ORDER BY updated_at DESC, id LIMIT ?`).all(activeCap) as OverviewActorRow[];
+    for (const row of activeActorRows) addActorRow(row);
+
+    const recentActorRows = db.prepare(`SELECT id,name,status,parent_id,issue_id,updated_at FROM actors
+      ORDER BY updated_at DESC, id LIMIT ?`).all(recentActorLimit) as OverviewActorRow[];
+    for (const row of recentActorRows) addActorRow(row);
+
+    if (opts.selectedIssueId) {
+      const issueActorRows = db.prepare(`SELECT id,name,status,parent_id,issue_id,updated_at FROM actors
+        WHERE issue_id = ? ORDER BY updated_at DESC, id LIMIT ?`).all(opts.selectedIssueId, recentActorLimit) as OverviewActorRow[];
+      for (const row of issueActorRows) addActorRow(row);
+    }
+
+    const referencedActorIds = new Set<string>();
+    if (opts.selectedActorId && !actors.has(opts.selectedActorId)) {
+      referencedActorIds.add(opts.selectedActorId);
+    }
+    for (const turn of turns) {
+      if (turn.actorId && !actors.has(turn.actorId)) referencedActorIds.add(turn.actorId);
+      if (turn.parentId && !actors.has(turn.parentId)) referencedActorIds.add(turn.parentId);
+    }
+    if (referencedActorIds.size > 0) {
+      const loadedParentIds = new Set<string>();
+      forEachChunk([...referencedActorIds], SQL_IN_CHUNK_SIZE, (chunk) => {
+        const rows = db.prepare(
+          `SELECT id,name,status,parent_id,issue_id,updated_at FROM actors WHERE id IN (${sqlPlaceholders(chunk.length)})`,
+        ).all(...chunk) as OverviewActorRow[];
+        for (const row of rows) {
+          addActorRow(row);
+          if (row.parent_id && !actors.has(String(row.parent_id))) {
+            loadedParentIds.add(String(row.parent_id));
+          }
+        }
+      });
+      if (loadedParentIds.size > 0) {
+        forEachChunk([...loadedParentIds], SQL_IN_CHUNK_SIZE, (chunk) => {
+          const rows = db.prepare(
+            `SELECT id,name,status,parent_id,issue_id,updated_at FROM actors WHERE id IN (${sqlPlaceholders(chunk.length)})`,
+          ).all(...chunk) as OverviewActorRow[];
+          for (const row of rows) addActorRow(row);
+        });
       }
     }
   }
@@ -406,10 +588,14 @@ export function traceOverview(db: DatabaseSync, turns: TraceTurnHeader[], includ
       if (!issue.actorIds.includes(actor.id)) issue.actorIds.push(actor.id);
     }
   }
-  const active = (issue: TraceIssue) => Number(issue.status === 'doing' || issue.status === 'todo');
+  const activeIssue = (issue: TraceIssue) => Number(issue.status === 'doing' || issue.status === 'todo');
+  const activeActor = (actor: TraceActor) => Number(isActiveActorStatus(actor.status));
   return {
-    ...overview, actors: [...actors.values()],
-    issues: [...issues.values()].sort((a, b) => active(b) - active(a) || b.updatedAt - a.updatedAt),
+    ...overview,
+    actors: [...actors.values()].sort(
+      (a, b) => activeActor(b) - activeActor(a) || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id),
+    ),
+    issues: [...issues.values()].sort((a, b) => activeIssue(b) - activeIssue(a) || b.updatedAt - a.updatedAt),
   };
 }
 

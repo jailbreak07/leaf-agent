@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Writable } from 'node:stream';
 import vm from 'node:vm';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -12,14 +14,18 @@ import {
   writeTraceBlobAtomic,
 } from '../../kernel/src/index.ts';
 import {
+  DEFAULT_RECENT_TRACE_ACTOR_LIMIT,
   DEFAULT_TRACE_TURN_LIMIT,
   TRACE_TEXT_REF,
+  buildTraceTurnsQuery,
   listTraceTurnsPage,
   traceOverview,
   type TraceOverview,
   type TraceTurn,
+  type TraceTurnHeader,
   type TurnContextManifest,
 } from '../../store/src/index.ts';
+import { createStreamWriteController, streamTraceExport, type ExportWritableStream } from '../src/routes/traces.ts';
 import { extractCookiePair, postJson } from './helpers/http.ts';
 import { startGatewayStack } from './helpers/stack.ts';
 import { makeTmpDir } from './helpers/tmp.ts';
@@ -973,6 +979,489 @@ describe('Traces bounded pagination, streaming export, offline viewer, and proxy
       assert.equal(edgeRow?.src_id, 'note2', 'supersedes graph edge must still be populated');
     } finally {
       reopened.close();
+    }
+  });
+});
+
+class SlowBackpressureWritable extends Writable {
+  statusCode = 200;
+  readonly headers = new Map<string, string>();
+  readonly chunks: string[] = [];
+  backpressureCount = 0;
+  writesWhileWaitingForDrain = 0;
+  writeCalls = 0;
+  private waitingForDrain = false;
+  private readonly delayMs: number;
+  private readonly abortAfterWrites?: number;
+
+  constructor(opts: { highWaterMark?: number; delayMs?: number; abortAfterWrites?: number } = {}) {
+    super({ highWaterMark: opts.highWaterMark ?? 256, decodeStrings: false });
+    this.delayMs = opts.delayMs ?? 2;
+    this.abortAfterWrites = opts.abortAfterWrites;
+    this.on('drain', () => {
+      this.waitingForDrain = false;
+    });
+  }
+
+  setHeader(name: string, value: string): void {
+    this.headers.set(name.toLowerCase(), value);
+  }
+
+  override write(
+    chunk: any,
+    encoding?: BufferEncoding | ((error: Error | null | undefined) => void),
+    cb?: (error: Error | null | undefined) => void,
+  ): boolean {
+    if (this.waitingForDrain) {
+      this.writesWhileWaitingForDrain += 1;
+    }
+    this.writeCalls += 1;
+    const ok = super.write(chunk, encoding as never, cb as never);
+    if (!ok) {
+      this.backpressureCount += 1;
+      this.waitingForDrain = true;
+    }
+    if (this.abortAfterWrites !== undefined && this.writeCalls >= this.abortAfterWrites && !this.destroyed) {
+      setImmediate(() => {
+        if (!this.destroyed) this.destroy();
+      });
+    }
+    return ok;
+  }
+
+  override _write(chunk: unknown, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
+    this.chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk as Uint8Array).toString('utf8'));
+    setTimeout(() => callback(null), this.delayMs);
+  }
+
+  text(): string {
+    return this.chunks.join('');
+  }
+}
+
+describe('Traces index query plans, bounded actor directories, and export backpressure', () => {
+  it('creates trace context indexes on fresh DBs and migrates pre-existing DBs cleanly even with malformed meta rows', () => {
+    const dir = makeTmpDir('leaf-trace-idx-migrate-');
+    const dbPath = path.join(dir, 'state.db');
+    const expectedIndexes = [
+      'idx_messages_context_created',
+      'idx_messages_context_primary_issue',
+      'idx_messages_context_multi_issue',
+    ] as const;
+
+    const getIndexNames = (db: ReturnType<typeof openKernelDb>): Set<string> => {
+      const rows = db.raw
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (?, ?, ?)`)
+        .all(...expectedIndexes) as Array<{ name: string }>;
+      return new Set(rows.map((row) => String(row.name)));
+    };
+
+    let db = openKernelDb(dbPath);
+    try {
+      const fresh = getIndexNames(db);
+      for (const name of expectedIndexes) {
+        assert.ok(fresh.has(name), `fresh DB must contain ${name}`);
+      }
+      const parentIdxSql = String(
+        (db.raw.prepare(`SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_actors_parent'`).get() as { sql?: string } | undefined)?.sql ?? '',
+      );
+      assert.match(parentIdxSql, /parent_id\s*,\s*updated_at\s+DESC/i);
+
+      // Simulate pre-existing DB without the new indexes and with a malformed meta row.
+      for (const name of expectedIndexes) {
+        db.raw.exec(`DROP INDEX ${name};`);
+      }
+      db.raw.prepare(
+        `INSERT INTO messages_meta (id, actor_id, role, kind, summary, created_at, meta)
+         VALUES ('malformed-row', 'root', 'assistant', 'assistant', 'bad', 100, ?)`,
+      ).run('{broken "contextManifestCasSha256"');
+      assert.equal(getIndexNames(db).size, 0);
+      db.close();
+
+      db = openKernelDb(dbPath);
+      const migrated = getIndexNames(db);
+      for (const name of expectedIndexes) {
+        assert.ok(migrated.has(name), `migrated DB must backfill ${name}`);
+      }
+      const kept = db.raw.prepare(`SELECT id FROM messages_meta WHERE id = 'malformed-row'`).get() as { id?: string } | undefined;
+      assert.equal(kept?.id, 'malformed-row');
+    } finally {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('eliminates full-history scans and temp B-Tree sorts on 50,000 messages and bounds 2,031 actors in traceOverview', () => {
+    const dir = makeTmpDir('leaf-trace-scale-50k-');
+    const dbPath = path.join(dir, 'state.db');
+    const db = openKernelDb(dbPath);
+    const baseTs = 1_765_000_000_000;
+    const sha = 'b'.repeat(64);
+    try {
+      db.inTransaction(() => {
+        const insActor = db.raw.prepare(
+          `INSERT INTO actors (id, kind, name, parent_id, status, issue_id, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        );
+        insActor.run('agent1', 'root', 'Master', null, 'idle', null, baseTs + 900_000);
+        for (let i = 1; i <= 30; i += 1) {
+          const status = i % 3 === 0 ? 'running' : i % 3 === 1 ? 'waiting' : 'idle';
+          insActor.run(`worker-active-${String(i).padStart(2, '0')}`, 'worker', `Active ${i}`, 'agent1', status, `I${i}`, baseTs + 800_000 + i);
+        }
+        for (let i = 1; i <= 2000; i += 1) {
+          insActor.run(
+            `worker-exited-${String(i).padStart(4, '0')}`,
+            'worker',
+            `Exited ${i}`,
+            'agent1',
+            'exited',
+            `I${((i - 1) % 100) + 1}`,
+            baseTs + i,
+          );
+        }
+
+        const insIssue = db.raw.prepare(
+          `INSERT INTO issues (id, num, title, body, status, priority, assignee_id, created_at, updated_at, meta)
+           VALUES (?, ?, ?, '', ?, 2, 'agent1', ?, ?, '{}')`,
+        );
+        for (let i = 1; i <= 100; i += 1) {
+          insIssue.run(`I${i}`, i, `Scale Issue ${i}`, i <= 10 ? 'doing' : 'done', baseTs + i, baseTs + i);
+        }
+
+        const insMsg = db.raw.prepare(
+          `INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, created_at, meta)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        const insRef = db.raw.prepare(
+          `INSERT INTO trace_context_refs (message_id, sha256) VALUES (?, ?)`,
+        );
+        const sizes = {
+          system: { chars: 100, estimatedTokens: 25 },
+          memory: { chars: 80, estimatedTokens: 20 },
+          handoff: { chars: 0, estimatedTokens: 0 },
+          world: { chars: 60, estimatedTokens: 15 },
+          embed: { chars: 40, estimatedTokens: 10 },
+          history: { chars: 120, estimatedTokens: 30 },
+        };
+
+        for (let i = 1; i <= 50_000; i += 1) {
+          if (i % 5 === 0) {
+            const turnSeq = i / 5;
+            const actorId = turnSeq % 20 === 0
+              ? 'agent1'
+              : `worker-exited-${String(((turnSeq - 1) % 2000) + 1).padStart(4, '0')}`;
+            const primaryIssue = `I${((turnSeq - 1) % 100) + 1}`;
+            const issueIds = turnSeq % 250 === 0 ? [primaryIssue, 'I42'] : [primaryIssue];
+            const msgId = `msg-scale-${String(turnSeq).padStart(5, '0')}`;
+            const meta = JSON.stringify({
+              contextManifestCasSha256: sha,
+              contextSummary: {
+                mode: 'api',
+                model: 'gpt-scale',
+                requestCount: 1,
+                hasHandoff: false,
+                issueIds,
+                actorName: actorId,
+                parentId: actorId === 'agent1' ? null : 'agent1',
+              },
+              contextSizes: sizes,
+            });
+            insMsg.run(msgId, actorId, `turn-scale-${turnSeq}`, 'assistant', 'assistant', `summary ${turnSeq}`, baseTs + i, meta);
+            insRef.run(msgId, sha);
+          } else {
+            insMsg.run(`msg-plain-${i}`, 'agent1', null, 'user', 'input', 'plain', baseTs + i, '{}');
+          }
+        }
+      });
+      db.raw.exec('ANALYZE;');
+
+      const explain = (query: { sql: string; args: Array<string | number> }): string =>
+        (db.raw.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).all(...query.args) as Array<{ detail: string }>)
+          .map((row) => row.detail)
+          .join('\n');
+
+      // 1. Default unfiltered page 1 must use idx_messages_context_created with zero TEMP B-TREE sort
+      const defaultQuery = buildTraceTurnsQuery({});
+      const defaultPlan = explain(defaultQuery);
+      assert.match(defaultPlan, /idx_messages_context_created/, `expected idx_messages_context_created, got:\n${defaultPlan}`);
+      assert.doesNotMatch(defaultPlan, /USE TEMP B-TREE FOR ORDER BY/i, `unexpected temp B-Tree sort:\n${defaultPlan}`);
+      assert.doesNotMatch(defaultPlan, /idx_messages_context(?:\s|$)/, `must not scan actor-leading idx_messages_context:\n${defaultPlan}`);
+
+      const tDefaultStart = performance.now();
+      const page1 = listTraceTurnsPage(db.raw, {});
+      const tDefaultMs = performance.now() - tDefaultStart;
+      assert.equal(page1.turns.length, DEFAULT_TRACE_TURN_LIMIT);
+      assert.equal(page1.hasMore, true);
+      assert.ok(page1.nextCursor);
+      assert.ok(tDefaultMs < 150, `expected bounded default page latency <150ms, got ${tDefaultMs.toFixed(2)}ms`);
+
+      // 2. Cursor page 2 must seek directly into idx_messages_context_created with zero TEMP B-TREE sort
+      const cursorQuery = buildTraceTurnsQuery({ cursor: page1.nextCursor! });
+      const cursorPlan = explain(cursorQuery);
+      assert.match(cursorPlan, /SEARCH m USING INDEX idx_messages_context_created/, `expected index seek on cursor, got:\n${cursorPlan}`);
+      assert.doesNotMatch(cursorPlan, /USE TEMP B-TREE FOR ORDER BY/i, `unexpected temp B-Tree on cursor:\n${cursorPlan}`);
+      const page2 = listTraceTurnsPage(db.raw, { cursor: page1.nextCursor! });
+      assert.equal(page2.turns.length, DEFAULT_TRACE_TURN_LIMIT);
+      const page1Ids = new Set(page1.turns.map((turn) => turn.messageId));
+      assert.ok(page2.turns.every((turn) => !page1Ids.has(turn.messageId)));
+      assert.ok(page2.turns[0]!.createdAt < page1.turns.at(-1)!.createdAt);
+
+      // 3. issueId filter must use primary-issue seek + narrow multi-issue index and match both primary & secondary hits
+      const issueQuery = buildTraceTurnsQuery({ issueId: 'I42', limit: 200 });
+      const issuePlan = explain(issueQuery);
+      assert.match(issuePlan, /idx_messages_context_primary_issue/, `expected primary issue index, got:\n${issuePlan}`);
+      assert.match(issuePlan, /idx_messages_context_multi_issue/, `expected multi issue index, got:\n${issuePlan}`);
+
+      const tIssueStart = performance.now();
+      const issuePage = listTraceTurnsPage(db.raw, { issueId: 'I42', limit: 200 });
+      const tIssueMs = performance.now() - tIssueStart;
+      assert.ok(tIssueMs < 150, `expected bounded issueId latency <150ms, got ${tIssueMs.toFixed(2)}ms`);
+      // 100 primary turns where (turnSeq-1)%100+1 == 42 + 40 multi-issue turns (turnSeq % 250 == 0, none of which has primary I42)
+      assert.equal(issuePage.turns.length, 140);
+      assert.equal(new Set(issuePage.turns.map((t) => t.messageId)).size, 140, 'issue filter must not emit duplicate rows');
+      assert.ok(issuePage.turns.some((t) => t.issueIds.length === 1 && t.issueIds[0] === 'I42'));
+      assert.ok(issuePage.turns.some((t) => t.issueIds.length === 2 && t.issueIds[1] === 'I42'));
+
+      // 4. Delegated actor links on root turns must be bounded (in-page actors + capped active/recent children, never all 2,000 exited workers)
+      const rootTurn = page1.turns.find((turn) => turn.actorId === 'agent1');
+      assert.ok(rootTurn, 'expected a root turn on page 1');
+      assert.ok(
+        rootTurn.delegatedActors.length <= DEFAULT_TRACE_TURN_LIMIT + 33,
+        `expected bounded delegatedActors, got ${rootTurn.delegatedActors.length}`,
+      );
+      assert.equal(
+        rootTurn.delegatedActors.some((actor) => actor.id === 'worker-exited-0001'),
+        false,
+        'root delegatedActors must not pull ancient unrelated exited workers',
+      );
+
+      // 5. traceOverview must bound actors instead of returning all 2,031 historical workers
+      const tOverviewStart = performance.now();
+      const liveOverview = traceOverview(db.raw, page1.turns, { includeRecent: true });
+      const tOverviewMs = performance.now() - tOverviewStart;
+      assert.ok(tOverviewMs < 150, `expected bounded traceOverview latency <150ms, got ${tOverviewMs.toFixed(2)}ms`);
+      const actorIds = new Set(liveOverview.actors.map((a) => a.id));
+      assert.ok(actorIds.has('agent1'), 'live overview must include root actor');
+      for (let i = 1; i <= 30; i += 1) {
+        assert.ok(actorIds.has(`worker-active-${String(i).padStart(2, '0')}`), `missing active worker ${i}`);
+      }
+      for (const turn of page1.turns) {
+        assert.ok(actorIds.has(turn.actorId), `missing page turn actor ${turn.actorId}`);
+      }
+      assert.ok(actorIds.has('worker-exited-2000'), 'live overview must include recent exited actor');
+      assert.equal(actorIds.has('worker-exited-0001'), false, 'live overview must not pull ancient unrelated exited actors');
+      assert.ok(
+        liveOverview.actors.length < 300,
+        `expected bounded actor directory (<300), got ${liveOverview.actors.length} (total in DB: 2031)`,
+      );
+
+      // 6. Explicitly selected old exited actor stays available in live selector even with empty page
+      const deepLinked = traceOverview(db.raw, [], {
+        includeRecent: true,
+        selectedActorId: 'worker-exited-0001',
+        recentActorLimit: DEFAULT_RECENT_TRACE_ACTOR_LIMIT,
+      });
+      assert.ok(deepLinked.actors.some((a) => a.id === 'worker-exited-0001'), 'selected historical actor must remain selectable');
+      assert.ok(deepLinked.actors.some((a) => a.id === 'agent1'), 'selected actor parent must remain selectable');
+
+      // 7. Export overview (includeRecent=false) contains strictly actors from exported turns
+      const exportOverview = traceOverview(db.raw, page1.turns, false);
+      const expectedExportActors = new Set(page1.turns.map((turn) => turn.actorId));
+      assert.deepEqual(new Set(exportOverview.actors.map((a) => a.id)), expectedExportActors);
+    } finally {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('strictly awaits drain on slow Writable streams with zero dropped bytes and aborts early on client disconnect across html, json, and atif exports', async () => {
+    const dir = makeTmpDir('leaf-trace-backpressure-');
+    const dbPath = path.join(dir, 'state.db');
+    const db = openKernelDb(dbPath);
+    const baseTs = 1_766_000_000_000;
+    try {
+      db.raw.prepare(
+        `INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', 'Master', 'idle', ?)`,
+      ).run(baseTs);
+      db.raw.prepare(
+        `INSERT INTO issues (id, num, title, body, status, priority, assignee_id, created_at, updated_at, meta)
+         VALUES ('I1', 1, 'Backpressure Issue', '', 'doing', 2, 'agent1', ?, ?, '{}')`,
+      ).run(baseTs, baseTs);
+
+      const makeHeader = (index: number): TraceTurnHeader => ({
+        mode: 'api',
+        model: 'gpt-stream',
+        requestCount: 1,
+        hasHandoff: false,
+        issueIds: ['I1'],
+        actorName: 'Master',
+        parentId: null,
+        actorId: 'agent1',
+        messageId: `bp-msg-${String(index).padStart(3, '0')}`,
+        turnId: `bp-turn-${String(index).padStart(3, '0')}`,
+        createdAt: baseTs + index * 1000,
+        status: 'idle',
+        sizes: {
+          system: { chars: 4096, estimatedTokens: 1024 },
+          memory: { chars: 0, estimatedTokens: 0 },
+          handoff: { chars: 0, estimatedTokens: 0 },
+          world: { chars: 0, estimatedTokens: 0 },
+          embed: { chars: 0, estimatedTokens: 0 },
+          history: { chars: 0, estimatedTokens: 0 },
+        },
+        annotationCount: 0,
+        contextManifestCasSha256: 'c'.repeat(64),
+        headline: `Turn ${index}`,
+        preview: `Preview ${index}`,
+        triggerPreview: `Trigger ${index}`,
+        requestKinds: ['api·main'],
+        delegatedActors: [],
+      });
+
+      const makeLoadedTurn = (header: TraceTurnHeader): TraceTurn => ({
+        ...header,
+        annotations: [],
+        manifest: {
+          version: 1,
+          requests: [
+            {
+              mode: 'api',
+              kind: 'main',
+              model: 'gpt-stream',
+              at: header.createdAt,
+              systemPrompt: `PAYLOAD_${header.messageId}_${'Z'.repeat(4096)}_END`,
+              memories: { block: null, included: [], excluded: [] },
+              compactHandoff: null,
+              worldSnapshot: null,
+              embeds: [],
+              historyAndTools: { messages: [] },
+              steps: [{ kind: 'thinking', text: `STEP_${header.messageId}` }],
+              response: `RESP_${header.messageId}_${'R'.repeat(1024)}`,
+              sizes: header.sizes,
+            },
+          ],
+        },
+      });
+
+      const fakeCtx = { store: { db: db.raw, tracesDir: dir } } as unknown as Parameters<typeof streamTraceExport>[0]['ctx'];
+
+      // 1. Slow Writable completing all 16 turns across html, json, and atif with strict drain discipline
+      const sixteenHeaders = Array.from({ length: 16 }, (_, idx) => makeHeader(idx + 1));
+      for (const format of ['html', 'json', 'atif'] as const) {
+        const res = new SlowBackpressureWritable({ highWaterMark: 256, delayMs: 2 });
+        const finished = new Promise<void>((resolve, reject) => {
+          const onFinish = () => { res.off('error', onError); resolve(); };
+          const onError = (err: Error) => { res.off('finish', onFinish); reject(err); };
+          res.once('finish', onFinish);
+          res.once('error', onError);
+        });
+        await streamTraceExport(
+          { ctx: fakeCtx, res: res as unknown as ExportWritableStream },
+          sixteenHeaders,
+          {
+            profile: false,
+            format,
+            hasMore: false,
+            nextCursor: null,
+            loadTurn: async (header) => makeLoadedTurn(header),
+          },
+        );
+        await finished;
+        assert.ok(res.backpressureCount > 0, `${format} export must trigger write() === false backpressure`);
+        assert.equal(res.writesWhileWaitingForDrain, 0, `${format} export must never write again before drain fires`);
+        assert.equal(res.listenerCount('close'), 0, `${format} export must clean up close listeners`);
+        assert.equal(res.listenerCount('error'), 0, `${format} export must clean up error listeners`);
+        assert.equal(res.listenerCount('drain'), 1, `${format} export must leave only the test stream drain tracker`);
+
+        const body = res.text();
+        if (format === 'html') {
+          assert.ok(body.startsWith('<!doctype html>'));
+          assert.ok(body.endsWith('</html>'));
+          const match = /const INITIAL=(\{[\s\S]*?\});let overview/.exec(body);
+          assert.ok(match?.[1], 'HTML export must contain complete INITIAL JSON');
+          const parsed = JSON.parse(match[1]) as { turns: TraceTurn[] };
+          assert.equal(parsed.turns.length, 16);
+          for (const header of sixteenHeaders) {
+            assert.ok(body.includes(`PAYLOAD_${header.messageId}_${'Z'.repeat(4096)}_END`));
+          }
+        } else if (format === 'json') {
+          const parsed = JSON.parse(body) as { turns: TraceTurn[] };
+          assert.equal(parsed.turns.length, 16);
+          for (let i = 0; i < 16; i += 1) {
+            assert.equal(
+              parsed.turns[i]!.manifest.requests[0]!.systemPrompt,
+              `PAYLOAD_${sixteenHeaders[i]!.messageId}_${'Z'.repeat(4096)}_END`,
+            );
+          }
+        } else {
+          const parsed = JSON.parse(body) as { schema_version: string; steps: Array<{ message: string }> };
+          assert.equal(parsed.schema_version, 'ATIF-v1.8');
+          assert.equal(parsed.steps.length, 16);
+          for (let i = 0; i < 16; i += 1) {
+            assert.equal(parsed.steps[i]!.message, `RESP_${sixteenHeaders[i]!.messageId}_${'R'.repeat(1024)}`);
+          }
+        }
+      }
+
+      // 2. Mid-stream client disconnect aborts immediately and stops reading remaining turns
+      const fortyHeaders = Array.from({ length: 40 }, (_, idx) => makeHeader(idx + 1));
+      for (const format of ['html', 'json', 'atif'] as const) {
+        let loadedCount = 0;
+        const res = new SlowBackpressureWritable({ highWaterMark: 256, delayMs: 5, abortAfterWrites: 2 });
+        await streamTraceExport(
+          { ctx: fakeCtx, res: res as unknown as ExportWritableStream },
+          fortyHeaders,
+          {
+            profile: false,
+            format,
+            hasMore: true,
+            nextCursor: '1:1',
+            loadTurn: async (header) => {
+              loadedCount += 1;
+              return makeLoadedTurn(header);
+            },
+          },
+        );
+        assert.ok(
+          loadedCount < fortyHeaders.length,
+          `${format} export must stop loading turns after disconnect (loaded ${loadedCount}/${fortyHeaders.length})`,
+        );
+        assert.equal(res.writesWhileWaitingForDrain, 0, `${format} abort path must still respect backpressure`);
+        assert.equal(res.listenerCount('close'), 0, `${format} abort path must clean up close listeners`);
+        assert.equal(res.listenerCount('error'), 0, `${format} abort path must clean up error listeners`);
+      }
+
+      // 3. Synchronous drain emitted inside write() never deadlocks createStreamWriteController
+      const syncEmitter = new EventEmitter();
+      const syncWritten: string[] = [];
+      const syncStream: ExportWritableStream = {
+        write(chunk: string): boolean {
+          syncWritten.push(chunk);
+          syncEmitter.emit('drain');
+          return false;
+        },
+        end(chunk?: string): void {
+          if (chunk) syncWritten.push(chunk);
+        },
+        on: (ev, fn) => syncEmitter.on(ev, fn),
+        once: (ev, fn) => syncEmitter.once(ev, fn),
+        off: (ev, fn) => syncEmitter.off(ev, fn),
+      };
+      const ctrl = createStreamWriteController(syncStream);
+      try {
+        assert.equal(await ctrl.write('chunk-1'), true);
+        assert.equal(await ctrl.write('chunk-2'), true);
+        await ctrl.end('tail');
+      } finally {
+        ctrl.dispose();
+      }
+      assert.deepEqual(syncWritten, ['chunk-1', 'chunk-2', 'tail']);
+      assert.equal(syncEmitter.listenerCount('drain'), 0);
+      assert.equal(syncEmitter.listenerCount('close'), 0);
+      assert.equal(syncEmitter.listenerCount('error'), 0);
+    } finally {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

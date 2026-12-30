@@ -133,13 +133,15 @@ async function mapWithConcurrency<T, R>(
   items: readonly T[],
   concurrency: number,
   fn: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
+  shouldStop?: () => boolean,
+): Promise<Array<R | undefined>> {
   if (items.length === 0) return [];
-  const results = new Array<R>(items.length);
+  const results = new Array<R | undefined>(items.length);
   const workerCount = Math.max(1, Math.min(concurrency, items.length));
   let cursor = 0;
   const worker = async () => {
     while (true) {
+      if (shouldStop?.()) return;
       const idx = cursor++;
       if (idx >= items.length) return;
       results[idx] = await fn(items[idx]!, idx);
@@ -149,13 +151,149 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-async function writeChunk(res: RouteRequest['res'], chunk: string): Promise<void> {
-  if (!chunk) return;
-  // The gateway's response wrapper can emit `drain` before a listener is
-  // attached when a single HTML prefix crosses the high-water mark. Writing
-  // the bounded chunks directly keeps the response closeable and lets Node's
-  // socket backpressure do its normal buffering.
-  res.write(chunk);
+export interface ExportWritableStream {
+  statusCode?: number;
+  setHeader?(name: string, value: string): unknown;
+  write(chunk: string): boolean;
+  end(chunk?: string): unknown;
+  on(event: string, listener: (...args: any[]) => void): unknown;
+  once(event: string, listener: (...args: any[]) => void): unknown;
+  off?(event: string, listener: (...args: any[]) => void): unknown;
+  removeListener?(event: string, listener: (...args: any[]) => void): unknown;
+  readonly destroyed?: boolean;
+  readonly writableEnded?: boolean;
+  readonly writableFinished?: boolean;
+  readonly closed?: boolean;
+}
+
+function detachStreamListener(
+  stream: ExportWritableStream,
+  event: string,
+  listener: (...args: any[]) => void,
+): void {
+  if (typeof stream.off === 'function') stream.off(event, listener);
+  else stream.removeListener?.(event, listener);
+}
+
+export interface StreamWriteController {
+  readonly aborted: boolean;
+  write(chunk: string): Promise<boolean>;
+  end(tail?: string): Promise<void>;
+  dispose(): void;
+}
+
+export function createStreamWriteController(res: ExportWritableStream): StreamWriteController {
+  let aborted = Boolean(res.destroyed || res.writableEnded || res.closed);
+  let ending = false;
+  let wakeWaiter: (() => void) | null = null;
+
+  const isAborted = (): boolean => {
+    if (aborted) return true;
+    if (res.destroyed || (!ending && (res.writableEnded || (res.closed && !res.writableFinished)))) {
+      aborted = true;
+      return true;
+    }
+    return false;
+  };
+
+  const onClose = (): void => {
+    if (!ending && !res.writableFinished) {
+      aborted = true;
+      wakeWaiter?.();
+    }
+  };
+
+  const onError = (): void => {
+    aborted = true;
+    wakeWaiter?.();
+  };
+
+  res.on('close', onClose);
+  res.on('error', onError);
+
+  const write = async (chunk: string): Promise<boolean> => {
+    if (!chunk) return !isAborted();
+    if (isAborted()) return false;
+
+    let syncDrained = false;
+    let resolveDrain: (() => void) | null = null;
+    const onDrain = (): void => {
+      if (resolveDrain) {
+        resolveDrain();
+      } else {
+        syncDrained = true;
+      }
+    };
+
+    res.once('drain', onDrain);
+    let ok: boolean;
+    try {
+      ok = res.write(chunk);
+    } catch {
+      detachStreamListener(res, 'drain', onDrain);
+      aborted = true;
+      return false;
+    }
+    if (ok) {
+      detachStreamListener(res, 'drain', onDrain);
+      return !isAborted();
+    }
+    if (syncDrained) {
+      return !isAborted();
+    }
+    if (isAborted()) {
+      detachStreamListener(res, 'drain', onDrain);
+      return false;
+    }
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = (): void => {
+        if (settled) return;
+        settled = true;
+        wakeWaiter = null;
+        resolveDrain = null;
+        detachStreamListener(res, 'drain', onDrain);
+        resolve();
+      };
+      resolveDrain = done;
+      wakeWaiter = done;
+      if (syncDrained || isAborted()) {
+        done();
+      }
+    });
+    return !isAborted();
+  };
+
+  const end = async (tail?: string): Promise<void> => {
+    if (isAborted()) return;
+    if (tail) {
+      const ok = await write(tail);
+      if (!ok || isAborted()) return;
+    }
+    ending = true;
+    if (!res.destroyed && !res.writableEnded) {
+      try {
+        res.end();
+      } catch {
+        aborted = true;
+      }
+    }
+  };
+
+  const dispose = (): void => {
+    detachStreamListener(res, 'close', onClose);
+    detachStreamListener(res, 'error', onError);
+    wakeWaiter?.();
+  };
+
+  return {
+    get aborted() {
+      return isAborted();
+    },
+    write,
+    end,
+    dispose,
+  };
 }
 
 async function readTraceTurnOrUnavailable(
@@ -204,8 +342,8 @@ function htmlDocument(data?: unknown): string {
   return HTML_PREFIX + initial + HTML_SUFFIX;
 }
 
-async function streamTraceExport(
-  r: RouteRequest,
+export async function streamTraceExport(
+  r: { ctx: Pick<RouteRequest['ctx'], 'store'>; res: ExportWritableStream },
   turns: readonly TraceTurnHeader[],
   meta: {
     issueId?: string;
@@ -213,125 +351,155 @@ async function streamTraceExport(
     format: string;
     hasMore: boolean;
     nextCursor: string | null;
+    loadTurn?: (header: TraceTurnHeader) => Promise<TraceTurn>;
   },
 ): Promise<void> {
   const { ctx, res } = r;
   const { profile, format, hasMore, nextCursor } = meta;
-  const firstSlice = turns.slice(0, MAX_CAS_CONCURRENCY);
-  const firstBatch = await mapWithConcurrency(firstSlice, MAX_CAS_CONCURRENCY, (t) =>
-    readTraceTurnOrUnavailable(ctx, t),
-  );
-
-  const transform = (turn: TraceTurn) => {
-    const scoped = meta.issueId
-      ? { ...turn, annotations: turn.annotations.filter(a => inExportScope(a, meta.issueId)) }
-      : turn;
-    return profile ? publishedTurn(scoped) : scoped;
-  };
-
-  if (format === 'html') {
-    const overview = traceOverview(ctx.store.db, [...turns]);
-    const overviewPayload = profile ? scrubPublished(overview) : overview;
-    res.statusCode = 200;
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader(
-      'Content-Security-Policy',
-      "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'",
+  const loadTurn = meta.loadTurn ?? ((header: TraceTurnHeader) => readTraceTurnOrUnavailable(ctx as RouteRequest['ctx'], header));
+  const writer = createStreamWriteController(res);
+  try {
+    if (writer.aborted) return;
+    const firstSlice = turns.slice(0, MAX_CAS_CONCURRENCY);
+    const firstBatch = await mapWithConcurrency(
+      firstSlice,
+      MAX_CAS_CONCURRENCY,
+      (t) => loadTurn(t),
+      () => writer.aborted,
     );
-    res.write(
-      HTML_PREFIX
-        + '{"overview":'
-        + escapeInlineJson(json(overviewPayload))
-        + ',"truncated":'
-        + (hasMore ? 'true' : 'false')
-        + ',"nextCursor":'
-        + escapeInlineJson(json(nextCursor))
-        + ',"turns":[',
-    );
-    let written = 0;
-    for (const turn of firstBatch) {
-      const prefix = written > 0 ? ',' : '';
-      written += 1;
-      res.write(prefix + escapeInlineJson(json(transform(turn))));
-    }
-    for (let i = MAX_CAS_CONCURRENCY; i < turns.length; i += MAX_CAS_CONCURRENCY) {
+    if (writer.aborted) return;
+
+    const transform = (turn: TraceTurn) => {
+      const scoped = meta.issueId
+        ? { ...turn, annotations: turn.annotations.filter(a => inExportScope(a, meta.issueId)) }
+        : turn;
+      return profile ? publishedTurn(scoped) : scoped;
+    };
+
+    const loadBatch = async (start: number): Promise<Array<TraceTurn | undefined> | null> => {
+      if (writer.aborted) return null;
       const batch = await mapWithConcurrency(
-        turns.slice(i, i + MAX_CAS_CONCURRENCY),
+        turns.slice(start, start + MAX_CAS_CONCURRENCY),
         MAX_CAS_CONCURRENCY,
-        (t) => readTraceTurnOrUnavailable(ctx, t),
+        (t) => loadTurn(t),
+        () => writer.aborted,
       );
+      return writer.aborted ? null : batch;
+    };
+
+    if (format === 'html') {
+      const overview = traceOverview(ctx.store.db, [...turns]);
+      const overviewPayload = profile ? scrubPublished(overview) : overview;
+      res.statusCode = 200;
+      res.setHeader?.('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader?.(
+        'Content-Security-Policy',
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'",
+      );
+      if (
+        !(await writer.write(
+          HTML_PREFIX
+            + '{"overview":'
+            + escapeInlineJson(json(overviewPayload))
+            + ',"truncated":'
+            + (hasMore ? 'true' : 'false')
+            + ',"nextCursor":'
+            + escapeInlineJson(json(nextCursor))
+            + ',"turns":[',
+        ))
+      ) {
+        return;
+      }
+      let written = 0;
+      const emitHtmlBatch = async (batch: Array<TraceTurn | undefined>): Promise<boolean> => {
+        for (const turn of batch) {
+          if (!turn || writer.aborted) return false;
+          const prefix = written > 0 ? ',' : '';
+          written += 1;
+          if (!(await writer.write(prefix + escapeInlineJson(json(transform(turn)))))) {
+            return false;
+          }
+        }
+        return !writer.aborted;
+      };
+      if (!(await emitHtmlBatch(firstBatch))) return;
+      for (let i = MAX_CAS_CONCURRENCY; i < turns.length; i += MAX_CAS_CONCURRENCY) {
+        const batch = await loadBatch(i);
+        if (!batch || !(await emitHtmlBatch(batch))) return;
+      }
+      await writer.end(']}' + HTML_SUFFIX);
+      return;
+    }
+
+    if (format === 'atif') {
+      res.statusCode = 200;
+      res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
+      if (
+        !(await writer.write(
+          '{"schema_version":"ATIF-v1.8","agent":{"name":"Leaf Agent","version":"1"},"steps":[',
+        ))
+      ) {
+        return;
+      }
+      let stepWritten = 0;
+      let turnIndex = 0;
+      const emitAtifBatch = async (batch: Array<TraceTurn | undefined>): Promise<boolean> => {
+        for (const turn of batch) {
+          if (!turn || writer.aborted) return false;
+          const steps = turnAtifSteps(transform(turn), turnIndex++);
+          for (const step of steps) {
+            const prefix = stepWritten > 0 ? ',' : '';
+            stepWritten += 1;
+            if (!(await writer.write(prefix + json(step)))) {
+              return false;
+            }
+          }
+        }
+        return !writer.aborted;
+      };
+      if (!(await emitAtifBatch(firstBatch))) return;
+      for (let i = MAX_CAS_CONCURRENCY; i < turns.length; i += MAX_CAS_CONCURRENCY) {
+        const batch = await loadBatch(i);
+        if (!batch || !(await emitAtifBatch(batch))) return;
+      }
+      await writer.end(']}');
+      return;
+    }
+
+    res.statusCode = 200;
+    res.setHeader?.('Content-Type', 'application/json; charset=utf-8');
+    if (
+      !(await writer.write(
+        '{"truncated":'
+          + (hasMore ? 'true' : 'false')
+          + ',"nextCursor":'
+          + json(nextCursor)
+          + ',"turns":[',
+      ))
+    ) {
+      return;
+    }
+    let written = 0;
+    const emitJsonBatch = async (batch: Array<TraceTurn | undefined>): Promise<boolean> => {
       for (const turn of batch) {
+        if (!turn || writer.aborted) return false;
         const prefix = written > 0 ? ',' : '';
         written += 1;
-        res.write(prefix + escapeInlineJson(json(transform(turn))));
-      }
-    }
-    res.end(']}' + HTML_SUFFIX);
-    return;
-  }
-
-  if (format === 'atif') {
-    res.statusCode = 200;
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    await writeChunk(
-      res,
-      '{"schema_version":"ATIF-v1.8","agent":{"name":"Leaf Agent","version":"1"},"steps":[',
-    );
-    let stepWritten = 0;
-    let turnIndex = 0;
-    const emitBatch = async (batch: TraceTurn[]) => {
-      for (const turn of batch) {
-        const steps = turnAtifSteps(transform(turn), turnIndex++);
-        for (const step of steps) {
-          const prefix = stepWritten > 0 ? ',' : '';
-          stepWritten += 1;
-          await writeChunk(res, prefix + json(step));
+        if (!(await writer.write(prefix + json(transform(turn))))) {
+          return false;
         }
       }
+      return !writer.aborted;
     };
-    await emitBatch(firstBatch);
+    if (!(await emitJsonBatch(firstBatch))) return;
     for (let i = MAX_CAS_CONCURRENCY; i < turns.length; i += MAX_CAS_CONCURRENCY) {
-      const batch = await mapWithConcurrency(
-        turns.slice(i, i + MAX_CAS_CONCURRENCY),
-        MAX_CAS_CONCURRENCY,
-        (t) => readTraceTurnOrUnavailable(ctx, t),
-      );
-      await emitBatch(batch);
+      const batch = await loadBatch(i);
+      if (!batch || !(await emitJsonBatch(batch))) return;
     }
-    await writeChunk(res, ']}');
-    res.end();
-    return;
+    await writer.end(']}');
+  } finally {
+    writer.dispose();
   }
-
-  res.statusCode = 200;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  await writeChunk(
-    res,
-    '{"truncated":'
-      + (hasMore ? 'true' : 'false')
-      + ',"nextCursor":'
-      + json(nextCursor)
-      + ',"turns":[',
-  );
-  let written = 0;
-  const emitBatch = async (batch: TraceTurn[]) => {
-    for (const turn of batch) {
-      const prefix = written > 0 ? ',' : '';
-      written += 1;
-      await writeChunk(res, prefix + json(transform(turn)));
-    }
-  };
-  await emitBatch(firstBatch);
-  for (let i = MAX_CAS_CONCURRENCY; i < turns.length; i += MAX_CAS_CONCURRENCY) {
-    const batch = await mapWithConcurrency(
-      turns.slice(i, i + MAX_CAS_CONCURRENCY),
-      MAX_CAS_CONCURRENCY,
-      (t) => readTraceTurnOrUnavailable(ctx, t),
-    );
-    await emitBatch(batch);
-  }
-  await writeChunk(res, ']}');
-  res.end();
 }
 
 export async function handleTraces(r: RouteRequest): Promise<boolean> {
@@ -360,7 +528,11 @@ export async function handleTraces(r: RouteRequest): Promise<boolean> {
     const limit = parseBoundedLimit(q.get('limit'), DEFAULT_TRACE_TURN_LIMIT, MAX_TRACE_TURN_LIMIT);
     const page = listTraceTurnsPage(ctx.store.db, { ...filter, limit });
     sendJson(res, 200, {
-      ...traceOverview(ctx.store.db, page.turns, true),
+      ...traceOverview(ctx.store.db, page.turns, {
+        includeRecent: true,
+        selectedActorId: filter.actorId,
+        selectedIssueId: filter.issueId,
+      }),
       turns: page.turns,
       hasMore: page.hasMore,
       nextCursor: page.nextCursor,
@@ -400,12 +572,13 @@ export async function handleTraces(r: RouteRequest): Promise<boolean> {
   }
   const actorMatch = /^\/api\/traces\/actors\/([^/]+)$/.exec(pathname);
   if (actorMatch && method === 'GET') {
+    const actorId = decodeURIComponent(actorMatch[1]!);
     const wantsFull = parseBoolParam(q.get('full')) || q.get('summary') === '0';
     const limit = wantsFull
       ? parseBoundedLimit(q.get('limit'), DEFAULT_ACTOR_FULL_LIMIT, MAX_ACTOR_FULL_LIMIT)
       : parseBoundedLimit(q.get('limit'), DEFAULT_TRACE_TURN_LIMIT, MAX_TRACE_TURN_LIMIT);
     const page = listTraceTurnsPage(ctx.store.db, {
-      actorId: decodeURIComponent(actorMatch[1]!),
+      actorId,
       published: parseBoolParam(q.get('published')),
       handoffOnly: filter.handoffOnly,
       annotatedOnly: filter.annotatedOnly,
@@ -418,7 +591,10 @@ export async function handleTraces(r: RouteRequest): Promise<boolean> {
         )
       : page.turns;
     sendJson(res, 200, {
-      ...traceOverview(ctx.store.db, page.turns, true),
+      ...traceOverview(ctx.store.db, page.turns, {
+        includeRecent: true,
+        selectedActorId: actorId,
+      }),
       turns,
       hasMore: page.hasMore,
       nextCursor: page.nextCursor,

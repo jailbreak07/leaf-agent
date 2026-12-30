@@ -702,7 +702,7 @@ DROP INDEX IF EXISTS idx_inbox_sender_created;
 ${ACTORS_DDL}
 
 CREATE INDEX IF NOT EXISTS idx_actors_project ON actors(project_id, status);
-CREATE INDEX IF NOT EXISTS idx_actors_parent ON actors(parent_id);
+CREATE INDEX IF NOT EXISTS idx_actors_parent ON actors(parent_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_actors_updated ON actors(updated_at DESC);
 
 ${ISSUES_DDL}
@@ -834,6 +834,20 @@ CREATE INDEX IF NOT EXISTS idx_trace_index_expires ON trace_index(${TRACE_INDEX_
 -- Context belongs to historical messages, independent of the active model view.
 CREATE INDEX IF NOT EXISTS idx_messages_context ON messages_meta(actor_id, created_at)
   WHERE role = 'assistant' AND instr(meta, '"contextManifestCasSha256"') > 0;
+-- Reverse scan yields (created_at DESC, rowid DESC) without temp B-Tree sorting.
+CREATE INDEX IF NOT EXISTS idx_messages_context_created ON messages_meta(created_at)
+  WHERE role = 'assistant' AND instr(meta, '"contextManifestCasSha256"') > 0;
+-- Direct index seek for single-issue and primary-issue trace filters.
+CREATE INDEX IF NOT EXISTS idx_messages_context_primary_issue
+  ON messages_meta(json_extract(meta, '$.contextSummary.issueIds[0]'), created_at)
+  WHERE role = 'assistant' AND instr(meta, '"contextManifestCasSha256"') > 0
+    AND json_valid(meta) AND json_type(meta, '$.contextSummary.issueIds[0]') = 'text';
+-- Narrow index for rare multi-issue turns when filtering by secondary issueIds.
+CREATE INDEX IF NOT EXISTS idx_messages_context_multi_issue
+  ON messages_meta(created_at)
+  WHERE role = 'assistant' AND instr(meta, '"contextManifestCasSha256"') > 0
+    AND json_valid(meta) AND json_type(meta, '$.contextSummary.issueIds') = 'array'
+    AND json_array_length(meta, '$.contextSummary.issueIds') > 1;
 CREATE TABLE IF NOT EXISTS trace_context_refs (
   message_id TEXT NOT NULL,
   sha256 TEXT NOT NULL,
