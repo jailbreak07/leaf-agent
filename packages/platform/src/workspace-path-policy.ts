@@ -436,6 +436,15 @@ export function checkForbiddenWorkspacePath(
   }
 
   const normCandidate = normalizePathForCompare(resolved);
+  const exemptNormVariants = new Set<string>();
+  if (opts.exemptSubdirs && opts.exemptSubdirs.length > 0) {
+    for (const rawEx of opts.exemptSubdirs) {
+      if (!rawEx || !rawEx.trim()) continue;
+      for (const v of collectPathVariants(rawEx)) {
+        exemptNormVariants.add(normalizePathForCompare(v));
+      }
+    }
+  }
   const isExemptWorkspaceFallback = (): boolean => {
     if (!opts.exemptSubdirs || opts.exemptSubdirs.length === 0) return false;
     for (const rawEx of opts.exemptSubdirs) {
