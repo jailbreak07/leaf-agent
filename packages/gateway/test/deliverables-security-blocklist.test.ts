@@ -7,13 +7,17 @@ import { openKernelDb } from '../../kernel/src/index.ts';
 import {
   checkSecretRelativePath,
   extractFileLinksFromText,
+  getDeliverableStatFingerprint,
+  inspectDeliverableMeta,
   readDeliverableFileView,
   readDeliverablePageAsset,
   readDeliverableRawBytes,
   readWorkFileView,
   resolveSafeWorkFilePath,
 } from '../src/deliverables.ts';
+import { createDeliverableInspectSession } from '../src/deliverables/readers.ts';
 import { GatewayRoStore } from '../src/ro-store.ts';
+import { startGatewayStack } from './helpers/stack.ts';
 
 describe('Deliverables security redline blocklist', () => {
   let tmpDir: string;
@@ -404,5 +408,162 @@ describe('Deliverables security redline blocklist', () => {
     if (delivView.ok) {
       assert.equal(delivView.view.text, '# Alias OK\n');
     }
+  });
+
+  it('blocks symlink/hardlink deliverable metadata, intermediate symlink directory listings, and page/state link bypasses, and sets Referrer-Policy on /raw', async (t) => {
+    if (process.platform === 'win32') {
+      t.skip('[PLATFORM_ONLY] POSIX symlink/hardlink guard test requires POSIX');
+      return;
+    }
+
+    const realWork = fs.realpathSync(workDir);
+    const outsideDir = path.join(fs.realpathSync(tmpDir), 'outside-zone');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    const outsideFile = path.join(outsideDir, 'outside-secret.html');
+    fs.writeFileSync(outsideFile, '<!doctype html><title>OUTSIDE_SECRET_TITLE</title><p>outside</p>', 'utf8');
+
+    const dirCaseA = path.join(realWork, 'deliverables', 'case-a');
+    const dirCaseB = path.join(realWork, 'deliverables', 'case-b');
+    const dirSubA = path.join(dirCaseA, 'sub');
+    fs.mkdirSync(dirSubA, { recursive: true });
+    fs.mkdirSync(dirCaseB, { recursive: true });
+
+    const cleanFile = path.join(dirCaseA, 'clean-target.html');
+    const hlSourceFile = path.join(dirCaseA, 'hardlink-source.html');
+    const subNormalFile = path.join(dirSubA, 'normal.txt');
+    const settledTime = new Date(Date.now() - 5_000);
+    fs.writeFileSync(cleanFile, '<!doctype html><title>TARGET_DOC_TITLE</title><p>clean body</p>', 'utf8');
+    fs.writeFileSync(hlSourceFile, '<!doctype html><title>HARDLINK_SRC_TITLE</title><p>hl body</p>', 'utf8');
+    fs.writeFileSync(subNormalFile, 'regular directory entry\n', 'utf8');
+    for (const f of [outsideFile, cleanFile, hlSourceFile, subNormalFile]) {
+      fs.utimesSync(f, settledTime, settledTime);
+    }
+
+    // Create symlink to nlink=1 target inside root, intermediate dir symlink, in-root hardlink, and outside-root hardlink.
+    fs.symlinkSync(cleanFile, path.join(dirCaseB, 'sym-clean.html'));
+    fs.symlinkSync(dirCaseA, path.join(dirCaseB, 'dirlink'));
+    fs.linkSync(hlSourceFile, path.join(dirCaseB, 'hardlink-in.html'));
+    fs.linkSync(outsideFile, path.join(dirCaseB, 'hardlink-out.html'));
+
+    const workOpts = { roots: [realWork] };
+
+    // 1. Metadata & stat fingerprint parity (even after warming cache on the real clean target).
+    const cleanMeta = inspectDeliverableMeta('deliverables/case-a/clean-target.html', 'html', workOpts);
+    assert.equal(cleanMeta?.title, 'TARGET_DOC_TITLE');
+    assert.ok(cleanMeta?.hash);
+
+    const session = createDeliverableInspectSession(workOpts);
+    assert.equal(session.inspectMeta('deliverables/case-a/clean-target.html', 'html', workOpts)?.title, 'TARGET_DOC_TITLE');
+
+    for (const forbiddenPath of [
+      'deliverables/case-b/sym-clean.html',
+      'deliverables/case-b/dirlink/clean-target.html',
+      'deliverables/case-b/hardlink-in.html',
+      'deliverables/case-b/hardlink-out.html',
+    ]) {
+      assert.equal(
+        inspectDeliverableMeta(forbiddenPath, 'html', workOpts),
+        null,
+        `inspectDeliverableMeta must reject ${forbiddenPath}`,
+      );
+      assert.equal(
+        session.inspectMeta(forbiddenPath, 'html', workOpts),
+        null,
+        `session.inspectMeta must reject ${forbiddenPath}`,
+      );
+      assert.equal(
+        getDeliverableStatFingerprint(forbiddenPath, workOpts),
+        'missing',
+        `getDeliverableStatFingerprint must reject ${forbiddenPath}`,
+      );
+      assert.equal(
+        session.getStatFingerprint(forbiddenPath, workOpts),
+        'missing',
+        `session.getStatFingerprint must reject ${forbiddenPath}`,
+      );
+    }
+
+    // 2. Intermediate symlink directory listing must fail closed with 403 SYMLINK_BLOCKED.
+    const directDirView = readWorkFileView('deliverables/case-a/sub', workOpts);
+    assert.equal(directDirView.ok, true);
+    const symSubWorkView = readWorkFileView('deliverables/case-b/dirlink/sub', workOpts);
+    assert.equal(symSubWorkView.ok, false);
+    if (!symSubWorkView.ok) {
+      assert.equal(symSubWorkView.status, 403);
+      assert.match(symSubWorkView.error, /SYMLINK_BLOCKED/);
+    }
+    const symSubDelivView = readDeliverableFileView('deliverables/case-b/dirlink/sub', 1, {
+      ...workOpts,
+      capSecret: 'test-cap-secret',
+    });
+    assert.equal(symSubDelivView.ok, false);
+    if (!symSubDelivView.ok) {
+      assert.equal(symSubDelivView.status, 403);
+      assert.match(symSubDelivView.error, /SYMLINK_BLOCKED/);
+    }
+
+    // 3. Live HTTP verification across /api/work-file, /api/deliverables/.../1, ?status=1, /page/state, and /raw Referrer-Policy.
+    const stack = await startGatewayStack({
+      prefix: 'leaf-deliv-link-guards-',
+      gatewayOptions: {
+        requireAuth: false,
+        workFileRoots: [realWork],
+      },
+    });
+    t.after(stack.cleanup);
+
+    const enc = (p: string) => encodeURIComponent(p);
+
+    // Directory listing via intermediate symlink dir -> 403 across all HTTP entry points.
+    const workFileSymDir = await fetch(`${stack.baseUrl}/api/work-file?path=${enc('deliverables/case-b/dirlink/sub')}`);
+    assert.equal(workFileSymDir.status, 403);
+    const delivSymDir = await fetch(`${stack.baseUrl}/api/deliverables/${enc('deliverables/case-b/dirlink/sub')}/1`);
+    assert.equal(delivSymDir.status, 403);
+    const statusSymDir = await fetch(`${stack.baseUrl}/api/deliverables/${enc('deliverables/case-b/dirlink/sub')}/1?status=1`);
+    assert.equal(statusSymDir.status, 403);
+
+    // Control: non-symlink directory still returns 200.
+    const workFileRealDir = await fetch(`${stack.baseUrl}/api/work-file?path=${enc('deliverables/case-a/sub')}`);
+    assert.equal(workFileRealDir.status, 200);
+
+    // page/state GET and PUT must reject symlinks, intermediate symlink dirs, in-root hardlinks, and outside-root hardlinks.
+    for (const forbiddenPath of [
+      'deliverables/case-b/sym-clean.html',
+      'deliverables/case-b/dirlink/clean-target.html',
+      'deliverables/case-b/hardlink-in.html',
+      'deliverables/case-b/hardlink-out.html',
+    ]) {
+      const getRes = await fetch(`${stack.baseUrl}/api/deliverables/${enc(forbiddenPath)}/1/page/state`);
+      assert.equal(getRes.status, 403, `GET page/state must reject ${forbiddenPath}`);
+      const putRes = await fetch(`${stack.baseUrl}/api/deliverables/${enc(forbiddenPath)}/1/page/state`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: stack.baseUrl,
+          'Sec-Fetch-Site': 'same-origin',
+        },
+        body: JSON.stringify({ state: { tab: 'probe' } }),
+      });
+      assert.equal(putRes.status, 403, `PUT page/state must reject ${forbiddenPath}`);
+    }
+
+    // Control: regular nlink=1 deliverable allows GET & PUT page/state.
+    const cleanStatePut = await fetch(`${stack.baseUrl}/api/deliverables/${enc('deliverables/case-a/clean-target.html')}/1/page/state`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: stack.baseUrl,
+        'Sec-Fetch-Site': 'same-origin',
+      },
+      body: JSON.stringify({ state: { tab: 'ok' } }),
+    });
+    assert.equal(cleanStatePut.status, 200);
+    const cleanStateGet = await fetch(`${stack.baseUrl}/api/deliverables/${enc('deliverables/case-a/clean-target.html')}/1/page/state`);
+    assert.equal(cleanStateGet.status, 200);
+
+    // GET /api/deliverables/:path/1/raw must include Referrer-Policy: no-referrer.
+    const rawRes = await fetch(`${stack.baseUrl}/api/deliverables/${enc('deliverables/case-a/clean-target.html')}/1/raw`);
+    assert.equal(rawRes.status, 200);
+    assert.equal(rawRes.headers.get('referrer-policy'), 'no-referrer');
   });
 });

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
@@ -15,7 +16,16 @@ const backupInProgress = new WeakSet<RouteRequest['ctx']['store']>();
 const lateEpochWatchers = new WeakMap<RouteRequest['ctx']['store'], ReturnType<typeof setTimeout>>();
 
 const DEFAULT_EXPORT_STREAM_IDLE_TIMEOUT_MS = 30_000;
+const DEFAULT_IMPORT_STREAM_IDLE_TIMEOUT_MS = 30_000;
 const LATE_EPOCH_WATCH_MAX_MS = 15 * 60_000;
+
+class ImportStreamTimeoutError extends Error {
+  readonly code = 'IMPORT_STREAM_TIMEOUT';
+  constructor(idleTimeoutMs: number) {
+    super(`Workspace import stream idle after ${idleTimeoutMs}ms`);
+    this.name = 'ImportStreamTimeoutError';
+  }
+}
 
 function resolveExportStreamIdleTimeoutMs(env?: NodeJS.ProcessEnv): number {
   const raw = env?.LEAF_EXPORT_STREAM_IDLE_TIMEOUT_MS ?? process.env.LEAF_EXPORT_STREAM_IDLE_TIMEOUT_MS;
@@ -26,6 +36,164 @@ function resolveExportStreamIdleTimeoutMs(env?: NodeJS.ProcessEnv): number {
     }
   }
   return DEFAULT_EXPORT_STREAM_IDLE_TIMEOUT_MS;
+}
+
+function resolveImportStreamIdleTimeoutMs(env?: NodeJS.ProcessEnv): number {
+  const raw =
+    env?.LEAF_IMPORT_STREAM_IDLE_TIMEOUT_MS ??
+    process.env.LEAF_IMPORT_STREAM_IDLE_TIMEOUT_MS ??
+    env?.LEAF_EXPORT_STREAM_IDLE_TIMEOUT_MS ??
+    process.env.LEAF_EXPORT_STREAM_IDLE_TIMEOUT_MS;
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Number(raw.trim());
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.floor(parsed);
+    }
+  }
+  return DEFAULT_IMPORT_STREAM_IDLE_TIMEOUT_MS;
+}
+
+function createIdleBoundedRequestIterable(
+  req: IncomingMessage,
+  idleTimeoutMs: number,
+): AsyncIterable<Uint8Array> {
+  const effectiveIdleTimeoutMs =
+    Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0
+      ? Math.floor(idleTimeoutMs)
+      : DEFAULT_IMPORT_STREAM_IDLE_TIMEOUT_MS;
+  return {
+    [Symbol.asyncIterator](): AsyncIterator<Uint8Array> {
+      const queue: Buffer[] = [];
+      let ended = req.readableEnded;
+      let failure: Error | null =
+        req.errored ??
+        (req.destroyed || req.aborted || req.readableAborted
+          ? Object.assign(new Error('Client aborted workspace import stream'), { code: 'CLIENT_ABORTED' })
+          : null);
+      let waiter: {
+        resolve: (result: IteratorResult<Uint8Array>) => void;
+        reject: (err: Error) => void;
+      } | null = null;
+      let idleTimer: ReturnType<typeof setTimeout> | null = null;
+      let cleaned = false;
+
+      const clearIdleTimer = () => {
+        if (idleTimer !== null) {
+          clearTimeout(idleTimer);
+          idleTimer = null;
+        }
+      };
+
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        clearIdleTimer();
+        req.off('data', onData);
+        req.off('end', onEnd);
+        req.off('error', onError);
+        req.off('aborted', onAborted);
+        req.off('close', onClose);
+      };
+
+      const fail = (err: Error) => {
+        if (failure || ended) return;
+        failure = err;
+        queue.length = 0;
+        cleanup();
+        req.pause();
+        if (waiter) {
+          const w = waiter;
+          waiter = null;
+          w.reject(err);
+        }
+      };
+
+      const armIdleTimer = () => {
+        if (cleaned || ended || failure) return;
+        clearIdleTimer();
+        idleTimer = setTimeout(() => {
+          fail(new ImportStreamTimeoutError(effectiveIdleTimeoutMs));
+        }, effectiveIdleTimeoutMs);
+        idleTimer.unref?.();
+      };
+
+      const onData = (rawChunk: Buffer | string) => {
+        if (cleaned || failure || ended) return;
+        clearIdleTimer();
+        const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+        if (waiter) {
+          const w = waiter;
+          waiter = null;
+          w.resolve({ value: chunk, done: false });
+          return;
+        }
+        queue.push(chunk);
+        if (queue.length >= 2) req.pause();
+      };
+
+      const onEnd = () => {
+        ended = true;
+        cleanup();
+        if (waiter) {
+          const w = waiter;
+          waiter = null;
+          w.resolve({ value: undefined, done: true });
+        }
+      };
+
+      const onError = (err: Error) => fail(err);
+      const onAborted = () =>
+        fail(Object.assign(new Error('Client aborted workspace import stream'), { code: 'CLIENT_ABORTED' }));
+      const onClose = () => {
+        if (!ended && !req.complete) {
+          fail(Object.assign(new Error('Client closed workspace import stream'), { code: 'CLIENT_ABORTED' }));
+        }
+      };
+
+      if (!ended && !failure) {
+        req.on('data', onData);
+        req.on('end', onEnd);
+        req.on('error', onError);
+        req.on('aborted', onAborted);
+        req.on('close', onClose);
+      } else {
+        cleaned = true;
+      }
+
+      return {
+        next(): Promise<IteratorResult<Uint8Array>> {
+          if (queue.length > 0) {
+            const value = queue.shift()!;
+            if (queue.length === 0 && !ended && !failure) req.resume();
+            return Promise.resolve({ value, done: false });
+          }
+          if (failure) {
+            return Promise.reject(failure);
+          }
+          if (ended) {
+            return Promise.resolve({ value: undefined, done: true });
+          }
+          return new Promise<IteratorResult<Uint8Array>>((resolve, reject) => {
+            waiter = { resolve, reject };
+            req.resume();
+            armIdleTimer();
+          });
+        },
+        return(): Promise<IteratorResult<Uint8Array>> {
+          ended = true;
+          queue.length = 0;
+          cleanup();
+          req.pause();
+          if (waiter) {
+            const w = waiter;
+            waiter = null;
+            w.resolve({ value: undefined, done: true });
+          }
+          return Promise.resolve({ value: undefined, done: true });
+        },
+      };
+    },
+  };
 }
 
 function isAmbiguousHistoryRpcError(err: unknown): boolean {
@@ -311,9 +479,10 @@ export async function handleWorkspaceHistory({ ctx, req, res, pathname, method, 
     let stagedFiles = 0;
     let stagedIncomplete = false;
     try {
+      const importIdleTimeoutMs = resolveImportStreamIdleTimeoutMs(ctx.env);
       const { result, files, incomplete } = await stageWorkspaceBackup(
         ctx.config.stateDbPath,
-        req,
+        createIdleBoundedRequestIterable(req, importIdleTimeoutMs),
         (target, meta) => {
           stagedFiles = meta.files;
           stagedIncomplete = meta.incomplete;
@@ -327,6 +496,15 @@ export async function handleWorkspaceHistory({ ctx, req, res, pathname, method, 
       const dbEpoch = reconcileGatewayWorkspaceEpoch(ctx);
       sendJson(res, 200, { ok: true, ...result, dbEpoch, files, incomplete });
     } catch (err) {
+      if (err instanceof ImportStreamTimeoutError) {
+        if (!res.writableEnded && !res.destroyed && !res.headersSent) {
+          res.setHeader('Connection', 'close');
+          sendError(res, 408, 'REQUEST_TIMEOUT', err.message);
+        } else if (!res.destroyed) {
+          res.destroy();
+        }
+        return true;
+      }
       const epochAfter = readLiveDbEpoch(ctx.store);
       if (isAmbiguousHistoryRpcError(err) && epochAfter && epochAfter !== epochBefore) {
         const dbEpoch = reconcileGatewayWorkspaceEpoch(ctx);

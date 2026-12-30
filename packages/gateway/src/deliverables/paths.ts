@@ -500,3 +500,122 @@ export function resolveSafeWorkFilePath(
   if (sawOutside) return { ok: false, status: 403, code: 'forbidden', error: `${asked} is outside the working tree` };
   return { ok: false, status: 404, code: 'not_found', error: `no file ${asked}` };
 }
+
+export type SymlinkCheckResult =
+  | { ok: true; leafStat: fs.BigIntStats }
+  | { ok: false; reason: 'symlink' | 'denied' | 'missing' };
+
+function canonicalizeDarwinSystemPrefix(targetPath: string): string {
+  if (process.platform !== 'darwin') return targetPath;
+  for (const prefix of ['/tmp', '/var']) {
+    if (targetPath === prefix || targetPath.startsWith(`${prefix}/`)) {
+      return `/private${targetPath}`;
+    }
+  }
+  return targetPath;
+}
+
+function expandLeadingHomePrefix(rawRoot: string, homeDir: string): string | null {
+  const trimmed = rawRoot.trim();
+  if (!trimmed || trimmed === '~' || trimmed === '~/' || trimmed === '~\\') return null;
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    const segs = trimmed.slice(2).split(/[\\/]+/).filter(Boolean);
+    if (segs.length === 0 || segs.some((s) => s === '.' || s === '..')) return null;
+    return path.resolve(path.join(homeDir, ...segs));
+  }
+  return path.resolve(trimmed);
+}
+
+/**
+ * Verifies that `candidatePath` lies lexically within `matchedRoot` (or an explicit raw root /
+ * alias resolving inside `matchedRoot`) and that neither any intermediate directory segment nor
+ * the leaf itself is a symbolic link. Returns the leaf `BigIntStats` on success.
+ */
+export function verifyNoSymlinkPathUnderRoot(
+  candidatePath: string,
+  matchedRoot: string,
+  opts: WorkFileResolveOptions,
+  probes?: {
+    lstat?: (p: string) => { stat?: fs.BigIntStats; denied?: boolean };
+    realpath?: (p: string) => { real?: string; denied?: boolean };
+  },
+): SymlinkCheckResult {
+  const probeLstat =
+    probes?.lstat ??
+    ((p: string): { stat?: fs.BigIntStats; denied?: boolean } => {
+      try {
+        return { stat: fs.lstatSync(p, { bigint: true }) };
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        return code === 'EACCES' || code === 'EPERM' ? { denied: true } : {};
+      }
+    });
+  const probeRealpath = probes?.realpath ?? realpathOrUndefined;
+
+  const resolvedCandidate = isWindowsPath(candidatePath)
+    ? path.win32.resolve(candidatePath)
+    : path.resolve(candidatePath);
+
+  let walkBase: string | null = null;
+  let walkTarget = resolvedCandidate;
+  if (isWithinRoot(resolvedCandidate, matchedRoot)) {
+    walkBase = matchedRoot;
+  } else {
+    const homeDir = opts.home ?? os.homedir();
+    for (const rawRoot of opts.roots) {
+      const absRoot = expandLeadingHomePrefix(rawRoot, homeDir);
+      if (!absRoot || !isWithinRoot(resolvedCandidate, absRoot)) continue;
+      const real = probeRealpath(absRoot).real;
+      if (real && real === matchedRoot) {
+        walkBase = absRoot;
+        break;
+      }
+    }
+    if (!walkBase && opts.aliases) {
+      for (const target of Object.values(opts.aliases)) {
+        const absAlias = path.resolve(target);
+        if (!isWithinRoot(resolvedCandidate, absAlias)) continue;
+        const real = probeRealpath(absAlias).real;
+        if (real && isWithinRoot(real, matchedRoot)) {
+          walkBase = absAlias;
+          break;
+        }
+      }
+    }
+    if (!walkBase) {
+      const darwinCanonical = canonicalizeDarwinSystemPrefix(resolvedCandidate);
+      if (darwinCanonical !== resolvedCandidate && isWithinRoot(darwinCanonical, matchedRoot)) {
+        walkBase = matchedRoot;
+        walkTarget = darwinCanonical;
+      }
+    }
+  }
+
+  if (!walkBase) return { ok: false, reason: 'symlink' };
+
+  const rel = isWindowsPath(walkBase)
+    ? path.win32.relative(walkBase, walkTarget)
+    : path.relative(walkBase, walkTarget);
+  const segments = rel ? rel.split(/[\\/]+/).filter((seg) => seg && seg !== '.') : [];
+  if (segments.length === 0) {
+    const rootProbe = probeLstat(matchedRoot);
+    if (rootProbe.denied) return { ok: false, reason: 'denied' };
+    if (!rootProbe.stat) return { ok: false, reason: 'missing' };
+    if (rootProbe.stat.isSymbolicLink()) return { ok: false, reason: 'symlink' };
+    return { ok: true, leafStat: rootProbe.stat };
+  }
+
+  let cursor = walkBase;
+  let leafStat: fs.BigIntStats | undefined;
+  for (const seg of segments) {
+    if (seg === '..') return { ok: false, reason: 'symlink' };
+    cursor = isWindowsPath(cursor) ? path.win32.join(cursor, seg) : path.join(cursor, seg);
+    const segProbe = probeLstat(cursor);
+    if (segProbe.denied) return { ok: false, reason: 'denied' };
+    if (!segProbe.stat) return { ok: false, reason: 'missing' };
+    if (segProbe.stat.isSymbolicLink()) return { ok: false, reason: 'symlink' };
+    leafStat = segProbe.stat;
+  }
+
+  return leafStat ? { ok: true, leafStat } : { ok: false, reason: 'missing' };
+}

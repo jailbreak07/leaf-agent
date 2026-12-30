@@ -3168,6 +3168,7 @@ async function handleCliHistory({ ctx, req, res, method, url }: RouteRequest, ma
     return true;
   }
   if (method === 'DELETE') {
+    assertOriginCsrfHeaders(req, { trustProxy: ctx.config.trustProxy });
     const source = url.searchParams.get('source') ?? undefined;
     const projectPath = url.searchParams.get('projectPath') || undefined;
     if (source !== undefined && source !== 'claude' && source !== 'codex') {

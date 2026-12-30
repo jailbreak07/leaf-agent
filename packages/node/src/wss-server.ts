@@ -3,6 +3,7 @@
 import { ConnectionMetrics, type DisconnectReason } from '../../platform/src/index.ts';
 import crypto from 'node:crypto';
 import http from 'node:http';
+import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import { validateActionScopeText } from './action-scope.ts';
 import { sanitizePlatformCapabilities } from './platform-tags.ts';
@@ -503,6 +504,9 @@ export type DispatchTurnResult =
 export const DEFAULT_HELLO_TIMEOUT_MS = 10_000;
 export const DEFAULT_MAX_INBOUND_QUEUE_FRAMES = 128;
 export const DEFAULT_MAX_INBOUND_QUEUE_BYTES = 8 * 1024 * 1024;
+export const DEFAULT_MAX_WS_CONNECTIONS = 128;
+export const DEFAULT_WS_AUTH_FAIL_RATE_LIMIT_MAX = 20;
+export const DEFAULT_WS_AUTH_FAIL_RATE_LIMIT_WINDOW_MS = 60_000;
 
 export interface ControlPlaneWssServerOptions {
   host?: string; port?: number; path?: string;
@@ -510,6 +514,10 @@ export interface ControlPlaneWssServerOptions {
   now?: () => number; features?: readonly string[]; appVersion?: string;
   graceDisconnectMs?: number; maxPayloadBytes?: number; maxFragments?: number;
   maxInboundQueueFrames?: number; maxInboundQueueBytes?: number;
+  trustProxy?: boolean | 'loopback';
+  maxConnections?: number;
+  authFailRateLimitMax?: number;
+  authFailRateLimitWindowMs?: number;
   nodeTokens?: Readonly<Record<string, string>>;
   authenticate?: (req: http.IncomingMessage, bodySha256Hex?: string) => AuthResult | Promise<AuthResult>;
   authenticateRequest?: (req: http.IncomingMessage, bodySha256Hex: string) => AuthResult | Promise<AuthResult>;
@@ -533,6 +541,58 @@ export interface ControlPlaneWssServerOptions {
 const MAX_DISCONNECTED_NODE_TOMBSTONES = 256;
 const MAX_REVOCATION_EPOCH_ENTRIES = 1024;
 const MAX_HELLO_SEQ_ENTRIES = 1024;
+const MAX_AUTH_FAIL_RATE_BUCKETS = 4096;
+
+interface AuthFailRateBucket {
+  count: number;
+  resetAt: number;
+}
+
+function normalizePeerIpToken(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  let token = raw.trim();
+  if (!token || token.length > 64) return null;
+  if (token.startsWith('[')) {
+    const closeIdx = token.indexOf(']');
+    if (closeIdx > 1) token = token.slice(1, closeIdx);
+  } else {
+    const firstColon = token.indexOf(':');
+    if (firstColon > 0 && token.indexOf(':', firstColon + 1) === -1) {
+      token = token.slice(0, firstColon);
+    }
+  }
+  const lower = token.toLowerCase();
+  const normalized = lower.startsWith('::ffff:') ? lower.slice(7) : lower;
+  return net.isIP(normalized) ? normalized : null;
+}
+
+function isLoopbackPeerAddress(raw: string | undefined | null): boolean {
+  const ip = normalizePeerIpToken(raw);
+  if (!ip) return false;
+  return ip === '::1' || ip.startsWith('127.');
+}
+
+function resolveUpgradePeerIp(
+  req: http.IncomingMessage,
+  trustProxy: boolean | 'loopback' | undefined,
+): string {
+  const remoteRaw = req.socket?.remoteAddress;
+  const remoteIp = normalizePeerIpToken(remoteRaw) ?? 'unknown';
+  const trusted =
+    trustProxy === true ||
+    (trustProxy === 'loopback' && isLoopbackPeerAddress(remoteRaw));
+  if (!trusted) return remoteIp;
+  const rawXff = req.headers['x-forwarded-for'];
+  const headerVal = typeof rawXff === 'string' ? rawXff : Array.isArray(rawXff) ? rawXff.join(',') : undefined;
+  if (headerVal) {
+    const parts = headerVal.split(',');
+    for (let i = parts.length - 1; i >= 0; i -= 1) {
+      const ip = normalizePeerIpToken(parts[i]);
+      if (ip) return ip;
+    }
+  }
+  return remoteIp;
+}
 
 export class ControlPlaneWssServer {
   readonly connections = new ConnectionMetrics();
@@ -553,6 +613,8 @@ export class ControlPlaneWssServer {
   private revocationSeq = 0;
   private closed = false;
   private readonly allConns = new Set<TransportConnection>();
+  private pendingUpgrades = 0;
+  private readonly authFailBuckets = new Map<string, AuthFailRateBucket>();
   private readonly closeSchedulerByConn = new Map<TransportConnection, (reason: string) => void>();
   private readonly helloSeqByNode = new Map<string, number>();
   private readonly helloTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -569,6 +631,70 @@ export class ControlPlaneWssServer {
     this.leaseMachine = opts.leaseMachine ?? new LeaseStateMachine({ graceDisconnectMs: opts.graceDisconnectMs ?? DEFAULT_GRACE_DISCONNECT_MS });
   }
 
+  private resolveMaxConnections(): number {
+    const raw = this.opts.maxConnections;
+    return typeof raw === 'number' && Number.isFinite(raw) && raw >= 1
+      ? Math.floor(raw)
+      : DEFAULT_MAX_WS_CONNECTIONS;
+  }
+
+  private resolveAuthFailRateLimit(): { max: number; windowMs: number } {
+    const rawMax = this.opts.authFailRateLimitMax;
+    const rawWin = this.opts.authFailRateLimitWindowMs;
+    const max =
+      typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax >= 1
+        ? Math.floor(rawMax)
+        : DEFAULT_WS_AUTH_FAIL_RATE_LIMIT_MAX;
+    const windowMs =
+      typeof rawWin === 'number' && Number.isFinite(rawWin) && rawWin >= 1
+        ? Math.floor(rawWin)
+        : DEFAULT_WS_AUTH_FAIL_RATE_LIMIT_WINDOW_MS;
+    return { max, windowMs };
+  }
+
+  private checkAuthFailRateLimit(peerIp: string): { blocked: false } | { blocked: true; retryAfterSec: number } {
+    const { max } = this.resolveAuthFailRateLimit();
+    const now = this.now();
+    const bucket = this.authFailBuckets.get(peerIp);
+    if (!bucket) return { blocked: false };
+    if (now >= bucket.resetAt) {
+      this.authFailBuckets.delete(peerIp);
+      return { blocked: false };
+    }
+    if (bucket.count >= max) {
+      const retryAfterSec = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+      return { blocked: true, retryAfterSec };
+    }
+    return { blocked: false };
+  }
+
+  private recordAuthFailure(peerIp: string): void {
+    const { windowMs } = this.resolveAuthFailRateLimit();
+    const now = this.now();
+    const existing = this.authFailBuckets.get(peerIp);
+    if (existing && now < existing.resetAt) {
+      existing.count += 1;
+      this.authFailBuckets.delete(peerIp);
+      this.authFailBuckets.set(peerIp, existing);
+      return;
+    }
+    if (existing) {
+      this.authFailBuckets.delete(peerIp);
+    }
+    if (this.authFailBuckets.size >= MAX_AUTH_FAIL_RATE_BUCKETS) {
+      for (const [k, b] of this.authFailBuckets) {
+        if (now >= b.resetAt) this.authFailBuckets.delete(k);
+        if (this.authFailBuckets.size < MAX_AUTH_FAIL_RATE_BUCKETS) break;
+      }
+      while (this.authFailBuckets.size >= MAX_AUTH_FAIL_RATE_BUCKETS) {
+        const oldestKey = this.authFailBuckets.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.authFailBuckets.delete(oldestKey);
+      }
+    }
+    this.authFailBuckets.set(peerIp, { count: 1, resetAt: now + windowMs });
+  }
+
   handleUpgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer, opts: { rejectUnknownPath?: boolean } = {}): boolean {
     const wsPath = this.opts.path ?? '/ws/node';
     socket.on('error', () => { if (!socket.destroyed) socket.destroy(); });
@@ -577,6 +703,23 @@ export class ControlPlaneWssServer {
     if (reqUrl.pathname !== wsPath) {
       if (opts.rejectUnknownPath !== false) { writeHttpErr(socket, '404 Not Found'); return true; }
       return false;
+    }
+    if (this.closed) {
+      writeHttpErr(socket, '503 Service Unavailable');
+      return true;
+    }
+    const peerIp = resolveUpgradePeerIp(req, this.opts.trustProxy);
+    const rateLimit = this.checkAuthFailRateLimit(peerIp);
+    if (rateLimit.blocked) {
+      this.connections.reject();
+      writeHttpErr(socket, '429 Too Many Requests', { 'Retry-After': String(rateLimit.retryAfterSec) });
+      return true;
+    }
+    const maxConnections = this.resolveMaxConnections();
+    if (this.allConns.size + this.pendingUpgrades >= maxConnections) {
+      this.connections.reject();
+      writeHttpErr(socket, '503 Service Unavailable', { 'Retry-After': '1' });
+      return true;
     }
     const upgradeStartSeq = this.revocationSeq;
     const finishUpgrade = (authRes: AuthResult | undefined, wasPaused = false): void => {
@@ -587,14 +730,23 @@ export class ControlPlaneWssServer {
       const parsedAuth = extractAuthScope(authRes);
       if (!parsedAuth.ok) {
         const { statusCode, statusText, headers } = parsedAuth.failure;
-        if (statusCode === 401 || statusCode === 403) this.connections.reject();
+        if (statusCode === 401 || statusCode === 403) {
+          this.connections.reject();
+          this.recordAuthFailure(peerIp);
+        }
         writeHttpErr(socket, `${statusCode} ${statusText}`, headers);
         return;
       }
       const authScope = parsedAuth.authScope;
       if (authScope?.allowedNodeId !== undefined && (this.revocationEpochByNode.get(authScope.allowedNodeId) ?? 0) > upgradeStartSeq) {
         this.connections.reject();
+        this.recordAuthFailure(peerIp);
         writeHttpErr(socket, '401 Unauthorized', { 'X-Leaf-Auth-Reason': 'credential_revoked' });
+        return;
+      }
+      if (this.allConns.size >= this.resolveMaxConnections()) {
+        this.connections.reject();
+        writeHttpErr(socket, '503 Service Unavailable', { 'Retry-After': '1' });
         return;
       }
       const conn = upgradeHttpToWebSocket(req, socket, head, {
@@ -612,9 +764,20 @@ export class ControlPlaneWssServer {
       try { authRes = this.authFn(req); } catch { writeHttpErr(socket, '500 Internal Server Error'); return true; }
       if (authRes && typeof (authRes as Promise<AuthResult>).then === 'function') {
         socket.pause();
+        this.pendingUpgrades += 1;
+        let pendingReleased = false;
+        const releasePending = () => {
+          if (pendingReleased) return;
+          pendingReleased = true;
+          this.pendingUpgrades = Math.max(0, this.pendingUpgrades - 1);
+        };
         void (authRes as Promise<AuthResult>).then(
-          (resolved) => { finishUpgrade(resolved, true); },
+          (resolved) => {
+            releasePending();
+            finishUpgrade(resolved, true);
+          },
           () => {
+            releasePending();
             if (!socket.destroyed && !this.closed) writeHttpErr(socket, '500 Internal Server Error');
             else if (!socket.destroyed) { try { socket.destroy(); } catch { /* ignore */ } }
           },
@@ -1698,7 +1861,7 @@ export class ControlPlaneWssServer {
     for (const c of [...this.allConns]) {
       if (c instanceof Rfc6455ServerConnection) c.destroy('server_shutdown'); else c.close(1001, 'server_shutdown');
     }
-    this.allConns.clear(); this.closeSchedulerByConn.clear(); this.activeConns.clear(); this.activeOwnerConnByNode.clear(); this.allowedCapabilitiesByNode.clear(); this.connByOwnerId.clear(); this.connsByNode.clear(); this.helloSeqByNode.clear(); this.revocationEpochByNode.clear();
+    this.allConns.clear(); this.pendingUpgrades = 0; this.authFailBuckets.clear(); this.closeSchedulerByConn.clear(); this.activeConns.clear(); this.activeOwnerConnByNode.clear(); this.allowedCapabilitiesByNode.clear(); this.connByOwnerId.clear(); this.connsByNode.clear(); this.helloSeqByNode.clear(); this.revocationEpochByNode.clear();
     this.reopenedCompletingLeases.clear(); this.reopenedLeaseListeners.clear();
     if (this.ownsLeaseMachine) this.leaseMachine.dispose();
     if (this.httpServer) {

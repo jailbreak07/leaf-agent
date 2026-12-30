@@ -237,6 +237,7 @@ export class GatewayServer {
     this.nodeBridge = opts.nodeBridge ?? createGatewayNodeWssBridge({
       features: [TURN_BUSY_FEATURE],
       env: this.env, nodeTokens: opts.nodeTokens, kernelSocketPath: this.config.socketPath,
+      trustProxy: this.config.trustProxy,
       onNodeRegistered: (node) => this.nodeTurnDispatcher?.onNodeRegistered(node),
       onNodeHeartbeat: (node, frame) => this.nodeTurnDispatcher?.onNodeHeartbeat(node, frame),
       onNodeDisconnected: (nodeId) => this.nodeTurnDispatcher?.onNodeDisconnected(nodeId),

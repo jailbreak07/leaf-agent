@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import net from 'node:net';
 import { describe, it } from 'node:test';
 import {
   ControlPlaneWssServer,
@@ -163,5 +165,134 @@ describe('control-plane WSS server & turn dispatcher bounded state maps', () => 
     assert.equal(cancelCalls, 0, 'a quiet local-fs turn must not be cancelled by the remote lease watchdog');
     assert.equal(internal.dispatchedByActor.get('actor-local-quiet'), rec);
     await dispatcher.stop();
+  });
+
+  it('rate-limits invalid-auth /ws/node upgrades per peer (respecting trustProxy) and enforces maxConnections cap', async (t) => {
+    const rawUpgrade = (
+      port: number,
+      extraHeaders: Record<string, string> = {},
+      keepOpen = false,
+    ): Promise<{ status: number; headers: Record<string, string>; socket?: net.Socket }> =>
+      new Promise((resolve, reject) => {
+        const key = crypto.randomBytes(16).toString('base64');
+        const sock = net.createConnection({ host: '127.0.0.1', port });
+        let buf = '';
+        let settled = false;
+        const finish = (res: { status: number; headers: Record<string, string>; socket?: net.Socket }) => {
+          if (settled) return;
+          settled = true;
+          sock.off('data', onData);
+          sock.off('error', onError);
+          if (!keepOpen || res.status !== 101) sock.destroy();
+          resolve(res);
+        };
+        const onData = (chunk: Buffer) => {
+          buf += chunk.toString('latin1');
+          const endIdx = buf.indexOf('\r\n\r\n');
+          if (endIdx === -1) return;
+          const lines = buf.slice(0, endIdx).split('\r\n');
+          const status = Number.parseInt(lines[0]?.split(' ')[1] ?? '0', 10);
+          const headers: Record<string, string> = {};
+          for (const line of lines.slice(1)) {
+            const sep = line.indexOf(':');
+            if (sep > 0) headers[line.slice(0, sep).trim().toLowerCase()] = line.slice(sep + 1).trim();
+          }
+          finish({ status, headers, ...(keepOpen && status === 101 ? { socket: sock } : {}) });
+        };
+        const onError = (err: Error) => {
+          if (!settled) { settled = true; reject(err); }
+        };
+        sock.on('data', onData);
+        sock.on('error', onError);
+        sock.on('connect', () => {
+          const lines = [
+            'GET /ws/node HTTP/1.1',
+            `Host: 127.0.0.1:${port}`,
+            'Upgrade: websocket',
+            'Connection: Upgrade',
+            `Sec-WebSocket-Key: ${key}`,
+            'Sec-WebSocket-Version: 13',
+            ...Object.entries(extraHeaders).map(([k, v]) => `${k}: ${v}`),
+            '',
+            '',
+          ];
+          sock.write(lines.join('\r\n'));
+        });
+      });
+
+    // 1. Default per-peer invalid-auth burst (30 attempts): first 20 -> 401, next 10 -> 429 with Retry-After.
+    const defaultServer = new ControlPlaneWssServer({ nodeTokens: { n1: 'valid-secret' } });
+    const defaultAddr = await defaultServer.listen();
+    t.after(async () => { await defaultServer.close(); });
+
+    const statuses: number[] = [];
+    for (let i = 0; i < 30; i += 1) {
+      const res = await rawUpgrade(defaultAddr.port, { Authorization: 'Bearer wrong-token' });
+      statuses.push(res.status);
+      if (res.status === 429) {
+        assert.ok(Number(res.headers['retry-after']) >= 1, '429 response must include positive Retry-After');
+      }
+    }
+    assert.equal(statuses.filter((s) => s === 401).length, 20);
+    assert.equal(statuses.filter((s) => s === 429).length, 10);
+
+    // 2. Spoofed X-Forwarded-For is ignored when trustProxy is false, but respected when trustProxy is 'loopback'.
+    const untrustedProxyServer = new ControlPlaneWssServer({
+      nodeTokens: { n1: 'valid-secret' },
+      authFailRateLimitMax: 2,
+      trustProxy: false,
+    });
+    const untrustedAddr = await untrustedProxyServer.listen();
+    t.after(async () => { await untrustedProxyServer.close(); });
+
+    assert.equal((await rawUpgrade(untrustedAddr.port, { Authorization: 'Bearer bad', 'X-Forwarded-For': '203.0.113.10' })).status, 401);
+    assert.equal((await rawUpgrade(untrustedAddr.port, { Authorization: 'Bearer bad', 'X-Forwarded-For': '203.0.113.11' })).status, 401);
+    assert.equal(
+      (await rawUpgrade(untrustedAddr.port, { Authorization: 'Bearer bad', 'X-Forwarded-For': '203.0.113.12' })).status,
+      429,
+      'spoofed X-Forwarded-For must not bypass rate limiting when trustProxy is false',
+    );
+
+    const trustedProxyServer = new ControlPlaneWssServer({
+      nodeTokens: { n1: 'valid-secret' },
+      authFailRateLimitMax: 2,
+      trustProxy: 'loopback',
+    });
+    const trustedAddr = await trustedProxyServer.listen();
+    t.after(async () => { await trustedProxyServer.close(); });
+
+    assert.equal((await rawUpgrade(trustedAddr.port, { Authorization: 'Bearer bad', 'X-Forwarded-For': '203.0.113.20' })).status, 401);
+    assert.equal((await rawUpgrade(trustedAddr.port, { Authorization: 'Bearer bad', 'X-Forwarded-For': '203.0.113.20' })).status, 401);
+    assert.equal((await rawUpgrade(trustedAddr.port, { Authorization: 'Bearer bad', 'X-Forwarded-For': '203.0.113.20' })).status, 429);
+    assert.equal(
+      (await rawUpgrade(trustedAddr.port, { Authorization: 'Bearer bad', 'X-Forwarded-For': '203.0.113.21' })).status,
+      401,
+      'distinct forwarded client IP must get its own rate-limit bucket under trustProxy=loopback',
+    );
+
+    // 3. maxConnections cap rejects excess concurrent /ws/node sockets with 503 and recovers after close.
+    const cappedServer = new ControlPlaneWssServer({
+      nodeTokens: { n1: 'valid-secret' },
+      maxConnections: 2,
+    });
+    const cappedAddr = await cappedServer.listen();
+    t.after(async () => { await cappedServer.close(); });
+
+    const c1 = await rawUpgrade(cappedAddr.port, { Authorization: 'Bearer valid-secret' }, true);
+    const c2 = await rawUpgrade(cappedAddr.port, { Authorization: 'Bearer valid-secret' }, true);
+    t.after(() => { c1.socket?.destroy(); c2.socket?.destroy(); });
+    assert.equal(c1.status, 101);
+    assert.equal(c2.status, 101);
+
+    const overflow = await rawUpgrade(cappedAddr.port, { Authorization: 'Bearer valid-secret' });
+    assert.equal(overflow.status, 503);
+    assert.equal(overflow.headers['retry-after'], '1');
+
+    // Closing one active socket frees capacity for the next connection.
+    c1.socket?.destroy();
+    await new Promise((r) => setTimeout(r, 40));
+    const c3 = await rawUpgrade(cappedAddr.port, { Authorization: 'Bearer valid-secret' }, true);
+    t.after(() => { c3.socket?.destroy(); });
+    assert.equal(c3.status, 101);
   });
 });

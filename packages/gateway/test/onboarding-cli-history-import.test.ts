@@ -231,3 +231,95 @@ it('imports explicitly selected valid projects even when more than 32 projects e
   assert.equal(duplicate.status, 200, duplicate.rawText);
   assert.deepEqual(duplicate.body, { ok: true, imported: 0, skipped: 1 });
 });
+
+it('rejects cross-site DELETE /api/onboarding/cli-history with 403 CSRF_ORIGIN_DENIED while allowing same-origin deletes', async t => {
+  const { baseUrl, dir, db, cleanup } = await startGatewayStack({
+    prefix: 'leaf-history-csrf-',
+    gatewayOptions: ({ dir }) => ({
+      requireAuth: true,
+      authPassphrase: 'owner-history-passphrase',
+      env: { HOME: dir, USERPROFILE: dir },
+    }),
+  });
+  t.after(cleanup);
+
+  const home = fs.realpathSync(dir);
+  const projectPath = path.join(home, 'workspace');
+  const sessionDir = path.join(home, '.claude', 'projects', 'csrf-demo');
+  for (const folder of [projectPath, sessionDir]) fs.mkdirSync(folder, { recursive: true });
+  const marker = 'csrfguardmarker';
+  fs.writeFileSync(
+    path.join(sessionDir, 'session.jsonl'),
+    `${JSON.stringify({
+      type: 'user',
+      cwd: projectPath,
+      timestamp: new Date().toISOString(),
+      message: { role: 'user', content: `preserve ${marker}` },
+    })}\n`,
+  );
+
+  // Establish an authenticated owner session cookie.
+  const loginRes = await fetch(`${baseUrl}/api/session`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: baseUrl, 'Sec-Fetch-Site': 'same-origin' },
+    body: JSON.stringify({ passphrase: 'owner-history-passphrase' }),
+  });
+  assert.equal(loginRes.status, 200);
+  const setCookie = loginRes.headers.get('set-cookie');
+  assert.ok(setCookie, 'expected owner session cookie');
+  const cookieHeader = setCookie.split(';')[0]!;
+
+  const endpoint = `${baseUrl}/api/onboarding/cli-history`;
+  const imported = await fetchJson(endpoint + '/import', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Cookie: cookieHeader,
+      Origin: baseUrl,
+      'Sec-Fetch-Site': 'same-origin',
+    },
+    body: JSON.stringify({ projects: [projectPath] }),
+  });
+  assert.equal(imported.status, 200, imported.rawText);
+  const indexed = () => db.raw.prepare('SELECT rowid FROM messages_meta_fts_v2 WHERE messages_meta_fts_v2 MATCH ?').all(marker);
+  assert.equal(indexed().length, 1);
+
+  // Cross-site DELETE with evil Origin + Sec-Fetch-Site: cross-site must be rejected before deletion.
+  const crossSiteDelete = await fetchJson<{ code?: string }>(endpoint, {
+    method: 'DELETE',
+    headers: {
+      Cookie: cookieHeader,
+      Origin: 'https://evil.example',
+      'Sec-Fetch-Site': 'cross-site',
+    },
+  });
+  assert.equal(crossSiteDelete.status, 403, crossSiteDelete.rawText);
+  assert.equal(crossSiteDelete.body.code, 'CSRF_ORIGIN_DENIED');
+  assert.equal(indexed().length, 1, 'cross-site DELETE must not delete CLI history');
+
+  // Sandboxed opaque Origin: null must also be rejected.
+  const opaqueDelete = await fetchJson<{ code?: string }>(endpoint, {
+    method: 'DELETE',
+    headers: {
+      Cookie: cookieHeader,
+      Origin: 'null',
+    },
+  });
+  assert.equal(opaqueDelete.status, 403, opaqueDelete.rawText);
+  assert.equal(opaqueDelete.body.code, 'CSRF_ORIGIN_DENIED');
+  assert.equal(indexed().length, 1);
+
+  // Same-origin owner DELETE succeeds and clears indexed CLI history.
+  const sameOriginDelete = await fetchJson<{ ok?: boolean; deleted?: number }>(endpoint, {
+    method: 'DELETE',
+    headers: {
+      Cookie: cookieHeader,
+      Origin: baseUrl,
+      'Sec-Fetch-Site': 'same-origin',
+    },
+  });
+  assert.equal(sameOriginDelete.status, 200, sameOriginDelete.rawText);
+  assert.equal(sameOriginDelete.body.ok, true);
+  assert.equal(sameOriginDelete.body.deleted, 1);
+  assert.equal(indexed().length, 0);
+});

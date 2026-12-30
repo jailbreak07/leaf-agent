@@ -2029,4 +2029,169 @@ describe('single-pass 1.0x CAS GET & POST /api/node/cas/missing batch dedup', ()
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('times out stalled CAS PUT and /api/node/cas/missing bodies after LEAF_NODE_CAS_BODY_IDLE_TIMEOUT_MS, releasing slots, quota, and temp files', async () => {
+    const dir = makeTmpDir('leaf-cas-idle-timeout-');
+    const dbPath = path.join(dir, 'state.db');
+    const sockPath = path.join(dir, 'kernel.sock');
+    const tracesDir = path.join(dir, 'traces');
+    fs.mkdirSync(tracesDir, { recursive: true });
+
+    const db = openKernelDb(dbPath);
+    const kernel = new KernelServer(db, {
+      socketPath: sockPath,
+      tracesDir,
+      groupCommitMs: 1,
+      walCheckpointIntervalMs: 0,
+      idleSweepIntervalMs: 0,
+      disableTimers: true,
+    });
+    await kernel.start();
+
+    const gateway = await startGateway({
+      host: '127.0.0.1',
+      port: 0,
+      stateDbPath: dbPath,
+      socketPath: sockPath,
+      tracesDir,
+      settingsPath: path.join(dir, 'settings.json'),
+      consoleDistDir: null,
+      authPassphrase: 'test-passphrase',
+      requireAuth: true,
+      autoDiscoverPlugins: false,
+      nodeTokens: { 'n-idle': 'cas-idle-token' },
+      nodeCasMaxBytes: 1024 * 1024,
+      env: {
+        ...process.env,
+        LEAF_NODE_CAS_MAX_CONCURRENCY: '2',
+        LEAF_NODE_CAS_MAX_QUEUE: '0',
+        LEAF_NODE_CAS_BODY_IDLE_TIMEOUT_MS: '150',
+      },
+    });
+
+    const openStalledRequest = (
+      baseUrl: string,
+      method: 'PUT' | 'POST',
+      reqPath: string,
+      headers: Record<string, string>,
+      initialChunk: Buffer | string,
+    ): { req: http.ClientRequest; response: Promise<{ status: number; body: string }> } => {
+      const parsed = new URL(reqPath, baseUrl);
+      let req!: http.ClientRequest;
+      const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
+        req = http.request(
+          {
+            hostname: parsed.hostname,
+            port: Number(parsed.port),
+            path: parsed.pathname + parsed.search,
+            method,
+            headers: {
+              'Transfer-Encoding': 'chunked',
+              ...headers,
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+          },
+        );
+        req.on('error', reject);
+        req.write(initialChunk);
+      });
+      return { req, response };
+    };
+
+    try {
+      const baseUrl = gateway.address().url;
+      const authHeaders = { Authorization: 'Bearer cas-idle-token' };
+
+      const blob1 = Buffer.from('stalled-cas-payload-one');
+      const blob2 = Buffer.from('stalled-cas-payload-two');
+      const blob3 = Buffer.from('valid-cas-payload-after-timeout');
+      const sha1 = computeSha256(blob1);
+      const sha2 = computeSha256(blob2);
+      const sha3 = computeSha256(blob3);
+
+      // Hold both CAS concurrency slots with partial stalled PUT streams.
+      const stalled1 = openStalledRequest(
+        baseUrl,
+        'PUT',
+        `/api/node/cas/${sha1}`,
+        { ...authHeaders, 'Content-Type': 'application/octet-stream' },
+        blob1.subarray(0, 6),
+      );
+      const stalled2 = openStalledRequest(
+        baseUrl,
+        'PUT',
+        `/api/node/cas/${sha2}`,
+        { ...authHeaders, 'Content-Type': 'application/octet-stream' },
+        blob2.subarray(0, 6),
+      );
+
+      // Wait until both stalled PUTs are occupying the 2 slots so a 3rd PUT sees 503 CAS_OVERLOADED.
+      let overloadedCode: string | undefined;
+      await waitFor(async () => {
+        const probe = await fetch(`${baseUrl}/api/node/cas/${sha3}`, {
+          method: 'PUT',
+          headers: { ...authHeaders, 'Content-Type': 'application/octet-stream' },
+          body: blob3,
+        });
+        if (probe.status === 503) {
+          const json = (await probe.json()) as { code?: string };
+          overloadedCode = json.code;
+          return true;
+        }
+        return false;
+      }, 2000, 15);
+      assert.equal(overloadedCode, 'CAS_OVERLOADED');
+
+      // Both stalled PUTs must time out with 408 REQUEST_TIMEOUT instead of holding slots forever.
+      const [r1, r2] = await Promise.all([stalled1.response, stalled2.response]);
+      assert.equal(r1.status, 408, r1.body);
+      assert.equal((JSON.parse(r1.body) as { code?: string }).code, 'REQUEST_TIMEOUT');
+      assert.equal(r2.status, 408, r2.body);
+      assert.equal((JSON.parse(r2.body) as { code?: string }).code, 'REQUEST_TIMEOUT');
+      stalled1.req.destroy();
+      stalled2.req.destroy();
+
+      // Verify temp files from timed-out uploads were cleaned up.
+      for (const sha of [sha1, sha2]) {
+        const shardDir = path.join(tracesDir, sha.slice(0, 2));
+        if (fs.existsSync(shardDir)) {
+          const leftovers = fs.readdirSync(shardDir).filter((name) => name.includes('.tmp.'));
+          assert.deepEqual(leftovers, [], `expected zero leftover .tmp files in ${shardDir}`);
+        }
+      }
+
+      // Immediately after timeout, a valid CAS PUT acquires a released slot and succeeds.
+      const recoveredPut = await fetch(`${baseUrl}/api/node/cas/${sha3}`, {
+        method: 'PUT',
+        headers: { ...authHeaders, 'Content-Type': 'application/octet-stream' },
+        body: blob3,
+      });
+      assert.equal(recoveredPut.status, 200);
+      const recoveredJson = (await recoveredPut.json()) as { ok: boolean; bytes: number };
+      assert.equal(recoveredJson.ok, true);
+      assert.equal(recoveredJson.bytes, blob3.byteLength);
+
+      // Stalled POST /api/node/cas/missing body must also fail closed with 408 REQUEST_TIMEOUT.
+      const stalledMissing = openStalledRequest(
+        baseUrl,
+        'POST',
+        '/api/node/cas/missing',
+        { ...authHeaders, 'Content-Type': 'application/json' },
+        '{"digests":[',
+      );
+      const missingRes = await stalledMissing.response;
+      assert.equal(missingRes.status, 408, missingRes.body);
+      assert.equal((JSON.parse(missingRes.body) as { code?: string }).code, 'REQUEST_TIMEOUT');
+      stalledMissing.req.destroy();
+    } finally {
+      await gateway.close();
+      await kernel.close();
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

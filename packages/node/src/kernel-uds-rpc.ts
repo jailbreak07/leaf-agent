@@ -53,6 +53,10 @@ export interface GatewayNodeWssBridgeOptions {
   maxFragments?: number;
   maxInboundQueueFrames?: number;
   maxInboundQueueBytes?: number;
+  trustProxy?: boolean | 'loopback';
+  maxConnections?: number;
+  authFailRateLimitMax?: number;
+  authFailRateLimitWindowMs?: number;
   leaseMachine?: LeaseStateMachine;
   rejectUnknownPath?: boolean;
   onError?: (context: string, err: unknown) => void;
