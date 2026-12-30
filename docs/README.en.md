@@ -2,9 +2,9 @@
 
 [简体中文](../README.md) · [Desktop](https://github.com/jailbreak07/leaf-agent/releases/latest) · [Source](#run-from-source) · [Help](./quickstart.en.md)
 
-**Keep using Claude Code or Codex. Run several tasks without juggling terminals.**
+**Keep using Claude Code, Codex or Antigravity. Run several tasks in parallel without juggling terminals.**
 
-Ask Leaf to check callers and run tests in parallel while you keep chatting. If the upgrade could break an old client, discuss that choice in the issue. Come back days later and reply in the same thread, alongside the findings and files.
+Ask Leaf to check callers and run tests in parallel while you keep chatting. Import existing local Claude Code or Codex project sessions read-only on day one so you do not start from a blank context. If an upgrade choice needs your call, reply in its issue thread — even days later, alongside the findings, diffs and reports.
 
 ![Example workflow with two checks in parallel and one question about v1 support in the issue.](./assets/parallel-work.svg)
 

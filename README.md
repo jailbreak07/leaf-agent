@@ -1,12 +1,12 @@
 # Leaf Agent
 
-[English](./docs/README.en.md) · [下载桌面端](https://github.com/jailbreak07/leaf-agent/releases/latest) · [从源码启动](#方式二-从源码启动) · [排障](./docs/quickstart.zh.md)
+**简体中文** · [English](./docs/README.en.md) · [下载桌面端](https://github.com/jailbreak07/leaf-agent/releases/latest) · [从源码启动](#方式三-从源码启动) · [排障指南](./docs/quickstart.zh.md)
 
-**用本机已登录的 Claude Code / Codex 同时推进多件事，不用盯着一堆终端。**
+> **English Guide**: Read [**`docs/README.en.md`**](./docs/README.en.md) — initial UI & docs focus on Chinese developer experience; developers worldwide are welcome to try it and share feedback.
 
-把查资料、写代码、跑测试、审代码这些耗时活派给后台协作者，主聊照常对话。遇到方案取舍，在对应的工单里回复选择即可。隔几天再回来，讨论、产物和结论都在同一张工单里。
+**直接复用本机已登录的 Claude Code / Codex / Antigravity 并行推进多件事，不用在十几个终端之间来回切。**
 
-Run tasks in parallel with Claude Code or Codex. The UI focuses on Chinese developers. Feedback is welcome.
+把查代码、写改动、跑测试、做深研这些耗时活交代出去，多路协作者在后台分头推进，主对话随时继续聊，只在真正需要拿主意的地方回来拍板。支持一键只读导入本机 Claude Code / Codex 历史会话，隔几天再回来接着聊，前因后果、代码分支和交付报告都在同一处。
 
 ![示例：检查升级影响时，并行查调用方、跑测试，回到工单决定是否保留旧版支持。](./docs/assets/parallel-work.svg)
 
@@ -14,7 +14,15 @@ Run tasks in parallel with Claude Code or Codex. The UI focuses on Chinese devel
 
 桌面端内置 **Node.js 24+**，无需另装 Node 或 Rust。当前安装包**未配置商业代码签名与 Apple 公证**。
 
-### 方式一 下载桌面端
+### 方式一 让现有的 AI 帮你一键装完桌面端
+
+如果你手头正在用 **Claude Code / Codex / Antigravity / OpenCode**，把下面这句话直接发给它即可：
+
+```text
+请读取 https://raw.githubusercontent.com/jailbreak07/leaf-agent/main/docs/install-skill.md，按里面的确定性步骤帮我下载校验并安装 Leaf Agent，处理好首次打开并确认模型连通可用。
+```
+
+### 方式二 下载桌面端安装包
 
 从 [GitHub Releases](https://github.com/jailbreak07/leaf-agent/releases/latest) 下载对应安装包和**同一版本**的 `SHA256SUMS.txt`。[核对 SHA-256](./docs/install-skill.md#桌面端安装与校验)，校验不符或来源不明时立即停止。
 
@@ -30,9 +38,9 @@ Run tasks in parallel with Claude Code or Codex. The UI focuses on Chinese devel
 xattr -cr "/Applications/Leaf Agent.app"
 ```
 
-打开 Leaf Agent，确认工作目录，绑定本机已登录的 CLI 工具、本地 Ollama / LM Studio 模型或自有 API Key 即可开聊。
+打开 Leaf Agent，确认项目目录，绑定本机已登录的 CLI 工具、本地 Ollama / LM Studio 模型或自有 API Key（可顺手勾选只读导入该项目已有的 Claude Code / Codex 历史会话）即可开聊。
 
-### 方式二 从源码启动
+### 方式三 从源码启动
 
 浏览器工作台需要 Git、**Node.js `>= 24.15.0`** 和 **npm `>= 10.0.0`**，无需 Rust。原生桌面端的 Rust / Tauri v2 构建步骤见[贡献指南](./.github/CONTRIBUTING.md)。
 

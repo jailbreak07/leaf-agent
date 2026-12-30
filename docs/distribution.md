@@ -4,11 +4,11 @@
 
 ## One sentence
 
-Leaf Agent lets you run parallel tasks through Claude Code or Codex and return to each decision in its own issue.
+Leaf Agent lets you run parallel tasks through Claude Code, Codex or Antigravity and return only when a decision needs your call.
 
 ## 50 字简介
 
-把查资料、写代码、跑测试、审代码这些耗时活派给后台协作者，主聊照常对话。遇到方案取舍，在对应的工单里回复选择即可。
+直接复用本机已登录的 Claude Code / Codex / Antigravity 并行推进多件事，后台分头跑，主对话照常聊，只在需要拿主意时回来拍板。
 
 ## 50 words
 
