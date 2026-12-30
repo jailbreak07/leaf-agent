@@ -188,86 +188,92 @@ export function queryRootCapacitySnapshot(
           ${backlog.assigneeExpr} AS assignee_id,
           i.status,
           CASE WHEN ${backlog.isDeferredExpr} THEN 1 ELSE 0 END AS is_deferred,
-          CASE WHEN i.status = 'todo' AND NOT (${backlog.isDeferredExpr}) AND ${backlog.isReadyExpr} THEN 1 ELSE 0 END AS is_ready_todo
+          CASE WHEN i.status = 'todo' AND NOT (${backlog.isDeferredExpr}) AND ${backlog.isReadyExpr} THEN 1 ELSE 0 END AS is_ready_todo,
+          CASE WHEN i.status = 'doing' AND NOT (${backlog.isDeferredExpr}) THEN 1 ELSE 0 END AS is_doing
         FROM issues i
         WHERE i.status IN ('todo', 'doing')
           ${archivedClause}
+      ), ranked AS (
+        SELECT
+          classified.*,
+          COALESCE(SUM(CASE WHEN is_deferred = 1 THEN 1 ELSE 0 END) OVER (), 0) AS deferred_count,
+          COALESCE(SUM(CASE WHEN is_deferred = 0 AND status = 'doing' THEN 1 ELSE 0 END) OVER (), 0) AS doing_count,
+          COALESCE(SUM(CASE WHEN is_ready_todo = 1 THEN 1 ELSE 0 END) OVER (), 0) AS ready_todo_count,
+          COALESCE(SUM(CASE WHEN is_deferred = 0 AND status = 'todo' AND is_ready_todo = 0 THEN 1 ELSE 0 END) OVER (), 0) AS blocked_todo_count,
+          ROW_NUMBER() OVER (PARTITION BY is_ready_todo ORDER BY priority ASC, num ASC, id ASC) AS ready_rank,
+          ROW_NUMBER() OVER (PARTITION BY is_doing ORDER BY priority ASC, num ASC, id ASC) AS doing_rank
+        FROM classified
       )
     `;
-    const cteParams = [...backlog.deferParams, ...backlog.deferParams, ...backlog.readyParams];
-
-    const countsRow = db
+    const cteParams = [
+      ...backlog.deferParams,
+      ...backlog.deferParams,
+      ...backlog.readyParams,
+      ...backlog.deferParams,
+    ];
+    const rows = db
       .prepare(
         `${classifiedCte}
-         SELECT
-           COALESCE(SUM(CASE WHEN is_deferred = 1 THEN 1 ELSE 0 END), 0) AS deferred_count,
-           COALESCE(SUM(CASE WHEN is_deferred = 0 AND status = 'doing' THEN 1 ELSE 0 END), 0) AS doing_count,
-           COALESCE(SUM(CASE WHEN is_ready_todo = 1 THEN 1 ELSE 0 END), 0) AS ready_todo_count,
-           COALESCE(SUM(CASE WHEN is_deferred = 0 AND status = 'todo' AND is_ready_todo = 0 THEN 1 ELSE 0 END), 0) AS blocked_todo_count
-         FROM classified`,
+         SELECT id, title, priority, assignee_id,
+                is_ready_todo, is_doing,
+                ready_rank, doing_rank,
+                deferred_count, doing_count, ready_todo_count, blocked_todo_count
+         FROM ranked`,
       )
-      .get(...cteParams) as
-      | {
-          deferred_count: number;
-          doing_count: number;
-          ready_todo_count: number;
-          blocked_todo_count: number;
-        }
-      | undefined;
+      .all(...cteParams) as Array<{
+      id: string;
+      title: string;
+      priority: number;
+      assignee_id: string | null;
+      is_ready_todo: number;
+      is_doing: number;
+      ready_rank: number;
+      doing_rank: number;
+      deferred_count: number;
+      doing_count: number;
+      ready_todo_count: number;
+      blocked_todo_count: number;
+    }>;
 
+    const countsRow = rows[0];
     deferredCount = Number(countsRow?.deferred_count ?? 0);
     doingCount = Number(countsRow?.doing_count ?? 0);
     readyTodoCount = Number(countsRow?.ready_todo_count ?? 0);
     blockedTodoCount = Number(countsRow?.blocked_todo_count ?? 0);
 
-    if (readyTodoLimit > 0 && readyTodoCount > 0) {
-      const rows = db
-        .prepare(
-          `${classifiedCte}
-           SELECT id, priority, title
-           FROM classified
-           WHERE is_ready_todo = 1
-           ORDER BY priority ASC, num ASC, id ASC
-           LIMIT ?`,
-        )
-        .all(...cteParams, readyTodoLimit) as Array<{ id: string; priority: number; title: string }>;
-      for (const r of rows) {
-        readyTodos.push({
-          id: r.id,
-          priority: Number(r.priority),
-          title: String(r.title ?? ''),
+    const readyTodoRows: Array<{ rank: number; item: ReadyTodoSnapshotItem }> = [];
+    const doingIssueRows: Array<{ rank: number; item: DoingIssueSnapshotItem }> = [];
+    for (const r of rows) {
+      if (r.is_ready_todo === 1 && Number(r.ready_rank) <= readyTodoLimit) {
+        readyTodoRows.push({
+          rank: Number(r.ready_rank),
+          item: {
+            id: r.id,
+            priority: Number(r.priority),
+            title: String(r.title ?? ''),
+          },
+        });
+      }
+      if (r.is_doing === 1 && Number(r.doing_rank) <= doingLimit) {
+        const boundSet = busyWorkersByIssue.get(r.id);
+        const workers = boundSet ? [...boundSet].sort().join(',') : '';
+        doingIssueRows.push({
+          rank: Number(r.doing_rank),
+          item: {
+            id: r.id,
+            priority: Number(r.priority),
+            title: String(r.title ?? ''),
+            assigneeId: r.assignee_id,
+            workers,
+          },
         });
       }
     }
 
-    if (doingLimit > 0 && doingCount > 0) {
-      const rows = db
-        .prepare(
-          `${classifiedCte}
-           SELECT id, priority, title, assignee_id
-           FROM classified
-           WHERE is_deferred = 0 AND status = 'doing'
-           ORDER BY priority ASC, num ASC, id ASC
-           LIMIT ?`,
-        )
-        .all(...cteParams, doingLimit) as Array<{
-        id: string;
-        priority: number;
-        title: string;
-        assignee_id: string | null;
-      }>;
-      for (const r of rows) {
-        const boundSet = busyWorkersByIssue.get(r.id);
-        const workers = boundSet ? [...boundSet].sort().join(',') : '';
-        doingIssues.push({
-          id: r.id,
-          priority: Number(r.priority),
-          title: String(r.title ?? ''),
-          assigneeId: r.assignee_id,
-          workers,
-        });
-      }
-    }
+    readyTodoRows.sort((a, b) => a.rank - b.rank);
+    doingIssueRows.sort((a, b) => a.rank - b.rank);
+    readyTodos.push(...readyTodoRows.map((r) => r.item));
+    doingIssues.push(...doingIssueRows.map((r) => r.item));
   }
 
   return {
