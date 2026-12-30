@@ -9,7 +9,7 @@ import path from 'node:path';
 import { after } from 'node:test';
 import { tap } from 'node:test/reporters';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { parseRustTestArgs, runRustTests } from './run-rust-tests.mjs';
+import { parseRustTestArgs, runRustTests, selectRustTestTargets } from './run-rust-tests.mjs';
 import { LIVE_LEAF_POLLUTION_ENV_KEYS, scrubLiveLeafEnv } from '../packages/platform/src/index.ts';
 import {
   computeReverseDependencyClosure,
@@ -1267,12 +1267,54 @@ export function executeRatchetSuite(extraArgs = []) {
   return res.status ?? 1;
 }
 
-export function executeRustSuite(extraArgs = []) {
-  const env = makeCleanEnv(['LEAF_REQUIRE_RUST_TESTS']);
+export function executeRustSuite(extraArgs = [], opts = {}) {
+  const baseEnv = opts.env ?? process.env;
+  const log = opts.log ?? ((msg) => console.log(msg));
+  const errorLog = opts.errorLog ?? ((msg) => console.error(msg));
+  const cleanEnv = makeCleanEnv(['LEAF_REQUIRE_RUST_TESTS', 'LEAF_REQUIRE_CARGO'], baseEnv);
+  const env = { ...cleanEnv, CARGO_TERM_COLOR: 'never' };
   try {
-    return runRustTests({ ...parseRustTestArgs(extraArgs, env), env }).exitCode;
+    const parsed = parseRustTestArgs(extraArgs, env);
+    const requireCargo =
+      parsed.requireCargo ||
+      env.LEAF_REQUIRE_CARGO === '1' ||
+      env.LEAF_REQUIRE_CARGO === 'true';
+    const targets = selectRustTestTargets(parsed.crateIds);
+    const bufferedErrors = [];
+    const res = runRustTests({
+      ...parsed,
+      requireCargo,
+      cwd: opts.cwd ?? REPO_ROOT,
+      env,
+      log,
+      errorLog: (msg) => bufferedErrors.push(msg),
+      ...(opts.spawnSyncImpl ? { spawnSyncImpl: opts.spawnSyncImpl } : {}),
+      ...(opts.platform ? { platform: opts.platform } : {}),
+      ...(opts.cargoBin ? { cargoBin: opts.cargoBin } : {}),
+    });
+    if (res.reason === 'cargo_missing') {
+      if (requireCargo) {
+        errorLog(
+          '[test:rust] cargo is required (--require / LEAF_REQUIRE_CARGO=1 / LEAF_REQUIRE_RUST_TESTS=1) but was not found on PATH',
+        );
+      } else {
+        const targetList = targets.map((t) => t.id).join(', ');
+        errorLog(
+          `[CAPABILITY_SKIP] cargo not found on PATH; skipping Rust test suites (${targetList}; set LEAF_REQUIRE_CARGO=1 or pass --require to fail closed)`,
+        );
+      }
+    } else if (res.reason === 'linux_headers_missing' && !requireCargo) {
+      for (const msg of bufferedErrors) {
+        errorLog(msg.includes('[CAPABILITY_SKIP]') ? msg : `[CAPABILITY_SKIP] ${msg}`);
+      }
+    } else {
+      for (const msg of bufferedErrors) {
+        errorLog(msg);
+      }
+    }
+    return res.exitCode;
   } catch (err) {
-    console.error(`[test:rust] ${err instanceof Error ? err.message : String(err)}`);
+    errorLog(`[test:rust] ${err instanceof Error ? err.message : String(err)}`);
     return 1;
   }
 }

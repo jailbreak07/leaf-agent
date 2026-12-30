@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HostBridgeError } from '../../../packages/platform/src/desktop-contracts/contracts.ts';
 import {
   DEEP_LINK_COMMANDS,
@@ -420,19 +420,125 @@ describe('Desktop Rust test runner', () => {
     assert.equal(missingHard.exitCode, 1);
   });
 
-  it('reports missing cargo via --rust and preserves strict mode through environment cleanup', (t) => {
+  it('reports missing cargo via --rust as [CAPABILITY_SKIP] and preserves LEAF_REQUIRE_CARGO=1 / LEAF_REQUIRE_RUST_TESTS=1 through env cleanup', (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-rust-gate-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const env = { ...makeIsolatedLeafUpEnv(root), PATH: root };
-    const args = [path.join(REPO_ROOT, 'scripts', 'run-tests.mjs'), '--rust', '--crate', 'leaf-proc'];
-    const optional = spawnSync(process.execPath, args, { env, encoding: 'utf8' });
-    assert.equal(optional.status, 0, optional.stderr);
-    assert.match(optional.stderr, /skipping Rust tests for leaf-proc/);
-    const required = spawnSync(process.execPath, args, {
-      env: { ...env, LEAF_REQUIRE_RUST_TESTS: '1' }, encoding: 'utf8',
+    const runTestsScript = path.join(REPO_ROOT, 'scripts', 'run-tests.mjs');
+
+    const optionalAll = spawnSync(process.execPath, [runTestsScript, '--rust'], { env, encoding: 'utf8' });
+    assert.equal(optionalAll.status, 0, optionalAll.stderr);
+    assert.match(optionalAll.stderr, /\[CAPABILITY_SKIP\] cargo not found on PATH; skipping Rust test suites/);
+    assert.match(optionalAll.stderr, /leaf-proc, desktop-tauri/);
+
+    const crateArgs = [runTestsScript, '--rust', '--crate', 'leaf-proc'];
+    const optionalCrate = spawnSync(process.execPath, crateArgs, { env, encoding: 'utf8' });
+    assert.equal(optionalCrate.status, 0, optionalCrate.stderr);
+    assert.match(optionalCrate.stderr, /\[CAPABILITY_SKIP\] cargo not found on PATH; skipping Rust test suites/);
+    assert.match(optionalCrate.stderr, /leaf-proc/);
+
+    const requiredCargo = spawnSync(process.execPath, [runTestsScript, '--rust'], {
+      env: { ...env, LEAF_REQUIRE_CARGO: '1' },
+      encoding: 'utf8',
     });
-    assert.equal(required.status, 1);
-    assert.match(required.stderr, /cargo is required/);
+    assert.equal(requiredCargo.status, 1);
+    assert.match(requiredCargo.stderr, /cargo is required/);
+    assert.match(requiredCargo.stderr, /LEAF_REQUIRE_CARGO=1/);
+
+    const requiredLegacy = spawnSync(process.execPath, crateArgs, {
+      env: { ...env, LEAF_REQUIRE_RUST_TESTS: '1' },
+      encoding: 'utf8',
+    });
+    assert.equal(requiredLegacy.status, 1);
+    assert.match(requiredLegacy.stderr, /cargo is required/);
+  });
+
+  it('executeRustSuite forces CARGO_TERM_COLOR=never, preserves CARGO_TARGET_DIR, and keeps explicit file lists out of --rust/--all', async () => {
+    const runTestsUrl = pathToFileURL(path.join(REPO_ROOT, 'scripts', 'run-tests.mjs')).href;
+    const runTestsMod = (await import(runTestsUrl)) as {
+      executeRustSuite: (
+        extraArgs?: string[],
+        opts?: {
+          cwd?: string;
+          env?: NodeJS.ProcessEnv;
+          platform?: string;
+          log?: (msg: string) => void;
+          errorLog?: (msg: string) => void;
+          spawnSyncImpl?: (
+            bin: string,
+            args: readonly string[],
+            options?: { env?: NodeJS.ProcessEnv },
+          ) => { status: number | null; signal?: NodeJS.Signals | null; error?: NodeJS.ErrnoException; stdout?: string; stderr?: string };
+        },
+      ) => number;
+      resolveRunTestsCliPlan: (rawArgs?: string[], repoRoot?: string) => { mode: string; extraArgs?: string[]; nodeTargets?: string[] };
+    };
+
+    assert.deepEqual(runTestsMod.resolveRunTestsCliPlan(['--rust'], REPO_ROOT), { mode: 'rust', extraArgs: [] });
+    assert.deepEqual(runTestsMod.resolveRunTestsCliPlan(['--all'], REPO_ROOT), { mode: 'all' });
+    const explicitFilePlan = runTestsMod.resolveRunTestsCliPlan(['packages/cli/test/leaf-settings.test.ts'], REPO_ROOT);
+    assert.equal(explicitFilePlan.mode, 'node-test');
+    assert.deepEqual(explicitFilePlan.nodeTargets, ['packages/cli/test/leaf-settings.test.ts']);
+
+    const customTargetDir = path.join(os.tmpdir(), 'leaf-custom-cargo-target');
+    const calls: Array<{ bin: string; args: readonly string[]; env?: NodeJS.ProcessEnv }> = [];
+    const errors: string[] = [];
+    const code = runTestsMod.executeRustSuite([], {
+      cwd: REPO_ROOT,
+      platform: 'darwin',
+      env: {
+        PATH: '/usr/bin:/bin',
+        CARGO_TARGET_DIR: customTargetDir,
+        CARGO_TERM_COLOR: 'always',
+        LEAF_STATE_DB: '/should/be/scrubbed/state.db',
+      },
+      log: () => {},
+      errorLog: (msg) => errors.push(msg),
+      spawnSyncImpl: (bin, args, options) => {
+        calls.push({ bin, args: [...args], env: options?.env });
+        return { status: 0, signal: null, stdout: 'cargo 1.85.0\n', stderr: '' };
+      },
+    });
+    assert.equal(code, 0, errors.join('\n'));
+    const cargoTests = calls.filter((c) => c.bin === 'cargo' && c.args[0] === 'test');
+    assert.equal(cargoTests.length, 2);
+    assert.deepEqual(cargoTests[0]?.args, ['test', '--locked', '--manifest-path', 'crates/leaf-proc/Cargo.toml']);
+    assert.deepEqual(cargoTests[1]?.args, ['test', '--locked', '--manifest-path', 'apps/desktop/src-tauri/Cargo.toml', '--lib']);
+    for (const call of calls) {
+      assert.equal(call.env?.CARGO_TERM_COLOR, 'never');
+      assert.equal(call.env?.CARGO_TARGET_DIR, customTargetDir);
+      assert.equal(call.env?.LEAF_STATE_DB, undefined);
+    }
+
+    // Missing cargo without LEAF_REQUIRE_CARGO emits explicit [CAPABILITY_SKIP]; with LEAF_REQUIRE_CARGO=1 fails closed.
+    const enoent = () => ({
+      status: null,
+      signal: null,
+      error: Object.assign(new Error('spawn cargo ENOENT'), { code: 'ENOENT' }),
+      stdout: '',
+      stderr: '',
+    });
+    const skipMessages: string[] = [];
+    const softExit = runTestsMod.executeRustSuite([], {
+      cwd: REPO_ROOT,
+      env: { PATH: '' },
+      log: () => {},
+      errorLog: (msg) => skipMessages.push(msg),
+      spawnSyncImpl: enoent,
+    });
+    assert.equal(softExit, 0);
+    assert.match(skipMessages.join('\n'), /\[CAPABILITY_SKIP\] cargo not found on PATH; skipping Rust test suites/);
+
+    const failMessages: string[] = [];
+    const strictExit = runTestsMod.executeRustSuite([], {
+      cwd: REPO_ROOT,
+      env: { PATH: '', LEAF_REQUIRE_CARGO: '1' },
+      log: () => {},
+      errorLog: (msg) => failMessages.push(msg),
+      spawnSyncImpl: enoent,
+    });
+    assert.equal(strictExit, 1);
+    assert.match(failMessages.join('\n'), /LEAF_REQUIRE_CARGO=1/);
   });
 
   it('runs leaf-proc on Linux without WebKitGTK, reports the partial skip, and honors --require', async () => {
