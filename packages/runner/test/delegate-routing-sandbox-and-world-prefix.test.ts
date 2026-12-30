@@ -2443,7 +2443,7 @@ describe('Codex persistent timeout policy, delegate option recovery & native san
       });
       await kClient.request({
         op: 'issue.create',
-        issue: { id: 'I3716', num: 3716, title: 'Codex persistent runner test', status: 'doing', assigneeId: 'root' },
+        issue: { id: 'I1', num: 1, title: 'Codex persistent runner test', status: 'doing', assigneeId: 'root' },
       });
       await kClient.request({
         op: 'actor.upsert',
@@ -2455,7 +2455,7 @@ describe('Codex persistent timeout policy, delegate option recovery & native san
           status: 'idle',
           model: 'delegate:codex/gpt-6.3-astra',
           workDir,
-          issueId: 'I3716',
+          issueId: 'I1',
         },
       });
       await kClient.request({
@@ -2464,7 +2464,7 @@ describe('Codex persistent timeout policy, delegate option recovery & native san
           targetActorId: 'del-model-persistent-1',
           senderId: 'root',
           kind: 'delegate',
-          refId: 'I3716',
+          refId: 'I1',
           payload: {
             cli: 'codex/gpt-6.3-astra',
             goal: 'run 2-hour persistent research',
@@ -2543,7 +2543,7 @@ describe('Codex persistent timeout policy, delegate option recovery & native san
         assert.equal(req.effort, 'persistent');
         assert.equal(req.subagents, true);
         assert.equal(req.timeoutMs, 7_200_000);
-        assert.equal(req.sandboxMode, 'full_access', 'I3748 explicit safe baseline passes full_access in lightweight mode (never unguarded inherit)');
+        assert.equal(req.sandboxMode, 'full_access', 'Explicit safe baseline passes full_access in lightweight mode (never unguarded inherit)');
         assert.ok(req.runtimeEnv?.LEAF_CTX_PROXY_SOCK, 'RunnerCtxProxy socket must remain wired for worker');
         assert.equal(req.runtimeEnv?.LEAF_KERNEL_SOCK, undefined, 'raw LEAF_KERNEL_SOCK must remain stripped');
         assert.equal(req.runtimeEnv?.LEAF_ADMIN_TOKEN, undefined, 'host secrets must remain scrubbed');
@@ -2791,7 +2791,7 @@ describe('Codex persistent timeout policy, delegate option recovery & native san
   });
 
   it('resolves newest authoritative delegate options (reverse peekedInbox + ORDER BY seq DESC) and prevents stale Turn-1 resurrection', async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-runner-i3716-p1-3-'));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-runner-redispatch-'));
     tempDirs.push(tmp);
     const dbPath = path.join(tmp, 'state.db');
     const tracesDir = path.join(tmp, 'traces');
@@ -2812,11 +2812,11 @@ describe('Codex persistent timeout policy, delegate option recovery & native san
       });
       await kClient.request({
         op: 'issue.create',
-        issue: { id: 'I3716', num: 3716, title: 'Re-dispatch option recovery', status: 'doing', assigneeId: 'root' },
+        issue: { id: 'I1', num: 1, title: 'Re-dispatch option recovery', status: 'doing', assigneeId: 'root' },
       });
       await kClient.request({
         op: 'actor.upsert',
-        actor: { id: 'del-model-redispatch', kind: 'worker', name: 'codex-rd', parentId: 'root', status: 'idle', model: 'delegate:codex', workDir, issueId: 'I3716' },
+        actor: { id: 'del-model-redispatch', kind: 'worker', name: 'codex-rd', parentId: 'root', status: 'idle', model: 'delegate:codex', workDir, issueId: 'I1' },
       });
 
       // Turn 1: initial dispatch with subagents=true, effort=persistent, timeoutMs=2h
@@ -2826,7 +2826,7 @@ describe('Codex persistent timeout policy, delegate option recovery & native san
           targetActorId: 'del-model-redispatch',
           senderId: 'root',
           kind: 'delegate',
-          refId: 'I3716',
+          refId: 'I1',
           payload: { cli: 'codex', goal: 'turn 1', subagents: true, effort: 'persistent', timeoutMs: 7_200_000 },
         },
       });
@@ -2837,7 +2837,7 @@ describe('Codex persistent timeout policy, delegate option recovery & native san
           targetActorId: 'del-model-redispatch',
           senderId: 'root',
           kind: 'delegate',
-          refId: 'I3716',
+          refId: 'I1',
           payload: { cli: 'codex', goal: 'turn 2 override', subagents: false, effort: 'medium', timeoutMs: 1_800_000 },
         },
       });
@@ -2848,7 +2848,7 @@ describe('Codex persistent timeout policy, delegate option recovery & native san
           targetActorId: 'del-model-redispatch',
           senderId: 'del-model-redispatch',
           kind: 'delegate',
-          refId: 'I3716',
+          refId: 'I1',
           payload: { cli: 'codex', goal: 'spoof', effort: 'max', timeoutMs: 99_999_999 },
         },
       });
@@ -2875,7 +2875,7 @@ describe('Codex persistent timeout policy, delegate option recovery & native san
           targetActorId: 'del-model-redispatch',
           senderId: 'root',
           kind: 'delegate',
-          refId: 'I3716',
+          refId: 'I1',
           payload: { cli: 'codex', goal: 'turn 3 plain' },
         },
       });
@@ -2955,10 +2955,10 @@ describe('Codex persistent timeout policy, delegate option recovery & native san
       await bClient.connect();
       store = new ReadOnlyLocalStore({ dbPath, tracesDir });
       await kClient.request({ op: 'actor.upsert', actor: { id: 'root', kind: 'root', name: 'Master', status: 'idle', workDir } });
-      await kClient.request({ op: 'issue.create', issue: { id: 'I3716', num: 3716, title: 'Warm recycle', status: 'doing', assigneeId: 'root' } });
+      await kClient.request({ op: 'issue.create', issue: { id: 'I1', num: 1, title: 'Warm recycle', status: 'doing', assigneeId: 'root' } });
       await kClient.request({
         op: 'actor.upsert',
-        actor: { id: 'del-warm-codex', kind: 'worker', name: 'warm-codex', parentId: 'root', status: 'idle', model: 'delegate:codex', workDir, issueId: 'I3716' },
+        actor: { id: 'del-warm-codex', kind: 'worker', name: 'warm-codex', parentId: 'root', status: 'idle', model: 'delegate:codex', workDir, issueId: 'I1' },
       });
 
       const spy = createSpyCodexDriver();
@@ -2972,7 +2972,7 @@ describe('Codex persistent timeout policy, delegate option recovery & native san
       // Turn 1: subagents=true
       await kClient.request({
         op: 'inbox.post',
-        message: { targetActorId: 'del-warm-codex', senderId: 'root', kind: 'delegate', refId: 'I3716', payload: { cli: 'codex', goal: 't1', subagents: true } },
+        message: { targetActorId: 'del-warm-codex', senderId: 'root', kind: 'delegate', refId: 'I1', payload: { cli: 'codex', goal: 't1', subagents: true } },
       });
       const a1 = await bClient.acquireTurn('del-warm-codex', 'tw1');
       assert.ok(a1.ok);
@@ -3006,7 +3006,7 @@ describe('Codex persistent timeout policy, delegate option recovery & native san
       // Turn 2: re-dispatch with subagents=false -> MUST recycle warm handle & re-open driver!
       await kClient.request({
         op: 'inbox.post',
-        message: { targetActorId: 'del-warm-codex', senderId: 'root', kind: 'delegate', refId: 'I3716', payload: { cli: 'codex', goal: 't2', subagents: false } },
+        message: { targetActorId: 'del-warm-codex', senderId: 'root', kind: 'delegate', refId: 'I1', payload: { cli: 'codex', goal: 't2', subagents: false } },
       });
       const a2 = await bClient.acquireTurn('del-warm-codex', 'tw2');
       assert.ok(a2.ok);

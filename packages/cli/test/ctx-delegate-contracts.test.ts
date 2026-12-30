@@ -286,9 +286,9 @@ describe('ctx delegate/spawn/fork --worktree arg parsing & ctx ps filters/collap
   });
 
   it('handles all ctx delegate/spawn/fork --worktree argument orders cleanly end-to-end', async () => {
-    const repoDir = makeTempGitRepo('leaf-i3601-repo-');
-    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-i3601-data-'));
-    const wtRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-i3601-wt-'));
+    const repoDir = makeTempGitRepo('leaf-arg-repo-');
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-arg-data-'));
+    const wtRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-arg-wt-'));
     const dbPath = path.join(dataDir, 'state.db');
     const tracesDir = path.join(dataDir, 'traces');
     const socketPath = path.join(dataDir, 'kernel.sock');
@@ -323,29 +323,29 @@ describe('ctx delegate/spawn/fork --worktree arg parsing & ctx ps filters/collap
 
     try {
       db.raw
-        .prepare(`INSERT OR IGNORE INTO issues (id, num, title, status, priority, created_at, updated_at) VALUES ('I3601', 3601, 'Worktree arg order test', 'doing', 2, ?, ?)`)
+        .prepare(`INSERT OR IGNORE INTO issues (id, num, title, status, priority, created_at, updated_at) VALUES ('I1', 1, 'Worktree arg order test', 'doing', 2, ?, ?)`)
         .run(Date.now(), Date.now());
 
-      const d1 = await runCtxMain(['delegate', 'agy', '--worktree', '--issue', 'I3601', 'my goal', '--json'], { env, cwd: repoDir });
+      const d1 = await runCtxMain(['delegate', 'agy', '--worktree', '--issue', 'I1', 'my goal', '--json'], { env, cwd: repoDir });
       assert.equal(d1.exitCode, 0, d1.stderr);
       const j1 = JSON.parse(d1.stdout) as { id: string; worktree: { worktreePath: string; writeScope: string[] } };
       assert.ok(fs.realpathSync(j1.worktree.worktreePath).startsWith(`${realWtRoot}${path.sep}`));
       assert.deepEqual(j1.worktree.writeScope, ['.']);
       assert.equal(readGoalPayload(j1.id).goal, 'my goal');
 
-      const d2 = await runCtxMain(['delegate', 'agy', 'my goal', '--issue', 'I3601', '--worktree', '--json'], { env, cwd: repoDir });
+      const d2 = await runCtxMain(['delegate', 'agy', 'my goal', '--issue', 'I1', '--worktree', '--json'], { env, cwd: repoDir });
       assert.equal(d2.exitCode, 0, d2.stderr);
       const j2 = JSON.parse(d2.stdout) as { id: string; worktree: { writeScope: string[] } };
       assert.deepEqual(j2.worktree.writeScope, ['.']);
       assert.equal(readGoalPayload(j2.id).goal, 'my goal');
 
-      const d3 = await runCtxMain(['delegate', 'agy', 'my goal', '--issue', 'I3601', '--worktree-glob', 'packages/cli/**', '--json'], { env, cwd: repoDir });
+      const d3 = await runCtxMain(['delegate', 'agy', 'my goal', '--issue', 'I1', '--worktree-glob', 'packages/cli/**', '--json'], { env, cwd: repoDir });
       assert.equal(d3.exitCode, 0, d3.stderr);
       const j3 = JSON.parse(d3.stdout) as { id: string; worktree: { writeScope: string[] } };
       assert.deepEqual(j3.worktree.writeScope, ['packages/cli/**']);
       assert.equal(readGoalPayload(j3.id).goal, 'my goal');
 
-      const d4 = await runCtxMain(['delegate', 'agy', '--worktree', '--worktree-glob', 'packages/cli/**', '--issue', 'I3601', 'my goal', '--json'], { env, cwd: repoDir });
+      const d4 = await runCtxMain(['delegate', 'agy', '--worktree', '--worktree-glob', 'packages/cli/**', '--issue', 'I1', 'my goal', '--json'], { env, cwd: repoDir });
       assert.equal(d4.exitCode, 0, d4.stderr);
       const j4 = JSON.parse(d4.stdout) as { id: string; worktree: { writeScope: string[] } };
       assert.deepEqual(j4.worktree.writeScope, ['packages/cli/**']);
@@ -354,12 +354,12 @@ describe('ctx delegate/spawn/fork --worktree arg parsing & ctx ps filters/collap
       const empty = path.join(dataDir, 'LeafAgent');
       fs.mkdirSync(empty);
       const missing = await runCtxMain([
-        'delegate', 'agy', '--issue', 'I3601', '--worktree', 'missing source repo',
+        'delegate', 'agy', '--issue', 'I1', '--worktree', 'missing source repo',
       ], { env: { ...env, GIT_CEILING_DIRECTORIES: dataDir }, cwd: empty });
       assert.equal(missing.exitCode, 1);
       assert.match(missing.stderr, /not inside a git repository.*--work-dir/);
       const targeted = await runCtxMain([
-        'delegate', 'agy', '--issue', 'I3601', '--work-dir', repoDir, '--worktree', 'continue selected project', '--json',
+        'delegate', 'agy', '--issue', 'I1', '--work-dir', repoDir, '--worktree', 'continue selected project', '--json',
       ], { env, cwd: empty });
       assert.equal(targeted.exitCode, 0, targeted.stderr);
       assert.equal(JSON.parse(targeted.stdout).worktree.baseRepo, fs.realpathSync(repoDir));
@@ -368,7 +368,7 @@ describe('ctx delegate/spawn/fork --worktree arg parsing & ctx ps filters/collap
       const wip = path.join(repoDir, 'README.md');
       fs.writeFileSync(wip, 'local edits');
       const dirty = await runCtxMain([
-        'delegate', 'agy', '--issue', 'I3601', '--work-dir', repoDir, '--worktree', 'keep local edits', '--json',
+        'delegate', 'agy', '--issue', 'I1', '--work-dir', repoDir, '--worktree', 'keep local edits', '--json',
       ], { env, cwd: empty });
       assert.equal(dirty.exitCode, 0, dirty.stderr);
       assert.match(dirty.stderr, /Warning: creating a clean worktree from HEAD\..*uncommitted.*--work-dir without --worktree/);
@@ -379,7 +379,7 @@ describe('ctx delegate/spawn/fork --worktree arg parsing & ctx ps filters/collap
       fs.writeFileSync(wip, '# test repo\n');
       fs.writeFileSync(path.join(repoDir, 'new.ts'), 'local only');
       const untracked = await runCtxMain([
-        'delegate', 'agy', '--issue', 'I3601', '--work-dir', repoDir, '--worktree', 'keep new files', '--json',
+        'delegate', 'agy', '--issue', 'I1', '--work-dir', repoDir, '--worktree', 'keep new files', '--json',
       ], { env, cwd: empty });
       assert.equal(untracked.exitCode, 0, untracked.stderr);
       assert.match(untracked.stderr, /Warning: creating a clean worktree from HEAD\..*untracked/);
@@ -388,7 +388,7 @@ describe('ctx delegate/spawn/fork --worktree arg parsing & ctx ps filters/collap
       assert.equal(fs.existsSync(path.join(jUntracked.worktree.worktreePath, 'new.ts')), false);
       assert.equal(fs.readFileSync(path.join(repoDir, 'new.ts'), 'utf8'), 'local only');
       const inPlace = await runCtxMain([
-        'delegate', 'agy', '--issue', 'I3601', '--work-dir', repoDir, 'continue in place', '--json',
+        'delegate', 'agy', '--issue', 'I1', '--work-dir', repoDir, 'continue in place', '--json',
       ], { env, cwd: empty });
       assert.equal(inPlace.exitCode, 0, inPlace.stderr);
       assert.equal(db.raw.prepare('SELECT work_dir FROM actors WHERE id = ?').get(JSON.parse(inPlace.stdout).id)?.work_dir, fs.realpathSync(repoDir));
@@ -980,7 +980,7 @@ describe('ctx delegate hard issue gate, --work-dir borrow guard, --base-ref, and
   });
 
   it('pins two delegated worktrees to identical baseOid across intervening commits, preserves default HEAD, and rejects invalid/out-of-repo refs', async () => {
-    const tmp = makeDir('leaf-i3822-cli-base-ref-');
+    const tmp = makeDir('leaf-cli-base-ref-');
     const repoDir = path.join(tmp, 'repo');
     const otherRepoDir = path.join(tmp, 'other-repo');
     await initTempGitRepo(repoDir, { files: { 'src/app.ts': 'export const app = 1;\n' } });
@@ -992,10 +992,10 @@ describe('ctx delegate hard issue gate, --work-dir borrow guard, --base-ref, and
     const fx = await startDelegateFixture({
       tmp,
       localSandbox: true,
-      issues: [{ id: 'I3822', num: 3822, title: 'Shared worktree base commit', status: 'doing', assigneeId: 'root' }],
+      issues: [{ id: 'I2', num: 2, title: 'Shared worktree base commit', status: 'doing', assigneeId: 'root' }],
     });
     try {
-      const d1 = await runCtx(['delegate', 'agy', 'Implement caller', '--issue', 'I3822', '--id', 'w-base-1', '--worktree', '--base-ref', commit1, '--json'], fx.env, repoDir);
+      const d1 = await runCtx(['delegate', 'agy', 'Implement caller', '--issue', 'I2', '--id', 'w-base-1', '--worktree', '--base-ref', commit1, '--json'], fx.env, repoDir);
       assert.equal(d1.code, 0, d1.stderr);
       const out1 = JSON.parse(d1.stdout) as { workDir: string; worktree: { baseOid: string } };
       assert.equal(out1.worktree.baseOid, commit1);
@@ -1007,7 +1007,7 @@ describe('ctx delegate hard issue gate, --work-dir borrow guard, --base-ref, and
       assert.notEqual(commit2, commit1);
       await fsp.writeFile(path.join(repoDir, 'src', 'app.ts'), 'export const app = 999;\n');
 
-      const d2 = await runCtx(['delegate', 'agy', 'Implement tests', '--issue', 'I3822', '--id', 'w-base-2', '--worktree', '--base-ref', commit1.toUpperCase(), '--json'], fx.env, repoDir);
+      const d2 = await runCtx(['delegate', 'agy', 'Implement tests', '--issue', 'I2', '--id', 'w-base-2', '--worktree', '--base-ref', commit1.toUpperCase(), '--json'], fx.env, repoDir);
       assert.equal(d2.code, 0, d2.stderr);
       assert.match(d2.stderr, /--base-ref pins.*uncommitted/);
       const out2 = JSON.parse(d2.stdout) as { workDir: string; worktree: { baseOid: string } };
@@ -1028,7 +1028,7 @@ describe('ctx delegate hard issue gate, --work-dir borrow guard, --base-ref, and
         assert.equal((await lookupActorWorktreeMeta(actorId, ctxEnv))?.baseOid, commit1);
       }
 
-      const implicitDirty = await runCtx(['delegate', 'agy', 'Dirty worker', '--issue', 'I3822', '--worktree', '--json'], fx.env, repoDir);
+      const implicitDirty = await runCtx(['delegate', 'agy', 'Dirty worker', '--issue', 'I2', '--worktree', '--json'], fx.env, repoDir);
       assert.equal(implicitDirty.code, 0, implicitDirty.stderr);
       assert.match(implicitDirty.stderr, /Warning: creating a clean worktree from HEAD\..*uncommitted/);
       const outDirty = JSON.parse(implicitDirty.stdout) as { workDir: string; worktree: { baseOid: string; sourceDirty?: Array<{ files: string[] }> } };
@@ -1036,25 +1036,25 @@ describe('ctx delegate hard issue gate, --work-dir borrow guard, --base-ref, and
       assert.equal(await fsp.readFile(path.join(outDirty.workDir, 'src', 'app.ts'), 'utf8'), 'export const app = 2;\n');
       assert.equal(await fsp.readFile(path.join(repoDir, 'src', 'app.ts'), 'utf8'), 'export const app = 999;\n');
       await fsp.writeFile(path.join(repoDir, 'src', 'app.ts'), 'export const app = 2;\n');
-      const dDefault = await runCtx(['delegate', 'agy', 'Default HEAD worker', '--issue', 'I3822', '--id', 'w-default-head', '--worktree', '--json'], fx.env, repoDir);
+      const dDefault = await runCtx(['delegate', 'agy', 'Default HEAD worker', '--issue', 'I2', '--id', 'w-default-head', '--worktree', '--json'], fx.env, repoDir);
       assert.equal(dDefault.code, 0, dDefault.stderr);
       const outDefault = JSON.parse(dDefault.stdout) as { workDir: string; worktree: { baseOid: string } };
       assert.equal(outDefault.worktree.baseOid, commit2);
       assert.equal(await git(outDefault.workDir, ['rev-parse', 'HEAD']), commit2);
       assert.equal((await lookupActorWorktreeMeta('w-default-head', ctxEnv))?.baseOid, commit2);
 
-      const noWt = await runCtx(['delegate', 'agy', 'No worktree', '--issue', 'I3822', '--id', 'w-no-wt', '--base-ref', commit1], fx.env, repoDir);
+      const noWt = await runCtx(['delegate', 'agy', 'No worktree', '--issue', 'I2', '--id', 'w-no-wt', '--base-ref', commit1], fx.env, repoDir);
       assert.equal(noWt.code, 1);
       assert.match(noWt.stderr, /--base-ref require --worktree/i);
 
       for (const [args, pattern, wantExit] of [
-        [['delegate', 'agy', 'Missing val', '--issue', 'I3822', '--worktree', '--base-ref'], /Missing value for --base-ref/i, 2],
-        [['delegate', 'agy', 'Dup val', '--issue', 'I3822', '--worktree', '--base-ref', commit1, '--base-ref', commit2], /Duplicate --base-ref/i, 2],
-        [['delegate', 'agy', 'Symbolic ref', '--issue', 'I3822', '--worktree', '--base-ref', 'main'], /Invalid --base-ref/i, 1],
-        [['delegate', 'agy', 'Short sha', '--issue', 'I3822', '--worktree', '--base-ref', commit1.slice(0, 7)], /Invalid --base-ref/i, 1],
-        [['delegate', 'agy', 'Leading dash', '--issue', 'I3822', '--worktree', '--base-ref=--evil'], /leading '-'/i, 1],
-        [['delegate', 'agy', 'Blob oid', '--issue', 'I3822', '--worktree', '--base-ref', blobOid], /Invalid --base-ref/i, 1],
-        [['delegate', 'agy', 'Out of repo', '--issue', 'I3822', '--id', 'w-out-repo', '--worktree', '--base-ref', otherRepoCommit], /Invalid --base-ref/i, 1],
+        [['delegate', 'agy', 'Missing val', '--issue', 'I2', '--worktree', '--base-ref'], /Missing value for --base-ref/i, 2],
+        [['delegate', 'agy', 'Dup val', '--issue', 'I2', '--worktree', '--base-ref', commit1, '--base-ref', commit2], /Duplicate --base-ref/i, 2],
+        [['delegate', 'agy', 'Symbolic ref', '--issue', 'I2', '--worktree', '--base-ref', 'main'], /Invalid --base-ref/i, 1],
+        [['delegate', 'agy', 'Short sha', '--issue', 'I2', '--worktree', '--base-ref', commit1.slice(0, 7)], /Invalid --base-ref/i, 1],
+        [['delegate', 'agy', 'Leading dash', '--issue', 'I2', '--worktree', '--base-ref=--evil'], /leading '-'/i, 1],
+        [['delegate', 'agy', 'Blob oid', '--issue', 'I2', '--worktree', '--base-ref', blobOid], /Invalid --base-ref/i, 1],
+        [['delegate', 'agy', 'Out of repo', '--issue', 'I2', '--id', 'w-out-repo', '--worktree', '--base-ref', otherRepoCommit], /Invalid --base-ref/i, 1],
       ] as Array<[string[], RegExp, number]>) {
         const res = await runCtx(args, fx.env, repoDir);
         assert.equal(res.code, wantExit, `expected failure for ${args.join(' ')}`);
