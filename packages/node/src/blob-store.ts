@@ -563,6 +563,16 @@ export class LocalCasBlobStore implements BlobStore {
     this.pullConcurrency = normalizePositiveInt(cfg.pullConcurrency, DEFAULT_CAS_PULL_CONCURRENCY);
   }
 
+  /** Only a plain disk store can be reopened by a workspace packaging thread.
+   * Keep injected stores and remote synchronization callbacks with their owner. */
+  workspaceWorkerOptions(): Pick<LocalCasBlobStoreOptions, 'rootDir' | 'defaultCodec' | 'maxDecompressBytes'> | null {
+    if (Object.getPrototypeOf(this) !== LocalCasBlobStore.prototype ||
+        this.cfg.remoteSync || this.cfg.onBackgroundSyncError ||
+        this.put !== LocalCasBlobStore.prototype.put || this.stat !== LocalCasBlobStore.prototype.stat ||
+        this.touch !== LocalCasBlobStore.prototype.touch) return null;
+    return { rootDir: this.resolvedRoot, defaultCodec: this.defaultCodec, maxDecompressBytes: this.maxDecompressBytes };
+  }
+
   resolveBlobPath(sha256: string, codec: BlobCodec = this.defaultCodec): string {
     const valid = assertSha256(sha256);
     return path.join(this.resolvedRoot, valid.slice(0, 2), codec === 'zstd' ? `${valid}.zst` : valid);

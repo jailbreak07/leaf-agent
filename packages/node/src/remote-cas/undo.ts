@@ -560,10 +560,10 @@ export async function rollbackFsOps(
   }
 }
 
-export async function cleanWorktreeHead(cwd: string, branch: string): Promise<string> {
+export async function cleanWorktreeHead(cwd: string, branch: string, signal?: AbortSignal): Promise<string> {
   if (!(await fsp.lstat(path.join(cwd, '.git'))).isFile()) throw new Error('remote_cas_workspace_conflict:worktree');
-  const checkoutEol = await readGitCheckoutEol({ cwd });
-  const git = (...args: string[]) => execGitAsync(args, { cwd, checkoutEol });
+  const checkoutEol = await readGitCheckoutEol({ cwd, signal });
+  const git = (...args: string[]) => execGitAsync(args, { cwd, checkoutEol, signal });
   if ((await git('symbolic-ref', 'HEAD')).trim() !== 'refs/heads/' + branch ||
       (await git('status', '--porcelain', '--untracked-files=all'))) {
     throw new Error('remote_cas_workspace_conflict:worktree');
