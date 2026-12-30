@@ -1,15 +1,20 @@
 /** Browser-safe provider and CLI settings helpers. */
-import type { ApiProviderSlot, CliModelOption, CustomProviderProtocol, OnboardingStatus } from "./contracts.ts";
-import { defaultModelForOfficialProvider, OFFICIAL_PROVIDER_DEFAULT_MODELS, type OfficialProviderProtocol } from './official-provider-defaults.ts';
+import {
+	codingCliByImportId,
+	isProviderStorageKind,
+	listCliDescriptors,
+	localModelByPort,
+	localModelByRuntime,
+	localModels,
+	preferredOfficialModels,
+	type CliCatalogId,
+	type VerifyProviderKind,
+} from "../provider-descriptors.ts";
+import type { ApiProviderSlot, CliModelOption, CustomProviderProtocol, LocalModelRuntimeKind, OnboardingStatus } from "./contracts.ts";
+import { defaultModelForOfficialProvider, OFFICIAL_PROVIDER_DEFAULT_MODELS, OFFICIAL_PROVIDER_HOSTS } from './official-provider-defaults.ts';
 export { defaultModelForOfficialProvider, OFFICIAL_PROVIDER_DEFAULT_MODELS };
-export type CanonicalCliCatalogId =
-	| "cli-claude-code"
-	| "cli-codex"
-	| "cli-antigravity"
-	| "cli-opencode"
-	| "cli-devin"
-	| "cli-kimi"
-	| "cli-pi";
+export type CanonicalCliCatalogId = CliCatalogId;
+export type { VerifyProviderKind };
 
 export const CURATED_CLI_MODELS: Readonly<Record<CanonicalCliCatalogId, readonly CliModelOption[]>> = {
 	"cli-claude-code": [
@@ -35,10 +40,6 @@ export const CURATED_CLI_MODELS: Readonly<Record<CanonicalCliCatalogId, readonly
 
 export type ProviderKeyProtocol = CustomProviderProtocol | "gemini";
 
-function isApiProviderSlot(value: unknown): value is ApiProviderSlot {
-	return value === "custom" || value === "openai" || value === "anthropic" || value === "gemini";
-}
-
 const POOL_ENV_VAR_RE = /^LEAF_[A-Z0-9_]+_KEYS$/;
 
 /** Project the Gateway's redacted summaries identically for browser and native clients.
@@ -53,7 +54,7 @@ export function onboardingProviderFields(
 	const allowEnv = opts?.allowEnv !== false;
 	const providers: { provider: ApiProviderSlot; configured: boolean; baseUrl?: string; source?: "file" | "env"; apiKeyEnv?: string }[] = [];
 	for (const item of Array.isArray(raw) ? raw : []) {
-		if (!item || typeof item !== "object" || item.keyless === true || !isApiProviderSlot(item.provider)) continue;
+		if (!item || typeof item !== "object" || item.keyless === true || !isProviderStorageKind(item.provider)) continue;
 		const isEnv = item.source === "env";
 		const apiKeyEnv = typeof item.apiKeyEnv === "string" && item.apiKeyEnv.trim() ? item.apiKeyEnv.trim() : undefined;
 		if (isEnv && (!allowEnv || (apiKeyEnv && POOL_ENV_VAR_RE.test(apiKeyEnv)))) continue;
@@ -67,14 +68,10 @@ export function onboardingProviderFields(
 		});
 	}
 	return {
-		...(isApiSlotOrNull(active) ? { activeProviderKind: active } : {}),
+		...(isProviderStorageKind(active) ? { activeProviderKind: active } : {}),
 		...(providers.length ? { providers } : {}),
 		...(mode === "chat" || mode === "responses" || mode === "anthropic" ? { providerApiMode: mode } : {}),
 	};
-}
-
-function isApiSlotOrNull(value: unknown): value is ApiProviderSlot {
-	return isApiProviderSlot(value);
 }
 
 export interface ProviderKeyPersistPayload {
@@ -202,46 +199,7 @@ function preferredModelsForOfficialProvider(
 	baseUrl?: string | null,
 ): readonly string[] {
 	const primary = defaultModelForOfficialProvider(protocol, baseUrl);
-	if (!primary) return [];
-	if (primary === OFFICIAL_PROVIDER_DEFAULT_MODELS.openai) {
-		return [
-			"gpt-6.2-sol",
-			"gpt-6.3-astra",
-			"gpt-6.1-terra",
-			"gpt-6-luna",
-			"gpt-5.4",
-			"gpt-5.4-mini",
-			"gpt-5",
-			"gpt-4.1",
-			"gpt-4o",
-			"gpt-4.1-mini",
-			"gpt-4o-mini",
-		];
-	}
-	if (primary === OFFICIAL_PROVIDER_DEFAULT_MODELS.anthropic) {
-		return [
-			"claude-sonnet-5-6",
-			"claude-opus-5-6",
-			"claude-haiku-5-5",
-			"claude-sonnet-4-6",
-			"claude-opus-4-6",
-			"claude-sonnet-4-5",
-			"claude-opus-4-1",
-			"claude-haiku-4-5",
-		];
-	}
-	if (primary === OFFICIAL_PROVIDER_DEFAULT_MODELS.gemini) {
-		return [
-			"gemini-3.8-flash",
-			"gemini-4-neon",
-			"gemini-4-carbon",
-			"gemini-helium",
-			"gemini-3-flash-preview",
-			"gemini-2.5-flash",
-			"gemini-2.5-pro",
-		];
-	}
-	return [primary];
+	return primary ? preferredOfficialModels(primary) : [];
 }
 
 export function selectVerifiedModel(
@@ -260,20 +218,18 @@ export function selectVerifiedModel(
 
 export function mapCodingCliIdToRuntime(cliId: string | null | undefined): string | null {
 	const norm = cliId?.trim().toLowerCase() ?? "";
-	if (norm === "cli-claude-code" || norm === "cli-claude" || norm === "claude") return "claude-cli";
-	if (norm === "cli-codex" || norm === "codex") return "codex-cli";
-	if (norm === "cli-antigravity" || norm === "cli-agy" || norm === "agy" || norm === "antigravity") return "agy-cli";
-	if (norm === "cli-opencode" || norm === "opencode") return "opencode";
-	if (norm === "cli-devin" || norm === "devin") return "devin";
-	if (norm === "cli-kimi" || norm === "kimi" || norm === "kimi-cli" || norm === "kimi-code") return "kimi";
-	if (norm === "cli-pi" || norm === "pi" || norm === "pi-cli") return "pi";
-	return null;
+	return codingCliByImportId(norm)?.runtimeMode ?? null;
 }
 
 export function isSupportedCodingCliImportId(cliId: string | null | undefined): boolean {
 	const norm = cliId?.trim().toLowerCase() ?? "";
 	if (!norm) return false;
 	return mapCodingCliIdToRuntime(norm) !== null;
+}
+
+const ollama = localModelByRuntime("ollama")!;
+function isLegacyOllamaCli(id: string): boolean {
+	return ollama.aliasesByInput.legacyCli.some(alias => alias === id.toLowerCase());
 }
 
 export function migrateLegacyCodingCliImports<
@@ -297,7 +253,7 @@ export function migrateLegacyCodingCliImports<
 	for (const raw of rawClis) {
 		const trimmed = typeof raw === "string" ? raw.trim() : "";
 		if (!trimmed) continue;
-		if (trimmed.toLowerCase() === "cli-ollama") {
+		if (isLegacyOllamaCli(trimmed)) {
 			migratedLegacyOllamaCli = true;
 			continue;
 		}
@@ -311,8 +267,8 @@ export function migrateLegacyCodingCliImports<
 			modelRuntimeIds.push(trimmed);
 		}
 	}
-	if (migratedLegacyOllamaCli && !modelRuntimeIds.includes("rt-ollama")) {
-		modelRuntimeIds.push("rt-ollama");
+	if (migratedLegacyOllamaCli && !modelRuntimeIds.includes(ollama.runtimeId)) {
+		modelRuntimeIds.push(ollama.runtimeId);
 	}
 	const rawPrimary = typeof imports.primaryCodingCliId === "string" ? imports.primaryCodingCliId.trim() : "";
 	const primaryCodingCliId =
@@ -328,10 +284,10 @@ export function migrateLegacyCodingCliImports<
 	};
 }
 
-export function normalizeLocalModelOpenAiBaseUrl(endpoint: string, runtime: "ollama" | "lm_studio"): string {
+export function normalizeLocalModelOpenAiBaseUrl(endpoint: string, runtime: LocalModelRuntimeKind): string {
 	const trimmed = endpoint.trim().replace(/\/+$/, "");
 	if (!trimmed) {
-		return runtime === "lm_studio" ? "http://127.0.0.1:1234/v1" : "http://127.0.0.1:11434/v1";
+		return localModelByRuntime(runtime)?.baseUrl ?? ollama.baseUrl;
 	}
 	return /\/v1$/i.test(trimmed) ? trimmed : `${trimmed}/v1`;
 }
@@ -359,17 +315,14 @@ export function resolvePrimaryCodingCliRuntime(imports?: {
 	const ids = Array.isArray(imports.codingCliIds) ? imports.codingCliIds : [];
 	const explicitPrimary = typeof imports.primaryCodingCliId === "string" ? imports.primaryCodingCliId.trim() : "";
 	if (explicitPrimary && (ids.length === 0 || ids.includes(explicitPrimary))) {
-		if (explicitPrimary.toLowerCase() === "cli-ollama") return null;
+		if (isLegacyOllamaCli(explicitPrimary)) return null;
 		const mapped = mapCodingCliIdToRuntime(explicitPrimary);
 		if (mapped) return mapped;
 	}
-	if (ids.includes("cli-claude-code") || ids.includes("cli-claude")) return "claude-cli";
-	if (ids.includes("cli-codex")) return "codex-cli";
-	if (ids.includes("cli-antigravity") || ids.includes("cli-agy")) return "agy-cli";
-	if (ids.includes("cli-opencode")) return "opencode";
-	if (ids.includes("cli-devin")) return "devin";
-	if (ids.includes("cli-kimi")) return "kimi";
-	if (ids.includes("cli-pi")) return "pi";
+	// Implicit selection historically accepts exact catalog IDs and their cli-* aliases only.
+	for (const row of listCliDescriptors("scan")) {
+		if (row.aliasesByInput.codingCli.some(id => id.startsWith("cli-") && ids.includes(id))) return row.runtimeMode;
+	}
 	return null;
 }
 
@@ -423,9 +376,9 @@ export function buildProviderKeyPayload(params: {
 			const parsed = new URL(normalizedBaseUrl);
 			const host = parsed.hostname.toLowerCase();
 			const pathname = parsed.pathname.replace(/\/+$/, "");
-			if (host === "api.openai.com") officialProvider = "openai";
-			else if (host === "api.anthropic.com") officialProvider = "anthropic";
-			else if (host === "generativelanguage.googleapis.com") {
+			if (host === OFFICIAL_PROVIDER_HOSTS.openai) officialProvider = "openai";
+			else if (host === OFFICIAL_PROVIDER_HOSTS.anthropic) officialProvider = "anthropic";
+			else if (host === OFFICIAL_PROVIDER_HOSTS.gemini) {
 				// Gemini OpenAI-compatibility base (`/v1beta/openai`) must stay on openai-completions (`provider: "openai"`).
 				officialProvider = /\/v1(?:alpha|beta)?\/openai$/i.test(pathname) ? "openai" : "gemini";
 			}
@@ -435,7 +388,7 @@ export function buildProviderKeyPayload(params: {
 	}
 
 	const model = params.model?.trim();
-	const provider = isApiProviderSlot(params.provider) ? params.provider : officialProvider ?? "custom";
+	const provider = isProviderStorageKind(params.provider) ? params.provider : officialProvider ?? "custom";
 	return {
 		provider,
 		protocol,
@@ -449,14 +402,12 @@ export function buildProviderKeyPayload(params: {
 	};
 }
 
-export type VerifyProviderKind = "openai" | "anthropic" | "gemini" | "ollama" | "lmstudio" | "custom";
-
 export function isGeminiOpenAiCompatUrl(baseUrl?: string | null): boolean {
 	if (!baseUrl) return false;
 	try {
 		const parsed = new URL(baseUrl.trim());
 		return (
-			parsed.hostname.toLowerCase() === "generativelanguage.googleapis.com" &&
+			parsed.hostname.toLowerCase() === OFFICIAL_PROVIDER_HOSTS.gemini &&
 			parsed.pathname.replace(/\/+$/, "").toLowerCase().endsWith("/openai")
 		);
 	} catch {
@@ -471,22 +422,21 @@ export function inferVerifyProviderKind(
 	const rawProto = protocol?.trim().toLowerCase() ?? "";
 	if (rawProto === "anthropic") return "anthropic";
 	if (rawProto === "gemini") return isGeminiOpenAiCompatUrl(baseUrl) ? "openai" : "gemini";
-	if (rawProto === "ollama") return "ollama";
-	if (rawProto === "lmstudio") return "lmstudio";
+	const local = localModels.find(row => row.verifyKind === rawProto);
+	if (local) return local.verifyKind;
 	if (baseUrl) {
 		try {
 			const parsed = new URL(baseUrl.trim());
 			const host = parsed.hostname.toLowerCase();
 			const port = parsed.port;
-			if (host === "api.anthropic.com" || host.endsWith(".anthropic.com")) return "anthropic";
-			if (host === "generativelanguage.googleapis.com") {
+			if (host === OFFICIAL_PROVIDER_HOSTS.anthropic || host.endsWith(".anthropic.com")) return "anthropic";
+			if (host === OFFICIAL_PROVIDER_HOSTS.gemini) {
 				// Preserve OpenAI-compatible Gemini endpoint (/v1beta/openai) on OpenAI probe so Gateway probes /models (not /v1beta/models)
 				return isGeminiOpenAiCompatUrl(baseUrl) ? "openai" : "gemini";
 			}
-			if (host === "api.openai.com" || host.endsWith(".openai.com")) return "openai";
+			if (host === OFFICIAL_PROVIDER_HOSTS.openai || host.endsWith(".openai.com")) return "openai";
 			if (isLoopbackProviderBaseUrl(baseUrl) || isKeylessLocalProviderBaseUrl(baseUrl)) {
-				if (port === "11434") return "ollama";
-				if (port === "1234") return "lmstudio";
+				return localModelByPort(port)?.verifyKind ?? "custom";
 			}
 		} catch {
 			// validated separately

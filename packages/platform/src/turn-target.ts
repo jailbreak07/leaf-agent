@@ -6,7 +6,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { OFFICIAL_PROVIDER_DEFAULT_MODELS } from './desktop-contracts/official-provider-defaults.ts';
+import {
+  billingProviderId,
+  cliModelPrefixes,
+  familyOrder,
+  listCliDescriptors,
+  resolveProviderAlias,
+  storageProfiles,
+  type CliRuntimeMode,
+  type CliTurnRuntime,
+  type ProviderStorageKind,
+} from './provider-descriptors.ts';
 import { resolveLeafRuntimeRoot } from './paths.ts';
 import {
   clampSandboxModeWithRolePolicy,
@@ -23,29 +33,17 @@ import {
 export const RELEASE_CANARY_ACTOR_ID = '__leaf_release_canary__';
 export const DEFAULT_AGY_TOOL_MODEL = 'agy-cli/gemini-helium';
 
-export const CANONICAL_CLI_FAMILIES = ['agy', 'codex', 'claude', 'opencode', 'devin', 'kimi', 'pi'] as const;
+export const CANONICAL_CLI_FAMILIES = familyOrder;
 
 export type CanonicalCliFamily = (typeof CANONICAL_CLI_FAMILIES)[number];
 
-export type CanonicalApiProviderKind = 'openai' | 'anthropic' | 'gemini' | 'custom';
+export type CanonicalApiProviderKind = ProviderStorageKind;
 
 export interface ParsedApiTargetSpec {
   readonly provider?: CanonicalApiProviderKind;
   readonly model?: string;
   readonly actorModel: string;
 }
-
-const API_DELEGATE_PROVIDER_ALIASES: Readonly<Record<string, CanonicalApiProviderKind>> = {
-  openai: 'openai',
-  anthropic: 'anthropic',
-  gemini: 'gemini',
-  google: 'gemini',
-  custom: 'custom',
-  'openai-compatible': 'custom',
-  ollama: 'custom',
-  lmstudio: 'custom',
-  'lm-studio': 'custom',
-};
 
 export function isCanonicalCliFamily(raw: string | null | undefined): raw is CanonicalCliFamily {
   if (typeof raw !== 'string') return false;
@@ -54,31 +52,7 @@ export function isCanonicalCliFamily(raw: string | null | undefined): raw is Can
 
 export type TurnTransportKind = 'native-cli' | 'delegate-cli' | 'http-api' | 'in-process-mock';
 
-export type TurnRuntimeMode =
-  | 'api'
-  | 'agy-cli'
-  | 'agy'
-  | 'codex-cli'
-  | 'codex'
-  | 'claude-cli'
-  | 'claude'
-  | 'claude-code'
-  | 'opencode'
-  | 'opencode-acp'
-  | 'oar-opencode'
-  | 'devin'
-  | 'devin-cli'
-  | 'devin-acp'
-  | 'oar-devin'
-  | 'kimi'
-  | 'kimi-cli'
-  | 'kimi-acp'
-  | 'oar-kimi'
-  | 'pi'
-  | 'pi-cli'
-  | 'pi-rpc'
-  | 'oar-pi'
-  | 'harness';
+export type TurnRuntimeMode = 'api' | CliTurnRuntime | 'harness';
 
 export interface ParsedCliModelPrefix {
   readonly cli: CanonicalCliFamily;
@@ -130,67 +104,9 @@ export interface TurnExecutionPlan {
 
 const VALID_TURN_RUNTIME_MODES = new Set<string>([
   'api',
-  'agy-cli',
-  'agy',
-  'codex-cli',
-  'codex',
-  'claude-cli',
-  'claude',
-  'claude-code',
-  'opencode',
-  'opencode-acp',
-  'oar-opencode',
-  'devin',
-  'devin-cli',
-  'devin-acp',
-  'oar-devin',
-  'kimi',
-  'kimi-cli',
-  'kimi-acp',
-  'oar-kimi',
-  'pi',
-  'pi-cli',
-  'pi-rpc',
-  'oar-pi',
+  ...listCliDescriptors('family').flatMap(row => row.aliasesByInput.turnRuntime),
   'harness',
 ]);
-
-const CLI_PREFIX_MAP: Readonly<Record<string, { readonly cli: CanonicalCliFamily; readonly preferredDriverId?: string }>> = {
-  agy: { cli: 'agy', preferredDriverId: 'oar-agy' },
-  'agy-cli': { cli: 'agy', preferredDriverId: 'oar-agy' },
-  'agy-stream-json': { cli: 'agy', preferredDriverId: 'agy-stream-json' },
-  'oar-agy': { cli: 'agy', preferredDriverId: 'oar-agy' },
-  codex: { cli: 'codex' },
-  'codex-cli': { cli: 'codex' },
-  'codex-exec': { cli: 'codex', preferredDriverId: 'codex-exec' },
-  'codex-exec-oneshot': { cli: 'codex', preferredDriverId: 'codex-exec' },
-  'oar-codex': { cli: 'codex', preferredDriverId: 'oar-codex' },
-  'codex-oar': { cli: 'codex', preferredDriverId: 'oar-codex' },
-  'codex-app-server': { cli: 'codex', preferredDriverId: 'oar-codex' },
-  'codex-persistent': { cli: 'codex', preferredDriverId: 'oar-codex' },
-  claude: { cli: 'claude' },
-  'claude-cli': { cli: 'claude' },
-  'claude-code': { cli: 'claude' },
-  'oar-claude': { cli: 'claude', preferredDriverId: 'oar-claude' },
-  opencode: { cli: 'opencode' },
-  'opencode-acp': { cli: 'opencode' },
-  'oar-opencode': { cli: 'opencode', preferredDriverId: 'oar-opencode' },
-  devin: { cli: 'devin' },
-  'devin-cli': { cli: 'devin' },
-  'devin-acp': { cli: 'devin' },
-  'devin-oar': { cli: 'devin', preferredDriverId: 'oar-devin' },
-  'oar-devin': { cli: 'devin', preferredDriverId: 'oar-devin' },
-  kimi: { cli: 'kimi' },
-  'kimi-cli': { cli: 'kimi' },
-  'kimi-acp': { cli: 'kimi' },
-  'kimi-oar': { cli: 'kimi', preferredDriverId: 'oar-kimi' },
-  'oar-kimi': { cli: 'kimi', preferredDriverId: 'oar-kimi' },
-  pi: { cli: 'pi' },
-  'pi-cli': { cli: 'pi' },
-  'pi-rpc': { cli: 'pi' },
-  'pi-oar': { cli: 'pi', preferredDriverId: 'oar-pi' },
-  'oar-pi': { cli: 'pi', preferredDriverId: 'oar-pi' },
-};
 
 const VALID_DELEGATE_ENGINE_RE = /^[a-z0-9][a-z0-9._-]*$/i;
 const RELEASE_DIR_CURRENT_RE = /\/releases\/([^/]+)$/;
@@ -268,17 +184,11 @@ export function normalizeTurnRuntimeMode(raw: unknown): TurnRuntimeMode | undefi
   return VALID_TURN_RUNTIME_MODES.has(v) ? (v as TurnRuntimeMode) : undefined;
 }
 
-export function canonicalCliToRuntimeMode(cli: CanonicalCliFamily): 'agy-cli' | 'codex-cli' | 'claude-cli' | 'opencode' | 'devin' | 'kimi' | 'pi' {
-  if (cli === 'agy') return 'agy-cli';
-  if (cli === 'codex') return 'codex-cli';
-  if (cli === 'claude') return 'claude-cli';
-  if (cli === 'devin') return 'devin';
-  if (cli === 'kimi') return 'kimi';
-  if (cli === 'pi') return 'pi';
-  return 'opencode';
+export function canonicalCliToRuntimeMode(cli: CanonicalCliFamily): CliRuntimeMode {
+  return listCliDescriptors('family').find(row => row.id === cli)?.runtimeMode ?? 'opencode';
 }
 
-export function canonicalCliModelPrefix(cli: CanonicalCliFamily): 'agy-cli' | 'codex-cli' | 'claude-cli' | 'opencode' | 'devin' | 'kimi' | 'pi' {
+export function canonicalCliModelPrefix(cli: CanonicalCliFamily): CliRuntimeMode {
   return canonicalCliToRuntimeMode(cli);
 }
 
@@ -298,7 +208,7 @@ export function parseCliPrefixFromModel(rawModel: string | null | undefined): Pa
   const slash = trimmed.indexOf('/');
   if (slash > 0) {
     const prefix = trimmed.slice(0, slash).trim().toLowerCase();
-    const hit = Object.hasOwn(CLI_PREFIX_MAP, prefix) ? CLI_PREFIX_MAP[prefix] : undefined;
+    const hit = Object.hasOwn(cliModelPrefixes, prefix) ? cliModelPrefixes[prefix] : undefined;
     if (!hit) return null;
     const tail = nonEmpty(trimmed.slice(slash + 1));
     // "default" selects the CLI's own default, never a literal model argument.
@@ -310,7 +220,7 @@ export function parseCliPrefixFromModel(rawModel: string | null | undefined): Pa
       ...(hit.preferredDriverId ? { preferredDriverId: hit.preferredDriverId } : {}),
     };
   }
-  const exact = Object.hasOwn(CLI_PREFIX_MAP, lower) ? CLI_PREFIX_MAP[lower] : undefined;
+  const exact = Object.hasOwn(cliModelPrefixes, lower) ? cliModelPrefixes[lower] : undefined;
   if (!exact) return null;
   return {
     cli: exact.cli,
@@ -326,26 +236,9 @@ export function parseCliPrefixFromModel(rawModel: string | null | undefined): Pa
 export function parseCanonicalCliDriverName(raw: string | null | undefined): string | null {
   const norm = nonEmpty(raw)?.toLowerCase();
   if (!norm || norm === 'api' || norm === 'harness') return null;
-  if (norm === 'agy' || norm === 'agy-cli' || norm === 'oar-agy' || norm === 'antigravity-acp' || norm === 'stream-json' || norm.startsWith('agy-')) {
-    return 'agy';
-  }
-  if (norm === 'codex' || norm === 'codex-cli' || norm === 'codex-exec' || norm === 'oar-codex' || norm.startsWith('codex-')) {
-    return 'codex';
-  }
-  if (norm === 'claude' || norm === 'claude-cli' || norm === 'claude-code' || norm === 'oar-claude' || norm.startsWith('claude-')) {
-    return 'claude';
-  }
-  if (norm === 'opencode' || norm === 'opencode-acp' || norm === 'oar-opencode' || norm.startsWith('opencode-')) {
-    return 'opencode';
-  }
-  if (norm === 'devin' || norm === 'devin-cli' || norm === 'devin-acp' || norm === 'devin-oar' || norm === 'oar-devin' || norm.startsWith('devin-')) {
-    return 'devin';
-  }
-  if (norm === 'kimi' || norm === 'kimi-cli' || norm === 'kimi-acp' || norm === 'kimi-oar' || norm === 'oar-kimi' || norm.startsWith('kimi-')) {
-    return 'kimi';
-  }
-  if (norm === 'pi' || norm === 'pi-cli' || norm === 'pi-rpc' || norm === 'pi-oar' || norm === 'oar-pi' || norm.startsWith('pi-')) {
-    return 'pi';
+  if (norm === 'antigravity-acp' || norm === 'stream-json') return 'agy';
+  for (const family of CANONICAL_CLI_FAMILIES) {
+    if (norm === family || norm === `oar-${family}` || norm.startsWith(`${family}-`)) return family;
   }
   if (norm === 'mock' || norm === 'in-process' || norm.startsWith('mock-')) {
     return 'mock';
@@ -482,7 +375,7 @@ export function parseApiTargetSpec(raw: string | null | undefined): ParsedApiTar
     const slash = rest.indexOf('/');
     if (slash > 0) {
       const rawProv = rest.slice(0, slash).trim().toLowerCase();
-      const mapped = Object.hasOwn(API_DELEGATE_PROVIDER_ALIASES, rawProv) ? API_DELEGATE_PROVIDER_ALIASES[rawProv] : undefined;
+      const mapped = resolveProviderAlias('apiTarget', rawProv);
       const modelPart = nonEmpty(rest.slice(slash + 1)) ?? undefined;
       if (mapped) {
         return {
@@ -494,7 +387,7 @@ export function parseApiTargetSpec(raw: string | null | undefined): ParsedApiTar
       return { model: rest, actorModel: `api:${rest}` };
     }
     const lowerRest = rest.toLowerCase();
-    const mapped = Object.hasOwn(API_DELEGATE_PROVIDER_ALIASES, lowerRest) ? API_DELEGATE_PROVIDER_ALIASES[lowerRest] : undefined;
+    const mapped = resolveProviderAlias('apiTarget', lowerRest);
     if (mapped) {
       return { provider: mapped, actorModel: `api:${mapped}` };
     }
@@ -511,7 +404,7 @@ export function parseApiTargetSpec(raw: string | null | undefined): ParsedApiTar
   const slash = trimmed.indexOf('/');
   if (slash > 0) {
     const rawProv = trimmed.slice(0, slash).trim().toLowerCase();
-    const mapped = Object.hasOwn(API_DELEGATE_PROVIDER_ALIASES, rawProv) ? API_DELEGATE_PROVIDER_ALIASES[rawProv] : undefined;
+    const mapped = resolveProviderAlias('apiTarget', rawProv);
     if (!mapped) return null;
     const modelPart = nonEmpty(trimmed.slice(slash + 1)) ?? undefined;
     return {
@@ -520,7 +413,7 @@ export function parseApiTargetSpec(raw: string | null | undefined): ParsedApiTar
       actorModel: modelPart ? `api:${mapped}/${modelPart}` : `api:${mapped}`,
     };
   }
-  const bareMapped = Object.hasOwn(API_DELEGATE_PROVIDER_ALIASES, lower) ? API_DELEGATE_PROVIDER_ALIASES[lower] : undefined;
+  const bareMapped = resolveProviderAlias('apiTarget', lower);
   if (bareMapped) {
     return { provider: bareMapped, actorModel: `api:${bareMapped}` };
   }
@@ -562,10 +455,8 @@ export function defaultOfficialApiModel(
 ): string | undefined {
   // Custom base URLs (relays, Ollama, LM Studio) must specify an explicit model name or let runner resolve it.
   if (baseUrl) return undefined;
-  if (provider === 'openai' || provider === 'anthropic' || provider === 'gemini') {
-    return OFFICIAL_PROVIDER_DEFAULT_MODELS[provider];
-  }
-  return undefined;
+  const profile = storageProfiles.find(row => row.id === provider);
+  return profile && 'defaultModel' in profile ? profile.defaultModel : undefined;
 }
 
 /** Older setup flows copied the root target into worker policy without recording
@@ -929,9 +820,7 @@ export function resolveTurnExecutionPlan(input: ResolveTurnExecutionPlanInput): 
     const vendor =
       slash > 0
         ? withoutApi.slice(0, slash).trim().toLowerCase()
-        : withoutApi && Object.hasOwn(API_DELEGATE_PROVIDER_ALIASES, lowerWithoutApi)
-          ? API_DELEGATE_PROVIDER_ALIASES[lowerWithoutApi]
-          : undefined;
+        : resolveProviderAlias('apiTarget', lowerWithoutApi);
     const effectiveVendor =
       (forcedTest?.kind === 'api' ? forcedTest.apiProviderHint : undefined) ??
       (apiProviderFromEnv !== 'mock' ? apiProviderFromEnv : undefined) ??
@@ -1144,27 +1033,11 @@ export function resolveTurnExecutionPlan(input: ResolveTurnExecutionPlanInput): 
 
 export const DEFAULT_CANONICAL_ENGINE_KEY = 'default';
 
-const CANONICAL_CLI_ENGINE_ALIAS_MAP: ReadonlyMap<CanonicalCliFamily, readonly string[]> = (() => {
-  const byFamily = new Map<CanonicalCliFamily, string[]>();
-  for (const fam of CANONICAL_CLI_FAMILIES) {
-    byFamily.set(fam, [fam]);
-  }
-  for (const [alias, entry] of Object.entries(CLI_PREFIX_MAP)) {
-    const list = byFamily.get(entry.cli);
-    if (list && !list.includes(alias)) list.push(alias);
-  }
-  return byFamily;
-})();
+const CANONICAL_CLI_ENGINE_ALIAS_MAP = new Map(
+  listCliDescriptors('family').map(row => [row.id, Object.freeze(Object.keys(row.modelPrefixes))]),
+);
 
-const CANONICAL_API_ENGINE_ALIASES: ReadonlyMap<string, string> = new Map([
-  ['google', 'gemini'],
-  ['aistudio', 'gemini'],
-  ['gemini', 'gemini'],
-  ['anthropic', 'anthropic'],
-  ['openai', 'openai'],
-]);
-
-/** All recognized CLI prefix aliases for a canonical CLI family (derived from `CLI_PREFIX_MAP`). */
+/** All recognized CLI prefix aliases for a canonical CLI family (derived from `cliModelPrefixes`). */
 export function canonicalCliEngineAliases(cli: CanonicalCliFamily): readonly string[] {
   return CANONICAL_CLI_ENGINE_ALIAS_MAP.get(cli) ?? [cli];
 }
@@ -1184,7 +1057,7 @@ function canonicalizeCliEngineFamily(raw: string): string {
 function canonicalizeApiEngineProvider(raw: string): string {
   const lower = raw.trim().toLowerCase().split('/')[0]?.trim() ?? '';
   if (!lower) return '';
-  return CANONICAL_API_ENGINE_ALIASES.get(lower) ?? lower;
+  return resolveProviderAlias('apiEngine', lower) ?? lower;
 }
 
 function inferBareApiEngineProvider(lowerModel: string): 'gemini' | 'anthropic' | 'openai' | null {
@@ -1236,7 +1109,7 @@ export function normalizeCanonicalEngineKey(raw: string | null | undefined): str
       const provider = canonicalizeApiEngineProvider(rest);
       return provider ? `api:${provider}` : null;
     }
-    const aliased = CANONICAL_API_ENGINE_ALIASES.get(rest);
+    const aliased = resolveProviderAlias('apiEngine', rest);
     if (aliased) return `api:${aliased}`;
     const inferred = inferBareApiEngineProvider(rest);
     if (inferred) return `api:${inferred}`;
@@ -1256,7 +1129,7 @@ export function normalizeCanonicalEngineKey(raw: string | null | undefined): str
 
   const bareApiProvider = inferBareApiEngineProvider(effective);
   if (bareApiProvider) return `api:${bareApiProvider}`;
-  const apiAlias = CANONICAL_API_ENGINE_ALIASES.get(effective);
+  const apiAlias = resolveProviderAlias('apiEngine', effective);
   if (apiAlias) return `api:${apiAlias}`;
 
   return effective;
@@ -1337,31 +1210,32 @@ export function turnBillingMode(target: string, env: NodeJS.ProcessEnv) {
   const trimmed = target.trim().toLowerCase();
   const explicitApi = trimmed.startsWith('api:');
   const id = trimmed.replace(/^(?:delegate:|api:)/, '').split('/')[0];
-  switch (id) {
-    case 'ollama': case 'lmstudio': case 'lm-studio': case 'lm_studio': case 'local':
+  if (id === 'local') return 'local_free';
+  switch (billingProviderId(id)) {
+    case 'ollama': case 'lmstudio':
       return 'local_free';
-    case 'claude': case 'claude-stream-json': case 'claude-code': case 'claude-cli': case 'oar-claude':
+    case 'claude':
       if (explicitApi) return 'billed';
       return env.ANTHROPIC_API_KEY?.trim() || env.ANTHROPIC_AUTH_TOKEN?.trim() ? 'billed' : 'subscription_estimated';
-    case 'codex': case 'codex-cli': case 'codex-exec': case 'codex-exec-oneshot': case 'oar-codex': case 'codex-oar': case 'codex-app-server': case 'codex-persistent':
+    case 'codex':
       if (explicitApi) return 'billed';
       return env.OPENAI_API_KEY?.trim() || env.CODEX_API_KEY?.trim() ? 'billed' : 'subscription_estimated';
-    case 'agy': case 'agy-cli': case 'agy-stream-json': case 'oar-agy':
-    case 'gemini-cli': case 'oar-gemini': case 'google-gemini-cli':
+    case 'agy':
+    case 'gemini':
       if (explicitApi) return 'billed';
       return env.GEMINI_API_KEY?.trim() || env.GOOGLE_API_KEY?.trim() ? 'billed' : 'subscription_estimated';
-    case 'kimi': case 'kimi-cli': case 'kimi-acp': case 'kimi-oar': case 'oar-kimi':
+    case 'kimi':
       if (explicitApi) return 'billed';
       return env.KIMI_MODEL_API_KEY?.trim() || env.KIMI_API_KEY?.trim() || env.MOONSHOT_API_KEY?.trim() ? 'billed' : 'subscription_estimated';
-    case 'devin': case 'devin-cli': case 'devin-acp': case 'devin-oar': case 'oar-devin':
+    case 'devin':
       if (explicitApi) return 'billed';
       return env.DEVIN_API_KEY?.trim() || env.WINDSURF_API_KEY?.trim() ? 'billed' : 'subscription_estimated';
-    case 'opencode': case 'opencode-cli': case 'opencode-acp': case 'oar-opencode':
+    case 'opencode':
       if (explicitApi) return 'billed';
       return env.OPENCODE_API_KEY?.trim() || env.OPENROUTER_API_KEY?.trim() || env.ANTHROPIC_API_KEY?.trim() || env.OPENAI_API_KEY?.trim() || env.GEMINI_API_KEY?.trim()
         ? 'billed'
         : 'subscription_estimated';
-    case 'pi': case 'pi-cli': case 'pi-rpc': case 'pi-oar': case 'oar-pi':
+    case 'pi':
       if (explicitApi) return 'billed';
       return env.ANTHROPIC_API_KEY?.trim() || env.ANTHROPIC_AUTH_TOKEN?.trim() || env.OPENAI_API_KEY?.trim() || env.GEMINI_API_KEY?.trim() || env.OPENROUTER_API_KEY?.trim() || env.DEEPSEEK_API_KEY?.trim() || env.KIMI_API_KEY?.trim()
         ? 'billed'
