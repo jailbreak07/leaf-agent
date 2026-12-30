@@ -16,6 +16,7 @@ import { formatInboxBody } from './inbox-attachments.ts';
 import { budgetInboxBatch, formatIssueRevisitText, wrapChannelBody } from './harness-inbox-format.ts';
 import { normalizeAgyEffort, type AgyEffortLevel } from './harness-turn-helpers.ts';
 import { expandEmbeds, type EmbedResolver } from './pi-core/embed.ts';
+import { estimateTokens } from './pi-core/freeze.ts';
 import { asObj } from './runner-primitives.ts';
 import type { ActorRecord, InboxRecord, ReadOnlyLocalStore } from './store-ro.ts';
 
@@ -161,8 +162,10 @@ export function collectHarnessTurnInboxBatch(opts: {
   const { actor, peekedInbox, isDelegate, store, existingViewIds, readTraceBodies, dbPath, env } = opts;
   const inboxPromptParts: string[] = [];
   const pendingInboxPersist: PendingInboxPersistEntry[] = [];
+  const persistIndexByItem = new Map<number, number>();
 
-  for (const item of peekedInbox) {
+  for (let idx = 0; idx < peekedInbox.length; idx += 1) {
+    const item = peekedInbox[idx]!;
     if (!isDelegate) {
       const refs = [
         ...(item.refId ? [item.refId] : []),
@@ -184,6 +187,7 @@ export function collectHarnessTurnInboxBatch(opts: {
     const inboxEntryId = `inbox:${actor.id}:${item.seq}`;
     if (!existingViewIds.has(inboxEntryId)) {
       existingViewIds.add(inboxEntryId);
+      persistIndexByItem.set(idx, pendingInboxPersist.length);
       pendingInboxPersist.push({
         id: inboxEntryId,
         text: body,
@@ -203,6 +207,16 @@ export function collectHarnessTurnInboxBatch(opts: {
   }
 
   const parts = budgetInboxBatch(peekedInbox, inboxPromptParts);
-  parts.forEach((text, i) => opts.trace?.received(peekedInbox[i]!, text));
+  parts.forEach((text, i) => {
+    opts.trace?.received(peekedInbox[i]!, text);
+    if (text === inboxPromptParts[i]) return;
+    const persistIdx = persistIndexByItem.get(i);
+    if (persistIdx !== undefined) {
+      pendingInboxPersist[persistIdx] = {
+        ...pendingInboxPersist[persistIdx]!,
+        tokenCount: estimateTokens(text),
+      };
+    }
+  });
   return { inboxPromptParts: parts, pendingInboxPersist };
 }

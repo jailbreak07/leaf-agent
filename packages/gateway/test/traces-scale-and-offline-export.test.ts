@@ -2066,4 +2066,196 @@ describe('Traces index query plans, bounded actor directories, and export backpr
     const pubRaw = await pubRes.text();
     assertNoRawSecrets(pubRaw, 'GET /api/traces/export?format=json&profile=published');
   });
+
+  it('renders accurate non-double-counted CLI resume inheritedSizes and scopes multi-request detail cards/steps in /traces', async (t) => {
+    const baseTs = 1_760_600_000_000;
+    const memoryBlock = `<memory>\n${'m'.repeat(4000)}\n</memory>`;
+    const fullSystemPrompt = `System rules header.\n\n${memoryBlock}\n\nSystem rules footer with end.`;
+    assert.equal(fullSystemPrompt.length, 4072);
+    assert.equal(memoryBlock.length, 4019);
+
+    const stack = await startGatewayStack({
+      prefix: 'leaf-traces-resume-multi-',
+      seed(db, paths) {
+        db.raw.prepare(
+          `INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', 'Master', 'idle', ?)`,
+        ).run(baseTs);
+
+        // 1. CLI Anchor Turn 1 (4,072-char systemPrompt containing 4,019-char <memory>)
+        const anchorManifest: TurnContextManifest = {
+          version: 1,
+          requests: [{
+            mode: 'cli',
+            kind: 'main',
+            model: 'cli-test',
+            at: baseTs + 100,
+            systemPrompt: fullSystemPrompt,
+            memories: {
+              block: memoryBlock,
+              included: [{ id: 'note1', scope: 'global', topic: 'rules', chars: memoryBlock.length, sourceIds: [], content: memoryBlock }],
+              excluded: [],
+            },
+            compactHandoff: null,
+            worldSnapshot: null,
+            embeds: [],
+            historyAndTools: { messages: [{ role: 'user', content: 'turn 1 trigger' }] },
+            steps: [],
+            response: 'anchor ok',
+            sizes: {
+              system: { chars: 53, estimatedTokens: 14 },
+              memory: { chars: 4019, estimatedTokens: 1005 },
+              handoff: { chars: 0, estimatedTokens: 0 },
+              world: { chars: 0, estimatedTokens: 0 },
+              embed: { chars: 0, estimatedTokens: 0 },
+              history: { chars: 14, estimatedTokens: 4 },
+            },
+          }],
+        };
+        const anchorSha = writeTraceBlobAtomic(paths.tracesDir, Buffer.from(JSON.stringify(anchorManifest), 'utf8')).sha256;
+        db.raw.prepare(
+          `INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, created_at, meta)
+           VALUES ('msg-cli-anchor', 'agent1', 'turn-cli-1', 'assistant', 'assistant', 'anchor', ?, ?)`,
+        ).run(baseTs + 100, JSON.stringify({
+          externalSessionId: 'sess-cli-1',
+          contextManifestCasSha256: anchorSha,
+          contextSummary: { mode: 'cli', model: 'cli-test', requestCount: 1, hasHandoff: false, issueIds: [], actorName: 'Master', parentId: null },
+          contextSizes: anchorManifest.requests[0]!.sizes,
+        }));
+        db.raw.prepare(`INSERT INTO trace_context_refs (message_id, sha256) VALUES ('msg-cli-anchor', ?)`).run(anchorSha);
+
+        // 2. CLI Resume Turn 2 (inherits prefix from msg-cli-anchor via attachInheritedPrefix)
+        const resumeManifest: TurnContextManifest = {
+          version: 1,
+          requests: [{
+            mode: 'cli',
+            kind: 'resume',
+            model: 'cli-test',
+            at: baseTs + 200,
+            systemPrompt: null,
+            memories: { block: null, included: [], excluded: [] },
+            compactHandoff: null,
+            worldSnapshot: null,
+            embeds: [],
+            historyAndTools: { messages: [{ role: 'user', content: 'turn 2 delta' }] },
+            steps: [],
+            response: 'resume ok',
+            sizes: {
+              system: { chars: 0, estimatedTokens: 0 },
+              memory: { chars: 0, estimatedTokens: 0 },
+              handoff: { chars: 0, estimatedTokens: 0 },
+              world: { chars: 0, estimatedTokens: 0 },
+              embed: { chars: 0, estimatedTokens: 0 },
+              history: { chars: 12, estimatedTokens: 3 },
+            },
+          }],
+        };
+        const resumeSha = writeTraceBlobAtomic(paths.tracesDir, Buffer.from(JSON.stringify(resumeManifest), 'utf8')).sha256;
+        db.raw.prepare(
+          `INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, created_at, meta)
+           VALUES ('msg-cli-resume', 'agent1', 'turn-cli-2', 'assistant', 'assistant', 'resume', ?, ?)`,
+        ).run(baseTs + 200, JSON.stringify({
+          externalSessionId: 'sess-cli-1',
+          contextManifestCasSha256: resumeSha,
+          contextSummary: { mode: 'cli', model: 'cli-test', requestCount: 1, hasHandoff: false, issueIds: [], actorName: 'Master', parentId: null },
+          contextSizes: resumeManifest.requests[0]!.sizes,
+        }));
+        db.raw.prepare(`INSERT INTO trace_context_refs (message_id, sha256) VALUES ('msg-cli-resume', ?)`).run(resumeSha);
+
+        // 3. Multi-request turn (2 requests in one manifest)
+        const multiManifest: TurnContextManifest = {
+          version: 1,
+          requests: [
+            {
+              mode: 'api', kind: 'compact', model: 'gpt-test', at: baseTs + 300,
+              systemPrompt: 'sys-req-1', memories: { block: null, included: [], excluded: [] },
+              compactHandoff: null, worldSnapshot: null, embeds: [],
+              historyAndTools: { messages: [{ role: 'user', content: 'first-request-marker' }] },
+              steps: [{ kind: 'tool', callId: 'c1', toolName: 'tool_one', input: {}, output: 'out1', status: 'done' }],
+              response: 'RESP_ONE_MARKER',
+              sizes: {
+                system: { chars: 100, estimatedTokens: 25 }, memory: { chars: 0, estimatedTokens: 0 },
+                handoff: { chars: 0, estimatedTokens: 0 }, world: { chars: 0, estimatedTokens: 0 },
+                embed: { chars: 0, estimatedTokens: 0 }, history: { chars: 200, estimatedTokens: 50 },
+              },
+            },
+            {
+              mode: 'api', kind: 'main', model: 'gpt-test', at: baseTs + 350,
+              systemPrompt: 'sys-req-2', memories: { block: null, included: [], excluded: [] },
+              compactHandoff: null, worldSnapshot: null, embeds: [],
+              historyAndTools: { messages: [{ role: 'user', content: 'second-request-marker' }] },
+              steps: [{ kind: 'tool', callId: 'c2', toolName: 'tool_two', input: {}, output: 'out2', status: 'done' }],
+              response: 'RESP_TWO_MARKER',
+              sizes: {
+                system: { chars: 100, estimatedTokens: 25 }, memory: { chars: 0, estimatedTokens: 0 },
+                handoff: { chars: 0, estimatedTokens: 0 }, world: { chars: 0, estimatedTokens: 0 },
+                embed: { chars: 0, estimatedTokens: 0 }, history: { chars: 500, estimatedTokens: 125 },
+              },
+            },
+          ],
+        };
+        const multiSha = writeTraceBlobAtomic(paths.tracesDir, Buffer.from(JSON.stringify(multiManifest), 'utf8')).sha256;
+        db.raw.prepare(
+          `INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, created_at, meta)
+           VALUES ('msg-multi-req', 'agent1', 'turn-multi-req', 'assistant', 'assistant', 'multi', ?, ?)`,
+        ).run(baseTs + 350, JSON.stringify({
+          contextManifestCasSha256: multiSha,
+          contextSummary: { mode: 'api', model: 'gpt-test', requestCount: 2, hasHandoff: false, issueIds: [], actorName: 'Master', parentId: null },
+          contextSizes: {
+            system: { chars: 200, estimatedTokens: 50 }, memory: { chars: 0, estimatedTokens: 0 },
+            handoff: { chars: 0, estimatedTokens: 0 }, world: { chars: 0, estimatedTokens: 0 },
+            embed: { chars: 0, estimatedTokens: 0 }, history: { chars: 700, estimatedTokens: 175 },
+          },
+        }));
+        db.raw.prepare(`INSERT INTO trace_context_refs (message_id, sha256) VALUES ('msg-multi-req', ?)`).run(multiSha);
+      },
+    });
+    t.after(stack.cleanup);
+
+    // 1. /api/traces/turns/msg-cli-resume returns exact non-double-counted inheritedSizes
+    const resumeRes = await fetch(`${stack.baseUrl}/api/traces/turns/msg-cli-resume`);
+    assert.equal(resumeRes.status, 200);
+    const resumeTurn = await resumeRes.json() as TraceTurn;
+    assert.deepEqual(resumeTurn.manifest.requests[0]!.inheritedSizes, {
+      system: { chars: 53, estimatedTokens: 14 },
+      memory: { chars: 4019, estimatedTokens: 1005 },
+    });
+
+    // 2. /traces UI renders 1019 inherited tokens (NOT 2023) on CLI resume AND scopes multi-request cards/steps
+    const liveHtml = await (await fetch(`${stack.baseUrl}/traces`)).text();
+    const vmRun = runTracesScriptInVm(liveHtml, {
+      origin: stack.baseUrl,
+      href: `${stack.baseUrl}/traces`,
+      fetchImpl: async (rawUrl: string | URL) => {
+        const resp = await fetch(new URL(String(rawUrl), stack.baseUrl));
+        const body = await resp.text();
+        return { ok: resp.ok, status: resp.status, text: async () => body, json: async () => JSON.parse(body) };
+      },
+    });
+    await waitForCondition(() => vmRun.byId.get('detail')!.innerHTML.includes('RESP_TWO_MARKER'));
+
+    // Default multi-request view aggregates both requests and renders both cards
+    const allDetail = vmRun.byId.get('detail')!.innerHTML;
+    assert.match(allDetail, /全部 2 次请求合计 · 900 字符 · 225 tokens/);
+    assert.ok(allDetail.includes('RESP_ONE_MARKER') && allDetail.includes('RESP_TWO_MARKER'));
+
+    // Clicking "请求 2" scopes BOTH waterline and request cards to request 2 only
+    const req2Btn = vmRun.byId.get('detail')!.querySelectorAll('button[data-req]').find((b) => b.dataset.req === '1');
+    assert.ok(req2Btn);
+    req2Btn!.click();
+    await vmRun.flush();
+    const req2Detail = vmRun.byId.get('detail')!.innerHTML;
+    assert.match(req2Detail, /请求 2 \/ 2 · 600 字符 · 150 tokens/);
+    assert.ok(req2Detail.includes('RESP_TWO_MARKER'));
+    assert.equal(req2Detail.includes('RESP_ONE_MARKER'), false);
+
+    // Selecting msg-cli-resume shows 1019 inherited prefix tokens (53 chars / 14 tok + 4019 chars / 1005 tok)
+    const resumeBtn = vmRun.getTurnNodes().find((n) => n.dataset.id === 'msg-cli-resume');
+    assert.ok(resumeBtn);
+    resumeBtn!.click();
+    await waitForCondition(() => vmRun.byId.get('detail')!.innerHTML.includes('另沿用会话首轮前缀'));
+    const resumeDetail = vmRun.byId.get('detail')!.innerHTML;
+    assert.match(resumeDetail, /沿用首轮 53 字符 · 14 tokens/);
+    assert.match(resumeDetail, /沿用首轮 4019 字符 · 1005 tokens/);
+    assert.match(resumeDetail, /另沿用会话首轮前缀 1019 tokens/);
+  });
 });

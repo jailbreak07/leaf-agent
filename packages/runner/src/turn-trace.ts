@@ -39,7 +39,10 @@ function triggerPreview(requests: readonly TraceRequest[]): string {
         content = content
           .replace(/<leaf-system-context>[\s\S]*?<\/leaf-system-context>/g, '')
           .replace(/<compact-handoff>[\s\S]*?<\/compact-handoff>/g, '')
-          .replace(/<world>[\s\S]*?<\/world>/g, '')
+          .replace(/<session-continuity-recovery\b[^>]*>[\s\S]*?<\/session-continuity-recovery>/g, '')
+          .replace(/<world(?:-delta)?\b[^>]*\/>/g, '')
+          .replace(/<world\b[^>]*>[\s\S]*?<\/world>/g, '')
+          .replace(/<world-delta\b[^>]*>[\s\S]*?<\/world-delta>/g, '')
           .replace(/<sys\b[^>]*\bkind="compact_hint"[^>]*>[\s\S]*?<\/sys>/gi, '')
           .replace(/<harness-compact-hint\b[^>]*>[\s\S]*?<\/harness-compact-hint>/gi, '');
         const preview = previewText(content);
@@ -48,6 +51,78 @@ function triggerPreview(requests: readonly TraceRequest[]): string {
     }
   }
   return '';
+}
+
+function commonPrefixLen(a: string, b: string): number {
+  const limit = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < limit && a.charCodeAt(i) === b.charCodeAt(i)) i += 1;
+  return i;
+}
+
+function commonSuffixLen(a: string, b: string): number {
+  const limit = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < limit && a.charCodeAt(a.length - 1 - i) === b.charCodeAt(b.length - 1 - i)) i += 1;
+  return i;
+}
+
+function findMatchingCloseIndex(
+  text: string,
+  fromIndex: number,
+  closeMarker: string,
+  openToken: string,
+  remainingBody: string,
+): number {
+  if (!remainingBody.includes(openToken)) {
+    return text.indexOf(closeMarker, fromIndex);
+  }
+  const closeTag = openToken === '&lt;embed ' ? '&lt;/embed>' : '</embed>';
+  let depth = 1;
+  let pos = fromIndex;
+  let balancedIdx = -1;
+  const candidates: number[] = [];
+  while (pos < text.length) {
+    const nextOpen = text.indexOf(openToken, pos);
+    const nextClose = text.indexOf(closeTag, pos);
+    if (nextClose < 0) break;
+    if (nextOpen >= 0 && nextOpen < nextClose) {
+      depth += 1;
+      pos = nextOpen + openToken.length;
+    } else {
+      const markerStart = nextClose + closeTag.length - closeMarker.length;
+      if (markerStart >= fromIndex && text.startsWith(closeMarker, markerStart)) {
+        candidates.push(markerStart);
+        if (depth === 1) {
+          balancedIdx = markerStart;
+          break;
+        }
+      }
+      depth = Math.max(0, depth - 1);
+      pos = nextClose + closeTag.length;
+    }
+  }
+  if (balancedIdx >= 0) return balancedIdx;
+  let bestIdx = -1;
+  let bestLen = 0;
+  for (const idx of candidates) {
+    const len = commonSuffixLen(text.slice(fromIndex, idx), remainingBody);
+    if (len > bestLen) {
+      bestLen = len;
+      bestIdx = idx;
+    }
+  }
+  return bestIdx >= 0 ? bestIdx : text.indexOf(closeMarker, fromIndex);
+}
+
+function resolveTraceEmbedText(item: TraceEmbed, haystacks: readonly string[]): string | null {
+  const candidates = item.received
+    ? [item.received]
+    : [item.expanded, neutralizeChannelEnvelopeTags(item.expanded)];
+  for (const candidate of candidates) {
+    if (candidate && haystacks.some(h => h.includes(candidate))) return candidate;
+  }
+  return null;
 }
 
 // Count the injected text once. An expanded handoff can itself contain
@@ -64,7 +139,7 @@ function measureContext(input: RequestInputs): ContextSizes {
   if (handoff) history = history.replace(handoff, '');
   let embeds = '';
   for (const item of input.embeds) {
-    const text = item.received ?? item.expanded;
+    const text = resolveTraceEmbedText(item, [handoff, history]);
     if (!text) continue;
     const inHandoff = handoff.includes(text);
     if (!inHandoff && !history.includes(text)) continue;
@@ -81,13 +156,69 @@ function measureContext(input: RequestInputs): ContextSizes {
       const start = openEnd + 2;
       cursor = start + ref.expandedChars;
       const block = item.expanded.slice(open, cursor);
-      const escaped = !rest.includes(block);
-      const visible = escaped ? neutralizeChannelEnvelopeTags(block) : block;
-      if (!rest.includes(visible)) continue;
       const header = item.expanded.slice(open, start);
-      const prefix = escaped ? neutralizeChannelEnvelopeTags(header) : header;
-      rest = rest.replace(visible, () => prefix);
-      embeds += visible.slice(prefix.length);
+      const escapedBlock = neutralizeChannelEnvelopeTags(block);
+      if (rest.includes(block)) {
+        rest = rest.replace(block, () => header);
+        embeds += block.slice(header.length);
+        continue;
+      }
+      if (rest.includes(escapedBlock)) {
+        const prefix = neutralizeChannelEnvelopeTags(header);
+        rest = rest.replace(escapedBlock, () => prefix);
+        embeds += escapedBlock.slice(prefix.length);
+        continue;
+      }
+      // Fallback when an overflow valve sliced the middle out of an expanded
+      // <embed> (raw or neutralized to &lt;embed): attribute only the visible
+      // surviving head/tail body slices to `embed` and keep valve notices in history.
+      const closeEnd = item.expanded.indexOf('\n</embed>', cursor);
+      const closeMarkerRaw = closeEnd >= 0
+        ? item.expanded.slice(cursor, closeEnd + '\n</embed>'.length)
+        : '\n</embed>';
+      const escapedHeader = neutralizeChannelEnvelopeTags(header);
+      const escapedClose = neutralizeChannelEnvelopeTags(closeMarkerRaw);
+      const hasRawHeader = rest.includes(header);
+      const hasEscapedHeader = !hasRawHeader && rest.includes(escapedHeader);
+      const hasRawClose = !hasRawHeader && !hasEscapedHeader && rest.includes(closeMarkerRaw);
+      const hasEscapedClose = !hasRawHeader && !hasEscapedHeader && !hasRawClose && rest.includes(escapedClose);
+      if (!hasRawHeader && !hasEscapedHeader && !hasRawClose && !hasEscapedClose) continue;
+      const escaped = hasEscapedHeader || hasEscapedClose;
+      const prefix = escaped ? escapedHeader : header;
+      const closeMarker = escaped ? escapedClose : closeMarkerRaw;
+      const visibleBody = escaped ? escapedBlock.slice(prefix.length) : block.slice(header.length);
+      const openToken = escaped ? '&lt;embed ' : '<embed ';
+      const pIdx = rest.indexOf(prefix);
+      if (pIdx >= 0) {
+        const bodyStart = pIdx + prefix.length;
+        const headLen = commonPrefixLen(rest.slice(bodyStart), visibleBody);
+        const remainingBody = visibleBody.slice(headLen);
+        const closeIdx = findMatchingCloseIndex(rest, bodyStart + headLen, closeMarker, openToken, remainingBody);
+        const tailLen = closeIdx >= 0
+          ? commonSuffixLen(rest.slice(bodyStart + headLen, closeIdx), remainingBody)
+          : 0;
+        if (headLen > 0 || tailLen > 0) {
+          const headSlice = headLen > 0 ? rest.slice(bodyStart, bodyStart + headLen) : '';
+          const tailSlice = tailLen > 0 ? rest.slice(closeIdx - tailLen, closeIdx) : '';
+          if (tailLen > 0) {
+            rest = rest.slice(0, closeIdx - tailLen) + rest.slice(closeIdx);
+          }
+          if (headLen > 0) {
+            rest = rest.slice(0, bodyStart) + rest.slice(bodyStart + headLen);
+          }
+          embeds += headSlice + tailSlice;
+        }
+      } else {
+        const closeIdx = rest.indexOf(closeMarker);
+        if (closeIdx > 0) {
+          const tailLen = commonSuffixLen(rest.slice(0, closeIdx), visibleBody);
+          if (tailLen > 0 && (tailLen === visibleBody.length || tailLen >= 16 || rest.slice(0, closeIdx - tailLen).endsWith(']\n'))) {
+            const tailSlice = rest.slice(closeIdx - tailLen, closeIdx);
+            rest = rest.slice(0, closeIdx - tailLen) + rest.slice(closeIdx);
+            embeds += tailSlice;
+          }
+        }
+      }
     }
     if (inHandoff) handoff = handoff.replace(text, () => rest);
     else history = history.replace(text, () => rest);
@@ -131,6 +262,12 @@ export class TurnTrace {
   private readonly contextBlobMemo = new Map<string, { sha256: string; bytes: number }>();
   private readonly contextBlobs = new Map<string, ContextBlob>();
   private readonly redactionMemo = new Map<string, string>();
+  /** Tracks requests already serialized by prior `attach()` calls on multi-step
+   * turns so subsequent steps only attach their own new requests (avoiding
+   * O(N^2) cumulative inflation), while still allowing uncommitted failure
+   * fallback re-attachment when no new request was started after a failed commit. */
+  private attachedCount = 0;
+  private lastAttachedStart = 0;
   systemPrompt: string | null = null;
   memories = emptyMemory();
   /** Prefix values kept for a CLI resume even though the delta prompt omits
@@ -192,7 +329,9 @@ export class TurnTrace {
     const contains = (text?: string | null) => !!text && messages.some(m => m.content.includes(text));
     const compactHandoff = contains(this.compactHandoff) ? this.compactHandoff : null;
     const worldSnapshot = contains(this.worldSnapshot) ? this.worldSnapshot : null;
-    const embeds = [...this.expansions.values()].filter(item => contains(item.received ?? item.expanded));
+    const embeds = [...this.expansions.values()].filter(item =>
+      item.received ? contains(item.received) : (contains(item.expanded) || contains(neutralizeChannelEnvelopeTags(item.expanded))),
+    );
     const request: TraceRequest = {
       at: Date.now(), ...input, compactHandoff, worldSnapshot, embeds: snapshot(embeds), steps: [],
       sizes: measureContext({ ...input, compactHandoff, worldSnapshot, embeds }),
@@ -286,27 +425,40 @@ export class TurnTrace {
 
   async attach(message: BoundaryMessageInput) {
     if (!this.requests.length) return;
-    const last = this.requests.at(-1)!;
+    if (this.attachedCount > this.requests.length) {
+      this.attachedCount = 0;
+      this.lastAttachedStart = 0;
+    }
+    const batch = this.requests.length > this.attachedCount
+      ? (() => {
+          const start = this.attachedCount;
+          this.lastAttachedStart = start;
+          this.attachedCount = this.requests.length;
+          return this.requests.slice(start);
+        })()
+      : this.requests.slice(this.lastAttachedStart);
+    if (!batch.length) return;
+    const last = batch.at(-1)!;
     try {
       const headline = previewText(message.summary, previewText(last.response, `${this.actor.name} 的一次模型请求`));
-      const trigger = triggerPreview(this.requests) || headline;
+      const trigger = triggerPreview(batch) || headline;
       const summary: TraceSummary = {
-        mode: last.mode, model: last.model, requestCount: this.requests.length,
-        hasHandoff: this.hasAssignment || this.requests.some(r => !!r.compactHandoff),
+        mode: last.mode, model: last.model, requestCount: batch.length,
+        hasHandoff: this.hasAssignment || batch.some(r => !!r.compactHandoff),
         issueIds: [...this.issueIds], actorName: this.actor.name, parentId: this.actor.parentId,
-        requestKinds: [...new Set(this.requests.map(r => `${r.mode}·${r.kind}`))],
+        requestKinds: [...new Set(batch.map(r => `${r.mode}·${r.kind}`))],
         headline, triggerPreview: trigger,
       };
       const { sha256, blobs } = await writeContext(
         this.tracesDir,
-        { version: 1, requests: this.requests },
+        { version: 1, requests: batch },
         this.contextBlobMemo,
         this.contextBlobs,
         this.redactionMemo,
       );
       message.contextBlobs = blobs;
       message.meta = {
-        ...message.meta, contextManifestCasSha256: sha256, contextSizes: totalSizes(this.requests), contextSummary: summary,
+        ...message.meta, contextManifestCasSha256: sha256, contextSizes: totalSizes(batch), contextSummary: summary,
       };
     } catch {
       // A disk failure must not turn an already executed model/tool call into a retry.

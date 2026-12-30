@@ -629,6 +629,19 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
       const result = await submit();
       return accounting && result.outcome === 'failed' ? submit() : result;
     };
+    const terminalOutbound: InboxPostInput[] = targets.map(({ issueId, seqs }) => ({
+      targetActorId, senderId: actor.id, kind: 'alert', readUrgency: 'now',
+      dedupKey: `api-config:${actor.id}:${code}:${seqs.slice(0, 32).join(',') || turnId}:${issueId ?? 'main'}`,
+      ...(issueId ? { refId: issueId } : {}),
+      payload: {
+        event: drain ? 'turn.retry_exhausted' : 'runner.actor.fatal_held', priority: 'high',
+        actorId: actor.id, actorKind: actor.kind, tag: code, reason, text,
+        ...(drain ? { inboxSeqs: seqs, attempts: apiCurrentAttempt, maxAttempts: apiRetryPolicy.maxAttempts }
+          : { held: true, severity: 'critical' }),
+        ...(issueId ? { issueId } : {}),
+      },
+    }));
+    for (const outbound of terminalOutbound) trace.observeOutbound(outbound);
     const terminal: BoundaryRequest = {
       ...await traceFailure(),
       actorId: actor.id, turnId, ...(activeLeaseEpoch !== undefined ? { leaseEpoch: activeLeaseEpoch } : {}),
@@ -637,18 +650,7 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
       ...(drain
         ? { actorStatus: 'idle', drainInboxSeqs: failedSeqs }
         : { quarantine: { fatal: true, reason, countTowardsGlobalCb: false } }),
-      outboundInbox: targets.map(({ issueId, seqs }) => ({
-        targetActorId, senderId: actor.id, kind: 'alert', readUrgency: 'now',
-        dedupKey: `api-config:${actor.id}:${code}:${seqs.slice(0, 32).join(',') || turnId}:${issueId ?? 'main'}`,
-        ...(issueId ? { refId: issueId } : {}),
-        payload: {
-          event: drain ? 'turn.retry_exhausted' : 'runner.actor.fatal_held', priority: 'high',
-          actorId: actor.id, actorKind: actor.kind, tag: code, reason, text,
-          ...(drain ? { inboxSeqs: seqs, attempts: apiCurrentAttempt, maxAttempts: apiRetryPolicy.maxAttempts }
-            : { held: true, severity: 'critical' }),
-          ...(issueId ? { issueId } : {}),
-        },
-      })),
+      outboundInbox: terminalOutbound,
     };
     let result = await commitTerminal(terminal);
     if (accounting && result.outcome === 'failed') {
@@ -1739,6 +1741,9 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
           }
         }
       }
+      // Observe step outbound issue bindings before attaching the step trace so
+      // final-step deliveries/fallbacks/alerts always appear in `contextSummary.issueIds`.
+      for (const outbound of stepOutboundInbox) trace.observeOutbound(outbound);
       // Drain only updates sampled by this request. New arrivals belong to the next step.
       await trace.attach(assistantStepMsg);
       const sampledMidTurnSeqsThisStep = [...pendingMidTurnDrainSeqs];
@@ -1788,7 +1793,6 @@ export async function runApiHarnessTurn(ctx: ApiTurnContext): Promise<TurnSummar
           ? Math.floor(truncatedDisposition.retryAfterMs)
           : undefined;
       // 6d. Atomic boundary commit with conflict-class BoundaryStale handling
-      for (const outbound of stepOutboundInbox) trace.observeOutbound(outbound);
       const commitPayload: BoundaryRequest = {
         actorId: config.actorId,
         turnId,

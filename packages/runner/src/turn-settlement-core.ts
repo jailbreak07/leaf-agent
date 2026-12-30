@@ -972,6 +972,7 @@ export async function settleApiTurnRetryFailure(params: {
       ...(params.ownerReplyState && disposition.willRetry ? { ownerReplyState: params.ownerReplyState } : {}),
     },
   };
+  for (const outbound of outboundAlerts) params.trace?.observeOutbound(outbound);
   await params.trace?.attach(failure);
   const res = await commitBoundaryWithConflictRecovery({
     client: params.client,

@@ -684,6 +684,10 @@ async function findCliSessionAnchor(
   return null;
 }
 
+function estimateTraceTokens(text: string): number {
+  return Math.ceil(Buffer.byteLength(text, 'utf8') / 4);
+}
+
 function attachInheritedPrefix(
   manifest: TurnContextManifest,
   anchor: TraceManifestAnchor,
@@ -698,13 +702,21 @@ function attachInheritedPrefix(
       const missingSystem = !request.systemPrompt;
       const missingMemory = !request.memories?.block && request.memories?.included.length === 0;
       if (!missingSystem && !missingMemory) return request;
+      const anchorSystemPrompt = anchorRequest.systemPrompt ?? '';
+      const anchorMemoryBlock = anchorRequest.memories?.block ?? '';
+      // Match TurnTrace.measureContext on Anchor Turn 1: subtract `<memory>`
+      // from `systemPrompt` so memory bytes are never counted twice.
+      const inheritedSystemText = missingSystem
+        ? (anchorMemoryBlock ? anchorSystemPrompt.replace(anchorMemoryBlock, '') : anchorSystemPrompt)
+        : '';
+      const inheritedMemoryText = missingMemory ? anchorMemoryBlock : '';
       return {
         ...request,
         ...(missingSystem && anchorRequest.systemPrompt ? { inheritedSystemPrompt: anchorRequest.systemPrompt } : {}),
         ...(missingMemory && anchorRequest.memories ? { inheritedMemories: anchorRequest.memories } : {}),
         inheritedSizes: {
-          system: { chars: anchorRequest.systemPrompt?.length ?? 0, estimatedTokens: Math.ceil((anchorRequest.systemPrompt?.length ?? 0) / 4) },
-          memory: { chars: anchorRequest.memories?.block?.length ?? 0, estimatedTokens: Math.ceil((anchorRequest.memories?.block?.length ?? 0) / 4) },
+          system: { chars: inheritedSystemText.length, estimatedTokens: estimateTraceTokens(inheritedSystemText) },
+          memory: { chars: inheritedMemoryText.length, estimatedTokens: estimateTraceTokens(inheritedMemoryText) },
         },
         inheritedFrom: {
           messageId: anchor.messageId, turnId: anchor.turnId, createdAt: anchor.createdAt,
