@@ -8,14 +8,9 @@ import {
   OFFICIAL_PROVIDER_HOSTS,
   type OfficialProviderProtocol,
 } from './desktop-contracts/official-provider-defaults.ts';
-
-function freezeCatalog<const T>(data: T): T {
-  if (data && typeof data === 'object' && !Object.isFrozen(data)) {
-    for (const child of Object.values(data)) freezeCatalog(child);
-    Object.freeze(data);
-  }
-  return data;
-}
+import { freezeCatalog, type Preset, type ProviderAliases, type VendorEnv } from './provider-descriptors/shared.ts';
+import { localModels, type LocalModelDescriptor } from './provider-descriptors/local-models.ts';
+export * from './provider-descriptors/local-models.ts';
 
 // Preserve the public family tuple (including literal types at each index).
 function ids<const T extends readonly { id: string }[]>(rows: T) {
@@ -192,35 +187,6 @@ export interface VendorEnvRule {
   readonly allowLoopback?: boolean;
 }
 
-interface VendorEnv {
-  readonly names: readonly string[];
-  /** Explicit opt-in to the legacy numbered/suffixed key syntax. */
-  readonly allowNamedVariants?: boolean;
-  readonly allowedHostSuffixes: readonly string[];
-  readonly gatewayHostSuffixes?: readonly string[];
-  readonly baseUrlEnvs?: readonly string[];
-  readonly allowLoopback?: boolean;
-}
-
-interface ProviderAliases {
-  readonly providerKeys: readonly string[];
-  readonly settingsSlot: readonly string[];
-  readonly apiTarget: readonly string[];
-  readonly modelPrefix: readonly string[];
-  readonly apiEngine: readonly string[];
-  readonly gatewayVerify: readonly string[];
-}
-
-interface Preset {
-  readonly id: string;
-  readonly label: string;
-  readonly presetOrder: number;
-  readonly protocol: 'openai' | 'anthropic';
-  readonly baseUrl: string;
-  readonly recommendedModels: readonly string[];
-  readonly env: VendorEnv;
-}
-
 export interface CompatibleApiProfile extends Preset {
   readonly kind: 'api_profile';
   readonly storageKind: 'custom';
@@ -309,102 +275,7 @@ export function preferredOfficialModels(primary: string): readonly string[] {
   return officialProfiles.find(profile => profile.defaultModel === primary)?.preferredModels ?? [primary];
 }
 
-const localEndpoint = <P extends string>(port: P) => {
-  const defaultOrigin = `http://127.0.0.1:${port}` as const;
-  return { port, defaultOrigin, baseUrl: `${defaultOrigin}/v1` } as const;
-};
-
-interface LocalModel extends Preset {
-  readonly kind: 'local_model';
-  readonly desktopRuntime: string;
-  readonly runtimeId: string;
-  readonly driverOrder: number;
-  readonly hostEnv: string;
-  readonly port: string;
-  readonly defaultOrigin: string;
-  readonly storageKind: 'custom';
-  readonly verifyKind: string;
-  readonly modelsPath: string;
-  readonly listKey: 'models' | 'data';
-  readonly modelField: 'name' | 'id';
-  readonly invokeStrategy: 'ollama' | 'lmstudio';
-  readonly sandboxModes: readonly ['read_only'];
-  readonly aliasesByInput: ProviderAliases & {
-    readonly placeholder: readonly string[];
-    readonly legacyCli: readonly string[];
-    readonly billing: readonly string[];
-    readonly remoteDriver: readonly string[];
-  };
-}
-
-export const localModels = freezeCatalog([
-  {
-    kind: 'local_model', id: 'ollama', label: 'Ollama', desktopRuntime: 'ollama', runtimeId: 'rt-ollama',
-    driverOrder: 5, hostEnv: 'OLLAMA_HOST', ...localEndpoint('11434'),
-    modelsPath: '/api/tags', listKey: 'models', modelField: 'name', invokeStrategy: 'ollama', sandboxModes: ['read_only'],
-    storageKind: 'custom', verifyKind: 'ollama', protocol: 'openai', presetOrder: 9, recommendedModels: [],
-    aliasesByInput: {
-      providerKeys: ['ollama'], settingsSlot: ['ollama'], apiTarget: ['ollama'], modelPrefix: ['ollama'], apiEngine: [], gatewayVerify: ['ollama'],
-      placeholder: ['ollama'], legacyCli: ['cli-ollama'], billing: ['ollama'], remoteDriver: [],
-    },
-    env: { allowNamedVariants: true, names: ['OLLAMA_API_KEY'], allowedHostSuffixes: ['ollama.com'], allowLoopback: true },
-  },
-  {
-    kind: 'local_model', id: 'lmstudio', label: 'LM Studio', desktopRuntime: 'lm_studio', runtimeId: 'rt-lmstudio',
-    driverOrder: 6, hostEnv: 'LMSTUDIO_HOST', ...localEndpoint('1234'),
-    modelsPath: '/v1/models', listKey: 'data', modelField: 'id', invokeStrategy: 'lmstudio', sandboxModes: ['read_only'],
-    storageKind: 'custom', verifyKind: 'lmstudio', protocol: 'openai', presetOrder: 10, recommendedModels: [],
-    aliasesByInput: {
-      providerKeys: ['lmstudio', 'lm_studio', 'lm-studio'], settingsSlot: ['lmstudio', 'lm_studio'], apiTarget: ['lmstudio', 'lm-studio'],
-      modelPrefix: ['lmstudio', 'lm_studio'], apiEngine: [], gatewayVerify: ['lmstudio', 'lm_studio', 'lm-studio'],
-      placeholder: ['lm-studio'], legacyCli: [], billing: ['lmstudio', 'lm-studio', 'lm_studio'], remoteDriver: ['lm-studio'],
-    },
-    env: { allowNamedVariants: true, names: ['LMSTUDIO_API_KEY'], allowedHostSuffixes: [], allowLoopback: true },
-  },
-] as const satisfies readonly LocalModel[]);
-
-export type LocalModelDescriptor = (typeof localModels)[number];
-export type DesktopLocalRuntime = LocalModelDescriptor['desktopRuntime'];
-export type LocalModelId = LocalModelDescriptor['id'];
-export type LocalModelRuntimeId = LocalModelDescriptor['runtimeId'];
 export type VerifyProviderKind = (typeof storageProfiles)[number]['verifyKind'] | LocalModelDescriptor['verifyKind'];
-
-/** Receipts and capacity limits require exact IDs. Desktop aliases are resolved separately. */
-export function isLocalModelId(value: unknown): value is LocalModelId {
-  return localModels.some(row => row.id === value);
-}
-
-/** Remote dispatch and advertised slots use the same non-CLI runtime IDs. */
-export function isApiOrLocalRuntime(id: string): boolean {
-  return id === 'api' || isLocalModelId(id);
-}
-
-export function localModelByRuntime(runtime: string): LocalModelDescriptor | undefined {
-  return localModels.find(row => row.desktopRuntime === runtime);
-}
-
-/** Resolve a local model descriptor from a persisted/runtime-facing identifier.
- * Unknown values intentionally return undefined so callers can fail closed instead
- * of silently treating a new runtime as LM Studio.
- */
-export function localModelByRuntimeId(raw: unknown): LocalModelDescriptor | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const value = raw.trim().toLowerCase();
-  return localModels.find(row => row.runtimeId === value || row.desktopRuntime === value || row.id === value || row.aliasesByInput.gatewayVerify.some(alias => alias === value));
-}
-
-export function localModelRuntimeId(raw: unknown): LocalModelRuntimeId | undefined {
-  return localModelByRuntimeId(raw)?.runtimeId as LocalModelRuntimeId | undefined;
-}
-
-export function localModelDefaultBaseUrl(raw: unknown): string | undefined {
-  return localModelByRuntimeId(raw)?.baseUrl;
-}
-
-/** Port lookup alone never establishes whether a host is local or trusted. */
-export function localModelByPort(port: string): LocalModelDescriptor | undefined {
-  return localModels.find(row => row.port === port);
-}
 
 export const defaultDrivers = Object.freeze([...cliDrivers, ...localModels, cursor]
   .sort((a, b) => a.driverOrder - b.driverOrder));
@@ -503,7 +374,7 @@ const vendorProfiles = freezeCatalog([
   envOnly('huggingface', ['HUGGINGFACE_API_KEY', 'HF_INFERENCE_API_KEY'], ['huggingface.co']),
   ...localModels,
   envOnly('vllm', ['VLLM_API_KEY'], [], true),
-] as const satisfies readonly (CompatibleApiProfile | ReturnType<typeof envOnly> | LocalModel)[]);
+] as const satisfies readonly (CompatibleApiProfile | ReturnType<typeof envOnly> | LocalModelDescriptor)[]);
 
 export const providerDescriptors = Object.freeze([
   ...families, geminiCli, cursor, ...storageProfiles, ...vendorProfiles,
