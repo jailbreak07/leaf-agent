@@ -32,7 +32,8 @@ const TEST_META: Record<IssueDiffReviewSummary["tests"]["state"], { label: strin
 	incomplete: { label: "测试不完整", tone: "warn" }, stale: { label: "测试验证已过期", tone: "warn" }, unconfigured: { label: "尚未运行测试验证", tone: "neutral" },
 };
 const CONFLICT_META: Record<IssueDiffReviewSummary["conflict"]["state"], { label: string; tone: BadgeTone }> = {
-	clean: { label: "无冲突", tone: "ok" }, conflicted: { label: "存在冲突", tone: "danger" }, unknown: { label: "冲突未预检", tone: "neutral" },
+	clean: { label: "无冲突", tone: "ok" }, conflicted: { label: "存在冲突", tone: "danger" },
+	blocked: { label: "未在目标分支", tone: "warn" }, unknown: { label: "冲突未预检", tone: "neutral" },
 };
 const FILE_STATUS_META: Record<string, { label: string; tone: BadgeTone }> = {
 	a: { label: "新增", tone: "ok" }, added: { label: "新增", tone: "ok" }, d: { label: "删除", tone: "danger" }, deleted: { label: "删除", tone: "danger" },
@@ -336,9 +337,21 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 					: "目标分支存在冲突或未提交改动，请先在工作树中处理后再合并";
 				showToast({ tone: "danger", message });
 			}
+			else if (err instanceof ApiError && err.code === "MERGE_CHECK_FAILED") {
+				const details = err.details && typeof err.details === "object" ? err.details as Record<string, unknown> : null;
+				const reason = typeof details?.reason === "string" ? details.reason : "";
+				const message = reason === "target-branch"
+					? "主代码仓当前不在目标分支，请先切回目标分支后再合并"
+					: err.message || "无法完成合并预检，请刷新重试";
+				showToast({ tone: "danger", message });
+			}
 			else if (err instanceof ApiError && err.code === "APPLY_LOCAL_CONFLICT") showToast({ tone: "danger", message: "本地工作区存在冲突改动，未能自动应用，请先处理冲突文件" });
 			else if (err instanceof ApiError && err.code === "GITHUB_PUSH_FAILED") showToast({ tone: "danger", message: "推送远端分支失败，请检查本机 Git 远端权限" });
-			else if (err instanceof ApiError && err.code === "APPLY_LOCAL_FAILED") showToast({ tone: "danger", message: "操作失败，请刷新重试" });
+			else if (err instanceof ApiError && err.code === "APPLY_LOCAL_FAILED") {
+				const details = err.details && typeof err.details === "object" ? err.details as Record<string, unknown> : null;
+				const reason = typeof details?.reason === "string" ? details.reason : "";
+				showToast({ tone: "danger", message: reason === "target-branch" && err.message ? err.message : "操作失败，请刷新重试" });
+			}
 			else if (isStaleDiffError(err)) setStaleByReview((prev) => ({ ...prev, [review.id]: true }));
 			else showToast({ tone: "danger", message: errorMessage(err, "操作失败，请刷新重试") });
 		} finally { setBusy(null); }
@@ -395,8 +408,9 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 
 	const actionsDisabled = Boolean(busy) || refreshing || isActiveStale;
 	const noCommits = activeReview.commits === 0;
-	const mergeDisabled = actionsDisabled || activeReview.dirty || noCommits || activeReview.conflict.state === "conflicted";
-	const testMeta = TEST_META[activeReview.tests.state], conflictMeta = CONFLICT_META[activeReview.conflict.state];
+	const mergeDisabled = actionsDisabled || activeReview.dirty || noCommits ||
+		activeReview.conflict.state === "conflicted" || activeReview.conflict.state === "blocked";
+	const testMeta = TEST_META[activeReview.tests.state], conflictMeta = CONFLICT_META[activeReview.conflict.state] ?? CONFLICT_META.unknown;
 	const workspace = activeReview.workspaceTotals;
 	const discardBlockedByVisibleChanges = activeReview.dirty &&
 		(workspace ? workspace.files > 0 : (activeReview.sensitiveHiddenCount ?? 0) === 0);
@@ -528,6 +542,7 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 								onClose={() => setConfirmation(undefined)} onConfirm={() => void runAction(activeReview, confirmation.action, true)} />}
 					</div>}
 					{activeReview.dirty && <div role="status" data-code-diff-dirty-notice="" className="text-warn-ink">未提交改动仅供预览，刷新可更新。模拟合并仅含已提交改动，清理前请先保存并提交。</div>}
+					{!merged && activeReview.conflict.state === "blocked" && <div role="status" data-code-diff-target-blocked-notice="" className="text-warn-ink">主代码仓当前不在目标分支，请先切回目标分支后再合并（仍可使用「应用到本地工作区」）。</div>}
 					{(activeReview.sensitiveHiddenCount ?? 0) > 0 && <div role="status" className="text-warn-ink">含 {activeReview.sensitiveHiddenCount} 个已隐藏的本地敏感文件</div>}
 					{!merged && activeReview.worktreeRemoved && <div role="status" data-code-diff-worktree-removed-notice="" className="text-muted">本地工作区目录已移除，分支和已提交改动仍保留，可继续查看差异或模拟合并。</div>}
 					{activeReview.partial && <div role="status" className="rounded-sm border border-warn-edge bg-warn-surface/70 px-2.5 py-1.5 text-[11.5px] text-warn-ink">

@@ -1137,6 +1137,145 @@ describe('Owner-only read-only GET /api/issues/:id/diff functional, security & t
     assert.equal(fs.existsSync(path.join(repoDir, 'public.txt')), false);
   });
 
+  it('keeps GET /diff, preflight, apply_local, and merge/squash consistent when main checkout is detached at main tip or away from main', async () => {
+    const { base, head, list, post } = await actionFixture();
+    // Detach main checkout at refs/heads/main tip (keeping refs/heads/main intact)
+    git(repoDir, ['switch', '--detach', 'HEAD']);
+    assert.equal(git(repoDir, ['rev-parse', '--symbolic-full-name', 'HEAD']), 'HEAD');
+    assert.equal(git(repoDir, ['rev-parse', 'HEAD']), base);
+    assert.equal(git(repoDir, ['rev-parse', 'refs/heads/main']), base);
+
+    const [detachedAtTip] = await list();
+    assert.equal(detachedAtTip.target, 'main');
+    assert.deepEqual(detachedAtTip.conflict, {
+      state: 'blocked',
+      reason: 'target-branch',
+      target: 'main',
+      targetHead: base,
+      head,
+    });
+
+    // Preflight must agree with merge instead of advertising a false green clean state
+    const preflightAtTip = await post(detachedAtTip, 'preflight');
+    assert.equal(preflightAtTip.status, 409);
+    const preflightAtTipBody = await preflightAtTip.json();
+    assert.equal(preflightAtTipBody.code, 'MERGE_CHECK_FAILED');
+    assert.equal(preflightAtTipBody.reason, 'target-branch');
+
+    // Both 3-way merge and squash merge fail cleanly with target-branch without touching HEAD or main
+    for (const body of [{}, { mode: 'squash', message: 'Detached squash' }]) {
+      const res = await post(detachedAtTip, 'merge', body);
+      assert.equal(res.status, 409);
+      const json = await res.json();
+      assert.equal(json.code, 'MERGE_FAILED');
+      assert.equal(json.reason, 'target-branch');
+      assert.equal(git(repoDir, ['rev-parse', '--symbolic-full-name', 'HEAD']), 'HEAD');
+      assert.equal(git(repoDir, ['rev-parse', 'HEAD']), base);
+      assert.equal(git(repoDir, ['rev-parse', 'refs/heads/main']), base);
+      assert.equal(fs.existsSync(path.join(repoDir, 'work.ts')), false);
+    }
+
+    // apply_local applies working-tree changes cleanly on detached HEAD at target OID without moving HEAD
+    const appliedAtTip = await post(detachedAtTip, 'apply_local');
+    assert.equal(appliedAtTip.status, 200, await appliedAtTip.clone().text());
+    assert.deepEqual(await appliedAtTip.json(), { ok: true });
+    assert.equal(git(repoDir, ['rev-parse', '--symbolic-full-name', 'HEAD']), 'HEAD');
+    assert.equal(git(repoDir, ['rev-parse', 'HEAD']), base);
+    assert.equal(git(repoDir, ['rev-parse', 'refs/heads/main']), base);
+    assert.equal(fs.readFileSync(path.join(repoDir, 'work.ts'), 'utf8'), 'first\n');
+    assert.equal(fs.readFileSync(path.join(repoDir, 'README.md'), 'utf8'), '# Sample Repo\nsecond\n');
+
+    // Reset local applied changes and detach onto an unrelated commit away from main/base
+    fs.unlinkSync(path.join(repoDir, 'work.ts'));
+    git(repoDir, ['checkout', '--', 'README.md']);
+    fs.writeFileSync(path.join(repoDir, 'detached-only.txt'), 'detached\n');
+    git(repoDir, ['add', 'detached-only.txt']);
+    git(repoDir, ['commit', '-m', 'detached unrelated commit']);
+    const unrelatedOid = git(repoDir, ['rev-parse', 'HEAD']);
+    assert.notEqual(unrelatedOid, base);
+
+    const [detachedAway] = await list();
+    assert.equal(detachedAway.target, 'main');
+    assert.equal(detachedAway.conflict.state, 'blocked');
+    assert.equal(detachedAway.conflict.reason, 'target-branch');
+
+    const preflightAway = await post(detachedAway, 'preflight');
+    assert.equal(preflightAway.status, 409);
+    assert.equal((await preflightAway.json()).reason, 'target-branch');
+
+    const applyAway = await post(detachedAway, 'apply_local');
+    assert.equal(applyAway.status, 409);
+    const applyAwayBody = await applyAway.json();
+    assert.equal(applyAwayBody.code, 'APPLY_LOCAL_FAILED');
+    assert.equal(applyAwayBody.reason, 'target-branch');
+    assert.equal(fs.existsSync(path.join(repoDir, 'work.ts')), false);
+    assert.equal(git(repoDir, ['rev-parse', 'HEAD']), unrelatedOid);
+
+    // Re-attaching to symbolic main restores clean preflight and allows squash/merge landing
+    git(repoDir, ['switch', 'main']);
+    const [attached] = await list();
+    assert.notEqual(attached.id, detachedAtTip.id);
+    assert.deepEqual(attached.conflict, {
+      state: 'clean',
+      target: 'main',
+      targetHead: base,
+      head,
+    });
+    const preflightAttached = await post(attached, 'preflight');
+    assert.equal(preflightAttached.status, 200);
+    assert.deepEqual(await preflightAttached.json(), { state: 'clean' });
+    const mergedAttached = await post(attached, 'merge', { mode: 'squash', message: 'Reattached squash' });
+    assert.equal(mergedAttached.status, 200, await mergedAttached.clone().text());
+    assert.equal(git(repoDir, ['rev-parse', '--symbolic-full-name', 'HEAD']), 'refs/heads/main');
+    assert.equal(fs.readFileSync(path.join(repoDir, 'work.ts'), 'utf8'), 'first\n');
+  });
+
+  it('handles detached HEAD repositories without main or master across GET /diff, preflight, apply_local, and merge/squash', async () => {
+    const { base, head, list, post } = await actionFixture();
+    // Detach HEAD and delete main so resolveTargetBranch falls back to literal HEAD
+    git(repoDir, ['switch', '--detach', 'HEAD']);
+    git(repoDir, ['branch', '-D', 'main']);
+    assert.equal(git(repoDir, ['branch', '--list', 'main']), '');
+    assert.equal(git(repoDir, ['branch', '--list', 'master']), '');
+
+    const [review] = await list();
+    assert.equal(review.target, 'HEAD');
+    assert.deepEqual(review.conflict, {
+      state: 'blocked',
+      reason: 'target-branch',
+      target: 'HEAD',
+      targetHead: base,
+      head,
+    });
+
+    // Preflight, 3-way merge, and squash all honestly report target-branch (never false green clean)
+    const preflight = await post(review, 'preflight');
+    assert.equal(preflight.status, 409);
+    const preflightBody = await preflight.json();
+    assert.equal(preflightBody.code, 'MERGE_CHECK_FAILED');
+    assert.equal(preflightBody.reason, 'target-branch');
+
+    for (const body of [{}, { mode: 'squash', message: 'No-branch squash' }]) {
+      const res = await post(review, 'merge', body);
+      assert.equal(res.status, 409);
+      const json = await res.json();
+      assert.equal(json.code, 'MERGE_FAILED');
+      assert.equal(json.reason, 'target-branch');
+      assert.equal(git(repoDir, ['rev-parse', '--symbolic-full-name', 'HEAD']), 'HEAD');
+      assert.equal(git(repoDir, ['rev-parse', 'HEAD']), base);
+      assert.equal(fs.existsSync(path.join(repoDir, 'work.ts')), false);
+    }
+
+    // apply_local succeeds cleanly on detached no-branch checkout without moving HEAD
+    const applied = await post(review, 'apply_local');
+    assert.equal(applied.status, 200, await applied.clone().text());
+    assert.deepEqual(await applied.json(), { ok: true });
+    assert.equal(git(repoDir, ['rev-parse', '--symbolic-full-name', 'HEAD']), 'HEAD');
+    assert.equal(git(repoDir, ['rev-parse', 'HEAD']), base);
+    assert.equal(fs.readFileSync(path.join(repoDir, 'work.ts'), 'utf8'), 'first\n');
+    assert.equal(fs.readFileSync(path.join(repoDir, 'README.md'), 'utf8'), '# Sample Repo\nsecond\n');
+  });
+
   it('accepts only GitHub HTTPS and SSH remotes for compare links', async () => {
     assert.deepEqual(parseGithubRemoteUrl('https://github.com/acme/project.git'), { owner: 'acme', repo: 'project' });
     assert.deepEqual(parseGithubRemoteUrl('git@github.com:acme/project'), { owner: 'acme', repo: 'project' });
