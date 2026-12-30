@@ -59,3 +59,11 @@ export function neutralizeHandoffBody(body: string, trusted = false): string {
     ? body.replace(/<(?=\s*\/\s*(?:entry|embed|compact-handoff)(?=[\s/>]|$))/gi, '&lt;')
     : neutralizeChannelEnvelopeTags(body);
 }
+
+export function escapeXmlAttr(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}

@@ -1,8 +1,10 @@
 // 32k embed budget truncation + toolN cold read / expired silent placeholder.
 
 import { findFencedCodeLines, findInlineCodeSpans } from '../../platform/src/markdown-spans.ts';
-import { neutralizeHandoffBody } from '../../platform/src/inbox-payload.ts';
+import { escapeXmlAttr, neutralizeHandoffBody } from '../../platform/src/inbox-payload.ts';
 import { EXPIRED_TOOL_PLACEHOLDER } from './cas-ro.ts';
+
+export { escapeXmlAttr };
 
 /**
  * Total embed budget per message: 32k tokens (128,000 UTF-8 bytes at 4 bytes/token).
@@ -65,14 +67,6 @@ export function createEmbedExpansionState(
     visible: opts.visible,
     remainingBytes: (opts.maxTokens ?? EMBED_MAX_TOKENS) * 4,
   };
-}
-
-export function escapeXmlAttr(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('"', '&quot;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;');
 }
 
 function formatEmbedTimestamp(ms: number): string {

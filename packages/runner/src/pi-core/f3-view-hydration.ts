@@ -1,13 +1,24 @@
 // F3 assistant JSON parsing, tool-call normalization, and view-entry hydration.
 
+import { escapeXmlAttr } from '../../../platform/src/inbox-payload.ts';
 import { safeParseJson } from '../../../store/src/json.ts';
 import { asObj } from '../runner-primitives.ts';
-import { readApiMemory } from '../api-memory.ts';
+import type { MemoryUpdate } from '../api-memory.ts';
 import { restoreApiWorld } from '../api-world.ts';
 import { readAssistantReplay } from './assistant-replay.ts';
 import type { ToolCallSpec } from './calls.ts';
-import { escapeXmlAttr } from './embed.ts';
+import { isPinBaseline } from './freeze.ts';
 import type { ModelMessage } from './provider.ts';
+
+// Replaying persisted updates must not load the store used to build new snapshots.
+function readApiMemory(value: unknown, boundary: string): MemoryUpdate | undefined {
+  const update = value as MemoryUpdate | undefined;
+  if (update?.role !== 'user' || typeof update.content !== 'string' ||
+      !update.content.startsWith('<memory-delta>\n') || !update.content.endsWith('\n</memory-delta>') ||
+      update.apiMemory?.boundary !== boundary || typeof update.apiMemory.sessionId !== 'string' ||
+      !isPinBaseline(update.apiMemory.pins)) return;
+  return { role: 'user', content: update.content, apiMemory: update.apiMemory };
+}
 
 function formatHydrationUtcTs(ms?: number | null): string | null {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return null;

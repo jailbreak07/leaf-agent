@@ -2,7 +2,7 @@
 // citation cleanup and prompt budgets. Never copy excluded or raw note bodies.
 import { isUserProfileTopic, type TraceMemories } from '@leaf/store';
 import { escapeXmlAttr } from './pi-core/embed.ts';
-import { isPinBaseline, sha256Hex, type PersistedFrozenHead, type PinFingerprint } from './pi-core/freeze.ts';
+import { sha256Hex, type PersistedFrozenHead, type PinFingerprint } from './pi-core/freeze.ts';
 import type { ModelMessage } from './pi-core/provider.ts';
 
 export interface ApiMemoryState {
@@ -11,7 +11,7 @@ export interface ApiMemoryState {
   pins: PinFingerprint[];
 }
 
-type MemoryUpdate = ModelMessage & { role: 'user'; apiMemory: ApiMemoryState };
+export type MemoryUpdate = ModelMessage & { role: 'user'; apiMemory: ApiMemoryState };
 
 function renderPin(note: TraceMemories['included'][number]): string {
   if (isUserProfileTopic(note.topic)) return `<user-profile>\n${note.content}\n</user-profile>`;
@@ -66,13 +66,4 @@ export function nextApiMemory(
   if (!changes.length) return;
   const content = ['<memory-delta>', ...changes, '</memory-delta>'].join('\n');
   return { role: 'user', content, apiMemory: { boundary, sessionId, pins } };
-}
-
-export function readApiMemory(value: unknown, boundary: string): MemoryUpdate | undefined {
-  const update = value as MemoryUpdate | undefined;
-  if (update?.role !== 'user' || typeof update.content !== 'string' ||
-      !update.content.startsWith('<memory-delta>\n') || !update.content.endsWith('\n</memory-delta>') ||
-      update.apiMemory?.boundary !== boundary || typeof update.apiMemory.sessionId !== 'string' ||
-      !isPinBaseline(update.apiMemory.pins)) return;
-  return { role: 'user', content: update.content, apiMemory: update.apiMemory };
 }
