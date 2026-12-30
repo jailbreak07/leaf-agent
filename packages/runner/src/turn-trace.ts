@@ -519,7 +519,19 @@ async function writeContext(
     if (typeof value !== 'string' || !value || !value.isWellFormed()) return value;
     if (value.length < 512 && !value.startsWith(TRACE_TEXT_REF) && !anchors.includes(value) &&
         key !== 'content' && key !== 'text' && key !== 'block') return value;
+    // Native images are also present as strings in the parsed payload.
+    // Give their wire representation the same CAS keys across tools and
+    // retries, without reserializing any part of the provider request.
     let parts = [value];
+    if (key === 'wireRequest') {
+      let start = 0;
+      parts = [];
+      for (const match of value.matchAll(/"((?:data:image\/[\w.+-]+;base64,)?[a-zA-Z0-9+/]{512,}={0,2})"/g)) {
+        parts.push(value.slice(start, match.index + 1), match[1]!);
+        start = match.index + match[0].length - 1;
+      }
+      parts.push(value.slice(start));
+    }
     for (const anchor of anchors) {
       if (value === anchor) break;
       if (!value.includes(anchor)) continue;

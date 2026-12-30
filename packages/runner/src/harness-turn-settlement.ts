@@ -40,7 +40,9 @@ import {
 import {
   consumeOneShotCompactHint,
 } from './pi-core/compact.ts';
-import { buildSystemPrompt } from './prompt-builder.ts';
+import { pinBaseline, renderMemoryDelta } from './api-memory.ts';
+import { isPinBaseline, type PinFingerprint } from './pi-core/freeze.ts';
+import { buildSystemPrompt, prepareApiSystemPrompt } from './prompt-builder.ts';
 import { classifySlotFailure, type ClassifiedSlotFailure } from './provider-error-classifier.ts';
 import { isBillingFailure } from '../../harness/src/contracts/failure.ts';
 import { recordAllCooldownSpinAndMaybeBuildAlert } from './rate-limit-spin-guard.ts';
@@ -138,6 +140,7 @@ export function computeHarnessTurnContextTokens(opts: {
 }
 
 export interface InjectedWorldState {
+  pins?: PinFingerprint[];
   frame?: WorldFrame;
   boundary: string;
   sessionId: string | null;
@@ -151,6 +154,7 @@ interface NativeCompactionState {
 }
 
 export interface PersistedWorldSnapshotMeta {
+  pins?: PinFingerprint[];
   frame?: WorldFrame;
   boundary: string;
   sessionId: string | null;
@@ -161,6 +165,7 @@ export interface PersistedWorldSnapshotMeta {
 }
 
 export interface TurnInjectedWorldResult {
+  pins?: PinFingerprint[];
   frame?: WorldFrame;
   boundary: string;
   /** Session ID assumed when skipping injection (`null` for fresh-session prompts). */
@@ -222,6 +227,7 @@ function parsePersistedWorldSnapshot(raw: unknown): PersistedWorldSnapshotMeta |
     sessionId,
     digest,
     frame: parseWorldFrame(obj.frame),
+    ...(isPinBaseline(obj.pins) ? { pins: obj.pins } : {}),
     ...(uncertain ? { uncertain: true } : {}),
     ...(hadNonEmpty ? { hadNonEmpty: true } : {}),
     ...(typeof native?.pending === 'boolean' ? { nativeCompaction: { pending: native.pending, fingerprint } } : {}),
@@ -315,6 +321,7 @@ export function readPriorInjectedWorldFromStore(
           sessionId: ws.sessionId ?? resumeSessionId,
           digest: ws.digest,
           frame: ws.frame,
+          ...(ws.pins ? { pins: ws.pins } : {}),
         },
       };
     }
@@ -327,6 +334,7 @@ export function readPriorInjectedWorldFromStore(
 }
 
 export function buildHarnessTurnPrompts(opts: {
+  controlledPi?: boolean;
   trace?: TurnTrace;
   isDelegate: boolean;
   actor: ActorRecord;
@@ -412,19 +420,21 @@ export function buildHarnessTurnPrompts(opts: {
     hadNonEmpty: Boolean(worldDigest),
   };
 
+  let pins: PinFingerprint[] | undefined;
+  const systemOptions = {
+    actor, model: resolvedModelRaw || actor.model || '', store, env,
+    runtimeMode: isDelegate ? 'delegate' : effectiveNativeRuntimeMode,
+    workerScope: workerMeta.workerScope, sandboxMode: opts.sandboxMode,
+    skillsDirs: nativeOpts.skillsDirs, coreConfigPath: nativeOpts.coreConfigPath,
+  };
   const buildSystemBlock = (): string => {
     const sys = buildSystemPrompt({
-      actor,
-      model: resolvedModelRaw || actor.model || '',
-      store,
-      env,
-      runtimeMode: isDelegate ? 'delegate' : effectiveNativeRuntimeMode,
-      workerScope: workerMeta.workerScope,
-      sandboxMode: opts.sandboxMode,
-      skillsDirs: nativeOpts.skillsDirs,
-      coreConfigPath: nativeOpts.coreConfigPath,
+      ...systemOptions,
       onTruncation: opts.onTruncation,
-      onMemories: data => { if (opts.trace) opts.trace.memories = data; },
+      onMemories: data => {
+        if (opts.trace) opts.trace.memories = data;
+        if (opts.controlledPi) pins = pinBaseline(data);
+      },
     });
     const block = ['<leaf-system-context>', sys, '</leaf-system-context>'].join('\n');
     if (opts.trace) opts.trace.systemPrompt = block;
@@ -667,6 +677,15 @@ export function buildHarnessTurnPrompts(opts: {
       }
     }
 
+    // The RPC session owns its history. Use the same scoped, budgeted pins
+    // as the fresh head, and persist only the fingerprints with this session.
+    if (opts.controlledPi && !pins) {
+      const memories = prepareApiSystemPrompt(systemOptions).memories();
+      pins = pinBaseline(memories);
+      const delta = renderMemoryDelta(prevMatchesSession ? prevWorld?.pins ?? [] : [], pins, memories);
+      if (delta) prompt += '\n\n' + delta;
+    }
+
     // Note: for `isDelegate === true`, `priorNative` is null; inter-turn 65%/80%/90%
     // `compact_hint` and coordinator `shift_rotation` are applied by `augmentDelegateTurnPrompt()`
     // in `harness-turn-runner.ts` using `priorDelegateContextTokens`.
@@ -711,7 +730,7 @@ export function buildHarnessTurnPrompts(opts: {
     prompt,
     buildFreshNativePrompt,
     settleNativeCompaction,
-    getInjectedWorldState: () => ({ ...turnWorldState, ...(nativeCompaction ? { nativeCompaction } : {}) }),
+    getInjectedWorldState: () => ({ ...turnWorldState, ...(pins ? { pins } : {}), ...(nativeCompaction ? { nativeCompaction } : {}) }),
   };
 }
 

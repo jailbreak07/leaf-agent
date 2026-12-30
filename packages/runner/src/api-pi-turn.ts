@@ -20,6 +20,8 @@ export interface ControlledPiTurn {
   items: BoundarySpendAccountingItem[];
   billing: 'local_free' | 'billed';
   checkpointSeq: number;
+  canDispatch?: () => boolean;
+  onStep?: (tokens: number, toolStep: boolean) => void;
   waitForAccounting(): Promise<void>;
 }
 
@@ -42,11 +44,13 @@ export async function runBundledPiTurn(ctx: ApiTurnContext, trace: TurnTrace, pr
     await using proxy = await startControlledProviderProxy({
       route, trace, signal: ctx.turnAbort.signal, socketDir,
       beforeRequest() {
+        if (!controlledPi.canDispatch?.()) return false;
         const blocked = check();
         if (blocked) throw new Error(blocked);
       },
-      async checkpoint(usage, occurredAt) {
-        const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = buildApiStepUsageTelemetry(usage);
+      async checkpoint(usage, occurredAt, toolStep) {
+        const { contextTokens, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = buildApiStepUsageTelemetry(usage);
+        if (contextTokens > 0) controlledPi.onStep?.(contextTokens, toolStep);
         const item: BoundarySpendAccountingItem = {
           accountingId: `acct:${sessionId}:${turnId}:e${leaseEpoch ?? 0}:pi:${items.length + 1}`,
           kind: 'main', inputTokens, outputTokens, costCents: usage.costCents,
@@ -71,10 +75,16 @@ export async function runBundledPiTurn(ctx: ApiTurnContext, trace: TurnTrace, pr
         }
       },
     });
+    const rpcEntry = import.meta.resolve('@earendil-works/pi-coding-agent/rpc-entry');
+    const piRequire = createRequire(rpcEntry);
     const controlledPi: ControlledPiTurn = {
       billing, items, checkpointSeq: 0, waitForAccounting: proxy.waitForAccounting,
-      packageDirs: [path.resolve(fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent/rpc-entry')), '../../..'),
-        path.dirname(createRequire(import.meta.resolve('@earendil-works/pi-coding-agent/rpc-entry')).resolve('jiti/package.json'))],
+      packageDirs: [
+        path.resolve(fileURLToPath(rpcEntry), '../../..'),
+        path.dirname(piRequire.resolve('jiti/package.json')),
+        // Pi's resize worker needs its WASM decoder even for tiny, already validated uploads.
+        path.dirname(piRequire.resolve('@silvia-odwyer/photon-node')),
+      ],
       config: { model: route.endpoint.model, token: proxy.token, baseUrl: proxy.baseUrl, socketPath: proxy.socketPath },
     };
     return await runDelegateTurn({

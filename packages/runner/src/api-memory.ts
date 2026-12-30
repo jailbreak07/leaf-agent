@@ -48,6 +48,13 @@ export function nextApiMemory(
   const pins = pinBaseline(memories);
   const previous = history.findLast(m => m.apiMemory?.boundary === boundary &&
     m.apiMemory.sessionId === sessionId)?.apiMemory?.pins ?? head.pinnedNotes ?? legacyPins(head.system, pins);
+  const content = renderMemoryDelta(previous, pins, memories);
+  if (content) return { role: 'user', content, apiMemory: { boundary, sessionId, pins } };
+}
+
+export function renderMemoryDelta(
+  previous: PinFingerprint[], pins: PinFingerprint[], memories: TraceMemories,
+): string | undefined {
   const old = new Map(previous.map(pin => [pin.id, pin]));
   const changes: string[] = [];
   for (const pin of previous) {
@@ -64,6 +71,5 @@ export function nextApiMemory(
     changes.push(`<${op} id="${escapeXmlAttr(pin.id)}">\n${renderPin(memories.included[index]!)}\n</${op}>`);
   }
   if (!changes.length) return;
-  const content = ['<memory-delta>', ...changes, '</memory-delta>'].join('\n');
-  return { role: 'user', content, apiMemory: { boundary, sessionId, pins } };
+  return ['<memory-delta>', ...changes, '</memory-delta>'].join('\n');
 }

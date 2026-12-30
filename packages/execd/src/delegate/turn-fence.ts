@@ -1,7 +1,8 @@
 import type { ActiveDelegateEntry } from "./provider-registry.ts";
 
 export function isDelegatePreemption(reason: string): boolean {
-	return reason === "user_input_interrupt" || reason === "inbox_interrupt" ||
+	return reason === "worker_compact_session_rotate" || reason === "context_compacted_conflict" ||
+		reason === "user_input_interrupt" || reason === "inbox_interrupt" ||
 		reason === "interrupt" || reason === "turn_lease_expired" || reason === "turn_heartbeat:lease_expired";
 }
 

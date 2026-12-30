@@ -14,6 +14,10 @@ function contentText(content: unknown): string {
   if (!Array.isArray(content)) return content == null ? '' : JSON.stringify(content);
   return content.map(part => {
     const block = record(part);
+    // Keep the normalized transcript readable. The payload and exact wire
+    // body retain the native block, including its original bytes.
+    if (block.type === 'image' || block.type === 'image_url' || block.type === 'input_image' ||
+        String(record(block.inlineData).mimeType).startsWith('image/')) return '[image]';
     return typeof block.text === 'string' ? block.text : JSON.stringify(part);
   }).join('\n');
 }

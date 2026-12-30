@@ -27,8 +27,8 @@ export interface ControlledProviderProxyOptions {
   trace: TurnTrace;
   signal: AbortSignal;
   socketDir?: string;
-  beforeRequest: () => void;
-  checkpoint: (usage: ModelUsage, at: number) => Promise<void>;
+  beforeRequest: () => void | false;
+  checkpoint: (usage: ModelUsage, at: number, toolStep: boolean) => Promise<void>;
 }
 
 export interface ControlledProviderProxyHandle {
@@ -128,8 +128,8 @@ async function dispatch(opts: ControlledProviderProxyOptions, req: http.Incoming
   const attempted = new Set<string>();
   let failure: ProviderHttpError | undefined;
   for (;;) {
-    signal.throwIfAborted();
-    opts.beforeRequest();
+    if (signal.aborted) { res.destroy(); return; }
+    if (opts.beforeRequest() === false) return reject(res, 409, 'Turn no longer active');
     const pool = pooled?.pool;
     let slot;
     try {
@@ -151,6 +151,8 @@ async function dispatch(opts: ControlledProviderProxyOptions, req: http.Incoming
       const target = baseUrl + req.url;
       const guard = await endpoint.resolveFetch(baseUrl);
       await using disposable = guard.disposable;
+      if (signal.aborted) { res.destroy(); return; }
+      if (opts.beforeRequest() === false) return reject(res, 409, 'Turn no longer active');
       const headers = upstreamHeaders(endpoint, req.headers);
       const request = traceProviderRequest(opts.trace, id, payload);
       request.historyAndTools.options = { ...request.historyAndTools.options, wireRequest: bytes.toString('utf8') };
@@ -161,6 +163,12 @@ async function dispatch(opts: ControlledProviderProxyOptions, req: http.Incoming
           method: 'POST', headers, body: bytes as unknown as BodyInit, signal, redirect: 'error',
         });
         await relay(response, res, endpoint, signal, part => { body += part; });
+      } catch (error) {
+        // Intentional turn cancellation is already reported by execd. Drain
+        // partial usage below without replacing its RPC result/session ID.
+        if (!signal.aborted) throw error;
+        res.destroy();
+        return;
       } finally {
         const wireResult = providerWireResult(api, body);
         const usage = endpoint.usage(wireResult.usage);
@@ -170,7 +178,7 @@ async function dispatch(opts: ControlledProviderProxyOptions, req: http.Incoming
           ? 'length' : wireResult.toolCalls.length > 0 || /tool/i.test(wireResult.stopReason ?? '')
             ? 'tool_calls' : 'stop';
         opts.trace.apiResult(request, { text: wireResult.text, toolCalls: wireResult.toolCalls, usage, stopReason });
-        if (usage.inputTokens || usage.outputTokens || usage.rawCostCents) await opts.checkpoint(usage, request.at);
+        if (usage.inputTokens || usage.outputTokens || usage.rawCostCents) await opts.checkpoint(usage, request.at, stopReason === 'tool_calls');
       }
       if (response.ok) {
         if (slot) pool!.markSuccess(slot);
@@ -225,6 +233,9 @@ export async function startControlledProviderProxy(opts: ControlledProviderProxy
     }
     const previous = active;
     const current = (previous ?? Promise.resolve()).catch(() => {}).then(async () => {
+      // A compact may have cancelled the old Pi while it was waiting for
+      // another checkpoint. Its disconnect must not poison the next session.
+      if (disconnected.signal.aborted) return;
       signal.throwIfAborted();
       return dispatch(opts, req, res, bytes, payload, signal);
     });

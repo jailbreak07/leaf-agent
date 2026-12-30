@@ -878,7 +878,9 @@ export async function finalizeHarnessTurnExecution(
         turnSucceeded, sawStepUsage: execOutcome.sawStepUsage, lookupPriorWatermark, runningWatermarks,
       })
     : null;
-  const usage = mainRec?.usage;
+  const usage = params.controlledPi && mainRec && execOutcome.sawStepUsage
+    ? { ...mainRec.usage, contextTokens: execOutcome.lastStepContextTokens }
+    : mainRec?.usage;
   const computedWatermark = mainRec?.computedWatermark;
   const costCents = params.controlledPi?.items.reduce((sum, item) => sum + item.costCents, 0) ?? mainRec?.costCents ?? 0;
   const sessionCumulativeUsage = watermarkSessionId && computedWatermark ? computedWatermark : undefined;
@@ -1010,7 +1012,7 @@ export async function finalizeHarnessTurnExecution(
         ...(world.nativeCompaction ? { nativeCompaction: world.nativeCompaction } : {}),
         ...(uncertain
           ? { digest: null, uncertain: true, ...(!missingBaselineForSession && world.hadNonEmpty ? { hadNonEmpty: true } : {}) }
-          : { digest: world.digest, frame: world.frame }),
+          : { digest: world.digest, frame: world.frame, ...(world.pins ? { pins: world.pins } : {}) }),
       };
     }
     const { tokenCount, meta: assistantMeta } = buildHarnessTurnAssistantPayload({

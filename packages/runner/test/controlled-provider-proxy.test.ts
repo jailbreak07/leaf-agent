@@ -236,6 +236,36 @@ it('rejects invalid capabilities, paths and models, and closes the turn on a fai
   assert.equal(calls, 1);
 });
 
+it('checks the lease again after resolving a provider before sending any request', async () => {
+  let calls = 0, owned = true;
+  const trace = fakeTrace();
+  const route = providerRoute(new PiAiModelProvider({
+    kind: 'openai', api: 'openai-completions', apiKey: '', baseUrl: 'https://provider.invalid/v1', env: {},
+    fetchImpl: async () => {
+      calls++;
+      return new Response('data: [DONE]\n\n');
+    },
+  }), 'model-x');
+  const resolveFetch = route.endpoint.resolveFetch;
+  route.endpoint.resolveFetch = async baseUrl => {
+    const result = await resolveFetch(baseUrl);
+    owned = false;
+    return result;
+  };
+  await using proxy = await startControlledProviderProxy({
+    route, trace: trace as never, signal: new AbortController().signal,
+    beforeRequest: () => owned ? undefined : false,
+    async checkpoint() { assert.fail('a rejected request has no spend'); },
+  });
+  const res = await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST', headers: { authorization: 'Bearer ' + proxy.token },
+    body: JSON.stringify({ model: 'model-x', messages: [] }),
+  });
+  assert.equal(res.status, 409);
+  assert.equal(calls, 0);
+  assert.equal(trace.records.length, 0);
+});
+
 it('withholds credential echoes even across stream chunks and never follows provider redirects', async () => {
   const trace = fakeTrace();
   const key = 'private-' + 'fixture-value';

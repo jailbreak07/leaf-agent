@@ -154,6 +154,7 @@ import {
   flushSpendReconciliationFallback,
   markUnconfirmedFailureSettlement,
   readWorkspaceDbEpoch,
+  verifyAllCompactsSincePreBoundaryAreSelf,
 } from './turn-settlement-core.ts';
 import type { UnconfirmedSpendSessionWatermark } from './unconfirmed-spend-ledger.ts';
 import {
@@ -822,7 +823,7 @@ export async function runHarnessTurn(
         ...(priorRetry.perSeqPrior ? { perSeqPrior: priorRetry.perSeqPrior } : {}),
       })
     : null;
-  const userMessageBlock = inboxPromptParts.join('\n\n');
+  let userMessageBlock = inboxPromptParts.join('\n\n');
     const requestedEffort = params.effort ?? (isDelegate ? delegateExecOpts.effort : undefined) ??
       normalizeAgyEffort(rolePolicy?.effort) ?? normalizeAgyEffort(settings.reasoningEffort) ??
       (isDelegate ? undefined : normalizeAgyEffort(env.LEAF_AGY_EFFORT));
@@ -878,7 +879,7 @@ export async function runHarnessTurn(
             getInjectedWorldState: () => null,
           }
         : buildHarnessTurnPrompts({
-            isDelegate, trace,
+            isDelegate, trace, controlledPi: Boolean(params.controlledPi),
             actor,
             resolvedModelRaw,
             effectiveNativeRuntimeMode,
@@ -1302,7 +1303,7 @@ export async function runHarnessTurn(
       }
 
       if (outerAttemptIndex > 1) params.live?.resetStream();
-      const prepared = prepareAttemptPrompt(localRuntime, suggestCompactHint, forceSwitchedForFailover);
+      let prepared = prepareAttemptPrompt(localRuntime, suggestCompactHint, forceSwitchedForFailover);
       runtimeChanged = prepared.runtimeChanged;
       resumeSessionId = prepared.resumeSessionId;
       getAttemptInjectedWorldState = prepared.getInjectedWorldState;
@@ -1346,7 +1347,6 @@ export async function runHarnessTurn(
         });
       }
 
-      const priorContextTokens = isDelegate ? priorDelegateContextTokens : (priorNative?.lastInputTokens ?? 0);
       if (!isHandshake && !resumeSessionId) clearEmittedCompactHints(compactHintScopeKey);
       const isCompactedInTurnNow = (): boolean => {
         const latest = findLatestCompactId(store, actor.id);
@@ -1370,7 +1370,7 @@ export async function runHarnessTurn(
               isRootActorId,
             });
           });
-      const contextGuard = isHandshake
+      const createContextGuard = () => isHandshake
         ? null
         : createHarnessContextGuard({
             scopeKey: compactHintScopeKey,
@@ -1378,17 +1378,17 @@ export async function runHarnessTurn(
             compactAtTokens,
             ...(priorContextWindowTokens !== undefined ? { contextWindowTokens: priorContextWindowTokens } : {}),
             thresholds: compactThresholds,
-            priorContextTokens,
+            priorContextTokens: isDelegate ? priorDelegateContextTokens : (priorNative?.lastInputTokens ?? 0),
             isCompactedInTurn: isCompactedInTurnNow,
             isEndedByCtxPost: isEndedByCtxPostNow,
-            cutoffOnCompact: actor.kind === 'worker',
+            cutoffOnCompact: actor.kind === 'worker' || Boolean(params.controlledPi),
             cutoffOnCtxPostEnd,
             env,
           });
 
       cleanPostEndCutoffSettled = false;
 
-      const forceFreshSession = Boolean(!resumeSessionId && (priorCompacted || runtimeChanged || continuationChanged));
+      let forceFreshSession = Boolean(!resumeSessionId && (priorCompacted || runtimeChanged || continuationChanged));
       lastSegmentToolCallsCount = undefined;
       lastRetainedDelegateMeta = null;
       const preAttemptSeedCredHash = localRuntime?.seedHomeDir
@@ -1399,7 +1399,8 @@ export async function runHarnessTurn(
           })
         : null;
 
-      {
+      for (;;) {
+        const contextGuard = createContextGuard();
         const segmentStartedAt = Date.now();
         const baseStepBytes = stepCollector.getTotalBytes?.() ?? 0;
         const segmentStepCollector = createTurnStepCollector({ initialBytes: baseStepBytes });
@@ -1493,6 +1494,19 @@ export async function runHarnessTurn(
             await evictOnCompactConflict();
           }
           return dispatchAbort(preDispatchCheck.reason);
+        }
+        if (params.controlledPi) {
+          // The next Pi HTTP request can arrive before the tool_end RPC.
+          // Fence each provider dispatch, including retries, against the lease
+          // and the compact generation used to construct this prompt.
+          params.controlledPi.canDispatch = () => {
+            if (attemptAbort.signal.aborted) return false;
+            const live = verifyPreDispatch();
+            if (live.ok) return true;
+            if (live.reason === 'context_compacted_conflict') attemptAbort.abort(live.reason);
+            else turnAbort.abort(live.reason);
+            return false;
+          };
         }
         const finishPostEnd = observePostEnd?.(watchdog, attemptAbort.signal, attemptContextGuard?.reapAfterPostEnd);
         registerAttemptToolInputBackfill(attemptAbort.signal, (callId, input) => {
@@ -1647,6 +1661,7 @@ export async function runHarnessTurn(
               stepCollector.getSteps().push(...segmentSteps);
             }
           }
+          if (params.controlledPi) params.controlledPi.canDispatch = undefined;
           finishPostEnd?.();
           if (attemptAbort !== turnAbort) {
             turnAbort.signal.removeEventListener('abort', forwardExternalAbort);
@@ -1737,7 +1752,8 @@ export async function runHarnessTurn(
         const dispatch = trace.requests.at(-1);
         if (dispatch && segmentOutcome.primaryText && !dispatch.response) dispatch.response = segmentOutcome.primaryText;
         prepared.settleNativeCompaction?.(segmentOutcome);
-        const cleanCutoff = attemptContextGuard?.wasContextInterrupted() && !effectiveExternalAborted &&
+        const compactFenced = params.controlledPi && attemptAbort.signal.reason === 'context_compacted_conflict';
+        const cleanCutoff = (attemptContextGuard?.wasContextInterrupted() || compactFenced) && !effectiveExternalAborted &&
           !segTimedOut && !segmentOutcome.accountFatal && (segEndedByCtxPost || isCompactedInTurnNow());
         if (cleanCutoff && (segmentOutcome.aborted || segmentOutcome.exitCode !== 0)) {
           segmentOutcome = {
@@ -1748,10 +1764,49 @@ export async function runHarnessTurn(
             exitCode: 0,
           };
         }
+        // A root continues in this lease. Only a compact with its own kernel
+        // receipt may rebase the attempt. A foreign compact goes to conflict
+        // settlement, and workers retain their bounded auto-continue path.
+        if (params.controlledPi && actor.kind === 'root' && !segEndedByCtxPost && !externalAborted &&
+            !segTimedOut && !segAccountFatal && isCompactedInTurnNow()) {
+          const next = runHydrateSnapshot(() => {
+            const snapshot = store.readActorContextSnapshot(actor.id);
+            if (!verifyAllCompactsSincePreBoundaryAreSelf({
+              store, actorId: actor.id, preBoundaryCompactId: compactBoundary,
+              preContextGeneration: preTurnSnapshot?.contextGeneration,
+              targetCompactId: snapshot.compactBoundaryId, observedGeneration: snapshot.contextGeneration,
+              turnId, leaseEpoch: params.leaseEpoch,
+            })) return;
+            return { snapshot, entries: store.view.entries(actor.id, true) };
+          });
+          if (next) {
+            preTurnSnapshot = next.snapshot;
+            actorSyncSeq = preTurnSnapshot.actorVersion;
+            nextViewPos = preTurnSnapshot.viewWatermarkPos + 1;
+            const kept = new Set(next.entries.map(entry => entry.entryId));
+            // --keep may have materialized this very turn's inbox in the
+            // handoff. Neither submit it again nor append a duplicate row.
+            userMessageBlock = inboxPromptParts.filter((_, index) =>
+              !kept.has(`inbox:${actor.id}:${peekedInbox[index]!.seq}`)).join('\n\n');
+            pendingInboxPersist = pendingInboxPersist.filter(entry => !kept.has(entry.id));
+            compactBoundary = preTurnSnapshot.compactBoundaryId;
+            compactSeq = countActorCompacts(store, actor.id);
+            priorDelegateSid = resumeSessionId = preTurnResumeSessionId = null;
+            priorDelegateContextTokens = 0;
+            preTurnSessionCumulative = null;
+            forceFreshSession = true;
+            clearEmittedCompactHints(compactHintScopeKey);
+            clearLiveActorContextTelemetry({ actorId: actor.id, dbPath: telemetryDbPath, turnId, env });
+            prepared = prepareAttemptPrompt(localRuntime, suggestCompactHint, false);
+            getAttemptInjectedWorldState = prepared.getInjectedWorldState;
+            continue;
+          }
+        }
         cleanPostEndCutoffSettled = Boolean(cleanCutoff && postEndCutoffTriggered && segEndedByCtxPost);
         execOutcome = segEndedByCtxPost && !segmentOutcome.endedByCtxPost
           ? { ...segmentOutcome, endedByCtxPost: true }
           : segmentOutcome;
+        break;
       }
       watchdog.dispose();
       stepInterrupt.dispose();

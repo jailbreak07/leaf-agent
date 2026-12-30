@@ -563,7 +563,7 @@ export async function executeDelegateMode(ctx: {
         if (rec.type === 'usage_updated' || rec.type === 'usage') {
           lastUsageEvent = rec;
           foldDelegateEventUsage(rec);
-          if (!rec.stale && !(Array.isArray(rec.agentPath) && rec.agentPath.length)) {
+          if (!params.controlledPi && !rec.stale && !(Array.isArray(rec.agentPath) && rec.agentPath.length)) {
             const u = rec.usage && typeof rec.usage === 'object' ? (rec.usage as Record<string, unknown>) : rec;
             const kind = typeof rec.usageKind === 'string' ? rec.usageKind : (typeof u.usageKind === 'string' ? u.usageKind : undefined);
             const pos = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : undefined;
@@ -664,6 +664,16 @@ export async function executeDelegateMode(ctx: {
             steer = delegateExec.steerDelegate
               ? input => delegateExec.steerDelegate!({ runId, actorId: params.actor.id, ...input })
               : undefined;
+            // Pi reports the whole session (including output) at agent_settled.
+            // The proxy sees each prompt's actual occupancy, including cache reads.
+            if (params.controlledPi) {
+              eventContextWindowTokens = params.controlledPi.config.model.contextWindow;
+              params.controlledPi.onStep = (tokens, toolStep) => {
+                eventSawStepUsage = true;
+                eventLastStepContextTokens = tokens;
+                ctx.onStepContextTokens?.(tokens, undefined, eventContextWindowTokens, toolStep ? steer : undefined);
+              };
+            }
             if (!params.controlledPi) params.trace?.cli(attemptPrompt, delegateModel ?? params.actor.model ?? rawCli, resumeSid ? 'resume' : 'main',
               { imageUrls, effort });
             const rpcRes = await delegateExec.runDelegate({
@@ -696,8 +706,7 @@ export async function executeDelegateMode(ctx: {
               ...(localRuntime ? { runtimeId: localRuntime.id } : {}),
               ...(ctx.expectedEffectiveModel !== undefined ? { expectedEffectiveModel: ctx.expectedEffectiveModel } : {}),
               timeoutMs, stalledToolTimeoutMs: watchdog.stalledToolTimeoutMs, signal: params.turnAbort.signal,
-            }, onDelegateEvent, params.turnAbort.signal);
-            await params.controlledPi?.waitForAccounting();
+            }, onDelegateEvent, params.turnAbort.signal).finally(() => params.controlledPi?.waitForAccounting());
             if (rpcRes.credentialsWritten && localRuntime && ctx.workerLifecycle) {
               await ctx.workerLifecycle.hibernateIdleSlotSessions(localRuntime.id, {
                 excludeActorId: params.actor.id, cliFamily: rawCli,
@@ -726,6 +735,7 @@ export async function executeDelegateMode(ctx: {
             throw rpcErr;
           }
         } finally {
+          if (params.controlledPi) params.controlledPi.onStep = undefined;
           steer = undefined;
           ensureRpcSpawnFallback();
           await runnerProxy.close();
