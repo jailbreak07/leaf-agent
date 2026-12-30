@@ -641,4 +641,3 @@ export async function serializeSyncBatch(
   }
   return { frames, nextCursor: actions[count - 1]!.seq, count, ...(splitBeforeAsync ? { splitBeforeAsync: true } : {}) };
 }
-

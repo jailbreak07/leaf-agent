@@ -413,4 +413,3 @@ export function maybeStopHubTimers(hub: StoreSyncHub): void {
     hub.hasDeferredSync = false;
   }
 }
-

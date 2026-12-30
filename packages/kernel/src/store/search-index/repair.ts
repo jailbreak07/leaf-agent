@@ -131,5 +131,3 @@ export function tryHealCorruptDerivedFts(db: DatabaseSync): boolean {
     healingFtsDbs.delete(db);
   }
 }
-
-

@@ -64,5 +64,3 @@ export function extractMessageMetaIndexText(
 
 const ISSUE_ID_TOKEN_RE = /^I\d+$/i;
 const NOTE_ID_TOKEN_RE = /^note\d+$/i;
-
-

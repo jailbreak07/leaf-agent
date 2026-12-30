@@ -25,4 +25,3 @@ export function reindexRestoredReports(db: DatabaseSync, root: string, paths: st
   }
   if (batch.length) flush();
 }
-

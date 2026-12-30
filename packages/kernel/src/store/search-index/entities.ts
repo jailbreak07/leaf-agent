@@ -136,4 +136,3 @@ export function indexMessageMetaInTx(db: DatabaseSync, row: MessageMetaIndexInpu
 const LEGACY_INBOX_FTS_MAX_CHARS = 8192;
 const LEGACY_MESSAGES_META_FTS_SUMMARY_MAX_CHARS = 4096;
 const LEGACY_MESSAGES_META_FTS_CONTENT_MAX_CHARS = 8192;
-

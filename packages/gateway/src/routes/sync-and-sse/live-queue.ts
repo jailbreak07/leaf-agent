@@ -406,4 +406,3 @@ export function queueLiveDelta(
   }
   return !sub.closed;
 }
-

@@ -291,4 +291,3 @@ function indexDeliverableInTxInner(db: DatabaseSync, row: DeliverableIndexInput)
     stmts.upsertDeliverableFtsMeta?.run(rowid, metaSig);
   }
 }
-

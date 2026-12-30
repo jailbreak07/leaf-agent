@@ -375,4 +375,3 @@ export function sendResetAndClose(
   writeSseChunk(sub, `event: reset\ndata: ${JSON.stringify(payload)}\n\n`);
   sub.cleanup();
 }
-

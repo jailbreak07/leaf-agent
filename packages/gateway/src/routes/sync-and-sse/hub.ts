@@ -352,4 +352,3 @@ export function handleWorkBasisProbeUpdate(update: WorkBasisProbeUpdate): void {
 }
 
 registerWorkBasisChangeListener(handleWorkBasisProbeUpdate);
-
