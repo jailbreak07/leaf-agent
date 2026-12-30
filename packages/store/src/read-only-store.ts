@@ -14,7 +14,7 @@ import {
   traceFilePath,
   type ReadBodyResult,
 } from './cas-ro.ts';
-import { getTableIndexes, hasTable, hasTableColumn, openReadOnlyDb, sqlPlaceholders, prepareInboxQuery } from './db.ts';
+import { forEachChunk, getTableIndexes, hasTable, hasTableColumn, openReadOnlyDb, sqlPlaceholders, prepareInboxQuery } from './db.ts';
 import {
   DEFAULT_PINNED_NOTE_LIMIT,
   listPinnedNotesByScopes,
@@ -67,6 +67,9 @@ export type {
 export const DEFAULT_SOON_WAKEUP_MS = 30 * 60_000;
 export const DEFAULT_CAS_CACHE_MAX_ENTRIES = 256;
 export const DEFAULT_CAS_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+
+const MESSAGE_COLUMNS = 'id, actor_id, turn_id, role, kind, summary, trace_id, token_count, cost_cents, created_at, meta';
+const LEGACY_MESSAGE_ID = /^(?:note|mem)-/i;
 
 function findCandidatesSql(hasActorDueIndex: boolean, hasDeliveredAt = true, excludedCount = 0): string {
   const exclusion = excludedCount ? `AND i.target_actor_id NOT IN (${sqlPlaceholders(excludedCount)})` : '';
@@ -206,21 +209,21 @@ export class ReadOnlyLocalStore {
        ORDER BY seq ASC`,
     );
     this.stmtMsgById = this.db.prepare(
-      `SELECT id, actor_id, turn_id, role, kind, summary, trace_id, token_count, cost_cents, created_at, meta
+      `SELECT ${MESSAGE_COLUMNS}
        FROM messages_meta WHERE id = ?`,
     );
     this.stmtMsgByLegacyId = this.db.prepare(
-      `SELECT id, actor_id, turn_id, role, kind, summary, trace_id, token_count, cost_cents, created_at, meta
+      `SELECT ${MESSAGE_COLUMNS}
        FROM messages_meta
        WHERE kind IN ('note', 'compact') AND json_valid(meta) AND json_extract(meta, '$.legacyId') = ?
        LIMIT 1`,
     );
     this.stmtMsgsByActor = this.db.prepare(
-      `SELECT id, actor_id, turn_id, role, kind, summary, trace_id, token_count, cost_cents, created_at, meta
+      `SELECT ${MESSAGE_COLUMNS}
        FROM messages_meta WHERE actor_id = ? ORDER BY created_at ASC, rowid ASC`,
     );
     this.stmtMsgsRecentByActor = this.db.prepare(
-      `SELECT id, actor_id, turn_id, role, kind, summary, trace_id, token_count, cost_cents, created_at, meta
+      `SELECT ${MESSAGE_COLUMNS}
        FROM messages_meta WHERE actor_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`,
     );
     this.stmtLatestCompactId = this.db.prepare(
@@ -359,6 +362,7 @@ export class ReadOnlyLocalStore {
   };
 
   readonly messages = {
+    prefetch: (ids: ReadonlySet<string>): void => this.prefetchMessages(ids),
     get: (id: string): MessageMetaRecord | undefined => this.getMessage(id),
     listByActor: (actorId: string): MessageMetaRecord[] => this.listMessagesByActor(actorId),
     listRecentByActor: (
@@ -599,7 +603,7 @@ export class ReadOnlyLocalStore {
     params.push(safeLimit);
     const rows = this.db
       .prepare(
-        `SELECT id, actor_id, turn_id, role, kind, summary, trace_id, token_count, cost_cents, created_at, meta
+        `SELECT ${MESSAGE_COLUMNS}
          FROM messages_meta
          WHERE ${clauses.join(' AND ')}
          ORDER BY created_at DESC, rowid DESC
@@ -738,11 +742,40 @@ export class ReadOnlyLocalStore {
     return rows.map(mapInboxRow);
   }
 
+  // Populate only the current snapshot. Readers still walk view order and
+  // share the same records (including negative lookups) across passes.
+  private prefetchMessages(ids: ReadonlySet<string>): void {
+    const cache = this.batchMsgCache;
+    if (!cache) return;
+    forEachChunk([...ids].filter(id => !cache.has(id)), 500, chunk => {
+      this.sqliteReads++;
+      const rows = this.db.prepare(
+        `SELECT ${MESSAGE_COLUMNS} FROM messages_meta WHERE id IN (${sqlPlaceholders(chunk.length)})`,
+      ).all(...chunk) as unknown as MessageRow[];
+      for (const row of rows) cache.set(row.id, mapMessageRow(row));
+      const aliases: string[] = [];
+      for (const id of chunk) {
+        if (cache.has(id)) continue;
+        cache.set(id, undefined);
+        if (LEGACY_MESSAGE_ID.test(id)) aliases.push(id);
+      }
+      if (!aliases.length) return;
+      // Preserve direct-ID precedence and the single lookup's first legacy match.
+      this.sqliteReads++;
+      const legacy = this.db.prepare(
+        `SELECT ${MESSAGE_COLUMNS}, json_extract(meta, '$.legacyId') AS alias
+         FROM messages_meta WHERE kind IN ('note', 'compact') AND json_valid(meta)
+         AND json_extract(meta, '$.legacyId') IN (${sqlPlaceholders(aliases.length)})`,
+      ).all(...aliases) as unknown as (MessageRow & { alias: string })[];
+      for (const row of legacy) if (!cache.get(row.alias)) cache.set(row.alias, mapMessageRow(row));
+    });
+  }
+
   private getMessage(id: string): MessageMetaRecord | undefined {
     if (this.batchMsgCache?.has(id)) return this.batchMsgCache.get(id);
     this.sqliteReads += 1;
     let row = this.stmtMsgById.get(id) as MessageRow | undefined;
-    if (!row && /^(?:note|mem)-/i.test(id)) {
+    if (!row && LEGACY_MESSAGE_ID.test(id)) {
       this.sqliteReads += 1;
       row = this.stmtMsgByLegacyId.get(id) as MessageRow | undefined;
     }

@@ -23,7 +23,10 @@ import {
 import { sendError, sendJson } from '../auth.ts';
 import { isLoopbackAddress } from '../config.ts';
 import { deleteLandedBranch, inspectRemoval, removeWorktreeWithLockRetry } from './issue-diff-cleanup.ts';
-import { checkMergeConflictWithFiles, issueHistory, mergeReview } from './issue-diff-merge.ts';
+import { githubCompareUrl, prepareGithubPr } from './issue-diff-github.ts';
+import {
+  applyReviewLocally, checkMergeConflictWithFiles, issueHistory, MAX_COMMIT_MESSAGE_BYTES, mergeReview,
+} from './issue-diff-merge.ts';
 import { admitAuth, isAllowedLoopbackHostHeader, readJsonBody, type RouteContext, type RouteRequest } from './context.ts';
 import {
   ISSUE_DIFF_GIT_TIMEOUT_MS,
@@ -52,6 +55,7 @@ import {
   type IssueDiffFileStatus,
   type IssueDiffPatchReason,
   type ParsedNumstatEntry,
+  type SquashLanding,
   type VerifiedWorktreeTarget,
 } from './issue-diff-git.ts';
 import {
@@ -212,7 +216,7 @@ function inspectDiscardActorsAndLeases(
   return { ok: true, leasesToRelease, unbindPlans };
 }
 
-async function cleanupLandedBranch(ctx: RouteContext, review: VerifiedWorktreeTarget) {
+async function cleanupLandedBranch(ctx: RouteContext, review: VerifiedWorktreeTarget, squash?: SquashLanding) {
   const { actorId, branch, repoTopLevel } = review;
   if (branch !== `leaf/${actorId}/head` || !ctx.bridge.patchActor) return;
   const rows = queryDiscardWorktreeActorRows(ctx.store.db, actorId);
@@ -227,7 +231,7 @@ async function cleanupLandedBranch(ctx: RouteContext, review: VerifiedWorktreeTa
         canonicalizePathBestEffort(binding.repo) === repoTopLevel)) return;
   }
   if (queryActiveWorktreeLeases(ctx.store.db, Date.now()).some(lease => lease.branch === branch)) return;
-  if (!await deleteLandedBranch(review)) return;
+  if (!await deleteLandedBranch(review, squash)) return;
   // Do not overwrite a new binding acquired during the Git operation.
   const current = queryDiscardWorktreeActorRows(ctx.store.db, actorId).find(row => row.id === actorId);
   if (current?.workspace_json !== owner.workspace_json || current?.work_dir !== owner.work_dir) return;
@@ -238,6 +242,7 @@ async function cleanupLandedBranch(ctx: RouteContext, review: VerifiedWorktreeTa
 async function discardWorktree(
   ctx: RouteContext,
   activeSnapshot: StoredReviewSnapshot & { worktreeReal: string },
+  squash?: SquashLanding,
 ): Promise<'busy' | 'removed' | 'failed'> {
   // Align dirty detection with GET /diff (do not treat .gitignore-ignored files such as
   // materialized .env* / node_modules as uncommitted source edits), while still blocking
@@ -284,7 +289,7 @@ async function discardWorktree(
     activeSnapshot.repoTopLevel, activeSnapshot.worktreeReal, activeSnapshot.head, removal,
   );
   if (!ok) return 'failed';
-  await cleanupLandedBranch(ctx, activeSnapshot).catch(() => {});
+  await cleanupLandedBranch(ctx, activeSnapshot, squash).catch(() => {});
   return 'removed';
 }
 
@@ -453,6 +458,7 @@ export interface IssueDiffReviewSummary {
   partial: boolean;
   workspaceTotals?: IssueDiffTotals;
   sensitiveHiddenCount?: number;
+  githubCompareUrl?: string;
 }
 
 export interface IssueDiffFileEntry {
@@ -700,8 +706,9 @@ async function buildReviewSnapshot(
   controlledRoots: readonly string[],
 ): Promise<StoredReviewSnapshot | null> {
   const merged = Boolean(target.mergedSourceHead);
-  const [countRes, statusRes, workspaceNumstatRes, rawDiffRes, conflictResult, headCommitTsRes] = await Promise.all([
-    runSafeGit(target.repoTopLevel, ['rev-list', '--count', '--end-of-options', `${target.base}..${target.mergedSourceHead ?? target.head}`, '--']),
+  const countHead = target.mode === 'squash' ? target.head : target.mergedSourceHead ?? target.head;
+  const [countRes, statusRes, workspaceNumstatRes, rawDiffRes, conflictResult, headCommitTsRes, githubUrl] = await Promise.all([
+    runSafeGit(target.repoTopLevel, ['rev-list', '--count', '--end-of-options', `${target.base}..${countHead}`, '--']),
     target.worktreeReal
       ? runSafeGit(target.worktreeReal, [
           'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=dirty',
@@ -718,6 +725,7 @@ async function buildReviewSnapshot(
     ], { neutralizeDrivers: true }),
     merged ? Promise.resolve({ state: 'unknown' as const, conflictFiles: undefined }) : checkMergeConflictWithFiles(target),
     merged ? null : runSafeGit(target.repoTopLevel, ['show', '-s', '--no-show-signature', '--format=%ct', '--end-of-options', target.head, '--']),
+    merged || target.base === target.head ? undefined : githubCompareUrl(target),
   ]);
 
   let partial = false;
@@ -743,6 +751,7 @@ async function buildReviewSnapshot(
     target.targetHead,
     merged ? 'merged' : target.worktreeReal ?? 'removed',
     target.target,
+    githubUrl ?? '',
     crypto.createHash('sha256').update(statusRes.stdout).digest('hex'),
     crypto.createHash('sha256').update(workspaceNumstatRes.stdout).digest('hex'),
     `${workspaceNumstatRes.ok ? 'ok' : 'error'}:${workspaceNumstatRes.truncatedBytes ? 'bytes' : ''}${workspaceNumstatRes.truncatedLines ? 'lines' : ''}`,
@@ -941,6 +950,7 @@ async function buildReviewSnapshot(
     partial,
     workspaceTotals: { files: workspaceFilesCount, added: workspaceAdded, deleted: workspaceDeleted },
     sensitiveHiddenCount,
+    ...(githubUrl ? { githubCompareUrl: githubUrl } : {}),
   };
 
   return {
@@ -1056,10 +1066,12 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
   }
 
   const action = req.method === 'POST' ? await readJsonBody(req, ctx.config.maxBodyBytes) : null;
-  if (action && (!reviewId || fileId || typeof action.action !== 'string' || !['path', 'preflight', 'discard', 'merge', 'open-in-editor'].includes(action.action)
-    || Object.keys(action).some(k => !['action', 'confirm', 'cleanup', 'editor'].includes(k))
+  if (action && (!reviewId || fileId || typeof action.action !== 'string' || !['path', 'preflight', 'discard', 'merge', 'open-in-editor', 'apply_local', 'prepare_pr'].includes(action.action)
+    || Object.keys(action).some(k => !['action', 'confirm', 'cleanup', 'editor', 'mode', 'message'].includes(k))
     || (action.editor !== undefined && (action.action !== 'open-in-editor' || typeof action.editor !== 'string' || action.editor.length > 80))
-    || (action.cleanup !== undefined && (action.action !== 'merge' || typeof action.cleanup !== 'boolean')))) {
+    || (action.cleanup !== undefined && (action.action !== 'merge' || typeof action.cleanup !== 'boolean'))
+    || (action.mode !== undefined && (action.action !== 'merge' || (action.mode !== 'merge' && action.mode !== 'squash')))
+    || (action.message !== undefined && (action.action !== 'merge' || typeof action.message !== 'string' || action.message.includes('\0') || Buffer.byteLength(action.message, 'utf8') > MAX_COMMIT_MESSAGE_BYTES)))) {
     sendError(res, 400, 'BAD_REQUEST', 'Invalid review action');
     return true;
   }
@@ -1112,14 +1124,15 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
       const snapshot = builtSnapshots[i];
       if (!snapshot) continue;
       if (verified.mergedSourceHead && partialHistory) snapshot.summary.partial = true;
-      // base === head proves there are no commits outside the target, even
-      // after an untagged fast-forward. Preserve open workspaces and new edits.
-      if (verified.base === verified.head && !snapshot.summary.dirty && (
-        isClosedIssueStatus(existing.status) || merges.some(m =>
-          m.repoCommonDir === verified.repoCommonDir && m.mergedSourceHead === verified.head &&
-          (!m.branch || m.branch === verified.branch)
-        )
-      )) continue;
+      // Squashing preserves no source ancestry. Hide only the exact source
+      // tip of a verified landing, keeping new edits and newer commits visible.
+      if (!verified.mergedSourceHead && !snapshot.summary.dirty) {
+        const inTarget = verified.base === verified.head;
+        if ((inTarget && isClosedIssueStatus(existing.status)) || merges.some(m =>
+          (inTarget || m.mode === 'squash') && m.repoCommonDir === verified.repoCommonDir &&
+          m.mergedSourceHead === verified.head && (!m.branch || m.branch === verified.branch)
+        )) continue;
+      }
 
       storeRegisteredSnapshot(registry, snapshot);
       if (snapshot.summary.state === 'merged') {
@@ -1163,7 +1176,8 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
     return true;
   }
 
-  const allowTargetAdvance = action?.action === 'merge' || action?.action === 'preflight';
+  const allowTargetAdvance = action?.action === 'merge' || action?.action === 'preflight' ||
+    action?.action === 'apply_local' || action?.action === 'prepare_pr';
   const freshness = await verifySnapshotFreshness(
     ctx,
     existing.id,
@@ -1179,7 +1193,7 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
   }
 
   if (action) {
-    if (action.action === 'merge' || action.action === 'open-in-editor') {
+    if (action.action === 'merge' || action.action === 'open-in-editor' || action.action === 'apply_local' || action.action === 'prepare_pr') {
       if (snapshot.repoCommonDir !== path.join(snapshot.repoTopLevel, '.git') ||
           snapshot.repoTopLevel !== fs.realpathSync(snapshot.rawRepo) ||
           !fs.lstatSync(snapshot.repoCommonDir).isDirectory()) {
@@ -1221,20 +1235,24 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
         };
         const mergeResult = snapshot.summary.dirty
           ? { ok: false as const, reason: 'constraint' as const }
-          : await mergeReview(ctx, existing.id, mergeTarget);
+          : await mergeReview(ctx, existing.id, mergeTarget, {
+              mode: action.mode === 'squash' ? 'squash' : 'merge',
+              message: typeof action.message === 'string' ? action.message : undefined,
+            });
         if (!mergeResult.ok) {
           if (mergeResult.reason === 'conflict' && mergeResult.conflictFiles?.length) mergeConflictFiles = mergeResult.conflictFiles;
           return mergeResult.reason;
         }
-        if (snapshot.worktreeRemoved) await cleanupLandedBranch(ctx, mergeTarget).catch(() => {});
+        if (snapshot.worktreeRemoved) await cleanupLandedBranch(ctx, mergeTarget, mergeResult.squash).catch(() => {});
         if (!action.cleanup || !snapshot.worktreeReal) return 'merged';
         try {
           const actor = queryIssueWorktreeActors(ctx, existing.id, existing.assignee_id).find(a => a.id === snapshot.actorId);
           const current = actor && await verifyActorWorktree(actor, roots, ctx.env ?? process.env, { bypassCache: true });
-          if (!current || current.head !== snapshot.head || current.base !== current.head ||
+          if (!current || current.head !== snapshot.head || current.target !== snapshot.target ||
+              (mergeResult.squash ? current.targetHead !== mergeResult.squash.head : current.base !== current.head) ||
               current.branch !== snapshot.branch || current.repoCommonDir !== snapshot.repoCommonDir ||
               current.worktreeReal !== snapshot.worktreeReal) return 'busy';
-          return await discardWorktree(ctx, { ...snapshot, worktreeReal: snapshot.worktreeReal });
+          return await discardWorktree(ctx, { ...snapshot, worktreeReal: snapshot.worktreeReal }, mergeResult.squash);
         } catch {
           return 'failed';
         }
@@ -1258,6 +1276,29 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
       } else {
         deleteRegisteredSnapshot(registry, reviewId);
         sendJson(res, 200, { ok: true, ...(action.cleanup ? { removed: outcome === 'removed' } : {}) });
+      }
+    } else if (action.action === 'apply_local' || action.action === 'prepare_pr') {
+      const push = action.action === 'prepare_pr';
+      const outcome = await withGitWorktreeLockOnCommonDir(snapshot.repoCommonDir, `gateway.issue-diff.${action.action}`, async () => {
+        const roots = collectControlledRepoRoots(ctx).controlledRoots;
+        const locked = await verifySnapshotFreshness(ctx, existing.id, existing.assignee_id, snapshot, roots, {
+          bypassCache: true, allowTargetAdvance: true,
+        });
+        if (!locked.ok || !locked.verified) return { ok: false as const, reason: 'stale' as const };
+        if (push) return prepareGithubPr(locked.verified, snapshot.summary.githubCompareUrl, ctx.env ?? process.env);
+        return applyReviewLocally(locked.verified);
+      }).catch(() => ({ ok: false as const, reason: push ? 'push' as const : 'constraint' as const }));
+      if (outcome.ok) {
+        sendJson(res, 200, outcome);
+      } else if (outcome.reason === 'stale') {
+        deleteRegisteredSnapshot(registry, reviewId);
+        sendError(res, 409, 'STALE_SNAPSHOT', 'Diff snapshot is stale; please refresh');
+      } else if (outcome.reason === 'push') {
+        sendError(res, 502, 'GITHUB_PUSH_FAILED', '推送远端分支失败，请检查本机 Git 远端权限');
+      } else if (outcome.reason === 'conflict') {
+        sendError(res, 409, 'APPLY_LOCAL_CONFLICT', '本地工作区存在冲突改动，未能自动应用，请先处理冲突文件');
+      } else {
+        sendError(res, 409, 'APPLY_LOCAL_FAILED', '操作失败，请刷新重试', { reason: outcome.reason });
       }
     } else if (action.action === 'preflight') {
       const target = freshness.verified ? { ...snapshot, targetHead: freshness.verified.targetHead } : snapshot;

@@ -4,7 +4,7 @@ import path from 'node:path';
 import {
   buildSafeGitEnv, HARDENED_GIT_PREFIX_ARGS, removeDirViaAtomicTrash, resolveTrustedGitBinary,
 } from '../../../platform/src/index.ts';
-import { REVIEW_STATUS_ARGS, runSafeGit, type VerifiedWorktreeTarget } from './issue-diff-git.ts';
+import { matchesSquashCommit, REVIEW_STATUS_ARGS, runSafeGit, type SquashLanding, type VerifiedWorktreeTarget } from './issue-diff-git.ts';
 
 const REMOVE_TIMEOUT_MS = 60_000;
 const MAX_RETRIES = 4;
@@ -93,9 +93,11 @@ export async function removeWorktreeWithLockRetry(
 // The caller holds the common-dir lock. Verify both tips in one transaction:
 // a concurrent target reset or new source commit must preserve the branch.
 export async function deleteLandedBranch(
-  { repoTopLevel: repo, branch, target, head, actorId }: VerifiedWorktreeTarget,
+  { repoTopLevel: repo, branch, target, head, actorId }: Pick<VerifiedWorktreeTarget, 'repoTopLevel' | 'branch' | 'target' | 'head' | 'actorId'>,
+  squash?: SquashLanding,
 ): Promise<boolean> {
   if (branch !== `leaf/${actorId}/head` || branch === target || !/^[\w.-]+$/.test(actorId)) return false;
+  if (squash && (squash.mergedSourceHead !== head || !await matchesSquashCommit(repo, squash))) return false;
   const ref = 'refs/heads/' + branch;
   const targetRef = 'refs/heads/' + target;
   const row = await runSafeGit(repo, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)', ref]);
@@ -103,7 +105,7 @@ export async function deleteLandedBranch(
   const tip = await runSafeGit(repo, ['rev-parse', '--verify', '--end-of-options', targetRef + '^{commit}']);
   const oid = tip.stdout.toString().trim();
   if (!tip.ok || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(oid) ||
-      !(await runSafeGit(repo, ['--no-replace-objects', 'merge-base', '--is-ancestor', head, oid])).ok) return false;
+      !(await runSafeGit(repo, ['--no-replace-objects', 'merge-base', '--is-ancestor', squash?.head ?? head, oid])).ok) return false;
   return new Promise(resolve => {
     const child = execFile(resolveTrustedGitBinary(), [
       ...HARDENED_GIT_PREFIX_ARGS, 'update-ref', '--no-deref', '--stdin', '-z',

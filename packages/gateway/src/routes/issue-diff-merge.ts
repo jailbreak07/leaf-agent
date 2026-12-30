@@ -1,8 +1,10 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   isForbiddenUploadRootPath, isSensitiveFilePath, parseActorWorkspaceBindingJson,
 } from '../../../platform/src/index.ts';
+import { assertSafeGitPatch, GIT_SYNC_MAX_PATCH_BYTES } from '../../../node/src/index.ts';
 import { resolveDbDir } from '../config.ts';
 import type { RouteContext } from './context.ts';
 import { createReviewCommit } from './issue-diff-commit.ts';
@@ -11,10 +13,14 @@ import {
   collectAuthorizedEnclosingRepoRoots,
   findIssueMerges,
   isControlledGitRepo,
+  isDiffPathBytesSensitive,
+  matchesSquashCommit,
+  parseGitDiffRawZ,
   resolveEnclosingGitRepoTopLevelSync,
   REVIEW_STATUS_ARGS,
   runSafeGit,
   type CandidateActorWorktreeRow,
+  type SquashLanding,
   type VerifiedWorktreeTarget,
 } from './issue-diff-git.ts';
 import { readBoundedRegularFileNoFollow, writeUploadPart } from './upload-io.ts';
@@ -26,7 +32,9 @@ const MAX_ANCESTOR_CACHE_ENTRIES = 1_024;
 const HISTORY_CONCURRENCY = 4;
 type Landing = Pick<VerifiedWorktreeTarget, 'actorId' | 'branch' | 'target' | 'base' | 'head' | 'repoTopLevel'> & {
   mergedSourceHead: string;
-};
+} & ({ mode?: 'merge' } | ({ mode: 'squash' } & SquashLanding));
+
+export const MAX_COMMIT_MESSAGE_BYTES = 4 * 1024;
 
 const ancestorCache = new Map<string, boolean>();
 const ISSUE_HISTORY_CACHE_MAX = 256;
@@ -129,7 +137,9 @@ async function readLandings(ctx: RouteContext, issueId: string): Promise<Landing
   const rows: Landing[] = JSON.parse(result.data.toString());
   return rows.slice(0, MAX_MERGES).filter(row =>
     row && [row.actorId, row.branch, row.target, row.repoTopLevel].every(s => typeof s === 'string') &&
-    [row.base, row.head, row.mergedSourceHead].every(s => typeof s === 'string' && OID.test(s)));
+    [row.base, row.head, row.mergedSourceHead].every(s => typeof s === 'string' && OID.test(s)) &&
+    (row.mode === undefined || row.mode === 'merge' || row.mode === 'squash') &&
+    (row.mode !== 'squash' || (typeof row.squashTree === 'string' && OID.test(row.squashTree))));
 }
 
 function isMainCheckout(repo: string, roots: readonly string[], enclosingRepoRoots?: ReadonlySet<string>) {
@@ -232,12 +242,11 @@ export async function issueHistory(
     if (!isMainCheckout(repo, roots, enclosingRepoRoots)) return null;
     const repoHead = await getRepoHead(repo);
     if (!repoHead) return null;
-    const [inHead, baseOk, sourceOk] = await Promise.all([
-      ancestor(repo, row.head, repoHead.headOid),
-      ancestor(repo, row.base, row.head),
-      ancestor(repo, row.mergedSourceHead, row.head),
-    ]);
-    return inHead && baseOk && sourceOk ? historicalTarget(row) : null;
+    const checks = row.mode === 'squash'
+      ? [matchesSquashCommit(repo, row)]
+      : [ancestor(repo, row.base, row.head), ancestor(repo, row.mergedSourceHead, row.head)];
+    checks.push(ancestor(repo, row.head, repoHead.headOid));
+    return (await Promise.all(checks)).every(Boolean) ? historicalTarget(row) : null;
   });
 
   const reflogRepos = branches.size ? [...repos].slice(0, 8) : [];
@@ -323,11 +332,16 @@ async function checkedOut(repo: string, target: string, head: string) {
   return Boolean(resolved && resolved.targetRef === 'refs/heads/' + target && resolved.headOid === head);
 }
 
+function operationInProgress(repoCommonDir: string) {
+  return ['MERGE_HEAD', 'REVERT_HEAD', 'CHERRY_PICK_HEAD', 'rebase-apply', 'rebase-merge', 'sequencer', 'BISECT_START']
+    .some(name => fs.existsSync(path.join(repoCommonDir, name)));
+}
+
 // Called under the shared worktree lock. Compute a divergent merge without
 // touching the index. The only checkout operation is a fast-forward to a
 // pinned object, never a merge of a mutable client-supplied ref.
 export type MergeReviewResult =
-  | { ok: true }
+  | { ok: true; squash?: SquashLanding }
   | { ok: false; reason: 'invalid' | 'target-branch' | 'dirty' | 'constraint' | 'conflict' | 'identity' | 'signing'; conflictFiles?: string[] };
 
 const SAFE_CONFLICT_PATH_RE = /^(?![A-Za-z]:[\\/])(?![\\/])(?!.*(?:^|[\\/])\.\.(?:[\\/]|$))[^\x00-\x1f\x7f]+$/;
@@ -365,14 +379,19 @@ export async function checkMergeConflictWithFiles(
   return conflictFiles.length ? { state, conflictFiles } : { state };
 }
 
-export async function mergeReview(ctx: RouteContext, issueId: string, review: VerifiedWorktreeTarget): Promise<MergeReviewResult> {
+export async function mergeReview(
+  ctx: RouteContext,
+  issueId: string,
+  review: VerifiedWorktreeTarget,
+  opts: { mode?: 'merge' | 'squash'; message?: string } = {},
+): Promise<MergeReviewResult> {
   const { repoTopLevel: repo, repoCommonDir, worktreeReal, branch, actorId, target, targetHead, head } = review;
+  const mode = opts.mode ?? 'merge';
   if (!/^I\d+$/.test(issueId) || repoCommonDir !== path.join(repo, '.git') || review.base === head) {
     return { ok: false, reason: 'invalid' };
   }
   if (!await checkedOut(repo, target, targetHead)) return { ok: false, reason: 'target-branch' };
-  if (['MERGE_HEAD', 'REVERT_HEAD', 'CHERRY_PICK_HEAD', 'rebase-apply', 'rebase-merge', 'sequencer', 'BISECT_START']
-    .some(name => fs.existsSync(path.join(repoCommonDir, name)))) return { ok: false, reason: 'constraint' };
+  if (operationInProgress(repoCommonDir)) return { ok: false, reason: 'constraint' };
   // Branch mergeoptions can override strategy or enable autostash, so decline them.
   const config = await runSafeGit(repo, [
     'config', '--includes', '--name-only', '--get-regexp', '^branch\\..*\\.mergeoptions$',
@@ -393,23 +412,31 @@ export async function mergeReview(ctx: RouteContext, issueId: string, review: Ve
       return { ok: false, reason: 'constraint' };
     }
     destination = tree;
+  } else if (mode === 'squash') {
+    const tree = await runSafeGit(repo, ['rev-parse', '--verify', '--end-of-options', `${head}^{tree}`]);
+    if (!tree.ok || !OID.test(tree.stdout.toString('utf8').trim())) return { ok: false, reason: 'constraint' };
+    destination = tree.stdout.toString('utf8').trim();
   }
   // Use the actual result tree so a divergent merge's directory renames
   // cannot hide a collision. Disable rename detection to include both paths.
   const changes = await runSafeGit(repo, [
     'diff', '--no-renames', '--name-only', '-z', '--no-ext-diff', '--no-textconv', targetHead, destination, '--',
   ]);
-  if (!changes.ok || changes.truncatedBytes) return { ok: false, reason: 'constraint' };
+  if (!changes.ok || changes.truncatedBytes || (mode === 'squash' && !changes.stdout.length)) return { ok: false, reason: 'constraint' };
   const incoming = new Set(changes.stdout.toString('latin1').split('\0').filter(Boolean));
   if (!await cleanTree(repo, incoming)) return { ok: false, reason: 'dirty' };
   let landed = head;
-  if (review.base !== targetHead) {
-    const commit = await createReviewCommit(repo, destination, targetHead, head, ctx.env ?? process.env);
+  if (review.base !== targetHead || mode === 'squash') {
+    const commit = await createReviewCommit(repo, destination, targetHead, head, ctx.env ?? process.env, {
+      mode,
+      message: opts.message,
+    });
     if (!commit.ok) return commit;
     landed = commit.oid;
     if (!OID.test(landed)) return { ok: false, reason: 'constraint' };
   }
-  const row: Landing = { repoTopLevel: repo, actorId, branch, target, base: targetHead, head: landed, mergedSourceHead: head };
+  const coordinates = { repoTopLevel: repo, actorId, branch, target, base: targetHead, head: landed, mergedSourceHead: head };
+  const row: Landing = mode === 'squash' ? { ...coordinates, mode, squashTree: destination } : coordinates;
   const previous = await readLandings(ctx, issueId);
   const save = async (rows: Landing[]) => {
     const data = JSON.stringify(rows);
@@ -436,5 +463,64 @@ export async function mergeReview(ctx: RouteContext, issueId: string, review: Ve
     await save(previous).catch(() => {});
     return { ok: false, reason: 'constraint' };
   }
-  return { ok: true };
+  return { ok: true, squash: row.mode === 'squash' ? row : undefined };
+}
+
+export type ApplyLocalResult =
+  | { ok: true }
+  | { ok: false; reason: 'invalid' | 'target-branch' | 'conflict' | 'sensitive' | 'constraint' };
+
+/** Apply a reviewed commit range into the main checkout without creating a commit. */
+export async function applyReviewLocally(
+  review: Pick<VerifiedWorktreeTarget, 'repoTopLevel' | 'repoCommonDir' | 'base' | 'head' | 'target' | 'targetHead'>,
+): Promise<ApplyLocalResult> {
+  const { repoTopLevel: repo, repoCommonDir, base, head, target, targetHead } = review;
+  if (repoCommonDir !== path.join(repo, '.git') || !OID.test(base) || !OID.test(head) || base === head ||
+      !OID.test(targetHead)) return { ok: false, reason: 'invalid' };
+  if (!await checkedOut(repo, target, targetHead)) return { ok: false, reason: 'target-branch' };
+
+  if (operationInProgress(repoCommonDir)) return { ok: false, reason: 'constraint' };
+  // List both sides of renames using raw paths, including names that Git
+  // would quote or that cannot be round-tripped through a JS string.
+  const range = ['--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', base, head, '--'];
+  const raw = await runSafeGit(repo, ['diff', '--raw', '-z', ...range], { neutralizeDrivers: true });
+  if (!raw.ok || raw.truncatedBytes) return { ok: false, reason: 'constraint' };
+  const entries = parseGitDiffRawZ(raw.stdout);
+  if (!entries.length) return { ok: false, reason: 'invalid' };
+  for (const entry of entries) {
+    if (isDiffPathBytesSensitive(entry.pathBytes)) return { ok: false, reason: 'sensitive' };
+    if (![entry.oldMode, entry.newMode].every(mode => ['000000', '100644', '100755'].includes(mode))) {
+      return { ok: false, reason: 'constraint' };
+    }
+  }
+  const patch = await runSafeGit(repo, [
+    'diff', '--binary', '--src-prefix=a/', '--dst-prefix=b/', ...range,
+  ], { timeoutMs: 30_000, maxBytes: GIT_SYNC_MAX_PATCH_BYTES, neutralizeDrivers: true });
+  if (!patch.ok || patch.truncatedBytes || patch.truncatedLines) return { ok: false, reason: 'constraint' };
+  if (!patch.stdout.length) return { ok: false, reason: 'invalid' };
+  try {
+    assertSafeGitPatch(patch.stdout, repo);
+  } catch {
+    return { ok: false, reason: 'sensitive' };
+  }
+
+  const tempRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'leaf-apply-'));
+  try {
+    const patchFile = path.join(tempRoot, 'review.patch');
+    await fs.promises.writeFile(patchFile, patch.stdout, { mode: 0o600 });
+    const apply = (...flags: string[]) => runSafeGit(repo, [
+      '-c', 'apply.ignoreWhitespace=no', 'apply', ...flags, '--binary', '--whitespace=nowarn', '--', patchFile,
+    ], { timeoutMs: 30_000, neutralizeDrivers: true });
+    // Check the index independently. A file removed from the index may still
+    // exist as an untracked file that a plain working-tree apply would edit.
+    if (!(await apply('--check', '--cached')).ok || !(await apply('--check')).ok) {
+      return { ok: false, reason: 'conflict' };
+    }
+    if (!await checkedOut(repo, target, targetHead) || operationInProgress(repoCommonDir)) {
+      return { ok: false, reason: 'constraint' };
+    }
+    return (await apply()).ok ? { ok: true } : { ok: false, reason: 'constraint' };
+  } finally {
+    await fs.promises.rm(tempRoot, { recursive: true, force: true }).catch(() => {});
+  }
 }

@@ -199,8 +199,16 @@ describe("L2 architecture guardrail self-tests (scripts/check-arch.mjs)", () => 
 			expect(summary.preloadedJs).toHaveLength(3);
 			// Check transitive imports too. An eager dependency can pull a lazy
 			// chunk into chat even without a modulepreload tag.
-			for (const name of ["MarkdownView", "markdown-vendor", "RuntimeOptions", "FrameHost", "artifact-host-inject", "NodePairingSection", "LocalToolsImportWizard"]) {
+			for (const name of ["MarkdownView", "markdown-vendor", "RuntimeOptions", "FrameHost", "artifact-host-inject", "NodePairingSection", "LocalToolsImportWizard", "desktop-contracts"]) {
 				expect(summary.firstScreenClosureJs.some(file => file.startsWith(name + "-")), name).toBe(false);
+			}
+			// RUM contains route templates for redaction. Check actual command and
+			// request targets instead of treating telemetry labels as dependencies.
+			for (const file of summary.firstScreenClosureJs) {
+				const js = fs.readFileSync(path.join(REPO_ROOT, "dist/assets", file), "utf8");
+				for (const target of ["leaf_desktop_scan_local_tools", "/api/nodes/pair/start", "/api/onboarding/local-tools"]) {
+					expect(js.includes(target), `${file} contains ${target}`).toBe(false);
+				}
 			}
 		}
 

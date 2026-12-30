@@ -823,15 +823,26 @@ const MAX_REDACT_VALUE_DEPTH = 32;
  * Cookie/Set-Cookie/Authorization headers and secret-named keys) inside JSON-compatible values
  * without breaking JSON serialization or mutating non-secret structured metadata.
  */
-export function redactSecretValue<T>(value: T, depth = 0, seen: WeakSet<object> = new WeakSet()): T {
-  if (typeof value === 'string') return redactSecrets(value) as T;
+export function redactSecretValue<T>(
+  value: T,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet(),
+  stringMemo?: Map<string, string>,
+): T {
+  if (typeof value === 'string') {
+    const cached = stringMemo?.get(value);
+    if (cached !== undefined) return cached as T;
+    const redacted = redactSecrets(value);
+    stringMemo?.set(value, redacted);
+    return redacted as T;
+  }
   if (value === null || value === undefined || typeof value !== 'object') return value;
   if (depth >= MAX_REDACT_VALUE_DEPTH) return '[REDACTED_DEPTH_LIMIT]' as T;
   if (seen.has(value)) return '[REDACTED_CIRCULAR]' as T;
   seen.add(value);
 
   if (Array.isArray(value)) {
-    return value.map((item) => redactSecretValue(item, depth + 1, seen)) as T;
+    return value.map((item) => redactSecretValue(item, depth + 1, seen, stringMemo)) as T;
   }
 
   const out: Record<string, unknown> = {};
@@ -841,10 +852,10 @@ export function redactSecretValue<T>(value: T, depth = 0, seen: WeakSet<object> 
         out[k] = redactCookieObjectValue(v);
       } else if (Array.isArray(v)) {
         out[k] = v.map((item) =>
-          typeof item === 'string' ? redactCookieObjectValue(item) : redactSecretValue(item, depth + 1, seen),
+          typeof item === 'string' ? redactCookieObjectValue(item) : redactSecretValue(item, depth + 1, seen, stringMemo),
         );
       } else {
-        out[k] = redactSecretValue(v, depth + 1, seen);
+        out[k] = redactSecretValue(v, depth + 1, seen, stringMemo);
       }
     } else if (isAuthorizationHeaderKey(k) && typeof v === 'string') {
       const prefix = `${k}: `;
@@ -859,7 +870,7 @@ export function redactSecretValue<T>(value: T, depth = 0, seen: WeakSet<object> 
     ) {
       out[k] = '[REDACTED]';
     } else {
-      out[k] = redactSecretValue(v, depth + 1, seen);
+      out[k] = redactSecretValue(v, depth + 1, seen, stringMemo);
     }
   }
   return out as T;

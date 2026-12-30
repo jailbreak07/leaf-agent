@@ -203,9 +203,12 @@ export async function writeTraceBlobAtomicAsync(
   tracesDir: string,
   content: string | Buffer,
   now: number = Date.now(),
+  knownSha256?: string,
 ): Promise<WrittenTraceBlob> {
   const buf = typeof content === 'string' ? Buffer.from(redactSecrets(content), 'utf8') : content;
-  const written = await writeBlobAtomicAsync(tracesDir, buf, now);
+  const written = await writeBlobAtomicAsync(
+    tracesDir, buf, now, typeof content === 'string' ? undefined : knownSha256,
+  );
   return {
     sha256: written.sha256,
     bytes: buf.byteLength,
@@ -220,8 +223,11 @@ async function writeBlobAtomicAsync(
   tracesDir: string,
   contentBuf: Buffer,
   now: number = Date.now(),
+  knownSha256?: string,
 ): Promise<{ sha256: string; compressedBytes: number; blobPath: string; deduplicated: boolean }> {
-  const sha256 = crypto.createHash('sha256').update(contentBuf).digest('hex');
+  // Callers that already hashed an immutable buffer can carry the digest
+  // through. The default still computes it here for all existing callers.
+  const sha256 = knownSha256 ?? crypto.createHash('sha256').update(contentBuf).digest('hex');
   const blobPath = getTraceBlobPath(tracesDir, sha256);
 
   try {

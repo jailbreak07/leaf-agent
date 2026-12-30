@@ -15,7 +15,7 @@ import {
   openKernelDb,
   type KernelDb,
 } from '../../kernel/src/index.ts';
-import { inspectRemoval, removeWorktreeWithLockRetry } from '../src/routes/issue-diff-cleanup.ts';
+import { deleteLandedBranch, inspectRemoval, removeWorktreeWithLockRetry } from '../src/routes/issue-diff-cleanup.ts';
 import { removeDirViaAtomicTrash, runHardenedGit } from '../../platform/src/index.ts';
 import { createTurnStepCollector } from '../../runner/src/harness-turn-helpers.ts';
 import { startGateway, type GatewayServer } from '../src/index.ts';
@@ -43,6 +43,7 @@ import {
   redactDiffPatch,
   openEditor,
 } from '../src/routes/issue-diff.ts';
+import { githubCompareUrl, parseGithubRemoteUrl } from '../src/routes/issue-diff-github.ts';
 
 describe('issue diff editor launcher', () => {
   it('selects a requested installed editor and passes the worktree as an argument array', async () => {
@@ -199,6 +200,11 @@ describe('Owner-only read-only GET /api/issues/:id/diff functional, security & t
   const editorToken = 'editor-token-i3827';
 
   const ownerHeaders = { Authorization: `Bearer ${ownerPassphrase}` };
+  const reviewEnv = () => ({
+    ...process.env, GIT_CONFIG_GLOBAL: path.join(tmpDir, 'gitconfig'),
+    // Never contact a real remote. The PR test provides a local receive-pack transport.
+    GIT_SSH_COMMAND: `sh "${path.join(tmpDir, 'review-ssh.sh')}"`,
+  });
   const editorHeaders = { Authorization: `Bearer ${editorToken}` };
 
   before(async () => {
@@ -232,7 +238,7 @@ describe('Owner-only read-only GET /api/issues/:id/diff functional, security & t
       socketPath,
       requireAuth: true,
       authPassphrase: ownerPassphrase,
-      env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(tmpDir, 'gitconfig') },
+      env: reviewEnv(),
       editorToken,
       workFileRoots: [path.join(tmpDir, 'workspace')],
     });
@@ -940,7 +946,7 @@ describe('Owner-only read-only GET /api/issues/:id/diff functional, security & t
   it('fast-forwards the reviewed range, optionally cleans up and replays after actor, reflog and Gateway restart', async () => {
     const { wt, branch, id, issueId, base, head, url, list, post } = await actionFixture();
     const [review] = await list();
-    for (const action of ['merge', 'open-in-editor']) {
+    for (const action of ['merge', 'open-in-editor', 'apply_local', 'prepare_pr']) {
       assert.equal((await post(review, action, {}, editorHeaders)).status, 403);
       assert.equal((await post(review, action, { path: uncontrolledRepoDir })).status, 400);
     }
@@ -973,7 +979,8 @@ describe('Owner-only read-only GET /api/issues/:id/diff functional, security & t
     gw = await startGateway({
       host: '127.0.0.1', port: 0, stateDbPath: path.join(tmpDir, 'state.db'), tracesDir: path.join(tmpDir, 'traces'),
       socketPath: path.join(tmpDir, 'kernel.sock'), requireAuth: true, authPassphrase: ownerPassphrase,
-      env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(tmpDir, 'gitconfig') },
+      env: reviewEnv(),
+      editorToken,
       workFileRoots: [path.join(tmpDir, 'workspace')],
     });
     baseUrl = gw.address().url;
@@ -987,6 +994,203 @@ describe('Owner-only read-only GET /api/issues/:id/diff functional, security & t
     git(repoDir, ['switch', '-c', 'other', base]);
     assert.equal((await fetchJson(detailUrl, ownerHeaders)).status, 409);
     assert.deepEqual(await list(), []);
+  });
+
+  it('squashes reviewed commits into one commit with the configured identity and cleans the source branch', async () => {
+    const { wt, branch, base, head, list, post } = await actionFixture();
+    const [review] = await list();
+    const response = await post(review, 'merge', {
+      mode: 'squash', message: 'Ship reviewed work', cleanup: true, confirm: branch,
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    const landed = git(repoDir, ['rev-parse', 'HEAD']);
+    assert.notEqual(landed, head);
+    assert.equal(git(repoDir, ['log', '-1', '--format=%P']), base);
+    assert.equal(git(repoDir, ['log', '-1', '--format=%s']), 'Ship reviewed work');
+    assert.equal(git(repoDir, ['log', '-1', '--format=%an <%ae>']), 'Test Author <test@example.com>');
+    assert.equal(git(repoDir, ['rev-parse', 'HEAD^{tree}']), git(repoDir, ['rev-parse', head + '^{tree}']));
+    assert.equal(git(repoDir, ['branch', '--list', branch]), '');
+    assert.equal(fs.existsSync(wt), false);
+    const [historical] = await list();
+    assert.equal(historical.state, 'merged');
+    assert.equal(historical.head, landed);
+    assert.equal(historical.commits, 1);
+  });
+
+  it('preserves the source branch when squash cleanup sees a different tree, source tip or target ancestry', async () => {
+    const { wt, base, head, branch, list, post } = await actionFixture();
+    const [review] = await list();
+    assert.equal((await post(review, 'merge', { mode: 'squash' })).status, 200);
+    git(repoDir, ['worktree', 'remove', wt]);
+    const target = { ...review, repoTopLevel: repoDir };
+    const squash = {
+      head: git(repoDir, ['rev-parse', 'HEAD']), base, mergedSourceHead: head,
+      squashTree: git(repoDir, ['rev-parse', 'HEAD^{tree}']),
+    };
+    assert.equal(await deleteLandedBranch(target, { ...squash, squashTree: git(repoDir, ['rev-parse', base + '^{tree}']) }), false);
+    const next = git(repoDir, ['commit-tree', squash.squashTree, '-p', head, '-m', 'follow-up']);
+    git(repoDir, ['update-ref', 'refs/heads/' + branch, next, head]);
+    assert.equal(await deleteLandedBranch(target, squash), false);
+    assert.equal(git(repoDir, ['rev-parse', branch]), next);
+    git(repoDir, ['update-ref', 'refs/heads/' + branch, head, next]);
+    git(repoDir, ['switch', '-c', 'separate', base]);
+    git(repoDir, ['update-ref', 'refs/heads/main', base, squash.head]);
+    assert.equal(await deleteLandedBranch(target, squash), false);
+    assert.equal(git(repoDir, ['rev-parse', branch]), head);
+  });
+
+  it('signs a divergent squash, preserves target edits and hides only the landed tip without cleanup', async t => {
+    try {
+      execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', path.join(tmpDir, 'review-key')]);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return t.skip('ssh-keygen unavailable');
+      throw error;
+    }
+    const { wt, branch, head, list, post } = await actionFixture();
+    const [review] = await list();
+    fs.writeFileSync(path.join(repoDir, 'independent'), 'target\n');
+    git(repoDir, ['add', 'independent']);
+    git(repoDir, ['commit', '-m', 'independent']);
+    const parent = git(repoDir, ['rev-parse', 'HEAD']);
+    git(repoDir, ['config', 'gpg.format', 'ssh']);
+    git(repoDir, ['config', 'user.signingKey', path.join(tmpDir, 'review-key')]);
+    git(repoDir, ['config', 'commit.gpgSign', 'true']);
+    const result = await post(review, 'merge', { mode: 'squash', message: '   ' });
+    assert.equal(result.status, 200, await result.clone().text());
+    assert.equal(git(repoDir, ['log', '-1', '--format=%P']), parent);
+    assert.equal(git(repoDir, ['log', '-1', '--format=%s']), 'Squash merge reviewed changes');
+    assert.match(git(repoDir, ['cat-file', 'commit', 'HEAD']), /^gpgsig -----BEGIN SSH SIGNATURE-----/m);
+    assert.equal(git(repoDir, ['show', 'HEAD:independent']), 'target');
+    assert.equal(git(repoDir, ['show', 'HEAD:work.ts']), 'first');
+    assert.equal(git(repoDir, ['rev-parse', branch]), head);
+    assert.deepEqual((await list()).map(r => [r.state, r.commits, r.totals.files]), [['merged', 1, 2]]);
+    fs.writeFileSync(path.join(wt, 'next'), 'new changes\n');
+    assert.equal((await list())[0].dirty, true);
+  });
+
+  it('rejects invalid merge options and never cleans up after a failed squash signature', async () => {
+    const { wt, branch, base, list, post } = await actionFixture();
+    const [review] = await list();
+    assert.equal((await post(review, 'merge', { mode: 'rewrite' })).status, 400);
+    assert.equal((await post(review, 'merge', { message: '\0' })).status, 400);
+    assert.equal((await post(review, 'apply_local', { mode: 'squash' })).status, 400);
+    git(repoDir, ['config', 'gpg.format', 'ssh']);
+    git(repoDir, ['config', 'user.signingKey', path.join(tmpDir, 'missing-key')]);
+    git(repoDir, ['config', 'commit.gpgSign', 'true']);
+    const result = await post(review, 'merge', { mode: 'squash', cleanup: true, confirm: branch });
+    assert.equal(result.status, 409);
+    assert.equal((await result.json()).reason, 'signing');
+    assert.equal(git(repoDir, ['rev-parse', 'HEAD']), base);
+    assert.equal(fs.existsSync(wt), true);
+  });
+
+  it('applies a reviewed range to the local worktree without committing and fails closed on conflicts', async () => {
+    const clean = await actionFixture();
+    const [cleanReview] = await clean.list();
+    fs.writeFileSync(path.join(repoDir, 'local.ts'), 'staged\n');
+    git(repoDir, ['add', 'local.ts']);
+    const index = git(repoDir, ['write-tree']);
+    const applied = await clean.post(cleanReview, 'apply_local');
+    assert.equal(applied.status, 200, await applied.clone().text());
+    assert.equal(git(repoDir, ['rev-parse', 'HEAD']), clean.base);
+    assert.equal(fs.readFileSync(path.join(repoDir, 'work.ts'), 'utf8'), 'first\n');
+    assert.match(git(repoDir, ['status', '--porcelain']), / work\.ts$/m);
+    assert.equal(git(repoDir, ['write-tree']), index);
+    assert.equal(git(repoDir, ['show', ':local.ts']), 'staged');
+    assert.equal(fs.readFileSync(path.join(repoDir, 'README.md'), 'utf8'), '# Sample Repo\nsecond\n');
+
+    fs.unlinkSync(path.join(repoDir, 'work.ts'));
+    fs.writeFileSync(path.join(repoDir, 'README.md'), 'local conflicting edit\n');
+    const blocked = await clean.post(cleanReview, 'apply_local');
+    assert.equal(blocked.status, 409);
+    assert.equal((await blocked.json()).code, 'APPLY_LOCAL_CONFLICT');
+    assert.equal(git(repoDir, ['rev-parse', 'HEAD']), clean.base);
+    assert.equal(fs.readFileSync(path.join(repoDir, 'README.md'), 'utf8'), 'local conflicting edit\n');
+    assert.equal(fs.existsSync(path.join(repoDir, 'work.ts')), false);
+  });
+
+  it('protects untracked files including matching files removed from the index', async () => {
+    const { list, post } = await actionFixture();
+    const [review] = await list();
+    const file = path.join(repoDir, 'work.ts');
+    fs.writeFileSync(file, 'local\n');
+    const conflict = await post(review, 'apply_local');
+    assert.equal((await conflict.json()).code, 'APPLY_LOCAL_CONFLICT');
+    assert.equal(fs.readFileSync(file, 'utf8'), 'local\n');
+    fs.unlinkSync(file);
+    git(repoDir, ['rm', '--cached', 'README.md']);
+    assert.equal((await post(review, 'apply_local')).status, 409);
+    assert.equal(fs.readFileSync(path.join(repoDir, 'README.md'), 'utf8'), '# Sample Repo\n');
+    assert.equal(fs.existsSync(file), false);
+  });
+
+  it('rejects the entire local patch when a rename touches a sensitive source path', async () => {
+    const { wt, list, post } = await actionFixture();
+    git(wt, ['mv', '.env', 'public.txt']);
+    git(wt, ['commit', '-m', 'rename']);
+    const [review] = await list();
+    const result = await post(review, 'apply_local');
+    assert.equal(result.status, 409);
+    assert.equal((await result.json()).reason, 'sensitive');
+    assert.equal(fs.existsSync(path.join(repoDir, 'work.ts')), false);
+    assert.equal(fs.existsSync(path.join(repoDir, '.env')), true);
+    assert.equal(fs.existsSync(path.join(repoDir, 'public.txt')), false);
+  });
+
+  it('accepts only GitHub HTTPS and SSH remotes for compare links', async () => {
+    assert.deepEqual(parseGithubRemoteUrl('https://github.com/acme/project.git'), { owner: 'acme', repo: 'project' });
+    assert.deepEqual(parseGithubRemoteUrl('git@github.com:acme/project'), { owner: 'acme', repo: 'project' });
+    assert.equal(parseGithubRemoteUrl('https://gitlab.com/acme/project.git'), null);
+    assert.equal(parseGithubRemoteUrl('https://github.com/acme/..'), null);
+    assert.equal(parseGithubRemoteUrl('https://github.com/acme/project.git\nhttps://github.com/acme/other.git'), null);
+    assert.equal(parseGithubRemoteUrl('https://github.com/acme/project?token=secret'), null);
+    git(repoDir, ['remote', 'add', 'origin', 'git@github.com:acme/project.git']);
+    assert.equal(
+      await githubCompareUrl({ repoTopLevel: repoDir, target: 'main', branch: 'leaf/review-actions/head' }),
+      'https://github.com/acme/project/compare/main...leaf/review-actions/head?expand=1',
+    );
+  });
+
+  it('pushes only the reviewed commit to the pinned GitHub branch on explicit owner request', async () => {
+    const { branch, head, list, post } = await actionFixture();
+    const bare = path.join(tmpDir, 'remote.git');
+    const transport = path.join(tmpDir, 'review-ssh.sh');
+    const marker = path.join(tmpDir, 'pre-push-ran');
+    const compare = `https://github.com/acme/project/compare/main...${branch}?expand=1`;
+    git(repoDir, ['init', '--bare', bare]);
+    fs.writeFileSync(transport, `#!/bin/sh\nexec git receive-pack "${bare}"\n`);
+    fs.writeFileSync(path.join(repoDir, '.git', 'hooks', 'pre-push'), `#!/bin/sh\ntouch "${marker}"\nexit 1\n`, { mode: 0o755 });
+    git(repoDir, ['remote', 'add', 'origin', 'git@github.com:acme/project.git']);
+    const [review] = await list();
+    assert.equal(review.githubCompareUrl, compare);
+    assert.equal(git(bare, ['for-each-ref']), '');
+    assert.equal((await post(review, 'prepare_pr', {}, editorHeaders)).status, 403);
+    assert.equal(git(bare, ['for-each-ref']), '');
+    const result = await post(review, 'prepare_pr');
+    assert.equal(result.status, 200, await result.clone().text());
+    assert.deepEqual(await result.json(), { ok: true, githubCompareUrl: compare });
+    assert.equal(git(bare, ['for-each-ref', '--format=%(objectname) %(refname)']), `${head} refs/heads/${branch}`);
+    assert.equal(fs.existsSync(marker), false);
+    fs.writeFileSync(transport, '#!/bin/sh\nexit 1\n');
+    const failed = await post(review, 'prepare_pr');
+    assert.equal(failed.status, 502);
+    assert.equal((await failed.json()).code, 'GITHUB_PUSH_FAILED');
+  });
+
+  it('hides non-GitHub or mismatched push origins and rejects remote changes after review', async () => {
+    const { list, post } = await actionFixture();
+    git(repoDir, ['remote', 'add', 'origin', 'https://gitlab.com/acme/project']);
+    assert.equal((await list())[0].githubCompareUrl, undefined);
+    git(repoDir, ['remote', 'set-url', 'origin', 'git@github.com:acme/project.git']);
+    const [review] = await list();
+    assert.ok(review.githubCompareUrl);
+    git(repoDir, ['remote', 'set-url', 'origin', 'git@github.com:acme/other.git']);
+    const [changed] = await list();
+    assert.notEqual(changed.id, review.id);
+    assert.equal((await post(review, 'prepare_pr')).status, 409);
+    git(repoDir, ['remote', 'set-url', '--push', 'origin', 'git@github.com:acme/project.git']);
+    assert.equal((await list())[0].githubCompareUrl, undefined);
+    assert.equal((await post(changed, 'prepare_pr')).status, 409);
   });
 
   it('merges divergent histories without checking out the worker or replaying unrelated target changes', async () => {

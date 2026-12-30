@@ -10,7 +10,7 @@ import { getApiBase, isLoopbackApiTarget } from "../core/state/utils.ts";
 import { recordRumSseDisconnect, recordRumSseOpen, recordRumUx, setRumAuthState, type SseCause } from "../core/telemetry/rum.ts";
 import { notifySettingsUpdated, publishActiveRuntimeConfig, refreshActiveRuntimeConfig } from "./runtime-config.ts";
 import { apiFetch, clearAuthRequiredHandler, resolveApiUrl, setAuthRequiredHandler } from "./api.ts";
-import { detectNativeDesktopHostBridge } from "./desktop/native-bridge-detect.ts";
+import { subscribeDesktopWake } from "./desktop/native-transport.ts";
 import { coldCache, type ColdCache } from "./cold-cache.ts";
 import { liveLane, type LiveLaneStore } from "./live-lane.ts";
 import { OWNER_RAIL_PATH, refreshOwnerRail, resetOwnerRailRuntime } from "./owner-rail.ts";
@@ -410,7 +410,7 @@ export class SyncEngine {
 		});
 		const reconnect = () => this.#handleWake("force"), flush = () => this.#syncUi();
 		on(win, "online", reconnect); cleanups.push(onUiEdit(flush)); on(win, "online", flush);
-		const unsubscribeWake = detectNativeDesktopHostBridge()?.subscribeWake?.(reconnect);
+		const unsubscribeWake = subscribeDesktopWake(reconnect);
 		if (unsubscribeWake) cleanups.push(unsubscribeWake);
 		on(doc, "visibilitychange", () => { if (doc?.visibilityState === "visible") this.#handleWake("visible"); });
 		on(win, "pageshow", (ev) => this.#handleWake((ev as PageTransitionEvent).persisted ? "force" : "pageshow"));

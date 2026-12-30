@@ -98,6 +98,9 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 	const mergeButton = useRef<HTMLButtonElement>(null), discardButton = useRef<HTMLButtonElement>(null);
 	const [confirmation, setConfirmation] = useState<{ review: IssueDiffReviewSummary; action: "merge" | "discard" }>();
 	const [cleanupId, setCleanupId] = useState<string | null>(null);
+	const [mergeMode, setMergeMode] = useState<"merge" | "squash">("merge");
+	const [commitMessage, setCommitMessage] = useState("");
+	const [preparedPr, setPreparedPr] = useState<string | null>(null);
 	const [reviews, setReviews] = useState<IssueDiffReviewSummary[]>([]);
 	const [loadedIssueId, setLoadedIssueId] = useState<string | null>(null), [refreshing, setRefreshing] = useState(false);
 	const [summaryError, setSummaryError] = useState<string | null>(null), [open, setOpen] = useState(saved?.open ?? false);
@@ -178,6 +181,10 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 
 	const activeReview = reviews.find((r) => r.id === selectedReviewId) ?? reviews[0] ?? null;
 	const activeReviewId = activeReview?.id ?? null, merged = activeReview?.state === "merged";
+	useEffect(() => {
+		setMergeMode("merge");
+		setCommitMessage("");
+	}, [activeReviewId]);
 	const activeFiles = activeReviewId ? filesByReview[activeReviewId] : undefined;
 	const selectedFile = activeFiles?.find(f => f.id === selection?.id)
 		?? activeFiles?.find(f => f.path === selection?.path && f.stage === selection?.stage) ?? null;
@@ -288,7 +295,9 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 		if (!confirmed && (action === "discard" || cleanup)) return setConfirmation({ review, action });
 		setBusy(action === "merge" ? review.id : action);
 		try {
-			const result = action === "branch" ? { path: review.branch } : await reviewAction(issueId, review, action, fetchImpl, cleanup);
+			const result = action === "branch" ? { path: review.branch } : await reviewAction(issueId, review, action, fetchImpl, cleanup, {
+				mode: mergeMode, message: commitMessage,
+			});
 			if (action === "merge") {
 				if (!result.ok) throw new Error("操作失败，请刷新重试");
 				showToast({ tone: "ok", message: "代码已合并到目标分支" });
@@ -300,6 +309,16 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 				refresh();
 			} else if (action === "preflight") {
 				showToast({ tone: "ok", message: `${review.branch} → ${review.target} 无冲突，尚未合入` });
+			} else if (action === "apply_local") {
+				if (!result.ok) throw new Error("操作失败，请刷新重试");
+				showToast({ tone: "ok", message: "已将改动应用到本地工作区（未自动提交）" });
+			} else if (action === "prepare_pr") {
+				const url = result.githubCompareUrl;
+				if (!result.ok || !url?.startsWith("https://github.com/") || url !== review.githubCompareUrl)
+					throw new Error("操作失败，请刷新重试");
+				// Keep a direct link if the browser blocks a popup after a slow push.
+				setPreparedPr(review.id);
+				window.open(url, "_blank", "noopener,noreferrer");
 			} else if (!result.opened) {
 				if (!result.path || !await copyText(result.path)) throw new Error("无法复制，请检查剪贴板权限");
 				showToast({ tone: "ok", message: action === "open-in-editor" ? "已复制工作树路径" : "已复制" });
@@ -317,6 +336,9 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 					: "目标分支存在冲突或未提交改动，请先在工作树中处理后再合并";
 				showToast({ tone: "danger", message });
 			}
+			else if (err instanceof ApiError && err.code === "APPLY_LOCAL_CONFLICT") showToast({ tone: "danger", message: "本地工作区存在冲突改动，未能自动应用，请先处理冲突文件" });
+			else if (err instanceof ApiError && err.code === "GITHUB_PUSH_FAILED") showToast({ tone: "danger", message: "推送远端分支失败，请检查本机 Git 远端权限" });
+			else if (err instanceof ApiError && err.code === "APPLY_LOCAL_FAILED") showToast({ tone: "danger", message: "操作失败，请刷新重试" });
 			else if (isStaleDiffError(err)) setStaleByReview((prev) => ({ ...prev, [review.id]: true }));
 			else showToast({ tone: "danger", message: errorMessage(err, "操作失败，请刷新重试") });
 		} finally { setBusy(null); }
@@ -372,7 +394,8 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 	if (!activeReview) return null;
 
 	const actionsDisabled = Boolean(busy) || refreshing || isActiveStale;
-	const mergeDisabled = actionsDisabled || activeReview.dirty || activeReview.commits === 0 || activeReview.conflict.state === "conflicted";
+	const noCommits = activeReview.commits === 0;
+	const mergeDisabled = actionsDisabled || activeReview.dirty || noCommits || activeReview.conflict.state === "conflicted";
 	const testMeta = TEST_META[activeReview.tests.state], conflictMeta = CONFLICT_META[activeReview.conflict.state];
 	const workspace = activeReview.workspaceTotals;
 	const discardBlockedByVisibleChanges = activeReview.dirty &&
@@ -465,21 +488,43 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 						{!merged && activeReview.conflict.state === "unknown" && <span data-diff-conflict-state="unknown">{conflictMeta.label}</span>}
 					</div>
 					{!merged && <div className="flex flex-wrap items-center gap-2">
+						<select data-review-merge-mode aria-label="合并改动" value={mergeMode} disabled={mergeDisabled}
+							onChange={(event) => setMergeMode(event.target.value === "squash" ? "squash" : "merge")}
+							className="h-7 rounded-sm border border-rule bg-sheet px-2 text-[11.5px] text-ink-2 disabled:opacity-60">
+							<option value="merge">保留提交合并</option>
+							<option value="squash">压缩为单次提交（Squash）</option>
+						</select>
+						{mergeMode === "squash" && <input data-review-commit-message aria-label="可选：自定义提交说明" value={commitMessage} disabled={mergeDisabled}
+							onChange={(event) => setCommitMessage(event.target.value)} maxLength={4096}
+							placeholder="可选：自定义提交说明"
+							className="h-7 min-w-[180px] flex-1 rounded-sm border border-rule bg-sheet px-2 text-[11.5px] text-ink-2 placeholder:text-muted disabled:opacity-60" />}
 						<Button size="sm" variant="primary" ref={mergeButton} data-review-action="merge" disabled={mergeDisabled} onClick={() => void runAction(activeReview, "merge")}>
-							{busy === activeReview.id ? "正在合并…" : "合并到目标分支"}
+							{busy === activeReview.id ? "正在合并…" : cleanupId === activeReview.id ? "合并并清理" : "合并改动"}
 						</Button>
 						{!activeReview.worktreeRemoved && <label className="inline-flex items-center gap-1 text-muted">
 							<input type="checkbox" disabled={mergeDisabled} checked={cleanupId === activeReview.id}
 								onChange={(event) => setCleanupId(event.target.checked ? activeReview.id : null)} />合并后清理工作区
 						</label>}
-						{(["open-in-editor", "preflight", "branch", "path", "discard"] as const).map(action =>
-							<Button key={action} ref={action === "discard" ? discardButton : undefined} size="sm" variant="secondary" data-review-action={action} onClick={() => void runAction(activeReview, action)}
-								disabled={actionsDisabled || (action === "discard" && discardBlockedByVisibleChanges) || Boolean(activeReview.worktreeRemoved && action !== "branch" && action !== "preflight")}>
-								{{ branch: "复制分支", path: "复制工作区路径", "open-in-editor": "在编辑器中打开", preflight: "模拟合并", discard: "仅移除工作区" }[action]}
-							</Button>)}
+						{(["open-in-editor", "apply_local", "prepare_pr", "preflight", "branch", "path", "discard"] as const).map(action => {
+							if (action === "prepare_pr") {
+								if (!activeReview.githubCompareUrl?.startsWith("https://github.com/")) return null;
+								if (preparedPr === activeReview.id) return <a key={action} className="px-2 text-link hover:underline"
+									href={activeReview.githubCompareUrl} target="_blank" rel="noopener noreferrer">GitHub PR ↗</a>;
+							}
+							const needsTree = action === "open-in-editor" || action === "path" || action === "discard";
+							const needsCommits = action === "apply_local" || action === "prepare_pr";
+							return <Button key={action} ref={action === "discard" ? discardButton : undefined} size="sm" variant="secondary"
+								data-review-action={action} onClick={() => void runAction(activeReview, action)}
+								disabled={actionsDisabled || (action === "discard" && discardBlockedByVisibleChanges) ||
+									(needsTree && activeReview.worktreeRemoved) || (needsCommits && noCommits)}>
+								{{ branch: "复制分支", path: "复制工作区路径", "open-in-editor": "在编辑器中打开", apply_local: "应用到本地工作区",
+									prepare_pr: "推送并创建 PR", preflight: "模拟合并", discard: "仅移除工作区" }[action]}
+							</Button>;
+						})}
 						{confirmation?.review === activeReview && !actionsDisabled && !activeReview.dirty && !activeReview.worktreeRemoved &&
 							<ConfirmPopover anchorRef={confirmation.action === "merge" ? mergeButton : discardButton}
-								message={`确认移除 ${activeReview.branch} 的工作区？目录将被删除，分支和提交将保留。`} label="确认丢弃"
+								message={confirmation.action === "merge" ? `${activeReview.branch} → ${activeReview.target} · 合并后清理工作区` : `确认移除 ${activeReview.branch} 的工作区？目录将被删除，分支和提交将保留。`}
+								label={confirmation.action === "merge" ? "合并并清理" : "确认丢弃"}
 								onClose={() => setConfirmation(undefined)} onConfirm={() => void runAction(activeReview, confirmation.action, true)} />}
 					</div>}
 					{activeReview.dirty && <div role="status" data-code-diff-dirty-notice="" className="text-warn-ink">未提交改动仅供预览，刷新可更新。模拟合并仅含已提交改动，清理前请先保存并提交。</div>}
