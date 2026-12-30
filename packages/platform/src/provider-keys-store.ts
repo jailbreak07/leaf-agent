@@ -5,6 +5,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { OFFICIAL_PROVIDER_HOSTS } from './desktop-contracts/official-provider-defaults.ts';
 import { isKeylessLocalProviderBaseUrl } from './desktop-contracts/onboarding-probe.ts';
 import { withFileLockSync } from './file-lock.ts';
 import {
@@ -12,6 +13,7 @@ import {
   readRegularFileStrictSync,
   writeAtomicPrivateFileSync,
 } from './fs-atomic-private.ts';
+import { localModels, providerAliases } from './provider-descriptors.ts';
 import { findSecretViolation, isSecretKeyName, redactSecrets } from './secret-guard.ts';
 import { findBlockedProviderAddressReason } from './ssrf.ts';
 import type { CanonicalApiProviderKind } from './turn-target.ts';
@@ -46,19 +48,7 @@ const CRLF_OR_NUL_RE = /[\r\n\0]/;
 
 export type ProviderKeysApiMode = 'chat' | 'responses' | 'anthropic';
 
-export const PROVIDER_KEYS_KIND_ALIASES: Readonly<Record<string, CanonicalApiProviderKind>> = {
-  openai: 'openai',
-  anthropic: 'anthropic',
-  gemini: 'gemini',
-  google: 'gemini',
-  aistudio: 'gemini',
-  custom: 'custom',
-  'openai-compatible': 'custom',
-  ollama: 'custom',
-  lmstudio: 'custom',
-  lm_studio: 'custom',
-  'lm-studio': 'custom',
-};
+export const PROVIDER_KEYS_KIND_ALIASES: Readonly<Record<string, CanonicalApiProviderKind>> = providerAliases.providerKeys;
 
 export interface StoredKeySlot {
   id: string;
@@ -201,7 +191,8 @@ export function maskProviderApiKeyFingerprint(apiKey: string): string {
 // Local runtimes may require a nonempty SDK token even when the service needs no key.
 export function providerKeyDisplay(apiKey: string | undefined, baseUrl?: string) {
   if (!apiKey) return {};
-  return (apiKey === 'ollama' || apiKey === 'lm-studio') && isKeylessLocalProviderBaseUrl(baseUrl)
+  return localModels.some(row => row.aliasesByInput.placeholder.some(alias => alias === apiKey))
+    && isKeylessLocalProviderBaseUrl(baseUrl)
     ? { keyless: true }
     : { keyFingerprint: maskProviderApiKeyFingerprint(apiKey) };
 }
@@ -329,7 +320,7 @@ export function isOfficialProviderDefaultOrigin(provider: CanonicalApiProviderKi
   const host = parsed.hostname.toLowerCase();
   if (provider === 'openai') return host === 'openai.com' || host.endsWith('.openai.com');
   if (provider === 'anthropic') return host === 'anthropic.com' || host.endsWith('.anthropic.com');
-  if (provider === 'gemini') return host === ['generativelanguage', 'googleapis', 'com'].join('.');
+  if (provider === 'gemini') return host === OFFICIAL_PROVIDER_HOSTS.gemini;
   return false;
 }
 

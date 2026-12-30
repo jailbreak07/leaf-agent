@@ -7,8 +7,25 @@ import {
   type CompatibleApiProfile, type VendorEnvRule,
 } from '@leaf/platform/provider-descriptors';
 import { OFFICIAL_PROVIDER_DEFAULT_MODELS, OFFICIAL_PROVIDER_HOSTS } from '../src/desktop-contracts/official-provider-defaults.ts';
+import {
+  buildProviderKeyPayload,
+  inferVerifyProviderKind,
+  mapCodingCliIdToRuntime,
+  migrateLegacyCodingCliImports,
+  normalizeLocalModelOpenAiBaseUrl,
+  resolvePrimaryCodingCliRuntime,
+} from '../src/desktop-contracts/onboarding-probe.ts';
+import {
+  normalizeCanonicalProviderKey,
+  originsMatchForKeyInheritance,
+  providerKeyDisplay,
+  validateProviderBaseUrl,
+} from '../src/provider-keys-store.ts';
+import { defaultLocalProvider, inferLoopbackLocalModelRuntime, normalizeOpenAiBaseUrl, validateProviderApiKeyEnv } from '../src/provider-url.ts';
 import { AMBIENT_PROVIDER_API_KEYS } from '../src/security-policy.ts';
-import { validateProviderApiKeyEnv } from '../src/provider-url.ts';
+import { findBlockedProbeAddressReason, findBlockedProviderAddressReason } from '../src/ssrf.ts';
+import { stripApiModelPrefix } from '../src/model-effort.ts';
+import { defaultOfficialApiModel, normalizeCanonicalEngineKey, parseApiTargetSpec } from '../src/turn-target.ts';
 
 describe('provider catalog', () => {
   it('has one identity per kind and no conflicting aliases within an input domain', () => {
@@ -211,5 +228,97 @@ describe('provider catalog', () => {
     assert.equal(resolveProviderAlias('providerKeys', profile.id), undefined);
     assert.equal(validateProviderApiKeyEnv('SAMPLE_API_KEY_2').ok, false);
     assert.equal(storageKinds.length, 4);
+  });
+
+  it('keeps real consumers on the catalog for legacy CLI imports and alias routing', () => {
+    assert.equal(mapCodingCliIdToRuntime(' CLI-KIMI '), 'kimi');
+    assert.equal(mapCodingCliIdToRuntime('kimi-code'), 'kimi');
+    assert.equal(mapCodingCliIdToRuntime('cli-ollama'), null);
+
+    assert.deepEqual(migrateLegacyCodingCliImports({
+      codingCliIds: [' cli-codex ', 'cli-ollama', 'cli-codex', 'unknown-cli'],
+      primaryCodingCliId: ' cli-codex ',
+      modelRuntimeIds: ['rt-ollama', ' rt-ollama '],
+    }), {
+      codingCliIds: ['cli-codex'],
+      primaryCodingCliId: 'cli-codex',
+      modelRuntimeIds: ['rt-ollama'],
+      migratedLegacyOllamaCli: true,
+    });
+    assert.equal(resolvePrimaryCodingCliRuntime({ codingCliIds: ['cli-ollama'] }), null);
+    assert.equal(resolvePrimaryCodingCliRuntime({ codingCliIds: ['cli-claude-code'] }), 'claude-cli');
+
+    assert.deepEqual(parseApiTargetSpec('google/gemini-4-neon'), {
+      provider: 'gemini', model: 'gemini-4-neon', actorModel: 'api:gemini/gemini-4-neon',
+    });
+    assert.deepEqual(parseApiTargetSpec('lm-studio/local-model'), {
+      provider: 'custom', model: 'local-model', actorModel: 'api:custom/local-model',
+    });
+    assert.equal(normalizeCanonicalProviderKey('LM_STUDIO'), 'custom');
+    assert.equal(normalizeCanonicalProviderKey('__proto__'), null);
+    assert.equal(stripApiModelPrefix('api:google/gemini-4-neon', 'gemini'), 'gemini-4-neon');
+    // The provider-key alias `lm-studio` intentionally remains distinct from the model-prefix alias `lm_studio`.
+    assert.equal(stripApiModelPrefix('api:lm-studio/local-model', 'lmstudio'), 'lm-studio/local-model');
+    assert.equal(stripApiModelPrefix('api:lm_studio/local-model', 'lmstudio'), 'local-model');
+    assert.equal(normalizeCanonicalEngineKey('api:aistudio/gemini-4-neon'), 'api:gemini');
+    assert.equal(normalizeCanonicalEngineKey('api:unknown/gemini-4-neon'), 'api:unknown');
+  });
+
+  it('does not invent official defaults for unknown pins or non-official origins', () => {
+    assert.equal(defaultOfficialApiModel('openai'), OFFICIAL_PROVIDER_DEFAULT_MODELS.openai);
+    assert.equal(defaultOfficialApiModel('openai', 'https://relay.example/v1'), undefined);
+    assert.equal(defaultOfficialApiModel('custom'), undefined);
+    assert.equal(parseApiTargetSpec('api:unknown/gemini-4-neon')?.actorModel, 'api:unknown/gemini-4-neon');
+    assert.equal(parseApiTargetSpec('unknown/gemini-4-neon'), null);
+
+    const custom = buildProviderKeyPayload({ baseUrl: 'https://relay.example/v1', protocol: 'openai' });
+    assert.equal(custom.provider, 'custom');
+    assert.equal(custom.model, undefined);
+    assert.equal(custom.apiMode, 'chat');
+    assert.equal(inferVerifyProviderKind('openai', 'https://relay.example/v1'), 'custom');
+    assert.equal(inferVerifyProviderKind(undefined, 'https://api.openai.com/v1'), 'openai');
+    assert.equal(inferVerifyProviderKind('gemini', `https://${OFFICIAL_PROVIDER_HOSTS.gemini}/v1beta/openai`), 'openai');
+    assert.equal(originsMatchForKeyInheritance('openai', undefined, 'https://relay.example/v1', false), false);
+    assert.equal(originsMatchForKeyInheritance('openai', undefined, `https://${OFFICIAL_PROVIDER_HOSTS.openai}/v1`, false), true);
+  });
+
+  it('keeps local URL inference and provider URL security aligned with SSRF policy', () => {
+    assert.equal(defaultLocalProvider(new URL('http://127.0.0.1:11434')), 'ollama');
+    assert.equal(defaultLocalProvider(new URL('http://127.0.0.1:9999')), undefined);
+    assert.equal(normalizeOpenAiBaseUrl('http://127.0.0.1:11434/'), 'http://127.0.0.1:11434/v1');
+    assert.equal(inferLoopbackLocalModelRuntime('http://localhost:1234/v1'), 'lmstudio');
+    assert.equal(inferLoopbackLocalModelRuntime('http://localhost:9999/v1'), null);
+    assert.equal(normalizeLocalModelOpenAiBaseUrl('', 'lm_studio'), 'http://127.0.0.1:1234/v1');
+    assert.deepEqual(providerKeyDisplay('ollama', 'http://127.0.0.1:11434'), { keyless: true });
+    assert.deepEqual(providerKeyDisplay('provider-token', 'https://relay.example/v1'), { keyFingerprint: '****oken' });
+
+    const valid = validateProviderBaseUrl(' https://api.openai.com/v1/// ');
+    assert.deepEqual(valid, { ok: true, normalized: 'https://api.openai.com/v1', isLoopback: false });
+    assert.deepEqual(validateProviderBaseUrl('http://127.0.0.1:11434///'), {
+      ok: true, normalized: 'http://127.0.0.1:11434', isLoopback: true,
+    });
+    for (const unsafe of [
+      'ftp://api.openai.com/v1',
+      'https://user:pass@relay.example/v1',
+      'https://relay.example/v1?key=value',
+      'https://relay.example/v1#fragment',
+      'https://metadata.google.internal/',
+      'http://169.254.169.254/',
+    ]) {
+      assert.equal(validateProviderBaseUrl(unsafe).ok, false, unsafe);
+    }
+    assert.equal(validateProviderBaseUrl('http://10.0.0.5/v1').ok, true);
+    assert.ok(findBlockedProbeAddressReason('10.0.0.5'));
+    assert.equal(findBlockedProviderAddressReason('10.0.0.5'), null);
+    assert.ok(findBlockedProviderAddressReason('169.254.169.254'));
+  });
+
+  it('accepts only catalog vendor key variants and safe custom key names', () => {
+    assert.deepEqual(validateProviderApiKeyEnv('OPENAI_API_KEY_2'), { ok: true, name: 'OPENAI_API_KEY_2' });
+    assert.deepEqual(validateProviderApiKeyEnv('CUSTOM_KEY'), { ok: true, name: 'CUSTOM_KEY' });
+    assert.equal(validateProviderApiKeyEnv('UNLISTED_API_KEY_2').ok, false);
+    assert.equal(validateProviderApiKeyEnv('LEAF_API_KEY').ok, false);
+    assert.equal(validateProviderApiKeyEnv('SERVICE_AUTH_TOKEN').ok, false);
+    assert.equal(validateProviderApiKeyEnv('OPENAI_API_KEY_2_3').ok, false);
   });
 });

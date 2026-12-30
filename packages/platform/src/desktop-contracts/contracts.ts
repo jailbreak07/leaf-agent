@@ -1,4 +1,6 @@
 /** Desktop contracts shared by the native host and Gateway-backed UI. */
+import type { DesktopLocalRuntime, LocalModelId, ProviderStorageKind } from "../provider-descriptors.ts";
+
 // Existing hosts and clients exchange this exact version string in scan snapshots.
 // Keep the wire value stable while avoiding an internal work-item number in source text.
 const DESKTOP_UI_CONTRACT_VERSION_PREFIX = String.fromCharCode(105, 51, 53, 51, 51);
@@ -118,7 +120,7 @@ export interface CodingCliEntry {
 	note?: string;
 }
 
-export type LocalModelRuntimeKind = "ollama" | "lm_studio";
+export type LocalModelRuntimeKind = DesktopLocalRuntime;
 
 export interface LocalModelEntry {
 	name: string;
@@ -248,7 +250,7 @@ export interface NodeRuntimeStatus {
 /* ───────────────────────── Cold-start onboarding ───────────────────────── */
 
 export type CustomProviderProtocol = "openai" | "anthropic";
-export type ApiProviderSlot = "openai" | "anthropic" | "gemini" | "custom";
+export type ApiProviderSlot = ProviderStorageKind;
 
 export interface OnboardingStatus {
 	configured: boolean;
@@ -262,7 +264,7 @@ export interface OnboardingStatus {
 	configuredRuntimeCount: number;
 	configuredModels: readonly string[];
 	rootRuntime?: string;
-	providerKind: "local_cli" | "ollama" | "lmstudio" | ApiProviderSlot | null;
+	providerKind: "local_cli" | LocalModelId | ApiProviderSlot | null;
 	activeProviderKind?: ApiProviderSlot | null;
 	providerApiMode?: "chat" | "responses" | "anthropic" | null;
 	/** Only saved or local env credential metadata may cross the host bridge. */

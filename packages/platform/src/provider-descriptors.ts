@@ -194,6 +194,8 @@ export interface VendorEnvRule {
 
 interface VendorEnv {
   readonly names: readonly string[];
+  /** Explicit opt-in to the legacy numbered/suffixed key syntax. */
+  readonly allowNamedVariants?: boolean;
   readonly allowedHostSuffixes: readonly string[];
   readonly gatewayHostSuffixes?: readonly string[];
   readonly baseUrlEnvs?: readonly string[];
@@ -248,7 +250,7 @@ const officialProfiles = freezeCatalog([
       defaults.openai, 'gpt-6.3-astra', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-5.4', 'gpt-5.4-mini',
       'gpt-5', 'gpt-4.1', 'gpt-4o', 'gpt-4.1-mini', 'gpt-4o-mini',
     ],
-    env: { names: ['OPENAI_API_KEY'], allowedHostSuffixes: ['openai.com'], baseUrlEnvs: ['OPENAI_BASE_URL'] },
+    env: { allowNamedVariants: true, names: ['OPENAI_API_KEY'], allowedHostSuffixes: ['openai.com'], baseUrlEnvs: ['OPENAI_BASE_URL'] },
   },
   {
     kind: 'api_profile', id: 'anthropic', label: 'Anthropic', storageKind: 'anthropic', verifyKind: 'anthropic',
@@ -262,7 +264,7 @@ const officialProfiles = freezeCatalog([
       defaults.anthropic, 'claude-opus-5-6', 'claude-haiku-5-5', 'claude-sonnet-4-6',
       'claude-opus-4-6', 'claude-sonnet-4-5', 'claude-opus-4-1', 'claude-haiku-4-5',
     ],
-    env: { names: ['ANTHROPIC_API_KEY'], allowedHostSuffixes: ['anthropic.com'], baseUrlEnvs: ['ANTHROPIC_BASE_URL'] },
+    env: { allowNamedVariants: true, names: ['ANTHROPIC_API_KEY'], allowedHostSuffixes: ['anthropic.com'], baseUrlEnvs: ['ANTHROPIC_BASE_URL'] },
   },
   {
     kind: 'api_profile', id: 'gemini', label: 'Google Gemini', storageKind: 'gemini', verifyKind: 'gemini',
@@ -279,6 +281,7 @@ const officialProfiles = freezeCatalog([
       'gemini-3-flash-preview', 'gemini-2.5-flash', 'gemini-2.5-pro',
     ],
     env: {
+      allowNamedVariants: true,
       names: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'], baseUrlEnvs: ['GEMINI_BASE_URL'],
       // CLI and Runner use their own exact official-origin checks.
       allowedHostSuffixes: [], gatewayHostSuffixes: [OFFICIAL_PROVIDER_HOSTS.gemini],
@@ -343,7 +346,7 @@ export const localModels = freezeCatalog([
       providerKeys: ['ollama'], apiTarget: ['ollama'], modelPrefix: ['ollama'], apiEngine: [], gatewayVerify: ['ollama'],
       placeholder: ['ollama'], legacyCli: ['cli-ollama'], billing: ['ollama'], remoteDriver: [],
     },
-    env: { names: ['OLLAMA_API_KEY'], allowedHostSuffixes: ['ollama.com'], allowLoopback: true },
+    env: { allowNamedVariants: true, names: ['OLLAMA_API_KEY'], allowedHostSuffixes: ['ollama.com'], allowLoopback: true },
   },
   {
     kind: 'local_model', id: 'lmstudio', label: 'LM Studio', desktopRuntime: 'lm_studio', runtimeId: 'rt-lmstudio',
@@ -355,7 +358,7 @@ export const localModels = freezeCatalog([
       modelPrefix: ['lmstudio', 'lm_studio'], apiEngine: [], gatewayVerify: ['lmstudio', 'lm_studio', 'lm-studio'],
       placeholder: ['lm-studio'], legacyCli: [], billing: ['lmstudio', 'lm-studio', 'lm_studio'], remoteDriver: ['lm-studio'],
     },
-    env: { names: ['LMSTUDIO_API_KEY'], allowedHostSuffixes: [], allowLoopback: true },
+    env: { allowNamedVariants: true, names: ['LMSTUDIO_API_KEY'], allowedHostSuffixes: [], allowLoopback: true },
   },
 ] as const satisfies readonly LocalModel[]);
 
@@ -417,7 +420,7 @@ export function billingProviderId(raw: string) {
 function envOnly(id: string, names: readonly string[], allowedHostSuffixes: readonly string[], allowLoopback = false) {
   return {
     kind: 'api_profile', id, storageKind: 'custom',
-    env: { names, allowedHostSuffixes, ...(allowLoopback ? { allowLoopback: true } : {}) },
+    env: { allowNamedVariants: true, names, allowedHostSuffixes, ...(allowLoopback ? { allowLoopback: true } : {}) },
   } as const;
 }
 
@@ -427,25 +430,25 @@ const vendorProfiles = freezeCatalog([
     kind: 'api_profile', id: 'deepseek', label: 'DeepSeek', storageKind: 'custom',
     verifyKind: 'openai', protocol: 'openai', baseUrl: 'https://api.deepseek.com/v1',
     presetOrder: 4, recommendedModels: ['deepseek-flash', 'deepseek-v4-pro'],
-    env: { names: ['DEEPSEEK_API_KEY'], allowedHostSuffixes: ['deepseek.com'] },
+    env: { allowNamedVariants: true, names: ['DEEPSEEK_API_KEY'], allowedHostSuffixes: ['deepseek.com'] },
   },
   {
     kind: 'api_profile', id: 'moonshot', label: 'Moonshot', storageKind: 'custom',
     verifyKind: 'openai', protocol: 'openai', baseUrl: 'https://api.moonshot.cn/v1',
     presetOrder: 7, recommendedModels: ['kimi-k3.1-pro', 'kimi-k3.2-flash'],
-    env: { names: ['MOONSHOT_API_KEY'], allowedHostSuffixes: ['moonshot.cn', 'moonshot.ai'] },
+    env: { allowNamedVariants: true, names: ['MOONSHOT_API_KEY'], allowedHostSuffixes: ['moonshot.cn', 'moonshot.ai'] },
   },
   {
     kind: 'api_profile', id: 'zhipu', label: 'Zhipu', storageKind: 'custom',
     verifyKind: 'openai', protocol: 'openai', baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
     presetOrder: 6, recommendedModels: ['glm-5.4', 'glm-5.3-flash'],
-    env: { names: ['ZHIPU_API_KEY', 'ZHIPUAI_API_KEY'], allowedHostSuffixes: ['bigmodel.cn', 'zhipuai.cn'] },
+    env: { allowNamedVariants: true, names: ['ZHIPU_API_KEY', 'ZHIPUAI_API_KEY'], allowedHostSuffixes: ['bigmodel.cn', 'zhipuai.cn'] },
   },
   {
     kind: 'api_profile', id: 'dashscope', label: 'DashScope', storageKind: 'custom',
     verifyKind: 'openai', protocol: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     presetOrder: 5, recommendedModels: ['qwen-plus', 'qwen3.8-max', 'qwen3-coder-plus'],
-    env: { names: ['DASHSCOPE_API_KEY'], allowedHostSuffixes: ['aliyuncs.com'] },
+    env: { allowNamedVariants: true, names: ['DASHSCOPE_API_KEY'], allowedHostSuffixes: ['aliyuncs.com'] },
   },
   envOnly('minimax', ['MINIMAX_API_KEY'], ['minimax.chat', 'minimaxi.com', 'minimax.io']),
   envOnly('xai', ['XAI_API_KEY'], ['x.ai']),
@@ -460,7 +463,7 @@ const vendorProfiles = freezeCatalog([
     kind: 'api_profile', id: 'volcengine', label: 'Volcengine', storageKind: 'custom',
     verifyKind: 'openai', protocol: 'openai', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
     presetOrder: 8, recommendedModels: ['doubao-seed-2.1-pro', 'doubao-seed-2.1-turbo'],
-    env: { names: ['VOLCENGINE_API_KEY', 'ARK_API_KEY'], allowedHostSuffixes: ['volces.com', 'volcengine.com'] },
+    env: { allowNamedVariants: true, names: ['VOLCENGINE_API_KEY', 'ARK_API_KEY'], allowedHostSuffixes: ['volces.com', 'volcengine.com'] },
   },
   envOnly('baidu', ['BAIDU_API_KEY', 'QIANFAN_API_KEY'], ['baidubce.com']),
   envOnly('hunyuan', ['HUNYUAN_API_KEY'], ['tencentcloudapi.com', 'hunyuan.cloud.tencent.com']),
@@ -475,6 +478,12 @@ const vendorProfiles = freezeCatalog([
 export const providerDescriptors = Object.freeze([
   ...families, geminiCli, cursor, ...storageProfiles, ...vendorProfiles,
 ] as const);
+
+export const namedProviderEnvPrefixes = Object.freeze(providerDescriptors.flatMap(row => {
+  if (!('env' in row)) return [];
+  const env: VendorEnv = row.env;
+  return env.allowNamedVariants ? env.names : [];
+}));
 
 type ProviderDescriptor = (typeof providerDescriptors)[number] | CompatibleApiProfile;
 export type ApiPreset = Extract<(typeof providerDescriptors)[number], { presetOrder: number }>;
