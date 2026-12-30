@@ -60,6 +60,8 @@ export interface PackageGitWorkspaceOptions {
    */
   readonly syncedCommits?: readonly string[];
   readonly signal?: AbortSignal;
+  /** A single-job worker owns its entire CAS instance, including the base bundle build. */
+  readonly exclusiveBundleBuild?: boolean;
   /**
    * When true (default), non-incremental base bundles pack only the depth-1 snapshot at `HEAD`
    * instead of full Git history, avoiding the 32 MiB cap on large/long-lived repositories.
@@ -341,6 +343,8 @@ export async function packageGitWorkspace(
     let bundleDrifted = false;
     if (needsBundle) {
       const storeBundleInCas = async (bundlePath: string, precheckedSizeBytes?: number): Promise<BaseBundleCacheEntry> => {
+        const signal = incremental || opts?.exclusiveBundleBuild ? opts?.signal : undefined;
+        signal?.throwIfAborted();
         const sizeBytes = precheckedSizeBytes ?? (await fsp.stat(bundlePath)).size;
         if (sizeBytes > maxBundleBytes) {
           throw new Error(`remote_cas_git_sync_bundle_too_large:${sizeBytes}`);
@@ -365,6 +369,7 @@ export async function packageGitWorkspace(
         try {
           const readBuf = Buffer.allocUnsafe(bundleChunkBytes);
           while (true) {
+            signal?.throwIfAborted();
             let filled = 0;
             while (filled < bundleChunkBytes) {
               const { bytesRead } = await fh.read(readBuf, filled, bundleChunkBytes - filled, null);
@@ -464,6 +469,9 @@ export async function packageGitWorkspace(
             buildPromise = (async (): Promise<BaseBundleBuildResult> => {
               const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-git-sync-'));
               try {
+                // A shared build must survive cancellation of one waiter. A worker
+                // has no other waiters and drains its temporary files before reuse.
+                const signal = opts?.exclusiveBundleBuild ? opts.signal : undefined;
                 const bundlePath = path.join(tmpDir, 'sync.bundle');
                 let precheckedSizeBytes: number | undefined;
                 if (isShallowBundle) {
@@ -473,11 +481,12 @@ export async function packageGitWorkspace(
                     baseCommit,
                     bundlePath,
                     maxBundleBytes,
+                    signal,
                   })).sizeBytes;
                 } else {
                   opts?.onBundleCreate?.('full');
-                  await execGitAsync(['bundle', 'create', bundlePath, 'HEAD'], { cwd: root });
-                  const headsOut = (await execGitAsync(['bundle', 'list-heads', bundlePath], { cwd: root })).trim();
+                  await execGitAsync(['bundle', 'create', bundlePath, 'HEAD'], { cwd: root, signal });
+                  const headsOut = (await execGitAsync(['bundle', 'list-heads', bundlePath], { cwd: root, signal })).trim();
                   const bundleHead = headsOut.split(/\s+/)[0]?.toLowerCase();
                   if (bundleHead !== baseCommit) {
                     return { drifted: true };
@@ -497,7 +506,7 @@ export async function packageGitWorkspace(
               }
             }).catch(() => {});
           }
-          const result = await raceWithSignal(buildPromise, opts?.signal);
+          const result = opts?.exclusiveBundleBuild ? await buildPromise : await raceWithSignal(buildPromise, opts?.signal);
           if (result.drifted) {
             bundleDrifted = true;
           } else {
@@ -535,6 +544,7 @@ export async function packageGitWorkspace(
       const relPaths = untrackedRaw.toString('utf8').split('\0').filter(Boolean).sort();
       let untrackedBytes = 0;
       for (const relPath of relPaths) {
+        opts?.signal?.throwIfAborted();
         try {
           assertSafeGitRelPath(relPath);
         } catch {

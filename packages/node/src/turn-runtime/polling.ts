@@ -127,6 +127,7 @@ export function createTurnPolling(runtime: TurnRuntime) {
 
   async function stop(): Promise<void> {
     runtime.running = false; runtime.stopping = true; runtime.reschedulePending = false;
+    const closingPreparations = runtime.dispatch.closePreparations();
     if (runtime.offlineCheck) clearTimeout(runtime.offlineCheck);
     runtime.offlineCheck = null;
     runtime.adoptingNodeRecheck.clear();
@@ -142,6 +143,7 @@ export function createTurnPolling(runtime: TurnRuntime) {
     runtime.leaseHeartbeatInFlight.clear();
     if (runtime.unsubscribeLease) { runtime.unsubscribeLease(); runtime.unsubscribeLease = null; }
     if (runtime.inFlightTickPromise) { try { await runtime.inFlightTickPromise; } catch { /* ignore */ } }
+    await closingPreparations;
     if (runtime.inFlightDrains.size > 0) { await Promise.allSettled([...runtime.inFlightDrains]); }
     if (runtime.inFlightLeaseOps.size > 0) { await Promise.allSettled([...runtime.inFlightLeaseOps]); }
     for (const turnId of runtime.pendingBudgetTurns.keys()) runtime.budget.releaseTurnBudgetReservation(turnId);
@@ -249,6 +251,7 @@ export function createTurnPolling(runtime: TurnRuntime) {
   }
 
   function onWorkspaceEpochChange(dbEpoch?: string | null, opts?: { replaySyncFromZero?: boolean; wake?: boolean }): void {
+    runtime.dispatch.invalidatePreparations();
     const knownActors = new Set<string>(['agent1']);
     for (const actorId of runtime.dispatchedByActor.keys()) knownActors.add(actorId);
     for (const actorId of runtime.remoteSessionKeysByActor.keys()) knownActors.add(actorId);
@@ -414,7 +417,7 @@ export function createTurnPolling(runtime: TurnRuntime) {
   function handleCancelSyncAction(action: {
     entity_type?: unknown; entityType?: unknown; entity_id?: unknown; entityId?: unknown; op?: unknown; payload?: unknown;
   }): void {
-    if (runtime.dispatchedByActor.size === 0 && runtime.blockedActorsByWorktree.size === 0) return;
+    if (!runtime.tickInFlight && runtime.dispatchedByActor.size === 0 && runtime.blockedActorsByWorktree.size === 0) return;
     const entity = typeof action.entity_type === 'string' ? action.entity_type : typeof action.entityType === 'string' ? action.entityType : '';
     const payload = action.payload && typeof action.payload === 'object' ? (action.payload as Record<string, unknown>) : null;
     if (entity === 'worktree_lease') {
@@ -472,7 +475,7 @@ export function createTurnPolling(runtime: TurnRuntime) {
       }
       return;
     }
-    if (runtime.dispatchedByActor.size === 0) return;
+    if (!runtime.tickInFlight && runtime.dispatchedByActor.size === 0) return;
     if (entity === 'actor') {
       const op = typeof action.op === 'string' ? action.op.toLowerCase() : '';
       const status = typeof payload?.status === 'string' ? payload.status.toLowerCase() : '';
@@ -486,7 +489,10 @@ export function createTurnPolling(runtime: TurnRuntime) {
       const actorId = rawId.trim();
       if (!actorId) return;
       const rec = runtime.dispatchedByActor.get(actorId);
-      if (!rec) return;
+      if (!rec) {
+        if (!isIdleReset) runtime.dispatch.cancelPreparation(actorId);
+        return;
+      }
       if (isIdleReset) {
         const eventTurnId =
           typeof payload?.turnId === 'string' && payload.turnId.trim() ? payload.turnId.trim() : null;
@@ -566,9 +572,12 @@ export function createTurnPolling(runtime: TurnRuntime) {
       const actorId = targetRaw.trim();
       if (!actorId) return;
       const rec = runtime.dispatchedByActor.get(actorId);
-      if (!rec) return;
       const rawSeq = payload.seq ?? action.entity_id ?? action.entityId;
       const seqNum = typeof rawSeq === 'number' ? rawSeq : typeof rawSeq === 'string' ? Number.parseInt(rawSeq, 10) : NaN;
+      if (!rec) {
+        runtime.dispatch.cancelPreparation(actorId, undefined, seqNum);
+        return;
+      }
       if (Number.isFinite(seqNum) && seqNum > 0) {
         if (rec.oldestInboxSeq === seqNum || rec.dispatchedInboxSeqs?.includes(seqNum)) return;
       }
@@ -605,10 +614,11 @@ export function createTurnPolling(runtime: TurnRuntime) {
     if (meta?.interrupt === true && typeof ev.actorId === 'string' && ev.actorId.trim()) {
       const actorId = ev.actorId.trim();
       const rec = runtime.dispatchedByActor.get(actorId);
+      const eventTurnId = typeof ev.turnId === 'string' && ev.turnId.trim() ? ev.turnId.trim() : undefined;
+      const inboxSeq = typeof meta.inboxSeq === 'number' && Number.isFinite(meta.inboxSeq) ? meta.inboxSeq : undefined;
+      if (!rec) runtime.dispatch.cancelPreparation(actorId, eventTurnId, inboxSeq);
       if (rec) {
-        const eventTurnId = typeof ev.turnId === 'string' && ev.turnId.trim() ? ev.turnId.trim() : undefined;
         if (eventTurnId && rec.turnId !== eventTurnId) return;
-        const inboxSeq = typeof meta.inboxSeq === 'number' && Number.isFinite(meta.inboxSeq) ? meta.inboxSeq : undefined;
         if (inboxSeq !== undefined && (rec.oldestInboxSeq === inboxSeq || rec.dispatchedInboxSeqs?.includes(inboxSeq))) {
           return;
         }

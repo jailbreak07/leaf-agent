@@ -52,6 +52,7 @@ const EXTRA_RUNTIME_ENTRYPOINTS = [
   ['execd/dist/sandbox/seatbelt-oar-wrapper', 'packages/execd/src/sandbox/seatbelt-oar-wrapper.ts'],
   ['kernel/dist/protocol/handlers/system-diagnostics-worker', 'packages/kernel/src/protocol/handlers/system-diagnostics-worker.ts'],
   ['kernel/dist/protocol/handlers/sql-read-worker', 'packages/kernel/src/protocol/handlers/sql-read-worker.ts'],
+  ['node/dist/remote-cas/prep-worker', 'packages/node/src/remote-cas/prep-worker.ts'],
   ['harness/dist/spawner/agy-ctx-body-hook', 'packages/harness/src/spawner/agy-ctx-body-hook.ts'],
   ['harness/dist/oar/envelope-launcher', 'packages/harness/src/oar/envelope-launcher.ts'],
   ['harness/dist/oar/external-bridge', 'packages/harness/src/oar/external-bridge.ts'],
