@@ -3,6 +3,7 @@ import type { CtxEnv } from '../env.ts';
 import {
   extractInboxPayloadBody,
   type PendingInboxRow,
+  type PrunedInboxMessageRow,
 } from '../../../../store/src/index.ts';
 import { parseJsonSafe } from '../../cli-output.ts';
 import { formatCompactTimestamp } from './context-log.ts';
@@ -118,6 +119,71 @@ export function mapFullInboxItem(row: InboxFullRow, now: number, ctx: CtxEnv) {
     ...(row.ref_id ? { refId: row.ref_id } : {}),
     ...(row.dedup_key ? { key: row.dedup_key } : {}),
     at: formatCompactTimestamp(createdAt),
+    createdAt,
+    deliverAt,
+    drainedAt,
+    ...condition,
+    preview: firstLine(body, inboxConditionWarning(condition)),
+    ...(attachmentLines.length ? { attachmentLines } : {}),
+    body,
+  };
+}
+
+export function mapPrunedInboxItem(
+  seq: number,
+  body: string,
+  ctx: CtxEnv,
+  row?: Pick<PrunedInboxMessageRow, 'actor_id' | 'kind' | 'created_at' | 'meta'> | null,
+  fallbackActor?: string | null,
+): ReturnType<typeof mapFullInboxItem> {
+  const parsedMeta = row ? parseJsonSafe(row.meta) : undefined;
+  const meta: Record<string, unknown> =
+    parsedMeta && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta)
+      ? (parsedMeta as Record<string, unknown>)
+      : {};
+  const payloadMeta =
+    meta.inboxPayloadMeta && typeof meta.inboxPayloadMeta === 'object' && !Array.isArray(meta.inboxPayloadMeta)
+      ? (meta.inboxPayloadMeta as Record<string, unknown>)
+      : {};
+  const mergedPayload: Record<string, unknown> = {
+    ...payloadMeta,
+    ...(Array.isArray(meta.attachments) ? { attachments: meta.attachments } : {}),
+  };
+  const attachmentLines = localAttachmentLines(ctx, body, mergedPayload);
+  const condition = inboxCondition(mergedPayload);
+  const createdAt =
+    typeof meta.inboxCreatedAt === 'number' && Number.isFinite(meta.inboxCreatedAt)
+      ? meta.inboxCreatedAt
+      : Number(row?.created_at ?? 0);
+  const deliverAt =
+    typeof meta.inboxDeliverAt === 'number' && Number.isFinite(meta.inboxDeliverAt)
+      ? meta.inboxDeliverAt
+      : createdAt;
+  const rawDrainedAt = Number(row?.created_at ?? createdAt);
+  const drainedAt = rawDrainedAt > 0 ? rawDrainedAt : null;
+  const from =
+    typeof meta.senderId === 'string' && meta.senderId.trim() ? meta.senderId.trim() : 'unknown';
+  const to = row?.actor_id || fallbackActor || 'unknown';
+  const kind =
+    typeof meta.inboxKind === 'string' && meta.inboxKind.trim()
+      ? meta.inboxKind.trim()
+      : (row?.kind || 'message');
+  const refId =
+    typeof meta.refId === 'string' && meta.refId.trim() ? meta.refId.trim() : undefined;
+  const key =
+    typeof meta.inboxDedupKey === 'string' && meta.inboxDedupKey.trim()
+      ? meta.inboxDedupKey.trim()
+      : undefined;
+  return {
+    id: `inbox:${seq}`,
+    seq,
+    status: 'drained',
+    from,
+    to,
+    kind,
+    ...(refId ? { refId } : {}),
+    ...(key ? { key } : {}),
+    at: createdAt > 0 ? formatCompactTimestamp(createdAt) : '',
     createdAt,
     deliverAt,
     drainedAt,

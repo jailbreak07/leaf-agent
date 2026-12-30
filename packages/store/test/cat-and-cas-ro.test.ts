@@ -107,6 +107,15 @@ describe('resolveCatEntry inbox:<seq>, extractInboxPayloadBody & strict RBAC', (
     ).run('inbox:agent1:6', now, JSON.stringify({ content: rootMatText }));
 
     rw.prepare(
+      `INSERT INTO trace_index (id, sha256, bytes, compressed_bytes, codec, created_at, expires_at, pinned)
+       VALUES (?, ?, ?, ?, 'raw', ?, NULL, 1)`,
+    ).run('inbox:agent1:998', rootBlob.sha256, rootBlob.bytes, rootBlob.compressedBytes, now);
+    rw.prepare(
+      `INSERT INTO messages_meta (id, actor_id, role, kind, summary, trace_id, created_at, meta)
+       VALUES ('inbox:agent1:998', 'agent1', 'user', 'input', 'pruned cas root secret', 'inbox:agent1:998', ?, ?)`,
+    ).run(now, JSON.stringify({ content: rootMatText }));
+
+    rw.prepare(
       `INSERT INTO messages_meta (id, actor_id, role, kind, summary, trace_id, created_at, meta)
        VALUES ('inbox:agent1:999', 'agent1', 'user', 'input', 'pruned root secret', NULL, ?, ?)`,
     ).run(now, JSON.stringify({ content: 'PRUNED_INBOX_ROOT_SECRET' }));
@@ -169,6 +178,9 @@ describe('resolveCatEntry inbox:<seq>, extractInboxPayloadBody & strict RBAC', (
         assert.equal(collectVisibleInboxActorIds(ro, badViewer)?.size, 0);
         assert.equal(resolveCatEntry(ro, tracesDir, 'inbox:1', now, { viewerActorId: badViewer }), null);
         assert.equal(resolveCatEntry(ro, tracesDir, 'inbox:agent1:6', now, { viewerActorId: badViewer }), null);
+        assert.equal(resolveCatEntry(ro, tracesDir, 'inbox:agent1:998', now, { viewerActorId: badViewer }), null);
+        assert.equal(resolveCatEntry(ro, tracesDir, 'inbox:agent1:999', now, { viewerActorId: badViewer }), null);
+        assert.equal(resolveCatEntry(ro, tracesDir, 'inbox:999', now, { viewerActorId: badViewer }), null);
       }
 
       for (const registeredViewer of ['agent1', 'proj1', 'w1', 'w2']) {
@@ -198,14 +210,26 @@ describe('resolveCatEntry inbox:<seq>, extractInboxPayloadBody & strict RBAC', (
         );
         assert.equal(
           resolveCatEntry(ro, tracesDir, 'inbox:agent1:6', now, { viewerActorId: registeredViewer })?.content,
-          'MATERIALIZED_ROOT_OWNER_SECRET',
+          'PRIVATE_ROOT_OWNER_SECRET',
         );
         assert.equal(
           resolveCatEntry(ro, tracesDir, 'INBOX:agent1:6', now, { viewerActorId: registeredViewer })?.content,
           'PRIVATE_ROOT_OWNER_SECRET',
         );
         assert.equal(
+          resolveCatEntry(ro, tracesDir, 'inbox:agent1:998', now, { viewerActorId: registeredViewer })?.content,
+          'MATERIALIZED_ROOT_OWNER_SECRET',
+        );
+        assert.equal(
+          resolveCatEntry(ro, tracesDir, 'inbox:998', now, { viewerActorId: registeredViewer })?.content,
+          'MATERIALIZED_ROOT_OWNER_SECRET',
+        );
+        assert.equal(
           resolveCatEntry(ro, tracesDir, 'inbox:agent1:999', now, { viewerActorId: registeredViewer })?.content,
+          'PRUNED_INBOX_ROOT_SECRET',
+        );
+        assert.equal(
+          resolveCatEntry(ro, tracesDir, 'inbox:999', now, { viewerActorId: registeredViewer })?.content,
           'PRUNED_INBOX_ROOT_SECRET',
         );
         assert.equal(
@@ -217,6 +241,87 @@ describe('resolveCatEntry inbox:<seq>, extractInboxPayloadBody & strict RBAC', (
           'PRIVATE_PROJ2_WORKER_GOAL',
         );
       }
+    });
+  });
+
+  it('keeps canonical unexpanded inbox payload across unconsumed, consumed-with-embeds, pruned, 2-part, 3-part, and timer refs', () => {
+    const { dbPath, tracesDir, rw } = openCatCasFixture(makeStoreEnv, 'leaf-inbox-canonical-');
+    const now = 1_760_000_000_000;
+    rw.prepare(
+      `INSERT INTO actors (id, kind, name, parent_id, project_id, status) VALUES ('agent1', 'root', 'Root', NULL, NULL, 'idle')`,
+    ).run();
+
+    const rawBody = ['Header line', '![[note1]]', 'Footer line'].join('\n');
+    const expandedSummary = [
+      'Header line',
+      '<embed id="note1" kind="note">',
+      ...Array.from({ length: 100 }, (_, i) => `expanded note line ${i + 1}`),
+      '</embed>',
+      'Footer line',
+    ].join('\n');
+
+    const insertInbox = rw.prepare(
+      `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, deliver_at, dedup_key, drained_at, created_at)
+       VALUES ('agent1', 'user', 'message', NULL, ?, ?, NULL, ?, ?)`,
+    );
+    const unconsumedSeq = Number(
+      insertInbox.run(JSON.stringify({ body: rawBody }), now, null, now).lastInsertRowid,
+    );
+    const consumedSeq = Number(
+      insertInbox.run(JSON.stringify({ body: rawBody }), now, now + 50, now + 10).lastInsertRowid,
+    );
+    const timerSeq = Number(
+      rw
+        .prepare(
+          `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, deliver_at, dedup_key, drained_at, created_at)
+           VALUES ('agent1', 'agent1', 'timer', NULL, ?, ?, 'k-timer', NULL, ?)`,
+        )
+        .run(JSON.stringify({ body: rawBody }), now + 60_000, now + 20).lastInsertRowid,
+    );
+
+    rw.prepare(
+      `INSERT INTO messages_meta (id, actor_id, role, kind, summary, trace_id, created_at, meta)
+       VALUES (?, 'agent1', 'user', 'user', ?, NULL, ?, ?)`,
+    ).run(
+      `inbox:agent1:${consumedSeq}`,
+      expandedSummary,
+      now + 50,
+      JSON.stringify({ inboxSeq: consumedSeq, senderId: 'user', inboxKind: 'message', inboxOriginalText: rawBody }),
+    );
+
+    // Pruned inbox row (deleted from `inbox`, retained in `messages_meta` with expanded summary + inboxOriginalText)
+    const prunedSeq = 777;
+    rw.prepare(
+      `INSERT INTO messages_meta (id, actor_id, role, kind, summary, trace_id, created_at, meta)
+       VALUES (?, 'agent1', 'user', 'user', ?, NULL, ?, ?)`,
+    ).run(
+      `inbox:agent1:${prunedSeq}`,
+      expandedSummary,
+      now + 60,
+      JSON.stringify({ inboxSeq: prunedSeq, senderId: 'user', inboxKind: 'message', inboxOriginalText: rawBody }),
+    );
+    rw.close();
+
+    withReadOnlyDb(dbPath, (ro) => {
+      for (const ref of [
+        `inbox:${unconsumedSeq}`,
+        `inbox:agent1:${unconsumedSeq}`,
+        `INBOX:agent1:${unconsumedSeq}`,
+        `inbox:${consumedSeq}`,
+        `inbox:agent1:${consumedSeq}`,
+        `INBOX:agent1:${consumedSeq}`,
+        `timer:${timerSeq}`,
+        `inbox:${timerSeq}`,
+        `inbox:agent1:${prunedSeq}`,
+        `INBOX:agent1:${prunedSeq}`,
+        `inbox:${prunedSeq}`,
+      ]) {
+        const entry = resolveCatEntry(ro, tracesDir, ref, now, { viewerActorId: 'agent1' });
+        assert.ok(entry, `expected ${ref} to resolve`);
+        assert.equal(entry.content, rawBody, `${ref} must resolve canonical unexpanded body`);
+      }
+      // Wrong actor in 3-part ref must still fail closed even when seq exists for agent1
+      assert.equal(resolveCatEntry(ro, tracesDir, `inbox:other:${consumedSeq}`, now, { viewerActorId: 'agent1' }), null);
     });
   });
 });
@@ -528,6 +633,87 @@ describe('worker visibility for parent compact notes & inbox', () => {
           false,
         );
       }
+    });
+  });
+
+  it('keeps canonical unexpanded inbox payload across unconsumed, consumed-with-embeds, pruned, 2-part, 3-part, and timer refs', () => {
+    const { dbPath, tracesDir, rw } = openCatCasFixture(makeStoreEnv, 'leaf-inbox-canonical-');
+    const now = 1_760_000_000_000;
+    rw.prepare(
+      `INSERT INTO actors (id, kind, name, parent_id, project_id, status) VALUES ('agent1', 'root', 'Root', NULL, NULL, 'idle')`,
+    ).run();
+
+    const rawBody = ['Header line', '![[note1]]', 'Footer line'].join('\n');
+    const expandedSummary = [
+      'Header line',
+      '<embed id="note1" kind="note">',
+      ...Array.from({ length: 100 }, (_, i) => `expanded note line ${i + 1}`),
+      '</embed>',
+      'Footer line',
+    ].join('\n');
+
+    const insertInbox = rw.prepare(
+      `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, deliver_at, dedup_key, drained_at, created_at)
+       VALUES ('agent1', 'user', 'message', NULL, ?, ?, NULL, ?, ?)`,
+    );
+    const unconsumedSeq = Number(
+      insertInbox.run(JSON.stringify({ body: rawBody }), now, null, now).lastInsertRowid,
+    );
+    const consumedSeq = Number(
+      insertInbox.run(JSON.stringify({ body: rawBody }), now, now + 50, now + 10).lastInsertRowid,
+    );
+    const timerSeq = Number(
+      rw
+        .prepare(
+          `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, deliver_at, dedup_key, drained_at, created_at)
+           VALUES ('agent1', 'agent1', 'timer', NULL, ?, ?, 'k-timer', NULL, ?)`,
+        )
+        .run(JSON.stringify({ body: rawBody }), now + 60_000, now + 20).lastInsertRowid,
+    );
+
+    rw.prepare(
+      `INSERT INTO messages_meta (id, actor_id, role, kind, summary, trace_id, created_at, meta)
+       VALUES (?, 'agent1', 'user', 'user', ?, NULL, ?, ?)`,
+    ).run(
+      `inbox:agent1:${consumedSeq}`,
+      expandedSummary,
+      now + 50,
+      JSON.stringify({ inboxSeq: consumedSeq, senderId: 'user', inboxKind: 'message', inboxOriginalText: rawBody }),
+    );
+
+    // Pruned inbox row (deleted from `inbox`, retained in `messages_meta` with expanded summary + inboxOriginalText)
+    const prunedSeq = 777;
+    rw.prepare(
+      `INSERT INTO messages_meta (id, actor_id, role, kind, summary, trace_id, created_at, meta)
+       VALUES (?, 'agent1', 'user', 'user', ?, NULL, ?, ?)`,
+    ).run(
+      `inbox:agent1:${prunedSeq}`,
+      expandedSummary,
+      now + 60,
+      JSON.stringify({ inboxSeq: prunedSeq, senderId: 'user', inboxKind: 'message', inboxOriginalText: rawBody }),
+    );
+    rw.close();
+
+    withReadOnlyDb(dbPath, (ro) => {
+      for (const ref of [
+        `inbox:${unconsumedSeq}`,
+        `inbox:agent1:${unconsumedSeq}`,
+        `INBOX:agent1:${unconsumedSeq}`,
+        `inbox:${consumedSeq}`,
+        `inbox:agent1:${consumedSeq}`,
+        `INBOX:agent1:${consumedSeq}`,
+        `timer:${timerSeq}`,
+        `inbox:${timerSeq}`,
+        `inbox:agent1:${prunedSeq}`,
+        `INBOX:agent1:${prunedSeq}`,
+        `inbox:${prunedSeq}`,
+      ]) {
+        const entry = resolveCatEntry(ro, tracesDir, ref, now, { viewerActorId: 'agent1' });
+        assert.ok(entry, `expected ${ref} to resolve`);
+        assert.equal(entry.content, rawBody, `${ref} must resolve canonical unexpanded body`);
+      }
+      // Wrong actor in 3-part ref must still fail closed even when seq exists for agent1
+      assert.equal(resolveCatEntry(ro, tracesDir, `inbox:other:${consumedSeq}`, now, { viewerActorId: 'agent1' }), null);
     });
   });
 });

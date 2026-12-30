@@ -245,11 +245,18 @@ describe('ctx show inbox:<seq>, ctx inbox show/--history, RBAC, ctx sql anti-tru
         .prepare(`INSERT INTO messages_meta (id, actor_id, role, kind, summary, trace_id, created_at, meta) VALUES (?, 'agent1', 'user', 'input', 'root owner msg', ?, ?, ?)`)
         .run(rootEntryId, rootEntryId, fx.now, JSON.stringify({ content: matBody }));
       fx.db.raw
+        .prepare(`INSERT INTO trace_index (id, sha256, bytes, compressed_bytes, codec, created_at, expires_at, pinned) VALUES ('inbox:agent1:9998', ?, ?, ?, 'raw', ?, NULL, 1)`)
+        .run(sha, Buffer.byteLength(matBody), Buffer.byteLength(matBody), fx.now);
+      fx.db.raw
+        .prepare(`INSERT INTO messages_meta (id, actor_id, role, kind, summary, trace_id, created_at, meta) VALUES ('inbox:agent1:9998', 'agent1', 'user', 'input', 'pruned cas root', 'inbox:agent1:9998', ?, ?)`)
+        .run(fx.now, JSON.stringify({ content: matBody }));
+      fx.db.raw
         .prepare(`INSERT INTO messages_meta (id, actor_id, role, kind, summary, trace_id, created_at, meta) VALUES ('inbox:agent1:9999', 'agent1', 'user', 'input', 'pruned root', NULL, ?, ?)`)
         .run(fx.now, JSON.stringify({ content: 'PRUNED_ROOT_SECRET' }));
 
       for (const cmd of [
         ['show', `inbox:${rootSeq}`], ['show', `INBOX:${rootSeq}`], ['show', rootEntryId], ['show', `${rootEntryId}#L1-L5`],
+        ['show', 'inbox:agent1:9998'], ['show', 'inbox:agent1:9998#L1-L5'],
         ['show', 'inbox:agent1:9999'], ['show', `inbox:${workerBSeq}`], ['show', `inbox:${proj2Seq}`],
         ['inbox', '--history', '--actor', 'agent1'], ['inbox', '--history', '--actor', 'worker-b'],
         ['inbox', '--history', '--actor', 'proj-1'], ['inbox', '--actor', 'worker-b'],
@@ -275,7 +282,8 @@ describe('ctx show inbox:<seq>, ctx inbox show/--history, RBAC, ctx sql anti-tru
         assert.equal(rootHist.exitCode, 0, rootHist.stderr);
         assert.deepEqual((JSON.parse(rootHist.stdout) as { items: Array<{ seq: number }> }).items.map((i) => i.seq), [rootSeq]);
 
-        assert.equal((await runCtxMain(['show', `${rootEntryId}#L1-L5`], { env: fx.envFor(viewer, true), cwd: fx.dir })).stdout.trim(), matBody);
+        assert.equal((await runCtxMain(['show', `${rootEntryId}#L1-L5`], { env: fx.envFor(viewer, true), cwd: fx.dir })).stdout.trim(), 'PRIVATE_OWNER_TO_ROOT_SECRET');
+        assert.equal((await runCtxMain(['show', 'inbox:agent1:9998#L1-L5'], { env: fx.envFor(viewer, true), cwd: fx.dir })).stdout.trim(), matBody);
         assert.equal((await runCtxMain(['show', 'inbox:agent1:9999#L1-L5'], { env: fx.envFor(viewer, true), cwd: fx.dir })).stdout.trim(), 'PRUNED_ROOT_SECRET');
       }
 
