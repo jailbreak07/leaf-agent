@@ -180,6 +180,9 @@ export function resolveInputTokensIncludesCache(opts: {
   }
   const normalizedDriver = driverId?.trim().toLowerCase() ?? '';
   if (normalizedDriver.startsWith('oar-') && usage?.usageKind !== 'step') {
+    if ((cacheRead > 0 || cacheWrite > 0) && input < cacheRead + cacheWrite) {
+      return false;
+    }
     return true;
   }
   const normalizedCli = normalizeCliForAccounting(rawCli);

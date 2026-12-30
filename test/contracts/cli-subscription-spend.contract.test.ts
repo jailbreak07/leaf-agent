@@ -89,7 +89,7 @@ for (const [model, limit] of [
   ['codex-cli/default', 'monthlyBudgetCents'],
 ] as const) {
   it(`runs a new Codex subscription chat with model ${model} at the ${limit} cap`, async t => {
-    const env = { OPENAI_API_KEY: 'host-only', CODEX_API_KEY: 'host-only' };
+    const env = { LEAF_MODE: 'server', OPENAI_API_KEY: 'host-only', CODEX_API_KEY: 'host-only' };
     const h = await startGatewayStack({
       prefix: 'leaf-cli-budget-', createWorkDir: true, gatewayOptions: ({ dir }) => ({ env: { HOME: dir, ...env } }),
     });

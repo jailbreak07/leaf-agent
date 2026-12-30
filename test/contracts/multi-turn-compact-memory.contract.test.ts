@@ -455,12 +455,13 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
         alwaysSpillToCas: true,
       });
 
-      // Split telemetry across turns so the pending turn fits after history is compacted.
+      // Split telemetry across turns so Turn 2 stays below 90% (including the persisted
+      // baseline <world> frame) and Turn 3 crosses 90% to trigger pre-flight auto-compact.
       const telemetry = Array.from(
         { length: 225 },
         (_, i) => `chunk-${i.toString().padStart(3, '0')}=telemetry_payload_abcdef0123456789`,
       );
-      const CONTEXT_WINDOW = 4200;
+      const CONTEXT_WINDOW = 4500;
 
       // Turn 1: Goal + tool call + assistant reply
       await stack.sayOnIssue(
@@ -938,6 +939,19 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
       assert.equal(status, 200, JSON.stringify(body));
       return body;
     };
+    const extractMessageText = (msgs: Array<{ content?: unknown }>): string =>
+      msgs
+        .map((m) =>
+          typeof m.content === 'string'
+            ? m.content
+            : Array.isArray(m.content)
+              ? m.content
+                  .map((p) => (p && typeof p === 'object' && 'text' in p ? String((p as { text?: unknown }).text ?? '') : ''))
+                  .join('\n')
+              : '',
+        )
+        .join('\n');
+    let seenMessageCount = 0;
     const turn = async (week: number) => {
       await write('POST', '/api/say', `请准备第${week}周的周报`);
       const result = await runTurnLoop({
@@ -947,7 +961,10 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
       assert.equal(llm.captured.length, week);
       const req = llm.captured[week - 1]!;
       assert.equal(req.url, '/v1/chat/completions');
-      return { result, system: extractSystemPrompt(req), messages: JSON.stringify(req.body.messages) };
+      const allMessages = Array.isArray(req.body.messages) ? (req.body.messages as Array<{ content?: unknown }>) : [];
+      const newMessages = extractMessageText(allMessages.slice(seenMessageCount));
+      seenMessageCount = allMessages.length;
+      return { result, system: extractSystemPrompt(req), messages: extractMessageText(allMessages), newMessages };
     };
 
     const english = await write('POST', '/api/notes', '所有周报都用英文。');
@@ -956,23 +973,27 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
 
     await write('DELETE', `/api/notes/${english.id}`);
     const empty = await turn(2);
-    assert.doesNotMatch(empty.messages, /所有周报都用英文。/);
+    assert.equal(empty.system, first.system);
+    assert.equal(empty.result.frozenPrefixHash, first.result.frozenPrefixHash);
+    assert.equal(empty.result.sessionId, first.result.sessionId);
+    assert.match(empty.newMessages, new RegExp(`<memory-delta>[\\s\\S]*<unpinned id="${english.id}" />`));
     assert.match(empty.messages, /请准备第1周的周报/);
-    assert.notEqual(empty.result.frozenPrefixHash, first.result.frozenPrefixHash);
-    assert.equal(empty.result.sessionId, 'week-2');
 
     const chinese = await write('POST', '/api/notes', '所有周报都用中文。');
     const replaced = await turn(3);
-    assert.match(replaced.system, /所有周报都用中文。/);
-    assert.doesNotMatch(replaced.messages, /所有周报都用英文。/);
+    assert.equal(replaced.system, first.system);
+    assert.equal(replaced.result.frozenPrefixHash, first.result.frozenPrefixHash);
+    assert.equal(replaced.result.sessionId, first.result.sessionId);
+    assert.match(replaced.newMessages, new RegExp(`<added id="${chinese.id}">[\\s\\S]*所有周报都用中文。`));
+    assert.doesNotMatch(replaced.newMessages, /所有周报都用英文。/);
     assert.match(replaced.messages, /请准备第1周的周报/);
-    assert.equal(replaced.result.sessionId, 'week-3');
 
     await write('PUT', `/api/notes/${chinese.id}`, '所有周报都用日文。');
     const edited = await turn(4);
-    assert.match(edited.system, /所有周报都用日文。/);
-    assert.doesNotMatch(edited.messages, /所有周报都用中文。/);
-    assert.equal(edited.result.sessionId, 'week-4');
+    assert.equal(edited.system, first.system);
+    assert.equal(edited.result.sessionId, first.result.sessionId);
+    assert.match(edited.newMessages, new RegExp(`<updated id="${chinese.id}">[\\s\\S]*所有周报都用日文。`));
+    assert.doesNotMatch(edited.newMessages, /所有周报都用中文。/);
 
     await stack.kc.request({
       op: 'note.create', note: { actorId: 'root', systemPin: true, scope: 'worker', content: 'Worker-only pin' },
@@ -981,30 +1002,48 @@ describe('Slice P-Deep: Zero-Mock Multi-Turn Auto-Compact + Memory Live Broadcas
     assert.equal(unchanged.system, edited.system);
     assert.equal(unchanged.result.frozenPrefixHash, edited.result.frozenPrefixHash);
     assert.equal(unchanged.result.sessionId, edited.result.sessionId);
+    assert.doesNotMatch(unchanged.newMessages, /<memory-delta>|Worker-only pin/);
 
-    // Simulate resuming a head persisted before pin fingerprints were introduced.
-    const legacy = stack.db.raw.prepare(`UPDATE messages_meta SET meta = json_remove(meta, '$.frozenHead.pinnedNotesHash')
-      WHERE id = 'msg:week-4:a1' AND json_type(meta, '$.frozenHead.pinnedNotesHash') = 'text'`).run();
+    // Simulate resuming a head persisted before per-note pin fingerprints were introduced.
+    const legacy = stack.db.raw.prepare(`UPDATE messages_meta SET meta = json_remove(meta, '$.frozenHead.pinnedNotes', '$.frozenHead.pinnedNotesHash')
+      WHERE id = 'msg:week-1:a1' AND (json_type(meta, '$.frozenHead.pinnedNotes') = 'array' OR json_type(meta, '$.frozenHead.pinnedNotesHash') = 'text')`).run();
     assert.equal(legacy.changes, 1);
     await write('DELETE', `/api/notes/${chinese.id}`);
     const upgraded = await turn(6);
-    assert.doesNotMatch(upgraded.messages, /所有周报都用日文。|Worker-only pin/);
-    assert.equal(upgraded.result.sessionId, 'week-6');
+    assert.equal(upgraded.system, first.system);
+    assert.equal(upgraded.result.sessionId, first.result.sessionId);
+    assert.match(upgraded.newMessages, new RegExp(`<unpinned id="${chinese.id}" />`));
+    assert.doesNotMatch(upgraded.newMessages, /所有周报都用日文。|Worker-only pin/);
 
-    // refresh the newest 50 rules, including the sourcing
-    // restriction, then change only the omitted count by unpinning the oldest.
+    // Stream deltas for the newest 50 rules, including the sourcing restriction,
+    // then verify unpinning an already-omitted oldest note leaves the visible baseline intact
+    // and compacting folds the final pin set cleanly into the new frozen head.
     const oldest = await write('POST', '/api/notes', 'Oldest rule');
     for (let i = 1; i < 50; i++) await write('POST', '/api/notes', `Rule ${i}`);
     const latest = await write('POST', '/api/notes', '周报规范\n来源：仅限公司公告。\n来源：[[input42]]');
     const limited = await turn(7);
-    assert.ok(limited.system.includes(`<memory>\n- [${latest.id}] [workspace] 周报规范: 来源：仅限公司公告。`));
-    assert.doesNotMatch(limited.system, /Oldest rule|来源：\[\[input42\]\]/);
-    assert.match(limited.system, /1 more pinned note omitted due to 50-note limit/);
+    assert.ok(limited.newMessages.includes(`<added id="${latest.id}">\n- [${latest.id}] [workspace] 周报规范: 来源：仅限公司公告。\n</added>`));
+    assert.doesNotMatch(limited.newMessages, /Oldest rule|来源：\[\[input42\]\]/);
     await write('DELETE', `/api/notes/${oldest.id}`);
     const complete = await turn(8);
-    assert.match(complete.system, /来源：仅限公司公告。/);
-    assert.doesNotMatch(complete.system, /pinned notes? omitted/);
-    assert.notEqual(complete.result.frozenPrefixHash, limited.result.frozenPrefixHash);
+    assert.equal(complete.result.frozenPrefixHash, limited.result.frozenPrefixHash);
+    assert.doesNotMatch(complete.newMessages, /<memory-delta>/);
+
+    const activeIds = (stack.db.raw
+      .prepare(`SELECT entry_id FROM view_entries WHERE actor_id = 'root' AND active = 1 ORDER BY position ASC`)
+      .all() as Array<{ entry_id: string }>).map((r) => r.entry_id);
+    await stack.kc.request({
+      op: 'compact.commit',
+      compact: {
+        actorId: 'root',
+        notes: [{ content: 'Compacted after pin updates', sources: activeIds }],
+      },
+    });
+    seenMessageCount = 0;
+    const folded = await turn(9);
+    assert.match(folded.system, /来源：仅限公司公告。/);
+    assert.doesNotMatch(folded.system, /pinned notes? omitted|Oldest rule|所有周报都用英文。|Worker-only pin/);
+    assert.notEqual(folded.result.frozenPrefixHash, limited.result.frozenPrefixHash);
   });
 
   it('2: pinned-note memory loop E2E covers scoped/global pin, out-of-scope isolation, prompt reflection, CLI/Kernel unpin, and post-compact prompt refresh', async () => {

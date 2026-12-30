@@ -385,7 +385,7 @@ async function startFeishuE2eHarness(t: TestContext): Promise<FeishuE2eHarness> 
   await kernelServer.start();
 
   const stderrLogs: string[] = [];
-  const child = spawn(process.execPath, [GATEWAY_ENTRY], {
+  const child = spawn(process.execPath, ['--conditions=@leaf/source', GATEWAY_ENTRY], {
     detached: true,
     env: {
       ...process.env,
@@ -568,7 +568,7 @@ test('Scenario 1: Concurrent duplicate Feishu webhooks dispatch exactly once wit
     }
 
     const inboxRow = h.kernelDb.raw
-      .prepare(`SELECT COUNT(*) AS cnt FROM inbox WHERE dedup_key LIKE 'im:feishu:om_dup_%'`)
+      .prepare(`SELECT COUNT(*) AS cnt FROM inbox WHERE dedup_key LIKE 'im:local:feishu:om_dup_%'`)
       .get() as { cnt: number };
     assert.equal(inboxRow.cnt, distinctEvents, 'Kernel inbox must contain exactly 1 row per distinct event');
 

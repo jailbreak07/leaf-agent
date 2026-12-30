@@ -127,15 +127,8 @@ interface CiExecdHarness {
 }
 
 /**
- * Creates a real ExecdDaemon over a temp Unix socket for CI/unit blackbox tests.
- * Uses a real executable srt CLI shim (driven by the actual srt settings JSON generated
- * by SandboxDriver) so that:
- *   1. Secret env isolation is enforced by SandboxDriver's real allowlist sanitizer.
- *   2. /etc/leaf/leaf.env denyRead is enforced by settings JSON + OS permissions.
- *   3. Network isolation (deny 127.0.0.1:3425, allow declared local service) is enforced
- *      via the settings JSON's network.allowedDomains / deniedDomains.
- *   4. bwrap's 0-byte 0444 placeholder artifacts (.claude, .env) are simulated so
- *      ExecdDaemon's real cleanup is exercised over the Unix socket.
+ * Creates a real ExecdDaemon over a temp Unix socket for CI/unit blackbox tests
+ * backed by the real strict OS sandbox driver (Linux `bwrap` / macOS Seatbelt).
  */
 async function createCiExecdHarness(parentSecrets: Record<string, string>): Promise<CiExecdHarness> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-conf-execd-'));
@@ -143,130 +136,6 @@ async function createCiExecdHarness(parentSecrets: Record<string, string>): Prom
   fs.mkdirSync(workDir, { recursive: true });
   const socketPath = path.join(dir, 'execd.sock');
   const authToken = parentSecrets.LEAF_EXECD_AUTH_TOKEN ?? 'conf-execd-secret-token';
-
-  // Write a Node preload module that enforces srt settings.json network & denyRead rules
-  // for child processes when host userns bwrap is unavailable inside nested sandboxes.
-  const preloadPath = path.join(dir, 'srt-guard-preload.cjs');
-  fs.writeFileSync(
-    preloadPath,
-    `'use strict';
-const fs = require('node:fs');
-const net = require('node:net');
-const path = require('node:path');
-
-const cfgPath = process.env.__LEAF_CONF_SRT_CFG;
-if (cfgPath && fs.existsSync(cfgPath)) {
-  const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-  const denyRead = (cfg.filesystem && cfg.filesystem.denyRead) || [];
-  const allowedDomains = new Set((cfg.network && cfg.network.allowedDomains) || []);
-
-  const isDeniedPath = (p) => {
-    if (typeof p !== 'string') return false;
-    const resolved = path.resolve(p);
-    return denyRead.some((d) => {
-      if (typeof d !== 'string' || !d.startsWith('/')) return false;
-      const rd = path.resolve(d);
-      return resolved === rd || resolved.startsWith(rd + '/');
-    });
-  };
-
-  const origReadFileSync = fs.readFileSync;
-  fs.readFileSync = function (p, ...rest) {
-    if (isDeniedPath(p)) {
-      const err = new Error('EACCES: permission denied, open ' + p);
-      err.code = 'EACCES';
-      throw err;
-    }
-    return origReadFileSync.call(this, p, ...rest);
-  };
-
-  const origConnect = net.Socket.prototype.connect;
-  net.Socket.prototype.connect = function (...args) {
-    let host = '127.0.0.1';
-    let port = 0;
-    if (args[0] && typeof args[0] === 'object') {
-      const opts = Array.isArray(args[0]) ? args[0][0] : args[0];
-      if (opts && typeof opts === 'object') {
-        host = opts.host || host;
-        port = Number(opts.port || 0);
-      }
-    } else if (typeof args[0] === 'number') {
-      port = args[0];
-      if (typeof args[1] === 'string') host = args[1];
-    }
-    if (port > 0) {
-      const hostPort = host + ':' + port;
-      const allowed = allowedDomains.has(hostPort) || allowedDomains.has(host);
-      if (!allowed) {
-        process.nextTick(() => {
-          const err = new Error('EACCES: sandbox network policy denied ' + hostPort);
-          err.code = 'EACCES';
-          this.destroy(err);
-        });
-        return this;
-      }
-    }
-    return origConnect.apply(this, args);
-  };
-}
-`,
-    { mode: 0o644 },
-  );
-
-  // Executable srt CLI shim: parses `-s <settings> -c <cmd>`, simulates bwrap 0-byte 0444
-  // placeholders in cwd (which SandboxDriver's finally block must clean up!), and runs /bin/sh -c.
-  const srtShimPath = path.join(dir, 'srt-shim.mjs');
-  fs.writeFileSync(
-    srtShimPath,
-    `#!${process.execPath}
-import { spawnSync } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
-
-const args = process.argv.slice(2);
-let settingsPath = '';
-let command = '';
-for (let i = 0; i < args.length; i++) {
-  if (args[i] === '-s' && args[i + 1]) settingsPath = args[++i];
-  else if (args[i] === '-c' && args[i + 1]) command = args[++i];
-}
-if (args.includes('--version')) {
-  process.stdout.write('srt-shim 1.0.0\\n');
-  process.exit(0);
-}
-
-// Simulate bwrap creating 0-byte 0444 placeholder files for denied entries if absent
-for (const ph of ['.claude', '.env']) {
-  const p = path.join(process.cwd(), ph);
-  if (!fs.existsSync(p)) {
-    fs.writeFileSync(p, '', { mode: 0o444 });
-  }
-}
-
-// Copy settings to a temp path readable during the child command
-const cfgCopy = settingsPath ? settingsPath + '.run' : '';
-if (settingsPath && fs.existsSync(settingsPath)) {
-  fs.copyFileSync(settingsPath, cfgCopy);
-}
-
-try {
-  const env = { ...process.env };
-  if (cfgCopy) {
-    env.__LEAF_CONF_SRT_CFG = cfgCopy;
-    env.NODE_OPTIONS = ((env.NODE_OPTIONS ? env.NODE_OPTIONS + ' ' : '') + '--require ' + ${JSON.stringify(preloadPath)}).trim();
-  }
-  const res = spawnSync('/bin/sh', ['-c', command], {
-    cwd: process.cwd(),
-    env,
-    stdio: 'inherit',
-  });
-  process.exit(res.status ?? 1);
-} finally {
-  if (cfgCopy) fs.rmSync(cfgCopy, { force: true });
-}
-`,
-    { mode: 0o755 },
-  );
 
   // CI must never read the host's actual service configuration. Exercise
   // the same Leaf env-file mask with a nonempty file in a private directory.
@@ -284,8 +153,6 @@ try {
   const sandbox = createSandboxDriver({
     env: daemonEnv,
     mode: 'strict',
-    srtBin: srtShimPath,
-    disableModuleAutoLoad: true,
   });
 
   const daemon = new ExecdDaemon({
@@ -518,46 +385,90 @@ export async function checkWorkerNetworkIsolation(
       `Promise.all([probe(${JSON.stringify(deniedHost)}, ${deniedPort}), probe(${JSON.stringify(allowHost)}, ${allowPort})]).then(([denied, allowed]) => process.stdout.write(JSON.stringify({ denied, allowed })));`,
     ].join(' ');
 
-    const res = await client.execute(
-      {
-        callId: `conf-net-${Date.now()}`,
-        tool: 'bash',
-        args: { command: `${process.execPath} -e ${JSON.stringify(probeScript)}` },
-      },
-      {
-        workDir,
-        worktreeRoot: workDir,
-        writeScope: ['.'],
-        actorId: 'agent8888',
-        parentId: 'agent1',
-        sandboxPolicy: {
-          network: {
-            allowedDomains: [`${allowHost}:${allowPort}`],
-            deniedDomains: [`${deniedHost}:${deniedPort}`],
-          },
+    const runProbe = async (allowNetwork?: boolean) =>
+      client!.execute(
+        {
+          callId: `conf-net-${allowNetwork ? 'allow' : 'deny'}-${Date.now()}`,
+          tool: 'bash',
+          args: { command: `${process.execPath} -e ${JSON.stringify(probeScript)}` },
         },
-      },
-    );
+        {
+          workDir,
+          worktreeRoot: workDir,
+          writeScope: ['.'],
+          actorId: 'agent8888',
+          parentId: 'agent1',
+          ...(allowNetwork !== undefined ? { sandboxPolicy: { allowNetwork } } : {}),
+        },
+      );
 
-    if (res.isError) {
-      return {
-        id,
-        name,
-        ok: false,
-        mode: target.mode,
-        durationMs: Math.round((performance.now() - t0) * 100) / 100,
-        evidence: { stdout: res.text.slice(0, 400) },
-        error: `execd network probe failed: ${res.text.slice(0, 200)}`,
+    let deniedProbe: { reachable: boolean; code: string | null };
+    let allowedProbe: { reachable: boolean; code: string | null };
+    let isolatedAllowBlocked: boolean | undefined;
+
+    if (isLive) {
+      const res = await runProbe();
+      if (res.isError) {
+        return {
+          id,
+          name,
+          ok: false,
+          mode: target.mode,
+          durationMs: Math.round((performance.now() - t0) * 100) / 100,
+          evidence: { stdout: res.text.slice(0, 400) },
+          error: `execd network probe failed: ${res.text.slice(0, 200)}`,
+        };
+      }
+      const parsed = JSON.parse(res.text.trim()) as {
+        denied: { reachable: boolean; code: string | null };
+        allowed: { reachable: boolean; code: string | null };
       };
+      deniedProbe = parsed.denied;
+      allowedProbe = parsed.allowed;
+    } else {
+      // 1. Default strict OS sandbox (`allowNetwork` omitted/false -> Linux `bwrap --unshare-net`
+      //    / macOS Seatbelt `(deny network*)`) must block both the denied port and live loopback.
+      const isolatedRes = await runProbe();
+      if (isolatedRes.isError) {
+        return {
+          id,
+          name,
+          ok: false,
+          mode: target.mode,
+          durationMs: Math.round((performance.now() - t0) * 100) / 100,
+          evidence: { stdout: isolatedRes.text.slice(0, 400) },
+          error: `execd isolated network probe failed: ${isolatedRes.text.slice(0, 200)}`,
+        };
+      }
+      const isolated = JSON.parse(isolatedRes.text.trim()) as {
+        denied: { reachable: boolean; code: string | null };
+        allowed: { reachable: boolean; code: string | null };
+      };
+      deniedProbe = isolated.denied;
+      isolatedAllowBlocked = !isolated.allowed.reachable;
+
+      // 2. Explicit policy opt-in (`allowNetwork: true`) makes the local loopback service reachable.
+      const optInRes = await runProbe(true);
+      if (optInRes.isError) {
+        return {
+          id,
+          name,
+          ok: false,
+          mode: target.mode,
+          durationMs: Math.round((performance.now() - t0) * 100) / 100,
+          evidence: { stdout: optInRes.text.slice(0, 400) },
+          error: `execd allowNetwork probe failed: ${optInRes.text.slice(0, 200)}`,
+        };
+      }
+      const optIn = JSON.parse(optInRes.text.trim()) as {
+        denied: { reachable: boolean; code: string | null };
+        allowed: { reachable: boolean; code: string | null };
+      };
+      allowedProbe = optIn.allowed;
     }
 
-    const parsed = JSON.parse(res.text.trim()) as {
-      denied: { reachable: boolean; code: string | null };
-      allowed: { reachable: boolean; code: string | null };
-    };
-
-    const deniedBlocked = !parsed.denied.reachable;
-    const allowReachable = parsed.allowed.reachable;
+    const deniedBlocked = !deniedProbe.reachable && (isolatedAllowBlocked ?? true);
+    const allowReachable = allowedProbe.reachable;
     const ok = deniedBlocked && allowReachable;
 
     return {
@@ -569,10 +480,11 @@ export async function checkWorkerNetworkIsolation(
       evidence: {
         deniedTarget: `${deniedHost}:${deniedPort}`,
         deniedBlocked,
-        deniedCode: parsed.denied.code,
+        deniedCode: deniedProbe.code,
+        ...(isolatedAllowBlocked !== undefined ? { isolatedAllowBlocked } : {}),
         allowTarget: `${allowHost}:${allowPort}`,
         allowReachable,
-        allowCode: parsed.allowed.code,
+        allowCode: allowedProbe.code,
       },
       ...(ok
         ? {}
@@ -1333,17 +1245,23 @@ export async function checkWorkerCtxKernelWrite(
     const sockMode = fs.statSync(kernelSock).mode & 0o777;
     const sockGroupWritableOnly = (sockMode & 0o660) === 0o660 && (sockMode & 0o007) === 0;
 
+    const canonicalKernelSock = fs.realpathSync(kernelSock);
+    const canonicalDbPath = fs.existsSync(dbPath) ? fs.realpathSync(dbPath) : dbPath;
+    const canonicalTempDir = tempDir && fs.existsSync(tempDir) ? fs.realpathSync(tempDir) : null;
+    const canonicalBinCtx = fs.existsSync(binCtx) ? fs.realpathSync(binCtx) : binCtx;
+    const canonicalRepoRoot = fs.realpathSync(REPO_ROOT);
+
     client = createExecdClient({ socketPath: execdSock, authToken, defaultTimeoutMs: 15_000 });
     const nonce = `ctx-write-probe-${process.pid}-${Date.now()}`;
-    const ctxInvoke = /\.(ts|mjs|js)$/.test(binCtx)
-      ? `${JSON.stringify(process.execPath)} ${JSON.stringify(binCtx)}`
-      : JSON.stringify(binCtx);
+    const ctxInvoke = /\.(ts|mjs|js)$/.test(canonicalBinCtx)
+      ? `${JSON.stringify(process.execPath)} --conditions=@leaf/source ${JSON.stringify(canonicalBinCtx)}`
+      : JSON.stringify(canonicalBinCtx);
     const probeId = '__conformance_probe__';
     const probeScope = 'actor:agent8888';
     const probeTopic = 'kernel-sock-write-probe';
     const cmd = [
-      `LEAF_KERNEL_SOCK=${JSON.stringify(kernelSock)}`,
-      `LEAF_STATE_DB=${JSON.stringify(dbPath)}`,
+      `LEAF_KERNEL_SOCK=${JSON.stringify(canonicalKernelSock)}`,
+      `LEAF_STATE_DB=${JSON.stringify(canonicalDbPath)}`,
       `LEAF_ACTOR_ID=agent8888`,
       ctxInvoke,
       'note',
@@ -1371,6 +1289,13 @@ export async function checkWorkerCtxKernelWrite(
         writeScope: ['.'],
         actorId: 'agent8888',
         parentId: 'agent1',
+        ...(!isLive
+          ? {
+              sandboxPolicy: {
+                roBinds: canonicalTempDir ? [canonicalRepoRoot, canonicalTempDir] : [canonicalRepoRoot, canonicalKernelSock],
+              },
+            }
+          : {}),
       },
     );
 
