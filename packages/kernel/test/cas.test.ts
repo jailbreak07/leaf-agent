@@ -676,6 +676,9 @@ describe('R3-A: Kernel CAS dedup mtime refresh & async GC pre-unlink recheck', (
     const second = addTurn('newer', now);
     const header = (messageId: string) => listTraceTurns(db.raw, { messageId })[0]!;
     const before = header('older');
+    assert.deepEqual(before.requestKinds, ['api']);
+    assert.equal(before.actorName, 'root');
+    assert.equal(before.sizes.system.chars, 0);
     assert.equal((await runCasGcAsync(db, tracesDir, { now, maxBytes: 0 })).sweptIndexRows, 0);
     assert.equal((await readTraceTurn(db.raw, tracesDir, header('newer'))).manifest.requests[0]?.systemPrompt, 'shared prompt');
     const maxBytes = second.compressedBytes + shared.compressedBytes;
