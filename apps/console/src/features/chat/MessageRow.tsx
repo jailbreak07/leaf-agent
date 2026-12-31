@@ -181,6 +181,9 @@ export function MessageActionButtons({
 				{copyState === "copied" ? <Check className="size-[15px] text-ok" aria-hidden="true" /> :
 					<Copy className="size-[15px]" aria-hidden="true" />}
 			</button>
+			{message.role !== "user" && <a href={`/traces?messageId=${encodeURIComponent(message.id)}${message.issueId ? `&issue=${encodeURIComponent(message.issueId)}` : ""}`} target="_blank" aria-label="看轨迹" title="看轨迹" data-message-trace="" className={ACTION_ICON_BTN}>
+				<Webhook className="size-[15px]" aria-hidden="true" />
+			</a>}
 			{canDelete && <button type="button" ref={deleteButton} aria-label="删除消息" title="删除消息" disabled={deleting || recalling} onClick={() => { deleteTarget.current = { id: message.id, dbEpoch }; setConfirmId(message.id); }} aria-haspopup="dialog"
 				className="inline-flex size-7 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-danger-ink max-md:size-11">
 				<Trash2 className="size-[15px]" aria-hidden="true" />
