@@ -2,10 +2,13 @@
 // viewer. Raw records remain available separately from their reading order.
 export const traceNativeScript = String.raw`
 function sessionRequests(){
-  const rows=selected.sessionHistory||(selected.sessionMessageIds||[]).map(id=>{
+  const inline=new Map((selected.sessionHistory||[]).map(row=>[row.messageId,row]));
+  const ids=selected.sessionMessageIds||[];
+  if(!ids.length)return (selected.sessionHistory||[]).flatMap(row=>row.requests);
+  const rows=ids.map(id=>inline.get(id)||(()=>{
     const source=turns.find(turn=>turn.messageId===id);
     return {requests:(source?.manifest?.requests||[]).filter(r=>r.mode==='cli')};
-  });
+  })());
   return rows.flatMap(row=>row.requests);
 }
 function nativeSlice(req){

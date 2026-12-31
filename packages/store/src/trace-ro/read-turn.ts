@@ -193,7 +193,7 @@ interface TraceReadOptions {
   /** Only published artifacts restrict the native session to one issue. */
   published?: boolean;
   /** Bulk reads must not expand the same history once per turn. */
-  history?: 'full' | 'none' | ReadonlySet<string>;
+  history?: 'full' | 'none' | 'refs' | ReadonlySet<string>;
   /** Owner-only callback for read-only recovery of retained provider JSONL. */
   nativeReader?: (info: TraceNativeSessionInfo) => NativeTranscriptReader | undefined;
 }
@@ -259,11 +259,17 @@ async function attachCliSession(db: DatabaseSync, tracesDir: string, turn: Trace
         continue;
       }
     }
-    if (typeof history !== 'string') {
+    if (history === 'refs') {
+      // Static private exports keep the session turns as page-level records.
+      // Record the ordered references here without copying every prior
+      // manifest into each visible turn. The offline viewer resolves these
+      // IDs back to the exported turn map.
+      ids.push(row.id);
+    } else if (typeof history !== 'string') {
       if (history.has(row.id)) ids.push(row.id);
       else turn.sessionIncomplete = true;
     }
-    if (history !== 'full' && anchor) continue;
+    if (history === 'refs' || (history !== 'full' && anchor)) continue;
     try {
       if (!row.sha) throw new TraceUnavailableError();
       const refs = db.prepare('SELECT sha256 FROM trace_context_refs WHERE message_id=?').all(row.id);

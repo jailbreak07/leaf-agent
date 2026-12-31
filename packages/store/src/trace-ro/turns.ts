@@ -65,6 +65,10 @@ export interface TraceTurn extends TraceTurnHeader {
   }>;
   sessionMessageIds?: string[];
   sessionIncomplete?: boolean;
+  /** A private static export may carry one session row only as a lookup
+   * record. The offline sidebar hides these rows, while the native viewer
+   * still resolves sessionMessageIds against them. */
+  offlineOnly?: boolean;
   previousMessageId?: string;
   deliveries?: Array<{ seq: number; kind: string; text: string; createdAt: number; issueId?: string }>;
 }

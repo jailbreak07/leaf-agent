@@ -3043,6 +3043,32 @@ describe('Traces index query plans, bounded actor directories, and export backpr
 });
 
 describe('owner timeline from native session files and sealed manifests', () => {
+  it('keeps private filtered offline HTML session refs once across visible turns', async t => {
+    const stack = await startGatewayStack({ prefix: 'leaf-native-private-export-' });
+    t.after(stack.cleanup);
+    const f = await seedTranscriptSession(stack, 'agy', true);
+    const exported = await (await fetch(
+      stack.baseUrl + '/api/traces/export?format=html&actor=' + encodeURIComponent(f.actorId) + '&issue=' + encodeURIComponent(f.active),
+    )).text();
+    assert.match(exported, /"offlineOnly":true/);
+    assert.equal((exported.match(/"sessionHistory"/g) || []).length, 0, 'private export must not duplicate prior manifests per turn');
+    let offlineFetches = 0;
+    const view = runTracesScriptInVm(exported, {
+      fetchImpl: async () => {
+        offlineFetches += 1;
+        throw new Error('private HTML export must not fetch');
+      },
+    });
+    await waitForCondition(() => view.byId.get('detail')!.innerHTML.includes('data-flow-input'));
+    const panel = view.byId.get('detail')!;
+    const input = panel.innerHTML.slice(panel.innerHTML.indexOf('data-flow-input'), panel.innerHTML.indexOf('data-flow-output'));
+    for (let i = 0; i < 13; i += 1) {
+      assert.ok(input.includes(f.tasks[i]!), 'private export must retain session request ' + (i + 1));
+    }
+    assert.equal(offlineFetches, 0);
+    assert.equal(view.getTurnNodes().length, 6, 'hidden session rows stay out of the sidebar');
+  });
+
   for (const provider of ['agy', 'codex', 'pi', 'claude', 'legacy'] as const) {
     it('keeps cross-issue history through the selected delivery for ' + provider, async t => {
       const stack = await startGatewayStack({ prefix: 'leaf-native-traces-' });

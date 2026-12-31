@@ -308,6 +308,9 @@ describe('trace-ro inherited prefix sizing and multi-step overview accounting', 
     const offline = await readTraceTurn(db.raw, tracesDir, header, { history: new Set(['first', 'previous']) });
     assert.deepEqual(offline.sessionMessageIds, ['first', 'previous']);
     assert.equal(offline.sessionHistory, undefined);
+    const refs = await readTraceTurn(db.raw, tracesDir, header, { history: 'refs' });
+    assert.deepEqual(refs.sessionMessageIds, ['first', 'sibling', 'mixed', 'previous']);
+    assert.equal(refs.sessionHistory, undefined, 'reference-only reads must not copy prior manifests');
     db.raw.exec(`UPDATE messages_meta SET meta=json_remove(meta,'$.externalSessionId') WHERE id='selected'`);
     const legacy = await readTraceTurn(db.raw, tracesDir, header);
     assert.equal(legacy.sessionHistory, undefined);
