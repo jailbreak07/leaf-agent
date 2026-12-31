@@ -3,6 +3,7 @@ export const traceFlowStyles = String.raw`
 .shell{padding-top:14px}
 .mast{align-items:center;padding-bottom:0;border:0}
 .mast>div:first-child,.top-actions{display:flex;align-items:center;gap:12px;margin:0}
+.back{padding-right:12px;border-right:1px solid var(--edge)}
 h1{margin:0;font-size:19px;letter-spacing:0}
 .toolbar{padding:12px 0;font-size:13px}
 aside.panel{position:sticky;top:12px}
@@ -29,6 +30,7 @@ summary:hover{color:var(--accent)}
 .trace-flow .flow-text,.flow-step p{font-size:14px;line-height:1.7}
 .trace-flow .flow-fold>.flow-text,.flow-part pre,.raw-request pre{font:13px/1.65 ui-monospace,monospace}
 .flow-fold>.flow-text,.raw-request pre{padding:10px 12px;background:var(--well);border-radius:7px}
+.flow-part .flow-fold[open]>.flow-text{max-height:420px;overflow:auto}
 .flow-text details+details{margin-top:3px}
 .flow-input,.flow-output{border-radius:10px;background:var(--bubble);padding:14px 16px;margin:12px 0}
 .flow-input{background:var(--well);border:1px solid var(--edge)}
@@ -42,6 +44,8 @@ html[data-theme="dark"] .flow-message[data-role="user"] .flow-role{color:#e6c48b
 .envelope{color:var(--muted);font:12px ui-monospace,monospace}
 .jump{float:right;padding:6px;color:var(--accent);font-size:12px;border:0;border-radius:6px;background:transparent}
 .flow-output,.flow-input{scroll-margin:16px;clear:both}
+.flow-input h3,.flow-output h3{display:flex;align-items:baseline;gap:8px}
+.flow-input h3 .jump,.flow-output h3 .jump{margin-left:auto;float:none}
 .flow-execution{padding:8px 4px 0}
 .flow-step{padding:13px 0}
 .flow-step+.flow-step,.request-label{border-top:1px solid var(--rule)}
@@ -65,6 +69,8 @@ html[data-theme="dark"] .flow-message[data-role="user"] .flow-role{color:#e6c48b
 .past-steps summary{padding:1px 0;font-size:12px}
 .past .flow-text .flow-fold{padding:5px 0}
 .past .flow-text details[open]>summary{margin-bottom:4px;color:var(--muted)}
+.history-round{border-top:1px solid var(--rule);margin:10px 0 2px;padding:9px 0 2px;color:var(--muted);font:11px/1.5 ui-monospace,monospace}
+.history-round:first-child{border-top:0;margin-top:0;padding-top:0}
 @media(max-width:900px){
   aside.panel{position:static;grid-row:2}
   .tree{max-height:50vh}
@@ -153,7 +159,7 @@ function toolPart(label,value){
   // A command or stdout may span many lines. Preserve the fields and
   // the actual line breaks, including those inside structured tool results.
   const text=value&&typeof value==='object'&&!Array.isArray(value)
-    ?Object.entries(value).map(([k,v])=>k+'  '+pretty(v)).join('\n')||'{}'
+    ?Object.entries(value).map(([k,v])=>Object.keys(value).length===1&&k==='cmd'?pretty(v):k+': '+pretty(v)).join('\n')||'{}'
     :pretty(value);
   const content=text.length>1200?foldText('展开全部 '+text.length+' 字符',text):'<pre>'+esc(text)+'</pre>';
   return '<div class="flow-part"><small>'+esc(label)+'</small>'+content+'</div>';
@@ -185,10 +191,10 @@ function sessionMarkup(req){
     return {requests:(source?.manifest?.requests||[]).filter(r=>r.mode==='cli')};
   });
   const system=sectionValue(req,'system')||'';
-  const rows=history.flatMap(row=>row.requests.map(prior=>{
+  const rows=history.flatMap((row,rowIndex)=>row.requests.map(prior=>{
     const inputs=requestMessages(prior).map(m=>flowMessage(m,'',system,true)).join('');
     const steps=prior.steps?.length?'<details class="past-steps"><summary>'+prior.steps.length+' 个执行步骤</summary>'+prior.steps.map(stepMarkup).join('')+'</details>':'';
-    return inputs+steps+(prior.response?flowMessage({role:'assistant',content:prior.response},'','',true):'');
+    return '<div class="history-round">第 '+(rowIndex+1)+' 轮 · '+esc(formatDate(prior.at))+'</div>'+inputs+steps+(prior.response?flowMessage({role:'assistant',content:prior.response},'','',true):'');
   }));
   const missing=selected.sessionIncomplete||history.some(row=>!row.requests.length);
   return historyMarkup(rows,rows.length+' 次请求',missing);
@@ -231,7 +237,7 @@ function inputMarkup(req,previous){
     extra.push(foldText(esc(name),text));
   }
   if(extra.length)input+='<details class="flow-fold"><summary>另存的上下文片段</summary>'+extra.join('')+'</details>';
-  return before+(input?'<section class="flow-input" data-flow-input><h3>Input <small>'+(previous?'新增输入':'本轮输入')+'</small></h3>'+input+'</section>':'');
+  return before+(input?'<section class="flow-input" data-flow-input><h3>Input <small>'+(previous?'新增输入':'本轮输入')+'</small><button type="button" class="jump" data-jump="output">查看 Output ↓</button></h3>'+input+'</section>':'');
 }
 function renderOutput(req){
   // The inbox is authoritative even if the model only returned a closing line.
@@ -239,13 +245,14 @@ function renderOutput(req){
   const seq=Number(activeMessageId.split(':').at(-1));
   const replies=deliveries.map(item=>{
     const channel=item.kind==='issue_say'?'ctx issue say':'ctx post';
-    const label=(item.seq===seq?'所选回复 · ':'')+channel;
+    const target=item.kind==='issue_say'?'发到工单 '+(item.issueId||activeIssueId||'关联工单'):'发给用户';
+    const label=(item.seq===seq?'所选回复 · ':'')+target+' · '+channel;
     return flowMessage({role:'assistant',content:item.text},label);
   }).join('');
   const model=req?.response&&!deliveries.some(item=>item.text===req.response)
-    ?flowMessage({role:'assistant',content:req.response},deliveries.length?'模型返回':''):'';
+    ?flowMessage({role:'assistant',content:req.response},deliveries.length?'模型末尾返回 · 仅回合摘要':''):'';
   if(!req&&!replies)return '';
-  return '<section class="flow-output" data-flow-output>'+(req?'<button type="button" class="jump" data-jump="input">回到 Input ↑</button>':'')+'<h3>Output <small>'+(replies?'已投递':'模型返回')+'</small></h3>'+
+  return '<section class="flow-output" data-flow-output><h3>Output <small>'+(replies?'实际交付与回合摘要':'模型返回')+'</small>'+(req?'<button type="button" class="jump" data-jump="input">回到 Input ↑</button>':'')+'</h3>'+
     (replies+model||'<span class="flow-note">未记录文本回复</span>')+'</section>';
 }
 function renderFlow(reqs){
@@ -267,8 +274,7 @@ function renderFlow(reqs){
     out.push('<details class="raw-request" data-raw="'+n+'"><summary>原始请求体 · 请求 '+(n+1)+'</summary><pre></pre></details>');
   }
   if(activeTab==='steps'&&!stepNumber)out.unshift('<div class="empty">本轮没有记录执行步骤。</div>');
-  const jump=activeTab==='all'?'<button type="button" class="jump" data-jump="output">查看 Output ↓</button>':'';
-  return '<div class="trace-flow">'+jump+out.join('')+'</div>';
+  return '<div class="trace-flow">'+out.join('')+'</div>';
 }
 function bindFlow(root,reqs){
   root.querySelectorAll('button[data-jump]').forEach(btn=>{

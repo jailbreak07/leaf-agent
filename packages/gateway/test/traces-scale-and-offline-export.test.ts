@@ -583,6 +583,76 @@ describe('Trace access and export privacy', () => {
     });
     await offline.flush();
     assert.match(offline.byId.get('detail')!.innerHTML, /data-flow-output[\s\S]*ctx issue say[\s\S]*delivered first\nsecond line/);
+    assert.match(offline.byId.get('detail')!.innerHTML, /发到工单[\s\S]*模型末尾返回 · 仅回合摘要/);
+  });
+
+  it('keeps multi-request API loops readable, folds large tool output, and explains reclaimed details', async t => {
+    const stack = await startGatewayStack({
+      prefix: 'leaf-traces-complex-flow-',
+      seed(db, paths) {
+        db.raw.exec(`INSERT INTO actors (id,kind,name,status,updated_at) VALUES ('root','root','Coordinator','idle',1)`);
+        const sizes: ContextSizes = {
+          system: { chars: 80, estimatedTokens: 20 }, memory: { chars: 0, estimatedTokens: 0 },
+          handoff: { chars: 0, estimatedTokens: 0 }, world: { chars: 0, estimatedTokens: 0 },
+          embed: { chars: 0, estimatedTokens: 0 }, history: { chars: 40, estimatedTokens: 10 },
+        };
+        const requests: TurnContextManifest['requests'] = Array.from({ length: 6 }, (_, index) => ({
+          mode: 'api', kind: index === 0 ? 'main' : 'tool', model: 'loop-model', at: 100 + index,
+          systemPrompt: 'LOOP_SYSTEM', memories: { block: null, included: [], excluded: [] },
+          compactHandoff: null, worldSnapshot: null, embeds: [],
+          historyAndTools: { messages: [{ role: 'user', content: `loop-input-${index}` }] },
+          steps: [{
+            kind: 'tool', callId: `loop-call-${index}`, toolName: 'bash', input: { cmd: `echo step-${index}` },
+            output: index === 5 ? `large output\n${'L'.repeat(2200)}` : `loop-output-${index}`,
+            status: 'done',
+          }],
+          response: `LOOP_RESPONSE_${index}`, sizes,
+        }));
+        const manifest: TurnContextManifest = { version: 1, requests };
+        const manifestBlob = writeTraceBlobAtomic(paths.tracesDir, Buffer.from(JSON.stringify(manifest), 'utf8'));
+        db.raw.prepare(`INSERT INTO messages_meta (id,actor_id,turn_id,role,kind,summary,created_at,meta)
+          VALUES ('msg-loop','root','turn-loop','assistant','assistant','loop',?,?)`).run(
+          100, JSON.stringify({ contextManifestCasSha256: manifestBlob.sha256,
+            contextSummary: { mode: 'api', model: 'loop-model', requestCount: 6, hasHandoff: false, issueIds: [], actorName: 'Coordinator', parentId: null },
+            contextSizes: sizes }),
+        );
+        db.raw.prepare(`INSERT INTO trace_context_refs (message_id,sha256) VALUES ('msg-loop',?)`).run(manifestBlob.sha256);
+        const reclaimed = seedTracedTurn(db, paths.tracesDir, {
+          index: 99, actorId: 'root', actorName: 'Coordinator', issueId: null,
+          hasHandoff: false, withAnnotation: false, createdAt: 200,
+        });
+        db.raw.prepare(`UPDATE messages_meta SET meta=json_set(meta,'$.detailsReclaimed',1) WHERE id=?`).run(reclaimed.msgId);
+      },
+    });
+    t.after(stack.cleanup);
+
+    const loopDetail = await (await fetch(`${stack.baseUrl}/api/traces/turns/msg-loop`)).json() as TraceTurn;
+    assert.equal(loopDetail.manifest.requests.length, 6);
+    assert.match(String(loopDetail.manifest.requests[5]!.steps[0]?.output), /^large output/);
+    const reclaimedDetail = await (await fetch(`${stack.baseUrl}/api/traces/turns/msg-trace-0099`)).json() as TraceTurn;
+    assert.equal(reclaimedDetail.detailsReclaimed, true);
+    assert.equal(reclaimedDetail.manifest.requests.length, 0);
+
+    const html = await (await fetch(`${stack.baseUrl}/api/traces/export?format=html`)).text();
+    const offlineLoop = runTracesScriptInVm(html, {
+      protocol: 'file:', search: '?messageId=msg-loop',
+      fetchImpl: async () => { throw new Error('offline exports must not fetch'); },
+    });
+    await offlineLoop.flush();
+    const loopHtml = offlineLoop.byId.get('detail')!.innerHTML;
+    assert.equal(loopHtml.match(/LOOP_SYSTEM/g)?.length, 1, 'unchanged API system prompt should appear once in the flow');
+    assert.equal(loopHtml.match(/data-flow-output/g)?.length, 1);
+    assert.ok(loopHtml.includes('LOOP_RESPONSE_0') && loopHtml.includes('LOOP_RESPONSE_5'));
+    assert.match(loopHtml, /展开全部 2213 字符/);
+
+    const offlineReclaimed = runTracesScriptInVm(html, {
+      protocol: 'file:', search: '?messageId=msg-trace-0099',
+      fetchImpl: async () => { throw new Error('offline exports must not fetch'); },
+    });
+    await offlineReclaimed.flush();
+    const reclaimedHtml = offlineReclaimed.byId.get('detail')!.innerHTML;
+    assert.match(reclaimedHtml, /本轮详情已回收[\s\S]*原始请求与执行步骤已不可读/);
+    assert.equal(reclaimedHtml.includes('data-flow-output'), false);
   });
 
   it('keeps lowercase s characters intact in live and offline trigger summaries', async (t) => {

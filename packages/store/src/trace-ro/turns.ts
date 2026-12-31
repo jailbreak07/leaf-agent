@@ -66,7 +66,7 @@ export interface TraceTurn extends TraceTurnHeader {
   sessionMessageIds?: string[];
   sessionIncomplete?: boolean;
   previousMessageId?: string;
-  deliveries?: Array<{ seq: number; kind: string; text: string; createdAt: number }>;
+  deliveries?: Array<{ seq: number; kind: string; text: string; createdAt: number; issueId?: string }>;
 }
 
 export interface TraceTurnPage {
@@ -184,7 +184,10 @@ export function traceDeliveries(db: DatabaseSync, header: TraceTurnHeader, issue
     if (issueId && (!bindings.length || bindings.some(id => id !== issueId))) continue;
     const text = [payload.text, payload.body, payload.message].find((v): v is string => typeof v === 'string' && !!v.trim());
     if (!text || traceMessageForTurn(db, header.turnId, header.actorId, undefined, Number(row.created_at)) !== header.messageId) continue;
-    deliveries.push({ seq: Number(row.seq), kind: String(row.kind), text, createdAt: Number(row.created_at) });
+    deliveries.push({
+      seq: Number(row.seq), kind: String(row.kind), text, createdAt: Number(row.created_at),
+      ...(bindings[0] ? { issueId: bindings[0] } : {}),
+    });
   }
   return deliveries.length ? deliveries : undefined;
 }
