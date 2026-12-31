@@ -67,7 +67,7 @@ pub fn attach(window: &WebviewWindow) -> tauri::Result<()> {
             }
             let Some(url) = view.uri().and_then(|s| Url::parse(&s).ok()) else { return false };
             let gateway = handle.state::<super::AppState>().local_runtime.allowed_gateway_url();
-            if super::gateway_relative_path(&url, gateway.as_deref(), None).is_none() {
+            if super::browser::gateway_relative_path(&url, gateway.as_deref(), None).is_none() {
                 return false;
             }
             let Some(target) = handle.get_webview_window(&label) else { return false };

@@ -42,9 +42,10 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, GetExitCodeProcess, GetStartupInfoW, OpenProcess, ResumeThread, TerminateProcess,
-    WaitForSingleObject, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
-    CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, STARTUPINFOW,
+    CreateProcessW, GetExitCodeProcess, GetStartupInfoW, OpenProcess, ResumeThread,
+    TerminateProcess, WaitForSingleObject, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, PROCESS_SYNCHRONIZE,
+    STARTUPINFOW,
 };
 
 use super::windows_control::{stop_action, StopAction};
@@ -58,7 +59,9 @@ fn copy_inherited_fd_table(startup: &STARTUPINFOW) -> Vec<u8> {
     if startup.cbReserved2 == 0 || startup.lpReserved2.is_null() {
         return Vec::new();
     }
-    unsafe { std::slice::from_raw_parts(startup.lpReserved2, startup.cbReserved2 as usize).to_vec() }
+    unsafe {
+        std::slice::from_raw_parts(startup.lpReserved2, startup.cbReserved2 as usize).to_vec()
+    }
 }
 
 struct OwnedHandle(HANDLE);

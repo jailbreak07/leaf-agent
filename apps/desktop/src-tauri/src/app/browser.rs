@@ -76,7 +76,7 @@ pub enum WebviewExternalLinkDecision {
     BlockDangerous(String),
 }
 
-fn gateway_relative_path<'a>(
+pub(crate) fn gateway_relative_path<'a>(
     url: &'a Url,
     allowed_gateway_url: Option<&str>,
     dev_url: Option<&str>,
