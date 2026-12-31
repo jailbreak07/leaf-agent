@@ -42,6 +42,7 @@ import { settleHarnessTurnHealth } from '../src/harness-turn-settlement.ts';
 import { buildAgyContinuityHistory } from '../src/harness-session-continuity.ts';
 import { executeNativeMode, toStructuredTurnFailure } from '../src/harness-turn-executors.ts';
 import { executeDelegateMode } from '../src/harness-delegate-executor.ts';
+import { resolveFinalDelegateUsageAndFailure } from '../src/harness-delegate-executor/usage-and-diagnostics.ts';
 import { extractDelegateUsage } from '../src/harness-usage-and-fatal.ts';
 import {
   createTurnStepCollector,
@@ -4217,5 +4218,134 @@ describe('delegate:* CLI prefix normalization across usage-accounting & turn-tel
       kdb.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('backfills contextTokens for fresh cumulative result-only frames and multi-step turn_total disconnects while protecting resumed/stale edge cases', () => {
+    const baseOpts = {
+      accumulatedEventUsage: null,
+      lastUsageEvent: null,
+      sawStaleUsageEvent: false,
+      directSawStepUsage: undefined as boolean | undefined,
+      directLastStepContextTokens: 0,
+      directContextWindowTokens: undefined as number | undefined,
+      directStructuredFailure: null,
+      eventSawStepUsage: false,
+      eventLastStepContextTokens: 0,
+      eventExplicitContextTokens: 0,
+      eventContextWindowTokens: undefined as number | undefined,
+      eventStructuredFailure: null,
+    };
+
+    // 1. Fresh agy-stream-json result-only frame (cumulative_session, no explicit context_tokens)
+    const freshCumulative = resolveFinalDelegateUsageAndFailure({
+      ...baseOpts,
+      rawCli: 'agy',
+      resumedSession: false,
+      resolvedToolCallsCount: 2,
+      directContextWindowTokens: 1_000_000,
+      delegateRes: {
+        exitCode: 0,
+        text: 'done',
+        usage: {
+          inputTokens: 90_000,
+          cacheReadTokens: 30_000,
+          outputTokens: 600,
+          usageKind: 'cumulative_session',
+        },
+      },
+    });
+    assert.equal(freshCumulative.usage?.contextTokens, 40_000);
+
+    // 2. Resumed cumulative_session WITH observed step contextTokens backfills observed value
+    const resumedWithStep = resolveFinalDelegateUsageAndFailure({
+      ...baseOpts,
+      rawCli: 'agy',
+      resumedSession: true,
+      resolvedToolCallsCount: 1,
+      eventSawStepUsage: true,
+      eventLastStepContextTokens: 128_500,
+      delegateRes: {
+        exitCode: 0,
+        text: 'done',
+        usage: {
+          inputTokens: 250_000,
+          outputTokens: 400,
+          usageKind: 'cumulative_session',
+        },
+      },
+    });
+    assert.equal(resumedWithStep.usage?.contextTokens, 128_500);
+
+    // 3. Resumed cumulative_session result-only WITHOUT step usage must NOT fabricate contextTokens
+    const resumedNoStep = resolveFinalDelegateUsageAndFailure({
+      ...baseOpts,
+      rawCli: 'agy',
+      resumedSession: true,
+      resolvedToolCallsCount: 0,
+      delegateRes: {
+        exitCode: 0,
+        text: 'done',
+        usage: {
+          inputTokens: 250_000,
+          outputTokens: 400,
+          usageKind: 'cumulative_session',
+        },
+      },
+    });
+    assert.equal(resumedNoStep.usage?.contextTokens, undefined);
+
+    // 4. OAR ACP multi-step turn_total disconnecting before non-stale usage_update (direct + stale prior)
+    const oarMultiStep = resolveFinalDelegateUsageAndFailure({
+      ...baseOpts,
+      rawCli: 'agy',
+      resumedSession: true,
+      resolvedToolCallsCount: 3,
+      sawStaleUsageEvent: true,
+      directSawStepUsage: false,
+      directContextWindowTokens: 200_000,
+      delegateRes: {
+        exitCode: 1,
+        text: '',
+        usage: {
+          inputTokens: 400_000,
+          cacheReadTokens: 80_000,
+          outputTokens: 1_200,
+          usageKind: 'turn_total',
+        },
+      },
+    });
+    assert.equal(oarMultiStep.usage?.contextTokens, 120_000);
+
+    // 5. Multi-step turn_total clamped to contextWindow when promptTotal / steps exceeds window
+    const oarClamped = resolveFinalDelegateUsageAndFailure({
+      ...baseOpts,
+      rawCli: 'agy',
+      resolvedToolCallsCount: 1,
+      directContextWindowTokens: 100_000,
+      delegateRes: {
+        exitCode: 0,
+        text: 'ok',
+        usage: {
+          inputTokens: 500_000,
+          outputTokens: 200,
+          usageKind: 'turn_total',
+        },
+      },
+    });
+    assert.equal(oarClamped.usage?.contextTokens, 100_000);
+
+    // 6. Stale-only event with no direct delegateRes.usage keeps contextTokens undefined
+    const staleOnly = resolveFinalDelegateUsageAndFailure({
+      ...baseOpts,
+      rawCli: 'agy',
+      resolvedToolCallsCount: 0,
+      sawStaleUsageEvent: true,
+      accumulatedEventUsage: { inputTokens: 400, outputTokens: 0, usageKind: 'turn_total' },
+      delegateRes: {
+        exitCode: 0,
+        text: 'ok',
+      },
+    });
+    assert.equal(staleOnly.usage?.contextTokens, undefined);
   });
 });

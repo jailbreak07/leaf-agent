@@ -6,7 +6,9 @@ import { describe, it } from 'node:test';
 import { openKernelDb, writeTraceBlobAtomic } from '../../kernel/src/index.ts';
 import { estimateTokens } from '../../platform/src/index.ts';
 import {
+  MAX_STEPS_DECOMPRESS_BYTES,
   TRACE_TEXT_REF,
+  TraceUnavailableError,
   listTraceTurns,
   readTraceTurn,
   traceOverview,
@@ -354,5 +356,78 @@ describe('trace-ro inherited prefix sizing and multi-step overview accounting', 
       assert.equal(matched[0]!.messageId, 'msg-prefixed-1');
       assert.equal(matched[0]!.turnId, canonicalTurnId);
     }
+  });
+
+  it('degrades a single >32 MiB referenced tool output blob to a bounded placeholder without failing readTraceTurn', async (t) => {
+    const { db, tracesDir, cleanup } = makeTestTraceDb();
+    t.after(cleanup);
+    db.raw.exec(`INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', 'Master', 'idle', 10)`);
+
+    const oversizedBytes = MAX_STEPS_DECOMPRESS_BYTES + 1024 * 1024; // 33 MiB
+    const oversizedBuf = Buffer.alloc(oversizedBytes, 0x41); // highly compressible zstd payload
+    const oversizedBlob = writeTraceBlobAtomic(tracesDir, oversizedBuf);
+    const smallBlob = writeTraceBlobAtomic(tracesDir, Buffer.from('small-ok-tool-output', 'utf8'));
+
+    const sizes: ContextSizes = {
+      system: { chars: 12, estimatedTokens: 3 },
+      memory: { chars: 0, estimatedTokens: 0 },
+      handoff: { chars: 0, estimatedTokens: 0 },
+      world: { chars: 0, estimatedTokens: 0 },
+      embed: { chars: 0, estimatedTokens: 0 },
+      history: { chars: 32, estimatedTokens: 8 },
+    };
+    const manifest: TurnContextManifest = {
+      version: 1,
+      requests: [{
+        mode: 'api',
+        kind: 'main',
+        model: 'api-test',
+        at: 3000,
+        systemPrompt: 'SYSTEM_INTACT',
+        memories: { block: null, included: [], excluded: [] },
+        compactHandoff: null,
+        worldSnapshot: null,
+        embeds: [],
+        historyAndTools: { messages: [{ role: 'user', content: 'run giant command' }] },
+        steps: [
+          { kind: 'tool', toolName: 'bash', input: 'cat giant.log', output: `${TRACE_TEXT_REF}${oversizedBlob.sha256}` },
+          { kind: 'tool', toolName: 'bash', input: 'echo ok', output: `${TRACE_TEXT_REF}${smallBlob.sha256}` },
+        ],
+        response: 'FINAL_RESPONSE_INTACT',
+        sizes,
+      }],
+    };
+    persistManifestRow(db, tracesDir, {
+      messageId: 'msg-oversized-blob',
+      actorId: 'agent1',
+      turnId: 'turn-oversized-1',
+      createdAt: 3000,
+      manifest,
+      sizes,
+      mode: 'api',
+      requestCount: 1,
+    });
+    const insRef = db.raw.prepare('INSERT INTO trace_context_refs (message_id, sha256) VALUES (?, ?)');
+    insRef.run('msg-oversized-blob', oversizedBlob.sha256);
+    insRef.run('msg-oversized-blob', smallBlob.sha256);
+
+    const [header] = listTraceTurns(db.raw, { messageId: 'msg-oversized-blob', limit: 1 });
+    assert.ok(header);
+    const turn = await readTraceTurn(db.raw, tracesDir, header);
+    assert.equal(turn.manifest.requests.length, 1);
+    const req = turn.manifest.requests[0]!;
+    assert.equal(req.systemPrompt, 'SYSTEM_INTACT');
+    assert.equal(req.response, 'FINAL_RESPONSE_INTACT');
+    const hugeOut = String(req.steps[0]?.output ?? '');
+    assert.match(hugeOut, /^\[Trace blob omitted:/);
+    assert.ok(hugeOut.includes(String(oversizedBytes)), `expected exact byte size ${oversizedBytes} in ${hugeOut}`);
+    assert.ok(hugeOut.includes(oversizedBlob.sha256), `expected exact sha256 in ${hugeOut}`);
+    assert.equal(req.steps[1]?.output, 'small-ok-tool-output');
+
+    // Genuine corruption (sha256 mismatch on a non-oversized blob) must still fail with TraceUnavailableError
+    const corruptPath = path.join(tracesDir, smallBlob.sha256.slice(0, 2), `${smallBlob.sha256}.zst`);
+    const tampered = writeTraceBlobAtomic(tracesDir, Buffer.from('tampered-bytes', 'utf8'));
+    fs.copyFileSync(path.join(tracesDir, tampered.sha256.slice(0, 2), `${tampered.sha256}.zst`), corruptPath);
+    await assert.rejects(() => readTraceTurn(db.raw, tracesDir, header), TraceUnavailableError);
   });
 });

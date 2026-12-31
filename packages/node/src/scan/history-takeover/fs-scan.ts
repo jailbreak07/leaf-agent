@@ -3,8 +3,9 @@ import path from 'node:path';
 import { isSensitiveFilePath } from '../../../../platform/src/index.ts';
 import { normalizePathKey, stripUtf8Bom } from '../platform-paths.ts';
 import { mapScanBatch } from '../scan-batch.ts';
-import { pushWarning } from './redaction.ts';
+import { asNonEmptyString, pushWarning } from './redaction.ts';
 import {
+  CWD_PEEK_INITIAL_BYTES,
   HEAD_PEEK_BYTES,
   MAX_FILE_SCAN_BYTES,
   MAX_FILES_PER_SOURCE,
@@ -14,6 +15,7 @@ import {
   READ_CHUNK_BYTES,
   type CandidateFile,
   type HistoryRead,
+  type ProjectCwdFilter,
 } from './types.ts';
 
 const IMAGE_LINE_MARKER_RE = /"(?:type|media_type|image_url)"\s*:\s*"(?:image|input_image|image_url|image\/)/i;
@@ -94,6 +96,7 @@ export async function walkAllowedFiles(
   opts: HistoryRead & {
     acceptFile: (relPosix: string, basename: string) => boolean;
     isCodex?: boolean;
+    maxFiles?: number;
   },
 ): Promise<{ files: CandidateFile[]; skipped: number }> {
   const files: CandidateFile[] = [];
@@ -154,12 +157,137 @@ export async function walkAllowedFiles(
       }
     });
   }
+  const maxFiles = opts.maxFiles ?? MAX_FILES_PER_SOURCE;
   files.sort((a, b) => b.mtimeMs - a.mtimeMs || a.realPath.localeCompare(b.realPath));
-  if (files.length > MAX_FILES_PER_SOURCE) {
-    skipped += files.length - MAX_FILES_PER_SOURCE;
-    files.length = MAX_FILES_PER_SOURCE;
+  if (files.length > maxFiles) {
+    skipped += files.length - maxFiles;
+    files.length = maxFiles;
   }
   return { files, skipped };
+}
+
+export type CwdPeekVerdict = 'match' | 'skip' | 'unknown' | 'binary';
+
+function checkJsonlLineForCwdMatch(
+  rawLine: string,
+  includePayloadCwd: boolean,
+  cwdFilter: ProjectCwdFilter,
+): 'match' | 'mismatch' | 'none' {
+  const line = stripUtf8Bom(rawLine).trim();
+  if (!line || !line.includes('"cwd"')) return 'none';
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return 'none';
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'none';
+  const rec = parsed as Record<string, unknown>;
+  let sawCwd = false;
+  const topCwd = asNonEmptyString(rec.cwd);
+  if (topCwd) {
+    sawCwd = true;
+    if (cwdFilter(topCwd)) return 'match';
+  }
+  if (includePayloadCwd && rec.payload && typeof rec.payload === 'object' && !Array.isArray(rec.payload)) {
+    const payloadCwd = asNonEmptyString((rec.payload as Record<string, unknown>).cwd);
+    if (payloadCwd) {
+      sawCwd = true;
+      if (cwdFilter(payloadCwd)) return 'match';
+    }
+  }
+  return sawCwd ? 'mismatch' : 'none';
+}
+
+/**
+ * Peeks only the header bytes of a JSONL session file (8 KiB fast path for large
+ * logs, bounded by `HEAD_PEEK_BYTES`) so unselected projects can be skipped before
+ * allocating or tail-sampling multi-megabyte session files.
+ */
+export async function peekJsonlMatchesCwdFilter(
+  filePath: string,
+  fileSize: number,
+  cwdFilter: ProjectCwdFilter,
+  opts: { includePayloadCwd?: boolean; signal?: AbortSignal } = {},
+): Promise<CwdPeekVerdict> {
+  if (fileSize <= 0) return 'unknown';
+  let fd: fs.promises.FileHandle;
+  try {
+    fd = await fs.promises.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  } catch {
+    return 'unknown';
+  }
+  const includePayloadCwd = opts.includePayloadCwd === true;
+  const maxPeekBytes = Math.min(fileSize, HEAD_PEEK_BYTES);
+  let sawAnyCwd = false;
+  try {
+    const firstTarget = fileSize > HEAD_PEEK_BYTES ? Math.min(CWD_PEEK_INITIAL_BYTES, maxPeekBytes) : maxPeekBytes;
+    const firstBuf = Buffer.allocUnsafe(firstTarget);
+    let firstRead = 0;
+    while (firstRead < firstTarget) {
+      opts.signal?.throwIfAborted();
+      const { bytesRead } = await fd.read(firstBuf, firstRead, firstTarget - firstRead, firstRead);
+      if (bytesRead <= 0) break;
+      firstRead += bytesRead;
+    }
+    if (firstRead <= 0) return 'unknown';
+    if (firstBuf.subarray(0, Math.min(firstRead, 4096)).includes(0)) return 'binary';
+
+    const scanChunk = (chunk: Buffer, isEof: boolean): 'match' | 'continue' => {
+      let cursor = 0;
+      while (cursor < chunk.length) {
+        const nlIdx = chunk.indexOf(0x0a, cursor);
+        if (nlIdx === -1) {
+          if (isEof) {
+            const verdict = checkJsonlLineForCwdMatch(chunk.subarray(cursor).toString('utf8'), includePayloadCwd, cwdFilter);
+            if (verdict === 'match') return 'match';
+            if (verdict === 'mismatch') sawAnyCwd = true;
+          }
+          break;
+        }
+        const verdict = checkJsonlLineForCwdMatch(chunk.subarray(cursor, nlIdx).toString('utf8'), includePayloadCwd, cwdFilter);
+        if (verdict === 'match') return 'match';
+        if (verdict === 'mismatch') sawAnyCwd = true;
+        cursor = nlIdx + 1;
+      }
+      return 'continue';
+    };
+
+    const firstSlice = firstBuf.subarray(0, firstRead);
+    if (scanChunk(firstSlice, firstRead >= fileSize) === 'match') return 'match';
+    if (sawAnyCwd && fileSize > HEAD_PEEK_BYTES) return 'skip';
+
+    if (firstRead < maxPeekBytes) {
+      const restLen = maxPeekBytes - firstRead;
+      const restBuf = Buffer.allocUnsafe(restLen);
+      let restRead = 0;
+      while (restRead < restLen) {
+        opts.signal?.throwIfAborted();
+        const { bytesRead } = await fd.read(restBuf, restRead, restLen - restRead, firstRead + restRead);
+        if (bytesRead <= 0) break;
+        restRead += bytesRead;
+      }
+      if (restRead > 0) {
+        const lastNl = firstSlice.lastIndexOf(0x0a);
+        const carry = lastNl === -1 ? firstSlice : firstSlice.subarray(lastNl + 1);
+        const combined = carry.length > 0
+          ? Buffer.concat([carry, restBuf.subarray(0, restRead)], carry.length + restRead)
+          : restBuf.subarray(0, restRead);
+        if (scanChunk(combined, firstRead + restRead >= fileSize) === 'match') return 'match';
+      }
+    }
+    return sawAnyCwd ? 'skip' : 'unknown';
+  } catch (err) {
+    opts.signal?.throwIfAborted();
+    void err;
+    return 'unknown';
+  } finally {
+    try {
+      await fd.close();
+    } catch {
+      // ignore close failure
+    }
+  }
 }
 
 export async function readBoundedJsonlLines(

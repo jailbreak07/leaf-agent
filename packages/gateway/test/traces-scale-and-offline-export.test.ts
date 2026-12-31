@@ -21,6 +21,7 @@ import {
   buildTraceTurnsQuery,
   listTraceTurnsPage,
   traceOverview,
+  type ContextSizes,
   type TraceOverview,
   type TraceTurn,
   type TraceTurnHeader,
@@ -2587,5 +2588,85 @@ describe('Traces index query plans, bounded actor directories, and export backpr
     });
     await waitForCondition(() => liveKeyVm.byId.get('detail')!.innerHTML.includes('SYSTEM_PROMPT_3'));
     assert.equal(liveKeyVm.getTurnNodes().length, 3);
+  });
+
+  it('serves HTTP 200 with a bounded placeholder when a single tool output blob exceeds 32 MiB', async (t) => {
+    const baseTs = 1_798_700_000_000;
+    const oversizedBytes = 33 * 1024 * 1024;
+    let oversizedSha = '';
+    const stack = await startGatewayStack({
+      prefix: 'leaf-traces-oversized-blob-',
+      seed(db, paths) {
+        db.raw.prepare(
+          `INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', 'Master', 'idle', ?)`,
+        ).run(baseTs);
+        const hugeBlob = writeTraceBlobAtomic(paths.tracesDir, Buffer.alloc(oversizedBytes, 0x42));
+        oversizedSha = hugeBlob.sha256;
+        const smallBlob = writeTraceBlobAtomic(paths.tracesDir, Buffer.from('normal-step-output', 'utf8'));
+        const sizes: ContextSizes = {
+          system: { chars: 16, estimatedTokens: 4 },
+          memory: { chars: 0, estimatedTokens: 0 },
+          handoff: { chars: 0, estimatedTokens: 0 },
+          world: { chars: 0, estimatedTokens: 0 },
+          embed: { chars: 0, estimatedTokens: 0 },
+          history: { chars: 24, estimatedTokens: 6 },
+        };
+        const manifest: TurnContextManifest = {
+          version: 1,
+          requests: [{
+            mode: 'api',
+            kind: 'main',
+            model: 'test-model',
+            at: baseTs,
+            systemPrompt: 'SYSTEM_PROMPT_OVERSIZED_TEST',
+            memories: { block: null, included: [], excluded: [] },
+            compactHandoff: null,
+            worldSnapshot: null,
+            embeds: [],
+            historyAndTools: { messages: [{ role: 'user', content: 'dump huge output' }] },
+            steps: [
+              { kind: 'tool', toolName: 'bash', input: 'cat huge.bin', output: `${TRACE_TEXT_REF}${hugeBlob.sha256}` },
+              { kind: 'tool', toolName: 'bash', input: 'echo ok', output: `${TRACE_TEXT_REF}${smallBlob.sha256}` },
+            ],
+            response: 'DONE_WITH_OVERSIZED_STEP',
+            sizes,
+          }],
+        };
+        const manifestBlob = writeTraceBlobAtomic(paths.tracesDir, Buffer.from(JSON.stringify(manifest), 'utf8'));
+        db.raw.prepare(
+          `INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, created_at, meta)
+           VALUES ('msg-oversized-1', 'agent1', 'turn-oversized-http', 'assistant', 'assistant', 'done', ?, ?)`,
+        ).run(
+          baseTs,
+          JSON.stringify({
+            contextManifestCasSha256: manifestBlob.sha256,
+            contextSummary: { mode: 'api', model: 'test-model', requestCount: 1, hasHandoff: false, issueIds: [], actorName: 'Master', parentId: null, sizes },
+          }),
+        );
+        const insRef = db.raw.prepare('INSERT INTO trace_context_refs (message_id, sha256) VALUES (?, ?)');
+        insRef.run('msg-oversized-1', manifestBlob.sha256);
+        insRef.run('msg-oversized-1', hugeBlob.sha256);
+        insRef.run('msg-oversized-1', smallBlob.sha256);
+      },
+    });
+    t.after(stack.cleanup);
+
+    const turnRes = await fetch(`${stack.baseUrl}/api/traces/turns/msg-oversized-1`);
+    assert.equal(turnRes.status, 200);
+    const turn = (await turnRes.json()) as TraceTurn;
+    const req = turn.manifest.requests[0]!;
+    assert.equal(req.systemPrompt, 'SYSTEM_PROMPT_OVERSIZED_TEST');
+    assert.equal(req.response, 'DONE_WITH_OVERSIZED_STEP');
+    const degradedOut = String(req.steps[0]?.output ?? '');
+    assert.match(degradedOut, /^\[Trace blob omitted:/);
+    assert.ok(degradedOut.includes(String(oversizedBytes)));
+    assert.ok(degradedOut.includes(oversizedSha));
+    assert.equal(req.steps[1]?.output, 'normal-step-output');
+
+    const actorRes = await fetch(`${stack.baseUrl}/api/traces/actors/agent1?full=1`);
+    assert.equal(actorRes.status, 200);
+    const actorPayload = (await actorRes.json()) as { turns: TraceTurn[] };
+    assert.equal(actorPayload.turns.length, 1);
+    assert.equal(String(actorPayload.turns[0]!.manifest.requests[0]!.steps[1]?.output), 'normal-step-output');
   });
 });

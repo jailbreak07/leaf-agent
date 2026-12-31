@@ -323,4 +323,123 @@ describe('CLI history import', () => {
       db.close();
     }
   });
+
+  it('pre-filters large unselected project JSONL files before tail-sampling when includeProjects is set', async (t) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-history-prefilter-'));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const realHome = fs.realpathSync(home);
+
+    const selectedProj = path.join(realHome, 'selected-repo');
+    const nestedChildProj = path.join(selectedProj, 'nested-child');
+    fs.mkdirSync(path.join(selectedProj, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(selectedProj, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    fs.mkdirSync(path.join(nestedChildProj, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(nestedChildProj, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+
+    const now = Date.now();
+    // Create 6 unselected projects with >8 MiB Claude & Codex JSONL logs (which would trigger tail-sampling if opened fully)
+    const bigPad = 'x'.repeat(32 * 1024);
+    const bigTailChunk = `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: bigPad } })}\n`.repeat(260);
+    for (let i = 0; i < 6; i += 1) {
+      const otherProj = path.join(realHome, `unselected-${i}`);
+      fs.mkdirSync(otherProj, { recursive: true });
+      const claudeDir = path.join(realHome, '.claude/projects', `-unselected-${i}`);
+      const codexDir = path.join(realHome, '.codex/sessions/2026/12/30');
+      fs.mkdirSync(claudeDir, { recursive: true });
+      fs.mkdirSync(codexDir, { recursive: true });
+      const claudeHead = `${JSON.stringify({
+        type: 'user',
+        cwd: otherProj,
+        timestamp: new Date(now - i * 1000).toISOString(),
+        message: { role: 'user', content: `unselected claude work ${i}` },
+      })}\n`;
+      fs.writeFileSync(path.join(claudeDir, `big-${i}.jsonl`), claudeHead + bigTailChunk);
+
+      const codexHead = [
+        JSON.stringify({
+          type: 'session_meta',
+          payload: { id: `codex-unsel-${i}`, cwd: otherProj },
+        }),
+        JSON.stringify({
+          type: 'event_msg',
+          timestamp: new Date(now - i * 1000).toISOString(),
+          payload: { type: 'user_message', message: `unselected codex work ${i}` },
+        }),
+      ].join('\n') + '\n';
+      fs.writeFileSync(path.join(codexDir, `big-codex-${i}.jsonl`), codexHead + bigTailChunk);
+    }
+
+    // Selected project + unselected nested child repo files (older mtime than unselected files)
+    const selClaudeDir = path.join(realHome, '.claude/projects', '-selected-repo');
+    const selCodexDir = path.join(realHome, '.codex/sessions/2026/12/29');
+    fs.mkdirSync(selClaudeDir, { recursive: true });
+    fs.mkdirSync(selCodexDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(selClaudeDir, 'selected.jsonl'),
+      `${JSON.stringify({
+        type: 'user',
+        cwd: selectedProj,
+        timestamp: new Date(now - 60_000).toISOString(),
+        message: { role: 'user', content: 'selected claude task' },
+      })}\n`,
+    );
+    fs.writeFileSync(
+      path.join(selClaudeDir, 'nested.jsonl'),
+      `${JSON.stringify({
+        type: 'user',
+        cwd: nestedChildProj,
+        timestamp: new Date(now - 55_000).toISOString(),
+        message: { role: 'user', content: 'nested child task must stay excluded' },
+      })}\n`,
+    );
+    fs.writeFileSync(
+      path.join(selCodexDir, 'selected-codex.jsonl'),
+      [
+        JSON.stringify({ type: 'session_meta', payload: { id: 'codex-sel-1', cwd: selectedProj } }),
+        JSON.stringify({
+          type: 'event_msg',
+          timestamp: new Date(now - 50_000).toISOString(),
+          payload: { type: 'user_message', message: 'selected codex task' },
+        }),
+      ].join('\n') + '\n',
+    );
+
+    const takeover = await scanLocalHistoryTakeover({
+      homeDir: realHome,
+      env: { HOME: realHome },
+      platform: 'linux',
+      sources: ['claude', 'codex'],
+      includeProjects: [selectedProj],
+    });
+
+    assert.equal(takeover.projects.length, 1);
+    assert.equal(takeover.projects[0]?.path, selectedProj);
+    assert.equal(takeover.projects[0]?.recentUserMessages.length, 2);
+    assert.ok(
+      !takeover.projects[0]!.recentUserMessages.some((m) => m.text.includes('nested child task')),
+      'nested child repo must remain isolated from selected parent',
+    );
+    // Unselected >8 MiB files must be skipped before tail-sampling
+    assert.equal(
+      takeover.meta.warnings.some((w) => w.includes('Tail-sampled large log')),
+      false,
+      `unselected >8 MiB files should never be tail-sampled, got warnings: ${JSON.stringify(takeover.meta.warnings)}`,
+    );
+    const claudeStats = takeover.meta.sources.find((s) => s.source === 'claude')!;
+    const codexStats = takeover.meta.sources.find((s) => s.source === 'codex')!;
+    assert.equal(claudeStats.scannedFiles, 2, 'only selected + nested-child Claude files should be scanned');
+    assert.equal(codexStats.scannedFiles, 1, 'only selected Codex file should be scanned');
+
+    // Explicit source narrowing in scanCliHistoryImport skips the unselected CLI store completely
+    const claudeOnly = await scanCliHistoryImport({
+      homeDir: realHome,
+      env: { HOME: realHome },
+      platform: 'linux',
+      sources: ['claude'],
+      includeProjects: [selectedProj],
+    });
+    assert.equal(claudeOnly.projects.length, 1);
+    assert.deepEqual(claudeOnly.projects[0]?.sources, ['claude']);
+    assert.equal(claudeOnly.projects[0]?.segmentCount, 1);
+  });
 });

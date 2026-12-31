@@ -42,6 +42,7 @@ import {
   type HistoryTakeoverScanOptions,
   type HistoryTakeoverScanResult,
   type MutableProject,
+  type ProjectCwdFilter,
   type RawUserMessage,
   type TakeoverProjectSummary,
   type TakeoverSourceStats,
@@ -193,6 +194,73 @@ function enforceByteBudget(
   return finalResult;
 }
 
+function createIncludeProjectsCwdFilter(
+  includeProjects: readonly string[] | undefined,
+  isTccProtected: (candidate: string) => boolean,
+  platform: NodeJS.Platform,
+): ProjectCwdFilter | undefined {
+  if (!includeProjects || includeProjects.length === 0) return undefined;
+  const targetKeys = new Set<string>();
+  for (const raw of includeProjects) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    targetKeys.add(normalizePathKey(trimmed, platform));
+    if (!isTccProtected(trimmed)) {
+      try {
+        targetKeys.add(normalizePathKey(fs.realpathSync.native(trimmed), platform));
+      } catch {
+        /* retain lexical path */
+      }
+    }
+  }
+  if (targetKeys.size === 0) return undefined;
+
+  const sep = platform === 'win32' ? '\\' : '/';
+  const targets = [...targetKeys].map((key) => ({
+    key,
+    prefix: key.endsWith(sep) ? key : `${key}${sep}`,
+  }));
+  const matchesKey = (candidateKey: string): boolean => {
+    if (targetKeys.has(candidateKey)) return true;
+    for (let i = 0; i < targets.length; i += 1) {
+      if (candidateKey.startsWith(targets[i]!.prefix)) return true;
+    }
+    return false;
+  };
+
+  const cache = new Map<string, boolean>();
+  return (cwd: string): boolean => {
+    const cached = cache.get(cwd);
+    if (cached !== undefined) return cached;
+    const matched = ((): boolean => {
+      if (!cwd) return false;
+      if (matchesKey(normalizePathKey(cwd, platform))) return true;
+      const worktreeParent = inferWorktreeParent(cwd, platform);
+      if (worktreeParent) {
+        if (matchesKey(normalizePathKey(worktreeParent, platform))) return true;
+        if (!isTccProtected(worktreeParent)) {
+          try {
+            if (matchesKey(normalizePathKey(fs.realpathSync.native(worktreeParent), platform))) return true;
+          } catch {
+            /* ignore missing parent */
+          }
+        }
+      }
+      if (!isTccProtected(cwd)) {
+        try {
+          const realCwd = fs.realpathSync.native(cwd);
+          if (realCwd !== cwd && matchesKey(normalizePathKey(realCwd, platform))) return true;
+        } catch {
+          /* ignore missing cwd */
+        }
+      }
+      return false;
+    })();
+    cache.set(cwd, matched);
+    return matched;
+  };
+}
+
 /**
  * Performs a deterministic, read-only local scan of recent user-authored CLI messages
  * (Claude Code, Codex, Antigravity, OpenCode) and active Git project context.
@@ -246,12 +314,14 @@ export async function scanLocalHistoryTakeover(
   const signal = options.signal;
   const effectiveHistoryEnv =
     options.homeDir?.trim() && options.env === undefined ? {} : env;
+  const tccGuard = createMacosTccGuard(homeDir, platform);
+  const cwdFilter = createIncludeProjectsCwdFilter(options.includeProjects, tccGuard, platform);
   const scans = await mapScanBatch([...selected], 4, async (source) => {
     signal?.throwIfAborted();
     const args = [homeDir, effectiveHistoryEnv, platform, cutoffMs, warnings, signal] as const;
     switch (source) {
       case 'codex':
-        return scanCodexHistory(...args, includeAssistantSummary);
+        return scanCodexHistory(...args, includeAssistantSummary, cwdFilter);
       case 'opencode':
         return scanOpenCodeHistory(homeDir, env, platform, cutoffMs, warnings, signal);
       case 'agy':
@@ -262,7 +332,7 @@ export async function scanLocalHistoryTakeover(
       case 'agy-ide-brain':
         return scanConversationHistory(source === 'agy-brain' ? 'agy' : 'agy-ide', true, false, ...args);
       default:
-        return scanSessionHistory(source, ...args, includeAssistantSummary);
+        return scanSessionHistory(source, ...args, includeAssistantSummary, cwdFilter);
     }
   });
   for (const res of scans) {
@@ -280,12 +350,11 @@ export async function scanLocalHistoryTakeover(
   let explicit = approved;
   if (!explicit) {
     const boundaries = projectSearchBoundaries(homeDir, env);
-    const guard = createMacosTccGuard(homeDir, platform);
-    const roots = await expandCliRoots(options.roots ?? [], guard);
+    const roots = await expandCliRoots(options.roots ?? [], tccGuard);
     const paths = new Set(roots);
     for (const { cwd } of allMessages) if (cwd) paths.add(cwd);
     await mapScanBatch([...paths], 12, async (dir) => {
-      cliPaths.set(dir, await resolveProjectRootDir(dir, boundaries, guard, platform));
+      cliPaths.set(dir, await resolveProjectRootDir(dir, boundaries, tccGuard, platform));
     });
     explicit = roots.flatMap((root) => cliPaths.get(root) ?? []);
   }

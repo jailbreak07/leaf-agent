@@ -82,7 +82,16 @@ export function fetchFrictionMetaByRowIds(db: DatabaseSync, rids: readonly numbe
   return out;
 }
 
-export interface TelemetryActorSummary { actorId: string; cnt48h: number; cnt7d: number; latestAt: number; }
+export interface TelemetryActorSummary {
+  actorId: string;
+  cnt48h: number;
+  cnt7d: number;
+  missingCtx48h: number;
+  missingCtx7d: number;
+  zeroUsageTools48h: number;
+  zeroUsageTools7d: number;
+  latestAt: number;
+}
 
 export function aggregateTelemetryFromSignals(
   signals: readonly InvariantSignalTuple[],
@@ -94,13 +103,36 @@ export function aggregateTelemetryFromSignals(
   for (let i = 0; i < signals.length; i += 1) {
     const row = signals[i]!;
     const actorId = row[1];
-    if (actorId === excludedActorId || row[2] !== 'assistant' || (Number(row[5]) & 1) === 0) continue;
+    const mask = Number(row[5]);
+    const isMissingCtx = (mask & 1) !== 0;
+    const isZeroUsageTools = (mask & 8) !== 0;
+    if (actorId === excludedActorId || row[2] !== 'assistant' || (!isMissingCtx && !isZeroUsageTools)) continue;
     const createdAt = Number(row[4]);
     if (createdAt < cutoff7d) continue;
     let acc = byActor.get(actorId);
-    if (!acc) byActor.set(actorId, (acc = { actorId, cnt48h: 0, cnt7d: 0, latestAt: createdAt }));
+    if (!acc) {
+      byActor.set(
+        actorId,
+        (acc = {
+          actorId,
+          cnt48h: 0,
+          cnt7d: 0,
+          missingCtx48h: 0,
+          missingCtx7d: 0,
+          zeroUsageTools48h: 0,
+          zeroUsageTools7d: 0,
+          latestAt: createdAt,
+        }),
+      );
+    }
     acc.cnt7d += 1;
-    if (createdAt >= cutoff48h) acc.cnt48h += 1;
+    if (isMissingCtx) acc.missingCtx7d += 1;
+    if (isZeroUsageTools) acc.zeroUsageTools7d += 1;
+    if (createdAt >= cutoff48h) {
+      acc.cnt48h += 1;
+      if (isMissingCtx) acc.missingCtx48h += 1;
+      if (isZeroUsageTools) acc.zeroUsageTools48h += 1;
+    }
     if (createdAt > acc.latestAt) acc.latestAt = createdAt;
   }
   return [...byActor.values()].sort(

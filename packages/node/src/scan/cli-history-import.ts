@@ -72,9 +72,14 @@ export interface CliHistoryImportOptions extends HistoryTakeoverScanOptions {
 
 /** Scan only the two supported coding CLI stores. This performs no writes. */
 export async function scanCliHistoryImport(options: CliHistoryImportOptions = {}): Promise<CliHistoryImportPreview> {
+  const requestedSources = options.sources?.filter(
+    (source): source is CliHistorySource => source === 'claude' || source === 'codex',
+  );
+  const sources: readonly CliHistorySource[] =
+    requestedSources && requestedSources.length > 0 ? [...new Set(requestedSources)] : ['claude', 'codex'];
   const result = await scanLocalHistoryTakeover({
     ...options,
-    sources: ['claude', 'codex'],
+    sources,
     days: options.days ?? 3650,
     maxBytes: options.maxBytes ?? MAX_TAKEOVER_MAX_BYTES,
     maxProjects: options.maxProjects ?? 32,
