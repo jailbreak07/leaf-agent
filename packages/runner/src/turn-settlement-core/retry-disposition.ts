@@ -11,6 +11,7 @@ import { RELEASE_CANARY_ACTOR_ID } from '../../../platform/src/index.ts';
 import { groupOwnerThreads } from '../boundary-client.ts';
 import type { ActorRecord, InboxRecord, ReadOnlyLocalStore } from '../store-ro.ts';
 import {
+  DELIVERY_HINT_INBOX_KIND,
   buildRetryExhaustedAlert,
   isIntentionalPreemptionInterruptReason,
   isRetryableNon429Failure,
@@ -314,9 +315,11 @@ export function computeTurnRetryAndDrainDisposition(
 
   const exhaustedSet = new Set(exhaustedSeqs);
   const exhaustedInbox = input.peekedInbox.filter((i) => exhaustedSet.has(i.seq));
-  const alertInbox = exhaustedInbox.length > 0 ? exhaustedInbox : input.peekedInbox;
+  // Never echo an internal correction as the Owner's unfinished question.
+  const alertInbox = (exhaustedInbox.length > 0 ? exhaustedInbox : input.peekedInbox)
+    .filter(row => row.kind !== DELIVERY_HINT_INBOX_KIND || row.senderId !== 'system');
   const retryExhaustedAlerts: InboxPostInput[] = [];
-  if (exhaustedSeqs.length > 0 && !isHandshake && input.actor.id !== RELEASE_CANARY_ACTOR_ID && !isRetryExhaustedAlertBatch(alertInbox)) {
+  if (exhaustedSeqs.length > 0 && alertInbox.length > 0 && !isHandshake && input.actor.id !== RELEASE_CANARY_ACTOR_ID && !isRetryExhaustedAlertBatch(alertInbox)) {
     const threads = groupOwnerThreads(input.recoverySource === 'runner_loop' && input.actor.kind === 'root' ? alertInbox : []);
     if (!threads.size) threads.set(null, [...alertInbox]);
     const targetActorId = resolveEscalationTargetActorId(input.store, input.actor);

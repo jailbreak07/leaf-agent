@@ -6,6 +6,7 @@ import type { InboxRecord } from '../store-ro.ts';
 import { evaluateApiRootPlainTextFallback, evaluateZeroDeliveryGuard, isPassiveCcInboxMessage } from '../turn-retry-policy.ts';
 import type { FinalizeHarnessTurnInput, TurnClassification } from './classification.ts';
 import type { RetryDecision } from './disposition.ts';
+import { planReadReply } from './read-reply.ts';
 
 export const WORKER_COMPACT_AUTO_CONTINUE_KIND = 'compact_continue';
 export const DEFAULT_WORKER_COMPACT_AUTO_CONTINUE_MAX = 3;
@@ -79,19 +80,24 @@ export function planDelivery(
     !effectiveInterrupted && !effectiveTimedOut && !isOutputTruncated && !retryableFailure &&
     !toolCallDuringHandshake && execOutcome.exitCode === 0;
   const pi = params.controlledPi;
+  const readReply = canRecoverDelivery ? planReadReply(input, outcome, decision) : undefined;
   // Only the upstream reply is eligible. Harness diagnostics, traces of
   // earlier attempts and the synthetic completion label are never answers.
   const plainTextReply = canRecoverDelivery && pi?.result
     ? evaluateApiRootPlainTextFallback({
-        actor, turnId, peekedInbox, ownerProgress, isHandshake,
+        actor, turnId, peekedInbox: readReply?.original ?? peekedInbox,
+        ownerProgress: readReply?.original ? undefined : ownerProgress, isHandshake,
         providerKind: pi.providerKind, controlledResponse: true,
         stopReason: pi.result.stopReason, replyText: pi.result.text,
         sentDuringTurn: ownerProgress?.sent ?? sentSinceTurnStart, pendingOutboundInbox: outboundInbox,
-        totalToolCallsCount: effectiveToolCallsCount, toolErrorCount: harnessToolErrorCount,
+        totalToolCallsCount: Math.max(effectiveToolCallsCount, pi.toolCalls.length), toolErrorCount: harnessToolErrorCount,
         toolSteps: harnessSteps.filter(step => step.kind === 'tool'),
         compactedByTool: compactedInTurn || observedCompactChanged, endedByPost: endedByCtxPost,
       })
     : null;
+  if (plainTextReply && readReply?.original) {
+    plainTextReply.dedupKey = `cmid:read-reply:${actor.id}:${readReply.inboxSeqs.join(',')}`;
+  }
   if (plainTextReply) outboundInbox.push(plainTextReply);
   const zeroDeliveryDecision = canRecoverDelivery && !plainTextReply
       ? evaluateZeroDeliveryGuard({
@@ -103,6 +109,12 @@ export function planDelivery(
         })
       : { triggered: false as const };
   const zeroDeliveryOutbounds: InboxPostInput[] = [];
+  const hint = zeroDeliveryDecision.triggered && zeroDeliveryDecision.deliveryHint;
+  const pendingReadReply = hint && hint.readUrgency === 'now' ? readReply?.pending : undefined;
+  const readReplyTo = plainTextReply && readReply?.original
+    ? { hintSeq: readReply.hintSeq, inboxSeqs: readReply.inboxSeqs } : undefined;
+  const readReplyGuard = pendingReadReply && readReply?.text
+    ? { inboxSeqs: pendingReadReply.inboxSeqs, hintText: readReply.text } : readReplyTo;
   if (zeroDeliveryDecision.triggered) {
     if (zeroDeliveryDecision.alerts?.length) {
       zeroDeliveryOutbounds.push(...zeroDeliveryDecision.alerts);
@@ -295,6 +307,7 @@ export function planDelivery(
 
   return {
     harnessToolErrorCount, priorPreemptedSeqs, priorOwnerInputs, ownerProgress, plainTextReply, zeroDeliveryDecision,
+    pendingReadReply, readReplyTo, readReplyGuard,
     zeroDeliveryOutbounds, sentToParent, delegateParentFallbackOutbound, evaluateWorkerCompactHandoff,
     workerCompactAutoContinueOutbound, workerCompactAutoContinueCount,
     workerCompactAutoContinueBlocked, workerCompactAutoContinueBlockReason,

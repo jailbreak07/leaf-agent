@@ -433,8 +433,11 @@ it('rotates the root session after ctx compact --keep with durable pins, reports
     [null, 'delivered', null],
     ['I1', 'annotated', null],
     [null, 'done 4', 'api_root_plaintext_reply'],
-    [null, 'done 7', 'api_root_plaintext_reply'],
   ]);
+  const hintsAfterFresh = db.raw.prepare(
+    "SELECT seq, read_urgency urgency, payload ->> 'inboxSeqs' AS seqs FROM inbox WHERE target_actor_id='root' AND sender_id='system' AND kind='delivery_hint' ORDER BY seq",
+  ).all();
+  assert.deepEqual(hintsAfterFresh.map(r => [r.seq, r.urgency, r.seqs]), [[7, 'now', '[6]'], [9, 'next', '[8]']]);
   const receipt = db.raw.prepare("SELECT id,turn_id,meta ->> 'compactTurnId' tid,meta ->> 'compactLeaseEpoch' epoch FROM messages_meta WHERE kind='compact'").get();
   assert.ok(receipt?.turn_id && receipt.tid === receipt.turn_id && Number(receipt.epoch) > 0);
   const active = db.raw.prepare("SELECT entry_id FROM view_entries WHERE active=1 AND entry_kind IN ('compact','note') ORDER BY entry_kind").all();

@@ -2707,6 +2707,15 @@ describe('local / OpenAI-compatible API root plain-text fallback & sanitization'
     assert.equal(sanitizeApiPlainTextReply('prefix thought only</think>'), null);
     assert.equal(sanitizeApiPlainTextReply('<tool_call>{"name":"post","arguments":{"to":"user","body":"hi"}}</tool_call>'), null);
     assert.equal(sanitizeApiPlainTextReply('<ch:owner>echoed</ch:owner>'), null);
+    for (const text of [
+      '<tool_calls>[]</tool_calls>', '<analysis>private</analysis>answer', '<|analysis|>draft',
+      '{"arguments":{},"name":"read"}', '[{"type":"function","function":{"name":"post","arguments":"{}"}}]',
+      '{"tool_calls":[{"id":"call"}]}', '{"function_call":{"name":"bash"}}',
+      '{"type":"tool_use","name":"read","input":{}}', 'Draft {"name":"bash","arguments":',
+    ]) assert.equal(sanitizeApiPlainTextReply(text), null, text);
+    for (const data of [
+      '{"name":"Mango","count":4}', '[{"name":"one"},{"arguments":["two"]}]', '{"tool_calls":3}',
+    ]) assert.equal(sanitizeApiPlainTextReply(data), data);
     assert.equal(sanitizeApiPlainTextReply('<think>step 1</think>\n\n你好！我是本地模型。'), '你好！我是本地模型。');
     assert.equal(sanitizeApiPlainTextReply('reasoning from template</think>\n\n答复正文'), '答复正文');
   });
@@ -2757,8 +2766,14 @@ describe('local / OpenAI-compatible API root plain-text fallback & sanitization'
     const issueMsg = makeInbox({ seq: 3, targetActorId: 'agent1', senderId: 'user', kind: 'issue_say', refId: 'I42', payload: { text: 'issue q' } });
     assert.equal(evaluateApiRootPlainTextFallback({ ...base, peekedInbox: [ownerMain, workerMsg] }), null);
     assert.equal(evaluateApiRootPlainTextFallback({ ...base, peekedInbox: [ownerMain, issueMsg] }), null);
-    // Passive delivery_hint or CC alongside single Owner thread does not block fallback
+    // Even a passive hint can belong to an older question on the same thread.
     const hintMsg = makeInbox({ seq: 4, targetActorId: 'agent1', senderId: 'system', kind: DELIVERY_HINT_INBOX_KIND, readUrgency: 'next', payload: { text: 'hint' } });
-    assert.ok(evaluateApiRootPlainTextFallback({ ...base, peekedInbox: [hintMsg, ownerMain] }));
+    for (const readUrgency of ['now', 'next']) {
+      const hint = { ...hintMsg, readUrgency };
+      for (const batch of [[hint], [hint, ownerMain], [issueMsg, hint], [hint, workerMsg], [hint, ownerMain, workerMsg]]) {
+        assert.equal(evaluateApiRootPlainTextFallback({ ...base, peekedInbox: batch }), null);
+      }
+    }
+    assert.equal(evaluateApiRootPlainTextFallback({ ...base, stopReason: 'aborted' }), null);
   });
 });

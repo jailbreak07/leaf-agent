@@ -269,7 +269,34 @@ const LEADING_STRAY_THOUGHT_CLOSE_RE =
 const UNCLOSED_THOUGHT_TAG_RE =
   /<(?:think|thought|thinking|reasoning)\b[^>]*>[\s\S]*$|<\|(?:thought|thinking|think)\|>[\s\S]*$/i;
 const RAW_INTERNAL_PROTOCOL_OR_TOOL_RE =
-  /<(?:tool_call|function_call|function_calls|invoke|ch:(?:owner|parent|worker|dream|external)|world|world-delta|sys|compact-handoff|leaf-system-context|memory|recovery-notice)\b/i;
+  /<\|?\/?(?:analysis|tool_calls?|function_calls?|invoke|ch:(?:owner|parent|worker|dream|external)|world|world-delta|sys|compact-handoff|leaf-system-context|memory|recovery-notice)\b/i;
+
+function containsToolCallJson(text: string): boolean {
+  const first = text.search(/[\[{]/);
+  if (first < 0) return false;
+  // Inspect objects independently. A list of names and an unrelated field
+  // called "arguments" elsewhere in the data do not constitute a call.
+  const pending: unknown[] = [];
+  try {
+    pending.push(JSON.parse(text.slice(first, Math.max(text.lastIndexOf('}'), text.lastIndexOf(']')) + 1)));
+  } catch {
+    // Broken or concatenated envelopes are not usable answers either.
+    return /"(?:tool_?calls?|function_?calls?)"\s*:/i.test(text) ||
+      (/"name"\s*:/.test(text) && /"arguments"\s*:/.test(text));
+  }
+  while (pending.length) {
+    const value = pending.pop();
+    if (!value || typeof value !== 'object') continue;
+    const obj = value as Record<string, unknown>;
+    if ((typeof obj.name === 'string' && Object.hasOwn(obj, 'arguments')) ||
+        (typeof obj.type === 'string' && /^(?:tool_?call|tool_use|function_call)$/i.test(obj.type)) ||
+        Object.keys(obj).some(key => /^(?:tool|function)_?calls?$/i.test(key) && typeof obj[key] === 'object' && obj[key])) {
+      return true;
+    }
+    for (const child of Object.values(obj)) if (child && typeof child === 'object') pending.push(child);
+  }
+  return false;
+}
 
 /**
  * Strip inline model reasoning tags (`<think>`, `<thought>`, `<thinking>`, `<reasoning>`, `<|thought|>`)
@@ -283,7 +310,7 @@ export function sanitizeApiPlainTextReply(rawText: string | null | undefined): s
   }
   cleaned = cleaned.replace(UNCLOSED_THOUGHT_TAG_RE, '').trim();
   if (!cleaned) return null;
-  if (RAW_INTERNAL_PROTOCOL_OR_TOOL_RE.test(cleaned)) return null;
+  if (RAW_INTERNAL_PROTOCOL_OR_TOOL_RE.test(cleaned) || containsToolCallJson(cleaned)) return null;
   return cleaned;
 }
 

@@ -309,6 +309,8 @@ export function prepareTurnRecords(
     }
     if (willRetry && ownerProgress?.hasOwnerInput) assistantMeta.ownerReplyState = ownerProgress.state;
     if (delivery.plainTextReply) assistantMeta.rootPlainTextFallback = true;
+    if (delivery.pendingReadReply) assistantMeta.pendingReadReply = delivery.pendingReadReply;
+    if (delivery.readReplyTo) assistantMeta.readReplyTo = delivery.readReplyTo;
     if (zeroDeliveryDecision.triggered) {
       assistantMeta.zeroDeliveryGuard = true;
       if (zeroDeliveryDecision.reason) assistantMeta.zeroDeliveryReason = zeroDeliveryDecision.reason;

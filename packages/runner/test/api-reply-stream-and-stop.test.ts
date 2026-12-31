@@ -516,7 +516,8 @@ describe('API reply streaming, mid-stream stop receipt, auth slot recovery & 5xx
       assert.equal(stopRows.length, beforeStopCount + 1);
       assert.equal(stopRows.at(-1)?.text, '*（已停止回复）*', 'mid-preamble stop must not leak unposted draft into user inbox');
 
-      // 3. Remote custom clean stop with zero tool calls still delivers via end-of-turn plain-text fallback
+      // 3. The retired direct API loop does not publish a plain-text fallback.
+      // It leaves a non-waking hint for the next explicit turn instead.
       liveEvents.length = 0;
       const beforeCleanFallbackCount = stopRows.length;
       await env.admin.postInbox({
@@ -557,9 +558,13 @@ describe('API reply streaming, mid-stream stop receipt, auth slot recovery & 5xx
       const afterCleanFallbackRows = env.db.raw
         .prepare("SELECT kind, json_extract(payload, '$.text') AS text FROM inbox WHERE target_actor_id = 'user' ORDER BY seq ASC")
         .all() as Array<{ kind: string; text: string }>;
-      assert.equal(afterCleanFallbackRows.length, beforeCleanFallbackCount + 1);
-      assert.equal(afterCleanFallbackRows.at(-1)?.kind, 'message');
-      assert.equal(afterCleanFallbackRows.at(-1)?.text, '零工具正常结束兜底回复');
+      assert.equal(afterCleanFallbackRows.length, beforeCleanFallbackCount);
+      assert.equal(afterCleanFallbackRows.at(-1)?.text, '*（已停止回复）*');
+      const cleanHint = env.db.raw.prepare(
+        "SELECT read_urgency urgency, payload ->> 'inboxSeqs' AS seqs FROM inbox WHERE target_actor_id='root' AND sender_id='system' AND kind='delivery_hint' ORDER BY seq DESC LIMIT 1",
+      ).get() as { urgency?: string; seqs?: string } | undefined;
+      assert.equal(cleanHint?.urgency, 'next');
+      assert.equal(cleanHint?.seqs, '[7]');
 
       await liveSub.close().catch(() => {});
     } finally {

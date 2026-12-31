@@ -31,7 +31,8 @@ export interface ControlledProviderProxyOptions {
   socketDir?: string;
   beforeRequest: () => void | false;
   onResponse?: (status: number, retryAfterMs?: number) => void;
-  onResult?: (stopReason: 'stop' | 'tool_calls' | 'length', text: string) => void;
+  onResult?: (stopReason: 'stop' | 'tool_calls' | 'length' | 'aborted', text: string,
+    calls: ReturnType<typeof providerWireResult>['toolCalls']) => void;
   onUrlRejection?: (code: 'ssrf_blocked' | 'invalid_provider_url') => void;
   checkpoint: (usage: ModelUsage, at: number, toolStep: boolean) => Promise<void>;
 }
@@ -244,10 +245,12 @@ async function dispatch(opts: ControlledProviderProxyOptions, req: http.Incoming
         request.historyAndTools.options = { ...request.historyAndTools.options,
           status: response?.status ?? null, responseBody: body, usage };
         const rawStopReason = wireResult.stopReason?.trim().toLowerCase() ?? '';
+        // A 200 or clean stream EOF is not proof of a complete reply.
+        const normalStop = api === 'anthropic-messages' ? rawStopReason === 'end_turn' : rawStopReason === 'stop';
         const stopReason = rawStopReason === 'length' || rawStopReason === 'max_tokens' || rawStopReason === 'max_output_tokens'
           ? 'length' : wireResult.toolCalls.length > 0 || /tool/i.test(rawStopReason)
-            ? 'tool_calls' : 'stop';
-        if (!failure && response?.ok && !signal.aborted) opts.onResult?.(stopReason, wireResult.text);
+            ? 'tool_calls' : normalStop ? 'stop' : 'aborted';
+        if (!failure && response?.ok && !signal.aborted) opts.onResult?.(stopReason, wireResult.text, wireResult.toolCalls);
         opts.trace.apiResult(request, { text: wireResult.text, toolCalls: wireResult.toolCalls, usage, stopReason });
         if (usage.inputTokens || usage.outputTokens || usage.rawCostCents) await opts.checkpoint(usage, request.at, stopReason === 'tool_calls');
       }

@@ -19,7 +19,10 @@ import { buildApiStepUsageTelemetry } from './usage-accounting.ts';
 export interface ControlledPiTurn {
   config: ControlledPiConfig;
   providerKind: string;
-  result?: { stopReason: 'stop' | 'tool_calls' | 'length'; text: string };
+  result?: { stopReason: 'stop' | 'tool_calls' | 'length' | 'aborted'; text: string };
+  /** Full arguments from the controlled wire, before display truncation. */
+  toolCalls: { callId: string; tool: string; args: Record<string, unknown> }[];
+  cwd?: string;
   urlRejection?: 'ssrf_blocked' | 'invalid_provider_url';
   packageDirs: string[];
   items: BoundarySpendAccountingItem[];
@@ -93,7 +96,10 @@ export async function runBundledPiTurn(ctx: BundledPiTurnContext, trace: TurnTra
         controlledPi.upstreamRetryAfterMs = retryAfterMs;
         controlledPi.result = undefined;
       },
-      onResult(stopReason, text) { controlledPi.result = { stopReason, text }; },
+      onResult(stopReason, text, calls) {
+        controlledPi.result = { stopReason, text };
+        for (const call of calls) controlledPi.toolCalls.push(call);
+      },
       onUrlRejection(code) { controlledPi.urlRejection = code; },
       async checkpoint(usage, occurredAt, toolStep) {
         const { contextTokens, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = buildApiStepUsageTelemetry(usage);
@@ -124,7 +130,7 @@ export async function runBundledPiTurn(ctx: BundledPiTurnContext, trace: TurnTra
     });
     const piRequire = createRequire(rpcEntry);
     const controlledPi: ControlledPiTurn = {
-      providerKind: route.kind, billing, items, checkpointSeq: 0, waitForAccounting: proxy.waitForAccounting,
+      providerKind: route.kind, billing, items, toolCalls: [], checkpointSeq: 0, waitForAccounting: proxy.waitForAccounting,
       packageDirs: [
         path.resolve(rpcEntry, '../../..'),
         path.dirname(piRequire.resolve('jiti/package.json')),

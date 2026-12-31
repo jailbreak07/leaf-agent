@@ -57,7 +57,7 @@ import {
   assertBoundaryCommitAuthorized,
 } from './shared.ts';
 import { externalizeMessageSteps, normalizeMessageMeta, extractMessageInboxSeq, isFailureBoundaryMessage, isPureUsageWatermarkMessage, shouldClearRunnerFailureStatusLine, type PreExternalizedMessageSteps } from './telemetry.ts';
-import { filterDeletedInboxBoundaryEntries } from './inbox-filter.ts';
+import { filterDeletedInboxBoundaryEntries, guardReadReplyInTx } from './inbox-filter.ts';
 import { prepareBoundaryCommit, type BoundaryCommitResult } from './commit-prelude.ts';
 import { finishBoundaryCommit } from './commit-tail.ts';
 export function execBoundaryCommit(
@@ -84,6 +84,7 @@ export function execBoundaryCommit(
     spendReconciliationTombstone, activeTurn, verifiedTurnId, verifiedLeaseEpoch, now,
     validatedQuarantine, validatedTraces, costCents, apiMessageCost } = prepared;
   let lastSeq = 0;
+  guardReadReplyInTx(ctx.db.raw, boundary, now);
 
   // 1. Atomic spend debit + optional actor status update + post-commit reservation release
   if (spendReconciliationTombstone && costCents > 0) {

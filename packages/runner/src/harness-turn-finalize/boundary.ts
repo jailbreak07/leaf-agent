@@ -112,6 +112,7 @@ export function commitTurnBoundary(
     ...(!toolCallDuringHandshake && stepViewEntries.length > 0 ? { viewEntries: stepViewEntries } : {}),
     traces: traces.length > 0 ? traces : undefined,
     drainInboxSeqs: disposition.effectiveDrainInboxSeqs,
+    readReplyGuard: delivery.readReplyGuard,
     outboundInbox: !toolCallDuringHandshake && outboundInbox.length > 0 ? outboundInbox : undefined,
     quarantine: disposition.apiHold ?? billingHold?.quarantine ?? loginHold?.quarantine ?? atomicQuarantine,
   };
@@ -161,6 +162,16 @@ export function commitTurnBoundary(
         },
     onContextGenerationConflict: async ({ latestCompactId, selfCompacted }) => {
       state.persistedSessionId = null;
+      if (commitPayload.readReplyGuard) {
+        if (delivery.readReplyTo) commitPayload.outboundInbox = undefined;
+        delete commitPayload.readReplyGuard;
+        for (const { meta } of stepMessages) {
+          if (!meta) continue;
+          delete meta.pendingReadReply;
+          if (meta.readReplyTo) delete meta.rootPlainTextFallback;
+          delete meta.readReplyTo;
+        }
+      }
       state.compactedInTurn = selfCompacted;
       state.compactConflictAborted = !selfCompacted;
       if (params.workerLifecycle) {

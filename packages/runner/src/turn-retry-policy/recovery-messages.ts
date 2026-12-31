@@ -675,6 +675,9 @@ export function evaluateApiRootPlainTextFallback(params: {
     params.isHandshake ||
     params.actor.id === RELEASE_CANARY_ACTOR_ID ||
     params.stopReason !== 'stop' ||
+    // A hint is not a passive input here. Its answer may belong to a
+    // different question, even when the new question is on the same thread.
+    params.peekedInbox.some(m => m.kind.trim().toLowerCase() === DELIVERY_HINT_INBOX_KIND) ||
     params.endedByPost ||
     params.compactedByTool ||
     params.totalToolCallsCount > 0 ||

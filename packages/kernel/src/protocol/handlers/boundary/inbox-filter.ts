@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { chatStopScope, redactSecrets, redactSecretValue } from '../../../../../platform/src/index.ts';
+import { RELEASE_CANARY_ACTOR_ID, chatStopScope, redactSecrets, redactSecretValue } from '../../../../../platform/src/index.ts';
 import type { ActiveTurn } from '../../../scheduler/turn-scheduler.ts';
 import { writeTraceBlobAtomic, type WrittenTraceBlob } from '../../../store/cas.ts';
 import type { GroupCommitTx } from '../../../store/group-commit.ts';
@@ -188,3 +188,57 @@ export function filterDeletedInboxBoundaryEntries(
 
 /** A scoped stop is already terminal. Append only its own history on lease release,
  * without accepting a late execution boundary or replaying a compacted/deleted input. */
+
+/**
+ * A reply can race another input, explicit reply, or handoff while the
+ * runner is writing traces. Check inside the transaction, before draining
+ * the claim. A lost race keeps the ordinary explicit-send hint on the first
+ * turn and consumes the hint without an automatic post on the second.
+ */
+export function guardReadReplyInTx(db: DatabaseSync, boundary: BoundaryRequest, now: number): void {
+  const { actorId, readReplyGuard: guard } = boundary;
+  if (!guard) return;
+  const redeem = 'hintSeq' in guard;
+  const seqs = guard.inboxSeqs;
+  const expected = redeem ? [...seqs, guard.hintSeq] : seqs;
+  const drain = boundary.drainInboxSeqs ?? [];
+  const outbound = boundary.outboundInbox?.[0];
+  const validClaim = expected.length && expected.every(Number.isSafeInteger) &&
+    drain.length === (redeem ? 1 : seqs.length) && drain.every(seq => redeem ? seq === guard.hintSeq : seqs.includes(seq));
+  const unchanged = validClaim && db.prepare(`
+    SELECT seq, drained_at FROM inbox
+    WHERE seq >= ? AND (target_actor_id = ? OR sender_id = ?)
+    ORDER BY seq LIMIT ?
+  `).all(seqs[0]!, actorId, actorId, expected.length + 1);
+  const current = unchanged && unchanged.length === expected.length &&
+    unchanged.every((row, i) => row.seq === expected[i] && (row.drained_at === null) === drain.includes(expected[i]!));
+  const quiet = current && !db.prepare(`
+    SELECT 1 FROM actor_waits WHERE actor_id = ? AND status = 'waiting'
+      AND (until_at IS NULL OR until_at > ?)
+    UNION ALL
+    SELECT 1 FROM actors a WHERE a.parent_id IN (?, 'root') AND a.kind = 'worker'
+      AND a.id != ? AND (a.status IN ('running', 'waiting') OR (a.status = 'idle' AND EXISTS (
+        SELECT 1 FROM inbox i WHERE i.target_actor_id = a.id AND i.drained_at IS NULL
+          AND i.read_urgency != 'next' AND i.deliver_at <= ?
+      )))
+    LIMIT 1
+  `).get(actorId, now, actorId, RELEASE_CANARY_ACTOR_ID, now);
+  if (quiet && boundary.outboundInbox?.length === 1 && outbound && !boundary.waits?.length && !boundary.issueMutations?.length) {
+    if (redeem) return;
+    if (outbound.kind === 'delivery_hint' && outbound.targetActorId === actorId && outbound.senderId === 'system' &&
+        outbound.readUrgency === 'now' && isPlainBoundaryObj(outbound.payload)) {
+      outbound.payload = { ...outbound.payload, plainTextReply: true, text: guard.hintText };
+      return;
+    }
+  }
+  if (redeem) {
+    boundary.outboundInbox = boundary.outboundInbox?.filter(m =>
+      !(m.targetActorId === 'user' && isPlainBoundaryObj(m.payload) && m.payload.fallback === 'api_root_plaintext_reply'));
+  }
+  for (const { meta } of boundary.messages ?? []) {
+    if (!meta) continue;
+    delete meta.pendingReadReply;
+    if (meta.readReplyTo) delete meta.rootPlainTextFallback;
+    delete meta.readReplyTo;
+  }
+}

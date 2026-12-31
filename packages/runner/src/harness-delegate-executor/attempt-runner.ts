@@ -327,6 +327,7 @@ export async function runRpcDelegateAttempt(opts: {
       // Pi reports the whole session (including output) at agent_settled.
       // The proxy sees each prompt's actual occupancy, including cache reads.
       if (params.controlledPi) {
+        params.controlledPi.cwd = effectiveWtInfo.delegateCwd;
         observer.setControlledPiContextWindow(params.controlledPi.config.model.contextWindow);
         params.controlledPi.onStep = (tokens, toolStep) => {
           observer.onControlledPiStep(tokens, toolStep);

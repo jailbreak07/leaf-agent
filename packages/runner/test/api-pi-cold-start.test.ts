@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
 import { it, type TestContext } from 'node:test';
 import { startBundledPiExecd } from '../src/bundled-pi-execd.ts';
 import { createControlledPiSocketDir } from '../src/api-pi-turn.ts';
 import { RELEASE_CANARY_ACTOR_ID, getPosixSunPathMaxBytes } from '../../platform/src/index.ts';
 import { KeyPoolModelProvider, ProviderKeyPool } from '../src/pi-core/key-pool.ts';
 import { PiAiModelProvider } from '../src/pi-core/provider.ts';
+import { verifiedReadSteps } from '../src/harness-turn-finalize/read-reply.ts';
 import { runTurnLoop } from '../src/runner-loop.ts';
 import { createTestKernel } from './helpers/kernel.ts';
 import { makeIsolatedEnv } from './helpers/tmp.ts';
@@ -29,6 +31,8 @@ async function workspace(t: TestContext, extraEnv: NodeJS.ProcessEnv = {}) {
   const turn = async (sessionId: string, opts: {
     kind?: 'openai' | 'anthropic' | 'custom'; worker?: boolean; status?: number; external?: boolean;
     sandboxMode?: 'workspace_write' | 'full_access'; blocked?: boolean;
+    hintOnly?: boolean; issue?: string; tool?: { name: string; args: Record<string, unknown> };
+    answer?: string; finish?: string; beforeAnswer?: () => Promise<void>;
   } = {}) => {
     const kind = opts.kind ?? 'custom';
     const actorId = opts.worker ? 'worker' : 'root';
@@ -36,8 +40,10 @@ async function workspace(t: TestContext, extraEnv: NodeJS.ProcessEnv = {}) {
     await client.request({ op: 'actor.upsert', actor: { id: actorId, name: actorId,
       kind: opts.worker ? 'worker' : 'root', ...(opts.worker ? { parentId: 'root' } : {}),
       workDir, model, status: 'idle' } });
-    await client.request({ op: 'inbox.post', message: { targetActorId: actorId,
-      senderId: opts.worker ? 'root' : 'user', kind: 'message', payload: { text: 'test ' + sessionId } } });
+    if (!opts.hintOnly) await client.request({ op: 'inbox.post', message: { targetActorId: actorId,
+      senderId: opts.worker ? 'root' : 'user', kind: opts.issue ? 'issue_say' : 'message',
+      refId: opts.issue, payload: { text: 'test ' + sessionId } } });
+    let tool = opts.tool;
     const provider = new PiAiModelProvider({
       kind, api: kind === 'anthropic' ? 'anthropic-messages' : 'openai-completions',
       apiKey: 'fixture-token', env, retry: false,
@@ -48,9 +54,14 @@ async function workspace(t: TestContext, extraEnv: NodeJS.ProcessEnv = {}) {
           type: opts.status === 403 ? 'permission_error' : 'provider_error',
           message: 'fixture failure ' + opts.status,
         } }, { status: opts.status });
-        const data = { id: 'chat', model: 'sample', choices: [{ index: 0, finish_reason: 'stop',
-          delta: { role: 'assistant', content: '<think>hidden</think>answer ' + sessionId } }],
+        if (!tool) await opts.beforeAnswer?.();
+        const delta = tool ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_' + sessionId, type: 'function',
+          function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] }
+          : { role: 'assistant', content: opts.answer ?? '<think>hidden</think>answer ' + sessionId };
+        const data = { id: 'chat', model: 'sample', choices: [{ index: 0, finish_reason: tool ? 'tool_calls' : opts.finish ?? 'stop',
+          delta }],
           usage: { prompt_tokens: 10, completion_tokens: 4 } };
+        tool = undefined;
         return new Response('data: ' + JSON.stringify(data) + '\n\ndata: [DONE]\n\n',
           { headers: { 'content-type': 'text/event-stream' } });
       },
@@ -63,7 +74,178 @@ async function workspace(t: TestContext, extraEnv: NodeJS.ProcessEnv = {}) {
   };
   const replies = () => db.raw.prepare("SELECT payload ->> 'text' text FROM inbox WHERE target_actor_id='user' ORDER BY seq")
     .all().map(r => r.text);
-  return { db, turn, replies, calls: () => calls };
+  const hints = () => kernel.store.inbox.peek('root').filter(row => row.kind === 'delivery_hint');
+  const createIssue = () => client.request({ op: 'issue.create', issue: {
+    id: 'I42', num: 42, title: 'Test topic', createdBy: 'root', assigneeId: 'root',
+  } });
+  return { db, client, workDir, turn, replies, hints, createIssue, calls: () => calls };
+}
+
+const readFile = { name: 'read', args: { path: 'fact.txt' } };
+const catFile = { name: 'bash', args: { command: 'cat fact.txt' } };
+it('requires a complete one-to-one match between controlled calls and successful read steps', async t => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'read-step-'));
+  t.after(() => fs.rm(cwd, { recursive: true, force: true }));
+  await fs.writeFile(path.join(cwd, 'fact.txt'), 'Mango');
+  const step = { kind: 'tool' as const, callId: 'a', toolName: 'bash', status: 'done' as const, exitCode: 0, ts: 1 };
+  const call = { tool: 'bash', callId: 'a', args: catFile.args };
+  const pi = { cwd, toolCalls: [call] };
+  assert.equal(verifiedReadSteps(pi, [step], 1), true);
+  assert.equal(verifiedReadSteps(pi, [], 1), false);
+  assert.equal(verifiedReadSteps(pi, [step], 2), false);
+  for (const change of [{ callId: 'other' }, { status: 'running' as const }, { status: 'error' as const },
+    { toolName: 'write' }, { exitCode: 1 }, { exitCode: undefined }]) {
+    assert.equal(verifiedReadSteps(pi, [{ ...step, ...change }], 1), false);
+  }
+  for (const command of ['cat -', 'cat .', 'cat missing', 'cat fact.txt && true', 'cat fact.txt; echo x',
+    'cat fact.txt > out', 'cat fact.txt | head', 'cat *.txt', 'cat $(echo fact.txt)', 'cat "$file"',
+    'cat fact.txt\ntrue', 'env cat fact.txt', 'cat fact.txt' + ' '.repeat(5000) + '; true']) {
+    assert.equal(verifiedReadSteps({ cwd, toolCalls: [{ ...call, args: { command } }] },
+      [{ ...step, summary: 'cat fact.txt' }], 1), false, command);
+  }
+});
+
+for (const tool of [readFile, catFile]) {
+  it('delivers only the controlled reply following a successful ' + tool.name, async t => {
+    const { db, client, workDir, turn, replies, hints, createIssue } = await workspace(t);
+    const issue = tool === readFile ? undefined : 'I42';
+    if (issue) await createIssue();
+    await fs.writeFile(path.join(workDir, 'fact.txt'), 'Mango');
+    const first = await turn('read', { tool, issue, answer: 'internal draft' });
+    assert.equal(first.status, 'completed', first.reason);
+    assert.deepEqual(replies(), []);
+    const [hint] = hints();
+    assert.equal(hint?.readUrgency, 'now');
+    assert.match(String(hint.payload.text), /delivered to the Owner as the final answer/);
+    const second = await turn('answer', { hintOnly: true, answer: '<think>private</think>Mango' });
+    assert.equal(second.status, 'completed', second.reason);
+    assert.deepEqual(second.drainedInboxSeqs, [hint.seq]);
+    assert.deepEqual(replies(), ['Mango']);
+    const posted = db.raw.prepare("SELECT kind,ref_id,payload ->> 'turnId' AS turn FROM inbox WHERE target_actor_id='user'").get();
+    assert.equal(posted?.kind, issue ? 'issue_say' : 'message');
+    assert.equal(posted?.ref_id, issue ?? null);
+    assert.equal(posted?.turn, second.turnId);
+    assert.deepEqual(hints(), []);
+
+    await client.postInbox({ targetActorId: 'root', senderId: 'system', kind: hint.kind, readUrgency: 'now',
+      payload: hint.payload, refId: hint.refId, dedupKey: hint.dedupKey });
+    assert.equal((await turn('replay', { hintOnly: true })).status, 'completed');
+    assert.deepEqual(replies(), ['Mango']);
+    assert.deepEqual(hints(), []);
+  });
+}
+
+for (const [from, to] of [[undefined, 'I42'], ['I42', undefined], [undefined, undefined]]) {
+  it(`does not redirect a ${from ?? 'main'} answer to a fresh ${to ?? 'main'} question`, async t => {
+    const { workDir, turn, replies, hints, createIssue } = await workspace(t);
+    await createIssue();
+    await fs.writeFile(path.join(workDir, 'fact.txt'), 'Mango');
+    assert.equal((await turn('read', { tool: readFile, issue: from })).status, 'completed');
+    const [hint] = hints();
+    assert.equal(hint?.readUrgency, 'now');
+    const mixed = await turn('new', { issue: to, answer: 'Mango' });
+    assert.equal(mixed.status, 'completed', mixed.reason);
+    assert.equal(mixed.drainedInboxSeqs.length, 2);
+    assert.ok(mixed.drainedInboxSeqs.includes(hint.seq));
+    assert.deepEqual(replies(), []);
+    assert.equal(hints().length, 1);
+    assert.equal(hints()[0]!.readUrgency, 'next');
+    assert.equal(hints()[0]!.refId, to ?? null);
+    assert.deepEqual(hints()[0]!.payload.inboxSeqs, mixed.drainedInboxSeqs.filter(seq => seq !== hint.seq));
+  });
+}
+
+for (const [label, tool] of [
+  ['failed read', readFile],
+  ['write', { name: 'write', args: { path: 'note.txt', content: 'sample' } }],
+  ['issue creation', { name: 'bash', args: { command: 'ctx issue create --title sample --assignee none' } }],
+] as const) {
+  it('requires explicit delivery after ' + label, async t => {
+    const { db, workDir, turn, replies, hints } = await workspace(t);
+    const first = await turn('task', { tool });
+    assert.equal(first.status, 'completed', first.reason);
+    if (label === 'write') assert.equal(await fs.readFile(path.join(workDir, 'note.txt'), 'utf8'), 'sample');
+    if (label === 'issue creation') assert.ok(db.raw.prepare("SELECT 1 FROM issues WHERE title='sample'").get());
+    assert.deepEqual(replies(), []);
+    assert.equal(hints()[0]?.readUrgency, 'now');
+    assert.doesNotMatch(String(hints()[0]!.payload.text), /delivered to the Owner as the final answer/);
+    assert.equal((await turn('followup', { hintOnly: true })).status, 'completed');
+    assert.deepEqual(replies(), []);
+    assert.deepEqual(hints(), []);
+  });
+}
+
+for (const phase of ['source', 'followup']) {
+  it('blocks a worker handoff during the ' + phase + ' turn', async t => {
+    const { client, workDir, turn, replies, hints, createIssue } = await workspace(t);
+    await createIssue();
+    await fs.writeFile(path.join(workDir, 'fact.txt'), 'Mango');
+    await client.upsertActor({ id: 'child', name: 'Child', kind: 'worker', parentId: 'root', status: 'idle', workDir });
+    const handoff = async () => {
+      await client.postInbox({ targetActorId: 'child', senderId: 'root', kind: 'delegate', readUrgency: 'now', refId: 'I42',
+        payload: { goal: 'Review notes' } });
+    };
+    const first = await turn('source', { tool: readFile, beforeAnswer: phase === 'source' ? handoff : undefined });
+    assert.equal(first.status, 'completed', first.reason);
+    if (phase === 'followup') {
+      assert.equal(hints()[0]?.readUrgency, 'now');
+      const second = await turn('followup', { hintOnly: true, beforeAnswer: handoff });
+      assert.equal(second.status, 'completed', second.reason);
+    }
+    assert.deepEqual(replies(), []);
+    assert.deepEqual(hints(), []);
+  });
+}
+
+it('does not grant a read follow-up after a late worker report', async t => {
+  const { client, workDir, turn, replies, hints } = await workspace(t);
+  await fs.writeFile(path.join(workDir, 'fact.txt'), 'Mango');
+  await client.upsertActor({ id: 'child', name: 'Child', kind: 'worker', parentId: 'root', status: 'idle', workDir });
+  const first = await turn('source', { tool: readFile, beforeAnswer: async () => {
+    await client.postInbox({ targetActorId: 'root', senderId: 'child', kind: 'message', payload: { text: 'Worker report' } });
+  } });
+  assert.equal(first.status, 'completed', first.reason);
+  const [hint] = hints();
+  assert.equal(hint?.readUrgency, 'now');
+  assert.doesNotMatch(String(hint?.payload.text), /delivered to the Owner as the final answer/);
+  assert.equal((await turn('followup', { hintOnly: true })).status, 'completed');
+  assert.deepEqual(replies(), []);
+  assert.deepEqual(hints(), []);
+});
+
+it('consumes a hint without forwarding when a new input arrives during the reply', async t => {
+  const { client, workDir, turn, replies, hints } = await workspace(t);
+  await fs.writeFile(path.join(workDir, 'fact.txt'), 'Mango');
+  await turn('read', { tool: readFile });
+  const [hint] = hints();
+  assert.equal(hint?.readUrgency, 'now');
+  const result = await turn('answer', { hintOnly: true, beforeAnswer: async () => {
+    await client.postInbox({ targetActorId: 'root', senderId: 'user', kind: 'message', payload: { text: 'New request' } });
+  } });
+  assert.equal(result.status, 'completed', result.reason);
+  assert.deepEqual(result.drainedInboxSeqs, [hint.seq]);
+  assert.deepEqual(replies(), []);
+  assert.deepEqual(hints(), []);
+});
+
+for (const [label, options] of [
+  ['protocol markup', { answer: '<analysis>private</analysis>draft' }],
+  ['tool JSON', { answer: '{"name":"bash","arguments":{"command":"pwd"}}' }],
+  ['a non-stop finish', { answer: 'partial answer', finish: 'content_filter' }],
+  ['another tool', { tool: catFile }],
+  ['a different provider', { kind: 'openai' }],
+] as const) {
+  it('consumes the single opportunity without a post or another wakeup on ' + label, async t => {
+    const { workDir, turn, replies, hints } = await workspace(t);
+    await fs.writeFile(path.join(workDir, 'fact.txt'), 'Mango');
+    await turn('read', { tool: readFile });
+    const [hint] = hints();
+    assert.equal(hint?.readUrgency, 'now');
+    const result = await turn('reply', { hintOnly: true, ...options });
+    assert.deepEqual(result.drainedInboxSeqs, [hint.seq]);
+    assert.deepEqual(replies(), []);
+    assert.deepEqual(hints(), []);
+  });
 }
 
 it('keeps bundled Pi Unix sockets within the host sun_path budget under long data and temp roots', async (t) => {

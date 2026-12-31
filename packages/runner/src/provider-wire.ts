@@ -167,7 +167,10 @@ export function providerWireResult(api: PiApiName, body: string) {
       if (event.type === 'response.function_call_arguments.delta') {
         addTool('response-' + outputIndex, null, null, event.delta);
       }
-      if (record(response.incomplete_details).reason === 'max_output_tokens') stopReason = 'length';
+      const status = response.status ?? event.status;
+      if (record(response.incomplete_details ?? event.incomplete_details).reason === 'max_output_tokens') stopReason = 'length';
+      else if (event.type === 'response.incomplete' || status === 'incomplete') stopReason = 'incomplete';
+      else if (status === 'completed' || (event.type === 'response.completed' && !status)) stopReason = 'stop';
       const output = response.output ?? event.output;
       const items = Array.isArray(output) ? output : [event.item];
       for (const [i, value] of items.entries()) {
@@ -184,7 +187,8 @@ export function providerWireResult(api: PiApiName, body: string) {
       }
     } else {
       for (const candidate of Array.isArray(event.candidates) ? event.candidates : []) {
-        if (record(candidate).finishReason === 'MAX_TOKENS') stopReason = 'length';
+        const reason = record(candidate).finishReason;
+        if (typeof reason === 'string' && reason) stopReason = reason === 'MAX_TOKENS' ? 'length' : reason;
         const { parts } = record(record(candidate).content);
         for (const part of Array.isArray(parts) ? parts : []) {
           const p = record(part);

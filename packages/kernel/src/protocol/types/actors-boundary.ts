@@ -99,6 +99,9 @@ export interface BoundaryRequest {
   traces?: BoundaryTraceInput[];
   drainInboxSeqs?: number[];
   outboundInbox?: InboxPostInput[];
+  /** Recheck the original unanswered inputs in the settlement transaction
+   * before offering or redeeming a read-only turn's one-shot reply. */
+  readReplyGuard?: { inboxSeqs: number[] } & ({ hintText: string } | { hintSeq: number });
   issueMutations?: IssueMutationInput[];
   /** Persistent waits to register atomically inside the boundary.commit SQLite transaction. */
   waits?: WaitRegisterInput[];

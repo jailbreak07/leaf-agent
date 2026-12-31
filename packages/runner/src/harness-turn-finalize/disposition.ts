@@ -3,6 +3,7 @@ import { isPreCompactSessionId } from '../harness-turn-helpers.ts';
 import { settleHarnessTurnHealth } from '../harness-turn-settlement.ts';
 import { isNetworkOrProxyAuthFailure } from '../provider-error-classifier.ts';
 import {
+  DELIVERY_HINT_INBOX_KIND,
   detectDeterministicConfigRejection,
   computeTurnRetryBackoffMs,
   isHardStopFatalReason,
@@ -226,13 +227,18 @@ export function resolveRetryDecision(
   // succeeded. Replaying the same request after login cannot fix a bad scope.
   const rejectedScope = execOutcome.structuredFailure?.httpStatus === 400 &&
     execOutcome.structuredFailure.code?.toUpperCase() === 'PERMISSION_DENIED';
+  // The read-only follow-up is valid on its first claim only. Retrying a
+  // failed answer could only wake a turn that has already lost eligibility.
+  const [hint] = peekedInbox;
+  const singleReadReply = params.controlledPi && peekedInbox.length === 1 && hint?.senderId === 'system' &&
+    hint.kind === DELIVERY_HINT_INBOX_KIND && hint.payload.plainTextReply === true;
   const disposition = computeTurnRetryAndDrainDisposition({
     recoveryReason,
     store,
     actor,
     peekedInbox,
     pendingDrainSeqs,
-    retryPolicy,
+    retryPolicy: singleReadReply ? { ...retryPolicy, maxAttempts: 1 } : retryPolicy,
     priorRetry: priorRetry ?? null,
     currentAttempt,
     seqPriorAttempts: input.seqPriorAttempts,
