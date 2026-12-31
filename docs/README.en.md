@@ -17,7 +17,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/workbench-dark.webp">
     <source media="(prefers-color-scheme: light)" srcset="./assets/workbench-light.webp">
-    <img src="./assets/workbench-light.webp" alt="Leaf Agent three-pane workbench with pending decisions, an interactive report, and the View Trace entry point">
+    <img src="./assets/workbench-light.webp" alt="Leaf Agent three-pane workbench with pending decisions, an interactive report, and the issue conversation">
   </picture>
 </a>
 
@@ -27,7 +27,7 @@ Use your existing **Claude Code, Codex, Antigravity, OpenCode, Pi, Kimi Code, or
 
 ## Quick Start
 
-> **Interface Language:** The Console web and desktop UI currently renders in Simplified Chinese (English UI localization is on the roadmap). English docs pair on-screen controls with their exact labels, such as **「看轨迹」** (*View Trace*).
+> **Interface Language:** The Console web and desktop UI currently renders in Simplified Chinese (English UI localization is on the roadmap). English docs pair on-screen controls with their exact labels, such as **「待处理」** (*Pending*).
 
 ### 1. Download a desktop installer (Node.js 24+ included)
 
@@ -97,27 +97,17 @@ Report each result in its own issue as soon as it is ready.
 
 ## Core capabilities
 
-### 1. Return to the same task days later
+### 1. Run your existing coding CLIs in parallel
 
-Ask Leaf to split a request into independent issues. Agents can change code and run tests in separate Git worktrees while you keep using your checkout. When you first connect a project, you can import its Claude Code and Codex sessions without modifying the originals. Continue in the same issue to keep the earlier discussion and test results in view.
+Reuse your existing Claude Code, Codex, Antigravity, or OpenCode login without setting up separate API billing. You can also use your own API keys and local models alongside these tools. Ask Leaf to split one request into several tasks. Agents can review code, make changes, and run tests in parallel on separate branches without disturbing your working directory.
 
-### 2. Review results in interactive HTML reports
+### 2. Highlight findings and make decisions in interactive reports
 
-Read the trade-offs in a report alongside the issue conversation. Highlight passages in a report, Markdown, or a code diff and ask about them together. A report can also offer choices that fill in a draft reply for you to review.
+Leaf handles routine work in the background. The **「待处理」** (*Pending*) tab shows only results to review and decisions that need your input. Interactive HTML reports bring comparisons, benchmarks, and trade-offs together so you can skip the terminal logs. Highlight passages in reports, Markdown, or code diffs and ask about several at once, or select an option to fill in a draft reply.
 
-### 3. Inspect the context behind a reply
+### 3. Pick up long-running tasks days later
 
-Use **「看轨迹」** (*View Trace*) in the upper-right corner of an assistant message, or open `/traces`. Inspect the system prompt, pinned memories, handoff summary, workspace state, expanded references, and tool calls. Compare consecutive turns or check what carried over after compaction.
-
-References share a budget of 32,000 estimated tokens per turn. You can retrieve longer records by ID. For built-in API and local model runs, Leaf records the request payload. For external CLIs, it records the system context and task input it passed to the CLI.
-
-<a href="./assets/context-xray-light.webp">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/context-xray-dark.webp">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/context-xray-light.webp">
-    <img src="./assets/context-xray-light.webp" alt="Leaf Agent request-level Context X-Ray at /traces, showing six context layers and the handoff from the example project">
-  </picture>
-</a>
+When you first connect a project, you can import its Claude Code and Codex sessions without changing the originals. As work progresses, Leaf automatically summarizes key constraints, test results, and open questions and carries them forward. Return to the same issue days later and continue where you left off.
 
 ## Supported runtimes and models
 

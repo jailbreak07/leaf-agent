@@ -17,7 +17,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workbench-dark.webp">
     <source media="(prefers-color-scheme: light)" srcset="./docs/assets/workbench-light.webp">
-    <img src="./docs/assets/workbench-light.webp" alt="Leaf Agent 三栏工作台：左栏待拍板与待读交付、中栏可交互决策报告、右栏本单对话与看轨迹入口">
+    <img src="./docs/assets/workbench-light.webp" alt="Leaf Agent 三栏工作台：左栏待拍板与待读交付、中栏可交互决策报告、右栏本单持续对话">
   </picture>
 </a>
 
@@ -95,27 +95,17 @@ node ./packages/cli/bin/leaf.mjs setup \
 
 ## 核心能力
 
-### 1. 多路隔离并行，跨天回来不断片
+### 1. 直接复用已登录的编程 CLI，多路并行互不踩踏
 
-在主对话一句话拆出多张独立工单，可在隔离的 Git Worktree 分支里并行改代码、跑验证，互不污染当前工作区。首次绑定项目时可只读导入本机既有的 Claude Code / Codex 历史会话；隔几天回来在原工单里追问，即可顺着保留下来的上下文与验收结论继续推进。
+不用重新购买或绑定一套新 API 账单，直接调度本机已登录的 Claude Code、Codex、Antigravity、OpenCode 等多家工具，也能混编自有 API Key 与本地离线模型。在主对话一句话拆出多件事，后台各自在独立分支并行查代码、改实现、跑测试，不干扰你手头正在改的工作区。
 
-### 2. 交付可交互 HTML 报告，在结论上划词批注与拍板
+### 2. 繁琐过程自动收起，在可交互报告上直接划词与拍板
 
-架构对比、性能账本与改动取舍直接汇总成可交互 HTML 交付物，不再让你从几千行终端日志里翻结论。你可以在报告正文、Markdown 和代码变更（Diff）上直接划词高亮、攒批追问，或点选方案一键填入回复草稿。
+日常执行与后台协调自动收起，只有产出了待读结果或真需要你拿主意的选择，才会浮出到左栏「待处理」。调研对比、性能账本与方案取舍直接汇总成可交互 HTML 报告，无需从几千行终端滚屏里翻结论；你可以在报告正文、Markdown 和代码变更（Diff）上划词高亮、攒批追问，或点选方案填入回复草稿。
 
-### 3. 点「看轨迹」逐层查验每次请求的真实上下文
+### 3. 长周期任务上下文管干净，跨天回来接着聊不断片
 
-当某轮结果跑偏时，点击任意助手消息右上角的 **「看轨迹」** 图标（或打开 `/traces`），即可查看该轮记录的上下文构成——系统提示词、置顶记忆、压缩交接、工作区状态、原话引用与工具调用步骤，并对照相邻回合或上下文压缩前后的变化。
-
-跨任务引用原话默认在单轮 32K Token 引用预算内直接展开，超长记录保留完整编号供随时回查；内置 API / 本地模型记录原始请求载荷，外部 CLI 记录注入该 CLI 的系统上下文与工单输入。
-
-<a href="./docs/assets/context-xray-light.webp">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/context-xray-dark.webp">
-    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/context-xray-light.webp">
-    <img src="./docs/assets/context-xray-light.webp" alt="Leaf Agent 请求级上下文解剖台（/traces）：示例项目的六层上下文体积分解与压缩交接原文">
-  </picture>
-</a>
+首次绑定项目时可只读导入该项目已有的 Claude Code / Codex 历史会话。任务推进中自动压缩并交接关键约束、实测结论与未决问题；隔几天回到原工单追问，依然顺着此前的上下文脉络继续往下走。
 
 ## 支持的运行时与模型
 

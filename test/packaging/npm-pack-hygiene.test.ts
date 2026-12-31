@@ -73,8 +73,6 @@ it('npm pack includes the CLI, docs, and every local relative asset linked from 
       'docs/self-hosting.md',
       'docs/assets/workbench-light.webp',
       'docs/assets/workbench-dark.webp',
-      'docs/assets/context-xray-light.webp',
-      'docs/assets/context-xray-dark.webp',
       'docs/assets/social-preview-1280x640.png',
     ]) {
       assert.ok(actual.has(file), `missing ${file}`);
@@ -86,7 +84,7 @@ it('npm pack includes the CLI, docs, and every local relative asset linked from 
     for (const docRel of ['README.md', 'docs/README.en.md'] as const) {
       for (const targetRel of collectLocalRelativeDocRefs(docRel)) {
         const absTarget = path.join(REPO_ROOT, targetRel);
-        if (!fs.existsSync(absTarget) || !fs.statSync(absTarget).isFile()) continue;
+        assert.ok(fs.statSync(absTarget, { throwIfNoEntry: false })?.isFile(), `broken link in ${docRel}: ${targetRel}`);
         checkedDocRefs += 1;
         assert.ok(actual.has(targetRel), `npm pack missing ${targetRel} referenced by ${docRel}`);
       }
