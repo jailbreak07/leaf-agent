@@ -17,6 +17,7 @@ import {
   isDiffPathBytesSensitive,
   matchesSquashCommit,
   parseGitDiffRawZ,
+  resolveCheckoutGitDirsSync,
   resolveEnclosingGitRepoTopLevelSync,
   REVIEW_STATUS_ARGS,
   runSafeGit,
@@ -53,8 +54,10 @@ function statSignature(filePath: string): string {
 }
 
 function repoHistoryFingerprint(repo: string): string {
-  const git = path.join(repo, '.git');
-  const headPath = path.join(git, 'HEAD');
+  const gitDirs = resolveCheckoutGitDirsSync(repo);
+  const gitDir = gitDirs?.gitDir ?? path.join(repo, '.git');
+  const commonDir = gitDirs?.commonDir ?? gitDir;
+  const headPath = path.join(gitDir, 'HEAD');
   let targetRef = '';
   try {
     const raw = fs.readFileSync(headPath, 'utf8').trim();
@@ -62,11 +65,11 @@ function repoHistoryFingerprint(repo: string): string {
   } catch { /* missing HEAD is represented by the stat signature */ }
   return [
     statSignature(headPath),
-    targetRef ? statSignature(path.join(git, targetRef)) : 'detached',
-    statSignature(path.join(git, 'packed-refs')),
-    statSignature(path.join(git, 'logs', 'HEAD')),
-    statSignature(path.join(git, 'refs', 'heads')),
-    statSignature(path.join(git, 'refs', 'leaf', 'archive')),
+    targetRef ? statSignature(path.join(commonDir, targetRef)) : 'detached',
+    statSignature(path.join(commonDir, 'packed-refs')),
+    statSignature(path.join(gitDir, 'logs', 'HEAD')),
+    statSignature(path.join(commonDir, 'refs', 'heads')),
+    statSignature(path.join(commonDir, 'refs', 'leaf', 'archive')),
   ].join('|');
 }
 
@@ -148,7 +151,7 @@ function isMainCheckout(repo: string, roots: readonly string[], enclosingRepoRoo
   if (!path.isAbsolute(repo) || !isControlledGitRepo(repo, roots, enclosingRepoRoots) ||
       isForbiddenUploadRootPath(repo) || isSensitiveFilePath(repo).blocked) return false;
   try {
-    return fs.realpathSync(repo) === repo && fs.lstatSync(path.join(repo, '.git')).isDirectory();
+    return fs.realpathSync(repo) === repo && resolveCheckoutGitDirsSync(repo) !== null;
   } catch {
     return false;
   }
@@ -174,8 +177,9 @@ async function ancestor(repo: string, from: string, to: string): Promise<boolean
 }
 
 function historicalTarget(row: Landing): VerifiedWorktreeTarget {
+  const commonDir = resolveCheckoutGitDirsSync(row.repoTopLevel)?.commonDir ?? path.join(row.repoTopLevel, '.git');
   return {
-    ...row, rawRepo: row.repoTopLevel, repoCommonDir: path.join(row.repoTopLevel, '.git'),
+    ...row, rawRepo: row.repoTopLevel, repoCommonDir: commonDir,
     targetHead: row.base, rawWorktree: null, worktreeReal: null, worktreeRemoved: false,
   };
 }
@@ -428,11 +432,12 @@ export async function mergeReview(
 ): Promise<MergeReviewResult> {
   const { repoTopLevel: repo, repoCommonDir, worktreeReal, branch, actorId, target, targetHead, head } = review;
   const mode = opts.mode ?? 'merge';
-  if (!/^I\d+$/.test(issueId) || repoCommonDir !== path.join(repo, '.git') || review.base === head) {
+  const gitDirs = resolveCheckoutGitDirsSync(repo);
+  if (!/^I\d+$/.test(issueId) || !gitDirs || gitDirs.commonDir !== repoCommonDir || review.base === head) {
     return { ok: false, reason: 'invalid' };
   }
   if (!await checkedOut(repo, target, targetHead)) return { ok: false, reason: 'target-branch' };
-  if (operationInProgress(repoCommonDir)) return { ok: false, reason: 'constraint' };
+  if (operationInProgress(gitDirs.gitDir)) return { ok: false, reason: 'constraint' };
   // Branch mergeoptions can override strategy or enable autostash, so decline them.
   const config = await runSafeGit(repo, [
     'config', '--includes', '--name-only', '--get-regexp', '^branch\\..*\\.mergeoptions$',
@@ -469,7 +474,7 @@ export async function mergeReview(
   const entries = parseGitDiffRawZ(changes.stdout);
   if (!entries.length && mode !== 'squash') return { ok: false, reason: 'constraint' };
   // Git can write the index and working tree before attempting to lock the ref.
-  if (entries.some(isGitlink) && (fs.existsSync(path.join(repoCommonDir, 'HEAD.lock')) ||
+  if (entries.some(isGitlink) && (fs.existsSync(path.join(gitDirs.gitDir, 'HEAD.lock')) ||
       fs.existsSync(path.join(repoCommonDir, 'refs', 'heads', target + '.lock')))) {
     return { ok: false, reason: 'constraint' };
   }
@@ -532,7 +537,7 @@ export async function mergeReview(
     return { ok: false, reason: 'constraint' };
   }
   const failure = await withReviewGitlinks(repo, targetHead, entries, false, async () => {
-    if (entries.some(isGitlink) && (!await checkedOut(repo, target, targetHead) || operationInProgress(repoCommonDir))) return false;
+    if (entries.some(isGitlink) && (!await checkedOut(repo, target, targetHead) || operationInProgress(gitDirs.gitDir))) return false;
     const merged = await runSafeGit(repo, [
       'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', '--no-edit', landed,
     ], { neutralizeDrivers: true, allowTrustedGitLfs: true, lfsEnv, timeoutMs: 30_000 });
@@ -556,12 +561,13 @@ export async function applyReviewLocally(
 ): Promise<ApplyLocalResult> {
   const { repoTopLevel: repo, repoCommonDir, base, head, target, targetHead } = review;
   const lfsEnv = opts.env ?? process.env;
-  if (repoCommonDir !== path.join(repo, '.git') || !OID.test(base) || !OID.test(head) || base === head ||
+  const gitDirs = resolveCheckoutGitDirsSync(repo);
+  if (!gitDirs || gitDirs.commonDir !== repoCommonDir || !OID.test(base) || !OID.test(head) || base === head ||
       !OID.test(targetHead)) return { ok: false, reason: 'invalid' };
   const initialCheckout = await resolveCheckedOutForApply(repo, target, targetHead, base);
   if (!initialCheckout) return { ok: false, reason: 'target-branch' };
 
-  if (operationInProgress(repoCommonDir)) return { ok: false, reason: 'constraint' };
+  if (operationInProgress(gitDirs.gitDir)) return { ok: false, reason: 'constraint' };
   // List both sides of renames using raw paths, including names that Git
   // would quote or that cannot be round-tripped through a JS string.
   const range = ['--no-renames', '--no-ext-diff', '--no-textconv', '--no-color', base, head, '--'];
@@ -586,7 +592,7 @@ export async function applyReviewLocally(
       const currentCheckout = await resolveHeadRefAndOid(repo);
       const sameCheckout = Boolean(currentCheckout &&
         currentCheckout.targetRef === initialCheckout.targetRef && currentCheckout.headOid === initialCheckout.headOid);
-      return sameCheckout && !operationInProgress(repoCommonDir) && await apply();
+      return sameCheckout && !operationInProgress(gitDirs.gitDir) && await apply();
     });
     return failure ? { ok: false, reason: failure } : { ok: true };
   };

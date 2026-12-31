@@ -359,6 +359,87 @@ describe('worktree rollback preserves non-managed branches and cleans orphan wor
     }
   });
 
+  it('preserves active linked worktree HEAD without --base-ref and supports bare-repo linked worktrees', async t => {
+    const fx = await createGitRepoFixture();
+    t.after(fx.close);
+
+    // 1. Standard repo with linked worktree ahead on a feature branch
+    const mainHead = await git(fx.repoDir, ['rev-parse', 'HEAD']);
+    const featureWt = path.join(fx.tmpDir, 'feature-linked-wt');
+    await git(fx.repoDir, ['worktree', 'add', '-b', 'feature-x', featureWt]);
+    await fsp.writeFile(path.join(featureWt, 'feature.txt'), 'from feature-x\n');
+    await git(featureWt, ['add', 'feature.txt']);
+    await git(featureWt, ['commit', '-qm', 'add feature.txt']);
+    const featureHead = await git(featureWt, ['rev-parse', 'HEAD']);
+    assert.notEqual(featureHead, mainHead);
+
+    const dataDir = path.join(fx.tmpDir, 'leaf-data-linked');
+    await fsp.mkdir(dataDir, { recursive: true });
+    const env = { ...fx.ctxEnv.rawEnv, LEAF_DATA_DIR: dataDir };
+    delete env.LEAF_WORKTREE_BASE_DIR;
+
+    const featureMeta = await provisionActorWorktree({
+      actorId: 'w-linked-feature',
+      sourceDir: featureWt,
+      rawWorktreeFlag: true,
+      env,
+    });
+    assert.ok(featureMeta);
+    try {
+      assert.equal(featureMeta.baseOid, featureHead);
+      assert.equal(fs.realpathSync(featureMeta.baseRepo), fs.realpathSync(featureWt));
+      assert.equal(await git(featureMeta.worktreePath, ['rev-parse', 'HEAD']), featureHead);
+      assert.equal(await fsp.readFile(path.join(featureMeta.worktreePath, 'feature.txt'), 'utf8'), 'from feature-x\n');
+    } finally {
+      await cleanupActorWorktree(featureMeta, { deleteBranch: true, forceDeleteBranch: true });
+    }
+
+    // 2. Bare repository + linked worktrees layout (`git clone --bare` + `git worktree add`)
+    const bareDir = path.join(fx.tmpDir, 'bare.git');
+    await git(fx.tmpDir, ['clone', '--bare', fx.repoDir, bareDir]);
+    const bareMainWt = path.join(fx.tmpDir, 'bare-worktrees', 'main');
+    const bareDevWt = path.join(fx.tmpDir, 'bare-worktrees', 'dev');
+    await fsp.mkdir(path.dirname(bareMainWt), { recursive: true });
+    await git(bareDir, ['worktree', 'add', bareMainWt, 'main']);
+    await git(bareDir, ['worktree', 'add', '-b', 'dev', bareDevWt, 'main']);
+    await fsp.writeFile(path.join(bareDevWt, 'dev.txt'), 'from bare dev\n');
+    await git(bareDevWt, ['add', 'dev.txt']);
+    await git(bareDevWt, ['-c', 'user.name=Test User', '-c', 'user.email=test@example.com', 'commit', '-qm', 'add dev.txt']);
+    const bareMainHead = await git(bareMainWt, ['rev-parse', 'HEAD']);
+    const bareDevHead = await git(bareDevWt, ['rev-parse', 'HEAD']);
+    assert.notEqual(bareDevHead, bareMainHead);
+
+    const bareMainMeta = await provisionActorWorktree({
+      actorId: 'w-bare-main',
+      sourceDir: bareMainWt,
+      rawWorktreeFlag: true,
+      env,
+    });
+    assert.ok(bareMainMeta);
+    try {
+      assert.equal(bareMainMeta.baseOid, bareMainHead);
+      assert.equal(fs.realpathSync(bareMainMeta.baseRepo), fs.realpathSync(bareMainWt));
+      assert.equal(await git(bareMainMeta.worktreePath, ['rev-parse', 'HEAD']), bareMainHead);
+    } finally {
+      await cleanupActorWorktree(bareMainMeta, { deleteBranch: true, forceDeleteBranch: true });
+    }
+
+    const bareDevMeta = await provisionActorWorktree({
+      actorId: 'w-bare-dev',
+      sourceDir: bareDevWt,
+      rawWorktreeFlag: true,
+      env,
+    });
+    assert.ok(bareDevMeta);
+    try {
+      assert.equal(bareDevMeta.baseOid, bareDevHead);
+      assert.equal(fs.realpathSync(bareDevMeta.baseRepo), fs.realpathSync(bareDevWt));
+      assert.equal(await fsp.readFile(path.join(bareDevMeta.worktreePath, 'dev.txt'), 'utf8'), 'from bare dev\n');
+    } finally {
+      await cleanupActorWorktree(bareDevMeta, { deleteBranch: true, forceDeleteBranch: true });
+    }
+  });
+
   it('--base-ref reuses builds when only untracked drafts are present', async t => {
     const fx = await createGitRepoFixture();
     t.after(fx.close);

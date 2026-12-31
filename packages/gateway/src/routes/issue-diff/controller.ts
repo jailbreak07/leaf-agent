@@ -7,7 +7,7 @@ import { isLoopbackAddress } from '../../config.ts';
 import { prepareGithubPr } from '../issue-diff-github.ts';
 import { applyReviewLocally, checkMergeConflictWithFiles, issueHistory, MAX_COMMIT_MESSAGE_BYTES, mergeReview } from '../issue-diff-merge.ts';
 import { admitAuth, isAllowedLoopbackHostHeader, readJsonBody, type RouteContext, type RouteRequest } from '../context.ts';
-import { isDiffPathBytesSensitive, runSafeGit, splitBufferNull, verifyActorWorktree, type VerifiedWorktreeTarget } from '../issue-diff-git.ts';
+import { isDiffPathBytesSensitive, resolveCheckoutGitDirsSync, runSafeGit, safeRealpath, splitBufferNull, verifyActorWorktree, type VerifiedWorktreeTarget } from '../issue-diff-git.ts';
 import { handleIssueDiffFilePatch } from './file-patch.ts';
 import { openEditor } from './editor.ts';
 import { cleanupLandedBranch, discardWorktree } from './worktree.ts';
@@ -202,9 +202,10 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
 
   if (action) {
     if (action.action === 'merge' || action.action === 'open-in-editor' || action.action === 'apply_local' || action.action === 'prepare_pr') {
-      if (snapshot.repoCommonDir !== path.join(snapshot.repoTopLevel, '.git') ||
-          snapshot.repoTopLevel !== fs.realpathSync(snapshot.rawRepo) ||
-          !fs.lstatSync(snapshot.repoCommonDir).isDirectory()) {
+      const gitDirs = resolveCheckoutGitDirsSync(snapshot.repoTopLevel);
+      if (!gitDirs ||
+          gitDirs.commonDir !== snapshot.repoCommonDir ||
+          snapshot.repoTopLevel !== safeRealpath(snapshot.rawRepo)) {
         sendError(res, 409, 'STALE_SNAPSHOT', 'Diff snapshot is stale; please refresh');
         return true;
       }

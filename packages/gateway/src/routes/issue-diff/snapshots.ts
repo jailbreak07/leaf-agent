@@ -10,7 +10,7 @@ import { type RouteContext } from '../context.ts';
 import {
   ISSUE_DIFF_MAX_FILES, ISSUE_DIFF_MAX_PATCH_BYTES, collectAuthorizedEnclosingRepoRoots, decodeGitPathBytes,
   detachBufferSlice, gitDiffPathPairKey, isDiffPathBytesSensitive, isDiffPathSensitive, parseGitDiffNumstatZ,
-  parseGitDiffRawZ, runSafeGit, splitBufferNull, verifyActorWorktree,
+  parseGitDiffRawZ, resolveCheckoutGitDirsSync, runSafeGit, splitBufferNull, verifyActorWorktree,
   type CandidateActorWorktreeRow, type ParsedNumstatEntry, type VerifiedWorktreeTarget,
 } from '../issue-diff-git.ts';
 import { resolveIssueDiffTestsAsync, type IssueDiffTestsState } from '../issue-diff-tests.ts';
@@ -41,8 +41,10 @@ export function actorWorkspaceFingerprint(actor: CandidateActorWorktreeRow | und
 }
 
 export function mergedFreshnessFingerprint(snapshot: StoredReviewSnapshot): string {
-  const git = snapshot.repoCommonDir;
-  const headPath = path.join(git, 'HEAD');
+  const gitDirs = resolveCheckoutGitDirsSync(snapshot.repoTopLevel);
+  const gitDir = gitDirs?.gitDir ?? snapshot.repoCommonDir;
+  const commonDir = gitDirs?.commonDir ?? snapshot.repoCommonDir;
+  const headPath = path.join(gitDir, 'HEAD');
   let targetRef = '';
   try {
     const raw = fs.readFileSync(headPath, 'utf8').trim();
@@ -50,11 +52,11 @@ export function mergedFreshnessFingerprint(snapshot: StoredReviewSnapshot): stri
   } catch { /* missing HEAD is represented by the stat signature */ }
   return [
     diffStatSignature(headPath),
-    targetRef ? diffStatSignature(path.join(git, targetRef)) : 'detached',
-    diffStatSignature(path.join(git, 'packed-refs')),
-    diffStatSignature(path.join(git, 'logs', 'HEAD')),
-    diffStatSignature(path.join(git, 'refs', 'heads')),
-    diffStatSignature(path.join(git, 'refs', 'leaf', 'archive')),
+    targetRef ? diffStatSignature(path.join(commonDir, targetRef)) : 'detached',
+    diffStatSignature(path.join(commonDir, 'packed-refs')),
+    diffStatSignature(path.join(gitDir, 'logs', 'HEAD')),
+    diffStatSignature(path.join(commonDir, 'refs', 'heads')),
+    diffStatSignature(path.join(commonDir, 'refs', 'leaf', 'archive')),
   ].join('|');
 }
 

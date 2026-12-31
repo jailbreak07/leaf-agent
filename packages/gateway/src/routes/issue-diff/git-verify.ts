@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isForbiddenUploadRootPath, isManagedWorktreePath, isPathWithinOrEqual, isSensitiveFilePath, parseActorWorkspaceBindingJson, stripWindowsLongPathPrefix } from '../../../../platform/src/index.ts';
 import { runSafeGit, FULL_GIT_SHA_RE, SAFE_BRANCH_NAME_RE, VERIFY_WORKTREE_CACHE_TTL_MS, MAX_VERIFY_WORKTREE_CACHE_ENTRIES, verifyWorktreeCache, setLruEntry, branchRefFilePath, statFileSignatureSync, readTinyGitRefSync, type CandidateActorWorktreeRow, type VerifiedWorktreeTarget } from './git-core.ts';
-import { resolveEnclosingGitRepoTopLevelSync, collectAuthorizedEnclosingRepoRoots, isControlledGitRepo, safeRealpath } from './git-repo.ts';
+import { resolveCheckoutGitDirsSync, resolveEnclosingGitRepoTopLevelSync, collectAuthorizedEnclosingRepoRoots, isControlledGitRepo, safeRealpath } from './git-repo.ts';
 import { parseWorktreeListPorcelain, resolveTargetBranch, resolveLatestArchiveRefForActor } from './git-merge.ts';
 
 async function verifyRetainedBranchTarget(
@@ -42,12 +42,12 @@ async function verifyRetainedBranchTarget(
       cached.wtGitDir === null &&
       cached.repoDev === repoStat.dev &&
       cached.repoIno === repoStat.ino &&
-      cached.repoHeadVal === readTinyGitRefSync(path.join(cached.result.repoCommonDir, 'HEAD')) &&
+      cached.repoHeadVal === readTinyGitRefSync(path.join(cached.repoGitDir, 'HEAD')) &&
       cached.branchRefVal === readTinyGitRefSync(branchRefFilePath(cached.result.repoCommonDir, cached.result.branch)) &&
       cached.targetRefVal === readTinyGitRefSync(branchRefFilePath(cached.result.repoCommonDir, cached.result.target)) &&
       cached.refsHeadsSig === statFileSignatureSync(path.join(cached.result.repoCommonDir, 'refs', 'heads')) &&
       cached.packedRefsSig === statFileSignatureSync(path.join(cached.result.repoCommonDir, 'packed-refs')) &&
-      cached.repoLogsHeadSig === statFileSignatureSync(path.join(cached.result.repoCommonDir, 'logs', 'HEAD')) &&
+      cached.repoLogsHeadSig === statFileSignatureSync(path.join(cached.repoGitDir, 'logs', 'HEAD')) &&
       cached.archiveRefVal ===
         (cached.archiveRef
           ? readTinyGitRefSync(path.join(cached.result.repoCommonDir, ...cached.archiveRef.split('/')))
@@ -125,6 +125,7 @@ async function verifyRetainedBranchTarget(
     base,
     worktreeRemoved: true,
   };
+  const repoGitDir = resolveCheckoutGitDirsSync(repoTopLevel)?.gitDir ?? repoCommonDir;
   setLruEntry(
     verifyWorktreeCache,
     cacheKey,
@@ -132,10 +133,11 @@ async function verifyRetainedBranchTarget(
       expiresAt: Date.now() + VERIFY_WORKTREE_CACHE_TTL_MS,
       repoDev: repoStat.dev,
       repoIno: repoStat.ino,
+      repoGitDir,
       wtDev: null,
       wtIno: null,
       wtGitDir: null,
-      repoHeadVal: readTinyGitRefSync(path.join(repoCommonDir, 'HEAD')),
+      repoHeadVal: readTinyGitRefSync(path.join(repoGitDir, 'HEAD')),
       wtHeadVal: '',
       branchRefVal: readTinyGitRefSync(branchRefFilePath(repoCommonDir, branch)),
       targetRefVal: readTinyGitRefSync(branchRefFilePath(repoCommonDir, targetInfo.target)),
@@ -147,7 +149,7 @@ async function verifyRetainedBranchTarget(
         ? readTinyGitRefSync(path.join(repoCommonDir, ...archiveRef.split('/')))
         : '',
       archiveDirSig: statFileSignatureSync(path.join(repoCommonDir, 'refs', 'leaf', 'archive')),
-      repoLogsHeadSig: statFileSignatureSync(path.join(repoCommonDir, 'logs', 'HEAD')),
+      repoLogsHeadSig: statFileSignatureSync(path.join(repoGitDir, 'logs', 'HEAD')),
       wtLogsHeadSig: '',
       result: verified,
     },
@@ -237,13 +239,13 @@ export async function verifyActorWorktree(
       cached.wtDev === wtStat.dev &&
       cached.wtIno === wtStat.ino &&
       cached.result.worktreeReal === worktreeReal &&
-      cached.repoHeadVal === readTinyGitRefSync(path.join(cached.result.repoCommonDir, 'HEAD')) &&
+      cached.repoHeadVal === readTinyGitRefSync(path.join(cached.repoGitDir, 'HEAD')) &&
       cached.wtHeadVal === readTinyGitRefSync(path.join(cached.wtGitDir, 'HEAD')) &&
       cached.branchRefVal === readTinyGitRefSync(branchRefFilePath(cached.result.repoCommonDir, cached.result.branch)) &&
       cached.targetRefVal === readTinyGitRefSync(branchRefFilePath(cached.result.repoCommonDir, cached.result.target)) &&
       cached.refsHeadsSig === statFileSignatureSync(path.join(cached.result.repoCommonDir, 'refs', 'heads')) &&
       cached.packedRefsSig === statFileSignatureSync(path.join(cached.result.repoCommonDir, 'packed-refs')) &&
-      cached.repoLogsHeadSig === statFileSignatureSync(path.join(cached.result.repoCommonDir, 'logs', 'HEAD')) &&
+      cached.repoLogsHeadSig === statFileSignatureSync(path.join(cached.repoGitDir, 'logs', 'HEAD')) &&
       cached.wtLogsHeadSig === statFileSignatureSync(path.join(cached.wtGitDir, 'logs', 'HEAD')) &&
       cached.wtIndexSig === statFileSignatureSync(path.join(cached.wtGitDir, 'index'))
     ) {
@@ -327,6 +329,7 @@ export async function verifyActorWorktree(
     base,
     worktreeRemoved: false,
   };
+  const repoGitDir = resolveCheckoutGitDirsSync(repoTopLevel)?.gitDir ?? repoCommonDir;
   setLruEntry(
     verifyWorktreeCache,
     cacheKey,
@@ -334,10 +337,11 @@ export async function verifyActorWorktree(
       expiresAt: Date.now() + VERIFY_WORKTREE_CACHE_TTL_MS,
       repoDev: repoStat.dev,
       repoIno: repoStat.ino,
+      repoGitDir,
       wtDev: wtStat.dev,
       wtIno: wtStat.ino,
       wtGitDir: wtGitDirReal,
-      repoHeadVal: readTinyGitRefSync(path.join(repoCommonDir, 'HEAD')),
+      repoHeadVal: readTinyGitRefSync(path.join(repoGitDir, 'HEAD')),
       wtHeadVal: readTinyGitRefSync(path.join(wtGitDirReal, 'HEAD')),
       branchRefVal: readTinyGitRefSync(branchRefFilePath(repoCommonDir, branch)),
       targetRefVal: readTinyGitRefSync(branchRefFilePath(repoCommonDir, targetInfo.target)),
@@ -347,7 +351,7 @@ export async function verifyActorWorktree(
       archiveRef: null,
       archiveRefVal: '',
       archiveDirSig: '',
-      repoLogsHeadSig: statFileSignatureSync(path.join(repoCommonDir, 'logs', 'HEAD')),
+      repoLogsHeadSig: statFileSignatureSync(path.join(repoGitDir, 'logs', 'HEAD')),
       wtLogsHeadSig: statFileSignatureSync(path.join(wtGitDirReal, 'logs', 'HEAD')),
       result: verified,
     },

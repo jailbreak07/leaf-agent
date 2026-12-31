@@ -175,6 +175,7 @@ export interface VerifiedWorktreeCacheEntry {
   expiresAt: number;
   repoDev: number | bigint;
   repoIno: number | bigint;
+  repoGitDir: string;
   wtDev: number | bigint | null;
   wtIno: number | bigint | null;
   wtGitDir: string | null;

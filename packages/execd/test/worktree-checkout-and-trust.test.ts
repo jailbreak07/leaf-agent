@@ -986,4 +986,76 @@ describe("worktree Git LFS and safe local submodule checkout", () => {
 		assert.deepEqual(report.errors, []);
 		assert.deepEqual(report.pruned, [wt.worktreeDir]);
 	});
+
+	it("reclaims clean non-remote-tracking initialized submodules via cleanup and GC while still blocking unarchived local submodule commits", async (t) => {
+		const root = fs.realpathSync(await makeTempDirAsync("leaf-wt-submod-noremote-"));
+		t.after(() => rmTempDir(root));
+		const sourceDir = path.join(root, "repo");
+		const baseDir = path.join(root, "trees");
+		const subOrigin = path.join(root, "sub-origin");
+		await fsp.mkdir(sourceDir, { recursive: true });
+		await fsp.mkdir(baseDir, { recursive: true });
+
+		const env = buildCleanGitEnv(process.env, { GIT_ALLOW_PROTOCOL: "file" });
+		await initGitRepo(subOrigin, { branch: "main", files: { "lib.txt": "v1\n" }, env });
+		await initGitRepo(sourceDir, { branch: "main", files: { "app.txt": "base\n" }, env });
+		await git(sourceDir, ["submodule", "add", "--name", "deps/local-sub", subOrigin, "deps/local-sub"], { env });
+		await git(sourceDir, ["commit", "-qm", "add local submodule"], { env });
+
+		// Strip remote-tracking refs from parent's initialized submodule (simulating tag/detached/local-only submodule).
+		const parentSub = path.join(sourceDir, "deps", "local-sub");
+		await git(parentSub, ["remote", "remove", "origin"], { env });
+		assert.equal(await git(parentSub, ["for-each-ref", "refs/remotes/"], { env }), "");
+
+		const driver = createWorktreeDriver("git", baseDir);
+
+		// 1. Worker edits only parent repo file; clean non-remote-tracking submodule must NOT block cleanup.
+		const wtClean = await driver.create({ sourceDir, id: "sub-clean", branch: "leaf/sub-clean" });
+		assert.equal(await fsp.readFile(path.join(wtClean.worktreeDir, "deps", "local-sub", "lib.txt"), "utf8"), "v1\n");
+		assert.equal(await git(path.join(wtClean.worktreeDir, "deps", "local-sub"), ["for-each-ref", "refs/remotes/"], { env }), "");
+		await fsp.writeFile(path.join(wtClean.worktreeDir, "app.txt"), "worker edit\n");
+		await git(wtClean.worktreeDir, ["commit", "-qam", "worker app edit"], { env });
+		await driver.cleanup(wtClean, { deleteBranch: true, forceDeleteBranch: true, awaitTrashDrain: true });
+		assert.equal(fs.existsSync(wtClean.worktreeDir), false);
+
+		// 2. Orphan GC must also reclaim an untouched worktree with a non-remote-tracking submodule.
+		const wtGc = await driver.create({ sourceDir, id: "sub-gc", branch: "leaf/sub-gc" });
+		const gcClean = await pruneOrphanWorktrees({
+			baseDir, gracePeriodMs: 0, kernelSockPath: null, activeWorktrees: [],
+		});
+		assert.deepEqual(gcClean.errors, []);
+		assert.deepEqual(gcClean.pruned, [wtGc.worktreeDir]);
+
+		// 3. Fail closed when the worker creates a new local commit inside the non-remote-tracking submodule.
+		const wtLocalCommit = await driver.create({ sourceDir, id: "sub-local-commit", branch: "leaf/sub-local-commit" });
+		const subInWt = path.join(wtLocalCommit.worktreeDir, "deps", "local-sub");
+		await fsp.writeFile(path.join(subInWt, "lib.txt"), "worker-local-sub-commit\n");
+		await git(subInWt, ["-c", "user.name=Test", "-c", "user.email=test@leaf.local", "commit", "-qam", "local submodule work"], { env });
+		const localSubSha = await git(subInWt, ["rev-parse", "HEAD"], { env });
+		await git(wtLocalCommit.worktreeDir, ["add", "deps/local-sub"], { env });
+		await git(wtLocalCommit.worktreeDir, ["-c", "user.name=Test", "-c", "user.email=test@leaf.local", "commit", "-qm", "bump local submodule"], { env });
+
+		await assert.rejects(
+			driver.cleanup(wtLocalCommit, { deleteBranch: true, forceDeleteBranch: true }),
+			/not reachable from any remote-tracking ref/,
+		);
+		assert.equal(fs.existsSync(wtLocalCommit.worktreeDir), true);
+
+		const gcBlocked = await pruneOrphanWorktrees({
+			baseDir, gracePeriodMs: 0, kernelSockPath: null, activeWorktrees: [],
+		});
+		assert.deepEqual(gcBlocked.pruned, []);
+		assert.ok(gcBlocked.skippedUnsafe.includes(wtLocalCommit.worktreeDir));
+		assert.equal(await git(subInWt, ["show", `${localSubSha}:lib.txt`], { env }), "worker-local-sub-commit");
+
+		// 4. Fail closed on detached reflog commit inside the non-remote-tracking submodule.
+		await git(subInWt, ["checkout", "-q", "HEAD^"], { env });
+		await git(wtLocalCommit.worktreeDir, ["add", "deps/local-sub"], { env });
+		await git(wtLocalCommit.worktreeDir, ["-c", "user.name=Test", "-c", "user.email=test@leaf.local", "commit", "-qm", "revert gitlink"], { env });
+		await assert.rejects(
+			driver.cleanup(wtLocalCommit, { deleteBranch: true, forceDeleteBranch: true }),
+			/not reachable from any remote-tracking ref/,
+		);
+		assert.equal(await git(subInWt, ["show", `${localSubSha}:lib.txt`], { env }), "worker-local-sub-commit");
+	});
 });

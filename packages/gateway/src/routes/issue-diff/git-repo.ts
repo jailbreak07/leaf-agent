@@ -124,29 +124,73 @@ function isMainGitDirSync(dotGitPath: string): boolean {
     if (!st.isDirectory() || st.isSymbolicLink()) return false;
     if (fs.existsSync(path.join(dotGitPath, 'commondir'))) return false;
     const headStat = fs.lstatSync(path.join(dotGitPath, 'HEAD'));
-    return headStat.isFile() && !headStat.isSymbolicLink();
+    if (!headStat.isFile() || headStat.isSymbolicLink()) return false;
+    const objectsStat = fs.lstatSync(path.join(dotGitPath, 'objects'));
+    return objectsStat.isDirectory() && !objectsStat.isSymbolicLink();
   } catch {
     return false;
   }
 }
 
-function resolveMainCheckoutFromWorktreeDotGitSync(
-  worktreeReal: string,
-  dotGitPath: string,
-  dotGitStat: fs.Stats,
-): string | null {
-  if (!dotGitStat.isFile() || dotGitStat.isSymbolicLink() || dotGitStat.size > 4096) return null;
+/**
+ * Resolves the verified `(gitDir, commonDir)` pair for a Git checkout top-level
+ * directory — supporting standard main checkouts (`.git` directory) as well as
+ * linked worktrees whose common directory is either a standard `.git` dir or a
+ * bare repository (e.g. `bare.git/worktrees/<name>`). Fails closed on symlinks,
+ * submodules (`modules/<name>`), missing/mismatched backpointers, or forbidden roots.
+ */
+export function resolveCheckoutGitDirsSync(
+  checkoutDir: string,
+): { gitDir: string; commonDir: string } | null {
+  if (!checkoutDir || !path.isAbsolute(checkoutDir)) return null;
+  const checkoutReal = safeRealpath(checkoutDir);
+  if (!checkoutReal) return null;
+  if (isForbiddenUploadRootPath(checkoutReal) || isSensitiveFilePath(checkoutReal).blocked) return null;
+
+  const dotGitPath = path.join(checkoutReal, '.git');
+  let dotGitStat: fs.Stats;
+  try {
+    dotGitStat = fs.lstatSync(dotGitPath);
+  } catch {
+    return null;
+  }
+  if (dotGitStat.isSymbolicLink()) return null;
+
+  if (dotGitStat.isDirectory()) {
+    const dotGitReal = safeRealpath(dotGitPath);
+    if (!dotGitReal || !isMainGitDirSync(dotGitReal)) return null;
+    return { gitDir: dotGitReal, commonDir: dotGitReal };
+  }
+
+  if (!dotGitStat.isFile() || dotGitStat.size > 4096) return null;
   try {
     const raw = fs.readFileSync(dotGitPath, 'utf8').trim();
     if (!raw.startsWith('gitdir:')) return null;
     const gitDirTarget = raw.slice('gitdir:'.length).trim();
-    if (!gitDirTarget) return null;
-    const gitDirReal = safeRealpath(path.resolve(worktreeReal, gitDirTarget));
+    if (!gitDirTarget || /[\x00-\x1f\x7f]/.test(gitDirTarget)) return null;
+    const gitDirReal = safeRealpath(path.resolve(checkoutReal, gitDirTarget));
     if (!gitDirReal) return null;
     const worktreesDir = path.dirname(gitDirReal);
     if (path.basename(worktreesDir) !== 'worktrees') return null;
-    const commonDir = path.dirname(worktreesDir);
-    if (path.basename(commonDir) !== '.git' || !isMainGitDirSync(commonDir)) return null;
+
+    const commonPointerPath = path.join(gitDirReal, 'commondir');
+    const commonPointerStat = fs.lstatSync(commonPointerPath);
+    if (!commonPointerStat.isFile() || commonPointerStat.isSymbolicLink() || commonPointerStat.size > 4096) {
+      return null;
+    }
+    const commonPointerRaw = fs.readFileSync(commonPointerPath, 'utf8').trim();
+    if (!commonPointerRaw || /[\x00-\x1f\x7f]/.test(commonPointerRaw)) return null;
+    const commonDir = safeRealpath(path.resolve(gitDirReal, commonPointerRaw));
+    const expectedCommonDir = safeRealpath(path.dirname(worktreesDir));
+    if (!commonDir || !expectedCommonDir || commonDir !== expectedCommonDir) return null;
+    if (!isMainGitDirSync(commonDir)) return null;
+    if (isForbiddenUploadRootPath(commonDir)) return null;
+    if (path.basename(commonDir) === '.git') {
+      const mainParent = safeRealpath(path.dirname(commonDir));
+      if (!mainParent || isForbiddenUploadRootPath(mainParent)) return null;
+    }
+    if (commonDir === checkoutReal || isPathWithinOrEqual(commonDir, checkoutReal)) return null;
+
     const backpointerPath = path.join(gitDirReal, 'gitdir');
     const backStat = fs.lstatSync(backpointerPath);
     if (!backStat.isFile() || backStat.isSymbolicLink() || backStat.size > 4096) return null;
@@ -154,18 +198,17 @@ function resolveMainCheckoutFromWorktreeDotGitSync(
     const backReal = safeRealpath(path.resolve(gitDirReal, backRaw));
     const dotGitReal = safeRealpath(dotGitPath);
     if (!backReal || !dotGitReal || backReal !== dotGitReal) return null;
-    const mainRepo = safeRealpath(path.dirname(commonDir));
-    if (!mainRepo) return null;
-    if (isForbiddenUploadRootPath(mainRepo) || isSensitiveFilePath(mainRepo).blocked) return null;
-    return mainRepo;
+
+    return { gitDir: gitDirReal, commonDir };
   } catch {
     return null;
   }
 }
 
 /**
- * Resolves the immediate enclosing main Git repository top-level for `dirPath` (e.g. a Monorepo
- * subdirectory workspace `/repo/apps/web` -> `/repo`). Stops fail-closed at forbidden/home/tmp
+ * Resolves the immediate enclosing Git checkout top-level for `dirPath` (supporting standard
+ * repositories, monorepo subdirectories like `/repo/apps/web` -> `/repo`, linked worktrees,
+ * and linked worktrees belonging to bare repositories). Stops fail-closed at forbidden/home/tmp
  * roots, symlinked `.git` entries, and submodule `.git` files so parent or unrelated repositories
  * are never implicitly authorized.
  */
@@ -192,15 +235,7 @@ export function resolveEnclosingGitRepoTopLevelSync(dirPath: string): string | n
     }
     if (st) {
       if (st.isSymbolicLink()) return null;
-      if (st.isDirectory()) {
-        if (!isMainGitDirSync(dotGitPath)) return null;
-        if (isSensitiveFilePath(cur).blocked) return null;
-        return cur;
-      }
-      if (st.isFile()) {
-        return resolveMainCheckoutFromWorktreeDotGitSync(cur, dotGitPath, st);
-      }
-      return null;
+      return resolveCheckoutGitDirsSync(cur) ? cur : null;
     }
 
     const parent = path.dirname(cur);

@@ -530,9 +530,10 @@ export class GitWorktreeDriver {
 		const worktreeDir = isHandle ? handleOrPath.worktreeDir : handleOrPath;
 		const worktreeName = isHandle ? handleOrPath.id : path.basename(worktreeDir);
 		const branch = isHandle ? handleOrPath.branch : undefined;
-		const sourceDir = isHandle
-			? handleOrPath.sourceDir
-			: (await resolveGitWorktreeSourceRepo(worktreeDir)) ?? undefined;
+		const rawSourceDir = isHandle ? handleOrPath.sourceDir : undefined;
+		const sourceDir = (rawSourceDir && fs.existsSync(rawSourceDir) ? rawSourceDir : undefined)
+			?? (await resolveGitWorktreeSourceRepo(worktreeDir))
+			?? rawSourceDir;
 
 		const archive = await archiveWorktreeBeforeCleanup(worktreeDir, sourceDir, worktreeName, options);
 

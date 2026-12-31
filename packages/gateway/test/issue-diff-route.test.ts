@@ -7,7 +7,7 @@ import path from 'node:path';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { zstdCompressSync } from 'node:zlib';
 import { runLeafUninstall } from '../../cli/src/local-lifecycle.ts';
-import { withGitWorktreeLock } from '../../execd/src/index.ts';
+import { createWorktreeDriver, withGitWorktreeLock } from '../../execd/src/index.ts';
 import { sleep } from './helpers/async.ts';
 import {
   KernelClient,
@@ -15,7 +15,7 @@ import {
   openKernelDb,
   type KernelDb,
 } from '../../kernel/src/index.ts';
-import { deleteLandedBranch, inspectRemoval, removeWorktreeWithLockRetry } from '../src/routes/issue-diff-cleanup.ts';
+import { deleteLandedBranch, inspectRemoval, removeWorktreeWithLockRetry, removeWorktreeWithLockRetryDetailed } from '../src/routes/issue-diff-cleanup.ts';
 import { removeDirViaAtomicTrash, runHardenedGit } from '../../platform/src/index.ts';
 import { createTurnStepCollector } from '../../runner/src/harness-turn-helpers.ts';
 import { startGateway, type GatewayServer } from '../src/index.ts';
@@ -23,6 +23,7 @@ import {
   clearIssueDiffGitCachesForTests,
   detachBufferSlice,
   findIssueMerges,
+  resolveEnclosingGitRepoTopLevelSync,
   runSafeGit,
   splitBufferNull,
   verifyActorWorktree,
@@ -3883,6 +3884,445 @@ describe('Monorepo subdirectory workspace visibility and strict repo-boundary is
       await monoClient.close();
       await monoKernel.close();
       monoDb.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Linked worktree, bare-repo worktree, and initialized submodule cleanup safety in issue-diff', () => {
+  it('targets user linked worktree (and bare-repo linked worktree) for diff, apply_local, and merge without touching main checkout', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-linked-bare-diff-'));
+    const mainRepo = path.join(tmp, 'main-repo');
+    const featureWt = path.join(tmp, 'feature-wt');
+    const bareRepo = path.join(tmp, 'bare.git');
+    const bareMainWt = path.join(tmp, 'bare-worktrees', 'main');
+    const managedBaseDir = path.join(tmp, 'managed-worktrees');
+    const dataDir = path.join(tmp, 'data');
+    fs.mkdirSync(mainRepo, { recursive: true });
+    fs.mkdirSync(path.dirname(bareMainWt), { recursive: true });
+    fs.mkdirSync(managedBaseDir, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    const initLocalRepo = (dir: string) => {
+      git(dir, ['init', '-b', 'main']);
+      git(dir, ['config', 'user.name', 'Test User']);
+      git(dir, ['config', 'user.email', 'test@example.com']);
+      git(dir, ['config', 'commit.gpgsign', 'false']);
+    };
+
+    initLocalRepo(mainRepo);
+    fs.writeFileSync(path.join(mainRepo, 'README.md'), 'main baseline\n', 'utf8');
+    git(mainRepo, ['add', '.']);
+    git(mainRepo, ['commit', '-m', 'initial main']);
+    const mainHead = git(mainRepo, ['rev-parse', 'HEAD']);
+
+    // Create a user linked worktree ahead on feature-x.
+    git(mainRepo, ['worktree', 'add', '-b', 'feature-x', featureWt]);
+    fs.writeFileSync(path.join(featureWt, 'feature.txt'), 'feature-x commit\n', 'utf8');
+    git(featureWt, ['add', 'feature.txt']);
+    git(featureWt, ['commit', '-m', 'add feature.txt']);
+    const featureHead = git(featureWt, ['rev-parse', 'HEAD']);
+
+    // Create a bare repo + linked worktree layout.
+    git(tmp, ['clone', '--bare', mainRepo, bareRepo]);
+    git(bareRepo, ['worktree', 'add', bareMainWt, 'main']);
+    git(bareMainWt, ['config', 'user.name', 'Test User']);
+    git(bareMainWt, ['config', 'user.email', 'test@example.com']);
+    git(bareMainWt, ['config', 'commit.gpgsign', 'false']);
+
+    // Verify enclosing repo resolution directly for both linked worktree topologies.
+    assert.equal(resolveEnclosingGitRepoTopLevelSync(featureWt), fs.realpathSync(featureWt));
+    assert.equal(resolveEnclosingGitRepoTopLevelSync(bareMainWt), fs.realpathSync(bareMainWt));
+
+    const testEnv: NodeJS.ProcessEnv = { ...process.env, LEAF_WORKTREE_BASE_DIR: managedBaseDir };
+    const dbPath = path.join(dataDir, 'state.db');
+    const sockPath = path.join(tmp, 'kernel.sock');
+    const tracesDir = path.join(dataDir, 'traces');
+    fs.mkdirSync(tracesDir, { recursive: true });
+    const db = openKernelDb(dbPath);
+    const kernel = new KernelServer(db, { socketPath: sockPath });
+    await kernel.start();
+    const kClient = new KernelClient(sockPath);
+    await kClient.connect();
+    const gw = await startGateway({
+      port: 0,
+      stateDbPath: dbPath,
+      tracesDir,
+      socketPath: sockPath,
+      workFileRoots: [featureWt, bareMainWt],
+      env: testEnv,
+      requireAuth: true,
+      authPassphrase: 'linked-bare-owner-token',
+    });
+
+    try {
+      const headers = { Authorization: 'Bearer linked-bare-owner-token' };
+      await kClient.request({
+        op: 'issue.create',
+        issue: { id: 'I702', num: 702, title: 'Linked worktree diff', status: 'doing', createdBy: 'user' },
+      });
+      await kClient.request({
+        op: 'issue.create',
+        issue: { id: 'I703', num: 703, title: 'Bare worktree diff', status: 'doing', createdBy: 'user' },
+      });
+
+      // 1. Provision worker from user linked worktree (feature-x) without --base-ref.
+      const featureWorker = await provisionActorWorktree({
+        actorId: 'w-linked-feat',
+        sourceDir: featureWt,
+        rawWorktreeFlag: true,
+        worktreeBaseDir: managedBaseDir,
+        env: testEnv,
+      });
+      assert.ok(featureWorker);
+      assert.equal(featureWorker.baseOid, featureHead);
+      assert.equal(fs.readFileSync(path.join(featureWorker.worktreePath, 'feature.txt'), 'utf8'), 'feature-x commit\n');
+
+      fs.writeFileSync(path.join(featureWorker.worktreePath, 'worker.txt'), 'worker on feature-x\n', 'utf8');
+      git(featureWorker.worktreePath, ['add', 'worker.txt']);
+      git(featureWorker.worktreePath, ['commit', '-m', 'worker feature edit']);
+
+      db.raw
+        .prepare(
+          `INSERT INTO actors (id, kind, name, parent_id, project_id, status, model, work_dir, issue_id, workspace_json, budget_cents, spent_cents, updated_at)
+           VALUES (?, 'worker', ?, 'agent1', NULL, 'idle', 'delegate:agy', ?, 'I702', ?, -1, 0, ?)`,
+        )
+        .run(
+          'w-linked-feat',
+          'w-linked-feat',
+          featureWorker.worktreePath,
+          JSON.stringify({
+            kind: 'worktree',
+            id: featureWorker.worktreeId ?? 'w-linked-feat',
+            root: featureWorker.worktreePath,
+            repo: featureWorker.baseRepo,
+            branch: featureWorker.branch,
+            writeScope: featureWorker.writeScope,
+            baseOid: featureWorker.baseOid,
+          }),
+          Date.now(),
+        );
+
+      const featureDiffUrl = `${gw.address().url}/api/issues/I702/diff`;
+      const featList = await fetchJson(featureDiffUrl, headers);
+      assert.equal(featList.status, 200);
+      const featReviews = featList.body.reviews as IssueDiffReviewSummary[];
+      assert.equal(featReviews.length, 1);
+      assert.equal(featReviews[0]!.target, 'feature-x');
+      assert.equal(featReviews[0]!.base, featureHead);
+      assert.equal(featReviews[0]!.commits, 1);
+
+      const featDetail = await fetchJson(`${featureDiffUrl}?review=${featReviews[0]!.id}`, headers);
+      assert.equal(featDetail.status, 200);
+      const featFiles = featDetail.body.files as Array<{ path: string }>;
+      assert.deepEqual(featFiles.map((f) => f.path), ['worker.txt']);
+
+      // apply_local modifies featureWt (NOT mainRepo).
+      const applyHttp = await fetch(`${featureDiffUrl}?review=${featReviews[0]!.id}`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'apply_local' }),
+      });
+      assert.equal(applyHttp.status, 200, await applyHttp.clone().text());
+      assert.equal(fs.readFileSync(path.join(featureWt, 'worker.txt'), 'utf8'), 'worker on feature-x\n');
+      assert.equal(fs.existsSync(path.join(mainRepo, 'worker.txt')), false);
+      fs.unlinkSync(path.join(featureWt, 'worker.txt'));
+
+      // merge + cleanup lands onto feature-x in featureWt while mainRepo stays untouched on main.
+      const mergeFeatHttp = await fetch(`${featureDiffUrl}?review=${featReviews[0]!.id}`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'merge', cleanup: true, confirm: featureWorker.branch }),
+      });
+      assert.equal(mergeFeatHttp.status, 200, await mergeFeatHttp.clone().text());
+      assert.deepEqual(await mergeFeatHttp.json(), { ok: true, removed: true });
+      assert.equal(fs.existsSync(featureWorker.worktreePath), false);
+      assert.equal(fs.readFileSync(path.join(featureWt, 'worker.txt'), 'utf8'), 'worker on feature-x\n');
+      assert.equal(git(mainRepo, ['rev-parse', 'HEAD']), mainHead);
+      assert.equal(fs.existsSync(path.join(mainRepo, 'worker.txt')), false);
+
+      // 2. Bare repo + linked worktree diff & merge + cleanup.
+      const bareWorker = await provisionActorWorktree({
+        actorId: 'w-bare-wt',
+        sourceDir: bareMainWt,
+        rawWorktreeFlag: true,
+        worktreeBaseDir: managedBaseDir,
+        env: testEnv,
+      });
+      assert.ok(bareWorker);
+      fs.writeFileSync(path.join(bareWorker.worktreePath, 'bare-edit.txt'), 'landed in bare worktree\n', 'utf8');
+      git(bareWorker.worktreePath, ['add', 'bare-edit.txt']);
+      git(bareWorker.worktreePath, ['commit', '-m', 'bare worktree change']);
+
+      db.raw
+        .prepare(
+          `INSERT INTO actors (id, kind, name, parent_id, project_id, status, model, work_dir, issue_id, workspace_json, budget_cents, spent_cents, updated_at)
+           VALUES (?, 'worker', ?, 'agent1', NULL, 'idle', 'delegate:agy', ?, 'I703', ?, -1, 0, ?)`,
+        )
+        .run(
+          'w-bare-wt',
+          'w-bare-wt',
+          bareWorker.worktreePath,
+          JSON.stringify({
+            kind: 'worktree',
+            id: bareWorker.worktreeId ?? 'w-bare-wt',
+            root: bareWorker.worktreePath,
+            repo: bareWorker.baseRepo,
+            branch: bareWorker.branch,
+            writeScope: bareWorker.writeScope,
+            baseOid: bareWorker.baseOid,
+          }),
+          Date.now(),
+        );
+
+      const bareDiffUrl = `${gw.address().url}/api/issues/I703/diff`;
+      const bareList = await fetchJson(bareDiffUrl, headers);
+      assert.equal(bareList.status, 200);
+      const bareReviews = bareList.body.reviews as IssueDiffReviewSummary[];
+      assert.equal(bareReviews.length, 1);
+      assert.equal(bareReviews[0]!.target, 'main');
+
+      const bareMergeHttp = await fetch(`${bareDiffUrl}?review=${bareReviews[0]!.id}`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'merge', cleanup: true, confirm: bareWorker.branch }),
+      });
+      assert.equal(bareMergeHttp.status, 200, await bareMergeHttp.clone().text());
+      assert.deepEqual(await bareMergeHttp.json(), { ok: true, removed: true });
+      assert.equal(fs.existsSync(bareWorker.worktreePath), false);
+      assert.equal(fs.readFileSync(path.join(bareMainWt, 'bare-edit.txt'), 'utf8'), 'landed in bare worktree\n');
+    } finally {
+      await gw.close();
+      await kClient.close();
+      await kernel.close();
+      db.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('cleans up initialized submodules on merge+cleanup and discard, and preserves actor binding when intact removal is refused', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-submod-discard-'));
+    const subOrigin = path.join(tmp, 'sub-origin');
+    const repo = path.join(tmp, 'repo');
+    const managedBaseDir = path.join(tmp, 'managed-worktrees');
+    const dataDir = path.join(tmp, 'data');
+    fs.mkdirSync(subOrigin, { recursive: true });
+    fs.mkdirSync(repo, { recursive: true });
+    fs.mkdirSync(managedBaseDir, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    const initGit = (dir: string) => {
+      git(dir, ['init', '-b', 'main']);
+      git(dir, ['config', 'user.name', 'Test User']);
+      git(dir, ['config', 'user.email', 'test@example.com']);
+      git(dir, ['config', 'commit.gpgsign', 'false']);
+    };
+
+    initGit(subOrigin);
+    fs.writeFileSync(path.join(subOrigin, 'sub.txt'), 'sub-v1\n', 'utf8');
+    git(subOrigin, ['add', '.']);
+    git(subOrigin, ['commit', '-m', 'init sub']);
+
+    initGit(repo);
+    fs.writeFileSync(path.join(repo, 'app.txt'), 'app-v1\n', 'utf8');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-m', 'init repo']);
+    git(repo, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '--name', 'deps/sub', subOrigin, 'deps/sub']);
+    git(repo, ['commit', '-m', 'add submodule']);
+
+    const testEnv: NodeJS.ProcessEnv = { ...process.env, LEAF_WORKTREE_BASE_DIR: managedBaseDir };
+    const dbPath = path.join(dataDir, 'state.db');
+    const sockPath = path.join(tmp, 'kernel.sock');
+    const tracesDir = path.join(dataDir, 'traces');
+    fs.mkdirSync(tracesDir, { recursive: true });
+    const db = openKernelDb(dbPath);
+    const kernel = new KernelServer(db, { socketPath: sockPath });
+    await kernel.start();
+    const kClient = new KernelClient(sockPath);
+    await kClient.connect();
+    const gw = await startGateway({
+      port: 0,
+      stateDbPath: dbPath,
+      tracesDir,
+      socketPath: sockPath,
+      workFileRoots: [repo],
+      env: testEnv,
+      requireAuth: true,
+      authPassphrase: 'submod-owner-token',
+    });
+
+    const driver = createWorktreeDriver('git', managedBaseDir);
+    const registerWorker = (actorId: string, issueId: string, wtDir: string, branch: string, baseOid: string) => {
+      db.raw
+        .prepare(
+          `INSERT INTO actors (id, kind, name, parent_id, project_id, status, model, work_dir, issue_id, workspace_json, budget_cents, spent_cents, updated_at)
+           VALUES (?, 'worker', ?, 'agent1', NULL, 'idle', 'delegate:agy', ?, ?, ?, -1, 0, ?)`,
+        )
+        .run(
+          actorId,
+          actorId,
+          wtDir,
+          issueId,
+          JSON.stringify({
+            kind: 'worktree',
+            id: actorId,
+            root: wtDir,
+            repo,
+            branch,
+            writeScope: ['.'],
+            baseOid,
+          }),
+          Date.now(),
+        );
+    };
+
+    try {
+      const headers = { Authorization: 'Bearer submod-owner-token' };
+      for (const [id, num] of [['I704', 704], ['I705', 705], ['I706', 706], ['I707', 707]] as const) {
+        await kClient.request({
+          op: 'issue.create',
+          issue: { id, num, title: `Submodule test ${num}`, status: 'doing', createdBy: 'user' },
+        });
+      }
+
+      // 1. Merge + cleanup succeeds cleanly on a repo with a clean initialized submodule.
+      const wtMerge = await driver.create({ sourceDir: repo, id: 'w-sub-merge', branch: 'leaf/w-sub-merge/head' });
+      assert.equal(fs.readFileSync(path.join(wtMerge.worktreeDir, 'deps/sub/sub.txt'), 'utf8'), 'sub-v1\n');
+      fs.writeFileSync(path.join(wtMerge.worktreeDir, 'app.txt'), 'app-v2\n', 'utf8');
+      git(wtMerge.worktreeDir, ['commit', '-am', 'update app']);
+      registerWorker('w-sub-merge', 'I704', wtMerge.worktreeDir, 'leaf/w-sub-merge/head', wtMerge.baseOid!);
+
+      const url704 = `${gw.address().url}/api/issues/I704/diff`;
+      const [revMerge] = (await fetchJson(url704, headers)).body.reviews as IssueDiffReviewSummary[];
+      assert.ok(revMerge);
+      const mergeRes = await fetch(`${url704}?review=${revMerge.id}`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'merge', cleanup: true, confirm: 'leaf/w-sub-merge/head' }),
+      });
+      assert.equal(mergeRes.status, 200, await mergeRes.clone().text());
+      assert.deepEqual(await mergeRes.json(), { ok: true, removed: true });
+      assert.equal(fs.existsSync(wtMerge.worktreeDir), false);
+      assert.equal(fs.readFileSync(path.join(repo, 'app.txt'), 'utf8'), 'app-v2\n');
+
+      // 2. Discard succeeds cleanly even when the submodule has NO refs/remotes/* (local/detached).
+      git(path.join(repo, 'deps/sub'), ['remote', 'remove', 'origin']);
+      const wtDiscard = await driver.create({ sourceDir: repo, id: 'w-sub-discard', branch: 'leaf/w-sub-discard/head' });
+      fs.writeFileSync(path.join(wtDiscard.worktreeDir, 'app.txt'), 'app-discard\n', 'utf8');
+      git(wtDiscard.worktreeDir, ['commit', '-am', 'discardable commit']);
+      registerWorker('w-sub-discard', 'I705', wtDiscard.worktreeDir, 'leaf/w-sub-discard/head', wtDiscard.baseOid!);
+
+      const url705 = `${gw.address().url}/api/issues/I705/diff`;
+      const [revDiscard] = (await fetchJson(url705, headers)).body.reviews as IssueDiffReviewSummary[];
+      assert.ok(revDiscard);
+      const discardRes = await fetch(`${url705}?review=${revDiscard.id}`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'discard', confirm: 'leaf/w-sub-discard/head' }),
+      });
+      assert.equal(discardRes.status, 200, await discardRes.clone().text());
+      assert.equal(fs.existsSync(wtDiscard.worktreeDir), false);
+
+      // 3. Unpushed local commit inside submodule refuses discard AND keeps actor bound (never orphans!).
+      const wtUnpushed = await driver.create({ sourceDir: repo, id: 'w-sub-unpushed', branch: 'leaf/w-sub-unpushed/head' });
+      const unpushedSub = path.join(wtUnpushed.worktreeDir, 'deps/sub');
+      fs.writeFileSync(path.join(unpushedSub, 'sub.txt'), 'unpushed-local-work\n', 'utf8');
+      git(unpushedSub, ['-c', 'user.name=Test User', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', 'commit', '-am', 'local unpushed sub commit']);
+      git(wtUnpushed.worktreeDir, ['add', 'deps/sub']);
+      git(wtUnpushed.worktreeDir, ['commit', '-m', 'advance gitlink to local commit']);
+      registerWorker('w-sub-unpushed', 'I706', wtUnpushed.worktreeDir, 'leaf/w-sub-unpushed/head', wtUnpushed.baseOid!);
+
+      const url706 = `${gw.address().url}/api/issues/I706/diff`;
+      const [revUnpushed] = (await fetchJson(url706, headers)).body.reviews as IssueDiffReviewSummary[];
+      assert.ok(revUnpushed);
+      const blockedRes = await fetch(`${url706}?review=${revUnpushed.id}`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'discard', confirm: 'leaf/w-sub-unpushed/head' }),
+      });
+      assert.equal(blockedRes.status, 409);
+      assert.equal((await blockedRes.json()).code, 'REMOVE_FAILED');
+      assert.equal(fs.existsSync(wtUnpushed.worktreeDir), true);
+      assert.equal(fs.readFileSync(path.join(unpushedSub, 'sub.txt'), 'utf8'), 'unpushed-local-work\n');
+
+      // Actor must STILL retain its worktree binding so the worktree stays visible & retryable in UI.
+      const actorUnpushed = await kClient.request<{ workDir: string; workspace: { kind: string; root: string } }>({
+        op: 'actor.get',
+        actorId: 'w-sub-unpushed',
+      });
+      assert.equal(actorUnpushed.workspace.kind, 'worktree');
+      assert.equal(actorUnpushed.workspace.root, wtUnpushed.worktreeDir);
+      const refreshed706 = (await fetchJson(url706, headers)).body.reviews as IssueDiffReviewSummary[];
+      assert.equal(refreshed706.length, 1);
+      assert.equal(refreshed706[0]!.worktreeRemoved, undefined);
+
+      // 4. Intact removal failure (e.g. locked worktree) preserves actor binding and succeeds on retry after unlock.
+      const wtLocked = await driver.create({ sourceDir: repo, id: 'w-sub-locked', branch: 'leaf/w-sub-locked/head' });
+      fs.writeFileSync(path.join(wtLocked.worktreeDir, 'app.txt'), 'locked-wt-edit\n', 'utf8');
+      git(wtLocked.worktreeDir, ['commit', '-am', 'locked wt commit']);
+      registerWorker('w-sub-locked', 'I707', wtLocked.worktreeDir, 'leaf/w-sub-locked/head', wtLocked.baseOid!);
+
+      const url707 = `${gw.address().url}/api/issues/I707/diff`;
+      const [revLocked] = (await fetchJson(url707, headers)).body.reviews as IssueDiffReviewSummary[];
+      assert.ok(revLocked);
+      git(repo, ['worktree', 'lock', '--reason', 'manual hold', wtLocked.worktreeDir]);
+      const lockedDiscardRes = await fetch(`${url707}?review=${revLocked.id}`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'discard', confirm: 'leaf/w-sub-locked/head' }),
+      });
+      assert.equal(lockedDiscardRes.status, 409);
+      assert.equal((await lockedDiscardRes.json()).code, 'REMOVE_FAILED');
+      assert.equal(fs.existsSync(wtLocked.worktreeDir), true);
+
+      const actorLocked = await kClient.request<{ workspace: { kind: string; root: string } }>({
+        op: 'actor.get',
+        actorId: 'w-sub-locked',
+      });
+      assert.equal(actorLocked.workspace.kind, 'worktree');
+      assert.equal(actorLocked.workspace.root, wtLocked.worktreeDir);
+
+      // Unlock and retry via UI endpoint -> succeeds cleanly!
+      git(repo, ['worktree', 'unlock', wtLocked.worktreeDir]);
+      const [revRetry] = (await fetchJson(url707, headers)).body.reviews as IssueDiffReviewSummary[];
+      assert.ok(revRetry);
+      const retryRes = await fetch(`${url707}?review=${revRetry.id}`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'discard', confirm: 'leaf/w-sub-locked/head' }),
+      });
+      assert.equal(retryRes.status, 200, await retryRes.clone().text());
+      assert.equal(fs.existsSync(wtLocked.worktreeDir), false);
+
+      // 5. Direct removeWorktreeWithLockRetryDetailed check: intact refusal vs partial damage.
+      const wtDirect = await driver.create({ sourceDir: repo, id: 'w-sub-direct', branch: 'leaf/w-sub-direct/head' });
+      const headDirect = git(wtDirect.worktreeDir, ['rev-parse', 'HEAD']);
+      const removalDirect = await inspectRemoval(wtDirect.worktreeDir, fs.realpathSync(path.join(repo, '.git')));
+      assert.ok(removalDirect);
+      const intactRefusal = await removeWorktreeWithLockRetryDetailed(
+        repo,
+        wtDirect.worktreeDir,
+        headDirect,
+        removalDirect,
+        async (cwd, args, opts) => {
+          if (args[0] === 'worktree' && args[1] === 'remove') {
+            return { ok: false, stdout: Buffer.alloc(0), timedOut: false, truncatedBytes: false, truncatedLines: false, exitCode: 128 };
+          }
+          return runSafeGit(cwd, args, opts);
+        },
+      );
+      assert.deepEqual(intactRefusal, { ok: false, intact: true });
+      assert.equal(fs.existsSync(wtDirect.worktreeDir), true);
+
+      // Real removal of the same clean initialized submodule worktree succeeds via safe --force escalation.
+      const realSuccess = await removeWorktreeWithLockRetryDetailed(repo, wtDirect.worktreeDir, headDirect, removalDirect);
+      assert.deepEqual(realSuccess, { ok: true });
+      assert.equal(fs.existsSync(wtDirect.worktreeDir), false);
+    } finally {
+      await gw.close();
+      await kClient.close();
+      await kernel.close();
+      db.close();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });

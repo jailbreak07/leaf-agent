@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isForbiddenUploadRootPath, isPathWithinOrEqual, isSensitiveFilePath, parseActorWorkspaceBindingJson } from '../../../../platform/src/index.ts';
 import { runSafeGit, FULL_GIT_SHA_RE, SAFE_BRANCH_NAME_RE, MAX_HISTORY_REPOS, MAX_ISSUE_MERGES, MAX_TITLE_ACTORS, MAX_ISSUE_MERGES_CACHE_ENTRIES, ISSUE_MERGES_REPO_CONCURRENCY, issueMergesCache, setLruEntry, type CandidateActorWorktreeRow, type VerifiedWorktreeTarget } from './git-core.ts';
-import { resolveEnclosingGitRepoTopLevelSync, collectAuthorizedEnclosingRepoRoots, isControlledGitRepo, safeRealpath, isPathWithinAnyRoot } from './git-repo.ts';
+import { resolveCheckoutGitDirsSync, resolveEnclosingGitRepoTopLevelSync, collectAuthorizedEnclosingRepoRoots, isControlledGitRepo, safeRealpath, isPathWithinAnyRoot } from './git-repo.ts';
 
 export function parseWorktreeListPorcelain(text: string): string[] {
   const paths: string[] = [];
@@ -103,12 +103,9 @@ export async function findIssueMerges(
     if (!repoTopLevel || seen.has(repoTopLevel)) continue;
     if (!isControlledGitRepo(repoTopLevel, controlledRoots, enclosingRepoRoots)) continue;
     if (isForbiddenUploadRootPath(repoTopLevel) || isSensitiveFilePath(repoTopLevel).blocked) continue;
-    const repoCommonDir = path.join(repoTopLevel, '.git');
-    try {
-      if (!fs.lstatSync(repoCommonDir).isDirectory()) continue;
-    } catch {
-      continue; // absent or inaccessible checkout
-    }
+    const gitDirs = resolveCheckoutGitDirsSync(repoTopLevel);
+    if (!gitDirs) continue;
+    const repoCommonDir = gitDirs.commonDir;
     if (seen.size >= MAX_HISTORY_REPOS) {
       partial = true;
       break;

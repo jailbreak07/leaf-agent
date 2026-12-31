@@ -8,7 +8,12 @@ import {
   type RetainedBranchRecord,
 } from '../../../../platform/src/index.ts';
 import { queryActiveWorktreeLeases, queryDiscardWorktreeActorRows, type DiscardWorktreeActorRow } from '../../../../store/src/index.ts';
-import { deleteLandedBranch, inspectRemoval, removeWorktreeWithLockRetry } from '../issue-diff-cleanup.ts';
+import {
+  areSubmodulesSafeToRemove,
+  deleteLandedBranch,
+  inspectRemoval,
+  removeWorktreeWithLockRetryDetailed,
+} from '../issue-diff-cleanup.ts';
 import { type RouteContext } from '../context.ts';
 import { type StoredReviewSnapshot } from './types.ts';
 import { REVIEW_STATUS_ARGS, isDiffPathBytesSensitive, runSafeGit, splitBufferNull, type SquashLanding, type VerifiedWorktreeTarget } from '../issue-diff-git.ts';
@@ -178,6 +183,16 @@ export async function discardWorktree(
   }
   const removal = await inspectRemoval(activeSnapshot.worktreeReal, activeSnapshot.repoCommonDir);
   if (!removal) return 'failed';
+  // Pre-flight submodule safety BEFORE releasing leases or unbinding actors so
+  // dirty, unpushed, or unverified submodules never orphan an intact worktree.
+  if (!await areSubmodulesSafeToRemove(
+    activeSnapshot.repoTopLevel,
+    activeSnapshot.worktreeReal,
+    removal.gitDir,
+    activeSnapshot.repoCommonDir,
+  )) {
+    return 'failed';
+  }
   const guard = inspectDiscardActorsAndLeases(ctx, activeSnapshot);
   if (!guard.ok) {
     return 'busy';
@@ -194,26 +209,34 @@ export async function discardWorktree(
     await ctx.bridge.releaseWorktreeLease!(lease);
   }
   const appliedPlans: DiscardActorUnbindPlan[] = [];
+  const rollbackUnbinds = async () => {
+    for (const plan of appliedPlans) {
+      if (plan.rollbackPatch) {
+        await ctx.bridge.patchActor!(plan.actorId, plan.rollbackPatch).catch(() => {});
+      }
+    }
+  };
   try {
     for (const plan of guard.unbindPlans) {
       await ctx.bridge.patchActor(plan.actorId, plan.patch);
       appliedPlans.push(plan);
     }
   } catch {
-    for (const plan of appliedPlans) {
-      if (plan.rollbackPatch) {
-        await ctx.bridge.patchActor(plan.actorId, plan.rollbackPatch).catch(() => {});
-      }
-    }
+    await rollbackUnbinds();
     return 'failed';
   }
 
-  // From the first removal attempt onward, even a surviving directory may
-  // have lost files. Never rebind actors to it, including on cleanup failure.
-  const ok = await removeWorktreeWithLockRetry(
+  // Only rebind actors when removal failed with the checkout provably intact;
+  // never restore a partially deleted/damaged checkout directory.
+  const outcome = await removeWorktreeWithLockRetryDetailed(
     activeSnapshot.repoTopLevel, activeSnapshot.worktreeReal, activeSnapshot.head, removal,
   );
-  if (!ok) return 'failed';
+  if (!outcome.ok) {
+    if (outcome.intact) {
+      await rollbackUnbinds();
+    }
+    return 'failed';
+  }
   await cleanupLandedBranch(ctx, activeSnapshot, squash).catch(() => {});
   return 'removed';
 }

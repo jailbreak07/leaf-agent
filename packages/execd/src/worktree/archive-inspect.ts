@@ -361,14 +361,24 @@ export async function inspectGitWorktree(
 		linked?.gitDir ?? path.join(realWtDir, ".git"),
 		{ platform: options.platform, timeoutMs: options.timeoutMs },
 	);
-	const detectedSourceRepo = options.repoDir?.trim() || linked?.repoDir || realWtDir;
+	const explicitRepoDir = options.repoDir?.trim() || undefined;
+	let detectedSourceRepo = explicitRepoDir || linked?.repoDir || realWtDir;
 
 	let realRepoDir: string | null = null;
 	if (detectedSourceRepo) {
 		try {
 			realRepoDir = fs.realpathSync(path.resolve(detectedSourceRepo));
 		} catch {
-			realRepoDir = null;
+			if (explicitRepoDir && linked?.repoDir) {
+				detectedSourceRepo = linked.repoDir;
+				try {
+					realRepoDir = fs.realpathSync(path.resolve(linked.repoDir));
+				} catch {
+					realRepoDir = null;
+				}
+			} else {
+				realRepoDir = null;
+			}
 		}
 	}
 	const repoCommonDir = realRepoDir
@@ -489,7 +499,11 @@ export async function inspectGitWorktree(
 
 	// Inspect child repositories separately with their own driver overrides.
 	// "dirty" below still reports staged gitlinks even with submodule.*.ignore=all.
-	await assertSubmodulesSafeToRemove(realWtDir, linked?.gitDir ?? commonDir, options);
+	await assertSubmodulesSafeToRemove(realWtDir, linked?.gitDir ?? commonDir, {
+		...options,
+		repoDir: realRepoDir ?? undefined,
+		parentCommonDir: linked?.commonDir,
+	});
 
 	// Stream `git status -z` via spawn (no 16MB maxBuffer cap) and fail closed on any error.
 	const { stdout: statusBuf } = await spawnGit(

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { assertNotSymlinkChainSync } from '../../../node/src/index.ts';
 import {
-  isDiffPathBytesSensitive, parseGitDiffRawZ, runSafeGit, type ParsedRawDiffEntry,
+  isDiffPathBytesSensitive, parseGitDiffRawZ, resolveCheckoutGitDirsSync, runSafeGit, type ParsedRawDiffEntry,
 } from './issue-diff-git.ts';
 
 export function isGitlink(entry: ParsedRawDiffEntry) {
@@ -30,7 +30,7 @@ function stat(file: string) {
 
 // Only operate on the actual nested checkout. Git would otherwise discover
 // the enclosing repository, or follow a redirected gitfile/core.worktree.
-function moduleGitDir(repo: string, dir: string) {
+function moduleGitDir(repoGitDir: string, repoCommonDir: string, dir: string) {
   const marker = path.join(dir, '.git');
   const info = stat(marker);
   if (!info) return null;
@@ -40,7 +40,11 @@ function moduleGitDir(repo: string, dir: string) {
     const pointer = /^gitdir: ([^\r\n]+)\r?\n?$/.exec(fs.readFileSync(marker, 'utf8'));
     if (!pointer) throw new Error('Invalid gitfile');
     admin = path.resolve(dir, pointer[1]!);
-    if (!admin.startsWith(path.join(repo, '.git', 'modules') + path.sep) ||
+    const allowedPrefixes = [
+      path.join(repoGitDir, 'modules') + path.sep,
+      path.join(repoCommonDir, 'modules') + path.sep,
+    ];
+    if (!allowedPrefixes.some(prefix => admin.startsWith(prefix)) ||
         fs.realpathSync(admin) !== admin) throw new Error('Redirected module');
   }
   if (stat(path.join(admin, 'commondir')) || !stat(path.join(admin, 'HEAD'))?.isFile() ||
@@ -85,6 +89,8 @@ export async function withReviewGitlinks(
   repo: string, targetHead: string, entries: ParsedRawDiffEntry[], local: boolean,
   finish: () => Promise<boolean>,
 ): Promise<Failure | null> {
+  const repoGitDirs = resolveCheckoutGitDirsSync(repo);
+  if (!repoGitDirs) return 'constraint';
   const undo: Undo[] = [];
   const staged: ParsedRawDiffEntry[] = [];
   const removed: string[] = [];
@@ -113,11 +119,11 @@ export async function withReviewGitlinks(
 
       const existing = stat(dir);
       if (adding ? existing : !existing?.isDirectory()) throw new GitlinkConflict();
-      const admin = adding ? null : moduleGitDir(repo, dir);
+      const admin = adding ? null : moduleGitDir(repoGitDirs.gitDir, repoGitDirs.commonDir, dir);
       if (!admin && existing && fs.readdirSync(dir).length) throw new GitlinkConflict();
       const ref = admin ? await cleanModule(dir, admin, oldSha, deleting) : 'HEAD';
       if (deleting) {
-        const backup = fs.mkdtempSync(path.join(repo, '.git', 'review-'));
+        const backup = fs.mkdtempSync(path.join(repoGitDirs.gitDir, 'review-'));
         const saved = path.join(backup, 'checkout');
         undo.push(async () => {
           if (stat(saved)) fs.renameSync(saved, dir);

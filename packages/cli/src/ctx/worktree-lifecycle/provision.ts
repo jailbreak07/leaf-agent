@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   createWorktreeDriver,
   resolveGitRepoRoot,
+  resolveLinkedWorktree,
   resolveWorktreeBaseCommitOid,
   resolveWorktreeBaseDir,
   runGit,
@@ -52,17 +53,34 @@ async function gitCommonDir(repo: string): Promise<string> {
   );
 }
 
-// Linked worktrees share refs, but their HEAD and index belong to different actors.
-async function mainWorktree(repo: string): Promise<string> {
+// Verify the source checkout (main worktree or linked worktree of either a standard
+// or bare parent repository) while preserving the active checkout as baseRepo so
+// linked worktrees keep their own HEAD, branch, and merge target.
+async function verifySourceCheckout(repo: string): Promise<string> {
   const common = await gitCommonDir(repo);
   const gitDir = async (cwd: string) =>
     fs.realpathSync((await runGit(cwd, ['rev-parse', '--absolute-git-dir'])).stdout.trim());
-  if ((await gitDir(repo)) === common) return repo;
-  const main = path.dirname(common);
-  if (path.basename(common) !== '.git' || (await gitDir(main)) !== common) {
-    throw new Error(`Cannot verify main worktree for "${repo}"`);
+  const actualGitDir = await gitDir(repo);
+  if (actualGitDir === common) return repo;
+
+  const linked = await resolveLinkedWorktree(repo);
+  if (!linked || linked.gitDir !== actualGitDir || linked.commonDir !== common) {
+    throw new Error(`Cannot verify linked worktree for "${repo}"`);
   }
-  return main;
+  if (path.basename(common) === '.git') {
+    const main = path.dirname(common);
+    const mainGitDir = await gitDir(main).catch(() => null);
+    if (mainGitDir === common) return repo;
+  }
+  const { stdout } = await runGit(common, ['rev-parse', '--absolute-git-dir', '--is-bare-repository'], {
+    noOptionalLocks: true,
+    timeoutMs: 10_000,
+  });
+  const [adminRaw, bareFlag] = stdout.trim().split(/\r?\n/);
+  if (bareFlag === 'true' && adminRaw && fs.realpathSync(adminRaw) === common) {
+    return repo;
+  }
+  throw new Error(`Cannot verify main worktree for "${repo}"`);
 }
 
 async function inspectDirtySourceRepos(
@@ -224,15 +242,17 @@ export async function provisionActorWorktree(
     }
   }
 
-  const baseRepo = await mainWorktree(sourceRepo);
+  const baseRepo = await verifySourceCheckout(sourceRepo);
   const sourceDirty = await inspectDirtySourceRepos(sourceRepo, baseRepo, input.baseRef);
-  const explicitBaseOid =
+  const targetBaseOid =
     input.baseRef !== undefined
       ? await resolveWorktreeBaseCommitOid(baseRepo, input.baseRef, {
           requireFullOid: true,
           label: '--base-ref',
         })
-      : undefined;
+      : await resolveWorktreeBaseCommitOid(baseRepo, 'HEAD', {
+          label: 'HEAD',
+        });
   // Place each worker's default branch inside its own exclusive ref subdirectory (`leaf/<actorId>/head`)
   // so Linux `bwrap` and Codex `writable_roots` never need RW access to the shared `refs/heads/leaf/` dir.
   const branch = input.explicitBranch?.trim() || `${MANAGED_BRANCH_PREFIX}${input.actorId}/head`;
@@ -244,7 +264,8 @@ export async function provisionActorWorktree(
     branch,
     baseDir,
     writeScope,
-    ...(explicitBaseOid !== undefined ? { ref: explicitBaseOid, requireExactCommitOid: true } : {}),
+    ref: targetBaseOid,
+    requireExactCommitOid: true,
   });
 
   try {
@@ -252,9 +273,9 @@ export async function provisionActorWorktree(
       throw new Error(`Worktree driver did not return a verified baseOid for "${handle.worktreeDir}"`);
     }
     const baseOid = validateCommitOidArg(handle.baseOid, 'baseOid');
-    if (explicitBaseOid !== undefined && baseOid !== explicitBaseOid) {
+    if (baseOid !== targetBaseOid) {
       throw new Error(
-        `Worktree base commit mismatch for "${handle.worktreeDir}": expected ${explicitBaseOid}, got ${baseOid}`,
+        `Worktree base commit mismatch for "${handle.worktreeDir}": expected ${targetBaseOid}, got ${baseOid}`,
       );
     }
     const verifyHead = input.verifyHeadOid ?? verifyWorktreeHeadOid;
