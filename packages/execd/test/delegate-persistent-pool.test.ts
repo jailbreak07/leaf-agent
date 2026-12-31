@@ -3636,11 +3636,13 @@ describe("deterministic PSI injection & clean admission waiter cancellation on d
 		await fsp.mkdir(wtDir, { recursive: true });
 		const fakeBin = writeFakePersistentCodex(tmpDir, "fake-codex-i5416.mjs");
 		const sockPath = path.join(tmpDir, "execd.sock");
+		// The first delegate may make progress under CPU pressure alone.
+		// Full memory pressure keeps it queued until shutdown cancels it.
 		const saturatedPsi = {
 			cpu: { some: { avg10: 95.0, avg60: 92.0, avg300: 88.0, total: 10_000 } },
 			memory: {
-				some: { avg10: 0, avg60: 0, avg300: 0, total: 0 },
-				full: { avg10: 0, avg60: 0, avg300: 0, total: 0 },
+				some: { avg10: 50, avg60: 50, avg300: 50, total: 10_000 },
+				full: { avg10: 30, avg60: 30, avg300: 30, total: 5_000 },
 			},
 			ts: Date.now(),
 		};
@@ -3692,7 +3694,7 @@ describe("deterministic PSI injection & clean admission waiter cancellation on d
 		while (daemon.admission.status().queuedCount < 1 && Date.now() < deadline) {
 			await new Promise((r) => setTimeout(r, 10));
 		}
-		assert.equal(daemon.admission.status().queuedCount, 1, "delegate.run must queue under 95% simulated CPU PSI");
+		assert.equal(daemon.admission.status().queuedCount, 1, "delegate.run must queue under full memory pressure");
 
 		const closeStartedAt = Date.now();
 		await daemon.close("test_shutdown");
