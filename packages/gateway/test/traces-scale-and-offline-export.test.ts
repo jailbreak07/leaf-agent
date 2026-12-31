@@ -87,6 +87,8 @@ interface FakeElement {
     toggle: (c: string, force?: boolean) => boolean;
     contains: (c: string) => boolean;
   };
+  children: FakeElement[];
+  append: (child: FakeElement) => void;
   innerHTML: string;
   textContent: string;
   querySelector: (selector: string) => FakeElement | null;
@@ -148,6 +150,11 @@ function createFakeElement(
       if (name === 'href') el.href = '';
     },
     classList: createClassList(opts.classes),
+    children: [],
+    append(child) {
+      el.children.push(child);
+      el.textContent += child.textContent;
+    },
     innerHTML: '',
     textContent: '',
     querySelector(selector: string) {
@@ -669,6 +676,7 @@ describe('Trace access and export privacy', () => {
     const loopHtml = offlineLoop.byId.get('detail')!.innerHTML;
     assert.equal(loopHtml.match(/LOOP_SYSTEM/g)?.length, 1, 'unchanged API system prompt should appear once in the flow');
     assert.equal(loopHtml.match(/data-flow-output/g)?.length, 1);
+    assert.match(loopHtml, /本轮 6 次请求共新增 720 字符 · 180 tokens（含前文共 6 轮未压缩上下文）/);
     assert.ok(loopHtml.includes('LOOP_RESPONSE_0') && loopHtml.includes('LOOP_RESPONSE_5'));
     assert.match(loopHtml, /展开全部 2213 字符/);
 
@@ -1140,6 +1148,7 @@ describe('Traces bounded pagination, streaming export, offline viewer, and proxy
       await offlineVm.flush();
       assert.equal(offlineFetchCalls, 0, 'clicking a turn in offline static HTML must NOT call fetch()');
       const detailHtml = offlineVm.byId.get('detail')!.innerHTML;
+      assert.match(detailHtml, /含压缩交接/);
       assert.ok(detailHtml.includes('SYSTEM_PROMPT_3'), 'systemPrompt must render');
       assert.ok(!html.includes('MEMORY_BLOCK_') && !html.includes('MEM_3'), 'published memories must be folded, including inherited pins');
       assert.ok(detailHtml.includes('[memory]'), 'published memory placeholder must render');
@@ -1371,7 +1380,7 @@ describe('Traces bounded pagination, streaming export, offline viewer, and proxy
     assert.match(liveHtml, /\.select-wrap select\{flex:1 1 0;width:0;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis\}/);
     assert.match(liveHtml, /button:focus-visible,select:focus-visible,\.back:focus-visible,\.turn:focus-visible/);
 
-    // 2. Offline file:// export hides back link, filters client-side with 0 navigations/fetches, honors initial query params, and shows the last request size
+    // 2. Offline file:// export hides back link, filters client-side with 0 navigations/fetches, honors initial query params, and shows summed request sizes
     const exportedHtml = await (await fetch(`${stack.baseUrl}/api/traces/export?format=html&profile=published`)).text();
     let offlineFetches = 0;
     const offlineVm = runTracesScriptInVm(exportedHtml, {
@@ -1392,14 +1401,15 @@ describe('Traces bounded pagination, streaming export, offline viewer, and proxy
     // Semantic focusable <button> turns
     assert.match(offlineVm.byId.get('turns')!.innerHTML, /<button type="button" class="turn active" data-id="msg-multi-1" aria-current="true">/);
 
-    // The full-turn view measures the final context once, including the repeated prefix.
+    // The full-turn view sums both requests. The request picker measures just that request.
     const multiDetail = offlineVm.byId.get('detail')!.innerHTML;
-    assert.match(multiDetail, /末次请求 · 740 字符 · 185 tokens/);
+    assert.match(multiDetail, /API 直连/);
+    assert.match(multiDetail, /本轮 2 次请求共新增 1140 字符 · 285 tokens（含前文共 2 轮未压缩上下文）/);
     const req2Btn = offlineVm.byId.get('detail')!.querySelectorAll('button[data-req]').find((b) => b.dataset.req === '1');
     assert.ok(req2Btn, 'expected per-request scope button for request 2');
     req2Btn!.click();
     await offlineVm.flush();
-    assert.match(offlineVm.byId.get('detail')!.innerHTML, /请求 2 \/ 2 · 740 字符 · 185 tokens/);
+    assert.match(offlineVm.byId.get('detail')!.innerHTML, /请求 2 新增 740 字符 · 185 tokens/);
 
     // Filter pill aria-pressed synchronization
     offlineVm.filterButtons[1]!.click();
@@ -2676,9 +2686,9 @@ describe('Traces index query plans, bounded actor directories, and export backpr
     });
     await waitForCondition(() => vmRun.byId.get('detail')!.innerHTML.includes('RESP_TWO_MARKER'));
 
-    // The timeline shows both executions, but compares one context snapshot.
+    // The total includes both requests in the timeline.
     const allDetail = vmRun.byId.get('detail')!.innerHTML;
-    assert.match(allDetail, /末次请求 · 600 字符 · 150 tokens/);
+    assert.match(allDetail, /本轮 2 次请求共新增 900 字符 · 225 tokens（含前文共 2 轮未压缩上下文）/);
     assert.ok(allDetail.includes('RESP_ONE_MARKER') && allDetail.includes('RESP_TWO_MARKER'));
     assert.match(allDetail, /first-request-marker[\s\S]*tool_one[\s\S]*out1[\s\S]*RESP_ONE_MARKER[\s\S]*second-request-marker[\s\S]*tool_two[\s\S]*out2[\s\S]*RESP_TWO_MARKER/);
     assert.equal(allDetail.match(/data-flow-output/g)?.length, 1);
@@ -2689,7 +2699,7 @@ describe('Traces index query plans, bounded actor directories, and export backpr
     req2Btn!.click();
     await vmRun.flush();
     const req2Detail = vmRun.byId.get('detail')!.innerHTML;
-    assert.match(req2Detail, /请求 2 \/ 2 · 600 字符 · 150 tokens/);
+    assert.match(req2Detail, /请求 2 新增 600 字符 · 150 tokens/);
     assert.ok(req2Detail.includes('RESP_TWO_MARKER'));
     assert.equal(req2Detail.includes('RESP_ONE_MARKER'), false);
 
@@ -2828,6 +2838,11 @@ describe('Traces index query plans, bounded actor directories, and export backpr
     await waitForCondition(() => olderVm.byId.get('detail')!.innerHTML.includes('SYSTEM_PROMPT_1'));
     assert.equal(olderVm.getTurnNodes().length, 3, 'older anchor turn should prepend alongside page 1 turns');
     assert.equal(olderVm.getTurnNodes()[0]!.dataset.id, 'msg-trace-0001');
+    assert.ok(olderVm.getTurnNodes()[0]!.classList.contains('active'));
+    assert.match(olderVm.byId.get('turns')!.innerHTML, /data-id="msg-trace-0001" aria-current="true">[\s\S]*当前查看/);
+    olderVm.getTurnNodes()[1]!.click();
+    await waitForCondition(() => olderVm.byId.get('detail')!.innerHTML.includes('SYSTEM_PROMPT_3'));
+    assert.doesNotMatch(olderVm.byId.get('turns')!.innerHTML, /当前查看/);
 
     // 5. Synthetic live: turn query param is ignored and auto-selects latest settled turn
     const liveKeyVm = runTracesScriptInVm(liveHtml, {
@@ -3120,6 +3135,15 @@ describe('owner timeline from native session files and sealed manifests', () => 
       assert.ok(head >= 0 && end > head);
       const input = panel.innerHTML.slice(head,end);
       assert.equal(input.includes(f.rawMarker), native, 'native system or message restored');
+      const rounds = Array.from({ length: 13 }, (_, n) => String(n + 1));
+      assert.deepEqual([...input.matchAll(/data-jump-round="(\d+)"/g)].map(m => m[1]), rounds);
+      assert.deepEqual([...input.matchAll(/data-round="(\d+)"/g)].map(m => m[1]), rounds);
+      assert.match(input, /第 13 轮（当前）/);
+      assert.match(panel.innerHTML, /本轮新增 \d+ 字符 · \d+ tokens（含首轮与前文共 13 轮未压缩上下文）/);
+      assert.match(panel.innerHTML, /title="cli·resume">续接会话<\/span><span>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d<\/span>/);
+      assert.equal(input.includes('外部 CLI 内置 system 与工具定义未写入会话 JSONL'), provider === 'pi' || provider === 'claude');
+      assert.equal(input.includes('按落库会话还原 · 共 13 轮（早于原始 JSONL 归档）'), !native);
+      assert.equal(input.includes('data-jump-native'), native);
       assert.ok(input.includes('compact-handoff'));
       assert.ok(input.includes('Review one workspace at a time'));
       assert.equal(input.includes('after-delivery-marker'), false, 'later tools excluded from selected input');
@@ -3209,6 +3233,35 @@ describe('owner timeline from native session files and sealed manifests', () => 
     assert.equal(published.includes(f.rawMarker), false, 'published export must strip raw harness records');
   });
 
+  it('counts one user message with text and images as a single round and detects request-only handoff', async t => {
+    const stack = await startGatewayStack({ prefix: 'leaf-native-blocks-' });
+    t.after(stack.cleanup);
+    const f = await seedTranscriptSession(stack, 'claude', true);
+    const messageId = 'msg-' + f.sid + '-1';
+    const detail = await (await fetch(stack.baseUrl + '/api/traces/turns/' + messageId)).json() as TraceTurn;
+    const request = detail.manifest.requests[0]!;
+    const row = request.harness!.records.find(record => record.type === 'user')!;
+    const message = row.message as { content: unknown[] };
+    message.content.push({ type: 'image' }, { type: 'text', text: 'image caption' });
+    assert.ok(request.compactHandoff);
+    const blob = writeTraceBlobAtomic(stack.tracesDir, Buffer.from(JSON.stringify(detail.manifest)));
+    stack.db.raw.prepare(`UPDATE messages_meta SET meta=json_set(meta, '$.contextManifestCasSha256', ?,
+      '$.contextSummary.hasHandoff', json('false')) WHERE id=?`).run(blob.sha256, messageId);
+    stack.db.raw.prepare('INSERT INTO trace_context_refs (message_id, sha256) VALUES (?, ?)').run(messageId, blob.sha256);
+    const html = await (await fetch(stack.baseUrl + '/traces')).text();
+    const view = runTracesScriptInVm(html, {
+      origin: stack.baseUrl, search: '?turn=' + f.sid + '-1',
+      fetchImpl: raw => fetch(new URL(String(raw), stack.baseUrl)),
+    });
+    const panel = view.byId.get('detail')!;
+    await waitForCondition(() => panel.innerHTML.includes('data-flow-output'));
+    assert.match(panel.innerHTML, /本轮请求 \d+ 字符 · \d+ tokens/);
+    assert.match(panel.innerHTML, /新建会话/);
+    assert.match(panel.innerHTML, /含压缩交接/);
+    assert.match(panel.innerHTML, /第 1 轮[\s\S]*\[image\][\s\S]*image caption/);
+    assert.doesNotMatch(panel.innerHTML, /data-jump-round|data-round="2"/);
+  });
+
   it('renders native session JSONL from the cliHost request when the turn ends with a kind=steer request', async t => {
     const stack = await startGatewayStack({ prefix: 'leaf-native-steer-tail-' });
     t.after(stack.cleanup);
@@ -3261,6 +3314,9 @@ describe('owner timeline from native session files and sealed manifests', () => 
     assert.ok(head >= 0 && end > head);
     const input = panel.innerHTML.slice(head, end);
     assert.ok(input.includes('agy · transcript_full.jsonl'), 'renderFlow must use native JSONL from cliHost');
+    assert.match(panel.innerHTML, /续接会话 \/ 同轮追加/);
+    assert.match(panel.innerHTML, /本轮 2 次请求共新增 \d+ 字符 · \d+ tokens（含前文共 13 轮未压缩上下文）/);
+    assert.equal(input.match(/data-jump="output"/g)?.length, 1);
     assert.ok(input.includes(f.rawMarker), 'native system marker must appear inside unified Input');
     for (let i = 0; i < 13; i += 1) {
       assert.ok(input.includes(f.tasks[i]!), 'unified Input must keep round ' + (i + 1));
@@ -3274,6 +3330,12 @@ describe('owner timeline from native session files and sealed manifests', () => 
     nativeDrawer!.ontoggle?.();
     const rawJsonl = nativeDrawer!.querySelector('pre')!.textContent;
     assert.ok(rawJsonl.includes(f.rawMarker), 'expanding raw JSONL drawer must populate records from cliHost');
+    const records = rawJsonl.trimEnd().split('\n').map(line => JSON.parse(line));
+    assert.equal(records.length, 96);
+    assert.deepEqual(nativeDrawer.querySelector('pre')!.children.map(row => row.dataset.line),
+      records.map((_, index) => '#' + (index + 1)));
+    assert.ok(input.includes('原始会话 JSONL（96 条）↓'));
+    assert.ok(panel.innerHTML.includes('原始会话 JSONL · transcript_full.jsonl · 共 96 条（第 1 轮至本轮完整记录）'));
     assert.ok(rawJsonl.includes(f.tasks[0]!) && rawJsonl.includes(f.tasks[12]!), 'raw JSONL drawer must include full stitched session');
   });
 });

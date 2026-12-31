@@ -12,6 +12,8 @@ aside.panel{position:sticky;top:12px}
 .tree{max-height:calc(100vh - 185px)}
 .turn b,.turn .turn-preview{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.56;font-size:13px}
 .turn b span,.turn-preview span,.flow-role{font:600 12px/1.6 ui-monospace,monospace;color:var(--accent);margin-right:9px}
+.turn-jump{display:none}
+.turn.active .turn-preview{font-weight:650}
 .turn small{font-size:11px;line-height:1.5;overflow-wrap:anywhere}
 .detail-top{padding:14px 20px 4px}
 .node-eyebrow{overflow-wrap:anywhere}
@@ -21,7 +23,7 @@ aside.panel{position:sticky;top:12px}
 .metrics summary{padding:6px 0}
 summary{cursor:pointer;overflow-wrap:anywhere}
 summary:hover{color:var(--accent)}
-.water-scopes{margin:6px 0;flex-wrap:nowrap;overflow:auto}
+.water-scopes{margin:6px 0;align-items:center}
 .water-scopes button{flex:none}
 .tabs{padding:6px 18px 12px;border-bottom:1px solid var(--rule)}
 .tab{border:0;border-radius:6px;padding:6px 9px;font-size:13px}
@@ -32,6 +34,9 @@ summary:hover{color:var(--accent)}
 .trace-flow .flow-text,.flow-step p{font-size:14px;line-height:1.7}
 .trace-flow .flow-fold>.flow-text,.flow-part pre,.raw-request pre{font:13px/1.65 ui-monospace,monospace}
 .flow-fold>.flow-text,.raw-request pre{padding:10px 12px;background:var(--well);border-radius:7px}
+.raw-request [data-line]{display:block;position:relative;padding-block:6px}
+.raw-request [data-line]+[data-line]{border-top:1px solid var(--rule)}
+.raw-request [data-line]::before{content:attr(data-line);position:absolute;left:0;color:var(--accent);font-weight:650;user-select:none}
 .flow-part .flow-fold[open]>.flow-text{max-height:420px;overflow:auto}
 .flow-text details+details{margin-top:3px}
 .flow-input,.flow-output{border-radius:10px;background:var(--bubble);padding:14px 16px;margin:12px 0}
@@ -45,6 +50,14 @@ summary:hover{color:var(--accent)}
 html[data-theme="dark"] .flow-message[data-role="user"] .flow-role{color:#e6c48b}
 .envelope{color:var(--muted);font:12px ui-monospace,monospace}
 .jump{float:right;padding:6px;color:var(--accent);font-size:12px;border:0;border-radius:6px;background:transparent}
+.round-jumps{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin:9px 0 12px}
+.round-jumps [data-jump-native],.round-jumps [data-jump]{color:var(--accent)}
+.round-jumps button{border:0;border-radius:6px;padding:4px 7px;background:var(--well);color:var(--muted);font-size:12px}
+.round-jumps button:hover,.round-jumps button:focus-visible{background:var(--selected);color:var(--accent)}
+.round-jumps .round-current{font-weight:650;color:var(--accent)}
+.handoff-badge{color:var(--warn);font-size:12px;padding:4px}
+.history-round,.raw-request{scroll-margin-top:12px}
+.flow-note{margin:0}
 .flow-output,.flow-input{scroll-margin:16px;clear:both}
 .flow-input h3,.flow-output h3{display:flex;align-items:baseline;gap:8px}
 .flow-input h3 .jump,.flow-output h3 .jump{margin-left:auto;float:none}
@@ -61,7 +74,6 @@ html[data-theme="dark"] .flow-message[data-role="user"] .flow-role{color:#e6c48b
 .request-label:first-child{border:0;margin-top:0;padding:0}
 .flow-input{background:transparent;border:0;padding:0}
 .flow-input>h3{flex-wrap:wrap;gap:4px 8px;padding:4px 0 10px;border-bottom:1px solid var(--rule)}
-.flow-input h3 .jump+.jump{margin-left:0}
 .flow-input .flow-fold{margin:5px 0}
 .flow-input .flow-message{margin:12px 0}
 .flow-input .flow-step{padding:8px 0}
@@ -72,6 +84,7 @@ html[data-theme="dark"] .flow-message[data-role="user"] .flow-role{color:#e6c48b
 .history-round{border-top:1px solid var(--rule);margin:10px 0 2px;padding:9px 0 2px;color:var(--muted);font:11px/1.5 ui-monospace,monospace}
 .history-round:first-child{border-top:0;margin-top:0;padding-top:0}
 @media(max-width:900px){
+  .turn-jump{display:inline-flex}
   aside.panel{position:static;grid-row:2}
   .tree{max-height:50vh}
   .layout{gap:10px}
@@ -93,7 +106,10 @@ html[data-theme="dark"] .flow-message[data-role="user"] .flow-role{color:#e6c48b
   .flow-part{display:block}
   .annotation-form{grid-template-columns:1fr}
   .node-eyebrow{gap:5px}
-  .node-eyebrow>span:nth-of-type(3){order:2}
+  .node-eyebrow>span:nth-of-type(3){order:1;flex:1 0 calc(100% - 120px)}
+  .turn-jump{order:2}
+  .water-scopes button{padding:5px}
+  .flow-input h3 small{order:1;flex-basis:100%;margin-left:0}
   .flow-input{padding:0}
   .flow-input h3 .jump{font-size:12px;padding:4px}
   .annotation-tools .top-action{font-size:11px;padding:4px 6px}
@@ -196,29 +212,34 @@ function newMessages(req,previous){
   while(current[i]?.role==='tool'&&current[i].toolCallId&&calls.some(s=>s.callId===current[i].toolCallId&&s.output!==undefined))i++;
   return current.slice(i);
 }
-function historyMarkup(req){
-  if(req.mode!=='cli'||req.kind!=='resume')return '';
-  const prior=sessionRequests();
+function roundMarker(number,at){
+  const stamp=at?' · '+esc(formatDate(at)):'';
+  return '<div class="history-round" data-round="'+number+'">第 '+number+' 轮'+stamp+'</div>';
+}
+function historyMarkup(req,prior){
   const system=sectionValue(req,'system')||'';
   const body=prior.map((row,i)=>{
     const inputs=requestMessages(row).map(m=>flowMessage(m,'',system)).join('');
     const steps=(row.steps||[]).map(stepMarkup).join('');
     const response=row.response?flowMessage({role:'assistant',content:row.response}):'';
-    return '<div class="history-round">第 '+(i+1)+' 轮 · '+esc(formatDate(row.at))+'</div>'+inputs+steps+response;
+    return roundMarker(i+1,row.at)+inputs+steps+response;
   }).join('');
   const missing=selected.sessionIncomplete?'<p class="flow-note">部分前文未记录或不在当前导出范围内。</p>':'';
-  return missing+body+(prior.length?'<div class="history-round">第 '+(prior.length+1)+' 轮 · '+esc(formatDate(req.at))+'</div>':'');
+  return missing+body;
 }
-function inputMarkup(req,previous){
-  const messages=newMessages(req,previous);
+function inputMarkup(req,previous,messages,prior,roundOffset){
   const system=req.mode==='cli'?req.systemPrompt||'':'';
   let before=promptMarkup(req,previous);
   const tools=req.historyAndTools?.tools;
   if(tools?.length&&(!previous||JSON.stringify(tools)!==JSON.stringify(previous.historyAndTools?.tools))){
     before+=foldText(roleName('tools')+'工具定义 · '+tools.length+' 项',pretty(tools));
   }
-  if(!previous)before+=historyMarkup(req);
-  let input=messages.map(m=>flowMessage(m,'',system)).join('');
+  if(!previous&&req.mode==='cli'&&req.kind==='resume')before+=historyMarkup(req,prior);
+  let round=roundOffset;
+  let input=messages.map(m=>{
+    const mark=m.role==='user'?roundMarker(++round,req.mode==='cli'?req.at:null):'';
+    return mark+flowMessage(m,'',system);
+  }).join('');
   const extra=[];
   for(const [name,text] of [['压缩交接',req.compactHandoff],['外部状态',req.worldSnapshot],
     ...(req.embeds||[]).map(e=>['引用展开',e.expanded||e.received||e.original])]){
@@ -250,35 +271,71 @@ function renderOutput(req,nativeOutput){
 function nativeHost(reqs){
   return reqs.findLast(r=>r.mode==='cli'&&r.harness?.records?.length)||reqs.at(-1);
 }
-function renderFlow(reqs){
+// The trace cursor contains a source, never the host's file path.
+const nativeFiles={'agy-full':'transcript_full.jsonl',agy:'transcript.jsonl',codex:'rollout-*.jsonl',pi:'*.jsonl',claude:'*.jsonl'};
+function inputTimeline(reqs){
+  const host=nativeHost(reqs);
+  const native=host?.mode==='cli'?nativeSlice(host):null;
+  const reading=native&&nativeInput(native);
+  if(reading)return {host,native,reading,roundCount:reading.round};
+  const first=reqs[0];
+  const prior=first?.mode==='cli'&&first.kind==='resume'?sessionRequests():[];
+  let roundCount=prior.length;
+  const reply=selectedDelivery();
+  const parts=[];
+  for(const [index,req] of reqs.entries()){
+    const messages=newMessages(req,reqs[index-1]);
+    const offset=roundCount;
+    for(const message of messages)if(message.role==='user')roundCount++;
+    const call=reply?deliveryCall(req.steps.map(s=>({role:'tool_call',content:s.input})),reply):-1;
+    parts.push({messages,offset,call});
+    if(call>=0)break;
+  }
+  return {native,prior,parts,roundCount:roundCount||1};
+}
+function roundJumpMarkup(roundCount,native,output){
+  const links=roundCount<2?'':Array.from({length:roundCount},(_,index)=>{
+    const current=index===roundCount-1;
+    return '<button type="button" data-jump-round="'+(index+1)+'"'+(current?' class="round-current"':'')+'>第 '+(index+1)+' 轮'+(current?'（当前）':'')+'</button>';
+  }).join('');
+  const raw=native?'<button type="button" data-jump-native>原始会话 JSONL（'+native.records.length+' 条）↓</button>':'';
+  return links||raw?'<nav class="round-jumps" aria-label="Input 轮次跳转">'+links+raw+output+'</nav>':'';
+}
+function renderFlow(reqs,timeline){
   const out=[];
   const last=reqs.at(-1);
-  const cliHost=nativeHost(reqs);
-  const native=cliHost?.mode==='cli'?nativeSlice(cliHost):null;
-  const reading=native&&nativeInput(cliHost,native);
+  const {native,reading,prior,parts,roundCount}=timeline;
   const sources={'agy-full':'agy · transcript_full.jsonl',agy:'agy · transcript.jsonl',codex:'Codex · rollout',pi:'Pi · 会话 JSONL',claude:'Claude · 会话 JSONL'};
-  const source=reading?(sources[native.source]||'会话 JSONL')+' · '+reading.round+' 轮'
-    :last.mode==='api'?'模型请求':('按 Leaf 会话记录还原'+(native?.missing?' · 原生记录不连续':''));
-  const start='<section class="flow-input" data-flow-input><h3>Input <small>'+esc(source)+'</small>'+
-    '<button type="button" class="jump" data-expand>全部展开</button>'+
-    '<button type="button" class="jump" data-jump="output">查看 Output ↓</button></h3>';
-  if(activeTab!=='steps')out.push(start);
+  const legacy=(!INITIAL||selected.sessionMessageIds?.length)&&!native&&!nativeHost(selected.manifest.requests)?.harness;
+  const reason=native?.missing?' · 原生记录不连续':legacy?'（早于原始 JSONL 归档）':'';
+  const source=reading?(sources[native.source]||'会话 JSONL')+' · '+roundCount+' 轮'
+    :last.mode==='api'?'模型请求':'按落库会话还原 · 共 '+roundCount+' 轮'+reason;
+  if(activeTab!=='steps'){
+    const output=activeTab!=='input'?'<button type="button" class="jump" data-jump="output">查看 Output ↓</button>':'';
+    const jumps=roundJumpMarkup(roundCount,native,output);
+    out.push('<section class="flow-input" data-flow-input><h3>Input <small>'+esc(source)+'</small>'+
+      '<button type="button" class="jump" data-expand>全部展开</button>'+(jumps?'':output)+'</h3>'+jumps);
+  }
   let stepNumber=0;
   if(reading&&activeTab!=='steps'){
-    out.push(reading.body);
+    if(!reading.hasSystem)out.push('<p class="flow-note">外部 CLI 内置 system 与工具定义未写入会话 JSONL；以下为该会话完整输入与工具轨迹</p>');
+    out.push(nativeBody(timeline.host,reading.input));
   }else{
     for(const [index,req] of reqs.entries()){
       const n=activeReqIdx<0?index:activeReqIdx;
       const previous=reqs[index-1];
-      if(reqs.length>1)out.push('<div class="request-label">请求 '+(n+1)+' · '+esc(req.model)+' · '+esc(req.kind)+'</div>');
-      if(activeTab!=='steps')out.push(inputMarkup(req,previous));
+      if(reqs.length>1)out.push('<div class="request-label">请求 '+(n+1)+' · '+esc(req.model)+' · '+esc(requestModeName(req))+'</div>');
+      if(activeTab!=='steps'){
+        const {messages,offset}=parts[index];
+        out.push(inputMarkup(req,previous,messages,prior,offset));
+      }
+      const call=parts?.[index]?.call??-1;
       if(activeTab!=='input'&&req.steps.length){
-        const call=deliveryCall(req.steps.map(s=>({role:'tool_call',content:s.input})),selectedDelivery());
         const steps=call<0?req.steps:req.steps.slice(0,call);
         if(steps.length)out.push('<section class="flow-execution" data-flow-execution><h3>执行 <small>'+steps.length+' 步</small></h3>'+
           steps.map(step=>stepMarkup(step,stepNumber++)).join('')+'</section>');
-        if(call>=0)break;
       }
+      if(call>=0)break;
       if(activeTab!=='steps'&&index!==reqs.length-1&&req.response){
         out.push(flowMessage({role:'assistant',content:req.response},'本次返回'));
       }
@@ -288,15 +345,16 @@ function renderFlow(reqs){
     out.push('</section>');
     if(activeTab!=='input')out.push(renderOutput(last,reading?.output));
   }else if(!stepNumber)out.unshift('<div class="empty">本轮没有记录执行步骤。</div>');
-  if(native)out.push('<details class="raw-request" data-native><summary>原始会话 JSONL · '+native.records.length+
-    ' 条 · 截至 '+esc(formatDate(native.cutoff))+'</summary><pre></pre></details>');
+  if(native)out.push('<details class="raw-request" data-native><summary>原始会话 JSONL · '+esc(nativeFiles[native.source]||'*.jsonl')+' · 共 '+native.records.length+
+    ' 条'+(native.missing?' · 原生记录不连续':'（第 1 轮至本轮完整记录）')+'</summary><pre></pre></details>');
   for(const [index,req] of reqs.entries()){
     const n=activeReqIdx<0?index:activeReqIdx;
     out.push('<details class="raw-request" data-raw="'+n+'"><summary>'+(req.mode==='api'?'原始请求体':'Leaf 发送内容')+' · 请求 '+(n+1)+'</summary><pre></pre></details>');
   }
   return '<div class="trace-flow">'+out.join('')+'</div>';
 }
-function bindFlow(root,reqs){
+function bindFlow(root,reqs,native){
+  const jump=target=>target?.scrollIntoView({block:'start',behavior:globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
   root.querySelectorAll('button[data-expand]').forEach(btn=>{
     btn.onclick=()=>{
       const open=btn.textContent==='全部展开';
@@ -306,19 +364,32 @@ function bindFlow(root,reqs){
   });
   root.querySelectorAll('details[data-native]').forEach(el=>{
     el.ontoggle=()=>{
+      if(!el.open||el.dataset.loaded)return;
+      el.dataset.loaded='true';
       const pre=el.querySelector('pre');
-      if(el.open&&!pre.textContent){
-        const scoped=activeReqIdx>=0&&reqs[activeReqIdx]?[reqs[activeReqIdx]]:reqs;
-        const host=nativeHost(scoped);
-        const slice=host?.mode==='cli'?nativeSlice(host):null;
-        pre.textContent=(slice?.records||[]).map(record=>JSON.stringify(record)).join('\n');
-      }
+      // Keep the numbers out of selections so copied lines remain JSONL.
+      const gutter=(String(native.records.length).length+2)+'ch';
+      native.records.forEach((record,index)=>{
+        const line=document.createElement('span');
+        line.dataset.line='#'+(index+1);
+        line.style.paddingLeft=gutter;
+        line.textContent=JSON.stringify(record)+'\n';
+        pre.append(line);
+      });
     };
   });
   root.querySelectorAll('button[data-jump]').forEach(btn=>{
+    btn.onclick=()=>jump((btn.dataset.jump==='output'&&root.querySelector('[data-selected-reply]'))||root.querySelector('.flow-'+btn.dataset.jump)||root.querySelector('.trace-flow'));
+  });
+  root.querySelectorAll('button[data-jump-round]').forEach(btn=>{
+    btn.onclick=()=>jump(root.querySelector('[data-round="'+btn.dataset.jumpRound+'"]'));
+  });
+  root.querySelectorAll('button[data-jump-native]').forEach(btn=>{
     btn.onclick=()=>{
-      const target=(btn.dataset.jump==='output'&&root.querySelector('[data-selected-reply]'))||root.querySelector('.flow-'+btn.dataset.jump)||root.querySelector('.trace-flow');
-      if(target)target.scrollIntoView({block:'start'});
+      const drawer=root.querySelector('details[data-native]');
+      drawer.open=true;
+      drawer.ontoggle();
+      jump(drawer);
     };
   });
   root.querySelectorAll('details[data-raw]').forEach(el=>{

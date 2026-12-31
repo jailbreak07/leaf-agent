@@ -56,6 +56,7 @@ function nativeEntries(slice){
     if(role==='toolResult'||role==='tool_result')role='tool';
     if(role==='tool'){add('tool',contentText(content),label||'tool_result',id,at);return}
     if(!Array.isArray(content)){add(role,contentText(content),label,id,at);return}
+    const start=rows.length;
     for(const block of content){
       if(!block)continue;
       const type=block.type;
@@ -68,6 +69,16 @@ function nativeEntries(slice){
       }else if(type==='image'||type==='input_image'||type==='image_url'){
         add(role,'[image]','图片 · 见原始记录',id,at);
       }else add(role,contentText(block),label,id,at);
+    }
+    // A multipart user message may mix text and images with tool results.
+    // Preserve the block order, with just one jump target per user message.
+    if(role==='user'){
+      let seen=false;
+      for(let i=start;i<rows.length;i++){
+        if(rows[i].role!=='user')continue;
+        rows[i].continued=seen;
+        seen=true;
+      }
     }
   }
   function codexItem(item,at){
@@ -160,7 +171,7 @@ function deliveryCall(rows,reply){
   }
   return -1;
 }
-function nativeInput(req,slice){
+function nativeInput(slice){
   if(slice.missing)return null;
   const rows=nativeEntries(slice);
   const reply=selectedDelivery();
@@ -170,15 +181,18 @@ function nativeInput(req,slice){
   // output. Its result and any subsequent work belong after that reply.
   const end=call>=0?call:final?.role==='assistant'&&final.label!=='思考'?rows.length-1:rows.length;
   const input=rows.slice(0,end);
-  if(!input.some(r=>r.role==='user'))return null;
   let round=0;
+  for(const row of input)if(row.role==='user'&&!row.continued)row.round=++round;
+  if(!round)return null;
+  const hasSystem=input.some(row=>row.role==='system'||row.role==='developer');
+  return {input,round,hasSystem,output:call<0&&end<rows.length?final.content:null};
+}
+function nativeBody(req,input){
   const system=sectionValue(req,'system')||'';
   const includeLeaf=system&&!input.some(row=>row.role==='user'&&typeof row.content==='string'&&row.content.includes(system));
-  const body=input.map((row,i)=>{
+  const body=input.map(row=>{
     const role=row.role;
-    const date=typeof row.at==='string'?Date.parse(row.at):row.at;
-    const stamp=date&&Number.isFinite(date)?' · '+esc(formatDate(date)):'';
-    const mark=role==='user'?'<div class="history-round">第 '+(++round)+' 轮'+stamp+'</div>':'';
+    const mark=row.round?roundMarker(row.round,row.at):'';
     if(role==='tools')return foldText(roleName('tools')+'工具定义 · '+(row.content.length||'')+' 项',pretty(row.content));
     if(role==='tool'||role==='tool_call'){
       return '<article class="flow-step" data-role="'+role+'"><header>'+roleName(role==='tool'?'tool_result':'tool_call')+
@@ -187,6 +201,6 @@ function nativeInput(req,slice){
     if(role==='system'||role==='developer')return foldText(roleName(role)+esc(row.label||'系统提示词')+' · '+pretty(row.content).length+' 字符',pretty(row.content));
     return mark+flowMessage(row,row.label);
   }).join('');
-  return {body:(includeLeaf?promptMarkup(req):'')+body,round,end,output:call<0&&end<rows.length?final.content:null};
+  return (includeLeaf?promptMarkup(req):'')+body;
 }
 `;
