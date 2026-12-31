@@ -1536,7 +1536,7 @@ process.exit(0);
     });
     assert.equal(piSpec.ok, false);
     if (!piSpec.ok) {
-      assert.equal(piSpec.fallbackCommand, 'pi');
+      assert.equal(piSpec.fallbackCommand, 'pi auth login');
       assert.equal(piSpec.reauthMode, 'terminal_command');
       assert.equal(
         piSpec.error,
@@ -1562,7 +1562,7 @@ process.exit(0);
     assert.equal(piRunnerCalled, false, 'pi login must never spawn on plain non-PTY pipes');
     assert.equal(piJob.status, 'failed');
     assert.equal(piJob.reauthMode, 'terminal_command');
-    assert.equal(piJob.fallbackCommand, 'pi');
+    assert.equal(piJob.fallbackCommand, 'pi auth login');
 
     // 2. Kimi login runs `kimi login` as device_auth and parses upstream device URL + code lines
     const kimiSpec = resolveCliOnboardingActionSpec('cli-kimi', 'login', {
@@ -2090,7 +2090,7 @@ exit 1
     const piEntry = scan.codingClis.find((c) => c.id === 'cli-pi');
     assert.ok(piEntry, 'expected pi entry');
     assert.equal(piEntry.name, 'Pi CLI');
-    assert.equal(piEntry.loginCommand, 'pi');
+    assert.equal(piEntry.loginCommand, 'pi auth login');
     assert.equal(piEntry.readiness, 'ready');
     assert.equal(piEntry.configuredModel, 'kimi-coding/kimi-for-coding');
     assert.deepEqual(

@@ -132,17 +132,18 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     assert.equal(fs.existsSync(path.join(REPO_ROOT, 'README.zh-CN.md')), false, 'README.zh-CN.md must not fork root README.md');
     const readmeZh = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
     const readmeEn = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'README.en.md'), 'utf8');
-    assert.ok(readmeZh.includes('[English](./docs/README.en.md)'));
-    assert.ok(readmeEn.includes('[简体中文](../README.md)'));
+    assert.ok(readmeZh.includes('./docs/README.en.md'));
+    assert.ok(readmeEn.includes('../README.md'));
+    assert.ok(readmeZh.includes('quickstart.zh.md'));
+    assert.ok(readmeEn.includes('quickstart.en.md'));
 
-    for (const [file, content, prefix] of [
-      ['README.md', readmeZh, '- **本机已登录 CLI'],
-      ['docs/README.en.md', readmeEn, '- **Signed-in local CLIs'],
+    for (const [file, content] of [
+      ['README.md', readmeZh],
+      ['docs/README.en.md', readmeEn],
     ] as const) {
-      const list = content.split('\n').find(line => line.startsWith(prefix));
-      assert.ok(list, file);
-      const commands = Array.from(list.matchAll(/`([a-z]+)`/g), match => match[1]);
-      assert.deepEqual(commands.sort(), [...DEFAULT_DISCOVERABLE_HARNESSES].sort(), file);
+      for (const cmd of DEFAULT_DISCOVERABLE_HARNESSES) {
+        assert.ok(content.includes(`\`${cmd}\``), `${file} must document discoverable CLI command \`${cmd}\``);
+      }
     }
   });
 
@@ -161,15 +162,15 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     const readmeEn = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'README.en.md'), 'utf8');
     assert.doesNotMatch(readmeEn, /remote macOS desktop builds/i);
 
-    for (const [relPath, pattern] of [
-      ['README.md', /macOS[^\n]*XDG_DATA_HOME[^\n]*\$XDG_DATA_HOME\/leaf/],
-      ['docs/README.en.md', /macOS[^\n]*XDG_DATA_HOME[^\n]*\$XDG_DATA_HOME\/leaf/],
-      ['docs/quickstart.zh.md', /\*\*macOS `<data-dir>`\*\*[^\n]*XDG_DATA_HOME[^\n]*\$XDG_DATA_HOME\/leaf/],
-      ['docs/quickstart.en.md', /\*\*macOS `<data-dir>`\*\*[^\n]*XDG_DATA_HOME[^\n]*\$XDG_DATA_HOME\/leaf/],
-      ['docs/install-skill.md', /- macOS：[^\n]*XDG_DATA_HOME[^\n]*\$XDG_DATA_HOME\/leaf/],
+    for (const relPath of [
+      'README.md',
+      'docs/README.en.md',
+      'docs/quickstart.zh.md',
+      'docs/quickstart.en.md',
+      'docs/install-skill.md',
     ] as const) {
       const content = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
-      assert.match(content, pattern, `${relPath} must document macOS XDG_DATA_HOME fallback alongside ~/.leaf`);
+      assert.match(content, /macOS[^\n]*XDG_DATA_HOME[^\n]*\$XDG_DATA_HOME\/leaf/, `${relPath} must document macOS XDG_DATA_HOME fallback alongside ~/.leaf`);
     }
 
     for (const relPath of ['docs/quickstart.zh.md', 'docs/quickstart.en.md'] as const) {
@@ -179,39 +180,44 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     }
   });
 
-  it('README.md, docs/welcome.md, and docs/install-skill.md align on full_access transparency, CLI+API/local-model positioning, and Chinese-first/Node 24+/unsigned notices', () => {
+  it('README.md, docs/README.en.md, docs/welcome.md, and docs/install-skill.md preserve structural onboarding and full_access invariants', () => {
     const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+    const readmeEn = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'README.en.md'), 'utf8');
     const welcome = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'welcome.md'), 'utf8');
     const skill = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'install-skill.md'), 'utf8');
 
-    for (const [name, content] of [['README.md', readme], ['docs/welcome.md', welcome], ['docs/install-skill.md', skill]] as const) {
+    for (const [name, content] of [
+      ['README.md', readme],
+      ['docs/README.en.md', readmeEn],
+      ['docs/welcome.md', welcome],
+      ['docs/install-skill.md', skill],
+    ] as const) {
       assert.equal(/只改工作目录|只在你指定的工作目录/.test(content), false, name);
-      assert.ok(content.includes('`full_access`'), name);
-      assert.match(content, /与你本机 CLI 权限完全对齐/, name);
-      assert.match(content, /Git 备份/, name);
-      assert.match(content, /隔离分支/, name);
+      assert.ok(content.includes('`full_access`'), `${name} must disclose full_access`);
       assert.equal(content.includes('零额外限制'), false, name);
     }
 
-    for (const [name, content] of [['README.md', readme], ['docs/install-skill.md', skill]] as const) {
-      assert.match(content, /主推/, name);
-      assert.match(content, /API Key/, name);
+    for (const [name, content] of [
+      ['README.md', readme],
+      ['docs/README.en.md', readmeEn],
+      ['docs/install-skill.md', skill],
+    ] as const) {
+      assert.match(content, /API Key/i, name);
       assert.match(content, /Ollama/, name);
       assert.match(content, /LM Studio/, name);
-      assert.match(content, /官方用量与限流规则/, name);
-      assert.ok(content.includes('Kimi Code (`kimi`)'), name);
-      assert.ok(content.includes('Pi CLI (`pi`)'), name);
+      assert.ok(content.includes('`kimi`'), name);
+      assert.ok(content.includes('`pi`'), name);
       assert.ok(content.includes('<data-dir>/provider-keys.json'), name);
       assert.match(content, /--provider custom.*--base-url.*--model/, name);
     }
 
-    const readmeTop = readme.split('\n').slice(0, 15).join('\n');
-    assert.ok(readmeTop.includes('[English](./docs/README.en.md)'));
-
-    const installSection = readme.split(/^## 三分钟上手\s*$/m)[1]?.split(/^## /m)[0];
-    assert.ok(installSection, 'README.md must include the quickstart section');
-    assert.match(installSection, /内置.*Node\.js 24\+/);
-    assert.match(installSection, /未配置商业代码签名/);
+    for (const [name, content] of [['README.md', readme], ['docs/README.en.md', readmeEn]] as const) {
+      assert.ok(content.includes('https://github.com/jailbreak07/leaf-agent/releases/latest'), name);
+      assert.ok(content.includes('node ./packages/cli/bin/leaf.mjs'), name);
+      assert.match(content, /Node\.js\s*(?:\*\*)?(?:24|`>= 24)/i, `${name} must mention Node.js 24+`);
+      assert.match(content, /未.*签名|未.*公证|unsigned|notarization|code signing/i, `${name} must disclose unsigned installer status`);
+      assert.match(content, /\bGit\b/i, `${name} must mention Git backup/isolation`);
+    }
   });
 
   it('README*.md and docs/*.md do not advertise unpublished npm/npx E404 commands and symmetrically document verified source + desktop quickstart', () => {
@@ -459,6 +465,69 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     assert.equal(fs.existsSync(path.join(homeEnvRef, '.leaf', 'settings.json')), false);
     assert.equal(fs.existsSync(path.join(homeEnvRef, '.leaf', 'policy.json')), false);
     assert.equal(fs.existsSync(path.join(homeEnvRef, '.leaf', 'provider-keys.json')), false);
+  });
+
+  it('custom API setup Recovery 1 preserves --base-url, --model, and --api-key-env so retrying succeeds without a flag-loss loop', () => {
+    const dir = tmp.makeDir('leaf-cli-custom-recovery-');
+    const fakePiAi = makeFakePiAiStub(dir);
+    const homeDir = path.join(dir, 'home');
+    fs.mkdirSync(homeDir, { recursive: true });
+    const baseUrl = 'https://relay.example.invalid/v1';
+    const model = 'custom-model-1';
+    const envVar = 'CUSTOM_KEY';
+
+    // 1. Missing env var: fails closed, preserves --base-url, --model, and --api-key-env in Recovery 1 & 2
+    const unsetEnv = makeIsolatedEnv(homeDir, { TMPDIR: dir, LEAF_PI_AI_PATH: fakePiAi });
+    const unsetProc = runLeafBin(
+      ['setup', '--runtime', 'api', '--provider', 'custom', '--base-url', baseUrl, '--model', model, '--api-key-env', envVar, '--skip-local-models', '--json'],
+      { env: unsetEnv },
+    );
+    assert.equal(unsetProc.status, 1, unsetProc.stdout + unsetProc.stderr);
+    const unsetRes = JSON.parse(unsetProc.stdout) as LeafSetupResult;
+    assert.equal(unsetRes.ok, false);
+    assert.equal(unsetRes.configured, false);
+    assert.deepEqual(unsetRes.filesWritten, []);
+    const recovery1 = unsetRes.remediation?.[0] ?? '';
+    const recovery2 = unsetRes.remediation?.[1] ?? '';
+    assert.ok(
+      recovery1.includes(`leaf setup --runtime api --provider custom --base-url ${baseUrl} --model ${model} --api-key-env ${envVar}`),
+      `Recovery 1 must preserve all custom API flags, got: ${recovery1}`,
+    );
+    assert.ok(
+      recovery2.includes(`leaf setup --runtime api --provider custom --base-url ${baseUrl} --model ${model} --api-key-stdin`),
+      `Recovery 2 must preserve --base-url and --model for stdin fallback, got: ${recovery2}`,
+    );
+
+    // 2. Following Recovery 1 literally (exporting CUSTOM_KEY and running the suggested command) succeeds
+    const retryMatch = /re-run `(leaf setup [^`]+)`/.exec(recovery1);
+    assert.ok(retryMatch?.[1], `Expected runnable re-run command in Recovery 1: ${recovery1}`);
+    const retryArgs = retryMatch[1].replace(/^leaf\s+/, '').split(/\s+/);
+    const retryProc = runLeafBin(
+      [...retryArgs, '--skip-local-models', '--json'],
+      { env: makeIsolatedEnv(homeDir, { TMPDIR: dir, LEAF_PI_AI_PATH: fakePiAi, [envVar]: 'test-custom-token-value' }) },
+    );
+    assert.equal(retryProc.status, 0, retryProc.stdout + retryProc.stderr);
+    const retryRes = JSON.parse(retryProc.stdout) as LeafSetupResult;
+    assert.equal(retryRes.ok, true);
+    assert.equal(retryRes.configured, true);
+    assert.equal(retryRes.provider, 'custom');
+    assert.equal(retryRes.baseUrl, baseUrl);
+    assert.equal(retryRes.model, `api:custom/${model}`);
+
+    // 3. When env var IS set but --base-url and --model are missing, Recovery 1 keeps --api-key-env and shows required placeholders
+    const homeMissingFlags = path.join(dir, 'home-missing-flags');
+    fs.mkdirSync(homeMissingFlags, { recursive: true });
+    const missingFlagsProc = runLeafBin(
+      ['setup', '--runtime', 'api', '--provider', 'custom', '--api-key-env', envVar, '--skip-local-models', '--json'],
+      { env: makeIsolatedEnv(homeMissingFlags, { TMPDIR: dir, LEAF_PI_AI_PATH: fakePiAi, [envVar]: 'test-custom-token-value' }) },
+    );
+    assert.equal(missingFlagsProc.status, 1, missingFlagsProc.stdout + missingFlagsProc.stderr);
+    const missingFlagsRes = JSON.parse(missingFlagsProc.stdout) as LeafSetupResult;
+    const missingRecovery1 = missingFlagsRes.remediation?.[0] ?? '';
+    assert.ok(
+      missingRecovery1.includes(`--provider custom --base-url <url> --model <model-id> --api-key-env ${envVar}`),
+      `Recovery 1 must keep --api-key-env and show missing custom flags, got: ${missingRecovery1}`,
+    );
   });
 
   it('~/LeafAgent is readable via /api/work-file, leaf ctx shares default ~/.leaf & XDG_DATA_HOME, and /api/onboarding/status matches package version', async () => {

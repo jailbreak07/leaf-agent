@@ -29,17 +29,69 @@ function packFiles(fixtureDir: string, tempDir: string): Set<string> {
   return new Set(manifest!.files.map((entry) => entry.path));
 }
 
-it('npm pack includes the CLI and docs without deployment scripts, credentials or operator files', () => {
+function collectLocalRelativeDocRefs(docRelPath: string): string[] {
+  const absDoc = path.join(REPO_ROOT, docRelPath);
+  const content = fs.readFileSync(absDoc, 'utf8');
+  const docDir = path.dirname(absDoc);
+  const rawTargets: string[] = [];
+
+  for (const match of content.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+    rawTargets.push(match[1]!);
+  }
+  for (const match of content.matchAll(/\b(?:src|srcset|href)=["']([^"']+)["']/gi)) {
+    for (const part of match[1]!.split(',')) {
+      const token = part.trim().split(/\s+/)[0];
+      if (token) rawTargets.push(token);
+    }
+  }
+
+  const resolved = new Set<string>();
+  for (const raw of rawTargets) {
+    const clean = raw.split('#')[0]!.split('?')[0]!.trim();
+    if (!clean || /^(?:https?:|mailto:|tel:|data:|#)/i.test(clean)) continue;
+    const absTarget = path.resolve(docDir, clean);
+    const repoRel = path.relative(REPO_ROOT, absTarget).split(path.sep).join('/');
+    if (!repoRel || repoRel.startsWith('..')) continue;
+    resolved.add(repoRel);
+  }
+  return [...resolved].sort();
+}
+
+it('npm pack includes the CLI, docs, and every local relative asset linked from README.md and docs/README.en.md without deployment scripts, credentials or operator files', () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-pack-'));
   try {
     const fixtureDir = path.join(tempDir, 'fixture');
     fs.mkdirSync(fixtureDir, { recursive: true });
     const actual = packFiles(REPO_ROOT, tempDir);
-    for (const file of ['packages/cli/bin/leaf.mjs', 'packages/cli/bin/ctx.mjs', 'docs/README.en.md',
-      'docs/assets/parallel-work.svg', 'docs/distribution.md',
-      'docs/THIRD_PARTY_NOTICES.md', 'docs/install-skill.md', 'docs/self-hosting.md']) {
+    for (const file of [
+      'packages/cli/bin/leaf.mjs',
+      'packages/cli/bin/ctx.mjs',
+      'README.md',
+      'docs/README.en.md',
+      'docs/THIRD_PARTY_NOTICES.md',
+      'docs/install-skill.md',
+      'docs/self-hosting.md',
+      'docs/assets/workbench-light.webp',
+      'docs/assets/workbench-dark.webp',
+      'docs/assets/context-xray-light.webp',
+      'docs/assets/context-xray-dark.webp',
+      'docs/assets/social-preview-1280x640.png',
+    ]) {
       assert.ok(actual.has(file), `missing ${file}`);
     }
+    assert.equal(actual.has('docs/assets/parallel-work.svg'), false, 'dead parallel-work.svg must not be packed');
+    assert.equal(actual.has('docs/distribution.md'), false, 'removed distribution.md must not be packed');
+
+    let checkedDocRefs = 0;
+    for (const docRel of ['README.md', 'docs/README.en.md'] as const) {
+      for (const targetRel of collectLocalRelativeDocRefs(docRel)) {
+        const absTarget = path.join(REPO_ROOT, targetRel);
+        if (!fs.existsSync(absTarget) || !fs.statSync(absTarget).isFile()) continue;
+        checkedDocRefs += 1;
+        assert.ok(actual.has(targetRel), `npm pack missing ${targetRel} referenced by ${docRel}`);
+      }
+    }
+    assert.ok(checkedDocRefs >= 10, `expected at least 10 relative doc/asset references, checked ${checkedDocRefs}`);
     for (const file of actual) {
       assert.doesNotMatch(file, /(?:^|\/)(?:deploy|host-ops|leaf-ops-lib)(?:\/|$)|(?:^|\/)[^/]*\.env(?:\.|$)|\.(?:key|pem|p12|pfx)$/i);
     }

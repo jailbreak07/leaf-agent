@@ -125,7 +125,7 @@ const families = freezeCatalog([
   },
   {
     kind: 'cli', id: 'pi', label: 'Pi CLI', binaryName: 'pi', binEnvKeys: ['LEAF_PI_BIN', 'LEAF_DELEGATE_PI_BIN', 'OAR_PI_BIN'],
-    scanOrder: 7, authStrategy: 'pi', loginArgs: [], runtimeMode: 'pi', catalogId: 'cli-pi',
+    scanOrder: 7, authStrategy: 'pi', loginArgs: ['auth', 'login'], runtimeMode: 'pi', catalogId: 'cli-pi',
     aliasesByInput: {
       codingCli: ['cli-pi', 'pi', 'pi-cli'],
       turnRuntime: ['pi', 'pi-cli', 'pi-rpc', 'oar-pi'],

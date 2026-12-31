@@ -78,6 +78,8 @@ fs.writeFileSync(path.join(output, 'latest.json'), `${JSON.stringify(latest, nul
 // Keep the guide out of the uploaded assets and use the exact names in this tag's checksum list.
 const dmg = path.basename(platforms['macos-arm64'].url);
 const exe = path.basename(platforms['windows-x64'].url);
+const deb = path.basename(platforms['linux-x64-deb'].url);
+const appImage = path.basename(platforms['linux-x64-appimage'].url);
 const guide = `## 首次打开说明 / First-Launch Unsigned App Guide
 
 请把安装包和 [SHA256SUMS.txt](${releases}/download/${tag}/SHA256SUMS.txt) 下载到同一目录，在该目录中执行对应的校验命令。仅在信任来源且校验通过后继续。
@@ -108,6 +110,37 @@ $file = '${exe}'
 校验显示 \`True\` 后，打开安装包。如弹出 Microsoft Defender SmartScreen 提示，点击 **「更多信息（More info）」** → **「仍要运行（Run anyway）」**。
 
 If PowerShell returns \`True\`, open the installer. If SmartScreen appears, choose **More info** → **Run anyway**.
+
+### Linux x64 · \`.deb\` / \`.AppImage\`
+
+Ubuntu / Debian 优先使用 \`.deb\`；其他发行版可使用 \`.AppImage\`。下载对应安装包和 \`SHA256SUMS.txt\` 后在同一目录执行校验：
+
+Prefer \`.deb\` on Ubuntu / Debian, or use \`.AppImage\` on other distributions. Verify the downloaded file against \`SHA256SUMS.txt\`:
+
+\`\`\`bash
+# .deb (Ubuntu / Debian)
+grep -F '  ${deb}' SHA256SUMS.txt | sha256sum -c -
+
+# .AppImage (other Linux distros)
+grep -F '  ${appImage}' SHA256SUMS.txt | sha256sum -c -
+\`\`\`
+
+校验显示 \`OK\` 后安装或启动：
+
+After you see \`OK\`, install or launch:
+
+\`\`\`bash
+# .deb
+sudo apt install "./${deb}"
+
+# .AppImage
+chmod +x "${appImage}"
+"./${appImage}"
+\`\`\`
+
+若在 Ubuntu 24.04 等未预装 FUSE 2 的系统上运行 \`.AppImage\` 提示缺少 \`libfuse.so.2\`，可安装 \`libfuse2t64\`，或使用 \`"./${appImage}" --appimage-extract-and-run\` 启动。
+
+If \`.AppImage\` reports missing \`libfuse.so.2\` on Ubuntu 24.04 or similar systems without FUSE 2, install \`libfuse2t64\` or run \`"./${appImage}" --appimage-extract-and-run\`.
 
 ---
 

@@ -148,11 +148,16 @@ describe('Desktop GitHub releases', () => {
     assert.match(guide, /SmartScreen.*更多信息（More info）.*仍要运行（Run anyway）/);
     assert.match(guide, /Get-FileHash -Algorithm SHA256/);
     assert.match(guide, /shasum -a 256 -c -/);
+    assert.match(guide, /sha256sum -c -/);
+    assert.match(guide, /sudo apt install/);
+    assert.match(guide, /chmod \+x/);
+    assert.match(guide, /libfuse2t64/);
+    assert.match(guide, /--appimage-extract-and-run/);
     const files = ['SHA256SUMS.txt', 'latest.json', 'release-notes.md'];
     const sums = [];
     for (const [, platform, arch, suffix, target] of formats) {
       const name = `Leaf-Agent-${version}-${build.buildSha}-${target}`;
-      if (platform !== 'linux') assert.ok(guide.includes(name));
+      assert.ok(guide.includes(name), `release-notes.md must include ${name}`);
       files.push(name);
       assert.equal(fs.readFileSync(path.join(output, name), 'utf8'), suffix);
       const sha256 = createHash('sha256').update(suffix).digest('hex');

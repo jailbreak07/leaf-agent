@@ -180,6 +180,9 @@ export async function evaluateStagedReadiness(params: {
       effectiveRuntime: plan.effectiveRuntime,
       provider: plan.effectiveRuntime === 'api' ? plan.providerLabel : null,
       apiKeyEnv: opts.apiKeyEnv ?? plan.apiKeyEnvWritten,
+      baseUrl: preflight.normalizedBaseUrl ?? plan.persistedBaseUrl,
+      model: nonEmpty(opts.model) ?? plan.nodeModel,
+      apiMode: opts.apiMode,
       env,
       platform,
     });

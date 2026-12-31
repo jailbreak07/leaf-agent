@@ -21,7 +21,7 @@ body:
     attributes:
       label: OS & Leaf version
       description: Operating system, architecture, and Leaf version or commit (plus `node -v` if running from source).
-      placeholder: "e.g. macOS 15.4 arm64, v0.1.5 (or Ubuntu 24.04 x64, Node v24.x)"
+      placeholder: "e.g. macOS 15.4 arm64, v0.1.6 (or Ubuntu 24.04 x64, Node v24.x)"
     validations:
       required: true
   - type: input

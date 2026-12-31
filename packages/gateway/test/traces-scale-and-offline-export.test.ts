@@ -1034,7 +1034,11 @@ describe('Traces bounded pagination, streaming export, offline viewer, and proxy
       const worldHtml = offlineVm.byId.get('detail')!.innerHTML;
       assert.ok(worldHtml.includes('HANDOFF_BODY_3'), 'world tab must show handoff');
       assert.ok(worldHtml.includes('[world]'), 'world tab must show the folded world snapshot');
-      assert.doesNotMatch(worldHtml, /SYSTEM_PROMPT_3|\[memory\]|HISTORY_MSG_3/, 'world tab must filter scope and input sections');
+      assert.ok(worldHtml.includes('data-compare-card'), 'world tab must render adjacent-turn diff card');
+      assert.ok(worldHtml.includes('diff-del') && worldHtml.includes('HANDOFF_BODY_2'), 'world tab diff must show removed previous handoff line');
+      assert.ok(worldHtml.includes('diff-add') && worldHtml.includes('HANDOFF_BODY_3'), 'world tab diff must show added current handoff line');
+      assert.doesNotMatch(worldHtml, /HISTORY_MSG_3/, 'world tab must filter unrelated input history');
+      assert.doesNotMatch(worldHtml, /data-diff-layer="memory"/, 'unchanged published memory layer must not emit a noisy diff block');
 
       // Toolbar filter: handoff (2 of 3 turns)
       offlineVm.filterButtons[1]!.click();
@@ -2766,5 +2770,153 @@ describe('Traces index query plans, bounded actor directories, and export backpr
     const actorPayload = (await actorRes.json()) as { turns: TraceTurn[] };
     assert.equal(actorPayload.turns.length, 1);
     assert.equal(String(actorPayload.turns[0]!.manifest.requests[0]!.steps[1]?.output), 'normal-step-output');
+  });
+
+  it('lazy-loads previous turn in /traces world tab and renders escaped line-by-line diffs with collapsed hunks online and offline', async (t) => {
+    const baseTs = 1_798_800_000_000;
+    const sharedLines = Array.from({ length: 12 }, (_, idx) => `shared-context-line-${String(idx + 1).padStart(2, '0')}`).join('\n');
+    const stack = await startGatewayStack({
+      prefix: 'leaf-traces-world-diff-',
+      seed(db, paths) {
+        db.raw.prepare(
+          `INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', 'Master', 'idle', ?)`,
+        ).run(baseTs);
+
+        seedTracedTurn(db, paths.tracesDir, {
+          index: 1,
+          actorId: 'agent1',
+          actorName: 'Master',
+          issueId: null,
+          hasHandoff: false,
+          withAnnotation: false,
+          createdAt: baseTs + 1000,
+          configureRequest(req) {
+            req.systemPrompt = `SYS_HEADER\n${sharedLines}\nSYS_RULE_OLD`;
+            req.memories.block = 'MEM_KEEP\nMEM_OLD_RULE';
+            req.worldSnapshot = '<world>WORLD_SNAPSHOT_1</world>';
+            req.compactHandoff = null;
+            req.embeds = [{
+              id: 'note-1',
+              kind: 'note',
+              original: '![[note-1]]',
+              expanded: 'EMBED_BEFORE_LINE',
+              stats: {
+                references: [], expandedCount: 1, truncatedCount: 0, skippedBudgetCount: 0,
+                deduplicatedCount: 0, expiredToolCount: 0, totalExpandedBytes: 17,
+              },
+            }];
+            req.sizes.world = { chars: req.worldSnapshot.length, estimatedTokens: 8 };
+          },
+        });
+
+        seedTracedTurn(db, paths.tracesDir, {
+          index: 2,
+          actorId: 'agent1',
+          actorName: 'Master',
+          issueId: null,
+          hasHandoff: true,
+          withAnnotation: false,
+          createdAt: baseTs + 2000,
+          configureRequest(req) {
+            req.systemPrompt = `SYS_HEADER\n${sharedLines}\nSYS_RULE_NEW`;
+            req.memories.block = 'MEM_KEEP\nMEM_NEW_RULE';
+            req.worldSnapshot = '<world>WORLD_SNAPSHOT_2</world>';
+            req.compactHandoff = 'HANDOFF_LINE_1\n<img src=x onerror=alert(1)>';
+            req.embeds = [{
+              id: 'note-1',
+              kind: 'note',
+              original: '![[note-1]]',
+              expanded: 'EMBED_AFTER_LINE',
+              stats: {
+                references: [], expandedCount: 1, truncatedCount: 0, skippedBudgetCount: 0,
+                deduplicatedCount: 0, expiredToolCount: 0, totalExpandedBytes: 16,
+              },
+            }];
+            req.sizes.world = { chars: req.worldSnapshot.length, estimatedTokens: 8 };
+          },
+        });
+      },
+    });
+    t.after(stack.cleanup);
+
+    // 1. Live /traces lazy-loads previous turn detail when switching to the world tab
+    const liveHtml = await (await fetch(`${stack.baseUrl}/traces`)).text();
+    assert.doesNotMatch(liveHtml, /border-left\s*:\s*[2-9]\d*px/i, 'diff styles must not use thick border-left');
+    assert.ok(contrastRatio('#114a35', '#e3f3ea') >= 4.5, 'light diff-add contrast must be >=4.5:1');
+    assert.ok(contrastRatio('#7d2318', '#fbe8e4') >= 4.5, 'light diff-del contrast must be >=4.5:1');
+    assert.ok(contrastRatio('#a9e5cd', '#1d352d') >= 4.5, 'dark diff-add contrast must be >=4.5:1');
+    assert.ok(contrastRatio('#f6b8ac', '#3e2420') >= 4.5, 'dark diff-del contrast must be >=4.5:1');
+
+    const requestedUrls: string[] = [];
+    const liveVm = runTracesScriptInVm(liveHtml, {
+      origin: stack.baseUrl,
+      href: `${stack.baseUrl}/traces`,
+      fetchImpl: async (rawUrl: string | URL) => {
+        const fullUrl = new URL(String(rawUrl), stack.baseUrl);
+        requestedUrls.push(fullUrl.pathname + fullUrl.search);
+        const resp = await fetch(fullUrl);
+        const body = await resp.text();
+        return { ok: resp.ok, status: resp.status, text: async () => body, json: async () => JSON.parse(body) };
+      },
+    });
+
+    await waitForCondition(() => liveVm.byId.get('detail')!.innerHTML.includes('WORLD_SNAPSHOT_2'));
+    assert.equal(
+      requestedUrls.some((u) => u.includes('/api/traces/turns/msg-trace-0001')),
+      false,
+      'previous turn must stay lazy until world tab is opened',
+    );
+
+    const worldTab = liveVm.byId.get('detail')!.querySelectorAll('button[data-tab]').find((tab) => tab.dataset.tab === 'world');
+    assert.ok(worldTab);
+    worldTab!.click();
+    await waitForCondition(() => liveVm.byId.get('detail')!.innerHTML.includes('WORLD_SNAPSHOT_1'));
+
+    assert.equal(
+      requestedUrls.filter((u) => u === '/api/traces/turns/msg-trace-0001').length,
+      1,
+      'clicking world tab must lazy-load previous turn detail exactly once',
+    );
+    const liveDiffHtml = liveVm.byId.get('detail')!.innerHTML;
+    assert.ok(liveDiffHtml.includes('data-compare-card'));
+    assert.ok(liveDiffHtml.includes('31 → 31 字符 (0)') && liveDiffHtml.includes('内容已变'), 'equal-length world change must be flagged');
+    assert.ok(liveDiffHtml.includes('<div class="diff-line diff-del"><i>-</i><span>&lt;world&gt;WORLD_SNAPSHOT_1&lt;/world&gt;</span></div>'));
+    assert.ok(liveDiffHtml.includes('<div class="diff-line diff-add"><i>+</i><span>&lt;world&gt;WORLD_SNAPSHOT_2&lt;/world&gt;</span></div>'));
+    assert.ok(liveDiffHtml.includes('data-diff-layer="handoff"') && liveDiffHtml.includes('&lt;img src=x onerror=alert(1)&gt;'));
+    assert.equal(liveDiffHtml.includes('<img src=x onerror=alert(1)>'), false, 'diff lines must be HTML-escaped');
+    assert.ok(liveDiffHtml.includes('data-diff-layer="memory"') && liveDiffHtml.includes('MEM_OLD_RULE') && liveDiffHtml.includes('MEM_NEW_RULE'));
+    assert.ok(liveDiffHtml.includes('data-diff-layer="system"') && liveDiffHtml.includes('SYS_RULE_OLD') && liveDiffHtml.includes('SYS_RULE_NEW'));
+    assert.ok(liveDiffHtml.includes('diff-hunk') && liveDiffHtml.includes('折叠 11 行未变内容'), 'unchanged context lines must collapse into a hunk');
+    assert.ok(liveDiffHtml.includes('data-diff-layer="embed"') && liveDiffHtml.includes('EMBED_BEFORE_LINE') && liveDiffHtml.includes('EMBED_AFTER_LINE'));
+
+    // Switching away and back to world tab must reuse detailCache with zero additional fetches
+    const allTab = liveVm.byId.get('detail')!.querySelectorAll('button[data-tab]').find((tab) => tab.dataset.tab === 'all');
+    allTab!.click();
+    await liveVm.flush();
+    const worldTabAgain = liveVm.byId.get('detail')!.querySelectorAll('button[data-tab]').find((tab) => tab.dataset.tab === 'world');
+    worldTabAgain!.click();
+    await liveVm.flush();
+    assert.equal(requestedUrls.filter((u) => u === '/api/traces/turns/msg-trace-0001').length, 1);
+
+    // 2. Offline exported HTML renders the same textual diff from INITIAL with 0 fetch() calls
+    const offlineHtml = await (await fetch(`${stack.baseUrl}/api/traces/export?format=html`)).text();
+    let offlineFetches = 0;
+    const offlineVm = runTracesScriptInVm(offlineHtml, {
+      fetchImpl: async () => {
+        offlineFetches += 1;
+        throw new Error('offline export must never fetch');
+      },
+    });
+    await offlineVm.flush();
+    const offlineWorldTab = offlineVm.byId.get('detail')!.querySelectorAll('button[data-tab]').find((tab) => tab.dataset.tab === 'world');
+    assert.ok(offlineWorldTab);
+    offlineWorldTab!.click();
+    await offlineVm.flush();
+    assert.equal(offlineFetches, 0);
+    const offlineDiffHtml = offlineVm.byId.get('detail')!.innerHTML;
+    assert.ok(offlineDiffHtml.includes('&lt;world&gt;WORLD_SNAPSHOT_1&lt;/world&gt;'));
+    assert.ok(offlineDiffHtml.includes('&lt;world&gt;WORLD_SNAPSHOT_2&lt;/world&gt;'));
+    assert.ok(offlineDiffHtml.includes('折叠 11 行未变内容'));
+    assert.ok(offlineDiffHtml.includes('&lt;img src=x onerror=alert(1)&gt;'));
   });
 });

@@ -76,8 +76,8 @@ conversion.
 > Copyright 2026 Botiverse
 >
 > This product is licensed under the Apache License, Version 2.0 (see LICENSE).
-> Third-party brand asset attributions bundled in packages/oar/assets/brands/
-> are documented in packages/oar/assets/brands/NOTICE.md.
+> Third-party brand asset attributions bundled in node_modules/@botiverse/oar/assets/brands/
+> are documented in node_modules/@botiverse/oar/assets/brands/NOTICE.md.
 
 ### Web Console & Desktop UI (`apps/console`)
 

@@ -60,7 +60,6 @@ try {
     'README.md',
     'docs/README.en.md',
     'docs/THIRD_PARTY_NOTICES.md',
-    'docs/distribution.md',
     'docs/self-hosting.md',
     'docs/install-skill.md',
     'docs/install-skill.en.md',

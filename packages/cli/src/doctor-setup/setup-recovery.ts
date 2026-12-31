@@ -229,6 +229,41 @@ export function reconcileRolledBackDoctorReport(
   };
 }
 
+function formatShellArg(value: string, platform: NodeJS.Platform): string {
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(value)) return value;
+  if (platform === 'win32') return `'${value.replace(/'/g, "''")}'`;
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function buildApiRecoveryFlags(params: {
+  readonly provider: string | null;
+  readonly baseUrl?: string | null;
+  readonly model?: string | null;
+  readonly apiMode?: string | null;
+  readonly platform: NodeJS.Platform;
+  readonly includeCustomPlaceholders: boolean;
+}): string {
+  const parts: string[] = [];
+  if (params.provider) parts.push(`--provider ${params.provider}`);
+  const cleanBaseUrl = nonEmpty(params.baseUrl);
+  if (cleanBaseUrl) {
+    parts.push(`--base-url ${formatShellArg(redactSecrets(cleanBaseUrl), params.platform)}`);
+  } else if (params.includeCustomPlaceholders && params.provider === 'custom') {
+    parts.push('--base-url <url>');
+  }
+  const cleanModel = nonEmpty(params.model);
+  if (cleanModel) {
+    parts.push(`--model ${formatShellArg(cleanModel, params.platform)}`);
+  } else if (params.includeCustomPlaceholders && params.provider === 'custom') {
+    parts.push('--model <model-id>');
+  }
+  const cleanApiMode = nonEmpty(params.apiMode);
+  if (cleanApiMode) {
+    parts.push(`--api-mode ${cleanApiMode}`);
+  }
+  return parts.length > 0 ? ` ${parts.join(' ')}` : '';
+}
+
 export function setupRecoveryGuidance(
   doctor: LeafDoctorReport,
   context: {
@@ -236,13 +271,23 @@ export function setupRecoveryGuidance(
     readonly effectiveRuntime: string | null;
     readonly provider: string | null;
     readonly apiKeyEnv?: string;
+    readonly baseUrl?: string | null;
+    readonly model?: string | null;
+    readonly apiMode?: string | null;
     readonly env: NodeJS.ProcessEnv;
     readonly platform: NodeJS.Platform;
   },
 ): Pick<LeafSetupResult, 'hint' | 'remediation'> | undefined {
-  const { runtimeChoice, effectiveRuntime, provider, apiKeyEnv, env, platform } = context;
+  const { runtimeChoice, effectiveRuntime, provider, apiKeyEnv, baseUrl, model, apiMode, env, platform } = context;
   if (effectiveRuntime === 'api' || runtimeChoice === 'api') {
-    const providerFlag = provider ? ` --provider ${provider}` : '';
+    const apiFlags = buildApiRecoveryFlags({
+      provider,
+      baseUrl,
+      model,
+      apiMode,
+      platform,
+      includeCustomPlaceholders: true,
+    });
     if (apiKeyEnv && !nonEmpty(env[apiKeyEnv])) {
       const exportCmd =
         platform === 'win32'
@@ -251,15 +296,16 @@ export function setupRecoveryGuidance(
       return {
         hint: `Environment variable ${apiKeyEnv} is not set; API configuration was not saved. Set it and retry, or store a key with --api-key-stdin or the web setup wizard.`,
         remediation: [
-          `Set \`${exportCmd}\`, then re-run \`leaf setup --runtime api${providerFlag} --api-key-env ${apiKeyEnv}\``,
-          `Save the key via stdin (\`${apiKeyPipe(platform)} leaf setup --runtime api${providerFlag} --api-key-stdin\`), or run \`leaf up\` to configure it in the web setup wizard`,
+          `Set \`${exportCmd}\`, then re-run \`leaf setup --runtime api${apiFlags} --api-key-env ${apiKeyEnv}\``,
+          `Save the key via stdin (\`${apiKeyPipe(platform)} leaf setup --runtime api${apiFlags} --api-key-stdin\`), or run \`leaf up\` to configure it in the web setup wizard`,
         ],
       };
     }
+    const envFlag = apiKeyEnv ? ` --api-key-env ${apiKeyEnv}` : '';
     return {
       hint: 'API runtime configuration is not ready; no configuration files were written. Fix the missing options or credentials shown above and retry, or run `leaf up` to configure it in the web setup wizard.',
       remediation: [
-        `Supply the required API options or credentials and re-run \`leaf setup --runtime api${providerFlag}\``,
+        `Supply the required API options or credentials and re-run \`leaf setup --runtime api${apiFlags}${envFlag}\``,
         'Or run `leaf up` to save your API key and finish setup in the web setup wizard',
       ],
     };
