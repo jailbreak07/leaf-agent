@@ -224,7 +224,12 @@ async function attachRetainedNative(
   if (typeof prompt !== 'string' || !prompt) return;
   try {
     const row = db.prepare(`SELECT
-        coalesce(json_extract(meta,'$.agySessionId'),json_extract(meta,'$.externalSessionId'),json_extract(meta,'$.conversationId'),json_extract(meta,'$.usageOwnerSessionId')) AS sessionId,
+        coalesce(
+          nullif(trim(json_extract(meta,'$.agySessionId')),''),
+          nullif(trim(json_extract(meta,'$.externalSessionId')),''),
+          nullif(trim(json_extract(meta,'$.conversationId')),''),
+          nullif(trim(json_extract(meta,'$.usageOwnerSessionId')),'')
+        ) AS sessionId,
         coalesce(json_extract(meta,'$.continuationKey'),json_extract(meta,'$.delegateProvider'),
           CASE WHEN json_type(meta,'$.agySessionId')='text' OR instr(coalesce(json_extract(meta,'$.runtimeMode'),''),'agy')>0 THEN 'agy' END,
           json_extract(meta,'$.engine'),json_extract(meta,'$.driverId')) AS provider,

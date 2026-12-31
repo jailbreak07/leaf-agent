@@ -247,11 +247,14 @@ function renderOutput(req,nativeOutput){
   return '<section class="flow-output" data-flow-output><h3>Output <small>'+(replies?'实际交付与回合摘要':'模型返回')+'</small>'+(req?'<button type="button" class="jump" data-jump="input">回到 Input ↑</button>':'')+'</h3>'+
     (replies+model||'<span class="flow-note">未记录文本回复</span>')+'</section>';
 }
+function nativeHost(reqs){
+  return reqs.findLast(r=>r.mode==='cli'&&r.harness?.records?.length)||reqs.at(-1);
+}
 function renderFlow(reqs){
   const out=[];
   const last=reqs.at(-1);
-  const cliHost=reqs.findLast(r=>r.mode==='cli'&&r.harness?.records?.length)||last;
-  const native=cliHost.mode==='cli'?nativeSlice(cliHost):null;
+  const cliHost=nativeHost(reqs);
+  const native=cliHost?.mode==='cli'?nativeSlice(cliHost):null;
   const reading=native&&nativeInput(cliHost,native);
   const sources={'agy-full':'agy · transcript_full.jsonl',agy:'agy · transcript.jsonl',codex:'Codex · rollout',pi:'Pi · 会话 JSONL',claude:'Claude · 会话 JSONL'};
   const source=reading?(sources[native.source]||'会话 JSONL')+' · '+reading.round+' 轮'
@@ -305,8 +308,9 @@ function bindFlow(root,reqs){
     el.ontoggle=()=>{
       const pre=el.querySelector('pre');
       if(el.open&&!pre.textContent){
-        const index=activeReqIdx<0?reqs.length-1:activeReqIdx;
-        const slice=nativeSlice(reqs[index]);
+        const scoped=activeReqIdx>=0&&reqs[activeReqIdx]?[reqs[activeReqIdx]]:reqs;
+        const host=nativeHost(scoped);
+        const slice=host?.mode==='cli'?nativeSlice(host):null;
         pre.textContent=(slice?.records||[]).map(record=>JSON.stringify(record)).join('\n');
       }
     };

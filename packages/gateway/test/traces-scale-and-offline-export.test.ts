@@ -70,11 +70,13 @@ interface FakeElement {
   attributes: Record<string, string>;
   style: Record<string, string>;
   disabled: boolean;
+  open: boolean;
   value: string;
   href: string;
   download: string;
   onclick: (() => unknown) | null;
   onchange: (() => unknown) | null;
+  ontoggle: (() => unknown) | null;
   getAttribute: (name: string) => string | null;
   setAttribute: (name: string, value: string) => void;
   removeAttribute: (name: string) => void;
@@ -87,6 +89,7 @@ interface FakeElement {
   };
   innerHTML: string;
   textContent: string;
+  querySelector: (selector: string) => FakeElement | null;
   querySelectorAll: (selector: string) => FakeElement[];
   click: () => void;
 }
@@ -123,11 +126,13 @@ function createFakeElement(
     attributes,
     style: {},
     disabled: false,
+    open: false,
     value: '',
     href: attributes.href ?? '',
     download: '',
     onclick: null,
     onchange: null,
+    ontoggle: null,
     getAttribute(name: string) {
       if (name.startsWith('data-')) return el.dataset[name.slice(5)] ?? attributes[name] ?? null;
       return Object.prototype.hasOwnProperty.call(attributes, name) ? attributes[name]! : null;
@@ -145,6 +150,9 @@ function createFakeElement(
     classList: createClassList(opts.classes),
     innerHTML: '',
     textContent: '',
+    querySelector(selector: string) {
+      return el.querySelectorAll(selector)[0] ?? null;
+    },
     querySelectorAll(selector: string) {
       if (selector === '.turn') {
         const matches = [...el.innerHTML.matchAll(/class="turn([^"]*)"\s+data-id="([^"]+)"/g)];
@@ -163,6 +171,16 @@ function createFakeElement(
       if (selector === 'button[data-req]') {
         return [...el.innerHTML.matchAll(/<button type="button" data-req="([^"]+)"/g)]
           .map((m) => createFakeElement('button', { dataset: { req: m[1]! } }));
+      }
+      if (selector === 'details[data-native]') {
+        const count = (el.innerHTML.match(/<details\b[^>]*\bdata-native\b/g) || []).length;
+        return Array.from({ length: count }, () => {
+          const pre = createFakeElement('pre');
+          const details = createFakeElement('details', { dataset: { native: '' } });
+          details.querySelector = (childSel: string) => (childSel === 'pre' ? pre : null);
+          details.querySelectorAll = (childSel: string) => (childSel === 'pre' ? [pre] : []);
+          return details;
+        });
       }
       return [];
     },
@@ -218,6 +236,7 @@ function runTracesScriptInVm(
   const detailEl = byId.get('detail')!;
   const detailTabCache: { html: string; items: FakeElement[] } = { html: '', items: [] };
   const detailReqCache: { html: string; items: FakeElement[] } = { html: '', items: [] };
+  const detailNativeCache: { html: string; items: FakeElement[] } = { html: '', items: [] };
   const detailOrigQueryAll = detailEl.querySelectorAll.bind(detailEl);
   detailEl.querySelectorAll = (selector: string) => {
     if (selector === 'button[data-tab]') {
@@ -233,6 +252,13 @@ function runTracesScriptInVm(
         detailReqCache.items = detailOrigQueryAll(selector);
       }
       return detailReqCache.items;
+    }
+    if (selector === 'details[data-native]') {
+      if (detailNativeCache.html !== detailEl.innerHTML) {
+        detailNativeCache.html = detailEl.innerHTML;
+        detailNativeCache.items = detailOrigQueryAll(selector);
+      }
+      return detailNativeCache.items;
     }
     return detailOrigQueryAll(selector);
   };
@@ -3142,4 +3168,112 @@ describe('owner timeline from native session files and sealed manifests', () => 
       assert.equal(fallback.sessionHistory?.length, 12);
     });
   }
+
+  it('recovers full session history and retained native JSONL for a compactedInTurn turn carrying only usageOwnerSessionId', async t => {
+    const stack = await startGatewayStack({ prefix: 'leaf-native-compacted-turn-' });
+    t.after(stack.cleanup);
+    const f = await seedTranscriptSession(stack, 'agy', false, true);
+    const targetMsgId = 'msg-' + f.sid + '-13';
+    stack.db.raw.prepare(`UPDATE messages_meta SET meta=json_set(
+      json_remove(meta,'$.agySessionId','$.externalSessionId','$.conversationId'),
+      '$.compactedInTurn', json('true'),
+      '$.usageOwnerSessionId', ?
+    ) WHERE id=?`).run(f.sid, targetMsgId);
+
+    const detail = await (await fetch(stack.baseUrl + '/api/traces/turns/inbox:' + f.seq + f.query)).json() as TraceTurn;
+    assert.equal(detail.messageId, targetMsgId);
+    assert.equal(detail.sessionHistory?.length, 12);
+    assert.equal(detail.sessionIncomplete, undefined);
+    assert.equal(detail.manifest.requests[0]!.inheritedFrom?.messageId, 'msg-' + f.sid + '-1');
+    assert.ok(detail.manifest.requests[0]!.harness?.records?.length, 'retained native JSONL recovered via usageOwnerSessionId');
+
+    const url = stack.baseUrl + '/traces' + f.query;
+    const html = await (await fetch(url)).text();
+    const view = runTracesScriptInVm(html, {
+      origin: stack.baseUrl, href: url, search: f.query,
+      fetchImpl: raw => fetch(new URL(String(raw), stack.baseUrl)),
+    });
+    const panel = view.byId.get('detail')!;
+    await waitForCondition(() => panel.innerHTML.includes('data-flow-output'));
+    const head = panel.innerHTML.indexOf('data-flow-input');
+    const end = panel.innerHTML.indexOf('data-flow-output');
+    assert.ok(head >= 0 && end > head);
+    const input = panel.innerHTML.slice(head, end);
+    assert.ok(input.includes(f.rawMarker), 'native system header must render inside unified Input');
+    for (let i = 0; i < 13; i += 1) {
+      assert.ok(input.includes(f.tasks[i]!), 'compacted turn must retain uncompressed round ' + (i + 1));
+    }
+    assert.equal(input.includes(f.tasks[13]!), false, 'later round after commit must be excluded');
+    assert.ok(panel.innerHTML.includes('data-native'));
+    const published = await (await fetch(stack.baseUrl + '/api/traces/export?format=html&profile=published&issue=' + f.active)).text();
+    assert.equal(published.includes(f.rawMarker), false, 'published export must strip raw harness records');
+  });
+
+  it('renders native session JSONL from the cliHost request when the turn ends with a kind=steer request', async t => {
+    const stack = await startGatewayStack({ prefix: 'leaf-native-steer-tail-' });
+    t.after(stack.cleanup);
+    const f = await seedTranscriptSession(stack, 'agy', true);
+    const targetMsgId = 'msg-' + f.sid + '-13';
+    const baseDetail = await (await fetch(stack.baseUrl + '/api/traces/turns/' + targetMsgId)).json() as TraceTurn;
+    const baseReq = baseDetail.manifest.requests[0]!;
+    assert.ok(baseReq.harness?.records?.length, 'seeded turn must carry harness records');
+
+    // Replace round 13 manifest with a 2-request turn: [resume(with harness), steer(without harness)].
+    const steerManifest: TurnContextManifest = {
+      version: 1,
+      requests: [
+        baseReq,
+        {
+          mode: 'cli',
+          kind: 'steer',
+          model: baseReq.model,
+          at: baseReq.at + 5_000,
+          systemPrompt: null,
+          memories: { block: null, included: [], excluded: [] },
+          compactHandoff: null,
+          worldSnapshot: null,
+          embeds: [],
+          historyAndTools: { messages: [{ role: 'user', content: '补充确认：请把最终摘要写清楚。' }] },
+          steps: [],
+          response: '收到，已完成补充确认。',
+          sizes: baseReq.sizes,
+        },
+      ],
+    };
+    const manifestBlob = writeTraceBlobAtomic(stack.tracesDir, Buffer.from(JSON.stringify(steerManifest), 'utf8'));
+    stack.db.raw.prepare(`UPDATE messages_meta SET meta=json_set(
+      meta,
+      '$.contextManifestCasSha256', ?,
+      '$.contextSummary.requestCount', 2
+    ) WHERE id=?`).run(manifestBlob.sha256, targetMsgId);
+    stack.db.raw.prepare('INSERT OR IGNORE INTO trace_context_refs (message_id, sha256) VALUES (?, ?)').run(targetMsgId, manifestBlob.sha256);
+
+    const url = stack.baseUrl + '/traces' + f.query;
+    const html = await (await fetch(url)).text();
+    const view = runTracesScriptInVm(html, {
+      origin: stack.baseUrl, href: url, search: f.query,
+      fetchImpl: raw => fetch(new URL(String(raw), stack.baseUrl)),
+    });
+    const panel = view.byId.get('detail')!;
+    await waitForCondition(() => panel.innerHTML.includes('data-flow-output'));
+    const head = panel.innerHTML.indexOf('data-flow-input');
+    const end = panel.innerHTML.indexOf('data-flow-output');
+    assert.ok(head >= 0 && end > head);
+    const input = panel.innerHTML.slice(head, end);
+    assert.ok(input.includes('agy · transcript_full.jsonl'), 'renderFlow must use native JSONL from cliHost');
+    assert.ok(input.includes(f.rawMarker), 'native system marker must appear inside unified Input');
+    for (let i = 0; i < 13; i += 1) {
+      assert.ok(input.includes(f.tasks[i]!), 'unified Input must keep round ' + (i + 1));
+    }
+    assert.equal(input.includes(f.tasks[13]!), false);
+    assert.ok(panel.innerHTML.includes('data-native'), 'raw native JSONL drawer must render');
+
+    const nativeDrawer = panel.querySelectorAll('details[data-native]')[0];
+    assert.ok(nativeDrawer, 'expected details[data-native] element');
+    nativeDrawer!.open = true;
+    nativeDrawer!.ontoggle?.();
+    const rawJsonl = nativeDrawer!.querySelector('pre')!.textContent;
+    assert.ok(rawJsonl.includes(f.rawMarker), 'expanding raw JSONL drawer must populate records from cliHost');
+    assert.ok(rawJsonl.includes(f.tasks[0]!) && rawJsonl.includes(f.tasks[12]!), 'raw JSONL drawer must include full stitched session');
+  });
 });

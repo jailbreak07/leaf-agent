@@ -493,4 +493,142 @@ describe('trace-ro inherited prefix sizing and multi-step overview accounting', 
     fs.copyFileSync(path.join(tracesDir, tampered.sha256.slice(0, 2), `${tampered.sha256}.zst`), corruptPath);
     await assert.rejects(() => readTraceTurn(db.raw, tracesDir, header), TraceUnavailableError);
   });
+
+  it('recovers prior CLI session turns and retained native JSONL when compactedInTurn leaves only usageOwnerSessionId', async (t) => {
+    const { db, tracesDir, cleanup } = makeTestTraceDb();
+    t.after(cleanup);
+    db.raw.exec(`INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('root', 'root', 'Root', 'idle', 10)`);
+
+    const empty = { chars: 0, estimatedTokens: 0 };
+    const sizes: ContextSizes = { system: empty, memory: empty, handoff: empty, world: empty, embed: empty, history: empty };
+    const systemPrompt = '<leaf-system-context>session rules</leaf-system-context>';
+    const sid = 'sess-compacted-owner';
+
+    persistManifestRow(db, tracesDir, {
+      messageId: 'msg-compact-1',
+      actorId: 'root',
+      turnId: 'turn-compact-1',
+      createdAt: 1000,
+      sizes,
+      mode: 'cli',
+      requestCount: 1,
+      externalSessionId: sid,
+      manifest: {
+        version: 1,
+        requests: [{
+          mode: 'cli', kind: 'main', model: 'cli-test', at: 1000,
+          systemPrompt,
+          memories: { block: null, included: [], excluded: [] },
+          compactHandoff: null, worldSnapshot: null, embeds: [], sizes,
+          historyAndTools: { messages: [{ role: 'user', content: systemPrompt + '\nround-1 input' }] },
+          steps: [{ kind: 'tool', toolName: 'bash', input: { cmd: 'echo r1' }, output: 'r1-out', status: 'done' }],
+          response: 'round-1 reply',
+        }],
+      },
+    });
+    db.raw.exec(`UPDATE messages_meta SET meta=json_set(json_remove(meta,'$.externalSessionId'),'$.agySessionId','${sid}') WHERE id='msg-compact-1'`);
+
+    persistManifestRow(db, tracesDir, {
+      messageId: 'msg-compact-2',
+      actorId: 'root',
+      turnId: 'turn-compact-2',
+      createdAt: 2000,
+      sizes,
+      mode: 'cli',
+      requestCount: 1,
+      externalSessionId: sid,
+      manifest: {
+        version: 1,
+        requests: [{
+          mode: 'cli', kind: 'resume', model: 'cli-test', at: 2000,
+          systemPrompt: null,
+          memories: { block: null, included: [], excluded: [] },
+          compactHandoff: null, worldSnapshot: null, embeds: [], sizes,
+          historyAndTools: { messages: [{ role: 'user', content: 'round-2 input' }] },
+          steps: [{ kind: 'tool', toolName: 'bash', input: { cmd: 'echo r2' }, output: 'r2-out', status: 'done' }],
+          response: 'round-2 reply',
+        }],
+      },
+    });
+
+    persistManifestRow(db, tracesDir, {
+      messageId: 'msg-compact-3',
+      actorId: 'root',
+      turnId: 'turn-compact-3',
+      createdAt: 3000,
+      sizes,
+      mode: 'cli',
+      requestCount: 1,
+      manifest: {
+        version: 1,
+        requests: [{
+          mode: 'cli', kind: 'resume', model: 'cli-test', at: 3000,
+          systemPrompt: null,
+          memories: { block: null, included: [], excluded: [] },
+          compactHandoff: null, worldSnapshot: null, embeds: [], sizes,
+          historyAndTools: { messages: [{ role: 'user', content: 'round-3 compacting input' }] },
+          steps: [{ kind: 'tool', toolName: 'bash', input: { cmd: 'ctx compact' }, output: 'compacted', status: 'done' }],
+          response: 'round-3 reply',
+        }],
+      },
+    });
+    // Simulate compactedInTurn clearing agySessionId/externalSessionId/conversationId while retaining usageOwnerSessionId.
+    db.raw.prepare(`UPDATE messages_meta SET meta=json_set(
+      json_remove(meta,'$.agySessionId','$.externalSessionId','$.conversationId'),
+      '$.compactedInTurn', json('true'),
+      '$.usageOwnerSessionId', ?,
+      '$.continuationKey', 'agy'
+    ) WHERE id='msg-compact-3'`).run(sid);
+
+    const retainedSnapshot = {
+      source: 'agy-full' as const,
+      sessionId: sid,
+      start: 0,
+      end: 128,
+      cutoff: 3000,
+      tailHash: 'abc123',
+      records: [
+        { type: 'SYSTEM_MESSAGE', source: 'SYSTEM', content: 'native system header' },
+        { type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'round-1 input' },
+        { type: 'PLANNER_RESPONSE', source: 'MODEL', content: 'round-1 reply' },
+        { type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'round-2 input' },
+        { type: 'PLANNER_RESPONSE', source: 'MODEL', content: 'round-2 reply' },
+        { type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'round-3 compacting input' },
+      ],
+    };
+    const seenReaders: Array<{ sessionId: string; provider: string; cutoff?: number; prompt: string }> = [];
+    const nativeReader = (info: { sessionId: string; provider: string }) => {
+      return async (sessionId: string, prompt: string, _cursor?: unknown, opts?: { cutoff?: number }) => {
+        seenReaders.push({ sessionId, provider: info.provider, cutoff: opts?.cutoff, prompt });
+        return retainedSnapshot;
+      };
+    };
+
+    const header = listTraceTurns(db.raw, { messageId: 'msg-compact-3' })[0]!;
+    assert.ok(header);
+    const recovered = await readTraceTurn(db.raw, tracesDir, header, { nativeReader });
+    assert.deepEqual(recovered.sessionHistory?.map(r => r.messageId), ['msg-compact-1', 'msg-compact-2']);
+    assert.equal(recovered.sessionIncomplete, undefined);
+    assert.equal(recovered.manifest.requests[0]!.inheritedFrom?.messageId, 'msg-compact-1');
+    assert.equal(recovered.manifest.requests[0]!.inheritedSystemPrompt, systemPrompt);
+    assert.deepEqual(recovered.manifest.requests[0]!.harness, retainedSnapshot);
+    assert.deepEqual(seenReaders, [{
+      sessionId: sid,
+      provider: 'agy',
+      cutoff: 3000,
+      prompt: 'round-3 compacting input',
+    }]);
+
+    // Empty-string agySessionId/externalSessionId must also fall through to usageOwnerSessionId.
+    db.raw.prepare(`UPDATE messages_meta SET meta=json_set(meta, '$.agySessionId', '', '$.externalSessionId', '  ') WHERE id='msg-compact-3'`).run();
+    seenReaders.length = 0;
+    const recoveredEmptyKeys = await readTraceTurn(db.raw, tracesDir, header, { nativeReader });
+    assert.deepEqual(recoveredEmptyKeys.sessionHistory?.map(r => r.messageId), ['msg-compact-1', 'msg-compact-2']);
+    assert.deepEqual(recoveredEmptyKeys.manifest.requests[0]!.harness, retainedSnapshot);
+    assert.equal(seenReaders.length, 1);
+
+    // Published reads must never attach retained native harness records.
+    const published = await readTraceTurn(db.raw, tracesDir, header, { nativeReader, published: true });
+    assert.equal(published.manifest.requests[0]!.harness, undefined);
+  });
 });
