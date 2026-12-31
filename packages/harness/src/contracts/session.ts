@@ -1,3 +1,4 @@
+import type { NativeTranscriptReader } from '../../../platform/src/index.ts';
 // HarnessSessionSpi vs HarnessSession public API separation, deliver(), turn lifecycle, and controls.
 
 import type { ArtifactRef, HarnessCapabilities, RuntimePermissionMode } from './driver.ts';
@@ -146,6 +147,8 @@ export interface RawRecordReplay {
 
 /** Low-level driver SPI: optional methods express driver capabilities directly. */
 export interface HarnessSessionSpi {
+  /** Read the current session before disposal, independently of replay retention. */
+  readonly readTranscript?: NativeTranscriptReader;
   readonly driverId: string;
   /** Called once after the kernel has consumed any records from open(). */
   useKernelReplay?(replay: RawRecordReplay): void;

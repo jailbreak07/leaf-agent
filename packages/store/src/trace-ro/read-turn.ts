@@ -187,7 +187,10 @@ async function readManifest(
 }
 
 interface TraceReadOptions {
+  /** Scope deliveries and navigation, independently of the model context. */
   issueId?: string;
+  /** Only published artifacts restrict the native session to one issue. */
+  published?: boolean;
   /** Bulk reads must not expand the same history once per turn. */
   history?: 'full' | 'none' | ReadonlySet<string>;
 }
@@ -201,7 +204,7 @@ async function attachCliSession(db: DatabaseSync, tracesDir: string, turn: Trace
   for (const row of rows) {
     // Without reliable session metadata only the legacy system fallback is
     // available. Never infer a conversation from proximity in the actor log.
-    if (options.issueId) {
+    if (options.published && options.issueId) {
       const issues: unknown = row.issues?.startsWith?.('[') ? JSON.parse(row.issues) : [];
       if (!Array.isArray(issues) || issues.length !== 1 || issues[0] !== options.issueId) {
         turn.sessionIncomplete = true;
@@ -224,6 +227,7 @@ async function attachCliSession(db: DatabaseSync, tracesDir: string, turn: Trace
       if (history === 'full' && requests.length) {
         prior.push({ messageId: row.id, requests: requests.map(req => ({
           at: req.at, historyAndTools: { messages: req.historyAndTools.messages }, steps: req.steps, response: req.response,
+          ...(!options.published && req.harness ? { harness: req.harness } : {}),
         })) });
       }
     } catch {
@@ -277,6 +281,9 @@ export async function readTraceTurn(
   }
   try {
     const manifest = await readManifest(db, tracesDir, header.contextManifestCasSha256, refs);
+    // Provider records can repeat arbitrary earlier tools and sibling prompts
+    // without any issue identifiers. Never export them in a published trace.
+    if (options.published) for (const req of manifest.requests) delete req.harness;
     const turn: TraceTurn = { ...base, manifest, annotations };
     if (manifest.requests.some(req => req.mode === 'cli' && req.kind === 'resume')) {
       await attachCliSession(db, tracesDir, turn, options);

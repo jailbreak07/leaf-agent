@@ -352,6 +352,7 @@ export async function runExecdDelegate(ctx: RunExecdDelegateContext): Promise<De
 				provider, prompt: params.prompt, imageUrls: params.imageUrls, cwd: realWorkDir, model: params.model, conversationId,
 				controlledPi: params.controlledPi,
 				forceFreshSession, ctxProxyKey, effort: params.effort, mode: params.mode,
+				...(params.captureTranscript ? { captureTranscript: params.captureTranscript } : {}),
 				persistedSessionWatermark: typeof params.persistedSessionWatermark === "string" ? params.persistedSessionWatermark : null,
 				...(params.dispatchGuard ? { dispatchGuard: params.dispatchGuard } : {}),
 				...(effectiveSandboxMode !== undefined ? { sandboxMode: effectiveSandboxMode } : {}),

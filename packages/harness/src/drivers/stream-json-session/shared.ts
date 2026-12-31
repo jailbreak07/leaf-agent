@@ -375,6 +375,7 @@ export interface StreamJsonSessionConfig {
   /** When true, exiting with code 0 without a terminal `turn_ended` result frame fails instead of forging `completed`. */
   readonly requireTerminalResultFrame?: boolean;
   readonly now?: () => number;
+  readonly readTranscript?: HarnessSessionSpi["readTranscript"];
   readonly buildTurnSpawn: (ctx: StreamJsonTurnContext) => StreamJsonTurnSpawnSpec;
   readonly createLineAdapter: (ctx: StreamJsonTurnContext) => StreamJsonLineAdapter;
 }

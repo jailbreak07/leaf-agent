@@ -1,3 +1,5 @@
+import { traceNativeScript } from './traces-native.ts';
+
 // The live page and the standalone HTML export run the same dependency-free viewer.
 export const traceFlowStyles = String.raw`
 .shell{padding-top:14px}
@@ -57,18 +59,16 @@ html[data-theme="dark"] .flow-message[data-role="user"] .flow-role{color:#e6c48b
 .flow-part pre{border-radius:6px;background:var(--well);padding:6px 10px}
 .request-label{font-size:13px;font-weight:600;margin:10px 0;padding:12px 0 0;color:var(--muted)}
 .request-label:first-child{border:0;margin-top:0;padding:0}
-.past[open]{padding-bottom:4px}
-.past .flow-message{display:grid;grid-template-columns:78px minmax(0,1fr);align-items:baseline;margin:0;padding:5px 0}
-.past .flow-message[data-role="user"]{border-top:1px solid var(--rule);padding-top:9px}
-.past .flow-message header{margin:0}
-.past .flow-text{font-size:13px;line-height:1.65}
-.past .flow-text summary{padding:0;color:var(--ink)}
-.past .flow-text summary::marker{color:var(--muted)}
-.past .flow-part{grid-column:2}
-.past-steps{margin-left:78px}
-.past-steps summary{padding:1px 0;font-size:12px}
-.past .flow-text .flow-fold{padding:5px 0}
-.past .flow-text details[open]>summary{margin-bottom:4px;color:var(--muted)}
+.flow-input{background:transparent;border:0;padding:0}
+.flow-input>h3{flex-wrap:wrap;gap:4px 8px;padding:4px 0 10px;border-bottom:1px solid var(--rule)}
+.flow-input h3 .jump+.jump{margin-left:0}
+.flow-input .flow-fold{margin:5px 0}
+.flow-input .flow-message{margin:12px 0}
+.flow-input .flow-step{padding:8px 0}
+.flow-input .flow-step header{align-items:baseline}
+.flow-input .flow-message[data-role="user"]{padding:9px 12px;background:var(--well);border-radius:7px}
+.selected-reply{scroll-margin:74px}
+.selected-reply .flow-role,.selected-reply header{color:var(--accent);font-weight:600}
 .history-round{border-top:1px solid var(--rule);margin:10px 0 2px;padding:9px 0 2px;color:var(--muted);font:11px/1.5 ui-monospace,monospace}
 .history-round:first-child{border-top:0;margin-top:0;padding-top:0}
 @media(max-width:900px){
@@ -94,12 +94,14 @@ html[data-theme="dark"] .flow-message[data-role="user"] .flow-role{color:#e6c48b
   .annotation-form{grid-template-columns:1fr}
   .node-eyebrow{gap:5px}
   .node-eyebrow>span:nth-of-type(3){order:2}
-  .past-steps[open]{margin-left:0}
+  .flow-input{padding:0}
+  .flow-input h3 .jump{font-size:12px;padding:4px}
   .annotation-tools .top-action{font-size:11px;padding:4px 6px}
 }
 `;
 
 export const traceFlowScript = String.raw`
+${traceNativeScript}
 function detailPath(id){
   const params=new URLSearchParams();
   if(activeIssueId)params.set('issueId',activeIssueId);
@@ -135,13 +137,13 @@ function userBody(text){
   }
   return body+content(text.slice(cursor));
 }
-function flowMessage(message,label='',system='',past=false){
+function flowMessage(message,label='',system=''){
   const role=message.role||'user';
-  const source=typeof message.content==='string'?message.content:pretty(message.content);
+  const source=typeof message.content==='string'?message.content:message.content==null?'':pretty(message.content);
   const text=role==='user'&&system?source.replace(system,''):source;
-  const calls=(message.toolCalls||[]).map(call=>toolPart(call.tool||call.name||'tool',call.args??call.arguments)).join('');
+  const calls=(Array.isArray(message.toolCalls)?message.toolCalls:[]).map(call=>toolPart(call.tool||call.name||'tool',call.args??call.arguments)).join('');
   if(!text.trim()&&!calls)return '';
-  let body=role==='user'?userBody(text):esc(text);
+  const body=role==='user'?userBody(text):role==='tool'&&text.length>1200?foldText('展开全部 '+text.length+' 字符',text):esc(text);
   // Keep prior messages as complete bodies in reading order. A second
   // preview fold made long prompts look like the Input had been truncated.
   return '<article class="flow-message" data-role="'+esc(role)+'"><header>'+roleName(role)+
@@ -179,34 +181,6 @@ function promptMarkup(req,previous){
   return out;
 }
 function requestMessages(req){return req.historyAndTools?.messages||[]}
-function harnessMarkup(req){
-  const harness=req.harness;
-  if(!harness||!Array.isArray(harness.records)||!harness.records.length)return '';
-  const state=harness.complete?'已保留':'运行时记录存在保留边界，以下是截止点可读的全部记录';
-  const body=harness.records.map(record=>pretty(record)).join('\\n');
-  return '<details class="flow-fold" open><summary>Harness 原始 JSONL · '+harness.records.length+' 条 · '+esc(state)+'</summary><pre>'+esc(body)+'</pre></details>';
-}
-function sessionMarkup(req){
-  if(req.mode!=='cli'||req.kind!=='resume')return '';
-  const history=selected.sessionHistory||(selected.sessionMessageIds||[]).map(id=>{
-    const source=turns.find(turn=>turn.messageId===id);
-    return {requests:(source?.manifest?.requests||[]).filter(r=>r.mode==='cli')};
-  });
-  const system=sectionValue(req,'system')||'';
-  const rows=history.flatMap((row,rowIndex)=>row.requests.map(prior=>{
-    const inputs=requestMessages(prior).map(m=>flowMessage(m,'',system,true)).join('');
-    const steps=prior.steps?.length?'<details class="past-steps"><summary>'+prior.steps.length+' 个执行步骤</summary>'+prior.steps.map(stepMarkup).join('')+'</details>':'';
-    return '<div class="history-round">第 '+(rowIndex+1)+' 轮 · '+esc(formatDate(prior.at))+'</div>'+inputs+steps+(prior.response?flowMessage({role:'assistant',content:prior.response},'','',true):'');
-  }));
-  const missing=selected.sessionIncomplete||history.some(row=>!row.requests.length);
-  return historyMarkup(rows,rows.length+' 次请求',missing);
-}
-function historyMarkup(rows,count,missing=false){
-  const note=missing?'<span class="flow-note">部分前文未记录或不在当前范围内</span>':'';
-  if(!rows.length)return note;
-  const body=rows.join('');
-  return '<details class="past" open><summary>同会话前文 · '+count+'</summary>'+body+'</details>'+note;
-}
 function newMessages(req,previous){
   const current=requestMessages(req);
   if(!previous||req.mode!=='api'||previous.mode!=='api')return current;
@@ -222,28 +196,40 @@ function newMessages(req,previous){
   while(current[i]?.role==='tool'&&current[i].toolCallId&&calls.some(s=>s.callId===current[i].toolCallId&&s.output!==undefined))i++;
   return current.slice(i);
 }
+function historyMarkup(req){
+  if(req.mode!=='cli'||req.kind!=='resume')return '';
+  const prior=sessionRequests();
+  const system=sectionValue(req,'system')||'';
+  const body=prior.map((row,i)=>{
+    const inputs=requestMessages(row).map(m=>flowMessage(m,'',system)).join('');
+    const steps=(row.steps||[]).map(stepMarkup).join('');
+    const response=row.response?flowMessage({role:'assistant',content:row.response}):'';
+    return '<div class="history-round">第 '+(i+1)+' 轮 · '+esc(formatDate(row.at))+'</div>'+inputs+steps+response;
+  }).join('');
+  const missing=selected.sessionIncomplete?'<p class="flow-note">部分前文未记录或不在当前导出范围内。</p>':'';
+  return missing+body+(prior.length?'<div class="history-round">第 '+(prior.length+1)+' 轮 · '+esc(formatDate(req.at))+'</div>':'');
+}
 function inputMarkup(req,previous){
-  // historyAndTools.messages is the complete provider request. Rendering
-  // only its suffix made the final delta look like the whole Input.
-  const messages=requestMessages(req);
-  const split=req.mode==='api'?Math.max(0,messages.findLastIndex(m=>m.role==='user')):0;
+  const messages=newMessages(req,previous);
   const system=req.mode==='cli'?req.systemPrompt||'':'';
-  let before=promptMarkup(req,previous)+harnessMarkup(req);
-  if(!previous)before+=sessionMarkup(req);
-  if(split)before+=historyMarkup(messages.slice(0,split).map(m=>flowMessage(m,'','',true)),split+' 条消息');
-  let input=messages.slice(split).map(m=>flowMessage(m,'',system)).join('');
-  // Some older manifests store sections without the containing envelope.
+  let before=promptMarkup(req,previous);
+  const tools=req.historyAndTools?.tools;
+  if(tools?.length&&(!previous||JSON.stringify(tools)!==JSON.stringify(previous.historyAndTools?.tools))){
+    before+=foldText(roleName('tools')+'工具定义 · '+tools.length+' 项',pretty(tools));
+  }
+  if(!previous)before+=historyMarkup(req);
+  let input=messages.map(m=>flowMessage(m,'',system)).join('');
   const extra=[];
   for(const [name,text] of [['压缩交接',req.compactHandoff],['外部状态',req.worldSnapshot],
     ...(req.embeds||[]).map(e=>['引用展开',e.expanded||e.received||e.original])]){
-    if(!text||requestMessages(req).some(m=>m.content?.includes(text))||
+    if(!text||requestMessages(req).some(m=>typeof m.content==='string'&&m.content.includes(text))||
       previous&&[previous.compactHandoff,previous.worldSnapshot].includes(text))continue;
     extra.push(foldText(esc(name),text));
   }
   if(extra.length)input+='<details class="flow-fold"><summary>另存的上下文片段</summary>'+extra.join('')+'</details>';
-  return before+(input?'<section class="flow-input" data-flow-input><h3>Input <small>'+(previous?'新增输入':'本轮输入')+'</small><button type="button" class="jump" data-jump="output">查看 Output ↓</button></h3>'+input+'</section>':'');
+  return before+input;
 }
-function renderOutput(req){
+function renderOutput(req,nativeOutput){
   // The inbox is authoritative even if the model only returned a closing line.
   const deliveries=activeReqIdx<0||selected.manifest.requests.length===1?selected.deliveries||[]:[];
   const seq=Number(activeMessageId.split(':').at(-1));
@@ -251,39 +237,82 @@ function renderOutput(req){
     const channel=item.kind==='issue_say'?'ctx issue say':'ctx post';
     const target=item.kind==='issue_say'?'发到工单 '+(item.issueId||activeIssueId||'关联工单'):'发给用户';
     const label=(item.seq===seq?'所选回复 · ':'')+target+' · '+channel;
-    return flowMessage({role:'assistant',content:item.text},label);
+    const message=flowMessage({role:'assistant',content:item.text},label);
+    return item.seq===seq?'<div class="selected-reply" data-selected-reply>'+message+'</div>':message;
   }).join('');
-  const model=req?.response&&!deliveries.some(item=>item.text===req.response)
-    ?flowMessage({role:'assistant',content:req.response},deliveries.length?'模型末尾返回 · 仅回合摘要':''):'';
+  const response=nativeOutput||req?.response;
+  const model=response&&!deliveries.some(item=>item.text===response)
+    ?flowMessage({role:'assistant',content:response},deliveries.length?'模型末尾返回 · 仅回合摘要':''):'';
   if(!req&&!replies)return '';
   return '<section class="flow-output" data-flow-output><h3>Output <small>'+(replies?'实际交付与回合摘要':'模型返回')+'</small>'+(req?'<button type="button" class="jump" data-jump="input">回到 Input ↑</button>':'')+'</h3>'+
     (replies+model||'<span class="flow-note">未记录文本回复</span>')+'</section>';
 }
 function renderFlow(reqs){
   const out=[];
+  const last=reqs.at(-1);
+  const native=last.mode==='cli'?nativeSlice(last):null;
+  const reading=native&&nativeInput(last,native);
+  const sources={'agy-full':'agy · transcript_full.jsonl',agy:'agy · transcript.jsonl',codex:'Codex · rollout',pi:'Pi · 会话 JSONL',claude:'Claude · 会话 JSONL'};
+  const source=reading?(sources[native.source]||'会话 JSONL')+' · '+reading.round+' 轮'
+    :last.mode==='api'?'模型请求':('按 Leaf 会话记录还原'+(native?.missing?' · 原生记录不连续':''));
+  const start='<section class="flow-input" data-flow-input><h3>Input <small>'+esc(source)+'</small>'+
+    '<button type="button" class="jump" data-expand>全部展开</button>'+
+    '<button type="button" class="jump" data-jump="output">查看 Output ↓</button></h3>';
+  if(activeTab!=='steps')out.push(start);
   let stepNumber=0;
+  if(reading&&activeTab!=='steps'){
+    out.push(reading.body);
+  }else{
+    for(const [index,req] of reqs.entries()){
+      const n=activeReqIdx<0?index:activeReqIdx;
+      const previous=reqs[index-1];
+      if(reqs.length>1)out.push('<div class="request-label">请求 '+(n+1)+' · '+esc(req.model)+' · '+esc(req.kind)+'</div>');
+      if(activeTab!=='steps')out.push(inputMarkup(req,previous));
+      if(activeTab!=='input'&&req.steps.length){
+        const call=deliveryCall(req.steps.map(s=>({role:'tool_call',content:s.input})),selectedDelivery());
+        const steps=call<0?req.steps:req.steps.slice(0,call);
+        if(steps.length)out.push('<section class="flow-execution" data-flow-execution><h3>执行 <small>'+steps.length+' 步</small></h3>'+
+          steps.map(step=>stepMarkup(step,stepNumber++)).join('')+'</section>');
+        if(call>=0)break;
+      }
+      if(activeTab!=='steps'&&index!==reqs.length-1&&req.response){
+        out.push(flowMessage({role:'assistant',content:req.response},'本次返回'));
+      }
+    }
+  }
+  if(activeTab!=='steps'){
+    out.push('</section>');
+    if(activeTab!=='input')out.push(renderOutput(last,reading?.output));
+  }else if(!stepNumber)out.unshift('<div class="empty">本轮没有记录执行步骤。</div>');
+  if(native)out.push('<details class="raw-request" data-native><summary>原始会话 JSONL · '+native.records.length+
+    ' 条 · 截至 '+esc(formatDate(native.cutoff))+'</summary><pre></pre></details>');
   for(const [index,req] of reqs.entries()){
     const n=activeReqIdx<0?index:activeReqIdx;
-    const previous=reqs[index-1];
-    if(reqs.length>1)out.push('<div class="request-label">请求 '+(n+1)+' · '+esc(req.model)+' · '+esc(req.kind)+'</div>');
-    if(activeTab!=='steps')out.push(inputMarkup(req,previous));
-    if(activeTab!=='input'&&req.steps.length){
-      out.push('<section class="flow-execution" data-flow-execution><h3>执行 <small>'+req.steps.length+' 步</small></h3>'+
-        req.steps.map(step=>stepMarkup(step,stepNumber++)).join('')+'</section>');
-    }
-    if(activeTab!=='steps'){
-      if(index===reqs.length-1)out.push(renderOutput(req));
-      else if(req.response)out.push(flowMessage({role:'assistant',content:req.response},'本次返回'));
-    }
-    out.push('<details class="raw-request" data-raw="'+n+'"><summary>原始请求体 · 请求 '+(n+1)+'</summary><pre></pre></details>');
+    out.push('<details class="raw-request" data-raw="'+n+'"><summary>'+(req.mode==='api'?'原始请求体':'Leaf 发送内容')+' · 请求 '+(n+1)+'</summary><pre></pre></details>');
   }
-  if(activeTab==='steps'&&!stepNumber)out.unshift('<div class="empty">本轮没有记录执行步骤。</div>');
   return '<div class="trace-flow">'+out.join('')+'</div>';
 }
 function bindFlow(root,reqs){
+  root.querySelectorAll('button[data-expand]').forEach(btn=>{
+    btn.onclick=()=>{
+      const open=btn.textContent==='全部展开';
+      root.querySelectorAll('.flow-input details').forEach(el=>{el.open=open});
+      btn.textContent=open?'收起长段':'全部展开';
+    };
+  });
+  root.querySelectorAll('details[data-native]').forEach(el=>{
+    el.ontoggle=()=>{
+      const pre=el.querySelector('pre');
+      if(el.open&&!pre.textContent){
+        const index=activeReqIdx<0?reqs.length-1:activeReqIdx;
+        const slice=nativeSlice(reqs[index]);
+        pre.textContent=(slice?.records||[]).map(record=>JSON.stringify(record)).join('\\n');
+      }
+    };
+  });
   root.querySelectorAll('button[data-jump]').forEach(btn=>{
     btn.onclick=()=>{
-      const target=root.querySelector('.flow-'+btn.dataset.jump)||root.querySelector('.trace-flow');
+      const target=(btn.dataset.jump==='output'&&root.querySelector('[data-selected-reply]'))||root.querySelector('.flow-'+btn.dataset.jump)||root.querySelector('.trace-flow');
       if(target)target.scrollIntoView({block:'start'});
     };
   });
@@ -292,7 +321,7 @@ function bindFlow(root,reqs){
       const pre=el.querySelector('pre');
       if(el.open&&!pre.textContent){
         const req=reqs[Number(el.dataset.raw)];
-        pre.textContent=pretty({systemPrompt:req.systemPrompt,...req.historyAndTools});
+        pre.textContent=pretty(req.historyAndTools?.payload??{systemPrompt:req.systemPrompt,...req.historyAndTools});
       }
     };
   });

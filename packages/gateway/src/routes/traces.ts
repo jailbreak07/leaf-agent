@@ -18,7 +18,6 @@ import {
   type TraceTurn,
   type TraceTurnHeader,
 } from '../../../store/src/index.ts';
-import { traceDeliveries } from '../../../store/src/trace-ro/turns.ts';
 import { redactSecretValue } from '../../../platform/src/index.ts';
 
 const DEFAULT_ACTOR_FULL_LIMIT = 20;
@@ -248,7 +247,7 @@ function scrubPublished(value: TraceOverview | TraceTurn, stringMemo?: Map<strin
     if (entry && typeof entry === 'object') {
       const out: Record<string, unknown> = {};
       for (const [childKey, child] of Object.entries(entry)) {
-        if (/^(hostname|host|pid|ppid|process(?:Id|Path)|cwd|workDir)$/i.test(childKey)) continue;
+        if (/^(harness|hostname|host|pid|ppid|process(?:Id|Path)|cwd|workDir)$/i.test(childKey)) continue;
         if (/^(?:inherited)?memories$/i.test(childKey) && child != null) {
           out[childKey] = scrub(publishedMemories(child as TraceMemories));
         } else if (/^(?:source|inlineData|inline_data)$/i.test(childKey) && child && typeof child === 'object' && !Array.isArray(child)) {
@@ -456,13 +455,7 @@ async function readTraceTurnOrUnavailable(
   published = false,
 ): Promise<TraceTurn> {
   try {
-    // The owner-facing viewer may be opened from an issue row, but that issue
-    // is only a navigation hint. Cross-issue isolation belongs to published
-    // exports. Passing it to readTraceTurn here used to discard every mixed
-    // session row before the viewer could reconstruct the real input history.
-    return await readTraceTurn(ctx.store.db, ctx.store.tracesDir, header, {
-      ...(published && issueId ? { issueId } : {}), history,
-    });
+    return await readTraceTurn(ctx.store.db, ctx.store.tracesDir, header, { issueId, history, published });
   } catch (err) {
     if (err instanceof TraceUnavailableError) {
       return {
@@ -630,7 +623,7 @@ export async function streamTraceExport(
     };
 
     const transform = (turn: TraceTurn) => {
-      const scoped = scopeTraceTurn(turn, meta.issueId);
+      const scoped = profile ? scopeTraceTurn(turn, meta.issueId) : turn;
       if (meta.issueId) scoped.annotations = scoped.annotations.filter(a => inExportScope(a, meta.issueId));
       const memo = boundedMemo();
       return profile ? publishedTurn(scoped, memo) : redactTracePayload(scoped, memo);
@@ -850,13 +843,7 @@ export async function handleTraces(r: RouteRequest): Promise<boolean> {
       sendError(res, 404, 'NOT_FOUND', 'Trace not found');
       return true;
     }
-    // `issueId` selects the timeline row. Keep the complete same-session
-    // context in the owner-facing detail response. The published export path
-    // below is the only place that applies cross-issue redaction.
-    const turn = await readTraceTurn(ctx.store.db, ctx.store.tracesDir, header);
-    // Keep the selected delivery scoped to the clicked issue while retaining
-    // the complete same-session model context above it.
-    if (filter.issueId) turn.deliveries = traceDeliveries(ctx.store.db, header, filter.issueId);
+    const turn = await readTraceTurn(ctx.store.db, ctx.store.tracesDir, header, { issueId: filter.issueId });
     sendJson(res, 200, redactTracePayload(turn, new Map()));
     return true;
   }

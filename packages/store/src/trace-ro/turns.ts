@@ -61,7 +61,7 @@ export interface TraceTurn extends TraceTurnHeader {
    * exports use references into their own page to avoid copying whole sessions. */
   sessionHistory?: Array<{
     messageId: string;
-    requests: Array<Pick<TurnContextManifest['requests'][number], 'at' | 'historyAndTools' | 'steps' | 'response'>>;
+    requests: Array<Pick<TurnContextManifest['requests'][number], 'at' | 'historyAndTools' | 'steps' | 'response' | 'harness'>>;
   }>;
   sessionMessageIds?: string[];
   sessionIncomplete?: boolean;

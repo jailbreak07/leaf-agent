@@ -1,3 +1,4 @@
+import { nativeTranscriptReader } from '../../native-transcript.ts';
 // TemplateCliDriver implementation (StreamJsonSessionSpi) and prebuilt read-only arg clamping.
 
 import path from 'node:path';
@@ -228,6 +229,7 @@ export class TemplateCliDriver implements HarnessDriver {
       driverId: this.id,
       capabilities: caps,
       initialExternalSessionId: openOpts.sessionId ?? null,
+      readTranscript: nativeTranscriptReader(spec.provider, preparedEnv.childEnv, openOpts.cwd, preparedEnv.seededHome?.agyProfileDir ?? openOpts.agyProfileDir),
       spawner,
       seededHome: preparedEnv.seededHome,
       cancelGraceMs: this.opts.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS,

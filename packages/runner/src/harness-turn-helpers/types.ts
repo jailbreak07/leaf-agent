@@ -73,6 +73,7 @@ export interface DelegateAccountFatalInfo {
 }
 
 export interface DelegateExecutionRequest {
+  captureTranscript?: ExecdDelegateRunParams['captureTranscript'];
   controlledPi?: ExecdDelegateRunParams['controlledPi'];
   runId?: string;
   engine: string;

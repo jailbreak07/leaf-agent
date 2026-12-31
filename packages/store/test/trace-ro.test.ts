@@ -299,7 +299,10 @@ describe('trace-ro inherited prefix sizing and multi-step overview accounting', 
     assert.equal(full.sessionHistory![1]!.requests[0]!.steps[1]!.output, 'tool-sibling');
     assert.equal(full.sessionHistory!.at(-1)!.requests[0]!.response, 'reply-previous');
     assert.doesNotMatch(JSON.stringify(full.sessionHistory), /private-options/);
-    const scoped = await readTraceTurn(db.raw, tracesDir, header, { issueId: issueA });
+    const owner = await readTraceTurn(db.raw, tracesDir, header, { issueId: issueA });
+    assert.deepEqual(owner.sessionHistory, full.sessionHistory);
+    assert.equal(owner.sessionIncomplete, undefined);
+    const scoped = await readTraceTurn(db.raw, tracesDir, header, { issueId: issueA, published: true });
     assert.deepEqual(scoped.sessionHistory?.map(row => row.messageId), ['first', 'previous']);
     assert.equal(scoped.sessionIncomplete, true);
     const offline = await readTraceTurn(db.raw, tracesDir, header, { history: new Set(['first', 'previous']) });

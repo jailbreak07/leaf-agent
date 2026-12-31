@@ -1,14 +1,13 @@
 // One observer per Leaf turn. Nothing here supplies inputs to the model.
 import { createHash } from 'node:crypto';
-import type { RawRecord, RuntimeEventBody } from '../../harness/src/index.ts';
+import type { RuntimeEventBody } from '../../harness/src/index.ts';
 import { writeTraceBlobAtomicAsync } from '../../kernel/src/store/cas.ts';
 import type { BoundaryMessageInput, InboxPostInput } from '../../kernel/src/client.ts';
-import { neutralizeChannelEnvelopeTags, redactSecretValue } from '../../platform/src/index.ts';
+import { neutralizeChannelEnvelopeTags, redactSecretValue, type NativeTranscriptCursor } from '../../platform/src/index.ts';
 import {
   contextSections, escapeXmlAttr, TRACE_TEXT_REF, type ActorRecord, type ContextBlob, type ContextSizes,
   type ExpandEmbedsResult, type InboxRecord, type TraceEmbed, type TraceMemories,
   type TraceRequest, type TraceStep, type TraceSummary, type TurnContextManifest,
-  type TraceHarnessSnapshot,
 } from '../../store/src/index.ts';
 import type { ModelRequest, ModelResponse, StreamEvent } from './pi-core/provider.ts';
 import { estimateTokens } from './pi-core/freeze.ts';
@@ -459,8 +458,6 @@ export class TurnTrace {
     model: string,
     kind: TraceRequest['kind'],
     options?: Record<string, unknown>,
-    harnessRecords?: readonly RawRecord[],
-    harnessSessionId?: string | null,
   ): TraceRequest {
     const anchorSystemPrompt = this.systemPrompt ?? this.inheritedSystemPrompt;
     const sentSystemPrompt = anchorSystemPrompt && prompt.includes(anchorSystemPrompt) ? anchorSystemPrompt : null;
@@ -472,59 +469,29 @@ export class TurnTrace {
     const inheritedMemories = kind === 'resume' && inheritedSystemPrompt && anchorMemories.block
       ? snapshot(anchorMemories)
       : undefined;
-    const request = this.start({
+    return this.start({
       mode: 'cli', model, kind, systemPrompt: sentSystemPrompt,
       ...(inheritedSystemPrompt ? { inheritedSystemPrompt, inheritedMemories } : {}),
       memories: sentMemories,
       historyAndTools: { messages: [{ role: 'user', content: prompt }], options },
     });
-    if (harnessRecords) this.harnessSnapshot(harnessRecords, harnessSessionId);
-    return request;
   }
 
-  /** Attach the retained native harness transcript to the active CLI request.
-   * The snapshot is taken at dispatch and then amended as new raw records
-   * arrive, preserving a cutoff the viewer can audit. */
-  harnessSnapshot(records: readonly RawRecord[], sessionId?: string | null): void {
-    const request = this.requests.at(-1);
-    if (!request || request.mode !== 'cli') return;
-    const copied = snapshot(records);
-    const seqs = copied.map((record) => record?.seq).filter((seq): seq is number => typeof seq === 'number');
-    const firstSeq = seqs[0];
-    const snapshotValue: TraceHarnessSnapshot = {
-      sessionId: typeof sessionId === 'string' && sessionId.trim() ? sessionId : null,
-      cutoff: Date.now(),
-      complete: (firstSeq === undefined || firstSeq <= 1) && seqs.every((seq, index) => index === 0 || seq === seqs[index - 1]! + 1),
-      records: copied,
-    };
-    request.harness = snapshotValue;
-  }
-
-  /** Add one raw record after dispatch without retaining mutable driver data. */
-  harnessRecord(record: RawRecord): void {
-    const request = this.requests.at(-1);
-    if (!request || request.mode !== 'cli') return;
-    const current = request.harness;
-    if (!current) {
-      request.harness = {
-        sessionId: null,
-        cutoff: Date.now(),
-        complete: false,
-        records: [snapshot(record)],
-      };
-      return;
+  /** The cursor travels with the committed manifest. On a crash, an old
+   * runner or a failed write, the next attempt reads a verified prefix. */
+  transcriptCursor(db: import('node:sqlite').DatabaseSync, sessionId?: string | null): NativeTranscriptCursor | undefined {
+    if (!sessionId) return;
+    try {
+      const row = db.prepare(`SELECT json_extract(meta,'$.contextHarness') AS cursor FROM messages_meta
+        WHERE actor_id=? AND role='assistant' AND json_valid(meta) AND instr(meta, '"contextManifestCasSha256"') > 0
+        ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(this.actor.id);
+      if (typeof row?.cursor !== 'string') return;
+      const cursor = JSON.parse(row.cursor) as NativeTranscriptCursor;
+      if (cursor.sessionId === sessionId) return cursor;
+    } catch {
+      // Diagnostic capture must not change execution or retry behavior.
     }
-    if (current.records.some((item) => (item as { seq?: unknown })?.seq === record.seq)) return;
-    const records = [...current.records, snapshot(record)];
-    const seqs = records.map((item) => (item as { seq?: unknown })?.seq)
-      .filter((seq): seq is number => typeof seq === 'number');
-    request.harness = {
-      ...current,
-      cutoff: Date.now(),
-      complete: seqs.every((seq, index) => index === 0 || seq === seqs[index - 1]! + 1) &&
-        (seqs[0] === undefined || seqs[0] <= 1),
-      records,
-    };
+    return;
   }
 
   cliEvent(event: RuntimeEventBody, ts: number) {
@@ -593,7 +560,11 @@ export class TurnTrace {
         this.redactionMemo,
       );
       message.contextBlobs = blobs;
+      const native = batch.findLast(r => r.harness)?.harness;
       message.meta = {
+        ...(native ? { contextHarness: {
+          source: native.source, sessionId: native.sessionId, end: native.end, tailHash: native.tailHash,
+        } } : {}),
         ...message.meta, contextManifestCasSha256: sha256, contextSizes: totalSizes(batch), contextSummary: summary,
       };
     } catch {

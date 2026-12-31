@@ -1,3 +1,4 @@
+export type { NativeTranscriptCursor, NativeTranscriptSnapshot, NativeTranscriptReader } from './native-transcript.ts';
 export { isMainModuleUrl } from './main-module.ts';
 export { MAX_UPLOADED_IMAGE_BYTES, SCREEN_IMAGE_SUFFIX, sniffImageMagicMime, type SniffedImageMimeType } from './model-image.ts';
 export { RotatingLog, serviceLogName, type RotatingLogOptions } from './rotating-log.ts';

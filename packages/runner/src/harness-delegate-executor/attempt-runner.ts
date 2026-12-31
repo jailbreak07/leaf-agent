@@ -333,9 +333,11 @@ export async function runRpcDelegateAttempt(opts: {
           observer.onControlledPiStep(tokens, toolStep);
         };
       }
-      if (!params.controlledPi) params.trace?.cli(attemptPrompt, delegateModel ?? params.actor.model ?? rawCli, resumeSid ? 'resume' : 'main',
+      const request = params.controlledPi ? undefined : params.trace?.cli(attemptPrompt, delegateModel ?? params.actor.model ?? rawCli, resumeSid ? 'resume' : 'main',
         { imageUrls, effort });
+      const chunks: string[] = [];
       const rpcRes = await delegateExec.runDelegate({
+        ...(request ? { captureTranscript: { cursor: params.trace?.transcriptCursor(params.store.db, resumeSid) } } : {}),
         ...(params.controlledPi ? { controlledPi: params.controlledPi.config } : {}),
         ...(imageUrls.length ? { imageUrls } : {}),
         engine, provider: rawCli, ...(delegateModel ? { model: delegateModel } : {}), ...(effort ? { effort } : {}),
@@ -365,7 +367,23 @@ export async function runRpcDelegateAttempt(opts: {
         ...(localRuntime ? { runtimeId: localRuntime.id } : {}),
         ...(ctx.expectedEffectiveModel !== undefined ? { expectedEffectiveModel: ctx.expectedEffectiveModel } : {}),
         timeoutMs, stalledToolTimeoutMs: watchdog.stalledToolTimeoutMs, signal: params.turnAbort.signal,
-      }, observer.onDelegateEvent, params.turnAbort.signal).finally(() => params.controlledPi?.waitForAccounting());
+      }, (event) => {
+        if (event && typeof event === 'object' && 'type' in event && event.type === 'native_transcript') {
+          if (request && 'chunk' in event && typeof event.chunk === 'string') chunks.push(event.chunk);
+          return;
+        }
+        observer.onDelegateEvent(event);
+      }, params.turnAbort.signal).finally(() => params.controlledPi?.waitForAccounting());
+      if (request && chunks.length) {
+        try {
+          const snapshot = JSON.parse(chunks.join('')) as import('../../../store/src/index.ts').TraceHarnessSnapshot;
+          if (snapshot.sessionId === (rpcRes.conversationId ?? rpcRes.externalSessionId) && Array.isArray(snapshot.records)) {
+            request.harness = snapshot;
+          }
+        } catch {
+          // A partial diagnostic stream still has the ordinary Leaf trace.
+        }
+      }
       if (rpcRes.credentialsWritten && localRuntime && ctx.workerLifecycle) {
         await ctx.workerLifecycle.hibernateIdleSlotSessions(localRuntime.id, {
           excludeActorId: params.actor.id, cliFamily: rawCli,

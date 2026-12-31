@@ -1,3 +1,4 @@
+import { nativeTranscriptReader } from '../../native-transcript.ts';
 import { StreamJsonSessionOutput } from './streamJsonSessionOutput.ts';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -282,6 +283,7 @@ export abstract class StreamJsonCliDriverBase implements HarnessDriver {
       driverId: this.id,
       capabilities: this.spec.capabilities,
       initialExternalSessionId: options.sessionId ?? null,
+      readTranscript: nativeTranscriptReader(this.continuationKey, preparedEnv.childEnv, options.cwd, preparedEnv.seededHome?.agyProfileDir ?? options.agyProfileDir),
       spawner,
       seededHome: preparedEnv.seededHome,
       cancelGraceMs: this.opts.cancelGraceMs,

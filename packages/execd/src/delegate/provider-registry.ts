@@ -86,6 +86,7 @@ export interface DelegateUsage {
 }
 
 export type DelegateEvent =
+	| { type: "native_transcript"; chunk: string; ts: number }
 	| { type: "runtime_phase"; phase: "prompt_pending" | "prompt_settled" | "turn_ended" | "process_exited"; driver: string; ts: number }
 	| { type: "start"; provider: DelegateProvider; command: string; args: readonly string[]; ts: number }
 	| { type: "text"; text: string; ts: number; raw?: unknown }
@@ -115,6 +116,7 @@ export type DelegateEvent =
 	| { type: "exit"; exitCode: number | null; signal: NodeJS.Signals | null; timedOut: boolean; aborted: boolean; durationMs: number; ts: number };
 
 export interface DelegateRunRequest {
+	captureTranscript?: { cursor?: import("../../../platform/src/index.ts").NativeTranscriptCursor };
 	controlledPi?: import("./controlled-pi.ts").ControlledPiConfig;
 	provider: DelegateProvider; prompt: string; imageUrls?: readonly string[]; cwd: string;
 	model?: string; conversationId?: string | null; forceFreshSession?: boolean; ctxProxyKey?: string;
@@ -160,6 +162,7 @@ export interface DelegateRunResult {
 }
 
 export interface ExecdDelegateRunParams {
+	captureTranscript?: { cursor?: import("../../../platform/src/index.ts").NativeTranscriptCursor };
 	controlledPi?: import("./controlled-pi.ts").ControlledPiConfig;
 	runId?: string; provider: DelegateProvider; prompt: string; imageUrls?: readonly string[];
 	workDir?: string; worktreeRoot: string; cwd?: string; writeScope?: readonly string[];

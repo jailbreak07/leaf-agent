@@ -1,3 +1,4 @@
+import { nativeTranscriptReader } from '../../native-transcript.ts';
 import fs from 'node:fs';
 import { isolateWorkerInstanceEnv, readEnvVar, resolveWindowsDirectLaunch } from '../../../../platform/src/index.ts';
 import {
@@ -485,6 +486,10 @@ export async function openExternalOarSession(
 
     return adaptExternalOarSession(driverId, capabilities, oarSession, {
       resumed: Boolean(options.sessionId && !options.fork),
+      readTranscript: nativeTranscriptReader(
+        runtimeId, sanitizedEnv, options.cwd, seededHome?.agyProfileDir ?? options.agyProfileDir,
+        oarSession.nativeSessionFile?.bind(oarSession),
+      ),
       onDispose: runCleanups,
       requestLauncherEof,
       onDisposeTimeout: () => terminateInFlightLauncherFromMeta(metaPath, 0, launcherKillGraceMs),

@@ -104,6 +104,7 @@ export class StreamJsonSessionCore {
     }
     return this.activeTurn?.handle.pid ?? this.activeTurn?.handle.child.pid ?? null;
   }
+  get readTranscript() { return this.cfg.readTranscript; }
   setTurnEnv(env: NodeJS.ProcessEnv | null): void { this.turnEnvOverride = env ? { ...env } : null; }
   setInteractionHandler(handler: InteractionHandler | null): void { this.interactionHandler = handler; }
   getInteractionHandler(): InteractionHandler | null { return this.interactionHandler; }

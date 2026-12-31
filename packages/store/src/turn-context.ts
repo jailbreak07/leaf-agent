@@ -36,18 +36,7 @@ export interface TraceStep {
   exitCode?: number;
 }
 
-/**
- * Native harness records captured at the same request boundary as a CLI
- * prompt.  They are intentionally kept as JSON-shaped data so each driver
- * can retain its own transcript envelope without coupling the store to a
- * particular harness package.
- */
-export interface TraceHarnessSnapshot {
-  sessionId: string | null;
-  cutoff: number;
-  complete: boolean;
-  records: readonly unknown[];
-}
+export type TraceHarnessSnapshot = import('../../platform/src/index.ts').NativeTranscriptSnapshot;
 
 export const contextSections = ['system', 'memory', 'handoff', 'world', 'embed', 'history'] as const;
 export type ContextSection = typeof contextSections[number];
@@ -77,7 +66,7 @@ export interface TraceRequest {
     /** Normalized SDK request body when exposed. Never headers or provider config. */
     payload?: unknown;
   };
-  /** Full native session records available at this request cutoff. */
+  /** Sealed native records since the preceding committed cursor, including CLI tool outputs. */
   harness?: TraceHarnessSnapshot;
   steps: TraceStep[];
   response?: string;

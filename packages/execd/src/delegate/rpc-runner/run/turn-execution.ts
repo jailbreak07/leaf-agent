@@ -158,8 +158,9 @@ export async function executeAndFinalizeDelegateTurn(opts: {
 			const { ok, code, requestId } = await session.steer({ inputId, text });
 			return { runId, ok, code, requestId };
 		});
+		const prompt = uploads.prompt(req.prompt);
 		const rawPromptPromise = session.prompt({
-			inputId: effectiveRunId, signal: turnAc.signal, ...uploads.prompt(req.prompt),
+			inputId: effectiveRunId, signal: turnAc.signal, ...prompt,
 		});
 		void rawPromptPromise.catch(() => {});
 		const promptOutcome = await Promise.race([
@@ -200,6 +201,25 @@ export async function executeAndFinalizeDelegateTurn(opts: {
 		if (state.sawUsage) {
 			const usageWithChildren = session.usage().value.withChildren;
 			capturedTerminalUsage = usageWithChildren ? { ...usageWithChildren } : undefined;
+		}
+
+		// Freeze the native file before an ephemeral HOME is removed or a
+		// retained session is returned to the pool. Do not mix transcript
+		// bytes into the bounded event log or a single delegate RPC result.
+		const sessionId = session.externalSessionId ?? state.conversationId;
+		if (req.captureTranscript && req.onEvent && sessionId && session.readTranscript) {
+			try {
+				const snapshot = await session.readTranscript(sessionId, prompt.text, req.captureTranscript.cursor);
+				if (snapshot) {
+					const json = JSON.stringify(snapshot);
+					const chunkSize = 256 * 1024;
+					for (let i = 0; i < json.length; i += chunkSize) {
+						req.onEvent({ type: "native_transcript", chunk: json.slice(i, i + chunkSize), ts: snapshot.cutoff });
+					}
+				}
+			} catch {
+				// Diagnostics must never change the outcome of an executed turn.
+			}
 		}
 
 		// Compute cancellation/failure/stderr account_fatal BEFORE deciding retention.

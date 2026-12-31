@@ -38,6 +38,7 @@ import {
 export { createSecretScrubber, type ExternalOarControlResult, type SecretScrubber };
 
 export interface ExternalOarSession {
+  nativeSessionFile?(): Promise<string | null>;
   readonly id: string;
   prompt(input: string, opts?: Record<string, unknown>): Promise<ExternalOarControlResult>;
   steer?(input: string, opts?: Record<string, unknown>): Promise<ExternalOarControlResult>;
@@ -186,6 +187,7 @@ class OpenTimeRecordStream {
 }
 
 export interface AdaptExternalOarSessionOptions {
+  readonly readTranscript?: HarnessSessionSpi["readTranscript"];
   readonly resumed?: boolean;
   readonly onDispose?: () => Promise<void> | void;
   readonly requestLauncherEof?: () => void;
@@ -441,6 +443,7 @@ export function adaptExternalOarSession(
     driverId,
     rootSessionId,
     externalSessionId: rootSessionId,
+    readTranscript: opts?.readTranscript,
     capabilities,
     get pid(): number | null {
       if (cachedPid !== null) return cachedPid;

@@ -815,9 +815,6 @@ export async function runDirectHarnessAttempt(
     });
 
     unsub = session.subscribeRaw((rec) => {
-      // Keep the exact native transcript alongside normalized events. The
-      // active TurnTrace freezes and CAS-redacts it when the boundary closes.
-      params.trace?.harnessRecord(rec);
       if (rec.seq > lastSeenSeq) lastSeenSeq = rec.seq;
       const isRootAgent =
         (!explicitRootSessionId || rec.sessionId === session.rootSessionId) &&
@@ -1459,6 +1456,7 @@ export async function runDirectHarnessAttempt(
     }
     if (activateContextOnPrompt) trackContext.activate();
     promptDispatched = true;
+    let tracedRequest: import("../../../store/src/index.ts").TraceRequest | undefined;
     if (!exited) {
       watchdog.onRuntimeEvent?.("prompt_pending", session.driverId);
       const promptInput = {
@@ -1466,15 +1464,14 @@ export async function runDirectHarnessAttempt(
         signal: params.turnAbort.signal,
         ...uploads.prompt(cfg.attemptPrompt),
       };
-      const recordDispatch = () =>
-        params.trace?.cli(
+      const recordDispatch = () => {
+        tracedRequest = params.trace?.cli(
           promptInput.text,
           cfg.model ?? params.actor.model ?? cfg.rawCli,
           cfg.resumeSid ? "resume" : "main",
           { artifacts: promptInput.artifacts, effort: cfg.effort },
-          session.records(),
-          session.externalSessionId,
         );
+      };
       recordDispatch();
       if (useAfterTurnDelivery) {
         const dRes = await Promise.race([session.deliver({ ...promptInput, when: "after_turn" }), forced.promise]);
@@ -1548,6 +1545,13 @@ export async function runDirectHarnessAttempt(
     }
 
     capturedSessionId = session.externalSessionId ?? capturedSessionId;
+    if (tracedRequest && capturedSessionId && session.readTranscript) {
+      const transcript = await session.readTranscript(
+        capturedSessionId, tracedRequest.historyAndTools.messages[0]!.content,
+        params.trace?.transcriptCursor(params.store.db, cfg.resumeSid),
+      ).catch(() => undefined);
+      if (transcript) tracedRequest.harness = transcript;
+    }
     const exitedNow = exited || session.status().value.state === "exited";
     retainedProcessExited = exitedNow;
 

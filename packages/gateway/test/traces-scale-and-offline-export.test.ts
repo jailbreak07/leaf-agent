@@ -1,3 +1,4 @@
+import { seedTranscriptSession } from './helpers/trace-session.ts';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -2672,7 +2673,7 @@ describe('Traces index query plans, bounded actor directories, and export backpr
     resumeBtn!.click();
     await waitForCondition(() => vmRun.byId.get('detail')!.innerHTML.includes('另沿用会话首轮前缀'));
     const resumeDetail = vmRun.byId.get('detail')!.innerHTML;
-    assert.match(resumeDetail, /System rules header[\s\S]*turn 1 trigger[\s\S]*anchor ok[\s\S]*data-flow-input[\s\S]*turn 2 delta[\s\S]*data-flow-output[\s\S]*resume ok/);
+    assert.match(resumeDetail, /data-flow-input[\s\S]*System rules header[\s\S]*turn 1 trigger[\s\S]*anchor ok[\s\S]*turn 2 delta[\s\S]*data-flow-output[\s\S]*resume ok/);
     assert.equal(resumeDetail.match(/System rules header/g)?.length, 1);
 
     const exported = await (await fetch(stack.baseUrl + '/api/traces/export?format=html')).text();
@@ -3039,4 +3040,52 @@ describe('Traces index query plans, bounded actor directories, and export backpr
     assert.ok(offlineDiffHtml.includes('折叠 11 行未变内容'));
     assert.ok(offlineDiffHtml.includes('&lt;img src=x onerror=alert(1)&gt;'));
   });
+});
+
+describe('owner timeline from native session files and sealed manifests', () => {
+  for (const provider of ['agy', 'codex', 'pi', 'claude', 'legacy'] as const) {
+    it('keeps cross-issue history through the selected delivery for ' + provider, async t => {
+      const stack = await startGatewayStack({ prefix: 'leaf-native-traces-' });
+      t.after(stack.cleanup);
+      const native = provider !== 'legacy';
+      const f = await seedTranscriptSession(stack, native ? provider : 'agy', native);
+      const url = stack.baseUrl + '/traces' + f.query;
+      const html = await (await fetch(url)).text();
+      const detail = await (await fetch(stack.baseUrl + '/api/traces/turns/inbox:' + f.seq + f.query)).json() as TraceTurn;
+      assert.equal(detail.sessionHistory?.length, 12);
+      assert.equal(detail.sessionIncomplete, undefined);
+      assert.equal(detail.manifest.requests[0]!.inheritedFrom?.messageId, 'msg-' + f.sid + '-1');
+      assert.equal(detail.deliveries?.[0]?.text, f.reply);
+      assert.equal(JSON.stringify(detail).includes(f.tasks[13]!), false, 'later turn excluded from API');
+      const view = runTracesScriptInVm(html, {
+        origin: stack.baseUrl, href: url, search: f.query,
+        fetchImpl: raw => fetch(new URL(String(raw), stack.baseUrl)),
+      });
+      const panel = view.byId.get('detail')!;
+      await waitForCondition(() => panel.innerHTML.includes('data-flow-output'));
+      const head = panel.innerHTML.indexOf('data-flow-input');
+      const end = panel.innerHTML.indexOf('data-flow-output');
+      assert.ok(head >= 0 && end > head);
+      const input = panel.innerHTML.slice(head,end);
+      assert.equal(input.includes(f.rawMarker), native, 'native system or message restored');
+      assert.ok(input.includes('compact-handoff'));
+      assert.ok(input.includes('Review one workspace at a time'));
+      assert.equal(input.includes('after-delivery-marker'), false, 'later tools excluded from selected input');
+      assert.equal(input.includes(f.reply), false, 'the selected delivery is output');
+      assert.ok(panel.innerHTML.slice(end).includes(f.reply));
+      let position = -1;
+      for (let i=0; i<13; i++) {
+        const match = input.indexOf(f.tasks[i]!);
+        assert.ok(match > position, 'ordered prior request ' + (i + 1));
+        assert.equal(input.lastIndexOf(f.tasks[i]!),match,'no duplicate input');
+        position = match;
+        assert.ok(input.includes('END-OF-LOG-' + (i+1)), 'uncut tool output');
+      }
+      assert.equal(input.includes(f.tasks[13]!), false);
+      assert.equal(panel.innerHTML.includes('data-native'), native);
+      const exported = await (await fetch(stack.baseUrl + '/api/traces/export?format=html&profile=published&issue=' + f.active)).text();
+      assert.equal(exported.includes(f.rawMarker), false, 'unscoped native records never enter published exports');
+      assert.equal(exported.includes(f.tasks[1]!), false, 'sibling user input isolated');
+    });
+  }
 });

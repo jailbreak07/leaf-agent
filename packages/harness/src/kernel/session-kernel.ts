@@ -106,6 +106,7 @@ export class HarnessSessionKernel implements HarnessSession {
   private set steerState(next: SteerCancelState) { this.turns.steerState = next; }
 
   get driverId(): string { return this.spi.driverId; }
+  get readTranscript() { return this.spi.readTranscript; }
   get externalSessionId(): string | null {
     return this.spi.externalSessionId ?? this.checkpoints.snapshot().state.externalSessionId;
   }
