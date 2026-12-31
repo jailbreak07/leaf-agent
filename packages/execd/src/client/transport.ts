@@ -232,12 +232,9 @@ export abstract class ExecdTransport {
 					entry.timer = undefined;
 					entry.cleanupAbort?.();
 					reject(timeoutError);
-					// A timed-out RPC has an unknown server-side outcome. Reset the
-					// session so a late response cannot corrupt a later request.
-					this.resetSocket(
-						sock,
-						new ExecdClientError("CLOSED", "Execd socket reset after RPC timeout"),
-					);
+					// The request id fences a late response. Keep this healthy multiplexed
+					// socket alive so unrelated in-flight requests are not collateral damage.
+
 				}, timeoutMs);
 			}
 

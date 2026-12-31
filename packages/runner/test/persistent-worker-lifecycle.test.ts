@@ -1170,6 +1170,19 @@ describe('Codex app-server warm cap governance & slot-level idle hibernation', (
 });
 
 describe('PersistentWorkerLifecycleManager bounded closed-entry eviction', () => {
+  it('reopens an in-memory closed worker after a durable actor is reacquired', async () => {
+    const mgr = new PersistentWorkerLifecycleManager({ closedWorkerRetentionMs: 60_000 });
+    mgr.beginTurn('root-recovery', { turnId: 'cancelled-turn' });
+    await mgr.closeWorker('root-recovery', { reason: 'actor_cancelled', skipOnWorkerClosed: true });
+    assert.equal(mgr.get('root-recovery')?.state, 'closed');
+
+    // The Kernel has reset the durable actor to idle/running and granted a new lease.
+    mgr.reconcileAcquiredWorker('root-recovery', 'running');
+    assert.equal(mgr.get('root-recovery'), null);
+    const reopened = mgr.beginTurn('root-recovery', { turnId: 'recovered-turn' });
+    assert.equal(reopened.record.state, 'active_turn');
+  });
+
   it('enforces maxClosedWorkers cap on bursts while keeping recently closed entries diagnosable and protecting live workers', async () => {
     let now = 1_000_000;
     const mgr = new PersistentWorkerLifecycleManager({

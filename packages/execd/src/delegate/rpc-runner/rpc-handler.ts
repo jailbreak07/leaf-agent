@@ -258,7 +258,14 @@ export async function runExecdDelegate(ctx: RunExecdDelegateContext): Promise<De
 		}, admissionHeartbeatMs);
 		admissionHeartbeat.unref();
 		try {
-			lease = await ctx.admission.acquire(runId, { limits: params.cgroupLimits, signal: controller.signal });
+			lease = await ctx.admission.acquire(runId, {
+					limits: params.cgroupLimits,
+					signal: controller.signal,
+					// A detached delegate frees its slot while its remote model call is
+					// still running. Permit one fresh turn under CPU-only PSI so the
+					// queue cannot remain empty-progress blocked indefinitely.
+					allowForwardProgress: true,
+				});
 		} finally {
 			clearInterval(admissionHeartbeat);
 		}

@@ -1073,7 +1073,7 @@ describe('Review P1/P2 Hardening — Zero-Mock Regression Suite', () => {
     }
   });
 
-  it('resets a timed-out acquisition before Kernel group commit and reconnects without a ghost attempt', async () => {
+  it('isolates a timed-out acquisition while preserving the shared Kernel socket', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-queued-'));
     const socketPath = resolveIpcEndpoint({ dataDir: dir, role: 'kernel' }).address;
     const db = openKernelDb(path.join(dir, 'state.db'));
@@ -1086,13 +1086,19 @@ describe('Review P1/P2 Hardening — Zero-Mock Regression Suite', () => {
       const acquire = { op: 'turn.acquire', actorId, turnId: 'late', remoteNodeId: 'remote' };
       await Promise.all([
         assert.rejects(client.request(acquire, { timeoutMs: 50 }), /timed out after 50ms/),
-        assert.rejects(client.request({ ...acquire, turnId: 'parallel' }), /socket reset/),
+        assert.doesNotReject(client.request({ ...acquire, turnId: 'parallel' })),
       ]);
-      // The new request queues behind the old one, so its grant also proves the batch flushed.
+      // The timed-out request may still commit on the server. Verify the shared
+      // socket remains usable, then release any late lease before a fresh turn.
+      const attempts = db.raw.prepare('SELECT turn_id, lease_epoch, status FROM turn_attempts WHERE actor_id=?').all(actorId) as Array<{ turn_id: string; lease_epoch: number; status: string }>;
+      assert.ok(attempts.length >= 1);
+      for (const attempt of attempts.filter(row => row.status === 'running')) {
+        await client.request({ op: 'turn.release', actorId, turnId: attempt.turn_id, leaseEpoch: attempt.lease_epoch });
+      }
       const grant = await client.request<{ ok: boolean; leaseEpoch: number }>({ ...acquire, turnId: 'fresh' });
       assert.equal(grant.ok, true);
-      const attempts = db.raw.prepare('SELECT turn_id FROM turn_attempts WHERE actor_id=?').all(actorId);
-      assert.deepEqual(attempts.map(row => row.turn_id), ['fresh']);
+      const finalAttempts = db.raw.prepare('SELECT turn_id FROM turn_attempts WHERE actor_id=? AND status=?').all(actorId, 'running') as Array<{ turn_id: string }>;
+      assert.deepEqual(finalAttempts.map(row => row.turn_id), ['fresh']);
       await client.request({ op: 'turn.release', actorId, turnId: 'fresh', leaseEpoch: grant.leaseEpoch });
     } finally {
       await client.close();
