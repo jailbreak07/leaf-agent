@@ -292,6 +292,14 @@ function resolveConcreteApiModel(opts: {
     normalizeCanonicalApiProvider(settings.providerKind);
   const settingsModel = nonEmpty(settings['model.root']) ?? nonEmpty(settings.defaultModel);
   const settingsBaseUrl = nonEmpty(settings.providerBaseUrl);
+  // `model.root` belongs to the selected root runtime. A bare model copied from
+  // a native CLI runtime (for example `gemini-4-carbon-high` under `agy-cli`)
+  // is not an API model and must not be re-qualified as `api:<provider>/...`
+  // when a caller explicitly asks for the API transport. API-qualified values
+  // still pass through `pickModelFromSpec` below.
+  const settingsRuntime =
+    nonEmpty(settings.rootRuntime) ?? nonEmpty(settings['runtime.root']) ?? nonEmpty(settings.runtimeMode);
+  const settingsCliRuntime = parseCanonicalCliDriverName(settingsRuntime);
 
   const pickModelFromSpec = (raw: string | null | undefined): string | undefined => {
     if (!raw || isSentinelMockModel(raw)) return undefined;
@@ -324,6 +332,7 @@ function resolveConcreteApiModel(opts: {
     const parsedSettingsModel = pickModelFromSpec(settingsModel);
     if (parsedSettingsModel) return parsedSettingsModel;
     if (
+      !isCanonicalCliFamily(settingsCliRuntime) &&
       effectiveProvider &&
       !resolveDelegateModelFromRolePolicy(settingsModel, 'auto') &&
       (!requestedProvider || !settingsProvider || requestedProvider === settingsProvider) &&

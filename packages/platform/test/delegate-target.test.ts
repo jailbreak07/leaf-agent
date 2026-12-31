@@ -126,4 +126,39 @@ describe('flat root + worker delegate target resolution', () => {
     });
     assert.equal(target.actorModel, 'delegate:agy/gemini-2.5-flash');
   });
+
+  it('does not requalify a native CLI root model as an API model', () => {
+    const geminiApiInfo = inspectConfiguredApiProviders({}, { GEMINI_API_KEY: 'gemini-test-key' });
+    const target = selectDelegateTarget({
+      requestedCli: 'api',
+      runtimePolicy: EMPTY_POLICY,
+      settings: {
+        rootRuntime: 'agy-cli',
+        projectRuntime: 'agy',
+        'model.root': 'gemini-4-carbon-high',
+      },
+      getApiInfo: () => geminiApiInfo,
+      getActorModel: () => null,
+      detectCli: () => 'agy',
+    });
+    assert.equal(target.transport, 'api');
+    assert.equal(target.actorModel, 'api:gemini/gemini-3.8-flash');
+  });
+
+  it('still honors an explicitly API-qualified root model while the CLI runtime is selected', () => {
+    const geminiApiInfo = inspectConfiguredApiProviders({}, { GEMINI_API_KEY: 'gemini-test-key' });
+    const target = selectDelegateTarget({
+      requestedCli: 'api',
+      runtimePolicy: EMPTY_POLICY,
+      settings: {
+        rootRuntime: 'agy-cli',
+        projectRuntime: 'agy',
+        'model.root': 'api:gemini/gemini-4-carbon',
+      },
+      getApiInfo: () => geminiApiInfo,
+      getActorModel: () => null,
+      detectCli: () => 'agy',
+    });
+    assert.equal(target.actorModel, 'api:gemini/gemini-4-carbon');
+  });
 });
