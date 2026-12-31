@@ -146,6 +146,34 @@ export function resolveExpectedRemoteRuntimeId(
   return undefined;
 }
 
+export type ResolvedTargetNodeResult =
+  | { readonly kind: 'matched'; readonly node: RegisteredNodeState; readonly matchedBy: 'nodeId' | 'label' }
+  | { readonly kind: 'ambiguous'; readonly nodeIds: string[] }
+  | { readonly kind: 'none' };
+
+/**
+ * Resolves a `--node <target>` selector against registered nodes:
+ * matches exact `nodeId` first, then falls back to an unambiguous paired node `label`.
+ */
+export function resolveTargetNode(
+  nodes: readonly RegisteredNodeState[],
+  target: string,
+): ResolvedTargetNodeResult {
+  const trimmed = target.trim();
+  if (!trimmed) return { kind: 'none' };
+  const byId = nodes.find((n) => n.nodeId === trimmed);
+  if (byId) return { kind: 'matched', node: byId, matchedBy: 'nodeId' };
+  const byLabel = nodes.filter((n) => typeof n.label === 'string' && n.label.trim() === trimmed);
+  if (byLabel.length === 1) return { kind: 'matched', node: byLabel[0]!, matchedBy: 'label' };
+  if (byLabel.length > 1) {
+    return {
+      kind: 'ambiguous',
+      nodeIds: byLabel.map((n) => n.nodeId).sort((a, b) => a.localeCompare(b)),
+    };
+  }
+  return { kind: 'none' };
+}
+
 export function selectNodePlacement(
   candidate: RunnableActorCandidate, routing: ResolvedActorRoutingPlan, eligibleNodes: readonly RegisteredNodeState[],
   remaining: ReadonlyMap<string, number>, stickyNodeByActor: ReadonlyMap<string, string>,
@@ -161,6 +189,14 @@ export function selectNodePlacement(
   const isStrictNodePin = Boolean(
     preferredNodeId && (candidate.strictNodePin === true || candidate.preferRemoteCas !== true),
   );
+  const resolvedStrictPin = isStrictNodePin && preferredNodeId
+    ? resolveTargetNode(eligibleNodes, preferredNodeId)
+    : null;
+  if (resolvedStrictPin?.kind === 'ambiguous') {
+    reject?.(`ambiguous_node_label: ${preferredNodeId} matches multiple nodes (${resolvedStrictPin.nodeIds.join(', ')})`);
+    return null;
+  }
+  const pinnedTargetNodeId = resolvedStrictPin?.kind === 'matched' ? resolvedStrictPin.node.nodeId : undefined;
   const isRemoteSessionContinuation = candidate.preferRemoteCas === true || Boolean(preferredNodeId);
   const reqCaps = (candidate.requiredCapabilities ?? [])
     .map((c) => c.trim())
@@ -175,7 +211,7 @@ export function selectNodePlacement(
   const options: NodePlacement[] = [];
   for (const node of eligibleNodes) {
     if (isStrictNodePin) {
-      if (node.nodeId !== preferredNodeId) continue;
+      if (!pinnedTargetNodeId || node.nodeId !== pinnedTargetNodeId) continue;
       matchedPinnedNode = true;
     } else if (candidate.preferRemoteCas === true && node.transportMode !== 'remote-cas') {
       continue;
@@ -213,9 +249,15 @@ export function selectNodePlacement(
     return null;
   }
   if (preferredNodeId) {
-    const preferredHit = options.find((o) => o.node.nodeId === preferredNodeId);
-    if (preferredHit) {
-      return preferredHit;
+    const preferredTarget = resolveTargetNode(options.map((o) => o.node), preferredNodeId);
+    if (preferredTarget.kind === 'ambiguous') {
+      reject?.(`ambiguous_node_label: ${preferredNodeId} matches multiple nodes (${preferredTarget.nodeIds.join(', ')})`);
+      if (isStrictNodePin) return null;
+    } else if (preferredTarget.kind === 'matched') {
+      const preferredHit = options.find((o) => o.node.nodeId === preferredTarget.node.nodeId);
+      if (preferredHit) {
+        return preferredHit;
+      }
     }
     if (isStrictNodePin) {
       if (!emittedRejection) reject?.(`pinned_node_unavailable: ${preferredNodeId}`);

@@ -57,6 +57,7 @@ export function buildRegisteredNodeState(
 ): RegisteredNodeState {
   return {
     nodeId: frame.nodeId,
+    ...(authScope.deviceLabel?.trim() ? { label: authScope.deviceLabel.trim() } : {}),
     os: frame.os,
     arch: frame.arch,
     runtimes: frame.runtimes.map(cloneRuntime),

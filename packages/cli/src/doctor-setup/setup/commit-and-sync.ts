@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { shortIdToCliCatalogId } from '../../../../node/src/index.ts';
+import { readKernelIpcAuthTokenFile } from '../../../../platform/src/index.ts';
 import { inspectLocalRuntime } from '../../local-lifecycle.ts';
 import {
   SUPPORTED_CLI_META,
@@ -402,7 +403,7 @@ export async function commitSetupAndSyncLive(params: {
         socketPath: readiness.localRuntime.socketPath,
         timeoutMs: readiness.syncTimeoutMs,
         callerActorId: env.LEAF_ACTOR_ID?.trim() || undefined,
-        authToken: env.LEAF_KERNEL_AUTH_TOKEN?.trim() || null,
+        authToken: env.LEAF_KERNEL_AUTH_TOKEN?.trim() || readKernelIpcAuthTokenFile(dataDir, { platform }) || null,
         settings: readJsonObjectSafe(settingsPath).data,
         rootRuntime: plan.rootRuntime,
         model: plan.persistedModel,

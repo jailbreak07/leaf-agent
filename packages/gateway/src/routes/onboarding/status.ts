@@ -117,18 +117,11 @@ type DeferredOnboardingEvaluation =
       readonly slotKey?: string;
     };
 
-function evaluateDeferredOnboardingReadinessSync(
+function evaluateDeferredRuntimeReadinessSync(
   ctx: RouteContext,
   merged: Record<string, unknown>,
 ): DeferredOnboardingEvaluation {
   const env = ctx.env ?? process.env;
-  const hasBoundWorkspace = Boolean(
-    nonEmpty(merged.workspaceDir) ||
-      (env.LEAF_ISOLATED_INSTANCE === '1' && nonEmpty(env.LEAF_WORKSPACE_DIR)),
-  );
-  if (!hasBoundWorkspace) {
-    return { ready: false, needsAsyncProbe: false };
-  }
   const rawRootRuntime =
     nonEmpty(merged.rootRuntime)?.toLowerCase() ??
     nonEmpty(merged['runtime.root'])?.toLowerCase() ??
@@ -279,10 +272,25 @@ function evaluateDeferredOnboardingReadinessSync(
   return { ready: true, needsAsyncProbe: false };
 }
 
+function evaluateDeferredOnboardingReadinessSync(
+  ctx: RouteContext,
+  merged: Record<string, unknown>,
+): DeferredOnboardingEvaluation {
+  const env = ctx.env ?? process.env;
+  const hasBoundWorkspace = Boolean(
+    nonEmpty(merged.workspaceDir) ||
+      (env.LEAF_ISOLATED_INSTANCE === '1' && nonEmpty(env.LEAF_WORKSPACE_DIR)),
+  );
+  if (!hasBoundWorkspace) {
+    return { ready: false, needsAsyncProbe: false };
+  }
+  return evaluateDeferredRuntimeReadinessSync(ctx, merged);
+}
+
 export async function refreshDeferredOnboardingReadiness(ctx: RouteContext): Promise<void> {
   const merged = readMergedSettings(ctx);
   if (merged.onboardingCompleted !== false) return;
-  const evalRes = evaluateDeferredOnboardingReadinessSync(ctx, merged);
+  const evalRes = evaluateDeferredRuntimeReadinessSync(ctx, merged);
   if (!evalRes.needsAsyncProbe) return;
 
   const env = ctx.env ?? process.env;
@@ -490,6 +498,11 @@ export async function buildOnboardingStatusPayload(ctx: RouteContext, probeWorks
   // Console skips the wizard for a positive count. Keep pending choices in
   // rootRuntime, providerKind and defaultModel until setup is ready.
   const configuredRuntimeCount = onboardingCompleted ? Math.max(1, cliRuntimeCount + configuredApiCount) : 0;
+  // Headless CLI callers (`leaf run`) supply their own workspace via cwd/--cwd;
+  // distinguish a genuinely ready runtime backend from incomplete web workspace onboarding.
+  const runtimeConfigured =
+    onboardingCompleted ||
+    (merged.onboardingCompleted === false && evaluateDeferredRuntimeReadinessSync(ctx, merged).ready);
   const configuredModels: string[] = [];
   if (onboardingCompleted) {
     for (const candidate of [defaultModel, ...ctx.config.availableModels]) {
@@ -505,6 +518,7 @@ export async function buildOnboardingStatusPayload(ctx: RouteContext, probeWorks
     ok: true,
     ...(managedRuntime ? { managedRuntime: true } : {}),
     configured: onboardingCompleted,
+    runtimeConfigured,
     containerIsolated,
     onboardingCompleted,
     configuredRuntimeCount,

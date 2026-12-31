@@ -21,6 +21,7 @@ import type { PreAuthRequestResult } from '../token-auth.ts';
 
 export interface RegisteredNodeState {
   nodeId: string; os: string; arch: string; runtimes: RuntimeCapability[];
+  label?: string;
   status?: NodeStatus;
   ownerConnId?: string;
   placement?: NodePlacement;
@@ -41,6 +42,7 @@ export interface ConnectionAuthScope {
   allowedPlacement?: NodePlacement;
   allowedCapabilities?: readonly string[];
   keyId?: string;
+  deviceLabel?: string;
 }
 
 export interface DispatchTurnRequest {

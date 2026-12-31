@@ -17,6 +17,7 @@ export type AuthResult =
     allowedPlacement?: NodePlacement;
     allowedCapabilities?: readonly string[];
     keyId?: string;
+    deviceLabel?: string;
   };
 
 export interface AuthFailureHttpResponse {

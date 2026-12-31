@@ -83,7 +83,7 @@ By default, Leaf binds to `127.0.0.1` only. Before another device can pair, bind
    # Or read the code from a 0600 file to keep it out of shell history:
    leaf node pair --url http://192.168.1.20:3140 --code-file ./pair-code.txt --label "macbook-pro"
    ```
-   On success, Leaf writes `<data-dir>/remote-node-identity.json` (`0600`) with `nodeId`, `credentialId`, `wsUrl`, and the Ed25519 keypair.
+   On success, Leaf writes `<data-dir>/remote-node-identity.json` (`0600`) with `nodeId`, `credentialId`, `wsUrl`, and the Ed25519 keypair. `--label` sets a human-friendly device label, while `nodeId` defaults to the child machine's hostname unless you pass `--node-id <id>`.
 
 3. **Connect the execution daemon (`leaf node connect`)**:
    When `<data-dir>/remote-node-identity.json` exists, `leaf node connect` automatically defaults to `--mode remote-cas` and loads `wsUrl` and `nodeId` from the paired identity:
@@ -118,12 +118,12 @@ By default, Leaf binds to `127.0.0.1` only. Before another device can pair, bind
   leaf policy set runtimePolicy.nodeDispatch.mode '"canary"'
   ```
 
-### Pinning Tasks by Node ID or Capability Tag
+### Pinning Tasks by Node ID / Label or Capability Tag
 
-When delegating background workers via `leaf ctx delegate` (or instructing the assistant in chat to delegate onto a paired machine), target a specific node with `--node` or require hardware/OS capabilities with `--cap`:
+When delegating background workers via `leaf ctx delegate` (or instructing the assistant in chat to delegate onto a paired machine), target a specific node with `--node` or require hardware/OS capabilities with `--cap`. `--node <target>` matches exact `nodeId` first and falls back to an unambiguous paired node `--label`; if multiple paired nodes share the same label, run `leaf node list` and pass the exact `nodeId`:
 
 ```bash
-# Pin a worker to a specific paired node ID with an isolated Git worktree synced over CAS:
+# Pin a worker to a specific paired node (exact nodeId or unique --label) with an isolated Git worktree synced over CAS:
 leaf ctx delegate codex "Run cross-platform filesystem tests and commit fixes" \
   --issue I101 --node macbook-pro --worktree
 

@@ -9,9 +9,11 @@ import {
   provisionInstanceHmacSecrets,
   readEnvVar,
   readProcessIdentity,
+  removeKernelIpcAuthTokenFile,
   resolveLeafRuntimeRoot,
   shouldRequireSandboxedDelegate,
   shouldRunnerOwnWorktreeGc,
+  writeKernelIpcAuthTokenFile,
   type ProcessIdentity,
   RotatingLog,
   StallSampler,
@@ -146,9 +148,15 @@ async function bootStack(
     sharedEnv.LEAF_SHUTDOWN_ON_STDIN_EOF = '1';
   }
   Object.assign(sharedEnv, provisionInstanceHmacSecrets(config.dataDir, sharedEnv));
+  const hasExplicitKernelAuthToken = Boolean(readEnvVar(sharedEnv, 'LEAF_KERNEL_AUTH_TOKEN')?.trim());
   const kernelAuthToken = resolveStackKernelAuthToken(config, sharedEnv);
+  let kernelAuthTokenWritten = false;
   if (kernelAuthToken) {
     sharedEnv.LEAF_KERNEL_AUTH_TOKEN = kernelAuthToken;
+    if (!hasExplicitKernelAuthToken) {
+      writeKernelIpcAuthTokenFile(config.dataDir, kernelAuthToken);
+      kernelAuthTokenWritten = true;
+    }
   }
 
   // Supervisor only spawns and monitors child processes. Keep the 20Hz
@@ -303,6 +311,10 @@ async function bootStack(
       if (gateway) await drain(gateway, 1);
       if (kernel) await drain(kernel, 0);
 
+      if (kernelAuthTokenWritten && kernelAuthToken) {
+        removeKernelIpcAuthTokenFile(config.dataDir, kernelAuthToken);
+        kernelAuthTokenWritten = false;
+      }
       if (runtimeStateWritten) {
         // leaf stop observes the supervisor PID, not its children. Preserve
         // escalation for the waiter to consume after exit (or next startup).

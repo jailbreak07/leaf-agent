@@ -127,7 +127,7 @@ export async function fetchGatewayJson<T>(fetchImpl: typeof fetch, baseUrl: stri
   return parsed as T;
 }
 
-interface OnboardingStatusWire { readonly configured?: boolean; readonly configuredRuntimeCount?: number; readonly managedRuntime?: boolean; }
+interface OnboardingStatusWire { readonly configured?: boolean; readonly runtimeConfigured?: boolean; readonly configuredRuntimeCount?: number; readonly managedRuntime?: boolean; }
 export async function assertGatewayExecutionBackendConfigured(opts: { fetchImpl: typeof fetch; gatewayUrl: string; authCredential?: string; signal?: AbortSignal }): Promise<void> {
   const url = `${opts.gatewayUrl.replace(/\/+$/, '')}/api/onboarding/status`;
   const headers: Record<string, string> = { accept: 'application/json' };
@@ -140,7 +140,7 @@ export async function assertGatewayExecutionBackendConfigured(opts: { fetchImpl:
   if (response.status === 401) throw new TaskRuntimeError(`Leaf Gateway at ${opts.gatewayUrl} requires authentication (HTTP 401). Set LEAF_AUTH_PASSPHRASE or pass --passphrase / --token.`);
   if (response.status === 404 || response.status === 405 || response.status === 501 || !response.ok) return;
   const parsed = parseJsonSafe<OnboardingStatusWire>(await response.text());
-  if (parsed && parsed.managedRuntime !== true && parsed.configured === false && (typeof parsed.configuredRuntimeCount !== 'number' || parsed.configuredRuntimeCount === 0)) throw new TaskRuntimeError(`No execution backend configured for this Leaf workspace. Run \`leaf setup\` or open ${opts.gatewayUrl} to connect a local CLI or API key, then retry.`);
+  if (parsed && parsed.managedRuntime !== true && parsed.runtimeConfigured !== true && parsed.configured === false && (typeof parsed.configuredRuntimeCount !== 'number' || parsed.configuredRuntimeCount === 0)) throw new TaskRuntimeError(`No execution backend configured for this Leaf workspace. Run \`leaf setup\` or open ${opts.gatewayUrl} to connect a local CLI or API key, then retry.`);
 }
 
 export { resolveDefaultLocalDataDir, validateTaskCwd, delay, DEFAULT_HTTP_TIMEOUT_MS, nonEmptyString, redactSecrets, errorMessage };

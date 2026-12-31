@@ -132,10 +132,9 @@ node ./packages/cli/bin/leaf.mjs up
 
 Node 24 内置的 `fetch` 默认忽略环境变量代理。Leaf 在启动时（以及桌面端后台补齐登录 Shell 环境后）会自动读取代理变量并热切换 `undici` 全局代理分发器。
 
-1. **只设了 `ALL_PROXY`，导致体检或直连 API 超时**
-   - **现象**：终端里 `curl` 能通，但 `leaf doctor` 或纯 API 模式连接超时。
-   - **原因**：Leaf 内置 HTTP 客户端读取 `HTTPS_PROXY` / `HTTP_PROXY`（以及小写 `https_proxy` / `http_proxy`，POSIX 下小写优先）。`ALL_PROXY` 仅透传给外部子 CLI 进程，不会被内置 `fetch` 代理分发器消费。
-   - **解决**：显式设置 `HTTPS_PROXY` 与 `HTTP_PROXY`（支持 `http://`、`https://`、`socks://`、`socks5://`）：
+1. **代理变量优先级与 `ALL_PROXY` 回退规则**
+   - **行为**：Leaf 内置 `fetch` 代理分发器优先读取协议对应的 `HTTPS_PROXY` / `HTTP_PROXY`（以及小写 `https_proxy` / `http_proxy`，POSIX 下小写优先）；若未设置对应协议变量，会自动回退使用 `ALL_PROXY` / `all_proxy` 作为 `http:` 与 `https:` 的后备代理（支持 `http://`、`https://`、`socks://`、`socks5://`）。
+   - **排障**：若终端只设了 `ALL_PROXY` 但某个外部子 CLI 或网络探测依然超时（部分第三方 CLI 仅识别显式的 `HTTPS_PROXY` / `HTTP_PROXY`），请同时显式导出两个协议变量并拉长探测超时重试：
      ```bash
      export HTTPS_PROXY="http://127.0.0.1:7890"
      export HTTP_PROXY="http://127.0.0.1:7890"
@@ -174,7 +173,7 @@ Node 24 内置的 `fetch` 默认忽略环境变量代理。Leaf 在启动时（�
 - OpenCode：`opencode auth login`
 - Devin：`devin auth login`
 - Kimi Code：`kimi login`
-- Pi CLI：`pi auth login`
+- Pi CLI：`pi auth login <provider>`（例如 `pi auth login anthropic`）
 
 **只装了配套 IDE、缺少独立 CLI（`ideDetected: true`, `found: false`）**：  
 说明检测到了 IDE 客户端，但 `PATH` 中没有对应的命令行工具。按 `detectionNote` 提示安装独立 CLI 或将其目录加入登录 Shell `PATH`。

@@ -468,10 +468,15 @@ export {
 } from './systemd-drift.ts';
 export {
   INSTANCE_ROOT_TOKEN_SECRET_FILENAME,
+  KERNEL_IPC_AUTH_TOKEN_FILENAME,
   ensureStrictHmacSecretFileSync,
   provisionInstanceHmacSecrets,
   readInstanceRootTokenSecret,
+  readKernelIpcAuthTokenFile,
+  removeKernelIpcAuthTokenFile,
   resolveInstanceRootTokenSecretPath,
+  resolveKernelIpcAuthTokenPath,
+  writeKernelIpcAuthTokenFile,
   type ProvisionedInstanceHmacSecrets,
 } from './instance-hmac.ts';
 export {

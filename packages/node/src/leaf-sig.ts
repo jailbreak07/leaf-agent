@@ -63,6 +63,7 @@ export interface LeafSigCredentialLookupResult {
   status?: 'active' | 'revoked';
   credentialId?: string;
   keyId?: string;
+  deviceLabel?: string;
   allowedPlacement?: NodePlacement;
   allowedCapabilities?: readonly string[];
 }
@@ -94,6 +95,7 @@ export type VerifyLeafSigResult =
       bodySha256Hex: string;
       credentialId?: string;
       keyId?: string;
+      deviceLabel?: string;
       allowedPlacement?: NodePlacement;
       allowedCapabilities?: readonly string[];
     }
@@ -650,6 +652,7 @@ export function completeLeafSigVerification(
     bodySha256Hex,
     ...(cred.credentialId !== undefined ? { credentialId: cred.credentialId } : {}),
     ...(cred.keyId !== undefined ? { keyId: cred.keyId } : {}),
+    ...(cred.deviceLabel !== undefined ? { deviceLabel: cred.deviceLabel } : {}),
     ...(cred.allowedPlacement !== undefined ? { allowedPlacement: cred.allowedPlacement } : {}),
     ...(cred.allowedCapabilities !== undefined ? { allowedCapabilities: [...cred.allowedCapabilities] } : {}),
   };

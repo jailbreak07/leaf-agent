@@ -132,16 +132,21 @@ export class GatewayNodeWssBridge {
               publicKeyPem: string;
               status: 'active' | 'revoked';
               credentialId?: string;
+              deviceLabel?: string | null;
             } | null;
           }>({ op: 'node_credential.get', nodeId });
           if (res && res.ok === false) {
             throw new Error(`Kernel node_credential.get failed for "${nodeId}"`);
           }
           if (!res || !res.credential) return null;
+          const deviceLabel = typeof res.credential.deviceLabel === 'string' && res.credential.deviceLabel.trim()
+            ? res.credential.deviceLabel.trim()
+            : undefined;
           return {
             publicKeyPem: res.credential.publicKeyPem,
             status: res.credential.status,
             ...(res.credential.credentialId ? { credentialId: res.credential.credentialId } : {}),
+            ...(deviceLabel ? { deviceLabel } : {}),
           };
         }
       : undefined;

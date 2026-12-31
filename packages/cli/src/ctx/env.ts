@@ -49,6 +49,7 @@ export {
   hasTableSafe,
   isLocalStateDbReadable,
   mapKernelConnectError,
+  resolveKernelClientAuthToken,
   withKernelClient,
   withReadOnlyDb,
   withReadOnlyDbOrProxy,

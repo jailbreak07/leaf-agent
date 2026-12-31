@@ -12,6 +12,7 @@ import { getErrnoCode } from './fs-retry.ts';
 
 const MAX_HMAC_SECRET_FILE_BYTES = 16_384;
 export const INSTANCE_ROOT_TOKEN_SECRET_FILENAME = 'root-token.secret';
+export const KERNEL_IPC_AUTH_TOKEN_FILENAME = 'kernel-ipc.token';
 
 const PRIVATE_FILE_ERROR_SUFFIX: Record<string, string> = {
   SYMLINK: 'symlink_forbidden',
@@ -25,6 +26,82 @@ const PRIVATE_FILE_ERROR_SUFFIX: Record<string, string> = {
 
 export function resolveInstanceRootTokenSecretPath(dataDir: string): string {
   return path.join(path.resolve(dataDir), 'run', INSTANCE_ROOT_TOKEN_SECRET_FILENAME);
+}
+
+export function resolveKernelIpcAuthTokenPath(dataDir: string): string {
+  return path.join(path.resolve(dataDir), 'run', KERNEL_IPC_AUTH_TOKEN_FILENAME);
+}
+
+/**
+ * Atomically persists an auto-provisioned ephemeral Kernel IPC auth token at
+ * `<dataDir>/run/kernel-ipc.token` (mode `0600`, parent dir `0700`) so same-UID
+ * sibling CLI processes (`leaf policy`, `leaf ctx`, etc.) targeting the same
+ * `dataDir` can authenticate without inheriting the daemon's in-memory env.
+ */
+export function writeKernelIpcAuthTokenFile(
+  dataDir: string,
+  token: string,
+  opts: { platform?: NodeJS.Platform } = {},
+): string {
+  const trimmed = token.trim();
+  if (!trimmed) throw new Error('Kernel IPC auth token must be non-empty');
+  const filePath = resolveKernelIpcAuthTokenPath(dataDir);
+  prepareHmacSecretDirSync(path.dirname(filePath));
+  writeAtomicPrivateFileSync(filePath, `${trimmed}\n`, {
+    mode: 0o600,
+    ensureDir: false,
+    verifyParentStrict: true,
+    platform: opts.platform ?? process.platform,
+  });
+  return filePath;
+}
+
+/**
+ * Strictly reads `<dataDir>/run/kernel-ipc.token`. Returns `null` when missing
+ * or invalid (fail-closed on symlinks, hardlinks, insecure permissions, or EACCES).
+ */
+export function readKernelIpcAuthTokenFile(
+  dataDir: string,
+  opts: { platform?: NodeJS.Platform } = {},
+): string | null {
+  const filePath = resolveKernelIpcAuthTokenPath(dataDir);
+  try {
+    const content = readRegularFileStrictSync(filePath, {
+      maxBytes: MAX_HMAC_SECRET_FILE_BYTES,
+      minBytes: 1,
+      forbiddenModeMask: 0o077,
+      forbidHardlinks: true,
+      platform: opts.platform ?? process.platform,
+    }).trim();
+    return content || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Removes `<dataDir>/run/kernel-ipc.token` on stack shutdown. When `expectedToken`
+ * is provided, only unlinks if the current file still holds that exact token so a
+ * delayed stop cannot delete a freshly restarted stack's token.
+ */
+export function removeKernelIpcAuthTokenFile(
+  dataDir: string,
+  expectedToken?: string | null,
+  opts: { platform?: NodeJS.Platform } = {},
+): boolean {
+  const filePath = resolveKernelIpcAuthTokenPath(dataDir);
+  try {
+    const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+    if (!stat || stat.isSymbolicLink() || !stat.isFile()) return false;
+    if (expectedToken !== undefined && expectedToken !== null) {
+      const current = readKernelIpcAuthTokenFile(dataDir, opts);
+      if (current !== expectedToken.trim()) return false;
+    }
+    fs.unlinkSync(filePath);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function readExistingHmacSecretSync(

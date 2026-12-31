@@ -1,5 +1,7 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { readKernelIpcAuthTokenFile } from '../../../../platform/src/index.ts';
 import { assertRuntimeResource } from '../../../../platform/src/test-guard.ts';
 import { openReadOnlyDb } from '../../../../store/src/index.ts';
 import { errorMessage } from '../../cli-meta.ts';
@@ -179,6 +181,20 @@ export function mapKernelConnectError(ctxEnv: CtxEnv, err: unknown): unknown {
   );
 }
 
+export function resolveKernelClientAuthToken(ctxEnv: CtxEnv): string | null {
+  if (ctxEnv.hasCtxProxy) return null;
+  const candidateDir =
+    ctxEnv.dataDir?.trim() ||
+    (ctxEnv.stateDbPath && ctxEnv.stateDbPath !== ':memory:' && !ctxEnv.stateDbPath.startsWith('file:')
+      ? path.dirname(ctxEnv.stateDbPath)
+      : undefined);
+  const fromEnv = ctxEnv.rawEnv.LEAF_KERNEL_AUTH_TOKEN?.trim() || null;
+  if (ctxEnv.explicitDataDir && candidateDir) {
+    return readKernelIpcAuthTokenFile(candidateDir) ?? fromEnv;
+  }
+  return fromEnv ?? (candidateDir ? readKernelIpcAuthTokenFile(candidateDir) : null);
+}
+
 /**
  * Use one socket budget for connection, RPCs and shutdown.
  */
@@ -194,9 +210,7 @@ export async function withKernelClient<T>(
     if (remaining <= 0) throw deadline.error;
   }
   const { KernelClient } = await import('../kernel-client.ts');
-  const authToken = ctxEnv.hasCtxProxy
-    ? null
-    : (ctxEnv.rawEnv.LEAF_KERNEL_AUTH_TOKEN?.trim() || null);
+  const authToken = resolveKernelClientAuthToken(ctxEnv);
   const client = new KernelClient(ctxEnv.socketPath, { timeoutMs: remaining, authToken });
   const callerActorId = ctxEnv.actorId.trim();
   if (callerActorId) {

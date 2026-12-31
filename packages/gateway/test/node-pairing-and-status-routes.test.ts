@@ -1604,4 +1604,60 @@ describe('R63 #1: Node dispatch pairing auto-enable and preferredNodeId/required
     assert.equal(listBody.pairings.some((p) => p.redeemedNodeId === 'node-cap-69'), true);
     assert.equal(listBody.pairings.some((p) => p.redeemedNodeId === 'node-cap-0'), false);
   });
+
+  it('matches `--node` by exact nodeId first, falls back to unambiguous label, and rejects duplicate labels clearly', () => {
+    const nodeA: RegisteredNodeState = { ...makeRemoteNode('host-alpha.local'), label: 'my-macbook' };
+    const nodeB: RegisteredNodeState = { ...makeRemoteNode('host-beta.local'), label: 'linux-box' };
+    const nodeDup: RegisteredNodeState = { ...makeRemoteNode('host-gamma.local'), label: 'my-macbook' };
+    const nodeIdMatchesOtherLabel: RegisteredNodeState = { ...makeRemoteNode('my-macbook'), label: 'other-label' };
+    const routing = resolveActorRoutingPlan(
+      { actorId: 'w-pin', kind: 'worker', model: 'codex/gpt-5' },
+      { policy: null, settings: null, env: {} },
+    );
+    const remaining = new Map<string, number>([
+      ['host-alpha.local\0codex', 2],
+      ['host-beta.local\0codex', 2],
+      ['host-gamma.local\0codex', 2],
+      ['my-macbook\0codex', 2],
+    ]);
+
+    // 1. Unambiguous label fallback selects host-alpha.local when --node my-macbook is requested.
+    const byLabel = selectNodePlacement(
+      { actorId: 'w-pin', kind: 'worker', model: 'codex/gpt-5', preferredNodeId: 'my-macbook' },
+      routing,
+      [nodeA, nodeB],
+      remaining,
+      new Map(),
+      new Map(),
+      10_000,
+    );
+    assert.equal(byLabel?.node.nodeId, 'host-alpha.local');
+
+    // 2. Exact nodeId takes precedence over a different node's matching label.
+    const byExactId = selectNodePlacement(
+      { actorId: 'w-pin', kind: 'worker', model: 'codex/gpt-5', preferredNodeId: 'my-macbook' },
+      routing,
+      [nodeA, nodeIdMatchesOtherLabel],
+      remaining,
+      new Map(),
+      new Map(),
+      10_000,
+    );
+    assert.equal(byExactId?.node.nodeId, 'my-macbook');
+
+    // 3. Duplicate labels reject clearly with ambiguous_node_label.
+    let rejection: string | undefined;
+    const ambiguous = selectNodePlacement(
+      { actorId: 'w-pin', kind: 'worker', model: 'codex/gpt-5', preferredNodeId: 'my-macbook' },
+      routing,
+      [nodeA, nodeDup],
+      remaining,
+      new Map(),
+      new Map(),
+      10_000,
+      (reason) => { rejection = reason; },
+    );
+    assert.equal(ambiguous, null);
+    assert.match(rejection ?? '', /^ambiguous_node_label: my-macbook matches multiple nodes \(host-alpha\.local, host-gamma\.local\)$/);
+  });
 });

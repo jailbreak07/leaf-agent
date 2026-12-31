@@ -54,7 +54,7 @@ The container checks Ollama on loopback first, then tries `http://host.docker.in
 
 ## Linux with systemd
 
-Install Git, Node.js 24+ and npm 10+ on the system PATH. Use a dedicated service account and a checkout readable by that account. From a fresh checkout in `/opt/leaf/app`, build as the checkout owner.
+Install Git, Node.js `>= 24.15.0` and npm `>= 10.0.0` on the system PATH. Use a dedicated service account and a checkout readable by that account. From a fresh checkout in `/opt/leaf/app`, build as the checkout owner.
 
 ```sh
 npm ci

@@ -22,11 +22,11 @@ Inline original records across assistants with `![[<id>]]` instead of passing a 
 
 ### Interactive HTML deliveries instead of terminal noise
 
-Research comparisons, performance ledgers and implementation trade-offs arrive as interactive HTML deliveries. Highlight and annotate report prose, Markdown and code diffs, then batch follow-up questions. Only choices that need a real decision return to the left-hand inbox.
+Research comparisons, performance ledgers and implementation trade-offs arrive as interactive HTML deliveries. Highlight and annotate report prose, Markdown and code diffs, then batch follow-up questions. Routine coordination stays out of your way; only decisions needing your call and unread deliverables remain in the Pending rail.
 
 ### Request-level Context X-Ray at `/traces`
 
-When a result goes off course, open **查 Context** to inspect the six raw layers sent in that request. See the system prompt, pinned memory, handoff block, world snapshot, inlined records and history. Compare adjacent turns or the blocks before and after compaction.
+When a result goes off course, open **查 Context** to inspect the recorded request context and compare adjacent turns or blocks before and after compaction. Built-in API and local model modes record the full raw prompts, message history, and tool definitions for each request; external CLI mode records the full six-layer system context, issue state, and inbox payload injected into that CLI.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/context-xray-dark.webp">

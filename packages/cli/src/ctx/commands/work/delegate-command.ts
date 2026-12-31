@@ -106,7 +106,7 @@ export async function cmdDelegate(argv: string[], ctxEnv: CtxEnv): Promise<numbe
     process.stdout.write(
       `${DELEGATE_HELP_USAGE}\n  Tip: use ${ctxBodyExample().requiredBody} for a literal goal.\n` +
       '  --return-read now|soon|next suggested return urgency for worker reports (default: soon; worker may escalate via --read)\n' +
-      '  --node <nodeId> target a paired execution node (maps to preferredNodeId)\n' +
+      '  --node <nodeId|label> target a paired execution node by nodeId or unique label (maps to preferredNodeId)\n' +
       '  --cap <capability> require node capability tag (repeatable or comma-separated; maps to requiredCapabilities)\n' +
       '  --sandbox-mode read_only|workspace_write|full_access (default: full_access unless set by role policy)\n' +
       '  Read-only scopes and strict isolation still apply.\n',

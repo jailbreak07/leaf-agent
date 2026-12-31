@@ -87,11 +87,12 @@ export async function cancelFailedCliPendingInputBestEffort(opts: { fetchImpl: t
 }
 
 /** Stream issue replies until completion, timeout, cancellation, or failure. */
-export async function followIssueProgress(opts: { fetchImpl: typeof fetch; gatewayUrl: string; authCredential?: string; issueId: string; targetActorId: string; initialInboxSeq: number; asJson: boolean; timeoutMs?: number; stdout: (chunk: string) => void; signal?: AbortSignal }): Promise<{ finalStatus: string; seenReplies: number; timedOut: boolean; failed: boolean; failureReason?: string; failureDetail?: string }> {
+export async function followIssueProgress(opts: { fetchImpl: typeof fetch; gatewayUrl: string; authCredential?: string; issueId: string; targetActorId: string; initialInboxSeq: number; asJson: boolean; untilReply?: boolean; timeoutMs?: number; stdout: (chunk: string) => void; signal?: AbortSignal }): Promise<{ finalStatus: string; seenReplies: number; timedOut: boolean; failed: boolean; failureReason?: string; failureDetail?: string }> {
   const seenSeqs = new Set<number>([opts.initialInboxSeq]);
   const deadline = opts.timeoutMs !== undefined ? Date.now() + opts.timeoutMs : null;
   let lastStatus = 'todo';
   let seenReplies = 0;
+  let seenAgentReplies = 0;
   while (true) {
     if (opts.signal?.aborted) return { finalStatus: lastStatus, seenReplies, timedOut: false, failed: false };
     if (deadline !== null && Date.now() >= deadline) return { finalStatus: lastStatus, seenReplies, timedOut: true, failed: false };
@@ -108,11 +109,13 @@ export async function followIssueProgress(opts: { fetchImpl: typeof fetch; gatew
       const text = typeof rep.text === 'string' ? rep.text.trim() : '';
       if (!text) continue;
       seenReplies += 1;
+      if (from.toLowerCase() !== 'user') seenAgentReplies += 1;
       opts.stdout(opts.asJson ? `${JSON.stringify({ event: 'issue.reply', issueId: opts.issueId, seq, from, kind: rep.kind ?? 'reply', text })}\n` : `\n[${from}] ${text}\n`);
       const detected = detectTerminalFailureReply(rep, from, text);
       if (detected) terminalFailure = detected;
     }
     if (terminalFailure) return { finalStatus: status, seenReplies, timedOut: false, failed: true, failureReason: terminalFailure.reason, failureDetail: terminalFailure.detail };
+    if (opts.untilReply && seenAgentReplies > 0) return { finalStatus: status, seenReplies, timedOut: false, failed: false };
     const ownerSignal = String(detail.ownerSignal ?? detail.owner_signal ?? '').toLowerCase();
     if (CLOSED_ISSUE_STATUSES.has(status) || ownerSignal === 'needs_decision') return { finalStatus: status, seenReplies, timedOut: false, failed: false };
     const blockedActor = await probeTargetActorBlockedState({ fetchImpl: opts.fetchImpl, gatewayUrl: opts.gatewayUrl, authCredential: opts.authCredential, targetActorId: opts.targetActorId, signal: opts.signal });

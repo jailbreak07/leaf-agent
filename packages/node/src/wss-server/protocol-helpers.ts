@@ -50,5 +50,6 @@ export function extractAuthScope(authRes: AuthResult | undefined):
     ...(authRes.allowedPlacement !== undefined ? { allowedPlacement: authRes.allowedPlacement } : {}),
     ...(authRes.allowedCapabilities !== undefined ? { allowedCapabilities: [...authRes.allowedCapabilities] } : {}),
     ...(authRes.keyId !== undefined ? { keyId: authRes.keyId } : {}),
+    ...(authRes.deviceLabel !== undefined ? { deviceLabel: authRes.deviceLabel } : {}),
   } };
 }

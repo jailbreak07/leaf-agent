@@ -292,6 +292,7 @@ export {
   resolveExpectedRemoteRuntimeId,
   resolveNodeTurnMaxDurationMs,
   resolveRemoteNodeTurnTimeoutMs,
+  resolveTargetNode,
   selectNodePlacement,
   tightenSandboxMode,
   type ActorTurnTimeoutOptions,

@@ -18,6 +18,7 @@ import {
   getStringFlag,
   parseCliArgs,
   requireOptionalStringFlag,
+  resolveKernelClientAuthToken,
   writeOutput,
   type CtxEnv,
 } from '../../env.ts';
@@ -114,9 +115,10 @@ export async function cmdDiag(argv: string[], ctxEnv: CtxEnv): Promise<number> {
     }
   }
 
+  const kernelAuthToken = resolveKernelClientAuthToken(ctxEnv);
   const [kernel, initialGateway, initialExecd] = await Promise.all([
     queryKernelDiagnostics(ctxEnv.socketPath, timeoutMs, {
-      authToken: ctxEnv.hasCtxProxy ? null : (ctxEnv.rawEnv.LEAF_KERNEL_AUTH_TOKEN?.trim() || null),
+      authToken: kernelAuthToken,
     }),
     gatewayUrl
       ? queryGatewayDiagnosticsHttp(gatewayUrl, { token, timeoutMs })
@@ -171,7 +173,7 @@ export async function cmdDiag(argv: string[], ctxEnv: CtxEnv): Promise<number> {
         probeExecd: needsExecdFallback,
         probeSystemd: !hasExplicitSystemdDirOverride,
         ...(refresh ? { refresh: true } : {}),
-        authToken: ctxEnv.hasCtxProxy ? null : (ctxEnv.rawEnv.LEAF_KERNEL_AUTH_TOKEN?.trim() || null),
+        authToken: kernelAuthToken,
       },
     );
     if (hydrated) {

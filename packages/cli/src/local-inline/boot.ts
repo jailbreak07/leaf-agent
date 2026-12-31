@@ -11,9 +11,12 @@ import {
   applyGlobalFetchProxyFromEnv,
   isWindowsNamedPipe,
   provisionInstanceHmacSecrets,
+  readEnvVar,
   readProcessIdentity,
   redactSecrets,
+  removeKernelIpcAuthTokenFile,
   RotatingLog,
+  writeKernelIpcAuthTokenFile,
   type ApplyGlobalFetchProxyResult,
   type DiscoveredHarness,
 } from '../../../platform/src/index.ts';
@@ -124,10 +127,16 @@ async function bootStack(
     bundledSourceSkillsDir,
   });
   const provisionedSecrets = provisionInstanceHmacSecrets(config.dataDir, inlineEnv);
+  const hasExplicitKernelAuthToken = Boolean(readEnvVar(inlineEnv, 'LEAF_KERNEL_AUTH_TOKEN')?.trim());
   const kernelAuthToken = resolveStackKernelAuthToken(config, inlineEnv);
+  let kernelAuthTokenWritten = false;
   Object.assign(inlineEnv, provisionedSecrets);
   if (kernelAuthToken) {
     inlineEnv.LEAF_KERNEL_AUTH_TOKEN = kernelAuthToken;
+    if (!hasExplicitKernelAuthToken) {
+      writeKernelIpcAuthTokenFile(config.dataDir, kernelAuthToken);
+      kernelAuthTokenWritten = true;
+    }
   }
   let boundGatewayPort: number | null = null;
   const applyFetchProxy = hooks.applyFetchProxy ?? applyGlobalFetchProxyFromEnv;
@@ -270,6 +279,10 @@ async function bootStack(
       if (kernel) {
         await kernel.stop().catch(() => {});
         kernel = null;
+      }
+      if (kernelAuthTokenWritten && kernelAuthToken) {
+        removeKernelIpcAuthTokenFile(config.dataDir, kernelAuthToken);
+        kernelAuthTokenWritten = false;
       }
       // A timed-out stop must still be able to find this process and its socket.
       if (runtimeStateWritten) {

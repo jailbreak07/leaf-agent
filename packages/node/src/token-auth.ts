@@ -336,6 +336,7 @@ export function createCombinedNodeAuthenticator(
       authScheme: 'leafsig',
       allowedNodeId: result.nodeId,
       ...(result.keyId !== undefined ? { keyId: result.keyId } : result.credentialId !== undefined ? { keyId: result.credentialId } : {}),
+      ...(result.deviceLabel !== undefined ? { deviceLabel: result.deviceLabel } : {}),
       ...(result.allowedPlacement !== undefined ? { allowedPlacement: result.allowedPlacement } : {}),
       ...(result.allowedCapabilities !== undefined ? { allowedCapabilities: [...result.allowedCapabilities] } : {}),
     };

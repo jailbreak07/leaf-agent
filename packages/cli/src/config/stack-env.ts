@@ -197,8 +197,11 @@ export function buildKernelReadyInfo(config: LeafUpConfig, pid: number, authToke
 }
 
 /**
- * Resolves the shared in-memory `LEAF_KERNEL_AUTH_TOKEN` for a running Leaf stack.
- * Never persists the token to disk (same-UID sandboxed/container workers could otherwise read it).
+ * Resolves the shared `LEAF_KERNEL_AUTH_TOKEN` for a running Leaf stack.
+ * Explicit caller env tokens stay in memory; auto-provisioned ephemeral tokens
+ * are persisted strictly (`0600`) under `<dataDir>/run/kernel-ipc.token` by the
+ * supervisor/inline launcher (and removed on shutdown) so same-UID sibling CLI
+ * processes (`leaf policy`, `leaf ctx`) targeting the same data dir can connect.
  */
 export function resolveStackKernelAuthToken(
   config: Pick<LeafUpConfig, 'sandboxMode' | 'socketPath'>,

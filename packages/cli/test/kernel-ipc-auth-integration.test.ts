@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   createKernelSocketNotifier,
   prepareWorkerProxySandboxPolicy,
@@ -17,6 +19,11 @@ import {
   probeKernelSocket as probePlatformKernelSocket,
   probeKernelSocketCached,
   queryKernelDiagnostics,
+  readKernelIpcAuthTokenFile,
+  removeKernelIpcAuthTokenFile,
+  resolveKernelIpcAuthTokenPath,
+  scrubLiveLeafEnv,
+  writeKernelIpcAuthTokenFile,
 } from '../../platform/src/index.ts';
 import {
   BoundaryClient,
@@ -28,6 +35,10 @@ import {
   shouldAutoProvisionKernelAuthToken,
 } from '../src/config.ts';
 import { probeKernelSocket } from '../src/local-runtime-state.ts';
+import { startLeafStack } from '../src/up.ts';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const BIN_LEAF = path.join(REPO_ROOT, 'packages', 'cli', 'bin', 'leaf.mjs');
 
 function makeTmpDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -408,5 +419,96 @@ describe('Kernel IPC auth token integration across internal clients, capability 
       ),
       'explicit-operator-token',
     );
+  });
+
+  it('persists auto-provisioned container-isolated IPC token as 0600, lets sibling `leaf policy get/set` authenticate, and cleans up on shutdown', { timeout: 45_000 }, async (t) => {
+    const tmp = makeTmpDir('leaf-container-ipc-token-');
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+    // Unit checks for strict file permissions and token-guarded removal
+    const unitDir = path.join(tmp, 'unit-token-dir');
+    const tokenPath = writeKernelIpcAuthTokenFile(unitDir, 'tok-alpha-1234');
+    assert.equal(tokenPath, resolveKernelIpcAuthTokenPath(unitDir));
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(tokenPath).mode & 0o777, 0o600);
+    }
+    assert.equal(readKernelIpcAuthTokenFile(unitDir), 'tok-alpha-1234');
+    assert.equal(removeKernelIpcAuthTokenFile(unitDir, 'different-token'), false);
+    assert.equal(fs.existsSync(tokenPath), true);
+    if (process.platform !== 'win32') {
+      fs.chmodSync(tokenPath, 0o644);
+      assert.equal(readKernelIpcAuthTokenFile(unitDir), null, 'must fail closed on insecure 0644 token file');
+      fs.chmodSync(tokenPath, 0o600);
+    }
+    assert.equal(removeKernelIpcAuthTokenFile(unitDir, 'tok-alpha-1234'), true);
+    assert.equal(fs.existsSync(tokenPath), false);
+
+    // End-to-end multi-process container-isolated stack (matches Dockerfile env)
+    const homeDir = path.join(tmp, 'home');
+    const dataDir = path.join(tmp, 'data');
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+    const containerEnv: NodeJS.ProcessEnv = {
+      ...scrubLiveLeafEnv({
+        PATH: process.env.PATH ?? '',
+        HOME: homeDir,
+        TMPDIR: tmp,
+      }),
+      LEAF_CONTAINER_ISOLATED: '1',
+      LEAF_SANDBOX_MODE: 'lightweight',
+      LEAF_AUTH_PASSPHRASE: 'container-ipc-test-passphrase-2026',
+      LEAF_CONSOLE_DIST_DIR: 'none',
+      LEAF_SKIP_SHELL_ENV_HYDRATION: '1',
+      LEAF_TEST_FAST_SQLITE: '1',
+    };
+
+    const stack = await startLeafStack(
+      {
+        mode: 'server',
+        processModel: 'multi',
+        sandboxMode: 'lightweight',
+        dataDir,
+        gatewayHost: '127.0.0.1',
+        gatewayPort: 0,
+        runnerCount: 0,
+      },
+      containerEnv,
+    );
+    const liveTokenPath = resolveKernelIpcAuthTokenPath(dataDir);
+    try {
+      assert.equal(fs.existsSync(liveTokenPath), true, 'auto-provisioned kernel IPC token file must exist while running');
+      if (process.platform !== 'win32') {
+        assert.equal(fs.statSync(liveTokenPath).mode & 0o777, 0o600);
+      }
+
+      // Sibling CLI process without LEAF_KERNEL_AUTH_TOKEN in shell env must succeed
+      const siblingEnv: NodeJS.ProcessEnv = {
+        ...scrubLiveLeafEnv({
+          PATH: process.env.PATH ?? '',
+          HOME: homeDir,
+          TMPDIR: tmp,
+        }),
+        LEAF_DATA_DIR: dataDir,
+        LEAF_CONTAINER_ISOLATED: '1',
+        LEAF_SKIP_SHELL_ENV_HYDRATION: '1',
+      };
+      const getRes = spawnSync(process.execPath, [BIN_LEAF, 'policy', 'get', '--json', '--data-dir', dataDir], {
+        env: siblingEnv,
+        encoding: 'utf8',
+      });
+      assert.equal(getRes.status, 0, `leaf policy get failed: stderr=${getRes.stderr}\nstdout=${getRes.stdout}`);
+      const snap = JSON.parse(getRes.stdout) as { revision: number; policy: Record<string, unknown> };
+      assert.equal(typeof snap.revision, 'number');
+
+      const setRes = spawnSync(
+        process.execPath,
+        [BIN_LEAF, 'policy', 'set', 'runtimePolicy.nodeDispatch.mode', '"canary"', '--json', '--data-dir', dataDir],
+        { env: siblingEnv, encoding: 'utf8' },
+      );
+      assert.equal(setRes.status, 0, `leaf policy set failed: stderr=${setRes.stderr}\nstdout=${setRes.stdout}`);
+    } finally {
+      await stack.stop('TEST_CLEANUP');
+    }
+    assert.equal(fs.existsSync(liveTokenPath), false, 'kernel IPC token file must be cleaned up on stack shutdown');
   });
 });

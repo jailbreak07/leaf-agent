@@ -16,6 +16,7 @@ export interface ParsedTaskArgs {
   readonly help: boolean;
   readonly asJson: boolean;
   readonly follow: boolean;
+  readonly untilReply: boolean;
   readonly promptParts: string[];
   readonly cwd?: string;
   readonly title?: string;
@@ -70,6 +71,7 @@ export function parseTaskArgs(argv: readonly string[]): ParsedTaskArgs {
   let help = false;
   let asJson = false;
   let follow = false;
+  let untilReply = false;
   const cwdCandidates: Array<{ flag: string; value: string }> = [];
   let title: string | undefined;
   let priority = 2;
@@ -87,6 +89,7 @@ export function parseTaskArgs(argv: readonly string[]): ParsedTaskArgs {
     if (arg === '-h' || arg === '--help') { help = true; continue; }
     if (arg === '--json') { asJson = true; continue; }
     if (arg === '-f' || arg === '--follow') { follow = true; continue; }
+    if (arg === '--until-reply') { follow = true; untilReply = true; continue; }
     if (arg.startsWith('--') && arg.length > 2) {
       const eqIdx = arg.indexOf('=');
       const key = eqIdx >= 0 ? arg.slice(2, eqIdx) : arg.slice(2);
@@ -129,7 +132,7 @@ export function parseTaskArgs(argv: readonly string[]): ParsedTaskArgs {
   }
   if (token && passphrase) throw new TaskUsageError('Cannot combine --token and --passphrase');
   return {
-    help, asJson, follow, promptParts,
+    help, asJson, follow, untilReply, promptParts,
     ...(resolvedCwd !== undefined ? { cwd: resolvedCwd } : {}),
     ...(title !== undefined ? { title } : {}), priority,
     ...(issueId !== undefined ? { issueId } : {}), ...(timeoutMs !== undefined ? { timeoutMs } : {}),

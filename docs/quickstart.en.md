@@ -132,10 +132,9 @@ Before launch, pick one setup method and run `leaf doctor` afterwards. When auto
 
 Node 24's built-in `fetch` ignores standard proxy environment variables unless an explicit dispatcher is installed. Leaf automatically reads your proxy environment at startup (and after login-shell hydration in the Desktop app) and configures `undici`'s proxy dispatcher.
 
-1. **`ALL_PROXY` alone does not route HTTP/HTTPS `fetch` calls**
-   - **Symptom**: `curl` works in your terminal via `ALL_PROXY`, yet `leaf doctor` or Direct API calls time out.
-   - **Cause**: Leaf's HTTP proxy dispatcher reads `HTTPS_PROXY` / `HTTP_PROXY` (and lowercase `https_proxy` / `http_proxy`; lowercase takes precedence on POSIX). `ALL_PROXY` is forwarded to child CLI processes, not consumed by the in-process HTTP client.
-   - **Fix**: Export `HTTPS_PROXY` and `HTTP_PROXY` explicitly (supports `http://`, `https://`, `socks://`, or `socks5://` proxy URLs):
+1. **Proxy variable precedence and `ALL_PROXY` fallback**
+   - **How it works**: Leaf's in-process `fetch` proxy dispatcher checks scheme-specific `HTTPS_PROXY` / `HTTP_PROXY` first (including lowercase `https_proxy` / `http_proxy`; lowercase takes precedence on POSIX), and falls back to `ALL_PROXY` / `all_proxy` for both `http:` and `https:` requests when the scheme-specific variable is unset (supports `http://`, `https://`, `socks://`, and `socks5://`).
+   - **Troubleshooting**: If `ALL_PROXY` is set and an external child CLI still times out (some third-party CLIs only honor explicit `HTTPS_PROXY` / `HTTP_PROXY`), export both scheme-specific variables explicitly and retry:
      ```bash
      export HTTPS_PROXY="http://127.0.0.1:7890"
      export HTTP_PROXY="http://127.0.0.1:7890"
@@ -174,7 +173,7 @@ Each discovered coding CLI reports one of three `authStatus` values:
 - OpenCode: `opencode auth login`
 - Devin: `devin auth login`
 - Kimi Code: `kimi login`
-- Pi CLI: `pi auth login`
+- Pi CLI: `pi auth login <provider>` (e.g., `pi auth login anthropic`)
 
 **Companion IDE detected, CLI missing (`ideDetected: true`, `found: false`)**:  
 An IDE bundle was found on disk without its standalone CLI executable on `PATH`. Install the standalone CLI or add its bin directory to your login shell `PATH`.

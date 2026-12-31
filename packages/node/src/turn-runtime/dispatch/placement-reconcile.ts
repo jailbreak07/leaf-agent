@@ -11,6 +11,7 @@ import {
   queryActorTurnTimeoutOptionsFromDb,
   queryRunnableActorsFromDb,
   resolveActorRoutingPlan,
+  resolveTargetNode,
   selectNodePlacement,
   type RunnableActorCandidate,
   type SchedulerStateSnapshot,
@@ -141,15 +142,34 @@ export function placementFailure(
     runtime.placementGrace.delete(actorId);
     return;
   }
+  if (rejection?.startsWith('ambiguous_node_label:')) {
+    return rejection;
+  }
 
-  const targets = pin ? nodes.filter(n => n.nodeId === pin) : nodes;
+  const resolvedAllPin = pin ? resolveTargetNode(nodes, pin) : null;
+  if (resolvedAllPin?.kind === 'ambiguous') {
+    return `ambiguous_node_label: ${pin} matches multiple nodes (${resolvedAllPin.nodeIds.join(', ')})`;
+  }
+  const targets = pin ? (resolvedAllPin?.kind === 'matched' ? [resolvedAllPin.node] : []) : nodes;
   let reconnecting = targets.some(n => !eligible.includes(n) || n.runtimes.some(rt => !isRuntimeHealthy(rt)));
   if (runtime.dispatchReads && (!pin || !targets.length)) {
     // The WSS cache starts empty and can evict disconnected nodes. Count
     // paired nodes even before hello and legacy nodes without credentials.
     const registered = runtime.dispatchReads.nodes.listRegisteredPresence(pin);
-    if (pin && registered.some(row => row.revoked)) return `credential_revoked: ${pin}`;
-    reconnecting ||= registered.some(row => !row.revoked && !nodes.some(n => n.nodeId === row.node_id));
+    if (pin) {
+      const exact = registered.filter(row => row.node_id === pin);
+      const byLabel = exact.length === 0 ? registered.filter(row => row.device_label?.trim() === pin) : [];
+      const activeByLabel = byLabel.filter(row => !row.revoked);
+      if (exact.length === 0 && activeByLabel.length > 1) {
+        const ids = activeByLabel.map(row => row.node_id).sort((a, b) => a.localeCompare(b));
+        return `ambiguous_node_label: ${pin} matches multiple nodes (${ids.join(', ')})`;
+      }
+      const matched = exact.length > 0 ? exact : byLabel;
+      if (matched.length > 0 && matched.every(row => row.revoked)) return `credential_revoked: ${pin}`;
+      reconnecting ||= matched.some(row => !row.revoked && !nodes.some(n => n.nodeId === row.node_id));
+    } else {
+      reconnecting ||= registered.some(row => !row.revoked && !nodes.some(n => n.nodeId === row.node_id));
+    }
   }
   if (reconnecting || !targets.length) {
     // A new delegation may arrive before first hello. Once paired, allow

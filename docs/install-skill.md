@@ -127,7 +127,7 @@ node ./packages/cli/bin/leaf.mjs up
 ### 桌面端内置 Node.js 24
 
 - 安装桌面端或运行下方随包提供的 CLI 时，无需检查或安装系统 Node.js。
-- 仅在需要使用外部 Node 的命令行或构建环境中检查 `node -v`，主版本号须 `>= 24`。若缺失或低于 24，先征得用户同意再用对应平台官方方式安装（macOS 用 Homebrew / fnm / nvm，Windows 用 `winget install OpenJS.NodeJS.LTS` 或 fnm，Linux 用 fnm / nvm / NodeSource，切勿使用发行版自带的 `apt install nodejs`，其版本低于 24），装完重新执行 `node -v` 确认。
+- 仅在需要使用外部 Node 的命令行或构建环境中检查 `node -v`，版本须 `>= 24.15.0`。若缺失或低于 `24.15.0`，先征得用户同意再用对应平台官方方式安装（macOS 用 Homebrew / fnm / nvm，Windows 用 `winget install OpenJS.NodeJS.LTS` 或 fnm，Linux 用 fnm / nvm / NodeSource，切勿使用发行版自带的 `apt install nodejs`，其版本低于 `24.15.0`），装完重新执行 `node -v` 确认。
 - macOS 特别注意：`brew install node` 会直接链接到 Homebrew `bin`；如果使用固定版本 `brew install node@24`，它是 **keg-only** 的，无需使用 `--overwrite --force` 覆盖用户全局 `node`，桌面端会自动扫描 `/opt/homebrew/opt/node@24/bin/node` 与 `/usr/local/opt/node@24/bin/node`（如需终端也使用可把 `$(brew --prefix node@24)/bin` 加入 `~/.zshrc` 或使用 `fnm install 24 && fnm default 24`）。
 - 若内置 Node 不可用，桌面端会自动扫描 PATH、`/opt/homebrew/opt/node@24/bin/node`、`/usr/local/opt/node@24/bin/node`、Volta、fnm、nvm、mise 与 asdf，并挑选可用的 Node.js `>= 24.15.0`。
 
@@ -142,7 +142,7 @@ node ./packages/cli/bin/leaf.mjs up
 - 运行 `leaf setup --runtime auto --json` 自动探测并绑定已有工具。`--runtime` 支持 `auto | claude | codex | agy | opencode | devin | kimi | pi | api`。随后运行只读体检 `leaf doctor --json`。
   - 退出码 `0` 表示 `ready: true`。若退出码为 `1`，查看 `checks[]`、`fixes[]` 与 `runtimes` 逐项处理。退出码 `2` 表示命令或参数有误。
   - 已安装 CLI 的 `authStatus` 为 `unknown` 时，登录状态尚未确认。检查网络后可用 `leaf doctor --timeout-ms 15000 --json` 重试。
-  - 若为 `unauthenticated`，请让用户亲自执行对应的登录命令（`claude auth login`、`codex login`、`agy acp --login`、`opencode auth login`、`devin auth login`、`kimi login`、`pi auth login`），或改配 API Key 后重检。
+  - 若为 `unauthenticated`，请让用户亲自执行对应的登录命令（`claude auth login`、`codex login`、`agy acp --login`、`opencode auth login`、`devin auth login`、`kimi login`、`pi auth login <provider>` 如 `pi auth login anthropic`），或改配 API Key 后重检。
 - 配置自有 API Key 时，**禁止**在命令行传明文 `--api-key`（退出码 `2`）。
   - 用管道写入密钥（默认保存到 `<data-dir>/provider-keys.json`，macOS 和 Linux 权限为 `0600`，Windows 使用用户目录隔离；可从 `leaf doctor --json` 的 `providerKeysPath` 查看实际路径）：
     - macOS / Linux（Bash / zsh）：`printf '%s' "$API_KEY" | leaf setup --runtime api --provider openai --api-key-stdin --json`
@@ -175,7 +175,7 @@ node ./packages/cli/bin/leaf.mjs up
        $body = '{"providerKind":"openai"}'
        Invoke-RestMethod -Method Post -Uri "$gatewayUrl/api/onboarding/verify-provider" -ContentType 'application/json' -Body $body
        ```
-   - 如需验证一次真实推理（1-token 探测），在请求体中补充 `"model":"<id>","verifyInference":true`；或在工作台/终端用 `leaf run "请只回复 OK" --follow --timeout-ms 30000 --json` 确认端到端首轮回复成功。任何探测失败必须如实报告实际错误，不得声称已就绪。
+   - 如需验证一次真实推理（1-token 探测），在请求体中补充 `"model":"<id>","verifyInference":true`；或在工作台/终端用 `leaf run "请只回复 OK" --follow --until-reply --timeout-ms 30000 --json` 确认端到端首轮回复成功并正常退出（退出码 `0`）。任何探测失败必须如实报告实际错误，不得声称已就绪。
 
 ### 冷启动工作接续：征得同意后梳理近期未收尾事项（可选）
 

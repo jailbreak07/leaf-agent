@@ -12,14 +12,14 @@ Leaf Agent reuses the coding CLIs already signed in on your machine, runs indepe
 
 ## 50 words
 
-Leaf Agent runs parallel coding work through Claude Code, Codex, Antigravity, OpenCode, Pi, Kimi Code or Devin. It can also use an API key, Ollama or LM Studio. Keep chatting while isolated worktrees inspect code, implement changes and run tests. Review interactive HTML deliveries, then inspect the exact request Context at `/traces` when needed.
+Leaf Agent runs parallel coding work through Claude Code, Codex, Antigravity, OpenCode, Pi, Kimi Code or Devin. It can also use an API key, Ollama or LM Studio. Keep chatting while isolated worktrees inspect code, implement changes and run tests. Review interactive HTML deliveries, then inspect the recorded request Context at `/traces` when needed.
 
 ## What to show
 
 - **A developer leaving terminal juggling behind** can ask Leaf to check callers and review flaky tests in separate issues, then keep chatting while each result arrives.
 - **A maintainer revisiting an upgrade** can reply to the original issue days later. The handoff, selected records and interactive report remain available for the next decision.
 - **A reviewer comparing simultaneous patches** can request separate Git worktrees and inspect the changed files and test evidence before merging.
-- **A debugging session that went off course** can open `/traces` and compare the six raw Context layers sent to the model, including the system prompt, pinned memory, handoff, world snapshot, inlined records and history.
+- **A debugging session that went off course** can open `/traces` and compare recorded request Context across turns or compactions: built-in API and local model modes record full raw prompts, message history, and tool definitions for each request, while external CLI mode records the full six-layer system context, issue state, and inbox payload injected into that CLI.
 
 ## Visuals
 

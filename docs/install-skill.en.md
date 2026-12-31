@@ -128,7 +128,7 @@ Follow the installation path chosen by the user. For the desktop app, always dow
 ### Bundled Node.js 24 in Desktop
 
 - When installing the desktop app or running the bundled CLI paths below, you do not need to check or install a system Node.js.
-- Only check `node -v` (major version `>= 24`) when an external Node CLI or source build environment is needed. If missing or below 24, ask for the user's consent first before installing via an official platform method (Homebrew / fnm / nvm on macOS; `winget install OpenJS.NodeJS.LTS` or fnm on Windows; fnm / nvm / NodeSource on Linux—never use an outdated distro `apt install nodejs` below 24), then re-run `node -v` to confirm.
+- Only check `node -v` (version `>= 24.15.0`) when an external Node CLI or source build environment is needed. If missing or below `24.15.0`, ask for the user's consent first before installing via an official platform method (Homebrew / fnm / nvm on macOS; `winget install OpenJS.NodeJS.LTS` or fnm on Windows; fnm / nvm / NodeSource on Linux—never use an outdated distro `apt install nodejs` below `24.15.0`), then re-run `node -v` to confirm.
 - macOS note: `brew install node` links directly into Homebrew's `bin`. If using pinned `brew install node@24`, it is **keg-only**—do not overwrite the user's global `node` with `--overwrite --force`. The desktop app automatically scans `/opt/homebrew/opt/node@24/bin/node` and `/usr/local/opt/node@24/bin/node` (for terminal usage too, add `$(brew --prefix node@24)/bin` to `~/.zshrc` or run `fnm install 24 && fnm default 24`).
 - If the bundled Node is unavailable, the desktop app automatically probes `PATH`, `/opt/homebrew/opt/node@24/bin/node`, `/usr/local/opt/node@24/bin/node`, Volta, fnm, nvm, mise, and asdf to pick an available Node.js `>= 24.15.0`.
 
@@ -143,7 +143,7 @@ Follow the installation path chosen by the user. For the desktop app, always dow
 - Run `leaf setup --runtime auto --json` to auto-detect and bind available tools. `--runtime` supports `auto | claude | codex | agy | opencode | devin | kimi | pi | api`. Follow up with the read-only health check `leaf doctor --json`.
   - Exit code `0` means `ready: true`. If exit code is `1`, inspect `checks[]`, `fixes[]`, and `runtimes` and address each item. Exit code `2` indicates invalid command or flag usage.
   - When an installed CLI reports `authStatus: "unknown"`, login state could not yet be confirmed. Check network/proxy settings and retry with `leaf doctor --timeout-ms 15000 --json`.
-  - When `unauthenticated`, ask the user to run the official login command themselves (`claude auth login`, `codex login`, `agy acp --login`, `opencode auth login`, `devin auth login`, `kimi login`, `pi auth login`), or configure an API key and re-run `leaf doctor`.
+  - When `unauthenticated`, ask the user to run the official login command themselves (`claude auth login`, `codex login`, `agy acp --login`, `opencode auth login`, `devin auth login`, `kimi login`, `pi auth login <provider>` such as `pi auth login anthropic`), or configure an API key and re-run `leaf doctor`.
 - When configuring your own API key, **never** pass plaintext `--api-key` on the command line (rejected with exit code `2`).
   - Pipe the key via stdin (by default keys are stored in `<data-dir>/provider-keys.json`, `0600` on macOS and Linux, user-directory isolated on Windows; inspect `providerKeysPath` in `leaf doctor --json` for the resolved path):
     - macOS / Linux (Bash / zsh): `printf '%s' "$API_KEY" | leaf setup --runtime api --provider openai --api-key-stdin --json`
@@ -176,7 +176,7 @@ Always launch the app and confirm that both the local service and the configured
        $body = '{"providerKind":"openai"}'
        Invoke-RestMethod -Method Post -Uri "$gatewayUrl/api/onboarding/verify-provider" -ContentType 'application/json' -Body $body
        ```
-   - To run a 1-token trial inference check, add `"model":"<id>","verifyInference":true` to the request body, or verify an end-to-end turn with `leaf run "Reply OK only" --follow --timeout-ms 30000 --json`. If any probe fails, report the actual error instead of claiming the model is ready.
+   - To run a 1-token trial inference check, add `"model":"<id>","verifyInference":true` to the request body, or verify an end-to-end turn with `leaf run "Reply OK only" --follow --until-reply --timeout-ms 30000 --json` (exits `0` once the first agent reply arrives). If any probe fails, report the actual error instead of claiming the model is ready.
 
 ### Cold-Start Work Continuity: Organize Recent Unfinished Items with Consent (Optional)
 

@@ -65,7 +65,9 @@ export {
   buildRemainingConcurrencyMap,
   findMatchingRuntime,
   resolveExpectedRemoteRuntimeId,
+  resolveTargetNode,
   selectNodePlacement,
+  type ResolvedTargetNodeResult,
 } from './node-turn-routing/node-placement.ts';
 
 export {

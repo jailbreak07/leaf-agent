@@ -395,9 +395,16 @@ function buildTurnDispatchReads(db: DatabaseSync) {
 
   const nodes = {
     listRegisteredPresence(pin?: string | null) {
-      return all<{ node_id: string; revoked: number }>(
-        `SELECT node_id, status = 'revoked' AS revoked FROM node_credentials WHERE (? IS NULL OR node_id = ?)
-         UNION ALL SELECT node_id, 0 FROM nodes WHERE (? IS NULL OR node_id = ?)
+      const hasDeviceLabel = getTableColumns(db, 'node_credentials').has('device_label');
+      if (hasDeviceLabel) {
+        return all<{ node_id: string; revoked: number; device_label: string | null }>(
+          `SELECT node_id, status = 'revoked' AS revoked, device_label FROM node_credentials WHERE (? IS NULL OR node_id = ? OR device_label = ?)
+           UNION ALL SELECT node_id, 0, NULL FROM nodes WHERE (? IS NULL OR node_id = ?)
+           AND node_id NOT IN (SELECT node_id FROM node_credentials)`, pin ?? null, pin ?? null, pin ?? null, pin ?? null, pin ?? null);
+      }
+      return all<{ node_id: string; revoked: number; device_label: string | null }>(
+        `SELECT node_id, status = 'revoked' AS revoked, NULL AS device_label FROM node_credentials WHERE (? IS NULL OR node_id = ?)
+         UNION ALL SELECT node_id, 0, NULL FROM nodes WHERE (? IS NULL OR node_id = ?)
          AND node_id NOT IN (SELECT node_id FROM node_credentials)`, pin ?? null, pin ?? null, pin ?? null, pin ?? null);
     },
   };

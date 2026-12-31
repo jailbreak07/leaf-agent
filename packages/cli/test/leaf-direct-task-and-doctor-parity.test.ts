@@ -703,6 +703,7 @@ describe('Unified leaf doctor & leaf node doctor truth + CLI/env contract', () =
       assert.match(runHelp.stdout, /^leaf run — Submit a task directly/);
       assert.match(runHelp.stdout, /--cwd <dir>/);
       assert.match(runHelp.stdout, /--follow/);
+      assert.match(runHelp.stdout, /--until-reply/);
 
       const nodeHelp = spawnSync(process.execPath, [BIN_LEAF, 'node', '--help'], { env, encoding: 'utf8' });
       assert.equal(nodeHelp.status, 0, nodeHelp.stderr);
@@ -725,6 +726,166 @@ describe('Unified leaf doctor & leaf node doctor truth + CLI/env contract', () =
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports `--until-reply` exiting 0 on first non-user reply while still failing fast on terminal failure replies', async () => {
+    let poll = 0;
+    let mode: 'reply_ok' | 'terminal_fail' = 'reply_ok';
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const pathname = new URL(String(input)).pathname;
+      if (pathname === '/api/onboarding/status') {
+        return new Response(
+          JSON.stringify({ ok: true, configured: false, runtimeConfigured: true, configuredRuntimeCount: 0 }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (pathname.endsWith('/say') && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({ ok: true, seq: 6, input: { seq: 5, targetActorId: 'root' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (pathname.endsWith('/api/issues/smoke-test')) {
+        poll += 1;
+        if (mode === 'reply_ok') {
+          const replies = poll === 1
+            ? [{ seq: 6, from: 'user', kind: 'issue_say', text: 'Reply OK only' }]
+            : [
+                { seq: 6, from: 'user', kind: 'issue_say', text: 'Reply OK only' },
+                { seq: 7, from: 'root', kind: 'issue_say', text: 'OK' },
+              ];
+          return new Response(
+            JSON.stringify({ status: 'doing', replies }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            status: 'doing',
+            replies: [
+              {
+                seq: 7,
+                from: 'root',
+                kind: 'alert',
+                text: 'auth failed',
+                payload: { tag: 'auth_required', terminalFailure: true },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (pathname === '/api/agents') {
+        return new Response(JSON.stringify({ agents: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (pathname === '/api/agents/root/interrupt') {
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      throw new Error(`unexpected request ${pathname}`);
+    };
+
+    const okOut: string[] = [];
+    const okCode = await runLeafTaskCli(
+      ['--issue', 'smoke-test', '--follow', '--until-reply', '--timeout-ms', '5000', '--gateway-url', 'http://leaf.test', '--json', 'Reply OK only'],
+      { fetchImpl, stdout: (c) => okOut.push(c), stderr: () => {} },
+    );
+    assert.equal(okCode, 0);
+    assert.equal(poll, 2, 'must ignore user echo on poll 1 and stop on first agent reply on poll 2');
+    assert.match(okOut.join(''), /"event":"issue\.reply".*"text":"OK"/);
+    assert.doesNotMatch(okOut.join(''), /"event":"follow\.timeout"/);
+
+    mode = 'terminal_fail';
+    const failOut: string[] = [];
+    const failCode = await runLeafTaskCli(
+      ['--issue', 'smoke-test', '--until-reply', '--timeout-ms', '5000', '--gateway-url', 'http://leaf.test', '--json', 'Reply OK only'],
+      { fetchImpl, stdout: (c) => failOut.push(c), stderr: () => {} },
+    );
+    assert.equal(failCode, 1);
+    assert.match(failOut.join(''), /"event":"follow\.failed"/);
+  });
+
+  it('allows `leaf run --follow --until-reply` after `leaf setup --runtime api --provider custom` without `--workspace`', { timeout: 45_000 }, async (t) => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-setup-noworkspace-run-')));
+    const home = path.join(dir, 'home');
+    const dataDir = path.join(dir, 'data');
+    const proj = initGitRepo(path.join(dir, 'proj'), 'main');
+    fs.mkdirSync(home, { recursive: true });
+    const env = makeCleanEnv(home, {
+      LEAF_SKIP_SHELL_ENV_HYDRATION: '1',
+      LEAF_CONSOLE_DIST_DIR: 'none',
+      LEAF_DATA_DIR: dataDir,
+      CUSTOM_KEY: 'test-custom-env-key',
+    });
+    const provider = createServer(async (req, res) => {
+      if (req.url?.endsWith('/models')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ object: 'list', data: [{ id: 'my-model-id' }] }));
+        return;
+      }
+      for await (const _chunk of req) { /* drain */ }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(
+        'data: ' +
+          JSON.stringify({
+            choices: [{ index: 0, delta: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }],
+          }) +
+          '\n\ndata: [DONE]\n\n',
+      );
+    });
+    await new Promise<void>((resolve) => provider.listen(0, '127.0.0.1', resolve));
+    t.after(() => {
+      provider.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const addr = provider.address();
+    assert.ok(addr && typeof addr === 'object');
+
+    // Exact README custom API setup run from $HOME without --workspace (no workspace auto-bound).
+    const setupRes = await spawnBinAsync(
+      BIN_LEAF,
+      [
+        'setup', '--runtime', 'api', '--provider', 'custom',
+        '--base-url', `http://127.0.0.1:${addr.port}/v1`,
+        '--model', 'my-model-id',
+        '--api-key-env', 'CUSTOM_KEY',
+        '--api-mode', 'chat',
+        '--data-dir', dataDir,
+        '--skip-local-models',
+        '--json',
+      ],
+      { cwd: home, env },
+    );
+    assert.equal(setupRes.status, 0, `stderr=${setupRes.stderr}\nstdout=${setupRes.stdout}`);
+
+    const stack = await startLeafStack(
+      { mode: 'local', processModel: 'inline', dataDir, gatewayHost: '127.0.0.1', gatewayPort: 0, runnerCount: 1 },
+      env,
+    );
+    try {
+      const statusRes = await fetch(`${stack.ready.gateway.url}/api/onboarding/status`);
+      assert.equal(statusRes.status, 200);
+      const statusBody = (await statusRes.json()) as {
+        configured: boolean;
+        onboardingCompleted: boolean;
+        configuredRuntimeCount: number;
+        runtimeConfigured: boolean;
+      };
+      assert.equal(statusBody.configured, false);
+      assert.equal(statusBody.onboardingCompleted, false);
+      assert.equal(statusBody.configuredRuntimeCount, 0);
+      assert.equal(statusBody.runtimeConfigured, true);
+
+      const runRes = await spawnBinAsync(
+        BIN_LEAF,
+        ['run', 'Reply OK only', '--follow', '--until-reply', '--timeout-ms', '20000', '--data-dir', dataDir, '--json'],
+        { cwd: proj, env },
+      );
+      assert.equal(runRes.status, 0, `stderr=${runRes.stderr}\nstdout=${runRes.stdout}`);
+      assert.match(runRes.stdout, /"event":"issue\.reply".*"text":"OK"/);
+      assert.doesNotMatch(runRes.stdout, /"event":"follow\.timeout"/);
+    } finally {
+      await stack.stop('TEST_CLEANUP');
     }
   });
 });

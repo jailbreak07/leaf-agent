@@ -1964,7 +1964,7 @@ function auditInstallGuide(content: string): string[] {
   if (!loginLine) {
     errors.push(`${label}: missing unauthenticated CLI login commands line`);
   } else {
-    const loginClis = [...loginLine.matchAll(/`([a-z0-9-]+)\s+(?:auth\s+login|login|acp\s+--login)`/g)].map(
+    const loginClis = [...loginLine.matchAll(/`([a-z0-9-]+)\s+(?:auth\s+login(?:\s+<[a-z0-9-]+>)?|login|acp\s+--login)`/g)].map(
       (m) => m[1]!,
     );
     if (JSON.stringify(loginClis) !== JSON.stringify([...expectedHarnesses])) {

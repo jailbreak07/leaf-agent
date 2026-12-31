@@ -242,6 +242,7 @@ Options:
   --priority <level>     Issue priority: 0..3, p0..p3, urgent|high|normal|low (default: 2)
   --issue <Ixxxx>        Send follow-up message to an existing issue instead of creating one
   -f, --follow           Stream live agent replies and status changes until completion or input needed
+  --until-reply          Exit 0 once the first agent reply arrives (implies --follow)
   --timeout-ms <ms>      Maximum wait time in ms when using --follow (50–3600000)
   --data-dir <dir>       Leaf data directory (${DATA_DIR_HELP})
   --gateway-url <url>    Gateway base URL (default: running local Gateway or LEAF_GATEWAY_URL)

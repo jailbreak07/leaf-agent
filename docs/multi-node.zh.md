@@ -83,7 +83,7 @@ Leaf Agent 遵循 **`1 台物理机 = 1 个执行节点（Execution Node）`** �
    # 或从 0600 文件读取配对码（避免留在 Shell 历史中）：
    leaf node pair --url http://192.168.1.20:3140 --code-file ./pair-code.txt --label "my-macbook"
    ```
-   成功后会在电脑 B 生成 `0600` 权限的 `<data-dir>/remote-node-identity.json`（包含 `nodeId`、`credentialId`、`wsUrl` 与 Ed25519 密钥对）。
+   成功后会在电脑 B 生成 `0600` 权限的 `<data-dir>/remote-node-identity.json`（包含 `nodeId`、`credentialId`、`wsUrl` 与 Ed25519 密钥对）。其中 `--label` 是便于识别的设备显示标签，而 `nodeId` 默认取子节点主机名（也可在配对时传 `--node-id <id>` 显式指定）。
 
 3. **启动执行节点长连接（`leaf node connect`）**：
    只要已存在配对好的 `remote-node-identity.json`，直接运行 `leaf node connect` 即可自动进入 `--mode remote-cas` 并连接主机：
@@ -118,12 +118,12 @@ Leaf Agent 遵循 **`1 台物理机 = 1 个执行节点（Execution Node）`** �
   leaf policy set runtimePolicy.nodeDispatch.mode '"canary"'
   ```
 
-### 按节点 ID（`--node`）或能力标签（`--cap`）定向派活
+### 按节点 ID / 标签（`--node`）或能力标签（`--cap`）定向派活
 
-在主机派发后台 Worker 时（或在主聊天中交代把任务派到指定配对电脑），可通过 `--node` 指定目标节点，或通过 `--cap` 按硬件/系统标签匹配在线节点：
+在主机派发后台 Worker 时（或在主聊天中交代把任务派到指定配对电脑），可通过 `--node` 指定目标节点，或通过 `--cap` 按硬件/系统标签匹配在线节点。`--node <target>` 会优先精确匹配 `nodeId`，未命中时再回退匹配唯一对应的已配对设备标签（`--label`）；若多台设备同名标签冲突，请用 `leaf node list` 查看精确 `nodeId` 后传入：
 
 ```bash
-# 定向派发到指定节点 ID，并通过 CAS 自动同步隔离 Git Worktree：
+# 定向派发到指定节点（可填精确 nodeId 或唯一的 --label 设备标签），并通过 CAS 自动同步隔离 Git Worktree：
 leaf ctx delegate codex "在 macOS 上跑通文件系统集成测试并提交修复" \
   --issue I101 --node my-macbook --worktree
 
