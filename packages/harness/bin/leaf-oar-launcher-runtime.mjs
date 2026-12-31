@@ -1053,7 +1053,8 @@ async function runLauncher() {
   const endPiInput = () => {
     if (piInput && !piInput.writableEnded && fs.existsSync(specPath + '.eof')) {
       process.stdin.unpipe(piInput);
-      piInput.end();
+      // Release the Windows pipe handle as soon as pending RPC writes flush.
+      piInput.end(() => piInput.destroy());
     }
   };
   if (piInput) {

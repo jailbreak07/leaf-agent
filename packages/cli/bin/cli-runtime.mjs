@@ -68,6 +68,10 @@ function resolvePrivateCliCacheDir(env = process.env) {
 export function enableCliCompileCache() {
   const env = process.env;
   if (env.NODE_COMPILE_CACHE || env.NODE_DISABLE_COMPILE_CACHE) return;
+  // Node writes cold cache entries synchronously after JS exit handlers run.
+  // A first Pi turn can leave thousands of files to create and rename on NTFS
+  // after the inline stack has already checkpointed, inside the host's grace.
+  if (process.platform === 'win32' && env.LEAF_SHUTDOWN_ON_STDIN_EOF === '1' && process.argv[2] === 'up') return;
   const dir = resolvePrivateCliCacheDir(env);
   if (!dir) return;
   try {
