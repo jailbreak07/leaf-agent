@@ -297,7 +297,7 @@ export function KanbanBoard({
 							onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node) && dropTargetCol === col) setDropTargetCol(null); }} onDrop={(e) => handleColumnDrop(col, e)}
 							className={cx(collapsed
 								? "flex h-full min-h-0 w-16 min-w-16 max-w-16 flex-none flex-col overflow-hidden rounded-xl bg-column transition-shadow"
-								: "flex min-h-0 min-w-[188px] !min-w-[188px] max-w-[360px] [container-type:inline-size] flex-1 basis-0 flex-col overflow-hidden rounded-xl bg-column transition-shadow max-md:w-full max-md:!min-w-0 max-md:max-w-none",
+								: "flex min-h-0 min-w-[184px] !min-w-[184px] max-w-[360px] [container-type:inline-size] flex-1 basis-0 flex-col overflow-hidden rounded-xl bg-column transition-shadow max-md:w-full max-md:!min-w-0 max-md:max-w-none",
 								dropRing, mobileCol !== col && "max-md:hidden")}>
 								{collapsed ? <button type="button" data-kanban-column-collapsed="" aria-expanded="false" onClick={() => setExpandedEmptyColumns((current) => new Set([...current, col]))}
 									className="m-1 flex min-h-24 flex-1 flex-col items-center justify-center gap-1 rounded-lg bg-sheet/70 px-1 text-[11px] font-medium text-ink hover:bg-hover">
