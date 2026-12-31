@@ -1471,14 +1471,30 @@ it("retires a silent or corrupt execd connection and reconnects on the next ping
 	const server = net.createServer(sock => {
 		const n = ++connections;
 		sock.on("error", () => {});
-		sock.once("data", chunk => {
-			if (n === 1) return;
+		let firstConnectionRaw = "";
+		const onFirstConnectionData = (chunk: Buffer) => {
+			firstConnectionRaw += chunk.toString();
+			if (n === 1) {
+				// Keep the shared socket healthy after the first request times out,
+				// then complete its sibling to prove the timeout is isolated by id.
+				const lines = firstConnectionRaw.split("\n").filter(Boolean);
+				if (lines.length < 2) return;
+				const frames = lines.map(line => JSON.parse(line) as { id: string });
+				const siblingId = frames[1]?.id;
+				if (siblingId) setTimeout(() => {
+					sock.write(JSON.stringify({ id: siblingId, ok: true, result: { ready: true } }) + "\n", () => sock.end());
+				}, 150);
+				sock.off("data", onFirstConnectionData);
+				return;
+			}
+			sock.off("data", onFirstConnectionData);
 			if (n === 2) return sock.write("{broken\n");
 			if (n === 3) return sock.write("x".repeat(1025));
 			if (n === 4) return sock.write("[]\n");
 			const { id } = JSON.parse(chunk.toString());
 			sock.write(JSON.stringify({ id, ok: true, result: { ready: true } }) + "\n");
-		});
+		};
+		sock.on("data", onFirstConnectionData);
 	});
 	server.listen(socketPath);
 	await once(server, "listening");
@@ -1486,8 +1502,11 @@ it("retires a silent or corrupt execd connection and reconnects on the next ping
 	try {
 		await Promise.all([
 			assert.rejects(client.ping(100), { code: "TIMEOUT" }),
-			assert.rejects(client.ping(3000), { code: "CLOSED" }),
+			client.ping(3000).then(result => assert.deepEqual(result, { ready: true })),
 		]);
+		// Let the server-side EOF retire the first socket before the next request
+		// exercises reconnect and malformed-frame handling.
+		await new Promise(resolve => setTimeout(resolve, 20));
 		for (const code of ["INVALID_JSON", "FRAME_TOO_LARGE", "INVALID_FRAME"]) {
 			await assert.rejects(client.ping(2000), { code });
 		}

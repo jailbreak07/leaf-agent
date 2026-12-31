@@ -172,10 +172,20 @@ export function createDelegateEventObserver(deps: {
         return;
       }
       if (earlyType === 'admission_queued') {
+        const waitedMs = typeof (ev as Record<string, unknown>).waitedMs === 'number'
+          ? (ev as Record<string, number>).waitedMs : 0;
+        const ts = typeof (ev as Record<string, unknown>).ts === 'number'
+          ? (ev as Record<string, number>).ts : Date.now();
+        timingTracker?.markAdmissionQueued(waitedMs, ts);
         watchdog.onActivity({ admissionQueued: true });
         return;
       }
       if (earlyType === 'admission_acquired') {
+        const waitedMs = typeof (ev as Record<string, unknown>).waitedMs === 'number'
+          ? (ev as Record<string, number>).waitedMs : 0;
+        const ts = typeof (ev as Record<string, unknown>).ts === 'number'
+          ? (ev as Record<string, number>).ts : Date.now();
+        timingTracker?.markAdmissionAcquired(waitedMs, ts);
         watchdog.onActivity({ admissionAcquired: true });
         return;
       }

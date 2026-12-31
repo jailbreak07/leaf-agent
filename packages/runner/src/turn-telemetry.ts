@@ -68,6 +68,7 @@ export type TurnErrorCode =
   | 'max_steps_reached'
   | 'output_truncated'
   | 'ttft_timeout'
+  | 'admission_queue_timeout'
   | 'timeout'
   | 'model_404'
   | 'model_access_denied'
@@ -83,6 +84,8 @@ export interface TurnTimingTracker {
   markSpawnReady(ts?: number, opts?: { readonly measured?: boolean }): void;
   markPromptDispatched(ts?: number, opts?: { readonly force?: boolean }): void;
   markFirstStreamEvent(ts?: number): void;
+  markAdmissionQueued(waitedMs?: number, ts?: number): void;
+  markAdmissionAcquired(waitedMs?: number, ts?: number): void;
   onToolStart(callIdOrKey?: string, ts?: number): void;
   onToolEnd(callIdOrKey?: string, ts?: number): void;
   resetAttempt(attemptStartedAtMs?: number): void;
@@ -171,6 +174,8 @@ export function createTurnTimingTracker(opts: {
   const anonOpenTools: number[] = [];
   const completedIntervals: Array<[number, number]> = [];
   let toolCallCount = 0;
+  let admissionQueueStartedAtMs: number | null = null;
+  let admissionQueueWaitMs = 0;
 
   return {
     markSpawnReady(ts = Date.now(), markOpts?: { readonly measured?: boolean }) {
@@ -199,6 +204,26 @@ export function createTurnTimingTracker(opts: {
       if (firstStreamEventAtMs !== null || !Number.isFinite(ts)) return;
       const base = promptDispatchedAtMs ?? spawnReadyAtMs ?? attemptStartedAtMs;
       firstStreamEventAtMs = Math.max(base, ts);
+    },
+    markAdmissionQueued(waitedMs = 0, ts = Date.now()) {
+      if (!Number.isFinite(ts)) return;
+      const waited = Number.isFinite(waitedMs) ? Math.max(0, waitedMs) : 0;
+      const inferredStart = ts - waited;
+      if (admissionQueueStartedAtMs === null || inferredStart < admissionQueueStartedAtMs) {
+        admissionQueueStartedAtMs = Math.max(attemptStartedAtMs, inferredStart);
+      }
+      admissionQueueWaitMs = Math.max(admissionQueueWaitMs, Math.max(0, ts - admissionQueueStartedAtMs));
+    },
+    markAdmissionAcquired(waitedMs = 0, ts = Date.now()) {
+      if (!Number.isFinite(ts)) return;
+      const waited = Number.isFinite(waitedMs) ? Math.max(0, waitedMs) : 0;
+      const inferredStart = ts - waited;
+      if (admissionQueueStartedAtMs !== null) {
+        admissionQueueWaitMs = Math.max(admissionQueueWaitMs, Math.max(0, ts - admissionQueueStartedAtMs));
+      } else {
+        admissionQueueWaitMs = Math.max(admissionQueueWaitMs, waited);
+      }
+      admissionQueueStartedAtMs = null;
     },
     onToolStart(callIdOrKey, ts = Date.now()) {
       if (!Number.isFinite(ts)) return;
@@ -252,6 +277,8 @@ export function createTurnTimingTracker(opts: {
       anonOpenTools.length = 0;
       completedIntervals.length = 0;
       toolCallCount = 0;
+      admissionQueueStartedAtMs = null;
+      admissionQueueWaitMs = 0;
     },
     finalize(finalOpts = {}): TurnTimingBreakdown {
       const turnEndedAtMs =
@@ -278,7 +305,11 @@ export function createTurnTimingTracker(opts: {
           : 0;
       const rawSpawnMs =
         spawnReadyAtMs !== null ? Math.max(0, Math.round(spawnReadyAtMs - attemptStartedAtMs)) : 0;
-      const harnessSpawnMs = Math.min(turnWallMs, rawSpawnMs);
+      // Admission queueing is local setup time, never model thinking. If no
+      // spawn-ready marker exists (for example an admission timeout), account
+      // for the observed queue in setup so the timing components still sum to
+      // the turn wall time.
+      const harnessSpawnMs = Math.min(turnWallMs, Math.max(rawSpawnMs, admissionQueueWaitMs));
 
       const dispatchAt = promptDispatchedAtMs ?? spawnReadyAtMs ?? attemptStartedAtMs;
       const llmTtftMs =
@@ -405,6 +436,7 @@ export function classifyTurnErrorCode(opts: {
   const diagText = [opts.reason, opts.stderr].filter(Boolean).join('\n');
   if (opts.timedOut) {
     const w = `${opts.watchdogReason ?? ''} ${diagText} ${opts.text ?? ''}`.toLowerCase();
+    if (w.includes('admission_queue_timeout')) return 'admission_queue_timeout';
     if (w.includes('ttft') || w.includes('setup_no_output') || opts.streamEventsCount === 0) return 'ttft_timeout';
     return 'timeout';
   }

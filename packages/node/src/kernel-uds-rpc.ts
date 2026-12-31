@@ -372,13 +372,12 @@ export class LazyKernelUdsRpcClient {
     const line = `${JSON.stringify(this.authToken ? { ...payload, id, authToken: this.authToken } : { ...payload, id })}\n`;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
-        // Fence queued grants before the caller can reconnect. Other RPCs on
-        // this socket have unknown outcomes and must not be replayed here.
+        // The request id fences a late response. Keep this healthy multiplexed
+        // socket alive so unrelated in-flight requests are not collateral damage.
         if (!this.inflight.has(id)) return;
         this.inflight.delete(id);
         clearTimeout(timer);
         reject(new Error(timeoutMessage));
-        this.resetSocket(sock, 'Kernel UDS socket reset after RPC timeout');
       }, remainingMs);
       timer.unref?.();
       this.inflight.set(id, { sock, resolve: resolve as (data: unknown) => void, reject, timer });
