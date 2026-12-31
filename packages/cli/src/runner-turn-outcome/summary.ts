@@ -1,5 +1,5 @@
 import { parseCliDispatchBlockCode } from '../../../node/src/index.ts';
-import { isShutdownInterruption } from '../../../kernel/src/index.ts';
+import { isShutdownInterruption } from '../../../kernel/src/scheduler/turn-attempts/types.ts';
 import { isIntentionalPreemptionInterruptReason } from '../../../runner/src/index.ts';
 import {
   clearActorFailureStatusLine,

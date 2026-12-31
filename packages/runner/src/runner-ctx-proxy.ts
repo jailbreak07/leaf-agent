@@ -19,7 +19,7 @@ import {
   type WorkerExecutionLease,
   type WorkerProxyBgHandler,
 } from '../../execd/src/index.ts';
-import { mintRootToken } from '../../kernel/src/index.ts';
+import { mintRootToken } from '../../kernel/src/protocol/root-policy.ts';
 import {
   getPosixSunPathMaxBytes,
   POSIX_FALLBACK_TMP_DIR,

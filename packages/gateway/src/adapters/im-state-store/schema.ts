@@ -17,6 +17,8 @@ export interface ImStateStoreOptions {
   walCheckpointIntervalMs?: number;
   /** Escalate to non-blocking TRUNCATE when `.db-wal` >= threshold bytes and PASSIVE checkpointed all frames (default 4 MiB; 0 disables). */
   walTruncateThresholdBytes?: number;
+  /** Defer opening SQLite and starting the WAL checkpoint timer until first write when no non-empty DB file exists yet. */
+  lazy?: boolean;
 }
 
 export interface WalCheckpointResult {

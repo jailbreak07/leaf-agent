@@ -16,7 +16,7 @@ import {
 import {
   isLocalNonProviderFailureReason,
   isProviderCircuitBreakerReason,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/scheduler/engine-health/fault-domains.ts';
 import {
   DEFAULT_SOON_WAKEUP_MS,
   buildToolRuntimeEnv,

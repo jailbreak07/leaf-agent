@@ -1,4 +1,4 @@
-import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { createHistogram, performance, type RecordableHistogram } from 'node:perf_hooks';
 import { formatSystemdDriftSummaryLine } from './systemd-drift.ts';
 
 export const LATENCY_BUCKET_BOUNDS_MS = [10, 50, 100, 300, 1000, 5000] as const;
@@ -81,6 +81,14 @@ export const DEFAULT_KEYED_LATENCY_MAX_KEYS = 64;
 export const DEFAULT_KEYED_LATENCY_TOP_N = 32;
 export const DEFAULT_KEYED_LATENCY_OVERFLOW_KEY = '_other';
 export const DEFAULT_EVENT_LOOP_RESOLUTION_MS = 20;
+
+const IDLE_EVENT_LOOP_RESOLUTION_MS = 2_500;
+const EVENT_LOOP_ACTIVE_COOLDOWN_MS = 1_500;
+const EVENT_LOOP_PROMOTE_LAG_NS = 25_000_000;
+const EVENT_LOOP_PROMOTE_ELU_UTIL = 0.03;
+const EVENT_LOOP_RECENT_ROTATION_MS = 5_000;
+const MIN_RECORDED_EVENT_LOOP_DELAY_NS = 10_000;
+const MAX_RECORDED_EVENT_LOOP_DELAY_NS = 3_600_000_000_000;
 
 const MAX_EVENT_LOOP_RESOLUTION_MS = 2_147_483_647;
 const MAX_SAFE_DATE_MS = 8.64e15;
@@ -300,6 +308,7 @@ export class KeyedLatencyTracker {
 
   record(rawKey: string, ms: number): void {
     if (!Number.isFinite(ms)) return;
+    markEventLoopActive();
     this.global.record(ms);
     const key = typeof rawKey === 'string' && rawKey.trim().length > 0 ? rawKey.trim() : this.overflowKey;
     if (key === this.overflowKey) {
@@ -381,18 +390,176 @@ export class KeyedLatencyTracker {
   }
 }
 
+interface EventLoopSampleSink {
+  recordSample(delayNs: number): void;
+  rotateRecent(): void;
+}
+
+function createDelayHistogram(): RecordableHistogram {
+  return createHistogram({ lowest: 1, highest: MAX_RECORDED_EVENT_LOOP_DELAY_NS, figures: 3 });
+}
+
+function closeIntervalHandle(handle: NodeJS.Timeout): void {
+  clearInterval(handle);
+  if (typeof handle.close === 'function') {
+    try {
+      handle.close();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+class SharedEventLoopSampler {
+  private readonly sinks = new Set<EventLoopSampleSink>();
+  private sampleTimer?: ReturnType<typeof setTimeout>;
+  private expectedAtNs = 0n;
+  private highRes = false;
+  private lastActiveAtMs = 0;
+  private lastRotateAtMs = 0;
+  private lastElu = performance.eventLoopUtilization();
+  private generation = 0;
+
+  subscribe(sink: EventLoopSampleSink): void {
+    this.sinks.add(sink);
+    if (this.sinks.size === 1) {
+      this.startLoop();
+    }
+  }
+
+  unsubscribe(sink: EventLoopSampleSink): void {
+    this.sinks.delete(sink);
+    if (this.sinks.size === 0) {
+      this.stopLoop();
+    }
+  }
+
+  markActive(): void {
+    this.lastActiveAtMs = Date.now();
+    this.lastElu = performance.eventLoopUtilization();
+    if (this.sinks.size > 0 && !this.highRes) {
+      this.highRes = true;
+      this.scheduleNextTick(DEFAULT_EVENT_LOOP_RESOLUTION_MS);
+    }
+  }
+
+  get activeSubscriberCount(): number {
+    return this.sinks.size;
+  }
+
+  private startLoop(): void {
+    this.generation += 1;
+    const nowMs = Date.now();
+    this.highRes = nowMs - this.lastActiveAtMs < EVENT_LOOP_ACTIVE_COOLDOWN_MS;
+    this.lastRotateAtMs = nowMs;
+    this.lastElu = performance.eventLoopUtilization();
+    const intervalMs = this.highRes ? DEFAULT_EVENT_LOOP_RESOLUTION_MS : IDLE_EVENT_LOOP_RESOLUTION_MS;
+    this.scheduleNextTick(intervalMs);
+  }
+
+  private stopLoop(): void {
+    this.generation += 1;
+    if (this.sampleTimer !== undefined) {
+      clearTimeout(this.sampleTimer);
+      this.sampleTimer = undefined;
+    }
+    this.highRes = false;
+  }
+
+  private scheduleNextTick(intervalMs: number): void {
+    if (this.sampleTimer !== undefined) {
+      clearTimeout(this.sampleTimer);
+      this.sampleTimer = undefined;
+    }
+    if (this.sinks.size === 0) return;
+    const gen = this.generation;
+    const clampedMs = Math.max(1, Math.floor(intervalMs));
+    this.expectedAtNs = process.hrtime.bigint() + BigInt(clampedMs) * 1_000_000n;
+    const timer = setTimeout(() => {
+      if (this.generation !== gen || this.sinks.size === 0) return;
+      this.sampleTimer = undefined;
+      const nowNs = process.hrtime.bigint();
+      const rawDelayNs = Number(nowNs - this.expectedAtNs);
+      const delayNs = Math.max(
+        MIN_RECORDED_EVENT_LOOP_DELAY_NS,
+        Math.min(MAX_RECORDED_EVENT_LOOP_DELAY_NS, Number.isFinite(rawDelayNs) ? Math.round(rawDelayNs) : MIN_RECORDED_EVENT_LOOP_DELAY_NS),
+      );
+      for (const sink of this.sinks) {
+        sink.recordSample(delayNs);
+      }
+      const nowMs = Date.now();
+      if (nowMs - this.lastRotateAtMs >= EVENT_LOOP_RECENT_ROTATION_MS) {
+        this.lastRotateAtMs = nowMs;
+        for (const sink of this.sinks) {
+          sink.rotateRecent();
+        }
+      }
+      if (delayNs >= EVENT_LOOP_PROMOTE_LAG_NS) {
+        this.lastActiveAtMs = nowMs;
+        this.lastElu = performance.eventLoopUtilization();
+        this.highRes = true;
+      } else if (!this.highRes) {
+        const currentElu = performance.eventLoopUtilization();
+        const deltaElu = performance.eventLoopUtilization(currentElu, this.lastElu);
+        this.lastElu = currentElu;
+        if (deltaElu.utilization >= EVENT_LOOP_PROMOTE_ELU_UTIL) {
+          this.lastActiveAtMs = nowMs;
+          this.highRes = true;
+        }
+      } else if (nowMs - this.lastActiveAtMs >= EVENT_LOOP_ACTIVE_COOLDOWN_MS) {
+        const currentElu = performance.eventLoopUtilization();
+        const deltaElu = performance.eventLoopUtilization(currentElu, this.lastElu);
+        this.lastElu = currentElu;
+        if (deltaElu.utilization >= EVENT_LOOP_PROMOTE_ELU_UTIL) {
+          this.lastActiveAtMs = nowMs;
+        } else {
+          this.highRes = false;
+        }
+      }
+      this.scheduleNextTick(this.highRes ? DEFAULT_EVENT_LOOP_RESOLUTION_MS : IDLE_EVENT_LOOP_RESOLUTION_MS);
+    }, clampedMs);
+    timer.unref?.();
+    this.sampleTimer = timer;
+  }
+}
+
+let sharedEventLoopSampler: SharedEventLoopSampler | null = null;
+
+function getSharedEventLoopSampler(): SharedEventLoopSampler {
+  sharedEventLoopSampler ??= new SharedEventLoopSampler();
+  return sharedEventLoopSampler;
+}
+
+/**
+ * Signal that the current OS process is actively handling work so the shared
+ * process-wide event-loop tracker promotes immediately to high-resolution sampling.
+ */
+export function markEventLoopActive(): void {
+  sharedEventLoopSampler?.markActive();
+}
+
+/** Diagnostic hook for verifying single-process EventLoopDelayTracker deduplication. */
+export function getSharedEventLoopSamplerSubscriberCount(): number {
+  return sharedEventLoopSampler?.activeSubscriberCount ?? 0;
+}
+
 export class EventLoopDelayTracker {
   readonly resolutionMs: number;
   readonly lagThresholdMs: number;
-  private histogram: ReturnType<typeof monitorEventLoopDelay> | null = null;
-  private recent: ReturnType<typeof monitorEventLoopDelay>[] = [];
+  private readonly useSharedSampler: boolean;
+  private histogram: RecordableHistogram | null = null;
+  private recent: RecordableHistogram[] = [];
+  private sampleTimer?: ReturnType<typeof setTimeout>;
+  private expectedAtNs = 0n;
+  private sampleGeneration = 0;
   private rotation?: NodeJS.Timeout;
   private active = false;
   private observedExceeds = 0;
-  private lastObservedMaxNs = 0;
+  private readonly sharedSink: EventLoopSampleSink;
 
   constructor(opts: EventLoopDelayTrackerOptions = {}) {
     const raw = opts.resolutionMs;
+    this.useSharedSampler = raw === undefined;
     this.resolutionMs =
       typeof raw === 'number' && Number.isFinite(raw)
         ? Math.min(MAX_EVENT_LOOP_RESOLUTION_MS, Math.max(1, Math.floor(raw)))
@@ -401,86 +568,126 @@ export class EventLoopDelayTracker {
     this.lagThresholdMs = typeof threshold === 'number' && Number.isFinite(threshold)
       ? Math.max(this.resolutionMs, threshold)
       : 100;
+    this.sharedSink = {
+      recordSample: (delayNs) => this.recordSample(delayNs),
+      rotateRecent: () => this.rotateRecentWindow(),
+    };
   }
 
   get enabled(): boolean {
     return this.active;
   }
 
+  markActive(): void {
+    if (this.active && this.useSharedSampler) {
+      sharedEventLoopSampler?.markActive();
+    }
+  }
+
+  private recordSample(delayNs: number): void {
+    if (!this.active || !this.histogram) return;
+    const clamped = Math.max(1, Math.min(MAX_RECORDED_EVENT_LOOP_DELAY_NS, Math.round(delayNs)));
+    this.histogram.record(clamped);
+    for (const h of this.recent) h.record(clamped);
+    if (clamped > this.lagThresholdMs * 1_000_000) {
+      this.observedExceeds += 1;
+    }
+  }
+
+  private rotateRecentWindow(): void {
+    if (!this.active || this.recent.length === 0) return;
+    const oldest = this.recent.shift();
+    if (!oldest) return;
+    try {
+      oldest.reset();
+    } catch {
+      /* ignore */
+    }
+    if (this.active) {
+      this.recent.push(oldest);
+    }
+  }
+
+  private schedulePrivateTick(): void {
+    if (!this.active) return;
+    const gen = this.sampleGeneration;
+    const intervalMs = this.resolutionMs;
+    this.expectedAtNs = process.hrtime.bigint() + BigInt(intervalMs) * 1_000_000n;
+    const timer = setTimeout(() => {
+      if (!this.active || this.sampleGeneration !== gen) return;
+      this.sampleTimer = undefined;
+      const nowNs = process.hrtime.bigint();
+      const rawDelayNs = Number(nowNs - this.expectedAtNs);
+      const delayNs = Math.max(
+        MIN_RECORDED_EVENT_LOOP_DELAY_NS,
+        Math.min(MAX_RECORDED_EVENT_LOOP_DELAY_NS, Number.isFinite(rawDelayNs) ? Math.round(rawDelayNs) : MIN_RECORDED_EVENT_LOOP_DELAY_NS),
+      );
+      this.recordSample(delayNs);
+      this.schedulePrivateTick();
+    }, intervalMs);
+    timer.unref?.();
+    this.sampleTimer = timer;
+  }
+
   start(): void {
     if (this.active) return;
     try {
       this.observedExceeds = 0;
-      this.lastObservedMaxNs = 0;
       if (!this.histogram) {
-        this.histogram = monitorEventLoopDelay({ resolution: this.resolutionMs });
+        this.histogram = createDelayHistogram();
       }
       // Stagger two resets so the older histogram always covers 5–10 seconds
       // after warm-up. A boundary or another reader cannot erase a fresh stall.
-      this.recent = [0, 1].map(() => monitorEventLoopDelay({ resolution: this.resolutionMs }));
-      this.histogram.enable();
-      for (const h of this.recent) h.enable();
-      const rotation = setInterval(() => {
-        if (!this.active || this.rotation !== rotation || this.recent.length === 0) {
-          clearInterval(rotation);
-          if (typeof rotation.close === 'function') {
-            try {
-              rotation.close();
-            } catch {
-              /* ignore */
-            }
-          }
-          return;
-        }
-        const oldest = this.recent.shift();
-        if (!oldest) return;
-        try {
-          oldest.reset();
-        } catch {
-          /* ignore */
-        }
-        if (this.active && this.rotation === rotation) {
-          this.recent.push(oldest);
-        }
-      }, 5_000);
-      this.rotation = rotation;
-      if (typeof rotation.unref === 'function') {
-        rotation.unref();
-      }
+      this.recent = [createDelayHistogram(), createDelayHistogram()];
       this.active = true;
+      if (this.useSharedSampler) {
+        getSharedEventLoopSampler().subscribe(this.sharedSink);
+      } else {
+        this.sampleGeneration += 1;
+        this.schedulePrivateTick();
+        const rotation = setInterval(() => {
+          if (!this.active || this.rotation !== rotation || this.recent.length === 0) {
+            closeIntervalHandle(rotation);
+            return;
+          }
+          const oldest = this.recent.shift();
+          if (!oldest) return;
+          try {
+            oldest.reset();
+          } catch {
+            /* ignore */
+          }
+          if (this.active && this.rotation === rotation) {
+            this.recent.push(oldest);
+          }
+        }, EVENT_LOOP_RECENT_ROTATION_MS);
+        this.rotation = rotation;
+        if (typeof rotation.unref === 'function') {
+          rotation.unref();
+        }
+      }
     } catch {
       this.stop();
     }
   }
 
   stop(): void {
+    const wasActive = this.active;
     this.active = false;
+    this.sampleGeneration += 1;
+    if (wasActive && this.useSharedSampler) {
+      sharedEventLoopSampler?.unsubscribe(this.sharedSink);
+    }
+    if (this.sampleTimer !== undefined) {
+      clearTimeout(this.sampleTimer);
+      this.sampleTimer = undefined;
+    }
     const rotation = this.rotation;
     this.rotation = undefined;
     if (rotation !== undefined) {
-      clearInterval(rotation);
-      if (typeof rotation.close === 'function') {
-        try {
-          rotation.close();
-        } catch {
-          /* ignore */
-        }
-      }
+      closeIntervalHandle(rotation);
     }
-    const recent = this.recent;
     this.recent = [];
-    for (const h of recent) {
-      try {
-        h.disable();
-      } catch {
-        /* ignore already-disabled monitor */
-      }
-    }
-    try {
-      this.histogram?.disable();
-    } catch {
-      /* ignore already-disabled monitor */
-    }
   }
 
   reset(): void {
@@ -488,7 +695,6 @@ export class EventLoopDelayTracker {
       this.histogram?.reset();
       for (const h of this.recent) h.reset();
       this.observedExceeds = 0;
-      this.lastObservedMaxNs = 0;
     } catch {
       /* ignore */
     }
@@ -496,15 +702,6 @@ export class EventLoopDelayTracker {
 
   snapshot(): EventLoopDelaySnapshot {
     const h = this.histogram;
-    if (h && h.count > 0) {
-      const thresholdNs = this.lagThresholdMs * 1_000_000;
-      const maxNs = Number(h.max);
-      // Node's `exceeds` field has a fixed implementation threshold. Track the
-      // product threshold as well so a 300ms stall is observable on every Node
-      // release. A max value is only counted once until the histogram advances.
-      if (maxNs > thresholdNs && maxNs !== this.lastObservedMaxNs) this.observedExceeds += 1;
-      this.lastObservedMaxNs = maxNs;
-    }
     const window = this.recent[0];
     const recent = window?.count ? { p95Ms: nsToMs(window.percentile(95)), maxMs: nsToMs(window.max) } : null;
     if (!h || h.count === 0) {

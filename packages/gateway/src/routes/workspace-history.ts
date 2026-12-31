@@ -3,7 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
-import { stageWorkspaceBackup } from '../../../kernel/src/index.ts';
+import { stageWorkspaceBackup } from '../../../kernel/src/store/workspace-backup.ts';
 import { purgeStoreSyncHistoryCache, resetWorkspaceSync } from './sync-and-sse.ts';
 import { getSyncEpoch } from './sync-vnext-compat.ts';
 import { clearDeliverablePageState } from './deliverables-page.ts';

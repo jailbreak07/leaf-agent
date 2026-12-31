@@ -196,6 +196,7 @@ async function bootStack(
   let bridge: InProcessKernelBridge | null = null;
   let runner: RunningRunnerLoop | null = null;
   let runnerStarting: Promise<void> | undefined;
+  let cancelDeferredRunnerWake: (() => void) | null = null;
   let gateway: GatewayServer | null = null;
   let dispatchGate: InlineDispatchGate | null = null;
   let worktreeGcCoordinator: InlineWorktreeGcHandle | null = null;
@@ -222,6 +223,8 @@ async function bootStack(
       return stopPromise;
     }
     stopping = true;
+    cancelDeferredRunnerWake?.();
+    cancelDeferredRunnerWake = null;
     // A 5s inline stop allows 4s for drain/abort and 250ms more for runner
     // cleanup. Leave the rest for gateway shutdown and the WAL checkpoint.
     const runnerDeadline = performance.now() + config.shutdownTimeoutMs -
@@ -412,13 +415,15 @@ async function bootStack(
     runtimeStateWritten = true;
 
     if (config.runnerCount > 0 && !runner) {
-      // Give the console a few frames before evaluating the runner graph. Do not gate Runner
-      // startup on the slow login-shell probe. Hydration updates the shared inlineEnv in place
-      // when it completes, so a slow PowerShell/zsh profile cannot strand the first turn behind
-      // the eight-second environment deadline.
-      const firstPaint = startup.then(() => waitAbortableDelay(75, discovery.signal));
-      void firstPaint.then((ok) => {
-        if (!ok || stopping) return;
+      // Stagger idle Runner module evaluation past the first-screen paint window so
+      // initial Console /api/sync and /api/bootstrap requests are never blocked by
+      // synchronous Runner chunk evaluation. Wake immediately if inbox work is
+      // already queued or arrives before the idle stagger expires.
+      const DEFAULT_INLINE_RUNNER_IDLE_DELAY_MS = 900;
+      const startDeferredRunner = () => {
+        if (stopping || runner || runnerStarting) return;
+        cancelDeferredRunnerWake?.();
+        cancelDeferredRunnerWake = null;
         runnerStarting = launchRunner();
         void runnerStarting.catch((err) => {
           if (stopping) return;
@@ -428,6 +433,46 @@ async function bootStack(
             reason: 'RUNNER_START_FAILURE', unexpected: true, role: 'runner', child: 'runner-inline-1', error,
           });
         });
+      };
+      const hasImmediateWork = () => {
+        try {
+          const iter = activeDispatchGate.findInlineCandidateActors(Date.now(), new Set(), 0);
+          return !iter.next().done;
+        } catch {
+          return false;
+        }
+      };
+      const runnerDelayAbort = new AbortController();
+      const onDiscoveryAbort = () => runnerDelayAbort.abort();
+      discovery.signal.addEventListener('abort', onDiscoveryAbort, { once: true });
+      const unsubscribeSyncWake = kernel.server.onSyncActions((actions) => {
+        if (actions.some((a) => a.entityType === 'inbox' || a.entityType === 'actor')) {
+          runnerDelayAbort.abort();
+          setImmediate(startDeferredRunner);
+        }
+      });
+      cancelDeferredRunnerWake = () => {
+        unsubscribeSyncWake();
+        discovery.signal.removeEventListener('abort', onDiscoveryAbort);
+        runnerDelayAbort.abort();
+      };
+      void startup.then(async () => {
+        if (stopping || discovery.signal.aborted) {
+          cancelDeferredRunnerWake?.();
+          cancelDeferredRunnerWake = null;
+          return;
+        }
+        if (hasImmediateWork()) {
+          startDeferredRunner();
+          return;
+        }
+        const ok = await waitAbortableDelay(DEFAULT_INLINE_RUNNER_IDLE_DELAY_MS, runnerDelayAbort.signal);
+        if (stopping || discovery.signal.aborted) {
+          cancelDeferredRunnerWake?.();
+          cancelDeferredRunnerWake = null;
+          return;
+        }
+        if (ok) startDeferredRunner();
       });
     }
 

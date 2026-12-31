@@ -5,7 +5,7 @@
  * are never modified.
  */
 import crypto from 'node:crypto';
-import { indexMessageMetaInTx } from '../../../kernel/src/index.ts';
+import { indexMessageMetaInTx } from '../../../kernel/src/store/search-index-writer.ts';
 import { redactSecrets } from '../../../platform/src/index.ts';
 import {
   createCliHistoryImportStore,

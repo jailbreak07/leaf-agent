@@ -18,10 +18,8 @@ import {
   type NodeTurnDispatcherStore,
   type NodeTurnResultRecord,
 } from '../../node/src/index.ts';
-import {
-  findRecoverableKernelRestartRemoteAttemptInDb,
-  tryLockHostWriteback,
-} from '../../kernel/src/index.ts';
+import { findRecoverableKernelRestartRemoteAttemptInDb } from '../../kernel/src/scheduler/turn-attempts/remote-recovery.ts';
+import { tryLockHostWriteback } from '../../kernel/src/store/db.ts';
 import {
   formatGatewayConnectUrl,
   EventLoopDelayTracker,
@@ -263,7 +261,7 @@ export class GatewayServer {
       this.channelVault.exists() ||
       this.adapters.list().length > 0;
     try {
-      this.imStateStore = new ImStateStore(imStateDbPath);
+      this.imStateStore = new ImStateStore(imStateDbPath, { lazy: !hasConfiguredChannels });
     } catch (err) {
       if (hasConfiguredChannels && !isReadOnlyFileUri) throw err;
       process.stderr.write(`${JSON.stringify({ event: 'gateway.im_state_store_fallback', dbPath: imStateDbPath, error: err instanceof Error ? err.message : String(err) })}\n`);

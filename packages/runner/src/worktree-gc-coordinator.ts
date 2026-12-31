@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ExecdClient, ExecdWorktreeGcParams, OrphanWorktreeGcReport } from '../../execd/src/index.ts';
-import { tryLockHostWriteback } from '../../kernel/src/index.ts';
+import { tryLockHostWriteback } from '../../kernel/src/store/db.ts';
 import { isManagedWorktreePath, renameWithRetrySync, TERMINAL_WORKTREE_ACTOR_STATUSES, withFileLock } from '../../platform/src/index.ts';
 import type { BoundaryClient } from './boundary-client.ts';
 import { errorMessage, getErrnoCode } from './runner-primitives.ts';

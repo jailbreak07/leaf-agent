@@ -46,10 +46,13 @@ export async function launchInlineRunner(opts: LaunchInlineRunnerOptions): Promi
   const hasExplicitDrainMs = Boolean(readEnvVar(inlineEnv, 'LEAF_RUNNER_DRAIN_MS')?.trim());
   const hasExplicitAbortMs = Boolean(readEnvVar(inlineEnv, 'LEAF_RUNNER_ABORT_GRACE_MS')?.trim());
 
-  const [{ startRunnerLoop }, { runTurnLoop }] = await Promise.all([
-    import('../runner-daemon.ts'),
-    import('../../../runner/src/index.ts'),
-  ]);
+  const { startRunnerLoop } = await import('../runner-daemon.ts');
+  if (isStopping()) return;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  if (isStopping()) return;
+  const { runTurnLoop } = await import('../../../runner/src/index.ts');
+  if (isStopping()) return;
+  await new Promise<void>((resolve) => setImmediate(resolve));
   if (isStopping()) return;
   const initialPause = dispatchGate.refreshDesktopHold();
   const activeRunner = await startRunnerLoop({

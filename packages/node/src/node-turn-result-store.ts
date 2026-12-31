@@ -1,4 +1,6 @@
+import fs from 'node:fs';
 import path from 'node:path';
+import { assertRuntimeResource } from '../../platform/src/index.ts';
 import {
   DEFAULT_NODE_TURN_WAL_CHECKPOINT_INTERVAL_MS,
   DEFAULT_NODE_TURN_WAL_TRUNCATE_THRESHOLD_BYTES,
@@ -45,11 +47,24 @@ export {
   type NodeTurnWalCheckpointResult,
 };
 
+function shouldDeferNodeTurnResultsDbOpen(dbPath: string): boolean {
+  if (dbPath === ':memory:') return false;
+  try {
+    const st = fs.lstatSync(dbPath);
+    return st.isFile() && st.size === 0;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'ENOENT';
+  }
+}
+
 export class NodeTurnResultStoreDb implements NodeTurnResultStore {
   readonly dbPath: string;
   readonly undoBlobDir: string | null;
 
-  private readonly kv: NodeTurnResultsRwStore;
+  private kv: NodeTurnResultsRwStore | null = null;
+  private closed = false;
+  private readonly walTruncateThresholdBytes?: number;
+  private readonly walCheckpointIntervalMs?: number;
   private readonly now: () => number;
   private readonly undoBlobs: ExternalUndoBlobStore;
   private readonly undoJournal: HostUndoJournalStore;
@@ -63,10 +78,11 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
     const opts: NodeTurnResultStoreOptions =
       typeof maxEntriesOrOpts === 'number' ? { maxEntries: maxEntriesOrOpts } : maxEntriesOrOpts;
 
-    this.kv = openNodeTurnResultsRwStore(dbPath, {
-      walTruncateThresholdBytes: opts.walTruncateThresholdBytes,
-    });
-    this.dbPath = this.kv.dbPath;
+    const trimmed = dbPath?.trim();
+    this.dbPath = trimmed && trimmed !== ':memory:' ? path.resolve(trimmed) : ':memory:';
+    assertRuntimeResource(this.dbPath, 'db', 'server');
+    this.walTruncateThresholdBytes = opts.walTruncateThresholdBytes;
+    this.walCheckpointIntervalMs = opts.walCheckpointIntervalMs;
 
     this.undoBlobDir =
       opts.undoBlobDir !== undefined
@@ -126,16 +142,29 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
       now: this.now,
     });
 
-    // Reclaim orphaned or expired buckets on startup.
-    try {
-      this.sweep();
-    } catch (err) {
-      this.kv.close();
-      throw err;
+    const deferOpen = opts.lazy === true && shouldDeferNodeTurnResultsDbOpen(this.dbPath);
+    if (!deferOpen) {
+      this.openDatabase(true);
     }
+  }
 
+  private openDatabase(runStartupSweep: boolean): NodeTurnResultsRwStore {
+    if (this.kv) return this.kv;
+    const kv = openNodeTurnResultsRwStore(this.dbPath, {
+      walTruncateThresholdBytes: this.walTruncateThresholdBytes,
+    });
+    this.kv = kv;
+    if (runStartupSweep) {
+      try {
+        this.sweep();
+      } catch (err) {
+        this.kv = null;
+        kv.close();
+        throw err;
+      }
+    }
     if (this.dbPath !== ':memory:') {
-      const rawInterval = opts.walCheckpointIntervalMs;
+      const rawInterval = this.walCheckpointIntervalMs;
       const intervalMs =
         typeof rawInterval === 'number' && Number.isFinite(rawInterval) && rawInterval >= 0
           ? Math.floor(rawInterval)
@@ -151,25 +180,36 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
         this.walCheckpointTimer.unref();
       }
     }
+    return kv;
+  }
+
+  isOpen(): boolean {
+    return this.kv !== null && !this.closed;
   }
 
   getRawKey<T = unknown>(key: string): T | null {
+    if (this.closed || !this.kv) return null;
     return this.kv.getKvJson<T>(key);
   }
 
   setRawKey(key: string, value: unknown, updatedAt?: number): void {
-    this.kv.setKvJson(key, value, updatedAt ?? this.now());
+    if (this.closed) return;
+    this.openDatabase(false).setKvJson(key, value, updatedAt ?? this.now());
   }
 
   deleteRawKey(key: string): void {
+    if (this.closed || !this.kv) return;
     this.kv.deleteKv(key);
   }
 
   listKeysByPrefix(prefix: string, limit = 10_000): Array<{ key: string; updatedAt: number }> {
+    if (this.closed || !this.kv) return [];
     return this.kv.listKeysByPrefix(prefix, limit);
   }
 
   sweep(): void {
+    if (this.closed) return;
+    if (!this.kv && (!this.undoBlobDir || !fs.existsSync(this.undoBlobDir))) return;
     this.history.sweep();
   }
 
@@ -250,30 +290,34 @@ export class NodeTurnResultStoreDb implements NodeTurnResultStore {
    * while preserving quarantined host-undo journals for manual/diagnostic safety.
    */
   onWorkspaceEpochChange(_dbEpoch?: string): void {
-    if (this.kv.isClosed()) return;
-    this.kv.withImmediateTx(() => {
+    if (this.closed || !this.kv || this.kv.isClosed()) return;
+    const kv = this.kv;
+    kv.withImmediateTx(() => {
       for (const prefix of ['turn:', ACTOR_KV_PREFIX, DISPATCHED_KV_PREFIX, REMOTE_SESSION_KV_PREFIX]) {
-        this.kv.deleteKeysByPrefix(prefix);
+        kv.deleteKeysByPrefix(prefix);
       }
-      this.kv.deleteKv('recent');
-      this.kv.deleteKv(RECENT_ACTORS_KEY);
+      kv.deleteKv('recent');
+      kv.deleteKv(RECENT_ACTORS_KEY);
     });
   }
 
   checkpointWal(mode: NodeTurnWalCheckpointMode = 'PASSIVE'): NodeTurnWalCheckpointResult | null {
+    if (this.closed || !this.kv) return null;
     return this.kv.checkpointWal(mode);
   }
 
   isClosed(): boolean {
-    return this.kv.isClosed();
+    return this.closed;
   }
 
   close(): void {
-    if (this.kv.isClosed()) return;
+    if (this.closed) return;
+    this.closed = true;
     if (this.walCheckpointTimer) {
       clearInterval(this.walCheckpointTimer);
       this.walCheckpointTimer = null;
     }
-    this.kv.close();
+    this.kv?.close();
+    this.kv = null;
   }
 }

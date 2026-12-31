@@ -1,6 +1,7 @@
 // Execution Node inventory listing, credential revocation, and offline node deletion routes.
 
-import { DEFAULT_NODE_STALE_MS, type NodeCredentialRecord, type NodeRecord } from '../../../../kernel/src/index.ts';
+import { DEFAULT_NODE_STALE_MS } from '../../../../kernel/src/scheduler/node-registry.ts';
+import type { NodeCredentialRecord, NodeRecord } from '../../../../kernel/src/client.ts';
 import { sendError, sendJson } from '../../auth.ts';
 import { isLoopbackAddress } from '../../config.ts';
 import { isManagedRuntimeMode } from '../../managed-runtime.ts';

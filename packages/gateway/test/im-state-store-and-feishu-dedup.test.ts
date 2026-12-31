@@ -437,4 +437,41 @@ describe('ImStateStore periodic and shutdown WAL checkpointing', () => {
     assert.equal(store.hasOutboundConfirmed('feishu', 1, 'epoch-1'), false);
     assert.equal(store.hasOutboundConfirmed('feishu', 1, 'epoch-2'), true);
   });
+
+  it('defers SQLite open and WAL creation in lazy mode until first write (both ENOENT and 0-byte placeholder)', (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-im-lazy-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+    // Case 1: missing file stays absent across read-only queries and opens on first write
+    const missingPath = path.join(dir, 'lazy-missing.db');
+    const lazyMissing = new ImStateStore(missingPath, { lazy: true });
+    t.after(() => lazyMissing.close());
+
+    assert.equal(fs.existsSync(missingPath), false);
+    assert.equal(fs.existsSync(`${missingPath}-wal`), false);
+    assert.equal(lazyMissing.getPluginKv('test', 'k1'), null);
+    assert.equal(lazyMissing.countPluginKvByPrefix('test', 'k'), 0);
+    assert.equal(lazyMissing.hasOutboundConfirmed('feishu', 1), false);
+    assert.equal(fs.existsSync(missingPath), false);
+
+    lazyMissing.setPluginKv('test', 'k1', { ok: true }, Date.now());
+    assert.equal(fs.existsSync(missingPath), true);
+    assert.deepEqual(lazyMissing.getPluginKv('test', 'k1'), { ok: true });
+
+    // Case 2: 0-byte placeholder stays unopened on reads and materializes cleanly on write
+    const placeholderPath = path.join(dir, 'lazy-placeholder.db');
+    fs.writeFileSync(placeholderPath, '', { mode: 0o600 });
+    const lazyPlaceholder = new ImStateStore(placeholderPath, { lazy: true });
+    t.after(() => lazyPlaceholder.close());
+
+    assert.equal(fs.statSync(placeholderPath).size, 0);
+    assert.equal(fs.existsSync(`${placeholderPath}-wal`), false);
+    assert.equal(lazyPlaceholder.getPluginKv('test', 'k2'), null);
+    assert.equal(fs.statSync(placeholderPath).size, 0);
+    assert.equal(fs.existsSync(`${placeholderPath}-wal`), false);
+
+    lazyPlaceholder.setPluginKv('test', 'k2', { value: 42 }, Date.now());
+    assert.ok(fs.statSync(placeholderPath).size > 0);
+    assert.deepEqual(lazyPlaceholder.getPluginKv('test', 'k2'), { value: 42 });
+  });
 });

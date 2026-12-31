@@ -14,13 +14,49 @@
       "@leaf/source": "./src/index.ts",
       "default": "./dist/index.js"
     },
+    "./client": {
+      "@leaf/source": "./src/client.ts",
+      "default": "./dist/client.js"
+    },
     "./root-policy": {
       "@leaf/source": "./src/protocol/root-policy.ts",
       "default": "./dist/protocol/root-policy.js"
     },
+    "./protocol/context-read": {
+      "@leaf/source": "./src/protocol/context-read.ts",
+      "default": "./dist/protocol/context-read.js"
+    },
+    "./scheduler/capacity-snapshot": {
+      "@leaf/source": "./src/scheduler/capacity-snapshot.ts",
+      "default": "./dist/scheduler/capacity-snapshot.js"
+    },
+    "./scheduler/engine-health/fault-domains": {
+      "@leaf/source": "./src/scheduler/engine-health/fault-domains.ts",
+      "default": "./dist/scheduler/engine-health/fault-domains.js"
+    },
+    "./scheduler/engine-health/normalization": {
+      "@leaf/source": "./src/scheduler/engine-health/normalization.ts",
+      "default": "./dist/scheduler/engine-health/normalization.js"
+    },
+    "./scheduler/node-leases": {
+      "@leaf/source": "./src/scheduler/node-leases.ts",
+      "default": "./dist/scheduler/node-leases.js"
+    },
+    "./scheduler/node-registry": {
+      "@leaf/source": "./src/scheduler/node-registry.ts",
+      "default": "./dist/scheduler/node-registry.js"
+    },
+    "./scheduler/time-parser": {
+      "@leaf/source": "./src/scheduler/time-parser.ts",
+      "default": "./dist/scheduler/time-parser.js"
+    },
     "./turn-attempts": {
       "@leaf/source": "./src/scheduler/turn-attempts.ts",
       "default": "./dist/scheduler/turn-attempts.js"
+    },
+    "./turn-attempts/remote-recovery": {
+      "@leaf/source": "./src/scheduler/turn-attempts/remote-recovery.ts",
+      "default": "./dist/scheduler/turn-attempts/remote-recovery.js"
     },
     "./turn-attempts/retry-history": {
       "@leaf/source": "./src/scheduler/turn-attempts/retry-history.ts",
@@ -29,6 +65,30 @@
     "./turn-attempts/types": {
       "@leaf/source": "./src/scheduler/turn-attempts/types.ts",
       "default": "./dist/scheduler/turn-attempts/types.js"
+    },
+    "./store/cas": {
+      "@leaf/source": "./src/store/cas.ts",
+      "default": "./dist/store/cas.js"
+    },
+    "./store/db": {
+      "@leaf/source": "./src/store/db.ts",
+      "default": "./dist/store/db.js"
+    },
+    "./store/db/writeback-locks": {
+      "@leaf/source": "./src/store/db/writeback-locks.ts",
+      "default": "./dist/store/db/writeback-locks.js"
+    },
+    "./store/pin-scope": {
+      "@leaf/source": "./src/store/pin-scope.ts",
+      "default": "./dist/store/pin-scope.js"
+    },
+    "./store/search-index-writer": {
+      "@leaf/source": "./src/store/search-index-writer.ts",
+      "default": "./dist/store/search-index-writer.js"
+    },
+    "./store/workspace-backup": {
+      "@leaf/source": "./src/store/workspace-backup.ts",
+      "default": "./dist/store/workspace-backup.js"
     }
   },
   "dependencies": {

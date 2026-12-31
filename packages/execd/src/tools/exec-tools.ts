@@ -2,7 +2,7 @@
 // used by both @leaf/execd (ExecdDaemon) and @leaf/runner (builtin-tools).
 
 import { CTX_BODY_EXPANSION_REASON, unsafeCtxBody } from "../../../harness/src/index.ts";
-import { parseWhenSchedule } from "../../../kernel/src/index.ts";
+import { parseWhenSchedule } from "../../../kernel/src/scheduler/time-parser.ts";
 import { isReservedOwnerInboxKind } from "../../../platform/src/index.ts";
 import type { WorkerCapabilityProxy } from "../capability/ctx-proxy.ts";
 import { deriveKernelAndDbPaths, prepareWorkerProxySandboxPolicy } from "../capability/worker-proxy-policy.ts";

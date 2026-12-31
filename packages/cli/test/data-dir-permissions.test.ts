@@ -34,10 +34,13 @@ describe('leaf up POSIX data permissions', {
       const stack = await startLeafStack({ processModel, gatewayPort: 0, runnerCount: 0 }, env);
       try {
         assertMode(dataDir, 0o700);
-        for (const db of ['state.db', 'gateway-im-state.db']) {
-          for (const suffix of ['', '-wal', '-shm']) {
-            assertMode(path.join(dataDir, db + suffix), 0o600);
-          }
+        for (const suffix of ['', '-wal', '-shm']) {
+          assertMode(path.join(dataDir, 'state.db' + suffix), 0o600);
+        }
+        assertMode(path.join(dataDir, 'gateway-im-state.db'), 0o600);
+        for (const suffix of ['-wal', '-shm']) {
+          const sidecar = path.join(dataDir, 'gateway-im-state.db' + suffix);
+          if (fs.existsSync(sidecar)) assertMode(sidecar, 0o600);
         }
       } finally {
         await stack.stop('TEST_CLEANUP');

@@ -7,7 +7,7 @@ import {
   isAlwaysStrippedHostSecretKey,
   isAlwaysStrippedNestedEnvKey,
 } from '../../../harness/src/index.ts';
-import { mintRootToken } from '../../../kernel/src/index.ts';
+import { mintRootToken } from '../../../kernel/src/protocol/root-policy.ts';
 import {
   CLOUD_HOST_CREDENTIAL_ENV_KEYS,
   applyHeadlessPagerEnvInPlace,

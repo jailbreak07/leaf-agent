@@ -20,7 +20,7 @@ import {
   verifyLeafRuntimeProcess,
   type LocalInlineRuntimeState,
 } from '../local-runtime-state.ts';
-import { safeRealpathOrResolve } from '../local-worktree-gc.ts';
+import { safeRealpathOrResolve } from '../local-worktree-gc/common.ts';
 
 const DESKTOP_RUNTIME_PID_FILENAME = 'desktop-local-runtime.pid';
 const DESKTOP_PORT_FILENAME = 'desktop-port';

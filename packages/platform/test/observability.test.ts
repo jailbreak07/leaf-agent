@@ -17,6 +17,8 @@ import {
   LATENCY_BUCKET_BOUNDS_MS,
   LatencyHistogram,
   buildObservabilityPullSummary,
+  getSharedEventLoopSamplerSubscriberCount,
+  markEventLoopActive,
   resolveSlowThresholdMs,
 } from '../src/index.ts';
 import {
@@ -1182,6 +1184,50 @@ describe('platform/observability', () => {
     } finally {
       await new Promise<void>((resolve) => execdServer.close(() => resolve()));
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('deduplicates default EventLoopDelayTracker instances onto one shared sampler and detects stalls when active', async () => {
+    const baseline = getSharedEventLoopSamplerSubscriberCount();
+    const t1 = new EventLoopDelayTracker({ lagThresholdMs: 30 });
+    const t2 = new EventLoopDelayTracker({ lagThresholdMs: 30 });
+    const t3 = new EventLoopDelayTracker({ lagThresholdMs: 30 });
+    const explicit = new EventLoopDelayTracker({ resolutionMs: 10, lagThresholdMs: 30 });
+    try {
+      t1.start();
+      t2.start();
+      t3.start();
+      explicit.start();
+      assert.equal(getSharedEventLoopSamplerSubscriberCount(), baseline + 3);
+
+      markEventLoopActive();
+      await new Promise((r) => setTimeout(r, 35));
+      const stallStart = performance.now();
+      while (performance.now() - stallStart < 55) {
+        // Intentional synchronous stall to verify shared high-res sampling accuracy.
+      }
+      await new Promise((r) => setTimeout(r, 45));
+
+      for (const tracker of [t1, t2, t3]) {
+        const snap = tracker.snapshot();
+        assert.equal(snap.enabled, true);
+        assert.equal(snap.resolutionMs, DEFAULT_EVENT_LOOP_RESOLUTION_MS);
+        assert.ok(snap.maxMs >= 25, `expected shared tracker to capture stall, got maxMs=${snap.maxMs}`);
+        assert.ok(snap.p50Ms <= snap.p95Ms && snap.p95Ms <= snap.p99Ms && snap.p99Ms <= snap.maxMs);
+        assert.ok(snap.exceeds >= 1, `expected shared tracker exceeds >= 1, got ${snap.exceeds}`);
+        assert.ok(snap.recent && snap.recent.maxMs >= 25);
+      }
+
+      t1.stop();
+      assert.equal(getSharedEventLoopSamplerSubscriberCount(), baseline + 2);
+      t2.stop();
+      t3.stop();
+      assert.equal(getSharedEventLoopSamplerSubscriberCount(), baseline);
+    } finally {
+      t1.stop();
+      t2.stop();
+      t3.stop();
+      explicit.stop();
     }
   });
 });

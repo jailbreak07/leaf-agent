@@ -16,8 +16,13 @@ import {
   RotatingLog,
   StallSampler,
 } from '../../platform/src/index.ts';
-import { createStartupAbortedError, resolveHealthzProbeUrl } from './local-runtime-state.ts';
-import { withLocalRuntimeStartup, removeLocalInlineRuntimeState, writeLocalInlineRuntimeState } from './local-lifecycle.ts';
+import {
+  createStartupAbortedError,
+  removeLocalInlineRuntimeState,
+  resolveHealthzProbeUrl,
+  withLocalRuntimeStartup,
+  writeLocalInlineRuntimeState,
+} from './local-runtime-state.ts';
 import type { WorktreeGcCoordinatorHandle } from '../../runner/src/index.ts';
 import { buildKernelReadyInfo, buildLeafStackEnv, ensureLeafDataPermissions, resolveStackKernelAuthToken, type LeafUpConfig } from './config.ts';
 export { runLeafUpCli, startLeafStack } from './up.ts';
@@ -146,14 +151,17 @@ async function bootStack(
     sharedEnv.LEAF_KERNEL_AUTH_TOKEN = kernelAuthToken;
   }
 
-  // Keep the supervisor's own event-loop stalls beside the runner log. The
-  // sampler is disabled automatically in test runtimes unless explicitly
-  // enabled, and its worker is unref'd so diagnostics never hold shutdown open.
-  const supervisorLog = new RotatingLog(path.join(config.dataDir, 'logs', 'runner.log'));
-  const stallSampler = new StallSampler({
-    onCapture: (capture) => supervisorLog.append(`${JSON.stringify({ event: 'main_thread_stall', ts: Date.now(), ...capture })}\n`),
-  });
-  stallSampler.start();
+  // Supervisor only spawns and monitors child processes. Keep the 20Hz
+  // worker_threads StallSampler opt-in so idle multi-process runtimes do not
+  // pay an extra V8 isolate and constant context switches.
+  let stallSampler: StallSampler | null = null;
+  if (readEnvVar(sharedEnv, 'LEAF_SUPERVISOR_STALL_SAMPLER')?.trim() === '1') {
+    const supervisorLog = new RotatingLog(path.join(config.dataDir, 'logs', 'runner.log'));
+    stallSampler = new StallSampler({
+      onCapture: (capture) => supervisorLog.append(`${JSON.stringify({ event: 'main_thread_stall', ts: Date.now(), ...capture })}\n`),
+    });
+    stallSampler.start();
+  }
 
   if (config.mode === 'server') {
     const hasExecdSock = Boolean(sharedEnv.LEAF_EXECD_SOCK?.trim());
@@ -277,7 +285,7 @@ async function bootStack(
       return stopPromise;
     }
     stopping = true;
-    stallSampler.stop();
+    stallSampler?.stop();
     supervision.cancelRestarts();
     stopPromise = (async () => {
       // One deadline. Leave up to 200ms each for Gateway and Kernel, plus
@@ -354,33 +362,31 @@ async function bootStack(
     track(kernel);
     await awaitBootStep(waitForJsonEvent(kernel, 'kernel.started', config.startupTimeoutMs));
 
-    // 2. Start N independent OS leaf-runner processes
+    // 2. Start N independent OS leaf-runner processes and @leaf/gateway in parallel.
+    // Both depend only on Kernel IPC readiness and are mutually independent at startup.
     for (let i = 1; i <= config.runnerCount; i += 1) {
       if (signal?.aborted) throw createStartupAbortedError(signal.reason);
       supervision.startRunner(`runner-${i}`);
     }
-
-    await awaitBootStep(
-      Promise.all(
-        runners.map((r) => waitForJsonEvent(r, 'runner.ready', config.startupTimeoutMs)),
-      ),
-    );
-    const runnerInfos = supervision.markRunnersReady();
-
-    // 3. Start @leaf/gateway (HTTP/SSE; plugin auto-discovery & declarative config handled by gateway core)
     if (signal?.aborted) throw createStartupAbortedError(signal.reason);
     gateway = launch('leaf-gateway', 'gateway', resolveChildEntry('gateway', 'index'), sharedEnv);
     track(gateway);
-    const gwStarted = await awaitBootStep(
-      waitForJsonEvent<typeof gatewayAddress>(
-        gateway,
+
+    const runnersReadyPromise = Promise.all(
+      runners.map((r) => waitForJsonEvent(r, 'runner.ready', config.startupTimeoutMs)),
+    );
+    const gatewayReadyPromise = (async () => {
+      const gwStarted = await waitForJsonEvent<typeof gatewayAddress>(
+        gateway!,
         'gateway.started',
         config.startupTimeoutMs,
-      ),
-    );
+      );
+      await waitForHealthz(gwStarted.url, config.startupTimeoutMs);
+      return gwStarted;
+    })();
 
-    // 4. Health check probe before declaring ready
-    await awaitBootStep(waitForHealthz(gwStarted.url, config.startupTimeoutMs));
+    const [, gwStarted] = await awaitBootStep(Promise.all([runnersReadyPromise, gatewayReadyPromise]));
+    const runnerInfos = supervision.markRunnersReady();
 
     gatewayAddress = gwStarted;
     publish();

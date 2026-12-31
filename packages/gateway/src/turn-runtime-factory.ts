@@ -28,7 +28,7 @@ function openResultStore(dbPath: string, store: GatewayNodeTurnDispatcherOptions
   const isTerminalActor = (actorId: string) =>
     Boolean(db && typeof db.prepare === 'function' && isTerminalActorInDb(db, actorId));
   try {
-    return new NodeTurnResultStoreDb(dbPath, { isTerminalActor });
+    return new NodeTurnResultStoreDb(dbPath, { isTerminalActor, lazy: true });
   } catch (err) {
     process.stderr.write(`${JSON.stringify({
       event: 'gateway.node_turn_result_store_fallback', dbPath, error: err instanceof Error ? err.message : String(err),

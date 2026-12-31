@@ -1,7 +1,7 @@
 // Owner-issue guards, and
 // note pin-scope validators extracted from `ctx-proxy-policy.ts`.
 
-import { parseAndNormalizePinScope, type ParsedPinScope } from "../../../kernel/src/index.ts";
+import { parseAndNormalizePinScope, type ParsedPinScope } from "../../../kernel/src/store/pin-scope.ts";
 
 export const ISSUE_META_CREATOR_ALIASES = [
 	"created_by",

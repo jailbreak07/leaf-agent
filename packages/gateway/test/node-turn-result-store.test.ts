@@ -135,6 +135,11 @@ describe('NodeTurnResultStoreDb decoupling and external undo blobs', () => {
     assert.equal(gw.nodeTurnResultStore.dbPath, resolveNodeTurnResultsDbPath(dbPath));
     assert.notEqual(gw.nodeTurnResultStore.dbPath, gw.imStateStore.dbPath);
 
+    // Idle GatewayServer keeps node-turn-results.db lazy until first write.
+    assert.equal(fs.existsSync(gw.nodeTurnResultStore.dbPath), false);
+    assert.equal(gw.nodeTurnResultStore.get('turn-gw-missing'), null);
+    assert.equal(fs.existsSync(gw.nodeTurnResultStore.dbPath), false);
+
     gw.nodeTurnResultStore.set('turn-gw-1', {
       turnId: 'turn-gw-1',
       actorId: 'worker-gw',
@@ -143,6 +148,7 @@ describe('NodeTurnResultStoreDb decoupling and external undo blobs', () => {
       completedAt: Date.now(),
     });
 
+    assert.equal(fs.existsSync(gw.nodeTurnResultStore.dbPath), true);
     assert.equal(gw.nodeTurnResultStore.get('turn-gw-1')?.actorId, 'worker-gw');
     assert.equal(gw.imStateStore.getPluginKv('gateway.node_turn_results', 'turn:turn-gw-1'), null);
     assert.equal(gw.imStateStore.countPluginKvByPrefix('gateway.node_turn_results', 'turn:'), 0);

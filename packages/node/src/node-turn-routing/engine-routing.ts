@@ -6,7 +6,7 @@ import {
   normalizeEngineId,
   normalizeProviderCircuitKey,
   resolveActorProviderCircuitKey,
-} from '../../../kernel/src/index.ts';
+} from '../../../kernel/src/scheduler/engine-health/normalization.ts';
 import {
   parseCliPrefixFromModel,
   resolveModelFromPolicyAndEnv,

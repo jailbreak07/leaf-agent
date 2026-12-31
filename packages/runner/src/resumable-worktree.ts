@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   isWorktreeInitializing, resolveLinkedWorktree, runGit, withGitWorktreeLock, type ExecdClient,
 } from '../../execd/src/index.ts';
-import { tryLockHostWriteback } from '../../kernel/src/index.ts';
+import { tryLockHostWriteback } from '../../kernel/src/store/db.ts';
 import { parseActorWorkspaceBindingJson, type ActorWorkspaceBinding } from '../../platform/src/index.ts';
 import type { BoundaryClient } from './boundary-client.ts';
 import { isReadOnlyReleasePath } from './host-turn-runtime-env.ts';

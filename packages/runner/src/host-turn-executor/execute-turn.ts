@@ -4,7 +4,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type { ExecdClient, SandboxDriver } from '../../../execd/src/index.ts';
-import { resolveActorProviderCircuitKey } from '../../../kernel/src/index.ts';
+import { resolveActorProviderCircuitKey } from '../../../kernel/src/scheduler/engine-health/normalization.ts';
 import {
   clampSandboxModeWithRolePolicy,
   resolveActorRoleModelPolicy,

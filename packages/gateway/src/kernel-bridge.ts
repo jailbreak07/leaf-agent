@@ -8,7 +8,6 @@ import {
   type IssueCreateInput,
   type HistoryDeletion,
   type WorkspaceReset,
-  type WorkspaceRestore,
   type CliHistoryImportInput,
   type CliHistoryDeleteInput,
   type IssueOwnerStateInput,
@@ -28,7 +27,8 @@ import {
   type NodeStatus,
   type NoteCreateInput,
   type PendingChatScope,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/client.ts';
+import type { WorkspaceRestore } from '../../kernel/src/store/workspace-backup.ts';
 
 type ActorPatch = Pick<ActorPatchInput, 'name' | 'description' | 'model' | 'workDir' | 'workspace'>;
 type NodePairCreateInput = Omit<NodePairCreateRequest, 'id' | 'op'>;

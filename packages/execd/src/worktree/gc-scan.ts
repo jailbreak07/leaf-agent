@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { KernelClient, type ActorRecord, type WorktreeLeaseListResponse } from "../../../kernel/src/index.ts";
+import { KernelClient, type ActorRecord, type WorktreeLeaseListResponse } from "../../../kernel/src/client.ts";
 import {
 	TERMINAL_WORKTREE_ACTOR_STATUSES,
 	buildForbiddenWorktreeContainerDirs,

@@ -2,7 +2,7 @@
 // Kept outside `world-snapshot.ts` so `<world>` formatting stays pure synchronous & zero-wall-clock.
 
 import { createExecdClient, type ExecdClient } from '../../execd/src/index.ts';
-import { mintRootToken } from '../../kernel/src/index.ts';
+import { mintRootToken } from '../../kernel/src/protocol/root-policy.ts';
 import { isAuthorizedForRootToken } from './harness-child-env.ts';
 import type { ActorRecord } from './store-ro.ts';
 import type { WorldBackgroundCommandItem, WorldBackgroundCommandsState } from './world-snapshot.ts';

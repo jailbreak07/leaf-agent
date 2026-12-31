@@ -1,7 +1,8 @@
 // One observer per Leaf turn. Nothing here supplies inputs to the model.
 import { createHash } from 'node:crypto';
 import type { RuntimeEventBody } from '../../harness/src/index.ts';
-import { writeTraceBlobAtomicAsync, type BoundaryMessageInput, type InboxPostInput } from '../../kernel/src/index.ts';
+import { writeTraceBlobAtomicAsync } from '../../kernel/src/store/cas.ts';
+import type { BoundaryMessageInput, InboxPostInput } from '../../kernel/src/client.ts';
 import { neutralizeChannelEnvelopeTags, redactSecretValue } from '../../platform/src/index.ts';
 import {
   contextSections, escapeXmlAttr, TRACE_TEXT_REF, type ActorRecord, type ContextBlob, type ContextSizes,

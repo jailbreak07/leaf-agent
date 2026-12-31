@@ -14,7 +14,7 @@ import {
   queryRootCapacitySnapshot,
   readEffectiveCapacityFromDb,
   type RootCapacitySnapshot,
-} from '../../kernel/src/index.ts';
+} from '../../kernel/src/scheduler/capacity-snapshot.ts';
 import {
   activeDiscoveryProject, currentDiscoverySelection, readDiscoveryProjects, AUTOPILOT_CONTINUOUS, activeAutopilotRound, autopilotDirection, readAutopilotDiscovery, readAutopilotUntil,
   VISIBLE_TIMER_SQL, nonCancelledInboxSqlPredicate, queryRunningRetries, safeParseJson,

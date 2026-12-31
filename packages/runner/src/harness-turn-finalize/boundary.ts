@@ -1,10 +1,7 @@
 import { RELEASE_CANARY_ACTOR_ID } from '../../../platform/src/index.ts';
-import {
-  isProviderCircuitBreakerReason,
-  isShutdownInterruption,
-  type BoundaryQuarantineInput,
-  type BoundaryRequest,
-} from '../../../kernel/src/index.ts';
+import { isProviderCircuitBreakerReason } from '../../../kernel/src/scheduler/engine-health/fault-domains.ts';
+import { isShutdownInterruption } from '../../../kernel/src/scheduler/turn-attempts/types.ts';
+import type { BoundaryQuarantineInput, BoundaryRequest } from '../../../kernel/src/client.ts';
 import { isImmediateCtxPostEndInboxRecord, NON_RETRYABLE_ACTOR_STATUSES } from '../turn-retry-policy.ts';
 import { commitBoundaryWithConflictRecovery, TERMINAL_ACTOR_STATUSES } from '../turn-settlement-core.ts';
 import type { FinalizeHarnessTurnInput, TurnClassification } from './classification.ts';

@@ -6,7 +6,7 @@ import path from 'node:path';
 import {
   createExecdClient, createSandboxDriver, type ExecdClient, type SandboxDriver,
 } from '../../execd/src/index.ts';
-import { DEFAULT_LOCAL_NODE_ID, DEFAULT_WORKTREE_LEASE_TTL_MS } from '../../kernel/src/index.ts';
+import { DEFAULT_LOCAL_NODE_ID, DEFAULT_WORKTREE_LEASE_TTL_MS } from '../../kernel/src/scheduler/node-leases.ts';
 import { PolicyStore, resolvePolicyFilePath, type PolicySnapshot } from '../../platform/src/index.ts';
 import { startBundledPiExecd } from './bundled-pi-execd.ts';
 import type { BoundaryClient } from './boundary-client.ts';

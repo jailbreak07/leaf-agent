@@ -1,7 +1,8 @@
 // Pure fail-closed request validator, identity pinner, and
 // verified-capability scope checker for WorkerCapabilityProxy (`ctx-proxy.ts`).
 
-import { CONTEXT_READ_OPS, EXISTING_CONTEXT_READ_OPS, parseWhenSchedule } from "../../../kernel/src/index.ts";
+import { CONTEXT_READ_OPS, EXISTING_CONTEXT_READ_OPS } from "../../../kernel/src/protocol/context-read.ts";
+import { parseWhenSchedule } from "../../../kernel/src/scheduler/time-parser.ts";
 import {
 	CLOSED_ISSUE_STATUSES,
 	filterWorkerActorQueryResponse,

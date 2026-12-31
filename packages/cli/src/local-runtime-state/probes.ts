@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { KernelClient } from '../../../kernel/src/index.ts';
+import { KernelClient } from '../../../kernel/src/client.ts';
 import {
   isWindowsNamedPipe,
   normalizeGatewayConnectUrl,

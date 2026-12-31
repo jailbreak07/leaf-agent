@@ -440,6 +440,8 @@ export {
   LATENCY_BUCKET_LABELS,
   LatencyHistogram,
   buildObservabilityPullSummary,
+  getSharedEventLoopSamplerSubscriberCount,
+  markEventLoopActive,
   type EventLoopDelaySnapshot,
   type EventLoopDelayTrackerOptions,
   type KeyedLatencyEntry,

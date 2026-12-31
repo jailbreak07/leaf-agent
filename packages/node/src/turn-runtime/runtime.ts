@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
 import {
-  DEFAULT_WORKTREE_LEASE_TTL_MS, MIN_WORKTREE_LEASE_TTL_MS, findRecoverableKernelRestartRemoteAttemptInDb,
-  tryLockHostWriteback, type BoundaryRequest, type LiveEvent,
-} from '../../../kernel/src/index.ts';
+  DEFAULT_WORKTREE_LEASE_TTL_MS,
+  MIN_WORKTREE_LEASE_TTL_MS,
+} from '../../../kernel/src/scheduler/node-leases.ts';
+import { findRecoverableKernelRestartRemoteAttemptInDb } from '../../../kernel/src/scheduler/turn-attempts/remote-recovery.ts';
+import { tryLockHostWriteback } from '../../../kernel/src/store/db.ts';
+import type { BoundaryRequest, LiveEvent } from '../../../kernel/src/client.ts';
 import { LazyKernelUdsRpcClient, type KernelRpcFn, createDispatchLeaseView } from '../kernel-bridge.ts';
 import type { WorkspaceStore } from '../remote-cas-workspace.ts';
 import {

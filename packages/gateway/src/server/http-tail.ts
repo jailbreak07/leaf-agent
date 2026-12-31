@@ -99,6 +99,7 @@ export function setupGatewayTail(this: any, turns: any, opts: any, initialPlugin
 
     const devOrigins = devCorsOrigins(this.env.LEAF_DEV_CORS_ORIGINS);
     this.server = http.createServer((req: IncomingMessage, res: ServerResponse) => {
+      this.eventLoopDelay.markActive();
       if (handleDevCors(req, res, devOrigins)) return;
       if (this.closed && !res.headersSent) {
         res.setHeader('Connection', 'close');

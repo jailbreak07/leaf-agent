@@ -24,17 +24,24 @@ function openWritableDb(filename: string, timeout: number): DatabaseSync {
   return new DatabaseSync(filename, { timeout });
 }
 
-registerFtsShadowVacuumRepairHandler((loc: string) => {
-  assertRuntimeResource(loc, 'db', 'server');
-  const repair = new DatabaseSync(
-    loc,
-    { defensive: false, timeout: 2000 } as ConstructorParameters<typeof DatabaseSync>[1],
-  );
-  repairFtsShadowTables(repair);
-});
+let ftsShadowVacuumRepairHandlerRegistered = false;
+
+function ensureFtsShadowVacuumRepairHandlerRegistered(): void {
+  if (ftsShadowVacuumRepairHandlerRegistered) return;
+  ftsShadowVacuumRepairHandlerRegistered = true;
+  registerFtsShadowVacuumRepairHandler((loc: string) => {
+    assertRuntimeResource(loc, 'db', 'server');
+    const repair = new DatabaseSync(
+      loc,
+      { defensive: false, timeout: 2000 } as ConstructorParameters<typeof DatabaseSync>[1],
+    );
+    repairFtsShadowTables(repair);
+  });
+}
 
 export class KernelDb extends KernelDbCore {
   constructor(dbPath: string, opts: OpenDbOptions = {}) {
+    ensureFtsShadowVacuumRepairHandlerRegistered();
     super(openWritableDb, dbPath, opts);
   }
 }

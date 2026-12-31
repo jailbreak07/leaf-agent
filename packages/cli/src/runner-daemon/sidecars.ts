@@ -85,12 +85,22 @@ export function startRunnerSidecars({
       // Best-effort diagnostics sidecar; never disrupt runner loop on read-only paths.
     }
   };
-  const diagPublishTimer = setInterval(() => {
-    if (slots.state === 'running') {
+  const ACTIVE_DIAG_PUBLISH_INTERVAL_MS = 5_000;
+  const IDLE_DIAG_PUBLISH_INTERVAL_MS = 30_000;
+  let diagPublishTimer: ReturnType<typeof setTimeout> | null = null;
+  let diagStopped = false;
+  const scheduleNextDiagPublish = (): void => {
+    if (diagStopped || slots.state !== 'running') return;
+    const delayMs = slots.inFlightCount > 0 ? ACTIVE_DIAG_PUBLISH_INTERVAL_MS : IDLE_DIAG_PUBLISH_INTERVAL_MS;
+    diagPublishTimer = setTimeout(() => {
+      diagPublishTimer = null;
+      if (diagStopped || slots.state !== 'running') return;
       publishRunnerDiagnosticsSnapshot();
-    }
-  }, 5_000);
-  diagPublishTimer.unref?.();
+      scheduleNextDiagPublish();
+    }, delayMs);
+    diagPublishTimer.unref?.();
+  };
+  scheduleNextDiagPublish();
   let localWorktreePruner: ReturnType<(typeof import('../local-worktree-gc.ts'))['createLocalWorktreePruner']> | null =
     null;
   const effectiveGcExecdClient: NonNullable<Parameters<typeof startWorktreeGcCoordinator>[0]['execdClient']> =
@@ -141,7 +151,11 @@ export function startRunnerSidecars({
       : null;
 
   function stopDiagnostics(): void {
-    clearInterval(diagPublishTimer);
+    diagStopped = true;
+    if (diagPublishTimer !== null) {
+      clearTimeout(diagPublishTimer);
+      diagPublishTimer = null;
+    }
     eventLoopDelay.stop();
     if (diagFilePath) {
       try {

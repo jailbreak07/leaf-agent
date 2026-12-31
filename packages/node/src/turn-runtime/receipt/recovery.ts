@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { canonicalHostRoot } from '../../../../kernel/src/index.ts';
+import { canonicalHostRoot } from '../../../../kernel/src/store/db/writeback-locks.ts';
 import {
   cleanupDeliverablesBackups, cleanupHostUndoBlobs, collectHostUndoBlobIds, sweepOrphanHostUndoBlobs,
 } from '../../remote-cas-workspace.ts';

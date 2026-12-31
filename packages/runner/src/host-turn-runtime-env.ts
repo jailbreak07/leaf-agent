@@ -12,7 +12,7 @@ import {
   isAlwaysStrippedNestedEnvKey,
   type HarnessSandboxMode,
 } from '../../harness/src/index.ts';
-import { mintRootToken } from '../../kernel/src/index.ts';
+import { mintRootToken } from '../../kernel/src/protocol/root-policy.ts';
 import {
   allowsLocalAmbientCliEnv,
   applyHeadlessPagerEnvInPlace,
