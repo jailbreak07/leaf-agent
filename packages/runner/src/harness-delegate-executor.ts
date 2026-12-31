@@ -260,6 +260,7 @@ export async function executeDelegateMode(ctx: ExecuteDelegateModeContext): Prom
       delegateRes,
       rawCli,
       resolvedToolCallsCount,
+      resumedSession: Boolean(effectiveResumeSessionId) && !recoveredToFreshSession && !clearMismatchedSessionId,
       accumulatedEventUsage: obs.accumulatedEventUsage,
       lastUsageEvent: obs.lastUsageEvent,
       sawStaleUsageEvent: obs.sawStaleUsageEvent,

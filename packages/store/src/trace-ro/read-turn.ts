@@ -1,7 +1,14 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { estimateTokens } from '../../../platform/src/token-estimate.ts';
-import { isValidTraceSha256, readTraceBlobAsync } from '../cas-ro.ts';
+import {
+  MAX_STEPS_DECOMPRESS_BYTES,
+  formatOversizedTraceBlobPlaceholder,
+  inspectOversizedTraceBlobAsync,
+  isTraceBlobTooLargeError,
+  isValidTraceSha256,
+  readTraceBlobAsync,
+} from '../cas-ro.ts';
 import { TRACE_TEXT_REF, type TurnContextManifest } from '../turn-context.ts';
 import { listTraceAnnotations, type TraceTurn, type TraceTurnHeader } from './turns.ts';
 
@@ -14,6 +21,50 @@ class TraceDetailsReclaimedError extends Error {
 }
 
 type TraceManifestAnchor = { messageId: string; turnId: string; createdAt: number; manifest: TurnContextManifest };
+
+async function buildOversizedTracePlaceholder(
+  db: DatabaseSync,
+  tracesDir: string,
+  sha256: string,
+): Promise<string> {
+  let bytes: number | undefined;
+  let diskBytes: number | undefined;
+  try {
+    const inspected = await inspectOversizedTraceBlobAsync(tracesDir, sha256);
+    if (inspected) {
+      diskBytes = inspected.diskBytes;
+      bytes = inspected.uncompressedBytes;
+    }
+  } catch {
+    // Fall back to trace_index metadata or cap-only placeholder if header inspection fails.
+  }
+  if (bytes === undefined || diskBytes === undefined) {
+    try {
+      const row = db
+        .prepare('SELECT bytes, compressed_bytes FROM trace_index WHERE sha256 = ? LIMIT 1')
+        .get(sha256) as { bytes?: unknown; compressed_bytes?: unknown } | undefined;
+      if (bytes === undefined && typeof row?.bytes === 'number' && Number.isFinite(row.bytes) && row.bytes > 0) {
+        bytes = row.bytes;
+      }
+      if (
+        diskBytes === undefined &&
+        typeof row?.compressed_bytes === 'number' &&
+        Number.isFinite(row.compressed_bytes) &&
+        row.compressed_bytes > 0
+      ) {
+        diskBytes = row.compressed_bytes;
+      }
+    } catch {
+      // trace_index lookup is best-effort fallback metadata.
+    }
+  }
+  return formatOversizedTraceBlobPlaceholder({
+    sha256,
+    ...(bytes !== undefined ? { bytes } : {}),
+    ...(diskBytes !== undefined ? { diskBytes } : {}),
+    maxBytes: MAX_STEPS_DECOMPRESS_BYTES,
+  });
+}
 
 /** Resolve the session's original CLI request before attaching inherited data
  * to a resume request. Session metadata gives us a direct indexed lookup, so a
@@ -71,7 +122,14 @@ async function findCliSessionAnchor(
       const text = new Map<string, string>();
       for (const sha of allowed) {
         if (sha === row.sha) continue;
-        try { text.set(sha, await read(sha)); } catch { /* candidate may be reclaimed */ }
+        try {
+          text.set(sha, await read(sha));
+        } catch (err) {
+          if (isTraceBlobTooLargeError(err)) {
+            text.set(sha, await buildOversizedTracePlaceholder(db, tracesDir, sha));
+          }
+          /* otherwise candidate may be reclaimed */
+        }
       }
       const manifest = JSON.parse(raw, (_key, value) => {
         if (typeof value !== 'string' || !value.startsWith(TRACE_TEXT_REF)) return value;
@@ -147,12 +205,15 @@ export async function readTraceTurn(db: DatabaseSync, tracesDir: string, header:
     return reclaimed();
   }
   const allowed = new Set(refs.map(r => r.sha256));
-  async function load(sha: string): Promise<string> {
+  async function load(sha: string, opts?: { allowOversizedPlaceholder?: boolean }): Promise<string> {
     if (!isValidTraceSha256(sha) || !allowed.has(sha)) throw new TraceUnavailableError();
     let body: Buffer | undefined;
     try {
       body = await readTraceBlobAsync(tracesDir, sha);
-    } catch {
+    } catch (err) {
+      if (opts?.allowOversizedPlaceholder && isTraceBlobTooLargeError(err)) {
+        return await buildOversizedTracePlaceholder(db, tracesDir, sha);
+      }
       // A present but unreadable or malformed blob is corruption. Only an
       // absent file is a quota-reclamation signal.
       throw new TraceUnavailableError();
@@ -166,7 +227,7 @@ export async function readTraceTurn(db: DatabaseSync, tracesDir: string, header:
     const text = new Map<string, string>();
     const ids = [...allowed].filter((id): id is string => typeof id === 'string' && id !== header.contextManifestCasSha256);
     for (let i = 0; i < ids.length; i += 8) {
-      await Promise.all(ids.slice(i, i + 8).map(async id => text.set(id, await load(id))));
+      await Promise.all(ids.slice(i, i + 8).map(async id => text.set(id, await load(id, { allowOversizedPlaceholder: true }))));
     }
     let manifest: TurnContextManifest;
     try {

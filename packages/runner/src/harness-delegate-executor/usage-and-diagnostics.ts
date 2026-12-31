@@ -234,6 +234,7 @@ export function resolveFinalDelegateUsageAndFailure(opts: {
   delegateRes: DelegateExecutionResult;
   rawCli: string;
   resolvedToolCallsCount: number;
+  resumedSession?: boolean;
   accumulatedEventUsage: DelegateUsage | null;
   lastUsageEvent: Record<string, unknown> | null;
   sawStaleUsageEvent: boolean;
@@ -254,7 +255,7 @@ export function resolveFinalDelegateUsageAndFailure(opts: {
   resolvedStructuredFailure: StructuredTurnFailure | null;
 } {
   const {
-    delegateRes, rawCli, resolvedToolCallsCount, accumulatedEventUsage, lastUsageEvent, sawStaleUsageEvent,
+    delegateRes, rawCli, resolvedToolCallsCount, resumedSession = false, accumulatedEventUsage, lastUsageEvent, sawStaleUsageEvent,
     directSawStepUsage, directLastStepContextTokens, directContextWindowTokens, directStructuredFailure,
     eventSawStepUsage, eventLastStepContextTokens, eventExplicitContextTokens, eventContextWindowTokens,
     eventStructuredFailure,
@@ -264,32 +265,59 @@ export function resolveFinalDelegateUsageAndFailure(opts: {
     accumulatedEventUsage ??
     (lastUsageEvent ? extractDelegateUsage({ exitCode: delegateRes.exitCode, text: '', events: [lastUsageEvent] }) : undefined);
   const cumulativeUsage = rawResolvedUsage ? isCumulativeSessionUsage({ usage: rawResolvedUsage, rawCli }) : false;
+  const resolvedContextWindowTokens = directContextWindowTokens ?? validContextWindow(delegateRes.usage?.contextWindow) ?? eventContextWindowTokens;
   let usage = rawResolvedUsage;
   if (
     usage &&
-    !(typeof usage.contextTokens === 'number' && Number.isFinite(usage.contextTokens) && usage.contextTokens > 0) &&
-    !cumulativeUsage
+    !(typeof usage.contextTokens === 'number' && Number.isFinite(usage.contextTokens) && usage.contextTokens > 0)
   ) {
     const observedCtx =
-      directSawStepUsage !== undefined
-        ? (directLastStepContextTokens > 0 ? directLastStepContextTokens : 0)
-        : (eventLastStepContextTokens > 0 ? eventLastStepContextTokens : eventExplicitContextTokens);
+      directLastStepContextTokens > 0
+        ? directLastStepContextTokens
+        : eventLastStepContextTokens > 0
+          ? eventLastStepContextTokens
+          : eventExplicitContextTokens;
     if (observedCtx > 0) {
       usage = { ...usage, contextTokens: observedCtx };
-    } else if (
-      directSawStepUsage === undefined &&
-      usage.usageKind === 'turn_total' &&
-      resolvedToolCallsCount === 0 &&
-      !sawStaleUsageEvent &&
-      usage.inputTokens > 0
-    ) {
-      const singleStepCtx = Math.floor(
+    } else if (usage.inputTokens > 0) {
+      const promptTotal = Math.floor(
         usage.inputTokensIncludesCache === true
           ? Math.max(usage.inputTokens, (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0))
           : usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0),
       );
-      if (singleStepCtx > 0) {
-        usage = { ...usage, contextTokens: singleStepCtx };
+      const estimatedSteps = Math.max(1, resolvedToolCallsCount + 1);
+      const boundedStepCtx = (totalPromptTokens: number): number => {
+        if (totalPromptTokens <= 0) return 0;
+        const perStep = Math.max(1, Math.floor(totalPromptTokens / estimatedSteps));
+        return resolvedContextWindowTokens !== undefined && resolvedContextWindowTokens > 0
+          ? Math.min(perStep, resolvedContextWindowTokens)
+          : perStep;
+      };
+      const hasDirectTurnUsage =
+        typeof delegateRes.usage?.inputTokens === 'number' && delegateRes.usage.inputTokens > 0;
+      if (
+        !cumulativeUsage &&
+        usage.usageKind === 'turn_total' &&
+        (!sawStaleUsageEvent || hasDirectTurnUsage)
+      ) {
+        const estimatedCtx = boundedStepCtx(promptTotal);
+        if (estimatedCtx > 0) {
+          usage = { ...usage, contextTokens: estimatedCtx };
+        }
+      } else if (
+        cumulativeUsage &&
+        !resumedSession &&
+        !delegateRes.aborted &&
+        !sawStaleUsageEvent
+      ) {
+        // Fresh-session result-only cumulative_session frames carry no prior-turn
+        // accumulation, so promptTotal / (toolCalls + 1) bounds the active context
+        // footprint without cross-turn inflation. Resumed or aborted cumulative
+        // sessions remain undefined when no step usage was observed.
+        const estimatedCtx = boundedStepCtx(promptTotal);
+        if (estimatedCtx > 0) {
+          usage = { ...usage, contextTokens: estimatedCtx };
+        }
       }
     }
   }
@@ -300,7 +328,6 @@ export function resolveFinalDelegateUsageAndFailure(opts: {
   const resolvedLastStepContextTokens = directSawStepUsage !== undefined
     ? directLastStepContextTokens
     : eventSawStepUsage ? eventLastStepContextTokens : resolvedSawStepUsage ? (usage?.contextTokens ?? 0) : 0;
-  const resolvedContextWindowTokens = directContextWindowTokens ?? validContextWindow(delegateRes.usage?.contextWindow) ?? eventContextWindowTokens;
   const rpcResultStructuredFailure = delegateRes.structuredFailure ? toStructuredTurnFailure(delegateRes.structuredFailure) : null;
   const resolvedStructuredFailure =
     directStructuredFailure ??

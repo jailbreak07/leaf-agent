@@ -8,6 +8,11 @@ export interface ReadTraceBlobOptions {
   maxDecompressedBytes?: number;
 }
 
+export interface OversizedTraceBlobInfo {
+  diskBytes: number;
+  uncompressedBytes?: number;
+}
+
 export interface TraceIndexRow {
   id: string;
   sha256: string;

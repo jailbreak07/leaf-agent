@@ -74,6 +74,43 @@ export const INVARIANT_MASK_SQL = `CASE WHEN octet_length(meta) > 2 AND json_val
     )
   THEN 2 ELSE 0 END)
   + (CASE WHEN json_extract(meta, '$.turnRetry.exhausted') = 1 THEN 4 ELSE 0 END)
+  + (CASE WHEN
+    (instr(meta, '"toolCallCount"') > 0 OR instr(meta, '"toolCallsCount"') > 0 OR instr(meta, '"toolCalls"') > 0)
+    AND COALESCE(
+      CASE WHEN json_type(meta, '$.timing.toolCallCount') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.timing.toolCallCount') AS REAL) END,
+      CASE WHEN json_type(meta, '$.toolCallCount') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.toolCallCount') AS REAL) END,
+      CASE WHEN json_type(meta, '$.toolCallsCount') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.toolCallsCount') AS REAL) END,
+      CASE WHEN json_type(meta, '$.toolCalls') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.toolCalls') AS REAL) END,
+      CASE WHEN json_type(meta, '$.toolCalls') = 'array' THEN json_array_length(meta, '$.toolCalls') END,
+      0
+    ) > 0
+    AND COALESCE(CASE WHEN json_type(meta, '$.usage.inputTokens') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.usage.inputTokens') AS REAL) END, 0) <= 0
+    AND COALESCE(CASE WHEN json_type(meta, '$.inputTokens') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.inputTokens') AS REAL) END, 0) <= 0
+    AND COALESCE(CASE WHEN json_type(meta, '$.usage.outputTokens') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.usage.outputTokens') AS REAL) END, 0) <= 0
+    AND COALESCE(CASE WHEN json_type(meta, '$.outputTokens') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.outputTokens') AS REAL) END, 0) <= 0
+    AND COALESCE(CASE WHEN json_type(meta, '$.usage.cacheReadTokens') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.usage.cacheReadTokens') AS REAL) END, 0) <= 0
+    AND COALESCE(CASE WHEN json_type(meta, '$.cacheReadTokens') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.cacheReadTokens') AS REAL) END, 0) <= 0
+    AND COALESCE(CASE WHEN json_type(meta, '$.usage.cacheWriteTokens') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.usage.cacheWriteTokens') AS REAL) END, 0) <= 0
+    AND COALESCE(CASE WHEN json_type(meta, '$.cacheWriteTokens') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.cacheWriteTokens') AS REAL) END, 0) <= 0
+    AND COALESCE(CASE WHEN json_type(meta, '$.usage.thinkingTokens') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.usage.thinkingTokens') AS REAL) END, 0) <= 0
+    AND COALESCE(CASE WHEN json_type(meta, '$.thinkingTokens') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.thinkingTokens') AS REAL) END, 0) <= 0
+    AND COALESCE(CASE WHEN json_type(meta, '$.usage.totalTokens') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.usage.totalTokens') AS REAL) END, 0) <= 0
+    AND COALESCE(CASE WHEN json_type(meta, '$.totalTokens') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.totalTokens') AS REAL) END, 0) <= 0
+    AND COALESCE(CASE WHEN json_type(meta, '$.usage.contextTokens') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.usage.contextTokens') AS REAL) END, 0) <= 0
+    AND COALESCE(CASE WHEN json_type(meta, '$.contextTokens') IN ('integer', 'real') THEN CAST(json_extract(meta, '$.contextTokens') AS REAL) END, 0) <= 0
+    AND COALESCE(json_extract(meta, '$.mock'), 0) != 1
+    AND lower(COALESCE(json_extract(meta, '$.driverId'), '')) NOT IN ('mock', 'mock-cli', 'mock-driver')
+    AND lower(COALESCE(json_extract(meta, '$.driverId'), '')) NOT LIKE 'mock:%'
+    AND lower(COALESCE(json_extract(meta, '$.driverId'), '')) NOT LIKE 'mock/%'
+    AND lower(COALESCE(json_extract(meta, '$.continuationKey'), '')) != 'mock'
+    AND lower(COALESCE(json_extract(meta, '$.runtimeMode'), '')) NOT IN ('mock', 'mock-cli')
+    AND lower(COALESCE(json_extract(meta, '$.delegateProvider'), '')) != 'mock'
+    AND lower(COALESCE(json_extract(meta, '$.engine'), '')) NOT IN ('mock', 'pool:mock', 'delegate:mock')
+    AND lower(COALESCE(json_extract(meta, '$.engine'), '')) NOT LIKE 'mock:%'
+    AND lower(COALESCE(json_extract(meta, '$.engine'), '')) NOT LIKE 'delegate:mock%'
+    AND lower(COALESCE(json_extract(meta, '$.model'), '')) != 'mock'
+    AND lower(COALESCE(json_extract(meta, '$.model'), '')) NOT LIKE 'mock/%'
+  THEN 8 ELSE 0 END)
 ELSE 0 END`;
 
 export const FRICTION_MISS_FILTER_SQL =

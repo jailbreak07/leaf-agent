@@ -2,12 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
 import type {
-  DbHandleLike, NormalizedReadBlobLimits, ReadBodyResult, ReadTraceBlobOptions,
+  DbHandleLike, NormalizedReadBlobLimits, OversizedTraceBlobInfo, ReadBodyResult, ReadTraceBlobOptions,
   ReadTraceResult, StrictTraceReaderDeps, TraceCodec, TraceIndexRow,
 } from './cas-ro/types.ts';
 
 export type {
-  DbHandleLike, ReadBodyResult, ReadTraceBlobOptions, ReadTraceResult, TraceCodec, TraceIndexRow,
+  DbHandleLike, OversizedTraceBlobInfo, ReadBodyResult, ReadTraceBlobOptions, ReadTraceResult, TraceCodec, TraceIndexRow,
 } from './cas-ro/types.ts';
 
 /** Uses Node v24 native `node:zlib` zstd with zero external dependencies or subprocess overhead. */
@@ -332,12 +332,56 @@ export function readTraceBlob(
   return zstdDecompressSync(compressed, { maxOutputLength: maxDecompressedBytes });
 }
 
+/** Returns true when a CAS read failed solely because the blob exceeded the read size cap. */
+export function isTraceBlobTooLargeError(err: unknown): boolean {
+  const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+  return code === 'ERR_TRACE_BLOB_TOO_LARGE' || code === 'ERR_BUFFER_TOO_LARGE';
+}
+
+/** Formats a clear bounded placeholder for a single trace blob exceeding the CAS read cap. */
+export function formatOversizedTraceBlobPlaceholder(opts: {
+  sha256: string;
+  bytes?: number;
+  diskBytes?: number;
+  maxBytes?: number;
+}): string {
+  const cap =
+    typeof opts.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0
+      ? Math.floor(opts.maxBytes)
+      : MAX_STEPS_DECOMPRESS_BYTES;
+  const capMiB = Math.round((cap / (1024 * 1024)) * 10) / 10;
+  const hasUncompressed = typeof opts.bytes === 'number' && Number.isFinite(opts.bytes) && opts.bytes > 0;
+  const hasDisk = typeof opts.diskBytes === 'number' && Number.isFinite(opts.diskBytes) && opts.diskBytes > 0;
+  if (hasUncompressed) {
+    const exactBytes = Math.floor(opts.bytes!);
+    const sizeMiB = (exactBytes / (1024 * 1024)).toFixed(1);
+    return `[Trace blob omitted: ${exactBytes} bytes (${sizeMiB} MiB) exceeds ${cap} byte (${capMiB} MiB) read cap; sha256=${opts.sha256}]`;
+  }
+  if (hasDisk) {
+    const exactDisk = Math.floor(opts.diskBytes!);
+    return `[Trace blob omitted: exceeds ${cap} byte (${capMiB} MiB) read cap (${exactDisk} bytes on disk); sha256=${opts.sha256}]`;
+  }
+  return `[Trace blob omitted: exceeds ${cap} byte (${capMiB} MiB) read cap; sha256=${opts.sha256}]`;
+}
+
 /** Non-blocking async mirror of `readTraceBlob` using `fs.promises` and async `zstdDecompress`. */
 export async function readTraceBlobAsync(
   tracesDir: string, sha256: string, codec = 'zstd', opts?: ReadTraceBlobOptions,
 ): Promise<Buffer | undefined> {
   const reader = cachedAsyncReader ?? (await loadAsyncReader());
   return await reader.readTraceBlobAsyncWithDeps(tracesDir, sha256, codec, opts, STRICT_TRACE_READER_DEPS);
+}
+
+/**
+ * Inspects an oversized CAS blob's size metadata (on-disk bytes and zstd Frame_Content_Size
+ * when present) using the same strict `tracesDir` boundary and `O_NOFOLLOW` verification,
+ * reading at most 18 header bytes without decompressing the payload.
+ */
+export async function inspectOversizedTraceBlobAsync(
+  tracesDir: string, sha256: string, codec = 'zstd',
+): Promise<OversizedTraceBlobInfo | undefined> {
+  const reader = cachedAsyncReader ?? (await loadAsyncReader());
+  return await reader.inspectOversizedTraceBlobAsyncWithDeps(tracesDir, sha256, codec, STRICT_TRACE_READER_DEPS);
 }
 
 /** On-demand cold read for `toolN` / `msgN` traces; silently returns EXPIRED_TOOL_PLACEHOLDER on expiry/miss. */

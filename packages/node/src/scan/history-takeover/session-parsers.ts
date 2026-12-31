@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { readBoundedJsonlLines, walkAllowedFiles } from './fs-scan.ts';
+import { peekJsonlMatchesCwdFilter, readBoundedJsonlLines, walkAllowedFiles } from './fs-scan.ts';
 import {
   addTouchedFile,
   asNonEmptyString,
@@ -12,8 +12,11 @@ import {
   truncateUnicodeSafe,
 } from './redaction.ts';
 import {
+  MAX_FILES_PER_SOURCE,
+  MAX_FILTERED_CANDIDATE_FILES_PER_SOURCE,
   MAX_LINE_BYTES,
   resolveTakeoverSessionDir,
+  type ProjectCwdFilter,
   type RawUserMessage,
   type TakeoverSourceStats,
 } from './types.ts';
@@ -27,6 +30,7 @@ export async function scanSessionHistory(
   warnings: string[],
   signal?: AbortSignal,
   includeAssistantSummary = false,
+  cwdFilter?: ProjectCwdFilter,
 ): Promise<{ messages: RawUserMessage[]; stats: TakeoverSourceStats }> {
   const rootDir = resolveTakeoverSessionDir(source, homeDir, env, platform);
   const { files, skipped } = await walkAllowedFiles(rootDir, {
@@ -34,6 +38,7 @@ export async function scanSessionHistory(
     platform,
     cutoffMs,
     signal,
+    ...(cwdFilter ? { maxFiles: MAX_FILTERED_CANDIDATE_FILES_PER_SOURCE } : {}),
     acceptFile: (relPosix, base) => {
       if (source === 'cursor' && /(?:^|\/)agent-transcripts\/.*\.txt$/i.test(relPosix)) return true;
       if (!base.toLowerCase().endsWith('.jsonl')) return false;
@@ -45,15 +50,29 @@ export async function scanSessionHistory(
 
   const messages: RawUserMessage[] = [];
   let skippedFiles = skipped;
+  let scannedFiles = 0;
 
   for (const file of files) {
     signal?.throwIfAborted();
+    const cursorText = source === 'cursor' && /\.txt$/i.test(file.filePath);
+    if (cwdFilter && !cursorText) {
+      const verdict = await peekJsonlMatchesCwdFilter(file.realPath, file.size, cwdFilter, { signal });
+      if (verdict === 'skip') continue;
+      if (verdict === 'binary') {
+        skippedFiles += 1;
+        continue;
+      }
+      if (scannedFiles >= MAX_FILES_PER_SOURCE) {
+        skippedFiles += 1;
+        continue;
+      }
+    }
+    scannedFiles += 1;
     let sessionCwd: string | null = null;
     let badLines = 0;
     let lastUserMsg: RawUserMessage | null = null;
     const defaultSid = truncateUnicodeSafe(path.basename(file.filePath, '.jsonl'), 32, '');
 
-    const cursorText = source === 'cursor' && /\.txt$/i.test(file.filePath);
     let cursorUser = false;
     let query: string | null = null;
     const res = await readBoundedJsonlLines(
@@ -146,6 +165,11 @@ export async function scanSessionHistory(
         const ts = parseTimestampMs(rec.timestamp ?? msgObj?.timestamp, file.mtimeMs);
         if (ts < cutoffMs) return;
 
+        const effectiveCwd = recCwd ?? sessionCwd;
+        if (cwdFilter && effectiveCwd && !cwdFilter(effectiveCwd)) {
+          lastUserMsg = null;
+          return;
+        }
         const sid = asNonEmptyString(rec.sessionId)
           ? truncateUnicodeSafe(asNonEmptyString(rec.sessionId)!, 32, '')
           : defaultSid;
@@ -153,7 +177,7 @@ export async function scanSessionHistory(
           source,
           timestampMs: ts,
           text,
-          cwd: recCwd ?? sessionCwd,
+          cwd: effectiveCwd,
           sessionId: sid,
         };
         messages.push(entry);
@@ -173,7 +197,7 @@ export async function scanSessionHistory(
     messages,
     stats: {
       source,
-      scannedFiles: files.length,
+      scannedFiles,
       matchedMessages: messages.length,
       skippedFiles,
     },
@@ -188,6 +212,7 @@ export async function scanCodexHistory(
   warnings: string[],
   signal?: AbortSignal,
   includeAssistantSummary = false,
+  cwdFilter?: ProjectCwdFilter,
 ): Promise<{ messages: RawUserMessage[]; stats: TakeoverSourceStats }> {
   const rootDir = resolveTakeoverSessionDir('codex', homeDir, env, platform);
   const { files, skipped } = await walkAllowedFiles(rootDir, {
@@ -196,16 +221,34 @@ export async function scanCodexHistory(
     cutoffMs,
     signal,
     isCodex: true,
+    ...(cwdFilter ? { maxFiles: MAX_FILTERED_CANDIDATE_FILES_PER_SOURCE } : {}),
     acceptFile: (_rel, base) => base.toLowerCase().endsWith('.jsonl'),
     warnings,
   });
 
   const messages: RawUserMessage[] = [];
   let skippedFiles = skipped;
+  let scannedFiles = 0;
   let usage: TakeoverSourceStats['usage'];
 
   for (const file of files) {
     signal?.throwIfAborted();
+    if (cwdFilter) {
+      const verdict = await peekJsonlMatchesCwdFilter(file.realPath, file.size, cwdFilter, {
+        includePayloadCwd: true,
+        signal,
+      });
+      if (verdict === 'skip') continue;
+      if (verdict === 'binary') {
+        skippedFiles += 1;
+        continue;
+      }
+      if (scannedFiles >= MAX_FILES_PER_SOURCE) {
+        skippedFiles += 1;
+        continue;
+      }
+    }
+    scannedFiles += 1;
     let sessionCwd: string | null = null;
     let sessionId: string = truncateUnicodeSafe(path.basename(file.filePath, '.jsonl'), 32, '');
     let badLines = 0;
@@ -213,6 +256,11 @@ export async function scanCodexHistory(
     const seenInFile = new Set<string>();
 
     const recordCodexUserMsg = (rawContent: unknown, tsRaw: unknown, fallbackCwd: string | null) => {
+      const effectiveCwd = fallbackCwd ?? sessionCwd;
+      if (cwdFilter && effectiveCwd && !cwdFilter(effectiveCwd)) {
+        lastUserMsg = null;
+        return;
+      }
       const text = extractTextFromContent(rawContent);
       if (!text) return;
       const ts = parseTimestampMs(tsRaw, file.mtimeMs);
@@ -224,7 +272,7 @@ export async function scanCodexHistory(
         source: 'codex',
         timestampMs: ts,
         text,
-        cwd: fallbackCwd ?? sessionCwd,
+        cwd: effectiveCwd,
         sessionId,
       };
       messages.push(entry);
@@ -354,7 +402,7 @@ export async function scanCodexHistory(
     stats: {
       source: 'codex',
       ...(usage ? { usage } : {}),
-      scannedFiles: files.length,
+      scannedFiles,
       matchedMessages: messages.length,
       skippedFiles,
     },

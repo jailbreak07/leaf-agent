@@ -1320,6 +1320,130 @@ describe('telemetry_conservation & observability export parity', () => {
     }
   });
 
+  it('flags non-mock assistant turns with toolCalls>0 and completely zero token usage while exempting mock turns', () => {
+    const { db, cleanup } = openTempKernelDb('leaf-telemetry-zero-usage-tools-');
+    try {
+      const now = 1_797_230_500_000;
+      const hourMs = 3_600_000;
+      db.raw
+        .prepare(`INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', 'Agent1', 'running', ?)`)
+        .run(now);
+      db.raw
+        .prepare(`INSERT INTO actors (id, kind, name, parent_id, status, updated_at) VALUES ('w1', 'worker', 'Worker1', 'agent1', 'running', ?)`)
+        .run(now);
+      const insMsg = db.raw.prepare(
+        `INSERT INTO messages_meta (id, actor_id, role, kind, summary, created_at, meta)
+         VALUES (?, ?, 'assistant', 'assistant', 'turn', ?, ?)`,
+      );
+
+      // Mock turns with tools and zero usage must be exempted
+      const mockCases: Record<string, unknown>[] = [
+        { driverId: 'mock', timing: { toolCallCount: 4 }, usage: { inputTokens: 0, outputTokens: 0 } },
+        { engine: 'pool:mock', timing: { toolCallCount: 3 } },
+        { delegateProvider: 'mock', timing: { toolCallCount: 2 }, inputTokens: 0, outputTokens: 0 },
+        { runtimeMode: 'mock', timing: { toolCallCount: 5 } },
+        { model: 'mock/test-model', timing: { toolCallCount: 1 } },
+        { mock: true, timing: { toolCallCount: 6 } },
+      ];
+      mockCases.forEach((meta, i) => {
+        insMsg.run(`m-mock-${i}`, 'w1', now - (i + 1) * hourMs, JSON.stringify(meta));
+      });
+
+      // Normal turn with tools and non-zero usage + contextTokens is ok
+      insMsg.run(
+        'm-normal-tools',
+        'w1',
+        now - hourMs,
+        JSON.stringify({
+          delegateProvider: 'agy',
+          driverId: 'agy-acp',
+          timing: { toolCallCount: 12 },
+          usage: { inputTokens: 15_000, outputTokens: 600, contextTokens: 15_000 },
+          inputTokens: 15_000,
+          outputTokens: 600,
+          contextTokens: 15_000,
+        }),
+      );
+
+      // Zero-tool zero-usage turn (e.g. failed pre-dispatch) is not a tool-execution zero-usage anomaly
+      insMsg.run(
+        'm-zero-tools',
+        'w1',
+        now - hourMs,
+        JSON.stringify({
+          delegateProvider: 'agy',
+          timing: { toolCallCount: 0 },
+        }),
+      );
+
+      const cleanReport = evaluateConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, now);
+      const cleanTel = cleanReport.checks.find((c) => c.law === 'telemetry_conservation')!;
+      assert.equal(cleanTel.status, 'ok', `expected ok, got: ${cleanTel.summary}`);
+      assert.equal(cleanTel.count, 0);
+
+      // Legacy 7d (outside 48h) zero-usage-with-tools turn keeps 48h ok while noting resolved legacy in 7d
+      insMsg.run(
+        'm-legacy-zero-tools',
+        'w1',
+        now - 72 * hourMs,
+        JSON.stringify({
+          delegateProvider: 'agy',
+          compactedInTurn: true,
+          timing: { toolCallCount: 53 },
+          usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
+        }),
+      );
+      const legacyReport = evaluateConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, now);
+      const legacyTel = legacyReport.checks.find((c) => c.law === 'telemetry_conservation')!;
+      assert.equal(legacyTel.status, 'ok');
+      assert.equal(legacyTel.count, 0);
+      assert.match(legacyTel.summary, /1 resolved legacy in 7d/);
+
+      // Recent 48h non-mock turn with tools and zero usage triggers violation
+      insMsg.run(
+        'm-recent-zero-tools',
+        'w1',
+        now - 2 * hourMs,
+        JSON.stringify({
+          delegateProvider: 'agy',
+          driverId: 'agy-acp',
+          compactedInTurn: true,
+          timing: { toolCallCount: 119 },
+          usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 },
+          inputTokens: 0,
+          outputTokens: 0,
+        }),
+      );
+      const zeroOnlyReport = evaluateConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, now);
+      const zeroOnlyTel = zeroOnlyReport.checks.find((c) => c.law === 'telemetry_conservation')!;
+      assert.equal(zeroOnlyTel.status, 'violation');
+      assert.equal(zeroOnlyTel.count, 1);
+      assert.match(zeroOnlyTel.summary, /toolCalls>0 and zero token usage/);
+      assert.deepEqual(zeroOnlyTel.samples, ['w1(1)']);
+
+      // Combined missing contextTokens + zero-usage-with-tools reports both breakdowns
+      insMsg.run(
+        'm-recent-missing-ctx',
+        'agent1',
+        now - hourMs,
+        JSON.stringify({
+          runtimeMode: 'agy-cli',
+          timing: { toolCallCount: 2 },
+          usage: { inputTokens: 50_000, outputTokens: 400 },
+          inputTokens: 50_000,
+        }),
+      );
+      const combinedReport = evaluateConservationInvariants(db.raw, { actorId: 'agent1', actorKind: 'root' }, now);
+      const combinedTel = combinedReport.checks.find((c) => c.law === 'telemetry_conservation')!;
+      assert.equal(combinedTel.status, 'violation');
+      assert.equal(combinedTel.count, 2);
+      assert.match(combinedTel.summary, /1 with inputTokens>0 missing\/zero contextTokens/);
+      assert.match(combinedTel.summary, /1 with toolCalls>0 and zero token usage/);
+    } finally {
+      cleanup();
+    }
+  });
+
   it('preserves 100% runtime export parity after observability decompression', () => {
     for (const key of [
       'buildObservabilityPullSummary',

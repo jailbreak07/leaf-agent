@@ -193,6 +193,7 @@ exit 1
         outputTokens: 350,
         cacheReadTokens: 800,
         cacheWriteTokens: 100,
+        contextTokens: 2100,
         costCents: 7,
       });
       assert.equal(receivedRequests.length, 1);

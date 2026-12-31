@@ -185,6 +185,7 @@ export const MIN_TAKEOVER_MAX_BYTES = 1024;
 export const MAX_TAKEOVER_MAX_BYTES = 512_000;
 
 export const MAX_FILES_PER_SOURCE = 200;
+export const MAX_FILTERED_CANDIDATE_FILES_PER_SOURCE = MAX_FILES_PER_SOURCE * 10;
 export const MAX_WALK_DEPTH = 6;
 export const MAX_LINE_BYTES = 256 * 1024;
 // A pasted screenshot can make one otherwise-valid user JSONL record several
@@ -192,6 +193,7 @@ export const MAX_LINE_BYTES = 256 * 1024;
 // through JSON parsing so extractTextFromContent can discard its binary block.
 export const MAX_IMAGE_LINE_BYTES = 8 * 1024 * 1024;
 export const MAX_FILE_SCAN_BYTES = 8 * 1024 * 1024;
+export const CWD_PEEK_INITIAL_BYTES = 8 * 1024;
 export const HEAD_PEEK_BYTES = 64 * 1024;
 export const READ_CHUNK_BYTES = 64 * 1024;
 export const MAX_JSON_FILE_BYTES = 2 * 1024 * 1024;
@@ -250,6 +252,8 @@ export interface CandidateFile {
   mtimeMs: number;
   size: number;
 }
+
+export type ProjectCwdFilter = (cwd: string) => boolean;
 
 export interface HistoryRead {
   homeDir: string;

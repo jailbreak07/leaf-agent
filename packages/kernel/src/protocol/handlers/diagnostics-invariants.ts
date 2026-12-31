@@ -131,6 +131,8 @@ function checkTelemetryConservation(
   );
   const count48h = rows.reduce((acc, r) => acc + r.cnt48h, 0);
   const count7d = rows.reduce((acc, r) => acc + r.cnt7d, 0);
+  const missingCtx48h = rows.reduce((acc, r) => acc + r.missingCtx48h, 0);
+  const zeroUsageTools48h = rows.reduce((acc, r) => acc + r.zeroUsageTools48h, 0);
   const recentRows = rows.filter((r) => r.cnt48h > 0);
   const samples = recentRows.slice(0, MAX_SAMPLES).map((r) => `${r.actorId}(${r.cnt48h})`);
   const okSummary =
@@ -138,10 +140,16 @@ function checkTelemetryConservation(
       ? `0 anomalies in 48h (${count7d} resolved legacy in 7d)`
       : '0 anomalies in 48h (0 in 7d)';
   const legacyCount = count7d - count48h;
+  const anomalyDetail =
+    missingCtx48h > 0 && zeroUsageTools48h > 0
+      ? `(${missingCtx48h} with inputTokens>0 missing/zero contextTokens, ${zeroUsageTools48h} with toolCalls>0 and zero token usage)`
+      : zeroUsageTools48h > 0
+        ? 'with toolCalls>0 and zero token usage'
+        : 'with inputTokens>0 missing/zero contextTokens';
   const violationSummary =
     legacyCount > 0
-      ? `${count48h} assistant message(s) in 48h (${count7d} in 7d) with inputTokens>0 missing/zero contextTokens; actors: ${samples.join(', ')}`
-      : `${count48h} assistant message(s) in 48h with inputTokens>0 missing/zero contextTokens; actors: ${samples.join(', ')}`;
+      ? `${count48h} assistant message(s) in 48h (${count7d} in 7d) ${anomalyDetail}; actors: ${samples.join(', ')}`
+      : `${count48h} assistant message(s) in 48h ${anomalyDetail}; actors: ${samples.join(', ')}`;
   return makeCheck('telemetry_conservation', count48h, okSummary, violationSummary, samples);
 }
 

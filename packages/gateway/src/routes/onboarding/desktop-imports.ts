@@ -113,15 +113,19 @@ export async function handleCliHistory({ ctx, req, res, method, url }: RouteRequ
     return [{ projectPath: item.projectPath.trim(), source: item.source === 'claude' || item.source === 'codex' ? item.source : undefined }];
   });
   if (!selections.length) { sendJson(res, 200, { imported: 0, skipped: 0 }); return true; }
-  // Scan the complete discovered-project set before applying the user's
-  // selection. Passing only selected roots to the scanner would erase an
-  // unselected nested project and let its sessions fall back into a selected
-  // ancestor. Retain explicit selections after nearest-root bucketing so valid
-  // projects outside the preview top-32 window are never silently dropped.
+  // Pre-filter session files by `includeProjects` while preserving nearest-root
+  // discovery for nested repositories inside a selected project. When every
+  // selection specifies a source, also narrow the scanned CLI stores.
+  const explicitSources: ('claude' | 'codex')[] | undefined = selections.every(
+    (selection): selection is { projectPath: string; source: 'claude' | 'codex' } => selection.source !== undefined,
+  )
+    ? [...new Set(selections.map(selection => selection.source))]
+    : undefined;
   const preview = await scanCliHistoryImport({
     env: ctx.env ?? process.env,
     homeDir: resolveEnvHomeDir(ctx.env),
     includeProjects: selections.map(selection => selection.projectPath),
+    ...(explicitSources ? { sources: explicitSources } : {}),
   });
   const canonicalCache = new Map<string, string>();
   const canonicalSelection = async (projectPath: string): Promise<string> => {
