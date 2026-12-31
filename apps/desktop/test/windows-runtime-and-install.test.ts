@@ -18,6 +18,44 @@ const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = path.resolve(TEST_DIR, '..');
 const REPO_ROOT = path.resolve(DESKTOP_ROOT, '..', '..');
 
+it('detects Windows OAR RPC Named Pipes from fd 3 without forwarding NUL or regular files', () => {
+  const env = { OAR_PI_RPC_DIRECTORY: 'rpc' };
+  const modes = process.platform === 'win32'
+    ? (['pipe', 'overlapped', 'ignore'] as const)
+    : (['pipe', 'ignore'] as const);
+  for (const mode of modes) {
+    const child = execFileSync(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `import { hasOarRpcPipe } from ${JSON.stringify(
+        new URL('../../../packages/platform/src/sandbox-seatbelt-rules/oar-injection.ts', import.meta.url).href,
+      )}; console.log(hasOarRpcPipe(${JSON.stringify({})}), hasOarRpcPipe(${JSON.stringify(env)}));`,
+    ], {
+      stdio: ['ignore', 'pipe', 'pipe', mode],
+      encoding: 'utf8',
+    });
+    assert.equal(child.trim(), mode === 'ignore' ? 'false false' : 'false true');
+  }
+
+  const root = makeTempDirSync('leaf-oar-fd3-');
+  const regularFile = path.join(root, 'regular-file');
+  fs.writeFileSync(regularFile, 'fd 3 is not an RPC pipe');
+  const regularFd = fs.openSync(regularFile, 'r');
+  try {
+    const child = execFileSync(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `import { hasOarRpcPipe } from ${JSON.stringify(
+        new URL('../../../packages/platform/src/sandbox-seatbelt-rules/oar-injection.ts', import.meta.url).href,
+      )}; console.log(hasOarRpcPipe(${JSON.stringify({})}), hasOarRpcPipe(${JSON.stringify(env)}));`,
+    ], { stdio: ['ignore', 'pipe', 'pipe', regularFd], encoding: 'utf8' });
+    assert.equal(child.trim(), 'false false');
+  } finally {
+    fs.closeSync(regularFd);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 describe('Bundled skills staging & verification', () => {
   it('stages built-in skills/*/SKILL.md into runtime/skills and asserts completeness in verifyStagedRuntimeSkills', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-i3754-stage-skills-'));

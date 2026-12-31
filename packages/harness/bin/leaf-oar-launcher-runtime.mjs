@@ -60,6 +60,8 @@ const OAR_TEMP_FILE_FLAGS = new Set([
 ]);
 
 const BWRAP_BIN_RE = /(?:^|[\/\\])bwrap(?:\.exe)?$/i;
+const WINDOWS_FILE_TYPE_MASK = 0xf000;
+const WINDOWS_FILE_TYPE_PIPE = 0x1000;
 
 const INLINE_SECRET_PATTERNS = [
   /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi,
@@ -99,8 +101,13 @@ function hasOarRpcPipe(env) {
   if (!env.OAR_PI_RPC_DIRECTORY) return false;
   try {
     const fd = fs.fstatSync(3);
-    // Match @leaf/platform. Darwin uses a socket pair for RPC and a FIFO for libuv wakeups.
-    return fd.isSocket() || (process.platform !== 'darwin' && fd.isFIFO());
+    // Match @leaf/platform. Darwin uses a socket pair for RPC and a FIFO for
+    // libuv wakeups. Node 24 reports isFIFO()/isSocket() as false for Windows
+    // Named Pipes, while the fstat mode retains FILE_TYPE_PIPE (0x1000).
+    const isWindowsNamedPipe = process.platform === 'win32' &&
+      (fd.mode & WINDOWS_FILE_TYPE_MASK) === WINDOWS_FILE_TYPE_PIPE &&
+      !fd.isFile() && !fd.isDirectory() && !fd.isCharacterDevice() && !fd.isSymbolicLink();
+    return fd.isSocket() || (process.platform !== 'darwin' && (fd.isFIFO() || isWindowsNamedPipe));
   } catch {
     return false;
   }

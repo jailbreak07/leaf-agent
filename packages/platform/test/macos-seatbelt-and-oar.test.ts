@@ -420,13 +420,30 @@ describe('macOS Seatbelt, runtime PATH pairing, and OAR contracts (@leaf/platfor
     const url = new URL('../src/sandbox-seatbelt-rules.ts', import.meta.url);
     const code = `import { hasOarRpcPipe } from '${url.href}';
       console.log(hasOarRpcPipe({}), hasOarRpcPipe({ OAR_PI_RPC_DIRECTORY: '/tmp/pi' }));`;
-    for (const mode of ['pipe', 'ignore'] as const) {
+    const modes = process.platform === 'win32'
+      ? (['pipe', 'overlapped', 'ignore'] as const)
+      : (['pipe', 'ignore'] as const);
+    for (const mode of modes) {
       const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
         stdio: ['ignore', 'pipe', 'pipe', mode],
         encoding: 'utf8',
       });
       assert.equal(result.status, 0, result.stderr);
-      assert.equal(result.stdout.trim(), mode === 'pipe' ? 'false true' : 'false false');
+      assert.equal(result.stdout.trim(), mode === 'ignore' ? 'false false' : 'false true');
+    }
+
+    const regularFile = path.join(makeTempDir('leaf-oar-fd3-'), 'regular-file');
+    fs.writeFileSync(regularFile, 'fd 3 is not an RPC pipe');
+    const regularFd = fs.openSync(regularFile, 'r');
+    try {
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+        stdio: ['ignore', 'pipe', 'pipe', regularFd],
+        encoding: 'utf8',
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.trim(), 'false false');
+    } finally {
+      fs.closeSync(regularFd);
     }
   });
 });

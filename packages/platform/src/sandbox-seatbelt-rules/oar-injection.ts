@@ -29,6 +29,22 @@ const OAR_TEMP_FILE_CLI_FLAGS = new Set([
 
 const SEATBELT_BIN_RE = /(?:^|[\/\\])sandbox-exec$/i;
 const MAX_SEATBELT_PROFILE_BYTES = 512 * 1024;
+const WINDOWS_FILE_TYPE_MASK = 0xf000;
+const WINDOWS_FILE_TYPE_PIPE = 0x1000;
+
+function isWindowsNamedPipe(stat: fs.Stats): boolean {
+  // Node 24 deliberately reports isFIFO()/isSocket() as false on win32 even
+  // when libuv classified the inherited Named Pipe as FILE_TYPE_PIPE. The
+  // mode bits still carry that classification. Keep the other file kinds out
+  // so fd 3 inherited from `ignore` (NUL), a regular file, or a directory is
+  // never forwarded as Pi's RPC channel.
+  return process.platform === 'win32' &&
+    (stat.mode & WINDOWS_FILE_TYPE_MASK) === WINDOWS_FILE_TYPE_PIPE &&
+    !stat.isFile() &&
+    !stat.isDirectory() &&
+    !stat.isCharacterDevice() &&
+    !stat.isSymbolicLink();
+}
 
 /**
  * Only Pi RPC requests OAR's extra pipe. fd 3 otherwise often belongs to
@@ -39,7 +55,7 @@ export function hasOarRpcPipe(env: NodeJS.ProcessEnv): boolean {
   if (!env.OAR_PI_RPC_DIRECTORY) return false;
   try {
     const fd = fs.fstatSync(3);
-    return fd.isSocket() || (process.platform !== 'darwin' && fd.isFIFO());
+    return fd.isSocket() || (process.platform !== 'darwin' && (fd.isFIFO() || isWindowsNamedPipe(fd)));
   } catch {
     return false;
   }
