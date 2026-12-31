@@ -839,7 +839,7 @@ CREATE TABLE IF NOT EXISTS messages_meta (
   meta TEXT NOT NULL DEFAULT '{}',
   history_issue TEXT GENERATED ALWAYS AS (CASE WHEN json_valid(meta) THEN coalesce(
     meta ->> '$.issue', meta ->> '$.issueId', meta ->> '$.refId', meta ->> '$.about'
-  ) END) STORED
+  ) END) VIRTUAL
 ) STRICT;
 
 -- SQLite appends rowid to each index key, so this supports per-actor rowid ranges.

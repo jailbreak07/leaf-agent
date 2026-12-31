@@ -69,7 +69,7 @@ export function reconcileCanonicalSchema(
   if (messageCols.size > 0 && !messageCols.has('history_issue')) {
     raw.exec(`ALTER TABLE messages_meta ADD COLUMN history_issue TEXT GENERATED ALWAYS AS (CASE WHEN json_valid(meta) THEN coalesce(
       meta ->> '$.issue', meta ->> '$.issueId', meta ->> '$.refId', meta ->> '$.about'
-    ) END) STORED;`);
+    ) END) VIRTUAL;`);
   }
   ensureIndexes(raw, SCHEMA_DDL);
   ensureViews(raw, SCHEMA_DDL);

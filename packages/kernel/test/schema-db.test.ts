@@ -609,4 +609,120 @@ describe('state.db STRICT schema & WAL configuration', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('upgrades pre-history_issue messages_meta via VIRTUAL generated column, backfills message_issue_refs, and fires insert/update triggers', () => {
+    const dir = makeTmpDir();
+    const dbPath = path.join(dir, 'state.db');
+    const preUpgrade = new DatabaseSync(dbPath);
+    try {
+      preUpgrade.exec(`
+        CREATE TABLE messages_meta (
+          id TEXT PRIMARY KEY,
+          actor_id TEXT NOT NULL,
+          turn_id TEXT,
+          role TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          summary TEXT NOT NULL DEFAULT '',
+          trace_id TEXT,
+          token_count INTEGER NOT NULL DEFAULT 0,
+          cost_cents INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          meta TEXT NOT NULL DEFAULT '{}'
+        ) STRICT;
+      `);
+      const ins = preUpgrade.prepare(
+        `INSERT INTO messages_meta (id, actor_id, role, kind, summary, created_at, meta)
+         VALUES (?, 'agent1', 'assistant', 'assistant', ?, ?, ?)`,
+      );
+      ins.run('m-issue', 'via $.issue', 1001, JSON.stringify({ issue: 'I1' }));
+      ins.run('m-issue-id', 'via $.issueId', 1002, JSON.stringify({ issueId: 'I2' }));
+      ins.run('m-ref-id', 'via $.refId', 1003, JSON.stringify({ refId: 'I3' }));
+      ins.run('m-about', 'via $.about', 1004, JSON.stringify({ about: 'I4' }));
+      ins.run('m-none', 'no issue ref', 1005, JSON.stringify({ note: 'unrelated' }));
+      ins.run('m-malformed', 'broken json', 1006, '{broken');
+      const beforeCols = (
+        preUpgrade.prepare('PRAGMA table_xinfo(messages_meta)').all() as Array<{ name: string }>
+      ).map((r) => r.name);
+      assert.ok(!beforeCols.includes('history_issue'));
+    } finally {
+      preUpgrade.close();
+    }
+
+    const db = openKernelDb(dbPath);
+    try {
+      const colInfo = (
+        db.raw.prepare('PRAGMA table_xinfo(messages_meta)').all() as Array<{ name: string; hidden: number }>
+      ).find((r) => r.name === 'history_issue');
+      assert.ok(colInfo, 'reconcileCanonicalSchema must add messages_meta.history_issue');
+      assert.equal(colInfo.hidden, 2, 'history_issue must be a VIRTUAL generated column (hidden=2)');
+
+      const selected = (
+        db.raw
+          .prepare('SELECT id, history_issue FROM messages_meta ORDER BY created_at ASC')
+          .all() as Array<{ id: string; history_issue: string | null }>
+      ).map((r) => ({ id: r.id, history_issue: r.history_issue }));
+      assert.deepEqual(selected, [
+        { id: 'm-issue', history_issue: 'I1' },
+        { id: 'm-issue-id', history_issue: 'I2' },
+        { id: 'm-ref-id', history_issue: 'I3' },
+        { id: 'm-about', history_issue: 'I4' },
+        { id: 'm-none', history_issue: null },
+        { id: 'm-malformed', history_issue: null },
+      ]);
+
+      const readRefs = () =>
+        (
+          db.raw
+            .prepare('SELECT message_id, issue_id FROM message_issue_refs ORDER BY message_id ASC')
+            .all() as Array<{ message_id: string; issue_id: string }>
+        ).map((r) => ({ message_id: r.message_id, issue_id: r.issue_id }));
+
+      assert.deepEqual(readRefs(), [
+        { message_id: 'm-about', issue_id: 'I4' },
+        { message_id: 'm-issue', issue_id: 'I1' },
+        { message_id: 'm-issue-id', issue_id: 'I2' },
+        { message_id: 'm-ref-id', issue_id: 'I3' },
+      ]);
+
+      // Subsequent INSERT trigger populates message_issue_refs via VIRTUAL NEW.history_issue
+      db.raw
+        .prepare(
+          `INSERT INTO messages_meta (id, actor_id, role, kind, summary, created_at, meta)
+           VALUES ('m-live', 'agent1', 'assistant', 'assistant', 'live insert', 1007, ?)`,
+        )
+        .run(JSON.stringify({ issueId: 'I5' }));
+      assert.equal(
+        (
+          db.raw
+            .prepare(`SELECT issue_id FROM message_issue_refs WHERE message_id = 'm-live'`)
+            .get() as { issue_id: string } | undefined
+        )?.issue_id,
+        'I5',
+      );
+
+      // Subsequent UPDATE trigger rewrites and clears message_issue_refs via OLD/NEW.history_issue
+      db.raw
+        .prepare(`UPDATE messages_meta SET meta = ? WHERE id = 'm-live'`)
+        .run(JSON.stringify({ refId: 'I6' }));
+      assert.equal(
+        (
+          db.raw
+            .prepare(`SELECT issue_id FROM message_issue_refs WHERE message_id = 'm-live'`)
+            .get() as { issue_id: string } | undefined
+        )?.issue_id,
+        'I6',
+      );
+
+      db.raw.prepare(`UPDATE messages_meta SET meta = '{}' WHERE id = 'm-live'`).run();
+      assert.equal(
+        db.raw.prepare(`SELECT issue_id FROM message_issue_refs WHERE message_id = 'm-live'`).get(),
+        undefined,
+      );
+
+      assert.equal(canTakeSchemaFastPath(db.raw), true);
+    } finally {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
