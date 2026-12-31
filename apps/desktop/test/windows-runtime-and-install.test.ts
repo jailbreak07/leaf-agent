@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
+import { assertOarRpcPipeModes } from '../../../packages/platform/test/helpers/oar-rpc-pipe.ts';
 import { makeTempDirSync } from './helpers/tmp.ts';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -18,40 +19,14 @@ const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = path.resolve(TEST_DIR, '..');
 const REPO_ROOT = path.resolve(DESKTOP_ROOT, '..', '..');
 
-it('detects Windows OAR RPC Named Pipes from fd 3 without forwarding NUL or regular files', () => {
-  const env = { OAR_PI_RPC_DIRECTORY: 'rpc' };
-  const modes = process.platform === 'win32'
-    ? (['pipe', 'overlapped', 'ignore'] as const)
-    : (['pipe', 'ignore'] as const);
-  for (const mode of modes) {
-    const child = execFileSync(process.execPath, [
-      '--input-type=module',
-      '-e',
-      `import { hasOarRpcPipe } from ${JSON.stringify(
-        new URL('../../../packages/platform/src/sandbox-seatbelt-rules/oar-injection.ts', import.meta.url).href,
-      )}; console.log(hasOarRpcPipe(${JSON.stringify({})}), hasOarRpcPipe(${JSON.stringify(env)}));`,
-    ], {
-      stdio: ['ignore', 'pipe', 'pipe', mode],
-      encoding: 'utf8',
-    });
-    assert.equal(child.trim(), mode === 'ignore' ? 'false false' : 'false true');
-  }
-
+it('detects Windows OAR RPC Named Pipes from fd 3 without forwarding NUL or regular files', async () => {
   const root = makeTempDirSync('leaf-oar-fd3-');
-  const regularFile = path.join(root, 'regular-file');
-  fs.writeFileSync(regularFile, 'fd 3 is not an RPC pipe');
-  const regularFd = fs.openSync(regularFile, 'r');
   try {
-    const child = execFileSync(process.execPath, [
-      '--input-type=module',
-      '-e',
-      `import { hasOarRpcPipe } from ${JSON.stringify(
-        new URL('../../../packages/platform/src/sandbox-seatbelt-rules/oar-injection.ts', import.meta.url).href,
-      )}; console.log(hasOarRpcPipe(${JSON.stringify({})}), hasOarRpcPipe(${JSON.stringify(env)}));`,
-    ], { stdio: ['ignore', 'pipe', 'pipe', regularFd], encoding: 'utf8' });
-    assert.equal(child.trim(), 'false false');
+    await assertOarRpcPipeModes(
+      new URL('../../../packages/platform/src/sandbox-seatbelt-rules/oar-injection.ts', import.meta.url),
+      root,
+    );
   } finally {
-    fs.closeSync(regularFd);
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

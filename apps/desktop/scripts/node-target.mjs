@@ -200,7 +200,8 @@ export function verifyBundledNode(runtimeDir, target) {
   const spec = SUPPORTED_NODE_TARGETS[target];
   const file = path.join(runtimeDir, ...spec.stagedRelPath.split('/'));
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!stat?.isFile() || stat.size < 64 || (!target.startsWith('win-') && !(stat.mode & 0o111))) {
+  const needsPosixExec = process.platform !== 'win32' && !spec.isWindows;
+  if (!stat?.isFile() || stat.size < 64 || (needsPosixExec && !(stat.mode & 0o111))) {
     throw new Error(`Missing or non-executable bundled Node: ${file}`);
   }
   if (!matchesExecutableHeaderForTarget(file, target)) {

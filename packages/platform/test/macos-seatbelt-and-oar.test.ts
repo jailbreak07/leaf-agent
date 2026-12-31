@@ -20,6 +20,7 @@ import {
   resolveCanonicalBinPath,
   withCliRuntimeOnPath,
 } from '../src/index.ts';
+import { assertOarRpcPipeModes } from './helpers/oar-rpc-pipe.ts';
 import { useTempDirs } from './helpers/tmp.ts';
 
 describe('macOS Seatbelt, runtime PATH pairing, and OAR contracts (@leaf/platform)', () => {
@@ -416,34 +417,10 @@ describe('macOS Seatbelt, runtime PATH pairing, and OAR contracts (@leaf/platfor
     }
   });
 
-  it('OAR only forwards an explicitly requested Pi RPC pipe, never an incidental open fd 3', () => {
-    const url = new URL('../src/sandbox-seatbelt-rules.ts', import.meta.url);
-    const code = `import { hasOarRpcPipe } from '${url.href}';
-      console.log(hasOarRpcPipe({}), hasOarRpcPipe({ OAR_PI_RPC_DIRECTORY: '/tmp/pi' }));`;
-    const modes = process.platform === 'win32'
-      ? (['pipe', 'overlapped', 'ignore'] as const)
-      : (['pipe', 'ignore'] as const);
-    for (const mode of modes) {
-      const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
-        stdio: ['ignore', 'pipe', 'pipe', mode],
-        encoding: 'utf8',
-      });
-      assert.equal(result.status, 0, result.stderr);
-      assert.equal(result.stdout.trim(), mode === 'ignore' ? 'false false' : 'false true');
-    }
-
-    const regularFile = path.join(makeTempDir('leaf-oar-fd3-'), 'regular-file');
-    fs.writeFileSync(regularFile, 'fd 3 is not an RPC pipe');
-    const regularFd = fs.openSync(regularFile, 'r');
-    try {
-      const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
-        stdio: ['ignore', 'pipe', 'pipe', regularFd],
-        encoding: 'utf8',
-      });
-      assert.equal(result.status, 0, result.stderr);
-      assert.equal(result.stdout.trim(), 'false false');
-    } finally {
-      fs.closeSync(regularFd);
-    }
+  it('OAR only forwards an explicitly requested Pi RPC pipe, never an incidental open fd 3', async () => {
+    await assertOarRpcPipeModes(
+      new URL('../src/sandbox-seatbelt-rules.ts', import.meta.url),
+      makeTempDir('leaf-oar-fd3-'),
+    );
   });
 });
