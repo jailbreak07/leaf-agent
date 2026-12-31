@@ -465,6 +465,52 @@ function isSecretValue(rawVal: string, unquote = false, keyName?: string, quoteT
   return true;
 }
 
+const JS_IDENT_SOURCE = '[A-Za-z_$][A-Za-z0-9_$]*';
+const JS_MEMBER_CHAIN_SOURCE = `${JS_IDENT_SOURCE}(?:\\??\\.${JS_IDENT_SOURCE})*`;
+const JS_MEMBER_CHAIN_RE = new RegExp(`^${JS_MEMBER_CHAIN_SOURCE}$`);
+const JS_CALL_OR_INDEX_RE = new RegExp(
+  `^${JS_MEMBER_CHAIN_SOURCE}(?:\\([^()]*\\)|\\[[^\\]]+\\])(?:\\??\\.${JS_IDENT_SOURCE}|\\([^()]*\\)|\\[[^\\]]+\\])*$`,
+);
+const JS_SPLIT_CALL_RE = new RegExp(`^${JS_MEMBER_CHAIN_SOURCE}\\(${JS_MEMBER_CHAIN_SOURCE}$`);
+
+function trimUnbalancedClosingDelimiters(rawVal: string): string {
+  if (rawVal.length === 0) return rawVal;
+  const last = rawVal[rawVal.length - 1];
+  if (last !== ')' && last !== ']' && last !== '}') return rawVal;
+  if (REDACTED_OR_PLACEHOLDER_RE.test(rawVal)) return rawVal;
+
+  let prefixEnd = rawVal.length;
+  while (prefixEnd > 0) {
+    const ch = rawVal[prefixEnd - 1];
+    if (ch !== ')' && ch !== ']' && ch !== '}') break;
+    prefixEnd -= 1;
+  }
+
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  for (let i = 0; i < prefixEnd; i += 1) {
+    const ch = rawVal[i];
+    if (ch === '(') paren += 1;
+    else if (ch === ')' && paren > 0) paren -= 1;
+    else if (ch === '[') bracket += 1;
+    else if (ch === ']' && bracket > 0) bracket -= 1;
+    else if (ch === '{') brace += 1;
+    else if (ch === '}' && brace > 0) brace -= 1;
+  }
+
+  let end = prefixEnd;
+  while (end < rawVal.length) {
+    const ch = rawVal[end];
+    if (ch === ')' && paren > 0) paren -= 1;
+    else if (ch === ']' && bracket > 0) bracket -= 1;
+    else if (ch === '}' && brace > 0) brace -= 1;
+    else break;
+    end += 1;
+  }
+  return end === rawVal.length ? rawVal : rawVal.slice(0, end);
+}
+
 // Deliverable HTML and JavaScript pass through this guard as text. An
 // unquoted value beside a secret-looking key is ambiguous there because it
 // may be a live JavaScript expression rather than a credential. Keep those
@@ -477,15 +523,24 @@ function isLikelyExecutableJsValue(
   endIndex: number,
   operator: string | undefined,
 ): boolean {
-  const before = text.slice(Math.max(0, keyIndex - 96), keyIndex);
+  const before = text.slice(Math.max(0, keyIndex - 256), keyIndex);
   const after = text.slice(endIndex, endIndex + 8);
   const declaration = /\b(?:const|let|var)\s+$/.test(before);
-  const objectProperty = operator?.includes(':') && /[,{]\s*$/.test(before) && /^[\s,}\]]/.test(after);
+  const isQuotedLiteral =
+    rawVal.length >= 2 &&
+    ((rawVal.startsWith('"') && rawVal.endsWith('"')) || (rawVal.startsWith("'") && rawVal.endsWith("'")));
+  const objectProperty =
+    !isQuotedLiteral &&
+    Boolean(operator?.includes(':')) &&
+    (/\{\s*$/.test(before) || (/,\s*$/.test(before) && before.includes('{'))) &&
+    /^\s*[,}]/.test(after);
   if (declaration || objectProperty) return true;
-  // Member access, calls, and indexing are unambiguous executable syntax.
-  // Do not classify ordinary credential punctuation here unless the source is
-  // already in a JavaScript declaration/property context above.
-  return /[()[\].]/.test(rawVal) && /[A-Za-z_$]/.test(rawVal);
+  // Unambiguous executable JS syntax (calls, bracket indexing, optional chaining).
+  // Never classify stray delimiters or dots inside opaque credentials as JS.
+  if (rawVal.includes('?.') && JS_MEMBER_CHAIN_RE.test(rawVal)) return true;
+  if ((rawVal.includes('(') || rawVal.includes('[')) && JS_CALL_OR_INDEX_RE.test(rawVal)) return true;
+  if (rawVal.includes('(') && /^[,\s]/.test(after) && JS_SPLIT_CALL_RE.test(rawVal)) return true;
+  return false;
 }
 
 function isNonSecretReferenceFlag(key: string): boolean {
@@ -714,6 +769,12 @@ function scanSecretEnvAssignments(
       if (!valMatch) continue;
       rawVal = valMatch[1]!;
       endIndex = activeValRe.lastIndex;
+      const trimmedVal = trimUnbalancedClosingDelimiters(rawVal);
+      if (trimmedVal.length === 0) continue;
+      if (trimmedVal.length < rawVal.length) {
+        endIndex -= rawVal.length - trimmedVal.length;
+        rawVal = trimmedVal;
+      }
     }
     if (isSpaceFlag && isBenignSpaceFlagToken(key, rawVal, escapedValQuote)) continue;
     keyRe.lastIndex = endIndex;

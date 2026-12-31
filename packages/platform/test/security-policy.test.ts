@@ -653,15 +653,35 @@ describe('platform/security-policy (unified sensitive-path & upload hardening)',
       'const token=location.hash.slice(1);', 'let token = window.location.search.substring(1),x=1;',
       '<script>let token; token=location.hash.slice(1);</script>', 'const token = parts.shift();',
       'const secret = computeHash(a, b);', 'const token = tokens[i];', 'let token = el.dataset.id;',
-      'const item = { token: word, count: 3 };', 'const apiKey = cfg.provider;',
+      'const item = { token: word, count: 3 };', 'const item = {token: word};', 'const apiKey = cfg.provider;',
+      'const api_key = user_config_key;', 'const cfg = { api_key: user_config_key, ok: true };',
       'const token = secretValue;', 'const token = abc.def.ghi;',
       'const token="location.hash.slice(1)";', 'const token="readValue()";', 'const token = `example-value`;',
-      'token=location.hash.slice(1)', 'const token=location.hash.slice(1).suffix;',
+      'token=location.hash.slice(1)', 'if (token=location.hash.slice(1)) {}',
+      'const token=location.hash.slice(1).suffix;', '<script>let token; token = tokens[i];</script>',
+      '<script>let token; token = cfg?.token;</script>',
       'const token=example-value;', 'token=readValue()', 'const token="readValue()";',
       '--token=location.hash.slice(1);',
     ]) {
       assert.equal(redactSecrets(source), source);
       assert.equal(findSecretViolation(source), null);
+    }
+    const underscoreTestKey = ['sk', 'test', 'codex_apikey_1122334455'].join('_');
+    for (const [raw, expected] of [
+      [`Auth rejected (api_key=${underscoreTestKey})`, 'Auth rejected (api_key=[REDACTED])'],
+      ['Gateway rejected request (token=tok_codex_opaque_secret_776655)', 'Gateway rejected request (token=[REDACTED])'],
+      [`[api_key=${underscoreTestKey}]`, '[api_key=[REDACTED]]'],
+      [`{OPENCODE_API_KEY: '${underscoreTestKey}'}`, '{OPENCODE_API_KEY: [REDACTED]}'],
+      [`Error: upstream failed, api_key: ${underscoreTestKey} (retry=1)`, 'Error: upstream failed, api_key: [REDACTED] (retry=1)'],
+      ['api_key=v1.dotted_secret_12345', 'api_key=[REDACTED]'],
+      ['OPENAI_API_KEY=/tmp/secrets/key.txt', 'OPENAI_API_KEY=[REDACTED]'],
+      ['password=abc)def', 'password=[REDACTED]'],
+      ['password=p@ss(123)', 'password=[REDACTED]'],
+    ] as const) {
+      assert.ok(findSecretViolation(raw), `expected violation for: ${raw}`);
+      const redactedVal = redactSecrets(raw);
+      assert.equal(redactedVal, expected, `unexpected redaction for: ${raw}`);
+      assert.equal(findSecretViolation(redactedVal), null, `redacted output must be clean: ${redactedVal}`);
     }
     for (const source of ['const token = "sk' + '_live_' + 'a'.repeat(24) + '";']) {
       assert.match(redactSecrets(source), /\[REDACTED\]/);
