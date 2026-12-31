@@ -142,15 +142,8 @@ function flowMessage(message,label='',system='',past=false){
   const calls=(message.toolCalls||[]).map(call=>toolPart(call.tool||call.name||'tool',call.args??call.arguments)).join('');
   if(!text.trim()&&!calls)return '';
   let body=role==='user'?userBody(text):esc(text);
-  if(past){
-    // Keep the first exchange in sight even for large native prompts. The
-    // complete, ordered input is still available directly below its preview.
-    const preview=role==='user'?cleanTriggerText(text).replace(/<\/?ch:(?:owner|parent|worker|external)\b[^>]*>/g,'').trim():text;
-    if(preview!==text.trim()||text.length>360){
-      const summary=preview.slice(0,180)+(preview.length>180?'…':'');
-      body='<details><summary>'+esc(summary||'展开原文')+'</summary>'+body+'</details>';
-    }
-  }
+  // Keep prior messages as complete bodies in reading order. A second
+  // preview fold made long prompts look like the Input had been truncated.
   return '<article class="flow-message" data-role="'+esc(role)+'"><header>'+roleName(role)+
     esc(label||message.toolName||'')+'</header><div class="flow-text">'+body+'</div>'+calls+'</article>';
 }
@@ -161,6 +154,8 @@ function toolPart(label,value){
   const text=value&&typeof value==='object'&&!Array.isArray(value)
     ?Object.entries(value).map(([k,v])=>Object.keys(value).length===1&&k==='cmd'?pretty(v):k+': '+pretty(v)).join('\n')||'{}'
     :pretty(value);
+  // Keep the complete value available without making a huge result push every
+  // later Output far below the fold. Nothing is truncated from the trace.
   const content=text.length>1200?foldText('展开全部 '+text.length+' 字符',text):'<pre>'+esc(text)+'</pre>';
   return '<div class="flow-part"><small>'+esc(label)+'</small>'+content+'</div>';
 }
@@ -202,7 +197,7 @@ function sessionMarkup(req){
 function historyMarkup(rows,count,missing=false){
   const note=missing?'<span class="flow-note">部分前文未记录或不在当前范围内</span>':'';
   if(!rows.length)return note;
-  const body=rows.length<=5?rows.join(''):rows[0]+'<details><summary>展开其余前文</summary>'+rows.slice(1).join('')+'</details>';
+  const body=rows.join('');
   return '<details class="past" open><summary>同会话前文 · '+count+'</summary>'+body+'</details>'+note;
 }
 function newMessages(req,previous){
@@ -221,7 +216,9 @@ function newMessages(req,previous){
   return current.slice(i);
 }
 function inputMarkup(req,previous){
-  const messages=newMessages(req,previous);
+  // historyAndTools.messages is the complete provider request. Rendering
+  // only its suffix made the final delta look like the whole Input.
+  const messages=requestMessages(req);
   const split=req.mode==='api'?Math.max(0,messages.findLastIndex(m=>m.role==='user')):0;
   const system=req.mode==='cli'?req.systemPrompt||'':'';
   let before=promptMarkup(req,previous);

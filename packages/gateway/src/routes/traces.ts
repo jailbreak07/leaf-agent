@@ -452,9 +452,16 @@ async function readTraceTurnOrUnavailable(
   header: TraceTurnHeader,
   issueId: string | undefined,
   history: 'none' | ReadonlySet<string>,
+  published = false,
 ): Promise<TraceTurn> {
   try {
-    return await readTraceTurn(ctx.store.db, ctx.store.tracesDir, header, { issueId, history });
+    // The owner-facing viewer may be opened from an issue row, but that issue
+    // is only a navigation hint. Cross-issue isolation belongs to published
+    // exports. Passing it to readTraceTurn here used to discard every mixed
+    // session row before the viewer could reconstruct the real input history.
+    return await readTraceTurn(ctx.store.db, ctx.store.tracesDir, header, {
+      ...(published && issueId ? { issueId } : {}), history,
+    });
   } catch (err) {
     if (err instanceof TraceUnavailableError) {
       return {
@@ -594,7 +601,9 @@ export async function streamTraceExport(
   const { ctx, res } = r;
   const { profile, format, hasMore, nextCursor } = meta;
   const history = format === 'html' ? new Set(turns.map(turn => turn.messageId)) : 'none';
-  const loadTurn = meta.loadTurn ?? ((header: TraceTurnHeader) => readTraceTurnOrUnavailable(ctx as RouteRequest['ctx'], header, meta.issueId, history));
+  const loadTurn = meta.loadTurn ?? ((header: TraceTurnHeader) => readTraceTurnOrUnavailable(
+    ctx as RouteRequest['ctx'], header, meta.issueId, history, profile,
+  ));
   // The timeline is intentionally newest-first for browsing. ATIF is a
   // replay artifact, so establish one chronological order before assigning
   // step IDs and loading bodies.
@@ -840,10 +849,11 @@ export async function handleTraces(r: RouteRequest): Promise<boolean> {
       sendError(res, 404, 'NOT_FOUND', 'Trace not found');
       return true;
     }
-    const turn = await readTraceTurn(ctx.store.db, ctx.store.tracesDir, header, { issueId: filter.issueId });
-    const scoped = scopeTraceTurn(turn, filter.issueId);
-    if (filter.issueId) scoped.annotations = scoped.annotations.filter(a => inExportScope(a, filter.issueId));
-    sendJson(res, 200, redactTracePayload(scoped, new Map()));
+    // `issueId` selects the timeline row. Keep the complete same-session
+    // context in the owner-facing detail response. The published export path
+    // below is the only place that applies cross-issue redaction.
+    const turn = await readTraceTurn(ctx.store.db, ctx.store.tracesDir, header);
+    sendJson(res, 200, redactTracePayload(turn, new Map()));
     return true;
   }
   const actorMatch = /^\/api\/traces\/actors\/([^/]+)$/.exec(pathname);
