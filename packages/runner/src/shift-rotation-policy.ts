@@ -398,7 +398,7 @@ export class ScheduleWindowRotationPolicy implements RuntimeSelectorPolicy {
     const modelFamily = normalizeModelFamily(ctx.modelFamily);
     const overriddenSnapshots = this.withEffectiveProfileOverrides(snapshots);
     const scopedSnapshots = modelFamily
-      ? overriddenSnapshots.map((s) => projectSnapshotForModelFamily(s, modelFamily, ctx.nowMs))
+      ? overriddenSnapshots.map((s) => projectSnapshotForModelFamily(s, modelFamily, ctx.nowMs, ctx.model))
       : overriddenSnapshots;
     const enabled = scopedSnapshots.filter((s) => s.profile.enabled);
     if (enabled.length === 0) return { ok: false, reason: 'no_runtimes_configured' };

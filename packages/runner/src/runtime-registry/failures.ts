@@ -5,8 +5,10 @@ import {
   CO_DUTY_FAILOVER_RETRY_AFTER_MS,
   COOLDOWN_LADDER_MS,
   MAX_RUNTIME_VENDOR_RETRY_AFTER_MS,
+  MODEL_UNAVAILABLE_TTL_MS,
   MIN_RUNTIME_VENDOR_RETRY_AFTER_MS,
   normalizeModelFamily,
+  normalizeModelIdentifier,
   type RecordModelUnavailableResult,
   type RecordAccountFatal403Result,
   type RecordRateLimit429Result,
@@ -52,13 +54,19 @@ export function recordModelUnavailable(
     };
   }
 
-  const existing = st.modelUnavailableByFamily?.[normFam];
-  const alreadyUnavailable = Boolean(existing);
-  if (!existing) {
+  const modelKey = normalizeModelIdentifier(opts.model) ?? normFam;
+  const existing = st.modelUnavailableByFamily?.[modelKey];
+  if (existing && existing.unavailableAtMs + MODEL_UNAVAILABLE_TTL_MS <= nowMs) {
+    delete st.modelUnavailableByFamily![modelKey];
+    if (Object.keys(st.modelUnavailableByFamily!).length === 0) delete st.modelUnavailableByFamily;
+  }
+  const activeExisting = st.modelUnavailableByFamily?.[modelKey];
+  const alreadyUnavailable = Boolean(activeExisting);
+  if (!activeExisting) {
     const failureId = createRuntimeFaultId();
     pool.healthGeneration += 1;
     if (!st.modelUnavailableByFamily) st.modelUnavailableByFamily = {};
-    st.modelUnavailableByFamily[normFam] = {
+    st.modelUnavailableByFamily[modelKey] = {
       unavailableAtMs: nowMs,
       model: opts.model?.trim() || null,
       errorCode: opts.errorCode?.trim() || null,
@@ -71,7 +79,7 @@ export function recordModelUnavailable(
       {
         kind: 'record_model_unavailable',
         runtimeId,
-        family: normFam,
+        family: modelKey,
         unavailableAtMs: nowMs,
         failureId,
         ...(opts.model?.trim() ? { model: opts.model.trim() } : {}),
@@ -83,7 +91,7 @@ export function recordModelUnavailable(
     pool.emitStateChange('model_unavailable', runtimeId, profile.agentType, nowMs, normFam);
   }
 
-  const unavailableAtMs = st.modelUnavailableByFamily?.[normFam]?.unavailableAtMs ?? nowMs;
+  const unavailableAtMs = st.modelUnavailableByFamily?.[modelKey]?.unavailableAtMs ?? nowMs;
   const { remainingHealthy, hasHealthyCoDuty, emergencyStandbyEligible, retryAfterMs, unavailableReason } =
     routing.probeFailoverAvailability(
       profile.agentType,
@@ -93,6 +101,7 @@ export function recordModelUnavailable(
       '__probe_model_unavailable__',
       normFam,
       opts.probeContext ?? {},
+      opts.model,
     );
   return {
     modelFamily: normFam,

@@ -30,6 +30,12 @@ export interface ModelFamilyUnavailableState {
   readonly reason?: string;
 }
 
+/** Stable key for a concrete model quarantine. Vendor cooldowns still use the family key. */
+export function normalizeModelIdentifier(model: string | null | undefined): string | undefined {
+  const value = typeof model === 'string' ? model.trim().toLowerCase() : '';
+  return value || undefined;
+}
+
 export interface RuntimeCapability {
   agentType: string; maxConcurrency: number; availableConcurrency: number; health: RuntimeHealth;
 }
@@ -80,6 +86,8 @@ export interface RuntimeSelectionContext {
   readonly actorKind?: 'root' | 'worker' | 'command';
   readonly actorRole?: ActorRoleClass;
   readonly modelFamily?: string;
+  /** Concrete model requested for this turn, when known. */
+  readonly model?: string;
   readonly priorRuntimeId: string | null;
   readonly priorSessionId: string | null;
   readonly priorLastTurnAtMs: number | null;
@@ -219,6 +227,7 @@ export interface RuntimeLease {
   readonly emergencyStandby: boolean;
   readonly acquiredAt: number;
   readonly modelFamily?: string;
+  readonly model?: string;
   /** Monotonic registry health generation captured when this lease was acquired. */
   readonly healthGeneration: number;
   readonly settled: boolean;
@@ -409,6 +418,7 @@ export const DEFAULT_RUNTIME_MAX_CONCURRENCY = 5;
 export const COOLDOWN_LADDER_MS = [2 * 60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000, 60 * 60_000] as const;
 export const MIN_RUNTIME_VENDOR_RETRY_AFTER_MS = 30_000;
 export const MAX_RUNTIME_VENDOR_RETRY_AFTER_MS = 4 * 60 * 60_000;
+export const MODEL_UNAVAILABLE_TTL_MS = 6 * 60 * 60_000;
 export const DEFAULT_AUTH_QUARANTINE_MS = 4 * 60 * 60_000;
 export const MAX_AUTH_QUARANTINE_MS = 24 * 60 * 60_000;
 export const DEFAULT_AUTH_ALERT_DEDUP_MS = 30 * 60_000;

@@ -31,6 +31,7 @@ import {
   HALF_OPEN_PROBE_MAX_CONCURRENCY,
   MAX_AUTH_QUARANTINE_MS,
   MAX_RUNTIME_VENDOR_RETRY_AFTER_MS,
+  MODEL_UNAVAILABLE_TTL_MS,
   MIN_RUNTIME_VENDOR_RETRY_AFTER_MS,
   type ActorRoleClass,
   type CredentialObservation,
@@ -61,6 +62,7 @@ import {
   type RuntimeSelectionReason,
   type RuntimeSelectorPolicy,
   type RuntimeSnapshot,
+  normalizeModelIdentifier,
 } from './runtime-registry-policies/types.ts';
 
 export {
@@ -75,6 +77,7 @@ export {
   HALF_OPEN_PROBE_MAX_CONCURRENCY,
   MAX_AUTH_QUARANTINE_MS,
   MAX_RUNTIME_VENDOR_RETRY_AFTER_MS,
+  MODEL_UNAVAILABLE_TTL_MS,
   MIN_RUNTIME_VENDOR_RETRY_AFTER_MS,
   ROOT_RESERVED_OVERFLOW_SLOTS,
   effectiveRuntimeMaxConcurrency,
@@ -87,6 +90,7 @@ export {
   projectAggregateCapabilities,
   projectSnapshotForActor,
   projectSnapshotForModelFamily,
+  normalizeModelIdentifier,
   resolveRuntimeModelFamily,
   type ActorRoleClass,
   type CredentialObservation,
@@ -224,7 +228,7 @@ export class DefaultFirstEnabledPolicy implements RuntimeSelectorPolicy {
 
   select(snapshots: readonly RuntimeSnapshot[], ctx: RuntimeSelectionContext): RuntimeSelectionOutcome {
     const scoped = ctx.modelFamily
-      ? snapshots.map((s) => projectSnapshotForModelFamily(s, ctx.modelFamily, ctx.nowMs))
+      ? snapshots.map((s) => projectSnapshotForModelFamily(s, ctx.modelFamily, ctx.nowMs, ctx.model))
       : snapshots;
     const enabled = scoped.filter((s) => s.profile.enabled);
     if (enabled.length === 0) return { ok: false, reason: 'no_runtimes_configured' };
@@ -260,7 +264,7 @@ export class StickyWeightedRendezvousPolicy implements RuntimeSelectorPolicy {
 
   select(snapshots: readonly RuntimeSnapshot[], ctx: RuntimeSelectionContext): RuntimeSelectionOutcome {
     const scoped = ctx.modelFamily
-      ? snapshots.map((s) => projectSnapshotForModelFamily(s, ctx.modelFamily, ctx.nowMs))
+      ? snapshots.map((s) => projectSnapshotForModelFamily(s, ctx.modelFamily, ctx.nowMs, ctx.model))
       : snapshots;
     const enabled = scoped.filter((s) => s.profile.enabled);
     if (enabled.length === 0) return { ok: false, reason: 'no_runtimes_configured' };

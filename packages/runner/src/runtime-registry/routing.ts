@@ -44,6 +44,7 @@ export async function loadRuntimeSelectorPolicy(
 }
 
 export type FailoverProbeContext = {
+  model?: string;
   releasingLease?: boolean;
   actorId?: string;
   actorKind?: RuntimeSelectionContext['actorKind'];
@@ -57,7 +58,7 @@ export type FailoverProbeContext = {
 export class RuntimeRouting {
   private readonly fallbackPolicy = new DefaultFirstEnabledPolicy();
   readonly pool: RuntimePool;
-  readonly observeSnapshots: (agentType?: string, nowMs?: number, modelFamily?: string) => RuntimeSnapshot[];
+  readonly observeSnapshots: (agentType?: string, nowMs?: number, modelFamily?: string, model?: string) => RuntimeSnapshot[];
 
   constructor(pool: RuntimePool, observeSnapshots: RuntimeRouting['observeSnapshots']) {
     this.pool = pool;
@@ -88,7 +89,7 @@ export class RuntimeRouting {
     }
   }
 
-  projectSnapshot(profile: RuntimeProfile, nowMs: number, modelFamily?: string): RuntimeSnapshot {
+  projectSnapshot(profile: RuntimeProfile, nowMs: number, modelFamily?: string, model?: string): RuntimeSnapshot {
     const effectiveProfile = this.resolveEffectiveProfile(profile);
     const st = this.pool.states.get(profile.id)!;
     const authActive = st.authQuarantinedUntil !== null && st.authQuarantinedUntil > nowMs;
@@ -137,6 +138,12 @@ export class RuntimeRouting {
           ...(famSt.errorCode ? { errorCode: famSt.errorCode } : {}),
           ...(famSt.reason ? { reason: famSt.reason } : {}),
         };
+        // Keep the historical family-shaped snapshot field readable for clients while
+        // retaining exact model keys as the source of truth for projection.
+        const entryFamily = normalizeModelFamily(famSt.model);
+        if (entryFamily && !modelUnavailableByFamily[entryFamily]) {
+          modelUnavailableByFamily[entryFamily] = modelUnavailableByFamily[fam];
+        }
       }
     }
     const baseState: RuntimeOperationalState = !effectiveProfile.enabled ? 'disabled'
@@ -178,11 +185,11 @@ export class RuntimeRouting {
     };
     const normFam = normalizeModelFamily(modelFamily);
     if (!normFam) return baseSnapshot;
-    return projectSnapshotForModelFamily(baseSnapshot, normFam, nowMs);
+    return projectSnapshotForModelFamily(baseSnapshot, normFam, nowMs, model);
   }
 
-  hostSnapshots(agentType: string | undefined, nowMs: number, modelFamily?: string) {
-    const local = this.observeSnapshots(agentType, nowMs, modelFamily);
+  hostSnapshots(agentType: string | undefined, nowMs: number, modelFamily?: string, model?: string) {
+    const local = this.observeSnapshots(agentType, nowMs, modelFamily, model);
     try {
       return { snapshots: this.pool.capacity?.project(local) ?? local, verified: true };
     } catch {
@@ -198,7 +205,7 @@ export class RuntimeRouting {
       if (outcome.ok) {
         const rawSnap = snapshots.find((s) => s.profile.id === outcome.runtime.id);
         const snap =
-          rawSnap && ctx.modelFamily ? projectSnapshotForModelFamily(rawSnap, ctx.modelFamily, ctx.nowMs) : rawSnap;
+          rawSnap && ctx.modelFamily ? projectSnapshotForModelFamily(rawSnap, ctx.modelFamily, ctx.nowMs, ctx.model) : rawSnap;
         const resolvedMax = Math.max(1, outcome.runtime.maxConcurrency || snap?.profile.maxConcurrency || 1);
         const cap = snap ? getEffectiveSlotMaxConcurrency(snap, ctx, resolvedMax) : 0;
         if (!snap || !snap.profile.enabled || snap.state !== 'active' || snap.inFlight >= cap) {
@@ -245,7 +252,7 @@ export class RuntimeRouting {
   }
 
   reserve(ctx: RuntimeSelectionContext): RuntimeReservation {
-    const local = this.observeSnapshots(undefined, ctx.nowMs, ctx.modelFamily);
+    const local = this.observeSnapshots(undefined, ctx.nowMs, ctx.modelFamily, ctx.model);
     const select = this.hostSelector(ctx);
     if (!this.pool.capacity) return { outcome: select(local) };
     try {
@@ -265,6 +272,7 @@ export class RuntimeRouting {
     probeActorId: string,
     modelFamily?: string,
     liveProbeOpts?: FailoverProbeContext,
+    model?: string,
   ): {
     remainingHealthy: number;
     hasHealthyCoDuty: boolean;
@@ -282,7 +290,7 @@ export class RuntimeRouting {
     // Skip re-advancing `failedRuntimeId` (caller just transitioned and probed it at `nowMs`),
     // avoiding a duplicate seed-credential filesystem probe during `recordAuthExpired`.
     this.pool.refreshProfiles(agentType, nowMs, failedRuntimeId);
-    const { snapshots: host } = this.hostSnapshots(undefined, nowMs, normFam);
+    const { snapshots: host } = this.hostSnapshots(undefined, nowMs, normFam, model);
     const snaps = host.filter((s) => s.profile.agentType === agentType.trim().toLowerCase());
     const remainingHealthy = snaps.filter((s) => s.profile.enabled && s.state === 'active').length;
     const probeSnapshots: RuntimeSnapshot[] = snaps.map((s) => ({
@@ -294,6 +302,7 @@ export class RuntimeRouting {
       agentType,
       actorId: probeActorId,
       ...(normFam ? { modelFamily: normFam } : {}),
+      ...(model ? { model } : {}),
       priorRuntimeId: null,
       priorSessionId: null,
       priorLastTurnAtMs: null,
@@ -345,6 +354,7 @@ export class RuntimeRouting {
         ...(liveProbeOpts.actorKind !== undefined ? { actorKind: liveProbeOpts.actorKind } : {}),
         ...(liveProbeOpts.actorRole !== undefined ? { actorRole: liveProbeOpts.actorRole } : {}),
         ...(normFam ? { modelFamily: normFam } : {}),
+        ...(liveProbeOpts.model || model ? { model: liveProbeOpts.model ?? model } : {}),
         priorRuntimeId: null,
         priorSessionId: null,
         priorLastTurnAtMs: null,

@@ -55,6 +55,7 @@ interface RuntimeRow {
   id: string;
   attrs: string;
   family?: string;
+  model?: string;
   cliLimit?: number;
   actorModel: string;
   engineKey: string;
@@ -156,7 +157,7 @@ function readMenu(ctx: WorldRuntimeContext, actorModel: string | null, cwd: stri
         { id: '', kind: 'worker', model: actorModel },
         { settings, env, policy },
       );
-      menu.rows.push({ id, attrs, actorModel, engineKey, cliLimit: cliCapacity(settings, id)?.limit, family: resolveRuntimeModelFamily({ rawCli: id, cliModel: model }) });
+      menu.rows.push({ id, attrs, actorModel, engineKey, cliLimit: cliCapacity(settings, id)?.limit, family: resolveRuntimeModelFamily({ rawCli: id, cliModel: model }), ...(model ? { model } : {}) });
     }
   }
 
@@ -170,7 +171,7 @@ function readMenu(ctx: WorldRuntimeContext, actorModel: string | null, cwd: stri
         { id: '', kind: 'worker', model: apiActorModel },
         { settings, env, policy },
       );
-      menu.rows.push({ id: 'api', actorModel: `api:${provider}`, engineKey, attrs: modelAttrs(model && `${provider}/${model}`, model ? apiEffortLevels(model, provider) : []) });
+      menu.rows.push({ id: 'api', actorModel: `api:${provider}`, engineKey, attrs: modelAttrs(model && `${provider}/${model}`, model ? apiEffortLevels(model, provider) : []), ...(model ? { model } : {}) });
     }
   }
   if (menu.rows.length) {
@@ -221,18 +222,22 @@ function runtimeSection(menu: Menu, snapshots: RuntimeSnapshot[], halted: Set<st
   for (const row of menu.rows) {
     if (halted.size && (halted.has(row.engineKey) || halted.has(row.actorModel.toLowerCase()))) continue;
     const pool = snapshots.filter(s => s.profile.agentType === row.id);
-    const usable = pool.filter(s => s.state === 'active' || s.state === 'cooldown');
-    if (pool.length && !usable.length) continue;
-    const poolSlots = pool.length ? pool.reduce((sum, s) => sum + (s.profile.enabled ? s.profile.maxConcurrency : 0), 0)
+    const projectedPool = pool.map(s => projectSnapshotForModelFamily(s, row.family, now, row.model));
+    const usable = projectedPool.filter(s => s.state === 'active' || s.state === 'cooldown');
+    const allModelUnavailable = projectedPool.length > 0 && projectedPool
+      .filter(s => s.profile.enabled).every(s => s.state === 'model_unavailable');
+    if (pool.length && !usable.length && !allModelUnavailable) continue;
+    const poolSlots = allModelUnavailable ? 0 : pool.length ? pool.reduce((sum, s) => sum + (s.profile.enabled ? s.profile.maxConcurrency : 0), 0)
       : row.id === 'api' ? null : runnerSlots;
     const slots = row.cliLimit ? Math.min(row.cliLimit, poolSlots ?? Infinity, runnerSlots ?? Infinity) : poolSlots;
     const limited = usable.length > 0 && usable.every(s => {
-      const projected = projectSnapshotForModelFamily(s, row.family, now);
+      const projected = projectSnapshotForModelFamily(s, row.family, now, row.model);
       return projected.state === 'cooldown' && projected.consecutive429s > 0 &&
         (projected.cooldownUntil ?? 0) - now >= 60_000;
     });
     if (menu.auto?.split(/[/:]/, 1)[0] === row.id) auto = menu.auto;
-    lines.push(`    <runtime id="${row.id}"${slots ? ` slots="${slots}"` : ''}${row.attrs}${limited ? ' status="rate_limited"' : ''} />`);
+    const status = allModelUnavailable ? 'model_unavailable' : limited ? 'rate_limited' : '';
+    lines.push(`    <runtime id="${row.id}"${slots ? ` slots="${slots}"` : ''}${row.attrs}${status ? ` status="${status}"` : ''} />`);
   }
   return lines.length ? [`  <runtimes${auto ? ` auto="${auto}"` : ''}>`, ...lines, '  </runtimes>'].join('\n') : null;
 }

@@ -13,6 +13,8 @@ import {
   type RuntimeSelectorPolicy,
   type RuntimeSnapshot,
 } from './types.ts';
+import { normalizeModelIdentifier } from './types.ts';
+import { MODEL_UNAVAILABLE_TTL_MS } from './types.ts';
 
 const VALID_RUNTIME_HEALTH = new Set<RuntimeHealth>(['healthy', 'degraded', 'unavailable']);
 
@@ -33,14 +35,20 @@ export function projectSnapshotForModelFamily(
   snap: RuntimeSnapshot,
   modelFamily: string | undefined,
   nowMs: number,
+  model?: string,
 ): RuntimeSnapshot {
   const fam = normalizeModelFamily(modelFamily);
   if (!fam) return snap;
   if (snap.state === 'disabled' || snap.state === 'halted_fatal' || snap.state === 'auth_required') {
     return snap;
   }
-  const modelUnavailable = snap.modelUnavailableByFamily?.[fam];
-  if (modelUnavailable && snap.state === 'active') {
+  const modelKey = normalizeModelIdentifier(model);
+  const modelUnavailable = modelKey
+    ? snap.modelUnavailableByFamily?.[modelKey]
+    : snap.modelUnavailableByFamily?.[fam] ?? Object.values(snap.modelUnavailableByFamily ?? {})
+      .find((entry) => normalizeModelFamily(entry.model) === fam);
+  const modelUnavailableActive = modelUnavailable && modelUnavailable.unavailableAtMs + MODEL_UNAVAILABLE_TTL_MS > nowMs;
+  if (modelUnavailableActive && snap.state === 'active') {
     return {
       ...snap,
       state: 'model_unavailable',

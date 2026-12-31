@@ -99,11 +99,11 @@ export class RuntimeRegistry {
    * Guarantees ZERO state mutations, ZERO filesystem probes, ZERO persistState() calls,
    * and ZERO emitted state-change events or alerts.
    */
-  observeSnapshots(agentType?: string, nowMs: number = this.pool.now(), modelFamily?: string): RuntimeSnapshot[] {
+  observeSnapshots(agentType?: string, nowMs: number = this.pool.now(), modelFamily?: string, model?: string): RuntimeSnapshot[] {
     const filter = agentType ? agentType.trim().toLowerCase() : null;
     return this.pool.profiles
       .filter((p) => !filter || p.agentType === filter)
-      .map((p) => this.routing.projectSnapshot(p, nowMs, modelFamily));
+      .map((p) => this.routing.projectSnapshot(p, nowMs, modelFamily, model));
   }
 
   /**

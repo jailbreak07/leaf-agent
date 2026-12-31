@@ -1,6 +1,7 @@
 import type { RuntimeReservation } from '../runtime-capacity.ts';
 import {
   normalizeModelFamily,
+  normalizeModelIdentifier,
   type RuntimeAcquireResult,
   type RuntimeLeaseOutcome,
   type RuntimeLeaseSettlement,
@@ -50,7 +51,10 @@ export function finishAcquire(
   const observedFamilyFailureId = observedFamSt?.committedFailureId ?? null;
   const observedFamilyFailureRev = observedFamSt?.committedFailureRev ?? null;
   const observedFamilyLast429AtMs = observedFamSt?.committedLast429AtMs ?? null;
-  const observedModelUnavailableSt = leaseModelFamily ? st.modelUnavailableByFamily?.[leaseModelFamily] : undefined;
+  const leaseModel = normalizeModelIdentifier(ctx.model);
+  const observedModelUnavailableSt = leaseModelFamily
+    ? st.modelUnavailableByFamily?.[leaseModel ?? leaseModelFamily]
+    : undefined;
   const observedModelUnavailableFailureId = observedModelUnavailableSt?.committedFailureId ?? null;
   const observedModelUnavailableFailureRev = observedModelUnavailableSt?.committedFailureRev ?? null;
   const observedModelUnavailableAt = observedModelUnavailableSt?.committedUnavailableAtMs ?? null;
@@ -96,6 +100,7 @@ export function finishAcquire(
             healthGeneration,
             ctx.nowMs,
             effectiveFamily,
+            leaseModel,
             {
               globalFailureId: observedGlobalFailureId,
               globalFailureRev: observedGlobalFailureRev,
@@ -271,6 +276,7 @@ export function finishAcquire(
     emergencyStandby: Boolean(outcome.emergencyStandby),
     acquiredAt: ctx.nowMs,
     ...(leaseModelFamily ? { modelFamily: leaseModelFamily } : {}),
+    ...(leaseModel ? { model: leaseModel } : {}),
     healthGeneration,
     get settled(): boolean {
       return settledResult !== null;

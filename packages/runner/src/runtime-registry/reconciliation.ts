@@ -4,6 +4,7 @@ import type {
   PersistedRuntimeStateEntry,
 } from '../runtime-registry-store.ts';
 import type { RuntimePool } from './pool.ts';
+import { MODEL_UNAVAILABLE_TTL_MS } from '../runtime-registry-policies.ts';
 
 /** Update existing slot objects so outstanding leases keep their local counters.
  * Compare-and-clear fences must always reflect disk, even when local writes are pending.
@@ -91,6 +92,7 @@ export function reconcilePoolState(
     if (eff?.modelUnavailableByFamily && Object.keys(eff.modelUnavailableByFamily).length > 0) {
       const nextModelUnavailableMap: Record<string, MutableModelUnavailableState> = {};
       for (const [fam, famEff] of Object.entries(eff.modelUnavailableByFamily)) {
+        if (famEff.unavailableAtMs + MODEL_UNAVAILABLE_TTL_MS <= nowMs) continue;
         const committedFam = committed?.modelUnavailableByFamily?.[fam];
         const prevFam = prevModelUnavailableMap?.[fam];
         const nextFamId = famEff.failureId ?? null;
@@ -117,7 +119,8 @@ export function reconcilePoolState(
           committedUnavailableAtMs: committedFam?.unavailableAtMs ?? null,
         };
       }
-      st.modelUnavailableByFamily = nextModelUnavailableMap;
+      if (Object.keys(nextModelUnavailableMap).length > 0) st.modelUnavailableByFamily = nextModelUnavailableMap;
+      else delete st.modelUnavailableByFamily;
     } else {
       delete st.modelUnavailableByFamily;
     }

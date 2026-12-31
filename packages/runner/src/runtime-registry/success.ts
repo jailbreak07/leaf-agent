@@ -1,4 +1,4 @@
-import { normalizeModelFamily } from '../runtime-registry-policies.ts';
+import { normalizeModelFamily, normalizeModelIdentifier } from '../runtime-registry-policies.ts';
 import type { RuntimeStateMutationOp } from '../runtime-registry-store.ts';
 import type { RuntimePool } from './pool.ts';
 
@@ -10,6 +10,7 @@ export function applySuccessTransition(
   healthGeneration?: number,
   acquiredAtMs?: number,
   modelFamily?: string,
+  model?: string,
   observed?: {
     globalFailureId?: string | null;
     globalFailureRev?: number | null;
@@ -118,8 +119,15 @@ export function applySuccessTransition(
   }
 
   const cleared429 = clearedGlobal429 || clearedFamily;
-  if (normFam && st.modelUnavailableByFamily) {
-    const modelSt = st.modelUnavailableByFamily[normFam];
+  const modelKey = normalizeModelIdentifier(model) ?? normFam;
+  const resolvedModelKey = modelKey && st.modelUnavailableByFamily?.[modelKey]
+    ? modelKey
+    : !normalizeModelIdentifier(model) && normFam
+      ? Object.entries(st.modelUnavailableByFamily ?? {})
+        .find(([, entry]) => normalizeModelFamily(entry.model) === normFam)?.[0]
+      : modelKey;
+  if (resolvedModelKey && st.modelUnavailableByFamily) {
+    const modelSt = st.modelUnavailableByFamily[resolvedModelKey];
     if (modelSt) {
       const modelGen = modelSt.lastUnavailableGen ?? 0;
       const canClearModel =
@@ -141,13 +149,13 @@ export function applySuccessTransition(
           observed?.modelUnavailableAt !== undefined
             ? observed.modelUnavailableAt
             : (modelSt.committedUnavailableAtMs ?? null);
-        delete st.modelUnavailableByFamily[normFam];
+        delete st.modelUnavailableByFamily[resolvedModelKey];
         if (Object.keys(st.modelUnavailableByFamily).length === 0) delete st.modelUnavailableByFamily;
         clearedModelUnavailable = true;
         ops.push({
           kind: 'clear_model_unavailable',
           runtimeId,
-          family: normFam,
+          family: resolvedModelKey,
           clearedAtMs: ts,
           expectedFailureId: expModelId,
           expectedFailureRev: expModelRev,

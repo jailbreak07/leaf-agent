@@ -12,6 +12,7 @@ import {
   type PersistedModelUnavailableEntry,
   type PersistedRuntimeStateEntry,
 } from './types.ts';
+import { MODEL_UNAVAILABLE_TTL_MS, normalizeModelFamily, normalizeModelIdentifier } from '../runtime-registry-policies.ts';
 
 function parsePersistedPools(raw: unknown): Record<string, string[]> | undefined {
   const obj = asObj(raw);
@@ -67,20 +68,29 @@ function parsePersistedCooldownByFamily(
 
 function parsePersistedModelUnavailableByFamily(
   raw: unknown,
+  nowMs: number,
 ): Record<string, PersistedModelUnavailableEntry> | undefined {
   const obj = asObj(raw);
   if (!obj) return undefined;
   let out: Record<string, PersistedModelUnavailableEntry> | undefined;
   for (const [rawKey, rawVal] of Object.entries(obj)) {
-    const key = sanitizeFamilyKey(rawKey);
+    const familyKey = sanitizeFamilyKey(rawKey);
     const val = asObj(rawVal);
-    if (!key || !val) continue;
+    if (!familyKey || !val) continue;
     const unavailableAtMs =
       typeof val.unavailableAtMs === 'number' && Number.isFinite(val.unavailableAtMs) && val.unavailableAtMs >= 0
         ? val.unavailableAtMs
         : null;
     if (unavailableAtMs === null) continue;
     const model = nonEmptyStr(val.model);
+    if (unavailableAtMs + MODEL_UNAVAILABLE_TTL_MS <= nowMs) continue;
+    const concreteModel = normalizeModelIdentifier(model);
+    const key = sanitizeFamilyKey(
+      concreteModel && normalizeModelFamily(concreteModel) && concreteModel !== normalizeModelFamily(concreteModel)
+        ? concreteModel
+        : familyKey,
+    );
+    if (!key) continue;
     const errorCode = nonEmptyStr(val.errorCode);
     const reason = nonEmptyStr(val.reason);
     const failureId = nonEmptyStr(val.failureId);
@@ -102,6 +112,7 @@ function parsePersistedRuntimeEntry(
   rawEntry: unknown,
   maxCooldownUntil: number,
   maxAuthUntil: number,
+  nowMs: number,
 ): PersistedRuntimeStateEntry | null {
   const e = asObj(rawEntry);
   if (!e) return null;
@@ -131,7 +142,7 @@ function parsePersistedRuntimeEntry(
       ? e.lastAuthAlertAt
       : null;
   const diskCooldownByFamily = parsePersistedCooldownByFamily(e.cooldownByFamily, maxCooldownUntil);
-  const diskModelUnavailableByFamily = parsePersistedModelUnavailableByFamily(e.modelUnavailableByFamily);
+  const diskModelUnavailableByFamily = parsePersistedModelUnavailableByFamily(e.modelUnavailableByFamily, nowMs);
   const globalFailureId = nonEmptyStr(e.globalFailureId);
   const globalFailureRev = posInt(e.globalFailureRev);
   const authId = nonEmptyStr(e.authId);
@@ -271,7 +282,7 @@ export function readPersistedRuntimeStateSync(opts: {
   const runtimes: Record<string, PersistedRuntimeStateEntry> = {};
   for (const [id, rawEntry] of Object.entries(runtimesObj)) {
     if (FORBIDDEN_RECORD_KEYS.has(id)) continue;
-    const entry = parsePersistedRuntimeEntry(rawEntry, maxCooldownUntil, maxAuthUntil);
+    const entry = parsePersistedRuntimeEntry(rawEntry, maxCooldownUntil, maxAuthUntil, opts.nowMs);
     if (entry) runtimes[id] = entry;
   }
   const pools = parsePersistedPools(root.pools);
