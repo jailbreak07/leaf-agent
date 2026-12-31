@@ -24,7 +24,7 @@ function contentText(content: unknown): string {
 
 export function traceProviderRequest(trace: TurnTrace, model: string, body: Json) {
   const history = body.messages ?? body.input ?? body.contents;
-  const entries = Array.isArray(history) ? history : [];
+  const entries = Array.isArray(history) ? history : typeof history === 'string' ? [history] : [];
   const messages: ModelMessage[] = [];
   const system = contentText(body.system ?? body.instructions ?? record(body.systemInstruction).parts);
   const instructions = system ? [system] : [];
@@ -72,7 +72,47 @@ function normalizeUsage(api: PiApiName, raw: Json): PiStreamResultMessage['usage
   };
 }
 
-// Read JSON or SSE once, including usage reported before an interrupted stream.
+function frameData(frame: string) {
+  return frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+}
+
+// Only inspect protocol fields. A model quoting an error in text or tool
+// arguments must never cause a replay. Hold metadata until output starts.
+export function inspectProviderFrame(frame: string) {
+  const name = /^event:[ \t]*([^\r\n]+)/m.exec(frame)?.[1]?.trim();
+  const data = /^\s*[\[{]/.test(frame) ? frame : frameData(frame);
+  let event: Json = {};
+  if (data && data !== '[DONE]') {
+    try { event = record(JSON.parse(data)); } catch { /* non-JSON stream data */ }
+  }
+  const response = record(event.response);
+  const error = event.error ?? response.error;
+  const type = event.type ?? name;
+  if (error || name === 'error' || type === 'error' || type === 'response.failed' ||
+      type === 'overloaded_error' || type === 'fatal_error') {
+    const detail = record(error ?? event);
+    const code = String(detail.type ?? detail.code ?? type);
+    const explicit = Number(detail.status ?? detail.code ?? event.status);
+    const status = Number.isInteger(explicit) && explicit >= 400 && explicit < 600 ? explicit
+      : code === 'overloaded_error' ? 529
+      : code === 'rate_limit_error' || code === 'rate_limit_exceeded' ? 429
+      : code === 'authentication_error' || code === 'invalid_api_key' ? 401
+      : code === 'permission_error' ? 403
+      : code === 'invalid_request_error' ? 400 : 502;
+    return { status, body: error ? JSON.stringify({ error }) : data || 'Provider stream failed' };
+  }
+  if (!data || type === 'ping' || type === 'message_start' || type === 'response.created' ||
+      type === 'response.in_progress') return 'pending';
+  const block = record(event.content_block);
+  if (type === 'content_block_start' && block.type === 'text' && !block.text) return 'pending';
+  const choice = Array.isArray(event.choices) ? record(event.choices[0]) : {};
+  const delta = record(choice.delta);
+  if (choice.delta && !choice.finish_reason && !delta.content &&
+      Object.keys(delta).every(key => key === 'role' || key === 'content')) return 'pending';
+  return 'content';
+}
+
+// Collect usage even if the stream was interrupted before its terminal event.
 // The complete upstream response remains available separately in trace options.
 export function providerWireResult(api: PiApiName, body: string) {
   const counters: Json = Object.create(null);
@@ -166,7 +206,7 @@ export function providerWireResult(api: PiApiName, body: string) {
   if (/^\s*[\[{]/.test(body)) collect(body);
   else {
     for (const frame of body.split(/\r?\n\r?\n/)) {
-      collect(frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n'));
+      collect(frameData(frame));
     }
   }
   const toolCalls = [...tools.values()].map(({ callId, tool, argsText }) => {

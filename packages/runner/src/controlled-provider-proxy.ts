@@ -3,10 +3,12 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { isLocalModelPlaceholderKey } from '../../platform/src/provider-descriptors.ts';
+import { isSecretKeyName } from '../../platform/src/secret-guard.ts';
 import { classifyError, extractRetryAfterMs, ProviderHttpError } from './pi-core/classify.ts';
 import { KeyPoolExhaustedError, KeyPoolModelProvider } from './pi-core/key-pool.ts';
 import { PiAiModelProvider, type ModelProvider, type ModelUsage, type PiApiName } from './pi-core/provider.ts';
-import { providerWireResult, traceProviderRequest } from './provider-wire.ts';
+import { inspectProviderFrame, providerWireResult, traceProviderRequest } from './provider-wire.ts';
 import type { TurnTrace } from './turn-trace.ts';
 
 const MAX_BODY = 64 * 1024 * 1024;
@@ -82,44 +84,66 @@ function reject(res: http.ServerResponse, status: number, message: string) {
   if (res.destroyed || res.writableEnded) return;
   if (res.headersSent) { res.destroy(); return; }
   res.writeHead(status, { 'content-type': 'application/json' });
+  if (/^\s*[\[{]/.test(message)) {
+    try { JSON.parse(message); res.end(message); return; } catch { /* plain text */ }
+  }
   res.end(JSON.stringify({ error: { message } }));
 }
 
-// Retain a possible credential prefix across chunks if an upstream echoes a
-// header. No upstream response headers other than content-type are relayed.
+function credentials(endpoint: Endpoint) {
+  const values = [endpoint.apiKey.trim()];
+  for (const [name, value] of Object.entries(endpoint.headers)) {
+    if (isSecretKeyName(name) || /(?:^|-)(?:authorization|auth)$/i.test(name)) {
+      values.push(value.trim().replace(/^(?:Bearer|Basic|Token|Api-?Key)\s+/i, ''));
+    }
+  }
+  return [...new Set(values.filter(value => value.length >= 8 && !isLocalModelPlaceholderKey(value.toLowerCase())))]
+    .sort((a, b) => b.length - a.length);
+}
+
+// Frame before redacting so a credential split across network chunks is
+// still withheld from both the child and the trace. An HTTP header value
+// cannot span an SSE frame boundary.
 async function relay(response: Response, res: http.ServerResponse, endpoint: Endpoint,
   signal: AbortSignal, observe: (part: string) => void) {
-  const secrets = [endpoint.apiKey, ...Object.values(endpoint.headers)].filter(v => v.length >= 4);
+  const secrets = credentials(endpoint);
   const decoder = new TextDecoder();
-  let pending = '', size = 0;
-  async function emit(final: boolean) {
-    let keep = 0;
-    for (const secret of secrets) {
-      pending = pending.replaceAll(secret, '[redacted]');
-      if (!final) {
-        for (let n = Math.min(secret.length - 1, pending.length); n > keep; n--) {
-          if (pending.endsWith(secret.slice(0, n))) { keep = n; break; }
-        }
-      }
+  let pending = '', prelude = '', size = 0;
+  const json = response.headers.get('content-type')?.includes('application/json');
+  const separator = /\r?\n\r?\n/g;
+  async function emit(frame: string, final: boolean) {
+    for (const secret of secrets) frame = frame.replaceAll(secret, '[redacted]');
+    observe(frame);
+    if (!response.ok) return;
+    const result = inspectProviderFrame(frame);
+    if (!res.headersSent) {
+      if (typeof result === 'object') return result;
+      prelude += frame;
+      if (result === 'pending' && !final) return;
+      res.writeHead(response.status, { 'content-type': response.headers.get('content-type') ?? 'text/event-stream' });
+      frame = prelude;
+      prelude = '';
     }
-    const part = pending.slice(0, pending.length - keep);
-    pending = pending.slice(pending.length - keep);
-    observe(part);
-    if (response.ok && part && !res.write(part)) await once(res, 'drain', { signal });
-  }
-  if (response.ok) {
-    res.writeHead(response.status, { 'content-type': response.headers.get('content-type') ?? 'text/event-stream' });
+    if (frame && !res.write(frame)) await once(res, 'drain', { signal });
+    if (typeof result === 'object') return result;
   }
   if (response.body) {
     for await (const chunk of response.body) {
       size += chunk.length;
-      if (size > MAX_BODY) throw new Error('Provider response too large');
+      if (size > MAX_BODY) throw new RangeError('Provider response too large');
+      separator.lastIndex = Math.max(0, pending.length - 3);
       pending += decoder.decode(chunk, { stream: true });
-      await emit(false);
+      if (!response.ok || json) continue;
+      let start = 0;
+      while (separator.exec(pending)) {
+        const failure = await emit(pending.slice(start, separator.lastIndex), false);
+        if (failure) return failure;
+        start = separator.lastIndex;
+      }
+      pending = pending.slice(start);
     }
   }
-  pending += decoder.decode();
-  await emit(true);
+  return emit(pending + decoder.decode(), true);
 }
 
 async function dispatch(opts: ControlledProviderProxyOptions, req: http.IncomingMessage, res: http.ServerResponse,
@@ -159,19 +183,32 @@ async function dispatch(opts: ControlledProviderProxyOptions, req: http.Incoming
       request.historyAndTools.options = { ...request.historyAndTools.options, wireRequest: bytes.toString('utf8') };
       let body = '';
       let response: Response | undefined;
+      let streamError: Awaited<ReturnType<typeof relay>>;
+      failure = undefined;
       try {
         response = await (guard.fetchFn ?? fetch)(target, {
           method: 'POST', headers, body: bytes as unknown as BodyInit, signal, redirect: 'error',
         });
-        opts.onResponse?.(response.status);
-        await relay(response, res, endpoint, signal, part => { body += part; });
+        streamError = await relay(response, res, endpoint, signal, part => { body += part; });
+        if (!response.ok || streamError) {
+          failure = new ProviderHttpError({
+            provider: kind, status: streamError?.status ?? response.status, body: streamError?.body ?? body,
+            retryAfterMs: extractRetryAfterMs(response.headers),
+          });
+        }
       } catch (error) {
         // Intentional turn cancellation is already reported by execd. Drain
         // partial usage below without replacing its RPC result/session ID.
-        if (!signal.aborted) throw error;
-        res.destroy();
-        return;
+        if (signal.aborted) { res.destroy(); return; }
+        if (error instanceof RangeError || error instanceof ProviderHttpError) throw error;
+        const timeout = error instanceof Error && /timeout|timed out/i.test(error.name + ' ' + error.message);
+        failure = new ProviderHttpError({
+          provider: kind, status: timeout ? 504 : 502,
+          body: timeout ? 'Provider request timed out' : 'Provider connection failed',
+        });
       } finally {
+        const status = failure?.status ?? response?.status;
+        if (status !== undefined) opts.onResponse?.(status);
         const wireResult = providerWireResult(api, body);
         const usage = endpoint.usage(wireResult.usage);
         request.historyAndTools.options = { ...request.historyAndTools.options,
@@ -182,21 +219,22 @@ async function dispatch(opts: ControlledProviderProxyOptions, req: http.Incoming
         opts.trace.apiResult(request, { text: wireResult.text, toolCalls: wireResult.toolCalls, usage, stopReason });
         if (usage.inputTokens || usage.outputTokens || usage.rawCostCents) await opts.checkpoint(usage, request.at, stopReason === 'tool_calls');
       }
-      if (response.ok) {
+      if (!failure) {
         if (slot) pool!.markSuccess(slot);
         settled = true;
         res.end();
         return;
       }
-      failure = new ProviderHttpError({
-        provider: kind, status: response.status, body, retryAfterMs: extractRetryAfterMs(response.headers),
-      });
       if (slot) {
         const decision = pool!.markFailure(slot, classifyError(failure));
         settled = true;
-        if (decision.failover && response.status === 429) continue;
+        if (decision.failover && !res.headersSent) continue;
       }
-      return reject(res, response.status, body);
+      // An in-band fatal event has already reached the client. A transport
+      // break instead needs a broken connection, never a clean EOF or replay.
+      if (res.headersSent && streamError) res.end();
+      else reject(res, failure.status, failure.body);
+      return;
     } finally {
       if (slot && !settled) pool!.releaseProbe(slot);
     }

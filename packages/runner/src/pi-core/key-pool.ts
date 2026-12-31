@@ -105,6 +105,8 @@ export function classifySlotFailureReason(c: ClassifiedError): SlotFailureReason
   if (c.billing === true || c.status === 402 || CREDIT_ERROR_RE.test(c.message)) return 'credit';
   if (c.kind === 'auth') return REVOKED_KEY_RE.test(c.message) ? 'revoked' : 'auth';
   if ((c.status === 403 || c.status === 502) && REVOKED_KEY_RE.test(c.message)) return 'revoked';
+  // Vendor-specific 5xx codes can fall outside the retry classifier's allowlist.
+  if (c.kind === 'unknown' && c.status !== undefined && c.status >= 500 && c.status < 600) return 'transport';
   if (c.kind === 'request' || c.kind === 'unknown') return 'none';
   if (c.kind === 'throttle') return c.retryAfterMs && c.retryAfterMs > 0 ? 'rate' : QUOTA_ERROR_RE.test(c.message) ? 'quota' : 'rate';
   return 'transport';

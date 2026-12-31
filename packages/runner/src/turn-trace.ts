@@ -125,10 +125,87 @@ function resolveTraceEmbedText(item: TraceEmbed, haystacks: readonly string[]): 
   return null;
 }
 
+function measureHistory(history: string, { messages, tools }: TraceRequest['historyAndTools']) {
+  if (tools?.length) history += JSON.stringify(tools);
+  for (const { role: _role, content: _content, ...rest } of messages) {
+    if (Object.keys(rest).length) history += JSON.stringify(rest);
+  }
+  return measure(history);
+}
+
+// Pi replays previous Leaf turns inside user messages, even when this
+// TurnTrace only observed the latest delta. Partition a copy for sizing,
+// leaving the normalized transcript and original wire payload untouched.
+function measureProviderContext(input: RequestInputs) {
+  const system = [input.systemPrompt ?? ''];
+  let instructions = input.systemPrompt ?? '';
+  const memory: string[] = [], world: string[] = [], handoff: string[] = [], embeds: string[] = [];
+  function takeEmbeds(text: string) {
+    // As with expansion metadata, count the outer body once, including any
+    // nested references. Keep the envelope and truncation notices in place.
+    let depth = 0, start = 0, cursor = 0, rest = '';
+    for (const tag of text.matchAll(/(?:<|&lt;)(\/?embed)(?:\s+[^>]*?)?>/g)) {
+      if (tag[1] === 'embed') {
+        if (depth++ === 0) start = tag.index + tag[0].length;
+      } else if (depth && --depth === 0) {
+        const body = text.slice(start, tag.index);
+        const offset = start + (/^\r?\n/.exec(body)?.[0].length ?? 0);
+        const visible = text.slice(offset, tag.index).replace(/\r?\n(?:\[embed truncated at [^\n]+\]\r?\n)?$/, '');
+        if (!visible) continue;
+        embeds.push(visible);
+        rest += text.slice(cursor, offset);
+        cursor = offset + visible.length;
+      }
+    }
+    return rest + text.slice(cursor);
+  }
+  const history = input.historyAndTools.messages.map(({ role, content }) => {
+    if (role !== 'user') return content;
+    // Match complete control blocks, never tag names quoted by the prompt
+    // guide or serialized inside a tool result.
+    const blocks = /(?:^|(?<=>))<(leaf-system-context|compact-handoff|world(?:-delta)?|memory(?:-delta)?|ch:[\w-]+|session-continuity-recovery)(?=[\s/>])[^>]*?(?:\/>|>[\s\S]*?<\/\1>)/gm;
+    return takeEmbeds(content.replace(blocks, (block, name: string) => {
+      if (name === 'leaf-system-context') {
+        system.push(block);
+        const pins = input.memories.block;
+        if (pins && block.includes(pins)) {
+          memory.push(pins);
+          instructions += block.replace(pins, '');
+        } else {
+          instructions += block.replace(/(?<!`)<(memory|user-profile)>[\s\S]*?<\/\1>/g, (part: string) => {
+            memory.push(part);
+            return '';
+          });
+        }
+      } else if (name === 'compact-handoff') handoff.push(block);
+      else if (name.startsWith('world')) world.push(block);
+      else if (name.startsWith('memory')) memory.push(block);
+      else return block;
+      return '';
+    }));
+  }).join('\n');
+  const fullHandoff = handoff.join('');
+  const worldSnapshot = world.join('');
+  const memoryBlock = memory.join('');
+  const handoffText = takeEmbeds(fullHandoff);
+  return {
+    systemPrompt: system.filter(Boolean).join('\n'),
+    worldSnapshot: worldSnapshot || null, compactHandoff: fullHandoff || null,
+    memories: {
+      ...(input.memories.block && memory.includes(input.memories.block) ? input.memories : emptyMemory()),
+      block: memoryBlock || null,
+    },
+    sizes: {
+      system: measure(instructions), memory: measure(memoryBlock), world: measure(worldSnapshot),
+      handoff: measure(handoffText), embed: measure(embeds.join('')), history: measureHistory(history, input.historyAndTools),
+    },
+  };
+}
+
 // Count the injected text once. An expanded handoff can itself contain
 // references, and a CLI dispatch includes the system block in the user input.
 function measureContext(input: RequestInputs): ContextSizes {
-  const { messages, tools } = input.historyAndTools;
+  const { messages } = input.historyAndTools;
   let history = messages.map(m => m.content).join('\n');
   const system = input.systemPrompt ?? '';
   const memory = input.memories.block ?? '';
@@ -223,13 +300,9 @@ function measureContext(input: RequestInputs): ContextSizes {
     if (inHandoff) handoff = handoff.replace(text, () => rest);
     else history = history.replace(text, () => rest);
   }
-  if (tools?.length) history += JSON.stringify(tools);
-  for (const { role: _role, content: _content, ...rest } of messages) {
-    if (Object.keys(rest).length) history += JSON.stringify(rest);
-  }
   return {
     system: measure(system.replace(memory, '')), memory: measure(memory),
-    world: measure(world), handoff: measure(handoff), embed: measure(embeds), history: measure(history),
+    world: measure(world), handoff: measure(handoff), embed: measure(embeds), history: measureHistory(history, input.historyAndTools),
   };
 }
 
@@ -332,9 +405,11 @@ export class TurnTrace {
     const embeds = [...this.expansions.values()].filter(item =>
       item.received ? contains(item.received) : (contains(item.expanded) || contains(neutralizeChannelEnvelopeTags(item.expanded))),
     );
+    const context = { ...input, compactHandoff, worldSnapshot, embeds };
     const request: TraceRequest = {
-      at: Date.now(), ...input, compactHandoff, worldSnapshot, embeds: snapshot(embeds), steps: [],
-      sizes: measureContext({ ...input, compactHandoff, worldSnapshot, embeds }),
+      at: Date.now(), ...context, embeds: snapshot(embeds), steps: [],
+      ...(input.mode === 'api' && input.historyAndTools.payload
+        ? measureProviderContext(context) : { sizes: measureContext(context) }),
     };
     this.requests.push(request);
     return request;
@@ -344,8 +419,7 @@ export class TurnTrace {
     const { model, system, messages, tools, toolChoice, reasoningEffort, maxTokens, stream, background } = req;
     const request = this.start({
       mode: 'api', kind: compact ? 'compact' : 'main', model, systemPrompt: system,
-      memories: this.memories.block && system.includes(this.memories.block) ? this.memories :
-        this.memories.block ? emptyMemory() : this.memories,
+      memories: !payload && this.memories.block && !system.includes(this.memories.block) ? emptyMemory() : this.memories,
       // Freeze the request before tool execution appends the next result to
       // the shared model history. The trace writer reuses this snapshot and
       // performs the redacting copy at attach time without another clone.
