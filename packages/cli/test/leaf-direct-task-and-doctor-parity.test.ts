@@ -286,7 +286,7 @@ describe('Direct terminal task submission & multi-repo workspace binding', () =>
         ['edit', { path: 'title.txt', oldText: 'draft', newText: 'edited-' + turn }],
         ['read', { path: path.join(a, 'README.md') }],
         ['write', { path: 'result.txt', content: 'created-' + turn }],
-        ['bash', { command: 'pwd' }],
+        ['bash', { command: turn < 2 ? `pwd && ctx issue say I${turn + 1} --to user -m Done` : 'pwd && ctx post --to user -m Done' }],
       ];
       const delta = {
         role: 'assistant',
@@ -312,12 +312,20 @@ describe('Direct terminal task submission & multi-repo workspace binding', () =>
     assert.equal(setup.status, 0, setup.stderr);
     const stack = await startLeafStack({
       mode: 'local', processModel: 'inline', gatewayHost: '127.0.0.1', gatewayPort: 0, runnerCount: 1,
-    }, { ...env, LEAF_WORK_FILE_ROOTS: [a, b].join(path.delimiter) });
+    }, { ...env, LEAF_WORK_FILE_ROOTS: [a, b].join(path.delimiter), LEAF_SANDBOX_MODE: 'strict' });
     try {
       const run = (cwd: string, ...args: string[]) => spawnBinAsync(BIN_LEAF,
         ['run', 'Edit title.txt', '--json', '--data-dir', dataDir, ...args], { cwd, env });
       const waitForCalls = async (count: number) => {
-        for (let i = 0; i < 200 && requests.length < count; i++) await new Promise(r => setTimeout(r, 50));
+        for (let i = 0; i < 200; i++) {
+          if (requests.length >= count) {
+            const act = (await (await fetch(stack.ready.gateway.url + '/api/agents?activeOnly=1&view=activity')).json()) as {
+              agents: Array<{ id: string; status: string }>;
+            };
+            if (!act.agents.some(agent => agent.id === 'root' && agent.status !== 'idle')) break;
+          }
+          await new Promise(r => setTimeout(r, 50));
+        }
         assert.equal(requests.length, count, JSON.stringify(requests));
       };
       const denied = await run(a, '--cwd', dir);
