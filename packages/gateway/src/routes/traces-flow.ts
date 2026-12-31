@@ -179,6 +179,13 @@ function promptMarkup(req,previous){
   return out;
 }
 function requestMessages(req){return req.historyAndTools?.messages||[]}
+function harnessMarkup(req){
+  const harness=req.harness;
+  if(!harness||!Array.isArray(harness.records)||!harness.records.length)return '';
+  const state=harness.complete?'已保留':'运行时记录存在保留边界，以下是截止点可读的全部记录';
+  const body=harness.records.map(record=>pretty(record)).join('\\n');
+  return '<details class="flow-fold" open><summary>Harness 原始 JSONL · '+harness.records.length+' 条 · '+esc(state)+'</summary><pre>'+esc(body)+'</pre></details>';
+}
 function sessionMarkup(req){
   if(req.mode!=='cli'||req.kind!=='resume')return '';
   const history=selected.sessionHistory||(selected.sessionMessageIds||[]).map(id=>{
@@ -221,7 +228,7 @@ function inputMarkup(req,previous){
   const messages=requestMessages(req);
   const split=req.mode==='api'?Math.max(0,messages.findLastIndex(m=>m.role==='user')):0;
   const system=req.mode==='cli'?req.systemPrompt||'':'';
-  let before=promptMarkup(req,previous);
+  let before=promptMarkup(req,previous)+harnessMarkup(req);
   if(!previous)before+=sessionMarkup(req);
   if(split)before+=historyMarkup(messages.slice(0,split).map(m=>flowMessage(m,'','',true)),split+' 条消息');
   let input=messages.slice(split).map(m=>flowMessage(m,'',system)).join('');

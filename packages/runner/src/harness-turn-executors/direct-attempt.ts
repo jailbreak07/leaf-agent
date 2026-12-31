@@ -815,6 +815,9 @@ export async function runDirectHarnessAttempt(
     });
 
     unsub = session.subscribeRaw((rec) => {
+      // Keep the exact native transcript alongside normalized events. The
+      // active TurnTrace freezes and CAS-redacts it when the boundary closes.
+      params.trace?.harnessRecord(rec);
       if (rec.seq > lastSeenSeq) lastSeenSeq = rec.seq;
       const isRootAgent =
         (!explicitRootSessionId || rec.sessionId === session.rootSessionId) &&
@@ -1469,6 +1472,8 @@ export async function runDirectHarnessAttempt(
           cfg.model ?? params.actor.model ?? cfg.rawCli,
           cfg.resumeSid ? "resume" : "main",
           { artifacts: promptInput.artifacts, effort: cfg.effort },
+          session.records(),
+          session.externalSessionId,
         );
       recordDispatch();
       if (useAfterTurnDelivery) {
