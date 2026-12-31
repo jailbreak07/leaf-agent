@@ -128,6 +128,27 @@ export function dispatchRuntimeControlRpc(
         eventLoopDelay: deps.eventLoopDelay.snapshot(),
       };
 
+    case 'scheduler.setDraining': {
+      requirePlatformCaller(
+        deps.ctx.db.raw,
+        extractCallerIdentity(req),
+        'scheduler.setDraining',
+      );
+      const rawTtl = req.ttlMs;
+      if (
+        rawTtl !== undefined &&
+        (typeof rawTtl !== 'number' || !Number.isFinite(rawTtl) || rawTtl <= 0)
+      ) {
+        const err = new Error(`Invalid draining ttlMs: ${String(rawTtl)}`) as Error & { code: string };
+        err.code = 'INVALID_ARGUMENT';
+        throw err;
+      }
+      return deps.scheduler.setDraining(
+        Boolean(req.draining),
+        rawTtl !== undefined ? { ttlMs: rawTtl } : undefined,
+      );
+    }
+
     case 'runner.drain': {
       requirePlatformCaller(deps.ctx.db.raw, extractCallerIdentity(req), 'runner.drain');
       if (!deps.transport.hasConnection(connId)) return { ok: false };

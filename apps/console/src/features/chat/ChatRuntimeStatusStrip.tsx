@@ -81,9 +81,11 @@ export function ChatRuntimeStatusStrip({ disconnected, blockHints, offline, undo
 		return false;
 	};
 	const blockedWorker = useMemo(() => allActors.find((a) => a.id !== actor?.id && relevantWorker(a) && resolveActorPauseState(a).authRequired), [activeIssueId, actor, allActors]);
+	const isVisibleCooldownOrQueue = (rt: WireActorRuntimeState | null | undefined): rt is WireActorRuntimeState =>
+		Boolean(rt && (rt.kind === "at_capacity" || (rt.kind === "cooldown" && !classifyUpstreamTransient(rt.reason).transient)));
 	const cooldownWorker = useMemo(() => {
 		if (!activeIssueId || pauseState.paused || actor?.status === "running") return null;
-		return allActors.find((a) => a.id !== actor?.id && relevantWorker(a) && (a.runtimeState?.kind === "cooldown" || a.runtimeState?.kind === "at_capacity" || a.runtimeState?.kind === "retrying"));
+		return allActors.find((a) => a.id !== actor?.id && relevantWorker(a) && isVisibleCooldownOrQueue(a.runtimeState));
 	}, [activeIssueId, actor, allActors, pauseState.paused]);
 	const liveState = useMemo<WireActorRuntimeState | null>(() => {
 		if (blockedWorker) return { kind: "held", reason: resolveActorPauseState(blockedWorker).reason, updatedAt: blockedWorker.updatedAt ?? now };
@@ -99,7 +101,7 @@ export function ChatRuntimeStatusStrip({ disconnected, blockHints, offline, undo
 		// The live row shows delegated work. Hide the idle coordinator's unrelated cooldown.
 		if (issueWorkerRunning && awaitingReplySince === null) return null;
 		const rt = actor?.runtimeState ?? null;
-		return rt && (rt.kind === "cooldown" || rt.kind === "at_capacity" || rt.kind === "retrying") && (!rt.retryAt || rt.retryAt + EXPIRED_GRACE_MS > now || (rt.pendingInboxCount ?? 0) > 0 || awaitingReplySince !== null) ? rt : null;
+		return isVisibleCooldownOrQueue(rt) && (!rt.retryAt || rt.retryAt + EXPIRED_GRACE_MS > now || (rt.pendingInboxCount ?? 0) > 0 || awaitingReplySince !== null) ? rt : null;
 	}, [actor, activeIssueId, blockedWorker, cooldownWorker, issueWorkerRunning, messages, awaitingReplySince, now, pauseState]);
 	const retryAt = liveState?.retryAt ?? null;
 	useEffect(() => {

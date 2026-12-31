@@ -341,50 +341,68 @@ describe("ChatPane live API reply streaming, Escape stop, 401 auth hint & 5xx/di
 		expect(onOpenSettings).toHaveBeenCalledTimes(1);
 	});
 
-	it("ChatRuntimeStatusStrip distinguishes HTTP 500 & stream disconnect from 429 rate-limit cooldown and never leaks raw KeyPoolExhaustedError strings", () => {
+	it("ChatRuntimeStatusStrip suppresses automatic background retries (CLI exit_code, HTTP 500, stream disconnect) while rendering 429 rate-limit cooldown", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(NOW);
 
-		const actor500 = makeActor("root", {
+		const strip = () => container.querySelector<HTMLElement>("[data-chat-runtime-status]");
+
+		for (const actor of [
+			makeActor("root", {
+				status: "idle",
+				runtimeState: {
+					kind: "retrying",
+					reason: "agy_cli_exit_code:1",
+					retryAt: NOW + 1_000,
+					attempt: 1,
+					maxAttempts: 3,
+					updatedAt: NOW,
+				},
+			}),
+			makeActor("root", {
+				status: "idle",
+				runtimeState: {
+					kind: "retrying",
+					reason: "provider_error: All API key slots exhausted for custom (upstream_http_500): [default:backoff(10000ms)]; earliest retry in 10000ms",
+					retryAt: NOW + 10_000,
+					attempt: 2,
+					maxAttempts: 3,
+					updatedAt: NOW,
+				},
+			}),
+			makeActor("root", {
+				status: "idle",
+				runtimeState: {
+					kind: "cooldown",
+					reason: "provider_error: All API key slots exhausted for custom (upstream_network_error): [default:backoff(10000ms)]",
+					retryAt: NOW + 10_000,
+					attempt: 1,
+					maxAttempts: 3,
+					updatedAt: NOW,
+				},
+			}),
+		]) {
+			act(() => {
+				root.render(<ChatRuntimeStatusStrip actor={actor} allActors={[actor]} activeIssueId={null} messages={[]} awaitingReplySince={NOW - 500} />);
+			});
+			expect(strip()).toBeNull();
+		}
+
+		const actor429 = makeActor("root", {
 			status: "idle",
 			runtimeState: {
-				kind: "retrying",
-				reason: "provider_error: All API key slots exhausted for custom (upstream_http_500): [default:backoff(10000ms)]; earliest retry in 10000ms",
-				retryAt: NOW + 10_000,
+				kind: "cooldown",
+				reason: "provider_error: All API key slots exhausted for custom (429 rate_limit)",
+				retryAt: NOW + 15_000,
 				attempt: 2,
 				maxAttempts: 3,
 				updatedAt: NOW,
 			},
 		});
-
 		act(() => {
-			root.render(<ChatRuntimeStatusStrip actor={actor500} allActors={[actor500]} activeIssueId={null} messages={[]} awaitingReplySince={NOW - 500} />);
+			root.render(<ChatRuntimeStatusStrip actor={actor429} allActors={[actor429]} activeIssueId={null} messages={[]} awaitingReplySince={NOW - 500} />);
 		});
-		const strip = () => container.querySelector<HTMLElement>("[data-chat-runtime-status]");
-		expect(strip()?.textContent).toContain("上游服务暂时异常，正在重试(2/3)");
-		expect(strip()?.textContent).toContain("10s 后自动重试");
-		expect(strip()?.textContent).toContain("HTTP 500");
-		expect(strip()?.textContent).not.toContain("限流冷却中");
-		expect(strip()?.textContent).not.toContain("All API key slots exhausted");
-		expect(strip()?.textContent).not.toContain("provider_error");
-
-		const actorDrop = makeActor("root", {
-			status: "idle",
-			runtimeState: {
-				kind: "cooldown",
-				reason: "provider_error: All API key slots exhausted for custom (upstream_network_error): [default:backoff(10000ms)]",
-				retryAt: NOW + 10_000,
-				attempt: 1,
-				maxAttempts: 3,
-				updatedAt: NOW,
-			},
-		});
-		act(() => {
-			root.render(<ChatRuntimeStatusStrip actor={actorDrop} allActors={[actorDrop]} activeIssueId={null} messages={[]} awaitingReplySince={NOW - 500} />);
-		});
-		expect(strip()?.textContent).toContain("上游服务暂时异常，正在重试(1/3)");
-		expect(strip()?.textContent).toContain("连接中断");
-		expect(strip()?.textContent).not.toContain("限流冷却中");
+		expect(strip()?.textContent).toContain("限流冷却中(2/3)");
 		expect(strip()?.textContent).not.toContain("All API key slots exhausted");
 	});
 });

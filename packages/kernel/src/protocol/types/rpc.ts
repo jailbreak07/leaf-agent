@@ -83,6 +83,15 @@ export type KernelRequest =
   | { id: string; op: 'scheduler.metrics' }
   | {
       id: string;
+      op: 'scheduler.setDraining';
+      draining: boolean;
+      ttlMs?: number;
+      callerActorId?: string;
+      callerActorKind?: string | null;
+      actorKind?: string | null;
+    }
+  | {
+      id: string;
       op: 'runner.drain';
       callerActorId?: string;
       callerActorKind?: string | null;

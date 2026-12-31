@@ -55,7 +55,7 @@ describe("Slice 1B: live runtime strip, 2-zone rail, draggable split panes, and 
 		container.remove();
 	});
 
-	it("shows live cooldown countdown, at_capacity, retrying, held and hides routine waiting and delivery states", () => {
+	it("shows live cooldown countdown, at_capacity, held and hides routine waiting, background retrying, and delivery states", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(NOW);
 		const onOpenSettings = vi.fn();
@@ -191,15 +191,22 @@ describe("Slice 1B: live runtime strip, 2-zone rail, draggable split panes, and 
 		});
 		expect(strip()).toBeNull();
 
-		// 2. Main chat STILL renders blocking states: cooldown, at_capacity, retrying, held — all aligned with
-		// centered composer
+		// 2. Main chat STILL renders blocking states: cooldown, at_capacity, held — all aligned with
+		// centered composer, while suppressing automatic background retrying
+		const retryingStore = hydrateStore({
+			actors: [makeActor("root", { name: "Leaf Agent", status: "idle", runtimeState: {
+				kind: "retrying", reason: "agy_cli_exit_code:1", attempt: 1, maxAttempts: 3, retryAt: NOW + 5_000, updatedAt: NOW } })],
+		});
+		act(() => {
+			root.render(<ChatPane store={retryingStore} liveLane={new LiveLaneStore()} issueId={null} centered />);
+		});
+		expect(strip()).toBeNull();
+
 		const mainBlockingCases: Array<{ kind: string; actor: WireActor }> = [
 			{ kind: "cooldown", actor: makeActor("root", { name: "Leaf Agent", status: "idle", runtimeState: {
 				kind: "cooldown", retryAt: NOW + 10_000, updatedAt: NOW } }) },
 			{ kind: "at_capacity", actor: makeActor("root", { name: "Leaf Agent", status: "idle",
 				runtimeState: { kind: "at_capacity", retryAt: NOW + 10_000, updatedAt: NOW } }) },
-			{ kind: "retrying", actor: makeActor("root", { name: "Leaf Agent", status: "idle", runtimeState: {
-				kind: "retrying", attempt: 1, maxAttempts: 3, retryAt: NOW + 5_000, updatedAt: NOW } }) },
 			{ kind: "held", actor: makeActor("root", { name: "Leaf Agent", status: "held", holdReason: "手动暂停",
 				updatedAt: NOW }) },
 		];

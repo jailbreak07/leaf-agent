@@ -758,6 +758,7 @@ describe('Issue dependency RBAC, wait.register & privileged control-plane authz'
       ];
       for (const caller of nonRootCallers) {
         for (const req of [
+          { op: 'scheduler.setDraining', draining: true },
           { op: 'runner.drain' },
           { op: 'issue.owner_state', issueId: 'I101', lastReadSeq: posted.inboxSeq, starred: true },
           { op: 'inbox.seen', seqs: [posted.inboxSeq] },
@@ -782,6 +783,9 @@ describe('Issue dependency RBAC, wait.register & privileged control-plane authz'
       assert.equal(Number((h.db.raw.prepare(`SELECT COUNT(*) AS cnt FROM release_turn_outcomes`).get() as { cnt: number }).cnt), 0);
 
       for (const allowedCaller of [{ callerActorId: 'agent1' }, { callerActorId: 'root' }, {}]) {
+        assert.equal((await h.client.request<{ draining: boolean }>({ op: 'scheduler.setDraining', draining: true, ttlMs: 30_000, ...allowedCaller } as never)).draining, true);
+        assert.equal((await h.client.request<{ draining: boolean; activeTurns: number }>({ op: 'scheduler.metrics' })).draining, true);
+        assert.equal((await h.client.request<{ draining: boolean }>({ op: 'scheduler.setDraining', draining: false, ...allowedCaller } as never)).draining, false);
         const ownerState = await h.client.request<{ issueId: string; starred: boolean }>({ op: 'issue.owner_state', issueId: 'I101', starred: true, ...allowedCaller } as never);
         assert.equal(ownerState.issueId, 'I101');
         assert.equal(ownerState.starred, true);
