@@ -1,6 +1,6 @@
 {
   "name": "@leaf/harness",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Unified driver layer over external coding CLIs backed by @botiverse/oar.",
   "license": "Apache-2.0",
   "private": true,
@@ -20,7 +20,7 @@
     }
   },
   "dependencies": {
-    "@leaf/platform": "0.1.5",
+    "@leaf/platform": "0.1.6",
     "@botiverse/oar": "^0.153.0"
   }
 }

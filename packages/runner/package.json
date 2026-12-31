@@ -1,6 +1,6 @@
 {
   "name": "@leaf/runner",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Agent turn execution loop, system-prompt and frozen-prefix context builder, spend tracking, and BYO API runtime for Leaf Agent.",
   "license": "Apache-2.0",
   "private": true,
@@ -15,11 +15,11 @@
     }
   },
   "dependencies": {
-    "@leaf/execd": "0.1.5",
-    "@leaf/harness": "0.1.5",
-    "@leaf/kernel": "0.1.5",
-    "@leaf/node": "0.1.5",
-    "@leaf/platform": "0.1.5",
-    "@leaf/store": "0.1.5"
+    "@leaf/execd": "0.1.6",
+    "@leaf/harness": "0.1.6",
+    "@leaf/kernel": "0.1.6",
+    "@leaf/node": "0.1.6",
+    "@leaf/platform": "0.1.6",
+    "@leaf/store": "0.1.6"
   }
 }

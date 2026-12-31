@@ -1,6 +1,6 @@
 {
   "name": "leaf-agent",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Local-first parallel AI engineering workbench for coding, deep research, and multi-task execution.",
   "license": "Apache-2.0",
   "author": "Leaf Agent Team <team@leafagent.app>",

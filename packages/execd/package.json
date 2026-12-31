@@ -1,6 +1,6 @@
 {
   "name": "@leaf/execd",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Isolated Git worktree manager, tool runner, OS sandbox drivers, and scoped ctx proxy for Leaf Agent.",
   "license": "Apache-2.0",
   "private": true,
@@ -20,8 +20,8 @@
     }
   },
   "dependencies": {
-    "@leaf/harness": "0.1.5",
-    "@leaf/kernel": "0.1.5",
-    "@leaf/platform": "0.1.5"
+    "@leaf/harness": "0.1.6",
+    "@leaf/kernel": "0.1.6",
+    "@leaf/platform": "0.1.6"
   }
 }

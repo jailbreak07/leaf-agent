@@ -1,6 +1,6 @@
 {
   "name": "@leaf/kernel",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Single-writer SQLite control plane, issue/inbox state machine, turn scheduler, and background context-hygiene triggers for Leaf Agent.",
   "license": "Apache-2.0",
   "private": true,
@@ -32,7 +32,7 @@
     }
   },
   "dependencies": {
-    "@leaf/platform": "0.1.5",
-    "@leaf/store": "0.1.5"
+    "@leaf/platform": "0.1.6",
+    "@leaf/store": "0.1.6"
   }
 }

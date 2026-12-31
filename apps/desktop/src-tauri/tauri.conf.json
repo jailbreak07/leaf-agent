@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Leaf Agent",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "identifier": "ai.leaf.desktop",
   "build": {
     "beforeDevCommand": { "script": "node scripts/prepare-tauri-build.mjs --dev", "wait": true },

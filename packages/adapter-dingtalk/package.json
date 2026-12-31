@@ -1,6 +1,6 @@
 {
   "name": "@leaf/adapter-dingtalk",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Optional DingTalk IM channel plugin (QR device registration + Stream WebSocket) for the Leaf Agent Gateway.",
   "license": "Apache-2.0",
   "private": true,
@@ -15,7 +15,7 @@
     }
   },
   "dependencies": {
-    "@leaf/gateway": "0.1.5",
-    "@leaf/platform": "0.1.5"
+    "@leaf/gateway": "0.1.6",
+    "@leaf/platform": "0.1.6"
   }
 }
