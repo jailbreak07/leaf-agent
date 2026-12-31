@@ -613,7 +613,12 @@ describe('Tauri local-inline shutdown budget', () => {
       stdoutBuffer = stdoutBuffer.slice(stdoutBuffer.lastIndexOf('\n') + 1);
     });
 
-    await waitForPredicate(() => Boolean(ready?.gateway?.url), 15_000);
+    // Windows CI can spend ~12s cold-starting the bundled Node/OAR gateway
+    // before it emits leaf.ready while the desktop shard is under NTFS load.
+    await waitForPredicate(
+      () => Boolean(ready?.gateway?.url),
+      process.platform === 'win32' ? 25_000 : 15_000,
+    );
     const gatewayUrl = ready!.gateway!.url!;
     const say = await fetch(`${gatewayUrl}/api/say`, {
       method: 'POST',
@@ -623,7 +628,10 @@ describe('Tauri local-inline shutdown budget', () => {
     assert.equal(say.status, 200);
 
     try {
-      await waitForPredicate(() => modelInFlight);
+      // The first API turn starts execd and two bundled Pi/OAR child processes.
+      // Windows CI's concurrent NTFS/Defender load can put that cold path above
+      // the old 8s default. The shutdown grace contract is asserted below.
+      await waitForPredicate(() => modelInFlight, process.platform === 'win32' ? 30_000 : 15_000);
     } catch (cause) {
       let attempts: unknown[] = [];
       try {
