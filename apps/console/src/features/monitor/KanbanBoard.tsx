@@ -4,7 +4,7 @@ import { ACTIVE_ISSUE_COLUMNS, CLOSE_UNDO_WINDOW_MS, statusActionQueueKey, ISSUE
 import { formatLocalTime, formatRelativeTime } from "@/core/state/relative-time.ts";
 import { cx, errorMessage, hasOpenNativeDialog, rovingTabKey } from "@/core/state/utils.ts";
 import { moveIssueColumn, submitIssueAction, updateIssuePriority } from "@/data/issue-approval.ts";
-import { RECENT_DONE_PAGE_LIMIT, prefetchIssueDetail, useIssueStatus, useRecentDoneIssuesState } from "@/data/issue-feeds.ts";
+import { HoverPrefetchController, RECENT_DONE_PAGE_LIMIT, useIssueStatus, useRecentDoneIssuesState } from "@/data/issue-feeds.ts";
 import { shallowEqual, syncStore, useActorsMap, useOpenIssues, useSyncSlice, type SyncStore } from "@/data/sync-store.ts";
 import { ContextualHint, markHintDone } from "@/ui/ContextualHint.tsx";
 import { showToast } from "@/ui/feedback/Toast.tsx";
@@ -87,6 +87,10 @@ export function KanbanBoard({
 	const { enqueue: enqueueUndo, pending } = useUndoActionQueue();
 	const pendingStatus = useMemo(() => new Set(pending.map(entry => entry.draftKey)), [pending]);
 	const boardRootRef = useRef<HTMLDivElement>(null), draggingIdRef = useRef<string | null>(null);
+	const hoverPrefetchRef = useRef<HoverPrefetchController | null>(null);
+	hoverPrefetchRef.current ??= new HoverPrefetchController();
+	const hoverPrefetch = hoverPrefetchRef.current;
+	useEffect(() => () => hoverPrefetch.dispose(), [hoverPrefetch]);
 	const q = query.trim().toLowerCase(), filtering = Boolean(q) || quickFilter !== "all";
 	const grouped = useMemo(() => {
 		const raw = { ...groupIssuesByColumn(openIssues, classify), closed: [...doneIssues] };
@@ -310,7 +314,10 @@ export function KanbanBoard({
 													draggingIdRef.current = issue.id; setDraggingId(issue.id);
 													e.dataTransfer?.setData(KANBAN_DRAG_MIME, issue.id); if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
 												}}
-												onDragEnd={clearDrag} onPointerEnter={() => prefetchIssueDetail(issue.id, { includeReplies: true })}
+												onDragEnd={clearDrag}
+												onPointerEnter={() => hoverPrefetch.schedule(issue.id, { includeReplies: true, fetchImpl })}
+												onPointerLeave={() => hoverPrefetch.cancel(issue.id)}
+												onPointerDown={() => hoverPrefetch.cancelExcept(issue.id)}
 											className={cx("group relative w-full min-w-0 overflow-visible rounded-lg bg-sheet px-3 py-3 text-left @max-[180px]:px-2",
 													"transition-[background-color,opacity] hover:bg-hover focus-within:ring-2 focus-within:ring-accent/40",
 													(col === "parked" || col === "closed") && "opacity-80", draggingId === issue.id && "opacity-50 ring-2 ring-accent/40", busy && "opacity-60")}>
@@ -377,7 +384,7 @@ export function KanbanBoard({
 														)}
 													</div>
 												)}
-												<button type="button" data-kanban-card={issue.id} title={issue.title} onFocus={() => prefetchIssueDetail(issue.id, { includeReplies: true })} onClick={() => onSelectIssue?.(issue.id, ids)}
+												<button type="button" data-kanban-card={issue.id} title={issue.title} onFocus={() => hoverPrefetch.schedule(issue.id, { includeReplies: true, fetchImpl })} onBlur={() => hoverPrefetch.cancel(issue.id)} onClick={() => { hoverPrefetch.yieldToSelection(issue.id); onSelectIssue?.(issue.id, ids); }}
 													className="block w-full min-w-0 cursor-pointer text-left focus-visible:outline-none after:absolute after:inset-0 after:rounded-lg after:content-['']">
 													<span className="mt-1.5 line-clamp-2 text-meta leading-5 font-medium text-ink [overflow-wrap:anywhere]">
 														{issue.title}

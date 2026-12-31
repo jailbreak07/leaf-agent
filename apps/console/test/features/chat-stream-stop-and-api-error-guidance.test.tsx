@@ -381,6 +381,53 @@ describe("ChatPane live API reply streaming, Escape stop, 401 auth hint & 5xx/di
 					updatedAt: NOW,
 				},
 			}),
+			makeActor("root", {
+				status: "idle",
+				runtimeState: {
+					kind: "cooldown",
+					reason: "agy_cli_exit_code:1",
+					retryAt: NOW + 25_000,
+					attempt: 2,
+					maxAttempts: 3,
+					updatedAt: NOW,
+				},
+			}),
+			makeActor("root", {
+				status: "idle",
+				runtimeState: {
+					kind: "cooldown",
+					reason: "provider_circuit_open",
+					retryAt: NOW + 25_000,
+					updatedAt: NOW,
+				},
+			}),
+			makeActor("root", {
+				status: "idle",
+				runtimeState: {
+					kind: "cooldown",
+					reason: "HTTP 502 Bad Gateway",
+					retryAt: NOW + 12_000,
+					updatedAt: NOW,
+				},
+			}),
+			makeActor("root", {
+				status: "idle",
+				runtimeState: {
+					kind: "cooldown",
+					reason: "All API key slots exhausted; next slot ready in 12s",
+					retryAt: NOW + 12_000,
+					updatedAt: NOW,
+				},
+			}),
+			makeActor("root", {
+				status: "idle",
+				runtimeState: {
+					kind: "cooldown",
+					reason: "socket hang up",
+					retryAt: NOW + 8_000,
+					updatedAt: NOW,
+				},
+			}),
 		]) {
 			act(() => {
 				root.render(<ChatRuntimeStatusStrip actor={actor} allActors={[actor]} activeIssueId={null} messages={[]} awaitingReplySince={NOW - 500} />);

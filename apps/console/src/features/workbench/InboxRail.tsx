@@ -18,8 +18,8 @@ import { isDeliverableTabNew } from "@/core/state/issue-artifacts.ts";
 import { formatRelativeTime } from "@/core/state/relative-time.ts";
 import { findLatestMessageTimestamps, isStaleLiveTurn, normalizeTraceIssueId, scanLiveTurn, scopeLiveTurn } from "@/core/state/live-turn.ts";
 import {
+	HoverPrefetchController,
 	RECENT_DONE_PAGE_LIMIT,
-	prefetchIssueDetail,
 	selectChatLiveState,
 	summarizeMainChatUnread,
 	useIssueClassifier, useRunningIssues,
@@ -208,6 +208,12 @@ export function InboxRail({
 	const orderedIds = useMemo(() => rows.filter(r => r.kind === "issue").map(r => r.id), [rows]);
 	useEffect(() => { onOrderChange?.(orderedIds); }, [onOrderChange, orderedIds]);
 
+	const hoverPrefetchRef = useRef<HoverPrefetchController | null>(null);
+	hoverPrefetchRef.current ??= new HoverPrefetchController();
+	const hoverPrefetch = hoverPrefetchRef.current;
+	useEffect(() => () => hoverPrefetch.dispose(), [hoverPrefetch]);
+	useEffect(() => { hoverPrefetch.yieldToSelection(selectedIssueId); }, [hoverPrefetch, selectedIssueId, tab]);
+
 	// Returning the previous selection to recent removes a row above the
 	// next click. Adjust after VirtualList's active-index scroll has run.
 	const clicked = useRef<{ button: HTMLButtonElement; top: number } | null>(null);
@@ -219,6 +225,7 @@ export function InboxRail({
 		if (list) list.scrollTop += hit.button.getBoundingClientRect().top - hit.top;
 	}, [selectedIssueId, tab]);
 	const openRow = (row: Extract<InboxRow, { kind: "issue" }>, button: HTMLButtonElement) => {
+		hoverPrefetch.yieldToSelection(row.id);
 		if (reading && reading.id !== row.id) clicked.current = { button, top: button.getBoundingClientRect().top };
 		const { pending } = row;
 		if (pending?.attentionKind === "needs_reply") markHintDone("pending");
@@ -392,13 +399,10 @@ export function InboxRail({
 							data-inbox-unread={String(unread)}
 							onPointerEnter={(e) => {
 								if (isCollapsedDesktop || request) bind.onPointerEnter(e);
-								const button = e.currentTarget;
-								clearTimeout(+button.dataset.prefetchTimer!);
-								button.dataset.prefetchTimer = String(setTimeout(() => {
-									prefetchIssueDetail(item.id, { includeReplies: true, fetchImpl });
-								}, 65));
+								if (item.id !== selectedIssueId) hoverPrefetch.schedule(item.id, { includeReplies: true, fetchImpl });
 							}}
-							onPointerLeave={(e) => { bind.onPointerLeave(); clearTimeout(+e.currentTarget.dataset.prefetchTimer!); }}
+							onPointerLeave={() => { bind.onPointerLeave(); hoverPrefetch.cancel(item.id); }}
+							onPointerDown={() => hoverPrefetch.cancelExcept(item.id)}
 							onClick={e => openRow(row, e.currentTarget)}
 							onFocus={(e) => {
 								setCursor(item.id);

@@ -1868,4 +1868,76 @@ describe('Per-Provider Independent Circuit Breaker (Kernel)', () => {
       assert.equal((await admin.request<{ state: string }>({ op: 'engine.status', engine: 'api:gemini' })).state, 'healthy');
       assert.equal((db.raw.prepare(`SELECT status FROM actors WHERE id = 'w_gem'`).get() as { status: string }).status, 'held');
   });
+
+  it('keeps provider circuit trips from CLI exit codes as retrying rather than rate-limit cooldown', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-quarantine-kind-'));
+    const dbPath = path.join(tmp, 'state.db');
+    const sock = path.join(tmp, 'kernel.sock');
+    const db = openKernelDb(dbPath);
+    const server = new KernelServer(db, {
+      socketPath: sock,
+      tracesDir: path.join(tmp, 'traces'),
+      groupCommitMs: 1,
+      idleSweepIntervalMs: 0,
+      env: {
+        LEAF_PROVIDER_CB_WINDOW_MS: '60000',
+        LEAF_PROVIDER_CB_THRESHOLD: '2',
+        LEAF_PROVIDER_CB_PAUSE_MS: '30000',
+      },
+      logStream: { write: () => {} },
+    });
+    const client = new KernelClient(sock);
+    try {
+      await server.start();
+      await client.connect();
+      await client.request({
+        op: 'actor.upsert',
+        actor: { id: 'w-cli-err', kind: 'worker', name: 'CliWorker', model: 'agy-cli/gemini-4-neon', status: 'idle' },
+      });
+      await client.request({
+        op: 'actor.upsert',
+        actor: { id: 'w-rate-limit', kind: 'worker', name: 'RateWorker', model: 'codex-cli', status: 'idle' },
+      });
+
+      await client.request({
+        op: 'actor.quarantine',
+        actorId: 'w-cli-err',
+        reason: 'agy_cli_exit_code:1',
+        backoffMs: 5_000,
+        faultDomain: 'provider_outage',
+      });
+      const second = await client.request<{ providerCircuitOpen: boolean; seq: number }>({
+        op: 'actor.quarantine',
+        actorId: 'w-cli-err',
+        reason: 'agy_cli_exit_code:1',
+        backoffMs: 5_000,
+        faultDomain: 'provider_outage',
+      });
+      assert.equal(second.providerCircuitOpen, true);
+      const cliRow = db.raw.prepare(`SELECT status_line FROM actors WHERE id = 'w-cli-err'`).get() as { status_line: string };
+      assert.match(cliRow.status_line, /^\[retrying until=\d+\] agy_cli_exit_code:1$/);
+      const cliSync = db.raw
+        .prepare(`SELECT payload FROM sync_actions WHERE seq = ?`)
+        .get(second.seq) as { payload: string };
+      assert.equal(JSON.parse(cliSync.payload).runtimeState?.kind, 'retrying');
+
+      const rateRes = await client.request<{ seq: number }>({
+        op: 'actor.quarantine',
+        actorId: 'w-rate-limit',
+        reason: '429 rate_limit',
+        backoffMs: 15_000,
+      });
+      const rateRow = db.raw.prepare(`SELECT status_line FROM actors WHERE id = 'w-rate-limit'`).get() as { status_line: string };
+      assert.match(rateRow.status_line, /^\[cooldown until=\d+\] 429 rate_limit$/);
+      const rateSync = db.raw
+        .prepare(`SELECT payload FROM sync_actions WHERE seq = ?`)
+        .get(rateRes.seq) as { payload: string };
+      assert.equal(JSON.parse(rateSync.payload).runtimeState?.kind, 'cooldown');
+    } finally {
+      await client.close();
+      await server.close();
+      db.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

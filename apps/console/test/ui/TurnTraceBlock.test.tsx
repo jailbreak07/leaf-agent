@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import type { LiveEvent, WireMessage } from "@/core/protocol/types.ts";
+import type { LiveEvent, WireActor, WireMessage } from "@/core/protocol/types.ts";
+import { actorReasonLabel, describeActorContext } from "@/core/state/actor-label.ts";
 import * as presentation from "@/core/state/turn-presentation.ts";
-import { buildTurnPresentation, formatTurnHeader } from "@/core/state/turn-presentation.ts";
+import { buildTurnPresentation, formatTurnHeader, sanitizeLiveTurnStatusLine } from "@/core/state/turn-presentation.ts";
 import {
 	attachHistoricalTurnTraces,
 	extractMessageTurnTrace,
@@ -243,7 +244,36 @@ describe("TurnTraceBlock duration formatting", () => {
 			const options = { rowKey: "new", scopeKey: "main", live: true };
 			const stale = "[turn_failed_exhausted x2] agy_cli_exit_code:1";
 			expect(buildTurnPresentation({ ...options, statusLine: stale }).activeVerb).toBe("正在思考…");
+			for (const internalLine of [
+				"[retrying until=1798700000000] agy_cli_exit_code:1",
+				"[cooldown until=1798700000000] agy_cli_exit_code:1",
+				"[at_capacity until=1798700000000] all_at_capacity",
+				"agy_cli_exit_code:1",
+				"HTTP 502 Bad Gateway",
+				"socket hang up",
+			]) {
+				expect(sanitizeLiveTurnStatusLine(internalLine)).toBeUndefined();
+				const pres = buildTurnPresentation({ ...options, statusLine: internalLine });
+				expect(pres.activeVerb).toBe("正在思考…");
+				expect(formatTurnHeader(pres, T0 + 2_000).text).toBe("正在思考…");
+			}
 			expect(buildTurnPresentation({ ...options, statusLine: "整理中" }).activeVerb).toBe("整理中");
+			expect(actorReasonLabel("[retrying until=1798700000000] HTTP 502 Bad Gateway")).toBe("");
+			expect(actorReasonLabel("[cooldown until=1798700000000] All API key slots exhausted; next slot ready in 12s")).toBe("");
+			expect(actorReasonLabel("[retrying until=1798700000000] socket hang up")).toBe("");
+			expect(actorReasonLabel("[retrying until=1798700000000] agy_cli_exit_code:1")).toBe("");
+			expect(actorReasonLabel("[cooldown until=1798700000000] 429 rate_limit")).toBe("当前工具触发限流冷却");
+			const retryingActor: WireActor = {
+				id: "w-bg-1",
+				kind: "worker",
+				name: "Worker",
+				status: "idle",
+				updatedAt: T0,
+				statusLine: "[retrying until=1798700000000] HTTP 502 Bad Gateway",
+				runtimeState: { kind: "retrying", reason: "socket hang up", retryAt: T0 + 5_000, updatedAt: T0 },
+				meta: { goal: "核验后台构建产物" },
+			};
+			expect(describeActorContext(retryingActor).summary).toBe("核验后台构建产物");
 			const detail = "ctx post --to user --file - <<'EOF'\nhello\nEOF";
 			const step: TurnTraceStep = { ...ownerSteps()[0]!, status: "running", text: detail, detail, output: "posted" };
 			const trace: TurnTrace = { id: "new", issueId: null, live: true, status: "running", startedAt: T0,

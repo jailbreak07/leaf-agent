@@ -1,5 +1,5 @@
 import type { WireActor, WireActorRuntimeState, WireMessage } from "@/core/protocol/types.ts";
-import { isAuthRequiredHoldReason, isInternalActorId, resolveActorPauseState, runtimeReasonCopy } from "@/core/state/actor-label.ts";
+import { isAuthRequiredHoldReason, isInternalActorId, isTransientRuntimeReason, resolveActorPauseState, runtimeReasonCopy } from "@/core/state/actor-label.ts";
 import { isTurnTerminalAlert } from "@/data/sync-store-normalizers.ts";
 import { PortalPopover } from "@/ui/primitives/Tooltip.tsx";
 import { ContextualHint } from "@/ui/ContextualHint.tsx";
@@ -27,11 +27,19 @@ const summarizeReason = (reason: string | null | undefined): string | null => {
 	return clean.length > 72 ? `${clean.slice(0, 71)}…` : clean;
 };
 const classifyUpstreamTransient = (raw: string | null | undefined): { transient: boolean; detail: string | null } => {
-	if (!raw || /\b(?:429|rate[_ -]?limit|quota|too[_ -]?many[_ -]?requests|all_cooldown)\b/i.test(raw)) return { transient: false, detail: null };
-	const http5xx = /(?:upstream_http_|HTTP\s+|\bstatus[=:\s]+)(5\d\d)\b/i.exec(raw);
+	const clean = raw?.trim().replace(/^\[[^\]]+\]\s*/, "").trim();
+	if (!clean || /\b(?:429|rate[_ -]?limit(?:ed)?|quota|too[_ -]?many[_ -]?requests|all_cooldown|resource[_ -]?exhausted)\b/i.test(clean)) return { transient: false, detail: null };
+	const http5xx = /(?:upstream_http_|HTTP\s+|\bstatus[=:\s]+)(5\d\d)\b/i.exec(clean);
 	if (http5xx) return { transient: true, detail: `HTTP ${http5xx[1]}` };
-	if (/upstream_network_error|stream\s+truncated|socket\s+hang\s+up|econn(?:reset|refused)|etimedout|fetch\s+failed|network\s+error|premature\s+close|broken\s+pipe/i.test(raw)) return { transient: true, detail: "连接中断" };
-	return /provider_error:|all api key slots exhausted/i.test(raw) ? { transient: true, detail: null } : { transient: false, detail: null };
+	if (/upstream_network_error|stream\s+truncated|socket\s+hang\s+up|econn(?:reset|refused|aborted)|etimedout|fetch\s+failed|network\s+error|premature\s+close|broken\s+pipe/i.test(clean)) return { transient: true, detail: "连接中断" };
+	return isTransientRuntimeReason(clean) ? { transient: true, detail: null } : { transient: false, detail: null };
+};
+const isActionableCooldownReason = (raw: string | null | undefined): boolean => {
+	const clean = raw?.trim().replace(/^\[[^\]]+\]\s*/, "").trim();
+	if (!clean) return true;
+	if (classifyUpstreamTransient(clean).transient) return false;
+	if (runtimeReasonCopy(clean)) return true;
+	return /\b(?:too[_ -]?many[_ -]?requests|resource[_ -]?exhausted|overloaded|permission[_ -]?denied|forbidden)\b/i.test(clean);
 };
 const isUndrainedOwner = (m: WireMessage): boolean => m.role === "user" && !m.pending && Boolean(m.receipt?.deliveredAt && !m.receipt.failed && !m.receipt.readAt && !m.receipt.repliedAt);
 const countQueuedRunningOwner = (messages: readonly WireMessage[]): number => {
@@ -82,7 +90,7 @@ export function ChatRuntimeStatusStrip({ disconnected, blockHints, offline, undo
 	};
 	const blockedWorker = useMemo(() => allActors.find((a) => a.id !== actor?.id && relevantWorker(a) && resolveActorPauseState(a).authRequired), [activeIssueId, actor, allActors]);
 	const isVisibleCooldownOrQueue = (rt: WireActorRuntimeState | null | undefined): rt is WireActorRuntimeState =>
-		Boolean(rt && (rt.kind === "at_capacity" || (rt.kind === "cooldown" && !classifyUpstreamTransient(rt.reason).transient)));
+		Boolean(rt && (rt.kind === "at_capacity" || (rt.kind === "cooldown" && isActionableCooldownReason(rt.reason))));
 	const cooldownWorker = useMemo(() => {
 		if (!activeIssueId || pauseState.paused || actor?.status === "running") return null;
 		return allActors.find((a) => a.id !== actor?.id && relevantWorker(a) && isVisibleCooldownOrQueue(a.runtimeState));

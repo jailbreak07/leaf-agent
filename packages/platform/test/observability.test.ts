@@ -577,6 +577,72 @@ describe('platform/observability', () => {
     assert.equal(fast.snapshot().count, 0);
   });
 
+  it('preserves exact distribution and quantiles across repeated LatencyHistogram restore cycles (both exact state and legacy snapshots)', () => {
+    const skewed = new LatencyHistogram();
+    for (let i = 0; i < 85; i += 1) skewed.record(20);
+    for (let i = 0; i < 34; i += 1) skewed.record(650);
+    skewed.record(59_314.6);
+    skewed.record(76_140.1);
+
+    const baseline = skewed.snapshot();
+    assert.equal(baseline.count, 121);
+    assert.equal(baseline.p50, 20);
+    assert.equal(baseline.p95, 650);
+    assert.equal(baseline.p99, 59_314.6);
+    assert.equal(baseline.maxMs, 76_140.1);
+
+    // 1. Lossless exact-sample persistence across 5 restart cycles + subsequent samples
+    let state = skewed.exportState();
+    assert.equal(state.samples?.length, 121);
+    let restored = new LatencyHistogram();
+    for (let cycle = 0; cycle < 5; cycle += 1) {
+      restored = new LatencyHistogram();
+      restored.restore(state);
+      const snap = restored.snapshot();
+      assert.equal(snap.count, 121);
+      assert.equal(snap.p50, 20);
+      assert.equal(snap.p95, 650);
+      assert.equal(snap.p99, 59_314.6);
+      assert.equal(snap.maxMs, 76_140.1);
+      state = restored.exportState();
+    }
+    // Recording 15 medium samples after restart must still keep P50 at 20ms (85 / 136 > 50%)
+    for (let i = 0; i < 15; i += 1) restored.record(200);
+    assert.equal(restored.snapshot().p50, 20);
+    assert.equal(restored.snapshot().p95, 650);
+
+    // 2. Legacy aggregate-only snapshot (no samples array) must also be 100% idempotent across restarts
+    let legacySnap = baseline;
+    for (let cycle = 0; cycle < 5; cycle += 1) {
+      const legacy = new LatencyHistogram();
+      legacy.restore(legacySnap);
+      legacySnap = legacy.snapshot();
+      assert.equal(legacySnap.count, 121);
+      assert.equal(legacySnap.p50, 20);
+      assert.equal(legacySnap.p95, 650);
+      assert.equal(legacySnap.p99, 59_314.6);
+      assert.equal(legacySnap.maxMs, 76_140.1);
+      assert.deepEqual(legacySnap.buckets, baseline.buckets);
+    }
+
+    // 3. Edge sizes (n=1, 2, 3, 20, 86, 512, 600) remain idempotent across legacy snapshot -> restore
+    for (const n of [1, 2, 3, 20, 86, 512, 600]) {
+      const h = new LatencyHistogram();
+      for (let i = 1; i <= n; i += 1) h.record(i * 10);
+      const orig = h.snapshot();
+      let cur = orig;
+      for (let cycle = 0; cycle < 3; cycle += 1) {
+        const next = new LatencyHistogram();
+        next.restore(cur);
+        cur = next.snapshot();
+      }
+      assert.equal(cur.p50, orig.p50, `n=${n} p50 drifted`);
+      assert.equal(cur.p95, orig.p95, `n=${n} p95 drifted`);
+      assert.equal(cur.p99, orig.p99, `n=${n} p99 drifted`);
+      assert.equal(cur.maxMs, orig.maxMs, `n=${n} maxMs drifted`);
+    }
+  });
+
   it('retires recent event-loop samples without a reader or a reset of lifetime diagnostics', async (t) => {
     t.mock.timers.enable({ apis: ['setInterval'] });
     const tracker = new EventLoopDelayTracker({ resolutionMs: 2 });

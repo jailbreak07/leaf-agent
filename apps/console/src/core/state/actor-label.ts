@@ -16,7 +16,8 @@ export const isAuthRequiredHoldReason = (reason: string | null | undefined): boo
 type RuntimeReasonKind = "workdir" | "node" | "auth" | "rate";
 export const runtimeReasonCopy = (raw: string | null | undefined): { kind: RuntimeReasonKind; reason: string; action: string } | null => {
 	if (!raw) return null;
-	const text = raw;
+	const text = raw.trim().replace(/^\[[^\]]+\]\s*/, "").trim();
+	if (!text) return null;
 	if (/(?:work.?dir|workspace).*(?:missing|invalid|inaccessible|error|not.?found)|(?:missing|invalid|inaccessible|not.?found).*(?:work.?dir|workspace)/i.test(text)) {
 		return { kind: "workdir", reason: "工作目录不存在或无法访问", action: "检查工作目录" };
 	}
@@ -26,12 +27,26 @@ export const runtimeReasonCopy = (raw: string | null | undefined): { kind: Runti
 	if (isAuthRequiredHoldReason(text) || /(?:auth[_ -]?(?:required|expired)|login[_ -]?required|token[_ -]?expired|invalid[_ -]?grant|unauthori[sz]ed|needs?[_ -]?login|halted_fatal)/i.test(text)) {
 		return { kind: "auth", reason: "登录状态已过期，需重新登录", action: "重新登录" };
 	}
-	if (/^all_cooldown:/i.test(text.trim())) return { kind: "rate", reason: "账号池限流", action: "更换工具" };
-	if (/(?:rate.?limit|quota|cooldown|429)/i.test(text)) {
+	if (/^all_cooldown:/i.test(text)) return { kind: "rate", reason: "账号池限流", action: "更换工具" };
+	if (/(?:rate[_ -]?limit|quota|cooldown|429)/i.test(text)) {
 		return { kind: "rate", reason: "当前工具触发限流冷却", action: "更换工具" };
 	}
 	return null;
 };
+
+const ACTIONABLE_RATE_OR_AUTH_RE = /\b(?:429|rate[_ -]?limit(?:ed)?|quota|too[_ -]?many[_ -]?requests|all_cooldown|resource[_ -]?exhausted|permission[_ -]?denied|forbidden)\b/i;
+const TRANSIENT_HTTP_5XX_RE = /(?:upstream_http_|HTTP\s+|\bstatus[=:\s]+)5\d\d\b|\b50[0234]\b.*\b(?:bad\s+gateway|service\s+unavailable|gateway\s+timeout|internal\s+server\s+error)\b/i;
+const TRANSIENT_NET_RE = /upstream_network_error|stream\s+truncated|socket\s+hang\s+up|econn(?:reset|refused|aborted)|etimedout|epipe|enotfound|eai_again|fetch\s+failed|network\s+error|premature\s+close|broken\s+pipe|connection\s+(?:reset|closed|refused|timed?\s*out)|request\s+timed?\s*out/i;
+const TRANSIENT_INTERNAL_RE = /provider_error:|all\s+api\s+key\s+slots\s+exhausted|provider_circuit_open|circuit_open|\b(?:[a-z0-9_]+_)?exit_code:-?\d+\b|\b(?:ttft|turn|idle)_timeout\b|^(?:retrying|cooldown|at_capacity|all_at_capacity|runtime_at_capacity)$/i;
+
+/** True when a runtime error reason is an internal/transient retry condition that should stay quiet in user-facing UI. */
+export function isTransientRuntimeReason(raw: string | null | undefined): boolean {
+	if (!raw) return false;
+	const text = raw.trim().replace(/^\[[^\]]+\]\s*/, "").trim();
+	if (!text) return false;
+	if (ACTIONABLE_RATE_OR_AUTH_RE.test(text) || isAuthRequiredHoldReason(text)) return false;
+	return TRANSIENT_HTTP_5XX_RE.test(text) || TRANSIENT_NET_RE.test(text) || TRANSIENT_INTERNAL_RE.test(text);
+}
 
 /** Single source of truth for whether an actor is paused/held (including `auth_required` holds). */
 export function resolveActorPauseState(actor: Pick<WireActor, "status" | "holdReason" | "statusLine" | "runtimeState"> | null | undefined): { paused: boolean; authRequired: boolean; reason: string | null } {
@@ -159,12 +174,15 @@ function extractBranchLabel(actor: Pick<WireActor, "workDir" | "meta">): string 
   return dir ? (dir.split(/[\\/]/).filter(Boolean).pop() ?? "") : "";
 }
 export function actorReasonLabel(raw: string | null | undefined): string {
-  const text = raw?.trim().replace(/^\[[^\]]+\]\s*/, "");
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed || /^\s*\[(?:retrying|at_capacity)\b/i.test(trimmed)) return "";
+  const text = trimmed.replace(/^\[[^\]]+\]\s*/, "").trim();
   if (!text) return "";
   if (/^(user|manual)$/i.test(text)) return "已手动暂停";
   const copy = runtimeReasonCopy(text);
   if (copy) return copy.reason;
   const detail = text.replace(/^[a-z0-9]+(?:_[a-z0-9]+)+(?::\S+)?\s+[—–-]\s+/i, "");
+  if (isTransientRuntimeReason(detail)) return "";
   return /\b[a-z0-9]+(?:_[a-z0-9]+)+\b/i.test(detail) ? "" : pickCleanActorText(detail);
 }
 /** Resolves human-readable title, linked issue, engine/model, task summary, and branch info for an actor. */
@@ -177,8 +195,9 @@ export function describeActorContext(actor: WireActor, issue?: Pick<WireIssueSum
   const meta = actor.meta, explicitRole = pickCleanActorText(meta?.slice, meta?.sliceName, meta?.role);
   const metaGoal = pickCleanActorText(meta?.goal, meta?.task, meta?.summary, meta?.objective, meta?.prompt);
   const pause = resolveActorPauseState(actor);
+  const runtimeReason = actor.runtimeState?.kind === "retrying" || actor.runtimeState?.kind === "at_capacity" ? "" : actorReasonLabel(actor.runtimeState?.reason);
   const statusLine = (pause.authRequired ? runtimeReasonCopy("auth_required")!.reason : actorReasonLabel(pause.reason))
-    || actorReasonLabel(actor.statusLine) || actorReasonLabel(actor.holdReason) || actorReasonLabel(actor.runtimeState?.reason);
+    || actorReasonLabel(actor.statusLine) || actorReasonLabel(actor.holdReason) || runtimeReason;
   const summary = statusLine || metaGoal || pickCleanActorText(issue?.bodyPreview), branchLabel = extractBranchLabel(actor);
   const title = isRootActor(actor) ? (rawName || ROOT_ACTOR_LABEL) : isCustomName ? rawName : explicitRole || issueTitle || (issueId ? `处理 ${issueId}` : "") || metaGoal.slice(0, 60) || statusLine.slice(0, 60) || (modelLabel ? `${modelLabel} 任务` : COLLABORATOR_ACTOR_LABEL);
   return { title, issueId, issueTitle, modelLabel, statusLabel, summary, branchLabel, isCustomName };

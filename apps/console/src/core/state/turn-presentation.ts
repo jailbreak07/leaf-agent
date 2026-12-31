@@ -1,4 +1,5 @@
 /** Unified TurnPresentation & Semantic Process Step Coalescing (Layer 0, pure TS, Astra §4). */
+import { isTransientRuntimeReason } from "./actor-label.ts";
 import type { NarrationView, TurnTrace, TurnTraceStep } from "./turn-trace.ts";
 import { READ_TOOLS, SEARCH_TOOLS, EDIT_TOOLS, CMD_TOOLS, USER_POST_RE, isUserPostCommand, normalizeToolKey, computeToolExecMs, formatDurationShort, formatToolTarget, formatWholeSeconds, humanizeToolName } from "./turn-trace-format.ts";
 
@@ -111,7 +112,13 @@ function resolveTurnPhase(trace: TurnTrace | null | undefined, live: boolean, ta
 	return (isErr || tailFailed) && !hasAnswer ? "failed" : "settled";
 }
 
-const FAILED_STATUS = /^\s*\[(?:turn_failed(?:_exhausted)?|circuit_open|fatal_4xx|model_404)\b/i;
+const INTERNAL_STATUS = /^\s*\[(?:turn_failed(?:_exhausted)?|circuit_open|fatal_4xx|model_404|retrying|cooldown|at_capacity)\b/i;
+
+export function sanitizeLiveTurnStatusLine(raw: string | null | undefined): string | undefined {
+	const trimmed = raw?.trim();
+	if (!trimmed || INTERNAL_STATUS.test(trimmed) || USER_POST_RE.test(trimmed) || isTransientRuntimeReason(trimmed)) return undefined;
+	return trimmed;
+}
 
 function resolveActiveVerb(steps: readonly TurnTraceStep[], trace: TurnTrace | null | undefined, statusLine?: string): string {
 	for (let i = steps.length - 1; i >= 0; i -= 1) {
@@ -122,9 +129,9 @@ function resolveActiveVerb(steps: readonly TurnTraceStep[], trace: TurnTrace | n
 		}
 	}
 	if (steps.length > 0) return "正在思考…";
-	const raw = trace?.latestSummary?.trim();
-	if (raw && !FAILED_STATUS.test(raw) && !USER_POST_RE.test(raw) && !/^思考[:：]/.test(raw) && !/^正在思考/.test(raw)) return raw.startsWith("正在") ? raw : `正在${raw}`;
-	return statusLine?.trim() && !FAILED_STATUS.test(statusLine) && !USER_POST_RE.test(statusLine) ? statusLine.trim() : "正在思考…";
+	const raw = sanitizeLiveTurnStatusLine(trace?.latestSummary);
+	if (raw && !/^思考[:：]/.test(raw) && !/^正在思考/.test(raw)) return raw.startsWith("正在") ? raw : `正在${raw}`;
+	return sanitizeLiveTurnStatusLine(statusLine) ?? "正在思考…";
 }
 
 export function buildTurnPresentation(opts: {

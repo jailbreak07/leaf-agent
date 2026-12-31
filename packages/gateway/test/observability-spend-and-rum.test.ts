@@ -623,6 +623,81 @@ describe('Console Passive RUM Telemetry Loop', () => {
     }
   });
 
+  it('preserves exact RUM quantiles across repeated Gateway restarts without amplifying rare slow outliers', async () => {
+    const dir = makeTmpDir('leaf-rum-restart-quantiles-');
+    try {
+      // Restart cycle 0: ingest 85x20ms, 34x650ms, 59314.6ms, 76140.1ms (121 issue.switch samples)
+      const stack0 = await startGatewayStack({
+        dir,
+        seed: (kdb) => {
+          const now = Date.now();
+          kdb.inTransaction(() => {
+            kdb.raw
+              .prepare(
+                `INSERT INTO actors (id, kind, name, parent_id, project_id, status, model, work_dir, budget_cents, spent_cents, updated_at)
+                 VALUES ('root', 'root', 'Master', NULL, NULL, 'idle', 'test/model', '/tmp', 1000, 0, ?)`,
+              )
+              .run(now);
+          });
+        },
+        kernelOptions: { disableTimers: true },
+        gatewayOptions: { requireAuth: false, outbound: { log: () => {} } },
+      });
+      try {
+        const samples = [
+          ...Array.from({ length: 85 }, () => ({ op: 'issue.switch', ms: 20 })),
+          ...Array.from({ length: 34 }, () => ({ op: 'issue.switch', ms: 650 })),
+          { op: 'issue.switch', ms: 59_314.6 },
+          { op: 'issue.switch', ms: 76_140.1 },
+        ];
+        for (let i = 0; i < samples.length; i += 40) {
+          const res = await rawRequest(`${stack0.baseUrl}/api/telemetry/client`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ux: samples.slice(i, i + 40) }),
+          });
+          assert.equal(res.status, 204);
+        }
+        await new Promise((r) => setTimeout(r, 180));
+      } finally {
+        await stack0.cleanup();
+      }
+
+      // Restart cycles 1..3: each fresh Gateway hydrates rum-ring.json, receives 1 unrelated batch to trigger re-persist,
+      // and must keep issueSwitchMs exact (p50=20, p95=650, p99=59314.6, maxMs=76140.1).
+      for (let restart = 1; restart <= 3; restart += 1) {
+        const stack = await startGatewayStack({
+          dir,
+          kernelOptions: { disableTimers: true },
+          gatewayOptions: { requireAuth: false, outbound: { log: () => {} } },
+        });
+        try {
+          const diag = JSON.parse((await rawRequest(`${stack.baseUrl}/api/diagnostics`)).body.toString('utf8')) as Record<string, any>;
+          const sw = diag.consoleRum.ux.issueSwitchMs;
+          assert.equal(sw.count, 121, `restart ${restart} count`);
+          assert.equal(sw.p50, 20, `restart ${restart} p50`);
+          assert.equal(sw.p95, 650, `restart ${restart} p95`);
+          assert.equal(sw.p99, 59_314.6, `restart ${restart} p99`);
+          assert.equal(sw.maxMs, 76_140.1, `restart ${restart} maxMs`);
+
+          assert.equal(
+            (await rawRequest(`${stack.baseUrl}/api/telemetry/client`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ lcpMs: 100 + restart }),
+            })).status,
+            204,
+          );
+          await new Promise((r) => setTimeout(r, 180));
+        } finally {
+          await stack.cleanup();
+        }
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('real headless Chromium E2E: built Console flushes RUM via window.__LEAF_RUM__.flush() into GET /api/diagnostics with zero errors and zero SQLite writes', async (t) => {
     const avail = isLocalChromiumAvailable();
     const consoleDistDir = resolveConsoleDistDir(undefined, undefined, {});

@@ -448,6 +448,9 @@ export {
   type LatencyBucketLabel,
   type LatencyBucketsRecord,
   type LatencyHistogramSnapshot,
+  type PersistedKeyedLatencyEntry,
+  type PersistedKeyedLatencySnapshot,
+  type PersistedLatencyHistogramSnapshot,
 } from './latency-metrics.ts';
 export {
   DEFAULT_SYSTEMD_INSTALLED_DIR,

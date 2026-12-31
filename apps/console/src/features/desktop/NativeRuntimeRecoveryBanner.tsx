@@ -93,6 +93,8 @@ function normalizeExitPayload(raw: unknown, defaultPhase: "crashed" | "error"): 
 	};
 }
 
+export const AUTO_RESTART_QUIET_GRACE_MS = 15_000;
+
 /**
  * Persistent native runtime crash/exit recovery banner mounted inside the desktop Console shell.
  * Listens for `leaf-desktop://runtime-exited` & `leaf-desktop://boot-status`, guards against stale
@@ -103,6 +105,7 @@ export function NativeRuntimeRecoveryBanner({ invoke, listen, onRecovered, onDee
 	const [restarting, setRestarting] = useState(false);
 	const [retryError, setRetryError] = useState<string | null>(null);
 	const [copiedLogPath, setCopiedLogPath] = useState(false);
+	const [autoRestartGraceElapsed, setAutoRestartGraceElapsed] = useState(false);
 	const latestGenRef = useRef<number>(-1);
 	const recoveryPending = useRef(false);
 	const aliveRef = useRef(true);
@@ -146,6 +149,11 @@ export function NativeRuntimeRecoveryBanner({ invoke, listen, onRecovered, onDee
 							phase: "starting",
 							detail: payload.detail ?? prev.detail,
 							logPath: payload.logPath ?? prev.logPath,
+							autoRestarting: payload.autoRestarting ?? prev.autoRestarting,
+							circuitOpen: payload.circuitOpen ?? prev.circuitOpen,
+							restartAttempt: payload.restartAttempt ?? prev.restartAttempt,
+							maxRestartAttempts: payload.maxRestartAttempts ?? prev.maxRestartAttempts,
+							nextRetryDelayMs: payload.nextRetryDelayMs ?? prev.nextRetryDelayMs,
 						}
 					: null,
 			);
@@ -195,6 +203,21 @@ export function NativeRuntimeRecoveryBanner({ invoke, listen, onRecovered, onDee
 	const isStarting = status ? status.phase === "starting" || restarting : false;
 	const isBusy = isStarting || isAutoRestarting || status?.canRestart === false;
 
+	useEffect(() => {
+		if (!isAutoRestarting) {
+			setAutoRestartGraceElapsed(false);
+			return;
+		}
+		const timer = setTimeout(() => {
+			setAutoRestartGraceElapsed(true);
+		}, AUTO_RESTART_QUIET_GRACE_MS);
+		return () => {
+			clearTimeout(timer);
+		};
+	}, [isAutoRestarting]);
+
+	const showRecoveryBanner = Boolean(status && (!isAutoRestarting || autoRestartGraceElapsed));
+
 	const handleRestart = useCallback(async () => {
 		const invokeFn = invoke === undefined ? getDefaultInvoke() : invoke;
 		if (!invokeFn || restarting || isBusy) return;
@@ -243,14 +266,14 @@ export function NativeRuntimeRecoveryBanner({ invoke, listen, onRecovered, onDee
 		<>
 			<NativeDeepLinkBridge invoke={invoke} listen={listen} onDeepLink={onDeepLink} />
 			<NativePanicAlertsBanner invoke={invoke} listen={listen} macOverlay={macOverlay} />
-			{status ? (
+			{showRecoveryBanner && status ? (
 				<div
 					role="alert"
 					data-native-runtime-recovery=""
 					data-native-runtime-crashed=""
 					data-runtime-phase={isAutoRestarting ? "restarting" : isStarting ? "starting" : status.phase}
 					data-auto-restarting={isAutoRestarting ? "true" : undefined}
-					data-tone="danger"
+					data-tone={isAutoRestarting ? "warn" : "danger"}
 					{...nativeBannerProps(macOverlay)}
 				>
 					<ContextualHint kind="blocked" />

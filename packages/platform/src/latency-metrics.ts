@@ -27,7 +27,15 @@ export interface LatencyHistogramSnapshot {
   buckets: LatencyBucketsRecord;
 }
 
+export interface PersistedLatencyHistogramSnapshot extends LatencyHistogramSnapshot {
+  samples?: number[];
+}
+
 export interface KeyedLatencyEntry extends LatencyHistogramSnapshot {
+  key: string;
+}
+
+export interface PersistedKeyedLatencyEntry extends PersistedLatencyHistogramSnapshot {
   key: string;
 }
 
@@ -36,6 +44,13 @@ export interface KeyedLatencySnapshot {
   totalKeys: number;
   overflowCount: number;
   top: KeyedLatencyEntry[];
+}
+
+export interface PersistedKeyedLatencySnapshot {
+  global: PersistedLatencyHistogramSnapshot;
+  totalKeys: number;
+  overflowCount: number;
+  top: PersistedKeyedLatencyEntry[];
 }
 
 export interface KeyedLatencyTrackerOptions {
@@ -175,8 +190,8 @@ export class LatencyHistogram {
     this.exactSamples.length = 0;
   }
 
-  /** Restore an aggregate snapshot loaded from a diagnostic ring. */
-  restore(snapshot: LatencyHistogramSnapshot): void {
+  /** Restore an aggregate or exact-sample snapshot loaded from a diagnostic ring. */
+  restore(snapshot: PersistedLatencyHistogramSnapshot): void {
     this.reset();
     const count = Number.isFinite(snapshot?.count)
       ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(snapshot.count)))
@@ -194,14 +209,38 @@ export class LatencyHistogram {
       const value = buckets?.[LATENCY_BUCKET_LABELS[i]!];
       this.counts[i] = Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
     }
-    // Persisted aggregates do not contain the recent exact ring. Reconstruct a
-    // bounded representative ring from their ranks without looping over the
-    // lifetime count, which may be much larger than the in-memory window.
-    const ringSize = Math.min(count, EXACT_SAMPLE_WINDOW);
-    for (let i = 0; i < ringSize; i += 1) {
-      const rank = (i + 1) / ringSize;
-      this.exactSamples.push(rank <= 0.5 ? p50 : rank <= 0.95 ? p95 : rank <= 0.99 ? p99 : max);
+    const maxRing = Math.min(count, EXACT_SAMPLE_WINDOW);
+    if (Array.isArray(snapshot.samples) && snapshot.samples.length > 0) {
+      const start = Math.max(0, snapshot.samples.length - maxRing);
+      for (let i = start; i < snapshot.samples.length; i += 1) {
+        const value = snapshot.samples[i];
+        if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+          const rounded = roundMs(value);
+          this.exactSamples.push(rounded);
+          if (rounded > this.maxSampleMs) this.maxSampleMs = rounded;
+        }
+      }
+      if (this.exactSamples.length > 0) return;
     }
+    // Legacy aggregate-only snapshots lack the recent exact ring. Reconstruct a
+    // bounded representative ring aligned to exactRankPercentile's nearest-rank
+    // ceil boundaries so snapshot -> restore is idempotent across restarts.
+    const r50 = Math.max(1, Math.ceil(0.5 * maxRing));
+    const r95 = Math.max(1, Math.ceil(0.95 * maxRing));
+    const r99 = Math.max(1, Math.ceil(0.99 * maxRing));
+    for (let rank = 1; rank <= maxRing; rank += 1) {
+      this.exactSamples.push(rank <= r50 ? p50 : rank <= r95 ? p95 : rank <= r99 ? p99 : max);
+    }
+  }
+
+  /** Export snapshot together with the bounded exact sample ring for lossless restart persistence. */
+  exportState(): PersistedLatencyHistogramSnapshot {
+    const snap = this.snapshot();
+    if (this.exactSamples.length === 0) return snap;
+    return {
+      ...snap,
+      samples: this.exactSamples.map(roundMs),
+    };
   }
 
   snapshot(): LatencyHistogramSnapshot {
@@ -286,7 +325,7 @@ export class KeyedLatencyTracker {
     this.overflow.reset();
   }
 
-  restore(snapshot: KeyedLatencySnapshot): void {
+  restore(snapshot: KeyedLatencySnapshot | PersistedKeyedLatencySnapshot): void {
     this.reset();
     this.global.restore(snapshot.global);
     for (const entry of snapshot.top) {
@@ -297,6 +336,27 @@ export class KeyedLatencyTracker {
         this.byKey.set(entry.key, hist);
       }
     }
+  }
+
+  exportState(topN = DEFAULT_KEYED_LATENCY_TOP_N): PersistedKeyedLatencySnapshot {
+    const limit =
+      typeof topN === 'number' && Number.isFinite(topN)
+        ? Math.max(1, Math.floor(topN))
+        : DEFAULT_KEYED_LATENCY_TOP_N;
+    const entries: PersistedKeyedLatencyEntry[] = [];
+    for (const [key, hist] of this.byKey.entries()) {
+      entries.push({ key, ...hist.exportState() });
+    }
+    if (this.overflow.count > 0) {
+      entries.push({ key: this.overflowKey, ...this.overflow.exportState() });
+    }
+    entries.sort(compareKeyedEntries);
+    return {
+      global: this.global.exportState(),
+      totalKeys: this.byKey.size + (this.overflow.count > 0 ? 1 : 0),
+      overflowCount: this.overflow.count,
+      top: entries.slice(0, limit),
+    };
   }
 
   snapshot(topN = DEFAULT_KEYED_LATENCY_TOP_N): KeyedLatencySnapshot {

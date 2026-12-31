@@ -62,7 +62,40 @@ interface RumState {
 }
 const stateByStore = new WeakMap<object, RumState>();
 const RUM_RING_FILE = 'rum-ring.json';
-const MAX_RING_BYTES = 512 * 1024;
+const MAX_RING_BYTES = 1024 * 1024;
+
+function serializeRumRing(s: RumState, includeSamples: boolean): string {
+  const dumpHist = (h: LatencyHistogram) => (includeSamples ? h.exportState() : h.snapshot());
+  const dumpKeyed = (k: KeyedLatencyTracker, topN: number) => (includeSamples ? k.exportState(topN) : k.snapshot(topN));
+  return JSON.stringify({
+    version: includeSamples ? 2 : 1,
+    batches: s.batches,
+    lastAt: s.lastAt,
+    ttfb: dumpHist(s.ttfb),
+    domInteractive: dumpHist(s.domInteractive),
+    load: dumpHist(s.load),
+    lcp: dumpHist(s.lcp),
+    inp: dumpHist(s.inp),
+    longTasks: { count: s.ltCount, maxMs: s.ltMaxMs, totalMs: s.ltTotalMs },
+    sseDisc: s.sseDisc,
+    sseReconn: dumpHist(s.sseReconn),
+    errTotal: s.errTotal,
+    errOverflow: s.errOverflow,
+    errors: [...s.errMap.entries()].slice(0, MAX_RUM_ERROR_KEYS),
+    api: {
+      client: dumpKeyed(s.apiClient, MAX_RUM_ROUTE_KEYS + 1),
+      server: dumpKeyed(s.apiServer, MAX_RUM_ROUTE_KEYS + 1),
+      overhead: dumpKeyed(s.apiOverhead, MAX_RUM_ROUTE_KEYS + 1),
+    },
+    ux: {
+      artifactOpenMs: dumpHist(s.uxArtifactOpen),
+      issueSwitchMs: dumpHist(s.uxIssueSwitch),
+      bootstrapMs: dumpHist(s.uxBootstrap),
+      artifactByKind: dumpKeyed(s.uxArtifactByKind, 16),
+      artifactBySize: dumpKeyed(s.uxArtifactBySize, 8),
+    },
+  });
+}
 
 function restoreHistogram(target: LatencyHistogram, raw: unknown): void {
   if (raw && typeof raw === 'object') {
@@ -112,23 +145,11 @@ function persistRumState(s: RumState): void {
     try {
       const logs = path.join(s.dataDir!, 'logs');
       fs.mkdirSync(logs, { recursive: true, mode: 0o700 });
-      const payload = JSON.stringify({
-        version: 1, batches: s.batches, lastAt: s.lastAt,
-        ttfb: s.ttfb.snapshot(), domInteractive: s.domInteractive.snapshot(), load: s.load.snapshot(),
-        lcp: s.lcp.snapshot(), inp: s.inp.snapshot(),
-        longTasks: { count: s.ltCount, maxMs: s.ltMaxMs, totalMs: s.ltTotalMs }, sseDisc: s.sseDisc,
-        sseReconn: s.sseReconn.snapshot(), errTotal: s.errTotal, errOverflow: s.errOverflow,
-        errors: [...s.errMap.entries()].slice(0, MAX_RUM_ERROR_KEYS),
-        api: { client: s.apiClient.snapshot(MAX_RUM_ROUTE_KEYS + 1), server: s.apiServer.snapshot(MAX_RUM_ROUTE_KEYS + 1), overhead: s.apiOverhead.snapshot(MAX_RUM_ROUTE_KEYS + 1) },
-        ux: {
-          artifactOpenMs: s.uxArtifactOpen.snapshot(),
-          issueSwitchMs: s.uxIssueSwitch.snapshot(),
-          bootstrapMs: s.uxBootstrap.snapshot(),
-          artifactByKind: s.uxArtifactByKind.snapshot(16),
-          artifactBySize: s.uxArtifactBySize.snapshot(8),
-        },
-      });
-      if (Buffer.byteLength(payload, 'utf8') > MAX_RING_BYTES) return;
+      let payload = serializeRumRing(s, true);
+      if (Buffer.byteLength(payload, 'utf8') > MAX_RING_BYTES) {
+        payload = serializeRumRing(s, false);
+        if (Buffer.byteLength(payload, 'utf8') > MAX_RING_BYTES) return;
+      }
       const tmp = `${path.join(logs, RUM_RING_FILE)}.tmp-${process.pid}`;
       fs.writeFileSync(tmp, payload, { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(tmp, path.join(logs, RUM_RING_FILE));

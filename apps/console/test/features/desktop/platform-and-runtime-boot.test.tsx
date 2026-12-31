@@ -10,7 +10,7 @@ import { createGatewayHostBridge } from "@/data/desktop/live-bridge.ts";
 import { LOCAL_RUNTIME_EXITED_EVENT_CHANNEL } from "@/features/desktop/runtime-events.ts";
 import { NativePanicAlertsBanner, SHORTCUT_WARNING_EVENT_CHANNEL } from "@/features/desktop/NativePanicAlertsBanner.tsx";
 import { NativeQuitConfirmationDialog } from "@/features/desktop/NativeQuitConfirmationDialog.tsx";
-import { NativeRuntimeRecoveryBanner } from "@/features/desktop/NativeRuntimeRecoveryBanner.tsx";
+import { AUTO_RESTART_QUIET_GRACE_MS, NativeRuntimeRecoveryBanner } from "@/features/desktop/NativeRuntimeRecoveryBanner.tsx";
 import { platformQuickWorkspacePresets } from "@/data/desktop/workspace-path.ts";
 import { type LeafDesktopHostBridge, type NodeScanSnapshot } from "@/data/desktop/contracts.ts";
 import { computeOnboardingStatus } from "@/data/desktop/gateway-live-mappers.ts";
@@ -49,103 +49,141 @@ it("resyncs once after manual restart or crash without navigating the Console", 
 });
 
 describe("auto-restart backoff recovery banner, boot screen, and Linux Node guidance", () => {
-	it("disables manual restart and avoids contradictory copy in NativeRuntimeRecoveryBanner during auto-restart backoff, then re-enables on circuit open", async () => {
-		const listeners = new Map<string, (payload: unknown) => void>();
-		const invoke = vi.fn(async (cmd: string) => {
-			if (cmd === "leaf_desktop_get_local_runtime_status") {
-				return { phase: "ready", launchGeneration: 1, gatewayUrl: "http://127.0.0.1:17820" };
-			}
-			if (cmd === "leaf_desktop_retry_local_runtime") {
-				return { phase: "starting", launchGeneration: 3 };
-			}
-			return null;
-		});
-		const listen = async (channel: string, handler: (payload: unknown) => void) => {
-			listeners.set(channel, handler);
-			return () => {
-				listeners.delete(channel);
+	it("stays quiet during auto-restart grace, surfaces if stalled past grace, and immediately surfaces on circuit open", async () => {
+		vi.useFakeTimers();
+		try {
+			const listeners = new Map<string, (payload: unknown) => void>();
+			const onRecovered = vi.fn();
+			const invoke = vi.fn(async (cmd: string) => {
+				if (cmd === "leaf_desktop_get_local_runtime_status") {
+					return { phase: "ready", launchGeneration: 1, gatewayUrl: "http://127.0.0.1:17820" };
+				}
+				if (cmd === "leaf_desktop_retry_local_runtime") {
+					return { phase: "starting", launchGeneration: 3 };
+				}
+				return null;
+			});
+			const listen = async (channel: string, handler: (payload: unknown) => void) => {
+				listeners.set(channel, handler);
+				return () => {
+					listeners.delete(channel);
+				};
 			};
-		};
 
-		const { container } = render(<NativeRuntimeRecoveryBanner invoke={invoke} listen={listen} />);
-		await waitFor(() => expect(listeners.has(LOCAL_RUNTIME_EXITED_EVENT_CHANNEL)).toBe(true));
-
-		// Crash enters auto-restart backoff (attempt 1/3, 1s delay)
-		act(() => {
-			listeners.get("leaf-desktop://boot-status")?.({
-				phase: "crashed",
-				launchGeneration: 2,
-				autoRestarting: true,
-				circuitOpen: false,
-				restartAttempt: 1,
-				maxRestartAttempts: 3,
-				nextRetryDelayMs: 1000,
-				detail: "本地 Leaf Agent 后台服务意外退出（退出码 1）。正在自动重启本地服务（第 1/3 次，1 秒后重试）…",
+			const { container } = render(<NativeRuntimeRecoveryBanner invoke={invoke} listen={listen} onRecovered={onRecovered} />);
+			await act(async () => {
+				await Promise.resolve();
+				await Promise.resolve();
 			});
-			listeners.get(LOCAL_RUNTIME_EXITED_EVENT_CHANNEL)?.({
-				phase: "crashed",
-				generation: 2,
-				launchGeneration: 2,
-				exitCode: 1,
-				canRestart: false,
-				autoRestarting: true,
-				circuitOpen: false,
-				restartAttempt: 1,
-				maxRestartAttempts: 3,
-				nextRetryDelayMs: 1000,
-				detail: "本地 Leaf Agent 后台服务意外退出（退出码 1）。正在自动重启本地服务（第 1/3 次，1 秒后重试）…",
+			expect(listeners.has(LOCAL_RUNTIME_EXITED_EVENT_CHANNEL)).toBe(true);
+
+			// 1. Auto-restart attempt 1/3 -> stays completely quiet during grace (even across "starting" transition)
+			act(() => {
+				listeners.get("leaf-desktop://boot-status")?.({
+					phase: "crashed",
+					launchGeneration: 2,
+					autoRestarting: true,
+					circuitOpen: false,
+					restartAttempt: 1,
+					maxRestartAttempts: 3,
+					nextRetryDelayMs: 1000,
+					detail: "本地 Leaf Agent 后台服务意外退出（退出码 1）。正在自动重启本地服务（第 1/3 次，1 秒后重试）…",
+					logPath: "/tmp/runtime.log",
+				});
+				listeners.get(LOCAL_RUNTIME_EXITED_EVENT_CHANNEL)?.({
+					phase: "crashed",
+					generation: 2,
+					launchGeneration: 2,
+					exitCode: 1,
+					canRestart: false,
+					autoRestarting: true,
+					circuitOpen: false,
+					restartAttempt: 1,
+					maxRestartAttempts: 3,
+					nextRetryDelayMs: 1000,
+					detail: "本地 Leaf Agent 后台服务意外退出（退出码 1）。正在自动重启本地服务（第 1/3 次，1 秒后重试）…",
+					logPath: "/tmp/runtime.log",
+				});
 			});
-		});
+			expect(container.querySelector("[data-native-runtime-recovery]")).toBeNull();
 
-		const banner = container.querySelector("[data-native-runtime-recovery]");
-		expect(banner).not.toBeNull();
-		expect(banner?.textContent).toContain("正在自动重启本地 Leaf 服务（第 1/3 次）…");
-		expect(banner?.textContent).not.toContain("请点击一键重启恢复");
-		const restartBtn = container.querySelector<HTMLButtonElement>("[data-native-runtime-restart]")!;
-		expect(restartBtn).toBeDisabled();
-		expect(restartBtn).toHaveTextContent("自动重启中…");
-
-		// Clicking disabled button during backoff must never race leaf_desktop_retry_local_runtime
-		fireEvent.click(restartBtn);
-		expect(invoke).not.toHaveBeenCalledWith("leaf_desktop_retry_local_runtime");
-
-		// Backoff detected even when only nextRetryDelayMs is populated (without autoRestarting flag)
-		act(() => {
-			listeners.get("leaf-desktop://boot-status")?.({
-				phase: "crashed",
-				launchGeneration: 2,
-				circuitOpen: false,
-				restartAttempt: 2,
-				maxRestartAttempts: 3,
-				nextRetryDelayMs: 2000,
-				detail: "正在自动重启本地服务（第 2/3 次，2 秒后重试）…",
+			act(() => {
+				listeners.get("leaf-desktop://boot-status")?.({
+					phase: "starting",
+					launchGeneration: 2,
+				});
 			});
-		});
-		expect(container.querySelector<HTMLButtonElement>("[data-native-runtime-restart]")!).toBeDisabled();
-		expect(banner?.textContent).toContain("第 2/3 次");
+			expect(container.querySelector("[data-native-runtime-recovery]")).toBeNull();
 
-		// Circuit breaker opens -> manual restart becomes available again
-		act(() => {
-			listeners.get(LOCAL_RUNTIME_EXITED_EVENT_CHANNEL)?.({
-				phase: "crashed",
-				generation: 2,
-				launchGeneration: 2,
-				errorCode: "runtime_restart_exhausted",
-				exitCode: 1,
-				canRestart: true,
-				autoRestarting: false,
-				circuitOpen: true,
-				restartAttempt: 3,
-				maxRestartAttempts: 3,
-				nextRetryDelayMs: null,
-				detail: "本地服务连续异常，自动重启已停止（已重试 3/3 次），请查看日志后手动点击重启。",
+			// Quick self-recovery within grace clears silently and calls onRecovered
+			act(() => {
+				listeners.get("leaf-desktop://boot-status")?.({
+					phase: "ready",
+					launchGeneration: 2,
+					gatewayUrl: "http://127.0.0.1:17820",
+				});
 			});
-		});
-		const enabledBtn = container.querySelector<HTMLButtonElement>("[data-native-runtime-restart]")!;
-		expect(enabledBtn).toBeEnabled();
-		expect(enabledBtn).toHaveTextContent("重启本地服务");
-		fireEvent.click(enabledBtn);
-		await waitFor(() => expect(invoke).toHaveBeenCalledWith("leaf_desktop_retry_local_runtime"));
+			expect(container.querySelector("[data-native-runtime-recovery]")).toBeNull();
+			expect(onRecovered).toHaveBeenCalledTimes(1);
+
+			// 2. Auto-restart stalls past quiet grace -> surfaces warn banner with disabled button (no race)
+			act(() => {
+				listeners.get("leaf-desktop://boot-status")?.({
+					phase: "crashed",
+					launchGeneration: 3,
+					circuitOpen: false,
+					restartAttempt: 2,
+					maxRestartAttempts: 3,
+					nextRetryDelayMs: 2000,
+					detail: "正在自动重启本地服务（第 2/3 次，2 秒后重试）…",
+				});
+			});
+			expect(container.querySelector("[data-native-runtime-recovery]")).toBeNull();
+
+			act(() => {
+				vi.advanceTimersByTime(AUTO_RESTART_QUIET_GRACE_MS);
+			});
+			const banner = container.querySelector("[data-native-runtime-recovery]");
+			expect(banner).not.toBeNull();
+			expect(banner?.getAttribute("data-tone")).toBe("warn");
+			expect(banner?.textContent).toContain("正在自动重启本地 Leaf 服务（第 2/3 次）…");
+			expect(banner?.textContent).not.toContain("请点击一键重启恢复");
+			const restartBtn = container.querySelector<HTMLButtonElement>("[data-native-runtime-restart]")!;
+			expect(restartBtn).toBeDisabled();
+			expect(restartBtn).toHaveTextContent("自动重启中…");
+			fireEvent.click(restartBtn);
+			expect(invoke).not.toHaveBeenCalledWith("leaf_desktop_retry_local_runtime");
+
+			// 3. Circuit breaker opens -> danger banner & manual restart CTA become available immediately
+			act(() => {
+				listeners.get(LOCAL_RUNTIME_EXITED_EVENT_CHANNEL)?.({
+					phase: "crashed",
+					generation: 3,
+					launchGeneration: 3,
+					errorCode: "runtime_restart_exhausted",
+					exitCode: 1,
+					canRestart: true,
+					autoRestarting: false,
+					circuitOpen: true,
+					restartAttempt: 3,
+					maxRestartAttempts: 3,
+					nextRetryDelayMs: null,
+					detail: "本地服务连续异常，自动重启已停止（已重试 3/3 次），请查看日志后手动点击重启。",
+				});
+			});
+			const dangerBanner = container.querySelector("[data-native-runtime-recovery]");
+			expect(dangerBanner?.getAttribute("data-tone")).toBe("danger");
+			const enabledBtn = container.querySelector<HTMLButtonElement>("[data-native-runtime-restart]")!;
+			expect(enabledBtn).toBeEnabled();
+			expect(enabledBtn).toHaveTextContent("重启本地服务");
+			await act(async () => {
+				fireEvent.click(enabledBtn);
+				await Promise.resolve();
+			});
+			expect(invoke).toHaveBeenCalledWith("leaf_desktop_retry_local_runtime");
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 });
