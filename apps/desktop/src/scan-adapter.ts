@@ -53,7 +53,7 @@ const CLI_CREDENTIAL_LOCATORS: Readonly<Record<CodingCliDiscovery['id'], Credent
   opencode: { kind: 'oauth_session', locator: 'official CLI (opencode verified on demand)', uploaded: false },
   devin: { kind: 'oauth_session', locator: 'official CLI (devin auth status)', uploaded: false },
   kimi: { kind: 'oauth_session', locator: 'official CLI (kimi provider list --json)', uploaded: false },
-  pi: { kind: 'oauth_session', locator: 'official CLI (pi auth check --json --no-refresh)', uploaded: false },
+  pi: { kind: 'oauth_session', locator: 'official CLI (pi --list-models)', uploaded: false },
 };
 
 function dirExistsPassive(dirPath: string): boolean {

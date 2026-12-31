@@ -494,7 +494,39 @@ describe('Node CLI auth probing, zero-credential-read privacy & async execution'
     );
     assert.deepEqual(
       scanExports.OFFICIAL_CLI_AUTH_STATUS_COMMANDS?.pi?.args,
-      ['auth', 'check', '--provider', 'google-ai-ultra', '--json', '--no-refresh'],
+      ['--list-models'],
+    );
+    assert.equal(
+      parseOfficialCliAuthStatusOutput('pi', {
+        exitCode: 0,
+        stdout: 'provider      model          context  max-out  thinking  images\nopenai-codex  gpt-6.2-sol    500K     128K     yes       yes\nkimi-coding   k3.1-pro       1.0M     1.0M     yes       yes\n',
+        stderr: '',
+      }),
+      'authenticated',
+    );
+    assert.equal(
+      parseOfficialCliAuthStatusOutput('pi', {
+        exitCode: 0,
+        stdout: 'No models available. Use /login to log into a provider via OAuth or API key.\n',
+        stderr: 'Warning: No models available. Use /login to log into a provider via OAuth or API key.\n',
+      }),
+      'unauthenticated',
+    );
+    assert.equal(
+      parseOfficialCliAuthStatusOutput('pi', {
+        exitCode: 0,
+        stdout: JSON.stringify({ status: 'ready', provider: 'openai', authType: 'api_key' }),
+        stderr: '',
+      }),
+      'authenticated',
+    );
+    assert.equal(
+      parseOfficialCliAuthStatusOutput('pi', {
+        exitCode: 1,
+        stdout: JSON.stringify({ status: 'not_ready', provider: 'openai' }),
+        stderr: '',
+      }),
+      'unauthenticated',
     );
 
     // Timeouts and null results always degrade honestly to `unknown`
@@ -936,4 +968,173 @@ it('distinguishes a proxy challenge and a timeout from an explicit CLI login ref
     assert.equal(parseOfficialCliAuthStatusOutput(id, out), 'unauthenticated');
     assert.equal(parseOfficialCliAuthStatusOutput(id, { ...out, timedOut: true }), 'unknown');
   }
+});
+
+describe('LEAF_*_BIN override parity and multi-provider pi CLI auth probing', () => {
+  it('honors all 7 LEAF_*_BIN env overrides in scanCodingClis and scanCodingClisAsync without falling through to PATH', async (t) => {
+    if (process.platform === 'win32') return t.skip('[PLATFORM_ONLY] POSIX executable shell wrappers');
+    const tmp = makeTmpDir('leaf-bin-env-override-');
+    try {
+      const customDir = path.join(tmp, 'custom-bins');
+      const pathDir = path.join(tmp, 'path-bins');
+      fs.mkdirSync(customDir, { recursive: true });
+      fs.mkdirSync(pathDir, { recursive: true });
+
+      const overrides: ReadonlyArray<readonly [string, string, string]> = [
+        ['claude', 'LEAF_CLAUDE_BIN', 'custom-claude'],
+        ['codex', 'LEAF_CODEX_BIN', 'custom-codex'],
+        ['agy', 'LEAF_AGY_BIN', 'custom-agy'],
+        ['opencode', 'LEAF_OPENCODE_BIN', 'custom-opencode'],
+        ['devin', 'LEAF_DEVIN_BIN', 'custom-devin'],
+        ['kimi', 'LEAF_KIMI_BIN', 'custom-kimi'],
+        ['pi', 'LEAF_PI_BIN', 'custom-pi'],
+      ];
+
+      // Put a decoying codex binary on PATH to prove LEAF_CODEX_BIN shadows it.
+      writeExecutable(path.join(pathDir, 'codex'), '#!/bin/sh\necho "Not logged in"\nexit 1\n');
+
+      const env: NodeJS.ProcessEnv = { HOME: tmp, PATH: pathDir, LEAF_SCAN_SKIP_SYSTEM_DIRS: '1' };
+      const expectedPaths = new Map<string, string>();
+      for (const [id, envKey, fileName] of overrides) {
+        const binPath = path.join(customDir, fileName);
+        writeExecutable(binPath, '#!/bin/sh\nexit 0\n');
+        env[envKey] = binPath;
+        expectedPaths.set(id, fs.realpathSync(binPath));
+      }
+
+      const probedPaths: Record<string, string> = {};
+      const cliAuthProbe = (req: CliAuthStatusProbeRequest) => {
+        probedPaths[req.cliId] = req.binaryPath;
+        return { exitCode: 0, stdout: 'Logged in', stderr: '' };
+      };
+
+      const syncRes = scanCodingClis({
+        homeDir: tmp,
+        env,
+        platform: process.platform,
+        includeSystemDirs: false,
+        cliAuthProbe,
+      });
+      const asyncRes = await scanCodingClisAsync({
+        homeDir: tmp,
+        env,
+        platform: process.platform,
+        includeSystemDirs: false,
+        cliAuthProbe,
+      });
+
+      for (const results of [syncRes, asyncRes]) {
+        for (const [id] of overrides) {
+          const entry = results.find((c) => c.id === id);
+          assert.equal(entry?.found, true, `expected ${id} found via override`);
+          assert.equal(entry?.binaryPath, expectedPaths.get(id), `expected ${id} binaryPath to match LEAF_*_BIN`);
+          assert.equal(entry?.authStatus, 'authenticated', `expected ${id} authenticated`);
+        }
+      }
+      assert.equal(probedPaths.codex, expectedPaths.get('codex'), 'codex probe must use LEAF_CODEX_BIN, not PATH codex');
+
+      // Explicit override pointing to a missing binary fails closed instead of falling back to PATH codex
+      const missingOverrideEnv: NodeJS.ProcessEnv = {
+        HOME: tmp,
+        PATH: pathDir,
+        LEAF_SCAN_SKIP_SYSTEM_DIRS: '1',
+        LEAF_CODEX_BIN: path.join(customDir, 'does-not-exist-codex'),
+      };
+      const missingAsync = await scanCodingClisAsync({
+        homeDir: tmp,
+        env: missingOverrideEnv,
+        platform: process.platform,
+        includeSystemDirs: false,
+        cliAuthProbe,
+      });
+      const missingCodex = missingAsync.find((c) => c.id === 'codex');
+      assert.equal(missingCodex?.found, false);
+      assert.equal(missingCodex?.binaryPath, null);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('probes real pi CLI via --list-models across openai, openai-codex, kimi-coding, OAR_PI_AGENT_DIR, and logged-out homes', async (t) => {
+    if (process.platform === 'win32') return t.skip('[PLATFORM_ONLY] POSIX executable shell wrapper for real pi CLI');
+    const piPkgDir = path.resolve(import.meta.dirname, '../../../node_modules/@earendil-works/pi-coding-agent');
+    const piPkgJsonPath = path.join(piPkgDir, 'package.json');
+    if (!fs.existsSync(piPkgJsonPath)) return;
+    const piPkg = JSON.parse(fs.readFileSync(piPkgJsonPath, 'utf8')) as { bin?: string | { pi?: string } };
+    const binRel = typeof piPkg.bin === 'string' ? piPkg.bin : piPkg.bin?.pi;
+    if (!binRel) return;
+    const realPiEntry = path.resolve(piPkgDir, binRel);
+    if (!fs.existsSync(realPiEntry)) return;
+
+    const tmp = makeTmpDir('leaf-real-pi-auth-');
+    try {
+      const binDir = path.join(tmp, 'bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      const piWrapper = path.join(binDir, 'pi');
+      writeExecutable(
+        piWrapper,
+        `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(realPiEntry)} "$@"\n`,
+      );
+
+      // 1. Logged-out home -> unauthenticated
+      const emptyHome = path.join(tmp, 'home-empty');
+      fs.mkdirSync(emptyHome, { recursive: true });
+      const unauthScan = await scanCodingClisAsync({
+        homeDir: emptyHome,
+        env: { HOME: emptyHome, PATH: binDir, LEAF_SCAN_SKIP_SYSTEM_DIRS: '1' },
+        platform: process.platform,
+        includeSystemDirs: false,
+      });
+      const unauthPi = unauthScan.find((c) => c.id === 'pi');
+      assert.equal(unauthPi?.found, true);
+      assert.equal(unauthPi?.authStatus, 'unauthenticated');
+
+      // 2. Non-google-ai-ultra API key (openai) -> authenticated + live models
+      const openaiHome = path.join(tmp, 'home-openai');
+      fs.mkdirSync(path.join(openaiHome, '.pi', 'agent'), { recursive: true });
+      writeFile(
+        path.join(openaiHome, '.pi', 'agent', 'auth.json'),
+        JSON.stringify({ openai: { type: 'api_key', key: ['test', 'placeholder', 'key'].join('-') } }),
+      );
+      const openaiScan = await scanCodingClisAsync({
+        homeDir: openaiHome,
+        env: { HOME: openaiHome, PATH: binDir, LEAF_SCAN_SKIP_SYSTEM_DIRS: '1' },
+        platform: process.platform,
+        includeSystemDirs: false,
+      });
+      const openaiPi = openaiScan.find((c) => c.id === 'pi');
+      assert.equal(openaiPi?.authStatus, 'authenticated');
+      assert.ok(openaiPi?.suggestedModels?.some((m) => m.id.startsWith('openai/') && m.source === 'live'));
+
+      // 3. Multi-provider OAuth (openai-codex + kimi-coding) via LEAF_PI_BIN + OAR_PI_AGENT_DIR
+      const customAgentDir = path.join(tmp, 'custom-pi-agent');
+      fs.mkdirSync(customAgentDir, { recursive: true });
+      writeFile(
+        path.join(customAgentDir, 'auth.json'),
+        JSON.stringify({
+          'openai-codex': { type: 'oauth', access: 'tok-a', refresh: 'ref-a', expires: Date.now() + 3_600_000 },
+          'kimi-coding': { type: 'oauth', access: 'tok-b', refresh: 'ref-b', expires: Date.now() + 3_600_000 },
+        }),
+      );
+      const oauthScan = await scanCodingClisAsync({
+        homeDir: emptyHome,
+        env: {
+          HOME: emptyHome,
+          PATH: '',
+          LEAF_SCAN_SKIP_SYSTEM_DIRS: '1',
+          LEAF_PI_BIN: piWrapper,
+          OAR_PI_AGENT_DIR: customAgentDir,
+        },
+        platform: process.platform,
+        includeSystemDirs: false,
+      });
+      const oauthPi = oauthScan.find((c) => c.id === 'pi');
+      assert.equal(oauthPi?.found, true);
+      assert.equal(oauthPi?.authStatus, 'authenticated');
+      assert.ok(oauthPi?.suggestedModels?.some((m) => m.id.startsWith('openai-codex/') && m.source === 'live'));
+      assert.ok(oauthPi?.suggestedModels?.some((m) => m.id.startsWith('kimi-coding/') && m.source === 'live'));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

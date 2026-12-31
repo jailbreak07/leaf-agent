@@ -74,12 +74,12 @@ const CLI_AUTH_STATUS_STRATEGIES: Readonly<Record<CliAuthStrategyId, OfficialCli
     defaultTimeoutMs: 2_500,
   },
   pi: {
-    // Pi's auth command requires an explicit provider on stable releases.
-    // Keep this read-only check aligned with OAR's supported provider contract.
-    args: ['auth', 'check', '--provider', 'google-ai-ultra', '--json', '--no-refresh'],
-    displayCommand: 'pi auth check --provider google-ai-ultra --json --no-refresh',
-    jsonMode: true,
-    defaultTimeoutMs: 2_500,
+    // `pi --list-models` inspects Pi's own model runtime across all configured providers
+    // (OAuth or API key in ~/.pi/agent/auth.json, PI_CODING_AGENT_DIR, models.json, or ambient keys),
+    // matching Pi RPC `get_available_models` without hardcoding a single provider.
+    args: ['--list-models'],
+    displayCommand: 'pi --list-models',
+    defaultTimeoutMs: 5_000,
   },
 };
 
@@ -123,6 +123,39 @@ const AGY_MODEL_LIST_LINE_RE = /^[ \t]*(?:[a-z0-9][a-z0-9._:/-]{1,127}\t+\S|(?:g
 const AGY_TSV_MODEL_LINE_RE = /^[ \t]*([a-z0-9][a-z0-9._:/-]{1,127})\t+(.+?)[ \t]*$/i;
 const AGY_KNOWN_MODEL_LINE_RE = /^[ \t]*((?:gemini|claude|gpt)-[a-z0-9._:/-]+)(?:[ \t]+(.+?))?[ \t]*$/i;
 const AGY_HEADER_ID_RE = /^(?:id|model|models|name|slug|key)$/i;
+const PI_NO_MODELS_RE = /\bno\s+models\s+available\b/i;
+const PI_MODEL_TABLE_HEADER_RE = /^[ \t]*provider[ \t]+model(?:\s|$)/i;
+const PI_MODEL_TABLE_ROW_RE = /^[ \t]*([a-z0-9][a-z0-9._-]{0,63})[ \t]+([a-z0-9][a-z0-9._:/@-]{0,127})(?:[ \t]|$)/i;
+
+export function parsePiModelsOutput(rawStdout: string): PassiveCliModelOption[] {
+  const clean = stripAnsiEscapeSequences(typeof rawStdout === 'string' ? rawStdout : '');
+  if (!clean.trim() || PI_NO_MODELS_RE.test(clean)) return [];
+  const lines = clean.split(/\r?\n/);
+  const headerIdx = lines.findIndex((line) => PI_MODEL_TABLE_HEADER_RE.test(line));
+  if (headerIdx < 0) return [];
+  const out: PassiveCliModelOption[] = [];
+  const seen = new Set<string>();
+  for (let i = headerIdx + 1; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (!line.trim() || /^[ \t]*[-=─━]+[ \t]*$/.test(line)) continue;
+    const match = PI_MODEL_TABLE_ROW_RE.exec(line);
+    if (!match) continue;
+    const provider = match[1]!.trim();
+    const model = match[2]!.trim();
+    if (/^provider$/i.test(provider) && /^model$/i.test(model)) continue;
+    const id = sanitizeCliModelId(`${provider}/${model}`);
+    if (!id) continue;
+    const key = id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id,
+      source: 'live',
+    });
+    if (out.length >= 120) break;
+  }
+  return out;
+}
 
 export function parseAgyModelsOutput(rawStdout: string): PassiveCliModelOption[] {
   const clean = stripAnsiEscapeSequences(typeof rawStdout === 'string' ? rawStdout : '');
@@ -302,7 +335,7 @@ export function parseOfficialCliAuthStatusOutput(
     return 'unauthenticated';
   }
 
-  if (spec?.jsonMode) {
+  if (spec?.jsonMode || authStrategy === 'pi') {
     const trimmed = stdout.trim();
     if (trimmed.startsWith('{')) {
       try {
@@ -318,7 +351,7 @@ export function parseOfficialCliAuthStatusOutput(
           if (authStrategy === 'pi' && typeof rec.status === 'string') {
             const st = rec.status.trim().toLowerCase();
             if (st === 'ready') return 'authenticated';
-            if (st === 'not_ready' || st === 'unauthenticated') return 'unauthenticated';
+            if (st === 'not_ready' || st === 'unauthenticated' || st === 'invalid') return 'unauthenticated';
           }
           if (authStrategy === 'kimi' && output.exitCode === 0 && rec.providers && typeof rec.providers === 'object' && !Array.isArray(rec.providers)) {
             const providers = rec.providers as Record<string, unknown>;
@@ -332,6 +365,16 @@ export function parseOfficialCliAuthStatusOutput(
         // Fall through to text parser below
       }
     }
+  }
+
+  if (authStrategy === 'pi') {
+    if (PI_NO_MODELS_RE.test(combined)) {
+      return 'unauthenticated';
+    }
+    if (output.exitCode === 0 && (parsePiModelsOutput(stdout).length > 0 || POSITIVE_AUTH_STATUS_RE.test(combined))) {
+      return 'authenticated';
+    }
+    return 'unknown';
   }
 
   if (authStrategy === 'devin') {

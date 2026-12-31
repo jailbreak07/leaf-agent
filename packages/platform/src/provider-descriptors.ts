@@ -31,6 +31,7 @@ interface CodingCli {
   readonly label: string;
   readonly binaryName: string;
   readonly fallbackBinaryNames?: readonly string[];
+  readonly binEnvKeys: readonly string[];
   readonly companionIde?: 'antigravity';
   readonly scanOrder: number;
   readonly authStrategy: string;
@@ -50,7 +51,7 @@ interface CodingCli {
 // own priorities, including when a saved import has no explicit primary.
 const families = freezeCatalog([
   {
-    kind: 'cli', id: 'agy', label: 'Antigravity', binaryName: 'agy', companionIde: 'antigravity',
+    kind: 'cli', id: 'agy', label: 'Antigravity', binaryName: 'agy', binEnvKeys: ['LEAF_AGY_BIN', 'LEAF_DELEGATE_AGY_BIN'], companionIde: 'antigravity',
     scanOrder: 3, authStrategy: 'agy', loginArgs: ['acp', '--login'], runtimeMode: 'agy-cli', catalogId: 'cli-antigravity',
     driverOrder: 4, driverLabel: 'Antigravity CLI', executeAdapter: 'agy',
     sandboxModes: ['full_access'], supportsSessionResume: true,
@@ -64,7 +65,7 @@ const families = freezeCatalog([
     },
   },
   {
-    kind: 'cli', id: 'codex', label: 'Codex', binaryName: 'codex',
+    kind: 'cli', id: 'codex', label: 'Codex', binaryName: 'codex', binEnvKeys: ['LEAF_CODEX_BIN', 'LEAF_DELEGATE_CODEX_BIN'],
     scanOrder: 2, authStrategy: 'codex', loginArgs: ['login'], runtimeMode: 'codex-cli', catalogId: 'cli-codex',
     driverOrder: 2, driverLabel: 'Codex CLI', executeAdapter: 'codex',
     sandboxModes: ['read_only', 'workspace_write', 'full_access'], supportsSessionResume: true,
@@ -79,7 +80,7 @@ const families = freezeCatalog([
     },
   },
   {
-    kind: 'cli', id: 'claude', label: 'Claude Code', binaryName: 'claude',
+    kind: 'cli', id: 'claude', label: 'Claude Code', binaryName: 'claude', binEnvKeys: ['LEAF_CLAUDE_BIN', 'LEAF_DELEGATE_CLAUDE_BIN'],
     scanOrder: 1, authStrategy: 'claude', loginArgs: ['auth', 'login'], runtimeMode: 'claude-cli', catalogId: 'cli-claude-code',
     driverOrder: 1, driverLabel: 'Claude Code', executeAdapter: 'claude',
     sandboxModes: ['full_access'], supportsSessionResume: true,
@@ -91,7 +92,7 @@ const families = freezeCatalog([
     modelPrefixes: { claude: null, 'claude-cli': null, 'claude-code': null, 'oar-claude': 'oar-claude' },
   },
   {
-    kind: 'cli', id: 'opencode', label: 'OpenCode', binaryName: 'opencode',
+    kind: 'cli', id: 'opencode', label: 'OpenCode', binaryName: 'opencode', binEnvKeys: ['LEAF_OPENCODE_BIN', 'LEAF_DELEGATE_OPENCODE_BIN'],
     scanOrder: 4, authStrategy: 'opencode', loginArgs: ['auth', 'login'], runtimeMode: 'opencode', catalogId: 'cli-opencode',
     aliasesByInput: {
       codingCli: ['cli-opencode', 'opencode'],
@@ -101,7 +102,7 @@ const families = freezeCatalog([
     modelPrefixes: { opencode: null, 'opencode-acp': null, 'oar-opencode': 'oar-opencode' },
   },
   {
-    kind: 'cli', id: 'devin', label: 'Devin', binaryName: 'devin',
+    kind: 'cli', id: 'devin', label: 'Devin', binaryName: 'devin', binEnvKeys: ['LEAF_DEVIN_BIN', 'LEAF_DELEGATE_DEVIN_BIN', 'OAR_DEVIN_BIN'],
     scanOrder: 5, authStrategy: 'devin', loginArgs: ['auth', 'login'], runtimeMode: 'devin', catalogId: 'cli-devin',
     aliasesByInput: {
       codingCli: ['cli-devin', 'devin'],
@@ -113,7 +114,7 @@ const families = freezeCatalog([
     },
   },
   {
-    kind: 'cli', id: 'kimi', label: 'Kimi Code', binaryName: 'kimi', fallbackBinaryNames: ['kimi-code'],
+    kind: 'cli', id: 'kimi', label: 'Kimi Code', binaryName: 'kimi', fallbackBinaryNames: ['kimi-code'], binEnvKeys: ['LEAF_KIMI_BIN', 'LEAF_DELEGATE_KIMI_BIN', 'OAR_KIMI_BIN'],
     scanOrder: 6, authStrategy: 'kimi', loginArgs: ['login'], runtimeMode: 'kimi', catalogId: 'cli-kimi',
     aliasesByInput: {
       codingCli: ['cli-kimi', 'kimi', 'kimi-cli', 'kimi-code'],
@@ -123,8 +124,8 @@ const families = freezeCatalog([
     modelPrefixes: { kimi: null, 'kimi-cli': null, 'kimi-acp': null, 'kimi-oar': 'oar-kimi', 'oar-kimi': 'oar-kimi' },
   },
   {
-    kind: 'cli', id: 'pi', label: 'Pi CLI', binaryName: 'pi',
-    scanOrder: 7, authStrategy: 'pi', loginArgs: ['auth', 'login'], runtimeMode: 'pi', catalogId: 'cli-pi',
+    kind: 'cli', id: 'pi', label: 'Pi CLI', binaryName: 'pi', binEnvKeys: ['LEAF_PI_BIN', 'LEAF_DELEGATE_PI_BIN', 'OAR_PI_BIN'],
+    scanOrder: 7, authStrategy: 'pi', loginArgs: ['auth', 'login', '<provider>'], runtimeMode: 'pi', catalogId: 'cli-pi',
     aliasesByInput: {
       codingCli: ['cli-pi', 'pi', 'pi-cli'],
       turnRuntime: ['pi', 'pi-cli', 'pi-rpc', 'oar-pi'],

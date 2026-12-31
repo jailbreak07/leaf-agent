@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   cliCatalogIdToShortId,
   lookupBinaryOnPath,
+  resolveCodingCliBinaryPath,
   resolvePlatformScanEnv,
   type CanonicalCliCatalogId,
 } from '../../../../node/src/index.ts';
@@ -357,7 +358,7 @@ export function resolveCliOnboardingActionSpec(
 
   // action === 'login': strictly official CLI login subcommand
   const shortId = cliCatalogIdToShortId(cliId);
-  const binaryPath = lookupBinaryOnPath(shortId, scanEnv, platform);
+  const binaryPath = resolveCodingCliBinaryPath(shortId, scanEnv, platform);
   if (!binaryPath) {
     return {
       ok: false,
@@ -379,14 +380,15 @@ export function resolveCliOnboardingActionSpec(
     };
   }
 
-  // Pi CLI refuses plain non-PTY pipes (`pi auth login` requires a PTY plus an explicit
-  // provider such as `google-ai-ultra`, while general setups authenticate per-provider via
-  // interactive `pi` `/login` or provider API keys). Fail fast with explicit terminal guidance.
+  // Pi CLI refuses plain non-PTY pipes and requires an explicit `<provider>` argument
+  // (`pi auth login <provider>` such as `openai-codex`, `anthropic`, `google-ai-ultra`,
+  // `kimi-coding`, or interactive `pi` `/login` / provider API keys). Fail fast with
+  // explicit terminal guidance.
   if (cliId === 'cli-pi') {
     return {
       ok: false,
       error:
-        'Pi CLI 登录需要交互式终端（PTY）并选择或指定模型服务商（非终端管道会被 Pi 拒绝），暂不支持在后台无终端模式下直接运行。请在本机终端运行 `pi auth login google-ai-ultra`（或启动 `pi` 后执行 `/login` / 配置对应服务商 API Key），完成后返回点击「重新扫描」。',
+        'Pi CLI 登录需要交互式终端（PTY）并指定模型服务商（非终端管道会被 Pi 拒绝），暂不支持在后台无终端模式下直接运行。请在本机终端运行 `pi auth login <provider>`（如 `openai-codex`、`anthropic`、`google-ai-ultra`、`kimi-coding` 等，或启动 `pi` 后执行 `/login` / 配置对应服务商 API Key），完成后返回点击「重新扫描」。',
       fallbackCommand,
       reauthMode: 'terminal_command',
     };

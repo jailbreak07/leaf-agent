@@ -1534,9 +1534,10 @@ process.exit(0);
     });
     assert.equal(piSpec.ok, false);
     if (!piSpec.ok) {
-      assert.equal(piSpec.fallbackCommand, 'pi auth login');
+      assert.equal(piSpec.fallbackCommand, 'pi auth login <provider>');
       assert.equal(piSpec.reauthMode, 'terminal_command');
       assert.match(piSpec.error, /PTY|终端/);
+      assert.match(piSpec.error, /pi auth login <provider>/);
       assert.match(piSpec.error, /google-ai-ultra|\/login/);
     }
 
@@ -1558,7 +1559,7 @@ process.exit(0);
     assert.equal(piRunnerCalled, false, 'pi login must never spawn on plain non-PTY pipes');
     assert.equal(piJob.status, 'failed');
     assert.equal(piJob.reauthMode, 'terminal_command');
-    assert.equal(piJob.fallbackCommand, 'pi auth login');
+    assert.equal(piJob.fallbackCommand, 'pi auth login <provider>');
 
     // 2. Kimi login runs `kimi login` as device_auth and parses upstream device URL + code lines
     const kimiSpec = resolveCliOnboardingActionSpec('cli-kimi', 'login', {

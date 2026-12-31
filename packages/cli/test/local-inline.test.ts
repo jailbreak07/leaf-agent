@@ -449,7 +449,7 @@ describe('local inline stack startup, live-sync, and env hydration contracts', (
     assert.notEqual(inline.LEAF_ROOT_TOKEN, 'forbidden');
     assert.equal((await driver.probe({})).binPath, binary);
     const tools = await (await fetch(stack.ready.gateway.url + '/api/onboarding/local-tools')).json();
-    assert.ok(tools.codingClis.some((cli: { binaryPath: string }) => cli.binaryPath === fs.realpathSync(path.join(dir, 'codex'))));
+    assert.ok(tools.codingClis.some((cli: { binaryPath: string }) => cli.binaryPath === fs.realpathSync(binary)));
     await stack.stop();
     const done = Promise.withResolvers<void>();
     let first = true;

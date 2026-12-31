@@ -32,6 +32,7 @@ import {
   detectLocalCliAuthEnvVar,
   parseAgyModelsOutput,
   parseOfficialCliAuthStatusOutput,
+  parsePiModelsOutput,
   resolveCliAuthProbeTimeoutMs,
   summarizeCliProbeCrashStderr,
   type OfficialCliAuthCommandSpec,
@@ -244,6 +245,12 @@ function buildOfficialCliAuthProbeRequest(
       }
     } else if (!getEnvVar(probeEnv, 'HOME', opts.platform)?.trim()) {
       probeEnv.HOME = opts.homeDir;
+    }
+  }
+  if (cliId === 'pi') {
+    const oarPiAgentDir = getEnvVar(probeEnv, 'OAR_PI_AGENT_DIR', opts.platform)?.trim();
+    if (oarPiAgentDir && !getEnvVar(probeEnv, 'PI_CODING_AGENT_DIR', opts.platform)?.trim()) {
+      probeEnv.PI_CODING_AGENT_DIR = oarPiAgentDir;
     }
   }
   if (spec.extraEnv) {
@@ -488,7 +495,12 @@ export async function probeOfficialCliAuthStatusAsync(
         const account = stdout.split(/^Account:[ \t]*\r?$/m)[1]?.split(/\r?\n(?=\S)/)[0];
         plan = account?.match(/^[ \t]+Plan:[ \t]*(.+)$/m)?.[1]?.trim();
       }
-      const models = cliId === 'agy' ? parseAgyModelsOutput(stdout) : [];
+      const models =
+        cliId === 'agy'
+          ? parseAgyModelsOutput(stdout)
+          : cliId === 'pi'
+            ? parsePiModelsOutput(stdout)
+            : [];
       return {
         status: effectiveStatus, locator,
         ...(typeof plan === 'string' && /^[a-z][a-z0-9 _-]{0,39}$/i.test(plan) ? { subscriptionType: plan } : {}),

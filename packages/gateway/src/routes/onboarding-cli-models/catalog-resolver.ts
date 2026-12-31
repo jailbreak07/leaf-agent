@@ -5,7 +5,7 @@ import {
   computeBinaryFingerprint,
   getPassiveCliModelCatalog,
   invalidateCliProbeDiskCache,
-  lookupBinaryOnPath,
+  resolveCodingCliBinaryPath,
   resolvePlatformScanEnv,
   sanitizeCliModelId,
   writeCliProbeDiskCache,
@@ -92,7 +92,7 @@ export async function resolveCliModelsCatalog(opts: {
   const shortId = cliCatalogIdToShortId(opts.cliId);
   const scanEnv = resolvePlatformScanEnv(env, undefined, platform);
   const candidateBinaryPath =
-    opts.binaryPath?.trim() || lookupBinaryOnPath(shortId, scanEnv, platform) || null;
+    opts.binaryPath?.trim() || resolveCodingCliBinaryPath(shortId, scanEnv, platform) || null;
   const currentFingerprint = candidateBinaryPath
     ? computeBinaryFingerprint(candidateBinaryPath, { platform })
     : null;

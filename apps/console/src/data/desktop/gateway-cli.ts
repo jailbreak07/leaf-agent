@@ -462,7 +462,7 @@ export const CLI_LOGIN_COMMANDS: Readonly<Record<string, string>> = {
 	"cli-opencode": "opencode auth login",
 	"cli-devin": "devin auth login",
 	"cli-kimi": "kimi login",
-	"cli-pi": "pi auth login",
+	"cli-pi": "pi auth login <provider>",
 };
 
 export const CLI_DISPLAY_NAMES: Readonly<Record<string, string>> = {

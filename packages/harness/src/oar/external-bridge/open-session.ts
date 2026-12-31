@@ -78,6 +78,8 @@ export interface OpenExternalOarSessionParams {
   readonly capabilities: HarnessCapabilities;
   readonly options: HarnessOpenOptions;
   readonly bin?: string;
+  readonly defaultBin?: string;
+  readonly fallbackBinaryNames?: readonly string[];
   readonly baseArgs?: readonly string[];
   readonly version?: string;
   readonly defaultEnv?: NodeJS.ProcessEnv;
@@ -201,6 +203,32 @@ export async function openExternalOarSession(
       ));
     } else if (runtime.installation) {
       installation = await probeExternalOarInstallation(runtime, runtimeId, sanitizedEnv, probeOverlay, effectivePlatform);
+      if (installation.kind !== 'available' && params.fallbackBinaryNames?.length) {
+        const primaryBin = params.defaultBin?.trim() || runtimeId;
+        const primaryResolved = resolveExternalOarBin(primaryBin, {
+          env: sanitizedEnv,
+          platform: effectivePlatform,
+        });
+        if (!primaryResolved) {
+          for (const fallback of params.fallbackBinaryNames) {
+            const clean = fallback.trim();
+            if (!clean) continue;
+            const resolvedFallback = resolveExternalOarBin(clean, {
+              env: sanitizedEnv,
+              platform: effectivePlatform,
+            });
+            if (resolvedFallback) {
+              installation = {
+                kind: 'available',
+                via: 'executable',
+                command: resolvedFallback,
+                ...(params.version ? { version: params.version } : {}),
+              };
+              break;
+            }
+          }
+        }
+      }
       if (installation.kind !== 'available') {
         throw new Error(
           `[${driverId}] Runtime "${runtimeId}" is unavailable (${installation.kind}${installation.reason ? `: ${installation.reason}` : ''})`,

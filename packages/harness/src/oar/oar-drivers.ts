@@ -217,6 +217,7 @@ export interface OarRuntimeDriverOptions extends OarBaseDriverOptions {
   readonly runtimeId: string;
   readonly continuationKey?: string;
   readonly defaultBin?: string;
+  readonly fallbackBinaryNames?: readonly string[];
   readonly binEnvKeys?: readonly string[];
   readonly capabilities?: HarnessCapabilities;
   readonly modelPrefixes?: readonly string[];
@@ -264,6 +265,7 @@ export function oarDriverOptionsFromBinding(
     id: overrides.id ?? binding.id,
     continuationKey: binding.continuationKey,
     defaultBin: binding.installation?.defaultBin ?? binding.runtimeId,
+    ...(binding.installation?.fallbackBinaryNames ? { fallbackBinaryNames: binding.installation.fallbackBinaryNames } : {}),
     ...(binding.installation?.binEnvKeys ? { binEnvKeys: binding.installation.binEnvKeys } : {}),
     ...(binding.installation?.version && !overrides.version ? { version: binding.installation.version } : {}),
     capabilities: binding.capabilities ?? OAR_GENERIC_RUNTIME_CAPABILITIES,
@@ -338,6 +340,19 @@ export class OarRuntimeDriver implements HarnessDriver {
     return '';
   }
 
+  protected resolveFallbackBin(env: NodeJS.ProcessEnv): string | undefined {
+    const defaultBin = this.opts.defaultBin?.trim() || this.runtimeId;
+    if (lookPath(defaultBin, { env })) return undefined;
+    if (!this.opts.fallbackBinaryNames?.length) return undefined;
+    for (const fallback of this.opts.fallbackBinaryNames) {
+      const clean = fallback.trim();
+      if (!clean) continue;
+      const resolved = lookPath(clean, { env });
+      if (resolved) return resolved;
+    }
+    return undefined;
+  }
+
   private probeBinOnPath(bin: string, env: NodeJS.ProcessEnv): DriverInstallation {
     const resolved = lookPath(bin, { env });
     return {
@@ -346,6 +361,21 @@ export class OarRuntimeDriver implements HarnessDriver {
       available: resolved !== null,
       ...(resolved ? { binPath: resolved } : { missReason: 'not_on_path' }),
     };
+  }
+
+  private probeDefaultBinsOnPath(env: NodeJS.ProcessEnv): DriverInstallation {
+    const primary = this.probeBinOnPath(this.opts.defaultBin ?? this.runtimeId, env);
+    if (primary.available) return primary;
+    const fallbackBin = this.resolveFallbackBin(env);
+    if (fallbackBin) {
+      return {
+        driverId: this.id,
+        transport: this.transport,
+        available: true,
+        binPath: fallbackBin,
+      };
+    }
+    return primary;
   }
 
   async probe(env: NodeJS.ProcessEnv = process.env): Promise<DriverInstallation> {
@@ -379,12 +409,21 @@ export class OarRuntimeDriver implements HarnessDriver {
             ...(snap.version ? { version: snap.version } : {}),
           };
         }
+        const fallbackBin = this.resolveFallbackBin(merged);
+        if (fallbackBin) {
+          return {
+            driverId: this.id,
+            transport: this.transport,
+            available: true,
+            binPath: fallbackBin,
+          };
+        }
         return { driverId: this.id, transport: this.transport, available: false, missReason: 'not_on_path' };
       } catch {
         // Fall through to PATH lookup
       }
     }
-    return this.probeBinOnPath(this.opts.defaultBin ?? this.runtimeId, merged);
+    return this.probeDefaultBinsOnPath(merged);
   }
 
   capabilities(_installation: DriverInstallation): HarnessCapabilities {
@@ -414,6 +453,8 @@ export class OarRuntimeDriver implements HarnessDriver {
       capabilities: this.caps,
       options: mergedOptions,
       bin: explicitBin,
+      defaultBin: this.opts.defaultBin,
+      fallbackBinaryNames: this.opts.fallbackBinaryNames,
       baseArgs: this.opts.baseArgs,
       version: this.opts.version,
       defaultEnv: this.opts.defaultEnv,
@@ -516,6 +557,7 @@ export const OAR_KIMI_BINDING: OarProviderBinding = {
   modelPrefixes: ['kimi', 'kimi-cli', 'oar-kimi', 'kimi-acp', 'kimi-oar'],
   installation: {
     defaultBin: 'kimi',
+    fallbackBinaryNames: ['kimi-code'],
     binEnvKeys: ['LEAF_KIMI_BIN', 'LEAF_DELEGATE_KIMI_BIN', 'OAR_KIMI_BIN'],
   },
   capabilities: OAR_KIMI_CAPABILITIES,

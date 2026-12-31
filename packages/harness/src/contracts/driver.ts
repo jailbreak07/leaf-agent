@@ -308,6 +308,7 @@ export type ProviderProtocolId = 'oar' | 'stream-json' | 'http-sse' | 'in-proces
 /** Declarative binary / endpoint discovery metadata for a provider binding. */
 export interface ProviderInstallationSpec {
   readonly defaultBin?: string;
+  readonly fallbackBinaryNames?: readonly string[];
   readonly binEnvKeys?: readonly string[];
   readonly version?: string;
   readonly endpointUrl?: string;

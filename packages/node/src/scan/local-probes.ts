@@ -12,6 +12,7 @@ export {
   isInvalidCliAuthStatusOutput,
   parseAgyModelsOutput,
   parseOfficialCliAuthStatusOutput,
+  parsePiModelsOutput,
   resolveCliAuthProbeTimeoutMs,
   summarizeCliProbeCrashStderr,
 } from './local-probes/cli-auth-parser.ts';
@@ -22,6 +23,8 @@ export {
 } from './local-probes/cli-auth-probe.ts';
 
 export {
+  resolveCodingCliBinaryPath,
+  resolveExplicitCodingCliBinOverride,
   scanCodingClis,
   scanCodingClisAsync,
 } from './local-probes/coding-cli-scan.ts';

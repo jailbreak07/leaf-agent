@@ -91,6 +91,15 @@ describe('provider catalog', () => {
     }
     assert.deepEqual(listCliDescriptors('scan').filter(row => 'fallbackBinaryNames' in row)
       .map(row => [row.id, row.fallbackBinaryNames]), [['kimi', ['kimi-code']]]);
+    assert.deepEqual(listCliDescriptors('scan').map(row => [row.id, row.binEnvKeys[0]]), [
+      ['claude', 'LEAF_CLAUDE_BIN'],
+      ['codex', 'LEAF_CODEX_BIN'],
+      ['agy', 'LEAF_AGY_BIN'],
+      ['opencode', 'LEAF_OPENCODE_BIN'],
+      ['devin', 'LEAF_DEVIN_BIN'],
+      ['kimi', 'LEAF_KIMI_BIN'],
+      ['pi', 'LEAF_PI_BIN'],
+    ]);
     assert.deepEqual(listCliDescriptors('scan').filter(row => 'companionIde' in row)
       .map(row => [row.id, row.companionIde]), [['agy', 'antigravity']]);
     assert.deepEqual(listCliDescriptors('scan').map(row => [row.id, cliLoginCommand(row)]), [
@@ -100,7 +109,7 @@ describe('provider catalog', () => {
       ['opencode', 'opencode auth login'],
       ['devin', 'devin auth login'],
       ['kimi', 'kimi login'],
-      ['pi', 'pi auth login'],
+      ['pi', 'pi auth login <provider>'],
     ]);
   });
 
