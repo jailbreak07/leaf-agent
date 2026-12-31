@@ -213,6 +213,10 @@ export function resolveRefAction(refTarget: string, source: "markdown" | "route"
 	const trimmed = refTarget.trim();
 	if (!trimmed) return null;
 	if (ISSUE_REF_RE.test(trimmed)) return { kind: "issue", issueId: trimmed };
+	if (source === "route" && /\/api\/deliverables\/[^/?#]+\/\d+\/page(?:\/[^/?#]+)?(?:[?#]|$)/i.test(trimmed)) {
+		const path = decodeDeliverableApiPath(trimmed);
+		return { kind: "artifact", tab: buildPathTab(path, { format: inferFileArtifactKind(path) }) };
+	}
 	const noteMatch = NOTE_REF_RE.exec(trimmed), noteId = noteMatch?.[1] ?? noteMatch?.[2];
 	if (noteId) return { kind: "artifact", tab: { id: `record:${noteId}`, kind: "record", label: `笔记 ${noteId}`, recordId: noteId } };
 	const kind = classifyRefKind(trimmed);

@@ -465,6 +465,29 @@ function isSecretValue(rawVal: string, unquote = false, keyName?: string, quoteT
   return true;
 }
 
+// Deliverable HTML and JavaScript pass through this guard as text. An
+// unquoted value beside a secret-looking key is ambiguous there because it
+// may be a live JavaScript expression rather than a credential. Keep those
+// expressions intact. Quoted values still go through the normal high-entropy
+// checks, and plain unquoted environment assignments remain redactable.
+function isLikelyExecutableJsValue(
+  text: string,
+  keyIndex: number,
+  rawVal: string,
+  endIndex: number,
+  operator: string | undefined,
+): boolean {
+  const before = text.slice(Math.max(0, keyIndex - 96), keyIndex);
+  const after = text.slice(endIndex, endIndex + 8);
+  const declaration = /\b(?:const|let|var)\s+$/.test(before);
+  const objectProperty = operator?.includes(':') && /[,{]\s*$/.test(before) && /^[\s,}\]]/.test(after);
+  if (declaration || objectProperty) return true;
+  // Member access, calls, and indexing are unambiguous executable syntax.
+  // Do not classify ordinary credential punctuation here unless the source is
+  // already in a JavaScript declaration/property context above.
+  return /[()[\].]/.test(rawVal) && /[A-Za-z_$]/.test(rawVal);
+}
+
 function isNonSecretReferenceFlag(key: string): boolean {
   const words = splitKeyWords(key);
   return words.length >= 2 && NON_SECRET_FLAG_SUFFIXES.has(words[words.length - 1]!);
@@ -694,6 +717,7 @@ function scanSecretEnvAssignments(
     }
     if (isSpaceFlag && isBenignSpaceFlagToken(key, rawVal, escapedValQuote)) continue;
     keyRe.lastIndex = endIndex;
+    if (!effectiveValQuote && isLikelyExecutableJsValue(text, keyMatch.index, rawVal, endIndex, keyMatch[3])) continue;
     // A JS router may assign its current fragment to a variable named token.
     // Recognize complete reads only, never quoted values, bare identifiers or flags.
     if (key === 'token' && !keyMatch[1] && keyMatch[3]?.includes('=')) {
