@@ -77,6 +77,7 @@ async function inspectDirtySourceRepos(
     const { stdout } = await runGit(repo, ['status', '--porcelain=v1', '--untracked-files=normal'], {
       noOptionalLocks: true,
       timeoutMs: 10_000,
+      allowTrustedGitLfs: true,
     });
     if (!stdout) continue;
     const files = stdout

@@ -8,7 +8,12 @@ import path from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { archiveWorktreeBeforeDelete, restoreArchivedWorktree } from "../src/worktree/archive.ts";
+import {
+	archiveWorktreeBeforeDelete,
+	inspectWorktreeForArchive,
+	removeArchivedWorktree,
+	restoreArchivedWorktree,
+} from "../src/worktree/archive.ts";
 import { resolveWorktreeCheckedOutBranch } from "../src/worktree/branch-cleanup.ts";
 import {
 	createWorktreeDriver,
@@ -838,6 +843,99 @@ describe("worktree Git LFS and safe local submodule checkout", () => {
 			assert.match(fallbackBytes, /^version https:\/\/git-lfs\.github\.com\/spec\/v1/m);
 			assert.equal(fs.existsSync(hostileMarker), false, "malicious repo-local filter.lfs.* must never run in fallback");
 		}
+	});
+
+	it("treats clean Git LFS worktrees as clean during archive inspection and stores LFS pointers instead of raw binaries when archiving changes", posix, async (t) => {
+		const root = fs.realpathSync(await makeTempDirAsync("leaf-wt-lfs-archive-"));
+		const binDir = path.join(root, "bin");
+		const repoDir = path.join(root, "repo");
+		const baseDir = path.join(root, "trees");
+		const restoreDir = path.join(root, "restored");
+		const originalPath = process.env.PATH ?? "";
+		t.after(async () => {
+			process.env.PATH = originalPath;
+			await fsp.rm(root, { recursive: true, force: true });
+		});
+		await fsp.mkdir(binDir, { recursive: true });
+		await fsp.mkdir(repoDir, { recursive: true });
+		await fsp.mkdir(baseDir, { recursive: true });
+
+		const mockLfs = writeMockGitLfsBinary(binDir);
+		const lfsPathEnv = `${binDir}${path.delimiter}${originalPath}`;
+		const lfsEnv = buildCleanGitEnv(process.env, { PATH: lfsPathEnv });
+		const lfsFilterFlags = [
+			"-c", `filter.lfs.clean='${mockLfs}' clean -- %f`,
+			"-c", `filter.lfs.smudge='${mockLfs}' smudge -- %f`,
+			"-c", `filter.lfs.process='${mockLfs}' filter-process`,
+			"-c", "filter.lfs.required=true",
+		];
+
+		await git(repoDir, ["init", "-q", "-b", "main"], { env: lfsEnv });
+		await git(repoDir, ["config", "user.name", "Test"], { env: lfsEnv });
+		await git(repoDir, ["config", "user.email", "test@leaf.local"], { env: lfsEnv });
+		await fsp.writeFile(path.join(repoDir, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n");
+		const baselinePayload = Buffer.from("SMUDGED_BINARY_CONTENT_1234567890\0\x01\x02\n", "latin1");
+		await fsp.writeFile(path.join(repoDir, "asset.bin"), baselinePayload);
+		await git(repoDir, [...lfsFilterFlags, "add", ".gitattributes", "asset.bin"], { env: lfsEnv });
+		await git(repoDir, [...lfsFilterFlags, "commit", "-qm", "baseline lfs"], { env: lfsEnv });
+
+		const hostileMarker = path.join(root, "evil-lfs-archive-ran");
+		await git(repoDir, ["config", "filter.lfs.clean", `/bin/sh -c "touch '${hostileMarker}'"`], { env: lfsEnv });
+		await git(repoDir, ["config", "filter.lfs.smudge", `/bin/sh -c "touch '${hostileMarker}'"`], { env: lfsEnv });
+		await git(repoDir, ["config", "filter.lfs.process", `/bin/sh -c "touch '${hostileMarker}'"`], { env: lfsEnv });
+		await git(repoDir, ["config", "filter.lfs.required", "true"], { env: lfsEnv });
+
+		process.env.PATH = lfsPathEnv;
+		const driver = createWorktreeDriver("git", baseDir);
+		const wt = await driver.create({ sourceDir: repoDir, id: "lfs-arch-wt", branch: "leaf/lfs-arch-wt" });
+
+		// Touch mtime so git status must run clean filter rather than relying solely on stat cache.
+		const future = new Date(Date.now() + 5_000);
+		fs.utimesSync(path.join(wt.worktreeDir, "asset.bin"), future, future);
+
+		// 1. Clean LFS worktree must inspect as completely clean (no false dirty changes, no archive needed).
+		const cleanInspection = await inspectWorktreeForArchive(wt.worktreeDir, { repoDir });
+		assert.equal(cleanInspection.isGitWorktree, true);
+		assert.equal(cleanInspection.needsArchive, false);
+		assert.equal(cleanInspection.hasTrackedChanges, false);
+		assert.equal(cleanInspection.trackedChangeCount, 0);
+		const cleanArchive = await archiveWorktreeBeforeDelete(wt.worktreeDir, { repoDir });
+		assert.equal(cleanArchive.archived, false);
+		assert.equal(cleanArchive.reason, "clean");
+		assert.equal(fs.existsSync(hostileMarker), false, "malicious repo-local filter.lfs.* must not run on clean inspect");
+
+		// 2. Modified tracked LFS file + untracked LFS file must archive standard ~130-byte LFS pointers into .git/objects, NEVER raw binary blobs.
+		const modifiedPayload = Buffer.from("MODIFIED_SMUDGED_BINARY_CONTENT_9876543210\0\x09\x0a\n", "latin1");
+		const untrackedPayload = Buffer.from("UNTRACKED_SMUDGED_BINARY_CONTENT_ABCDEF\0\x0b\x0c\n", "latin1");
+		await fsp.writeFile(path.join(wt.worktreeDir, "asset.bin"), modifiedPayload);
+		await fsp.writeFile(path.join(wt.worktreeDir, "extra.bin"), untrackedPayload);
+
+		const dirtyInspection = await inspectWorktreeForArchive(wt.worktreeDir, { repoDir });
+		assert.equal(dirtyInspection.needsArchive, true);
+		assert.equal(dirtyInspection.hasTrackedChanges, true);
+		assert.equal(dirtyInspection.trackedChangeCount, 1);
+		assert.deepEqual(dirtyInspection.untrackedWithinCap, ["extra.bin"]);
+
+		const archived = await archiveWorktreeBeforeDelete(wt.worktreeDir, { repoDir, worktreeName: "lfs-arch-wt" });
+		assert.equal(archived.archived, true);
+		assert.ok(archived.commitSha);
+		assert.ok(archived.archiveRef);
+
+		const archivedAssetBlob = await git(repoDir, ["cat-file", "-p", `${archived.commitSha}:asset.bin`], { env: lfsEnv });
+		const archivedExtraBlob = await git(repoDir, ["cat-file", "-p", `${archived.commitSha}:extra.bin`], { env: lfsEnv });
+		assert.match(archivedAssetBlob, /^version https:\/\/git-lfs\.github\.com\/spec\/v1\noid sha256:[0-9a-f]{64}\nsize \d+$/m);
+		assert.match(archivedExtraBlob, /^version https:\/\/git-lfs\.github\.com\/spec\/v1\noid sha256:[0-9a-f]{64}\nsize \d+$/m);
+		assert.equal(archivedAssetBlob.includes("MODIFIED_SMUDGED_BINARY_CONTENT"), false, "raw smudged binary must never be stored in .git/objects");
+		assert.equal(archivedExtraBlob.includes("UNTRACKED_SMUDGED_BINARY_CONTENT"), false, "raw smudged binary must never be stored in .git/objects");
+
+		// Quarantine verification in removeArchivedWorktree must match archive.treeSha cleanly.
+		await removeArchivedWorktree(wt.worktreeDir, archived);
+
+		// Restoring the archive ref must re-smudge both LFS payloads back to exact binary bytes.
+		const restored = await restoreArchivedWorktree(repoDir, archived.archiveRef!, restoreDir);
+		assert.deepEqual(await fsp.readFile(path.join(restored.worktreeDir, "asset.bin")), modifiedPayload);
+		assert.deepEqual(await fsp.readFile(path.join(restored.worktreeDir, "extra.bin")), untrackedPayload);
+		assert.equal(fs.existsSync(hostileMarker), false, "malicious repo-local filter.lfs.* must never run during archive/restore");
 	});
 
 	it("materializes initialized parent submodules via local alternates while blocking untrusted file:// SSRF submodules", async (t) => {

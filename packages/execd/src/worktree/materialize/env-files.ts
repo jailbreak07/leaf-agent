@@ -2,7 +2,8 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { globPatternToRegex } from "../../../../platform/src/index.ts";
-import { runGit } from "../archive-inspect-git.ts";
+import { spawnGit } from "../archive-inspect-git.ts";
+import { buildCleanGitEnv } from "../git-lock.ts";
 import { isSensitiveWorktreeSegment } from "./sensitivity.ts";
 import { isGitIgnoredInSource, statEntry } from "./shared.ts";
 
@@ -80,12 +81,59 @@ async function copyRegularWorktreeFile(sourceDir: string, worktreeDir: string, r
 	}
 }
 
+async function isCopyableRegularWorktreeFile(
+	sourceDir: string,
+	worktreeDir: string,
+	relativePath: string,
+): Promise<string | null> {
+	const normalized = normalizeWorktreeRelativePath(relativePath);
+	if (!normalized || !(await hasSafeParentChain(sourceDir, normalized))) return null;
+	const sourcePath = path.join(sourceDir, ...normalized.split("/"));
+	const destinationPath = path.join(worktreeDir, ...normalized.split("/"));
+	const sourceStat = await statEntry(sourcePath);
+	if (!sourceStat || !sourceStat.isFile() || sourceStat.isSymbolicLink() || sourceStat.size > MAX_WORKTREE_INCLUDE_FILE_BYTES) {
+		return null;
+	}
+	if (await statEntry(destinationPath)) return null;
+	return normalized;
+}
+
+/**
+ * Evaluates Git ignore rules inside `worktreeDir` using the same effective ignore
+ * sources as a developer shell (`.gitignore`, `$GIT_COMMON_DIR/info/exclude`,
+ * repo/global `core.excludesFile`, and XDG `$HOME/.config/git/ignore`) without
+ * mutating `.git/config` or overriding `core.excludesFile`.
+ */
+async function findIgnoredPathsInWorktree(
+	worktreeDir: string,
+	relativePaths: readonly string[],
+): Promise<Set<string>> {
+	if (relativePaths.length === 0) return new Set();
+	try {
+		const checkIgnoreEnv = buildCleanGitEnv(process.env, {
+			noOptionalLocks: true,
+			overrides: { GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL },
+		});
+		const { stdout } = await spawnGit(worktreeDir, ["check-ignore", "-z", "--stdin"], {
+			stdin: Buffer.from(`${relativePaths.join("\0")}\0`),
+			safeDirectory: true,
+			noOptionalLocks: true,
+			env: checkIgnoreEnv,
+		});
+		return new Set(stdout.toString("utf8").split("\0").filter(Boolean));
+	} catch {
+		// Includes exit 1 (no matches). Fail closed so unignored files are never
+		// introduced as visible untracked changes in a linked worktree.
+		return new Set();
+	}
+}
+
 export async function copyAllowlistedEnvFiles(
 	sourceDir: string,
 	worktreeDir: string,
 	allowlist: readonly string[],
 ): Promise<string[]> {
-	const copied: string[] = [];
+	const candidates: string[] = [];
 	const seen = new Set<string>();
 
 	for (const rawName of allowlist) {
@@ -93,61 +141,23 @@ export async function copyAllowlistedEnvFiles(
 		const name = rawName.trim().replace(/\\/g, "/");
 		if (seen.has(name)) continue;
 		seen.add(name);
+		const normalized = await isCopyableRegularWorktreeFile(sourceDir, worktreeDir, name);
+		if (normalized) candidates.push(normalized);
+	}
+	if (candidates.length === 0) return [];
+
+	const isGitWorktree = Boolean(await statEntry(path.join(worktreeDir, ".git")));
+	const allowed = isGitWorktree
+		? await findIgnoredPathsInWorktree(worktreeDir, candidates)
+		: new Set(candidates);
+
+	const copied: string[] = [];
+	for (const name of candidates) {
+		if (!allowed.has(name)) continue;
 		if (await copyRegularWorktreeFile(sourceDir, worktreeDir, name)) copied.push(name);
 	}
 
 	return copied;
-}
-
-/**
- * Keep materialized local configuration out of the linked worktree's status
- * without touching the source checkout's shared info/exclude. Linked
- * worktrees have a private gitdir, so its info/exclude is the only safe place
- * to record these paths.
- */
-export async function excludeMaterializedEnvFiles(worktreeDir: string, relativePaths: readonly string[]): Promise<void> {
-	if (relativePaths.length === 0 || !(await statEntry(path.join(worktreeDir, ".git")))) return;
-	let gitDir: string;
-	try {
-		const result = await runGit(worktreeDir, ["rev-parse", "--git-dir"], {
-			safeDirectory: true,
-			noOptionalLocks: true,
-		});
-		gitDir = result.stdout.trim();
-		if (!gitDir) return;
-		if (!path.isAbsolute(gitDir)) gitDir = path.resolve(worktreeDir, gitDir);
-	} catch {
-		return;
-	}
-	const infoDir = path.join(gitDir, "info");
-	const excludePath = path.join(infoDir, "leaf-materialized-exclude");
-	await fsp.mkdir(infoDir, { recursive: true });
-	let existing = "";
-	try {
-		const st = await fsp.lstat(excludePath);
-		if (!st.isFile() || st.isSymbolicLink()) return;
-		existing = await fsp.readFile(excludePath, "utf8");
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
-	}
-	const known = new Set(existing.split(/\r?\n/).map(line => line.trim()).filter(Boolean));
-	const additions = relativePaths
-		.map(value => `/${value.replace(/\\/g, "/").replace(/^\/+/, "")}`)
-		.filter(value => !known.has(value));
-	if (additions.length === 0) return;
-	const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
-	await fsp.appendFile(excludePath, `${prefix}# Leaf materialized local environment files\n${additions.join("\n")}\n`, "utf8");
-	// Git resolves info/exclude through the common directory for linked
-	// worktrees. Point this worktree's config at the private file instead of
-	// appending to the shared exclude.
-	await runGit(worktreeDir, ["config", "extensions.worktreeConfig", "true"], {
-		safeDirectory: true,
-		noOptionalLocks: true,
-	});
-	await runGit(worktreeDir, ["config", "--worktree", "core.excludesFile", excludePath], {
-		safeDirectory: true,
-		noOptionalLocks: true,
-	});
 }
 
 export async function discoverEnvFiles(sourceDir: string, signal?: AbortSignal): Promise<string[]> {

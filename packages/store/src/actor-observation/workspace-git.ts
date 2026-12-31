@@ -10,7 +10,7 @@ import {
 import type { ActorWorkspaceObservation, WorkspaceGitProbeResult } from './types.ts';
 
 const GIT_STATUS_ARGS = ['status', '--porcelain'] as const;
-const GIT_STATUS_OPTIONS = { timeoutMs: 1_500, maxBytes: 2 * 1024 * 1024 };
+const GIT_STATUS_OPTIONS = { timeoutMs: 1_500, maxBytes: 2 * 1024 * 1024, allowTrustedGitLfs: true };
 const ASYNC_GIT_STATUS_TTL_MS = 3_000;
 const asyncGitStatusCache = new Map<string, { expiresAt: number; result: WorkspaceGitProbeResult }>();
 const asyncGitStatusInflight = new Map<string, Promise<WorkspaceGitProbeResult>>();

@@ -6,7 +6,6 @@ import {
 	copyAllowlistedEnvFiles,
 	copyWorktreeIncludeFiles,
 	discoverEnvFiles,
-	excludeMaterializedEnvFiles,
 } from "./env-files.ts";
 import {
 	areEcosystemLockfilesMatched,
@@ -114,7 +113,7 @@ async function ignoredDirectories(worktree: string, paths: string[]): Promise<Se
 }
 
 async function sourceMatchesCheckout(source: string, oid: string, signal?: AbortSignal): Promise<boolean> {
-	const opts = { noOptionalLocks: true, safeDirectory: true, signal };
+	const opts = { noOptionalLocks: true, safeDirectory: true, signal, allowTrustedGitLfs: true };
 	try {
 		const diff = await runGit(source, ["diff", "--quiet", "--no-ext-diff", oid, "--"], opts);
 		// Untracked files are intentionally ignored here. A dirty developer checkout
@@ -141,7 +140,6 @@ export async function materializeWorktreeDependencies(
 		...(await discoverEnvFiles(sourceDir, signal)),
 	];
 	const envFilesCopied = await copyAllowlistedEnvFiles(sourceDir, worktreeDir, envAllowlist);
-	await excludeMaterializedEnvFiles(worktreeDir, envFilesCopied);
 	envFilesCopied.push(...await copyWorktreeIncludeFiles(sourceDir, worktreeDir, signal));
 	const report: WorktreeMaterializationReport = {
 		cowSupported: false, cowKind: "none", envFilesCopied, nodeModulesStrategy: "skipped_missing",

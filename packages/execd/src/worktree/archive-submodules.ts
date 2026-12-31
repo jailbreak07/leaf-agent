@@ -91,7 +91,7 @@ async function inspectGitlinks(root: string, gitDir: string, options: ProbeOptio
 		await inspectGitlinks(child, childGit, options);
 		const status = await spawnGit(child, [
 			"status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty",
-		], childProbe);
+		], { ...childProbe, allowTrustedGitLfs: true });
 		if (status.stdout.length || status.stderr.length) {
 			throw new Error(`submodule "${child}" has changes, untracked files or unreadable paths`);
 		}

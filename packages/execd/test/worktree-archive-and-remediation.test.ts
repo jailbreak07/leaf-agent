@@ -521,9 +521,10 @@ describe("Worktree CoW materialization, soft-archive, safe removal & git locking
 			await fsp.writeFile(path.join(repoDir, ".env.unignored"), "LOCAL_ONLY=1\n");
 			await fsp.symlink(path.join(repoDir, ".env.production"), path.join(repoDir, ".env.test"));
 
+			const repoConfigBefore = await fsp.readFile(path.join(repoDir, ".git", "config"), "utf8");
 			const driver = createWorktreeDriver("git", baseDir);
 
-			// (a) Non-CoW filesystem (e.g. ext4 / Windows NTFS): shallow dependencies, allowlisted .env copied, offline hint returned
+			// (a) Non-CoW filesystem (e.g. ext4 / Windows NTFS): shallow dependencies, ignored .env copied, offline hint returned
 			const nonCowHandle = await driver.create({
 				sourceDir: repoDir,
 				id: "wt-non-cow",
@@ -533,14 +534,15 @@ describe("Worktree CoW materialization, soft-archive, safe removal & git locking
 			assert.ok((await fsp.lstat(path.join(nonCowHandle.worktreeDir, "node_modules"))).isDirectory());
 			assert.equal(nonCowHandle.materialization?.nodeModulesStrategy, "shallow");
 			assert.equal(nonCowHandle.materialization?.offlineInstallHint, "pnpm install --offline --frozen-lockfile");
-			assert.deepEqual(nonCowHandle.materialization?.envFilesCopied, [".env", ".env.local", ".env.production", ".env.unignored"]);
+			assert.deepEqual(nonCowHandle.materialization?.envFilesCopied, [".env", ".env.local", ".env.production"]);
 			assert.equal(await fsp.readFile(path.join(nonCowHandle.worktreeDir, ".env"), "utf8"), "APP_MODE=dev\n");
 			assert.equal(await fsp.readFile(path.join(nonCowHandle.worktreeDir, ".env.production"), "utf8"), "PROD_SECRET=never-copy\n");
-			assert.equal(await fsp.readFile(path.join(nonCowHandle.worktreeDir, ".env.unignored"), "utf8"), "LOCAL_ONLY=1\n");
+			assert.equal(fs.existsSync(path.join(nonCowHandle.worktreeDir, ".env.unignored")), false, "unignored .env files must not be copied as dirty untracked files");
 			const cleanStatus = await execFile("git", ["-C", nonCowHandle.worktreeDir, "status", "--porcelain"]);
-			assert.equal(cleanStatus.stdout, "", "materialized local env files must be private to this worktree's exclude");
+			assert.equal(cleanStatus.stdout, "", "worktree status must stay clean without mutating git config");
 			const sourceStatus = await execFile("git", ["-C", repoDir, "status", "--porcelain"]);
 			assert.match(sourceStatus.stdout, /\.env\.unignored/);
+			assert.equal(await fsp.readFile(path.join(repoDir, ".git", "config"), "utf8"), repoConfigBefore, "shared .git/config must remain untouched");
 			assert.equal(fs.existsSync(path.join(nonCowHandle.worktreeDir, ".env.test")), false, "symlinked .env must not be copied");
 
 			// (b) CoW-capable Linux (Btrfs/XFS): runs `cp -a --reflink=always --` for lockfile-matched node_modules
@@ -759,6 +761,118 @@ describe("Worktree CoW materialization, soft-archive, safe removal & git locking
 			// Clean up restored worktree
 			await driver.cleanup(restored.worktreeDir, { skipArchive: true });
 		} finally {
+			await fsp.rm(tmp, { recursive: true, force: true });
+		}
+	});
+
+	it("preserves global and repo gitignore rules without mutating .git/config when materializing .env files", async () => {
+		const tmp = await makeTempDir("leaf-env-global-ignore-");
+		const origHome = process.env.HOME;
+		const origXdg = process.env.XDG_CONFIG_HOME;
+		const origGitConfigGlobal = process.env.GIT_CONFIG_GLOBAL;
+		try {
+			const fakeHome = path.join(tmp, "home");
+			const xdgGitDir = path.join(fakeHome, ".config", "git");
+			await fsp.mkdir(xdgGitDir, { recursive: true });
+			await fsp.writeFile(
+				path.join(xdgGitDir, "ignore"),
+				".DS_Store\n*.my-global-ignore\n.env.global\n",
+				"utf8",
+			);
+
+			process.env.HOME = fakeHome;
+			delete process.env.XDG_CONFIG_HOME;
+			delete process.env.GIT_CONFIG_GLOBAL;
+
+			const repoDir = path.join(tmp, "repo");
+			const baseDir = path.join(tmp, "worktrees");
+			await initRepo(repoDir);
+			await fsp.writeFile(path.join(repoDir, ".env"), "APP_MODE=dev\n");
+			await fsp.writeFile(path.join(repoDir, ".env.global"), "GLOBAL_IGNORED=1\n");
+			await fsp.writeFile(path.join(repoDir, ".env.unignored"), "NOT_IGNORED=1\n");
+
+			const repoConfigPath = path.join(repoDir, ".git", "config");
+			const repoExcludePath = path.join(repoDir, ".git", "info", "exclude");
+			const configBefore = await fsp.readFile(repoConfigPath, "utf8");
+			const excludeBefore = await fsp.readFile(repoExcludePath, "utf8");
+			assert.doesNotMatch(configBefore, /worktreeConfig/i);
+
+			const driver = createWorktreeDriver("git", baseDir);
+			const handle = await driver.create({
+				sourceDir: repoDir,
+				id: "wt-global-ignore",
+				probeCow: async () => ({ supported: false, kind: "none", sameDevice: true }),
+			});
+
+			// Ignored .env (repo .gitignore) and .env.global ($HOME/.config/git/ignore) are materialized; unignored .env.unignored is skipped.
+			assert.deepEqual(handle.materialization?.envFilesCopied?.sort(), [".env", ".env.global"]);
+			assert.equal(await fsp.readFile(path.join(handle.worktreeDir, ".env"), "utf8"), "APP_MODE=dev\n");
+			assert.equal(await fsp.readFile(path.join(handle.worktreeDir, ".env.global"), "utf8"), "GLOBAL_IGNORED=1\n");
+			assert.equal(fs.existsSync(path.join(handle.worktreeDir, ".env.unignored")), false);
+
+			// Global ~/.config/git/ignore patterns remain active inside the linked worktree.
+			await fsp.writeFile(path.join(handle.worktreeDir, ".DS_Store"), "finder\n");
+			await fsp.writeFile(path.join(handle.worktreeDir, "notes.my-global-ignore"), "scratch\n");
+			const userEnv = { ...process.env, HOME: fakeHome };
+			delete userEnv.XDG_CONFIG_HOME;
+			delete userEnv.GIT_CONFIG_GLOBAL;
+			const wtStatus = await execFile("git", ["-C", handle.worktreeDir, "status", "--short"], { env: userEnv });
+			assert.equal(wtStatus.stdout, "", "global ~/.config/git/ignore rules must remain effective in linked worktrees");
+
+			// Shared .git/config and .git/info/exclude must be byte-for-byte unchanged, and no worktree config.worktree created.
+			assert.equal(await fsp.readFile(repoConfigPath, "utf8"), configBefore);
+			assert.equal(await fsp.readFile(repoExcludePath, "utf8"), excludeBefore);
+			const wtGitDir = (await execFile("git", ["-C", handle.worktreeDir, "rev-parse", "--git-dir"], { env: userEnv })).stdout.trim();
+			assert.equal(fs.existsSync(path.join(wtGitDir, "config.worktree")), false);
+			assert.equal(fs.existsSync(path.join(wtGitDir, "info", "leaf-materialized-exclude")), false);
+
+			await driver.cleanup(handle.worktreeDir, { skipArchive: true });
+			assert.equal(await fsp.readFile(repoConfigPath, "utf8"), configBefore);
+
+			// Also verify explicit user ~/.gitconfig core.excludesFile (~/.gitignore_global) is preserved and honored.
+			const userGlobalIgnore = path.join(fakeHome, ".gitignore_global");
+			await fsp.writeFile(userGlobalIgnore, "*.user-global-ignore\n.env.user-global\n", "utf8");
+			await fsp.writeFile(
+				path.join(fakeHome, ".gitconfig"),
+				`[core]\n\texcludesFile = ${userGlobalIgnore}\n`,
+				"utf8",
+			);
+			await fsp.writeFile(path.join(repoDir, ".env.user-global"), "USER_GLOBAL=1\n");
+
+			const handle2 = await driver.create({
+				sourceDir: repoDir,
+				id: "wt-user-excludesfile",
+				probeCow: async () => ({ supported: false, kind: "none", sameDevice: true }),
+			});
+			assert.deepEqual(handle2.materialization?.envFilesCopied?.sort(), [".env", ".env.user-global"]);
+			await fsp.writeFile(path.join(handle2.worktreeDir, "editor.user-global-ignore"), "swap\n");
+			const wt2Status = await execFile("git", ["-C", handle2.worktreeDir, "status", "--short"], { env: userEnv });
+			assert.equal(wt2Status.stdout, "", "user ~/.gitconfig core.excludesFile must remain effective in linked worktrees");
+			assert.equal(await fsp.readFile(repoConfigPath, "utf8"), configBefore);
+			await driver.cleanup(handle2.worktreeDir, { skipArchive: true });
+
+			// Also verify repo-level core.excludesFile is preserved without being shadowed.
+			const repoCustomIgnore = path.join(tmp, "repo-custom.ignore");
+			await fsp.writeFile(repoCustomIgnore, "*.repo-custom-ignore\n", "utf8");
+			await execFile("git", ["-C", repoDir, "config", "core.excludesFile", repoCustomIgnore], { env: userEnv });
+			const configWithRepoExcludes = await fsp.readFile(repoConfigPath, "utf8");
+			const handle3 = await driver.create({
+				sourceDir: repoDir,
+				id: "wt-repo-excludesfile",
+				probeCow: async () => ({ supported: false, kind: "none", sameDevice: true }),
+			});
+			await fsp.writeFile(path.join(handle3.worktreeDir, "local.repo-custom-ignore"), "ignored\n");
+			const wt3Status = await execFile("git", ["-C", handle3.worktreeDir, "status", "--short"], { env: userEnv });
+			assert.equal(wt3Status.stdout, "", "repo-level core.excludesFile must remain effective in linked worktrees");
+			assert.equal(await fsp.readFile(repoConfigPath, "utf8"), configWithRepoExcludes);
+			await driver.cleanup(handle3.worktreeDir, { skipArchive: true });
+		} finally {
+			if (origHome === undefined) delete process.env.HOME;
+			else process.env.HOME = origHome;
+			if (origXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+			else process.env.XDG_CONFIG_HOME = origXdg;
+			if (origGitConfigGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+			else process.env.GIT_CONFIG_GLOBAL = origGitConfigGlobal;
 			await fsp.rm(tmp, { recursive: true, force: true });
 		}
 	});

@@ -335,7 +335,7 @@ export async function handleIssueDiff(r: RouteRequest, issueIdParam: string): Pr
             sensitiveHiddenCount: snapshot.committedSensitiveHiddenCount,
           };
         }
-        return applyReviewLocally(locked.verified, { allowSensitive: confirmSensitive });
+        return applyReviewLocally(locked.verified, { allowSensitive: confirmSensitive, env: ctx.env ?? process.env });
       }).catch(() => ({ ok: false as const, reason: push ? 'push' as const : 'constraint' as const }));
       if (outcome.ok) {
         sendJson(res, 200, outcome);

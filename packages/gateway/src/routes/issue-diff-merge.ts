@@ -552,9 +552,10 @@ export type ApplyLocalResult =
 /** Apply a reviewed commit range into the main checkout without creating a commit. */
 export async function applyReviewLocally(
   review: Pick<VerifiedWorktreeTarget, 'repoTopLevel' | 'repoCommonDir' | 'base' | 'head' | 'target' | 'targetHead'>,
-  opts: { allowSensitive?: boolean } = {},
+  opts: { allowSensitive?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): Promise<ApplyLocalResult> {
   const { repoTopLevel: repo, repoCommonDir, base, head, target, targetHead } = review;
+  const lfsEnv = opts.env ?? process.env;
   if (repoCommonDir !== path.join(repo, '.git') || !OID.test(base) || !OID.test(head) || base === head ||
       !OID.test(targetHead)) return { ok: false, reason: 'invalid' };
   const initialCheckout = await resolveCheckedOutForApply(repo, target, targetHead, base);
@@ -595,7 +596,7 @@ export async function applyReviewLocally(
   // through git apply, which would silently ignore their working trees.
   const patch = await runSafeGit(repo, [
     'diff', '--binary', '--ignore-submodules=all', '--src-prefix=a/', '--dst-prefix=b/', ...range,
-  ], { timeoutMs: 30_000, maxBytes: GIT_SYNC_MAX_PATCH_BYTES, neutralizeDrivers: true });
+  ], { timeoutMs: 30_000, maxBytes: GIT_SYNC_MAX_PATCH_BYTES, neutralizeDrivers: true, allowTrustedGitLfs: true, lfsEnv });
   if (!patch.ok || patch.truncatedBytes || patch.truncatedLines) return { ok: false, reason: 'constraint' };
   if (!patch.stdout.length) return { ok: false, reason: 'invalid' };
   try {
@@ -610,7 +611,7 @@ export async function applyReviewLocally(
     await fs.promises.writeFile(patchFile, patch.stdout, { mode: 0o600 });
     const apply = (...flags: string[]) => runSafeGit(repo, [
       '-c', 'apply.ignoreWhitespace=no', 'apply', ...flags, '--binary', '--whitespace=nowarn', '--', patchFile,
-    ], { timeoutMs: 30_000, neutralizeDrivers: true });
+    ], { timeoutMs: 30_000, neutralizeDrivers: true, allowTrustedGitLfs: true, lfsEnv });
     // Check the index independently. A file removed from the index may still
     // exist as an untracked file that a plain working-tree apply would edit.
     if (!(await apply('--check', '--cached')).ok || !(await apply('--check')).ok) {

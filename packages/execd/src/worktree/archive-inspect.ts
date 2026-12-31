@@ -3,7 +3,9 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import {
+	buildTrustedGitLfsConfigArgs,
 	checkCommitMergedIntoRepoTargets,
+	repoUsesGitLfsSync,
 	type WorktreeGitRunner,
 	type WorktreeGitStdinRunner,
 } from "../../../platform/src/index.ts";
@@ -72,6 +74,9 @@ function readOrphanedPseudoRefSync(filePath: string): boolean {
 
 function hasPendingTrackedChangesSync(worktreeDir: string): boolean {
 	try {
+		const extraConfigArgs = repoUsesGitLfsSync(worktreeDir)
+			? buildTrustedGitLfsConfigArgs(process.platform, process.env)
+			: [];
 		const stdout = execFileSync(
 			"git",
 			[
@@ -80,6 +85,7 @@ function hasPendingTrackedChangesSync(worktreeDir: string): boolean {
 				], {
 					noOptionalLocks: true,
 					safeDirectory: true,
+					extraConfigArgs,
 				}),
 			],
 			{
@@ -156,6 +162,7 @@ export async function recoverOrphanedGitPseudoRefs(
 			noOptionalLocks: true,
 			safeDirectory: true,
 			timeoutMs: options.timeoutMs,
+			allowTrustedGitLfs: true,
 		});
 		if (splitBufferByNul(stdout).some(entry => entry.length >= 3 && entry.subarray(0, 2).toString("ascii") !== "  ")) return [];
 	} catch {
@@ -193,6 +200,7 @@ export async function recoverOrphanedGitPseudoRefs(
 			noOptionalLocks: true,
 			safeDirectory: true,
 			timeoutMs: options.timeoutMs,
+			allowTrustedGitLfs: true,
 		});
 		if (splitBufferByNul(stdout).some(entry => entry.length >= 3 && entry.subarray(0, 2).toString("ascii") !== "  ")) return [];
 	} catch {
@@ -492,6 +500,7 @@ export async function inspectGitWorktree(
 			noOptionalLocks: true,
 			safeDirectory: true,
 			timeoutMs: options.timeoutMs,
+			allowTrustedGitLfs: true,
 		},
 	);
 

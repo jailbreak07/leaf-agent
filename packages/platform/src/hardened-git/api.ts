@@ -24,7 +24,13 @@ function failedGitRun(timedOut = false): SafeGitRunResult {
 export function runHardenedGitSync(
   cwd: string,
   args: readonly string[],
-  opts: { timeoutMs?: number; maxBytes?: number; neutralizeDrivers?: boolean } = {},
+  opts: {
+    timeoutMs?: number;
+    maxBytes?: number;
+    neutralizeDrivers?: boolean;
+    allowTrustedGitLfs?: boolean;
+    lfsEnv?: NodeJS.ProcessEnv;
+  } = {},
 ): SafeGitRunResult {
   const deadline = performance.now() + (opts.timeoutMs ?? HARDENED_GIT_DEFAULT_TIMEOUT_MS);
   const run = (cmd: readonly string[], maxBuffer: number, extraConfigArgs: string[] = []): SafeGitRunResult => {
@@ -49,7 +55,14 @@ export function runHardenedGitSync(
     const probe = run(GIT_DRIVER_CONFIG_QUERY_ARGS, 256 * 1024);
     const neutralized = parseDriverConfigResult(probe);
     if (!neutralized.safeToRun) return failedGitRun(probe.timedOut);
-    extraConfigArgs = neutralized.configArgs;
+    if (opts.allowTrustedGitLfs && repoUsesGitLfsSync(cwd)) {
+      const trustedLfsArgs = buildTrustedGitLfsConfigArgs(process.platform, opts.lfsEnv ?? process.env);
+      extraConfigArgs = trustedLfsArgs.length > 0
+        ? [...neutralized.configArgs, ...trustedLfsArgs]
+        : neutralized.configArgs;
+    } else {
+      extraConfigArgs = neutralized.configArgs;
+    }
   }
   return run(args, opts.maxBytes ?? HARDENED_GIT_DEFAULT_MAX_BYTES, extraConfigArgs);
 }

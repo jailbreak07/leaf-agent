@@ -428,6 +428,100 @@ exit 1
     assert.equal(fs.existsSync(evilLfsMarker), false, 'malicious repo-local filter.lfs.clean must never execute on merge');
   });
 
+  it('applies Git LFS review changes locally via apply_local without false conflicts while blocking malicious filter.lfs config', posix, async (t) => {
+    const authPassphrase = 'lfs-apply-local-pass';
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-diff-lfs-apply-')));
+    const binDir = path.join(tmp, 'bin');
+    const originalPath = process.env.PATH ?? '';
+    fs.mkdirSync(binDir, { recursive: true });
+    t.after(() => {
+      process.env.PATH = originalPath;
+      clearHardenedGitCache();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    });
+
+    const mockLfs = writeMockGitLfs(binDir);
+    const lfsPathEnv = `${binDir}${path.delimiter}${originalPath}`;
+    process.env.PATH = lfsPathEnv;
+
+    const stack = await startGatewayStack({
+      prefix: 'leaf-gw-lfs-apply-',
+      createWorkDir: true,
+      gatewayOptions: (paths) => ({
+        requireAuth: true,
+        authPassphrase,
+        workFileRoots: [paths.dir],
+        env: { ...process.env, PATH: lfsPathEnv, LEAF_WORKTREE_BASE_DIR: path.join(paths.dir, 'worktrees') },
+      }),
+      seed(db) {
+        seedDefaultActors(db);
+        db.raw.exec(
+          "INSERT INTO issues (id, num, title, body, status, created_at, updated_at) VALUES ('I704', 704, 'LFS apply local', '', 'doing', 1, 1)",
+        );
+      },
+    });
+    t.after(() => stack.cleanup());
+
+    const repo = fs.realpathSync(stack.workDir);
+    const wtBase = path.join(fs.realpathSync(stack.dir), 'worktrees');
+    fs.mkdirSync(wtBase, { recursive: true });
+    const lfsFilterFlags = [
+      '-c', `filter.lfs.clean='${mockLfs}' clean -- %f`,
+      '-c', `filter.lfs.smudge='${mockLfs}' smudge -- %f`,
+      '-c', `filter.lfs.process='${mockLfs}' filter-process`,
+      '-c', 'filter.lfs.required=true',
+    ];
+    runGitSync(repo, ['init', '-q', '-b', 'main']);
+    runGitSync(repo, ['config', 'user.name', 'LFS Dev']);
+    runGitSync(repo, ['config', 'user.email', 'lfs@example.org']);
+    fs.writeFileSync(path.join(repo, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n');
+    const baselineBytes = Buffer.from('APPLY_LOCAL_LFS_V1\0\x01\x02\n', 'latin1');
+    fs.writeFileSync(path.join(repo, 'existing.bin'), baselineBytes);
+    runGitSync(repo, [...lfsFilterFlags, 'add', '.gitattributes', 'existing.bin']);
+    runGitSync(repo, [...lfsFilterFlags, 'commit', '-qm', 'baseline lfs']);
+
+    const evilLfsMarker = path.join(tmp, 'evil-lfs-apply-ran');
+    runGitSync(repo, ['config', 'filter.lfs.clean', `/bin/sh -c "touch '${evilLfsMarker}'"`]);
+    runGitSync(repo, ['config', 'filter.lfs.smudge', `/bin/sh -c "touch '${evilLfsMarker}'"`]);
+    runGitSync(repo, ['config', 'filter.lfs.process', `/bin/sh -c "touch '${evilLfsMarker}'"`]);
+    runGitSync(repo, ['config', 'filter.lfs.required', 'true']);
+
+    const branch = 'leaf/del-sim-w1/head';
+    const wtHandle = await createWorktreeDriver('git', wtBase).create({
+      sourceDir: repo,
+      id: 'wt-lfs-apply',
+      branch,
+    });
+    const wt = wtHandle.worktreeDir;
+
+    const updatedBytes = Buffer.from('APPLY_LOCAL_LFS_V2\0\x05\x06\n', 'latin1');
+    const addedBytes = Buffer.from('APPLY_LOCAL_LFS_NEW\0\x07\x08\n', 'latin1');
+    fs.writeFileSync(path.join(wt, 'existing.bin'), updatedBytes);
+    fs.writeFileSync(path.join(wt, 'new-asset.bin'), addedBytes);
+    runGitSync(wt, [...lfsFilterFlags, 'add', 'existing.bin', 'new-asset.bin']);
+    runGitSync(wt, [...lfsFilterFlags, 'commit', '-qm', 'update and add lfs files']);
+
+    stack.db.raw.prepare("UPDATE actors SET issue_id='I704', status='idle', workspace_json=? WHERE id='del-sim-w1'").run(
+      JSON.stringify({ kind: 'worktree', id: 'wt-lfs-apply', root: wt, repo, branch, writeScope: ['.'] }),
+    );
+
+    const headers = { Authorization: `Bearer ${authPassphrase}` };
+    const listRes = await fetchJson<{ reviews: Array<{ id: string }> }>(`${stack.baseUrl}/api/issues/I704/diff`, { headers });
+    assert.equal(listRes.status, 200);
+    const reviewId = listRes.body.reviews[0]!.id;
+
+    const applyRes = await fetch(`${stack.baseUrl}/api/issues/I704/diff?review=${reviewId}`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'apply_local' }),
+    });
+    assert.equal(applyRes.status, 200, await applyRes.clone().text());
+    assert.deepEqual(await applyRes.json(), { ok: true });
+    assert.deepEqual(fs.readFileSync(path.join(repo, 'existing.bin')), updatedBytes);
+    assert.deepEqual(fs.readFileSync(path.join(repo, 'new-asset.bin')), addedBytes);
+    assert.equal(fs.existsSync(evilLfsMarker), false, 'malicious repo-local filter.lfs.* must never execute on apply_local');
+  });
+
   it('merges unrelated branches with 25,000 untracked files in unignored_out/ while still blocking overlapping untracked clobber', async (t) => {
     const authPassphrase = 'huge-untracked-pass';
     const stack = await startGatewayStack({

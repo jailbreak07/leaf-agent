@@ -319,6 +319,7 @@ async function snapshotTrees(
 					env: indexEnv,
 					stdin: joinNulTerminated(safeAddBuffers),
 					timeoutMs: options.timeoutMs,
+					allowTrustedGitLfs: true,
 				},
 			);
 		}

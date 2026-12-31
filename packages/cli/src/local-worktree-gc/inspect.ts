@@ -80,13 +80,14 @@ export async function runCleanGit(
   cwd: string,
   args: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
-  opts: { noOptionalLocks?: boolean; timeoutMs?: number } = {},
+  opts: { noOptionalLocks?: boolean; timeoutMs?: number; allowTrustedGitLfs?: boolean } = {},
 ): Promise<{ stdout: string; stderr: string }> {
   return runGit(cwd, args, {
     safeDirectory: true,
     noOptionalLocks: opts.noOptionalLocks,
     env: buildCleanGitEnv(env, { noOptionalLocks: opts.noOptionalLocks }),
     timeoutMs: opts.timeoutMs ?? GIT_TIMEOUT_MS,
+    allowTrustedGitLfs: opts.allowTrustedGitLfs,
   });
 }
 
@@ -204,7 +205,12 @@ export async function inspectWorktreeChanges(
   let branch: string | null = null;
 
   try {
-    const statusRes = await gitNoLocks(realWt, ['status', '--porcelain=v1', '--untracked-files=normal']);
+    const statusRes = await runCleanGit(
+      realWt,
+      ['status', '--porcelain=v1', '--untracked-files=normal'],
+      env,
+      { noOptionalLocks: true, allowTrustedGitLfs: true },
+    );
     hasDirtyChanges = statusRes.stdout.trim().length > 0;
   } catch (err) {
     return makeInspection(realWt, {
