@@ -312,7 +312,8 @@ export async function closeHostExecutorResources(deps: {
   workerLifecycle: PersistentWorkerLifecycleManager;
   activeToolExecutors: Set<ActorToolExecutor>;
   execdClient: ExecdClient | undefined;
-  piExecd: Promise<{ close: () => Promise<void> }> | undefined;
+  piExecd: Promise<{ close: (deadline?: number) => Promise<void> }> | undefined;
+  shutdownDeadline?: number;
   client: BoundaryClient;
   store: ReadOnlyLocalStore;
 }): Promise<void> {
@@ -323,7 +324,7 @@ export async function closeHostExecutorResources(deps: {
     trackedExecutors.map((ex) => (ex.forceClose ? ex.forceClose() : (ex.close?.() ?? Promise.resolve()))),
   );
   await deps.execdClient?.close().catch(() => {});
-  await deps.piExecd?.then((server) => server.close()).catch(() => {});
+  await deps.piExecd?.then((server) => server.close(deps.shutdownDeadline)).catch(() => {});
   await deps.client.close().catch(() => {});
   deps.store.close();
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import { PassThrough } from 'node:stream';
@@ -7,6 +7,7 @@ import { finished } from 'node:stream/promises';
 import { describe, it } from 'node:test';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { scrubLiveLeafEnv } from '../../platform/src/index.ts';
 import * as runtime from '../bin/leaf-oar-launcher-runtime.mjs';
 import {
@@ -138,6 +139,43 @@ for (const [name, { wireLineSplitter, filterAcpInboundLine, filterAcpOutboundLin
       const text = '{"id":1,"method":"session/update","text":"terminal/create"}';
       assert.deepEqual(filterAcpInboundLine(text, policy), { forwardLine: text });
     });
+  });
+}
+
+for (const standalone of [true, false]) {
+  it(`delivers Pi EOF while OAR still holds stdin open (${standalone ? 'ESM' : 'TypeScript'})`, async (t) => {
+    const ctrl = await createLauncherControlDir({
+      spec: {
+        targetBin: process.execPath,
+        prefixArgs: ['-e', `
+          process.stdin.on('data', chunk => process.stdout.write(chunk));
+          process.stdin.on('end', () => process.stdout.write('EOF'));
+        `],
+        relayPiStdin: true,
+      },
+    });
+    t.after(() => ctrl.cleanup());
+    const launcher = standalone ? ctrl.launcherPath : fileURLToPath(new URL('../src/oar/envelope-launcher.ts', import.meta.url));
+    const child = spawn(process.execPath, [launcher], {
+      env: {
+        ...scrubLiveLeafEnv(process.env),
+        [LEAF_OAR_ENVELOPE_SPEC_ENV]: ctrl.specPath,
+        OAR_PI_RPC_DIRECTORY: ctrl.dirPath,
+      },
+      stdio: ['pipe', 'pipe', 'pipe', process.platform === 'win32' ? 'overlapped' : 'pipe'],
+      timeout: 15_000,
+    });
+    let output = '';
+    let stderr = '';
+    child.stderr!.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+    child.stdout!.setEncoding('utf8').on('data', chunk => {
+      output += chunk;
+      if (output === 'prompt') fs.writeFileSync(ctrl.specPath + '.eof', '');
+    });
+    child.stdin!.write('prompt');
+    const [code, signal] = await once(child, 'close');
+    assert.equal(code, 0, `launcher exited with ${signal}: ${stderr}`);
+    assert.equal(output, 'promptEOF');
   });
 }
 

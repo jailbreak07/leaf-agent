@@ -383,7 +383,7 @@ export class HostTurnExecutor {
     }
   }
 
-  async close(): Promise<void> {
+  async close(shutdownDeadline?: number): Promise<void> {
     if (this.closed) return;
     this.closed = true;
     this.closeAbort.abort(createExecutorClosedError());
@@ -400,7 +400,7 @@ export class HostTurnExecutor {
     this.unsubscribeClientDisconnect?.();
     this.unsubscribeClientDisconnect = undefined;
     await closeHostExecutorResources({
-      workerLifecycle: this.workerLifecycle, activeToolExecutors: this.activeToolExecutors,
+      workerLifecycle: this.workerLifecycle, activeToolExecutors: this.activeToolExecutors, shutdownDeadline,
       execdClient: this.execdClient, piExecd: this.piExecd, client: this.client, store: this.store,
     });
   }

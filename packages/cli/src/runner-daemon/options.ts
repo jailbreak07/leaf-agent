@@ -86,7 +86,8 @@ export interface RunningRunnerLoop {
   setDispatchPaused(paused: boolean, reason?: string): void;
   isDispatchPaused(): boolean;
   recycleRuntimeSlot(slotId: string, cli?: string): Promise<number>;
-  stop(reason?: string): Promise<void>;
+  /** Optional monotonic deadline (performance.now()) for inline cleanup. */
+  stop(reason?: string, deadline?: number): Promise<void>;
 }
 
 function parseNonNegInt(raw: string | undefined, fallback: number): number {

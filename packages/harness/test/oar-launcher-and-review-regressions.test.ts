@@ -100,6 +100,37 @@ describe('OAR external bridge & launcher adversarial review regressions ([B1]-[B
     });
   });
 
+  it('waits for Pi launcher exit before OAR disposal and reaps a stalled launcher on the same timer', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    for (const stalled of [false, true]) {
+      const calls: string[] = [];
+      let exit!: () => void;
+      const spi = adaptExternalOarSession('oar-pi', OAR_PI_CAPABILITIES, {
+        id: 'pi-launcher',
+        async prompt() { throw new Error('unexpected prompt'); },
+        async queue() { throw new Error('unexpected queue'); },
+        async abort() { throw new Error('unexpected abort'); },
+        rawEvents(observer) {
+          exit = () => observer({ kind: 'response', body: { kind: 'exited', code: 0 } });
+          return () => {};
+        },
+        async dispose() { calls.push('dispose'); },
+      }, {
+        requestLauncherEof() { calls.push('eof'); },
+        disposeTimeoutMs: 100,
+        onDisposeTimeout() { calls.push('reap'); },
+      });
+      const closed = spi.dispose();
+      await Promise.resolve();
+      t.mock.timers.tick(99);
+      assert.deepEqual(calls, ['eof']);
+      if (stalled) t.mock.timers.tick(1);
+      else exit();
+      await closed;
+      assert.deepEqual(calls, stalled ? ['eof', 'reap', 'dispose'] : ['eof', 'dispose']);
+    }
+  });
+
   it('forwards PNG artifacts through the native oar-pi RPC adapter', async () => {
     const pngPath = path.join(os.tmpdir(), `leaf-oar-pi-image-${process.pid}.png`);
     fs.writeFileSync(pngPath, Buffer.from([137, 80, 78, 71]));

@@ -222,15 +222,20 @@ async function bootStack(
       return stopPromise;
     }
     stopping = true;
+    // A 5s inline stop allows 4s for drain/abort and 250ms more for runner
+    // cleanup. Leave the rest for gateway shutdown and the WAL checkpoint.
+    const runnerDeadline = performance.now() + config.shutdownTimeoutMs -
+      Math.min(750, Math.floor(config.shutdownTimeoutMs * 0.15));
     dispatchGate?.stopSettingsWatcher();
     discovery.abort();
     stopPromise = (async () => {
       writeInlineLog('lifecycle', `inline runtime stopping (${signal})`);
+      let gcIdle: Promise<unknown> | undefined;
       if (worktreeGcCoordinator) {
         worktreeGcCoordinator.stop();
         const gcWaitMs = Math.min(1_500, Math.max(100, Math.floor(config.shutdownTimeoutMs * 0.15)));
         let gcTimer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([
+        gcIdle = Promise.race([
           worktreeGcCoordinator.whenIdle().catch(() => {}),
           new Promise<void>((resolve) => {
             gcTimer = setTimeout(resolve, gcWaitMs);
@@ -246,9 +251,11 @@ async function bootStack(
       // (/ws/node & Console SSE) remains open, then close Gateway/Bridge, and finally Kernel (WAL checkpoint).
       await runnerStarting?.catch(() => {});
       if (runner) {
-        await runner.stop(signal).catch(() => {});
+        await runner.stop(signal, runnerDeadline).catch(() => {});
         runner = null;
       }
+      // GC uses the kernel directly, so it can finish during runner drain.
+      await gcIdle;
       if (gateway) {
         await gateway.close().catch(() => {});
         gateway = null;

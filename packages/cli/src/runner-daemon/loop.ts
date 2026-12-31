@@ -127,6 +127,7 @@ export async function startRunnerLoop(opts: RunnerLoopOptions): Promise<RunningR
   const { applyHotReloadedPolicy, syncPolicyWatchTimer, syncRunnerHello } = signals;
 
   let drainNotice: Promise<void> | undefined;
+  let shutdownDeadline: number | undefined;
   const drainHooks: DrainOptions = {
     drainGraceMs,
     abortGraceMs,
@@ -366,6 +367,7 @@ export async function startRunnerLoop(opts: RunnerLoopOptions): Promise<RunningR
       if (slots.state === 'running') slots.beginDrain('loop_exit', drainHooks);
       drainSummary = await slots.awaitDrain(drainHooks);
       const sidecarIdleBudgetMs = Math.min(
+        shutdownDeadline === undefined ? Infinity : Math.max(0, shutdownDeadline - performance.now()),
         1_500,
         Math.max(50, Math.floor((drainGraceMs + abortGraceMs) * 0.15)),
       );
@@ -386,7 +388,7 @@ export async function startRunnerLoop(opts: RunnerLoopOptions): Promise<RunningR
       signals.unsubscribe();
       unsubscribeDisconnect();
       signals.unsubscribeRuntimeState?.();
-      await host.close();
+      await host.close(shutdownDeadline);
       emit({
         event: 'runner.stopped', ts: Date.now(), runnerId, pid: process.pid,
         drainedCleanly: drainSummary.drainedCleanly,
@@ -429,7 +431,8 @@ export async function startRunnerLoop(opts: RunnerLoopOptions): Promise<RunningR
       });
       return hibernated.length;
     },
-    async stop(reason = 'SIGTERM'): Promise<void> {
+    async stop(reason = 'SIGTERM', deadline?: number): Promise<void> {
+      shutdownDeadline ??= deadline;
       requestStop(reason);
       await loopDone;
     },

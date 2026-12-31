@@ -5,7 +5,7 @@ import fsp from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
 import { IDLE_PSI_ENV, IDLE_PSI_PATHS } from "../../../scripts/run-tests.mjs";
@@ -689,7 +689,12 @@ describe("execd/daemon + client", () => {
 		}
 	});
 
-	it("R62-3: force-SIGKILLs detached active delegate process groups and closes ctxProxy socket after shutdown drain timeout", async (t) => {
+	it("R62-3: force-SIGKILLs detached active delegate process groups and closes ctxProxy socket after shutdown drain timeout",
+		(t) => checkStubbornDelegateShutdown(t, false));
+	it("limits the private daemon's RPC drain to the time left by its inline host",
+		(t) => checkStubbornDelegateShutdown(t, true));
+
+	async function checkStubbornDelegateShutdown(t: TestContext, inline: boolean) {
 		if (process.platform === "win32") {
 			t.skip("[PLATFORM_ONLY] POSIX detached process group SIGKILL shutdown test");
 			return;
@@ -732,7 +737,7 @@ describe("execd/daemon + client", () => {
 			admissionOptions: IDLE_PSI_PATHS,
 			socketPath: sockPath,
 			sandboxMode: "local",
-			shutdownDrainTimeoutMs: 120,
+			shutdownDrainTimeoutMs: inline ? 5_000 : 120,
 			log: (entry) => logs.push(entry),
 		});
 		await daemon.start();
@@ -787,8 +792,10 @@ describe("execd/daemon + client", () => {
 			assert.ok(recorded.ctxProxySock, "expected daemon ctxProxy socket path in child env");
 			assert.equal(fs.existsSync(recorded.ctxProxySock), true);
 
-			// Trigger shutdown: delegate ignores SIGTERM and killGraceMs (5s) exceeds shutdownDrainTimeoutMs (120ms).
-			await daemon.close("SIGTERM");
+			// In both cases the daemon has 120ms to drain a delegate that ignores SIGTERM.
+			const started = performance.now();
+			await daemon.close("SIGTERM", inline ? started + 120 : undefined);
+			assert.ok(performance.now() - started < 2_000, "shutdown waited for a fresh five-second timeout");
 			await runPromise;
 
 			// Allow brief kernel reap window after SIGKILL.
@@ -817,7 +824,7 @@ describe("execd/daemon + client", () => {
 			await new Promise<void>((resolve) => dummyKernel.close(() => resolve()));
 			await fsp.rm(tmp, { recursive: true, force: true });
 		}
-	});
+	}
 
 	// --- Consolidated from p0-wave3-execd-hotfixes.test.ts ---
 	async function waitForActiveBash(daemon: ReturnType<typeof createExecdDaemon>, worktree: string) {

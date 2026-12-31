@@ -45,9 +45,9 @@ export async function startBundledPiExecd(host: {
       const client = createExecdClient({ socketPath: daemon.socketPath, authToken, env });
       return {
         client,
-        async close() {
+        async close(deadline?: number) {
           await client.close().catch(() => {});
-          await daemon.close();
+          await daemon.close('shutdown', deadline);
           await rm(dir, { recursive: true, force: true });
         },
       };

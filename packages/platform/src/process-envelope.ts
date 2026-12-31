@@ -372,8 +372,10 @@ export class ProcessEnvelope {
     drainTimeoutMs: number,
   ): Promise<EnvelopeTeardownReport> {
     const startedAt = Date.now();
+    // Never acquire an identity from a PID after exit. It could already
+    // belong to another process. The Windows sweep checks for reuse itself.
     const rootIdentity = this.rootIdentity ?? (
-      process.platform === 'win32' && this.pid
+      process.platform === 'win32' && reason !== 'child-exit' && this.pid
         ? (await queryWindowsProcesses(undefined, this.pid))?.find((identity) => identity.pid === this.pid) ?? null
         : null
     );

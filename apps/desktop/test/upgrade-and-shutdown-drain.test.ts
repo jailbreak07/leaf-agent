@@ -11,7 +11,12 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadLeafUpConfig } from '../../../packages/cli/src/config.ts';
 import { startLocalInlineStack } from '../../../packages/cli/src/local-inline.ts';
-import { probeKernelSocket, scrubLiveLeafEnv } from '../../../packages/platform/src/index.ts';
+import {
+  isProcessAlive,
+  OAR_LAUNCHER_CTRL_DIR_PREFIX,
+  probeKernelSocket,
+  scrubLiveLeafEnv,
+} from '../../../packages/platform/src/index.ts';
 import { KernelClient } from '../../../packages/kernel/src/index.ts';
 import {
   DesktopIpcClient,
@@ -655,6 +660,15 @@ describe('Tauri local-inline shutdown budget', () => {
     db.close();
     assert.ok(running, 'the root turn must be running at shutdown');
 
+    // Capture both sides of the live envelope before its private directory is removed.
+    const pids = fs.readdirSync(root)
+      .filter(name => name.startsWith(OAR_LAUNCHER_CTRL_DIR_PREFIX))
+      .flatMap(name => {
+        const { launcherPid, pid } = JSON.parse(fs.readFileSync(path.join(root, name, 'meta.json'), 'utf8'));
+        return [launcherPid, pid] as number[];
+      });
+    assert.ok(pids.length >= 2 && pids.every(isProcessAlive), 'expected a live Pi launcher and child');
+
     const shutdownStartedAt = performance.now();
     // Release the pipe handle after flushing, as the Tauri host does by dropping ChildStdin.
     const stdin = child.stdin;
@@ -681,7 +695,8 @@ describe('Tauri local-inline shutdown budget', () => {
     assert.equal(exit.code, 0);
     // The 5s budget reserves 1s for teardown and 1.5s for abort after the drain.
     assert.ok(elapsedMs >= 2_500 - 20, `shutdown skipped the drain window (${elapsedMs}ms)`);
-    assert.ok(elapsedMs < hostBudgetMs, `shutdown took ${elapsedMs}ms, over ${hostBudgetMs}ms host budget`);
+    assert.ok(elapsedMs < inlineBudgetMs, `shutdown took ${elapsedMs}ms, over ${inlineBudgetMs}ms inline budget`);
+    assert.deepEqual(pids.filter(isProcessAlive), [], 'Pi launcher or child survived inline shutdown');
 
     assert.equal(fs.existsSync(path.join(dataDir, 'run', 'local-inline.json')), false);
     assert.equal(await probeKernelSocket(ready!.kernel!.socketPath!), 'missing');

@@ -71,6 +71,7 @@ export interface EnvelopeLaunchSpec {
   readonly prefixArgs: readonly string[];
   readonly cwd?: string;
   readonly metaPath?: string;
+  readonly relayPiStdin?: boolean;
   readonly hostTmpDir?: string;
   readonly graceMs?: number;
   readonly bwrapReadOnly?: BwrapReadOnlySpec;

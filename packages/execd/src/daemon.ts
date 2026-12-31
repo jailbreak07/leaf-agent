@@ -274,15 +274,15 @@ export class ExecdDaemon {
 		});
 	}
 
-	close(reason = "shutdown"): Promise<void> {
+	close(reason = "shutdown", deadline?: number): Promise<void> {
 		if (this.closePromise) return this.closePromise;
-		this.closePromise = this.performClose(reason).finally(() => {
+		this.closePromise = this.performClose(reason, deadline).finally(() => {
 			this.closePromise = null;
 		});
 		return this.closePromise;
 	}
 
-	private async performClose(reason: string): Promise<void> {
+	private async performClose(reason: string, deadline?: number): Promise<void> {
 		this.closing = true;
 		if (this.startingPromise) {
 			await this.startingPromise.catch(() => {});
@@ -308,7 +308,9 @@ export class ExecdDaemon {
 			hadServer,
 			hadOwnership,
 			startedAt: this.startedAt,
-			shutdownDrainTimeoutMs: this.shutdownDrainTimeoutMs,
+			// A co-located runner has already spent part of its shutdown budget.
+			shutdownDrainTimeoutMs: deadline === undefined ? this.shutdownDrainTimeoutMs
+				: Math.min(this.shutdownDrainTimeoutMs, Math.max(0, deadline - performance.now())),
 			ownsAdmission: this.ownsAdmission,
 			ownsBashAdmission: this.ownsBashAdmission,
 			admission: this.admission,

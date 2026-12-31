@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { isolateWorkerInstanceEnv, readEnvVar, resolveWindowsDirectLaunch } from '../../../../platform/src/index.ts';
 import {
   UnsupportedOptionError,
@@ -242,6 +243,7 @@ export async function openExternalOarSession(
     const launcherKillGraceMs = specGraceMs + LAUNCHER_KILL_GRACE_MARGIN_MS;
     let finalInstallation: Record<string, unknown> = { ...installation };
     let metaPath: string | null = null;
+    let requestLauncherEof: (() => void) | undefined;
     let alreadySandboxed = false;
 
     const isReadOnlyOrPlan = effectiveSandboxMode === 'read_only';
@@ -313,12 +315,14 @@ export async function openExternalOarSession(
       });
       alreadySandboxed = sandbox.alreadySandboxed;
       const { bwrapReadOnly, acpFilter, seatbeltSandboxExecBin, seatbeltWritablePaths, seatbeltOptions } = sandbox;
+      const relayPiStdin = effectivePlatform === 'win32' && Boolean(options.bundledPi);
       const ctrl = await createLauncherControlDir({
         spec: {
           targetBin,
           prefixArgs,
           cwd: launchCwd,
           graceMs: specGraceMs,
+          ...(relayPiStdin ? { relayPiStdin } : {}),
           ...(bwrapReadOnly ? { bwrapReadOnly } : {}),
           ...(acpFilter ? { acpFilter } : {}),
         },
@@ -328,6 +332,9 @@ export async function openExternalOarSession(
       });
       cleanups.push(() => ctrl.cleanup());
       metaPath = ctrl.metaPath;
+      if (relayPiStdin) {
+        requestLauncherEof = () => fs.writeFileSync(ctrl.specPath + '.eof', '', { flag: 'wx', mode: 0o600 });
+      }
       sanitizedEnv[LEAF_OAR_ENVELOPE_SPEC_ENV] = ctrl.specPath;
       sanitizedEnv[LEAF_OAR_NODE_BIN_ENV] = process.execPath;
       sanitizedEnv[LEAF_OAR_LAUNCHER_PATH_ENV] = ctrl.launcherPath;
@@ -479,6 +486,7 @@ export async function openExternalOarSession(
     return adaptExternalOarSession(driverId, capabilities, oarSession, {
       resumed: Boolean(options.sessionId && !options.fork),
       onDispose: runCleanups,
+      requestLauncherEof,
       onDisposeTimeout: () => terminateInFlightLauncherFromMeta(metaPath, 0, launcherKillGraceMs),
       scrubber,
       disposeTimeoutMs: params.cancelGraceMs

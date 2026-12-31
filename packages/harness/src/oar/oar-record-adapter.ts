@@ -188,6 +188,7 @@ class OpenTimeRecordStream {
 export interface AdaptExternalOarSessionOptions {
   readonly resumed?: boolean;
   readonly onDispose?: () => Promise<void> | void;
+  readonly requestLauncherEof?: () => void;
   readonly onDisposeTimeout?: () => Promise<void> | void;
   readonly scrubber?: SecretScrubber;
   readonly disposeTimeoutMs?: number;
@@ -270,6 +271,7 @@ export function adaptExternalOarSession(
   let cachedPid: number | null = null;
   let spawnNotified = false;
   let rootExitedEmitted = false;
+  const launcherExit = opts?.requestLauncherEof ? Promise.withResolvers<void>() : undefined;
 
   const checkSpawnMeta = (): EnvelopeLaunchMeta | null => {
     const meta = opts?.readMeta?.() ?? null;
@@ -408,6 +410,7 @@ export function adaptExternalOarSession(
             activeBgTasks.clear();
             mapper.onRootExited();
             rootExitedEmitted = true;
+            launcherExit?.resolve();
           }
           const exitCode = typeof body.code === 'number' ? body.code : null;
           const reason = typeof body.reason === 'string' && body.reason.trim() ? scrubText(body.reason) : undefined;
@@ -492,7 +495,21 @@ export function adaptExternalOarSession(
     async dispose(): Promise<void> {
       activeBgTasks.clear();
       const timeoutMs = Math.max(1, opts?.disposeTimeoutMs ?? DEFAULT_EXTERNAL_OAR_DISPOSE_TIMEOUT_MS);
-      const disposePromise = Promise.resolve().then(() => oarSession.dispose());
+      // A Windows Pi launcher owns the Job Object or verified fallback sweep.
+      // Let it deliver EOF and reap the tree before OAR disposes the exited
+      // session. Otherwise OAR takes two extra serial WMI snapshots around EOF.
+      // Use the same disposal timer and verified timeout reaper for both stages.
+      const disposePromise = Promise.resolve().then(async () => {
+        if (launcherExit && opts?.requestLauncherEof && !rootExitedEmitted) {
+          try {
+            opts.requestLauncherEof();
+            await launcherExit.promise;
+          } catch {
+            // A missing control directory still permits OAR's normal stop.
+          }
+        }
+        await oarSession.dispose();
+      });
       disposePromise.catch(() => {});
       let timer: ReturnType<typeof setTimeout> | null = null;
       let timedOut = false;
@@ -512,6 +529,8 @@ export function adaptExternalOarSession(
         }
       } finally {
         if (timer) clearTimeout(timer);
+        // Always release OAR's resources, even if the reaper saw no exit event.
+        launcherExit?.resolve();
         unsub();
         if (!rootExitedEmitted) {
           rootExitedEmitted = true;

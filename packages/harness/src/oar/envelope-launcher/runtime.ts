@@ -264,12 +264,13 @@ export async function runLauncher(): Promise<void> {
   );
 
   const extraFd3 = hasOarRpcPipe(process.env);
+  const relayPiStdin = extraFd3 && spec.relayPiStdin;
   const useAcpFilter = Boolean(
     spec.acpFilter && (spec.acpFilter.disableHostTerminal || spec.acpFilter.cancelPermissions),
   );
   const stdio: ProcessEnvelopeOptions['stdio'] = useAcpFilter
     ? (extraFd3 ? ['pipe', 'pipe', 'inherit', 3] : ['pipe', 'pipe', 'inherit'])
-    : (extraFd3 ? ['inherit', 'inherit', 'inherit', 3] : 'inherit');
+    : (extraFd3 ? [relayPiStdin ? 'pipe' : 'inherit', 'inherit', 'inherit', 3] : 'inherit');
 
   const envelope = new ProcessEnvelope({
     bin: spawnBin,
@@ -322,7 +323,27 @@ export async function runLauncher(): Promise<void> {
   process.on('SIGINT', onStopSignal);
   process.on('SIGHUP', onStopSignal);
 
+  // OAR keeps its stdin open during process discovery. Relay only the
+  // controlled Pi RPC input so the host can deliver EOF independently.
+  const piInput = relayPiStdin && !useAcpFilter ? envelope.child.stdin : null;
+  const endPiInput = () => {
+    if (piInput && !piInput.writableEnded && fs.existsSync(specPath + '.eof')) {
+      process.stdin.unpipe(piInput);
+      piInput.end();
+    }
+  };
+  if (piInput) {
+    piInput.on('error', () => {});
+    process.stdin.pipe(piInput);
+    try {
+      fs.watch(path.dirname(specPath), { persistent: false }, endPiInput).on('error', () => {});
+    } catch {
+      // The parent watchdog also checks the marker if notifications are unavailable.
+    }
+    endPiInput();
+  }
   const parentWatchTimer = setInterval(() => {
+    endPiInput();
     if (isParentDead(initialPpid)) {
       triggerStop('host-shutdown');
     }
