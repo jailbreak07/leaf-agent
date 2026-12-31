@@ -1,6 +1,6 @@
 # Leaf Agent
 
-[简体中文](../README.md) · [Desktop](https://github.com/jailbreak07/leaf-agent/releases/latest) · [Source](#run-from-source) · [Help](./quickstart.en.md)
+[简体中文](../README.md) · [Desktop](https://github.com/jailbreak07/leaf-agent/releases/latest) · [Source](#3-run-the-browser-console-from-source) · [Help](./quickstart.en.md)
 
 ## Reuse the coding CLIs already signed in on your machine. Run several tasks in parallel, keep long-lived Context clean, and come back only when a decision needs you.
 
@@ -83,11 +83,11 @@ node ./packages/cli/bin/leaf.mjs setup --runtime auto
 node ./packages/cli/bin/leaf.mjs doctor
 ```
 
-If `doctor` exits with code 1, follow the [login, model and port checks](./quickstart.en.md) or use browser setup. A custom API requires both `--base-url` and `--model` with `--provider custom`.
+If `doctor` exits with code 1, follow the [login, model and port checks](./quickstart.en.md) or use browser setup. For a custom API, set the `CUSTOM_KEY` environment variable and run `leaf setup --runtime api --provider custom --base-url <url> --model <id> --api-key-env CUSTOM_KEY`.
 
 ## Try it in a trusted repository
 
-Local mode defaults to **`full_access`**. Tasks can run commands and read or change files available to your OS user. Keep a Git backup and review the [security model](../.github/SECURITY.md).
+Local mode defaults to **`full_access`**. Tasks can run commands and read or change files available to your OS user. Keep a Git backup and review the [security model](../.github/SECURITY.md). To stop work globally in the desktop app, press `Ctrl+Alt+Shift+Escape` on Windows, `Cmd+Shift+Escape` on macOS or `Ctrl+Shift+Escape` on Linux.
 
 ```text
 Open two issues and investigate in parallel. Leave the code unchanged.
@@ -102,7 +102,7 @@ Report each result in its issue and flag any decision you need from me.
 
 ## Tools and models
 
-- **Signed-in local CLIs** include Claude Code (`claude`), Codex (`codex`), Antigravity (`agy`), OpenCode (`opencode`), Pi CLI (`pi`), Kimi Code (`kimi`) and Devin (`devin`).
+- **Signed-in local CLIs** (recommended) include Claude Code (`claude`), Codex (`codex`), Antigravity (`agy`), OpenCode (`opencode`), Pi CLI (`pi`), Kimi Code (`kimi`) and Devin (`devin`).
 - **API and local models** include OpenAI, Anthropic, Gemini, compatible endpoints, Ollama and LM Studio.
 - Parallel tasks can increase provider usage and hit rate limits. Check the terms and limits for each CLI or API provider.
 
@@ -110,7 +110,7 @@ Report each result in its issue and flag any decision you need from me.
 
 - The service listens on `127.0.0.1` by default. Conversations, issues, indexes and deliveries stay in `<data-dir>/state.db` and local files.
 - Local mode defaults to the `full_access` permissions of the selected CLI. The chosen CLI, model and tools may send prompts and task context to their providers.
-- Credential, directory and backup details live in [SECURITY.md](../.github/SECURITY.md), the [troubleshooting guide](./quickstart.en.md) and [self-hosting and backups](./self-hosting.md).
+- On macOS, `<data-dir>` defaults to `~/.leaf`. If `XDG_DATA_HOME` is an absolute path and either `$XDG_DATA_HOME/leaf` exists or `~/.leaf` does not, Leaf uses `$XDG_DATA_HOME/leaf`. Locally saved API keys live in `<data-dir>/provider-keys.json`. See [SECURITY.md](../.github/SECURITY.md), the [troubleshooting guide](./quickstart.en.md) and [self-hosting and backups](./self-hosting.md).
 - Desktop checks GitHub for updates by default. Set `LEAF_NO_UPDATE_CHECK=1` before launch to disable the check.
 
 [Apache License 2.0](../LICENSE) · [Third-party notices](./THIRD_PARTY_NOTICES.md) · [Distribution resources](./distribution.md)

@@ -83,9 +83,13 @@ node ./packages/cli/bin/leaf.mjs setup --runtime auto
 node ./packages/cli/bin/leaf.mjs doctor
 ```
 
+接入自定义 API 时，用 `leaf setup --runtime api --provider custom --base-url <url> --model <id> --api-key-env CUSTOM_KEY`，将密钥保存在环境变量 `CUSTOM_KEY` 中。
+
 ## 试一试
 
-**本地默认与你本机 CLI 权限完全对齐（`full_access`）**。请在可信项目目录中复制下面的提示词，让 Leaf 分别建单并行推进两件事：
+本地默认与你本机 CLI 权限完全对齐（`full_access`），可以读写当前系统用户有权访问的文件并执行命令。改代码前请做好 **Git 备份**。桌面端可全局急停，Windows 按 `Ctrl+Alt+Shift+Escape`，macOS 按 `Cmd+Shift+Escape`，Linux 按 `Ctrl+Shift+Escape`。
+
+在可信项目中试试这段提示词，让 Leaf 分别建单并行推进两件事：
 
 ```text
 请帮我分别建单，并行推进两件事，只调研别改代码。
@@ -94,23 +98,23 @@ node ./packages/cli/bin/leaf.mjs doctor
 哪边先出阶段性成果或需要我确认，就在对应的工单里告诉我。
 ```
 
-- 同时改代码时，按需创建独立 Git Worktree，分开管理各自的修改。
+- 多个任务同时改代码时，用独立的 Git Worktree 隔离分支，方便分别审查和回滚。
 - 接着上次的工作时，可以在工单里追问。压缩时助手可通过 `--keep` 保留关键原话，也能用 `ctx search` 和 `ctx show` 回查历史记录。
 - 复盘与归档时，在「设置 → 通知与数据」点击「导出对话记录 (.md)」，或执行 `leaf export --markdown`。每条消息保留原始 ID，便于核对。
 
 ## 支持的工具与模型
 
-- **本机已登录 CLI**：Claude Code（`claude`）、Codex（`codex`）、Antigravity（`agy`）、OpenCode（`opencode`）、Pi CLI（`pi`）、Kimi Code（`kimi`）和 Devin（`devin`）。
+- **本机已登录 CLI（主推复用）**：Claude Code (`claude`)、Codex (`codex`)、Antigravity (`agy`)、OpenCode (`opencode`)、Pi CLI (`pi`)、Kimi Code (`kimi`) 和 Devin (`devin`)。
 - **自有 API Key**：OpenAI、Anthropic、Google Gemini，以及 OpenAI / Anthropic 兼容接口。
 - **本地离线模型**：Ollama、LM Studio。
 
-并行推进多任务会增加对应模型后端的调用频次，请留意各自 CLI 订阅或 API 提供商的用量与限流规则。
+并行任务会增加调用频次，请遵循各 CLI 和 API 提供商的官方用量与限流规则。
 
 ## 本机优先的数据边界
 
 - 默认只监听 `127.0.0.1`，对话、工单、索引和交付物保存在本机 `<data-dir>/state.db` 与本地磁盘。
 - 默认与本机 CLI 的 `full_access` 权限对齐，任务会按你选择的 CLI、模型和工具向对应服务商发送提示词与任务上下文。
-- API Key、运行时配置与备份边界见 [SECURITY.md](./.github/SECURITY.md)、[排障指南](./docs/quickstart.zh.md) 和[自托管与备份](./docs/self-hosting.md)。
+- macOS 的 `<data-dir>` 默认为 `~/.leaf`。若 `XDG_DATA_HOME` 是绝对路径，且 `$XDG_DATA_HOME/leaf` 已存在或 `~/.leaf` 尚不存在，则使用 `$XDG_DATA_HOME/leaf`。本地保存的 API Key 位于 `<data-dir>/provider-keys.json`。详见 [SECURITY.md](./.github/SECURITY.md)、[排障指南](./docs/quickstart.zh.md) 和[自托管与备份](./docs/self-hosting.md)。
 - 桌面端默认检查 GitHub 更新，需要彻底关闭时，在启动前设置 `LEAF_NO_UPDATE_CHECK=1`。
 
 ## 开源协议

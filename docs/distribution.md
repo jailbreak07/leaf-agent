@@ -23,7 +23,7 @@ Leaf Agent runs parallel coding work through Claude Code, Codex, Antigravity, Op
 
 ## Visuals
 
-The README uses real Estuary console captures in both GitHub themes. The workbench shows an interactive HTML delivery. The second pair shows the request-level Context X-Ray.
+The README uses real Estuary console captures in both GitHub themes. The workbench shows an interactive HTML report. The second pair shows the request-level Context X-Ray. Both use sample project data. The export figures illustrate a decision and do not measure Leaf Agent performance.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/workbench-dark.webp">
@@ -60,6 +60,6 @@ The [1280 × 640 social preview](./assets/social-preview-1280x640.png) is ready 
 ## Sharing checklist
 
 - Link the [release page](https://github.com/jailbreak07/leaf-agent/releases/latest) so the installer and matching checksum list stay together.
-- For a source build, link to the [browser console instructions](./README.en.md#run-the-browser-console-from-source).
+- For a source build, link to the [browser console instructions](./README.en.md#3-run-the-browser-console-from-source).
 - Use the original [Leaf symbol](../apps/console/src/assets/leaf/symbol-small.svg) when making another project image.
 - Check visible paths, account names and message contents before sharing a new screenshot.
