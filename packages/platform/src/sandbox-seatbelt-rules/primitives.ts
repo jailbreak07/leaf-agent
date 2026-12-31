@@ -36,7 +36,7 @@ export const MACOS_PROTECTED_USER_PATHS: readonly string[] = Object.freeze([
 
 /** Canonical mac-policy read-deny list converged with `@leaf/platform` `DEFAULT_SENSITIVE_READ_PATTERNS`. */
 export const DEFAULT_MAC_DENY_READ_PATHS: readonly string[] = Object.freeze([
-  ...new Set([...DEFAULT_SENSITIVE_READ_PATTERNS, ...MACOS_PROTECTED_USER_PATHS]),
+  ...new Set([...DEFAULT_SENSITIVE_READ_PATTERNS, ...MACOS_PROTECTED_USER_PATHS, '~/.kimi-code', '~/.kimi']),
 ]);
 
 /**
@@ -75,12 +75,14 @@ export const MACOS_CLI_APP_READ_SUBPATHS: readonly string[] = Object.freeze([
 ]);
 
 // Exceptions to the broad host credential read denies. Devin stores credentials.toml
-// next to cli/, and Antigravity stores login files and conversations next to bin/.
-// Keep both denials intact for writes and for explicit user policy.
+// next to cli/, Antigravity stores login files and conversations next to bin/,
+// and Kimi Code stores config.toml, oauth/, and sessions/ next to bin/.
+// Keep all denials intact for writes and for explicit user policy.
 export const MACOS_HOME_RUNTIME_CARVEOUT_ENTRIES: ReadonlyArray<readonly [string, readonly string[]]> = Object.freeze([
   ['~/.local', Object.freeze(['~/.local/bin', '~/.local/share/devin/cli', '~/.local/share/mise'])],
   ['~/.gemini', Object.freeze(['~/.gemini/bin', '~/.gemini/antigravity-cli/bin'])],
   ['~/.pi', Object.freeze(['~/.pi/agent/install'])],
+  ['~/.kimi-code', Object.freeze(['~/.kimi-code/bin'])],
 ]);
 
 /** Common macOS version manager and CLI runtime directories allowed strictly read-only. */
@@ -89,7 +91,6 @@ export const MACOS_HOME_RUNTIME_READ_SUBPATHS: readonly string[] = Object.freeze
   '~/.fnm',
   '~/.volta',
   ...MACOS_HOME_RUNTIME_CARVEOUT_ENTRIES.flatMap(([, children]) => children),
-  '~/.kimi-code',
   '~/Applications/Antigravity.app',
   '~/Applications/Claude.app',
   '~/Applications/Codex.app',

@@ -168,7 +168,7 @@ describe("macOS Seatbelt policy, relative deny descendants, bare-command PATH re
 			"/Users/alice/.local/share/devin/cli",
 			"/Users/alice/.gemini/bin",
 			"/Users/alice/.gemini/antigravity-cli/bin",
-			"/Users/alice/.kimi-code",
+			"/Users/alice/.kimi-code/bin",
 			"/Users/alice/.pi/agent/install",
 			darwinNorm(linkDir),
 			darwinNorm(pkgRoot),
@@ -176,6 +176,11 @@ describe("macOS Seatbelt policy, relative deny descendants, bare-command PATH re
 			assert.ok(blocks.allowReadBlock.includes(`(subpath "${p}")`), `expected read subpath ${p}`);
 			assert.equal(blocks.allowWriteBlock.includes(p), false, `SECURITY: must NEVER grant file-write* to ${p}`);
 		}
+		assert.equal(
+			blocks.allowReadBlock.includes('(subpath "/Users/alice/.kimi-code")'),
+			false,
+			"SECURITY: generateSeatbeltProfile must not grant blanket read access to ~/.kimi-code",
+		);
 
 		assert.ok(
 			blocks.hardDenyReadBlock.includes(
@@ -190,8 +195,23 @@ describe("macOS Seatbelt policy, relative deny descendants, bare-command PATH re
 				'(require-all (subpath "/Users/alice/.pi") (require-not (subpath "/Users/alice/.pi/agent/install")))',
 			),
 		);
+		assert.ok(
+			blocks.hardDenyReadBlock.includes(
+				'(require-all (subpath "/Users/alice/.kimi-code") (require-not (subpath "/Users/alice/.kimi-code/bin")))',
+			),
+		);
+		assert.ok(blocks.hardDenyReadBlock.includes('(subpath "/Users/alice/.kimi-code/config.toml")'));
+		assert.ok(blocks.hardDenyReadBlock.includes('(subpath "/Users/alice/.kimi-code/oauth")'));
+		assert.ok(blocks.hardDenyReadBlock.includes('(subpath "/Users/alice/.kimi-code/sessions")'));
+		const kimiReadRegexes = extractSbplRegexes(blocks.hardDenyReadBlock);
+		assert.equal(
+			kimiReadRegexes.some((re) => re.test("/Users/alice/.kimi-code/CONFIG.TOML.BAK")),
+			true,
+			"Expected APFS case-insensitive regex to deny ~/.kimi-code/config.toml*",
+		);
 		assert.ok(blocks.hardDenyWriteBlock.includes('(subpath "/Users/alice/.local")'));
 		assert.ok(blocks.hardDenyWriteBlock.includes('(subpath "/Users/alice/.pi")'));
+		assert.ok(blocks.hardDenyWriteBlock.includes('(subpath "/Users/alice/.kimi-code")'));
 		assert.equal(blocks.hardDenyWriteBlock.includes("require-not"), false, "write denies must never have carveout exemptions");
 	});
 

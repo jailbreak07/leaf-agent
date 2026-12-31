@@ -37,11 +37,13 @@ export interface StandaloneReadOnlySeatbeltOptions {
   readonly egressProxyPort?: number;
   /**
    * Single-user local desktop mode ONLY: allows strictly read-only access to the active CLI's
-   * host auth store (and macOS Keychain for Keychain-backed CLIs) when inheriting host `$HOME`.
-   * Never grants `file-write*`, never overrides explicit `denyReadPaths`, and defaults to `false`.
+   * host auth store (and macOS Keychain for Keychain-backed CLIs) when inheriting host `$HOME`,
+   * plus narrow non-code runtime state write/lock subpaths required for read-only CLI startup
+   * (e.g. OpenCode log directory, Pi settings/auth lockfile directories).
+   * Never grants workspace/config/auth writes, never overrides explicit `denyReadPaths`, and defaults to `false`.
    */
   readonly allowLocalCliAuth?: boolean;
-  /** Active OAR runtime ID (e.g. `'claude'`, `'codex'`, `'antigravity'`) used to scope `allowLocalCliAuth`. */
+  /** Active OAR runtime ID (e.g. `'claude'`, `'codex'`, `'antigravity'`, `'opencode'`, `'devin'`, `'kimi'`, `'pi'`) used to scope `allowLocalCliAuth`. */
   readonly localCliRuntimeId?: string;
   /** Optional target binary (may be a symlink) whose bin dir, resolved package root, and interpreter dir are allowed strictly read-only. */
   readonly targetBin?: string;

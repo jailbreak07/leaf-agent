@@ -5,6 +5,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  DEFAULT_MAC_DENY_READ_PATHS,
   SeatbeltProfileError,
   buildMacosReadDenySubpathExemptions,
   collectDenyEntryFilters,
@@ -188,25 +189,46 @@ describe('macOS Seatbelt, runtime PATH pairing, and OAR contracts (@leaf/platfor
       '/Users/alice/.local/share/mise', '/Users/alice/.local/bin',
       '/Users/alice/.local/share/devin/cli', '/Users/alice/.gemini/bin',
       '/Users/alice/.gemini/antigravity-cli/bin',
-      '/Users/alice/.kimi-code', '/Users/alice/.pi/agent/install',
+      '/Users/alice/.kimi-code/bin', '/Users/alice/.pi/agent/install',
     ]) {
       assert.ok(homeRuntimes.includes(expected), `missing home runtime ${expected}`);
     }
+    assert.equal(
+      homeRuntimes.includes('/Users/alice/.kimi-code'),
+      false,
+      'must not grant blanket read access to ~/.kimi-code (contains config.toml, oauth/, sessions/)',
+    );
 
     const exemptions = buildMacosReadDenySubpathExemptions('/Users/alice');
-    const denyFilters = collectDenyEntryFilters('/Users/alice', ['~/.local', '~/.gemini', '~/.pi', '~/.ssh']);
+    const denyFilters = collectDenyEntryFilters('/Users/alice', ['~/.local', '~/.gemini', '~/.pi', '~/.kimi-code', '~/.ssh']);
     const lines = formatDenyFilterLines(denyFilters, { subpathExemptions: exemptions });
     assert.ok(lines.some((l) => l.includes('(require-all (subpath "/Users/alice/.local")')));
     assert.ok(lines.some((l) => l.includes('(require-not (subpath "/Users/alice/.local/share/devin/cli"))')));
     assert.ok(lines.some((l) => l.includes('(require-all (subpath "/Users/alice/.gemini")')));
     assert.ok(lines.some((l) => l.includes('(require-not (subpath "/Users/alice/.gemini/antigravity-cli/bin"))')));
     assert.ok(lines.some((l) => l.includes('(require-all (subpath "/Users/alice/.pi") (require-not (subpath "/Users/alice/.pi/agent/install")))')));
+    assert.ok(lines.some((l) => l.includes('(require-all (subpath "/Users/alice/.kimi-code") (require-not (subpath "/Users/alice/.kimi-code/bin")))')));
     assert.ok(lines.some((l) => l.trim() === '(subpath "/Users/alice/.ssh")'));
 
+    const defaultMacFilters = collectDenyEntryFilters('/Users/alice', DEFAULT_MAC_DENY_READ_PATHS);
+    const defaultMacLines = formatDenyFilterLines(defaultMacFilters, { subpathExemptions: exemptions });
+    assert.ok(
+      defaultMacLines.some((l) => l.includes('(require-all (subpath "/Users/alice/.kimi-code") (require-not (subpath "/Users/alice/.kimi-code/bin")))')),
+      'DEFAULT_MAC_DENY_READ_PATHS must deny ~/.kimi-code while carving out ~/.kimi-code/bin',
+    );
+    assert.ok(defaultMacFilters.subpaths.includes('/Users/alice/.kimi-code/oauth'));
+    assert.ok(defaultMacFilters.subpaths.includes('/Users/alice/.kimi-code/sessions'));
+    assert.ok(defaultMacFilters.subpaths.includes('/Users/alice/.kimi-code/config.toml'));
+    const defaultRegexes = defaultMacFilters.regexes.map((r) => new RegExp(r));
+    assert.equal(defaultRegexes.some((re) => re.test('/Users/alice/.kimi-code/config.toml')), true);
+    assert.equal(defaultRegexes.some((re) => re.test('/Users/alice/.kimi-code/CONFIG.TOML.BAK')), true);
+    assert.equal(defaultRegexes.some((re) => re.test('/Users/alice/.kimi-code/bin/kimi')), false);
+
     const restricted = buildMacosReadDenySubpathExemptions('/Users/alice', {
-      isExplicitlyDeniedRead: (p) => p === '/Users/alice/.local/bin',
+      isExplicitlyDeniedRead: (p) => p === '/Users/alice/.local/bin' || p === '/Users/alice/.kimi-code/bin',
     });
     assert.deepEqual(restricted.get('/Users/alice/.local'), ['/Users/alice/.local/share/devin/cli', '/Users/alice/.local/share/mise']);
+    assert.equal(restricted.has('/Users/alice/.kimi-code'), false);
   });
 
   it('collects symlink dir, sibling interpreter dir, package root, and node_modules for targetBin without promoting homeDir', (t) => {

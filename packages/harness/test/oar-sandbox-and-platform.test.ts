@@ -662,7 +662,7 @@ describe('OAR standalone read_only OS sandbox hardening: Linux bwrap & macOS Sea
       '/Users/alice/.asdf',
       '/Users/alice/.bun',
       '/Users/alice/.npm-global',
-      '/Users/alice/.kimi-code',
+      '/Users/alice/.kimi-code/bin',
       '/Users/alice/.pi/agent/install',
       fs.realpathSync(linkDir).replace(/^\/(tmp|var)(?=\/|$)/, '/private/$1'),
       fs.realpathSync(pkgRoot).replace(/^\/(tmp|var)(?=\/|$)/, '/private/$1'),
@@ -671,6 +671,11 @@ describe('OAR standalone read_only OS sandbox hardening: Linux bwrap & macOS Sea
       assert.ok(allowReadBlock.includes(`(subpath "${p}")`), `expected read subpath ${p}`);
       assert.equal(allowWriteBlock.includes(p), false, `SECURITY: must NEVER grant file-write* to ${p}`);
     }
+    assert.equal(
+      allowReadBlock.includes('(subpath "/Users/alice/.kimi-code")'),
+      false,
+      'SECURITY: default Seatbelt must not broadly allow reading ~/.kimi-code',
+    );
 
     assert.ok(
       hardDenyRead.includes(
@@ -691,11 +696,16 @@ describe('OAR standalone read_only OS sandbox hardening: Linux bwrap & macOS Sea
       ),
     );
     assert.ok(hardDenyRead.includes('(require-all (subpath "/Users/alice/.pi") (require-not (subpath "/Users/alice/.pi/agent/install")))'));
+    assert.ok(hardDenyRead.includes('(require-all (subpath "/Users/alice/.kimi-code") (require-not (subpath "/Users/alice/.kimi-code/bin")))'));
+    assert.ok(hardDenyRead.includes('(subpath "/Users/alice/.kimi-code/config.toml")'));
+    assert.ok(hardDenyRead.includes('(subpath "/Users/alice/.kimi-code/oauth")'));
+    assert.ok(hardDenyRead.includes('(subpath "/Users/alice/.kimi-code/sessions")'));
     assert.ok(hardDenyRead.includes('(subpath "/Users/alice/.ssh")'));
     assert.ok(hardDenyWrite.includes('(subpath "/Users/alice/.local")'));
     assert.ok(hardDenyWrite.includes('(subpath "/Users/alice/.claude")'));
     assert.ok(hardDenyWrite.includes('(subpath "/Users/alice/.config")'));
     assert.ok(hardDenyWrite.includes('(subpath "/Users/alice/.pi")'));
+    assert.ok(hardDenyWrite.includes('(subpath "/Users/alice/.kimi-code")'));
     assert.equal(hardDenyWrite.includes('require-not'), false);
   });
 
@@ -786,6 +796,181 @@ describe('OAR standalone read_only OS sandbox hardening: Linux bwrap & macOS Sea
     assert.ok(proxySbpl.includes('(remote tcp "localhost:7890")'));
     assert.ok(proxySbpl.includes('(remote unix-socket (path-literal "/private/var/run/mDNSResponder"))'));
     assert.equal(proxySbpl.includes('(allow network-outbound)\n'), false);
+  });
+
+  it('local desktop Seatbelt read_only aligns kimi, devin, opencode, and pi auth/startup rules without exposing workspace or credential writes', () => {
+    const tmp = tracker.mkTmp('leaf-seatbelt-7cli-');
+    const cwd = path.join(tmp, 'wt');
+    const isolatedTmp = path.join(tmp, 'worker-tmp');
+    const realHome = path.join(tmp, 'host-home');
+    fs.mkdirSync(cwd, { recursive: true });
+    fs.mkdirSync(isolatedTmp, { recursive: true });
+    fs.mkdirSync(path.join(realHome, '.pi', 'agent'), { recursive: true });
+
+    const fakeHome = '/Users/alice';
+    const normCwd = fs.realpathSync(cwd).replace(/^\/(tmp|var)(?=\/|$)/, '/private/$1');
+    const runtimeWriteMarker = ';; Local desktop CLI minimal runtime state write/lock allowlist';
+
+    // 1. Kimi: authorized read-only access to ~/.kimi-code & ~/.kimi only for localCliRuntimeId='kimi'
+    const kimiSbpl = buildStandaloneReadOnlySeatbeltProfile([isolatedTmp], {
+      cwd,
+      homeDir: fakeHome,
+      allowNetwork: false,
+      allowLocalCliAuth: true,
+      localCliRuntimeId: 'kimi',
+      env: { KIMI_CODE_HOME: '/Users/alice/.custom-kimi' },
+    });
+    const kimiAuthBlock = kimiSbpl.slice(
+      kimiSbpl.indexOf(';; Local desktop single-user CLI auth read-only allowlist'),
+      kimiSbpl.lastIndexOf('(deny file-write*'),
+    );
+    const kimiDenyWriteBlock = kimiSbpl.slice(kimiSbpl.lastIndexOf('(deny file-write*'));
+    assert.ok(kimiAuthBlock.includes('(subpath "/Users/alice/.kimi-code")'));
+    assert.ok(kimiAuthBlock.includes('(subpath "/Users/alice/.kimi")'));
+    assert.ok(kimiAuthBlock.includes('(subpath "/Users/alice/.custom-kimi")'));
+    assert.equal(kimiAuthBlock.includes('/Users/alice/.local/share/devin'), false);
+    assert.ok(kimiDenyWriteBlock.includes('(subpath "/Users/alice/.kimi-code")'));
+    assert.equal(kimiSbpl.includes(runtimeWriteMarker), false);
+
+    // 2. Devin: Keychains + ~/.local/share/devin (credentials.toml) + ~/.config/devin (config.json) + scoped XDG subdirs
+    const devinSbpl = buildStandaloneReadOnlySeatbeltProfile([isolatedTmp], {
+      cwd,
+      homeDir: fakeHome,
+      allowNetwork: false,
+      allowLocalCliAuth: true,
+      localCliRuntimeId: 'devin',
+      env: {
+        XDG_DATA_HOME: '/Users/alice/.xdg-data',
+        XDG_CONFIG_HOME: '/Users/alice/.xdg-cfg',
+      },
+    });
+    assert.ok(devinSbpl.includes('(global-name "com.apple.SecurityServer")'));
+    assert.ok(devinSbpl.includes('(global-name "com.apple.securityd")'));
+    const devinAuthIdx = devinSbpl.indexOf(';; Local desktop single-user CLI auth read-only allowlist');
+    assert.ok(devinAuthIdx > devinSbpl.lastIndexOf('(deny file-read*'));
+    const devinAuthBlock = devinSbpl.slice(devinAuthIdx, devinSbpl.lastIndexOf('(deny file-write*'));
+    const devinDenyWriteBlock = devinSbpl.slice(devinSbpl.lastIndexOf('(deny file-write*'));
+    for (const expectedSub of [
+      '/Users/alice/Library/Keychains',
+      '/Users/alice/.local/share/devin',
+      '/Users/alice/.config/devin',
+      '/Users/alice/.devin',
+      '/Users/alice/Library/Application Support/devin',
+      '/Users/alice/.xdg-data/devin',
+      '/Users/alice/.xdg-cfg/devin',
+    ]) {
+      assert.ok(devinAuthBlock.includes(`(subpath "${expectedSub}")`), `devin auth allowlist missing ${expectedSub}`);
+    }
+    assert.equal(devinAuthBlock.includes('(subpath "/Users/alice/.xdg-data")'), false, 'must not expose full XDG_DATA_HOME');
+    assert.equal(devinAuthBlock.includes('(subpath "/Users/alice/.xdg-cfg")'), false, 'must not expose full XDG_CONFIG_HOME');
+    assert.equal(devinAuthBlock.includes('/Users/alice/.kimi-code'), false, 'devin must not read kimi creds');
+    assert.ok(devinDenyWriteBlock.includes('(subpath "/Users/alice/.local")'));
+    assert.ok(devinDenyWriteBlock.includes('(subpath "/Users/alice/.config")'));
+    assert.ok(devinDenyWriteBlock.includes(`(subpath "${normCwd}")`));
+    assert.equal(devinSbpl.includes(runtimeWriteMarker), false);
+
+    // Explicit denyReadPaths still overrides devin allowLocalCliAuth
+    const devinDeniedSbpl = buildStandaloneReadOnlySeatbeltProfile([isolatedTmp], {
+      cwd,
+      homeDir: fakeHome,
+      allowNetwork: false,
+      allowLocalCliAuth: true,
+      localCliRuntimeId: 'devin',
+      denyReadPaths: ['~/Library/Keychains', '~/.local/share/devin', '~/.config/devin', '~/.devin', '~/Library/Application Support/devin'],
+    });
+    assert.equal(devinDeniedSbpl.includes('com.apple.SecurityServer'), false);
+    assert.equal(devinDeniedSbpl.includes(';; Local desktop single-user CLI auth read-only allowlist'), false);
+
+    // 3. OpenCode: read-only auth/config + narrow writable log dir ONLY (default & custom XDG_DATA_HOME)
+    const opencodeSbpl = buildStandaloneReadOnlySeatbeltProfile([isolatedTmp], {
+      cwd,
+      homeDir: fakeHome,
+      allowNetwork: false,
+      allowLocalCliAuth: true,
+      localCliRuntimeId: 'opencode',
+      env: { XDG_DATA_HOME: '/Users/alice/.xdg-data', XDG_CONFIG_HOME: '/Users/alice/.xdg-cfg' },
+    });
+    const ocDenyWriteIdx = opencodeSbpl.lastIndexOf('(deny file-write*');
+    const ocRuntimeWriteIdx = opencodeSbpl.indexOf(runtimeWriteMarker);
+    assert.ok(ocRuntimeWriteIdx > ocDenyWriteIdx, 'opencode log write allowlist must follow (deny file-write*) for last-match-wins');
+    const ocAuthBlock = opencodeSbpl.slice(
+      opencodeSbpl.indexOf(';; Local desktop single-user CLI auth read-only allowlist'),
+      ocDenyWriteIdx,
+    );
+    const ocRuntimeWriteBlock = opencodeSbpl.slice(ocRuntimeWriteIdx);
+    assert.ok(ocAuthBlock.includes('(subpath "/Users/alice/.config/opencode")'));
+    assert.ok(ocAuthBlock.includes('(subpath "/Users/alice/.local/share/opencode")'));
+    assert.ok(ocAuthBlock.includes('(subpath "/Users/alice/.xdg-data/opencode")'));
+    assert.ok(ocAuthBlock.includes('(subpath "/Users/alice/.xdg-cfg/opencode")'));
+    assert.ok(ocRuntimeWriteBlock.includes('(subpath "/Users/alice/.local/share/opencode/log")'));
+    assert.ok(ocRuntimeWriteBlock.includes('(subpath "/Users/alice/.xdg-data/opencode/log")'));
+    assert.equal(ocRuntimeWriteBlock.includes('(subpath "/Users/alice/.local/share/opencode")'), false, 'must never allow writing opencode auth.json dir');
+    assert.equal(ocRuntimeWriteBlock.includes('/Users/alice/.config/opencode'), false, 'must never allow writing opencode config dir');
+    assert.equal(ocRuntimeWriteBlock.includes(normCwd), false, 'must never allow writing workspace cwd');
+
+    // OpenCode refuses XDG_DATA_HOME pointing inside read-only cwd or explicitly denied path
+    const ocCwdEscapeSbpl = buildStandaloneReadOnlySeatbeltProfile([isolatedTmp], {
+      cwd,
+      homeDir: fakeHome,
+      allowNetwork: false,
+      allowLocalCliAuth: true,
+      localCliRuntimeId: 'opencode',
+      env: { XDG_DATA_HOME: cwd },
+      denyReadPaths: ['~/.local/share/opencode/log'],
+    });
+    assert.equal(ocCwdEscapeSbpl.includes(runtimeWriteMarker), false, 'must refuse opencode log write inside cwd or denied path');
+
+    // 4. Pi: read-only ~/.pi + narrow lockfile dirs ONLY (never settings.json, auth.json, ~/.pi/agent, or cwd)
+    const piSbpl = buildStandaloneReadOnlySeatbeltProfile([isolatedTmp], {
+      cwd,
+      homeDir: fakeHome,
+      allowNetwork: false,
+      allowLocalCliAuth: true,
+      localCliRuntimeId: 'pi',
+      env: { PI_CODING_AGENT_DIR: '/Users/alice/.custom-pi/agent' },
+    });
+    const piDenyWriteIdx = piSbpl.lastIndexOf('(deny file-write*');
+    const piRuntimeWriteIdx = piSbpl.indexOf(runtimeWriteMarker);
+    assert.ok(piRuntimeWriteIdx > piDenyWriteIdx, 'pi lockfile write allowlist must follow (deny file-write*) for last-match-wins');
+    const piRuntimeWriteBlock = piSbpl.slice(piRuntimeWriteIdx);
+    assert.ok(piRuntimeWriteBlock.includes('(subpath "/Users/alice/.pi/agent/settings.json.lock")'));
+    assert.ok(piRuntimeWriteBlock.includes('(subpath "/Users/alice/.pi/agent/auth.json.lock")'));
+    assert.ok(piRuntimeWriteBlock.includes('(subpath "/Users/alice/.custom-pi/agent/settings.json.lock")'));
+    assert.ok(piRuntimeWriteBlock.includes('(subpath "/Users/alice/.custom-pi/agent/auth.json.lock")'));
+    assert.equal(piRuntimeWriteBlock.includes('(subpath "/Users/alice/.pi/agent")'), false, 'must never allow writing ~/.pi/agent');
+    assert.equal(piRuntimeWriteBlock.includes('settings.json"'), false, 'must never allow writing settings.json directly');
+    assert.equal(piRuntimeWriteBlock.includes('auth.json"'), false, 'must never allow writing auth.json directly');
+    assert.equal(piRuntimeWriteBlock.includes(normCwd), false, 'must never allow writing workspace cwd');
+
+    // Pi refuses symlinked settings.json.lock targeting workspace cwd
+    if (process.platform !== 'win32') {
+      fs.symlinkSync(cwd, path.join(realHome, '.pi', 'agent', 'settings.json.lock'));
+      const piSymlinkSbpl = buildStandaloneReadOnlySeatbeltProfile([isolatedTmp], {
+        cwd,
+        homeDir: realHome,
+        allowNetwork: false,
+        allowLocalCliAuth: true,
+        localCliRuntimeId: 'pi',
+        env: { PI_CODING_AGENT_DIR: cwd },
+      });
+      const piSymWriteIdx = piSymlinkSbpl.indexOf(runtimeWriteMarker);
+      const piSymWriteBlock = piSymWriteIdx >= 0 ? piSymlinkSbpl.slice(piSymWriteIdx) : '';
+      assert.equal(piSymWriteBlock.includes('settings.json.lock'), false, 'must refuse symlinked lock targeting cwd');
+      assert.equal(piSymWriteBlock.includes(normCwd), false, 'must refuse PI_CODING_AGENT_DIR pointing at cwd');
+    }
+
+    // 5. Default/strict mode (allowLocalCliAuth=false) NEVER emits runtime write/lock allowlist
+    for (const runtimeId of ['opencode', 'pi', 'devin', 'kimi'] as const) {
+      const strictSbpl = buildStandaloneReadOnlySeatbeltProfile([isolatedTmp], {
+        cwd,
+        homeDir: fakeHome,
+        allowNetwork: false,
+        allowLocalCliAuth: false,
+        localCliRuntimeId: runtimeId,
+      });
+      assert.equal(strictSbpl.includes(runtimeWriteMarker), false, `allowLocalCliAuth=false must not emit runtime write block for ${runtimeId}`);
+      assert.equal(strictSbpl.includes(';; Local desktop single-user CLI auth read-only allowlist'), false);
+    }
   });
 
   it('resolveLaunchCommand pairs bare nvm symlink CLI with sibling node ahead of bundled Node 24', (t) => {

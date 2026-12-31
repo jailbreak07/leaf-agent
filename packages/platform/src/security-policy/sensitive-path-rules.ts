@@ -21,6 +21,8 @@ export const DEFAULT_SENSITIVE_READ_PATTERNS: readonly string[] = [
   // Home-directory credential & key stores
   '~/.ssh', '~/.aws', '~/.gnupg', '~/.kube', '~/.docker', '~/.config',
   '~/.netrc', '~/.npmrc', '~/.pypirc', '~/.git-credentials',
+  '~/.kimi-code/config.toml', '~/.kimi-code/config.toml*', '~/.kimi-code/oauth', '~/.kimi-code/sessions',
+  '~/.kimi/config.toml', '~/.kimi/config.toml*', '~/.kimi/oauth', '~/.kimi/sessions',
   '~/Library/Keychains', '~/Library/Cookies',
   // Environment secret files (bare `.env` kept for compatibility; `**/` covers root & nested)
   '.env', '**/.env', '**/.env.*', '**/*.env', '**/*.env.*',

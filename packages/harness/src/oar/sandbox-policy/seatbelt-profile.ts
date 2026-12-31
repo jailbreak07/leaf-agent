@@ -255,7 +255,7 @@ export function buildStandaloneReadOnlySeatbeltProfile(
     }
   }
 
-  const { allowKeychainMach, localCliAuthReadSubpaths, localCliAuthReadLiterals } =
+  const { allowKeychainMach, localCliAuthReadSubpaths, localCliAuthReadLiterals, localCliRuntimeWriteSubpaths } =
     collectSeatbeltLocalCliAuthAllowances({
       homeDir,
       childEnv,
@@ -263,6 +263,7 @@ export function buildStandaloneReadOnlySeatbeltProfile(
       isExplicitlyDeniedRead,
       readSubpaths,
       readLiterals,
+      readOnlyProtectedPaths,
     });
 
   const machServices = [
@@ -349,8 +350,18 @@ export function buildStandaloneReadOnlySeatbeltProfile(
     '(deny file-write*',
     ...formatDenyFilterLines(writeDeny),
     ')',
-    '',
   );
+
+  if (localCliRuntimeWriteSubpaths.size > 0) {
+    lines.push(
+      ';; Local desktop CLI minimal runtime state write/lock allowlist (never grants workspace/auth/settings writes)',
+      '(allow file-write*',
+      ...[...localCliRuntimeWriteSubpaths].sort().map((p) => `  (subpath "${escapeSeatbeltString(p)}")`),
+      ')',
+    );
+  }
+
+  lines.push('');
 
   return lines.join('\n');
 }
