@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { ControlledPiConfig } from '../../execd/src/index.ts';
 import type { BoundarySpendAccountingItem } from '../../kernel/src/index.ts';
 import { providerRoute, startControlledProviderProxy } from './controlled-provider-proxy.ts';
+import { getPosixSunPathMaxBytes, POSIX_FALLBACK_TMP_DIR } from '../../platform/src/index.ts';
 import { normalizeAgyEffort, runDelegateTurn } from './harness-turn-runner.ts';
 import type { HarnessTurnBaseParams } from './harness-turn-types.ts';
 import type { RunnerLoopConfig } from './runner-loop.ts';
@@ -40,6 +41,30 @@ export interface BundledPiTurnContext extends HarnessTurnBaseParams {
   onEvent?: (event: import('./pi-core/provider.ts').StreamEvent) => void;
 }
 
+/**
+ * Allocate the provider socket in a six-character `mkdtemp` directory while
+ * respecting the kernel's Unix-domain socket byte limit. Nested TMPDIR values
+ * are common in desktop tests and can leave the canonical path over macOS's
+ * 103-byte `sun_path` limit. The short fallback keeps the directory basename
+ * accepted by `prepareControlledPi` and remains private to this process.
+ */
+export async function createControlledPiSocketDir(tempRoot = os.tmpdir()): Promise<string> {
+  const maxBytes = getPosixSunPathMaxBytes(process.platform);
+  const create = async (base: string): Promise<string> =>
+    realpath(await mkdtemp(path.join(base, 'leaf-pi-')));
+
+  let dir = await create(tempRoot);
+  if (Buffer.byteLength(path.join(dir, 'provider.sock'), 'utf8') <= maxBytes) return dir;
+
+  await rm(dir, { recursive: true, force: true });
+  dir = await create(POSIX_FALLBACK_TMP_DIR);
+  if (Buffer.byteLength(path.join(dir, 'provider.sock'), 'utf8') > maxBytes) {
+    await rm(dir, { recursive: true, force: true });
+    throw new Error(`Controlled Pi provider socket path exceeds ${maxBytes}-byte Unix-domain socket limit`);
+  }
+  return dir;
+}
+
 /** Pi owns the tool loop. The existing delegate path owns the lease, ctx
  * proxy, session resume, prompt append, and final boundary commit. */
 export async function runBundledPiTurn(ctx: BundledPiTurnContext, trace: TurnTrace, provider: ModelProvider, model: string, rpcEntry: string) {
@@ -52,8 +77,7 @@ export async function runBundledPiTurn(ctx: BundledPiTurnContext, trace: TurnTra
   // Sandboxed children receive the canonical socket bind. Keeping the symlinked
   // TMPDIR spelling here makes bwrap mount the real socket while the child still
   // resolves the unmounted alias, yielding ENOENT under symlinked temp roots.
-  const socketDir = process.platform === 'win32' ? undefined :
-    await realpath(await mkdtemp(path.join(os.tmpdir(), 'leaf-pi-')));
+  const socketDir = process.platform === 'win32' ? undefined : await createControlledPiSocketDir();
   const items: BoundarySpendAccountingItem[] = [];
   try {
     await using proxy = await startControlledProviderProxy({

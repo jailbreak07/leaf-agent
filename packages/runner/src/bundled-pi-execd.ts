@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { isContainerIsolatedBoundary, isExplicitStrictSandboxRequested } from '../../platform/src/index.ts';
+import { isContainerIsolatedBoundary, isExplicitStrictSandboxRequested, resolveIpcEndpoint } from '../../platform/src/index.ts';
 import { parseHostSandboxMode } from './host-turn-bootstrap.ts';
 import { createExecdClient, createExecdDaemon } from '../../execd/src/index.ts';
 
@@ -18,7 +18,12 @@ export async function startBundledPiExecd(host: {
   const authToken = randomBytes(32).toString('hex');
   const socketPath = process.platform === 'win32'
     ? '\\\\.\\pipe\\leaf-pi-' + randomBytes(16).toString('hex')
-    : path.join(dir, 'execd.sock');
+    : resolveIpcEndpoint({
+      explicit: path.join(dir, 'execd.sock'),
+      dataDir: host.dataDir,
+      role: 'execd',
+      tmpDir: host.env.TMPDIR,
+    }).address;
   const env: NodeJS.ProcessEnv = {
     ...host.env,
     LEAF_DATA_DIR: host.dataDir, LEAF_STATE_DB: host.dbPath,

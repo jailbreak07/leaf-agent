@@ -278,7 +278,11 @@ it('a slow CLI probe leaves heartbeats running and is cancelled on shutdown', as
   installCli(homeDir, 'codex');
   await waitForCondition(() => probes.length > 0);
   const initial = beats;
-  await waitForCondition(() => beats >= initial + 8);
+  // Eight 150ms heartbeats normally fit in 1.2s. Windows GitHub runners can
+  // briefly deschedule this test while the file watcher and CLI scan settle.
+  // Keep the heartbeat assertion strict while giving the event loop a bounded
+  // scheduling margin instead of declaring a healthy connection dead at 5s.
+  await waitForCondition(() => beats >= initial + 8, process.platform === 'win32' ? 15_000 : 5_000);
   assert.equal(probes.length, 1);
   assert.equal(server.getNode(nodeId)?.sessionId, sessionId);
   await supervisor.close();

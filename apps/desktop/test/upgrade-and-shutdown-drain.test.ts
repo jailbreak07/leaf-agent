@@ -622,7 +622,24 @@ describe('Tauri local-inline shutdown budget', () => {
     });
     assert.equal(say.status, 200);
 
-    await waitForPredicate(() => modelInFlight);
+    try {
+      await waitForPredicate(() => modelInFlight);
+    } catch (cause) {
+      let attempts: unknown[] = [];
+      try {
+        if (fs.existsSync(dbPath)) {
+          const diagnosticDb = new DatabaseSync(dbPath, { readOnly: true });
+          attempts = diagnosticDb
+            .prepare('SELECT attempt_id, status, failure_reason, settled_at FROM turn_attempts ORDER BY attempt_id')
+            .all();
+          diagnosticDb.close();
+        }
+      } catch (dbError) {
+        attempts = [{ diagnosticError: dbError instanceof Error ? dbError.message : String(dbError) }];
+      }
+      const message = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(`${message}; stderr=${stderr}; turn_attempts=${JSON.stringify(attempts)}`, { cause });
+    }
     const db = new DatabaseSync(dbPath, { readOnly: true });
     const running = db
       .prepare("SELECT attempt_id FROM turn_attempts WHERE actor_id = 'root' AND status = 'running'")

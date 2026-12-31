@@ -3,6 +3,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { it, type TestContext } from 'node:test';
 import { startBundledPiExecd } from '../src/bundled-pi-execd.ts';
+import { createControlledPiSocketDir } from '../src/api-pi-turn.ts';
+import { getPosixSunPathMaxBytes } from '../../platform/src/index.ts';
 import { PiAiModelProvider } from '../src/pi-core/provider.ts';
 import { runTurnLoop } from '../src/runner-loop.ts';
 import { createTestKernel } from './helpers/kernel.ts';
@@ -62,6 +64,33 @@ async function workspace(t: TestContext, extraEnv: NodeJS.ProcessEnv = {}) {
     .all().map(r => r.text);
   return { db, turn, replies, calls: () => calls };
 }
+
+it('keeps bundled Pi Unix sockets within the host sun_path budget under long data and temp roots', async (t) => {
+  if (process.platform === 'win32') return t.skip('Windows uses named pipes and loopback TCP');
+  const root = await fs.mkdtemp(path.join('/tmp', 'leaf-pi-long-root-'));
+  const longRoot = path.join(root, 'x'.repeat(140));
+  await fs.mkdir(longRoot, { recursive: true });
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const providerDir = await createControlledPiSocketDir(longRoot);
+  assert.equal(path.basename(providerDir).startsWith('leaf-pi-'), true);
+  assert.ok(Buffer.byteLength(path.join(providerDir, 'provider.sock'), 'utf8') <= getPosixSunPathMaxBytes());
+  await fs.rm(providerDir, { recursive: true, force: true });
+
+  const kernel = await createTestKernel('pi-long-root-');
+  t.after(kernel.cleanup);
+  const dataDir = path.join(longRoot, 'data');
+  await fs.mkdir(dataDir, { recursive: true });
+  const env = makeIsolatedEnv(dataDir, {
+    LEAF_MODE: 'local', LEAF_KERNEL_SOCK: kernel.sockPath,
+    LEAF_BWRAP_BIN: path.join(dataDir, 'missing-bwrap'),
+  });
+  const execd = await startBundledPiExecd({
+    dataDir, dbPath: path.join(dataDir, 'state.db'), socketPath: kernel.sockPath, env,
+  });
+  t.after(() => execd.close());
+  assert.ok(Buffer.byteLength(execd.client.socketPath, 'utf8') <= getPosixSunPathMaxBytes());
+});
 
 for (const container of [false, true]) {
   it('delivers two bundled API replies without imported CLIs or bwrap in ' + (container ? 'Compose' : 'local mode'), async t => {

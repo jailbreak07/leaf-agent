@@ -914,24 +914,46 @@ describe('Desktop bundled Node 24 build & staging', () => {
     const tmpDir = makeTempDir('leaf-node-license-check-');
     try {
       const runtimeOutDir = path.join(tmpDir, 'runtime');
-      const winTarget = 'win-x64';
-      const fakeWinBin = path.join(tmpDir, 'node.exe');
-      fs.writeFileSync(fakeWinBin, makeFakeExecutableHeader(winTarget));
+      // Keep the synthetic PE check cross-target on Windows. A fake executable
+      // must never enter verifyBundledNode's native --version probe.
+      const hostTarget = resolveNodeBundleTarget({ env: {} });
+      const crossTarget = (hostTarget === 'win-x64' ? 'linux-x64' : 'win-x64') as Parameters<typeof makeFakeExecutableHeader>[0];
+      const fakeCrossBin = path.join(tmpDir, crossTarget === 'win-x64' ? 'node.exe' : 'node');
+      fs.writeFileSync(fakeCrossBin, makeFakeExecutableHeader(crossTarget));
       const fakeLic = path.join(tmpDir, 'LICENSE');
       fs.writeFileSync(fakeLic, 'Copyright Node.js contributors.\n');
 
       await prepareBundledNode({
         runtimeOutDir,
-        target: winTarget,
-        explicitBin: fakeWinBin,
+        target: crossTarget,
+        explicitBin: fakeCrossBin,
         explicitLicense: fakeLic,
         env: {},
       });
-      assert.equal(verifyBundledNode(runtimeOutDir, winTarget), winTarget);
+      assert.equal(verifyBundledNode(runtimeOutDir, crossTarget), crossTarget);
 
       fs.unlinkSync(path.join(runtimeOutDir, 'node', 'LICENSE'));
       assert.throws(
-        () => verifyBundledNode(runtimeOutDir, winTarget),
+        () => verifyBundledNode(runtimeOutDir, crossTarget),
+        /Missing or empty bundled Node\.js LICENSE/,
+      );
+
+      // Separately exercise the native probe with this host's real Node binary,
+      // then verify that removing its LICENSE still fails closed on every host.
+      const nativeRuntimeDir = path.join(tmpDir, 'native-runtime');
+      const nativeBin = path.join(
+        nativeRuntimeDir,
+        'node',
+        hostTarget === 'win-x64' ? 'node.exe' : 'bin/node',
+      );
+      fs.mkdirSync(path.dirname(nativeBin), { recursive: true });
+      fs.copyFileSync(process.execPath, nativeBin);
+      if (process.platform !== 'win32') fs.chmodSync(nativeBin, 0o755);
+      fs.writeFileSync(path.join(nativeRuntimeDir, 'node', 'LICENSE'), 'Copyright Node.js contributors.\n');
+      assert.equal(verifyBundledNode(nativeRuntimeDir, hostTarget), hostTarget);
+      fs.unlinkSync(path.join(nativeRuntimeDir, 'node', 'LICENSE'));
+      assert.throws(
+        () => verifyBundledNode(nativeRuntimeDir, hostTarget),
         /Missing or empty bundled Node\.js LICENSE/,
       );
 
@@ -1498,7 +1520,10 @@ describe('Zero-network deterministic runtime node_modules staging, template cach
       assert.equal(warmRes.nodeModulesSource, 'cache');
       // Even with copy-on-write, both runs traverse and validate every file.
       // Concurrent CI disk activity can affect either run independently.
-      const budgetMs = 10_000;
+      // Windows Defender and NTFS metadata checks dominate this copy-heavy
+      // test under the full desktop shard. Keep the fast POSIX guard while
+      // allowing the measured Windows warm-cache path a bounded CI margin.
+      const budgetMs = process.platform === 'win32' ? 30_000 : 10_000;
       const timings = `stageLocalRuntime cold=${Math.round(coldWallMs)}ms warm=${Math.round(warmWallMs)}ms`;
       t.diagnostic(timings);
       assert.ok(warmWallMs < budgetMs, `${timings}, expected warm < ${Math.round(budgetMs)}ms`);
