@@ -994,8 +994,8 @@ describe('Traces bounded pagination, streaming export, offline viewer, and proxy
       });
       await waitForCondition(() => liveVm.byId.get('detail')!.innerHTML.includes('SYSTEM_PROMPT_3'));
       assert.ok(
-        requestedUrls.some((u) => u.startsWith('/api/traces/overview?') && u.includes('issueId=I2') && u.includes(`turnId=${seeded[2]!.turnId}`)),
-        `expected overview request to forward issueId & turnId, got: ${JSON.stringify(requestedUrls)}`,
+        requestedUrls.some((u) => u.startsWith('/api/traces/overview?') && u.includes('issueId=I2') && !u.includes('turnId=')),
+        `expected overview request to scope by issueId without collapsing timeline via turnId, got: ${JSON.stringify(requestedUrls)}`,
       );
       assert.ok(
         requestedUrls.some((u) => u === `/api/traces/turns/${encodeURIComponent(seeded[2]!.msgId)}`),
@@ -2462,5 +2462,130 @@ describe('Traces index query plans, bounded actor directories, and export backpr
     assert.match(resumeDetail, /沿用首轮 53 字符 · 14 tokens/);
     assert.match(resumeDetail, /沿用首轮 4019 字符 · 1005 tokens/);
     assert.match(resumeDetail, /另沿用会话首轮前缀 1019 tokens/);
+  });
+
+  it('normalizes duplicate turn: prefixes and live: keys while keeping the actor sidebar intact for settled, older, and in-flight turns', async (t) => {
+    const baseTs = 1_769_000_000_000;
+    const settledTurnId = 'turn:runner-2:1537133-7d85c549:s254:1798682402457';
+    const olderTurnId = 'turn:runner-2:1537133-7d85c549:s120:1798682000000';
+    const stack = await startGatewayStack({
+      prefix: 'leaf-traces-turn-prefix-',
+      seed(db, paths) {
+        db.raw.prepare(
+          `INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', 'Master', 'idle', ?)`,
+        ).run(baseTs);
+        for (const [idx, customTurnId] of [
+          [1, olderTurnId],
+          [2, settledTurnId],
+          [3, 'turn:runner-2:1537133-7d85c549:s255:1798682409999'],
+        ] as const) {
+          const s = seedTracedTurn(db, paths.tracesDir, {
+            index: idx,
+            actorId: 'agent1',
+            actorName: 'Master',
+            issueId: null,
+            hasHandoff: false,
+            withAnnotation: false,
+            createdAt: baseTs + idx * 1000,
+          });
+          db.raw.prepare(`UPDATE messages_meta SET turn_id = ? WHERE id = ?`).run(customTurnId, s.msgId);
+        }
+      },
+    });
+    t.after(stack.cleanup);
+
+    // 1. Backend API normalizes duplicate turn: prefixes and ignores synthetic live: filters
+    const dupTurnOverview = await (await fetch(
+      `${stack.baseUrl}/api/traces/overview?actor=agent1&turn=${encodeURIComponent(`turn:${settledTurnId}`)}`,
+    )).json() as { turns: Array<{ messageId: string; turnId: string }> };
+    assert.equal(dupTurnOverview.turns.length, 1);
+    assert.equal(dupTurnOverview.turns[0]!.turnId, settledTurnId);
+
+    const liveFilterOverview = await (await fetch(
+      `${stack.baseUrl}/api/traces/overview?actor=agent1&turn=${encodeURIComponent('live:1:1798682402457')}`,
+    )).json() as { turns: Array<{ messageId: string; turnId: string }> };
+    assert.equal(liveFilterOverview.turns.length, 3);
+
+    const dupTurnDirect = await fetch(
+      `${stack.baseUrl}/api/traces/turns/${encodeURIComponent(`turn:${settledTurnId}`)}`,
+    );
+    assert.equal(dupTurnDirect.status, 200);
+    const dupTurnJson = (await dupTurnDirect.json()) as TraceTurn;
+    assert.equal(dupTurnJson.turnId, settledTurnId);
+    assert.equal(dupTurnJson.messageId, 'msg-trace-0002');
+
+    const liveHtml = await (await fetch(`${stack.baseUrl}/traces`)).text();
+    const makeFetch = (requested: string[], overrideOverview?: (u: URL) => Promise<unknown> | null) => async (rawUrl: string | URL) => {
+      const fullUrl = new URL(String(rawUrl), stack.baseUrl);
+      requested.push(fullUrl.pathname + fullUrl.search);
+      const custom = overrideOverview ? await overrideOverview(fullUrl) : null;
+      if (custom) {
+        const body = JSON.stringify(custom);
+        return { ok: true, status: 200, text: async () => body, json: async () => custom };
+      }
+      const resp = await fetch(fullUrl);
+      const body = await resp.text();
+      return { ok: resp.ok, status: resp.status, text: async () => body, json: async () => JSON.parse(body) };
+    };
+
+    // 2. Settled turn opened with double turn:turn: prefix keeps full actor timeline in sidebar & selects target
+    const settledReqs: string[] = [];
+    const settledVm = runTracesScriptInVm(liveHtml, {
+      origin: stack.baseUrl,
+      search: `?actor=agent1&turn=${encodeURIComponent(`turn:${settledTurnId}`)}`,
+      fetchImpl: makeFetch(settledReqs),
+    });
+    await waitForCondition(() => settledVm.byId.get('detail')!.innerHTML.includes('SYSTEM_PROMPT_2'));
+    assert.equal(settledVm.getTurnNodes().length, 3, 'actor sidebar must keep all settled turns');
+    assert.equal(settledVm.byId.get('turnMeta')!.textContent, '3');
+    assert.ok(
+      settledReqs.some((u) => u === '/api/traces/overview?actorId=agent1'),
+      `sidebar overview must not filter by turnId, got: ${JSON.stringify(settledReqs)}`,
+    );
+
+    // 3. In-flight / unsettled turn keeps full actor timeline in sidebar and shows exact Chinese notice in #detail
+    const inflightReqs: string[] = [];
+    const inflightVm = runTracesScriptInVm(liveHtml, {
+      origin: stack.baseUrl,
+      search: `?actor=agent1&turn=${encodeURIComponent('turn:turn:runner-2:1537133-7d85c549:s999:1798682999999')}`,
+      fetchImpl: makeFetch(inflightReqs),
+    });
+    await waitForCondition(() => inflightVm.byId.get('detail')!.innerHTML.includes('该回合正在运行或尚未落库，左侧已展示最近已落库的回合轨迹'));
+    assert.equal(inflightVm.getTurnNodes().length, 3, 'in-flight turn must not wipe out settled turns in sidebar');
+    assert.equal(inflightVm.byId.get('turnMeta')!.textContent, '3');
+    assert.ok(
+      inflightReqs.some((u) => u.includes('/api/traces/overview?') && u.includes('turnId=turn%3Arunner-2%3A1537133-7d85c549%3As999%3A1798682999999') && u.includes('limit=1')),
+      `expected fallback anchor lookup with normalized single turn: prefix, got: ${JSON.stringify(inflightReqs)}`,
+    );
+    // Clicking a settled turn clears the notice and loads its detail
+    inflightVm.getTurnNodes()[0]!.click();
+    await waitForCondition(() => inflightVm.byId.get('detail')!.innerHTML.includes('SYSTEM_PROMPT_3'));
+    assert.equal(inflightVm.byId.get('detail')!.innerHTML.includes('该回合正在运行或尚未落库'), false);
+
+    // 4. Older settled turn beyond page 1 is fetched via selectAnchor, prepended to sidebar, and selected
+    const olderReqs: string[] = [];
+    const olderVm = runTracesScriptInVm(liveHtml, {
+      origin: stack.baseUrl,
+      search: `?actor=agent1&turn=${encodeURIComponent(`turn:${olderTurnId}`)}`,
+      fetchImpl: makeFetch(olderReqs, async (u) => {
+        if (u.pathname === '/api/traces/overview' && !u.searchParams.has('turnId')) {
+          const resp = await fetch(`${stack.baseUrl}/api/traces/overview?actorId=agent1&limit=2`);
+          return resp.json();
+        }
+        return null;
+      }),
+    });
+    await waitForCondition(() => olderVm.byId.get('detail')!.innerHTML.includes('SYSTEM_PROMPT_1'));
+    assert.equal(olderVm.getTurnNodes().length, 3, 'older anchor turn should prepend alongside page 1 turns');
+    assert.equal(olderVm.getTurnNodes()[0]!.dataset.id, 'msg-trace-0001');
+
+    // 5. Synthetic live: turn query param is ignored and auto-selects latest settled turn
+    const liveKeyVm = runTracesScriptInVm(liveHtml, {
+      origin: stack.baseUrl,
+      search: `?actor=agent1&turn=${encodeURIComponent('live:1:1798682402457')}`,
+      fetchImpl: makeFetch([]),
+    });
+    await waitForCondition(() => liveKeyVm.byId.get('detail')!.innerHTML.includes('SYSTEM_PROMPT_3'));
+    assert.equal(liveKeyVm.getTurnNodes().length, 3);
   });
 });

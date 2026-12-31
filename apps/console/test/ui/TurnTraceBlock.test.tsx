@@ -366,6 +366,39 @@ describe("TurnTraceBlock duration formatting", () => {
 				act(() => root.render(<TurnTraceBlock trace={realTurnTrace} hasAnswer actorId="agent1" />));
 				const link2 = el.querySelector<HTMLAnchorElement>('a[href*="/traces?"]');
 				expect(link2?.getAttribute("href")).toBe("http://127.0.0.1:3140/traces?actor=agent1&turn=turn-real-88");
+
+				const prefixedBackendTurnTrace: TurnTrace = {
+					...syntheticTrace,
+					id: "turn:turn:runner-2:1537133-7d85c549:s254:1798682402457",
+					turnId: "turn:turn:runner-2:1537133-7d85c549:s254:1798682402457",
+				};
+				act(() => root.render(<TurnTraceBlock trace={prefixedBackendTurnTrace} hasAnswer actorId="agent1" />));
+				const link3 = el.querySelector<HTMLAnchorElement>('a[href*="/traces?"]');
+				expect(link3?.getAttribute("href")).toBe(
+					"http://127.0.0.1:3140/traces?actor=agent1&turn=turn%3Arunner-2%3A1537133-7d85c549%3As254%3A1798682402457",
+				);
+
+				const fallbackDoublePrefixTrace: TurnTrace = {
+					...syntheticTrace,
+					id: "turn:turn:runner-2:1537133-7d85c549:s254:1798682402457",
+					turnId: undefined,
+				};
+				act(() => root.render(<TurnTraceBlock trace={fallbackDoublePrefixTrace} hasAnswer actorId="agent1" />));
+				const link4 = el.querySelector<HTMLAnchorElement>('a[href*="/traces?"]');
+				expect(link4?.getAttribute("href")).toBe(
+					"http://127.0.0.1:3140/traces?actor=agent1&turn=turn%3Arunner-2%3A1537133-7d85c549%3As254%3A1798682402457",
+				);
+
+				const syntheticLiveTrace: TurnTrace = {
+					...syntheticTrace,
+					id: "live:1:1798682402457",
+					turnId: undefined,
+					live: true,
+					status: "running",
+				};
+				act(() => root.render(<TurnTraceBlock trace={syntheticLiveTrace} live actorId="agent1" />));
+				const link5 = el.querySelector<HTMLAnchorElement>('a[href*="/traces?"]');
+				expect(link5?.getAttribute("href")).toBe("http://127.0.0.1:3140/traces?actor=agent1");
 			} finally {
 				act(() => root.unmount());
 				el.remove();

@@ -216,7 +216,8 @@ export function buildTraceTurnsQuery(filter: TraceFilter = {}): {
   const args: Array<string | number> = [];
   const normalizeTraceFilterId = (raw: string): string => {
     const trimmed = raw.trim();
-    return trimmed.startsWith('msg-trace:') ? trimmed.slice('msg-trace:'.length).trim() : trimmed;
+    const unprefixed = trimmed.startsWith('msg-trace:') ? trimmed.slice('msg-trace:'.length).trim() : trimmed;
+    return unprefixed.replace(/^(?:turn:){2,}/, 'turn:');
   };
   if (filter.actorId) { conditions.push('m.actor_id = ?'); args.push(filter.actorId); }
   if (filter.messageId) {

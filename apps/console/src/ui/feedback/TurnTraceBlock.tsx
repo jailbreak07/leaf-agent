@@ -250,16 +250,18 @@ export const TurnTraceBlock = memo(function TurnTraceBlock({
 
 	const tracesHref = actorId ? (() => {
 		const params = new URLSearchParams({ actor: actorId });
+		const normalizeTurn = (value: string) => value.replace(/^(?:turn:){2,}/, "turn:");
 		const rawTurnId = trace?.turnId?.trim();
 		const rawId = trace?.id?.trim();
 		if (rawTurnId) {
-			params.set("turn", rawTurnId);
+			const turnId = normalizeTurn(rawTurnId);
+			if (!turnId.startsWith("live:")) params.set("turn", turnId);
 		} else if (rawId) {
 			if (rawId.startsWith("msg-trace:")) {
 				const messageId = rawId.slice("msg-trace:".length).trim();
 				if (messageId) params.set("messageId", messageId);
-			} else {
-				params.set("turn", rawId);
+			} else if (!rawId.startsWith("live:")) {
+				params.set("turn", normalizeTurn(rawId));
 			}
 		}
 		return resolveApiUrl(`/traces?${params.toString()}`);

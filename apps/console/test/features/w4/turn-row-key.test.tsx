@@ -31,6 +31,8 @@ describe("Console chat list row key unification (turn:${turnId})", () => {
 		const t0 = 1_700_000_000_000;
 		expect(resolveTurnRowKey("t-1", "fallback")).toBe("turn:t-1");
 		expect(resolveTurnRowKey("  t-2  ", "fallback")).toBe("turn:t-2");
+		expect(resolveTurnRowKey("turn:runner-2:1537133-7d85c549:s254:1798682402457", "fallback")).toBe("turn:runner-2:1537133-7d85c549:s254:1798682402457");
+		expect(resolveTurnRowKey("turn:turn:runner-2:1537133-7d85c549:s254:1798682402457", "fallback")).toBe("turn:runner-2:1537133-7d85c549:s254:1798682402457");
 		expect(resolveTurnRowKey("", "fallback")).toBe("fallback");
 		expect(resolveTurnRowKey(undefined, "fallback")).toBe("fallback");
 

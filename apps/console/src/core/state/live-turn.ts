@@ -15,7 +15,9 @@ export interface ReconcileLiveTurnsOptions { actorRunning?: boolean; awaitingRep
 
 export function resolveTurnRowKey(turnId: string | null | undefined, fallback: string): string {
 	const trimmed = pickString(turnId);
-	return trimmed ? `turn:${trimmed}` : fallback;
+	if (!trimmed) return fallback;
+	const normalized = trimmed.replace(/^(?:turn:){2,}/, "turn:");
+	return normalized.startsWith("turn:") ? normalized : `turn:${normalized}`;
 }
 
 export function normalizeTraceIssueId(raw: unknown): string | null {

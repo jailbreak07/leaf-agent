@@ -311,4 +311,50 @@ describe('trace-ro inherited prefix sizing and multi-step overview accounting', 
     assert.equal(stepDetail.manifest.requests.length, 1);
     assert.equal(stepDetail.manifest.requests[0]!.response, 'resp-5');
   });
+
+  it('normalizes duplicate turn: prefixes when filtering trace turns by turnId', async (t) => {
+    const { db, tracesDir, cleanup } = makeTestTraceDb();
+    t.after(cleanup);
+    db.raw.exec(`INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', 'Master', 'idle', 10)`);
+
+    const sizes: ContextSizes = {
+      system: { chars: 10, estimatedTokens: 3 },
+      memory: { chars: 0, estimatedTokens: 0 },
+      handoff: { chars: 0, estimatedTokens: 0 },
+      world: { chars: 0, estimatedTokens: 0 },
+      embed: { chars: 0, estimatedTokens: 0 },
+      history: { chars: 12, estimatedTokens: 3 },
+    };
+    const canonicalTurnId = 'turn:runner-2:1537133-7d85c549:s254:1798682402457';
+    persistManifestRow(db, tracesDir, {
+      messageId: 'msg-prefixed-1',
+      actorId: 'agent1',
+      turnId: canonicalTurnId,
+      createdAt: 2000,
+      manifest: {
+        version: 1,
+        requests: [{
+          mode: 'api', kind: 'main', model: 'api-test', at: 2000,
+          systemPrompt: 'sys', memories: { block: null, included: [], excluded: [] },
+          compactHandoff: null, worldSnapshot: null, embeds: [],
+          historyAndTools: { messages: [{ role: 'user', content: 'hello' }] },
+          steps: [], response: 'ok', sizes,
+        }],
+      },
+      sizes,
+      mode: 'api',
+      requestCount: 1,
+    });
+
+    for (const candidate of [
+      canonicalTurnId,
+      `turn:${canonicalTurnId}`,
+      `turn:turn:${canonicalTurnId}`,
+    ]) {
+      const matched = listTraceTurns(db.raw, { actorId: 'agent1', turnId: candidate });
+      assert.equal(matched.length, 1, `expected match for ${candidate}`);
+      assert.equal(matched[0]!.messageId, 'msg-prefixed-1');
+      assert.equal(matched[0]!.turnId, canonicalTurnId);
+    }
+  });
 });
