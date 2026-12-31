@@ -654,6 +654,10 @@ export function apiKeyPipe(platform: NodeJS.Platform): string {
 }
 
 
+export function customApiSetupHint(platform: NodeJS.Platform): string {
+  return `Re-run \`${apiKeyPipe(platform)} leaf setup --runtime api --provider custom --base-url <url> --model <model-id> --api-key-stdin\` (or pass \`--api-key-env <ENV_VAR>\`)`;
+}
+
 // Shared runtime bindings for extracted domain modules.
 export { cliErrorWriter, DATA_DIR_HELP, errorMessage, nonEmptyString as nonEmpty, parseStrictCliArgs, parseStrictUint, stripUtf8Bom } from '../cli-output.ts';
 export { hasForeignLeafInstanceEnv } from '../config.ts';

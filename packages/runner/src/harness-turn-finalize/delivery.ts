@@ -3,7 +3,7 @@ import type { InboxPostInput } from '../../../kernel/src/index.ts';
 import type { PersistedTurnStep } from '../harness-turn-helpers.ts';
 import { ownerReplyProgress } from '../owner-reply-progress.ts';
 import type { InboxRecord } from '../store-ro.ts';
-import { evaluateZeroDeliveryGuard, isPassiveCcInboxMessage } from '../turn-retry-policy.ts';
+import { evaluateApiRootPlainTextFallback, evaluateZeroDeliveryGuard, isPassiveCcInboxMessage } from '../turn-retry-policy.ts';
 import type { FinalizeHarnessTurnInput, TurnClassification } from './classification.ts';
 import type { RetryDecision } from './disposition.ts';
 
@@ -73,11 +73,27 @@ export function planDelivery(
     inputs: [...priorOwnerInputs, ...peekedInbox], retrySeqs: priorRetry?.inboxSeqs,
     sent: sentSinceTurnStart,
   });
-  const zeroDeliveryDecision =
+  const canRecoverDelivery =
     !isWorkerCompactRotation &&
     !accountFatal && !isQuotaOrRateLimit && !isSlotAuthExpired && !isFailoverAtCapacity &&
     !effectiveInterrupted && !effectiveTimedOut && !retryableFailure &&
-    !toolCallDuringHandshake && execOutcome.exitCode === 0
+    !toolCallDuringHandshake && execOutcome.exitCode === 0;
+  const pi = params.controlledPi;
+  // Only the upstream reply is eligible. Harness diagnostics, traces of
+  // earlier attempts and the synthetic completion label are never answers.
+  const plainTextReply = canRecoverDelivery && pi?.result
+    ? evaluateApiRootPlainTextFallback({
+        actor, turnId, peekedInbox, ownerProgress, isHandshake,
+        providerKind: pi.providerKind, controlledResponse: true,
+        stopReason: pi.result.stopReason, replyText: pi.result.text,
+        sentDuringTurn: ownerProgress?.sent ?? sentSinceTurnStart, pendingOutboundInbox: outboundInbox,
+        totalToolCallsCount: effectiveToolCallsCount, toolErrorCount: harnessToolErrorCount,
+        toolSteps: harnessSteps.filter(step => step.kind === 'tool'),
+        compactedByTool: compactedInTurn || observedCompactChanged, endedByPost: endedByCtxPost,
+      })
+    : null;
+  if (plainTextReply) outboundInbox.push(plainTextReply);
+  const zeroDeliveryDecision = canRecoverDelivery && !plainTextReply
       ? evaluateZeroDeliveryGuard({
           actor, turnId, peekedInbox, ownerProgress, pendingDrainSeqs,
           sentDuringTurn: ownerProgress?.sent ?? sentSinceTurnStart,
@@ -276,7 +292,7 @@ export function planDelivery(
   }
 
   return {
-    harnessToolErrorCount, priorPreemptedSeqs, priorOwnerInputs, ownerProgress, zeroDeliveryDecision,
+    harnessToolErrorCount, priorPreemptedSeqs, priorOwnerInputs, ownerProgress, plainTextReply, zeroDeliveryDecision,
     zeroDeliveryOutbounds, sentToParent, delegateParentFallbackOutbound, evaluateWorkerCompactHandoff,
     workerCompactAutoContinueOutbound, workerCompactAutoContinueCount,
     workerCompactAutoContinueBlocked, workerCompactAutoContinueBlockReason,

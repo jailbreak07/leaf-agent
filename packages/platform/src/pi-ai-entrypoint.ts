@@ -78,6 +78,18 @@ export function resolvePiAiEntrypoint(
   return null;
 }
 
+/** Resolve OAR's bundled command without executing Pi or searching PATH.
+ * import.meta.resolve can return a URL for a missing file in a partial install. */
+export function resolveBundledPiEntrypoints(): { rpc: string; cli: string } | null {
+  try {
+    const rpc = fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent/rpc-entry'));
+    const cli = path.join(path.dirname(rpc), 'cli.js');
+    return fs.statSync(rpc).isFile() && fs.statSync(cli).isFile() ? { rpc, cli } : null;
+  } catch {
+    return null;
+  }
+}
+
 export function probePiAiAvailable(
   env: NodeJS.ProcessEnv = process.env,
   cwd: string = process.cwd(),

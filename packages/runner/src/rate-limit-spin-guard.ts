@@ -122,9 +122,11 @@ function readPriorSpin(
   policy: AllCooldownSpinPolicy,
 ): AllCooldownSpinEntry | undefined {
   if ((input.env ?? process.env).LEAF_ALL_COOLDOWN_HYDRATE_ATTEMPTS !== '1') return;
-  const reason = input.engine.startsWith('delegate:')
-    ? `delegate_rate_limited_429:${input.rawCli}`
-    : `${input.rawCli}_cli_rate_limited_429`;
+  const reason = input.engine.startsWith('api:')
+    ? `delegate_rate_limited_429:${input.engine}`
+    : input.engine.startsWith('delegate:')
+      ? `delegate_rate_limited_429:${input.rawCli}`
+      : `${input.rawCli}_cli_rate_limited_429`;
   try {
     const rows = input.store.db.prepare(
       `SELECT status, failure_reason, settled_at FROM turn_attempts

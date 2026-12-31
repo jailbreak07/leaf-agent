@@ -9,6 +9,8 @@ export const DEFAULT_CLI_DISPATCH_STAT_THROTTLE_MS = 500;
 const MAX_CLI_DISPATCH_CACHE_ENTRIES = 64;
 
 export interface ReadCliDispatchBlockOptions {
+  /** The internal Pi runtime needs no imported CLI, but still observes desktop holds. */
+  readonly bundledPi?: boolean;
   /** Optional stat throttle window in ms (0 by default so CLI revocation is immediate; pass 500 for throttled polling). */
   readonly statThrottleMs?: number;
   readonly nowMs?: number;
@@ -77,7 +79,7 @@ function extractCliAllowlistState(settings: Record<string, unknown>): CachedCliA
   return { kind: 'parsed', desktopHold, allowedCliIds };
 }
 
-function evaluateCliAllowlistState(state: CachedCliAllowlistState, cli: string | null): CliDispatchBlock | undefined {
+function evaluateCliAllowlistState(state: CachedCliAllowlistState, cli: string | null, bundledPi = false): CliDispatchBlock | undefined {
   if (!cli || cli === 'mock') return;
   if (state.kind === 'missing') return;
   const target = dispatchCliId(cli);
@@ -91,6 +93,7 @@ function evaluateCliAllowlistState(state: CachedCliAllowlistState, cli: string |
   if (state.desktopHold === 'tier2_disabled') {
     return `cli_not_authorized: 桌面「本机工具与凭证（Tier 2）」已关闭，已禁止使用本机 CLI「${label}」。`;
   }
+  if (bundledPi && cli === 'pi') return;
   if (state.allowedCliIds === null) return;
   if (target && state.allowedCliIds.has(target)) return;
   return `cli_not_authorized: 未授权使用 CLI「${label}」，请在设置 → 本机编码 CLI → 管理中扫描、勾选并保存。`;
@@ -129,7 +132,7 @@ export function readCliDispatchBlockReason(
   const cached = cliDispatchCache.get(resolvedPath);
   if (cached && statThrottleMs > 0 && nowMs >= cached.checkedAtMs && nowMs - cached.checkedAtMs < statThrottleMs) {
     setCliDispatchCacheEntry(resolvedPath, cached);
-    return evaluateCliAllowlistState(cached.state, cli);
+    return evaluateCliAllowlistState(cached.state, cli, opts?.bundledPi);
   }
 
   let st: fs.BigIntStats;
@@ -165,7 +168,7 @@ export function readCliDispatchBlockReason(
   ) {
     cached.checkedAtMs = nowMs;
     setCliDispatchCacheEntry(resolvedPath, cached);
-    return evaluateCliAllowlistState(cached.state, cli);
+    return evaluateCliAllowlistState(cached.state, cli, opts?.bundledPi);
   }
 
   let settings: Record<string, unknown>;
@@ -187,7 +190,7 @@ export function readCliDispatchBlockReason(
     checkedAtMs: nowMs,
     state,
   });
-  return evaluateCliAllowlistState(state, cli);
+  return evaluateCliAllowlistState(state, cli, opts?.bundledPi);
 }
 
 export function cliDispatchBlockReason(

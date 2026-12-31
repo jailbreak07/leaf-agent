@@ -37,7 +37,7 @@ export function settleHealth(input: FinalizeHarnessTurnInput, outcome: TurnClass
       ? execOutcome.structuredFailure
       : null,
     slotAuthExpired,
-    rawCli,
+    rawCli: params.controlledPi ? engine : rawCli,
     modelFamily: input.modelFamily ?? runtimeLease?.modelFamily,
     resolvedModel,
     turnIssueId,
@@ -81,6 +81,7 @@ export function resolveRetryDecision(
     (isAuthProbationFailure ? input.failoverRetryAfterMs : undefined);
   const hasAuthFailoverSlot = Boolean(isSlotAuthExpired && healthSettlement.hasHealthyAuthFailoverSlot);
   const isSlotAuthFailover = isSlotAuthExpired && hasAuthFailoverSlot;
+  const provider = params.controlledPi ? input.engine : rawCli;
   const nativeReasonPrefix = `${rawCli}_cli`;
   const deterministicConfigRejection =
     !toolCallDuringHandshake &&
@@ -104,9 +105,9 @@ export function resolveRetryDecision(
     : accountFatal ? `account_fatal:${accountFatal.errorCode ?? 'ACCOUNT_FATAL_403'}:${accountFatal.reason}`
     : apiRejection ? apiRejection
     : isHostEnvPreflightFailure ? `host_env_error:${input.hostEnvErrorCode}`
-    : isBilling ? `billing_required:${rawCli}`
+    : isBilling ? `billing_required:${provider}`
     : isQuotaOrRateLimit
-      ? (isDelegate ? `delegate_rate_limited_429:${rawCli}` : `${nativeReasonPrefix}_rate_limited_429`)
+      ? (isDelegate ? `delegate_rate_limited_429:${provider}` : `${nativeReasonPrefix}_rate_limited_429`)
     : isFailoverAllModelUnavailable ? `model_unavailable:all_model_unavailable:${rawCli}`
     : isFailoverAtCapacity ? 'runtime_at_capacity'
     : isAuthProbationFailure
@@ -238,7 +239,7 @@ export function resolveRetryDecision(
       !rejectedScope && !effectiveToolCallsCount && !endedByCtxPost && !sentSinceTurnStart.length
         ? rawCli
         : undefined,
-    billingCli: rawCli,
+    billingCli: provider,
     hasAuthFailoverSlot,
     isFailoverAtCapacity,
     effectiveInterrupted,

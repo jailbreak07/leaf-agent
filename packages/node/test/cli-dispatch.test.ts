@@ -46,6 +46,10 @@ describe('cli-dispatch authorization contract', () => {
         assert.match(reason ?? '', /^cli_not_authorized:/, `expected ${cli} to be blocked`);
       }
       assert.equal(readCliDispatchBlockReason(settingsPath, 'mock'), undefined);
+      assert.equal(readCliDispatchBlockReason(settingsPath, 'pi', { bundledPi: true }), undefined);
+      assert.match(readCliDispatchBlockReason(settingsPath, 'pi') ?? '', /^cli_not_authorized:/);
+      fs.writeFileSync(settingsPath, JSON.stringify({ 'desktop.panicEngaged': true }));
+      assert.match(readCliDispatchBlockReason(settingsPath, 'pi', { bundledPi: true }) ?? '', /^cli_not_authorized:/);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

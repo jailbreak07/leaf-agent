@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { isContainerIsolatedBoundary, isExplicitStrictSandboxRequested } from '../../platform/src/index.ts';
+import { parseHostSandboxMode } from './host-turn-bootstrap.ts';
 import { createExecdClient, createExecdDaemon } from '../../execd/src/index.ts';
 
 // Inline and bare-host CLI installations have no external execd. Keep one
@@ -17,7 +19,7 @@ export async function startBundledPiExecd(host: {
   const socketPath = process.platform === 'win32'
     ? '\\\\.\\pipe\\leaf-pi-' + randomBytes(16).toString('hex')
     : path.join(dir, 'execd.sock');
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...host.env,
     LEAF_DATA_DIR: host.dataDir, LEAF_STATE_DB: host.dbPath,
     LEAF_KERNEL_SOCK: host.socketPath, LEAF_KERNEL_SOCKET: host.socketPath,
@@ -25,7 +27,9 @@ export async function startBundledPiExecd(host: {
   try {
     const daemon = createExecdDaemon({
       socketPath, authToken, socketMode: 0o600, env,
-      sandboxMode: process.platform === 'win32' ? undefined : 'strict',
+      sandboxMode: isExplicitStrictSandboxRequested(env) ? 'strict'
+        : parseHostSandboxMode(env.LEAF_SANDBOX_MODE,
+            isContainerIsolatedBoundary(env) || env.LEAF_MODE === 'server' ? 'lightweight' : 'local'),
       worktreeGc: false, delegateHomeGcIntervalMs: 0,
       admissionOptions: { stateFilePath: path.join(dir, 'admission.json') },
       backgroundTaskOptions: { stateFilePath: path.join(dir, 'tasks.json') },

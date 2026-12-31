@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -18,6 +17,9 @@ import { buildApiStepUsageTelemetry } from './usage-accounting.ts';
 
 export interface ControlledPiTurn {
   config: ControlledPiConfig;
+  providerKind: string;
+  result?: { stopReason: 'stop' | 'tool_calls' | 'length'; text: string };
+  urlRejection?: 'ssrf_blocked' | 'invalid_provider_url';
   packageDirs: string[];
   items: BoundarySpendAccountingItem[];
   billing: 'local_free' | 'billed';
@@ -36,12 +38,11 @@ export interface BundledPiTurnContext extends HarnessTurnBaseParams {
   turnIssueId?: string | null;
   roleEffort?: PolicyEffortLevel;
   onEvent?: (event: import('./pi-core/provider.ts').StreamEvent) => void;
-  requireSandboxedDelegate?: boolean;
 }
 
 /** Pi owns the tool loop. The existing delegate path owns the lease, ctx
  * proxy, session resume, prompt append, and final boundary commit. */
-export async function runBundledPiTurn(ctx: BundledPiTurnContext, trace: TurnTrace, provider: ModelProvider, model: string) {
+export async function runBundledPiTurn(ctx: BundledPiTurnContext, trace: TurnTrace, provider: ModelProvider, model: string, rpcEntry: string) {
   const { actor, config, client, turnId, sessionId, leaseEpoch, turnIssueId } = ctx;
   const route = providerRoute(provider, model);
   const billing = route.localFree ? 'local_free' : 'billed';
@@ -62,7 +63,9 @@ export async function runBundledPiTurn(ctx: BundledPiTurnContext, trace: TurnTra
         const blocked = check();
         if (blocked) throw new Error(blocked);
       },
-      onResponse(status) { controlledPi.upstreamStatus = status; },
+      onResponse(status) { controlledPi.upstreamStatus = status; controlledPi.result = undefined; },
+      onResult(stopReason, text) { controlledPi.result = { stopReason, text }; },
+      onUrlRejection(code) { controlledPi.urlRejection = code; },
       async checkpoint(usage, occurredAt, toolStep) {
         const { contextTokens, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = buildApiStepUsageTelemetry(usage);
         if (contextTokens > 0) controlledPi.onStep?.(contextTokens, toolStep);
@@ -90,12 +93,11 @@ export async function runBundledPiTurn(ctx: BundledPiTurnContext, trace: TurnTra
         }
       },
     });
-    const rpcEntry = import.meta.resolve('@earendil-works/pi-coding-agent/rpc-entry');
     const piRequire = createRequire(rpcEntry);
     const controlledPi: ControlledPiTurn = {
-      billing, items, checkpointSeq: 0, waitForAccounting: proxy.waitForAccounting,
+      providerKind: route.kind, billing, items, checkpointSeq: 0, waitForAccounting: proxy.waitForAccounting,
       packageDirs: [
-        path.resolve(fileURLToPath(rpcEntry), '../../..'),
+        path.resolve(rpcEntry, '../../..'),
         path.dirname(piRequire.resolve('jiti/package.json')),
         // Pi's resize worker needs its WASM decoder even for tiny, already validated uploads.
         path.dirname(piRequire.resolve('@silvia-odwyer/photon-node')),
@@ -103,7 +105,7 @@ export async function runBundledPiTurn(ctx: BundledPiTurnContext, trace: TurnTra
       config: { model: route.endpoint.model, token: proxy.token, baseUrl: proxy.baseUrl, socketPath: proxy.socketPath },
     };
     return await runDelegateTurn({
-      ...ctx, trace, controlledPi, requireSandboxedDelegate: true,
+      ...ctx, trace, controlledPi, requireSandboxedDelegate: config.requireSandboxedDelegate,
       delegateExecutor: config.delegateExecutor ?? await config.getBundledPiExecutor?.(),
       ephemeralHome: false, runtimeRegistry: undefined, skillsDirs: config.skillsDirs, onEvent: config.onEvent,
       effort: normalizeAgyEffort(config.reasoningEffort ?? ctx.roleEffort),

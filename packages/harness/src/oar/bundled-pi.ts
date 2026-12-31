@@ -1,13 +1,11 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { resolveBundledPiEntrypoints } from '../../../platform/src/index.ts';
 
 // Keep an explicit executable so OAR runs both its version probe and its
 // session through the same execd launch wrapper, also in a staged desktop.
 export function bundledPiCommand(socketPath?: string) {
-  const rpc = fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent/rpc-entry'));
-  const cli = path.join(path.dirname(rpc), 'cli.js');
-  if (!fs.statSync(cli).isFile()) throw new Error('Bundled Pi CLI unavailable');
+  const entry = resolveBundledPiEntrypoints();
+  if (!entry) throw new Error('Bundled Pi CLI unavailable');
+  const { cli } = entry;
   const baseArgs: string[] = [];
   if (socketPath) {
     // Different Pi SDKs use different HTTP clients. Route only the reserved

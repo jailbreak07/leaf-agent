@@ -838,7 +838,7 @@ export {
 } from './node-inbox.ts';
 export * from './model-effort.ts';
 export { onboardingDefaultLimit, isSubscriptionCli, cliSubscriptionBlock, projectCliAccountUsage, type CliAccountUsage } from './onboarding-concurrency.ts';
-export { loadPiProviderBaseUrl, probePiAiAvailable, resolvePiAiEntrypoint } from './pi-ai-entrypoint.ts';
+export { loadPiProviderBaseUrl, probePiAiAvailable, resolveBundledPiEntrypoints, resolvePiAiEntrypoint } from './pi-ai-entrypoint.ts';
 export {
   defaultLocalProvider,
   inferLoopbackLocalModelRuntime,
