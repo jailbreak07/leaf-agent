@@ -109,12 +109,23 @@ export function injectComposerDraft(
 	text: string,
 	mode: DraftInjectMode | "quote" = "replace_block",
 	sourceId?: string,
-	replaceSourceId?: string,
+	replaceSourceIds?: readonly string[],
 ): DraftInjectionResult {
 	const current = currentDraft(draftKey), key = rangeKey(draftKey, sourceId ?? DEFAULT_SOURCE);
-	const lookupSourceId = replaceSourceId ?? sourceId;
+	const state = readDraftState(draftKey);
+	if (replaceSourceIds) {
+		const merged = artifactDraftTools.replaceDraftBlocks(state, replaceSourceIds, sourceId ?? DEFAULT_SOURCE, text);
+		if (merged) {
+			writeDraft(draftKey, merged.draft, merged.choices);
+			dropDraft(draftKey);
+			ranges.set(key, merged.range);
+			injectionBus.emit(draftKey, merged);
+			return { ...merged, status: "replaced" };
+		}
+	}
+	const lookupSourceId = sourceId;
 	const lookupKey = rangeKey(draftKey, lookupSourceId ?? DEFAULT_SOURCE);
-	let { choices } = readDraftState(draftKey);
+	let { choices } = state;
 	const block = lookupSourceId ? choices.find(c => c.sourceId === lookupSourceId && !c.group && !c.itemId) : undefined;
 	const last = block ? { ...block, end: block.start + block.text.length } : ranges.get(lookupKey);
 	const result = computeDraftInjection(current, text, mode === "quote" ? "append" : mode, last), delta = result.draft.length - current.length;

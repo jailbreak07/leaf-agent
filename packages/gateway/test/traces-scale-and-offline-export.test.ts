@@ -520,6 +520,23 @@ function seedTracedTurn(
 }
 
 describe('Trace access and export privacy', () => {
+  it('keeps lowercase s characters intact in live and offline trigger summaries', async (t) => {
+    const stack = await startGatewayStack({ prefix: 'leaf-traces-regex-' });
+    t.after(stack.cleanup);
+    const live = await (await fetch(`${stack.baseUrl}/traces`)).text();
+    const offline = await (await fetch(`${stack.baseUrl}/api/traces/export?format=html&profile=published`)).text();
+    const trigger = '请检查 src/assets/status.ts，运行 npm test，说明 tests passed 是否成立。';
+    for (const html of [live, offline]) {
+      const script = extractInlineScript(html);
+      const start = script.indexOf('function cleanTriggerText');
+      const end = script.indexOf('function triggerText', start);
+      assert.ok(start >= 0 && end > start, 'generated page must include cleanTriggerText');
+      const cleanTriggerText = new Function(`return (${script.slice(start, end).trim()})`)() as (value: string) => string;
+      assert.equal(cleanTriggerText(trigger), trigger);
+      assert.equal(cleanTriggerText('issue status: tests passed'), 'issue status: tests passed');
+    }
+  });
+
   it('requires an owner session for the viewer and every trace API', async (t) => {
     const authPassphrase = crypto.randomUUID();
     const editorToken = crypto.randomUUID();

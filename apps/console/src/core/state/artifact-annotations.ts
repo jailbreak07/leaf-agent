@@ -55,16 +55,10 @@ export function packDraftAnnotations(draftKey: string, title: string, annotation
 	const idSet = new Set(ids);
 	const nextSourceId = `${ANNOTATION_PACK_PREFIX}${ids.join(",")}`;
 	const choices = readDraftState(draftKey).choices;
-	let existingSourceId: string | undefined;
-	for (let i = choices.length - 1; i >= 0; i -= 1) {
-		const choice = choices[i]!;
-		if (choice.group || choice.itemId) continue;
-		if (annotationPackIds(choice.sourceId).some(id => idSet.has(id))) {
-			existingSourceId = choice.sourceId;
-			break;
-		}
-	}
-	return injectComposerDraft(draftKey, compiled, "replace_block", nextSourceId, existingSourceId);
+	const replacingSourceIds = choices
+		.filter(choice => !choice.group && !choice.itemId && annotationPackIds(choice.sourceId).some(id => idSet.has(id)))
+		.map(choice => choice.sourceId);
+	return injectComposerDraft(draftKey, compiled, "replace_block", nextSourceId, replacingSourceIds);
 }
 
 export function subscribeDraftAnnotations(key: string, listener: (annotations: DraftAnnotation[]) => void): () => void {

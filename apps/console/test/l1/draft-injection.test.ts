@@ -293,4 +293,29 @@ describe("draft-injection: non-destructive click-to-draft (Option 1)", () => {
 		expect(readDraft(key)).toContain("标记中优先级");
 		expect(readDraft(key)).not.toContain("标记高优先级");
 	});
+
+	it("coalesces separately staged annotation packs while preserving prose between them", () => {
+		const key = freshKey();
+		writeDraft(key, "开头保留");
+		const annA = { id: "ann-separate-a", sourceId: "deliverables/a.md", title: "a.md", kind: "text" as const, quote: "甲", comment: "旧甲" };
+		const annB = { id: "ann-separate-b", sourceId: "deliverables/b.md", title: "b.md", kind: "text" as const, quote: "乙", comment: "旧乙" };
+		addDraftAnnotation(key, annA);
+		packDraftAnnotations(key, annA.title, [annA]);
+		writeDraft(key, `${readDraft(key)}\n\n中间手写说明`);
+		addDraftAnnotation(key, annB);
+		packDraftAnnotations(key, annB.title, [annB]);
+		writeDraft(key, `${readDraft(key)}\n\n结尾保留`);
+
+		const updatedA = { ...annA, comment: "新甲" };
+		addDraftAnnotation(key, updatedA);
+		packDraftAnnotations(key, annA.title, [updatedA, annB]);
+		const result = readDraft(key);
+		expect(result).toContain("开头保留");
+		expect(result).toContain("中间手写说明");
+		expect(result).toContain("结尾保留");
+		expect(result).toContain("新甲");
+		expect(result).not.toContain("旧甲");
+		expect(result).toContain("旧乙");
+		expect(result.match(/关于本单的 2 条批注：/g)).toHaveLength(1);
+	});
 });

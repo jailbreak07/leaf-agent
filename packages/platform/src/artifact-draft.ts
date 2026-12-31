@@ -438,6 +438,36 @@ export function createArtifactDraftTools() {
 			status: prev ? "replaced" as const : "appended" as const, selected: true };
 	}
 
+	/** Replace several intact, ungrouped blocks as one staged block.
+	 *
+	 * Annotation packs can arrive from separate deliverable tabs. Their choices
+	 * are independent, so replacing only one source leaves a stale pack behind.
+	 * Remove the old block text from right to left, preserving everything typed
+	 * outside those blocks, then place the merged text at the first block's
+	 * position.
+	 */
+	function replaceDraftBlocks(state: DraftState, sourceIds: readonly string[], sourceId: string, text: string) {
+		const candidates = state.choices
+			.filter(c => sourceIds.includes(c.sourceId))
+			.filter(c => {
+				const start = locateUntouchedBlock(state.text, c);
+				return start !== null && (c.start = start, true);
+			});
+		if (!candidates[0]) return null;
+		const firstStart = candidates[0]!.start;
+		let draft = state.text;
+		let choices = state.choices;
+		for (let i = candidates.length - 1; i >= 0; i -= 1) {
+			const choice = candidates[i]!, start = choice.start;
+			draft = draft.slice(0, start) + draft.slice(start + choice.text.length);
+			choices = shiftChoices(choices.filter(item => item !== choice), start + choice.text.length, -choice.text.length);
+		}
+		draft = draft.slice(0, firstStart) + text + draft.slice(firstStart);
+		choices = shiftChoices(choices, firstStart, text.length);
+		choices.push({ sourceId, group: "", itemId: "", start: firstStart, text });
+		return { draft, choices, range: { start: firstStart, end: firstStart + text.length, text } };
+	}
+
 	// Only drafts opened in a verified loopback viewer have a backup link.
 	// Keep updating it after that viewer closes, including on Console send/clear.
 	type Store = Pick<Storage, "getItem" | "setItem">;
@@ -474,7 +504,7 @@ export function createArtifactDraftTools() {
 		} catch { return false; }
 	}
 
-	return { detectAccidentalSecret, normalizeArtifactSourceId, normalizeChoiceText, locateUntouchedBlock, shiftChoices, removeBlock, sanitizeQuote, sanitizeAnnotations,
+	return { detectAccidentalSecret, normalizeArtifactSourceId, normalizeChoiceText, locateUntouchedBlock, shiftChoices, removeBlock, replaceDraftBlocks, sanitizeQuote, sanitizeAnnotations,
 		decodeDraft, encodeDraft, containsSecret, itemIdPattern, selectedItems, toggleChoice, clearEditedGroups, consumeEditedGroup,
 		linkKey, readLink, backupUrl, backupDraft };
 }

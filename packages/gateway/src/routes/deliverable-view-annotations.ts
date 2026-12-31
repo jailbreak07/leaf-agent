@@ -74,7 +74,21 @@ export function packReportAnnotations(state: DraftState, selected: DraftAnnotati
     lines.push(`- 修改意见：${item.comment}`, '');
   });
   const sourceId = prefix + notes.map(item => item.id).join(',');
-  const result = tools.toggleChoice(state, previous?.sourceId ?? sourceId, '', lines.join('\n').trim());
+  const replacingSourceIds = state.choices
+    .filter(c => !c.group && !c.itemId && c.sourceId.startsWith(prefix)
+      && c.sourceId.slice(prefix.length).split(',').some(id => ids.has(id)))
+    .map(c => c.sourceId);
+  const compiled = lines.join('\n').trim();
+  const merged = tools.replaceDraftBlocks(state, replacingSourceIds, sourceId, compiled);
+  if (merged) {
+    return {
+      ...state,
+      text: merged.draft,
+      choices: merged.choices,
+      pending: undefined,
+    };
+  }
+  const result = tools.toggleChoice(state, previous?.sourceId ?? sourceId, '', compiled);
   result.choices[result.choices.length - 1].sourceId = sourceId;
   return { ...state, text: result.draft, choices: result.choices, pending: undefined };
 }
