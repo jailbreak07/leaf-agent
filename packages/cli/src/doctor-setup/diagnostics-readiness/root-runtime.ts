@@ -6,6 +6,7 @@ import {
   customApiSetupHint,
   defaultModelForApiProviderKind,
   isCliRuntimeConfirmedInPolicy,
+  isCliVersionUnsupportedNote,
   nonEmpty,
   parseCanonicalCliDriverName,
   pickPreferredApiProvider,
@@ -204,6 +205,14 @@ export function evaluateCliRootRuntime(params: {
     };
   }
   if (cliInfo.authStatus === 'unknown') {
+    if (isCliVersionUnsupportedNote(cliInfo.detectionNote)) {
+      return {
+        override: true,
+        ready: false,
+        detail: `Configured rootRuntime "${rootRuntime}" is unavailable: ${cliInfo.detectionNote!.trim()}`,
+        fix: `Upgrade ${matchedCliMeta.name} (\`${matchedCliMeta.binaryName}\`) to a supported version, or re-run \`leaf setup --runtime auto\``,
+      };
+    }
     const fromSetup = previouslyBoundCli !== undefined;
     const runtimeConfirmed =
       onboardingCompleted ||

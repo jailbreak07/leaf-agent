@@ -665,6 +665,11 @@ describe('Runtime auth recovery, seed preflight, anti-false-positive probation, 
         buildReauthCommandHint({ rawCli: 'codex', seedHomeDir: '/var/lib/leaf/codex-homes/codex-slot-1' }),
         'env HOME=/var/lib/leaf/codex-homes/codex-slot-1 CODEX_HOME=/var/lib/leaf/codex-homes/codex-slot-1/.codex codex login --device-auth',
       );
+      assert.equal(buildReauthCommandHint({ rawCli: 'pi' }), 'pi');
+      assert.equal(
+        buildReauthCommandHint({ rawCli: 'pi', seedHomeDir: '/tmp/pi-slot-1' }),
+        'env HOME=/tmp/pi-slot-1 PI_CODING_AGENT_DIR=/tmp/pi-slot-1/.pi/agent pi',
+      );
       assert.equal(
         resolveRuntimeAuthImpactTier({
           actor: { id: 'del-model-1', parentId: 'agent1', kind: 'worker' },

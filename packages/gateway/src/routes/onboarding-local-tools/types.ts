@@ -81,14 +81,19 @@ const CATALOG_CLI_LABELS = Object.freeze(
   ),
 );
 
+function withCliSuffix(label: string): string {
+  const trimmed = label.trim();
+  return /\bcli$/i.test(trimmed) ? trimmed : `${trimmed} CLI`;
+}
+
 export const CLI_DISPLAY_NAMES: Readonly<Record<CodingCliDiscovery['id'], string>> = {
   claude: CATALOG_CLI_LABELS.claude ?? 'Claude Code',
-  codex: `${CATALOG_CLI_LABELS.codex ?? 'Codex'} CLI`,
-  agy: `${CATALOG_CLI_LABELS.agy ?? 'Antigravity'} CLI`,
+  codex: withCliSuffix(CATALOG_CLI_LABELS.codex ?? 'Codex'),
+  agy: withCliSuffix(CATALOG_CLI_LABELS.agy ?? 'Antigravity'),
   opencode: CATALOG_CLI_LABELS.opencode ?? 'OpenCode',
-  devin: `${CATALOG_CLI_LABELS.devin ?? 'Devin'} CLI`,
+  devin: withCliSuffix(CATALOG_CLI_LABELS.devin ?? 'Devin'),
   kimi: CATALOG_CLI_LABELS.kimi ?? 'Kimi Code',
-  pi: `${CATALOG_CLI_LABELS.pi ?? 'Pi'} CLI`,
+  pi: withCliSuffix(CATALOG_CLI_LABELS.pi ?? 'Pi'),
 };
 
 // Keep these commands in the browser-facing inventory so a detected but
@@ -108,6 +113,8 @@ export const ANTIGRAVITY_IDE_UNKNOWN_CLI_NOTE =
   '检测到 Antigravity IDE 与 agy CLI，暂未确认 agy CLI 的独立登录状态（IDE 登录态不会自动共享给 CLI），可稍后重新检测或在终端确认。';
 export const CLI_AUTH_UNKNOWN_NOTE =
   '本机鉴权状态探测超时或暂未确认，可稍后重新检测或在终端确认登录状态。';
+export const PI_CLI_LOGIN_NOTE =
+  '在终端运行 pi 后输入 /login 完成模型服务商登录，或配置对应 API Key 环境变量';
 
 export function defaultScanBudgetMs(platform: NodeJS.Platform): number {
   return platform === 'win32' ? 10_000 : 15_000;

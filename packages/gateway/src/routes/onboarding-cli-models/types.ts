@@ -24,7 +24,7 @@ export interface CliModelsProbeRequest {
 export interface CliModelsProbeResult {
   readonly ok: boolean;
   readonly cliId: CanonicalCliCatalogId;
-  readonly source: 'live' | 'local_config' | 'curated';
+  readonly source: 'live' | 'local_config' | 'curated' | 'none';
   readonly subscriptionType?: string;
   readonly accountUsage?: CliAccountUsage;
   readonly subscriptionExpiresAt?: string;
@@ -54,6 +54,7 @@ export interface SharedShortCliProbeCacheEntry {
   readonly fingerprint: string;
   readonly binaryPath: string;
   readonly authState: 'authenticated';
+  readonly catalogOrigin: 'oar_acp' | 'cli_models_tsv';
   readonly version: string | null;
   readonly subscriptionType?: string;
   readonly subscriptionExpiresAt?: string;

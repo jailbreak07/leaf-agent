@@ -37,6 +37,12 @@ import {
   summarizeCliProbeCrashStderr,
   type OfficialCliAuthCommandSpec,
 } from './cli-auth-parser.ts';
+import {
+  formatCliVersionUnsupportedNote,
+  probeOarCliInstallationVersion,
+  shouldCheckOarCliInstallationVersion,
+  type OarCliInstallationVersionCheck,
+} from './oar-installation.ts';
 
 const MAX_CLI_AUTH_PROBE_BUFFER_BYTES = 64 * 1024;
 
@@ -140,7 +146,7 @@ async function defaultOfficialCliAuthProbeAsync(
       child = spawn(launch.bin, launch.args, {
         detached: process.platform !== 'win32',
         env: launch.pairedEnv,
-        stdio: ['pipe', 'pipe', 'pipe'],
+        stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         windowsVerbatimArguments: Boolean(launch.windowsVerbatimArguments),
       });
@@ -162,7 +168,6 @@ async function defaultOfficialCliAuthProbeAsync(
     };
     child.stdout?.on('data', (chunk: Buffer) => append(stdout, Buffer.from(chunk)));
     child.stderr?.on('data', (chunk: Buffer) => append(stderr, Buffer.from(chunk)));
-    child.stdin?.end();
     // Own cancellation here. Passing signal to spawn would kill a Windows
     // shim before taskkill /T could follow its children.
     const terminate = (): void => {
@@ -444,6 +449,9 @@ export async function probeOfficialCliAuthStatusAsync(
   status: CodingCliAuthStatus;
   locator: string | null;
   probeError?: string;
+  version?: string | null;
+  installationCode?: 'version_unsupported';
+  installationReason?: string;
   subscriptionType?: string;
   subscriptionExpiresAt?: string;
   models?: PassiveCliModelOption[];
@@ -451,76 +459,156 @@ export async function probeOfficialCliAuthStatusAsync(
   const spec = resolveOfficialCliAuthSpec(cliId, opts);
   if (!spec) return { status: 'unknown', locator: null };
 
+  const shouldCheckVersion =
+    !opts.cliAuthProbe &&
+    opts.platform === process.platform &&
+    shouldCheckOarCliInstallationVersion(cliId);
+  const authAbort = new AbortController();
+  const onParentAbort = () => authAbort.abort();
+  if (opts.signal?.aborted) {
+    authAbort.abort();
+  } else {
+    opts.signal?.addEventListener('abort', onParentAbort, { once: true });
+  }
+
+  let versionCheckResult: OarCliInstallationVersionCheck = { kind: 'unknown', version: null };
+  let versionCheckPromise: Promise<OarCliInstallationVersionCheck> | null = null;
+  if (shouldCheckVersion && !opts.signal?.aborted) {
+    const versionEnv = sanitizeCliProbeEnvWithOptions(opts.env, {
+      preserveAmbientProviderKeys: allowsAmbientProviderEnv(opts),
+    });
+    const versionTimeoutMs = resolveCliAuthProbeTimeoutMs(cliId, {
+      binaryPath,
+      platform: opts.platform,
+      timeoutOverrideMs: opts.cliAuthProbeTimeoutMs,
+    });
+    versionCheckPromise = probeOarCliInstallationVersion(cliId, binaryPath, {
+      env: versionEnv,
+      platform: opts.platform,
+      timeoutMs: versionTimeoutMs,
+      signal: opts.signal,
+    }).then((res) => {
+      versionCheckResult = res;
+      if (res.kind === 'version_unsupported' && !authAbort.signal.aborted) {
+        authAbort.abort();
+      }
+      return res;
+    });
+  }
+
   let sawUnauthenticated = false;
   let sawUnknown = false;
   let firstProbeError: string | undefined;
 
-  for (const candidate of resolveEffectiveCliAuthProbeHomeCandidates(cliId, opts)) {
-    if (opts.signal?.aborted) {
-      sawUnknown = true;
-      break;
-    }
-    const req = buildCandidateAuthProbeRequest(cliId, binaryPath, spec, opts, candidate);
-    if (!req) {
-      sawUnknown = true;
-      continue;
-    }
-    let out: CliAuthStatusProbeOutput | null = null;
-    try {
-      if (opts.cliAuthProbe) {
-        out = await opts.cliAuthProbe(req);
-      } else if (opts.platform === process.platform) {
-        out = await defaultOfficialCliAuthProbeAsync(req, opts.signal);
+  try {
+    for (const candidate of resolveEffectiveCliAuthProbeHomeCandidates(cliId, opts)) {
+      if (authAbort.signal.aborted) {
+        sawUnknown = true;
+        break;
       }
-    } catch {
-      out = null;
+      const req = buildCandidateAuthProbeRequest(cliId, binaryPath, spec, opts, candidate);
+      if (!req) {
+        sawUnknown = true;
+        continue;
+      }
+      let out: CliAuthStatusProbeOutput | null = null;
+      try {
+        if (opts.cliAuthProbe) {
+          out = await opts.cliAuthProbe(req);
+        } else if (opts.platform === process.platform) {
+          out = await defaultOfficialCliAuthProbeAsync(req, authAbort.signal);
+        }
+      } catch {
+        out = null;
+      }
+
+      if (versionCheckResult.kind === 'version_unsupported') {
+        break;
+      }
+
+      const status = parseOfficialCliAuthStatusOutput(cliId, out);
+      const effectiveStatus =
+        resolveAmbientAuthFallback(cliId, out, req, opts, candidate) ?? status;
+      if (effectiveStatus === 'authenticated') {
+        if (versionCheckPromise) {
+          versionCheckResult = await versionCheckPromise;
+          if (versionCheckResult.kind === 'version_unsupported') {
+            return {
+              status: 'unknown',
+              locator: null,
+              version: versionCheckResult.version,
+              installationCode: 'version_unsupported',
+              ...(versionCheckResult.reason ? { installationReason: versionCheckResult.reason } : {}),
+              probeError: formatCliVersionUnsupportedNote(
+                versionCheckResult.version,
+                versionCheckResult.reason,
+              ),
+            };
+          }
+        }
+        const locator = formatAuthenticatedCliLocator(spec, candidate);
+        opts.onAuthenticated?.(candidate);
+        // Project only subscription facts, never credentials or token expiration.
+        const stdout = stripAnsiEscapeSequences(out?.stdout ?? '');
+        let plan: unknown, expiry: unknown;
+        if (spec.jsonMode && stdout.trimStart().startsWith('{')) {
+          try {
+            const info = JSON.parse(stdout);
+            plan = info.subscriptionType;
+            expiry = info.subscriptionExpiresAt;
+          } catch { /* Ignore malformed status metadata. */ }
+        } else if (cliId === 'devin') {
+          const account = stdout.split(/^Account:[ \t]*\r?$/m)[1]?.split(/\r?\n(?=\S)/)[0];
+          plan = account?.match(/^[ \t]+Plan:[ \t]*(.+)$/m)?.[1]?.trim();
+        }
+        const models =
+          cliId === 'agy'
+            ? parseAgyModelsOutput(stdout)
+            : cliId === 'pi'
+              ? parsePiModelsOutput(stdout)
+              : [];
+        return {
+          status: effectiveStatus, locator,
+          ...(versionCheckResult.version ? { version: versionCheckResult.version } : {}),
+          ...(typeof plan === 'string' && /^[a-z][a-z0-9 _-]{0,39}$/i.test(plan) ? { subscriptionType: plan } : {}),
+          ...(typeof expiry === 'string' && Number.isFinite(Date.parse(expiry))
+            ? { subscriptionExpiresAt: new Date(expiry).toISOString() } : {}),
+          ...(models.length > 0 ? { models } : {}),
+        };
+      }
+      if (effectiveStatus === 'unauthenticated') {
+        sawUnauthenticated = true;
+      } else {
+        sawUnknown = true;
+        firstProbeError ??= summarizeCliProbeCrashStderr(out);
+      }
     }
 
-    const status = parseOfficialCliAuthStatusOutput(cliId, out);
-    const effectiveStatus =
-      resolveAmbientAuthFallback(cliId, out, req, opts, candidate) ?? status;
-    if (effectiveStatus === 'authenticated') {
-      const locator = formatAuthenticatedCliLocator(spec, candidate);
-      opts.onAuthenticated?.(candidate);
-      // Project only subscription facts, never credentials or token expiration.
-      const stdout = stripAnsiEscapeSequences(out?.stdout ?? '');
-      let plan: unknown, expiry: unknown;
-      if (spec.jsonMode && stdout.trimStart().startsWith('{')) {
-        try {
-          const info = JSON.parse(stdout);
-          plan = info.subscriptionType;
-          expiry = info.subscriptionExpiresAt;
-        } catch { /* Ignore malformed status metadata. */ }
-      } else if (cliId === 'devin') {
-        const account = stdout.split(/^Account:[ \t]*\r?$/m)[1]?.split(/\r?\n(?=\S)/)[0];
-        plan = account?.match(/^[ \t]+Plan:[ \t]*(.+)$/m)?.[1]?.trim();
-      }
-      const models =
-        cliId === 'agy'
-          ? parseAgyModelsOutput(stdout)
-          : cliId === 'pi'
-            ? parsePiModelsOutput(stdout)
-            : [];
+    if (versionCheckPromise) {
+      versionCheckResult = await versionCheckPromise;
+    }
+    if (versionCheckResult.kind === 'version_unsupported') {
       return {
-        status: effectiveStatus, locator,
-        ...(typeof plan === 'string' && /^[a-z][a-z0-9 _-]{0,39}$/i.test(plan) ? { subscriptionType: plan } : {}),
-        ...(typeof expiry === 'string' && Number.isFinite(Date.parse(expiry))
-          ? { subscriptionExpiresAt: new Date(expiry).toISOString() } : {}),
-        ...(models.length > 0 ? { models } : {}),
+        status: 'unknown',
+        locator: null,
+        version: versionCheckResult.version,
+        installationCode: 'version_unsupported',
+        ...(versionCheckResult.reason ? { installationReason: versionCheckResult.reason } : {}),
+        probeError: formatCliVersionUnsupportedNote(
+          versionCheckResult.version,
+          versionCheckResult.reason,
+        ),
       };
     }
-    if (effectiveStatus === 'unauthenticated') {
-      sawUnauthenticated = true;
-    } else {
-      sawUnknown = true;
-      firstProbeError ??= summarizeCliProbeCrashStderr(out);
-    }
-  }
 
-  const finalStatus: CodingCliAuthStatus = sawUnauthenticated && !sawUnknown ? 'unauthenticated' : 'unknown';
-  return {
-    status: finalStatus,
-    locator: null,
-    ...(finalStatus === 'unknown' && firstProbeError ? { probeError: firstProbeError } : {}),
-  };
+    const finalStatus: CodingCliAuthStatus = sawUnauthenticated && !sawUnknown ? 'unauthenticated' : 'unknown';
+    return {
+      status: finalStatus,
+      locator: null,
+      ...(versionCheckResult.version ? { version: versionCheckResult.version } : {}),
+      ...(finalStatus === 'unknown' && firstProbeError ? { probeError: firstProbeError } : {}),
+    };
+  } finally {
+    opts.signal?.removeEventListener('abort', onParentAbort);
+  }
 }

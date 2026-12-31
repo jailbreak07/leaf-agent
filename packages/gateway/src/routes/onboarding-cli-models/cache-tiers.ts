@@ -61,7 +61,7 @@ export function tryResolveSharedShortCliProbeHit(opts: {
     platform: opts.platform,
     now: opts.now,
   });
-  if (!sharedHit || sharedHit.models.length === 0) return null;
+  if (!sharedHit || sharedHit.models.length === 0 || sharedHit.catalogOrigin !== 'oar_acp') return null;
 
   const passive = getPassiveCliModelCatalog(opts.cliId, { env: opts.env });
   const merged = mergePassiveDefaultIntoLiveModels(

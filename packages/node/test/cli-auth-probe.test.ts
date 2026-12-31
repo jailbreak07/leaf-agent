@@ -441,6 +441,31 @@ describe('Node CLI auth probing, zero-credential-read privacy & async execution'
       }),
       'authenticated',
     );
+    // OpenCode v2 tabular `stored` format (and fail-closed `not stored` / header rows)
+    assert.equal(
+      parseOfficialCliAuthStatusOutput('opencode', {
+        exitCode: 0,
+        stdout: 'OpenCode Console  Default                     stored\n',
+        stderr: '',
+      }),
+      'authenticated',
+    );
+    assert.equal(
+      parseOfficialCliAuthStatusOutput('opencode', {
+        exitCode: 0,
+        stdout: 'PROVIDER          PROFILE  STATUS\nOpenCode Console  Default  not stored\n',
+        stderr: '',
+      }),
+      'unknown',
+    );
+    assert.equal(
+      parseOfficialCliAuthStatusOutput('opencode', {
+        exitCode: 0,
+        stdout: 'No credentials stored\n',
+        stderr: '',
+      }),
+      'unauthenticated',
+    );
     assert.equal(
       parseOfficialCliAuthStatusOutput('opencode', { exitCode: 0, stdout: '┌  Credentials\n│\n└  0 credentials\n', stderr: '' }),
       'unauthenticated',
@@ -763,6 +788,9 @@ describe('Node CLI auth probing, zero-credential-read privacy & async execution'
       assert.deepEqual(opencodeRes, { status: 'authenticated', locator: 'official CLI (opencode auth list)' });
       assert.deepEqual(reqs[2]?.args, ['auth', 'list']);
       assert.equal(reqs[2]?.timeoutMs, 2_500);
+      assert.equal(reqs[2]?.env.CI, '1');
+      assert.equal(reqs[2]?.env.NO_COLOR, '1');
+      assert.equal(reqs[2]?.env.OPENCODE_DISABLE_AUTOUPDATE, '1');
 
       let skippedInvoked = false;
       const agySkipped = probeOfficialCliAuthStatus('agy', '/usr/local/bin/agy', {

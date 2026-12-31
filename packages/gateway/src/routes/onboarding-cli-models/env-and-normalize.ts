@@ -237,10 +237,12 @@ export function buildFallbackResult(
     note?: string;
   } = {},
 ): CliModelsProbeResult {
-  const passive = getPassiveCliModelCatalog(cliId, { env });
+  const suppressFallbackModels = opts.installationState === 'unsupported';
+  const passive = suppressFallbackModels ? null : getPassiveCliModelCatalog(cliId, { env });
   const models = passive?.suggestedModels ?? [];
   const configuredModel = passive?.configuredModel ?? null;
-  const source: CliModelsProbeResult['source'] = configuredModel ? 'local_config' : 'curated';
+  const source: CliModelsProbeResult['source'] =
+    models.length === 0 ? 'none' : configuredModel ? 'local_config' : 'curated';
   const hints = sanitizeDiagnosticHints(opts.diagnosticHints);
   const note = sanitizeFallbackNoteForModels(opts.note, models.length > 0);
   return {

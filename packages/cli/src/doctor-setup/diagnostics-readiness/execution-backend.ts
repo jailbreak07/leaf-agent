@@ -142,7 +142,8 @@ export async function evaluateExecutionBackend(params: {
   const {
     authenticatedClis,
     unauthenticatedClis,
-    unknownClis,
+    unconfirmedClis,
+    unsupportedVersionClis,
     readyLocalModels,
     unconfirmed,
     uniqueLocalFixHints,
@@ -216,7 +217,9 @@ export async function evaluateExecutionBackend(params: {
             : `Configured API provider "${firstIncompleteApi.provider}" requires an explicit model name (--model); no other ready backend configured`
         : unauthenticatedClis.length > 0
           ? `Detected CLI(s) are not logged in (${unauthenticatedClis.map((c) => c.id).join(', ')}); no usable authenticated CLI, loaded local model server, or API key configured`
-          : 'No usable authenticated CLI, loaded local model server, or API key configured';
+          : unsupportedVersionClis.length > 0
+            ? `Detected CLI(s) have unsupported versions (${unsupportedVersionClis.map((c) => c.id).join(', ')}); no usable authenticated CLI, loaded local model server, or API key configured`
+            : 'No usable authenticated CLI, loaded local model server, or API key configured';
   let executionBackendFix: string | undefined = !hasAnyExecutionBackend
     ? !hasReadyCli && hasAnyApiOrLocalModel && runtimeFailures.length
       ? runtimeFailures.map(f => f.fix).join('; ')
@@ -238,7 +241,7 @@ export async function evaluateExecutionBackend(params: {
   }
 
   let authUnconfirmed = false;
-  if (!configured.rootRuntime && !hasAnyExecutionBackend && unknownClis.length > 0 && !firstLoopbackFailure && !firstIncompleteApi && !hasAnyApiOrLocalModel) {
+  if (!configured.rootRuntime && !hasAnyExecutionBackend && unconfirmedClis.length > 0 && !firstLoopbackFailure && !firstIncompleteApi && !hasAnyApiOrLocalModel) {
     authUnconfirmed = true;
     executionBackendDetail = unconfirmed;
     executionBackendFix = AUTH_RETRY_HINT;

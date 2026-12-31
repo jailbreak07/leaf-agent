@@ -58,6 +58,7 @@ const {
   resolveSettingsRuntimeMode, safeRealpath, setDefaultProviderInKeyFile, stripAnsiEscapeSequences, upsertProviderKeyInFile,
   validateWorkspaceDirCandidate, withFileLockSync, writeAtomicPrivateFileSync, buildDiagnosticsBundle, KernelClient,
   resolveHomeDir, hydrateProcessEnvIfNeeded, parseStrictLoopbackBaseUrl, scanCanonicalCodingClis, readProviderEnvForKind, isCliProbeCrashNote,
+  isCliVersionUnsupportedNote, extractUnsupportedCliVersion,
 } = shared;
 
 import type {
@@ -303,13 +304,18 @@ export async function scanSetupClis(
   homeDir: string,
   explicitDataDir?: string,
 ): Promise<LeafDoctorCliInfo[]> {
-  return scanCanonicalCodingClis({
+  const clis = await scanCanonicalCodingClis({
     env: opts.env,
     platform: opts.platform,
     homeDir,
     explicitDataDir,
     timeoutMs: opts.timeoutMs,
     now: opts.now,
+  });
+  return clis.map((cli) => {
+    if (!isCliVersionUnsupportedNote(cli.detectionNote)) return cli;
+    const version = extractUnsupportedCliVersion(cli.detectionNote);
+    return version ? { ...cli, version } : cli;
   });
 }
 

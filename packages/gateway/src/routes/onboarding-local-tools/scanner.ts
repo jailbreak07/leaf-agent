@@ -30,6 +30,7 @@ import {
   CLI_AUTH_UNKNOWN_NOTE,
   CLI_DISPLAY_NAMES,
   CLI_LOGIN_COMMANDS,
+  PI_CLI_LOGIN_NOTE,
   defaultScanBudgetMs,
   type GatewayLocalCodingCliEntry,
   type GatewayLocalModelRuntimeEntry,
@@ -81,6 +82,8 @@ async function probeCliAuthStatusAsync(
   readonly authState: 'authenticated' | 'unauthenticated' | 'unknown';
   readonly locator: string | null;
   readonly version: string | null;
+  readonly installationCode?: 'version_unsupported';
+  readonly installationReason?: string;
   readonly subscriptionType?: string;
   readonly models?: readonly PassiveCliModelOption[];
 }> {
@@ -143,6 +146,26 @@ async function probeCliAuthStatusAsync(
   ]).finally(() => clearTimeout(timer));
   if (!probed || performance.now() >= opts.deadline) return UNKNOWN_AUTH;
 
+  if (probed.installationCode === 'version_unsupported') {
+    if (canonicalId) {
+      try {
+        invalidateCliProbeCacheForCli(canonicalId, {
+          env: opts.env,
+          platform: opts.platform,
+        });
+      } catch {
+        // ignore cache invalidation errors
+      }
+    }
+    return {
+      authState: 'unknown',
+      locator: null,
+      version: probed.version ?? null,
+      installationCode: 'version_unsupported',
+      ...(probed.installationReason ? { installationReason: probed.installationReason } : {}),
+    };
+  }
+
   if (probed.status === 'unauthenticated') {
     if (canonicalId) {
       try {
@@ -154,11 +177,11 @@ async function probeCliAuthStatusAsync(
         // ignore cache invalidation errors
       }
     }
-    return { authState: 'unauthenticated', locator: null, version: null };
+    return { authState: 'unauthenticated', locator: null, version: probed.version ?? null };
   }
 
   let authState: 'authenticated' | 'unauthenticated' | 'unknown' = probed.status;
-  let version: string | null = null;
+  let version: string | null = probed.version ?? null;
   let models: readonly PassiveCliModelOption[] | undefined =
     Array.isArray(probed.models) && probed.models.length > 0 ? probed.models : undefined;
   if (canonicalId) {
@@ -171,7 +194,7 @@ async function probeCliAuthStatusAsync(
         platform: opts.platform,
       });
       if (disk.hit) {
-        if (probed.status === 'authenticated' && typeof disk.entry?.data?.version === 'string') {
+        if (probed.status === 'authenticated' && !version && typeof disk.entry?.data?.version === 'string') {
           version = disk.entry.data.version;
         } else if (
           probed.status === 'unknown' &&
@@ -179,7 +202,7 @@ async function probeCliAuthStatusAsync(
           isCliProbeAuthCacheFresh(disk.entry)
         ) {
           authState = 'authenticated';
-          if (typeof disk.entry.data.version === 'string') {
+          if (!version && typeof disk.entry.data.version === 'string') {
             version = disk.entry.data.version;
           }
           if (!models && Array.isArray(disk.entry.data.models) && disk.entry.data.models.length > 0) {
@@ -206,6 +229,7 @@ async function probeCliAuthStatusAsync(
       env: opts.env,
       platform: opts.platform,
       authState: 'authenticated',
+      catalogOrigin: 'cli_models_tsv',
       models,
       version,
       subscriptionType: probed.subscriptionType,
@@ -284,6 +308,8 @@ export async function scanGatewayLocalTools(
               : ('unknown' as const),
           locator: cli.credentialLocator ?? null,
           version: null as string | null,
+          installationCode: undefined as 'version_unsupported' | undefined,
+          installationReason: undefined as string | undefined,
           subscriptionType: undefined,
           models: undefined as readonly PassiveCliModelOption[] | undefined,
         };
@@ -302,27 +328,36 @@ export async function scanGatewayLocalTools(
   const rawLocalModels: LocalModelEndpointDiscovery[] = await localModelsPromise;
 
   const codingClis: GatewayLocalCodingCliEntry[] = [];
-  for (const { cli, authState, locator, version, subscriptionType, models } of authProbeEntries) {
+  for (const { cli, authState, locator, version, installationCode, installationReason, subscriptionType, models } of authProbeEntries) {
     const id = shortIdToCliCatalogId(cli.id);
     if (!id) continue;
 
     if (cli.found && cli.binaryPath !== null) {
-      const isReady = cli.hasCredentialFile || authState === 'authenticated';
-      const readiness: GatewayLocalCodingCliEntry['readiness'] = isReady
-        ? 'ready'
-        : authState === 'unauthenticated'
-          ? 'needs_sign_in'
-          : 'unknown';
-      const note =
-        isReady
+      const isVersionUnsupported = installationCode === 'version_unsupported';
+      const isReady = !isVersionUnsupported && (cli.hasCredentialFile || authState === 'authenticated');
+      const readiness: GatewayLocalCodingCliEntry['readiness'] = isVersionUnsupported
+        ? 'unsupported'
+        : isReady
+          ? 'ready'
+          : authState === 'unauthenticated'
+            ? 'needs_sign_in'
+            : 'unknown';
+      const unsupportedReason = sanitizeNote(installationReason);
+      const note = isVersionUnsupported
+        ? unsupportedReason
+          ? `当前 CLI 版本不满足最低要求，请升级后重试（${unsupportedReason}）`
+          : '当前 CLI 版本不满足最低要求，请升级后重试'
+        : isReady
           ? undefined
           : cli.id === 'agy' && cli.ideDetected
             ? authState === 'unauthenticated'
               ? ANTIGRAVITY_IDE_UNAUTH_CLI_NOTE
               : ANTIGRAVITY_IDE_UNKNOWN_CLI_NOTE
-            : readiness === 'unknown'
-              ? sanitizeNote(cli.detectionNote) ?? CLI_AUTH_UNKNOWN_NOTE
-              : sanitizeNote(cli.detectionNote);
+            : cli.id === 'pi' && readiness === 'needs_sign_in'
+              ? PI_CLI_LOGIN_NOTE
+              : readiness === 'unknown'
+                ? sanitizeNote(cli.detectionNote) ?? CLI_AUTH_UNKNOWN_NOTE
+                : sanitizeNote(cli.detectionNote);
       const credential: GatewayLocalCodingCliEntry['credential'] = isReady
         ? {
             kind: 'oauth_session',

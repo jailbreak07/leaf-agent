@@ -384,11 +384,13 @@ describe('Node CLI passive model catalog, probe profiles & disk cache', () => {
     assert.equal(isCliProbeAuthCacheFresh({ cachedAt: t0 }, t0 + DEFAULT_CLI_AUTH_CACHE_TTL_MS + 1), false);
   });
 
-  it('parseAgyModelsOutput and probeOfficialCliAuthStatusAsync preserve real live agy models without retired gemini-2.5 fallback', async () => {
+  it('parseAgyModelsOutput aggregates effort-suffixed entries into base models with effortLevels and probeOfficialCliAuthStatusAsync preserves them', async () => {
     const parsed = parseAgyModelsOutput(
       [
         'ID\tNAME',
         'gemini-4-neon-high\tGemini Neon (High)',
+        'gemini-4-neon-xhigh\tGemini Neon (Extra High)',
+        'gemini-4-neon-low\tGemini Neon (Low)',
         'claude-opus-5-5-high\tClaude Opus 5.5 (High)',
         '  gemini-4-carbon-medium    Gemini Carbon (Medium)',
         'gemini-pro-orchestrator-neon',
@@ -397,14 +399,14 @@ describe('Node CLI passive model catalog, probe profiles & disk cache', () => {
       ].join('\n'),
     );
     assert.deepEqual(parsed, [
-      { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)', source: 'live' },
-      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', source: 'live' },
-      { id: 'gemini-4-carbon-medium', label: 'Gemini Carbon (Medium)', source: 'live' },
+      { id: 'gemini-4-neon', label: 'Gemini Neon', source: 'live', effortLevels: ['low', 'high', 'xhigh'] },
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', source: 'live', effortLevels: ['high'] },
+      { id: 'gemini-4-carbon', label: 'Gemini Carbon', source: 'live', effortLevels: ['medium'] },
       { id: 'gemini-pro-orchestrator-neon', source: 'live' },
     ]);
 
     const probed = await probeOfficialCliAuthStatusAsync('agy', '/usr/local/bin/agy', {
-      homeDir: createTrackedTmpDir('leaf-i4980-agy-probe-'),
+      homeDir: createTrackedTmpDir('leaf-agy-probe-'),
       env: {},
       platform: 'linux',
       cliAuthProbe: () => ({
@@ -415,9 +417,37 @@ describe('Node CLI passive model catalog, probe profiles & disk cache', () => {
     });
     assert.equal(probed.status, 'authenticated');
     assert.deepEqual(probed.models, [
-      { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)', source: 'live' },
-      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', source: 'live' },
+      { id: 'gemini-4-neon', label: 'Gemini Neon', source: 'live', effortLevels: ['high'] },
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', source: 'live', effortLevels: ['high'] },
     ]);
+  });
+
+  it('combines defaultProvider and defaultModel for Pi settings.json without double-prefixing or leaking secrets', () => {
+    const tmp = createTrackedTmpDir('leaf-pi-default-provider-');
+    const settingsPath = path.join(tmp, '.pi', 'agent', 'settings.json');
+    writeFile(settingsPath, JSON.stringify({ defaultProvider: 'kimi-coding', defaultModel: 'kimi-for-coding' }));
+    assert.equal(
+      readPassiveCliDefaultModel('pi', { homeDir: tmp, env: { HOME: tmp }, platform: 'linux' }).model,
+      'kimi-coding/kimi-for-coding',
+    );
+
+    // Already provider-qualified defaultModel must not be double-prefixed
+    writeFile(
+      settingsPath,
+      JSON.stringify({ defaultProvider: 'kimi-coding', defaultModel: 'kimi-coding/kimi-for-coding' }),
+    );
+    assert.equal(
+      readPassiveCliDefaultModel('pi', { homeDir: tmp, env: { HOME: tmp }, platform: 'linux' }).model,
+      'kimi-coding/kimi-for-coding',
+    );
+
+    // Secret-like defaultProvider must be rejected cleanly
+    const fakeSecretPrefix = 'sk-' + 'secret-provider';
+    writeFile(settingsPath, JSON.stringify({ defaultProvider: fakeSecretPrefix, defaultModel: 'kimi-for-coding' }));
+    assert.equal(
+      readPassiveCliDefaultModel('pi', { homeDir: tmp, env: { HOME: tmp }, platform: 'linux' }).model,
+      'kimi-for-coding',
+    );
   });
 
   it('honors custom CLAUDE_CONFIG_DIR, OPENCODE_CONFIG_DIR, AGY_HOME, and GEMINI_HOME when reading passive default models', () => {

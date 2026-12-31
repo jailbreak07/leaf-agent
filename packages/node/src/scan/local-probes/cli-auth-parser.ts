@@ -61,6 +61,11 @@ const CLI_AUTH_STATUS_STRATEGIES: Readonly<Record<CliAuthStrategyId, OfficialCli
     args: ['auth', 'list'],
     displayCommand: 'opencode auth list',
     defaultTimeoutMs: 2_500,
+    extraEnv: {
+      CI: '1',
+      NO_COLOR: '1',
+      OPENCODE_DISABLE_AUTOUPDATE: '1',
+    },
   },
   devin: {
     args: ['auth', 'status'],
@@ -157,11 +162,27 @@ export function parsePiModelsOutput(rawStdout: string): PassiveCliModelOption[] 
   return out;
 }
 
+const AGY_EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+const AGY_EFFORT_SUFFIX_RE = /^(.+)-(minimal|low|medium|high|xhigh|max)$/i;
+const AGY_EFFORT_LABEL_SUFFIX_RE = /\s*\((?:minimal|low|medium|high|xhigh|extra\s+high|max)\)\s*$/i;
+
+function sortAgyEffortLevels(levels: readonly string[]): string[] {
+  const rank = (level: string): number => {
+    const idx = (AGY_EFFORT_ORDER as readonly string[]).indexOf(level);
+    return idx >= 0 ? idx : AGY_EFFORT_ORDER.length;
+  };
+  return [...levels].sort((a, b) => rank(a) - rank(b));
+}
+
 export function parseAgyModelsOutput(rawStdout: string): PassiveCliModelOption[] {
   const clean = stripAnsiEscapeSequences(typeof rawStdout === 'string' ? rawStdout : '');
   if (!clean.trim()) return [];
-  const out: PassiveCliModelOption[] = [];
-  const seen = new Set<string>();
+  const entries: Array<{
+    id: string;
+    label?: string;
+    efforts: string[];
+  }> = [];
+  const byKey = new Map<string, (typeof entries)[number]>();
   for (const rawLine of clean.split(/\r?\n/)) {
     const tsv = AGY_TSV_MODEL_LINE_RE.exec(rawLine);
     const match = tsv ?? AGY_KNOWN_MODEL_LINE_RE.exec(rawLine);
@@ -170,21 +191,52 @@ export function parseAgyModelsOutput(rawStdout: string): PassiveCliModelOption[]
     if (tsv && AGY_HEADER_ID_RE.test(rawId)) continue;
     const id = sanitizeCliModelId(rawId);
     if (!id) continue;
-    const key = id.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
+
+    const effortMatch = AGY_EFFORT_SUFFIX_RE.exec(id);
+    const baseId = effortMatch ? (sanitizeCliModelId(effortMatch[1]!) ?? id) : id;
+    const effort = effortMatch ? effortMatch[2]!.toLowerCase() : null;
     const rawLabel = match[2] ? redactSecrets(match[2]).replace(/[\r\n\t]+/g, ' ').trim() : '';
-    const label = rawLabel && !/^-+$/.test(rawLabel) && rawLabel !== id
-      ? (rawLabel.length > 120 ? `${rawLabel.slice(0, 117)}…` : rawLabel)
+    const strippedLabel = effort ? rawLabel.replace(AGY_EFFORT_LABEL_SUFFIX_RE, '').trim() : rawLabel;
+    const label = strippedLabel && !/^-+$/.test(strippedLabel) && strippedLabel !== baseId
+      ? (strippedLabel.length > 120 ? `${strippedLabel.slice(0, 117)}…` : strippedLabel)
       : undefined;
-    out.push({
-      id,
-      ...(label ? { label } : {}),
-      source: 'live',
-    });
-    if (out.length >= 120) break;
+
+    const key = baseId.toLowerCase();
+    let entry = byKey.get(key);
+    if (!entry) {
+      if (entries.length >= 120) break;
+      entry = { id: baseId, ...(label ? { label } : {}), efforts: [] };
+      byKey.set(key, entry);
+      entries.push(entry);
+    } else if (!entry.label && label) {
+      entry.label = label;
+    }
+    if (effort && !entry.efforts.includes(effort)) {
+      entry.efforts.push(effort);
+    }
   }
-  return out;
+  return entries.map((entry) => ({
+    id: entry.id,
+    ...(entry.label ? { label: entry.label } : {}),
+    source: 'live' as const,
+    ...(entry.efforts.length > 0 ? { effortLevels: sortAgyEffortLevels(entry.efforts) } : {}),
+  }));
+}
+
+function hasOpenCodeV2StoredRow(text: string): boolean {
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.replace(/^\s*[│|]\s*/, '').trim();
+    if (!line) continue;
+    const cols = line.split(/\t+|\s{2,}/).map((c) => c.trim()).filter(Boolean);
+    if (cols.length < 2) continue;
+    const last = cols[cols.length - 1]!;
+    if (!/^stored$/i.test(last)) continue;
+    const first = cols[0]!;
+    if (/^(?:provider|name|service|status|credentials?)$/i.test(first)) continue;
+    if (/^(?:0\s+credentials?|no\s+credentials?|none)$/i.test(first)) continue;
+    if (/^[a-z0-9]/i.test(first)) return true;
+  }
+  return false;
 }
 
 const OPENCODE_POSITIVE_COUNT_RE = /\b[1-9]\d*\s+(?:credentials?|environment\s+variables?)\b/i;
@@ -389,6 +441,7 @@ export function parseOfficialCliAuthStatusOutput(
       (OPENCODE_POSITIVE_COUNT_RE.test(combined) ||
         OPENCODE_CREDENTIAL_BULLET_RE.test(combined) ||
         OPENCODE_CREDENTIAL_TABLE_RE.test(combined) ||
+        hasOpenCodeV2StoredRow(stdout) ||
         POSITIVE_AUTH_STATUS_RE.test(combined))
     ) {
       return 'authenticated';

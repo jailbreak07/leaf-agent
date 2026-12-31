@@ -2,6 +2,7 @@ import {
   LOCAL_MODEL_LABELS_SLASH,
   MIN_NODE_VERSION,
   isCliProbeCrashNote,
+  isCliVersionUnsupportedNote,
   type LeafDoctorCheck,
   type LeafDoctorCliInfo,
   type LeafDoctorReport,
@@ -16,6 +17,8 @@ export interface LocalRuntimesEvaluation {
   readonly authenticatedClis: readonly LeafDoctorCliInfo[];
   readonly unauthenticatedClis: readonly LeafDoctorCliInfo[];
   readonly unknownClis: readonly LeafDoctorCliInfo[];
+  readonly unconfirmedClis: readonly LeafDoctorCliInfo[];
+  readonly unsupportedVersionClis: readonly LeafDoctorCliInfo[];
   readonly readyLocalModels: readonly LocalModelEndpointDiscovery[];
   readonly hasReadyCliOrLocalModel: boolean;
   readonly unconfirmed: string;
@@ -31,8 +34,11 @@ export function evaluateLocalRuntimesCheck(
   const authenticatedClis = foundClis.filter((c) => c.authStatus === 'authenticated');
   const unauthenticatedClis = foundClis.filter((c) => c.authStatus === 'unauthenticated');
   const unknownClis = foundClis.filter((c) => c.authStatus === 'unknown');
+  const unsupportedVersionClis = unknownClis.filter((c) => isCliVersionUnsupportedNote(c.detectionNote));
   const crashedClis = unknownClis.filter((c) => isCliProbeCrashNote(c.detectionNote));
-  const unconfirmedClis = unknownClis.filter((c) => !isCliProbeCrashNote(c.detectionNote));
+  const unconfirmedClis = unknownClis.filter(
+    (c) => !isCliProbeCrashNote(c.detectionNote) && !isCliVersionUnsupportedNote(c.detectionNote),
+  );
   const unconfirmed = `CLI login unconfirmed (offline, timed out or probe unavailable): ${unconfirmedClis.map((c) => c.id).join(', ')}`;
   const ideOnlyClis = clis.filter((c) => !c.found && c.ideDetected);
   const reachableLocalModels = localModels.filter((m) => m.reachable);
@@ -47,6 +53,11 @@ export function evaluateLocalRuntimesCheck(
   if (unauthenticatedClis.length > 0) {
     cliSummaryParts.push(
       `Unauthenticated CLIs: ${unauthenticatedClis.map((c) => `${c.id} (not logged in)`).join(', ')}`,
+    );
+  }
+  if (unsupportedVersionClis.length > 0) {
+    cliSummaryParts.push(
+      `Unsupported CLI version: ${unsupportedVersionClis.map((c) => `${c.id} (${c.detectionNote!.trim()})`).join('; ')}`,
     );
   }
   if (crashedClis.length > 0) {
@@ -74,6 +85,11 @@ export function evaluateLocalRuntimesCheck(
       .map((cmd) => `\`${cmd}\``)
       .join(' or ');
     localFixHints.push(`Log in to detected CLI (${loginCmds})`);
+  }
+  if (unsupportedVersionClis.length > 0) {
+    localFixHints.push(
+      `Upgrade unsupported CLI (${unsupportedVersionClis.map((c) => `\`${c.binaryName}\``).join(', ')}) to a supported version, then re-run \`leaf doctor\``,
+    );
   }
   if (crashedClis.length > 0) {
     const hasNodePathCrash = crashedClis.some((c) => /Node\.js runtime error on PATH/i.test(c.detectionNote ?? ''));
@@ -120,6 +136,8 @@ export function evaluateLocalRuntimesCheck(
     authenticatedClis,
     unauthenticatedClis,
     unknownClis,
+    unconfirmedClis,
+    unsupportedVersionClis,
     readyLocalModels,
     hasReadyCliOrLocalModel,
     unconfirmed,

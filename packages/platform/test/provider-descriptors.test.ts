@@ -109,7 +109,7 @@ describe('provider catalog', () => {
       ['opencode', 'opencode auth login'],
       ['devin', 'devin auth login'],
       ['kimi', 'kimi login'],
-      ['pi', 'pi auth login <provider>'],
+      ['pi', 'pi'],
     ]);
   });
 

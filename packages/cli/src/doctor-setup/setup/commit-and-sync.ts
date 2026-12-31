@@ -30,6 +30,7 @@ import {
   errorMessage,
   initialMaxConcurrent,
   isCliProbeCrashNote,
+  isCliVersionUnsupportedNote,
   isDefaultWorkerModel,
   nonEmpty,
   parseCliPrefixFromModel,
@@ -154,7 +155,7 @@ export async function evaluateStagedReadiness(params: {
           `Selected ${cliMeta.id} CLI was not found on PATH; install ${cliMeta.name} before starting Leaf`,
         );
       } else if (finalCli.authStatus === 'unknown') {
-        if (isCliProbeCrashNote(finalCli.detectionNote)) {
+        if (isCliProbeCrashNote(finalCli.detectionNote) || isCliVersionUnsupportedNote(finalCli.detectionNote)) {
           warnings.push(`${cliMeta.id}: ${finalCli.detectionNote!.trim()}`);
         } else {
           warnings.push(

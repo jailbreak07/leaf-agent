@@ -152,6 +152,7 @@ export interface LeafDoctorCliInfo {
   readonly binaryPath: string | null;
   readonly hasCredentialFile: boolean;
   readonly authStatus: CodingCliDiscovery['authStatus'];
+  readonly version?: string | null;
   readonly ideDetected?: boolean;
   readonly ideInstallPath?: string | null;
   readonly detectionNote?: string;
@@ -653,6 +654,17 @@ export function apiKeyPipe(platform: NodeJS.Platform): string {
   return platform === 'win32' ? '$env:API_KEY |' : `printf '%s' "$API_KEY" |`;
 }
 
+
+export function isCliVersionUnsupportedNote(note: string | undefined): boolean {
+  return typeof note === 'string' && /^CLI version unsupported\b/.test(note.trim());
+}
+
+export function extractUnsupportedCliVersion(note: string | undefined): string | null {
+  if (typeof note !== 'string') return null;
+  const match = /^CLI version unsupported\s+\(([^)]+)\)/.exec(note.trim());
+  const ver = match?.[1]?.trim();
+  return ver ? ver : null;
+}
 
 export function customApiSetupHint(platform: NodeJS.Platform): string {
   return `Re-run \`${apiKeyPipe(platform)} leaf setup --runtime api --provider custom --base-url <url> --model <model-id> --api-key-stdin\` (or pass \`--api-key-env <ENV_VAR>\`)`;

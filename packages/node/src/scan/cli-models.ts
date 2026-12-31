@@ -214,14 +214,25 @@ export function parseCodexPassiveModelToml(content: string): {
   return { model, effort };
 }
 
-function readJsonTopLevelModelPassive(filePath: string): string | null {
+function readJsonTopLevelModelPassive(
+  filePath: string,
+  opts?: { readonly combineDefaultProvider?: boolean },
+): string | null {
   const text = readSmallTextFilePassive(filePath);
   if (!text) return null;
   try {
     const parsed = JSON.parse(text) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const rec = parsed as Record<string, unknown>;
-    return sanitizeCliModelId(rec.model ?? rec.defaultModel);
+    const rawModel = sanitizeCliModelId(rec.model ?? rec.defaultModel);
+    if (!rawModel) return null;
+    if (opts?.combineDefaultProvider && !rawModel.includes('/')) {
+      const provider = sanitizeCliModelId(rec.defaultProvider);
+      if (provider && !provider.includes('/')) {
+        return sanitizeCliModelId(`${provider}/${rawModel}`) ?? rawModel;
+      }
+    }
+    return rawModel;
   } catch {
     return null;
   }
@@ -410,7 +421,9 @@ export function readPassiveCliDefaultModel(
     shortId === 'devin'
   ) {
     for (const filePath of candidates) {
-      const model = readJsonTopLevelModelPassive(filePath);
+      const model = readJsonTopLevelModelPassive(filePath, {
+        combineDefaultProvider: shortId === 'pi',
+      });
       if (model) return { model, effort: null };
     }
     return { model: null, effort: null };

@@ -312,7 +312,7 @@ describe('Gateway onboarding, cli-models, cli-action & settings accept cli-kimi 
     assert.ok(resolveCandidateAgentTypes('pi').candidates.includes('oar-pi'));
 
     assert.equal(getCliOnboardingFallbackCommand('cli-kimi', 'login', 'linux'), 'kimi login');
-    assert.equal(getCliOnboardingFallbackCommand('cli-pi', 'login', 'linux'), 'pi auth login <provider>');
+    assert.equal(getCliOnboardingFallbackCommand('cli-pi', 'login', 'linux'), 'pi');
     assert.match(getCliOnboardingFallbackCommand('cli-kimi', 'install', 'linux'), /code\.kimi\.com/);
     assert.match(getCliOnboardingFallbackCommand('cli-pi', 'install', 'linux'), /@earendil-works\/pi-coding-agent/);
 

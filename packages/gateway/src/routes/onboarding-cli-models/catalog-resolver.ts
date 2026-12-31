@@ -343,7 +343,8 @@ export async function resolveCliModelsCatalog(opts: {
           : raw.binaryPath === null
             ? null
             : undefined;
-      const normalizedModels = normalizeModelOptions(raw.models, raw.source ?? 'live');
+      const fallbackModelSource = raw.source && raw.source !== 'none' ? raw.source : 'live';
+      const normalizedModels = normalizeModelOptions(raw.models, fallbackModelSource);
       const passive = getPassiveCliModelCatalog(opts.cliId, { env });
       const effectiveBinaryPath = binaryPath ?? candidateBinaryPath ?? null;
       const effectiveFingerprint = effectiveBinaryPath
@@ -360,7 +361,7 @@ export async function resolveCliModelsCatalog(opts: {
         accountUsage: projectCliAccountUsage(raw.accountUsage),
       } : {};
 
-      if (normalizedModels.length > 0 && raw.source !== 'curated') {
+      if (normalizedModels.length > 0 && raw.source !== 'curated' && raw.source !== 'none') {
         const merged = mergePassiveDefaultIntoLiveModels(
           normalizedModels,
           sanitizeCliModelId(raw.defaultModel),

@@ -380,15 +380,14 @@ export function resolveCliOnboardingActionSpec(
     };
   }
 
-  // Pi CLI refuses plain non-PTY pipes and requires an explicit `<provider>` argument
-  // (`pi auth login <provider>` such as `openai-codex`, `anthropic`, `google-ai-ultra`,
-  // `kimi-coding`, or interactive `pi` `/login` / provider API keys). Fail fast with
-  // explicit terminal guidance.
+  // Pi CLI does not have a `pi auth login` subcommand; interactive sign-in runs inside `pi`
+  // via `/login` (or provider API key environment variables) and requires a real terminal PTY.
+  // Fail fast with explicit terminal guidance instead of spawning on plain non-PTY pipes.
   if (cliId === 'cli-pi') {
     return {
       ok: false,
       error:
-        'Pi CLI 登录需要交互式终端（PTY）并指定模型服务商（非终端管道会被 Pi 拒绝），暂不支持在后台无终端模式下直接运行。请在本机终端运行 `pi auth login <provider>`（如 `openai-codex`、`anthropic`、`google-ai-ultra`、`kimi-coding` 等，或启动 `pi` 后执行 `/login` / 配置对应服务商 API Key），完成后返回点击「重新扫描」。',
+        '在终端运行 pi 后输入 /login 完成模型服务商登录，或配置对应 API Key 环境变量',
       fallbackCommand,
       reauthMode: 'terminal_command',
     };

@@ -41,6 +41,15 @@ import {
   type CliModelsProbeResult,
 } from './types.ts';
 
+const REPORTED_VERSION_RE =
+  /(?:this installation reports|reports|installed(?: version)?|found)\s+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/i;
+
+function extractReportedVersionFromReason(reason: string | undefined): string | null {
+  if (!reason) return null;
+  const match = REPORTED_VERSION_RE.exec(reason);
+  return match?.[1] ?? null;
+}
+
 /**
  * Default L1 prober backed by `@botiverse/oar` zero-token `runtime.installation()` + `runtime.listModels()`.
  * Enforces OAR identity & minimum-version policies (preventing IDE launcher / stale CLI misidentification),
@@ -122,7 +131,7 @@ export async function probeOarCliModels(
     return {
       ok: true,
       cliId: req.cliId,
-      source: 'curated',
+      source: 'none',
       authState: 'unknown',
       installationState: 'not_found',
       binaryPath: null,
@@ -214,6 +223,11 @@ export async function probeOarCliModels(
         const code = typeof inst.code === 'string' && inst.code.trim() ? inst.code.trim() : 'unsupported';
         const reason = sanitizeLabel(inst.reason);
         const command = typeof inst.command === 'string' && inst.command.trim() ? inst.command.trim() : null;
+        const reportedVersion =
+          (typeof inst.installedVersion === 'string' && inst.installedVersion.trim()) ||
+          (typeof inst.version === 'string' && inst.version.trim()) ||
+          extractReportedVersionFromReason(reason) ||
+          null;
         const note =
           code === 'version_unsupported'
             ? reason
@@ -229,12 +243,12 @@ export async function probeOarCliModels(
         return {
           ok: true,
           cliId: req.cliId,
-          source: 'curated',
+          source: 'none',
           authState: 'unknown',
           installationState: 'unsupported',
           installationCode: code,
           binaryPath: shim?.binaryPath ?? command,
-          version: null,
+          version: reportedVersion,
           defaultModel: null,
           models: [],
           latencyMs: Math.max(1, Date.now() - started),
@@ -254,7 +268,7 @@ export async function probeOarCliModels(
       return {
         ok: true,
         cliId: req.cliId,
-        source: 'curated',
+        source: 'none',
         authState: 'unknown',
         installationState: 'not_found',
         binaryPath: null,
@@ -307,7 +321,7 @@ export async function probeOarCliModels(
       return {
         ok: true,
         cliId: req.cliId,
-        source: 'curated',
+        source: 'none',
         ...(authState === 'authenticated' && subscription),
         authState,
         installationState: 'available',
@@ -401,6 +415,7 @@ export async function probeOarCliModels(
           env: poolSourceEnv,
           platform,
           authState: 'authenticated',
+          catalogOrigin: 'oar_acp',
           models,
           defaultModel: defaultEntry?.id ?? null,
           version,
@@ -453,6 +468,7 @@ export async function probeOarCliModels(
           env: poolSourceEnv,
           platform,
           authState: 'authenticated',
+          catalogOrigin: 'cli_models_tsv',
           models: probedModels,
           defaultModel: defaultEntry?.id ?? null,
           version,

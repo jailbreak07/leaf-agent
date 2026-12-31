@@ -360,12 +360,20 @@ async function chooseBestCliProbeResultAsync(
   signal?: AbortSignal,
 ): Promise<{ binaryPath: string; probeResult: Awaited<ReturnType<typeof probeOfficialCliAuthStatusAsync>> } | null> {
   let best: { binaryPath: string; probeResult: Awaited<ReturnType<typeof probeOfficialCliAuthStatusAsync>> } | null = null;
-  const rank = (status: CodingCliAuthStatus): number =>
-    status === 'authenticated' ? 3 : status === 'unauthenticated' ? 2 : 1;
+  const rank = (
+    probeResult: Awaited<ReturnType<typeof probeOfficialCliAuthStatusAsync>>,
+  ): number =>
+    probeResult.status === 'authenticated'
+      ? 4
+      : probeResult.status === 'unauthenticated'
+        ? 3
+        : probeResult.installationCode === 'version_unsupported'
+          ? 2
+          : 1;
   for (const binaryPath of deduplicateCliBinaryTargets(candidates, probeOpts.platform)) {
     if (signal?.aborted) break;
     const probeResult = await probeOfficialCliAuthStatusAsync(spec.id, binaryPath, { ...probeOpts, signal });
-    if (!best || rank(probeResult.status) > rank(best.probeResult.status)) {
+    if (!best || rank(probeResult) > rank(best.probeResult)) {
       best = { binaryPath, probeResult };
     }
     if (probeResult.status === 'authenticated') break;

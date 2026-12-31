@@ -33,6 +33,8 @@ export interface OarInstallationLike {
   readonly via?: unknown;
   readonly command?: unknown;
   readonly version?: unknown;
+  readonly installedVersion?: unknown;
+  readonly requiredVersion?: unknown;
 }
 
 export interface OarRuntimeLike {

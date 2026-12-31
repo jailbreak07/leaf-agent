@@ -3,6 +3,7 @@ import { localModels, type LocalModelId } from '../../../../platform/src/provide
 import {
   MAX_PROBE_TIMEOUT_MS,
   cliDispatchBlockReason,
+  isCliVersionUnsupportedNote,
   pickPreferredApiProvider,
   scanLocalModels,
   type LeafSetupResult,
@@ -65,7 +66,9 @@ export async function resolveSetupRuntime(
     const scannedClis = await scanSetupClis(opts, effectiveHomeDir, explicitDataDir ? dataDir : undefined);
     const foundSupported = scannedClis.filter((c) => c.found);
     const authenticatedClis = foundSupported.filter((c) => c.authStatus === 'authenticated');
-    const unconfirmed = foundSupported.filter((c) => c.authStatus === 'unknown');
+    const unconfirmed = foundSupported.filter(
+      (c) => c.authStatus === 'unknown' && !isCliVersionUnsupportedNote(c.detectionNote),
+    );
     round1AuthenticatedCliIds = new Set(authenticatedClis.map((c) => c.id));
     // A timeout neither authorizes a new CLI nor revokes one the user already selected.
     const previousImports = previousSettings['desktop.imports'];

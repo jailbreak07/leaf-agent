@@ -58,6 +58,7 @@ const {
   resolveSettingsRuntimeMode, safeRealpath, setDefaultProviderInKeyFile, stripAnsiEscapeSequences, upsertProviderKeyInFile,
   validateWorkspaceDirCandidate, withFileLockSync, writeAtomicPrivateFileSync, buildDiagnosticsBundle, KernelClient,
   resolveHomeDir, hydrateProcessEnvIfNeeded, parseStrictLoopbackBaseUrl, scanCanonicalCodingClis, readProviderEnvForKind, isCliProbeCrashNote,
+  isCliVersionUnsupportedNote,
 } = shared;
 
 import type {
@@ -268,6 +269,15 @@ export function setupRecoveryGuidance(
   if (runtimeChoice !== 'auto' && effectiveRuntime) {
     const selectedCli = doctor.runtimes.clis.find((cli) => cli.id === effectiveRuntime);
     const meta = SUPPORTED_CLI_META.find((m) => m.id === effectiveRuntime);
+    if (selectedCli?.found && isCliVersionUnsupportedNote(selectedCli.detectionNote)) {
+      return {
+        hint: `Detected ${effectiveRuntime} CLI, but its installed version is not supported (${selectedCli.detectionNote!.trim()}); configuration was not saved. Upgrade it and retry, or use an API key / web setup wizard.`,
+        remediation: [
+          `Upgrade ${meta?.name ?? effectiveRuntime} (\`${selectedCli.binaryName}\`) to a supported version, then re-run \`leaf setup --runtime ${effectiveRuntime}\``,
+          apiPath,
+        ],
+      };
+    }
     if (selectedCli?.found && selectedCli.authStatus === 'unauthenticated') {
       const loginHint = meta?.loginHint ?? `${effectiveRuntime} login`;
       return {
@@ -291,7 +301,20 @@ export function setupRecoveryGuidance(
   }
 
   const unauthenticated = doctor.runtimes.clis.filter((cli) => cli.found && cli.authStatus === 'unauthenticated');
-  if (unauthenticated.length === 0) return undefined;
+  if (unauthenticated.length === 0) {
+    const unsupportedVersion = doctor.runtimes.clis.filter(
+      (cli) => cli.found && isCliVersionUnsupportedNote(cli.detectionNote),
+    );
+    if (unsupportedVersion.length === 0) return undefined;
+    const upgradeTargets = unsupportedVersion.map((cli) => `\`${cli.binaryName}\``).join(' or ');
+    return {
+      hint: `Detected local CLI(s) with unsupported versions (${unsupportedVersion.map((cli) => cli.id).join(', ')}); configuration was not saved. Upgrade and retry, or use an API key / web setup wizard.`,
+      remediation: [
+        `Upgrade ${upgradeTargets} to a supported version, then re-run \`leaf setup --runtime auto\``,
+        apiPath,
+      ],
+    };
+  }
   const loginCommands = [...new Set(unauthenticated.map((cli) =>
     SUPPORTED_CLI_META.find((meta) => meta.id === cli.id)?.loginHint ?? `${cli.id} login`))];
   const loginPath = `Run ${loginCommands.map((cmd) => `\`${cmd}\``).join(' or ')}, then re-run \`leaf setup --runtime auto\``;

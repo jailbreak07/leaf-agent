@@ -5318,5 +5318,112 @@ describe('self-host defaults, wildcard /healthz probe, and leaf setup production
         fs.rmSync(tmp, { recursive: true, force: true });
       }
     });
+
+    it('leaf doctor and leaf setup diagnose OpenCode v2 version_unsupported and authenticate supported v2 stored output', { skip: process.platform === 'win32' }, async () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-opencode-v2-doctor-'));
+      try {
+        const homeDir = path.join(tmp, 'home');
+        const dataDir = path.join(tmp, 'data');
+        const binDir = path.join(tmp, 'bin');
+        fs.mkdirSync(homeDir, { recursive: true });
+        fs.mkdirSync(binDir, { recursive: true });
+
+        const opencodeBin = path.join(binDir, 'opencode');
+        const writeOpenCodeStub = (versionLine: string) => {
+          fs.writeFileSync(
+            opencodeBin,
+            `#!/bin/sh
+if [ "$1" = "--help" ]; then
+  echo "OpenCode command line interface"
+  exit 0
+fi
+if [ "$1" = "--version" ]; then
+  echo "${versionLine}"
+  exit 0
+fi
+if [ "$1" = "auth" ] && [ "$2" = "list" ]; then
+  printf 'OpenCode Console  Default                     stored\\n'
+  exit 0
+fi
+exit 1
+`,
+            { mode: 0o755 },
+          );
+        };
+
+        // 1. OpenCode v2.0.24 (below OAR >=2.0.27) -> version_unsupported, NOT "CLI login unconfirmed"
+        writeOpenCodeStub('opencode v2.0.24');
+        const env: NodeJS.ProcessEnv = {
+          HOME: homeDir,
+          PATH: `${binDir}:/usr/bin:/bin`,
+          TMPDIR: tmp,
+          LEAF_SCAN_SKIP_SYSTEM_DIRS: '1',
+          LEAF_SKIP_SHELL_ENV_HYDRATE: '1',
+        };
+        const doctorUnsupported = await runLeafDoctor({
+          homeDir,
+          dataDir,
+          env,
+          platform: process.platform,
+          skipLocalModels: true,
+        });
+        const ocUnsupported = doctorUnsupported.runtimes.clis.find((c) => c.id === 'opencode');
+        assert.equal(ocUnsupported?.found, true);
+        assert.equal(ocUnsupported?.authStatus, 'unknown');
+        assert.equal(ocUnsupported?.version, '2.0.24');
+        assert.match(ocUnsupported?.detectionNote ?? '', /^CLI version unsupported \(2\.0\.24\):/);
+        const localCheck = doctorUnsupported.checks.find((c) => c.id === 'local_runtimes');
+        assert.match(localCheck?.detail ?? '', /Unsupported CLI version: opencode/);
+        assert.ok(!localCheck?.detail.includes('CLI login unconfirmed'));
+
+        const setupUnsupported = await runLeafSetup({
+          runtime: 'opencode',
+          homeDir,
+          dataDir,
+          env,
+          platform: process.platform,
+          skipLocalModels: true,
+        });
+        assert.equal(setupUnsupported.ok, false);
+        assert.equal(setupUnsupported.configured, false);
+        assert.ok(
+          setupUnsupported.warnings.some((w) => w.includes('CLI version unsupported (2.0.24)')),
+          `expected version unsupported warning, got: ${JSON.stringify(setupUnsupported.warnings)}`,
+        );
+        assert.ok(
+          !setupUnsupported.warnings.some((w) => w.includes('login unconfirmed')),
+          `must not emit misleading login unconfirmed warning: ${JSON.stringify(setupUnsupported.warnings)}`,
+        );
+        assert.match(setupUnsupported.hint ?? '', /not supported/i);
+
+        // 2. OpenCode v2.0.27 with OpenCode v2 `stored` output -> authenticated & setup succeeds
+        writeOpenCodeStub('opencode v2.0.27');
+        const doctorSupported = await runLeafDoctor({
+          homeDir,
+          dataDir,
+          env,
+          platform: process.platform,
+          skipLocalModels: true,
+        });
+        const ocSupported = doctorSupported.runtimes.clis.find((c) => c.id === 'opencode');
+        assert.equal(ocSupported?.found, true);
+        assert.equal(ocSupported?.authStatus, 'authenticated');
+        assert.equal(ocSupported?.hasCredentialFile, true);
+
+        const setupSupported = await runLeafSetup({
+          runtime: 'opencode',
+          homeDir,
+          dataDir,
+          env,
+          platform: process.platform,
+          skipLocalModels: true,
+        });
+        assert.equal(setupSupported.ok, true);
+        assert.equal(setupSupported.configured, true);
+        assert.equal(setupSupported.selectedRuntime, 'opencode');
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
   });
 });

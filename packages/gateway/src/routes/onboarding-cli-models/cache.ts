@@ -138,6 +138,7 @@ export function writeSharedShortCliProbeCache(opts: {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   authState: 'authenticated';
+  catalogOrigin?: 'oar_acp' | 'cli_models_tsv';
   models: readonly CliModelCatalogOption[];
   defaultModel?: string | null;
   version?: string | null;
@@ -166,6 +167,7 @@ export function writeSharedShortCliProbeCache(opts: {
       fingerprint: fp.key,
       binaryPath: opts.binaryPath,
       authState: 'authenticated',
+      catalogOrigin: opts.catalogOrigin ?? 'oar_acp',
       version: opts.version ?? null,
       ...(opts.subscriptionType ? { subscriptionType: opts.subscriptionType } : {}),
       ...(opts.subscriptionExpiresAt ? { subscriptionExpiresAt: opts.subscriptionExpiresAt } : {}),

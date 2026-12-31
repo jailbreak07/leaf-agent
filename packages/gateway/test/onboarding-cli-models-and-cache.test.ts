@@ -505,6 +505,8 @@ describe('Gateway Onboarding CLI Models Catalog, TTL/Disk Cache & Timeout Fallba
       const first = await resolveCliModelsCatalog(opts);
       assert.equal(first.installationState, 'unsupported');
       assert.equal(first.installationCode, 'version_unsupported');
+      assert.equal(first.source, 'none');
+      assert.deepEqual(first.models, []);
       assert.equal(first.cached, false);
       assert.ok(first.note?.includes('1.5.0'));
 
@@ -1526,7 +1528,7 @@ process.exit(0);
     }
     const baseEnv = { HOME: tmp, PATH: binDir };
 
-    // 1. Pi refuses plain non-PTY pipes and requires provider/PTY or interactive `/login`
+    // 1. Pi has no `pi auth login` subcommand and requires interactive `pi` + `/login` or API key env
     const piSpec = resolveCliOnboardingActionSpec('cli-pi', 'login', {
       env: baseEnv,
       platform: 'linux',
@@ -1534,11 +1536,12 @@ process.exit(0);
     });
     assert.equal(piSpec.ok, false);
     if (!piSpec.ok) {
-      assert.equal(piSpec.fallbackCommand, 'pi auth login <provider>');
+      assert.equal(piSpec.fallbackCommand, 'pi');
       assert.equal(piSpec.reauthMode, 'terminal_command');
-      assert.match(piSpec.error, /PTY|终端/);
-      assert.match(piSpec.error, /pi auth login <provider>/);
-      assert.match(piSpec.error, /google-ai-ultra|\/login/);
+      assert.equal(
+        piSpec.error,
+        '在终端运行 pi 后输入 /login 完成模型服务商登录，或配置对应 API Key 环境变量',
+      );
     }
 
     let piRunnerCalled = false;
@@ -1559,7 +1562,7 @@ process.exit(0);
     assert.equal(piRunnerCalled, false, 'pi login must never spawn on plain non-PTY pipes');
     assert.equal(piJob.status, 'failed');
     assert.equal(piJob.reauthMode, 'terminal_command');
-    assert.equal(piJob.fallbackCommand, 'pi auth login <provider>');
+    assert.equal(piJob.fallbackCommand, 'pi');
 
     // 2. Kimi login runs `kimi login` as device_auth and parses upstream device URL + code lines
     const kimiSpec = resolveCliOnboardingActionSpec('cli-kimi', 'login', {
@@ -1628,6 +1631,7 @@ process.exit(0);
         for (const prober of [failingProber, unauthProber]) {
           const res = await resolveCliModelsCatalog({ ...base, cliId, probeCliModels: prober });
           assert.equal(res.models.length, 0);
+          assert.equal(res.source, 'none');
           assert.ok(!res.note?.includes('当前展示常用模型预设'), `empty models must not claim curated presets: ${res.note}`);
         }
       }
@@ -1933,26 +1937,45 @@ else process.exit(1);
   assert.equal(preflight.accountUsage?.rateLimited, true);
 });
 
-it('local-tools and cli-models share short-TTL cache for agy models and return live models without retired gemini-2.5 fallback', { skip: process.platform === 'win32' }, async () => {
-  const home = makeTmpDir('leaf-i4980-agy-shared-ttl-');
+it('local-tools agy TSV cache does not pollute cli-models OAR ACP catalog, and both expose consistent base model IDs', { skip: process.platform === 'win32' }, async (t) => {
+  const { defaultRuntimes } = await import('@botiverse/oar');
+  const agyRuntime = defaultRuntimes.get('antigravity')!;
+  let acpListCalls = 0;
+  const home = makeTmpDir('leaf-agy-cache-isolation-');
   const binDir = path.join(home, 'bin');
   const countFile = path.join(home, 'agy-models-invocations.txt');
   fs.writeFileSync(countFile, '', 'utf8');
-  writeExecFile(
+  const agyBin = writeExecFile(
     path.join(binDir, 'agy'),
     `#!/bin/sh
 if [ "$1" = "models" ]; then
   echo "1" >> "${countFile}"
-  printf 'gemini-4-neon-high\\tGemini Neon (High)\\nclaude-opus-5-5-high\\tClaude Opus 5.5 (High)\\n'
+  printf 'gemini-4-neon-high\\tGemini Neon (High)\\ngemini-4-neon-low\\tGemini Neon (Low)\\nclaude-opus-5-5-high\\tClaude Opus 5.5 (High)\\n'
   exit 0
 fi
 if [ "$1" = "--version" ]; then
-  echo "1.5.25"
+  echo "1.6.7"
   exit 0
 fi
 exit 1
 `,
   );
+  t.mock.method(agyRuntime, 'installation', async () => ({
+    kind: 'available',
+    via: 'executable',
+    command: agyBin,
+    version: '1.6.7',
+  }));
+  t.mock.method(agyRuntime, 'listModels', async () => {
+    acpListCalls += 1;
+    return {
+      kind: 'ok',
+      models: [
+        { id: 'gemini-4-neon', displayName: 'Gemini Neon', default: true, effortLevels: ['low', 'medium', 'high', 'xhigh'] },
+        { id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5', effortLevels: ['high'] },
+      ],
+    };
+  });
   const env: NodeJS.ProcessEnv = {
     HOME: home,
     PATH: binDir,
@@ -1965,35 +1988,132 @@ exit 1
     assert.ok(agy1, 'expected agy CLI entry');
     assert.equal(agy1.readiness, 'ready');
     assert.deepEqual(agy1.suggestedModels, [
-      { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)', source: 'live' },
-      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', source: 'live' },
+      { id: 'gemini-4-neon', label: 'Gemini Neon', source: 'live', effortLevels: ['low', 'high'] },
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', source: 'live', effortLevels: ['high'] },
     ]);
     assert.equal(fs.readFileSync(countFile, 'utf8').trim().split('\n').filter(Boolean).length, 1);
 
-    // Subsequent cli-models call within short TTL reuses local-tools result with 0 extra `agy models` spawns
+    // Second local-tools call within short TTL reuses its own TSV cache without respawning `agy models`
+    const scan2 = await scanGatewayLocalTools({ env, includeSystemDirs: false, skipLocalModels: true });
+    assert.equal(scan2.codingClis.find((c) => c.id === 'cli-antigravity')?.suggestedModels?.length, 2);
+    assert.equal(fs.readFileSync(countFile, 'utf8').trim().split('\n').filter(Boolean).length, 1);
+
+    // Non-refresh cli-models MUST NOT serve local-tools' incomplete `cli_models_tsv` cache;
+    // it runs OAR ACP and gets full structured base models + version + defaultModel.
     const modelsRes = await resolveCliModelsCatalog({
       cliId: 'cli-antigravity',
       workspaceDir: path.join(home, 'ws'),
       env,
       useDiskCache: false,
     });
+    assert.equal(acpListCalls, 1);
     assert.equal(modelsRes.ok, true);
     assert.equal(modelsRes.source, 'live');
     assert.equal(modelsRes.authState, 'authenticated');
-    assert.equal(modelsRes.cached, true);
-    assert.equal(modelsRes.cacheSource, 'memory');
-    assert.deepEqual(modelsRes.models, [
-      { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)', source: 'live' },
-      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', source: 'live' },
-    ]);
-    assert.equal(fs.readFileSync(countFile, 'utf8').trim().split('\n').filter(Boolean).length, 1);
+    assert.equal(modelsRes.version, '1.6.7');
+    assert.equal(modelsRes.defaultModel, 'gemini-4-neon');
+    assert.deepEqual(modelsRes.models.map((m) => m.id), ['gemini-4-neon', 'claude-opus-5-5']);
 
-    // Second local-tools call within short TTL also hits shared cache
-    const scan2 = await scanGatewayLocalTools({ env, includeSystemDirs: false, skipLocalModels: true });
-    const agy2 = scan2.codingClis.find((c) => c.id === 'cli-antigravity');
-    assert.equal(agy2?.readiness, 'ready');
-    assert.equal(agy2?.suggestedModels?.length, 2);
-    assert.equal(fs.readFileSync(countFile, 'utf8').trim().split('\n').filter(Boolean).length, 1);
+    // Refresh returns the exact same base model ID schema (no 23 vs 8 flip)
+    const refreshed = await resolveCliModelsCatalog({
+      cliId: 'cli-antigravity',
+      workspaceDir: path.join(home, 'ws'),
+      env,
+      refresh: true,
+      useDiskCache: false,
+    });
+    assert.equal(acpListCalls, 2);
+    assert.deepEqual(refreshed.models.map((m) => m.id), ['gemini-4-neon', 'claude-opus-5-5']);
+  } finally {
+    clearCliModelsCacheForTests();
+  }
+});
+
+it('local-tools and cli-models align OpenCode v2 stored auth, version_unsupported diagnostics, Pi display name, login command, and defaultProvider dedup', { skip: process.platform === 'win32' }, async () => {
+  const home = makeTmpDir('leaf-7cli-parity-');
+  const binDir = path.join(home, 'bin');
+  // 1. OpenCode v2.0.24 (below OAR >=2.0.27 floor) with v2 `stored` auth output
+  writeExecFile(
+    path.join(binDir, 'opencode'),
+    `#!/bin/sh
+if [ "$1" = "--help" ]; then
+  echo "OpenCode command line interface"
+  exit 0
+fi
+if [ "$1" = "--version" ]; then
+  echo "opencode v2.0.24"
+  exit 0
+fi
+if [ "$1" = "auth" ] && [ "$2" = "list" ]; then
+  printf 'OpenCode Console  Default                     stored\\n'
+  exit 0
+fi
+exit 1
+`,
+  );
+  // 2. Pi CLI with settings.json defaultProvider + defaultModel and live `--list-models`
+  fs.mkdirSync(path.join(home, '.pi', 'agent'), { recursive: true });
+  fs.writeFileSync(
+    path.join(home, '.pi', 'agent', 'settings.json'),
+    JSON.stringify({ defaultProvider: 'kimi-coding', defaultModel: 'kimi-for-coding' }),
+    'utf8',
+  );
+  writeExecFile(
+    path.join(binDir, 'pi'),
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "1.4.0"
+  exit 0
+fi
+if [ "$1" = "--list-models" ]; then
+  printf 'provider     model\\nkimi-coding  kimi-for-coding\\nopenai       gpt-5.4\\n'
+  exit 0
+fi
+exit 1
+`,
+  );
+  const env: NodeJS.ProcessEnv = {
+    HOME: home,
+    PATH: binDir,
+    LEAF_CLI_PROBE_CACHE_PATH: path.join(home, 'cli-probe-cache.json'),
+  };
+  clearCliModelsCacheForTests();
+  try {
+    const scan = await scanGatewayLocalTools({ env, includeSystemDirs: false, skipLocalModels: true });
+
+    const opencodeEntry = scan.codingClis.find((c) => c.id === 'cli-opencode');
+    assert.ok(opencodeEntry, 'expected opencode entry');
+    assert.equal(opencodeEntry.readiness, 'unsupported');
+    assert.equal(opencodeEntry.version, '2.0.24');
+    assert.match(opencodeEntry.note ?? '', /^当前 CLI 版本不满足最低要求，请升级后重试（.*2\.0\.24.*）$/);
+
+    const piEntry = scan.codingClis.find((c) => c.id === 'cli-pi');
+    assert.ok(piEntry, 'expected pi entry');
+    assert.equal(piEntry.name, 'Pi CLI');
+    assert.equal(piEntry.loginCommand, 'pi');
+    assert.equal(piEntry.readiness, 'ready');
+    assert.equal(piEntry.configuredModel, 'kimi-coding/kimi-for-coding');
+    assert.deepEqual(
+      piEntry.suggestedModels?.map((m) => ({ id: m.id, isDefault: Boolean(m.isDefault), source: m.source })),
+      [
+        { id: 'kimi-coding/kimi-for-coding', isDefault: true, source: 'live' },
+        { id: 'openai/gpt-5.4', isDefault: false, source: 'live' },
+      ],
+    );
+
+    const opencodeModels = await resolveCliModelsCatalog({
+      cliId: 'cli-opencode',
+      workspaceDir: path.join(home, 'ws'),
+      env,
+      refresh: true,
+      useDiskCache: false,
+    });
+    assert.equal(opencodeModels.installationState, 'unsupported');
+    assert.equal(opencodeModels.installationCode, 'version_unsupported');
+    assert.equal(opencodeModels.version, '2.0.24');
+    assert.equal(opencodeModels.source, 'none');
+    assert.deepEqual(opencodeModels.models, []);
+    assert.match(opencodeModels.note ?? '', /^当前 CLI 版本不满足最低要求，请升级后重试（.*2\.0\.24.*）$/);
   } finally {
     clearCliModelsCacheForTests();
   }
