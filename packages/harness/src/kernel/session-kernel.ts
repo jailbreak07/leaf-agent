@@ -31,6 +31,8 @@ export {
 };
 
 export interface HarnessSessionKernelOptions {
+  /** A sandbox spawner may own the provider's HOME outside the driver's env. */
+  readonly readTranscript?: HarnessSessionSpi['readTranscript'];
   readonly rootSessionId?: string;
   readonly continuationKey?: string;
   readonly cwd?: string;
@@ -45,6 +47,7 @@ export interface HarnessSessionKernelOptions {
 
 export class HarnessSessionKernel implements HarnessSession {
   private readonly spi: HarnessSessionSpi;
+  readonly readTranscript?: HarnessSessionSpi['readTranscript'];
   private readonly spiRootSessionId: string | undefined;
   readonly rootSessionId: string;
   private readonly cancelGraceMs: number;
@@ -59,6 +62,7 @@ export class HarnessSessionKernel implements HarnessSession {
 
   constructor(spi: HarnessSessionSpi, opts: HarnessSessionKernelOptions = {}) {
     this.spi = spi;
+    this.readTranscript = spi.readTranscript ?? opts.readTranscript;
     this.spiRootSessionId = spi.rootSessionId;
     this.rootSessionId = opts.rootSessionId ?? spi.rootSessionId ?? spi.externalSessionId ?? spi.driverId;
     this.retained = new RetainedRecordBuffer({
@@ -106,7 +110,6 @@ export class HarnessSessionKernel implements HarnessSession {
   private set steerState(next: SteerCancelState) { this.turns.steerState = next; }
 
   get driverId(): string { return this.spi.driverId; }
-  get readTranscript() { return this.spi.readTranscript; }
   get externalSessionId(): string | null {
     return this.spi.externalSessionId ?? this.checkpoints.snapshot().state.externalSessionId;
   }

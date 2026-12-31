@@ -13,8 +13,14 @@ export interface NativeTranscriptSnapshot extends NativeTranscriptCursor {
   records: Record<string, unknown>[];
 }
 
+export interface NativeTranscriptReadOptions {
+  /** Freeze an online historical read at the selected turn's persisted time. */
+  cutoff?: number;
+}
+
 export type NativeTranscriptReader = (
   sessionId: string,
   prompt: string,
   cursor?: NativeTranscriptCursor,
+  options?: NativeTranscriptReadOptions,
 ) => Promise<NativeTranscriptSnapshot | undefined>;

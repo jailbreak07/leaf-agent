@@ -350,5 +350,5 @@ export async function openColdDelegateSession(opts: {
 	} finally {
 		turnAc.signal.removeEventListener("abort", onOpenAbort);
 	}
-	return { kind: "opened", session: createHarnessSession(spi, { cwd, cancelGraceMs: killGraceMs }) };
+	return { kind: "opened", session: createHarnessSession(spi, { cwd, cancelGraceMs: killGraceMs, readTranscript: spawnerSetup.readTranscript }) };
 }

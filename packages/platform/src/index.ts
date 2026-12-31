@@ -1,4 +1,6 @@
-export type { NativeTranscriptCursor, NativeTranscriptSnapshot, NativeTranscriptReader } from './native-transcript.ts';
+export { localAgySlotId, sanitizePersistentHomeSegment } from './harness-home-path.ts';
+export type { NativeTranscriptCursor, NativeTranscriptSnapshot, NativeTranscriptReader, NativeTranscriptReadOptions } from './native-transcript.ts';
+export { nativeTranscriptReader } from './native-transcript-reader.ts';
 export { isMainModuleUrl } from './main-module.ts';
 export { MAX_UPLOADED_IMAGE_BYTES, SCREEN_IMAGE_SUFFIX, sniffImageMagicMime, type SniffedImageMimeType } from './model-image.ts';
 export { RotatingLog, serviceLogName, type RotatingLogOptions } from './rotating-log.ts';

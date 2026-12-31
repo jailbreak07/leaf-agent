@@ -1,9 +1,8 @@
-import { nativeTranscriptReader } from '../../native-transcript.ts';
 import { StreamJsonSessionOutput } from './streamJsonSessionOutput.ts';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { applyHeadlessPagerEnvInPlace, lookPath } from '../../../../platform/src/index.ts';
+import { applyHeadlessPagerEnvInPlace, lookPath, nativeTranscriptReader } from '../../../../platform/src/index.ts';
 import {
   assertSupportedOpenOptions, type DriverInstallation, type HarnessCapabilities, type HarnessDriver,
   type HarnessOpenOptions, type ProcessSpawnRequest, type ProcessSpawner, type SpawnedProcessHandle,

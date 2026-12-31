@@ -118,17 +118,22 @@ function nativeEntries(slice){
     const text=body.content??body.text??body.parts??entry.message;
     if(role)message(role,text,body.toolName,id,at);
     else if(t==='USER_INPUT'||t==='user')message(/^SYSTEM/.test(entry.source)?'system':'user',text??entry.user_input,'',id,at);
-    else if(t==='SYSTEM_PROMPT'||t==='SYSTEM'||t==='system'||t==='SYSTEM_INSTRUCTION')add('system',text,entry.subtype,id,at);
+    else if(t==='SYSTEM_MESSAGE'||t==='SYSTEM_PROMPT'||t==='SYSTEM'||t==='system'||t==='SYSTEM_INSTRUCTION')add('system',text,t==='SYSTEM_MESSAGE'?'系统消息':entry.subtype,id,at);
     else if(t==='TOOL_DEFINITIONS'||t==='TOOLS')add('tools',text);
     else if(t==='PLANNER_RESPONSE'||t==='AGENT_RESPONSE'||t==='assistant'){
       if(entry.thinking)add('assistant',entry.thinking,'思考',id,at);
       if(text)message('assistant',text,'',id,at);
     }else if(t==='TOOL_CALL'||t==='tool_call'){
       add('tool_call',entry.input??entry.arguments??text,entry.name||entry.tool_name,id,at);
+    }else if(source==='agy-full'&&t==='GENERIC'){
+      add('tool',entry.error?{content:text,error:entry.error}:text,'tool_result',id,at);
     }else if(/^TOOL_RESULT|^TOOL_OUTPUT|^tool_result/.test(t)){
       add('tool',entry.output??text,entry.tool_name||'tool_result',id,at);
     }else if(text)add(entry.source==='MODEL'?'assistant':'context',text,t,id,at);
-    for(const call of entry.tool_calls||entry.toolCalls||[]){
+    if(entry.media?.length)add(t==='GENERIC'?'tool':'context',entry.media,'媒体',id,at);
+    const calls=entry.tool_calls||entry.toolCalls;
+    for(const call of Array.isArray(calls)?calls:[]){
+      if(!call)continue;
       add('tool_call',call.arguments??call.args??call.input??call.function?.arguments??{},call.name||call.function?.name,call.id??call.call_id,at);
     }
   }

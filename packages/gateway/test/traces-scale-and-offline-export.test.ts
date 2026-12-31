@@ -3088,4 +3088,32 @@ describe('owner timeline from native session files and sealed manifests', () => 
       assert.equal(exported.includes(f.tasks[1]!), false, 'sibling user input isolated');
     });
   }
+
+  for (const provider of ['agy', 'codex', 'pi', 'claude'] as const) {
+    it('recovers retained ' + provider + ' tools up to the legacy owner turn commit only', async t => {
+      const stack = await startGatewayStack({ prefix: 'leaf-native-retained-' });
+      t.after(stack.cleanup);
+      const f = await seedTranscriptSession(stack, provider, false, true);
+      const url = stack.baseUrl + '/api/traces/turns/inbox:' + f.seq + f.query;
+      const detail = await (await fetch(url)).json() as TraceTurn;
+      const snapshot = detail.manifest.requests.at(-1)?.harness;
+      assert.ok(snapshot);
+      assert.equal(snapshot.source, provider === 'agy' ? 'agy-full' : provider);
+      assert.equal(snapshot.cutoff, detail.createdAt);
+      assert.ok(snapshot.records.length > 40);
+      const records = JSON.stringify(snapshot.records);
+      assert.ok(records.includes(f.rawMarker));
+      assert.ok(records.includes(f.tasks[12]!));
+      assert.ok(records.includes('END-OF-LOG-13'), 'tools after request dispatch are retained');
+      assert.ok(records.includes('完成第 13 组检查。'), 'the reply is retained');
+      assert.equal(records.includes(f.tasks[13]!), false, 'future turns are excluded');
+      const published = await (await fetch(stack.baseUrl + '/api/traces/export?format=json&profile=published&issue=' + f.active)).text();
+      assert.equal(published.includes(f.rawMarker), false);
+      assert.equal(published.includes(f.tasks[1]!), false);
+      fs.unlinkSync(f.file);
+      const fallback = await (await fetch(url)).json() as TraceTurn;
+      assert.equal(fallback.manifest.requests.at(-1)?.harness, undefined, 'read-only lookup did not backfill the store');
+      assert.equal(fallback.sessionHistory?.length, 12);
+    });
+  }
 });

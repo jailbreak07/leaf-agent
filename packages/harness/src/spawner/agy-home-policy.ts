@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { isExplicitStrictSandboxRequested, readEnvVar, renameWithRetry, resolveDefaultLocalDataDir, resolveLeafRuntimeRoot, rmWithRetry } from '../../../platform/src/index.ts';
+import { isExplicitStrictSandboxRequested, localAgySlotId, readEnvVar, renameWithRetry, resolveDefaultLocalDataDir, resolveLeafRuntimeRoot, rmWithRetry } from '../../../platform/src/index.ts';
 import type { HomeIsolationOptions } from '../contracts/driver.ts';
 import { isStrictlyInsideRoot } from './persistent-home-leases.ts';
 
@@ -47,7 +47,6 @@ export function localAgyHomeIsolation(opts: {
   const dbPath = opts.dbPath || env.LEAF_STATE_DB;
   const dataDir = dbPath && paths.isAbsolute(dbPath)
     ? paths.dirname(dbPath) : resolveDefaultLocalDataDir({ env, platform, homeDir: home });
-  const profile = crypto.createHash('sha256').update(JSON.stringify([agyLoginDir, opts.runtimeId])).digest('hex').slice(0, 16);
   // Some drivers seed with an empty baseEnv. Carry only these daemon paths and host CLI
   // config dirs, never credentials or arbitrary variables, and keep Windows HOME distinct from USERPROFILE.
   const agyHostEnv: Record<string, string> = {};
@@ -64,7 +63,7 @@ export function localAgyHomeIsolation(opts: {
     return { ...shared, mode: 'ephemeral', ephemeralRootDir: paths.join(dataDir, 'ephemeral-homes') };
   }
   return {
-    ...shared, mode: 'persistent', slotId: `local-agy-${profile}`, trackActiveLease: true,
+    ...shared, mode: 'persistent', slotId: localAgySlotId(agyLoginDir, opts.runtimeId), trackActiveLease: true,
     persistentRootDir: paths.resolve(env.LEAF_AGY_HOMES_DIR?.trim() || paths.join(dataDir, 'agy-homes')),
   };
 }

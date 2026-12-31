@@ -306,7 +306,7 @@ function bindFlow(root,reqs){
       if(el.open&&!pre.textContent){
         const index=activeReqIdx<0?reqs.length-1:activeReqIdx;
         const slice=nativeSlice(reqs[index]);
-        pre.textContent=(slice?.records||[]).map(record=>JSON.stringify(record)).join('\\n');
+        pre.textContent=(slice?.records||[]).map(record=>JSON.stringify(record)).join('\n');
       }
     };
   });

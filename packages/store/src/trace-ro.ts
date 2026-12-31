@@ -24,4 +24,5 @@ export {
 export {
   TraceUnavailableError,
   readTraceTurn,
+  type TraceNativeSessionInfo,
 } from './trace-ro/read-turn.ts';

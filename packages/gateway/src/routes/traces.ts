@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { traceFlowScript, traceFlowStyles } from './traces-flow.ts';
 import type { RouteRequest } from './context.ts';
 import { admitAuth, assertOriginCsrfHeaders, readJsonBody } from './context.ts';
@@ -9,6 +10,7 @@ import {
   listTraceTurns,
   listTraceTurnsPage,
   readTraceTurn,
+  type TraceNativeSessionInfo,
   traceOverview,
   TraceUnavailableError,
   type TraceAnnotation,
@@ -18,7 +20,9 @@ import {
   type TraceTurn,
   type TraceTurnHeader,
 } from '../../../store/src/index.ts';
-import { redactSecretValue } from '../../../platform/src/index.ts';
+import {
+  localAgySlotId, nativeTranscriptReader, redactSecretValue, sanitizePersistentHomeSegment, type NativeTranscriptReader,
+} from '../../../platform/src/index.ts';
 
 const DEFAULT_ACTOR_FULL_LIMIT = 20;
 const MAX_ACTOR_FULL_LIMIT = 50;
@@ -468,6 +472,51 @@ async function readTraceTurnOrUnavailable(
   }
 }
 
+// Resolve exactly the selected provider's own profile, never search other
+// actors or open a path from a transcript. Do this lazily on detail reads only.
+function retainedNativeReader(
+  ctx: RouteRequest['ctx'], header: TraceTurnHeader, info: TraceNativeSessionInfo,
+): NativeTranscriptReader | undefined {
+  const provider = info.provider.replace(/^oar-/, '').replace(/^antigravity$/, 'agy');
+  if (!['agy', 'codex', 'claude', 'pi'].includes(provider)) return;
+  const env = ctx.env ?? process.env;
+  const data = path.dirname(path.resolve(ctx.config.stateDbPath));
+  const cwd = info.workDir ?? ctx.store.getAgent(header.actorId)?.work_dir ?? process.cwd();
+  const actor = sanitizePersistentHomeSegment(header.actorId, 'actor');
+  const readers: NativeTranscriptReader[] = [];
+  const add = (profile: NodeJS.ProcessEnv) => {
+    const read = nativeTranscriptReader(provider, profile, cwd);
+    if (read) readers.push(read);
+  };
+  const isolated = (root: string, slot: string) => {
+    if (!path.isAbsolute(root)) return;
+    const home = path.join(root, sanitizePersistentHomeSegment(slot, 'default'), actor);
+    add({ HOME: home, USERPROFILE: home });
+  };
+  if (provider === 'agy') {
+    const root = env.LEAF_AGY_HOMES_DIR?.trim() || path.join(data, 'agy-homes');
+    const home = (process.platform === 'win32' && env.USERPROFILE) || env.HOME;
+    const login = env.GEMINI_HOME?.trim() || (home && path.join(home, '.gemini'));
+    if (login) isolated(root, localAgySlotId(path.resolve(login), info.runtimeId));
+    if (info.runtimeId) isolated(root, info.runtimeId);
+  } else if (info.runtimeId && !info.delegate) {
+    isolated(path.join(data, 'harness-homes', provider), info.runtimeId);
+  }
+  if (info.delegate) {
+    const root = env.LEAF_DELEGATE_HOMES_DIR?.trim() || path.join(env.LEAF_DATA_DIR || data, 'delegate-homes');
+    isolated(root, info.runtimeId ? provider + '-' + info.runtimeId : provider);
+  }
+  // Local CLIs can use the desktop's already configured provider directory.
+  add(env);
+  return async (sessionId, prompt, cursor, options) => {
+    for (const read of readers) {
+      const found = await read(sessionId, prompt, cursor, options);
+      if (found) return found;
+    }
+    return undefined;
+  };
+}
+
 function atifTriggerText(request: TraceTurn['manifest']['requests'][number]): string {
   const messages = request.historyAndTools.messages ?? [];
   for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -843,7 +892,10 @@ export async function handleTraces(r: RouteRequest): Promise<boolean> {
       sendError(res, 404, 'NOT_FOUND', 'Trace not found');
       return true;
     }
-    const turn = await readTraceTurn(ctx.store.db, ctx.store.tracesDir, header, { issueId: filter.issueId });
+    const turn = await readTraceTurn(ctx.store.db, ctx.store.tracesDir, header, {
+      issueId: filter.issueId,
+      nativeReader: info => retainedNativeReader(ctx, header, info),
+    });
     sendJson(res, 200, redactTracePayload(turn, new Map()));
     return true;
   }

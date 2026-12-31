@@ -1,14 +1,15 @@
 // A CLI's event stream is a transport log, often bounded and replayed on
 // resume. Take the native session's append-only prefix while its HOME is
-// leased. The gateway never receives a pathname or opens the provider HOME.
+// leased or read it up to a persisted owner turn's cutoff. Paths never come
+// from provider records or client requests.
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, readdir, realpath, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
-import {
-  redactSecretValue, type NativeTranscriptCursor, type NativeTranscriptReader,
-  type NativeTranscriptSnapshot,
-} from '../../platform/src/index.ts';
+import { redactSecretValue } from './secret-guard.ts';
+import type {
+  NativeTranscriptCursor, NativeTranscriptReader, NativeTranscriptReadOptions, NativeTranscriptSnapshot,
+} from './native-transcript.ts';
 
 type Source = NativeTranscriptCursor['source'];
 type Candidate = { source: Source; file: string };
@@ -38,7 +39,9 @@ function isPrompt(row: Row, prompt: string): boolean {
   const text = Array.isArray(value)
     ? value.map(part => typeof part === 'string' ? part : asRecord(part).text).join('\n')
     : typeof value === 'string' ? value : JSON.stringify(value ?? '');
-  return text.replaceAll('\r\n', '\n').includes(prompt);
+  const normalized = text.replaceAll('\r\n', '\n');
+  // Historical manifests have already gone through the secret guard.
+  return normalized.includes(prompt) || redactSecretValue(normalized).includes(prompt);
 }
 
 function sessionMatches(row: Row, source: Source, id: string): boolean {
@@ -54,7 +57,10 @@ function sessionMatches(row: Row, source: Source, id: string): boolean {
 async function checkedPath(root: string, file: string): Promise<string | undefined> {
   const relative = path.relative(root, file);
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return;
+  const rootStat = await lstat(root);
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return;
   const base = await realpath(root);
+  if (base !== path.resolve(root)) return;
   const resolved = path.join(base, relative);
   if (await realpath(resolved) === resolved) return resolved;
 }
@@ -76,7 +82,8 @@ async function tailHash(file: FileHandle, end: number): Promise<string> {
 }
 
 async function readCandidate(
-  root: string, candidate: Candidate, id: string, prompt: string, cutoff: number, cursor?: NativeTranscriptCursor,
+  root: string, candidate: Candidate, id: string, prompt: string, cutoff: number,
+  cursor?: NativeTranscriptCursor, strictCutoff = false,
 ): Promise<NativeTranscriptSnapshot | undefined> {
   const { source } = candidate;
   const filename = await checkedPath(root, candidate.file);
@@ -96,6 +103,7 @@ async function readCandidate(
     const bytes = await readBytes(file, start, size - start);
     const records: Row[] = [];
     let matched = false;
+    let sawTimedRecord = false;
     let offset = 0;
     while (offset < bytes.length) {
       const nl = bytes.indexOf(10, offset);
@@ -110,14 +118,25 @@ async function readCandidate(
           if (nl === -1) break;
           return;
         }
-        if (timeOf(row) > cutoff) break;
+        const at = timeOf(row);
+        if (Number.isFinite(at)) {
+          sawTimedRecord = true;
+          if (at > cutoff) break;
+        } else if (strictCutoff && sawTimedRecord) {
+          // Historical reads cannot safely cross an untimestamped record after
+          // the first timed event. Stop before it rather than leaking a later
+          // provider record into the selected Output's Input.
+          break;
+        }
         if (!sessionMatches(row, source, id)) return;
         matched ||= isPrompt(row, prompt);
         records.push(row);
       }
       offset = nl === -1 ? bytes.length : nl + 1;
     }
-    if (!matched || !records.length) return;
+    // A replaced or truncated file invalidates the cursor and requires a
+    // new prompt match. A caller-supplied cursor alone proves nothing.
+    if ((!matched && !start) || !records.length || (strictCutoff && !sawTimedRecord)) return;
     const end = start + offset;
     return {
       source, sessionId: id, start, end, cutoff,
@@ -142,10 +161,7 @@ async function candidates(
 ): Promise<Candidate[]> {
   if (source === 'agy') {
     const log = path.join(root, 'brain', sid, '.system_generated', 'logs');
-    return [
-      { source: 'agy-full', file: path.join(log, 'transcript_full.jsonl') },
-      { source: 'agy', file: path.join(log, 'transcript.jsonl') },
-    ];
+    return [{ source: 'agy-full', file: path.join(log, 'transcript_full.jsonl') }];
   }
   if (source === 'claude') {
     const project = cwd.replace(/[^a-zA-Z0-9]/g, '-');
@@ -181,13 +197,13 @@ export function nativeTranscriptReader(
     : source === 'claude' ? env.CLAUDE_CONFIG_DIR || (home && path.join(home, '.claude'))
     : env.OAR_PI_AGENT_DIR || env.PI_CODING_AGENT_DIR || (home && path.join(home, '.pi', 'agent'));
   if (!root || !path.isAbsolute(root)) return;
-  return async (id, input, cursor) => {
-    const cutoff = Date.now();
+  return async (id, input, cursor, options?: NativeTranscriptReadOptions) => {
+    const cutoff = options?.cutoff ?? Date.now();
     const prompt = input.trim().replaceAll('\r\n', '\n');
     if (!prompt || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,159}$/.test(id)) return;
     const paths = await candidates(source, root, id, path.resolve(cwd), cutoff, locate).catch(() => []);
     for (const candidate of paths) {
-      const result = await readCandidate(root, candidate, id, prompt, cutoff, cursor).catch(() => undefined);
+      const result = await readCandidate(root, candidate, id, prompt, cutoff, cursor, options?.cutoff !== undefined).catch(() => undefined);
       if (result) return result;
     }
     return;

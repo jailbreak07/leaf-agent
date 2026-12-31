@@ -1,6 +1,5 @@
-import { nativeTranscriptReader } from '../../native-transcript.ts';
 import fs from 'node:fs';
-import { isolateWorkerInstanceEnv, readEnvVar, resolveWindowsDirectLaunch } from '../../../../platform/src/index.ts';
+import { isolateWorkerInstanceEnv, readEnvVar, resolveWindowsDirectLaunch, nativeTranscriptReader } from '../../../../platform/src/index.ts';
 import {
   UnsupportedOptionError,
   hasMcpCredentials,

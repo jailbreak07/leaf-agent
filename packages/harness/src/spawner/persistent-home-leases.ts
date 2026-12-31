@@ -10,9 +10,12 @@ import {
   isZombieState,
   readProcessIdentity,
   resolveDefaultLocalDataDir,
+  sanitizePersistentHomeSegment,
   rmWithRetry,
   withFileLock,
 } from '../../../platform/src/index.ts';
+
+export { sanitizePersistentHomeSegment };
 
 /** Safety age for a cold home. Byte-budget eviction is preferred and this is only a generous backstop. */
 export const DEFAULT_PERSISTENT_DELEGATE_HOME_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -34,7 +37,6 @@ export const PERSISTENT_HOME_MARKER_DIRS: ReadonlySet<string> = new Set([
   '.claude',
 ]);
 
-const CLEAN_PERSISTENT_SEGMENT_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/;
 const rootLockChains = new Map<string, Promise<void>>();
 
 export interface PersistentHomePathInfo {
@@ -209,31 +211,6 @@ export function resolvePersistentDelegateHomeMaxBytes(env: NodeJS.ProcessEnv = p
     if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed);
   }
   return DEFAULT_PERSISTENT_DELEGATE_HOME_MAX_BYTES;
-}
-
-/**
- * Injective, traversal-proof persistent home segment sanitizer.
- * Rejects NUL bytes; keeps clean single-segment IDs readable and appends a SHA-256 suffix
- * whenever sanitization or truncation occurs so distinct inputs (e.g. `a/b` vs `a_b`, `../x` vs `x`)
- * can never collide or escape the root directory.
- */
-export function sanitizePersistentHomeSegment(raw: string | undefined, fallback: string): string {
-  if (raw !== undefined && raw.includes('\0')) {
-    throw new Error('Invalid persistent home segment: NUL byte is forbidden');
-  }
-  const trimmed = (raw ?? '').trim();
-  if (!trimmed) return fallback;
-  if (CLEAN_PERSISTENT_SEGMENT_RE.test(trimmed) && !trimmed.includes('..') && !trimmed.includes('__h_')) {
-    return trimmed;
-  }
-  const hash = crypto.createHash('sha256').update(trimmed, 'utf8').digest('hex').slice(0, 16);
-  const base =
-    trimmed
-      .replace(/\.\./g, '_')
-      .replace(/[^a-zA-Z0-9._-]/g, '_')
-      .replace(/^[._]+/, '')
-      .slice(0, 28) || fallback;
-  return `${base}__h_${hash}`;
 }
 
 /**

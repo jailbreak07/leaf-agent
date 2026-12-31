@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { estimateTokens } from '../../../platform/src/token-estimate.ts';
+import type { NativeTranscriptReader } from '../../../platform/src/index.ts';
 import {
   MAX_STEPS_DECOMPRESS_BYTES,
   formatOversizedTraceBlobPlaceholder,
@@ -193,6 +194,53 @@ interface TraceReadOptions {
   published?: boolean;
   /** Bulk reads must not expand the same history once per turn. */
   history?: 'full' | 'none' | ReadonlySet<string>;
+  /** Owner-only callback for read-only recovery of retained provider JSONL. */
+  nativeReader?: (info: TraceNativeSessionInfo) => NativeTranscriptReader | undefined;
+}
+
+export interface TraceNativeSessionInfo {
+  sessionId: string;
+  provider: string;
+  runtimeId?: string;
+  workDir?: string;
+  delegate: boolean;
+}
+
+/** Only the owner detail endpoint supplies a reader. Take the persisted
+ * session identity from the message, never from the URL or a CLI tool. */
+async function attachRetainedNative(
+  db: DatabaseSync,
+  header: TraceTurnHeader,
+  manifest: TurnContextManifest,
+  getReader: TraceReadOptions['nativeReader'],
+): Promise<void> {
+  if (!getReader) return;
+  const request = manifest.requests.findLast(item => item.mode === 'cli' && item.kind !== 'steer');
+  if (!request || request.harness) return;
+  const prompt = request.historyAndTools.messages.findLast(item => item.role === 'user')?.content;
+  if (typeof prompt !== 'string' || !prompt) return;
+  try {
+    const row = db.prepare(`SELECT
+        coalesce(json_extract(meta,'$.agySessionId'),json_extract(meta,'$.externalSessionId'),json_extract(meta,'$.conversationId')) AS sessionId,
+        coalesce(json_extract(meta,'$.continuationKey'),json_extract(meta,'$.delegateProvider'),
+          CASE WHEN json_type(meta,'$.agySessionId')='text' THEN 'agy' END,
+          json_extract(meta,'$.engine'),json_extract(meta,'$.driverId')) AS provider,
+        json_extract(meta,'$.runtimeId') AS runtimeId, json_extract(meta,'$.workDir') AS workDir,
+        json_type(meta,'$.delegateProvider')='text' AS delegate
+      FROM messages_meta WHERE id=? AND actor_id=? AND json_valid(meta)`).get(header.messageId, header.actorId);
+    if (typeof row?.sessionId !== 'string' || !row.sessionId || typeof row.provider !== 'string') return;
+    const reader = getReader({
+      sessionId: row.sessionId, provider: row.provider, delegate: Boolean(row.delegate),
+      ...(typeof row.runtimeId === 'string' && row.runtimeId.trim() ? { runtimeId: row.runtimeId.trim() } : {}),
+      ...(typeof row.workDir === 'string' && row.workDir.trim() ? { workDir: row.workDir.trim() } : {}),
+    });
+    // request.at is the dispatch time. The tools and response were recorded
+    // *after* it, up to the assistant message commit.
+    const snapshot = await reader?.(row.sessionId, prompt, undefined, { cutoff: header.createdAt });
+    if (snapshot) request.harness = snapshot;
+  } catch {
+    // A missing or unreadable retained profile cannot invalidate a CAS trace.
+  }
 }
 
 async function attachCliSession(db: DatabaseSync, tracesDir: string, turn: TraceTurn, options: TraceReadOptions) {
@@ -281,6 +329,7 @@ export async function readTraceTurn(
   }
   try {
     const manifest = await readManifest(db, tracesDir, header.contextManifestCasSha256, refs);
+    if (!options.published) await attachRetainedNative(db, header, manifest, options.nativeReader);
     // Provider records can repeat arbitrary earlier tools and sibling prompts
     // without any issue identifiers. Never export them in a published trace.
     if (options.published) for (const req of manifest.requests) delete req.harness;

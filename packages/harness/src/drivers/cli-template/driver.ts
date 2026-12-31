@@ -1,8 +1,7 @@
-import { nativeTranscriptReader } from '../../native-transcript.ts';
 // TemplateCliDriver implementation (StreamJsonSessionSpi) and prebuilt read-only arg clamping.
 
 import path from 'node:path';
-import { lookPath } from '../../../../platform/src/index.ts';
+import { lookPath, nativeTranscriptReader } from '../../../../platform/src/index.ts';
 import {
   assertSupportedOpenOptions,
   type DriverInstallation,

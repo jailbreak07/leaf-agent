@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { nativeTranscriptReader } from '../../../harness/src/native-transcript.ts';
+import { localAgyHomeIsolation, resolvePersistentHomePath } from '../../../harness/src/index.ts';
+import { nativeTranscriptReader } from '../../../platform/src/index.ts';
 import type { BoundaryMessageInput } from '../../../kernel/src/index.ts';
 import { TurnTrace } from '../../../runner/src/turn-trace.ts';
 import { ReadOnlyLocalStore } from '../../../store/src/index.ts';
@@ -30,23 +31,40 @@ const tools = [{ name: 'shell', description: 'Run a command', input_schema: { ty
 const leaf = '<leaf-system-context>\nReview one workspace at a time. Preserve the user’s files.\n<memory>Keep existing project settings.</memory>\n</leaf-system-context>';
 const handoff = '<compact-handoff>前次已确认安装包可以正常解压，继续验证第一次启动。</compact-handoff>';
 
-export async function seedTranscriptSession(stack: GatewayStackHandle, provider: Provider, withNative = true) {
+export async function seedTranscriptSession(
+  stack: GatewayStackHandle,
+  provider: Provider,
+  withNative = true,
+  retainNativeFile = false,
+) {
   const { db, tracesDir, workDir, dir } = stack;
   const actorId = 'coordinator-' + provider;
-  const sid = 'session-' + provider;
+  const sid = provider === 'codex'
+    ? '019f1af9-b400-7abc-8def-000000000001'
+    : 'session-' + provider;
   const active = 'I' + 87;
   const other = 'I' + 29;
-  const home = path.join(dir, 'profile-' + provider);
+  const runtimeId = 'test-slot';
+  const desktop = path.join(dir, 'home');
+  const local = localAgyHomeIsolation({ actorId, runtimeId, env: { HOME: desktop }, dbPath: stack.dbPath });
+  const home = provider === 'agy' ? resolvePersistentHomePath(local).homeDir
+    : provider === 'codex' ? path.join(dir, 'delegate-homes', 'codex-' + runtimeId, actorId)
+    : provider === 'claude' ? path.join(dir, 'harness-homes', 'claude', runtimeId, actorId)
+    : desktop;
   const file = provider === 'agy' ? path.join(home, '.gemini', 'antigravity-cli', 'brain', sid, '.system_generated', 'logs', 'transcript_full.jsonl')
     : provider === 'codex' ? path.join(home, '.codex', 'sessions', '2026', '07', '01', 'rollout-2026-07-01T08-00-00-' + sid + '.jsonl')
-    : provider === 'pi' ? path.join(home, '.pi', 'agent', 'sessions', '--workspace--', '2026-07-01T08-00-00_' + sid + '.jsonl')
+    : provider === 'pi' ? path.join(home, '.pi', 'agent', 'sessions', '--' + workDir.replace(/^[/\\]/u, '').replaceAll(/[/\\:]/gu, '-') + '--', '2026-07-01T08-00-00_' + sid + '.jsonl')
     : path.join(home, '.claude', 'projects', workDir.replace(/[^a-zA-Z0-9]/g, '-'), sid + '.jsonl');
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const read = nativeTranscriptReader(provider, { HOME: home }, workDir, undefined, async () => file)!;
-  db.raw.prepare("INSERT INTO actors (id, kind, name, status, updated_at) VALUES (?, 'root', '主助手', 'idle', 1)").run(actorId);
+  const read = nativeTranscriptReader(provider, { HOME: home }, workDir)!;
+  db.raw.prepare("INSERT INTO actors (id, kind, name, status, updated_at, work_dir) VALUES (?, 'root', '主助手', 'idle', 1, ?)").run(actorId, workDir);
+  const insertIssue = db.raw.prepare(`INSERT INTO issues (id,num,title,body,status,priority,created_at,updated_at,meta)
+    VALUES (?,?,?,'','doing',2,1,1,'{}')`);
+  insertIssue.run(active, 87, '桌面端首次启动');
+  insertIssue.run(other, 29, '导入已有项目');
   const store = new ReadOnlyLocalStore({ dbPath: stack.dbPath, tracesDir });
   const actor = store.actors.get(actorId)!;
-  const rawMarker = 'native-only-' + provider;
+  const rawMarker = '载入工作区启动检查环境 · ' + provider;
   const reply = '空目录首次启动时，应用等待网络探测完成。已将探测移到工作区打开之后。离线、有代理和无代理三组启动验证均通过，原有项目设置保留。';
   let seq = 0;
   let parentId: string | null = null;
@@ -58,10 +76,9 @@ export async function seedTranscriptSession(stack: GatewayStackHandle, provider:
   try {
     for (let n = 1; n <= tasks.length; n++) {
       const at = startTime + n * 60_000;
-      const timestamp = new Date(at).toISOString();
       const issue = n === 1 || n % 3 === 0 ? '' : n % 4 === 2 ? other : active;
       const prompt = (n === 1 ? leaf + '\n' + handoff + '\n' : '') +
-        '<world-delta>active=' + n + '</world-delta>\n<ch:owner' + (issue ? ' issue="' + issue + '"' : '') +
+        (n === 1 ? '<world>active=1</world>' : '<world-delta>active=' + n + '</world-delta>') + '\n<ch:owner' + (issue ? ' issue="' + issue + '"' : '') +
         '>\n' + tasks[n - 1] + '\n</ch:owner>';
       const trace = new TurnTrace(actor, tracesDir, [], issue);
       if (n === 1) { trace.systemPrompt = leaf; trace.handoff(handoff); }
@@ -70,14 +87,18 @@ export async function seedTranscriptSession(stack: GatewayStackHandle, provider:
       req.at = at;
       const rows: Row[] = [];
       const write = (row: Row) => {
-        rows.push(provider === 'agy' ? { step_index: step++, created_at: timestamp, ...row } : { timestamp, ...row });
+        const timestamp = new Date(at + (rows.length + 1) * 1_000).toISOString();
+        rows.push(provider === 'agy' ? {
+          step_index: step++, created_at: timestamp, status: 'DONE',
+          ...(row.type === 'PLANNER_RESPONSE' ? {
+            model: 'test-model', input_tokens: 1200 * n, cache_read_tokens: 1100 * (n - 1), output_tokens: 60,
+          } : {}),
+          ...row,
+        } : { timestamp, ...row });
       };
       if (n === 1) {
         if (provider === 'codex') write({ type: 'session_meta', payload: { id: sid, base_instructions: { text: rawMarker }, dynamic_tools: tools } });
-        if (provider === 'agy') {
-          write({ type: 'SYSTEM_PROMPT', source: 'SYSTEM', content: rawMarker });
-          write({ type: 'TOOL_DEFINITIONS', source: 'SYSTEM', content: tools });
-        }
+        if (provider === 'agy') write({ type: 'SYSTEM_MESSAGE', source: 'SYSTEM', content: rawMarker });
         if (provider === 'pi') write({ type: 'session', version: 3, id: sid, cwd: workDir });
       }
       function message(role: string, text: string) {
@@ -101,8 +122,8 @@ export async function seedTranscriptSession(stack: GatewayStackHandle, provider:
         const args = { cmd };
         req.steps.push({ kind: 'tool', ts: at, input: args, output, toolName: 'shell', callId: call, status: 'done' });
         if (provider === 'agy') {
-          write({ type: 'PLANNER_RESPONSE', source: 'MODEL', tool_calls: [{ id: call, name: 'shell', arguments: args }] });
-          write({ type: 'TOOL_RESULT', source: 'TOOL', call_id: call, content: output });
+          write({ type: 'PLANNER_RESPONSE', source: 'MODEL', tool_calls: [{ name: 'run_command', args: { CommandLine: cmd } }] });
+          write({ type: 'GENERIC', source: 'MODEL', content: output });
         } else if (provider === 'codex') {
           write({ type: 'response_item', payload: { type: 'function_call', name: 'shell', call_id: call, arguments: JSON.stringify(args) } });
           write({ type: 'response_item', payload: { type: 'function_call_output', call_id: call, output } });
@@ -114,13 +135,13 @@ export async function seedTranscriptSession(stack: GatewayStackHandle, provider:
           nested('user', [{ type: 'tool_result', tool_use_id: call, content: output }]);
         }
       };
-      message('assistant', '检查第 ' + n + ' 组启动记录。' + (n === 1 ? rawMarker : ''));
+      message('assistant', '检查第 ' + n + ' 组启动记录。' + (n === 1 && (provider === 'pi' || provider === 'claude') ? rawMarker : ''));
       const long = Array.from({ length: 460 }, (_, i) => 'boot ' + n + ' · step ' + i + ' · cache ready, workspace opened (exit 0)').join('\n');
       tool(1, 'node scripts/check-startup.mjs --sample ' + n, long + '\nEND-OF-LOG-' + n);
       tool(2, 'node scripts/check-settings.mjs --sample ' + n, '配置完整，未覆盖文件。');
       if (n === 13) {
         seq = Number(db.raw.prepare("INSERT INTO inbox (target_actor_id,sender_id,kind,ref_id,payload,deliver_at,created_at) VALUES ('user',?,'issue_say',?,?,?,?)")
-          .run(actorId, active, JSON.stringify({ body: reply, turnId: sid + '-' + n }), at + 2, at + 2).lastInsertRowid);
+          .run(actorId, active, JSON.stringify({ body: reply, turnId: sid + '-' + n }), at + 9_500, at + 9_500).lastInsertRowid);
         tool(3, 'ctx issue say ' + active + ' --file -\n' + reply, 'posted inboxSeq=' + seq);
         tool(4, 'echo after-delivery', 'after-delivery-marker');
       }
@@ -130,7 +151,7 @@ export async function seedTranscriptSession(stack: GatewayStackHandle, provider:
       fs.appendFileSync(file, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
       if (withNative) {
         const cursor = trace.transcriptCursor(db.raw, sid);
-        const slice = await read(sid, prompt, cursor);
+        const slice = await read(sid, prompt, cursor, { cutoff: at + 30_000 });
         assert.ok(slice, provider + ' native round ' + n);
         assert.equal(slice.start, before, 'no prior bytes copied into a new manifest');
         assert.equal(slice.records.length, rows.length);
@@ -139,18 +160,22 @@ export async function seedTranscriptSession(stack: GatewayStackHandle, provider:
         req.harness = slice;
       }
       const messageId = 'msg-' + sid + '-' + n;
-      const assistant: BoundaryMessageInput = { id: messageId, role: 'assistant', kind: 'assistant', summary: req.response, meta: { externalSessionId: sid } };
+      const assistant: BoundaryMessageInput = { id: messageId, role: 'assistant', kind: 'assistant', summary: req.response, meta: {
+        externalSessionId: sid, continuationKey: provider, runtimeId,
+        ...(provider === 'agy' ? { agySessionId: sid } : {}),
+        ...(provider === 'codex' ? { delegateProvider: provider } : {}),
+      } };
       await trace.attach(assistant);
       assert.ok(assistant.contextBlobs?.length);
       db.raw.prepare("INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, created_at, meta) VALUES (?, ?, ?, 'assistant', 'assistant', ?, ?, ?)")
-        .run(messageId, actorId, sid + '-' + n, req.response, at + 10, JSON.stringify(assistant.meta));
+        .run(messageId, actorId, sid + '-' + n, req.response, at + 30_000, JSON.stringify(assistant.meta));
       for (const blob of assistant.contextBlobs) db.raw.prepare('INSERT INTO trace_context_refs (message_id,sha256) VALUES (?,?)').run(messageId, blob.sha256);
     }
   } finally {
     store.close();
   }
   if (withNative) assert.equal(storedRecords, totalRecords);
-  fs.unlinkSync(file);
+  if (!retainNativeFile) fs.unlinkSync(file);
   const query = '?actor=' + actorId + '&issue=' + active + '&messageId=inbox:' + seq;
-  return { query, reply, seq, active, actorId, tasks, rawMarker, sid };
+  return { query, reply, seq, active, actorId, tasks, rawMarker, sid, file };
 }

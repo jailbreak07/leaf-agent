@@ -22,7 +22,7 @@ import {
 } from "../../../../harness/src/index.ts";
 import {
 	applyHeadlessPagerEnvInPlace, createDeliverablesTurnTracker, isDeliverablesDirOrDescendant, isDeliverablesWithinRoot,
-	isPathWithinOrEqual, isWindowsNamedPipe, killProcessGroupBestEffort, validateExistingWritableMountDirSync,
+	isPathWithinOrEqual, isWindowsNamedPipe, killProcessGroupBestEffort, nativeTranscriptReader, validateExistingWritableMountDirSync,
 } from "../../../../platform/src/index.ts";
 import type { AdmissionLease } from "../../admission/psi-cgroup.ts";
 import type { WorkerCapabilityProxy } from "../../capability/ctx-proxy.ts";
@@ -196,6 +196,11 @@ export function buildDelegateSpawnerAndDriver(opts: {
 	}
 	return {
 		spawner, sandboxSpawner, driver, getLastHandle,
+		// In sandbox mode driverEnv stays empty. Resolve the provider's actual
+		// directory here without handing the child environment to the driver.
+		readTranscript: req.sandbox && !req.controlledPi
+			? nativeTranscriptReader(spec.provider, explicitChildEnv, req.cwd, seededHome?.agyProfileDir)
+			: undefined,
 		getActualSpawnedArgs: () => actualSpawnedArgs,
 		setActualSpawnedArgs: (spawned: readonly string[]) => { actualSpawnedArgs = [...spawned]; },
 		...(openEnv ? { openEnv } : {}),
