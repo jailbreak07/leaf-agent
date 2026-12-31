@@ -11,6 +11,7 @@ import { collectHarnessTurnInboxBatch } from '../src/harness-turn-goal.ts';
 import { formatCompactHintEnvelope } from '../src/pi-core/compact.ts';
 import { estimateTokens } from '../src/pi-core/freeze.ts';
 import type { ModelProvider, ModelRequest, ModelResponse } from '../src/pi-core/provider.ts';
+import { traceProviderRequest } from '../src/provider-wire.ts';
 import { runFixtureTurn } from './helpers/mock-turn.ts';
 import { TurnTrace } from '../src/turn-trace.ts';
 import { createTestKernel, createTestStore } from './helpers/kernel.ts';
@@ -31,6 +32,64 @@ function sumSizes(sizes: ContextSizes): { chars: number; tokens: number } {
   }
   return { chars, tokens };
 }
+
+it('partitions replayed Pi user messages into six trace sections without changing the wire payload', async t => {
+  const { store, db, tracesDir, cleanup } = createTestStore();
+  t.after(cleanup);
+  db.raw.exec("INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('root', 'root', 'Root', 'idle', 10)");
+  const trace = new TurnTrace(store.actors.get('root')!, tracesDir, []);
+  const pi = 'Pi instructions';
+  const memory = '<memory>\nPinned note\n</memory>';
+  const system = ['<leaf-system-context>', 'Guide mentions `<memory>` and `<world />`.', memory, '</leaf-system-context>'].join('\n');
+  const world = '<world>\n<workers />\n</world>';
+  const memoryDelta = '<memory-delta>\n<updated id="rule">New pin</updated>\n</memory-delta>';
+  const worldDelta = '<world-delta workers="upsert">\n<worker id="child" />\n</world-delta>';
+  // The current turn observed only the delta. Pi also sends the frozen prefix.
+  trace.worldSnapshot = worldDelta;
+  const expanded = expandEmbeds('Read ![[outer]]', {
+    resolve: id => ({ id, kind: 'note', text: id === 'outer' ? 'Details ![[inner]]' : 'evidence' }),
+  });
+  const outerBody = 'Details <embed id="inner" kind="note">\nevidence\n</embed>';
+  const handoff = '<compact-handoff>\n' + expanded.text + '\n</compact-handoff>';
+  const worker = '<ch:worker>See &lt;embed id="report" kind="note">\nworker report\n&lt;/embed></ch:worker>';
+  const first = [system, handoff, world, worker].join('\n\n');
+  const quoted = '<world>quoted by the assistant</world>';
+  const owner = '<ch:owner>\n<world>quoted by the owner</world>\n</ch:owner>';
+  const next = [memoryDelta, worldDelta, owner].join('\n\n');
+  const messages = [
+    { role: 'user', content: first }, { role: 'assistant', content: quoted }, { role: 'user', content: next },
+  ];
+  const tools = [{ name: 'read', input_schema: { type: 'object' } }];
+  const payload = {
+    system: [{ type: 'text', text: pi }], tools, stream: true,
+    messages: messages.map(({ role, content }) => ({ role, content: [{ type: 'text', text: content }] })),
+  };
+  const original = structuredClone(payload);
+  const request = traceProviderRequest(trace, 'model-x', payload);
+  assert.deepEqual(request.historyAndTools.payload, original);
+  assert.deepEqual(request.historyAndTools.messages, messages);
+  assert.equal(request.systemPrompt, pi + '\n' + system);
+  assert.equal(request.memories.block, memory + memoryDelta);
+  assert.equal(request.worldSnapshot, world + worldDelta);
+  assert.equal(request.compactHandoff, handoff);
+
+  const expected = {
+    system: pi + system.replace(memory, ''), memory: memory + memoryDelta, world: world + worldDelta,
+    handoff: handoff.replace(outerBody, ''), embed: 'worker report' + outerBody,
+    history: ['\n\n'.repeat(3) + worker.replace('worker report', ''), quoted, '\n\n'.repeat(2) + owner].join('\n') +
+      JSON.stringify(tools),
+  };
+  for (const section of contextSections) {
+    const text = expected[section];
+    assert.ok(text.length > 0, section);
+    assert.deepEqual(request.sizes[section], { chars: text.length, estimatedTokens: estimateTokens(text) }, section);
+  }
+  const total = pi.length + messages.map(m => m.content).join('\n').length + JSON.stringify(tools).length;
+  assert.equal(sumSizes(request.sizes).chars, total);
+  const reply: BoundaryMessageInput = { id: 'reply', role: 'assistant', kind: 'assistant', summary: 'done' };
+  await trace.attach(reply);
+  assert.deepEqual(reply.meta?.contextSizes, request.sizes);
+});
 
 it('keeps plain inbox bytes in history and skips watermark hints without discarding the real trigger', async t => {
   const { store, db, tracesDir, cleanup } = createTestStore();

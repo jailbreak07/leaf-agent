@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import { it } from 'node:test';
 import { PiAiModelProvider } from '../src/pi-core/provider.ts';
@@ -29,6 +30,54 @@ function fakeTrace() {
       records.find(row => row.request === request)!.result = result;
     },
   };
+}
+
+function fragmentedSse(text: string) {
+  const bytes = Buffer.from(text);
+  return new Response(new ReadableStream({
+    start(controller) {
+      for (let i = 0; i < bytes.length; i += 7) controller.enqueue(bytes.subarray(i, i + 7));
+      controller.close();
+    },
+  }), { headers: { 'content-type': 'text/event-stream' } });
+}
+
+for (const apiKey of ['ollama', 'lm-studio']) {
+  it(`preserves ${apiKey} and public headers in text and tool JSON while masking fragmented credential echoes`, async () => {
+    const bearer = 'fixture-' + randomBytes(18).toString('hex');
+    const key = 'fixture-' + randomBytes(18).toString('hex');
+    const headers = {
+      'X-Title': 'Leaf', Referer: 'https://example.invalid/', 'HTTP-Referer': 'https://app.invalid/',
+      'User-Agent': 'ExampleClient/1', Accept: 'text/event-stream',
+      Authorization: 'Bearer ' + bearer, 'x-api-key': key, 'X-Auth-Token': 'ti' + 'ny',
+    };
+    const text = `Run ${apiKey} in Leaf. https://example.invalid/ https://app.invalid/ ExampleClient/1 text/event-stream tiny`;
+    const frame = (credential: string, token: string) => {
+      const delta = {
+        content: text + ' ' + credential,
+        tool_calls: [{ id: 'call', function: { name: 'inspect', arguments: JSON.stringify({ text, token }) } }],
+      };
+      return 'data: ' + JSON.stringify({ choices: [{ delta }] }) + '\n\ndata: [DONE]\n\n';
+    };
+    const provider = new PiAiModelProvider({
+      kind: 'openai', api: 'openai-completions', apiKey, headers, env: {}, baseUrl: 'https://provider.invalid/v1',
+      fetchImpl: async () => fragmentedSse(frame(bearer, key)),
+    });
+    const trace = fakeTrace();
+    await using proxy = await startControlledProviderProxy({
+      route: providerRoute(provider, 'model-x'), trace: trace as never, signal: new AbortController().signal,
+      beforeRequest() {}, async checkpoint() {},
+    });
+    const response = await fetch(proxy.baseUrl + '/chat/completions', {
+      method: 'POST', headers: { 'x-api-key': proxy.token }, body: JSON.stringify({ model: 'model-x', stream: true }),
+    });
+    const expected = frame('[redacted]', '[redacted]');
+    assert.equal(await response.text(), expected);
+    const { request, result } = trace.records[0]!;
+    assert.equal(request.historyAndTools.options.responseBody, expected);
+    assert.equal(result.text, text + ' [redacted]');
+    assert.deepEqual(result.toolCalls, [{ callId: 'call', tool: 'inspect', args: { text, token: '[redacted]' } }]);
+  });
 }
 
 it('keeps upstream credentials in the runner and records exact wire request and streamed result', async () => {
@@ -112,6 +161,114 @@ it('fails over a rate-limited slot without exposing either key to the local clie
     await proxy[Symbol.asyncDispose]();
     await new Promise<void>(resolve => upstream.close(() => resolve()));
   }
+});
+
+const backupFrame = 'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"backup"}}\n\n';
+const overloaded = 'event: error\r\ndata: {"type":"error","error":{"type":"overloaded_error","message":"busy"}}\r\n\r\n';
+
+async function runAnthropicPool(primary: typeof fetch) {
+  const config = { kind: 'anthropic', api: 'anthropic-messages', baseUrl: 'https://provider.invalid', env: {} } as const;
+  const pool = new ProviderKeyPool({
+    provider: config.kind, env: {},
+    slots: ['primary', 'backup'].map(id => ({ id, apiKey: 'fixture-' + id })),
+  });
+  const provider = new KeyPoolModelProvider({
+    kind: config.kind, pool, baseProvider: new PiAiModelProvider({ ...config, apiKey: '' }),
+    createSlotProvider: slot => new PiAiModelProvider({
+      ...config, apiKey: slot.apiKey, fetchImpl: slot.id === 'primary' ? primary : async () => fragmentedSse(backupFrame),
+    }),
+  });
+  const trace = fakeTrace();
+  const inputTokens: number[] = [];
+  await using proxy = await startControlledProviderProxy({
+    route: providerRoute(provider, 'model-x'), trace: trace as never, signal: new AbortController().signal,
+    beforeRequest() {}, async checkpoint(usage) { inputTokens.push(usage.inputTokens); },
+  });
+  const response = await fetch(proxy.baseUrl + '/v1/messages', {
+    method: 'POST', headers: { 'x-api-key': proxy.token },
+    body: JSON.stringify({ model: 'model-x', stream: true, messages: [{ role: 'user', content: 'hello' }] }),
+  });
+  const body = await response.text();
+  await proxy.waitForAccounting();
+  const attempts = trace.records.map(row => row.request.historyAndTools.options);
+  return { body, status: response.status, attempts, inputTokens, slots: pool.snapshot().slots };
+}
+
+function assertFailover(result: Awaited<ReturnType<typeof runAnthropicPool>>, firstStatus: number | null) {
+  const { body, status, attempts, slots } = result;
+  assert.equal(status, 200);
+  assert.equal(body, backupFrame);
+  assert.deepEqual(attempts.map(a => a.status), [firstStatus, 200]);
+  assert.equal(attempts[0].wireRequest, attempts[1].wireRequest);
+  assert.deepEqual(slots.map(s => [s.totalRequests, s.totalFailures]), [[1, 1], [1, 0]]);
+  assert.equal(slots[0]!.lastSuccessAt, undefined);
+  assert.ok(slots[1]!.lastSuccessAt);
+}
+
+for (const status of [401, 402, 403, 503, 529, 599]) {
+  it(`retries HTTP ${status} on the healthy provider slot`, async () => {
+    const result = await runAnthropicPool(async () => Response.json({ error: { message: 'unavailable' } }, { status }));
+    assertFailover(result, status);
+    assert.equal(result.slots[0]!.lastFailureStatus, status);
+  });
+}
+
+it('fails over after ECONNREFUSED before upstream headers', async () => {
+  let code: string | undefined;
+  const result = await runAnthropicPool(async () => {
+    const server = http.createServer();
+    const port = await listen(server);
+    await server[Symbol.asyncDispose]();
+    try {
+      return await fetch(`http://127.0.0.1:${port}/`);
+    } catch (error) {
+      if (error instanceof Error) code = (error.cause as NodeJS.ErrnoException)?.code;
+      throw error;
+    }
+  });
+  assert.equal(code, 'ECONNREFUSED');
+  assertFailover(result, null);
+  assert.equal(result.slots[0]!.lastFailureReason, 'transport');
+});
+
+it('fails over when the upstream fetch times out before delivery', async () => {
+  const result = await runAnthropicPool(async () => { throw new DOMException('timeout', 'TimeoutError'); });
+  assertFailover(result, null);
+  assert.equal(result.slots[0]!.lastFailureStatus, 504);
+});
+
+it('retries an overload in the first SSE event despite the HTTP 200 status', async () => {
+  const result = await runAnthropicPool(async () => fragmentedSse(overloaded));
+  assertFailover(result, 200);
+  assert.equal(result.slots[0]!.lastFailureStatus, 529);
+});
+
+it('retries an HTTP 200 SSE overload before output without leaking the first stream prelude', async () => {
+  const prelude = ': ping\r\n\r\nevent: message_start\r\ndata: {"type":"message_start","message":{"usage":{"input_tokens":11}}}\r\n\r\n';
+  const result = await runAnthropicPool(async () => fragmentedSse(prelude + overloaded));
+  assertFailover(result, 200);
+  assert.equal(result.slots[0]!.lastFailureStatus, 529);
+  assert.equal(result.attempts[0].responseBody, prelude + overloaded);
+  assert.deepEqual(result.inputTokens, [11]);
+});
+
+it('marks a midstream overload as failed without replaying delivered text on another slot', async () => {
+  const partial = 'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}\n\n';
+  const result = await runAnthropicPool(async () => fragmentedSse(partial + overloaded));
+  assert.equal(result.status, 200);
+  assert.equal(result.body, partial + overloaded);
+  assert.equal(result.attempts.length, 1);
+  assert.deepEqual(result.slots.map(s => [s.totalRequests, s.totalFailures]), [[1, 1], [0, 0]]);
+  assert.equal(result.slots[0]!.lastFailureStatus, 529);
+  assert.equal(result.slots[0]!.lastSuccessAt, undefined);
+});
+
+it('preserves the upstream JSON error object on a non-retryable request', async () => {
+  const error = { error: { type: 'invalid_request_error', message: 'bad input' } };
+  const result = await runAnthropicPool(async () => Response.json(error, { status: 400 }));
+  assert.equal(result.status, 400);
+  assert.deepEqual(JSON.parse(result.body), error);
+  assert.equal(result.slots[1]!.totalRequests, 0);
 });
 
 it('rejects cloud-metadata provider URLs before any upstream socket is opened', async () => {
