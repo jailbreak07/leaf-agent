@@ -2,49 +2,69 @@
 
 [简体中文](../README.md) · [Desktop](https://github.com/jailbreak07/leaf-agent/releases/latest) · [Source](#run-from-source) · [Help](./quickstart.en.md)
 
-**Keep using Claude Code, Codex or Antigravity. Run several tasks in parallel without juggling terminals.**
+## Reuse the coding CLIs already signed in on your machine. Run several tasks in parallel, keep long-lived Context clean, and come back only when a decision needs you.
 
-Ask Leaf to check callers and run tests in parallel while you keep chatting. Import existing local Claude Code or Codex project sessions read-only on day one so you do not start from a blank context. If an upgrade choice needs your call, reply in its issue thread — even days later, alongside the findings, diffs and reports.
+Leaf dispatches to **Claude Code, Codex, Antigravity, OpenCode, Pi, Kimi Code and Devin**. You can also bring an API key or a local Ollama / LM Studio model. Keep chatting in the main conversation while isolated worktrees inspect code, implement changes and run tests in parallel. Import existing Claude Code or Codex project sessions read-only on day one, then return days later without starting over.
 
-![Example workflow with two checks in parallel and one question about v1 support in the issue.](./assets/parallel-work.svg)
+> **Context is all you need.** Leaf keeps the original request, handoffs, state and execution steps in one traceable control plane.
 
-The interface is primarily in Simplified Chinese. The desktop app and browser console run locally. Bring a signed-in CLI, an API key or a local model.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/workbench-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="./assets/workbench-light.webp">
+  <img src="./assets/workbench-light.webp" alt="Estuary three-pane workbench with an interactive HTML delivery">
+</picture>
 
-## 1-prompt install with an AI CLI
+## Why keep juggling terminals
 
-If you already use **Claude Code, Codex, Antigravity, or OpenCode**, send it this prompt:
+### A Context control plane that survives long work
+
+Inline original records across assistants with `![[<id>]]` instead of passing a lossy chain of summaries. When the context approaches its waterline, Agentic Compact (`--keep`) locks selected instructions and unresolved evidence by ID. State changes append `<world-delta>` at the tail so the stable prefix stays stable.
+
+### Interactive HTML deliveries instead of terminal noise
+
+Research comparisons, performance ledgers and implementation trade-offs arrive as interactive HTML deliveries. Highlight and annotate report prose, Markdown and code diffs, then batch follow-up questions. Only choices that need a real decision return to the left-hand inbox.
+
+### Request-level Context X-Ray at `/traces`
+
+When a result goes off course, open **查 Context** to inspect the six raw layers sent in that request. See the system prompt, pinned memory, handoff block, world snapshot, inlined records and history. Compare adjacent turns or the blocks before and after compaction.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/context-xray-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="./assets/context-xray-light.webp">
+  <img src="./assets/context-xray-light.webp" alt="Request-level Context X-Ray showing the six context layers">
+</picture>
+
+## Three-minute start
+
+### 1. Ask an AI CLI to install it for you
+
+If you already use **Claude Code, Codex, Antigravity or OpenCode**, send it this prompt. It reads the install skill, downloads and verifies the release, completes first launch and checks model connectivity.
 
 ```text
 Read https://raw.githubusercontent.com/jailbreak07/leaf-agent/main/docs/install-skill.en.md and follow its deterministic steps to download, verify, and install Leaf Agent, complete first launch, and confirm my model connection works.
 ```
 
-## Download desktop
+### 2. Download a desktop installer
 
-[Open GitHub Releases](https://github.com/jailbreak07/leaf-agent/releases/latest) and get the installer and `SHA256SUMS.txt` from **the same release**. Desktop includes Node.js. You can skip the Node and Rust toolchains.
+Get the installer and the matching `SHA256SUMS.txt` from [GitHub Releases](https://github.com/jailbreak07/leaf-agent/releases/latest). Desktop includes **Node.js 24+**, so you do not need to install Node or Rust. The current installers do not have commercial code signing or Apple notarization. Verify the full SHA-256 digest before opening one.
 
-**The installers lack commercial code signing and Apple notarization.** Compare the full SHA-256 digest with the line for your exact filename before opening it. Stop if the source is unfamiliar, the entry is missing or the digest differs. Replace `FILE` with the downloaded filename.
+| Platform and installer | Checksum command | First launch |
+| --- | --- | --- |
+| macOS 13.5+ · Apple Silicon `.dmg` | `shasum -a 256 FILE` | Drag `Leaf Agent.app` to Applications. If macOS cannot verify the developer, use **System Settings → Privacy & Security → Open Anyway**. |
+| Windows x64 `-setup.exe` | `Get-FileHash FILE -Algorithm SHA256` | If SmartScreen appears, choose **More info → Run anyway**. |
+| Linux x64 `.deb` or `.AppImage` | `sha256sum FILE` | Prefer `.deb` on Ubuntu or Debian. See [AppImage and FUSE instructions](./quickstart.en.md). |
 
-- macOS — `shasum -a 256 "FILE"`
-- Windows PowerShell — `Get-FileHash "FILE" -Algorithm SHA256`
-- Linux — `sha256sum "FILE"`
-
-| Platform and file | First launch |
-| --- | --- |
-| macOS 13.5+ on Apple Silicon <br> `.dmg` | Drag Leaf Agent to Applications. For an unverified developer, use **System Settings → Privacy & Security → Open Anyway**. |
-| Windows x64 <br> `-setup.exe` | If SmartScreen appears, choose **More info → Run anyway**. |
-| Linux x64 <br> `.deb` or `.AppImage` | Prefer the Debian package on Ubuntu or Debian. See [AppImage and FUSE instructions](./quickstart.en.md). |
-
-If macOS reports the app as **damaged** after you verified the download and copied it to Applications, this command clears extended attributes from that app. Reopen it afterwards.
+If macOS reports the app as damaged after verification and copying it to Applications, clear the app's extended attributes and reopen it.
 
 ```bash
 xattr -cr "/Applications/Leaf Agent.app"
 ```
 
-Open Leaf Agent, select a trusted project folder and choose a runtime.
+Open Leaf Agent, choose a project folder and select a signed-in CLI, Ollama / LM Studio model or your own API key. You can also import the project's existing Claude Code or Codex sessions read-only.
 
-## Run from source
+### 3. Run the browser console from source
 
-For the browser console, install Git, **Node.js `>= 24.15.0`** and **npm `>= 10.0.0`**. Only the [native desktop build](../.github/CONTRIBUTING.md) needs Rust and Tauri.
+Install Git, **Node.js `>= 24.15.0`** and **npm `>= 10.0.0`**. Rust is only needed for the native desktop build described in the [contributing guide](../.github/CONTRIBUTING.md).
 
 ```bash
 git clone https://github.com/jailbreak07/leaf-agent.git
@@ -54,20 +74,20 @@ npm run build
 node ./packages/cli/bin/leaf.mjs up
 ```
 
-Open the printed URL (default `http://127.0.0.1:3140`) to choose a folder and runtime. The package is unpublished on `registry.npmjs.org`. In these guides, `leaf` stands for `node ./packages/cli/bin/leaf.mjs`.
+Open the printed URL, which defaults to `http://127.0.0.1:3140`, and follow the setup guide. `leaf-agent` is not published to `registry.npmjs.org`, so `leaf` below means `node ./packages/cli/bin/leaf.mjs`.
 
-**Optional terminal setup before launch** — when auto selects a CLI, it enables all signed-in CLIs it detects. Use `--runtime codex` to select just Codex.
+You can configure a runtime before launch. `auto` enables every signed-in CLI that Leaf discovers. Use `--runtime codex` to bind one runtime.
 
 ```bash
 node ./packages/cli/bin/leaf.mjs setup --runtime auto
 node ./packages/cli/bin/leaf.mjs doctor
 ```
 
-If `doctor` exits with code 1, follow the [login, model and port checks](./quickstart.en.md) or use the browser setup. For a custom API, supply both `--base-url` and `--model` with `--provider custom`.
+If `doctor` exits with code 1, follow the [login, model and port checks](./quickstart.en.md) or use browser setup. A custom API requires both `--base-url` and `--model` with `--provider custom`.
 
 ## Try it in a trusted repository
 
-Local mode defaults to **`full_access`**. Tasks can run commands and read or change files available to your OS user, including `.env`. Enabled MCP servers can remain available. Leaf adds no per-command approval by default. Keep a Git backup and review the [security model](../.github/SECURITY.md).
+Local mode defaults to **`full_access`**. Tasks can run commands and read or change files available to your OS user. Keep a Git backup and review the [security model](../.github/SECURITY.md).
 
 ```text
 Open two issues and investigate in parallel. Leave the code unchanged.
@@ -76,20 +96,21 @@ Open two issues and investigate in parallel. Leave the code unchanged.
 Report each result in its issue and flag any decision you need from me.
 ```
 
-- When editing in parallel, ask for separate Git worktrees. They separate changes and share host permissions.
-- To revisit a decision, reply in the issue. During compaction an agent can keep selected messages with `--keep` and look up saved records with `ctx search` and `ctx show`. It can still miss context.
-- To review a conversation offline, run `leaf export --markdown`. The export retains message IDs.
+- When editing in parallel, ask for separate Git worktrees. They separate changes while retaining the permissions you selected.
+- To revisit a decision, reply in the issue. During compaction an agent can keep selected messages with `--keep`, then use `ctx search` and `ctx show` to look up the saved records.
+- To review a conversation offline, use `leaf export --markdown`. The export retains original message IDs.
 
-[Multiple machines](./multi-node.en.md) · [Self-hosting and backups](./self-hosting.md) · [Gateway API](./console-api-contract.md) · [Contributing](../.github/CONTRIBUTING.md) · [Distribution resources](./distribution.md)
+## Tools and models
 
-## Models and local data
+- **Signed-in local CLIs** include Claude Code (`claude`), Codex (`codex`), Antigravity (`agy`), OpenCode (`opencode`), Pi CLI (`pi`), Kimi Code (`kimi`) and Devin (`devin`).
+- **API and local models** include OpenAI, Anthropic, Gemini, compatible endpoints, Ollama and LM Studio.
+- Parallel tasks can increase provider usage and hit rate limits. Check the terms and limits for each CLI or API provider.
 
-- **Signed-in local CLIs** include Claude Code (`claude`), Codex (`codex`), Antigravity (`agy`), OpenCode (`opencode`), Devin (`devin`), Kimi Code (`kimi`) and Pi CLI (`pi`).
-- **API and local models** include OpenAI, Anthropic, Gemini, compatible endpoints, Ollama and LM Studio. Parallel tasks can increase usage and hit provider limits.
-- **Storage** defaults to `~/.leaf` on macOS. With an absolute `XDG_DATA_HOME`, macOS uses `$XDG_DATA_HOME/leaf` if that directory exists or `~/.leaf` does not. Linux uses `$XDG_DATA_HOME/leaf` for an absolute XDG path and `~/.leaf` otherwise. Windows defaults to `%LOCALAPPDATA%\leaf`. Override with `LEAF_DATA_DIR`.
-- **Network** — local mode listens on loopback by default. Conversations, issues and files live on disk. Your CLI and tools can send task context to their providers. Desktop checks GitHub for updates unless you set `LEAF_NO_UPDATE_CHECK=1` before launch.
-- **Credentials** — some runtimes copy login files locally or sync refreshed credentials. API keys supplied via `--api-key-stdin` go to `<data-dir>/provider-keys.json` by default. With `--api-key-env`, Leaf stores only the variable name.
-- **Emergency stop** — desktop tries to register `Cmd+Shift+Escape` on macOS, `Ctrl+Alt+Shift+Escape` on Windows and `Ctrl+Shift+Escape` on Linux. The OS or another app can reserve the shortcut.
-- **Backups** — [workspace archives](./self-hosting.md#backups-and-upgrades) can contain raw attachments and reports. Protect them and back up your repository separately.
+## Local-first data boundary
 
-[Apache License 2.0](../LICENSE) · [Third-party notices](./THIRD_PARTY_NOTICES.md)
+- The service listens on `127.0.0.1` by default. Conversations, issues, indexes and deliveries stay in `<data-dir>/state.db` and local files.
+- Local mode defaults to the `full_access` permissions of the selected CLI. The chosen CLI, model and tools may send prompts and task context to their providers.
+- Credential, directory and backup details live in [SECURITY.md](../.github/SECURITY.md), the [troubleshooting guide](./quickstart.en.md) and [self-hosting and backups](./self-hosting.md).
+- Desktop checks GitHub for updates by default. Set `LEAF_NO_UPDATE_CHECK=1` before launch to disable the check.
+
+[Apache License 2.0](../LICENSE) · [Third-party notices](./THIRD_PARTY_NOTICES.md) · [Distribution resources](./distribution.md)
