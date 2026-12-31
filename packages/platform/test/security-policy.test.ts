@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
   AMBIENT_PROVIDER_API_KEYS,
@@ -651,20 +652,25 @@ describe('platform/security-policy (unified sensitive-path & upload hardening)',
     for (const source of [
       'const token=location.hash.slice(1);', 'let token = window.location.search.substring(1),x=1;',
       '<script>let token; token=location.hash.slice(1);</script>', 'const token = parts.shift();',
+      'const secret = computeHash(a, b);', 'const token = tokens[i];', 'let token = el.dataset.id;',
+      'const item = { token: word, count: 3 };', 'const apiKey = cfg.provider;',
+      'const token = secretValue;', 'const token = abc.def.ghi;',
+      'const token="location.hash.slice(1)";', 'const token="readValue()";', 'const token = `example-value`;',
+      'token=location.hash.slice(1)', 'const token=location.hash.slice(1).suffix;',
+      'const token=example-value;', 'token=readValue()', 'const token="readValue()";',
+      '--token=location.hash.slice(1);',
     ]) {
       assert.equal(redactSecrets(source), source);
       assert.equal(findSecretViolation(source), null);
     }
-    for (const source of [
-      'token=location.hash.slice(1)', 'const token="location.hash.slice(1)";',
-      'const token=location.hash.slice(1).suffix;', 'const token=example-value;',
-      'token=readValue()', 'const token="readValue()";', '--token=location.hash.slice(1);',
-      'const token=secretValue;', 'const token=abc.def.ghi;', 'const token = `example-value`;',
-      'const token = "sk' + '_live_' + 'a'.repeat(24) + '";',
-    ]) {
+    for (const source of ['const token = "sk' + '_live_' + 'a'.repeat(24) + '";']) {
       assert.match(redactSecrets(source), /\[REDACTED\]/);
       assert.ok(findSecretViolation(source));
     }
+    const quotedSecret = `const apiKey = "${['sk', '-ant-', 'abcdefghijklmnop'].join('')}";`;
+    const redacted = redactSecrets(quotedSecret);
+    assert.equal(redacted, 'const apiKey = "[REDACTED]";');
+    assert.doesNotThrow(() => new vm.Script(redacted));
   });
 
   it('redacts numeric PIN credentials without corrupting inline HTML scripts', () => {

@@ -25,8 +25,33 @@ export function standaloneSkin(value?: string | null) {
 
 export function bridgedPage(page: string): Buffer {
   // Run before author scripts, preserving standards mode. The original page CSP still applies.
+  const colorSchemeBridge = `(() => {
+    const root = document.documentElement, originals = new WeakMap();
+    if (typeof MutationObserver === 'undefined') return;
+    function sync(rules, theme) { for (const rule of rules) {
+      if (rule instanceof CSSMediaRule) {
+        const original = originals.get(rule) || rule.media.mediaText;
+        if (original.includes('prefers-color-scheme')) {
+          originals.set(rule, original);
+          const query = theme === 'dark' || theme === 'light'
+            ? original.replace(/\\(\\s*prefers-color-scheme\\s*:\\s*(dark|light)\\s*\\)/gi, (_, mode) => mode.toLowerCase() === theme ? '(min-width: 0px)' : '(max-width: -1px)')
+            : original;
+          if (rule.media.mediaText !== query) rule.media.mediaText = query;
+        }
+      }
+      if (rule.cssRules) sync(rule.cssRules, theme);
+    }}
+    function scan() { document.querySelectorAll('style').forEach(style => { if (style.sheet && !style.hasAttribute('data-leaf-artifact-base') && /prefers-color-scheme/i.test(style.textContent || '')) sync(style.sheet.cssRules, root.dataset.theme); }); }
+    const observer = new MutationObserver(records => { for (const record of records) {
+      if (record.target.localName === 'style') scan();
+      else for (const node of record.addedNodes) if (node.localName === 'style') scan();
+    }});
+    observer.observe(root, { childList: true, subtree: true });
+    document.addEventListener('DOMContentLoaded', () => { observer.disconnect(); scan(); }, { once: true });
+    new MutationObserver(scan).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+  })();`;
   return Buffer.from(page.replace(/^(?:\s*<!doctype[^>]*>)?/i, prefix =>
-    prefix + '<script>' + BRIDGE_RUNTIME + '</script>'));
+    prefix + '<script>' + BRIDGE_RUNTIME + '\n' + colorSchemeBridge + '</script>'));
 }
 
 // Render only verified binding and workspace metadata, never raw URL or file content.
@@ -111,9 +136,9 @@ const storage=scope&&draftKey?rawStorage:undefined;
 const root=document.documentElement;
 const darkMedia=(window.matchMedia??globalThis.matchMedia)?.('(prefers-color-scheme: dark)');
 let connected=false, challenged=false, restoring=false, memoryOnly=false;
-let currentTheme='', currentSkin='', lastRaw='', lastItems='';
+let currentTheme='', currentSkin='', lastRaw='', lastItems='', lastAnnotations='';
 let draft=tools.decodeDraft(draftKey,'');
-let pendingAnnotation='';
+let pendingAnnotation='', pendingAnnotationBefore='', pendingAnnotationAfter='', pendingAnnotationId='';
 function resolveTheme(){
   let pref='';
   try{pref=rawStorage?.getItem('leaf.theme')||''}catch{}
@@ -128,9 +153,15 @@ function syncTheme(push=true){
   root?.setAttribute?.('data-skin',nextSkin);
   if(next!==currentTheme||nextSkin!==currentSkin){
     currentTheme=next;currentSkin=nextSkin;
-    if(push&&challenged)frame.contentWindow?.postMessage({leaf:'theme',key,theme:next,skin:nextSkin},'*');
+    if(push&&challenged){const tokens=themeTokens();frame.contentWindow?.postMessage({leaf:'theme',key,theme:next,skin:nextSkin,...(Object.keys(tokens).length?{tokens}:{})},'*');}
   }
   return next;
+}
+const themeTokenNames=['--bg','--sheet','--well','--bubble','--selected','--hover','--active','--rule','--edge','--card-edge','--input-edge','--input-surface','--strong','--ink','--ink-2','--muted','--faint','--placeholder','--accent','--accent-ink','--accent-surface','--accent-edge','--focus','--link','--inverse','--inverse-ink','--tone-base','--tone-fill','--tone-border','--ok','--ok-ink','--ok-surface','--ok-edge','--warn','--warn-ink','--warn-surface','--warn-edge','--danger','--danger-ink','--danger-surface','--danger-edge','--live','--live-ink','--live-surface','--live-edge','--info','--info-ink','--info-surface','--info-edge','--sig','--sig-ink','--sig-hover','--code-surface','--code-ink','--selection','--segment-on','--segment-track','--sig-active','--priority-urgent','--priority-urgent-bg','--priority-high','--priority-high-bg','--diff-add-surface','--diff-del-surface','--diff-add-ink','--diff-del-ink','--font-ui','--font-mono','--radius-sm','--radius-md','--radius-pill'];
+function themeTokens(){
+  const out={};
+  try{const style=getComputedStyle(root);for(const name of themeTokenNames){const value=style.getPropertyValue(name).trim();if(value&&value.length<=400&&!/[;{}<>]|url|expression|@import/i.test(value))out[name]=value;}}catch{}
+  return out;
 }
 syncTheme(false);
 if(darkMedia?.addEventListener)darkMedia.addEventListener('change',()=>syncTheme());
@@ -142,6 +173,7 @@ function changedWorkspace(){
   return !!epoch&&epoch!==scope.dbEpoch;
 }
 function items(){return tools.selectedItems(draft,source,{includeText:true})}
+function annotations(){return Array.isArray(draft.annotations)?draft.annotations:[]}
 // Older WebViews lack field-sizing. Let CSS enforce the same height cap in both paths.
 const autoSize=window.CSS?.supports('field-sizing','content');
 function resizeEditor(){
@@ -161,20 +193,28 @@ function syncDraftItems(){
   resizeEditor();
   if(updated)editor.scrollTop=editor.scrollHeight;
   const selected=items(), signature=JSON.stringify(selected);
+  const annotationSignature=JSON.stringify(annotations());
   if(connected&&signature!==lastItems){
     frame.contentWindow?.postMessage({leaf:'draftSync',key,items:selected},'*');
     lastItems=signature;
   }
+  if(connected&&annotationSignature!==lastAnnotations){
+    frame.contentWindow?.postMessage({leaf:'annotationSync',key,items:annotations()},'*');
+    lastAnnotations=annotationSignature;
+  }
 }
 function hideAnnotation(){
-  pendingAnnotation='';
+  pendingAnnotation='';pendingAnnotationBefore='';pendingAnnotationAfter='';pendingAnnotationId='';
   if(annotationEditor)annotationEditor.value='';
   if(annotationBar)annotationBar.hidden=true;
   resizeEditor();
 }
-function showAnnotation(text){
+function showAnnotation(text,beforeText,afterText,id){
   if(!canReply||!annotationBar||!annotationEditor||typeof text!=='string'||!text.trim())return;
   pendingAnnotation=text.slice(0,${ARTIFACT_QUOTE_LIMIT});
+  pendingAnnotationBefore=typeof beforeText==='string'?beforeText.slice(0,${ARTIFACT_QUOTE_LIMIT}):'';
+  pendingAnnotationAfter=typeof afterText==='string'?afterText.slice(0,${ARTIFACT_QUOTE_LIMIT}):'';
+  pendingAnnotationId=typeof id==='string'&&id?id:randomId();
   annotationBar.hidden=false;
   annotationEditor.value='';
   annotationEditor.focus();
@@ -187,9 +227,9 @@ function addAnnotation(){
   const quote=formatQuote(file.split(/[\\/]/).pop(),pendingAnnotation,${ARTIFACT_QUOTE_LIMIT});
   const extra=quote+'批注：'+note;
   const text=draft.text+(draft.text&&!draft.text.endsWith('\n')?'\n':'')+extra;
-  const next={...draft,text,pending:undefined};
+  const next={...draft,text,pending:undefined,annotations:[...annotations(),{id:pendingAnnotationId||randomId(),sourceId:source,title:${JSON.stringify(pageTitle).replaceAll('<', '\\u003c')},kind:'text',quote:pendingAnnotation, ...(pendingAnnotationBefore?{beforeText:pendingAnnotationBefore}:{}), ...(pendingAnnotationAfter?{afterText:pendingAnnotationAfter}:{}),comment:note}]};
   const encoded=tools.encodeDraft(draftKey,next);
-  if(text.length>20000||tools.containsSecret(encoded.raw,encoded.nextState))return;
+  if(encoded.raw.length>20000||tools.containsSecret(encoded.raw,encoded.nextState))return;
   save(next);
   hideAnnotation();
   editor?.focus();
@@ -413,7 +453,7 @@ window.onmessage=e=>{
   }
   if(m.leaf==='annotate'){
     if(!canReply||!frameGesture()||typeof m.text!=='string'||!m.text.trim()||m.text.length>20000)return;
-    showAnnotation(m.text);
+    showAnnotation(m.text,m.beforeText,m.afterText,m.id);
     return;
   }
   if(m.leaf!=='draft')return;
@@ -453,10 +493,11 @@ window.onmessage=e=>{
 frame.onload=()=>{
   connected=false;challenged=true;frame.inert=true;
   const selectedItems=items(), theme=syncTheme(false);
-  lastItems=JSON.stringify(selectedItems);
+  lastItems=JSON.stringify(selectedItems);lastAnnotations=JSON.stringify(annotations());
   // Only this report's own choices may cross the opaque frame boundary.
+  const tokens=themeTokens();
   frame.contentWindow.postMessage({leaf:'challenge',key,cap:'',quote:canReply,readOnly:!canReply,
-    draft:selectedItems.map(item=>item.text).join('\n'),selectedItems,draftItems:selectedItems,theme,skin:currentSkin},'*');
+    draft:selectedItems.map(item=>item.text).join('\n'),selectedItems,draftItems:selectedItems,annotationItems:annotations(),theme,skin:currentSkin,...(Object.keys(tokens).length?{tokens}:{})},'*');
 };
 frame.src='?frame=1';
 </script></html>`;

@@ -448,6 +448,11 @@ describe("PDF and tabular deliverable auto-linking and preview", () => {
 				kind: "artifact",
 				tab: { kind: "binary", label: "sheet.xlsx", path: "deliverables/I1/sheet.xlsx" },
 			});
+			const pageRoute = `/api/deliverables/${encodeURIComponent("deliverables/I1/report.html")}/1/page`;
+			expect(resolveRefAction(pageRoute, "route")).toMatchObject({
+				kind: "artifact",
+				tab: { kind: "html", label: "report.html", path: "deliverables/I1/report.html" },
+			});
 		});
 
 		it("normalizes /api/deliverables/:path/:v JSON view URLs to /raw for raw and download helpers", () => {

@@ -906,10 +906,11 @@ it('standalone viewer syncs outer data-theme, includes resolved theme in challen
     activeElement: frame,
     querySelector: (tag: string) => (tag === 'iframe' ? frame : { value: '' }),
   };
+  const getComputedStyle = () => ({ getPropertyValue: (name: string) => name === '--accent' ? '#123456' : '' });
   const location = new URL('https://gateway.test/api/deliverables/doc.html/1/page?standalone=1');
   // Unscoped (read-only / ambiguous) standalone view must still read leaf.theme without touching draft storage.
   const script = deliverableView().buffer.toString().match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)![1]!;
-  vm.runInNewContext(script, { window: host, localStorage, document, navigator: {}, location, URL, crypto, setTimeout() {} });
+  vm.runInNewContext(script, { window: host, localStorage, document, getComputedStyle, navigator: {}, location, URL, crypto, setTimeout() {} });
 
   // Outer root gets data-theme synchronously before iframe loads.
   assert.equal(documentElement.getAttribute('data-theme'), 'dark');
@@ -921,6 +922,7 @@ it('standalone viewer syncs outer data-theme, includes resolved theme in challen
   assert.equal(messages[0]!.leaf, 'challenge');
   assert.equal(messages[0]!.theme, 'dark');
   assert.equal(messages[0]!.skin, 'ink');
+  assert.equal((messages[0]!.tokens as Record<string, string>)['--accent'], '#123456');
   assert.equal(documentElement.getAttribute('data-skin'), 'ink');
 
   // OS dark flip while explicit leaf.theme="dark" stays dark and posts no redundant message.
@@ -933,19 +935,19 @@ it('standalone viewer syncs outer data-theme, includes resolved theme in challen
   localStorage.setItem('leaf.theme', 'light');
   host.onstorage({ key: 'leaf.theme', storageArea: localStorage });
   assert.equal(documentElement.getAttribute('data-theme'), 'light');
-  assert.deepEqual(messages.at(-1), { leaf: 'theme', key, skin: 'ink', theme: 'light' });
+  assert.deepEqual(messages.at(-1), { leaf: 'theme', key, skin: 'ink', theme: 'light', tokens: { '--accent': '#123456' } });
 
   // Console switches leaf.theme -> "system" while OS is dark: resolves to dark and pushes { leaf: 'theme', theme: 'dark' }.
   localStorage.setItem('leaf.theme', 'system');
   host.onstorage({ key: 'leaf.theme', storageArea: localStorage });
   assert.equal(documentElement.getAttribute('data-theme'), 'dark');
-  assert.deepEqual(messages.at(-1), { leaf: 'theme', key, skin: 'ink', theme: 'dark' });
+  assert.deepEqual(messages.at(-1), { leaf: 'theme', key, skin: 'ink', theme: 'dark', tokens: { '--accent': '#123456' } });
 
   // Live OS prefers-color-scheme flip dark -> light under "system" updates outer shell and pushes to iframe.
   mq.matches = false;
   for (const fn of mediaListeners) fn();
   assert.equal(documentElement.getAttribute('data-theme'), 'light');
-  assert.deepEqual(messages.at(-1), { leaf: 'theme', key, skin: 'ink', theme: 'light' });
+  assert.deepEqual(messages.at(-1), { leaf: 'theme', key, skin: 'ink', theme: 'light', tokens: { '--accent': '#123456' } });
   localStorage.setItem('leaf.skin', 'swiss');
   host.onstorage({ key: 'leaf.skin', storageArea: localStorage });
   assert.equal(documentElement.getAttribute('data-skin'), 'swiss');
@@ -979,7 +981,7 @@ it('Chromium dark mode and Console leaf.theme="dark"/"light" keep Console embed,
   const file = path.join(gw.workDir, 'theme-check.html'), now = Date.now();
   fs.writeFileSync(
     file,
-    '<!doctype html><html><head><title>Theme Check</title></head><body><h1>Dark Theme Report</h1><p>Body copy</p></body></html>',
+    '<!doctype html><html><head><title>Theme Check</title><style>h1{color:rgb(4,5,6)}@media (prefers-color-scheme: dark){h1{color:rgb(1,2,3)}}</style></head><body><h1>Dark Theme Report</h1><p>Body copy</p></body></html>',
   );
   gw.db.raw.prepare("INSERT INTO actors (id,name,kind,status,updated_at) VALUES ('agent1','Master','root','idle',?)").run(now);
   gw.db.raw.prepare(`INSERT INTO issues (id,num,title,body,status,assignee_id,created_at,updated_at,owner_exposed_at)
@@ -1013,6 +1015,7 @@ it('Chromium dark mode and Console leaf.theme="dark"/"light" keep Console embed,
         dataTheme: root.getAttribute('data-theme'),
         sheet: rootCs.getPropertyValue('--sheet').trim(),
         bodyBg: getComputedStyle(body).backgroundColor,
+        headingColor: getComputedStyle(body.querySelector('h1')!).color,
       };
     });
 
@@ -1025,6 +1028,7 @@ it('Chromium dark mode and Console leaf.theme="dark"/"light" keep Console embed,
     assert.equal(directSnap.embedded, null);
     assert.equal(directSnap.sheet, 'rgb(29 31 31)');
     assert.equal(directSnap.bodyBg, 'rgb(29, 31, 31)');
+    assert.equal(directSnap.headingColor, 'rgb(1, 2, 3)');
 
     // Even if a legacy host sends challenge WITHOUT theme, data-leaf-embedded="1" must NOT strip dark tokens.
     await directFramePage.evaluate(() => {
@@ -1049,8 +1053,9 @@ it('Chromium dark mode and Console leaf.theme="dark"/"light" keep Console embed,
     assert.equal(outerDark.frameBg, 'rgb(29, 31, 31)');
     assert.equal(innerDark.embedded, '1');
     assert.equal(innerDark.dataTheme, 'dark');
-    assert.equal(innerDark.sheet, directSnap.sheet);
+    assert.ok([directSnap.sheet, '#1D1F1F'].includes(innerDark.sheet));
     assert.equal(innerDark.bodyBg, directSnap.bodyBg);
+    assert.equal(innerDark.headingColor, directSnap.headingColor);
 
     if (consoleDistDir) {
       const consolePage = await darkCtx.newPage();
@@ -1078,8 +1083,9 @@ it('Chromium dark mode and Console leaf.theme="dark"/"light" keep Console embed,
     const innerForcedLight = await readFrameTheme(frame);
     assert.equal(outerForcedLight.bodyBg, 'rgb(252, 252, 252)');
     assert.equal(outerForcedLight.frameBg, 'rgb(252, 252, 252)');
-    assert.equal(innerForcedLight.sheet, 'rgb(252 252 252)');
+    assert.ok(['rgb(252 252 252)', '#FCFCFC'].includes(innerForcedLight.sheet));
     assert.equal(innerForcedLight.bodyBg, 'rgb(252, 252, 252)');
+    assert.equal(innerForcedLight.headingColor, 'rgb(4, 5, 6)');
 
     await darkCtx.close();
   }
@@ -1106,7 +1112,7 @@ it('Chromium dark mode and Console leaf.theme="dark"/"light" keep Console embed,
     assert.equal(outerExplicitDark.bodyBg, 'rgb(29, 31, 31)');
     assert.equal(outerExplicitDark.frameBg, 'rgb(29, 31, 31)');
     assert.equal(innerExplicitDark.dataTheme, 'dark');
-    assert.equal(innerExplicitDark.sheet, 'rgb(29 31 31)');
+    assert.ok(['rgb(29 31 31)', '#1D1F1F'].includes(innerExplicitDark.sheet));
     assert.equal(innerExplicitDark.bodyBg, 'rgb(29, 31, 31)');
 
     // Switch another tab to leaf.theme="system", then toggle OS prefers-color-scheme light -> dark live.
@@ -1573,7 +1579,7 @@ it('standalone draftResult posts status/error parity matching Console FrameHost 
 });
 
 it('standalone annotations across multiple files separate blocks with real newlines rather than escaped \\n', async t => {
-  const { gw, location: firstLocation } = await openDecision({ format: 'md' });
+  const { gw, location: firstLocation, file: firstFile } = await openDecision({ format: 'md' });
   t.after(gw.cleanup);
 
   const secondFile = path.join(gw.workDir, 'follow-up.html');
@@ -1675,7 +1681,14 @@ it('standalone annotations across multiple files separate blocks with real newli
     '批注：第二份文件批注',
   ].join('\n');
 
-  assert.equal(sharedStorage.getItem(key), expectedCrossFileDraft);
+  const encodedDraft = sharedStorage.getItem(key) ?? '';
+  assert.match(encodedDraft, /^\x00leaf:draft:v1:/);
+  const structuredDraft = JSON.parse(encodedDraft.slice('\x00leaf:draft:v1:'.length));
+  assert.equal(structuredDraft.text, expectedCrossFileDraft);
+  assert.deepEqual(structuredDraft.annotations.map((item: any) => [item.sourceId, item.quote, item.comment]), [
+    [firstFile, 'Alpha excerpt', '第一份文件批注'],
+    [secondFile, 'Beta excerpt', '第二份文件批注'],
+  ]);
   assert.equal(pageB.replyEditor.value, expectedCrossFileDraft);
   assert.equal(readDraftState(key).text, expectedCrossFileDraft);
   assert.equal(expectedCrossFileDraft.includes('\\n'), false);
@@ -1691,5 +1704,6 @@ it('standalone annotations across multiple files separate blocks with real newli
     '批注：末尾已有换行',
   ].join('\n');
   assert.equal(readDraftState(key).text, expectedThirdDraft);
+  assert.equal(readDraftState(key).annotations?.length, 3);
   assert.equal(readDraftState(key).text.includes('\\n'), false);
 });
