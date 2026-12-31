@@ -442,4 +442,78 @@ describe('CLI history import', () => {
     assert.deepEqual(claudeOnly.projects[0]?.sources, ['claude']);
     assert.equal(claudeOnly.projects[0]?.segmentCount, 1);
   });
+
+  it('excludes Claude Desktop scratch-workspaces, Leaf remote-workspaces/worktrees, and task-notification XML from CLI history import preview', async (t) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-history-scratch-filter-'));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const realHome = fs.realpathSync(home);
+
+    const realProj = path.join(realHome, 'dev', 'customer-app');
+    const claudeScratch = path.join(realHome, 'Library', 'Application Support', 'Claude', 'scratch-workspaces', 'w1');
+    const linuxClaudeScratch = path.join(realHome, '.config', 'Claude', 'scratch-workspaces', 'w2');
+    const leafRemote = path.join(realHome, '.leaf', 'remote-workspaces', 'worker-remote-123', 'workspace');
+    const leafWt = path.join(realHome, 'leaf-worktrees', 'worker-1');
+    for (const dir of [realProj, claudeScratch, linuxClaudeScratch, leafRemote, leafWt]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    const claudeDir = path.join(realHome, '.claude', 'projects', 'mixed');
+    fs.mkdirSync(claudeDir, { recursive: true });
+    const now = Date.now();
+    fs.writeFileSync(
+      path.join(claudeDir, 'sessions.jsonl'),
+      [
+        JSON.stringify({
+          type: 'user',
+          cwd: claudeScratch,
+          timestamp: new Date(now - 5000).toISOString(),
+          message: { role: 'user', content: 'Draft inside macOS Claude scratch workspace' },
+        }),
+        JSON.stringify({
+          type: 'user',
+          cwd: linuxClaudeScratch,
+          timestamp: new Date(now - 4000).toISOString(),
+          message: { role: 'user', content: 'Draft inside Linux Claude scratch workspace' },
+        }),
+        JSON.stringify({
+          type: 'user',
+          cwd: leafRemote,
+          timestamp: new Date(now - 3000).toISOString(),
+          message: { role: 'user', content: 'Worker run inside Leaf remote workspace' },
+        }),
+        JSON.stringify({
+          type: 'user',
+          cwd: leafWt,
+          timestamp: new Date(now - 2500).toISOString(),
+          message: { role: 'user', content: 'Worker run inside Leaf worktree' },
+        }),
+        JSON.stringify({
+          type: 'user',
+          cwd: realProj,
+          timestamp: new Date(now - 2000).toISOString(),
+          message: {
+            role: 'user',
+            content: '<task-notification><status>completed</status><summary>done</summary></task-notification>',
+          },
+        }),
+        JSON.stringify({
+          type: 'user',
+          cwd: realProj,
+          timestamp: new Date(now - 1000).toISOString(),
+          message: { role: 'user', content: 'Refactor checkout tax calculation' },
+        }),
+      ].join('\n') + '\n',
+    );
+
+    const preview = await scanCliHistoryImport({
+      homeDir: realHome,
+      env: { HOME: realHome },
+      platform: 'linux',
+    });
+
+    assert.equal(preview.projects.length, 1);
+    assert.equal(preview.projects[0]?.projectPath, realProj);
+    assert.equal(preview.projects[0]?.segmentCount, 1);
+    assert.equal(preview.projects[0]?.segments[0]?.text, 'Refactor checkout tax calculation');
+  });
 });

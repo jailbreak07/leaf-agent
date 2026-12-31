@@ -64,22 +64,57 @@ export function createMacosTccGuard(homeDir: string, platform: NodeJS.Platform):
     (realHomeDir !== homeDir && isMacosTccProtectedPath(candidate, { homeDir: realHomeDir, platform }));
 }
 
+const LEAF_WORKTREE_CONTAINER_RE = /^\.?leaf-worktrees(?:-\d+)?$/;
+
+/**
+ * Identifies internal scratch / managed temporary directories that should never
+ * be surfaced as user-authored code projects in history takeover or onboarding
+ * import (e.g., Claude Desktop `scratch-workspaces`, Leaf `.leaf/remote-workspaces`,
+ * and Leaf managed `leaf-worktrees` / `.leaf/worktrees` directories).
+ */
+export function isInternalScratchWorkspacePath(rawPath: string): boolean {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return false;
+  const segs = trimmed.replace(/\\/g, '/').toLowerCase().split('/').filter(Boolean);
+  for (let i = 0; i < segs.length; i += 1) {
+    const seg = segs[i]!;
+    const next = segs[i + 1];
+    if (seg === 'claude' && next === 'scratch-workspaces') return true;
+    if (
+      (seg === '.leaf' || seg === 'leaf' || seg === 'leaf-agent' || seg === 'leafagent') &&
+      next === 'remote-workspaces'
+    ) {
+      return true;
+    }
+    if (LEAF_WORKTREE_CONTAINER_RE.test(seg)) return true;
+    if (seg === '.leaf' && next === 'worktrees') return true;
+    if (
+      (seg === 'application support' || seg === 'appdata') &&
+      (next === 'leaf' || next === 'leaf-agent' || next === 'leafagent') &&
+      segs[i + 2] === 'worktrees'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function resolveProjectRootDir(
   rawCwd: string,
   boundaries: ReadonlySet<string>,
   isTccProtected: (candidate: string) => boolean,
   platform: NodeJS.Platform,
 ): Promise<string | null> {
-  if (isTccProtected(rawCwd)) return null;
+  if (isTccProtected(rawCwd) || isInternalScratchWorkspacePath(rawCwd)) return null;
   try {
     const st = await fs.promises.stat(rawCwd);
     if (!st.isDirectory()) return null;
     const real = await fs.promises.realpath(rawCwd);
-    if (isTccProtected(real)) return null;
+    if (isTccProtected(real) || isInternalScratchWorkspacePath(real)) return null;
     // Walk up to nearest enclosing git repo root so subdirectories aggregate into one project.
     let cur = real;
     for (let i = 0; i < 12; i += 1) {
-      if (isTccProtected(cur)) return null;
+      if (isTccProtected(cur) || isInternalScratchWorkspacePath(cur)) return null;
       const parent = path.dirname(cur);
       if (parent === cur || boundaries.has(cur)) break;
       if (await hasGitMarker(cur)) return cur;
@@ -91,11 +126,18 @@ export async function resolveProjectRootDir(
     // it back only when its exact `.worktrees` parent still has a Git marker.
     // This avoids walking through a missing nested repo into an outer repo.
     const worktreeParent = inferWorktreeParent(rawCwd, platform);
-    if (!worktreeParent || boundaries.has(worktreeParent) || isTccProtected(worktreeParent)) return null;
+    if (
+      !worktreeParent ||
+      boundaries.has(worktreeParent) ||
+      isTccProtected(worktreeParent) ||
+      isInternalScratchWorkspacePath(worktreeParent)
+    ) {
+      return null;
+    }
     if (!(await hasGitMarker(worktreeParent))) return null;
     try {
       const real = await fs.promises.realpath(worktreeParent);
-      if (isTccProtected(real) || boundaries.has(real)) return null;
+      if (isTccProtected(real) || boundaries.has(real) || isInternalScratchWorkspacePath(real)) return null;
       return real;
     } catch {
       return null;
@@ -165,7 +207,7 @@ export async function expandCliRoots(
       const children = entries
         .filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules')
         .map((e) => path.join(root, e.name))
-        .filter((dir) => !isTccProtected(dir));
+        .filter((dir) => !isTccProtected(dir) && !isInternalScratchWorkspacePath(dir));
       const markers = await mapScanBatch(children, 4, hasGitMarker);
       const repos = children.filter((_, i) => markers[i]);
       return repos.length ? repos : [root];

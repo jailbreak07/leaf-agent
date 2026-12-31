@@ -174,7 +174,9 @@ function checkJsonlLineForCwdMatch(
   cwdFilter: ProjectCwdFilter,
 ): 'match' | 'mismatch' | 'none' {
   const line = stripUtf8Bom(rawLine).trim();
-  if (!line || !line.includes('"cwd"')) return 'none';
+  if (!line || (!line.includes('"cwd"') && (!includePayloadCwd || (!line.includes('"workDir"') && !line.includes('"workdir"'))))) {
+    return 'none';
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(line);
@@ -184,16 +186,34 @@ function checkJsonlLineForCwdMatch(
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'none';
   const rec = parsed as Record<string, unknown>;
   let sawCwd = false;
-  const topCwd = asNonEmptyString(rec.cwd);
-  if (topCwd) {
-    sawCwd = true;
-    if (cwdFilter(topCwd)) return 'match';
-  }
-  if (includePayloadCwd && rec.payload && typeof rec.payload === 'object' && !Array.isArray(rec.payload)) {
-    const payloadCwd = asNonEmptyString((rec.payload as Record<string, unknown>).cwd);
-    if (payloadCwd) {
+  const checkObj = (obj: unknown): 'match' | 'continue' => {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return 'continue';
+    const r = obj as Record<string, unknown>;
+    const candidate =
+      asNonEmptyString(r.cwd) ??
+      (includePayloadCwd ? asNonEmptyString(r.workDir) ?? asNonEmptyString(r.workdir) : null);
+    if (candidate) {
       sawCwd = true;
-      if (cwdFilter(payloadCwd)) return 'match';
+      if (cwdFilter(candidate)) return 'match';
+    }
+    return 'continue';
+  };
+  if (checkObj(rec) === 'match') return 'match';
+  if (includePayloadCwd) {
+    for (const nested of [
+      rec.payload,
+      rec.data,
+      rec.binding,
+      rec.environmentDisclosure,
+      rec.environment_disclosure,
+      rec.profile,
+      (rec.profile as Record<string, unknown> | undefined)?.environmentDisclosure,
+      (rec.payload as Record<string, unknown> | undefined)?.environmentDisclosure,
+      (rec.payload as Record<string, unknown> | undefined)?.binding,
+      (rec.data as Record<string, unknown> | undefined)?.environmentDisclosure,
+      (rec.data as Record<string, unknown> | undefined)?.binding,
+    ]) {
+      if (checkObj(nested) === 'match') return 'match';
     }
   }
   return sawCwd ? 'mismatch' : 'none';

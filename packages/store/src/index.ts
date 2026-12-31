@@ -842,3 +842,9 @@ export {
   type NodeTurnWalCheckpointMode,
   type NodeTurnWalCheckpointResult,
 } from './node-turn-results-rw.ts';
+export {
+  readOpenCodeSqliteHistory,
+  type OpenCodeSqliteUserMessage,
+  type ReadOpenCodeSqliteHistoryOptions,
+  type ReadOpenCodeSqliteHistoryResult,
+} from './opencode-history-ro.ts';

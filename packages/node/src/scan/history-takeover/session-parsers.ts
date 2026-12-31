@@ -21,6 +21,73 @@ import {
   type TakeoverSourceStats,
 } from './types.ts';
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function extractKimiWireCwd(rec: Record<string, unknown>): string | null {
+  const profile = asRecord(rec.profile);
+  const payload = asRecord(rec.payload);
+  const data = asRecord(rec.data);
+  const containers: Array<Record<string, unknown> | null> = [
+    rec,
+    asRecord(rec.environmentDisclosure),
+    asRecord(rec.environment_disclosure),
+    asRecord(rec.binding),
+    profile,
+    asRecord(profile?.environmentDisclosure),
+    asRecord(profile?.environment_disclosure),
+    payload,
+    asRecord(payload?.environmentDisclosure),
+    asRecord(payload?.environment_disclosure),
+    asRecord(payload?.binding),
+    data,
+    asRecord(data?.environmentDisclosure),
+    asRecord(data?.environment_disclosure),
+    asRecord(data?.binding),
+  ];
+  for (const obj of containers) {
+    if (!obj) continue;
+    const candidate =
+      asNonEmptyString(obj.cwd) ??
+      asNonEmptyString(obj.workDir) ??
+      asNonEmptyString(obj.workdir) ??
+      asNonEmptyString(obj.workingDir) ??
+      asNonEmptyString(obj.working_dir);
+    if (candidate) return candidate;
+  }
+  return null;
+}
+
+function extractKimiWireSessionId(rec: Record<string, unknown>): string | null {
+  const session = asRecord(rec.session);
+  for (const obj of [rec, asRecord(rec.payload), asRecord(rec.data), session]) {
+    if (!obj) continue;
+    const sid =
+      asNonEmptyString(obj.sessionId) ??
+      asNonEmptyString(obj.session_id) ??
+      (obj === session ? asNonEmptyString(obj.id) : null);
+    if (sid) return sid;
+  }
+  return null;
+}
+
+function isNonHumanKimiOrigin(origin: Record<string, unknown> | null): boolean {
+  const kind = typeof origin?.kind === 'string' ? origin.kind.trim().toLowerCase() : '';
+  if (!kind) return false;
+  return (
+    kind === 'system' ||
+    kind.startsWith('system') ||
+    kind === 'tool' ||
+    kind === 'internal' ||
+    kind === 'hook' ||
+    kind === 'subagent' ||
+    kind === 'auto'
+  );
+}
+
 export async function scanSessionHistory(
   source: 'claude' | 'cursor' | 'kimi' | 'kimi-code' | 'pi',
   homeDir: string,
@@ -52,11 +119,16 @@ export async function scanSessionHistory(
   let skippedFiles = skipped;
   let scannedFiles = 0;
 
+  const isKimiSource = source === 'kimi-code' || source === 'kimi';
+
   for (const file of files) {
     signal?.throwIfAborted();
     const cursorText = source === 'cursor' && /\.txt$/i.test(file.filePath);
     if (cwdFilter && !cursorText) {
-      const verdict = await peekJsonlMatchesCwdFilter(file.realPath, file.size, cwdFilter, { signal });
+      const verdict = await peekJsonlMatchesCwdFilter(file.realPath, file.size, cwdFilter, {
+        includePayloadCwd: isKimiSource,
+        signal,
+      });
       if (verdict === 'skip') continue;
       if (verdict === 'binary') {
         skippedFiles += 1;
@@ -71,7 +143,70 @@ export async function scanSessionHistory(
     let sessionCwd: string | null = null;
     let badLines = 0;
     let lastUserMsg: RawUserMessage | null = null;
-    const defaultSid = truncateUnicodeSafe(path.basename(file.filePath, '.jsonl'), 32, '');
+    const baseName = path.basename(file.filePath, '.jsonl');
+    const kimiWireSessionSeg =
+      isKimiSource && baseName.toLowerCase() === 'wire'
+        ? file.filePath.replace(/\\/g, '/').match(/\/(session_[^/]+)\//i)?.[1]
+        : undefined;
+    let defaultSid = truncateUnicodeSafe(kimiWireSessionSeg ?? baseName, 32, '');
+    const seenInFile = isKimiSource ? new Set<string>() : null;
+
+    const recordKimiUserMsg = (rawContent: unknown, tsRaw: unknown, fallbackCwd: string | null, explicitSid: string | null) => {
+      const effectiveCwd = fallbackCwd ?? sessionCwd;
+      if (cwdFilter && effectiveCwd && !cwdFilter(effectiveCwd)) {
+        lastUserMsg = null;
+        return;
+      }
+      const text = extractTextFromContent(rawContent);
+      if (!text) return;
+      const ts = parseTimestampMs(tsRaw, file.mtimeMs);
+      if (ts < cutoffMs) return;
+      const dedupeKey = `${Math.floor(ts / 5000)}:${text.replace(/\s+/g, ' ').trim().toLowerCase()}`;
+      if (seenInFile?.has(dedupeKey)) return;
+      seenInFile?.add(dedupeKey);
+      const entry: RawUserMessage = {
+        source,
+        timestampMs: ts,
+        text,
+        cwd: effectiveCwd,
+        sessionId: explicitSid ? truncateUnicodeSafe(explicitSid, 32, '') : defaultSid,
+      };
+      messages.push(entry);
+      lastUserMsg = entry;
+    };
+
+    const recordKimiAssistantMsg = (innerMsg: Record<string, unknown>, fallbackCwd: string | null) => {
+      if (!includeAssistantSummary || !lastUserMsg) return;
+      if (fallbackCwd && lastUserMsg.cwd && fallbackCwd !== lastUserMsg.cwd) return;
+      const content = innerMsg.content ?? innerMsg.parts ?? innerMsg.text;
+      if (Array.isArray(content)) {
+        for (const block of content) {
+          const obj = asRecord(block);
+          if (!obj) continue;
+          if (typeof obj.type === 'string' && obj.type.toLowerCase() === 'tool_use' && typeof obj.name === 'string') {
+            for (const filePath of extractTouchedFilesFromToolInput(obj.name, obj.input)) {
+              addTouchedFile(lastUserMsg, filePath, fallbackCwd ?? sessionCwd, homeDir, platform);
+            }
+          }
+        }
+      }
+      if (Array.isArray(innerMsg.tool_calls)) {
+        for (const tc of innerMsg.tool_calls) {
+          const obj = asRecord(tc);
+          const fn = asRecord(obj?.function);
+          const toolName = asNonEmptyString(fn?.name) ?? asNonEmptyString(obj?.name);
+          if (toolName) {
+            for (const filePath of extractTouchedFilesFromToolInput(toolName, fn?.arguments ?? obj?.arguments ?? obj?.input)) {
+              addTouchedFile(lastUserMsg, filePath, fallbackCwd ?? sessionCwd, homeDir, platform);
+            }
+          }
+        }
+      }
+      const assistantText = extractAssistantTextFromContent(content);
+      if (assistantText) {
+        lastUserMsg.assistantSummary = assistantText;
+      }
+    };
 
     let cursorUser = false;
     let query: string | null = null;
@@ -107,11 +242,55 @@ export async function scanSessionHistory(
           return;
         }
 
-        const recCwd = asNonEmptyString(rec.cwd);
+        const recCwd = isKimiSource ? extractKimiWireCwd(rec) : asNonEmptyString(rec.cwd);
         if (recCwd) sessionCwd = recCwd;
 
-        if (rec.isMeta === true || rec.isSidechain === true) return;
         const recType = typeof rec.type === 'string' ? rec.type.toLowerCase() : '';
+        if (isKimiSource) {
+          const wireSid = extractKimiWireSessionId(rec);
+          if (wireSid) defaultSid = truncateUnicodeSafe(wireSid, 32, '');
+
+          if (recType === 'metadata' || recType === 'runtime.set_binding' || recType === 'profile.bind') {
+            return;
+          }
+          if (recType === 'turn.prompt') {
+            const body = asRecord(rec.payload) ?? asRecord(rec.data) ?? rec;
+            const origin = asRecord(rec.origin) ?? asRecord(body.origin);
+            if (isNonHumanKimiOrigin(origin)) return;
+            const rawInput =
+              rec.input ?? body.input ?? rec.prompt ?? body.prompt ?? rec.content ?? body.content ?? rec.text ?? body.text;
+            recordKimiUserMsg(
+              rawInput,
+              rec.time ?? rec.timestamp ?? body.time ?? body.timestamp,
+              recCwd,
+              wireSid,
+            );
+            return;
+          }
+          if (recType === 'agent.message.appended') {
+            const body = asRecord(rec.payload) ?? asRecord(rec.data) ?? rec;
+            const outerMsg = asRecord(rec.message) ?? asRecord(body.message);
+            const innerMsg = asRecord(outerMsg?.message) ?? outerMsg;
+            const meta = asRecord(outerMsg?.meta) ?? asRecord(rec.meta) ?? asRecord(body.meta);
+            if (!innerMsg) return;
+            const innerRole = typeof innerMsg.role === 'string' ? innerMsg.role.toLowerCase() : '';
+            if (innerRole === 'assistant') {
+              recordKimiAssistantMsg(innerMsg, recCwd);
+            } else if (innerRole === 'user') {
+              if (meta?.isMeta === true || meta?.synthetic === true || meta?.ignored === true) return;
+              if (isNonHumanKimiOrigin(asRecord(meta?.origin))) return;
+              recordKimiUserMsg(
+                innerMsg.content ?? innerMsg.parts ?? innerMsg.text,
+                rec.time ?? rec.timestamp ?? meta?.time ?? meta?.timestamp ?? innerMsg.time ?? innerMsg.timestamp ?? body.time ?? body.timestamp,
+                recCwd,
+                wireSid,
+              );
+            }
+            return;
+          }
+        }
+
+        if (rec.isMeta === true || rec.isSidechain === true) return;
         if (recType && recType !== 'user' && recType !== 'assistant' && recType !== 'message') return;
 
         const msgObj =

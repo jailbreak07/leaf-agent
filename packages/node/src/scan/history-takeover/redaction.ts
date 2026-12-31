@@ -19,7 +19,9 @@ const EXTRA_SECRET_PATTERNS: readonly RegExp[] = [
 const HIGH_ENTROPY_CANDIDATE_RE = /(?<![A-Za-z0-9+/_=-])([A-Za-z0-9+/_=-]{36,160})(?![A-Za-z0-9+/_=-])/g;
 
 const SYSTEM_BLOCK_PATTERNS: readonly RegExp[] = [
-  /<leaf-system-context>[\s\S]*?<\/leaf-system-context>/gi,
+  /<leaf-system-context(?:\s[^>]*)?>[\s\S]*?(?:<\/leaf-system-context>|$)/gi,
+  /<workspace-truncation(?:\s[^>]*)?>[\s\S]*?(?:<\/workspace-truncation>|$)/gi,
+  /<task-notification(?:\s[^>]*)?>[\s\S]*?(?:<\/task-notification>|$)/gi,
   /<system-reminder>[\s\S]*?<\/system-reminder>/gi,
   /<environment_context>[\s\S]*?<\/environment_context>/gi,
   /<user_instructions>[\s\S]*?<\/user_instructions>/gi,
@@ -160,7 +162,7 @@ export function cleanHumanUserText(raw: string): string | null {
   }
   cleaned = cleaned.replace(/<\/?(?:USER_REQUEST|bash-input)>/gi, ' ').trim();
   if (!cleaned) return null;
-  if (/^#\s*AGENTS\.md instructions for\b/i.test(cleaned)) return null;
+  if (/^#\s*AGENTS\.md instructions\b/i.test(cleaned)) return null;
   if (/^\[Request interrupted by user\b/i.test(cleaned)) return null;
   if (/^This session is being continued from a previous conversation\b/i.test(cleaned)) return null;
 
@@ -197,7 +199,14 @@ export function extractTextFromContent(content: unknown): string | null {
         continue;
       }
       if (blockType === '' || blockType === 'text' || blockType === 'input_text') {
-        const txt = typeof obj.text === 'string' ? obj.text : typeof obj.content === 'string' ? obj.content : null;
+        const txt =
+          typeof obj.text === 'string'
+            ? obj.text
+            : typeof obj.content === 'string'
+              ? obj.content
+              : blockType !== '' && typeof obj.value === 'string'
+                ? obj.value
+                : null;
         if (txt) {
           const cleaned = cleanHumanUserText(txt);
           if (cleaned) parts.push(cleaned);

@@ -1,10 +1,11 @@
-import { execFile as execFileCb } from 'node:child_process';
+import { execFile as execFileCb, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
   isProcessAlive,
+  isZombieState,
   readProcessIdentity,
   reapProcessTree,
   verifyProcessIdentity,
@@ -248,19 +249,60 @@ export async function verifyLeafDesktopProcess(
   };
 }
 
+function resolvePosixPsExecutable(): string {
+  for (const candidate of ['/bin/ps', '/usr/bin/ps']) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return 'ps';
+}
+
+export function isPosixZombieStatOutput(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const firstToken = trimmed.split(/\s+/)[0] ?? '';
+  return isZombieState(firstToken) || trimmed.toLowerCase().includes('<defunct>');
+}
+
+function readPosixPsStat(pid: number): string | null {
+  try {
+    const res = spawnSync(resolvePosixPsExecutable(), ['-p', String(pid), '-o', 'stat='], {
+      encoding: 'utf8',
+      env: { ...process.env, LC_ALL: 'C' },
+      timeout: 2_000,
+    });
+    return res.status === 0 && typeof res.stdout === 'string' ? res.stdout : null;
+  } catch {
+    return null;
+  }
+}
+
 export function ownerAlive(
   state: LocalInlineRuntimeState,
   opts: {
     platform?: NodeJS.Platform;
     readIdentity?: (pid: number) => ProcessIdentity | null;
+    probePsStat?: (pid: number) => string | null;
   } = {},
 ): boolean {
   if (!isProcessAlive(state.pid)) return false;
-  if (!state.ownerStartTime) return true;
+  const platform = opts.platform ?? process.platform;
+  if (!state.ownerStartTime) {
+    if (platform !== 'win32') {
+      const identity = opts.readIdentity
+        ? opts.readIdentity(state.pid)
+        : readProcessIdentity(state.pid, { platform });
+      if (identity && isZombieState(identity.state)) return false;
+      if ((!identity || !identity.state) && (!opts.readIdentity || opts.probePsStat)) {
+        const statOut = opts.probePsStat ? opts.probePsStat(state.pid) : readPosixPsStat(state.pid);
+        if (statOut !== null && isPosixZombieStatOutput(statOut)) return false;
+      }
+    }
+    return true;
+  }
   const identity = opts.readIdentity
     ? opts.readIdentity(state.pid)
     : readProcessIdentity(state.pid, opts.platform ? { platform: opts.platform } : undefined);
-  return identity !== null && identity.startTime === state.ownerStartTime;
+  return identity !== null && !isZombieState(identity.state) && identity.startTime === state.ownerStartTime;
 }
 
 export async function reapOrphans(state: LocalInlineRuntimeState): Promise<boolean> {
@@ -290,11 +332,35 @@ export async function reapOrphans(state: LocalInlineRuntimeState): Promise<boole
   return stopped;
 }
 
-export async function waitForPidExit(pid: number, timeoutMs: number, startTime?: string): Promise<boolean> {
+export interface WaitForPidExitOptions {
+  platform?: NodeJS.Platform;
+  isAlive?: (pid: number) => boolean;
+  readIdentity?: (pid: number) => ProcessIdentity | null;
+  probePsStat?: (pid: number) => string | null;
+}
+
+export async function waitForPidExit(
+  pid: number,
+  timeoutMs: number,
+  startTime?: string,
+  opts: WaitForPidExitOptions = {},
+): Promise<boolean> {
+  const platform = opts.platform ?? process.platform;
+  const checkAlive = opts.isAlive ?? isProcessAlive;
+  const readIdent =
+    opts.readIdentity ?? ((targetPid: number) => readProcessIdentity(targetPid, { platform }));
   const exited = () => {
-    if (!isProcessAlive(pid)) return true;
-    const identity = startTime && readProcessIdentity(pid);
-    return Boolean(identity && identity.startTime !== startTime);
+    if (!checkAlive(pid)) return true;
+    if (platform !== 'win32' || startTime) {
+      const identity = readIdent(pid);
+      if (identity && isZombieState(identity.state)) return true;
+      if (startTime && identity && identity.startTime !== startTime) return true;
+      if (platform !== 'win32' && (!identity || !identity.state)) {
+        const statOut = opts.probePsStat ? opts.probePsStat(pid) : readPosixPsStat(pid);
+        if (statOut !== null && isPosixZombieStatOutput(statOut)) return true;
+      }
+    }
+    return false;
   };
   const deadline = Date.now() + Math.max(50, timeoutMs);
   while (Date.now() < deadline) {

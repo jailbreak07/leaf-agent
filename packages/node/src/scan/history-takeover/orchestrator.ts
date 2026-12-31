@@ -12,6 +12,7 @@ import {
   createMacosTccGuard,
   expandCliRoots,
   inferWorktreeParent,
+  isInternalScratchWorkspacePath,
   projectSearchBoundaries,
   readProjectRules,
   resolveProjectRootDir,
@@ -324,7 +325,7 @@ export async function scanLocalHistoryTakeover(
       case 'codex':
         return scanCodexHistory(...args, includeAssistantSummary, cwdFilter);
       case 'opencode':
-        return scanOpenCodeHistory(homeDir, env, platform, cutoffMs, warnings, signal);
+        return scanOpenCodeHistory(homeDir, effectiveHistoryEnv, platform, cutoffMs, warnings, signal);
       case 'agy':
       case 'agy-ide':
       case 'gemini':
@@ -428,6 +429,9 @@ export async function scanLocalHistoryTakeover(
   for (const msg of allMessages) {
     const resolvedDir = msg.cwd && (approved ? matchApprovedProject(msg.cwd) : cliPaths.get(msg.cwd));
     if (!resolvedDir) {
+      if (msg.cwd && isInternalScratchWorkspacePath(msg.cwd)) {
+        continue;
+      }
       unassignedRaw.push(msg);
       continue;
     }

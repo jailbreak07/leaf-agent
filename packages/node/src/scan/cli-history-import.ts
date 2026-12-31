@@ -20,6 +20,7 @@ import {
   type HistoryTakeoverScanOptions,
   type TakeoverHistorySource,
 } from './history-takeover.ts';
+import { isInternalScratchWorkspacePath } from './history-takeover/project-discovery.ts';
 
 export type CliHistorySource = Extract<TakeoverHistorySource, 'claude' | 'codex'>;
 
@@ -88,7 +89,10 @@ export async function scanCliHistoryImport(options: CliHistoryImportOptions = {}
     includeAssistantSummary: options.includeAssistantSummary ?? true,
     approvedProjects: options.projects,
   });
-  const projects = result.projects.map(project => {
+  const hasExplicitProjects = Boolean(options.projects && options.projects.length > 0);
+  const projects = result.projects
+    .filter(project => hasExplicitProjects || !isInternalScratchWorkspacePath(project.path))
+    .map(project => {
     const segments = project.recentUserMessages
       .filter(item => item.source === 'claude' || item.source === 'codex')
       .map(item => ({

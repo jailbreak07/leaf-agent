@@ -37,6 +37,7 @@ import {
   readLocalInlineRuntimeState,
   resolveLocalInlineRuntimeStatePath,
   sharedTempInUse,
+  waitForPidExit,
   withLocalRuntimeStartup,
   writeLocalInlineRuntimeState,
 } from '../src/local-runtime-state.ts';
@@ -1068,5 +1069,166 @@ describe('12-Factor multi-process leaf up parity & fail-closed startup', () => {
     } finally {
       await loopbackStack.stop('TEST_CLEANUP');
     }
+  });
+
+  it('waitForPidExit and ownerAlive treat POSIX zombie (Z) states as exited immediately (unit & ps stat= fallback)', async () => {
+    // 1. Unit checks for macOS/POSIX zombie state via ProcessIdentity and ps stat= fallback
+    const startedMac = Date.now();
+    const exitedFromIdentity = await waitForPidExit(999_991, 6_000, 'Thu Dec 31 07:00:00 2026', {
+      platform: 'darwin',
+      isAlive: () => true,
+      readIdentity: () => ({ pid: 999_991, startTime: 'Thu Dec 31 07:00:00 2026', state: 'Z+' }),
+    });
+    assert.equal(exitedFromIdentity, true);
+    assert.ok(Date.now() - startedMac < 1_000, 'darwin Z+ identity must resolve immediately');
+
+    const startedFallback = Date.now();
+    const exitedFromPsFallback = await waitForPidExit(999_992, 6_000, undefined, {
+      platform: 'darwin',
+      isAlive: () => true,
+      readIdentity: () => null,
+      probePsStat: () => 'Z\n',
+    });
+    assert.equal(exitedFromPsFallback, true);
+    assert.ok(Date.now() - startedFallback < 1_000, 'darwin ps stat=Z fallback must resolve immediately');
+
+    const exitedFromDefunct = await waitForPidExit(999_993, 6_000, undefined, {
+      platform: 'linux',
+      isAlive: () => true,
+      readIdentity: () => null,
+      probePsStat: () => 'R <defunct>\n',
+    });
+    assert.equal(exitedFromDefunct, true);
+
+    assert.equal(
+      ownerAlive(
+        {
+          pid: process.pid,
+          ownerStartTime: 'Thu Dec 31 07:00:00 2026',
+          mode: 'local',
+          processModel: 'inline',
+          gatewayUrl: 'http://127.0.0.1:3140',
+          host: '127.0.0.1',
+          port: 3140,
+          dataDir: '/tmp/unused',
+          stateDbPath: '/tmp/unused/state.db',
+          socketPath: '/tmp/unused/kernel.sock',
+          startedAt: Date.now(),
+          worktreeGcMounted: false,
+        },
+        {
+          platform: 'darwin',
+          readIdentity: () => ({ pid: process.pid, startTime: 'Thu Dec 31 07:00:00 2026', state: 'Z+' }),
+        },
+      ),
+      false,
+      'ownerAlive must return false for a zombie owner process',
+    );
+  });
+
+  it('waitForPidExit and ownerAlive detect a real unreaped OS zombie child without waiting for timeout', async (t) => {
+    if (process.platform === 'win32') return t.skip('[PLATFORM_ONLY] requires POSIX zombie process semantics');
+
+    // Real OS-level unreaped zombie child test:
+    // Spawn a holder parent that spawns a short-lived grandchild and blocks its event loop
+    // synchronously (Atomics.wait) so SIGCHLD is not reaped while waitForPidExit inspects it.
+    const holderScript = [
+      'const { spawn } = require("node:child_process");',
+      'const child = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });',
+      'process.stdout.write(String(child.pid) + "\\n");',
+      'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000);',
+    ].join(' ');
+    const holder = spawn(process.execPath, ['-e', holderScript], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    t.after(async () => {
+      try {
+        holder.kill('SIGKILL');
+      } catch {
+        /* ignore */
+      }
+      if (holder.exitCode === null && holder.signalCode === null) {
+        await new Promise<void>((resolve) => holder.once('exit', () => resolve()));
+      }
+    });
+
+    const zombiePid = await new Promise<number>((resolve, reject) => {
+      let buf = '';
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for zombie child PID')), 5_000);
+      holder.stdout!.on('data', (chunk: Buffer) => {
+        buf += chunk.toString('utf8');
+        const nl = buf.indexOf('\n');
+        if (nl !== -1) {
+          clearTimeout(timer);
+          resolve(Number.parseInt(buf.slice(0, nl).trim(), 10));
+        }
+      });
+      holder.once('exit', () => {
+        clearTimeout(timer);
+        reject(new Error('Holder exited before reporting zombie child PID'));
+      });
+    });
+    assert.ok(Number.isInteger(zombiePid) && zombiePid > 1);
+
+    // Wait until the grandchild transitions to kernel Z (zombie) state while raw kill(pid, 0) still succeeds.
+    const zombieDeadline = Date.now() + 5_000;
+    let zombieIdent = readProcessIdentity(zombiePid);
+    while (Date.now() < zombieDeadline && (!zombieIdent || !zombieIdent.state?.startsWith('Z'))) {
+      await delay(20);
+      zombieIdent = readProcessIdentity(zombiePid);
+    }
+    assert.ok(zombieIdent?.state?.startsWith('Z'), `Expected child PID ${zombiePid} to enter Z state, got ${JSON.stringify(zombieIdent)}`);
+    assert.doesNotThrow(() => process.kill(zombiePid, 0), 'Unreaped zombie must still respond to raw kill(pid, 0)');
+
+    // Raw kill(pid, 0) probe mirrors macOS where isProcessAlive returns true for zombies.
+    const rawKillAlive = (p: number): boolean => {
+      try {
+        process.kill(p, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    // Verify waitForPidExit returns true immediately via real OS identity check even when kill(pid, 0) succeeds
+    const t0 = Date.now();
+    const exitedWithStartTime = await waitForPidExit(zombiePid, 6_000, zombieIdent.startTime, {
+      isAlive: rawKillAlive,
+    });
+    const elapsedWithStartTime = Date.now() - t0;
+    assert.equal(exitedWithStartTime, true, 'waitForPidExit must treat unreaped POSIX zombie as exited');
+    assert.ok(
+      elapsedWithStartTime < 1_500,
+      `waitForPidExit should return in milliseconds for zombie PID, took ${elapsedWithStartTime}ms`,
+    );
+
+    // Verify waitForPidExit returns true via real OS `ps -p <pid> -o stat=` fallback when identity is unavailable
+    const t1 = Date.now();
+    const exitedViaRealPs = await waitForPidExit(zombiePid, 6_000, undefined, {
+      isAlive: rawKillAlive,
+      readIdentity: () => null,
+    });
+    assert.equal(exitedViaRealPs, true, 'waitForPidExit must detect real kernel zombie via ps -p <pid> -o stat=');
+    assert.ok(Date.now() - t1 < 1_500);
+
+    // Verify default waitForPidExit and ownerAlive also treat the real zombie as exited/dead
+    assert.equal(await waitForPidExit(zombiePid, 6_000, zombieIdent.startTime), true);
+    assert.equal(
+      ownerAlive({
+        pid: zombiePid,
+        ownerStartTime: zombieIdent.startTime,
+        mode: 'local',
+        processModel: 'inline',
+        gatewayUrl: 'http://127.0.0.1:3140',
+        host: '127.0.0.1',
+        port: 3140,
+        dataDir: '/tmp/unused',
+        stateDbPath: '/tmp/unused/state.db',
+        socketPath: '/tmp/unused/kernel.sock',
+        startedAt: Date.now(),
+        worktreeGcMounted: false,
+      }),
+      false,
+    );
   });
 });

@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import {
   redactTakeoverText,
@@ -1571,5 +1572,396 @@ exec "${realGit}" "$@"
     ]) {
       assert.ok(allTexts.some((t) => t.includes(expected)), `expected takeover scan to find "${expected}", got: ${JSON.stringify(allTexts)}`);
     }
+  });
+
+  it('parses Kimi Code protocol 1.5 wire.jsonl events (profile.bind, runtime.set_binding, turn.prompt, agent.message.appended) alongside legacy JSONL', async (t) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-kimi-wire-'));
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+    const home = path.join(tmp, 'home');
+    const repoA = path.join(tmp, 'workspace', 'kimi-wire-repo');
+    const repoB = path.join(tmp, 'workspace', 'kimi-binding-repo');
+    initGitRepo(repoA, 'main');
+    initGitRepo(repoB, 'main');
+
+    const wireDirA = path.join(home, '.kimi-code', 'sessions', 'wd_aaa111', 'session_s1', 'agents', 'main');
+    const wireDirB = path.join(home, '.kimi-code', 'sessions', 'wd_bbb222', 'session_s2', 'agents', 'main');
+    const legacyDir = path.join(home, '.kimi-code', 'sessions', 'legacy_1');
+    fs.mkdirSync(wireDirA, { recursive: true });
+    fs.mkdirSync(wireDirB, { recursive: true });
+    fs.mkdirSync(legacyDir, { recursive: true });
+
+    const nowIso = '2026-12-30T10:00:00Z';
+    fs.writeFileSync(
+      path.join(wireDirA, 'wire.jsonl'),
+      [
+        JSON.stringify({ type: 'metadata', protocol_version: '1.5', sessionId: 'session_s1' }),
+        JSON.stringify({
+          type: 'profile.bind',
+          environmentDisclosure: { cwd: repoA, os: 'darwin' },
+        }),
+        JSON.stringify({
+          type: 'turn.prompt',
+          turnId: 'turn-1',
+          time: '2026-12-30T09:50:00Z',
+          origin: { kind: 'user' },
+          input: [
+            { type: 'text', text: 'Investigate Kimi wire streaming stall on large diffs' },
+            { type: 'image', url: 'data:image/png;base64,AAAA' },
+          ],
+        }),
+        // Duplicate user echo via agent.message.appended within the same turn must be deduplicated
+        JSON.stringify({
+          type: 'agent.message.appended',
+          kind: 'event',
+          time: '2026-12-30T09:50:01Z',
+          message: {
+            message: {
+              role: 'user',
+              content: [{ type: 'text', text: 'Investigate Kimi wire streaming stall on large diffs' }],
+            },
+            meta: { turnId: 'turn-1' },
+          },
+        }),
+        // System-origin prompt must be excluded
+        JSON.stringify({
+          type: 'turn.prompt',
+          turnId: 'turn-sys',
+          time: '2026-12-30T09:50:02Z',
+          origin: { kind: 'system' },
+          input: [{ type: 'text', text: 'INTERNAL_SYSTEM_HOOK_PROMPT_NOISE' }],
+        }),
+        // Assistant reply must not become a user message in default scan, but attaches as summary when opted in
+        JSON.stringify({
+          type: 'agent.message.appended',
+          kind: 'event',
+          time: '2026-12-30T09:51:00Z',
+          message: {
+            message: {
+              role: 'assistant',
+              content: [
+                { type: 'tool_use', name: 'edit_file', input: { file_path: path.join(repoA, 'src/stream.ts') } },
+                { type: 'text', text: 'Fixed Kimi backpressure flush in stream.ts.' },
+              ],
+            },
+            meta: { turnId: 'turn-1' },
+          },
+        }),
+      ].join('\n') + '\n',
+    );
+
+    fs.writeFileSync(
+      path.join(wireDirB, 'wire.jsonl'),
+      [
+        JSON.stringify({ type: 'metadata', protocol_version: '1.5' }),
+        JSON.stringify({ type: 'runtime.set_binding', binding: { cwd: repoB } }),
+        JSON.stringify({
+          type: 'turn.prompt',
+          turnId: 'turn-2',
+          time: Date.parse('2026-12-30T09:55:00Z') / 1000,
+          origin: { kind: 'interactive' },
+          input: [{ type: 'text', text: 'Add reconnect jitter to runtime binding' }],
+        }),
+      ].join('\n') + '\n',
+    );
+
+    fs.writeFileSync(
+      path.join(legacyDir, 'chat.jsonl'),
+      `${JSON.stringify({ role: 'user', cwd: repoA, timestamp: '2026-12-30T09:40:00Z', content: 'Legacy Kimi prompt still works' })}\n`,
+    );
+
+    const res = await scanLocalHistoryTakeover({
+      homeDir: home,
+      env: { HOME: home },
+      platform: 'linux',
+      sources: ['kimi-code'],
+      now: () => Date.parse(nowIso),
+    });
+
+    const stats = res.meta.sources.find((s) => s.source === 'kimi-code');
+    assert.ok(stats);
+    assert.equal(stats.scannedFiles, 3);
+    assert.equal(stats.matchedMessages, 3);
+
+    const serialized = JSON.stringify(res);
+    assert.equal(serialized.includes('INTERNAL_SYSTEM_HOOK_PROMPT_NOISE'), false);
+    assert.equal(serialized.includes('Fixed Kimi backpressure flush'), false);
+
+    const pA = res.projects.find((p) => p.path === fs.realpathSync(repoA));
+    const pB = res.projects.find((p) => p.path === fs.realpathSync(repoB));
+    assert.ok(pA);
+    assert.ok(pB);
+    assert.equal(pA.recentUserMessages.length, 2);
+    assert.ok(pA.recentUserMessages.some((m) => m.text.includes('Investigate Kimi wire streaming stall')));
+    assert.ok(pA.recentUserMessages.some((m) => m.text.includes('Legacy Kimi prompt still works')));
+    assert.equal(pB.recentUserMessages.length, 1);
+    assert.ok(pB.recentUserMessages[0]!.text.includes('Add reconnect jitter'));
+    assert.equal(pB.recentUserMessages[0]!.sessionId, 'session_s2');
+
+    // Opt-in assistant summary + includeProjects pre-filtering work on wire.jsonl
+    const detailed = await scanLocalHistoryTakeover({
+      homeDir: home,
+      env: { HOME: home },
+      platform: 'linux',
+      sources: ['kimi-code'],
+      includeAssistantSummary: true,
+      includeProjects: [repoA],
+      now: () => Date.parse(nowIso),
+    });
+    assert.equal(detailed.projects.length, 1);
+    const wireMsg = detailed.projects[0]!.recentUserMessages.find((m) =>
+      m.text.includes('Investigate Kimi wire streaming stall'),
+    );
+    assert.ok(wireMsg);
+    assert.ok(wireMsg.assistantSummary?.includes('Fixed Kimi backpressure flush'));
+    assert.deepEqual(wireMsg.touchedFiles, ['src/stream.ts']);
+  });
+
+  it('strips unclosed/truncated system envelopes, workspace-truncation, task-notification, bare AGENTS.md headers, and excludes internal scratch workspaces', async (t) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-takeover-clean-'));
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+    const home = path.join(tmp, 'home');
+    const realRepo = path.join(tmp, 'workspace', 'real-app');
+    const claudeScratch = path.join(home, 'Library', 'Application Support', 'Claude', 'scratch-workspaces', 'tmp-s1');
+    const leafRemoteWs = path.join(home, '.leaf', 'remote-workspaces', 'worker-remote-1', 'workspace');
+    const leafWorktree = path.join(tmp, 'leaf-worktrees', 'worker-wt-1');
+    initGitRepo(realRepo, 'main');
+    fs.mkdirSync(claudeScratch, { recursive: true });
+    fs.mkdirSync(leafRemoteWs, { recursive: true });
+    fs.mkdirSync(leafWorktree, { recursive: true });
+
+    const agyLogDir = path.join(home, '.gemini', 'antigravity-cli', 'brain', 'conv-trunc', '.system_generated', 'logs');
+    const claudeDir = path.join(home, '.claude', 'projects', 'p1');
+    fs.mkdirSync(agyLogDir, { recursive: true });
+    fs.mkdirSync(claudeDir, { recursive: true });
+
+    const ts = '2026-12-30T11:00:00Z';
+    fs.writeFileSync(
+      path.join(agyLogDir, 'transcript.jsonl'),
+      [
+        // Truncated <leaf-system-context> missing closing tag
+        JSON.stringify({
+          type: 'USER_INPUT',
+          source: 'USER_EXPLICIT',
+          created_at: ts,
+          content: '<leaf-system-context>\nYou are a managed remote worker... truncated before closing tag',
+        }),
+        // Unclosed <workspace-truncation> banner
+        JSON.stringify({
+          type: 'USER_INPUT',
+          source: 'USER_EXPLICIT',
+          created_at: ts,
+          content: '<workspace-truncation>\nWARNING: This remote workspace snapshot is truncated...',
+        }),
+        // Bare "# AGENTS.md instructions" without "for"
+        JSON.stringify({
+          type: 'USER_INPUT',
+          source: 'USER_EXPLICIT',
+          created_at: ts,
+          content: '# AGENTS.md instructions',
+        }),
+        // Real user message with embedded <task-notification> and trailing truncated <leaf-system-context>
+        JSON.stringify({
+          type: 'USER_INPUT',
+          source: 'USER_EXPLICIT',
+          created_at: ts,
+          content:
+            '<task-notification><task-id>bg-1</task-id><status>completed</status></task-notification>\nShip the retry telemetry fix\n<leaf-system-context>partial trailing envelope',
+        }),
+      ].join('\n') + '\n',
+    );
+
+    fs.writeFileSync(
+      path.join(claudeDir, 'sessions.jsonl'),
+      [
+        JSON.stringify({
+          type: 'user',
+          cwd: claudeScratch,
+          timestamp: ts,
+          message: { role: 'user', content: 'SCRATCH_WORKSPACE_SHOULD_NOT_APPEAR' },
+        }),
+        JSON.stringify({
+          type: 'user',
+          cwd: leafRemoteWs,
+          timestamp: ts,
+          message: { role: 'user', content: 'REMOTE_WORKSPACE_SHOULD_NOT_APPEAR' },
+        }),
+        JSON.stringify({
+          type: 'user',
+          cwd: leafWorktree,
+          timestamp: ts,
+          message: { role: 'user', content: 'LEAF_WORKTREE_SHOULD_NOT_APPEAR' },
+        }),
+        JSON.stringify({
+          type: 'user',
+          cwd: realRepo,
+          timestamp: ts,
+          message: {
+            role: 'user',
+            content: '<task-notification>background task finished</task-notification>',
+          },
+        }),
+        JSON.stringify({
+          type: 'user',
+          cwd: realRepo,
+          timestamp: ts,
+          message: { role: 'user', content: 'Keep real user prompt in real repo' },
+        }),
+      ].join('\n') + '\n',
+    );
+
+    const res = await scanLocalHistoryTakeover({
+      homeDir: home,
+      env: { HOME: home },
+      platform: 'linux',
+      sources: ['agy', 'claude'],
+      now: () => Date.parse('2026-12-30T12:00:00Z'),
+    });
+
+    const serialized = JSON.stringify(res);
+    for (const noise of [
+      'leaf-system-context',
+      'workspace-truncation',
+      'task-notification',
+      'AGENTS.md instructions',
+      'SCRATCH_WORKSPACE_SHOULD_NOT_APPEAR',
+      'REMOTE_WORKSPACE_SHOULD_NOT_APPEAR',
+      'LEAF_WORKTREE_SHOULD_NOT_APPEAR',
+    ]) {
+      assert.equal(serialized.includes(noise), false, `Must strip or filter ${noise}`);
+    }
+
+    assert.equal(res.projects.length, 1);
+    assert.equal(res.projects[0]!.path, fs.realpathSync(realRepo));
+    assert.deepEqual(
+      res.projects[0]!.recentUserMessages.map((m) => m.text),
+      ['Keep real user prompt in real repo'],
+    );
+    assert.deepEqual(
+      res.unassignedMessages.map((m) => m.text),
+      ['Ship the retry telemetry fix'],
+    );
+  });
+
+  it('scans OpenCode v2 SQLite opencode.db alongside legacy storage JSON while redacting secrets and defending against symlinks', async (t) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-opencode-v2-takeover-'));
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+    const home = path.join(tmp, 'home');
+    const repoSql = path.join(tmp, 'workspace', 'opencode-sql-repo');
+    const repoLegacy = path.join(tmp, 'workspace', 'opencode-legacy-repo');
+    initGitRepo(repoSql, 'main');
+    initGitRepo(repoLegacy, 'main');
+
+    const opencodeDir = path.join(home, '.local', 'share', 'opencode');
+    const legacySessDir = path.join(opencodeDir, 'storage', 'session');
+    const legacyMsgDir = path.join(opencodeDir, 'storage', 'message');
+    fs.mkdirSync(legacySessDir, { recursive: true });
+    fs.mkdirSync(legacyMsgDir, { recursive: true });
+
+    const nowMs = Date.parse('2026-12-30T12:00:00Z');
+    const dbPath = path.join(opencodeDir, 'opencode.db');
+    const fakeSecret = ['sk', 'live', 'OpencodeSecretToken12345'].join('_');
+
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`
+        CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT);
+        CREATE TABLE project_directory (id TEXT PRIMARY KEY, project_id TEXT, directory TEXT);
+        CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT, project_directory_id TEXT);
+        CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, created_at INTEGER, data TEXT);
+      `);
+      db.prepare(`INSERT INTO project (id, worktree) VALUES (?, ?)`).run('p-sql', null);
+      db.prepare(`INSERT INTO project_directory (id, project_id, directory) VALUES (?, ?, ?)`).run(
+        'pd-sql',
+        'p-sql',
+        repoSql,
+      );
+      db.prepare(`INSERT INTO session_v2 (id, project_id, project_directory_id) VALUES (?, ?, ?)`).run(
+        'ses-v2-1',
+        'p-sql',
+        'pd-sql',
+      );
+      db.prepare(`INSERT INTO session_message (id, session_id, role, created_at, data) VALUES (?, ?, ?, ?, ?)`).run(
+        'msg-v2-1',
+        'ses-v2-1',
+        'user',
+        nowMs - 10_000,
+        JSON.stringify({
+          parts: [
+            {
+              type: 'text',
+              text: `Inspect OpenCode v2 SQLite cache invalidation with key ${fakeSecret}\n<leaf-system-context>truncated worker envelope`,
+            },
+          ],
+        }),
+      );
+      db.prepare(`INSERT INTO session_message (id, session_id, role, created_at, data) VALUES (?, ?, ?, ?, ?)`).run(
+        'msg-v2-asst',
+        'ses-v2-1',
+        'assistant',
+        nowMs - 5_000,
+        JSON.stringify({ parts: [{ type: 'text', text: 'OPENCODE_V2_ASSISTANT_NOISE' }] }),
+      );
+    } finally {
+      db.close();
+    }
+
+    // Legacy storage/ JSON file remains compatible alongside opencode.db
+    fs.writeFileSync(path.join(legacySessDir, 'ses-legacy.json'), JSON.stringify({ id: 'ses-legacy', directory: repoLegacy }));
+    fs.writeFileSync(
+      path.join(legacyMsgDir, 'msg-legacy.json'),
+      JSON.stringify({
+        id: 'msg-legacy',
+        sessionID: 'ses-legacy',
+        role: 'user',
+        time: { created: nowMs - 20_000 },
+        content: 'Keep legacy OpenCode storage JSON working',
+      }),
+    );
+
+    const res = await scanLocalHistoryTakeover({
+      homeDir: home,
+      env: { HOME: home, XDG_DATA_HOME: path.join(home, '.local', 'share') },
+      platform: 'linux',
+      sources: ['opencode'],
+      now: () => nowMs,
+    });
+
+    const ocStats = res.meta.sources.find((s) => s.source === 'opencode');
+    assert.ok(ocStats);
+    assert.equal(ocStats.scannedFiles, 2);
+    assert.equal(ocStats.matchedMessages, 2);
+
+    const serialized = JSON.stringify(res);
+    assert.equal(serialized.includes(fakeSecret), false);
+    assert.equal(serialized.includes('OPENCODE_V2_ASSISTANT_NOISE'), false);
+    assert.equal(serialized.includes('leaf-system-context'), false);
+
+    const pSql = res.projects.find((p) => p.path === fs.realpathSync(repoSql));
+    const pLegacy = res.projects.find((p) => p.path === fs.realpathSync(repoLegacy));
+    assert.ok(pSql);
+    assert.ok(pLegacy);
+    assert.ok(
+      pSql.recentUserMessages.some(
+        (m) => m.text.includes('Inspect OpenCode v2 SQLite cache invalidation') && m.text.includes('[REDACTED]'),
+      ),
+    );
+    assert.ok(pLegacy.recentUserMessages.some((m) => m.text.includes('Keep legacy OpenCode storage JSON working')));
+
+    // Symlinked opencode.db pointing outside XDG opencode root must be blocked
+    const outsideDb = path.join(tmp, 'outside.db');
+    fs.renameSync(dbPath, outsideDb);
+    fs.symlinkSync(outsideDb, dbPath);
+    const symlinkRes = await scanLocalHistoryTakeover({
+      homeDir: home,
+      env: { HOME: home, XDG_DATA_HOME: path.join(home, '.local', 'share') },
+      platform: 'linux',
+      sources: ['opencode'],
+      now: () => nowMs,
+    });
+    assert.equal(JSON.stringify(symlinkRes).includes('Inspect OpenCode v2 SQLite cache invalidation'), false);
+    assert.ok(symlinkRes.meta.warnings.some((w) => /symlink/i.test(w)));
   });
 });

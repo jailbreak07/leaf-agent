@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { readOpenCodeSqliteHistory } from '../../../../store/src/index.ts';
 import { joinPathForHost, resolvePlatformUserDirs, stripUtf8Bom } from '../platform-paths.ts';
 import {
   isPathContained,
@@ -239,10 +240,60 @@ export async function scanOpenCodeHistory(
   signal?: AbortSignal,
 ): Promise<{ messages: RawUserMessage[]; stats: TakeoverSourceStats }> {
   const { xdgData } = resolvePlatformUserDirs(homeDir, env, platform);
-  const storageDir = joinPathForHost(xdgData, 'opencode', 'storage');
+  const opencodeRoot = joinPathForHost(xdgData, 'opencode');
+  const opencodeDbPath = joinPathForHost(opencodeRoot, 'opencode.db');
+  const storageDir = joinPathForHost(opencodeRoot, 'storage');
   const sessionDir = joinPathForHost(storageDir, 'session');
   const messageDir = joinPathForHost(storageDir, 'message');
   const partDir = joinPathForHost(storageDir, 'part');
+
+  const messages: RawUserMessage[] = [];
+  const seenMessageIds = new Set<string>();
+  let sqliteScannedFiles = 0;
+  let sqliteSkippedFiles = 0;
+
+  let realOpenCodeRoot: string | null = null;
+  try {
+    if (fs.lstatSync(opencodeRoot).isDirectory()) {
+      realOpenCodeRoot = fs.realpathSync(opencodeRoot);
+    }
+  } catch {
+    realOpenCodeRoot = null;
+  }
+
+  if (realOpenCodeRoot) {
+    signal?.throwIfAborted();
+    const safeDb = resolveSafeFileWithinRoot(opencodeDbPath, realOpenCodeRoot, homeDir, platform, warnings);
+    if (safeDb) {
+      sqliteScannedFiles += 1;
+      const sqliteResult = readOpenCodeSqliteHistory(safeDb.realPath, {
+        cutoffMs,
+        fallbackTimestampMs: safeDb.stat.mtimeMs,
+      });
+      for (const warning of sqliteResult.warnings) {
+        pushWarning(warnings, warning);
+      }
+      if (sqliteResult.warnings.some((w) => w.includes('unreadable OpenCode SQLite database'))) {
+        sqliteSkippedFiles += 1;
+      }
+      for (const row of sqliteResult.messages) {
+        const cleanedBlocks: string[] = [];
+        for (const block of row.textBlocks) {
+          const cleaned = cleanHumanUserText(block);
+          if (cleaned) cleanedBlocks.push(cleaned);
+        }
+        if (cleanedBlocks.length === 0) continue;
+        seenMessageIds.add(row.id);
+        messages.push({
+          source: 'opencode',
+          timestampMs: row.timestampMs,
+          text: cleanedBlocks.join('\n'),
+          cwd: row.cwd,
+          sessionId: row.sessionId ? truncateUnicodeSafe(row.sessionId, 32, '') : undefined,
+        });
+      }
+    }
+  }
 
   let realPartRoot: string | null = null;
   try {
@@ -329,8 +380,7 @@ export async function scanOpenCodeHistory(
     }
   }
 
-  const messages: RawUserMessage[] = [];
-  let skippedFiles = sessionWalk.skipped + msgWalk.skipped;
+  let skippedFiles = sqliteSkippedFiles + sessionWalk.skipped + msgWalk.skipped;
 
   for (const mf of msgWalk.files) {
     if (mf.size > MAX_JSON_FILE_BYTES) {
@@ -342,6 +392,7 @@ export async function scanOpenCodeHistory(
       const role = typeof parsed.role === 'string' ? parsed.role.toLowerCase() : '';
       if (role !== 'user') continue;
       const mid = asNonEmptyString(parsed.id) ?? path.basename(mf.filePath, '.json');
+      if (seenMessageIds.has(mid)) continue;
       // Read real human text parts from storage/part/<mid>/*.json; never fall back to LLM-generated summary.title.
       const partText = await readOpenCodeUserParts(mid);
       const text = partText ?? extractTextFromContent(parsed.content ?? parsed.text);
@@ -354,6 +405,7 @@ export async function scanOpenCodeHistory(
       const cwd =
         asNonEmptyString(parsed.cwd) ??
         (sid ? sessionCwdById.get(sid) ?? null : null);
+      seenMessageIds.add(mid);
       messages.push({
         source: 'opencode',
         timestampMs: ts,
@@ -370,7 +422,7 @@ export async function scanOpenCodeHistory(
     messages,
     stats: {
       source: 'opencode',
-      scannedFiles: msgWalk.files.length,
+      scannedFiles: sqliteScannedFiles + msgWalk.files.length,
       matchedMessages: messages.length,
       skippedFiles,
     },
