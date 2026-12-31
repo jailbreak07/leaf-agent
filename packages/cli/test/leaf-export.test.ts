@@ -472,3 +472,87 @@ test('leaf export --markdown redacts credentials, excludes timers, includes issu
     }
   }
 });
+
+test('leaf export --markdown includes main-chat deliverable_reply with inbox ref and isolates single-issue exports', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-md-export-deliv-reply-cli-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stateDb = path.join(dir, 'state.db');
+
+  const db = openKernelDb(stateDb);
+  db.raw.prepare("INSERT INTO actors(id,kind,name,work_dir,updated_at) VALUES ('root','root','root',?,1)").run(dir);
+  db.raw.prepare("INSERT INTO issues(id,num,title,body,status,created_at,updated_at) VALUES ('I1',1,'Release plan','Issue body','doing',100,100)").run();
+  const insInbox = db.raw.prepare(
+    `INSERT INTO inbox(target_actor_id,sender_id,kind,ref_id,payload,deliver_at,created_at) VALUES (?,?,?,?,?,?,?)`,
+  );
+  insInbox.run('user', 'root', 'message', null, JSON.stringify({ text: '主对话报告 ![[deliverables/main.html]]' }), 10, 10);
+  insInbox.run(
+    'root',
+    'user',
+    'deliverable_reply',
+    'inbox:1',
+    JSON.stringify({
+      text: '暂缓发布主对话方案',
+      deliverablePath: 'deliverables/main.html',
+      about: 'inbox:1',
+      source: 'deliverable_page_reply',
+    }),
+    20,
+    20,
+  );
+  insInbox.run(
+    'root',
+    'user',
+    'deliverable_reply',
+    'I1',
+    JSON.stringify({
+      text: '批准工单 I1 报告',
+      deliverablePath: 'deliverables/I1/release.html',
+      source: 'deliverable_page_reply',
+    }),
+    30,
+    30,
+  );
+  db.close();
+
+  const leafCli = path.resolve(import.meta.dirname, '../bin/leaf.mjs');
+  const ctxCli = path.resolve(import.meta.dirname, '../bin/ctx.mjs');
+  const env = {
+    PATH: process.env.PATH || '/usr/bin:/bin',
+    HOME: dir,
+    TMPDIR: dir,
+    LEAF_STATE_DB: stateDb,
+    LEAF_DATA_DIR: dir,
+    LEAF_ACTOR_ID: 'root',
+  };
+
+  const fullMd = spawnSync(process.execPath, [leafCli, 'export', '--markdown', '--state-db', stateDb], { encoding: 'utf8', env });
+  assert.equal(fullMd.status, 0, fullMd.stderr);
+  const issueSectionIdx = fullMd.stdout.indexOf('\n## 工单\n');
+  assert.ok(issueSectionIdx > 0);
+  const mainPart = fullMd.stdout.slice(0, issueSectionIdx);
+  const issuePart = fullMd.stdout.slice(issueSectionIdx);
+
+  assert.match(mainPart, /\[inbox:user:1\]/);
+  assert.match(mainPart, /\[inbox:root:2\]/);
+  assert.match(mainPart, /回复目标：`inbox:1` · 交付物：`deliverables\/main\.html`/);
+  assert.match(mainPart, /暂缓发布主对话方案/);
+  assert.ok(mainPart.indexOf('[inbox:user:1]') < mainPart.indexOf('[inbox:root:2]'));
+  assert.doesNotMatch(issuePart, /暂缓发布主对话方案/);
+  assert.doesNotMatch(issuePart, /### inbox:1/);
+  assert.equal(fullMd.stdout.split('批准工单 I1 报告').length - 1, 1);
+  assert.match(issuePart, /\[inbox:root:3\]/);
+
+  const issueMd = spawnSync(process.execPath, [leafCli, 'export', '--markdown', '--issue', 'I1', '--state-db', stateDb], { encoding: 'utf8', env });
+  assert.equal(issueMd.status, 0, issueMd.stderr);
+  assert.equal(issueMd.stdout.split('批准工单 I1 报告').length - 1, 1);
+  assert.doesNotMatch(issueMd.stdout, /暂缓发布主对话方案/);
+
+  for (const [label, output] of [['full', fullMd.stdout], ['issue', issueMd.stdout]] as const) {
+    const anchors = [...output.matchAll(/\[(inbox:[^\]]+)\]/g)].map(m => m[1]!);
+    assert.ok(anchors.length >= 1, `${label} markdown export should emit ctx show anchors`);
+    for (const anchorId of anchors) {
+      const shown = spawnSync(process.execPath, [ctxCli, 'show', anchorId], { encoding: 'utf8', env });
+      assert.equal(shown.status, 0, `ctx show ${anchorId} failed (${label}): ${shown.stderr}`);
+    }
+  }
+});

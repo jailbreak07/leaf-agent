@@ -28,7 +28,11 @@ const ISSUE_DISCUSSION_KINDS_SQL = [
   'issue.approved',
   'issue.rejected',
   'issue.closed',
+  'deliverable_reply',
 ].map((kind) => `'${kind}'`).join(',');
+
+const ISSUE_REF_ID_RE = /^I\d+$/i;
+const INBOX_REF_ID_RE = /^inbox:(?:[^:\s]+:)?\d+$/i;
 
 const NON_CC_PAYLOAD_SQL = `(NOT json_valid(payload) OR COALESCE(json_extract(payload, '$.cc'), 0) != 1)`;
 
@@ -283,12 +287,72 @@ function issueReferenceKeys(issueId: string): string[] {
   return [...keys];
 }
 
-function appendInboxEntries(lines: string[], rows: readonly MarkdownInboxRow[], headingPrefix: string): void {
+function isIssueRefId(refId: string, knownIssueKeys: ReadonlySet<string>): boolean {
+  const trimmed = refId.trim();
+  if (!trimmed) return false;
+  return knownIssueKeys.has(trimmed.toUpperCase()) || ISSUE_REF_ID_RE.test(trimmed);
+}
+
+function formatInlineCode(value: string): string {
+  const singleLine = value.replace(/[\r\n]+/g, ' ').trim();
+  const longestRun = Math.max(0, ...[...singleLine.matchAll(/`+/g)].map((m) => m[0].length));
+  const ticks = '`'.repeat(longestRun + 1);
+  const needsPadding = singleLine.startsWith('`') || singleLine.endsWith('`');
+  return needsPadding ? `${ticks} ${singleLine} ${ticks}` : `${ticks}${singleLine}${ticks}`;
+}
+
+function safeDeliverablePathText(rawPath: string): string {
+  return isRelativeDeliverablePath(rawPath) ? rawPath : redactExportText(rawPath);
+}
+
+function formatInboxEntryMeta(row: MarkdownInboxRow, scopeIssueId?: string | null): string | null {
+  const kind = String(row.kind ?? '').trim().toLowerCase();
+  const payload = parseJsonObject(typeof row.payload === 'string' ? row.payload : '');
+  const source = typeof payload.source === 'string' ? payload.source.trim().toLowerCase() : '';
+  const rawDeliverablePath =
+    (typeof payload.deliverablePath === 'string' && payload.deliverablePath.trim()) ||
+    (typeof payload.file === 'string' && payload.file.trim()) ||
+    '';
+  const rawAbout = typeof payload.about === 'string' ? payload.about.trim() : '';
+  const rawRefId = typeof row.ref_id === 'string' ? row.ref_id.trim() : '';
+
+  const isDeliverableReply = kind === 'deliverable_reply' || source === 'deliverable_page_reply';
+  const isMainInboxReply = (kind === 'user_message' || kind === 'user') && INBOX_REF_ID_RE.test(rawRefId);
+  if (!isDeliverableReply && !isMainInboxReply) return null;
+
+  const scopeUpper = scopeIssueId?.trim().toUpperCase() || null;
+  let replyRef = rawAbout || rawRefId;
+  if (replyRef && scopeUpper && replyRef.toUpperCase() === scopeUpper) {
+    replyRef = '';
+  }
+  if (replyRef && rawDeliverablePath && replyRef === rawDeliverablePath) {
+    replyRef = '';
+  }
+
+  const parts: string[] = [];
+  if (replyRef) {
+    parts.push(`回复目标：${formatInlineCode(safeDeliverablePathText(replyRef))}`);
+  }
+  if (rawDeliverablePath) {
+    parts.push(`交付物：${formatInlineCode(safeDeliverablePathText(rawDeliverablePath))}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+function appendInboxEntries(
+  lines: string[],
+  rows: readonly MarkdownInboxRow[],
+  headingPrefix: string,
+  scopeIssueId?: string | null,
+): void {
   for (const row of rows) {
     const sender = String(row.sender_id ?? '');
     const target = String(row.target_actor_id ?? '');
     const body = redactExportText(extractMarkdownRowText(row.payload), true);
-    lines.push(`${headingPrefix} ${formatAt(row.created_at)} · ${sender} · [${anchor(Number(row.seq), target)}]`, '', fence(body), '');
+    const meta = formatInboxEntryMeta(row, scopeIssueId);
+    lines.push(`${headingPrefix} ${formatAt(row.created_at)} · ${sender} · [${anchor(Number(row.seq), target)}]`, '');
+    if (meta) lines.push(meta, '');
+    lines.push(fence(body), '');
   }
 }
 
@@ -323,7 +387,7 @@ function appendIssueSection(
   const status = redactExportText(String(issue.status ?? ''));
   const body = redactExportText(String(issue.body ?? ''), true);
   lines.push(`${issueHeading} ${issue.id} · ${title}`, '', `状态：${status}`, '', body, '');
-  appendInboxEntries(lines, replies, childHeading);
+  appendInboxEntries(lines, replies, childHeading, issue.id);
   appendDeliverables(lines, deliverables, childHeading);
 }
 
@@ -378,20 +442,39 @@ export function exportWorkspaceMarkdown(db: DatabaseSync, options: MarkdownExpor
       '###',
     );
   } else {
-    lines.push('## 主对话', '');
-    const mainRows = db.prepare(
-      `SELECT seq, sender_id, target_actor_id, kind, ref_id, payload, created_at
-       FROM inbox
-       WHERE (ref_id IS NULL OR TRIM(ref_id) = '')
-         AND LOWER(TRIM(COALESCE(kind, ''))) NOT IN (${MAIN_CHAT_EXCLUDED_KINDS_SQL})
-         AND ${NON_CC_PAYLOAD_SQL}
-       ORDER BY seq ASC`,
-    ).all() as unknown as MarkdownInboxRow[];
-    appendInboxEntries(lines, mainRows, '###');
-
     const issues = hasTable(db, 'issues')
       ? (db.prepare(`SELECT id, title, body, status FROM issues ORDER BY num ASC, id ASC`).all() as unknown as MarkdownIssueRow[])
       : [];
+    const knownIssueKeys = new Set(issues.map((issue) => issue.id.trim().toUpperCase()));
+
+    lines.push('## 主对话', '');
+    const rawMainRows = db.prepare(
+      `SELECT seq, sender_id, target_actor_id, kind, ref_id, payload, created_at
+       FROM inbox
+       WHERE (
+         (
+           (ref_id IS NULL OR TRIM(ref_id) = '')
+           AND LOWER(TRIM(COALESCE(kind, ''))) NOT IN (${MAIN_CHAT_EXCLUDED_KINDS_SQL})
+         )
+         OR LOWER(TRIM(COALESCE(kind, ''))) = 'deliverable_reply'
+         OR (
+           LOWER(TRIM(COALESCE(kind, ''))) IN ('user_message', 'user')
+           AND LOWER(TRIM(COALESCE(ref_id, ''))) LIKE 'inbox:%'
+         )
+       )
+         AND ${NON_CC_PAYLOAD_SQL}
+       ORDER BY seq ASC`,
+    ).all() as unknown as MarkdownInboxRow[];
+    const mainRows = rawMainRows.filter((row) => {
+      const refId = String(row.ref_id ?? '').trim();
+      if (!refId) return true;
+      const kind = String(row.kind ?? '').trim().toLowerCase();
+      if (kind === 'deliverable_reply') return !isIssueRefId(refId, knownIssueKeys);
+      if (kind === 'user_message' || kind === 'user') return INBOX_REF_ID_RE.test(refId);
+      return false;
+    });
+    appendInboxEntries(lines, mainRows, '###');
+
     const allIssueReplies = db.prepare(
       `SELECT seq, sender_id, target_actor_id, kind, ref_id, payload, created_at
        FROM inbox
@@ -403,11 +486,12 @@ export function exportWorkspaceMarkdown(db: DatabaseSync, options: MarkdownExpor
 
     const repliesByIssueUpper = new Map<string, MarkdownInboxRow[]>();
     const orphanRefOrder: Array<{ key: string; displayId: string }> = [];
-    const knownIssueKeys = new Set(issues.map((issue) => issue.id.trim().toUpperCase()));
     const seenOrphanKeys = new Set<string>();
     for (const row of allIssueReplies) {
       const refId = String(row.ref_id ?? '').trim();
       if (!refId) continue;
+      const kind = String(row.kind ?? '').trim().toLowerCase();
+      if (kind === 'deliverable_reply' && !isIssueRefId(refId, knownIssueKeys)) continue;
       const key = refId.toUpperCase();
       let bucket = repliesByIssueUpper.get(key);
       if (!bucket) {
@@ -457,7 +541,7 @@ export function exportWorkspaceMarkdown(db: DatabaseSync, options: MarkdownExpor
       }
       for (const { key, displayId } of orphanRefOrder) {
         lines.push(`### ${displayId}`, '');
-        appendInboxEntries(lines, repliesByIssueUpper.get(key) ?? [], '####');
+        appendInboxEntries(lines, repliesByIssueUpper.get(key) ?? [], '####', displayId);
         appendDeliverables(lines, deliverablesByIssueUpper.get(key) ?? [], '####');
       }
     }

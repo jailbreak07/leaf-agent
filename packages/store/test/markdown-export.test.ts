@@ -277,4 +277,208 @@ describe('workspace Markdown export', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('includes non-issue deliverable_reply and inbox-ref user replies chronologically in main chat without leaking into single-issue exports or duplicating issue replies', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-markdown-export-deliv-reply-'));
+    const db = openKernelDb(path.join(dir, 'state.db'));
+    const stripeKey = ['sk', 'live', '11223344556677889900aabb'].join('_');
+    try {
+      const insertInbox = db.raw.prepare(
+        `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, deliver_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      db.raw.prepare(
+        `INSERT INTO issues (id, num, title, body, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run('I1', 1, 'Launch review', 'Issue one body', 'doing', 100, 100);
+      db.raw.prepare(
+        `INSERT INTO issues (id, num, title, body, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run('I2', 2, 'Secondary check', 'Issue two body', 'doing', 110, 110);
+
+      // seq 1: main-chat report message (no issue)
+      insertInbox.run('user', 'root', 'message', null, JSON.stringify({ text: '主对话报告 ![[deliverables/main-report.html]]' }), 10, 10);
+      // seq 2: main-chat deliverable_reply pointing to inbox:1
+      insertInbox.run(
+        'root',
+        'user',
+        'deliverable_reply',
+        'inbox:1',
+        JSON.stringify({
+          text: `暂缓发布，先核对 ${stripeKey}`,
+          file: 'deliverables/main-report.html',
+          deliverablePath: 'deliverables/main-report.html',
+          version: 1,
+          about: 'inbox:1',
+          source: 'deliverable_page_reply',
+        }),
+        20,
+        20,
+      );
+      // seq 3: main-chat deliverable_reply with empty ref_id
+      insertInbox.run(
+        'root',
+        'user',
+        'deliverable_reply',
+        null,
+        JSON.stringify({
+          text: '无 ref_id 的主对话交付物批复',
+          deliverablePath: 'deliverables/null-ref-report.html',
+          source: 'deliverable_page_reply',
+        }),
+        30,
+        30,
+      );
+      // seq 4: standalone deliverable_reply whose ref_id equals deliverablePath (no origin message)
+      insertInbox.run(
+        'root',
+        'user',
+        'deliverable_reply',
+        'deliverables/standalone.html',
+        JSON.stringify({
+          text: '独立交付物无来源消息批复',
+          file: 'deliverables/standalone.html',
+          deliverablePath: 'deliverables/standalone.html',
+          about: null,
+          source: 'deliverable_page_reply',
+        }),
+        40,
+        40,
+      );
+      // seq 5: main-chat user_message referencing inbox:1
+      insertInbox.run(
+        'root',
+        'user',
+        'user_message',
+        'inbox:1',
+        JSON.stringify({ text: '主对话引用 inbox:1 的追问' }),
+        50,
+        50,
+      );
+      // seq 6: silent CC deliverable_reply must stay excluded
+      insertInbox.run(
+        'root',
+        'user',
+        'deliverable_reply',
+        'inbox:1',
+        JSON.stringify({ text: 'silent deliverable cc copy', cc: true }),
+        55,
+        55,
+      );
+      // seq 7: issue-bound deliverable_reply (lowercase ref_id variant)
+      insertInbox.run(
+        'worker-a',
+        'user',
+        'deliverable_reply',
+        'i1',
+        JSON.stringify({
+          text: '工单 I1 的 deliverable_reply 批复',
+          deliverablePath: 'deliverables/I1/spec.html',
+          source: 'deliverable_page_reply',
+        }),
+        60,
+        60,
+      );
+      // seq 8: issue-bound issue_say from deliverable page reply
+      insertInbox.run(
+        'worker-a',
+        'user',
+        'issue_say',
+        'I1',
+        JSON.stringify({
+          text: '工单 I1 的 issue_say 交付物批复',
+          deliverablePath: 'deliverables/I1/spec.html',
+          about: 'inbox:10',
+          source: 'deliverable_page_reply',
+          issueId: 'I1',
+        }),
+        70,
+        70,
+      );
+      // seq 9: deliverable_reply with sensitive absolute path must redact secret path
+      insertInbox.run(
+        'root',
+        'user',
+        'deliverable_reply',
+        'message102',
+        JSON.stringify({
+          text: '旧消息来源的交付物批复',
+          deliverablePath: '/etc/leaf/private-report.html',
+          about: 'message102',
+          source: 'deliverable_page_reply',
+        }),
+        80,
+        80,
+      );
+
+      const fullMarkdown = exportWorkspaceMarkdown(db.raw);
+      const issueSectionIdx = fullMarkdown.indexOf('\n## 工单\n');
+      assert.ok(issueSectionIdx > 0, 'full export should contain issue section');
+      const mainSection = fullMarkdown.slice(0, issueSectionIdx);
+      const issueSection = fullMarkdown.slice(issueSectionIdx);
+
+      // Main-chat timeline includes all non-issue deliverable_reply & inbox-ref user_message in chronological order
+      assert.match(mainSection, /\[inbox:user:1\]/);
+      assert.match(mainSection, /\[inbox:root:2\]/);
+      assert.match(mainSection, /回复目标：`inbox:1` · 交付物：`deliverables\/main-report\.html`/);
+      assert.match(mainSection, /暂缓发布，先核对 \[REDACTED\]/);
+      assert.equal(fullMarkdown.includes(stripeKey), false);
+      assert.match(mainSection, /\[inbox:root:3\]/);
+      assert.match(mainSection, /交付物：`deliverables\/null-ref-report\.html`/);
+      assert.match(mainSection, /无 ref_id 的主对话交付物批复/);
+      assert.match(mainSection, /\[inbox:root:4\]/);
+      assert.match(mainSection, /交付物：`deliverables\/standalone\.html`/);
+      assert.doesNotMatch(mainSection, /回复目标：`deliverables\/standalone\.html`/);
+      assert.match(mainSection, /\[inbox:root:5\]/);
+      assert.match(mainSection, /回复目标：`inbox:1`\n\n主对话引用 inbox:1 的追问/);
+      assert.match(mainSection, /\[inbox:root:9\]/);
+      assert.match(mainSection, /回复目标：`message102` · 交付物：`\[REDACTED\]`/);
+      assert.equal(fullMarkdown.includes('/etc/leaf/private-report.html'), false);
+      assert.doesNotMatch(fullMarkdown, /silent deliverable cc copy/);
+
+      // Chronological order in main chat: seq 1 < 2 < 3 < 4 < 5 < 9
+      const positions = [
+        mainSection.indexOf('[inbox:user:1]'),
+        mainSection.indexOf('[inbox:root:2]'),
+        mainSection.indexOf('[inbox:root:3]'),
+        mainSection.indexOf('[inbox:root:4]'),
+        mainSection.indexOf('[inbox:root:5]'),
+        mainSection.indexOf('[inbox:root:9]'),
+      ];
+      for (let i = 1; i < positions.length; i++) {
+        assert.ok(positions[i - 1]! >= 0 && positions[i]! > positions[i - 1]!, `expected chronological main order: ${JSON.stringify(positions)}`);
+      }
+
+      // Main-chat deliverable_reply entries must NOT leak into issue section or orphan issue headers
+      assert.doesNotMatch(issueSection, /### inbox:1/);
+      assert.doesNotMatch(issueSection, /### message102/);
+      assert.doesNotMatch(issueSection, /暂缓发布/);
+      assert.doesNotMatch(issueSection, /独立交付物无来源消息批复/);
+
+      // Issue-bound deliverable_reply & issue_say must appear ONCE under I1 and NEVER in main chat
+      assert.equal(mainSection.includes('工单 I1 的 deliverable_reply 批复'), false);
+      assert.equal(mainSection.includes('工单 I1 的 issue_say 交付物批复'), false);
+      assert.equal(fullMarkdown.split('工单 I1 的 deliverable_reply 批复').length - 1, 1);
+      assert.equal(fullMarkdown.split('工单 I1 的 issue_say 交付物批复').length - 1, 1);
+      assert.match(issueSection, /\[inbox:worker-a:7\]/);
+      assert.match(issueSection, /交付物：`deliverables\/I1\/spec\.html`\n\n工单 I1 的 deliverable_reply 批复/);
+      assert.match(issueSection, /\[inbox:worker-a:8\]/);
+      assert.match(issueSection, /回复目标：`inbox:10` · 交付物：`deliverables\/I1\/spec\.html`/);
+
+      // Single-issue export for I1 includes I1's deliverable_reply & issue_say, never main-chat replies
+      const issue1Markdown = exportWorkspaceMarkdown(db.raw, { issueId: 'I1' });
+      assert.equal(issue1Markdown.split('工单 I1 的 deliverable_reply 批复').length - 1, 1);
+      assert.equal(issue1Markdown.split('工单 I1 的 issue_say 交付物批复').length - 1, 1);
+      assert.equal(issue1Markdown.includes('暂缓发布'), false);
+      assert.equal(issue1Markdown.includes('无 ref_id 的主对话交付物批复'), false);
+      assert.equal(issue1Markdown.includes('独立交付物无来源消息批复'), false);
+      assert.equal(issue1Markdown.includes('主对话引用 inbox:1 的追问'), false);
+      assert.equal(issue1Markdown.includes('旧消息来源的交付物批复'), false);
+
+      // Single-issue export for I2 includes neither I1 replies nor main-chat deliverable replies
+      const issue2Markdown = exportWorkspaceMarkdown(db.raw, { issueId: 'I2' });
+      assert.equal(issue2Markdown.includes('工单 I1 的 deliverable_reply 批复'), false);
+      assert.equal(issue2Markdown.includes('暂缓发布'), false);
+    } finally {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
