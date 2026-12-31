@@ -277,7 +277,10 @@ export async function runHarnessTurn(
     markEarlySettlement(code, 'released');
     return makeResult('blocked', { reason: code + ' ' + reason.slice('cli_not_authorized:'.length).trim() });
   };
-  const cliBlock = readCliDispatchBlockReason(settingsPath, rawCli);
+  const checkDispatch = () => readCliDispatchBlockReason(settingsPath, rawCli, {
+    bundledPi: Boolean(params.controlledPi),
+  });
+  const cliBlock = checkDispatch();
   if (cliBlock) return dispatchAbort(cliBlock);
   const cliModel = isDelegate ? delegateModel : stripNativeEngineModelPrefix(resolvedModelRaw, rawCli);
   let resolvedDriverInvocation: ResolvedNativeDriverInvocation | null = null;
@@ -343,7 +346,8 @@ export async function runHarnessTurn(
         resolvedModelRaw,
         actorModel: actor.model,
       });
-  const engine = isDelegate ? `delegate:${rawCli}` : nativeTarget!.engine;
+  // Execd dispatches the Pi driver, while health and billing belong to the upstream provider.
+  const engine = params.controlledPi ? `api:${params.controlledPi.providerKind}` : isDelegate ? `delegate:${rawCli}` : nativeTarget!.engine;
   const targetContinuationKey = isDelegate ? rawCli : nativeTarget!.continuationKey;
   const effectiveNativeRuntimeMode: ActorRuntimeMode = nativeTarget?.runtimeMode ?? 'agy-cli';
   const settings = readRuntimeSettings({ settingsPath, dbPath: params.dbPath ?? store.dbPath, env });
@@ -784,7 +788,7 @@ export async function runHarnessTurn(
       return makeResult('blocked', { reason: reserve.reason ?? 'budget_exceeded' });
     }
     budgetReserved = true;
-    if (isDelegate && !delegateExec && delegateParams.requireSandboxedDelegate) {
+    if (isDelegate && !delegateExec && (params.controlledPi || delegateParams.requireSandboxedDelegate)) {
       const reason = 'delegate_sandbox_required: no ExecdClient/delegateExecutor configured';
       markEarlySettlement(reason);
       await recordOutcome({ status: 'failed', reason });
@@ -1482,7 +1486,7 @@ export async function runHarnessTurn(
           ) {
             return { ok: false, reason: 'context_compacted_conflict' };
           }
-          const denied = readCliDispatchBlockReason(settingsPath, rawCli);
+          const denied = checkDispatch();
           return denied ? { ok: false, reason: denied } : { ok: true };
         };
         const preDispatchCheck = verifyPreDispatch();

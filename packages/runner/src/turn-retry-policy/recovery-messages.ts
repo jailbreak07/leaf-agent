@@ -356,7 +356,7 @@ export function evaluateZeroDeliveryGuard(params: {
   let targetActorId: string | null = null;
   let failureScope: 'root_zero' | 'root_owner_masked' | 'delegate_writeback' | 'child_zero' = 'root_zero';
 
-  if (params.isDelegate) {
+  if (params.isDelegate && !(params.actor.kind === 'root' && !params.actor.parentId)) {
     if (params.actor.parentId) {
       if (hasUnrecoveredIssueSayFailure) {
         triggered = true;
@@ -634,15 +634,15 @@ export function evaluateApiWorkerParentFallback(params: {
 }
 
 /**
- * Safe plain-text delivery fallback for local / OpenAI-compatible API models (`custom` / `localFree`)
- * on `root` turns:
- * When a local or compatible model replies directly to a single unambiguous Owner thread with
+ * Safe plain-text delivery fallback for API root turns. For hosted models
+ * only accept the response observed on the controlled upstream connection.
+ * When a model replies directly to a single unambiguous Owner thread with
  * `stopReason === 'stop'`, zero tool calls/errors, zero prior deliveries, and substantive non-thought
  * plain text, deliver that cleaned reply to `user` instead of trapping the user in a repeating
  * `turn.zero_delivery_guard` loop.
  *
  * Strictly never fires for:
- * - non-root actors, handshakes, canary, or official hosted providers (`openai`/`anthropic`/`gemini`/`mock` unless `localFree`);
+ * - non-root actors, handshakes, canary, or unverified hosted replies;
  * - turns with any tool call, tool error, `endedByPost`, `compactedByTool`, or prior meaningful delivery;
  * - multi-thread batches or batches containing non-Owner active inputs;
  * - empty, whitespace-only, thinking-only, or raw tool-call/protocol markup text.
@@ -652,6 +652,7 @@ export function evaluateApiRootPlainTextFallback(params: {
   turnId: string;
   providerKind: string;
   providerLocalFree?: boolean;
+  controlledResponse?: boolean;
   stopReason: 'stop' | 'tool_calls' | 'length' | 'aborted';
   peekedInbox: readonly InboxRecord[];
   ownerProgress?: {
@@ -670,7 +671,7 @@ export function evaluateApiRootPlainTextFallback(params: {
   endedByPost?: boolean;
 }): InboxPostInput | null {
   if (
-    params.actor.kind !== 'root' ||
+    params.actor.kind !== 'root' || params.actor.parentId ||
     params.isHandshake ||
     params.actor.id === RELEASE_CANARY_ACTOR_ID ||
     params.stopReason !== 'stop' ||
@@ -688,7 +689,7 @@ export function evaluateApiRootPlainTextFallback(params: {
     normalizedKind === 'custom' ||
     normalizedKind === 'openai-compatible' ||
     params.providerLocalFree === true;
-  if (!isCompatOrLocal) return null;
+  if (!isCompatOrLocal && !params.controlledResponse) return null;
 
   const allDeliveries = [...params.sentDuringTurn, ...params.pendingOutboundInbox];
   if (allDeliveries.some((m) => isMeaningfulInboxDeliveryKind(m.kind))) {

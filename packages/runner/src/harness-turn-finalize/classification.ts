@@ -183,7 +183,7 @@ export function classifyTurn(input: FinalizeHarnessTurnInput) {
       !accountFatal,
   );
   const interruptReason = stepInterrupt.wasTriggered() ? stepInterrupt.getReason() : rawIntReason;
-  const label = isDelegate ? `delegate:${rawCli}` : effectiveNativeRuntimeMode;
+  const label = params.controlledPi ? input.engine : isDelegate ? `delegate:${rawCli}` : effectiveNativeRuntimeMode;
   const effectiveDurationMs = execOutcome.durationMs || (Date.now() - turnStartedAt);
   const replyText = execOutcome.primaryText || execOutcome.diagText ||
     (effectiveTimedOut
@@ -199,6 +199,7 @@ export function classifyTurn(input: FinalizeHarnessTurnInput) {
     execOutcome.diagText && execOutcome.diagText !== replyText
       ? `${replyText}\n${execOutcome.diagText}`
       : replyText;
+  const apiStatus = params.controlledPi?.upstreamStatus;
   const isQuotaOrRateLimit =
     isFailoverAllCooldown ||
     (!isFailoverAtCapacity &&
@@ -208,13 +209,13 @@ export function classifyTurn(input: FinalizeHarnessTurnInput) {
       !effectiveInterrupted &&
       !effectiveTimedOut &&
       execOutcome.exitCode !== 0 &&
-      isQuotaOrRateLimitFailure(failureDiagnosticText, execOutcome.stderr, {
+      apiStatus !== 402 && (apiStatus === 429 || isQuotaOrRateLimitFailure(failureDiagnosticText, execOutcome.stderr, {
         rules: localRuntime?.errorRules,
         env,
         httpStatus: execOutcome.structuredFailure?.httpStatus,
         errorCode: execOutcome.structuredFailure?.code,
         failureKind: execOutcome.structuredFailure?.kind,
-      }));
+      })));
   const isBilling = Boolean(
     !toolCallDuringHandshake &&
     !accountFatal &&
@@ -222,7 +223,7 @@ export function classifyTurn(input: FinalizeHarnessTurnInput) {
     !effectiveTimedOut &&
     !isFailoverAtCapacity &&
     !isFailoverAllModelUnavailable &&
-    (isBillingFailure(execOutcome.structuredFailure) ||
+    ((apiStatus === 402 && execOutcome.exitCode !== 0) || isBillingFailure(execOutcome.structuredFailure) ||
       isBillingFailure(`${failureDiagnosticText}\n${execOutcome.stderr}`)),
   );
   const slotAuthToolCallsCount = input.lastSegmentToolCallsCount ?? effectiveToolCallsCount;
@@ -230,13 +231,12 @@ export function classifyTurn(input: FinalizeHarnessTurnInput) {
   const isAuthProbationFailure = Boolean(input.failoverAuthProbation);
   // Classify only a rejection seen on the host's upstream connection. A Pi
   // child error by itself is not evidence of rejected provider credentials.
-  const apiStatus = params.controlledPi?.upstreamStatus;
   const apiRejection = !effectiveInterrupted && !effectiveTimedOut && !accountFatal && !isQuotaOrRateLimit &&
     !isBilling && execOutcome.exitCode !== 0 && !toolCallDuringHandshake
-    ? apiStatus === 401 ? 'auth_error'
+    ? params.controlledPi?.urlRejection ?? (apiStatus === 401 ? 'auth_error'
       : apiStatus === 403 ? 'model_access_denied'
       : apiStatus === 404 ? 'model_404'
-      : undefined
+      : undefined)
     : undefined;
   const slotAuthExpired =
     !apiRejection &&

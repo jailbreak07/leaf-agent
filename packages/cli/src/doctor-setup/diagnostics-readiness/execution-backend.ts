@@ -5,6 +5,7 @@ import {
   SETUP_NON_AUTO_RUNTIME_OPTIONS_HELP,
   SETUP_PROVIDER_OPTIONS_HELP,
   apiKeyPipe,
+  customApiSetupHint,
   defaultModelForApiProviderKind,
   nonEmpty,
   normalizeTurnRuntimeMode,
@@ -14,6 +15,8 @@ import {
   type LeafDoctorCheck,
   type LeafDoctorCliInfo,
 } from '../shared.ts';
+import { isExplicitStrictSandboxRequested, resolveBundledPiEntrypoints } from '../../../../platform/src/index.ts';
+import { probeBwrapAvailable, probeStandaloneSeatbelt, resolveBwrapBin, resolveStrictAllowNetwork } from '../../../../execd/src/index.ts';
 import type { FetchLike, LocalModelEndpointDiscovery } from '../../../../node/src/index.ts';
 import type { ParsedProviderKeysFile, RealApiProviderKind } from '../../../../runner/src/index.ts';
 import { AUTH_RETRY_HINT, type ReadinessProbeCache } from '../diagnostics-tools.ts';
@@ -26,6 +29,40 @@ import {
 } from '../local-models.ts';
 import type { LocalRuntimesEvaluation } from './checks.ts';
 import { evaluateApiRootRuntime, evaluateCliRootRuntime } from './root-runtime.ts';
+
+function checkApiRuntime(env: NodeJS.ProcessEnv, platform: NodeJS.Platform) {
+  const failures: { detail: string; fix: string }[] = [];
+  if (!probePiAiAvailable(env)) {
+    failures.push({
+      detail: 'API / local model runtime requires optional package "@earendil-works/pi-ai", which is not installed',
+      fix: 'Install @earendil-works/pi-ai (`npm install @earendil-works/pi-ai`) or set LEAF_PI_AI_PATH',
+    });
+  }
+  if (!resolveBundledPiEntrypoints()) {
+    failures.push({
+      detail: 'Bundled @earendil-works/pi-coding-agent is missing or incomplete (rpc-entry.js or cli.js)',
+      fix: 'Reinstall Leaf to restore @earendil-works/pi-coding-agent',
+    });
+  }
+  if (isExplicitStrictSandboxRequested(env)) {
+    try {
+      if (platform === 'linux') {
+        probeBwrapAvailable(resolveBwrapBin(undefined, env), platform, {
+          allowNetwork: resolveStrictAllowNetwork({ hostEnv: env }),
+        });
+      } else if (platform === 'darwin') {
+        const probe = probeStandaloneSeatbelt(platform);
+        if (!probe.available) throw new Error(probe.reason);
+      } else throw new Error(`unsupported platform "${platform}"`);
+    } catch (error) {
+      failures.push({
+        detail: `Strict sandbox unavailable: ${error instanceof Error ? error.message : String(error)}`,
+        fix: 'Restore the required OS sandbox before running API or local model turns',
+      });
+    }
+  }
+  return failures;
+}
 
 function isUsableConfiguredModel(rawModel: string | null | undefined): boolean {
   const trimmed = rawModel?.trim();
@@ -160,16 +197,17 @@ export async function evaluateExecutionBackend(params: {
     }
   }
 
-  const piAiAvailable = probePiAiAvailable(env);
   const hasReadyCli = authenticatedClis.length > 0;
   const hasAnyApiOrLocalModel = readyLocalModels.length > 0 || readyApiProviders.length > 0;
-  const hasAnyExecutionBackend = hasReadyCli || (hasAnyApiOrLocalModel && piAiAvailable);
+  const runtimeFailures = hasAnyApiOrLocalModel || configured.rootRuntime === 'api'
+    ? checkApiRuntime(env, platform) : [];
+  const hasAnyExecutionBackend = hasReadyCli || (hasAnyApiOrLocalModel && !runtimeFailures.length);
   const firstIncompleteApi = incompleteApiProviders[0];
   let executionBackendReady = hasAnyExecutionBackend;
   let executionBackendDetail = hasAnyExecutionBackend
     ? `Ready (${authenticatedClis.length} authenticated CLI(s), ${readyLocalModels.length} local model server(s), ${readyApiProviders.length} API provider(s))`
-    : !hasReadyCli && hasAnyApiOrLocalModel && !piAiAvailable
-      ? 'API / local model backend detected, but optional package "@earendil-works/pi-ai" is not installed'
+    : !hasReadyCli && hasAnyApiOrLocalModel && runtimeFailures.length
+      ? runtimeFailures.map(f => f.detail).join('; ')
       : firstIncompleteApi
         ? firstIncompleteApi.missingBaseUrl && firstIncompleteApi.missingModel
           ? `Configured API provider "${firstIncompleteApi.provider}" requires an explicit base URL (--base-url) and model name (--model); no other ready backend configured`
@@ -180,10 +218,12 @@ export async function evaluateExecutionBackend(params: {
           ? `Detected CLI(s) are not logged in (${unauthenticatedClis.map((c) => c.id).join(', ')}); no usable authenticated CLI, loaded local model server, or API key configured`
           : 'No usable authenticated CLI, loaded local model server, or API key configured';
   let executionBackendFix: string | undefined = !hasAnyExecutionBackend
-    ? !hasReadyCli && hasAnyApiOrLocalModel && !piAiAvailable
-      ? 'Install @earendil-works/pi-ai (`npm install @earendil-works/pi-ai`) or set LEAF_PI_AI_PATH, or install and log in to a local coding CLI'
+    ? !hasReadyCli && hasAnyApiOrLocalModel && runtimeFailures.length
+      ? runtimeFailures.map(f => f.fix).join('; ')
       : firstIncompleteApi
-        ? firstIncompleteApi.missingBaseUrl
+        ? firstIncompleteApi.provider === 'custom'
+          ? customApiSetupHint(platform)
+          : firstIncompleteApi.missingBaseUrl
           ? `Run \`${apiKeyPipe(platform)} leaf setup --runtime api --provider ${firstIncompleteApi.provider} --base-url <url> --model <model-id> --api-key-stdin\` (or pass \`--api-key-env <ENV_VAR>\`)`
           : `Run \`leaf setup --runtime api --provider ${firstIncompleteApi.provider} --model <model-id>\` (or set a default model in Console Settings)`
         : uniqueLocalFixHints.length > 0
@@ -225,7 +265,7 @@ export async function evaluateExecutionBackend(params: {
         localFailure,
         loopbackFailuresByProvider,
         hasUsableConfiguredModel,
-        piAiAvailable,
+        runtimeFailures,
       });
       if (apiEval.issues.length > 0) {
         executionBackendReady = false;

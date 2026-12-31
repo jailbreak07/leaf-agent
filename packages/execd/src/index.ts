@@ -94,6 +94,10 @@ export {
 	type SanitizeSandboxEnvOptions,
 } from "./sandbox/driver.ts";
 
+// Re-export the platform probe used by CLI readiness checks through Execd's
+// existing harness dependency so callers do not need a second package edge.
+export { probeStandaloneSeatbelt } from "../../harness/src/index.ts";
+
 export {
 	assertSeatbeltExecutionSupported,
 	buildSeatbeltExecArgs,

@@ -1,5 +1,5 @@
 import type { InboxPostInput } from '../../kernel/src/index.ts';
-import type { PolicyEffortLevel } from '../../platform/src/index.ts';
+import { resolveBundledPiEntrypoints, type PolicyEffortLevel } from '../../platform/src/index.ts';
 import { groupOwnerThreads, type LiveEventPublisher } from './boundary-client.ts';
 import { readRuntimeSettings, type DelegateUsage } from './harness-turn-helpers.ts';
 import { runAgyCliTurn } from './harness-turn-runner.ts';
@@ -202,5 +202,10 @@ export async function runProviderTurn(ctx: ApiTurnContext, simulate?: TurnSimula
     return commitSetupFailure('missing-sdk', 'missing_pi_ai',
       'Optional package @earendil-works/pi-ai is not installed. Run `npm install @earendil-works/pi-ai` or set LEAF_PI_AI_PATH.');
   }
-  return runBundledPiTurn(ctx, trace, provider, resolvedModel);
+  const entry = resolveBundledPiEntrypoints();
+  if (!entry) {
+    return commitSetupFailure('missing-pi-runtime', 'missing_pi_coding_agent',
+      'Bundled @earendil-works/pi-coding-agent is missing or incomplete. Reinstall Leaf to restore the API runtime.');
+  }
+  return runBundledPiTurn(ctx, trace, provider, resolvedModel, entry.rpc);
 }

@@ -29,6 +29,8 @@ export interface ControlledProviderProxyOptions {
   socketDir?: string;
   beforeRequest: () => void | false;
   onResponse?: (status: number) => void;
+  onResult?: (stopReason: 'stop' | 'tool_calls' | 'length', text: string) => void;
+  onUrlRejection?: (code: 'ssrf_blocked' | 'invalid_provider_url') => void;
   checkpoint: (usage: ModelUsage, at: number, toolStep: boolean) => Promise<void>;
 }
 
@@ -82,6 +84,14 @@ function reject(res: http.ServerResponse, status: number, message: string) {
   if (res.destroyed || res.writableEnded) return;
   if (res.headersSent) { res.destroy(); return; }
   res.writeHead(status, { 'content-type': 'application/json' });
+  // Preserve upstream error objects (including provider codes) after relay redaction.
+  if (message.trimStart().startsWith('{')) {
+    try {
+      JSON.parse(message);
+      res.end(message);
+      return;
+    } catch { /* Plain text or malformed JSON still needs a valid error envelope. */ }
+  }
   res.end(JSON.stringify({ error: { message } }));
 }
 
@@ -147,10 +157,23 @@ async function dispatch(opts: ControlledProviderProxyOptions, req: http.Incoming
       const endpoint = provider instanceof PiAiModelProvider ? provider.controlledEndpoint(id) : base;
       if (endpoint.model.api !== api) throw new Error('Incompatible provider slot protocol');
       const baseUrl = await endpoint.resolveUrl();
-      const url = new URL(baseUrl);
-      if (url.username || url.password || url.search || url.hash) return reject(res, 400, 'Invalid provider URL');
+      const url = URL.parse(baseUrl);
+      if (!url || url.username || url.password || url.search || url.hash) {
+        opts.onUrlRejection?.('invalid_provider_url');
+        return reject(res, 400, 'Invalid provider URL');
+      }
       const target = baseUrl + req.url;
-      const guard = await endpoint.resolveFetch(baseUrl);
+      // A local URL policy refusal is a terminal configuration error, not
+      // an upstream response or a failure of the durable spend checkpoint.
+      let guard;
+      try {
+        guard = await endpoint.resolveFetch(baseUrl);
+      } catch (error) {
+        if (!(error instanceof ProviderHttpError && error.status === 400)) throw error;
+        const blocked = error.body.startsWith('SSRF protection blocked');
+        opts.onUrlRejection?.(blocked ? 'ssrf_blocked' : 'invalid_provider_url');
+        return reject(res, 400, blocked ? 'Provider URL blocked by SSRF protection' : 'Invalid provider URL');
+      }
       await using disposable = guard.disposable;
       if (signal.aborted) { res.destroy(); return; }
       if (opts.beforeRequest() === false) return reject(res, 409, 'Turn no longer active');
@@ -179,6 +202,7 @@ async function dispatch(opts: ControlledProviderProxyOptions, req: http.Incoming
         const stopReason = wireResult.stopReason === 'length' || wireResult.stopReason === 'max_tokens'
           ? 'length' : wireResult.toolCalls.length > 0 || /tool/i.test(wireResult.stopReason ?? '')
             ? 'tool_calls' : 'stop';
+        if (response?.ok && !signal.aborted) opts.onResult?.(stopReason, wireResult.text);
         opts.trace.apiResult(request, { text: wireResult.text, toolCalls: wireResult.toolCalls, usage, stopReason });
         if (usage.inputTokens || usage.outputTokens || usage.rawCostCents) await opts.checkpoint(usage, request.at, stopReason === 'tool_calls');
       }
@@ -260,10 +284,7 @@ export async function startControlledProviderProxy(opts: ControlledProviderProxy
     if (lifetime.aborted || fatalError || !authorized(req.headers, token)) return reject(res, 401, 'Invalid capability');
     if (req.method !== 'POST' || (req.url !== expected &&
         !(api === 'anthropic-messages' && req.url === expected + '?beta=true'))) return reject(res, 404, 'Unexpected provider endpoint');
-    void handle(req, res).catch((err: unknown) => {
-      const blocked = err instanceof ProviderHttpError && err.status === 400;
-      reject(res, blocked ? 400 : 502, blocked ? 'Provider URL blocked by SSRF protection' : 'Provider request failed');
-    });
+    void handle(req, res).catch(() => reject(res, 502, 'Provider request failed'));
   });
   const socketPath = opts.socketDir && path.join(opts.socketDir, 'provider.sock');
   if (socketPath) {

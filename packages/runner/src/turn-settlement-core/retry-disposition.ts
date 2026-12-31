@@ -88,7 +88,7 @@ export interface TurnRetryAndDrainDispositionInput {
   readonly isSlotAuthExpired?: boolean;
   /** Only set for CLI login failures before any tool execution or delivery. */
   readonly loginRequiredCli?: string;
-  readonly apiRejection?: 'auth_error' | 'model_access_denied' | 'model_404';
+  readonly apiRejection?: 'auth_error' | 'model_access_denied' | 'model_404' | 'ssrf_blocked' | 'invalid_provider_url';
   /** CLI family used to build an actionable billing hold. */
   readonly billingCli?: string;
   /** True only when a healthy failover slot exists in a runtime pool (safe to release without burning turn retries). */
@@ -176,7 +176,9 @@ export function computeTurnRetryAndDrainDisposition(
   if (input.apiRejection && !isLiveHeld && !isLiveTerminal) {
     const { actor, pendingDrainSeqs, apiRejection: code } = input;
     const drain = actor.kind === 'root' || isHandshake;
-    const reason = code === 'model_404'
+    const reason = code === 'ssrf_blocked' || code === 'invalid_provider_url'
+      ? `Base URL 无效（${code === 'ssrf_blocked' ? 'SSRF protection blocked' : 'Invalid provider URL'} HTTP 400），请检查服务商地址配置`
+      : code === 'model_404'
       ? '模型或聊天接口未找到（404），请检查设置中的 API 地址和模型名称'
       : code === 'model_access_denied'
         ? '当前密钥无权调用所选模型（403），请切换其他可用模型或检查服务商后台的模型权限'
@@ -218,7 +220,7 @@ export function computeTurnRetryAndDrainDisposition(
     !input.accountFatal &&
     !input.effectiveInterrupted &&
     !input.isQuotaOrRateLimit &&
-    (isBillingFailure(input.structuredFailure) ||
+    (input.reason?.startsWith('billing_required:') || isBillingFailure(input.structuredFailure) ||
       isBillingFailure(input.detail) ||
       isBillingFailure(input.reason) ||
       isBillingFailure(input.fallbackReason));

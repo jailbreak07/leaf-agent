@@ -296,6 +296,29 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     }
   });
 
+  it('doctor checks the bundled Pi executable and only requires bwrap in strict mode', () => {
+    const home = tmp.makeDir('leaf-bundled-pi-');
+    const env = makeIsolatedEnv(home, { LEAF_BWRAP_BIN: path.join(home, 'missing-bwrap') });
+    const setup = runLeafBin([
+      'setup', '--runtime', 'api', '--provider', 'openai', '--api-key-stdin', '--skip-local-models', '--json',
+    ], { env, input: 'fixture-credential\n' });
+    assert.equal(setup.status, 0, setup.stdout + setup.stderr);
+    const check = (extra: NodeJS.ProcessEnv) => {
+      const doc = runLeafBin(['doctor', '--skip-local-models', '--json'], { env: { ...env, ...extra } });
+      const report = JSON.parse(doc.stdout) as LeafDoctorReport;
+      assert.equal(doc.status, 1, doc.stdout + doc.stderr);
+      assert.equal(report.ready, false);
+      return report.checks.find(c => c.id === 'execution_backend');
+    };
+    const missing = check({ NODE_OPTIONS: `--import=${import.meta.resolve('./helpers/incomplete-pi-agent.ts')}` });
+    assert.match(missing?.detail ?? '', /@earendil-works\/pi-coding-agent.*cli\.js/);
+    assert.match(missing?.fix ?? '', /Reinstall Leaf/);
+    if (process.platform === 'linux') {
+      const strict = check({ LEAF_CONTAINER_ISOLATED: '1', LEAF_SANDBOX_MODE: 'strict' });
+      assert.match(strict?.detail ?? '', /bwrap/);
+    }
+  });
+
   it('pure API key without @earendil-works/pi-ai reports NOT READY in setup/doctor and surfaces clear first-message reply in leaf up', async () => {
     const dir = tmp.makeDir('leaf-i3701-d03-');
     const { hooks } = await import('./helpers/without-pi-ai.ts');
@@ -406,6 +429,9 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     assert.deepEqual(customRes.filesWritten, []);
     assert.equal(customRes.doctor.ready, false);
     assert.match(customRes.doctor.checks.find((c) => c.id === 'execution_backend')?.detail ?? '', /--model|model name/i);
+    const setupHint = /--provider custom --base-url <url> --model <model-id> --api-key-stdin.*--api-key-env/;
+    assert.match(customRes.doctor.checks.find(c => c.id === 'execution_backend')?.fix ?? '', setupHint);
+    assert.match(customRes.warnings.join(' '), setupHint);
     assert.equal(fs.existsSync(path.join(homeCustom, '.leaf', 'settings.json')), false);
     assert.equal(fs.existsSync(path.join(homeCustom, '.leaf', 'policy.json')), false);
     assert.equal(fs.existsSync(path.join(homeCustom, '.leaf', 'provider-keys.json')), false);

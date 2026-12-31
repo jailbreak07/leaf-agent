@@ -13,6 +13,7 @@ import {
 import {
   PolicyStore,
   canonicalCliToRuntimeMode,
+  customApiSetupHint,
   defaultModelForApiProviderKind,
   extractPrimaryProviderCredential,
   findProviderBlock,
@@ -262,7 +263,9 @@ function stageApiRuntimeSetup(
   }
   if (!effectiveModel) {
     warnings.push(
-      `Custom API provider "${provider}" requires an explicit --model <model-id>; re-run with --model <id> before starting Leaf`,
+      provider === 'custom'
+        ? `Custom API provider "custom" requires an explicit --model <model-id>. ${customApiSetupHint(platform)}`
+        : `Custom API provider "${provider}" requires an explicit --model <model-id>; re-run with --model <id> before starting Leaf`,
     );
   }
   if (!probePiAiAvailable(env)) {

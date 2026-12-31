@@ -3,6 +3,7 @@ import {
   SETUP_PROVIDER_OPTIONS_HELP,
   apiKeyPipe,
   cliDispatchBlockReason,
+  customApiSetupHint,
   defaultModelForApiProviderKind,
   isCliRuntimeConfirmedInPolicy,
   nonEmpty,
@@ -29,7 +30,7 @@ export function evaluateApiRootRuntime(params: {
   readonly localFailure: { detail: string; fix: string } | undefined;
   readonly loopbackFailuresByProvider: ReadonlyMap<RealApiProviderKind, { detail: string; fix: string }>;
   readonly hasUsableConfiguredModel: boolean;
-  readonly piAiAvailable: boolean;
+  readonly runtimeFailures: readonly { detail: string; fix: string }[];
 }): { readonly issues: string[]; readonly fixes: string[] } {
   const {
     settingsData,
@@ -44,7 +45,7 @@ export function evaluateApiRootRuntime(params: {
     localFailure,
     loopbackFailuresByProvider,
     hasUsableConfiguredModel,
-    piAiAvailable,
+    runtimeFailures,
   } = params;
 
   const rawProviderKind = (
@@ -134,9 +135,7 @@ export function evaluateApiRootRuntime(params: {
       apiIssues.push(
         'Configured rootRuntime "api" (provider "custom") requires an explicit base URL (--base-url)',
       );
-      apiFixes.push(
-        `Re-run \`${apiKeyPipe(platform)} leaf setup --runtime api --provider custom --base-url <url> --model <model-id> --api-key-stdin\` (or pass \`--api-key-env <ENV_VAR>\`)`,
-      );
+      apiFixes.push(customApiSetupHint(platform));
     }
     const defaultModel = defaultModelForApiProviderKind(effectiveApiProvider, resolvedCustomBaseUrl);
     const fileModel = nonEmpty(fileData.byKind.get(effectiveApiProvider)?.model);
@@ -145,18 +144,15 @@ export function evaluateApiRootRuntime(params: {
         `Configured rootRuntime "api" (provider "${effectiveApiProvider}") requires an explicit model name (--model)`,
       );
       apiFixes.push(
-        `Re-run \`leaf setup --runtime api --provider ${effectiveApiProvider} --model <model-id>\` (or set a default model in Console Settings)`,
+        effectiveApiProvider === 'custom' ? customApiSetupHint(platform)
+          : `Re-run \`leaf setup --runtime api --provider ${effectiveApiProvider} --model <model-id>\` (or set a default model in Console Settings)`,
       );
     }
   }
 
-  if (!piAiAvailable) {
-    apiIssues.push(
-      'Configured rootRuntime "api" requires optional package "@earendil-works/pi-ai", which is not installed',
-    );
-    apiFixes.push(
-      'Install @earendil-works/pi-ai (`npm install @earendil-works/pi-ai`) or set LEAF_PI_AI_PATH, or switch to a local coding CLI via `leaf setup --runtime auto`',
-    );
+  for (const failure of runtimeFailures) {
+    apiIssues.push(failure.detail);
+    apiFixes.push(failure.fix);
   }
 
   return { issues: apiIssues, fixes: apiFixes };

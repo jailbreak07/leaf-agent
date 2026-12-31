@@ -306,6 +306,7 @@ export function prepareTurnRecords(
       }
     }
     if (willRetry && ownerProgress?.hasOwnerInput) assistantMeta.ownerReplyState = ownerProgress.state;
+    if (delivery.plainTextReply) assistantMeta.rootPlainTextFallback = true;
     if (zeroDeliveryDecision.triggered) {
       assistantMeta.zeroDeliveryGuard = true;
       if (zeroDeliveryDecision.reason) assistantMeta.zeroDeliveryReason = zeroDeliveryDecision.reason;

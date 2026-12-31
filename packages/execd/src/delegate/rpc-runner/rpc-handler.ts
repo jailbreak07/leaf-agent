@@ -27,7 +27,7 @@ import type { AdmissionLease } from "../../admission/psi-cgroup.ts";
 import type { WorkerCapabilityProxy } from "../../capability/ctx-proxy.ts";
 import { isExistingUnixSocket } from "../../capability/proxy-socket-perms.ts";
 import { parseExecutionLeaseFromEnv, prepareWorkerProxySandboxPolicy } from "../../capability/worker-proxy-policy.ts";
-import { ensureAccessibleChildTmpEnv, SandboxUnavailableError, sanitizeSandboxChildEnv, type SandboxPolicy } from "../../sandbox/driver.ts";
+import { createSandboxDriver, ensureAccessibleChildTmpEnv, SandboxUnavailableError, sanitizeSandboxChildEnv, type SandboxPolicy } from "../../sandbox/driver.ts";
 import { prepareWorktreePorts, type WorktreePorts } from "../../sandbox/port-lease.ts";
 import { prepareAllowedRwBinds } from "../../tools/file-tools.ts";
 import { isWithinWriteScope, WriteScopeViolationError } from "../../worktree/driver.ts";
@@ -302,8 +302,13 @@ export async function runExecdDelegate(ctx: RunExecdDelegateContext): Promise<De
 		const adapter = ctx.delegateAdapter ?? createDelegateAdapter(ctx.env);
 		const ownsAdapter = !ctx.delegateAdapter;
 		const isReadOnly = !hasWritableScope(writeScope) || params.sandboxMode === "read_only";
+		// Pi has no native workspace sandbox. A restricted turn must not inherit
+		// a full-access sibling's local driver, even on a shared daemon.
+		const sandbox = params.controlledPi && ctx.sandbox.mode !== "strict" &&
+			(isReadOnly || params.sandboxMode === "workspace_write")
+			? createSandboxDriver({ mode: "strict", env: ctx.env }) : ctx.sandbox;
 		const preparedProxy = await prepareWorkerProxySandboxPolicy({
-			worktreeRoot: realWorktreeRoot, cwd: realWorkDir, writeScope, sandbox: ctx.sandbox,
+			worktreeRoot: realWorktreeRoot, cwd: realWorkDir, writeScope, sandbox,
 			sandboxPolicy: {
 				...(params.sandboxPolicy ?? {}), rwBinds: prepareAllowedRwBinds(params.sandboxPolicy?.rwBinds, isReadOnly), denyRead: mergedDenyRead,
 				...(upstreamProxyUrl ? { upstreamProxyUrl } : {}), ...(noProxy !== undefined ? { noProxy } : {}),
@@ -358,7 +363,7 @@ export async function runExecdDelegate(ctx: RunExecdDelegateContext): Promise<De
 				vars: params.vars, extraArgs: params.extraArgs, customSpec: params.customSpec, env: childEnv,
 				delegateAuthEnv: params.delegateAuthEnv, timeoutMs: params.timeoutMs, stalledToolTimeoutMs: params.stalledToolTimeoutMs, killGraceMs: params.killGraceMs,
 				signal: controller.signal, artifactPaths: params.artifactPaths,
-				sandbox: { driver: ctx.sandbox, policy: preparedProxy.policy },
+				sandbox: { driver: sandbox, policy: preparedProxy.policy },
 				onEvent: (event) => {
 					if (event.type === "session_ready") void detachAdmissionSlotOnce();
 					ctx.onEvent?.(event);
