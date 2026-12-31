@@ -10,7 +10,7 @@ import {
   readTraceBlobAsync,
 } from '../cas-ro.ts';
 import { TRACE_TEXT_REF, type TurnContextManifest } from '../turn-context.ts';
-import { listTraceAnnotations, type TraceTurn, type TraceTurnHeader } from './turns.ts';
+import { listTraceAnnotations, traceDeliveries, type TraceTurn, type TraceTurnHeader } from './turns.ts';
 
 export class TraceUnavailableError extends Error {
   constructor() { super('Trace data missing or corrupt'); }
@@ -66,14 +66,7 @@ async function buildOversizedTracePlaceholder(
   });
 }
 
-/** Resolve the session's original CLI request before attaching inherited data
- * to a resume request. Session metadata gives us a direct indexed lookup, so a
- * long-running session does not lose its root after an arbitrary row window. */
-async function findCliSessionAnchor(
-  db: DatabaseSync,
-  tracesDir: string,
-  header: TraceTurnHeader,
-): Promise<TraceManifestAnchor | null> {
+function cliSessionRows(db: DatabaseSync, header: TraceTurnHeader) {
   const sessionRow = db.prepare(`SELECT
       json_extract(meta,'$.agySessionId') AS agySessionId,
       json_extract(meta,'$.externalSessionId') AS externalSessionId,
@@ -86,10 +79,10 @@ async function findCliSessionAnchor(
   ].filter((value): value is string => typeof value === 'string' && value.trim().length > 0))];
   const rows = sessionIds.length > 0
     ? db.prepare(`SELECT id, turn_id AS turnId, created_at AS createdAt,
-        json_extract(meta,'$.contextManifestCasSha256') AS sha
+        json_extract(meta,'$.contextManifestCasSha256') AS sha, json_extract(meta,'$.contextSummary.issueIds') AS issues
       FROM messages_meta
-      WHERE actor_id = ? AND role = 'assistant' AND created_at <= ? AND id <> ?
-        AND instr(meta, '"contextManifestCasSha256"') > 0
+      WHERE actor_id = ? AND role = 'assistant' AND (created_at, rowid) < (?, (SELECT rowid FROM messages_meta WHERE id = ?))
+        AND json_valid(meta) AND instr(meta, '"contextManifestCasSha256"') > 0
         AND (
           json_extract(meta,'$.agySessionId') IN (${sessionIds.map(() => '?').join(',')}) OR
           json_extract(meta,'$.externalSessionId') IN (${sessionIds.map(() => '?').join(',')}) OR
@@ -97,55 +90,16 @@ async function findCliSessionAnchor(
         )
       ORDER BY created_at ASC, rowid ASC`).all(
         header.actorId, header.createdAt, header.messageId, ...sessionIds, ...sessionIds, ...sessionIds,
-      ) as Array<{ id: string; turnId: string | null; createdAt: number; sha: string | null; }>
+      ) as Array<{ id: string; turnId: string | null; createdAt: number; sha: string | null; issues: string | null; }>
     : db.prepare(`SELECT id, turn_id AS turnId, created_at AS createdAt,
-        json_extract(meta,'$.contextManifestCasSha256') AS sha
+        json_extract(meta,'$.contextManifestCasSha256') AS sha, json_extract(meta,'$.contextSummary.issueIds') AS issues
       FROM messages_meta
-      WHERE actor_id = ? AND role = 'assistant' AND created_at <= ?
-        AND id <> ? AND instr(meta, '"contextManifestCasSha256"') > 0
+      WHERE actor_id = ? AND role = 'assistant' AND (created_at, rowid) < (?, (SELECT rowid FROM messages_meta WHERE id = ?))
+        AND json_valid(meta) AND instr(meta, '"contextManifestCasSha256"') > 0
       ORDER BY created_at DESC, rowid DESC LIMIT 24`).all(header.actorId, header.createdAt, header.messageId) as Array<{
-        id: string; turnId: string | null; createdAt: number; sha: string | null;
+        id: string; turnId: string | null; createdAt: number; sha: string | null; issues: string | null;
       }>;
-  for (const row of rows) {
-    if (!isValidTraceSha256(String(row.sha ?? ''))) continue;
-    try {
-      const refs = db.prepare('SELECT sha256 FROM trace_context_refs WHERE message_id=?').all(String(row.id));
-      const allowed = new Set(refs.map((ref) => String(ref.sha256)));
-      if (!allowed.has(String(row.sha))) continue;
-      const read = async (sha: string): Promise<string> => {
-        if (!isValidTraceSha256(sha) || !allowed.has(sha)) throw new TraceUnavailableError();
-        const body = await readTraceBlobAsync(tracesDir, sha);
-        if (!body || createHash('sha256').update(body).digest('hex') !== sha) throw new TraceUnavailableError();
-        return body.toString('utf8');
-      };
-      const raw = await read(String(row.sha));
-      const text = new Map<string, string>();
-      for (const sha of allowed) {
-        if (sha === row.sha) continue;
-        try {
-          text.set(sha, await read(sha));
-        } catch (err) {
-          if (isTraceBlobTooLargeError(err)) {
-            text.set(sha, await buildOversizedTracePlaceholder(db, tracesDir, sha));
-          }
-          /* otherwise candidate may be reclaimed */
-        }
-      }
-      const manifest = JSON.parse(raw, (_key, value) => {
-        if (typeof value !== 'string' || !value.startsWith(TRACE_TEXT_REF)) return value;
-        return value.slice(TRACE_TEXT_REF.length).split('.').map((id) => text.get(id) ?? '').join('');
-      }) as TurnContextManifest;
-      const request = manifest?.requests?.find((item) => item.mode === 'cli' && item.kind === 'main' &&
-        (Boolean(item.systemPrompt) || Boolean(item.memories?.block)));
-      if (request) return {
-        messageId: String(row.id), turnId: String(row.turnId ?? row.id), createdAt: Number(row.createdAt), manifest,
-      };
-    } catch {
-      // A single reclaimed or malformed historical row must not hide later
-      // valid anchors or make the trace endpoint fail.
-    }
-  }
-  return null;
+  return { rows, matched: sessionIds.length > 0 };
 }
 
 function attachInheritedPrefix(
@@ -188,22 +142,9 @@ function attachInheritedPrefix(
 
 /** Verify membership and content before decoding. References are one level
  * deep, so even a tool returning a literal marker cannot read a second blob. */
-export async function readTraceTurn(db: DatabaseSync, tracesDir: string, header: TraceTurnHeader): Promise<TraceTurn> {
-  const annotations = listTraceAnnotations(db, { messageId: header.messageId });
-  const reclaimed = (): TraceTurn => ({
-    ...header,
-    detailsReclaimed: true,
-    manifest: { version: 1, requests: [] },
-    annotations,
-  });
-  if (header.detailsReclaimed) return reclaimed();
-  const refs = db.prepare('SELECT sha256 FROM trace_context_refs WHERE message_id=?').all(header.messageId);
-  // The timeline and detail reads can straddle a committed quota sweep.
-  if (!refs.length && db.prepare(`SELECT 1 FROM messages_meta WHERE id = ? AND json_valid(meta)
-      AND json_extract(meta, '$.detailsReclaimed') = 1
-      AND json_extract(meta, '$.contextManifestCasSha256') = ?`).get(header.messageId, header.contextManifestCasSha256)) {
-    return reclaimed();
-  }
+async function readManifest(
+  db: DatabaseSync, tracesDir: string, manifestSha: string, refs: Array<Record<string, unknown>>,
+): Promise<TurnContextManifest> {
   const allowed = new Set(refs.map(r => r.sha256));
   async function load(sha: string, opts?: { allowOversizedPlaceholder?: boolean }): Promise<string> {
     if (!isValidTraceSha256(sha) || !allowed.has(sha)) throw new TraceUnavailableError();
@@ -222,34 +163,125 @@ export async function readTraceTurn(db: DatabaseSync, tracesDir: string, header:
     if (createHash('sha256').update(body).digest('hex') !== sha) throw new TraceUnavailableError();
     return body.toString('utf8');
   }
+  const raw = await load(manifestSha);
+  const text = new Map<string, string>();
+  const ids = [...allowed].filter((id): id is string => typeof id === 'string' && id !== manifestSha);
+  for (let i = 0; i < ids.length; i += 8) {
+    await Promise.all(ids.slice(i, i + 8).map(async id => text.set(id, await load(id, { allowOversizedPlaceholder: true }))));
+  }
+  let manifest: TurnContextManifest;
   try {
-    const raw = await load(header.contextManifestCasSha256);
-    const text = new Map<string, string>();
-    const ids = [...allowed].filter((id): id is string => typeof id === 'string' && id !== header.contextManifestCasSha256);
-    for (let i = 0; i < ids.length; i += 8) {
-      await Promise.all(ids.slice(i, i + 8).map(async id => text.set(id, await load(id, { allowOversizedPlaceholder: true }))));
+    manifest = JSON.parse(raw, (_key, v) => {
+      if (typeof v !== 'string' || !v.startsWith(TRACE_TEXT_REF)) return v;
+      return v.slice(TRACE_TEXT_REF.length).split('.').map(id => {
+        if (!text.has(id)) throw new TraceUnavailableError();
+        return text.get(id);
+      }).join('');
+    }) as TurnContextManifest;
+  } catch (error) {
+    if (error instanceof TraceUnavailableError) throw error;
+    throw new TraceUnavailableError();
+  }
+  if (manifest?.version !== 1 || !Array.isArray(manifest.requests)) throw new TraceUnavailableError();
+  return manifest;
+}
+
+interface TraceReadOptions {
+  issueId?: string;
+  /** Bulk reads must not expand the same history once per turn. */
+  history?: 'full' | 'none' | ReadonlySet<string>;
+}
+
+async function attachCliSession(db: DatabaseSync, tracesDir: string, turn: TraceTurn, options: TraceReadOptions) {
+  const { rows, matched } = cliSessionRows(db, turn);
+  const history = matched ? options.history ?? 'full' : 'none';
+  const prior: NonNullable<TraceTurn['sessionHistory']> = [];
+  const ids: string[] = [];
+  let anchor: TraceManifestAnchor | undefined;
+  for (const row of rows) {
+    // Without reliable session metadata only the legacy system fallback is
+    // available. Never infer a conversation from proximity in the actor log.
+    if (options.issueId) {
+      const issues: unknown = row.issues?.startsWith?.('[') ? JSON.parse(row.issues) : [];
+      if (!Array.isArray(issues) || issues.length !== 1 || issues[0] !== options.issueId) {
+        turn.sessionIncomplete = true;
+        continue;
+      }
     }
-    let manifest: TurnContextManifest;
+    if (typeof history !== 'string') {
+      if (history.has(row.id)) ids.push(row.id);
+      else turn.sessionIncomplete = true;
+    }
+    if (history !== 'full' && anchor) continue;
     try {
-      manifest = JSON.parse(raw, (_key, v) => {
-        if (typeof v !== 'string' || !v.startsWith(TRACE_TEXT_REF)) return v;
-        return v.slice(TRACE_TEXT_REF.length).split('.').map(id => {
-          if (!text.has(id)) throw new TraceUnavailableError();
-          return text.get(id);
-        }).join('');
-      }) as TurnContextManifest;
-    } catch (error) {
-      if (error instanceof TraceUnavailableError) throw error;
-      throw new TraceUnavailableError();
+      if (!row.sha) throw new TraceUnavailableError();
+      const refs = db.prepare('SELECT sha256 FROM trace_context_refs WHERE message_id=?').all(row.id);
+      const manifest = await readManifest(db, tracesDir, row.sha, refs);
+      const requests = manifest.requests.filter(req => req.mode === 'cli');
+      if (!anchor && requests.some(req => req.kind === 'main' && (req.systemPrompt || req.memories?.block))) {
+        anchor = { messageId: row.id, turnId: row.turnId ?? row.id, createdAt: row.createdAt, manifest };
+      }
+      if (history === 'full' && requests.length) {
+        prior.push({ messageId: row.id, requests: requests.map(req => ({
+          at: req.at, historyAndTools: { messages: req.historyAndTools.messages }, steps: req.steps, response: req.response,
+        })) });
+      }
+    } catch {
+      // A single reclaimed or corrupt row must not hide later exchanges.
+      turn.sessionIncomplete = true;
     }
-    if (manifest?.version !== 1 || !Array.isArray(manifest.requests)) throw new TraceUnavailableError();
-    const needsAnchor = manifest.requests.some((request) => request.mode === 'cli' && request.kind === 'resume' &&
-      (!request.systemPrompt || (!request.memories?.block && request.memories?.included.length === 0)));
-    if (needsAnchor) {
-      const anchor = await findCliSessionAnchor(db, tracesDir, header);
-      if (anchor) manifest = attachInheritedPrefix(manifest, anchor);
+  }
+  if (anchor) turn.manifest = attachInheritedPrefix(turn.manifest, anchor);
+  if (prior.length) turn.sessionHistory = prior;
+  if (ids.length) turn.sessionMessageIds = ids;
+  if (!matched || !anchor) turn.sessionIncomplete = true;
+}
+
+export async function readTraceTurn(
+  db: DatabaseSync, tracesDir: string, header: TraceTurnHeader, options: TraceReadOptions = {},
+): Promise<TraceTurn> {
+  const deliveries = traceDeliveries(db, header, options.issueId);
+  const base: TraceTurnHeader & Pick<TraceTurn, 'deliveries' | 'previousMessageId'> = { ...header };
+  if (deliveries) base.deliveries = deliveries;
+  if (!options.history || options.history === 'full') {
+    // A deep link may lie outside page one. Never compare it with the newest
+    // visible row or an intervening worker, even at equal timestamps.
+    const previous = db.prepare(`SELECT id FROM messages_meta m
+      WHERE actor_id = ? AND role = 'assistant' AND COALESCE(turn_id,id) <> ?
+        AND (created_at,rowid) < (?,(SELECT rowid FROM messages_meta WHERE id=?))
+        AND instr(meta, '"contextManifestCasSha256"') > 0 AND json_valid(meta)
+        AND json_type(meta, '$.contextManifestCasSha256') = 'text'
+        AND (json_extract(meta, '$.detailsReclaimed') = 1 OR EXISTS (
+          SELECT 1 FROM trace_context_refs r WHERE r.message_id=m.id
+            AND r.sha256=json_extract(m.meta,'$.contextManifestCasSha256')))
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(meta,'$.contextSummary.issueIds') j WHERE j.value=?))
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(
+      header.actorId, header.turnId, header.createdAt, header.messageId, options.issueId ?? null, options.issueId ?? null,
+    );
+    if (typeof previous?.id === 'string') base.previousMessageId = previous.id;
+  }
+  const annotations = listTraceAnnotations(db, { messageId: header.messageId });
+  const reclaimed = (): TraceTurn => ({
+    ...base,
+    detailsReclaimed: true,
+    manifest: { version: 1, requests: [] },
+    annotations,
+  });
+  if (header.detailsReclaimed) return reclaimed();
+  const refs = db.prepare('SELECT sha256 FROM trace_context_refs WHERE message_id=?').all(header.messageId);
+  // The timeline and detail reads can straddle a committed quota sweep.
+  if (!refs.length && db.prepare(`SELECT 1 FROM messages_meta WHERE id = ? AND json_valid(meta)
+      AND json_extract(meta, '$.detailsReclaimed') = 1
+      AND json_extract(meta, '$.contextManifestCasSha256') = ?`).get(header.messageId, header.contextManifestCasSha256)) {
+    return reclaimed();
+  }
+  try {
+    const manifest = await readManifest(db, tracesDir, header.contextManifestCasSha256, refs);
+    const turn: TraceTurn = { ...base, manifest, annotations };
+    if (manifest.requests.some(req => req.mode === 'cli' && req.kind === 'resume')) {
+      await attachCliSession(db, tracesDir, turn, options);
     }
-    return { ...header, manifest, annotations };
+    return turn;
   } catch (error) {
     if (!(error instanceof TraceDetailsReclaimedError)) throw error;
     // A retained assistant summary is still useful after the diagnostic CAS

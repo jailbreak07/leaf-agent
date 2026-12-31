@@ -118,11 +118,11 @@ function traceHref(message: Pick<WireMessage, "id" | "issueId">, trace: TurnTrac
 		if (messageId) params.set("messageId", messageId);
 		else params.set("turn", rawId.replace(/^(?:turn:){2,}/, "turn:"));
 	}
-	if (!params.has("turn") && !params.has("messageId")) {
-		params.set("messageId", message.id);
-		if (actorId) params.set("actor", actorId);
-		if (message.issueId) params.set("issue", message.issueId);
-	}
+	// A single turn may have several assistant rows. Prefer the clicked row
+	// (including an inbox-backed delivery) and retain the turn as a fallback.
+	if (!params.has("messageId")) params.set("messageId", message.id);
+	if (actorId) params.set("actor", actorId);
+	if (message.issueId) params.set("issue", message.issueId);
 	return resolveApiUrl(`/traces?${params.toString()}`);
 }
 

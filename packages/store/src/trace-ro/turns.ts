@@ -57,6 +57,16 @@ export interface TraceTurnHeader extends TraceSummary {
 export interface TraceTurn extends TraceTurnHeader {
   manifest: TurnContextManifest;
   annotations: TraceAnnotation[];
+  /** Reconstructed CLI context, separate from measured request bodies. Static
+   * exports use references into their own page to avoid copying whole sessions. */
+  sessionHistory?: Array<{
+    messageId: string;
+    requests: Array<Pick<TurnContextManifest['requests'][number], 'at' | 'historyAndTools' | 'steps' | 'response'>>;
+  }>;
+  sessionMessageIds?: string[];
+  sessionIncomplete?: boolean;
+  previousMessageId?: string;
+  deliveries?: Array<{ seq: number; kind: string; text: string; createdAt: number }>;
 }
 
 export interface TraceTurnPage {
@@ -109,6 +119,7 @@ function traceMessageForTurn(
   turnId: string,
   actorId?: string,
   issueId?: string,
+  postedAt?: number,
 ): string | null {
   const conditions = [
     `m.role = 'assistant' AND instr(m.meta, '"contextManifestCasSha256"') > 0
@@ -125,7 +136,11 @@ function traceMessageForTurn(
     conditions.push(`EXISTS (SELECT 1 FROM json_each(m.meta,'$.contextSummary.issueIds') j WHERE j.value=?)`);
     args.push(issueId);
   }
-  const row = db.prepare(`SELECT m.id FROM messages_meta m WHERE ${conditions.join(' AND ')} ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`).get(...args) as { id?: string } | undefined;
+  // A tool can post before its request is sealed. For multiple attachments
+  // prefer the first boundary at or after the post, then the last boundary.
+  const order = postedAt === undefined ? '' : 'CASE WHEN m.created_at >= ? THEN m.created_at END IS NULL, CASE WHEN m.created_at >= ? THEN m.created_at END,';
+  if (postedAt !== undefined) args.push(postedAt, postedAt);
+  const row = db.prepare(`SELECT m.id FROM messages_meta m WHERE ${conditions.join(' AND ')} ORDER BY ${order} m.created_at DESC, m.rowid DESC LIMIT 1`).get(...args) as { id?: string } | undefined;
   return typeof row?.id === 'string' ? row.id : null;
 }
 
@@ -136,13 +151,13 @@ export function resolveTraceMessageId(db: DatabaseSync, rawId: string, actorId?:
   if (typeof direct?.id === 'string') return direct.id;
   const ref = parseInboxReference(normalized);
   if (!ref) return null;
-  const inbox = db.prepare(`SELECT target_actor_id, sender_id, payload FROM inbox WHERE seq = ?`).get(ref.seq) as {
-    target_actor_id?: string; sender_id?: string; payload?: string;
+  const inbox = db.prepare(`SELECT target_actor_id, sender_id, payload, created_at FROM inbox WHERE seq = ?`).get(ref.seq) as {
+    target_actor_id?: string; sender_id?: string; payload?: string; created_at?: number;
   } | undefined;
-  if (!inbox || inbox.target_actor_id !== 'user' || (ref.actorId && ref.actorId !== inbox.sender_id)) return null;
+  if (!inbox || inbox.target_actor_id !== 'user' || (actorId && actorId !== inbox.sender_id) || (ref.actorId && ref.actorId !== inbox.sender_id)) return null;
   const payload = safeParseJson<Record<string, unknown>>(typeof inbox.payload === 'string' ? inbox.payload : null, {});
   const payloadTurn = [payload.turnId, payload.turn_id].find((value): value is string => typeof value === 'string' && Boolean(value.trim()));
-  const byPayload = payloadTurn ? traceMessageForTurn(db, payloadTurn.trim(), actorId ?? inbox.sender_id, issueId) : null;
+  const byPayload = payloadTurn ? traceMessageForTurn(db, payloadTurn.trim(), actorId ?? inbox.sender_id, issueId, inbox.created_at) : null;
   if (byPayload) return byPayload;
   try {
     const attempt = db.prepare(`SELECT a.turn_id, a.actor_id FROM turn_attempt_inbox l JOIN turn_attempts a
@@ -152,6 +167,26 @@ export function resolveTraceMessageId(db: DatabaseSync, rawId: string, actorId?:
   } catch {
     return null;
   }
+}
+
+/** Read actual owner-facing deliveries. A command string alone does not
+ * establish whether a post succeeded or what a file-backed post contained. */
+export function traceDeliveries(db: DatabaseSync, header: TraceTurnHeader, issueId?: string): TraceTurn['deliveries'] {
+  const rows = db.prepare(`SELECT seq, kind, ref_id, payload, created_at FROM inbox
+    WHERE sender_id = ? AND target_actor_id = 'user' AND kind IN ('message','report','issue_say')
+      AND json_valid(payload) AND COALESCE(json_extract(payload,'$.turnId'),json_extract(payload,'$.turn_id')) = ?
+    ORDER BY created_at, seq`).all(header.actorId, header.turnId);
+  const deliveries: NonNullable<TraceTurn['deliveries']> = [];
+  for (const row of rows) {
+    const payload = safeParseJson<Record<string, unknown>>(String(row.payload), {});
+    const bindings = [row.ref_id, payload.issueId, payload.issue, ...(Array.isArray(payload.issueIds) ? payload.issueIds : [])]
+      .filter((v): v is string => typeof v === 'string' && /^I\d+$/.test(v));
+    if (issueId && (!bindings.length || bindings.some(id => id !== issueId))) continue;
+    const text = [payload.text, payload.body, payload.message].find((v): v is string => typeof v === 'string' && !!v.trim());
+    if (!text || traceMessageForTurn(db, header.turnId, header.actorId, undefined, Number(row.created_at)) !== header.messageId) continue;
+    deliveries.push({ seq: Number(row.seq), kind: String(row.kind), text, createdAt: Number(row.created_at) });
+  }
+  return deliveries.length ? deliveries : undefined;
 }
 
 export function listTraceAnnotations(db: DatabaseSync, filter: TraceFilter = {}): TraceAnnotation[] {
