@@ -61,6 +61,13 @@ describe("& onboarding project cwd quick paths, step 1/2 layout, and keyless WSL
 
 		const wsInput = container.querySelector<HTMLInputElement>("[data-workspace-input]")!;
 		expect(wsInput.value).toBe("/home/dev/projects/demo-app");
+		expect(wsInput).not.toBeVisible();
+		wsInput.scrollIntoView = vi.fn();
+		const advanced = container.querySelector<HTMLButtonElement>("[data-onboarding-advanced]")!;
+		await user.click(advanced);
+		expect(wsInput).toBeVisible();
+		expect(wsInput.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+		expect(advanced).toHaveFocus();
 
 		// Expand quick paths and verify both options exist and switch cleanly
 		await user.click(container.querySelector<HTMLButtonElement>("[data-workspace-quick-paths]")!);

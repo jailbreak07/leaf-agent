@@ -3,18 +3,23 @@ import { redactSecretLike } from "@/data/desktop/secrets.ts";
 import { workspacePathPlaceholder } from "@/data/desktop/workspace-path.ts";
 import { Button, Icon, Notice, StatusDot } from "@/ui/desktop/primitives.tsx";
 
-import { cliReady, type ColdStartOnboardingWizardProps } from "./onboarding-model.ts";
+import type { ColdStartOnboardingWizardProps } from "./onboarding-model.ts";
 import { useOnboardingState } from "./use-onboarding-state.ts";
 import { useCliActions } from "./use-cli-actions.tsx";
 import { useOnboardingLaunch } from "./use-onboarding-launch.ts";
 import { LocalEngines } from "./LocalEngines.tsx";
 import { CustomApiSettings } from "./CustomApiSettings.tsx";
-import { lazy, Suspense, useId, useLayoutEffect, useState } from "react";
-import { ChevronDown, CircleCheck, SlidersHorizontal } from "lucide-react";
+import { lazy, Suspense, useId, useLayoutEffect, useRef, useState } from "react";
+import { ChevronRight, CircleCheck, SlidersHorizontal } from "lucide-react";
 import ChannelPairingPanel from "../FeishuPairingPanel.tsx";
 
 const HistoryImport = lazy(async () => ({ default: (await import("./CliHistoryImportCard.tsx")).CliHistoryImportCard }));
 export const READY_TITLE = "已就绪，直接开始对话";
+
+function AdvancedChevron() {
+	return <ChevronRight size={16} strokeWidth={1.5} aria-hidden="true"
+		className="ml-auto shrink-0 transition-transform duration-150 group-aria-expanded:[transform:rotate(90deg)]! motion-reduce:transition-none" />;
+}
 
 export function ColdStartOnboardingWizard(props: ColdStartOnboardingWizardProps & { onReadyChange?: (ready: boolean) => void }) {
 	const state = useOnboardingState(props);
@@ -32,10 +37,11 @@ export function ColdStartOnboardingWizard(props: ColdStartOnboardingWizardProps 
 		canLaunch,
 	} = actions;
 	const [expanded, setExpanded] = useState(false);
+	const workspaceInputRef = useRef<HTMLInputElement>(null);
 	const [channelsExpanded, setChannelsExpanded] = useState(false);
 	const advancedId = useId(), connectionId = useId(), channelsId = useId();
 	const primary = state.primaryCliEntry;
-	const ready = mode === "local_tools" && !!primary && canLaunch && cliReady(primary, state.getCliLiveState(primary.id).liveResult);
+	const ready = mode === "local_tools" && !!primary && canLaunch && state.readyCliIds.has(primary.id);
 	const hasBoundWorkspace = Boolean(
 		props.initialWorkspaceDir?.trim() ||
 		state.onboardingStatus?.workspaceDir?.trim() ||
@@ -50,13 +56,16 @@ export function ColdStartOnboardingWizard(props: ColdStartOnboardingWizardProps 
 	const workspaceOpen = expanded || workspaceSelectionRequired || !effectiveWorkspaceValid;
 	const { onReadyChange } = props;
 	useLayoutEffect(() => { onReadyChange?.(ready); }, [onReadyChange, ready]);
+	useLayoutEffect(() => {
+		if (embeddedInDialog && expanded) workspaceInputRef.current?.scrollIntoView?.({ block: "nearest" });
+	}, [embeddedInDialog, expanded]);
 	const disclosure = (
-		<button type="button" className="ldk-advanced-toggle" data-onboarding-advanced=""
+		<button type="button" className="ldk-advanced-toggle group" data-onboarding-advanced=""
 			aria-controls={ready ? `${connectionId} ${advancedId}` : advancedId} aria-expanded={open} disabled={!effectiveWorkspaceValid}
 			onClick={() => setExpanded(!open)}>
 			<SlidersHorizontal size={16} strokeWidth={1.5} aria-hidden="true" />
 			高级运行环境与目录设置
-			<ChevronDown className="ml-auto" size={16} strokeWidth={1.5} aria-hidden="true" />
+			<AdvancedChevron />
 		</button>
 	);
 	return (
@@ -84,7 +93,7 @@ export function ColdStartOnboardingWizard(props: ColdStartOnboardingWizardProps 
 			) : null}
 
 			{/* Keep the QR in view if the history list above it finishes loading after the click. */}
-			<div ref={onboardScrollRef} className="ldk-onboard-card ldk-onboard-scroll [&:has([data-pairing-pending])>:not([data-onboarding-channels])]:[overflow-anchor:none]">
+			<div ref={onboardScrollRef} className="ldk-onboard-card ldk-onboard-scroll pb-8! [&:has([data-pairing-pending])>:not([data-onboarding-channels])]:[overflow-anchor:none]">
 				{ready && !open && (
 					<div data-ready-engine={primary.id} className="flex items-center gap-2 text-meta font-medium text-ink">
 						<CircleCheck className="text-live-ink" size={18} strokeWidth={1.5} aria-hidden="true" />
@@ -294,9 +303,10 @@ export function ColdStartOnboardingWizard(props: ColdStartOnboardingWizardProps 
 							)}
 						</div>
 						<input
+							ref={workspaceInputRef}
 							id={workspaceInputId}
 							type="text"
-							className="ldk-input ldk-workspace-input"
+							className="ldk-input ldk-workspace-input scroll-mb-8"
 							data-workspace-input=""
 							value={workspaceDir}
 							disabled={verifying}
@@ -347,14 +357,14 @@ export function ColdStartOnboardingWizard(props: ColdStartOnboardingWizardProps 
 				{canLaunch && <div data-onboarding-step="4" data-onboarding-channels="" className="ldk-step-block">
 					<button
 						type="button"
-						className="ldk-advanced-toggle"
+						className="ldk-advanced-toggle group"
 						data-onboarding-channels-toggle=""
 						aria-controls={channelsId}
 						aria-expanded={channelsExpanded}
 						onClick={() => setChannelsExpanded((v) => !v)}
 					>
 						<span>连接飞书或钉钉（可选，支持手机远程发任务）</span>
-						<ChevronDown className="ml-auto" size={16} strokeWidth={1.5} aria-hidden="true" />
+						<AdvancedChevron />
 					</button>
 					{channelsExpanded ? (
 						<div id={channelsId} data-onboarding-channels-body="" className="flex flex-col gap-2">
@@ -365,7 +375,7 @@ export function ColdStartOnboardingWizard(props: ColdStartOnboardingWizardProps 
 				</div>}
 			</div>
 
-			<footer className="ldk-onboard-foot" data-onboarding-step="3">
+			<footer className="ldk-onboard-foot border-t border-rule" data-onboarding-step="3">
 				<div className="ldk-wizard-foot-actions">
 					{embeddedInDialog && onDismiss ? (
 						<Button variant="ghost" onClick={handleDismiss} ariaLabel="稍后再配置">

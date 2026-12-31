@@ -90,7 +90,9 @@ export function useOnboardingState({
 	const [onboardingStatus, setOnboardingStatus] = useState<ExtendedOnboardingStatus | undefined>(syncInitialStatus);
 	const [resolvedSettings, setResolvedSettings] = useState<Record<string, unknown> | undefined>(syncInitialSettings);
 	const [initialSettingsReady, setInitialSettingsReady] = useState(!(initialSettings instanceof Promise));
-	const [loginPanel, setLoginPanel] = useState<string | null>(null);
+	// Until the first toggle, show the sole signed-out CLI's guide automatically.
+	// An explicit null keeps that guide closed even when there is only one tool.
+	const [loginPanelChoice, setLoginPanel] = useState<string | null>();
 	const [cliChoices, setCliChoices] = useState<ReadonlyMap<string, boolean>>(new Map());
 	const [extrasExpanded, setExtrasExpanded] = useState(false);
 	const [guideCopyState, setGuideCopyState] = useState<{ cliId: string; status: "copied" | "failed" } | null>(null);
@@ -471,11 +473,12 @@ export function useOnboardingState({
 		return statusSavedLocalModel;
 	}, [savedClis, savedLocalModel, statusSavedLocalModel, onboardingStatus]);
 
-	const probingAuthIds = new Set(interactiveCodingClis.filter(cli => {
-		const probe = cliProbes[cli.id];
-		return probe?.loading && !cliReady(cli, probe.result);
-	}).map(cli => cli.id));
-	const keyboardChoices = interactivePrimaryChoices.filter(c => !probingAuthIds.has(c.id));
+	const readyCliIds = new Set(interactiveCodingClis
+		.filter(cli => cliReady(cli, cliProbes[cli.id]?.result ?? null)).map(cli => cli.id));
+	const probingAuthIds = new Set(interactiveCodingClis
+		.filter(cli => cliProbes[cli.id]?.loading && !readyCliIds.has(cli.id)).map(cli => cli.id));
+	// Arrow keys move between radio options. Login and manual probe actions use Tab.
+	const keyboardChoices = interactivePrimaryChoices.filter(c => c.kind === "local_model" || readyCliIds.has(c.id));
 	const selected = primaryEngine && interactivePrimaryChoices.find(c => c.id === primaryEngine.id);
 	// A PATH scan may provide an explicit `ready` signal before the live probe
 	// returns. Keep that first-screen default while the probe is pending, then
@@ -483,7 +486,7 @@ export function useOnboardingState({
 	// rate-limited, and otherwise unusable probe results therefore cannot be
 	// auto-connected.
 	const autoSelectableCli = (cli: NodeScanSnapshot["codingClis"][number], result: CliModelsProbeResult | null) => {
-		if (cliChoices.get(cli.id) === false || !cliReady(cli, result) || cliUsageAvailable(result) === false) return false;
+		if (cliChoices.get(cli.id) === false || !readyCliIds.has(cli.id) || cliUsageAvailable(result) === false) return false;
 		if (result) return result.authState === "authenticated";
 		return cli.readiness === "ready";
 	};
@@ -502,7 +505,7 @@ export function useOnboardingState({
 		if (explicit !== undefined) return explicit;
 		// An initialized import with no selected CLIs must not suppress a ready,
 		// authenticated coding CLI discovered during this scan.
-		if (savedClis && savedClis.ids.length > 0) return savedClis.ids.includes(cli.id) && cliReady(cli, result);
+		if (savedClis && savedClis.ids.length > 0) return savedClis.ids.includes(cli.id) && readyCliIds.has(cli.id);
 		// An explicit empty codingCliIds import still needs to discover an
 		// authenticated coding CLI. Only an older status without imports should
 		// keep a saved local runtime from auto-adding CLIs.
@@ -516,8 +519,7 @@ export function useOnboardingState({
 	const savedPrimaryLocalModel = activeSavedLocalModel && connectedClis.length === 0
 		? interactivePrimaryChoices.find(c => c.kind === "local_model" && c.id === activeSavedLocalModel.id) ?? null
 		: null;
-	// Login panels and keyboard focus can point at unchecked tools. Only a
-	// connected CLI or a usable local model can be the primary engine.
+	// Only a connected CLI or a usable local model can be the primary engine.
 	const effectivePrimaryEngine = preferred
 		?? savedPrimaryLocalModel
 		?? interactivePrimaryChoices.find(c => connectedIds.includes(c.id))
@@ -525,6 +527,8 @@ export function useOnboardingState({
 		?? null;
 
 	const tabStop = keyboardChoices.find(c => c.id === effectivePrimaryEngine?.id) ?? keyboardChoices[0];
+	const loginPanel = loginPanelChoice === undefined && !effectivePrimaryEngine && interactiveCodingClis.length === 1
+		? interactiveCodingClis[0]?.id : loginPanelChoice;
 
 	const primaryCliEntry = connectedClis.find(cli => cli.id === effectivePrimaryEngine?.id) ?? null;
 
@@ -674,7 +678,7 @@ export function useOnboardingState({
 		actionPollTimersRef, actionGenRef, reportSubmitError, reportVerifyFailure, pathValidation,
 		matchingCheckedWorkspace, effectiveWorkspaceValid, effectiveWorkspaceError, urlValidation, presets,
 		containerWithoutCli, preferContainerApi, selectableCodingClis, missingClis, unsupportedCodingClis, selectableLocalModels, unavailableLocalModels,
-		getCliLiveState, allPrimaryChoices, interactiveCodingClis, activeSavedLocalModel, probingAuthIds,
+		getCliLiveState, allPrimaryChoices, interactiveCodingClis, activeSavedLocalModel, probingAuthIds, readyCliIds,
 		keyboardChoices, selected, connectedIds, effectivePrimaryEngine, tabStop, primaryCliEntry,
 		primaryLocalModelEntry, savedCustomApi, cliModel, resolveLocalModelName, cliPlan, plan, cliMaxConcurrent,
 		latestCliLimits, apiLimitValue, probeWorkspaceDirRef, invalidateCustomApiTest, invalidateLaunch, bridge,

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "./setup.ts";
-import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ColdStartOnboardingWizard } from "@/features/settings/onboarding/ColdStartOnboardingWizard.tsx";
 import type { CliOnboardingActionJob, LeafDesktopHostBridge } from "@/data/desktop/contracts.ts";
@@ -225,12 +225,7 @@ describe("ColdStartOnboardingWizard CLI auth input IME Enter guard", () => {
 			<ColdStartOnboardingWizard bridge={bridge} platform="linux" initialWorkspaceDir="/tmp/ws" />,
 		);
 
-		const agyRow = await waitFor(() => {
-			const el = container.querySelector('[data-cli-row="cli-antigravity"] button[role="radio"]');
-			expect(el).not.toBeNull();
-			return el as HTMLButtonElement;
-		});
-		fireEvent.click(agyRow);
+		fireEvent.click(await screen.findByRole("button", { name: /Antigravity.*登录设置/, expanded: false }));
 
 		const loginBtn = await waitFor(() => {
 			const el = container.querySelector('[data-cli-row="cli-antigravity"] [data-cli-login-btn]');

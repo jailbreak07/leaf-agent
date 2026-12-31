@@ -264,20 +264,30 @@ describe("Real-Mac Bug 2: explicit primary CLI runtime selection in Quick Setup"
 			}),
 		};
 
-		const { container } = render(
+		const { container } = renderAdvanced(
 			<ColdStartOnboardingWizard bridge={bridge} platform="macos" initialWorkspaceDir="/Users/example-user/LeafAgent" />,
 		);
 
 		// Auto-scan triggers immediately
 		expect(await screen.findByText("Antigravity（反重力）")).toBeInTheDocument();
 
-		// 1. Gemini CLI and OpenCLI are completely filtered out; all 3 remaining primary CLIs are shown as radio cards
+		// Gemini CLI and OpenCLI are filtered out. Only ready tools take part in arrow navigation.
 		expect(container.querySelector('[data-cli-row="cli-gemini"]')).toBeNull();
 		expect(container.querySelector('[data-cli-row="cli-opencli"]')).toBeNull();
 		expect(screen.queryByText("Gemini CLI")).not.toBeInTheDocument();
 		expect(screen.queryByText("OpenCLI")).not.toBeInTheDocument();
 		expect(container.querySelectorAll("[data-cli-row]")).toHaveLength(3);
 		expect(container.querySelectorAll("[data-primary-cli-btn]")).toHaveLength(3);
+		const codex = screen.getByRole("radio", { name: /Codex/ });
+		const devin = screen.getByRole("radio", { name: /Devin/ });
+		codex.focus();
+		await user.keyboard("{ArrowUp}");
+		expect(devin).toHaveFocus();
+		expect(devin).toBeChecked();
+		await user.keyboard("{ArrowDown}");
+		expect(codex).toHaveFocus();
+		expect(codex).toBeChecked();
+		expect(container.querySelector("[data-cli-login-hint]")).toBeNull();
 
 		// 2. De-cluttered layout: no robotic latency/upload text, long binary path moved into ⓘ tooltip (not main row text)
 		expect(container.textContent).not.toContain("上传凭证");
@@ -286,15 +296,17 @@ describe("Real-Mac Bug 2: explicit primary CLI runtime selection in Quick Setup"
 		const codexTip = container.querySelector('[data-engine-tooltip="cli-codex"]');
 		expect(codexTip?.getAttribute("title")).toContain("codex.js");
 
-		// 3. Antigravity CLI with needs_sign_in is unlocked, shows an unconfirmed login state, and can be chosen as primary
+		// Antigravity can be made primary only after signing in.
 		const agyRow = container.querySelector<HTMLElement>('[data-cli-row="cli-antigravity"]')!;
-		const agyPrimaryBtn = agyRow.querySelector<HTMLButtonElement>('[data-primary-cli-btn="cli-antigravity"]')!;
-		expect(agyPrimaryBtn.disabled).toBe(false);
+		const agyLogin = screen.getByRole("button", { name: /Antigravity.*登录设置/, expanded: false });
+		expect(agyLogin).toBeEnabled();
+		expect(agyLogin.tabIndex).toBe(0);
 		expect(agyRow.textContent).toContain("待确认");
 
 		// Opening login for an unconfirmed tool keeps the connected CLI as default.
-		await user.click(agyPrimaryBtn);
-		expect(agyPrimaryBtn).not.toBeChecked();
+		await user.click(agyLogin);
+		expect(agyLogin).toHaveAttribute("aria-expanded", "true");
+		expect(agyLogin).not.toHaveAttribute("aria-checked");
 		expect(agyRow.querySelector("input[type=checkbox]")).not.toBeChecked();
 		expect(container.querySelector("[data-primary-cli-btn=cli-codex]")).toBeChecked();
 
@@ -308,6 +320,7 @@ describe("Real-Mac Bug 2: explicit primary CLI runtime selection in Quick Setup"
 		signedIn = true;
 		await user.click(agyRow.querySelector<HTMLButtonElement>("[data-model-refresh]")!);
 		await waitFor(() => expect(agyRow.querySelector("input[type=checkbox]")).toBeChecked());
+		const agyPrimaryBtn = screen.getByRole("radio", { name: /Antigravity/ });
 		await user.click(agyPrimaryBtn);
 		expect(agyPrimaryBtn).toBeChecked();
 		await user.click(container.querySelector<HTMLButtonElement>("[data-onboarding-verify]")!);
@@ -365,7 +378,7 @@ describe("Real-Mac Bug 2: explicit primary CLI runtime selection in Quick Setup"
 		expect(screen.getByRole("button", { name: /开始使用/ })).toBeDisabled();
 	});
 
-	it("R1 P1-1: keyboard arrow navigation never selects unsupported Antigravity IDE and preserves Tab stop when index 0 is unsupported", async () => {
+	it("skips unsupported tools and lets Tab reach each login disclosure independently", async () => {
 		const user = userEvent.setup();
 		const completedRequests: OnboardingCompleteRequest[] = [];
 		const baseBridge = createMockHostBridge({ latencyMs: 0 });
@@ -453,7 +466,7 @@ describe("Real-Mac Bug 2: explicit primary CLI runtime selection in Quick Setup"
 		expect(completedRequests[0]?.imports?.codingCliIds).toEqual(["cli-claude-code"]);
 		first.unmount();
 
-		// Case B: Index 0 is unsupported Antigravity IDE + two needs_sign_in CLIs -> Tab stop falls on first selectable CLI and arrow keys wrap without hitting unsupported
+		// An unsupported IDE followed by two signed-out CLIs has no radio group.
 		const leadingUnsupportedScan: NodeScanSnapshot = {
 			...mixedScan,
 			codingClis: [
@@ -497,22 +510,23 @@ describe("Real-Mac Bug 2: explicit primary CLI runtime selection in Quick Setup"
 		);
 		expect(await screen.findByText("Codex")).toBeInTheDocument();
 
-		const codexRadio = second.container.querySelector<HTMLButtonElement>('[data-primary-cli-btn="cli-codex"]')!;
-		const opencodeRadio = second.container.querySelector<HTMLButtonElement>('[data-primary-cli-btn="cli-opencode"]')!;
-		// Tab stop MUST land on Codex CLI (first selectable CLI), NOT get lost on unsupported index 0
-		expect(codexRadio.tabIndex).toBe(0);
-		expect(opencodeRadio.tabIndex).toBe(-1);
-
-		// ArrowDown from Codex -> OpenCode, ArrowDown again -> wraps directly back to Codex (skipping unsupported Antigravity IDE)
-		codexRadio.focus();
+		const codex = screen.getByRole("button", { name: "Codex 登录设置", expanded: false });
+		const opencode = screen.getByRole("button", { name: "OpenCode 登录设置", expanded: false });
+		expect(screen.queryByRole("radio")).toBeNull();
+		codex.focus();
 		await user.keyboard("{ArrowDown}");
-		expect(opencodeRadio).not.toBeChecked();
-		expect(codexRadio).not.toBeChecked();
+		expect(codex).toHaveFocus();
+		expect(second.container.querySelector("[data-cli-login-hint]")).toBeNull();
+		await user.tab();
+		expect(opencode).toHaveFocus();
+		await user.keyboard("{Enter}");
+		expect(opencode).toHaveAttribute("aria-expanded", "true");
 		expect(second.container.querySelector('[data-cli-row="cli-opencode"] [data-cli-login-hint]')).not.toBeNull();
-		expect(document.activeElement).toBe(opencodeRadio);
-		await user.keyboard("{ArrowDown}");
-		expect(codexRadio).not.toBeChecked();
-		expect(document.activeElement).toBe(codexRadio);
+		await user.tab({ shift: true });
+		expect(codex).toHaveFocus();
+		await user.keyboard(" ");
+		expect(opencode).toHaveAttribute("aria-expanded", "false");
+		expect(codex).toHaveAttribute("aria-expanded", "true");
 		expect(second.container.querySelector('[data-cli-row="cli-codex"] [data-cli-login-hint]')).not.toBeNull();
 		expect(second.container.querySelector("[data-onboarding-verify]")).toBeDisabled();
 		second.unmount();
@@ -785,11 +799,13 @@ describe("Antigravity IDE-only explicit main card, 0-model local runtime denoisi
 		// 2. First screen (default collapsed) collapses local services without chat models
 		expect(container.querySelector("[data-extras-body]")).toBeNull();
 		const extrasToggle = container.querySelector<HTMLButtonElement>("[data-extras-toggle]")!;
+		expect(extrasToggle).toHaveAttribute("aria-expanded", "false");
 		expect(extrasToggle.textContent).toContain("未就绪的本地模型服务");
 		expect(container.textContent).not.toContain("0 个可用模型");
 
 		// 3. Expanding 未就绪的本地模型服务 reveals only local model services
 		await user.click(extrasToggle);
+		expect(extrasToggle).toHaveAttribute("aria-expanded", "true");
 		const extrasBody = container.querySelector<HTMLElement>("[data-extras-body]")!;
 		expect(extrasBody.textContent).toContain("Ollama");
 		expect(extrasBody.textContent).toContain("LM Studio");
@@ -1659,7 +1675,7 @@ describe("& Desktop UI CLI login (deviceCode + interactive auth code) and browse
 		);
 
 		// With multiple signed-out tools, open Codex login explicitly.
-		fireEvent.click(await screen.findByRole("radio", { name: "Codex 登录设置" }));
+		fireEvent.click(await screen.findByRole("button", { name: "Codex 登录设置" }));
 		const codexLoginBtn = await waitFor(() => {
 			const el = container.querySelector('[data-cli-row="cli-codex"] [data-cli-login-btn]');
 			expect(el).not.toBeNull();
@@ -1674,9 +1690,7 @@ describe("& Desktop UI CLI login (deviceCode + interactive auth code) and browse
 		expect(container.querySelector('[data-cli-action-copy-device-code="cli-codex"]')).not.toBeNull();
 
 		// Switch to Antigravity card & trigger login -> intact URL + interactive code input appear
-		const agyRow = container.querySelector('[data-cli-row="cli-antigravity"] button[role="radio"]');
-		expect(agyRow).not.toBeNull();
-		fireEvent.click(agyRow!);
+		fireEvent.click(screen.getByRole("button", { name: /Antigravity.*登录设置/ }));
 
 		const agyLoginBtn = await waitFor(() => {
 			const el = container.querySelector('[data-cli-row="cli-antigravity"] [data-cli-login-btn]');

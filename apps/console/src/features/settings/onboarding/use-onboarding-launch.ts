@@ -27,7 +27,7 @@ import type { useOnboardingState } from "./use-onboarding-state.ts";
 export function useOnboardingLaunch(state: ReturnType<typeof useOnboardingState>) {
 	const {
 		hostPlatform, setWorkspaceDir, setCheckedWorkspace, pickingDir, setPickingDir,
-		setWorkspaceEditorOpen, mode, setMode, setPrimaryEngine, cliProbes, setLoginPanel, setCliChoices,
+		setWorkspaceEditorOpen, mode, setMode, setPrimaryEngine, cliProbes, loginPanel, setLoginPanel, setCliChoices,
 		customModel, automatic, apiPreset, setApiPreset, protocol, setProtocol, baseUrl, setBaseUrl, apiKey, setApiKey,
 		setApiKeyError, setShowApiKey, setCustomModel, setTestingApi, setApiTestResult, fetchedApiModels,
 		setFetchedApiModels, customModelInputActive, verifying, setVerifying, setVerifyResult, setSubmitError, setConfirmSkipProbe,
@@ -56,15 +56,15 @@ export function useOnboardingLaunch(state: ReturnType<typeof useOnboardingState>
 		}
 	};
 
+	const toggleLoginPanel = (id: string) => {
+		userTouchedModeRef.current = true;
+		setLoginPanel(loginPanel === id ? null : id);
+		if (effectivePrimaryEngine) setPrimaryEngine(effectivePrimaryEngine);
+	};
+
 	const selectPrimaryEngine = (next: PrimaryEngineChoice) => {
 		userTouchedModeRef.current = true;
-		const cli = next.kind === "cli" && selectableCodingClis.find(c => c.id === next.id);
-		if (cli && cliNeedsLogin(cli, cliProbes[cli.id]?.result ?? null)) {
-			setLoginPanel(prev => prev === cli.id ? null : cli.id);
-			if (effectivePrimaryEngine) setPrimaryEngine(effectivePrimaryEngine);
-			return;
-		}
-		setLoginPanel(null);
+		setLoginPanel(undefined);
 		const isSame = effectivePrimaryEngine?.kind === next.kind && effectivePrimaryEngine.id === next.id;
 		if (!isSame) {
 			invalidateLaunch();
@@ -335,7 +335,8 @@ export function useOnboardingLaunch(state: ReturnType<typeof useOnboardingState>
 			return {
 				kind: signedOut ? "unauthenticated" : "unknown",
 				title: signedOut ? "尚未登录编程工具" : "暂未确认工具登录状态",
-				detail: "请选择一个工具，打开「登录设置」完成登录。已登录可直接重新检测。",
+				detail: "请选择一个工具，打开「登录设置」完成登录。",
+				followUp: "已登录可直接重新检测。",
 			};
 		}
 		return {
@@ -660,7 +661,7 @@ export function useOnboardingLaunch(state: ReturnType<typeof useOnboardingState>
 	const activeApiModelOptions = fetchedApiModels.length > 0 ? fetchedApiModels : activePresetSpec.recommendedModels;
 
 	return {
-		pickDirectory, selectPrimaryEngine, handleEngineRadioKeyDown, toggleCli, handleDismiss,
+		pickDirectory, selectPrimaryEngine, handleEngineRadioKeyDown, toggleLoginPanel, toggleCli, handleDismiss,
 		switchMode, selectApiPreset, handleBaseUrlChange, handleApiKeyChange, savedProvider, savedKeySource, savedApiKeyEnv, customApiRequiresKey,
 		handleCustomModelChange, canBypassProbeFailure, runCustomApiModelFetch, engineNotice, runVerifyAndLaunch,
 		activePresetSpec, workspaceExistsState, canLaunch, activeApiModelOptions,

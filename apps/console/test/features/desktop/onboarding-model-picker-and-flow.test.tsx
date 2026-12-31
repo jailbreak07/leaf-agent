@@ -323,7 +323,9 @@ describe("Desktop Onboarding Redesign: real model catalog, clean radio cards, ze
 		};
 		const { container } = renderAdvanced(<ColdStartOnboardingWizard bridge={bridge} />);
 		const launch = container.querySelector("[data-onboarding-verify]");
-		const login = await screen.findByRole("radio", { name: "Codex 登录设置" });
+		const login = await screen.findByRole("button", { name: "Codex 登录设置", expanded: false });
+		expect(login).not.toHaveAttribute("aria-checked");
+		expect(screen.queryByRole("radiogroup")).toBeNull();
 		const expectNoPrimary = () => {
 			expect(launch).toBeDisabled();
 			expect(container.querySelector('input:checked, [role="radio"][aria-checked="true"]')).toBeNull();
@@ -336,12 +338,17 @@ describe("Desktop Onboarding Redesign: real model catalog, clean radio cards, ze
 		expect(container.querySelector("[data-cli-login-hint]")).toBeNull();
 		await userEvent.click(login);
 		expectNoPrimary();
-		const hint = container.querySelector('[data-cli-row="cli-codex"] [data-cli-login-hint]')!;
+		expect(screen.getByRole("button", { name: "Codex 收起设置", expanded: true })).toBe(login);
+		expect(login).toHaveTextContent("收起设置");
+		const hint = container.querySelector<HTMLElement>('[data-cli-row="cli-codex"] [data-cli-login-hint]')!;
+		expect(document.getElementById(login.getAttribute("aria-controls")!)).toContainElement(hint);
 		expect(hint).toHaveTextContent("codex login");
 		signedIn = true;
 		await userEvent.click(hint.querySelector("[data-model-refresh]")!);
 		await waitFor(() => expect(launch).toBeEnabled());
-		expect(login).toBeChecked();
+		const primary = screen.getByRole("radio", { name: /Codex/ });
+		expect(primary).toBeChecked();
+		expect(primary).not.toHaveAttribute("aria-expanded");
 		expect(screen.getByRole("checkbox", { name: "接入 Codex" })).toBeChecked();
 		expect(container.querySelector("[data-primary-cli-blocked]")).toBeNull();
 	});
@@ -366,7 +373,7 @@ describe("Desktop Onboarding Redesign: real model catalog, clean radio cards, ze
 		expect(screen.getByRole("radio", { name: /Codex/ })).toBeChecked();
 		revoked = true;
 		await userEvent.click(container.querySelector("[data-onboarding-scan]")!);
-		await screen.findByRole("radio", { name: "Codex 登录设置" });
+		await screen.findByRole("button", { name: "Codex 登录设置", expanded: false });
 		expect(agy).not.toBeChecked();
 		expect(container.querySelector('[data-primary-cli="true"], [data-model-select="cli"]')).toBeNull();
 		expect(container.querySelector("[data-primary-cli-blocked]")).toHaveTextContent("设为默认");
@@ -395,7 +402,7 @@ describe("Desktop Onboarding Redesign: real model catalog, clean radio cards, ze
 		};
 		const { container } = render(<ColdStartOnboardingWizard bridge={bridge} />);
 		const rows = () => Array.from(container.querySelectorAll<HTMLElement>("[data-cli-row]"), row => row.dataset.cliRow);
-		const login = await screen.findByRole("radio", { name: /登录设置/ });
+		const login = await screen.findByRole("button", { name: /登录设置/, expanded: false });
 		expect(container.querySelector("[data-cli-login-hint], [data-primary-cli-blocked]")).toBeNull();
 		expect(container.querySelector("[data-onboarding-verify]")).toBeDisabled();
 		const order = rows();
@@ -1411,6 +1418,7 @@ describe("Onboarding P1 fixes", () => {
 			});
 			const { container } = render(<ColdStartOnboardingWizard bridge={bridge} initialWorkspaceDir="/Users/example-user/LeafAgent" />);
 			await waitFor(() => expect(container.querySelectorAll('[data-cli-readiness="unknown"]')).toHaveLength(3));
+			expect(screen.queryByRole("radio")).toBeNull();
 			const codex = screen.getByRole("checkbox", { name: "接入 Codex" });
 			expect(codex).not.toBeChecked();
 			expect(screen.getByRole("button", { name: /开始使用/ })).toBeDisabled();
@@ -1662,7 +1670,8 @@ describe("Onboarding P1 fixes", () => {
 				);
 			});
 
-			// Unsupported CLI radio is disabled, does NOT expand model picker, and disables primary launch CTA
+			// Unsupported tools cannot join the radio group or enable launch.
+			expect(screen.queryByRole("radio")).toBeNull();
 			expect(container.querySelector<HTMLButtonElement>('[data-primary-cli-btn="cli-opencode"]')).toBeDisabled();
 			expect(container.querySelector('[data-model-select="cli"]')).toBeNull();
 			expect(container.querySelector('[data-cli-unavailable-guide="cli-opencode"]')).not.toBeNull();
@@ -2976,7 +2985,7 @@ describe("Non-chat model filtering & verification engine-switch race guards", ()
 
 			// While initial quick-scan auth probe is still in flight:
 			// 1. Header shows 检测中 + 正在确认登录态与可用模型…
-			// 2. Checkbox and radio button are disabled (never offering 设为默认)
+			// 2. Disabled while probing, outside the radio group
 			// 3. No contradictory 暂未确认 / codex login hint is shown in the card body
 			expect(codexRow.getAttribute("data-cli-readiness")).toBe("probing");
 			expect(codexRow.textContent).toContain("检测中");
@@ -2986,6 +2995,7 @@ describe("Non-chat model filtering & verification engine-switch race guards", ()
 			expect(codexRow.textContent).not.toContain("codex login");
 			expect(codexRow.querySelector("[data-cli-login-hint]")).toBeNull();
 			expect(codexRow.querySelector<HTMLInputElement>('input[type="checkbox"]')).toBeDisabled();
+			expect(codexRow.querySelector('[role="radio"]')).toBeNull();
 			expect(codexRow.querySelector<HTMLButtonElement>('[data-primary-cli-btn="cli-codex"]')).toBeDisabled();
 
 			// Once the full probe settles as unauthenticated, login guidance appears cleanly
@@ -3009,6 +3019,13 @@ describe("Non-chat model filtering & verification engine-switch race guards", ()
 				expect(codexRow.querySelector("[data-cli-login-hint]")).not.toBeNull();
 			});
 			expect(codexRow.textContent).toContain("codex login");
+			const toggle = screen.getByRole("button", { name: "Codex 收起设置", expanded: true });
+			await userEvent.click(toggle);
+			expect(codexRow.querySelector("[data-cli-login-hint]")).toBeNull();
+			expect(toggle).toHaveAccessibleName("Codex 登录设置");
+			expect(toggle).toHaveAttribute("aria-expanded", "false");
+			await userEvent.click(toggle);
+			expect(codexRow.querySelector("[data-cli-login-hint]")).toBeVisible();
 			expect(codexRow.querySelector<HTMLButtonElement>('[data-primary-cli-btn="cli-codex"]')).toBeEnabled();
 		});
 

@@ -12,7 +12,8 @@ import { formatDisplayVersion, tildePath } from "@/core/desktop-format.ts";
 import { platformCredentialStoreLabel } from "@/data/desktop/platform-ui.ts";
 import { OnboardingModelPicker } from "./OnboardingModelPicker.tsx";
 import { Badge, Button, Icon, Notice, StatusDot } from "@/ui/desktop/primitives.tsx";
-import { useState } from "react";
+import { useId, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { localModelByRuntimeId } from "@leaf/platform/provider-descriptors";
 
 import {
@@ -22,7 +23,6 @@ import {
 	formatScanWarnings,
 	toolNames,
 	cliNeedsLogin,
-	cliReady,
 } from "./onboarding-model.ts";
 import type { useOnboardingState } from "./use-onboarding-state.ts";
 import type { useCliActions } from "./use-cli-actions.tsx";
@@ -34,12 +34,13 @@ export function LocalEngines({ state, cli, actions }: {
 	actions: ReturnType<typeof useOnboardingLaunch>;
 }) {
 	const [missingClisExpanded, setMissingClisExpanded] = useState(false);
+	const loginPanelId = useId();
 	const {
 		hostPlatform, scanning, scanSnapshot, scanError, setPrimaryEngine, setSelectedCliModelsById,
 		setSelectedLocalModelsById, cliProbes, probeTickNow, cliActions, savedClis, loginPanel, extrasExpanded,
 		setExtrasExpanded, guideCopyState, verifying, setVerifyResult, setSubmitError, selectableCodingClis,
 		missingClis, unsupportedCodingClis, selectableLocalModels, unavailableLocalModels, getCliLiveState,
-		allPrimaryChoices, interactiveCodingClis, activeSavedLocalModel, probingAuthIds, connectedIds,
+		allPrimaryChoices, interactiveCodingClis, activeSavedLocalModel, probingAuthIds, readyCliIds, connectedIds,
 		effectivePrimaryEngine, tabStop, primaryCliEntry, cliModel, resolveLocalModelName,
 		cliPlan, invalidateLaunch,
 	} = state;
@@ -47,7 +48,7 @@ export function LocalEngines({ state, cli, actions }: {
 		copyIdeGuide, triggerCliModelProbe, canRunCliAction, isCliActionRunning, runCliAction, renderCliActionPanel, runScan,
 	} = cli;
 	const {
-		selectPrimaryEngine, handleEngineRadioKeyDown, toggleCli, switchMode, engineNotice,
+		selectPrimaryEngine, handleEngineRadioKeyDown, toggleLoginPanel, toggleCli, switchMode, engineNotice,
 	} = actions;
 	return (
 			<div className="ldk-onboard-section" role="tabpanel">
@@ -91,7 +92,7 @@ export function LocalEngines({ state, cli, actions }: {
 			{scanSnapshot ? (
 				<div className="ldk-engine-list-wrap">
 					{allPrimaryChoices.length > 0 ? (
-						<div className="ldk-engine-list" role="radiogroup" aria-label="主对话引擎">
+						<div className="ldk-engine-list" role={tabStop ? "radiogroup" : "group"} aria-label="主对话引擎">
 							{selectableCodingClis.map((cli) => {
 								const probe = cliProbes[cli.id];
 								const isActionRunning = isCliActionRunning(cli.id);
@@ -107,15 +108,17 @@ export function LocalEngines({ state, cli, actions }: {
 									isLiveUnauthenticated,
 								} = getCliLiveState(cli.id);
 								const isSelected = primaryCliEntry?.id === cli.id;
-								const needsLogin = cliNeedsLogin(cli, liveResult);
 								const isTabStop = tabStop?.id === cli.id;
-								const effectiveReady = cliReady(cli, liveResult);
+								const effectiveReady = readyCliIds.has(cli.id);
 								const isProbingAuth = probingAuthIds.has(cli.id);
+								const needsLogin = !isLiveUnavailable && !isProbingAuth && cliNeedsLogin(cli, liveResult);
+								const isExpanded = needsLogin && loginPanel === cli.id;
+								const loginLabel = isExpanded ? "收起设置" : "登录设置";
 								const hasProbeDiagnostic = liveResult?.timedOut === true || Boolean(liveResult?.diagnosticHints?.length);
 								const showDetails = isProbingAuth
 									? (isSelected || !effectivePrimaryEngine) && Boolean(slowProbeHint || cliActions[cli.id])
-									: isSelected || (needsLogin && loginPanel === cli.id) ||
-											(!effectivePrimaryEngine && interactiveCodingClis.length === 1 && (!effectiveReady || hasProbeDiagnostic));
+									: needsLogin ? isExpanded
+									: isSelected || (!effectivePrimaryEngine && interactiveCodingClis.length === 1 && (!effectiveReady || hasProbeDiagnostic));
 								const unconfirmed = !effectiveReady && !isLiveUnauthenticated &&
 									(cli.readiness === "unknown" || cli.id === "cli-antigravity");
 								const fallbackModels = getClientFallbackCliModels(cli);
@@ -219,18 +222,35 @@ export function LocalEngines({ state, cli, actions }: {
 											<span className="ldk-engine-sub" title={subtitle} data-wrap={missingDependency || undefined}>
 												{subtitle}
 											</span>
-											<button
-												type="button" role="radio" disabled={isLiveUnavailable || isProbingAuth}
-												tabIndex={isTabStop ? 0 : -1} aria-checked={isSelected}
-												aria-label={isProbingAuth ? `正在检测 ${cli.name} 登录态` : needsLogin ? `${cli.name} 登录设置` : `选择 ${cli.name} 作为主对话引擎`}
-												data-primary-cli-btn={cli.id} data-primary-engine-btn={cli.id}
-												data-selected={isSelected ? "true" : "false"}
-												className="ldk-cli-default"
-												onClick={() => selectPrimaryEngine({ kind: "cli", id: cli.id })}
-												onKeyDown={e => handleEngineRadioKeyDown(e, cli.id)}
-											>
-												{isSelected ? "默认主对话" : isProbingAuth ? "检测中…" : needsLogin ? "登录设置" : "设为默认"}
-											</button>
+											{needsLogin ? (
+												<button
+													type="button"
+													aria-expanded={isExpanded}
+													aria-controls={isExpanded ? loginPanelId : undefined}
+													aria-label={`${cli.name} ${loginLabel}`}
+													data-primary-cli-btn={cli.id}
+													className="ldk-cli-default aria-expanded:bg-selected! aria-expanded:text-accent!"
+													onClick={() => toggleLoginPanel(cli.id)}
+												>
+													{loginLabel}
+												</button>
+											) : (
+												<button
+													type="button" disabled={isLiveUnavailable || isProbingAuth}
+													role={effectiveReady ? "radio" : undefined}
+													tabIndex={effectiveReady ? (isTabStop ? 0 : -1) : undefined}
+													aria-checked={effectiveReady ? isSelected : undefined}
+													aria-current={!effectiveReady && isSelected || undefined}
+													aria-label={isProbingAuth ? `正在检测 ${cli.name} 登录态` : `选择 ${cli.name} 作为主对话引擎`}
+													data-primary-cli-btn={cli.id} data-primary-engine-btn={effectiveReady ? cli.id : undefined}
+													data-selected={isSelected ? "true" : "false"}
+													className="ldk-cli-default"
+													onClick={() => selectPrimaryEngine({ kind: "cli", id: cli.id })}
+													onKeyDown={effectiveReady ? e => handleEngineRadioKeyDown(e, cli.id) : undefined}
+												>
+													{isSelected ? "默认主对话" : isProbingAuth ? "检测中…" : "设为默认"}
+												</button>
+											)}
 										</div>
 										{isLiveUnavailable ? (
 											<div className="ldk-engine-guide-body" data-cli-unavailable-guide={cli.id}>
@@ -272,7 +292,7 @@ export function LocalEngines({ state, cli, actions }: {
 												{renderCliActionPanel(cli.id)}
 											</div>
 										) : showDetails ? (
-											<div className="ldk-engine-card-body" data-primary-cli-summary={isSelected ? "" : undefined}>
+											<div className="ldk-engine-card-body" id={isExpanded ? loginPanelId : undefined} data-primary-cli-summary={isSelected ? "" : undefined}>
 												<OnboardingModelPicker
 													mode="cli"
 													engineName={cli.name}
@@ -547,16 +567,13 @@ export function LocalEngines({ state, cli, actions }: {
 				<div className="ldk-extras-disclosure" data-extras-disclosure="">
 					<button
 						type="button"
-						className="ldk-extras-toggle"
+						className="ldk-extras-toggle group"
 						aria-expanded={extrasExpanded}
 						data-extras-toggle=""
 						onClick={() => setExtrasExpanded((v) => !v)}
 					>
-						<Icon
-							name="chevron"
-							size={14}
-							className={extrasExpanded ? "ldk-chevron-open" : undefined}
-						/>
+						<ChevronRight size={14} strokeWidth={1.5} aria-hidden="true"
+							className="shrink-0 transition-transform duration-150 group-aria-expanded:rotate-90 motion-reduce:transition-none" />
 						<span className="ldk-extras-summary">
 							未就绪的本地模型服务（{unavailableLocalModels.length}）
 						</span>
@@ -589,7 +606,9 @@ export function LocalEngines({ state, cli, actions }: {
 			) : null}
 
 			{engineNotice ? (
-				<div data-primary-cli-blocked={engineNotice.kind}>
+				<div data-primary-cli-blocked={engineNotice.kind}
+					className="dark:[--ldk-amber-surface:color-mix(in_srgb,var(--warn)_9%,var(--sheet))] dark:[--ldk-amber-edge:color-mix(in_srgb,var(--warn)_30%,var(--sheet))]
+						[&_.ldk-notice]:flex-wrap [&_.ldk-notice]:gap-y-2! @[541px]:[&_.ldk-notice-body]:flex-[1_1_21em] [&_.ldk-notice-action]:max-w-full">
 					<Notice
 						tone="warn"
 						role="status"
@@ -598,19 +617,22 @@ export function LocalEngines({ state, cli, actions }: {
 							<div className="ldk-notice-actions">
 								<Button
 									variant="ghost"
-									className="ldk-btn-sm"
+									className="ldk-btn-sm shrink-0 whitespace-nowrap dark:text-ink-2!"
 									onClick={() => void runScan(true)}
 									busy={scanning}
 								>
 									重新检测
 								</Button>
-								<Button variant="secondary" className="ldk-btn-sm" onClick={() => switchMode("custom_api")}>
+								<Button variant="secondary" className="ldk-btn-sm shrink-0 whitespace-nowrap" onClick={() => switchMode("custom_api")}>
 									改用自定义 API
 								</Button>
 							</div>
 						}
 					>
-						{engineNotice.detail}
+						<span className="dark:text-ink">
+							{engineNotice.detail}
+							{engineNotice.followUp && <span className="inline-block">{engineNotice.followUp}</span>}
+						</span>
 					</Notice>
 				</div>
 			) : null}
