@@ -416,6 +416,10 @@ describe('@leaf/platform artifact-draft choice offset relocation', () => {
       '/api/deliverables/I1/a.html?a=1&b=2',
     );
     assert.equal(
+      artifactDraftTools.normalizeArtifactSourceId('/deliverables/I1/a.html#sec'),
+      'deliverables/I1/a.html',
+    );
+    assert.equal(
       artifactDraftTools.normalizeArtifactSourceId('Master:~/deliverables/report.html?t=1#sec'),
       'Master:~/deliverables/report.html',
     );

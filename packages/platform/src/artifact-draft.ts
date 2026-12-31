@@ -86,7 +86,8 @@ export function createArtifactDraftTools() {
 			url.searchParams.sort();
 			const query = url.searchParams.toString();
 			const origin = url.origin === "http://leaf.invalid" ? "" : url.origin === "null" ? url.protocol : url.origin;
-			return `${origin}${url.pathname}${query ? `?${query}` : ""}`;
+			const pathname = !origin ? url.pathname.replace(/^\/deliverables\//, "deliverables/") : url.pathname;
+			return `${origin}${pathname}${query ? `?${query}` : ""}`;
 		} catch { return noHash; }
 	}
 

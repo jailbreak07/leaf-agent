@@ -52,6 +52,17 @@ const DIFF_LAYOUT_MEMORY = new BoundedMap<string, number>(256);
 const shortSha = (sha: string) => sha?.slice(0, 7) ?? "";
 const fileDisplayPath = (f: IssueDiffFileEntry) => (f.oldPath ? `${f.oldPath} → ${f.path}` : f.path);
 
+function selectedDiffLines(): { start: number; end: number } | undefined {
+	const selection = typeof window !== "undefined" ? window.getSelection() : null;
+	if (!selection?.rangeCount || selection.isCollapsed) return;
+	const line = (node: Node | null) => {
+		const row = (node?.parentElement ?? node as HTMLElement | null)?.closest<HTMLElement>("[data-diff-line]");
+		return +(row?.dataset.newLine ?? row?.dataset.oldLine ?? row?.dataset.lineIndex);
+	};
+	const start = line(selection.anchorNode), end = line(selection.focusNode);
+	return start && end ? { start, end } : undefined;
+}
+
 function DiffTotals({ totals }: { totals: IssueDiffReviewSummary["totals"] }) {
 	return <span className="font-mono num-tabular">{totals.files} 文件{" "}
 		<span className="text-diff-add-ink">+{totals.added}</span>{" "}
@@ -406,7 +417,11 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 		if (!item.lineStart) { revealArtifactMatch(code, item.quote); return; }
 		let attempts = 0;
 		const jump = () => {
-			const row = code.querySelector<HTMLElement>(`[data-line-index="${item.lineStart}"]`);
+			let row: HTMLElement | null = null;
+			for (const candidate of code.querySelectorAll<HTMLElement>(`[data-new-line="${item.lineStart}"],[data-old-line="${item.lineStart}"]`)) {
+				if (candidate.textContent?.includes(item.quote)) { row = candidate; break; }
+			}
+			row ??= code.querySelector<HTMLElement>(`[data-line-index="${item.lineStart}"]`);
 			if (row) { row.scrollIntoView({ behavior: "smooth", block: "center" }); revealArtifactMatch(code, item.quote); return; }
 			if (++attempts >= 4) { revealArtifactMatch(code, item.quote); return; }
 			code.scrollTop = Math.max(0, (item.lineStart! - 1) * 20);
@@ -442,8 +457,7 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 	const activePatchError = patchKey && patchError?.key === patchKey ? patchError.message : null;
 	const annotateSelectedCode = () => {
 		if (!selectedFile || !selectedDiffText) return;
-		const patchText = activePatch?.patch ?? "", at = patchText.indexOf(selectedDiffText), lineStart = at < 0 ? undefined : patchText.slice(0, at).split("\n").length;
-		const lineEnd = lineStart === undefined ? undefined : lineStart + selectedDiffText.split("\n").length - 1;
+		const lines = selectedDiffLines(), lineStart = lines?.start, lineEnd = lines?.end;
 		setPendingAnnotation({ sourceId: selectedFile.path, title: selectedFile.path, kind: "diff", quote: selectedDiffText, ...(lineStart !== undefined ? { lineStart } : {}), ...(lineEnd !== undefined ? { lineEnd } : {}) });
 		clearDiffSelection();
 	};

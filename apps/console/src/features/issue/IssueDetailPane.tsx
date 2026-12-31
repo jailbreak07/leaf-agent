@@ -2,7 +2,7 @@ import { useSelectionQuotePosition } from "@/ui/feedback/draft-undo-hooks.ts";
 import { useOwnerRailItem } from "@/data/owner-rail.ts";
 import { useLatest } from "@/ui/use-latest.ts";
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IssueStatusIcon } from "@/ui/primitives/IssueStatusIcon.tsx";
 import { Bookmark, Paperclip, RotateCcw } from "lucide-react";
 import { scanBareDeliverableProse } from "@/core/markdown/bare-deliverables.ts";
@@ -32,7 +32,7 @@ import { shallowEqual, syncStore, useActorsMap, useFlaggedIssueIds, useIssueById
 import {
   useElementSelection, useMinuteNow, useScrollMemory, useUndoActionQueue,
 } from "@/ui/index.ts";
-import { IssueCodeDiffPanel } from "./IssueCodeDiffPanel.tsx";
+const IssueCodeDiffPanel = lazy(() => import("./IssueCodeDiffPanel.tsx").then(module => ({ default: module.IssueCodeDiffPanel })));
 import { IssuePriority, IssueTitle, ParkIssueButton } from "./IssueFields.tsx";
 import { IssueHeaderBar, type IssueHeaderBarProps } from "./IssueHeaderBar.tsx";
 import { IssueHistorySection } from "./IssueHistorySection.tsx";
@@ -460,7 +460,7 @@ function IssueDetailContent({
               <IssueMarkdown store={store} source={bodyMarkdown} {...sharedMdProps} /> : !loadError && <div className="py-4 text-meta text-muted">暂无正文内容</div>}
           </IssueText>
           {bodyPanelsReady && <>
-            {Boolean(rawDetail) && <IssueCodeDiffPanel issueId={issueId} actorsMap={actorsMap} fetchImpl={fetchImpl} deferMs={80} updatedAt={effectiveIssue?.updatedAt} workerStatus={relations.liveActorId ? actorsMap.get(relations.liveActorId)?.status : undefined} />}
+            {Boolean(rawDetail) && <Suspense fallback={null}><IssueCodeDiffPanel issueId={issueId} actorsMap={actorsMap} fetchImpl={fetchImpl} deferMs={80} updatedAt={effectiveIssue?.updatedAt} workerStatus={relations.liveActorId ? actorsMap.get(relations.liveActorId)?.status : undefined} /></Suspense>}
             {effectiveShowReplies &&
               <IssueRepliesSection key={issueId}
                 ref={modalReplies} renderReplyActions={renderReplyActions} replies={replies} attachedTraces={attachedTraces} liveActorId={relations.liveActorId} liveTurn={liveTurn}

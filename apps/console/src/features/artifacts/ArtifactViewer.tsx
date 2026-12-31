@@ -191,7 +191,7 @@ export function ArtifactViewer({
 	useEffect(() => { setFocusAnnotation(null); }, [tabKey]);
 	const isTextSelectable = state.status === "text" || state.status === "record";
 	const { selectedText, syncSelection, clearSelection } = useElementSelection(contentRef, canQuote && isTextSelectable, `${issueId ?? ""}|${tabKey}`);
-	const annotationSource = tab.path ?? tab.recordId ?? tab.url ?? directHtmlUrl ?? tab.id;
+	const annotationSource = normalizeArtifactSourceId(tab.path ?? tab.recordId ?? tab.url ?? directHtmlUrl ?? tab.id);
 	useAnnotationHighlights(contentRef, annotations, isTextSelectable ? annotationSource : undefined);
 	const quotePosition = useSelectionQuotePosition(Boolean(selectedText));
 	useEffect(() => {
@@ -329,7 +329,11 @@ export function ArtifactViewer({
 		if (!item.lineStart) { revealArtifactMatch(code, item.quote); return; }
 		let attempts = 0;
 		const jump = () => {
-			const row = code.querySelector<HTMLElement>(`[data-line-index="${item.lineStart}"]`);
+			let row: HTMLElement | null = null;
+			for (const candidate of code.querySelectorAll<HTMLElement>(`[data-new-line="${item.lineStart}"],[data-old-line="${item.lineStart}"]`)) {
+				if (candidate.textContent?.includes(item.quote)) { row = candidate; break; }
+			}
+			row ??= code.querySelector<HTMLElement>(`[data-line-index="${item.lineStart}"]`);
 			if (row) { row.scrollIntoView({ behavior: "smooth", block: "center" }); revealArtifactMatch(row, item.quote); return; }
 			if (++attempts >= 4) { revealArtifactMatch(code, item.quote); return; }
 			code.scrollTop = Math.max(0, (item.lineStart! - 1) * 20);

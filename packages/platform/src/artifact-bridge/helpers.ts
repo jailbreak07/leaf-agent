@@ -113,7 +113,8 @@ export function indexAnnotationText(root: HTMLElement) {
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     const parent = n.parentElement;
     if (!n.nodeValue || parent?.closest("script,style,template,noscript,textarea,[hidden],[aria-hidden=true],.select-none,[data-leaf-sel-quote],[data-leaf-sel-annotation]")) continue;
-    const line = Number(parent?.closest<HTMLElement>("[data-line-index]")?.dataset.lineIndex) || undefined;
+    const lineElement = parent?.closest<HTMLElement>("[data-diff-line]");
+    const line = Number(lineElement?.dataset.newLine || lineElement?.dataset.oldLine || parent?.closest<HTMLElement>("[data-line-index]")?.dataset.lineIndex) || undefined;
     if (line && text && nodes.at(-1)?.line !== line) text += "\n";
     nodes.push({ node: n as Text, start: text.length, line });
     text += n.nodeValue;

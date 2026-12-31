@@ -762,6 +762,33 @@ describe("IssueCodeDiffPanel code diff acceptance panel", () => {
 		clearDraft(key);
 	});
 
+	it("anchors an added diff annotation to its new-file line", async () => {
+		const issueId = "diff-line-mapping", key = draftKeyForIssue(issueId);
+		const highlights = new Map<string, Set<Range>>();
+		vi.stubGlobal("CSS", { ...globalThis.CSS, highlights });
+		vi.stubGlobal("Highlight", Set);
+		const review = makeReview();
+		const fetchImpl: typeof fetch = async url => {
+			if (String(url).endsWith("&file=patch")) return jsonResponse({ head: review.head, patch: "@@ -2,1 +3,1 @@\n-return items.length\n+return rows.reduce((sum, row) => sum + row.cost, 0)", truncated: false, reason: null });
+			if (String(url).includes("?review=")) return jsonResponse({ files: [{ id: "patch", path: "src/total.ts", status: "M", added: 1, deleted: 1 }] });
+			return jsonResponse({ reviews: [review] });
+		};
+		await act(async () => root.render(<IssueCodeDiffPanel issueId={issueId} actorsMap={ACTORS} fetchImpl={fetchImpl} />));
+		await act(async () => container.querySelector<HTMLButtonElement>("[data-code-diff-toggle]")!.click());
+		await act(async () => container.querySelector<HTMLButtonElement>("[data-diff-file]")!.click());
+		const selection = window.getSelection()!, range = document.createRange();
+		range.selectNodeContents(container.querySelector('[data-new-line="3"] span:last-child')!);
+		selection.removeAllRanges(); selection.addRange(range);
+		act(() => document.dispatchEvent(new Event("selectionchange")));
+		await act(async () => screen.getByRole("button", { name: "+ 批注" }).click());
+		await act(async () => { await vi.dynamicImportSettled(); });
+		const input = container.querySelector<HTMLTextAreaElement>("[data-artifact-annotation-rail] textarea")!;
+		fireEvent.change(input, { target: { value: "检查新行" } });
+		fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+		expect(readDraftState(key).annotations).toMatchObject([{ lineStart: 3, lineEnd: 3, quote: "+return rows.reduce((sum, row) => sum + row.cost, 0)" }]);
+		expect(Array.from(highlights.get("leaf-annotation") ?? [], String)).toEqual(["+return rows.reduce((sum, row) => sum + row.cost, 0)"]);
+	});
+
 	it("appends read-only acceptance context to issue draft without overwriting or auto-sending", async () => {
 		const key = draftKeyForIssue("I38");
 		clearDraft(key);
