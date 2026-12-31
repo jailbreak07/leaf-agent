@@ -18,6 +18,7 @@ import {
   type TraceTurn,
   type TraceTurnHeader,
 } from '../../../store/src/index.ts';
+import { traceDeliveries } from '../../../store/src/trace-ro/turns.ts';
 import { redactSecretValue } from '../../../platform/src/index.ts';
 
 const DEFAULT_ACTOR_FULL_LIMIT = 20;
@@ -853,6 +854,9 @@ export async function handleTraces(r: RouteRequest): Promise<boolean> {
     // context in the owner-facing detail response. The published export path
     // below is the only place that applies cross-issue redaction.
     const turn = await readTraceTurn(ctx.store.db, ctx.store.tracesDir, header);
+    // Keep the selected delivery scoped to the clicked issue while retaining
+    // the complete same-session model context above it.
+    if (filter.issueId) turn.deliveries = traceDeliveries(ctx.store.db, header, filter.issueId);
     sendJson(res, 200, redactTracePayload(turn, new Map()));
     return true;
   }
