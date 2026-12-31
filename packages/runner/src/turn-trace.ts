@@ -40,9 +40,8 @@ function triggerPreview(requests: readonly TraceRequest[]): string {
           .replace(/<leaf-system-context>[\s\S]*?<\/leaf-system-context>/g, '')
           .replace(/<compact-handoff>[\s\S]*?<\/compact-handoff>/g, '')
           .replace(/<session-continuity-recovery\b[^>]*>[\s\S]*?<\/session-continuity-recovery>/g, '')
-          .replace(/<world(?:-delta)?\b[^>]*\/>/g, '')
-          .replace(/<world\b[^>]*>[\s\S]*?<\/world>/g, '')
-          .replace(/<world-delta\b[^>]*>[\s\S]*?<\/world-delta>/g, '')
+          .replace(/<(?:memory|memory-delta|world|world-delta)\b[^>]*\/>/g, '')
+          .replace(/<(?:memory|memory-delta|world|world-delta)\b[^>]*>[\s\S]*?<\/(?:memory|memory-delta|world|world-delta)>/g, '')
           .replace(/<sys\b[^>]*\bkind="compact_hint"[^>]*>[\s\S]*?<\/sys>/gi, '')
           .replace(/<harness-compact-hint\b[^>]*>[\s\S]*?<\/harness-compact-hint>/gi, '');
         const preview = previewText(content);
@@ -520,13 +519,15 @@ export class TurnTrace {
     const last = batch.at(-1)!;
     try {
       const headline = previewText(message.summary, previewText(last.response, `${this.actor.name} 的一次模型请求`));
-      const trigger = triggerPreview(batch) || headline;
+      // Keep an absent trigger absent. The headline is the assistant's own
+      // summary and must not be printed again as if it were user input.
+      const trigger = triggerPreview(batch);
       const summary: TraceSummary = {
         mode: last.mode, model: last.model, requestCount: batch.length,
         hasHandoff: this.hasAssignment || batch.some(r => !!r.compactHandoff),
         issueIds: [...this.issueIds], actorName: this.actor.name, parentId: this.actor.parentId,
         requestKinds: [...new Set(batch.map(r => `${r.mode}·${r.kind}`))],
-        headline, triggerPreview: trigger,
+        headline, ...(trigger ? { triggerPreview: trigger } : {}),
       };
       const { sha256, blobs } = await writeContext(
         this.tracesDir,

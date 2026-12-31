@@ -671,6 +671,54 @@ describe('Trace access and export privacy', () => {
     for (const marker of markers) assert.ok(raw.includes(marker), `missing raw fixture ${marker}`);
     assert.ok(raw.includes('private-original'));
   });
+
+  it('redacts memory deltas, native image bytes, and sibling issue bodies from published trace exports', async (t) => {
+    const imageBytes = Buffer.from([255, 255, 255, 0, 1, 2]).toString('base64');
+    const stack = await startGatewayStack({
+      prefix: 'leaf-trace-sibling-redaction-',
+      seed(db, paths) {
+        db.raw.exec("INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('root','root','Coordinator','idle',1)");
+        seedTracedTurn(db, paths.tracesDir, {
+          index: 1, actorId: 'root', actorName: 'Coordinator', issueId: 'I1', secondaryIssueId: 'I2',
+          hasHandoff: false, withAnnotation: false, createdAt: 10,
+          configureRequest(req) {
+            const delta = '<memory-delta>\nprivate-memory-delta\n</memory-delta>';
+            req.systemPrompt = `public rules ${delta}`;
+            req.historyAndTools.messages = [
+              { role: 'user', content: '<ch:owner issue="I1">target input</ch:owner>' },
+              { role: 'user', content: '<ch:owner issue="I2">sibling input</ch:owner>' },
+              { role: 'tool', toolName: 'read', toolCallId: 'cross-call', content: 'sibling tool result' },
+            ];
+            req.historyAndTools.payload = {
+              messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: imageBytes } }] }],
+              options: {
+                wireRequest: JSON.stringify({
+                  messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${imageBytes}` } }] }],
+                }),
+              },
+            };
+            req.embeds = [{
+              id: 'cross-embed', kind: 'note', original: 'sibling original',
+              expanded: 'sibling expanded body',
+              received: '<ch:worker issue="I2">sibling embed body</ch:worker>',
+              stats: { references: [], expandedCount: 1, truncatedCount: 0, skippedBudgetCount: 0, deduplicatedCount: 0, expiredToolCount: 0, totalExpandedBytes: 20 },
+            }];
+            req.steps = [{ kind: 'tool', callId: 'cross-call', toolName: 'read', input: { issueId: 'I2' }, output: 'sibling tool result', status: 'done' }];
+          },
+        });
+      },
+    });
+    t.after(stack.cleanup);
+
+    const response = await fetch(`${stack.baseUrl}/api/traces/export?format=json&profile=published&issueId=I1`);
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.doesNotMatch(body, /private-memory-delta|sibling input|sibling tool result|sibling embed body|sibling expanded body/);
+    assert.match(body, /\[cross-issue-redacted\]/);
+    assert.doesNotMatch(body, new RegExp(imageBytes));
+    assert.match(body, /image\/png/);
+    assert.match(body, /\[image-bytes-redacted\]/);
+  });
 });
 
 describe('Traces bounded pagination, streaming export, offline viewer, and proxy contract', () => {
