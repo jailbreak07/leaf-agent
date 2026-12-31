@@ -30,7 +30,7 @@ export interface ControlledProviderProxyOptions {
   signal: AbortSignal;
   socketDir?: string;
   beforeRequest: () => void | false;
-  onResponse?: (status: number) => void;
+  onResponse?: (status: number, retryAfterMs?: number) => void;
   onResult?: (stopReason: 'stop' | 'tool_calls' | 'length', text: string) => void;
   onUrlRejection?: (code: 'ssrf_blocked' | 'invalid_provider_url') => void;
   checkpoint: (usage: ModelUsage, at: number, toolStep: boolean) => Promise<void>;
@@ -149,6 +149,17 @@ async function relay(response: Response, res: http.ServerResponse, endpoint: End
   return emit(pending + decoder.decode(), true);
 }
 
+function exhaustedStatus(error: KeyPoolExhaustedError) {
+  if (error.reason === 'all_auth_failed') {
+    return error.slots.find(s => s.lastFailureStatus === 401 || s.lastFailureStatus === 403)?.lastFailureStatus ?? 401;
+  }
+  if (error.slots.length > 0 && error.slots.every(s => s.lastFailureReason === 'credit')) return 402;
+  const httpMatch = /^upstream_http_(\d{3})$/.exec(error.reason ?? '');
+  if (httpMatch) return Number(httpMatch[1]);
+  if (error.reason === 'upstream_network_error') return 502;
+  return 429;
+}
+
 async function dispatch(opts: ControlledProviderProxyOptions, req: http.IncomingMessage, res: http.ServerResponse,
   bytes: Buffer, payload: Record<string, unknown>, signal: AbortSignal) {
   const { pooled, endpoint: base, kind } = opts.route;
@@ -164,8 +175,11 @@ async function dispatch(opts: ControlledProviderProxyOptions, req: http.Incoming
       slot = pool?.selectSlot(attempted);
     } catch (error) {
       if (!(error instanceof KeyPoolExhaustedError)) throw error;
+      const status = failure?.status ?? exhaustedStatus(error);
+      const retryAfterMs = error.retryAfterMs ?? failure?.retryAfterMs;
+      opts.onResponse?.(status, retryAfterMs);
       if (error.retryAfterMs) res.setHeader('retry-after', Math.ceil(error.retryAfterMs / 1000));
-      return reject(res, failure?.status ?? 429, failure?.body ?? 'Provider slots unavailable');
+      return reject(res, status, failure?.body ?? 'Provider slots unavailable');
     }
     let settled = false;
     try {
@@ -224,7 +238,7 @@ async function dispatch(opts: ControlledProviderProxyOptions, req: http.Incoming
         });
       } finally {
         const status = failure?.status ?? response?.status;
-        if (status !== undefined) opts.onResponse?.(status);
+        if (status !== undefined) opts.onResponse?.(status, failure?.retryAfterMs);
         const wireResult = providerWireResult(api, body);
         const usage = endpoint.usage(wireResult.usage);
         request.historyAndTools.options = { ...request.historyAndTools.options,

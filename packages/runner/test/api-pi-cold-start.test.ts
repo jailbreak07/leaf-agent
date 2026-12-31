@@ -5,6 +5,7 @@ import { it, type TestContext } from 'node:test';
 import { startBundledPiExecd } from '../src/bundled-pi-execd.ts';
 import { createControlledPiSocketDir } from '../src/api-pi-turn.ts';
 import { RELEASE_CANARY_ACTOR_ID, getPosixSunPathMaxBytes } from '../../platform/src/index.ts';
+import { KeyPoolModelProvider, ProviderKeyPool } from '../src/pi-core/key-pool.ts';
 import { PiAiModelProvider } from '../src/pi-core/provider.ts';
 import { runTurnLoop } from '../src/runner-loop.ts';
 import { createTestKernel } from './helpers/kernel.ts';
@@ -403,3 +404,118 @@ it('settles bundled Pi output-length truncation as output_truncated for worker a
     0,
   );
 });
+
+for (const slotCount of [1, 2] as const) {
+  it(`preserves 429 cooldown attribution and user inbox across retries for ${slotCount === 1 ? 'single-slot' : 'dual-slot'} bundled Pi pools`, async t => {
+    const kernel = await createTestKernel(`pi-rl-${slotCount}-`);
+    const { dir, workDir, dbPath, tracesDir, sockPath: socketPath, client, db } = kernel;
+    t.after(kernel.cleanup);
+    const env = makeIsolatedEnv(dir, {
+      LEAF_MODE: 'local', LEAF_KERNEL_SOCK: socketPath, LEAF_BWRAP_BIN: path.join(dir, 'missing-bwrap'),
+    });
+    const settingsPath = path.join(dir, 'settings.json');
+    await fs.writeFile(settingsPath, JSON.stringify({
+      onboardingCompleted: true, rootRuntime: 'api', 'desktop.imports': { codingCliIds: [] },
+    }));
+    const execd = await startBundledPiExecd({ dataDir: dir, dbPath, socketPath, env });
+    t.after(() => execd.close());
+
+    await client.request({ op: 'actor.upsert', actor: { id: 'root', name: 'root', kind: 'root',
+      workDir, model: 'api:custom/sample', status: 'idle' } });
+    const msg = (await client.request({ op: 'inbox.post', message: { targetActorId: 'root',
+      senderId: 'user', kind: 'message', payload: { text: 'Please reply once the rate limit clears' } } })) as { inboxSeq: number };
+
+    let now = 2_000_000;
+    const slotIds = slotCount === 1 ? ['slot-a'] : ['slot-a', 'slot-b'];
+    const callsBySlot = new Map<string, number>();
+    const baseConfig = {
+      kind: 'custom', api: 'openai-completions', baseUrl: 'http://127.0.0.1:11434/v1', env, retry: false,
+    } as const;
+    const pool = new ProviderKeyPool({
+      provider: 'custom', env, now: () => now,
+      slots: slotIds.map(id => ({ id, apiKey: 'fixture-' + id })),
+    });
+    const provider = new KeyPoolModelProvider({
+      kind: 'custom', pool, baseProvider: new PiAiModelProvider({ ...baseConfig, apiKey: '' }),
+      createSlotProvider: slot => new PiAiModelProvider({
+        ...baseConfig, apiKey: slot.apiKey,
+        fetchImpl: async () => {
+          const count = (callsBySlot.get(slot.id) ?? 0) + 1;
+          callsBySlot.set(slot.id, count);
+          if (count === 1) {
+            return new Response(JSON.stringify({ error: { message: 'rate limited' } }), {
+              status: 429, headers: { 'content-type': 'application/json', 'retry-after': '120' },
+            });
+          }
+          const data = {
+            id: 'chat-ok', model: 'sample',
+            choices: [{ index: 0, delta: { role: 'assistant', content: `recovered-${slotCount}` }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 10, completion_tokens: 4 },
+          };
+          return new Response('data: ' + JSON.stringify(data) + '\n\ndata: [DONE]\n\n',
+            { headers: { 'content-type': 'text/event-stream' } });
+        },
+      }),
+    });
+
+    const run = (sessionId: string) => runTurnLoop({
+      dbPath, tracesDir, socketPath, settingsPath, actorId: 'root', sessionId, env, provider, existingClient: client,
+      getBundledPiExecutor: async () => execd.client, timeoutMs: 30000,
+      retryMaxAttempts: 3, retryBackoffMs: [5_000, 15_000, 45_000],
+    });
+
+    // Turn 1: hits each slot once, receives 429 Retry-After: 120, preserves inbox and honors ~120s backoff.
+    const t1 = await run('rl-1');
+    assert.equal(t1.status, 'failed');
+    assert.equal(t1.reason, 'delegate_rate_limited_429:api:custom');
+    assert.deepEqual(t1.drainedInboxSeqs, []);
+    assert.equal(t1.retryExhausted, undefined);
+    assert.ok((t1.retryAfterMs ?? 0) >= 115_000 && (t1.retryAfterMs ?? 0) <= 120_000, JSON.stringify(t1));
+    assert.ok((t1.quarantinedBackoffMs ?? 0) >= 115_000, JSON.stringify(t1));
+    for (const id of slotIds) assert.equal(callsBySlot.get(id), 1);
+
+    // Turns 2 & 3 during the 120s cooldown: local proxy returns 429 without hitting upstream;
+    // must keep delegate_rate_limited_429 attribution, never become delegate_exit_code:1, never drain inbox or alert user.
+    for (const [idx, advanceMs] of [[2, 5_000], [3, 5_000]] as const) {
+      now += advanceMs;
+      await client.request({ op: 'actor.resume', actorId: 'root' });
+      const res = await run(`rl-${idx}`);
+      assert.equal(res.status, 'failed');
+      assert.equal(res.reason, 'delegate_rate_limited_429:api:custom', JSON.stringify(res));
+      assert.deepEqual(res.drainedInboxSeqs, []);
+      assert.equal(res.retryExhausted, undefined);
+      assert.equal(res.retryCircuitBreakerTripped, undefined);
+      const expectedRemaining = 120_000 - (idx - 1) * 5_000;
+      assert.ok(
+        (res.retryAfterMs ?? 0) >= expectedRemaining - 5_000 && (res.retryAfterMs ?? 0) <= expectedRemaining,
+        JSON.stringify(res),
+      );
+      for (const id of slotIds) assert.equal(callsBySlot.get(id), 1);
+      const attempt = db.raw.prepare(
+        "SELECT status, failure_reason FROM turn_attempts WHERE actor_id = 'root' ORDER BY lease_epoch DESC LIMIT 1",
+      ).get() as { status: string; failure_reason: string | null };
+      assert.equal(attempt.status, 'released');
+      assert.equal(attempt.failure_reason, 'delegate_rate_limited_429:api:custom');
+    }
+
+    const inboxDuringCooldown = db.raw.prepare(
+      "SELECT drained_at FROM inbox WHERE target_actor_id = 'root' AND seq = ?",
+    ).get(msg.inboxSeq) as { drained_at: number | null };
+    assert.equal(inboxDuringCooldown.drained_at, null);
+    assert.equal(
+      (db.raw.prepare("SELECT COUNT(*) n FROM inbox WHERE target_actor_id = 'user'").get() as { n: number }).n,
+      0,
+    );
+
+    // After the 120s cooldown expires, the preserved user message completes cleanly and delivers the reply.
+    now += 115_000;
+    await client.request({ op: 'actor.resume', actorId: 'root' });
+    const t4 = await run('rl-recovered');
+    assert.equal(t4.status, 'completed', JSON.stringify(t4));
+    assert.deepEqual(t4.drainedInboxSeqs, [msg.inboxSeq]);
+    const userMsgs = (db.raw.prepare(
+      "SELECT kind, payload ->> 'text' text FROM inbox WHERE target_actor_id = 'user' ORDER BY seq",
+    ).all() as Array<{ kind: string; text: string }>).map(r => ({ kind: r.kind, text: r.text }));
+    assert.deepEqual(userMsgs, [{ kind: 'message', text: `recovered-${slotCount}` }]);
+  });
+}

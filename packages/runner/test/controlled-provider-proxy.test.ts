@@ -490,3 +490,56 @@ it('normalizes output-length stop reasons across wire protocols and preserves th
   assert.deepEqual(observed, [{ stopReason: 'length', text: '["Tokyo", "Par' }]);
   assert.equal(trace.records[0]!.result.stopReason, 'length');
 });
+
+it('reports status and retryAfterMs via onResponse when all pooled slots are already in cooldown', async () => {
+  let now = 1_000_000;
+  let upstreamCalls = 0;
+  const baseConfig = { kind: 'custom', api: 'openai-completions', baseUrl: 'https://provider.invalid/v1', env: {}, retry: false } as const;
+  const pool = new ProviderKeyPool({
+    provider: 'custom', env: {}, now: () => now,
+    slots: [{ id: 'slot-a', apiKey: 'fixture-' + 'key-a' }, { id: 'slot-b', apiKey: 'fixture-' + 'key-b' }],
+  });
+  const provider = new KeyPoolModelProvider({
+    kind: 'custom', pool, baseProvider: new PiAiModelProvider({ ...baseConfig, apiKey: '' }),
+    createSlotProvider: slot => new PiAiModelProvider({
+      ...baseConfig, apiKey: slot.apiKey,
+      fetchImpl: async () => {
+        upstreamCalls += 1;
+        return new Response(JSON.stringify({ error: { message: 'rate limited' } }), {
+          status: 429, headers: { 'content-type': 'application/json', 'retry-after': '120' },
+        });
+      },
+    }),
+  });
+
+  const observed: Array<{ status: number; retryAfterMs?: number }> = [];
+  const trace = fakeTrace();
+  await using proxy = await startControlledProviderProxy({
+    route: providerRoute(provider, 'model-x'), trace: trace as never, signal: new AbortController().signal,
+    beforeRequest() {},
+    onResponse(status, retryAfterMs) { observed.push({ status, retryAfterMs }); },
+    async checkpoint() {},
+  });
+
+  // Request 1 hits both slots and exhausts the pool with 120s cooldown.
+  const res1 = await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST', headers: { authorization: 'Bearer ' + proxy.token }, body: JSON.stringify({ model: 'model-x' }),
+  });
+  assert.equal(res1.status, 429);
+  assert.equal(res1.headers.get('retry-after'), '120');
+  assert.equal(upstreamCalls, 2);
+  assert.deepEqual(observed.at(-1), { status: 429, retryAfterMs: 120_000 });
+
+  // Request 2 occurs 5s later while all slots are still in cooldown: no upstream call,
+  // yet proxy still notifies onResponse(429, 115_000).
+  now += 5_000;
+  observed.length = 0;
+  const res2 = await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST', headers: { authorization: 'Bearer ' + proxy.token }, body: JSON.stringify({ model: 'model-x' }),
+  });
+  assert.equal(res2.status, 429);
+  assert.equal(res2.headers.get('retry-after'), '115');
+  assert.match(await res2.text(), /Provider slots unavailable/);
+  assert.equal(upstreamCalls, 2);
+  assert.deepEqual(observed, [{ status: 429, retryAfterMs: 115_000 }]);
+});

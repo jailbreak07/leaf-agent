@@ -26,6 +26,7 @@ export interface ControlledPiTurn {
   billing: 'local_free' | 'billed';
   checkpointSeq: number;
   upstreamStatus?: number;
+  upstreamRetryAfterMs?: number;
   canDispatch?: () => boolean;
   onStep?: (tokens: number, toolStep: boolean) => void;
   waitForAccounting(): Promise<void>;
@@ -87,7 +88,11 @@ export async function runBundledPiTurn(ctx: BundledPiTurnContext, trace: TurnTra
         const blocked = check();
         if (blocked) throw new Error(blocked);
       },
-      onResponse(status) { controlledPi.upstreamStatus = status; controlledPi.result = undefined; },
+      onResponse(status, retryAfterMs) {
+        controlledPi.upstreamStatus = status;
+        controlledPi.upstreamRetryAfterMs = retryAfterMs;
+        controlledPi.result = undefined;
+      },
       onResult(stopReason, text) { controlledPi.result = { stopReason, text }; },
       onUrlRejection(code) { controlledPi.urlRejection = code; },
       async checkpoint(usage, occurredAt, toolStep) {

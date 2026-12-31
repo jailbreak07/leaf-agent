@@ -48,7 +48,7 @@ export function settleHealth(input: FinalizeHarnessTurnInput, outcome: TurnClass
     turnIssueId,
     isHandshake,
     failoverAlerts: input.failoverAlerts,
-    failoverRetryAfterMs: input.failoverRetryAfterMs,
+    failoverRetryAfterMs: input.failoverRetryAfterMs ?? params.controlledPi?.upstreamRetryAfterMs,
     failoverAuthHasHealthySlot: input.failoverAuthHasHealthySlot,
     runtimeLease, localRuntime, store, client, actor, engine, replyText,
     diagText: execOutcome.diagText, stderr: execOutcome.stderr,
