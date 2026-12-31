@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import { assertOarRpcPipeModes } from '../../../packages/platform/test/helpers/oar-rpc-pipe.ts';
-import { makeTempDirSync } from './helpers/tmp.ts';
+import { makeTempDirSync, windowsTestEnv } from './helpers/tmp.ts';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +18,30 @@ import { resolveWindowsLauncherShim } from '../../../packages/harness/src/oar/en
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = path.resolve(TEST_DIR, '..');
 const REPO_ROOT = path.resolve(DESKTOP_ROOT, '..', '..');
+
+it('keeps cold compile-cache writes out of Windows host-managed shutdown', (t) => {
+  const home = makeTempDirSync('leaf-host-cache-');
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const helper = new URL('../../../packages/cli/bin/cli-runtime.mjs', import.meta.url);
+  const probe = `
+    import { getCompileCacheDir } from 'node:module';
+    import { enableCliCompileCache } from ${JSON.stringify(helper.href)};
+    enableCliCompileCache();
+    console.log(JSON.stringify({ enabled: Boolean(getCompileCacheDir()), dir: process.env.NODE_COMPILE_CACHE }));
+  `;
+  const run = (command: string, extra: NodeJS.ProcessEnv = {}) => JSON.parse(execFileSync(
+    process.execPath, ['--input-type=module', '-e', probe, 'leaf', command],
+    {
+      encoding: 'utf8',
+      env: { ...windowsTestEnv(home, home), HOME: home, LEAF_SHUTDOWN_ON_STDIN_EOF: '1', ...extra },
+    },
+  ));
+  assert.equal(run('up').enabled, process.platform !== 'win32');
+  assert.equal(run('ctx').enabled, true);
+  assert.equal(run('up', { LEAF_SHUTDOWN_ON_STDIN_EOF: '0' }).enabled, true);
+  const explicit = path.join(home, 'custom');
+  assert.deepEqual(run('up', { NODE_COMPILE_CACHE: explicit }), { enabled: true, dir: explicit });
+});
 
 it('detects Windows OAR RPC Named Pipes from fd 3 without forwarding NUL or regular files', async () => {
   const root = makeTempDirSync('leaf-oar-fd3-');

@@ -661,13 +661,27 @@ describe('Tauri local-inline shutdown budget', () => {
     assert.ok(running, 'the root turn must be running at shutdown');
 
     // Capture both sides of the live envelope before its private directory is removed.
-    const pids = fs.readdirSync(root)
+    const controls = fs.readdirSync(root)
       .filter(name => name.startsWith(OAR_LAUNCHER_CTRL_DIR_PREFIX))
-      .flatMap(name => {
-        const { launcherPid, pid } = JSON.parse(fs.readFileSync(path.join(root, name, 'meta.json'), 'utf8'));
-        return [launcherPid, pid] as number[];
+      .map(name => {
+        const { launcherPid, pid }: { launcherPid: number; pid: number } =
+          JSON.parse(fs.readFileSync(path.join(root, name, 'meta.json'), 'utf8'));
+        return { name, launcherPid, pid };
       });
+    const pids = controls.flatMap(({ launcherPid, pid }) => [launcherPid, pid]);
     assert.ok(pids.length >= 2 && pids.every(isProcessAlive), 'expected a live Pi launcher and child');
+    const runtimeState = path.join(dataDir, 'run', 'local-inline.json');
+    const walPath = `${dbPath}-wal`;
+    const shutdownSnapshot = () => JSON.stringify({
+      modelInFlight,
+      controls: controls.map(({ name, launcherPid, pid }) => ({
+        eofMarkerPresent: fs.existsSync(path.join(root, name, 'spec.json.eof')),
+        launcherAlive: isProcessAlive(launcherPid),
+        piAlive: isProcessAlive(pid),
+      })),
+      runtimeStatePresent: fs.existsSync(runtimeState),
+      walBytes: fs.statSync(walPath, { throwIfNoEntry: false })?.size ?? 0,
+    });
 
     const shutdownStartedAt = performance.now();
     // Release the pipe handle after flushing, as the Tauri host does by dropping ChildStdin.
@@ -683,7 +697,7 @@ describe('Tauri local-inline shutdown budget', () => {
       waitForExit(child),
       new Promise<never>((_, reject) => {
         killThresholdTimer = setTimeout(
-          () => reject(new Error(`SIGKILL threshold exceeded. stderr=${stderr}`)),
+          () => reject(new Error(`SIGKILL threshold exceeded. shutdown=${shutdownSnapshot()} stderr=${stderr}`)),
           hostBudgetMs - (performance.now() - shutdownStartedAt),
         );
       }),
@@ -698,9 +712,8 @@ describe('Tauri local-inline shutdown budget', () => {
     assert.ok(elapsedMs < inlineBudgetMs, `shutdown took ${elapsedMs}ms, over ${inlineBudgetMs}ms inline budget`);
     assert.deepEqual(pids.filter(isProcessAlive), [], 'Pi launcher or child survived inline shutdown');
 
-    assert.equal(fs.existsSync(path.join(dataDir, 'run', 'local-inline.json')), false);
+    assert.equal(fs.existsSync(runtimeState), false);
     assert.equal(await probeKernelSocket(ready!.kernel!.socketPath!), 'missing');
-    const walPath = `${dbPath}-wal`;
     assert.equal(
       fs.existsSync(walPath) && fs.statSync(walPath).size > 0,
       false,
