@@ -22,6 +22,7 @@ import {
   type SpawnedProcessHandle,
 } from '../../harness/src/index.ts';
 import { KernelClient, KernelServer, openKernelDb, putTrace } from '../../kernel/src/index.ts';
+import { estimateTokens } from '../../platform/src/index.ts';
 import { evaluateConservationInvariants } from '../../kernel/src/protocol/handlers/diagnostics-invariants.ts';
 import { ProtocolError } from '../src/boundary-client.ts';
 import { executeDelegateMode } from '../src/harness-delegate-executor.ts';
@@ -404,8 +405,8 @@ describe('pi-core KV Prefix Cache invariance', () => {
       });
 
       // Run Turn N (Attempt 2 -> apiRecoveryBanner active on step 1; contextWindowTokens sized to emit warn_65/urgent_85 on step 2 without crossing 90%)
-      const kvSysTokens = Math.ceil((attempt1Systems[0]?.length ?? 0) / 4);
-      const kvContextWindow = Math.max(8_000, kvSysTokens + 7_200);
+      const kvSysTokens = estimateTokens(attempt1Systems[0] ?? '');
+      const kvContextWindow = Math.max(8_000, kvSysTokens + 9_000);
       const turnNSummary = await runFixtureTurn({
         dbPath,
         tracesDir,

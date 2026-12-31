@@ -1,4 +1,4 @@
-import { isOwnerInboxMessage } from '../../../platform/src/index.ts';
+import { estimateTokens, isOwnerInboxMessage } from '../../../platform/src/index.ts';
 import type {
   BoundaryMessageInput,
   BoundarySpendAccountingItem,
@@ -204,7 +204,7 @@ export function prepareTurnRecords(
           const summary = extractInboxPayloadText(item.payload);
           stepMessages.push({
             id: `inbox:${actor.id}:${item.seq}`, role: 'user', kind: 'user', summary,
-            tokenCount: Math.ceil(Buffer.byteLength(summary, 'utf8') / 4),
+            tokenCount: estimateTokens(summary),
             meta: { inboxSeq: item.seq, senderId: item.senderId, inboxKind: item.kind, midTurnInjected: true },
           });
         }

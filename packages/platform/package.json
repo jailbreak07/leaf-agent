@@ -182,6 +182,10 @@
       "@leaf/source": "./src/timing-safe.ts",
       "default": "./dist/timing-safe.js"
     },
+    "./token-estimate": {
+      "@leaf/source": "./src/token-estimate.ts",
+      "default": "./dist/token-estimate.js"
+    },
     "./tool-output": {
       "@leaf/source": "./src/tool-output.ts",
       "default": "./dist/tool-output.js"

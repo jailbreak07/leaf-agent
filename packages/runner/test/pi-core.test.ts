@@ -16,6 +16,7 @@ import {
   createModelProvider,
   createToolBatch,
   EMBED_MAX_TOKENS,
+  estimateTokens,
   EXPIRED_TOOL_PLACEHOLDER,
   expandEmbeds,
   finishToolCall,
@@ -183,8 +184,8 @@ describe('pi-core invariant engines (freeze, calls, seal, compact, embed, provid
 
   it('embed.ts: enforces 32k embed budget, breaks cycles, and silently replaces expired toolN', () => {
     const cycle = 'Cycle back to ![[noteA]]';
-    // Fill the exact remaining budget with the first line.
-    const over32k = 'x'.repeat(EMBED_MAX_TOKENS * 4 - Buffer.byteLength(cycle)) + '\nmore';
+    // Fill the exact remaining token budget with the first line.
+    const over32k = 'x'.repeat((EMBED_MAX_TOKENS - estimateTokens(cycle)) * 4) + '\nmore';
     const resolver: EmbedResolver = {
       resolve(id) {
         if (id === 'input1') return { id, kind: 'input', text: over32k };
@@ -200,6 +201,7 @@ describe('pi-core invariant engines (freeze, calls, seal, compact, embed, provid
     assert.equal(res.stats.deduplicatedCount, 1);
     assert.equal(res.stats.truncatedCount, 1);
     assert.equal(res.stats.skippedBudgetCount, 1);
+    assert.ok((res.stats.totalExpandedTokens ?? 0) <= EMBED_MAX_TOKENS);
     assert.ok(res.stats.totalExpandedBytes <= EMBED_MAX_TOKENS * 4);
     assert.ok(res.text.includes(EXPIRED_TOOL_PLACEHOLDER));
     assert.ok(res.text.includes('<embed id="noteA" kind="note">\nCycle back to [noteA: already in your context]\n</embed>'));

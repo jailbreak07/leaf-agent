@@ -4,13 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { openKernelDb } from '../../kernel/src/index.ts';
+import { estimateTokens } from '../../platform/src/index.ts';
 import { createTurnDispatchReads, DEFAULT_MAX_USER_PROFILE_TOKENS } from '../../store/src/index.ts';
 import { LocalCasBlobStore, computeSha256 } from '../src/blob-store.ts';
 import { remoteContextAsync } from '../src/remote-cas-context.ts';
 
-function estimateTokens(text: string): number {
-  return Math.ceil(Buffer.byteLength(text, 'utf8') / 4);
-}
 
 describe('remoteContextAsync <user-profile> and <memory> rendering', () => {
   it('separates <user-profile> before <memory>, enforces scope isolation, strips provenance, omits empty blocks, and caps <= 2,000 tokens', async () => {

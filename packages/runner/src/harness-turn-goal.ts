@@ -222,7 +222,7 @@ export function collectHarnessTurnInboxBatch(opts: {
         originalText: extractInboxPayloadText(item.payload),
         ...(item.senderId === 'user' && item.kind === 'user_message'
           ? { discovery: item.payload.discovery, stopDiscoveryId: item.payload.stopDiscoveryId } : {}),
-        tokenCount: Math.ceil(Buffer.byteLength(body, 'utf8') / 4),
+        tokenCount: estimateTokens(body),
         seq: item.seq,
         senderId: item.senderId,
         inboxKind: item.kind,

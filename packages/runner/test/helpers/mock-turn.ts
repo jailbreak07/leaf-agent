@@ -9,6 +9,7 @@ import type {
   InboxPostInput, TurnAttemptStatus, WaitRegisterInput,
 } from '../../../kernel/src/index.ts';
 import {
+  estimateTokens,
   isOwnerInboxMessage,
   isSyntheticInboxKind,
   RELEASE_CANARY_ACTOR_ID,
@@ -668,7 +669,7 @@ const simulate: TurnSimulation = async (ctx, trace, resolvedModel) => {
       : (partialText || scopedReplyPartial);
     if (stopPartial) {
       const id = `msg:${turnId}:partial`;
-      const tokenCount = Math.ceil(Buffer.byteLength(stopPartial, 'utf8') / 4);
+      const tokenCount = estimateTokens(stopPartial);
       messages.push({
         id, role: 'assistant', kind: 'assistant', summary: stopPartial, tokenCount,
         meta: { ...assistantSessionMeta(true), aborted: true, stopReason: 'aborted', toolCalls: [] },

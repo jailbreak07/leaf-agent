@@ -1,5 +1,6 @@
 import type { AcquireTurnResult, BoundaryMessageInput, BoundaryViewEntryInput } from '../../../kernel/src/index.ts';
 import {
+  estimateTokens,
   inboxRequiredCapabilities,
   isLoopbackBaseUrl,
   isTrustedRoutingInboxRow,
@@ -75,7 +76,7 @@ export async function repairOpenBatchIfNeeded(
         writeToolResult: (record: ToolResultRecord) => {
           pendingMessages.push({
             id: record.id, role: 'tool', kind: 'tool', summary: record.text,
-            tokenCount: Math.ceil(Buffer.byteLength(record.text, 'utf8') / 4),
+            tokenCount: estimateTokens(record.text),
             meta: { ...record.meta, isError: record.isError },
           });
         },

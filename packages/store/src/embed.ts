@@ -2,15 +2,19 @@
 
 import { findFencedCodeLines, findInlineCodeSpans } from '../../platform/src/markdown-spans.ts';
 import { escapeXmlAttr, neutralizeHandoffBody } from '../../platform/src/inbox-payload.ts';
+import { estimateTokenHundredths, estimateTokens, slicePrefixToTokenBudget } from '../../platform/src/token-estimate.ts';
 import { EXPIRED_TOOL_PLACEHOLDER } from './cas-ro.ts';
 
 export { escapeXmlAttr };
 
 /**
- * Total embed budget per expansion state: 32k tokens (128,000 UTF-8 bytes at 4 bytes/token).
+ * Total embed budget per expansion state: 32k estimated tokens.
  */
 export const EMBED_MAX_TOKENS = 32_000;
+/** Legacy byte-approximation export retained for barrel compatibility; embed budgeting uses EMBED_MAX_TOKENS. */
 export const EMBED_MAX_BYTES = EMBED_MAX_TOKENS * 4;
+
+const NEWLINE_TOKEN_HUNDREDTHS = estimateTokenHundredths('\n');
 
 export interface EmbedTargetContent {
   id: string;
@@ -45,6 +49,7 @@ export interface EmbedExpansionStats {
   deduplicatedCount: number;
   expiredToolCount: number;
   totalExpandedBytes: number;
+  totalExpandedTokens?: number;
 }
 
 export interface ExpandEmbedsResult {
@@ -58,16 +63,18 @@ export interface EmbedExpansionState {
   foldable?: Set<string>;
   /** Retained entries may be previews. Compare to the resolved source before deduplicating. */
   visible?: ReadonlyMap<string, string>;
-  remainingBytes: number;
+  remainingTokens: number;
 }
 
 export function createEmbedExpansionState(
   opts: { maxTokens?: number; initialSeen?: Iterable<string>; visible?: ReadonlyMap<string, string> } = {},
 ): EmbedExpansionState {
+  const rawMax = opts.maxTokens ?? EMBED_MAX_TOKENS;
+  const remainingTokens = Number.isFinite(rawMax) ? Math.max(0, Math.floor(rawMax)) : EMBED_MAX_TOKENS;
   return {
     seen: new Set(opts.initialSeen),
     visible: opts.visible,
-    remainingBytes: (opts.maxTokens ?? EMBED_MAX_TOKENS) * 4,
+    remainingTokens,
   };
 }
 
@@ -149,9 +156,63 @@ export function truncateHeadLines(
   };
 }
 
+/** Prefer whole lines within a token budget, falling back to a codepoint-safe prefix if the first line cannot fit. */
+export function truncateHeadTokens(
+  text: string,
+  maxTokens: number,
+): {
+  content: string;
+  truncated: boolean;
+  outputLines: number;
+  totalLines: number;
+  outputBytes: number;
+  outputTokens: number;
+} {
+  const safeMaxTokens = Number.isFinite(maxTokens) ? Math.max(0, Math.floor(maxTokens)) : 0;
+  const lines = text.split('\n');
+  const totalTokens = estimateTokens(text);
+  if (totalTokens <= safeMaxTokens) {
+    return {
+      content: text,
+      truncated: false,
+      outputLines: lines.length,
+      totalLines: lines.length,
+      outputBytes: Buffer.byteLength(text, 'utf8'),
+      outputTokens: totalTokens,
+    };
+  }
+
+  const maxHundredths = safeMaxTokens * 100;
+  const out: string[] = [];
+  let hundredths = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const lineHundredths = estimateTokenHundredths(lines[i]!) + (i > 0 ? NEWLINE_TOKEN_HUNDREDTHS : 0);
+    if (hundredths + lineHundredths > maxHundredths) break;
+    out.push(lines[i]!);
+    hundredths += lineHundredths;
+  }
+
+  if (!out.length && safeMaxTokens > 0) {
+    const clipped = slicePrefixToTokenBudget(lines[0]!, safeMaxTokens);
+    if (clipped) {
+      out.push(clipped);
+      hundredths = estimateTokenHundredths(clipped);
+    }
+  }
+  const content = out.join('\n');
+  return {
+    content,
+    truncated: true,
+    outputLines: out.length,
+    totalLines: lines.length,
+    outputBytes: Buffer.byteLength(content, 'utf8'),
+    outputTokens: content ? Math.max(1, Math.ceil(hundredths / 100)) : 0,
+  };
+}
+
 /**
  * Expand `![[id]]` and `![[id#Lstart-Lend]]` embeds under a strict 32k-token budget:
- * - Enforces total budget across all embeds sharing a state (default 32,000 tokens = 128,000 bytes).
+ * - Enforces total budget across all embeds sharing a state (default 32,000 estimated tokens).
  * - Deduplicates already-expanded targets and breaks cycles with `(already in your context)`.
  * - Expired / GC'd / missing `toolN` silently renders EXPIRED_TOOL_PLACEHOLDER with zero error and zero warning.
  */
@@ -160,7 +221,8 @@ export function expandEmbeds(
   resolver: EmbedResolver,
   opts: { maxTokens?: number; maxDepth?: number; state?: EmbedExpansionState } = {},
 ): ExpandEmbedsResult {
-  const maxBytes = (opts.maxTokens ?? EMBED_MAX_TOKENS) * 4;
+  const rawMax = opts.maxTokens ?? EMBED_MAX_TOKENS;
+  const maxTokens = Number.isFinite(rawMax) ? Math.max(0, Math.floor(rawMax)) : EMBED_MAX_TOKENS;
   const maxDepth = opts.maxDepth ?? 4;
 
   const stats: EmbedExpansionStats = {
@@ -171,9 +233,10 @@ export function expandEmbeds(
     deduplicatedCount: 0,
     expiredToolCount: 0,
     totalExpandedBytes: 0,
+    totalExpandedTokens: 0,
   };
 
-  let remainingBytes = opts.state ? opts.state.remainingBytes : maxBytes;
+  let remainingTokens = opts.state ? opts.state.remainingTokens : maxTokens;
   const expandedKeys = opts.state ? opts.state.seen : new Set<string>();
   const activeStack = new Set<string>();
 
@@ -205,7 +268,7 @@ export function expandEmbeds(
       return EXPIRED_TOOL_PLACEHOLDER;
     }
 
-    if (remainingBytes <= 0) {
+    if (remainingTokens <= 0) {
       report(key, depth, 'budget', target.text.length);
       stats.skippedBudgetCount += 1;
       return `[${key}: omitted, 32k embed budget reached; read with ctx show ${key}]`;
@@ -216,25 +279,26 @@ export function expandEmbeds(
       : target.text;
     const rawContent = neutralizeHandoffBody(source, target.trusted);
     const isModelWritten = target.kind === 'note' || target.kind === 'message';
-    const perEmbedCap = isModelWritten ? remainingBytes : Math.min(remainingBytes, EMBED_MAX_BYTES);
+    const perEmbedCap = isModelWritten ? remainingTokens : Math.min(remainingTokens, EMBED_MAX_TOKENS);
 
-    const cut = truncateHeadLines(rawContent, perEmbedCap);
-    if (cut.truncated && cut.outputBytes === 0) {
+    const cut = truncateHeadTokens(rawContent, perEmbedCap);
+    if (cut.truncated && cut.outputTokens === 0) {
       report(key, depth, 'budget', target.text.length);
       stats.skippedBudgetCount += 1;
       return `[${key}: omitted, 32k embed budget reached; read with ctx show ${key}]`;
     }
 
     // A long next line may leave room for a later, explicitly requested slice.
-    remainingBytes -= cut.outputBytes;
+    remainingTokens = Math.max(0, remainingTokens - cut.outputTokens);
     stats.expandedCount += 1;
     stats.totalExpandedBytes += cut.outputBytes;
+    stats.totalExpandedTokens = (stats.totalExpandedTokens ?? 0) + cut.outputTokens;
     if (cut.truncated) stats.truncatedCount += 1;
     if (!cut.truncated) expandedKeys.add(key);
 
     const ref = report(key, depth, cut.truncated ? 'truncated' : 'expanded', source.length);
     let rendered = cut.content;
-    if (!cut.truncated && isModelWritten && depth < maxDepth && remainingBytes > 0) {
+    if (!cut.truncated && isModelWritten && depth < maxDepth && remainingTokens > 0) {
       activeStack.add(key);
       rendered = expandText(rendered, depth + 1);
       activeStack.delete(key);
@@ -257,7 +321,7 @@ export function expandEmbeds(
       const endLine = startLine + cut.totalLines - 1;
       const readMore = cut.outputLines === 1 && cut.outputBytes < Buffer.byteLength(rawContent.split('\n', 1)[0]!)
         ? target.id : `${target.id}#L${nextLine}-L${endLine}`;
-      return `${openTag}\n${rendered}\n[embed truncated at ${Math.ceil(perEmbedCap / 4)} tokens; read more: ctx show ${readMore}]\n</embed>`;
+      return `${openTag}\n${rendered}\n[embed truncated at ${perEmbedCap} tokens; read more: ctx show ${readMore}]\n</embed>`;
     }
     return `${openTag}\n${rendered}\n</embed>`;
   };
@@ -299,6 +363,6 @@ export function expandEmbeds(
   };
 
   const expanded = expandText(text, 0);
-  if (opts.state) opts.state.remainingBytes = remainingBytes;
+  if (opts.state) opts.state.remainingTokens = remainingTokens;
   return { text: expanded, stats };
 }

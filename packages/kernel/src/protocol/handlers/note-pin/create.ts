@@ -3,6 +3,7 @@
 
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  estimateTokens,
   extractNoteTemporalInterval,
   redactSecrets,
   redactSecretValue,
@@ -126,7 +127,7 @@ export function execNoteCreate(
     }
   }
 
-  const tokenCount = Math.max(1, Math.ceil(redactedContent.length / 4));
+  const tokenCount = Math.max(1, estimateTokens(redactedContent));
   const summary = redactedContent.slice(0, 512);
   const metaObj: Record<string, unknown> = { sources, content: redactedContent };
   if (isSystemPin) {

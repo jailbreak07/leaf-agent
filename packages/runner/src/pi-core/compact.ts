@@ -17,6 +17,7 @@ import {
   type ResolveCompactAtTokensOptions,
 } from '../../../platform/src/compact-policy.ts';
 import { isOwnerInboxMessage } from '../../../platform/src/owner-inbox.ts';
+import { estimateTokens } from '../../../platform/src/token-estimate.ts';
 import { truncateUtf8Middle } from '../../../platform/src/tool-output.ts';
 import {
   COMPACT_HANDOFF_LLM_PROMPT,
@@ -151,7 +152,7 @@ export interface CompactionPlan {
 }
 
 export function approxTokenCount(text: string): number {
-  return Math.ceil(Buffer.byteLength(text, 'utf8') / 4);
+  return estimateTokens(text);
 }
 
 export function evaluateContextPressure(

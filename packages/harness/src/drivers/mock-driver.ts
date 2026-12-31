@@ -3,6 +3,7 @@
 // multi-turn resume, tool call simulation, cancellation, queue/withdraw, and usage reporting.
 
 import { randomUUID } from 'node:crypto';
+import { estimateTokens } from '../../../platform/src/token-estimate.ts';
 import {
   assertSupportedOpenOptions, type DriverInstallation, type HarnessCapabilities, type HarnessDriver,
   type HarnessOpenOptions, type RuntimePermissionMode,
@@ -275,11 +276,11 @@ class MockHarnessSessionSpi implements HarnessSessionSpi {
     }
 
     const finalText = chunks.join('');
-    const inputTokens = script.usage?.inputTokens ?? Math.max(8, Math.ceil(input.text.length / 4));
-    const outputTokens = script.usage?.outputTokens ?? Math.max(4, Math.ceil(finalText.length / 4));
+    const inputTokens = script.usage?.inputTokens ?? Math.max(8, estimateTokens(input.text));
+    const outputTokens = script.usage?.outputTokens ?? Math.max(4, estimateTokens(finalText));
     const cacheReadTokens = script.usage?.cacheReadTokens ?? (turnIndex > 0 ? 64 : 0);
     const cacheWriteTokens = script.usage?.cacheWriteTokens ?? (turnIndex === 0 ? 64 : 0);
-    const thinkingTokens = script.usage?.thinkingTokens ?? (script.thinking ? Math.ceil(script.thinking.length / 4) : 0);
+    const thinkingTokens = script.usage?.thinkingTokens ?? (script.thinking ? estimateTokens(script.thinking) : 0);
     const contextTokens = script.usage?.contextTokens ?? (inputTokens + cacheReadTokens + cacheWriteTokens);
     const usage: UsageSnapshot = {
       inputTokens, outputTokens, thinkingTokens, cacheReadTokens, cacheWriteTokens,

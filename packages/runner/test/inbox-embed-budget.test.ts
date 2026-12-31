@@ -8,6 +8,8 @@ import { applyWorkerReportOverflowValve } from '../src/harness-inbox-format.ts';
 import { drainMidTurnInboxIntoLastToolResult } from '../src/step-inbox-drain.ts';
 import { remoteBatchContent, parseTrustedRoutingInboxRows } from '../../node/src/node-turn-routing/inbox-payload-routing.ts';
 import { createStoreEmbedResolver } from '../../store/src/embed-resolver.ts';
+import { estimateTokens } from '../../platform/src/index.ts';
+import { EMBED_MAX_TOKENS } from '../src/pi-core/embed.ts';
 
 function fixture(t: TestContext) {
   const { db: { raw: db }, store, cleanup } = createTestStore();
@@ -127,5 +129,59 @@ it('keeps a truncated embed reference retrievable after the worker overflow valv
     assert.match(part, /ctx show oversized/);
     assert.doesNotMatch(part, /oversized: already in your context/);
     assert.doesNotMatch(part, /<embed id=|<\/embed>/);
+  }
+});
+
+it('shares a 32K estimated-token budget across CJK embeds and preserves balanced tags under >24K batch folding', t => {
+  const { addNote, post, options } = fixture(t);
+  // Each note has 30,000 CJK chars (~20,400 estimated tokens). Two together exceed 32,000 tokens.
+  addNote('cjkA', '中'.repeat(30_000));
+  addNote('cjkB', '文'.repeat(30_000));
+  addNote('cjkC', '字'.repeat(30_000));
+  post('![[cjkA]]');
+  post('![[cjkB]]');
+  post('![[cjkC]]');
+
+  const cli = collectHarnessTurnInboxBatch(options());
+  const api = hydrateTurnContext(options());
+  for (const joined of [
+    cli.inboxPromptParts.join('\n'),
+    api.modelMessages.map(m => String(m.content)).join('\n'),
+  ]) {
+    const aLen = joined.match(/中+/g)?.join('').length ?? 0;
+    const bLen = joined.match(/文+/g)?.join('').length ?? 0;
+    const cLen = joined.match(/字+/g)?.join('').length ?? 0;
+    assert.equal(aLen, 30_000);
+    assert.ok(bLen > 16_000 && bLen < 18_000, `expected second CJK embed capped to remaining ~11.6K tokens (~17K chars), got ${bLen}`);
+    assert.equal(cLen, 0, 'third CJK embed must be omitted once shared 32K token budget is exhausted');
+    assert.ok(
+      estimateTokens('中'.repeat(aLen) + '文'.repeat(bLen)) <= EMBED_MAX_TOKENS,
+      'combined CJK embed bodies must stay <= 32,000 estimated tokens',
+    );
+    assert.match(joined, /cjkC: omitted, 32k embed budget reached/);
+    assert.equal(joined.match(/<embed id=/g)?.length, joined.match(/<\/embed>/g)?.length);
+  }
+});
+
+it('folds >24K multi-worker report batches cleanly without slicing neutralized &lt;embed> tags in half', t => {
+  const { addNote, post, options } = fixture(t);
+  for (let i = 1; i <= 7; i += 1) {
+    addNote(`rep${i}`, `Line ${i} ` + '报'.repeat(1_800));
+    // Under 6,000 chars individually (~1,850 chars) so individual valve keeps them expanded,
+    // while 7 reports together exceed the 24,000-char batch cap and fold overflow receipts.
+    post(`Worker report #${i}: ![[rep${i}]] ${'x'.repeat(2_200)}`, true);
+  }
+  const cli = collectHarnessTurnInboxBatch(options());
+  const api = hydrateTurnContext(options());
+  for (const parts of [cli.inboxPromptParts, api.modelMessages.map(m => String(m.content))]) {
+    assert.equal(parts.length, 7);
+    let foldedReceipts = 0;
+    for (const part of parts) {
+      const opens = part.match(/&lt;embed id=/g)?.length ?? 0;
+      const closes = part.match(/&lt;\/embed>/g)?.length ?? 0;
+      assert.equal(opens, closes, `every delivered worker envelope must have balanced &lt;embed> tags: ${part.slice(0, 200)}`);
+      if (part.includes('[ctx show inbox:root:')) foldedReceipts += 1;
+    }
+    assert.ok(foldedReceipts >= 1, 'batch > 24,000 chars must fold overflow worker reports to receipts');
   }
 });

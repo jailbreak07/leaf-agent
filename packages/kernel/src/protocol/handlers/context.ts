@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { redactSecrets } from '../../../../platform/src/index.ts';
+import { estimateTokens, redactSecrets } from '../../../../platform/src/index.ts';
 import { putTrace, writeTraceBlobAtomic, type WrittenTraceBlob } from '../../store/cas.ts';
 import { indexMessageMetaInTx } from '../../store/search-index-writer.ts';
 import { assertRunningTurnAttemptInTx, isValidExecutionIdentity } from '../../scheduler/turn-attempts.ts';
@@ -483,7 +483,7 @@ export function execCompactCommit(
         insertedCompactTraceIds.add(traceId);
       }
     }
-    const tokenCount = Math.max(1, Math.ceil(redactedContent.length / 4));
+    const tokenCount = Math.max(1, estimateTokens(redactedContent));
     const meta = JSON.stringify({
       sources: item.sources ?? [],
       content: redactedContent,

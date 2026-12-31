@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { KernelServer, openKernelDb } from '../../kernel/src/index.ts';
+import { estimateTokens } from '../../platform/src/index.ts';
 import { BoundaryClient } from '../src/boundary-client.ts';
 import { ContextWindowExceededError } from '../src/pi-core/key-pool.ts';
 import {
@@ -423,17 +424,19 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
       });
 
       // Use a controlled context window (4000 tokens -> T100 = 3600, 65% = 2340, 80% = 2880, 90% = 3240, 100% = 3600).
-      // Size the goal payload so Step 1 starts cleanly in the 65%-79% band (~2550 tokens = ~10200 chars).
-      const sysLen = buildSystemPrompt({
+      // Size the goal payload so Step 1 starts cleanly in the 65%-79% band (~2550 tokens).
+      const sysPrompt = buildSystemPrompt({
         actor: { id: 'worker-compact', kind: 'worker', name: 'Compact Worker', parentId: null, projectId: null, status: 'idle', model: 'gemini-2.5-pro', workDir: fx.workDir, budgetCents: 10000, spentCents: 0, updatedAt: Date.now() },
         model: 'gemini-2.5-pro',
         store: fx.store,
-      }).length;
+      });
+      const sysLen = sysPrompt.length;
+      const sysTokens = estimateTokens(sysPrompt);
       await fx.client.postInbox({
         targetActorId: 'worker-compact',
         senderId: 'user',
         kind: 'input',
-        payload: { text: `Goal: finish migration safely. ${'A'.repeat(Math.max(0, 9800 - sysLen))}` },
+        payload: { text: `Goal: finish migration safely. ${'A'.repeat(Math.max(0, (2450 - sysTokens) * 4))}` },
       });
 
       const observedRequests: ModelRequest[] = [];
@@ -447,10 +450,13 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
             messages: req.messages.map((m) => ({ ...m })),
           });
           if (callCount === 1) {
-            // Step 1: receives 65% hint; size payload relative to current prompt to land cleanly in 90%-99% band (3240..3599 tokens = 12960..14396 chars)
-            const curChars = req.system.length + req.messages.reduce((acc, m) => acc + m.content.length, 0);
+            // Step 1: receives 65% hint; size payload relative to current prompt to land cleanly in 90%-99% band (3240..3599 tokens)
+            const curTokens =
+              estimateTokens(req.system) +
+              req.messages.reduce((acc, m) => acc + estimateTokens(m.content), 0) +
+              (req.tools?.length ? estimateTokens(JSON.stringify(req.tools)) : 0);
             return {
-              text: `Step 1 working. ${'B'.repeat(Math.max(200, 13200 - curChars))}`,
+              text: `Step 1 working. ${'B'.repeat(Math.max(200, (3320 - curTokens) * 4))}`,
               toolCalls: [{ callId: 'c1', tool: 'bash', args: { command: 'echo step1' } }],
               usage: { inputTokens: 2550, outputTokens: 750, costCents: 1 },
               stopReason: 'tool_calls',
@@ -466,9 +472,9 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
             };
           }
           // Step 3: post-auto-compact! If not compacted, this would exceed 4000 tokens
-          const estTokens = Math.ceil(
-            (req.system.length + req.messages.reduce((acc, m) => acc + m.content.length, 0)) / 4,
-          );
+          const estTokens =
+            estimateTokens(req.system) +
+            req.messages.reduce((acc, m) => acc + estimateTokens(m.content), 0);
           if (estTokens > 4000) {
             throw new ContextWindowExceededError({
               provider: 'gemini',

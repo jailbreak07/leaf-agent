@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { it, type TestContext } from 'node:test';
+import { estimateTokens } from '../../platform/src/index.ts';
+import { DEFAULT_MAX_USER_PROFILE_TOKENS } from '../../store/src/index.ts';
 import { createTestKernel } from './helpers/kernel.ts';
 import { runFixtureTurn } from './helpers/mock-turn.ts';
 import { nextApiWorld } from '../src/api-world.ts';
@@ -234,7 +236,7 @@ it('replays pin edits and world deltas once across cold turns and folds scoped p
   assert.match(delta, /<updated id="amend">[\s\S]*Updated text/);
   assert.match(delta, /<added id="extra">[\s\S]*Added rule/);
   assert.match(delta, /<user-profile>\nProfile body[\s\S]*truncated/);
-  assert.ok(Buffer.byteLength(delta.match(/<user-profile>[\s\S]*?<\/user-profile>/)[0]) <= 8000);
+  assert.ok(estimateTokens(delta.match(/<user-profile>[\s\S]*?<\/user-profile>/)[0]) <= DEFAULT_MAX_USER_PROFILE_TOKENS);
   assert.doesNotMatch(delta, /Always visible|private|profile tail|Original text|Sources:|来源：|No longer applies/);
   assert.equal((bytes(three!.messages).match(/<memory-delta>/g) ?? []).length, 1);
   assert.equal((bytes(three!.messages).match(/<world-delta /g) ?? []).length, 1);

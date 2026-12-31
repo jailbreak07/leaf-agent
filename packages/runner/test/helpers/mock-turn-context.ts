@@ -461,7 +461,7 @@ export function hydrateTurnContext(params: {
         pendingInboxPersist.push({
           id: inboxEntryId, text: effectiveExpandedText,
           originalText: extractInboxPayloadText(item.payload),
-          tokenCount: Math.ceil(Buffer.byteLength(effectiveExpandedText, 'utf8') / 4),
+          tokenCount: estimateTokens(effectiveExpandedText),
           seq: item.seq, senderId: item.senderId, inboxKind: item.kind, refId: item.refId,
           createdAt: item.createdAt,
           deliverAt: item.deliverAt,

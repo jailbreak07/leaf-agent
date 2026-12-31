@@ -1028,3 +1028,4 @@ export {
   type CanonicalCliCatalogId,
 } from './desktop-contracts/onboarding-probe.ts';
 export { compactInboxMeta, extractInboxPayloadText, neutralizeChannelEnvelopeTags, neutralizeHandoffBody } from './inbox-payload.ts';
+export { estimateTokenHundredths, estimateTokens, slicePrefixToTokenBudget } from './token-estimate.ts';

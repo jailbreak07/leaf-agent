@@ -2,6 +2,7 @@
 // Tool declarations and system prompt are frozen at session creation with exact wire-order JSON + SHA-256.
 
 import crypto from 'node:crypto';
+import { estimateTokens } from '../../../platform/src/token-estimate.ts';
 import { safeParseJson } from '../../../store/src/json.ts';
 
 export interface ToolDeclaration {
@@ -59,9 +60,7 @@ export function sha256Hex(text: string): string {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-export function estimateTokens(text: string): number {
-  return Math.ceil(Buffer.byteLength(text, 'utf8') / 4);
-}
+export { estimateTokens };
 
 /**
  * Deterministic canonical JSON (sorted object keys) for spec field comparisons.

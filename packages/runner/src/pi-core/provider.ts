@@ -15,6 +15,7 @@ import {
   type DnsPin,
 } from '../../../platform/src/fetch-proxy.ts';
 import { normalizeOpenAiBaseUrl } from '../../../platform/src/provider-url.ts';
+import { estimateTokens } from '../../../platform/src/token-estimate.ts';
 import {
   checkResolvedDnsForSsrf,
   findBlockedProviderAddressReason,
@@ -674,8 +675,8 @@ export class DeterministicMockProvider implements ModelProvider {
     if (s.throwError) throw new Error(s.throwError);
     const toolCalls = s.toolCalls ?? [];
     const usage: ModelUsage = {
-      inputTokens: s.usage?.inputTokens ?? Math.max(10, Math.ceil(req.system.length / 4)),
-      outputTokens: s.usage?.outputTokens ?? Math.max(5, Math.ceil((s.text.length + JSON.stringify(toolCalls).length) / 4)),
+      inputTokens: s.usage?.inputTokens ?? Math.max(10, estimateTokens(req.system)),
+      outputTokens: s.usage?.outputTokens ?? Math.max(5, estimateTokens(s.text) + estimateTokens(JSON.stringify(toolCalls))),
       ...(s.usage?.cacheReadTokens !== undefined ? { cacheReadTokens: s.usage.cacheReadTokens } : {}),
       ...(s.usage?.cacheWriteTokens !== undefined ? { cacheWriteTokens: s.usage.cacheWriteTokens } : {}),
       costCents: s.costCents ?? s.usage?.costCents ?? this.defaultCostCents,

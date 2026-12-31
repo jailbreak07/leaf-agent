@@ -12,6 +12,7 @@ import type { TurnTrace } from './turn-trace.ts';
 
 import type { BoundaryMessageInput } from '../../kernel/src/protocol/types.ts';
 import {
+  estimateTokens,
   inboxCondition,
   inboxRequiredCapabilities,
   isOwnerInboxMessage,
@@ -273,7 +274,7 @@ export function drainMidTurnInboxIntoLastToolResult(
         payload: item.payload,
         text: expanded.text,
         originalText: rawText,
-        tokenCount: Math.ceil(Buffer.byteLength(expanded.text, 'utf8') / 4),
+        tokenCount: estimateTokens(expanded.text),
         actor,
       });
     }
@@ -305,7 +306,7 @@ export function drainMidTurnInboxIntoLastToolResult(
   if (lastStepToolMsg) {
     const prevSummary = lastStepToolMsg.summary ?? '';
     lastStepToolMsg.summary = prevSummary ? `${prevSummary}\n\n${noteText}` : noteText;
-    lastStepToolMsg.tokenCount = Math.ceil(Buffer.byteLength(lastStepToolMsg.summary, 'utf8') / 4);
+    lastStepToolMsg.tokenCount = estimateTokens(lastStepToolMsg.summary);
     lastStepToolMsg.meta = {
       ...(lastStepToolMsg.meta ?? {}),
       midTurnUserUpdates: prepared.map((u) => {

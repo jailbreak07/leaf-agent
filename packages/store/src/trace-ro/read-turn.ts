@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { estimateTokens } from '../../../platform/src/token-estimate.ts';
 import { isValidTraceSha256, readTraceBlobAsync } from '../cas-ro.ts';
 import { TRACE_TEXT_REF, type TurnContextManifest } from '../turn-context.ts';
 import { listTraceAnnotations, type TraceTurn, type TraceTurnHeader } from './turns.ts';
@@ -89,10 +90,6 @@ async function findCliSessionAnchor(
   return null;
 }
 
-function estimateTraceTokens(text: string): number {
-  return Math.ceil(Buffer.byteLength(text, 'utf8') / 4);
-}
-
 function attachInheritedPrefix(
   manifest: TurnContextManifest,
   anchor: TraceManifestAnchor,
@@ -120,8 +117,8 @@ function attachInheritedPrefix(
         ...(missingSystem && anchorRequest.systemPrompt ? { inheritedSystemPrompt: anchorRequest.systemPrompt } : {}),
         ...(missingMemory && anchorRequest.memories ? { inheritedMemories: anchorRequest.memories } : {}),
         inheritedSizes: {
-          system: { chars: inheritedSystemText.length, estimatedTokens: estimateTraceTokens(inheritedSystemText) },
-          memory: { chars: inheritedMemoryText.length, estimatedTokens: estimateTraceTokens(inheritedMemoryText) },
+          system: { chars: inheritedSystemText.length, estimatedTokens: estimateTokens(inheritedSystemText) },
+          memory: { chars: inheritedMemoryText.length, estimatedTokens: estimateTokens(inheritedMemoryText) },
         },
         inheritedFrom: {
           messageId: anchor.messageId, turnId: anchor.turnId, createdAt: anchor.createdAt,

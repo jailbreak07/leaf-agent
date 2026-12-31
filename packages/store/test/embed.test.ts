@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { createEmbedExpansionState, expandEmbeds, truncateHeadLines } from '../src/index.ts';
+import { estimateTokens } from '../../platform/src/index.ts';
+import {
+  createEmbedExpansionState,
+  EMBED_MAX_TOKENS,
+  expandEmbeds,
+  truncateHeadLines,
+  truncateHeadTokens,
+} from '../src/index.ts';
 
 it('keeps code examples literal and accepts the same line slices as show', () => {
   const example = [
@@ -48,8 +55,8 @@ it('escapes source protocol tags before recursion without damaging generated wra
     ' <embed id="inner" kind="user">\n<world>' + close.replaceAll('<', '&lt;') + '\n</embed>\n</embed>');
 });
 
-it('uses remaining bytes for a later line omitted from a truncated embed', () => {
-  const text = `first line\n${'界'.repeat(43_000)}\nwithdrawn`;
+it('uses remaining tokens for a later line omitted from a truncated embed', () => {
+  const text = `first line\n${'界'.repeat(48_000)}\nwithdrawn`;
   const resolver = { resolve: (id: string) => ({ id, kind: 'owner', text }) };
   const result = expandEmbeds('![[source]] ![[source#L3-L3]] ![[source#L3]]', resolver);
   assert.deepEqual(result.stats.references.map(ref => ref.status), ['truncated', 'expanded', 'duplicate']);
@@ -59,4 +66,32 @@ it('uses remaining bytes for a later line omitted from a truncated embed', () =>
   const exhausted = expandEmbeds('![[source]] ![[source#L3]]', resolver, { maxTokens: 2 });
   assert.deepEqual(exhausted.stats.references.map(ref => ref.status), ['truncated', 'budget']);
   assert.doesNotMatch(exhausted.text, /already in your context/);
+});
+
+it('budgets embeds directly in estimated tokens so dense JSON and CJK cannot slip past 32K tokens', () => {
+  const cjkLine = '汉'.repeat(1_000); // 680 tokens per line
+  const hugeCjk = Array.from({ length: 128 }, () => cjkLine).join('\n'); // 128,000 CJK chars (~87K tokens)
+  const cjkCut = truncateHeadTokens(hugeCjk, EMBED_MAX_TOKENS);
+  assert.equal(cjkCut.truncated, true);
+  assert.ok(cjkCut.outputTokens <= EMBED_MAX_TOKENS);
+  assert.equal(estimateTokens(cjkCut.content), cjkCut.outputTokens);
+  assert.ok(cjkCut.content.length < 48_000, '128K CJK chars must be capped well below 48K chars at 32K tokens');
+
+  // 128,000 bytes of dense JSON symbols is ~54K tokens; token-based budgeting caps it at <= 32K tokens (~75KB).
+  const jsonLine = '{"a":1,"b":2,"c":[3,4,5]}'; // 25 bytes, ~10.75 tokens
+  const denseJson = Array.from({ length: 4_800 }, () => jsonLine).join('\n'); // ~124.8KB (< 128KB old byte cap)
+  assert.ok(Buffer.byteLength(denseJson, 'utf8') < 128_000);
+  assert.ok(estimateTokens(denseJson) > EMBED_MAX_TOKENS);
+
+  const state = createEmbedExpansionState();
+  const res = expandEmbeds('![[jsonDoc]] ![[afterDoc]]', {
+    resolve: (id) =>
+      id === 'jsonDoc'
+        ? { id, kind: 'note', text: denseJson }
+        : { id, kind: 'note', text: 'tiny tail note' },
+  }, { state });
+  assert.equal(res.stats.truncatedCount, 1);
+  assert.ok((res.stats.totalExpandedTokens ?? 0) <= EMBED_MAX_TOKENS);
+  assert.ok(res.stats.totalExpandedBytes < 90_000, `expected dense JSON bytes capped well below 128KB, got ${res.stats.totalExpandedBytes}`);
+  assert.match(res.text, /\[embed truncated at 32000 tokens; read more: ctx show jsonDoc#L\d+-L4800\]/);
 });

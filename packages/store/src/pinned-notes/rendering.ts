@@ -1,6 +1,8 @@
 // Prompt rendering, user-profile partitioning/formatting, and note topic/token helpers
 // for system-pinned notes. Pure view-layer logic with zero database dependencies.
 
+import { estimateTokenHundredths, estimateTokens, slicePrefixToTokenBudget } from '../../../platform/src/token-estimate.ts';
+
 export const USER_PROFILE_TOPIC = 'user-profile';
 export const DEFAULT_MAX_USER_PROFILE_TOKENS = 2_000;
 
@@ -109,18 +111,10 @@ export function renderMemoryBodyForPrompt(rawContent: string, topic?: string): s
   return text.replace(/\uE000CODE_(\d+)\uE001/g, (_m, idx) => protectedSpans[Number(idx)] ?? '');
 }
 
-function truncateUtf8ToBudget(text: string, maxBytes: number): string {
-  if (maxBytes <= 0 || !text) return '';
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
-  let usedBytes = 0;
-  let endOffset = 0;
-  for (const ch of text) {
-    const chBytes = Buffer.byteLength(ch, 'utf8');
-    if (usedBytes + chBytes > maxBytes) break;
-    usedBytes += chBytes;
-    endOffset += ch.length;
-  }
-  let sliced = text.slice(0, endOffset);
+function truncateToTokenBudget(text: string, maxTokens: number): string {
+  if (maxTokens <= 0 || !text) return '';
+  if (estimateTokens(text) <= maxTokens) return text;
+  let sliced = slicePrefixToTokenBudget(text, maxTokens);
   const minKeep = Math.floor(sliced.length * 0.85);
   if (minKeep > 0) {
     const tail = sliced.slice(minKeep);
@@ -155,27 +149,31 @@ export function formatUserProfileBlock(
     typeof opts?.maxTokens === 'number' && Number.isFinite(opts.maxTokens) && opts.maxTokens > 0
       ? Math.floor(opts.maxTokens)
       : DEFAULT_MAX_USER_PROFILE_TOKENS;
-  const maxBytes = maxTokens * 4;
   const openTag = '<user-profile>\n';
   const closeTag = '\n</user-profile>';
   const fullBlock = `${openTag}${rendered}${closeTag}`;
   const rawBytes = Buffer.byteLength(fullBlock, 'utf8');
-  if (rawBytes <= maxBytes) {
+  if (estimateTokens(fullBlock) <= maxTokens) {
     return { block: fullBlock, body: rendered, truncated: false, rawBytes, keptBytes: rawBytes };
   }
-  const wrapperBytes = Buffer.byteLength(openTag, 'utf8') + Buffer.byteLength(closeTag, 'utf8');
+  const maxHundredths = maxTokens * 100;
+  const wrapperHundredths = estimateTokenHundredths(openTag) + estimateTokenHundredths(closeTag);
   const detailedMarker = entry.id
     ? `\n... (user-profile truncated to <= ${maxTokens} tokens; inspect via \`ctx show ${entry.id}\`)`
     : `\n... (user-profile truncated to <= ${maxTokens} tokens)`;
   const fallbackMarker = '\n... (truncated)';
+  const detailedHundredths = estimateTokenHundredths(detailedMarker);
+  const fallbackHundredths = estimateTokenHundredths(fallbackMarker);
   const marker =
-    wrapperBytes + Buffer.byteLength(detailedMarker, 'utf8') <= maxBytes
+    wrapperHundredths + detailedHundredths <= maxHundredths
       ? detailedMarker
-      : wrapperBytes + Buffer.byteLength(fallbackMarker, 'utf8') <= maxBytes
+      : wrapperHundredths + fallbackHundredths <= maxHundredths
         ? fallbackMarker
         : '';
-  const allowedBodyBytes = Math.max(0, maxBytes - wrapperBytes - Buffer.byteLength(marker, 'utf8'));
-  const clipped = truncateUtf8ToBudget(rendered, allowedBodyBytes);
+  const markerHundredths =
+    marker === detailedMarker ? detailedHundredths : marker === fallbackMarker ? fallbackHundredths : 0;
+  const allowedBodyTokens = Math.max(0, Math.floor((maxHundredths - wrapperHundredths - markerHundredths) / 100));
+  const clipped = truncateToTokenBudget(rendered, allowedBodyTokens);
   const body = clipped ? `${clipped}${marker}` : marker.trimStart();
   const block = `${openTag}${body}${closeTag}`;
   const keptBytes = Buffer.byteLength(block, 'utf8');
@@ -192,5 +190,5 @@ export function deriveNoteTopic(content: string, fallback = 'note'): string {
 }
 
 export function estimateNoteTokens(content: string): number {
-  return Math.max(1, Math.ceil(Buffer.byteLength(content, 'utf8') / 4));
+  return Math.max(1, estimateTokens(content));
 }

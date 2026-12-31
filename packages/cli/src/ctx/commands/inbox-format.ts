@@ -1,4 +1,4 @@
-import { formatInboxAttachmentLines, inboxCondition, inboxConditionWarning } from '../../../../platform/src/index.ts';
+import { estimateTokens as estimateSharedTokens, formatInboxAttachmentLines, inboxCondition, inboxConditionWarning } from '../../../../platform/src/index.ts';
 import type { CtxEnv } from '../env.ts';
 import {
   extractInboxPayloadBody,
@@ -63,7 +63,7 @@ export function firstLine(text: string, warning = ''): string {
   return line.length > 120 ? `${line.slice(0, 119)}…` : line;
 }
 
-export const estimateTokens = (text: string): number => Math.max(1, Math.ceil(text.length / 4));
+export const estimateTokens = (text: string): number => Math.max(1, estimateSharedTokens(text));
 
 function formatWhen(deliverAt: number, schedule: ParsedSchedule | null): string {
   if (schedule?.kind === 'conditional' && typeof schedule.raw === 'string' && schedule.raw.trim()) {

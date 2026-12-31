@@ -2,6 +2,7 @@ import path from 'node:path';
 import {
   compactInboxMeta,
   coordinatorIssueDirectory,
+  estimateTokens,
   ISSUE_DELIVERABLES_ID_RE,
   extractInboxPayloadText,
   isGitWorkspace,
@@ -379,7 +380,7 @@ export function resolvePendingKeepInboxEntries(
             | undefined;
           if (inboxRow) {
             const { text, meta } = extractInboxPayloadDetails(inboxRow.payload, inboxRow.ref_id);
-            const tokenCount = Math.max(1, Math.ceil(Buffer.byteLength(text, 'utf8') / 4));
+            const tokenCount = Math.max(1, estimateTokens(text));
             const inboxCreatedAt = Number(inboxRow.created_at);
             toMaterialize.push({
               id,

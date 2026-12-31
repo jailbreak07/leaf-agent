@@ -357,6 +357,7 @@ export {
   EMBED_MAX_TOKENS,
   expandEmbeds,
   truncateHeadLines,
+  truncateHeadTokens,
   type EmbedExpansionStats,
   type EmbedResolver,
   type EmbedTargetContent,

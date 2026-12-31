@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { openKernelDb, writeTraceBlobAtomic } from '../../kernel/src/index.ts';
+import { estimateTokens } from '../../platform/src/index.ts';
 import {
   TRACE_TEXT_REF,
   listTraceTurns,
@@ -13,9 +14,6 @@ import {
   type TurnContextManifest,
 } from '../src/index.ts';
 
-function estimateUtf8Tokens(text: string): number {
-  return Math.ceil(Buffer.byteLength(text, 'utf8') / 4);
-}
 
 function makeTestTraceDb() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-store-trace-ro-'));
@@ -92,8 +90,8 @@ describe('trace-ro inherited prefix sizing and multi-step overview accounting', 
     assert.equal(pureSystem.length, 53);
 
     const anchorSizes: ContextSizes = {
-      system: { chars: pureSystem.length, estimatedTokens: estimateUtf8Tokens(pureSystem) },
-      memory: { chars: memoryBlock.length, estimatedTokens: estimateUtf8Tokens(memoryBlock) },
+      system: { chars: pureSystem.length, estimatedTokens: estimateTokens(pureSystem) },
+      memory: { chars: memoryBlock.length, estimatedTokens: estimateTokens(memoryBlock) },
       handoff: { chars: 0, estimatedTokens: 0 },
       world: { chars: 0, estimatedTokens: 0 },
       embed: { chars: 0, estimatedTokens: 0 },
@@ -176,13 +174,13 @@ describe('trace-ro inherited prefix sizing and multi-step overview accounting', 
     const resumeTurn = await readTraceTurn(db.raw, tracesDir, resumeHeader);
     const req = resumeTurn.manifest.requests[0]!;
     assert.deepEqual(req.inheritedSizes, {
-      system: { chars: 53, estimatedTokens: 14 },
-      memory: { chars: 4019, estimatedTokens: 1005 },
+      system: { chars: 53, estimatedTokens: estimateTokens(pureSystem) },
+      memory: { chars: 4019, estimatedTokens: estimateTokens(memoryBlock) },
     });
     assert.equal(
       req.inheritedSizes!.system.estimatedTokens + req.inheritedSizes!.memory.estimatedTokens,
-      1019,
-      'inherited system + memory must match Anchor Turn 1 (1,019 tok) without double-counting <memory>',
+      estimateTokens(pureSystem) + estimateTokens(memoryBlock),
+      'inherited system + memory must match Anchor Turn 1 without double-counting <memory>',
     );
 
     // Also verify UTF-8 byte-based token estimation on CJK <memory> content
@@ -190,8 +188,8 @@ describe('trace-ro inherited prefix sizing and multi-step overview accounting', 
     const cjkSystem = `前缀\n${cjkMemory}\n后缀`;
     const cjkPureSystem = cjkSystem.replace(cjkMemory, '');
     const cjkAnchorSizes: ContextSizes = {
-      system: { chars: cjkPureSystem.length, estimatedTokens: estimateUtf8Tokens(cjkPureSystem) },
-      memory: { chars: cjkMemory.length, estimatedTokens: estimateUtf8Tokens(cjkMemory) },
+      system: { chars: cjkPureSystem.length, estimatedTokens: estimateTokens(cjkPureSystem) },
+      memory: { chars: cjkMemory.length, estimatedTokens: estimateTokens(cjkMemory) },
       handoff: { chars: 0, estimatedTokens: 0 },
       world: { chars: 0, estimatedTokens: 0 },
       embed: { chars: 0, estimatedTokens: 0 },
@@ -247,8 +245,8 @@ describe('trace-ro inherited prefix sizing and multi-step overview accounting', 
     const cjkResumeHeader = listTraceTurns(db.raw, { actorId: 'root' }).find(h => h.messageId === 'msg-cjk-2')!;
     const cjkResumeTurn = await readTraceTurn(db.raw, tracesDir, cjkResumeHeader);
     assert.deepEqual(cjkResumeTurn.manifest.requests[0]!.inheritedSizes, {
-      system: { chars: cjkPureSystem.length, estimatedTokens: estimateUtf8Tokens(cjkPureSystem) },
-      memory: { chars: cjkMemory.length, estimatedTokens: estimateUtf8Tokens(cjkMemory) },
+      system: { chars: cjkPureSystem.length, estimatedTokens: estimateTokens(cjkPureSystem) },
+      memory: { chars: cjkMemory.length, estimatedTokens: estimateTokens(cjkMemory) },
     });
     // CJK UTF-8 bytes are 3x char count, so byte-based estimateTokens must exceed Math.ceil(chars / 4)
     assert.ok(cjkResumeTurn.manifest.requests[0]!.inheritedSizes!.memory.estimatedTokens > Math.ceil(cjkMemory.length / 4));

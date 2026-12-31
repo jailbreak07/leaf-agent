@@ -5,6 +5,7 @@
 // - Structured `meta.promptTruncation` aggregation
 // - Persisted harness assistant `meta` payload assembly (keeps harness-turn-runner.ts < 765 LOC)
 
+import { estimateTokens } from '../../platform/src/token-estimate.ts';
 import { groupOwnerThreads, resolveTurnIssueId } from './boundary-client.ts';
 import { isTurnAlreadyActiveFailure } from './harness-child-env.ts';
 import type {
@@ -625,8 +626,8 @@ export function buildHarnessTurnAssistantPayload(opts: {
   const tokenCount = isDelegate
     ? (usage
         ? (safeOutputTokens > 0 ? safeOutputTokens : safeInputTokens)
-        : Math.max(0, Math.ceil(Buffer.byteLength(replyText, 'utf8') / 4)))
-    : Math.max(1, Math.ceil(Buffer.byteLength(replyText, 'utf8') / 4));
+        : estimateTokens(replyText))
+    : Math.max(1, estimateTokens(replyText));
   const usageTelemetryBase = usage
     ? {
         inputTokens: safeInputTokens,

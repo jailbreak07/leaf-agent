@@ -1,3 +1,4 @@
+import { estimateTokens } from '../../../platform/src/index.ts';
 import type { TurnTrace } from '../../src/turn-trace.ts';
 import {
   canAutoReplayExecdDisconnect, DEFAULT_EXECD_RECONNECT_BACKOFF_MS, ExecdDisconnectedError,
@@ -48,7 +49,7 @@ function appendCompletedToolCall(
   stepMessages.push({
     id: rec.id, role: 'tool', kind: 'tool', summary: rec.text,
     ...(traceId !== null ? { traceId } : {}),
-    tokenCount: Math.ceil(Buffer.byteLength(rec.text, 'utf8') / 4),
+    tokenCount: estimateTokens(rec.text),
     meta: { ...rec.meta, isError: rec.isError, ...(rec.meta.interrupted === true ? { aborted: true } : {}) },
   });
   stepViewEntries.push({
