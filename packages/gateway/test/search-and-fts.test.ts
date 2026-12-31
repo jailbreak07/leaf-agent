@@ -972,5 +972,51 @@ describe("High-volume search watermark, bounded FTS, and request coalescing", ()
         fs.rmSync(workRoot, { recursive: true, force: true });
       }
     });
+
+    it('offloads heavy /api/search DB scopes off the main event loop so concurrent /api/settings stays responsive', async () => {
+      const stack = await startGatewayStack({
+        prefix: 'leaf-search-offload-',
+        seed: (kdb) => {
+          const now = Date.now();
+          const ins = kdb.raw.prepare(
+            `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, deliver_at, drained_at, created_at)
+             VALUES (?, ?, ?, NULL, ?, ?, ?, ?)`,
+          );
+          const insFts = kdb.raw.prepare(
+            `INSERT INTO inbox_fts_v2 (rowid, sender_id, target_actor_id, ref_id, kind, text)
+             VALUES (?, ?, ?, '', ?, ?)`,
+          );
+          const pad = 'Background status payload details for concurrent gateway responsiveness. '.repeat(12);
+          for (let i = 1; i <= 4000; i++) {
+            const target = i % 4 === 0 ? 'user' : 'agent1';
+            const sender = target === 'user' ? 'agent1' : 'user';
+            const kind = sender === 'user' ? 'user_message' : 'message';
+            const text = `Concurrent offloadprobe message ${i} ${pad}`;
+            const seq = Number(ins.run(target, sender, kind, JSON.stringify({ text }), now - i, now - i, now - i).lastInsertRowid);
+            insFts.run(seq, sender, target, kind, text);
+          }
+        },
+      });
+      try {
+        // Warm worker once so startup cost is separate from steady-state search concurrency
+        const warm = await fetchJson<{ hits: unknown[] }>(`${stack.baseUrl}/api/search?q=responsiveness&limit=10&scope=inbox`);
+        assert.equal(warm.status, 200);
+
+        const searchPromise = fetchJson<{ hits: Array<{ kind: string }> }>(
+          `${stack.baseUrl}/api/search?q=offloadprobe&view=console&limit=20&scope=issues,inbox,messages`,
+        );
+        const settingsStart = performance.now();
+        const settingsRes = await fetchJson<Record<string, unknown>>(`${stack.baseUrl}/api/settings`);
+        const settingsMs = performance.now() - settingsStart;
+        const searchRes = await searchPromise;
+
+        assert.equal(settingsRes.status, 200);
+        assert.equal(searchRes.status, 200);
+        assert.ok(searchRes.body.hits.length >= 1, 'offloaded /api/search must return inbox hits');
+        assert.ok(settingsMs < 150, `concurrent /api/settings should not be blocked by /api/search (took ${settingsMs.toFixed(1)}ms)`);
+      } finally {
+        await stack.cleanup();
+      }
+    });
   });
 });

@@ -34,6 +34,8 @@ export {
   SEARCH_MESSAGES_FTS_V2_SQL,
   SEARCH_NOTES_FTS_V2_SQL,
   buildBoundedFtsSql,
+  buildWindowedInboxFtsSql,
+  consoleFeedInboxSearchFilterSql,
   inboxBaseWhereSql,
   wrapMessagesFtsMatchQuery,
   wrapNotesFtsMatchQuery,

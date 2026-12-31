@@ -238,7 +238,18 @@ function listRows(db: DatabaseSync, req: ListRequest, reader: string) {
       const explicitFrom = req.fromActor !== undefined ? required(req.fromActor) : undefined;
       if (explicitFrom !== undefined) match('sender_id', [explicitFrom]);
       const target = explicitTarget ?? (req.seq !== undefined || explicitFrom !== undefined || req.showAll ? undefined : reader);
-      if (target) match('target_actor_id', [target]);
+      if (target) {
+        if (mode === 'history' && req.seq === undefined) {
+          if (target === 'user') {
+            clauses.push("target_actor_id = 'user'");
+          } else {
+            clauses.push("target_actor_id = ? AND target_actor_id != 'user'");
+            params.push(target);
+          }
+        } else {
+          match('target_actor_id', [target]);
+        }
+      }
       break;
     }
     case 'wait.list': {

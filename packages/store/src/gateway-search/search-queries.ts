@@ -1,4 +1,4 @@
-import { withPinnedDbSchema } from '../db.ts';
+import { resolveSqliteDbFilePath, withPinnedDbSchema } from '../db.ts';
 import {
   RecordReadOnlyReader,
   type RoNoteView,
@@ -19,6 +19,7 @@ import {
 import { finalizeSearchPipeline } from './finalize-pipeline.ts';
 import { makeOffsetCappedSearchResult } from './query-helpers.ts';
 import { queryDbSearchScopes } from './scope-executors.ts';
+import { SearchDbWorkerClient } from './search-worker.ts';
 import { prepareSearchStatements } from './sql-and-statements.ts';
 import type {
   InFlightSearchEntry,
@@ -37,6 +38,8 @@ export class SearchReadOnlyQueries<TFile = unknown> {
   private readonly defaultRoots?: readonly string[];
   private readonly records: RecordReadOnlyReader<TFile>;
   private readonly stmts: PreparedSearchStatements;
+  private readonly dbWorker: SearchDbWorkerClient | null;
+  private readonly detachCloseListener: () => void;
 
   private readonly searchCache = new Map<string, SearchCacheEntry>();
   private readonly searchInFlight = new Map<string, InFlightSearchEntry>();
@@ -49,6 +52,18 @@ export class SearchReadOnlyQueries<TFile = unknown> {
       extractFileLinks: opts.extractFileLinks,
     });
     this.stmts = prepareSearchStatements(ctx.db);
+    const dbFilePath = opts.offloadDbSearch ? resolveSqliteDbFilePath(ctx.db) : null;
+    this.dbWorker = dbFilePath
+      ? new SearchDbWorkerClient({ dbPath: dbFilePath, tracesDir: ctx.tracesDir })
+      : null;
+    this.detachCloseListener = this.dbWorker
+      ? ctx.onClose(() => this.close())
+      : () => {};
+  }
+
+  close(): void {
+    this.detachCloseListener();
+    this.dbWorker?.close();
   }
 
   getAuthorizedSearchRoots(extraRoots?: readonly string[], env?: NodeJS.ProcessEnv): string[] {
@@ -149,7 +164,7 @@ export class SearchReadOnlyQueries<TFile = unknown> {
       ? computeSearchScopeWatermarkKey(this.ctx, parsed.scopes)
       : null;
     if (wmKey === null) {
-      return executeSearchAsyncPipeline(this.ctx, this.stmts, this.defaultRoots, parsed, opts);
+      return executeSearchAsyncPipeline(this.ctx, this.stmts, this.defaultRoots, parsed, opts, this.dbWorker);
     }
     const cacheKey = buildSearchCacheKey(parsed, opts, 'async');
     const hit = readSearchCacheEntry(
@@ -181,9 +196,14 @@ export class SearchReadOnlyQueries<TFile = unknown> {
         this.defaultRoots,
         parsed,
         { ...opts, signal: controller.signal },
+        this.dbWorker,
       )
         .then((execution) => {
-          if (!controller.signal.aborted && computeSearchScopeWatermarkKey(this.ctx, parsed.scopes) === wmKey) {
+          if (
+            !controller.signal.aborted &&
+            !this.ctx.isClosed &&
+            computeSearchScopeWatermarkKey(this.ctx, parsed.scopes) === wmKey
+          ) {
             writeSearchCacheEntry(this.searchCache, cacheKey, execution, Date.now(), wmKey);
           }
           return execution;

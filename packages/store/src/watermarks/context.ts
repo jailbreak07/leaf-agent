@@ -109,6 +109,7 @@ export class ReadOnlyStoreContext {
 
   private readonly ownsDb: boolean;
   private readonly _excludeClosedFromUnread: boolean;
+  private readonly closeListeners = new Set<() => void>();
   private closed = false;
 
   constructor(opts: ReadOnlyStoreContextOptions) {
@@ -521,9 +522,32 @@ export class ReadOnlyStoreContext {
     return row ?? null;
   }
 
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
+  onClose(listener: () => void): () => void {
+    if (this.closed) {
+      listener();
+      return () => {};
+    }
+    this.closeListeners.add(listener);
+    return () => {
+      this.closeListeners.delete(listener);
+    };
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    for (const listener of this.closeListeners) {
+      try {
+        listener();
+      } catch {
+        // Best-effort cleanup
+      }
+    }
+    this.closeListeners.clear();
     if (this.ownsDb) {
       this.db.close();
     }

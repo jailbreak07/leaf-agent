@@ -56,7 +56,9 @@ export function createIssueInboxIndex(db: DatabaseSync): IssueInboxIndex {
   const lockScheduledIndex = indexNames.has('idx_inbox_scheduled');
   const lockDrainedIndex = indexNames.has('idx_inbox_drained_at');
   const hasUserTargetIndex =
-    indexNames.has('idx_inbox_console_unseen') || indexNames.has('idx_inbox_pending');
+    indexNames.has('idx_inbox_target_seq_user') ||
+    indexNames.has('idx_inbox_console_unseen') ||
+    indexNames.has('idx_inbox_pending');
   const hasSenderCreatedIndex = indexNames.has('idx_inbox_sender_created_seq_desc');
   const hasRefIdIndex = indexNames.has('idx_inbox_ref_id');
   const useCoveringPartitionCounts = hasUserTargetIndex && hasSenderCreatedIndex;

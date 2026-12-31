@@ -815,6 +815,8 @@ CREATE INDEX IF NOT EXISTS idx_inbox_claim_priority
   WHERE drained_at IS NULL AND target_actor_id != 'user';
 CREATE INDEX IF NOT EXISTS idx_inbox_worker_target_seq_desc ON inbox(target_actor_id, seq DESC)
   WHERE target_actor_id != 'user';
+CREATE INDEX IF NOT EXISTS idx_inbox_target_seq_user ON inbox(target_actor_id, seq DESC)
+  WHERE target_actor_id = 'user';
 CREATE INDEX IF NOT EXISTS idx_inbox_sender_created_seq_desc ON inbox(sender_id, created_at DESC, seq DESC);
 CREATE INDEX IF NOT EXISTS idx_inbox_dedup ON inbox(target_actor_id, dedup_key) WHERE dedup_key IS NOT NULL AND drained_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_inbox_user_mutation ON inbox(dedup_key) WHERE sender_id = 'user' AND dedup_key IS NOT NULL;

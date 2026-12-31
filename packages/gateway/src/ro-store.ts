@@ -62,6 +62,7 @@ import { createDeliverableInspectSession, getDeliverableStatFingerprint, inspect
 
 export type GatewayRoStoreOptions = ReadOnlyStoreContextOptions & {
   settingsStore?: Pick<RuntimeSettingsStore, 'readAll'>;
+  offloadDbSearch?: boolean;
 };
 
 export type IssueListFilter = RoIssueListFilter;
@@ -130,6 +131,7 @@ export class GatewayRoStore {
     this.searchStore = new SearchReadOnlyQueries<WireKeptFile>(this.ctx, {
       getIssueSummaryById: (idOrNum) => this.issuesStore.getIssueById(idOrNum),
       extractFileLinks: (text) => extractFileLinksFromText(text),
+      offloadDbSearch: opts.offloadDbSearch ?? true,
     });
     this.overviewStore = new OverviewReadOnlyQueries(this.ctx);
     this.agentsStore = new AgentsReadOnlyQueries(this.ctx);
@@ -332,5 +334,8 @@ export class GatewayRoStore {
     return this.agentsStore.getLatestInboundRoute(opts);
   }
   getHealth() { return this.agentsStore.getHealth(); }
-  close(): void { this.ctx.close(); }
+  close(): void {
+    this.searchStore.close();
+    this.ctx.close();
+  }
 }

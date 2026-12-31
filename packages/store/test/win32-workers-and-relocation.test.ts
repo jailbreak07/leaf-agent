@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { resolveExportWorkerUrl } from '../src/export-worker.ts';
+import { resolveSearchWorkerUrl } from '../src/gateway-search/search-worker.ts';
 import { isReleaseReadOnlyDir, resolveReadOnlyReleaseRoots } from '../src/host-deliverables.ts';
 import { normalizeWorkspaceRootKey, relativeReport } from '../src/workspace-export.ts';
 
@@ -33,6 +34,34 @@ describe('win32 export worker URLs, release-root guards, and report_workspace re
     assert.equal(
       bundledUrl.href,
       'file:///C:/Program%20Files/Leaf%20Agent%20%231/packages/store/dist/export-worker.js',
+    );
+  });
+
+  it('resolveSearchWorkerUrl returns encoded file: URLs for Windows source and bundled chunks', () => {
+    const srcUrl = resolveSearchWorkerUrl(
+      'file:///C:/Program%20Files/Leaf%20Agent%20%231/packages/store/src/gateway-search/search-worker.TS',
+      {
+        platform: 'win32',
+        existsSync: (p) => p.toLowerCase().endsWith('search-worker.ts'),
+      },
+    );
+    assert.equal(
+      srcUrl.href,
+      'file:///C:/Program%20Files/Leaf%20Agent%20%231/packages/store/src/gateway-search/search-worker.ts',
+    );
+
+    const bundledUrl = resolveSearchWorkerUrl(
+      'file:///C:/Program%20Files/Leaf%20Agent%20%231/packages/gateway/dist/_chunks/chunk-abc.js',
+      {
+        platform: 'win32',
+        runtimeRoot: 'C:\\Program Files\\Leaf Agent #1',
+        existsSync: (p) =>
+          p === 'C:\\Program Files\\Leaf Agent #1\\packages\\store\\dist\\gateway-search\\search-worker.js',
+      },
+    );
+    assert.equal(
+      bundledUrl.href,
+      'file:///C:/Program%20Files/Leaf%20Agent%20%231/packages/store/dist/gateway-search/search-worker.js',
     );
   });
 

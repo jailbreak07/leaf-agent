@@ -1054,4 +1054,88 @@ describe('ctx inbox and ctx timers parity', () => {
       db.close();
     }
   });
+
+  it('ctx inbox --history uses target partial indexes without temp B-tree sorting for both non-user and user actors', async () => {
+    const { dir, db, server, env } = await createHarness();
+    const client = new KernelClient(env.LEAF_KERNEL_SOCK!, { env: cleanCtxTestEnv() });
+    try {
+      await client.connect();
+      const now = Date.now();
+      db.inTransaction(() => {
+        const ins = db.raw.prepare(
+          `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, deliver_at, drained_at, created_at)
+           VALUES (?, ?, 'message', NULL, ?, ?, ?, ?)`,
+        );
+        for (let i = 1; i <= 500; i++) {
+          const target = i % 3 === 0 ? 'user' : 'root';
+          const sender = target === 'user' ? 'root' : 'user';
+          ins.run(target, sender, JSON.stringify({ text: `history entry ${i}` }), now - i, now - i, now - i);
+        }
+      });
+
+      const explain = (sql: string, params: Array<string | number>) =>
+        (db.raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{ detail: string }>)
+          .map((r) => r.detail)
+          .join(' | ');
+
+      const verifyPlans = (phase: string) => {
+        const rootPlan = explain(
+          `SELECT seq, target_actor_id, sender_id, kind, ref_id, payload, deliver_at, dedup_key, drained_at, created_at
+           FROM inbox WHERE target_actor_id = ? AND target_actor_id != 'user' ORDER BY seq DESC LIMIT ?`,
+          ['root', 20],
+        );
+        assert.match(rootPlan, /idx_inbox_worker_target_seq_desc/i, `[${phase}] root plan: ${rootPlan}`);
+        assert.doesNotMatch(rootPlan, /USE TEMP B-TREE FOR ORDER BY/i, `[${phase}] root plan: ${rootPlan}`);
+
+        const userPlan = explain(
+          `SELECT seq, target_actor_id, sender_id, kind, ref_id, payload, deliver_at, dedup_key, drained_at, created_at
+           FROM inbox WHERE target_actor_id = 'user' ORDER BY seq DESC LIMIT ?`,
+          [20],
+        );
+        assert.match(userPlan, /idx_inbox_target_seq_user/i, `[${phase}] user plan: ${userPlan}`);
+        assert.doesNotMatch(userPlan, /USE TEMP B-TREE FOR ORDER BY/i, `[${phase}] user plan: ${userPlan}`);
+      };
+
+      verifyPlans('pre-ANALYZE');
+      db.raw.exec('ANALYZE;');
+      verifyPlans('post-ANALYZE');
+
+      // End-to-end CLI history for default non-user actor and explicit --actor user
+      const rootHist = await runCtx(['inbox', '--history', '--limit', '5', '--json'], env, dir);
+      assert.equal(rootHist.exitCode, 0, rootHist.stderr);
+      const rootItems = (JSON.parse(rootHist.stdout) as { items: Array<{ seq: number; to: string }> }).items;
+      assert.equal(rootItems.length, 5);
+      assert.ok(rootItems.every((item) => item.to === 'root'));
+      assert.ok(rootItems[0]!.seq > rootItems[4]!.seq);
+
+      const userHist = await runCtx(['inbox', '--history', '--actor', 'user', '--limit', '5', '--json'], env, dir);
+      assert.equal(userHist.exitCode, 0, userHist.stderr);
+      const userItems = (JSON.parse(userHist.stdout) as { items: Array<{ seq: number; to: string }> }).items;
+      assert.equal(userItems.length, 5);
+      assert.ok(userItems.every((item) => item.to === 'user'));
+      assert.ok(userItems[0]!.seq > userItems[4]!.seq);
+
+      // Kernel RPC inbox.list(mode='history') parity for both non-user and user targets
+      const rpcRoot = await client.request<Array<{ seq: number; target_actor_id: string }>>({
+        op: 'inbox.list',
+        callerActorId: 'root',
+        mode: 'history',
+        targetActorId: 'root',
+        limit: 5,
+      });
+      assert.deepEqual(rpcRoot.map((r) => Number(r.seq)), rootItems.map((i) => i.seq));
+      const rpcUser = await client.request<Array<{ seq: number; target_actor_id: string }>>({
+        op: 'inbox.list',
+        callerActorId: 'root',
+        mode: 'history',
+        targetActorId: 'user',
+        limit: 5,
+      });
+      assert.deepEqual(rpcUser.map((r) => Number(r.seq)), userItems.map((i) => i.seq));
+    } finally {
+      await client.close();
+      await server.close();
+      db.close();
+    }
+  });
 });

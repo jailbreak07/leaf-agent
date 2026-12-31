@@ -240,6 +240,15 @@ it('unpacked dist-only tarball runs export, remote-CAS prep, diagnostics, SQL, a
         '});',
         'await probeWorker.terminate();',
         'assert.ok(Array.isArray(probeResult?.harnesses), "expected harnesses array from local-inline-probe");',
+        '// 7. gateway-search off-thread worker from dist-only tarball.',
+        "const { SearchDbWorkerClient } = await import(pathToFileURL(path.join(pkgRoot, 'packages/store/dist/gateway-search/search-worker.js')).href);",
+        'const searchClient = new SearchDbWorkerClient({ dbPath, tracesDir: path.join(workDir, "traces") });',
+        'try {',
+        "  const searchOut = await searchClient.run({ trimmed: 'worker', scopes: ['issues'], candidateLimit: 10, opts: {}, preResolvedActorScope: null, deferFixedDeliverableDiskCheck: true });",
+        '  assert.ok(searchOut && Array.isArray(searchOut.lists), "expected SearchDbWorkerClient output in dist-only layout");',
+        '} finally {',
+        '  searchClient.close();',
+        '}',
       ].join('\n'),
       'utf8',
     );
@@ -273,6 +282,7 @@ it('desktop runtime staging manifest requires every compiled worker and helper d
     'packages/node/dist/remote-cas/prep-worker.js',
     'packages/platform/dist/screen-image-worker.js',
     'packages/store/dist/export-worker.js',
+    'packages/store/dist/gateway-search/search-worker.js',
   ]) {
     assert.ok(
       stageScript.includes(`'${rel}'`),

@@ -24,6 +24,7 @@ import {
   resolveDeliverableBodySnippetAsync,
 } from './hit-mappers.ts';
 import { queryDbSearchScopes } from './scope-executors.ts';
+import { pickWorkerSearchOptions, type SearchDbWorkerClient } from './search-worker.ts';
 import { SCOPE_WEIGHTS } from './sql-and-statements.ts';
 import type {
   ParsedSearchInputs,
@@ -38,6 +39,7 @@ export async function executeSearchAsyncPipeline(
   defaultRoots: readonly string[] | undefined,
   parsed: ParsedSearchInputs,
   opts: SearchQueryOptions,
+  dbWorker?: SearchDbWorkerClient | null,
 ): Promise<SearchExecution> {
   // Let same-tick HTTP requests register the shared in-flight promise before any
   // synchronous SQLite work begins. This is the event-loop coalescing boundary.
@@ -84,17 +86,38 @@ export async function executeSearchAsyncPipeline(
       })()
     : null;
 
-  const scopeRes = withPinnedDbSchema(ctx.db, () => queryDbSearchScopes(
-    ctx,
-    stmts,
-    trimmed,
-    scopes,
-    candidateLimit,
-    effectiveScopeOpts,
-    preResolvedActorScope,
-    rawFixedQuery,
-    true,
-  ));
+  let scopeRes =
+    dbWorker && !ctx.db.isTransaction
+      ? await dbWorker.run(
+          {
+            trimmed,
+            scopes: [...scopes],
+            candidateLimit,
+            opts: pickWorkerSearchOptions(effectiveScopeOpts),
+            preResolvedActorScope,
+            rawFixedQuery,
+            deferFixedDeliverableDiskCheck: true,
+          },
+          opts.signal,
+        )
+      : null;
+  if (opts.signal?.aborted || ctx.isClosed) {
+    if (rgPromise) await rgPromise.catch(() => {});
+    return makeEmptySearchExecution();
+  }
+  if (!scopeRes) {
+    scopeRes = withPinnedDbSchema(ctx.db, () => queryDbSearchScopes(
+      ctx,
+      stmts,
+      trimmed,
+      scopes,
+      candidateLimit,
+      effectiveScopeOpts,
+      preResolvedActorScope,
+      rawFixedQuery,
+      true,
+    ));
+  }
   const { lists, snippetSources, actorScope, canReadWorkspaceKnowledge } = scopeRes;
 
   const deliverableRoots = collectDeliverableWorkspaceRoots(ctx.db, {
@@ -233,8 +256,9 @@ export async function executeSearchAsyncPipeline(
       });
       htmlSnippets.set(file, consoleHtmlSnippet(body, scopeRes.snippetQuery));
     }, opts.signal);
-    if (opts.signal?.aborted) return makeEmptySearchExecution();
+    if (opts.signal?.aborted || ctx.isClosed) return makeEmptySearchExecution();
   }
+  if (opts.signal?.aborted || ctx.isClosed) return makeEmptySearchExecution();
   const execution = withPinnedDbSchema(ctx.db, () => finalizeSearchPipeline(ctx, defaultRoots, {
     ...scopeRes,
     trimmed,
@@ -256,7 +280,7 @@ export async function executeSearchAsyncPipeline(
   const deliverableHits = execution.result.hits.filter(
     (h) => h.kind === 'deliverable' && h.source_kind && h.source_id && h.file_path && !(opts.consoleFeed && htmlReport(h)),
   );
-  if (deliverableHits.length > 0 && !opts.signal?.aborted) {
+  if (deliverableHits.length > 0 && !opts.signal?.aborted && !ctx.isClosed) {
     const excerpts = loadDeliverableExcerpts(ctx.db, deliverableHits);
     await runWithBoundedConcurrency(
       deliverableHits,

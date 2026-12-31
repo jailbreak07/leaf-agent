@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { tryPrepareStatement } from '../db.ts';
-import { nonCancelledInboxSqlPredicate } from '../owner-inbox.ts';
+import { ownerInboxSqlPredicate } from '../owner-inbox.ts';
 import type { PreparedSearchStatements } from './types.ts';
 
 export const ISSUE_COLS = 'id, num, title, body, status, priority, updated_at';
@@ -14,9 +14,42 @@ export const INBOX_ALIASED = INBOX_COLS.replaceAll(/\b(\w+)\b/g, 'ib.$1');
 export const DELIV_ALIASED = DELIV_COLS.replaceAll(/\b(\w+)\b/g, 'd.$1');
 export const MSG_ALIASED = MSG_COLS.replaceAll(/\b(\w+)\b/g, 'm.$1');
 
+function inboxPayloadActiveGuardSql(alias = ''): string {
+  const p = alias ? `${alias}.` : '';
+  return `((instr(${p}payload, '"cc"') = 0 AND instr(${p}payload, 'cancelled') = 0 AND instr(${p}payload, '\\u') = 0) OR NOT json_valid(${p}payload) OR (COALESCE(json_extract(${p}payload, '$.cc'), 0) != 1 AND COALESCE(json_extract(${p}payload, '$.cancelled'), 0) != 1 AND COALESCE(json_extract(${p}payload, '$._schedule.cancelled'), 0) != 1))`;
+}
+
 export function inboxBaseWhereSql(alias = ''): string {
   const p = alias ? `${alias}.` : '';
-  return `${p}kind NOT IN ('idle_sweep', 'issue.read') AND (NOT json_valid(${p}payload) OR COALESCE(json_extract(${p}payload, '$.cc'), 0) != 1) AND ${nonCancelledInboxSqlPredicate(alias)}`;
+  return `${p}kind NOT IN ('idle_sweep', 'issue.read') AND NOT (${p}drained_at IS NOT NULL AND ${p}drained_at < ${p}deliver_at) AND ${inboxPayloadActiveGuardSql(alias)}`;
+}
+
+/**
+ * Search-path equivalent of `FEED_INBOX_WHERE` with cheap column checks first and an
+ * `instr`-guarded JSON predicate so normal payloads skip `json_valid` / `json_extract`.
+ */
+export function consoleFeedInboxSearchFilterSql(alias = ''): string {
+  const p = alias ? `${alias}.` : '';
+  return `((${ownerInboxSqlPredicate(alias)} OR (${p}target_actor_id = 'user' AND ${p}kind NOT IN ('alarm', 'idle_sweep', 'wait.satisfied'))) AND ${p}kind NOT IN ('issue.read', 'issue.request') AND (${p}deliver_at <= ${p}created_at OR ${p}deliver_at <= CAST(unixepoch('subsec') * 1000 AS INTEGER)) AND NOT (${p}drained_at IS NOT NULL AND ${p}drained_at < ${p}deliver_at) AND ${inboxPayloadActiveGuardSql(alias)})`;
+}
+
+/**
+ * Ranks pure `inbox_fts_v2` matches by BM25 + recency in a bounded `LIMIT ? OFFSET ?`
+ * window before touching `inbox.payload`. The `LEFT JOIN` keeps row-count accounting
+ * intact for window exhaustion detection while nulling filtered-out rows so rejected
+ * multi-KB payloads are never materialized across the SQLite boundary.
+ */
+export function buildWindowedInboxFtsSql(filterWhereSql: string): string {
+  return `SELECT f.__search_rowid, f.__search_rank, ${INBOX_ALIASED}
+    FROM (
+      SELECT inbox_fts_v2.rowid AS __search_rowid,
+             bm25(inbox_fts_v2, 1.0, 1.0, 6.0, 1.0, 2.0) AS __search_rank
+      FROM inbox_fts_v2
+      WHERE inbox_fts_v2 MATCH ?
+      ORDER BY __search_rank, inbox_fts_v2.rowid DESC
+      LIMIT ? OFFSET ?
+    ) f
+    LEFT JOIN inbox ib ON ib.seq = f.__search_rowid AND (${filterWhereSql})`;
 }
 export const INBOX_BASE_WHERE = inboxBaseWhereSql();
 export const MSG_BASE_WHERE = `role != 'tool' AND kind NOT IN ('tool', 'tool_result', 'tool_call', 'tool_output', 'command', 'note-files')`;
@@ -148,6 +181,10 @@ export function prepareSearchStatements(db: DatabaseSync): PreparedSearchStateme
       `SELECT ${ISSUE_COLS} FROM issues WHERE id LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' ORDER BY updated_at DESC LIMIT ?`,
     ),
     stmtSearchInboxFtsV2: buildInboxFts(),
+    stmtSearchInboxFtsV2Windowed: tryPrepareStatement(
+      db,
+      buildWindowedInboxFtsSql(inboxBaseWhereSql('ib')),
+    ),
     stmtSearchInboxLike: db.prepare(
       `SELECT ${INBOX_COLS} FROM inbox WHERE ${INBOX_BASE_WHERE} AND (payload LIKE ? ESCAPE '\\' OR ref_id LIKE ? ESCAPE '\\' OR sender_id LIKE ? ESCAPE '\\') ORDER BY created_at DESC LIMIT ?`,
     ),

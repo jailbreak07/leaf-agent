@@ -52,6 +52,8 @@ import {
   MSG_COLS,
   SCOPE_WEIGHTS,
   buildBoundedFtsSql,
+  buildWindowedInboxFtsSql,
+  consoleFeedInboxSearchFilterSql,
   inboxBaseWhereSql,
   wrapMessagesFtsMatchQuery,
   wrapNotesFtsMatchQuery,
@@ -333,36 +335,71 @@ export function queryDbSearchScopes(
     }
 
     if (scopes.has('inbox') && (visibleIds === null || visibleIds.length > 0)) {
-      // Apply visibility before the candidate cap. A derived table keeps the feed
-      // predicate unambiguous against the identically named contentless FTS columns.
-      let inboxFtsV2 = stmts.stmtSearchInboxFtsV2;
-      if (inboxFtsV2 && (visibleIds || opts.consoleFeed)) {
-        const source = opts.consoleFeed ? `(SELECT ${INBOX_COLS} FROM inbox WHERE ${FEED_INBOX_WHERE})` : 'inbox';
-        const inboxBaseCandidateWhere = opts.consoleFeed
-          ? null
-          : inboxBaseWhereSql('ib_candidate');
-        inboxFtsV2 = getCachedPreparedStatement(
+      const inboxParams = visibleIds ? [...visibleIds, ...visibleIds] : [];
+      const hasStrictFilter = Boolean(opts.consoleFeed || visibleIds);
+      const buildInboxFilter = (alias: string) => {
+        const base = opts.consoleFeed
+          ? consoleFeedInboxSearchFilterSql(alias)
+          : inboxBaseWhereSql(alias);
+        return visibleIds
+          ? `${base} AND (${alias}.target_actor_id IN (${ph}) OR ${alias}.sender_id IN (${ph}))`
+          : base;
+      };
+      const windowedStmt = !hasStrictFilter
+        ? stmts.stmtSearchInboxFtsV2Windowed
+        : stmts.stmtSearchInboxFtsV2Windowed
+          ? getCachedPreparedStatement(ctx.db, buildWindowedInboxFtsSql(buildInboxFilter('ib')))
+          : null;
+      const getFallbackInboxFtsStmt = () => {
+        if (!hasStrictFilter) return stmts.stmtSearchInboxFtsV2;
+        if (!stmts.stmtSearchInboxFtsV2) return null;
+        return getCachedPreparedStatement(
           ctx.db,
           buildBoundedFtsSql({
             ftsTable: 'inbox_fts_v2',
             bm25Weights: '1.0, 1.0, 6.0, 1.0, 2.0',
             projectedCols: INBOX_ALIASED,
-            candidateJoinSql: `JOIN ${source} ib_candidate ON ib_candidate.seq = inbox_fts_v2.rowid`,
-            candidateWhereSql: [
-              inboxBaseCandidateWhere,
-              visibleIds
-                ? `(ib_candidate.target_actor_id IN (${ph}) OR ib_candidate.sender_id IN (${ph}))`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(' AND ') || null,
+            candidateJoinSql: 'JOIN inbox ib_candidate ON ib_candidate.seq = inbox_fts_v2.rowid',
+            candidateWhereSql: buildInboxFilter('ib_candidate'),
             resultJoinSql: 'JOIN inbox ib ON ib.seq = f.__search_rowid',
           }),
         );
-      }
-      const inboxParams = visibleIds ? [...visibleIds, ...visibleIds] : [];
+      };
+      const inboxFtsRunner = windowedStmt
+        ? (match: string, sqlLimit: number): RawInboxSearchRow[] => {
+            const matched: RawInboxSearchRow[] = [];
+            const initialWindow = Math.min(
+              Math.max(sqlLimit * (hasStrictFilter ? 4 : 2), hasStrictFilter ? 256 : 128),
+              Math.max(sqlLimit * 2, 2048),
+            );
+            const windowSizes = [
+              initialWindow,
+              Math.min(Math.max(initialWindow * 4, 1024), 4096),
+            ];
+            let offset = 0;
+            for (const windowSize of windowSizes) {
+              const page = windowedStmt.all(match, windowSize, offset, ...inboxParams) as unknown as Array<
+                RawInboxSearchRow & { seq: number | null }
+              >;
+              for (const row of page) {
+                if (row.seq !== null && row.seq !== undefined) {
+                  matched.push(row);
+                  if (matched.length >= sqlLimit) return matched;
+                }
+              }
+              if (page.length < windowSize) return matched;
+              offset += windowSize;
+            }
+            // High rejection rate across the top FTS windows: fall back to a single filtered
+            // candidate scan so exact top-K recall is preserved even for skewed scopes.
+            const fallbackStmt = getFallbackInboxFtsStmt();
+            if (!fallbackStmt) return matched;
+            return fallbackStmt.all(match, ...inboxParams, sqlLimit) as unknown as RawInboxSearchRow[];
+          }
+        : undefined;
       const res = querySearchEntity<RawInboxSearchRow>(ctx.db, qCtx, {
-        ftsV2: inboxFtsV2,
+        ftsV2: null,
+        ftsRunner: inboxFtsRunner,
         like: visibleIds || opts.consoleFeed ? null : stmts.stmtSearchInboxLike,
         table: 'inbox',
         selectCols: INBOX_COLS,

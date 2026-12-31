@@ -90,6 +90,7 @@ export function querySearchEntity<T>(
   },
   spec: {
     ftsV2: StatementSync | null;
+    ftsRunner?: (match: string, limit: number) => T[];
     like: StatementSync | null;
     table: string;
     selectCols: string;
@@ -121,12 +122,17 @@ export function querySearchEntity<T>(
     : spec.dedupePass
       ? Math.min(Math.max(fetchLimit * 3, 120), Math.max(fetchLimit, 2000))
       : fetchLimit;
-  const runFts = spec.ftsV2
+  const runFts = spec.ftsRunner
     ? (queryStr: string): T[] => {
         const match = spec.ftsMatchWrap ? spec.ftsMatchWrap(queryStr) : queryStr;
-        return spec.ftsV2!.all(match, ...extraParams, sqlLimit) as unknown as T[];
+        return spec.ftsRunner!(match, sqlLimit);
       }
-    : null;
+    : spec.ftsV2
+      ? (queryStr: string): T[] => {
+          const match = spec.ftsMatchWrap ? spec.ftsMatchWrap(queryStr) : queryStr;
+          return spec.ftsV2!.all(match, ...extraParams, sqlLimit) as unknown as T[];
+        }
+      : null;
 
   const filterAndDedupe = (rawRows: Iterable<T>, seen: Set<string>, cap: number, matches?: (row: T) => boolean) => {
     const out: T[] = [];

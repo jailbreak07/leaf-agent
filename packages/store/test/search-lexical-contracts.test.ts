@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { DatabaseSync } from 'node:sqlite';
@@ -28,6 +29,11 @@ import {
   buildDeliverableSnippet,
   inboxFtsSourceText,
 } from '../src/index.ts';
+import {
+  buildWindowedInboxFtsSql,
+  consoleFeedInboxSearchFilterSql,
+  inboxBaseWhereSql,
+} from '../src/gateway-search-scopes.ts';
 import { createFullStoreFixture, explainPlan } from './helpers/db.ts';
 import { useTempDirs } from './helpers/tmp.ts';
 
@@ -1353,6 +1359,197 @@ describe('bounded pathological search query normalization, multi-phrase budget &
         assert.deepEqual(indexedRowids, [liveSeq]);
       } finally {
         db2.close();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('windowed inbox_fts_v2 avoids pre-LIMIT inbox joins, preserves recall past >300 filtered matches, and enforces unicode-escaped JSON exclusions', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-windowed-inbox-fts-'));
+    const dbPath = path.join(dir, 'state.db');
+    const tracesDir = path.join(dir, 'traces');
+    fs.mkdirSync(tracesDir, { recursive: true });
+    try {
+      const db = openKernelDb(dbPath);
+      const now = Date.now();
+      const liveConsoleSeqs: number[] = [];
+      let escapedCcSeq = 0;
+      let escapedCancelledSeq = 0;
+      try {
+        db.inTransaction(() => {
+          db.raw
+            .prepare(`INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('root', 'root', 'Master', 'idle', ?), ('w1', 'worker', 'Worker', 'idle', ?)`)
+            .run(now, now);
+          const ins = db.raw.prepare(
+            `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, deliver_at, drained_at, created_at)
+             VALUES (?, ?, ?, NULL, ?, ?, ?, ?)`,
+          );
+          const insFts = db.raw.prepare(
+            `INSERT INTO inbox_fts_v2 (rowid, sender_id, target_actor_id, ref_id, kind, text) VALUES (?, ?, ?, '', ?, ?)`,
+          );
+          // Seed 350 high-BM25 internal worker messages (excluded by consoleFeed)
+          for (let i = 0; i < 350; i++) {
+            const text = 'windowprobe windowprobe windowprobe internal chatter ' + i;
+            const seq = Number(
+              ins.run('root', 'w1', 'message', JSON.stringify({ text }), now - i, now - i, now - i).lastInsertRowid,
+            );
+            insFts.run(seq, 'w1', 'root', 'message', text);
+          }
+          // Seed 50 stale cancelled rows in FTS (excluded by inboxBaseWhereSql)
+          for (let i = 0; i < 50; i++) {
+            const text = 'windowprobe windowprobe windowprobe cancelled ' + i;
+            const seq = Number(
+              ins.run('root', 'user', 'user_message', JSON.stringify({ text, cancelled: true }), now - i, now - i, now - i)
+                .lastInsertRowid,
+            );
+            insFts.run(seq, 'user', 'root', 'user_message', text);
+          }
+          // Seed unicode-escaped JSON keys (`\u0063c` -> "cc", `\u0063ancelled` -> "cancelled")
+          escapedCcSeq = Number(
+            ins.run('root', 'user', 'user_message', '{"text":"windowprobe escapedcc","\\u0063c":1}', now, now, now)
+              .lastInsertRowid,
+          );
+          insFts.run(escapedCcSeq, 'user', 'root', 'user_message', 'windowprobe escapedcc');
+          escapedCancelledSeq = Number(
+            ins.run('root', 'user', 'user_message', '{"text":"windowprobe escapedcancel","\\u0063ancelled":1}', now, now, now)
+              .lastInsertRowid,
+          );
+          insFts.run(escapedCancelledSeq, 'user', 'root', 'user_message', 'windowprobe escapedcancel');
+
+          // Seed 5 lower-BM25 console-visible rows (must still be found past the 350+ filtered rows!)
+          for (let i = 0; i < 5; i++) {
+            const text = 'Long background context paragraph '.repeat(6) + ' windowprobe console live ' + i;
+            const seq = Number(
+              ins.run('user', 'root', 'message', JSON.stringify({ text }), now - 5000 - i, now - 5000 - i, now - 5000 - i)
+                .lastInsertRowid,
+            );
+            insFts.run(seq, 'root', 'user', 'message', text);
+            liveConsoleSeqs.push(seq);
+          }
+        });
+      } finally {
+        db.close();
+      }
+
+      const roCtx = new ReadOnlyStoreContext({ dbPath, tracesDir });
+      try {
+        // Verify EXPLAIN QUERY PLAN executes pure FTS5 inside the coroutine before LEFT JOIN inbox
+        for (const filterSql of [inboxBaseWhereSql('ib'), consoleFeedInboxSearchFilterSql('ib')]) {
+          const plan = (
+            roCtx.db
+              .prepare(`EXPLAIN QUERY PLAN ${buildWindowedInboxFtsSql(filterSql)}`)
+              .all('"windowprobe"', 128, 0) as Array<{ detail: string }>
+          )
+            .map((r) => r.detail)
+            .join('\n');
+          assert.match(plan, /inbox_fts_v2 VIRTUAL TABLE INDEX/i, plan);
+          assert.match(plan, /SEARCH ib USING INTEGER PRIMARY KEY \(rowid=\?\) LEFT-JOIN/i, plan);
+          assert.doesNotMatch(plan, /\bSCAN\s+(?:TABLE\s+)?inbox\b/i, plan);
+        }
+
+        const queries = new SearchReadOnlyQueries(roCtx);
+        // consoleFeed must look past the 350 worker rows + 50 cancelled rows + 2 escaped rows and return all 5 live rows
+        const consoleRes = await queries.searchAsync('windowprobe', 20, 'inbox', { consoleFeed: true });
+        const consoleIds = new Set(consoleRes.hits.map((h) => h.id));
+        for (const seq of liveConsoleSeqs) {
+          assert.equal(consoleIds.has(`inbox:${seq}`), true, `expected console hit inbox:${seq}`);
+        }
+        assert.equal(consoleIds.has(`inbox:${escapedCcSeq}`), false, 'unicode-escaped cc must be excluded');
+        assert.equal(consoleIds.has(`inbox:${escapedCancelledSeq}`), false, 'unicode-escaped cancelled must be excluded');
+
+        // General search must also exclude unicode-escaped cc and cancelled rows
+        const escapedCcRes = await queries.searchAsync('escapedcc', 10, 'inbox');
+        assert.deepEqual(escapedCcRes.hits, []);
+        const escapedCancelRes = await queries.searchAsync('escapedcancel', 10, 'inbox');
+        assert.deepEqual(escapedCancelRes.hits, []);
+      } finally {
+        roCtx.close();
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('offloadDbSearch worker matches synchronous results, refreshes on schema changes, honors AbortSignal, and cleans up on close()', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-search-worker-'));
+    const dbPath = path.join(dir, 'state.db');
+    const tracesDir = path.join(dir, 'traces');
+    fs.mkdirSync(tracesDir, { recursive: true });
+    try {
+      const kdb = openKernelDb(dbPath);
+      const now = Date.now();
+      try {
+        kdb.inTransaction(() => {
+          kdb.raw
+            .prepare(`INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('root', 'root', 'Master', 'idle', ?)`)
+            .run(now);
+          const issueRow = kdb.raw
+            .prepare(
+              `INSERT INTO issues (id, num, title, body, status, priority, created_at, updated_at)
+               VALUES ('I1', 1, 'Worker Offload Alpha', 'Async thread verification body', 'doing', 2, ?, ?)`,
+            )
+            .run(now, now);
+          indexIssueInTx(kdb.raw, {
+            rowid: Number(issueRow.lastInsertRowid),
+            id: 'I1',
+            title: 'Worker Offload Alpha',
+            body: 'Async thread verification body',
+          });
+          const inboxRow = kdb.raw
+            .prepare(
+              `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, deliver_at, drained_at, created_at)
+               VALUES ('user', 'root', 'message', 'I1', ?, ?, ?, ?)`,
+            )
+            .run(JSON.stringify({ text: 'Offload worker delivered reply alpha' }), now, now, now);
+          indexInboxInTx(kdb.raw, {
+            seq: Number(inboxRow.lastInsertRowid),
+            senderId: 'root',
+            targetActorId: 'user',
+            refId: 'I1',
+            kind: 'message',
+            payload: JSON.stringify({ text: 'Offload worker delivered reply alpha' }),
+            isNew: true,
+          });
+        });
+      } finally {
+        kdb.close();
+      }
+
+      const roCtx = new ReadOnlyStoreContext({ dbPath, tracesDir });
+      const syncQueries = new SearchReadOnlyQueries(roCtx, { offloadDbSearch: false });
+      const offloadedQueries = new SearchReadOnlyQueries(roCtx, { offloadDbSearch: true });
+      try {
+        const [syncRes, offloadedRes] = await Promise.all([
+          syncQueries.searchAsync('Offload', 10, 'issues,inbox', { consoleFeed: true }),
+          offloadedQueries.searchAsync('Offload', 10, 'issues,inbox', { consoleFeed: true }),
+        ]);
+        assert.deepEqual(
+          offloadedRes.hits.map((h) => `${h.kind}:${h.id}`),
+          syncRes.hits.map((h) => `${h.kind}:${h.id}`),
+        );
+        assert.ok(offloadedRes.hits.some((h) => h.kind === 'issue' && h.id === 'I1'));
+        assert.ok(offloadedRes.hits.some((h) => h.kind === 'inbox'));
+
+        // Pre-aborted signal returns empty cleanly
+        const ac = new AbortController();
+        ac.abort();
+        const abortedRes = await offloadedQueries.searchAsync('Offload', 10, 'issues,inbox', { signal: ac.signal });
+        assert.deepEqual(abortedRes.hits, []);
+
+        // Schema change (dropping inbox_fts_v2) is picked up by the worker via PRAGMA schema_version -> LIKE fallback
+        const writer = openKernelDb(dbPath);
+        try {
+          writer.raw.exec('DROP TABLE inbox_fts_v2;');
+        } finally {
+          writer.close();
+        }
+        const afterSchemaDrop = await offloadedQueries.searchAsync('delivered reply alpha', 10, 'inbox');
+        assert.ok(afterSchemaDrop.hits.some((h) => h.kind === 'inbox'), 'worker must fall back to LIKE after FTS drop');
+      } finally {
+        offloadedQueries.close();
+        syncQueries.close();
+        roCtx.close();
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

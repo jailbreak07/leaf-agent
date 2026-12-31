@@ -127,6 +127,7 @@ const REQUIRED_RUNTIME_DIST_ENTRIES = Object.freeze([
   'packages/platform/dist/screen-image-worker.js',
   'packages/runner/dist/pi-core/pi-ai-loader.js',
   'packages/store/dist/export-worker.js',
+  'packages/store/dist/gateway-search/search-worker.js',
 ]);
 
 const STAGE_CACHE_SCHEMA_VERSION = 'v2';

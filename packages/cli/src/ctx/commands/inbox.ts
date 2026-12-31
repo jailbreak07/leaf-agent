@@ -351,6 +351,19 @@ export async function handleInboxShow(argv: string[], ctxEnv: CtxEnv): Promise<n
   return 0;
 }
 
+function pushInboxTargetHistoryClause(
+  clauses: string[],
+  params: Array<string | number>,
+  targetActorId: string,
+): void {
+  if (targetActorId === 'user') {
+    clauses.push("target_actor_id = 'user'");
+  } else {
+    clauses.push("target_actor_id = ? AND target_actor_id != 'user'");
+    params.push(targetActorId);
+  }
+}
+
 async function handleInboxHistory(parsed: ParsedCliArgs, ctxEnv: CtxEnv, asJson: boolean): Promise<number> {
   const limit = parsePositiveLimitFlag(parsed, 'limit', {
     aliases: ['l'],
@@ -387,8 +400,7 @@ async function handleInboxHistory(parsed: ParsedCliArgs, ctxEnv: CtxEnv, asJson:
         if (!canActorReadInboxActors(db, ctxEnv.actorId, [explicitActor])) {
           throw new Error(`Permission denied: actor "${ctxEnv.actorId}" cannot view inbox history for "${explicitActor}".`);
         }
-        clauses.push('target_actor_id = ?');
-        params.push(explicitActor);
+        pushInboxTargetHistoryClause(clauses, params, explicitActor);
       } else if (showAll || fromActor) {
         if (visible !== null) {
           const ids = [...visible];
@@ -401,8 +413,7 @@ async function handleInboxHistory(parsed: ParsedCliArgs, ctxEnv: CtxEnv, asJson:
         if (visible !== null && !visible.has(ctxEnv.actorId)) {
           return [];
         }
-        clauses.push('target_actor_id = ?');
-        params.push(ctxEnv.actorId);
+        pushInboxTargetHistoryClause(clauses, params, ctxEnv.actorId);
       }
       if (fromActor) {
         clauses.push('sender_id = ?');

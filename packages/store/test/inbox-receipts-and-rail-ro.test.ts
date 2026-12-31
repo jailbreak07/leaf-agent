@@ -886,7 +886,7 @@ describe('receipts-ro mid-stream DELETE cache invalidation & covering-index plan
               if (/\bSCAN\s+(?:TABLE\s+)?inbox\b/i.test(detail) && !/USING COVERING INDEX/i.test(detail)) {
                 assert.fail(`[${phase}] Forbidden full-table SCAN inbox:\nSQL: ${q.sql}\nPlan: ${plan.join('\n')}`);
               }
-              if (/SEARCH inbox USING COVERING INDEX idx_inbox_(?:console_unseen|pending)/i.test(detail)) {
+              if (/SEARCH inbox USING COVERING INDEX idx_inbox_(?:target_seq_user|console_unseen|pending)/i.test(detail)) {
                 sawUserCoveringSearch = true;
               }
               if (/SEARCH inbox USING COVERING INDEX idx_inbox_sender_created_seq_desc/i.test(detail)) {

@@ -178,6 +178,8 @@ export interface SearchReadOnlyOptions<TFile = unknown> {
   ) => { body: string; updated_at: number; title: string } | null;
   extractFileLinks?: (text: string) => TFile[];
   defaultRoots?: readonly string[];
+  /** Offload synchronous DB search scopes to a read-only worker thread during `searchAsync`. */
+  offloadDbSearch?: boolean;
 }
 
 export interface DeferredFixedDeliverablesCheck {
@@ -207,6 +209,7 @@ export interface PreparedSearchStatements {
   readonly stmtSearchIssuesFtsV2: StatementSync | null;
   readonly stmtSearchIssuesLike: StatementSync;
   readonly stmtSearchInboxFtsV2: StatementSync | null;
+  readonly stmtSearchInboxFtsV2Windowed: StatementSync | null;
   readonly stmtSearchInboxLike: StatementSync;
   readonly stmtSearchDeliverablesFtsV3: StatementSync | null;
   readonly stmtSearchDeliverablesFtsV3All: StatementSync | null;
