@@ -1,15 +1,13 @@
 import { ctxBodyExample, findFencedCodeLines } from '../../../../platform/src/index.ts';
 import { parseJsonSafe } from '../../cli-output.ts';
 import {
+  evaluatePinnedMemoryBudget,
   formatActorContextSummary,
   isActorAuthorizedForAllPinnedAudit,
   listAllPinnedNotes,
-  listPinnedNotesForActor,
   queryActorStatusSnapshot,
   type ActorStatusSnapshot,
   type AllPinnedNoteRecord,
-  type CatEntryResult,
-  type PinnedNoteRecord,
 } from '../../../../store/src/index.ts';
 import { resolveTextBodyInput } from '../body-input.ts';
 import {
@@ -29,6 +27,17 @@ import {
 } from '../env.ts';
 import { HOST_OPS_DOCS_PATH } from '../oss-boundary.ts';
 import { assertRegisteredCallerActor } from './issue-mutations.ts';
+import {
+  annotatePinnedNotesWithBudget,
+  evaluateProxiedAllPinnedBudget,
+  fetchProxiedPinnedNotes,
+  formatPinWriteBudgetWarning,
+  formatPinnedMemoryBudgetSummarySuffix,
+  formatPinnedNoteOmittedTag,
+  inspectPinWriteBudgetWarning,
+  loadActorPinnedNotesAndBudgetFromDb,
+  resolveAllPinnedBudgetViewFromDb,
+} from './pinned-memory-budget.ts';
 import {
   aggregatePoolCapacity,
   formatPoolCapacityLine,
@@ -123,7 +132,17 @@ async function notePin(argv: string[], ctxEnv: CtxEnv): Promise<number> {
       ...(topic !== undefined ? { topic } : {}),
     }),
   );
-  writeOutput(res, asJson, `pinned ${res.id} [${res.scope}] (${res.topic}) by ${res.pinnedBy}`);
+  const budgetWarning = await inspectPinWriteBudgetWarning(ctxEnv, {
+    noteId: res.id,
+    actorId,
+    scope: res.scope,
+    topic: res.topic,
+  });
+  if (budgetWarning) {
+    process.stderr.write(`${formatPinWriteBudgetWarning(budgetWarning)}\n`);
+  }
+  const out = budgetWarning ? { ...res, budgetWarning } : res;
+  writeOutput(out, asJson, `pinned ${res.id} [${res.scope}] (${res.topic}) by ${res.pinnedBy}`);
   return 0;
 }
 
@@ -230,7 +249,7 @@ async function noteList(argv: string[], ctxEnv: CtxEnv): Promise<number> {
   };
 
   if (pinnedOnly && listAll) {
-    const items = await withReadOnlyDbOrProxy<AllPinnedNoteRecord[]>(
+    const { items: rawItems, budget, viewActorId } = await withReadOnlyDbOrProxy(
       ctxEnv,
       (db) => {
         if (!isActorAuthorizedForAllPinnedAudit(db, ctxEnv.actorId)) {
@@ -238,15 +257,23 @@ async function noteList(argv: string[], ctxEnv: CtxEnv): Promise<number> {
             'Forbidden: "ctx note list --pinned --all" is restricted to root actors.',
           );
         }
-        return listAllPinnedNotes(db, limit);
+        const items = listAllPinnedNotes(db, limit);
+        const { viewActorId: resolvedViewActorId, budget: resolvedBudget } =
+          resolveAllPinnedBudgetViewFromDb(db, ctxEnv.actorId);
+        return { items, budget: resolvedBudget, viewActorId: resolvedViewActorId };
       },
-      async (client) =>
-        client.request<AllPinnedNoteRecord[]>({
+      async (client) => {
+        const items = await client.request<AllPinnedNoteRecord[]>({
           op: 'note.list_pinned_all',
           limit,
           callerActorId: ctxEnv.actorId,
-        }),
+        });
+        const { viewActorId: resolvedViewActorId, budget: resolvedBudget } =
+          evaluateProxiedAllPinnedBudget(items, ctxEnv.actorId);
+        return { items, budget: resolvedBudget, viewActorId: resolvedViewActorId };
+      },
     );
+    const items = annotatePinnedNotesWithBudget(rawItems, budget, { allowOutOfScope: true });
     const workerVisibleCount = items.filter((n) => n.workerVisible).length;
     const orphanCount = items.filter((n) => n.orphanedTarget).length;
     return writePinnedNotesOutput(
@@ -254,60 +281,35 @@ async function noteList(argv: string[], ctxEnv: CtxEnv): Promise<number> {
       (n) => {
         const visTag = `[${n.visibility ?? (n.workerVisible ? 'worker-visible' : 'scoped')}]`;
         const orphanTag = n.orphanedTarget ? ' [orphan]' : '';
-        return `${n.id}\t${visTag}${orphanTag}\t[${n.scope}]\t~${n.tokens}tok\tby:${n.pinnedBy ?? n.source}\t${n.topic}: ${n.content.replace(/[\r\n]+/g, ' ').slice(0, 100)}`;
+        const omittedTag = formatPinnedNoteOmittedTag(n.promptStatus, budget.maxNotes);
+        return `${n.id}\t${visTag}${orphanTag}\t[${n.scope}]${omittedTag}\t~${n.tokens}tok\tby:${n.pinnedBy ?? n.source}\t${n.topic}: ${n.content.replace(/[\r\n]+/g, ' ').slice(0, 100)}`;
       },
       (totalTokens) =>
-        `total: ${items.length} pinned note(s) (${workerVisibleCount} worker-visible, ${orphanCount} orphaned), ~${totalTokens} tokens`,
+        `total: ${items.length} pinned note(s) (${workerVisibleCount} worker-visible, ${orphanCount} orphaned), ~${totalTokens} tokens${formatPinnedMemoryBudgetSummarySuffix(budget, viewActorId)}`,
     );
   }
 
   if (pinnedOnly) {
-    const items = await withReadOnlyDbOrProxy(
+    const { items: rawItems, budget } = await withReadOnlyDbOrProxy(
       ctxEnv,
-      (db) => {
-        const actorRow = db
-          .prepare(`SELECT id, kind, parent_id, project_id FROM actors WHERE id = ? LIMIT 1`)
-          .get(actorId) as { id: string; kind: string; parent_id: string | null; project_id: string | null } | undefined;
-        return listPinnedNotesForActor(
-          db,
-          actorRow
-            ? { id: actorRow.id, kind: actorRow.kind, parentId: actorRow.parent_id, projectId: actorRow.project_id }
-            : { id: actorId, kind: actorId === 'root' ? 'root' : 'worker' },
-          limit,
-        );
-      },
-      async (client): Promise<PinnedNoteRecord[]> => {
-        const snap = await client.request<ActorStatusSnapshot>({
-          op: 'actor.status',
-          ...(explicitActor ? { targetActorId: explicitActor } : {}),
-        });
-        const summaries = (snap.pinnedNotes?.items ?? []).slice(0, limit);
-        return Promise.all(
-          summaries.map(async (item) => {
-            const entry = await client
-              .request<CatEntryResult | null>({ op: 'entry.show', entryId: item.id })
-              .catch(() => null);
-            return {
-              id: item.id,
-              scope: item.scope,
-              topic: item.topic,
-              content: entry?.content ?? '',
-              sourceIds: [],
-              pinnedBy: item.pinnedBy,
-              pinnedAt: 0,
-              updatedAt: 0,
-              tokens: item.tokens,
-              source: item.source,
-            };
-          }),
-        );
+      (db) => loadActorPinnedNotesAndBudgetFromDb(db, actorId, limit),
+      async (client) => {
+        const allItems = await fetchProxiedPinnedNotes(client, explicitActor, Infinity);
+        return {
+          items: allItems.slice(0, limit),
+          budget: evaluatePinnedMemoryBudget(allItems),
+        };
       },
     );
+    const items = annotatePinnedNotesWithBudget(rawItems, budget);
     return writePinnedNotesOutput(
       items,
-      (n) =>
-        `${n.id}\t[${n.scope}]\t~${n.tokens}tok\tby:${n.pinnedBy ?? n.source}\t${n.topic}: ${n.content.replace(/[\r\n]+/g, ' ').slice(0, 100)}`,
-      (totalTokens) => `total: ${items.length} pinned note(s), ~${totalTokens} tokens`,
+      (n) => {
+        const omittedTag = formatPinnedNoteOmittedTag(n.promptStatus, budget.maxNotes);
+        return `${n.id}\t[${n.scope}]${omittedTag}\t~${n.tokens}tok\tby:${n.pinnedBy ?? n.source}\t${n.topic}: ${n.content.replace(/[\r\n]+/g, ' ').slice(0, 100)}`;
+      },
+      (totalTokens) =>
+        `total: ${items.length} pinned note(s), ~${totalTokens} tokens${formatPinnedMemoryBudgetSummarySuffix(budget)}`,
     );
   }
 
@@ -479,7 +481,7 @@ export async function cmdNote(argv: string[], ctxEnv: CtxEnv): Promise<number> {
   }
 
   const res = await withKernelClient(ctxEnv, (client) =>
-    client.request<{ id: string; traceId: string | null; position: number; seq: number; systemPin?: boolean; scope?: string }>({
+    client.request<{ id: string; traceId: string | null; position: number; seq: number; systemPin?: boolean; scope?: string; topic?: string }>({
       op: 'note.create',
       note: {
         id,
@@ -491,7 +493,19 @@ export async function cmdNote(argv: string[], ctxEnv: CtxEnv): Promise<number> {
     }),
   );
 
-  writeOutput(res, asJson, systemPin ? `${res.id} (pinned in <memory>: ${res.scope ?? ''})` : res.id);
+  const budgetWarning = systemPin
+    ? await inspectPinWriteBudgetWarning(ctxEnv, {
+        noteId: res.id,
+        actorId,
+        scope: res.scope ?? scope,
+        topic: res.topic ?? topic,
+      })
+    : null;
+  if (budgetWarning) {
+    process.stderr.write(`${formatPinWriteBudgetWarning(budgetWarning)}\n`);
+  }
+  const out = budgetWarning ? { ...res, budgetWarning } : res;
+  writeOutput(out, asJson, systemPin ? `${res.id} (pinned in <memory>: ${res.scope ?? ''})` : res.id);
   return 0;
 }
 

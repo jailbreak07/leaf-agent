@@ -22,6 +22,7 @@ import {
   type CtxEnv,
 } from '../../env.ts';
 import { HOST_OPS_HELP_HINT } from '../../oss-boundary.ts';
+import { queryDiagPinnedMemoryBudget } from '../pinned-memory-budget.ts';
 import { formatDiagHumanReport } from './formatters.ts';
 import {
   probeGatewayHealthzFallback,
@@ -255,6 +256,9 @@ export async function cmdDiag(argv: string[], ctxEnv: CtxEnv): Promise<number> {
   }
 
   const systemdDrift = hydratedSystemdDrift ?? checkSystemdUnitDrift({ env: ctxEnv.rawEnv });
+  const pinnedMemoryBudget = await queryDiagPinnedMemoryBudget(ctxEnv, {
+    kernelAvailable: kernel.available,
+  });
 
   const gatewayHealthy = Boolean(
     gateway?.available && (gateway.data || gatewayHealth?.state === 'ok'),
@@ -268,6 +272,7 @@ export async function cmdDiag(argv: string[], ctxEnv: CtxEnv): Promise<number> {
     execd,
     systemdDrift,
     ...(selfAudit ? { selfAudit } : {}),
+    ...(pinnedMemoryBudget ? { pinnedMemoryBudget } : {}),
   };
 
   if (rawSaveSnapshot) {
@@ -291,6 +296,7 @@ export async function cmdDiag(argv: string[], ctxEnv: CtxEnv): Promise<number> {
     gatewayHealth,
     kernel,
     selfAudit,
+    pinnedMemoryBudget,
   });
   writeOutput(report, asJson, humanText);
   return report.ok ? 0 : 1;

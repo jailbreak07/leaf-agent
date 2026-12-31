@@ -4,6 +4,7 @@ export {
   formatConnectionExperienceLines,
   formatConsoleRumLines,
   formatNodeDispatchLine,
+  formatPinnedMemoryBudgetLines,
   formatSelfAuditLines,
   formatTurnPhaseLines,
   formatTurnTelemetryLines,

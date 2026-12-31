@@ -3,7 +3,15 @@
 
 import type { DatabaseSync } from 'node:sqlite';
 import { parseJsonObject, safeParseJson } from '../db.ts';
-import { deriveNoteTopic, estimateNoteTokens } from './rendering.ts';
+import {
+  DEFAULT_PINNED_NOTE_LIMIT,
+  deriveNoteTopic,
+  estimateNoteTokens,
+  evaluatePinnedMemoryBudget,
+  type PinnedMemoryBudgetEvaluation,
+  type PinnedMemoryOmissionReason,
+} from './rendering.ts';
+export { DEFAULT_PINNED_NOTE_LIMIT };
 import {
   buildActorScopes,
   isPinnedScopeOrphaned,
@@ -15,8 +23,6 @@ import {
   type PinnedScopeFilterOptions,
   type ScopeActorDescriptor,
 } from './scope-matching.ts';
-
-export const DEFAULT_PINNED_NOTE_LIMIT = 50;
 
 export function collectActorAncestors(db: DatabaseSync, actorId: string): string[] {
   const ancestors: string[] = [];
@@ -265,4 +271,146 @@ export function listAllPinnedNotes(
   };
 
   return readPinnedNotes(db, limit, () => true, annotate);
+}
+
+export interface ActorPinnedMemoryBudgetResult {
+  actorId: string;
+  actorKind: string;
+  notes: PinnedNoteRecord[];
+  budget: PinnedMemoryBudgetEvaluation;
+}
+
+export interface PinnedMemoryBudgetDiagnosticsActor {
+  actorId: string;
+  usedChars: number;
+  keptChars: number;
+  maxChars: number;
+  maxNotes: number;
+  totalNotes: number;
+  keptNotes: number;
+  truncated: boolean;
+  truncationReason: PinnedMemoryOmissionReason | null;
+  droppedNoteIds: string[];
+}
+
+export interface PinnedMemoryBudgetDiagnostics extends PinnedMemoryBudgetDiagnosticsActor {
+  overflowActors?: PinnedMemoryBudgetDiagnosticsActor[];
+}
+
+export function resolveScopeActorDescriptor(
+  db: DatabaseSync,
+  actorId: string,
+): ScopeActorDescriptor {
+  try {
+    const row = db
+      .prepare(`SELECT id, kind, parent_id, project_id FROM actors WHERE id = ? LIMIT 1`)
+      .get(actorId) as
+      | { id: string; kind: string; parent_id: string | null; project_id: string | null }
+      | undefined;
+    if (row) {
+      return {
+        id: row.id,
+        kind: row.kind,
+        parentId: row.parent_id,
+        projectId: row.project_id,
+      };
+    }
+  } catch {
+    // actors table may not exist in minimal unit-test DBs
+  }
+  return { id: actorId, kind: actorId === 'root' ? 'root' : 'worker' };
+}
+
+export function listActiveRootActors(db: DatabaseSync): ScopeActorDescriptor[] {
+  try {
+    const rows = db
+      .prepare(
+        `SELECT id, kind, parent_id, project_id, status
+         FROM actors
+         WHERE kind = 'root'
+         ORDER BY CASE WHEN LOWER(COALESCE(status, '')) NOT IN ('killed', 'closed', 'exited') THEN 0 ELSE 1 END, id ASC`,
+      )
+      .all() as Array<{
+      id: string;
+      kind: string;
+      parent_id: string | null;
+      project_id: string | null;
+      status: string | null;
+    }>;
+    const active = rows.filter((r) => {
+      const st = String(r.status ?? '').toLowerCase();
+      return st !== 'killed' && st !== 'closed' && st !== 'exited';
+    });
+    const chosen = active.length > 0 ? active : rows;
+    return chosen.map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      parentId: r.parent_id,
+      projectId: r.project_id,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export function evaluatePinnedMemoryBudgetForActor(
+  db: DatabaseSync,
+  actor: ScopeActorDescriptor,
+  opts?: { maxNotes?: number; maxChars?: number },
+): ActorPinnedMemoryBudgetResult {
+  const notes = listPinnedNotesForActor(db, actor, Infinity);
+  const budget = evaluatePinnedMemoryBudget(notes, opts);
+  return {
+    actorId: actor.id,
+    actorKind: actor.kind,
+    notes,
+    budget,
+  };
+}
+
+function toBudgetDiagnosticsActor(
+  evalRes: ActorPinnedMemoryBudgetResult,
+): PinnedMemoryBudgetDiagnosticsActor {
+  const { budget } = evalRes;
+  return {
+    actorId: evalRes.actorId,
+    usedChars: budget.usedChars,
+    keptChars: budget.keptChars,
+    maxChars: budget.maxChars,
+    maxNotes: budget.maxNotes,
+    totalNotes: budget.totalNotes,
+    keptNotes: budget.keptNotes,
+    truncated: budget.truncated,
+    truncationReason: budget.truncationReason,
+    droppedNoteIds: budget.droppedNoteIds,
+  };
+}
+
+export function queryRootPinnedMemoryBudgetDiagnostics(
+  db: DatabaseSync,
+  opts?: { preferredActorId?: string | null; maxNotes?: number; maxChars?: number },
+): PinnedMemoryBudgetDiagnostics | null {
+  const preferredId = opts?.preferredActorId?.trim() || null;
+  const roots = listActiveRootActors(db);
+  if (roots.length === 0) {
+    if (preferredId === 'root') {
+      return toBudgetDiagnosticsActor(
+        evaluatePinnedMemoryBudgetForActor(db, { id: 'root', kind: 'root' }, opts),
+      );
+    }
+    return null;
+  }
+
+  const ordered =
+    preferredId && roots.some((r) => r.id === preferredId)
+      ? [roots.find((r) => r.id === preferredId)!, ...roots.filter((r) => r.id !== preferredId)]
+      : roots;
+  const evaluated = ordered.map((actor) =>
+    toBudgetDiagnosticsActor(evaluatePinnedMemoryBudgetForActor(db, actor, opts)),
+  );
+  const overflowing = evaluated.filter((item) => item.truncated);
+  const primary = overflowing[0] ?? evaluated[0]!;
+  return overflowing.length > 1
+    ? { ...primary, overflowActors: overflowing }
+    : primary;
 }
