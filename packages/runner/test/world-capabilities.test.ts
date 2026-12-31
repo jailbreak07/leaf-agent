@@ -130,6 +130,28 @@ it('advertises low|medium|high|xhigh effort levels for agy gemini-4-neon while k
   );
 });
 
+it('keeps CLI model choices out of the API runtime menu', t => {
+  const { dir, settings, snap, probe } = fixture(t);
+  const cliModel = 'gemini-4-carbon-high';
+  probe('agy', cliModel, [{ id: cliModel }]);
+  settings({ rootRuntime: 'agy-cli', 'model.root': cliModel });
+  assert.doesNotMatch(snap().block!, /<runtime id="api"/);
+  fs.writeFileSync(path.join(dir, 'provider-keys.json'), JSON.stringify({
+    providers: { gemini: { apiKey: 'fixture', model: 'gemini-api-model' } },
+  }), { mode: 0o600 });
+  for (const choice of [
+    { rootRuntime: 'agy-cli', 'model.root': cliModel },
+    { rootRuntime: 'agy-cli', 'model.root': 'agy-cli/' + cliModel },
+    { rootRuntime: 'api', projectRuntime: 'agy', worker: cliModel },
+    { rootRuntime: 'harness', 'model.root': cliModel },
+  ]) {
+    settings(choice);
+    const block = snap().block!;
+    assert.match(block, /<runtime id="agy"/);
+    assert.match(block, /<runtime id="api" default_model="gemini\/gemini-api-model"/);
+  }
+});
+
 it('projects configured API and loopback providers without credentials or invented efforts', t => {
   const { dir, settings, snap } = fixture(t);
   settings({ projectRuntime: 'api', activeProviderKind: 'custom', worker: 'llama3.2:latest' });

@@ -292,14 +292,12 @@ function resolveConcreteApiModel(opts: {
     normalizeCanonicalApiProvider(settings.providerKind);
   const settingsModel = nonEmpty(settings['model.root']) ?? nonEmpty(settings.defaultModel);
   const settingsBaseUrl = nonEmpty(settings.providerBaseUrl);
-  // `model.root` belongs to the selected root runtime. A bare model copied from
-  // a native CLI runtime (for example `gemini-4-carbon-high` under `agy-cli`)
-  // is not an API model and must not be re-qualified as `api:<provider>/...`
-  // when a caller explicitly asks for the API transport. API-qualified values
-  // still pass through `pickModelFromSpec` below.
+  // delegateSettings projects the worker runtime and model onto the root keys.
+  // Use the same CLI inference as auto dispatch before qualifying a bare model.
   const settingsRuntime =
     nonEmpty(settings.rootRuntime) ?? nonEmpty(settings['runtime.root']) ?? nonEmpty(settings.runtimeMode);
-  const settingsCliRuntime = parseCanonicalCliDriverName(settingsRuntime);
+  const settingsCliRuntime = settingsRuntime?.toLowerCase() === 'harness'
+    ? inferHarnessCli(settingsModel) : parseCanonicalCliDriverName(settingsRuntime);
 
   const pickModelFromSpec = (raw: string | null | undefined): string | undefined => {
     if (!raw || isSentinelMockModel(raw)) return undefined;
