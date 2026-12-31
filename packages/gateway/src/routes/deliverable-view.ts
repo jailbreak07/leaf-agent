@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import { ARTIFACT_QUOTE_LIMIT, formatArtifactQuote, forwardPageState } from '../../../platform/src/artifact-bridge.ts';
+import { ARTIFACT_QUOTE_LIMIT, formatArtifactQuote, forwardPageState, indexAnnotationText } from '../../../platform/src/artifact-bridge.ts';
 import { BRIDGE_RUNTIME, createArtifactDraftTools } from '../../../platform/src/index.ts';
+import { connectAnnotationHighlights, mountAnnotationRail, packReportAnnotations } from './deliverable-view-annotations.ts';
 
 function formatDeliverableTitle(raw?: string | null): string {
   const cleaned = typeof raw === 'string'
@@ -50,8 +51,9 @@ export function bridgedPage(page: string): Buffer {
     document.addEventListener('DOMContentLoaded', () => { observer.disconnect(); scan(); }, { once: true });
     new MutationObserver(scan).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
   })();`;
+  const annotations = `(${connectAnnotationHighlights.toString()})(${indexAnnotationText.toString()});`;
   return Buffer.from(page.replace(/^(?:\s*<!doctype[^>]*>)?/i, prefix =>
-    prefix + '<script>' + BRIDGE_RUNTIME + '\n' + colorSchemeBridge + '</script>'));
+    prefix + '<script>' + BRIDGE_RUNTIME + '\n' + annotations + '\n' + colorSchemeBridge + '</script>'));
 }
 
 // Render only verified binding and workspace metadata, never raw URL or file content.
@@ -85,25 +87,80 @@ export function deliverableView(
 :root[data-skin="iris"][data-theme="dark"]{--sheet:#202530;--bg:#171A21;--well:#1B202A;--ink:#DDE3F0;--strong:#EDF1FA;--edge:#444F60;--rule:#313745;--sig:#9EB1EC;--sig-ink:#1A2141}
 html,body{width:100%;height:100%;overflow:hidden}
 body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--sheet);color:var(--ink);font:14px/1.45 var(--font-ui)}
-iframe{display:block;flex:1;border:0;width:100%;height:100%;min-height:0;background:var(--sheet)}
+main{display:flex;flex:1;min-height:0;--rail-width:clamp(316px,24vw,380px)}
+iframe{display:block;flex:1;border:0;width:100%;height:100%;min-width:0;min-height:0;background:var(--sheet)}
 #workbenchReturn{position:fixed;top:calc(8px + env(safe-area-inset-top, 0px));right:calc(12px + env(safe-area-inset-right, 0px));z-index:1;padding:5px 10px;border:1px solid var(--rule);border-radius:var(--radius-sm);background:var(--well);color:var(--strong);font-size:12px;text-decoration:none}
 #workbenchReturn:hover{border-color:var(--edge);background:var(--bg)}
 footer{display:flex;align-items:center;gap:8px;flex:none;padding:10px 16px calc(10px + env(safe-area-inset-bottom, 0px));border-top:1px solid var(--rule);background:var(--sheet)}
 textarea{box-sizing:border-box;flex:1;min-width:0;resize:none;max-height:min(192px,35dvh);overflow-y:auto;font:inherit;line-height:1.5;padding:8px 12px;border:1px solid var(--edge);border-radius:var(--radius-sm);background:var(--well);color:inherit}
 button,#workbenchRelay{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 12px;border-radius:var(--radius-sm);border:1px solid var(--rule);background:var(--sig);color:var(--sig-ink);font:inherit;font-weight:500;text-decoration:none;cursor:pointer}
-button#annotationCancel{background:transparent;color:var(--ink)}
-#annotationBar{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
 #replyEditor{min-height:calc(2lh + 18px);field-sizing:content}
-#annotationBar textarea{min-height:36px}
-#annotationBar[hidden]{display:none}
+button:focus-visible,a:focus-visible{outline:2px solid var(--sig);outline-offset:1px}
+textarea:focus{outline:none;border-color:var(--sig);box-shadow:0 0 0 2px color-mix(in srgb,var(--sig) 12%,transparent)}
+textarea::placeholder{color:color-mix(in srgb,var(--ink) 65%,var(--sheet))}
+#annotationToggle,#annotationPack{color:var(--sig);background:var(--well);white-space:nowrap}
+#annotationToggle[aria-expanded=true],#annotationToggle:hover,#annotationPack:enabled:hover{background:color-mix(in srgb,var(--sig) 10%,var(--sheet));border-color:color-mix(in srgb,var(--sig) 32%,var(--rule))}
+#annotationRail{box-sizing:border-box;display:flex;flex:none;flex-direction:column;width:var(--rail-width);border-left:1px solid var(--rule);background:var(--well);min-height:0}
+#annotationRail button{min-height:30px;padding:0 9px;font-size:13px}
+#annotationRail header,.noteActions{display:flex;align-items:center;gap:4px}
+#annotationRail header{min-height:48px;padding:0 10px 0 18px;border-bottom:1px solid var(--rule);background:var(--sheet)}
+#annotationHeading{margin-right:auto;color:var(--strong);font-weight:600;font-size:14px}
+#annotationClose,#annotationCancel,.noteActions button{background:transparent;border-color:transparent;color:color-mix(in srgb,var(--ink) 76%,var(--sheet))}
+#annotationRail #annotationClose{font:20px/1 var(--font-ui);width:30px}
+#annotationClose:hover,#annotationCancel:hover,.noteActions button:enabled:hover{background:var(--bg);color:var(--strong)}
+#annotationScroll{overflow-y:auto;overscroll-behavior:contain;padding:12px;scroll-padding:12px}
+#annotationList{display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
+#annotationBar,article{border:1px solid var(--rule);border-radius:calc(var(--radius-sm) * 1.5);background:var(--sheet);padding:12px;overflow-wrap:anywhere}
+article{padding-top:6px;cursor:pointer}
+article:hover{border-color:var(--edge)}
+article:focus-visible{outline:1px solid var(--sig);outline-offset:1px}
+#annotationBar,article[aria-current]{border-color:color-mix(in srgb,var(--sig) 46%,var(--rule));outline:none}
+#annotationBar:not([hidden])+#annotationList:not(:empty){margin-top:12px}
+.noteActions{margin:0 -6px 6px 0;gap:0}
+.noteActions span{background:color-mix(in srgb,var(--sig) 10%,var(--sheet));color:var(--sig);font:600 12px/22px var(--font-ui);border-radius:50%;text-align:center;min-width:22px;margin-right:auto}
+#annotationRail .noteActions button{padding:0 6px}
+.excerpt{padding:8px 10px;background:var(--bg);color:color-mix(in srgb,var(--ink) 82%,var(--sheet));font-size:13px;line-height:1.6;white-space:pre-wrap;border-radius:var(--radius-sm);max-height:6.4em;overflow:auto}
+article[aria-current] .excerpt,#annotationExcerpt{background:color-mix(in srgb,var(--sig) 8%,var(--sheet))}
+.comment{margin:9px 2px 1px;white-space:pre-wrap;line-height:1.65}
+#annotationEditor{display:block;margin:12px 0;width:100%;min-height:88px;field-sizing:content;background:var(--sheet);padding:8px 10px}
+#annotationBar .buttons{display:flex;gap:6px;justify-content:flex-end}
 button:disabled{opacity:.45;cursor:default}
-@media(max-width:600px){footer{flex-wrap:wrap}textarea{flex-basis:100%;font-size:16px}button,#workbenchRelay{margin-left:auto}}
+@media(min-width:1180px){main:has(#annotationRail:not([hidden])) #workbenchReturn{right:calc(var(--rail-width) + 12px)}}
+@media(max-width:1179px){
+  main{flex-direction:column}
+  #annotationRail{width:100%;max-height:min(48dvh,65%);border:0;border-top:1px solid var(--rule)}
+  #annotationRail header{min-height:42px}
+  #annotationScroll{padding:10px}
+  #annotationBar,#annotationList{box-sizing:border-box;max-width:760px;margin:auto}
+  #annotationEditor{min-height:70px;max-height:16dvh;margin:8px 0}
+  .excerpt{max-height:4.8em}
+}
+@media(max-width:600px){
+  main:has(#annotationRail:not([hidden]))>header{display:flex;justify-content:flex-end;padding:calc(6px + env(safe-area-inset-top, 0px)) 10px 6px}
+  main:has(#annotationRail:not([hidden])) #workbenchReturn{position:static}
+  footer{flex-wrap:wrap;padding-inline:10px}
+  textarea{font-size:16px}
+  #replyEditor{flex-basis:100%;order:-1;max-height:min(192px,25dvh)}
+  #bringDraft,#workbenchRelay{margin-left:auto}
+}
 [hidden]{display:none!important}
 </style>
+<main>
 ${safeIssueId ? `<header><a id="workbenchReturn" href="${workbenchUrl}">返回工作台 · ${safeIssueId}</a></header>` : ''}
 <iframe inert allowfullscreen sandbox="allow-scripts allow-downloads allow-modals" referrerpolicy="no-referrer" title="${escapeHtmlText(pageTitle)}"></iframe>
+${canReply ? `<aside id="annotationRail" aria-labelledby="annotationHeading" hidden>
+<header><span id="annotationHeading">批注</span><button id="annotationPack" hidden>带入回复</button><button id="annotationClose" aria-label="收起">×</button></header>
+<div id="annotationScroll">
+<div id="annotationBar" hidden>
+<div id="annotationExcerpt" class="excerpt"></div>
+<textarea id="annotationEditor" rows="3" maxlength="20000" placeholder="写下对这段内容的修改意见或追问…" aria-label="写下对这段内容的修改意见或追问…"></textarea>
+<div class="buttons"><button id="annotationCancel" type="button">取消</button><button id="annotationConfirm" type="button" disabled>保存批注</button></div>
+</div>
+<div id="annotationList"></div>
+</div></aside>` : ''}
+</main>
 ${canReply ? `<footer>
-<div id="annotationBar" hidden><textarea id="annotationEditor" rows="1" maxlength="20000" placeholder="写下对所选内容的批注…" aria-label="写下对所选内容的批注…"></textarea><button id="annotationConfirm" type="button">加入回复</button><button id="annotationCancel" type="button">取消</button></div>
+<button id="annotationToggle" aria-expanded="false" aria-controls="annotationRail" hidden>批注</button>
 <textarea id="replyEditor" rows="2" maxlength="20000" placeholder="针对这份报告补充意见或直接追问…" aria-label="针对这份报告补充意见或直接追问…"></textarea>
 <button id="bringDraft" type="button" disabled>带回工作台</button>
 ${safeIssueId ? `<a id="workbenchRelay" href="${workbenchUrl}" hidden>已同步草稿 · 回工作台发送</a>` : ''}
@@ -112,8 +169,6 @@ ${safeIssueId ? `<a id="workbenchRelay" href="${workbenchUrl}" hidden>已同步�
 const frame=document.querySelector('iframe');
 const relay=document.querySelector('#workbenchRelay');
 const editor=document.querySelector('#replyEditor'), bring=document.querySelector('#bringDraft');
-const annotationBar=document.querySelector('#annotationBar'), annotationEditor=document.querySelector('#annotationEditor');
-const annotationConfirm=document.querySelector('#annotationConfirm'), annotationCancel=document.querySelector('#annotationCancel');
 const formatQuote=(${formatArtifactQuote.toString()});
 const tools=(${createArtifactDraftTools.toString()})();
 const forwardPageState=(${forwardPageState.toString()});
@@ -138,7 +193,6 @@ const darkMedia=(window.matchMedia??globalThis.matchMedia)?.('(prefers-color-sch
 let connected=false, challenged=false, restoring=false, memoryOnly=false;
 let currentTheme='', currentSkin='', lastRaw='', lastItems='', lastAnnotations='';
 let draft=tools.decodeDraft(draftKey,'');
-let pendingAnnotation='', pendingAnnotationBefore='', pendingAnnotationAfter='', pendingAnnotationId='';
 function resolveTheme(){
   let pref='';
   try{pref=rawStorage?.getItem('leaf.theme')||''}catch{}
@@ -173,7 +227,29 @@ function changedWorkspace(){
   return !!epoch&&epoch!==scope.dbEpoch;
 }
 function items(){return tools.selectedItems(draft,source,{includeText:true})}
-function annotations(){return Array.isArray(draft.annotations)?draft.annotations:[]}
+// Console uses the raw path for Markdown and the normalized frame ID for HTML.
+const annotationSource=/\.html?$/i.test(file)?source:file;
+const annotationTitle=file.split(/[\\/]/).pop()||document.title;
+function annotations(){
+  return (draft.annotations||[]).filter(item=>item.sourceId===source||item.sourceId===file);
+}
+function anchors(notes){
+  return notes.map(({id,quote,beforeText,afterText})=>({id,quote,...(beforeText?{beforeText}:{}),...(afterText?{afterText}:{})}));
+}
+const packReport=(${packReportAnnotations.toString()});
+const rail=canReply?(${mountAnnotationRail.toString()})({
+  reply:editor,randomId,
+  latest:()=>restoring||refresh()?undefined:draft,
+  save:next=>{
+    if((next.text!==draft.text&&next.text.length>20000)||changedWorkspace())return false;
+    const {raw,nextState}=tools.encodeDraft(draftKey,next);
+    if(tools.containsSecret(raw,nextState)||(nextState.annotations?.length??0)!==(next.annotations?.length??0))return false;
+    save(next);
+    return true;
+  },
+  pack:(state,notes)=>packReport(state,notes,tools),
+  reveal:id=>frame.contentWindow?.postMessage({leaf:'revealAnnotation',key,id},'*'),
+}):undefined;
 // Older WebViews lack field-sizing. Let CSS enforce the same height cap in both paths.
 const autoSize=window.CSS?.supports('field-sizing','content');
 function resizeEditor(){
@@ -193,46 +269,16 @@ function syncDraftItems(){
   resizeEditor();
   if(updated)editor.scrollTop=editor.scrollHeight;
   const selected=items(), signature=JSON.stringify(selected);
-  const annotationSignature=JSON.stringify(annotations());
+  const notes=annotations(), annotationSignature=JSON.stringify(notes);
+  if(annotationSignature!==lastAnnotations)rail?.sync(notes);
   if(connected&&signature!==lastItems){
     frame.contentWindow?.postMessage({leaf:'draftSync',key,items:selected},'*');
     lastItems=signature;
   }
   if(connected&&annotationSignature!==lastAnnotations){
-    frame.contentWindow?.postMessage({leaf:'annotationSync',key,items:annotations()},'*');
+    frame.contentWindow?.postMessage({leaf:'annotationSync',key,items:anchors(notes)},'*');
     lastAnnotations=annotationSignature;
   }
-}
-function hideAnnotation(){
-  pendingAnnotation='';pendingAnnotationBefore='';pendingAnnotationAfter='';pendingAnnotationId='';
-  if(annotationEditor)annotationEditor.value='';
-  if(annotationBar)annotationBar.hidden=true;
-  resizeEditor();
-}
-function showAnnotation(text,beforeText,afterText,id){
-  if(!canReply||!annotationBar||!annotationEditor||typeof text!=='string'||!text.trim())return;
-  pendingAnnotation=text.slice(0,${ARTIFACT_QUOTE_LIMIT});
-  pendingAnnotationBefore=typeof beforeText==='string'?beforeText.slice(0,${ARTIFACT_QUOTE_LIMIT}):'';
-  pendingAnnotationAfter=typeof afterText==='string'?afterText.slice(0,${ARTIFACT_QUOTE_LIMIT}):'';
-  pendingAnnotationId=typeof id==='string'&&id?id:randomId();
-  annotationBar.hidden=false;
-  annotationEditor.value='';
-  annotationEditor.focus();
-  resizeEditor();
-}
-function addAnnotation(){
-  if(!pendingAnnotation||!annotationEditor)return;
-  const note=annotationEditor.value.trim();
-  if(!note||refresh()||restoring||changedWorkspace())return;
-  const quote=formatQuote(file.split(/[\\/]/).pop(),pendingAnnotation,${ARTIFACT_QUOTE_LIMIT});
-  const extra=quote+'批注：'+note;
-  const text=draft.text+(draft.text&&!draft.text.endsWith('\n')?'\n':'')+extra;
-  const next={...draft,text,pending:undefined,annotations:[...annotations(),{id:pendingAnnotationId||randomId(),sourceId:source,title:${JSON.stringify(pageTitle).replaceAll('<', '\\u003c')},kind:'text',quote:pendingAnnotation, ...(pendingAnnotationBefore?{beforeText:pendingAnnotationBefore}:{}), ...(pendingAnnotationAfter?{afterText:pendingAnnotationAfter}:{}),comment:note}]};
-  const encoded=tools.encodeDraft(draftKey,next);
-  if(encoded.raw.length>20000||tools.containsSecret(encoded.raw,encoded.nextState))return;
-  save(next);
-  hideAnnotation();
-  editor?.focus();
 }
 function backup(){
   if(!scope?.backup||!storage)return;
@@ -273,6 +319,7 @@ function refresh(){
   if(changedWorkspace()){
     // A stale tab must discard its snapshot without clearing the new workspace's draft.
     lastRaw='';memoryOnly=false;if(editor)editor.disabled=true;
+    rail?.clear();
     draft=tools.decodeDraft(draftKey,'');
     if(relay)relay.hidden=true;
     syncDraftItems();
@@ -319,16 +366,10 @@ window.onstorage=e=>{
   if(!storage||e.storageArea&&e.storageArea!==storage)return;
   if(e.key===null||e.key===draftKey||e.key==='leaf.workspace.dbEpoch')refresh();
 };
-window.onbeforeunload=e=>{if(memoryOnly&&draft.text){e.preventDefault();e.returnValue=true}};
+window.onbeforeunload=e=>{if(rail?.dirty()||memoryOnly&&(draft.text||draft.annotations?.length)){e.preventDefault();e.returnValue=true}};
 window.addEventListener?.('pagehide',flushBackup);
 if(editor)editor.oninput=()=>{
   if(!restoring&&!refresh())save({...draft,text:editor.value,pending:undefined},undefined,true);
-};
-if(annotationConfirm)annotationConfirm.onclick=addAnnotation;
-if(annotationCancel)annotationCancel.onclick=hideAnnotation;
-if(annotationEditor)annotationEditor.onkeydown=e=>{
-  if(e.key==='Escape'){e.preventDefault();hideAnnotation();editor?.focus();}
-  if((e.metaKey||e.ctrlKey)&&e.key==='Enter'){e.preventDefault();addAnnotation();}
 };
 if(bring)bring.onclick=()=>{
   if(restoring||refresh()||memoryOnly||!draft.text.trim())return;
@@ -451,9 +492,18 @@ window.onmessage=e=>{
     forwardPageState(changedWorkspace()?null:endpoint.href,m).then(reply=>{if(reply&&connected&&frame.contentWindow===child)child.postMessage({...reply,key,cap:''},'*')});
     return;
   }
+  if(m.leaf==='selectAnnotation'){
+    if(canReply&&typeof m.id==='string'&&frameGesture()&&!refresh())rail?.focusCard(m.id);
+    return;
+  }
   if(m.leaf==='annotate'){
     if(!canReply||!frameGesture()||typeof m.text!=='string'||!m.text.trim()||m.text.length>20000)return;
-    showAnnotation(m.text,m.beforeText,m.afterText,m.id);
+    if(changedWorkspace())return;
+    rail?.edit({
+      id:randomId(),sourceId:annotationSource,title:annotationTitle,kind:'text',quote:m.text.trim(),comment:'',
+      ...(typeof m.beforeText==='string'?{beforeText:m.beforeText.slice(-512)}:{}),
+      ...(typeof m.afterText==='string'?{afterText:m.afterText.slice(0,512)}:{}),
+    });
     return;
   }
   if(m.leaf!=='draft')return;
@@ -497,7 +547,7 @@ frame.onload=()=>{
   // Only this report's own choices may cross the opaque frame boundary.
   const tokens=themeTokens();
   frame.contentWindow.postMessage({leaf:'challenge',key,cap:'',quote:canReply,readOnly:!canReply,
-    draft:selectedItems.map(item=>item.text).join('\n'),selectedItems,draftItems:selectedItems,annotationItems:annotations(),theme,skin:currentSkin,...(Object.keys(tokens).length?{tokens}:{})},'*');
+    draft:selectedItems.map(item=>item.text).join('\n'),selectedItems,draftItems:selectedItems,annotationNavigation:canReply,annotationItems:anchors(annotations()),theme,skin:currentSkin,...(Object.keys(tokens).length?{tokens}:{})},'*');
 };
 frame.src='?frame=1';
 </script></html>`;

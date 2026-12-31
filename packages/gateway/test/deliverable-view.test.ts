@@ -8,6 +8,9 @@ import {
 } from '../../../scripts/lib/playwright-resolver.ts';
 import { clearDraft, draftKeyForIssue, flushDraftPersistence, readDraftState, writeDraft, writeDraftQuote } from '../../../apps/console/src/core/state/drafts.ts';
 import { readSelectedDraftItems, toggleComposerDraftItem } from '../../../apps/console/src/core/state/draft-injection.ts';
+import { compileDraftAnnotations, packDraftAnnotations } from '../../../apps/console/src/core/state/artifact-annotations.ts';
+import { artifactDraftTools, type DraftAnnotation } from '../../platform/src/artifact-bridge.ts';
+import { packReportAnnotations } from '../src/routes/deliverable-view-annotations.ts';
 import { indexDeliverableInTx, preExtractDeliverableBodyFromDisk } from '../../kernel/src/index.ts';
 import { startGateway } from '../src/index.ts';
 import { deliverableView, standaloneSkin } from '../src/routes/deliverable-view.ts';
@@ -801,6 +804,39 @@ it('authenticated Console shares page state and receives standalone choices in t
   await tab.frameLocator('iframe').locator('[data-leaf-choice][aria-pressed="false"]').waitFor();
 });
 
+it('authenticated Console and standalone share saved annotations and a single reply block', async t => {
+  const preview = await authenticatedPreview(t, '<!doctype html><p>Review this passage</p>');
+  if (!preview) return;
+  const { page, context, selector, url } = preview;
+  const tab = await context.newPage();
+  tab.setDefaultTimeout(10_000);
+  await tab.goto(url + '?standalone=1&issueId=I1');
+  await tab.locator('iframe:not([inert])').waitFor();
+  const frame = page.frameLocator(selector);
+  const rail = page.locator('[data-artifact-annotation-rail]');
+  await frame.locator('html[data-leaf-embedded="1"] p').click({ clickCount: 3 });
+  await frame.locator('[data-leaf-sel-annotation]').click();
+  await rail.locator('textarea').fill('From Console');
+  await rail.getByText('保存', { exact: true }).click();
+  await tab.locator('#annotationToggle').waitFor();
+  await tab.frameLocator('iframe').locator('p').click({ position: { x: 12, y: 10 } });
+  await tab.locator('article[aria-current="true"]').getByText('From Console').waitFor();
+  await tab.getByText('编辑', { exact: true }).click();
+  await tab.locator('#annotationEditor').fill('From standalone');
+  await tab.getByText('保存', { exact: true }).click();
+  const card = rail.locator('[data-annotation-id]');
+  if (await page.locator('[data-annotation-capsule]').isVisible()) await page.locator('[data-annotation-capsule]').click();
+  await card.getByText('From standalone').waitFor();
+  await rail.getByText('带入回复框').click();
+  await tab.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('#replyEditor')?.value.includes('From standalone'));
+  const packed = await tab.locator('#replyEditor').inputValue();
+  await tab.locator('#annotationPack').click();
+  assert.equal(await tab.locator('#replyEditor').inputValue(), packed);
+  await card.hover();
+  await card.getByText('删除', { exact: true }).click();
+  await tab.locator('#annotationToggle').waitFor({ state: 'hidden' });
+});
+
 it('sandboxed picks and quotes update only the originating issue draft after restore', async t => {
   const gw = await startGatewayStack({
     createWorkDir: true,
@@ -1578,132 +1614,157 @@ it('standalone draftResult posts status/error parity matching Console FrameHost 
   });
 });
 
-it('standalone annotations across multiple files separate blocks with real newlines rather than escaped \\n', async t => {
-  const { gw, location: firstLocation, file: firstFile } = await openDecision({ format: 'md' });
+it('shares only this file’s anchors with the sandbox and updates an intact Console pack without losing other files', async t => {
+  const { gw, location, file } = await openDecision();
   t.after(gw.cleanup);
-
-  const secondFile = path.join(gw.workDir, 'follow-up.html');
-  fs.writeFileSync(secondFile, '<!doctype html><p>Second deliverable</p>');
-  const now = Date.now();
-  gw.db.raw.prepare(`INSERT INTO deliverables (source_kind,source_id,file_n,file_path,file_name,file_format,file_role,
-    message_id,from_actor,at,from_feed,title,human_exposed_at,removed_from_source)
-    VALUES ('issue','I1',1,?,'follow-up.html','html','embed','body:I1','agent1',?,0,'Follow-up',?,0)`)
-    .run(secondFile, now + 10, now);
-  const secondLocation = new URL(`${gw.baseUrl}/api/deliverables/${encodeURIComponent(secondFile)}/1/page?standalone=1&issueId=I1`);
-
-  // Verify the generated inline script has no double-escaped newline/carriage-return/tab string literals in String.raw.
-  const rawHtml = deliverableView({ issue: { id: 'I1', status: 'doing' } }, { dbEpoch: 'e1', backup: false }).buffer.toString();
-  const rawScript = rawHtml.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)![1]!;
-  assert.equal(rawScript.includes("'\\\\n'"), false);
-  assert.equal(rawScript.includes("'\\\\r'"), false);
-  assert.equal(rawScript.includes("'\\\\t'"), false);
-
-  const openAnnotationHost = async (targetLocation: URL, sharedStorage: ReturnType<typeof storageArea>, cookie = '') => {
-    const res = await fetch(targetLocation, { headers: { Cookie: cookie } });
-    assert.equal(res.status, 200);
-    const nextCookie = res.headers.get('set-cookie')?.split(';')[0] ?? cookie;
-    const html = await res.text();
-    const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)![1]!;
-    const messages: any[] = [], requests: Promise<unknown>[] = [];
-    const child = { postMessage: (m: unknown) => messages.push(structuredClone(m)) };
-    const iframe: any = { contentWindow: child, inert: true };
-    const relay = { href: '/issue/I1', hidden: true };
-    const bring = { hidden: false, disabled: true };
-    const replyEditor = { value: '', scrollTop: 0, scrollHeight: 40, style: {} as Record<string, string>, focused: false, focus() { this.focused = true; }, oninput: null as null | (() => void) };
-    const annotationBar = { hidden: true };
-    const annotationEditor = { value: '', focused: false, focus() { this.focused = true; }, onkeydown: null as null | ((e: any) => void) };
-    const annotationConfirm = { onclick: null as null | (() => void) };
-    const annotationCancel = { onclick: null as null | (() => void) };
-    const host: any = { localStorage: sharedStorage };
-    const document = {
-      activeElement: iframe,
-      documentElement: { setAttribute() {} },
-      querySelector: (selector: string) => {
-        if (selector === 'iframe') return iframe;
-        if (selector === '#workbenchRelay') return relay;
-        if (selector === '#replyEditor') return replyEditor;
-        if (selector === '#bringDraft') return bring;
-        if (selector === '#annotationBar') return annotationBar;
-        if (selector === '#annotationEditor') return annotationEditor;
-        if (selector === '#annotationConfirm') return annotationConfirm;
-        if (selector === '#annotationCancel') return annotationCancel;
-        return null;
-      },
-    };
-    const context = vm.createContext({
-      window: host, localStorage: sharedStorage, location: targetLocation, URL, URLSearchParams, crypto, TextEncoder,
-      navigator: { userActivation: { isActive: true } }, setTimeout() {}, clearTimeout() {}, document,
-      fetch: (target: string, init: RequestInit = {}) => {
-        const req = fetch(new URL(target, targetLocation), { ...init, headers: { ...init.headers, Cookie: nextCookie, Origin: targetLocation.origin } });
-        requests.push(req.then(r => r.clone().text()));
-        return req;
-      },
-    });
-    const flush = async () => {
-      do { await Promise.all(requests.splice(0)); await new Promise(resolve => setImmediate(resolve)); } while (requests.length);
-    };
-    vm.runInContext(script, context);
-    iframe.onload();
-    const post = (data: object) => host.onmessage({ source: child, origin: 'null', data: { key: messages[0].key, ...data } });
-    post({ leaf: 'ready' });
-    await flush();
-    return {
-      cookie: nextCookie, flush, post, replyEditor, annotationBar, annotationEditor, annotationConfirm,
-      annotate(selection: string, note: string) {
-        post({ leaf: 'annotate', text: selection });
-        assert.equal(annotationBar.hidden, false);
-        annotationEditor.value = note;
-        annotationConfirm.onclick?.();
-        assert.equal(annotationBar.hidden, true);
-      },
-    };
-  };
-
-  const sharedStorage = storageArea();
-  const key = draftKeyForIssue('I1');
-  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: sharedStorage });
+  const area = storageArea(), key = draftKeyForIssue('I1');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: area });
   t.after(() => Reflect.deleteProperty(globalThis, 'localStorage'));
+  const first: DraftAnnotation = {
+    id: 'a', sourceId: file, kind: 'text', title: 'decision.html',
+    quote: 'Alpha\nBeta', beforeText: 'begin', afterText: 'end', comment: 'private note',
+  };
+  const second: DraftAnnotation = {
+    id: 'b', sourceId: 'other.ts', title: 'other.ts', kind: 'diff', lineStart: 2, lineEnd: 5,
+    quote: 'Other file', comment: 'Other comment',
+  };
+  const notes = [first, second];
+  const encode = (state: Parameters<typeof artifactDraftTools.encodeDraft>[1]) => artifactDraftTools.encodeDraft(key, state).raw;
+  area.setItem(key, encode({ text: 'Intro\n', choices: [], annotations: notes, quote: null }));
+  const viewer = await openViewer(location, area);
+  assert.deepEqual(viewer.messages[0].annotationItems, [{ id: 'a', quote: first.quote, beforeText: 'begin', afterText: 'end' }]);
+  packDraftAnnotations(key, first.title, notes);
+  writeDraft(key, readDraftState(key).text + '\nClosing');
+  flushDraftPersistence(key);
+  const updated = { ...first, comment: 'edited' };
+  const next = packReportAnnotations({ ...readDraftState(key), annotations: [updated, second] }, [updated], artifactDraftTools)!;
+  assert.equal(next.text, ['Intro\n', compileDraftAnnotations(first.title, [updated, second]), 'Closing'].join('\n'));
+  assert.equal(next.text.includes('\\n'), false);
+  assert.equal(next.choices.length, 1);
+  assert.equal(next.choices[0].sourceId, 'artifact-annotations:a,b');
+  area.setItem(key, encode(next));
+  viewer.change(key);
+  assert.deepEqual(viewer.messages.at(-1).items, viewer.messages[0].annotationItems);
+  assert.doesNotMatch(JSON.stringify(viewer.messages), /private note|edited|Other|other\.ts|Closing/);
+  // Manual edits break ownership, so an explicit re-pack must keep the changed text.
+  const manual = next.text.replace('edited', 'written by hand');
+  writeDraft(key, manual);
+  flushDraftPersistence(key);
+  const fresh = packReportAnnotations(readDraftState(key), [updated], artifactDraftTools)!;
+  assert.equal(fresh.text, manual + '\n\n' + compileDraftAnnotations(first.title, [updated]));
+  assert.equal(fresh.choices[0].sourceId, 'artifact-annotations:a');
+  area.setItem(key, encode({ ...next, annotations: [second] }));
+  viewer.change(key);
+  assert.deepEqual(viewer.messages.at(-1).items, []);
+  await viewer.flush();
+});
 
-  const pageA = await openAnnotationHost(firstLocation, sharedStorage);
-  pageA.annotate('Alpha excerpt', '第一份文件批注');
-  await pageA.flush();
-
-  const pageB = await openAnnotationHost(secondLocation, sharedStorage, pageA.cookie);
-  pageB.annotate('Beta excerpt', '第二份文件批注');
-  await pageB.flush();
-
-  const expectedCrossFileDraft = [
-    '关于交付物「decision.md」中的这段内容：',
-    '> Alpha excerpt',
-    '批注：第一份文件批注',
-    '关于交付物「follow-up.html」中的这段内容：',
-    '> Beta excerpt',
-    '批注：第二份文件批注',
-  ].join('\n');
-
-  const encodedDraft = sharedStorage.getItem(key) ?? '';
-  assert.match(encodedDraft, /^\x00leaf:draft:v1:/);
-  const structuredDraft = JSON.parse(encodedDraft.slice('\x00leaf:draft:v1:'.length));
-  assert.equal(structuredDraft.text, expectedCrossFileDraft);
-  assert.deepEqual(structuredDraft.annotations.map((item: any) => [item.sourceId, item.quote, item.comment]), [
-    [firstFile, 'Alpha excerpt', '第一份文件批注'],
-    [secondFile, 'Beta excerpt', '第二份文件批注'],
-  ]);
-  assert.equal(pageB.replyEditor.value, expectedCrossFileDraft);
-  assert.equal(readDraftState(key).text, expectedCrossFileDraft);
-  assert.equal(expectedCrossFileDraft.includes('\\n'), false);
-
-  // If the draft already ends with a real newline, appending another annotation does not insert a blank line.
-  pageB.replyEditor.value = expectedCrossFileDraft + '\n';
-  pageB.replyEditor.oninput?.();
-  pageB.annotate('Gamma excerpt', '末尾已有换行');
-  await pageB.flush();
-  const expectedThirdDraft = expectedCrossFileDraft + '\n' + [
-    '关于交付物「follow-up.html」中的这段内容：',
-    '> Gamma excerpt',
-    '批注：末尾已有换行',
-  ].join('\n');
-  assert.equal(readDraftState(key).text, expectedThirdDraft);
-  assert.equal(readDraftState(key).annotations?.length, 3);
-  assert.equal(readDraftState(key).text.includes('\\n'), false);
+it('Chromium saves structured notes, navigates highlights and edits a shared draft across standalone tabs', async t => {
+  const chromium = isLocalChromiumAvailable();
+  if (!chromium.available) return t.skip('[CAPABILITY_SKIP] ' + chromium.reason);
+  const { browser } = await launchLocalChromium({ headless: true });
+  t.after(() => closeBrowserWithTimeout(browser));
+  const key = draftKeyForIssue('I1');
+  for (const format of ['html', 'md']) {
+    const { gw, file, location, rows } = await openDecision({ format });
+    t.after(gw.cleanup);
+    const narrow = format === 'md';
+    fs.writeFileSync(file, narrow
+      ? '# Review\n\nExcerpt\n\nContext\n\nExcerpt\n\n' + 'More\n\n'.repeat(60) + 'Last'
+      : '<!doctype html><h1>Review</h1><p>Excerpt</p><p>Context</p><p>Excerpt</p>' + '<p>More</p>'.repeat(60) + '<p>Last</p>');
+    const context = await browser.newContext({
+      viewport: narrow ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+      colorScheme: narrow ? 'dark' : 'light',
+    });
+    const page = await context.newPage(), peer = await context.newPage();
+    for (const tab of [page, peer]) {
+      tab.setDefaultTimeout(6_000);
+      await tab.goto(location.href);
+      await tab.locator('iframe:not([inert])').waitFor();
+    }
+    const state = async () => artifactDraftTools.decodeDraft(key, await page.evaluate((k: string) => localStorage.getItem(k) ?? '', key));
+    const frame = page.frameLocator('iframe'), editor = page.locator('#replyEditor');
+    const input = page.locator('#annotationEditor'), confirm = page.locator('#annotationConfirm');
+    const target = frame.getByText('Excerpt', { exact: true }).last();
+    const rail = page.locator('#annotationRail'), toggle = page.locator('#annotationToggle');
+    const select = async () => {
+      await target.click({ clickCount: 3 });
+      await frame.locator('[data-leaf-sel-annotation]').click();
+      await input.waitFor();
+      assert.equal(await page.locator('#annotationExcerpt').textContent(), 'Excerpt');
+    };
+    assert.equal(await toggle.isVisible(), false);
+    await select();
+    assert.equal(await confirm.isDisabled(), true);
+    assert.equal(await input.getAttribute('placeholder'), '写下对这段内容的修改意见或追问…');
+    await page.locator('#annotationCancel').click();
+    assert.equal(await rail.isVisible(), false);
+    await select();
+    assert.equal(await page.locator('footer textarea').count(), 1);
+    const [body, panel, footer] = await Promise.all([page.locator('iframe'), rail, page.locator('footer')].map(el => el.boundingBox()));
+    assert.ok(body.height > 0 && (narrow ? body.y + body.height <= panel.y : body.x + body.width <= panel.x));
+    assert.ok(panel.y + panel.height <= footer.y);
+    if (narrow) {
+      const link = await page.locator('#workbenchReturn').boundingBox();
+      assert.ok(link.y + link.height <= body.y);
+    }
+    await input.fill('First <b>note</b>');
+    await input.evaluate((el: HTMLTextAreaElement) => {
+      for (const key of ['Escape', 'Enter']) {
+        el.dispatchEvent(new CompositionEvent('compositionstart'));
+        el.dispatchEvent(new CompositionEvent('compositionend'));
+        el.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true }));
+      }
+    });
+    assert.equal(await input.inputValue(), 'First <b>note</b>');
+    assert.equal(await confirm.innerText(), '保存批注');
+    await confirm.click();
+    assert.equal(await editor.inputValue(), '');
+    assert.equal(await toggle.innerText(), '批注 (1)');
+    assert.equal(await rail.locator('b').count(), 0);
+    const [note] = (await state()).annotations!;
+    assert.equal(note.comment, 'First <b>note</b>');
+    assert.equal(note.title, path.basename(file));
+    assert.ok(note.beforeText?.includes('Context'));
+    await peer.locator('#annotationToggle').click();
+    await peer.getByText(note.comment).waitFor();
+    await page.reload();
+    await page.locator('iframe:not([inert])').waitFor();
+    assert.equal(await target.evaluate((el: Element) => el.contains(CSS.highlights.get('leaf-annotation')!.values().next().value!.startContainer)), true);
+    await target.click({ position: { x: 12, y: 10 } });
+    await rail.locator('article[aria-current="true"]:focus').waitFor();
+    await frame.getByText('Last').scrollIntoViewIfNeeded();
+    await rail.locator('article .comment').click();
+    const documentFrame = page.mainFrame().childFrames()[0];
+    await documentFrame.waitForFunction((el: Element) => el.getBoundingClientRect().bottom > 0, await target.elementHandle());
+    await editor.fill('Intro\n');
+    await page.locator('#annotationPack').click();
+    const compiled = compileDraftAnnotations(note.title, [note]);
+    assert.equal(await editor.inputValue(), 'Intro\n\n' + compiled);
+    await editor.fill('Intro\n\n' + compiled + '\nClosing');
+    if (narrow) await toggle.click();
+    await rail.getByText('编辑', { exact: true }).click();
+    await input.fill('Local work in progress');
+    await peer.getByText('编辑', { exact: true }).click();
+    await peer.locator('#annotationEditor').fill('Updated');
+    await peer.getByText('保存', { exact: true }).click();
+    await rail.getByText('Updated').waitFor();
+    assert.equal(await input.inputValue(), 'Local work in progress');
+    assert.equal(await confirm.innerText(), '保存批注');
+    await input.press('Escape');
+    assert.equal((await state()).annotations![0].id, note.id);
+    await page.locator('#annotationPack').click();
+    const expected = 'Intro\n\n' + compileDraftAnnotations(note.title, [{ ...note, comment: 'Updated' }]) + '\nClosing';
+    assert.equal(await editor.inputValue(), expected);
+    assert.equal((await state()).choices[0].sourceId, 'artifact-annotations:' + note.id);
+    await peer.waitForFunction((text: string) => document.querySelector<HTMLTextAreaElement>('#replyEditor')?.value === text, expected);
+    await peer.getByText('删除', { exact: true }).click();
+    await toggle.waitFor({ state: 'hidden' });
+    await documentFrame.waitForFunction(() => !CSS.highlights.get('leaf-annotation')?.size);
+    assert.equal(await rail.isVisible(), false);
+    assert.equal((await state()).annotations, undefined);
+    assert.equal(await editor.inputValue(), expected);
+    assert.deepEqual(rows(), []);
+    await context.close();
+  }
 });
