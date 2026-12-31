@@ -55,7 +55,46 @@ export function formatConsoleRumLines(raw: unknown): string[] {
   return lines.map((line) => line.replace(/[\r\n]+/g, ' '));
 }
 
-export function formatTurnTelemetryLines(raw: unknown): string[] {
+function extractOverflowNoteIds(raw: unknown): string[] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  const obj = raw as Record<string, unknown>;
+  if (obj.truncated !== true || !Array.isArray(obj.droppedNoteIds)) return [];
+  return obj.droppedNoteIds
+    .map((id) => String(id ?? '').replace(/[\r\n\t,\s]+/g, '').trim())
+    .filter(Boolean);
+}
+
+export function formatPinnedMemoryBudgetLines(raw: unknown): string[] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  const obj = raw as Record<string, unknown>;
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0);
+  const cleanStr = (v: unknown, fallback: string) =>
+    String(v ?? fallback).replace(/[\r\n\t]+/g, ' ').trim() || fallback;
+
+  const entries: Array<Record<string, unknown>> = Array.isArray(obj.overflowActors) && obj.overflowActors.length > 0
+    ? (obj.overflowActors as unknown[]).filter((e): e is Record<string, unknown> => Boolean(e) && typeof e === 'object' && !Array.isArray(e))
+    : [obj];
+
+  const lines: string[] = [];
+  for (const entry of entries) {
+    const droppedIds = extractOverflowNoteIds(entry);
+    if (droppedIds.length === 0) continue;
+    const actorId = cleanStr(entry.actorId, 'root');
+    const usedChars = n(entry.usedChars);
+    const keptChars = n(entry.keptChars);
+    const maxChars = n(entry.maxChars) || 16_000;
+    const totalNotes = n(entry.totalNotes);
+    const maxNotes = n(entry.maxNotes) || 50;
+    const countPrefix =
+      entry.truncationReason === 'count_limit' ? `${totalNotes}/${maxNotes} notes, ` : '';
+    lines.push(
+      `pinned_memory(${actorId}): ${countPrefix}${usedChars}/${maxChars} chars (${keptChars} kept, ${droppedIds.length} omitted) pinned_overflow=${droppedIds.join(',')}`,
+    );
+  }
+  return lines.map((line) => line.replace(/[\r\n]+/g, ' '));
+}
+
+export function formatTurnTelemetryLines(raw: unknown, pinnedMemoryBudget?: unknown): string[] {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
   const tel = raw as Record<string, any>;
   const w1 = tel.window1h && typeof tel.window1h === 'object' ? tel.window1h : null;
@@ -100,8 +139,14 @@ export function formatTurnTelemetryLines(raw: unknown): string[] {
     n(w24?.promptTruncationCount) > 0 ||
     errEntries.length > 0;
   if (hasFaultsOrTrunc) {
+    const trunc1 = n(w1?.promptTruncationCount);
+    const trunc24 = n(w24?.promptTruncationCount);
+    const overflowIds =
+      trunc1 > 0 || trunc24 > 0 ? extractOverflowNoteIds(pinnedMemoryBudget) : [];
+    const overflowSuffix =
+      overflowIds.length > 0 ? ` pinned_overflow=${overflowIds.join(',')}` : '';
     lines.push(
-      `  faults(1h/24h): nonZero=${n(f1.nonZeroExitCount)}/${n(f24.nonZeroExitCount)}(${fmtPct(f1.nonZeroExitRate)}/${fmtPct(f24.nonZeroExitRate)}) alreadyActive=${n(f1.alreadyActiveCount)}/${n(f24.alreadyActiveCount)} timeout=${n(f1.timeoutCount)}/${n(f24.timeoutCount)} trunc=${n(w1?.promptTruncationCount)}/${n(w24?.promptTruncationCount)}${errEntries.length > 0 ? ` top=${errEntries.join(',')}` : ''}`,
+      `  faults(1h/24h): nonZero=${n(f1.nonZeroExitCount)}/${n(f24.nonZeroExitCount)}(${fmtPct(f1.nonZeroExitRate)}/${fmtPct(f24.nonZeroExitRate)}) alreadyActive=${n(f1.alreadyActiveCount)}/${n(f24.alreadyActiveCount)} timeout=${n(f1.timeoutCount)}/${n(f24.timeoutCount)} trunc=${trunc1}/${trunc24}${errEntries.length > 0 ? ` top=${errEntries.join(',')}` : ''}${overflowSuffix}`,
     );
   }
   return lines.map((line) => line.replace(/[\r\n]+/g, ' '));
@@ -267,10 +312,11 @@ export interface DiagHumanReportInput {
   gatewayHealth: { state: GatewayHealthzState; statusLabel: string } | null;
   kernel: KernelDiagnosticsSnapshot;
   selfAudit?: Record<string, unknown>;
+  pinnedMemoryBudget?: unknown;
 }
 
 export function formatDiagHumanReport(input: DiagHumanReportInput): string {
-  const { report, asSummary, baselineDiag, gateway, gatewayHealth, kernel, selfAudit } = input;
+  const { report, asSummary, baselineDiag, gateway, gatewayHealth, kernel, selfAudit, pinnedMemoryBudget } = input;
   let baseHumanText = asSummary
     ? buildObservabilityPullSummary(report, baselineDiag)
     : formatDiagnosticsSummary(report);
@@ -313,8 +359,9 @@ export function formatDiagHumanReport(input: DiagHumanReportInput): string {
   }
   const rumLines = formatConsoleRumLines(gwData?.consoleRum)
     .map((line) => line.replace(/[\r\n]+/g, ' '));
-  const turnTelemetryLines = formatTurnTelemetryLines(gwData?.turn_telemetry)
+  const turnTelemetryLines = formatTurnTelemetryLines(gwData?.turn_telemetry, pinnedMemoryBudget)
     .map((line) => line.replace(/[\r\n]+/g, ' '));
+  const pinnedMemoryLines = formatPinnedMemoryBudgetLines(pinnedMemoryBudget);
   const connectionLines = formatConnectionExperienceLines(gwData?.connections, gwData?.clientExperience);
   const kernelMetrics = kernel.metrics ?? metricObject(metricObject(gwData?.kernel).metrics);
   const turnPhaseLines = formatTurnPhaseLines(kernelMetrics.turnPhases);
@@ -325,7 +372,7 @@ export function formatDiagHumanReport(input: DiagHumanReportInput): string {
   }
   const selfAuditLines = formatSelfAuditLines(selfAudit)
     .map((line) => line.replace(/[\r\n]+/g, ' '));
-  const extraLines = [...connectionLines, ...turnPhaseLines, ...rumLines, ...turnTelemetryLines, ...selfAuditLines];
+  const extraLines = [...connectionLines, ...turnPhaseLines, ...rumLines, ...turnTelemetryLines, ...pinnedMemoryLines, ...selfAuditLines];
   return extraLines.length > 0
     ? (asSummary
         ? [...baseHumanText.split('\n'), ...extraLines].slice(0, 30).join('\n')

@@ -5,6 +5,8 @@ import { estimateTokenHundredths, estimateTokens, slicePrefixToTokenBudget } fro
 
 export const USER_PROFILE_TOPIC = 'user-profile';
 export const DEFAULT_MAX_USER_PROFILE_TOKENS = 2_000;
+export const DEFAULT_PINNED_NOTE_LIMIT = 50;
+export const DEFAULT_PINNED_MEMORY_MAX_CHARS = 16_000;
 
 export function isUserProfileTopic(topic: string | null | undefined): boolean {
   return typeof topic === 'string' && topic.trim().toLowerCase() === USER_PROFILE_TOPIC;
@@ -191,4 +193,118 @@ export function deriveNoteTopic(content: string, fallback = 'note'): string {
 
 export function estimateNoteTokens(content: string): number {
   return Math.max(1, estimateTokens(content));
+}
+
+export interface PinnedMemoryBudgetEntry {
+  id: string;
+  scope: string;
+  topic: string;
+  content: string;
+}
+
+export type PinnedMemoryOmissionReason = 'char_budget' | 'count_limit';
+
+export type PinnedMemoryNoteStatus =
+  | 'included'
+  | 'omitted_char_budget'
+  | 'omitted_count_limit'
+  | 'user_profile'
+  | 'superseded_user_profile';
+
+export interface PinnedMemoryBudgetEvaluation {
+  /** Rendered character length across all scope-matching non-user-profile `<memory>` entries joined by `\n`. */
+  usedChars: number;
+  /** Rendered character length of the kept `<memory>` entries that fit within prompt budget joined by `\n`. */
+  keptChars: number;
+  maxChars: number;
+  maxNotes: number;
+  totalNotes: number;
+  keptNotes: number;
+  truncated: boolean;
+  truncationReason: PinnedMemoryOmissionReason | null;
+  includedNoteIds: string[];
+  droppedNoteIds: string[];
+  userProfileNoteId: string | null;
+  supersededUserProfileNoteIds: string[];
+  statusById: ReadonlyMap<string, PinnedMemoryNoteStatus>;
+  entryCharsById: ReadonlyMap<string, number>;
+}
+
+/**
+ * Pure read-only mirror of `<memory>` prompt budget accounting (user-profile pins excluded,
+ * `maxNotes` count cap and `maxChars` character cap evaluated in newest-first order).
+ */
+export function evaluatePinnedMemoryBudget(
+  pins: readonly PinnedMemoryBudgetEntry[],
+  opts?: { maxNotes?: number; maxChars?: number },
+): PinnedMemoryBudgetEvaluation {
+  const maxNotes =
+    typeof opts?.maxNotes === 'number' && Number.isFinite(opts.maxNotes) && opts.maxNotes >= 0
+      ? Math.floor(opts.maxNotes)
+      : DEFAULT_PINNED_NOTE_LIMIT;
+  const maxChars =
+    typeof opts?.maxChars === 'number' && Number.isFinite(opts.maxChars) && opts.maxChars >= 0
+      ? Math.floor(opts.maxChars)
+      : DEFAULT_PINNED_MEMORY_MAX_CHARS;
+
+  const { userProfile, supersededProfiles, memoryNotes } = partitionUserProfilePins(pins);
+  const statusById = new Map<string, PinnedMemoryNoteStatus>();
+  const entryCharsById = new Map<string, number>();
+
+  if (userProfile) statusById.set(userProfile.id, 'user_profile');
+  for (const older of supersededProfiles) {
+    statusById.set(older.id, 'superseded_user_profile');
+  }
+
+  const includedNoteIds: string[] = [];
+  const droppedNoteIds: string[] = [];
+  let used = 0;
+  let usedChars = 0;
+  let keptChars = 0;
+  let truncationReason: PinnedMemoryOmissionReason | null = null;
+
+  for (let i = 0; i < memoryNotes.length; i += 1) {
+    const m = memoryNotes[i]!;
+    const idAnchor = m.id ? `[${m.id}] ` : '';
+    const rendered = renderMemoryBodyForPrompt(m.content, m.topic);
+    const entry = `- ${idAnchor}[${m.scope}] ${m.topic}: ${rendered}`;
+    entryCharsById.set(m.id, entry.length);
+    usedChars += entry.length + (i > 0 ? 1 : 0);
+
+    if (!truncationReason && includedNoteIds.length >= maxNotes) {
+      truncationReason = 'count_limit';
+    }
+    if (!truncationReason && used + entry.length > maxChars && includedNoteIds.length > 0) {
+      truncationReason = 'char_budget';
+    }
+    if (truncationReason) {
+      const itemStatus: PinnedMemoryNoteStatus =
+        includedNoteIds.length >= maxNotes ? 'omitted_count_limit' : 'omitted_char_budget';
+      statusById.set(m.id, itemStatus);
+      droppedNoteIds.push(m.id);
+      continue;
+    }
+
+    includedNoteIds.push(m.id);
+    statusById.set(m.id, 'included');
+    keptChars += entry.length + (includedNoteIds.length > 1 ? 1 : 0);
+    used += entry.length + 1;
+  }
+
+  return {
+    usedChars,
+    keptChars,
+    maxChars,
+    maxNotes,
+    totalNotes: memoryNotes.length,
+    keptNotes: includedNoteIds.length,
+    truncated: droppedNoteIds.length > 0,
+    truncationReason,
+    includedNoteIds,
+    droppedNoteIds,
+    userProfileNoteId: userProfile?.id ?? null,
+    supersededUserProfileNoteIds: supersededProfiles.map((p) => p.id),
+    statusById,
+    entryCharsById,
+  };
 }

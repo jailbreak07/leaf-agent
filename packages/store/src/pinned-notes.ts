@@ -4,14 +4,20 @@
 
 export {
   DEFAULT_MAX_USER_PROFILE_TOKENS,
+  DEFAULT_PINNED_MEMORY_MAX_CHARS,
   USER_PROFILE_TOPIC,
   deriveNoteTopic,
   estimateNoteTokens,
+  evaluatePinnedMemoryBudget,
   formatUserProfileBlock,
   isUserProfileTopic,
   partitionUserProfilePins,
   renderMemoryBodyForPrompt,
   type FormattedUserProfile,
+  type PinnedMemoryBudgetEntry,
+  type PinnedMemoryBudgetEvaluation,
+  type PinnedMemoryNoteStatus,
+  type PinnedMemoryOmissionReason,
 } from './pinned-notes/rendering.ts';
 export {
   PinScopeValidationError,
@@ -33,8 +39,15 @@ export {
 export {
   DEFAULT_PINNED_NOTE_LIMIT,
   collectActorAncestors,
+  evaluatePinnedMemoryBudgetForActor,
   isActorAuthorizedForAllPinnedAudit,
+  listActiveRootActors,
   listAllPinnedNotes,
   listPinnedNotesByScopes,
   listPinnedNotesForActor,
+  queryRootPinnedMemoryBudgetDiagnostics,
+  resolveScopeActorDescriptor,
+  type ActorPinnedMemoryBudgetResult,
+  type PinnedMemoryBudgetDiagnostics,
+  type PinnedMemoryBudgetDiagnosticsActor,
 } from './pinned-notes/queries.ts';
