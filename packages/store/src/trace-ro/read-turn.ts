@@ -71,13 +71,15 @@ function cliSessionRows(db: DatabaseSync, header: TraceTurnHeader) {
   const sessionRow = db.prepare(`SELECT
       json_extract(meta,'$.agySessionId') AS agySessionId,
       json_extract(meta,'$.externalSessionId') AS externalSessionId,
-      json_extract(meta,'$.conversationId') AS conversationId
+      json_extract(meta,'$.conversationId') AS conversationId,
+      json_extract(meta,'$.usageOwnerSessionId') AS usageOwnerSessionId
     FROM messages_meta WHERE id = ?`).get(header.messageId) as {
-      agySessionId?: unknown; externalSessionId?: unknown; conversationId?: unknown;
+      agySessionId?: unknown; externalSessionId?: unknown; conversationId?: unknown; usageOwnerSessionId?: unknown;
     } | undefined;
   const sessionIds = [...new Set([
-    sessionRow?.agySessionId, sessionRow?.externalSessionId, sessionRow?.conversationId,
+    sessionRow?.agySessionId, sessionRow?.externalSessionId, sessionRow?.conversationId, sessionRow?.usageOwnerSessionId,
   ].filter((value): value is string => typeof value === 'string' && value.trim().length > 0))];
+  const placeholders = sessionIds.map(() => '?').join(',');
   const rows = sessionIds.length > 0
     ? db.prepare(`SELECT id, turn_id AS turnId, created_at AS createdAt,
         json_extract(meta,'$.contextManifestCasSha256') AS sha, json_extract(meta,'$.contextSummary.issueIds') AS issues
@@ -85,12 +87,13 @@ function cliSessionRows(db: DatabaseSync, header: TraceTurnHeader) {
       WHERE actor_id = ? AND role = 'assistant' AND (created_at, rowid) < (?, (SELECT rowid FROM messages_meta WHERE id = ?))
         AND json_valid(meta) AND instr(meta, '"contextManifestCasSha256"') > 0
         AND (
-          json_extract(meta,'$.agySessionId') IN (${sessionIds.map(() => '?').join(',')}) OR
-          json_extract(meta,'$.externalSessionId') IN (${sessionIds.map(() => '?').join(',')}) OR
-          json_extract(meta,'$.conversationId') IN (${sessionIds.map(() => '?').join(',')})
+          json_extract(meta,'$.agySessionId') IN (${placeholders}) OR
+          json_extract(meta,'$.externalSessionId') IN (${placeholders}) OR
+          json_extract(meta,'$.conversationId') IN (${placeholders}) OR
+          json_extract(meta,'$.usageOwnerSessionId') IN (${placeholders})
         )
       ORDER BY created_at ASC, rowid ASC`).all(
-        header.actorId, header.createdAt, header.messageId, ...sessionIds, ...sessionIds, ...sessionIds,
+        header.actorId, header.createdAt, header.messageId, ...sessionIds, ...sessionIds, ...sessionIds, ...sessionIds,
       ) as Array<{ id: string; turnId: string | null; createdAt: number; sha: string | null; issues: string | null; }>
     : db.prepare(`SELECT id, turn_id AS turnId, created_at AS createdAt,
         json_extract(meta,'$.contextManifestCasSha256') AS sha, json_extract(meta,'$.contextSummary.issueIds') AS issues
@@ -221,9 +224,9 @@ async function attachRetainedNative(
   if (typeof prompt !== 'string' || !prompt) return;
   try {
     const row = db.prepare(`SELECT
-        coalesce(json_extract(meta,'$.agySessionId'),json_extract(meta,'$.externalSessionId'),json_extract(meta,'$.conversationId')) AS sessionId,
+        coalesce(json_extract(meta,'$.agySessionId'),json_extract(meta,'$.externalSessionId'),json_extract(meta,'$.conversationId'),json_extract(meta,'$.usageOwnerSessionId')) AS sessionId,
         coalesce(json_extract(meta,'$.continuationKey'),json_extract(meta,'$.delegateProvider'),
-          CASE WHEN json_type(meta,'$.agySessionId')='text' THEN 'agy' END,
+          CASE WHEN json_type(meta,'$.agySessionId')='text' OR instr(coalesce(json_extract(meta,'$.runtimeMode'),''),'agy')>0 THEN 'agy' END,
           json_extract(meta,'$.engine'),json_extract(meta,'$.driverId')) AS provider,
         json_extract(meta,'$.runtimeId') AS runtimeId, json_extract(meta,'$.workDir') AS workDir,
         json_type(meta,'$.delegateProvider')='text' AS delegate

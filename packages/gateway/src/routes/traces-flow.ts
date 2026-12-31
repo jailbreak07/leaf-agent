@@ -250,8 +250,9 @@ function renderOutput(req,nativeOutput){
 function renderFlow(reqs){
   const out=[];
   const last=reqs.at(-1);
-  const native=last.mode==='cli'?nativeSlice(last):null;
-  const reading=native&&nativeInput(last,native);
+  const cliHost=reqs.findLast(r=>r.mode==='cli'&&r.harness?.records?.length)||last;
+  const native=cliHost.mode==='cli'?nativeSlice(cliHost):null;
+  const reading=native&&nativeInput(cliHost,native);
   const sources={'agy-full':'agy · transcript_full.jsonl',agy:'agy · transcript.jsonl',codex:'Codex · rollout',pi:'Pi · 会话 JSONL',claude:'Claude · 会话 JSONL'};
   const source=reading?(sources[native.source]||'会话 JSONL')+' · '+reading.round+' 轮'
     :last.mode==='api'?'模型请求':('按 Leaf 会话记录还原'+(native?.missing?' · 原生记录不连续':''));
