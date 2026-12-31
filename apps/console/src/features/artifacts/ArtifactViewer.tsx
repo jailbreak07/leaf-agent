@@ -426,7 +426,7 @@ export function ArtifactViewer({
 		packDraftAnnotations(targetKey, sourceLabel, annotations);
 	};
 	const clearAnnotations = () => { if (!activeRef.current) return; if (annotations.length) annotations.forEach(item => removeDraftAnnotation(targetKey, item.id)); setPendingAnnotation(null); };
-	const renderAnnotationSurface = (content: ReactNode) => <div className="flex h-full min-h-0 min-w-0 flex-1">
+	const renderAnnotationSurface = (content: ReactNode) => <div className="flex h-full min-h-0 min-w-0 flex-1 flex-row [container-type:inline-size] @max-[719px]:flex-col">
 		<div className="min-h-0 min-w-0 flex-1">{content}</div>
 		{active && <Suspense fallback={null}><ArtifactAnnotationRail annotations={annotations} pending={pendingAnnotation}
 			onSave={saveAnnotation} onCancel={() => setPendingAnnotation(null)} onDelete={deleteAnnotation}

@@ -79,6 +79,7 @@ export function KanbanBoard({
 	const [query, setQuery] = useState(() => boardMemory.query), [quickFilter, setQuickFilter] = useState<KanbanQuickFilter>(() => boardMemory.filter), [mobileCol, setMobileCol] = useState<IssueColumn>(() => boardMemory.col);
 	useEffect(() => { boardMemory.query = query; boardMemory.filter = quickFilter; boardMemory.col = mobileCol; }, [boardMemory, query, quickFilter, mobileCol]);
 	const [menu, setMenu] = useState<CardMenu | null>(null), [restore, setRestore] = useState<CardMenu | null>(null), [pinned, setPinned] = useState<string>();
+	const [tightBoard, setTightBoard] = useState(false), [expandedEmptyColumns, setExpandedEmptyColumns] = useState<ReadonlySet<IssueColumn>>(() => new Set());
 	const closeMenu = () => { setRestore(menu); setMenu(null); };
 	const moveAnchor = useRef<HTMLButtonElement>(null), priorityAnchor = useRef<HTMLButtonElement>(null);
 	const menuRef = useMenuFocus(menu?.kind === "move" ? menu : null, moveAnchor, closeMenu, true);
@@ -86,11 +87,24 @@ export function KanbanBoard({
 	const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
 	const { enqueue: enqueueUndo, pending } = useUndoActionQueue();
 	const pendingStatus = useMemo(() => new Set(pending.map(entry => entry.draftKey)), [pending]);
-	const boardRootRef = useRef<HTMLDivElement>(null), draggingIdRef = useRef<string | null>(null);
+	const boardRootRef = useRef<HTMLDivElement>(null), boardViewportRef = useRef<HTMLDivElement>(null), draggingIdRef = useRef<string | null>(null);
 	const hoverPrefetchRef = useRef<HoverPrefetchController | null>(null);
 	hoverPrefetchRef.current ??= new HoverPrefetchController();
 	const hoverPrefetch = hoverPrefetchRef.current;
 	useEffect(() => () => hoverPrefetch.dispose(), [hoverPrefetch]);
+	useLayoutEffect(() => {
+		const node = boardViewportRef.current;
+		if (!node || typeof ResizeObserver === "undefined") return;
+		const sync = () => {
+			// JSDOM and hidden panes report zero. Keep the roomy layout until a real
+			// viewport measurement is available so an empty column stays discoverable.
+			if (node.clientWidth > 0) setTightBoard(node.clientWidth < 1_080);
+		};
+		sync();
+		const observer = new ResizeObserver(sync);
+		observer.observe(node);
+		return () => observer.disconnect();
+	}, []);
 	const q = query.trim().toLowerCase(), filtering = Boolean(q) || quickFilter !== "all";
 	const grouped = useMemo(() => {
 		const raw = { ...groupIssuesByColumn(openIssues, classify), closed: [...doneIssues] };
@@ -244,9 +258,11 @@ export function KanbanBoard({
 					);
 				})}
 			</nav>
-			<div data-kanban-board="" className="flex min-h-0 min-w-0 flex-1 gap-[5px] @[732px]:gap-2 @[940px]:gap-2.5 overflow-x-auto overscroll-contain pb-1 max-md:overflow-x-hidden">
+			<div ref={boardViewportRef} data-kanban-board="" className="relative flex min-h-0 min-w-0 flex-1 gap-[5px] @[732px]:gap-2 @[940px]:gap-2.5 overflow-x-auto overscroll-contain scroll-smooth pb-1 after:pointer-events-none after:absolute after:right-0 after:top-0 after:bottom-1 after:z-10 after:w-10 after:bg-gradient-to-l after:from-sheet after:to-transparent max-md:overflow-x-hidden">
 				{BOARD_COLUMNS.map((col) => {
 					const items = grouped[col], ids = items.map((i) => i.id), colStatus = COLUMN_STATUS[col];
+					const emptySecondary = (col === "blocked" || col === "parked") && items.length === 0;
+					const collapsed = !mobile && tightBoard && emptySecondary && !expandedEmptyColumns.has(col);
 					const colRows: KanbanColumnRow[] = items.map((issue) => ({ kind: "issue", id: issue.id, issue }));
 					if (col === "closed" && !filtering && items.length > 0 && (doneHasMore || doneLoadingMore || Boolean(doneLoadMoreError))) {
 						colRows.push({ kind: "load_more", id: "row:closed-load-more" });
@@ -275,19 +291,25 @@ export function KanbanBoard({
 								if (dropTargetCol !== col) setDropTargetCol(col);
 							}}
 							onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node) && dropTargetCol === col) setDropTargetCol(null); }} onDrop={(e) => handleColumnDrop(col, e)}
-							className={cx("flex min-h-0 min-w-[140px] !min-w-[140px] max-w-[360px] [container-type:inline-size] flex-1 basis-0 flex-col overflow-hidden rounded-xl bg-column transition-shadow max-md:w-full max-md:!min-w-0 max-md:max-w-none", dropRing, mobileCol !== col && "max-md:hidden")}>
-								<header className="flex max-md:hidden h-14 min-w-0 shrink-0 items-center gap-2 px-3.5 @max-[180px]:gap-1 @max-[180px]:px-2">
+							className={cx(collapsed
+								? "flex h-full min-h-0 w-16 min-w-16 max-w-16 flex-none flex-col overflow-hidden rounded-xl bg-column transition-shadow"
+								: "flex min-h-0 min-w-[188px] !min-w-[188px] max-w-[360px] [container-type:inline-size] flex-1 basis-0 flex-col overflow-hidden rounded-xl bg-column transition-shadow max-md:w-full max-md:!min-w-0 max-md:max-w-none",
+								dropRing, mobileCol !== col && "max-md:hidden")}>
+								{collapsed ? <button type="button" data-kanban-column-collapsed="" aria-expanded="false" onClick={() => setExpandedEmptyColumns((current) => new Set([...current, col]))}
+									className="m-1 flex min-h-24 flex-1 flex-col items-center justify-center gap-1 rounded-lg bg-sheet/70 px-1 text-[11px] font-medium text-ink hover:bg-hover">
+									<span style={{ writingMode: "vertical-rl" }}>{columnLabel(col)}</span><span className="font-mono text-muted num-tabular">0</span>
+								</button> : <header className="flex max-md:hidden h-14 min-w-0 shrink-0 items-center gap-2 px-3.5 @max-[180px]:gap-1 @max-[180px]:px-2">
 								<StatusRing glyph={colStatus.glyph} className={`size-4 shrink-0 @max-[165px]:hidden ${colStatus.cls}`} />
 								<h3 className="min-w-0 truncate text-meta font-semibold text-ink">{columnLabel(col)}</h3>
 								<span data-kanban-count={col} className="shrink-0 text-caption text-faint num-tabular">{colCountDisplay(col, items.length)}</span>
-							</header>
+							</header>}
 							{col === "closed" && doneError && items.length > 0 && (
 								<div role="alert" data-kanban-done-error="" className="mx-2 mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-danger-edge bg-danger-surface px-2.5 py-1.5 text-caption text-danger-ink">
 									<span className="min-w-0 truncate" title={doneError}>近期归档加载失败：{doneError}</span>
 									<Button size="sm" variant="secondary" data-kanban-done-retry="" disabled={doneLoading} onClick={retryDone}>重试</Button>
 								</div>
 							)}
-							<VirtualList items={colRows} pinnedIndex={ids.indexOf(menu?.id ?? restore?.id ?? pinned ?? "")} getKey={(row) => row.id}
+							{!collapsed && <VirtualList items={colRows} pinnedIndex={ids.indexOf(menu?.id ?? restore?.id ?? pinned ?? "")} getKey={(row) => row.id}
 								estimateSize={112} overscan={2} scrollKey={`kanban:${col}`} persistScroll rowHeights={boardMemory.heights}
 								scrollClassName="overscroll-contain px-2 pt-1 pb-2 @max-[180px]:px-1" empty={colEmptyNode}
 								renderItem={(row: KanbanColumnRow) => {
@@ -420,7 +442,7 @@ export function KanbanBoard({
 										</div>
 									);
 								}}
-							/>
+							/>}
 						</section>
 					);
 				})}

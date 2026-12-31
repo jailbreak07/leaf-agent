@@ -61,11 +61,10 @@ export function ArtifactAnnotationRail({ annotations, pending, onSave, onCancel,
 		if (compact) setExpanded(false);
 		onSelect?.(id);
 	};
-	return <div ref={shellRef} data-artifact-annotation-shell=""
-		className={`relative self-stretch shrink-0 ${open && !compact ? "w-[248px]" : "w-0"}`}>
+	return <div ref={shellRef} data-artifact-annotation-shell="" data-artifact-annotation-compact={compact ? "true" : undefined}
+		className={`relative self-stretch shrink-0 ${compact ? "w-full" : open ? "w-[248px]" : "w-0"}`}>
 		{!open && <button type="button" data-annotation-capsule="" className="absolute bottom-3 right-3 z-20 inline-flex whitespace-nowrap rounded-pill border border-rule bg-sheet px-3 py-1.5 text-caption font-medium text-ink shadow-soft" onClick={() => setExpanded(true)}>{annotations.length + (pending ? 1 : 0)} 条批注</button>}
-		<aside data-artifact-annotation-rail="" className={`absolute flex flex-col overflow-y-auto border-rule bg-sheet ${compact ? "bottom-3 right-3 z-20 max-h-[calc(100%-1.5rem)] rounded-md border shadow-soft" : "inset-0 border-l"} ${open ? "" : "hidden"}`}
-			style={compact ? { width: Math.min(248, Math.max(0, hostWidth - 24)) } : undefined}>
+		<aside data-artifact-annotation-rail="" className={`flex flex-col overflow-y-auto border-rule bg-sheet ${compact ? "relative z-20 max-h-[min(360px,40vh)] w-full rounded-md border shadow-soft" : "absolute inset-0 border-l"} ${open ? "" : "hidden"}`}>
 			<header className="flex h-10 shrink-0 items-center gap-2 border-b border-rule px-3 text-caption font-medium text-ink">
 				<span>批注 · {annotations.length}</span>
 				<button type="button" className="-mr-2 ml-auto size-8 rounded-sm text-muted hover:bg-hover hover:text-ink" onClick={() => setExpanded(false)} aria-label="收起">×</button>

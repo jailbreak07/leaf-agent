@@ -461,11 +461,11 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 	const clearAnnotations = () => { annotations.forEach(item => removeDraftAnnotation(annotationKey, item.id)); setPendingAnnotation(null); };
 
 	return (
-		<div className="my-3 flex min-w-0 items-start">
-		<section ref={layoutRef} aria-label="代码变更验收" aria-busy={refreshing || undefined} data-issue-code-diff={activeReview.id} data-code-diff-refreshing={refreshing ? "true" : undefined} className="min-w-0 flex-1 overflow-hidden rounded-lg border border-card-edge bg-well/40 text-caption">
-			<div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+		<div className="my-3 flex min-w-0 items-start [container-type:inline-size] @max-[719px]:flex-col">
+		<section ref={layoutRef} aria-label="代码变更验收" aria-busy={refreshing || undefined} data-issue-code-diff={activeReview.id} data-code-diff-refreshing={refreshing ? "true" : undefined} className="min-w-0 flex-1 overflow-hidden rounded-lg border border-card-edge bg-well/40 text-caption @max-[719px]:w-full @max-[719px]:flex-none">
+			<div className="flex min-w-0 items-center justify-between gap-2 px-3 py-2">
 				<button type="button" data-code-diff-toggle="" aria-expanded={open} onClick={() => { if (open) { abortPatch(); setPendingAnnotation(null); } setOpen((v) => !v); }}
-					className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-left text-ink">
+					className="no-scrollbar flex min-w-0 flex-1 items-center gap-x-2 overflow-x-auto whitespace-nowrap text-left text-ink">
 					{open ? <ChevronDown className="size-3.5 shrink-0 text-muted" aria-hidden="true" /> : <ChevronRight className="size-3.5 shrink-0 text-muted" aria-hidden="true" />}
 					<GitBranch className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
 					<span className="font-semibold">代码变更</span>
@@ -606,7 +606,7 @@ function ReviewPanel({ issueId, actorsMap, fetchImpl, deferMs = 0, updatedAt = 0
 							{selectedFile && <div ref={patchBoxRef} data-code-diff-patch={selectedFile.id} className="overflow-hidden rounded-md border border-rule">
 								<div className="flex items-center justify-between gap-2 border-b border-rule bg-well/60 px-2.5 py-1 text-[11.5px] text-muted">
 									<span className="truncate font-mono text-ink" title={fileDisplayPath(selectedFile)}>{fileDisplayPath(selectedFile)}</span>
-									<div className="flex min-h-6 shrink-0 items-center gap-2 max-md:min-h-11">
+									<div className="flex min-h-6 shrink-0 items-center gap-2">
 										{hasSelectedCode && <>
 											<button type="button" data-code-diff-quote-selection="" onMouseDown={(e) => e.preventDefault()} onClick={handleQuoteSelection}
 												className="inline-flex h-6 items-center gap-1 rounded-sm border border-accent bg-accent-surface px-2 font-sans text-[11px] font-medium text-ink transition-colors hover:bg-hover">
