@@ -180,8 +180,9 @@ function IssueDetailContent({
     const targets = [issueOrder[idx - 1], issueOrder[idx + 1]].filter((n): n is string => Boolean(n && n !== issueId));
     if (!targets.length) return;
     let cancelled = false, cleanup: (() => void) | undefined;
+    const controller = new AbortController();
     const version = store.getHydrateGen() > 1 ? `gen:${store.getHydrateGen()}|` : undefined;
-    const run = () => { if (!cancelled) for (const n of targets) prefetchIssueDetail(n, { cache, fetchImpl, includeReplies: true, version }); };
+    const run = () => { if (!cancelled) for (const n of targets) void prefetchIssueDetail(n, { cache, fetchImpl, includeReplies: true, version, signal: controller.signal }); };
     const schedule = () => {
       if (cancelled) return;
       const w = typeof window !== "undefined" ? (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number; cancelIdleCallback?: (id: number) => void }) : null;
@@ -191,7 +192,7 @@ function IssueDetailContent({
     const pendingHtml = getPendingHtmlDocPromise(cache, firstHtmlUrl);
     if (pendingHtml) void pendingHtml.then(schedule, schedule);
     else schedule();
-    return () => { cancelled = true; cleanup?.(); };
+    return () => { cancelled = true; cleanup?.(); controller.abort(); };
   }, [loading, rawDetail, issueId, issueOrder, cache, fetchImpl, firstHtmlUrl, store]);
 
   const issueEdges = useSyncSlice(

@@ -41,7 +41,8 @@ interface ColdFetchOptions { signal?: AbortSignal; bypassCache?: boolean; revali
 /** A caller can leave a shared request without cancelling other consumers. */
 export function waitForFlight<T>(flight: Pick<InFlightEntry<T>, "waiters" | "controller" | "promise">, signal: AbortSignal, remove: () => void): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
-		const release = () => { flight.waiters = Math.max(0, flight.waiters - 1); };
+		let released = false;
+		const release = () => { if (released) return; released = true; flight.waiters = Math.max(0, flight.waiters - 1); };
 		const onAbort = () => {
 			release();
 			if (flight.waiters === 0) { remove(); flight.controller.abort(); }
@@ -89,14 +90,14 @@ export class ColdCache {
 	invalidate(key: string): void { this.deleteEntry(key); this.inFlight.delete(key); this.emit(key); }
 	invalidateIfStale(key: string, version: string | number): boolean { const hit = this.entries.get(key); if (!hit || (!hit.stale && hit.version === version)) return false; if (hit.etag) hit.stale = true; else this.deleteEntry(key); return true; }
 
-	prefetchJson<T>(key: string, path: string, opts: ColdFetchOptions = {}): void {
-		if (typeof (opts.fetchImpl ?? globalThis.fetch) !== "function") return;
+	prefetchJson<T>(key: string, path: string, opts: ColdFetchOptions = {}): Promise<void> {
+		if (opts.signal?.aborted || typeof (opts.fetchImpl ?? globalThis.fetch) !== "function") return Promise.resolve();
 		const existing = this.readEntry(key), versionMatches = opts.version === undefined || existing?.version === opts.version;
-		if (existing && !existing.stale && versionMatches && !opts.bypassCache && !opts.revalidate) return;
+		if (existing && !existing.stale && versionMatches && !opts.bypassCache && !opts.revalidate) return Promise.resolve();
 		const flight = this.inFlight.get(key);
 		const compat = flight && (flight.version === opts.version || flight.version === undefined || opts.version === undefined);
-		if (compat && !flight.controller.signal.aborted && !opts.bypassCache && !opts.revalidate && flight.path === path) return;
-		void this.fetchJson<T>(key, path, opts).catch(() => {});
+		if (compat && !flight.controller.signal.aborted && !opts.bypassCache && !opts.revalidate && flight.path === path) return Promise.resolve();
+		return this.fetchJson<T>(key, path, opts).then(() => undefined, () => undefined);
 	}
 
 	clear(): void {

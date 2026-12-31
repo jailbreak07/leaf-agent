@@ -175,9 +175,124 @@ function parseRemoteIssuePage(data: RemoteIssueListPayload | undefined, includeC
 export const issueDetailCacheKey = (issueId: string, includeReplies = false): string => (includeReplies ? `issue:${issueId}` : `issue:${issueId}:noreplies`);
 export const issueDetailPath = (issueId: string, includeReplies = false): string => `/api/issues/${encodeURIComponent(issueId)}${includeReplies ? "" : "?replies=none"}`;
 /** Best-effort cold prefetch for an issue detail payload (shared by Inbox, Overview, Kanban, and Neighbor stepper). */
-export function prefetchIssueDetail(issueId: string, opts: { cache?: ColdCache; fetchImpl?: typeof fetch; includeReplies?: boolean; version?: string | number } = {}): void {
+export function prefetchIssueDetail(
+	issueId: string,
+	opts: { cache?: ColdCache; fetchImpl?: typeof fetch; includeReplies?: boolean; version?: string | number; signal?: AbortSignal } = {},
+): Promise<void> {
 	const inc = opts.includeReplies === true;
-	(opts.cache ?? coldCache).prefetchJson(issueDetailCacheKey(issueId, inc), issueDetailPath(issueId, inc), { fetchImpl: opts.fetchImpl, version: opts.version });
+	return (opts.cache ?? coldCache).prefetchJson(issueDetailCacheKey(issueId, inc), issueDetailPath(issueId, inc), {
+		fetchImpl: opts.fetchImpl,
+		version: opts.version,
+		signal: opts.signal,
+	});
+}
+
+/** Caps hover prefetches to <= 1 in-flight request, aborting on pointer leave, hover switch, or click selection. */
+export class HoverPrefetchController {
+	private timer: ReturnType<typeof setTimeout> | null = null;
+	private pendingId: string | null = null;
+	private inFlight: { issueId: string; controller: AbortController } | null = null;
+	private handedOff: { issueId: string; controller: AbortController; releaseTimer: ReturnType<typeof setTimeout> } | null = null;
+
+	schedule(
+		issueId: string,
+		opts: { cache?: ColdCache; fetchImpl?: typeof fetch; includeReplies?: boolean; version?: string | number; delayMs?: number } = {},
+	): void {
+		this.clearTimer();
+		if (this.inFlight && this.inFlight.issueId !== issueId) {
+			this.inFlight.controller.abort();
+			this.inFlight = null;
+		}
+		if (this.inFlight?.issueId === issueId) return;
+		this.pendingId = issueId;
+		const delay = opts.delayMs ?? 65;
+		const start = () => {
+			this.timer = null;
+			this.pendingId = null;
+			if (this.inFlight && this.inFlight.issueId !== issueId) {
+				this.inFlight.controller.abort();
+				this.inFlight = null;
+			}
+			if (this.inFlight?.issueId === issueId) return;
+			const controller = new AbortController();
+			this.inFlight = { issueId, controller };
+			void prefetchIssueDetail(issueId, {
+				cache: opts.cache,
+				fetchImpl: opts.fetchImpl,
+				includeReplies: opts.includeReplies,
+				version: opts.version,
+				signal: controller.signal,
+			}).finally(() => {
+				if (this.inFlight?.controller === controller) this.inFlight = null;
+			});
+		};
+		if (delay <= 0) start();
+		else this.timer = setTimeout(start, delay);
+	}
+
+	cancel(issueId?: string): void {
+		if (!issueId || this.pendingId === issueId) this.clearTimer();
+		if (this.inFlight && (!issueId || this.inFlight.issueId === issueId)) {
+			this.inFlight.controller.abort();
+			this.inFlight = null;
+		}
+	}
+
+	cancelExcept(issueId?: string | null): void {
+		if (this.pendingId && this.pendingId !== issueId) this.clearTimer();
+		if (this.inFlight && this.inFlight.issueId !== issueId) {
+			this.inFlight.controller.abort();
+			this.inFlight = null;
+		}
+		if (this.handedOff && this.handedOff.issueId !== issueId) this.abortHandedOff();
+	}
+
+	yieldToSelection(selectedIssueId?: string | null): void {
+		this.clearTimer();
+		if (this.handedOff && this.handedOff.issueId !== selectedIssueId) this.abortHandedOff();
+		if (!this.inFlight) return;
+		if (selectedIssueId && this.inFlight.issueId === selectedIssueId) {
+			const promoted = this.inFlight;
+			this.inFlight = null;
+			this.abortHandedOff();
+			// Let the newly selected detail view join the shared flight before releasing our hover waiter.
+			const releaseTimer = setTimeout(() => {
+				if (this.handedOff?.controller === promoted.controller) {
+					this.handedOff = null;
+					promoted.controller.abort();
+				}
+			}, 0);
+			this.handedOff = { issueId: promoted.issueId, controller: promoted.controller, releaseTimer };
+			return;
+		}
+		this.inFlight.controller.abort();
+		this.inFlight = null;
+	}
+
+	dispose(): void {
+		this.clearTimer();
+		if (this.inFlight) {
+			this.inFlight.controller.abort();
+			this.inFlight = null;
+		}
+		this.abortHandedOff();
+	}
+
+	private clearTimer(): void {
+		if (this.timer !== null) {
+			clearTimeout(this.timer);
+			this.timer = null;
+		}
+		this.pendingId = null;
+	}
+
+	private abortHandedOff(): void {
+		if (!this.handedOff) return;
+		clearTimeout(this.handedOff.releaseTimer);
+		const prev = this.handedOff;
+		this.handedOff = null;
+		prev.controller.abort();
+	}
 }
 const isDoneIssue = (i: WireIssueSummary) => isClosedIssue(i) && !/^(cancelled|not_planned)$/.test(i.status ?? i.state ?? "");
 const EMPTY_EXTRA_PAGES = { rows: EMPTY_ISSUES, total: null as number | null, hasMore: false, nextCursor: null as string | null, pages: 0 };

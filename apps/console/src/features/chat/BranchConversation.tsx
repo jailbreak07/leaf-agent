@@ -9,6 +9,7 @@ import { extractCopyText, formatQuoteBlock, hasQuotableText, makeQuoteExcerpt, t
 import { resolveRefAction } from "@/core/state/issue-artifacts.ts";
 import { matchesMessageId, resolveInboxMessageSeq } from "@/core/state/issue-classify.ts";
 import { formatDayLabel, formatLocalTime, formatRelativeTime, formatShortMonthDayTime } from "@/core/state/relative-time.ts";
+import { sanitizeLiveTurnStatusLine } from "@/core/state/turn-presentation.ts";
 import { buildBranchToolTrace, findLatestMessageTimestamps, isInactiveTurnStatus, parseLiveTurns, reconcileLiveTurns, resolveTurnRowKey, type TurnTrace } from "@/core/state/turn-trace.ts";
 import { actorStatusLine, errorMessage, toggleSetItem } from "@/core/state/utils.ts";
 import { apiFetch, resolveApiUrl } from "@/data/api.ts";
@@ -738,7 +739,7 @@ export function BranchConversation({
 							{item.kind === "live" || item.kind === "steps" ? (
 								<article data-live-stream-tail={item.kind === "live" ? "" : undefined} data-row-key={item.kind === "live" ? item.key : undefined} data-branch-steps={item.kind === "steps" ? item.trace.steps.length : undefined} className={item.kind === "live" ? "space-y-1.5 px-4 pt-1 pb-2" : "px-4 py-1"}>
 									<TurnTraceBlock live={item.kind === "live"} trace={item.trace} actorId={actor.id} actorName={actorCtx.title}
-										statusLine={item.kind === "live" ? actorStatusLine(actor as { statusLine?: unknown }) : undefined} fallbackTs={item.kind === "live" ? liveFallbackTs : 0} rowKey={item.key}
+										statusLine={item.kind === "live" ? sanitizeLiveTurnStatusLine(actorStatusLine(actor as { statusLine?: unknown })) : undefined} fallbackTs={item.kind === "live" ? liveFallbackTs : 0} rowKey={item.key}
 										open={item.kind === "live" && items.length === 0 ? !collapsedLiveTraces.has(item.key) : openTraces.has(item.key)}
 										onToggle={() => { if (item.kind === "live" && items.length === 0) setCollapsedLiveTraces((prev) => toggleSetItem(prev, item.key)); else toggleTrace(item.key); }}
 										openGroups={openTraceGroups.get(item.key)} onToggleGroup={(gid) => toggleTraceGroup(item.key, gid)}

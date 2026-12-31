@@ -399,8 +399,7 @@ export function execActorQuarantine(
     const cleanReason = reason.replace(/\s+/g, ' ').trim().slice(0, 140);
     const isCapacity = /\b(all_at_capacity|runtime_at_capacity)\b/i.test(cleanReason);
     const isCooldown =
-      preview.providerCircuitOpen ||
-      /\b(429|rate_limit|all_cooldown|quota|cooldown|provider_circuit_open|too_many_requests|resource_exhausted)\b/i.test(
+      /\b(429|rate[_ -]?limit|all_cooldown|quota|cooldown|too_many_requests|resource_exhausted)\b/i.test(
         cleanReason,
       );
     const runtimeKind = isCapacity ? 'at_capacity' : isCooldown ? 'cooldown' : 'retrying';
