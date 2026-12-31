@@ -328,7 +328,7 @@ export const SETUP_HELP = `leaf setup — Primary single-host Leaf Agent configu
 
 Usage:
   leaf setup [options]
-  leaf setup scan-work [--days N] [--max-bytes N] [--max-projects N] [--roots <dir>] [--home <dir>] [--json]
+  leaf setup scan-work [--days N] [--max-bytes N] [--max-projects N] [--roots <dir>] [--sources <list>] [--home <dir>] [--json]
   leaf setup import-history [--project <dir> ...] [--apply | --clear] [--source claude|codex] [--data-dir <dir>] [--gateway-url <url>] [--token <secret> | --passphrase <secret>] [--json]
                            (read-only preview by default; --apply requires at least one --project <dir>)
 

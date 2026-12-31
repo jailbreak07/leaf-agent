@@ -195,7 +195,8 @@ function enforceByteBudget(
 
 /**
  * Performs a deterministic, read-only local scan of recent user-authored CLI messages
- * (Claude Code, Codex, Antigravity, OpenCode) and active Git project context.
+ * (Claude Code, Codex, Cursor, Antigravity, OpenCode, Kimi Code, Pi CLI, Gemini)
+ * and active Git project context.
  */
 export async function scanLocalHistoryTakeover(
   options: HistoryTakeoverScanOptions = {},
@@ -257,7 +258,12 @@ export async function scanLocalHistoryTakeover(
       case 'agy':
       case 'agy-ide':
       case 'gemini':
-        return scanConversationHistory(source, source === 'agy' && !approved, true, ...args);
+        return scanConversationHistory(
+          source,
+          (source === 'agy' || source === 'agy-ide') && !approved,
+          true,
+          ...args,
+        );
       case 'agy-brain':
       case 'agy-ide-brain':
         return scanConversationHistory(source === 'agy-brain' ? 'agy' : 'agy-ide', true, false, ...args);

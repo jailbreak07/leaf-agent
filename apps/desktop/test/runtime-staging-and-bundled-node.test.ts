@@ -684,23 +684,33 @@ describe('Desktop bundled Node 24 build & staging', () => {
       assert.equal(unixRes.source, 'explicit');
       assert.equal(unixRes.target, 'linux-x64');
       assert.equal(unixRes.outFile, path.join(runtimeOutDir, 'node', 'bin', 'node'));
+      assert.equal(unixRes.licenseFile, path.join(runtimeOutDir, 'node', 'LICENSE'));
       assert.equal(fs.existsSync(unixRes.outFile), true);
+      assert.equal(fs.existsSync(unixRes.licenseFile), true);
+      assert.ok(fs.statSync(unixRes.licenseFile).size > 0);
       if (process.platform !== 'win32') {
         assert.equal((fs.statSync(unixRes.outFile).mode & 0o111) !== 0, true);
       }
 
-      // Switching target to win-x64 must remove stale Unix node/bin/node and stage node/node.exe
+      // Switching target to win-x64 must remove stale Unix node/bin/node and stage node/node.exe + node/LICENSE
       const fakeWinBin = path.join(tmpDir, 'offline-node.exe');
+      const fakeWinLicense = path.join(tmpDir, 'NODE_WIN_LICENSE');
       fs.writeFileSync(fakeWinBin, 'MZ-fake-win-node');
+      fs.writeFileSync(fakeWinLicense, 'Copyright Node.js contributors.\n');
       const winRes = await prepareBundledNode({
         runtimeOutDir,
         target: 'x86_64-pc-windows-gnu',
-        env: { LEAF_BUNDLED_NODE_BIN: fakeWinBin },
+        env: {
+          LEAF_BUNDLED_NODE_BIN: fakeWinBin,
+          LEAF_BUNDLED_NODE_LICENSE: fakeWinLicense,
+        },
       });
       assert.equal(winRes.source, 'explicit');
       assert.equal(winRes.target, 'win-x64');
       assert.equal(winRes.outFile, path.join(runtimeOutDir, 'node', 'node.exe'));
+      assert.equal(winRes.licenseFile, path.join(runtimeOutDir, 'node', 'LICENSE'));
       assert.equal(fs.existsSync(winRes.outFile), true);
+      assert.equal(fs.readFileSync(winRes.licenseFile, 'utf8'), 'Copyright Node.js contributors.\n');
       assert.equal(fs.existsSync(path.join(runtimeOutDir, 'node', 'bin', 'node')), false);
 
       // Mismatched explicit SHA-256 fails closed
@@ -729,12 +739,13 @@ describe('Desktop bundled Node 24 build & staging', () => {
       const distBaseUrl = 'https://mock-node-dist.local/dist';
       const spec = getNodeArchiveSpec(version, target, distBaseUrl);
 
-      // Build a real .tar.gz containing bin/node + extra npm/README bloat that must NOT be extracted
+      // Build a real .tar.gz containing bin/node + LICENSE + extra npm/README bloat that must NOT be extracted
       const srcTree = path.join(tmpDir, 'src');
       const archiveRoot = path.join(srcTree, spec.archiveDir);
       fs.mkdirSync(path.join(archiveRoot, 'bin'), { recursive: true });
       fs.mkdirSync(path.join(archiveRoot, 'share', 'doc'), { recursive: true });
       fs.writeFileSync(path.join(archiveRoot, 'bin', 'node'), '#!/bin/sh\necho v24.15.0\n');
+      fs.writeFileSync(path.join(archiveRoot, 'LICENSE'), 'Copyright Node.js contributors. All rights reserved.\n');
       fs.writeFileSync(path.join(archiveRoot, 'bin', 'npm'), '#!/bin/sh\necho npm\n');
       fs.writeFileSync(path.join(archiveRoot, 'share', 'doc', 'README.md'), 'bloat');
 
@@ -773,6 +784,7 @@ describe('Desktop bundled Node 24 build & staging', () => {
       assert.equal(first.source, 'download');
       assert.equal(calls.length, 2);
       assert.equal(fs.existsSync(path.join(runtimeOutDir, 'node', 'bin', 'node')), true);
+      assert.equal(fs.readFileSync(path.join(runtimeOutDir, 'node', 'LICENSE'), 'utf8'), 'Copyright Node.js contributors. All rights reserved.\n');
       assert.equal(fs.existsSync(path.join(runtimeOutDir, 'node', 'bin', 'npm')), false);
       assert.equal(fs.existsSync(path.join(runtimeOutDir, 'node', 'share')), false);
 
@@ -852,6 +864,7 @@ describe('Desktop bundled Node 24 build & staging', () => {
             'import sys, zipfile',
             'with zipfile.ZipFile(sys.argv[1], "w") as zf:',
             '  zf.writestr(sys.argv[2] + "/node.exe", b"MZ-fake-node-24-exe")',
+            '  zf.writestr(sys.argv[2] + "/LICENSE", b"Copyright Node.js contributors. All rights reserved.\\n")',
             '  zf.writestr(sys.argv[2] + "/npm.cmd", b"@echo off")',
           ].join('\n'),
           archiveFile,
@@ -887,8 +900,63 @@ describe('Desktop bundled Node 24 build & staging', () => {
       assert.equal(res.source, 'download');
       assert.equal(res.target, 'win-x64');
       assert.equal(res.outFile, path.join(runtimeOutDir, 'node', 'node.exe'));
+      assert.equal(res.licenseFile, path.join(runtimeOutDir, 'node', 'LICENSE'));
       assert.equal(fs.readFileSync(res.outFile, 'utf8'), 'MZ-fake-node-24-exe');
+      assert.equal(fs.readFileSync(res.licenseFile, 'utf8'), 'Copyright Node.js contributors. All rights reserved.\n');
       assert.equal(fs.existsSync(path.join(runtimeOutDir, 'node', 'npm.cmd')), false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('verifyBundledNode fails closed when bundled Node.js LICENSE is missing and THIRD_PARTY_NOTICES covers bundled Node and transitive Console JS deps', async () => {
+    const { verifyBundledNode } = await import('../scripts/node-target.mjs');
+    const tmpDir = makeTempDir('leaf-node-license-check-');
+    try {
+      const runtimeOutDir = path.join(tmpDir, 'runtime');
+      const winTarget = 'win-x64';
+      const fakeWinBin = path.join(tmpDir, 'node.exe');
+      fs.writeFileSync(fakeWinBin, makeFakeExecutableHeader(winTarget));
+      const fakeLic = path.join(tmpDir, 'LICENSE');
+      fs.writeFileSync(fakeLic, 'Copyright Node.js contributors.\n');
+
+      await prepareBundledNode({
+        runtimeOutDir,
+        target: winTarget,
+        explicitBin: fakeWinBin,
+        explicitLicense: fakeLic,
+        env: {},
+      });
+      assert.equal(verifyBundledNode(runtimeOutDir, winTarget), winTarget);
+
+      fs.unlinkSync(path.join(runtimeOutDir, 'node', 'LICENSE'));
+      assert.throws(
+        () => verifyBundledNode(runtimeOutDir, winTarget),
+        /Missing or empty bundled Node\.js LICENSE/,
+      );
+
+      const notices = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'THIRD_PARTY_NOTICES.md'), 'utf8');
+      for (const required of [
+        'resources/runtime/node/LICENSE',
+        'Copyright Node.js contributors',
+        '@dagrejs/dagre',
+        'Chris Pettitt',
+        '@dagrejs/graphlib',
+        '@ungap/structured-clone',
+        'Andrea Giammarchi',
+        'inline-style-parser',
+        'TJ Holowaychuk',
+        'style-to-object',
+        'Menglin "Mark" Xu',
+        'extend',
+        'Stefan Thomas',
+        'is-plain-obj',
+        'escape-string-regexp',
+        'Sindre Sorhus',
+        '## ISC License',
+      ]) {
+        assert.ok(notices.includes(required), `docs/THIRD_PARTY_NOTICES.md must include "${required}"`);
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

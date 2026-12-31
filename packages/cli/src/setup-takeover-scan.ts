@@ -11,19 +11,24 @@ import { expandLeadingTilde } from './doctor-setup.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  CLI_DEFAULT_SOURCES,
   DEFAULT_TAKEOVER_DAYS,
   DEFAULT_TAKEOVER_MAX_BYTES,
   DEFAULT_TAKEOVER_MAX_PROJECTS,
   MAX_TAKEOVER_MAX_BYTES,
   MIN_TAKEOVER_MAX_BYTES,
+  TAKEOVER_HISTORY_SOURCES,
   resolveHomeDir,
   scanLocalHistoryTakeover,
   truncateUnicodeSafe,
   type HistoryTakeoverScanOptions,
   type HistoryTakeoverScanResult,
   type TakeoverGitSummary,
+  type TakeoverHistorySource,
 } from '../../node/src/index.ts';
 import { redactSecrets } from '../../platform/src/index.ts';
+
+const VALID_TAKEOVER_SOURCE_SET = new Set<string>(TAKEOVER_HISTORY_SOURCES);
 
 const SETUP_TAKEOVER_SCAN_HELP = `leaf setup scan-work — Read-only local user-question & active-project scanner
 
@@ -35,6 +40,8 @@ Options:
   --max-bytes <N>       Hard UTF-8 JSON byte cap (${MIN_TAKEOVER_MAX_BYTES}..${MAX_TAKEOVER_MAX_BYTES}, default: ${DEFAULT_TAKEOVER_MAX_BYTES})
   --max-projects <N>    Max active projects to include (1..32, default: ${DEFAULT_TAKEOVER_MAX_PROJECTS})
   --roots <dir>         Additional project root directory to inspect (repeatable or comma-separated)
+  --sources <list>      CLI history sources to scan (repeatable or comma-separated; default: ${CLI_DEFAULT_SOURCES.join(',')})
+                        Valid: ${TAKEOVER_HISTORY_SOURCES.join(', ')}
   --home <dir>          Override home directory for local CLI session discovery
   --json                Emit compact machine-readable JSON (strictly bounded by --max-bytes)
   -h, --help            Show this help
@@ -60,6 +67,31 @@ function parseBoundedIntFlag(raw: string, flagName: string, min: number, max: nu
     throw new Error(`invalid ${flagName} "${raw}" (expected integer ${min}..${max})`);
   }
   return parsed;
+}
+
+function parseSourcesArgs(rawSources: readonly string[] | undefined): TakeoverHistorySource[] | undefined {
+  if (!rawSources || rawSources.length === 0) return undefined;
+  const out: TakeoverHistorySource[] = [];
+  const seen = new Set<string>();
+  for (const item of rawSources) {
+    for (const part of item.split(',')) {
+      const clean = part.trim().toLowerCase();
+      if (!clean) continue;
+      if (!VALID_TAKEOVER_SOURCE_SET.has(clean)) {
+        throw new Error(
+          `invalid --sources entry "${part.trim()}" (expected one of: ${TAKEOVER_HISTORY_SOURCES.join(', ')})`,
+        );
+      }
+      if (!seen.has(clean)) {
+        seen.add(clean);
+        out.push(clean as TakeoverHistorySource);
+      }
+    }
+  }
+  if (out.length === 0) {
+    throw new Error(`--sources requires at least one source (${TAKEOVER_HISTORY_SOURCES.join(', ')})`);
+  }
+  return out;
 }
 
 function expandRootArgs(
@@ -178,6 +210,7 @@ export async function runSetupTakeoverScanCli(
       'max-bytes': { type: 'string' },
       'max-projects': { type: 'string' },
       roots: { type: 'string', multiple: true },
+      sources: { type: 'string', multiple: true },
       home: { type: 'string' },
       json: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
@@ -195,6 +228,7 @@ export async function runSetupTakeoverScanCli(
   let days: number | undefined;
   let maxBytes: number | undefined;
   let maxProjects: number | undefined;
+  let sources: TakeoverHistorySource[] | undefined;
   try {
     if (typeof v.days === 'string') {
       days = parseBoundedIntFlag(v.days, '--days', 1, 90);
@@ -209,6 +243,9 @@ export async function runSetupTakeoverScanCli(
     }
     if (typeof v['max-projects'] === 'string') {
       maxProjects = parseBoundedIntFlag(v['max-projects'], '--max-projects', 1, 32);
+    }
+    if (Array.isArray(v.sources)) {
+      sources = parseSourcesArgs(v.sources as string[]);
     }
   } catch (err: unknown) {
     stderr(`leaf setup scan-work: ${errorMessage(err)}\n`);
@@ -236,6 +273,7 @@ export async function runSetupTakeoverScanCli(
       ...(maxBytes !== undefined ? { maxBytes } : {}),
       ...(maxProjects !== undefined ? { maxProjects } : {}),
       ...(roots !== undefined ? { roots } : {}),
+      ...(sources !== undefined ? { sources } : {}),
       ...(homeDir !== undefined ? { homeDir } : {}),
       ...(io.env !== undefined ? { env: io.env } : {}),
       ...(io.platform !== undefined ? { platform: io.platform } : {}),
