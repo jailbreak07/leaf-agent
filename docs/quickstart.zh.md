@@ -88,25 +88,39 @@ node ./packages/cli/bin/leaf.mjs up
 - **配置自有 API Key（`openai | anthropic | gemini | custom`）**：
   为防止密钥残留在 Shell 历史或进程参数列表中，命令行**严禁**传明文 `--api-key`（会以退出码 `2` 拒绝）。请通过标准输入写入 `0600` 权限的 `<data-dir>/provider-keys.json`，或仅保存环境变量名引用：
   ```bash
-  # 注：如曾使用 --omit=optional 安装依赖，纯 API 模式需补装 `@earendil-works/pi-ai`
+  # 注：如曾使用 --omit=optional 安装依赖，纯 API 模式需补装 `@earendil-works/pi-ai` 和 `@earendil-works/pi-coding-agent`
   printf '%s' "$OPENAI_API_KEY" | leaf setup --runtime api --provider openai --model gpt-5 --api-key-stdin
   ```
 
   ```bash
-  # 或仅记录环境变量名（密钥不落盘）：
+  # 或仅记录环境变量名（密钥不落盘；须先导出环境变量再执行 leaf setup）：
+  export ANTHROPIC_API_KEY='<your-api-key>'
   leaf setup --runtime api --provider anthropic --model claude-sonnet-4-5 --api-key-env ANTHROPIC_API_KEY
   ```
 
   ```bash
-  # 自定义 OpenAI / Anthropic 兼容接口（--provider custom 必须同时传 --base-url 与 --model）：
-  printf '%s' "$CUSTOM_KEY" | leaf setup --runtime api --provider custom \
-    --base-url https://api.example.com/v1 --model my-model-id --api-mode chat --api-key-stdin
+  # 自定义 OpenAI / Anthropic 兼容接口（--provider custom 必须同时传 --base-url 与 --model；使用 --api-key-env 时先导出变量）：
+  export CUSTOM_KEY='<your-api-key>'
+  leaf setup --runtime api --provider custom \
+    --base-url https://api.example.com/v1 --model my-model-id --api-mode chat --api-key-env CUSTOM_KEY
+  # 如需将密钥写入 0600 `<data-dir>/provider-keys.json`，也可改用管道：
+  # printf '%s' "$CUSTOM_KEY" | leaf setup --runtime api --provider custom \
+  #   --base-url https://api.example.com/v1 --model my-model-id --api-mode chat --api-key-stdin
   ```
   以上命令默认输出人类可读摘要；脚本或 CI 调用可追加 `--json`。
 - **可选：只读扫描近期未收尾工作并交接进工作台**：
   `scan-work` 只读提取近期你在本地 CLI 中自己发出的追问与活跃 Git 分支摘要（该扫描不会读取任何 OAuth Token、`.env` 或 SSH 私钥）：
   ```bash
   leaf setup scan-work --days 14 --max-bytes 32768
+  ```
+- **可选：只读预览并导入本机 Claude Code / Codex 项目历史（`import-history`）**：
+  默认只读预览可导入的项目历史；确认后通过 `--apply --project <dir>` 导入到正在运行的本地 Gateway（也可用 `--clear` 清理已导入历史）：
+  ```bash
+  # 默认只读预览（不写入任何数据）：
+  leaf setup import-history --json
+
+  # 导入指定项目的 Claude Code / Codex 历史（可重复传 --project，或追加 --source claude|codex）：
+  leaf setup import-history --apply --project /path/to/project
   ```
 
 ---
@@ -154,9 +168,11 @@ Node 24 内置的 `fetch` 默认忽略环境变量代理。Leaf 在启动时（�
 ### B. CLI 登录与 `leaf doctor` 三态诊断
 
 运行 `leaf doctor` 查看确定性体检结果（脚本解析可加 `--json`）：
-- **退出码 `0`**：环境与至少一个模型运行时已就绪（JSON 模式为 `ready: true`）。
+- **退出码 `0`**：环境与至少一个模型运行时已配置就绪（JSON 模式为 `ready: true`）。
 - **退出码 `1`**：尚有待处理项，按提示的 `Recommended actions`（JSON 模式为 `checks[]`、`fixes[]` 与 `runtimes.clis[]`）逐项处理。
 - **退出码 `2`**：命令行参数拼写或取值有误。
+
+> **`leaf doctor` 与真实推理连通性核验的区别**：`leaf doctor` 只做离线/回环配置与登录态体检，不会向远程 API 发送推理请求。若你配置了远程 API Key，请在服务启动后用 `leaf status --json` 获取实际 `gatewayUrl`，调用 `POST <gatewayUrl>/api/onboarding/verify-provider` 并附带 `"verifyInference":true`（例如 `curl -fsS -X POST "$GATEWAY_URL/api/onboarding/verify-provider" -H 'Content-Type: application/json' -d '{"providerKind":"openai","verifyInference":true}'`）发起一次最小化真实推理探测，拦截“能拉 `GET /v1/models` 但对话返回 `HTTP 403`”的密钥；日常使用中也可在任意助手回复旁点击 **「看轨迹」** 核对模型当轮实际收到的上下文。
 
 每个已探测到的 CLI 会报告三种 `authStatus` 登录状态之一：
 

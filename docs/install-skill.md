@@ -147,8 +147,16 @@ node ./packages/cli/bin/leaf.mjs up
   - 用管道写入密钥（默认保存到 `<data-dir>/provider-keys.json`，macOS 和 Linux 权限为 `0600`，Windows 使用用户目录隔离；可从 `leaf doctor --json` 的 `providerKeysPath` 查看实际路径）：
     - macOS / Linux（Bash / zsh）：`printf '%s' "$API_KEY" | leaf setup --runtime api --provider openai --api-key-stdin --json`
     - Windows（PowerShell 5.1+，将 `leaf` 替换为上方内置 Node 与 `leaf.mjs` 命令）：`$env:API_KEY | & "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\node\node.exe" "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\bin\leaf.mjs" setup --runtime api --provider openai --api-key-stdin --json`
-  - 只保存环境变量名可运行 `leaf setup --runtime api --provider openai --api-key-env OPENAI_API_KEY --json`（Windows PowerShell 将 `leaf` 替换为上方内置 CLI 命令）。
-  - `--provider` 支持 `openai | anthropic | gemini | custom`。使用 `--provider custom` 时必须同时指定 `--base-url <url>` 和 `--model <id>`，按需补充 `--api-mode chat|responses|anthropic`。
+  - 只保存环境变量名时，请**先导出对应环境变量再执行 `leaf setup`**（Windows PowerShell 将 `leaf` 替换为上方内置 CLI 命令）：
+    ```bash
+    export OPENAI_API_KEY='<your-api-key>'
+    leaf setup --runtime api --provider openai --api-key-env OPENAI_API_KEY --json
+    ```
+  - `--provider` 支持 `openai | anthropic | gemini | custom`。使用 `--provider custom` 时必须同时指定 `--base-url <url>` 和 `--model <id>`，按需补充 `--api-mode chat|responses|anthropic`；使用 `--api-key-env` 时同样须先导出对应变量：
+    ```bash
+    export CUSTOM_KEY='<your-api-key>'
+    leaf setup --runtime api --provider custom --base-url https://api.example.com/v1 --model <id> --api-key-env CUSTOM_KEY --json
+    ```
 - 安装助手应让用户自行登录。安装过程中，助手不得手动读取、复制或解析第三方凭据（`~/.claude/.credentials.json`、`~/.codex/auth.json`、`~/.config/opencode/`、Cookie、Keychain、`.env`、SSH 私钥）。不得静默修改用户既有工具配置。
 
 ### 启动与连通性验证（注意桌面端动态端口与真实模型核验）
@@ -159,23 +167,32 @@ node ./packages/cli/bin/leaf.mjs up
    - **桌面端应用（默认）**：启动 Leaf Agent（macOS `open "/Applications/Leaf Agent.app"`、Windows 开始菜单、Linux 应用菜单或 `.AppImage`）。桌面端会优先复用上次保存的本地端口，否则在 `17820..17829` 优先区间中挑选空闲的 `127.0.0.1` 端口，若全部被占用则自动回退到系统分配的临时空闲端口（`--port 0`），**不会固定占用 `:3140`**——请勿对桌面端硬跑 `curl 127.0.0.1:3140`。
    - 用上方对应平台的内置 CLI（或全局 `leaf`）执行 `leaf status --json` 等待并核验运行态：确认返回 `state: "running"`、`gatewayHealthy: true`、`kernelReachable: true`，并从中读取实际的动态 `gatewayUrl`（例如 `http://127.0.0.1:17820`）与 `dataDir`。
    - **终端独立模式（可选）**：仅当用户手动执行 `leaf up` 时，默认监听 `http://127.0.0.1:3140`，此时除 `leaf status --json` 外，也可用 `curl -fsS http://127.0.0.1:3140/healthz` 确认返回含 `"ok":true`。
-2. **核验真实模型连通性（切勿仅凭 `leaf doctor --json` 误报远程 API 可用）**：
-   - `leaf doctor --json` 是离线/回环被动体检：它能验证本机 CLI 登录状态与本机 Ollama / LM Studio，但**不会向远程 API 发送网络请求**——即使 API Key 错误或远程 Base URL 不可达，`leaf doctor --json` 仍可能返回 `ready: true`。
-   - 若配置了自有 API Key 或自定义远程接口（`--runtime api`），请用上一步 `leaf status --json` 返回的 `gatewayUrl` 调用本机 Gateway 的真实探测接口 `POST <gatewayUrl>/api/onboarding/verify-provider`（无需在命令行重传密钥，Gateway 会自动读取已保存的 `<data-dir>/provider-keys.json`；使用 `--api-key-env` 时传入对应 `apiKeyEnv`），确认返回 `"ok":true` 与 `"providerOk":true` 后再向用户汇报模型连通：
+2. **核验真实模型连通性（切勿仅凭 `leaf doctor --json` 或无推理探测误报远程 API 可用）**：
+   - `leaf doctor --json` 是离线/回环被动体检：它只验证运行时配置是否完整、本机 CLI 登录状态以及本机 Ollama / LM Studio，**不会向远程 API 发送推理请求**——即使 API Key 错误或远程 Base URL 不可达，`leaf doctor --json` 仍可能返回 `ready: true`。
+   - **主推确定性连通与推理探测**：若配置了自有 API Key 或自定义远程接口（`--runtime api`），请用上一步 `leaf status --json` 返回的 `gatewayUrl` 调用本机 Gateway 的 `POST <gatewayUrl>/api/onboarding/verify-provider` 并**显式带上 `"verifyInference":true`**（无需在命令行重传密钥，Gateway 会自动读取已保存的 `<data-dir>/provider-keys.json`；使用 `--api-key-env` 时传入对应 `apiKeyEnv`）。仅不带 `verifyInference` 时接口只校验模型列表（如 `GET /v1/models`）；加上 `"verifyInference":true` 会发起一次最小化 1-token 真实推理探测，能直接拦截“可拉模型列表但对话请求返回 `HTTP 403`”的密钥。确认返回 `"ok":true` 与 `"providerOk":true` 后再向用户汇报模型连通：
      - **macOS / Linux（Bash / zsh）**：
        ```bash
-       # 将 GATEWAY_URL 替换为 `leaf status --json` 返回的 gatewayUrl；providerKind 可为 openai / anthropic / gemini / custom（custom 须附带 baseUrl 与 model）
+       # 将 GATEWAY_URL 替换为 `leaf status --json` 返回的 gatewayUrl；
+       # providerKind 可为 openai / anthropic / gemini / custom（custom 须同时附带 baseUrl 与 model；其他服务商可按需补充 "model":"<id>"）
        curl -fsS -X POST "$GATEWAY_URL/api/onboarding/verify-provider" \
          -H 'Content-Type: application/json' \
-         -d '{"providerKind":"openai"}'
+         -d '{"providerKind":"openai","verifyInference":true}'
        ```
      - **Windows（PowerShell 5.1+）**：
        ```powershell
        # 将 $gatewayUrl 替换为 `leaf status --json` 返回的 gatewayUrl
-       $body = '{"providerKind":"openai"}'
+       $body = '{"providerKind":"openai","verifyInference":true}'
        Invoke-RestMethod -Method Post -Uri "$gatewayUrl/api/onboarding/verify-provider" -ContentType 'application/json' -Body $body
        ```
-   - 如需验证一次真实推理（1-token 探测），在请求体中补充 `"model":"<id>","verifyInference":true`；或在工作台/终端用 `leaf run "请只回复 OK" --follow --until-reply --timeout-ms 30000 --json` 确认端到端首轮回复成功并正常退出（退出码 `0`）。任何探测失败必须如实报告实际错误，不得声称已就绪。
+   - **可选端到端首轮对话验证（按版本探测 `--until-reply`）**：较旧发行版（如 `v0.1.6`）的 `leaf run` 尚未提供 `--until-reply`，**切勿**对从 `/releases/latest` 下载的二进制无条件传入 `--until-reply`（会以退出码 `2` 报错）。如需额外验证终端首轮对话，先检查帮助输出再调用：
+     ```bash
+     if leaf run --help 2>&1 | grep -q -- '--until-reply'; then
+       leaf run "请只回复 OK" --follow --until-reply --timeout-ms 30000 --json
+     else
+       echo "当前已安装版本不支持 leaf run --until-reply；请以上方 POST /api/onboarding/verify-provider (verifyInference: true) 结果为准，或在工作台发送一条测试消息。"
+     fi
+     ```
+     任何探测失败必须如实报告实际错误，不得声称已就绪。
 
 ### 冷启动工作接续：征得同意后梳理近期未收尾事项（可选）
 
@@ -196,6 +213,17 @@ node ./packages/cli/bin/leaf.mjs up
        setup scan-work --days 14 --max-bytes 32768 --json
      ```
    - 默认覆盖全部上述三方 CLI 来源；如需限定特定来源可追加 `--sources claude,codex,cursor`（可重复传入），如需指定特定项目目录可追加 `--roots <dir>`（可重复传入），需要更紧凑摘要可调小 `--days 7` 或 `--max-bytes 16384`。
+   - **可选：只读预览并导入已有 Claude Code / Codex 项目历史（`leaf setup import-history`）**：如果用户希望把过往 Claude Code 或 Codex 的项目会话作为可检索背景导入已运行的 Leaf 工作台（与上面梳理近期待办的 `scan-work` 互补），先不带 `--apply` 运行只读预览，征得用户确认后再导入指定项目：
+     ```bash
+     # 默认只读预览可导入的 Claude Code / Codex 项目历史（不写入任何数据）：
+     leaf setup import-history --json
+
+     # 确认项目路径后导入到正在运行的本地 Gateway（可重复传 --project，可用 --source claude 或 --source codex 过滤）：
+     leaf setup import-history --apply --project /path/to/repo --json
+
+     # 如需移除此前导入的 CLI 历史：
+     leaf setup import-history --clear --project /path/to/repo --json
+     ```
 3. **结合项目轻量核实，抛出 3–5 条带依据的候选事项**：
    - 读完紧凑 JSON 后，按需只读查看相关项目里的关键文件确认最新进展。
    - 贴合用户近期的关注点与表达习惯，整理 **3–5 条「未收尾 / 你接下来大概率还会追问的问题」**，每条必须附带：项目路径与分支、依据（近期用户追问 / 未提交改动 / 规则约束）以及建议推进动作。
@@ -243,7 +271,7 @@ node ./packages/cli/bin/leaf.mjs up
 
 1. **按工单并行多方案调研**：让它同时派几个只读调研员分别深挖不同方案的实现与踩坑，汇总成一份结构化对比报告，主聊天窗口照常随时处理其他问题。
 2. **按需隔离 Worktree 并行编码**：把两块互不冲突的改动交给后台协作者在各自隔离分支里并行实现并跑通测试，互不污染主分支。
-3. **长周期 Context 检索与可读导出**：连续推进多轮任务后，随时让它按内嵌消息 ID 回查早先的逐字原话与决策依据，或通过「设置 → 通知与数据 → 导出对话记录 (.md)」/ `leaf export --markdown` 一键导出带原始 ID 的 Markdown 记录。
+3. **长周期 Context 检索、单轮轨迹排查与可读导出**：连续推进多轮任务后，随时让它按内嵌消息 ID 回查早先的逐字原话与决策依据，点任意助手回复旁的「看轨迹」核对模型当轮实际收到的完整上下文，或通过「设置 → 通知与数据 → 导出对话记录 (.md)」/ `leaf export --markdown` 一键导出带原始 ID 的 Markdown 记录。
 
 
 ## 本地数据、排错与干净卸载

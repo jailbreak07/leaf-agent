@@ -2,6 +2,8 @@
 
 **English** · **[简体中文](./install-skill.md)**
 
+> **UI language note**: The Web Console and Desktop UI currently render in Simplified Chinese (English UI localization is on the roadmap); in-app controls below are written as **中文原词** (*English meaning*).
+
 By default, the workbench listens only on the local loopback address (`127.0.0.1`), and stores conversations, issues, indexes, and outputs in a local SQLite database (`<data-dir>/state.db`) and on local disk. When tasks run, the CLI, model, and tools you select send prompts and task context directly to their respective model providers according to their own behavior.
 
 
@@ -148,8 +150,16 @@ Follow the installation path chosen by the user. For the desktop app, always dow
   - Pipe the key via stdin (by default keys are stored in `<data-dir>/provider-keys.json`, `0600` on macOS and Linux, user-directory isolated on Windows; inspect `providerKeysPath` in `leaf doctor --json` for the resolved path):
     - macOS / Linux (Bash / zsh): `printf '%s' "$API_KEY" | leaf setup --runtime api --provider openai --api-key-stdin --json`
     - Windows (PowerShell 5.1+, substituting the bundled Node and `leaf.mjs` paths above): `$env:API_KEY | & "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\node\node.exe" "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\bin\leaf.mjs" setup --runtime api --provider openai --api-key-stdin --json`
-  - Store only an environment variable name: `leaf setup --runtime api --provider openai --api-key-env OPENAI_API_KEY --json` (on Windows PowerShell, substitute `leaf` with the bundled CLI command above).
-  - `--provider` supports `openai | anthropic | gemini | custom`. When using `--provider custom`, both `--base-url <url>` and `--model <id>` are required, plus `--api-mode chat|responses|anthropic` as needed.
+  - To store only an environment variable name, **export the variable first, then run `leaf setup`** (on Windows PowerShell, substitute `leaf` with the bundled CLI command above):
+    ```bash
+    export OPENAI_API_KEY='<your-api-key>'
+    leaf setup --runtime api --provider openai --api-key-env OPENAI_API_KEY --json
+    ```
+  - `--provider` supports `openai | anthropic | gemini | custom`. When using `--provider custom`, both `--base-url <url>` and `--model <id>` are required, plus `--api-mode chat|responses|anthropic` as needed; when using `--api-key-env`, export the variable first:
+    ```bash
+    export CUSTOM_KEY='<your-api-key>'
+    leaf setup --runtime api --provider custom --base-url https://api.example.com/v1 --model <id> --api-key-env CUSTOM_KEY --json
+    ```
 - Always let the user sign in directly. During setup, an installing agent must never manually read, copy, or parse third-party credentials (`~/.claude/.credentials.json`, `~/.codex/auth.json`, `~/.config/opencode/`, cookies, Keychain, `.env`, SSH private keys) and must never silently modify the user's existing tool configuration.
 
 ### Launch & Connectivity Verification (Dynamic Desktop Ports & Live Model Probe)
@@ -160,23 +170,32 @@ Always launch the app and confirm that both the local service and the configured
    - **Desktop App (default)**: launch Leaf Agent (`open "/Applications/Leaf Agent.app"` on macOS, Start Menu on Windows, application menu or `.AppImage` on Linux). Desktop first reuses its last saved local port, otherwise probes free `127.0.0.1` ports in `17820..17829`, and falls back to an OS-assigned ephemeral port (`--port 0`) if all are busy—it **does not bind `:3140`**. Do not hard-code `curl 127.0.0.1:3140` against the desktop app.
    - Run `leaf status --json` via the platform-specific bundled CLI (or global `leaf`) to verify live readiness: confirm `state: "running"`, `gatewayHealthy: true`, and `kernelReachable: true`, and read the actual dynamic `gatewayUrl` (for example `http://127.0.0.1:17820`) and `dataDir`.
    - **Standalone Terminal Mode (optional)**: only when the user manually runs `leaf up` does it default to `http://127.0.0.1:3140`, where `curl -fsS http://127.0.0.1:3140/healthz` should return `"ok":true` in addition to `leaf status --json`.
-2. **Verify real model connectivity (never rely on `leaf doctor --json` alone for remote API keys)**:
-   - `leaf doctor --json` is a passive/loopback check: it validates local CLI login status and local Ollama / LM Studio endpoints, but **does not send network requests to remote APIs**—even an invalid API key or unreachable remote base URL can still yield `ready: true`.
-   - When using a personal API key or custom remote endpoint (`--runtime api`), probe the live local Gateway endpoint `POST <gatewayUrl>/api/onboarding/verify-provider` using the `gatewayUrl` from `leaf status --json` (no need to re-send raw keys—Gateway automatically uses the saved `<data-dir>/provider-keys.json`, or pass `apiKeyEnv` when configured via `--api-key-env`) and confirm `"ok":true` and `"providerOk":true` before reporting readiness:
+2. **Verify real model connectivity (never rely on `leaf doctor --json` or a catalog-only probe alone for remote API keys)**:
+   - `leaf doctor --json` is a passive/loopback check: it validates runtime configuration readiness, local CLI login status, and local Ollama / LM Studio endpoints, but **does not send remote inference requests**—even an invalid API key or unreachable remote base URL can still yield `ready: true`.
+   - **Primary deterministic connectivity & inference probe**: when using a personal API key or custom remote endpoint (`--runtime api`), call the running local Gateway endpoint `POST <gatewayUrl>/api/onboarding/verify-provider` using the `gatewayUrl` from `leaf status --json` and **include `"verifyInference":true`** (no need to re-send raw keys—Gateway automatically reads the saved `<data-dir>/provider-keys.json`, or pass `apiKeyEnv` when configured via `--api-key-env`). Without `verifyInference: true`, the probe only checks catalog listing (such as `GET /v1/models`); setting `"verifyInference":true` performs an actual minimal 1-token inference probe so keys allowed to list models but rejected with `HTTP 403` on completions are caught. Confirm both `"ok":true` and `"providerOk":true` before reporting readiness:
      - **macOS / Linux (Bash / zsh)**:
        ```bash
-       # Replace GATEWAY_URL with the gatewayUrl returned by `leaf status --json`; providerKind can be openai / anthropic / gemini / custom (include baseUrl and model for custom)
+       # Replace GATEWAY_URL with the gatewayUrl returned by `leaf status --json`;
+       # providerKind can be openai / anthropic / gemini / custom (include baseUrl and model for custom; optionally pass "model":"<id>" for other providers)
        curl -fsS -X POST "$GATEWAY_URL/api/onboarding/verify-provider" \
          -H 'Content-Type: application/json' \
-         -d '{"providerKind":"openai"}'
+         -d '{"providerKind":"openai","verifyInference":true}'
        ```
      - **Windows (PowerShell 5.1+)**:
        ```powershell
        # Replace $gatewayUrl with the gatewayUrl returned by `leaf status --json`
-       $body = '{"providerKind":"openai"}'
+       $body = '{"providerKind":"openai","verifyInference":true}'
        Invoke-RestMethod -Method Post -Uri "$gatewayUrl/api/onboarding/verify-provider" -ContentType 'application/json' -Body $body
        ```
-   - To run a 1-token trial inference check, add `"model":"<id>","verifyInference":true` to the request body, or verify an end-to-end turn with `leaf run "Reply OK only" --follow --until-reply --timeout-ms 30000 --json` (exits `0` once the first agent reply arrives). If any probe fails, report the actual error instead of claiming the model is ready.
+   - **Optional end-to-end turn check (guard `--until-reply` before calling)**: older release binaries (such as `v0.1.6`) do not yet support `--until-reply` on `leaf run`, so **never** pass `--until-reply` unconditionally against a downloaded `/releases/latest` binary (it exits with code `2`). Guard it against `--help` first:
+     ```bash
+     if leaf run --help 2>&1 | grep -q -- '--until-reply'; then
+       leaf run "Reply OK only" --follow --until-reply --timeout-ms 30000 --json
+     else
+       echo "Installed binary does not support leaf run --until-reply; rely on POST /api/onboarding/verify-provider (verifyInference: true) above or send a test message in the workbench."
+     fi
+     ```
+     If any probe fails, report the actual error instead of claiming the model is ready.
 
 ### Cold-Start Work Continuity: Organize Recent Unfinished Items with Consent (Optional)
 
@@ -197,6 +216,17 @@ Once the app is running and the model is verified live, instead of leaving the u
        setup scan-work --days 14 --max-bytes 32768 --json
      ```
    - Scans all third-party CLI sources listed above by default; append `--sources claude,codex,cursor` (repeatable) to narrow sources, `--roots <dir>` (repeatable) to target specific project directories, or reduce `--days 7` / `--max-bytes 16384` for a tighter summary.
+   - **Optional: read-only preview and import of existing Claude Code / Codex project sessions (`leaf setup import-history`)**: if the user wants past Claude Code or Codex project history searchable inside the running Leaf workbench (complementing `scan-work` above), start with a read-only preview (no `--apply`) and import only confirmed projects:
+     ```bash
+     # Read-only preview of local Claude Code / Codex project history (writes nothing):
+     leaf setup import-history --json
+
+     # Import selected project(s) into the running local Gateway (repeatable --project; optionally filter with --source claude|codex):
+     leaf setup import-history --apply --project /path/to/repo --json
+
+     # Clear previously imported CLI history if needed:
+     leaf setup import-history --clear --project /path/to/repo --json
+     ```
 3. **Verify lightly against the repos and propose 3–5 evidence-backed items**:
    - After reading the compact JSON, inspect key project files read-only as needed to verify current progress.
    - Match the user's recent focus and wording to propose **3–5 unfinished items or likely next follow-ups**, each citing: project path and branch, concrete evidence (recent user follow-up / uncommitted changes / project rules), and a clear proposed next step.
@@ -244,7 +274,7 @@ Three great things to try right after setup:
 
 1. **Parallel multi-option research by issue**: dispatch multiple read-only researchers to dig into competing approaches and edge cases in parallel and synthesize a structured comparison report, while keeping the main chat responsive for other questions.
 2. **On-demand isolated Git worktrees for parallel coding**: assign two non-conflicting edits to background workers in separate isolated branches to implement and test in parallel without polluting your main branch.
-3. **Long-horizon context recall and readable exports**: across multi-round tasks, ask Leaf to recall earlier verbatim quotes and decision evidence by embedded message ID, or export ID-preserving Markdown via **Settings → Notifications & Data → Export conversation (.md)** / `leaf export --markdown`.
+3. **Long-horizon context recall, turn traces, and readable exports**: across multi-round tasks, ask Leaf to recall earlier verbatim quotes and decision evidence by embedded message ID, click **`看轨迹`** (*View Trace*) on an assistant reply to inspect the exact context sent on that turn, or export ID-preserving Markdown via **`设置 → 通知与数据 → 导出对话记录 (.md)`** (*Settings → Notifications & Data → Export conversation*) / `leaf export --markdown`.
 
 
 ## Local Data, Troubleshooting & Clean Uninstallation

@@ -2,6 +2,8 @@
 
 **English** · **[简体中文](./quickstart.zh.md)** · [Back to README](./README.en.md) · [Multi-Node Guide](./multi-node.en.md)
 
+> **UI language note**: The Web Console and Desktop UI currently render in Simplified Chinese (English UI localization is on the roadmap); in-app controls below are written as **中文原词** (*English meaning*).
+
 Choose desktop or run the browser console from source. Both let you configure a runtime on first launch.
 
 ---
@@ -88,25 +90,39 @@ Before launch, pick one setup method and run `leaf doctor` afterwards. When auto
 - **Bind an API key (`openai | anthropic | gemini | custom`)**:
   Plaintext `--api-key` on the command line is rejected (exit code `2`) so secrets never leak into shell history or `ps`. Pipe via stdin into `0600` `<data-dir>/provider-keys.json`, or reference an environment variable name:
   ```bash
-  # Note: if you installed with `--omit=optional`, pure API mode also requires `@earendil-works/pi-ai`
+  # Note: if you installed with `--omit=optional`, pure API mode requires both `@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent`
   printf '%s' "$OPENAI_API_KEY" | leaf setup --runtime api --provider openai --model gpt-5 --api-key-stdin
   ```
 
   ```bash
-  # Or store only the env var reference (zero key bytes written to disk):
+  # Or store only the env var reference (zero key bytes written to disk; export the variable first):
+  export ANTHROPIC_API_KEY='<your-api-key>'
   leaf setup --runtime api --provider anthropic --model claude-sonnet-4-5 --api-key-env ANTHROPIC_API_KEY
   ```
 
   ```bash
-  # Custom OpenAI/Anthropic-compatible endpoint (--base-url and --model are both required):
-  printf '%s' "$CUSTOM_KEY" | leaf setup --runtime api --provider custom \
-    --base-url https://api.example.com/v1 --model my-model-id --api-mode chat --api-key-stdin
+  # Custom OpenAI/Anthropic-compatible endpoint (--base-url and --model are both required; export CUSTOM_KEY first):
+  export CUSTOM_KEY='<your-api-key>'
+  leaf setup --runtime api --provider custom \
+    --base-url https://api.example.com/v1 --model my-model-id --api-mode chat --api-key-env CUSTOM_KEY
+  # Or pipe the key into `0600` `<data-dir>/provider-keys.json` via stdin:
+  # printf '%s' "$CUSTOM_KEY" | leaf setup --runtime api --provider custom \
+  #   --base-url https://api.example.com/v1 --model my-model-id --api-mode chat --api-key-stdin
   ```
   All commands print a human-readable summary by default; append `--json` for scripts or CI.
 - **Optional: Hand off recent unfinished work from local CLIs**:
   `scan-work` performs an explicit read-only scan of your own recent prompts across local CLIs and active Git branches (this scan does not read OAuth tokens, `.env`, or SSH keys):
   ```bash
   leaf setup scan-work --days 14 --max-bytes 32768
+  ```
+- **Optional: Read-only preview and import of local Claude Code / Codex project history (`import-history`)**:
+  Without `--apply`, `import-history` runs a read-only preview; pass `--apply --project <dir>` to import selected project sessions into the running local Gateway (or `--clear` to remove imported history):
+  ```bash
+  # Read-only preview (writes nothing):
+  leaf setup import-history --json
+
+  # Import selected project history (repeatable --project; optional --source claude|codex):
+  leaf setup import-history --apply --project /path/to/project
   ```
 
 ---
@@ -157,6 +173,8 @@ Run `leaf doctor` to inspect deterministic readiness (append `--json` for script
 - **Exit code `0`**: at least one runtime is configured and ready (`ready: true` in JSON mode).
 - **Exit code `1`**: action needed — follow the printed `Recommended actions` (or `checks[]`, `fixes[]`, and `runtimes.clis[]` in JSON mode).
 - **Exit code `2`**: Invalid CLI flag or argument syntax.
+
+> **`leaf doctor` vs. live inference verification**: `leaf doctor` only checks local configuration, CLI login status, and loopback local models—it does not send remote inference requests. For remote API keys, after launching Leaf, grab `gatewayUrl` from `leaf status --json` and call `POST <gatewayUrl>/api/onboarding/verify-provider` with `"verifyInference":true` (for example `curl -fsS -X POST "$GATEWAY_URL/api/onboarding/verify-provider" -H 'Content-Type: application/json' -d '{"providerKind":"openai","verifyInference":true}'`) to perform a minimal 1-token inference probe that catches keys allowed to call `GET /v1/models` but rejected with `HTTP 403` on completions. In the Console, you can also click **`看轨迹`** (*View Trace*) next to any assistant reply to inspect the exact context sent on that turn.
 
 Each discovered coding CLI reports one of three `authStatus` values:
 

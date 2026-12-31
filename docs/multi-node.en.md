@@ -2,6 +2,8 @@
 
 **English** · **[简体中文](./multi-node.zh.md)** · [Back to README](./README.en.md) · [Quickstart & Troubleshooting](./quickstart.en.md)
 
+> **UI language note**: The Web Console and Desktop UI currently render in Simplified Chinese (English UI localization is on the roadmap); in-app controls below are written as **中文原词** (*English meaning*).
+
 Connect secondary workstations (macOS, Linux, or Windows) to a single Leaf Agent control plane over LAN or a private mesh VPN (such as Tailscale or WireGuard) to run background tasks and isolated Git worktrees across machines.
 
 ---
@@ -32,8 +34,8 @@ Host / Control Plane (Machine A)                     Child Execution Node (Machi
 By default, Leaf binds to `127.0.0.1` only. Before another device can pair, bind the Host to a LAN/VPN-reachable interface with authentication enabled:
 
 - **Option A — Desktop App / Web Console**:
-  1. Open **Settings → Nodes & Tools** (**设置 → 节点与工具**).
-  2. Set a LAN access passphrase (**minimum 16 characters**) and enable LAN pairing.
+  1. Open **`设置 → 节点与工具 → 多机节点 → 管理`** (*Settings → Nodes & Tools → Multi-Node → Manage*).
+  2. Set a LAN access passphrase (**minimum 16 characters**) and click **`开启局域网配对`** (*Enable LAN Pairing*).
   3. Restart Leaf Agent when prompted. Leaf persists `desktop-lan-bind.json` and `desktop-lan-auth-passphrase` in `<data-dir>` and binds the Gateway to `0.0.0.0` with passphrase authentication enforced.
   *(From a terminal on the Host, you can inspect LAN state with `leaf settings lan` or disable LAN exposure with `leaf settings lan off`.)*
 
@@ -48,7 +50,7 @@ By default, Leaf binds to `127.0.0.1` only. Before another device can pair, bind
 
 ### Step 2: Generate a Single-Use Pairing Code on the Host (Machine A)
 
-- **In the UI**: Open **Settings → Nodes & Tools** (**设置 → 节点与工具**) and click **Pair New Device / Generate Pairing Code** (**配对新设备（生成配对码）**). The UI automatically selects private RFC1918 LAN addresses (`192.168.x.x`, `10.x.x.x`, `172.16..31.x.x`) or encrypted mesh/CGNAT addresses (`100.64.0.0/10`, e.g., Tailscale)—never `127.0.0.1`—and displays a live expiry countdown.
+- **In the UI**: Open **`设置 → 节点与工具 → 多机节点 → 管理`** (*Settings → Nodes & Tools → Multi-Node → Manage*) and click **`配对新设备（生成配对码）`** (*Pair New Device / Generate Pairing Code*). The UI automatically selects private RFC1918 LAN addresses (`192.168.x.x`, `10.x.x.x`, `172.16..31.x.x`) or encrypted mesh/CGNAT addresses (`100.64.0.0/10`, e.g., Tailscale)—never `127.0.0.1`—and displays a live expiry countdown.
 - **From the CLI**:
   ```bash
   # Auto-discovers the local running Gateway URL and saved LAN passphrase on Machine A:
@@ -62,7 +64,7 @@ By default, Leaf binds to `127.0.0.1` only. Before another device can pair, bind
 
 ### Step 3: Prepare Runtimes, Pair, and Connect on the Child Node (Machine B)
 
-> If Machine B only has the Leaf Desktop app installed (no global `leaf` on `PATH`), either pair via **Settings → Nodes & Tools → Manage → Join another computer as child node** (**设置 → 节点与工具 → 管理 → 作为子节点加入另一台电脑**), or alias `leaf` to the bundled runtime inside the app (see [Quickstart §1](./quickstart.en.md#1-choose-your-setup-path)).
+> If Machine B only has the Leaf Desktop app installed (no global `leaf` on `PATH`), either pair via **`设置 → 节点与工具 → 多机节点 → 管理 → 作为子节点加入另一台电脑`** (*Settings → Nodes & Tools → Multi-Node → Manage → Join another computer as a worker node*), or alias `leaf` to the bundled runtime inside the app (see [Quickstart §1](./quickstart.en.md#1-choose-your-setup-path)).
 
 1. **Discover and configure supported local runtimes on Machine B**:
    ```bash
@@ -112,7 +114,7 @@ By default, Leaf binds to `127.0.0.1` only. Before another device can pair, bind
 
 - On a standalone single-machine install, `runtimePolicy.nodeDispatch.mode` defaults to `"off"` (zero remote routing overhead).
 - Enabling LAN pairing or completing a `leaf node pair` exchange automatically sets `runtimePolicy.nodeDispatch.mode` to `"canary"` unless an operator has explicitly configured `runtimePolicy.nodeDispatch.mode` in `policy.json`.
-- Inspect or override dispatch policy on the Host via `leaf policy`:
+- Inspect or override dispatch policy on the Host via `leaf policy` (**note**: `leaf policy set` requires the local Leaf service—Desktop app or `leaf up`—to be running so `kernel.sock` is reachable; running it offline exits with code `1`):
   ```bash
   leaf policy get --json
   leaf policy set runtimePolicy.nodeDispatch.mode '"canary"'
@@ -120,7 +122,7 @@ By default, Leaf binds to `127.0.0.1` only. Before another device can pair, bind
 
 ### Pinning Tasks by Node ID / Label or Capability Tag
 
-When delegating background workers via `leaf ctx delegate` (or instructing the assistant in chat to delegate onto a paired machine), target a specific node with `--node` or require hardware/OS capabilities with `--cap`. `--node <target>` matches exact `nodeId` first and falls back to an unambiguous paired node `--label`; if multiple paired nodes share the same label, run `leaf node list` and pass the exact `nodeId`:
+When delegating background workers via `leaf ctx delegate` (or instructing the assistant in chat to delegate onto a paired machine), target a specific node with `--node` or require hardware/OS capabilities with `--cap`. `--node <target>` matches exact `nodeId` first and falls back to an unambiguous paired node `--label` on `main` / `v0.1.7+` (on `v0.1.6`, or when multiple paired nodes share the same label, run `leaf node list` and pass the exact `nodeId`):
 
 ```bash
 # Pin a worker to a specific paired node (exact nodeId or unique --label) with an isolated Git worktree synced over CAS:

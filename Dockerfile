@@ -80,6 +80,8 @@ RUN chmod 0755 /app/packages/cli/bin/leaf.mjs /app/packages/cli/bin/leaf-agent.m
     && ln -sf /app/packages/cli/bin/ctx /usr/local/bin/ctx
 
 # Persistent state lives on the named volume. Keep sockets and temporary files on tmpfs.
+# Concurrency defaults (1 runner / 4 concurrent turns) match .env.example for a single-container
+# budget (bare-metal `leaf up --mode server` defaults to 3 runners / 8 concurrent turns each).
 ENV NODE_ENV=production \
     HOME=/var/lib/leaf \
     TMPDIR=/tmp \
@@ -101,8 +103,8 @@ ENV NODE_ENV=production \
     LEAF_GATEWAY_PORT=3140 \
     LEAF_CONSOLE_DIST_DIR=/app/apps/console/dist \
     LEAF_SKILLS_DIR=/app/skills \
-    LEAF_RUNNER_POOL_SIZE=3 \
-    LEAF_RUNNER_MAX_CONCURRENCY=8 \
+    LEAF_RUNNER_POOL_SIZE=1 \
+    LEAF_RUNNER_MAX_CONCURRENCY=4 \
     LEAF_SANDBOX_MODE=lightweight \
     LEAF_CONTAINER_ISOLATED=1 \
     LEAF_ADMISSION_MODE=local-concurrency \

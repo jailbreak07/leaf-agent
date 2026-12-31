@@ -218,6 +218,7 @@ Only the canonical public `LEAF_*` variables below are part of the supported ope
 | `LEAF_TRACES_DIR` | `<db-dir>/traces` | Override path to content-addressed trace artifacts |
 | `LEAF_KERNEL_SOCK` | `<db-dir>/kernel.sock` (or Windows named pipe) | Kernel IPC socket/pipe endpoint |
 | `LEAF_WORKSPACE_DIR` | Configured `settings.json` `workspaceDir` | Default workspace directory for the root assistant (per-task terminal submissions via `leaf "<task>"` bind their own project/Git root without mutating this default) |
+| `LEAF_WORKTREE_BASE_DIR` | `<data-dir>/worktrees` | Override base directory for managed Git worktrees (keep outside your repositories; place on the same volume as source repos to enable Copy-on-Write clones) |
 | `LEAF_POLICY_FILE` | `<data-dir>/policy.json` | Override path to hot-reloadable runtime policy JSON |
 
 ### Server, Gateway, and reverse proxy
@@ -228,10 +229,15 @@ Only the canonical public `LEAF_*` variables below are part of the supported ope
 | `LEAF_PROCESS_MODEL` | `inline` (`local`) / `multi` (`server`) | Process topology: `inline` (single Node.js process) or `multi` (supervisor + kernel + gateway + runners) |
 | `LEAF_GATEWAY_HOST` | `127.0.0.1` (`local`) / `0.0.0.0` (`server`) | Gateway HTTP/WebSocket bind host |
 | `LEAF_GATEWAY_PORT` | `3140` | Gateway HTTP/WebSocket bind port (`0` for ephemeral) |
+| `LEAF_GATEWAY_PORT_AUTO` | Unset (`0`) | Set to `1` to allow `leaf up` in single-process `local` (`inline`) mode to probe fallback ports even when `--port` or `LEAF_GATEWAY_PORT` is explicitly set |
 | `LEAF_GATEWAY_URL` | Running local Gateway | Gateway base URL for CLI clients (`leaf run`, `leaf status`, `leaf doctor`, `leaf node`) |
-| `LEAF_TRUST_PROXY` | unset | Detect local HTTPS origins on authenticated loopback listeners only. Set `false` to ignore forwarded headers, `loopback` to trust local proxies or `true` for a trusted proxy on a private network. |
+| `LEAF_TRUST_PROXY` | Unset | Detect local HTTPS origins on authenticated loopback listeners only. Set `false` to ignore forwarded headers, `loopback` to trust local proxies or `true` for a trusted proxy on a private network. |
 | `LEAF_CONSOLE_BASE_URL` | Derived from Gateway | Public external Console URL used in links and notifications |
+| `LEAF_MAX_UPLOAD_BYTES` | `26214400` (25 MiB regular uploads; 64 MiB raw image converter default) | Explicit maximum upload size in bytes (minimum `1024`); when set, applies to both regular uploads and image uploads (capped at 64 MiB for image conversion) |
+| `LEAF_DEV_CORS_ORIGINS` | Unset | Comma-separated loopback development origins (`http://` or `https://` on `127.0.0.1`, `localhost`, or `[::1]`) allowed credentialed CORS access to `/api/*` |
+| `LEAF_ISOLATED_INSTANCE` | Unset (`0`) | Set to `1` to launch an isolated Desktop/local instance alongside an existing daily workspace without sharing default instance workspace bindings |
 | `LEAF_NO_UPDATE_CHECK` | Unset | Set to `1` to disable automatic desktop release update checks |
+| `LEAF_UPDATE_FEED_URL` | `https://github.com/jailbreak07/leaf-agent/releases/latest/download/latest.json` | Override HTTP(S) manifest URL checked by automatic desktop update checks |
 
 ### Authentication and access control
 
@@ -247,14 +253,16 @@ Only the canonical public `LEAF_*` variables below are part of the supported ope
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `LEAF_RUNNER_POOL_SIZE` | `1` (`local`) / `3` (`server`) | Number of runner worker processes in `multi` mode |
-| `LEAF_RUNNER_MAX_CONCURRENCY` | `8` (max `64`) | Maximum concurrent turns per runner |
+| `LEAF_RUNNER_POOL_SIZE` | `1` (`local` / official container) / `3` (bare-metal `server`) | Number of runner worker processes in `multi` mode |
+| `LEAF_RUNNER_MAX_CONCURRENCY` | `8` (max `64`; `4` in official container) | Maximum concurrent turns per runner |
 | `LEAF_SANDBOX_MODE` | `local` (`local`), `lightweight` (server with `LEAF_EXECD_SOCK` or `LEAF_CONTAINER_ISOLATED=1`) | Execution isolation level: `local` (direct host execution), `lightweight` (env sanitization and process-group lifecycle management only; no OS namespace/kernel sandbox), or `strict` (fail-closed Linux `bwrap` / macOS Seatbelt filesystem and default-deny network isolation) |
 | `LEAF_SANDBOX_ALLOW_NETWORK` | `0` (disabled) | In `LEAF_SANDBOX_MODE=strict`, set to `1`/`true` on `leaf-execd` to explicitly allow network access instead of default-deny network isolation (Linux `bwrap --unshare-net` / macOS Seatbelt `(deny network*)`) |
 | `LEAF_CONTAINER_ISOLATED` | Unset (`1` in official container) | Marks an outer hardened container boundary when running without nested `leaf-execd` |
 | `LEAF_ADMISSION_MODE` | `local-concurrency` (`linux-psi-cgroup` on Linux with `LEAF_EXECD_SOCK`) | Turn admission controller mode |
 | `LEAF_EXECD_SOCK` | Unset | Optional `leaf-execd` daemon socket for process-isolated execution (pair with `LEAF_SANDBOX_MODE=strict` to enable Linux `bwrap` / macOS Seatbelt OS sandboxing) |
 | `LEAF_TOOL_RETENTION_DAYS` | `14` | Days to retain tool trace artifacts before cleanup |
+| `LEAF_ALLOW_DYNAMIC_RUNTIME_POLICY` | Unset (`0`, disabled) | Must be set to `1` to allow loading a custom selector via `LEAF_RUNTIME_POLICY_MODULE`; enable only for trusted local modules |
+| `LEAF_RUNTIME_POLICY_MODULE` | Unset | Path or `file://` URL to a custom ESM module exporting a `RuntimeSelectorPolicy` (ignored unless `LEAF_ALLOW_DYNAMIC_RUNTIME_POLICY=1`) |
 
 ### Models, providers, and local CLI overrides
 
@@ -263,6 +271,7 @@ Only the canonical public `LEAF_*` variables below are part of the supported ope
 | `LEAF_DEFAULT_MODEL` | From `policy.json` | Default model identifier (for example `openai/gpt-5` or `codex-cli/default`) |
 | `LEAF_ACTIVE_PROVIDER` | Auto-detected | Active API provider kind (`openai`, `anthropic`, `gemini`, `custom`) |
 | `LEAF_OPENAI_API_MODE` | `responses` | OpenAI wire protocol mode (`chat` or `responses`) |
+| `LEAF_OLLAMA_BASE_URL` | `http://127.0.0.1:11434` (`http://host.docker.internal:11434` fallback in isolated containers) | Base URL of an Ollama server without `/api/tags` |
 | `LEAF_CUSTOM_GATEWAY_BASE_URL` | Unset | Custom OpenAI/Anthropic-compatible API base URL |
 | `LEAF_CUSTOM_GATEWAY_API_KEY` | Unset | API key for the custom gateway endpoint (prefer `provider-keys.json` via `leaf setup --api-key-stdin`) |
 | `LEAF_<CLI>_BIN` | Found on `PATH` | Override executable path for a coding CLI (`LEAF_CLAUDE_BIN`, `LEAF_CODEX_BIN`, `LEAF_AGY_BIN`, `LEAF_OPENCODE_BIN`, `LEAF_DEVIN_BIN`, `LEAF_KIMI_BIN`, `LEAF_PI_BIN`) |
