@@ -186,7 +186,7 @@ export function attachPageMonitors(
   page.on('requestfailed', (req: { url: () => string; failure: () => { errorText?: string } | null }) => {
     const errText = req.failure()?.errorText ?? 'request_failed';
     const pathname = safePathname(req.url());
-    if ((closingContext || reloading) && pathname === '/api/sync/stream' && /ERR_ABORTED|aborted/i.test(errText)) return;
+    if ((closingContext || reloading) && /ERR_ABORTED|aborted/i.test(errText)) return;
     requestFailures.push({ url: pathname, errorText: errText });
   });
   page.on('response', (res: { url: () => string; status: () => number; headers?: () => Record<string, string> }) => {

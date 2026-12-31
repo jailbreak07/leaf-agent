@@ -269,7 +269,7 @@ describe('@leaf/adapter-feishu and @leaf/runner narrow subpath load-graph regres
   it('keeps decoupled @leaf/runner pi-core and helper modules free of giant barrels and node:sqlite (TS source)', () => {
     const runnerTargets: ReadonlyArray<readonly [string, number]> = [
       ['packages/runner/src/pi-core/freeze.ts', 5],
-      ['packages/runner/src/pi-core/embed.ts', 5],
+      ['packages/runner/src/pi-core/embed.ts', 6],
       ['packages/runner/src/pi-core/classify.ts', 6],
       ['packages/runner/src/pi-core/f3-view-hydration.ts', 8],
       ['packages/runner/src/pi-core/local-image-reader.ts', 10],

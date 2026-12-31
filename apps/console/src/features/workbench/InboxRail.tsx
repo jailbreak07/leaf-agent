@@ -297,7 +297,7 @@ export function InboxRail({
 		if (row.kind === "divider") {
 			if (isCollapsedDesktop) return <div className="rail-strip-divider"><span className="sr-only">{row.label}</span></div>;
 			return (
-				<div style={{ height: RECENT_DIVIDER_HEIGHT }} className="flex items-center gap-2 px-4.5 text-[11.5px] font-medium text-muted select-none @max-[240px]:px-4">
+				<div data-inbox-recent-divider="" style={{ height: RECENT_DIVIDER_HEIGHT }} className="flex items-center gap-2 px-4.5 text-[11.5px] font-medium text-muted select-none @max-[240px]:px-4">
 					<span className="shrink-0">{row.label}</span>
 					<span className="h-0 flex-1 border-t border-dashed border-rule" aria-hidden="true" />
 				</div>

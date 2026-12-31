@@ -236,6 +236,10 @@ export function discoverWorkspaceBrowserCacheDirs(
     if (!base) continue;
     dirs.push(path.resolve(base, '.cache', 'ms-playwright'));
   }
+  const workDir = env.LEAF_WORK_DIR?.trim() || '';
+  if (workDir) {
+    dirs.push(path.resolve(workDir, '.cache', 'ms-playwright'));
+  }
   const deliverablesDir = env.LEAF_DELIVERABLES_DIR?.trim() || env.DELIVERABLES_DIR?.trim() || '';
   if (deliverablesDir) {
     dirs.push(path.resolve(deliverablesDir, '../..', '.cache', 'ms-playwright'));

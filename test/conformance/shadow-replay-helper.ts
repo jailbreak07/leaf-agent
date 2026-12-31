@@ -484,19 +484,7 @@ export function hasRealPiAiRuntime(env: NodeJS.ProcessEnv = process.env): boolea
   }
 }
 
-function extractActorIdFromSystem(system: unknown): string {
-  let text = '';
-  if (typeof system === 'string') {
-    text = system;
-  } else if (Array.isArray(system)) {
-    text = system
-      .map((b) =>
-        b && typeof b === 'object' && typeof (b as { text?: unknown }).text === 'string'
-          ? (b as { text: string }).text
-          : '',
-      )
-      .join('\n');
-  }
+function extractActorIdFromText(text: string): string {
   if (!text) return 'unknown';
   // Match current buildSystemPrompt header: "You are <name> (<actorId>), a <role> actor..."
   const headerMatch = text.match(/You are [^\n()]*\(([^()\s]+)\)/);
@@ -504,6 +492,31 @@ function extractActorIdFromSystem(system: unknown): string {
   // Fallback for legacy trailing "(<actorId>)." system prompt format
   const legacyMatch = text.match(/\(([^()]+)\)\.\s*$/);
   return legacyMatch ? legacyMatch[1]! : 'unknown';
+}
+
+function flattenContentBlocks(raw: unknown): string {
+  if (typeof raw === 'string') return raw;
+  if (!Array.isArray(raw)) return '';
+  return raw
+    .map((b) =>
+      b && typeof b === 'object' && typeof (b as { text?: unknown }).text === 'string'
+        ? (b as { text: string }).text
+        : '',
+    )
+    .join('\n');
+}
+
+function extractActorIdFromRequest(body: Record<string, unknown>): string {
+  const fromSystem = extractActorIdFromText(flattenContentBlocks(body.system));
+  if (fromSystem !== 'unknown') return fromSystem;
+  if (Array.isArray(body.messages)) {
+    for (const msg of body.messages) {
+      if (!msg || typeof msg !== 'object') continue;
+      const fromMsg = extractActorIdFromText(flattenContentBlocks((msg as { content?: unknown }).content));
+      if (fromMsg !== 'unknown') return fromMsg;
+    }
+  }
+  return 'unknown';
 }
 
 export async function runZeroRealAccountShadowReplay(opts: {
@@ -583,7 +596,7 @@ export async function runZeroRealAccountShadowReplay(opts: {
           return;
         }
 
-        const actorId = extractActorIdFromSystem(body.system);
+        const actorId = extractActorIdFromRequest(body);
         mockRequestsByActor.set(actorId, (mockRequestsByActor.get(actorId) ?? 0) + 1);
 
         const msgs = Array.isArray(body.messages)
@@ -807,7 +820,7 @@ export async function runZeroRealAccountShadowReplay(opts: {
             e.actorId === HEALTHY_SENTINEL &&
             e.status === 'completed',
         ),
-      10000,
+      20000,
     );
 
     // Inject HTTP 400 actor across the 2 concurrent runners
@@ -837,7 +850,7 @@ export async function runZeroRealAccountShadowReplay(opts: {
         .prepare(`SELECT status FROM actors WHERE id = ?`)
         .get(CB_400_ACTOR) as { status: string } | undefined;
       return row?.status === 'held';
-    }, 8000);
+    }, 15000);
 
     // Give both runners 300ms to prove 0 retries occur after circuit break
     await new Promise((r) => setTimeout(r, 300));

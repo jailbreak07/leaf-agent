@@ -179,7 +179,10 @@ describe('Console E2E inspect & video-flow isolation, CLI contracts, and real he
     const prevVal = process.env.PLAYWRIGHT_BROWSERS_PATH;
     delete process.env.PLAYWRIGHT_BROWSERS_PATH;
     try {
-      const loaded = await loadPlaywright({ repoRoot: REPO_ROOT });
+      const loaded = await loadPlaywright({
+        repoRoot: REPO_ROOT,
+        ...(prevVal?.trim() ? { browsersPath: prevVal.trim() } : {}),
+      });
       assert.ok(loaded.chromium.executablePath, 'Expected Chromium resolved locally');
       assert.equal(Object.prototype.hasOwnProperty.call(process.env, 'PLAYWRIGHT_BROWSERS_PATH'), false);
     } finally {
