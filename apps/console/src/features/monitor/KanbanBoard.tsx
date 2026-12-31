@@ -258,7 +258,11 @@ export function KanbanBoard({
 					);
 				})}
 			</nav>
-			<div ref={boardViewportRef} data-kanban-board="" className="relative flex min-h-0 min-w-0 flex-1 gap-[5px] @[732px]:gap-2 @[940px]:gap-2.5 overflow-x-auto overscroll-contain scroll-smooth pb-1 after:pointer-events-none after:absolute after:right-0 after:top-0 after:bottom-1 after:z-10 after:w-10 after:bg-gradient-to-l after:from-sheet after:to-transparent max-md:overflow-x-hidden">
+			<div
+				ref={boardViewportRef}
+				data-kanban-board=""
+				className="relative flex min-h-0 min-w-0 flex-1 gap-[5px] @[732px]:gap-2 @[940px]:gap-2.5 overflow-x-auto overscroll-contain scroll-smooth pb-1 after:pointer-events-none after:absolute after:right-0 after:top-0 after:bottom-1 after:z-10 after:w-10 after:bg-gradient-to-l after:from-sheet after:to-transparent max-md:overflow-x-hidden"
+			>
 				{BOARD_COLUMNS.map((col) => {
 					const items = grouped[col], ids = items.map((i) => i.id), colStatus = COLUMN_STATUS[col];
 					const emptySecondary = (col === "blocked" || col === "parked") && items.length === 0;
