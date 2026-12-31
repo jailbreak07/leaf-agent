@@ -1,7 +1,7 @@
 import {
   cliCatalogIdToShortId,
-  lookupBinaryOnPath,
   normalizeCliCatalogId,
+  resolveCodingCliBinaryPath,
   resolvePlatformScanEnv,
 } from '../../../../node/src/index.ts';
 import { redactSecrets } from '../../../../platform/src/index.ts';
@@ -58,7 +58,7 @@ export async function handleOnboardingCliModelsRoute(r: RouteRequest): Promise<b
     // Existing PATH hits can start immediately. Wait for shell recovery
     // only for missing binaries or the final forced live verification.
     if (ctx.cliEnvironmentReady && (body.refresh === true || body.preflight === true ||
-        !lookupBinaryOnPath(cliCatalogIdToShortId(cliId), resolvePlatformScanEnv(ctx.env ?? process.env, undefined), process.platform))) {
+        !resolveCodingCliBinaryPath(cliCatalogIdToShortId(cliId), resolvePlatformScanEnv(ctx.env ?? process.env, undefined), process.platform))) {
       await Promise.race([
         ctx.cliEnvironmentReady,
         new Promise<void>((resolve) => {

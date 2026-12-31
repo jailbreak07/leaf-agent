@@ -19,6 +19,7 @@ import {
   isInvalidCliAuthStatusOutput,
   OFFICIAL_CLI_AUTH_STATUS_COMMANDS,
   parseOfficialCliAuthStatusOutput,
+  resolveCodingCliBinaryPath,
 } from '../../scan/local-probes.ts';
 import { getEnvVar, lookupBinaryOnPath, resolvePlatformScanEnv } from '../../scan/platform-paths.ts';
 import { allowsLocalAmbientCliEnv, redactSecrets } from '../../../../platform/src/index.ts';
@@ -76,7 +77,10 @@ export function createOfficialCliDriver(spec: CliDriverSpec): RuntimeDriver {
     async discover(context: DiscoveryContext): Promise<RuntimeCandidate[]> {
       // Strictly binary discovery on augmented PATH only; ZERO third-party credential file reads!
       const effectiveEnv = resolvePlatformScanEnv(context.env, context.homeDir, context.platform);
-      const binaryPath = lookupBinaryOnPath(spec.binaryName, effectiveEnv, context.platform);
+      const binaryPath =
+        spec.id === 'gemini'
+          ? lookupBinaryOnPath(spec.binaryName, effectiveEnv, context.platform)
+          : resolveCodingCliBinaryPath(spec.id, effectiveEnv, context.platform);
       if (!binaryPath) return [];
       return [{ runtimeId: spec.id, label: spec.label, kind: 'cli', binaryPath }];
     },

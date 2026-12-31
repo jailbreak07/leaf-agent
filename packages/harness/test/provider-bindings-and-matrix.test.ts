@@ -44,12 +44,14 @@ import {
   createHarnessDriverForPlan,
   createHarnessDriverRegistry,
   createHarnessSession,
+  createOarDriverFromBinding,
   extractEffectiveModelFromArgs,
   hasExplicitHostSandbox,
   isOarProviderBinding,
   normalizeOarModelName,
   resolveExternalOarRuntime,
   resolveHarnessExecutionPlan,
+  type ExternalOarLoader,
   type ExternalOarModule,
   type ExternalOarRuntime,
   type ExternalOarSession,
@@ -1822,5 +1824,70 @@ describe('Kimi Code & Pi CLI OAR bindings and strict routing', () => {
     assert.equal(resolved1, subprocessRuntime);
     assert.equal(resolved2, subprocessRuntime);
     assert.deepEqual(calls, [{ execution: 'subprocess', command: 'pi' }]);
+  });
+
+  it('OAR_KIMI_BINDING resolves kimi-code fallback in probe() and open() when kimi is absent on PATH', async () => {
+    assert.deepEqual(OAR_KIMI_BINDING.installation?.fallbackBinaryNames, ['kimi-code']);
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-kimi-fallback-'));
+    try {
+      const binDir = path.join(tmp, 'bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      const kimiCodeBin = path.join(binDir, process.platform === 'win32' ? 'kimi-code.cmd' : 'kimi-code');
+      fs.writeFileSync(
+        kimiCodeBin,
+        process.platform === 'win32'
+          ? '@echo Usage: kimi-code acp\r\n'
+          : `#!${process.execPath}\nconsole.log('Usage: kimi-code acp');\n`,
+        { mode: 0o755 },
+      );
+
+      const env = { PATH: binDir, HOME: tmp, ...(process.platform === 'win32' ? { PATHEXT: '.CMD;.EXE;.BAT' } : {}) };
+      const driver = createOarDriverFromBinding(OAR_KIMI_BINDING);
+      const probed = await driver.probe(env);
+      assert.equal(probed.available, true);
+      assert.equal(probed.binPath, fs.realpathSync(kimiCodeBin));
+
+      // Also resolves fallback when external OAR loader is unavailable
+      const noOarDriver = createOarDriverFromBinding(OAR_KIMI_BINDING, {
+        externalOarLoader: async () => null,
+      });
+      const fallbackProbe = await noOarDriver.probe(env);
+      assert.equal(fallbackProbe.available, true);
+      assert.equal(fallbackProbe.binPath, fs.realpathSync(kimiCodeBin));
+
+      // open() resolves kimi-code fallback when runtime.installation rejects it and kimi is absent
+      let openedInstallation: Record<string, unknown> | undefined;
+      const fakeLoader: ExternalOarLoader = async () => ({
+        defaultRuntimes: {
+          get: (id: string) =>
+            id === 'kimi'
+              ? {
+                  id: 'kimi',
+                  installation: async () => ({ kind: 'not_found' }),
+                  session: async (installation: Record<string, unknown>) => {
+                    openedInstallation = installation;
+                    return {
+                      turn: async () => ({ [Symbol.asyncIterator]: () => ({ next: async () => ({ done: true, value: undefined }) }) }),
+                      rawEvents: () => () => {},
+                      dispose: async () => undefined,
+                    } as unknown as ExternalOarSession;
+                  },
+                }
+              : undefined,
+        },
+      });
+      const openDriver = createOarDriverFromBinding(OAR_KIMI_BINDING, {
+        externalOarLoader: fakeLoader,
+        defaultEnv: env,
+      });
+      const sess = await openDriver.open({ cwd: tmp, permissionMode: 'full_access' });
+      await sess.dispose();
+      assert.equal(openedInstallation?.kind, 'available');
+      assert.equal(openedInstallation?.via, 'executable');
+      assert.equal(typeof openedInstallation?.command, 'string');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

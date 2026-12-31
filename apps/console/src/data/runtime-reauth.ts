@@ -14,7 +14,7 @@ const REAUTH_API = `${POOL_API}/reauth`, enc = encodeURIComponent;
 export const CLI_LABEL: Record<string, string> = { codex: "Codex", claude: "Claude Code", agy: "Antigravity", kimi: "Kimi Code", opencode: "OpenCode", pi: "Pi", devin: "Devin" };
 export const MODE_LABEL: Record<ReauthMode, string> = { device_auth: "设备码登录", browser_url: "浏览器自动回跳", manual_code: "粘贴回执码", terminal_command: "终端命令" };
 const CLI_ALIAS: Record<string, string> = { antigravity: "agy", "claude-code": "claude" };
-const LOCAL_CMD: Record<string, string> = { codex: "codex login --device-auth", claude: "claude auth login", agy: "agy acp --login", kimi: "kimi login", pi: "pi auth login", opencode: "opencode auth login", devin: "devin auth login" };
+const LOCAL_CMD: Record<string, string> = { codex: "codex login --device-auth", claude: "claude auth login", agy: "agy acp --login", kimi: "kimi login", pi: "pi auth login <provider>", opencode: "opencode auth login", devin: "devin auth login" };
 const normalizeCli = (raw?: string | null): string | null => { const k = raw?.trim().toLowerCase().replace(/^cli-|-cli$/g, "") ?? ""; const c = CLI_ALIAS[k] ?? k; return c in CLI_LABEL ? c : null; };
 function makeLocalDefaultSlot(cli: string, nodeId = "local", locality: "local" | "remote" = "local"): RuntimeSlotItem {
 	const reauthMode: ReauthMode = cli === "codex" || cli === "kimi" ? "device_auth" : cli === "agy" || (cli === "claude" && locality === "remote") ? "manual_code" : cli === "claude" || (cli === "pi" && locality === "local") ? "browser_url" : "terminal_command";

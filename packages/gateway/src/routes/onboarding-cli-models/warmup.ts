@@ -3,9 +3,9 @@ import {
   cliDispatchBlockReason,
   isBlankLocalCliProfile,
   isCliProbeAuthCacheFresh,
-  lookupBinaryOnPath,
   normalizeCliCatalogId,
   readCliProbeDiskCache,
+  resolveCodingCliBinaryPath,
   resolveHomeDir,
   resolvePlatformScanEnv,
 } from '../../../../node/src/index.ts';
@@ -43,7 +43,7 @@ export async function warmCliCatalogs(opts: WarmCliCatalogsOptions = {}): Promis
   const candidates: readonly WarmCliCatalogHarness[] = opts.harnesses
     ? opts.harnesses
     : CANONICAL_CLI_FAMILIES.map((name) => {
-        const binaryPath = lookupBinaryOnPath(name, scanEnv, platform);
+        const binaryPath = resolveCodingCliBinaryPath(name, scanEnv, platform);
         return { name, path: binaryPath, found: Boolean(binaryPath) };
       });
   await Promise.allSettled(

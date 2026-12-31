@@ -55,6 +55,7 @@ interface CodingCliSpec {
   id: CodingCliDiscovery['id'];
   binaryName: string;
   fallbackBinaryNames?: readonly string[];
+  binEnvKeys: readonly string[];
   detectCompanionIde?: (
     homeDir: string,
     dirs: PlatformUserDirs,
@@ -172,10 +173,54 @@ const CODING_CLI_SPECS: readonly CodingCliSpec[] = listCliDescriptors('scan').ma
   ...('fallbackBinaryNames' in desc && desc.fallbackBinaryNames
     ? { fallbackBinaryNames: desc.fallbackBinaryNames }
     : {}),
+  binEnvKeys: desc.binEnvKeys,
   ...('companionIde' in desc && desc.companionIde
     ? { detectCompanionIde: COMPANION_IDE_DETECTORS[desc.companionIde] }
     : {}),
 }));
+
+const CODING_CLI_SPEC_BY_ID: Readonly<Record<CodingCliDiscovery['id'], CodingCliSpec>> =
+  Object.fromEntries(CODING_CLI_SPECS.map((spec) => [spec.id, spec] as const)) as Readonly<
+    Record<CodingCliDiscovery['id'], CodingCliSpec>
+  >;
+
+export function resolveExplicitCodingCliBinOverride(
+  cliId: CodingCliDiscovery['id'],
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+  windowsFsOps?: WindowsExecutableFsOps,
+): { readonly configured: boolean; readonly binaryPath: string | null } {
+  const spec = CODING_CLI_SPEC_BY_ID[cliId];
+  if (!spec) return { configured: false, binaryPath: null };
+  for (const key of spec.binEnvKeys) {
+    const val = getEnvVar(env, key, platform)?.trim();
+    if (val) {
+      return {
+        configured: true,
+        binaryPath: lookupBinaryOnPath(val, env, platform, windowsFsOps),
+      };
+    }
+  }
+  return { configured: false, binaryPath: null };
+}
+
+export function resolveCodingCliBinaryPath(
+  cliId: CodingCliDiscovery['id'],
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+  windowsFsOps?: WindowsExecutableFsOps,
+): string | null {
+  const spec = CODING_CLI_SPEC_BY_ID[cliId];
+  if (!spec) return lookupBinaryOnPath(cliId, env, platform, windowsFsOps);
+  const override = resolveExplicitCodingCliBinOverride(cliId, env, platform, windowsFsOps);
+  if (override.configured) return override.binaryPath;
+  for (const binary of [spec.binaryName, ...(spec.fallbackBinaryNames ?? [])]) {
+    const resolved = lookupBinaryOnPath(binary, env, platform, windowsFsOps);
+    if (!resolved || (binary === 'agy' && isMisidentifiedAgyBinary(resolved))) continue;
+    return resolved;
+  }
+  return null;
+}
 
 function buildCodingCliDiscoveryRecord(
   spec: CodingCliSpec,
@@ -434,6 +479,14 @@ function buildCodingCliScanContext(opts: ScanCodingClisOptions) {
     }
     return [...found];
   }
+  function findBinariesForSpec(spec: CodingCliSpec, firstOnly = false): string[] {
+    if (performance.now() >= deadline) return [];
+    const override = resolveExplicitCodingCliBinOverride(spec.id, env, platform, opts.windowsFsOps);
+    if (override.configured) {
+      return override.binaryPath ? [override.binaryPath] : [];
+    }
+    return findBinaries(spec.binaryName, spec.fallbackBinaryNames, firstOnly);
+  }
   const probeOpts: OfficialCliAuthProbeOptions = {
     homeDir,
     env,
@@ -454,6 +507,7 @@ function buildCodingCliScanContext(opts: ScanCodingClisOptions) {
       preserveAmbientProviderKeys,
       deadline,
       findBinaries,
+      findBinariesForSpec,
     },
     probeOpts,
   };
@@ -468,7 +522,7 @@ function buildCodingCliScanContext(opts: ScanCodingClisOptions) {
 export function scanCodingClis(opts: ScanCodingClisOptions = {}): CodingCliDiscovery[] {
   const { ctx, probeOpts } = buildCodingCliScanContext(opts);
   return CODING_CLI_SPECS.map((spec) => {
-    const candidates = ctx.findBinaries(spec.binaryName, spec.fallbackBinaryNames, opts.skipCliAuthProbe);
+    const candidates = ctx.findBinariesForSpec(spec, opts.skipCliAuthProbe);
     const selected = candidates.length > 0
       ? chooseBestCliProbeResult(candidates.map((binaryPath) => ({
           binaryPath,
@@ -492,7 +546,7 @@ export async function scanCodingClisAsync(opts: ScanCodingClisOptions = {}): Pro
   const candidates = CODING_CLI_SPECS.map((spec) => ({
     spec,
     binaries: deduplicateCliBinaryTargets(
-      ctx.findBinaries(spec.binaryName, spec.fallbackBinaryNames, opts.skipCliAuthProbe),
+      ctx.findBinariesForSpec(spec, opts.skipCliAuthProbe),
       ctx.platform,
     ),
   }));

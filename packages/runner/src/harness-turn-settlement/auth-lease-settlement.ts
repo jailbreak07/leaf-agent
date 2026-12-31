@@ -54,7 +54,7 @@ export function buildReauthCommandHint(opts: {
     case 'kimi':
       return seed ? `env HOME=${seed} KIMI_CODE_HOME=${path.join(seed, '.kimi-code')} kimi login` : 'kimi login';
     case 'pi':
-      return seed ? `env HOME=${seed} PI_CODING_AGENT_DIR=${path.join(seed, '.pi', 'agent')} pi auth login` : 'pi auth login';
+      return seed ? `env HOME=${seed} PI_CODING_AGENT_DIR=${path.join(seed, '.pi', 'agent')} pi auth login <provider>` : 'pi auth login <provider>';
     case 'gemini':
       return seed ? `env HOME=${seed} gemini` : 'gemini';
     default:

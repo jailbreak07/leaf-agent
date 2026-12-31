@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import {
   cliCatalogIdToShortId,
-  lookupBinaryOnPath,
+  resolveCodingCliBinaryPath,
   resolvePlatformScanEnv,
 } from '../../../../node/src/index.ts';
 import {
@@ -191,7 +191,7 @@ export function defaultCliOnboardingActionRunner(
             [pathKey]: prependDirToPath(curPath, activeNpmPrefixBinDir, hostPlatform),
           };
         }
-        const installedBin = lookupBinaryOnPath(shortId, postInstallScanEnv, hostPlatform);
+        const installedBin = resolveCodingCliBinaryPath(shortId, postInstallScanEnv, hostPlatform);
         if (!installedBin) {
           finish({
             ok: false,

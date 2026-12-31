@@ -2,9 +2,10 @@ import {
   buildCliProbeTimeoutDiagnostics,
   buildIsolatedCliProbeEnv,
   cliCatalogIdToShortId,
-  lookupBinaryOnPath,
   probeOfficialCliAuthStatusAsync,
   resolveCliAuthProbeHomeCandidates,
+  resolveCodingCliBinaryPath,
+  resolveExplicitCodingCliBinOverride,
   resolveHomeDir,
   resolvePlatformScanEnv,
 } from '../../../../node/src/index.ts';
@@ -114,10 +115,30 @@ export async function probeOarCliModels(
   const installSubTimeoutMs = resolveInstallationSubTimeoutMs(req.cliId, timeoutMs);
   const cwd = resolveSafeOnboardingCwd(req.workspaceDir, sanitizedEnv);
 
+  const explicitOverride = !req.binaryPath?.trim()
+    ? resolveExplicitCodingCliBinOverride(shortId, poolSourceEnv, platform)
+    : { configured: false, binaryPath: null };
+  if (explicitOverride.configured && !explicitOverride.binaryPath) {
+    return {
+      ok: true,
+      cliId: req.cliId,
+      source: 'curated',
+      authState: 'unknown',
+      installationState: 'not_found',
+      binaryPath: null,
+      version: null,
+      defaultModel: null,
+      models: [],
+      latencyMs: Math.max(1, Date.now() - started),
+      note: '未找到环境变量指定的 CLI 可执行文件，当前展示常用模型预设',
+    };
+  }
+  const effectiveExplicitBin = req.binaryPath?.trim() || explicitOverride.binaryPath || null;
+
   await using shim = await prepareWindowsOarProbe(oarRuntimeId, sanitizedEnv, {
-    platform, binaryPath: req.binaryPath?.trim(), candidate: internalOpts?.candidate,
+    platform, binaryPath: effectiveExplicitBin ?? undefined, candidate: internalOpts?.candidate,
   });
-  let binaryPath: string | null = req.binaryPath?.trim() || null;
+  let binaryPath: string | null = effectiveExplicitBin;
   let version: string | null = null;
   let installation: Record<string, unknown> | null = null;
   let subscription: Pick<CliModelsProbeResult, 'subscriptionType' | 'subscriptionExpiresAt' | 'accountUsage'> = {};
@@ -157,7 +178,7 @@ export async function probeOarCliModels(
   // non-agy CLIs whose executable is already on PATH, cutting serial probe latency.
   const preResolvedAuthBinary =
     !binaryPath && req.cliId !== 'cli-antigravity' && !skipAuthProbe && !req.signal?.aborted
-      ? (internalOpts?.candidate?.trim() || lookupBinaryOnPath(shortId, sanitizedEnv, platform) || null)
+      ? (internalOpts?.candidate?.trim() || resolveCodingCliBinaryPath(shortId, poolSourceEnv, platform) || null)
       : null;
   let earlyAuthCtrl: AbortController | null = null;
   let earlyAuthPromise: Promise<CliModelsProbeResult['authState']> | null = null;
@@ -221,7 +242,7 @@ export async function probeOarCliModels(
         };
       }
     } else {
-      const fallbackPath = lookupBinaryOnPath(shortId, sanitizedEnv, platform);
+      const fallbackPath = resolveCodingCliBinaryPath(shortId, poolSourceEnv, platform);
       if (fallbackPath) {
         binaryPath = fallbackPath;
         installation = { kind: 'available', via: 'executable', command: shim?.command ?? fallbackPath };
@@ -364,8 +385,15 @@ export async function probeOarCliModels(
     // Let the official read-only command fill that gap just like a missing menu.
     if (result?.kind === 'ok' && (shortId !== 'agy' || models.length > 0)) {
       const defaultEntry = models.find((m) => m.isDefault);
-      const authState: CliModelsProbeResult['authState'] =
-        await withUsage(authProbePromise ? await authProbePromise : 'authenticated');
+      const probedAuth = authProbePromise ? await authProbePromise : 'authenticated';
+      // Pi's RPC `get_available_models` only returns models for providers with configured
+      // credentials, so a non-empty live list proves readiness even if the parallel
+      // `--list-models` probe timed out (`unknown`).
+      const resolvedAuth: CliModelsProbeResult['authState'] =
+        shortId === 'pi' && models.length > 0 && probedAuth === 'unknown'
+          ? 'authenticated'
+          : probedAuth;
+      const authState: CliModelsProbeResult['authState'] = await withUsage(resolvedAuth);
       if (req.cliId === 'cli-antigravity' && authState === 'authenticated' && binaryPath && models.length > 0) {
         writeSharedShortCliProbeCache({
           cliId: req.cliId,
