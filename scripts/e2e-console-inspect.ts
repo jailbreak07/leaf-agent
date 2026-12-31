@@ -329,12 +329,13 @@ export async function runConsoleInspection(opts: ConsoleInspectOptions): Promise
 export async function runFastBrowserSmoke(opts: {
   baseUrl: string;
   repoRoot?: string;
+  env?: NodeJS.ProcessEnv;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   onRegisterBrowser?: (browser: any) => void;
 }): Promise<{ ok: boolean; durationMs: number; detail: string; probes: ProbeResult[]; chromiumVersion: string }> {
   assertNotProdResource({ baseUrl: opts.baseUrl });
   const t0 = Date.now();
-  const launched = await launchLocalChromium({ headless: true, repoRoot: opts.repoRoot ?? REPO_ROOT });
+  const launched = await launchLocalChromium({ headless: true, repoRoot: opts.repoRoot ?? REPO_ROOT, env: opts.env });
   opts.onRegisterBrowser?.(launched.browser);
   const chromiumVersion = typeof launched.browser.version === 'function' ? launched.browser.version() : 'unknown';
   try {

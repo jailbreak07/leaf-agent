@@ -243,7 +243,7 @@ async function evaluateWorkbenchGeometry(page: any, issueId: string) {
       }
     }
 
-    const header = document.querySelector('[data-issue-sticky-header]');
+    const header = document.querySelector('[data-workspace-header], [data-issue-sticky-header]');
     const detail = document.querySelector(`[data-issue-detail-pane="${targetIssueId}"]`);
     const headerIdBtn = header?.querySelector(`[data-issue-header-id="${targetIssueId}"]`) as HTMLElement | null;
     const moreBtn = header?.querySelector('[data-issue-more-trigger]') as HTMLElement | null;
@@ -456,32 +456,41 @@ export async function runConsoleVideoFlow(opts: VideoFlowOptions): Promise<Video
         });
       }
 
-      // Beat 2: Issue 4-Pane Layout & Sticky Header + Docked Chat Tabs
+      // Beat 2: Issue Workspace Layout & Sticky Header + Artifact Tab + Docked Chat Tabs
       {
         const beatStart = Date.now();
         const beatStartedAt = new Date().toISOString();
+        await page.locator(`[data-inbox-item="${targetIssueId}"]`).first().click();
+        await page.locator(`[data-issue-detail-pane="${targetIssueId}"]`).waitFor({ state: 'visible', timeout: 8_000 });
+        await page.waitForTimeout(120);
+
+        const issueGeom = await evaluateWorkbenchGeometry(page, targetIssueId);
+        assert.equal(issueGeom.layout, 'workspace', `Beat 2 (issue): expected workspace layout, got "${issueGeom.layout}"`);
+        assert.ok(issueGeom.scrollWidth <= issueGeom.clientWidth + 1, `Beat 2 (issue): horizontal overflow ${issueGeom.scrollWidth} > ${issueGeom.clientWidth}`);
+        assert.equal(issueGeom.paneBoundsViolations.length, 0, `Beat 2 (issue): pane bounds violations: ${JSON.stringify(issueGeom.paneBoundsViolations)}`);
+        assert.equal(issueGeom.issueHeader.present, true, 'Beat 2: expected workspace/issue sticky header with issue id & menu controls');
+        assert.equal(issueGeom.issueHeader.clipped, false, 'Beat 2: IssueHeaderBar controls overlapped or clipped');
+        assert.equal(issueGeom.issueHeader.titlePresent, true, 'Beat 2: expected visible [data-issue-title]');
+        assert.equal(issueGeom.issueHeader.statusPresent, true, 'Beat 2: expected visible [data-issue-status-badge]');
+
         await openIssueArtifactPane(page, targetIssueId);
         await page.waitForTimeout(150);
 
         const geom = await evaluateWorkbenchGeometry(page, targetIssueId);
-        assert.equal(geom.layout, 'four_pane', `Beat 2: expected four_pane layout, got "${geom.layout}"`);
+        assert.equal(geom.layout, 'workspace', `Beat 2: expected workspace layout, got "${geom.layout}"`);
         assert.ok(geom.scrollWidth <= geom.clientWidth + 1, `Beat 2: horizontal overflow ${geom.scrollWidth} > ${geom.clientWidth}`);
         assert.equal(geom.paneBoundsViolations.length, 0, `Beat 2: pane bounds violations: ${JSON.stringify(geom.paneBoundsViolations)}`);
-        assert.equal(geom.issueHeader.present, true, 'Beat 2: expected [data-issue-sticky-header] with issue id & menu controls');
-        assert.equal(geom.issueHeader.clipped, false, 'Beat 2: IssueHeaderBar controls overlapped or clipped');
-        assert.equal(geom.issueHeader.titlePresent, true, 'Beat 2: expected visible [data-issue-title]');
-        assert.equal(geom.issueHeader.statusPresent, true, 'Beat 2: expected visible [data-issue-status-badge]');
         assert.equal(geom.chatTabInfo.present, true, 'Beat 2: expected [data-chat-tab="issue"] in docked chat header');
         assert.equal(geom.chatTabInfo.hasMainTab, true, 'Beat 2: expected [data-chat-tab="main"] in docked chat header');
         assert.ok(geom.chatTabInfo.title.includes(targetIssueId), `Beat 2: expected issue chat tab title to include ${targetIssueId}, got "${geom.chatTabInfo.title}"`);
         assert.equal(geom.chatTabInfo.clipped, false, `Beat 2: [data-chat-tab="issue"] text clipped: ${JSON.stringify(geom.chatTabInfo)}`);
-        assertZeroRuntimeErrors('Beat 2 (Issue 4-Pane Header)');
+        assertZeroRuntimeErrors('Beat 2 (Issue Workspace Header)');
 
         const shotPath = path.join(outDir, '02-issue-4pane-header.png');
         await page.screenshot({ path: shotPath, animations: 'disabled' });
         screenshots.push(shotPath);
         if (opts.dwellMs > 0) await page.waitForTimeout(opts.dwellMs);
-        assertZeroRuntimeErrors('Beat 2 (Issue 4-Pane Header post-dwell)');
+        assertZeroRuntimeErrors('Beat 2 (Issue Workspace Header post-dwell)');
 
         beats.push({
           id: 'beat-2-issue-4pane-header',
@@ -490,7 +499,7 @@ export async function runConsoleVideoFlow(opts: VideoFlowOptions): Promise<Video
           durationMs: Date.now() - beatStart,
           dwellMs: opts.dwellMs,
           screenshot: shotPath,
-          assertions: { issueId: targetIssueId, layout: geom.layout, issueHeader: geom.issueHeader, chatTabInfo: geom.chatTabInfo },
+          assertions: { issueId: targetIssueId, layout: geom.layout, issueHeader: issueGeom.issueHeader, chatTabInfo: geom.chatTabInfo },
         });
       }
 

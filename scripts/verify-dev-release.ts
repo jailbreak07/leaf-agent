@@ -1126,6 +1126,7 @@ async function runEphemeralGatewayHttpSmoke(opts: {
   noBrowserE2e?: boolean;
   requireBrowserE2e?: boolean;
   explicitUiE2e?: boolean;
+  playwrightEnv?: NodeJS.ProcessEnv;
   onRegisterGateway?: (gw: { close: () => Promise<void> } | null) => void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   onRegisterBrowser?: (browser: any) => void;
@@ -1227,7 +1228,7 @@ async function runEphemeralGatewayHttpSmoke(opts: {
         return { skipped: true, detail: 'skipped (no built Console /assets bundle in releaseDir)' };
       }
       const pwRoot = resolvePlaywrightLookupRoot(opts.releaseDir);
-      const avail = isLocalChromiumAvailable({ repoRoot: pwRoot });
+      const avail = isLocalChromiumAvailable({ repoRoot: pwRoot, env: opts.playwrightEnv });
       const effectiveRequireBrowserE2e =
         Boolean(opts.requireBrowserE2e) || (Boolean(consoleDistDir) && hasAssetsDir && avail.available);
       if (!avail.available) {
@@ -1239,6 +1240,7 @@ async function runEphemeralGatewayHttpSmoke(opts: {
       const smoke = await runFastBrowserSmoke({
         baseUrl: addr.url,
         repoRoot: pwRoot,
+        env: opts.playwrightEnv,
         onRegisterBrowser: opts.onRegisterBrowser,
       });
       if (!smoke.ok) {
@@ -1379,6 +1381,19 @@ export async function runVerifyDevRelease(opts: VerifyDevOptions): Promise<Verif
 
   const parsedFileEnv = parseDotEnvFile(opts.prodEnvFile);
   const mergedProdEnv: NodeJS.ProcessEnv = parsedFileEnv ? { ...parsedFileEnv } : { ...process.env };
+  const playwrightEnv: NodeJS.ProcessEnv = { ...process.env };
+  if (parsedFileEnv) {
+    for (const key of [
+      'PLAYWRIGHT_BROWSERS_PATH',
+      'PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH',
+      'PLAYWRIGHT_MODULE',
+      'LEAF_WORK_DIR',
+    ] as const) {
+      if (!playwrightEnv[key]?.trim() && parsedFileEnv[key]?.trim()) {
+        playwrightEnv[key] = parsedFileEnv[key]!.trim();
+      }
+    }
+  }
   const explicitEnvSettingsPath = mergedProdEnv.LEAF_SETTINGS_PATH?.trim()
     ? path.resolve(mergedProdEnv.LEAF_SETTINGS_PATH.trim())
     : null;
@@ -1506,6 +1521,7 @@ export async function runVerifyDevRelease(opts: VerifyDevOptions): Promise<Verif
                 noBrowserE2e: opts.noBrowserE2e,
                 requireBrowserE2e: opts.requireBrowserE2e,
                 explicitUiE2e: opts.explicitUiE2e,
+                playwrightEnv,
                 onRegisterGateway: (gw) => { activeGateway = gw; },
                 onRegisterBrowser: (b) => { activeBrowser = b; },
               });

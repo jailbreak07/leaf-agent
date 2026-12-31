@@ -67,7 +67,7 @@ jobs:
               - 'packages/platform/src/desktop-contracts/**'
               - 'packages/platform/src/provider-descriptors{.ts,/**}'
               - 'packages/platform/src/artifact-base-css.ts'
-              - 'packages/platform/src/artifact-bridge.ts'
+              - 'packages/platform/src/artifact-bridge{.ts,/**}'
               - 'packages/platform/src/artifact-draft.ts'
               - 'packages/platform/src/model-effort.ts'
               - 'packages/platform/src/onboarding-concurrency.ts'

@@ -8,6 +8,7 @@ import {
   assertRuntimeResource,
   isProductionResourcePath,
   scrubLiveLeafEnv,
+  upsertProviderKeyInFile,
 } from '../../../../packages/platform/src/index.ts';
 import { REPO_ROOT, resolveConsoleDistDirDetailed } from '../../../../scripts/lib/playwright-resolver.ts';
 import type { EphemeralKernelMutator, EphemeralStack } from './types.ts';
@@ -395,6 +396,13 @@ export async function startEphemeralFullStack(opts: {
     `${JSON.stringify({ rootModel: defaultModel, workspaceDir, onboardingCompleted: true }, null, 2)}\n`,
     'utf8',
   );
+  if (opts.mode === 'seed') {
+    upsertProviderKeyInFile(
+      providerKeysPath,
+      { provider: 'gemini', apiKey: ['test', 'seed', 'gemini', 'key', '0001'].join('-') },
+      { setActive: true },
+    );
+  }
 
   const isolatedEnv: NodeJS.ProcessEnv = {
     ...scrubbedEnv,

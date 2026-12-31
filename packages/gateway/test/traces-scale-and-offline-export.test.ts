@@ -14,6 +14,7 @@ import {
   openKernelDb,
   writeTraceBlobAtomic,
 } from '../../kernel/src/index.ts';
+import { estimateTokens } from '../../platform/src/index.ts';
 import {
   DEFAULT_RECENT_TRACE_ACTOR_LIMIT,
   DEFAULT_TRACE_TURN_LIMIT,
@@ -2276,8 +2277,13 @@ describe('Traces index query plans, bounded actor directories, and export backpr
     const baseTs = 1_760_600_000_000;
     const memoryBlock = `<memory>\n${'m'.repeat(4000)}\n</memory>`;
     const fullSystemPrompt = `System rules header.\n\n${memoryBlock}\n\nSystem rules footer with end.`;
+    const pureSystemPrompt = fullSystemPrompt.replace(memoryBlock, '');
+    const expectedSystemTokens = estimateTokens(pureSystemPrompt);
+    const expectedMemoryTokens = estimateTokens(memoryBlock);
+    const expectedInheritedTokens = expectedSystemTokens + expectedMemoryTokens;
     assert.equal(fullSystemPrompt.length, 4072);
     assert.equal(memoryBlock.length, 4019);
+    assert.equal(pureSystemPrompt.length, 53);
 
     const stack = await startGatewayStack({
       prefix: 'leaf-traces-resume-multi-',
@@ -2307,8 +2313,8 @@ describe('Traces index query plans, bounded actor directories, and export backpr
             steps: [],
             response: 'anchor ok',
             sizes: {
-              system: { chars: 53, estimatedTokens: 14 },
-              memory: { chars: 4019, estimatedTokens: 1005 },
+              system: { chars: pureSystemPrompt.length, estimatedTokens: expectedSystemTokens },
+              memory: { chars: memoryBlock.length, estimatedTokens: expectedMemoryTokens },
               handoff: { chars: 0, estimatedTokens: 0 },
               world: { chars: 0, estimatedTokens: 0 },
               embed: { chars: 0, estimatedTokens: 0 },
@@ -2421,8 +2427,8 @@ describe('Traces index query plans, bounded actor directories, and export backpr
     assert.equal(resumeRes.status, 200);
     const resumeTurn = await resumeRes.json() as TraceTurn;
     assert.deepEqual(resumeTurn.manifest.requests[0]!.inheritedSizes, {
-      system: { chars: 53, estimatedTokens: 14 },
-      memory: { chars: 4019, estimatedTokens: 1005 },
+      system: { chars: pureSystemPrompt.length, estimatedTokens: expectedSystemTokens },
+      memory: { chars: memoryBlock.length, estimatedTokens: expectedMemoryTokens },
     });
 
     // 2. /traces UI renders 1019 inherited tokens (NOT 2023) on CLI resume AND scopes multi-request cards/steps
@@ -2459,9 +2465,9 @@ describe('Traces index query plans, bounded actor directories, and export backpr
     resumeBtn!.click();
     await waitForCondition(() => vmRun.byId.get('detail')!.innerHTML.includes('另沿用会话首轮前缀'));
     const resumeDetail = vmRun.byId.get('detail')!.innerHTML;
-    assert.match(resumeDetail, /沿用首轮 53 字符 · 14 tokens/);
-    assert.match(resumeDetail, /沿用首轮 4019 字符 · 1005 tokens/);
-    assert.match(resumeDetail, /另沿用会话首轮前缀 1019 tokens/);
+    assert.ok(resumeDetail.includes(`沿用首轮 53 字符 · ${expectedSystemTokens} tokens`));
+    assert.ok(resumeDetail.includes(`沿用首轮 4019 字符 · ${expectedMemoryTokens} tokens`));
+    assert.ok(resumeDetail.includes(`另沿用会话首轮前缀 ${expectedInheritedTokens} tokens`));
   });
 
   it('normalizes duplicate turn: prefixes and live: keys while keeping the actor sidebar intact for settled, older, and in-flight turns', async (t) => {

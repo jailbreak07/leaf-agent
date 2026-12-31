@@ -308,14 +308,20 @@ export async function runL3UxGeometrySuite(browser, baseUrl) {
 		await tab("issue").click();
 	});
 
-	await step("Returning to the board reveals the first card and latest chat without losing main history", async () => {
+	await step("Returning to the board preserves column scroll and reveals latest chat without losing main history", async () => {
 		// Use a short viewport so the seeded doing column and conversation both scroll.
 		await page.setViewportSize({ width: 1440, height: 360 });
 		await page.goto(`${baseUrl}/board`);
 		const doing = page.locator("[data-kanban-column=doing] .scroll-stable");
 		await doing.locator("[data-kanban-card]").first().waitFor();
-		await doing.evaluate(el => { el.scrollTop = 90; });
-		assert.ok(await doing.evaluate(el => el.scrollTop > 0));
+		await doing.evaluate(async (el) => {
+			await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+			const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+			el.scrollTop = Math.min(60, maxTop);
+			el.dispatchEvent(new Event("scroll"));
+		});
+		const savedTop = await doing.evaluate(el => el.scrollTop);
+		assert.ok(savedTop > 0);
 		await page.locator("[data-inbox-main-chat]").click();
 		const messages = page.locator("[data-message-list] .scroll-stable");
 		await messages.locator("[data-message-id]").first().waitFor();
@@ -324,8 +330,7 @@ export async function runL3UxGeometrySuite(browser, baseUrl) {
 		await page.locator("[data-jump-latest]").waitFor();
 		await page.locator("[data-rail-kanban]").click();
 		await doing.locator("[data-kanban-card]").first().waitFor();
-		assert.ok(await doing.evaluate(el => el.scrollTop === 0 &&
-			el.querySelector("[data-kanban-card-shell]").getBoundingClientRect().top >= el.getBoundingClientRect().top));
+		assert.equal(await doing.evaluate(el => el.scrollTop), savedTop);
 		await messages.locator("[data-message-id]").first().waitFor();
 		await page.waitForFunction(() => {
 			const el = document.querySelector("[data-message-list] .scroll-stable");

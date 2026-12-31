@@ -106,9 +106,21 @@ describe('playwright-resolver isolated HOME fallback discovery', () => {
     assert.equal(fromPasswd.browsersPath, passwdCache);
     assert.equal(fromPasswd.executablePath, passwdBin);
 
-    // 3. Workspace cache derived from LEAF_DELIVERABLES_DIR wins over passwdHome fallback.
+    // 3. Workspace cache derived from LEAF_WORK_DIR or LEAF_DELIVERABLES_DIR wins over passwdHome fallback.
     const wsCache = path.join(workspaceRoot, '.cache', 'ms-playwright');
     const wsBin = createFakeChromiumCache(wsCache);
+    assert.ok(
+      discoverWorkspaceBrowserCacheDirs(emptyRepo, { ...baseEnv, LEAF_WORK_DIR: workspaceRoot }).includes(wsCache),
+    );
+    const fromWorkDir = resolveChromiumExecutable({
+      repoRoot: emptyRepo,
+      env: { ...baseEnv, LEAF_WORK_DIR: workspaceRoot },
+      passwdHome,
+      fallbackCacheDirs: [sharedFallback],
+    });
+    assert.equal(fromWorkDir.browsersPath, wsCache);
+    assert.equal(fromWorkDir.executablePath, wsBin);
+
     assert.ok(
       discoverWorkspaceBrowserCacheDirs(emptyRepo, { ...baseEnv, LEAF_DELIVERABLES_DIR: deliverablesDir }).includes(wsCache),
     );

@@ -804,10 +804,15 @@ export async function runProbeJ(ctx: ProbeContext): Promise<ProbeResult> {
       settings?: Record<string, unknown>;
     };
     const availModels = (initJson.models ?? []).filter((m): m is string => typeof m === 'string' && Boolean(m.trim()));
+    if (ctx.mode === 'seed' && availModels.length > 0) {
+      // Avoid outbound provider catalog fetches against fake seeded keys in offline seed mode.
+      await page.route('**/api/settings/provider-models', (route: { fulfill: (r: { status: number; contentType: string; body: string }) => Promise<void> }) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, models: availModels }) }),
+      );
+    }
     const initSettings = initJson.settings ?? {};
     origModel = typeof initSettings['model.root'] === 'string' && initSettings['model.root'] ? initSettings['model.root'] : (availModels[0] ?? 'gemini-2.5-pro');
     origEffort = typeof initSettings.reasoningEffort === 'string' && initSettings.reasoningEffort ? initSettings.reasoningEffort : 'medium';
-    const targetModel = availModels.find((m) => m !== origModel) ?? origModel;
     const targetEffort = origEffort === 'high' ? 'low' : 'high';
 
     // (J1) Navigate to Settings via rail footer [data-rail-settings], change model + thinking effort, save & reload
@@ -819,11 +824,18 @@ export async function runProbeJ(ctx: ProbeContext): Promise<ProbeResult> {
     await page.waitForFunction(
       () => {
         const el = document.querySelector<HTMLSelectElement>('[data-setting-select="model.root"]');
-        return Boolean(el && !el.disabled && el.options.length > 1);
+        if (!el || el.disabled) return false;
+        const realOptions = [...el.options].filter((o) => o.value && o.value !== '__custom__' && o.value !== '__leaf_custom_model__');
+        return realOptions.length >= 2;
       },
       null,
       { timeout: 6_000 },
     );
+    const selectState = await page.locator('[data-setting-select="model.root"]').evaluate((el: HTMLSelectElement) => ({
+      current: el.value,
+      options: [...el.options].map((o) => o.value).filter((v) => Boolean(v) && v !== '__custom__' && v !== '__leaf_custom_model__'),
+    }));
+    const targetModel = selectState.options.find((v) => v !== selectState.current) ?? availModels.find((m) => m !== origModel) ?? origModel;
     await page.locator('[data-setting-select="model.root"]').selectOption(targetModel);
     await page.locator(`[data-thinking-option="${targetEffort}"]`).click();
     await page.locator('[data-settings-save]').click();

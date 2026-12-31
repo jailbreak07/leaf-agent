@@ -394,6 +394,10 @@ export class KernelServer {
     return this.embeddingIndexer.trigger();
   }
 
+  getBackgroundErrorCounts(): Record<string, number> {
+    return this.backgroundErrors.getCounts();
+  }
+
   private recordBackgroundError(source: string, err: unknown, extra?: Record<string, unknown>): void {
     this.backgroundErrors.record(source, err, extra);
   }

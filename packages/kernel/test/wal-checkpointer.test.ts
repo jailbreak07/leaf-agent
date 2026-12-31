@@ -371,7 +371,6 @@ describe('WalCheckpointer adaptive WAL truncation', { concurrency: true }, () =>
       // Burst 30 concurrent writes through GroupCommitQueue without calling cp.notifyWrite() manually.
       const payload = 'w'.repeat(4096);
       const now = Date.now();
-      const wakeStart = Date.now();
       await Promise.all(
         Array.from({ length: 30 }, (_, i) =>
           queue.enqueue((kdb) => {
@@ -391,6 +390,7 @@ describe('WalCheckpointer adaptive WAL truncation', { concurrency: true }, () =>
       );
       assert.ok(walSizeBytes(dbPath) > 64 * 1024, 'expected burst writes to grow WAL above truncate threshold');
 
+      const wakeStart = Date.now();
       await clock.wake();
       const resumed = await waitFor(
         () =>
