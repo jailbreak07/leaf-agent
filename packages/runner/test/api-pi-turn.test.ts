@@ -426,8 +426,15 @@ it('rotates the root session after ctx compact --keep with durable pins, reports
   assert.equal(texts[6]!.match(/test rotate/g)?.length, 1);
   const hints = texts.map(text => Array.from(text.matchAll(/<sys kind="compact_hint" level="(\d+%)"/g), m => m[1]));
   assert.deepEqual(hints, [[], ['65%'], ['65%', '80%'], ['65%', '80%', '90%'], ['65%', '80%', '90%'], [], ['65%']]);
-  const delivered = db.raw.prepare("SELECT ref_id, coalesce(payload ->> 'text', payload ->> 'body') text FROM inbox WHERE target_actor_id='user' AND sender_id='root' ORDER BY seq").all();
-  assert.deepEqual(delivered.map(r => [r.ref_id, r.text]), [[null, 'delivered'], ['I1', 'annotated']]);
+  const delivered = db.raw.prepare(
+    "SELECT ref_id, coalesce(payload ->> 'text', payload ->> 'body') text, payload ->> 'fallback' fallback FROM inbox WHERE target_actor_id='user' AND sender_id='root' ORDER BY seq",
+  ).all();
+  assert.deepEqual(delivered.map(r => [r.ref_id, r.text, r.fallback]), [
+    [null, 'delivered', null],
+    ['I1', 'annotated', null],
+    [null, 'done 4', 'api_root_plaintext_reply'],
+    [null, 'done 7', 'api_root_plaintext_reply'],
+  ]);
   const receipt = db.raw.prepare("SELECT id,turn_id,meta ->> 'compactTurnId' tid,meta ->> 'compactLeaseEpoch' epoch FROM messages_meta WHERE kind='compact'").get();
   assert.ok(receipt?.turn_id && receipt.tid === receipt.turn_id && Number(receipt.epoch) > 0);
   const active = db.raw.prepare("SELECT entry_id FROM view_entries WHERE active=1 AND entry_kind IN ('compact','note') ORDER BY entry_kind").all();
