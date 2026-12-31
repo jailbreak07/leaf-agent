@@ -135,7 +135,7 @@ export function providerWireResult(api: PiApiName, body: string) {
     const delta = record(event.delta);
     if (api === 'anthropic-messages') {
       const reason = delta.stop_reason ?? event.stop_reason;
-      if (typeof reason === 'string') stopReason = reason;
+      if (typeof reason === 'string' && reason) stopReason = reason;
       if (typeof delta.text === 'string') text += delta.text;
       const index = 'anthropic-' + count(event.index);
       if (typeof delta.partial_json === 'string') addTool(index, null, null, delta.partial_json);
@@ -149,7 +149,7 @@ export function providerWireResult(api: PiApiName, body: string) {
       const choice = Array.isArray(event.choices) ? record(event.choices[0]) : {};
       const message = record(choice.delta ?? choice.message);
       if (typeof message.content === 'string') text += message.content;
-      if (typeof choice.finish_reason === 'string') stopReason = choice.finish_reason;
+      if (typeof choice.finish_reason === 'string' && choice.finish_reason) stopReason = choice.finish_reason;
       const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
       for (const [i, value] of calls.entries()) {
         const c = record(value), fn = record(c.function);

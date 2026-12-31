@@ -4,7 +4,7 @@ import path from 'node:path';
 import { it, type TestContext } from 'node:test';
 import { startBundledPiExecd } from '../src/bundled-pi-execd.ts';
 import { createControlledPiSocketDir } from '../src/api-pi-turn.ts';
-import { getPosixSunPathMaxBytes } from '../../platform/src/index.ts';
+import { RELEASE_CANARY_ACTOR_ID, getPosixSunPathMaxBytes } from '../../platform/src/index.ts';
 import { PiAiModelProvider } from '../src/pi-core/provider.ts';
 import { runTurnLoop } from '../src/runner-loop.ts';
 import { createTestKernel } from './helpers/kernel.ts';
@@ -148,4 +148,258 @@ it('delivers a single terminal URL rejection without contacting the blocked endp
   assert.equal(replies().length, 1);
   assert.match(String(replies()[0]), /SSRF.*400/);
   assert.equal(db.raw.prepare("SELECT COUNT(*) n FROM inbox WHERE target_actor_id='root' AND drained_at IS NULL").get()?.n, 0);
+});
+
+it('settles bundled Pi output-length truncation as output_truncated for worker and root without forwarding partial replies', async t => {
+  const kernel = await createTestKernel('pi-trunc-');
+  const { dir, workDir, dbPath, tracesDir, sockPath: socketPath, client, db } = kernel;
+  t.after(kernel.cleanup);
+  const env = makeIsolatedEnv(dir, {
+    LEAF_MODE: 'local', LEAF_KERNEL_SOCK: socketPath, LEAF_BWRAP_BIN: path.join(dir, 'missing-bwrap'),
+  });
+  const settingsPath = path.join(dir, 'settings.json');
+  await fs.writeFile(settingsPath, JSON.stringify({
+    onboardingCompleted: true, rootRuntime: 'api', 'desktop.imports': { codingCliIds: [] },
+  }));
+  const execd = await startBundledPiExecd({ dataDir: dir, dbPath, socketPath, env });
+  t.after(() => execd.close());
+
+  await client.request({ op: 'actor.upsert', actor: { id: 'root', name: 'root', kind: 'root',
+    workDir, model: 'api:custom/sample', status: 'idle' } });
+  await client.request({ op: 'actor.upsert', actor: { id: 'worker-trunc', name: 'worker-trunc', kind: 'worker',
+    parentId: 'root', workDir, model: 'api:custom/sample', status: 'idle' } });
+  await client.request({ op: 'actor.upsert', actor: { id: 'worker-recover', name: 'worker-recover', kind: 'worker',
+    parentId: 'root', workDir, model: 'api:custom/sample', status: 'idle' } });
+
+  const makeStreamProvider = (
+    text: string,
+    finishReason: 'length' | 'stop',
+    seenBodies?: string[],
+  ) => new PiAiModelProvider({
+    kind: 'custom', api: 'openai-completions', apiKey: 'fixture-token', env, retry: false,
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    fetchImpl: async (_url, init) => {
+      if (seenBodies) seenBodies.push(String(init?.body ?? ''));
+      const chunk1 = { id: 'chat', model: 'sample', choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }] };
+      const chunk2 = { id: 'chat', model: 'sample', choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
+        usage: { prompt_tokens: 12, completion_tokens: 6 } };
+      return new Response(
+        'data: ' + JSON.stringify(chunk1) + '\n\ndata: ' + JSON.stringify(chunk2) + '\n\ndata: [DONE]\n\n',
+        { headers: { 'content-type': 'text/event-stream' } },
+      );
+    },
+  });
+
+  const runPiTurn = (actorId: string, sessionId: string, provider: PiAiModelProvider) => runTurnLoop({
+    dbPath, tracesDir, socketPath, settingsPath, actorId, sessionId, env, provider, existingClient: client,
+    getBundledPiExecutor: async () => execd.client, timeoutMs: 30000,
+    retryMaxAttempts: 3, retryBackoffMs: [100, 200, 300],
+  });
+
+  // 1. Worker -> parent: Attempt 1 truncates -> failed/output_truncated, inbox preserved, no parent message
+  const workerMsg = (await client.request({ op: 'inbox.post', message: { targetActorId: 'worker-trunc',
+    senderId: 'root', kind: 'message', payload: { text: 'Return three cities as JSON' } } })) as { inboxSeq: number };
+  const w1 = await runPiTurn('worker-trunc', 'w-trunc-1', makeStreamProvider('["Tokyo", "Par', 'length'));
+  assert.equal(w1.status, 'failed');
+  assert.equal(w1.reason, 'output_truncated');
+  assert.equal(w1.finalReplyText, undefined);
+  assert.equal(w1.stepsCompleted, 0);
+  assert.deepEqual(w1.drainedInboxSeqs, []);
+  assert.equal(w1.retryAttempt, 1);
+  assert.equal(w1.retryExhausted, false);
+  assert.ok((w1.retryAfterMs ?? 0) > 0);
+  assert.equal(w1.externalSessionId, undefined);
+
+  const workerAttempt1 = db.raw.prepare(
+    "SELECT status, failure_reason, consecutive_same_error FROM turn_attempts WHERE actor_id = 'worker-trunc' ORDER BY lease_epoch DESC LIMIT 1",
+  ).get() as { status: string; failure_reason: string | null; consecutive_same_error: number };
+  assert.equal(workerAttempt1.status, 'failed');
+  assert.equal(workerAttempt1.failure_reason, 'output_truncated');
+  assert.equal(workerAttempt1.consecutive_same_error, 1);
+
+  const workerInbox1 = db.raw.prepare(
+    "SELECT drained_at FROM inbox WHERE target_actor_id = 'worker-trunc' AND seq = ?",
+  ).get(workerMsg.inboxSeq) as { drained_at: number | null };
+  assert.equal(workerInbox1.drained_at, null);
+
+  const parentInboxAfterW1 = db.raw.prepare(
+    "SELECT kind, payload FROM inbox WHERE target_actor_id = 'root' AND sender_id = 'worker-trunc'",
+  ).all() as Array<{ kind: string; payload: string }>;
+  assert.equal(parentInboxAfterW1.length, 0);
+
+  const workerMetaRow1 = db.raw.prepare(
+    "SELECT summary, meta FROM messages_meta WHERE actor_id = 'worker-trunc' AND role = 'assistant' ORDER BY rowid DESC LIMIT 1",
+  ).get() as { summary: string; meta: string };
+  const workerMeta1 = JSON.parse(workerMetaRow1.meta) as Record<string, unknown>;
+  assert.equal(workerMetaRow1.summary, '["Tokyo", "Par');
+  assert.equal(workerMeta1.stopReason, 'length');
+  assert.equal(workerMeta1.outputTruncated, true);
+  assert.equal(workerMeta1.failed, true);
+  assert.equal(workerMeta1.errorCode, 'output_truncated');
+  assert.equal(workerMeta1.sessionInvalidated, true);
+
+  assert.equal(
+    (db.raw.prepare("SELECT COUNT(*) n FROM view_entries WHERE actor_id = 'worker-trunc' AND active = 1").get() as { n: number }).n,
+    0,
+  );
+  const workerOutcome1 = db.raw.prepare(
+    "SELECT outcome_class, failure_kind FROM release_turn_outcomes WHERE actor_id = 'worker-trunc' ORDER BY settled_at DESC LIMIT 1",
+  ).get() as { outcome_class: string; failure_kind: string | null };
+  assert.equal(workerOutcome1.outcome_class, 'local_fault');
+  assert.equal(workerOutcome1.failure_kind, 'output_truncated');
+
+  // 2. Worker -> parent: Attempt 2 repeats truncation -> circuit breaker trips, drains inbox, alerts parent (no normal message)
+  await client.request({ op: 'actor.resume', actorId: 'worker-trunc' });
+  const w2 = await runPiTurn('worker-trunc', 'w-trunc-2', makeStreamProvider('["Tokyo", "Par', 'length'));
+  assert.equal(w2.status, 'failed');
+  assert.equal(w2.reason, 'output_truncated');
+  assert.equal(w2.finalReplyText, undefined);
+  assert.equal(w2.retryAttempt, 2);
+  assert.equal(w2.retryExhausted, true);
+  assert.equal(w2.retryCircuitBreakerTripped, true);
+  assert.deepEqual(w2.drainedInboxSeqs, [workerMsg.inboxSeq]);
+
+  const workerAttempt2 = db.raw.prepare(
+    "SELECT status, failure_reason, consecutive_same_error FROM turn_attempts WHERE actor_id = 'worker-trunc' ORDER BY lease_epoch DESC LIMIT 1",
+  ).get() as { status: string; failure_reason: string | null; consecutive_same_error: number };
+  assert.equal(workerAttempt2.status, 'exhausted');
+  assert.equal(workerAttempt2.failure_reason, 'output_truncated');
+  assert.equal(workerAttempt2.consecutive_same_error, 2);
+
+  const parentInboxAfterW2 = db.raw.prepare(
+    "SELECT kind, payload FROM inbox WHERE target_actor_id = 'root' AND sender_id = 'worker-trunc' ORDER BY seq",
+  ).all() as Array<{ kind: string; payload: string }>;
+  assert.equal(parentInboxAfterW2.length, 1);
+  assert.equal(parentInboxAfterW2[0]!.kind, 'alert');
+  const parentAlert = JSON.parse(parentInboxAfterW2[0]!.payload) as Record<string, unknown>;
+  assert.equal(parentAlert.event, 'turn.retry_exhausted');
+  assert.equal(parentAlert.reason, 'output_truncated');
+  assert.equal(parentAlert.circuitBreakerTripped, true);
+  assert.equal(
+    (db.raw.prepare(
+      "SELECT COUNT(*) n FROM view_entries WHERE actor_id = 'worker-trunc' AND entry_kind = 'assistant' AND active = 1",
+    ).get() as { n: number }).n,
+    0,
+  );
+
+  // 3. Worker recovery on Attempt 2: fresh unpoisoned Pi session receives recovery notice and delivers clean JSON
+  const recMsg = (await client.request({ op: 'inbox.post', message: { targetActorId: 'worker-recover',
+    senderId: 'root', kind: 'message', payload: { text: 'Return three cities as JSON' } } })) as { inboxSeq: number };
+  const r1 = await runPiTurn('worker-recover', 'w-rec-1', makeStreamProvider('["Tokyo", "Par', 'length'));
+  assert.equal(r1.status, 'failed');
+  assert.equal(r1.reason, 'output_truncated');
+  assert.deepEqual(r1.drainedInboxSeqs, []);
+
+  await client.request({ op: 'actor.resume', actorId: 'worker-recover' });
+  const seenAttempt2Bodies: string[] = [];
+  const r2 = await runPiTurn(
+    'worker-recover',
+    'w-rec-2',
+    makeStreamProvider('["Tokyo", "Paris", "London"]', 'stop', seenAttempt2Bodies),
+  );
+  assert.equal(r2.status, 'completed');
+  assert.equal(r2.reason, undefined);
+  assert.equal(r2.finalReplyText, '["Tokyo", "Paris", "London"]');
+  assert.deepEqual(r2.drainedInboxSeqs, [recMsg.inboxSeq]);
+  assert.equal(seenAttempt2Bodies.length, 1);
+  assert.match(seenAttempt2Bodies[0]!, /output_truncated/);
+  assert.doesNotMatch(seenAttempt2Bodies[0]!, /\["Tokyo", "Par/);
+  const recoveredParentMsgs = (db.raw.prepare(
+    "SELECT kind, payload ->> 'text' text FROM inbox WHERE target_actor_id = 'root' AND sender_id = 'worker-recover'",
+  ).all() as Array<{ kind: string; text: string }>).map(r => ({ kind: r.kind, text: r.text }));
+  assert.deepEqual(recoveredParentMsgs, [{ kind: 'message', text: '["Tokyo", "Paris", "London"]' }]);
+
+  // 4. Root -> user: Attempt 1 fails without bogus zero_delivery_clean_exit; Attempt 2 alerts user; stop control completes
+  // Clear prior worker alerts from root inbox first so root only sees the owner prompt.
+  db.raw.prepare("UPDATE inbox SET drained_at = ? WHERE target_actor_id = 'root' AND drained_at IS NULL").run(Date.now());
+  const ownerMsg = (await client.request({ op: 'inbox.post', message: { targetActorId: 'root',
+    senderId: 'user', kind: 'message', payload: { text: 'Return three cities as JSON' } } })) as { inboxSeq: number };
+  const root1 = await runPiTurn('root', 'root-trunc-1', makeStreamProvider('["Tokyo", "Par', 'length'));
+  assert.equal(root1.status, 'failed');
+  assert.equal(root1.reason, 'output_truncated');
+  assert.equal(root1.finalReplyText, undefined);
+  assert.deepEqual(root1.drainedInboxSeqs, []);
+  assert.equal(root1.retryAttempt, 1);
+  assert.equal(root1.retryExhausted, false);
+
+  assert.equal(
+    (db.raw.prepare("SELECT COUNT(*) n FROM inbox WHERE target_actor_id = 'user'").get() as { n: number }).n,
+    0,
+  );
+  assert.equal(
+    (db.raw.prepare("SELECT COUNT(*) n FROM inbox WHERE target_actor_id = 'root' AND kind = 'delivery_hint'").get() as { n: number }).n,
+    0,
+  );
+  const rootMeta1 = JSON.parse((db.raw.prepare(
+    "SELECT meta FROM messages_meta WHERE actor_id = 'root' AND role = 'assistant' ORDER BY rowid DESC LIMIT 1",
+  ).get() as { meta: string }).meta) as Record<string, unknown>;
+  assert.equal(rootMeta1.stopReason, 'length');
+  assert.equal(rootMeta1.outputTruncated, true);
+  assert.equal(rootMeta1.failed, true);
+  assert.equal(rootMeta1.errorCode, 'output_truncated');
+  assert.equal(rootMeta1.zeroDeliveryGuard, undefined);
+
+  await client.request({ op: 'actor.resume', actorId: 'root' });
+  const root2 = await runPiTurn('root', 'root-trunc-2', makeStreamProvider('["Tokyo", "Par', 'length'));
+  assert.equal(root2.status, 'failed');
+  assert.equal(root2.reason, 'output_truncated');
+  assert.equal(root2.retryAttempt, 2);
+  assert.equal(root2.retryExhausted, true);
+  assert.equal(root2.retryCircuitBreakerTripped, true);
+  assert.deepEqual(root2.drainedInboxSeqs, [ownerMsg.inboxSeq]);
+
+  const userInboxAfterR2 = db.raw.prepare(
+    "SELECT kind, payload FROM inbox WHERE target_actor_id = 'user' ORDER BY seq",
+  ).all() as Array<{ kind: string; payload: string }>;
+  assert.equal(userInboxAfterR2.length, 1);
+  assert.equal(userInboxAfterR2[0]!.kind, 'alert');
+  const userAlert = JSON.parse(userInboxAfterR2[0]!.payload) as Record<string, unknown>;
+  assert.equal(userAlert.event, 'turn.retry_exhausted');
+  assert.equal(userAlert.reason, 'output_truncated');
+  assert.equal(userAlert.circuitBreakerTripped, true);
+  assert.match(String(userAlert.text ?? ''), /stopReason=length/);
+  assert.equal(
+    (db.raw.prepare("SELECT COUNT(*) n FROM inbox WHERE target_actor_id = 'root' AND kind = 'delivery_hint'").get() as { n: number }).n,
+    0,
+  );
+
+  // Control: stopReason='stop' completes and delivers cleanly to user
+  const ownerMsg2 = (await client.request({ op: 'inbox.post', message: { targetActorId: 'root',
+    senderId: 'user', kind: 'message', payload: { text: 'Retry: return three cities as JSON' } } })) as { inboxSeq: number };
+  const root3 = await runPiTurn('root', 'root-stop-3', makeStreamProvider('["Tokyo", "Paris", "London"]', 'stop'));
+  assert.equal(root3.status, 'completed');
+  assert.equal(root3.reason, undefined);
+  assert.equal(root3.finalReplyText, '["Tokyo", "Paris", "London"]');
+  assert.deepEqual(root3.drainedInboxSeqs, [ownerMsg2.inboxSeq]);
+  const rootMeta3 = JSON.parse((db.raw.prepare(
+    "SELECT meta FROM messages_meta WHERE actor_id = 'root' AND role = 'assistant' ORDER BY rowid DESC LIMIT 1",
+  ).get() as { meta: string }).meta) as Record<string, unknown>;
+  assert.equal(rootMeta3.stopReason, 'stop');
+  assert.equal(rootMeta3.outputTruncated, undefined);
+  assert.equal(rootMeta3.failed, undefined);
+  const userMsgsAfterR3 = (db.raw.prepare(
+    "SELECT kind, payload ->> 'text' text FROM inbox WHERE target_actor_id = 'user' AND kind = 'message' ORDER BY seq",
+  ).all() as Array<{ kind: string; text: string }>).map(r => ({ kind: r.kind, text: r.text }));
+  assert.deepEqual(userMsgsAfterR3, [{ kind: 'message', text: '["Tokyo", "Paris", "London"]' }]);
+
+  // 5. Canary handshake actor: stopReason='length' fails immediately without retry, alert, or parent fallback message
+  await client.request({ op: 'actor.upsert', actor: { id: RELEASE_CANARY_ACTOR_ID, name: 'canary', kind: 'worker',
+    parentId: 'root', workDir, model: 'api:custom/sample', status: 'idle' } });
+  const canaryMsg = (await client.request({ op: 'inbox.post', message: { targetActorId: RELEASE_CANARY_ACTOR_ID,
+    senderId: 'system', kind: 'message', payload: { text: 'Reply PONG' } } })) as { inboxSeq: number };
+  const canary = await runPiTurn(RELEASE_CANARY_ACTOR_ID, 'canary-trunc-1', makeStreamProvider('PO', 'length'));
+  assert.equal(canary.status, 'failed');
+  assert.equal(canary.reason, 'output_truncated');
+  assert.equal(canary.finalReplyText, undefined);
+  assert.equal(canary.retryAttempt, undefined);
+  assert.deepEqual(canary.drainedInboxSeqs, [canaryMsg.inboxSeq]);
+  const canaryAttempt = db.raw.prepare(
+    'SELECT status, failure_reason FROM turn_attempts WHERE actor_id = ? ORDER BY lease_epoch DESC LIMIT 1',
+  ).get(RELEASE_CANARY_ACTOR_ID) as { status: string; failure_reason: string | null };
+  assert.equal(canaryAttempt.status, 'failed');
+  assert.equal(canaryAttempt.failure_reason, 'output_truncated');
+  assert.equal(
+    (db.raw.prepare('SELECT COUNT(*) n FROM inbox WHERE sender_id = ?').get(RELEASE_CANARY_ACTOR_ID) as { n: number }).n,
+    0,
+  );
 });

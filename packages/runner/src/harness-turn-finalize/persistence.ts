@@ -46,8 +46,8 @@ export function prepareTurnRecords(
   const {
     execOutcome, toolCallDuringHandshake, accountFatal, sentSinceTurnStart, endedByCtxPost,
     effectiveTimedOut, effectiveInterrupted, interruptReason, label, effectiveDurationMs, replyText,
-    isFailoverAtCapacity, isQuotaOrRateLimit, apiRejection, isSlotAuthExpired, postTurnCompactId,
-    observedCompactChanged, selfCompactedInTurn, compactedInTurn,
+    isFailoverAtCapacity, isQuotaOrRateLimit, apiRejection, controlledStopReason, isOutputTruncated,
+    isSlotAuthExpired, postTurnCompactId, observedCompactChanged, selfCompactedInTurn, compactedInTurn,
   } = outcome;
   const {
     outboundInbox, isSlotAuthFailover, deterministicConfigRejection, reason, isFailedExit,
@@ -291,12 +291,14 @@ export function prepareTurnRecords(
       worldSnapshot: worldSnapshotMeta,
     });
     assistantMeta.workDir = actor.workDir || null;
+    if (controlledStopReason) assistantMeta.stopReason = controlledStopReason;
+    if (isOutputTruncated) assistantMeta.outputTruncated = true;
     if (input.timeoutSnapshot) assistantMeta.timeoutSnapshot = input.timeoutSnapshot;
     if (deterministicConfigRejection) {
       assistantMeta.nonRetryable = true;
       assistantMeta.configRejectionCode = deterministicConfigRejection.code;
     }
-    if (execOutcome.resumeSessionMismatched && !persistedSessionId) {
+    if ((execOutcome.resumeSessionMismatched || isOutputTruncated) && !persistedSessionId) {
       assistantMeta.sessionInvalidated = true;
     }
     if (usageOwnerSessionId) {
@@ -369,7 +371,7 @@ export function prepareTurnRecords(
         ...compactHintMetadata(scopeKey, compactBoundary),
       },
     });
-    if (!compactedInTurn && !willRetry && !isInboxInterruptPreempt) {
+    if (!compactedInTurn && !willRetry && !isInboxInterruptPreempt && !isOutputTruncated) {
       stepViewEntries.push({
         entryId: assistantId, entryKind: 'assistant', position: nextViewPos++, active: true, tokenCount, traceId,
       });

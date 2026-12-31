@@ -229,8 +229,9 @@ async function dispatch(opts: ControlledProviderProxyOptions, req: http.Incoming
         const usage = endpoint.usage(wireResult.usage);
         request.historyAndTools.options = { ...request.historyAndTools.options,
           status: response?.status ?? null, responseBody: body, usage };
-        const stopReason = wireResult.stopReason === 'length' || wireResult.stopReason === 'max_tokens'
-          ? 'length' : wireResult.toolCalls.length > 0 || /tool/i.test(wireResult.stopReason ?? '')
+        const rawStopReason = wireResult.stopReason?.trim().toLowerCase() ?? '';
+        const stopReason = rawStopReason === 'length' || rawStopReason === 'max_tokens' || rawStopReason === 'max_output_tokens'
+          ? 'length' : wireResult.toolCalls.length > 0 || /tool/i.test(rawStopReason)
             ? 'tool_calls' : 'stop';
         if (!failure && response?.ok && !signal.aborted) opts.onResult?.(stopReason, wireResult.text);
         opts.trace.apiResult(request, { text: wireResult.text, toolCalls: wireResult.toolCalls, usage, stopReason });

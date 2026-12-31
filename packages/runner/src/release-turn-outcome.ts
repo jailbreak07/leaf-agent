@@ -266,6 +266,9 @@ export function classifyReleaseTurnOutcome(
   }
 
   // Fail-closed default -> local_fault
+  if (effectiveKind === 'output_truncated' || input.reason?.trim() === 'output_truncated') {
+    return { outcomeClass: 'local_fault', failureKind: 'output_truncated' };
+  }
   if (effectiveKind === 'runtime_exited' || (typeof input.exitCode === 'number' && input.exitCode !== 0)) {
     return { outcomeClass: 'local_fault', failureKind: 'runtime_exited' };
   }

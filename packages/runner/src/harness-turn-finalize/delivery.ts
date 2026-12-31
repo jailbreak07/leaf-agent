@@ -51,7 +51,7 @@ export function planDelivery(
   const {
     execOutcome, toolCallDuringHandshake, effectiveToolCallsCount, accountFatal, sentSinceTurnStart,
     endedByCtxPost, effectiveTimedOut, effectiveInterrupted, label, replyText, isFailoverAtCapacity,
-    isQuotaOrRateLimit, isSlotAuthExpired, postTurnCompactId, observedCompactChanged,
+    isQuotaOrRateLimit, isOutputTruncated, isSlotAuthExpired, postTurnCompactId, observedCompactChanged,
     selfCompactedInTurn, compactedInTurn,
   } = outcome;
   const { outboundInbox, turnSucceeded, isInboxInterruptPreempt, disposition } = decision;
@@ -76,7 +76,7 @@ export function planDelivery(
   const canRecoverDelivery =
     !isWorkerCompactRotation &&
     !accountFatal && !isQuotaOrRateLimit && !isSlotAuthExpired && !isFailoverAtCapacity &&
-    !effectiveInterrupted && !effectiveTimedOut && !retryableFailure &&
+    !effectiveInterrupted && !effectiveTimedOut && !isOutputTruncated && !retryableFailure &&
     !toolCallDuringHandshake && execOutcome.exitCode === 0;
   const pi = params.controlledPi;
   // Only the upstream reply is eligible. Harness diagnostics, traces of
@@ -130,6 +130,8 @@ export function planDelivery(
     !isSlotAuthExpired &&
     !isFailoverAtCapacity &&
     !effectiveInterrupted &&
+    !effectiveTimedOut &&
+    !isOutputTruncated &&
     !retryableFailure &&
     actor.parentId &&
     !endedByCtxPost

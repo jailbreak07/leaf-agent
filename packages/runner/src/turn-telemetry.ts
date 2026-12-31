@@ -446,6 +446,9 @@ export function classifyTurnErrorCode(opts: {
     (typeof opts.exitCode === 'number' && opts.exitCode !== 0);
   const hasPromptRejectCode = Boolean(opts.promptRejectCode?.trim());
   if (!isFailed && !hasPromptRejectCode) return undefined;
+  if (isFailed && opts.reason?.trim() === 'output_truncated') {
+    return 'output_truncated';
+  }
 
   const status = typeof opts.httpStatus === 'number' && Number.isInteger(opts.httpStatus) ? opts.httpStatus : undefined;
   if (status === 404 || MODEL_404_RE.test(diagText)) return 'model_404';

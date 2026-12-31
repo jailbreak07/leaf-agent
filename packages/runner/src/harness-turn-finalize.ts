@@ -5,7 +5,12 @@ import { clearAllCooldownSpinState } from './rate-limit-spin-guard.ts';
 import { formatRetryAlertDetail } from './turn-retry-policy.ts';
 import { markUnconfirmedFailureSettlement } from './turn-settlement-core.ts';
 
-import { classifyTurn, type FinalizeHarnessTurnInput } from './harness-turn-finalize/classification.ts';
+import {
+  classifyTurn,
+  OUTPUT_TRUNCATED_DETAIL,
+  OUTPUT_TRUNCATED_REASON,
+  type FinalizeHarnessTurnInput,
+} from './harness-turn-finalize/classification.ts';
 import { resolveRetryDecision, settleHealth } from './harness-turn-finalize/disposition.ts';
 import { planDelivery } from './harness-turn-finalize/delivery.ts';
 import { prepareTurnRecords } from './harness-turn-finalize/persistence.ts';
@@ -30,13 +35,15 @@ export async function finalizeHarnessTurnExecution(
   const {
     execOutcome, toolCallDuringHandshake, effectiveToolCallsCount, accountFatal, effectiveTimedOut,
     effectiveInterrupted, replyText, isFailoverAllCooldown, isFailoverAtCapacity, isQuotaOrRateLimit,
-    apiStatus, apiRejection, slotAuthExpired, postTurnCompactId, observedCompactChanged,
+    apiStatus, apiRejection, isOutputTruncated, slotAuthExpired, postTurnCompactId, observedCompactChanged,
   } = outcome;
 
-  if (observedCompactChanged && params.workerLifecycle) {
+  if ((observedCompactChanged || isOutputTruncated) && params.workerLifecycle) {
     await params.workerLifecycle.evictSession(actor.id, { turnId, leaseEpoch: params.leaseEpoch }).catch(() => {});
   }
-  let sessionIdExplicitlyCleared = Boolean(observedCompactChanged || execOutcome.resumeSessionMismatched);
+  let sessionIdExplicitlyCleared = Boolean(
+    observedCompactChanged || execOutcome.resumeSessionMismatched || isOutputTruncated,
+  );
   let capturedSessionId = sessionIdExplicitlyCleared ? null : execOutcome.capturedSessionId;
   if (
     !sessionIdExplicitlyCleared &&
@@ -182,7 +189,7 @@ export async function finalizeHarnessTurnExecution(
         ? 'failed'
         : effectiveInterrupted
           ? 'interrupted'
-          : effectiveTimedOut || execOutcome.exitCode !== 0
+          : effectiveTimedOut || isOutputTruncated || execOutcome.exitCode !== 0
             ? 'failed'
             : 'completed';
   if (status === 'completed') {
@@ -214,7 +221,10 @@ export async function finalizeHarnessTurnExecution(
         toolCallDuringHandshake,
         httpStatus: accountFatal?.httpStatus ?? slotAuthExpired?.httpStatus ?? apiStatus,
         ...(apiRejection === 'auth_error' ? { failureKind: 'auth', credential: 'rejected' } : {}),
-        errorCode: accountFatal?.errorCode ?? slotAuthExpired?.errorCode,
+        ...(isOutputTruncated ? { failureKind: OUTPUT_TRUNCATED_REASON } : {}),
+        errorCode: isOutputTruncated
+          ? OUTPUT_TRUNCATED_REASON
+          : (accountFatal?.errorCode ?? slotAuthExpired?.errorCode),
         reason,
         errorMessage: isFailoverAllCooldown ? undefined : (execOutcome.diagText || undefined),
         stderr: isFailoverAllCooldown ? undefined : execOutcome.stderr,
@@ -231,8 +241,12 @@ export async function finalizeHarnessTurnExecution(
   }
 
   // Preserve the machine-readable reason for retry and circuit-breaker decisions.
-  const failureDetail = status === 'failed' && execOutcome.exitCode !== 0
-    ? formatRetryAlertDetail(execOutcome.stderr?.trim() || execOutcome.diagText, reason, 320)
+  const failureDetail = status === 'failed' && (execOutcome.exitCode !== 0 || isOutputTruncated)
+    ? formatRetryAlertDetail(
+        isOutputTruncated ? OUTPUT_TRUNCATED_DETAIL : (execOutcome.stderr?.trim() || execOutcome.diagText),
+        reason,
+        320,
+      )
     : undefined;
   return makeResult(status, {
     ...(disposition.apiHold ? { apiConfigHeld: true } : {}),
@@ -259,7 +273,8 @@ export async function finalizeHarnessTurnExecution(
           ...(retryCircuitBreakerTripped ? { retryCircuitBreakerTripped: true } : {}),
         }
       : {}),
-    stepsCompleted: effectiveStepsCompleted, finalReplyText: replyText,
+    stepsCompleted: effectiveStepsCompleted,
+    ...(isOutputTruncated ? {} : { finalReplyText: replyText }),
     ...(persistedSessionId ? { externalSessionId: persistedSessionId } : {}),
     ...(usage ? { usage } : {}),
     ...(spilledTraceIds.length > 0 ? { spilledTraceIds } : {}),

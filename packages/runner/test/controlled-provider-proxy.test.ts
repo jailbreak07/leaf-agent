@@ -454,3 +454,39 @@ it('withholds credential echoes even across stream chunks and never follows prov
   assert.ok(!JSON.stringify(trace.records).includes(key));
   assert.equal(attempts, 1);
 });
+
+it('normalizes output-length stop reasons across wire protocols and preserves them past trailing usage chunks', async () => {
+  const openAiTrunc = [
+    { choices: [{ delta: { content: '["Tokyo", "Par' }, finish_reason: 'length' }] },
+    { choices: [{ delta: {}, finish_reason: '' }], usage: { prompt_tokens: 9, completion_tokens: 4 } },
+  ].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('') + 'data: [DONE]\n\n';
+  assert.equal(providerWireResult('openai-completions', openAiTrunc).stopReason, 'length');
+
+  const anthropicTrunc = [
+    'event: content_block_delta\ndata: ' + JSON.stringify({ type: 'content_block_delta', delta: { type: 'text_delta', text: '["Tokyo", "Par' } }) + '\n\n',
+    'event: message_delta\ndata: ' + JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 4 } }) + '\n\n',
+  ].join('');
+  assert.equal(providerWireResult('anthropic-messages', anthropicTrunc).stopReason, 'max_tokens');
+
+  const observed: Array<{ stopReason: string; text: string }> = [];
+  const trace = fakeTrace();
+  const provider = new PiAiModelProvider({
+    kind: 'openai', api: 'openai-completions', apiKey: 'fixture-' + 'key', baseUrl: 'https://provider.invalid/v1', env: {},
+    fetchImpl: async () => fragmentedSse(
+      'data: {"choices":[{"delta":{"content":"[\\"Tokyo\\", \\"Par"},"finish_reason":"MAX_TOKENS"}]}\n\ndata: [DONE]\n\n',
+    ),
+  });
+  await using proxy = await startControlledProviderProxy({
+    route: providerRoute(provider, 'model-x'), trace: trace as never, signal: new AbortController().signal,
+    beforeRequest() {}, onResult(stopReason, text) { observed.push({ stopReason, text }); },
+    async checkpoint() {},
+  });
+  const res = await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST', headers: { authorization: 'Bearer ' + proxy.token }, body: JSON.stringify({ model: 'model-x' }),
+  });
+  assert.equal(res.status, 200);
+  await res.text();
+  await proxy.waitForAccounting();
+  assert.deepEqual(observed, [{ stopReason: 'length', text: '["Tokyo", "Par' }]);
+  assert.equal(trace.records[0]!.result.stopReason, 'length');
+});

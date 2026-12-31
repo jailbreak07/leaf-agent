@@ -94,6 +94,10 @@ export interface FinalizeHarnessTurnInput {
   onRetainReservationForUnconfirmedSpend?: () => void;
 }
 
+export const OUTPUT_TRUNCATED_REASON = 'output_truncated';
+export const OUTPUT_TRUNCATED_DETAIL =
+  'Model output truncated: reached max output tokens limit (stopReason=length)';
+
 export type TurnClassification = ReturnType<typeof classifyTurn>;
 
 export function classifyTurn(input: FinalizeHarnessTurnInput) {
@@ -238,8 +242,30 @@ export function classifyTurn(input: FinalizeHarnessTurnInput) {
       : apiStatus === 404 ? 'model_404'
       : undefined)
     : undefined;
+  const controlledStopReason = params.controlledPi?.result?.stopReason;
+  const isOutputTruncated = Boolean(
+    controlledStopReason === 'length' &&
+      !toolCallDuringHandshake &&
+      !accountFatal &&
+      !effectiveInterrupted &&
+      !effectiveTimedOut &&
+      !isFailoverAllCooldown &&
+      !isFailoverAtCapacity &&
+      !isFailoverAllModelUnavailable &&
+      !isQuotaOrRateLimit &&
+      !isBilling &&
+      !isHostEnvPreflightFailure &&
+      !isAuthProbationFailure &&
+      !apiRejection &&
+      !endedByCtxPost,
+  );
+  const effectiveReplyText =
+    !execOutcome.primaryText && !execOutcome.diagText && !effectiveTimedOut && isOutputTruncated
+      ? OUTPUT_TRUNCATED_DETAIL
+      : replyText;
   const slotAuthExpired =
     !apiRejection &&
+    !isOutputTruncated &&
     !isHostEnvPreflightFailure &&
     !isAuthProbationFailure &&
     !isFailoverAllCooldown &&
@@ -298,10 +324,10 @@ export function classifyTurn(input: FinalizeHarnessTurnInput) {
   return {
     execOutcome, toolCallDuringHandshake, persistedStepsCount, effectiveToolCallsCount, accountFatal,
     sentSinceTurnStart, isRootActorId, endedByCtxPost, effectiveTimedOut, effectiveInterrupted,
-    interruptReason, label, effectiveDurationMs, replyText, isFailoverAllCooldown,
+    interruptReason, label, effectiveDurationMs, replyText: effectiveReplyText, isFailoverAllCooldown,
     isFailoverAtCapacity, isFailoverAllModelUnavailable, isQuotaOrRateLimit, isBilling,
-    isHostEnvPreflightFailure, isAuthProbationFailure, apiStatus, apiRejection, slotAuthExpired,
-    isSlotAuthExpired, postTurnSnapshot, postTurnCompactId, observedCompactChanged,
-    selfCompactedInTurn, compactedInTurn,
+    isHostEnvPreflightFailure, isAuthProbationFailure, apiStatus, apiRejection, controlledStopReason,
+    isOutputTruncated, slotAuthExpired, isSlotAuthExpired, postTurnSnapshot, postTurnCompactId,
+    observedCompactChanged, selfCompactedInTurn, compactedInTurn,
   } as const;
 }

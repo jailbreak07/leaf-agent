@@ -12,7 +12,12 @@ import {
   shellTimeoutRecoveryReason,
 } from '../turn-retry-policy.ts';
 import { computeTurnRetryAndDrainDisposition, TERMINAL_ACTOR_STATUSES } from '../turn-settlement-core.ts';
-import type { FinalizeHarnessTurnInput, TurnClassification } from './classification.ts';
+import {
+  OUTPUT_TRUNCATED_DETAIL,
+  OUTPUT_TRUNCATED_REASON,
+  type FinalizeHarnessTurnInput,
+  type TurnClassification,
+} from './classification.ts';
 
 export type RetryDecision = ReturnType<typeof resolveRetryDecision>;
 
@@ -71,8 +76,8 @@ export function resolveRetryDecision(
     execOutcome, toolCallDuringHandshake, persistedStepsCount, effectiveToolCallsCount, accountFatal,
     sentSinceTurnStart, endedByCtxPost, effectiveTimedOut, effectiveInterrupted, interruptReason,
     replyText, isFailoverAtCapacity, isFailoverAllModelUnavailable, isQuotaOrRateLimit, isBilling,
-    isHostEnvPreflightFailure, isAuthProbationFailure, apiStatus, apiRejection, isSlotAuthExpired,
-    postTurnCompactId, observedCompactChanged, compactedInTurn,
+    isHostEnvPreflightFailure, isAuthProbationFailure, apiStatus, apiRejection, isOutputTruncated,
+    isSlotAuthExpired, postTurnCompactId, observedCompactChanged, compactedInTurn,
   } = outcome;
 
   const outboundInbox: InboxPostInput[] = [...healthSettlement.outboundInbox];
@@ -92,6 +97,7 @@ export function resolveRetryDecision(
     !isFailoverAllModelUnavailable &&
     !isAuthProbationFailure &&
     !isSlotAuthExpired &&
+    !isOutputTruncated &&
     !effectiveInterrupted &&
     !effectiveTimedOut &&
     execOutcome.exitCode !== 0
@@ -117,6 +123,7 @@ export function resolveRetryDecision(
       ? (interruptReason ?? (isDelegate ? 'delegate_aborted' : `${nativeReasonPrefix}_aborted`))
     : effectiveTimedOut
       ? (watchdogTimedOutReason ?? (isDelegate ? `delegate_timeout:${rawCli}` : `${nativeReasonPrefix}_timeout`))
+    : isOutputTruncated ? OUTPUT_TRUNCATED_REASON
     : execOutcome.structuredFailure?.kind === 'context_length' && execOutcome.exitCode !== 0 ? 'context_length'
     : deterministicConfigRejection?.code === 'cli_not_found' ||
       deterministicConfigRejection?.code === 'cli_auth_required'
@@ -126,7 +133,8 @@ export function resolveRetryDecision(
       ? `${isDelegate ? 'delegate' : nativeReasonPrefix}_exit_code:${execOutcome.exitCode ?? 'null'}`
       : undefined;
 
-  const isFailedExit = !accountFatal && !effectiveInterrupted && (effectiveTimedOut || execOutcome.exitCode !== 0);
+  const isFailedExit =
+    !accountFatal && !effectiveInterrupted && (effectiveTimedOut || isOutputTruncated || execOutcome.exitCode !== 0);
   const turnSucceeded = !(effectiveInterrupted || effectiveTimedOut || isFailedExit || accountFatal);
   const isInboxInterruptPreempt = Boolean(
     effectiveInterrupted && isIntentionalPreemptionInterruptReason(interruptReason),
@@ -138,9 +146,11 @@ export function resolveRetryDecision(
       !isInboxInterruptPreempt,
   );
   const isEngineHaltedInterrupt = Boolean(effectiveInterrupted && isHardStopFatalReason(interruptReason));
-  const hadTurnProgress = effectiveToolCallsCount > 0 || persistedStepsCount > 0;
+  const hadTurnProgress = isOutputTruncated
+    ? effectiveToolCallsCount > 0
+    : effectiveToolCallsCount > 0 || persistedStepsCount > 0;
   const observedProgressSteps = hadTurnProgress
-    ? Math.max(1, persistedStepsCount, effectiveToolCallsCount)
+    ? (isOutputTruncated ? effectiveToolCallsCount : Math.max(1, persistedStepsCount, effectiveToolCallsCount))
     : 0;
 
   // Only drain an intentional preemption when a resumable session and substantive output
@@ -247,15 +257,20 @@ export function resolveRetryDecision(
     confirmedIngestedPreempt: isConfirmedIngestedPreempt,
     aborted: execOutcome.aborted,
     effectiveTimedOut,
-    exitCode: execOutcome.exitCode,
+    exitCode: isOutputTruncated ? (isHandshake ? 0 : 1) : execOutcome.exitCode,
     turnSucceeded,
     reason,
     fallbackReason: replyText.slice(0, 240),
-    detail: isSlotAuthExpired && !hasAuthFailoverSlot
-      ? (reason ?? replyText.slice(0, 240))
-      : (execOutcome.diagText || execOutcome.stderr || replyText),
-    alertDetail: recoveryReason ??
-      (execOutcome.diagText?.trim() ? execOutcome.diagText : execOutcome.stderr || null),
+    detail: isOutputTruncated
+      ? OUTPUT_TRUNCATED_DETAIL
+      : isSlotAuthExpired && !hasAuthFailoverSlot
+        ? (reason ?? replyText.slice(0, 240))
+        : (execOutcome.diagText || execOutcome.stderr || replyText),
+    alertDetail: isOutputTruncated
+      ? OUTPUT_TRUNCATED_DETAIL
+      : (recoveryReason ??
+          (execOutcome.diagText?.trim() ? execOutcome.diagText : execOutcome.stderr || null)),
+    ...(isOutputTruncated ? { errorCode: OUTPUT_TRUNCATED_REASON } : {}),
     hadProgress: hadTurnProgress,
     observedProgressSteps,
     // The daemon opens the request circuit after this commit. Keep the
@@ -264,7 +279,7 @@ export function resolveRetryDecision(
       (apiStatus === 400 && deterministicConfigRejection?.code === 'invalid_config_option'),
     isEngineHaltedInterrupt,
     nonRetryableConfigError: Boolean(deterministicConfigRejection) || isFailoverAllModelUnavailable,
-    structuredFailure: effectiveStructuredFailure,
+    structuredFailure: isOutputTruncated ? null : effectiveStructuredFailure,
   });
   const { loginHold, billingHold, willRetry, retryableFailure, isLiveTerminal } = disposition;
   const drainedConfirmedIngestedPreempt = Boolean(
