@@ -206,14 +206,12 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     }
 
     const readmeTop = readme.split('\n').slice(0, 15).join('\n');
-    assert.match(readmeTop, /Chinese developer/i);
-    assert.match(readmeTop, /welcome/i);
+    assert.ok(readmeTop.includes('[English](./docs/README.en.md)'));
 
-    const firstInstallOptionIdx = readme.indexOf('### 方式一');
-    assert.ok(firstInstallOptionIdx > 0);
-    const preInstallSection = readme.slice(0, firstInstallOptionIdx);
-    assert.match(preInstallSection, /Node\.js 24\+/);
-    assert.match(preInstallSection, /未配置商业代码签名|未商业签名/);
+    const installSection = readme.split(/^## 三分钟上手\s*$/m)[1]?.split(/^## /m)[0];
+    assert.ok(installSection, 'README.md must include the quickstart section');
+    assert.match(installSection, /内置.*Node\.js 24\+/);
+    assert.match(installSection, /未配置商业代码签名/);
   });
 
   it('README*.md and docs/*.md do not advertise unpublished npm/npx E404 commands and symmetrically document verified source + desktop quickstart', () => {
