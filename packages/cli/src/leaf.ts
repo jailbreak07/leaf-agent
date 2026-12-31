@@ -309,7 +309,7 @@ Usage:
     --skip-local-models             Skip localhost Ollama / LM Studio probes
     --timeout-ms <ms>               Override CLI, local model and Gateway probe timeouts (50–15000 ms)
     --json                          Emit machine-readable JSON output
-    leaf setup scan-work [--days N] [--max-bytes N] [--max-projects N] [--roots <dir>] [--home <dir>] [--json]
+    leaf setup scan-work [--days N] [--max-bytes N] [--max-projects N] [--roots <dir>] [--sources <list>] [--home <dir>] [--json]
                                     Explicit read-only scan of recent local CLI user prompts & active Git projects
     leaf setup import-history [--project <dir> ...] [--apply | --clear] [--source claude|codex] [--data-dir <dir>] [--gateway-url <url>] [--token <secret> | --passphrase <secret>] [--json]
                                     Preview (default), import (--apply --project <dir>), or clear (--clear) local CLI history

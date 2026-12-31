@@ -648,8 +648,81 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     assert.deepEqual(fs.readdirSync(home).sort(), beforeEntries);
   });
 
-  it('leaf setup scan-work rejects invalid flags with exit 2 and surfaces help text', async () => {
-    for (const args of [['--days', '0'], ['--days', 'abc'], ['--max-bytes', '500'], ['--max-projects', '99'], ['--unknown-flag'], ['unexpected-positional']]) {
+  it('leaf setup scan-work scans all documented CLI sources by default, supports --sources filtering, and rejects invalid flags', async () => {
+    const dir = tmp.makeDir('leaf-scan-sources-parity-');
+    const home = path.join(dir, 'home');
+    const repo = path.join(dir, 'workspace', 'parity-repo');
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(repo, { recursive: true });
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'pipe' });
+    const ts = '2026-12-25T10:00:00Z';
+
+    fs.mkdirSync(path.join(home, '.cursor', 'projects', 'p1'), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, '.cursor', 'projects', 'p1', 'chat.jsonl'),
+      `${JSON.stringify({ role: 'user', cwd: repo, timestamp: ts, content: '<user_query>Cursor parity check prompt</user_query>' })}\n`,
+    );
+    fs.mkdirSync(path.join(home, '.kimi', 'sessions', 'k1'), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, '.kimi', 'sessions', 'k1', 'chat.jsonl'),
+      `${JSON.stringify({ role: 'user', cwd: repo, timestamp: ts, content: 'Kimi default dir parity prompt' })}\n`,
+    );
+    fs.mkdirSync(path.join(home, '.kimi-code', 'sessions', 'k2'), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, '.kimi-code', 'sessions', 'k2', 'chat.jsonl'),
+      `${JSON.stringify({ role: 'user', cwd: repo, timestamp: ts, content: 'Kimi Code dir parity prompt' })}\n`,
+    );
+    fs.mkdirSync(path.join(home, '.pi', 'agent', 'sessions', 'pi1'), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, '.pi', 'agent', 'sessions', 'pi1', 'chat.jsonl'),
+      `${JSON.stringify({ type: 'session', cwd: repo, timestamp: ts })}\n${JSON.stringify({ type: 'message', timestamp: ts, message: { role: 'user', content: 'Pi CLI parity prompt' } })}\n`,
+    );
+    fs.mkdirSync(path.join(home, '.gemini', 'tmp', 'proj1', 'chats'), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, '.gemini', 'tmp', 'proj1', 'chats', 'session-1.json'),
+      JSON.stringify({ cwd: repo, messages: [{ role: 'user', timestamp: ts, text: 'Gemini CLI parity prompt' }] }),
+    );
+
+    let allOut = '';
+    assert.equal(
+      await runSetupTakeoverScanCli(['--days', '14', '--home', home, '--json'], {
+        env: { HOME: home },
+        now: () => Date.parse('2026-12-26T00:00:00Z'),
+        stdout: (c) => { allOut += c; },
+        stderr: () => {},
+      }),
+      0,
+    );
+    const allParsed = JSON.parse(allOut) as HistoryTakeoverScanResult;
+    const allTexts = allParsed.projects.flatMap((p) => p.recentUserMessages.map((m) => m.text));
+    for (const expected of [
+      'Cursor parity check prompt',
+      'Kimi default dir parity prompt',
+      'Kimi Code dir parity prompt',
+      'Pi CLI parity prompt',
+      'Gemini CLI parity prompt',
+    ]) {
+      assert.ok(allTexts.some((t) => t.includes(expected)), `default scan-work missing "${expected}"`);
+    }
+
+    let filteredOut = '';
+    assert.equal(
+      await runSetupTakeoverScanCli(['--days', '14', '--home', home, '--sources', 'cursor,pi', '--json'], {
+        env: { HOME: home },
+        now: () => Date.parse('2026-12-26T00:00:00Z'),
+        stdout: (c) => { filteredOut += c; },
+        stderr: () => {},
+      }),
+      0,
+    );
+    const filteredParsed = JSON.parse(filteredOut) as HistoryTakeoverScanResult;
+    assert.deepEqual(filteredParsed.meta.sources.map((s) => s.source).sort(), ['cursor', 'pi']);
+    const filteredTexts = filteredParsed.projects.flatMap((p) => p.recentUserMessages.map((m) => m.text));
+    assert.ok(filteredTexts.some((t) => t.includes('Cursor parity check prompt')));
+    assert.ok(filteredTexts.some((t) => t.includes('Pi CLI parity prompt')));
+    assert.equal(filteredTexts.some((t) => t.includes('Gemini CLI parity prompt')), false);
+
+    for (const args of [['--days', '0'], ['--days', 'abc'], ['--max-bytes', '500'], ['--max-projects', '99'], ['--sources', 'invalid-tool'], ['--sources', ' , '], ['--unknown-flag'], ['unexpected-positional']]) {
       let err = '';
       assert.equal(await runSetupTakeoverScanCli(args, { stdout: () => {}, stderr: (c) => { err += c; } }), 2);
       assert.ok(err.includes('leaf setup scan-work:'));
@@ -661,6 +734,7 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
     assert.match(helpOut, /--days/);
     assert.match(helpOut, /--max-bytes/);
     assert.match(helpOut, /--roots/);
+    assert.match(helpOut, /--sources/);
 
     let setupHelp = '';
     assert.equal(await runLeafSetupCli(['--help'], { stdout: (c) => { setupHelp += c; } }), 0);
@@ -705,9 +779,26 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
 
   it('cold-start scan-work batch handover via bin/leaf.mjs ctx issue create surfaces todos immediately in GET /api/issues/owner-rail and rejects legacy --notify', async () => {
     const installSkill = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'install-skill.md'), 'utf8');
+    const installSkillEn = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'install-skill.en.md'), 'utf8');
     const expectedLine = 'ctx issue create --status todo --title "<事项标题>" --file -';
     assert.ok(installSkill.includes(expectedLine), 'docs/install-skill.md must use canonical ctx issue create without --notify');
     assert.doesNotMatch(installSkill, /--notify\b/);
+    for (const [name, doc] of [
+      ['docs/install-skill.md', installSkill],
+      ['docs/install-skill.en.md', installSkillEn],
+    ] as const) {
+      assert.ok(doc.includes('curl -fsSLO'), `${name} must include deterministic curl download commands`);
+      assert.ok(doc.includes('releases/latest/download/latest.json'), `${name} must reference latest.json`);
+      assert.ok(doc.includes('Invoke-RestMethod'), `${name} must include Windows PowerShell 5.1 Invoke-RestMethod`);
+      assert.ok(doc.includes('Invoke-WebRequest -UseBasicParsing'), `${name} must include Windows PowerShell 5.1 Invoke-WebRequest`);
+      assert.ok(doc.includes('$env:API_KEY | & "$env:LOCALAPPDATA'), `${name} must include PowerShell 5.1 --api-key-stdin pipe`);
+      assert.ok(doc.includes('--file $bodyFile'), `${name} must include PowerShell 5.1 temp-file ctx issue create pattern`);
+      assert.ok(doc.includes('leaf status --json'), `${name} must verify runtime readiness with leaf status --json`);
+      assert.ok(doc.includes('/api/onboarding/verify-provider'), `${name} must probe real model connectivity via /api/onboarding/verify-provider`);
+      const launchIdx = doc.indexOf('/api/onboarding/verify-provider');
+      const handoverIdx = doc.indexOf('ctx issue create --status todo');
+      assert.ok(launchIdx > 0 && handoverIdx > launchIdx, `${name} must place launch & connectivity verification before ctx issue create`);
+    }
 
     const dir = tmp.makeDir('leaf-i4823-e2e-');
     const homeDir = path.join(dir, 'home');

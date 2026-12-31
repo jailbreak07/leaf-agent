@@ -8,6 +8,7 @@
 //   - Deterministically redacts secrets and enforces a hard UTF-8 JSON `maxBytes` ceiling.
 
 export {
+  CLI_DEFAULT_SOURCES,
   DEFAULT_TAKEOVER_DAYS,
   DEFAULT_TAKEOVER_MAX_BYTES,
   DEFAULT_TAKEOVER_MAX_MESSAGE_CHARS,
@@ -16,6 +17,7 @@ export {
   DEFAULT_TAKEOVER_MAX_RULE_CHARS,
   MAX_TAKEOVER_MAX_BYTES,
   MIN_TAKEOVER_MAX_BYTES,
+  TAKEOVER_HISTORY_SOURCES,
   TAKEOVER_SESSION_DIRS,
   resolveTakeoverSessionDir,
 } from './history-takeover/types.ts';

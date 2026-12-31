@@ -207,7 +207,22 @@ export const MIN_GIT_STATUS_MAX_BYTES = 256;
 export const MAX_GIT_STATUS_MAX_BYTES = 64 * 1024 * 1024;
 export const MAX_GIT_STATUS_LINE_CHARS = 4096;
 
-export const CLI_DEFAULT_SOURCES: readonly TakeoverHistorySource[] = ['claude', 'codex', 'agy', 'opencode'];
+export const TAKEOVER_HISTORY_SOURCES: readonly TakeoverHistorySource[] = [
+  ...(Object.keys(TAKEOVER_SESSION_DIRS) as (keyof typeof TAKEOVER_SESSION_DIRS)[]),
+  'opencode',
+];
+export const CLI_DEFAULT_SOURCES: readonly TakeoverHistorySource[] = [
+  'claude',
+  'codex',
+  'cursor',
+  'agy',
+  'agy-ide',
+  'opencode',
+  'kimi',
+  'kimi-code',
+  'pi',
+  'gemini',
+];
 export const RULE_DOC_NAMES: readonly TakeoverRuleDoc['file'][] = ['CLAUDE.md', 'AGENTS.md', '.cursorrules'];
 
 export interface RawUserMessage {

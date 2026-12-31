@@ -209,7 +209,9 @@ export function getNodeArchiveSpec(
     archiveUrl: `${baseUrl}/v${version}/${archiveName}`,
     shasumsUrl: `${baseUrl}/v${version}/SHASUMS256.txt`,
     archiveBinMember: `${archiveDir}/${spec.archiveBinPath}`,
+    archiveLicenseMember: `${archiveDir}/${spec.archiveLicensePath}`,
     stagedRelPath: spec.stagedRelPath,
+    stagedLicenseRelPath: spec.stagedLicenseRelPath,
     isWindows: spec.isWindows,
   };
 }
@@ -238,25 +240,84 @@ async function downloadToFile(url, destPath, fetchImpl = globalThis.fetch) {
   }
 }
 
-export function extractNodeBinaryFromArchive(archivePath, archiveSpec, destBinPath) {
+export function resolveExplicitNodeLicensePath(resolvedBin, opts = {}) {
+  const env = opts.env ?? process.env;
+  const explicitRaw =
+    (typeof opts.explicitLicense === 'string' && opts.explicitLicense.trim()) ||
+    (typeof env.LEAF_BUNDLED_NODE_LICENSE === 'string' && env.LEAF_BUNDLED_NODE_LICENSE.trim()) ||
+    '';
+  if (explicitRaw) {
+    const resolvedLicense = path.resolve(explicitRaw);
+    const st = fs.statSync(resolvedLicense, { throwIfNoEntry: false });
+    if (!st?.isFile() || st.size === 0) {
+      throw new Error(`LEAF_BUNDLED_NODE_LICENSE does not exist or is empty: ${resolvedLicense}`);
+    }
+    return resolvedLicense;
+  }
+
+  const candidateBins = [];
+  const pushBinWithRealpath = (binPath) => {
+    if (!binPath || typeof binPath !== 'string') return;
+    const abs = path.resolve(binPath);
+    if (!candidateBins.includes(abs)) candidateBins.push(abs);
+    try {
+      const real = fs.realpathSync(abs);
+      if (!candidateBins.includes(real)) candidateBins.push(real);
+    } catch {
+      // Ignore unresolvable symlinks
+    }
+  };
+  pushBinWithRealpath(resolvedBin);
+  pushBinWithRealpath(opts.fallbackExecPath ?? process.execPath);
+
+  const tried = new Set();
+  for (const binPath of candidateBins) {
+    const binDir = path.dirname(binPath);
+    const parentDir = path.dirname(binDir);
+    for (const candidate of [
+      path.join(binDir, 'LICENSE'),
+      path.join(parentDir, 'LICENSE'),
+      path.join(parentDir, 'share', 'doc', 'node', 'LICENSE'),
+    ]) {
+      if (tried.has(candidate)) continue;
+      tried.add(candidate);
+      const st = fs.statSync(candidate, { throwIfNoEntry: false });
+      if (st?.isFile() && st.size > 0) {
+        return candidate;
+      }
+    }
+  }
+
+  throw new Error(
+    `Could not locate Node.js LICENSE alongside "${resolvedBin}" or local Node distribution. Provide LEAF_BUNDLED_NODE_LICENSE=<path-to-node-LICENSE>.`,
+  );
+}
+
+export function extractNodeBinaryFromArchive(archivePath, archiveSpec, destBinPath, destLicensePath) {
   const tmpExtractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-node-extract-'));
   try {
     const member = archiveSpec.archiveBinMember;
+    const licenseMember = archiveSpec.archiveLicenseMember ?? `${archiveSpec.archiveDir}/LICENSE`;
+    const members = [member, licenseMember];
+    const resolvedLicenseDest =
+      destLicensePath ??
+      path.join(archiveSpec.isWindows ? path.dirname(destBinPath) : path.dirname(path.dirname(destBinPath)), 'LICENSE');
+
     if (archiveSpec.archiveName.endsWith('.tar.gz')) {
-      const res = spawnSync('tar', ['-xzf', path.basename(archivePath), '-C', tmpExtractDir, member], {
+      const res = spawnSync('tar', ['-xzf', path.basename(archivePath), '-C', tmpExtractDir, ...members], {
         cwd: path.dirname(path.resolve(archivePath)),
         encoding: 'utf8',
       });
       if (res.status !== 0) {
         throw new Error(
-          `Failed to extract ${member} from ${archivePath}: ${(res.stderr || res.stdout || '').trim() || `exit ${res.status}`}`,
+          `Failed to extract ${members.join(', ')} from ${archivePath}: ${(res.stderr || res.stdout || '').trim() || `exit ${res.status}`}`,
         );
       }
     } else if (archiveSpec.archiveName.endsWith('.zip')) {
       let extracted = false;
       const errors = [];
 
-      const unzipRes = spawnSync('unzip', ['-o', '-q', archivePath, member, '-d', tmpExtractDir], {
+      const unzipRes = spawnSync('unzip', ['-o', '-q', archivePath, ...members, '-d', tmpExtractDir], {
         encoding: 'utf8',
       });
       if (unzipRes.status === 0) {
@@ -267,7 +328,7 @@ export function extractNodeBinaryFromArchive(archivePath, archiveSpec, destBinPa
 
       if (!extracted) {
         // bsdtar (macOS, modern Windows, Linux with libarchive) supports .zip extraction natively
-        const tarRes = spawnSync('tar', ['-xf', path.basename(archivePath), '-C', tmpExtractDir, member], {
+        const tarRes = spawnSync('tar', ['-xf', path.basename(archivePath), '-C', tmpExtractDir, ...members], {
           cwd: path.dirname(path.resolve(archivePath)),
           encoding: 'utf8',
         });
@@ -283,10 +344,10 @@ export function extractNodeBinaryFromArchive(archivePath, archiveSpec, destBinPa
           'python3',
           [
             '-c',
-            'import sys, zipfile; zf=zipfile.ZipFile(sys.argv[1]); zf.extract(sys.argv[2], sys.argv[3])',
+            'import sys, zipfile\nzf=zipfile.ZipFile(sys.argv[1])\nfor m in sys.argv[3:]: zf.extract(m, sys.argv[2])',
             archivePath,
-            member,
             tmpExtractDir,
+            ...members,
           ],
           { encoding: 'utf8' },
         );
@@ -310,7 +371,7 @@ export function extractNodeBinaryFromArchive(archivePath, archiveSpec, destBinPa
       }
 
       if (!extracted) {
-        throw new Error(`Failed to extract ${member} from ${archivePath} (${errors.join('; ')})`);
+        throw new Error(`Failed to extract ${members.join(', ')} from ${archivePath} (${errors.join('; ')})`);
       }
     } else {
       throw new Error(`Unsupported Node archive format: ${archiveSpec.archiveName}`);
@@ -325,12 +386,28 @@ export function extractNodeBinaryFromArchive(archivePath, archiveSpec, destBinPa
       throw new Error(`Extracted Node binary is empty: ${member}`);
     }
 
+    const extractedLicense = path.join(tmpExtractDir, ...licenseMember.split('/'));
+    if (!fs.existsSync(extractedLicense) || !fs.statSync(extractedLicense).isFile()) {
+      throw new Error(`Extracted Node.js LICENSE not found at expected path: ${licenseMember}`);
+    }
+    const licenseSize = fs.statSync(extractedLicense).size;
+    if (licenseSize === 0) {
+      throw new Error(`Extracted Node.js LICENSE is empty: ${licenseMember}`);
+    }
+
     fs.mkdirSync(path.dirname(destBinPath), { recursive: true });
     fs.copyFileSync(extractedBin, destBinPath);
     if (process.platform !== 'win32' && !archiveSpec.isWindows) {
       fs.chmodSync(destBinPath, 0o755);
     }
-    return { bytes: size };
+
+    fs.mkdirSync(path.dirname(resolvedLicenseDest), { recursive: true });
+    fs.copyFileSync(extractedLicense, resolvedLicenseDest);
+    if (process.platform !== 'win32') {
+      fs.chmodSync(resolvedLicenseDest, 0o644);
+    }
+
+    return { bytes: size, licenseBytes: licenseSize, licenseFile: resolvedLicenseDest };
   } finally {
     fs.rmSync(tmpExtractDir, { recursive: true, force: true });
   }
@@ -437,6 +514,7 @@ export async function prepareBundledNode(opts = {}) {
   const archiveSpec = getNodeArchiveSpec(version, target, distBaseUrl);
   const nodeRootDir = path.join(runtimeOutDir, 'node');
   const destBinPath = path.join(runtimeOutDir, ...archiveSpec.stagedRelPath.split('/'));
+  const destLicensePath = path.join(runtimeOutDir, ...archiveSpec.stagedLicenseRelPath.split('/'));
 
   // Always clear stale node/ dir so switching target OS never leaves stray node / node.exe
   fs.rmSync(nodeRootDir, { recursive: true, force: true });
@@ -472,10 +550,21 @@ export async function prepareBundledNode(opts = {}) {
       verifyFileSha256(resolvedBin, expectedExplicitSha, path.basename(resolvedBin));
     }
 
+    const sourceLicensePath = resolveExplicitNodeLicensePath(resolvedBin, {
+      explicitLicense: opts.explicitLicense,
+      fallbackExecPath: opts.fallbackExecPath,
+      env,
+    });
+
     fs.mkdirSync(path.dirname(destBinPath), { recursive: true });
     fs.copyFileSync(resolvedBin, destBinPath);
     if (process.platform !== 'win32' && !archiveSpec.isWindows) {
       fs.chmodSync(destBinPath, 0o755);
+    }
+    fs.mkdirSync(path.dirname(destLicensePath), { recursive: true });
+    fs.copyFileSync(sourceLicensePath, destLicensePath);
+    if (process.platform !== 'win32') {
+      fs.chmodSync(destLicensePath, 0o644);
     }
     const stripRes = maybeStripLinuxElfBinary(destBinPath, {
       target,
@@ -485,6 +574,7 @@ export async function prepareBundledNode(opts = {}) {
       spawnSyncImpl: opts.spawnSyncImpl,
     });
     const finalBytes = fs.statSync(destBinPath).size;
+    const licenseBytes = fs.statSync(destLicensePath).size;
     const actualSha = computeFileSha256(destBinPath);
     return {
       skipped: false,
@@ -492,6 +582,8 @@ export async function prepareBundledNode(opts = {}) {
       target,
       version,
       outFile: destBinPath,
+      licenseFile: destLicensePath,
+      licenseBytes,
       bytes: finalBytes,
       sha256: actualSha,
       stripped: stripRes.stripped,
@@ -548,7 +640,7 @@ export async function prepareBundledNode(opts = {}) {
     }
   }
 
-  extractNodeBinaryFromArchive(cachedArchivePath, archiveSpec, destBinPath);
+  const extracted = extractNodeBinaryFromArchive(cachedArchivePath, archiveSpec, destBinPath, destLicensePath);
   const stripRes = maybeStripLinuxElfBinary(destBinPath, {
     target,
     env,
@@ -564,6 +656,8 @@ export async function prepareBundledNode(opts = {}) {
     target,
     version,
     outFile: destBinPath,
+    licenseFile: extracted.licenseFile,
+    licenseBytes: extracted.licenseBytes,
     bytes,
     sha256: binSha256,
     archiveSha256: expectedArchiveSha,

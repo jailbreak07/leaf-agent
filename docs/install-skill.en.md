@@ -33,14 +33,47 @@ By default, the workbench listens only on the local loopback address (`127.0.0.1
 
 1. Open [GitHub Releases](https://github.com/jailbreak07/leaf-agent/releases/latest) and select the prebuilt installer for your OS and architecture: `.dmg` for macOS Apple Silicon, `-setup.exe` for Windows x64, and `.deb` or `.AppImage` for Linux x64. Copy the exact asset URL from that release and keep its filename.
 2. Download [`SHA256SUMS.txt`](https://github.com/jailbreak07/leaf-agent/releases/latest/download/SHA256SUMS.txt) from **the same release**.
-   - **Optional CLI download** (if GitHub CLI `gh` is installed):
+   - **Deterministic CLI download & verification (no `gh`, `jq`, or Node required—recommended default for AI CLIs)**: fetch [`latest.json`](https://github.com/jailbreak07/leaf-agent/releases/latest/download/latest.json) to resolve the exact installer URL for your platform, then download both the installer and `SHA256SUMS.txt` from **that same release tag** and verify immediately:
+     - **macOS / Linux (Bash / zsh)**:
+       ```bash
+       # Keep macos-arm64 on macOS Apple Silicon; on Linux x64 set linux-x64-deb (recommended on Ubuntu/Debian) or linux-x64-appimage
+       PLATFORM="macos-arm64"
+       curl -fsSLO "https://github.com/jailbreak07/leaf-agent/releases/latest/download/latest.json"
+       URL="$(awk -v p="\"$PLATFORM\"" '$0 ~ p {found=1} found && /"url"[[:space:]]*:/ {sub(/^.*"url"[[:space:]]*:[[:space:]]*"/, ""); sub(/".*$/, ""); print; exit}' latest.json)"
+       test -n "$URL" || { echo "Failed to resolve installer URL for $PLATFORM" >&2; exit 1; }
+       FILE="${URL##*/}"
+       curl -fsSLO "$URL"
+       curl -fsSLO "${URL%/*}/SHA256SUMS.txt"
+       # macOS verification:
+       grep -F "  $FILE" SHA256SUMS.txt | shasum -a 256 -c -
+       # Linux verification (use instead of shasum):
+       # grep -F "  $FILE" SHA256SUMS.txt | sha256sum -c -
+       ```
+     - **Windows (PowerShell 5.1+)**:
+       ```powershell
+       [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+       $latest = Invoke-RestMethod -Uri "https://github.com/jailbreak07/leaf-agent/releases/latest/download/latest.json"
+       $url = $latest.platforms.'windows-x64'.url
+       if (-not $url) { throw "Failed to resolve windows-x64 installer URL from latest.json" }
+       $file = Split-Path -Leaf $url
+       $baseUrl = $url.Substring(0, $url.LastIndexOf('/'))
+       Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $file
+       Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/SHA256SUMS.txt" -OutFile "SHA256SUMS.txt"
+       $entry = Get-Content -LiteralPath "SHA256SUMS.txt" | Where-Object { $_ -like "*  $file" } | Select-Object -First 1
+       if (-not $entry) { throw "Missing SHA256SUMS.txt entry for $file" }
+       $expected = ($entry -split '\s+')[0].ToLowerInvariant()
+       $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+       if ($expected -ne $actual) { throw "SHA-256 mismatch for ${file}: expected $expected, got $actual" }
+       "OK: $file ($actual)"
+       ```
+   - **Optional: download via an authenticated GitHub CLI (`gh`)** (only when `gh` is installed and signed in via `gh auth login`):
      ```bash
      # View the latest release and asset list
      gh release view --repo jailbreak07/leaf-agent
      # Download the matching installer and SHA256SUMS.txt (adjust the pattern for your OS: *.dmg / *-setup.exe / *.deb / *.AppImage)
      gh release download --repo jailbreak07/leaf-agent --pattern 'SHA256SUMS.txt' --pattern '*.dmg'
      ```
-3. In the download directory, run the command for your OS with `FILE` replaced by the installer filename, and compare the full SHA-256 digest against the matching filename entry in `SHA256SUMS.txt`. Stop immediately and report an error if the entry is missing, the digest mismatches, the download fails, or the source is untrusted. Install only after verification succeeds.
+3. When downloading manually, run the command for your OS in the download directory with `FILE` replaced by the installer filename, and compare the full SHA-256 digest against the matching filename entry in `SHA256SUMS.txt`. Stop immediately and report an error if the entry is missing, the digest mismatches, the download fails, or the source is untrusted. Install only after verification succeeds.
    - macOS: `shasum -a 256 "FILE"`
    - Linux: `sha256sum "FILE"`
    - Windows PowerShell: `Get-FileHash -Algorithm SHA256 -LiteralPath "FILE"`
@@ -112,48 +145,95 @@ Follow the installation path chosen by the user. For the desktop app, always dow
   - When an installed CLI reports `authStatus: "unknown"`, login state could not yet be confirmed. Check network/proxy settings and retry with `leaf doctor --timeout-ms 15000 --json`.
   - When `unauthenticated`, ask the user to run the official login command themselves (`claude auth login`, `codex login`, `agy acp --login`, `opencode auth login`, `devin auth login`, `kimi login`, `pi auth login`), or configure an API key and re-run `leaf doctor`.
 - When configuring your own API key, **never** pass plaintext `--api-key` on the command line (rejected with exit code `2`).
-  - Pipe the key via stdin: `printf '%s' "$API_KEY" | leaf setup --runtime api --provider openai --api-key-stdin --json`. By default keys are stored in `<data-dir>/provider-keys.json` (`0600` on macOS and Linux; user-directory isolated on Windows). Inspect `providerKeysPath` in `leaf doctor --json` for the resolved path.
-  - Store only an environment variable name: `leaf setup --runtime api --provider openai --api-key-env OPENAI_API_KEY --json`.
+  - Pipe the key via stdin (by default keys are stored in `<data-dir>/provider-keys.json`, `0600` on macOS and Linux, user-directory isolated on Windows; inspect `providerKeysPath` in `leaf doctor --json` for the resolved path):
+    - macOS / Linux (Bash / zsh): `printf '%s' "$API_KEY" | leaf setup --runtime api --provider openai --api-key-stdin --json`
+    - Windows (PowerShell 5.1+, substituting the bundled Node and `leaf.mjs` paths above): `$env:API_KEY | & "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\node\node.exe" "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\bin\leaf.mjs" setup --runtime api --provider openai --api-key-stdin --json`
+  - Store only an environment variable name: `leaf setup --runtime api --provider openai --api-key-env OPENAI_API_KEY --json` (on Windows PowerShell, substitute `leaf` with the bundled CLI command above).
   - `--provider` supports `openai | anthropic | gemini | custom`. When using `--provider custom`, both `--base-url <url>` and `--model <id>` are required, plus `--api-mode chat|responses|anthropic` as needed.
 - Always let the user sign in directly. During setup, an installing agent must never manually read, copy, or parse third-party credentials (`~/.claude/.credentials.json`, `~/.codex/auth.json`, `~/.config/opencode/`, cookies, Keychain, `.env`, SSH private keys) and must never silently modify the user's existing tool configuration.
 
+### Launch & Connectivity Verification (Dynamic Desktop Ports & Live Model Probe)
+
+Always launch the app and confirm that both the local service and the configured model are live before running the optional work-continuity or issue-creation steps below:
+
+1. **Launch the app and verify local runtime readiness programmatically**:
+   - **Desktop App (default)**: launch Leaf Agent (`open "/Applications/Leaf Agent.app"` on macOS, Start Menu on Windows, application menu or `.AppImage` on Linux). Desktop first reuses its last saved local port, otherwise probes free `127.0.0.1` ports in `17820..17829`, and falls back to an OS-assigned ephemeral port (`--port 0`) if all are busy—it **does not bind `:3140`**. Do not hard-code `curl 127.0.0.1:3140` against the desktop app.
+   - Run `leaf status --json` via the platform-specific bundled CLI (or global `leaf`) to verify live readiness: confirm `state: "running"`, `gatewayHealthy: true`, and `kernelReachable: true`, and read the actual dynamic `gatewayUrl` (for example `http://127.0.0.1:17820`) and `dataDir`.
+   - **Standalone Terminal Mode (optional)**: only when the user manually runs `leaf up` does it default to `http://127.0.0.1:3140`, where `curl -fsS http://127.0.0.1:3140/healthz` should return `"ok":true` in addition to `leaf status --json`.
+2. **Verify real model connectivity (never rely on `leaf doctor --json` alone for remote API keys)**:
+   - `leaf doctor --json` is a passive/loopback check: it validates local CLI login status and local Ollama / LM Studio endpoints, but **does not send network requests to remote APIs**—even an invalid API key or unreachable remote base URL can still yield `ready: true`.
+   - When using a personal API key or custom remote endpoint (`--runtime api`), probe the live local Gateway endpoint `POST <gatewayUrl>/api/onboarding/verify-provider` using the `gatewayUrl` from `leaf status --json` (no need to re-send raw keys—Gateway automatically uses the saved `<data-dir>/provider-keys.json`, or pass `apiKeyEnv` when configured via `--api-key-env`) and confirm `"ok":true` and `"providerOk":true` before reporting readiness:
+     - **macOS / Linux (Bash / zsh)**:
+       ```bash
+       # Replace GATEWAY_URL with the gatewayUrl returned by `leaf status --json`; providerKind can be openai / anthropic / gemini / custom (include baseUrl and model for custom)
+       curl -fsS -X POST "$GATEWAY_URL/api/onboarding/verify-provider" \
+         -H 'Content-Type: application/json' \
+         -d '{"providerKind":"openai"}'
+       ```
+     - **Windows (PowerShell 5.1+)**:
+       ```powershell
+       # Replace $gatewayUrl with the gatewayUrl returned by `leaf status --json`
+       $body = '{"providerKind":"openai"}'
+       Invoke-RestMethod -Method Post -Uri "$gatewayUrl/api/onboarding/verify-provider" -ContentType 'application/json' -Body $body
+       ```
+   - To run a 1-token trial inference check, add `"model":"<id>","verifyInference":true` to the request body, or verify an end-to-end turn with `leaf run "Reply OK only" --follow --timeout-ms 30000 --json`. If any probe fails, report the actual error instead of claiming the model is ready.
+
 ### Cold-Start Work Continuity: Organize Recent Unfinished Items with Consent (Optional)
 
-Once a model is ready, instead of leaving the user with an empty workbench, you can use the built-in CLI `setup scan-work` (which shares the same local scanning core as the desktop first-launch wizard) to organize recent in-progress work and hand it off to Leaf Agent:
+Once the app is running and the model is verified live, instead of leaving the user with an empty workbench, you can use the built-in CLI `setup scan-work` (which shares the same local scanning core as the desktop first-launch wizard) to organize recent in-progress work and hand it off to Leaf Agent:
 
 1. **Ask for explicit consent first (never scan without consent)**:
    - Explain the exact read-only scope: extracts only **the user's own prompts and follow-ups** from the last 7–14 days across local third-party CLIs (Claude Code / Codex / Cursor / Antigravity / OpenCode / Kimi Code / Pi CLI / Gemini)—skipping long assistant outputs, sub-agent chains, and tool logs, automatically redacting secrets, and enforcing a strict byte budget—along with active Git branch names, dirty worktree summaries, the latest 3 commit subjects, and `CLAUDE.md` / `AGENTS.md` / `.cursorrules` summaries. It **never touches** OAuth tokens, cookies, Keychain, `.env`, or SSH private keys, and never executes repo `git` hooks, `fsmonitor`, filters, or GPG signing programs.
 2. **Run the deterministic read-only scan via the bundled CLI (or global `leaf`)**:
-   ```bash
-   # Example (macOS; substitute the platform-specific bundled Node and leaf.mjs paths above, or use leaf if globally linked):
-   "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/node/bin/node" "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/bin/leaf.mjs" \
-     setup scan-work --days 14 --max-bytes 32768 --json
-   ```
-   - Append `--roots <dir>` (repeatable) to target specific project directories, or reduce `--days 7` / `--max-bytes 16384` for a tighter summary.
+   - **macOS / Linux (Bash / zsh)**:
+     ```bash
+     # Example (macOS; substitute the Linux bundled Node and leaf.mjs paths above, or use leaf if globally linked):
+     "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/node/bin/node" "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/bin/leaf.mjs" \
+       setup scan-work --days 14 --max-bytes 32768 --json
+     ```
+   - **Windows (PowerShell 5.1+)**:
+     ```powershell
+     & "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\node\node.exe" "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\bin\leaf.mjs" `
+       setup scan-work --days 14 --max-bytes 32768 --json
+     ```
+   - Scans all third-party CLI sources listed above by default; append `--sources claude,codex,cursor` (repeatable) to narrow sources, `--roots <dir>` (repeatable) to target specific project directories, or reduce `--days 7` / `--max-bytes 16384` for a tighter summary.
 3. **Verify lightly against the repos and propose 3–5 evidence-backed items**:
    - After reading the compact JSON, inspect key project files read-only as needed to verify current progress.
    - Match the user's recent focus and wording to propose **3–5 unfinished items or likely next follow-ups**, each citing: project path and branch, concrete evidence (recent user follow-up / uncommitted changes / project rules), and a clear proposed next step.
    - Ask the user to pick item numbers to hand off to Leaf Agent (or confirm all).
 4. **Hand off to the running Leaf Agent to create issues and execute in parallel**:
    - **Recommended (works universally with dynamic desktop ports)**: format the confirmed list into a ready-to-paste launch prompt (with project paths, branches, evidence, and acceptance criteria) so the user can paste it straight into the open Leaf Agent main chat window and let Leaf create issues and dispatch background workers.
-   - **Optional (when Desktop or standalone `leaf up` is running and the local data directory is confirmed: macOS defaults to `~/.leaf`, or `$XDG_DATA_HOME/leaf` if `XDG_DATA_HOME` is an absolute path and either `$XDG_DATA_HOME/leaf` already exists or `~/.leaf` does not yet exist; Linux uses `$XDG_DATA_HOME/leaf` when `XDG_DATA_HOME` is absolute, otherwise `~/.leaf`; Windows uses `%LOCALAPPDATA%\leaf`; or custom `LEAF_DATA_DIR`)**: an external agent can batch-create issues directly through the bundled CLI (`leaf ctx` shares the same local data directory as Desktop and `leaf up`; pass `LEAF_DATA_DIR` explicitly if customized, and do not assume bare `ctx` is on `PATH`):
-     ```bash
-     # macOS / Linux (if an absolute XDG_DATA_HOME is set and $XDG_DATA_HOME/leaf is used, set LEAF_DATA_DIR="$XDG_DATA_HOME/leaf"; on Windows PowerShell set $env:LEAF_DATA_DIR="$env:LOCALAPPDATA\leaf"):
-     LEAF_DATA_DIR="${LEAF_DATA_DIR:-$HOME/.leaf}" \
-       "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/node/bin/node" "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/bin/leaf.mjs" \
-       ctx issue create --status todo --title "<item title>" --file - <<'EOF'
-     Project: <path> (branch: <branch>)
-     Evidence: <recent user follow-up and dirty worktree / commit evidence>
-     Next step: <clear, verifiable action>
-     EOF
-     ```
+   - **Optional (only after `leaf status --json` above confirms `kernelReachable: true` and the local data directory is known: macOS defaults to `~/.leaf`, or `$XDG_DATA_HOME/leaf` if `XDG_DATA_HOME` is an absolute path and either `$XDG_DATA_HOME/leaf` already exists or `~/.leaf` does not yet exist; Linux uses `$XDG_DATA_HOME/leaf` when `XDG_DATA_HOME` is absolute, otherwise `~/.leaf`; Windows uses `%LOCALAPPDATA%\leaf`; or custom `LEAF_DATA_DIR`)**: an external agent can batch-create issues directly through the bundled CLI (`leaf ctx` shares the same local data directory as Desktop and `leaf up`; pass `LEAF_DATA_DIR` explicitly if customized, and do not assume bare `ctx` is on `PATH`):
+     - **macOS / Linux (Bash / zsh)**:
+       ```bash
+       # If an absolute XDG_DATA_HOME is set and $XDG_DATA_HOME/leaf is used, set LEAF_DATA_DIR="$XDG_DATA_HOME/leaf":
+       LEAF_DATA_DIR="${LEAF_DATA_DIR:-$HOME/.leaf}" \
+         "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/node/bin/node" "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/bin/leaf.mjs" \
+         ctx issue create --status todo --title "<item title>" --file - <<'EOF'
+       Project: <path> (branch: <branch>)
+       Evidence: <recent user follow-up and dirty worktree / commit evidence>
+       Next step: <clear, verifiable action>
+       EOF
+       ```
+     - **Windows (PowerShell 5.1+—never use POSIX `<<'EOF'` or `\` line continuations; write a UTF-8 no-BOM temp file and delete it right after)**:
+       ```powershell
+       $env:LEAF_DATA_DIR = "$env:LOCALAPPDATA\leaf"
+       $bodyFile = Join-Path $env:TEMP "leaf-issue-body.txt"
+       $body = @(
+         "Project: <path> (branch: <branch>)",
+         "Evidence: <recent user follow-up and dirty worktree / commit evidence>",
+         "Next step: <clear, verifiable action>"
+       ) -join "`n"
+       [System.IO.File]::WriteAllText($bodyFile, $body, (New-Object System.Text.UTF8Encoding($false)))
+       try {
+         & "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\node\node.exe" "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\bin\leaf.mjs" `
+           ctx issue create --status todo --title "<item title>" --file $bodyFile
+       } finally {
+         Remove-Item -LiteralPath $bodyFile -Force -ErrorAction SilentlyContinue
+       }
+       ```
      Created issues appear immediately in the workbench left sidebar; let the user know they can simply tell the main chat to dispatch those `todo` issues to background workers in parallel.
-
-### Launch & Connectivity Verification (Note Dynamic Desktop Ports)
-
-- **Desktop App (default)**: launch Leaf Agent (`open "/Applications/Leaf Agent.app"` on macOS, Start Menu on Windows, application menu or `.AppImage` on Linux). Desktop first reuses its last saved local port, otherwise probes free `127.0.0.1` ports in `17820..17829`, and falls back to an OS-assigned ephemeral port (`--port 0`) if all are busy—it **does not bind `:3140`**. Do not hard-code `curl 127.0.0.1:3140` against the desktop app; verify that the window opens cleanly into onboarding or the main workbench, and optionally confirm `ready: true` with `leaf doctor --json`.
-- **Standalone Terminal Mode (optional)**: only when the user manually runs `leaf up` does it default to `http://127.0.0.1:3140`, where `curl -fsS http://127.0.0.1:3140/healthz` should return `"ok":true`.
-- Deliver a brief wrap-up summary: installer and SHA-256 verification result, bound runtime/model status, and how to open the app.
+5. **Deliver a brief wrap-up summary**: report the installer and SHA-256 verification result, `leaf status --json` and live model connectivity verification results, bound runtime/model status, and how to open the app.
 
 
 ## What You Will See on First Launch

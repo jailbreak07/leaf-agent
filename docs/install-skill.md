@@ -33,14 +33,47 @@
 
 1. 打开 [GitHub Releases](https://github.com/jailbreak07/leaf-agent/releases/latest)，按系统和处理器选择预构建安装包：macOS Apple Silicon 选 `.dmg`，Windows x64 选 `-setup.exe`，Linux x64 选 `.deb` 或 `.AppImage`。复制该版本附件的实际链接，保留文件名。
 2. 从**同一个版本**下载 [`SHA256SUMS.txt`](https://github.com/jailbreak07/leaf-agent/releases/latest/download/SHA256SUMS.txt)。
-   - **命令行可选下载**（已装 GitHub CLI `gh` 时）：
+   - **命令行确定性下载与校验（无需 `gh` / `jq` / Node，推荐 AI CLI 默认使用）**：先读取 [`latest.json`](https://github.com/jailbreak07/leaf-agent/releases/latest/download/latest.json) 解析当前平台的精确附件链接，再从**同一版本标签目录**拉取安装包和 `SHA256SUMS.txt` 并立即校验：
+     - **macOS / Linux（Bash / zsh）**：
+       ```bash
+       # macOS Apple Silicon 保持 macos-arm64；Linux x64 改为 linux-x64-deb（Ubuntu/Debian 推荐）或 linux-x64-appimage
+       PLATFORM="macos-arm64"
+       curl -fsSLO "https://github.com/jailbreak07/leaf-agent/releases/latest/download/latest.json"
+       URL="$(awk -v p="\"$PLATFORM\"" '$0 ~ p {found=1} found && /"url"[[:space:]]*:/ {sub(/^.*"url"[[:space:]]*:[[:space:]]*"/, ""); sub(/".*$/, ""); print; exit}' latest.json)"
+       test -n "$URL" || { echo "Failed to resolve installer URL for $PLATFORM" >&2; exit 1; }
+       FILE="${URL##*/}"
+       curl -fsSLO "$URL"
+       curl -fsSLO "${URL%/*}/SHA256SUMS.txt"
+       # macOS 校验：
+       grep -F "  $FILE" SHA256SUMS.txt | shasum -a 256 -c -
+       # Linux 校验（二选一）：
+       # grep -F "  $FILE" SHA256SUMS.txt | sha256sum -c -
+       ```
+     - **Windows（PowerShell 5.1+）**：
+       ```powershell
+       [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+       $latest = Invoke-RestMethod -Uri "https://github.com/jailbreak07/leaf-agent/releases/latest/download/latest.json"
+       $url = $latest.platforms.'windows-x64'.url
+       if (-not $url) { throw "Failed to resolve windows-x64 installer URL from latest.json" }
+       $file = Split-Path -Leaf $url
+       $baseUrl = $url.Substring(0, $url.LastIndexOf('/'))
+       Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $file
+       Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/SHA256SUMS.txt" -OutFile "SHA256SUMS.txt"
+       $entry = Get-Content -LiteralPath "SHA256SUMS.txt" | Where-Object { $_ -like "*  $file" } | Select-Object -First 1
+       if (-not $entry) { throw "Missing SHA256SUMS.txt entry for $file" }
+       $expected = ($entry -split '\s+')[0].ToLowerInvariant()
+       $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
+       if ($expected -ne $actual) { throw "SHA-256 mismatch for ${file}: expected $expected, got $actual" }
+       "OK: $file ($actual)"
+       ```
+   - **可选：通过已登录的 GitHub CLI (`gh`) 下载**（仅当本机已安装并完成 `gh auth login` 时可用）：
      ```bash
      # 查看最新可用版本与附件列表
      gh release view --repo jailbreak07/leaf-agent
      # 下载对应系统安装包与 SHA256SUMS.txt（按系统替换后缀，如 *.dmg / *-setup.exe / *.deb / *.AppImage）
      gh release download --repo jailbreak07/leaf-agent --pattern 'SHA256SUMS.txt' --pattern '*.dmg'
      ```
-3. 在下载目录中运行适合本机的命令，把 `FILE` 换成安装包文件名，按文件名核对清单中对应的完整 SHA-256。找不到对应行、校验不符、下载失败或来源不明时立即停止，报告错误。校验通过后再安装。
+3. 手动下载时，在下载目录中运行适合本机的命令，把 `FILE` 换成安装包文件名，按文件名核对清单中对应的完整 SHA-256。找不到对应行、校验不符、下载失败或来源不明时立即停止，报告错误。校验通过后再安装。
    - macOS 用 `shasum -a 256 "FILE"`
    - Linux 用 `sha256sum "FILE"`
    - Windows PowerShell 用 `Get-FileHash -Algorithm SHA256 -LiteralPath "FILE"`
@@ -111,48 +144,95 @@ node ./packages/cli/bin/leaf.mjs up
   - 已安装 CLI 的 `authStatus` 为 `unknown` 时，登录状态尚未确认。检查网络后可用 `leaf doctor --timeout-ms 15000 --json` 重试。
   - 若为 `unauthenticated`，请让用户亲自执行对应的登录命令（`claude auth login`、`codex login`、`agy acp --login`、`opencode auth login`、`devin auth login`、`kimi login`、`pi auth login`），或改配 API Key 后重检。
 - 配置自有 API Key 时，**禁止**在命令行传明文 `--api-key`（退出码 `2`）。
-  - 用管道写入密钥可运行 `printf '%s' "$API_KEY" | leaf setup --runtime api --provider openai --api-key-stdin --json`。默认文件为 `<data-dir>/provider-keys.json`（macOS 和 Linux 权限为 `0600`，Windows 使用用户目录隔离）。可从 `leaf doctor --json` 的 `providerKeysPath` 查看实际路径。
-  - 只保存环境变量名可运行 `leaf setup --runtime api --provider openai --api-key-env OPENAI_API_KEY --json`。
+  - 用管道写入密钥（默认保存到 `<data-dir>/provider-keys.json`，macOS 和 Linux 权限为 `0600`，Windows 使用用户目录隔离；可从 `leaf doctor --json` 的 `providerKeysPath` 查看实际路径）：
+    - macOS / Linux（Bash / zsh）：`printf '%s' "$API_KEY" | leaf setup --runtime api --provider openai --api-key-stdin --json`
+    - Windows（PowerShell 5.1+，将 `leaf` 替换为上方内置 Node 与 `leaf.mjs` 命令）：`$env:API_KEY | & "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\node\node.exe" "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\bin\leaf.mjs" setup --runtime api --provider openai --api-key-stdin --json`
+  - 只保存环境变量名可运行 `leaf setup --runtime api --provider openai --api-key-env OPENAI_API_KEY --json`（Windows PowerShell 将 `leaf` 替换为上方内置 CLI 命令）。
   - `--provider` 支持 `openai | anthropic | gemini | custom`。使用 `--provider custom` 时必须同时指定 `--base-url <url>` 和 `--model <id>`，按需补充 `--api-mode chat|responses|anthropic`。
 - 安装助手应让用户自行登录。安装过程中，助手不得手动读取、复制或解析第三方凭据（`~/.claude/.credentials.json`、`~/.codex/auth.json`、`~/.config/opencode/`、Cookie、Keychain、`.env`、SSH 私钥）。不得静默修改用户既有工具配置。
 
+### 启动与连通性验证（注意桌面端动态端口与真实模型核验）
+
+务必先完成应用启动并确认本地服务与模型真实连通，再执行下方可选的冷启动工作接续或建单步骤：
+
+1. **启动应用并验证本地服务就绪（可编程核验）**：
+   - **桌面端应用（默认）**：启动 Leaf Agent（macOS `open "/Applications/Leaf Agent.app"`、Windows 开始菜单、Linux 应用菜单或 `.AppImage`）。桌面端会优先复用上次保存的本地端口，否则在 `17820..17829` 优先区间中挑选空闲的 `127.0.0.1` 端口，若全部被占用则自动回退到系统分配的临时空闲端口（`--port 0`），**不会固定占用 `:3140`**——请勿对桌面端硬跑 `curl 127.0.0.1:3140`。
+   - 用上方对应平台的内置 CLI（或全局 `leaf`）执行 `leaf status --json` 等待并核验运行态：确认返回 `state: "running"`、`gatewayHealthy: true`、`kernelReachable: true`，并从中读取实际的动态 `gatewayUrl`（例如 `http://127.0.0.1:17820`）与 `dataDir`。
+   - **终端独立模式（可选）**：仅当用户手动执行 `leaf up` 时，默认监听 `http://127.0.0.1:3140`，此时除 `leaf status --json` 外，也可用 `curl -fsS http://127.0.0.1:3140/healthz` 确认返回含 `"ok":true`。
+2. **核验真实模型连通性（切勿仅凭 `leaf doctor --json` 误报远程 API 可用）**：
+   - `leaf doctor --json` 是离线/回环被动体检：它能验证本机 CLI 登录状态与本机 Ollama / LM Studio，但**不会向远程 API 发送网络请求**——即使 API Key 错误或远程 Base URL 不可达，`leaf doctor --json` 仍可能返回 `ready: true`。
+   - 若配置了自有 API Key 或自定义远程接口（`--runtime api`），请用上一步 `leaf status --json` 返回的 `gatewayUrl` 调用本机 Gateway 的真实探测接口 `POST <gatewayUrl>/api/onboarding/verify-provider`（无需在命令行重传密钥，Gateway 会自动读取已保存的 `<data-dir>/provider-keys.json`；使用 `--api-key-env` 时传入对应 `apiKeyEnv`），确认返回 `"ok":true` 与 `"providerOk":true` 后再向用户汇报模型连通：
+     - **macOS / Linux（Bash / zsh）**：
+       ```bash
+       # 将 GATEWAY_URL 替换为 `leaf status --json` 返回的 gatewayUrl；providerKind 可为 openai / anthropic / gemini / custom（custom 须附带 baseUrl 与 model）
+       curl -fsS -X POST "$GATEWAY_URL/api/onboarding/verify-provider" \
+         -H 'Content-Type: application/json' \
+         -d '{"providerKind":"openai"}'
+       ```
+     - **Windows（PowerShell 5.1+）**：
+       ```powershell
+       # 将 $gatewayUrl 替换为 `leaf status --json` 返回的 gatewayUrl
+       $body = '{"providerKind":"openai"}'
+       Invoke-RestMethod -Method Post -Uri "$gatewayUrl/api/onboarding/verify-provider" -ContentType 'application/json' -Body $body
+       ```
+   - 如需验证一次真实推理（1-token 探测），在请求体中补充 `"model":"<id>","verifyInference":true`；或在工作台/终端用 `leaf run "请只回复 OK" --follow --timeout-ms 30000 --json` 确认端到端首轮回复成功。任何探测失败必须如实报告实际错误，不得声称已就绪。
+
 ### 冷启动工作接续：征得同意后梳理近期未收尾事项（可选）
 
-模型就绪后，不要把空工作台丢给用户，可通过内置 CLI `setup scan-work`（与桌面端首次启动引导共用同一本地扫描核心）帮用户把近期正在推进的事整理并交接进 Leaf Agent：
+应用已启动且模型真实连通后，不要把空工作台丢给用户，可通过内置 CLI `setup scan-work`（与桌面端首次启动引导共用同一本地扫描核心）帮用户把近期正在推进的事整理并交接进 Leaf Agent：
 
 1. **先明确征求用户同意（未同意绝不扫描）**：
    - 告知用户将要只读扫描的内容：仅抽取近 7–14 天内本地三方 CLI（Claude Code / Codex / Cursor / Antigravity / OpenCode / Kimi Code / Pi CLI / Gemini）里**用户本人发出的提问与追问**（跳过助手长输出、子 Agent 链与工具日志，自动脱敏密钥并严格限额字节数），以及对应活跃 Git 项目的分支、脏工作区摘要、近 3 条 commit 标题和 `CLAUDE.md` / `AGENTS.md` / `.cursorrules` 摘要；**绝不触碰**任何 OAuth Token、Cookie、Keychain、`.env` 或 SSH 私钥，也不会执行仓库内的 `git` hook / `fsmonitor` / filter / GPG 签名程序。
 2. **用上方安装目录内置 CLI（或全局 `leaf`）执行确定性只读扫描**：
-   ```bash
-   # 示例（macOS；Linux/Windows 替换为上方对应的内置 Node 与 leaf.mjs 命令，已全局安装则直接用 leaf）：
-   "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/node/bin/node" "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/bin/leaf.mjs" \
-     setup scan-work --days 14 --max-bytes 32768 --json
-   ```
-   - 如需指定特定项目目录，可追加 `--roots <dir>`（可重复传入）；需要更紧凑摘要可调小 `--days 7` 或 `--max-bytes 16384`。
+   - **macOS / Linux（Bash / zsh）**：
+     ```bash
+     # 示例（macOS；Linux 替换为上方对应的内置 Node 与 leaf.mjs 命令，已全局安装则直接用 leaf）：
+     "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/node/bin/node" "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/bin/leaf.mjs" \
+       setup scan-work --days 14 --max-bytes 32768 --json
+     ```
+   - **Windows（PowerShell 5.1+）**：
+     ```powershell
+     & "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\node\node.exe" "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\bin\leaf.mjs" `
+       setup scan-work --days 14 --max-bytes 32768 --json
+     ```
+   - 默认覆盖全部上述三方 CLI 来源；如需限定特定来源可追加 `--sources claude,codex,cursor`（可重复传入），如需指定特定项目目录可追加 `--roots <dir>`（可重复传入），需要更紧凑摘要可调小 `--days 7` 或 `--max-bytes 16384`。
 3. **结合项目轻量核实，抛出 3–5 条带依据的候选事项**：
    - 读完紧凑 JSON 后，按需只读查看相关项目里的关键文件确认最新进展。
    - 贴合用户近期的关注点与表达习惯，整理 **3–5 条「未收尾 / 你接下来大概率还会追问的问题」**，每条必须附带：项目路径与分支、依据（近期用户追问 / 未提交改动 / 规则约束）以及建议推进动作。
    - 请用户回复编号勾选要交给 Leaf Agent 接手的事项（或直接确认全部）。
 4. **交接给已启动的 Leaf Agent 建单并并行推进**：
    - **推荐（桌面端随机端口场景通用）**：将用户确认的清单整理成一段可直接发送的启动指令（含项目路径、分支、依据与验收目标），让用户直接粘贴进已打开的 Leaf Agent 主聊天窗口，由 Leaf 主控统一建工单并并发派发后台 Worker。
-   - **可选（桌面端或终端独立模式 `leaf up` 已运行，且已确认本地数据目录：macOS 默认 `~/.leaf`，若设置了绝对路径 `XDG_DATA_HOME` 且 `$XDG_DATA_HOME/leaf` 已存在或 `~/.leaf` 尚不存在则为 `$XDG_DATA_HOME/leaf`；Linux 若设置绝对路径 `XDG_DATA_HOME` 则为 `$XDG_DATA_HOME/leaf` 否则为 `~/.leaf`；Windows 为 `%LOCALAPPDATA%\leaf`，或自定义 `LEAF_DATA_DIR`）**：外部 Agent 可直接通过安装目录内置 CLI 批量建单（`leaf ctx` 默认与桌面端及 `leaf up` 共享同一本地数据目录；若自定义了目录则显式传入 `LEAF_DATA_DIR`，且切勿假设系统 `PATH` 里存在裸 `ctx`）：
-     ```bash
-     # macOS / Linux（若设置了绝对路径 XDG_DATA_HOME 且使用 $XDG_DATA_HOME/leaf，改为 LEAF_DATA_DIR="$XDG_DATA_HOME/leaf"；Windows PowerShell 先设 $env:LEAF_DATA_DIR="$env:LOCALAPPDATA\leaf"）：
-     LEAF_DATA_DIR="${LEAF_DATA_DIR:-$HOME/.leaf}" \
-       "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/node/bin/node" "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/bin/leaf.mjs" \
-       ctx issue create --status todo --title "<事项标题>" --file - <<'EOF'
-     项目：<path>（分支：<branch>）
-     依据：<用户近期追问与脏区/提交证据>
-     下一步：<明确可验证的推进动作>
-     EOF
-     ```
+   - **可选（仅在上方 `leaf status --json` 已确认 `kernelReachable: true` 且数据目录明确时使用：macOS 默认 `~/.leaf`，若设置了绝对路径 `XDG_DATA_HOME` 且 `$XDG_DATA_HOME/leaf` 已存在或 `~/.leaf` 尚不存在则为 `$XDG_DATA_HOME/leaf`；Linux 若设置绝对路径 `XDG_DATA_HOME` 则为 `$XDG_DATA_HOME/leaf` 否则为 `~/.leaf`；Windows 为 `%LOCALAPPDATA%\leaf`，或自定义 `LEAF_DATA_DIR`）**：外部 Agent 可直接通过安装目录内置 CLI 批量建单（`leaf ctx` 默认与桌面端及 `leaf up` 共享同一本地数据目录；若自定义了目录则显式传入 `LEAF_DATA_DIR`，且切勿假设系统 `PATH` 里存在裸 `ctx`）：
+     - **macOS / Linux（Bash / zsh）**：
+       ```bash
+       # 若设置了绝对路径 XDG_DATA_HOME 且使用 $XDG_DATA_HOME/leaf，改为 LEAF_DATA_DIR="$XDG_DATA_HOME/leaf"：
+       LEAF_DATA_DIR="${LEAF_DATA_DIR:-$HOME/.leaf}" \
+         "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/node/bin/node" "/Applications/Leaf Agent.app/Contents/Resources/resources/runtime/bin/leaf.mjs" \
+         ctx issue create --status todo --title "<事项标题>" --file - <<'EOF'
+       项目：<path>（分支：<branch>）
+       依据：<用户近期追问与脏区/提交证据>
+       下一步：<明确可验证的推进动作>
+       EOF
+       ```
+     - **Windows（PowerShell 5.1+，禁止使用 POSIX `<<'EOF'` 或 `\` 续行；改用 UTF-8 无 BOM 临时文件并在结束后删除）**：
+       ```powershell
+       $env:LEAF_DATA_DIR = "$env:LOCALAPPDATA\leaf"
+       $bodyFile = Join-Path $env:TEMP "leaf-issue-body.txt"
+       $body = @(
+         "项目：<path>（分支：<branch>）",
+         "依据：<用户近期追问与脏区/提交证据>",
+         "下一步：<明确可验证的推进动作>"
+       ) -join "`n"
+       [System.IO.File]::WriteAllText($bodyFile, $body, (New-Object System.Text.UTF8Encoding($false)))
+       try {
+         & "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\node\node.exe" "$env:LOCALAPPDATA\Leaf Agent\resources\runtime\bin\leaf.mjs" `
+           ctx issue create --status todo --title "<事项标题>" --file $bodyFile
+       } finally {
+         Remove-Item -LiteralPath $bodyFile -Force -ErrorAction SilentlyContinue
+       }
+       ```
      建单完成后，已交接工单会直接出现在工作台左侧栏；提示用户在 Leaf Agent 主聊天里说一句“把这些 todo 工单并发派给后台 Worker 推进”即可启动并行执行。
-
-### 启动与连通性验证（注意桌面端动态端口）
-
-- **桌面端应用（默认）**：启动 Leaf Agent（macOS `open "/Applications/Leaf Agent.app"`、Windows 开始菜单、Linux 应用菜单或 `.AppImage`）。桌面端会优先复用上次保存的本地端口，否则在 `17820..17829` 优先区间中挑选空闲的 `127.0.0.1` 端口，若全部被占用则自动回退到系统分配的临时空闲端口（`--port 0`），**不会固定占用 `:3140`**——请勿对桌面端硬跑 `curl 127.0.0.1:3140`，以窗口正常进入引导/主界面为准，可辅以 `leaf doctor --json` 确认 `ready: true`。
-- **终端独立模式（可选）**：仅当用户手动执行 `leaf up` 时，默认监听 `http://127.0.0.1:3140`，此时用 `curl -fsS http://127.0.0.1:3140/healthz` 确认返回含 `"ok":true`。
-- 交付简短收尾摘要：安装包与 SHA-256 校验结果、已绑定的运行时/模型状态，以及打开方式。
+5. **交付简短收尾摘要**：汇总安装包与 SHA-256 校验结果、`leaf status --json` 与模型连通性核验结果、已绑定的运行时/模型状态，以及打开方式。
 
 
 ## 首次打开会看到什么

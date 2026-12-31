@@ -5,6 +5,7 @@ import path from 'node:path';
 export const MIN_BUNDLED_NODE_MAJOR = 24;
 const MIN_BUNDLED_NODE_MINOR = 15;
 export const MIN_BUNDLED_NODE_VERSION = `${MIN_BUNDLED_NODE_MAJOR}.${MIN_BUNDLED_NODE_MINOR}.0`;
+export const BUNDLED_NODE_LICENSE_REL = 'node/LICENSE';
 
 export function validateBundledNodeVersion(raw) {
   const version = raw.replace(/^v/i, '');
@@ -23,7 +24,9 @@ export const SUPPORTED_NODE_TARGETS = Object.freeze({
   'darwin-arm64': Object.freeze({
     archiveExt: 'tar.gz',
     archiveBinPath: 'bin/node',
+    archiveLicensePath: 'LICENSE',
     stagedRelPath: 'node/bin/node',
+    stagedLicenseRelPath: BUNDLED_NODE_LICENSE_REL,
     leafProcRelPath: 'bin/leaf-proc',
     rustTriple: 'aarch64-apple-darwin',
     isWindows: false,
@@ -31,7 +34,9 @@ export const SUPPORTED_NODE_TARGETS = Object.freeze({
   'darwin-x64': Object.freeze({
     archiveExt: 'tar.gz',
     archiveBinPath: 'bin/node',
+    archiveLicensePath: 'LICENSE',
     stagedRelPath: 'node/bin/node',
+    stagedLicenseRelPath: BUNDLED_NODE_LICENSE_REL,
     leafProcRelPath: 'bin/leaf-proc',
     rustTriple: 'x86_64-apple-darwin',
     isWindows: false,
@@ -39,7 +44,9 @@ export const SUPPORTED_NODE_TARGETS = Object.freeze({
   'win-x64': Object.freeze({
     archiveExt: 'zip',
     archiveBinPath: 'node.exe',
+    archiveLicensePath: 'LICENSE',
     stagedRelPath: 'node/node.exe',
+    stagedLicenseRelPath: BUNDLED_NODE_LICENSE_REL,
     leafProcRelPath: 'bin/leaf-proc.exe',
     rustTriple: 'x86_64-pc-windows-msvc',
     isWindows: true,
@@ -47,7 +54,9 @@ export const SUPPORTED_NODE_TARGETS = Object.freeze({
   'linux-x64': Object.freeze({
     archiveExt: 'tar.gz',
     archiveBinPath: 'bin/node',
+    archiveLicensePath: 'LICENSE',
     stagedRelPath: 'node/bin/node',
+    stagedLicenseRelPath: BUNDLED_NODE_LICENSE_REL,
     leafProcRelPath: 'bin/leaf-proc',
     rustTriple: 'x86_64-unknown-linux-gnu',
     isWindows: false,
@@ -55,7 +64,9 @@ export const SUPPORTED_NODE_TARGETS = Object.freeze({
   'linux-arm64': Object.freeze({
     archiveExt: 'tar.gz',
     archiveBinPath: 'bin/node',
+    archiveLicensePath: 'LICENSE',
     stagedRelPath: 'node/bin/node',
+    stagedLicenseRelPath: BUNDLED_NODE_LICENSE_REL,
     leafProcRelPath: 'bin/leaf-proc',
     rustTriple: 'aarch64-unknown-linux-gnu',
     isWindows: false,
@@ -186,7 +197,8 @@ export function matchesExecutableHeaderForTarget(file, target) {
 // Cross-builds cannot run the target binary. Check its executable header even
 // when native so Rosetta cannot mask an Intel binary in an arm64 release.
 export function verifyBundledNode(runtimeDir, target) {
-  const file = path.join(runtimeDir, SUPPORTED_NODE_TARGETS[target].stagedRelPath);
+  const spec = SUPPORTED_NODE_TARGETS[target];
+  const file = path.join(runtimeDir, ...spec.stagedRelPath.split('/'));
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!stat?.isFile() || stat.size < 64 || (!target.startsWith('win-') && !(stat.mode & 0o111))) {
     throw new Error(`Missing or non-executable bundled Node: ${file}`);
@@ -200,6 +212,11 @@ export function verifyBundledNode(runtimeDir, target) {
       throw new Error(`Expected executable Node >= ${MIN_BUNDLED_NODE_VERSION} in ${file}`);
     }
     validateBundledNodeVersion(probe.stdout.trim());
+  }
+  const licenseFile = path.join(runtimeDir, ...spec.stagedLicenseRelPath.split('/'));
+  const licenseStat = fs.lstatSync(licenseFile, { throwIfNoEntry: false });
+  if (!licenseStat?.isFile() || licenseStat.size === 0) {
+    throw new Error(`Missing or empty bundled Node.js LICENSE (${spec.stagedLicenseRelPath}): ${licenseFile}`);
   }
   return target;
 }
