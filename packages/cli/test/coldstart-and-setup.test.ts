@@ -208,7 +208,7 @@ describe('cold-start, setup/doctor, takeover scan, server/multi bootstrap, and S
       assert.ok(content.includes('`kimi`'), name);
       assert.ok(content.includes('`pi`'), name);
       assert.ok(content.includes('<data-dir>/provider-keys.json'), name);
-      assert.match(content, /--provider custom.*--base-url.*--model/, name);
+      assert.match(content, /--provider custom(?:[\s\\]+)--base-url[\s\S]*?--model/, name);
     }
 
     for (const [name, content] of [['README.md', readme], ['docs/README.en.md', readmeEn]] as const) {

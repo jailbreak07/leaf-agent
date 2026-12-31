@@ -1,6 +1,6 @@
 # Contributing to Leaf Agent
 
-Start with the [browser console](#run-the-browser-console). It uses the same React app as desktop. For a documentation change, check both the [Chinese](../README.md) and [English](../docs/README.en.md) entry points. The [distribution guide](../docs/distribution.md) links feature claims to the code.
+Start with the [browser console](#run-the-browser-console). It uses the same React app as desktop. For a documentation change, check both the [Chinese](../README.md) and [English](../docs/README.en.md) entry points.
 
 ## Development Prerequisites
 

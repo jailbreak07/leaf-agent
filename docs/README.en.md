@@ -46,37 +46,49 @@ Start the app, choose a project directory, and either reuse a signed-in CLI, con
 
 The browser workbench needs Git, **Node.js `>= 24.15.0`**, and **npm `>= 10.0.0`**. The Rust / Tauri v2 native shell build is documented in [CONTRIBUTING.md](../.github/CONTRIBUTING.md).
 
-> `git clone https://github.com/jailbreak07/leaf-agent.git`<br>
-> `cd leaf-agent`<br>
-> `npm ci && npm run build`<br>
-> `node ./packages/cli/bin/leaf.mjs up`
+```bash
+git clone https://github.com/jailbreak07/leaf-agent.git
+cd leaf-agent
+npm ci && npm run build
+node ./packages/cli/bin/leaf.mjs up
+```
 
 Open the URL printed in the terminal (default `http://127.0.0.1:3140`) and follow setup. `leaf-agent` is not published to `registry.npmjs.org`. To detect signed-in CLIs and check the local configuration before starting, run these commands. A successful `doctor` check does not confirm that the model can answer.
 
-> `node ./packages/cli/bin/leaf.mjs setup --runtime auto`<br>
-> `node ./packages/cli/bin/leaf.mjs doctor`
+```bash
+node ./packages/cli/bin/leaf.mjs setup --runtime auto
+node ./packages/cli/bin/leaf.mjs doctor
+```
 
 For a compatible custom API, export your key as `CUSTOM_KEY` in the current shell. Replace `<url>` and `<id>` with your endpoint and model. See [Quick Start and troubleshooting](./quickstart.en.md) for details.
 
-> `node ./packages/cli/bin/leaf.mjs setup --runtime api --provider custom --base-url '<url>' --model '<id>' --api-key-env CUSTOM_KEY`
+```bash
+node ./packages/cli/bin/leaf.mjs setup \
+  --runtime api --provider custom \
+  --base-url '<url>' --model '<id>' \
+  --api-key-env CUSTOM_KEY
+```
 
 ### 3. Ask your coding CLI to download, verify, and install it
 
 Review the [installation guide](./install-skill.en.md) first. Then send this to **Claude Code, Codex, Antigravity, or OpenCode**.
 
-> Read https://raw.githubusercontent.com/jailbreak07/leaf-agent/main/docs/install-skill.en.md
-> and follow its steps to download and verify the latest stable installer for my platform. Install and launch Leaf Agent, then confirm that my model can answer a request.
+```text
+https://github.com/jailbreak07/leaf-agent/blob/main/docs/install-skill.en.md
+Follow its steps to download and verify the latest stable installer.
+Install and launch Leaf Agent, then verify my model can answer.
+```
 
 ## Your first parallel task
 
 In a trusted repository, keep the Git worktree clean so you can review and roll back. Then ask Leaf to split these two independent checks:
 
-> Create two issues and investigate them in parallel. Do not edit code.
->
-> 1. Compare the public docs with the actual parameters and defaults in the code.
-> 2. Find tests that depend on the host environment or occasionally time out. Give the files, line numbers, and conditions that trigger each problem.
->
-> Report each result in its own issue as soon as it is ready.
+```text
+Create two issues and investigate in parallel. Do not edit code.
+1. Compare public docs with actual parameters and defaults in the code.
+2. Find host-dependent or flaky timeout tests with files and line numbers.
+Report each result in its own issue as soon as it is ready.
+```
 
 - When several tasks need code changes, ask for isolated Git worktree branches and merge only after verification.
 - Desktop emergency stop shortcuts are macOS `Cmd+Shift+Escape`, Windows `Ctrl+Alt+Shift+Escape`, and Linux `Ctrl+Shift+Escape`.

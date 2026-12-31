@@ -1528,7 +1528,7 @@ process.exit(0);
     }
     const baseEnv = { HOME: tmp, PATH: binDir };
 
-    // 1. Pi has no `pi auth login` subcommand and requires interactive `pi` + `/login` or API key env
+    // 1. Pi supports `pi auth login <provider>` and interactive `pi` + `/login` or API key env
     const piSpec = resolveCliOnboardingActionSpec('cli-pi', 'login', {
       env: baseEnv,
       platform: 'linux',
@@ -1540,7 +1540,7 @@ process.exit(0);
       assert.equal(piSpec.reauthMode, 'terminal_command');
       assert.equal(
         piSpec.error,
-        '在终端运行 pi 后输入 /login 完成模型服务商登录，或配置对应 API Key 环境变量',
+        '在终端运行 pi auth login <provider>（或启动 pi 输入 /login）完成模型服务商登录，或配置对应 API Key 环境变量',
       );
     }
 

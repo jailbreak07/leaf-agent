@@ -44,37 +44,49 @@
 
 浏览器工作台仅需 Git、**Node.js `>= 24.15.0`** 与 **npm `>= 10.0.0`**（原生桌面壳的 Rust / Tauri v2 构建见 [CONTRIBUTING.md](./.github/CONTRIBUTING.md)）：
 
-> `git clone https://github.com/jailbreak07/leaf-agent.git`<br>
-> `cd leaf-agent`<br>
-> `npm ci && npm run build`<br>
-> `node ./packages/cli/bin/leaf.mjs up`
+```bash
+git clone https://github.com/jailbreak07/leaf-agent.git
+cd leaf-agent
+npm ci && npm run build
+node ./packages/cli/bin/leaf.mjs up
+```
 
 浏览器打开终端输出的地址（默认 `http://127.0.0.1:3140`）按向导完成绑定。`leaf-agent` 暂未发布至 `registry.npmjs.org`，命令行可用 `node ./packages/cli/bin/leaf.mjs` 执行（如启动前自动探测本机已登录 CLI）：
 
-> `node ./packages/cli/bin/leaf.mjs setup --runtime auto`<br>
-> `node ./packages/cli/bin/leaf.mjs doctor`
+```bash
+node ./packages/cli/bin/leaf.mjs setup --runtime auto
+node ./packages/cli/bin/leaf.mjs doctor
+```
 
 接入自定义兼容 API 时，先在当前终端导出密钥环境变量 `CUSTOM_KEY`，再执行 `setup`（详细参数见 [快速上手与排障](./docs/quickstart.zh.md)）：
 
-> `node ./packages/cli/bin/leaf.mjs setup --runtime api --provider custom --base-url '<url>' --model '<id>' --api-key-env CUSTOM_KEY`
+```bash
+node ./packages/cli/bin/leaf.mjs setup \
+  --runtime api --provider custom \
+  --base-url '<url>' --model '<id>' \
+  --api-key-env CUSTOM_KEY
+```
 
 ### 方式三：交给你正在用的编程 CLI 自动下载校验安装
 
 如果你手头已打开 **Claude Code、Codex、Antigravity 或 OpenCode**，可先阅读[安装指南](./docs/install-skill.md)，再把下面这段指令发给它：
 
-> 请读取 https://raw.githubusercontent.com/jailbreak07/leaf-agent/main/docs/install-skill.md
-> 按文档中的确定性步骤下载并校验当前系统的最新正式版安装包，完成安装启动，并验证我的模型推理连通可用。
+```text
+读取 https://github.com/jailbreak07/leaf-agent/blob/main/docs/install-skill.md
+按文档中的确定性步骤下载并校验当前系统的最新正式版安装包，完成
+安装启动，并验证我的模型推理连通可用。
+```
 
 ## 第一个并行任务
 
 在可信代码仓（建议先保持 Git 工作区干净以便随时回滚）试试把两件正交排查拆单并行：
 
-> 请分别建单并行排查两件事，只做实证分析，不改代码：
->
-> 1. 核对当前仓库公开文档与代码实际参数、默认值不一致的地方；
-> 2. 找出测试套件里依赖宿主机环境或偶发超时的脆弱用例，标出具体文件行号与触发条件。
->
-> 哪边先出结果就在对应工单交付报告。
+```text
+请分别建单并行排查两件事，只做实证分析，不改代码。
+1. 核对公开文档与代码实际参数、默认值不一致的地方。
+2. 找出依赖宿主机或偶发超时的测试，标出文件和行号。
+哪边先出结果就在对应工单交付报告。
+```
 
 - 需要多路同时改代码时，直接要求「用隔离 Git Worktree 分支并行处理」，验收通过后再合入主分支。
 - 桌面端全局急停快捷键：macOS `Cmd+Shift+Escape` · Windows `Ctrl+Alt+Shift+Escape` · Linux `Ctrl+Shift+Escape`。

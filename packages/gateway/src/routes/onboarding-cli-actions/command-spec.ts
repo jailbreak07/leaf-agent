@@ -380,14 +380,14 @@ export function resolveCliOnboardingActionSpec(
     };
   }
 
-  // Pi CLI does not have a `pi auth login` subcommand; interactive sign-in runs inside `pi`
-  // via `/login` (or provider API key environment variables) and requires a real terminal PTY.
+  // Pi supports provider login from a terminal. Keep the interactive `/login` fallback for
+  // versions that do not expose `pi auth login <provider>` and require a real terminal PTY.
   // Fail fast with explicit terminal guidance instead of spawning on plain non-PTY pipes.
   if (cliId === 'cli-pi') {
     return {
       ok: false,
       error:
-        '在终端运行 pi 后输入 /login 完成模型服务商登录，或配置对应 API Key 环境变量',
+        '在终端运行 pi auth login <provider>（或启动 pi 输入 /login）完成模型服务商登录，或配置对应 API Key 环境变量',
       fallbackCommand,
       reauthMode: 'terminal_command',
     };

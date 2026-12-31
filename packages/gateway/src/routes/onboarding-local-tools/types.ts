@@ -114,7 +114,7 @@ export const ANTIGRAVITY_IDE_UNKNOWN_CLI_NOTE =
 export const CLI_AUTH_UNKNOWN_NOTE =
   '本机鉴权状态探测超时或暂未确认，可稍后重新检测或在终端确认登录状态。';
 export const PI_CLI_LOGIN_NOTE =
-  '在终端运行 pi 后输入 /login 完成模型服务商登录，或配置对应 API Key 环境变量';
+  '在终端运行 pi auth login <provider>（或启动 pi 输入 /login）完成模型服务商登录，或配置对应 API Key 环境变量';
 
 export function defaultScanBudgetMs(platform: NodeJS.Platform): number {
   return platform === 'win32' ? 10_000 : 15_000;
