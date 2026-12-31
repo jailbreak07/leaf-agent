@@ -22,9 +22,10 @@ import { syncStore as defaultSyncStore, useActors, useActorsMap, useIssueById, u
 	useThreadMessages, useUnreadCutoverAt, type SyncStore } from "@/data/sync-store.ts";
 import { useConnectionNotice } from "@/data/connection-notice.ts";
 import { buildSayBody } from "@/data/upload-attachment.ts";
+
+import FeishuWelcomeEntry from "@/ui/integrations/FeishuWelcomeEntry.tsx";
 import { useActiveRuntimeSummary } from "@/data/active-runtime.ts";
 import { ContextualHint, markHintDone } from "@/ui/ContextualHint.tsx";
-import { Dialog } from "@/ui/primitives/Dialog.tsx";
 import { Button } from "@/ui/primitives/Button.tsx";
 import { showToast } from "@/ui/feedback/Toast.tsx";
 import { useQuoteJump, useUndoActionQueue } from "@/ui/feedback/draft-undo-hooks.ts";
@@ -35,7 +36,6 @@ import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useImperativeHa
 	type ReactNode, type Ref } from "react";
 import { ChatPaneComposer, useAwaitingReply, type ComposerCtrl } from "./ChatComposer.tsx";
 import { ChatHeaderBar, type DockChatTab } from "./ChatHeaderBar.tsx";
-import FeishuWelcomeEntry from "@/ui/integrations/FeishuWelcomeEntry.tsx";
 import {
 	createMutationId, createRetryQueues, createSendQueues, createOptimisticUserMessage, formatChatErrorMessage, formatIssueTag, isCancelledSendError, isTransientConnectionError,
 	restoreDraftSnapshot, type ChatSendPayload, type DraftSendSnapshot, type InflightSend, type QueuedSendEntry, type SlowSend } from "./chat-helpers.ts";
@@ -64,6 +64,9 @@ interface ChatPaneProps {
 }
 const retriesFor = createRetryQueues<ChatRetryExtra>("chat", sanitizeChatExtra);
 const ManagedRuntimeWelcome = lazy(() => import("./ManagedRuntimeWelcome.tsx"));
+const LazyDialog = lazy(() => import("@/ui/primitives/Dialog.tsx").then(({ Dialog }) => ({ default: Dialog })));
+const RevisionDialogFallback = ({ onClose, onAppend, onOverwrite }: { onClose: () => void; onAppend: () => void; onOverwrite: () => void }) => <dialog open><button onClick={onClose}>取消</button><button onClick={onAppend}>追加到末尾</button><button onClick={onOverwrite}>覆盖当前草稿</button></dialog>;
+
 const sendQueuesFor = createSendQueues<ChatRetryExtra>();
 const quotaErrorPattern = /\[partner-quota\]|达到每日.*上限|达到滚动小时.*上限|共享额度已用满/u;
 type WelcomeChannel = { id: string; configured?: boolean; capabilities?: { deviceSetup?: boolean } };
@@ -803,14 +806,14 @@ export function ChatPane({
 				onAdvanceReadSeq={activeTrackUnread && !hasIssueRepliesError ? handleAdvanceReadSeq : undefined}
 				onMarkClosedRead={activeTrackUnread && activeClosed && !hasIssueRepliesError && closedRepliesLoadedOk ? handleMarkClosedRead : undefined} />
 			</Suspense>
-			{revision && <Dialog open title="输入框已有未发送草稿" onClose={() => setRevision(undefined)}>
+			{revision && <Suspense fallback={<RevisionDialogFallback onClose={() => setRevision(undefined)} onAppend={() => edit(revision.message)} onOverwrite={() => edit(revision.message, true)} />}><LazyDialog open title="输入框已有未发送草稿" onClose={() => setRevision(undefined)}>
 				<p className="text-meta text-muted">直接改写会覆盖当前草稿，也可以追加到现有草稿末尾。</p>
 				<div className="mt-4 flex flex-wrap justify-end gap-2">
 					<Button data-autofocus="" variant="ghost" onClick={() => setRevision(undefined)}>取消</Button>
 					<Button onClick={() => edit(revision.message)}>追加到末尾</Button>
 					<Button variant="primary" onClick={() => edit(revision.message, true)}>覆盖当前草稿</Button>
 				</div>
-			</Dialog>}
+			</LazyDialog></Suspense>}
 			<ChatPaneComposer draftKey={draftKey} textareaRef={textareaRef} queue={queue} quoteJumpCtrl={quoteJumpCtrl} ctrlRef={composerCtrlRef}
 				store={store} visibleMessages={visibleMessages} onLateEcho={handleLateEcho}
 				onStoppingChange={setStopping} onJumpToQuote={id => {

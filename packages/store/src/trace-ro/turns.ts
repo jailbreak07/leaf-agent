@@ -89,6 +89,71 @@ function clampTraceLimit(raw?: number): number {
   return Math.max(1, Math.min(MAX_TRACE_TURN_LIMIT, Math.trunc(raw)));
 }
 
+function normalizeTraceMessageId(raw: string): string {
+  const trimmed = raw.trim();
+  const unprefixed = trimmed.startsWith('msg-trace:') ? trimmed.slice('msg-trace:'.length).trim() : trimmed;
+  return unprefixed.replace(/^(?:turn:){2,}/, 'turn:');
+}
+
+function parseInboxReference(raw: string): { seq: number; actorId?: string } | null {
+  const value = raw.trim();
+  const match = /^inbox:(?:(.+):)?(\d+)$/.exec(value) ?? /^(\d+)$/.exec(value);
+  if (!match) return null;
+  const seq = Number(match[2] ?? match[1]);
+  if (!Number.isSafeInteger(seq) || seq < 1) return null;
+  return { seq, ...(match[2] && match[1] ? { actorId: match[1] } : {}) };
+}
+
+function traceMessageForTurn(
+  db: DatabaseSync,
+  turnId: string,
+  actorId?: string,
+  issueId?: string,
+): string | null {
+  const conditions = [
+    `m.role = 'assistant' AND instr(m.meta, '"contextManifestCasSha256"') > 0
+      AND json_valid(m.meta) AND json_type(m.meta, '$.contextManifestCasSha256') = 'text'`,
+    `(json_extract(m.meta, '$.detailsReclaimed') = 1 OR EXISTS (
+      SELECT 1 FROM trace_context_refs r WHERE r.message_id=m.id
+        AND r.sha256=json_extract(m.meta,'$.contextManifestCasSha256')
+    ))`,
+    '(m.id = ? OR m.turn_id = ?)',
+  ];
+  const args: Array<string | number | null> = [turnId, turnId];
+  if (actorId) { conditions.push('m.actor_id = ?'); args.push(actorId); }
+  if (issueId) {
+    conditions.push(`EXISTS (SELECT 1 FROM json_each(m.meta,'$.contextSummary.issueIds') j WHERE j.value=?)`);
+    args.push(issueId);
+  }
+  const row = db.prepare(`SELECT m.id FROM messages_meta m WHERE ${conditions.join(' AND ')} ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`).get(...args) as { id?: string } | undefined;
+  return typeof row?.id === 'string' ? row.id : null;
+}
+
+/** Resolve Console's inbox-backed message IDs to the assistant trace message that produced them. */
+export function resolveTraceMessageId(db: DatabaseSync, rawId: string, actorId?: string, issueId?: string): string | null {
+  const normalized = normalizeTraceMessageId(rawId);
+  const direct = db.prepare(`SELECT id FROM messages_meta WHERE id = ? AND role = 'assistant'`).get(normalized) as { id?: string } | undefined;
+  if (typeof direct?.id === 'string') return direct.id;
+  const ref = parseInboxReference(normalized);
+  if (!ref) return null;
+  const inbox = db.prepare(`SELECT target_actor_id, sender_id, payload FROM inbox WHERE seq = ?`).get(ref.seq) as {
+    target_actor_id?: string; sender_id?: string; payload?: string;
+  } | undefined;
+  if (!inbox || inbox.target_actor_id !== 'user' || (ref.actorId && ref.actorId !== inbox.sender_id)) return null;
+  const payload = safeParseJson<Record<string, unknown>>(typeof inbox.payload === 'string' ? inbox.payload : null, {});
+  const payloadTurn = [payload.turnId, payload.turn_id].find((value): value is string => typeof value === 'string' && Boolean(value.trim()));
+  const byPayload = payloadTurn ? traceMessageForTurn(db, payloadTurn.trim(), actorId ?? inbox.sender_id, issueId) : null;
+  if (byPayload) return byPayload;
+  try {
+    const attempt = db.prepare(`SELECT a.turn_id, a.actor_id FROM turn_attempt_inbox l JOIN turn_attempts a
+      ON a.actor_id = l.actor_id AND a.attempt_id = l.attempt_id
+      WHERE l.inbox_seq = ? ORDER BY a.updated_at DESC, a.attempt_num DESC LIMIT 1`).get(ref.seq) as { turn_id?: string; actor_id?: string } | undefined;
+    return attempt?.turn_id ? traceMessageForTurn(db, String(attempt.turn_id), actorId ?? attempt.actor_id, issueId) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function listTraceAnnotations(db: DatabaseSync, filter: TraceFilter = {}): TraceAnnotation[] {
   const conditions: string[] = [];
   const args: string[] = [];
@@ -214,19 +279,14 @@ export function buildTraceTurnsQuery(filter: TraceFilter = {}): {
     ))`,
   ];
   const args: Array<string | number> = [];
-  const normalizeTraceFilterId = (raw: string): string => {
-    const trimmed = raw.trim();
-    const unprefixed = trimmed.startsWith('msg-trace:') ? trimmed.slice('msg-trace:'.length).trim() : trimmed;
-    return unprefixed.replace(/^(?:turn:){2,}/, 'turn:');
-  };
   if (filter.actorId) { conditions.push('m.actor_id = ?'); args.push(filter.actorId); }
   if (filter.messageId) {
-    const messageId = normalizeTraceFilterId(filter.messageId);
+    const messageId = normalizeTraceMessageId(filter.messageId);
     conditions.push('m.id = ?');
     args.push(messageId);
   }
   if (filter.turnId) {
-    const turnId = normalizeTraceFilterId(filter.turnId);
+    const turnId = normalizeTraceMessageId(filter.turnId);
     conditions.push('(m.turn_id = ? OR m.id = ?)');
     args.push(turnId, turnId);
   }
@@ -305,7 +365,11 @@ export function buildTraceTurnsQuery(filter: TraceFilter = {}): {
 // data are loaded for the timeline. Rows remain visible after their detail blob
 // is reclaimed so the retained summary can report that state explicitly.
 export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): TraceTurnPage {
-  const { sql, args, limit } = buildTraceTurnsQuery(filter);
+  const resolvedMessageId = filter.messageId
+    ? resolveTraceMessageId(db, filter.messageId, filter.actorId, filter.issueId)
+    : null;
+  const effectiveFilter = filter.messageId && resolvedMessageId ? { ...filter, messageId: resolvedMessageId } : filter;
+  const { sql, args, limit } = buildTraceTurnsQuery(effectiveFilter);
   const rawRows = db.prepare(sql).all(...args) as Array<{
     rowId: number;
     messageId: string;

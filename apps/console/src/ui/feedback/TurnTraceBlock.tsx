@@ -15,7 +15,7 @@ interface TurnTraceBlockProps {
 	trace?: TurnTrace | null; live?: boolean; actorId?: string; actorName?: string; statusLine?: string;
 	fallbackTs?: number; hasAnswer?: boolean; rowKey?: string; open?: boolean; onToggle?: () => void;
 	openGroups?: ReadonlySet<string>; onToggleGroup?: (id: string) => void;
-	openSteps?: ReadonlySet<string>; onToggleStep?: (id: string) => void; className?: string;
+	openSteps?: ReadonlySet<string>; onToggleStep?: (id: string) => void; className?: string; showTraceLink?: boolean;
 }
 
 const LEVEL2_PREVIEW_LINES = 16, LEVEL2_PREVIEW_CHARS = 1_600;
@@ -154,7 +154,7 @@ export const TurnTraceBlock = memo(function TurnTraceBlock({
 	open: controlledOpen, onToggle,
 	openGroups: controlledOpenGroups, onToggleGroup: controlledOnToggleGroup,
 	openSteps: controlledOpenSteps, onToggleStep: controlledOnToggleStep,
-	className = "",
+	className = "", showTraceLink = true,
 }: TurnTraceBlockProps) {
 	const [localOpen, setLocalOpen] = useState(false);
 	const [localOpenGroups, setLocalOpenGroups] = useState<ReadonlySet<string>>(() => new Set());
@@ -274,7 +274,7 @@ export const TurnTraceBlock = memo(function TurnTraceBlock({
 		{canExpand ?
 			<button type="button" aria-expanded={expanded} data-turn-trace-toggle="" onClick={handleToggle} className={`turn-process-trigger transition-colors hover:bg-hover ${headerToneClass}`}>{headerInner}</button> :
 			<div className={`turn-process-trigger ${headerToneClass}`}>{headerInner}</div>}
-		{tracesHref && <a href={tracesHref} target="_blank" rel="noreferrer" className="ml-1 inline-flex items-center rounded px-1 text-[11px] text-muted hover:bg-hover hover:text-ink">查 Context</a>}
+		{showTraceLink && tracesHref && <a href={tracesHref} target="_blank" rel="noreferrer" className="ml-1 inline-flex items-center rounded px-1 text-[11px] text-muted hover:bg-hover hover:text-ink">查 Context</a>}
 		{expanded && canExpand && <div data-turn-trace-steps="" className="turn-process-timeline">
 			<ol className="space-y-0.5">
 				{presentation.middle.map((entry) =>

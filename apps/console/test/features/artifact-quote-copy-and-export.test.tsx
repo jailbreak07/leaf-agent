@@ -618,7 +618,7 @@ describe("Deliverable selection quote, one-click copy, download/export, and libr
 		act(() => { writeDraft(key, "Private reply"); });
 		const items = readDraftState(key).annotations!;
 		expect(items).toHaveLength(2);
-		expect(items[1]).toMatchObject({ sourceId: `/${htmlTab.path}`, comment: "Private comment", quote: "Report excerpt" });
+		expect(items[1]).toMatchObject({ sourceId: htmlTab.path, comment: "Private comment", quote: "Report excerpt" });
 		expect(postedToFrame).toContainEqual(expect.objectContaining({
 			leaf: "annotationSync", items: [{ id: items[1]!.id, quote: "Report excerpt" }],
 		}));

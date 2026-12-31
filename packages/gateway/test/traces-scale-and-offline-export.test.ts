@@ -520,6 +520,33 @@ function seedTracedTurn(
 }
 
 describe('Trace access and export privacy', () => {
+  it('resolves inbox-backed owner reports to their producing trace turn', async (t) => {
+    const stack = await startGatewayStack({
+      prefix: 'leaf-traces-inbox-resolution-',
+      seed(db, paths) {
+        db.raw.exec(`INSERT INTO actors (id, kind, name, parent_id, status, updated_at)
+          VALUES ('root', 'root', 'Coordinator', NULL, 'idle', 1);`);
+        seedTracedTurn(db, paths.tracesDir, {
+          index: 91, actorId: 'root', actorName: 'Coordinator', issueId: 'I91', hasHandoff: false, withAnnotation: false, createdAt: 91,
+        });
+        const insert = db.raw.prepare(`INSERT INTO inbox (target_actor_id, sender_id, kind, payload, deliver_at, created_at)
+          VALUES ('user', 'root', ?, ?, ?, ?)`);
+        insert.run('message', JSON.stringify({ text: 'main report', turnId: 'turn-0091' }), 91, 91);
+        insert.run('issue_say', JSON.stringify({ text: 'issue report', turnId: 'turn-0091', issueId: 'I91' }), 92, 92);
+      },
+    });
+    t.after(stack.cleanup);
+    for (const id of ['inbox:1', 'inbox:root:2']) {
+      const detail = await fetch(`${stack.baseUrl}/api/traces/turns/${encodeURIComponent(id)}`);
+      assert.equal(detail.status, 200, id);
+      assert.equal((await detail.json()).messageId, 'msg-trace-0091');
+      const overview = await fetch(`${stack.baseUrl}/api/traces/overview?messageId=${encodeURIComponent(id)}&issue=I91`);
+      assert.equal(overview.status, 200, `overview ${id}`);
+      assert.equal((await overview.json()).turns[0]?.messageId, 'msg-trace-0091');
+      assert.equal((await fetch(`${stack.baseUrl}/traces?messageId=${encodeURIComponent(id)}`)).status, 200);
+    }
+  });
+
   it('keeps lowercase s characters intact in live and offline trigger summaries', async (t) => {
     const stack = await startGatewayStack({ prefix: 'leaf-traces-regex-' });
     t.after(stack.cleanup);

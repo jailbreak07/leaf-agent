@@ -203,7 +203,7 @@ describe("HTML deliverable regeneration scroll retention, option text drift prot
 		// User reads down to 950px in v1.
 		v1.userScrollTo(950);
 		expect(v1.getScrollY()).toBe(950);
-		expect(previewTop(readingKey("I301"), "html:/deliverables/I301/plan-a.html")).toBe(950);
+		expect(previewTop(readingKey("I301"), "html:deliverables/I301/plan-a.html")).toBe(950);
 
 		// Agent regenerates plan-a.html (v2 content + rotated base capability) -> hot-refresh restores 950px instead of 0px.
 		const v2 = renderDeliverable({
@@ -227,7 +227,7 @@ describe("HTML deliverable regeneration scroll retention, option text drift prot
 			viewportHeight: 800,
 		});
 		expect(v3.getScrollY()).toBe(420);
-		expect(previewTop(readingKey("I301"), "html:/deliverables/I301/plan-a.html")).toBe(420);
+		expect(previewTop(readingKey("I301"), "html:deliverables/I301/plan-a.html")).toBe(420);
 
 		// Different deliverable path in the same issue starts at 0px; different issue starts at 0px.
 		const sibling = renderDeliverable({

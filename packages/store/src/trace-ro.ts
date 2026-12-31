@@ -5,6 +5,7 @@ export {
   listTraceAnnotations,
   listTraceTurns,
   listTraceTurnsPage,
+  resolveTraceMessageId,
   type TraceDelegatedActor,
   type TraceFilter,
   type TraceTurn,

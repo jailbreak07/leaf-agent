@@ -21,7 +21,10 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 
 export function injectArtifactDraft(req: DraftRequest, draftKey: string): DraftResult {
   // Blocks belong to the stable artifact (`sourceId`), so a reload / remount keeps owning (and can replace) them.
-  const source = req.sourceId || req.frameId;
+  // Keep direct callers aligned with FrameHost's stable identity. HTML frames
+  // may report either a route URL or a deliverable path, so normalize before
+  // persisting choices and looking up edited groups.
+  const source = artifactDraftTools.normalizeArtifactSourceId(req.sourceId || req.frameId);
   if (!watchedGroupDrafts.has(draftKey)) {
     watchedGroupDrafts.add(draftKey);
     subscribeDraft(draftKey, (value) => { if (!value.trim()) artifactDraftTools.clearEditedGroups(draftKey); });

@@ -4,7 +4,7 @@ import type { WireMessage } from "@/core/protocol/types.ts";
 import { extractCopyText, hasQuotableText, makeQuoteExcerpt, type DraftQuote } from "@/core/state/draft-quote.ts";
 import { resolveMessageSeq } from "@/core/state/issue-classify.ts";
 import { formatLocalTime } from "@/core/state/relative-time.ts";
-import { cx, errorMessage, pickString } from "@/core/state/utils.ts";
+import { cx, errorMessage, pickString, resolveApiUrl } from "@/core/state/utils.ts";
 import type { TurnTrace } from "@/core/state/turn-trace.ts";
 import { deleteHistory } from "@/data/api.ts";
 import { showToast } from "@/ui/feedback/Toast.tsx";
@@ -15,7 +15,7 @@ import { ReceiptBadge } from "@/ui/feedback/ReceiptBadge.tsx";
 import { MessageBody, ChatMarkdown as MarkdownView, ChatTurnTraceBlock as TurnTraceBlock } from "./ChatMarkdown.tsx";
 import { Badge } from "@/ui/primitives/Badge.tsx";
 import {
-	AlertTriangle, Bell, Check, ChevronDown, Copy, CornerUpLeft, Loader2, Pencil, Settings, Trash2, Undo2, Webhook,
+	Activity, AlertTriangle, Bell, Check, ChevronDown, Copy, CornerUpLeft, Loader2, Pencil, Settings, Trash2, Undo2, Webhook,
 } from "lucide-react";
 import { memo, useCallback, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -107,6 +107,25 @@ function SystemNotice({ message, timeLabel, store, onRefClick, activeArtifactTar
 
 const ACTION_ICON_BTN = "inline-flex size-7 items-center justify-center rounded-sm text-muted transition-colors hover:bg-hover hover:text-ink max-md:size-11";
 
+function traceHref(message: Pick<WireMessage, "id" | "issueId">, trace: TurnTrace | null | undefined, actorId?: string): string {
+	const params = new URLSearchParams();
+	const rawTurnId = trace?.turnId?.trim(), rawId = trace?.id?.trim();
+	if (rawTurnId) {
+		const turnId = rawTurnId.replace(/^(?:turn:){2,}/, "turn:");
+		if (!turnId.startsWith("live:")) params.set("turn", turnId);
+	} else if (rawId && !rawId.startsWith("live:")) {
+		const messageId = rawId.startsWith("msg-trace:") ? rawId.slice("msg-trace:".length).trim() : "";
+		if (messageId) params.set("messageId", messageId);
+		else params.set("turn", rawId.replace(/^(?:turn:){2,}/, "turn:"));
+	}
+	if (!params.has("turn") && !params.has("messageId")) {
+		params.set("messageId", message.id);
+		if (actorId) params.set("actor", actorId);
+		if (message.issueId) params.set("issue", message.issueId);
+	}
+	return resolveApiUrl(`/traces?${params.toString()}`);
+}
+
 function SelectionQuoteButton({ onClick }: { onClick: () => void }) {
 	const position = useSelectionQuotePosition(true);
 	const button = <button type="button" data-quote-selection="" title="引用所选内容" aria-label="引用所选内容"
@@ -121,12 +140,12 @@ function SelectionQuoteButton({ onClick }: { onClick: () => void }) {
 }
 
 export function MessageActionButtons({
-	store, message, authorLabel, onQuote, selectedSnippet, onQuoteSnippet, scopeKey, readOnly, onRecall, onEditResend,
+	store, message, authorLabel, onQuote, selectedSnippet, onQuoteSnippet, scopeKey, readOnly, onRecall, onEditResend, trace, actorId,
 }: {
 	onRecall?: () => Promise<void>;
 	onEditResend?: () => void;
 	store: SyncStore; message: Pick<WireMessage, "id" | "seq" | "text" | "role" | "issueId" | "kind" | "meta" | "pending">; authorLabel: string; onQuote?: (quote: DraftQuote) => void;
-	selectedSnippet?: string | null; onQuoteSnippet?: () => void; scopeKey?: string; readOnly?: boolean;
+	selectedSnippet?: string | null; onQuoteSnippet?: () => void; scopeKey?: string; readOnly?: boolean; trace?: TurnTrace | null; actorId?: string;
 }) {
 	const { copyState, copy } = useCopyFeedback();
 	const deleteButton = useRef<HTMLButtonElement>(null), [confirmId, setConfirmId] = useState<string>();
@@ -181,8 +200,8 @@ export function MessageActionButtons({
 				{copyState === "copied" ? <Check className="size-[15px] text-ok" aria-hidden="true" /> :
 					<Copy className="size-[15px]" aria-hidden="true" />}
 			</button>
-			{message.role !== "user" && <a href={`/traces?messageId=${encodeURIComponent(message.id)}${message.issueId ? `&issue=${encodeURIComponent(message.issueId)}` : ""}`} target="_blank" aria-label="看轨迹" title="看轨迹" data-message-trace="" className={ACTION_ICON_BTN}>
-				<Webhook className="size-[15px]" aria-hidden="true" />
+			{message.role !== "user" && <a href={traceHref(message, trace, actorId)} target="_blank" rel="noreferrer" aria-label="看轨迹" title="看轨迹" data-message-trace="" className={ACTION_ICON_BTN}>
+				<Activity className="size-[15px]" aria-hidden="true" />
 			</a>}
 			{canDelete && <button type="button" ref={deleteButton} aria-label="删除消息" title="删除消息" disabled={deleting || recalling} onClick={() => { deleteTarget.current = { id: message.id, dbEpoch }; setConfirmId(message.id); }} aria-haspopup="dialog"
 				className="inline-flex size-7 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-danger-ink max-md:size-11">
@@ -288,10 +307,10 @@ export const MessageRow = memo(function MessageRow({
 			<time className="shrink-0 text-[11.5px] text-faint num-tabular">{timeLabel}</time>
 			{message.pending && <Badge tone="warn">发送中…</Badge>}
 			{message.receipt && <ReceiptBadge receipt={message.receipt} variant="pill" />}
-			<MessageActionButtons store={store} message={message} authorLabel={author} onQuote={onQuoteMessage} selectedSnippet={selectedSnippet} onQuoteSnippet={makeSnippetQuoter(author)} />
+			<MessageActionButtons store={store} message={message} authorLabel={author} onQuote={onQuoteMessage} selectedSnippet={selectedSnippet} onQuoteSnippet={makeSnippetQuoter(author)} trace={effectiveTrace} actorId={liveState?.actorId ?? traceActorId ?? message.senderId ?? undefined} />
 		</header>}
 		{(showTrace || !isTraceOnlyMode) && <div ref={bodyRef} onMouseUp={syncSelection} onKeyUp={syncSelection} className={cx("w-full min-w-0", isLiveMode ? "space-y-1.5" : "flex flex-col items-start gap-1")}>
-			{showTrace && <TurnTraceBlock live={isLiveMode} trace={effectiveTrace} actorId={liveState?.actorId ?? traceActorId} actorName={liveState?.actorName}
+			{showTrace && <TurnTraceBlock live={isLiveMode} trace={effectiveTrace} actorId={liveState?.actorId ?? traceActorId} actorName={liveState?.actorName} showTraceLink={!message}
 				statusLine={liveState?.statusLine} fallbackTs={liveState?.fallbackTs} hasAnswer={message ? Boolean(message.text.trim()) : Boolean(liveState?.streamedTokens.trim())}
 				rowKey={rowKey ?? effectiveTrace?.turnId ?? effectiveTrace?.id} open={traceOpen} onToggle={onToggleTrace ? handleToggleTrace : undefined}
 				openGroups={traceOpenGroups} onToggleGroup={onToggleTraceGroup ? handleToggleTraceGroup : undefined} openSteps={traceOpenSteps} onToggleStep={onToggleTraceStep ? handleToggleTraceStep : undefined} className={message ? "w-full" : undefined} />}

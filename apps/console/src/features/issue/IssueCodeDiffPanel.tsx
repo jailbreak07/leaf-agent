@@ -57,7 +57,7 @@ function selectedDiffLines(): { start: number; end: number } | undefined {
 	if (!selection?.rangeCount || selection.isCollapsed) return;
 	const line = (node: Node | null) => {
 		const row = (node?.parentElement ?? node as HTMLElement | null)?.closest<HTMLElement>("[data-diff-line]");
-		return +(row?.dataset.newLine ?? row?.dataset.oldLine ?? row?.dataset.lineIndex);
+		return Number(row?.dataset.newLine ?? row?.dataset.oldLine ?? row?.dataset.lineIndex);
 	};
 	const start = line(selection.anchorNode), end = line(selection.focusNode);
 	return start && end ? { start, end } : undefined;

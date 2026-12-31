@@ -119,7 +119,7 @@ export function injectComposerDraft(
 			writeDraft(draftKey, merged.draft, merged.choices);
 			dropDraft(draftKey);
 			ranges.set(key, merged.range);
-			injectionBus.emit(draftKey, merged);
+			injectionBus.emit(draftKey, { ...merged, status: "replaced" });
 			return { ...merged, status: "replaced" };
 		}
 	}
