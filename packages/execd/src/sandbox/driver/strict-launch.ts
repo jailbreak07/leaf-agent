@@ -195,6 +195,7 @@ function prepareDarwinSeatbeltLaunch(
 			extraReadLiterals: collected.extraReadLiterals,
 			extraSocketPaths: collected.extraSocketPaths,
 			extraWritablePaths: collected.extraWritables,
+			seededHomeDir: input.seededHomeDir,
 			rwBindPaths: collected.policyRwBinds,
 			extraDenyWritePaths: extraDenyWrites,
 			env: input.env,
@@ -271,6 +272,7 @@ export function prepareStrictSandboxLaunch(input: PrepareStrictSandboxLaunchInpu
 			hostEnv: input.hostEnv,
 			allowNetwork,
 			extraWritablePaths: input.extraWritablePaths,
+			seededHomeDir: input.seededHomeDir,
 			extraReadOnlyPaths: input.extraReadOnlyPaths,
 			providerSocket: input.providerSocket,
 		});

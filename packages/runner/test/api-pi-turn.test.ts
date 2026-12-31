@@ -16,7 +16,7 @@ import { resolveModelProviderFromEnv } from '../src/host-turn-env.ts';
 import { createModelProvider } from '../src/pi-core/provider.ts';
 import { providerRoute } from '../src/controlled-provider-proxy.ts';
 import { createTestExecdDaemon } from './helpers/execd.ts';
-import { makeIsolatedEnv, makeTmpDir, withTmpDir } from './helpers/tmp.ts';
+import { makeIsolatedEnv, makeTmpDir, withEnvOverrides, withTmpDir } from './helpers/tmp.ts';
 
 const model = 'sample-model';
 const keys = ['first-provider-token', 'second-provider-token'];
@@ -313,7 +313,7 @@ for (const scenario of ['anthropic', 'custom', 'openai', 'gemini', 'checkpoint',
   });
 }
 
-async function piWorkspace(t: import('node:test').TestContext, dir: string) {
+async function piWorkspace(t: import('node:test').TestContext, dir: string, extraEnv: NodeJS.ProcessEnv = {}) {
   const dbPath = path.join(dir, 'state.db'), tracesDir = path.join(dir, 'traces');
   const socketPath = path.join(dir, 'kernel.sock'), execdSock = path.join(dir, 'execd.sock');
   const cwd = path.join(dir, 'project');
@@ -323,6 +323,7 @@ async function piWorkspace(t: import('node:test').TestContext, dir: string) {
     LEAF_MODE: 'local', PATH: cli + path.delimiter + process.env.PATH,
     LEAF_COMPACT_AT_TOKENS: '100000', LEAF_CONTEXT_WINDOW: '200000',
     ANTHROPIC_API_KEY: keys[0], LEAF_MODEL_PROVIDER: 'anthropic',
+    ...extraEnv,
   });
   const db = openKernelDb(dbPath);
   const kernel = new KernelServer(db, { socketPath, tracesDir });
@@ -370,6 +371,32 @@ async function piWorkspace(t: import('node:test').TestContext, dir: string) {
   };
   return { client, db, cwd, tracesDir, requests, actor, turn, respondWith(fn: typeof respond) { respond = fn; } };
 }
+
+it('starts a strict Pi worker with its persistent HOME under the default hidden data directory', { timeout: 90000 }, async t => {
+  if (!tryResolveLiveBwrap()) return t.skip('[CAPABILITY_SKIP] Linux bwrap unavailable');
+  const home = makeTmpDir('pi-home-');
+  const data = path.join(home, '.leaf');
+  const { actor, turn, requests, respondWith } = await piWorkspace(t, home, { LEAF_DATA_DIR: undefined });
+  await actor('child', 'worker');
+  const slot = path.join(data, 'delegate-homes', 'pi-builtin-api');
+  const agent = path.join(slot, 'child', '.leaf-pi');
+  await fs.mkdir(path.join(slot, 'peer'), { recursive: true });
+  await fs.writeFile(path.join(slot, 'peer', 'private'), 'peer');
+  respondWith((res, step) => anthropic(res, step, step === 1 ? [
+    'test "$HOME/.leaf-pi" = "$PI_CODING_AGENT_DIR"',
+    'test "$OAR_PI_AGENT_DIR" = "$PI_CODING_AGENT_DIR"',
+    'test -r "$PI_CODING_AGENT_DIR/models.json"',
+    'test -r "$PI_CODING_AGENT_DIR/auth.json"',
+    'test ! -r "$HOME/../peer/private"',
+    'echo ok > "$PI_CODING_AGENT_DIR/verified"',
+  ].join(' && ') : undefined));
+  // Strict mount validation checks os.homedir() in the execd process.
+  const result = await withEnvOverrides({ HOME: home }, () => turn('start', 'child'));
+  assert.equal(result.status, 'completed', JSON.stringify({ reason: result.reason, detail: result.failureDetail }));
+  assert.equal(requests.length, 2);
+  assert.equal(await fs.readFile(path.join(agent, 'verified'), 'utf8'), 'ok\n');
+  await assert.rejects(fs.stat(path.join(agent, 'auth.json')), { code: 'ENOENT' });
+});
 
 it('rotates the root session after ctx compact --keep with durable pins, reports and a fresh handoff', { timeout: 90000 }, async t => {
   if (!tryResolveLiveBwrap()) return t.skip('[CAPABILITY_SKIP] Linux bwrap unavailable');

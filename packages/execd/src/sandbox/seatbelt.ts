@@ -87,6 +87,7 @@ export function generateSeatbeltProfile(input: GenerateSeatbeltProfileInput): st
 		sortedSocketLiterals,
 		readDeny,
 		writeDeny,
+		writeDenySubpathExemptions,
 		readDenySubpathExemptions,
 	} = resolveSeatbeltPaths(input);
 
@@ -154,7 +155,9 @@ export function generateSeatbeltProfile(input: GenerateSeatbeltProfileInput): st
 	const readDenyFilters = formatDenyFilterLines(readDeny, {
 		subpathExemptions: readDenySubpathExemptions,
 	});
-	const writeDenyFilters = formatDenyFilterLines(writeDeny);
+	const writeDenyFilters = formatDenyFilterLines(writeDeny, {
+		subpathExemptions: writeDenySubpathExemptions,
+	});
 
 	lines.push(
 		"",

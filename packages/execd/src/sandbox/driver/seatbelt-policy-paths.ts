@@ -259,7 +259,7 @@ export function collectDarwinSeatbeltPaths(params: {
 		const trimmed = rawExtraRw?.trim();
 		if (!trimmed || trimmed.includes("\0") || hasPathTraversalSegment(trimmed)) continue;
 		const expanded = expandDarwinPath(trimmed);
-		const real = validateExistingExtraWritableDirSync(expanded, { hostHomeDir: homeDir });
+		const real = validateExistingExtraWritableDirSync(expanded, { hostHomeDir: homeDir, seededHomeDir: input.seededHomeDir });
 		const normRealLower = real ? normalizeDarwinAliasPath(real).toLowerCase() : "";
 		if (
 			!real ||

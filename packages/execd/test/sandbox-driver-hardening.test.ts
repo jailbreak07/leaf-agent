@@ -374,6 +374,60 @@ async function listenUnixSocket(sockPath: string): Promise<net.Server> {
 }
 
 describe("SandboxProcessSpawner & strict sandboxes never elevate caller runtimeEnv.HOME or invalid extraWritablePaths", () => {
+	it("only mounts the leased actor HOME under the hidden data root and respects stricter policy", (t) => {
+		const tmp = makeTempDir("leaf-hidden-home-");
+		t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+		const wt = path.join(tmp, "wt");
+		const hostHomeDir = path.join(tmp, "home");
+		const data = path.join(hostHomeDir, ".leaf");
+		const homes = path.join(data, "delegate-homes");
+		const slot = path.join(homes, "pi-builtin-api");
+		const own = path.join(slot, "child");
+		const peer = path.join(slot, "peer");
+		const alias = path.join(slot, "alias");
+		const nested = path.join(own, "nested");
+		for (const dir of [wt, nested, peer]) fs.mkdirSync(dir, { recursive: true });
+		fs.symlinkSync(peer, alias, "dir");
+		const grants = (seededHomeDir?: string, policy = {}, extraWritablePaths = [own, peer]) => {
+			const spec = buildBwrapArgs({
+				bwrapBin: "/usr/bin/bwrap", command: "/bin/true", args: [], cwd: wt,
+				hostHomeDir, hostEnv: { LEAF_DATA_DIR: data }, env: { HOME: peer },
+				policy: { worktreeRoot: wt, writeScope: [], ...policy },
+				seededHomeDir, extraWritablePaths,
+			});
+			return extractBinds(spec.args, "--bind").map(([, dest]) => dest);
+		};
+		assert.deepEqual(grants(own), [own]);
+		assert.deepEqual(grants(), []);
+		assert.deepEqual(grants(own, {}, []), []);
+		for (const invalid of [data, homes, slot, alias, nested]) {
+			assert.deepEqual(grants(invalid, {}, [invalid]), []);
+		}
+		for (const policy of [{ denyRead: [data] }, { denyWrite: [slot] }, { roBinds: [own] }]) {
+			assert.deepEqual(grants(own, policy), []);
+		}
+	});
+
+	it("excludes only the leased HOME from the built-in Seatbelt data directory write deny", () => {
+		const homeDir = "/Users/fixture";
+		const data = homeDir + "/.leaf";
+		const own = data + "/delegate-homes/pi-builtin-api/child";
+		const input = {
+			homeDir, worktreePath: "/Users/fixture/project", writeScope: [],
+			seededHomeDir: own, extraWritablePaths: [own],
+		};
+		const profile = generateSeatbeltProfile(input);
+		assert.ok(profile.includes(`(require-all (subpath "${data}") (require-not (subpath "${own}")))`));
+		assert.ok(profile.slice(profile.indexOf("(allow file-write*"), profile.indexOf(";; Network egress policy"))
+			.includes(`(subpath "${own}")`));
+		for (const overrides of [
+			{ seededHomeDir: undefined }, { extraWritablePaths: [own + "-peer"] },
+			{ policy: { denyReadPaths: [data] } }, { extraDenyWritePaths: [data] },
+		]) {
+			assert.throws(() => generateSeatbeltProfile({ ...input, ...overrides }), SeatbeltProfileError);
+		}
+	});
+
 	it("scopes the deferred OAR RPC temp directory to the isolated TMPDIR on both strict backends", async (t) => {
 		const tmp = makeTempDir("leaf-oar-pi-tmp-scope-");
 		const wt = path.join(tmp, "wt");

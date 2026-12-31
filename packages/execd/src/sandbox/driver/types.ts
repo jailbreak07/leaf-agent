@@ -106,6 +106,8 @@ export interface PrepareStrictSandboxLaunchInput {
 	seatbeltBin?: string;
 	seatbeltTempDir?: string;
 	allowNetwork?: boolean;
+	/** Identifies the execd-managed HOME among extraWritablePaths. Never a grant by itself. */
+	seededHomeDir?: string;
 	extraWritablePaths?: readonly string[];
 	extraReadOnlyPaths?: readonly string[];
 	providerSocket?: string;

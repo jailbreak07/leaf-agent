@@ -155,6 +155,7 @@ export interface GenerateSeatbeltProfileInput {
 	 * Added to both `file-read*` and `file-write*`. Refuses host `homeDir` and any overlap with `worktreePath`.
 	 */
 	readonly extraWritablePaths?: readonly string[];
+	readonly seededHomeDir?: string;
 	/**
 	 * Optional policy `rwBinds` writable directories (e.g. `<workspace>/deliverables/<task>`).
 	 * Only permitted when `writeScope` is writable; allows valid non-sensitive external directories

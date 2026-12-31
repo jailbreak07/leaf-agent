@@ -291,12 +291,10 @@ export class SandboxProcessSpawner implements ProcessSpawner {
 				// `spawnEnv.HOME` / caller-supplied `runtimeEnv.HOME`, which would bypass `writeScope: []`
 				// and `denyRead` / `denyWrite`.
 				const candidateSeedHome = activeSeededHomeDir ?? this.opts.seededHomeDir?.trim();
-				if (candidateSeedHome) {
-					const realSeedHome = validateExistingExtraWritableDirSync(candidateSeedHome, { hostHomeDir: hostHome });
-					if (realSeedHome) {
-						extraWritablePaths.push(realSeedHome);
-					}
-				}
+				const seededHomeDir = validateExistingExtraWritableDirSync(candidateSeedHome, {
+					hostHomeDir: hostHome, seededHomeDir: candidateSeedHome,
+				}) ?? undefined;
+				if (seededHomeDir) extraWritablePaths.push(seededHomeDir);
 				for (const rpcDir of extractOarRpcDirectoryPaths(
 					spawnEnv,
 					(this.opts.baseEnv ?? process.env).TMPDIR?.trim() || os.tmpdir(),
@@ -322,6 +320,7 @@ export class SandboxProcessSpawner implements ProcessSpawner {
 					bwrapBin: strictDriver?.bwrapBin,
 					seatbeltBin: strictDriver?.seatbeltBin,
 					providerSocket: this.opts.providerSocket,
+					seededHomeDir,
 					extraWritablePaths,
 					extraReadOnlyPaths,
 				});

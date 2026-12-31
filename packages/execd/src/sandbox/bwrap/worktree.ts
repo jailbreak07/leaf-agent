@@ -24,6 +24,7 @@ export interface BuildBwrapArgsInput {
 	readonly allowNetwork?: boolean;
 	/** Optional extra writable directories (e.g. isolated seeded HOME for delegate CLIs). */
 	readonly extraWritablePaths?: readonly string[];
+	readonly seededHomeDir?: string;
 	/** Optional extra read-only paths (e.g. executable script outside worktreeRoot). */
 	readonly extraReadOnlyPaths?: readonly string[];
 	readonly providerSocket?: string;

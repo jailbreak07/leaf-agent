@@ -146,7 +146,7 @@ export function bindExtraPaths(input: BuildBwrapArgsInput, mounts: WorktreeMount
 		const trimmed = rawExtraRw?.trim();
 		if (!trimmed || trimmed.includes("\0") || hasPathTraversalSegment(trimmed)) continue;
 		const expanded = expandTildeWithHome(trimmed, hostHomeDir);
-		const realRw = validateExistingExtraWritableDirSync(expanded, { hostHomeDir });
+		const realRw = validateExistingExtraWritableDirSync(expanded, { hostHomeDir, seededHomeDir: input.seededHomeDir });
 		if (
 			!realRw ||
 			isPosixSubpath(realRw, realWorktreeRoot) ||

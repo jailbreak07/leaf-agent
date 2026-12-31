@@ -6,7 +6,7 @@ import {
 	SYSTEM_PROTECTED_ROOTS,
 } from "../../../../platform/src/index.ts";
 import { hasWritableScope, parseWriteScopeEntry, type ParsedWriteScopePattern } from "../../worktree/scope.ts";
-import { isForbiddenExtraWritablePath } from "../bwrap-masks.ts";
+import { isDefaultSeededHome, isForbiddenExtraWritablePath } from "../bwrap-masks.ts";
 import {
 	ALLOWED_SEATBELT_TEMP_PREFIXES,
 	assertSafeAbsolutePosixPath,
@@ -103,11 +103,16 @@ export function resolveSeatbeltPaths(input: GenerateSeatbeltProfileInput) {
 		".git/leaf-pinned-head",
 		".git/gitdir",
 		".git/commondir",
-		"~/.leaf",
 		...SEATBELT_INTERNAL_PROFILE_DENY_PATTERNS,
 		...(input.extraDenyWritePaths ?? []),
 	]);
-	const deniedSubpathsLower = [...new Set([...readDeny.subpaths, ...writeDeny.subpaths])].map((p) => p.toLowerCase());
+	// Keep explicit denies separate from the built-in ~/.leaf write ban.
+	// Only the latter can exclude this launch's validated delegate HOME.
+	const leafDir = path.posix.join(homeDir, ".leaf");
+	const policyDenied = [...new Set([...readDeny.subpaths, ...writeDeny.subpaths])].map((p) => p.toLowerCase());
+	const deniedSubpathsLower = [...policyDenied, leafDir.toLowerCase()];
+	const writeDenySubpathExemptions = new Map<string, readonly string[]>();
+	if (!writeDeny.subpaths.includes(leafDir)) writeDeny.subpaths.push(leafDir);
 	const deniedRegexes = [...new Set([...readDeny.regexes, ...writeDeny.regexes])].map((pattern) => new RegExp(pattern));
 	const worktreeLower = worktreePath.toLowerCase();
 	const isWorktreeWritable = input.writeScope === undefined || hasWritableScope(input.writeScope);
@@ -140,23 +145,26 @@ export function resolveSeatbeltPaths(input: GenerateSeatbeltProfileInput) {
 	const sortedSocketLiterals = [...socketLiteralSet].sort();
 
 	const extraWriteSubpaths: string[] = [];
+	const seededHomeDir = input.seededHomeDir && normalizeDarwinAliasPath(input.seededHomeDir);
 	for (const rawExtraRw of input.extraWritablePaths ?? []) {
 		const resolvedRw = normalizeDarwinAliasPath(
 			expandAndValidatePath(rawExtraRw, homeDir, "extraWritablePaths entry"),
 		);
 		const resolvedLower = resolvedRw.toLowerCase();
+		const managedHome = isDefaultSeededHome(resolvedRw, homeDir, seededHomeDir);
 		if (
-			isForbiddenExtraWritablePath(resolvedRw, { hostHomeDir: homeDir }) ||
+			isForbiddenExtraWritablePath(resolvedRw, { hostHomeDir: homeDir, seededHomeDir }) ||
 			resolvedRw.split("/").some((seg) => seg.startsWith(SEATBELT_PROFILE_DIR_PREFIX) || seg.startsWith(OAR_LAUNCHER_CTRL_DIR_PREFIX)) ||
 			isPosixSubpath(resolvedLower, worktreeLower) ||
 			isPosixSubpath(worktreeLower, resolvedLower) ||
-			deniedSubpathsLower.some((denied) => isPosixSubpath(denied, resolvedLower))
+			(managedHome ? policyDenied : deniedSubpathsLower).some((denied) => isPosixSubpath(denied, resolvedLower))
 		) {
 			throw new SeatbeltProfileError(
 				"INVALID_PATH",
 				`extraWritablePaths entry is forbidden by sandbox policy: ${JSON.stringify(rawExtraRw)}`,
 			);
 		}
+		if (managedHome) writeDenySubpathExemptions.set(leafDir, [resolvedRw]);
 		extraWriteSubpaths.push(resolvedRw);
 		extraReadSubpaths.push(resolvedRw);
 	}
@@ -313,6 +321,7 @@ export function resolveSeatbeltPaths(input: GenerateSeatbeltProfileInput) {
 		sortedSocketLiterals,
 		readDeny,
 		writeDeny,
+		writeDenySubpathExemptions,
 		readDenySubpathExemptions,
 	};
 }

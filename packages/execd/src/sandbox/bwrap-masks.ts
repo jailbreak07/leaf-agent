@@ -108,6 +108,22 @@ function normalizeHostDarwinAlias(absPath: string): string {
 	return absPath;
 }
 
+interface ExtraWritableOptions {
+	hostHomeDir?: string;
+	/** Exact HOME prepared by execd. Never taken from the child environment or policy. */
+	seededHomeDir?: string;
+}
+
+// The default data root is hidden. Scope the dot-directory check to the
+// managed homes tree only for the leased <slot>/<actor> directory itself.
+// The ordinary sensitive-segment checks and no-symlink walk still apply.
+export function isDefaultSeededHome(target: string, hostHome: string, seededHomeDir?: string): boolean {
+	if (target !== seededHomeDir) return false;
+	const root = path.join(hostHome, ".leaf", "delegate-homes");
+	const segments = path.relative(root, target).split(path.sep);
+	return segments.length === 2 && segments.every(seg => /^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(seg));
+}
+
 /**
  * Pure static policy validator for `extraWritablePaths` (isolated delegate seeded homes).
  * Rejects exact protected roots (`/`, `/tmp`, `/var`, `/home`, `/Users`, `/srv`, `/opt`, `/dev/shm`),
@@ -117,7 +133,7 @@ function normalizeHostDarwinAlias(absPath: string): string {
  */
 export function isForbiddenExtraWritablePath(
 	candidatePath: string,
-	opts?: { hostHomeDir?: string },
+	opts?: ExtraWritableOptions,
 ): boolean {
 	if (typeof candidatePath !== "string") return true;
 	const trimmed = candidatePath.trim();
@@ -159,7 +175,9 @@ export function isForbiddenExtraWritablePath(
 		if (realHome && isSameOrAncestorLower(cleanLower, toLowerPosixClean(realHome))) return true;
 	}
 
-	return isSensitiveFilePath(normalized, rawHostHome ? { homeDir: rawHostHome } : undefined).blocked;
+	const workFileRoots = rawHostHome && isDefaultSeededHome(normalized, rawHostHome, opts?.seededHomeDir)
+		? [path.join(rawHostHome, ".leaf", "delegate-homes")] : undefined;
+	return isSensitiveFilePath(normalized, { homeDir: rawHostHome, workFileRoots }).blocked;
 }
 
 /**
@@ -169,7 +187,7 @@ export function isForbiddenExtraWritablePath(
  */
 export function validateExistingExtraWritableDirSync(
 	rawDir: string | null | undefined,
-	opts?: { hostHomeDir?: string },
+	opts?: ExtraWritableOptions,
 ): string | null {
 	if (typeof rawDir !== "string") return null;
 	const trimmed = rawDir.trim();
