@@ -254,6 +254,63 @@ describe('trace-ro inherited prefix sizing and multi-step overview accounting', 
     assert.ok(cjkResumeTurn.manifest.requests[0]!.inheritedSizes!.memory.estimatedTokens > Math.ceil(cjkMemory.length / 4));
   });
 
+  it('replays only earlier CLI requests in the same actor session, respecting issue and export boundaries', async t => {
+    const { db, tracesDir, cleanup } = makeTestTraceDb();
+    t.after(cleanup);
+    const issueA = ['I', '1'].join('');
+    const issueB = ['I', '2'].join('');
+    db.raw.exec(`INSERT INTO actors (id, kind, name, status, updated_at)
+      VALUES ('root', 'root', 'Root', 'idle', 10), ('child', 'worker', 'Child', 'idle', 10)`);
+    const empty = { chars: 0, estimatedTokens: 0 };
+    const sizes = { system: empty, memory: empty, handoff: empty, world: empty, embed: empty, history: empty };
+    function seed(id: string, time: number, opts: { actor?: string; session?: string; issues?: string[] } = {}) {
+      const first = id === 'first';
+      const system = first ? '<leaf-system-context>rules</leaf-system-context>' : '';
+      persistManifestRow(db, tracesDir, {
+        messageId: id, actorId: opts.actor ?? 'root', turnId: 'turn-' + id, createdAt: time,
+        externalSessionId: opts.session ?? 'same', issueIds: opts.issues ?? [issueA], sizes, mode: 'cli', requestCount: 1,
+        manifest: { version: 1, requests: [{
+          mode: 'cli', kind: first ? 'main' : 'resume', at: time, model: 'cli-test',
+          systemPrompt: system || null, memories: { block: null, included: [], excluded: [] },
+          compactHandoff: null, worldSnapshot: null, embeds: [], sizes,
+          historyAndTools: { messages: [{ role: 'user', content: system + id }], options: { wireRequest: 'private-options' } },
+          steps: [{ kind: 'thinking', text: 'think-' + id }, { kind: 'tool', input: { cmd: id }, output: 'tool-' + id }],
+          response: 'reply-' + id,
+        }] },
+      });
+    }
+    seed('first', 1);
+    seed('unrelated', 2, { session: 'different' });
+    seed('another-actor', 3, { actor: 'child' });
+    seed('sibling', 4, { issues: [issueB] });
+    seed('mixed', 5, { issues: [issueA, issueB] });
+    seed('previous', 6);
+    seed('selected', 6);
+    seed('later', 6);
+    // Native shells can use different metadata keys for the very same session.
+    db.raw.exec(`UPDATE messages_meta SET meta=json_set(json_remove(meta,'$.externalSessionId'),'$.agySessionId','same')
+      WHERE id='first'`);
+    const header = listTraceTurns(db.raw, { messageId: 'selected' })[0]!;
+    const full = await readTraceTurn(db.raw, tracesDir, header);
+    assert.deepEqual(full.sessionHistory?.map(row => row.messageId), ['first', 'sibling', 'mixed', 'previous']);
+    assert.equal(full.previousMessageId, 'previous');
+    assert.equal(full.manifest.requests[0]!.historyAndTools.messages.length, 1);
+    assert.equal(full.manifest.requests[0]!.inheritedFrom?.messageId, 'first');
+    assert.equal(full.sessionHistory![1]!.requests[0]!.steps[1]!.output, 'tool-sibling');
+    assert.equal(full.sessionHistory!.at(-1)!.requests[0]!.response, 'reply-previous');
+    assert.doesNotMatch(JSON.stringify(full.sessionHistory), /private-options/);
+    const scoped = await readTraceTurn(db.raw, tracesDir, header, { issueId: issueA });
+    assert.deepEqual(scoped.sessionHistory?.map(row => row.messageId), ['first', 'previous']);
+    assert.equal(scoped.sessionIncomplete, true);
+    const offline = await readTraceTurn(db.raw, tracesDir, header, { history: new Set(['first', 'previous']) });
+    assert.deepEqual(offline.sessionMessageIds, ['first', 'previous']);
+    assert.equal(offline.sessionHistory, undefined);
+    db.raw.exec(`UPDATE messages_meta SET meta=json_remove(meta,'$.externalSessionId') WHERE id='selected'`);
+    const legacy = await readTraceTurn(db.raw, tracesDir, header);
+    assert.equal(legacy.sessionHistory, undefined);
+    assert.equal(legacy.sessionIncomplete, true);
+  });
+
   it('aggregates 5-step API turn rows without duplicating requests or chars while preserving per-step drilldown', async (t) => {
     const { db, tracesDir, cleanup } = makeTestTraceDb();
     t.after(cleanup);

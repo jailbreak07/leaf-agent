@@ -547,6 +547,114 @@ describe('Trace access and export privacy', () => {
     }
   });
 
+  it('selects the clicked delivery across attachments and renders its body only inside the matching issue', async t => {
+    const issueA = ['I', '1'].join('');
+    const issueB = ['I', '2'].join('');
+    const stack = await startGatewayStack({
+      prefix: 'leaf-traces-delivery-',
+      seed(db, paths) {
+        db.raw.exec(`INSERT INTO actors (id,kind,name,status,updated_at) VALUES ('root','root','Coordinator','idle',1)`);
+        for (const index of [1, 2]) {
+          seedTracedTurn(db, paths.tracesDir, {
+            index, actorId: 'root', actorName: 'Coordinator', issueId: issueA,
+            hasHandoff: false, withAnnotation: false, createdAt: index * 100,
+          });
+        }
+        db.raw.exec(`UPDATE messages_meta SET turn_id='same-turn' WHERE actor_id='root'`);
+        const insert = db.raw.prepare(`INSERT INTO inbox (target_actor_id,sender_id,kind,ref_id,payload,deliver_at,created_at)
+          VALUES ('user','root',?,?,?,?,?)`);
+        insert.run('issue_say', issueA, JSON.stringify({ body: 'delivered first\nsecond line', turnId: 'same-turn' }), 90, 90);
+        insert.run('message', issueB, JSON.stringify({ text: 'sibling body', turnId: 'same-turn' }), 95, 95);
+        insert.run('message', issueA, JSON.stringify({ text: 'delivered later', turnId: 'same-turn' }), 180, 180);
+      },
+    });
+    t.after(stack.cleanup);
+    const detail = await (await fetch(stack.baseUrl + `/api/traces/turns/inbox:1?actor=root&issue=${issueA}`)).json() as TraceTurn;
+    assert.equal(detail.messageId, 'msg-trace-0001');
+    assert.deepEqual(detail.deliveries?.map(row => row.text), ['delivered first\nsecond line']);
+    const last = await (await fetch(stack.baseUrl + '/api/traces/turns/inbox:3')).json() as TraceTurn;
+    assert.equal(last.messageId, 'msg-trace-0002');
+    assert.deepEqual(last.deliveries?.map(row => row.text), ['delivered later']);
+    const html = await (await fetch(stack.baseUrl + `/api/traces/export?format=html&issue=${issueA}&profile=published`)).text();
+    assert.doesNotMatch(html, /sibling body/);
+    const offline = runTracesScriptInVm(html, {
+      protocol: 'file:', search: '?messageId=msg-trace-0001',
+      fetchImpl: async () => { throw new Error('offline exports must not fetch'); },
+    });
+    await offline.flush();
+    assert.match(offline.byId.get('detail')!.innerHTML, /data-flow-output[\s\S]*ctx issue say[\s\S]*delivered first\nsecond line/);
+    assert.match(offline.byId.get('detail')!.innerHTML, /发到工单[\s\S]*模型末尾返回 · 仅回合摘要/);
+  });
+
+  it('keeps multi-request API loops readable, folds large tool output, and explains reclaimed details', async t => {
+    const stack = await startGatewayStack({
+      prefix: 'leaf-traces-complex-flow-',
+      seed(db, paths) {
+        db.raw.exec(`INSERT INTO actors (id,kind,name,status,updated_at) VALUES ('root','root','Coordinator','idle',1)`);
+        const sizes: ContextSizes = {
+          system: { chars: 80, estimatedTokens: 20 }, memory: { chars: 0, estimatedTokens: 0 },
+          handoff: { chars: 0, estimatedTokens: 0 }, world: { chars: 0, estimatedTokens: 0 },
+          embed: { chars: 0, estimatedTokens: 0 }, history: { chars: 40, estimatedTokens: 10 },
+        };
+        const requests: TurnContextManifest['requests'] = Array.from({ length: 6 }, (_, index) => ({
+          mode: 'api', kind: index === 0 ? 'main' : 'tool', model: 'loop-model', at: 100 + index,
+          systemPrompt: 'LOOP_SYSTEM', memories: { block: null, included: [], excluded: [] },
+          compactHandoff: null, worldSnapshot: null, embeds: [],
+          historyAndTools: { messages: [{ role: 'user', content: `loop-input-${index}` }] },
+          steps: [{
+            kind: 'tool', callId: `loop-call-${index}`, toolName: 'bash', input: { cmd: `echo step-${index}` },
+            output: index === 5 ? `large output\n${'L'.repeat(2200)}` : `loop-output-${index}`,
+            status: 'done',
+          }],
+          response: `LOOP_RESPONSE_${index}`, sizes,
+        }));
+        const manifest: TurnContextManifest = { version: 1, requests };
+        const manifestBlob = writeTraceBlobAtomic(paths.tracesDir, Buffer.from(JSON.stringify(manifest), 'utf8'));
+        db.raw.prepare(`INSERT INTO messages_meta (id,actor_id,turn_id,role,kind,summary,created_at,meta)
+          VALUES ('msg-loop','root','turn-loop','assistant','assistant','loop',?,?)`).run(
+          100, JSON.stringify({ contextManifestCasSha256: manifestBlob.sha256,
+            contextSummary: { mode: 'api', model: 'loop-model', requestCount: 6, hasHandoff: false, issueIds: [], actorName: 'Coordinator', parentId: null },
+            contextSizes: sizes }),
+        );
+        db.raw.prepare(`INSERT INTO trace_context_refs (message_id,sha256) VALUES ('msg-loop',?)`).run(manifestBlob.sha256);
+        const reclaimed = seedTracedTurn(db, paths.tracesDir, {
+          index: 99, actorId: 'root', actorName: 'Coordinator', issueId: null,
+          hasHandoff: false, withAnnotation: false, createdAt: 200,
+        });
+        db.raw.prepare(`UPDATE messages_meta SET meta=json_set(meta,'$.detailsReclaimed',1) WHERE id=?`).run(reclaimed.msgId);
+      },
+    });
+    t.after(stack.cleanup);
+
+    const loopDetail = await (await fetch(`${stack.baseUrl}/api/traces/turns/msg-loop`)).json() as TraceTurn;
+    assert.equal(loopDetail.manifest.requests.length, 6);
+    assert.match(String(loopDetail.manifest.requests[5]!.steps[0]?.output), /^large output/);
+    const reclaimedDetail = await (await fetch(`${stack.baseUrl}/api/traces/turns/msg-trace-0099`)).json() as TraceTurn;
+    assert.equal(reclaimedDetail.detailsReclaimed, true);
+    assert.equal(reclaimedDetail.manifest.requests.length, 0);
+
+    const html = await (await fetch(`${stack.baseUrl}/api/traces/export?format=html`)).text();
+    const offlineLoop = runTracesScriptInVm(html, {
+      protocol: 'file:', search: '?messageId=msg-loop',
+      fetchImpl: async () => { throw new Error('offline exports must not fetch'); },
+    });
+    await offlineLoop.flush();
+    const loopHtml = offlineLoop.byId.get('detail')!.innerHTML;
+    assert.equal(loopHtml.match(/LOOP_SYSTEM/g)?.length, 1, 'unchanged API system prompt should appear once in the flow');
+    assert.equal(loopHtml.match(/data-flow-output/g)?.length, 1);
+    assert.ok(loopHtml.includes('LOOP_RESPONSE_0') && loopHtml.includes('LOOP_RESPONSE_5'));
+    assert.match(loopHtml, /展开全部 2213 字符/);
+
+    const offlineReclaimed = runTracesScriptInVm(html, {
+      protocol: 'file:', search: '?messageId=msg-trace-0099',
+      fetchImpl: async () => { throw new Error('offline exports must not fetch'); },
+    });
+    await offlineReclaimed.flush();
+    const reclaimedHtml = offlineReclaimed.byId.get('detail')!.innerHTML;
+    assert.match(reclaimedHtml, /本轮详情已回收[\s\S]*原始请求与执行步骤已不可读/);
+    assert.equal(reclaimedHtml.includes('data-flow-output'), false);
+  });
+
   it('keeps lowercase s characters intact in live and offline trigger summaries', async (t) => {
     const stack = await startGatewayStack({ prefix: 'leaf-traces-regex-' });
     t.after(stack.cleanup);
@@ -1096,7 +1204,7 @@ describe('Traces bounded pagination, streaming export, offline viewer, and proxy
         `expected overview request to scope by issueId without collapsing timeline via turnId, got: ${JSON.stringify(requestedUrls)}`,
       );
       assert.ok(
-        requestedUrls.some((u) => u === `/api/traces/turns/${encodeURIComponent(seeded[2]!.msgId)}`),
+        requestedUrls.some((u) => u === `/api/traces/turns/${encodeURIComponent(seeded[2]!.msgId)}?issueId=${['I', '2'].join('')}`),
         `expected auto-select to load turn detail, got: ${JSON.stringify(requestedUrls)}`,
       );
       assert.ok(liveVm.byId.get('detail')!.innerHTML.includes('SYSTEM_PROMPT_3'));
@@ -1118,7 +1226,7 @@ describe('Traces bounded pagination, streaming export, offline viewer, and proxy
     }
   });
 
-  it('supports mobile overflow guard, offline file:// filtering, dark-mode handoff/persistence, keyboard a11y, and multi-request composition totals', async (t) => {
+  it('supports mobile overflow guard, offline file:// filtering, dark-mode handoff/persistence, keyboard a11y, and multi-request context sizes', async (t) => {
     const baseTs = 1_762_000_000_000;
     const stack = await startGatewayStack({
       prefix: 'leaf-traces-ux-a11y-',
@@ -1236,7 +1344,7 @@ describe('Traces bounded pagination, streaming export, offline viewer, and proxy
     assert.match(liveHtml, /\.select-wrap select\{flex:1 1 0;width:0;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis\}/);
     assert.match(liveHtml, /button:focus-visible,select:focus-visible,\.back:focus-visible,\.turn:focus-visible/);
 
-    // 2. Offline file:// export hides back link, filters client-side with 0 navigations/fetches, honors initial query params, and aggregates multi-request breakdown
+    // 2. Offline file:// export hides back link, filters client-side with 0 navigations/fetches, honors initial query params, and shows the last request size
     const exportedHtml = await (await fetch(`${stack.baseUrl}/api/traces/export?format=html&profile=published`)).text();
     let offlineFetches = 0;
     const offlineVm = runTracesScriptInVm(exportedHtml, {
@@ -1257,9 +1365,9 @@ describe('Traces bounded pagination, streaming export, offline viewer, and proxy
     // Semantic focusable <button> turns
     assert.match(offlineVm.byId.get('turns')!.innerHTML, /<button type="button" class="turn active" data-id="msg-multi-1" aria-current="true">/);
 
-    // Multi-request composition breakdown sums both requests (400 + 740 = 1140 chars, 100 + 185 = 285 tokens)
+    // The full-turn view measures the final context once, including the repeated prefix.
     const multiDetail = offlineVm.byId.get('detail')!.innerHTML;
-    assert.match(multiDetail, /全部 2 次请求合计 · 1140 字符 · 285 tokens/);
+    assert.match(multiDetail, /末次请求 · 740 字符 · 185 tokens/);
     const req2Btn = offlineVm.byId.get('detail')!.querySelectorAll('button[data-req]').find((b) => b.dataset.req === '1');
     assert.ok(req2Btn, 'expected per-request scope button for request 2');
     req2Btn!.click();
@@ -2541,10 +2649,12 @@ describe('Traces index query plans, bounded actor directories, and export backpr
     });
     await waitForCondition(() => vmRun.byId.get('detail')!.innerHTML.includes('RESP_TWO_MARKER'));
 
-    // Default multi-request view aggregates both requests and renders both cards
+    // The timeline shows both executions, but compares one context snapshot.
     const allDetail = vmRun.byId.get('detail')!.innerHTML;
-    assert.match(allDetail, /全部 2 次请求合计 · 900 字符 · 225 tokens/);
+    assert.match(allDetail, /末次请求 · 600 字符 · 150 tokens/);
     assert.ok(allDetail.includes('RESP_ONE_MARKER') && allDetail.includes('RESP_TWO_MARKER'));
+    assert.match(allDetail, /first-request-marker[\s\S]*tool_one[\s\S]*out1[\s\S]*RESP_ONE_MARKER[\s\S]*second-request-marker[\s\S]*tool_two[\s\S]*out2[\s\S]*RESP_TWO_MARKER/);
+    assert.equal(allDetail.match(/data-flow-output/g)?.length, 1);
 
     // Clicking "请求 2" scopes BOTH waterline and request cards to request 2 only
     const req2Btn = vmRun.byId.get('detail')!.querySelectorAll('button[data-req]').find((b) => b.dataset.req === '1');
@@ -2562,6 +2672,16 @@ describe('Traces index query plans, bounded actor directories, and export backpr
     resumeBtn!.click();
     await waitForCondition(() => vmRun.byId.get('detail')!.innerHTML.includes('另沿用会话首轮前缀'));
     const resumeDetail = vmRun.byId.get('detail')!.innerHTML;
+    assert.match(resumeDetail, /System rules header[\s\S]*turn 1 trigger[\s\S]*anchor ok[\s\S]*data-flow-input[\s\S]*turn 2 delta[\s\S]*data-flow-output[\s\S]*resume ok/);
+    assert.equal(resumeDetail.match(/System rules header/g)?.length, 1);
+
+    const exported = await (await fetch(stack.baseUrl + '/api/traces/export?format=html')).text();
+    const offline = runTracesScriptInVm(exported, {
+      protocol: 'file:', search: '?messageId=msg-cli-resume',
+      fetchImpl: async () => { throw new Error('offline history must not fetch'); },
+    });
+    await offline.flush();
+    assert.match(offline.byId.get('detail')!.innerHTML, /turn 1 trigger[\s\S]*anchor ok[\s\S]*turn 2 delta/);
     assert.ok(resumeDetail.includes(`沿用首轮 53 字符 · ${expectedSystemTokens} tokens`));
     assert.ok(resumeDetail.includes(`沿用首轮 4019 字符 · ${expectedMemoryTokens} tokens`));
     assert.ok(resumeDetail.includes(`另沿用会话首轮前缀 ${expectedInheritedTokens} tokens`));

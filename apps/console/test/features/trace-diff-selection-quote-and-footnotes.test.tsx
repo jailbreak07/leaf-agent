@@ -125,6 +125,10 @@ describe("Error step auto-expand and trace/diff selection quoting", () => {
 				const onQuote = vi.fn();
 
 				dom.render(<MessageRow store={store} message={message} turnTrace={trace} onQuoteMessage={onQuote} />);
+				const link = dom.container.querySelector<HTMLAnchorElement>("[data-message-trace]")!;
+				expect(Object.fromEntries(new URL(link.href).searchParams)).toMatchObject({
+					messageId: message.id, turn: trace.turnId, actor: message.senderId, issue: message.issueId,
+				});
 				// Settled turn starts calmly folded; user expands trace + step to debug and quote stderr lines
 				expect(dom.container.querySelector("[data-turn-trace]")?.getAttribute("data-turn-trace-expanded")).toBe("false");
 				act(() => dom.container.querySelector<HTMLButtonElement>("[data-turn-trace-toggle]")!.click());
