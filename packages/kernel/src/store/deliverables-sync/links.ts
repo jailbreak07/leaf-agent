@@ -360,6 +360,24 @@ export function canonicalizeDeliverableLinkKey(
   return existingHost ? `${existingHost}:${inner}` : inner;
 }
 
+/**
+ * Returns path spellings that can identify one candidate deliverable.
+ * Candidate reports and issue replies may cross absolute, workspace-relative,
+ * and local-host (`local:~/...`) forms while referring to the same issue file.
+ */
+export function deliverableAttributionPathAliases(rawPath: string): string[] {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return [];
+  const aliases = new Set<string>([trimmed]);
+  const canonical = canonicalizeDeliverableLinkKey(trimmed);
+  if (canonical) aliases.add(canonical);
+
+  const slashPath = stripHostPrefix(trimmed).replaceAll('\\', '/');
+  const issueRelative = /(?:^|\/)(deliverables\/I\d+\/.+)$/i.exec(slashPath)?.[1];
+  if (issueRelative) aliases.add(path.posix.normalize(issueRelative));
+  return [...aliases];
+}
+
 export function extractLinks(text: string, opts: ExtractLinksOptions = {}): ExtractedLink[] {
   if (!text || !text.includes('[[')) return [];
   const cleaned = stripCodeFromMarkdown(text);

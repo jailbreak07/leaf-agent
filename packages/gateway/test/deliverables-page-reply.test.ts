@@ -202,6 +202,26 @@ describe('Deliverables /page/reply and /page/state parity', () => {
       }
     });
 
+    it('accepts explicit root routing and seen request sequences, while rejecting malformed values', async () => {
+      const routed = await reply(issueHtmlFile, { issueId: 'I42', route: 'root', seenRequestSeqs: [1, 7] });
+      assert.equal(routed.status, 200);
+      const row = kernelDb.raw
+        .prepare('SELECT target_actor_id FROM inbox WHERE seq = ?')
+        .get(Number(routed.body.inboxSeq)) as { target_actor_id: string };
+      assert.equal(row.target_actor_id, 'root');
+
+      for (const fields of [
+        { route: 'assignee' },
+        { route: 1 },
+        { seenRequestSeqs: null },
+        { seenRequestSeqs: [0] },
+        { seenRequestSeqs: [1.5] },
+        { seenRequestSeqs: ['1'] },
+      ]) {
+        assert.equal((await reply(issueHtmlFile, fields)).status, 400);
+      }
+    });
+
     it('a mutation is durable across concurrent sends, inbox drain and reassignment', async () => {
       const mutation = { issueId: 'I42', clientMutationId: 'page-retry' };
       const [first, concurrent] = await Promise.all([reply(issueHtmlFile, mutation), reply(issueHtmlFile, mutation)]);

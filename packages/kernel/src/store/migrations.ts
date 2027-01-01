@@ -14,7 +14,10 @@ import {
 } from './schema.ts';
 import { STATE_MACHINE_HYGIENE_SENTINEL } from './migrations-statemachine.ts';
 import { backfillDeliverablesIfNeeded } from './deliverables-backfill.ts';
-import { seedMissingDeliverableVersionHashes } from './deliverables-sync.ts';
+import {
+  deliverableAttributionPathAliases,
+  seedMissingDeliverableVersionHashes,
+} from './deliverables-sync.ts';
 import { reindexCliHistoryInTx } from './search-index-writer.ts';
 
 export { seedMissingDeliverableVersionHashes };
@@ -75,12 +78,29 @@ export function reconcileCanonicalSchema(
   }
   // A coordinator may publish an existing draft. Keep the worker that
   // produced the file, including when the coordinator repeats its link.
+  // The suffix match covers absolute, relative, and local-host path spellings.
+  const draftPathMatchSql = `(
+        file_path = NEW.file_path OR
+        CASE
+          WHEN instr(lower(file_path), '/deliverables/') > 0
+            THEN substr(file_path, instr(lower(file_path), '/deliverables/') + 1)
+          WHEN instr(lower(file_path), 'deliverables/') = 1
+            THEN file_path
+          ELSE NULL
+        END = CASE
+          WHEN instr(lower(NEW.file_path), '/deliverables/') > 0
+            THEN substr(NEW.file_path, instr(lower(NEW.file_path), '/deliverables/') + 1)
+          WHEN instr(lower(NEW.file_path), 'deliverables/') = 1
+            THEN NEW.file_path
+          ELSE NULL
+        END
+      )`;
   raw.exec(`DROP TRIGGER IF EXISTS issue_draft_author;
     CREATE TRIGGER issue_draft_author AFTER INSERT ON deliverables
     WHEN NEW.source_kind = 'issue' BEGIN
       UPDATE deliverables SET produced_by_actor_id = COALESCE(
         (SELECT actor_id FROM actor_issue_sessions WHERE issue_id = NEW.source_id AND actor_id = NEW.from_actor),
-        (SELECT actor_id FROM issue_draft_authors WHERE issue_id = NEW.source_id AND file_path = NEW.file_path),
+        (SELECT actor_id FROM issue_draft_authors WHERE issue_id = NEW.source_id AND ${draftPathMatchSql}),
         (SELECT produced_by_actor_id FROM deliverables WHERE source_kind = 'issue' AND source_id = NEW.source_id
          AND file_path = NEW.file_path AND produced_by_actor_id IS NOT NULL ORDER BY at DESC, rowid DESC LIMIT 1),
         NEW.from_actor) WHERE rowid = NEW.rowid;
@@ -88,10 +108,29 @@ export function reconcileCanonicalSchema(
     CREATE TRIGGER IF NOT EXISTS issue_draft_republish AFTER UPDATE OF from_actor ON deliverables
     WHEN NEW.source_kind = 'issue' AND NEW.from_actor IN (SELECT id FROM actors WHERE kind='root') BEGIN
       UPDATE deliverables SET produced_by_actor_id = (SELECT actor_id FROM issue_draft_authors
-        WHERE issue_id = NEW.source_id AND file_path = NEW.file_path)
+        WHERE issue_id = NEW.source_id AND ${draftPathMatchSql})
       WHERE rowid = NEW.rowid AND EXISTS (SELECT 1 FROM issue_draft_authors
-        WHERE issue_id = NEW.source_id AND file_path = NEW.file_path);
+        WHERE issue_id = NEW.source_id AND ${draftPathMatchSql});
     END`);
+  const draftAuthorTable = raw.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='issue_draft_authors'",
+  ).get();
+  if (draftAuthorTable) {
+    const rows = raw.prepare('SELECT issue_id, file_path, actor_id FROM issue_draft_authors').all() as Array<{
+      issue_id: string;
+      file_path: string;
+      actor_id: string;
+    }>;
+    const insertAlias = raw.prepare(
+      `INSERT INTO issue_draft_authors(issue_id, file_path, actor_id) VALUES (?, ?, ?)
+       ON CONFLICT(issue_id, file_path) DO UPDATE SET actor_id = excluded.actor_id`,
+    );
+    for (const row of rows) {
+      for (const alias of deliverableAttributionPathAliases(row.file_path)) {
+        insertAlias.run(row.issue_id, alias, row.actor_id);
+      }
+    }
+  }
   if (delivCols.size > 0 && !delivCols.has('version_hash')) {
     raw.exec('ALTER TABLE deliverables ADD COLUMN version_hash TEXT;');
   }

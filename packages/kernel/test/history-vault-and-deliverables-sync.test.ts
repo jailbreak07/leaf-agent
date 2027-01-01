@@ -166,6 +166,69 @@ describe('Deliverables sync/backfill split & extractor parity', () => {
     }
   });
 
+  it('attributes candidate drafts when publication switches between absolute, relative, and local-host paths', () => {
+    const tmp = openTempKernelDb('leaf-deliv-attribution-');
+    const now = Date.now();
+    try {
+      tmp.db.raw.exec(`
+        INSERT INTO actors (id, kind, name, parent_id, issue_id, status, updated_at)
+        VALUES ('root', 'root', 'root', NULL, NULL, 'idle', ${now}),
+               ('cand', 'worker', 'candidate', 'root', 'I900', 'idle', ${now});
+        INSERT INTO issues (id, num, title, body, status, assignee_id, created_at, updated_at, meta)
+        VALUES ('I900', 900, 'Attribution', '', 'doing', 'cand', ${now}, ${now}, '{}');
+        INSERT INTO actor_issue_sessions (actor_id, issue_id, role, created_at)
+        VALUES ('cand', 'I900', 'candidate', ${now});
+      `);
+      const abs = '/workspace/LeafAgent/deliverables/I900/report.md';
+      deliverablesSync.syncInboxDeliverablesInTx(
+        tmp.db.raw,
+        {
+          seq: 1,
+          senderId: 'cand',
+          targetActorId: 'root',
+          kind: 'message',
+          refId: null,
+          text: `Draft: [[${abs}]]`,
+          createdAt: now,
+          rootId: 'root',
+        },
+        undefined,
+        { requireExistingLocalPath: false },
+      );
+      for (const [seq, filePath] of [
+        [2, 'deliverables/I900/report.md'],
+        [3, 'local:~/LeafAgent/deliverables/I900/report.md'],
+      ] as const) {
+        deliverablesSync.syncInboxDeliverablesInTx(
+          tmp.db.raw,
+          {
+            seq,
+            senderId: 'root',
+            targetActorId: 'user',
+            kind: 'issue_say',
+            refId: 'I900',
+            text: `Published: [[${filePath}]]`,
+            createdAt: now + seq,
+            rootId: 'root',
+          },
+          undefined,
+          { requireExistingLocalPath: false },
+        );
+      }
+      const rows = tmp.db.raw
+        .prepare(
+          `SELECT file_path, produced_by_actor_id FROM deliverables
+           WHERE source_kind = 'issue' AND source_id = 'I900'
+           ORDER BY rowid`,
+        )
+        .all() as Array<{ file_path: string; produced_by_actor_id: string | null }>;
+      assert.equal(rows.length, 2);
+      assert.deepEqual(rows.map((row) => row.produced_by_actor_id), ['cand', 'cand']);
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
   it('canonicalizeDeliverableLinkKey strips #fragment/?query, supports aliases, and preserves os.homedir() parity', () => {
     assert.equal(
       deliverablesSync.canonicalizeDeliverableLinkKey('/workspace/LeafAgent/deliver/report.md#L1-L20'),
@@ -432,6 +495,47 @@ describe('Permanent issue history deletion: vault cleanup & atomic spend transfe
         .map((r) => (r as { issue_id: string }).issue_id),
       ['I2'],
     );
+  });
+
+  it('clears issue draft authors during escape reset and issue deletion without FK orphans', async (t) => {
+    const resetTmp = openTempKernelDb('leaf-draft-author-reset-');
+    t.after(() => resetTmp.cleanup());
+    resetTmp.db.raw.exec(`
+      INSERT INTO actors (id, kind, name, status, updated_at)
+      VALUES ('root', 'root', 'root', 'idle', 1), ('cand', 'worker', 'candidate', 'idle', 1);
+      INSERT INTO issues (id, num, title, created_at, updated_at) VALUES ('I1', 1, 'reset', 1, 1);
+      INSERT INTO actor_issue_sessions (actor_id, issue_id, role, created_at) VALUES ('cand', 'I1', 'candidate', 1);
+      INSERT INTO issue_draft_authors (issue_id, file_path, actor_id) VALUES ('I1', 'deliverables/I1/a.md', 'cand');
+    `);
+    const resetQueue = new GroupCommitQueue(resetTmp.db);
+    await resetQueue.enqueue((db, tx) => resetWorkspaceHistory(
+      db,
+      { workspace: resetTmp.dbPath, confirm: true },
+      tx,
+    ));
+    assert.equal(resetTmp.db.raw.prepare('SELECT count(*) AS n FROM issue_draft_authors').get()?.n, 0);
+    assert.equal(resetTmp.db.raw.prepare('PRAGMA foreign_key_check').all().length, 0);
+    await resetQueue.close();
+
+    const deleteTmp = openTempKernelDb('leaf-draft-author-delete-');
+    t.after(() => deleteTmp.cleanup());
+    deleteTmp.db.raw.exec(`
+      INSERT INTO actors (id, kind, name, status, updated_at)
+      VALUES ('root', 'root', 'root', 'idle', 1), ('cand', 'worker', 'candidate', 'idle', 1);
+      INSERT INTO issues (id, num, title, created_at, updated_at) VALUES ('I2', 2, 'delete', 1, 1);
+      INSERT INTO actor_issue_sessions (actor_id, issue_id, role, created_at) VALUES ('cand', 'I2', 'candidate', 1);
+      INSERT INTO issue_draft_authors (issue_id, file_path, actor_id) VALUES ('I2', 'deliverables/I2/a.md', 'cand');
+    `);
+    const deleteQueue = new GroupCommitQueue(deleteTmp.db);
+    const deleted = await deleteQueue.enqueue((db, tx) => deleteHistory(
+      db,
+      { workspace: deleteTmp.dbPath, confirm: true, kind: 'issue', key: 'I2' },
+      tx,
+    ));
+    assert.equal(deleted, true);
+    assert.equal(deleteTmp.db.raw.prepare('SELECT count(*) AS n FROM issue_draft_authors').get()?.n, 0);
+    assert.equal(deleteTmp.db.raw.prepare('PRAGMA foreign_key_check').all().length, 0);
+    await deleteQueue.close();
   });
 
   it('issue deletion transfers old delegate charges atomically at their original date', async (t) => {

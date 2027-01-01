@@ -3,6 +3,7 @@ export {
   DEFAULT_LOCAL_DELIVERABLE_HOST,
   baseName,
   canonicalizeDeliverableLinkKey,
+  deliverableAttributionPathAliases,
   extractEmbeddedIssueIds,
   extractInboxTextFromPayloadStr,
   extractIssueLinks,

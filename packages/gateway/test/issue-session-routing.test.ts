@@ -18,7 +18,8 @@ describe('issue sessions', () => {
     stack = await startGatewayStack({
       createWorkDir: true, gatewayOptions: { authPassphrase: 'owner-secret' },
       seed: ({ raw }, paths) => {
-        draft = path.join(paths.workDir, 'draft.html');
+        draft = path.join(paths.workDir, 'deliverables', 'I1', 'draft.html');
+        fs.mkdirSync(path.dirname(draft), { recursive: true });
         fs.writeFileSync(draft, '<p>Draft</p>');
         raw.exec(`INSERT INTO actors (id,kind,name,status,model,updated_at) VALUES
           ('boss','root','Coordinator','idle',NULL,1), ('a','worker','Alpha','idle','delegate:codex',1),
@@ -99,6 +100,13 @@ describe('issue sessions', () => {
       assert.equal(row.leadActorId, 'b');
       assert.equal(row.leadEpoch, 2);
     }
+  });
+
+  it('projects producedByActorId when issue and deliverable rows use different path forms', async () => {
+    const db = stack.db.raw;
+    db.prepare("UPDATE deliverables SET file_path='deliverables/I1/draft.html' WHERE source_kind='issue' AND source_id='I1'").run();
+    const artifact = (await detail()).artifactTabs[0];
+    assert.equal(artifact.producedByActorId, 'a');
   });
 
   it('invalidates warm detail for new bindings, actor changes, events and committed or live lead usage', async () => {

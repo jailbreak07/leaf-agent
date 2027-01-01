@@ -466,6 +466,17 @@ describe('workspace restore timer rehydration and per-instance storage isolation
 
     const db = openKernelDb(dbPath);
     seedRootActor(db, 'root', path.join(dir, 'work'));
+    db.raw.exec(`
+      INSERT INTO actors (id, kind, name, parent_id, issue_id, status, updated_at)
+      VALUES ('candidate', 'worker', 'candidate', 'root', 'I1', 'idle', 1);
+    `);
+    // These additive attribution tables are intentionally outside the restore
+    // history manifest. Seed a row with FK checks briefly disabled so the
+    // restore clear pass must remove it without making the destination non-empty.
+    db.raw.exec(`PRAGMA foreign_keys = OFF;
+      INSERT INTO issue_draft_authors (issue_id, file_path, actor_id)
+      VALUES ('I1', 'deliverables/I1/old.md', 'candidate');
+      PRAGMA foreign_keys = ON;`);
     db.close();
 
     const deliverAt = Date.now() + 60 * 60 * 1000;
@@ -493,6 +504,8 @@ describe('workspace restore timer rehydration and per-instance storage isolation
     await restoreBackup(dbPath, backup);
     const restored = openKernelDb(dbPath);
     try {
+      assert.equal(restored.raw.prepare('SELECT count(*) AS n FROM issue_draft_authors').get()?.n, 0);
+      assert.equal(restored.raw.prepare('PRAGMA foreign_key_check').all().length, 0);
       const timer = restored.raw.prepare(
         'SELECT deliver_at, drained_at, delivered_at, console_seen_at FROM inbox WHERE seq = 3',
       ).get() as Record<string, number | null>;

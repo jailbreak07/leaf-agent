@@ -3,7 +3,13 @@ import { isSyntheticInboxKind } from '../../../../platform/src/index.ts';
 import { isOwnerInboxMessage } from '../../../../store/src/index.ts';
 import type { PreExtractedDeliverableBody } from '../search-index-writer.ts';
 import { latchIssueFrontStageDeliverablesExposedInTx } from './exposure.ts';
-import { extractEmbeddedIssueIds, extractLinks, firstLine, type ExtractLinksOptions } from './links.ts';
+import {
+  deliverableAttributionPathAliases,
+  extractEmbeddedIssueIds,
+  extractLinks,
+  firstLine,
+  type ExtractLinksOptions,
+} from './links.ts';
 import { upsertDeliverableNonDestructiveInTx, type IssueDeliverableSyncResult } from './rows.ts';
 import { hasDeliverablesVersionHashCol } from './version-hashes.ts';
 
@@ -42,7 +48,11 @@ export function syncInboxDeliverablesDetailedInTx(
       if (binding) {
         const record = db.prepare(`INSERT INTO issue_draft_authors(issue_id,file_path,actor_id) VALUES(?,?,?)
           ON CONFLICT(issue_id,file_path) DO UPDATE SET actor_id=excluded.actor_id`);
-        for (const file of extractLinks(item.text, extractOpts)) record.run(binding.issue_id, file.path, item.senderId);
+        for (const file of extractLinks(item.text, extractOpts)) {
+          for (const filePath of deliverableAttributionPathAliases(file.path)) {
+            record.run(binding.issue_id, filePath, item.senderId);
+          }
+        }
       }
     }
     return { count: 0, newOrUpdatedCount: 0 };

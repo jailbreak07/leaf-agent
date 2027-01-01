@@ -6,6 +6,7 @@ import {
   extractFilesFromNoteMeta,
   issueArtifactFileHints,
   mapFormatToArtifactKind,
+  stripDeliverableHostPrefix,
   type DeliverableFileMeta,
   type DeliverablePathNormOptions,
   type WireFileFormat,
@@ -24,6 +25,18 @@ import type {
   RawInboxRow,
   WireIssue,
 } from './types.ts';
+
+function deliverableAttributionKeys(rawPath: string, norm: DeliverablePathNormOptions): string[] {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return [];
+  const keys = new Set<string>();
+  const canonical = canonicalizeDeliverablePath(trimmed, norm);
+  if (canonical) keys.add(canonical);
+  const slashPath = stripDeliverableHostPrefix(trimmed).replaceAll('\\', '/');
+  const issueRelative = /(?:^|\/)(deliverables\/I\d+\/.+)$/i.exec(slashPath)?.[1];
+  if (issueRelative) keys.add(issueRelative.replaceAll('\\', '/'));
+  return [...keys];
+}
 
 function slimReplyPayload(reply: Record<string, unknown>): Record<string, unknown> {
   const rawPayload = reply.payload;
@@ -452,11 +465,15 @@ export function buildIssueArtifactTabs(
     for (const row of ctx.db.prepare(`SELECT file_path, produced_by_actor_id FROM deliverables
       WHERE source_kind='issue' AND source_id=? AND removed_from_source=0 AND produced_by_actor_id IS NOT NULL
       ORDER BY at, rowid`).all(issue.id)) {
-      const target = canonicalizeDeliverablePath(String(row.file_path), normOpts);
-      if (target) authors.set(target, String(row.produced_by_actor_id));
+      for (const target of deliverableAttributionKeys(String(row.file_path), normOpts)) {
+        authors.set(target, String(row.produced_by_actor_id));
+      }
     }
     for (const tab of [...artifactTabs, ...unsyncedReplyArtifacts]) {
-      if (authors.has(tab.path)) Object.assign(tab, { producedByActorId: authors.get(tab.path) });
+      const author = deliverableAttributionKeys(tab.path, normOpts)
+        .map((key) => authors.get(key))
+        .find((actor): actor is string => actor !== undefined);
+      if (author) Object.assign(tab, { producedByActorId: author });
     }
   }
   return { artifactTabs, unsyncedReplyArtifacts };

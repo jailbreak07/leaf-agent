@@ -46,7 +46,7 @@ const RESET_HISTORY_TABLES = [
   'issue_deps',
   'deliverables',
   'deliverables_meta',
-  'actor_issues', 'actor_issue_sessions', 'issue_session_events',
+  'actor_issues', 'issue_draft_authors', 'actor_issue_sessions', 'issue_session_events',
   'actor_waits',
   'cancelled_chat_inputs',
   'workspace_budget_reservations',

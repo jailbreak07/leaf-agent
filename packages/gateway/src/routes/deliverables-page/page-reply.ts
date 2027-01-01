@@ -39,7 +39,10 @@ export async function handleDeliverablePageReply(
 
   const body = await readJsonBody(req, ctx.config.maxBodyBytes);
   const extraReplyKeys = Object.keys(body).filter(
-    (k) => !['text', 'cut', 'issueId', 'clientMutationId', 'images', 'files', 'replyTo', 'dbEpoch', 'db_epoch'].includes(k),
+    (k) => ![
+      'text', 'cut', 'issueId', 'clientMutationId', 'images', 'files', 'replyTo',
+      'dbEpoch', 'db_epoch', 'route', 'seenRequestSeqs',
+    ].includes(k),
   );
   if (extraReplyKeys.length > 0) {
     sendError(res, 400, 'BAD_REQUEST', `Unexpected page reply fields: ${extraReplyKeys.join(', ')}`);
@@ -62,6 +65,18 @@ export async function handleDeliverablePageReply(
   const clientMutationId = rawId?.trim();
   if (body.cut !== undefined && typeof body.cut !== 'boolean') {
     sendError(res, 400, 'BAD_REQUEST', 'cut must be a boolean');
+    return true;
+  }
+  if (body.route !== undefined && body.route !== 'root') {
+    sendError(res, 400, 'BAD_REQUEST', "route must be 'root'");
+    return true;
+  }
+  if (
+    body.seenRequestSeqs !== undefined &&
+    (!Array.isArray(body.seenRequestSeqs) ||
+      !body.seenRequestSeqs.every((seq): seq is number => Number.isSafeInteger(seq) && seq > 0))
+  ) {
+    sendError(res, 400, 'BAD_REQUEST', 'seenRequestSeqs must be an array of positive safe integers');
     return true;
   }
   let images: string[] = [];

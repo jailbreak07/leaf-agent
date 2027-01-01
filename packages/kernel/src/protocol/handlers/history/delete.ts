@@ -219,7 +219,7 @@ function deleteIssueHistoryInTx(
   const deps = sql.prepare(`DELETE FROM issue_deps WHERE issue_id=? OR blocked_by_id=?
     RETURNING issue_id,blocked_by_id`).all(key, key);
   for (const dep of deps) appendHistoryTombstone(db, 'issue_dep', dep.issue_id + ':' + dep.blocked_by_id);
-  for (const table of ['actor_issues', 'actor_issue_sessions', 'issue_session_events', 'owner_requests', 'issue_close_events', 'owner_issue_state', 'cancelled_chat_inputs']) {
+  for (const table of ['actor_issues', 'issue_draft_authors', 'actor_issue_sessions', 'issue_session_events', 'owner_requests', 'issue_close_events', 'owner_issue_state', 'cancelled_chat_inputs']) {
     sql.prepare(`DELETE FROM ${table} WHERE issue_id=?`).run(key);
   }
   sql.prepare('DELETE FROM issues WHERE id=?').run(key);
