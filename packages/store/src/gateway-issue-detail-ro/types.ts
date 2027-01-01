@@ -167,6 +167,7 @@ export interface DetailFileInspectTarget {
 
 export interface DetailCacheEntry {
   revGen: number;
+  telemetryToken: string;
   dv: number;
   nextScheduledDeliverAt: number | null;
   revKey: string;
@@ -256,7 +257,7 @@ export function sameRawIssueRow(a: RawIssueProjectionRow, b: RawIssueProjectionR
   return (
     a.id === b.id && a.num === b.num && a.created_at === b.created_at && a.updated_at === b.updated_at &&
     a.status === b.status && a.priority === b.priority &&
-    a.assignee_id === b.assignee_id && a.lead_epoch === b.lead_epoch && a.parent_id === b.parent_id &&
+    a.assignee_id === b.assignee_id && a.lead_actor_id === b.lead_actor_id && a.lead_epoch === b.lead_epoch && a.parent_id === b.parent_id &&
     (a.created_by ?? '') === (b.created_by ?? '') && (a.participants ?? '') === (b.participants ?? '') &&
     (a.defer_until ?? null) === (b.defer_until ?? null) &&
     a.owner_exposed_at === b.owner_exposed_at &&

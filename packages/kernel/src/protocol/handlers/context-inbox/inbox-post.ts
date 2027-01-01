@@ -439,8 +439,11 @@ export function execInboxPost(
     now,
   );
 
+  const leadOutput = isIssueSay && targetActorId === 'user' && !!normalizedRefId &&
+    canSpeakForIssue(ctx, normalizedRefId, msg.senderId);
   syncIssueExposureAndOwnerStateInTx(ctx, {
     msg,
+    leadOutput,
     payloadObj,
     resolvedCaller,
     targetActorId,
@@ -472,11 +475,9 @@ export function execInboxPost(
     preCheckedLocalPaths,
   });
 
-  const leadOutput = isIssueSay && targetActorId === 'user' && normalizedRefId &&
-    canSpeakForIssue(ctx, normalizedRefId, msg.senderId);
-  const routeCopy = primaryReply && isIssueSay && normalizedRefId &&
-    ((replyRoute && payloadObj?.source !== 'deliverable_page_reply') ||
-      canSpeakForIssue(ctx, normalizedRefId, targetActorId));
+  // Incoming replies can already be queued for the new lead while the
+  // outbound speaking fence still applies to its previous turn.
+  const routeCopy = issueReply?.toLead || (replyRoute && payloadObj?.source !== 'deliverable_page_reply');
   if (isIssueSay && normalizedRefId && !isCcMessage && (leadOutput || routeCopy)) {
     const root = ctx.stmts.stmtSelectRootActor.get() as { id: string } | undefined;
     if (root && root.id !== targetActorId) {

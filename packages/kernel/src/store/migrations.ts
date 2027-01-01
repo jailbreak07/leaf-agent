@@ -75,13 +75,22 @@ export function reconcileCanonicalSchema(
   }
   // A coordinator may publish an existing draft. Keep the worker that
   // produced the file, including when the coordinator repeats its link.
-  raw.exec(`CREATE TRIGGER IF NOT EXISTS issue_draft_author AFTER INSERT ON deliverables
+  raw.exec(`DROP TRIGGER IF EXISTS issue_draft_author;
+    CREATE TRIGGER issue_draft_author AFTER INSERT ON deliverables
     WHEN NEW.source_kind = 'issue' BEGIN
       UPDATE deliverables SET produced_by_actor_id = COALESCE(
         (SELECT actor_id FROM actor_issue_sessions WHERE issue_id = NEW.source_id AND actor_id = NEW.from_actor),
+        (SELECT actor_id FROM issue_draft_authors WHERE issue_id = NEW.source_id AND file_path = NEW.file_path),
         (SELECT produced_by_actor_id FROM deliverables WHERE source_kind = 'issue' AND source_id = NEW.source_id
          AND file_path = NEW.file_path AND produced_by_actor_id IS NOT NULL ORDER BY at DESC, rowid DESC LIMIT 1),
         NEW.from_actor) WHERE rowid = NEW.rowid;
+    END;
+    CREATE TRIGGER IF NOT EXISTS issue_draft_republish AFTER UPDATE OF from_actor ON deliverables
+    WHEN NEW.source_kind = 'issue' AND NEW.from_actor IN (SELECT id FROM actors WHERE kind='root') BEGIN
+      UPDATE deliverables SET produced_by_actor_id = (SELECT actor_id FROM issue_draft_authors
+        WHERE issue_id = NEW.source_id AND file_path = NEW.file_path)
+      WHERE rowid = NEW.rowid AND EXISTS (SELECT 1 FROM issue_draft_authors
+        WHERE issue_id = NEW.source_id AND file_path = NEW.file_path);
     END`);
   if (delivCols.size > 0 && !delivCols.has('version_hash')) {
     raw.exec('ALTER TABLE deliverables ADD COLUMN version_hash TEXT;');

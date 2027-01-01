@@ -31,7 +31,22 @@ export function syncInboxDeliverablesDetailedInTx(
   const isIssueComment =
     (item.kind === 'issue_say' || isIssueCloseEvent) &&
     Boolean(item.refId && /^I\d+$/i.test(item.refId));
-  if (!isUserReport && !isIssueComment) return { count: 0, newOrUpdatedCount: 0 };
+  if (!isUserReport && !isIssueComment) {
+    // A plain post to parent carries no issue ref. Only the worker's own
+    // candidate binding can establish provenance for subsequent publication.
+    if (item.kind === 'message' && item.targetActorId === item.rootId && item.text.includes('[[')) {
+      const binding = db.prepare(`SELECT b.issue_id FROM actor_issue_sessions b JOIN actors a ON a.id=b.actor_id
+        WHERE b.actor_id=? AND b.role='candidate' AND a.kind='worker'
+          AND b.issue_id=COALESCE(?, a.issue_id) AND a.parent_id IN (?, 'root')`)
+        .get(item.senderId, item.refId, item.targetActorId);
+      if (binding) {
+        const record = db.prepare(`INSERT INTO issue_draft_authors(issue_id,file_path,actor_id) VALUES(?,?,?)
+          ON CONFLICT(issue_id,file_path) DO UPDATE SET actor_id=excluded.actor_id`);
+        for (const file of extractLinks(item.text, extractOpts)) record.run(binding.issue_id, file.path, item.senderId);
+      }
+    }
+    return { count: 0, newOrUpdatedCount: 0 };
+  }
 
   const isOwnerMsg = isOwnerInboxMessage({ senderId: item.senderId, kind: item.kind });
   const isHumanExposedComment = isIssueComment && (item.targetActorId === 'user' || isOwnerMsg);

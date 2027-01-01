@@ -44,6 +44,7 @@ export interface MessageMetaRow {
 
 export interface RawIssueRow {
   id: string; num: number; title: string; body: string; status: string; priority: number;
+  lead_actor_id?: string | null; lead_epoch?: number;
   assignee_id: string | null; parent_id: string | null;
   created_by?: string; participants?: string; defer_until?: number | null;
   created_at: number; updated_at: number; meta: string;
@@ -157,6 +158,7 @@ export function toCompatIssueSummary(
     id: issue.id, num: issue.num, title: issue.title, status: canonical, state, stage, column,
     priority: Number(issue.priority ?? 2),
     assigneeId: issue.assignee_id ?? null, parentId: issue.parent_id ?? null,
+    leadActorId: issue.lead_actor_id ?? null, leadEpoch: Number(issue.lead_epoch ?? 0),
     ...(createdBy ? { createdBy } : {}),
     ...(hasOwnerExposedField ? { ownerExposedAt } : {}),
     participants, deferUntil, blockedBy,

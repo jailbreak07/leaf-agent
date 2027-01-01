@@ -126,6 +126,8 @@
         },
         "projectId": { "type": ["string", "null"] },
         "assigneeId": { "type": ["string", "null"] },
+        "leadActorId": { "type": ["string", "null"] },
+        "leadEpoch": { "type": "integer", "minimum": 0 },
         "parentId": { "type": ["string", "null"] },
         "createdAt": { "type": "integer", "minimum": 0 },
         "updatedAt": { "type": "integer", "minimum": 0 },

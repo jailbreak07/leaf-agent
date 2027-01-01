@@ -33,6 +33,7 @@ export function syncIssueExposureAndOwnerStateInTx(
     isCcMessage: boolean;
     isIssueSay: boolean;
     primaryReply: boolean;
+    leadOutput: boolean;
     isSystemRecallNotice: boolean;
     explicitSeenSeq: number | null;
     isImOwnerReply: boolean;
@@ -126,7 +127,7 @@ export function syncIssueExposureAndOwnerStateInTx(
       | undefined;
     if (issueRow) {
       const isNonRootCaller = Boolean(resolvedCaller && !resolvedCaller.isRoot);
-      const skipIssueTouch = isNonRootCaller && issueRow.owner_exposed_at != null;
+      const skipIssueTouch = isNonRootCaller && issueRow.owner_exposed_at != null && !params.leadOutput;
       if (!skipIssueTouch) {
         let nextOwnerSignal = normalizeOwnerSignal(issueRow.owner_signal);
         let nextNotifyAt = Number(issueRow.notify_at ?? 0);

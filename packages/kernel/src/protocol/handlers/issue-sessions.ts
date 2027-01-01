@@ -1,3 +1,4 @@
+import { RESUMABLE_ISSUE_SESSION_SQL } from '../../../../store/src/index.ts';
 import { statSync } from 'node:fs';
 import { reviveIdleWorkerInTx } from '../../store/idle-worker-archive.ts';
 import { indexInboxInTx } from '../../store/search-index-writer.ts';
@@ -51,15 +52,8 @@ function sessionActor(ctx: KernelHandlerContext, issueId: string, actorId: strin
     if (ctx.scheduler.getActiveTurn(actorId)) return null;
     // Never revive a kill or an in-flight execution. A successful native
     // turn or retained active view is enough to resume an ended session.
-    if (!reviveIdleWorkerInTx(db, actorId, now) && !db.prepare(`UPDATE actors SET status='idle',updated_at=?
-      WHERE id=? AND hold_reason IS NULL AND status IN ('closed','exited')
-        AND NOT EXISTS (SELECT 1 FROM turn_attempts WHERE actor_id=? AND status='running')
-        AND NOT EXISTS (SELECT 1 FROM worktree_leases WHERE actor_id=? AND status IN ('active','waiting_node'))
-        AND (EXISTS (SELECT 1 FROM view_entries WHERE actor_id=? AND active=1)
-          OR EXISTS (SELECT 1 FROM messages_meta WHERE actor_id=? AND role='assistant'
-            AND json_valid(meta) AND length(coalesce(json_extract(meta,'$.externalSessionId'),
-              json_extract(meta,'$.conversationId'),json_extract(meta,'$.agySessionId')))>0))`)
-      .run(now, actorId, actorId, actorId, actorId, actorId).changes) return null;
+    if (!reviveIdleWorkerInTx(db, actorId, now) && !db.prepare(`UPDATE actors AS a SET status='idle',updated_at=?
+      WHERE a.id=? AND ${RESUMABLE_ISSUE_SESSION_SQL}`).run(now, actorId).changes) return null;
     ctx.db.appendSyncAction('actor', actorId, 'upsert', { id: actorId, status: 'idle', updatedAt: now }, now);
   }
   return actor;

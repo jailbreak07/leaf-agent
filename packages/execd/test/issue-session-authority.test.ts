@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { runCtxMain } from "../../cli/src/ctx/index.ts";
 import { it } from "node:test";
-import { withKernelProxyHarness } from "./helpers/kernel-proxy.ts";
+import { withKernelProxyHarness, type KernelProxyHarness } from "./helpers/kernel-proxy.ts";
 
 it("limits overview and Owner delivery to the live lead, including after a handoff", async () => {
 	await withKernelProxyHarness(async ({ db, admin, addProxy }) => {
@@ -46,5 +49,82 @@ it("limits overview and Owner delivery to the live lead, including after a hando
 		assert.equal(issue?.lead_epoch, 2);
 		assert.equal(issue?.assignee_id, "boss");
 		assert.equal(issue?.lead_actor_id, "second");
+	});
+});
+
+async function sessionCli({ tmp, admin, addProxy }: KernelProxyHarness, role: "lead" | "candidate") {
+	await admin.request({ op: "actor.upsert", actor: { id: "boss", name: "Boss", kind: "root" } });
+	await admin.request({ op: "issue.create", issue: { title: "Draft", status: "doing", assigneeId: "boss", exposeToOwner: true } });
+	await admin.request({ op: "actor.upsert", actor: {
+		id: "writer", name: "Writer", kind: "worker", parentId: "boss", issueId: "I1", issueRole: role, requireOpenIssue: true,
+	} });
+	await admin.request({ op: "inbox.post", message: {
+		kind: "delegate", senderId: "boss", targetActorId: "writer", refId: "I1", payload: { goal: "Draft" },
+	} });
+	const cli = async (actorId: string, actorKind: "worker" | "root") => {
+		const proxy = await addProxy(actorId, { actorId, actorKind, parentId: actorKind === "worker" ? "boss" : null });
+		const env = { LEAF_CTX_PROXY_SOCK: proxy.socketPath, LEAF_ACTOR_ID: actorId, LEAF_STATE_DB: path.join(tmp, "absent.db"), HOME: tmp };
+		return async (...argv: string[]) => {
+			const result = await runCtxMain(argv, { env, cwd: tmp });
+			assert.equal(result.exitCode, 0, result.stderr);
+		};
+	};
+	return { writer: await cli("writer", "worker"), root: await cli("boss", "root") };
+}
+
+it("touches Owner signals and syncs both notifications and questions from the lead proxy", async () => {
+	await withKernelProxyHarness(async h => {
+		const { writer } = await sessionCli(h, "lead");
+		const sql = h.db.raw;
+		const events = sql.prepare("SELECT payload FROM sync_actions WHERE entity_type='issue' AND entity_id='I1' AND op='event' ORDER BY seq");
+		for (const signal of ["notify", "needs_decision"]) {
+			const before = events.all().length;
+			sql.exec("UPDATE issues SET updated_at=1, notify_at=0 WHERE id='I1'");
+			await writer("issue", "say", "I1", signal, "--to", "user", ...(signal === "notify" ? [] : ["--needs-reply"]));
+			const row = sql.prepare("SELECT owner_signal,updated_at,notify_at FROM issues WHERE id='I1'").get()!;
+			assert.equal(row.owner_signal, signal);
+			assert.ok(Number(row.updated_at) > 1);
+			assert.equal(row.notify_at, row.updated_at);
+			const emitted = events.all().slice(before).map(r => JSON.parse(String(r.payload)));
+			assert.deepEqual(emitted, [{ id: "I1", updatedAt: row.updated_at, touchOnly: true, ownerSignal: signal, notifyAt: row.notify_at }]);
+		}
+	});
+});
+
+it("delivers one passive receipt per lead question including implicit Owner routing and keyed retries", async () => {
+	await withKernelProxyHarness(async h => {
+		const { writer } = await sessionCli(h, "lead");
+		for (const explicit of [false, true]) for (const keyed of [false, true]) {
+			const text = `question-${explicit}-${keyed}`;
+			const ask = () => writer("issue", "say", "I1", text, "--needs-reply",
+				...(explicit ? ["--to", "user"] : []), ...(keyed ? ["--idempotency-key", text] : []));
+			await ask();
+			if (keyed) await ask();
+			const rows = h.db.raw.prepare(`SELECT target_actor_id, read_urgency, json_extract(payload,'$.cc') cc
+				FROM inbox WHERE sender_id='writer' AND json_extract(payload,'$.text')=? ORDER BY seq`).all(text);
+			assert.deepEqual(rows.map(r => [r.target_actor_id, r.read_urgency, r.cc]), [["user", "now", null], ["boss", "next", 1]]);
+		}
+		assert.equal(h.db.raw.prepare("SELECT COUNT(*) n FROM owner_requests").get()?.n, 4);
+	});
+});
+
+it("keeps a private candidate report out of published files and credits it on same-issue publication", async () => {
+	await withKernelProxyHarness(async h => {
+		const { writer, root } = await sessionCli(h, "candidate");
+		const sql = h.db.raw;
+		const files = ["overview.html", "reply.html"].map(name => path.join(h.tmp, name));
+		for (const file of files) fs.writeFileSync(file, "<p>Draft</p>");
+		const links = files.map(file => `![[${file}]]`);
+		await writer("post", "--to", "parent", "--end", "--body", links.join("\n"));
+		assert.equal(sql.prepare("SELECT COUNT(*) n FROM deliverables WHERE human_exposed_at IS NOT NULL").get()?.n, 0);
+		await root("issue", "set", "I1", "--replace-body", "--body", links[0]!);
+		await root("issue", "say", "I1", "--to", "user", links[1]!);
+		await h.admin.request({ op: "issue.create", issue: { title: "Other", status: "doing", assigneeId: "boss", exposeToOwner: true } });
+		await root("issue", "say", "I2", "--to", "user", links[0]!);
+		const rows = sql.prepare(`SELECT source_id, file_path, from_actor, produced_by_actor_id FROM deliverables
+			WHERE source_kind='issue' AND human_exposed_at IS NOT NULL ORDER BY rowid`).all();
+		assert.deepEqual(rows.map(r => [r.source_id, r.file_path, r.from_actor, r.produced_by_actor_id]), [
+			["I1", files[0], "boss", "writer"], ["I1", files[1], "boss", "writer"], ["I2", files[0], "boss", "boss"],
+		]);
 	});
 });

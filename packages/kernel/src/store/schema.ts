@@ -1063,6 +1063,15 @@ CREATE TABLE IF NOT EXISTS actor_issue_sessions (
 
 CREATE INDEX IF NOT EXISTS idx_actor_issue_sessions_issue_role ON actor_issue_sessions(issue_id, role, actor_id);
 
+-- Private candidate reports establish authorship without publishing drafts.
+CREATE TABLE IF NOT EXISTS issue_draft_authors (
+  issue_id TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  PRIMARY KEY (issue_id, file_path),
+  FOREIGN KEY (actor_id, issue_id) REFERENCES actor_issue_sessions(actor_id, issue_id) ON DELETE CASCADE
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS engine_health (
   engine TEXT PRIMARY KEY,
   state TEXT NOT NULL DEFAULT 'healthy' CHECK(state IN ('healthy', 'halted_fatal')),

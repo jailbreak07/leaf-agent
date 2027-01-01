@@ -44,6 +44,7 @@ function issueReplyActor(ctx: KernelHandlerContext, rawId: unknown) {
 export interface ResolvedIssueReply {
   id: string;
   targetActorId: string;
+  toLead: boolean;
   reassignTo?: string;
   resume: boolean;
 }
@@ -103,6 +104,7 @@ export function resolveIssueReplyInTx(
   return {
     id,
     targetActorId: target.id,
+    toLead: target.id === issue.lead_actor_id && !stale,
     reassignTo,
     // A gateway follow-up starts an assigned todo. An ordinary inbox comment
     // on a runnable todo only touches it.

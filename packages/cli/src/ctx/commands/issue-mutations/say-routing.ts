@@ -1,4 +1,4 @@
-import { parseParticipants } from '../../../../../store/src/index.ts';
+import { hasTableColumn, parseParticipants } from '../../../../../store/src/index.ts';
 import {
   withReadOnlyDbOrProxy,
   type CtxEnv,
@@ -18,6 +18,7 @@ export type ResolvedTarget = {
 type SayIssueRow = {
   owner_exposed_at: number | null;
   assignee_id: string | null;
+  lead_actor_id?: string | null;
   created_by: string | null;
   participants: string;
 };
@@ -241,7 +242,11 @@ function resolveSayRecipients(
   const imp = new Set<string>();
   const existingParticipants = parseParticipants(row.participants);
   const mergedParticipants = Array.from(new Set([...existingParticipants, ...ccList]));
-  if (rTo) {
+  // A lead's question has one primary recipient. The kernel writes the
+  // passive coordinator receipt atomically with that delivery.
+  if (!rTo && explicitNeedsReply && row.lead_actor_id === callerId) {
+    exp.add('user');
+  } else if (rTo) {
     exp.add(rTo.canonicalId);
   } else {
     if (rHandoff && rHandoff.canonicalId !== callerId) exp.add(rHandoff.canonicalId);
@@ -309,7 +314,8 @@ export async function loadSayRoutingPlan(input: SayRoutingInput): Promise<SayRou
   return withReadOnlyDbOrProxy(
     ctxEnv,
     (db) => {
-      const row = db.prepare(`SELECT id, assignee_id, created_by, participants, owner_exposed_at FROM issues WHERE id = ?`).get(id) as SayIssueRow | undefined;
+      const lead = hasTableColumn(db, 'issues', 'lead_actor_id') ? ', lead_actor_id' : '';
+      const row = db.prepare(`SELECT id, assignee_id, created_by, participants, owner_exposed_at${lead} FROM issues WHERE id = ?`).get(id) as SayIssueRow | undefined;
       if (!row) throw new Error(`Issue not found: ${id}`);
       const resolve = (raw: string) => resolveTargetInDb(db, ctxEnv.actorId, raw);
       const callerId = resolve(ctxEnv.actorId).canonicalId || ctxEnv.actorId;
@@ -356,6 +362,7 @@ export async function loadSayRoutingPlan(input: SayRoutingInput): Promise<SayRou
       }
       const row: SayIssueRow = {
         assignee_id: detail.assignee_id,
+        lead_actor_id: detail.lead_actor_id,
         created_by: detail.created_by,
         owner_exposed_at: detail.owner_exposed_at,
         participants: JSON.stringify(Array.isArray(detail.participants) ? detail.participants : []),

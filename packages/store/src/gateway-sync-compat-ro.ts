@@ -60,6 +60,7 @@ function getBootstrapIssueSql(db: DatabaseSync): { openIssuesSql: string; allIss
     hasCreatedBy: issueCols.has('created_by'),
     hasOwnerSignal: issueCols.has('owner_signal') && issueCols.has('notify_at'),
     hasExposure: issueCols.has('owner_exposed_at'),
+    hasLead: issueCols.has('lead_actor_id') && issueCols.has('lead_epoch'),
   });
   const entry: BootstrapSqlCacheEntry = {
     schemaVersion: sv,

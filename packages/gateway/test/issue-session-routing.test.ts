@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { fetchJson, postJson } from './helpers/http.ts';
+import { clearLiveActorContextTelemetry, recordLiveActorContextTelemetry, flushLiveActorContextTelemetry } from '../../store/src/index.ts';
+import { createWorkerCapabilityProxy } from '../../execd/src/capability/ctx-proxy.ts';
+import { runCtxMain } from '../../cli/src/ctx/index.ts';
+import { fetchJson, postJson, readSseEvents } from './helpers/http.ts';
 import { type GatewayStackHandle, startGatewayStack } from './helpers/stack.ts';
 
 describe('issue sessions', () => {
@@ -57,6 +60,114 @@ describe('issue sessions', () => {
     assert.equal((await detail()).lead_actor_id, 'a');
   });
 
+  it('projects the bound lead and epoch on bootstrap and SSE, including worker CLI signal changes', async () => {
+    const bootstrap = async () => (await fetchJson(`${stack.baseUrl}/api/bootstrap`, { headers })).body;
+    const summary = async () => (await bootstrap()).openIssues.find(row => row.id === 'I1');
+    const signal = async (since: number) => {
+      const [frame] = await readSseEvents(`${stack.baseUrl}/api/sync/stream?since=${since}`, {
+        headers, count: 1, predicate: ev => ev.event === 'sync' && ev.data.entityType === 'issue' && ev.data.entityId === 'I1',
+      });
+      return frame.data.payload;
+    };
+    const before = await bootstrap();
+    assert.equal((await post('lead', { actorId: 'a' })).status, 200);
+    for (const row of [await summary(), await signal(before.seq)]) {
+      assert.equal(row.leadActorId, 'a');
+      assert.equal(row.leadEpoch, 1);
+    }
+    const proxy = createWorkerCapabilityProxy({ socketPath: path.join(stack.dir, 'p.sock'),
+      upstreamSocketPath: stack.socketPath, actorId: 'a', actorKind: 'worker', parentId: 'boss' });
+    await proxy.start();
+    try {
+      for (const expected of ['notify', 'needs_decision']) {
+        const since = (await bootstrap()).seq;
+        const res = await runCtxMain(['issue', 'say', 'I1', expected, '--to', 'user',
+          ...(expected === 'notify' ? [] : ['--needs-reply'])], {
+          cwd: stack.dir, env: { HOME: stack.dir, LEAF_ACTOR_ID: 'a', LEAF_CTX_PROXY_SOCK: proxy.socketPath },
+        });
+        assert.equal(res.exitCode, 0, res.stderr);
+        const update = await signal(since);
+        assert.equal(update.ownerSignal, expected);
+        assert.equal(update.leadActorId, 'a');
+      }
+    } finally {
+      await proxy.close();
+    }
+    const since = (await bootstrap()).seq;
+    assert.equal((await post('lead', { actorId: 'b' })).status, 200);
+    for (const row of [await summary(), await signal(since)]) {
+      assert.equal(row.leadActorId, 'b');
+      assert.equal(row.leadEpoch, 2);
+    }
+  });
+
+  it('invalidates warm detail for new bindings, actor changes, events and committed or live lead usage', async () => {
+    const db = stack.db.raw;
+    const ids = async () => (await detail()).issueSessions.map(s => s.id).sort();
+    assert.deepEqual(await ids(), ['a', 'b']);
+    await stack.gateway.bridge.upsertActor({ id: 'c', name: 'New', kind: 'worker', parentId: 'boss',
+      issueId: 'I1', issueRole: 'candidate', requireOpenIssue: true });
+    assert.deepEqual(await ids(), ['a', 'b', 'c']);
+    db.exec("UPDATE actors SET status='killed' WHERE id='c'");
+    assert.deepEqual(await ids(), ['a', 'b']);
+    db.exec("UPDATE actors SET status='idle' WHERE id='c'");
+    assert.deepEqual(await ids(), ['a', 'b', 'c']);
+    db.exec("UPDATE actors SET model='other' WHERE id='c'");
+    assert.deepEqual(await ids(), ['a', 'b']);
+    db.exec("UPDATE actor_issue_sessions SET bound_model='other' WHERE actor_id='c'");
+    assert.deepEqual(await ids(), ['a', 'b', 'c']);
+    assert.equal((await post('lead', { actorId: 'a' })).status, 200);
+    assert.equal((await detail()).sessionEvents[0].kind, 'promotion');
+    db.exec("UPDATE issue_session_events SET kind='handoff' WHERE issue_id='I1'");
+    assert.equal((await detail()).sessionEvents[0].kind, 'handoff');
+    const usage = async () => (await detail()).issueSessions[0].usedPct;
+    assert.equal(await usage(), undefined);
+    const setTokens = (n: number) => db.prepare("UPDATE messages_meta SET meta=json_set(meta,'$.contextTokens',?) WHERE id='last'").run(n);
+    setTokens(20000);
+    const initial = await usage();
+    assert.ok(initial > 0);
+    setTokens(40000);
+    const committed = await usage();
+    assert.ok(committed > initial);
+    const scope = { actorId: 'a', dbPath: stack.dbPath };
+    try {
+      recordLiveActorContextTelemetry({ ...scope, contextTokens: 90000, turnId: 'current' });
+      assert.ok(await usage() > committed);
+    } finally {
+      clearLiveActorContextTelemetry(scope);
+      await flushLiveActorContextTelemetry();
+    }
+    assert.equal(await usage(), committed);
+  });
+
+  it('keeps resumable native, view and idle-archived sessions visible, excluding lost and held sessions', async () => {
+    const db = stack.db.raw;
+    db.exec(`UPDATE actors SET status='exited' WHERE kind='worker';
+      UPDATE messages_meta SET meta=json_set(meta,'$.contextTokens',40000) WHERE id='last'`);
+    const sessions = async () => (await detail()).issueSessions.map(s => s.id).sort();
+    assert.deepEqual(await sessions(), ['a']);
+    db.exec(`INSERT INTO view_entries(actor_id, entry_id, entry_kind, position, created_at, updated_at)
+      VALUES('b','step','assistant',1,1,1)`);
+    assert.deepEqual(await sessions(), ['a', 'b']);
+    db.exec("UPDATE view_entries SET active=0; UPDATE actors SET status='closed' WHERE id='b'");
+    assert.deepEqual(await sessions(), ['a']);
+    db.exec("INSERT INTO idle_worker_archives VALUES('b',1)");
+    assert.deepEqual(await sessions(), ['a', 'b']);
+    db.exec("UPDATE actors SET hold_reason='paused' WHERE id='b'");
+    assert.deepEqual(await sessions(), ['a']);
+    assert.equal((await post('lead', { actorId: 'a' })).status, 200);
+    const [lead] = (await detail()).issueSessions;
+    assert.ok(lead.usedPct > 0);
+    for (const status of ['closed', 'exited']) {
+      db.prepare("UPDATE actors SET status=? WHERE id='a'").run(status);
+      const [dormant] = (await detail()).issueSessions;
+      assert.equal(dormant.id, 'a');
+      assert.equal(dormant.model, 'delegate:codex');
+      assert.equal(dormant.usedPct, lead.usedPct);
+      assert.equal((await post('say', { text: status })).body.input.targetActorId, 'a');
+    }
+  });
+
   it('settles only seen requests once while copying both directions to root', async () => {
     const initial = await detail();
     assert.equal(initial.artifactTabs[0].producedByActorId, 'a');
@@ -92,14 +203,21 @@ describe('issue sessions', () => {
 
   it('keeps page replies correlated, includes bare Owner references on handoff, and falls back on incompatible state', async () => {
     const db = stack.db.raw;
+    db.exec(`UPDATE actors SET status='running' WHERE id='a';
+      INSERT INTO turn_attempts (attempt_id,actor_id,turn_id,lease_epoch,status,started_at,updated_at)
+      VALUES('old','a','turn',1,'running',1,1)`);
     await post('lead', { actorId: 'a' });
+    assert.equal(db.prepare("SELECT fenced_attempt FROM actor_issue_sessions WHERE actor_id='a'").get()?.fenced_attempt, 'old');
     const page = () => postJson(`${stack.baseUrl}/api/deliverables/${encodeURIComponent(draft)}/1/page/reply`,
       { issueId: 'I1', text: 'Polish', clientMutationId: 'page' }, headers);
     const reply = await page();
     assert.equal(reply.status, 200, JSON.stringify(reply.body));
     assert.equal(reply.body.to, 'a');
     assert.deepEqual((await page()).body, reply.body);
-    assert.equal(db.prepare("SELECT COUNT(*) n FROM inbox WHERE sender_id='user'").get()?.n, 2);
+    const rows = db.prepare(`SELECT target_actor_id,read_urgency,json_extract(payload,'$.primarySeq') primary_seq
+      FROM inbox WHERE sender_id='user' ORDER BY seq`).all();
+    assert.deepEqual(rows.map(r => [r.target_actor_id, r.read_urgency, r.primary_seq]),
+      [['a', 'now', null], ['boss', 'next', reply.body.inboxSeq]]);
     await post('lead', { actorId: 'b' });
     const payload = JSON.parse(String(db.prepare("SELECT payload FROM inbox WHERE target_actor_id='b' ORDER BY seq DESC LIMIT 1").get()?.payload));
     assert.ok(payload.text.split('\n').includes(`![[inbox:a:${reply.body.inboxSeq}]]`));

@@ -1,19 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-// A legacy "closed" status alone is ambiguous. Only the last actor event can
-// prove an idle close. Held expiry also used retention_gc, with a reapReason.
-const PROVEN_IDLE_CLOSE = `
-  SELECT a.id, s.ts
-  FROM actors a JOIN sync_actions s ON s.seq = (
-    SELECT seq FROM sync_actions
-    WHERE entity_type = 'actor' AND entity_id = a.id ORDER BY seq DESC LIMIT 1
-  )
-  WHERE a.kind = 'worker' AND a.status = 'closed' AND a.hold_reason IS NULL
-    AND a.updated_at <= s.ts AND s.op = 'upsert' AND json_valid(s.payload)
-    AND json_extract(s.payload, '$.status') = 'closed'
-    AND json_extract(s.payload, '$.reapedBy') = 'retention_gc'
-    AND json_extract(s.payload, '$.reapReason') IS NULL
-`;
+import { PROVEN_IDLE_CLOSE } from '../../../store/src/index.ts';
 
 function restoreWindow(db: DatabaseSync, id: string, closedAt: number): void {
   // Terminal sweeping stamped only the then-active rows with its sweep

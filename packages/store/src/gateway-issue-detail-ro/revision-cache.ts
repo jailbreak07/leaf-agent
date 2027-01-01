@@ -2,6 +2,9 @@ import crypto from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { StatementSync } from 'node:sqlite';
 import { ownerInboxSqlPredicate } from '../../../platform/src/index.ts';
+import { queryActorPostCompactMetricsLight, resolveEffectiveActorContextMetrics } from '../actor-watermark.ts';
+import { RESUMABLE_ISSUE_SESSION_SQL } from '../issue-session-sql.ts';
+import { getLiveActorContextTelemetryFreshnessToken } from '../live-context-telemetry.ts';
 import { hasTable, prepareInboxQuery } from '../db.ts';
 import type { WorkFileResolveOptions } from '../deliverable-links.ts';
 import { queryIssueRowByIdOrNum } from '../gateway-issues-ro.ts';
@@ -73,6 +76,8 @@ export class IssueDetailRevisionCache {
   private readonly stmtRevOwnerRequests: StatementSync | null;
   private readonly stmtRevCloseEvents: StatementSync | null;
   private readonly stmtRevDeliverableMaxAt: StatementSync | null;
+  private readonly stmtSessions: StatementSync | null;
+  private readonly stmtSessionEvents: StatementSync | null;
   private readonly stmtRevActor: StatementSync;
   private readonly hasNoteIndexes: boolean;
   private readonly stmtRevNotesIssueCount: StatementSync | null;
@@ -159,6 +164,17 @@ export class IssueDetailRevisionCache {
       try { revDelivStmt = db.prepare(`SELECT COALESCE(MAX(at), 0) AS max_at, COUNT(*) AS cnt FROM deliverables WHERE source_kind = 'issue' AND source_id = ?`); } catch { revDelivStmt = null; }
     }
     this.stmtRevDeliverableMaxAt = revDelivStmt;
+    this.stmtSessions = hasTable(db, 'actor_issue_sessions') ? db.prepare(`
+      SELECT b.*, a.kind, a.model, a.work_dir, a.status, a.context_generation,
+        CASE WHEN b.role IN ('lead','candidate') AND a.kind='worker'
+          AND a.model IS b.bound_model AND a.work_dir IS b.bound_work_dir
+          AND NOT coalesce(json_extract(a.workspace_json,'$.detachedHead'), 0)
+        THEN a.status IN ('idle','running','waiting') OR (${RESUMABLE_ISSUE_SESSION_SQL}) ELSE 0 END AS visible
+      FROM actor_issue_sessions b LEFT JOIN actors a ON a.id=b.actor_id
+      WHERE b.issue_id=? ORDER BY b.role,b.actor_id`) : null;
+    this.stmtSessionEvents = hasTable(db, 'issue_session_events') ? db.prepare(
+      'SELECT * FROM issue_session_events WHERE issue_id=? ORDER BY epoch',
+    ) : null;
     this.stmtRevActor = db.prepare(`SELECT id, name, status, updated_at FROM actors WHERE id = ?`);
 
     const idxRows = db.prepare(`PRAGMA index_list(messages_meta)`).all() as Array<{ name: string }>;
@@ -285,6 +301,33 @@ export class IssueDetailRevisionCache {
     }
   }
 
+  private telemetryToken(row: RawIssueProjectionRow): string {
+    // Live turn telemetry may change without a SQLite commit.
+    return row.lead_actor_id ? getLiveActorContextTelemetryFreshnessToken(this.ctx.dbPath) : '';
+  }
+
+  readSessionSnapshot(row: RawIssueProjectionRow) {
+    const telemetryToken = this.telemetryToken(row);
+    const bindings = this.stmtSessions?.all(row.id) ?? [];
+    const events = this.stmtSessionEvents?.all(row.id) ?? [];
+    if (!bindings.length && !events.length) return { data: {}, revision: '', telemetryToken };
+    const lead = row.lead_actor_id;
+    const metrics = lead && bindings.some(b => b.visible && b.actor_id === lead)
+      ? resolveEffectiveActorContextMetrics(this.ctx.db, lead, queryActorPostCompactMetricsLight(this.ctx.db, lead)) : null;
+    const issueSessions = bindings.filter(b => b.visible).map(b => ({
+      id: b.actor_id, role: b.role, model: b.model,
+      ...(b.actor_id === lead && metrics?.contextUtilizationPct != null
+        ? { usedPct: Math.round(metrics.contextUtilizationPct) } : {}),
+    }));
+    const sessionEvents = events.filter(e => ['promotion','handoff','fallback'].includes(String(e.kind)))
+      .map(({ epoch, at, kind, model }) => ({ epoch, at, kind, model }));
+    return {
+      data: issueSessions.length || sessionEvents.length ? { issueSessions, sessionEvents } : {},
+      revision: JSON.stringify([bindings, events, metrics]),
+      telemetryToken,
+    };
+  }
+
   computeIssueRevisionKey(
     rawRow: RawIssueProjectionRow,
     usesLinkedNotes: boolean,
@@ -292,6 +335,7 @@ export class IssueDetailRevisionCache {
     unreadReceiptActorIds: readonly string[],
     readReceiptActorIds: readonly string[],
     inboxOpts: { skipReplies: boolean; bodyTs: number; replyQueryLimit: number; beforeSeq?: number },
+    sessionRevision = this.readSessionSnapshot(rawRow).revision,
   ): string {
     const issueId = rawRow.id;
     const rootId = this.ctx.getRootActorId();
@@ -412,7 +456,7 @@ export class IssueDetailRevisionCache {
       rootId, rawRow.created_at, rawRow.updated_at,
       childRows.map((r) => [r.id, r.updated_at]), depRows.map((r) => [r.blocked_by_id, r.blocker_status ?? null]),
       metaBlocked, blockRows.map((r) => r.issue_id), [Number(syncRow?.cnt ?? 0), Number(syncRow?.max_seq ?? 0)],
-      inboxDigest, reqSig, closeSig, unreadSig, actors, notesDigest,
+      inboxDigest, reqSig, closeSig, unreadSig, actors, notesDigest, sessionRevision,
       ownerStateRev ? [ownerStateRev.lastReadSeq, ownerStateRev.lastReadAt, ownerStateRev.manualUnread ? 1 : 0, ownerStateRev.tabSeen, ownerStateRev.updatedAt] : null,
       this.ctx.getUnreadCutoverAt(), [Number(delivRev?.max_at ?? 0), Number(delivRev?.cnt ?? 0)],
     ]);
@@ -440,7 +484,8 @@ export class IssueDetailRevisionCache {
       const inspector = this.resolveFileInspector(norm.fileResolveOpts, opts?.inspectSession);
       const filesStatFp = this.computeFilesStatFingerprint(cachedDetail.fileInspectTargets, norm.fileResolveOpts, inspector);
       if (filesStatFp !== null && cachedDetail.filesStatFp !== null && filesStatFp === cachedDetail.filesStatFp) {
-        if (cachedDetail.dv === dv) {
+        const telemetryToken = this.telemetryToken(rawRow);
+        if (cachedDetail.dv === dv && telemetryToken === cachedDetail.telemetryToken) {
           this.touchDetailCache(detailCacheKey, cachedDetail);
           return { kind: 'hit', entry: cachedDetail, norm };
         }
@@ -459,6 +504,7 @@ export class IssueDetailRevisionCache {
         );
         if (revKey === cachedDetail.revKey) {
           cachedDetail.dv = dv;
+          cachedDetail.telemetryToken = telemetryToken;
           this.touchDetailCache(detailCacheKey, cachedDetail);
           return { kind: 'hit', entry: cachedDetail, norm };
         }
