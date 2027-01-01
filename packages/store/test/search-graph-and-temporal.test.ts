@@ -342,14 +342,14 @@ describe('A4+ deterministic valid-time graph, P1/P2 regressions, and LKG rollbac
     }
   });
 
-  it('guarantees canonical schema user_version=5, O(1) watermark, A4+ P95 <= 25ms, and optional semantic hook contract', async () => {
+  it('guarantees canonical schema user_version=6, O(1) watermark, A4+ P95 <= 25ms, and optional semantic hook contract', async () => {
     const { dbPath, tracesDir } = makeEnv();
     const db = openKernelDb(dbPath);
     const now = 1_780_000_000_000;
     try {
       const ver = Number((db.raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
       assert.equal(ver, SCHEMA_VERSION);
-      assert.equal(ver, 5);
+      assert.equal(ver, 6);
 
       const insIssue = db.raw.prepare(
         `INSERT INTO issues (id, num, title, body, status, priority, parent_id, created_at, updated_at, meta)

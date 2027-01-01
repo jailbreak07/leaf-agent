@@ -73,13 +73,13 @@ async function startAuthzKernel(prefix: string) {
 }
 
 describe('owner_signal, owner_issue_state, and RO probes', () => {
-  it('fresh DB keeps SCHEMA_VERSION=5, creates additive columns/tables/indexes and one-time cutover sentinel', () => {
+  it('fresh DB keeps SCHEMA_VERSION=6, creates additive columns/tables/indexes and one-time cutover sentinel', () => {
     const dir = makeTmpDir('leaf-sig-fresh-');
     const dbPath = path.join(dir, 'state.db');
     let db = openKernelDb(dbPath);
     try {
-      assert.equal(Number((db.raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version), 5);
-      assert.equal(SCHEMA_VERSION, 5);
+      assert.equal(Number((db.raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version), 6);
+      assert.equal(SCHEMA_VERSION, 6);
 
       const issueCols = (db.raw.prepare('PRAGMA table_info(issues)').all() as Array<{ name: string }>).map((c) => c.name);
       assert.ok(issueCols.includes('owner_signal'));

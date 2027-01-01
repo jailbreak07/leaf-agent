@@ -98,7 +98,7 @@ describe('state.db STRICT schema & WAL configuration', () => {
     }
   });
 
-  it('issues table has the 11 core columns (+ meta) and strictly forbids `sources`', () => {
+  it('issues table has the core columns plus lead/session state and strictly forbids `sources`', () => {
     const dir = makeTmpDir();
     const db = openKernelDb(path.join(dir, 'state.db'));
     try {
@@ -110,7 +110,16 @@ describe('state.db STRICT schema & WAL configuration', () => {
       for (const coreCol of ISSUE_CORE_COLUMNS) {
         assert.ok(cols.includes(coreCol), `issues table missing core column: ${coreCol}`);
       }
-      assert.deepEqual(cols, [...ISSUE_CORE_COLUMNS, 'meta', 'owner_signal', 'notify_at', 'owner_exposed_at']);
+      assert.deepEqual(cols, [
+        ...ISSUE_CORE_COLUMNS.slice(0, 7),
+        'lead_actor_id',
+        'lead_epoch',
+        ...ISSUE_CORE_COLUMNS.slice(7),
+        'meta',
+        'owner_signal',
+        'notify_at',
+        'owner_exposed_at',
+      ]);
     } finally {
       db.close();
       fs.rmSync(dir, { recursive: true, force: true });
