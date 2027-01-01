@@ -47,7 +47,7 @@
 
 ## P4 交付物沙盒、`window.leafBridge` 与划词批注
 
-交付物文件统一写入运行期注入的 `<persistentWorkDir>/deliverables/<Ixxxx>/`（严禁写进代码仓或 `/tmp`），在工单正文或评论中以独占一行的 `![[deliverables/<Ixxxx>/<slug>.html|标题]]` 挂载后，由 [deliverables-sync.ts](../packages/kernel/src/store/deliverables-sync.ts) 登记版本与曝光关系。
+常规结论与拍板直接在工单内用纯文字完成；仅当确需独立视图（如界面视觉原型、重交互数据台或超长归档文档）时，交付物文件才统一写入运行期注入的 `<persistentWorkDir>/deliverables/<Ixxxx>/`（严禁写进代码仓或 `/tmp`），在工单正文或评论中以独占一行的 `![[deliverables/<Ixxxx>/<slug>.html|标题]]` 挂载后，由 [deliverables-sync.ts](../packages/kernel/src/store/deliverables-sync.ts) 登记版本与曝光关系。
 
 - **隔离沙盒与宿主注入**：[ArtifactViewer.tsx](../apps/console/src/features/artifacts/ArtifactViewer.tsx) 与网关 [deliverable-view.ts](../packages/gateway/src/routes/deliverable-view.ts) 在 `sandbox="allow-scripts allow-downloads"`、`referrerPolicy="no-referrer"` 及受限 CSP 的 iframe 中渲染 HTML，自动注入 `@layer leaf-base` 主题变量与 `window.leafBridge` 脚本（作者页面严禁手写 `<base>` 或 `data-leaf-artifact-*` 保留属性）。
 - **`window.leafBridge` 真实用户手势门禁**：宿主桥 [frame-bridge.ts](../apps/console/src/core/security/frame-bridge.ts) 与 [runtime-interactions.ts](../packages/platform/src/artifact-bridge/runtime-interactions.ts) 提供 `setDraft`、`appendDraft`、`toggleDraftItem`、`getDraftItems`/`onDraftSync`、`getPageState`/`setPageState`（上限 32 KiB）、`copyText`、`openLink`、`openRef` 及声明式 `data-leaf-choice` / `data-leaf-tabs`。**所有写草稿、复制和外链动作强制要求 iframe 处于焦点且具备真实用户点击/按键手势（`navigator.userActivation`）**，从机制上杜绝页面加载自动篡改用户输入框。全仓已拔除自定义 `leaf-decision` / `meta.decision` JSON 决策协议。

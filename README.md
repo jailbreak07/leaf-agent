@@ -17,13 +17,13 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workbench-dark.webp">
     <source media="(prefers-color-scheme: light)" srcset="./docs/assets/workbench-light.webp">
-    <img src="./docs/assets/workbench-light.webp" alt="Leaf Agent 三栏工作台：左栏待拍板与待读交付、中栏可交互决策报告、右栏本单持续对话">
+    <img src="./docs/assets/workbench-light.webp" alt="Leaf Agent 三栏工作台：左栏待拍板与待读交付、中栏工单结论与按需视图、右栏本单持续对话">
   </picture>
 </a>
 
 *示例项目 · Codex 核对 API，Claude Code 排查 SQLite 写锁。点击图片查看原图。*
 
-直接调度你本机已登录的 **Claude Code、Codex、Antigravity、OpenCode、Pi、Kimi Code、Devin**，也可接入自有 API Key 或本地 **Ollama / LM Studio**。主对话随时继续聊，后台多路可用隔离的 Git Worktree 分头查代码、改实现、跑测试；日常执行过程自动收起，待读交付物、新回复和需要你拍板的事项会浮出到左栏。
+直接调度你本机已登录的 **Claude Code、Codex、Antigravity、OpenCode、Pi、Kimi Code、Devin**，也可接入自有 API Key 或本地 **Ollama / LM Studio**。主对话随时继续聊，后台多路可用隔离的 Git Worktree 分头查代码、改实现、跑测试；日常执行过程自动收起，待读进展、新回复和需要你拍板的事项会浮出到左栏。
 
 ## 快速上手
 
@@ -99,9 +99,9 @@ node ./packages/cli/bin/leaf.mjs setup \
 
 不用重新购买或绑定一套新 API 账单，直接调度本机已登录的 Claude Code、Codex、Antigravity、OpenCode 等多家工具，也能混编自有 API Key 与本地离线模型。在主对话一句话拆出多件事，后台各自在独立分支并行查代码、改实现、跑测试，不干扰你手头正在改的工作区。
 
-### 2. 繁琐过程自动收起，在可交互报告上直接划词与拍板
+### 2. 繁琐过程自动收起，结论说人话、划词直接拍板
 
-日常执行与后台协调自动收起，只有产出了待读结果或真需要你拿主意的选择，才会浮出到左栏「待处理」。调研对比、性能账本与方案取舍直接汇总成可交互 HTML 报告，无需从几千行终端滚屏里翻结论；你可以在报告正文、Markdown 和代码变更（Diff）上划词高亮、攒批追问，或点选方案填入回复草稿。
+日常执行与后台协调自动收起，只有产出了待读结果或真需要你拿主意的选择，才会浮出到左栏「待处理」。常规调研与方案取舍直接用精炼文字和紧凑表格给出结论与推荐默认项，仅界面原型或重交互数据回测才按需生成独立 HTML 视图；你可以在工单结论、Markdown、代码变更（Diff）和视图上划词高亮、攒批追问。
 
 ### 3. 长周期任务上下文管干净，跨天回来接着聊不断片
 

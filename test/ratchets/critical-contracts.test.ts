@@ -387,7 +387,7 @@ describe('Ratchet: Critical Contracts Manifest & Semantic Invariants', () => {
       'skills/issue/SKILL.md must enforce plain-prose zero-attachment default and the 5-case .html ban',
     );
 
-    // 1. Audience focus, 4 plain-language HTML guardrails & anti-leak boundary
+    // 1. Audience focus, 4 plain-language guardrails (both .html and .md) & anti-leak boundary
     assert.doesNotMatch(
       doc,
       /Prefer self-contained HTML when layout or interaction helps/i,
@@ -395,8 +395,13 @@ describe('Ratchet: Critical Contracts Manifest & Semantic Invariants', () => {
     );
     assert.match(
       doc,
+      /Read \*\*Delivery\*\* and \*\*Plain-language guardrails\*\* for every file/,
+      'skills/issue/references/artifacts.md must require Plain-language guardrails for .md as well as .html',
+    );
+    assert.match(
+      doc,
       /Full-width complete sentences over narrow-cell fragmentation[\s\S]*Name real domain concepts directly[\s\S]*`Session`, `Worker`, `Compact`[\s\S]*Zero defensive disclaimer fine print[\s\S]*Zero fake toy controls or paragraph-long choice buttons/,
-      'skills/issue/references/artifacts.md must lock all four plain-language HTML guardrails',
+      'skills/issue/references/artifacts.md must lock all four plain-language guardrails',
     );
     assert.match(
       doc,

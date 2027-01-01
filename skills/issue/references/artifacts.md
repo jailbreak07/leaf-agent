@@ -2,7 +2,7 @@
 
 Start with the reader and the place they will use the result. Most issue updates, trade-off decisions and bug reports need no deliverable file at all — write a file only when standalone presentation or interaction adds real value beyond issue prose (see `../SKILL.md` §4). A file may be read in a resizable pane, opened in a separate tab, printed or passed on. Preserve the requested audience, content, template and medium. Put the information needed for that use in the file. Keep unrelated work history, private context, internal agent identities and unrequested engineering counters out of it.
 
-Read **Delivery** for every file. For HTML, also read **Plain-language guardrails for HTML**, **What changes on screen** and **Resources**. Use the later sections only for features you need.
+Read **Delivery** and **Plain-language guardrails** for every file. For HTML, also read **What changes on screen** and **Resources**. Use the later sections only for features you need.
 
 ## Delivery
 
@@ -11,9 +11,9 @@ Read **Delivery** for every file. For HTML, also read **Plain-language guardrail
 - In an authorized issue overview or reply, embed once on a line of its own using `![[deliverables/<issueId>/<slug>.html|Readable title]]` or `![[deliverables/<issueId>/<slug>.md]]`. The reader clicks the card to open it. Use `[[Ixxxx]]` for an inline issue link. Give the takeaway in the thread and keep existing cards on edits.
 - Console renders Markdown in its own reading view. Gateway can also convert it to a styled GFM page, escaping raw HTML and filtering link targets. Do not rely on inline HTML, scripts, custom CSS or identical Markdown extensions across readers. The Markdown page preview limit is 2 MiB.
 
-## Plain-language guardrails for HTML
+## Plain-language guardrails
 
-Whenever `.html` is genuinely warranted, keep prose as clear and natural as a direct conversation:
+Whenever a standalone `.html` or `.md` file is genuinely warranted, keep prose as clear and natural as a direct conversation:
 
 1. **Full-width complete sentences over narrow-cell fragmentation.** Explain causal reasoning, mechanisms and trade-offs in full-width natural paragraphs. Never chop sentences into subjectless telegraphic fragments, PPT-style parallel slogans or forced `<br>` couplets just to fit narrow split columns, multi-column card grids or tiny KPI boxes. If a narrow track squeezes prose into shorthand, switch to a single full-width reading column instead of mutilating the sentence structure.
 2. **Name real domain concepts directly.** Omit meaningless internal runtime IDs (`agent1`, `del-*`), but call technical and product concepts by their real names (`Session`, `Worker`, `Compact`, `Worktree`, `<world>`). Never invent coy anthropomorphic metaphors ("three newcomers", "six predecessors", "default responder", "switched windows") that force readers to decode riddles back into system terms.

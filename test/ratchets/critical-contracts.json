@@ -32,10 +32,10 @@
     },
     {
       "path": "skills/issue/references/artifacts.md",
-      "why": "Deliverable runtime, plain-language HTML guardrails, and bridge contract disclosing real host injection, 5 stripped markers, theme/CSP/sandbox behavior, native choice/tab attributes, and all 11 window.leafBridge methods.",
+      "why": "Deliverable runtime, plain-language guardrails, and bridge contract disclosing real host injection, 5 stripped markers, theme/CSP/sandbox behavior, native choice/tab attributes, and all 11 window.leafBridge methods.",
       "requiredInvariants": [
         "Audience-first delivery keeping unrelated work history, private context, internal agent identities, and unrequested engineering counters out",
-        "Four plain-language HTML guardrails: full-width complete sentences over narrow-cell fragmentation, direct domain concepts over anthropomorphic metaphors, zero defensive disclaimer fine print, and zero fake toy controls or paragraph-long choice buttons",
+        "Four mandatory plain-language guardrails for every standalone .html or .md deliverable: full-width complete sentences over narrow-cell fragmentation, direct domain concepts over anthropomorphic metaphors, zero defensive disclaimer fine print, and zero fake toy controls or paragraph-long choice buttons",
         "Issue-bound persistent Deliverables dir (<persistentWorkDir>/deliverables/<issueId>/<slug>.html or .md, never /tmp, a repository or a worktree) and Worker handoff boundary on shared/Owner-exposed issues",
         "Accurate host injection disclosure (5 reserved markers, theme tokens in the leaf-base CSS layer, inherited text colors and direct control defaults, opt-in leaf-table-scroll, opaque-origin sandbox/CSP, offline Chart.js) plus native data-leaf-choice/data-leaf-tabs and all 11 window.leafBridge methods"
       ]

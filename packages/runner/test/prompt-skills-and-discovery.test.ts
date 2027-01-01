@@ -239,7 +239,7 @@ describe('Bundled skills, Discovery skill contract & fresh owner discovery windo
     const [authorizedHeader] = authorized.split('<coldstart-takeover-context>');
     assert.ok(authorizedHeader && !authorizedHeader.includes(repo), 'discoveryPrompt must not duplicate <world> <discovery_projects> paths');
     assert.doesNotMatch(authorizedHeader, /[\u4e00-\u9fff]/);
-    assert.doesNotMatch(authorizedHeader, /1–3|2–4|--status todo|--work-dir|git status/);
+    assert.doesNotMatch(authorizedHeader, /1–3|2–4|--status todo|--work-dir|git status|or deliverables\b/);
     const historyOnly = discoveryPrompt({ ...discovery, takeover: { unassignedMessages: [{}] } }, started);
     const [historyHeader] = historyOnly.split('<coldstart-takeover-context>');
     assert.doesNotMatch(historyHeader!, /[\u4e00-\u9fff]/);

@@ -17,13 +17,13 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/workbench-dark.webp">
     <source media="(prefers-color-scheme: light)" srcset="./assets/workbench-light.webp">
-    <img src="./assets/workbench-light.webp" alt="Leaf Agent three-pane workbench with pending decisions, an interactive report, and the issue conversation">
+    <img src="./assets/workbench-light.webp" alt="Leaf Agent three-pane workbench with pending decisions, issue conclusions and on-demand views, and the issue conversation">
   </picture>
 </a>
 
 *Example project. Codex checks the API contract while Claude Code tests concurrent writes. Click for full size.*
 
-Use your existing **Claude Code, Codex, Antigravity, OpenCode, Pi, Kimi Code, or Devin** login, bring an API key, or connect **Ollama or LM Studio**. Keep chatting while agents work in separate Git worktrees. The sidebar shows new replies, reports to review, and decisions that need your input.
+Use your existing **Claude Code, Codex, Antigravity, OpenCode, Pi, Kimi Code, or Devin** login, bring an API key, or connect **Ollama or LM Studio**. Keep chatting while agents work in separate Git worktrees. The sidebar shows new replies, updates to review, and decisions that need your input.
 
 ## Quick Start
 
@@ -101,9 +101,9 @@ Report each result in its own issue as soon as it is ready.
 
 Reuse your existing Claude Code, Codex, Antigravity, or OpenCode login without setting up separate API billing. You can also use your own API keys and local models alongside these tools. Ask Leaf to split one request into several tasks. Agents can review code, make changes, and run tests in parallel on separate branches without disturbing your working directory.
 
-### 2. Highlight findings and make decisions in interactive reports
+### 2. Plain-language conclusions and inline quoting without terminal noise
 
-Leaf handles routine work in the background. The **「待处理」** (*Pending*) tab shows only results to review and decisions that need your input. Interactive HTML reports bring comparisons, benchmarks, and trade-offs together so you can skip the terminal logs. Highlight passages in reports, Markdown, or code diffs and ask about several at once, or select an option to fill in a draft reply.
+Leaf handles routine work in the background. The **「待处理」** (*Pending*) tab shows only results to review and decisions that need your input. Routine comparisons and trade-offs arrive as concise prose with a recommended default—reserving standalone HTML views for UI prototypes or heavy interactive data drill-downs. Highlight passages in issue replies, Markdown, diffs, or views to batch follow-up questions.
 
 ### 3. Pick up long-running tasks days later
 
