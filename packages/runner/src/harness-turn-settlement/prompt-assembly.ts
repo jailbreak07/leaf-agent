@@ -143,7 +143,7 @@ export function buildHarnessTurnPrompts(opts: {
       onTruncation: opts.onTruncation,
       onMemories: data => {
         if (opts.trace) opts.trace.memories = data;
-        if (opts.controlledPi) pins = pinBaseline(data);
+        if (opts.controlledPi || actor.kind === 'worker') pins = pinBaseline(data);
       },
     });
     const block = ['<leaf-system-context>', sys, '</leaf-system-context>'].join('\n');
@@ -395,13 +395,15 @@ export function buildHarnessTurnPrompts(opts: {
       }
     }
 
-    // The RPC session owns its history. Use the same scoped, budgeted pins
-    // as the fresh head, and persist only the fingerprints with this session.
-    if (opts.controlledPi && !pins) {
+    // Promotion never rewrites a native session head. Compare only the
+    // worker-visible pins with its own last delivered baseline.
+    if ((opts.controlledPi || worldSnap.isIssueLead) && !pins) {
       const memories = prepareApiSystemPrompt(systemOptions).memories();
       pins = pinBaseline(memories);
       const delta = renderMemoryDelta(prevMatchesSession ? prevWorld?.pins ?? [] : [], pins, memories);
       if (delta) prompt += '\n\n' + delta;
+    } else if (!pins && actor.kind === 'worker' && prevMatchesSession) {
+      pins = prevWorld?.pins;
     }
 
     // Note: for `isDelegate === true`, `priorNative` is null; inter-turn 65%/80%/90%

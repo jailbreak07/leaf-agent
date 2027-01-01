@@ -23,6 +23,8 @@ export interface RawIssueProjectionRow {
   status: string;
   priority: number;
   assignee_id: string | null;
+  lead_actor_id?: string | null;
+  lead_epoch?: number | null;
   parent_id: string | null;
   created_by?: string;
   participants?: string;
@@ -69,6 +71,8 @@ export interface DecodedIssueRecord {
   column: 'doing' | 'queued' | 'done';
   priority: number;
   assignee_id: string | null;
+  lead_actor_id?: string | null;
+  lead_epoch?: number | null;
   parent_id: string | null;
   assignee: string | null;
   parent: string | null;
@@ -187,6 +191,8 @@ export function mapRawIssueRow(row: RawIssueProjectionRow): DecodedIssueRecord {
     column,
     priority: Number(row.priority),
     assignee_id: row.assignee_id,
+    lead_actor_id: row.lead_actor_id ?? null,
+    lead_epoch: Number(row.lead_epoch ?? 0),
     parent_id: row.parent_id,
     assignee: row.assignee_id,
     parent: row.parent_id,

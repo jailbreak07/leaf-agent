@@ -132,7 +132,8 @@ export function executeQueryIssueList(
   }
 
   const hasSignalCols = hasTableColumn(db, 'issues', 'owner_signal') && hasTableColumn(db, 'issues', 'notify_at');
-  const listCols = hasSignalCols ? `${ISSUE_LIST_COLS}, owner_signal, notify_at` : ISSUE_LIST_COLS;
+  const listCols = ISSUE_LIST_COLS + (hasSignalCols ? ', owner_signal, notify_at' : '') +
+    (hasTableColumn(db, 'issues', 'lead_actor_id') ? ', lead_actor_id, lead_epoch' : '');
   const aliasedCols = listCols.split(', ')
     .map((c) => `i.${c}`)
     .join(', ');

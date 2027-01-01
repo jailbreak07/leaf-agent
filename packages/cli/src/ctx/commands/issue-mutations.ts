@@ -50,6 +50,7 @@ const SET_FLAGS = new Set([
   'status', 'state', 's', 'priority', 'p', 'assignee', 'owner',
   'parent', 'meta', 'add-blocker', 'blocked-by', 'remove-blocker',
   'participants', 'add-participant', 'remove-participant',
+  'lead',
   'defer-until', 'defer', 'signal', 'quiet', 'notify', 'needs-decision', 'needs-reply',
 ]);
 
@@ -60,7 +61,7 @@ export async function issueSet(argv: string[], ctxEnv: CtxEnv): Promise<number> 
   });
   if (getBoolFlag(parsed, 'help')) {
     process.stdout.write(
-      `Usage: ctx issue set <id> [--title TEXT] [--body TEXT | --file <path|->] [--replace-body] [--status todo|doing|done|cancelled] [--priority 0-3|p0-p3] [--assignee ID|none] [--participants ID1,ID2] [--defer-until DUR|DATE|forever|none] [--add-blocker ID] [--remove-blocker ID] [--json]\n  (internal metadata/overview mutation; ask Owner via \`ctx issue say <id> --to user --needs-reply --file -\`)\n  (use ${ctxBodyExample().help}; --body-file/-f aliases supported; --replace-body required to overwrite a non-empty body; use \`ctx issue say\` for comments/notes)\n`,
+      `Usage: ctx issue set <id> [--title TEXT] [--body TEXT | --file <path|->] [--replace-body] [--status todo|doing|done|cancelled] [--priority 0-3|p0-p3] [--assignee ID|none] [--lead ACTOR|none] [--participants ID1,ID2] [--defer-until DUR|DATE|forever|none] [--add-blocker ID] [--remove-blocker ID] [--json]\n  (internal metadata/overview mutation; ask Owner via \`ctx issue say <id> --to user --needs-reply --file -\`)\n  (use ${ctxBodyExample().help}; --body-file/-f aliases supported; --replace-body required to overwrite a non-empty body; use \`ctx issue say\` for comments/notes)\n`,
     );
     return 0;
   }
@@ -111,6 +112,7 @@ export async function issueSet(argv: string[], ctxEnv: CtxEnv): Promise<number> 
   const statusRaw = requireOptionalStringFlag(parsed, ['status', 'state', 's'], '--status');
   const priority = parsePriorityFlag(parsed);
   const assigneeId = requireOptionalStringFlag(parsed, ['assignee', 'owner'], '--assignee');
+  const leadActorId = requireOptionalStringFlag(parsed, ['lead'], '--lead');
   const parentId = requireOptionalStringFlag(parsed, ['parent'], '--parent');
   const metaRaw = requireOptionalStringFlag(parsed, ['meta'], '--meta');
   const deferUntil = parseDeferUntilFlag(parsed);
@@ -125,6 +127,7 @@ export async function issueSet(argv: string[], ctxEnv: CtxEnv): Promise<number> 
   if (parsedStatus !== undefined) update.status = parsedStatus;
   if (priority !== undefined) update.priority = priority;
   if (normalizedAssigneeId !== undefined) update.assigneeId = normalizedAssigneeId;
+  if (leadActorId !== undefined) update.leadActorId = leadActorId === 'none' ? null : leadActorId;
   if (parentId !== undefined) update.parentId = parentId === 'none' ? null : parentId;
   if (deferUntil !== undefined) update.deferUntil = deferUntil;
   if (metaRaw !== undefined) update.meta = JSON.parse(metaRaw.replace(/^\uFEFF/, ''));

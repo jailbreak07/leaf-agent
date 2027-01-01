@@ -1,3 +1,4 @@
+import { CandidatePromotion } from "./CandidatePromotion.tsx";
 import { movePreviewDraftToIssue } from "./preview-draft.ts";
 import type { ArtifactTabKind, WireArtifactTab, WireIssueDetail, WireIssueSummary } from "@/core/protocol/types.ts";
 import { draftKeyForThread, readDraft, subscribeDraftState } from "@/core/state/drafts.ts";
@@ -378,6 +379,8 @@ export function ArtifactsPane({
 				</div>
 				{headerTrailing && <div data-artifact-trailing="" className="flex shrink-0 items-center gap-1">{headerTrailing}</div>}
 			</header>}
+			{visible && effectiveIssueId && activeTab?.path && <CandidatePromotion key={effectiveIssueId}
+				issueId={effectiveIssueId} issue={resolvedIssue} tab={activeTab} cache={cache} fetchImpl={fetchImpl} store={store} />}
 			<div id={panelId} role={workspace === undefined ? "tabpanel" : undefined} aria-labelledby={workspace === undefined && activeTab ? `${baseId}-tab-${activeIndex}` : undefined} data-artifacts-body="" className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-sheet">
 				{activeTab ?
 					<ArtifactStage key={boundIssueId} tab={activeTab} tabs={allTabs} draftKey={draftKey}

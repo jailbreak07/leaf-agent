@@ -42,10 +42,12 @@ export function buildIssueColumnVariants(flags: {
   hasCreatedBy: boolean;
   hasOwnerSignal: boolean;
   hasExposure: boolean;
+  hasLead?: boolean;
 }): { plain: string; aliased: string; list: string; bootstrap: string } {
+  const lead = flags.hasLead ? ', lead_actor_id, lead_epoch' : '';
   const base = flags.hasCreatedBy
-    ? 'id, num, title, body, status, priority, assignee_id, parent_id, created_by, participants, defer_until, created_at, updated_at, meta'
-    : 'id, num, title, body, status, priority, assignee_id, parent_id, created_at, updated_at, meta';
+    ? `id, num, title, body, status, priority, assignee_id${lead}, parent_id, created_by, participants, defer_until, created_at, updated_at, meta`
+    : `id, num, title, body, status, priority, assignee_id${lead}, parent_id, created_at, updated_at, meta`;
   const plain =
     base +
     (flags.hasOwnerSignal ? ', owner_signal, notify_at' : '') +

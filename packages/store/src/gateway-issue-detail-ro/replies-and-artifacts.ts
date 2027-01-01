@@ -446,7 +446,20 @@ export function buildIssueArtifactTabs(
       });
     }
   }
-  return { artifactTabs, unsyncedReplyArtifacts: Array.from(unsyncedReplyArtifactMap.values()) };
+  const unsyncedReplyArtifacts = Array.from(unsyncedReplyArtifactMap.values());
+  if ((artifactTabs.length || unsyncedReplyArtifacts.length) && ctx.aliasedIssueSelectCols.includes('lead_actor_id')) {
+    const authors = new Map<string, string>();
+    for (const row of ctx.db.prepare(`SELECT file_path, produced_by_actor_id FROM deliverables
+      WHERE source_kind='issue' AND source_id=? AND removed_from_source=0 AND produced_by_actor_id IS NOT NULL
+      ORDER BY at, rowid`).all(issue.id)) {
+      const target = canonicalizeDeliverablePath(String(row.file_path), normOpts);
+      if (target) authors.set(target, String(row.produced_by_actor_id));
+    }
+    for (const tab of [...artifactTabs, ...unsyncedReplyArtifacts]) {
+      if (authors.has(tab.path)) Object.assign(tab, { producedByActorId: authors.get(tab.path) });
+    }
+  }
+  return { artifactTabs, unsyncedReplyArtifacts };
 }
 
 export function resolveIssueReceiptsAndActors(

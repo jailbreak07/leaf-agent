@@ -133,7 +133,7 @@ export async function handleDeliverablePageReply(
   const rootId = ctx.store.getRootActorId();
   const authorId = delivMeta.origin?.agent ?? delivMeta.from;
   const targetActorId = issue
-    ? resolveReturnTarget(ctx.store, issue, rootId, 'reply')
+    ? body.route === 'root' ? rootId : issue.lead_actor_id ?? resolveReturnTarget(ctx.store, issue, rootId, 'reply')
     : getActiveActor(ctx, authorId)?.id ?? getActiveActor(ctx, delivMeta.origin?.project)?.id ?? rootId;
   let posted;
   try {
@@ -142,6 +142,7 @@ export async function handleDeliverablePageReply(
       senderId: 'user',
       kind: issue ? 'issue_say' : 'deliverable_reply',
       refId: issue?.id ?? message ?? target,
+      ...(issue && Array.isArray(body.seenRequestSeqs) ? { seenRequestSeqs: body.seenRequestSeqs } : {}),
       readUrgency: 'now',
       ...(replyTo ? { replyTo } : {}),
       payload: {
@@ -154,7 +155,7 @@ export async function handleDeliverablePageReply(
         ...(images.length > 0 ? { images } : {}),
         ...(files.length > 0 ? { files } : {}),
         ...(replyTo ? { replyTo } : {}),
-        ...(issue ? { issueId: issue.id, issueNum: issue.num, issueReplyRoute: 'assignee' } : {}),
+        ...(issue ? { issueId: issue.id, issueNum: issue.num, issueReplyRoute: body.route === 'root' ? 'explicit' : 'assignee' } : {}),
         ...(clientMutationId ? { clientMutationId } : {}),
         ...(typeof body.cut === 'boolean' ? { cut: body.cut } : {}),
       },

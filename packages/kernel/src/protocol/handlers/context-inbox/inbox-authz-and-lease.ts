@@ -1,3 +1,4 @@
+import { canSpeakForIssue } from '../issue-sessions.ts';
 import { isTrustedOwnerSenderId, isReservedOwnerInboxKind } from '../../../../../store/src/index.ts';
 import { reviveIdleWorkerInTx } from '../../../store/idle-worker-archive.ts';
 import { isTerminalActorStatus } from '../../../store/schema.ts';
@@ -335,7 +336,10 @@ export function resolveAndAuthorizePostTargets(
       const projectId = callerRow.project_id?.trim();
       if (projectId) allowedTargets.add(projectId);
     }
-    const forbidden = [targetActorId, ...preflight].find(
+    const leadReply = targetActorId === 'user' && msg.kind === 'issue_say' && typeof msg.refId === 'string'
+      && !msg.issueMutation && !preflight.length && !msg.deliverAt && !msg.resolveRequests?.length
+      && canSpeakForIssue(ctx, msg.refId, resolvedCaller.callerActorId);
+    const forbidden = leadReply ? undefined : [targetActorId, ...preflight].find(
       (id) => id === 'user' || isTrustedOwnerSenderId(id) || !allowedTargets.has(id),
     );
     if (forbidden) {

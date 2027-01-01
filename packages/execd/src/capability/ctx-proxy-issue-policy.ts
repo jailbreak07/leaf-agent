@@ -211,6 +211,7 @@ export function validatePinScopeForCaller(
 }
 
 interface UpstreamIssueRow {
+	leadActorId?: string | null;
 	ownerExposedAt?: number | null;
 	owner_exposed_at?: number | null;
 	assigneeId?: string | null;
@@ -502,6 +503,11 @@ export async function authorizeUpstreamIssueMutation(
 	const row = (resp.data ?? null) as UpstreamIssueRow | null;
 	let checkedDownstreamFull = false;
 	if (row) {
+		if (op === "issue.update" && row.leadActorId === callerActorId && issueObj &&
+			typeof issueObj.body === "string" && !hasIssueDependencyMutation(sanitized) &&
+			Object.keys(issueObj).every(key => ["id", "body", "updatedBy", "idempotencyKey"].includes(key))) {
+			return null;
+		}
 		const rawIdemKey =
 			op === "issue.update" &&
 			!isCoordinatorCaller &&

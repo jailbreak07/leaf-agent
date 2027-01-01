@@ -133,6 +133,8 @@ export interface ActorUpsertInput {
   workspace?: ActorWorkspaceBinding | null;
   /** When true (e.g. `ctx delegate`), atomically requires `issueId` to reference an existing non-closed issue. */
   requireOpenIssue?: boolean;
+  /** Issue session continuity role. Ephemeral is the default for legacy delegates. */
+  issueRole?: 'lead' | 'candidate' | 'ephemeral';
 }
 
 export interface ActorPatchInput {
@@ -148,6 +150,7 @@ export interface ActorPatchInput {
   issueIds?: string[] | null;
   /** Authoritative workspace binding persisted in `actors.workspace_json`. */
   workspace?: ActorWorkspaceBinding | null;
+  issueRole?: 'lead' | 'candidate' | 'ephemeral';
 }
 
 export interface ActorRecord {
@@ -168,6 +171,7 @@ export interface ActorRecord {
   workspace?: ActorWorkspaceBinding | null;
   contextGeneration?: number;
   updatedAt: number;
+  issueRole?: 'lead' | 'candidate' | 'ephemeral';
 }
 
 export interface ActorListFilter {

@@ -69,6 +69,7 @@ export interface WorldSnapshotResult {
   digest: string | null;
   /** Escaped live IDs excluded by the worker window, never injected into the prompt. */
   hiddenWorkerIds?: ReadonlySet<string>;
+  isIssueLead?: boolean;
   /** Total active registered waits for this actor (including any truncated beyond maxWaits). */
   activeWaitsCount: number;
   /** Total pending future scheduled messages involving this actor (including any truncated). */
@@ -325,6 +326,7 @@ export function buildWorldSnapshotWithDigest(
   let backgroundCommandsUnavailable = false;
 
   // 1. Actor's bound issue(s) (if any — primary issueId plus any secondary actor_issues bindings)
+  let isIssueLead = false;
   const boundIssueIds: string[] = [];
   if (hasDb) {
     const seenBoundIssues = new Set<string>();
@@ -356,7 +358,9 @@ export function buildWorldSnapshotWithDigest(
     if (boundIssueIds.length > 0) {
       try {
         const stmtSelectBoundIssue = db!.prepare(
-          `SELECT id, title, status, assignee_id, CASE WHEN defer_until=-1 OR defer_until > COALESCE(?,unixepoch('subsec')*1000) THEN defer_until END AS defer_until
+          `SELECT id, title, status, assignee_id,
+           ${tableExists(db!, 'issue_session_events') ? 'lead_actor_id,' : ''}
+           CASE WHEN defer_until=-1 OR defer_until > COALESCE(?,unixepoch('subsec')*1000) THEN defer_until END AS defer_until
            FROM issues
            WHERE id = ?
            LIMIT 1`,
@@ -369,13 +373,16 @@ export function buildWorldSnapshotWithDigest(
                 title: string;
                 status: string;
                 assignee_id: string | null;
+                lead_actor_id?: string | null;
                 defer_until: number | null;
               }
             | undefined;
           if (issueRow) {
+            if (actor.kind === 'worker' && issueRow.lead_actor_id === actor.id) isIssueLead = true;
             const attrs = [
               `id="${worldAttr(issueRow.id)}"`,
               `status="${worldAttr(issueRow.status)}"`,
+              ...(issueRow.lead_actor_id ? [`lead="${worldAttr(issueRow.lead_actor_id)}"`] : []),
               ...(issueRow.assignee_id ? [`assignee="${worldAttr(issueRow.assignee_id)}"`] : []),
               ...(issueRow.defer_until !== null && issueRow.defer_until !== undefined
                 ? [`deferred="true"`]
@@ -431,15 +438,13 @@ export function buildWorldSnapshotWithDigest(
           renderedReadyCount += 1;
         }
         let renderedDoingCount = 0;
-        if (remaining >= 0) {
-          for (const row of doingIssues) {
-            const title = escapeXmlText(truncateClean(String(row.title), Math.min(maxSummaryChars, 160)));
-            const item = `    <doing id="${worldAttr(row.id)}" priority="${row.priority}" assignee="${worldAttr(row.assigneeId)}" workers="${worldAttr(row.workers)}">${title}</doing>`;
-            remaining -= item.length + 1;
-            if (remaining < 0) break;
-            items.push(item);
-            renderedDoingCount += 1;
-          }
+        for (const row of doingIssues) {
+          const title = escapeXmlText(truncateClean(String(row.title), Math.min(maxSummaryChars, 160)));
+          const item = `    <doing id="${worldAttr(row.id)}" priority="${row.priority}" assignee="${worldAttr(row.assigneeId)}"${row.leadActorId ? ` lead="${worldAttr(row.leadActorId)}"` : ''} workers="${worldAttr(row.workers)}">${title}</doing>`;
+          remaining -= item.length + 1;
+          if (remaining < 0 && !row.leadActorId) continue;
+          items.push(item);
+          renderedDoingCount += 1;
         }
         const omitted = (readyTodoCount - renderedReadyCount) + (doingCount - renderedDoingCount);
         const backlogTotal = doingCount + readyTodoCount;
@@ -599,11 +604,18 @@ export function buildWorldSnapshotWithDigest(
         }
       }
 
+      const sessions = new Map<string, string>();
+      if (tableExists(db!, 'issue_session_events') && tableExists(db!, 'actor_issue_sessions')) {
+        for (const row of db!.prepare(`SELECT b.actor_id, b.role FROM actor_issue_sessions b JOIN issues i ON i.id=b.issue_id
+          WHERE i.status='doing' AND b.role IN ('lead','candidate')`).all()) {
+          sessions.set(String(row.actor_id), String(row.role));
+        }
+      }
       const hasWaitedWorkers = waitedWorkerIds.size > 0;
       const waitedExistsSql = hasWaitedWorkers ? `OR id IN (SELECT value FROM json_each(?))` : '';
       const hasBusyDirect = busyDirectWorkerIds.size > 0;
       const busyExistsSql = hasBusyDirect ? `OR id IN (SELECT value FROM json_each(?))` : '';
-      const workerQueryParams: Array<string | number> = [actor.id, minWindowCutoffMs];
+      const workerQueryParams: Array<string | number> = [actor.id, minWindowCutoffMs, JSON.stringify([...sessions.keys()])];
       if (hasWaitedWorkers) workerQueryParams.push(JSON.stringify([...waitedWorkerIds]));
       if (hasBusyDirect) workerQueryParams.push(JSON.stringify([...busyDirectWorkerIds]));
 
@@ -615,6 +627,7 @@ export function buildWorldSnapshotWithDigest(
              AND (
                status IN ('running', 'waiting', 'held')
                OR updated_at >= ?
+               OR id IN (SELECT value FROM json_each(?))
                OR (
                  status NOT IN ('killed', 'closed')
                  AND workspace_json IS NOT NULL
@@ -661,6 +674,7 @@ export function buildWorldSnapshotWithDigest(
         if (isBusy && w.status !== 'held') {
           runningLive.push({ row: w, branch: ws.branch, waiting: isWaited });
         } else if (
+          (w.status === 'idle' && sessions.has(w.id)) ||
           w.status === 'waiting' ||
           w.status === 'held' ||
           isWaited ||
@@ -711,6 +725,7 @@ export function buildWorldSnapshotWithDigest(
       selectedFinished.sort(compareRenderWorkers);
       // Reserve the bounded projection for actionable work before routine activity.
       const shownWorkers = [...otherLive, ...selectedFinished, ...runningLive, ...selectedWarmIdle];
+      if (sessions.size) shownWorkers.sort((a, b) => Number(sessions.has(b.row.id)) - Number(sessions.has(a.row.id)));
       const truncatedCount =
         Math.max(0, warmIdle.length - selectedWarmIdle.length) +
         Math.max(0, recentFinished.length - selectedFinished.length);
@@ -769,6 +784,7 @@ export function buildWorldSnapshotWithDigest(
             `id="${worldAttr(w.id)}"`,
             `name="${worldAttr(w.name)}"`,
             `status="${worldAttr(w.status)}"`,
+            ...(sessions.has(w.id) ? [`role="${sessions.get(w.id)}"`] : []),
             ...(issueAttrValue ? [`issue="${worldAttr(issueAttrValue)}"`] : []),
             ...(entry.branch ? [`branch="${worldAttr(entry.branch)}"`] : []),
             ...(retry ? [`retry="${retry.attempt}/${retry.maxAttempts}"`, `last_err="${worldAttr(retry.lastError)}"`] : []),
@@ -776,7 +792,7 @@ export function buildWorldSnapshotWithDigest(
           ].join(' ');
           const line = `    <worker ${attrs} />`;
           remaining -= line.length + 1;
-          if (remaining < 0) {
+          if (remaining < 0 && !sessions.has(w.id)) {
             lines[0] = formatWorkersOpenTag(shownWorkers.length - lines.length + 1, true, false);
             break;
           }
@@ -1043,6 +1059,7 @@ export function buildWorldSnapshotWithDigest(
     block,
     digest,
     ...(hiddenWorkerIds.size ? { hiddenWorkerIds } : {}),
+    ...(isIssueLead ? { isIssueLead } : {}),
     activeWaitsCount,
     scheduledMessagesCount,
     liveBackgroundCommandsCount,

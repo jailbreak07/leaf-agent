@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { changeIssueLead, rememberSessionBinding } from '../issue-sessions.ts';
 import path from 'node:path';
 import {
   isPathWithinOrEqual,
@@ -213,6 +214,11 @@ export function execActorUpsert(
       assertOpenIssueExists(ctx, id, 'actor.upsert(delegate)');
     }
   }
+  const issueRole = actor.issueRole ?? 'helper';
+  if (!['helper', 'lead', 'candidate', 'ephemeral'].includes(issueRole) ||
+      (issueRole !== 'helper' && (effectiveKind !== 'worker' || !issueId || combinedBoundIssueIds.length !== 1))) {
+    throw actorCodedError('An issue session requires one bound worker issue', 'INVALID_ARGUMENT');
+  }
 
   ctx.stmts.stmtUpsertActor.run(
     actorId, effectiveKind, actor.name, parentId, projectId,
@@ -230,6 +236,10 @@ export function execActorUpsert(
     bindActorIssuesInTx(ctx.db.raw, actorId, [], now, 'replace');
   } else if (actor.issueId !== undefined && issueId !== null) {
     newlyBoundIssueIds = bindActorIssuesInTx(ctx.db.raw, actorId, [issueId], now, 'add');
+  }
+  if (issueRole !== 'helper' && issueId) {
+    rememberSessionBinding(ctx, issueId, actorId, issueRole, now);
+    if (issueRole === 'lead') changeIssueLead(ctx, issueId, actorId, now, 'delegate');
   }
 
   const row = ctx.stmts.stmtSelectActorSpent.get(actorId) as { spent_cents: number };

@@ -23,7 +23,7 @@ import type { ComposerAttachment } from "./ChatComposer.tsx";
 
 export interface DraftSendSnapshot { dbEpoch?: string; draftKey: string; draftText: string; choices?: DraftChoice[]; attachments: readonly DraftAttachment[]; quote: DraftQuote | null; sendSeq?: number; }
 interface PreparedSend extends DraftSendSnapshot { body: string; draftVersion: number; cmid: string; sendSeq: number; reused?: boolean; }
-export interface ChatSendPayload { body: string; issueId: string | null; threadId: string; clientMutationId: string; kind: "message"; seenRequestSeqs?: readonly number[]; noInterrupt?: boolean; }
+export interface ChatSendPayload { route?: "root"; body: string; issueId: string | null; threadId: string; clientMutationId: string; kind: "message"; seenRequestSeqs?: readonly number[]; noInterrupt?: boolean; }
 export type SlowSend = DraftSendSnapshot & { payload: ChatSendPayload };
 type RestoreDraftResult = { textMode: "separate" } | {
 	textMode: "none" | "exact" | "prepended" | "inserted"; restoredText: string; sendSeq?: number; cmid?: string;

@@ -426,6 +426,7 @@ const MessageTimeline = memo(function MessageTimeline({
 					const dayLabel = item.kind === "live" ? "" : formatDayLabel(item.at, today, listItems[index - 1]?.at);
 					const showUnreadDivider = item.kind === "message" && item.msg.id === firstUnreadMsgId && isMessageUnread(item.msg);
 					const msg = item.kind === "message" ? item.msg : null;
+					if (msg?.kind === "issue_session_transition") return <MessageDivider label={msg.text} />;
 					const unreadSeq = msg && trackIssueUnread && isMessageUnread(msg) ? resolveInboxMessageSeq(msg) : undefined;
 					let msgTrace = msg ? attachedTraces.byMessageId.get(msg.id) : undefined;
 					const live = parsedTurns.liveTurn;

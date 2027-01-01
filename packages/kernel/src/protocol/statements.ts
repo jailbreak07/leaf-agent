@@ -254,7 +254,7 @@ export function prepareKernelStatements(db: KernelDb) {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `),
     stmtSelectIssue: db.raw.prepare(`
-      SELECT id, num, title, body, status, priority, assignee_id, parent_id, created_by, participants, defer_until, created_at, updated_at, meta, owner_signal, notify_at, owner_exposed_at
+      SELECT id, num, title, body, status, priority, assignee_id, lead_actor_id, lead_epoch, parent_id, created_by, participants, defer_until, created_at, updated_at, meta, owner_signal, notify_at, owner_exposed_at
       FROM issues WHERE id = ?
     `),
     stmtSelectIssueIdExists: db.raw.prepare(`
@@ -267,6 +267,9 @@ export function prepareKernelStatements(db: KernelDb) {
     `),
     stmtTouchIssueSignal: db.raw.prepare(`
       UPDATE issues SET updated_at = ?, owner_signal = ?, notify_at = ? WHERE id = ?
+    `),
+    stmtSetIssueLead: db.raw.prepare(`
+      UPDATE issues SET lead_actor_id = ?, lead_epoch = lead_epoch + 1, updated_at = ? WHERE id = ?
     `),
     stmtLatchIssueOwnerExposed: db.raw.prepare(`
       UPDATE issues SET owner_exposed_at = COALESCE(owner_exposed_at, ?) WHERE id = ?

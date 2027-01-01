@@ -138,6 +138,29 @@ describe('ctx delegate automatic todo -> doing promotion', () => {
   const { makeDir, cleanup } = createTempDirTracker('leaf-i3528-auto-doing-');
   afterEach(cleanup);
 
+  it('delegates issue sessions, promotes a candidate and returns coordination to root', async t => {
+    const fx = await startDelegateFixture({
+      tmp: makeDir(), issues: [{ id: 'I1', num: 1, title: 'Draft', status: 'doing', assigneeId: 'root' }],
+    });
+    t.after(() => fx.close());
+    const run = (...args: string[]) => runCtxMain(args, { env: { ...fx.env, LEAF_CTX_PROXY_SOCK: '' }, cwd: fx.workDir });
+    const delegate = (id: string, ...flags: string[]) => run('delegate', 'agy', ...flags, 'Draft', '--issue', 'I1', '--id', id);
+    assert.equal((await delegate('mixed', '--candidate', '--lead')).exitCode, 1);
+    for (const role of ['lead', 'candidate', 'ephemeral']) {
+      const result = await delegate('test-' + role, '--' + role);
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.equal(fx.kernel.db.raw.prepare('SELECT role FROM actor_issue_sessions WHERE actor_id=?').get('test-' + role)?.role, role);
+    }
+    for (const [id, epoch] of [['test-candidate', 2], ['none', 3]] as const) {
+      const result = await run('issue', 'set', 'I1', '--lead', id);
+      assert.equal(result.exitCode, 0, result.stderr);
+      const row = fx.kernel.db.raw.prepare('SELECT * FROM issues WHERE id=?').get('I1');
+      assert.equal(row?.assignee_id, 'root');
+      assert.equal(row?.lead_actor_id, id === 'none' ? null : id);
+      assert.equal(row?.lead_epoch, epoch);
+    }
+  });
+
   it('checks desktop authorization after resolving auto and qualified models, before creating a worker', async t => {
     const fx = await startDelegateFixture({
       tmp: makeTmpDir('leaf-cli-imports-'), issues: [{ id: 'I100', num: 100, title: 'Check imports', status: 'todo' }],

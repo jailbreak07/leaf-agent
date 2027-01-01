@@ -19,7 +19,7 @@ import {
   USER_OUTBOUND_REPLY_CONTENT_WHERE,
 } from '../../../store/src/index.ts';
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 // Immediate user messages have no actor to wake. Keep overdue timers and
 // periodic rearming even if an earlier firing already stamped delivered_at.
@@ -693,6 +693,8 @@ export const ISSUES_DDL = `CREATE TABLE IF NOT EXISTS issues (
   status TEXT NOT NULL DEFAULT 'todo' CHECK(status IN ('todo', 'doing', 'done', 'cancelled')),
   priority INTEGER NOT NULL DEFAULT 2,
   assignee_id TEXT,
+  lead_actor_id TEXT,
+  lead_epoch INTEGER NOT NULL DEFAULT 0,
   parent_id TEXT,
   created_by TEXT NOT NULL DEFAULT 'root',
   participants TEXT NOT NULL DEFAULT '[]',
@@ -1023,6 +1025,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_actor_waits_active_dedup ON actor_waits(ac
 CREATE UNIQUE INDEX IF NOT EXISTS idx_actor_waits_active_owner_dedup ON actor_waits(actor_id, wait_kind) WHERE status = 'waiting' AND wait_kind = 'owner';
 CREATE INDEX IF NOT EXISTS idx_actor_waits_settled_gc ON actor_waits(status, COALESCE(fired_at, created_at)) WHERE status IN ('fired', 'cancelled');
 
+CREATE TABLE IF NOT EXISTS issue_session_events (
+  issue_id TEXT NOT NULL,
+  epoch INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  prior_id TEXT,
+  actor_id TEXT,
+  model TEXT,
+  PRIMARY KEY (issue_id, epoch)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS actor_issues (
   actor_id TEXT NOT NULL,
   issue_id TEXT NOT NULL,
@@ -1031,6 +1044,24 @@ CREATE TABLE IF NOT EXISTS actor_issues (
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_actor_issues_issue ON actor_issues(issue_id);
+
+-- Keep the long-standing three-column actor_issues binding table compatible
+-- with older raw fixtures and exports. Session role and continuation fencing
+-- live in this additive companion table, so positional INSERTs into
+-- actor_issues remain valid while persistent issue sessions gain their own
+-- durable metadata.
+CREATE TABLE IF NOT EXISTS actor_issue_sessions (
+  actor_id TEXT NOT NULL,
+  issue_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'helper' CHECK(role IN ('helper', 'lead', 'candidate', 'ephemeral', 'archived')),
+  bound_model TEXT,
+  bound_work_dir TEXT,
+  fenced_attempt TEXT,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (actor_id, issue_id)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_actor_issue_sessions_issue_role ON actor_issue_sessions(issue_id, role, actor_id);
 
 CREATE TABLE IF NOT EXISTS engine_health (
   engine TEXT PRIMARY KEY,
@@ -1052,6 +1083,7 @@ CREATE TABLE IF NOT EXISTS deliverables (
   file_role TEXT NOT NULL,
   message_id TEXT NOT NULL,
   from_actor TEXT NOT NULL,
+  produced_by_actor_id TEXT,
   at INTEGER NOT NULL,
   from_feed INTEGER NOT NULL DEFAULT 0,
   title TEXT NOT NULL DEFAULT '',

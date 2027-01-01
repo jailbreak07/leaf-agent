@@ -53,11 +53,36 @@ export function reconcileCanonicalSchema(
   raw: DatabaseSync,
   env: NodeJS.ProcessEnv = process.env,
 ): void {
+  // Issue-bound persistent sessions are additive so existing queues and their
+  // statuses remain untouched during upgrade.
+  const issueCols = new Set(
+    (raw.prepare('PRAGMA table_info(issues)').all() as Array<{ name: string }>).map((r) => r.name),
+  );
+  if (issueCols.size > 0 && !issueCols.has('lead_actor_id')) {
+    raw.exec('ALTER TABLE issues ADD COLUMN lead_actor_id TEXT;');
+  }
+  if (issueCols.size > 0 && !issueCols.has('lead_epoch')) {
+    raw.exec('ALTER TABLE issues ADD COLUMN lead_epoch INTEGER NOT NULL DEFAULT 0;');
+  }
+  raw.exec('CREATE INDEX IF NOT EXISTS idx_issues_lead_actor ON issues(lead_actor_id)');
   const delivCols = new Set(
     (raw.prepare('PRAGMA table_info(deliverables)').all() as Array<{ name: string }>).map(
       (r) => r.name,
     ),
   );
+  if (delivCols.size > 0 && !delivCols.has('produced_by_actor_id')) {
+    raw.exec('ALTER TABLE deliverables ADD COLUMN produced_by_actor_id TEXT');
+  }
+  // A coordinator may publish an existing draft. Keep the worker that
+  // produced the file, including when the coordinator repeats its link.
+  raw.exec(`CREATE TRIGGER IF NOT EXISTS issue_draft_author AFTER INSERT ON deliverables
+    WHEN NEW.source_kind = 'issue' BEGIN
+      UPDATE deliverables SET produced_by_actor_id = COALESCE(
+        (SELECT actor_id FROM actor_issue_sessions WHERE issue_id = NEW.source_id AND actor_id = NEW.from_actor),
+        (SELECT produced_by_actor_id FROM deliverables WHERE source_kind = 'issue' AND source_id = NEW.source_id
+         AND file_path = NEW.file_path AND produced_by_actor_id IS NOT NULL ORDER BY at DESC, rowid DESC LIMIT 1),
+        NEW.from_actor) WHERE rowid = NEW.rowid;
+    END`);
   if (delivCols.size > 0 && !delivCols.has('version_hash')) {
     raw.exec('ALTER TABLE deliverables ADD COLUMN version_hash TEXT;');
   }

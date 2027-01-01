@@ -39,7 +39,8 @@ export function queryIssueDetail(
   const baseDetailCols = hasSignalCols
     ? 'id, num, title, body, status, priority, assignee_id, parent_id, created_by, participants, defer_until, created_at, updated_at, meta, owner_signal, notify_at'
     : 'id, num, title, body, status, priority, assignee_id, parent_id, created_by, participants, defer_until, created_at, updated_at, meta';
-  const detailCols = hasExposedCol ? `${baseDetailCols}, owner_exposed_at` : baseDetailCols;
+  const detailCols = baseDetailCols + (hasExposedCol ? ', owner_exposed_at' : '') +
+    (hasTableColumn(db, 'issues', 'lead_actor_id') ? ', lead_actor_id, lead_epoch' : '');
   const issue = db
     .prepare(
       `SELECT ${detailCols}

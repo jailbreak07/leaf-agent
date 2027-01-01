@@ -29,7 +29,11 @@
 | **工单详情页内回复** | [POST /api/issues/:id/say](../packages/gateway/src/routes/issues-verbs/verbs.ts) → [inbox-issue-routing.ts](../packages/kernel/src/protocol/handlers/context-inbox/inbox-issue-routing.ts) | 请求携带点击发送瞬间界面可见的 `seenRequestSeqs`，精准消解对应待拍板项（防发送途中新到达的问题被一并误消）；**包括 `done` / `cancelled` 在内的任意已结工单一律允许随时回复，提交即原子重开回 `doing` 并唤醒处理（严禁设 `409` 阻断）**。 |
 | **独立交付物页回复** | [page-reply.ts](../packages/gateway/src/routes/deliverables-page/page-reply.ts) | 校验交付物归属工单后写入 `issue_say`（同样支持已结单自动重开）；仅无工单归属时回退主对话。 |
 
-对应验证：[closed-issue-atomic-reply-reopen.test.ts](../packages/gateway/test/closed-issue-atomic-reply-reopen.test.ts) · [console-api-contract.md](console-api-contract.md)
+工单和交付物页的追问默认直达本单持久会话。用户可从对话栏顶部切到主控，`route: "root"` 只对本次发送生效。用户和本单会话之间每条消息都在同一事务里给主控留一份 `next` 副本，既不唤醒主控，也不重复结算待答请求。
+
+候选样稿按 `producedByActorId` 找到原作者。选定方案时，`POST /api/issues/:id/lead` 把该会话设为本单的 `lead`，其余候选收起。显式换人时，新会话收到前任、最近一次压缩记录、已有交付物和用户原话引用。原会话无法恢复时，内核清除绑定并把追问交回主控。三种变动都在本单对话中显示分隔行。
+
+对应验证：[issue-session-routing.test.ts](../packages/gateway/test/issue-session-routing.test.ts) · [issue-sessions.test.tsx](../apps/console/test/features/issue-sessions.test.tsx) · [closed-issue-atomic-reply-reopen.test.ts](../packages/gateway/test/closed-issue-atomic-reply-reopen.test.ts) · [console-api-contract.md](console-api-contract.md)
 
 ---
 

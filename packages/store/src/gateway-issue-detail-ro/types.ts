@@ -26,6 +26,8 @@ export interface WireIssue {
   status: string;
   priority: number;
   assignee_id: string | null;
+  lead_actor_id?: string | null;
+  lead_epoch?: number;
   parent_id: string | null;
   assignee: string | null;
   parent: string | null;
@@ -91,7 +93,7 @@ export interface WireIssueDetail extends WireIssue {
   unlocks: number;
   notes: unknown[];
   files?: Array<{ hash?: string; size?: number; fileMtime?: number; live?: { hash: string; size?: number; mtime?: number } }>;
-  artifactTabs: Array<{ id?: string; label: string; kind?: string; path?: string; updatedAt?: number; fileMtime?: number }>;
+  artifactTabs: Array<{ producedByActorId?: string; id?: string; label: string; kind?: string; path?: string; updatedAt?: number; fileMtime?: number }>;
   unsyncedReplyArtifacts: Array<{
     id: string;
     label: string;
@@ -254,7 +256,7 @@ export function sameRawIssueRow(a: RawIssueProjectionRow, b: RawIssueProjectionR
   return (
     a.id === b.id && a.num === b.num && a.created_at === b.created_at && a.updated_at === b.updated_at &&
     a.status === b.status && a.priority === b.priority &&
-    a.assignee_id === b.assignee_id && a.parent_id === b.parent_id &&
+    a.assignee_id === b.assignee_id && a.lead_epoch === b.lead_epoch && a.parent_id === b.parent_id &&
     (a.created_by ?? '') === (b.created_by ?? '') && (a.participants ?? '') === (b.participants ?? '') &&
     (a.defer_until ?? null) === (b.defer_until ?? null) &&
     a.owner_exposed_at === b.owner_exposed_at &&

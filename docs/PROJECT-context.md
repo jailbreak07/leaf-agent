@@ -15,6 +15,10 @@
 | **检索与诊断轨迹** | `issues_fts_v2`、`inbox_fts_v2`、`messages_meta_fts_v2`、`deliverables_fts_v3`、`search_edges`、`search_temporal`、休眠态 `context_embeddings`、`trace_index`、`trace_context_refs`、`trace_annotations` | 4 张 FTS5 全文虚表 + 确定性图边/时间边 + 休眠向量表 + `/traces` 回合输入输出索引与诊断标注。 |
 | **计费与多机节点** | `api_spend`、`provider_spend_accounting`、`actor_spend_tombstones`、`nodes`、`node_pairing_tokens`、`node_credentials` | 记录按步/按回合 Token 与金额结算，以及远端节点配对凭据与心跳状态。 |
 
+工单的 `assignee_id` 记录协调责任人，`lead_actor_id` 指向可空的本单会话。每次切换或解除绑定都会递增 `lead_epoch`，并在 `issue_session_events` 记录交接。内核通过 [issue-sessions.ts](../packages/kernel/src/protocol/handlers/issue-sessions.ts) 核对当前绑定、角色和回合，阻止前任的迟到输出改写正文或发给用户。
+
+`ctx delegate` 可为单张工单指定 `--lead`（直接推进）、`--candidate`（并行试稿）或 `--ephemeral`（一次性验证）。`actor_issue_sessions` 保存角色。前两者完成回合后空闲，保留原生会话标识和上下文视图，验证助手完成即退出。主控用 `ctx issue set <id> --lead <actorId|none>` 选定候选、交接或解除绑定。
+
 **读写铁律**：状态变更只能经 [packages/kernel](../packages/kernel) 协议处理器串行提交；只读投影与搜索查询走 [packages/store](../packages/store)；不直连数据库的受限子进程通过 [context-read.ts](../packages/kernel/src/protocol/context-read.ts) 只读代理查询，调用者身份由传输层绑定。
 
 ---
@@ -40,6 +44,8 @@
 | **新会话首轮 / Compact 后首轮** | [prompt-builder.ts](../packages/runner/src/prompt-builder.ts) 生成第 0 位静态 `<leaf-system-context>`（角色模板 `root`/`worker` + `shared-workspace-guide.md` + 运行身份/写范围/交付目录 + `<user-profile>` 上限 **2,000 token** + 作用域置顶 `<memory>` 上限 **50 条 / 16,000 字符** + 按角色过滤的 `<skills>` 索引），绝不含当前时间戳等易变字符；随后追加 `<compact-handoff>`（若有）、完整 `<world>` 基线帧与本批收件箱消息 `<ch:...>`。 | [prefix-cache-freeze.test.ts](../test/ratchets/prefix-cache-freeze.test.ts) 棘轮机检锁死跨轮系统头字节 100% 一致。 |
 | **会话续接回合** | [world-snapshot.ts](../packages/runner/src/world-snapshot.ts) 对比 `messages_meta` 中上一次已投递的共享快照，由 [world-delta.ts](../packages/runner/src/world-delta.ts) 生成尾部增量 `<world-delta>`（`<workers>` 按 `id` 增量 upsert / `<remove>`，其余变动区段整段替换，无变化则跳过，全空则发 `<world />`）。 | **外部 CLI 会话**最多每 **`BASELINE_INTERVAL = 12` 轮**强制刷新一次完整 `<world>` 基线（防止外部 CLI 内部滑动淘汰早期轮次丢失基准），且在捕获外部 CLI 原生压缩事件（`nativeCompaction`）后重注系统头与完整 `<world>`；**持久化受控 `oar-pi`（`controlledPi`）**完整保留历史，不按 12 轮重置，中途置顶记忆增删通过 [api-memory.ts](../packages/runner/src/api-memory.ts) 追加 `<memory-delta>`，待下次 Compact 才折入新系统头。 |
 | **回合内普通工具步** | **零状态注入**。仅在满足 [step-inbox-drain.ts](../packages/runner/src/step-inbox-drain.ts) 条件有新到达抢占/紧急收件时才在工具边界排空新消息。 | 保证单回合数十步工具调用期间前缀连续命中缓存。 |
+
+对进行中的工单，主控的 `<world>` 在 `<doing>` 上标出 `lead`，并保留该会话和未归档候选。即便空闲超过 30 分钟或已有 6 个近期助手，它们仍可见。共享的用户背景与记忆按原有作用域加载，主控私有记忆不随交接转移。
 
 对应验证：[api-pi-turn.test.ts](../packages/runner/test/api-pi-turn.test.ts) · [prefix-cache-freeze.test.ts](../test/ratchets/prefix-cache-freeze.test.ts)
 

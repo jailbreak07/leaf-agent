@@ -8,7 +8,6 @@ import { rejectOverBudget } from '../workspace-budget.ts';
 import {
   isNonUserActor,
   isOwnerProtectedIssue,
-  isSchedulableActorStatus,
   isUserOrOwnerAssignee,
   resolveReturnTarget,
 } from './routing.ts';
@@ -48,8 +47,8 @@ async function handleIssueSay(
     sendError(res, 400, 'BAD_REQUEST', 'ownerSignal is not allowed on user-originated issue replies');
     return true;
   }
-  const explicitTo = isNonUserActor(body.to) ? body.to.trim() : null;
-  let primaryTarget = explicitTo ?? resolveReturnTarget(ctx.store, existing, rootId, 'reply');
+  const explicitTo = body.route === 'root' ? rootId : isNonUserActor(body.to) ? body.to.trim() : null;
+  let primaryTarget = explicitTo ?? (body.taskCwd === undefined ? existing.lead_actor_id : null) ?? resolveReturnTarget(ctx.store, existing, rootId, 'reply');
   if (body.taskCwd !== undefined && (!rootId || primaryTarget !== rootId)) {
     sendError(res, 400, 'BAD_REQUEST', 'A task directory can only be assigned to the root actor');
     return true;
@@ -90,19 +89,6 @@ async function handleIssueSay(
     replyTo,
     ...(clientMutationId ? { clientMutationId } : {}),
   };
-  const trimmedRootId = isNonUserActor(rootId) ? rootId.trim() : null;
-  const primaryAgent = ctx.store.getAgent(primaryTarget);
-  const canPipelineSilentCc = Boolean(
-    trimmedRootId &&
-      trimmedRootId !== primaryTarget &&
-      !clientMutationId &&
-      resolveRequests.length === 0 &&
-      seenSeq === undefined &&
-      seenRequestSeqs === undefined &&
-      (existing.status === 'doing' || existing.status === 'todo') &&
-      primaryAgent &&
-      isSchedulableActorStatus(primaryAgent.status),
-  );
   const primaryReq = {
     targetActorId: primaryTarget,
     senderId: 'user',
@@ -120,21 +106,7 @@ async function handleIssueSay(
       issueReplyRoute: explicitTo || body.taskCwd !== undefined ? 'explicit' : 'assignee',
     },
   };
-  const buildCcReq = (target: string) => ({
-    targetActorId: trimmedRootId!,
-    senderId: 'user',
-    kind: 'issue_say' as const,
-    refId: existing.id,
-    readUrgency: 'next' as const,
-    ...(clientMutationId ? { dedupKey: `cmid:${clientMutationId}:cc` } : {}),
-    payload: { ...payload, cc: true, routedTo: target },
-  });
   const primaryPromise = ctx.bridge.postInbox(primaryReq);
-  // Pipeline independent silent coordinator CC on the same FIFO IPC stream when primary
-  // routing cannot change or fail validation, avoiding an extra serial round-trip stall.
-  const pipelinedCcPromise = canPipelineSilentCc
-    ? ctx.bridge.postInbox(buildCcReq(primaryTarget)).catch(() => null)
-    : null;
   let primaryPosted: { inboxSeq: number; syncSeq: number; targetActorId?: string };
   try {
     primaryPosted = await primaryPromise;
@@ -144,24 +116,9 @@ async function handleIssueSay(
   }
   // A retry must keep the original route, including the decision to CC the coordinator.
   primaryTarget = primaryPosted.targetActorId ?? primaryTarget;
-  let lastSyncSeq = primaryPosted.syncSeq;
+  const lastSyncSeq = primaryPosted.syncSeq;
   const deliveredTargets: string[] = [primaryTarget];
-  const ccActorIds: string[] = [];
-  if (pipelinedCcPromise) {
-    const ccPosted = await pipelinedCcPromise;
-    if (ccPosted) {
-      if (ccPosted.syncSeq > lastSyncSeq) lastSyncSeq = ccPosted.syncSeq;
-      ccActorIds.push(trimmedRootId!);
-    }
-  } else if (trimmedRootId && trimmedRootId !== primaryTarget) {
-    try {
-      const ccPosted = await ctx.bridge.postInbox(buildCcReq(primaryTarget));
-      if (ccPosted.syncSeq > lastSyncSeq) lastSyncSeq = ccPosted.syncSeq;
-      ccActorIds.push(trimmedRootId);
-    } catch {
-      /* Best-effort silent CC to Master */
-    }
-  }
+  const ccActorIds = primaryTarget !== rootId && rootId ? [rootId] : [];
   invalidateResponseCacheDomain(ctx.store, 'issues');
   invalidateSyncReadDomains(ctx.store);
   sendJson(res, 200, {

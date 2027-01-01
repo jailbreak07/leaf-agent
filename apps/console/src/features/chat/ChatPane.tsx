@@ -1,3 +1,4 @@
+import { IssueSessionPill, withSessionEvents } from "./IssueSessionPill.tsx";
 import { saveView, type PendingVisit } from "@/core/state/reading-memory.ts";
 import { ApiError, type WireIssueSummary, type WireMessage } from "@/core/protocol/types.ts";
 import { ROOT_ACTOR_LABEL, displayActorName, isRootActor, resolveActorPauseState } from "@/core/state/actor-label.ts";
@@ -109,7 +110,16 @@ export function ChatPane({
 		? (issueTitleProp ?? contextStoreIssue?.title ?? selectedIssue?.title ?? "") : "";
 	const issueTag = activeIssueId ? formatIssueTag(activeIssueId) : null, contextIssueTag = contextIssueId ? formatIssueTag(contextIssueId) : null;
 	const allActors = useActors(store), actorsMap = useActorsMap(store), rootActor = useMemo(() => allActors.find(isRootActor) ?? null, [allActors]);
-	const { effectiveLiveActorId, targetActor, isNonRootActorTarget } = resolveChatTargetActor({ activeIssueId, liveActorId, resolvedIssue, rootActor, actorsMap });
+	const issueHistory = useIssueReplies(activeIssueId, { enabled: Boolean(activeIssueId) && messagesProp === undefined, store, cache, fetchImpl });
+	const current = (resolvedIssue?.leadEpoch ?? 0) > (issueHistory.issue?.leadEpoch ?? 0) ? resolvedIssue : issueHistory.issue ?? resolvedIssue;
+	const leadId = current?.leadActorId;
+	const lead = current?.issueSessions?.find(s => s.role === "lead" && s.id === leadId);
+	const leadModel = lead?.model ?? (leadId ? actorsMap.get(leadId)?.model : null);
+	const sessionKey = leadId ? `${activeIssueId}:${leadId}:${current?.leadEpoch}` : null;
+	const [rootTarget, setRootTarget] = useState<string | null>(null);
+	const toRoot = !!sessionKey && rootTarget === sessionKey;
+	const { effectiveLiveActorId, targetActor, isNonRootActorTarget } = resolveChatTargetActor({ activeIssueId,
+		liveActorId: toRoot ? rootActor?.id ?? "root" : leadId ?? liveActorId, resolvedIssue, rootActor, actorsMap });
 	const activeRuntime = useActiveRuntimeSummary({ fetchImpl: !activeIssueId ? fetchImpl : undefined, actorModel: isNonRootActorTarget ? (targetActor?.model ?? null)
 		: (targetActor?.model ?? rootActor?.model ?? null), useProjectRuntime: isNonRootActorTarget });
 	const managedRuntime = activeRuntime?.managedRuntime === true;
@@ -144,7 +154,6 @@ export function ChatPane({
 	const activeTrackUnread = Boolean(activeIssueId && (!activeClosed || (activeRailItem ? activeRailItem.isUnread : hasIssueRedDot(resolvedIssue))));
 	const storeThreadMessages = useThreadMessages(threadId, store), mainStoreMessages = useThreadMessages("main", store);
 	const unreadCutoverAt = useUnreadCutoverAt(store), historyState = useMessageHistoryState(store);
-	const issueHistory = useIssueReplies(activeIssueId, { enabled: Boolean(activeIssueId) && messagesProp === undefined, store, cache, fetchImpl });
 	const [quoteAnchor, setQuoteAnchor] = useState<typeof mainSearch>(), [seenHistoryReset, setSeenHistoryReset] = useState(mainHistoryResetSeq);
 	if (seenHistoryReset !== mainHistoryResetSeq) { setSeenHistoryReset(mainHistoryResetSeq); if (quoteAnchor) setQuoteAnchor(undefined); }
 	const historyAnchor = activeIssueId ? undefined : (mainSearch ?? quoteAnchor), isMainHistory = Boolean(historyAnchor);
@@ -153,8 +162,9 @@ export function ChatPane({
 	const canPaginateMainHistory = !messagesProp && !activeIssueId && !historyAnchor, canPaginateIssueHistory = !messagesProp && Boolean(activeIssueId);
 	const visibleMessages = useMemo(() => {
 		const scoped = messagesProp ? threadMessages(messagesProp, activeIssueId) : storeThreadMessages;
-		return activeIssueId && messagesProp === undefined ? mergeIssueMessages(issueHistory.replies, scoped) : scoped;
-	}, [messagesProp, storeThreadMessages, activeIssueId, issueHistory.replies]);
+		const messages = activeIssueId && messagesProp === undefined ? mergeIssueMessages(issueHistory.replies, scoped) : scoped;
+		return withSessionEvents(messages, current);
+	}, [messagesProp, storeThreadMessages, activeIssueId, issueHistory.replies, current]);
 	const visibleRequestSeqs = messagesProp !== undefined || visibleMessages.length > 0 ? new Set(visibleMessages.map(resolveInboxMessageSeq)) : undefined;
 	const visibleProposal = !!activeRailItem?.openRequests.some(r => (!visibleRequestSeqs || visibleRequestSeqs.has(r.inboxSeq)) && /推荐/u.test(r.summary));
 	const hasWorkspaceIssues = useSyncSlice(s => s.issues.size > 0 || !!s.getOwnerRail()?.recent.length || !!s.getOwnerRail()?.pending.length, Object.is, store);
@@ -385,7 +395,7 @@ export function ChatPane({
 		const path = payload.issueId ? `/api/issues/${encodeURIComponent(payload.issueId)}/say` : "/api/say";
 		const res = await apiFetch<{ seq?: unknown; inboxSeq?: unknown; to?: unknown; input?: unknown } | null | undefined>(path,
 			{ method: "POST", signal, dbEpoch: snapshot.dbEpoch ?? store.dbEpoch,
-			body: { ...buildSayBody(payload.body, payload.clientMutationId, snapshot.attachments), seenRequestSeqs: payload.seenRequestSeqs,
+			body: { ...buildSayBody(payload.body, payload.clientMutationId, snapshot.attachments), seenRequestSeqs: payload.seenRequestSeqs, route: payload.route,
 				...(payload.noInterrupt ? { noInterrupt: true } : {}) }, fetchImpl });
 		return parseSayResponse(res);
 	}, [fetchImpl, onSendMessage, store]);
@@ -550,9 +560,12 @@ export function ChatPane({
 	}, [draftKey, effectiveLiveActorId, fetchImpl, liveLane, onSendMessage, removePending, rollbackSend, sendQueue]);
 	const enqueueChatPayload = useCallback((message: ChatSendPayload, snapshot: DraftSendSnapshot, draftVersionSnapshot: number, retry = false, forceImmediate = false) => {
 		const quiet = !retry && !forceImmediate && scopedActorRunning;
+		const sendToRoot = !retry && message.issueId && toRoot;
+		if (sendToRoot) setRootTarget(null);
 		const payload = {
 			...(message.issueId ? { ...message, seenRequestSeqs: snapshotRequestSeqs(activeRailItem, visibleRequestSeqs) } : message),
 			...(quiet ? { noInterrupt: true } : {}),
+			...(sendToRoot ? { route: "root" as const } : {}),
 		};
 		jumpToBottomRef.current?.();
 		store.addOptimisticMessage(payload.clientMutationId, createOptimisticUserMessage(payload));
@@ -569,7 +582,7 @@ export function ChatPane({
 				if (mountedRef.current) { clearAwaitingReply(item.draftKey); if (item.draftKey === draftKeyRef.current) textareaRef.current?.focus(); }
 			},
 		});
-	}, [activeRailItem, clearAwaitingReply, commitPayload, draftKeyRef, enqueue, issueTag, mountedRef, scopedActorRunning, store, undoWindowMs, visibleRequestSeqs]);
+	}, [toRoot, activeRailItem, clearAwaitingReply, commitPayload, draftKeyRef, enqueue, issueTag, mountedRef, scopedActorRunning, store, undoWindowMs, visibleRequestSeqs]);
 	const jumpPendingChat = useCallback((id: string) => jumpPendingWith(id, (item) => {
 		const nextId = createMutationId("message");
 		const payload: ChatSendPayload = { body: item.body, issueId: item.issueId, threadId: item.threadId,
@@ -750,8 +763,11 @@ export function ChatPane({
 				pendingReplyCount={countIssuePendingReplies(contextStoreIssue ?? selectedIssue, contextRailItem)}
 				issueTag={contextIssueTag} issueTitle={contextIssueTitle} onBack={onBack}
 					mobileMode={mobileMode} onMobileSegmentChange={onMobileSegmentChange} onMobileBack={onMobileBack}
-				title={title} headerLeading={headerLeading} headerTrailing={stageChat && !activeIssueId ? stageChat.mainHeaderTrailing : headerTrailing}
-				onCollapseDock={onCollapseDock && (() => { stageChat?.setResumeMain(!activeIssueId); onCollapseDock(); })} activeRuntime={activeRuntime}
+				title={title} headerLeading={headerLeading} headerTrailing={activeIssueId && leadId ? <>
+					<IssueSessionPill key={sessionKey} issueId={activeIssueId} actorId={leadId} model={leadModel} usedPct={lead?.usedPct}
+						toRoot={toRoot} onSwitch={() => setRootTarget(toRoot ? null : sessionKey)} />{headerTrailing}
+				</> : stageChat && !activeIssueId ? stageChat.mainHeaderTrailing : headerTrailing}
+				onCollapseDock={onCollapseDock && (() => { stageChat?.setResumeMain(!activeIssueId); onCollapseDock(); })} activeRuntime={leadId ? undefined : activeRuntime}
 					fetchImpl={fetchImpl} onOpenSettings={switchModel} onOpenSetup={onOpenSetup} />
 			{headerExtra}
 			{!isDisconnected && !activeIssueId && onOpenSetup && visibleMessages.length > 0 &&
@@ -823,7 +839,7 @@ export function ChatPane({
 				composerRest={{
 					fetchImpl,
 					showMainChatDockHint: Boolean(contextIssueId && !activeIssueId),
-					placeholder: contextIssueId && !activeIssueId ? "交代新任务，或跨工单提问…" : undefined,
+					placeholder: leadId ? toRoot ? "回复主控（跨单协调或切换方案）…" : "直接回复本单持久会话（保留完整上下文）…" : contextIssueId && !activeIssueId ? "交代新任务，或跨工单提问…" : undefined,
 					ferryFrom: ferry && ferry.issue === contextIssueId && ferry.to === draftKey ? ferry.from : undefined, onFerry: () => setFerry(undefined),
 					runtime: {
 						actor: targetActor, allActors, activeIssueId, issueWorkerRunning: issueWorkers.length > 0, messages: visibleMessages, awaitingReplySince,

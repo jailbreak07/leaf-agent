@@ -219,6 +219,14 @@ export function prepareBoundaryCommit(
     }
   }
 
+  if (targetActorRow?.kind === 'worker' && !isTerminalActorStatus(targetActorRow.status) &&
+      boundary.turnAttemptSettlement?.status === 'completed' &&
+      (effectiveActorStatus === 'idle' || effectiveActorStatus === 'closed' || effectiveActorStatus === 'exited')) {
+    const session = ctx.db.raw.prepare(`SELECT role FROM actor_issue_sessions WHERE actor_id=? AND role<>'helper'
+      ORDER BY role='ephemeral' LIMIT 1`).get(boundary.actorId);
+    if (session) effectiveActorStatus = session.role === 'ephemeral' ? 'closed' : 'idle';
+  }
+
   // 0c. Unified Execution Write Gate (R2-P0-3 + R2-P0-4):
   // Any execution-scoped boundary (carrying turnId/leaseEpoch/settlement/reservation/generation/watermark/spendItems)
   // OR any boundary targeting an actor that currently holds an active execution lease MUST present BOTH

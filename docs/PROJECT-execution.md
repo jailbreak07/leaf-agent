@@ -6,7 +6,7 @@
 
 ## E1 扁平 `root + worker` 拓扑与派工契约
 
-内核角色校验（[actors/upsert.ts](../packages/kernel/src/protocol/handlers/actors/upsert.ts)）锁死全系统仅存在两种执行角色：**`root`**（拥有用户沟通权、子助手编排权与结果验收权）与 **`worker`**（异步执行具体调研、编码、验证或交付物制作，通过 `ctx post --to parent` 回报，禁止直接 `--to user`）。
+内核角色校验（[actors/upsert.ts](../packages/kernel/src/protocol/handlers/actors/upsert.ts)）锁死全系统仅存在两种执行角色：**`root`**（拥有用户沟通权、子助手编排权与结果验收权）与 **`worker`**（异步执行调研、编码、验证或制作交付物）。普通助手通过 `ctx post --to parent` 回报。只有本单当前的 `lead` 还能用 `ctx issue say <id> --to user` 直接回复本单，并用 `ctx issue set <id> --replace-body` 更新本单正文。
 
 - **协作 CLI `ctx` 14 个核心动词**（[oss-boundary.ts](../packages/cli/src/ctx/oss-boundary.ts)）：只读检视 `show`、`status`、`ps`、`log`、`search`；消息与工单 `post`、`inbox`、`wait`、`issue`、`note`、`compact`、`cancel`；主控编排 `delegate`、`actor`（另含 1 个可选运维调试动词 `sql`）。
 - **派工与执行主链路**：[delegate-command.ts](../packages/cli/src/ctx/commands/work/delegate-command.ts) 解析工作目录、可选托管工作树与模型参数并创建 `worker` → [harness-turn-goal.ts](../packages/runner/src/harness-turn-goal.ts) 聚合收件箱批次 → [harness-turn-runner.ts](../packages/runner/src/harness-turn-runner.ts) 选择 CLI 或 API 路径执行回合。

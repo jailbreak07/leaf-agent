@@ -100,7 +100,7 @@ export function buildTimeline(
 		// A single acquire can claim several inputs at the trace's first millisecond.
 		drainTracesBefore(effectiveAt, msg.role !== "user");
 		const info = classifyMessageSource(msg);
-		if (foldNotices && info.isSystemNotice && !msg.pending) {
+		if (foldNotices && info.isSystemNotice && !msg.pending && msg.kind !== "issue_session_transition") {
 			// Each folded group has a single date divider.
 			if (run.length && localDayStart(effectiveMessageAt(run[0]!)) !== localDayStart(effectiveAt)) flush();
 			run.push(msg);

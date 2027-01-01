@@ -1,3 +1,4 @@
+import { queryActorPostCompactMetricsLight, resolveEffectiveActorContextMetrics } from '../actor-watermark.ts';
 import { performance } from 'node:perf_hooks';
 import type { StatementSync } from 'node:sqlite';
 import { ownerInboxSqlPredicate } from '../../../platform/src/index.ts';
@@ -153,6 +154,25 @@ export class IssuesReadOnlyQueries {
 
   getCachedIssueDetailToken(issueId: string, opts?: IssueDetailOptions): string {
     return this.revisionCache.getCachedToken(issueId, opts);
+  }
+
+  private sessionData(id: string, lead?: string | null) {
+    const db = this.ctx.db;
+    const sessions = db.prepare(`SELECT a.id, a.model, b.role FROM actor_issue_sessions b JOIN actors a ON a.id=b.actor_id
+      WHERE b.issue_id=? AND b.role IN ('lead','candidate') AND a.kind='worker'
+        AND a.status IN ('idle','running','waiting') AND a.model IS b.bound_model AND a.work_dir IS b.bound_work_dir`).all(id);
+    const sessionEvents = db.prepare(`SELECT epoch, at, kind, model FROM issue_session_events
+      WHERE issue_id=? AND kind IN ('promotion','handoff','fallback') ORDER BY epoch`).all(id);
+    if (!sessions.length && !sessionEvents.length) return {};
+    const issueSessions = sessions.map(row => {
+      let usedPct: number | undefined;
+      if (lead && row.id === lead) {
+        const metrics = resolveEffectiveActorContextMetrics(db, lead, queryActorPostCompactMetricsLight(db, lead));
+        if (metrics.contextUtilizationPct != null) usedPct = Math.round(metrics.contextUtilizationPct);
+      }
+      return { ...row, usedPct };
+    });
+    return { sessionEvents, issueSessions };
   }
 
   getIssueDetail(idOrNum: string, opts?: IssueDetailOptions): WireIssueDetail | null {
@@ -336,8 +356,10 @@ export class IssuesReadOnlyQueries {
           })()
         : meta;
     const issueWithOwner: WireIssue = { ...issue, meta: projectedIssueMeta, ...ownerProj };
+    const sessionData = issue.lead_epoch === undefined || !this.ctx.aliasedIssueSelectCols.includes('lead_actor_id')
+      ? {} : this.sessionData(issue.id, issue.lead_actor_id);
     const detail = {
-      ...issueWithOwner,
+      ...issueWithOwner, ...sessionData,
       latestReceipt,
       handle: issue.id, no: issue.num, note: metaNote,
       ...(files.length > 0 ? { files } : {}),

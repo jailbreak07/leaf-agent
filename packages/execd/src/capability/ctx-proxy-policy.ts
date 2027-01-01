@@ -364,7 +364,11 @@ export function sanitizeWorkerKernelRequest(
 		if (!isPlatformActor) {
 			const allowedTargets = new Set<string>([identity.actorId, identity.parentId ?? "root"]);
 			if (identity.projectId) allowedTargets.add(identity.projectId);
-			const forbidden = [resolvedTarget, ...preflight].find(id => isUserAssigneeValue(id) || !allowedTargets.has(id));
+			// The kernel checks the current lead and turn fence in the write transaction.
+			const issueReply = resolvedTarget === "user" && message.kind === "issue_say" &&
+				typeof message.refId === "string" && /^I[1-9]\d*$/.test(message.refId) &&
+				!preflight.length && !message.issueMutation && !message.deliverAt;
+			const forbidden = issueReply ? undefined : [resolvedTarget, ...preflight].find(id => isUserAssigneeValue(id) || !allowedTargets.has(id));
 			if (forbidden) {
 				return deny(
 					"PERMISSION_DENIED",

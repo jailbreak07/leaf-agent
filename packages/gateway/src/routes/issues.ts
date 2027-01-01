@@ -369,6 +369,37 @@ export async function handleIssues(r: RouteRequest): Promise<boolean> {
     return handleIssueReadState(r, safeDecodeURIComponent(issueReadStateMatch[1]!), issueReadStateMatch[2] as 'read' | 'unread');
   }
 
+  const issueLeadMatch = /^\/api\/issues\/([^/]+)\/lead$/.exec(pathname);
+  if (issueLeadMatch && method === 'POST') {
+    const session = admitAuth(ctx, req, res, 'owner');
+    if (!session) return true;
+    const issueId = safeDecodeURIComponent(issueLeadMatch[1]!);
+    const existing = ctx.store.getIssueById(issueId);
+    if (!existing) {
+      sendError(res, 404, 'NOT_FOUND', `Issue not found: ${issueId}`);
+      return true;
+    }
+    const body = await readJsonBody(req, ctx.config.maxBodyBytes);
+    const raw = body.actorId;
+    if (raw !== null && (typeof raw !== 'string' || !raw.trim())) {
+      sendError(res, 400, 'BAD_REQUEST', 'actorId must be a worker id or null');
+      return true;
+    }
+    try {
+      const updated = await ctx.bridge.updateIssue({
+        id: issueId,
+        leadActorId: raw === null ? null : raw.trim(),
+      });
+      invalidateResponseCacheDomain(ctx.store, 'issues');
+      invalidateSyncReadDomains(ctx.store);
+      sendJson(res, 200, { ok: true, seq: updated.seq, issue: ctx.store.getIssueById(issueId) });
+    } catch (err) {
+      if (sendKernelErrorIfBadRequest(res, err)) return true;
+      throw err;
+    }
+    return true;
+  }
+
   const issueVerbMatch = /^\/api\/issues\/([^/]+)\/(say|close|reopen)$/.exec(pathname);
   if (issueVerbMatch && method === 'POST') {
     return handleIssueVerb(r, safeDecodeURIComponent(issueVerbMatch[1]!), issueVerbMatch[2] as IssueVerb);

@@ -1,3 +1,4 @@
+import { changeIssueLead, canSpeakForIssue } from './issue-sessions.ts';
 import { execInboxPost } from './context-inbox.ts';
 import { isTerminalActorStatus } from '../../store/schema.ts';
 import { bindDiscoveryIssue } from './discovery-projects.ts';
@@ -190,6 +191,7 @@ function buildIssueUpdateIdemFingerprint(
     status: issue.status,
     priority: issue.priority,
     assigneeId: canonicalAssignee,
+    leadActorId: issue.leadActorId,
     parentId: issue.parentId,
     participants:
       !isIssueSayKey && issue.participants !== undefined
@@ -215,6 +217,8 @@ export function execIssueGet(
   id: string;
   title: string;
   status: string;
+  leadActorId: string | null;
+  leadEpoch: number;
   assigneeId: string | null;
   parentId: string | null;
   createdBy: string | null;
@@ -229,7 +233,7 @@ export function execIssueGet(
   if (!id) throw makeBadRequest('issue.get requires non-empty issueId');
   const row = ctx.db.raw
     .prepare(
-      `SELECT id, title, status, assignee_id, parent_id, created_by, owner_signal, notify_at, owner_exposed_at, meta
+      `SELECT id, title, status, assignee_id, lead_actor_id, lead_epoch, parent_id, created_by, owner_signal, notify_at, owner_exposed_at, meta
        FROM issues WHERE id = ?`,
     )
     .get(id) as
@@ -237,6 +241,8 @@ export function execIssueGet(
         id: string;
         title: string;
         status: string;
+        lead_actor_id: string | null;
+        lead_epoch: number;
         assignee_id: string | null;
         parent_id: string | null;
         created_by: string | null;
@@ -273,6 +279,8 @@ export function execIssueGet(
     id: row.id,
     title: row.title,
     status: row.status,
+    leadActorId: row.lead_actor_id,
+    leadEpoch: row.lead_epoch,
     assigneeId: row.assignee_id,
     parentId: row.parent_id,
     createdBy: row.created_by,
@@ -906,7 +914,15 @@ export function execIssueUpdate(
     throw err;
   }
 
-  if (isNonPlatformCaller && existing.owner_exposed_at != null) {
+  const leadEdit = isNonPlatformCaller && typeof issue.body === 'string' &&
+    Object.keys(issue).every(key => ['id', 'body', 'idempotencyKey', 'updatedBy'].includes(key)) &&
+    canSpeakForIssue(ctx, issue.id, resolvedCaller!.callerActorId);
+  if (isNonPlatformCaller && (issue.leadActorId !== undefined || (!leadEdit && issue.body !== undefined &&
+      ctx.db.raw.prepare("SELECT 1 FROM actor_issue_sessions WHERE issue_id=? AND actor_id=? AND role IN ('lead','archived','candidate','ephemeral')")
+        .get(issue.id, resolvedCaller!.callerActorId)))) {
+    throw makePermissionDeniedError('PERMISSION_DENIED: issue session cannot change this lead or overview');
+  }
+  if (isNonPlatformCaller && !leadEdit && existing.owner_exposed_at != null) {
     throw makePermissionDeniedError(
       `PERMISSION_DENIED: worker "${resolvedCaller!.callerActorId}" cannot modify Owner-exposed issue "${existing.id}"`,
     );
@@ -936,7 +952,7 @@ export function execIssueUpdate(
   const body = issue.body ?? existing.body;
   if (
     isNonPlatformCaller &&
-    !isIssueOwnedByCaller(existing, resolvedCaller!.callerActorId)
+    !leadEdit && !isIssueOwnedByCaller(existing, resolvedCaller!.callerActorId)
   ) {
     throw makePermissionDeniedError(
       `PERMISSION_DENIED: worker "${resolvedCaller!.callerActorId}" cannot modify issue "${existing.id}" not assigned to or owned by this worker`,
@@ -1340,6 +1356,7 @@ export function execIssueUpdate(
     nextOwnerExposedAt,
     issue.id,
   );
+  if (issue.leadActorId !== undefined) changeIssueLead(ctx, issue.id, issue.leadActorId, now);
   if (title !== existing.title || body !== existing.body) {
     indexIssueInTx(ctx.db.raw, { id: issue.id, title, body });
   } else if (

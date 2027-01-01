@@ -7,7 +7,7 @@ import { ISSUE_COLUMN_META, matchesMessageId, normalizeInboxSeq, resolveInboxMes
 import { asRecord, definedFields, errorMessage, isAbortError, pickNullableString, pickNumber, pickString, readRawUpdatedAt } from "../core/state/utils.ts";
 import { apiFetch } from "./api.ts";
 import { coldCache as defaultColdCache, type ColdCache } from "./cold-cache.ts";
-import { isOwnerSignal, issueDetailCacheKey, issueDetailPath, useIssueStatus } from "./issue-feeds.ts";
+import { isOwnerSignal, normalizeWireIssueSummary, issueDetailCacheKey, issueDetailPath, useIssueStatus } from "./issue-feeds.ts";
 import { isIssueClosedKind, isNonDiscussionKind, isOwnerSenderId, normalizeIncomingMessage } from "./sync-store-normalizers.ts";
 import { classifyMessageSource, compareMessages, issueInboxSeq, syncStore as defaultSyncStore, useActorsMap, useIssueById, useSyncSlice, type SyncStore } from "./sync-store.ts";
 
@@ -309,5 +309,6 @@ export function useIssueReplies(
 		}
 		return { issueUpdatedAt: updatedAt, maxArtifactUpdatedAt: maxArt };
 	}, [rawRec]);
-	return { replies, loading: needsFetch || hydrating, loadedOk, issueUpdatedAt, maxArtifactUpdatedAt, error, retry, hasMoreReplies, repliesTotal, loadingOlderReplies, olderRepliesError, loadOlderReplies };
+	const issue = useMemo(() => rawRec ? normalizeWireIssueSummary(rawRec) : null, [rawRec]);
+	return { issue, replies, loading: needsFetch || hydrating, loadedOk, issueUpdatedAt, maxArtifactUpdatedAt, error, retry, hasMoreReplies, repliesTotal, loadingOlderReplies, olderRepliesError, loadOlderReplies };
 }

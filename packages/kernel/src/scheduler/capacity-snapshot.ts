@@ -31,6 +31,7 @@ export interface DoingIssueSnapshotItem {
   priority: number;
   title: string;
   assigneeId: string | null;
+  leadActorId?: string | null;
   workers: string;
 }
 
@@ -177,6 +178,7 @@ export function queryRootCapacitySnapshot(
   const doingIssues: DoingIssueSnapshotItem[] = [];
 
   if (backlog.hasIssues) {
+    const leadColumn = hasTableColumn(db, 'issues', 'lead_actor_id') ? 'i.lead_actor_id' : 'NULL AS lead_actor_id';
     const archivedClause = backlog.notArchivedExpr ? `AND ${backlog.notArchivedExpr}` : '';
     const classifiedCte = `
       WITH classified AS (
@@ -186,6 +188,7 @@ export function queryRootCapacitySnapshot(
           i.title,
           ${backlog.priorityExpr} AS priority,
           ${backlog.assigneeExpr} AS assignee_id,
+          ${leadColumn},
           i.status,
           CASE WHEN ${backlog.isDeferredExpr} THEN 1 ELSE 0 END AS is_deferred,
           CASE WHEN i.status = 'todo' AND NOT (${backlog.isDeferredExpr}) AND ${backlog.isReadyExpr} THEN 1 ELSE 0 END AS is_ready_todo,
@@ -214,7 +217,7 @@ export function queryRootCapacitySnapshot(
     const rows = db
       .prepare(
         `${classifiedCte}
-         SELECT id, title, priority, assignee_id,
+         SELECT id, title, priority, assignee_id, lead_actor_id,
                 is_ready_todo, is_doing,
                 ready_rank, doing_rank,
                 deferred_count, doing_count, ready_todo_count, blocked_todo_count
@@ -225,6 +228,7 @@ export function queryRootCapacitySnapshot(
       title: string;
       priority: number;
       assignee_id: string | null;
+      lead_actor_id: string | null;
       is_ready_todo: number;
       is_doing: number;
       ready_rank: number;
@@ -254,7 +258,7 @@ export function queryRootCapacitySnapshot(
           },
         });
       }
-      if (r.is_doing === 1 && Number(r.doing_rank) <= doingLimit) {
+      if (r.is_doing === 1 && (Number(r.doing_rank) <= doingLimit || (doingLimit > 0 && r.lead_actor_id))) {
         const boundSet = busyWorkersByIssue.get(r.id);
         const workers = boundSet ? [...boundSet].sort().join(',') : '';
         doingIssueRows.push({
@@ -264,6 +268,7 @@ export function queryRootCapacitySnapshot(
             priority: Number(r.priority),
             title: String(r.title ?? ''),
             assigneeId: r.assignee_id,
+            leadActorId: r.lead_actor_id,
             workers,
           },
         });

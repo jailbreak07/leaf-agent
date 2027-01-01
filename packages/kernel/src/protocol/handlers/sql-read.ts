@@ -30,7 +30,7 @@ const WORKER_SAFE_VIEWS = new Set([
 const WORKER_SAFE_TABLES = new Set([
   'sqlite_master', 'sqlite_schema', 'sqlite_temp_master', 'sqlite_temp_schema',
   'issues', 'issue_deps', 'issue_close_events', 'owner_requests', 'deliverables', 'deliverables_meta',
-  'actors', 'actor_issues', 'actor_waits', 'trace_index', 'trace_annotations', 'search_edges', 'search_temporal',
+  'actors', 'actor_issues', 'actor_issue_sessions', 'actor_waits', 'trace_index', 'trace_annotations', 'search_edges', 'search_temporal',
 ]);
 
 function isWorkerSafeTable(table: string): boolean {

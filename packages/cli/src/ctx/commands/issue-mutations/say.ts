@@ -139,7 +139,7 @@ export async function issueSay(argv: string[], ctxEnv: CtxEnv): Promise<number> 
           } : {}),
           ...(idempotencyKey !== undefined ? { clientMutationId: idempotencyKey } : {}),
           ...selfLeaseFields,
-          ...(isCc || (!explicitNeedsReply && callerCanonicalId !== rootCanonicalId)
+          ...(isCc || callerCanonicalId !== rootCanonicalId
             ? {}
             : { ownerSignal: resolvedSignal }),
           ...(replyTo !== undefined ? { replyTo } : {}),

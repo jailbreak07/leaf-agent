@@ -76,6 +76,8 @@ export interface IssueUpdateInput {
   status?: string;
   priority?: number;
   assigneeId?: string | null;
+  /** Persistent issue-session lead. `null` explicitly hands the issue back to root. */
+  leadActorId?: string | null;
   parentId?: string | null;
   participants?: string[];
   deferUntil?: number | null;

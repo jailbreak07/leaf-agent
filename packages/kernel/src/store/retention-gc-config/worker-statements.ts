@@ -17,6 +17,12 @@ const HELD_WORKER_REAP_GUARDS_SQL = `
   ${SHARED_WORKER_REAP_GUARDS_SQL}
 `;
 
+// Retain recoverable ended sessions even when the issue itself has closed.
+const RETAIN_ISSUE_SESSIONS = `AND NOT EXISTS (
+  SELECT 1 FROM actor_issue_sessions b WHERE b.actor_id=a.id AND b.role IN ('lead','candidate')
+    AND a.status IN ('closed','exited')
+)`;
+
 const WORKER_REAP_GUARDS_SQL = `
   ${HELD_WORKER_REAP_GUARDS_SQL}
   AND NOT EXISTS (SELECT 1 FROM inbox ib WHERE ib.target_actor_id = a.id AND ib.drained_at IS NULL)
@@ -44,6 +50,7 @@ export const TERMINAL_ACTORS_WITH_ACTIVE_VIEWS_SQL = `
   WHERE v.active = 1 AND v.entry_id >= ''
     AND a.status IN ('closed', 'killed', 'exited')
     AND NOT EXISTS (SELECT 1 FROM idle_worker_archives WHERE actor_id = a.id)
+    ${RETAIN_ISSUE_SESSIONS}
   GROUP BY +v.actor_id
   LIMIT ?
 `;
@@ -133,6 +140,7 @@ export function prepareWorkerStatements(
       SELECT a.id FROM actors a
       WHERE a.kind = 'worker' AND a.id != 'root' AND a.status IN ('exited', 'killed', 'closed') AND a.updated_at < ?
         AND NOT EXISTS (SELECT 1 FROM idle_worker_archives WHERE actor_id = a.id)
+    ${RETAIN_ISSUE_SESSIONS}
         ${WORKER_REAP_GUARDS_SQL}
       ORDER BY a.updated_at ASC LIMIT ?
     `),

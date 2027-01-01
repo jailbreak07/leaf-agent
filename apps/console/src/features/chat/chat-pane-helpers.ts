@@ -94,6 +94,7 @@ export const sanitizeChatExtra = (raw: unknown): ChatRetryExtra | null => {
 			clientMutationId: r.cmid,
 			kind: "message",
 			...(seqs ? { seenRequestSeqs: seqs } : {}),
+			...(p.route === "root" ? { route: "root" } : {}),
 			...(p.noInterrupt === true ? { noInterrupt: true } : {}),
 		},
 	};

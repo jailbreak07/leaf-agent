@@ -43,11 +43,11 @@ Leaf Agent 让你不再围着几十条会话（Session）打转，只关注事�
 - **Layer 0 零依赖底座**：`platform`（跨端契约、Provider 描述符、`artifact-bridge`、安全与路径策略、`test-guard`）。
 - **Layer 1 存储只读与驱动门面**：`store`（只读 SQLite 投影、FTS5/图/休眠向量检索、`embed` 32K 引用展开、导出、`trace-ro`）；`harness`（7 家 OAR CLI 驱动、`agy` 隔离 HOME、`ProcessEnvelope` + `crates/leaf-proc`）。
 - **Layer 2 控制面、节点与执行沙盒**：`kernel`（**唯一单写者** SQLite `state.db`、工单/收件箱/待答请求/租约/定时器调度）；`node`（本机工具探测、多机 `WS /ws/node` 与 CAS 同步）；`execd`（托管 Git Worktree、`bwrap`/Seatbelt 沙盒、`ctx` 能力代理、受控 `.leaf-pi` 装配）。
-- **Layer 3 网关与回合引擎**：`gateway`（129 条双向契约锁定的 HTTP/SSE/WS 路由、交付物沙盒页、`/traces`、Console 静态托管）；`runner`（冻结系统头、`<world>`/`<world-delta>` 纯追加组装、`oar-pi` 受控代理、回合执行与原子结算）。
+- **Layer 3 网关与回合引擎**：`gateway`（130 条双向契约锁定的 HTTP/SSE/WS 路由、交付物沙盒页、`/traces`、Console 静态托管）；`runner`（冻结系统头、`<world>`/`<world-delta>` 纯追加组装、`oar-pi` 受控代理、回合执行与原子结算）。
 - **Layer 4 通道插件与顶层 CLI**：`adapter-feishu`、`adapter-dingtalk`（仅依赖 `platform` + `gateway`）；`cli`（聚合 `leaf` 与 `ctx`）。
 
 **贯穿全仓的四条硬不变量**：
-1. **扁平 `root + worker` 拓扑**：内核只允许创建 `root`（主控协调与唯一对客出口）与 `worker`（异步执行子助手）两种角色，无常驻 `project` 中间代理。
+1. **扁平 `root + worker` 拓扑**：主控 `root` 负责协调。多轮工单可指定一个 `worker` 保留原会话，直接接收本单追问、更新正文并答复用户。主控收到被动副本，左栏仍只展示工单。详见[工单内的回复与交接](docs/PROJECT-workbench.md#p2-主对话工单详情与独立报告页的三路回复协议)。
 2. **冻结前缀与纯追加控制面**：`compact` 前第 0 位 `<leaf-system-context>` 跨轮字节完全一致（无时间戳抖动）；新会话落一次 `<world>` 基线，续接回合仅在尾部追加 `<world-delta>`（外部 CLI 会话最多每 **12 轮**刷新一次基线防丢旧轮，持久化 `controlledPi` 会话不按 12 轮重置并以 `<memory-delta>` 追加新置顶记忆），普通工具步之间零状态注入。
 3. **零重复注入与零税率地图**：外部 CLI 原生自动读取仓库 `AGENTS.md` / `CLAUDE.md`，Leaf 绝不二次拼接。本全景地图刻意命名为 **`PROJECT.md`**（外部 CLI 与内置 `oar-pi` 默认自动加载均为 **0 Token**），仅按需读取匹配章节。
 4. **正式环境隔离与开源洁净**：任何手跑脚本或测试严禁触碰运行中的正式数据目录与系统套接字（必须走 `scripts/run-tests.mjs` 或 `env -i` 独立临时目录）；入仓代码、单测、文档与提交记录严禁出现宿主机名、私有路径、内部工单号或连续字面量假密钥前缀。

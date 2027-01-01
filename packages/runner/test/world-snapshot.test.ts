@@ -4,13 +4,42 @@ import { renderWorldFrame } from '../src/world-delta.ts';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { openKernelDb, RetentionGc, RUNNER_CAPACITY_META_KEY } from '../../kernel/src/index.ts';
-import { isPreCompactSessionId } from '../src/harness-session-continuity.ts';
+import { findPriorDelegateSession, isPreCompactSessionId } from '../src/harness-session-continuity.ts';
 import { budgetInboxBatch, formatChannelEnvelope } from '../src/harness-inbox-format.ts';
 import { buildWorldSnapshot, buildWorldSnapshotWithDigest } from '../src/world-snapshot.ts';
 import { queryIssueList } from '../../store/src/index.ts';
 import { createTestStore } from './helpers/kernel.ts';
 
 describe('<world> snapshot: W1 worker pruning, wait folding & GC-immune digest stability', () => {
+  it('keeps dormant issue sessions in the root world past both pruning limits and scopes native resume keys', () => {
+    const env = createTestStore();
+    try {
+      env.db.raw.exec(`
+        INSERT INTO actors(id,kind,name,parent_id,status,issue_id,updated_at) VALUES
+          ('boss','root','Coordinator',NULL,'idle',NULL,1),
+          ('writer','worker','Writer','boss','idle','I1',1),
+          ('artist','worker','Artist','boss','idle','I1',1),
+          ('helper','worker','Tester','boss','idle','I1',1);
+        INSERT INTO issues(id,num,title,status,assignee_id,lead_actor_id,lead_epoch,created_at,updated_at)
+          VALUES ('I1',1,'Design','doing','boss','writer',1,1,1);
+        INSERT INTO actor_issue_sessions(actor_id,issue_id,role,created_at) VALUES
+          ('writer','I1','lead',1),('artist','I1','candidate',1),('helper','I1','ephemeral',1);
+        INSERT INTO messages_meta(id,actor_id,role,kind,created_at,meta)
+          VALUES ('turn','writer','assistant','delegate',1,'{"externalSessionId":"original","continuationKey":"codex"}');
+      `);
+      const nowMs = 2_000_000_000_000;
+      const world = buildWorldSnapshot(env.store, env.store.actors.get('boss')!, { nowMs, maxWarmIdleWorkers: 0 })!;
+      assert.match(world, /<doing id="I1"[^>]+lead="writer"/);
+      assert.match(world, /<worker id="writer"[^>]+role="lead"/);
+      assert.match(world, /<worker id="artist"[^>]+role="candidate"/);
+      assert.doesNotMatch(world, /id="helper"/);
+      assert.equal(findPriorDelegateSession(env.store, 'writer', 'codex')?.sessionId, 'original');
+      assert.equal(findPriorDelegateSession(env.store, 'writer', 'claude')?.sessionId, null);
+    } finally {
+      env.cleanup();
+    }
+  });
+
   it('adds only discrete retry state to running workers and clears it at settlement', () => {
     const env = createTestStore('leaf-world-retry-');
     try {

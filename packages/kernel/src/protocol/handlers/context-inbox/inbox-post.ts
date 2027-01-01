@@ -1,3 +1,4 @@
+import { appendPassiveInbox, canSpeakForIssue } from '../issue-sessions.ts';
 import {
   DISCOVERY_PROJECTS_KEY,
   isIdempotentInboxDedup,
@@ -279,7 +280,7 @@ export function execInboxPost(
   if (replyRoute && !primaryReply) throw makeBadRequest('Only immediate primary replies can specify issueReplyRoute');
   const issueReply =
     primaryReply && isIssueSay && msg.senderId === 'user'
-      ? resolveIssueReplyInTx(ctx, existingRefIssue.id, targetActorId, replyRoute)
+      ? resolveIssueReplyInTx(ctx, existingRefIssue.id, targetActorId, replyRoute, now)
       : null;
   if (issueReply) targetActorId = issueReply.targetActorId;
 
@@ -470,6 +471,22 @@ export function execInboxPost(
     preHashedFiles,
     preCheckedLocalPaths,
   });
+
+  const leadOutput = isIssueSay && targetActorId === 'user' && normalizedRefId &&
+    canSpeakForIssue(ctx, normalizedRefId, msg.senderId);
+  const routeCopy = primaryReply && isIssueSay && normalizedRefId &&
+    ((replyRoute && payloadObj?.source !== 'deliverable_page_reply') ||
+      canSpeakForIssue(ctx, normalizedRefId, targetActorId));
+  if (isIssueSay && normalizedRefId && !isCcMessage && (leadOutput || routeCopy)) {
+    const root = ctx.stmts.stmtSelectRootActor.get() as { id: string } | undefined;
+    if (root && root.id !== targetActorId) {
+      // The primary's unique mutation receipt guards this write. A copy
+      // must never create a second question or settle any Owner requests.
+      appendPassiveInbox(ctx, root.id, msg.senderId, msg.kind, normalizedRefId, {
+        ...(payloadObj ?? { text: msg.payload }), cc: true, routedTo: targetActorId, primarySeq: inboxSeq,
+      }, now);
+    }
+  }
 
   const issueBinding =
     !conditionalSchedule && deliverAt <= now && !isCcMessage && readUrgency !== 'next'

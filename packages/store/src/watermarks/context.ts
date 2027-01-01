@@ -146,6 +146,7 @@ export class ReadOnlyStoreContext {
       hasCreatedBy: issueCols.has('created_by'),
       hasOwnerSignal: this._hasOwnerSignalCols,
       hasExposure: issueCols.has('owner_exposed_at'),
+      hasLead: issueCols.has('lead_actor_id') && issueCols.has('lead_epoch'),
     });
 
     const inboxIndexNames = getTableIndexes(this.db, 'inbox');

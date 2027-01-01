@@ -236,9 +236,19 @@ export function bindActorIssuesInTx(
   if (mode === 'replace') {
     db.prepare('DELETE FROM actor_issues WHERE actor_id = ? AND issue_id NOT IN (SELECT value FROM json_each(?))')
       .run(actorId, JSON.stringify(unique));
+    db.prepare('DELETE FROM actor_issue_sessions WHERE actor_id = ? AND issue_id NOT IN (SELECT value FROM json_each(?))')
+      .run(actorId, JSON.stringify(unique));
   }
-  const insert = db.prepare('INSERT OR IGNORE INTO actor_issues (actor_id, issue_id, created_at) VALUES (?, ?, ?)');
-  return unique.filter(id => Number(insert.run(actorId, id, now).changes) > 0);
+  const insert = db.prepare(`INSERT INTO actor_issues (actor_id, issue_id, created_at) VALUES (?, ?, ?)
+    ON CONFLICT(actor_id, issue_id) DO NOTHING`);
+  // Ordinary delivery must never downgrade an existing session.
+  const session = db.prepare(`INSERT INTO actor_issue_sessions (actor_id, issue_id, created_at)
+    VALUES (?, ?, ?) ON CONFLICT(actor_id, issue_id) DO NOTHING`);
+  return unique.filter(id => {
+    const inserted = Number(insert.run(actorId, id, now).changes) > 0;
+    session.run(actorId, id, now);
+    return inserted;
+  });
 }
 
 export function selectActorBoundIssueIds(

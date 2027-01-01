@@ -280,6 +280,8 @@ describe("W3 Issue features", () => {
   	"normalizes and renders real leaf-vnext GET /api/issues/:id payload (snake_case, P0, progress," +
   		" replies, history, files, deps)",
   	async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 10, 12));
     const realGatewayDetail = {
       id: "I3600",
       num: 3600,

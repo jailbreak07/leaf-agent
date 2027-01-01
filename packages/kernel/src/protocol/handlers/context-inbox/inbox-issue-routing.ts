@@ -1,3 +1,4 @@
+import { changeIssueLead, recoverIssueLead } from '../issue-sessions.ts';
 import {
   deliveredInboxSqlPredicate,
   isClosedIssueStatus,
@@ -54,10 +55,12 @@ export function resolveIssueReplyInTx(
   id: string,
   requestedId: string,
   route: 'assignee' | 'explicit' | undefined,
+  now: number,
 ): ResolvedIssueReply {
   const issue = ctx.stmts.stmtSelectIssue.get(id) as {
     status: string;
     assignee_id: string | null;
+    lead_actor_id: string | null;
     defer_until: number | null;
     created_by: string;
     participants: string;
@@ -65,11 +68,16 @@ export function resolveIssueReplyInTx(
   };
   const meta = safeParseMeta(issue.meta);
   const assignee = issueReplyActor(ctx, issue.assignee_id);
-  let target = route === 'assignee' ? assignee : issueReplyActor(ctx, requestedId);
-  if (route !== 'assignee' && !target) {
+  const useLead = route !== 'explicit' && !!issue.lead_actor_id;
+  const stale = useLead && issue.lead_actor_id &&
+    !recoverIssueLead(ctx, id, issue.lead_actor_id, now);
+  if (stale) changeIssueLead(ctx, id, null, now, 'fallback');
+  const lead = issueReplyActor(ctx, issue.lead_actor_id);
+  let target = route === 'assignee' || useLead ? (stale ? null : lead ?? assignee) : issueReplyActor(ctx, requestedId);
+  if (route !== 'assignee' && !useLead && !target) {
     throw makeFailedPrecondition(`Cannot post inbox message to terminal actor ${requestedId}`);
   }
-  if (route === 'assignee' && assignee?.paused) {
+  if (route === 'assignee' && !lead && !stale && assignee?.paused) {
     // A temporary pause retains ownership. Recheck the same coordinators as
     // resolveReturnTarget against the current issue, even if the old project is still live.
     target = null;
@@ -85,7 +93,7 @@ export function resolveIssueReplyInTx(
     }
   }
   let reassignTo: string | undefined;
-  if (!assignee || !target) {
+  if (!target || !assignee) {
     const rootRow = ctx.stmts.stmtSelectRootActor.get() as { id: string } | undefined;
     const root = issueReplyActor(ctx, rootRow?.id ?? null);
     if (!root || root.paused) throw makeFailedPrecondition('No active root for issue reply');

@@ -7,6 +7,7 @@ export interface WireReceipt { failed?: boolean; error?: string | null; replyId?
 export type ArtifactTabKind = "html" | "md" | "txt" | "csv" | "pdf" | "binary" | "code" | "diff" | "img" | "image" | "video" | "record" | "worker" | "live" | "live_lens";
 export type OwnerSignal = "quiet" | "notify" | "needs_decision";
 export interface WireArtifactTab {
+	producedByActorId?: string;
 	id: string; kind: ArtifactTabKind; label: string; title?: string; path?: string; url?: string;
 	recordId?: string; actorId?: string; mimeType?: string; sizeBytes?: number; updatedAt?: number; fileMtime?: number; refreshNonce?: number;
 }
@@ -25,7 +26,11 @@ export interface WireActor {
 }
 type CanonicalIssueState = "todo" | "doing" | "done" | "cancelled";
 export type IssueState = CanonicalIssueState | "open" | "in_progress" | "blocked" | "closed" | "not_planned";
+export interface IssueSession { id: string; role: "lead" | "candidate"; model?: string | null; usedPct?: number; }
+export interface IssueSessionEvent { epoch: number; at: number; kind: "handoff" | "promotion" | "fallback"; model?: string | null; }
 export interface WireIssueSummary {
+	leadActorId?: string | null; leadEpoch?: number;
+	issueSessions?: IssueSession[]; sessionEvents?: IssueSessionEvent[];
 	id: string; num?: number; title: string; status?: string; state: IssueState; column?: "doing" | "queued" | "done"; priority: number;
 	projectId?: string | null; assigneeId?: string | null; parentId?: string | null; createdBy?: string | null;
 	participants?: readonly string[];
