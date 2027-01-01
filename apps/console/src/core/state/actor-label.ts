@@ -59,6 +59,10 @@ export function resolveActorPauseState(actor: Pick<WireActor, "status" | "holdRe
   return { paused: true, authRequired, reason };
 }
 const WORKER_TURN_FAILED_RE = /^\s*\[turn_failed(?:_exhausted)?\b/i;
+export const actorMatchesIssue = (actor: Pick<WireActor, "issueId" | "issue_id" | "issueIds">, issueId: string): boolean => {
+	return actor.issueIds?.includes(issueId) || (actor.issueId ?? actor.issue_id ?? "").split(",").some(id => id.trim() === issueId);
+};
+
 export const isActiveActor = (a: WireActor): boolean =>
 	a.kind !== "user" && a.kind !== "system" && (a.status === "running" || a.status === "waiting");
 
@@ -74,7 +78,7 @@ export const needsActorAttention = (status: string): boolean =>
 
 export function selectStageCollaborators(actors: readonly WireActor[], selectedIssueId: string | null): WireActor[] {
 	return actors.filter((a) => {
-		if (selectedIssueId && (a.issueId ?? a.issue_id) !== selectedIssueId) return false;
+		if (selectedIssueId && (a.kind !== "worker" || !actorMatchesIssue(a, selectedIssueId))) return false;
 		if (isActiveActor(a)) return true;
 		if (a.kind !== "worker") return false;
 		return needsActorAttention(collaborationStatus(a));
@@ -85,7 +89,7 @@ export function selectRecentCompletedCollaborators(actors: readonly WireActor[],
 	const cutoff = now - RECENT_COMPLETED_WINDOW_MS;
 	return actors.filter((a) => {
 		if (a.kind !== "worker" || isActiveActor(a)) return false;
-		if (selectedIssueId && (a.issueId ?? a.issue_id) !== selectedIssueId) return false;
+		if (selectedIssueId && !actorMatchesIssue(a, selectedIssueId)) return false;
 		const status = collaborationStatus(a);
 		return !needsActorAttention(status) && a.updatedAt > 0 && a.updatedAt >= cutoff;
 	}).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);

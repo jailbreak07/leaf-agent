@@ -365,6 +365,43 @@ describe('Agent settings, controls and telemetry', () => {
     }
   });
 
+  it('filters worker history by exact issue and session bindings before pagination and caching', async () => {
+    const stack = await startGatewayStack({
+      prefix: 'leaf-gw-worker-history-',
+      seed: (db) => {
+        seedNullModelActors(db);
+        const add = db.raw.prepare(`INSERT INTO actors (id, kind, name, parent_id, issue_id, status, updated_at)
+          VALUES (?, 'worker', ?, 'agent1', ?, ?, ?)`);
+        add.run('other', 'Other', 'I20', 'running', 400);
+        add.run('multi', 'Shared', 'I1,I2', 'running', 300);
+        add.run('review', 'Review', 'I1', 'exited', 200);
+        add.run('legacy', 'Legacy', null, 'idle', 100);
+        db.raw.exec(`
+          INSERT INTO actor_issue_sessions(actor_id, issue_id, role, created_at)
+            VALUES ('review', 'I2', 'ephemeral', 1), ('multi', 'I2', 'lead', 1);
+          INSERT INTO actor_issues VALUES ('legacy', 'I2', 1);
+        `);
+      },
+    });
+    try {
+      const page = async (issue: string, suffix = '') => {
+        const res = await fetchJson<{ agents: { id: string; issueId: string }[]; total: number; nextCursor: string }>(
+          `${stack.baseUrl}/api/agents?kind=worker&issueId=${issue}&limit=2${suffix}`);
+        assert.equal(res.status, 200);
+        return res.body;
+      };
+      const first = await page('I2');
+      assert.equal(first.total, 3);
+      assert.deepEqual(first.agents.map(a => [a.id, a.issueId]), [['multi', 'I1,I2'], ['review', 'I1,I2']]);
+      const last = await page('I2', '&cursor=' + encodeURIComponent(first.nextCursor));
+      assert.deepEqual(last.agents.map(a => [a.id, a.issueId]), [['legacy', 'I2']]);
+      assert.deepEqual((await page('I20')).agents.map(a => a.id), ['other']);
+      assert.equal((await page('I_')).total, 0);
+    } finally {
+      await stack.cleanup();
+    }
+  });
+
   it('scopes /api/agents spend aggregation without expanding root historical descendants and keeps terminal status pages cached across live telemetry ticks', async () => {
     resetLiveActorContextTelemetryMemoryForTests();
     const stack = await startGatewayStack({

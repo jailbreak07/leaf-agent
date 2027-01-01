@@ -8,10 +8,10 @@ import { extractRefs } from "@/core/markdown/ref-core.ts";
 import { isMacOsTauriDesktop } from "@/core/state/platform.ts";
 import { ContextualHint, markHintDone } from "@/ui/ContextualHint.tsx";
 import { CollaborationTrigger, summarizeCollaborationPresence } from "@/ui/primitives/index.ts";
-import { useViewportBelow } from "@/ui/view-memory.ts";
+import { useMinuteNow, useViewportBelow } from "@/ui/view-memory.ts";
 import { useOwnerRail } from "@/data/owner-rail.ts";
 import { syncEngine } from "@/data/sync-engine.ts";
-import { syncStore, useSyncSlice, type SyncStore } from "@/data/sync-store.ts";
+import { syncStore, useActors, useSyncSlice, type SyncStore } from "@/data/sync-store.ts";
 import { useConnectionNotice } from "@/data/connection-notice.ts";
 
 type MobileNavTab = Exclude<AppTab, "resources" | "conversations">;
@@ -44,9 +44,10 @@ export function OfflineBanner({ store = syncStore }: { store?: SyncStore }) {
 }
 
 export function WorkbenchCollaborationTrigger({ selectedIssueId, open, onClick, store }: { selectedIssueId: string | null; open: boolean; onClick: () => void; store: SyncStore }) {
-	const actors = useSyncSlice(s => s.getActors(), Object.is, store, store.subscribeActors);
+	const actors = useActors(store);
 	const stageActors = useMemo(() => selectStageCollaborators(actors, selectedIssueId), [actors, selectedIssueId]);
-	const summary = useMemo(() => summarizeCollaborationPresence(stageActors), [stageActors]);
+	const now = useMinuteNow();
+	const summary = summarizeCollaborationPresence(stageActors, selectedIssueId ? now : undefined);
 	const anchor = useRef<HTMLButtonElement>(null), running = !selectedIssueId && summary.presence === "running" && actors.some(a => a.kind === "worker" && a.status === "running");
 	const openDrawer = () => {
 		if (running) markHintDone("workers");

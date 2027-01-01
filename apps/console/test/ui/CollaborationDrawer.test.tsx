@@ -38,8 +38,8 @@ describe("CollaborationDrawer truthful workspace isolation copy", () => {
 		act(() => root.render(<CollaborationDrawer open selectedIssueId="I4807" actors={actors} onClose={() => {}} onStopActor={async () => {}} />));
 		expect(container.querySelector('input[type="checkbox"]')).toBeNull();
 		expect(container.querySelector('[data-collaborator-row="unrelated"]')).toBeNull();
-		expect(container.querySelector('[data-collaborator-row="idle"]')).toBeNull();
-		expect(container.querySelector('[data-collaborator-row="closed"]')).toBeNull();
+		expect(container.querySelector('[data-collaborator-row="idle"]')?.textContent).toContain("空闲");
+		expect(container.querySelector('[data-collaborator-row="closed"]')?.textContent).toContain("已结束");
 		expect(container.querySelector('[data-collaborator-row="error"]')?.textContent).toContain("失败");
 		expect(container.querySelector('[data-collaborator-row="held"]')?.textContent).toContain("已搁置");
 		expect(container.querySelector('[data-collaboration-basis-kind="shared-dir"]')).not.toBeNull();

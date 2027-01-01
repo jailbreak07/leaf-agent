@@ -145,7 +145,7 @@ it("keeps the collapsed trace in main and issue rows, retrying and sharing one c
 	const click = async (selector: string) => act(async () => view.container.querySelector<HTMLButtonElement>(selector)!.click());
 	try {
 		expect(view.container.querySelector("[data-turn-trace-summary]")?.textContent).toBe("已工作 5s · 1 步");
-		expect(view.container.querySelector("[data-message-trace]")?.getAttribute("href")).toContain("turn=turn-52");
+		expect(view.getByRole("link", { name: "看轨迹" }).getAttribute("href")).toContain("turn=turn-52");
 		expect(load).not.toHaveBeenCalled();
 		await click("[data-turn-trace-toggle]");
 		expect(view.container.textContent).toContain("加载失败");
@@ -159,7 +159,7 @@ it("keeps the collapsed trace in main and issue rows, retrying and sharing one c
 		view.rerender(<IssueRepliesSection store={store} issueId={issueId} replies={replies} liveActorId="root" liveTurn={null}
 			attachedTraces={attachHistoricalTurnTraces(replies, [])} activeArtifactTarget={null} onRefClick={vi.fn()} />);
 		expect(view.container.querySelector("[data-turn-trace-summary]")?.textContent).toBe("已工作 5s · 1 步");
-		expect(view.container.querySelector("a[href*='/traces?']")?.getAttribute("href")).toContain("turn=turn-52");
+		expect(view.container.querySelector("[data-turn-trace] a[href*='/traces?']")).toBeNull();
 		await click("[data-turn-trace-toggle]");
 		await click("[data-turn-trace-step-toggle]");
 		expect(view.container.querySelector("[data-turn-trace-output]")?.textContent).toBe("ok");

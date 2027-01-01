@@ -276,7 +276,6 @@ export const TurnTraceBlock = memo(function TurnTraceBlock({
 		{canExpand && presentation.phase === "running" && <ChevronRight className={`size-3.5 shrink-0 text-faint transition-transform ${expanded ? "rotate-90" : ""}`} aria-hidden="true" />}
 	</>;
 
-
 	return <div
 			data-touch-compact="" data-turn-trace={live ? "live" : "history"} data-turn-phase={presentation.phase} data-turn-trace-id={trace?.id} data-turn-trace-actor={actorId}
 			data-turn-trace-steps-count={presentation.stepCount} data-turn-trace-expanded={expanded && canExpand ? "true" : "false"} className={["turn-process", className].filter(Boolean).join(" ")}>

@@ -1,13 +1,13 @@
 import type { TurnTrace, TurnTraceStep } from "../core/state/live-turn.ts";
 import { computeSummary } from "../core/state/turn-trace-format.ts";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, type WireActor } from "../core/protocol/types.ts";
-import { scrubRootName } from "../core/state/actor-label.ts";
+import { actorMatchesIssue, scrubRootName } from "../core/state/actor-label.ts";
 import { subscribeByKey, asRecord, errorMessage, isAbortError, pickNumber, pickString } from "../core/state/utils.ts";
 import { apiFetch } from "./api.ts";
 import { coldCache, type ColdCache } from "./cold-cache.ts";
 import { normalizeActor } from "./sync-store-normalizers.ts";
-import { syncStore, useSyncSlice, type SyncStore } from "./sync-store.ts";
+import { syncStore, useActors, useSyncSlice, type SyncStore } from "./sync-store.ts";
 
 export type BranchEntry = { kind: "message"; id: string; at: number; from: string; text: string; mail?: "delegate" | "followup" | "report" } | { kind: "tool"; turnId?: string; id: string; at: number; summary: string; ok: boolean; stepsRef?: string };
 export function buildBranchToolTrace(steps: readonly { id: string; at: number; summary: string; ok: boolean }[], key: string, stepsRef?: string): TurnTrace {
@@ -99,7 +99,7 @@ const VALID_ACTOR_KIND = new Set(["root", "project", "worker", "command", "user"
 function normalizeRemoteActor(raw: unknown): WireActor | null {
 	const r = asRecord(raw), id = pickString(r?.id);
 	if (!id || !r) return null;
-	const k = pickString(r.kind), s = pickString(r.status)?.toLowerCase(), delegatedAt = pickNumber(r.delegatedAt, r.delegated_at), activeTurnStartedAt = pickNumber(r.activeTurnStartedAt, r.active_turn_started_at, (asRecord(r.liveness) as Record<string, unknown> | null)?.activeTurnStartedAt);
+	const k = pickString(r.kind), s = pickString(r.status)?.toLowerCase(), delegatedAt = pickNumber(r.delegatedAt, r.delegated_at, r.startedAt, r.started, r.createdAt, r.created_at), activeTurnStartedAt = pickNumber(r.activeTurnStartedAt, r.active_turn_started_at, (asRecord(r.liveness) as Record<string, unknown> | null)?.activeTurnStartedAt);
 	const statusLine = pickString(r.statusLine, r.status_line), holdReason = pickString(r.holdReason, r.hold_reason);
 	return normalizeActor({
 		id, name: pickString(r.name) ?? id, kind: (k && VALID_ACTOR_KIND.has(k) ? k : "worker") as WireActor["kind"],
@@ -162,4 +162,26 @@ export function useRemoteActors(url: string | null, depsKey: string | number = 0
 	const next = state.next;
 	const loadMore = url && state.settledUrl === url && next ? () => setPage({ url, depsKey, cursor: next }) : undefined;
 	return { ...state, retry, patchActorName, loadMore };
+}
+
+// Session bindings and historical timestamps can be absent from a live actor update.
+export function useCollaborationActors(store: SyncStore, issueId: string | null) {
+	const live = useActors(store);
+	const url = issueId ? `/api/agents?kind=worker&issueId=${encodeURIComponent(issueId)}&limit=1000` : "/api/agents?kind=worker&limit=24";
+	const { actors, settledUrl, loadMore } = useRemoteActors(url, `${live.length}:${issueId ?? ""}`, store);
+	useEffect(() => { if (issueId) loadMore?.(); }, [issueId, loadMore]);
+	return useMemo(() => {
+		const history = settledUrl === url ? actors : [];
+		if (!issueId) return mergeActorsWithHistory(live, history);
+		const workers = new Map(history.filter(a => a.kind === "worker" && actorMatchesIssue(a, issueId)).map(a => [a.id, a]));
+		for (const actor of live) {
+			if (actor.kind !== "worker") continue;
+			const remote = workers.get(actor.id);
+			if (remote || actorMatchesIssue(actor, issueId)) workers.set(actor.id, {
+				...actor, issueId, delegatedAt: actor.delegatedAt ?? remote?.delegatedAt,
+				activeTurnStartedAt: actor.activeTurnStartedAt ?? (actor.status === remote?.status ? remote.activeTurnStartedAt : undefined),
+			});
+		}
+		return [...workers.values()];
+	}, [live, actors, settledUrl, url, issueId]);
 }

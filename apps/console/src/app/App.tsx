@@ -304,7 +304,7 @@ const openArtifactInWorkbench = useCallback((issueId: string, path: string) => {
 }, [openIssue]);
 const renderIssueDetail = useCallback((ctx: WorkbenchPaneContext) => ctx.selectedIssueId ? <Lazy><IssueDetailPane
 issueId={ctx.selectedIssueId} backLabel={origin.originLabel} onClose={closeIssue} onOpenKanban={openKanban} onSelectIssue={openIssue} onStepIssue={stepIssue}
-issueOrder={origin.list ?? ctx.inboxOrder} replyAnchor={issueSearch?.issueId === ctx.selectedIssueId && issueSearch.replyAnchor ? { ...issueSearch.replyAnchor, nonce: issueSearch.nonce } : undefined} onOpenArtifacts={ctx.openArtifacts} collaborationSlot={ctx.isMobile ? ctx.collaborationTrigger : undefined}
+issueOrder={origin.list ?? ctx.inboxOrder} onOpenCollaboration={ctx.openCollaboration} replyAnchor={issueSearch?.issueId === ctx.selectedIssueId && issueSearch.replyAnchor ? { ...issueSearch.replyAnchor, nonce: issueSearch.nonce } : undefined} onOpenArtifacts={ctx.openArtifacts} collaborationSlot={ctx.isMobile ? ctx.collaborationTrigger : undefined}
 mobileMode={ctx.isMobile} mobileSegment={ctx.mobileSegment} onMobileSegmentChange={ctx.setMobileSegment} onMobileBack={origin.origin ? closeIssue : ctx.mobileBackToInbox} activeArtifactTarget={workbenchArtifactTarget(ctx)}
 headerTrailing={ctx.isMobile && !ctx.artifactsOpen ? ctx.chatReopenTrigger : undefined} /></Lazy> : null, [closeIssue, issueSearch, openIssue, openKanban, origin.list, origin.origin, origin.originLabel, stepIssue]);
 const renderArtifacts = useCallback((ctx: WorkbenchPaneContext) => {
@@ -341,7 +341,7 @@ const renderChat = useCallback((ctx: WorkbenchPaneContext) => (
 			else if (ctx.paneState.workspace) ctx.activateArtifactTab("issue");
 		}}
 		onMobileBack={ctx.selectedIssueId ? (origin.origin ? closeIssue : ctx.mobileBackToInbox) : undefined} onCollapseDock={ctx.onCollapseDock}
-		headerTrailing={ctx.isMobile || ctx.selectedIssueId && location.tab === "overview" || ctx.stageChat ? ctx.collaborationTrigger : null}
+		headerTrailing={ctx.isMobile || Boolean(ctx.selectedIssueId) || ctx.stageChat ? ctx.collaborationTrigger : null}
 		stageChat={ctx.stageChat && { ...ctx.stageChat, mainHeaderTrailing: <AutopilotControl>{ctx.collaborationTrigger}</AutopilotControl> }} onBack={() => setCompactPane("main")}
 		onOpenSettings={openSettings} onOpenDiscovery={canShowLocalDiscovery ? openDiscovery : undefined} onOpenSetup={chatSetup}
 		onRefClick={ctx.stageChat ? openStageRef : ctx.openRef}

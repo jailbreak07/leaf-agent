@@ -225,6 +225,53 @@ describe("App full wiring smoke tests", () => {
 		act(() => setTextareaValue(original, ""));
 	});
 
+	it("opens issue worker history before any reply and freezes completed durations across ticks", async () => {
+		const now = Date.now(), minute = 60_000, issueId = makeIssueDetail().id;
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+		const fallback = vi.mocked(fetch).getMockImplementation()!;
+		vi.mocked(fetch).mockImplementation(async (input, init) => {
+			const url = new URL(String(input), location.href);
+			if (url.pathname !== "/api/agents") return fallback(input, init);
+			if (url.searchParams.get("issueId") !== issueId || url.searchParams.get("kind") !== "worker") return Response.json({});
+			const common = { kind: "worker", issueId: `I2,${issueId}`, status: "exited", updated_at: now - 2880 * minute };
+			return Response.json(url.searchParams.has("cursor")
+				? { agents: [{ ...common, id: "review", startedAt: now - 2883 * minute }] }
+				: { agents: [{ ...common, id: "lead", started: now - 2884 * minute }], more: true, nextCursor: "2" });
+		});
+		const update = (id: string, status: WireActor["status"], extra: Partial<WireActor>) => {
+			const seq = syncStore.appliedSeq + 1;
+			const payload: WireActor = { id, name: id, kind: "worker", issueId, status, updatedAt: now, ...extra };
+			act(() => syncStore.applyAction({ seq, op: "upsert", entityType: "actor", entityId: id, payload }));
+		};
+		update("lead", "idle", { issueId: "I2", updatedAt: now - 2880 * minute });
+		update("other", "running", { issueId: issueId + "0" });
+		syncStore.setAuthState({ checked: true, authenticated: true });
+		act(() => root.render(<App />));
+		await flushLazy(() => !!container.querySelector("[data-chat-pane]"));
+		act(() => container.querySelector<HTMLButtonElement>(`[data-inbox-item="${issueId}"]`)!.click());
+		const summary = () => container.querySelector<HTMLButtonElement>("[data-issue-workers-summary]");
+		await flushLazy(() => summary()?.textContent === "已派过 2 个后台任务");
+		expect(summary()?.textContent).toBe("已派过 2 个后台任务");
+		expect(container.querySelector("[data-issue-detail-pane]")?.textContent).not.toContain("查 Context");
+		update("writer", "running", { issueId: `I2, ${issueId}`, delegatedAt: now - 90 * minute, activeTurnStartedAt: now - 14 * minute });
+		update("check", "waiting", { issueId: "I2", issueIds: ["I2", issueId], delegatedAt: now - minute });
+		expect(summary()?.textContent).toBe("2 个后台任务运行中 · 已耗时 14 分钟（共派 4 个）");
+		expect(container.querySelector("[data-collaboration-count]")?.textContent).toContain("14 分钟");
+		act(() => summary()!.click());
+		const runtime = (id: string) => container.querySelector(`[data-collaborator-row="${id}"] [data-collaborator-runtime]`)?.textContent;
+		await flushLazy(() => !!runtime("review"));
+		expect(container.querySelector("[data-collaboration-total]")?.textContent).toBe("本单共派发 4 个任务");
+		expect(runtime("writer")).toBe("运行中 · 已耗时 14 分钟");
+		expect(runtime("check")).toBe("待确认 · 已耗时 1 分钟");
+		expect(runtime("review")).toBe("耗时 3 分钟");
+		expect(runtime("lead")).toBe("耗时 4 分钟");
+		expect(container.querySelector('[data-collaborator-row="review"] [data-collaborator-issue]')?.textContent).toBe(issueId);
+		clock.mockReturnValue(now + 50 * minute);
+		act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+		expect(runtime("writer")).toBe("运行中 · 已耗时 1 小时 4 分钟");
+		expect(runtime("review")).toBe("耗时 3 分钟");
+	});
+
 	it("scopes issue counts and drawer to this issue, retaining live directory warnings", async () => {
 		syncStore.setAuthState({ checked: true, authenticated: true });
 		act(() => root.render(<App />));
@@ -243,6 +290,7 @@ describe("App full wiring smoke tests", () => {
 		expect(drawer.querySelector('input[type="checkbox"]')).toBeNull();
 		expect(drawer.getAttribute("aria-label")).toBe("本单后台进展");
 		expect(rows()).toEqual([]);
+		expect(container.querySelector("[data-issue-workers-summary]")).toBeNull();
 		const update = (id: string, status: WireActor["status"]) => {
 			const seq = syncStore.appliedSeq + 1;
 			const payload: WireActor = { id, name: id, kind: "worker", issueId: "I101", workDir: "/demo", status, updatedAt: seq };
@@ -250,14 +298,14 @@ describe("App full wiring smoke tests", () => {
 		};
 		for (const status of ["idle", "closed", "killed", "exited", "stopped"] as const) update(status, status);
 		update("current", "running");
-		expect(rows()).toEqual(["current"]);
+		expect(rows()).toEqual(["current", "stopped", "exited", "killed", "closed", "idle"]);
 		expect(drawer.textContent).not.toContain("共享目录");
 		expect(trigger.getAttribute("aria-label")).toContain("本单后台助手 · 1 路并行中");
 		update("second", "running");
 		expect(drawer.querySelector('[data-collaboration-basis-kind="shared-dir"]')).not.toBeNull();
 		update("second", "closed");
 		expect(drawer.querySelector('[data-collaboration-basis-kind="shared-dir"]')).toBeNull();
-		expect(rows()).toEqual(["current"]);
+		expect(rows()).toEqual(["current", "second", "stopped", "exited", "killed", "closed", "idle"]);
 		act(() => drawer.querySelector<HTMLButtonElement>('[aria-label="关闭后台助手"]')!.click());
 		act(() => container.querySelector<HTMLButtonElement>("[data-stage-fullscreen-toggle]")!.click());
 		expect(container.querySelector("[data-stage-controls] [data-collaboration-count]")?.textContent).toContain("1 路并行中");

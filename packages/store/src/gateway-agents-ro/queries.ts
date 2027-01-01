@@ -7,6 +7,7 @@ import {
   parseActorCursor,
 } from '../actor-queries.ts';
 import {
+  hasTable,
   hasTableColumn,
   sqlPlaceholders,
   withPinnedDbSchema,
@@ -115,7 +116,16 @@ export class AgentsReadOnlyQueries {
     }
     if (filter.kind) { where.push(`kind = ?`); params.push(filter.kind); }
     if (filter.project) { where.push(`project_id = ?`); params.push(filter.project); }
-    if (filter.issueId) { where.push(`issue_id = ?`); params.push(filter.issueId); }
+    if (filter.issueId) {
+      const bindings = [`instr(',' || replace(COALESCE(issue_id, ''), ' ', '') || ',', ',' || ? || ',') > 0`];
+      params.push(filter.issueId);
+      for (const table of ['actor_issues', 'actor_issue_sessions']) {
+        if (!hasTable(this.ctx.db, table)) continue;
+        bindings.push(`id IN (SELECT actor_id FROM ${table} WHERE issue_id = ?)`);
+        params.push(filter.issueId);
+      }
+      where.push(`(${bindings.join(' OR ')})`);
+    }
     if (filter.q && filter.q.trim()) {
       const pat = escapeLikePattern(filter.q.trim());
       where.push(`(id LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')`);
@@ -303,6 +313,11 @@ export class AgentsReadOnlyQueries {
         RoActorRow & { context_generation?: number; workspace_json?: string | null }
       >(filter, this.resolveEnrichedActorSelectCols());
       const agents = this.enrichAgentRows(slice);
+      // Preserve the primary issue while exposing the requested secondary binding.
+      if (filter.issueId) for (const agent of agents) {
+        const ids = (agent.issue_id ?? '').split(',').map((id) => id.trim()).filter(Boolean);
+        if (!ids.includes(filter.issueId)) agent.issueId = [...ids, filter.issueId].join(',');
+      }
       return { agents, ...page };
     });
   }

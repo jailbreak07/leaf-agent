@@ -8,7 +8,7 @@ import { Bookmark, Paperclip, RotateCcw } from "lucide-react";
 import { scanBareDeliverableProse } from "@/core/markdown/bare-deliverables.ts";
 import { classifyRefKind, REF_TOKEN_RE } from "@/core/markdown/ref-core.ts";
 import type { WireArtifactTab, WireIssueSummary } from "@/core/protocol/types.ts";
-import { displayActorName, isRootActor } from "@/core/state/actor-label.ts";
+import { actorMatchesIssue, displayActorName, isRootActor } from "@/core/state/actor-label.ts";
 import { injectComposerQuote } from "@/core/state/draft-injection.ts";
 import { makeQuoteExcerpt } from "@/core/state/draft-quote.ts";
 import { draftKeyForIssue } from "@/core/state/drafts.ts";
@@ -19,16 +19,18 @@ import {
   resolveResponsibleActorId, statusActionQueueKey, type ReplyAnchor,
 } from "@/core/state/issue-classify.ts";
 import { formatLocalTime, formatRelativeTime, formatShortMonthDayTime } from "@/core/state/relative-time.ts";
+import { summarizeCollaborationPresence } from "@/ui/primitives/CollaborationIcon.tsx";
 import { attachHistoricalTurnTraces, filterParsedTurnsByIssue, findLatestMessageTimestamps, parseLiveTurns, reconcileLiveTurns } from "@/core/state/turn-trace.ts";
 import { asRecord, cx, definedFields, errorMessage, extractStringList, isAbortError, isRawIssueFreshForSummary, positiveInt, readRawUpdatedAt } from "@/core/state/utils.ts";
 import { consumeRumIssueSwitch, recordRumUx } from "@/core/telemetry/rum.ts";
 import { getPendingHtmlDocPromise, resolveHtmlArtifactUrl, useArtifactMetaByTarget } from "@/data/artifact-html-cache.ts";
 import { coldCache, type ColdCache } from "@/data/cold-cache.ts";
+import { useCollaborationActors } from "@/data/branch-stream.ts";
 import type { IssueActionPayload } from "@/data/issue-approval.ts";
 import { isIssueNotFoundError, issueDetailCacheKey, issueDetailPath, prefetchIssueDetail, selectChatLiveState, useIssueStatus } from "@/data/issue-feeds.ts";
 import { isAssistantReply, isVisibleIssueDiscussionMessage, matchesReplyAnchor, mergeIssueMessages, useIssueReplies } from "@/data/issue-replies.ts";
 import { liveLane as defaultLiveLane, useActorLiveEvents, type LiveLaneStore } from "@/data/live-lane.ts";
-import { shallowEqual, syncStore, useActorsMap, useFlaggedIssueIds, useIssueById, useSyncSlice, useThreadMessages, useUnreadCutoverAt } from "@/data/sync-store.ts";
+import { shallowEqual, syncStore, type SyncStore, useActorsMap, useFlaggedIssueIds, useIssueById, useSyncSlice, useThreadMessages, useUnreadCutoverAt } from "@/data/sync-store.ts";
 import {
   useElementSelection, useMinuteNow, useScrollMemory, useUndoActionQueue,
 } from "@/ui/index.ts";
@@ -43,7 +45,7 @@ import { resolveIssueNeighbors, useIssueStepShortcuts } from "./IssueNavigator.t
 
 interface IssueDetailPaneProps extends Omit<IssueHeaderBarProps, "onDeleted" | "isModal" | "stateMeta" | "effectiveIssue" | "backLabel"> {
   variant?: "pane" | "modal"; backLabel?: string; onStepIssue?: (issueId: string) => void; issueOrder?: readonly string[];
-  onOpenArtifacts?: (tabs: readonly WireArtifactTab[]) => void; onOpenKanban?: () => void;
+  onOpenArtifacts?: (tabs: readonly WireArtifactTab[]) => void; onOpenKanban?: () => void; onOpenCollaboration?: () => void;
   onSelectArtifactTab?: (tab: WireArtifactTab, allTabs: readonly WireArtifactTab[]) => void; activeArtifactTarget?: string | null; onRefClick?: (refTarget: string) => void;
   showReplies?: boolean; renderReplyActions?: IssueRepliesSectionProps["renderReplyActions"]; highlightedReplyId?: string | null;
   replyAnchor?: (ReplyAnchor & { nonce: number }) | null; liveLane?: LiveLaneStore; cache?: ColdCache; className?: string;
@@ -62,9 +64,21 @@ function rawHasStoreMessage(raw: unknown, sig: string): boolean {
   });
 }
 
+function IssueWorkerSummary({ issueId, store, now, onClick }: { issueId: string; store: SyncStore; now: number; onClick: () => void }) {
+  const issueWorkers = useCollaborationActors(store, issueId);
+  const { runningCount, waitingCount, totalCount, elapsedLabel } = summarizeCollaborationPresence(issueWorkers, now);
+  if (!totalCount) return null;
+  const activeCount = runningCount + waitingCount;
+  const workerSummary = activeCount
+    ? `${activeCount} 个后台任务运行中${elapsedLabel ? ` · 已耗时 ${elapsedLabel}` : ""}${totalCount > activeCount ? `（共派 ${totalCount} 个）` : ""}`
+    : `已派过 ${totalCount} 个后台任务`;
+  return <button type="button" data-issue-workers-summary="" onClick={onClick}
+    className="inline-flex min-h-6 items-center rounded-pill bg-well px-2 text-[11.5px] text-muted transition-colors hover:bg-hover hover:text-ink">{workerSummary}</button>;
+}
+
 function IssueDetailContent({
   issueId, variant = "pane", backLabel = "总览", onSelectIssue, onStepIssue, issueOrder, onOpenArtifacts, onOpenKanban, onSelectArtifactTab, mobileMode = false,
-  activeArtifactTarget = null, onRefClick, onSubmitAction, onActionCommitted, showReplies, renderReplyActions, highlightedReplyId: highlightedReplyIdProp = null,
+  activeArtifactTarget = null, onRefClick, onOpenCollaboration, onSubmitAction, onActionCommitted, showReplies, renderReplyActions, highlightedReplyId: highlightedReplyIdProp = null,
   replyAnchor, store = syncStore, liveLane = defaultLiveLane, cache = coldCache, fetchImpl, className = "", ...headerProps
 }: IssueDetailPaneProps) {
   const effectiveShowReplies = showReplies ?? variant === "modal", summary = useIssueById(issueId, store), unreadCutoverAt = useUnreadCutoverAt(store);
@@ -210,10 +224,10 @@ function IssueDetailContent({
     (a, b) => shallowEqual(a.dependsOn, b.dependsOn) && shallowEqual(a.blocks, b.blocks) && shallowEqual(a.children, b.children), store, store.subscribeIssues);
   const relations = useMemo(() => {
     const assigneeId = detail?.assigneeId ?? summary?.assigneeId, assigneeActor = assigneeId ? actorsMap.get(assigneeId) : undefined;
-    let rootId: string | undefined, delegatedAt: number | null = assigneeActor && (assigneeActor.issueId ?? assigneeActor.issue_id) === issueId && typeof assigneeActor.delegatedAt === "number" && assigneeActor.delegatedAt > 0 ? assigneeActor.delegatedAt : null;
+    let rootId: string | undefined, delegatedAt: number | null = assigneeActor && actorMatchesIssue(assigneeActor, issueId) && typeof assigneeActor.delegatedAt === "number" && assigneeActor.delegatedAt > 0 ? assigneeActor.delegatedAt : null;
     for (const a of actorsMap.values()) {
       if (!rootId && isRootActor(a)) rootId = a.id;
-      if (!assigneeActor || delegatedAt === null) if ((a.issueId ?? a.issue_id) === issueId && typeof a.delegatedAt === "number" && a.delegatedAt > (delegatedAt ?? 0)) delegatedAt = a.delegatedAt;
+      if (!assigneeActor || delegatedAt === null) if (actorMatchesIssue(a, issueId) && typeof a.delegatedAt === "number" && a.delegatedAt > (delegatedAt ?? 0)) delegatedAt = a.delegatedAt;
     }
     const assigneeName = !assigneeId ? undefined : displayActorName(assigneeActor?.name ?? assigneeId, assigneeId);
     const liveActorId = resolveResponsibleActorId(detail ?? summary ?? null, actorsMap, rootId);
@@ -415,8 +429,8 @@ function IssueDetailContent({
               </div>
             </section> : (<>
           <header>
-            <div className="flex items-start justify-between gap-3"><div className="min-w-0">{fields ? <IssueTitle {...fields} /> :
-              <h1 data-issue-title="" className="issue-title text-ink">{loading ? "加载中…" : issueId}</h1>}</div></div>
+            {fields ? <IssueTitle {...fields} /> :
+              <h1 data-issue-title="" className="issue-title text-ink">{loading ? "加载中…" : issueId}</h1>}
             <div className="issue-meta flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12.5px] leading-[19px] text-muted">
               {effectiveIssue && <span data-issue-status-badge="" className="inline-flex items-center gap-1" title={stateMeta.title}><IssueStatusIcon state={stateMeta} />{stateMeta.label}</span>}
               {fields && <IssuePriority {...fields} />}
@@ -427,6 +441,7 @@ function IssueDetailContent({
               {effectiveIssue && <span data-issue-assignee="" className="truncate">负责人：{relations.assigneeName ?? "未指派"}</span>}
               {relations.delegatedAt && <span data-issue-delegated-at={relations.delegatedAt} title={`当前工单委派时间：${formatShortMonthDayTime(relations.delegatedAt, now)}`} className="num-tabular">委派于 {formatLocalTime(relations.delegatedAt, now)}</span>}
               {updatedAt > 0 && <span className="num-tabular">更新于 {formatRelativeTime(updatedAt, now)}</span>}
+              {onOpenCollaboration && <IssueWorkerSummary issueId={issueId} store={store} now={now} onClick={onOpenCollaboration} />}
               {isIssueFlagged(effectiveIssue) &&
                 <span data-issue-flagged-badge="" className="inline-flex items-center gap-1 text-warn-ink"><Bookmark className="size-3 fill-current" aria-hidden="true" /><span>已标记</span></span>}
             </div>

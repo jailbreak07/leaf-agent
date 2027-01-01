@@ -1,11 +1,11 @@
 import type { WireActor } from "@/core/protocol/types.ts";
-import { collaborationStatus, describeActorContext, extractWorkBasis, formatWorkBasisRef, isActiveActor, isRootActor, selectRecentCompletedCollaborators, selectStageCollaborators } from "@/core/state/actor-label.ts";
+import { actorMatchesIssue, collaborationStatus, describeActorContext, extractWorkBasis, formatWorkBasisRef, isActiveActor, isRootActor, selectRecentCompletedCollaborators, selectStageCollaborators } from "@/core/state/actor-label.ts";
 import { COLLABORATION_DRAWER_WIDTH } from "@/core/state/multipane-state.ts";
 import { formatLocalTime, formatRelativeTime, formatShortMonthDayTime } from "@/core/state/relative-time.ts";
 import { hasOpenNativeDialog, isImeComposing, listenWindow, pickString, toggleSetItem, trapTabFocus } from "@/core/state/utils.ts";
 import { Square, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { collaborationBadgeText, formatWorkerElapsed, summarizeCollaborationPresence } from "../primitives/CollaborationIcon.tsx";
+import { formatWorkerElapsed, summarizeCollaborationPresence } from "../primitives/CollaborationIcon.tsx";
 import { useBackdropDismiss, useRestoreFocus } from "../primitives/Dialog.tsx";
 import { useMinuteNow } from "../view-memory.ts";
 
@@ -82,12 +82,12 @@ export function CollaborationDrawer({ open, modal = true, title = "后台进展"
 	const rank = (s: string) => (s === "waiting" ? 0 : s === "running" ? 1 : 2);
 	const heading = selectedIssueId ? "本单后台进展" : title;
 	const scopedActors = selectedIssueId
-		? actors.filter((a) => a.kind === "worker" && (a.issueId ?? a.issue_id) === selectedIssueId)
+		? actors.filter((a) => a.kind === "worker" && actorMatchesIssue(a, selectedIssueId))
 		: selectStageCollaborators(actors, null);
 	const sorted = scopedActors.sort((a, b) => rank(a.status) - rank(b.status) || b.updatedAt - a.updatedAt);
 	const recentCompleted = selectedIssueId ? [] : selectRecentCompletedCollaborators(actors, null, now);
 	const active = sorted.filter((a) => isActiveActor(a) && !stoppedIds.has(a.id));
-	const badge = collaborationBadgeText(summarizeCollaborationPresence(active)), basis = summarizeCollaborationBasis(active);
+	const badge = summarizeCollaborationPresence(active).badge, basis = summarizeCollaborationBasis(active);
 	const openActor = (id: string) => { if (onSelectActor) { onSelectActor(id); onClose(); } };
 	const issuePill = (issueId: string, small = false) => onSelectIssue
 		? <button type="button" data-collaborator-issue={issueId} onClick={() => { onSelectIssue(issueId); onClose(); }} className={`rounded-[5px] border border-rule bg-well px-1.5 py-0.5 font-mono ${small ? "text-[10.5px]" : "text-[11px]"} text-ink-2 transition-colors hover:border-edge hover:text-ink`}>{issueId}</button>
@@ -118,9 +118,9 @@ export function CollaborationDrawer({ open, modal = true, title = "后台进展"
 					{sorted.length === 0 ? <p className={recentCompleted.length > 0 ? "pt-4 pb-2 text-caption text-muted" : "py-10 text-center text-meta text-muted"}>{recentCompleted.length > 0 ? "当前没有运行中的后台助手" : "当前没有活跃的后台助手。"}</p> :
 						<ul className="divide-y divide-rule">
 							{sorted.map((actor) => {
-								const rawIssueId = actor.issueId ?? actor.issue_id ?? null, rawIssueTitle = rawIssueId ? (issueTitles?.get(rawIssueId) ?? "") : "";
+								const rawIssueId = selectedIssueId ?? actor.issueId ?? actor.issue_id ?? null, rawIssueTitle = rawIssueId ? (issueTitles?.get(rawIssueId) ?? "") : "";
 								const effStatus = stoppedIds.has(actor.id) ? "stopped" : collaborationStatus(actor);
-								const ctx = describeActorContext({ ...actor, status: effStatus }, rawIssueId && rawIssueTitle ? { id: rawIssueId, title: rawIssueTitle } : null);
+								const ctx = describeActorContext({ ...actor, status: effStatus, issueId: rawIssueId }, rawIssueId && rawIssueTitle ? { id: rawIssueId, title: rawIssueTitle } : null);
 								const { issueId, issueTitle, modelLabel, title: primary, statusLabel, summary, branchLabel } = ctx;
 								const basisRef = formatWorkBasisRef(extractWorkBasis(actor));
 								const branchText = basisRef && branchLabel && !basisRef.includes(branchLabel) ? `${branchLabel} · 基于 ${basisRef}` : basisRef || branchLabel;
@@ -128,8 +128,10 @@ export function CollaborationDrawer({ open, modal = true, title = "后台进展"
 								const dot = STATUS_DOT[effStatus] ?? "bg-faint/50";
 								const canStop = Boolean(onStopActor) && (effStatus === "running" || effStatus === "waiting"), hasBgShell = Boolean(actor.meta?.backgroundTaskCount || actor.meta?.bgRunning);
 								const delegatedLabel = formatLocalTime(actor.delegatedAt, now);
-										const startedAt = actor.status === "running" || actor.status === "waiting" ? (actor.activeTurnStartedAt ?? actor.delegatedAt) : (actor.delegatedAt);
-										const elapsed = typeof startedAt === "number" && startedAt > 0 ? formatWorkerElapsed(Math.max(0, now - startedAt)) : null;
+								const activeRuntime = effStatus === "running" || effStatus === "waiting";
+								const start = activeRuntime ? actor.activeTurnStartedAt ?? actor.delegatedAt : actor.delegatedAt;
+								const end = activeRuntime ? now : actor.updatedAt;
+								const elapsed = start && start > 0 && (activeRuntime || end >= start) ? formatWorkerElapsed(end - start) : null;
 								return (
 									<li key={actor.id} data-collaborator-row={actor.id} className="py-3.5">
 										<div className="flex items-start justify-between gap-2">
@@ -152,7 +154,7 @@ export function CollaborationDrawer({ open, modal = true, title = "后台进展"
 											{workspacePill && <span data-collaborator-branch={workspacePill} className="max-w-[220px] truncate rounded-[5px] bg-well px-1.5 py-0.5 font-mono text-[11px] text-muted" title={workspacePill}>{workspacePill}</span>}
 											{delegatedLabel && <span data-collaborator-delegated-at={actor.delegatedAt!} title={`当前工单委派时间：${formatShortMonthDayTime(actor.delegatedAt!, now)}`}>委派于 {delegatedLabel}</span>}
 											{actor.updatedAt > 0 && <span>更新于 {formatRelativeTime(actor.updatedAt, now)}</span>}
-											{elapsed && <span data-collaborator-runtime="">{effStatus === "running" || effStatus === "waiting" ? `运行中 · 已耗时 ${elapsed}` : `已耗时 ${elapsed}`}</span>}
+											{elapsed && <span data-collaborator-runtime="">{activeRuntime ? `${effStatus === "waiting" ? "待确认" : "运行中"} · 已耗时 ${elapsed}` : `耗时 ${elapsed}`}</span>}
 											{hasBgShell && <span className="text-muted">· 后台仍在运行</span>}
 										</div>
 									</li>

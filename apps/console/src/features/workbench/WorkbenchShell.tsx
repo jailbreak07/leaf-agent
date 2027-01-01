@@ -53,7 +53,7 @@ export interface WorkbenchPaneContext {
 	pendingVisit?: PendingVisit; isMobile: boolean; mobileSegment: "detail" | "chat"; setMobileSegment: (segment: "detail" | "chat") => void; mobileBackToInbox: () => void;
 	onCollapseDock?: () => void;
 	stageChat?: { nav: "board" | "artifacts"; resumeMain: boolean; setResumeMain: (main: boolean) => void };
-	collaborationTrigger: ReactNode; chatReopenTrigger: ReactNode;
+	collaborationTrigger: ReactNode; openCollaboration: () => void; chatReopenTrigger: ReactNode;
 	inboxOrder: readonly string[]; selectIssue: (issueId: string | null, list?: readonly string[]) => void;
 	openArtifactTab: (tab: WireArtifactTab) => void; openArtifacts: (tabs: readonly WireArtifactTab[]) => void; openRef: (refTarget: string) => void;
 	activateArtifactTab: (tabId: string) => void; closeArtifactTab: (tabId: string) => void;
@@ -532,7 +532,7 @@ export function WorkbenchShell({
 		pendingVisit: pendingVisit?.item.id === selectedIssueId ? pendingVisit : undefined, isMobile: phone, mobileSegment, setMobileSegment, mobileBackToInbox,
 		onCollapseDock: isChatOverlay ? collapseChatOverlay : (!phone && !isStandaloneMainDesktop ? collapseDesktopChat : undefined),
 		stageChat: stageChatNav ? { nav: stageChatNav, resumeMain: resumeStageMain, setResumeMain: setResumeStageMain } : undefined,
-		collaborationTrigger, chatReopenTrigger,
+		collaborationTrigger, openCollaboration, chatReopenTrigger,
 		inboxOrder, selectIssue, openArtifactTab, openArtifacts, openRef, activateArtifactTab, closeArtifactTab, closeAllArtifacts, toggleDominantMode, returnToIssue, toggleRailPin,
 		mainHistoryResetSeq, onMainHistoryChange: setChatHistoryOpen,
 	};
