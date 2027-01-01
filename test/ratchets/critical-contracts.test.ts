@@ -371,8 +371,33 @@ describe('Ratchet: Critical Contracts Manifest & Semantic Invariants', () => {
       /references\/artifacts\.md/,
       'skills/issue/SKILL.md must point to references/artifacts.md via relative path',
     );
+    assert.doesNotMatch(
+      issueDoc,
+      /prefer\s+`?\.html`?\s+by default|Prefer self-contained HTML when layout or interaction helps/i,
+      'skills/issue/SKILL.md must not induce HTML-by-default deliverables',
+    );
+    assert.doesNotMatch(
+      issueDoc,
+      /!\[\[deliverables\/<issueId>\/(?:scout-cache-crossover|release-checklist)\.html/,
+      'skills/issue/SKILL.md must not use trivial 3-bullet or checklist HTML cards as Good examples',
+    );
+    assert.match(
+      issueDoc,
+      /zero `deliverables\/` file[\s\S]*Never build `\.html` for[\s\S]*draft-choice buttons[\s\S]*outline[\s\S]*bug-fix reports[\s\S]*HTML reader shell[\s\S]*fake\/toy interactive controls/i,
+      'skills/issue/SKILL.md must enforce plain-prose zero-attachment default and the 5-case .html ban',
+    );
 
-    // 1. Audience focus & anti-leak boundary
+    // 1. Audience focus, 4 plain-language HTML guardrails & anti-leak boundary
+    assert.doesNotMatch(
+      doc,
+      /Prefer self-contained HTML when layout or interaction helps/i,
+      'skills/issue/references/artifacts.md must replace soft HTML preference with strict admission gate',
+    );
+    assert.match(
+      doc,
+      /Full-width complete sentences over narrow-cell fragmentation[\s\S]*Name real domain concepts directly[\s\S]*`Session`, `Worker`, `Compact`[\s\S]*Zero defensive disclaimer fine print[\s\S]*Zero fake toy controls or paragraph-long choice buttons/,
+      'skills/issue/references/artifacts.md must lock all four plain-language HTML guardrails',
+    );
     assert.match(
       doc,
       /internal agent identities/i,
@@ -661,6 +686,10 @@ describe('Ratchet: Critical Contracts Manifest & Semantic Invariants', () => {
     ] as const) {
       assert.match(tpl, /adaptive batch: 2-16 msgs\/2-25m, 8\/15m prior; early wave-end/i, `${name} must describe adaptive soon batching`);
       assert.doesNotMatch(tpl, /8 messages or (?:within )?30m|keeps 30m batching/i, `${name} must not hardcode 30m soon batching`);
+      assert.doesNotMatch(tpl, /prefer\s+`?\.html`?\s+by default|preferring\s+`?\.html`?/i, `${name} must not default deliverables to .html`);
+      assert.match(tpl, /UI\/web\/visual prototypes or heavy interactive data views/, `${name} must gate .html strictly on UI/web/visual prototypes or heavy interactive data views`);
     }
+    assert.match(rootTpl, /Default to plain prose[\s\S]{0,120}zero attachment/i, 'root-system-prompt.md must default to plain prose with zero attachment');
+    assert.match(workerTpl, /Default to plain-language text reports with zero deliverable file/i, 'worker-system-prompt.md must default to plain-language text reports with zero deliverable file');
   });
 });

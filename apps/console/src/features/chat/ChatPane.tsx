@@ -83,7 +83,7 @@ function shouldShowChannelWelcome(channels: readonly WelcomeChannel[] | undefine
 }
 const starters = [
 	[ListChecks, "盘点本机在做的项目", "帮我扫一眼这台电脑上最近用 Claude Code 或 Codex 跑过的项目，理一份未收尾事项清单。"],
-	[FileChartColumn, "生成可交互方案对比稿", "帮我做一份单页 HTML 交互对比报告：对比本地优先桌面应用在 SQLite、DuckDB 与 PGlite 之间的真实取舍，给出推荐结论供我点选拍板。"],
+	[FileChartColumn, "拆解技术选型真实取舍", "对比本地优先桌面应用在 SQLite、DuckDB 与 PGlite 之间的真实读写边界与迁移成本，直接给出推荐默认方案。"],
 	[GitBranch, "多路并行深挖技术问题", "分派两路独立视角帮我拆解长周期 Agent 上下文压缩最容易丢信息的三个环节，并附上可验证的小实验设计。"],
 ] as const;
 export function ChatPane({

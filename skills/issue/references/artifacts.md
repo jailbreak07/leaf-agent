@@ -1,15 +1,24 @@
 # Writing an issue deliverable
 
-Start with the reader and the place they will use the result. A file may be read in a resizable pane, opened in a separate tab, printed or passed on. Preserve the requested audience, content, template and medium. Put the information needed for that use in the file. Keep unrelated work history, private context, internal agent identities and unrequested engineering counters out of it.
+Start with the reader and the place they will use the result. Most issue updates, trade-off decisions and bug reports need no deliverable file at all — write a file only when standalone presentation or interaction adds real value beyond issue prose (see `../SKILL.md` §4). A file may be read in a resizable pane, opened in a separate tab, printed or passed on. Preserve the requested audience, content, template and medium. Put the information needed for that use in the file. Keep unrelated work history, private context, internal agent identities and unrequested engineering counters out of it.
 
-Read **Delivery** for every file. For HTML, read **What changes on screen** and **Resources**. Use the later sections only for features you need.
+Read **Delivery** for every file. For HTML, also read **Plain-language guardrails for HTML**, **What changes on screen** and **Resources**. Use the later sections only for features you need.
 
 ## Delivery
 
 - Follow `../SKILL.md` for issue ownership, replies and approvals. Write under the injected `Deliverables dir` for the issue (`<persistentWorkDir>/deliverables/<issueId>/<slug>.html` or `.md`), never in `/tmp`, a repository or a worktree. Workers without a writable deliverables directory return the content to `parent`. For shared, parent-owned, Owner-exposed or pending-decision issues, report the result and persistent path to `parent` and leave the issue to its owner.
-- Prefer self-contained HTML when layout or interaction helps. Markdown works well for linear text or a literal document. Give HTML a descriptive `<title>` near the start of `<head>` and a viewport meta tag. Start Markdown with `# Title`. Gateway title discovery looks within the first 16 KiB of HTML or 8 KiB of Markdown. An explicit card label can differ.
+- Reserve self-contained `.html` strictly for **(1) UI, web or visual prototypes** that must be inspected as rendered pages, or **(2) heavy interactive data views** prose cannot carry (`>= 15`-sample raw-record drill-downs, live threshold sliders or calculators, multi-lens switchable ledgers). Use Markdown (`.md`) for linear long-form text, audit ledgers or literal documents — never wrap `.md` in a custom HTML reader shell or build `.html` merely to host decision buttons. Give HTML a descriptive `<title>` near the start of `<head>` and a viewport meta tag. Start Markdown with `# Title`. Gateway title discovery looks within the first 16 KiB of HTML or 8 KiB of Markdown. An explicit card label can differ.
 - In an authorized issue overview or reply, embed once on a line of its own using `![[deliverables/<issueId>/<slug>.html|Readable title]]` or `![[deliverables/<issueId>/<slug>.md]]`. The reader clicks the card to open it. Use `[[Ixxxx]]` for an inline issue link. Give the takeaway in the thread and keep existing cards on edits.
 - Console renders Markdown in its own reading view. Gateway can also convert it to a styled GFM page, escaping raw HTML and filtering link targets. Do not rely on inline HTML, scripts, custom CSS or identical Markdown extensions across readers. The Markdown page preview limit is 2 MiB.
+
+## Plain-language guardrails for HTML
+
+Whenever `.html` is genuinely warranted, keep prose as clear and natural as a direct conversation:
+
+1. **Full-width complete sentences over narrow-cell fragmentation.** Explain causal reasoning, mechanisms and trade-offs in full-width natural paragraphs. Never chop sentences into subjectless telegraphic fragments, PPT-style parallel slogans or forced `<br>` couplets just to fit narrow split columns, multi-column card grids or tiny KPI boxes. If a narrow track squeezes prose into shorthand, switch to a single full-width reading column instead of mutilating the sentence structure.
+2. **Name real domain concepts directly.** Omit meaningless internal runtime IDs (`agent1`, `del-*`), but call technical and product concepts by their real names (`Session`, `Worker`, `Compact`, `Worktree`, `<world>`). Never invent coy anthropomorphic metaphors ("three newcomers", "six predecessors", "default responder", "switched windows") that force readers to decode riddles back into system terms.
+3. **Zero defensive disclaimer fine print.** Never pad section footers with throat-clearing caveats or CYA grey footnotes ("high and low are relative estimates", "cannot extrapolate cost from this count", "scenario range rather than a statistical confidence interval"). State real measurement boundaries or denominators once inside the main sentence where the figure appears, or cut them.
+4. **Zero fake toy controls or paragraph-long choice buttons.** Never insert "demo-only / local preview" mock controls just to simulate interactivity, and never create HTML solely to carry `data-leaf-choice` buttons (routine decisions state a recommended default in plain issue prose). Add `data-leaf-choice` buttons only on genuine visual prototypes or variant selection benches, keeping button labels short and scannable rather than tongue-twister paragraphs.
 
 ## What changes on screen
 
@@ -41,9 +50,9 @@ Read **Delivery** for every file. For HTML, read **What changes on screen** and 
 
 Choose layout, type, color, chart and control by what the reader needs to understand or do. For a Console look, start with `--sheet`, `--well`, `--ink`, `--ink-2`, `--muted`, `--rule`, `--accent` and `--font-ui`. Pair `--accent-ink` with solid `--accent`. Check contrast separately on `--accent-surface`. Status colors, `.leaf-metrics`, `.leaf-metric` and `.leaf-svg-*` helpers are available. Custom styling is fine.
 
-- For host-managed draft choices, a button such as `<button type="button" data-leaf-choice="pilot" data-leaf-draft="Start a pilot" aria-pressed="false">Pilot</button>` gets click, keyboard and selection handling. Put alternatives inside a `data-leaf-group="scope"` container for mutual exclusion. Omit the group for independent toggles. Avoid a second handler writing the same choice. A local pressed appearance alone does not prove a draft changed.
+- When a visual prototype or variant comparison bench genuinely benefits from host-managed draft choices, a concise button such as `<button type="button" data-leaf-choice="pilot" data-leaf-draft="Start a pilot" aria-pressed="false">Pilot</button>` gets click, keyboard and selection handling. Put alternatives inside a `data-leaf-group="scope"` container for mutual exclusion. Omit the group for independent toggles. Avoid a second handler writing the same choice. A local pressed appearance alone does not prove a draft changed.
 - For tabs, use `data-leaf-tabs` around buttons with `data-tab` values matching panel IDs. The bridge manages keyboard behavior, selection and hidden panels. These enhancements need the runtime. Keep essential information available in other intended entry points.
-- The outer composer owns actual replies. Only add choices that help. A page can have its own working inputs. Never simulate submission, approval or a second issue composer. Drafts can already contain user edits. The reader reviews and sends.
+- The outer composer owns actual replies. Routine decisions belong in plain issue prose with a recommended default, not in HTML buttons — only add `data-leaf-choice` controls where visual side-by-side picking genuinely helps, and keep labels brief. A page can have its own working inputs, but never include non-functional mock widgets. Never simulate submission, approval or a second issue composer. Drafts can already contain user edits. The reader reviews and sends.
 
 ## Optional JavaScript bridge
 

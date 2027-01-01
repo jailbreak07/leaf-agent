@@ -23,18 +23,19 @@
     },
     {
       "path": "skills/issue/SKILL.md",
-      "why": "Human-facing issue, report, and close-summary writing contract enforcing BLUF plain-language clarity, multi-lens calibrated examples, Living Overview, HTML-first deliverables, and role boundaries.",
+      "why": "Human-facing issue, report, and close-summary writing contract enforcing BLUF plain-language clarity, plain-prose zero-attachment default, strict .html admission gate, multi-lens calibrated examples, Living Overview, and role boundaries.",
       "requiredInvariants": [
-        "BLUF plain-language clarity (<= 600 tokens by default, <= 1,000 tokens ceiling, <= 3 focused questions), multi-lens calibrated Bad -> Good examples, narrow-pane compact tables, brief prior-directive citations, and zero effort brags, internal IDs, or unrequested hashes in Owner prose",
-        "Reference ([[Ixxxx]]) vs. Embed (![[deliverables/<issueId>/<slug>.html|Title]]) distinction and HTML-over-Markdown default",
+        "BLUF plain-language clarity (<= 600 tokens by default, <= 1,000 tokens ceiling, <= 3 focused questions), multi-lens calibrated Bad -> Good examples, narrow-pane compact tables, brief prior-directive citations, direct domain terminology over coy metaphors, and zero effort brags, internal IDs, defensive fine print, or unrequested hashes in Owner prose",
+        "Plain-prose zero-attachment default, explicit 5-case .html ban (routine decisions/buttons, outlines, bug reports, .md reader shells, fake controls), strict 2-case .html admission (UI/visual prototypes or heavy interactive data views), and Reference ([[Ixxxx]]) vs. Embed (![[deliverables/<issueId>/<slug>.html|Title]]) distinction",
         "Explicit ctx issue say --to user --needs-reply decision contract (never create/set/post), internal-only --defer-until / issue.revisit vs ctx post --when self-timer rule, role boundaries (AI never passes --reason answered), and pointer to references/artifacts.md"
       ]
     },
     {
       "path": "skills/issue/references/artifacts.md",
-      "why": "Deliverable runtime and bridge contract disclosing real host injection, 5 stripped markers, theme/CSP/sandbox behavior, native choice/tab attributes, and all 11 window.leafBridge methods without rigid visual handcuffs.",
+      "why": "Deliverable runtime, plain-language HTML guardrails, and bridge contract disclosing real host injection, 5 stripped markers, theme/CSP/sandbox behavior, native choice/tab attributes, and all 11 window.leafBridge methods.",
       "requiredInvariants": [
         "Audience-first delivery keeping unrelated work history, private context, internal agent identities, and unrequested engineering counters out",
+        "Four plain-language HTML guardrails: full-width complete sentences over narrow-cell fragmentation, direct domain concepts over anthropomorphic metaphors, zero defensive disclaimer fine print, and zero fake toy controls or paragraph-long choice buttons",
         "Issue-bound persistent Deliverables dir (<persistentWorkDir>/deliverables/<issueId>/<slug>.html or .md, never /tmp, a repository or a worktree) and Worker handoff boundary on shared/Owner-exposed issues",
         "Accurate host injection disclosure (5 reserved markers, theme tokens in the leaf-base CSS layer, inherited text colors and direct control defaults, opt-in leaf-table-scroll, opaque-origin sandbox/CSP, offline Chart.js) plus native data-leaf-choice/data-leaf-tabs and all 11 window.leafBridge methods"
       ]

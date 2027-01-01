@@ -480,7 +480,7 @@ export async function buildPromptAndAttachments(input: {
       ? formatWorkspaceTruncationNotice(effectiveWorkspaceTruncation)
       : undefined;
   const deliverablesNote = deliverablesDir && manifest?.deliverables
-    ? `[Deliverables dir: ${deliverablesDir} — write issue deliverables here (outside the code workspace) and cite them as deliverables/${manifest.deliverables.issueId}/<filename>]`
+    ? `[Deliverables dir: ${deliverablesDir} — if a standalone deliverable file is requested, write it here (outside the code workspace) and cite deliverables/${manifest.deliverables.issueId}/<filename>]`
     : undefined;
   const prompt = [
     manifest?.systemPrompt?.trim(),

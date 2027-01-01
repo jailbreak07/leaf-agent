@@ -160,7 +160,7 @@ export const BUILTIN_FALLBACK_SKILLS: readonly DiscoveredSkill[] = [
   {
     name: 'issue',
     description:
-      'Write, update, or close Leaf issues (`ctx issue`) and build `.html`/`.md` deliverables under `deliverables/<issueId>/`. Use whenever synthesizing R&D, algorithm, infra, or product findings into an issue readout, asking an Owner decision (`--needs-reply`), refreshing a drifted overview (`body`), deferring or filing problems, or creating/editing any deliverable report or decision page — even without explicit "issue" wording. Skip for ephemeral chat replies, standing memory pins, repo code/docs edits, `settings`, or `compact`.',
+      'Write, update, or close Leaf issues (`ctx issue`) in plain language — most readouts and `--needs-reply` decisions close in prose with zero `deliverables/` file. Use for issue updates, Owner decisions, refreshing a drifted `body`, deferring/filing problems, or building a genuine standalone deliverable (`deliverables/<issueId>/`). Skip for chat replies, memory pins, repo edits, `settings`, or `compact`.',
     location: path.join(DEFAULT_BUNDLED_SKILLS_DIR, 'issue', 'SKILL.md'),
   },
   {
@@ -615,7 +615,7 @@ function renderSystemPrompt(
     `- Model: ${model}`,
     ...(actor.workDir ? [`- Working directory: ${actor.workDir}`] : []),
     ...(persistent === null ? ['- Managed report directory unavailable. Never write reports into the project repo.'] : []),
-    ...(persistent ? [`- Deliverables dir: ${path.join(persistent, 'deliverables', '<Ixxxx>')} (use this absolute path for reports, never ./deliverables in the project repo)`] : []),
+    ...(persistent ? [`- Deliverables dir: ${path.join(persistent, 'deliverables', '<Ixxxx>')} (use only for standalone files, never ./deliverables in the project repo)`] : []),
     ...(resolvedWorkerScope ? [`- Write scope: ${resolvedWorkerScope}`] : []),
     ...workerDeliverablesLines,
     ...(topology.parent
