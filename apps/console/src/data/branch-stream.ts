@@ -99,7 +99,7 @@ const VALID_ACTOR_KIND = new Set(["root", "project", "worker", "command", "user"
 function normalizeRemoteActor(raw: unknown): WireActor | null {
 	const r = asRecord(raw), id = pickString(r?.id);
 	if (!id || !r) return null;
-	const k = pickString(r.kind), s = pickString(r.status)?.toLowerCase(), delegatedAt = pickNumber(r.delegatedAt, r.delegated_at);
+	const k = pickString(r.kind), s = pickString(r.status)?.toLowerCase(), delegatedAt = pickNumber(r.delegatedAt, r.delegated_at), activeTurnStartedAt = pickNumber(r.activeTurnStartedAt, r.active_turn_started_at, (asRecord(r.liveness) as Record<string, unknown> | null)?.activeTurnStartedAt);
 	const statusLine = pickString(r.statusLine, r.status_line), holdReason = pickString(r.holdReason, r.hold_reason);
 	return normalizeActor({
 		id, name: pickString(r.name) ?? id, kind: (k && VALID_ACTOR_KIND.has(k) ? k : "worker") as WireActor["kind"],
@@ -107,7 +107,7 @@ function normalizeRemoteActor(raw: unknown): WireActor | null {
 		parentId: pickString(r.parentId, r.parent_id) ?? null, projectId: pickString(r.projectId, r.project_id) ?? null,
 		issueId: pickString(r.issueId, r.issue_id) ?? null, model: pickString(r.model) ?? null, workDir: pickString(r.workDir, r.work_dir) ?? null,
 		updatedAt: pickNumber(r.updatedAt, r.updated_at, r.since) ?? 0,
-		...(delegatedAt !== undefined ? { delegatedAt } : {}), ...(statusLine ? { statusLine } : {}), ...(holdReason ? { holdReason } : {}),
+		...(delegatedAt !== undefined ? { delegatedAt } : {}), ...(activeTurnStartedAt !== undefined ? { activeTurnStartedAt } : {}), ...(statusLine ? { statusLine } : {}), ...(holdReason ? { holdReason } : {}),
 	});
 }
 export function mergeActorsWithHistory(live: readonly WireActor[], history: readonly WireActor[]): WireActor[] {

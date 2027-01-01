@@ -115,6 +115,7 @@ export class AgentsReadOnlyQueries {
     }
     if (filter.kind) { where.push(`kind = ?`); params.push(filter.kind); }
     if (filter.project) { where.push(`project_id = ?`); params.push(filter.project); }
+    if (filter.issueId) { where.push(`issue_id = ?`); params.push(filter.issueId); }
     if (filter.q && filter.q.trim()) {
       const pat = escapeLikePattern(filter.q.trim());
       where.push(`(id LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')`);
@@ -248,7 +249,8 @@ export class AgentsReadOnlyQueries {
         ended: Number(kidsStats?.ended ?? 0),
         n,
         seq,
-        ...(obs ? { liveness: obs.liveness, context: obs.context } : {}),
+        ...(obs ? { liveness: obs.liveness, context: obs.context, activeTurnStartedAt: obs.liveness.activeTurnStartedAt ?? null } : {}),
+        startedAt: started,
       };
     });
   }

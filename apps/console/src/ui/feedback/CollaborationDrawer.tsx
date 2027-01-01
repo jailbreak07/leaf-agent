@@ -5,7 +5,7 @@ import { formatLocalTime, formatRelativeTime, formatShortMonthDayTime } from "@/
 import { hasOpenNativeDialog, isImeComposing, listenWindow, pickString, toggleSetItem, trapTabFocus } from "@/core/state/utils.ts";
 import { Square, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { collaborationBadgeText, summarizeCollaborationPresence } from "../primitives/CollaborationIcon.tsx";
+import { collaborationBadgeText, formatWorkerElapsed, summarizeCollaborationPresence } from "../primitives/CollaborationIcon.tsx";
 import { useBackdropDismiss, useRestoreFocus } from "../primitives/Dialog.tsx";
 import { useMinuteNow } from "../view-memory.ts";
 
@@ -81,8 +81,11 @@ export function CollaborationDrawer({ open, modal = true, title = "后台进展"
 	if (!open) return null;
 	const rank = (s: string) => (s === "waiting" ? 0 : s === "running" ? 1 : 2);
 	const heading = selectedIssueId ? "本单后台进展" : title;
-	const sorted = selectStageCollaborators(actors, selectedIssueId ?? null).sort((a, b) => rank(a.status) - rank(b.status) || b.updatedAt - a.updatedAt);
-	const recentCompleted = selectRecentCompletedCollaborators(actors, selectedIssueId ?? null, now);
+	const scopedActors = selectedIssueId
+		? actors.filter((a) => a.kind === "worker" && (a.issueId ?? a.issue_id) === selectedIssueId)
+		: selectStageCollaborators(actors, null);
+	const sorted = scopedActors.sort((a, b) => rank(a.status) - rank(b.status) || b.updatedAt - a.updatedAt);
+	const recentCompleted = selectedIssueId ? [] : selectRecentCompletedCollaborators(actors, null, now);
 	const active = sorted.filter((a) => isActiveActor(a) && !stoppedIds.has(a.id));
 	const badge = collaborationBadgeText(summarizeCollaborationPresence(active)), basis = summarizeCollaborationBasis(active);
 	const openActor = (id: string) => { if (onSelectActor) { onSelectActor(id); onClose(); } };
@@ -103,7 +106,7 @@ export function CollaborationDrawer({ open, modal = true, title = "后台进展"
 			<aside ref={drawerRef} tabIndex={-1} role="dialog" aria-modal={modal} aria-label={heading} data-collaboration-drawer="" style={{ width: COLLABORATION_DRAWER_WIDTH }} className="flex h-full max-w-full flex-col border-l border-rule bg-sheet text-ink shadow-float outline-none">
 				<header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-rule px-5">
 					<div className="flex min-w-0 items-center gap-2">
-						<h2 className="truncate text-[14px] font-semibold text-ink">{heading}</h2>
+						<div className="min-w-0"><h2 className="truncate text-[14px] font-semibold text-ink">{heading}</h2>{selectedIssueId && <p data-collaboration-total="" className="text-[11px] text-muted">本单共派发 {scopedActors.length} 个任务</p>}</div>
 						{badge && <span className="shrink-0 rounded-pill border border-card-edge bg-well px-2 py-0.5 text-[11.5px] font-medium text-ink-2 num-tabular">{badge}</span>}
 					</div>
 					<button ref={closeBtnRef} type="button" aria-label="关闭后台助手" onClick={onClose} className="inline-flex size-9 items-center justify-center rounded-[9px] text-muted transition-colors hover:bg-hover hover:text-ink max-md:size-11"><X className="size-4" aria-hidden="true" /></button>
@@ -125,6 +128,8 @@ export function CollaborationDrawer({ open, modal = true, title = "后台进展"
 								const dot = STATUS_DOT[effStatus] ?? "bg-faint/50";
 								const canStop = Boolean(onStopActor) && (effStatus === "running" || effStatus === "waiting"), hasBgShell = Boolean(actor.meta?.backgroundTaskCount || actor.meta?.bgRunning);
 								const delegatedLabel = formatLocalTime(actor.delegatedAt, now);
+										const startedAt = actor.status === "running" || actor.status === "waiting" ? (actor.activeTurnStartedAt ?? actor.delegatedAt) : (actor.delegatedAt);
+										const elapsed = typeof startedAt === "number" && startedAt > 0 ? formatWorkerElapsed(Math.max(0, now - startedAt)) : null;
 								return (
 									<li key={actor.id} data-collaborator-row={actor.id} className="py-3.5">
 										<div className="flex items-start justify-between gap-2">
@@ -147,6 +152,7 @@ export function CollaborationDrawer({ open, modal = true, title = "后台进展"
 											{workspacePill && <span data-collaborator-branch={workspacePill} className="max-w-[220px] truncate rounded-[5px] bg-well px-1.5 py-0.5 font-mono text-[11px] text-muted" title={workspacePill}>{workspacePill}</span>}
 											{delegatedLabel && <span data-collaborator-delegated-at={actor.delegatedAt!} title={`当前工单委派时间：${formatShortMonthDayTime(actor.delegatedAt!, now)}`}>委派于 {delegatedLabel}</span>}
 											{actor.updatedAt > 0 && <span>更新于 {formatRelativeTime(actor.updatedAt, now)}</span>}
+											{elapsed && <span data-collaborator-runtime="">{effStatus === "running" || effStatus === "waiting" ? `运行中 · 已耗时 ${elapsed}` : `已耗时 ${elapsed}`}</span>}
 											{hasBgShell && <span className="text-muted">· 后台仍在运行</span>}
 										</div>
 									</li>

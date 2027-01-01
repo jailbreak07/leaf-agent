@@ -311,7 +311,7 @@ export const MessageRow = memo(function MessageRow({
 			<MessageActionButtons store={store} message={message} authorLabel={author} onQuote={onQuoteMessage} selectedSnippet={selectedSnippet} onQuoteSnippet={makeSnippetQuoter(author)} trace={effectiveTrace} actorId={liveState?.actorId ?? traceActorId ?? message.senderId ?? undefined} />
 		</header>}
 		{(showTrace || !isTraceOnlyMode) && <div ref={bodyRef} onMouseUp={syncSelection} onKeyUp={syncSelection} className={cx("w-full min-w-0", isLiveMode ? "space-y-1.5" : "flex flex-col items-start gap-1")}>
-			{showTrace && <TurnTraceBlock live={isLiveMode} trace={effectiveTrace} actorId={liveState?.actorId ?? traceActorId} actorName={liveState?.actorName} showTraceLink={!message}
+			{showTrace && <TurnTraceBlock live={isLiveMode} trace={effectiveTrace} actorId={liveState?.actorId ?? traceActorId} actorName={liveState?.actorName}
 				loadSteps={turnStepsLoader(effectiveTrace, store.dbEpoch)}
 				statusLine={liveState?.statusLine} fallbackTs={liveState?.fallbackTs} hasAnswer={message ? Boolean(message.text.trim()) : Boolean(liveState?.streamedTokens.trim())}
 				rowKey={rowKey ?? effectiveTrace?.turnId ?? effectiveTrace?.id} open={traceOpen} onToggle={onToggleTrace ? handleToggleTrace : undefined}

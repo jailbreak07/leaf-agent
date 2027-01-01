@@ -1,7 +1,7 @@
 import type { WireActor } from "@/core/protocol/types.ts";
 
 type CollaborationPresence = "idle" | "running" | "waiting";
-interface CollaborationSummary { presence: CollaborationPresence; runningCount: number; waitingCount: number; totalCount: number; label: string; }
+interface CollaborationSummary { presence: CollaborationPresence; runningCount: number; waitingCount: number; totalCount: number; label: string; elapsedLabel?: string; }
 
 /** Presence priority (Astra §5.2): Waiting on human > Running > Idle. Background shells remain orthogonal. */
 export function summarizeCollaborationPresence(actors: readonly Pick<WireActor, "status">[]): CollaborationSummary {
@@ -23,6 +23,13 @@ function CollaborationIcon({ className = "size-[18px]" }: { className?: string }
 	</svg>;
 }
 
+export function formatWorkerElapsed(ms: number): string {
+	const minutes = Math.floor(Math.max(0, ms) / 60_000);
+	if (minutes < 1) return "< 1 分钟";
+	if (minutes < 60) return `${minutes} 分钟`;
+	return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`;
+}
+
 export function collaborationBadgeText(summary: CollaborationSummary): string {
 	return summary.runningCount > 0 && summary.waitingCount > 0
 		? `${summary.runningCount} 路并行中 · ${summary.waitingCount} 待确认`
@@ -39,7 +46,7 @@ export function CollaborationTrigger({ ref, summary, scopeLabel = "", open = fal
 		<CollaborationIcon className="size-4 shrink-0" />
 		{active && scopeLabel && <span className="max-md:hidden">{scopeLabel}</span>}
 		{active && <span data-collaboration-count={runningCount + waitingCount}>
-			{runningCount > 0 && <>{runningCount}<span className="hidden @[720px]:inline"> 路并行中</span></>}
+			{runningCount > 0 && <>{runningCount}<span> 路并行中</span></>}
 			{waitingCount > 0 && (runningCount > 0 ? ` · ${waitingCount} 待确认` : collaborationBadgeText(summary))}
 		</span>}
 	</button>;

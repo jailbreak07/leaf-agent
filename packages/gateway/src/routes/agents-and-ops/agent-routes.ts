@@ -46,6 +46,7 @@ export async function handleAgentRoutes(r: RouteRequest, managedRuntime: boolean
     const filter = {
       names, q: url.searchParams.get('q') ?? undefined, status: url.searchParams.get('status') ?? undefined,
       kind: url.searchParams.get('kind') ?? undefined, project: url.searchParams.get('project') ?? undefined,
+      issueId: url.searchParams.get('issueId') ?? undefined,
       after: parseOptionalInt(url.searchParams.get('after')), cursor: url.searchParams.get('cursor') ?? undefined,
       limit: parseOptionalInt(url.searchParams.get('limit')),
     };
@@ -60,7 +61,7 @@ export async function handleAgentRoutes(r: RouteRequest, managedRuntime: boolean
       sendJson(res, 200, filteredPage);
       return true;
     }
-    const cacheKey = `agents|${JSON.stringify([filter.names ?? null, filter.q ?? null, filter.status ?? null, filter.kind ?? null, filter.project ?? null, filter.after ?? null, filter.cursor ?? null, filter.limit ?? null])}`;
+    const cacheKey = `agents|${JSON.stringify([filter.names ?? null, filter.q ?? null, filter.status ?? null, filter.kind ?? null, filter.project ?? null, filter.issueId ?? null, filter.after ?? null, filter.cursor ?? null, filter.limit ?? null])}`;
     const terminalStatusOnly = typeof filter.status === 'string' && isTerminalActorStatus(filter.status);
     await sendCachedJson(ctx.store, res, cacheKey, () => {
       const page = filterCanaryAgentsPage(ctx.store.listAgents(filter));

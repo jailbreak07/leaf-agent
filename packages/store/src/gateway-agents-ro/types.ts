@@ -9,6 +9,7 @@ export interface RoAgentListFilter {
   minUpdatedAt?: number;
   kind?: string;
   project?: string;
+  issueId?: string;
   after?: number;
   cursor?: string;
   limit?: number;

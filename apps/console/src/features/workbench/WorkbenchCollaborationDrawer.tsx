@@ -13,7 +13,8 @@ export function WorkbenchCollaborationDrawer({ modal, selectedIssueId, onClose, 
 	onSelectIssue?: (issueId: string) => void; onOpenConversations?: () => void; onStopActor?: (actor: WireActor) => Promise<void>; store: SyncStore;
 }) {
 	const storeActors = useSyncSlice((s) => s.getActors(), Object.is, store);
-	const { actors: remoteWorkers } = useRemoteActors("/api/agents?kind=worker&limit=24", storeActors.length);
+	const remoteUrl = selectedIssueId ? `/api/agents?kind=worker&issueId=${encodeURIComponent(selectedIssueId)}&limit=1000` : "/api/agents?kind=worker&limit=24";
+	const { actors: remoteWorkers } = useRemoteActors(remoteUrl, `${storeActors.length}:${selectedIssueId ?? ""}`);
 	const actors = useMemo(() => mergeActorsWithHistory(storeActors, remoteWorkers), [storeActors, remoteWorkers]);
 	const issueTitles = useSyncSlice((s) => {
 		const map = new Map<string, string>();

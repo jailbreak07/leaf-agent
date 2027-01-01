@@ -3,7 +3,7 @@ import { draftKeyForIssue, draftKeyForThread } from "@/core/state/drafts.ts";
 import type { TurnTrace, TurnTraceStep } from "@/core/state/turn-trace.ts";
 import { buildTurnPresentation, formatProcessDuration, formatTurnHeader, truncateByLines, type ProcessView } from "@/core/state/turn-presentation.ts";
 import { formatToolDetail, formatToolTarget, humanizeToolName, normalizeToolKey } from "@/core/state/turn-trace-format.ts";
-import { resolveApiUrl, toggleSetItem } from "@/core/state/utils.ts";
+import { toggleSetItem } from "@/core/state/utils.ts";
 import { useLatest } from "@/ui/use-latest.ts";
 import { useCopyFeedback } from "./draft-undo-hooks.ts";
 import { showToast } from "./Toast.tsx";
@@ -15,7 +15,7 @@ interface TurnTraceBlockProps {
 	trace?: TurnTrace | null; live?: boolean; actorId?: string; actorName?: string; statusLine?: string;
 	fallbackTs?: number; hasAnswer?: boolean; rowKey?: string; open?: boolean; onToggle?: () => void;
 	openGroups?: ReadonlySet<string>; onToggleGroup?: (id: string) => void;
-	openSteps?: ReadonlySet<string>; onToggleStep?: (id: string) => void; className?: string; showTraceLink?: boolean;
+	openSteps?: ReadonlySet<string>; onToggleStep?: (id: string) => void; className?: string;
 	/** Load the omitted raw step payload after the user expands a historical trace. */
 	loadSteps?: () => Promise<TurnTraceStep[]>;
 }
@@ -160,7 +160,7 @@ export const TurnTraceBlock = memo(function TurnTraceBlock({
 	open: controlledOpen, onToggle,
 	openGroups: controlledOpenGroups, onToggleGroup: controlledOnToggleGroup,
 	openSteps: controlledOpenSteps, onToggleStep: controlledOnToggleStep,
-	className = "", showTraceLink = true, loadSteps,
+	className = "", loadSteps,
 }: TurnTraceBlockProps) {
 	const [localOpen, setLocalOpen] = useState(false);
 	const [localOpenGroups, setLocalOpenGroups] = useState<ReadonlySet<string>>(() => new Set());
@@ -276,24 +276,6 @@ export const TurnTraceBlock = memo(function TurnTraceBlock({
 		{canExpand && presentation.phase === "running" && <ChevronRight className={`size-3.5 shrink-0 text-faint transition-transform ${expanded ? "rotate-90" : ""}`} aria-hidden="true" />}
 	</>;
 
-	const tracesHref = actorId ? (() => {
-		const params = new URLSearchParams({ actor: actorId });
-		const normalizeTurn = (value: string) => value.replace(/^(?:turn:){2,}/, "turn:");
-		const rawTurnId = trace?.turnId?.trim();
-		const rawId = trace?.id?.trim();
-		if (rawTurnId) {
-			const turnId = normalizeTurn(rawTurnId);
-			if (!turnId.startsWith("live:")) params.set("turn", turnId);
-		} else if (rawId) {
-			if (rawId.startsWith("msg-trace:")) {
-				const messageId = rawId.slice("msg-trace:".length).trim();
-				if (messageId) params.set("messageId", messageId);
-			} else if (!rawId.startsWith("live:")) {
-				params.set("turn", normalizeTurn(rawId));
-			}
-		}
-		return resolveApiUrl(`/traces?${params.toString()}`);
-	})() : null;
 
 	return <div
 			data-touch-compact="" data-turn-trace={live ? "live" : "history"} data-turn-phase={presentation.phase} data-turn-trace-id={trace?.id} data-turn-trace-actor={actorId}
@@ -302,7 +284,6 @@ export const TurnTraceBlock = memo(function TurnTraceBlock({
 		{canExpand ?
 			<button type="button" aria-expanded={expanded} data-turn-trace-toggle="" onClick={handleToggle} className={`turn-process-trigger transition-colors hover:bg-hover ${headerToneClass}`}>{headerInner}</button> :
 			<div className={`turn-process-trigger ${headerToneClass}`}>{headerInner}</div>}
-		{showTraceLink && tracesHref && <a href={tracesHref} target="_blank" rel="noreferrer" className="ml-1 inline-flex items-center rounded px-1 text-[11px] text-muted hover:bg-hover hover:text-ink">查 Context</a>}
 		{expanded && canExpand && <div data-turn-trace-steps="" className="turn-process-timeline">
 			{detailsKey && !result?.steps && <div role="status" data-turn-trace-loading="" className="px-1 py-1 text-[12px] text-muted">
 				{result ? "步骤详情加载失败，收起后重新展开可重试" : "正在载入步骤详情…"}

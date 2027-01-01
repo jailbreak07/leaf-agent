@@ -45,7 +45,8 @@ export function OfflineBanner({ store = syncStore }: { store?: SyncStore }) {
 
 export function WorkbenchCollaborationTrigger({ selectedIssueId, open, onClick, store }: { selectedIssueId: string | null; open: boolean; onClick: () => void; store: SyncStore }) {
 	const actors = useSyncSlice(s => s.getActors(), Object.is, store, store.subscribeActors);
-	const summary = useMemo(() => summarizeCollaborationPresence(selectStageCollaborators(actors, selectedIssueId)), [actors, selectedIssueId]);
+	const stageActors = useMemo(() => selectStageCollaborators(actors, selectedIssueId), [actors, selectedIssueId]);
+	const summary = useMemo(() => summarizeCollaborationPresence(stageActors), [stageActors]);
 	const anchor = useRef<HTMLButtonElement>(null), running = !selectedIssueId && summary.presence === "running" && actors.some(a => a.kind === "worker" && a.status === "running");
 	const openDrawer = () => {
 		if (running) markHintDone("workers");
