@@ -1,6 +1,7 @@
 import {
   buildOwnerIssueStateProjection,
   classifySystemFeedItem,
+  compactReportSteps,
   extractIssueStage,
   isClosedIssueStatus,
   isSystemAlertEvent,
@@ -308,8 +309,9 @@ export function toCompatMessageFromFeed(
     ...(severity ? { severity } : {}),
     ...(turnId ? { turnId } : {}),
     ...(durationMs !== undefined ? { durationMs } : {}),
-    ...(steps ? { steps } : {}),
+    ...(item.stepSummary ? { stepSummary: item.stepSummary } : steps ? { steps } : {}),
   };
+  if (item.kind === 'report') compactReportSteps(metaObj, item.ref);
   return {
     id: item.ref || `feed-${item.seq}`, seq: item.seq, threadId: messageThreadId(item.about, item.ref?.startsWith('inbox:') ? item.to : undefined, rootId),
     issueId: item.about ?? null, senderId, senderName,

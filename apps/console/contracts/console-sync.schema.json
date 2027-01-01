@@ -270,6 +270,18 @@
         "reason": { "type": "string" }
       }
     },
+    "ReportStepSummary": {
+      "type": "object",
+      "required": ["ref", "count", "failedCount"],
+      "properties": {
+        "ref": { "type": "string", "minLength": 1 },
+        "count": { "type": "integer", "minimum": 1 },
+        "failedCount": { "type": "integer", "minimum": 0 },
+        "failedTool": { "type": "string" },
+        "firstTs": { "type": "number" },
+        "lastTs": { "type": "number" }
+      }
+    },
     "WireMessage": {
       "type": "object",
       "description": "Main conversation or issue thread message with optional P0-4 clientMutationId RYOW echo.",
@@ -291,7 +303,10 @@
             { "type": "null" }
           ]
         },
-        "meta": { "type": "object" },
+        "meta": {
+          "type": "object",
+          "properties": { "stepSummary": { "$ref": "#/$defs/ReportStepSummary" } }
+        },
         "seq": { "type": "integer", "minimum": 0 },
         "seenAt": { "type": ["integer", "null"], "minimum": 0 },
         "signal": { "$ref": "#/$defs/OwnerSignal" },

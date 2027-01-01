@@ -1,3 +1,4 @@
+import { turnStepsLoader } from "@/data/turn-steps.ts";
 import { createImeGuard } from "@/core/state/ime-composition.ts";
 import { ApiError, type WireActor, type WireIssueSummary } from "@/core/protocol/types.ts";
 import { ACTOR_STATUS_META, ROOT_ACTOR_LABEL, actorReasonLabel, collaborationStatus, resolveActorPauseState, describeActorContext, displayActorName, extractWorkBasis, formatWorkBasisRef, isRootActor, scrubRootName } from "@/core/state/actor-label.ts";
@@ -10,11 +11,11 @@ import { resolveRefAction } from "@/core/state/issue-artifacts.ts";
 import { matchesMessageId, resolveInboxMessageSeq } from "@/core/state/issue-classify.ts";
 import { formatDayLabel, formatLocalTime, formatRelativeTime, formatShortMonthDayTime } from "@/core/state/relative-time.ts";
 import { sanitizeLiveTurnStatusLine } from "@/core/state/turn-presentation.ts";
-import { buildBranchToolTrace, findLatestMessageTimestamps, isInactiveTurnStatus, parseLiveTurns, reconcileLiveTurns, resolveTurnRowKey, type TurnTrace } from "@/core/state/turn-trace.ts";
+import { findLatestMessageTimestamps, isInactiveTurnStatus, parseLiveTurns, reconcileLiveTurns, resolveTurnRowKey, type TurnTrace } from "@/core/state/turn-trace.ts";
 import { actorStatusLine, errorMessage, toggleSetItem } from "@/core/state/utils.ts";
 import { apiFetch, resolveApiUrl } from "@/data/api.ts";
 import { coldCache } from "@/data/cold-cache.ts";
-import { subscribeBranchDispatches, useBranchStream, type BranchEntry } from "@/data/branch-stream.ts";
+import { buildBranchToolTrace, subscribeBranchDispatches, useBranchStream, type BranchEntry } from "@/data/branch-stream.ts";
 import { liveLane as defaultLiveLane, useActorLiveEvents, type LiveLaneStore } from "@/data/live-lane.ts";
 import { syncStore, useActors, useIssueById, type SyncStore } from "@/data/sync-store.ts";
 import { buildSayBody } from "@/data/upload-attachment.ts";
@@ -85,11 +86,11 @@ function groupStream(entries: readonly BranchEntry[], completedLiveTurns: readon
 		const entry = entries[i++]!;
 		if (entry.kind === "message") { out.push({ kind: "message", key: entry.id, at: entry.at, entry }); continue; }
 		const tools = [entry], key = `steps:${entry.id}`;
-		while (i < entries.length) { const next = entries[i]!; if (next.kind !== "tool" || next.turnId !== entry.turnId) break; tools.push(next); i++; }
+		while (i < entries.length) { const next = entries[i]!; if (next.kind !== "tool" || next.turnId !== entry.turnId || next.stepsRef !== entry.stepsRef) break; tools.push(next); i++; }
 		if (entry.turnId) turnIds.add(entry.turnId);
 		for (const tool of tools) stepIds.add(tool.id);
 		const live = entry.turnId && completedLiveTurns.find(t => t.turnId === entry.turnId);
-		const trace = live && live.steps.filter(s => s.kind === "tool").length === tools.length ? live : { ...buildBranchToolTrace(tools, key), turnId: entry.turnId };
+		const trace = live && live.steps.filter(s => s.kind === "tool").length === tools.length ? live : { ...buildBranchToolTrace(tools, key, entry.stepsRef), turnId: entry.turnId };
 		out.push({ kind: "steps", key, at: entry.at, trace });
 	}
 	if (!completedLiveTurns.length) return out;
@@ -739,6 +740,7 @@ export function BranchConversation({
 							{item.kind === "live" || item.kind === "steps" ? (
 								<article data-live-stream-tail={item.kind === "live" ? "" : undefined} data-row-key={item.kind === "live" ? item.key : undefined} data-branch-steps={item.kind === "steps" ? item.trace.steps.length : undefined} className={item.kind === "live" ? "space-y-1.5 px-4 pt-1 pb-2" : "px-4 py-1"}>
 									<TurnTraceBlock live={item.kind === "live"} trace={item.trace} actorId={actor.id} actorName={actorCtx.title}
+										loadSteps={turnStepsLoader(item.trace, store.dbEpoch, actor.id)}
 										statusLine={item.kind === "live" ? sanitizeLiveTurnStatusLine(actorStatusLine(actor as { statusLine?: unknown })) : undefined} fallbackTs={item.kind === "live" ? liveFallbackTs : 0} rowKey={item.key}
 										open={item.kind === "live" && items.length === 0 ? !collapsedLiveTraces.has(item.key) : openTraces.has(item.key)}
 										onToggle={() => { if (item.kind === "live" && items.length === 0) setCollapsedLiveTraces((prev) => toggleSetItem(prev, item.key)); else toggleTrace(item.key); }}

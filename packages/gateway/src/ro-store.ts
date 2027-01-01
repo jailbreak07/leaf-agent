@@ -4,6 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   AgentsReadOnlyQueries,
   FeedReadOnlyQueries,
+  getRoundToolSteps,
   IssuesReadOnlyQueries,
   OverviewReadOnlyQueries,
   ReadOnlyStoreContext,
@@ -191,7 +192,15 @@ export class GatewayRoStore {
   }
 
   attachTurnSteps(reports: readonly Record<string, unknown>[]): void {
-    this.feedStore.attachTurnSteps(reports);
+    this.feedStore.attachTurnSteps(reports, true);
+  }
+
+  getReportSteps(ref: string) {
+    return this.feedStore.getReportSteps(ref);
+  }
+
+  getRoundToolSteps(actor: string, round: string) {
+    return getRoundToolSteps(this.ctx, actor, round);
   }
 
   getFeed(
@@ -253,7 +262,7 @@ export class GatewayRoStore {
     const detail = this.issuesStore.getIssueDetail(idOrNum, opts);
     // A CLI reply can precede its step commit. Enrich the returned page after
     // the issue cache, whose revision does not track messages_meta.
-    if (detail && (opts?.repliesMode ?? 'full') === 'full') this.feedStore.attachTurnSteps(detail.replies);
+    if (detail && (opts?.repliesMode ?? 'full') === 'full') this.feedStore.attachTurnSteps(detail.replies, true);
     return detail;
   }
 

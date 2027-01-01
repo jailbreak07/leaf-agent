@@ -168,7 +168,7 @@ function buildCompatBootstrapInner(
   let hasOlderMessages = false;
   let recentMessages: Array<Record<string, unknown>> = [];
   try {
-    const recent = store.getFeed({ limit: 51, includeIssues: false }).feed.filter((item) => !isReleaseCanaryFeedItem(item));
+    const recent = store.getFeed({ limit: 51, includeIssues: false, includeSteps: 'summary' }).feed.filter((item) => !isReleaseCanaryFeedItem(item));
     hasOlderMessages = recent.length > 50;
     const feedItems = recent.slice(-50);
     const inboxSeqs = feedItems

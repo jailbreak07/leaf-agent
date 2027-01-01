@@ -107,7 +107,7 @@ describe("Parallel bootstrap and owner-rail cold-start fetch", () => {
 			engine.stop();
 		});
 
-		it.each([true, false])("probes the session early only on local hosts, then checks sign-out on /settings (local=%s)", async local => {
+		it.each([true, false])("probes the session early on every origin, then checks sign-out on /settings (local=%s)", async local => {
 			vi.spyOn(platform, "isLocalHostAccess").mockReturnValue(local);
 			vi.spyOn(syncEngine, "start").mockImplementation(() => {});
 			vi.spyOn(syncEngine, "stop").mockImplementation(() => {});
@@ -131,13 +131,13 @@ describe("Parallel bootstrap and owner-rail cold-start fetch", () => {
 			await flushUntil(() => container.querySelector("[data-rail-settings]") !== null);
 
 			const sessionRequests = () => fetchedUrls.filter(u => u.endsWith("/api/session"));
-			expect(sessionRequests()).toHaveLength(local ? 1 : 0);
+			expect(sessionRequests()).toHaveLength(1);
 
 			// Navigating to /settings triggers /api/session once and exposes sign-out
 			act(() => { container.querySelector<HTMLButtonElement>("[data-rail-settings]")!.click(); });
 			await flushLazy(() => container.querySelector("[data-settings-page] footer [data-sign-out]") !== null);
 			expect(container.querySelector("[data-settings-page] footer [data-sign-out]")).not.toBeNull();
-			expect(sessionRequests()).toHaveLength(local ? 2 : 1);
+			expect(sessionRequests()).toHaveLength(2);
 		});
 	});
 

@@ -68,6 +68,7 @@ export interface RawInboxReplyRow {
 interface TurnTrace {
   turnId?: string;
   steps?: unknown[];
+  stepSummary?: import('./report-steps.ts').ReportStepSummary;
   /** Set when externalized diagnostic steps were reclaimed by the CAS quota. */
   detailsReclaimed?: boolean;
   durationMs?: number;

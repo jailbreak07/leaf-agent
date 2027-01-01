@@ -506,6 +506,7 @@ export {
 
 export {
   AgentRoundsReadOnlyQueries,
+  getRoundToolSteps,
   DIRECT_WORKER_TURNS_SQL,
   PARENT_INPUT_SQL,
   WORKER_MAIL_SQL,
@@ -614,6 +615,7 @@ export {
   type RoReplyItem,
 } from './feed-mappers.ts';
 
+export { compactReportSteps, type ReportStepSummary } from './report-steps.ts';
 export {
   FeedReadOnlyQueries,
   HIST_FEED_AFTER_SQL,

@@ -5,7 +5,8 @@ import type { LiveEvent, WireActor, WireIssueDetail, WireIssueSummary, WireMessa
 import { hasIssueRedDot } from "@/core/state/issue-classify.ts";
 import { buildTurnPresentation, formatTurnHeader } from "@/core/state/turn-presentation.ts";
 import { extractMessageTurnTrace, parseLiveTurns, reconcileLiveTurns, type TurnTrace } from "@/core/state/turn-trace.ts";
-import { formatDurationShort, formatToolTarget, humanizeToolName } from "@/core/state/turn-trace-format.ts";
+import { formatProcessDuration } from "@/core/state/turn-presentation.ts";
+import { formatToolTarget, humanizeToolName } from "@/core/state/turn-trace-format.ts";
 import { ColdCache } from "@/data/cold-cache.ts";
 import { normalizeIssueReplies } from "@/data/issue-replies.ts";
 import { LiveLaneStore } from "@/data/live-lane.ts";
@@ -251,10 +252,10 @@ describe("Issue Detail, Header Layout, Replies & Turn Trace Contracts", () => {
 				formatToolTarget({ toolName: "read_file", detail: "/workspace/leaf-agent/apps/console/src/ui/feedback/TurnTraceBlock.tsx", text: "read_file: /workspace/leaf-agent/apps/console/src/ui/feedback/TurnTraceBlock.tsx" }),
 			).toBe("feedback/TurnTraceBlock.tsx");
 
-			expect(formatDurationShort(0)).toBeNull();
-			expect(formatDurationShort(400)).toBe("0.4s");
-			expect(formatDurationShort(3_200)).toBe("3.2s");
-			expect(formatDurationShort(65_000)).toBe("1m 05s");
+			expect(formatProcessDuration(0)).toBeNull();
+			expect(formatProcessDuration(400)).toBe("0.4s");
+			expect(formatProcessDuration(3_200)).toBe("3.2s");
+			expect(formatProcessDuration(65_000)).toBe("1m 05s");
 		});
 
 		it("builds Level 0 history headings with total duration when available and falls back cleanly on legacy turns", () => {

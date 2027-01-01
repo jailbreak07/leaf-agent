@@ -1,7 +1,7 @@
 /** Unified TurnPresentation & Semantic Process Step Coalescing (Layer 0, pure TS, Astra §4). */
 import { isTransientRuntimeReason } from "./actor-label.ts";
 import type { NarrationView, TurnTrace, TurnTraceStep } from "./turn-trace.ts";
-import { READ_TOOLS, SEARCH_TOOLS, EDIT_TOOLS, CMD_TOOLS, USER_POST_RE, isUserPostCommand, normalizeToolKey, computeToolExecMs, formatDurationShort, formatToolTarget, formatWholeSeconds, humanizeToolName } from "./turn-trace-format.ts";
+import { READ_TOOLS, SEARCH_TOOLS, EDIT_TOOLS, CMD_TOOLS, USER_POST_RE, isUserPostCommand, normalizeToolKey, formatToolTarget, humanizeToolName } from "./turn-trace-format.ts";
 
 type TurnPhase = "pending" | "running" | "waiting" | "paused" | "settled" | "failed" | "cancelled";
 export type ProcessView =
@@ -150,6 +150,12 @@ export function buildTurnPresentation(opts: {
 		if (s.ts > 0 && (minTs === 0 || s.ts < minTs)) minTs = s.ts;
 		if ((s.endTs ?? s.ts) > maxTs) maxTs = s.endTs ?? s.ts;
 	}
+	const summary = !live && trace?.stepSummary;
+	if (summary && !steps.length) {
+		failedCount = summary.failedCount;
+		tailFailed = Boolean(summary.failedTool);
+		failedLabel = summary.failedTool ? humanizeToolName(summary.failedTool) : null;
+	}
 	const hasAnswerText = hasAnswer ?? Boolean(answer.trim());
 	const rawMiddle = buildChronologicalMiddle(steps, narrations);
 	const { middle, liftedNarration } = liftLatestNarration(rawMiddle, live && !hasAnswerText);
@@ -157,7 +163,7 @@ export function buildTurnPresentation(opts: {
 	const spanMs = minTs > 0 && maxTs > minTs ? maxTs - minTs : 0;
 	const lastActivityAt = Math.max(minTs, maxTs);
 	const elapsedMs = live ? null : trace?.turnDurationMs && trace.turnDurationMs > 0 ? Math.max(trace.turnDurationMs, spanMs) : spanMs > 0 ? spanMs : null;
-	return { rowKey, scopeKey, phase, preface, middle, liftedNarration, answer, startedAt: minTs, lastActivityAt, elapsedMs, stepCount: steps.length, failedCount, failedLabel, activeVerb: resolveActiveVerb(steps, trace, statusLine) };
+	return { rowKey, scopeKey, phase, preface, middle, liftedNarration, answer, startedAt: minTs, lastActivityAt, elapsedMs, stepCount: summary ? summary.count : steps.length, failedCount, failedLabel, activeVerb: resolveActiveVerb(steps, trace, statusLine) };
 }
 
 /** 3-tier timer & single-header copy (Astra §4.6–§4.7): <1s silent, 1–9.9s verb, >=10s clock; errors immediate. */
@@ -182,4 +188,36 @@ export function formatTurnHeader(p: TurnPresentation, now: number): { silent: bo
 	return { silent: parts.length === 0, text: parts.join(" · ") || "已完成", clockLabel: null, tone: "normal" };
 }
 
-export const formatProcessDuration = (ms: number | undefined | null): string | null => formatDurationShort(ms);
+function formatWholeSeconds(totalSec: number): string {
+	if (totalSec < 60) return `${totalSec}s`;
+	const mins = Math.floor(totalSec / 60);
+	return mins < 60 ? `${mins}m ${String(totalSec % 60).padStart(2, "0")}s` : `${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, "0")}m`;
+}
+/** Compact step duration (`0.4s`, `3.2s`, `14s`, `1m 05s`); returns `null` if unknown/<=0. */
+export const formatProcessDuration = (ms: number | undefined | null): string | null =>
+	typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0 ? null : ms < 10_000 ? `${(Math.max(1, Math.round(ms / 100)) / 10).toFixed(1)}s` : formatWholeSeconds(Math.round(ms / 1000));
+
+/** Merged interval union of `[ts, endTs ?? now]` across tool steps (excludes LLM gaps & parallel double-counting). */
+export function computeToolExecMs(steps: readonly TurnTraceStep[], now?: number): number {
+	const intervals: [number, number][] = [], liveNow = typeof now === "number" && Number.isFinite(now) ? now : undefined;
+	for (const s of steps) {
+		if (s.kind !== "tool" || !(s.ts > 0)) continue;
+		const end = s.endTs !== undefined && Number.isFinite(s.endTs) ? s.endTs : s.status === "running" ? liveNow : undefined;
+		if (end !== undefined && end > s.ts) intervals.push([s.ts, end]);
+	}
+	if (intervals.length === 0) return 0;
+	intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+	let total = 0, [curStart, curEnd] = intervals[0]!;
+	for (let i = 1; i < intervals.length; i += 1) {
+		const [start, end] = intervals[i]!;
+		if (start <= curEnd) curEnd = Math.max(curEnd, end);
+		else { total += curEnd - curStart; curStart = start; curEnd = end; }
+	}
+	return total + (curEnd - curStart);
+}
+
+export function truncateByLines(raw: string, maxLines: number, maxChars?: number, tail = false): { text: string; totalLines: number; truncated: boolean } {
+	const lines = raw.split(/\r?\n/), linesTrunc = lines.length > maxLines, byLines = linesTrunc ? (tail ? lines.slice(-maxLines) : lines.slice(0, maxLines)).join("\n") : raw;
+	const charTrunc = maxChars !== undefined && byLines.length > maxChars;
+	return { text: charTrunc ? tail ? `…${byLines.slice(-maxChars)}` : `${byLines.slice(0, maxChars)}…` : byLines, totalLines: lines.length, truncated: linesTrunc || charTrunc };
+}

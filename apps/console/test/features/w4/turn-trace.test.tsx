@@ -309,21 +309,21 @@ describe("inline per-turn collapsible thinking/tool traces (no global bar, no su
 			actors: [actorA, actorB],
 		}));
 
-		vi.spyOn(globalThis, "fetch").mockResolvedValue(
-			new Response(
-				JSON.stringify({
-					rounds: [
-						{
-							id: 1,
-							at: now - 3000,
-							trigger: { messages: [{ ref: "bm-1", from: "user", at: now - 3500, text: "检查分支状态" }] },
-							actions: [{ ref: "ba-1", kind: "call", gist: "bash: git status", ok: true }],
-						},
-					],
-				}),
-				{ status: 200, headers: { "content-type": "application/json" } },
-			),
-		);
+		const requests: string[] = [];
+		vi.spyOn(globalThis, "fetch").mockImplementation(async url => {
+			if (String(url).includes("/api/turn-steps?")) {
+				requests.push(String(url));
+				return Response.json({ steps: [
+					{ id: "ba-1", kind: "tool", toolName: "bash", detail: "git status", output: "clean" },
+					{ id: "ba-2", kind: "tool", toolName: "read", detail: "other group" },
+				] });
+			}
+			return Response.json({ rounds: [{
+				id: 1, stepsRef: "round-a", at: now - 3000,
+				trigger: { messages: [{ ref: "bm-1", from: "user", at: now - 3500, text: "检查分支状态" }] },
+				actions: [{ ref: "ba-1", kind: "call", gist: "bash: git status", ok: true }],
+			}] });
+		});
 
 		act(() => {
 			// Sibling actor is running — must NEVER leak into actorA's BranchConversation!
@@ -346,10 +346,16 @@ describe("inline per-turn collapsible thinking/tool traces (no global bar, no su
 		const histTrace = container.querySelector<HTMLElement>('[data-branch-steps] [data-turn-trace="history"]');
 		expect(histTrace).not.toBeNull();
 		expect(histTrace?.getAttribute("data-turn-trace-expanded")).toBe("false");
-		act(() => {
-			histTrace?.querySelector<HTMLButtonElement>("[data-turn-trace-toggle]")?.click();
-		});
-		expect(histTrace?.querySelector("[data-turn-trace-steps]")?.textContent).toContain("bash: git status");
+		expect(requests).toHaveLength(0);
+		await act(async () => histTrace!.querySelector<HTMLButtonElement>("[data-turn-trace-toggle]")!.click());
+		expect(requests).toHaveLength(1);
+		const params = new URL(requests[0]!, location.href).searchParams;
+		expect(params.get("actor")).toBe(actorA.id);
+		expect(params.get("ref")).toBe("round-a");
+		expect(histTrace?.querySelector("[data-turn-trace-steps]")?.textContent).toContain("git status");
+		expect(histTrace?.querySelectorAll("[data-turn-trace-step]")).toHaveLength(1);
+		act(() => histTrace!.querySelector<HTMLButtonElement>("[data-turn-trace-step-toggle]")!.click());
+		expect(histTrace?.querySelector("[data-turn-trace-output]")?.textContent).toBe("clean");
 
 		// Now actorA itself starts a live turn -> renders inside VirtualList items with shimmer, no steer/interrupt
 		act(() => {

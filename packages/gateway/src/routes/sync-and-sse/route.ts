@@ -12,7 +12,7 @@ import {
   type WireFeedItem,
   type WireSyncAction,
 } from '../../../../store/src/index.ts';
-import { parseNonNegativeIntEnv, parsePositiveIntEnv, resolveClientIp, sendError } from '../../auth.ts';
+import { parseNonNegativeIntEnv, parsePositiveIntEnv, resolveClientIp, sendError, sendJson } from '../../auth.ts';
 import type { GatewayRoStore } from '../../ro-store.ts';
 import { checkAuth, parseOptionalInt, type RouteContext, type RouteRequest } from '../context.ts';
 import {
@@ -523,6 +523,25 @@ export async function handleSyncAndSse(r: RouteRequest): Promise<boolean> {
       });
       res.end(body);
     }
+    return true;
+  }
+  if (method === 'GET' && pathname === '/api/turn-steps') {
+    if (!checkAuth(ctx, req, res, 'read')) return true;
+    const ref = url.searchParams.get('ref'), actor = url.searchParams.get('actor');
+    if (!ref || ref.length > 1024 || (actor !== null && (!actor || actor.length > 256))) {
+      sendError(res, 400, 'BAD_REQUEST', 'Expected a report or round reference');
+      return true;
+    }
+    const requestedEpoch = url.searchParams.get('dbEpoch');
+    if (requestedEpoch !== null && requestedEpoch !== getSyncEpoch(ctx.store).dbEpoch) {
+      sendSyncResetResponse(ctx.store, res);
+      return true;
+    }
+    const report = actor ? null : ctx.store.getReportSteps(ref);
+    const steps = actor ? (!isReleaseCanaryActorId(actor) && ctx.store.getRoundToolSteps(actor, ref))
+      : report && !isReleaseCanaryFeedItem(report) && report.steps;
+    if (steps && steps.length) sendJson(res, 200, { steps });
+    else sendError(res, 404, 'NOT_FOUND', 'Step details unavailable');
     return true;
   }
   if (method === 'GET' && pathname === '/api/feed') {

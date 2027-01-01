@@ -1,4 +1,4 @@
-import type { WireActor, WireArtifactTab } from "@/core/protocol/types.ts"; import type { DraftRequest } from "@/core/security/frame-bridge.ts"; import { readUi, writeUi } from "@/core/state/ui-prefs.ts";
+import { ApiError, type WireActor, type WireArtifactTab } from "@/core/protocol/types.ts"; import type { DraftRequest } from "@/core/security/frame-bridge.ts"; import { readUi, writeUi } from "@/core/state/ui-prefs.ts";
 import { markRumIssueSwitch, recordRumError } from "@/core/telemetry/rum.ts"; import { isRootActor, isRootActorId } from "@/core/state/actor-label.ts";
 import { formatAppLocation, HOME_LOCATION, originLabelFor, parseAppLocation } from "@/core/state/app-route.ts"; import { isLocalHostAccess, isMacOsTauriDesktop, isNativeDesktopHost, readBootAuthMode } from "@/core/state/platform.ts";
 import { extractDeliverableIssueId } from "@/core/state/issue-artifacts.ts";
@@ -184,30 +184,26 @@ prevChatArtRef.current = { open: chatArtifactsOpen, actorId: location.actorId, b
 if (prev.open && !chatArtifactsOpen && prev.branch) chatArt.restoreFocus([chatPageShellRef.current]); }, [chatArt.clearOpener, chatArt.restoreFocus, chatArtifactsOpen, isBranchChatRoute, location.actorId]);
 const isBranchActorEnded = Boolean(activeBranchActor && (activeBranchActor.status === "exited" || activeBranchActor.status === "killed" || activeBranchActor.status === "closed"));
 const [discover, setDiscover] = useState(false);
-const onboardingDone = useSyncSlice((s) => (s.epoch ? s.onboardingDone : "pending"), Object.is), onboardingDbEpoch = useSyncSlice((s) => s.dbEpoch, Object.is); useEffect(() => {
+const onboardingDone = useSyncSlice((s) => (s.epoch ? s.onboardingDone : "pending"), Object.is), onboardingDbEpoch = useSyncSlice((s) => s.dbEpoch, Object.is);
+const sessionCheckedRef = useRef(false);
+useEffect(() => {
+	// Dispatch first on every origin. Bootstrap remains a fallback if the probe
+	// fails, and a later 401 or sign-in must always supersede this probe.
+	const controller = new AbortController(), initial = syncStore.getAuthState();
+	const current = () => !controller.signal.aborted && syncStore.getAuthState() === initial;
+	void fetchSession(undefined, controller.signal).then((s) => {
+		if (!current() || typeof s?.signedIn !== "boolean") return;
+		if (!s.signedIn) return syncEngine.onAuthChange(false, s.needSignIn ? "请先登录后继续" : undefined);
+		sessionCheckedRef.current = location.tab === "settings" && Boolean(s.mode);
+		setCanSignOut(Boolean(s.mode && s.mode !== "local"));
+		syncStore.setAuthState({ authenticated: true, checked: true });
+	}, (err: unknown) => {
+		if (current() && err instanceof ApiError && err.status === 401) syncEngine.onAuthChange(false, "请先登录后继续");
+	});
 	syncEngine.start();
-	// Local no-auth gateways can answer the session check before the first
-	// bootstrap projection finishes its background CLI/Git probes. Mark the
-	// session as known immediately so the shell and onboarding can render while
-	// the data snapshot continues loading. A protected loopback gateway still
-	// falls back to the normal login gate when its session says sign-in is needed.
-	if (isLocalHostAccess()) {
-		void fetchSession().then((session) => {
-			if (!session || typeof session.signedIn !== "boolean") return;
-			if (session.signedIn) syncStore.setAuthState({ authenticated: true, checked: true });
-			else {
-				const hadPersistedWorkspace = Boolean(readStorage("leaf.workspace.dbEpoch"));
-				syncStore.setAuthState({ authenticated: false, checked: true, reason: session.needSignIn ? (hadPersistedWorkspace ? SESSION_EXPIRED_REASON : "请先登录后继续") : undefined });
-			}
-		}).catch(() => {
-			// Bootstrap remains the source of truth if the optional fast session
-			// probe is unavailable during startup.
-		});
-	}
-	return () => syncEngine.stop();
+	return () => { controller.abort(); syncEngine.stop(); };
 }, []);
 useEffect(() => { if (authState.checked) syncEngine.onAuthChange(authState.authenticated); }, [authState.checked, authState.authenticated]); useEffect(() => { preloadRoutePanes(location); }, [location.tab, location.issueId, location.actorId]);
-const sessionCheckedRef = useRef(false);
 useEffect(() => {
 	if (!authState.authenticated) { sessionCheckedRef.current = false; setCanSignOut(false); closePalette(); setPaletteDraft(""); return; }
 	settingsRequest.current = refreshActiveRuntimeConfig();

@@ -13,6 +13,7 @@ import {
   type RoFeedItem,
   type RoReplyItem,
 } from './feed-mappers.ts';
+import { compactReportSteps } from './report-steps.ts';
 import { queryNextScheduledOwnerInboxDeliverAt } from './owner-rail-ro.ts';
 import { fetchActorReceiptMap, inboxReceiptSelect } from './receipts-ro.ts';
 import { safeParseJsonOrEmpty, type DecodedIssueRecord } from './record-helpers.ts';
@@ -21,6 +22,7 @@ import {
   decodeFeedCursor,
   deliveredInboxNowSqlPredicate,
   encodeFeedInboxCursor,
+  FEED_HIST_WHERE,
   FEED_INBOX_AT_WHERE,
   FEED_INBOX_SELECT,
   FEED_INBOX_WHERE,
@@ -33,7 +35,7 @@ import {
 
 export const MAX_CACHED_CAS_STEPS = 256;
 export type FeedScope = 'main';
-interface FeedProjection { scope?: FeedScope; includeSteps?: boolean }
+interface FeedProjection { scope?: FeedScope; includeSteps?: boolean | 'summary' }
 
 export interface RoFeedDelta<TFile = unknown> {
   at: number;
@@ -111,7 +113,7 @@ function stepTime(step: unknown): number | undefined {
   return typeof ts === 'number' && Number.isFinite(ts) ? ts : undefined;
 }
 
-function partitionTurn(turn: TurnHistory): void {
+function partitionTurn(turn: TurnHistory, summary: boolean): void {
   const steps = turn.steps ?? turn.tools;
   if (!steps.length && turn.durationMs === undefined) {
     if (turn.detailsReclaimed) {
@@ -159,7 +161,7 @@ function partitionTurn(turn: TurnHistory): void {
           return ts === undefined || ts > previous;
         });
       }
-      if (!report.steps && slice.length) report.steps = structuredClone(slice);
+      if (!report.steps && slice.length && report.ref) report.steps = summary ? slice : structuredClone(slice);
       if (report.durationMs === undefined && (reports.length > 1 || turn.running || turn.durationMs !== undefined)) {
         report.durationMs = Math.max(0, (includeTail ? end : at) - Math.max(start, previous));
       }
@@ -448,7 +450,7 @@ export class FeedReadOnlyQueries<TFile = unknown> {
   }
 
   getFeed(
-    opts: { after?: number; before?: number; limit?: number; includeIssues?: boolean; includeSteps?: boolean; scope?: FeedScope } = {},
+    opts: { after?: number; before?: number; limit?: number; includeIssues?: boolean; includeSteps?: boolean | 'summary'; scope?: FeedScope } = {},
   ): RoFeedDelta<TFile> | RoFeedHistoryPage<TFile> {
     const rootId = this.ctx.getRootActorId();
     if (opts.before !== undefined && Number.isFinite(opts.before)) {
@@ -487,7 +489,7 @@ export class FeedReadOnlyQueries<TFile = unknown> {
         Math.max(0, nowMs - 5),
       );
     }
-    const recentCacheKey = `${limit}:${opts.scope ?? ''}:${opts.includeSteps === false ? 0 : 1}`;
+    const recentCacheKey = `${limit}:${opts.scope ?? ''}:${opts.includeSteps ?? true}`;
     let cached = this.recentFeedCache.get(recentCacheKey);
     if (!cached) {
       const feed = this.readUnifiedRecentFeed(limit, rootId, undefined, opts);
@@ -535,7 +537,7 @@ export class FeedReadOnlyQueries<TFile = unknown> {
     return entry.steps;
   }
 
-  attachTurnStepsAndReceipts(feed: RoFeedItem<TFile>[], includeSteps = true): void {
+  attachTurnStepsAndReceipts(feed: RoFeedItem<TFile>[], includeSteps: boolean | 'summary' = true): void {
     const targetIds = new Set<string>();
     for (const item of feed) {
       if (item.kind === 'user' && item.to && item.receipt) targetIds.add(item.to);
@@ -561,11 +563,18 @@ export class FeedReadOnlyQueries<TFile = unknown> {
         // Optional enrichment
       }
     }
-    if (includeSteps) this.attachTurnSteps(feed);
+    if (includeSteps) this.attachTurnSteps(feed, includeSteps === 'summary');
   }
 
   /** Shared by feed and paged issue replies. Never infer a turn from timestamps. */
-  attachTurnSteps(items: readonly TurnStepTarget[]): void {
+  attachTurnSteps(items: readonly TurnStepTarget[], summary = false): void {
+    this.joinTurnSteps(items, summary);
+    if (summary) for (const item of items) {
+      if (item.kind === 'report' && typeof item.ref === 'string') compactReportSteps(item, item.ref);
+    }
+  }
+
+  private joinTurnSteps(items: readonly TurnStepTarget[], summary: boolean): void {
     const turnIds = new Set<string>();
     const turns = new Map<string, TurnHistory>();
     for (const item of items) {
@@ -675,10 +684,35 @@ export class FeedReadOnlyQueries<TFile = unknown> {
           if (turn) turn.running = true;
         }
       }
-      for (const turn of turns.values()) partitionTurn(turn);
+      for (const turn of turns.values()) partitionTurn(turn, summary);
     } catch {
       // Optional enrichment; never fail feed reads
     }
+  }
+
+  /** Reapply the same delivery, visibility and sibling boundaries as the feed.
+   * A caller-supplied turn ID or blob hash alone never authorizes a read. */
+  getReportSteps(ref: string) {
+    const root = this.ctx.getRootActorId();
+    const inbox = /^inbox:([1-9]\d*)$/.exec(ref);
+    let report: RoFeedItem | null;
+    if (inbox) {
+      const row = this.ctx.db.prepare(`SELECT ${FEED_INBOX_SELECT}, payload FROM inbox
+        WHERE seq = ? AND target_actor_id = 'user' AND ${FEED_INBOX_WHERE}`).get(Number(inbox[1])) as
+        unknown as (RawInboxFeedRow & { payload: string }) | undefined;
+      if (!row) return null;
+      report = mapInboxFeedRow(row, root);
+      const payload = safeParseJsonOrEmpty(row.payload) as Record<string, unknown>;
+      if (Array.isArray(payload.steps)) report.steps = payload.steps;
+    } else {
+      const row = this.ctx.db.prepare(`SELECT rowid, * FROM messages_meta WHERE id = ? AND kind = 'message'
+        AND ${FEED_HIST_WHERE}`).get(ref) as unknown as RawHistFeedRow | undefined;
+      if (!row) return null;
+      report = mapHistoricalFeedRow(row, root, undefined, this.ctx.tracesDir);
+    }
+    if (report?.kind !== 'report') return null;
+    this.attachTurnSteps([report]);
+    return report;
   }
 
   getInboxRowBySeq(seq: number): RoReplyItem | null {

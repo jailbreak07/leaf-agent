@@ -1,3 +1,4 @@
+import { turnStepsLoader } from "@/data/turn-steps.ts";
 import { ConfirmPopover } from "@/ui/primitives/Tooltip.tsx";
 import { ROOT_ACTOR_LABEL, displayActorName, runtimeReasonCopy } from "@/core/state/actor-label.ts";
 import type { WireMessage } from "@/core/protocol/types.ts";
@@ -294,7 +295,7 @@ export const MessageRow = memo(function MessageRow({
 
 	const isLiveMode = Boolean(liveState && !message), isTraceOnlyMode = Boolean(traceOnly && !message && !liveState);
 	const effectiveTrace = liveState ? liveState.trace : traceOnly ?? turnTrace;
-	const showTrace = isLiveMode ? Boolean(liveState?.showLiveTurn) : isTraceOnlyMode ? true : Boolean(effectiveTrace && (effectiveTrace.steps.length > 0 || /^(?:error|failed)$/i.test(effectiveTrace.status ?? "")));
+	const showTrace = isLiveMode ? Boolean(liveState?.showLiveTurn) : isTraceOnlyMode ? true : Boolean(effectiveTrace && (effectiveTrace.stepSummary || effectiveTrace.steps.length > 0 || /^(?:error|failed)$/i.test(effectiveTrace.status ?? "")));
 	const author = message ? (displayActorName(message.senderName, message.senderId) || ROOT_ACTOR_LABEL) : "";
 
 	return <article data-live-stream-tail={isLiveMode ? "" : undefined} data-row-key={isLiveMode ? rowKey : undefined} data-message-id={message?.id}
@@ -311,6 +312,7 @@ export const MessageRow = memo(function MessageRow({
 		</header>}
 		{(showTrace || !isTraceOnlyMode) && <div ref={bodyRef} onMouseUp={syncSelection} onKeyUp={syncSelection} className={cx("w-full min-w-0", isLiveMode ? "space-y-1.5" : "flex flex-col items-start gap-1")}>
 			{showTrace && <TurnTraceBlock live={isLiveMode} trace={effectiveTrace} actorId={liveState?.actorId ?? traceActorId} actorName={liveState?.actorName} showTraceLink={!message}
+				loadSteps={turnStepsLoader(effectiveTrace, store.dbEpoch)}
 				statusLine={liveState?.statusLine} fallbackTs={liveState?.fallbackTs} hasAnswer={message ? Boolean(message.text.trim()) : Boolean(liveState?.streamedTokens.trim())}
 				rowKey={rowKey ?? effectiveTrace?.turnId ?? effectiveTrace?.id} open={traceOpen} onToggle={onToggleTrace ? handleToggleTrace : undefined}
 				openGroups={traceOpenGroups} onToggleGroup={onToggleTraceGroup ? handleToggleTraceGroup : undefined} openSteps={traceOpenSteps} onToggleStep={onToggleTraceStep ? handleToggleTraceStep : undefined} className={message ? "w-full" : undefined} />}

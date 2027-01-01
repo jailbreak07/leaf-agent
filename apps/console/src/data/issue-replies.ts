@@ -12,7 +12,7 @@ import { isIssueClosedKind, isNonDiscussionKind, isOwnerSenderId, normalizeIncom
 import { classifyMessageSource, compareMessages, issueInboxSeq, syncStore as defaultSyncStore, useActorsMap, useIssueById, useSyncSlice, type SyncStore } from "./sync-store.ts";
 
 const EMPTY: readonly WireMessage[] = [];
-const TRACE_KEYS = ["turnId", "thinking", "steps", "durationMs", "toolCalls", "trace"] as const;
+const TRACE_KEYS = ["turnId", "thinking", "steps", "stepSummary", "durationMs", "toolCalls", "trace"] as const;
 
 export function useIssueCardMeta(issueId: string, alias?: string, store: SyncStore = defaultSyncStore) {
 	const issue = useIssueById(issueId, store), classify = useIssueStatus(store), info = issue ? classify(issue) : null;

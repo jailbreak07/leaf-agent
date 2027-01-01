@@ -117,7 +117,7 @@ export async function apiFetch<T>(path: string, init: ApiFetchInit = {}): Promis
 
 interface SessionInfo { signedIn: boolean; needSignIn: boolean; mode: string; role: string; }
 interface SignInResponse { ok: true; session?: SessionInfo; token?: string; key?: string; expiresAt?: number; }
-export const fetchSession = (fetchImpl?: typeof fetch) => apiFetch<SessionInfo>("/api/session", { reauth: false, fetchImpl });
+export const fetchSession = (fetchImpl?: typeof fetch, signal?: AbortSignal) => apiFetch<SessionInfo>("/api/session", { reauth: false, fetchImpl, signal });
 export const signInWithPassphrase = (passphrase: string) => apiFetch<SignInResponse>("/api/session", { method: "POST", reauth: false, keepalive: true, body: { passphrase: passphrase.trim() } });
 export const signOutSession = (fetchImpl?: typeof fetch) => apiFetch<{ ok: boolean }>("/api/session", { method: "DELETE", reauth: false, keepalive: true, click: "signout", fetchImpl });
 

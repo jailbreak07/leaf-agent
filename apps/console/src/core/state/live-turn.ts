@@ -6,10 +6,13 @@ export interface TurnTraceStep {
 	output?: string; callId?: string; exitCode?: number; status: "running" | "done" | "error"; ts: number; endTs?: number;
 }
 export interface NarrationView { id: string; text: string; ts: number; }
+export interface StepSummary {
+	ref: string; count: number; failedCount: number; failedTool?: string; firstTs?: number; lastTs?: number;
+}
 export interface TurnTrace {
 	id: string; turnId?: string; actorId?: string; issueId: string | null; issueStarts?: ReadonlyMap<string, number>; mainInputSeq?: number | null;
 	live: boolean; status: string; startedAt: number; updatedAt: number; turnDurationMs?: number;
-	steps: TurnTraceStep[]; stepsRevision?: number; narrations?: NarrationView[]; latestSummary: string | null; streamedTokens: string;
+	steps: TurnTraceStep[]; stepSummary?: StepSummary; stepsRevision?: number; narrations?: NarrationView[]; latestSummary: string | null; streamedTokens: string;
 }
 export interface ReconcileLiveTurnsOptions { actorRunning?: boolean; awaitingReplySince?: number | null; latestUserMessageTs?: number; latestAssistantMessageTs?: number; latestUserReadAt?: number; }
 

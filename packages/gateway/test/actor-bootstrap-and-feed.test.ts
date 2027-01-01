@@ -532,7 +532,7 @@ describe('Gateway bootstrap clientMutationId & recentMessages window', () => {
     assert.ok(settledFrame, 'open SSE tab must receive the settled report upsert');
   });
 
-  it('returns identical slices in bootstrap and individual sync pages after two posts', async t => {
+  for (const lazy of [false, true]) it(`returns identical ${lazy ? 'deferred' : 'inline'} slices in bootstrap, SSE and sync after two posts`, async t => {
     const { baseUrl, db, socketPath } = stack;
     const client = new BoundaryClient(socketPath);
     await client.connect();
@@ -546,14 +546,14 @@ describe('Gateway bootstrap clientMutationId & recentMessages window', () => {
     const first = await post('stage one');
     const boundary = Number(db.raw.prepare("SELECT MAX(created_at) AS at FROM inbox WHERE target_actor_id='user'").get()!.at);
     const second = await post('stage two');
-    type Report = { text: string; meta: { turnId: string; steps: unknown[]; durationMs: number } };
+    type Report = { text: string; meta: { turnId: string; steps?: unknown[]; stepSummary?: { ref: string; count: number }; durationMs: number } };
     const { body: cursor } = await fetchJson<{ epoch: string }>(baseUrl + '/api/bootstrap');
     const stream = readSseUntil(
       `${baseUrl}/api/sync/stream?since=${second.syncSeq}&epoch=${encodeURIComponent(cursor.epoch)}`,
       { timeoutMs: 4_000, stopWhen: frames => frames.filter(f => f.event === 'sync' && f.data.entityType === 'message' &&
         (f.data.payload as Report)?.meta?.turnId === turnId).length >= 2 },
     );
-    const steps = Array.from({ length: 7 }, (_, i) => ({ kind: 'tool', toolName: 'read', ts: boundary + i - 3 }));
+    const steps = Array.from({ length: 7 }, (_, i) => ({ kind: 'tool', toolName: 'read', ts: boundary + i - 3, ...(lazy ? { output: String(i).repeat(4096) } : {}) }));
     await client.commitBoundary({
       actorId: 'root', turnId, leaseEpoch: lease.leaseEpoch, actorStatus: 'idle',
       messages: [{ id: 'split-meta', role: 'assistant', kind: 'delegate', summary: 'settled', meta: { steps, durationMs: 10_000 } }],
@@ -561,7 +561,15 @@ describe('Gateway bootstrap clientMutationId & recentMessages window', () => {
     });
     const boot = await fetchJson<{ recentMessages: Report[]; epoch: string }>(baseUrl + '/api/bootstrap');
     const reports = boot.body.recentMessages.filter(m => m.meta?.turnId === turnId);
-    assert.deepEqual(reports.map(m => m.meta.steps), [steps.slice(0, 4), steps.slice(4)]);
+    if (lazy) {
+      assert.deepEqual(reports.map(m => m.meta.stepSummary?.count), [4, 3]);
+      assert.ok(reports.every(m => !m.meta.steps));
+      const expanded = await Promise.all(reports.map(m =>
+        fetchJson(baseUrl + '/api/turn-steps?ref=' + encodeURIComponent(m.meta.stepSummary!.ref))));
+      assert.deepEqual(expanded.map(r => r.body.steps), [steps.slice(0, 4), steps.slice(4)]);
+    } else {
+      assert.deepEqual(reports.map(m => m.meta.steps), [steps.slice(0, 4), steps.slice(4)]);
+    }
     assert.equal(reports.reduce((ms, m) => ms + m.meta.durationMs, 0), 10_000);
     const streamed = (await stream).filter(f => f.event === 'sync' && f.data.entityType === 'message')
       .map(f => f.data.payload as Report).filter(m => m.meta?.turnId === turnId);

@@ -1,3 +1,5 @@
+import type { TurnTrace, TurnTraceStep } from "../core/state/live-turn.ts";
+import { computeSummary } from "../core/state/turn-trace-format.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, type WireActor } from "../core/protocol/types.ts";
 import { scrubRootName } from "../core/state/actor-label.ts";
@@ -7,9 +9,19 @@ import { coldCache, type ColdCache } from "./cold-cache.ts";
 import { normalizeActor } from "./sync-store-normalizers.ts";
 import { syncStore, useSyncSlice, type SyncStore } from "./sync-store.ts";
 
-export type BranchEntry = { kind: "message"; id: string; at: number; from: string; text: string; mail?: "delegate" | "followup" | "report" } | { kind: "tool"; turnId?: string; id: string; at: number; summary: string; ok: boolean };
+export type BranchEntry = { kind: "message"; id: string; at: number; from: string; text: string; mail?: "delegate" | "followup" | "report" } | { kind: "tool"; turnId?: string; id: string; at: number; summary: string; ok: boolean; stepsRef?: string };
+export function buildBranchToolTrace(steps: readonly { id: string; at: number; summary: string; ok: boolean }[], key: string, stepsRef?: string): TurnTrace {
+	const traceSteps: TurnTraceStep[] = steps.map((s) => ({ id: s.id, kind: "tool", text: s.summary, status: s.ok ? "done" : "error", ts: s.at }));
+	const startedAt = steps[0]?.at ?? 0, updatedAt = steps[steps.length - 1]?.at ?? startedAt;
+	const stepSummary = stepsRef
+		? { ref: stepsRef, count: traceSteps.length, failedCount: traceSteps.filter((step) => step.status === "error").length }
+		: undefined;
+	return { id: key, issueId: null, status: "completed", live: false, startedAt, updatedAt, steps: traceSteps,
+		...(stepSummary ? { stepSummary } : {}), latestSummary: computeSummary(traceSteps), streamedTokens: "" };
+}
+
 interface RawBranchMessage { inboxKind?: unknown; ref?: unknown; from?: unknown; at?: unknown; text?: unknown; }
-interface RawRound { id?: unknown; at?: unknown; reply?: RawBranchMessage; trigger?: { messages?: RawBranchMessage[] }; actions?: Array<{ turnId?: unknown; at?: unknown; ref?: unknown; kind?: unknown; gist?: unknown; summary?: unknown; ok?: unknown }>; }
+interface RawRound { id?: unknown; at?: unknown; stepsRef?: unknown; reply?: RawBranchMessage; trigger?: { messages?: RawBranchMessage[] }; actions?: Array<{ turnId?: unknown; at?: unknown; ref?: unknown; kind?: unknown; gist?: unknown; summary?: unknown; ok?: unknown }>; }
 const BRANCH_ROUNDS_LIMIT = 80, MAX_BRANCH_ROUNDS = 500;
 const branchOrder = new Intl.Collator("en", { numeric: true });
 /** Flattens rounds into one chronological stream of real messages and tool steps (empty rounds dropped). */
@@ -38,7 +50,7 @@ function parseBranchRounds(raw: unknown, limit = BRANCH_ROUNDS_LIMIT): { entries
 			const summary = pickString(act.gist, act.summary), id = pickString(act.ref) ?? `t-${roundId}-${out.length}`;
 			if (!summary || seen.has(id)) continue;
 			seen.add(id);
-			out.push({ kind: "tool", id, at: pickNumber(act.at) ?? at, turnId: pickString(act.turnId), summary: scrubRootName(summary), ok: act.ok !== false });
+			out.push({ kind: "tool", id, at: pickNumber(act.at) ?? at, turnId: pickString(act.turnId), summary: scrubRootName(summary), ok: act.ok !== false, stepsRef: pickString(round.stepsRef) });
 		}
 	}
 	// A boundary commit can stamp the input, tool steps and answer in the same millisecond.

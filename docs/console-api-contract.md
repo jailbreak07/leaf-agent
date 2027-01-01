@@ -209,3 +209,24 @@ Execution nodes connect outbound via HTTP WebSocket upgrade on `WS /ws/node`
 | 128 | `POST` | `/api/traces/annotations` |
 | 129 | `DELETE` | `/api/traces/annotations/:id` |
 | 130 | `GET` | `/api/traces/export` |
+
+## Report steps
+
+| # | Method | Path |
+|---:|:---|:---|
+| 131 | `GET` | `/api/turn-steps` |
+
+On every origin the Console requests `GET /api/session` alongside bootstrap.
+Its `signedIn` result can open the workbench or login screen before the data arrives.
+
+Bootstrap messages and sync actions (including SSE) carry large completed traces as
+`meta.stepSummary`. Issue replies use the same `stepSummary` at the reply level.
+The summary contains the report `ref`, visible step `count`, `failedCount` and,
+when available, `firstTs`, `lastTs` and the trailing `failedTool`. The existing
+`turnId` and `durationMs` remain alongside it. Small traces can still carry `steps` inline.
+
+To expand a report, pass its URL-encoded `ref` and optional `dbEpoch` to
+`GET /api/turn-steps`. The response contains `steps` for that delivery only.
+For branch rounds, pass the round's `stepsRef` as `ref` together with `actor`
+to retrieve the tools listed by the rounds endpoint. Both require read access.
+Missing or reclaimed details return 404. Live SSE frames are unchanged.

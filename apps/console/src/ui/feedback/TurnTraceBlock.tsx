@@ -1,8 +1,8 @@
 import { getActiveComposerDraftKey, injectComposerDraft } from "@/core/state/draft-injection.ts";
 import { draftKeyForIssue, draftKeyForThread } from "@/core/state/drafts.ts";
 import type { TurnTrace, TurnTraceStep } from "@/core/state/turn-trace.ts";
-import { buildTurnPresentation, formatProcessDuration, formatTurnHeader, type ProcessView } from "@/core/state/turn-presentation.ts";
-import { formatToolDetail, formatToolTarget, humanizeToolName, isUnifiedDiffText, normalizeToolKey, truncateByLines } from "@/core/state/turn-trace-format.ts";
+import { buildTurnPresentation, formatProcessDuration, formatTurnHeader, truncateByLines, type ProcessView } from "@/core/state/turn-presentation.ts";
+import { formatToolDetail, formatToolTarget, humanizeToolName, normalizeToolKey } from "@/core/state/turn-trace-format.ts";
 import { resolveApiUrl, toggleSetItem } from "@/core/state/utils.ts";
 import { useLatest } from "@/ui/use-latest.ts";
 import { useCopyFeedback } from "./draft-undo-hooks.ts";
@@ -16,9 +16,15 @@ interface TurnTraceBlockProps {
 	fallbackTs?: number; hasAnswer?: boolean; rowKey?: string; open?: boolean; onToggle?: () => void;
 	openGroups?: ReadonlySet<string>; onToggleGroup?: (id: string) => void;
 	openSteps?: ReadonlySet<string>; onToggleStep?: (id: string) => void; className?: string; showTraceLink?: boolean;
+	/** Load the omitted raw step payload after the user expands a historical trace. */
+	loadSteps?: () => Promise<TurnTraceStep[]>;
 }
 
 const LEVEL2_PREVIEW_LINES = 16, LEVEL2_PREVIEW_CHARS = 1_600;
+
+function isUnifiedDiffText(text: string | undefined): boolean {
+	return Boolean(text && /^(?:diff --git |---\s+a?\/|\+\+\+\s+b?\/|@@\s)/m.test(text));
+}
 
 function StepIcon({ step, live }: { step: TurnTraceStep; live: boolean }) {
 	if (step.status === "error") return <TriangleAlert className="size-3.5 shrink-0 text-danger-ink" aria-hidden="true" />;
@@ -154,12 +160,14 @@ export const TurnTraceBlock = memo(function TurnTraceBlock({
 	open: controlledOpen, onToggle,
 	openGroups: controlledOpenGroups, onToggleGroup: controlledOnToggleGroup,
 	openSteps: controlledOpenSteps, onToggleStep: controlledOnToggleStep,
-	className = "", showTraceLink = true,
+	className = "", showTraceLink = true, loadSteps,
 }: TurnTraceBlockProps) {
 	const [localOpen, setLocalOpen] = useState(false);
 	const [localOpenGroups, setLocalOpenGroups] = useState<ReadonlySet<string>>(() => new Set());
 	const [localOpenSteps, setLocalOpenSteps] = useState<ReadonlySet<string>>(() => new Set());
 	const [dismissedAuto, setDismissedAuto] = useState<ReadonlySet<string>>(() => new Set());
+	const [details, setDetails] = useState<{ key: string; steps?: TurnTraceStep[] }>();
+	const loader = useLatest(loadSteps);
 	const [now, setNow] = useState(() => Date.now());
 	const observedStartRef = useRef<number>(Date.now());
 	const observedActivityRef = useRef<{ identity: string; sig: string; at: number; anchored: boolean } | null>(null);
@@ -175,6 +183,11 @@ export const TurnTraceBlock = memo(function TurnTraceBlock({
 		}
 	}, [stableIdentity, controlledOpen]);
 
+	const summary = !live && loadSteps ? trace?.stepSummary : undefined;
+	const detailsKey = summary && JSON.stringify([stableIdentity, actorId, summary.ref, summary.count, summary.lastTs]);
+	const result = details?.key === detailsKey ? details : undefined;
+	const renderTrace = trace && result?.steps ? { ...trace, steps: result.steps } : trace;
+
 	useEffect(() => {
 		if (!live) return;
 		const tick = () => setNow(Date.now());
@@ -185,10 +198,10 @@ export const TurnTraceBlock = memo(function TurnTraceBlock({
 	}, [live]);
 
 	const presentation = useMemo(
-		() => buildTurnPresentation({ rowKey: stableIdentity, scopeKey: actorId ?? "main", trace, narrations: trace?.narrations, live, statusLine, hasAnswer, fallbackTs: fallbackTs > 0 ? fallbackTs : observedStartRef.current }),
+		() => buildTurnPresentation({ rowKey: stableIdentity, scopeKey: actorId ?? "main", trace: renderTrace, narrations: renderTrace?.narrations, live, statusLine, hasAnswer, fallbackTs: fallbackTs > 0 ? fallbackTs : observedStartRef.current }),
 		// Answer chunks and the elapsed-time timer do not change the timeline.
-		[stableIdentity, actorId, trace?.stepsRevision, trace?.steps, trace?.narrations, trace?.status, trace?.startedAt,
-			trace?.latestSummary, live ? null : trace?.updatedAt, trace?.turnDurationMs, live, statusLine, hasAnswer, fallbackTs],
+		[stableIdentity, actorId, renderTrace?.stepsRevision, renderTrace?.steps, renderTrace?.stepSummary, renderTrace?.narrations, renderTrace?.status, renderTrace?.startedAt,
+			renderTrace?.latestSummary, live ? null : renderTrace?.updatedAt, renderTrace?.turnDurationMs, live, statusLine, hasAnswer, fallbackTs],
 	);
 	const lastError = useMemo(() => {
 		for (let i = presentation.middle.length - 1; i >= 0; i -= 1) {
@@ -214,16 +227,31 @@ export const TurnTraceBlock = memo(function TurnTraceBlock({
 	const effectivePresentation = live && observedActivityRef.current
 		? { ...presentation, lastActivityAt: Math.max(presentation.lastActivityAt, observedActivityRef.current.at) }
 		: presentation;
-	const header = formatTurnHeader(effectivePresentation, renderNow), canExpand = presentation.middle.length > 0;
+	const header = formatTurnHeader(effectivePresentation, renderNow), canExpand = presentation.middle.length > 0 || Boolean(detailsKey);
 	const isFailedPhase = presentation.phase === "failed";
 	const baseOpen = Boolean(controlledOpen ?? localOpen), autoOpen = isFailedPhase && !dismissedAuto.has("open");
 	const expanded = baseOpen || autoOpen;
+	// Controlled expansion survives virtual row remounts. Ignore responses
+	// from a previous delivery even if two reports share the same turn ID.
+	useEffect(() => {
+		if (!expanded || !detailsKey || result?.steps || !loader.current) return;
+		let active = true;
+		setDetails(undefined);
+		void loader.current().then(
+			steps => { if (active) setDetails({ key: detailsKey, steps }); },
+			() => { if (active) setDetails({ key: detailsKey }); },
+		);
+		return () => { active = false; };
+	}, [expanded, detailsKey, result?.steps, loader]);
 	const baseGroups = controlledOpenGroups ?? localOpenGroups, autoGroupId = isFailedPhase && lastError?.groupId && !dismissedAuto.has(`g:${lastError.groupId}`) ? lastError.groupId : null;
 	const openGroups = useMemo(() => (autoGroupId && !baseGroups.has(autoGroupId) ? new Set([...baseGroups, autoGroupId]) : baseGroups), [baseGroups, autoGroupId]);
 	const baseSteps = controlledOpenSteps ?? localOpenSteps, autoStepId = isFailedPhase && lastError && !dismissedAuto.has(`s:${lastError.stepId}`) ? lastError.stepId : null;
 	const openSteps = useMemo(() => (autoStepId && !baseSteps.has(autoStepId) ? new Set([...baseSteps, autoStepId]) : baseSteps), [baseSteps, autoStepId]);
 	const dismissKey = useCallback((k: string) => setDismissedAuto((prev) => (prev.has(k) ? prev : new Set(prev).add(k))), []);
-	const handleToggle = () => { if (autoOpen) dismissKey("open"); if (!autoOpen || baseOpen) (onToggle ? onToggle() : setLocalOpen((v) => !v)); };
+	const handleToggle = () => {
+		if (autoOpen) dismissKey("open");
+		if (!autoOpen || baseOpen) (onToggle ? onToggle() : setLocalOpen((v) => !v));
+	};
 	const stepHandler = useLatest((id: string) => {
 		const isAuto = isFailedPhase && lastError?.stepId === id && !dismissedAuto.has(`s:${id}`);
 		if (isAuto) dismissKey(`s:${id}`);
@@ -276,6 +304,9 @@ export const TurnTraceBlock = memo(function TurnTraceBlock({
 			<div className={`turn-process-trigger ${headerToneClass}`}>{headerInner}</div>}
 		{showTraceLink && tracesHref && <a href={tracesHref} target="_blank" rel="noreferrer" className="ml-1 inline-flex items-center rounded px-1 text-[11px] text-muted hover:bg-hover hover:text-ink">查 Context</a>}
 		{expanded && canExpand && <div data-turn-trace-steps="" className="turn-process-timeline">
+			{detailsKey && !result?.steps && <div role="status" data-turn-trace-loading="" className="px-1 py-1 text-[12px] text-muted">
+				{result ? "步骤详情加载失败，收起后重新展开可重试" : "正在载入步骤详情…"}
+			</div>}
 			<ol className="space-y-0.5">
 				{presentation.middle.map((entry) =>
 					entry.kind === "group" ? <GroupedStepsRow key={entry.id} group={entry} openGroups={openGroups} openSteps={openSteps} onToggleGroup={toggleGroup} onToggleStep={toggleStep} />

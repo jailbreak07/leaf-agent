@@ -2,6 +2,7 @@ import { isOwnerInboxMessage } from '../../../../platform/src/index.ts';
 import {
   buildInboxReceipt,
   classifySystemFeedItem,
+  compactReportSteps,
   extractFeedText,
   INBOX_SEQ_BASE,
   isSystemAlertEvent,
@@ -319,8 +320,9 @@ function hydrateSyncPayload(
     ...(severity ? { severity } : {}),
     ...(turnId ? { turnId } : {}),
     ...(durationMs !== undefined ? { durationMs } : joinedTurn?.durationMs !== undefined ? { durationMs: joinedTurn.durationMs } : {}),
-    ...(steps ? { steps } : {}),
+    ...(steps ? { steps } : joinedTurn?.stepSummary ? { stepSummary: joinedTurn.stepSummary } : {}),
   };
+  if (!isOwnerMsg && !sysKind && !isIssueClosedEvent) compactReportSteps(msgMetaObj, entityId);
   const msgMeta = Object.keys(msgMetaObj).length > 0 ? msgMetaObj : undefined;
   let receipt: WireReceipt | undefined;
   if (isOwnerMsg && raw.entity_type === 'inbox' && inboxRowForReceipt) {

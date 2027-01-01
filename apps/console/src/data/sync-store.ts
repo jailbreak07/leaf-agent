@@ -639,13 +639,14 @@ export class SyncStore {
 				let nextMsg = normalizeIncomingMessage(action.payload);
 				// A late, slim upsert may omit the turn key or send an empty
 				// trace. Never let it erase a hydrated report from the same turn.
-				if (Array.isArray(prev?.meta?.steps) && prev.meta.steps.length && prev.senderId === nextMsg.senderId &&
+				if (prev?.meta && (prev.meta.stepSummary || (Array.isArray(prev.meta.steps) && prev.meta.steps.length)) && prev.senderId === nextMsg.senderId &&
 					prev.threadId === nextMsg.threadId && (prev.issueId ?? null) === (nextMsg.issueId ?? null)) {
 					const meta = nextMsg.meta, turnId = pickString(meta?.turnId, meta?.turn_id);
 					const oldId = pickString(prev.meta.turnId, prev.meta.turn_id);
 					if (!turnId || turnId === oldId) {
 						nextMsg = { ...nextMsg, meta: { ...meta, turnId: turnId ?? oldId, durationMs: meta?.durationMs ?? prev.meta.durationMs,
-							steps: Array.isArray(meta?.steps) && meta.steps.length ? meta.steps : prev.meta.steps } };
+							...(!meta?.stepSummary && !(Array.isArray(meta?.steps) && meta.steps.length)
+								? prev.meta.stepSummary ? { stepSummary: prev.meta.stepSummary } : { steps: prev.meta.steps } : {}) } };
 					}
 				}
 				if (this.messages.unresolved.has(action.entityId)) settledReceipts.add(action.entityId);

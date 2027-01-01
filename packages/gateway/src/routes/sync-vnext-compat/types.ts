@@ -1,5 +1,6 @@
 import type {
   OwnerIssueStateRecord,
+  ReportStepSummary,
   WireActor,
   WireActorRuntimeState,
   WireIssue,
@@ -71,7 +72,7 @@ export interface SyncHydrationCache {
   inboxRows: Map<number, InboxRow>;
   messageRows: Map<string, MessageMetaRow>;
   /** One trace per visible report, even when several reports share a turn. */
-  turnTraces: Map<string, { steps?: unknown[]; durationMs?: number }>;
+  turnTraces: Map<string, { steps?: unknown[]; stepSummary?: ReportStepSummary; durationMs?: number }>;
   latestReceipts: Map<string, WireReceipt>;
   hasLiveInbox: Set<string>;
   rootId: string;

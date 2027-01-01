@@ -1,3 +1,4 @@
+import { turnStepsLoader } from "@/data/turn-steps.ts";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { MessageSquare } from "lucide-react";
 import { splitMessageSegments } from "@/core/markdown/message-segments.ts";
@@ -57,7 +58,7 @@ function IssueReplyItem({ expansion, today, timeLabel, reply, replyKey, replySeq
         {renderReplyActions?.(reply, name, selectedText ? { text: selectedText, clear: clearSelection } : undefined)}
       </div>
       <div ref={bodyRef} onMouseUp={syncSelection} onKeyUp={syncSelection} className="space-y-1">
-        {replyTrace && replyTrace.steps.length > 0 && <TurnTraceBlock {...traceProps(expansion, replyKey)} trace={replyTrace} actorId={liveActorId} hasAnswer={hasReplyText} />}
+        {replyTrace && (replyTrace.steps.length > 0 || replyTrace.stepSummary) && <TurnTraceBlock {...traceProps(expansion, replyKey)} trace={replyTrace} actorId={liveActorId} hasAnswer={hasReplyText} loadSteps={turnStepsLoader(replyTrace, store.dbEpoch)} />}
         {hasReplyText && <IssueMarkdown source={reply.text} store={store} {...mdProps} />}
       </div>
     </div>
@@ -131,7 +132,7 @@ export function IssueRepliesSection({
         <section aria-label="思考与工具记录" data-issue-turn-traces="" className={replies.length > 0 ? "space-y-2" : "space-y-2 border-t border-rule pt-4"}>
           {attachedTraces.standaloneTraces.map((trace, idx) => {
             const traceKey = claimUniqueKey(usedTraceKeys, resolveTurnRowKey(trace.turnId, trace.id), usedTraceKeys.has(trace.id) ? `${trace.id}:${idx}` : trace.id);
-            return <TurnTraceBlock key={traceKey} {...traceProps(expansion, traceKey)} trace={trace} actorId={liveActorId} />;
+            return <TurnTraceBlock key={traceKey} {...traceProps(expansion, traceKey)} trace={trace} actorId={liveActorId} loadSteps={turnStepsLoader(trace, store.dbEpoch)} />;
           })}
           {liveTurn && <article data-live-stream-tail="" className="space-y-1.5">
             <TurnTraceBlock {...traceProps(expansion, resolveTurnRowKey(liveTurn.turnId, liveTurn.id))} live trace={liveTurn} actorId={liveActorId} fallbackTs={liveActorId ? store.getActorsMap?.().get(liveActorId)?.activeTurnStartedAt ?? 0 : 0} />

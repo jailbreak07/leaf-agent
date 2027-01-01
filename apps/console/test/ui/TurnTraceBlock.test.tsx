@@ -3,7 +3,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { LiveEvent, WireActor, WireMessage } from "@/core/protocol/types.ts";
 import { actorReasonLabel, describeActorContext } from "@/core/state/actor-label.ts";
 import * as presentation from "@/core/state/turn-presentation.ts";
-import { buildTurnPresentation, formatTurnHeader, sanitizeLiveTurnStatusLine } from "@/core/state/turn-presentation.ts";
+import { buildTurnPresentation, computeToolExecMs, formatTurnHeader, sanitizeLiveTurnStatusLine } from "@/core/state/turn-presentation.ts";
 import {
 	attachHistoricalTurnTraces,
 	extractMessageTurnTrace,
@@ -14,7 +14,6 @@ import {
 import { TurnTraceBlock } from "@/ui/feedback/TurnTraceBlock.tsx";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { computeToolExecMs } from "@/core/state/turn-trace-format.ts";
 
 describe("TurnTraceBlock settled headers and output filtering", () => {
 	const T0 = 1_760_000_000_000;
@@ -44,6 +43,31 @@ describe("TurnTraceBlock settled headers and output filtering", () => {
 			act(() => host.querySelector<HTMLButtonElement>("[data-turn-trace-step-toggle]")!.click());
 			expect(toggle).toHaveBeenCalledWith("0");
 		} finally { act(() => root.unmount()); duration.mockRestore(); }
+	});
+
+	it("keeps collapsed summaries small and fetches omitted step details on expansion", async () => {
+		(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+		const host = document.createElement("div"), root = createRoot(host);
+		const fullSteps: TurnTraceStep[] = [{ id: "full:0", kind: "tool", toolName: "bash", text: "bash: ls", detail: "ls", output: "file.txt", status: "done", ts: T0, endTs: T0 + 250 }];
+		const loadSteps = vi.fn(async () => fullSteps);
+		const trace: TurnTrace = {
+			id: "turn:lazy", turnId: "lazy", issueId: null, live: false, status: "completed", startedAt: T0,
+			updatedAt: T0 + 250, steps: [], stepSummary: { ref: "inbox:42", count: 1, failedCount: 0, firstTs: T0, lastTs: T0 + 250 },
+			turnDurationMs: 250, latestSummary: null, streamedTokens: "",
+		};
+		try {
+			act(() => root.render(<TurnTraceBlock trace={trace} actorId="agent-lazy" loadSteps={loadSteps} hasAnswer />));
+			const block = host.querySelector<HTMLElement>("[data-turn-trace]")!;
+			expect(block.getAttribute("data-turn-trace-steps-count")).toBe("1");
+			expect(block.querySelector("[data-turn-trace-steps]")).toBeNull();
+			expect(host.querySelector("a[href*='/traces?']")).not.toBeNull();
+			act(() => block.querySelector<HTMLButtonElement>("[data-turn-trace-toggle]")!.click());
+			expect(loadSteps).toHaveBeenCalledTimes(1);
+			await act(async () => {});
+			expect(host.querySelector("[data-turn-trace-tool-name]")?.textContent).toContain("运行命令");
+			act(() => host.querySelector<HTMLButtonElement>("[data-turn-trace-step-toggle]")!.click());
+			expect(host.querySelector("[data-turn-trace-output]")?.textContent).toContain("file.txt");
+		} finally { act(() => root.unmount()); host.remove(); }
 	});
 
 	function makeWinPsUserPost(bodyChars: number, cmdLine = 'ctx post --to user --file "$PWD\\body.txt"'): string {

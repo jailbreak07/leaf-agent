@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 import type { LiveEvent } from "@/core/protocol/types.ts";
 import * as presentation from "@/core/state/turn-presentation.ts";
-import { extractMessageTurnTrace, MAX_OUTPUT_CHARS, parseLiveTurns } from "@/core/state/turn-trace.ts";
+import { attachHistoricalTurnTraces, extractMessageTurnTrace, MAX_OUTPUT_CHARS, parseLiveTurns } from "@/core/state/turn-trace.ts";
 import { stringifyCompactArg } from "@/core/state/turn-trace-format.ts";
+import { coldCache } from "@/data/cold-cache.ts";
+import { normalizeIssueReplies } from "@/data/issue-replies.ts";
+import { SyncStore } from "@/data/sync-store.ts";
+import { MessageRow } from "@/features/chat/MessageRow.tsx";
+import { preloadChatMarkdown } from "@/features/chat/ChatMarkdown.tsx";
 import { LiveLaneStore } from "@/data/live-lane.ts";
 import { IssueRepliesSection } from "@/features/issue/IssueRepliesSection.tsx";
 import { TurnTraceBlock } from "@/ui/feedback/TurnTraceBlock.tsx";
@@ -122,4 +127,42 @@ it("keeps an open live trace and its step visible after it is attached to a refr
 	view.rerender(<IssueRepliesSection {...props} replies={[reply]} liveTurn={null}
 		attachedTraces={{ byMessageId: new Map([[reply.id, trace]]), standaloneTraces: [] }} />);
 	expect(view.container.querySelector("[data-issue-reply] [data-turn-trace-output]")?.textContent).toBe("stdout");
+});
+
+it("keeps the collapsed trace in main and issue rows, retrying and sharing one cached delivery", async () => {
+	await preloadChatMarkdown();
+	const store = new SyncStore();
+	store.dbEpoch = "trace-db";
+	const issueId = "I" + 57;
+	const ref = "inbox:52";
+	const meta = { turnId: "turn-52", durationMs: 5000, stepSummary: { ref, count: 1, failedCount: 0, firstTs: 1200, lastTs: 2400 } };
+	const message = { id: ref, role: "assistant" as const, senderId: "root", threadId: "main", createdAt: 3000, text: "done", meta };
+	const replies = normalizeIssueReplies([{ ref, ...meta, from: "root", kind: "report", text: "done", at: 3000 }], issueId);
+	const load = vi.spyOn(globalThis, "fetch")
+		.mockResolvedValueOnce(Response.json({}, { status: 503 }))
+		.mockResolvedValueOnce(Response.json({ steps: [{ kind: "tool", toolName: "bash", detail: "echo ok", output: "ok", ts: 1200, endTs: 2400 }] }));
+	const view = render(<MessageRow store={store} message={message} turnTrace={extractMessageTurnTrace(message)} />);
+	const click = async (selector: string) => act(async () => view.container.querySelector<HTMLButtonElement>(selector)!.click());
+	try {
+		expect(view.container.querySelector("[data-turn-trace-summary]")?.textContent).toBe("已工作 5s · 1 步");
+		expect(view.container.querySelector("[data-message-trace]")?.getAttribute("href")).toContain("turn=turn-52");
+		expect(load).not.toHaveBeenCalled();
+		await click("[data-turn-trace-toggle]");
+		expect(view.container.textContent).toContain("加载失败");
+		await click("[data-turn-trace-toggle]");
+		await click("[data-turn-trace-toggle]");
+		await click("[data-turn-trace-step-toggle]");
+		expect(view.container.querySelector("[data-turn-trace-output]")?.textContent).toBe("ok");
+		const url = new URL(String(load.mock.calls[1]![0]), location.href);
+		expect(url.pathname).toBe("/api/turn-steps");
+		expect(Object.fromEntries(url.searchParams)).toEqual({ ref, dbEpoch: store.dbEpoch });
+		view.rerender(<IssueRepliesSection store={store} issueId={issueId} replies={replies} liveActorId="root" liveTurn={null}
+			attachedTraces={attachHistoricalTurnTraces(replies, [])} activeArtifactTarget={null} onRefClick={vi.fn()} />);
+		expect(view.container.querySelector("[data-turn-trace-summary]")?.textContent).toBe("已工作 5s · 1 步");
+		expect(view.container.querySelector("a[href*='/traces?']")?.getAttribute("href")).toContain("turn=turn-52");
+		await click("[data-turn-trace-toggle]");
+		await click("[data-turn-trace-step-toggle]");
+		expect(view.container.querySelector("[data-turn-trace-output]")?.textContent).toBe("ok");
+		expect(load).toHaveBeenCalledTimes(2);
+	} finally { coldCache.clear(); }
 });

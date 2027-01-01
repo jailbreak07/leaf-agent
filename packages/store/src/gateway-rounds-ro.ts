@@ -243,6 +243,30 @@ export function workerReply(ctx: ReplyContext, r: WorkerReplyRow, meta: Record<s
   return { ref: r.id, from: r.actor_id, at: r.created_at, text };
 }
 
+const VISIBLE_ROUND = `kind != 'turn_interrupted'
+  AND NOT (COALESCE(json_valid(meta), 0) = 1 AND json_extract(meta, '$.turnRetry') IS NOT NULL)`;
+
+function roundTool(raw: unknown) {
+  const step = raw as Record<string, unknown> | null;
+  if (step?.kind !== 'tool') return;
+  const gist = step.summary || step.toolName;
+  if (typeof gist === 'string') return { step, gist };
+}
+
+/** Only tools exposed by the rounds projection can be expanded. */
+export function getRoundToolSteps(ctx: ReadOnlyStoreContext, actor: string, round: string) {
+  const row = ctx.db.prepare(`SELECT meta FROM messages_meta WHERE id = ? AND actor_id = ?
+    AND role = 'assistant' AND ${VISIBLE_ROUND}`).get(round, actor);
+  if (!row) return;
+  const meta = safeParseJsonOrEmpty(String(row.meta)) as Record<string, unknown>;
+  // Legacy actions are already inline in the rounds response.
+  if (Array.isArray(meta.actions) && meta.actions.length) return;
+  return resolveMetaSteps(meta, ctx.tracesDir)?.flatMap((raw, i) => {
+    const tool = roundTool(raw);
+    return tool ? [{ ...tool.step, id: `${round}:tool:${i}` }] : [];
+  });
+}
+
 export class AgentRoundsReadOnlyQueries {
   private readonly ctx: ReadOnlyStoreContext;
   private readonly stmtDirectInputs: StatementSync;
@@ -273,8 +297,7 @@ export class AgentRoundsReadOnlyQueries {
       `SELECT rowid, id, actor_id, turn_id, role, kind, summary, trace_id, token_count, cost_cents, created_at, meta
        FROM messages_meta
        WHERE actor_id = ?
-         AND kind != 'turn_interrupted'
-         AND NOT (COALESCE(json_valid(meta), 0) = 1 AND json_extract(meta, '$.turnRetry') IS NOT NULL)
+         AND ${VISIBLE_ROUND}
        ORDER BY created_at DESC, rowid DESC
        LIMIT ?`,
     );
@@ -418,13 +441,13 @@ export class AgentRoundsReadOnlyQueries {
           : [];
       // Harness turns persist their tools on the assistant row. Project just
       // the timed summaries for cold reloads, excluding thinking and raw output.
-      if (r.role === 'assistant' && !actions.length) {
+      const fromSteps = r.role === 'assistant' && !actions.length;
+      if (fromSteps) {
         const steps = resolveMetaSteps(meta, this.ctx.tracesDir);
         steps?.forEach((raw, i) => {
-          const step = raw as Record<string, unknown> | null;
-          if (step?.kind !== 'tool') return;
-          const gist = step.summary || step.toolName;
-          if (typeof gist !== 'string') return;
+          const tool = roundTool(raw);
+          if (!tool) return;
+          const { step, gist } = tool;
           actions.push({ kind: 'call', ref: `${r.id}:tool:${i}`, at: step.ts ?? r.created_at,
             gist, ok: step.status !== 'error', turnId: r.turn_id });
         });
@@ -452,6 +475,7 @@ export class AgentRoundsReadOnlyQueries {
       return {
         id: computedId,
         roundId: r.id,
+        ...(fromSteps && actions.length ? { stepsRef: r.id } : {}),
         turnId: r.turn_id ?? null,
         at,
         end,

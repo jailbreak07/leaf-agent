@@ -2,7 +2,7 @@ import { BoundedMap } from "./bounded-map.ts";
 import type { LiveEvent, WireMessage } from "../protocol/types.ts";
 import { MAX_DETAIL_CHARS, MAX_OUTPUT_CHARS, appendCapped, capBlock, clipLine, computeSummary, firstMeaningfulLine, formatStepHumanSummary, formatToolDetail, formatToolDisplay, isUserPostCommand, pickBlock, stringifyCompactArg, trimBlock } from "./turn-trace-format.ts";
 import { asRecord, pickNumber, pickString } from "./utils.ts";
-import { CLOCK_SKEW_MS, getLatestLiveTurnIssueId, isStaleLiveTurn, isStoppedTurnStatus, normalizeTraceIssueId, resolveTurnRowKey, scanLiveTurn, scopeLiveTurn, type LiveTurnCursor, type ReconcileLiveTurnsOptions, type TurnTrace, type TurnTraceStep } from "./live-turn.ts";
+import { CLOCK_SKEW_MS, getLatestLiveTurnIssueId, isStaleLiveTurn, isStoppedTurnStatus, normalizeTraceIssueId, resolveTurnRowKey, scanLiveTurn, scopeLiveTurn, type LiveTurnCursor, type ReconcileLiveTurnsOptions, type StepSummary, type TurnTrace, type TurnTraceStep } from "./live-turn.ts";
 export { MAX_OUTPUT_CHARS };
 export * from "./live-turn.ts";
 interface ParsedLiveTurns { completedTurns: readonly TurnTrace[]; liveTurn: TurnTrace | null; }
@@ -246,7 +246,7 @@ export function reconcileLiveTurns(parsed: ParsedLiveTurns, opts: ReconcileLiveT
 	return next;
 }
 
-function parseMetaStepList(raw: unknown, fallbackTs: number, prefix: string): TurnTraceStep[] {
+export function parseMetaStepList(raw: unknown, fallbackTs: number, prefix: string): TurnTraceStep[] {
 	if (!Array.isArray(raw)) return [];
 	const steps: TurnTraceStep[] = [];
 	for (let i = 0; i < raw.length; i += 1) {
@@ -290,12 +290,15 @@ export function extractMessageTurnTrace(message: WireMessage): TurnTrace | null 
 	else if (Array.isArray(meta.thinking)) steps.push(...parseMetaStepList(meta.thinking, fallbackTs, `${message.id}:th`));
 	steps.push(...parseMetaStepList(meta.steps ?? meta.trace ?? meta.toolCalls ?? meta.tool_calls ?? meta.actions ?? meta.blocks, fallbackTs, `${message.id}:step`));
 	let trace: TurnTrace | null = null;
-	if (steps.length > 0) {
+	const summary = asRecord(meta.stepSummary);
+	const stepSummary = summary && typeof summary.ref === "string" && typeof summary.count === "number" && summary.count > 0
+		? summary as unknown as StepSummary : undefined;
+	if (steps.length > 0 || stepSummary) {
 		const turnId = extractMessageTurnId(message), issueId = normalizeTraceIssueId(message.issueId ?? meta.issueId ?? meta.issue_id);
-		const startedAt = steps.reduce((min, s) => (s.ts > 0 && (min === 0 || s.ts < min) ? s.ts : min), fallbackTs);
-		const updatedAt = steps.reduce((max, s) => Math.max(max, s.endTs ?? s.ts), fallbackTs);
+		const startedAt = steps.reduce((min, s) => (s.ts > 0 && (min === 0 || s.ts < min) ? s.ts : min), stepSummary?.firstTs ? Math.min(stepSummary.firstTs, fallbackTs || Infinity) : fallbackTs);
+		const updatedAt = steps.reduce((max, s) => Math.max(max, s.endTs ?? s.ts), Math.max(stepSummary?.lastTs ?? 0, fallbackTs));
 		const rawDurationMs = pickNumber(meta.durationMs, meta.duration_ms), turnDurationMs = rawDurationMs !== undefined && rawDurationMs >= 0 ? rawDurationMs : undefined;
-		trace = { id: resolveTurnRowKey(turnId, `msg-trace:${message.id}`), turnId, issueId, live: false, status: "completed", startedAt, updatedAt, ...(turnDurationMs !== undefined ? { turnDurationMs } : {}), steps, latestSummary: computeSummary(steps), streamedTokens: "" };
+		trace = { id: resolveTurnRowKey(turnId, `msg-trace:${message.id}`), turnId, issueId, live: false, status: "completed", startedAt, updatedAt, ...(turnDurationMs !== undefined ? { turnDurationMs } : {}), steps, ...(stepSummary ? { stepSummary } : {}), latestSummary: computeSummary(steps), streamedTokens: "" };
 	}
 	const entry: CachedMessageTrace = { meta, id: message.id, createdAt: fallbackTs, issueId: message.issueId, trace };
 	messageTraceCache.set(message, entry); metaTraceCache.set(meta, entry);
@@ -374,14 +377,8 @@ export function attachHistoricalTurnTraces(messages: readonly WireMessage[], com
 		}
 		if (matched) {
 			const existing = byMessageId.get(matched.id);
-			if (!existing || turn.steps.length > existing.steps.length) byMessageId.set(matched.id, existing?.turnDurationMs !== undefined && turn.turnDurationMs === undefined ? { ...turn, turnDurationMs: existing.turnDurationMs } : turn);
+			if (!existing || turn.steps.length > (existing.stepSummary?.count ?? existing.steps.length)) byMessageId.set(matched.id, existing?.turnDurationMs !== undefined && turn.turnDurationMs === undefined ? { ...turn, turnDurationMs: existing.turnDurationMs } : turn);
 		} else standaloneTraces.push(turn);
 	}
 	return { byMessageId, standaloneTraces };
-}
-
-export function buildBranchToolTrace(steps: readonly { id: string; at: number; summary: string; ok: boolean }[], key: string): TurnTrace {
-	const traceSteps: TurnTraceStep[] = steps.map((s) => ({ id: s.id, kind: "tool", text: s.summary, status: s.ok ? "done" : "error", ts: s.at }));
-	const startedAt = steps[0]?.at ?? 0, updatedAt = steps[steps.length - 1]?.at ?? startedAt;
-	return { id: key, issueId: null, live: false, status: "completed", startedAt, updatedAt, steps: traceSteps, latestSummary: computeSummary(traceSteps), streamedTokens: "" };
 }

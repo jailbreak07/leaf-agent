@@ -45,13 +45,18 @@ function slimReplyPayload(reply: Record<string, unknown>): Record<string, unknow
   }
   const rec = rawPayload as Record<string, unknown>;
   const replyText = reply.text;
+  // Keep only one copy of an inline snapshot. Feed enrichment will project
+  // the same report summary as bootstrap and sync, including pre-commit rows.
+  const snapshot = reply.kind === 'report' && reply.to === 'user' && typeof reply.ref === 'string'
+    && reply.ref.startsWith('inbox:') && Array.isArray(rec.steps) ? rec.steps : undefined;
   if (rec.text !== replyText && rec.body !== replyText && rec.message !== replyText) return reply;
   const slimPayload: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(rec)) {
     if ((k === 'text' || k === 'body' || k === 'message') && v === replyText) continue;
+    if (k === 'steps' && snapshot) continue;
     slimPayload[k] = v;
   }
-  return { ...reply, payload: slimPayload };
+  return { ...reply, payload: slimPayload, ...(snapshot ? { steps: snapshot } : {}) };
 }
 
 function summarizeReply(reply: Record<string, unknown>): Record<string, unknown> {
