@@ -4,6 +4,7 @@ import { isOwnerInboxMessage } from '../../../../store/src/index.ts';
 import type { PreExtractedDeliverableBody } from '../search-index-writer.ts';
 import { latchIssueFrontStageDeliverablesExposedInTx } from './exposure.ts';
 import {
+  canonicalizeDeliverableAttributionPath,
   deliverableAttributionPathAliases,
   extractEmbeddedIssueIds,
   extractLinks,
@@ -49,9 +50,26 @@ export function syncInboxDeliverablesDetailedInTx(
         const record = db.prepare(`INSERT INTO issue_draft_authors(issue_id,file_path,actor_id) VALUES(?,?,?)
           ON CONFLICT(issue_id,file_path) DO UPDATE SET actor_id=excluded.actor_id`);
         for (const file of extractLinks(item.text, extractOpts)) {
-          for (const filePath of deliverableAttributionPathAliases(file.path)) {
-            record.run(binding.issue_id, filePath, item.senderId);
+          const aliases = deliverableAttributionPathAliases(file.path);
+          const canonicalPath = canonicalizeDeliverableAttributionPath(file.path);
+          const aliasDelete = db.prepare(
+            `DELETE FROM issue_draft_authors
+             WHERE issue_id = ? AND file_path IN (${aliases.map(() => '?').join(',')})`,
+          );
+          aliasDelete.run(binding.issue_id, ...aliases);
+          if (/^deliverables\/I\d+\//i.test(canonicalPath)) {
+            const suffixDelete = db.prepare(`
+              DELETE FROM issue_draft_authors
+              WHERE issue_id = ? AND CASE
+                WHEN instr(lower(file_path), '/deliverables/') > 0
+                  THEN substr(file_path, instr(lower(file_path), '/deliverables/') + 1)
+                WHEN instr(lower(file_path), 'deliverables/') = 1
+                  THEN file_path
+                ELSE NULL
+              END = ?`);
+            suffixDelete.run(binding.issue_id, canonicalPath);
           }
+          record.run(binding.issue_id, canonicalPath, item.senderId);
         }
       }
     }

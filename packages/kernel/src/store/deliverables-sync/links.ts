@@ -378,6 +378,13 @@ export function deliverableAttributionPathAliases(rawPath: string): string[] {
   return [...aliases];
 }
 
+/** Store one stable key while trigger matching accepts the other path forms. */
+export function canonicalizeDeliverableAttributionPath(rawPath: string): string {
+  const aliases = deliverableAttributionPathAliases(rawPath);
+  const relative = aliases.find((alias) => /^deliverables\/I\d+\//i.test(alias));
+  return relative ?? (canonicalizeDeliverableLinkKey(rawPath) || rawPath.trim());
+}
+
 export function extractLinks(text: string, opts: ExtractLinksOptions = {}): ExtractedLink[] {
   if (!text || !text.includes('[[')) return [];
   const cleaned = stripCodeFromMarkdown(text);

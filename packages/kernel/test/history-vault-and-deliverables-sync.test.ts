@@ -173,11 +173,13 @@ describe('Deliverables sync/backfill split & extractor parity', () => {
       tmp.db.raw.exec(`
         INSERT INTO actors (id, kind, name, parent_id, issue_id, status, updated_at)
         VALUES ('root', 'root', 'root', NULL, NULL, 'idle', ${now}),
-               ('cand', 'worker', 'candidate', 'root', 'I900', 'idle', ${now});
+               ('cand', 'worker', 'candidate', 'root', 'I900', 'idle', ${now}),
+               ('cand2', 'worker', 'candidate 2', 'root', 'I900', 'idle', ${now});
         INSERT INTO issues (id, num, title, body, status, assignee_id, created_at, updated_at, meta)
         VALUES ('I900', 900, 'Attribution', '', 'doing', 'cand', ${now}, ${now}, '{}');
         INSERT INTO actor_issue_sessions (actor_id, issue_id, role, created_at)
-        VALUES ('cand', 'I900', 'candidate', ${now});
+        VALUES ('cand', 'I900', 'candidate', ${now}),
+               ('cand2', 'I900', 'candidate', ${now});
       `);
       const abs = '/workspace/LeafAgent/deliverables/I900/report.md';
       deliverablesSync.syncInboxDeliverablesInTx(
@@ -195,9 +197,24 @@ describe('Deliverables sync/backfill split & extractor parity', () => {
         undefined,
         { requireExistingLocalPath: false },
       );
+      deliverablesSync.syncInboxDeliverablesInTx(
+        tmp.db.raw,
+        {
+          seq: 2,
+          senderId: 'cand2',
+          targetActorId: 'root',
+          kind: 'message',
+          refId: null,
+          text: 'Replacement: [[deliverables/I900/report.md]]',
+          createdAt: now + 1,
+          rootId: 'root',
+        },
+        undefined,
+        { requireExistingLocalPath: false },
+      );
       for (const [seq, filePath] of [
-        [2, 'deliverables/I900/report.md'],
-        [3, 'local:~/LeafAgent/deliverables/I900/report.md'],
+        [3, 'deliverables/I900/report.md'],
+        [4, 'local:~/LeafAgent/deliverables/I900/report.md'],
       ] as const) {
         deliverablesSync.syncInboxDeliverablesInTx(
           tmp.db.raw,
@@ -223,7 +240,30 @@ describe('Deliverables sync/backfill split & extractor parity', () => {
         )
         .all() as Array<{ file_path: string; produced_by_actor_id: string | null }>;
       assert.equal(rows.length, 2);
-      assert.deepEqual(rows.map((row) => row.produced_by_actor_id), ['cand', 'cand']);
+      assert.deepEqual(rows.map((row) => row.produced_by_actor_id), ['cand2', 'cand2']);
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
+  it('replaces a legacy exact-match republish trigger during schema reconciliation', () => {
+    const tmp = openTempKernelDb('leaf-deliv-trigger-upgrade-');
+    try {
+      tmp.db.raw.exec(`
+        DROP TRIGGER IF EXISTS issue_draft_republish;
+        CREATE TRIGGER issue_draft_republish AFTER UPDATE OF from_actor ON deliverables
+        WHEN NEW.source_kind = 'issue' AND NEW.from_actor IN (SELECT id FROM actors WHERE kind='root') BEGIN
+          UPDATE deliverables SET produced_by_actor_id = (SELECT actor_id FROM issue_draft_authors
+            WHERE issue_id = NEW.source_id AND file_path = NEW.file_path)
+          WHERE rowid = NEW.rowid AND EXISTS (SELECT 1 FROM issue_draft_authors
+            WHERE issue_id = NEW.source_id AND file_path = NEW.file_path);
+        END;
+      `);
+      reconcileCanonicalSchema(tmp.db.raw);
+      const trigger = tmp.db.raw
+        .prepare("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='issue_draft_republish'")
+        .get() as { sql?: string } | undefined;
+      assert.match(trigger?.sql ?? '', /instr\(lower\(file_path\), '\/deliverables\/'\)/);
     } finally {
       tmp.cleanup();
     }
