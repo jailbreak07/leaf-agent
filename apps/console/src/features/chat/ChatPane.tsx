@@ -48,6 +48,7 @@ import { appendRevision, recallDeliveredMessage } from "./message-revision.ts";
 import { MessageList } from "./MessageList.tsx";
 import { usePendingComposerQueue } from "./use-pending-queue.ts";
 import { useMainChatReadTracking } from "./use-main-chat-read.ts";
+import { MainChatDispatchCapsule } from "./DispatchCapsule.tsx";
 export type { ChatSendPayload };
 interface ChatPaneProps {
 	mainSearch?: { id: string; seq: number; close: () => void }; issueSearch?: ReplyAnchor & { nonce: number; close: () => void };
@@ -795,6 +796,7 @@ export function ChatPane({
 							textareaRef.current.focus({ preventScroll: true });
 						}
 					}}>回到最新消息</button></div>}
+			{!activeIssueId && !historyAnchor && <MainChatDispatchCapsule messages={visibleMessages} actors={actorsMap} store={store} onOpenIssue={onRefClick} />}
 			<Suspense fallback={<div className="min-h-0 flex-1" aria-busy="true" />}>
 			{/* The stage dock follows the latest main messages without replacing the standalone chat's reading position. */}
 			<MessageList key={stageChat && !activeIssueId ? stageChat.nav : pendingVisit?.seq} jumpToBottomRef={jumpToBottomRef} onScrollElement={setMainScrollEl}
