@@ -2,14 +2,16 @@
 
 import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
-import { isLeafSigAuthorizationHeader } from '../../../../node/src/index.ts';
+import { isLeafSigAuthorizationHeader, parseLeafSigHeader } from '../../../../node/src/index.ts';
 import { sendError, sendJson } from '../../auth.ts';
 import type { RouteRequest } from '../context.ts';
 import { CasPayloadTooLargeError, CasRequestTimeoutError, statCasBlobAsync } from '../node-cas-io.ts';
 import {
   SHA256_LOWER_HEX_RE,
+  checkCasAuthFailRateLimit,
   getCasConcurrencyGate,
   isBearerAuthorizationHeader,
+  recordCasAuthFailure,
   resolveCasBodyIdleTimeoutMs,
   resolveMaxCasBytes,
 } from './cas.ts';
@@ -115,8 +117,22 @@ export async function handleNodeCasMissingRoute(r: RouteRequest): Promise<boolea
     return true;
   }
 
+  const authRateLimit = checkCasAuthFailRateLimit(ctx, req);
+  if (authRateLimit.blocked) {
+    req.pause();
+    res.setHeader('Connection', 'close');
+    res.setHeader('Retry-After', String(authRateLimit.retryAfterSec));
+    sendError(res, 429, 'RATE_LIMITED', 'Too many failed node CAS authentication attempts', {
+      retryAfterSec: authRateLimit.retryAfterSec,
+    });
+    return true;
+  }
+
   const authHeader = req.headers.authorization;
-  if (!isLeafSigAuthorizationHeader(authHeader) && !isBearerAuthorizationHeader(authHeader)) {
+  const isLeafSig = isLeafSigAuthorizationHeader(authHeader);
+  const isBearer = !isLeafSig && isBearerAuthorizationHeader(authHeader);
+  if (!isLeafSig && !isBearer) {
+    recordCasAuthFailure(ctx, req);
     req.pause();
     res.setHeader('Connection', 'close');
     sendError(res, 401, 'UNAUTHORIZED', 'Valid LeafSig or node Bearer authentication required');
@@ -129,17 +145,38 @@ export async function handleNodeCasMissingRoute(r: RouteRequest): Promise<boolea
     return true;
   }
 
-  const pre = await ctx.nodeBridge.preAuthenticateHttpRequest(req);
-  if (!pre.ok) {
-    req.pause();
-    res.setHeader('Connection', 'close');
-    if (pre.reason === 'lookup_error' || pre.reason === 'nonce_cache_full') {
-      if (pre.reason === 'nonce_cache_full') res.setHeader('Retry-After', '1');
-      sendError(res, 503, 'SERVICE_UNAVAILABLE', 'Node authentication backend temporarily unavailable');
+  // Eliminate active-nodeId pre-auth oracles (401 vs 413/408):
+  // - Bearer tokens are body-independent, so verify fully before reading the body.
+  // - LeafSig signatures cover SHA-256(body), so perform only stateless header syntax
+  //   validation before reading the bounded body, then verify credentials + Ed25519
+  //   signature atomically via authenticateHttpRequest(req, bodySha).
+  let authenticatedBearerNode: string | undefined;
+  if (isBearer) {
+    const bearerRes = await ctx.nodeBridge.authenticateHttpRequest(req);
+    const bearerNode = typeof bearerRes === 'object' && bearerRes.ok ? bearerRes.allowedNodeId : undefined;
+    if (!bearerNode?.trim()) {
+      req.pause();
+      res.setHeader('Connection', 'close');
+      const reason = typeof bearerRes === 'object' && bearerRes !== null ? bearerRes.reason : undefined;
+      if (reason === 'lookup_error' || reason === 'nonce_cache_full') {
+        if (reason === 'nonce_cache_full') res.setHeader('Retry-After', '1');
+        sendError(res, 503, 'SERVICE_UNAVAILABLE', 'Node authentication backend temporarily unavailable');
+        return true;
+      }
+      recordCasAuthFailure(ctx, req);
+      sendError(res, 401, 'UNAUTHORIZED', 'Invalid or revoked node credentials');
       return true;
     }
-    sendError(res, 401, 'UNAUTHORIZED', 'Invalid or revoked node credentials');
-    return true;
+    authenticatedBearerNode = bearerNode;
+  } else {
+    const parsedHeader = parseLeafSigHeader(authHeader);
+    if (!parsedHeader.ok) {
+      recordCasAuthFailure(ctx, req);
+      req.pause();
+      res.setHeader('Connection', 'close');
+      sendError(res, 401, 'UNAUTHORIZED', 'Invalid or revoked node credentials');
+      return true;
+    }
   }
 
   let rawBody: Buffer;
@@ -147,6 +184,11 @@ export async function handleNodeCasMissingRoute(r: RouteRequest): Promise<boolea
     const idleTimeoutMs = resolveCasBodyIdleTimeoutMs(ctx.env, DEFAULT_NODE_CAS_MISSING_BODY_IDLE_TIMEOUT_MS);
     rawBody = await readBoundedRawBody(req, MAX_CAS_MISSING_BODY_BYTES, idleTimeoutMs);
   } catch (err) {
+    if (isLeafSig) {
+      // Charge unauthenticated oversize/stalled/broken bodies to the IP auth-failure limiter
+      // so attackers cannot hold sockets or spam 413/408 indefinitely without tripping 429.
+      recordCasAuthFailure(ctx, req);
+    }
     if (err instanceof CasPayloadTooLargeError) {
       res.setHeader('Connection', 'close');
       sendError(res, 413, 'PAYLOAD_TOO_LARGE', err.message);
@@ -167,26 +209,26 @@ export async function handleNodeCasMissingRoute(r: RouteRequest): Promise<boolea
     return true;
   }
 
-  let node: string | undefined;
-  if (pre.kind === 'leafsig') {
+  let node: string | undefined = authenticatedBearerNode;
+  if (isLeafSig) {
     const bodySha = createHash('sha256').update(rawBody).digest('hex');
-    const authRes = pre.finalize(bodySha);
+    const authRes = await ctx.nodeBridge.authenticateHttpRequest(req, bodySha);
     node = typeof authRes === 'object' && authRes.ok ? authRes.allowedNodeId : undefined;
     if (!node?.trim()) {
       res.setHeader('Connection', 'close');
-      const reason = typeof authRes === 'object' ? authRes.reason : undefined;
+      const reason = typeof authRes === 'object' && authRes !== null ? authRes.reason : undefined;
       if (reason === 'lookup_error' || reason === 'nonce_cache_full') {
         if (reason === 'nonce_cache_full') res.setHeader('Retry-After', '1');
         sendError(res, 503, 'SERVICE_UNAVAILABLE', 'Node authentication backend temporarily unavailable');
         return true;
       }
+      recordCasAuthFailure(ctx, req);
       sendError(res, 401, 'UNAUTHORIZED', 'Invalid or revoked node credentials');
       return true;
     }
-  } else {
-    node = typeof pre.auth === 'object' && pre.auth !== null ? pre.auth.allowedNodeId : undefined;
   }
   if (!node?.trim()) {
+    recordCasAuthFailure(ctx, req);
     sendError(res, 401, 'UNAUTHORIZED', 'Invalid or revoked node credentials');
     return true;
   }

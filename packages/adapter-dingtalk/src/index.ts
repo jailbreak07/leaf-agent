@@ -5,6 +5,7 @@ import type {
   ChannelValidationContext,
   ChannelValidationResult,
 } from '../../gateway/src/index.ts';
+import { findBlockedProbeAddressReason } from '@leaf/platform/ssrf';
 import { DingTalkAdapter, resolveDingTalkConfig } from './adapter.ts';
 import { DingTalkApiClient, DingTalkApiError } from './api-client.ts';
 import {
@@ -107,6 +108,11 @@ function validateDingTalkApiBase(
     }
   } else if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return { ok: false, error: 'apiBase 仅支持 http 或 https 协议' };
+  } else {
+    const blocked = findBlockedProbeAddressReason(parsed.hostname);
+    if (blocked) {
+      return { ok: false, error: `apiBase 指向受保护或非法网段（${blocked}）` };
+    }
   }
   return { ok: true, url: parsed.toString().replace(/\/+$/, '') };
 }

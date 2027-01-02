@@ -28,6 +28,7 @@ import {
   type TrustProxySetting,
 } from '../src/index.ts';
 import { assertOriginCsrfHeaders, parseGatewayRequestUrl } from '../src/routes/context.ts';
+import { checkDesktopUpdate } from '../src/routes/desktop-update.ts';
 import {
   PROVIDER_ENV_KEY_SPECS,
   hasProviderKeyConfiguredInEnv,
@@ -1867,6 +1868,246 @@ describe('Wave 4 Track 3 regressions (SEC-7, SEC-8, F1..F3, F9..F10)', () => {
       );
     } finally {
       ro.close();
+    }
+  });
+
+  it('issues __Host-leaf_session on HTTPS and leaf_session on HTTP localhost, resists cookie tossing, clears both on logout, blocks same-site CSRF without Origin, and logs sanitized throttled 401/403 events', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-cookie-csrf-audit-'));
+    const dbPath = path.join(dir, 'state.db');
+    const sockPath = path.join(dir, 'kernel.sock');
+    const kdb = openKernelDb(dbPath);
+    const kernel = new KernelServer(kdb, {
+      socketPath: sockPath,
+      groupCommitMs: 1,
+      walCheckpointIntervalMs: 0,
+      idleSweepIntervalMs: 0,
+      disableTimers: true,
+    });
+    await kernel.start();
+
+    let fakeNow = 1_770_000_000_000;
+    const authLogs: Array<Record<string, unknown>> = [];
+    const gw = await startGateway({
+      host: '127.0.0.1',
+      port: 0,
+      stateDbPath: dbPath,
+      socketPath: sockPath,
+      settingsPath: path.join(dir, 'settings.json'),
+      consoleDistDir: null,
+      requireAuth: true,
+      authPassphrase: 'owner-secret-passphrase',
+      editorToken: 'editor-secret-token',
+      trustProxy: 'loopback',
+      autoDiscoverPlugins: false,
+      now: () => fakeNow,
+      authLog: (entry) => authLogs.push(entry),
+    });
+
+    try {
+      const base = gw.address().url;
+
+      // 1. Plain HTTP loopback login -> leaf_session (NO __Host-, NO Secure)
+      const httpLogin = await fetch(`${base}/api/session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passphrase: 'owner-secret-passphrase' }),
+      });
+      assert.equal(httpLogin.status, 200);
+      const httpSetCookie = httpLogin.headers.get('set-cookie') ?? '';
+      assert.match(httpSetCookie, /^leaf_session=/);
+      assert.ok(!httpSetCookie.includes('__Host-'), `HTTP login must not emit __Host- prefix: ${httpSetCookie}`);
+      assert.ok(!httpSetCookie.includes('Secure'), `HTTP login must not emit Secure: ${httpSetCookie}`);
+      const httpPair = httpSetCookie.split(';')[0]!;
+      const httpCheck = await fetch(`${base}/api/session`, { headers: { Cookie: httpPair } });
+      assert.equal(((await httpCheck.json()) as { role: string }).role, 'owner');
+
+      // 2. HTTPS reverse-proxy login -> __Host-leaf_session with Path=/, HttpOnly, SameSite=Lax, Secure, no Domain
+      const httpsLogin = await fetch(`${base}/api/session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-Proto': 'https' },
+        body: JSON.stringify({ passphrase: 'owner-secret-passphrase' }),
+      });
+      assert.equal(httpsLogin.status, 200);
+      const httpsSetCookie = httpsLogin.headers.get('set-cookie') ?? '';
+      assert.match(httpsSetCookie, /^__Host-leaf_session=/);
+      assert.ok(httpsSetCookie.includes('Path=/'));
+      assert.ok(httpsSetCookie.includes('HttpOnly'));
+      assert.ok(httpsSetCookie.includes('; Secure'));
+      assert.ok(!/;\s*Domain=/i.test(httpsSetCookie));
+      const hostPair = httpsSetCookie.split(';')[0]!;
+
+      const editorLogin = await fetch(`${base}/api/session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: 'editor-secret-token' }),
+      });
+      assert.equal(editorLogin.status, 200);
+      const editorPair = (editorLogin.headers.get('set-cookie') ?? '').split(';')[0]!;
+
+      // 3. Cookie tossing defense:
+      // (a) valid __Host-leaf_session beats tossed invalid or lower-priv editor leaf_session
+      const tossedHostWins = await fetch(`${base}/api/session`, {
+        headers: { 'X-Forwarded-Proto': 'https', Cookie: `${editorPair}; ${hostPair}; leaf_session=bogus-tossed` },
+      });
+      assert.equal(((await tossedHostWins.json()) as { role: string }).role, 'owner');
+
+      // (b) duplicate legacy leaf_session with trailing polluted value still validates the genuine candidate
+      const tossedLegacyDup = await fetch(`${base}/api/session`, {
+        headers: { Cookie: `${httpPair}; leaf_session=bogus-tossed-last` },
+      });
+      assert.equal(((await tossedLegacyDup.json()) as { role: string }).role, 'owner');
+
+      // (c) legacy leaf_session remains accepted during HTTPS migration
+      const legacyOnHttps = await fetch(`${base}/api/session`, {
+        headers: { 'X-Forwarded-Proto': 'https', Cookie: httpPair },
+      });
+      assert.equal(((await legacyOnHttps.json()) as { role: string }).role, 'owner');
+
+      // 4. Logout clears BOTH __Host-leaf_session and leaf_session and revokes all sent cookie tokens
+      const logoutRes = await fetch(`${base}/api/session`, {
+        method: 'DELETE',
+        headers: { 'X-Forwarded-Proto': 'https', Cookie: `${hostPair}; ${httpPair}` },
+      });
+      assert.equal(logoutRes.status, 200);
+      const clearHeaders = logoutRes.headers.getSetCookie();
+      assert.ok(clearHeaders.some((c) => c.startsWith('__Host-leaf_session=;') && c.includes('Max-Age=0') && c.includes('; Secure')));
+      assert.ok(clearHeaders.some((c) => c.startsWith('leaf_session=;') && c.includes('Max-Age=0') && c.includes('; Secure')));
+      const afterLogout = await fetch(`${base}/api/session`, {
+        headers: { 'X-Forwarded-Proto': 'https', Cookie: hostPair },
+      });
+      assert.equal(((await afterLogout.json()) as { signedIn: boolean }).signedIn, false);
+
+      // 5. CSRF: Sec-Fetch-Site: same-site without Origin is rejected with 403
+      assert.throws(
+        () =>
+          assertOriginCsrfHeaders({
+            headers: { host: 'app.example.test', 'sec-fetch-site': 'same-site' },
+            socket: { remoteAddress: '127.0.0.1' },
+          } as unknown as IncomingMessage),
+        (err: unknown) => (err as { status?: number; code?: string })?.status === 403 && (err as { code?: string })?.code === 'CSRF_ORIGIN_DENIED',
+      );
+      // With valid matching Origin, same-site passes Origin check
+      assert.doesNotThrow(() =>
+        assertOriginCsrfHeaders({
+          headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000', 'sec-fetch-site': 'same-site' },
+          socket: { remoteAddress: '127.0.0.1' },
+        } as unknown as IncomingMessage),
+      );
+
+      // 6. Sanitized, flood-throttled 401/403 structured auth rejection log (zero secret plaintext)
+      authLogs.length = 0;
+      const secretMarker = 'super-secret-never-log-999';
+      for (let i = 0; i < 4; i += 1) {
+        const denied = await fetch(`${base}/api/settings`, {
+          headers: {
+            Authorization: `Bearer ${secretMarker}`,
+            Cookie: `leaf_session=${secretMarker}`,
+          },
+        });
+        assert.equal(denied.status, 401);
+      }
+      assert.equal(authLogs.length, 1, 'identical 401s within 10s throttle window must emit once');
+      const serialized = JSON.stringify(authLogs[0]);
+      assert.ok(!serialized.includes(secretMarker), 'auth rejection log must never leak token or cookie');
+      assert.equal(authLogs[0]!.event, 'gateway.auth.rejected');
+      assert.equal(authLogs[0]!.status, 401);
+      assert.equal(authLogs[0]!.authScheme, 'Bearer');
+      assert.equal(authLogs[0]!.hasCookie, true);
+
+      // After throttle window passes, next 401 logs with suppressed count = 3
+      fakeNow += 11_000;
+      const deniedAfter = await fetch(`${base}/api/settings`, {
+        headers: { Authorization: `Bearer ${secretMarker}` },
+      });
+      assert.equal(deniedAfter.status, 401);
+      assert.equal(authLogs.length, 2);
+      assert.equal(authLogs[1]!.suppressed, 3);
+    } finally {
+      await gw.close();
+      await kernel.close();
+      kdb.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('checkDesktopUpdate enforces SSRF guardrails while allowing safe cross-origin HTTPS CDN redirects', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-update-ssrf-'));
+    const dbPath = path.join(dir, 'state.db');
+    const kdb = openKernelDb(dbPath);
+    const ro = new GatewayRoStore({ dbPath });
+    try {
+      const mkCtx = (env: NodeJS.ProcessEnv, fetchImpl: typeof fetch) =>
+        ({
+          config: loadGatewayConfig({ stateDbPath: dbPath, buildId: '0.1.0' }),
+          env,
+          store: ro,
+          fetchImpl,
+          startedAt: Date.now(),
+          settingsOverlay: new Map(),
+          activeSseCloseFns: new Set(),
+        }) as unknown as Parameters<typeof checkDesktopUpdate>[0];
+
+      // 1. Metadata / loopback feed URLs fail closed before calling fetchImpl
+      let fetchedBlocked = false;
+      for (const badUrl of ['http://169.254.169.254/latest.json', 'http://127.0.0.1:8080/latest.json', 'http://10.0.0.5/latest.json']) {
+        const res = await checkDesktopUpdate(
+          mkCtx({ LEAF_UPDATE_FEED_URL: badUrl }, async () => {
+            fetchedBlocked = true;
+            return new Response('{}');
+          }),
+          { force: true },
+        );
+        assert.equal(res.status, 'error', `should reject ${badUrl}`);
+      }
+      assert.equal(fetchedBlocked, false);
+
+      // 2. Malicious 302 redirect from update feed to metadata IP is blocked as error (not offline)
+      const redirectBlocked = await checkDesktopUpdate(
+        mkCtx({ LEAF_UPDATE_FEED_URL: 'https://updates.example.test/latest.json' }, async () =>
+          new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/latest/meta-data' } }),
+        ),
+        { force: true },
+      );
+      assert.equal(redirectBlocked.status, 'error');
+
+      // 3. Legitimate GitHub Releases HTTPS 302 -> objects.githubusercontent.com succeeds and strips Authorization token
+      const seenAuthByHost = new Map<string, string | null>();
+      const fakeGhToken = 'tok_' + 'update_redirect_check';
+      const okRedirect = await checkDesktopUpdate(
+        mkCtx(
+          {
+            LEAF_UPDATE_FEED_URL: 'https://github.com/jailbreak07/leaf-agent/releases/latest/download/latest.json',
+            LEAF_GITHUB_UPDATE_TOKEN: fakeGhToken,
+          },
+          async (input, init) => {
+            const u = new URL(String(input));
+            seenAuthByHost.set(u.hostname, new Headers(init?.headers).get('authorization'));
+            if (u.hostname === 'github.com') {
+              return new Response(null, {
+                status: 302,
+                headers: { location: 'https://objects.githubusercontent.com/releases/latest.json' },
+              });
+            }
+            return Response.json({
+              version: '9.9.9',
+              platforms: {
+                'darwin-aarch64': {
+                  url: 'https://github.com/jailbreak07/leaf-agent/releases/download/v9.9.9/Leaf-Agent.dmg',
+                  sha256: 'a'.repeat(64),
+                },
+              },
+            });
+          },
+        ),
+        { force: true, platform: 'darwin', arch: 'arm64' },
+      );
+      assert.equal(okRedirect.status, 'update_available');
+      assert.equal(seenAuthByHost.get('github.com'), `Bearer ${fakeGhToken}`);
+      assert.equal(seenAuthByHost.get('objects.githubusercontent.com'), null, 'CDN redirect must strip GitHub token');
+    } finally {
+      ro.close();
+      kdb.close();
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

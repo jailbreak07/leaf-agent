@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import {
+  SsrfBlockedError,
+  fetchWithSsrfGuard,
+  findBlockedPublicAddressReason,
+} from '../../../../platform/src/ssrf.ts';
 import type { GatewayRoStore } from '../../ro-store.ts';
 import type { RouteContext } from '../context.ts';
 import { resolveAppVersionAndCommit } from '../onboarding.ts';
@@ -149,6 +154,7 @@ async function readResponseTextBounded(res: Response, maxBytes: number): Promise
 }
 
 function classifyFetchError(err: unknown): 'offline' | 'error' {
+  if (err instanceof SsrfBlockedError) return 'error';
   if (err && typeof err === 'object') {
     const name = (err as { name?: unknown }).name;
     if (name === 'AbortError' || name === 'TimeoutError') return 'offline';
@@ -308,6 +314,14 @@ export async function checkDesktopUpdate(
   if (!manifestUrl) {
     return unavailable('error', '更新清单地址配置无效，已跳过检查');
   }
+  try {
+    const blockedReason = findBlockedPublicAddressReason(new URL(manifestUrl).hostname);
+    if (blockedReason) {
+      return unavailable('error', '更新清单地址属于受保护或非法网段，已跳过检查');
+    }
+  } catch {
+    return unavailable('error', '更新清单地址配置无效，已跳过检查');
+  }
 
   const githubUpdateToken = env.LEAF_GITHUB_UPDATE_TOKEN?.trim() || '';
   const authCacheTag = githubUpdateToken
@@ -360,12 +374,35 @@ export async function checkDesktopUpdate(
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     timer.unref?.();
 
+    const fetchUpdateText = async (
+      targetUrl: string,
+      accept?: string,
+    ): Promise<{ ok: boolean; status: number; text: string }> => {
+      await using guarded = await fetchWithSsrfGuard(
+        targetUrl,
+        {
+          method: 'GET',
+          headers: buildUpdateFetchHeaders(targetUrl, currentVersion, githubUpdateToken, accept),
+          signal: controller.signal,
+        },
+        {
+          fetchImpl,
+          env,
+          addressPolicy: 'public',
+          maxRedirects: 5,
+        },
+      );
+      const { response } = guarded;
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        return { ok: false, status: response.status, text: '' };
+      }
+      const text = await readResponseTextBounded(response, MAX_MANIFEST_BYTES);
+      return { ok: true, status: response.status, text };
+    };
+
     try {
-      let response = await fetchImpl(manifestUrl, {
-        method: 'GET',
-        headers: buildUpdateFetchHeaders(manifestUrl, currentVersion, githubUpdateToken),
-        signal: controller.signal,
-      });
+      let response = await fetchUpdateText(manifestUrl);
 
       let json: unknown;
       let hasParsedJson = false;
@@ -377,16 +414,11 @@ export async function checkDesktopUpdate(
         const ghAsset = parseGitHubLatestReleaseAssetUrl(manifestUrl);
         if (ghAsset) {
           const releaseApiUrl = `https://api.github.com/repos/${encodeURIComponent(ghAsset.owner)}/${encodeURIComponent(ghAsset.repo)}/releases/latest`;
-          const apiRes = await fetchImpl(releaseApiUrl, {
-            method: 'GET',
-            headers: buildUpdateFetchHeaders(releaseApiUrl, currentVersion, githubUpdateToken, 'application/vnd.github+json'),
-            signal: controller.signal,
-          });
+          const apiRes = await fetchUpdateText(releaseApiUrl, 'application/vnd.github+json');
           if (apiRes.ok) {
-            const releaseText = await readResponseTextBounded(apiRes, MAX_MANIFEST_BYTES);
             let releaseJson: unknown;
             try {
-              releaseJson = JSON.parse(releaseText);
+              releaseJson = JSON.parse(apiRes.text);
             } catch {
               return failedCheck('error', '更新清单格式异常，请稍后重试');
             }
@@ -400,11 +432,7 @@ export async function checkDesktopUpdate(
             );
             const assetApiUrl = sanitizeHttpUrl(matchedAsset?.url);
             if (assetApiUrl && isGitHubApiOrWebHttpsUrl(assetApiUrl)) {
-              response = await fetchImpl(assetApiUrl, {
-                method: 'GET',
-                headers: buildUpdateFetchHeaders(assetApiUrl, currentVersion, githubUpdateToken, 'application/octet-stream'),
-                signal: controller.signal,
-              });
+              response = await fetchUpdateText(assetApiUrl, 'application/octet-stream');
             } else {
               json = releaseJson;
               hasParsedJson = true;
@@ -450,9 +478,8 @@ export async function checkDesktopUpdate(
       }
 
       if (!hasParsedJson) {
-        const rawText = await readResponseTextBounded(response, MAX_MANIFEST_BYTES);
         try {
-          json = JSON.parse(rawText);
+          json = JSON.parse(response.text);
         } catch {
           return failedCheck('error', '更新清单格式异常，请稍后重试');
         }

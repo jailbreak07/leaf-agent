@@ -96,6 +96,7 @@ export interface GatewayServerOptions extends Partial<GatewayConfig> {
   outbound?: Partial<Pick<OutboundDispatcherOptions, 'pollMs' | 'baseBackoffMs' | 'maxBackoffMs' | 'stopDrainTimeoutMs' | 'defaultChatId' | 'channel' | 'log'>>;
   slowRequestThresholdMs?: number;
   slowLog?: (entry: Record<string, unknown>) => void;
+  authLog?: (entry: Record<string, unknown>) => void;
   shutdownDrainTimeoutMs?: number;
   maxRevokedTokens?: number;
   now?: () => number;

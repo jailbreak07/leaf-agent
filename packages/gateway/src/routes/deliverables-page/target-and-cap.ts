@@ -61,6 +61,7 @@ export function checkOptionalQueryCap(r: RouteRequest, rawPath: string, rawVersi
   if (
     !verifyDeliverableCap(r.ctx.config.sessionSecret, capPath, capVersion, providedCap, {
       nowMs,
+      shard: r.ctx.config.deliverableShard,
       requireAuth: r.ctx.config.requireAuth,
       isScopeActive: (scope, atMs) => r.ctx.auth.isDeliverableCapScopeActive(scope, atMs),
       callerScope,

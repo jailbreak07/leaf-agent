@@ -13,7 +13,7 @@ import { FeishuAdapter } from '../src/adapter.ts';
 import { FeishuApiClient, FeishuApiError, inferFeishuReceiveIdType } from '../src/api-client.ts';
 import { isStrictlyWithinDir } from '../src/api-media.ts';
 import { loadFeishuConfigFromEnv, resolveFeishuConfig, resolveGatewayFeishuConfig } from '../src/config.ts';
-import { feishuControlPlugin, verifyFeishuOwnerIdentity } from '../src/index.ts';
+import { feishuControlPlugin, validateFeishuWsEndpointUrl, verifyFeishuOwnerIdentity } from '../src/index.ts';
 import {
   extractAndStripEmbeddedLocalMedia,
   isBotMentionedInMessage,
@@ -1572,5 +1572,84 @@ describe('Feishu outbound image classification parity, graceful file fallback, a
     assert.equal(skipped.feishu, null);
     assert.equal(skipped.feishuAlertChatId, null);
     assert.equal(skipped.feishuAlertWebhookUrl, null);
+  });
+
+  it('enforces SSRF guardrails on alertWebhookUrl, custom apiBase, WS endpoints, and safe CDN media redirects', async () => {
+    const dir = mkTmp('leaf-feishu-ssrf-');
+    // 1. alertWebhookUrl blocks metadata & RFC1918 at config resolution
+    for (const badWebhook of ['http://169.254.169.254/latest/meta-data', 'http://10.0.0.1/hook', 'http://192.168.1.5/hook']) {
+      assert.throws(
+        () =>
+          resolveGatewayFeishuConfig({
+            env: { LEAF_FEISHU_ALERT_WEBHOOK_URL: badWebhook },
+            attachmentsDir: path.join(dir, 'att'),
+            uploadsDir: path.join(dir, 'up'),
+            workFileRoots: [dir],
+          }),
+        /SSRF protection/,
+      );
+    }
+
+    // 2. validateConfig blocks metadata/RFC1918 even when LEAF_FEISHU_ALLOW_CUSTOM_API_BASE=1
+    const customCheck = await feishuControlPlugin.validateConfig!(
+      { appId: 'cli_custom_1', appSecret: 'sec_' + 'custom_1', apiBase: 'http://169.254.169.254/open-apis' },
+      { env: { LEAF_FEISHU_ALLOW_CUSTOM_API_BASE: '1' } },
+    );
+    assert.equal(customCheck.ok, false);
+
+    // 3. WS endpoint validator enforces official Feishu/Lark domains and blocks metadata/private IPs
+    assert.equal(validateFeishuWsEndpointUrl(new URL('wss://msg-frontier.feishu.cn/ws?service_id=1'), { requireOfficialHost: true }).ok, true);
+    assert.equal(validateFeishuWsEndpointUrl(new URL('wss://evil.example.com/ws?service_id=1'), { requireOfficialHost: true }).ok, false);
+    assert.equal(validateFeishuWsEndpointUrl(new URL('wss://169.254.169.254/ws?service_id=1'), { requireOfficialHost: false }).ok, false);
+
+    // 4. Media download follows safe HTTPS 302 to CDN (stripping Authorization), and blocks 302 to metadata IP without retrying
+    const seenDownloadHeaders: Array<{ url: string; auth: string | null }> = [];
+    const adapter = new FeishuAdapter({
+      appId: 'cli_dl_ssrf',
+      appSecret: 'sec_' + 'dl_ssrf',
+      attachmentsDir: path.join(dir, 'attachments'),
+      fetchImpl: async (input, init) => {
+        const u = String(input);
+        if (u.includes('/tenant_access_token/')) {
+          return jsonRes({ code: 0, tenant_access_token: 'tok_feishu_dl', expire: 7200 });
+        }
+        seenDownloadHeaders.push({ url: u, auth: new Headers(init?.headers).get('authorization') });
+        if (u.includes('file_ok_redirect')) {
+          return new Response(null, { status: 302, headers: { location: 'https://cdn.larkoffice.com/media/pic.png' } });
+        }
+        if (u === 'https://cdn.larkoffice.com/media/pic.png') {
+          return new Response(VALID_PNG, { status: 200, headers: { 'content-type': 'image/png' } });
+        }
+        if (u.includes('file_bad_redirect')) {
+          return new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/latest' } });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+    const okAtt = await adapter.downloadMessageResource('om_1', 'file_ok_redirect', 'image');
+    assert.ok(okAtt && okAtt.localPath);
+    assert.equal(seenDownloadHeaders[0]!.auth, 'Bearer tok_feishu_dl');
+    assert.equal(seenDownloadHeaders[1]!.auth, null, 'cross-origin CDN redirect must strip Feishu Bearer token');
+
+    const errors: Array<{ detail: string; retryable: boolean }> = [];
+    const badAtt = await adapter.downloadMessageResource('om_2', 'file_bad_redirect', 'image', undefined, (detail, retryable) => {
+      errors.push({ detail, retryable });
+    });
+    assert.equal(badAtt, null);
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0]!.retryable, false);
+
+    // 5. API POST (token fetch) rejects redirects
+    const redirectClient = new FeishuApiClient(
+      resolveFeishuConfig({
+        appId: 'cli_redir',
+        appSecret: 'sec_' + 'redir',
+        fetchImpl: async () => new Response(null, { status: 302, headers: { location: 'https://evil.example.test/steal' } }),
+      }),
+    );
+    await assert.rejects(
+      () => redirectClient.getTenantAccessToken(true),
+      (err: unknown) => err instanceof FeishuApiError && err.code === 'FEISHU_SSRF_BLOCKED' && err.retryable === false,
+    );
   });
 });

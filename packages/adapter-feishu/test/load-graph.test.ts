@@ -204,7 +204,7 @@ describe('@leaf/adapter-feishu and @leaf/runner narrow subpath load-graph regres
     assertCleanLoadGraph(
       'packages/adapter-feishu/src/index.ts',
       traceModuleImport('packages/adapter-feishu/src/index.ts', feishuEntryVerify),
-      35,
+      36,
       FORBIDDEN_SRC_BARRELS,
     );
 
@@ -221,7 +221,7 @@ describe('@leaf/adapter-feishu and @leaf/runner narrow subpath load-graph regres
     assertCleanLoadGraph(
       'packages/adapter-feishu/src/adapter.ts',
       traceModuleImport('packages/adapter-feishu/src/adapter.ts', adapterVerify),
-      35,
+      36,
       FORBIDDEN_SRC_BARRELS,
     );
   });
@@ -301,7 +301,7 @@ describe('@leaf/adapter-feishu and @leaf/runner narrow subpath load-graph regres
     const distTargets: ReadonlyArray<readonly [string, number, string?]> = [
       [
         'packages/adapter-feishu/dist/index.js',
-        35,
+        36,
         `
         const adapter = new mod.FeishuAdapter({
           appId: 'cli_test',

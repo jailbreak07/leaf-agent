@@ -6,7 +6,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { ImAttachment } from '../../../gateway/src/index.ts';
 import {
   FeishuApiError,
+  SsrfBlockedError,
   createRequestAbortScope,
+  feishuGuardedFetch,
   isFeishuInvalidTokenResponse,
   isFeishuRateLimitCode,
   raceWithAbort,
@@ -185,15 +187,21 @@ export async function downloadFeishuMessageResource(params: {
       if (tokenMode === 'refresh') tokenMode = 'refreshed';
       scope.refreshTimeout();
       const url = `${config.apiBase}/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(fileKey)}?type=${encodeURIComponent(type)}`;
-      const res = await raceWithAbort(
-        config.fetchImpl(url, {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${token}` },
-          signal: scope.signal,
-        }),
+      await using guarded = await raceWithAbort(
+        feishuGuardedFetch(
+          config,
+          url,
+          {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${token}` },
+            signal: scope.signal,
+          },
+          { maxRedirects: 5 },
+        ),
         scope.signal,
         () => scope.createError(),
       );
+      const res = guarded.response;
 
       scope.refreshTimeout();
       const transient = (detail: string): DownloadAttemptResult => ({
@@ -367,6 +375,9 @@ export async function downloadFeishuMessageResource(params: {
     } catch (err) {
       const failure = scope.signal.aborted ? scope.createError() : err;
       const detail = failure instanceof Error ? failure.message : String(failure);
+      if (failure instanceof SsrfBlockedError) {
+        return { status: 'error', detail };
+      }
       if (readingNetwork && (!(failure instanceof FeishuApiError) || failure.retryable)) {
         return {
           status: 'transient',

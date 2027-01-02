@@ -48,13 +48,6 @@ const FORBIDDEN_AUTH_FAILURE_REASONS: ReadonlySet<string> = new Set([
   'placement_denied',
 ]);
 
-const EXPLICIT_REVOKED_AUTH_REASONS: ReadonlySet<string> = new Set([
-  'credential_revoked',
-  'revoked',
-  'node_revoked',
-  'invalid_node_token',
-]);
-
 export const SAFE_AUTH_REASON_HEADER_RE = /^[A-Za-z0-9._:-]{1,64}$/;
 
 export function isTransientAuthFailureReason(reason: string | undefined): boolean {
@@ -112,16 +105,14 @@ export function classifyAuthFailure(authRes: AuthResult | undefined): AuthFailur
     };
   }
 
-  const headers: Record<string, string> = {};
-  if (normReason && EXPLICIT_REVOKED_AUTH_REASONS.has(normReason) && SAFE_AUTH_REASON_HEADER_RE.test(normReason)) {
-    headers['X-Leaf-Auth-Reason'] = normReason;
-  }
+  // Never emit X-Leaf-Auth-Reason: credential_revoked on unauthenticated 401 responses
+  // so revoked nodeIds cannot be enumerated without proving Ed25519 key possession.
   return {
     statusCode: 401,
     statusText: 'Unauthorized',
     retryable: false,
     ...(reason !== undefined ? { reason } : {}),
-    headers,
+    headers: {},
   };
 }
 

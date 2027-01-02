@@ -30,6 +30,7 @@ export interface SessionState {
   role: SessionRole;
 }
 export const SESSION_COOKIE = 'leaf_session';
+export const HOST_SESSION_COOKIE = '__Host-leaf_session';
 export const SESSION_MAX_AGE_SECONDS = 30 * 24 * 3600;
 export const SESSION_MAX_AGE_MS = SESSION_MAX_AGE_SECONDS * 1000;
 export const SESSION_FUTURE_SKEW_MS = 60_000;

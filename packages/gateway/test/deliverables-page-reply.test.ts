@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { KernelServer, openKernelDb, type KernelDb } from '../../kernel/src/index.ts';
-import { computeDeliverableCap } from '../src/deliverables.ts';
+import { computeDeliverableCap, readDeliverablePageAsset } from '../src/deliverables.ts';
+import { openDeliverablePageAssetStream } from '../src/deliverables/readers.ts';
 import { GatewayServer } from '../src/index.ts';
 import { resolveDeliverablePageStatePath } from '../src/routes/deliverables-page.ts';
 import { fetchJson } from './helpers/http.ts';
@@ -1993,6 +1994,151 @@ describe('R92 Artifacts Library status filter & targeted cache invalidation', ()
       await ksrv.close();
       kdb.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('adds Secure to leaf_draft under HTTPS proxy, enforces deliverableShard in checkOptionalQueryCap, and blocks secret relative paths in page asset readers', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'leaf-shard-draft-sec-'));
+    const work = path.join(dir, 'work');
+    const delivDir = path.join(work, 'deliverables', 'sample');
+    fs.mkdirSync(delivDir, { recursive: true });
+    const pageFile = path.join(delivDir, 'report.html');
+    fs.writeFileSync(pageFile, '<!doctype html><html><body>ok</body></html>', 'utf8');
+    const okAsset = path.join(delivDir, 'chart.png');
+    fs.writeFileSync(okAsset, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const secretDir = path.join(delivDir, 'secrets');
+    fs.mkdirSync(secretDir, { recursive: true });
+    // Create a file whose path matches checkSecretRelativePath (e.g. id_rsa.png or credentials.json)
+    const secretAsset = path.join(delivDir, 'credentials.json');
+    fs.writeFileSync(secretAsset, '{"token":"hidden"}', 'utf8');
+
+    const dbPath = path.join(dir, 'state.db');
+    const sockPath = path.join(dir, 'kernel.sock');
+    const kdb = openKernelDb(dbPath);
+    const ksrv = new KernelServer(kdb, {
+      socketPath: sockPath,
+      groupCommitMs: 1,
+      walCheckpointIntervalMs: 0,
+      idleSweepIntervalMs: 0,
+      disableTimers: true,
+    });
+    await ksrv.start();
+    const now = Date.now();
+    kdb.raw.prepare(`INSERT INTO issues (id, num, title, body, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
+      'I88',
+      88,
+      'Shard test',
+      `see [[${pageFile}]]`,
+      'doing',
+      now,
+      now,
+    );
+    kdb.raw.prepare(
+      `INSERT INTO deliverables (source_kind, source_id, file_n, file_path, file_name, file_format, file_role, message_id, from_actor, at, from_feed, title, human_exposed_at, removed_from_source)
+       VALUES ('issue', 'I88', 0, ?, 'report.html', 'html', 'embed', 'body:I88', 'root', ?, 0, 'Shard test', ?, 0)`,
+    ).run(pageFile, now, now);
+
+    const gw = new GatewayServer({
+      host: '127.0.0.1',
+      port: 0,
+      stateDbPath: dbPath,
+      socketPath: sockPath,
+      settingsPath: path.join(dir, 'settings.json'),
+      consoleDistDir: null,
+      workFileRoots: [work],
+      requireAuth: true,
+      authPassphrase: 'shard-owner-passphrase',
+      trustProxy: 'loopback',
+      deliverableShard: 'shard-alpha',
+      autoDiscoverPlugins: false,
+    });
+    await gw.start();
+    try {
+      const base = gw.address().url;
+      // 1. HTTPS login -> __Host-leaf_session, standalone view sets leaf_draft with ; Secure
+      const loginRes = await fetch(`${base}/api/session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-Proto': 'https' },
+        body: JSON.stringify({ passphrase: 'shard-owner-passphrase' }),
+      });
+      assert.equal(loginRes.status, 200);
+      const hostCookiePair = (loginRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+      assert.ok(hostCookiePair.startsWith('__Host-leaf_session='));
+
+      const pageBase = `${base}/api/deliverables/${encodeURIComponent(pageFile)}/1/page`;
+      const httpsStandalone = await fetch(`${pageBase}?standalone=1&issueId=I88`, {
+        headers: { Cookie: hostCookiePair, 'X-Forwarded-Proto': 'https' },
+      });
+      assert.equal(httpsStandalone.status, 200);
+      const httpsDraftSetCookie = httpsStandalone.headers.get('set-cookie') ?? '';
+      assert.ok(httpsDraftSetCookie.includes('leaf_draft='), `expected leaf_draft cookie: ${httpsDraftSetCookie}`);
+      assert.ok(httpsDraftSetCookie.includes('; Secure'), `HTTPS leaf_draft must include Secure: ${httpsDraftSetCookie}`);
+
+      // 2. Plain HTTP loopback standalone view sets leaf_draft WITHOUT ; Secure
+      const httpLogin = await fetch(`${base}/api/session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passphrase: 'shard-owner-passphrase' }),
+      });
+      const httpCookiePair = (httpLogin.headers.get('set-cookie') ?? '').split(';')[0]!;
+      const httpStandalone = await fetch(`${pageBase}?standalone=1&issueId=I88`, {
+        headers: { Cookie: httpCookiePair },
+      });
+      assert.equal(httpStandalone.status, 200);
+      const httpDraftSetCookie = httpStandalone.headers.get('set-cookie') ?? '';
+      assert.ok(httpDraftSetCookie.includes('leaf_draft='));
+      assert.ok(!httpDraftSetCookie.includes('; Secure'), `HTTP leaf_draft must omit Secure: ${httpDraftSetCookie}`);
+
+      // 3. checkOptionalQueryCap on /page/state enforces deliverableShard
+      const fakeReq = { headers: { cookie: httpCookiePair }, socket: { remoteAddress: '127.0.0.1' } } as unknown as Parameters<typeof gw.auth.resolveRequestDeliverableCapScope>[0];
+      const scope = gw.auth.resolveRequestDeliverableCapScope(fakeReq);
+      assert.ok(scope);
+      const validShardCap = computeDeliverableCap(gw.config.sessionSecret, pageFile, 1, {
+        nowMs: Date.now(),
+        scope,
+        shard: 'shard-alpha',
+      });
+      const unshardedCap = computeDeliverableCap(gw.config.sessionSecret, pageFile, 1, {
+        nowMs: Date.now(),
+        scope,
+        shard: null,
+      });
+      const wrongShardCap = computeDeliverableCap(gw.config.sessionSecret, pageFile, 1, {
+        nowMs: Date.now(),
+        scope,
+        shard: 'shard-beta',
+      });
+
+      const okState = await fetch(`${pageBase}/state?cap=${encodeURIComponent(validShardCap)}`, {
+        headers: { Cookie: httpCookiePair },
+      });
+      assert.equal(okState.status, 200, 'cap matching deliverableShard must succeed on /page/state');
+
+      const unshardedState = await fetch(`${pageBase}/state?cap=${encodeURIComponent(unshardedCap)}`, {
+        headers: { Cookie: httpCookiePair },
+      });
+      assert.equal(unshardedState.status, 403, 'unsharded cap must be rejected when deliverableShard is set');
+
+      const wrongShardState = await fetch(`${pageBase}/state?cap=${encodeURIComponent(wrongShardCap)}`, {
+        headers: { Cookie: httpCookiePair },
+      });
+      assert.equal(wrongShardState.status, 403, 'mismatched shard cap must be rejected');
+
+      // 4. Page asset readers block secret relative paths (parity with probeDeliverablePageAssetEtag)
+      const opts = { roots: [work], home: dir };
+      const normalAsset = readDeliverablePageAsset(pageFile, 'chart.png', opts);
+      assert.equal(normalAsset.ok, true);
+      const blockedRead = readDeliverablePageAsset(pageFile, 'credentials.json', opts, true);
+      assert.equal(blockedRead.ok, false);
+      assert.equal(blockedRead.status, 403);
+      const blockedStream = openDeliverablePageAssetStream(pageFile, 'credentials.json', opts);
+      assert.equal(blockedStream.ok, false);
+      assert.equal(blockedStream.status, 403);
+    } finally {
+      await gw.close();
+      await ksrv.close();
+      kdb.close();
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

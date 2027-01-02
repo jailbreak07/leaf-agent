@@ -3,10 +3,13 @@ import http from 'node:http';
 import { describe, it } from 'node:test';
 import {
   LOOPBACK_NO_PROXY_ENTRIES,
+  SsrfBlockedError,
   applyGlobalFetchProxyFromEnv,
   createPinnedFetch,
+  fetchWithSsrfGuard,
   findBlockedProbeAddressReason,
   findBlockedProviderAddressReason,
+  findBlockedPublicAddressReason,
   mergeLoopbackNoProxy,
   normalizeProxyUrl,
   readProxyEnvConfig,
@@ -452,5 +455,83 @@ describe('Node 24 fetch proxy hot-reload helper (EnvHttpProxyAgent + loopback NO
       warn: (msg) => emitted.push(msg),
     });
     assert.equal(emitted.length, 1);
+  });
+
+  it('fetchWithSsrfGuard enforces public SSRF policy, DNS rebinding checks, and safe hop-by-hop redirects', async () => {
+    for (const addr of ['127.0.0.1', '::1', 'localhost', 'sub.localhost', '169.254.169.254', '100.100.100.200', '10.0.0.1', 'fd00:ec2::254']) {
+      assert.ok(findBlockedPublicAddressReason(addr), `public policy must block ${addr}`);
+    }
+    assert.equal(findBlockedPublicAddressReason('1.1.1.1'), null);
+
+    // DNS rebinding to metadata or loopback is blocked even when static hostname looks public
+    await assert.rejects(
+      () =>
+        fetchWithSsrfGuard('https://rebind.example.test/api', {}, {
+          fetchImpl: async () => new Response('unreachable'),
+          lookupImpl: async () => [{ address: '169.254.169.254', family: 4 }],
+        }),
+      (err: unknown) => err instanceof SsrfBlockedError && err.code === 'SSRF_BLOCKED',
+    );
+    await assert.rejects(
+      () =>
+        fetchWithSsrfGuard('https://loopback-rebind.example.test/api', {}, {
+          fetchImpl: async () => new Response('unreachable'),
+          lookupImpl: async () => [{ address: '127.0.0.1', family: 4 }],
+        }),
+      (err: unknown) => err instanceof SsrfBlockedError && err.code === 'SSRF_BLOCKED',
+    );
+
+    // maxRedirects=0 rejects 302
+    await assert.rejects(
+      () =>
+        fetchWithSsrfGuard('https://api.example.test/v1', {}, {
+          fetchImpl: async () => new Response(null, { status: 302, headers: { location: 'https://cdn.example.test/file' } }),
+          lookupImpl: async () => [{ address: '93.184.216.34', family: 4 }],
+          maxRedirects: 0,
+        }),
+      (err: unknown) => err instanceof SsrfBlockedError && err.code === 'SSRF_REDIRECT_BLOCKED',
+    );
+
+    // Safe cross-origin HTTPS redirect strips Authorization & Cookie headers and validates redirect hop DNS
+    const seen: Array<{ url: string; auth: string | null; cookie: string | null }> = [];
+    {
+      await using guarded = await fetchWithSsrfGuard(
+        'https://github.com/owner/repo/releases/latest/download/latest.json',
+        { headers: { Authorization: 'Bearer tok-secret', Cookie: 'sid=abc' } },
+        {
+          fetchImpl: async (input, init) => {
+            const urlStr = String(input);
+            const hdrs = new Headers(init?.headers);
+            seen.push({ url: urlStr, auth: hdrs.get('authorization'), cookie: hdrs.get('cookie') });
+            if (urlStr.startsWith('https://github.com/')) {
+              return new Response(null, { status: 302, headers: { location: 'https://objects.githubusercontent.com/asset/latest.json' } });
+            }
+            return new Response('{"version":"1.0.0"}', { status: 200 });
+          },
+          lookupImpl: async () => [{ address: '93.184.216.34', family: 4 }],
+          maxRedirects: 3,
+        },
+      );
+      assert.equal(guarded.redirectCount, 1);
+      assert.equal(await guarded.response.text(), '{"version":"1.0.0"}');
+    }
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0]!.auth, 'Bearer tok-secret');
+    assert.equal(seen[1]!.auth, null, 'cross-origin redirect must strip Authorization');
+    assert.equal(seen[1]!.cookie, null, 'cross-origin redirect must strip Cookie');
+
+    // Redirect to metadata IP, loopback, or HTTPS->HTTP downgrade is rejected
+    for (const badLoc of ['http://169.254.169.254/latest', 'https://127.0.0.1/secret', 'http://cdn.example.test/downgrade']) {
+      await assert.rejects(
+        () =>
+          fetchWithSsrfGuard('https://origin.example.test/start', {}, {
+            fetchImpl: async () => new Response(null, { status: 302, headers: { location: badLoc } }),
+            lookupImpl: async () => [{ address: '93.184.216.34', family: 4 }],
+            maxRedirects: 3,
+          }),
+        (err: unknown) => err instanceof SsrfBlockedError && err.code === 'SSRF_REDIRECT_BLOCKED',
+        `redirect to ${badLoc} must be blocked`,
+      );
+    }
   });
 });

@@ -922,11 +922,17 @@ export {
 export { createArtifactDraftTools, artifactDraftTools } from './artifact-draft.ts';
 export { BRIDGE_RUNTIME } from './artifact-bridge.ts';
 export {
+  SsrfBlockedError,
   checkResolvedDnsForSsrf,
+  fetchWithSsrfGuard,
   findBlockedPairingAddressReason,
   findBlockedProbeAddressReason,
   findBlockedProviderAddressReason,
+  findBlockedPublicAddressReason,
   type DnsLookupAllFn,
+  type FetchWithSsrfGuardOptions,
+  type GuardedFetchResult,
+  type SsrfErrorCode,
 } from './ssrf.ts';
 export {
   LOOPBACK_NO_PROXY_ENTRIES,

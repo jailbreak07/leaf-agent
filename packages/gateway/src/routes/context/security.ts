@@ -1,8 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import {
+  getRecordedErrorCode,
   getRequestConsoleOrigin,
   isSecureRequest,
+  resolveClientIp,
   trustsForwardedOrigin,
   sendError,
   type AuthLevel,
@@ -80,7 +82,8 @@ export function assertOriginCsrfHeaders(
 ): void {
   if (isDevCorsRequest(req)) return;
   const originHeader = req.headers.origin;
-  if (typeof originHeader === 'string' && originHeader.trim() !== '') {
+  const hasOrigin = typeof originHeader === 'string' && originHeader.trim() !== '';
+  if (hasOrigin) {
     const trimmed = originHeader.trim();
     if (trimmed.toLowerCase() === 'null') throw makeHttpError(403, 'CSRF_ORIGIN_DENIED', 'Cross-origin or sandboxed Origin is not allowed');
     const forwardedHost =
@@ -109,8 +112,14 @@ export function assertOriginCsrfHeaders(
     }
   }
   const secFetchSite = req.headers['sec-fetch-site'];
-  if (typeof secFetchSite === 'string' && secFetchSite.trim().toLowerCase() === 'cross-site') {
-    throw makeHttpError(403, 'CSRF_ORIGIN_DENIED', 'Cross-site request is not allowed');
+  if (typeof secFetchSite === 'string') {
+    const normalizedSite = secFetchSite.trim().toLowerCase();
+    if (normalizedSite === 'cross-site') {
+      throw makeHttpError(403, 'CSRF_ORIGIN_DENIED', 'Cross-site request is not allowed');
+    }
+    if (!hasOrigin && normalizedSite === 'same-site') {
+      throw makeHttpError(403, 'CSRF_ORIGIN_DENIED', 'Same-site request without Origin header is not allowed');
+    }
   }
 }
 
@@ -395,4 +404,94 @@ export function handleWebhookError(res: ServerResponse, err?: unknown): void {
     return;
   }
   sendError(res, 502, 'WEBHOOK_UNAVAILABLE', 'Webhook delivery is temporarily unavailable');
+}
+
+const AUTH_REJECT_LOG_WINDOW_MS = 10_000;
+const MAX_AUTH_REJECT_LOG_KEYS = 512;
+
+interface AuthRejectThrottleEntry {
+  lastEmittedAt: number;
+  suppressed: number;
+}
+
+const authRejectThrottleByStore = new WeakMap<object, Map<string, AuthRejectThrottleEntry>>();
+
+function classifyAuthSchemeForLog(authHeader: string | string[] | undefined): 'Bearer' | 'LeafSig' | 'other' | undefined {
+  const raw = typeof authHeader === 'string' ? authHeader : Array.isArray(authHeader) ? authHeader[0] : undefined;
+  if (!raw?.trim()) return undefined;
+  const scheme = raw.trim().split(/\s+/, 1)[0]?.toLowerCase() ?? '';
+  if (scheme === 'bearer') return 'Bearer';
+  if (scheme === 'leafsig') return 'LeafSig';
+  return 'other';
+}
+
+/**
+ * Emits a sanitized, flood-throttled single-line structured JSON log for Gateway 401/403
+ * authentication/authorization rejections. Never logs tokens, cookies, query strings, or bodies.
+ */
+export function logGatewayAuthRejection(
+  ctx: Pick<RouteContext, 'store' | 'config' | 'now' | 'authLog'>,
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+  normalizedRoute: string,
+): void {
+  const status = res.statusCode;
+  if (status !== 401 && status !== 403) return;
+  const nowMs = ctx.now ? ctx.now() : Date.now();
+  const code = getRecordedErrorCode(res) ?? (status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN');
+  const clientIp = resolveClientIp(req, ctx.config.trustProxy);
+  const authScheme = classifyAuthSchemeForLog(req.headers.authorization);
+  const hasCookie = typeof req.headers.cookie === 'string' && req.headers.cookie.trim().length > 0;
+  const hasRootTokenHeader = req.headers['x-leaf-root-token'] !== undefined;
+
+  let throttleMap = authRejectThrottleByStore.get(ctx.store);
+  if (!throttleMap) {
+    throttleMap = new Map();
+    authRejectThrottleByStore.set(ctx.store, throttleMap);
+  }
+  const throttleKey = `${clientIp}\0${status}\0${code}\0${method}\0${normalizedRoute}`;
+  const existing = throttleMap.get(throttleKey);
+  let suppressed = 0;
+  if (existing && nowMs - existing.lastEmittedAt < AUTH_REJECT_LOG_WINDOW_MS) {
+    existing.suppressed += 1;
+    return;
+  }
+  if (existing) {
+    suppressed = existing.suppressed;
+    throttleMap.delete(throttleKey);
+  }
+  if (throttleMap.size >= MAX_AUTH_REJECT_LOG_KEYS) {
+    for (const [k, v] of throttleMap) {
+      if (nowMs - v.lastEmittedAt >= AUTH_REJECT_LOG_WINDOW_MS) throttleMap.delete(k);
+      if (throttleMap.size < MAX_AUTH_REJECT_LOG_KEYS) break;
+    }
+    while (throttleMap.size >= MAX_AUTH_REJECT_LOG_KEYS) {
+      const oldest = throttleMap.keys().next().value;
+      if (oldest === undefined) break;
+      throttleMap.delete(oldest);
+    }
+  }
+  throttleMap.set(throttleKey, { lastEmittedAt: nowMs, suppressed: 0 });
+
+  const entry: Record<string, unknown> = {
+    event: 'gateway.auth.rejected',
+    status,
+    code,
+    method,
+    route: normalizedRoute,
+    clientIp,
+    hasCookie,
+    ...(authScheme ? { authScheme } : {}),
+    ...(hasRootTokenHeader ? { hasRootTokenHeader: true } : {}),
+    ...(suppressed > 0 ? { suppressed } : {}),
+    ts: nowMs,
+  };
+  if (ctx.authLog) {
+    try { ctx.authLog(entry); } catch { /* never break response path */ }
+    return;
+  }
+  try {
+    process.stderr.write(`${JSON.stringify(entry)}\n`);
+  } catch { /* ignore stderr errors */ }
 }

@@ -5,6 +5,7 @@ import type {
   ChannelPairingProvider,
   ChannelPairingSession,
 } from '../../gateway/src/index.ts';
+import { fetchWithSsrfGuard, findBlockedProbeAddressReason } from '@leaf/platform/ssrf';
 import {
   DEFAULT_DINGTALK_OAPI_BASE,
   DEFAULT_DINGTALK_REGISTRATION_SOURCE,
@@ -58,6 +59,11 @@ function validateRegistrationBaseUrl(raw: string, allowCustom: boolean): string 
     }
   } else if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error('DingTalk registration base URL must use HTTP or HTTPS');
+  } else {
+    const blocked = findBlockedProbeAddressReason(parsed.hostname);
+    if (blocked) {
+      throw new Error(`DingTalk registration base URL blocked by SSRF policy: ${blocked}`);
+    }
   }
   return parsed.toString().replace(/\/+$/, '');
 }
@@ -72,16 +78,25 @@ async function postRegistrationJson(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   timer.unref?.();
   try {
-    const response = await fetchImpl(url, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        accept: 'application/json',
+    await using guarded = await fetchWithSsrfGuard(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
       },
-      body: JSON.stringify(payload),
-      redirect: 'error',
-      signal: controller.signal,
-    });
+      {
+        fetchImpl,
+        addressPolicy: 'public',
+        allowInitialLoopback: true,
+        maxRedirects: 0,
+      },
+    );
+    const response = guarded.response;
     const bytes = await response.arrayBuffer();
     if (bytes.byteLength > MAX_RESPONSE_BYTES) {
       throw new Error('DingTalk pairing response is too large');

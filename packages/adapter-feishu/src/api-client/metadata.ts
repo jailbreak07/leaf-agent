@@ -1,6 +1,7 @@
 import { DEFAULT_REQUEST_TIMEOUT_MS, type FeishuRequestOptions } from '../types.ts';
 import {
-  FeishuApiError, createFeishuAbortError, isFeishuInvalidTokenResponse, isFeishuRateLimitCode,
+  FeishuApiError, SsrfBlockedError, createFeishuAbortError, feishuGuardedFetch,
+  isFeishuInvalidTokenResponse, isFeishuRateLimitCode,
   normalizePositiveTimeoutMs, resolvePositiveTimeoutMs, raceWithAbort, readJsonWithAbort,
 } from '../http-timeout.ts';
 import { asRecord, type FeishuTransport, type InflightEntry } from './transport.ts';
@@ -59,8 +60,8 @@ export async function runSingleFlightMetadataGet<T>(transport: FeishuTransport, 
       run: async ({ controller, isTimedOut, getAbortError }) => {
         const attempt = async (forceRefresh: boolean) => {
           const token = await transport.getTenantAccessToken(forceRefresh, { signal: controller.signal });
-          const res = await raceWithAbort(
-            transport.config.fetchImpl(`${transport.config.apiBase}${endpoint}`, {
+          await using guarded = await raceWithAbort(
+            feishuGuardedFetch(transport.config, `${transport.config.apiBase}${endpoint}`, {
               method: 'GET',
               headers: { Authorization: `Bearer ${token}` },
               signal: controller.signal,
@@ -68,6 +69,7 @@ export async function runSingleFlightMetadataGet<T>(transport: FeishuTransport, 
             controller.signal,
             getAbortError,
           );
+          const res = guarded.response;
           const { parsedOk, value } = await readJsonWithAbort(
             res,
             controller.signal,
@@ -170,6 +172,9 @@ export async function runSingleFlightMetadataGet<T>(transport: FeishuTransport, 
               });
             }
             throw err;
+          }
+          if (err instanceof SsrfBlockedError) {
+            throw new FeishuApiError('FEISHU_SSRF_BLOCKED', err.message, { retryable: false });
           }
           const networkErr = new FeishuApiError(
             'FEISHU_NETWORK_ERROR',

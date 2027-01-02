@@ -4,11 +4,12 @@ import { verifyRootToken } from '../../../kernel/src/protocol/root-policy.ts';
 import type { GatewayConfig } from '../config.ts';
 import { isLoopbackAddress } from '../loopback.ts';
 import type { DeliverableCapScope } from '../deliverables/types.ts';
-import { isSecureRequest, parseCookies, resolveClientIp } from './request.ts';
+import { isSecureRequest, parseCookieValues, resolveClientIp } from './request.ts';
 import { isRootTokenScopedRequest } from './routes.ts';
 import { SessionAuth } from './session.ts';
 import {
-  computeCredentialCapBinding, computeCredentialSessionTokenId, computeSessionCapBinding, SESSION_COOKIE, SESSION_MAX_AGE_SECONDS,
+  computeCredentialCapBinding, computeCredentialSessionTokenId, computeSessionCapBinding,
+  HOST_SESSION_COOKIE, SESSION_COOKIE, SESSION_MAX_AGE_SECONDS,
   type AuthLevel, type AuthRequest, type GatewayAuthOptions, type InspectSessionResult,
   DEFAULT_LOGIN_MAX_FAILURES, DEFAULT_LOGIN_RATE_LIMIT_WINDOW_MS, MAX_LOGIN_RATE_LIMIT_KEYS,
   type LoginRateLimitCheck, type RevocableSessionRole, type SessionState,
@@ -94,6 +95,15 @@ export class GatewayAuth {
     for (const key of ['x-leaf-token', 'x-session-key', 'x-token'] as const) { const val = req.headers[key]; if (typeof val === 'string' && val.trim()) out.push(val.trim()); else if (Array.isArray(val)) for (const item of val) if (typeof item === 'string' && item.trim()) out.push(item.trim()); }
     return out;
   }
+  private extractSessionCookieCandidates(header: string | undefined): string[] {
+    const cookies = parseCookieValues(header);
+    const out: string[] = [];
+    const hostValues = cookies.get(HOST_SESSION_COOKIE);
+    if (hostValues) out.push(...hostValues);
+    const legacyValues = cookies.get(SESSION_COOKIE);
+    if (legacyValues) out.push(...legacyValues);
+    return out;
+  }
   inspectDetailed(req: AuthRequest, env?: NodeJS.ProcessEnv): InspectSessionResult {
     const cached = this.inspectedRequests.get(req); if (cached) return cached; const nowMs = this.nowFn();
     const finish = (result: InspectSessionResult) => { this.inspectedRequests.set(req, result); return result; };
@@ -109,7 +119,10 @@ export class GatewayAuth {
       const ok = cap && cap.ok && (!cap.actorKind || cap.actorKind === 'root') && (cap.actorId === this.rootActorId() || cap.actorId === 'root');
       return finish({ rateLimited: false, session: ok ? { signedIn: true, needSignIn: false, mode: 'owner', role: 'owner' } : { signedIn: false, needSignIn: true, mode: 'anonymous', role: 'anonymous' } });
     }
-    const cookieResult = tryToken(parseCookies(req.headers.cookie)[SESSION_COOKIE]); if (cookieResult) return cookieResult;
+    for (const candidate of this.extractSessionCookieCandidates(req.headers.cookie)) {
+      const cookieResult = tryToken(candidate);
+      if (cookieResult) return cookieResult;
+    }
     const rawTokens = this.extractRawHeaderTokens(req); const hasCredentials = Boolean(this.config.requireAuth || this.config.authPassphrase || this.config.editorToken);
     if (rawTokens.length > 1) {
       if (hasCredentials) { const ip = resolveClientIp(req, this.config.trustProxy); for (let i = 0; i < Math.max(1, new Set(rawTokens).size); i += 1) { const check = this.checkLoginRateLimitForIp(ip, env, nowMs); if (!check.allowed) return finish({ session: { signedIn: false, needSignIn: true, mode: 'anonymous', role: 'anonymous' }, rateLimited: true, retryAfterSec: check.retryAfterSec }); this.recordLoginFailureForIp(ip, env, nowMs); } }
@@ -158,14 +171,20 @@ export class GatewayAuth {
   }
   logout(res: ServerResponse, req?: AuthRequest, nowMs = this.nowFn()): string[] {
     const secureAttr = isSecureRequest(req, this.config.trustProxy) ? '; Secure' : '';
-    res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureAttr}`);
+    res.setHeader('Set-Cookie', [
+      `${HOST_SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure`,
+      `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureAttr}`,
+    ]);
     if (!req) return [];
-    const candidates = new Set<string>(); const cookie = parseCookies(req.headers.cookie)[SESSION_COOKIE]; if (cookie) candidates.add(cookie);
+    const candidates = new Set<string>();
+    for (const cookie of this.extractSessionCookieCandidates(req.headers.cookie)) candidates.add(cookie);
     for (const candidate of this.extractRawHeaderTokens(req)) candidates.add(candidate);
     const revoked: string[] = []; for (const token of candidates) { const fp = this.revokeSessionToken(token, nowMs); if (fp) revoked.push(fp); } return revoked;
   }
   private setCookie(res: ServerResponse, token: string, req?: AuthRequest): void {
-    const secureAttr = isSecureRequest(req, this.config.trustProxy) ? '; Secure' : '';
-    res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SECONDS}${secureAttr}`);
+    const secure = isSecureRequest(req, this.config.trustProxy);
+    const cookieName = secure ? HOST_SESSION_COOKIE : SESSION_COOKIE;
+    const secureAttr = secure ? '; Secure' : '';
+    res.setHeader('Set-Cookie', `${cookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SECONDS}${secureAttr}`);
   }
 }

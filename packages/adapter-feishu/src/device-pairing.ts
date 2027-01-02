@@ -6,6 +6,7 @@ import type {
   ChannelPairingSession,
 } from '../../gateway/src/index.ts';
 import { createRequestAbortScope, raceWithAbort } from './http-timeout.ts';
+import { fetchWithSsrfGuard } from '@leaf/platform/ssrf';
 
 /** Official Feishu/Lark one-click app registration endpoint (RFC 8628 device flow). */
 export const FEISHU_APP_REGISTRATION_URL = 'https://accounts.feishu.cn/oauth/v1/app/registration';
@@ -42,17 +43,26 @@ async function postRegistration(
     timeoutMs,
   });
   try {
-    const response = await raceWithAbort(
-      fetchImpl(endpoint, {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams(fields).toString(),
-        redirect: 'error',
-        signal: scope.signal,
-      }),
+    await using guarded = await raceWithAbort(
+      fetchWithSsrfGuard(
+        endpoint,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams(fields).toString(),
+          signal: scope.signal,
+        },
+        {
+          fetchImpl,
+          addressPolicy: 'public',
+          allowInitialLoopback: fetchImpl !== globalThis.fetch,
+          maxRedirects: 0,
+        },
+      ),
       scope.signal,
       scope.createError,
     );
+    const response = guarded.response;
     const bytes = await raceWithAbort(response.arrayBuffer(), scope.signal, scope.createError);
     if (bytes.byteLength > MAX_RESPONSE_BYTES) throw new Error('Feishu pairing response is too large');
     let body: unknown;

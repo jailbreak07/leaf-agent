@@ -5,7 +5,9 @@ import { UploadSecurityError, validateSafeUploadPath } from '@leaf/platform/secu
 import { isSensitiveFilePath } from '@leaf/platform/security-policy/sensitive-paths';
 import {
   FeishuApiError,
+  SsrfBlockedError,
   createRequestAbortScope,
+  feishuGuardedFetch,
   isFeishuInvalidTokenResponse,
   isFeishuRateLimitCode,
   raceWithAbort,
@@ -223,8 +225,8 @@ async function postFeishuMultipart<T extends Record<string, unknown>>(
     });
     try {
       const token = await getTenantAccessToken(forceRefresh, { signal: scope.signal });
-      const res = await raceWithAbort(
-        config.fetchImpl(`${config.apiBase}${endpoint}`, {
+      await using guarded = await raceWithAbort(
+        feishuGuardedFetch(config, `${config.apiBase}${endpoint}`, {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}` },
           body: buildForm(),
@@ -233,6 +235,7 @@ async function postFeishuMultipart<T extends Record<string, unknown>>(
         scope.signal,
         () => scope.createError(),
       );
+      const res = guarded.response;
       const { parsedOk, value } = await readJsonWithAbort(res, scope.signal, () => scope.createError());
       const data = (
         parsedOk && value && typeof value === 'object' && !Array.isArray(value) ? value : {}
@@ -241,6 +244,9 @@ async function postFeishuMultipart<T extends Record<string, unknown>>(
     } catch (err) {
       if (scope.timedOut || scope.externalAborted) {
         throw scope.createError();
+      }
+      if (err instanceof SsrfBlockedError) {
+        throw new FeishuApiError('FEISHU_SSRF_BLOCKED', err.message, { retryable: false });
       }
       throw err;
     } finally {

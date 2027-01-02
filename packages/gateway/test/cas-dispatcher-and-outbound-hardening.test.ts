@@ -2194,4 +2194,156 @@ describe('single-pass 1.0x CAS GET & POST /api/node/cas/missing batch dedup', ()
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('eliminates active-nodeId 401 vs 413 oracle on /api/node/cas/missing and enforces per-IP auth failure rate limits on /api/node/cas/*', async () => {
+    const dir = makeTmpDir('leaf-cas-oracle-rl-');
+    const dbPath = path.join(dir, 'state.db');
+    const sockPath = path.join(dir, 'kernel.sock');
+    const tracesDir = path.join(dir, 'traces');
+    fs.mkdirSync(tracesDir, { recursive: true });
+
+    const db = openKernelDb(dbPath);
+    const kernel = new KernelServer(db, {
+      socketPath: sockPath,
+      tracesDir,
+      groupCommitMs: 1,
+      walCheckpointIntervalMs: 0,
+      idleSweepIntervalMs: 0,
+      disableTimers: true,
+    });
+    await kernel.start();
+
+    const kpReal = generateNodeEd25519Keypair();
+    const kpForged = generateNodeEd25519Keypair();
+    const activeNodeId = 'cas-active-node';
+    const unknownNodeId = 'cas-unknown-node';
+    db.raw.prepare(
+      `INSERT INTO node_credentials (credential_id, node_id, public_key_pem, key_alg, status, created_at) VALUES (?, ?, ?, 'ed25519', 'active', ?)`,
+    ).run('cred-active-1', activeNodeId, kpReal.publicKeyPem, Date.now());
+
+    const gateway = await startGateway({
+      host: '127.0.0.1',
+      port: 0,
+      stateDbPath: dbPath,
+      socketPath: sockPath,
+      tracesDir,
+      settingsPath: path.join(dir, 'settings.json'),
+      consoleDistDir: null,
+      requireAuth: true,
+      authPassphrase: 'test-passphrase',
+      trustProxy: 'loopback',
+      autoDiscoverPlugins: false,
+      env: {
+        ...process.env,
+        LEAF_NODE_CAS_AUTH_FAIL_RATE_MAX: '3',
+        LEAF_NODE_CAS_AUTH_FAIL_RATE_WINDOW_MS: '60000',
+      },
+    });
+
+    try {
+      const baseUrl = gateway.address().url;
+      const oversizeBody = Buffer.alloc(300 * 1024, 0x61);
+
+      // 1. Oversize forged LeafSig to /api/node/cas/missing produces identical 413 for both active and unknown nodeId (zero oracle)
+      const forgedActiveSig = signLeafSigRequest({
+        method: 'POST',
+        path: '/api/node/cas/missing',
+        nodeId: activeNodeId,
+        privateKeyPem: kpForged.privateKeyPem,
+        body: oversizeBody,
+      }).authorization;
+      const forgedUnknownSig = signLeafSigRequest({
+        method: 'POST',
+        path: '/api/node/cas/missing',
+        nodeId: unknownNodeId,
+        privateKeyPem: kpForged.privateKeyPem,
+        body: oversizeBody,
+      }).authorization;
+
+      const resActiveOversize = await fetch(`${baseUrl}/api/node/cas/missing`, {
+        method: 'POST',
+        headers: {
+          Authorization: forgedActiveSig,
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': '198.51.100.10',
+        },
+        body: oversizeBody,
+      });
+      const resUnknownOversize = await fetch(`${baseUrl}/api/node/cas/missing`, {
+        method: 'POST',
+        headers: {
+          Authorization: forgedUnknownSig,
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': '198.51.100.11',
+        },
+        body: oversizeBody,
+      });
+      assert.equal(resActiveOversize.status, 413);
+      assert.equal(resUnknownOversize.status, 413);
+
+      // 2. Legitimate signed POST /api/node/cas/missing from paired node remains 100% compatible
+      const validBody = Buffer.from(JSON.stringify({ digests: ['a'.repeat(64)] }), 'utf8');
+      const validSig = signLeafSigRequest({
+        method: 'POST',
+        path: '/api/node/cas/missing',
+        nodeId: activeNodeId,
+        privateKeyPem: kpReal.privateKeyPem,
+        body: validBody,
+      }).authorization;
+      const okMissing = await fetch(`${baseUrl}/api/node/cas/missing`, {
+        method: 'POST',
+        headers: {
+          Authorization: validSig,
+          'Content-Type': 'application/json',
+          'X-Forwarded-For': '198.51.100.20',
+        },
+        body: validBody,
+      });
+      assert.equal(okMissing.status, 200);
+      assert.deepEqual(((await okMissing.json()) as { missing: string[] }).missing, ['a'.repeat(64)]);
+
+      // 3. Per-IP auth failure rate limit (max=3) blocks 4th request with 429 + Retry-After across both /api/node/cas/:sha and /api/node/cas/missing
+      const attackerIp = '198.51.100.99';
+      for (let i = 0; i < 3; i += 1) {
+        const bad = await fetch(`${baseUrl}/api/node/cas/${'b'.repeat(64)}`, {
+          method: 'HEAD',
+          headers: { Authorization: 'Bearer wrong-token', 'X-Forwarded-For': attackerIp },
+        });
+        assert.equal(bad.status, 401);
+      }
+      const blockedCas = await fetch(`${baseUrl}/api/node/cas/${'b'.repeat(64)}`, {
+        method: 'HEAD',
+        headers: { Authorization: 'Bearer wrong-token', 'X-Forwarded-For': attackerIp },
+      });
+      assert.equal(blockedCas.status, 429);
+      assert.ok(Number(blockedCas.headers.get('retry-after')) >= 1);
+
+      const blockedMissing = await fetch(`${baseUrl}/api/node/cas/missing`, {
+        method: 'POST',
+        headers: { Authorization: validSig, 'Content-Type': 'application/json', 'X-Forwarded-For': attackerIp },
+        body: validBody,
+      });
+      assert.equal(blockedMissing.status, 429);
+
+      // Independent IP is unaffected
+      const otherIpValid = await fetch(`${baseUrl}/api/node/cas/${'c'.repeat(64)}`, {
+        method: 'HEAD',
+        headers: {
+          Authorization: signLeafSigRequest({
+            method: 'HEAD',
+            path: `/api/node/cas/${'c'.repeat(64)}`,
+            nodeId: activeNodeId,
+            privateKeyPem: kpReal.privateKeyPem,
+          }).authorization,
+          'X-Forwarded-For': '198.51.100.21',
+        },
+      });
+      assert.equal(otherIpValid.status, 404);
+    } finally {
+      await gateway.close();
+      await kernel.close();
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

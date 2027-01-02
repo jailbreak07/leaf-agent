@@ -3,7 +3,7 @@ import path from 'node:path';
 import { artifactDraftTools } from '../../../../platform/src/index.ts';
 import type { DeliverableOriginResult } from '../../../../store/src/index.ts';
 import { isLoopbackAddress } from '../../config.ts';
-import { isTrustedProxyRequest, sendError, sendJson } from '../../auth.ts';
+import { isSecureRequest, isTrustedProxyRequest, sendError, sendJson } from '../../auth.ts';
 import { isAllowedLoopbackHostHeader, readJsonBody, type RouteRequest } from '../context.ts';
 import { getSyncEpoch } from '../sync-vnext-compat.ts';
 import { writeUploadPart } from '../upload-io.ts';
@@ -54,7 +54,8 @@ function localDraftProfile({ ctx, req, res, url }: RouteRequest, create: boolean
   let id = req.headers.cookie?.match(/(?:^|;\s*)leaf_draft=([a-f0-9]{48})(?:;|$)/)?.[1];
   if (!id && create) {
     id = crypto.randomBytes(24).toString('hex');
-    res.appendHeader('Set-Cookie', `leaf_draft=${id}; Path=/api/deliverables/; HttpOnly; SameSite=Strict; Max-Age=2592000`);
+    const secureAttr = isSecureRequest(req, ctx.config.trustProxy) ? '; Secure' : '';
+    res.appendHeader('Set-Cookie', `leaf_draft=${id}; Path=/api/deliverables/; HttpOnly; SameSite=Strict; Max-Age=2592000${secureAttr}`);
   }
   return id ? `${sessionTokenId ?? 'local'}\0${id}` : null;
 }

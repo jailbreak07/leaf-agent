@@ -4,6 +4,7 @@ import {
   splitConfiguredPathList,
 } from '../../platform/src/paths.ts';
 import { isForbiddenUploadRootPath } from '@leaf/platform/security-policy/sensitive-path-rules';
+import { findBlockedProbeAddressReason } from '@leaf/platform/ssrf';
 import {
   DEFAULT_ACK_REACTION_EMOJI,
   DEFAULT_ACTIVE_INBOUND_POLL_MS,
@@ -231,6 +232,13 @@ function parseOptionalHttpUrl(raw: string | null | undefined, label: string): st
     const u = new URL(trimmed);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') {
       throw new Error(`Unsupported protocol "${u.protocol}"`);
+    }
+    if (u.username || u.password) {
+      throw new Error('URL must not contain embedded credentials');
+    }
+    const blocked = findBlockedProbeAddressReason(u.hostname);
+    if (blocked) {
+      throw new Error(`SSRF protection blocked host "${u.hostname}": ${blocked}`);
     }
     return u.toString().replace(/\/+$/, '');
   } catch (err) {

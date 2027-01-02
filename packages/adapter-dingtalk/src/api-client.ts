@@ -1,4 +1,12 @@
 import type { ChannelProbeResult } from '../../gateway/src/index.ts';
+import { shouldProxyUrl } from '@leaf/platform/fetch-proxy';
+import {
+  SsrfBlockedError,
+  checkResolvedDnsForSsrf,
+  fetchWithSsrfGuard,
+  findBlockedProbeAddressReason,
+  findBlockedPublicAddressReason,
+} from '@leaf/platform/ssrf';
 import {
   DEFAULT_DINGTALK_API_BASE,
   DINGTALK_DEFAULT_REQUEST_TIMEOUT_MS,
@@ -164,17 +172,26 @@ export class DingTalkApiClient {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     timer.unref?.();
     try {
-      const response = await this.config.fetchImpl(url, {
-        method: init.method,
-        headers: {
-          accept: 'application/json',
-          ...(init.body ? { 'content-type': 'application/json' } : {}),
-          ...(init.headers ?? {}),
+      await using guarded = await fetchWithSsrfGuard(
+        url,
+        {
+          method: init.method,
+          headers: {
+            accept: 'application/json',
+            ...(init.body ? { 'content-type': 'application/json' } : {}),
+            ...(init.headers ?? {}),
+          },
+          ...(init.body ? { body: JSON.stringify(init.body) } : {}),
+          signal: controller.signal,
         },
-        ...(init.body ? { body: JSON.stringify(init.body) } : {}),
-        redirect: 'error',
-        signal: controller.signal,
-      });
+        {
+          fetchImpl: this.config.fetchImpl,
+          addressPolicy: 'public',
+          allowInitialLoopback: this.allowNonOfficialHosts,
+          maxRedirects: 0,
+        },
+      );
+      const response = guarded.response;
       const bytes = await response.arrayBuffer();
       if (bytes.byteLength > MAX_JSON_RESPONSE_BYTES) {
         throw new DingTalkApiError('DingTalk API response exceeded size limit', {
@@ -231,6 +248,9 @@ export class DingTalkApiClient {
       return parsed;
     } catch (err: unknown) {
       if (err instanceof DingTalkApiError) throw err;
+      if (err instanceof SsrfBlockedError) {
+        throw new DingTalkApiError(this.redact(err.message), { code: err.code, retryable: false });
+      }
       const isAbort = err instanceof Error && err.name === 'AbortError';
       throw new DingTalkApiError(
         this.redact(isAbort ? 'DingTalk API request timed out or aborted' : err instanceof Error ? err.message : String(err)),
@@ -330,6 +350,33 @@ export class DingTalkApiClient {
       throw new DingTalkApiError('DingTalk Stream endpoint must belong to an official DingTalk domain', {
         retryable: false,
       });
+    }
+    const endpointBlocked = this.allowNonOfficialHosts
+      ? findBlockedProbeAddressReason(parsedEndpoint.hostname)
+      : findBlockedPublicAddressReason(parsedEndpoint.hostname);
+    if (endpointBlocked) {
+      throw new DingTalkApiError(`DingTalk Stream endpoint blocked by SSRF policy: ${endpointBlocked}`, {
+        code: 'SSRF_BLOCKED',
+        retryable: false,
+      });
+    }
+    if (
+      !this.allowNonOfficialHosts &&
+      this.config.fetchImpl === globalThis.fetch &&
+      !shouldProxyUrl(`https://${parsedEndpoint.host}`, process.env)
+    ) {
+      const dnsCheck = await checkResolvedDnsForSsrf(
+        parsedEndpoint.hostname,
+        Date.now() + Math.min(5_000, opts?.timeoutMs ?? this.config.requestTimeoutMs ?? DINGTALK_DEFAULT_REQUEST_TIMEOUT_MS),
+        undefined,
+        findBlockedPublicAddressReason,
+      );
+      if (dnsCheck.status === 'blocked') {
+        throw new DingTalkApiError(`DingTalk Stream endpoint DNS blocked by SSRF policy: ${dnsCheck.reason}`, {
+          code: 'SSRF_BLOCKED',
+          retryable: false,
+        });
+      }
     }
     parsedEndpoint.searchParams.set('ticket', ticket);
     return {
@@ -457,6 +504,17 @@ export class DingTalkApiClient {
           retryable: false,
         });
       }
+    } else if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new DingTalkApiError('Unsupported DingTalk sessionWebhook protocol', { retryable: false });
+    }
+    const webhookBlocked = this.allowNonOfficialHosts
+      ? findBlockedProbeAddressReason(parsed.hostname)
+      : findBlockedPublicAddressReason(parsed.hostname);
+    if (webhookBlocked) {
+      throw new DingTalkApiError(`DingTalk sessionWebhook blocked by SSRF policy: ${webhookBlocked}`, {
+        code: 'SSRF_BLOCKED',
+        retryable: false,
+      });
     }
     const body = buildSessionWebhookPayload(text, opts);
     const data = await this.withAccessTokenRetry({ timeoutMs: opts?.timeoutMs }, (token) =>
@@ -530,11 +588,27 @@ export class DingTalkApiClient {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     timer.unref?.();
     try {
-      const response = await this.config.fetchImpl(parsed.toString(), {
-        method: 'GET',
-        redirect: 'error',
-        signal: controller.signal,
-      });
+      await using guarded = await fetchWithSsrfGuard(
+        parsed.toString(),
+        {
+          method: 'GET',
+          signal: controller.signal,
+        },
+        {
+          fetchImpl: this.config.fetchImpl,
+          addressPolicy: 'public',
+          allowInitialLoopback: this.allowNonOfficialHosts,
+          httpsOnly: !this.allowNonOfficialHosts,
+          maxRedirects: 5,
+          validateUrl: !this.allowNonOfficialHosts
+            ? (hopUrl) =>
+                ALLOWED_DINGTALK_MEDIA_HOST_RE.test(hopUrl.hostname)
+                  ? null
+                  : 'Refusing to download DingTalk media from non-official host'
+            : undefined,
+        },
+      );
+      const response = guarded.response;
       if (!response.ok) {
         throw new DingTalkApiError(`DingTalk media download failed (HTTP ${response.status})`, {
           httpStatus: response.status,
@@ -561,6 +635,9 @@ export class DingTalkApiClient {
       };
     } catch (err: unknown) {
       if (err instanceof DingTalkApiError) throw err;
+      if (err instanceof SsrfBlockedError) {
+        throw new DingTalkApiError(this.redact(err.message), { code: err.code, retryable: false });
+      }
       const isAbort = err instanceof Error && err.name === 'AbortError';
       throw new DingTalkApiError(
         this.redact(isAbort ? 'DingTalk media download timed out or aborted' : err instanceof Error ? err.message : String(err)),
@@ -597,12 +674,21 @@ export class DingTalkApiClient {
         const blob = new Blob([view], { type: params.mimeType || 'application/octet-stream' });
         const form = new FormData();
         form.append('media', blob, params.fileName);
-        const response = await this.config.fetchImpl(url, {
-          method: 'POST',
-          body: form,
-          redirect: 'error',
-          signal: controller.signal,
-        });
+        await using guarded = await fetchWithSsrfGuard(
+          url,
+          {
+            method: 'POST',
+            body: form,
+            signal: controller.signal,
+          },
+          {
+            fetchImpl: this.config.fetchImpl,
+            addressPolicy: 'public',
+            allowInitialLoopback: this.allowNonOfficialHosts,
+            maxRedirects: 0,
+          },
+        );
+        const response = guarded.response;
         const bytes = await response.arrayBuffer();
         if (bytes.byteLength > MAX_JSON_RESPONSE_BYTES) {
           throw new DingTalkApiError('DingTalk media upload response exceeded size limit', {
@@ -650,6 +736,9 @@ export class DingTalkApiClient {
         return parsed;
       } catch (err: unknown) {
         if (err instanceof DingTalkApiError) throw err;
+        if (err instanceof SsrfBlockedError) {
+          throw new DingTalkApiError(this.redact(err.message), { code: err.code, retryable: false });
+        }
         const isAbort = err instanceof Error && err.name === 'AbortError';
         throw new DingTalkApiError(
           this.redact(isAbort ? 'DingTalk media upload timed out or aborted' : err instanceof Error ? err.message : String(err)),

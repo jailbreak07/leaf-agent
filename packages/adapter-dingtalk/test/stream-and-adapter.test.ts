@@ -18,9 +18,13 @@ import {
 } from '../../platform/src/index.ts';
 import {
   DingTalkAdapter,
+  DingTalkApiClient,
+  DingTalkApiError,
   DINGTALK_TOPIC_ROBOT,
+  dingtalkControlPlugin,
   extractDingTalkMessageText,
   formatDingTalkDeliverableRefs,
+  resolveDingTalkConfig,
   splitDingTalkMarkdown,
   type DingTalkWebSocketLike,
 } from '../src/index.ts';
@@ -1144,5 +1148,62 @@ describe('DingTalk Stream adapter & connector isolation', () => {
       await adapter.stop();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('enforces SSRF guardrails on custom apiBase, sessionWebhook, and media CDN redirects', async () => {
+    // 1. validateConfig blocks metadata/RFC1918 even with LEAF_DINGTALK_ALLOW_CUSTOM_API_BASE=1
+    const blockedApiBase = await dingtalkControlPlugin.validateConfig!(
+      { clientId: 'ding_ssrf_1', clientSecret: 'sec_' + 'ssrf_1', apiBase: 'http://100.100.100.200/v1' },
+      { env: { LEAF_DINGTALK_ALLOW_CUSTOM_API_BASE: '1' } },
+    );
+    assert.equal(blockedApiBase.ok, false);
+
+    // 2. sessionWebhook rejects metadata/private IP even when custom fetch is injected
+    const client = new DingTalkApiClient(
+      resolveDingTalkConfig({
+        clientId: 'ding_ssrf_2',
+        clientSecret: 'sec_' + 'ssrf_2',
+        fetchImpl: async () => new Response(JSON.stringify({ accessToken: 'tok_dt', expireIn: 7200 })),
+      }),
+    );
+    await assert.rejects(
+      () => client.sendSessionWebhook('http://100.100.100.200/latest', 'hello'),
+      (err: unknown) => err instanceof DingTalkApiError && err.retryable === false,
+    );
+
+    // 3. downloadMessageFile follows safe HTTPS redirect to aliyuncs.com CDN and blocks redirect to metadata IP
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    let downloadTarget = 'https://static-legacy.dingtalk.com/media/init';
+    let redirectLocation = 'https://bucket.oss-cn-hangzhou.aliyuncs.com/file.png';
+    const mediaClient = new DingTalkApiClient(
+      resolveDingTalkConfig({
+        clientId: 'ding_ssrf_3',
+        clientSecret: 'sec_' + 'ssrf_3',
+        fetchImpl: async (input) => {
+          const u = String(input);
+          if (u.endsWith('/v1.0/oauth2/accessToken')) {
+            return new Response(JSON.stringify({ accessToken: 'tok_dt', expireIn: 7200 }));
+          }
+          if (u.endsWith('/v1.0/robot/messageFiles/download')) {
+            return new Response(JSON.stringify({ downloadUrl: downloadTarget }));
+          }
+          if (u === downloadTarget) {
+            return new Response(null, { status: 302, headers: { location: redirectLocation } });
+          }
+          if (u === 'https://bucket.oss-cn-hangzhou.aliyuncs.com/file.png') {
+            return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } });
+          }
+          return new Response('unexpected', { status: 404 });
+        },
+      }),
+    );
+    const downloaded = await mediaClient.downloadMessageFile('dl_ok');
+    assert.deepEqual(downloaded.bytes, pngBytes);
+
+    redirectLocation = 'http://100.100.100.200/latest/meta-data';
+    await assert.rejects(
+      () => mediaClient.downloadMessageFile('dl_bad'),
+      (err: unknown) => err instanceof DingTalkApiError && err.code === 'SSRF_REDIRECT_BLOCKED' && err.retryable === false,
+    );
   });
 });
