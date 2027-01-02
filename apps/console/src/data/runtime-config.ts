@@ -88,7 +88,7 @@ function wireStr(p: WireSettingsLike | null | undefined, keys: readonly string[]
 	return null;
 }
 
-const WORKER_KEYS = ["worker", "model.worker", "model.project"] as const;
+const WORKER_KEYS = ["worker", "model.worker"] as const;
 function wireWorker(p: WireSettingsLike | null | undefined, projectRuntime: RuntimeMode): string | null {
 	const s = p?.settings;
 	const k = s && WORKER_KEYS.find((x) => s[x] !== undefined);

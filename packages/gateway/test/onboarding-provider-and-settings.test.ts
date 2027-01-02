@@ -576,8 +576,8 @@ describe('S2: runtime settings propagation, __leaf_release_canary__ isolation, a
     }
   });
 
-  it('R58-2: PUT /api/settings clears incompatible worker and project models when switching projectRuntime', async () => {
-    // 1. Seed codex-cli with codex worker/project models
+  it('R58-2: PUT /api/settings clears incompatible worker models when switching projectRuntime', async () => {
+    // 1. Seed codex-cli with codex worker models
     const seed = await fetchJson(`${baseUrl}/api/settings`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -585,7 +585,7 @@ describe('S2: runtime settings propagation, __leaf_release_canary__ isolation, a
         settings: {
           rootRuntime: 'codex-cli',
           projectRuntime: 'codex-cli',
-          'model.project': 'gpt-5.3-codex',
+          'model.worker': 'gpt-5.3-codex',
           worker: 'gpt-5.3-codex',
         },
       }),
@@ -593,7 +593,7 @@ describe('S2: runtime settings propagation, __leaf_release_canary__ isolation, a
     assert.equal(seed.status, 200);
     assert.equal((seed.body.settings as Record<string, unknown>).worker, 'gpt-5.3-codex');
 
-    // 2. Switch projectRuntime to claude-cli WITHOUT clearing worker/model.project (partial patch)
+    // 2. Switch projectRuntime to claude-cli WITHOUT clearing worker (partial patch)
     const toClaude = await fetchJson(`${baseUrl}/api/settings`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -603,9 +603,9 @@ describe('S2: runtime settings propagation, __leaf_release_canary__ isolation, a
     const sClaude = toClaude.body.settings as Record<string, unknown>;
     assert.equal(sClaude.projectRuntime, 'claude-cli');
     assert.equal(sClaude.worker, undefined, 'stale codex worker model must be cleared on projectRuntime switch');
-    assert.equal(sClaude['model.project'], undefined, 'stale codex project model must be cleared on projectRuntime switch');
+    assert.equal(sClaude['model.worker'], undefined, 'stale codex model.worker must be cleared on projectRuntime switch');
 
-    // 3. Even if an older client echoes stale worker/model.project alongside the new runtime, server clears them
+    // 3. Even if an older client echoes stale worker/model.worker alongside the new runtime, server clears them
     const staleEcho = await fetchJson(`${baseUrl}/api/settings`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -613,14 +613,14 @@ describe('S2: runtime settings propagation, __leaf_release_canary__ isolation, a
         settings: {
           projectRuntime: 'claude-cli',
           worker: 'gpt-5.3-codex',
-          'model.project': 'gpt-5.3-codex',
+          'model.worker': 'gpt-5.3-codex',
         },
       }),
     });
     assert.equal(staleEcho.status, 200);
     const sEcho = staleEcho.body.settings as Record<string, unknown>;
     assert.equal(sEcho.worker, undefined, 'cross-family bare worker model must not persist under claude-cli');
-    assert.equal(sEcho['model.project'], undefined);
+    assert.equal(sEcho['model.worker'], undefined);
 
     // 4. Compatible worker under claude-cli is accepted, then cleared when switching to api/openai
     const setSonnet = await fetchJson(`${baseUrl}/api/settings`, {
@@ -1905,7 +1905,7 @@ describe('Track A: Gateway verify-provider Proxy, Real Suggested Workspace & Loo
     }
   });
 
-  it('switching rootRuntime or projectRuntime clears only the cleared scope model and folds legacy model.project into worker', async () => {
+  it('switching rootRuntime or projectRuntime clears only the cleared scope model and folds model.worker into worker', async () => {
     // Seed claude-cli on root and background/worker runtime
     const seedRes = await fetch(`${gwBaseUrl}/api/settings`, {
       method: 'PUT',
@@ -1916,7 +1916,7 @@ describe('Track A: Gateway verify-provider Proxy, Real Suggested Workspace & Loo
           rootRuntime: 'claude-cli',
           projectRuntime: 'claude-cli',
           'model.root': 'claude-sonnet-4-5',
-          'model.project': 'claude-opus-4-6',
+          'model.worker': 'claude-opus-4-6',
           worker: 'claude-sonnet-4-5',
         },
       }),
@@ -1925,7 +1925,7 @@ describe('Track A: Gateway verify-provider Proxy, Real Suggested Workspace & Loo
     assert.equal(gw.store.getAgent('root')?.model, 'claude-cli/claude-sonnet-4-5');
     const seededJson = (await seedRes.json()) as { settings?: Record<string, unknown> };
     assert.equal(seededJson.settings?.worker, 'claude-sonnet-4-5');
-    assert.equal(Object.prototype.hasOwnProperty.call(seededJson.settings ?? {}, 'model.project'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(seededJson.settings ?? {}, 'model.worker'), false);
 
     // 1. Switch ONLY rootRuntime to codex-cli with clearDefaultModel + empty model.root while keeping explicit worker
     const rootSwitch = await fetch(`${gwBaseUrl}/api/settings`, {
@@ -1946,7 +1946,7 @@ describe('Track A: Gateway verify-provider Proxy, Real Suggested Workspace & Loo
     const afterRootSwitch = (await rootSwitch.json()) as { settings?: Record<string, unknown> };
     assert.equal(afterRootSwitch.settings?.worker, 'claude-sonnet-4-5');
 
-    // 2. Now switch projectRuntime to codex-cli with empty model.project + empty worker while giving root an explicit model
+    // 2. Now switch projectRuntime to codex-cli with empty model.worker + empty worker while giving root an explicit model
     const projSwitch = await fetch(`${gwBaseUrl}/api/settings`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
@@ -1955,7 +1955,7 @@ describe('Track A: Gateway verify-provider Proxy, Real Suggested Workspace & Loo
           rootRuntime: 'codex-cli',
           projectRuntime: 'codex-cli',
           'model.root': 'gpt-5',
-          'model.project': '',
+          'model.worker': '',
           worker: '',
         },
       }),
@@ -1964,12 +1964,12 @@ describe('Track A: Gateway verify-provider Proxy, Real Suggested Workspace & Loo
     assert.equal(gw.store.getAgent('root')?.model, 'codex-cli/gpt-5');
     const afterJson = (await projSwitch.json()) as { settings?: Record<string, unknown> };
     assert.equal(afterJson.settings?.['model.root'], 'gpt-5');
-    assert.equal(Object.prototype.hasOwnProperty.call(afterJson.settings ?? {}, 'model.project'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(afterJson.settings ?? {}, 'model.worker'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(afterJson.settings ?? {}, 'worker'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(afterJson.settings ?? {}, 'clearDefaultModel'), false);
   });
 
-  it('clearing only model.root with clearDefaultModel preserves unified worker model, eliminates model.project shadowing, and retains dual-clear contracts', async () => {
+  it('clearing only model.root with clearDefaultModel preserves unified worker model, eliminates model.worker shadowing, and retains dual-clear contracts', async () => {
     const seedRes = await fetch(`${gwBaseUrl}/api/settings`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
@@ -1979,7 +1979,6 @@ describe('Track A: Gateway verify-provider Proxy, Real Suggested Workspace & Loo
           rootRuntime: 'codex-cli',
           projectRuntime: 'codex-cli',
           'model.root': 'gpt-5.4',
-          'model.project': 'gpt-5.3-codex',
           worker: 'o4-mini',
           'model.worker': 'gpt-4.1-mini',
         },
@@ -1989,7 +1988,6 @@ describe('Track A: Gateway verify-provider Proxy, Real Suggested Workspace & Loo
     assert.equal(gw.store.getAgent('root')?.model, 'codex-cli/gpt-5.4');
     const seeded = (await seedRes.json()) as { settings?: Record<string, unknown> };
     assert.equal(seeded.settings?.worker, 'o4-mini');
-    assert.equal(Object.prototype.hasOwnProperty.call(seeded.settings ?? {}, 'model.project'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(seeded.settings ?? {}, 'model.worker'), false);
 
     // 1. SettingsPage dirty-only patch clearing ONLY model.root (omitting unchanged worker/projectRuntime)
@@ -2009,7 +2007,7 @@ describe('Track A: Gateway verify-provider Proxy, Real Suggested Workspace & Loo
     assert.equal(Object.prototype.hasOwnProperty.call(afterRootClear.settings ?? {}, 'model.root'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(afterRootClear.settings ?? {}, 'clearDefaultModel'), false);
     assert.equal(afterRootClear.settings?.worker, 'o4-mini');
-    assert.equal(Object.prototype.hasOwnProperty.call(afterRootClear.settings ?? {}, 'model.project'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(afterRootClear.settings ?? {}, 'model.worker'), false);
 
     // 2. Switching ONLY rootRuntime with clearDefaultModel (omitting projectRuntime and worker) preserves worker model
     const switchRootRuntimeOnly = await fetch(`${gwBaseUrl}/api/settings`, {
@@ -2028,20 +2026,20 @@ describe('Track A: Gateway verify-provider Proxy, Real Suggested Workspace & Loo
     assert.equal(gw.store.getAgent('root')?.model, 'claude-cli/default');
     assert.equal(afterRootRuntimeSwitch.settings?.worker, 'o4-mini');
 
-    // 3. Saving legacy model.project alone updates unified worker instead of being silently shadowed by existing worker
-    const legacyProjectWrite = await fetch(`${gwBaseUrl}/api/settings`, {
+    // 3. Saving model.worker alone updates unified worker instead of being silently shadowed by existing worker
+    const workerAliasWrite = await fetch(`${gwBaseUrl}/api/settings`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         settings: {
-          'model.project': 'gpt-5.3-codex',
+          'model.worker': 'gpt-5.3-codex',
         },
       }),
     });
-    assert.equal(legacyProjectWrite.status, 200);
-    const afterLegacyWrite = (await legacyProjectWrite.json()) as { settings?: Record<string, unknown> };
-    assert.equal(afterLegacyWrite.settings?.worker, 'gpt-5.3-codex');
-    assert.equal(Object.prototype.hasOwnProperty.call(afterLegacyWrite.settings ?? {}, 'model.project'), false);
+    assert.equal(workerAliasWrite.status, 200);
+    const afterAliasWrite = (await workerAliasWrite.json()) as { settings?: Record<string, unknown> };
+    assert.equal(afterAliasWrite.settings?.worker, 'gpt-5.3-codex');
+    assert.equal(Object.prototype.hasOwnProperty.call(afterAliasWrite.settings ?? {}, 'model.worker'), false);
 
     // 4. Explicit simultaneous clear of root + worker clears both
     const clearAllExplicit = await fetch(`${gwBaseUrl}/api/settings`, {
@@ -2058,7 +2056,7 @@ describe('Track A: Gateway verify-provider Proxy, Real Suggested Workspace & Loo
     assert.equal(clearAllExplicit.status, 200);
     const afterClearAll = (await clearAllExplicit.json()) as { settings?: Record<string, unknown> };
     assert.equal(Object.prototype.hasOwnProperty.call(afterClearAll.settings ?? {}, 'model.root'), false);
-    assert.equal(Object.prototype.hasOwnProperty.call(afterClearAll.settings ?? {}, 'model.project'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(afterClearAll.settings ?? {}, 'model.worker'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(afterClearAll.settings ?? {}, 'worker'), false);
 
     // 5. Dual runtime switch (onboarding/CLI switch targeting projectRuntime + clearDefaultModel without worker) clears stale worker
@@ -2070,7 +2068,7 @@ describe('Track A: Gateway verify-provider Proxy, Real Suggested Workspace & Loo
           rootRuntime: 'codex-cli',
           projectRuntime: 'codex-cli',
           'model.root': 'gpt-5.4',
-          'model.project': 'gpt-5.3-codex',
+          'model.worker': 'gpt-5.3-codex',
         },
       }),
     });
@@ -2095,7 +2093,7 @@ describe('Track A: Gateway verify-provider Proxy, Real Suggested Workspace & Loo
     const afterDualSwitch = (await dualSwitch.json()) as { settings?: Record<string, unknown> };
     assert.equal(gw.store.getAgent('root')?.model, 'agy-cli/default');
     assert.equal(Object.prototype.hasOwnProperty.call(afterDualSwitch.settings ?? {}, 'model.root'), false);
-    assert.equal(Object.prototype.hasOwnProperty.call(afterDualSwitch.settings ?? {}, 'model.project'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(afterDualSwitch.settings ?? {}, 'model.worker'), false);
     assert.equal(Object.prototype.hasOwnProperty.call(afterDualSwitch.settings ?? {}, 'worker'), false);
   });
 });

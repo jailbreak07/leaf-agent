@@ -41,7 +41,7 @@ function isWorkerSender(
     }
   }
   const lower = senderId.toLowerCase();
-  return lower.startsWith('del-') || lower.startsWith('dream-');
+  return lower.startsWith('del-');
 }
 
 function isAuthoritativeProvisioningInboxItem(
@@ -123,7 +123,7 @@ export function recoverInitialWorktreeMetaFromStore(
       .all(actorId, actorId) as Array<{ sender_id?: string | null; payload?: string }>;
     for (const row of rows) {
       const rowSender = typeof row?.sender_id === 'string' ? row.sender_id.trim() : '';
-      if (rowSender && (rowSender.toLowerCase().startsWith('del-') || rowSender.toLowerCase().startsWith('dream-'))) {
+      if (rowSender && rowSender.toLowerCase().startsWith('del-')) {
         continue;
       }
       if (typeof row?.payload !== 'string') continue;

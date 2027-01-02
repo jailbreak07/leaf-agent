@@ -133,10 +133,10 @@ export function filterRuntimeEnv(
 	return out;
 }
 
-/** Returns `true` only for trusted platform roles (`root` | `project`) permitted explicit `lightweight` mode. */
+/** Returns `true` only for the trusted platform root coordinator role permitted explicit `lightweight` mode. */
 export function isTrustedSandboxActorKind(actorKind?: string | null): boolean {
 	const norm = actorKind?.trim().toLowerCase() ?? "";
-	return norm === "root" || norm === "project";
+	return norm === "root";
 }
 
 interface ResolveDaemonSandboxDriversInput {

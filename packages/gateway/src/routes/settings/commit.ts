@@ -181,7 +181,7 @@ export async function commitSettingsWrite(
   // Settings now drive delegation directly. Retire the old setup mirror only
   // after actor sync and credential activation have both succeeded.
   if (replace || Object.keys(patch).some((key) =>
-    RUNTIME_SETTING_KEYS.has(key) || ['model.root', 'model.project', 'worker', 'defaultModel', 'activeProviderKind', 'providerKind', 'providerBaseUrl'].includes(key)
+    RUNTIME_SETTING_KEYS.has(key) || ['model.root', 'worker', 'defaultModel', 'activeProviderKind', 'providerKind', 'providerBaseUrl'].includes(key)
   )) {
     syncDefaultWorkerModel(ctx, { ...prevDiskSettings, ...Object.fromEntries(prevOverlay) }, undefined, prevPolicyDefault);
     const effectiveAfter = readEffectiveSettings(ctx);

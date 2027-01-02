@@ -268,21 +268,13 @@ function parseSettingsArgs(argv: string[]): { help: boolean; asJson: boolean; da
   return { help: showHelp, asJson, dataDir, positionals };
 }
 
-function canonicalSettingKey(key: string): string {
-  return key === 'model.project' ? 'worker' : key;
-}
-
 function patchFor(args: string[], reset: boolean): Values {
   const patch: Values = Object.create(null), prefs: Values = Object.create(null);
   const limits: Values = Object.create(null);
-  const hasWorker = args.some(arg => arg.startsWith('worker='));
   for (const arg of args) {
     const eq = arg.indexOf('=');
     if (reset ? eq !== -1 : eq < 1 || eq === arg.length - 1) throw new CliUsageError(help);
-    const inputKey = reset ? arg : arg.slice(0, eq), raw = arg.slice(eq + 1);
-    const key = canonicalSettingKey(inputKey);
-    // Match the Gateway's precedence when both names are supplied.
-    if (hasWorker && inputKey === 'model.project') continue;
+    const key = reset ? arg : arg.slice(0, eq), raw = arg.slice(eq + 1);
     if (key.startsWith('uiPrefs.')) {
       const k = key.slice(8) as UiPref;
       if (!Object.hasOwn(uiDefaults, k)) throw new CliUsageError('Unknown UI preference');
@@ -312,8 +304,8 @@ function patchFor(args: string[], reset: boolean): Values {
 }
 
 function select(values: Values, keys: string[]): Values {
-  // Offline reads bypass the Gateway's folding of legacy worker keys.
-  const worker = [values.worker, values['model.worker'], values['model.project']]
+  // Offline reads bypass the Gateway's folding of `model.worker` into `worker`.
+  const worker = [values.worker, values['model.worker']]
     .find(value => typeof value === 'string' && value.trim());
   if (worker !== undefined && worker !== values.worker) values = { ...values, worker };
   const safe: Values = { uiPrefs: { ...uiDefaults, ...uiSnapshot(values).uiPrefs } };
@@ -325,7 +317,7 @@ function select(values: Values, keys: string[]): Values {
     } else safe[k] = values[k];
   }
   if (!keys.length) return safe;
-  keys = keys.flatMap(k => k === 'budget' ? ['dailyBudgetCents', 'monthlyBudgetCents'] : [canonicalSettingKey(k)]);
+  keys = keys.flatMap(k => k === 'budget' ? ['dailyBudgetCents', 'monthlyBudgetCents'] : [k]);
   return Object.fromEntries(keys.map(key => {
     if (agentSettingKeys.has(key)) return [key, safe[key] ?? null];
     const m = /^(uiPrefs|cliMaxConcurrent|desktop\.imports)\.([\w-]+)$/.exec(key);

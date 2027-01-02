@@ -390,7 +390,7 @@ describe('compact.commit manifest-style keepIds', () => {
         assert.deepEqual(fields.issueIds, ['I' + 32]);
         assert.equal(fields.cc, true);
         assert.equal(fields.external, false);
-        assert.equal(fields.dream, true);
+        assert.equal(fields.dream, undefined);
       }
 
       // Verify chronological order: inbox:<actor>:<seq> (active=1) precedes cmp-st-1 (active=1)

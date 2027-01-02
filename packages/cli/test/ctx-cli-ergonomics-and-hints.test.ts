@@ -1736,7 +1736,7 @@ describe('ctx CLI boundary flag validation, silent-drop guards, and dead-command
         [['note', 'list', '--limit', '--limit', '5', '--json'], /Missing value for --limit/i],
         [['post', '--to', 'worker-a', '--when', '--when', '10m', '-m', 'hi'], /Missing or empty --when/i],
         [['wait', 'list', '--actor', '--actor', 'worker-a', '--json'], /Missing value for --actor/i],
-        [['ps', '--project', '--project', 'proj-a', '--json'], /Missing value for --project/i],
+        [['ps', '--parent', '--parent', 'proj-a', '--json'], /Missing value for --parent/i],
         [['ps', '--grep', '--grep', 'worker', '--json'], /Missing value for --grep/i],
         [['show', issueId, '--comments', '--comments', '5', '--json'], /Missing value for --comments/i],
       ];
@@ -2034,7 +2034,8 @@ describe('ctx CLI boundary flag validation, silent-drop guards, and dead-command
         [['ps', '--bg', '--status', 'running'], /Unknown flag --status for "ctx ps --bg"/i],
         [['wait', 'extend', 'bg-1', '--by', '10m', '20m'], /Cannot combine --by with positional duration/i],
         [['wait', 'extend', 'bg-1', '--timeout', '5000'], /Unknown flag --timeout for "ctx wait extend"/i],
-        [['ps', '--project'], /Missing value for --project/i],
+        [['ps', '--project'], /Unknown flag --project for "ctx ps"/i],
+        [['ps', '--parent'], /Missing value for --parent/i],
       ];
 
       for (const [argv, errRe] of rejected) {

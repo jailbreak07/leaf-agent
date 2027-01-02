@@ -13,7 +13,7 @@ export const SANITIZED_RELEASE_CANARY_HOME_SEG = sanitizePersistentHomeSegment(
 );
 
 const ONESHOT_DIR_RE = /^(?:dream|del)-.+$/;
-export const PROTECTED_KINDS = new Set(['root', 'project']);
+export const PROTECTED_KINDS = new Set(['root']);
 export const TERMINAL_STATUSES = new Set(['closed', 'exited', 'killed']);
 
 // Retained idle archives and recoverable issue sessions still own their native session.

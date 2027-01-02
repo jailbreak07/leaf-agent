@@ -82,7 +82,6 @@ export function queryRunningRetries(db: DatabaseSync, actorIds: readonly string[
 export interface PsActorsSnapshotOptions {
   showAll?: boolean;
   showFull?: boolean;
-  projectFilter?: string;
   statuses?: readonly string[];
   kinds?: readonly string[];
   limit?: number;
@@ -99,7 +98,7 @@ export function queryPsActorsSnapshot(
   db: DatabaseSync,
   opts: PsActorsSnapshotOptions = {},
 ): PsActorsSnapshot {
-  const { showAll = false, showFull = false, projectFilter, statuses, kinds, limit, offset } = opts;
+  const { showAll = false, showFull = false, statuses, kinds, limit, offset } = opts;
   const clauses: string[] = [];
   const whereParams: Array<string | number> = [];
   const normStatuses = statuses?.map((s) => s.trim()).filter(Boolean) ?? [];
@@ -113,10 +112,6 @@ export function queryPsActorsSnapshot(
   if (normKinds.length > 0) {
     clauses.push(`kind IN (${sqlPlaceholders(normKinds.length)})`);
     whereParams.push(...normKinds);
-  }
-  if (projectFilter) {
-    clauses.push(`project_id = ?`);
-    whereParams.push(projectFilter);
   }
   const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
   const safeLimit = typeof limit === 'number' && Number.isInteger(limit) && limit > 0 ? limit : undefined;

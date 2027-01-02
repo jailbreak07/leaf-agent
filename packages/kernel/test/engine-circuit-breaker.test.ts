@@ -462,8 +462,8 @@ describe('Per-Provider Independent Circuit Breaker (Kernel)', () => {
     // P1 #3: Bare-model actors running on a CLI runtime via settings.json resolve to pool:<cli>
     assert.equal(
       resolveActorProviderCircuitKey(
-        { id: 'proj1', kind: 'project', model: 'gemini-4-neon' },
-        { settings: { projectRuntime: 'agy-cli' }, env: {} },
+        { id: 'agent1', kind: 'root', model: 'gemini-4-neon' },
+        { settings: { rootRuntime: 'agy-cli' }, env: {} },
       ),
       'pool:agy',
     );

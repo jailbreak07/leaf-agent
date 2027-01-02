@@ -210,10 +210,10 @@ export function execQueryReleaseTurnOutcomes(
   const aggRow = ctx.db.raw
     .prepare(
       `SELECT
-         COALESCE(SUM(CASE WHEN actor_kind IN ('root', 'project') AND is_handshake = 0 AND outcome_class = 'ok' THEN 1 ELSE 0 END), 0) AS proven_coord,
-         COALESCE(SUM(CASE WHEN actor_kind IN ('root', 'project') AND is_handshake = 0 AND outcome_class = 'local_fault' THEN 1 ELSE 0 END), 0) AS coord_local_faults,
-         COUNT(DISTINCT CASE WHEN actor_kind NOT IN ('root', 'project') AND is_handshake = 0 AND outcome_class = 'local_fault' THEN actor_id END) AS distinct_worker_local_faults,
-         COALESCE(SUM(CASE WHEN actor_kind NOT IN ('root', 'project') AND is_handshake = 0 AND outcome_class = 'ok' THEN 1 ELSE 0 END), 0) AS proven_workers,
+         COALESCE(SUM(CASE WHEN actor_kind = 'root' AND is_handshake = 0 AND outcome_class = 'ok' THEN 1 ELSE 0 END), 0) AS proven_coord,
+         COALESCE(SUM(CASE WHEN actor_kind = 'root' AND is_handshake = 0 AND outcome_class = 'local_fault' THEN 1 ELSE 0 END), 0) AS coord_local_faults,
+         COUNT(DISTINCT CASE WHEN actor_kind != 'root' AND is_handshake = 0 AND outcome_class = 'local_fault' THEN actor_id END) AS distinct_worker_local_faults,
+         COALESCE(SUM(CASE WHEN actor_kind != 'root' AND is_handshake = 0 AND outcome_class = 'ok' THEN 1 ELSE 0 END), 0) AS proven_workers,
          COALESCE(SUM(CASE WHEN is_handshake = 1 AND outcome_class = 'ok' THEN 1 ELSE 0 END), 0) AS verified_handshakes,
          COALESCE(SUM(CASE WHEN is_handshake = 1 AND outcome_class = 'local_fault' THEN 1 ELSE 0 END), 0) AS handshake_local_faults
        FROM release_turn_outcomes

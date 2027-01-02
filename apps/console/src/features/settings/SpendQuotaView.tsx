@@ -16,8 +16,8 @@ import { formatCharge, formatCompactTokens, formatPct, formatPoolAmount, SPEND_T
 interface SpendQuotaViewProps { onOpenIssue?: (id: string) => void; onRefresh?: () => void; onBudgetDirtyChange?: (dirty: boolean) => void; timeWindow: SpendWindow; onWindowChange?: (win: SpendWindow) => void; cache?: ColdCache; store?: SyncStore; fetchImpl?: typeof fetch; refreshSeq?: number; managedRuntime?: boolean; }
 const SEG_COLORS = ["bg-seg-1", "bg-seg-2", "bg-seg-3", "bg-seg-4", "bg-seg-5"] as const;
 const UNLIMITED_POOL_USD = 10_000, COLLAPSED_ROWS = 10, COLLAPSED_ISSUE_ROWS = 8;
-const ROLE_ORDER = ["root", "project", "delegate"] as const;
-const ROLE_LABELS = { root: "主对话", project: "项目工作线", delegate: "后台协作者" } as const;
+const ROLE_ORDER = ["root", "delegate"] as const;
+const ROLE_LABELS = { root: "主对话", delegate: "后台协作者" } as const;
 const BILLING_BADGES: Record<SpendBillingMode, { label: string; cls: string }> = {
 	billed: { label: "实付", cls: "border-rule bg-sheet text-ink-2" }, subscription_estimated: { label: "订阅估算", cls: "border-warn-edge bg-warn-surface text-warn-ink" },
 	local_free: { label: "本地免费", cls: "border-ok-edge bg-ok-surface text-ok-ink" }, mixed: { label: "混合", cls: "border-info-edge bg-info-surface text-info-ink" } };

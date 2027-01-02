@@ -139,24 +139,20 @@ export function settingsModelId(model: string, provider?: string): string {
 }
 
 export function normalizeModelSettings(settings: Record<string, unknown>, provider?: string): void {
-  for (const key of ['model.root', 'model.project', 'worker', 'model.worker', 'model.tool', 'defaultModel']) {
+  for (const key of ['model.root', 'worker', 'model.worker', 'model.tool', 'defaultModel']) {
     const model = settings[key];
     if (typeof model === 'string') settings[key] = settingsModelId(model, provider);
   }
 }
 
 export function canonicalizeWorkerModelSettings(settings: Record<string, unknown>): void {
-  const canonical = readSettingStr(settings, 'worker', 'model.worker', 'model.project');
+  const canonical = readSettingStr(settings, 'worker', 'model.worker');
   if (canonical !== undefined) {
     settings.worker = canonical;
-  } else if (
-    Object.prototype.hasOwnProperty.call(settings, 'model.worker') ||
-    Object.prototype.hasOwnProperty.call(settings, 'model.project')
-  ) {
+  } else if (Object.prototype.hasOwnProperty.call(settings, 'model.worker')) {
     delete settings.worker;
   }
   delete settings['model.worker'];
-  delete settings['model.project'];
 }
 
 export function applyRuntimeModeToActorModel(
@@ -214,10 +210,9 @@ export function isExplicitEmptyWorkerModelClear(
 ): boolean {
   const hasWorkerKey =
     Object.prototype.hasOwnProperty.call(patch, 'worker') ||
-    Object.prototype.hasOwnProperty.call(patch, 'model.worker') ||
-    Object.prototype.hasOwnProperty.call(patch, 'model.project');
+    Object.prototype.hasOwnProperty.call(patch, 'model.worker');
   if (hasWorkerKey) {
-    return !readSettingStr(patch, 'worker', 'model.worker', 'model.project');
+    return !readSettingStr(patch, 'worker', 'model.worker');
   }
   return patch.clearDefaultModel === true && projectRuntimeTargeted;
 }

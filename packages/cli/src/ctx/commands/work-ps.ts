@@ -41,7 +41,7 @@ export {
 } from './work-args.ts';
 
 const PS_FLAGS = new Set([
-  'help', 'json', 'all', 'full', 'project', 'parent', 'grep', 'since', 'status', 'kind', 'limit', 'page',
+  'help', 'json', 'all', 'full', 'parent', 'grep', 'since', 'status', 'kind', 'limit', 'page',
   'timers', 'waits', 'bg', 'pipeline',
 ]);
 const PS_PIPELINE_FLAGS = new Set(['help', 'json', 'pipeline', 'parent', 'limit']);
@@ -53,7 +53,7 @@ const VALID_PS_KIND_SET = new Set<string>(VALID_PS_KINDS);
 const PS_DEFAULT_RECENT_IDLE_WINDOW_MS = 2 * 3600_000;
 const PS_DEFAULT_RECENT_HELD_WINDOW_MS = 24 * 3600_000;
 const PS_USAGE =
-  'ctx ps [--all] [--full] [--project ID] [--parent ID] [--grep TEXT] [--since DUR|ISO] [--status CSV] [--kind CSV] [--limit N] [--page N] [--timers [--waits] | --waits | --bg | --pipeline] [--json]';
+  'ctx ps [--all] [--full] [--parent ID] [--grep TEXT] [--since DUR|ISO] [--status CSV] [--kind CSV] [--limit N] [--page N] [--timers [--waits] | --waits | --bg | --pipeline] [--json]';
 const PS_PIPELINE_USAGE = 'Usage: ctx ps --pipeline [--parent ID] [--limit N] [--json]';
 
 function parseValidatedCsvFlag(
@@ -341,7 +341,6 @@ export async function cmdPs(argv: string[], ctxEnv: CtxEnv): Promise<number> {
   const asJson = getBoolFlag(parsed, 'json');
   const showAll = getBoolFlag(parsed, 'all');
   const showFull = getBoolFlag(parsed, 'full');
-  const projectFilter = parseRequiredStringFlag(parsed, 'project', PS_USAGE);
   const parentFilter = parseRequiredStringFlag(parsed, 'parent', PS_USAGE);
   const grepFilter = parseRequiredStringFlag(parsed, 'grep', PS_USAGE);
   const grepLower = grepFilter?.toLowerCase();
@@ -365,7 +364,6 @@ export async function cmdPs(argv: string[], ctxEnv: CtxEnv): Promise<number> {
     !asJson &&
     !showAll &&
     !showFull &&
-    !projectFilter &&
     !hasClientFilters &&
     !hasExplicitStatus &&
     !hasExplicitKind &&
@@ -380,7 +378,6 @@ export async function cmdPs(argv: string[], ctxEnv: CtxEnv): Promise<number> {
   const psFilter = {
     showAll,
     showFull,
-    ...(projectFilter ? { projectFilter } : {}),
     ...(hasExplicitStatus ? { statuses } : {}),
     ...(hasExplicitKind ? { kinds } : {}),
     ...(queryLimit !== undefined ? { limit: queryLimit } : {}),

@@ -17,14 +17,14 @@ export function isActorTerminal(ctx: TimerRuntimeContext, actorId: string): bool
   return Boolean(actor && isTerminalActorStatus(actor.status));
 }
 
-export function isRootOrProjectPeriodicTarget(
+export function isRootPeriodicTarget(
   ctx: TimerRuntimeContext,
   targetActorId: string,
   sched: InboxSchedule | undefined,
 ): boolean {
   if (sched?.kind !== 'periodic') return false;
   const target = ctx.stmts.stmtActorStatus.get(targetActorId) as { kind?: string } | undefined;
-  return targetActorId === 'root' || target?.kind === 'root' || target?.kind === 'project';
+  return targetActorId === 'root' || target?.kind === 'root';
 }
 
 export function isPeriodicSenderTerminal(
@@ -37,9 +37,9 @@ export function isPeriodicSenderTerminal(
   if (!senderId || senderId === row.target_actor_id) return false;
   const sender = ctx.stmts.stmtActorStatus.get(senderId) as { status?: string } | undefined;
   if (!sender?.status || !isTerminalActorStatus(sender.status)) return false;
-  // Preserve root/project periodic timers when a worker exits cleanly ('exited'),
+  // Preserve root periodic timers when a worker exits cleanly ('exited'),
   // while forcefully killed/closed senders still cancel their periodic timers.
-  if (sender.status === 'exited' && isRootOrProjectPeriodicTarget(ctx, row.target_actor_id, sched)) {
+  if (sender.status === 'exited' && isRootPeriodicTarget(ctx, row.target_actor_id, sched)) {
     return false;
   }
   return true;
@@ -86,7 +86,7 @@ export function cancelPeriodicTimersByTerminalSenderInTx(
     if (sched?.kind !== 'periodic' || parsed?.cancelled === true || sched?.cancelled === true) {
       continue;
     }
-    if (exitStatus === 'exited' && isRootOrProjectPeriodicTarget(ctx, row.target_actor_id, sched)) {
+    if (exitStatus === 'exited' && isRootPeriodicTarget(ctx, row.target_actor_id, sched)) {
       continue;
     }
     const seq = Number(row.seq);
@@ -129,7 +129,7 @@ export function deliveryIssueClosed(
 ): boolean {
   const sched = payload?._schedule as InboxSchedule | undefined;
   const allowDone = Boolean(
-    row.target_actor_id && isRootOrProjectPeriodicTarget(ctx, row.target_actor_id, sched),
+    row.target_actor_id && isRootPeriodicTarget(ctx, row.target_actor_id, sched),
   );
   if (isReferencedIssueClosed(ctx, row.ref_id, allowDone)) return true;
   if (row.kind.trim().toLowerCase() !== 'delegate' || !Array.isArray(payload?.issueIds)) return false;

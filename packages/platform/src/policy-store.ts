@@ -333,7 +333,18 @@ export class PolicyStore {
       // Discard retired fields only on file reads. New writes use the closed schema.
       if (isPlainObject(raw)) {
         delete raw.dreamEveryCompacts;
-        if (isPlainObject(raw.roleModels)) delete raw.roleModels.dream;
+        if (isPlainObject(raw.roleModels)) {
+          delete raw.roleModels.dream;
+          delete raw.roleModels.project;
+        }
+        if (
+          isPlainObject(raw.runtimePolicy) &&
+          isPlainObject(raw.runtimePolicy.nodeDispatch) &&
+          Array.isArray(raw.runtimePolicy.nodeDispatch.canaryActorKinds)
+        ) {
+          raw.runtimePolicy.nodeDispatch.canaryActorKinds =
+            raw.runtimePolicy.nodeDispatch.canaryActorKinds.filter((k) => k !== 'project');
+        }
       }
       const validated = validatePolicyDocument(raw);
       this.setStatFingerprint(lstat);

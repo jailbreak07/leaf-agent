@@ -90,7 +90,7 @@ describe('Runtime mode precedence & native CLI driver resolution', () => {
     }
   });
 
-  it('preserves settings.json rootRuntime/projectRuntime/actorRuntimes/runtimeMode over LEAF_MODEL_PROVIDER', () => {
+  it('preserves settings.json rootRuntime/actorRuntimes/runtimeMode over LEAF_MODEL_PROVIDER', () => {
     withTmpDirSync('leaf-mode-settings-', (tmp) => {
       const settingsPath = path.join(tmp, 'settings.json');
       fs.writeFileSync(settingsPath, JSON.stringify({ rootRuntime: 'agy-cli', projectRuntime: 'agy-cli', actorRuntimes: { 'worker-special': 'codex-cli' } }));
@@ -98,12 +98,11 @@ describe('Runtime mode precedence & native CLI driver resolution', () => {
 
       assert.equal(resolveActorRuntimeMode({ id: 'agent1', kind: 'root', model: 'gemini-4-neon' }, { settingsPath, env: prodEnv }), 'agy-cli');
       assert.equal(resolveActorRuntimeMode({ id: 'agent1', kind: 'root', model: null }, { settingsPath, env: prodEnv }), 'agy-cli');
-      assert.equal(resolveActorRuntimeMode({ id: 'agent208', kind: 'project', model: 'gemini-4-neon' }, { settingsPath, env: prodEnv }), 'agy-cli');
       assert.equal(resolveActorRuntimeMode({ id: 'worker-special', kind: 'worker', model: 'gpt-5.4' }, { settingsPath, env: prodEnv }), 'codex-cli');
       assert.equal(resolveActorRuntimeMode({ id: 'dev-verify-hol-a', kind: 'worker', model: 'mock/leaf-agent' }, { settingsPath, env: { LEAF_MODEL_PROVIDER: 'mock' } }), 'api');
 
       assert.equal(resolveActorRuntimeMode({ id: 'agent1', kind: 'root', model: 'gemini-4-neon' }, { settings: { rootRuntime: 'agy-cli' }, env: prodEnv }), 'agy-cli');
-      assert.equal(resolveActorRuntimeMode({ id: 'agent208', kind: 'project', model: 'gemini-4-neon' }, { settings: { projectRuntime: 'codex-cli' }, env: prodEnv }), 'codex-cli');
+      assert.equal(resolveActorRuntimeMode({ id: 'agent208', kind: 'worker', model: 'gemini-4-neon' }, { settings: { projectRuntime: 'codex-cli' }, env: prodEnv }), 'api');
       assert.equal(resolveActorRuntimeMode({ id: 'agent1', kind: 'root', model: 'gemini-4-neon' }, { settings: { runtimeMode: 'claude-cli' }, env: { LEAF_MODEL_PROVIDER: 'openai' } }), 'claude-cli');
     });
   });
@@ -139,7 +138,7 @@ describe('Runtime mode precedence & native CLI driver resolution', () => {
       ['claude/claude-opus-4-6', 'oar-claude'],
       ['opencode/gpt-5', 'oar-opencode'],
     ] as const) {
-      const mode = resolveActorRuntimeMode({ id: 'coord-1', kind: 'project', model }, { settings: {}, env: mockEnv });
+      const mode = resolveActorRuntimeMode({ id: 'worker-1', kind: 'worker', model }, { settings: {}, env: mockEnv });
       const target = resolveNativeHarnessTarget({ runtimeMode: mode, resolvedModelRaw: model, harnessRegistry: reg, env: mockEnv });
       assert.equal(reg.require({ ...(target.driverId ? { driverId: target.driverId } : {}), model, env: mockEnv }).id, expectedDriverId);
     }

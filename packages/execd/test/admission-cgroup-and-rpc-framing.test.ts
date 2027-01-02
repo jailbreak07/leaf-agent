@@ -874,7 +874,7 @@ describe("Admission slotKey uniqueness, getActor RPC errors, UDS framing, client
 					lineageCache: lineage,
 					lookupActorState,
 				});
-				assert.equal(verifiedKind, "project", "transient kernel RPC error must not downgrade cached project RBAC");
+				assert.equal(verifiedKind, "worker", "retired project claims must always downgrade to worker");
 			} finally {
 				await new Promise<void>((resolve) => server.close(() => resolve()));
 				await fsp.rm(tmpDir, { recursive: true, force: true });

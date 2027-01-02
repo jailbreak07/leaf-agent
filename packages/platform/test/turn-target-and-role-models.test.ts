@@ -356,7 +356,6 @@ describe('turn-target-and-role-models (@leaf/platform): Turn-Target SSoT, roleMo
       defaultModel: 'api:openai/gpt-4.1',
       roleModels: {
         root: { model: 'agy-cli/gemini-3-pro', effort: 'high', sandboxMode: 'full_access' },
-        project: { model: 'claude/claude-sonnet-4-6', effort: 'medium', sandboxMode: 'workspace_write' },
         worker: { model: 'codex/gpt-5.3-codex', effort: 'high', sandboxMode: 'workspace_write' },
         reviewer: { model: 'claude/claude-opus-4-6', effort: 'xhigh', sandboxMode: 'read_only' },
         coder: { model: 'codex/gpt-5.3-codex', effort: 'high', sandboxMode: 'workspace_write' },
@@ -367,11 +366,14 @@ describe('turn-target-and-role-models (@leaf/platform): Turn-Target SSoT, roleMo
     });
 
     assert.equal(resolveRoleModelPolicy(doc, 'root')?.model, 'agy-cli/gemini-3-pro');
-    assert.equal(resolveRoleModelPolicy(doc, 'project')?.model, 'claude/claude-sonnet-4-6');
     assert.equal(resolveRoleModelPolicy(doc, 'worker')?.model, 'codex/gpt-5.3-codex');
     assert.equal(resolveRoleModelPolicy(doc, 'reviewer')?.sandboxMode, 'read_only');
     assert.equal(resolveRoleModelPolicy(doc, 'tool')?.effort, 'minimal');
 
+    assert.throws(
+      () => validatePolicyDocument({ schemaVersion: 1, roleModels: { project: { model: 'claude/claude-sonnet-4-6' } } }),
+      (err: unknown) => err instanceof PolicyError && err.code === 'POLICY_SCHEMA_ERROR',
+    );
     assert.throws(
       () => validatePolicyDocument({ schemaVersion: 1, roleModels: { unknown_role: { model: 'codex/o3' } } }),
       (err: unknown) => err instanceof PolicyError && err.code === 'POLICY_SCHEMA_ERROR',

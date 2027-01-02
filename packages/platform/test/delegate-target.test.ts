@@ -10,12 +10,12 @@ import { validatePolicyDocument } from '../src/policy-schema.ts';
 const EMPTY_POLICY = validatePolicyDocument({ schemaVersion: 1 });
 
 describe('flat root + worker delegate target resolution', () => {
-  it('resolves worker / model.worker as canonical worker model and falls back to legacy model.project only when worker is unset', () => {
+  it('resolves worker / model.worker as canonical worker model and ignores retired model.project', () => {
     assert.equal(resolveConfiguredWorkerModel({}), undefined);
     assert.equal(resolveConfiguredWorkerModel({ worker: '  ' }), undefined);
     assert.equal(
       resolveConfiguredWorkerModel({ 'model.project': 'gpt-5.4-pro' }),
-      'gpt-5.4-pro',
+      undefined,
     );
     assert.equal(
       resolveConfiguredWorkerModel({ 'model.worker': 'gpt-5.4-mini', 'model.project': 'gpt-5.4-pro' }),
@@ -53,22 +53,22 @@ describe('flat root + worker delegate target resolution', () => {
       assert.equal(apiWorker.actorModel, 'api:openai/gpt-5.4-pro');
     }
 
-    // Legacy un-migrated settings.json with only model.project still resolves cleanly on read
-    const legacyUnmigrated = selectDelegateTarget({
+    // model.worker alias still resolves cleanly on read; retired model.project is ignored
+    const workerAlias = selectDelegateTarget({
       requestedCli: 'auto',
       runtimePolicy: EMPTY_POLICY,
       settings: {
         rootRuntime: 'codex-cli',
         projectRuntime: 'codex-cli',
         'model.root': 'gpt-5',
-        'model.project': 'gpt-5.3-codex',
+        'model.worker': 'gpt-5.3-codex',
       },
       getApiInfo: () => inspectConfiguredApiProviders({}, {}),
       getActorModel: () => null,
       detectCli: () => 'codex',
     });
-    assert.equal(legacyUnmigrated.transport, 'cli');
-    assert.equal(legacyUnmigrated.actorModel, 'delegate:codex/gpt-5.3-codex');
+    assert.equal(workerAlias.transport, 'cli');
+    assert.equal(workerAlias.actorModel, 'delegate:codex/gpt-5.3-codex');
 
     // Cross-runtime (claude root + codex worker runtime) without worker override never leaks claude model into codex
     const crossRuntimeDefault = selectDelegateTarget({

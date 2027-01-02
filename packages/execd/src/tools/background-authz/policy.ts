@@ -3,40 +3,21 @@
 import { verifyRootToken } from "../../../../kernel/src/protocol/root-policy.ts";
 import {
 	BackgroundTaskError,
-	TERMINAL_ACTOR_STATUSES,
 	type BackgroundTaskKernelActorInfo,
 	type BackgroundTaskNotifier,
 	type BackgroundTaskSnapshot,
 	parseExtendDurationMs,
 } from "../background-notifier.ts";
 import { isTrustedSandboxActorKind } from "../bash-admission.ts";
-import { evictActorLineageEntry, toBackgroundTaskSnapshot, updateActorLineageCache } from "./snapshot.ts";
+import { toBackgroundTaskSnapshot } from "./snapshot.ts";
 import type { ActorLineageNode, InternalBackgroundTask } from "./state.ts";
 function canCallerAccessTask(
 	entry: Pick<InternalBackgroundTask, "taskId" | "actorId" | "actorKind" | "parentId" | "projectId">,
 	callerActorId: string,
 	callerActorKind: string | null | undefined,
-	lineageCache: ReadonlyMap<string, ActorLineageNode>,
 ): boolean {
 	const kind = (callerActorKind ?? "").trim().toLowerCase();
 	if (kind === "root") return true;
-	if (kind === "project") {
-		if (entry.actorId === callerActorId) return true;
-		if (entry.actorKind === "root" || entry.actorKind === "project") return false;
-		if (entry.projectId) return entry.projectId === callerActorId;
-		let cur = entry.parentId;
-		const visited = new Set<string>([entry.actorId]);
-		for (let hop = 0; cur && hop < 16; hop += 1) {
-			if (cur === callerActorId) return true;
-			if (visited.has(cur)) break;
-			visited.add(cur);
-			const node = lineageCache.get(cur);
-			if (!node) break;
-			if (node.projectId) return node.projectId === callerActorId;
-			cur = node.parentId;
-		}
-		return false;
-	}
 	return entry.actorId === callerActorId;
 }
 
@@ -53,7 +34,7 @@ export function requireAuthorizedTaskEntry(
 	if (!callerActorId) throw new BackgroundTaskError("INVALID_PARAMS", 'Missing required "callerActorId" string');
 	const entry = tasks.get(taskId);
 	if (!entry) throw new BackgroundTaskError("TASK_NOT_FOUND", `Background task not found: "${taskId}"`);
-	if (!canCallerAccessTask(entry, callerActorId, callerActorKind, lineageCache)) {
+	if (!canCallerAccessTask(entry, callerActorId, callerActorKind)) {
 		throw new BackgroundTaskError(
 			"PERMISSION_DENIED",
 			`PERMISSION_DENIED: actor "${callerActorId}" cannot access background task "${taskId}" owned by "${entry.actorId}"`,
@@ -86,7 +67,7 @@ export function listAuthorizedTaskSnapshots(opts: {
 	const includeCompleted = opts.all === true;
 	const results: BackgroundTaskSnapshot[] = [];
 	for (const entry of opts.tasks.values()) {
-		if (!canCallerAccessTask(entry, callerActorId, opts.callerActorKind, opts.lineageCache)) continue;
+		if (!canCallerAccessTask(entry, callerActorId, opts.callerActorKind)) continue;
 		if (filterActor && entry.actorId !== filterActor) continue;
 		if (!includeCompleted && entry.finishedAt !== null) continue;
 		results.push(toBackgroundTaskSnapshot(entry, opts.nowMs));
@@ -158,10 +139,9 @@ export function createAuthzActorLookup(opts: {
 
 /**
  * Server-side caller role verifier:
- * - Never blindly trusts client-supplied `callerActorKind: "root" | "project"`.
+ * - Never blindly trusts client-supplied `callerActorKind: "root"`.
  * - Grants `"root"` ONLY when `callerActorId === "root"` or a valid HMAC `rootToken` for `callerActorId` is presented.
- * - Grants `"project"` ONLY when verified via `lookupActorState` (`state.kind === "project"`) or `knownActorLineage`.
- * - Downgrades all unverified privilege claims to `"worker"`.
+ * - Downgrades all unverified or retired privilege claims to `"worker"`.
  */
 export async function resolveVerifiedCallerActorKind(
 	callerActorId: string,
@@ -188,54 +168,11 @@ export async function resolveVerifiedCallerActorKind(
 		}
 		return "worker";
 	}
-	if (claimed === "project") {
-		if (!deps) return "worker";
-		if (deps.lookupActorState) {
-			const lookup = await deps.lookupActorState(callerActorId);
-			if (lookup.known) {
-				const dbKind = lookup.actor?.kind?.trim().toLowerCase() || null;
-				const dbStatus = lookup.actor?.status?.trim().toLowerCase() || "";
-				if (!lookup.actor || (dbStatus && TERMINAL_ACTOR_STATUSES.has(dbStatus))) {
-					evictActorLineageEntry(deps.lineageCache, callerActorId, deps.tasks);
-				} else {
-					updateActorLineageCache(
-						deps.lineageCache,
-						{
-							actorId: callerActorId,
-							actorKind: dbKind,
-							parentId: lookup.actor.parentId,
-							projectId: lookup.actor.projectId,
-						},
-						{
-							maxEntries: deps.maxLineageEntries,
-							tasks: deps.tasks,
-						},
-					);
-				}
-				return dbKind === "project" ? "project" : "worker";
-			}
-		}
-		const cached = deps.lineageCache.get(callerActorId);
-		if (cached) {
-			// Touch cached entry to keep actively verified coordinators fresh in LRU order.
-			deps.lineageCache.delete(callerActorId);
-			deps.lineageCache.set(callerActorId, cached);
-		}
-		if (cached?.kind) {
-			return cached.kind === "project" ? "project" : "worker";
-		}
-		for (const node of deps.lineageCache.values()) {
-			if (node.projectId === callerActorId || (!node.projectId && node.parentId === callerActorId)) {
-				return "project";
-			}
-		}
-		return "worker";
-	}
 	return "worker";
 }
 
 /**
  * Fail-closed `bg.*` RPC dispatcher:
  * - Rejects missing/empty `callerActorId` with `INVALID_PARAMS` (NEVER defaults to `"root"`).
- * - Defaults omitted `callerActorKind` to `"worker"` and verifies `"root"` / `"project"` claims server-side.
+ * - Defaults omitted `callerActorKind` to `"worker"` and verifies `"root"` claims server-side.
  */

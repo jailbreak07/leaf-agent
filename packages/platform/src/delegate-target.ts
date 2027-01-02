@@ -444,14 +444,12 @@ function classifyConfiguredModelForAuto(opts: {
 
 /**
  * Resolves the flat `worker`-tier model override from settings.
- * `worker` (or `model.worker`) is the single canonical key; legacy `model.project`
- * is honored strictly as a read-only fallback alias when `worker` is not configured.
+ * `worker` (or `model.worker`) is the canonical worker model setting.
  */
 export function resolveConfiguredWorkerModel(settings: Record<string, unknown>): string | undefined {
   return (
     nonEmpty(settings.worker) ??
-    nonEmpty(settings['model.worker']) ??
-    nonEmpty(settings['model.project'])
+    nonEmpty(settings['model.worker'])
   );
 }
 

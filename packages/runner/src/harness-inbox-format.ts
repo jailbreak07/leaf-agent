@@ -25,7 +25,7 @@ export { escapeXmlAttr };
 
 const ISSUE_REF_RE = /^I\d+$/i;
 const ENVELOPE_WRAPPED_TAG_RE =
-  /^\s*(?:<(ch:(?:owner|parent|worker|dream|external)|fyi|sys)\b[^>]*>[\s\S]*<\/\1>|<(sys|recovery-notice)\b[^>]*\/>)\s*$/;
+  /^\s*(?:<(ch:(?:owner|parent|worker|external)|fyi|sys)\b[^>]*>[\s\S]*<\/\1>|<(sys|recovery-notice)\b[^>]*\/>)\s*$/;
 const TRUSTED_UNESCAPED_ENVELOPE_TAGS: ReadonlySet<string> = new Set(['ch:owner', 'sys']);
 export const WORKER_REPORT_OVERFLOW_THRESHOLD_CHARS = 6_000;
 export const WORKER_REPORT_HEAD_CHARS = 2_000;

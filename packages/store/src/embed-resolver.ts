@@ -143,7 +143,6 @@ function inboxChannel(store: Store, target: string, senderId: string, kind: stri
   if (kind === 'external' || kind.startsWith('external.') || kind.startsWith('watcher.') || payload.external === true) {
     return 'external';
   }
-  if (kind === 'dream' || payload.dream === true || senderId.startsWith('dream-')) return 'dream';
   if (isOwnerInboxMessage({ senderId, kind })) return 'owner';
   if (!senderId || senderId === target || ['kernel', 'system', 'harness'].includes(senderId) ||
       isSyntheticInboxKind(kind) || kind === 'timer') return 'sys';

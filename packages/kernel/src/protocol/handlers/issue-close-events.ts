@@ -193,7 +193,7 @@ export function cancelScheduledInboxForClosedIssueInTx(
     const sched = parsed?._schedule as Record<string, unknown> | undefined;
     if (
       status === 'done' && sched?.kind === 'periodic' &&
-      (String(row.target_actor_id).trim() === 'root' || row.target_actor_kind === 'root' || row.target_actor_kind === 'project')
+      (String(row.target_actor_id).trim() === 'root' || row.target_actor_kind === 'root')
     ) continue;
     if (parsed?.cancelled === true || sched?.cancelled === true) continue;
     const alreadyDelivered = ctx.timers.isInboxRowAlreadyDelivered(row, deliverAt, parsed);

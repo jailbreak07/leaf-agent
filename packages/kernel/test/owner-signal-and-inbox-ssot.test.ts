@@ -448,7 +448,7 @@ describe('Owner inbox SSoT & owner/scheduled wait semantics', () => {
         { senderId: 'user', kind: 'ALARM', expected: false },
         { senderId: 'user', kind: ' alarm ', expected: false },
         { senderId: 'im:feishu:ou_1', kind: 'Settings.Update', expected: false },
-        { senderId: 'owner', kind: 'DREAM', expected: false },
+        { senderId: 'owner', kind: 'COMPACT', expected: false },
       ];
       for (const syntheticKind of NON_OWNER_SYNTHETIC_INBOX_KINDS) {
         for (const senderId of ['user', 'owner', 'im:feishu:ou_abc123', 'harness']) {

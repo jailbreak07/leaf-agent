@@ -254,8 +254,9 @@ describe('Multi-harness decoupling, continuationKey guard, isolation, and multi-
     assert.equal(resolveActorRuntimeMode({ id: 'w1', kind: 'worker', model: 'codex/gpt-6.3-astra' }, { env: {} }), 'codex-cli');
     assert.equal(resolveActorRuntimeMode({ id: 'w2', kind: 'worker', model: 'claude/claude-opus-4-6' }, { env: {} }), 'claude-cli');
     assert.equal(resolveActorRuntimeMode({ id: 'w3', kind: 'worker', model: 'agy/gemini-4-neon' }, { env: {} }), 'agy-cli');
-    assert.equal(resolveActorRuntimeMode({ id: 'w4', kind: 'project', model: 'api:openai/gpt-6.3-astra' }, { settings: { projectRuntime: 'agy-cli' }, env: {} }), 'api');
-    assert.equal(resolveActorRuntimeMode({ id: 'w5', kind: 'project', model: 'gemini-4-neon' }, { settings: { projectRuntime: 'codex-cli' }, env: {} }), 'codex-cli');
+    assert.equal(resolveActorRuntimeMode({ id: 'w4', kind: 'root', model: 'api:openai/gpt-6.3-astra' }, { settings: { rootRuntime: 'agy-cli' }, env: {} }), 'api');
+    assert.equal(resolveActorRuntimeMode({ id: 'w5', kind: 'root', model: 'gemini-4-neon' }, { settings: { rootRuntime: 'codex-cli' }, env: {} }), 'codex-cli');
+    assert.equal(resolveActorRuntimeMode({ id: 'w6', kind: 'worker', model: 'gemini-4-neon' }, { settings: { projectRuntime: 'codex-cli' }, env: {} }), 'api');
 
     assert.deepEqual(
       resolveNativeHarnessTarget({ runtimeMode: 'codex-cli', resolvedModelRaw: 'codex/gpt-6.3-astra' }),
