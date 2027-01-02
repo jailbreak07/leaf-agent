@@ -25,11 +25,14 @@ export function MainChatDispatchCapsule({ messages, actors, store, onOpenIssue }
 	const workers = useMemo(() => item ? resolveRunningIssueWorkers(item.id, actors).length : 0, [actors, item]);
 	if (latestUserAt <= 0) return null;
 	if (!item) return null;
+	const issueToken = item.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const explicitlyLinked = messages.some((message) => message.createdAt > item.createdAt && new RegExp(`(?:^|[^A-Za-z0-9_])${issueToken}(?:$|[^A-Za-z0-9_])`, "i").test(message.text));
+	if (explicitlyLinked) return null;
 	const closed = /^(?:done|closed|cancelled|not_planned)$/i.test(item.status);
 	const state = closed ? "已交付" : workers > 0 ? `后台任务运行中 · ${workers} 个` : item.openRequestCount > 0 ? "待你拍板" : "处理中";
 	return <button type="button" data-main-chat-dispatch-capsule={item.id} onClick={() => onOpenIssue?.(item.id)}
 		className="mx-auto mb-2 flex min-h-8 w-full max-w-[768px] items-center gap-2 rounded-md bg-well/80 px-3 text-left text-caption text-muted transition-colors hover:bg-hover hover:text-ink">
-		<span className="size-1.5 shrink-0 rounded-full bg-state-running" aria-hidden="true" />
+		<span className={`size-1.5 shrink-0 rounded-full ${closed ? "bg-state-done" : "bg-state-running"}`} aria-hidden="true" />
 		<span className="min-w-0 flex-1 truncate font-medium text-ink" title={item.title}>{item.title}</span>
 		<span className="shrink-0 num-tabular">{state}{!closed && ` · ${elapsedLabel(item.createdAt, now)}`}</span>
 	</button>;
