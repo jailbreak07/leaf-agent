@@ -242,7 +242,7 @@ export function traceDeliveries(db: DatabaseSync, header: TraceTurnHeader, issue
     if (!text) continue;
     const matchedMessage = payloadTurn
       ? traceMessageForTurn(db, header.turnId, header.actorId, undefined, Number(row.created_at))
-      : traceMessageForActorAt(db, header.actorId, Number(row.created_at), issueId);
+      : traceMessageForActorAt(db, header.actorId, Number(row.created_at));
     if (matchedMessage !== header.messageId) continue;
     deliveries.push({
       seq: Number(row.seq), kind: String(row.kind), text, createdAt: Number(row.created_at),
