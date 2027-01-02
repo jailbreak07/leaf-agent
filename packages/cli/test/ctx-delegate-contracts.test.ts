@@ -138,6 +138,48 @@ describe('ctx delegate automatic todo -> doing promotion', () => {
   const { makeDir, cleanup } = createTempDirTracker('leaf-i3528-auto-doing-');
   afterEach(cleanup);
 
+  it('assigns several issues, consults without taking over, and merges through the CLI', async t => {
+    const fx = await startDelegateFixture({
+      tmp: makeDir(), issues: [1, 2, 3].map(num => ({ id: 'I' + num, num, title: 'Draft', status: 'doing', assigneeId: 'root' })),
+    });
+    t.after(fx.close);
+    const db = fx.kernel.db.raw;
+    const run = (...args: string[]) => runCtxMain(args, { env: { ...fx.env, LEAF_CTX_PROXY_SOCK: '' }, cwd: fx.workDir });
+    const ok = async (...args: string[]) => {
+      const res = await run(...args);
+      assert.equal(res.exitCode, 0, res.stderr);
+    };
+    const lead = (id: string) => db.prepare('SELECT lead_actor_id FROM issues WHERE id=?').get(id)?.lead_actor_id;
+    await ok('delegate', 'agy', 'Build', '--issue', 'I1,I2', '--assign', '--id', 'writer');
+    assert.deepEqual([lead('I1'), lead('I2')], ['writer', 'writer']);
+    await ok('delegate', 'agy', 'Check', '--issue', 'I3', '--lead', '--id', 'reviewer');
+    await ok('post', '--to', 'reviewer', '--ref', 'I2', '-m', 'Review');
+    assert.ok(db.prepare("SELECT 1 FROM actor_issues WHERE actor_id='reviewer' AND issue_id='I2'").get());
+    assert.equal(lead('I2'), 'writer');
+    await ok('post', '--to', 'reviewer', '--ref', 'I2', '--assign', '-m', 'Take over');
+    assert.deepEqual([lead('I1'), lead('I2')], ['writer', 'reviewer']);
+    await ok('issue', 'create', '--title', 'Child', '--parent', 'I2');
+    assert.equal(lead('I4'), 'reviewer');
+    await ok('issue', 'create', '--title', 'Override', '--parent', 'I2', '--assign', 'writer');
+    assert.equal(lead('I5'), 'writer');
+    await ok('issue', 'create', '--title', 'No lead', '--parent', 'I2', '--assign', 'none');
+    assert.equal(lead('I6'), null);
+    await ok('issue', 'set', 'I2', '--assign', 'root');
+    assert.equal(lead('I2'), null);
+    await ok('issue', 'set', 'I6', '--assign', 'writer');
+    assert.equal(lead('I6'), 'writer');
+    assert.notEqual((await run('post', '--to', 'writer,reviewer', '--assign', '--ref', 'I2', '-m', 'Bad')).exitCode, 0);
+    assert.notEqual((await run('issue', 'merge', 'I4', 'I1', '--into', 'I1')).exitCode, 0);
+    assert.equal(lead('I4'), 'reviewer');
+    await ok('issue', 'merge', 'I3', 'I4', '--into', 'I1');
+    for (const id of ['I3', 'I4']) {
+      assert.equal(lead(id), null);
+      assert.equal(db.prepare("SELECT json_extract(meta,'$.mergedInto') dst FROM issues WHERE id=? AND status='done'").get(id)?.dst, 'I1');
+    }
+    await ok('issue', 'merge', 'I3', 'I4', '--into', 'I1');
+    assert.equal(db.prepare("SELECT COUNT(*) n FROM inbox WHERE json_extract(payload,'$.issueHandoff.kind')='merge'").get()?.n, 1);
+  });
+
   it('delegates issue sessions, promotes a candidate and returns coordination to root', async t => {
     const fx = await startDelegateFixture({
       tmp: makeDir(), issues: [{ id: 'I1', num: 1, title: 'Draft', status: 'doing', assigneeId: 'root' }],

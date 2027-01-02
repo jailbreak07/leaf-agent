@@ -1,5 +1,6 @@
 import { isOwnerInboxMessage } from '../../../platform/src/index.ts';
 import { activeLeadIssues } from '../../../store/src/index.ts';
+import { turnIssueIds } from '../boundary-client.ts';
 import { ownerReplyThread } from '../turn-retry-policy/turn-outcome.ts';
 import type { InboxPostInput } from '../../../kernel/src/index.ts';
 import type { PersistedTurnStep } from '../harness-turn-helpers.ts';
@@ -265,9 +266,12 @@ export function planDelivery(
     }
 
     const nextAutoContinueCount = priorAutoContinueCount + 1;
-    const leadIssue = turnIssueId ?? (leadIssues?.size === 1 ? leadIssues.keys().next().value : undefined);
-    const finish = leadIssue && leadIssues?.has(leadIssue)
-      ? `Reply on the issue via \`ctx issue say ${leadIssue} --to user\` once finished. Keep this session available for follow-ups.`
+    const issues = turnIssueIds(peekedInbox);
+    if (!issues.size && turnIssueId) issues.add(turnIssueId);
+    if (!issues.size && leadIssues?.size === 1) issues.add([...leadIssues.keys()][0]!);
+    const assigned = [...issues].filter(id => leadIssues?.has(id));
+    const finish = assigned.length
+      ? `Reply on each pending issue via ${assigned.map(id => `\`ctx issue say ${id} --to user\``).join(', ')}. Keep this session available for follow-ups.`
       : 'Report to parent via `ctx post --to parent --end` once finished.';
     return {
       autoContinueCount: nextAutoContinueCount,
@@ -281,6 +285,7 @@ export function planDelivery(
         dedupKey: `compact_continue:${actor.id}:${targetCompactId}`,
         payload: {
           event: 'worker.compact_continue',
+          ...(issues.size > 1 ? { issueIds: [...issues] } : {}),
           compactBoundaryId: targetCompactId,
           consecutiveAutoContinueCount: nextAutoContinueCount,
           maxConsecutiveAutoContinue: maxAutoContinue,

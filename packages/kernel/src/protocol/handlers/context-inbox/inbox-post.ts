@@ -1,4 +1,5 @@
-import { appendPassiveInbox, canSpeakForIssue } from '../issue-sessions.ts';
+import { appendPassiveInbox, canSpeakForIssue, changeIssueLead } from '../issue-sessions.ts';
+import { resolveIssueIdRedirect, settleIssueInputs } from '../issue-handoff.ts';
 import {
   DISCOVERY_PROJECTS_KEY,
   isIdempotentInboxDedup,
@@ -47,6 +48,7 @@ import {
   resolveWorkerReturnReadUrgencyInTx,
 } from './inbox-scheduling-and-wakeup.ts';
 import { applyWorkerDelivery } from './inbox-worker-delivery.ts';
+import { assertOpenIssueExists } from '../delegate-issue-gate.ts';
 
 export function execInboxPost(
   ctx: KernelHandlerContext,
@@ -171,7 +173,13 @@ export function execInboxPost(
     trimStr(msg.dedupKey) ?? (resolvedClientMutationId ? `cmid:${resolvedClientMutationId}` : undefined);
   const isIdempotentDedup = !!effectiveDedupKey && isIdempotentInboxDedup(effectiveDedupKey, msg.kind);
   const rawRefId = trimStr(msg.refId) ?? null;
-  const candidateRefId = rawRefId && /^i\d+$/i.test(rawRefId) ? rawRefId.toUpperCase() : rawRefId;
+  const originalIssueRefId = rawRefId && /^i\d+$/i.test(rawRefId) ? rawRefId.toUpperCase() : null;
+  const candidateRefId = rawRefId && /^i\d+$/i.test(rawRefId)
+    ? isFromOwner ? resolveIssueIdRedirect(ctx, originalIssueRefId!) : originalIssueRefId!
+    : rawRefId;
+  if (payloadObj && rawRefId && candidateRefId !== rawRefId.toUpperCase() && isFromOwner) {
+    payloadObj.issueId = candidateRefId;
+  }
   const existingRefIssue = candidateRefId
     ? (ctx.stmts.stmtSelectIssueIdExists.get(candidateRefId) as { id: string } | undefined)
     : undefined;
@@ -217,6 +225,8 @@ export function execInboxPost(
       resolvedReplyTo,
       requestedReadUrgency,
       bindings,
+      dedupRefId: originalIssueRefId,
+      redirectedIssueRef: Boolean(originalIssueRefId && candidateRefId && originalIssueRefId !== candidateRefId),
     });
     if (dedupHit) return dedupHit;
   }
@@ -284,7 +294,7 @@ export function execInboxPost(
   if (replyRoute && !primaryReply) throw makeBadRequest('Only immediate primary replies can specify issueReplyRoute');
   const issueReply =
     primaryReply && isIssueSay
-      ? resolveIssueReplyInTx(ctx, existingRefIssue.id, targetActorId, replyRoute, now)
+      ? resolveIssueReplyInTx(ctx, existingRefIssue.id, targetActorId, replyRoute, now, tx)
       : null;
   if (issueReply) targetActorId = issueReply.targetActorId;
 
@@ -499,6 +509,31 @@ export function execInboxPost(
       ? applyWorkerDelivery(ctx, targetActorId, msg.senderId, msg.kind, normalizedRefId, payloadObj ?? msg.payload, now, tx)
       : undefined;
 
+  if (primaryReply && normalizedRefId) {
+    ctx.db.raw.prepare('INSERT INTO issue_reply_inputs(input_seq,issue_id,delivery_seq) VALUES(?,?,?)')
+      .run(inboxSeq, normalizedRefId, inboxSeq);
+  }
+  if (isIssueSay && normalizedRefId && !isCcMessage && !isFromOwner && targetActorId === 'user' &&
+      !conditionalSchedule && !isFutureScheduled && resolvedSignal !== 'quiet' && !needsReply && !payloadObj?.cancelled &&
+      (canSpeakForIssue(ctx, normalizedRefId, canonicalSenderId) ||
+        (canonicalSenderId === (ctx.stmts.stmtSelectRootActor.get() as { id: string } | undefined)?.id &&
+          !(ctx.stmts.stmtSelectIssue.get(normalizedRefId) as { lead_actor_id?: string | null } | undefined)?.lead_actor_id))) {
+    settleIssueInputs(ctx, normalizedRefId, msg.senderId, inboxSeq);
+  }
+  if (payloadObj?.assign === true) {
+    const root = ctx.stmts.stmtSelectRootActor.get();
+    if ((resolvedCaller && !resolvedCaller.isRoot) || !root || canonicalSenderId !== root.id) {
+      throw makePermissionDeniedError('PERMISSION_DENIED: only the coordinator may assign an issue from ctx post');
+    }
+    if (!normalizedRefId || !/^I\d+$/.test(normalizedRefId) || msg.kind !== 'message' || isCcMessage ||
+        targetActorId === 'user' || targetActorId === root.id || preflight.length || readUrgency === 'next' ||
+        conditionalSchedule || isFutureScheduled || payloadObj.when) {
+      throw makeBadRequest('Assignment requires an immediate message to one worker with an issue reference');
+    }
+    assertOpenIssueExists(ctx, normalizedRefId, 'inbox.post(assign)');
+    changeIssueLead(ctx, normalizedRefId, targetActorId, now, 'update', tx);
+  }
+
   if (!conditionalSchedule && deliverAt <= now) {
     ctx.timers.onInboxFromOwner(
       targetActorId,
@@ -554,5 +589,11 @@ export function execInboxPost(
     fireWakeup();
   }
 
-  return { inboxSeq, syncSeq, targetActorId, ...(issueBinding ? { issueBinding } : {}) };
+  return {
+    inboxSeq,
+    syncSeq,
+    targetActorId,
+    ...(normalizedRefId ? { issueId: normalizedRefId } : {}),
+    ...(issueBinding ? { issueBinding } : {}),
+  };
 }

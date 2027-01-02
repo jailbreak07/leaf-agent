@@ -88,10 +88,10 @@ export function listRunningDescendantActorIds(ctx: RouteRequest['ctx'], target: 
 
 // Issue conversations can have several delegates under different coordinators.
 // Match the binding, never the whole tree of a shared root or project.
-export function listRunningIssueWorkers(ctx: RouteRequest['ctx'], targetId: string, issueId: string): string[] {
+export function runningIssueWorkers(ctx: RouteRequest['ctx'], targetId: string, issueId: string) {
   const rows = queryActiveIssueWorkerRows(ctx.store.db, issueId, targetId);
   return rows.filter(row => !isReleaseCanaryActorId(row.id) &&
-    (row.status === 'running' || getTurnControl(ctx)?.getActiveActorTurn(row.id))).map(row => row.id);
+    (row.status === 'running' || getTurnControl(ctx)?.getActiveActorTurn(row.id)));
 }
 
 export function resolveTargetActor(ctx: RouteRequest['ctx'], rawActorId: string): ResolvedActorTarget {

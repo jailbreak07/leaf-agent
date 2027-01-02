@@ -100,12 +100,12 @@ import {
 } from './delegate.ts';
 export async function cmdDelegate(argv: string[], ctxEnv: CtxEnv): Promise<number> {
   const parsed = parseWorktreeCommandArgs(argv, {
-    booleanFlags: ['isolate', 'subagents', 'lead', 'candidate', 'ephemeral'],
+    booleanFlags: ['isolate', 'subagents', 'assign', 'lead', 'candidate', 'ephemeral'],
   });
   if (getBoolFlag(parsed, 'help')) {
     process.stdout.write(
       `${DELEGATE_HELP_USAGE}\n  Tip: use ${ctxBodyExample().requiredBody} for a literal goal.\n` +
-      '  --lead | --candidate | --ephemeral  keep the issue session, explore a draft, or run a one-shot check\n' +
+      '  --assign | --candidate | --ephemeral  take issue replies, explore a draft, or run a one-shot check\n' +
       '  --return-read now|soon|next suggested return urgency for worker reports (default: soon; worker may escalate via --read)\n' +
       '  --node <nodeId|label> target a paired execution node by nodeId or unique label (maps to preferredNodeId)\n' +
       '  --cap <capability> require node capability tag (repeatable or comma-separated; maps to requiredCapabilities)\n' +
@@ -127,11 +127,11 @@ export async function cmdDelegate(argv: string[], ctxEnv: CtxEnv): Promise<numbe
     }
   }
   const asJson = getBoolFlag(parsed, 'json');
-  const sessionRoles = ['lead', 'candidate', 'ephemeral'].filter((role) => getBoolFlag(parsed, role));
+  const sessionRoles = ['assign', 'lead', 'candidate', 'ephemeral'].filter((role) => getBoolFlag(parsed, role));
   if (sessionRoles.length > 1) {
-    throw new Error('Use only one of --lead, --candidate, or --ephemeral on ctx delegate');
+    throw new Error('Use only one of --assign (--lead), --candidate, or --ephemeral on ctx delegate');
   }
-  const issueRole = sessionRoles[0] as 'lead' | 'candidate' | 'ephemeral';
+  const issueRole = (sessionRoles[0] === 'assign' ? 'lead' : sessionRoles[0]) as 'lead' | 'candidate' | 'ephemeral';
   const { cli, goal } = await resolveDelegateCliAndGoal(parsed, ctxEnv.cwd);
 
   const rawRole = requireOptionalStringFlag(parsed, ['role'], '--role');
@@ -200,7 +200,6 @@ export async function cmdDelegate(argv: string[], ctxEnv: CtxEnv): Promise<numbe
   };
   const { primaryIssueId: issueId, issueIds } = resolveRequiredDelegateIssueIds(parsed);
   const returnRead = resolveDelegateReturnRead(parsed);
-  if (issueRole && issueIds.length !== 1) throw new Error('Session roles require exactly one --issue');
   for (const boundIssueId of issueIds) {
     assertDelegateIssueOpenLocally(boundIssueId, ctxEnv);
   }

@@ -47,6 +47,7 @@ interface Delivery {
   queued_at: number;
   sender_id: string;
   delegate: number;
+  passive: number;
   membership: string | null;
 }
 
@@ -117,9 +118,10 @@ export class SoonBatches {
     this.scheduler = scheduler;
     this.queue = db.prepare(`SELECT seq, ref_id, sender_id, MAX(created_at, deliver_at) AS queued_at,
       CASE WHEN json_valid(payload) THEN json_extract(payload, '$._soonBatch') END AS membership,
-      kind IN ('message','issue_say') AND EXISTS (
+      CASE WHEN json_valid(payload) THEN COALESCE(json_extract(payload,'$.cc'),0) ELSE 0 END AS passive,
+      kind IN ('message','issue_say') AND (COALESCE(json_extract(${OBJECT},'$.cc'),0)=1 OR EXISTS (
         SELECT 1 FROM actors s WHERE s.id = sender_id AND s.kind = 'worker' AND s.parent_id = target_actor_id
-      ) AS delegate
+      )) AS delegate
       FROM inbox WHERE target_actor_id = ? AND ${PENDING_SOON_SQL} ORDER BY queued_at, seq LIMIT 16`);
     this.batch = db.prepare('SELECT * FROM soon_batches WHERE actor_id = ?');
     this.load = db.prepare('SELECT durations, concurrency FROM soon_load WHERE actor_id = ?');
@@ -207,7 +209,11 @@ export class SoonBatches {
         batch.epoch = randomUUID();
       }
       const budget = countdown(batch, retained ? previous?.budget : undefined, now);
-      const early = r === 0 ? this.canDrain(actorId, now, r) : 2 * p >= batch.threshold && p >= 3 * r;
+      // Copies are useful context, never evidence that a worker finished.
+      // Repeated updates by a single active child are still just one sender.
+      const reports = new Set(workers.filter(row => !row.passive).map(row => row.sender_id)).size;
+      const early = r === 0 ? reports > 0 && this.canDrain(actorId, now, r)
+        : 2 * reports >= batch.threshold && reports >= 3 * r;
       if (p >= batch.threshold || early || remaining(budget) <= 0) {
         ready.push(...workers);
         if (saved) this.closeInTx(actorId);

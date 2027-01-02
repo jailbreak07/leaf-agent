@@ -16,7 +16,7 @@ import {
   invalidateAgentMutationCaches,
   isOwnerSession,
   listRunningDescendantActorIds,
-  listRunningIssueWorkers,
+  runningIssueWorkers,
   resolveTargetActor,
   type ResolvedActorTarget,
 } from './actor-lookup.ts';
@@ -230,7 +230,7 @@ async function interruptActorSubtree(
           )
         : [])
     : issueId
-      ? listRunningIssueWorkers(ctx, target.canonicalActorId, issueId)
+      ? runningIssueWorkers(ctx, target.canonicalActorId, issueId).map(row => row.id)
       : listRunningDescendantActorIds(ctx, target);
   // Keep the same claim filter on delegates. A mixed claim must release the
   // other inputs for replay, and only the recipient needs the send fences.
@@ -355,11 +355,19 @@ export async function handleAgentControlRoutes(r: RouteRequest): Promise<boolean
         return true;
       }
       const issueId = /^i\d+$/i.test(rawIssueId) ? rawIssueId.toUpperCase() : rawIssueId;
-      const workerIds = listRunningIssueWorkers(ctx, canonicalActorId, issueId);
-      const settled = await Promise.allSettled(workerIds.map(id => stopSingleActor(ctx, id, reason)));
+      const selected = runningIssueWorkers(ctx, canonicalActorId, issueId);
+      const settled = await Promise.allSettled(selected.map(async ({ id, shared }): Promise<SingleActorStopOutcome> => {
+        if (!shared) return stopSingleActor(ctx, id, reason);
+        // Revalidate against the live claim under the kernel write lock. A
+        // mixed turn releases its remaining inputs instead of killing the actor.
+        const result = await interruptSingleActor(ctx, id, reason, { issueId });
+        return { agent: id, stopped: result.interrupted, ...(result.cancelledViaBridge ? {
+          nodeCancelled: true, nodeTurnId: result.cancelledTurnId, nodeId: result.cancelledNodeId,
+        } : {}) };
+      }));
       const stoppedActors: string[] = [];
       const workers: SingleActorStopOutcome[] = settled.map((item, idx) => {
-        const agent = workerIds[idx]!;
+        const agent = selected[idx]!.id;
         if (item.status === 'fulfilled') {
           if (item.value.stopped) stoppedActors.push(agent);
           return item.value;

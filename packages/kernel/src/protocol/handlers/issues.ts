@@ -1,4 +1,5 @@
-import { changeIssueLead, canSpeakForIssue } from './issue-sessions.ts';
+import { changeIssueLead, canSpeakForIssue, recoverIssueLead } from './issue-sessions.ts';
+import { attachMainInputs, resolveIssueIdRedirect } from './issue-handoff.ts';
 import { execInboxPost } from './context-inbox.ts';
 import { isTerminalActorStatus } from '../../store/schema.ts';
 import { bindDiscoveryIssue } from './discovery-projects.ts';
@@ -531,6 +532,19 @@ export function execIssueCreate(
     ownerExposedAt,
   );
   const rootId = resolveRootActorId(ctx);
+  if (issue.leadActorId !== undefined) {
+    if (isNonPlatformCaller) throw makePermissionDeniedError('Only the coordinator may assign a lead');
+    const assigning = issue.leadActorId && issue.leadActorId !== 'root' && issue.leadActorId !== rootId;
+    if (assigning) attachMainInputs(ctx, id, rootId);
+    changeIssueLead(ctx, id, issue.leadActorId, now, 'update', tx, assigning ? issue.title : undefined);
+  } else if (createParentId && issue.assigneeId === undefined && !isClosedIssueStatus(status)) {
+    const parent = ctx.stmts.stmtSelectIssue.get(createParentId);
+    const lead = parent?.lead_actor_id;
+    if (typeof lead === 'string' && ['idle','running','waiting'].includes(String(ctx.stmts.stmtSelectActorStatus.get(lead)?.status))
+        && recoverIssueLead(ctx, createParentId, lead, now)) {
+      changeIssueLead(ctx, id, lead, now, 'delegate', tx);
+    }
+  }
   if (createdBy === rootId || isTrustedOwnerSenderId(createdBy)) {
     bindDiscoveryIssue(ctx.db.raw, rootId, id, issue.title, now);
   }
@@ -914,6 +928,10 @@ export function execIssueUpdate(
     throw err;
   }
 
+  if (resolveIssueIdRedirect(ctx, issue.id) !== issue.id && (issue.leadActorId !== undefined ||
+      (issue.status && !isClosedIssueStatus(issue.status)))) {
+    throw makeFailedPrecondition('Cannot reopen or assign a merged issue');
+  }
   const leadEdit = isNonPlatformCaller && typeof issue.body === 'string' &&
     Object.keys(issue).every(key => ['id', 'body', 'idempotencyKey', 'updatedBy'].includes(key)) &&
     canSpeakForIssue(ctx, issue.id, resolvedCaller!.callerActorId);
@@ -1356,7 +1374,7 @@ export function execIssueUpdate(
     nextOwnerExposedAt,
     issue.id,
   );
-  if (issue.leadActorId !== undefined) changeIssueLead(ctx, issue.id, issue.leadActorId, now);
+  if (issue.leadActorId !== undefined) changeIssueLead(ctx, issue.id, issue.leadActorId, now, 'update', tx);
   if (title !== existing.title || body !== existing.body) {
     indexIssueInTx(ctx.db.raw, { id: issue.id, title, body });
   } else if (

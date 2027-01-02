@@ -69,7 +69,7 @@ export interface KernelWriteBridge {
   deleteCliHistory(input: CliHistoryDeleteInput): Promise<{ deleted: number }>;
   removeIssueDep(issueId: string, blockedById: string): Promise<{ seq: number }>;
   setAutopilot(autopilotUntil: number | null, once?: { clientMutationId?: string }, discovery?: { allowDiscovery: boolean; discoveryOnly?: boolean }): Promise<{ autopilotUntil: number | null; inboxSeq?: number }>;
-  postInbox(message: InboxPostInput): Promise<{ inboxSeq: number; syncSeq: number; targetActorId?: string }>;
+  postInbox(message: InboxPostInput): Promise<{ inboxSeq: number; syncSeq: number; targetActorId?: string; issueId?: string | null }>;
   commitBoundary(boundary: BoundaryRequest): Promise<unknown>;
   drainInbox(seqs: number[], ownerActorId?: string): Promise<{ drained: number; syncSeq: number }>;
   cancelInboxTimer(seq: number): Promise<{ cancelled: boolean }>;

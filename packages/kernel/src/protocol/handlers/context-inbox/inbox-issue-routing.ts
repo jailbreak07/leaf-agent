@@ -57,6 +57,7 @@ export function resolveIssueReplyInTx(
   requestedId: string,
   route: 'assignee' | 'explicit' | undefined,
   now: number,
+  tx?: GroupCommitTx,
 ): ResolvedIssueReply {
   const issue = ctx.stmts.stmtSelectIssue.get(id) as {
     status: string;
@@ -72,7 +73,7 @@ export function resolveIssueReplyInTx(
   const useLead = route !== 'explicit' && !!issue.lead_actor_id;
   const stale = useLead && issue.lead_actor_id &&
     !recoverIssueLead(ctx, id, issue.lead_actor_id, now);
-  if (stale) changeIssueLead(ctx, id, null, now, 'fallback');
+  if (stale) changeIssueLead(ctx, id, null, now, 'fallback', tx);
   const lead = issueReplyActor(ctx, issue.lead_actor_id);
   let target = route === 'assignee' || useLead ? (stale ? null : lead ?? assignee) : issueReplyActor(ctx, requestedId);
   if (route !== 'assignee' && !useLead && !target) {

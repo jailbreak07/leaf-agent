@@ -1025,6 +1025,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_actor_waits_active_dedup ON actor_waits(ac
 CREATE UNIQUE INDEX IF NOT EXISTS idx_actor_waits_active_owner_dedup ON actor_waits(actor_id, wait_kind) WHERE status = 'waiting' AND wait_kind = 'owner';
 CREATE INDEX IF NOT EXISTS idx_actor_waits_settled_gc ON actor_waits(status, COALESCE(fired_at, created_at)) WHERE status IN ('fired', 'cancelled');
 
+-- Immutable source addresses survive handoff, merged issues and retries.
+-- A delivery can carry several original inputs but each input has one current destination.
+CREATE TABLE IF NOT EXISTS issue_reply_inputs (
+  input_seq INTEGER PRIMARY KEY REFERENCES inbox(seq) ON DELETE CASCADE,
+  issue_id TEXT NOT NULL,
+  delivery_seq INTEGER NOT NULL REFERENCES inbox(seq) ON DELETE CASCADE,
+  answered_seq INTEGER REFERENCES inbox(seq) ON DELETE SET NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_issue_reply_inputs_issue ON issue_reply_inputs(issue_id);
+CREATE INDEX IF NOT EXISTS idx_issue_reply_inputs_delivery ON issue_reply_inputs(delivery_seq);
+
+CREATE TABLE IF NOT EXISTS issue_merges (
+  source_id TEXT PRIMARY KEY,
+  target_id TEXT NOT NULL,
+  merged_at INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS issue_session_events (
   issue_id TEXT NOT NULL,
   epoch INTEGER NOT NULL,

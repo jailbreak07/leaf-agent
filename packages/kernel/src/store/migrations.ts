@@ -3,7 +3,7 @@
 import { preserveIdleWorkerArchives } from './idle-worker-archive.ts';
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { UNREAD_CUTOVER_KEY } from '../../../store/src/index.ts';
+import { UNREAD_CUTOVER_KEY, ownerInboxSqlPredicate } from '../../../store/src/index.ts';
 import {
   ensureIndexes,
   ensureViews,
@@ -68,6 +68,15 @@ export function reconcileCanonicalSchema(
     raw.exec('ALTER TABLE issues ADD COLUMN lead_epoch INTEGER NOT NULL DEFAULT 0;');
   }
   raw.exec('CREATE INDEX IF NOT EXISTS idx_issues_lead_actor ON issues(lead_actor_id)');
+  if (!raw.prepare("SELECT 1 FROM kernel_meta WHERE key='issue_reply_inputs_initialized'").get()) {
+    raw.exec(`INSERT OR IGNORE INTO issue_reply_inputs(input_seq,issue_id,delivery_seq)
+      SELECT seq,ref_id,seq FROM inbox WHERE ref_id IS NOT NULL AND kind='issue_say'
+        AND drained_at IS NULL AND deliver_at<=created_at AND ${ownerInboxSqlPredicate()}
+        AND json_valid(payload) AND COALESCE(json_extract(payload,'$.cc'),0)=0
+        AND COALESCE(json_extract(payload,'$.cancelled'),0)=0
+        AND COALESCE(json_extract(payload,'$.messageType'),'')<>'system_recall_notice'`);
+    upsertKernelMeta(raw, 'issue_reply_inputs_initialized', '1', Date.now());
+  }
   const delivCols = new Set(
     (raw.prepare('PRAGMA table_info(deliverables)').all() as Array<{ name: string }>).map(
       (r) => r.name,

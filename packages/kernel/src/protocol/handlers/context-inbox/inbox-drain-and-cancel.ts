@@ -58,8 +58,11 @@ export function cancelPendingChatInTx(
     (current || remote) &&
     routes.every((row) => row.ref_id === null && !row.main_chat) &&
     db
-      .prepare("SELECT 1 FROM actors WHERE id = ? AND kind = 'worker' AND issue_id = ?")
-      .get(actorId, conversation.issueId);
+      .prepare(`SELECT 1 FROM actors a WHERE a.id=? AND a.kind='worker'
+        AND (a.issue_id=? OR EXISTS (SELECT 1 FROM actor_issues WHERE actor_id=a.id AND issue_id=?))
+        AND (a.issue_id IS NULL OR a.issue_id=?)
+        AND NOT EXISTS (SELECT 1 FROM actor_issues WHERE actor_id=a.id AND issue_id!=?)`)
+      .get(actorId, conversation.issueId, conversation.issueId, conversation.issueId, conversation.issueId);
   // A delayed Stop may find a new local or remote claim. Use the sender's
   // snapshot, never the writer's wall clock, to bound owner chat inputs.
   const limit = scope !== 'all' ? scope.throughInboxSeq : undefined;
@@ -72,6 +75,7 @@ export function cancelPendingChatInTx(
         return false;
       }
       if (!conversation) return true;
+      if (row.passive_cc && !inflight && !observed && routes.some(r => !r.passive_cc)) return false;
       if (boundWorker) return true;
       if (row.ref_id !== conversation.issueId || (row.ref_id === null && !row.main_chat)) return false;
       return !conversation.onlyInflight || inflight;
@@ -140,6 +144,8 @@ export function cancelPendingChatInTx(
         )
       : undefined;
   if (seqs.length) {
+    db.prepare(`DELETE FROM issue_reply_inputs WHERE delivery_seq IN (SELECT value FROM json_each(?))`)
+      .run(JSON.stringify(seqs));
     const restorable = keepHistory ? seqs.filter((seq) => !keepHistory.has(seq)) : seqs;
     restoreAnsweredOwnerRequestsForCancelledInboxInTx(ctx, restorable, now);
   }

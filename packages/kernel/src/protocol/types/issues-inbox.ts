@@ -53,6 +53,7 @@ export interface IssueCreateInput {
   status?: string;
   priority?: number;
   assigneeId?: string | null;
+  leadActorId?: string | null;
   parentId?: string | null;
   createdBy?: string | null;
   participants?: string[];
@@ -90,6 +91,11 @@ export interface IssueUpdateInput {
   updatedBy?: string | null;
   exposeToOwner?: boolean;
   meta?: Record<string, unknown>;
+}
+
+export interface IssueMergeInput {
+  sourceIds: string[];
+  targetId: string;
 }
 
 export interface IssueOwnerStateInput {
@@ -203,6 +209,7 @@ export interface WaitRegisterInput {
 export type IssueInboxWaitKernelRequest =
   | { id: string; op: 'issue.create'; issue: IssueCreateInput; addBlockers?: string[] }
   | { id: string; op: 'issue.update'; issue: IssueUpdateInput; addBlockers?: string[]; removeBlockers?: string[] }
+  | { id: string; op: 'issue.merge'; merge: IssueMergeInput }
   | {
       id: string;
       op: 'issue.close';

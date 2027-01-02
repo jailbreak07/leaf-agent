@@ -97,13 +97,13 @@ const VALID_POST_READ_URGENCIES = new Set(['interrupt', 'now', 'soon', 'next']);
 const POST_WHEN_EXAMPLES =
   'Valid --when examples: "+45s", "in 30m", "30m", "09:00", "2026-12-14 09:00", "2026-12-14T09:00:00Z", "every 2h".';
 const POST_USAGE =
-  'Usage: ctx post --to <a,b> [--body TEXT | --file <path|->] [--reply-to ID] [--read interrupt|now|soon|next] [--end] [--when EXPR] [--key KEY | --idempotency-key KEY] [--waits SPEC] [--next TEXT] [--kind KIND] [--ref ID] [--json]';
+  'Usage: ctx post --to <a,b> [--body TEXT | --file <path|->] [--reply-to ID] [--read interrupt|now|soon|next] [--assign] [--end] [--when EXPR] [--key KEY | --idempotency-key KEY] [--waits SPEC] [--next TEXT] [--kind KIND] [--ref ID] [--json]';
 const POST_FLAGS = new Set([
   'help', 'json', 'to', 'body', 'm', 'file', 'body-file', 'f',
-  'reply-to', 'replyTo', 'read', 'end', 'when', 'key', 'idempotency-key', 'waits', 'next', 'kind', 'ref',
+  'reply-to', 'replyTo', 'read', 'assign', 'end', 'when', 'key', 'idempotency-key', 'waits', 'next', 'kind', 'ref',
 ]);
 const POST_MESSAGE_ONLY_FLAGS = [
-  'when', 'key', 'idempotency-key', 'read', 'reply-to', 'replyTo', 'kind', 'ref', 'end', 'body', 'm', 'file', 'body-file', 'f',
+  'when', 'key', 'idempotency-key', 'read', 'reply-to', 'replyTo', 'kind', 'ref', 'assign', 'end', 'body', 'm', 'file', 'body-file', 'f',
 ] as const;
 
 export function parsePostWhenTime(expr: string, now?: number): number {
@@ -131,7 +131,7 @@ function formatSkippedWorkerIssueBindingWarning(
 }
 
 export async function cmdPost(argv: string[], ctxEnv: CtxEnv): Promise<number> {
-  const parsed = parseCliArgs(argv, { booleanFlags: ['end'] });
+  const parsed = parseCliArgs(argv, { booleanFlags: ['assign', 'end'] });
   if (getBoolFlag(parsed, 'help')) {
     process.stdout.write(
       `${POST_USAGE}\n${POST_WHEN_EXAMPLES}\nTip: use ${ctxBodyExample().requiredHelp} (--body-file/-f aliases also supported).\n`,
@@ -157,6 +157,7 @@ export async function cmdPost(argv: string[], ctxEnv: CtxEnv): Promise<number> {
     throw new Error(`Invalid --read value: ${JSON.stringify(readUrgency)} (expected interrupt|now|soon|next)`);
   }
   const endTurn = getBoolFlag(parsed, 'end');
+  const assign = getBoolFlag(parsed, 'assign');
   const trimmedWhen = requireOptionalStringFlag(parsed, ['when'], '--when', {
     missingMessage: `Missing or empty --when time expression. ${POST_WHEN_EXAMPLES}`,
   })?.trim();
@@ -175,6 +176,10 @@ export async function cmdPost(argv: string[], ctxEnv: CtxEnv): Promise<number> {
   const kind = requireOptionalStringFlag(parsed, ['kind'], '--kind') ?? 'message';
   const refId = requireOptionalStringFlag(parsed, ['ref'], '--ref') ?? null;
 
+  if (assign && (recipients.length !== 1 || !refId || !/^i\d+$/i.test(refId) ||
+      trimmedWhen || kind !== 'message' || readUrgency === 'next')) {
+    throw new Error('--assign requires an immediate message to one worker with --ref ISSUE');
+  }
   if (recipients.length === 0 && !waitsSpec) throw new Error(POST_USAGE);
   if (nextHintFlag !== undefined && !waitsSpec) {
     throw new Error(
@@ -216,6 +221,7 @@ export async function cmdPost(argv: string[], ctxEnv: CtxEnv): Promise<number> {
       : '';
 
   const payload: Record<string, unknown> = { body };
+  if (assign) payload.assign = true;
   if (replyTo) payload.replyTo = replyTo;
   if (endTurn) payload.end = true;
   const envTurnId = ctxEnv.rawEnv.LEAF_TURN_ID?.trim();

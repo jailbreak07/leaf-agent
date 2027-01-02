@@ -93,17 +93,26 @@ function deferredOwnerThreads(
   for (const wait of pendingWaits) {
     if (wait.actorId !== actorId || wait.waitKind === 'owner') continue;
     if (wait.waitKind === 'until' && !(wait.untilAt && wait.untilAt > now)) continue;
-    defer(wait.waitKind === 'agent' && wait.targetId
-      ? store.actors.get(wait.targetId)?.issueId ?? null : wait.targetId ?? null);
+    if (wait.waitKind === 'agent' && wait.targetId) {
+      const attached = store.db.prepare('SELECT issue_id FROM actor_issues WHERE actor_id=?').all(wait.targetId);
+      for (const binding of attached) defer(String(binding.issue_id));
+      if (!attached.length) defer(store.actors.get(wait.targetId)?.issueId);
+    } else defer(wait.targetId);
   }
   const work = store.db.prepare(`
-    SELECT CASE WHEN w.wait_kind = 'issue' THEN w.target_id ELSE a.issue_id END AS issue_id
+    SELECT CASE WHEN w.wait_kind = 'issue' THEN w.target_id ELSE COALESCE(b.issue_id,a.issue_id) END AS issue_id
     FROM actor_waits w LEFT JOIN actors a ON w.wait_kind = 'agent' AND a.id = w.target_id
+    LEFT JOIN actor_issues b ON b.actor_id=a.id
     WHERE w.actor_id = ? AND w.status = 'waiting' AND w.wait_kind != 'owner'
       AND (w.until_at IS NULL OR w.until_at > ?)
     UNION ALL
-    SELECT issue_id FROM actors WHERE parent_id IN (?, ?) AND kind = 'worker'
-      AND status IN ('running', 'waiting') AND id != ?
+    SELECT COALESCE(i.ref_id,b.issue_id,a.issue_id) FROM actors a
+    LEFT JOIN turn_attempt_inbox c ON c.actor_id=a.id AND c.status='running'
+    LEFT JOIN inbox i ON i.seq=c.inbox_seq
+    LEFT JOIN actor_issues b ON b.actor_id=a.id AND i.ref_id IS NULL
+    WHERE a.parent_id IN (?, ?) AND a.kind = 'worker'
+      AND a.status IN ('running', 'waiting') AND a.id != ?
+      AND (i.seq IS NULL OR (i.read_urgency!='next' AND COALESCE(json_extract(i.payload,'$.cc'),0)=0))
     UNION ALL
     SELECT i.ref_id AS issue_id
     FROM inbox i JOIN actors a ON a.id = i.target_actor_id
@@ -163,6 +172,28 @@ export function ownerReplyProgress(params: {
   for (const row of store.inbox.getBySeqs(actor.id, [...extra], { includeDrained: true })) {
     // A retry may only carry already consumed inputs, never another live claim.
     if (row.drainedAt !== null || sampledAfter.has(row.seq)) rows.set(row.seq, row);
+  }
+  // Handoff notices keep the original author's immutable inbox address. Track
+  // their new delivery seq locally so a retry cannot revive the former claim.
+  if (rows.size) {
+    const seqs = JSON.stringify([...rows.keys()]);
+    const transferred = store.db.prepare(`SELECT input_seq,delivery_seq,issue_id,answered_seq FROM issue_reply_inputs
+      WHERE input_seq IN (SELECT value FROM json_each(?)) OR delivery_seq IN (SELECT value FROM json_each(?))`)
+      .all(seqs, seqs);
+    for (const item of transferred) {
+      const original = Number(item.input_seq);
+      const delivery = Number(item.delivery_seq);
+      if (original === delivery) continue;
+      if (rows.has(original)) {
+        rows.delete(original);
+        answered.add(original);
+      }
+      const notice = rows.get(delivery);
+      if (notice?.senderId === 'system' && notice.payload.issueHandoff && notice.refId === item.issue_id &&
+          !notice.payload.cancelled && item.answered_seq === null) {
+        rows.set(delivery, { ...notice, kind: 'issue_say', senderId: 'user' });
+      }
+    }
   }
   const ordered = [...rows.values()].sort((a, b) => a.seq - b.seq);
   const threads = groupOwnerThreads(ordered);

@@ -6,7 +6,7 @@
 // - Persisted harness assistant `meta` payload assembly (keeps harness-turn-runner.ts < 765 LOC)
 
 import { estimateTokens } from '../../platform/src/token-estimate.ts';
-import { groupOwnerThreads, resolveTurnIssueId } from './boundary-client.ts';
+import { groupOwnerThreads, resolveTurnIssueId, turnIssueIds } from './boundary-client.ts';
 import { isTurnAlreadyActiveFailure } from './harness-child-env.ts';
 import type {
   ActorRuntimeMode,
@@ -351,22 +351,16 @@ export function resolveEffectiveTurnIssueId(opts: {
   actor?: Pick<ActorRecord, 'issueId'> | null;
   peekedInbox: readonly InboxRecord[];
 }): string | null {
-  const fromLive = normalizeIssueId(opts.liveIssueId);
-  if (fromLive) return fromLive;
-
   // A correction describes the previous reply, never the scope of this turn.
   const inputs = opts.peekedInbox.filter(item => item.kind !== DELIVERY_HINT_INBOX_KIND);
   const fromStrictInbox = resolveTurnIssueId(inputs);
   if (fromStrictInbox) return fromStrictInbox;
 
-  const fromActor = normalizeIssueId(opts.actor?.issueId);
-  if (fromActor) return fromActor;
-
   // A main-chat input or mixed Owner threads cannot inherit a worker report's issue.
   const threads = groupOwnerThreads(inputs);
   if (threads.size) return threads.size === 1 ? [...threads.keys()][0]! : null;
 
-  const issueCandidates = new Set<string>();
+  const issueCandidates = turnIssueIds(inputs);
   for (const item of inputs) {
     if (item.payload?.cc === true) continue;
     const direct =
@@ -375,7 +369,8 @@ export function resolveEffectiveTurnIssueId(opts: {
       normalizeIssueId(item.refId);
     if (direct) issueCandidates.add(direct);
   }
-  return issueCandidates.size === 1 ? [...issueCandidates][0]! : null;
+  if (issueCandidates.size) return issueCandidates.size === 1 ? [...issueCandidates][0]! : null;
+  return normalizeIssueId(opts.liveIssueId) ?? normalizeIssueId(opts.actor?.issueId);
 }
 
 const HTTP_5XX_RE =

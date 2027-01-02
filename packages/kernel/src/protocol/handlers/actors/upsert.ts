@@ -216,8 +216,8 @@ export function execActorUpsert(
   }
   const issueRole = actor.issueRole ?? 'helper';
   if (!['helper', 'lead', 'candidate', 'ephemeral'].includes(issueRole) ||
-      (issueRole !== 'helper' && (effectiveKind !== 'worker' || !issueId || combinedBoundIssueIds.length !== 1))) {
-    throw actorCodedError('An issue session requires one bound worker issue', 'INVALID_ARGUMENT');
+      (issueRole !== 'helper' && (effectiveKind !== 'worker' || combinedBoundIssueIds.length === 0))) {
+    throw actorCodedError('An issue session requires at least one bound worker issue', 'INVALID_ARGUMENT');
   }
 
   ctx.stmts.stmtUpsertActor.run(
@@ -237,9 +237,11 @@ export function execActorUpsert(
   } else if (actor.issueId !== undefined && issueId !== null) {
     newlyBoundIssueIds = bindActorIssuesInTx(ctx.db.raw, actorId, [issueId], now, 'add');
   }
-  if (issueRole !== 'helper' && issueId) {
-    rememberSessionBinding(ctx, issueId, actorId, issueRole, now);
-    if (issueRole === 'lead') changeIssueLead(ctx, issueId, actorId, now, 'delegate');
+  if (issueRole !== 'helper') {
+    for (const boundIssueId of combinedBoundIssueIds) {
+      rememberSessionBinding(ctx, boundIssueId, actorId, issueRole, now);
+      if (issueRole === 'lead') changeIssueLead(ctx, boundIssueId, actorId, now, 'delegate', tx);
+    }
   }
 
   const row = ctx.stmts.stmtSelectActorSpent.get(actorId) as { spent_cents: number };

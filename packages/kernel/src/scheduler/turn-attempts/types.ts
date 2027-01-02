@@ -141,6 +141,7 @@ export interface ClaimTurnAttemptInput {
 // A history deletion removes both inbox and delivery rows. Keep just the
 // routing fields for scoped Stop for the lifetime of the local lease.
 export const STOP_ROUTING_COLUMNS = `seq, ref_id, created_at,
+  (json_valid(payload) AND COALESCE(json_extract(payload,'$.cc'),0) IN (1,'1')) AS passive_cc,
   CASE
     WHEN substr(dedup_key, 1, 5) = 'cmid:' AND length(dedup_key) > 8 AND substr(dedup_key, -3) = ':cc'
       THEN substr(dedup_key, 6, length(dedup_key) - 8)
@@ -169,6 +170,7 @@ export type ClaimedInputRoute = {
   mutation_id: string | null;
   main_chat: number;
   chat_bound?: number;
+  passive_cc?: number;
 };
 
 export interface ClaimTurnAttemptResult {

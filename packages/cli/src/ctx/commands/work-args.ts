@@ -152,7 +152,7 @@ const DELEGATE_INLINE_GOAL_FLAGS = ['m', 'body', 'goal'] as const;
 const DELEGATE_FILE_GOAL_FLAGS = ['file', 'body-file', 'f'] as const;
 
 export const DELEGATE_HELP_USAGE =
-  'Usage: ctx delegate <cli|api|auto> ("goal" | --file <path|-> | -m TEXT) --issue Ixxxx[,Iyyyy,...] [--lead|--candidate|--ephemeral] [--return-read now|soon|next] [--model MODEL] [--role ROLE] [--sandbox-mode MODE] [--name NAME] [--node NODE_ID] [--cap CAPABILITY] [--work-dir DIR] [--worktree | --worktree-glob GLOB] [--base-ref OID] [--effort LEVEL] [--subagents] [--timeout DUR] [--budget CENTS] [--json]';
+  'Usage: ctx delegate <cli|api|auto> ("goal" | --file <path|-> | -m TEXT) --issue Ixxxx[,Iyyyy,...] [--assign|--lead|--candidate|--ephemeral] [--return-read now|soon|next] [--model MODEL] [--role ROLE] [--sandbox-mode MODE] [--name NAME] [--node NODE_ID] [--cap CAPABILITY] [--work-dir DIR] [--worktree | --worktree-glob GLOB] [--base-ref OID] [--effort LEVEL] [--subagents] [--timeout DUR] [--budget CENTS] [--json]';
 
 function formatExtraPositionalError(extra: string): string {
   return `Unexpected extra positional argument ${JSON.stringify(extra)}. Quote <goal> as a single string; to scope worktree paths, use --worktree-glob <GLOB>.`;

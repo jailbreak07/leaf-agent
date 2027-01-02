@@ -74,7 +74,7 @@ export function applyWorkerDelivery(
   if (inspected.eligibleIssueIds.length === 0 && inspected.skipped.length === 0) return undefined;
 
   const existingBound = new Set(selectActorBoundIssueIds(ctx.db.raw, targetActorId, worker.issue_id));
-  if (worker.status !== 'idle' && worker.status !== 'running') {
+  if (worker.status !== 'idle' && worker.status !== 'running' && worker.status !== 'waiting') {
     const boundIssueIds: string[] = [];
     const skipped: SkippedWorkerIssueBinding[] = [];
     for (const id of inspected.eligibleIssueIds) {

@@ -130,7 +130,7 @@ export function syncIssueDeliverablesDetailedInTx(
     .prepare(
       `SELECT rowid, file_n, file_path, human_exposed_at, removed_from_source, at, content_mtime, content_hash${hasVersionHash ? ', version_hash' : ''}
        FROM deliverables
-       WHERE source_kind = 'issue' AND source_id = ? AND message_id NOT LIKE 'inbox:%'
+       WHERE source_kind = 'issue' AND source_id = ? AND message_id NOT LIKE 'inbox:%' AND message_id NOT LIKE 'merge:%'
        ORDER BY file_n ASC, rowid ASC`,
     )
     .all(issue.id) as unknown as ExistingDeliverableRow[];

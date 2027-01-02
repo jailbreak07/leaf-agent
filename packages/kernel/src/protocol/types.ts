@@ -21,6 +21,7 @@ export type {
   InboxPostInput,
   IssueCloseInput,
   IssueCreateInput,
+  IssueMergeInput,
   IssueMutationInput,
   IssueOwnerStateInput,
   IssueOwnerStateResult,

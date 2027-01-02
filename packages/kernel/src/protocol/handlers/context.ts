@@ -444,6 +444,13 @@ export function execCompactCommit(
   const noteIds: string[] = [];
   const insertedCompactTraceIds = new Set<string>();
 
+  // Do not carry a mixed compact into a single-issue handoff. Persist the
+  // immutable scope while the claim still exists, before attempt retention.
+  const compactIssues = verifiedCompactTurnId ? ctx.db.raw.prepare(`SELECT DISTINCT i.ref_id
+    FROM turn_attempts t JOIN turn_attempt_inbox c ON c.attempt_id=t.attempt_id AND c.actor_id=t.actor_id
+    JOIN inbox i ON i.seq=c.inbox_seq WHERE t.actor_id=? AND t.turn_id=? AND t.lease_epoch=?
+      AND COALESCE(json_extract(i.payload,'$.cc'),0)=0`)
+    .all(compact.actorId, verifiedCompactTurnId, verifiedCompactLeaseEpoch) : [];
   const resolvedCompactCaller = resolveCallerIdentity(ctx.db.raw, caller);
   const compactGovernanceActorId = resolvedCompactCaller?.isRoot
     ? resolvedCompactCaller.callerActorId
@@ -488,6 +495,7 @@ export function execCompactCommit(
       sources: item.sources ?? [],
       content: redactedContent,
       compact: isLast,
+      ...(isLast && compactIssues.length === 1 && compactIssues[0]?.ref_id ? { issueId: compactIssues[0].ref_id } : {}),
       // Earlier notes stay inactive. Record their exact order separately from provenance (sources).
       ...(isLast ? { keptIds, compactWatermarkPos: watermarkPos, compactSiblingIds: noteIds } : {}),
       ...(isLast && verifiedCompactTurnId !== null && verifiedCompactLeaseEpoch !== null

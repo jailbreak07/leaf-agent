@@ -1,3 +1,4 @@
+import { BoundaryClient } from '../../runner/src/index.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -38,6 +39,106 @@ describe('issue sessions', () => {
     });
   });
   afterEach(async () => stack.cleanup());
+
+  it('moves every unanswered original exactly once without leaking other compact summaries', async () => {
+    const db = stack.db.raw;
+    await post('lead', { actorId: 'a' });
+    db.exec(`INSERT INTO messages_meta(id,actor_id,role,kind,summary,created_at,meta) VALUES
+      ('one','a','system','compact','First issue',1,'{"issueId":"I1"}'),
+      ('two','a','system','compact','Unrelated issue',2,'{"issueId":"I2"}')`);
+    const answered = await post('say', { text: 'Already completed' });
+    await stack.gateway.bridge.postInbox({
+      targetActorId: 'user', senderId: 'a', kind: 'issue_say', refId: 'I1', payload: { text: 'Finished' },
+    });
+    const pending = [];
+    for (let i = 0; i < 7; i++) {
+      pending.push((await post('say', { text: 'Question ' + i })).body.input.seq);
+    }
+    db.prepare('UPDATE inbox SET drained_at=created_at WHERE seq=?').run(pending[0]);
+    const handoff = (target: string) => {
+      const row = db.prepare(`SELECT read_urgency,payload FROM inbox WHERE target_actor_id=? AND sender_id='system'
+        AND drained_at IS NULL AND json_extract(payload,'$.issueHandoff') IS NOT NULL ORDER BY seq DESC`).get(target)!;
+      assert.equal(row.read_urgency, 'now');
+      return JSON.parse(String(row.payload));
+    };
+    assert.equal((await post('lead', { actorId: 'b' })).status, 200);
+    const msg = handoff('b');
+    assert.deepEqual(msg.issueHandoff.refs, pending.map(n => `![[inbox:a:${n}]]`));
+    assert.equal(msg.issueHandoff.compact.summary, 'First issue');
+    assert.equal(db.prepare('SELECT target_actor_id FROM inbox WHERE seq=?').get(answered.body.input.seq)?.target_actor_id, 'a');
+    assert.equal(db.prepare(`SELECT count(*) n FROM inbox WHERE target_actor_id='a' AND drained_at IS NULL
+      AND seq IN (SELECT value FROM json_each(?))`).get(JSON.stringify(pending))?.n, 0);
+    assert.equal((await post('lead', { actorId: null })).status, 200);
+    assert.deepEqual(handoff('boss').issueHandoff.refs, msg.issueHandoff.refs);
+    assert.equal(db.prepare("SELECT count(*) n FROM inbox WHERE target_actor_id='b' AND read_urgency='now' AND drained_at IS NULL").get()?.n, 0);
+  });
+
+  it('merges in one transaction and redirects old console and IM replies while retaining receipts', async t => {
+    const client = new BoundaryClient(stack.socketPath);
+    await client.connect();
+    t.after(() => client.close());
+    const db = stack.db.raw;
+    await post('lead', { actorId: 'a' });
+    await client.createIssue({ id: 'I2', title: 'Destination', assigneeId: 'boss', status: 'doing', leadActorId: 'b' });
+    const original = { text: 'Original', clientMutationId: 'before' };
+    const first = await post('say', original);
+    await client.postInbox({ targetActorId: 'user', senderId: 'boss', refId: 'I1', kind: 'issue_say',
+      needsReply: true, payload: { text: 'Decision' } });
+    db.exec(`UPDATE actors SET workspace_json='{"branch":"feature/topic"}' WHERE id='a';
+      CREATE TRIGGER reject_merge BEFORE INSERT ON inbox WHEN json_extract(NEW.payload,'$.issueHandoff.kind')='merge'
+      BEGIN SELECT RAISE(ABORT,'rejected'); END`);
+    const merge = () => client.request({ op: 'issue.merge', merge: { sourceIds: ['I1'], targetId: 'I2' } });
+    await assert.rejects(merge(), /rejected/);
+    assert.equal(db.prepare("SELECT lead_actor_id FROM issues WHERE id='I1' AND status='doing'").get()?.lead_actor_id, 'a');
+    assert.equal(db.prepare('SELECT count(*) n FROM owner_requests WHERE resolved_at IS NULL').get()?.n, 1);
+    assert.equal(db.prepare("SELECT count(*) n FROM deliverables WHERE source_id='I2'").get()?.n, 0);
+    db.exec('DROP TRIGGER reject_merge');
+    await merge();
+    assert.equal(db.prepare('SELECT count(*) n FROM owner_requests WHERE resolved_at IS NULL').get()?.n, 0);
+    assert.ok(db.prepare("SELECT 1 FROM deliverables WHERE source_id='I2' AND file_path=?").get(draft));
+    const payload = JSON.parse(String(db.prepare("SELECT payload FROM inbox WHERE target_actor_id='b' AND ref_id='I2' ORDER BY seq DESC").get()?.payload));
+    assert.match(payload.text, /feature\/topic/);
+    const expanded = expandEmbeds(payload.text, createStoreEmbedResolver({ db }, {
+      viewerActorId: 'b', source: { senderId: 'system', kind: 'message', refId: 'I2', payload },
+    }));
+    assert.match(expanded.text, /Original/);
+    assert.equal((await post('say', original)).body.input.seq, first.body.input.seq);
+    const reply = await post('say', { text: 'More', clientMutationId: 'after' });
+    assert.equal(reply.body.input.targetActorId, 'b');
+    assert.equal(reply.body.input.issueId, 'I2');
+    const im = await client.postInbox({ targetActorId: 'boss', senderId: 'im:feishu:owner', refId: 'I1',
+      kind: 'issue_say', payload: { issueId: 'I1', text: 'Continue' } });
+    assert.ok(db.prepare(`SELECT 1 FROM inbox WHERE seq=? AND ref_id='I2' AND target_actor_id='b'
+      AND json_extract(payload,'$.issueId')='I2'`).get(im.inboxSeq));
+    assert.equal(db.prepare("SELECT status FROM issues WHERE id='I1'").get()?.status, 'done');
+  });
+
+  it('stops the secondary issue only when claimed and preserves the other issue of a mixed turn', async t => {
+    const client = new BoundaryClient(stack.socketPath);
+    await client.connect();
+    t.after(() => client.close());
+    const db = stack.db.raw;
+    await post('lead', { actorId: 'a' });
+    await client.createIssue({ id: 'I2', title: 'Secondary', assigneeId: 'boss', status: 'doing', leadActorId: 'a' });
+    db.exec("UPDATE actors SET issue_id='I1' WHERE id='a'");
+    const say = (refId: string) => client.postInbox({ senderId: 'user', targetActorId: 'boss', kind: 'issue_say',
+      refId, readUrgency: 'now', payload: { text: 'Work' } });
+    const stop = async (issueId: string) => (await postJson(`${stack.baseUrl}/api/agents/boss/stop`,
+      { workersOnly: true, issueId }, headers)).body.stoppedActors;
+    const second = await say('I2');
+    const secondary = await client.acquireTurn('a', 'secondary', { inboxSeqs: [second.inboxSeq] });
+    assert.ok(secondary.ok);
+    assert.deepEqual(await stop('I1'), []);
+    assert.deepEqual(await stop('I2'), ['a']);
+    if (secondary.ok) await client.releaseTurn('a', 'secondary', secondary.leaseEpoch);
+    const one = await say('I1');
+    const two = await say('I2');
+    assert.ok((await client.acquireTurn('a', 'mixed', { inboxSeqs: [one.inboxSeq, two.inboxSeq] })).ok);
+    assert.deepEqual(await stop('I2'), ['a']);
+    assert.equal(db.prepare('SELECT drained_at FROM inbox WHERE seq=?').get(one.inboxSeq)?.drained_at, null);
+    assert.ok(db.prepare('SELECT drained_at FROM inbox WHERE seq=?').get(two.inboxSeq)?.drained_at);
+    assert.notEqual(db.prepare("SELECT status FROM actors WHERE id='a'").get()?.status, 'killed');
+  });
 
   it('expands only the current issue’s original Owner quotes on promotion, handoff and follow-up', async () => {
     const db = stack.db.raw;

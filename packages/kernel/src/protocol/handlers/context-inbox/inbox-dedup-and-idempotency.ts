@@ -57,6 +57,8 @@ export interface IdempotentInboxDedupHit {
   inboxSeq: number;
   syncSeq: number;
   targetActorId: string;
+  /** Canonical issue after a source issue was merged while a retry was in flight. */
+  issueId?: string | null;
   deduplicated: true;
 }
 
@@ -77,6 +79,9 @@ export function checkIdempotentInboxDedupInTx(
     resolvedReplyTo: string | null;
     requestedReadUrgency: string;
     bindings: readonly unknown[];
+    /** Original issue reference used for lookup when the caller retries an old merged address. */
+    dedupRefId?: string | null;
+    redirectedIssueRef?: boolean;
   },
 ): IdempotentInboxDedupHit | null {
   const {
@@ -94,6 +99,8 @@ export function checkIdempotentInboxDedupInTx(
     resolvedReplyTo,
     requestedReadUrgency,
     bindings,
+    dedupRefId,
+    redirectedIssueRef = false,
   } = params;
 
   // Owner reply identity follows the issue, never its current executor. A silent
@@ -116,12 +123,12 @@ export function checkIdempotentInboxDedupInTx(
       return ctx.db.raw.prepare(`SELECT seq, target_actor_id FROM inbox
         WHERE ref_id=? AND sender_id=? AND kind='issue_say' AND dedup_key=?
           AND (COALESCE(json_extract(payload, '$.cc'), 0) IN (1,'1'))=?
-        ORDER BY seq LIMIT 1`).get(normalizedRefId, sender, effectiveDedupKey, Number(isCcMessage)) as
+        ORDER BY seq LIMIT 1`).get(dedupRefId ?? normalizedRefId, sender, effectiveDedupKey, Number(isCcMessage)) as
         { seq: number; target_actor_id: string } | undefined;
     }
     return (isIssueSay && isFromOwner && resolvedClientMutationId
       ? ctx.stmts.stmtSelectIssueReplyByMutation.get(
-          normalizedRefId,
+          dedupRefId ?? normalizedRefId,
           sender,
           resolvedClientMutationId,
           Number(isCcMessage),
@@ -181,7 +188,9 @@ export function checkIdempotentInboxDedupInTx(
           `Idempotency key "${resolvedClientMutationId}" already used for inbox kind "${firstPrior.kind}", cannot reuse for "${msg.kind}"`,
         );
       }
-      if ((firstPrior.ref_id ?? null) !== (normalizedRefId ?? null)) {
+      const sameRedirectedIssue = redirectedIssueRef && dedupRefId !== null &&
+        (firstPrior.ref_id ?? null) === (dedupRefId ?? null);
+      if (!sameRedirectedIssue && (firstPrior.ref_id ?? null) !== (normalizedRefId ?? null)) {
         throw makeInboxConflict(
           `Idempotency key "${resolvedClientMutationId}" already used on ref "${firstPrior.ref_id ?? 'none'}", cannot reuse on "${normalizedRefId ?? 'none'}"`,
         );
@@ -348,6 +357,7 @@ export function checkIdempotentInboxDedupInTx(
       inboxSeq: existing.seq,
       syncSeq: syncRow?.seq ?? 0,
       targetActorId: existing.target_actor_id,
+      ...(normalizedRefId ? { issueId: normalizedRefId } : {}),
       deduplicated: true,
     };
   }

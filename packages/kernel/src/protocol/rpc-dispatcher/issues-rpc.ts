@@ -1,3 +1,4 @@
+import { execIssueMerge } from '../handlers/issue-merge.ts';
 import { makeInvalidParams } from '../handlers/handler-context.ts';
 import { execIssueOwnerState } from '../handlers/issue-owner-state.ts';
 import { execIssueRequestList, execIssueRequestResolve } from '../handlers/issue-requests.ts';
@@ -191,6 +192,11 @@ export function dispatchIssuesRpc(
 
     case 'issue.update':
       return handleIssueUpdate(deps, req);
+
+    case 'issue.merge': {
+      const caller = extractCallerIdentity(req);
+      return deps.queue.enqueue((_db, tx) => execIssueMerge(deps.ctx, req.merge, Date.now(), tx, caller));
+    }
 
     case 'issue.close':
       return handleIssueClose(deps, req);

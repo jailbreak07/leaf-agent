@@ -42,7 +42,7 @@ import {
 
 const CREATE_FLAGS = new Set([
   'help', 'json', 'title', 't', 'body', 'body-file', 'file', 'f', 'm', 'description', 'd',
-  'status', 'state', 's', 'priority', 'p', 'assignee', 'owner', 'parent',
+  'status', 'state', 's', 'priority', 'p', 'assignee', 'owner', 'lead', 'assign', 'parent',
   'blocked-by', 'participants', 'cc', 'defer-until', 'defer', 'id', 'num',
   'work-dir', 'cwd',
   'signal', 'quiet', 'notify', 'needs-decision', 'needs-reply',
@@ -85,6 +85,7 @@ const ISSUE_HELP = `Usage: ctx issue <subcommand> [options]  (run \`ctx issue <s
   list    [--status active|closed|all|todo|doing|done|cancelled] [--assignee ID] [--grep Q]
   show    <id> [--comments N] [--full]           (aliases: get, ctx issue I12)
   set     <id> [--title TEXT] [--body TEXT | --file <path|->] [--replace-body] [--status S] [--assignee ID] [--priority 0-3] [--add-blocker ID] [--remove-blocker ID]
+  merge   <src...> --into <dst> [--json]
   say     <id> [<text> | --file <path|->] [--to ID|user] [--cc ID1,ID2] [--handoff ID|none] [--reply-to REF] [--resolve Q1|seq,...] [--needs-reply] [--idempotency-key KEY]
   resolve <id> <Q1|seq,...> [--reason obsolete|answered] [--source SEQ]
   close   <id> [id...] [--summary TEXT | --result TEXT | --file <path|->] [--cancel | --reason completed|not_planned] [--idempotency-key KEY]
@@ -125,6 +126,8 @@ export async function cmdIssue(argv: string[], ctxEnv: CtxEnv): Promise<number> 
     case 'update':
     case 'edit':
       return issueSet(rest, ctxEnv);
+    case 'merge':
+      return issueMerge(rest, ctxEnv);
     case 'say':
     case 'comment':
     case 'reply':
@@ -137,9 +140,31 @@ export async function cmdIssue(argv: string[], ctxEnv: CtxEnv): Promise<number> 
       return issueReopen(rest, ctxEnv);
     default:
       throw new Error(
-        `Unknown issue subcommand "${sub}". Valid: create|list|show|set|say|resolve|close|reopen. Example: ctx issue list --status active`,
+        `Unknown issue subcommand "${sub}". Valid: create|list|show|set|merge|say|resolve|close|reopen. Example: ctx issue list --status active`,
       );
   }
+}
+
+async function issueMerge(argv: string[], ctxEnv: CtxEnv): Promise<number> {
+  const parsed = parseCliArgs(argv, { booleanFlags: ['json'] });
+  if (getBoolFlag(parsed, 'help')) {
+    process.stdout.write('Usage: ctx issue merge <src...> --into <dst> [--json]\n');
+    return 0;
+  }
+  assertAllowedIssueFlags(parsed, new Set(['into', 'json', 'help']), 'merge', 'ctx issue merge I1 --into I2');
+  const into = requireOptionalStringFlag(parsed, ['into'], '--into');
+  if (!into) throw new Error('Missing --into target for "ctx issue merge". Usage: ctx issue merge I1 I2 --into I3');
+  const sourceIds = parsed.positionals.map(normalizeIssueId);
+  if (sourceIds.length === 0) throw new Error('Provide at least one source issue. Usage: ctx issue merge I1 --into I2');
+  await assertRegisteredCallerActor(ctxEnv);
+  const result = await withKernelClient(ctxEnv, client => client.request<{
+    targetId: string; mergedIds: string[]; seq: number | null;
+  }>({
+    op: 'issue.merge',
+    merge: { sourceIds, targetId: normalizeIssueId(into) },
+  }));
+  writeOutput(result, getBoolFlag(parsed, 'json'), `${result.mergedIds.join(',')} -> ${result.targetId}`);
+  return 0;
 }
 
 async function issueCreate(argv: string[], ctxEnv: CtxEnv): Promise<number> {
@@ -149,7 +174,7 @@ async function issueCreate(argv: string[], ctxEnv: CtxEnv): Promise<number> {
   });
   if (getBoolFlag(parsed, 'help')) {
     process.stdout.write(
-      `Usage: ctx issue create --title TEXT [--body TEXT | --file <path|->] [--status todo|doing|done|cancelled] [--priority 0-3|p0-p3] [--assignee ID|none] [--participants ID1,ID2] [--defer-until DUR|DATE|forever] [--parent ID] [--blocked-by ID1,ID2] [--json]\n  (internal in agent turns, Owner-visible from unbound host CLI; to ask Owner, create first then run \`ctx issue say <id> --to user --needs-reply --file -\`)\n  (use ${ctxBodyExample().help}; --body-file/-f aliases supported)\n`,
+      `Usage: ctx issue create --title TEXT [--body TEXT | --file <path|->] [--status todo|doing|done|cancelled] [--priority 0-3|p0-p3] [--assignee ID|none] [--assign ACTOR|root|none] [--participants ID1,ID2] [--defer-until DUR|DATE|forever] [--parent ID] [--blocked-by ID1,ID2] [--json]\n  (internal in agent turns, Owner-visible from unbound host CLI; to ask Owner, create first then run \`ctx issue say <id> --to user --needs-reply --file -\`)\n  (use ${ctxBodyExample().help}; --body-file/-f aliases supported)\n`,
     );
     return 0;
   }
@@ -179,6 +204,7 @@ async function issueCreate(argv: string[], ctxEnv: CtxEnv): Promise<number> {
   const statusRaw = requireOptionalStringFlag(parsed, ['status', 'state', 's'], '--status');
   const status = statusRaw !== undefined ? parseStatusForWrite(statusRaw) : undefined;
   const priority = parsePriorityFlag(parsed) ?? 2;
+  const lead = requireOptionalStringFlag(parsed, ['assign', 'lead'], '--assign');
   const assigneeFlag = requireOptionalStringFlag(parsed, ['assignee', 'owner'], '--assignee');
   const assigneeId = assigneeFlag !== undefined ? (assigneeFlag === 'none' ? null : assigneeFlag) : undefined;
   const parentId = requireOptionalStringFlag(parsed, ['parent'], '--parent') ?? null;
@@ -210,6 +236,7 @@ async function issueCreate(argv: string[], ctxEnv: CtxEnv): Promise<number> {
         body,
         ...(status !== undefined ? { status } : {}),
         priority,
+        ...(lead !== undefined ? { leadActorId: lead === 'none' || lead === 'root' ? null : lead } : {}),
         ...(assigneeId !== undefined ? { assigneeId } : {}),
         parentId,
         createdBy: ctxEnv.actorId,

@@ -950,12 +950,28 @@ export function groupOwnerThreads<T extends TurnMainInputInboxCandidate>(items: 
  * - Prefers waking items (`readUrgency !== 'next'`) over passive piggybacked items.
  * - Returns `Ixxxx` iff every candidate item resolves to the exact same issue ID; otherwise `null` (main chat).
  */
+export function turnIssueIds(peekedInbox: readonly TurnIssueInboxCandidate[]): Set<string> {
+  const ids = new Set<string>();
+  for (const item of peekedInbox) {
+    if (item.payload?.cc === true) continue;
+    const id = extractInboxItemIssueId(item);
+    if (id) ids.add(id);
+    if (Array.isArray(item.payload?.issueIds)) {
+      for (const value of item.payload.issueIds) {
+        if (typeof value === 'string' && ISSUE_ID_RE.test(value.trim())) ids.add(value.trim().toUpperCase());
+      }
+    }
+  }
+  return ids;
+}
+
 export function resolveTurnIssueId(peekedInbox: readonly TurnIssueInboxCandidate[]): string | null {
   const nonCc = peekedInbox.filter((item) => item.payload?.cc !== true);
   if (nonCc.length === 0) return null;
   const waking = nonCc.filter((item) => item.readUrgency !== 'next');
   const candidates = waking.length > 0 ? waking : nonCc;
 
+  if (turnIssueIds(candidates).size > 1) return null;
   let resolved: string | null = null;
   for (const item of candidates) {
     const issueId = extractInboxItemIssueId(item);
@@ -1001,6 +1017,7 @@ export function resolveLiveTurnIssueId(opts: {
 }): string | null {
   const fromStrictInbox = resolveTurnIssueId(opts.peekedInbox);
   if (fromStrictInbox) return fromStrictInbox;
+  if (turnIssueIds(opts.peekedInbox).size) return null;
   if (
     opts.actor?.kind === 'worker' &&
     typeof opts.actor.issueId === 'string' &&

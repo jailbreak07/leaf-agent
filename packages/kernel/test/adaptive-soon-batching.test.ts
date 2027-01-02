@@ -56,10 +56,10 @@ function wave(t: TestContext, count: number, options: Partial<KernelServerOption
     queue.flushNow();
     return result;
   }
-  const post = (senderId = 'w1', dedupKey?: string, readUrgency: 'soon' | 'now' | 'next' = 'soon', deliverAt?: number) =>
+  const post = (senderId = 'w1', dedupKey?: string, readUrgency: 'soon' | 'now' | 'next' = 'soon', deliverAt?: number, cc = false) =>
     write((_db, tx) => execInboxPost(ctx, {
       targetActorId: 'agent1', senderId, kind: 'message', readUrgency, dedupKey, deliverAt,
-      payload: { text: 'report' },
+      payload: { text: 'report', ...(cc ? { cc: true } : {}) },
     }, Date.now(), tx).inboxSeq);
   const take = (...seqs: number[]) => write((_db, tx) =>
     execInboxDrain(ctx, seqs, Date.now(), { ownerActorId: 'agent1', tx }));
@@ -122,6 +122,18 @@ it('shrinks the first three extreme durations and bounds mature plans', () => {
   assert.equal((slow.delay / minute).toFixed(2), '17.93');
   assert.deepEqual(planSoonBatch(Array(32).fill(1), [], 1), { threshold: 2, delay: 2 * minute });
   assert.deepEqual(planSoonBatch(Array(32).fill(100 * minute), [30], 1), { threshold: 16, delay: 25 * minute });
+});
+
+it('does not early-drain passive copies or count repeated reports by one sender twice', async t => {
+  const w = wave(t, 1);
+  w.raw.prepare('INSERT INTO soon_load(actor_id, durations, concurrency) VALUES (?, ?, ?)').run(
+    'agent1', JSON.stringify(Array(32).fill(1)), '[5]',
+  );
+  await w.post('w1', undefined, 'soon', undefined, true);
+  await w.post('w1');
+  await w.post('w1');
+  assert.deepEqual(w.marked(), []);
+  assert.ok(w.batch());
 });
 
 it('never lets sparse arrivals extend a live deadline or wait for the old cutoff', async t => {

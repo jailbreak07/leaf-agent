@@ -1,4 +1,7 @@
-import { activeLeadIssues, ownerInboxSqlPredicate, RESUMABLE_ISSUE_SESSION_SQL } from '../../../../store/src/index.ts';
+import type { GroupCommitTx } from '../../store/group-commit.ts';
+import { bindActorIssuesInTx } from './delegate-issue-gate.ts';
+import { deliverIssueHandoff } from './issue-handoff.ts';
+import { activeLeadIssues, RESUMABLE_ISSUE_SESSION_SQL } from '../../../../store/src/index.ts';
 import { statSync } from 'node:fs';
 import { reviveIdleWorkerInTx } from '../../store/idle-worker-archive.ts';
 import { indexInboxInTx } from '../../store/search-index-writer.ts';
@@ -9,7 +12,11 @@ export function rememberSessionBinding(
 ): void {
   const db = ctx.db.raw;
   const prior = db.prepare('SELECT role FROM actor_issue_sessions WHERE actor_id=? AND issue_id=?').get(actorId, issueId) as { role?: string } | undefined;
-  if (prior?.role !== 'helper') {
+  // Reusing a worker that already leads or is a candidate on this issue is an
+  // idempotent promotion. Other non-helper roles still require an explicit
+  // issue update so a one-shot session cannot silently become persistent.
+  if (prior?.role !== undefined && prior.role !== 'helper' &&
+      !(role === 'lead' && (prior.role === 'lead' || prior.role === 'candidate'))) {
     throw makeFailedPrecondition('Change an existing session via issue.update');
   }
   db.prepare(`UPDATE actor_issue_sessions SET role=?,created_at=?,
@@ -75,14 +82,18 @@ export function appendPassiveInbox(
 
 export function changeIssueLead(
   ctx: KernelHandlerContext, issueId: string, requested: string | null, now: number,
-  source: 'delegate' | 'update' | 'fallback' = 'update',
+  source: 'delegate' | 'update' | 'fallback' | 'merge' = 'update', tx?: GroupCommitTx, assignment?: string,
 ): void {
   const db = ctx.db.raw;
   if (requested !== null && (typeof requested !== 'string' || !requested.trim())) throw makeBadRequest('Invalid leadActorId');
-  const actorId = requested?.trim() ?? null;
+  const rootRow = ctx.stmts.stmtSelectRootActor.get() as { id: string } | undefined;
+  const actorId = requested?.trim() && requested.trim() !== 'root' && requested.trim() !== rootRow?.id
+    ? requested.trim()
+    : null;
   const issue = ctx.stmts.stmtSelectIssue.get(issueId) as { lead_actor_id: string | null; lead_epoch: number };
   const prior = issue.lead_actor_id;
   if (actorId === prior) return;
+  if (actorId) bindActorIssuesInTx(db, actorId, [issueId], now, 'add');
   const actor = actorId ? sessionActor(ctx, issueId, actorId, now) : null;
   if (actorId && !actor) throw makeBadRequest('Lead must be a recoverable worker bound to this issue');
   const epoch = issue.lead_epoch + 1;
@@ -90,8 +101,6 @@ export function changeIssueLead(
     actor?.role === 'candidate' ? 'promotion' : prior || issue.lead_epoch ? 'handoff' : 'bind';
   db.prepare(`UPDATE actor_issue_sessions SET role='archived' WHERE issue_id=? AND role IN ('lead','candidate')`).run(issueId);
   if (actorId) {
-    db.prepare(`INSERT INTO actor_issues(actor_id,issue_id,created_at) VALUES (?,?,?)
-      ON CONFLICT(actor_id,issue_id) DO NOTHING`).run(actorId, issueId, now);
     db.prepare(`INSERT INTO actor_issue_sessions(actor_id,issue_id,role,bound_model,bound_work_dir,fenced_attempt,created_at)
       SELECT ?,?, 'lead', a.model,a.work_dir,
         (SELECT attempt_id FROM turn_attempts WHERE actor_id=a.id AND status='running' LIMIT 1),?
@@ -103,21 +112,14 @@ export function changeIssueLead(
   db.prepare(`INSERT INTO issue_session_events (issue_id,epoch,at,kind,prior_id,actor_id,model)
     VALUES (?,?,?,?,?,?,?)`).run(issueId, epoch, now, kind, prior, actorId, actor?.model ?? null);
   ctx.db.appendSyncAction('issue', issueId, 'upsert', { id: issueId, leadActorId: actorId, leadEpoch: epoch, kind }, now);
-  if (kind === 'bind') return;
-  const root = ctx.stmts.stmtSelectRootActor.get() as { id: string } | undefined;
-  if (!root) throw makeFailedPrecondition('No coordinator for issue handoff');
-  const compact = prior ? db.prepare(`SELECT id,summary FROM messages_meta WHERE actor_id=? AND kind='compact'
-    ORDER BY created_at DESC,rowid DESC LIMIT 1`).get(prior) : null;
+  if (source === 'merge') return;
+  const compact = prior ? db.prepare(`SELECT id,summary FROM messages_meta
+    WHERE actor_id=? AND kind='compact' AND json_valid(meta) AND (
+      json_extract(meta,'$.issue')=? OR json_extract(meta,'$.issueId')=? OR
+      (json_array_length(meta,'$.contextSummary.issueIds')=1 AND json_extract(meta,'$.contextSummary.issueIds[0]')=?)
+    ) ORDER BY created_at DESC,rowid DESC LIMIT 1`).get(prior, issueId, issueId, issueId) as
+      { id: string; summary: string } | undefined : null;
   const files = db.prepare(`SELECT DISTINCT file_path FROM deliverables WHERE source_kind='issue' AND source_id=?
-    AND removed_from_source=0 ORDER BY file_path`).all(issueId).map(row => row.file_path);
-  const refs = db.prepare(`SELECT target_actor_id,seq FROM inbox WHERE ref_id=? AND ${ownerInboxSqlPredicate()}
-    AND kind='issue_say' AND json_valid(payload) AND COALESCE(json_extract(payload,'$.cc'),0)=0
-    AND COALESCE(json_extract(payload,'$.messageType'),'') <> 'system_recall_notice'
-    AND COALESCE(json_extract(payload,'$.cancelled'),0)=0 AND deliver_at<=?
-    ORDER BY seq DESC LIMIT 6`).all(issueId, now).reverse().map(row => `![[inbox:${row.target_actor_id}:${row.seq}]]`);
-  appendPassiveInbox(ctx, actorId ?? root.id, 'system', 'message', issueId, {
-    text: [`Issue ${issueId} · ${kind} · ${prior ?? root.id} → ${actorId ?? root.id}`,
-      compact?.summary, ...files, ...refs].filter(Boolean).join('\n'),
-    issueHandoff: { kind, prior, actorId, epoch, compact: compact ?? null, files, refs },
-  }, now);
+    AND removed_from_source=0 ORDER BY file_path`).all(issueId).map(row => String(row.file_path));
+  deliverIssueHandoff(ctx, issueId, { kind, prior, actorId, epoch, compact: compact ?? null, files, assignment }, now, tx);
 }

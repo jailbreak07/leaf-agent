@@ -144,11 +144,14 @@ function canReadInbox(store: Store, target: string, { viewerActorId, source }: E
 function canReadIssueQuote(
   store: Store, row: ReturnType<typeof readInboxReference>, seq: number, { viewerActorId, source }: EmbedOptions,
 ): boolean {
-  if (!source?.refId || row?.refId !== source.refId || row.kind !== 'issue_say' || !isOwnerInboxMessage(row) ||
+  if (!source?.refId || !row || !isOwnerInboxMessage(row) ||
       row.payload.cc || row.payload.external || row.payload.cancelled || row.payload.messageType === 'system_recall_notice' ||
       source.payload.cc || source.payload.external || source.payload.messageType === 'system_recall_notice') return false;
   const epoch = activeLeadIssues(store.db, viewerActorId).get(source.refId);
   if (epoch === undefined) return false;
+  const sameIssue = row.refId === source.refId && row.kind === 'issue_say';
+  if (!sameIssue && (source.senderId !== 'system' || source.kind !== 'message' ||
+      !store.db.prepare('SELECT 1 FROM issue_reply_inputs WHERE input_seq=? AND issue_id=?').get(seq, source.refId))) return false;
   if (source.kind === 'issue_say' && isOwnerInboxMessage(source)) return true;
   if (source.senderId === 'system' && source.kind === 'message') {
     const handoff = source.payload.issueHandoff as Payload | undefined;

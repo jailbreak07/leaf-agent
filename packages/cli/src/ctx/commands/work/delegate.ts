@@ -114,7 +114,7 @@ export const DELEGATE_FLAGS = new Set([
   'worktree', 'worktree-glob', 'write-scope', 'isolate', 'branch', 'worktree-dir', 'base-ref',
   'subagents', 'effort', 'timeout', 'role', 'sandbox-mode', 'model',
   'node', 'cap',
-  'lead', 'candidate', 'ephemeral',
+  'lead', 'assign', 'candidate', 'ephemeral',
   'm', 'body', 'goal', 'file', 'body-file', 'f',
 ]);
 

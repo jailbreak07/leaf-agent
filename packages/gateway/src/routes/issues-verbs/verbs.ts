@@ -107,7 +107,7 @@ async function handleIssueSay(
     },
   };
   const primaryPromise = ctx.bridge.postInbox(primaryReq);
-  let primaryPosted: { inboxSeq: number; syncSeq: number; targetActorId?: string };
+  let primaryPosted: { inboxSeq: number; syncSeq: number; targetActorId?: string; issueId?: string | null };
   try {
     primaryPosted = await primaryPromise;
   } catch (err) {
@@ -127,7 +127,7 @@ async function handleIssueSay(
     ...(clientMutationId ? { clientMutationId } : {}),
     input: {
       seq: primaryPosted.inboxSeq,
-      issueId: existing.id,
+      issueId: primaryPosted.issueId ?? existing.id,
       targetActorId: primaryTarget,
       targetActorIds: deliveredTargets,
       ...(ccActorIds.length > 0 ? { ccActorIds } : {}),

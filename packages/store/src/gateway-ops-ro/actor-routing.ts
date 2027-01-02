@@ -8,6 +8,7 @@ export interface ActiveActorHierarchyRow {
 }
 
 export interface ActiveIssueWorkerRow {
+  readonly shared: number;
   readonly id: string;
   readonly status: string;
 }
@@ -25,8 +26,38 @@ export const RUNNING_ACTORS_SQL =
 const ACTIVE_ACTOR_HIERARCHY_SQL =
   `SELECT id, parent_id, status FROM actors WHERE status NOT IN ('closed', 'killed', 'exited')`;
 
-const ACTIVE_ISSUE_WORKERS_SQL = `SELECT id, status FROM actors WHERE kind = 'worker' AND issue_id = ? COLLATE NOCASE AND id != ?
-  AND status NOT IN ('closed', 'killed', 'exited')`;
+// The active claim outranks every binding, including the original delegate
+// issue. Only an unambiguously dedicated worker can inherit an empty claim.
+const ACTIVE_ISSUE_WORKERS_SQL = `WITH
+  bindings AS (
+    SELECT actor_id,issue_id FROM actor_issues
+    UNION SELECT id,issue_id FROM actors WHERE kind='worker' AND issue_id IS NOT NULL
+  ),
+  claimed AS (
+    SELECT c.actor_id,i.ref_id FROM turn_attempt_inbox c JOIN inbox i ON i.seq=c.inbox_seq
+    WHERE c.status='running' AND i.read_urgency!='next'
+      AND CASE WHEN json_valid(i.payload) THEN COALESCE(json_extract(i.payload,'$.cc'),0)=0 ELSE 1 END
+  ),
+  pending AS (
+    SELECT target_actor_id actor_id,ref_id FROM inbox
+    WHERE drained_at IS NULL AND target_actor_id!='user' AND read_urgency!='next' AND deliver_at<=?
+      AND CASE WHEN json_valid(payload) THEN COALESCE(json_extract(payload,'$.cc'),0)=0
+        AND COALESCE(json_extract(payload,'$.cancelled'),0)=0 ELSE 1 END
+  )
+  SELECT a.id,a.status,
+    (EXISTS (SELECT 1 FROM bindings b WHERE b.actor_id=a.id AND b.issue_id!=? COLLATE NOCASE)
+      OR EXISTS (SELECT 1 FROM claimed c WHERE c.actor_id=a.id AND c.ref_id IS NOT ?)
+      OR EXISTS (SELECT 1 FROM pending p WHERE p.actor_id=a.id AND p.ref_id IS NOT ?)) shared
+  FROM actors a WHERE a.kind='worker' AND a.id!=? AND a.status NOT IN ('closed','killed','exited')
+    AND CASE
+      WHEN EXISTS (SELECT 1 FROM claimed c WHERE c.actor_id=a.id AND c.ref_id IS NOT NULL)
+        THEN EXISTS (SELECT 1 FROM claimed c WHERE c.actor_id=a.id AND c.ref_id=? COLLATE NOCASE)
+      WHEN NOT EXISTS (SELECT 1 FROM turn_attempts t WHERE t.actor_id=a.id AND t.status='running')
+          AND EXISTS (SELECT 1 FROM pending p WHERE p.actor_id=a.id AND p.ref_id IS NOT NULL)
+        THEN EXISTS (SELECT 1 FROM pending p WHERE p.actor_id=a.id AND p.ref_id=? COLLATE NOCASE)
+      ELSE EXISTS (SELECT 1 FROM bindings b WHERE b.actor_id=a.id AND b.issue_id=? COLLATE NOCASE)
+        AND NOT EXISTS (SELECT 1 FROM bindings b WHERE b.actor_id=a.id AND b.issue_id!=? COLLATE NOCASE)
+    END`;
 
 const REROUTED_ISSUE_SAY_TARGETS_SQL = `SELECT DISTINCT target_actor_id AS id FROM inbox
   WHERE ref_id IS NOT NULL AND ref_id IN (?, ?, ?) AND kind = 'issue_say' AND target_actor_id != ?
@@ -103,7 +134,7 @@ export function queryActiveIssueWorkerRows(
   const norm = /^i\d+$/i.test(issueId) ? issueId.toUpperCase() : issueId;
   const stmt = getCachedPreparedStatement(db, ACTIVE_ISSUE_WORKERS_SQL);
   if (!stmt) return [];
-  return stmt.all(norm, excludeActorId) as unknown as ActiveIssueWorkerRow[];
+  return stmt.all(Date.now(), norm, norm, norm, excludeActorId, norm, norm, norm, norm) as unknown as ActiveIssueWorkerRow[];
 }
 
 export function queryReroutedIssueSayTargetActorIds(
