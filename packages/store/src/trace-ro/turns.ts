@@ -167,9 +167,39 @@ function traceMessageForActorAt(
     conditions.push(`EXISTS (SELECT 1 FROM json_each(m.meta,'$.contextSummary.issueIds') j WHERE j.value=?)`);
     args.push(issueId);
   }
+  // Reports can be separated from their assistant row by a short persistence
+  // delay, but must never bind to a later day's first snapshot.
+  conditions.push('m.created_at BETWEEN ? AND ?');
+  const windowStart = postedAt - 3_600_000;
+  const windowEnd = postedAt + 3_600_000;
   const row = db.prepare(`SELECT m.id FROM messages_meta m WHERE ${conditions.join(' AND ')}
-    ORDER BY CASE WHEN m.created_at >= ? THEN 0 ELSE 1 END,
-      ABS(m.created_at - ?), m.created_at, m.rowid LIMIT 1`).get(...args, postedAt, postedAt) as { id?: string } | undefined;
+    ORDER BY ABS(m.created_at - ?), m.created_at, m.rowid LIMIT 1`).get(...args, windowStart, windowEnd, postedAt) as { id?: string } | undefined;
+  return typeof row?.id === 'string' ? row.id : null;
+}
+
+function traceMessageForHistoricalActorAt(db: DatabaseSync, actorId: string, postedAt: number): string | null {
+  const row = db.prepare(`SELECT id FROM messages_meta
+    WHERE actor_id = ? AND role = 'assistant'
+      AND kind NOT IN ('note','compact','usage_watermark')
+      AND created_at BETWEEN ? AND ?
+    ORDER BY ABS(created_at - ?), created_at, rowid LIMIT 1`).get(
+    actorId, postedAt - 3_600_000, postedAt + 3_600_000, postedAt,
+  ) as { id?: string } | undefined;
+  return typeof row?.id === 'string' ? row.id : null;
+}
+
+function traceMessageForHistoricalTurn(db: DatabaseSync, turnId: string, actorId?: string, postedAt?: number): string | null {
+  const conditions = ["role = 'assistant'", "kind NOT IN ('note','compact','usage_watermark')", '(id = ? OR turn_id = ?)'];
+  const args: Array<string> = [turnId, turnId];
+  if (actorId) { conditions.push('actor_id = ?'); args.push(actorId); }
+  if (postedAt !== undefined) {
+    conditions.push('created_at BETWEEN ? AND ?');
+    args.push(String(postedAt - 3_600_000), String(postedAt + 3_600_000));
+  }
+  const order = postedAt === undefined ? 'created_at DESC, rowid DESC' : 'ABS(created_at - ?), created_at, rowid';
+  const row = db.prepare(`SELECT id FROM messages_meta WHERE ${conditions.join(' AND ')} ORDER BY ${order} LIMIT 1`).get(
+    ...args, ...(postedAt === undefined ? [] : [String(postedAt)]),
+  ) as { id?: string } | undefined;
   return typeof row?.id === 'string' ? row.id : null;
 }
 
@@ -191,9 +221,13 @@ export function resolveTraceMessageId(db: DatabaseSync, rawId: string, actorId?:
   // A worker's report is produced by the sender. Its payload normally carries
   // the turn id, while older posts need a timestamp-based assistant-row lookup.
   if ((!actorId || actorId === sender) && sender && sender !== 'user') {
-    const byPayload = payloadTurn ? traceMessageForTurn(db, payloadTurn.trim(), sender, issueId, inbox.created_at) : null;
+    const byPayload = payloadTurn ? (traceMessageForTurn(db, payloadTurn.trim(), sender, issueId, inbox.created_at)
+      ?? (issueId ? traceMessageForTurn(db, payloadTurn.trim(), sender, undefined, inbox.created_at) : null)) : null;
     if (byPayload) return byPayload;
-    const fallback = traceMessageForActorAt(db, sender, Number(inbox.created_at ?? 0), issueId);
+    const fallback = traceMessageForActorAt(db, sender, Number(inbox.created_at ?? 0), issueId)
+      ?? (issueId ? traceMessageForActorAt(db, sender, Number(inbox.created_at ?? 0)) : null)
+      ?? traceMessageForHistoricalTurn(db, payloadTurn ?? '', sender, Number(inbox.created_at ?? 0))
+      ?? traceMessageForHistoricalActorAt(db, sender, Number(inbox.created_at ?? 0));
     if (fallback) return fallback;
   }
   // A command is consumed by the target worker. The user-role inbox marker is
@@ -203,7 +237,9 @@ export function resolveTraceMessageId(db: DatabaseSync, rawId: string, actorId?:
       WHERE actor_id = ? AND role = 'user' AND json_valid(meta)
         AND json_extract(meta, '$.inboxSeq') = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(target, ref.seq) as { turn_id?: string } | undefined;
     if (row?.turn_id) {
-      const byInboxSeq = traceMessageForTurn(db, String(row.turn_id), target, issueId);
+      const byInboxSeq = traceMessageForTurn(db, String(row.turn_id), target, issueId)
+        ?? (issueId ? traceMessageForTurn(db, String(row.turn_id), target) : null)
+        ?? traceMessageForHistoricalTurn(db, String(row.turn_id), target);
       if (byInboxSeq) return byInboxSeq;
     }
   }
@@ -212,7 +248,11 @@ export function resolveTraceMessageId(db: DatabaseSync, rawId: string, actorId?:
       ON a.actor_id = l.actor_id AND a.attempt_id = l.attempt_id
       WHERE l.inbox_seq = ? ${actorId ? 'AND a.actor_id = ?' : ''}
       ORDER BY a.updated_at DESC, a.attempt_num DESC LIMIT 1`).get(...(actorId ? [ref.seq, actorId] : [ref.seq])) as { turn_id?: string; actor_id?: string } | undefined;
-    return attempt?.turn_id ? traceMessageForTurn(db, String(attempt.turn_id), actorId ?? attempt.actor_id, issueId) : null;
+    return attempt?.turn_id
+      ? (traceMessageForTurn(db, String(attempt.turn_id), actorId ?? attempt.actor_id, issueId)
+        ?? (issueId ? traceMessageForTurn(db, String(attempt.turn_id), actorId ?? attempt.actor_id) : null)
+        ?? traceMessageForHistoricalTurn(db, String(attempt.turn_id), actorId ?? attempt.actor_id))
+      : null;
   } catch {
     return null;
   }
@@ -240,9 +280,14 @@ export function traceDeliveries(db: DatabaseSync, header: TraceTurnHeader, issue
     if (issueId && bindings.length > 0 && !bindings.includes(issueId)) continue;
     const text = [payload.text, payload.body, payload.message].find((v): v is string => typeof v === 'string' && !!v.trim());
     if (!text) continue;
-    const matchedMessage = payloadTurn
+    const candidate = payloadTurn
       ? traceMessageForTurn(db, header.turnId, header.actorId, undefined, Number(row.created_at))
       : traceMessageForActorAt(db, header.actorId, Number(row.created_at));
+    const matchedMessage = candidate === header.messageId
+      ? candidate
+      : (payloadTurn
+        ? traceMessageForHistoricalTurn(db, header.turnId, header.actorId, Number(row.created_at))
+        : traceMessageForHistoricalActorAt(db, header.actorId, Number(row.created_at)));
     if (matchedMessage !== header.messageId) continue;
     deliveries.push({
       seq: Number(row.seq), kind: String(row.kind), text, createdAt: Number(row.created_at),
@@ -355,13 +400,19 @@ function batchLoadDelegatedActors(db: DatabaseSync, actorIds: readonly string[])
 
 const TRACE_TURN_SELECT_COLUMNS = `m.rowid AS rowId, m.id AS messageId, m.actor_id AS actorId, COALESCE(m.turn_id,m.id) AS turnId,
       m.created_at AS createdAt, COALESCE(a.status,'archived') AS status,
+      a.name AS actorName, a.parent_id AS parentId, a.issue_id AS actorIssueId, a.model AS actorModel,
       m.summary AS messageSummary, m.kind AS messageKind,
-      json_extract(m.meta,'$.contextManifestCasSha256') AS contextManifestCasSha256,
-      json_extract(m.meta,'$.detailsReclaimed') AS detailsReclaimed,
-      json_extract(m.meta,'$.contextSummary') AS summary, json_extract(m.meta,'$.contextSizes') AS sizes,
-      json_extract(m.meta,'$.contextSummary.headline') AS summaryHeadline,
-      COALESCE(json_extract(m.meta,'$.triggerPreview'), json_extract(m.meta,'$.contextSummary.triggerPreview')) AS triggerPreview,
-      json_extract(m.meta,'$.requestKinds') AS requestKinds`;
+      CASE WHEN json_valid(m.meta) THEN json_extract(m.meta,'$.contextManifestCasSha256') END AS contextManifestCasSha256,
+      CASE WHEN json_valid(m.meta) THEN json_extract(m.meta,'$.detailsReclaimed') END AS detailsReclaimed,
+      CASE WHEN json_valid(m.meta) THEN json_extract(m.meta,'$.contextSummary') END AS summary,
+      CASE WHEN json_valid(m.meta) THEN json_extract(m.meta,'$.contextSizes') END AS sizes,
+      CASE WHEN json_valid(m.meta) THEN json_extract(m.meta,'$.contextSummary.headline') END AS summaryHeadline,
+      CASE WHEN json_valid(m.meta) THEN COALESCE(json_extract(m.meta,'$.triggerPreview'), json_extract(m.meta,'$.contextSummary.triggerPreview')) END AS triggerPreview,
+      CASE WHEN json_valid(m.meta) THEN json_extract(m.meta,'$.requestKinds') END AS requestKinds,
+      CASE WHEN json_valid(m.meta) THEN json_extract(m.meta,'$.model') END AS metaModel,
+      CASE WHEN json_valid(m.meta) THEN json_extract(m.meta,'$.delegateProvider') END AS delegateProvider,
+      CASE WHEN json_valid(m.meta) THEN json_extract(m.meta,'$.runtimeMode') END AS runtimeMode,
+      CASE WHEN json_valid(m.meta) THEN COALESCE(json_extract(m.meta,'$.agySessionId'), json_extract(m.meta,'$.externalSessionId'), json_extract(m.meta,'$.conversationId'), json_extract(m.meta,'$.usageOwnerSessionId')) END AS cliSessionId`;
 
 export function buildTraceTurnsQuery(filter: TraceFilter = {}): {
   sql: string;
@@ -410,7 +461,8 @@ export function buildTraceTurnsQuery(filter: TraceFilter = {}): {
   const limit = clampTraceLimit(filter.limit);
   const fetchLimit = limit + 1;
 
-  if (filter.issueId && !filter.messageId) {
+  const exactTraceLookup = !filter.published && Boolean(filter.messageId || filter.turnId);
+  if (filter.issueId && !filter.messageId && !exactTraceLookup) {
     // Partition issue matches into primary-issue index seeks + narrow multi-issue scan,
     // pushing ORDER BY + LIMIT into each branch so SQLite never scans all traced history.
     const branchFrom = filter.published
@@ -450,7 +502,7 @@ export function buildTraceTurnsQuery(filter: TraceFilter = {}): {
     };
   }
 
-  if (filter.issueId) {
+  if (filter.issueId && !exactTraceLookup) {
     conditions.push(`EXISTS (SELECT 1 FROM json_each(m.meta,'$.contextSummary.issueIds') j WHERE j.value=?)`);
     args.push(filter.issueId);
   }
@@ -469,13 +521,17 @@ export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): 
     : null;
   const effectiveFilter = filter.messageId && resolvedMessageId ? { ...filter, messageId: resolvedMessageId } : filter;
   const { sql, args, limit } = buildTraceTurnsQuery(effectiveFilter);
-  const rawRows = db.prepare(sql).all(...args) as Array<{
+  let rawRows = db.prepare(sql).all(...args) as Array<{
     rowId: number;
     messageId: string;
     actorId: string;
     turnId: string;
     createdAt: number;
     status: string;
+    actorName: string | null;
+    parentId: string | null;
+    actorIssueId: string | null;
+    actorModel: string | null;
     messageSummary: string;
     messageKind: string;
     contextManifestCasSha256: string;
@@ -485,28 +541,84 @@ export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): 
     summaryHeadline: string | null;
     triggerPreview: string | null;
     requestKinds: string | null;
+    metaModel: string | null;
+    delegateProvider: string | null;
+    runtimeMode: string | null;
+    cliSessionId: string | null;
   }>;
+  // Before context manifests were introduced, assistant rows still contain
+  // the complete persisted response and (often) inline tool steps. Keep those
+  // rows reachable for explicit owner trace links and worker timelines. The
+  // default global list remains on the manifest partial index above.
+  if (!filter.published && !filter.handoffOnly && (filter.actorId || filter.messageId || filter.turnId)
+    && (rawRows.length === 0 || Boolean(filter.actorId && !filter.messageId && !filter.turnId))) {
+    const historical: string[] = [
+      "m.role = 'assistant'",
+      "m.kind NOT IN ('note','compact','usage_watermark')",
+      "m.actor_id <> '__leaf_release_canary__'",
+      "NOT (json_valid(m.meta) = 1 AND COALESCE(json_type(m.meta,'$.contextManifestCasSha256') = 'text' AND length(json_extract(m.meta,'$.contextManifestCasSha256')) = 64, 0))",
+    ];
+    const historicalArgs: Array<string | number> = [];
+    if (filter.actorId) { historical.push('m.actor_id = ?'); historicalArgs.push(filter.actorId); }
+    if (effectiveFilter.messageId) { historical.push('m.id = ?'); historicalArgs.push(normalizeTraceMessageId(effectiveFilter.messageId)); }
+    if (filter.turnId) {
+      const turnId = normalizeTraceMessageId(filter.turnId);
+      historical.push('(m.turn_id = ? OR m.id = ?)'); historicalArgs.push(turnId, turnId);
+    }
+    const historicalExactLookup = Boolean(effectiveFilter.messageId || filter.turnId);
+    if (filter.issueId && !historicalExactLookup) {
+      historical.push(`(a.kind = 'worker' AND (a.issue_id = ?
+        OR (json_valid(m.meta) AND EXISTS (SELECT 1 FROM json_each(m.meta,'$.contextSummary.issueIds') j WHERE j.value = ?))
+        OR EXISTS (SELECT 1 FROM inbox i WHERE (i.sender_id = m.actor_id OR i.target_actor_id = m.actor_id)
+          AND (i.ref_id = ? OR (json_valid(i.payload) AND (
+            json_extract(i.payload,'$.issueId') = ? OR json_extract(i.payload,'$.issue') = ?
+            OR EXISTS (SELECT 1 FROM json_each(i.payload,'$.issueIds') x WHERE x.value = ?)
+          ))))))`);
+      historicalArgs.push(filter.issueId, filter.issueId, filter.issueId, filter.issueId, filter.issueId, filter.issueId);
+    }
+    const historicalCursor = parseTraceCursor(filter.cursor);
+    if (historicalCursor) {
+      historical.push('(m.created_at, m.rowid) < (?, ?)');
+      historicalArgs.push(historicalCursor.createdAt, historicalCursor.rowid);
+    }
+    if (filter.annotatedOnly) historical.push('EXISTS (SELECT 1 FROM trace_annotations t WHERE t.message_id = m.id)');
+    const historicalLimit = clampTraceLimit(filter.limit) + 1;
+    const historicalRows = db.prepare(`SELECT ${TRACE_TURN_SELECT_COLUMNS.replace(
+      "json_extract(m.meta,'$.contextManifestCasSha256') AS contextManifestCasSha256",
+      "COALESCE(json_extract(m.meta,'$.contextManifestCasSha256'),'') AS contextManifestCasSha256",
+    )} FROM messages_meta m LEFT JOIN actors a ON m.actor_id=a.id
+      WHERE ${historical.join(' AND ')} ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?`).all(
+      ...historicalArgs, historicalLimit,
+    ) as typeof rawRows;
+    if (rawRows.length === 0) rawRows = historicalRows;
+    else {
+      const seen = new Set(rawRows.map((row) => String(row.messageId)));
+      rawRows = [...rawRows, ...historicalRows.filter((row) => !seen.has(String(row.messageId)))]
+        .sort((left, right) => Number(right.createdAt) - Number(left.createdAt) || Number(right.rowId) - Number(left.rowId));
+    }
+  }
   const hasMore = rawRows.length > limit;
   const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
   const lastRow = pageRows.at(-1);
   const nextCursor = hasMore && lastRow ? `${Number(lastRow.createdAt)}:${Number(lastRow.rowId)}` : null;
   const counts = batchLoadAnnotationCounts(db, pageRows.map((row) => String(row.messageId)));
   const delegated = batchLoadDelegatedActors(db, pageRows.map((row) => String(row.actorId)));
-  const turns: TraceTurnHeader[] = pageRows.map(({ rowId: _rowId, summary, sizes, messageSummary, messageKind, summaryHeadline, triggerPreview, requestKinds, ...row }) => {
+  const turns: TraceTurnHeader[] = pageRows.map(({ rowId: _rowId, summary, sizes, messageSummary, messageKind, summaryHeadline, triggerPreview, requestKinds, actorName, parentId, actorIssueId, actorModel, metaModel, delegateProvider, runtimeMode, cliSessionId, ...row }) => {
     const defaultSummary: TraceSummary = {
       mode: 'api',
       model: '',
       requestCount: 0,
       hasHandoff: false,
       issueIds: [],
-      actorName: String(row.actorId),
-      parentId: null,
+      actorName: typeof actorName === 'string' && actorName ? actorName : String(row.actorId),
+      parentId: typeof parentId === 'string' && parentId ? parentId : null,
     };
     const parsedSummaryValue = safeParseJson<TraceSummary>(typeof summary === 'string' ? summary : null, defaultSummary);
     const parsedSummary: TraceSummary =
       parsedSummaryValue && typeof parsedSummaryValue === 'object' && !Array.isArray(parsedSummaryValue)
         ? parsedSummaryValue
         : defaultSummary;
+    const hasContextSummary = typeof summary === 'string' && summary.trim().length > 0;
     const parsedSizesValue = safeParseJson<ContextSizes>(typeof sizes === 'string' ? sizes : null, EMPTY_SIZES);
     const parsedSizes: ContextSizes =
       parsedSizesValue && typeof parsedSizesValue === 'object' && !Array.isArray(parsedSizesValue)
@@ -516,20 +628,31 @@ export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): 
     const parsedKinds = Array.isArray(parsedKindsValue)
       ? parsedKindsValue.filter((item): item is string => typeof item === 'string')
       : (parsedSummary.requestKinds ?? []);
-    const fallbackKind = `${parsedSummary.mode || messageKind || 'request'}${parsedSummary.requestCount > 1 ? ` ×${parsedSummary.requestCount}` : ''}`;
+    const contextManifestCasSha256 = typeof row.contextManifestCasSha256 === 'string' ? row.contextManifestCasSha256 : '';
+    const historicalRow = !contextManifestCasSha256;
+    const cliRow = typeof delegateProvider === 'string' || typeof runtimeMode === 'string' || typeof cliSessionId === 'string';
+    const fallbackMode = cliRow ? 'cli' : 'api';
+    const actorIssueIds = typeof actorIssueId === 'string' && actorIssueId ? [actorIssueId] : [];
+    const fallbackKind = `${(hasContextSummary ? parsedSummary.mode : (historicalRow ? fallbackMode : messageKind)) || 'request'}${parsedSummary.requestCount > 1 ? ` ×${parsedSummary.requestCount}` : ''}`;
     const preview = cleanPreview(triggerPreview, cleanPreview(parsedSummary.triggerPreview, cleanPreview(messageSummary, `${parsedSummary.actorName || row.actorId} 的一次模型请求`)));
     const headline = cleanPreview(summaryHeadline, cleanPreview(parsedSummary.headline, cleanPreview(messageSummary, preview)));
     const actorLinks = delegated.get(String(row.actorId)) ?? [];
     const messageId = String(row.messageId);
     return {
       ...parsedSummary,
+      mode: hasContextSummary ? parsedSummary.mode : fallbackMode,
+      model: (hasContextSummary && parsedSummary.model) || (typeof metaModel === 'string' && metaModel) || (typeof actorModel === 'string' && actorModel) || (historicalRow ? 'historical' : ''),
+      requestCount: Number.isFinite(parsedSummary.requestCount) && parsedSummary.requestCount > 0 ? parsedSummary.requestCount : (historicalRow ? 1 : 0),
+      issueIds: hasContextSummary && parsedSummary.issueIds?.length ? parsedSummary.issueIds : actorIssueIds,
+      actorName: hasContextSummary ? parsedSummary.actorName : ((typeof actorName === 'string' && actorName) || String(row.actorId)),
+      parentId: hasContextSummary ? parsedSummary.parentId : ((typeof parentId === 'string' && parentId) || null),
       actorId: String(row.actorId),
       messageId,
       turnId: String(row.turnId),
       createdAt: Number(row.createdAt),
       status: String(row.status),
-      contextManifestCasSha256: String(row.contextManifestCasSha256),
-      ...(isValidTraceSha256(String(row.contextManifestCasSha256)) && Number(row.detailsReclaimed) === 1
+      contextManifestCasSha256,
+      ...(isValidTraceSha256(contextManifestCasSha256) && Number(row.detailsReclaimed) === 1
         ? { detailsReclaimed: true }
         : {}),
       sizes: parsedSizes,

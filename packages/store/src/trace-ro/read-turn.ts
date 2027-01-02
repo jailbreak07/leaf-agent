@@ -8,9 +8,12 @@ import {
   inspectOversizedTraceBlobAsync,
   isTraceBlobTooLargeError,
   isValidTraceSha256,
+  readTrace,
   readTraceBlobAsync,
+  resolveMetaSteps,
 } from '../cas-ro.ts';
-import { TRACE_TEXT_REF, type TurnContextManifest } from '../turn-context.ts';
+import { TRACE_TEXT_REF, type ContextSizes, type TraceStep, type TurnContextManifest } from '../turn-context.ts';
+import { safeParseJson } from '../json.ts';
 import { listTraceAnnotations, traceDeliveries, type TraceTurn, type TraceTurnHeader } from './turns.ts';
 
 export class TraceUnavailableError extends Error {
@@ -201,6 +204,86 @@ interface TraceReadOptions {
   nativeReader?: (info: TraceNativeSessionInfo) => NativeTranscriptReader | undefined;
 }
 
+const HISTORICAL_EMPTY_SIZES: ContextSizes = {
+  system: { chars: 0, estimatedTokens: 0 }, memory: { chars: 0, estimatedTokens: 0 },
+  handoff: { chars: 0, estimatedTokens: 0 }, world: { chars: 0, estimatedTokens: 0 },
+  embed: { chars: 0, estimatedTokens: 0 }, history: { chars: 0, estimatedTokens: 0 },
+};
+
+function historicalManifest(db: DatabaseSync, tracesDir: string, header: TraceTurnHeader): TurnContextManifest | null {
+  const row = db.prepare(`SELECT m.meta, m.summary, m.trace_id, a.model FROM messages_meta m LEFT JOIN actors a ON a.id=m.actor_id
+    WHERE m.id = ? AND m.role = 'assistant' AND m.kind NOT IN ('note','compact','usage_watermark')`).get(header.messageId) as {
+      meta?: unknown; summary?: unknown; trace_id?: unknown; model?: unknown;
+    } | undefined;
+  if (!row) return null;
+  const parsed = safeParseJson<Record<string, unknown>>(typeof row.meta === 'string' ? row.meta : null, {});
+  const rawSteps = resolveMetaSteps(parsed, tracesDir);
+  const steps: TraceStep[] = Array.isArray(rawSteps) ? rawSteps.flatMap((value) => {
+    if (!value || typeof value !== 'object') return [];
+    const item = value as Record<string, unknown>;
+    const kind = item.kind === 'thinking' ? 'thinking' : 'tool';
+    return [{
+      kind,
+      ...(typeof item.ts === 'number' ? { ts: item.ts } : {}),
+      ...(typeof item.endTs === 'number' ? { endTs: item.endTs } : {}),
+      ...(typeof item.text === 'string' ? { text: item.text } : {}),
+      ...(typeof item.toolName === 'string' ? { toolName: item.toolName } : {}),
+      ...(typeof item.callId === 'string' ? { callId: item.callId } : {}),
+      ...(item.input !== undefined ? { input: item.input } : {}),
+      ...(item.output !== undefined ? { output: item.output } : {}),
+      ...(typeof item.status === 'string' ? { status: item.status } : {}),
+      ...(typeof item.exitCode === 'number' ? { exitCode: item.exitCode } : {}),
+    } satisfies TraceStep];
+  }) : [];
+  const user = db.prepare(`SELECT summary, meta, trace_id FROM messages_meta
+    WHERE actor_id = ? AND turn_id = ? AND role = 'user' ORDER BY created_at ASC, rowid ASC LIMIT 1`).get(
+    header.actorId, header.turnId,
+  ) as { summary?: unknown; meta?: unknown; trace_id?: unknown } | undefined;
+  let userRow = user;
+  if (!userRow) {
+    const previous = db.prepare(`SELECT created_at FROM messages_meta
+      WHERE actor_id = ? AND role = 'assistant' AND created_at < ?
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(header.actorId, header.createdAt) as { created_at?: number } | undefined;
+    userRow = db.prepare(`SELECT summary, meta, trace_id FROM messages_meta
+      WHERE actor_id = ? AND role = 'user' AND created_at <= ?
+        AND (? IS NULL OR created_at > ?)
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(
+      header.actorId, header.createdAt, previous?.created_at ?? null, previous?.created_at ?? 0,
+    ) as typeof userRow;
+  }
+  const readHistoricalTrace = (traceId: unknown): string | null => {
+    if (typeof traceId !== 'string' || !traceId) return null;
+    try {
+      const traced = readTrace(db, tracesDir, traceId);
+      return traced.hit ? traced.content : null;
+    } catch {
+      return null;
+    }
+  };
+  const inboxFallback = !userRow ? db.prepare(`SELECT payload FROM inbox
+    WHERE target_actor_id = ? AND created_at <= ? AND kind IN ('message','report','issue_say')
+    ORDER BY created_at DESC, seq DESC LIMIT 1`).get(header.actorId, header.createdAt) as { payload?: unknown } | undefined : undefined;
+  const inboxPayload = safeParseJson<Record<string, unknown>>(typeof inboxFallback?.payload === 'string' ? inboxFallback.payload : null, {});
+  const userMeta = safeParseJson<Record<string, unknown>>(typeof userRow?.meta === 'string' ? userRow.meta : null, {});
+  const prompt = [userMeta.content, userMeta.text, readHistoricalTrace(userRow?.trace_id), userRow?.summary,
+    inboxPayload.text, inboxPayload.body, inboxPayload.message].find((v): v is string => typeof v === 'string' && v.length > 0) ?? '';
+  const response = [parsed.content, parsed.text, readHistoricalTrace(row.trace_id), row.summary].find((v): v is string => typeof v === 'string' && v.length > 0) ?? '';
+  const historyChars = prompt.length;
+  const sizes = { ...HISTORICAL_EMPTY_SIZES, history: { chars: historyChars, estimatedTokens: estimateTokens(prompt) } };
+  const provider = [parsed.delegateProvider, parsed.agySessionId, parsed.externalSessionId, parsed.conversationId]
+    .some((v) => typeof v === 'string' && v.length > 0);
+  const model = typeof parsed.model === 'string' ? parsed.model : (typeof row.model === 'string' ? row.model : 'historical');
+  return {
+    version: 1,
+    requests: [{
+      mode: provider ? 'cli' : 'api', kind: 'main', model, at: header.createdAt,
+      systemPrompt: null, memories: { block: null, included: [], excluded: [] }, compactHandoff: null,
+      worldSnapshot: null, embeds: [], historyAndTools: { messages: prompt ? [{ role: 'user', content: prompt }] : [] },
+      steps, response, sizes,
+    }],
+  };
+}
+
 export interface TraceNativeSessionInfo {
   sessionId: string;
   provider: string;
@@ -334,6 +417,12 @@ export async function readTraceTurn(
     annotations,
   });
   if (header.detailsReclaimed) return reclaimed();
+  if (!header.contextManifestCasSha256) {
+    const manifest = historicalManifest(db, tracesDir, header);
+    if (!manifest) throw new TraceUnavailableError();
+    if (!options.published) await attachRetainedNative(db, header, manifest, options.nativeReader);
+    return { ...base, manifest, annotations };
+  }
   const refs = db.prepare('SELECT sha256 FROM trace_context_refs WHERE message_id=?').all(header.messageId);
   // The timeline and detail reads can straddle a committed quota sweep.
   if (!refs.length && db.prepare(`SELECT 1 FROM messages_meta WHERE id = ? AND json_valid(meta)

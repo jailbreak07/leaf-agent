@@ -10,6 +10,7 @@ import {
   TRACE_TEXT_REF,
   TraceUnavailableError,
   listTraceTurns,
+  listTraceTurnsPage,
   readTraceTurn,
   resolveTraceMessageId,
   traceOverview,
@@ -666,5 +667,81 @@ describe('trace-ro inherited prefix sizing and multi-step overview accounting', 
     // Published reads must never attach retained native harness records.
     const published = await readTraceTurn(db.raw, tracesDir, header, { nativeReader, published: true });
     assert.equal(published.manifest.requests[0]!.harness, undefined);
+  });
+
+  it('falls back across missing issue bindings and reconstructs historical assistant rows', async (t) => {
+    const { db, tracesDir, cleanup } = makeTestTraceDb();
+    t.after(cleanup);
+    const sizes: ContextSizes = {
+      system: { chars: 0, estimatedTokens: 0 }, memory: { chars: 0, estimatedTokens: 0 },
+      handoff: { chars: 0, estimatedTokens: 0 }, world: { chars: 0, estimatedTokens: 0 },
+      embed: { chars: 0, estimatedTokens: 0 }, history: { chars: 5, estimatedTokens: 2 },
+    };
+    const manifest: TurnContextManifest = {
+      version: 1,
+      requests: [{ mode: 'api', kind: 'main', model: 'test', at: 1000, systemPrompt: null,
+        memories: { block: null, included: [], excluded: [] }, compactHandoff: null, worldSnapshot: null, embeds: [],
+        historyAndTools: { messages: [{ role: 'user', content: 'work' }] }, steps: [], response: 'new reply', sizes }],
+    };
+    persistManifestRow(db, tracesDir, {
+      messageId: 'new-turn', actorId: 'worker-old', turnId: 'new-turn', createdAt: 1000,
+      manifest, sizes, mode: 'api', requestCount: 1, issueIds: [],
+    });
+    const report = db.raw.prepare(`INSERT INTO inbox (target_actor_id, sender_id, kind, payload, deliver_at, created_at)
+      VALUES ('root', 'worker-old', 'issue_say', ?, 1001, 1001) RETURNING seq`).get(
+      JSON.stringify({ text: 'new reply', turnId: 'new-turn', issueId: 'I100' }),
+    ) as { seq: number };
+    // Explicit issue deep links must survive a missing contextSummary.issueIds entry.
+    assert.equal(resolveTraceMessageId(db.raw, `inbox:${report.seq}`, 'worker-old', 'I100'), 'new-turn');
+
+    const oldMeta = {
+      model: 'old-model', text: 'historical reply',
+      steps: [{ kind: 'tool', toolName: 'run_command', input: 'echo ok', output: 'ok', exitCode: 0, status: 'completed', ts: 2000, endTs: 2001 }],
+    };
+    db.raw.prepare(`INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, created_at, meta)
+      VALUES ('old-turn', 'worker-old', 'old-turn', 'assistant', 'assistant', 'historical reply', 2000, ?)`).run(JSON.stringify(oldMeta));
+    db.raw.prepare(`INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, created_at, meta)
+      VALUES ('old-input', 'worker-old', 'old-turn', 'user', 'user', 'historical input', 1999, ?)`).run(JSON.stringify({ text: 'historical input' }));
+    db.raw.prepare(`INSERT INTO actors (id, kind, name, parent_id, status, model, issue_id, updated_at)
+      VALUES ('worker-old', 'worker', '历史助手', 'root', 'exited', 'legacy-model', 'I100', 2000)`).run();
+    const historicalHeader = listTraceTurns(db.raw, { messageId: 'old-turn' })[0]!;
+    assert.equal(historicalHeader.contextManifestCasSha256, '');
+    assert.equal(historicalHeader.actorName, '历史助手');
+    assert.equal(historicalHeader.parentId, 'root');
+    assert.equal(historicalHeader.model, 'old-model');
+    assert.equal(historicalHeader.mode, 'api');
+    assert.equal(historicalHeader.requestCount, 1);
+    const historical = await readTraceTurn(db.raw, tracesDir, historicalHeader);
+    assert.equal(historical.manifest.requests[0]!.response, 'historical reply');
+    assert.equal(historical.manifest.requests[0]!.historyAndTools.messages[0]!.content, 'historical input');
+    assert.equal(historical.manifest.requests[0]!.steps[0]!.toolName, 'run_command');
+
+    const inputBlob = writeTraceBlobAtomic(tracesDir, Buffer.from('完整派工 Brief，不是摘要', 'utf8'));
+    const outputBlob = writeTraceBlobAtomic(tracesDir, Buffer.from('完整历史回复，不是截断摘要', 'utf8'));
+    for (const blob of [inputBlob, outputBlob]) db.raw.prepare(`INSERT INTO trace_index (id, sha256, bytes, compressed_bytes, codec, created_at) VALUES (?, ?, ?, ?, ?, ?)`).run(
+      blob.sha256, blob.sha256, blob.bytes, blob.compressedBytes, blob.codec, 2000,
+    );
+    db.raw.prepare(`UPDATE messages_meta SET summary = '截断摘要', trace_id = ?, meta = ? WHERE id = 'old-turn'`).run(
+      outputBlob.sha256, JSON.stringify({ model: 'cas-model', steps: [{ kind: 'tool', toolName: 'tool', callId: 'call-1' }] }),
+    );
+    db.raw.prepare(`UPDATE messages_meta SET turn_id = NULL, summary = '输入摘要', trace_id = ?, meta = '{}' WHERE id = 'old-input'`).run(inputBlob.sha256);
+    const casHeader = listTraceTurns(db.raw, { messageId: 'old-turn' })[0]!;
+    const casTurn = await readTraceTurn(db.raw, tracesDir, casHeader, { issueId: 'I100' });
+    assert.equal(casTurn.manifest.requests[0]!.historyAndTools.messages[0]!.content, '完整派工 Brief，不是摘要');
+    assert.equal(casTurn.manifest.requests[0]!.response, '完整历史回复，不是截断摘要');
+    assert.equal(casTurn.manifest.requests[0]!.steps[0]!.callId, 'call-1');
+
+    const oldDelivery = db.raw.prepare(`INSERT INTO inbox (target_actor_id, sender_id, kind, payload, deliver_at, created_at)
+      VALUES ('root', 'worker-old', 'report', ?, 2001, 2001) RETURNING seq`).get(
+      JSON.stringify({ text: '历史外发汇报', issueId: 'I100' }),
+    ) as { seq: number };
+    const delivered = await readTraceTurn(db.raw, tracesDir, casHeader, { issueId: 'I100' });
+    assert.equal(delivered.deliveries?.find((item) => item.seq === oldDelivery.seq)?.text, '历史外发汇报');
+
+    const first = listTraceTurns(db.raw, { actorId: 'worker-old', limit: 1 });
+    assert.equal(first.length, 1);
+    const page = listTraceTurnsPage(db.raw, { actorId: 'worker-old', limit: 1, cursor: `${first[0]!.createdAt}:${(db.raw.prepare('SELECT rowid FROM messages_meta WHERE id=?').get(first[0]!.messageId) as { rowid: number }).rowid}` });
+    assert.equal(page.turns.length, 1);
+    assert.notEqual(page.turns[0]!.messageId, first[0]!.messageId);
   });
 });

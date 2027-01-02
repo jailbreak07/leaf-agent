@@ -388,6 +388,33 @@ export function prepareTurnRecords(
   let traceAttachment: Promise<void> | undefined;
   if (params.trace?.requests.length && retainAttempt) {
     for (const outbound of outboundInbox) params.trace.observeOutbound(outbound);
+    // `ctx issue say` and related CLI commands persist directly through the
+    // kernel inbox RPC. Those rows do not pass through `outboundInbox`, so
+    // observe them before packing the manifest as well. This keeps issue
+    // bindings complete for deep links to a worker's report.
+    try {
+      const rows = store.db.prepare(`SELECT ref_id, payload FROM inbox
+        WHERE sender_id = ? AND json_valid(payload)
+          AND COALESCE(json_extract(payload,'$.turnId'),json_extract(payload,'$.turn_id')) = ?`).all(
+        actor.id, turnId,
+      ) as Array<{ ref_id?: unknown; payload?: unknown }>;
+      for (const row of rows) {
+        if (typeof row.payload !== 'string') continue;
+        try {
+          const payload = JSON.parse(row.payload) as Record<string, unknown>;
+          params.trace.observeOutbound({
+            ...(typeof row.ref_id === 'string' ? { refId: row.ref_id } : {}),
+            payload,
+          });
+        } catch {
+          // A malformed inbox payload is ignored here and remains visible to
+          // the normal inbox diagnostics.
+        }
+      }
+    } catch {
+      // Older schemas may lack the JSON helpers. The regular outbound list is
+      // still attached in that case.
+    }
     let assistant = stepMessages.find(m => m.role === 'assistant' && m.kind !== 'usage_watermark');
     if (!assistant) {
       assistant = { id: `msg:${params.turnId}:trace`, role: 'assistant', kind: 'error', meta: { failed: true } };
