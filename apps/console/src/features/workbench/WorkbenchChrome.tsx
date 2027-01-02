@@ -9,6 +9,7 @@ import { isMacOsTauriDesktop } from "@/core/state/platform.ts";
 import { ContextualHint, markHintDone } from "@/ui/ContextualHint.tsx";
 import { CollaborationTrigger, summarizeCollaborationPresence } from "@/ui/primitives/index.ts";
 import { useMinuteNow, useViewportBelow } from "@/ui/view-memory.ts";
+import { useIssueScopeIds } from "@/data/branch-stream.ts";
 import { useOwnerRail } from "@/data/owner-rail.ts";
 import { syncEngine } from "@/data/sync-engine.ts";
 import { syncStore, useActors, useSyncSlice, type SyncStore } from "@/data/sync-store.ts";
@@ -45,7 +46,8 @@ export function OfflineBanner({ store = syncStore }: { store?: SyncStore }) {
 
 export function WorkbenchCollaborationTrigger({ selectedIssueId, open, onClick, store }: { selectedIssueId: string | null; open: boolean; onClick: () => void; store: SyncStore }) {
 	const actors = useActors(store);
-	const stageActors = useMemo(() => selectStageCollaborators(actors, selectedIssueId), [actors, selectedIssueId]);
+	const scopeIds = useIssueScopeIds(store, selectedIssueId);
+	const stageActors = useMemo(() => selectStageCollaborators(actors, selectedIssueId ? scopeIds : null), [actors, selectedIssueId, scopeIds]);
 	const now = useMinuteNow();
 	const summary = summarizeCollaborationPresence(stageActors, selectedIssueId ? now : undefined);
 	const anchor = useRef<HTMLButtonElement>(null), running = !selectedIssueId && summary.presence === "running" && actors.some(a => a.kind === "worker" && a.status === "running");

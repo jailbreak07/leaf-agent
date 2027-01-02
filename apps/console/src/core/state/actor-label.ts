@@ -59,9 +59,43 @@ export function resolveActorPauseState(actor: Pick<WireActor, "status" | "holdRe
   return { paused: true, authRequired, reason };
 }
 const WORKER_TURN_FAILED_RE = /^\s*\[turn_failed(?:_exhausted)?\b/i;
-export const actorMatchesIssue = (actor: Pick<WireActor, "issueId" | "issue_id" | "issueIds">, issueId: string): boolean => {
-	return actor.issueIds?.includes(issueId) || (actor.issueId ?? actor.issue_id ?? "").split(",").some(id => id.trim() === issueId);
+type IssueMatchTarget = string | readonly string[] | ReadonlySet<string>;
+const hasIssueMatchTarget = (target: IssueMatchTarget | null | undefined): target is IssueMatchTarget =>
+	typeof target === "string" ? target.trim().length > 0 : target instanceof Set ? target.size > 0 : Array.isArray(target) && target.length > 0;
+
+/** Extracts deduplicated trimmed issue IDs bound to an actor, primary `issueId`/`issue_id` first. */
+export function actorIssueIds(actor: Pick<WireActor, "issueId" | "issue_id" | "issueIds">): string[] {
+	const out: string[] = [], seen = new Set<string>();
+	const add = (raw: string | null | undefined) => {
+		if (!raw) return;
+		for (const part of raw.split(",")) {
+			const id = part.trim();
+			if (id && !seen.has(id)) { seen.add(id); out.push(id); }
+		}
+	};
+	add(actor.issueId ?? actor.issue_id);
+	if (actor.issueIds) for (const id of actor.issueIds) add(id);
+	return out;
+}
+
+export const actorMatchesIssue = (actor: Pick<WireActor, "issueId" | "issue_id" | "issueIds">, target: IssueMatchTarget): boolean => {
+	if (typeof target === "string") {
+		return actor.issueIds?.includes(target) || (actor.issueId ?? actor.issue_id ?? "").split(",").some(id => id.trim() === target);
+	}
+	const set = target instanceof Set ? target : new Set(target);
+	if (set.size === 0) return false;
+	return actorIssueIds(actor).some(id => set.has(id));
 };
+
+/** Returns an actor's bound issue IDs that fall inside `scope`, preserving primary-first order. */
+export function resolveActorScopedIssueIds(
+	actor: Pick<WireActor, "issueId" | "issue_id" | "issueIds">,
+	scope: ReadonlySet<string> | readonly string[],
+): string[] {
+	const set = scope instanceof Set ? scope : new Set(scope);
+	if (set.size === 0) return [];
+	return actorIssueIds(actor).filter(id => set.has(id));
+}
 
 export const isActiveActor = (a: WireActor): boolean =>
 	a.kind !== "user" && a.kind !== "system" && (a.status === "running" || a.status === "waiting");
@@ -76,20 +110,21 @@ export function collaborationStatus(a: WireActor): WireActor["status"] {
 export const needsActorAttention = (status: string): boolean =>
 	status === "held" || status === "paused" || status === "error" || status === "failed";
 
-export function selectStageCollaborators(actors: readonly WireActor[], selectedIssueId: string | null): WireActor[] {
+export function selectStageCollaborators(actors: readonly WireActor[], selectedIssue: IssueMatchTarget | null): WireActor[] {
+	const hasScope = hasIssueMatchTarget(selectedIssue);
 	return actors.filter((a) => {
-		if (selectedIssueId && (a.kind !== "worker" || !actorMatchesIssue(a, selectedIssueId))) return false;
+		if (hasScope && (a.kind !== "worker" || !actorMatchesIssue(a, selectedIssue))) return false;
 		if (isActiveActor(a)) return true;
 		if (a.kind !== "worker") return false;
 		return needsActorAttention(collaborationStatus(a));
 	});
 }
 const RECENT_COMPLETED_WINDOW_MS = 6 * 60 * 60 * 1000, RECENT_COMPLETED_LIMIT = 6;
-export function selectRecentCompletedCollaborators(actors: readonly WireActor[], selectedIssueId: string | null, now = Date.now(), limit = RECENT_COMPLETED_LIMIT): WireActor[] {
-	const cutoff = now - RECENT_COMPLETED_WINDOW_MS;
+export function selectRecentCompletedCollaborators(actors: readonly WireActor[], selectedIssue: IssueMatchTarget | null, now = Date.now(), limit = RECENT_COMPLETED_LIMIT): WireActor[] {
+	const cutoff = now - RECENT_COMPLETED_WINDOW_MS, hasScope = hasIssueMatchTarget(selectedIssue);
 	return actors.filter((a) => {
 		if (a.kind !== "worker" || isActiveActor(a)) return false;
-		if (selectedIssueId && !actorMatchesIssue(a, selectedIssueId)) return false;
+		if (hasScope && !actorMatchesIssue(a, selectedIssue)) return false;
 		const status = collaborationStatus(a);
 		return !needsActorAttention(status) && a.updatedAt > 0 && a.updatedAt >= cutoff;
 	}).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);

@@ -64,15 +64,18 @@ function rawHasStoreMessage(raw: unknown, sig: string): boolean {
   });
 }
 
-function IssueWorkerSummary({ issueId, store, now, onClick }: { issueId: string; store: SyncStore; now: number; onClick: () => void }) {
-  const issueWorkers = useCollaborationActors(store, issueId);
+function IssueWorkerSummary({ issueId, extraChildIds, cache, store, now, onClick }: {
+  issueId: string; extraChildIds?: readonly string[]; cache?: ColdCache; store: SyncStore; now: number; onClick: () => void;
+}) {
+  const issueWorkers = useCollaborationActors(store, issueId, { extraChildIds, cache });
   const { runningCount, waitingCount, totalCount, elapsedLabel } = summarizeCollaborationPresence(issueWorkers, now);
   if (!totalCount) return null;
   const activeCount = runningCount + waitingCount;
+  const hasChildOnlyWorkers = issueWorkers.some((a) => !actorMatchesIssue(a, issueId));
   const workerSummary = activeCount
     ? `${activeCount} 个后台任务运行中${elapsedLabel ? ` · 已耗时 ${elapsedLabel}` : ""}${totalCount > activeCount ? `（共派 ${totalCount} 个）` : ""}`
     : `已派过 ${totalCount} 个后台任务`;
-  return <button type="button" data-issue-workers-summary="" onClick={onClick}
+  return <button type="button" data-issue-workers-summary="" title={hasChildOnlyWorkers ? "包含子工单后台任务，点击查看详情" : undefined} onClick={onClick}
     className="inline-flex min-h-6 items-center rounded-pill bg-well px-2 text-[11.5px] text-muted transition-colors hover:bg-hover hover:text-ink">{workerSummary}</button>;
 }
 
@@ -441,7 +444,7 @@ function IssueDetailContent({
               {effectiveIssue && <span data-issue-assignee="" className="truncate">负责人：{relations.assigneeName ?? "未指派"}</span>}
               {relations.delegatedAt && <span data-issue-delegated-at={relations.delegatedAt} title={`当前工单委派时间：${formatShortMonthDayTime(relations.delegatedAt, now)}`} className="num-tabular">委派于 {formatLocalTime(relations.delegatedAt, now)}</span>}
               {updatedAt > 0 && <span className="num-tabular">更新于 {formatRelativeTime(updatedAt, now)}</span>}
-              {onOpenCollaboration && <IssueWorkerSummary issueId={issueId} store={store} now={now} onClick={onOpenCollaboration} />}
+              {onOpenCollaboration && <IssueWorkerSummary issueId={issueId} extraChildIds={children} cache={cache} store={store} now={now} onClick={onOpenCollaboration} />}
               {isIssueFlagged(effectiveIssue) &&
                 <span data-issue-flagged-badge="" className="inline-flex items-center gap-1 text-warn-ink"><Bookmark className="size-3 fill-current" aria-hidden="true" /><span>已标记</span></span>}
             </div>

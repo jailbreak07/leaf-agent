@@ -341,4 +341,54 @@ describe("CollaborationDrawer truthful workspace isolation copy", () => {
 		});
 		expect(onClose).toHaveBeenCalledTimes(2);
 	});
+
+	it("renders child-issue workers in parent scope with child badges, titles, and M:N deduplication", () => {
+		const onSelectIssue = vi.fn();
+		const onClose = vi.fn();
+		const sharedWorker: WireActor = {
+			id: "w-mn",
+			name: "跨子单任务",
+			kind: "worker",
+			status: "running",
+			issueId: "I11",
+			issueIds: ["I11", "I12"],
+			updatedAt: NOW,
+		};
+		const actors: WireActor[] = [
+			{ id: "w-parent", name: "父单任务", kind: "worker", status: "running", issueId: "I10", updatedAt: NOW - 1000 },
+			sharedWorker,
+			{ ...sharedWorker },
+			{ id: "w-unrelated", name: "无关任务", kind: "worker", status: "running", issueId: "I99", updatedAt: NOW },
+		];
+		const issueTitles = new Map([
+			["I10", "父工单"],
+			["I11", "子工单一"],
+			["I12", "子工单二"],
+		]);
+		act(() => {
+			root.render(
+				<CollaborationDrawer
+					open
+					selectedIssueId="I10"
+					scopeIssueIds={["I10", "I11", "I12"]}
+					actors={actors}
+					issueTitles={issueTitles}
+					onClose={onClose}
+					onSelectIssue={onSelectIssue}
+				/>,
+			);
+		});
+
+		expect(container.querySelector("[data-collaboration-total]")?.textContent).toBe("本单共派发 2 个任务（含子单 1 个）");
+		expect(container.querySelectorAll("[data-collaborator-row]").length).toBe(2);
+		expect(container.querySelector('[data-collaborator-row="w-unrelated"]')).toBeNull();
+		const mnRow = container.querySelector<HTMLElement>('[data-collaborator-row="w-mn"]')!;
+		expect(mnRow.textContent).toContain("子工单一");
+		expect(mnRow.querySelectorAll("[data-collaborator-child-badge]").length).toBe(2);
+		const childBtn = mnRow.querySelector<HTMLButtonElement>('[data-collaborator-issue="I12"]')!;
+		expect(childBtn.dataset.collaboratorChildIssue).toBe("true");
+		act(() => childBtn.click());
+		expect(onSelectIssue).toHaveBeenCalledWith("I12");
+		expect(onClose).toHaveBeenCalledTimes(1);
+	});
 });

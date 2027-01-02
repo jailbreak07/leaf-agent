@@ -1,6 +1,6 @@
 /** Normalize legacy states to todo/doing/done/cancelled. Deferral and dependency blocking are independent. */
 import type { WireActor, WireIssueDep, WireIssueSummary, WireMessage, WireOwnerRailItem } from "../protocol/types.ts";
-import { displayActorName } from "./actor-label.ts";
+import { actorIssueIds, displayActorName } from "./actor-label.ts";
 
 export type IssueColumn = "todo" | "doing" | "blocked" | "parked" | "closed";
 type IssueTone = "neutral" | "live" | "warn" | "danger" | "info" | "ok";
@@ -145,15 +145,100 @@ export function resolveIssueSessionActors(issue: Pick<WireIssueSummary, "id" | "
 export const resolveRunningIssueWorkers = (issueId: string | null, actors: ReadonlyMap<string, WireActor>, excludeId?: string): WireActor[] =>
 	!issueId ? [] : resolveIssueSessionActors({ id: issueId }, actors).flatMap((a) => (a.running && a.kind === "worker" && a.id !== excludeId ? [actors.get(a.id)!].filter(Boolean) : []));
 
+/** Collects `rootIssueId` and all descendant child issue IDs via `issue.parentId`, `dep.kind === "parent"`, and optional extra child IDs. */
+export function collectIssueScopeIds(
+	rootIssueId: string,
+	issues: ReadonlyMap<string, Pick<WireIssueSummary, "id" | "parentId">>,
+	deps: Iterable<Pick<WireIssueDep, "blockedId" | "blockerId" | "kind">>,
+	extraChildIds?: readonly string[],
+): string[] {
+	const root = rootIssueId.trim();
+	if (!root) return [];
+	const childrenByParent = new Map<string, string[]>();
+	const addEdge = (parentId: string | null | undefined, childId: string | null | undefined) => {
+		const p = parentId?.trim(), c = childId?.trim();
+		if (!p || !c || p === c) return;
+		const list = childrenByParent.get(p);
+		if (list) { if (!list.includes(c)) list.push(c); }
+		else childrenByParent.set(p, [c]);
+	};
+	for (const dep of deps) if (dep.kind === "parent") addEdge(dep.blockedId, dep.blockerId);
+	for (const item of issues.values()) if (item.parentId) addEdge(item.parentId, item.id);
+	if (extraChildIds) for (const childId of extraChildIds) addEdge(root, childId);
+	const out: string[] = [root], seen = new Set<string>([root]);
+	for (let i = 0; i < out.length; i += 1) {
+		const kids = childrenByParent.get(out[i]!);
+		if (!kids) continue;
+		for (const kid of kids) {
+			if (seen.has(kid)) continue;
+			seen.add(kid);
+			out.push(kid);
+		}
+	}
+	return out;
+}
+
+/** Encodes unique `childId->parentId` pairs from `issue.parentId` and `dep.kind === "parent"` for lightweight change detection. */
+export function collectParentLinkPairs(
+	issues: ReadonlyMap<string, Pick<WireIssueSummary, "id" | "parentId">>,
+	deps: Iterable<Pick<WireIssueDep, "blockedId" | "blockerId" | "kind">>,
+): string[] {
+	const seen = new Set<string>(), out: string[] = [];
+	const add = (childId: string | null | undefined, parentId: string | null | undefined) => {
+		const c = childId?.trim(), p = parentId?.trim();
+		if (!c || !p || c === p) return;
+		const pair = `${c}->${p}`;
+		if (seen.has(pair)) return;
+		seen.add(pair);
+		out.push(pair);
+	};
+	for (const dep of deps) if (dep.kind === "parent") add(dep.blockerId, dep.blockedId);
+	for (const item of issues.values()) if (item.parentId) add(item.id, item.parentId);
+	return out;
+}
+
+/** Propagates active/running issue IDs upward through parent-child links (cycle-safe). */
+export function expandIssuesWithAncestors(issueIds: Iterable<string>, parentLinkPairs: readonly string[]): Set<string> {
+	const out = new Set<string>(), queue: string[] = [];
+	for (const raw of issueIds) {
+		const id = raw.trim();
+		if (id && !out.has(id)) { out.add(id); queue.push(id); }
+	}
+	if (queue.length === 0 || parentLinkPairs.length === 0) return out;
+	const parentsByChild = new Map<string, string[]>();
+	for (const pair of parentLinkPairs) {
+		const sep = pair.indexOf("->");
+		if (sep <= 0) continue;
+		const child = pair.slice(0, sep), parent = pair.slice(sep + 2);
+		if (!parent || child === parent) continue;
+		const list = parentsByChild.get(child);
+		if (list) list.push(parent);
+		else parentsByChild.set(child, [parent]);
+	}
+	for (let i = 0; i < queue.length; i += 1) {
+		const parents = parentsByChild.get(queue[i]!);
+		if (!parents) continue;
+		for (const p of parents) {
+			if (out.has(p)) continue;
+			out.add(p);
+			queue.push(p);
+		}
+	}
+	return out;
+}
+
 export function deriveIssueExecution(actors: Iterable<WireActor>): { running: boolean; rootId?: string; issues: readonly string[] } {
 	const issues = new Set<string>(); let running = false, rootId: string | undefined;
 	for (const a of actors) {
 		if (a.kind !== "root" && a.kind !== "worker") continue;
 		if (a.status !== "running" && !(a.status === "idle" && a.activeTurnStartedAt)) continue;
 		running = true;
-		if (a.kind === "root") rootId = a.id;
-		if (a.issueId) issues.add(a.issueId);
-		if (a.kind === "worker" && a.issueIds) for (const id of a.issueIds) issues.add(id);
+		if (a.kind === "root") {
+			rootId = a.id;
+			if (a.issueId) issues.add(a.issueId);
+		} else {
+			for (const id of actorIssueIds(a)) issues.add(id);
+		}
 	}
 	return { running, rootId, issues: [...issues] };
 }

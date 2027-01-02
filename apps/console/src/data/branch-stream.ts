@@ -2,12 +2,14 @@ import type { TurnTrace, TurnTraceStep } from "../core/state/live-turn.ts";
 import { computeSummary } from "../core/state/turn-trace-format.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, type WireActor } from "../core/protocol/types.ts";
-import { actorMatchesIssue, scrubRootName } from "../core/state/actor-label.ts";
-import { subscribeByKey, asRecord, errorMessage, isAbortError, pickNumber, pickString } from "../core/state/utils.ts";
+import { actorIssueIds, actorMatchesIssue, resolveActorScopedIssueIds, scrubRootName } from "../core/state/actor-label.ts";
+import { collectIssueScopeIds } from "../core/state/issue-classify.ts";
+import { subscribeByKey, asRecord, errorMessage, extractStringList, isAbortError, pickNumber, pickString } from "../core/state/utils.ts";
 import { apiFetch } from "./api.ts";
 import { coldCache, type ColdCache } from "./cold-cache.ts";
+import { issueDetailCacheKey } from "./issue-feeds.ts";
 import { normalizeActor } from "./sync-store-normalizers.ts";
-import { syncStore, useActors, useSyncSlice, type SyncStore } from "./sync-store.ts";
+import { shallowEqual, syncStore, useActors, useSyncSlice, type SyncStore } from "./sync-store.ts";
 
 export type BranchEntry = { kind: "message"; id: string; at: number; from: string; text: string; mail?: "delegate" | "followup" | "report" } | { kind: "tool"; turnId?: string; id: string; at: number; summary: string; ok: boolean; stepsRef?: string };
 export function buildBranchToolTrace(steps: readonly { id: string; at: number; summary: string; ok: boolean }[], key: string, stepsRef?: string): TurnTrace {
@@ -101,11 +103,12 @@ function normalizeRemoteActor(raw: unknown): WireActor | null {
 	if (!id || !r) return null;
 	const k = pickString(r.kind), s = pickString(r.status)?.toLowerCase(), delegatedAt = pickNumber(r.delegatedAt, r.delegated_at, r.startedAt, r.started, r.createdAt, r.created_at), activeTurnStartedAt = pickNumber(r.activeTurnStartedAt, r.active_turn_started_at, (asRecord(r.liveness) as Record<string, unknown> | null)?.activeTurnStartedAt);
 	const statusLine = pickString(r.statusLine, r.status_line), holdReason = pickString(r.holdReason, r.hold_reason);
+	const issueIds = extractStringList(r.issueIds);
 	return normalizeActor({
 		id, name: pickString(r.name) ?? id, kind: (k && VALID_ACTOR_KIND.has(k) ? k : "worker") as WireActor["kind"],
 		status: (s && VALID_ACTOR_STATUS.has(s) ? s : "exited") as WireActor["status"],
 		parentId: pickString(r.parentId, r.parent_id) ?? null, projectId: pickString(r.projectId, r.project_id) ?? null,
-		issueId: pickString(r.issueId, r.issue_id) ?? null, model: pickString(r.model) ?? null, workDir: pickString(r.workDir, r.work_dir) ?? null,
+		issueId: pickString(r.issueId, r.issue_id) ?? null, ...(issueIds.length > 0 ? { issueIds } : {}), model: pickString(r.model) ?? null, workDir: pickString(r.workDir, r.work_dir) ?? null,
 		updatedAt: pickNumber(r.updatedAt, r.updated_at, r.since) ?? 0,
 		...(delegatedAt !== undefined ? { delegatedAt } : {}), ...(activeTurnStartedAt !== undefined ? { activeTurnStartedAt } : {}), ...(statusLine ? { statusLine } : {}), ...(holdReason ? { holdReason } : {}),
 	});
@@ -164,24 +167,165 @@ export function useRemoteActors(url: string | null, depsKey: string | number = 0
 	return { ...state, retry, patchActorName, loadMore };
 }
 
+const EMPTY_SCOPE_IDS: readonly string[] = [], MULTI_SCOPE_CONCURRENCY = 6, MULTI_SCOPE_MAX_PAGES = 5;
+
+function isIgnorableRemoteActorError(err: unknown): boolean {
+	const unstubbedJsdomUrl = err instanceof TypeError && (/failed to parse url/i.test(err.message) || (err as { code?: string }).code === "ERR_INVALID_URL");
+	return (err instanceof ApiError && err.status === 404) || unstubbedJsdomUrl;
+}
+
+function mergeWorkerIssueBindings(prev: WireActor | undefined, incoming: WireActor, queriedIssueId?: string): WireActor {
+	const mergedIds = extractStringList(
+		prev ? actorIssueIds(prev) : undefined,
+		actorIssueIds(incoming),
+		queriedIssueId ? [queriedIssueId] : undefined,
+	);
+	const base = !prev || incoming.updatedAt > prev.updatedAt ? incoming : prev;
+	const other = base === incoming ? prev : incoming;
+	return {
+		...base,
+		issueId: base.issueId ?? other?.issueId ?? queriedIssueId ?? null,
+		...(mergedIds.length > 0 ? { issueIds: mergedIds } : {}),
+		delegatedAt: base.delegatedAt ?? other?.delegatedAt,
+		activeTurnStartedAt: base.activeTurnStartedAt ?? (base.status === other?.status ? other?.activeTurnStartedAt : undefined),
+	};
+}
+
+/** Resolves `issueId` plus all descendant child sub-issues from store relations, optional `extraChildIds`, and cached detail. */
+export function useIssueScopeIds(
+	store: SyncStore,
+	issueId: string | null,
+	extraChildIds?: readonly string[],
+	cache?: ColdCache,
+): readonly string[] {
+	const effectiveCache = cache ?? (store === syncStore ? coldCache : undefined);
+	const detailKey = issueId && effectiveCache ? issueDetailCacheKey(issueId, true) : "";
+	const [cacheTick, setCacheTick] = useState(0);
+	useEffect(() => {
+		if (!effectiveCache || !detailKey) return;
+		return effectiveCache.subscribe(detailKey, () => setCacheTick((n) => n + 1));
+	}, [effectiveCache, detailKey]);
+	const cachedChildren = useMemo(() => {
+		void cacheTick;
+		if (!effectiveCache || !detailKey) return EMPTY_SCOPE_IDS;
+		const raw = asRecord(effectiveCache.peek<unknown>(detailKey));
+		return extractStringList(raw?.children);
+	}, [effectiveCache, detailKey, cacheTick]);
+	const mergedExtra = useMemo(
+		() => (extraChildIds?.length || cachedChildren.length ? extractStringList(extraChildIds, cachedChildren) : EMPTY_SCOPE_IDS),
+		[extraChildIds, cachedChildren],
+	);
+	return useSyncSlice(
+		(s) => (issueId ? collectIssueScopeIds(issueId, s.issues, s.issueDeps.values(), mergedExtra) : EMPTY_SCOPE_IDS),
+		shallowEqual,
+		store,
+		store.subscribeIssues,
+	);
+}
+
 // Session bindings and historical timestamps can be absent from a live actor update.
-export function useCollaborationActors(store: SyncStore, issueId: string | null) {
+export function useCollaborationActors(
+	store: SyncStore,
+	issueId: string | null,
+	opts?: { extraChildIds?: readonly string[]; cache?: ColdCache },
+) {
 	const live = useActors(store);
-	const url = issueId ? `/api/agents?kind=worker&issueId=${encodeURIComponent(issueId)}&limit=1000` : "/api/agents?kind=worker&limit=24";
-	const { actors, settledUrl, loadMore } = useRemoteActors(url, `${live.length}:${issueId ?? ""}`, store);
-	useEffect(() => { if (issueId) loadMore?.(); }, [issueId, loadMore]);
+	const scopeIds = useIssueScopeIds(store, issueId, opts?.extraChildIds, opts?.cache);
+	const multiScopeKey = scopeIds.length > 1 ? scopeIds.join(",") : "";
+	const singleUrl = multiScopeKey
+		? null
+		: issueId
+			? `/api/agents?kind=worker&issueId=${encodeURIComponent(issueId)}&limit=1000`
+			: "/api/agents?kind=worker&limit=24";
+	const single = useRemoteActors(singleUrl, `${live.length}:${issueId ?? ""}`, store);
+	useEffect(() => { if (issueId && !multiScopeKey) single.loadMore?.(); }, [issueId, multiScopeKey, single.loadMore]);
+
+	const [multi, setMulti] = useState<{ actors: readonly WireActor[]; settledKey: string; error: boolean }>({ actors: [], settledKey: "", error: false });
+	const [multiRetrySeq, setMultiRetrySeq] = useState(0);
+	const conn = useSyncSlice((s) => s.getConnectionStatus(), Object.is, store), prevConnRef = useRef(conn);
+	useEffect(() => {
+		const wasDown = prevConnRef.current !== "open"; prevConnRef.current = conn;
+		if (wasDown && conn === "open" && multi.error && multiScopeKey) setMultiRetrySeq((n) => n + 1);
+	}, [conn, multi.error, multiScopeKey]);
+
+	useEffect(() => {
+		if (!multiScopeKey || typeof fetch !== "function") return;
+		const controller = new AbortController();
+		const ids = multiScopeKey.split(",");
+		const merged = new Map<string, WireActor>();
+		let hadError = false, nextIndex = 0;
+
+		const fetchIssueWorkers = async (targetId: string) => {
+			const baseUrl = `/api/agents?kind=worker&issueId=${encodeURIComponent(targetId)}&limit=1000`;
+			let cursor: string | undefined;
+			for (let page = 0; page < MULTI_SCOPE_MAX_PAGES; page += 1) {
+				if (controller.signal.aborted) return;
+				const reqUrl = cursor ? `${baseUrl}&cursor=${encodeURIComponent(cursor)}` : baseUrl;
+				try {
+					const data = await apiFetch<{ agents?: unknown[]; agent?: unknown; more?: boolean; nextCursor?: string }>(reqUrl, { signal: controller.signal });
+					if (controller.signal.aborted) return;
+					const raw = Array.isArray(data?.agents) ? data.agents : data?.agent ? [data.agent] : [];
+					for (const entry of raw) {
+						const actor = normalizeRemoteActor(entry);
+						if (!actor || actor.kind !== "worker" || !actorMatchesIssue(actor, targetId)) continue;
+						merged.set(actor.id, mergeWorkerIssueBindings(merged.get(actor.id), actor, targetId));
+					}
+					const next = data?.more && data.nextCursor && data.nextCursor !== cursor ? data.nextCursor : undefined;
+					if (!next) break;
+					cursor = next;
+				} catch (err: unknown) {
+					if (controller.signal.aborted || isAbortError(err)) return;
+					if (!isIgnorableRemoteActorError(err)) hadError = true;
+					break;
+				}
+			}
+		};
+
+		const workerCount = Math.min(MULTI_SCOPE_CONCURRENCY, ids.length);
+		const runners = Array.from({ length: workerCount }, async () => {
+			while (nextIndex < ids.length && !controller.signal.aborted) {
+				const targetId = ids[nextIndex++]!;
+				await fetchIssueWorkers(targetId);
+			}
+		});
+		void Promise.all(runners).then(() => {
+			if (controller.signal.aborted) return;
+			setMulti({ actors: [...merged.values()], settledKey: multiScopeKey, error: hadError });
+		});
+		return () => controller.abort();
+	}, [multiScopeKey, live.length, multiRetrySeq]);
+
 	return useMemo(() => {
-		const history = settledUrl === url ? actors : [];
+		const history = multiScopeKey
+			? (multi.settledKey === multiScopeKey ? multi.actors : [])
+			: (single.settledUrl === singleUrl ? single.actors : []);
 		if (!issueId) return mergeActorsWithHistory(live, history);
-		const workers = new Map(history.filter(a => a.kind === "worker" && actorMatchesIssue(a, issueId)).map(a => [a.id, a]));
+		const scopeSet = new Set(scopeIds);
+		const workers = new Map<string, WireActor>();
+		for (const actor of history) {
+			if (actor.kind !== "worker" || !actorMatchesIssue(actor, scopeSet)) continue;
+			const allIds = actorIssueIds(actor);
+			const primaryScoped = resolveActorScopedIssueIds(actor, scopeSet)[0];
+			workers.set(actor.id, {
+				...actor,
+				issueId: primaryScoped ?? actor.issueId ?? issueId,
+				...(allIds.length > 0 ? { issueIds: allIds } : {}),
+			});
+		}
 		for (const actor of live) {
 			if (actor.kind !== "worker") continue;
 			const remote = workers.get(actor.id);
-			if (remote || actorMatchesIssue(actor, issueId)) workers.set(actor.id, {
-				...actor, issueId, delegatedAt: actor.delegatedAt ?? remote?.delegatedAt,
+			if (!remote && !actorMatchesIssue(actor, scopeSet)) continue;
+			const mergedIds = extractStringList(actorIssueIds(actor), remote ? actorIssueIds(remote) : undefined);
+			const primaryScoped = resolveActorScopedIssueIds({ issueId: actor.issueId, issue_id: actor.issue_id, issueIds: mergedIds }, scopeSet)[0];
+			workers.set(actor.id, {
+				...actor,
+				issueId: primaryScoped ?? actor.issueId ?? remote?.issueId ?? issueId,
+				...(mergedIds.length > 0 ? { issueIds: mergedIds } : {}),
+				delegatedAt: actor.delegatedAt ?? remote?.delegatedAt,
 				activeTurnStartedAt: actor.activeTurnStartedAt ?? (actor.status === remote?.status ? remote.activeTurnStartedAt : undefined),
 			});
 		}
 		return [...workers.values()];
-	}, [live, actors, settledUrl, url, issueId]);
+	}, [live, scopeIds, multiScopeKey, multi, single.actors, single.settledUrl, singleUrl, issueId]);
 }

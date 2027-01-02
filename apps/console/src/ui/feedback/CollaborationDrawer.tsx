@@ -1,5 +1,5 @@
 import type { WireActor } from "@/core/protocol/types.ts";
-import { actorMatchesIssue, collaborationStatus, describeActorContext, extractWorkBasis, formatWorkBasisRef, isActiveActor, isRootActor, selectRecentCompletedCollaborators, selectStageCollaborators } from "@/core/state/actor-label.ts";
+import { actorMatchesIssue, collaborationStatus, describeActorContext, extractWorkBasis, formatWorkBasisRef, isActiveActor, isRootActor, resolveActorScopedIssueIds, selectRecentCompletedCollaborators, selectStageCollaborators } from "@/core/state/actor-label.ts";
 import { COLLABORATION_DRAWER_WIDTH } from "@/core/state/multipane-state.ts";
 import { formatLocalTime, formatRelativeTime, formatShortMonthDayTime } from "@/core/state/relative-time.ts";
 import { hasOpenNativeDialog, isImeComposing, listenWindow, pickString, resolveApiUrl, toggleSetItem, trapTabFocus } from "@/core/state/utils.ts";
@@ -49,8 +49,8 @@ function summarizeCollaborationBasis(actors: readonly WireActor[]) {
 }
 
 /** Parallel-work drawer showing each collaborator's task/issue, model, live status, and one-click stop. */
-export function CollaborationDrawer({ open, modal = true, title = "后台进展", selectedIssueId, actors, issueTitles, onClose, onSelectActor, onSelectIssue, onOpenConversations, onStopActor }: {
-	open: boolean; modal?: boolean; title?: string; selectedIssueId?: string | null; actors: readonly WireActor[]; issueTitles?: ReadonlyMap<string, string>;
+export function CollaborationDrawer({ open, modal = true, title = "后台进展", selectedIssueId, scopeIssueIds, actors, issueTitles, onClose, onSelectActor, onSelectIssue, onOpenConversations, onStopActor }: {
+	open: boolean; modal?: boolean; title?: string; selectedIssueId?: string | null; scopeIssueIds?: readonly string[]; actors: readonly WireActor[]; issueTitles?: ReadonlyMap<string, string>;
 	onClose: () => void; onSelectActor?: (actorId: string) => void; onSelectIssue?: (issueId: string) => void; onOpenConversations?: () => void;
 	onStopActor?: (actor: WireActor) => Promise<void> | void;
 }) {
@@ -81,17 +81,51 @@ export function CollaborationDrawer({ open, modal = true, title = "后台进展"
 	if (!open) return null;
 	const rank = (s: string) => (s === "waiting" ? 0 : s === "running" ? 1 : 2);
 	const heading = selectedIssueId ? "本单后台进展" : title;
-	const scopedActors = selectedIssueId
-		? actors.filter((a) => a.kind === "worker" && actorMatchesIssue(a, selectedIssueId))
+	const scopeSet = selectedIssueId ? new Set(scopeIssueIds?.length ? [selectedIssueId, ...scopeIssueIds] : [selectedIssueId]) : null;
+	const rawScoped = scopeSet
+		? actors.filter((a) => a.kind === "worker" && actorMatchesIssue(a, scopeSet))
 		: selectStageCollaborators(actors, null);
+	const seenIds = new Set<string>();
+	const scopedActors = rawScoped.filter((a) => { if (seenIds.has(a.id)) return false; seenIds.add(a.id); return true; });
+	const childOnlyCount = selectedIssueId ? scopedActors.filter((a) => !actorMatchesIssue(a, selectedIssueId)).length : 0;
 	const sorted = scopedActors.sort((a, b) => rank(a.status) - rank(b.status) || b.updatedAt - a.updatedAt);
 	const recentCompleted = selectedIssueId ? [] : selectRecentCompletedCollaborators(actors, null, now);
 	const active = sorted.filter((a) => isActiveActor(a) && !stoppedIds.has(a.id));
 	const badge = summarizeCollaborationPresence(active).badge, basis = summarizeCollaborationBasis(active);
 	const openActor = (id: string) => { if (onSelectActor) { onSelectActor(id); onClose(); } };
-	const issuePill = (issueId: string, small = false) => onSelectIssue
-		? <button type="button" data-collaborator-issue={issueId} onClick={() => { onSelectIssue(issueId); onClose(); }} className={`rounded-[5px] border border-rule bg-well px-1.5 py-0.5 font-mono ${small ? "text-[10.5px]" : "text-[11px]"} text-ink-2 transition-colors hover:border-edge hover:text-ink`}>{issueId}</button>
-		: <span data-collaborator-issue={issueId} className={`rounded-[5px] border border-rule bg-well px-1.5 py-0.5 font-mono ${small ? "text-[10.5px]" : "text-[11px]"} text-muted`}>{issueId}</span>;
+	const issuePill = (id: string, small = false) => {
+		const child = Boolean(selectedIssueId && id !== selectedIssueId);
+		const childTitle = child ? issueTitles?.get(id) : undefined;
+		const pillTitle = child ? (childTitle ? `子工单 ${id} · ${childTitle}` : `子工单 ${id}`) : undefined;
+		const pillClass = `rounded-[5px] border border-rule bg-well px-1.5 py-0.5 font-mono ${small ? "text-[10.5px]" : "text-[11px]"}`;
+		const pill = onSelectIssue
+			? (
+				<button
+					type="button"
+					data-collaborator-issue={id}
+					data-collaborator-child-issue={child ? "true" : undefined}
+					title={pillTitle}
+					onClick={() => { onSelectIssue(id); onClose(); }}
+					className={`${pillClass} text-ink-2 transition-colors hover:border-edge hover:text-ink`}
+				>{id}</button>
+			)
+			: (
+				<span
+					data-collaborator-issue={id}
+					data-collaborator-child-issue={child ? "true" : undefined}
+					title={pillTitle}
+					className={`${pillClass} text-muted`}
+				>{id}</span>
+			);
+		return child
+			? (
+				<span key={id} className="inline-flex items-center gap-1">
+					<span data-collaborator-child-badge="" className="rounded-[5px] bg-well px-1 py-0.5 text-[10px] text-muted">子单</span>
+					{pill}
+				</span>
+			)
+			: <span key={id}>{pill}</span>;
+	};
 	const handleStop = async (actor: WireActor) => {
 		if (!onStopActor || stoppingRef.current.has(actor.id)) return;
 		stoppingRef.current.add(actor.id);
@@ -106,7 +140,7 @@ export function CollaborationDrawer({ open, modal = true, title = "后台进展"
 			<aside ref={drawerRef} tabIndex={-1} role="dialog" aria-modal={modal} aria-label={heading} data-collaboration-drawer="" style={{ width: COLLABORATION_DRAWER_WIDTH }} className="flex h-full max-w-full flex-col border-l border-rule bg-sheet text-ink shadow-float outline-none">
 				<header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-rule px-5">
 					<div className="flex min-w-0 items-center gap-2">
-						<div className="min-w-0"><h2 className="truncate text-[14px] font-semibold text-ink">{heading}</h2>{selectedIssueId && <p data-collaboration-total="" className="text-[11px] text-muted">本单共派发 {scopedActors.length} 个任务</p>}</div>
+						<div className="min-w-0"><h2 className="truncate text-[14px] font-semibold text-ink">{heading}</h2>{selectedIssueId && <p data-collaboration-total="" className="text-[11px] text-muted">本单共派发 {scopedActors.length} 个任务{childOnlyCount > 0 ? `（含子单 ${childOnlyCount} 个）` : ""}</p>}</div>
 						{badge && <span className="shrink-0 rounded-pill border border-card-edge bg-well px-2 py-0.5 text-[11.5px] font-medium text-ink-2 num-tabular">{badge}</span>}
 					</div>
 					<button ref={closeBtnRef} type="button" aria-label="关闭后台助手" onClick={onClose} className="inline-flex size-9 items-center justify-center rounded-[9px] text-muted transition-colors hover:bg-hover hover:text-ink max-md:size-11"><X className="size-4" aria-hidden="true" /></button>
@@ -118,7 +152,10 @@ export function CollaborationDrawer({ open, modal = true, title = "后台进展"
 					{sorted.length === 0 ? <p className={recentCompleted.length > 0 ? "pt-4 pb-2 text-caption text-muted" : "py-10 text-center text-meta text-muted"}>{recentCompleted.length > 0 ? "当前没有运行中的后台助手" : "当前没有活跃的后台助手。"}</p> :
 						<ul className="divide-y divide-rule">
 							{sorted.map((actor) => {
-								const rawIssueId = selectedIssueId ?? actor.issueId ?? actor.issue_id ?? null, rawIssueTitle = rawIssueId ? (issueTitles?.get(rawIssueId) ?? "") : "";
+								const matchedScopeIds = scopeSet ? resolveActorScopedIssueIds(actor, scopeSet) : [];
+								const rawIssueId = matchedScopeIds[0] ?? (selectedIssueId ?? actor.issueId ?? actor.issue_id ?? null);
+								const extraScopeIssueIds = matchedScopeIds.slice(1);
+								const rawIssueTitle = rawIssueId ? (issueTitles?.get(rawIssueId) ?? "") : "";
 								const effStatus = stoppedIds.has(actor.id) ? "stopped" : collaborationStatus(actor);
 								const ctx = describeActorContext({ ...actor, status: effStatus, issueId: rawIssueId }, rawIssueId && rawIssueTitle ? { id: rawIssueId, title: rawIssueTitle } : null);
 								const { issueId, issueTitle, modelLabel, title: primary, statusLabel, summary, branchLabel } = ctx;
@@ -155,6 +192,7 @@ export function CollaborationDrawer({ open, modal = true, title = "后台进展"
 										</div>
 										<div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11.5px] leading-4 text-faint num-tabular">
 											{issueId && issuePill(issueId)}
+											{extraScopeIssueIds.map((extraId) => issuePill(extraId))}
 											{modelLabel && <span data-collaborator-model={modelLabel} className="rounded-[5px] bg-well px-1.5 py-0.5 text-[11px] text-muted">{modelLabel}</span>}
 											{workspacePill && <span data-collaborator-branch={workspacePill} className="max-w-[220px] truncate rounded-[5px] bg-well px-1.5 py-0.5 font-mono text-[11px] text-muted" title={workspacePill}>{workspacePill}</span>}
 											{delegatedLabel && <span data-collaborator-delegated-at={actor.delegatedAt!} title={`当前工单委派时间：${formatShortMonthDayTime(actor.delegatedAt!, now)}`}>委派于 {delegatedLabel}</span>}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ApiError, type IssueState, type OwnerSignal, type WireIssueSummary, type WireMessage } from "../core/protocol/types.ts";
 import { normalizeEscapedNewlines } from "../core/markdown/ref-core.ts";
-import { idleIssue, isIssueNeedsDecision, isClosedIssue, normalizeInboxSeq, resolveInboxMessageSeq, resolveMessageSeq, type IssueClass } from "../core/state/issue-classify.ts";
+import { collectParentLinkPairs, expandIssuesWithAncestors, idleIssue, isIssueNeedsDecision, isClosedIssue, normalizeInboxSeq, resolveInboxMessageSeq, resolveMessageSeq, type IssueClass } from "../core/state/issue-classify.ts";
 import { liveLane, useActorLiveSlice } from "./live-lane.ts";
 import { CLOCK_SKEW_MS, scanLiveTurn, type TurnTrace } from "../core/state/live-turn.ts";
 import { normalizeReceipt, scrubRootName } from "../core/state/actor-label.ts";
@@ -18,11 +18,15 @@ export const useIssueClassifier = (store: SyncStore = syncStore): ((issue: WireI
 export function useRunningIssues(store: SyncStore, lane = liveLane) {
 	const root = useSyncSlice(s => s.getExecution().rootId, Object.is, store, store.subscribeActors);
 	const bound = useSyncSlice(s => s.getExecution().issues, shallowEqual, store, store.subscribeActors);
+	const parentLinks = useSyncSlice(s => collectParentLinkPairs(s.issues, s.issueDeps.values()), shallowEqual, store, store.subscribeIssues);
 	const projected = useActorLiveSlice(root, lane, events => {
 		const turn = scanLiveTurn(events);
 		return turn?.issueStarts ? [...turn.issueStarts.keys()].join(",") : turn?.issueId ?? "";
 	});
-	return useMemo(() => new Set(projected ? [...bound, ...projected.split(",")] : bound), [bound, projected]);
+	return useMemo(
+		() => expandIssuesWithAncestors(projected ? [...bound, ...projected.split(",")] : bound, parentLinks),
+		[bound, projected, parentLinks],
+	);
 }
 
 export function useIssueStatus(store: SyncStore, lane = liveLane) {
