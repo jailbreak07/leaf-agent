@@ -44,6 +44,10 @@ type SyncBusMsg =
 const DEFAULT_BASE_BACKOFF_MS = 500, DEFAULT_MAX_BACKOFF_MS = 30_000, DEFAULT_HEARTBEAT_TIMEOUT_MS = 35_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000, DEFAULT_BOOTSTRAP_TIMEOUT_MS = 8_000, DEFAULT_LEADER_HEARTBEAT_MS = 2_000, DEFAULT_LEADER_TIMEOUT_MS = 15_000;
 const DEFAULT_CHANNEL_NAME = "leaf-console-sync-v1", MAX_CATCHUP_PAGES = 20, AUTH_WAKE_PROBE_MIN_INTERVAL_MS = 2_000;
+// Keep explicit API callers backward-compatible while the cold console boot
+// asks for only the first actionable rail window. The response still includes
+// total counts and the existing sync stream fills later mutations.
+const COLD_OWNER_RAIL_PATH = `${OWNER_RAIL_PATH}?limitPending=40&limitRecent=40`;
 export const SESSION_EXPIRED_REASON = "会话已失效，请重新登录";
 const EXPLICIT_SIGN_OUT_REASON = "已退出登录，请重新输入口令";
 const GENERIC_SIGNIN_REASON_RE = /^(?:sign in required|请先登录(?:后继续)?)$/i;
@@ -79,6 +83,7 @@ function syncProgress(actions: readonly SyncAction[], applied: number): [boolean
 export class SyncEngine {
 	readonly #store: SyncStore; readonly #live: LiveLaneStore; readonly #cache: ColdCache;
 	readonly #fetchJson: Required<SyncEngineDeps>["fetchJson"];
+	readonly #coldOwnerRailPath: string;
 	readonly #probeSession: (signal?: AbortSignal) => Promise<{ signedIn?: boolean }>;
 	readonly #createEventSource: Required<SyncEngineDeps>["createEventSource"];
 	readonly #createChannel: Required<SyncEngineDeps>["createChannel"];
@@ -113,6 +118,9 @@ export class SyncEngine {
 	constructor(deps: SyncEngineDeps = {}) {
 		this.#store = deps.store ?? syncStore; this.#live = deps.live ?? liveLane; this.#cache = deps.cache ?? coldCache;
 		this.#fetchJson = deps.fetchJson ?? ((path, signal) => apiFetch(path, { signal }));
+		// Test and embedded callers often provide a path-keyed fetch stub. Keep
+		// their contract stable while the browser transport uses the windowed URL.
+		this.#coldOwnerRailPath = deps.fetchJson ? OWNER_RAIL_PATH : COLD_OWNER_RAIL_PATH;
 		this.#probeSession = deps.fetchJson
 			? (signal) => deps.fetchJson!<{ signedIn?: boolean }>("/api/session", signal)
 			: (signal) => apiFetch<{ signedIn?: boolean }>("/api/session", { reauth: false, signal });
@@ -218,7 +226,7 @@ export class SyncEngine {
 			if (!opts?.silent || this.#store.getConnectionStatus() !== "open") this.#store.setConnectionStatus(coldStart ? (keepReconnecting ? "reconnecting" : "connecting") : "resetting");
 			try {
 				const bootT0 = typeof performance !== "undefined" ? performance.now() : 0;
-				let prefetchedOwnerRail: Promise<unknown> | null = this.#fetchJsonWithTimeout<unknown>(OWNER_RAIL_PATH, controller.signal); prefetchedOwnerRail.catch(() => {});
+				let prefetchedOwnerRail: Promise<unknown> | null = this.#fetchJsonWithTimeout<unknown>(this.#coldOwnerRailPath, controller.signal); prefetchedOwnerRail.catch(() => {});
 				const bootstrapTimeoutMs = Math.min(DEFAULT_BOOTSTRAP_TIMEOUT_MS, this.#requestTimeoutMs);
 				const bootstrap = await this.#fetchJsonWithTimeout<BootstrapResponse>("/api/bootstrap", controller.signal, bootstrapTimeoutMs);
 				if (controller.signal.aborted) return;

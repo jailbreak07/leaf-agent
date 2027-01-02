@@ -6,7 +6,7 @@ import type { BootstrapResponse, OwnerRailProjection, WireIssueSummary } from "@
 import { hasOpenOwnerRequests } from "@/core/state/issue-classify.ts";
 import { useDesktopAlerts } from "@/data/desktop-notify.ts";
 import { markIssueRead, markIssueUnread } from "@/data/issue-approval.ts";
-import { OWNER_RAIL_PATH, refreshOwnerRail, resetOwnerRailRuntime } from "@/data/owner-rail.ts";
+import { loadMoreOwnerRail, OWNER_RAIL_PATH, refreshOwnerRail, resetOwnerRailRuntime } from "@/data/owner-rail.ts";
 import { type EventSourceLike, SyncEngine } from "@/data/sync-engine.ts";
 import { SyncStore } from "@/data/sync-store.ts";
 import { ChatPane } from "@/features/chat/ChatPane.tsx";
@@ -696,6 +696,28 @@ describe("Console Owner Left-Rail single source of truth via GET /api/issues/own
 		expect(container.querySelector("[data-todo-count]")?.textContent).toBe("1");
 		resetOwnerRailRuntime(sharedStore);
 		vi.unstubAllGlobals();
+	});
+
+	it("pages bounded recent owner-rail windows and preserves server counts", async () => {
+		const store = new SyncStore();
+		const first = makeOwnerRail({ recent: [makeOwnerRailItem({ id: "I1", status: "done", ownerExposedAt: NOW - 2_000 })] });
+		const initial: OwnerRailProjection = { ...first, hasMoreRecent: true };
+		store.setOwnerRail(initial);
+		const pageBase = makeOwnerRail({ recent: [makeOwnerRailItem({ id: "I2", status: "done", ownerExposedAt: NOW - 1_000 })] });
+		const page: OwnerRailProjection = {
+			...pageBase,
+			counts: { ...pageBase.counts, recent: 2, totalExposed: 2 },
+		};
+		const fetchImpl = vi.fn(async (url: string | URL | Request) => {
+			expect(String(url)).toContain(`${OWNER_RAIL_PATH}?limitPending=40&limitRecent=40&offsetRecent=1`);
+			return jsonRes(page);
+		}) as unknown as typeof fetch;
+
+		const merged = await loadMoreOwnerRail(store, { fetchImpl });
+		expect(merged?.recent.map((item) => item.id)).toEqual(["I1", "I2"]);
+		expect(merged?.counts.recent).toBe(2);
+		expect(merged?.hasMoreRecent).toBeUndefined();
+		expect(store.getOwnerRail()?.recent.map((item) => item.id)).toEqual(["I1", "I2"]);
 	});
 
 	it(

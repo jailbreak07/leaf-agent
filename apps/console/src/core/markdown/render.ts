@@ -1,5 +1,4 @@
 import { mapProseOutsideCode } from "./ref-core.ts";
-import remend from "remend";
 import { splitMarkdownBlocks, type FrozenBlock } from "./block-splitter.ts";
 import { linkifyMarkdownMath } from "./math.ts";
 import { extractRefs, linkifyMarkdownRefs, normalizeCjkEmphasis, rewriteLegacyAttachmentImages } from "./refs.ts";
@@ -217,7 +216,10 @@ export function prepareStreamingMarkdown(source: string, cache?: Map<string, Pre
 		}
 		return item;
 	});
-	const repairedTail = activeTail ? remend(activeTail) : "";
+	// The block splitter already keeps incomplete fences and inline tokens in
+	// the active tail. ReactMarkdown safely renders that text as it arrives, so
+	// avoid a second full Markdown parser/stringifier pass on every token batch.
+	const repairedTail = activeTail;
 	return { frozen: preparedFrozen, activeTailRaw: activeTail, activeTailSource: prepareMarkdownBlock(repairedTail) };
 }
 

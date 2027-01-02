@@ -46,11 +46,11 @@ function normalizeOwnerRailProjection(raw: unknown): OwnerRailProjection | null 
 	const norm = (arr: unknown[], s: "pending" | "recent") => arr.map((it) => normalizeItem(it, s)).filter((x): x is WireOwnerRailItem => x !== null);
 	const pending = norm(rec.pending, "pending"), recent = norm(rec.recent, "recent"), computed = computeCounts(pending, recent), rc = asRecord(rec.counts);
 	const counts = rc ? (Object.fromEntries(COUNT_KEYS.map((k) => [k, Math.trunc(pickNumber(rc[k]) ?? computed[k])])) as unknown as WireOwnerRailCounts) : computed;
-	return { pending, recent, counts };
+	return { pending, recent, counts, ...(rec.hasMoreRecent === true ? { hasMoreRecent: true } : {}) };
 }
 const sameItem = (a: WireOwnerRailItem, b: WireOwnerRailItem): boolean => ITEM_KEYS.every((k) => a[k] === b[k]) && a.openRequests.length === b.openRequests.length && a.openRequests.every((r, i) => r.inboxSeq === b.openRequests[i]?.inboxSeq && r.summary === b.openRequests[i]?.summary);
 const sameProjection = (a: OwnerRailProjection | null, b: OwnerRailProjection | null): boolean =>
-	a === b || Boolean(a && b && a.pending.length === b.pending.length && a.recent.length === b.recent.length && COUNT_KEYS.every((k) => a.counts[k] === b.counts[k]) && a.pending.every((it, i) => sameItem(it, b.pending[i]!)) && a.recent.every((it, i) => sameItem(it, b.recent[i]!)));
+	a === b || Boolean(a && b && a.hasMoreRecent === b.hasMoreRecent && a.pending.length === b.pending.length && a.recent.length === b.recent.length && COUNT_KEYS.every((k) => a.counts[k] === b.counts[k]) && a.pending.every((it, i) => sameItem(it, b.pending[i]!)) && a.recent.every((it, i) => sameItem(it, b.recent[i]!)));
 const cmpPending = (a: WireOwnerRailItem, b: WireOwnerRailItem) => a.priority - b.priority || (a.attentionKind === "needs_reply" ? 0 : 1) - (b.attentionKind === "needs_reply" ? 0 : 1) || b.lastActivityAt - a.lastActivityAt || b.num - a.num;
 const cmpRecent = (a: WireOwnerRailItem, b: WireOwnerRailItem) => b.lastActivityAt - a.lastActivityAt || b.num - a.num;
 function replaceRailItem(rail: OwnerRailProjection, issueId: string, fn: (item: WireOwnerRailItem) => WireOwnerRailItem | null): OwnerRailProjection {
@@ -187,6 +187,27 @@ export function refreshOwnerRailIfActive(store: SyncStore = syncStore, opts: { f
 	if ((rt && rt.mounts > 0) || store.getOwnerRail() !== null) void refreshOwnerRail(store, opts);
 	else store.invalidateOwnerRail();
 }
+
+/** Fetch the next recent-rail window and append it without disturbing the
+ * current selection or optimistic read/flag writes. The server's counts and
+ * hasMoreRecent bit remain authoritative for the next page. */
+export async function loadMoreOwnerRail(store: SyncStore = syncStore, opts: { fetchImpl?: typeof fetch } = {}): Promise<OwnerRailProjection | null> {
+	const current = store.getOwnerRail();
+	if (!current?.hasMoreRecent) return current;
+	const fetchImpl = opts.fetchImpl ?? getRuntime(store).pref ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : undefined);
+	if (!fetchImpl) return current;
+	const path = `${OWNER_RAIL_PATH}?limitPending=40&limitRecent=40&offsetRecent=${encodeURIComponent(String(current.recent.length))}`;
+	const response = await fetchImpl(resolveApiUrl(path), { method: "GET", credentials: "include", headers: { accept: "application/json" } });
+	const parsed = await readResponseBody(response, true);
+	if (!response.ok) throwHttpError(response, parsed, `Owner rail page failed (${response.status})`, true);
+	const page = normalizeOwnerRailProjection(parsed);
+	if (!page) return current;
+	const seen = new Set(current.recent.map((item) => item.id));
+	const recent = [...current.recent, ...page.recent.filter((item) => !seen.has(item.id))];
+	const merged = { pending: page.pending, recent, counts: page.counts, ...(page.hasMoreRecent ? { hasMoreRecent: true } : {}) };
+	if (!sameProjection(current, merged)) store.setOwnerRail(merged, store.getOwnerRailDirtySeq());
+	return merged;
+}
 /** Always send an explicit snapshot, even when the rail hasn't loaded yet. */
 export const snapshotRequestSeqs = (item: WireOwnerRailItem | undefined, visible?: ReadonlySet<number>): number[] =>
 	item?.openRequests.filter(r => !visible || visible.has(r.inboxSeq)).map(r => r.inboxSeq) ?? [];
@@ -220,7 +241,10 @@ export function useOwnerRail(store: SyncStore = syncStore, opts: { fetchImpl?: t
 		const rt = getRuntime(store);
 		rt.mounts += 1;
 		if (fetchImpl) rt.pref = fetchImpl;
-		if (store.isOwnerRailStale() && (!rt.status.error || rt.gen !== store.getHydrateGen())) void refreshOwnerRail(store, { fetchImpl });
+		// SyncEngine starts one owner-rail request alongside the cold bootstrap and
+		// hands its result to this runtime after hydration. Do not start a second
+		// request while that cold transport is still connecting.
+		if (store.isOwnerRailStale() && store.getConnectionStatus() !== "connecting" && store.getConnectionStatus() !== "resetting" && (!rt.status.error || rt.gen !== store.getHydrateGen())) void refreshOwnerRail(store, { fetchImpl });
 		const unsubDirty = store.subscribeOwnerRailDirty(() => {
 			const now = Date.now(), open = store.getConnectionStatus() === "open" && store.getOwnerRail() !== null;
 			if (rt.timer === null) rt.t0 = now;

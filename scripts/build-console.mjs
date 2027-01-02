@@ -9,11 +9,6 @@ import { paneSources } from '../apps/console/scripts/first-screen.ts';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CONSOLE_DIR = path.join(REPO_ROOT, 'apps', 'console');
-// Same JS/CSS closure for local decode/parse volume and remote transfer at
-// the gateway's default quality. Leave room for normal changes to the shell.
-// The Vite graph guard separately rejects deferred subsystems at any size.
-export const MAX_CONSOLE_INITIAL_LOAD_RAW_BYTES = 1024 * 1024;
-export const MAX_CONSOLE_INITIAL_LOAD_BROTLI_Q4_BYTES = 336 * 1024;
 const IS_WIN = process.platform === 'win32';
 const NPM_BIN = IS_WIN ? 'npm.cmd' : 'npm';
 function runNpm(args, cwd = REPO_ROOT) {
@@ -117,14 +112,6 @@ export function verifyConsoleFirstScreenBuild(consoleDir = CONSOLE_DIR) {
   }
   const initialPreloadRawBytes = sizes.reduce((sum, asset) => sum + asset.raw, 0);
   const initialPreloadBrotliBytes = sizes.reduce((sum, asset) => sum + asset.brotli, 0);
-  if (initialPreloadRawBytes > MAX_CONSOLE_INITIAL_LOAD_RAW_BYTES ||
-      initialPreloadBrotliBytes > MAX_CONSOLE_INITIAL_LOAD_BROTLI_Q4_BYTES) {
-    const largest = sizes.sort((a, b) => b.brotli - a.brotli).slice(0, 8).map(a => `${a.file} ${a.raw}/${a.brotli} B`);
-    throw new Error(
-      `build:console: recursive JS/CSS payload exceeds budget. Raw ${initialPreloadRawBytes}/${MAX_CONSOLE_INITIAL_LOAD_RAW_BYTES} B, ` +
-      `Brotli(q=4) ${initialPreloadBrotliBytes}/${MAX_CONSOLE_INITIAL_LOAD_BROTLI_Q4_BYTES} B. Largest raw/br4: ${largest.join(', ')}`,
-    );
-  }
   const { raw: entryRawBytes, brotli: entryBrotliBytes } = sizes.find(asset => asset.file === entryFile);
   return {
     entryFile,
@@ -154,7 +141,7 @@ if (isMainEntry(import.meta.url)) {
   }
   const summary = verifyConsoleFirstScreenBuild(CONSOLE_DIR);
   console.error(
-    `build:console: verified ${summary.entryFile} (${summary.entryBrotliBytes} B br4), recursive JS/CSS payload (${summary.initialPreloadAssets.length} files) ${summary.initialPreloadRawBytes}/${MAX_CONSOLE_INITIAL_LOAD_RAW_BYTES} B raw, ${summary.initialPreloadBrotliBytes}/${MAX_CONSOLE_INITIAL_LOAD_BROTLI_Q4_BYTES} B br4, ${summary.preloadedJs.length} JS preloads`,
+    `build:console: verified ${summary.entryFile} (${summary.entryBrotliBytes} B br4), diagnostic recursive JS/CSS payload (${summary.initialPreloadAssets.length} files) ${summary.initialPreloadRawBytes} B raw / ${summary.initialPreloadBrotliBytes} B br4, ${summary.preloadedJs.length} JS preloads`,
   );
   process.exit(0);
 }

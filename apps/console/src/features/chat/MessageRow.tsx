@@ -15,15 +15,17 @@ import { useCopyFeedback, useElementSelection, useSelectionQuotePosition } from 
 import { ReceiptBadge } from "@/ui/feedback/ReceiptBadge.tsx";
 import { MessageBody } from "./MessageBody.tsx";
 import { MarkdownView } from "@/ui/markdown/MarkdownView.tsx";
-import { TurnTraceBlock } from "@/ui/feedback/TurnTraceBlock.tsx";
+import { lazyWithReload } from "@/ui/lazy-with-reload.ts";
 import { Badge } from "@/ui/primitives/Badge.tsx";
 import {
 	Activity, AlertTriangle, Bell, Check, ChevronDown, Copy, CornerUpLeft, Loader2, Pencil, Settings, Trash2, Undo2, Webhook,
 } from "lucide-react";
-import { memo, useCallback, useRef, useState } from "react";
+import { memo, Suspense, useCallback, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 export { MessageBody };
+
+const TurnTraceBlock = lazyWithReload(() => import("@/ui/feedback/TurnTraceBlock.tsx").then(({ TurnTraceBlock }) => ({ default: TurnTraceBlock })));
 
 export const MessageDivider = memo(function MessageDivider({ label, unread = false }: { label: string; unread?: boolean }) {
 	const line = <span className="h-px flex-1 bg-rule" />;
@@ -313,11 +315,11 @@ export const MessageRow = memo(function MessageRow({
 			<MessageActionButtons store={store} message={message} authorLabel={author} onQuote={onQuoteMessage} selectedSnippet={selectedSnippet} onQuoteSnippet={makeSnippetQuoter(author)} trace={effectiveTrace} actorId={liveState?.actorId ?? traceActorId ?? message.senderId ?? undefined} />
 		</header>}
 		{(showTrace || !isTraceOnlyMode) && <div ref={bodyRef} onMouseUp={syncSelection} onKeyUp={syncSelection} className={cx("w-full min-w-0", isLiveMode ? "space-y-1.5" : "flex flex-col items-start gap-1")}>
-			{showTrace && <TurnTraceBlock live={isLiveMode} trace={effectiveTrace} actorId={liveState?.actorId ?? traceActorId} actorName={liveState?.actorName}
+			{showTrace && <Suspense fallback={null}><TurnTraceBlock live={isLiveMode} trace={effectiveTrace} actorId={liveState?.actorId ?? traceActorId} actorName={liveState?.actorName}
 				loadSteps={turnStepsLoader(effectiveTrace, store.dbEpoch)}
 				statusLine={liveState?.statusLine} fallbackTs={liveState?.fallbackTs} hasAnswer={message ? Boolean(message.text.trim()) : Boolean(liveState?.streamedTokens.trim())}
 				rowKey={rowKey ?? effectiveTrace?.turnId ?? effectiveTrace?.id} open={traceOpen} onToggle={onToggleTrace ? handleToggleTrace : undefined}
-				openGroups={traceOpenGroups} onToggleGroup={onToggleTraceGroup ? handleToggleTraceGroup : undefined} openSteps={traceOpenSteps} onToggleStep={onToggleTraceStep ? handleToggleTraceStep : undefined} className={message ? "w-full" : undefined} />}
+				openGroups={traceOpenGroups} onToggleGroup={onToggleTraceGroup ? handleToggleTraceGroup : undefined} openSteps={traceOpenSteps} onToggleStep={onToggleTraceStep ? handleToggleTraceStep : undefined} className={message ? "w-full" : undefined} /></Suspense>}
 			{!isTraceOnlyMode && <div data-turn-answer="" className="w-full min-w-0 text-ink">
 				{message ? <MessageBody issueId={issueId} source={message.text} store={store} onRefClick={onRefClick} activeArtifactTarget={activeArtifactTarget} />
 					: liveState?.streamedTokens ? <div data-streaming-preview="" className="w-full min-w-0 text-ink"><MarkdownView issueId={issueId} source={liveState.streamedTokens} streaming onRefClick={onRefClick} activeArtifactTarget={activeArtifactTarget} /></div> : null}

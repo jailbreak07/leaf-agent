@@ -27,7 +27,7 @@ import {
 	useRecentDoneIssuesState,
 } from "@/data/issue-feeds.ts";
 import { liveLane as defaultLiveLane, useActorLiveSlice, type LiveLaneStore } from "@/data/live-lane.ts";
-import { refreshOwnerRail, useOwnerRail, useOwnerRailStatus } from "@/data/owner-rail.ts";
+import { loadMoreOwnerRail, refreshOwnerRail, useOwnerRail, useOwnerRailStatus } from "@/data/owner-rail.ts";
 import { shallowEqual, syncStore, useClosedIssues, useFlaggedIssueIds, useOpenIssues, useSyncSlice, useThreadMessages, useUnreadCutoverAt, type SyncStore } from "@/data/sync-store.ts";
 import { BoardHint } from "./WorkbenchChrome.tsx";
 import { ContextualHint, markHintDone } from "@/ui/ContextualHint.tsx";
@@ -80,6 +80,7 @@ export function InboxRail({
 }: InboxRailProps) {
 	const isCollapsedDesktop = collapsed && !mobileRoot;
 	const [selectedTab, setTab] = useState<InboxFilterTab>(() => (viewMemory.inboxTab === "flag" || viewMemory.inboxTab === "done" ? viewMemory.inboxTab : "pending"));
+	const [railLoadingMore, setRailLoadingMore] = useState(false);
 	const tab = isCollapsedDesktop ? "pending" : selectedTab;
 	const ownerRail = useOwnerRail(store, { fetchImpl }), railStatus = useOwnerRailStatus(store), openIssues = useOpenIssues(store), closedIssues = useClosedIssues(store);
 	const {
@@ -206,8 +207,9 @@ export function InboxRail({
 			if (!isCollapsedDesktop || list.length > 0) list.push({ kind: "divider", id: "div:recent", label: "近期处理" });
 			for (const it of exposedRecentItems) list.push({ kind: "issue", id: it.id, item: toRailRow(it, false), zone: "recent" });
 		}
+		if (!isCollapsedDesktop && ownerRail?.hasMoreRecent) list.push({ kind: "load_more", id: "row:owner-rail-load-more" });
 		return list;
-	}, [tab, isCollapsedDesktop, reading, store, pendingRailItems, recentRailItems, openIssues, mergedClosedIssues, backfilledFlaggedIssues, doneHasMore, doneLoadingMore, doneLoadMoreError, isRailItemFlagged, isSummaryFlagged, toRailRow, toSummaryRow]);
+	}, [tab, isCollapsedDesktop, reading, store, ownerRail?.hasMoreRecent, pendingRailItems, recentRailItems, openIssues, mergedClosedIssues, backfilledFlaggedIssues, doneHasMore, doneLoadingMore, doneLoadMoreError, isRailItemFlagged, isSummaryFlagged, toRailRow, toSummaryRow]);
 	const orderedIds = useMemo(() => rows.filter(r => r.kind === "issue").map(r => r.id), [rows]);
 	useEffect(() => { onOrderChange?.(orderedIds); }, [onOrderChange, orderedIds]);
 
@@ -260,6 +262,15 @@ export function InboxRail({
 		const next = orderedIds[orderedIds.indexOf(id) + 1];
 		if (advance && next) onSelectIssue(next, orderedIds);
 	};
+	const [railLoadMoreError, setRailLoadMoreError] = useState<string | null>(null);
+	const loadMoreRail = useCallback(() => {
+		if (railLoadingMore || !ownerRail?.hasMoreRecent) return;
+		setRailLoadingMore(true);
+		setRailLoadMoreError(null);
+		void loadMoreOwnerRail(store, { fetchImpl }).then(() => undefined).catch((error) => {
+			setRailLoadMoreError(errorMessage(error, "加载近期处理失败，请稍后重试"));
+		}).finally(() => setRailLoadingMore(false));
+	}, [fetchImpl, ownerRail?.hasMoreRecent, railLoadingMore, store]);
 	const onShortcut = useEffectEvent((e: KeyboardEvent) => {
 		if (!isWorkbenchNav || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || isImeComposing(e) || e.repeat ||
 			isEditableTarget(e.target) || isEditableTarget(document.activeElement) || hasOpenNativeDialog() || listRef.current?.closest("[inert]") ||
@@ -310,6 +321,27 @@ export function InboxRail({
 			);
 		}
 		if (row.kind === "load_more") {
+			if (row.id === "row:owner-rail-load-more") {
+				return (
+					<div className="flex flex-col items-stretch gap-1 px-2 py-1.5">
+						{railLoadMoreError && (
+							<p role="alert" data-inbox-load-more-error="owner-rail" className="px-1 text-[11.5px] text-danger-ink">
+								{railLoadMoreError}
+							</p>
+						)}
+						<button
+							type="button"
+							data-inbox-owner-rail-load-more=""
+							disabled={railLoadingMore}
+							onClick={loadMoreRail}
+							className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-rule bg-sheet px-2.5 text-[12px] font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink disabled:opacity-50"
+						>
+							{railLoadingMore && <RefreshCw className="size-3 animate-spin" aria-hidden="true" />}
+							<span>{railLoadingMore ? "正在加载…" : railLoadMoreError ? "重试加载更多" : "加载更多近期处理"}</span>
+						</button>
+					</div>
+				);
+			}
 			const totalCount = doneTotalCount;
 			const loadMoreLabel = doneLoadingMore
 				? "正在加载…"
