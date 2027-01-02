@@ -333,14 +333,14 @@ const renderChat = useCallback((ctx: WorkbenchPaneContext) => (
 	<Lazy><ChatPane
 		mainSearch={ctx.selectedIssueId ? undefined : mainSearch} issueSearch={ctx.selectedIssueId && issueSearch?.issueId === ctx.selectedIssueId ? issueSearch : undefined}
 		onMainHistoryChange={ctx.selectedIssueId ? undefined : ctx.onMainHistoryChange} mainHistoryResetSeq={ctx.mainHistoryResetSeq}
-		pendingVisit={ctx.pendingVisit} selectedIssue={ctx.selectedIssue ?? null} issueId={ctx.selectedIssueId} title="主对话" minimalHeader dockedTabs
+		pendingVisit={ctx.pendingVisit} selectedIssue={ctx.selectedIssue ?? null} issueId={ctx.selectedIssueId} title="主对话" minimalHeader dockedTabs centered={ctx.chatExpanded}
 		mobileMode={ctx.isMobile} onMobileSegmentChange={ctx.setMobileSegment}
 		onRevealIssue={() => {
 			if (ctx.stageChat && ctx.selectedIssueId) openStageRef(ctx.selectedIssueId);
 			else if (ctx.isMobile) ctx.setMobileSegment("detail");
 			else if (ctx.paneState.workspace) ctx.activateArtifactTab("issue");
 		}}
-		onMobileBack={ctx.selectedIssueId ? (origin.origin ? closeIssue : ctx.mobileBackToInbox) : undefined} onCollapseDock={ctx.onCollapseDock}
+		onMobileBack={ctx.selectedIssueId ? (origin.origin ? closeIssue : ctx.mobileBackToInbox) : undefined} onCollapseDock={ctx.onCollapseDock} onExpand={ctx.onToggleChatExpand} expanded={ctx.chatExpanded}
 		headerTrailing={ctx.isMobile || Boolean(ctx.selectedIssueId) || ctx.stageChat ? ctx.collaborationTrigger : null}
 		stageChat={ctx.stageChat && { ...ctx.stageChat, mainHeaderTrailing: <AutopilotControl>{ctx.collaborationTrigger}</AutopilotControl> }} onBack={() => setCompactPane("main")}
 		onOpenSettings={openSettings} onOpenDiscovery={canShowLocalDiscovery ? openDiscovery : undefined} onOpenSetup={chatSetup}

@@ -62,7 +62,7 @@ interface ChatPaneProps {
 	headerLeading?: ReactNode; headerTrailing?: ReactNode; headerExtra?: ReactNode; inlineOffline?: boolean; dockedTabs?: boolean;
 	stageChat?: { nav: "board" | "artifacts"; resumeMain: boolean; setResumeMain: (main: boolean) => void; mainHeaderTrailing: ReactNode };
 	mobileMode?: boolean; onMobileSegmentChange?: (segment: "detail" | "chat") => void; onMobileBack?: () => void;
-	onCollapseDock?: () => void; onOpenSettings?: () => void; onOpenSetup?: (sendAfterSetup?: () => void) => void; onOpenDiscovery?: () => void;
+	onCollapseDock?: () => void; onExpand?: () => void; expanded?: boolean; onOpenSettings?: () => void; onOpenSetup?: (sendAfterSetup?: () => void) => void; onOpenDiscovery?: () => void;
 }
 const retriesFor = createRetryQueues<ChatRetryExtra>("chat", sanitizeChatExtra);
 const ManagedRuntimeWelcome = lazy(() => import("./ManagedRuntimeWelcome.tsx"));
@@ -93,7 +93,7 @@ export function ChatPane({
 	messages: messagesProp, store = defaultSyncStore, liveLane = defaultLiveLane, cache = defaultColdCache, fetchImpl, liveActorId, undoWindowMs, className = "",
 	onSendMessage, onRefClick, activeArtifactTarget = null, onBack, title = "主对话", minimalHeader = false, centered = false,
 	headerLeading, headerTrailing, headerExtra, inlineOffline = false, dockedTabs = false, quoteRef, stageChat,
-	mobileMode = false, onMobileSegmentChange, onMobileBack, onCollapseDock, onOpenSettings, onOpenSetup: requestSetup, onOpenDiscovery,
+	mobileMode = false, onMobileSegmentChange, onMobileBack, onCollapseDock, onExpand, expanded = false, onOpenSettings, onOpenSetup: requestSetup, onOpenDiscovery,
 }: ChatPaneProps) {
 	const contextIssueId = issueIdProp !== undefined ? issueIdProp : (selectedIssue?.id ?? null), [dockTab, setDockTab] = useState<DockChatTab>(stageChat?.resumeMain ? "main" : "issue");
 	const [ferry, setFerry] = useState<{ from: string; to: string; issue: string }>();
@@ -762,12 +762,12 @@ export function ChatPane({
 			<ChatHeaderBar minimalHeader={minimalHeader} hasContextIssue={Boolean(dockedTabs && contextIssueId)} activeDockTab={effectiveDockTab}
 				onDockTabChange={dockedTabs && contextIssueId ? changeDockTab : undefined} mainUnread={mainUnread} issueUnread={issueUnread}
 				pendingReplyCount={countIssuePendingReplies(contextStoreIssue ?? selectedIssue, contextRailItem)}
-				issueTag={contextIssueTag} issueTitle={contextIssueTitle} onBack={onBack}
+				issueTag={contextIssueTag} issueTitle={contextIssueTitle} onExpand={onExpand} expanded={expanded} onBack={onBack}
 					mobileMode={mobileMode} onMobileSegmentChange={onMobileSegmentChange} onMobileBack={onMobileBack}
-				title={title} headerLeading={headerLeading} headerTrailing={activeIssueId && leadId ? <>
-					<IssueSessionPill key={sessionKey} issueId={activeIssueId} actorId={leadId} model={leadModel} usedPct={lead?.usedPct}
-						toRoot={toRoot} onSwitch={() => setRootTarget(toRoot ? null : sessionKey)} />{headerTrailing}
-				</> : stageChat && !activeIssueId ? stageChat.mainHeaderTrailing : headerTrailing}
+				title={title} headerLeading={headerLeading}
+				sessionBadge={activeIssueId && leadId ? <IssueSessionPill key={sessionKey} issueId={activeIssueId} actorId={leadId} model={leadModel} usedPct={lead?.usedPct}
+					toRoot={toRoot} onSwitch={() => setRootTarget(toRoot ? null : sessionKey)} /> : undefined}
+				headerTrailing={stageChat && !activeIssueId ? stageChat.mainHeaderTrailing : headerTrailing}
 				onCollapseDock={onCollapseDock && (() => { stageChat?.setResumeMain(!activeIssueId); onCollapseDock(); })} activeRuntime={leadId ? undefined : activeRuntime}
 					fetchImpl={fetchImpl} onOpenSettings={switchModel} onOpenSetup={onOpenSetup} />
 			{headerExtra}

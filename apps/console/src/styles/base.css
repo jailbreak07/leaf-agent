@@ -82,6 +82,8 @@ math mi[mathvariant="normal"] { font-style: normal; }
   .workbench-grid[data-chat-mode="dock"] > [data-pane="chat"] [data-agent-bubble] .prose :is(th, :not(pre) > code) { background: var(--bubble); }
   .workbench-grid > [data-pane="chat"] [data-chat-context-bar], .workbench-grid > [data-pane="chat"] [data-chat-composer-bar] { background: var(--well); }
   .workbench-grid > [data-pane="chat"] [data-unified-composer] { background: var(--sheet); }
+  .workbench-grid[data-chat-mode="full"] > [data-pane="chat"] { background: var(--sheet); border-left: 0; }
+  .workbench-grid[data-chat-mode="full"] > [data-pane="chat"] :is([data-chat-context-bar], [data-chat-composer-bar]) { background: var(--sheet); }
   .workbench-grid > [data-pane="chat"][data-chat-overlay="true"] { position: absolute; inset-block: 0; inset-inline-end: 0; inline-size: min(360px, calc(100% - 56px)); z-index: 30; box-shadow: var(--shadow-dialog); }
   .workbench-grid[data-chat-overlay="true"] [data-kanban-toolbar] > :first-child { flex: 1 1 0; max-width: 18rem; }
   .workbench-grid[data-chat-overlay="true"] [data-kanban-column] { min-width: 160px; }
@@ -166,6 +168,7 @@ math mi[mathvariant="normal"] { font-style: normal; }
     &:not(:has(.window-banner)) .workbench-grid[data-rail-folded="true"] {
       --header-inset: calc(var(--traffic-safe) - var(--pane-inbox-collapsed-w));
       & > [data-pane="main"] [data-chat-context-bar], & .issue-header:not(dialog *),
+      &[data-chat-mode="full"] > [data-pane="chat"] [data-chat-context-bar],
       & [data-workspace-header][data-top-left],
       &[data-layout="dominant"] > [data-pane="artifacts"] [data-artifacts-pane] > header,
       & [data-chat-artifacts-pane] [data-dominant="true"] > header { padding-left: var(--header-inset); }

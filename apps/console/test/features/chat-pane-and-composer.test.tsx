@@ -610,8 +610,9 @@ describe("Chat Pane, Main Chat & Composer Contracts", () => {
 	});
 
 	describe("ChatHeaderBar onCollapseDock wiring & ChatPane scoped stop isolation", () => {
-		it("renders a compact shrink-0 collapse icon button in docked ChatHeaderBar and fires onCollapseDock", () => {
+		it("renders compact shrink-0 expand and collapse icon buttons in docked ChatHeaderBar and fires callbacks", () => {
 			const onCollapseDock = vi.fn();
+			const onExpand = vi.fn();
 			const onDockTabChange = vi.fn();
 
 			dom.render(
@@ -623,6 +624,7 @@ describe("Chat Pane, Main Chat & Composer Contracts", () => {
 					issueTag="#I3769"
 					issueTitle="多 Agent 并发压测"
 					title="主对话"
+					onExpand={onExpand}
 					onCollapseDock={onCollapseDock}
 					onOpenSettings={() => {}}
 					activeRuntime={{
@@ -638,15 +640,20 @@ describe("Chat Pane, Main Chat & Composer Contracts", () => {
 			const header = dom.container.querySelector<HTMLElement>("[data-chat-dock-tabs]");
 			const tablist = header?.querySelector<HTMLElement>('[role="tablist"]');
 			const badge = header?.querySelector<HTMLButtonElement>("[data-active-runtime-badge]");
+			const expandBtn = header?.querySelector<HTMLButtonElement>("[data-chat-expand]");
 			const collapseBtn = header?.querySelector<HTMLButtonElement>("[data-chat-collapse]");
 
+			expect(expandBtn?.className).toContain("shrink-0");
+			expect(expandBtn?.getAttribute("aria-label")).toBe("全屏展开对话");
+			expect(expandBtn?.getAttribute("aria-pressed")).toBe("false");
 			expect(collapseBtn?.className).toContain("shrink-0");
 			expect(collapseBtn?.getAttribute("aria-label")).toBe("收起对话栏");
-			expect(header?.querySelector("[data-chat-expand]")).toBeNull();
 			expect(tablist?.className).toContain("shrink-0");
 			expect(badge?.className).toContain("min-w-0");
 			expect(badge?.className).toContain("shrink");
 
+			act(() => expandBtn!.click());
+			expect(onExpand).toHaveBeenCalledTimes(1);
 			act(() => collapseBtn!.click());
 			expect(onCollapseDock).toHaveBeenCalledTimes(1);
 
@@ -659,26 +666,55 @@ describe("Chat Pane, Main Chat & Composer Contracts", () => {
 					issueTag="#I3769"
 					issueTitle="多 Agent 并发压测"
 					title="主对话"
+					onExpand={onExpand}
+					expanded
+					onCollapseDock={onCollapseDock}
 				/>,
 			);
+			const expandedHeader = dom.container.querySelector<HTMLElement>("[data-chat-expanded-header]");
+			expect(expandedHeader).not.toBeNull();
+			expect(expandedHeader?.querySelector("[data-chat-full-issue-id]")?.textContent).toBe("I3769");
+			expect(expandedHeader?.querySelector("[data-chat-full-title]")?.textContent).toBe("多 Agent 并发压测");
+			expect(expandedHeader?.querySelector("[data-chat-expand]")?.getAttribute("aria-label")).toBe("还原分栏");
+			expect(expandedHeader?.querySelector("[data-chat-expand]")?.getAttribute("aria-pressed")).toBe("true");
+
+			dom.render(
+				<ChatHeaderBar
+					minimalHeader
+					hasContextIssue
+					activeDockTab="issue"
+					onDockTabChange={onDockTabChange}
+					issueTag="#I3769"
+					issueTitle="多 Agent 并发压测"
+					title="主对话"
+				/>,
+			);
+			expect(dom.container.querySelector("[data-chat-expand]")).toBeNull();
 			expect(dom.container.querySelector("[data-chat-collapse]")).toBeNull();
 		});
 
-		it("wires onCollapseDock through ChatPane in standard desktop header and omits it in mobile full-screen mode", () => {
+		it("wires onExpand and onCollapseDock through ChatPane in standard desktop header and omits them in mobile full-screen mode", () => {
 			const store = new SyncStore();
 			store.hydrate(makeBootstrap());
 			const onCollapseDock = vi.fn();
+			const onExpand = vi.fn();
 
-			dom.render(<ChatPane store={store} issueId="I1" issueTitle="Issue" messages={[]} onCollapseDock={onCollapseDock} />);
+			dom.render(<ChatPane store={store} issueId="I1" issueTitle="Issue" messages={[]} onExpand={onExpand} onCollapseDock={onCollapseDock} />);
+			const desktopExpandBtn = dom.container.querySelector<HTMLButtonElement>("[data-chat-expand]");
 			const desktopCollapseBtn = dom.container.querySelector<HTMLButtonElement>("[data-chat-collapse]");
+			expect(desktopExpandBtn).not.toBeNull();
+			expect(desktopExpandBtn?.className).toContain("shrink-0");
 			expect(desktopCollapseBtn).not.toBeNull();
 			expect(desktopCollapseBtn?.className).toContain("shrink-0");
+			act(() => desktopExpandBtn!.click());
+			expect(onExpand).toHaveBeenCalledTimes(1);
 			act(() => desktopCollapseBtn!.click());
 			expect(onCollapseDock).toHaveBeenCalledTimes(1);
 
 			dom.render(
-				<ChatPane store={store} issueId="I1" issueTitle="Issue" messages={[]} dockedTabs mobileMode onMobileSegmentChange={() => {}} onCollapseDock={onCollapseDock} />,
+				<ChatPane store={store} issueId="I1" issueTitle="Issue" messages={[]} dockedTabs mobileMode onMobileSegmentChange={() => {}} onExpand={onExpand} onCollapseDock={onCollapseDock} />,
 			);
+			expect(dom.container.querySelector("[data-chat-expand]")).toBeNull();
 			expect(dom.container.querySelector("[data-chat-collapse]")).toBeNull();
 		});
 

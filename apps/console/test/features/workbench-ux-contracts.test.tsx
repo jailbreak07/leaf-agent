@@ -148,7 +148,35 @@ describe("Workbench Shell, Navigation, Owner Action Counts & Cross-View UX Contr
 			act(() => reopenBtn.click());
 			expect(shell.dataset.chatMode).toBe("dock");
 
-			expect(dom.container.querySelector("[data-chat-expand]")).toBeNull();
+			const expandBtn = () => dom.container.querySelector<HTMLButtonElement>("[data-chat-expand]")!;
+			expect(expandBtn()).not.toBeNull();
+			expect(expandBtn().getAttribute("aria-label")).toBe("全屏展开对话");
+			expect(expandBtn().getAttribute("aria-pressed")).toBe("false");
+
+			act(() => expandBtn().click());
+			expect(shell.dataset.chatMode).toBe("full");
+			expect(shell.querySelector<HTMLElement>('[data-pane="main"]')?.classList.contains("hidden")).toBe(true);
+			expect(shell.querySelector<HTMLElement>('[data-chat-pane]')?.dataset.chatCentered).toBe("true");
+			expect(shell.querySelector("[data-chat-expanded-header]")).not.toBeNull();
+			expect(shell.querySelector("[data-chat-full-issue-id]")?.textContent).toBe(i3769.id);
+			expect(shell.querySelector("[data-chat-full-title]")?.textContent).toBe(i3769.title);
+			expect(expandBtn().getAttribute("aria-label")).toBe("还原分栏");
+			expect(expandBtn().getAttribute("aria-pressed")).toBe("true");
+
+			// Esc exits fullscreen chat back to docked split view
+			act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+			expect(shell.dataset.chatMode).toBe("dock");
+			expect(shell.querySelector<HTMLElement>('[data-pane="main"]')?.classList.contains("hidden")).toBe(false);
+			expect(expandBtn().getAttribute("aria-label")).toBe("全屏展开对话");
+
+			// Expand again then collapse directly -> transitions cleanly to collapsed stage fullscreen
+			act(() => expandBtn().click());
+			expect(shell.dataset.chatMode).toBe("full");
+			act(() => dom.container.querySelector<HTMLButtonElement>("[data-chat-collapse]")!.click());
+			expect(shell.dataset.chatMode).toBe("collapsed");
+			act(() => dom.container.querySelector<HTMLButtonElement>("[data-chat-reopen]")!.click());
+			expect(shell.dataset.chatMode).toBe("dock");
+
 			act(() => dom.container.querySelector<HTMLButtonElement>("[data-stage-fullscreen-toggle]")!.click());
 			expect(shell.dataset.chatMode).toBe("collapsed");
 			expect(shell.querySelector("[data-issue-header-id]")?.textContent).toBe(i3769.id);

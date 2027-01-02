@@ -29,7 +29,7 @@ export function IssueSessionPill({ issueId, actorId, model, usedPct, toRoot, onS
 	const details = [model?.replace(/^delegate:/, ""), usedPct == null ? null : `上下文 ${usedPct}%`].filter(Boolean).join(" · ");
 	return <>
 		<button type="button" ref={anchor} title={details} onClick={() => setOpen(!open)} aria-expanded={open}
-			className="max-w-44 truncate rounded-full bg-well px-2 py-1 text-caption text-muted hover:bg-hover hover:text-ink">{label}</button>
+			className="min-w-0 max-w-44 shrink truncate rounded-full bg-well px-2 py-1 text-caption text-muted hover:bg-hover hover:text-ink">{label}</button>
 		<PortalPopover open={open} anchorRef={anchor} placement="bottom-end" role="dialog" ariaLabel={label}
 			estWidth={226} estHeight={112} onClose={() => setOpen(false)} className="z-50 flex max-w-60 flex-col gap-2 rounded-lg border border-rule bg-sheet p-3 text-caption shadow-menu">
 			{details && <span className="break-words text-muted">{details}</span>}

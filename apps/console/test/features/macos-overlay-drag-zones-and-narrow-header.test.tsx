@@ -791,6 +791,7 @@ describe("macOS Overlay top-band drag regions and narrow four-pane single-line i
 		const onTheme = vi.fn();
 		const onCmdK = vi.fn();
 		const onDockTab = vi.fn();
+		const onExpand = vi.fn();
 		const onCollapse = vi.fn();
 		const onOpenSettings = vi.fn();
 		const store = new SyncStore();
@@ -829,6 +830,7 @@ describe("macOS Overlay top-band drag regions and narrow four-pane single-line i
 						title="主对话"
 						activeRuntime={runtime}
 						onOpenSettings={onOpenSettings}
+						onExpand={onExpand}
 						onCollapseDock={onCollapse}
 					/>
 					<ChatHeaderBar
@@ -841,6 +843,8 @@ describe("macOS Overlay top-band drag regions and narrow four-pane single-line i
 						title="主对话"
 						activeRuntime={runtime}
 						onOpenSettings={onOpenSettings}
+						onExpand={onExpand}
+						expanded
 						onCollapseDock={onCollapse}
 					/>
 					<ChatHeaderBar
@@ -895,13 +899,17 @@ describe("macOS Overlay top-band drag regions and narrow four-pane single-line i
 				expect(midHit?.hasAttribute("data-tauri-drag-region")).toBe(true);
 			}
 
-			// Interactive tabs and controls inside docked ChatHeaderBar remain drag-free and clickable
+			// Interactive tabs and controls inside docked & expanded ChatHeaderBar remain drag-free and clickable
 			act(() => {
 				headers[1]!.querySelector<HTMLButtonElement>('[data-chat-tab="main"]')!.click();
+				headers[1]!.querySelector<HTMLButtonElement>("[data-chat-expand]")!.click();
 				headers[1]!.querySelector<HTMLButtonElement>("[data-chat-collapse]")!.click();
+				headers[2]!.querySelector<HTMLButtonElement>("[data-chat-expand]")!.click();
 			});
 			expect(onDockTab).toHaveBeenCalledWith("main");
-			expect(headers[1]!.querySelector("[data-chat-expand]")).toBeNull();
+			expect(headers[1]!.querySelector("[data-chat-expand]")?.hasAttribute("data-tauri-drag-region")).toBe(false);
+			expect(headers[2]!.hasAttribute("data-chat-expanded-header")).toBe(true);
+			expect(onExpand).toHaveBeenCalledTimes(2);
 			expect(onCollapse).toHaveBeenCalledTimes(1);
 
 			// Mobile ChatHeaderBar must never emit data-tauri-drag-region

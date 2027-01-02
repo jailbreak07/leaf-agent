@@ -4,7 +4,7 @@ import { lazyWithReload } from "@/ui/lazy-with-reload.ts";
 import { apiFetch } from "@/data/api.ts";
 import { RUNTIME_TO_CLI_ID, type ActiveRuntimeDisplay } from "@/data/active-runtime.ts";
 import { Button, MobileIssueTabs, PortalPopover } from "@/ui/primitives/index.ts";
-import { ArrowLeft, ChevronDown, ChevronLeft, Cpu, PanelRightClose, Settings, Terminal, Wrench } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronLeft, Cpu, Maximize2, Minimize2, PanelRightClose, Settings, Terminal, Wrench } from "lucide-react";
 import { ContextualHint, markHintDone } from "@/ui/ContextualHint.tsx";
 import { Suspense, useId, useRef, useState, type ReactNode } from "react";
 
@@ -13,8 +13,8 @@ export type DockChatTab = "main" | "issue";
 interface ChatHeaderBarProps {
 	minimalHeader: boolean; hasContextIssue?: boolean; activeDockTab?: DockChatTab; onDockTabChange?: (tab: DockChatTab) => void;
 	mainUnread?: boolean; issueUnread?: boolean; pendingReplyCount?: number; issueTag: string | null; issueTitle: string;
-	onBack?: () => void; mobileMode?: boolean; onMobileSegmentChange?: (segment: "detail" | "chat") => void;
-	onMobileBack?: () => void; title: string; headerLeading?: ReactNode; headerTrailing?: ReactNode; onCollapseDock?: () => void;
+	onBack?: () => void; onExpand?: () => void; expanded?: boolean; mobileMode?: boolean; onMobileSegmentChange?: (segment: "detail" | "chat") => void;
+	onMobileBack?: () => void; title: string; headerLeading?: ReactNode; sessionBadge?: ReactNode; headerTrailing?: ReactNode; onCollapseDock?: () => void;
 	fetchImpl?: typeof fetch; activeRuntime?: ActiveRuntimeDisplay | null; onOpenSettings?: () => void; onOpenSetup?: () => void;
 }
 
@@ -76,7 +76,7 @@ function ActiveRuntimeBadge({ runtime, fetchImpl, onOpenSettings, main, compact 
 
 export function ChatHeaderBar({
 	minimalHeader, hasContextIssue = false, activeDockTab = "issue", onDockTabChange, mainUnread = false, issueUnread = false, pendingReplyCount = 0,
-	issueTag, issueTitle, onBack, mobileMode = false, onMobileSegmentChange, onMobileBack, title, headerLeading, headerTrailing, onCollapseDock,
+	issueTag, issueTitle, onBack, onExpand, expanded = false, mobileMode = false, onMobileSegmentChange, onMobileBack, title, headerLeading, sessionBadge, headerTrailing, onCollapseDock,
 	activeRuntime = null, fetchImpl, onOpenSettings, onOpenSetup,
 }: ChatHeaderBarProps) {
 	const macOverlay = isMacOsTauriDesktop(), drag = macOverlay ? "" : undefined;
@@ -87,6 +87,13 @@ export function ChatHeaderBar({
 		</button>
 	) : activeRuntime && <ActiveRuntimeBadge key={activeRuntime.runtimeMode} fetchImpl={fetchImpl} runtime={activeRuntime} main={activeDockTab === "main" || (!hasContextIssue && !issueTag)} onOpenSettings={onOpenSettings} compact={mobileMode || minimalHeader || !!(hasContextIssue && onDockTabChange)} />;
 	const mobileBackBtn = <button type="button" data-mobile-back="" aria-label="返回待处理" onClick={onMobileBack ?? onBack} className="inline-flex size-11 shrink-0 items-center justify-center rounded-[9px] text-ink-2 hover:bg-hover hover:text-ink"><ChevronLeft className="size-5" aria-hidden="true" /></button>;
+	const expandBtn = onExpand && (
+		<Button size="icon" variant="ghost" data-chat-expand="" aria-pressed={expanded} onClick={onExpand}
+			title={expanded ? "还原分栏 (Esc)" : "全屏展开对话"} aria-label={expanded ? "还原分栏" : "全屏展开对话"}
+			className="size-8 shrink-0 text-muted">
+			{expanded ? <Minimize2 className="size-3.5" aria-hidden="true" /> : <Maximize2 className="size-3.5" aria-hidden="true" />}
+		</Button>
+	);
 	const collapseBtn = onCollapseDock && <Button size="icon" variant="ghost" data-chat-collapse="" onClick={onCollapseDock} title="收起对话栏" aria-label="收起对话栏" className="size-8 shrink-0 text-muted"><PanelRightClose className="size-4" aria-hidden="true" /></Button>;
 	if (mobileMode && hasContextIssue && onMobileSegmentChange) {
 		const shortId = issueTag?.replace(/^#/, "");
@@ -94,7 +101,7 @@ export function ChatHeaderBar({
 			<header data-chat-context-bar="" data-touch-compact="" className="mobile-header grid w-full min-w-0 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] grid-rows-[3.5rem_auto] items-center gap-x-1 border-b border-rule bg-sheet px-2">
 				{mobileBackBtn}
 				<MobileIssueTabs active="chat" pendingReplyCount={pendingReplyCount} onChange={onMobileSegmentChange} />
-				<div className="flex shrink-0 items-center gap-1 justify-self-end">{headerTrailing}</div>
+				<div className="flex shrink-0 items-center gap-1 justify-self-end">{sessionBadge}{headerTrailing}</div>
 				<div className="col-span-full flex min-w-0 items-center gap-2 px-2 pb-2.5">
 					{shortId && <span data-chat-issue-id={shortId} className="shrink-0 font-mono text-[11.5px] text-muted num-tabular">{shortId}</span>}
 					{issueTitle && <span data-chat-issue-title="" className="min-w-0 truncate text-[14px] font-medium text-ink">{issueTitle}</span>}
@@ -105,7 +112,7 @@ export function ChatHeaderBar({
 	if (mobileMode && !hasContextIssue) {
 		return (
 			<header data-chat-context-bar="" data-touch-compact="" className="flex h-11 w-full min-w-0 shrink-0 items-center justify-between gap-2 border-b border-rule bg-sheet px-3">
-				<div className="flex min-w-0 items-center gap-1.5">{onMobileBack && mobileBackBtn}<span data-chat-binding-label="" className="truncate text-[14px] font-semibold text-ink">{title}</span>{badge}</div>
+				<div className="flex min-w-0 items-center gap-1.5">{onMobileBack && mobileBackBtn}<span data-chat-binding-label="" className="truncate text-[14px] font-semibold text-ink">{title}</span>{sessionBadge ?? badge}</div>
 				{headerTrailing && <div className="flex shrink-0 items-center justify-end gap-1">{headerTrailing}</div>}
 			</header>
 		);
@@ -114,7 +121,7 @@ export function ChatHeaderBar({
 		const issueId = issueTag?.replace(/^#/, "");
 		const issueTooltip = [issueId, issueTitle].filter(Boolean).join(" · ") || "当前工单";
 		return (
-			<header data-chat-context-bar="" data-chat-dock-tabs="" data-touch-compact="" data-tauri-drag-region={drag} className="flex h-14 w-full min-w-0 shrink-0 flex-nowrap items-center justify-between gap-1 overflow-hidden border-b border-rule bg-sheet px-2.5 py-1.5">
+			<header data-chat-context-bar="" data-chat-dock-tabs="" data-chat-expanded-header={expanded ? "" : undefined} data-touch-compact="" data-tauri-drag-region={drag} className={`flex h-14 w-full min-w-0 shrink-0 flex-nowrap items-center justify-between gap-1 overflow-hidden border-b border-rule bg-sheet py-1.5 ${expanded ? "px-4" : "px-2.5"}`}>
 				<div data-tauri-drag-region={drag} className="flex min-w-0 flex-1 items-center gap-2">
 					<div role="tablist" aria-label="对话范围"
 						onKeyDown={(e) => rovingTabKey(e, activeDockTab === "main" ? 0 : 1, 2, (i) => onDockTabChange(i === 0 ? "main" : "issue"))}
@@ -134,22 +141,28 @@ export function ChatHeaderBar({
 								className="pointer-events-none absolute top-1.5 right-1.5 size-1.5 rounded-pill bg-accent" aria-label="当前工单未读" />}
 						</button>
 					</div>
-					{badge}
+					{expanded && activeDockTab === "issue" && issueId && (
+						<div data-tauri-drag-region={drag} className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+							<span data-tauri-drag-region={drag} data-chat-full-issue-id="" className="inline-flex h-6 shrink-0 items-center rounded-[5px] border border-rule bg-well px-1.5 font-mono text-[11.5px] font-medium text-muted num-tabular">{issueId}</span>
+							{issueTitle && <span data-tauri-drag-region={drag} data-chat-full-title="" title={issueTitle} className="min-w-0 truncate text-[13.5px] font-medium text-ink">{issueTitle}</span>}
+						</div>
+					)}
+					{sessionBadge ?? badge}
 				</div>
-				<div data-tauri-drag-region={drag} className="ml-auto flex shrink-0 items-center gap-1">{headerTrailing}{collapseBtn}</div>
+				<div data-tauri-drag-region={drag} className="ml-auto flex shrink-0 items-center gap-1">{headerTrailing}{expandBtn}{collapseBtn}</div>
 			</header>
 		);
 	}
 	return (
-		<header data-chat-context-bar="" data-chat-minimal-header={minimalHeader ? "" : undefined} data-tauri-drag-region={drag}
+		<header data-chat-context-bar="" data-chat-minimal-header={minimalHeader ? "" : undefined} data-chat-expanded-header={expanded ? "" : undefined} data-tauri-drag-region={drag}
 			className="flex h-14 w-full min-w-0 shrink-0 flex-nowrap items-center justify-between gap-2 overflow-hidden border-b border-rule bg-sheet px-4 py-1.5 @max-[420px]:gap-1 @max-[420px]:px-2.5">
 			<div data-tauri-drag-region={drag} className="flex min-w-0 flex-1 items-center gap-2 @max-[420px]:gap-1">
 				{headerLeading}
 				{onBack && !headerLeading && <Button size="icon" variant="ghost" onClick={onBack} aria-label="返回" data-chat-back="" className="-ml-1 shrink-0 text-muted md:hidden"><ArrowLeft className="size-4" aria-hidden="true" /></Button>}
 				<span data-chat-binding-label="" className="shrink-0 truncate text-[14px] font-semibold text-ink">{issueTag ? "当前工单" : title}</span>
-				{badge}
+				{sessionBadge ?? badge}
 			</div>
-			{(headerTrailing || collapseBtn) && <div data-tauri-drag-region={drag} className="ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-1">{headerTrailing}{collapseBtn}</div>}
+			{(headerTrailing || expandBtn || collapseBtn) && <div data-tauri-drag-region={drag} className="ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-1">{headerTrailing}{expandBtn}{collapseBtn}</div>}
 		</header>
 	);
 }

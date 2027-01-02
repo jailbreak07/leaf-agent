@@ -218,10 +218,13 @@ describe("Deliverable preview button highlight & preview drawer state machine sy
 							title="主对话"
 							minimalHeader
 							dockedTabs
+							centered={ctx.chatExpanded}
 							mobileMode={ctx.isMobile}
 							onMobileSegmentChange={ctx.setMobileSegment}
 							onMobileBack={ctx.mobileBackToInbox}
 							onCollapseDock={ctx.onCollapseDock}
+							onExpand={ctx.onToggleChatExpand}
+							expanded={ctx.chatExpanded}
 							onRefClick={ctx.openRef}
 							activeArtifactTarget={ctx.artifactsOpen ? artifactTargetOf(ctx.activeArtifactTab) : null}
 							store={opts.store}
@@ -295,10 +298,20 @@ describe("Deliverable preview button highlight & preview drawer state machine sy
 		const shell = container.querySelector<HTMLElement>("[data-workbench-shell]")!;
 		const button = () => container.querySelector<HTMLButtonElement>(
 			'[data-pane="chat"] [data-ref-embed-card="' + PROTO_REL + '"] [data-ref-action="open-pane"]')!;
-		expect(shell.querySelector("[data-chat-expand]")).toBeNull();
+		const expandBtn = shell.querySelector<HTMLButtonElement>("[data-chat-expand]");
+		expect(expandBtn).not.toBeNull();
 		act(() => button().click());
 		expect(shell.dataset.chatMode).toBe("dock");
 		expect(shell.querySelectorAll("[data-workspace-pane]")).toHaveLength(1);
+		expect(button().dataset.refOpenState).toBe("open");
+		// Expanding chat hides the stage and clears open highlight; clicking a deliverable card restores split view visibly.
+		act(() => expandBtn!.click());
+		expect(shell.dataset.chatMode).toBe("full");
+		expect(shell.dataset.artifactsOpen).toBe("false");
+		expect(button().dataset.refOpenState).toBe("closed");
+		act(() => button().click());
+		expect(shell.dataset.chatMode).toBe("dock");
+		expect(shell.dataset.artifactsOpen).toBe("true");
 		expect(button().dataset.refOpenState).toBe("open");
 		act(() => shell.querySelector<HTMLButtonElement>('[data-tab-id="issue"]')!.click());
 		expect(button().dataset.refOpenState).toBe("closed");

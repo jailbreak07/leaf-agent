@@ -51,7 +51,7 @@ export interface WorkbenchPaneContext {
 	selectedIssueId: string | null; selectedIssue: WireIssueSummary | undefined; paneState: PaneState;
 	artifactTabs: readonly WireArtifactTab[]; artifactOverviewTabs: readonly WireArtifactTab[]; artifactHistoryTabs: readonly WireArtifactTab[]; activeArtifactTab: WireArtifactTab | null; artifactsOpen: boolean; railFolded: boolean; canToggleDominant: boolean;
 	pendingVisit?: PendingVisit; isMobile: boolean; mobileSegment: "detail" | "chat"; setMobileSegment: (segment: "detail" | "chat") => void; mobileBackToInbox: () => void;
-	onCollapseDock?: () => void;
+	onCollapseDock?: () => void; chatExpanded: boolean; onToggleChatExpand?: () => void;
 	stageChat?: { nav: "board" | "artifacts"; resumeMain: boolean; setResumeMain: (main: boolean) => void };
 	collaborationTrigger: ReactNode; openCollaboration: () => void; chatReopenTrigger: ReactNode;
 	inboxOrder: readonly string[]; selectIssue: (issueId: string | null, list?: readonly string[]) => void;
@@ -133,7 +133,7 @@ export function WorkbenchShell({
 	const [activeResizer, setActiveResizer] = useState<"rail" | "artifact" | "chat" | null>(null), [pendingVisit, setPendingVisit] = useState<WorkbenchPaneContext["pendingVisit"]>();
 	const visitSeq = useRef(0), openedVisit = useRef(0), openedReveal = useRef(0), openedArtifactPathsRef = useRef(new BoundedMap<string, number>(512));
 	const [chatOverlayOpen, setChatOverlayOpen] = useState(false), [unseenDraftInjected, setUnseenDraftInjected] = useState(false);
-	const [collaborationOpen, setCollaborationOpen] = useState(false);
+	const [collaborationOpen, setCollaborationOpen] = useState(false), [chatExpanded, setChatExpanded] = useState(false);
 	const [chatHistoryOpen, setChatHistoryOpen] = useState(false), [mainHistoryResetSeq, setMainHistoryResetSeq] = useState(0);
 	const [tabRegistry, setTabRegistry] = useState<Record<string, WireArtifactTab>>({}), paneStateRef = useLatest(paneState), tabRegistryRef = useLatest(tabRegistry);
 	// Switch both states before committing children so old tabs never mount under the new issue.
@@ -255,7 +255,7 @@ export function WorkbenchShell({
 	useEffect(() => () => { activeDragRef.current?.cleanup(); }, []);
 	useLayoutEffect(() => {
 		mobilePreview.current = null;
-		setCollaborationOpen(false); setChatOverlayOpen(false);
+		setCollaborationOpen(false); setChatOverlayOpen(false); setChatExpanded(false);
 	}, [session, activeNav, closeOverlaysSeq]);
 	const narrow = breakpointOf(width) === "narrow";
 	const isStandaloneMainDesktop = !phone && !hasCustomStage && !selectedIssueId && Boolean(standaloneMainChatPanel);
@@ -277,17 +277,21 @@ export function WorkbenchShell({
 	const effectiveRailFolded = !phone && (foldForDrawer || (narrow ? !paneState.railPinned : manualRailCollapsed));
 	const dockRailWidth = effectiveRailFolded ? FOLDED_RAIL_WIDTH : clampRailWidth(railWidth, width, chatWidth);
 	const isChatOverlay = boardChatOverlay || (!phone && !hasCustomStage && !noIssueChat && width - dockRailWidth < DOCK_OVERLAY_MAX_WIDTH - FOLDED_RAIL_WIDTH);
+	const canExpandChat = desktopIssue && !noIssueChat && !isChatOverlay;
 	const isChatCollapsed = stageChatNav ? !isChatOverlay && collapsedStages[stageChatNav] : Boolean(workspace?.fullscreen);
+	const isChatFull = canExpandChat && chatExpanded && !isChatCollapsed;
 	const overlay = isChatOverlay && chatOverlayOpen && !isChatCollapsed;
 	useEffect(() => { if (!isChatOverlay) setChatOverlayOpen(false); }, [isChatOverlay]);
+	useEffect(() => { if (!canExpandChat) setChatExpanded(false); }, [canExpandChat]);
 	// Compute the rail constraint against the dock even when fullscreen masks it.
-	const railWidthPx = !effectiveRailFolded && (noIssueChat || isChatOverlay) ? clampRailWidth(railWidth, width, 0) : dockRailWidth;
-	const effectiveChatWidth = phone || noIssueChat || isChatOverlay || isChatCollapsed ? 0 : clampChatWidth(chatWidth, width, railWidthPx);
+	const railWidthPx = !effectiveRailFolded && (noIssueChat || isChatOverlay || isChatFull) ? clampRailWidth(railWidth, width, 0) : dockRailWidth;
+	const effectiveChatWidth = phone || noIssueChat || isChatOverlay || isChatCollapsed || isChatFull ? 0 : clampChatWidth(chatWidth, width, railWidthPx);
 	const stageW = width - railWidthPx - effectiveChatWidth - drawerWidth;
 	const canSplitArtifact = !desktopIssue && !phone && !hasCustomStage && !isChatOverlay && stageW >= STAGE_SPLIT_MIN_WIDTH;
 	const canToggleDominant = Boolean(workspace) || canSplitArtifact;
 	const setFullscreen = useCallback((fullscreen: boolean) => {
 		setChatOverlayOpen(!fullscreen && isChatOverlay);
+		if (fullscreen) setChatExpanded(false);
 		if (stageChatNav) {
 			if (isChatOverlay) return;
 			setCollapsedStages(prev => ({ ...prev, [stageChatNav]: fullscreen }));
@@ -297,6 +301,14 @@ export function WorkbenchShell({
 		setPaneState(prev => prev.workspace && prev.workspace.fullscreen !== fullscreen ?
 			{ ...prev, workspace: { ...prev.workspace, fullscreen } } : prev);
 	}, [isChatOverlay, stageChatNav]);
+	const toggleChatExpand = useCallback(() => {
+		if (!canExpandChat) return;
+		setChatExpanded((prev) => {
+			const next = !prev;
+			if (next) setFullscreen(false);
+			return next;
+		});
+	}, [canExpandChat, setFullscreen]);
 	const resetToThreePane = useCallback(() => setPaneState(prev => prev.workspace
 		? withWorkspace(prev, selectTab(prev.workspace, "issue"))
 		: { ...prev, mode: "three_pane", tabs: [], active: null }), []);
@@ -341,6 +353,7 @@ export function WorkbenchShell({
 			if (event.target instanceof HTMLElement) event.target.blur();
 			return;
 		}
+		if (isChatFull) { event.preventDefault(); setChatExpanded(false); return; }
 		if (phone && paneState.mode !== "three_pane") { resetToThreePane(); return; }
 		if (workspace) {
 			if (!leaves(workspace.root).some(p => p.activeTab === "issue")) { event.preventDefault(); resetToThreePane(); }
@@ -348,7 +361,7 @@ export function WorkbenchShell({
 		}
 		const next = unwindEsc(paneState, "overview", { canSplitArtifact })?.state;
 		if (next) { event.preventDefault(); setPaneState(next); }
-	}), [phone, paneState, collaborationOpen, overlay, isChatCollapsed, workspace, canSplitArtifact, setFullscreen, resetToThreePane]);
+	}), [phone, paneState, collaborationOpen, overlay, isChatCollapsed, isChatFull, workspace, canSplitArtifact, setFullscreen, resetToThreePane]);
 	useLayoutEffect(() => {
 		let reveal = false;
 		if (pendingVisit) {
@@ -361,7 +374,7 @@ export function WorkbenchShell({
 	const selectIssue = useCallback((issueId: string | null, list?: readonly string[], pending?: WireOwnerRailItem) => {
 		if (issueId && issueId !== selectedIssueId) markRumIssueSwitch(issueId);
 		setClosedDetailEpochState((prev) => ({ issueId, epoch: prev.epoch + 1 }));
-		if (!pending) setChatOverlayOpen(false);
+		if (!pending) { setChatOverlayOpen(false); setChatExpanded(false); }
 		// Returning to an issue resumes reading. Clicking the current reminder again explicitly refocuses it.
 		const resume = !phone && issueId !== selectedIssueId;
 		setPendingVisit(pending ? { item: pending, seq: ++visitSeq.current, resume } : undefined);
@@ -402,6 +415,7 @@ export function WorkbenchShell({
 			return;
 		}
 		setChatOverlayOpen(false);
+		setChatExpanded(false);
 	}, [phone, setCompactPane]);
 	const openArtifacts = useCallback((rawTabs: readonly WireArtifactTab[], target?: string) => {
 		const deduped = dedupeArtifactTabs([rawTabs]).filter(t => t.id !== "issue");
@@ -453,8 +467,11 @@ export function WorkbenchShell({
 	}, [artifactOpenRequest, selectedIssueId, derivedIssueTabs, openArtifacts, onArtifactOpenRequestHandled]);
 	const openArtifactTab = useCallback((tab: WireArtifactTab) => { openArtifacts([tab]); }, [openArtifacts]);
 	const openRef = useCallback((refTarget: string) => { openRefTarget(refTarget, { selectIssue, openArtifacts }); }, [selectIssue, openArtifacts]);
-	const activateArtifactTab = useCallback((id: string) => setPaneState(prev => prev.workspace
-		? withWorkspace(prev, selectTab(prev.workspace, id)) : activateArtifact(prev, id)), []);
+	const activateArtifactTab = useCallback((id: string) => {
+		setChatExpanded(false);
+		setPaneState(prev => prev.workspace
+			? withWorkspace(prev, selectTab(prev.workspace, id)) : activateArtifact(prev, id));
+	}, []);
 	const closeArtifactTab = useCallback((id: string) => setPaneState(prev => !prev.workspace ? closeArtifact(prev, id)
 		: nativeIds.has(id) ? prev : withWorkspace(prev, removeTab(prev.workspace, id), prev.tabs.filter(t => t !== id))), [nativeIds]);
 	const closeAllArtifacts = resetToThreePane;
@@ -479,12 +496,12 @@ export function WorkbenchShell({
 		return artifactTabs.find((t) => t.id === paneState.active) ?? null;
 	}, [artifactTabs, paneState.active]);
 	const artifactsVisible = !isSelectedIssueNotFound && Boolean(activeArtifactTab);
-	const isIssueVisibleInStage = !hasCustomStage && !overlay && (!workspace || leaves(workspace.root).some(p => p.activeTab === "issue"));
+	const isIssueVisibleInStage = !hasCustomStage && !overlay && !isChatFull && (!workspace || leaves(workspace.root).some(p => p.activeTab === "issue"));
 	const visiblePane: CompactPane = hasCustomStage ? "main" : !phone ? compactPane
 		: isSelectedIssueNotFound && compactPane === "chat" ? "main"
 		: compactPane === "artifacts" ? (artifactsVisible ? "artifacts" : (selectedIssueId ? "main" : prevMobilePaneRef.current))
 		: !selectedIssueId && compactPane === "main" ? "inbox" : compactPane;
-	const artifactsOpen = !hasCustomStage && !overlay && artifactsVisible && (!phone || visiblePane === "artifacts");
+	const artifactsOpen = !hasCustomStage && !overlay && !isChatFull && artifactsVisible && (!phone || visiblePane === "artifacts");
 	const isDominant = !desktopIssue && artifactsVisible && (paneState.mode === "dominant" || !canSplitArtifact) && !phone;
 	const prevArtifactsFocusRef = useRef({ open: artifactsOpen, dominant: isDominant, session });
 	useLayoutEffect(() => {
@@ -532,6 +549,7 @@ export function WorkbenchShell({
 		selectedIssueId: contextIssueId, selectedIssue, paneState: visibleMode === paneState.mode ? paneState : { ...paneState, mode: visibleMode }, artifactTabs, artifactOverviewTabs: derivedIssueTabs, artifactHistoryTabs: historicalIssueTabs, activeArtifactTab, artifactsOpen, railFolded: effectiveRailFolded, canToggleDominant,
 		pendingVisit: pendingVisit?.item.id === selectedIssueId ? pendingVisit : undefined, isMobile: phone, mobileSegment, setMobileSegment, mobileBackToInbox,
 		onCollapseDock: isChatOverlay ? collapseChatOverlay : (!phone && !isStandaloneMainDesktop ? collapseDesktopChat : undefined),
+		chatExpanded: isChatFull, onToggleChatExpand: canExpandChat ? toggleChatExpand : undefined,
 		stageChat: stageChatNav ? { nav: stageChatNav, resumeMain: resumeStageMain, setResumeMain: setResumeStageMain } : undefined,
 		collaborationTrigger, openCollaboration, chatReopenTrigger,
 		inboxOrder, selectIssue, openArtifactTab, openArtifacts, openRef, activateArtifactTab, closeArtifactTab, closeAllArtifacts, toggleDominantMode, returnToIssue, toggleRailPin,
@@ -540,6 +558,7 @@ export function WorkbenchShell({
 	const previewBeforeChat = isStandaloneMainDesktop && artifactsVisible && !isDominant;
 	const columns = (rail: number, chat: number, ratio: number) => {
 		if (phone) return undefined;
+		if (isChatFull) return `${rail}px minmax(0, 1fr)`;
 		if (hasCustomStage || isSelectedIssueNotFound) {
 			return keepStageChatDocked && !isChatCollapsed ? `${rail}px minmax(0, 1fr) ${chat}px` : `${rail}px minmax(0, 1fr)`;
 		}
@@ -671,7 +690,7 @@ export function WorkbenchShell({
 			data-workbench-shell=""
 			data-layout={visibleMode}
 			data-artifacts-open={artifactsOpen ? "true" : "false"}
-			data-chat-mode={isChatCollapsed ? "collapsed" : "dock"}
+			data-chat-mode={isChatFull ? "full" : isChatCollapsed ? "collapsed" : "dock"}
 			data-mobile-stack={phone ? "true" : "false"}
 			data-rail-folded={effectiveRailFolded || railDragFolded ? "true" : "false"}
 			data-chat-overlay={isChatOverlay ? "true" : "false"}
@@ -711,9 +730,9 @@ export function WorkbenchShell({
 				data-pane="main" data-visible-issue-id={isIssueVisibleInStage && !phone && issueDetailPanel ? selectedIssueId : undefined}
 				style={previewBeforeChat ? { gridColumn: 3 } : undefined}
 				data-collaboration-open={drawerWidth ? "true" : undefined}
-				inert={overlay || modalCollab || isDominant || (phone && visiblePane !== "main") || undefined}
-				aria-hidden={isDominant || (phone && visiblePane !== "main") || undefined}
-				className="relative flex min-h-0 min-w-0 flex-col overflow-hidden outline-none">
+				inert={overlay || modalCollab || isDominant || isChatFull || (phone && visiblePane !== "main") || undefined}
+				aria-hidden={isDominant || isChatFull || (phone && visiblePane !== "main") || undefined}
+				className={isChatFull ? "hidden" : "relative flex min-h-0 min-w-0 flex-col overflow-hidden outline-none"}>
 				{hasCustomStage ? typeof stageContent !== "function" && chatReopenTrigger &&
 					<div data-tauri-drag-region={macDrag} className="flex shrink-0 items-center gap-1 self-end p-2">{collaborationTrigger}{chatReopenTrigger}</div>
 					: !desktopIssue && chatReopenTrigger && !artifactsHasChrome && !artifactsVisible && <div data-tauri-drag-region={macDrag} className="shrink-0 self-end p-2">{chatReopenTrigger}</div>}
@@ -752,7 +771,7 @@ export function WorkbenchShell({
 			{!noIssueChat && !isChatCollapsed &&
 				<aside ref={chatRef} tabIndex={-1} role={overlay ? "dialog" : undefined} aria-modal={overlay && !collaborationOpen || undefined} aria-label="对话栏" inert={modalCollab || (isChatOverlay && !chatOverlayOpen) || (phone && visiblePane !== "chat") || undefined}
 					data-pane="chat" data-chat-overlay={isChatOverlay ? "true" : undefined} data-chat-overlay-open={isChatOverlay ? (chatOverlayOpen ? "true" : "false") : undefined} className={isChatOverlay && !chatOverlayOpen ? "hidden" : "relative flex min-h-0 min-w-0 flex-col"}>
-					{!phone && !isChatOverlay &&
+					{!phone && !isChatOverlay && !isChatFull &&
 						<PaneResizer label="调整对话栏宽度" min={CHAT_MIN_WIDTH} max={CHAT_MAX_WIDTH} now={effectiveChatWidth} active={activeResizer === "chat"} edge="start" extraClass="chat-dock-resizer" dataAttr={{ "data-chat-dock-resizer": "" }} onPointerDown={handleChatResizerDown}
 							onStep={(d) => { const n = d === "min" ? CHAT_MIN_WIDTH : clampChatWidth(d === "max" ? CHAT_MAX_WIDTH : effectiveChatWidth + d * 16, width, railWidthPx); if (n !== effectiveChatWidth) { setChatWidth(n); writeStoredChatWidth(n); } }}
 							onReset={() => { setChatWidth(CHAT_DEFAULT_WIDTH); writeStoredChatWidth(CHAT_DEFAULT_WIDTH); }} />}
