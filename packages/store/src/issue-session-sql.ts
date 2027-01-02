@@ -1,3 +1,20 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { hasTable } from './db.ts';
+
+// A promotion can occur while an old turn of this very actor is still
+// running (A -> B -> A). Never transfer authority into that attempt.
+export function activeLeadIssues(db: DatabaseSync, actorId: string): Map<string, number> {
+  if (!hasTable(db, 'actor_issue_sessions')) return new Map();
+  const rows = db.prepare(`SELECT i.id, i.lead_epoch FROM issues i
+    JOIN actor_issue_sessions b ON b.issue_id=i.id AND b.actor_id=i.lead_actor_id
+    JOIN actors a ON a.id=b.actor_id
+    WHERE i.lead_actor_id=? AND b.role='lead' AND a.kind='worker'
+      AND a.status IN ('idle','running','waiting') AND a.model IS b.bound_model AND a.work_dir IS b.bound_work_dir
+      AND NOT EXISTS (SELECT 1 FROM turn_attempts t WHERE t.actor_id=a.id
+        AND t.status='running' AND t.attempt_id=b.fenced_attempt)`).all(actorId);
+  return new Map(rows.map(row => [String(row.id), Number(row.lead_epoch)]));
+}
+
 // A legacy "closed" status alone is ambiguous. Only the last actor event can
 // prove an idle close. Held expiry also used retention_gc, with a reapReason.
 export const PROVEN_IDLE_CLOSE = `

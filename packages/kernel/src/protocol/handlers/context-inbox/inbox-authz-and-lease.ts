@@ -337,7 +337,7 @@ export function resolveAndAuthorizePostTargets(
       if (projectId) allowedTargets.add(projectId);
     }
     const leadReply = targetActorId === 'user' && msg.kind === 'issue_say' && typeof msg.refId === 'string'
-      && !msg.issueMutation && !preflight.length && !msg.deliverAt && !msg.resolveRequests?.length
+      && !msg.issueMutation && !preflight.length && !msg.deliverAt
       && canSpeakForIssue(ctx, msg.refId, resolvedCaller.callerActorId);
     const forbidden = leadReply ? undefined : [targetActorId, ...preflight].find(
       (id) => id === 'user' || isTrustedOwnerSenderId(id) || !allowedTargets.has(id),

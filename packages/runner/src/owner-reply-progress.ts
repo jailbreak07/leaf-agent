@@ -50,9 +50,12 @@ function effectiveDeliveries(
 // Only defer the guard. A handoff is not a reply or an acknowledgement
 // for a retry. Prefer an explicit issue over main chat in a mixed batch.
 function deferredOwnerThreads(
-  store: ReadOnlyLocalStore, actorId: string, threads: Map<string | null, InboxRecord[]>,
+  store: ReadOnlyLocalStore, actor: Pick<ActorRecord, 'id' | 'kind'>, threads: Map<string | null, InboxRecord[]>,
   sent: readonly InboxRecord[], outbound: readonly InboxPostInput[] = [], pendingWaits: readonly WaitRegisterInput[] = [],
 ) {
+  const actorId = actor.id;
+  // A worker with a literal 'root' parent is a sibling of the lead.
+  const parentAlias = actor.kind === 'root' ? 'root' : actorId;
   const now = Date.now();
   const deferred = new Set<string | null>();
   const defer = (rawIssue: string | null | undefined) => {
@@ -99,7 +102,7 @@ function deferredOwnerThreads(
     WHERE w.actor_id = ? AND w.status = 'waiting' AND w.wait_kind != 'owner'
       AND (w.until_at IS NULL OR w.until_at > ?)
     UNION ALL
-    SELECT issue_id FROM actors WHERE parent_id IN (?, 'root') AND kind = 'worker'
+    SELECT issue_id FROM actors WHERE parent_id IN (?, ?) AND kind = 'worker'
       AND status IN ('running', 'waiting') AND id != ?
     UNION ALL
     SELECT i.ref_id AS issue_id
@@ -107,9 +110,10 @@ function deferredOwnerThreads(
     WHERE i.sender_id = ? AND i.ref_id IS NOT NULL AND i.drained_at IS NULL
       AND i.read_urgency != 'next' AND i.deliver_at <= ?
       AND LOWER(TRIM(i.kind)) IN ('delegate', 'message', 'issue_say')
-      AND a.parent_id IN (?, 'root') AND a.kind = 'worker'
+      AND a.parent_id IN (?, ?) AND a.kind = 'worker'
       AND a.status IN ('idle', 'running', 'waiting') AND a.id != ?
-  `).all(actorId, now, actorId, RELEASE_CANARY_ACTOR_ID, actorId, now, actorId, RELEASE_CANARY_ACTOR_ID);
+  `).all(actorId, now, actorId, parentAlias, RELEASE_CANARY_ACTOR_ID,
+    actorId, now, actorId, parentAlias, RELEASE_CANARY_ACTOR_ID);
   for (const row of work) defer(row.issue_id as string | null);
   return deferred;
 }
@@ -130,9 +134,10 @@ export function ownerReplyProgress(params: {
   sent: readonly InboxRecord[];
   outbound?: readonly InboxPostInput[];
   pendingWaits?: readonly WaitRegisterInput[];
+  leadIssues?: ReadonlyMap<string, number>;
 }) {
   const { store, actor, inputs, retrySeqs, leaseEpoch } = params;
-  if (actor.kind !== 'root') return undefined;
+  if (actor.kind !== 'root' && !params.leadIssues?.size) return undefined;
   const rows = new Map(inputs.map(row => [row.seq, row]));
   const answered = new Set<number>();
   const extra = new Set<number>();
@@ -161,6 +166,17 @@ export function ownerReplyProgress(params: {
   }
   const ordered = [...rows.values()].sort((a, b) => a.seq - b.seq);
   const threads = groupOwnerThreads(ordered);
+  if (actor.kind === 'worker') {
+    for (const [issue, items] of threads) {
+      if (!issue || !params.leadIssues?.has(issue)) threads.delete(issue);
+      else {
+        const direct = items.filter(row => row.kind === 'issue_say' && row.refId === issue &&
+          row.targetActorId === actor.id && !row.payload.cancelled && row.payload.messageType !== 'system_recall_notice');
+        if (direct.length) threads.set(issue, direct);
+        else threads.delete(issue);
+      }
+    }
+  }
   const direct = [...threads.values()].flat();
   const { superseded, ...deliveries } = effectiveDeliveries(store, actor.id, params.sent, params.outbound ?? []);
   // An unread keyed answer may disappear on a subsequent attempt. Keep its
@@ -207,7 +223,7 @@ export function ownerReplyProgress(params: {
     hasOwnerInput: direct.length > 0 || answered.size > 0,
     missing,
     deferredThreads: () => deferredOwnerThreads(
-      store, actor.id, threads, deliveries.sent, deliveries.outbound, params.pendingWaits,
+      store, actor, threads, deliveries.sent, deliveries.outbound, params.pendingWaits,
     ),
     // Still-live claims are reloaded by acquire. Only carry missing rows already
     // drained here, so splitting a retry batch cannot revive another live claim.

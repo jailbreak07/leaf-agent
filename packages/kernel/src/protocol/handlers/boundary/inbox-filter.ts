@@ -14,6 +14,7 @@ import {
 } from '../../../store/schema.ts';
 import { indexMessageMetaInTx, type PreExtractedDeliverableBody } from '../../../store/search-index-writer.ts';
 import {
+  activeLeadIssues,
   apiSpendIdentity,
   batchLoadSyncOwnerReportSeqsByTurnIds,
   type ContextBlob,
@@ -195,8 +196,22 @@ export function filterDeletedInboxBoundaryEntries(
  * the claim. A lost race keeps the ordinary explicit-send hint on the first
  * turn and consumes the hint without an automatic post on the second.
  */
-export function guardReadReplyInTx(db: DatabaseSync, boundary: BoundaryRequest, now: number): void {
+export function guardReadReplyInTx(db: DatabaseSync, boundary: BoundaryRequest, now: number, worker: boolean): void {
   const { actorId, readReplyGuard: guard } = boundary;
+  // Automatic replies are platform boundary posts, so they don't pass
+  // through the worker CLI's authorization. Recheck before draining.
+  if (worker && boundary.outboundInbox?.length) {
+    const leads = activeLeadIssues(db, actorId);
+    boundary.outboundInbox = boundary.outboundInbox.filter(post => {
+      const reply = post.senderId === actorId && post.kind === 'issue_say' && post.targetActorId === 'user';
+      const hint = post.senderId === 'system' && post.kind === 'delivery_hint' && post.targetActorId === actorId;
+      if ((!reply && !hint) || (post.refId && leads.has(post.refId))) return true;
+      if (reply) {
+        for (const { meta } of boundary.messages ?? []) if (meta) delete meta.rootPlainTextFallback;
+      }
+      return false;
+    });
+  }
   if (!guard) return;
   const redeem = 'hintSeq' in guard;
   const seqs = guard.inboxSeqs;
@@ -216,13 +231,13 @@ export function guardReadReplyInTx(db: DatabaseSync, boundary: BoundaryRequest, 
     SELECT 1 FROM actor_waits WHERE actor_id = ? AND status = 'waiting'
       AND (until_at IS NULL OR until_at > ?)
     UNION ALL
-    SELECT 1 FROM actors a WHERE a.parent_id IN (?, 'root') AND a.kind = 'worker'
+    SELECT 1 FROM actors a WHERE a.parent_id IN (?, ?) AND a.kind = 'worker'
       AND a.id != ? AND (a.status IN ('running', 'waiting') OR (a.status = 'idle' AND EXISTS (
         SELECT 1 FROM inbox i WHERE i.target_actor_id = a.id AND i.drained_at IS NULL
           AND i.read_urgency != 'next' AND i.deliver_at <= ?
       )))
     LIMIT 1
-  `).get(actorId, now, actorId, RELEASE_CANARY_ACTOR_ID, now);
+  `).get(actorId, now, actorId, worker ? actorId : 'root', RELEASE_CANARY_ACTOR_ID, now);
   if (quiet && boundary.outboundInbox?.length === 1 && outbound && !boundary.waits?.length && !boundary.issueMutations?.length) {
     if (redeem) return;
     if (outbound.kind === 'delivery_hint' && outbound.targetActorId === actorId && outbound.senderId === 'system' &&

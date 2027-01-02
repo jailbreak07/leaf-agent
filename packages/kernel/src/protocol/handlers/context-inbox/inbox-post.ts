@@ -18,7 +18,7 @@ import {
 } from '../handler-context.ts';
 import { parseInboxPayloadObject, resolveAndValidateDelegateInboxIssues } from '../delegate-issue-gate.ts';
 import { normalizeInlineResolveBindings } from '../issue-requests.ts';
-import { resolveCallerIdentity, type KernelCallerIdentity } from '../subtree-authz.ts';
+import { makePermissionDeniedError, resolveCallerIdentity, type KernelCallerIdentity } from '../subtree-authz.ts';
 import {
   assertInboxTargetActive,
   assertPostCallerAndPayloadAuthorized,
@@ -84,13 +84,13 @@ export function execInboxPost(
 
   // Gateway routing hints are private to this write. A replay can reference a
   // recipient that no longer exists, so resolve the target after deduplication.
+  const isFromOwner = isOwnerInboxMessage(msg);
   const replyRoute =
     msg.kind === 'issue_say' &&
-    msg.senderId === 'user' &&
+    isFromOwner &&
     (inspectedPayloadObj?.issueReplyRoute === 'assignee' || inspectedPayloadObj?.issueReplyRoute === 'explicit')
       ? inspectedPayloadObj.issueReplyRoute
       : undefined;
-  const isFromOwner = isOwnerInboxMessage({ senderId: msg.senderId, kind: msg.kind });
   const requestedReadUrgency = normalizeReadUrgency(msg.readUrgency);
   let readUrgency = requestedReadUrgency;
   const targetRes = resolveAndAuthorizePostTargets(
@@ -191,6 +191,10 @@ export function execInboxPost(
     isIssueSay ? normalizedRefId : null,
     isInlineActorCaller ? 'obsolete' : 'answered',
   );
+  if (resolvedCaller && !resolvedCaller.isRoot && targetActorId === 'user' &&
+      bindings.some(binding => binding.issueId !== normalizedRefId)) {
+    throw makePermissionDeniedError('PERMISSION_DENIED: A lead can only resolve requests on the issue it is replying to');
+  }
   if (isIssueSay && !isFromOwner && resolvedClientMutationId && bindings.length) {
     // Only the primary carries the resolution. Keep a copy on its receipt
     // even once the referenced requests have been closed.
@@ -279,7 +283,7 @@ export function execInboxPost(
   if (replyRoute && !existingRefIssue) throw makeCodedError('NOT_FOUND', `Issue not found: ${msg.refId}`);
   if (replyRoute && !primaryReply) throw makeBadRequest('Only immediate primary replies can specify issueReplyRoute');
   const issueReply =
-    primaryReply && isIssueSay && msg.senderId === 'user'
+    primaryReply && isIssueSay
       ? resolveIssueReplyInTx(ctx, existingRefIssue.id, targetActorId, replyRoute, now)
       : null;
   if (issueReply) targetActorId = issueReply.targetActorId;
@@ -485,6 +489,7 @@ export function execInboxPost(
       // must never create a second question or settle any Owner requests.
       appendPassiveInbox(ctx, root.id, msg.senderId, msg.kind, normalizedRefId, {
         ...(payloadObj ?? { text: msg.payload }), cc: true, routedTo: targetActorId, primarySeq: inboxSeq,
+        ...(isImOwnerReply && effectiveDedupKey ? { dedupKey: `${effectiveDedupKey}:cc` } : {}),
       }, now);
     }
   }

@@ -3,6 +3,7 @@ import type {
   ChannelAdapter,
   ChannelConnectorScope,
   ChannelProbeResult,
+  GatewayRoStore,
   ImAdapterContext,
   ImAdapterHealth,
   ImAdapterPairingState,
@@ -39,6 +40,7 @@ export class DingTalkAdapter implements ChannelAdapter {
   private readonly state: DingTalkAdapterState;
 
   private pairingHandler: DingTalkPairingHandler | null = null;
+  private store?: GatewayRoStore;
   private ctx: ImAdapterContext | null = null;
   private abortController: AbortController | null = null;
   private streamTask: Promise<void> | null = null;
@@ -57,6 +59,10 @@ export class DingTalkAdapter implements ChannelAdapter {
       config: this.config,
       usesPairing: this.usesPairing,
     });
+  }
+
+  attachSyncWatcher(store: GatewayRoStore): void {
+    this.store = store;
   }
 
   attachStateStore(store: ImStateStore): void {
@@ -214,6 +220,7 @@ export class DingTalkAdapter implements ChannelAdapter {
         apiClient: this.apiClient,
         state: this.state,
         getContext: () => this.ctx,
+        store: this.store,
         getPairingHandler: () => this.pairingHandler,
         getConnectorScope: () => this.connectorScope,
         onEventAt: (ts) => {

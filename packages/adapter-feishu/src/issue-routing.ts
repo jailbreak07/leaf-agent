@@ -180,7 +180,7 @@ function isSchedulableStatus(status: unknown): boolean {
 
 /**
  * Resolves the target actor for a Feishu Owner reply routed into an existing issue.
- * Prefers a live schedulable non-user assignee, excluding all terminal (`exited`, `killed`,
+ * Prefers the live lead, then a schedulable assignee, excluding all terminal (`exited`, `killed`,
  * `closed`, `stopped`, `done`, `failed`, `terminated`) and paused (`held`, `paused`)
  * actors, and falls back to `defaultTargetActorId`.
  */
@@ -193,9 +193,9 @@ export function resolveFeishuIssueReplyTargetActor(
     return defaultTargetActorId;
   }
 
-  const activeAssignee = isNonUserActor(issue.assignee_id) ? issue.assignee_id.trim() : null;
-  const direct = activeAssignee ? roStore.getAgent(activeAssignee) : null;
-  if (activeAssignee && direct && isSchedulableStatus(direct.status)) return activeAssignee;
+  for (const id of [issue.lead_actor_id, issue.assignee_id]) {
+    if (isNonUserActor(id) && isSchedulableStatus(roStore.getAgent(id.trim())?.status)) return id.trim();
+  }
 
   return defaultTargetActorId;
 }
@@ -325,6 +325,7 @@ export function resolveFeishuInboundRoute(
       routeHint: {
         targetActorId,
         issueId: issue.id,
+        issueReplyRoute: 'assignee',
         readUrgency: 'now',
         ...(quotedInboxSeq !== undefined ? { seenSeq: quotedInboxSeq } : {}),
         ...(isRootTarget
@@ -342,6 +343,7 @@ export function resolveFeishuInboundRoute(
     routeHint: {
       targetActorId: input.defaultTargetActorId,
       issueId: candidate.issueId,
+      issueReplyRoute: 'assignee',
       readUrgency: 'now',
       ...(quotedInboxSeq !== undefined ? { seenSeq: quotedInboxSeq } : {}),
     },

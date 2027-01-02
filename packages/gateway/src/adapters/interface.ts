@@ -56,6 +56,8 @@ export interface ImInboundMessage {
 
 export interface ImRouteTarget {
   targetActorId: string;
+  /** Let the kernel resolve the current issue session and copy the coordinator atomically. */
+  issueReplyRoute?: 'assignee';
   issueId?: string | null;
   readUrgency?: 'interrupt' | 'now' | 'normal' | 'soon';
   /** Highest visible inbox seq seen by Owner on the target issue when authoring this IM reply. */
@@ -312,6 +314,8 @@ export function inboundToInboxPost(
     ...(seenSeq !== undefined ? { seenSeq } : {}),
     payload: {
       ...(isIssueReply ? { issueId } : {}),
+      ...(isIssueReply && route.issueReplyRoute && message.channelMeta?.messageType !== 'system_recall_notice'
+        ? { issueReplyRoute: route.issueReplyRoute } : {}),
       text: message.text,
       attachments: message.attachments ?? [],
       channel: message.channel,
@@ -444,8 +448,8 @@ export class ImAdapterRegistry {
     if (candidateIssueId && this.store && typeof this.store.getIssueById === 'function') {
       const existing = this.store.getIssueById(candidateIssueId);
       route = existing
-        ? { ...route, issueId: existing.id }
-        : { ...route, issueId: null };
+        ? { ...route, issueId: existing.id, issueReplyRoute: route.issueReplyRoute ?? 'assignee' }
+        : { ...route, issueId: null, targetActorId: 'root' };
     } else if (candidateIssueId !== (route.issueId ?? null)) {
       route = { ...route, issueId: candidateIssueId };
     }
@@ -486,7 +490,8 @@ export class ImAdapterRegistry {
           : isIssueReply && rootId
             ? rootId
             : null;
-    if (isIssueReply && resolvedCcTarget && resolvedCcTarget !== deliveredTargetActorId) {
+    const kernelCopies = route.issueReplyRoute && scopedMessage.channelMeta?.messageType !== 'system_recall_notice';
+    if (isIssueReply && !kernelCopies && resolvedCcTarget && resolvedCcTarget !== deliveredTargetActorId) {
       const alreadyDeliveredToRoot =
         (deliveredTargetActorId === 'root' || (rootId !== null && deliveredTargetActorId === rootId)) &&
         (resolvedCcTarget === 'root' || (rootId !== null && resolvedCcTarget === rootId));

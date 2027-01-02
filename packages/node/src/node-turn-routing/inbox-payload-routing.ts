@@ -27,7 +27,7 @@ import {
 } from './contracts.ts';
 
 export interface ParsedInboxRoutingRow {
-  readonly source?: { senderId: string; kind: string; payload: Record<string, unknown> };
+  readonly source?: { refId?: string | null; senderId: string; kind: string; payload: Record<string, unknown> };
   readonly seq: number;
   readonly refId?: string;
   readonly isRemoteTurnKind: boolean;
@@ -181,7 +181,7 @@ export function parseTrustedRoutingInboxRows(payloadRows: readonly DispatchRouti
     trustedRows.push({
       ...parseRoutingMetaFromInboxPayload(Math.trunc(seqNum), pr.kind, pr.payload, pr.refId),
       ...(pr.payload.includes('![[') ? {
-        source: { senderId: pr.senderId ?? '', kind: pr.kind ?? '', payload: parseJsonObject(pr.payload) },
+        source: { refId: pr.refId, senderId: pr.senderId ?? '', kind: pr.kind ?? '', payload: parseJsonObject(pr.payload) },
       } : {}),
       interrupt: pr.urgency === 'interrupt',
     });

@@ -92,6 +92,7 @@ type PeerScope = TurnIdentity & {
 export interface TurnDispatchEmbedResolverOptions {
   readonly viewerActorId: string;
   readonly source?: {
+    readonly refId?: string | null;
     readonly senderId: string;
     readonly kind: string;
     readonly payload: Record<string, unknown>;

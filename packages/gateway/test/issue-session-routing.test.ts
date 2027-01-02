@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { clearLiveActorContextTelemetry, recordLiveActorContextTelemetry, flushLiveActorContextTelemetry } from '../../store/src/index.ts';
+import { createStoreEmbedResolver, expandEmbeds, clearLiveActorContextTelemetry, recordLiveActorContextTelemetry, flushLiveActorContextTelemetry } from '../../store/src/index.ts';
 import { createWorkerCapabilityProxy } from '../../execd/src/capability/ctx-proxy.ts';
 import { runCtxMain } from '../../cli/src/ctx/index.ts';
 import { fetchJson, postJson, readSseEvents } from './helpers/http.ts';
@@ -38,6 +38,84 @@ describe('issue sessions', () => {
     });
   });
   afterEach(async () => stack.cleanup());
+
+  it('expands only the current issue’s original Owner quotes on promotion, handoff and follow-up', async () => {
+    const db = stack.db.raw;
+    const say = async (text: string) => {
+      const response = await post('say', { text });
+      const seq = response.body.input?.seq ?? response.body.inboxSeq;
+      if (typeof seq === 'number') return seq;
+      return Number(db.prepare("SELECT seq FROM inbox WHERE sender_id='user' AND ref_id='I1' ORDER BY seq DESC LIMIT 1").get()?.seq);
+    };
+    const first = await say('Console original');
+    await post('lead', { actorId: 'a' });
+    const render = (viewerActorId: string, senderId: string, refId = 'I1') => {
+      const sourceRow = db.prepare(`SELECT kind,payload FROM inbox WHERE target_actor_id=? AND sender_id=?
+        ORDER BY seq DESC LIMIT 1`).get(viewerActorId, senderId)!;
+      const payload = JSON.parse(String(sourceRow.payload));
+      const source = { senderId, kind: String(sourceRow.kind), refId, payload };
+      return expandEmbeds(payload.text, createStoreEmbedResolver({ db }, { viewerActorId, source })).text;
+    };
+    assert.match(render('a', 'system'), /Console original/);
+    const im = await stack.gateway.bridge.postInbox({
+      targetActorId: 'boss', senderId: 'im:feishu:owner', kind: 'issue_say', refId: 'I1', payload: { text: 'IM original' },
+    });
+    const prior = await say('Previous lead question');
+    await post('lead', { actorId: 'b' });
+    const text = render('b', 'system');
+    assert.match(text, /Console original[\s\S]*IM original[\s\S]*Previous lead question/);
+    assert.doesNotMatch(text, /!\[\[inbox:/);
+    const other = await stack.gateway.bridge.postInbox({
+      targetActorId: 'a', senderId: 'user', kind: 'issue_say', refId: 'I2', payload: { text: 'Other issue' },
+    });
+    const privateNote = await stack.gateway.bridge.postInbox({
+      targetActorId: 'a', senderId: 'boss', kind: 'message', refId: 'I1', payload: { text: 'Private note' },
+    });
+    const quotes = `![[inbox:boss:${first}]] ![[inbox:a:${im.inboxSeq}]] ![[inbox:${prior}]]`;
+    await say(`${quotes} ![[inbox:${other.inboxSeq}]] ![[inbox:a:${privateNote.inboxSeq}]]`);
+    const followup = render('b', 'user');
+    assert.match(followup, /Console original[\s\S]*IM original[\s\S]*Previous lead question/);
+    assert.doesNotMatch(followup, /Other issue|Private note/);
+    assert.doesNotMatch(render('b', 'user', 'I2'), /Console original|IM original/);
+    await post('lead', { actorId: 'a' });
+    assert.doesNotMatch(render('b', 'user'), /Console original|IM original/);
+    assert.doesNotMatch(render('b', 'system'), /Console original|IM original/);
+  });
+
+  it('routes IM follow-ups and their single passive receipts atomically, even across handoffs', async () => {
+    const db = stack.db.raw;
+    await post('lead', { actorId: 'a' });
+    const send = (channel: string, externalMessageId: string, targetActorId = 'boss') =>
+      stack.gateway.adapters.dispatchInbound({
+        channel, externalMessageId, conversationId: 'chat', senderId: 'owner', text: 'Continue',
+        receivedAt: Date.now(), routeHint: { issueId: 'I1', targetActorId, issueReplyRoute: 'assignee' },
+      });
+    for (const [channel, status, defer] of [
+      ['feishu', 'done', null], ['dingtalk', 'cancelled', null], ['feishu', 'doing', Date.now() + 60000],
+    ] as const) {
+      db.prepare('UPDATE issues SET status=?,defer_until=?').run(status, defer);
+      db.exec("UPDATE actors SET status='exited' WHERE id='a'");
+      const result = await send(channel, status);
+      assert.deepEqual(db.prepare('SELECT status, defer_until FROM issues').all().map(r => [r.status, r.defer_until]),
+        [['doing', null]]);
+      const rows = db.prepare(`SELECT seq,target_actor_id,read_urgency,payload FROM inbox WHERE sender_id LIKE 'im:%'
+        AND seq>=? ORDER BY seq`).all(result.inboxSeq);
+      assert.deepEqual(rows.map(r => [r.target_actor_id, r.read_urgency]), [['a', 'now'], ['boss', 'next']]);
+      assert.equal(JSON.parse(String(rows[1]!.payload)).primarySeq, result.inboxSeq);
+      assert.equal(JSON.parse(String(rows[0]!.payload)).issueReplyRoute, undefined);
+    }
+    await post('lead', { actorId: 'b' });
+    db.exec("UPDATE issues SET status='done'");
+    const replay = await send('feishu', 'done', 'b');
+    assert.equal(db.prepare('SELECT target_actor_id FROM inbox WHERE seq=?').get(replay.inboxSeq)?.target_actor_id, 'a');
+    assert.equal(db.prepare('SELECT status FROM issues').get()?.status, 'done');
+    assert.equal(db.prepare("SELECT count(*) n FROM inbox WHERE sender_id LIKE 'im:%'").get()?.n, 6);
+    const fresh = await send('dingtalk', 'new', 'a');
+    assert.equal(db.prepare('SELECT target_actor_id FROM inbox WHERE seq=?').get(fresh.inboxSeq)?.target_actor_id, 'b');
+    db.exec("UPDATE issues SET status='done', lead_actor_id=NULL, assignee_id='boss'");
+    await send('feishu', 'unassigned-done', 'boss');
+    assert.equal(db.prepare('SELECT status FROM issues').get()?.status, 'doing');
+  });
 
   it('reopens to the original session, coalesces running retries and honors one-off root routing', async () => {
     const db = stack.db.raw;

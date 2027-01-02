@@ -1,4 +1,4 @@
-export { PROVEN_IDLE_CLOSE, RESUMABLE_ISSUE_SESSION_SQL } from './issue-session-sql.ts';
+export { activeLeadIssues, PROVEN_IDLE_CLOSE, RESUMABLE_ISSUE_SESSION_SQL } from './issue-session-sql.ts';
 export {
   databaseReportWorkspace,
   hostCoordinatorDirs,

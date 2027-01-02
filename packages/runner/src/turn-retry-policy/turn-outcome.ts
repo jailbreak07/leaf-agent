@@ -1,5 +1,5 @@
 // Read-only classification of turn interruptions, inbox replies and tool writebacks.
-import { chatStopScope, isSyntheticInboxKind } from '../../../platform/src/owner-inbox.ts';
+import { chatStopScope, isSyntheticInboxKind, isTrustedOwnerSenderId } from '../../../platform/src/owner-inbox.ts';
 import type { InboxPostInput } from '../../../kernel/src/index.ts';
 import { EXCLUDED_USER_REPLY_KINDS } from '../../../store/src/owner-inbox.ts';
 import { groupOwnerThreads } from '../boundary-client.ts';
@@ -161,8 +161,9 @@ export type TurnDelivery = Pick<InboxPostInput, 'targetActorId' | 'kind' | 'refI
 
 /** null denotes main chat. undefined means no visible Owner reply. */
 export function ownerReplyThread(m: TurnDelivery): string | null | undefined {
-  if (m.targetActorId.trim() !== 'user') return undefined;
   const kind = m.kind.trim().toLowerCase();
+  if (m.targetActorId.trim() !== 'user' &&
+      !(kind === 'issue_say' && isTrustedOwnerSenderId(m.targetActorId))) return undefined;
   if (EXCLUDED_USER_REPLY_KINDS.has(kind) || !isMeaningfulInboxDeliveryKind(kind)) return undefined;
   if (kind !== 'issue.closed' && isSyntheticInboxKind(kind)) return undefined;
   if (m.deliverAt && m.deliverAt > Date.now()) return undefined;

@@ -84,7 +84,7 @@ export function execBoundaryCommit(
     spendReconciliationTombstone, activeTurn, verifiedTurnId, verifiedLeaseEpoch, now,
     validatedQuarantine, validatedTraces, costCents, apiMessageCost } = prepared;
   let lastSeq = 0;
-  guardReadReplyInTx(ctx.db.raw, boundary, now);
+  guardReadReplyInTx(ctx.db.raw, boundary, now, targetActorRow?.kind === 'worker');
 
   // 1. Atomic spend debit + optional actor status update + post-commit reservation release
   if (spendReconciliationTombstone && costCents > 0) {

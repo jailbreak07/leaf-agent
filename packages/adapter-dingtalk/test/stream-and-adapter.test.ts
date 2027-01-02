@@ -8,6 +8,7 @@ import {
   ChannelConnectorRegistry,
   ImAdapterRegistry,
   ImStateStore,
+  type GatewayRoStore,
   type ImInboundMessage,
 } from '../../gateway/src/index.ts';
 import {
@@ -243,6 +244,9 @@ describe('DingTalk Stream adapter & connector isolation', () => {
       assert.equal(inboundMessages.length, 0);
 
       // 6. Owner DM is delivered with scope + issue route hint, and duplicate msgId is dropped.
+      adapter.attachSyncWatcher({
+        getIssueById: () => ({ lead_actor_id: 'writer', assignee_id: 'coordinator' }),
+      } as unknown as GatewayRoStore);
       const dmPayload = JSON.stringify({
         msgId: 'msg-owner-1',
         msgtype: 'text',
@@ -267,6 +271,8 @@ describe('DingTalk Stream adapter & connector isolation', () => {
       assert.equal(inboundMessages.length, 1);
       assert.equal(inboundMessages[0]?.connectorInstanceId, 'partner-dt');
       assert.equal(inboundMessages[0]?.senderId, 'staff-owner-1');
+      assert.equal(inboundMessages[0]?.routeHint?.targetActorId, 'writer');
+      assert.equal(inboundMessages[0]?.routeHint?.issueReplyRoute, 'assignee');
       assert.equal(inboundMessages[0]?.routeHint?.issueId, 'I9999');
 
       // 7. Group message with @ from Owner is accepted & tracked as known group.

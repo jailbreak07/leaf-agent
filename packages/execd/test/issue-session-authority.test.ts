@@ -29,6 +29,13 @@ it("limits overview and Owner delivery to the live lead, including after a hando
 		const overview = (index: number) => clients[index]!.request({ op: "issue.update", issue: { id: "I1", body: "New body" } });
 		await overview(0);
 		await say(0);
+		const resolve = (index: number, issueId: string) => clients[index]!.request({
+			op: "inbox.post", message: {
+				refId: "I1", targetActorId: "user", senderId: "writer", kind: "issue_say", payload: { text: "Withdraw" },
+				resolveRequests: [{ issueId, requestRef: "Q1", reason: "obsolete" }],
+			},
+		});
+		await assert.rejects(resolve(0, "I2"), /PERMISSION_DENIED/);
 		await assert.rejects(say(0, "I2"), /PERMISSION_DENIED/);
 		await assert.rejects(say(1), /PERMISSION_DENIED/);
 		await assert.rejects(say(3), /PERMISSION_DENIED/);
@@ -43,6 +50,8 @@ it("limits overview and Owner delivery to the live lead, including after a hando
 		await assert.rejects(overview(0), /PERMISSION_DENIED/);
 		await assert.rejects(say(2), /PERMISSION_DENIED/);
 		assert.equal(db.raw.prepare("SELECT role FROM actor_issue_sessions WHERE actor_id='other'").get()?.role, "archived");
+		await assert.rejects(resolve(0, "I1"), /PERMISSION_DENIED/);
+		await assert.rejects(resolve(1, "I1"), /PERMISSION_DENIED/);
 		await overview(1);
 		await say(1);
 		const issue = db.raw.prepare("SELECT * FROM issues WHERE id='I1'").get();
@@ -88,6 +97,18 @@ it("touches Owner signals and syncs both notifications and questions from the le
 			const emitted = events.all().slice(before).map(r => JSON.parse(String(r.payload)));
 			assert.deepEqual(emitted, [{ id: "I1", updatedAt: row.updated_at, touchOnly: true, ownerSignal: signal, notifyAt: row.notify_at }]);
 		}
+	});
+});
+
+it("allows inline resolution of the lead's own question only on its current issue", async () => {
+	await withKernelProxyHarness(async h => {
+		const { writer } = await sessionCli(h, "lead");
+		await writer("issue", "say", "I1", "Question", "--to", "user", "--needs-reply");
+		await writer("issue", "say", "I1", "No longer needed", "--to", "user", "--resolve", "Q1");
+		const row = h.db.raw.prepare("SELECT resolved_reason, resolved_by, resolved_source_seq FROM owner_requests").get()!;
+		assert.equal(row.resolved_reason, "obsolete");
+		assert.equal(row.resolved_by, "writer");
+		assert.equal(h.db.raw.prepare("SELECT target_actor_id FROM inbox WHERE seq=?").get(row.resolved_source_seq)?.target_actor_id, "user");
 	});
 });
 
