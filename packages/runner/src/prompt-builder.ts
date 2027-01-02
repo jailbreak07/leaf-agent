@@ -10,6 +10,7 @@ import {
   buildActorScopes,
   DEFAULT_MAX_USER_PROFILE_TOKENS,
   DEFAULT_PINNED_NOTE_LIMIT,
+  formatPinnedMemoryLine,
   formatUserProfileBlock,
   isUserProfileTopic,
   partitionUserProfilePins,
@@ -176,20 +177,57 @@ export const BUILTIN_FALLBACK_SKILLS: readonly DiscoveredSkill[] = [
   },
 ];
 
-const skillDirCache = new Map<string, { mtimeKey: string; skills: DiscoveredSkill[] }>();
+const skillDirCache = new Map<string, { mtimeKey: string; skills: ScannedSkill[] }>();
 export const clearSkillDiscoveryCache = (): void => { skillDirCache.clear(); };
 const escapeXml = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 
-function parseSkillFrontmatter(content: string, fallbackName: string): { name: string; description: string } {
+interface ScannedSkill extends DiscoveredSkill {
+  roles?: readonly string[];
+}
+
+function normalizeSkillRoles(rawItems: readonly string[]): string[] | undefined {
+  const roles = Array.from(
+    new Set(
+      rawItems
+        .map((item) => item.trim().replace(/^['"]|['"]$/g, '').trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  );
+  return roles.length > 0 ? roles : undefined;
+}
+
+function parseSkillFrontmatter(
+  content: string,
+  fallbackName: string,
+): { name: string; description: string; roles?: readonly string[] } {
   const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
   let name = fallbackName;
   let description = '';
+  let roles: string[] | undefined;
   if (fm) {
     const lines = fm[1].split(/\r?\n/);
     for (let i = 0; i < lines.length; i += 1) {
       const nm = /^name\s*:\s*(.+)$/.exec(lines[i]);
       if (nm) { name = nm[1].trim().replace(/^['"]|['"]$/g, '') || name; continue; }
+      const rm = /^roles\s*:\s*(.*)$/.exec(lines[i]);
+      if (rm) {
+        const inline = rm[1].trim();
+        if (inline) {
+          const unwrapped = inline.startsWith('[') && inline.endsWith(']')
+            ? inline.slice(1, -1)
+            : inline;
+          roles = normalizeSkillRoles(unwrapped.split(','));
+        } else {
+          const items: string[] = [];
+          while (i + 1 < lines.length && /^\s+-\s*(.+)$/.test(lines[i + 1])) {
+            const match = /^\s+-\s*(.+)$/.exec(lines[++i]);
+            if (match) items.push(match[1]);
+          }
+          roles = normalizeSkillRoles(items);
+        }
+        continue;
+      }
       const dm = /^description\s*:\s*(.*)$/.exec(lines[i]);
       if (dm) {
         const inline = dm[1].trim();
@@ -207,10 +245,19 @@ function parseSkillFrontmatter(content: string, fallbackName: string): { name: s
       .split(/\r?\n/).map((l) => l.trim()).find((l) => l.length > 0 && !l.startsWith('#'));
     description = first ? first.slice(0, 200) : `Instructions for ${name}.`;
   }
-  return { name, description };
+  return roles ? { name, description, roles } : { name, description };
 }
 
-function scanSingleSkillsDir(dirPath: string): DiscoveredSkill[] {
+function isSkillAllowedForActorKind(
+  skill: { roles?: readonly string[] },
+  kind: string | null | undefined,
+): boolean {
+  if (!skill.roles || skill.roles.length === 0) return true;
+  const actorRole = kind === 'root' ? 'root' : 'worker';
+  return skill.roles.includes('*') || skill.roles.includes(actorRole);
+}
+
+function scanSingleSkillsDir(dirPath: string): ScannedSkill[] {
   try {
     const resolved = path.resolve(dirPath);
     const stat = fs.statSync(resolved);
@@ -235,11 +282,16 @@ function scanSingleSkillsDir(dirPath: string): DiscoveredSkill[] {
     const mtimeKey = mtimeParts.join('|');
     const cached = skillDirCache.get(resolved);
     if (cached?.mtimeKey === mtimeKey) return cached.skills;
-    const skills: DiscoveredSkill[] = [];
+    const skills: ScannedSkill[] = [];
     for (const c of candidates) {
       try {
         const p = parseSkillFrontmatter(fs.readFileSync(c.filePath, 'utf8'), c.fallbackName);
-        skills.push({ name: p.name, description: p.description, location: c.filePath });
+        skills.push({
+          name: p.name,
+          description: p.description,
+          location: c.filePath,
+          ...(p.roles ? { roles: p.roles } : {}),
+        });
       } catch { /* skip unreadable */ }
     }
     skillDirCache.set(resolved, { mtimeKey, skills });
@@ -248,7 +300,7 @@ function scanSingleSkillsDir(dirPath: string): DiscoveredSkill[] {
 }
 
 type SkillSource = 'explicit' | 'env' | 'workspace' | 'bundled';
-interface DiscoveredSkillWithSource extends DiscoveredSkill {
+interface DiscoveredSkillWithSource extends ScannedSkill {
   source: SkillSource;
 }
 
@@ -291,6 +343,7 @@ function discoverSkillsWithSource(opts: SkillDiscoveryOptions, worker = false): 
     // overrides before deduplication so they cannot hide inherited custom skills.
     const origin = workspaceDirs.has(resolved) ? 'workspace' : source;
     for (const s of scanSingleSkillsDir(resolved)) {
+      if (worker && !isSkillAllowedForActorKind(s, 'worker')) continue;
       if (worker && origin === 'workspace' && ROOT_ONLY_SKILLS.has(s.name)) continue;
       if (worker && origin !== 'workspace' && origin !== 'bundled' && !BUNDLED_SKILL_NAMES.has(s.name)) continue;
       if (!byName.has(s.name)) byName.set(s.name, { ...s, source: origin });
@@ -314,11 +367,12 @@ export function visibleSkills(kind: string | null | undefined, opts: SkillDiscov
     : BUILTIN_FALLBACK_SKILLS.map((s) => ({ ...s, source: 'bundled' as const }));
   const filtered =
     kind === 'root'
-      ? skills
+      ? skills.filter((skill) => isSkillAllowedForActorKind(skill, 'root'))
       : skills.filter(
           (skill) =>
-            WORKER_ALLOWED_SKILLS.has(skill.name) ||
-            (skill.source === 'workspace' && !ROOT_ONLY_SKILLS.has(skill.name)),
+            isSkillAllowedForActorKind(skill, 'worker') &&
+            (WORKER_ALLOWED_SKILLS.has(skill.name) ||
+              (skill.source === 'workspace' && !ROOT_ONLY_SKILLS.has(skill.name))),
         );
   return filtered.map(({ name, description, location }) => ({ name, description, location }));
 }
@@ -340,13 +394,14 @@ export function readableSkillsForActor(
     : BUILTIN_FALLBACK_SKILLS.map((s) => ({ ...s, source: 'bundled' as const }));
   const allowed =
     kind === 'root'
-      ? skills
+      ? skills.filter((skill) => isSkillAllowedForActorKind(skill, 'root'))
       : skills.filter(
           (skill) =>
-            skill.source === 'bundled' ||
-            BUNDLED_SKILL_NAMES.has(skill.name) ||
-            WORKER_ALLOWED_SKILLS.has(skill.name) ||
-            (skill.source === 'workspace' && !ROOT_ONLY_SKILLS.has(skill.name)),
+            isSkillAllowedForActorKind(skill, 'worker') &&
+            (skill.source === 'bundled' ||
+              BUNDLED_SKILL_NAMES.has(skill.name) ||
+              WORKER_ALLOWED_SKILLS.has(skill.name) ||
+              (skill.source === 'workspace' && !ROOT_ONLY_SKILLS.has(skill.name))),
         );
   const bundledDir = opts.bundledSkillsDir ?? DEFAULT_BUNDLED_SKILLS_DIR;
   const bundledOnDisk = fs.existsSync(bundledDir) ? scanSingleSkillsDir(bundledDir) : [];
@@ -420,9 +475,7 @@ function formatMemoryBlock(
       reason: lines.length >= maxNotes ? 'count_limit' : 'char_budget',
     });
     if (reason && !onTruncation) { exclude(); continue; }
-    const idAnchor = m.id ? `[${m.id}] ` : '';
-    const rendered = renderMemoryBodyForPrompt(m.content, m.topic);
-    const entry = `- ${idAnchor}[${m.scope}] ${m.topic}: ${rendered}`;
+    const { line: entry, rendered } = formatPinnedMemoryLine(m);
     if (onTruncation) rawBytes += Buffer.byteLength(entry) + (rawBytes ? 1 : 0);
     if (reason) { exclude(); continue; }
     if (used + entry.length > maxChars && lines.length > 0) {

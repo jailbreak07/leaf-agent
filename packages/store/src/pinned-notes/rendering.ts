@@ -182,6 +182,16 @@ export function formatUserProfileBlock(
   return { block, body, truncated: true, rawBytes, keptBytes };
 }
 
+export function formatPinnedMemoryLine(entry: {
+  id?: string | null;
+  topic: string;
+  content: string;
+}): { line: string; rendered: string } {
+  const idAnchor = entry.id ? `[${entry.id}] ` : '';
+  const rendered = renderMemoryBodyForPrompt(entry.content, entry.topic);
+  return { line: `- ${idAnchor}${entry.topic}: ${rendered}`, rendered };
+}
+
 export function deriveNoteTopic(content: string, fallback = 'note'): string {
   const first = content
     .split(/\r?\n/)
@@ -265,9 +275,7 @@ export function evaluatePinnedMemoryBudget(
 
   for (let i = 0; i < memoryNotes.length; i += 1) {
     const m = memoryNotes[i]!;
-    const idAnchor = m.id ? `[${m.id}] ` : '';
-    const rendered = renderMemoryBodyForPrompt(m.content, m.topic);
-    const entry = `- ${idAnchor}[${m.scope}] ${m.topic}: ${rendered}`;
+    const { line: entry } = formatPinnedMemoryLine(m);
     entryCharsById.set(m.id, entry.length);
     usedChars += entry.length + (i > 0 ? 1 : 0);
 

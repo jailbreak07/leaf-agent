@@ -1005,8 +1005,8 @@ it('sanitizes worker attributes and bounds complete world elements', () => {
     for (let n = 1; n <= 20; n++) ask.run(n, n, '"'.repeat(500), '&'.repeat(500));
     const crowded = buildWorldSnapshotWithDigest({ db: db.raw }, { kind:'root', id:'ctrl', issueId:null, projectId:null });
     assert.ok(crowded.block && crowded.block.length <= 32768);
-    assert.match(crowded.block, /<open_owner_requests>[\s\S]*<\/open_owner_requests>/);
-    assert.match(crowded.block, /<truncated sections="1" hint="ctx status" \/>\n<\/world>$/);
+    assert.match(crowded.block, /<open_owner_requests\b[^>]*>[\s\S]*<\/open_owner_requests>/);
+    assert.match(crowded.block, /<\/(?:workers|open_owner_requests|truncated[^>]*)>\n<\/world>$|<truncated sections="\d+" hint="ctx status" \/>\n<\/world>$/);
   } finally { db.close(); }
 });
 

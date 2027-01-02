@@ -40,13 +40,13 @@ export type WorldBackgroundCommandsState =
   | { status: 'unavailable'; reason?: string };
 
 export const DEFAULT_WORLD_WARM_IDLE_WINDOW_MS = 30 * 60 * 1000;
-export const DEFAULT_WORLD_PRODUCTIVE_WARM_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+export const DEFAULT_WORLD_PRODUCTIVE_WARM_WINDOW_MS = 6 * 60 * 60 * 1000;
 export const DEFAULT_WORLD_MAX_WARM_IDLE_WORKERS = 6;
 export const DEFAULT_WORLD_RECENT_FINISHED_WINDOW_MS = 15 * 60 * 1000;
 export const DEFAULT_WORLD_MAX_RECENT_FINISHED_WORKERS = 4;
 export const MAX_WORLD_SNAPSHOT_TOKENS = 2_000;
 export const MAX_RUNTIMES_SECTION_TOKENS = 2_000;
-export const MAX_ACTIVE_PEERS_TOKENS = 120;
+export const MAX_ACTIVE_PEERS_TOKENS = 300;
 
 export interface BuildWorldSnapshotOptions {
   /** Host environment used when revalidating discovery mounts. */
@@ -110,6 +110,16 @@ function truncateClean(raw: string, maxChars: number): string {
   const cleaned = raw.replace(/\s+/g, ' ').trim();
   if (cleaned.length <= maxChars) return cleaned;
   return `${cleaned.slice(0, Math.max(1, maxChars - 1))}…`;
+}
+
+function formatOwnerRequestSummary(raw: string, maxChars: number): string {
+  const withoutEmbeds = raw
+    .split(/\r?\n/)
+    .map((line) => line.replace(/!\[\[[^\]]*\]\]/g, '').replace(/!\[\[[^\]]*$/, '').trim())
+    .filter((line) => line.length > 0)
+    .join(' ');
+  const cleaned = truncateClean(withoutEmbeds, maxChars);
+  return cleaned || truncateClean(raw, maxChars);
 }
 
 function pad2(n: number): string {
@@ -276,7 +286,7 @@ function updateTruncatedOpenTag(openLine: string, extraDropped: number, hintAttr
 function trimXmlListSectionToTokenBudget(
   section: string,
   maxTokens: number,
-  opts?: { hintAttr?: string },
+  opts?: { hintAttr?: string; footerLine?: string },
 ): { section: string | null; droppedLines: string[] } {
   if (estimateTokens(section) <= maxTokens) {
     return { section, droppedLines: [] };
@@ -287,14 +297,23 @@ function trimXmlListSectionToTokenBudget(
   }
   const openLine = lines[0]!;
   const closeLine = lines[lines.length - 1]!;
-  const items = lines.slice(1, -1);
+  const rawItems = lines.slice(1, -1);
+  if (rawItems.length === 0) {
+    return { section: null, droppedLines: [section] };
+  }
+  const existingFooter =
+    rawItems.length > 0 && rawItems[rawItems.length - 1]!.trimStart().startsWith('<more ')
+      ? rawItems[rawItems.length - 1]!
+      : undefined;
+  const items = existingFooter ? rawItems.slice(0, -1) : rawItems;
   if (items.length === 0) {
     return { section: null, droppedLines: [section] };
   }
+  const footerLine = existingFooter ?? opts?.footerLine;
   const renderKept = (keptCount: number): string => {
     const dropped = items.length - keptCount;
     const nextOpen = updateTruncatedOpenTag(openLine, dropped, opts?.hintAttr);
-    return [nextOpen, ...items.slice(0, keptCount), closeLine].join('\n');
+    return [nextOpen, ...items.slice(0, keptCount), ...(footerLine ? [footerLine] : []), closeLine].join('\n');
   };
   let lo = 1;
   let hi = items.length - 1;
@@ -422,6 +441,7 @@ export function buildWorldSnapshotWithDigest(
     }
   }
   const overflowDigestParts: string[] = [];
+  let openOwnerRequestsTotal = 0;
   let activeWaitsCount = 0;
   let scheduledMessagesCount = 0;
   let liveBackgroundCommandsCount = 0;
@@ -518,11 +538,13 @@ export function buildWorldSnapshotWithDigest(
     }
   }
 
-  // 1.5. Worker same-repo active peers (~60-120 tokens) so concurrent writers see collisions at t=0.
+  // 1.5. Worker same-repo active peers (<= MAX_ACTIVE_PEERS_TOKENS) so concurrent writers see collisions at t=0.
   if (hasDb && actor.kind === 'worker' && tableExists(db!, 'actors')) {
     try {
       const hasWorkDirCol = hasTableColumn(db!, 'actors', 'work_dir');
       const hasWorkspaceCol = hasTableColumn(db!, 'actors', 'workspace_json');
+      const hasIssuesTableForPeers = tableExists(db!, 'issues');
+      const hasLeadColForPeers = hasIssuesTableForPeers && hasTableColumn(db!, 'issues', 'lead_actor_id');
       const selfRow = db!
         .prepare(
           `SELECT parent_id${hasWorkDirCol ? ', work_dir' : ''}${hasWorkspaceCol ? ', workspace_json' : ''}
@@ -541,35 +563,31 @@ export function buildWorldSnapshotWithDigest(
         const peerParams: Array<string> = [actor.id];
         const parentFilter = selfParentId ? 'AND parent_id = ?' : '';
         if (selfParentId) peerParams.push(selfParentId);
-        const activeWtSql = hasWorkspaceCol
+        const activeResponderSql = hasLeadColForPeers
           ? `OR (
                status = 'idle'
-               AND workspace_json IS NOT NULL
-               AND json_valid(workspace_json)
-               AND (
-                 (json_extract(workspace_json, '$.kind') = 'worktree' AND json_extract(workspace_json, '$.detachedHead') IS NULL)
-                 OR (
-                   json_extract(workspace_json, '$.kind') IS NULL
-                   AND typeof(json_extract(workspace_json, '$.branch')) = 'text'
-                   AND trim(json_extract(workspace_json, '$.branch')) != ''
-                 )
+               AND EXISTS (
+                 SELECT 1 FROM issues i
+                 WHERE i.lead_actor_id = actors.id
+                   AND i.status = 'doing'
                )
              )`
           : '';
         const peerRows = db!
           .prepare(
-            `SELECT id, name, status, issue_id${hasWorkDirCol ? ', work_dir' : ''}${hasWorkspaceCol ? ', workspace_json' : ''}
+            `SELECT id, name, status, issue_id, updated_at${hasWorkDirCol ? ', work_dir' : ''}${hasWorkspaceCol ? ', workspace_json' : ''}
              FROM actors
              WHERE kind = 'worker' AND id != ?
                ${parentFilter}
-               AND (status IN ('running', 'waiting') ${activeWtSql})
-             ORDER BY id ASC`,
+               AND (status IN ('running', 'waiting') ${activeResponderSql})
+             ORDER BY updated_at DESC, id ASC`,
           )
           .all(...peerParams) as Array<{
           id: string;
           name: string;
           status: string;
           issue_id: string | null;
+          updated_at: number;
           work_dir?: string | null;
           workspace_json?: string | null;
         }>;
@@ -599,9 +617,9 @@ export function buildWorldSnapshotWithDigest(
             }
           };
           for (const p of sameRepoPeers) addPeerIssue(p.row.id, p.row.issue_id);
+          const peerIdJson = JSON.stringify(sameRepoPeers.map((p) => p.row.id));
           if (tableExists(db!, 'actor_issues')) {
             try {
-              const peerIdJson = JSON.stringify(sameRepoPeers.map((p) => p.row.id));
               const aiRows = db!
                 .prepare(
                   `SELECT actor_id, issue_id FROM actor_issues
@@ -614,8 +632,23 @@ export function buildWorldSnapshotWithDigest(
               // ignore if actor_issues unavailable
             }
           }
+          if (hasLeadColForPeers) {
+            try {
+              const leadRows = db!
+                .prepare(
+                  `SELECT lead_actor_id, id FROM issues
+                   WHERE status = 'doing'
+                     AND lead_actor_id IN (SELECT value FROM json_each(?))
+                   ORDER BY updated_at DESC, id ASC`,
+                )
+                .all(peerIdJson) as Array<{ lead_actor_id: string; id: string }>;
+              for (const r of leadRows) addPeerIssue(r.lead_actor_id, r.id);
+            } catch {
+              // ignore if issues unavailable
+            }
+          }
           const issueMeta = new Map<string, { title: string; status: string }>();
-          if (allPeerIssueIdSet.size > 0 && tableExists(db!, 'issues')) {
+          if (allPeerIssueIdSet.size > 0 && hasIssuesTableForPeers) {
             try {
               const issueRows = db!
                 .prepare(
@@ -647,10 +680,12 @@ export function buildWorldSnapshotWithDigest(
               const primaryTitle = openIds.length > 0 ? (issueMeta.get(openIds[0]!)?.title ?? '') : '';
               return { ...p, openIds, primaryTitle };
             })
-            .filter((p) => p.row.status !== 'idle' || Boolean(p.ws.branch) || p.openIds.length > 0)
+            .filter((p) => p.row.status !== 'idle' || p.openIds.length > 0)
             .sort((a, b) => {
               const r = peerRank(a.row.status) - peerRank(b.row.status);
               if (r !== 0) return r;
+              const tsDiff = Number(b.row.updated_at ?? 0) - Number(a.row.updated_at ?? 0);
+              if (tsDiff !== 0) return tsDiff;
               return a.row.id < b.row.id ? -1 : a.row.id > b.row.id ? 1 : 0;
             });
 
@@ -664,7 +699,7 @@ export function buildWorldSnapshotWithDigest(
                 ...(p.openIds.length > 0 ? [`issue="${worldAttr(p.openIds.slice(0, 3).join(','))}"`] : []),
                 ...(p.ws.branch ? [`branch="${worldAttr(p.ws.branch)}"`] : []),
               ].join(' ');
-              const summary = p.primaryTitle ? escapeXmlText(truncateClean(p.primaryTitle, 48)) : '';
+              const summary = p.primaryTitle ? escapeXmlText(truncateClean(p.primaryTitle, 40)) : '';
               const line = summary ? `    <peer ${attrs}>${summary}</peer>` : `    <peer ${attrs} />`;
               const candidate = [
                 `  <active_peers repo="${worldAttr(selfRepoKey)}">`,
@@ -733,7 +768,16 @@ export function buildWorldSnapshotWithDigest(
         for (const row of doingIssues) {
           const title = escapeXmlText(truncateClean(String(row.title), Math.min(maxSummaryChars, 160)));
           const responder = row.leadActorId?.trim() || 'root';
-          const item = `    <doing id="${worldAttr(row.id)}" priority="${row.priority}" responder="${worldAttr(responder)}" assignee="${worldAttr(row.assigneeId)}" workers="${worldAttr(row.workers)}">${title}</doing>`;
+          const assigneeTrimmed = row.assigneeId?.trim() || '';
+          const workersTrimmed = row.workers?.trim() || '';
+          const doingAttrs = [
+            `id="${worldAttr(row.id)}"`,
+            `priority="${row.priority}"`,
+            `responder="${worldAttr(responder)}"`,
+            ...(assigneeTrimmed && assigneeTrimmed !== actor.id ? [`assignee="${worldAttr(assigneeTrimmed)}"`] : []),
+            ...(workersTrimmed ? [`workers="${worldAttr(workersTrimmed)}"`] : []),
+          ].join(' ');
+          const item = `    <doing ${doingAttrs}>${title}</doing>`;
           remaining -= item.length + 1;
           if (remaining < 0 && !row.leadActorId) continue;
           items.push(item);
@@ -806,13 +850,14 @@ export function buildWorldSnapshotWithDigest(
           summary: string;
         }>;
         const totalOpenReqs = allReqRows.length;
+        openOwnerRequestsTotal = totalOpenReqs;
         if (totalOpenReqs > 0) {
           // Reserve the header, closing tag and recovery query before fitting whole
           // escaped requests. Later sections may be dropped, never the pending count.
           let remaining = WORLD_SECTION_BUDGET - 384 - sections.reduce((n, section) => n + section.length + 1, 0);
           const lines: string[] = [];
           for (const r of allReqRows.slice(0, maxOpenRequests)) {
-            const summary = escapeXmlText(truncateClean(r.summary ?? '', Math.min(maxSummaryChars, 512)));
+            const summary = escapeXmlText(formatOwnerRequestSummary(r.summary ?? '', Math.min(maxSummaryChars, 512)));
             const line = `    <request issue="${worldAttr(r.issue_id)}" ref="Q${Number(r.request_num)}" from="${worldAttr(r.sender_id)}">${summary}</request>`;
             remaining -= line.length + 1;
             if (remaining < 0) break;
@@ -823,7 +868,7 @@ export function buildWorldSnapshotWithDigest(
             overflowDigestParts.push(
               `req_overflow:${allReqRows
                 .slice(lines.length)
-                .map((r) => `${r.issue_id}:Q${Number(r.request_num)}:${r.sender_id}:${truncateClean(r.summary ?? '', maxSummaryChars)}`)
+                .map((r) => `${r.issue_id}:Q${Number(r.request_num)}:${r.sender_id}:${formatOwnerRequestSummary(r.summary ?? '', maxSummaryChars)}`)
                 .join('|')}`,
             );
             lines.push(`    <more total="${totalOpenReqs}" hint="ctx sql 'SELECT issue_id, request_num FROM owner_requests WHERE resolved_at IS NULL ORDER BY issue_id, request_num'" />`);
@@ -858,11 +903,13 @@ export function buildWorldSnapshotWithDigest(
   }
 
   // 3. Child / project workers:
-  //    - Order by recency (`updated_at DESC, id ASC`) rather than arbitrary `id ASC`.
-  //    - Prefer held, waiting and unmerged workers under the XML budget.
-  //    - Keep worktree-less `idle` workers only within the 30m warm-reuse window (up to 6).
-  //    - Keep recently finished (`exited`/`closed`/`killed`) workers only within 15m (up to 4) for post-compact visibility.
-  //    - Drop stale historical `idle`/`closed`/`killed`/`exited` rows completely and NEVER hash invisible
+  //    - Active workers (`held`, `running`/busy, `waiting`, or waited-on) ALWAYS rank first and are NEVER evicted by `idle` or finished rows.
+  //    - Open-issue responders (`lead_actor_id` on `doing`/`todo`) and `doing` sessions (`lead`/`candidate`) rank next.
+  //    - Warm `idle` workers are selected by recency (`updated_at DESC`), capped at `maxWarmIdleWorkers`,
+  //      limited to genuinely warm/open-issue workers (NEVER ancient closed-issue worktrees), and bounded so
+  //      trailing `<waits>` / `<scheduled_messages>` sections are never starved.
+  //    - Recently finished (`exited`/`killed`/`closed`) workers within 15m (up to 4) rank last.
+  //    - Drop stale historical `idle`/`closed`/`killed`/`exited` rows in SQL and NEVER hash invisible
   //      overflow/historical workers into `digest` so background GC never triggers fake `<world>` re-injection.
   const shownWorkerIds = new Set<string>();
   const hiddenWorkerIds = new Set<string>();
@@ -893,7 +940,6 @@ export function buildWorldSnapshotWithDigest(
       const warmIdleCutoffMs = effectiveNowMs - warmIdleWindowMs;
       const productiveWarmCutoffMs = effectiveNowMs - productiveWarmWindowMs;
       const recentFinishedCutoffMs = effectiveNowMs - recentFinishedWindowMs;
-      const minWindowCutoffMs = Math.min(warmIdleCutoffMs, recentFinishedCutoffMs);
 
       const hasActorWaits = tableExists(db!, 'actor_waits');
       const waitedWorkerIds = new Set<string>();
@@ -916,65 +962,69 @@ export function buildWorldSnapshotWithDigest(
           sessions.set(String(row.actor_id), String(row.role));
         }
       }
-      const hasMessagesMeta = tableExists(db!, 'messages_meta');
       const hasActorIssuesTable = tableExists(db!, 'actor_issues');
       const hasIssuesTable = tableExists(db!, 'issues');
       const hasModelCol = hasTableColumn(db!, 'actors', 'model');
       const hasWorkDirCol = hasTableColumn(db!, 'actors', 'work_dir');
-      const productiveClauses: string[] = [];
-      if (hasMessagesMeta) {
-        productiveClauses.push(
-          `EXISTS (SELECT 1 FROM messages_meta m WHERE m.actor_id = actors.id AND m.kind IN ('assistant', 'delegate', 'compact'))`,
-        );
+
+      const responderWorkerIds = new Set<string>();
+      if (hasIssuesTable && hasTableColumn(db!, 'issues', 'lead_actor_id')) {
+        for (const row of db!
+          .prepare(
+            `SELECT DISTINCT lead_actor_id FROM issues
+             WHERE status IN ('doing', 'todo')
+               AND lead_actor_id IS NOT NULL
+               AND trim(lead_actor_id) != ''`,
+          )
+          .all() as Array<{ lead_actor_id: string }>) {
+          responderWorkerIds.add(String(row.lead_actor_id).trim());
+        }
       }
-      if (hasIssuesTable && hasActorIssuesTable) {
-        productiveClauses.push(
-          `EXISTS (SELECT 1 FROM actor_issues ai JOIN issues i ON i.id = ai.issue_id WHERE ai.actor_id = actors.id AND i.status = 'done')`,
-        );
-      }
-      if (hasIssuesTable) {
-        productiveClauses.push(
-          `EXISTS (SELECT 1 FROM issues i WHERE i.id = actors.issue_id AND i.status = 'done')`,
-        );
-      }
-      const productiveExpr = productiveClauses.length > 0 ? productiveClauses.join(' OR ') : '0';
-      const productiveSqlClause =
-        productiveClauses.length > 0
-          ? `OR (status = 'idle' AND updated_at >= ? AND (${productiveExpr}))`
-          : '';
+      const pinnedWarmWorkerIds = new Set<string>([...sessions.keys(), ...responderWorkerIds]);
+
+      const primaryOpenExpr = hasIssuesTable
+        ? `(actors.issue_id IS NOT NULL AND trim(actors.issue_id) != '' AND NOT EXISTS (SELECT 1 FROM issues i WHERE i.id = actors.issue_id AND i.status IN ('done', 'cancelled')))`
+        : `(actors.issue_id IS NOT NULL AND trim(actors.issue_id) != '')`;
+      const secondaryOpenExpr = hasActorIssuesTable
+        ? hasIssuesTable
+          ? `EXISTS (SELECT 1 FROM actor_issues ai LEFT JOIN issues i ON i.id = ai.issue_id WHERE ai.actor_id = actors.id AND (i.id IS NULL OR i.status NOT IN ('done', 'cancelled')))`
+          : `EXISTS (SELECT 1 FROM actor_issues ai WHERE ai.actor_id = actors.id)`
+        : '0';
+      const hasOpenBoundIssueExpr = `(${primaryOpenExpr} OR ${secondaryOpenExpr})`;
+      const hasAnyBoundIssueExpr = hasActorIssuesTable
+        ? `((actors.issue_id IS NOT NULL AND trim(actors.issue_id) != '') OR EXISTS (SELECT 1 FROM actor_issues ai WHERE ai.actor_id = actors.id))`
+        : `(actors.issue_id IS NOT NULL AND trim(actors.issue_id) != '')`;
+      const notClosedIssuesOnlyExpr = `(NOT (${hasAnyBoundIssueExpr}) OR (${hasOpenBoundIssueExpr}))`;
+
+      const hasPinnedWarm = pinnedWarmWorkerIds.size > 0;
+      const pinnedWarmExistsSql = hasPinnedWarm ? `OR id IN (SELECT value FROM json_each(?))` : '';
       const hasWaitedWorkers = waitedWorkerIds.size > 0;
       const waitedExistsSql = hasWaitedWorkers ? `OR id IN (SELECT value FROM json_each(?))` : '';
       const hasBusyDirect = busyDirectWorkerIds.size > 0;
       const busyExistsSql = hasBusyDirect ? `OR id IN (SELECT value FROM json_each(?))` : '';
-      const workerQueryParams: Array<string | number> = [actor.id, minWindowCutoffMs, JSON.stringify([...sessions.keys()])];
-      if (productiveClauses.length > 0) workerQueryParams.push(productiveWarmCutoffMs);
+      const workerQueryParams: Array<string | number> = [
+        actor.id,
+        warmIdleCutoffMs,
+        productiveWarmCutoffMs,
+        recentFinishedCutoffMs,
+      ];
+      if (hasPinnedWarm) workerQueryParams.push(JSON.stringify([...pinnedWarmWorkerIds]));
       if (hasWaitedWorkers) workerQueryParams.push(JSON.stringify([...waitedWorkerIds]));
       if (hasBusyDirect) workerQueryParams.push(JSON.stringify([...busyDirectWorkerIds]));
 
       const candidateWorkerRows = db!
         .prepare(
           `SELECT id, name, status${hasModelCol ? ', model' : ''}${hasWorkDirCol ? ', work_dir' : ''}, issue_id, workspace_json, updated_at,
-                  CASE WHEN (${productiveExpr}) THEN 1 ELSE 0 END AS is_productive
+                  CASE WHEN (${hasOpenBoundIssueExpr}) THEN 1 ELSE 0 END AS has_open_issue,
+                  CASE WHEN (${notClosedIssuesOnlyExpr}) THEN 1 ELSE 0 END AS not_closed_only
            FROM actors
            WHERE kind = 'worker' AND parent_id = ?
              AND (
                status IN ('running', 'waiting', 'held')
-               OR updated_at >= ?
-               OR id IN (SELECT value FROM json_each(?))
-               ${productiveSqlClause}
-               OR (
-                 status NOT IN ('killed', 'closed')
-                 AND workspace_json IS NOT NULL
-                 AND json_valid(workspace_json)
-                 AND (
-                   (json_extract(workspace_json, '$.kind') = 'worktree' AND json_extract(workspace_json, '$.detachedHead') IS NULL)
-                   OR (
-                     json_extract(workspace_json, '$.kind') IS NULL
-                     AND typeof(json_extract(workspace_json, '$.branch')) = 'text'
-                     AND trim(json_extract(workspace_json, '$.branch')) != ''
-                   )
-                 )
-               )
+               OR (status = 'idle' AND updated_at >= ? AND (${notClosedIssuesOnlyExpr}))
+               OR (status = 'idle' AND updated_at >= ? AND (${hasOpenBoundIssueExpr}))
+               OR (status IN ('exited', 'killed', 'closed') AND updated_at >= ?)
+               ${pinnedWarmExistsSql}
                ${waitedExistsSql}
                ${busyExistsSql}
              )
@@ -989,17 +1039,21 @@ export function buildWorldSnapshotWithDigest(
         issue_id: string | null;
         workspace_json: string | null;
         updated_at: number;
-        is_productive: number;
+        has_open_issue: number;
+        not_closed_only: number;
       }>;
 
+      type WorkerTier = 'active' | 'responder' | 'warmIdle' | 'finished';
       type RenderWorkerEntry = {
         row: (typeof candidateWorkerRows)[number];
         branch: string | null;
         dir: string | null;
         waiting: boolean;
+        busy: boolean;
+        tier: WorkerTier;
       };
-      const runningLive: RenderWorkerEntry[] = [];
-      const otherLive: RenderWorkerEntry[] = [];
+      const activeLive: RenderWorkerEntry[] = [];
+      const responderIdle: RenderWorkerEntry[] = [];
       const warmIdle: RenderWorkerEntry[] = [];
       const recentFinished: RenderWorkerEntry[] = [];
 
@@ -1008,32 +1062,33 @@ export function buildWorldSnapshotWithDigest(
         const effectiveDir = ws.dir || (typeof w.work_dir === 'string' && w.work_dir.trim() ? w.work_dir.trim() : null);
         const isWaited = waitedWorkerIds.has(w.id);
         const isBusy = w.status === 'running' || busyDirectWorkerIds.has(w.id);
-        const isUnmergedWorktree =
-          ws.hasActiveWorktree && w.status !== 'killed' && w.status !== 'closed';
-        if (isBusy && w.status !== 'held') {
-          runningLive.push({ row: w, branch: ws.branch, dir: effectiveDir, waiting: isWaited });
-        } else if (
-          (w.status === 'idle' && sessions.has(w.id)) ||
-          w.status === 'waiting' ||
-          w.status === 'held' ||
-          isWaited ||
-          isUnmergedWorktree
-        ) {
-          otherLive.push({ row: w, branch: ws.branch, dir: effectiveDir, waiting: isWaited });
+        if (w.status === 'held' || isBusy || w.status === 'waiting' || isWaited) {
+          activeLive.push({ row: w, branch: ws.branch, dir: effectiveDir, waiting: isWaited, busy: isBusy, tier: 'active' });
+        } else if (w.status === 'idle' && pinnedWarmWorkerIds.has(w.id)) {
+          responderIdle.push({ row: w, branch: ws.branch, dir: effectiveDir, waiting: false, busy: false, tier: 'responder' });
         } else if (w.status === 'idle') {
-          if (w.updated_at >= warmIdleCutoffMs || (w.is_productive === 1 && w.updated_at >= productiveWarmCutoffMs)) {
-            warmIdle.push({ row: w, branch: ws.branch, dir: effectiveDir, waiting: false });
+          if (
+            w.not_closed_only === 1 &&
+            (w.updated_at >= warmIdleCutoffMs || (w.has_open_issue === 1 && w.updated_at >= productiveWarmCutoffMs))
+          ) {
+            warmIdle.push({ row: w, branch: ws.branch, dir: effectiveDir, waiting: false, busy: false, tier: 'warmIdle' });
           }
         } else if (w.updated_at >= recentFinishedCutoffMs) {
-          recentFinished.push({ row: w, branch: ws.branch, dir: effectiveDir, waiting: false });
+          recentFinished.push({ row: w, branch: ws.branch, dir: effectiveDir, waiting: false, busy: false, tier: 'finished' });
         }
       }
 
+      const activePriorityRank = (e: RenderWorkerEntry): number => {
+        if (e.row.status === 'held') return 0;
+        if (e.busy) return 1;
+        if (e.row.status === 'waiting') return 2;
+        return 3;
+      };
       const workerStatusRank = (status: string): number => {
         switch (status) {
-          case 'running':
-            return 0;
           case 'held':
+            return 0;
+          case 'running':
             return 1;
           case 'waiting':
             return 2;
@@ -1049,22 +1104,28 @@ export function buildWorldSnapshotWithDigest(
             return 7;
         }
       };
+      const compareActiveWorkers = (a: RenderWorkerEntry, b: RenderWorkerEntry): number => {
+        const rankDiff = activePriorityRank(a) - activePriorityRank(b);
+        if (rankDiff !== 0) return rankDiff;
+        const statusDiff = workerStatusRank(a.row.status) - workerStatusRank(b.row.status);
+        if (statusDiff !== 0) return statusDiff;
+        return a.row.id < b.row.id ? -1 : a.row.id > b.row.id ? 1 : 0;
+      };
       const compareRenderWorkers = (a: RenderWorkerEntry, b: RenderWorkerEntry): number => {
         const rankDiff = workerStatusRank(a.row.status) - workerStatusRank(b.row.status);
         if (rankDiff !== 0) return rankDiff;
         return a.row.id < b.row.id ? -1 : a.row.id > b.row.id ? 1 : 0;
       };
 
+      const runningLive = activeLive.filter((e) => e.busy && e.row.status !== 'held');
       const runningCount = Math.max(runningLive.length, busyDirectWorkerIds.size);
+      // Select top warm-idle and recent-finished slices by recency (SQL ORDER BY updated_at DESC, id ASC).
       const selectedWarmIdle = warmIdle.slice(0, maxWarmIdleWorkers);
       const selectedFinished = recentFinished.slice(0, maxRecentFinished);
-      runningLive.sort(compareRenderWorkers);
-      otherLive.sort(compareRenderWorkers);
-      selectedWarmIdle.sort(compareRenderWorkers);
-      selectedFinished.sort(compareRenderWorkers);
-      // Reserve the bounded projection for actionable work before routine activity.
-      const shownWorkers = [...otherLive, ...selectedFinished, ...runningLive, ...selectedWarmIdle];
-      if (sessions.size) shownWorkers.sort((a, b) => Number(sessions.has(b.row.id)) - Number(sessions.has(a.row.id)));
+      activeLive.sort(compareActiveWorkers);
+      // Keep responderIdle, selectedWarmIdle, and selectedFinished in updated_at DESC order while
+      // fitting the token budget so the most recently active workers win on truncation.
+      const candidateWorkers = [...activeLive, ...responderIdle, ...selectedWarmIdle, ...selectedFinished];
       const truncatedCount =
         Math.max(0, warmIdle.length - selectedWarmIdle.length) +
         Math.max(0, recentFinished.length - selectedFinished.length);
@@ -1080,16 +1141,16 @@ export function buildWorldSnapshotWithDigest(
         return selfClosing ? `  <workers ${attrs} />` : `  <workers ${attrs}>`;
       };
 
-      if (shownWorkers.length > 0) {
+      if (candidateWorkers.length > 0) {
         const workerBoundIssues = new Map<string, string[]>();
         const allWorkerIssueIds = new Set<string>();
-        for (const e of shownWorkers) {
+        for (const e of candidateWorkers) {
           const primary = e.row.issue_id?.trim();
           if (primary) allWorkerIssueIds.add(primary);
         }
         if (hasActorIssuesTable) {
           try {
-            const shownIdsJson = JSON.stringify(shownWorkers.map((e) => e.row.id));
+            const shownIdsJson = JSON.stringify(candidateWorkers.map((e) => e.row.id));
             const boundRows = db!
               .prepare(
                 `SELECT actor_id, issue_id FROM actor_issues
@@ -1132,12 +1193,27 @@ export function buildWorldSnapshotWithDigest(
             // ignore if issues unavailable
           }
         }
-        const retries = queryRunningRetries(db!, runningLive.map(e => e.row.id));
-        const lines = [formatWorkersOpenTag()];
+        const retries = queryRunningRetries(db!, runningLive.map((e) => e.row.id));
+        const openTagLine = formatWorkersOpenTag();
         let remaining = 12000;
         const workerTokenCap = Math.max(256, Math.min(1_200, maxWorldTokens - 128));
-        let workerTokens = estimateTokens(lines[0]!) + 4;
-        for (const entry of shownWorkers) {
+        const priorWorldTokens = sections.length > 0
+          ? estimateTokens(['<world>', ...sections, '</world>'].join('\n'))
+          : estimateTokens('<world>\n</world>');
+        const trailingSectionReserve = maxWorldTokens >= 600 ? 256 : 0;
+        const optionalWorldTokenLimit = Math.max(256, maxWorldTokens - trailingSectionReserve);
+        let workerTokens = estimateTokens(openTagLine) + 4;
+        const keptByTier: Record<WorkerTier, Array<{ entry: RenderWorkerEntry; line: string }>> = {
+          active: [],
+          responder: [],
+          warmIdle: [],
+          finished: [],
+        };
+        let extraTruncated = 0;
+        let hardCapReached = false;
+        let optionalCapReached = false;
+
+        for (const entry of candidateWorkers) {
           const w = entry.row;
           const retry = retries.get(w.id);
           const allIssues: string[] = [];
@@ -1175,24 +1251,58 @@ export function buildWorldSnapshotWithDigest(
           ].join(' ');
           const line = `    <worker ${attrs} />`;
           const lineTokens = estimateTokens(line) + 1;
-          remaining -= line.length + 1;
-          workerTokens += lineTokens;
-          if ((remaining < 0 || workerTokens > workerTokenCap) && !sessions.has(w.id)) {
-            lines[0] = formatWorkersOpenTag(shownWorkers.length - lines.length + 1, true, false);
-            break;
+          const isOptionalTier = entry.tier === 'warmIdle' || entry.tier === 'finished';
+          const nextRemaining = remaining - (line.length + 1);
+          const nextWorkerTokens = workerTokens + lineTokens;
+          const exceedsHardCap = hardCapReached || nextRemaining < 0 || nextWorkerTokens > workerTokenCap;
+          const exceedsOptionalReserve =
+            isOptionalTier &&
+            (optionalCapReached ||
+              (trailingSectionReserve > 0 && priorWorldTokens + nextWorkerTokens > optionalWorldTokenLimit));
+          if (exceedsHardCap && !sessions.has(w.id)) {
+            hardCapReached = true;
+            extraTruncated += 1;
+            continue;
           }
+          if (exceedsOptionalReserve) {
+            optionalCapReached = true;
+            extraTruncated += 1;
+            continue;
+          }
+          remaining = nextRemaining;
+          workerTokens = nextWorkerTokens;
           shownWorkerIds.add(w.id);
-          lines.push(line);
+          keptByTier[entry.tier].push({ entry, line });
         }
+
+        // Render kept workers deterministically within each tier so non-rendered `updated_at`
+        // metadata ticks never churn `<world>` XML or `worldDigest`.
+        keptByTier.responder.sort((a, b) => compareRenderWorkers(a.entry, b.entry));
+        keptByTier.warmIdle.sort((a, b) => compareRenderWorkers(a.entry, b.entry));
+        keptByTier.finished.sort((a, b) => compareRenderWorkers(a.entry, b.entry));
+        const renderedLines = [
+          ...keptByTier.active,
+          ...keptByTier.responder,
+          ...keptByTier.warmIdle,
+          ...keptByTier.finished,
+        ].map((item) => item.line);
         // A missing row might still be running just below the cutoff. Finished
         // rows are only retained for display and must not mask a real exit.
-        for (const { row } of [...otherLive, ...runningLive, ...warmIdle]) {
+        for (const { row } of [...activeLive, ...responderIdle, ...warmIdle]) {
           if (!shownWorkerIds.has(row.id) && !['closed', 'killed', 'exited'].includes(row.status)) {
             hiddenWorkerIds.add(worldAttr(row.id));
           }
         }
-        lines.push('  </workers>');
-        sections.push(lines.join('\n'));
+        if (renderedLines.length > 0) {
+          const lines = [
+            formatWorkersOpenTag(extraTruncated, extraTruncated > 0, false),
+            ...renderedLines,
+            '  </workers>',
+          ];
+          sections.push(lines.join('\n'));
+        } else {
+          sections.push(formatWorkersOpenTag(extraTruncated, extraTruncated > 0, true));
+        }
       } else if (effectiveCapacity !== null) {
         sections.push(formatWorkersOpenTag(0, false, true));
       }
@@ -1429,13 +1539,24 @@ export function buildWorldSnapshotWithDigest(
   let remainingChars = WORLD_SECTION_BUDGET;
   const wrapperBaseTokens = estimateTokens('<world>\n</world>');
   const truncatedMarkerReserve = estimateTokens('  <truncated sections="99" hint="ctx status" />\n');
+  const hasOpenRequestsSection = sections.some((s) => s.startsWith('  <open_owner_requests'));
+  const openRequestsReserve = hasOpenRequestsSection ? Math.min(700, Math.floor(maxWorldTokens * 0.45)) : 0;
+  const openRequestsFooterLine =
+    openOwnerRequestsTotal > 0
+      ? `    <more total="${openOwnerRequestsTotal}" hint="ctx sql 'SELECT issue_id, request_num FROM owner_requests WHERE resolved_at IS NULL ORDER BY issue_id, request_num'" />`
+      : undefined;
   for (let idx = 0; idx < sections.length; idx += 1) {
     const section = sections[idx]!;
     const hasMoreAfter = idx < sections.length - 1;
     const reserve = omittedSections > 0 || hasMoreAfter ? truncatedMarkerReserve : 0;
+    const downstreamReserve =
+      section.startsWith('  <active_issues') && hasOpenRequestsSection ? openRequestsReserve : 0;
     const candidateBlock = ['<world>', ...visible, section, '</world>'].join('\n');
     const candidateTokens = estimateTokens(candidateBlock);
-    if (section.length + 1 <= remainingChars && candidateTokens + reserve <= maxWorldTokens) {
+    if (
+      section.length + 1 <= remainingChars &&
+      candidateTokens + reserve + downstreamReserve <= maxWorldTokens
+    ) {
       remainingChars -= section.length + 1;
       visible.push(section);
       continue;
@@ -1443,10 +1564,11 @@ export function buildWorldSnapshotWithDigest(
     const usedTokens = visible.length > 0
       ? estimateTokens(['<world>', ...visible, '</world>'].join('\n'))
       : wrapperBaseTokens;
-    const sectionTokenBudget = maxWorldTokens - usedTokens - reserve - 2;
+    const sectionTokenBudget = maxWorldTokens - usedTokens - reserve - downstreamReserve - 2;
     if (sectionTokenBudget > 16) {
       const hintAttr = section.startsWith('  <workers') ? 'hint="ctx ps"' : undefined;
-      const trimmed = trimXmlListSectionToTokenBudget(section, sectionTokenBudget, { hintAttr });
+      const footerLine = section.startsWith('  <open_owner_requests') ? openRequestsFooterLine : undefined;
+      const trimmed = trimXmlListSectionToTokenBudget(section, sectionTokenBudget, { hintAttr, footerLine });
       if (trimmed.section && trimmed.section.length + 1 <= remainingChars) {
         const trimmedBlock = ['<world>', ...visible, trimmed.section, '</world>'].join('\n');
         if (estimateTokens(trimmedBlock) + reserve <= maxWorldTokens) {

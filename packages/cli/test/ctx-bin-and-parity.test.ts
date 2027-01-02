@@ -1154,10 +1154,11 @@ describe('ctx OSS boundary convergence & pluggable host-ops skill', () => {
       assert.match(coreSection, new RegExp(`\\b${verb}\\b`), `Core section must include OSS verb ${verb}`);
     }
     // Audit report completeness: top-level help surfaces `issue ... resolve`, `wait ... list`,
-    // `delegate --lead|--candidate|--ephemeral/--role/--sandbox-mode`, and omits retired `--project`
+    // `delegate --assign/--sandbox-mode`, and omits retired `--project` and legacy role switches
     assert.match(coreSection, /issue [^\n]*resolve/);
     assert.match(coreSection, /wait [^\n]*list/);
-    assert.match(coreSection, /delegate [^\n]*--lead\|--candidate\|--ephemeral[^\n]*--role ROLE[^\n]*--sandbox-mode MODE/);
+    assert.match(coreSection, /delegate [^\n]*--assign[^\n]*--sandbox-mode MODE/);
+    assert.doesNotMatch(coreSection, /--lead|--candidate|--ephemeral|--role\b/);
     assert.doesNotMatch(coreSection, /--project/);
 
     // removed legacy aliases (`spawn`, `cat`) fail closed as unknown commands while `show --help` works

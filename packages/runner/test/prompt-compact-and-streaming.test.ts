@@ -937,7 +937,7 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
       });
       for (const id of ['root', 'worker']) {
         const prompt = buildSystemPrompt({ actor: fx.store.actors.get(id)!, model, store: fx.store });
-        assert.equal(prompt.match(/<memory>\n([\s\S]*?)\n<\/memory>/)?.[1], `- [note1] [workspace] 周报规范: ${rules}`, id);
+        assert.equal(prompt.match(/<memory>\n([\s\S]*?)\n<\/memory>/)?.[1], `- [note1] 周报规范: ${rules}`, id);
       }
     } finally {
       await fx.cleanup();
@@ -1061,8 +1061,10 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
         model: 'gemini-4-neon',
         store: fx.store,
       });
-      assert.ok(coordPrompt.includes('- [note987654] [global] 【测试】质量与边界:'), 'must retain note ID anchor in Coordinator memory header for 1-hop ctx cat');
+      assert.ok(coordPrompt.includes('- [note987654] 【测试】质量与边界:'), 'must retain note ID anchor in Coordinator memory header for 1-hop ctx show');
       assert.ok(coordPrompt.includes('[note-coord-only]'), 'coordinator must receive root-only note');
+      assert.equal(coordPrompt.includes('[[{"roles"'), false, 'memory lines must omit raw JSON scope arrays');
+      assert.equal(coordPrompt.includes('[global]'), false, 'memory lines must omit redundant scope tag');
       assert.ok(!coordPrompt.includes('[[input2406663]]'), 'must strip parenthetical provenance in rendered prompt');
       assert.ok(coordPrompt.includes('`[[ID]]`'), 'must preserve code literal in rendered prompt');
       assert.ok(coordPrompt.includes('[[I102]]'), 'must preserve issue ID in rendered prompt');
@@ -1073,7 +1075,7 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
         store: fx.store,
       });
       assert.ok(workerPrompt.includes('<memory>'), 'workers receive scope-matching <memory> block');
-      assert.ok(workerPrompt.includes('- [note987654] [global] 【测试】质量与边界:'), 'worker receives global note with rendered body');
+      assert.ok(workerPrompt.includes('- [note987654] 【测试】质量与边界:'), 'worker receives global note with rendered body');
       assert.ok(!workerPrompt.includes('[[input2406663]]'), 'worker memory body must strip parenthetical provenance');
       assert.ok(!workerPrompt.includes('note-coord-only'), 'workers must NOT receive root-only coordinator pinned notes');
 

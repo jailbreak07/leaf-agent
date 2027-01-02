@@ -124,37 +124,42 @@ describe('<world> snapshot: W1 worker pruning, wait folding & GC-immune digest s
     }
   });
 
-  it('enforces W1 visibility windows, unmerged worktree preservation, hint-free agent wait folding & empty suppression', () => {
+  it('enforces W1 visibility windows, open-issue warm worktree preservation, hint-free agent wait folding & empty suppression', () => {
     const env = createTestStore('leaf-world-w1-');
     try {
       const now = 2_000_000_000_000;
       const minMs = 60_000;
       const hourMs = 3_600_000;
       const insActor = env.db.raw.prepare(
-        `INSERT INTO actors (id, kind, name, parent_id, status, workspace_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO actors (id, kind, name, parent_id, status, issue_id, workspace_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       );
-      insActor.run('agent1', 'root', 'Master', null, 'idle', null, now);
+      insActor.run('agent1', 'root', 'Master', null, 'idle', null, null, now);
+      env.db.raw
+        .prepare(`INSERT INTO issues (id, num, title, status, priority, assignee_id, created_at, updated_at) VALUES ('I50', 50, 'Open task', 'doing', 1, 'agent1', ?, ?), ('I51', 51, 'Closed task', 'done', 1, 'agent1', ?, ?)`)
+        .run(now - 12 * hourMs, now - hourMs, now - 12 * hourMs, now - 2 * hourMs);
 
       const wtJson = (branch: string) => JSON.stringify({ kind: 'worktree', id: branch, root: `/tmp/${branch}`, repo: '/tmp/repo', branch, writeScope: ['packages/'] });
       const mergedNoneJson = JSON.stringify({ kind: 'none', pendingCleanup: { id: 'old', root: '/tmp/old', repo: '/tmp/repo', branch: 'leaf/already-merged', writeScope: ['packages/'], origin: 'merge' } });
       const dirWsJson = JSON.stringify({ kind: 'dir', root: '/tmp/repo' });
 
-      insActor.run('w-running', 'worker', 'Run', 'agent1', 'running', null, now - 5 * hourMs);
-      insActor.run('w-waiting', 'worker', 'Wait', 'agent1', 'waiting', null, now - 5 * hourMs);
-      insActor.run('w-held', 'worker', 'Held', 'agent1', 'held', null, now - 5 * hourMs);
-      insActor.run('w-waited-hintfree', 'worker', 'WaitedNoHint', 'agent1', 'idle', null, now - 5 * hourMs);
-      insActor.run('w-waited-withhint', 'worker', 'WaitedHint', 'agent1', 'idle', null, now - 5 * hourMs);
-      insActor.run('w-wt-idle-old', 'worker', 'WTIdleOld', 'agent1', 'idle', wtJson('leaf/unmerged-idle'), now - 10 * hourMs);
-      insActor.run('w-wt-exited-old', 'worker', 'WTExitedOld', 'agent1', 'exited', wtJson('leaf/unmerged-exited'), now - 10 * hourMs);
+      insActor.run('w-running', 'worker', 'Run', 'agent1', 'running', null, null, now - 5 * hourMs);
+      insActor.run('w-waiting', 'worker', 'Wait', 'agent1', 'waiting', null, null, now - 5 * hourMs);
+      insActor.run('w-held', 'worker', 'Held', 'agent1', 'held', null, null, now - 5 * hourMs);
+      insActor.run('w-waited-hintfree', 'worker', 'WaitedNoHint', 'agent1', 'idle', null, null, now - 5 * hourMs);
+      insActor.run('w-waited-withhint', 'worker', 'WaitedHint', 'agent1', 'idle', null, null, now - 5 * hourMs);
+      insActor.run('w-wt-open-warm', 'worker', 'WTOpenWarm', 'agent1', 'idle', 'I50', wtJson('leaf/open-warm'), now - 2 * hourMs);
+      insActor.run('w-wt-idle-stale', 'worker', 'WTIdleStale', 'agent1', 'idle', 'I50', wtJson('leaf/stale-epic'), now - 10 * hourMs);
+      insActor.run('w-wt-closed-done', 'worker', 'WTClosedDone', 'agent1', 'idle', 'I51', wtJson('leaf/closed-done'), now - 10 * minMs);
+      insActor.run('w-wt-exited-old', 'worker', 'WTExitedOld', 'agent1', 'exited', 'I50', wtJson('leaf/exited-old'), now - 10 * hourMs);
 
-      insActor.run('w-merged-old', 'worker', 'MergedOld', 'agent1', 'idle', mergedNoneJson, now - 2 * hourMs);
-      insActor.run('w-dir-old', 'worker', 'DirOld', 'agent1', 'idle', dirWsJson, now - 2 * hourMs);
-      insActor.run('w-idle-31m', 'worker', 'Idle31m', 'agent1', 'idle', null, now - 31 * minMs);
-      insActor.run('w-killed-wt-old', 'worker', 'KilledOld', 'agent1', 'killed', wtJson('leaf/killed-old'), now - 20 * minMs);
-      insActor.run('w-closed-20m', 'worker', 'Closed20m', 'agent1', 'closed', null, now - 20 * minMs);
+      insActor.run('w-merged-old', 'worker', 'MergedOld', 'agent1', 'idle', null, mergedNoneJson, now - 2 * hourMs);
+      insActor.run('w-dir-old', 'worker', 'DirOld', 'agent1', 'idle', null, dirWsJson, now - 2 * hourMs);
+      insActor.run('w-idle-31m', 'worker', 'Idle31m', 'agent1', 'idle', null, null, now - 31 * minMs);
+      insActor.run('w-killed-wt-old', 'worker', 'KilledOld', 'agent1', 'killed', null, wtJson('leaf/killed-old'), now - 20 * minMs);
+      insActor.run('w-closed-20m', 'worker', 'Closed20m', 'agent1', 'closed', null, null, now - 20 * minMs);
 
-      for (let i = 0; i < 8; i += 1) insActor.run(`w-warm-${i}`, 'worker', `Warm ${i}`, 'agent1', 'idle', null, now - (20 - i) * minMs);
-      for (let i = 0; i < 6; i += 1) insActor.run(`w-fin-${i}`, 'worker', `Fin ${i}`, 'agent1', 'exited', null, now - (12 - i) * minMs);
+      for (let i = 0; i < 7; i += 1) insActor.run(`w-warm-${i}`, 'worker', `Warm ${i}`, 'agent1', 'idle', null, null, now - (20 - i) * minMs);
+      for (let i = 0; i < 6; i += 1) insActor.run(`w-fin-${i}`, 'worker', `Fin ${i}`, 'agent1', 'exited', null, null, now - (12 - i) * minMs);
 
       const insWait = env.db.raw.prepare(
         `INSERT INTO actor_waits (id, actor_id, wait_kind, target_id, until_at, next_hint, status, created_at) VALUES (?, 'agent1', ?, ?, ?, ?, 'waiting', ?)`,
@@ -167,14 +172,14 @@ describe('<world> snapshot: W1 worker pruning, wait folding & GC-immune digest s
       const snap = buildWorldSnapshotWithDigest(env.store, actor, { nowMs: now });
       assert.ok(snap.block && snap.digest);
 
-      for (const id of ['w-running', 'w-waiting', 'w-held', 'w-waited-hintfree', 'w-waited-withhint', 'w-wt-idle-old', 'w-wt-exited-old']) {
+      for (const id of ['w-running', 'w-waiting', 'w-held', 'w-waited-hintfree', 'w-waited-withhint']) {
         assert.ok(snap.block.includes(`id="${id}"`), `must-keep worker ${id} missing`);
       }
-      assert.ok(snap.block.includes('branch="leaf/unmerged-idle"') && snap.block.includes('branch="leaf/unmerged-exited"'));
-      for (const id of ['w-merged-old', 'w-dir-old', 'w-idle-31m', 'w-killed-wt-old', 'w-closed-20m', 'w-warm-0', 'w-warm-1', 'w-fin-0', 'w-fin-1']) {
+      // 7 recent warm-idle (now-14m..now-20m) + 1 2h open-issue warm worktree -> top 6 by updated_at DESC kept (w-warm-6..w-warm-1)
+      for (const id of ['w-wt-idle-stale', 'w-wt-closed-done', 'w-wt-exited-old', 'w-merged-old', 'w-dir-old', 'w-idle-31m', 'w-killed-wt-old', 'w-closed-20m', 'w-warm-0', 'w-wt-open-warm', 'w-fin-0', 'w-fin-1']) {
         assert.equal(snap.block.includes(`id="${id}"`), false, `dropped worker ${id} leaked`);
       }
-      assert.ok(snap.block.includes('id="w-warm-7"') && snap.block.includes('id="w-warm-2"'));
+      assert.ok(snap.block.includes('id="w-warm-6"') && snap.block.includes('id="w-warm-1"'));
       assert.ok(snap.block.includes('id="w-fin-5"') && snap.block.includes('id="w-fin-2"'));
       assert.ok(snap.block.includes('<workers running="1" truncated="4">'));
       assert.ok(snap.block.includes('id="w-waited-hintfree" name="WaitedNoHint" status="idle" waiting="true"'));
@@ -189,8 +194,9 @@ describe('<world> snapshot: W1 worker pruning, wait folding & GC-immune digest s
       assert.equal(afterHidden.digest, snap.digest);
 
       env.db.raw.prepare(`DELETE FROM actor_waits`).run();
+      env.db.raw.prepare(`DELETE FROM issues`).run();
       env.db.raw.prepare(`DELETE FROM actors WHERE id != 'agent1'`).run();
-      insActor.run('w-stale-only', 'worker', 'StaleOnly', 'agent1', 'closed', null, now - 2 * hourMs);
+      insActor.run('w-stale-only', 'worker', 'StaleOnly', 'agent1', 'closed', null, null, now - 2 * hourMs);
       const emptySnap = buildWorldSnapshotWithDigest(env.store, actor, { nowMs: now });
       assert.equal(emptySnap.block, null);
       assert.equal(emptySnap.digest, null);
@@ -234,13 +240,18 @@ describe('<world> snapshot: slot capacity, actionable worker ordering & <ready_t
 
       const idx = (id: string) => snap.block!.indexOf(`id="${id}"`);
       assert.ok(idx('w-queued-busy') > 0 && idx('w-run-older') > 0);
-      assert.ok(idx('w-wt-idle-newer') < idx('w-killed-recent'));
-      assert.ok(idx('w-killed-recent') < idx('w-run-older') && idx('w-run-older') < idx('w-warm-idle'));
+      // Active (running/queued-busy) MUST rank ahead of warm idle and recently killed workers
+      assert.ok(idx('w-run-older') < idx('w-wt-idle-newer') && idx('w-queued-busy') < idx('w-wt-idle-newer'));
+      assert.ok(idx('w-wt-idle-newer') < idx('w-killed-recent') && idx('w-warm-idle') < idx('w-killed-recent'));
       insWorker.run('w-held', 'Held', 'held', null, null, now);
       for (let i = 0; i < 83; i++) insWorker.run('busy-' + i, 'x'.repeat(100), 'running', null, null, now);
       const crowded = buildWorldSnapshotWithDigest(env.store, rootActor, { nowMs: now }).block!;
       assert.match(crowded, /truncated="\d+" hint="ctx ps"/);
-      for (const id of ['w-held', 'w-wt-idle-newer', 'w-killed-recent']) assert.ok(crowded.includes(id));
+      // Held + running workers stay prioritized under crowding; idle/killed never evict active workers
+      assert.ok(crowded.includes('w-held'));
+      assert.ok(crowded.includes('busy-0'));
+      assert.equal(crowded.includes('w-wt-idle-newer'), false);
+      assert.equal(crowded.includes('w-killed-recent'), false);
 
       env.db.raw.prepare(`DELETE FROM inbox`).run();
       env.db.raw.prepare(`DELETE FROM actors WHERE id != 'agent1'`).run();
@@ -437,7 +448,9 @@ describe('<world> snapshot: slot capacity, actionable worker ordering & <ready_t
       const { block, digest } = snapshot();
       assert.match(block!, /active_issues doing="31" ready_todo="1" blocked_todo="0" deferred="2" truncated="1"/);
       assert.match(block!, /<ready_todo id="I32" priority="1">due<\/ready_todo>/);
-      assert.match(block!, /<doing id="I31" priority="0" responder="root" assignee="" workers="w1,w2">&lt;title&gt;/);
+      assert.match(block!, /<doing id="I31" priority="0" responder="root" workers="w1,w2">&lt;title&gt;/);
+      assert.equal(block!.includes('assignee=""'), false);
+      assert.equal(block!.includes('workers=""'), false);
       assert.equal(block!.match(/<doing /g)?.length, 30);
       assert.doesNotMatch(block!, /id="I30"|archived/);
       assert.equal(snapshot().digest, digest);
@@ -474,7 +487,7 @@ describe('<world> snapshot: slot capacity, actionable worker ordering & <ready_t
       const workerIds = [...before.block.matchAll(/<worker id="([^"]+)"/g)].map((m) => m[1]);
       assert.deepEqual(
         workerIds,
-        ['w-kill-a', 'w-kill-b', 'w-run-a', 'w-run-b', 'w-run-c', 'w-idle-a', 'w-idle-b'],
+        ['w-run-a', 'w-run-b', 'w-run-c', 'w-idle-a', 'w-idle-b', 'w-kill-a', 'w-kill-b'],
         'workers must render in deterministic status-group then id ASC order',
       );
 
@@ -675,8 +688,7 @@ describe('SQLite hot-path scan elimination (isPreCompactSessionId & world-snapsh
       const mergedNoneJson = JSON.stringify({ kind: 'none', pendingCleanup: { branch: 'leaf/merged-old' } });
 
       insActor.run('w-run', 'worker', 'Run', 'agent1', 'running', 'I4349', wtJson('leaf/run'), now - 2 * hourMs);
-      insActor.run('w-wt-idle-old', 'worker', 'WtIdleOld', 'agent1', 'idle', 'I4349', wtJson('leaf/unmerged-idle'), now - 8 * hourMs);
-      insActor.run('w-wt-legacy-old', 'worker', 'WtLegacyOld', 'agent1', 'exited', 'I4349', legacyBranchJson('leaf/legacy-wt'), now - 8 * hourMs);
+      insActor.run('w-wt-idle-warm', 'worker', 'WtIdleWarm', 'agent1', 'idle', 'I4349', wtJson('leaf/warm-idle'), now - 2 * hourMs);
       insActor.run('w-killed-recent', 'worker', 'KilledRecent', 'agent1', 'killed', 'I4349', wtJson('leaf/killed-recent'), now - 5 * minMs);
       insActor.run('w-killed-waited', 'worker', 'KilledWaited', 'agent1', 'killed', 'I4349', wtJson('leaf/killed-waited'), now - 5 * hourMs);
       insActor.run('w-warm-idle', 'worker', 'WarmIdle', 'agent1', 'idle', null, dirWsJson, now - 10 * minMs);
@@ -701,6 +713,9 @@ describe('SQLite hot-path scan elimination (isPreCompactSessionId & world-snapsh
         const ws = i % 2 === 0 ? dirWsJson : mergedNoneJson;
         insActor.run(`w-stale-nonwt-${i}`, 'worker', `Stale ${i}`, 'agent1', status, null, ws, now - 3 * hourMs - i * 1_000);
       }
+      // Also seed stale >6h idle/exited worktrees that must be excluded directly in SQL.
+      insActor.run('w-wt-idle-ancient', 'worker', 'WtIdleAncient', 'agent1', 'idle', 'I4349', wtJson('leaf/ancient-idle'), now - 8 * hourMs);
+      insActor.run('w-wt-legacy-ancient', 'worker', 'WtLegacyAncient', 'agent1', 'exited', 'I4349', legacyBranchJson('leaf/ancient-leg'), now - 8 * hourMs);
       db.exec('COMMIT');
 
       const roDb = env.store.db;
@@ -730,17 +745,18 @@ describe('SQLite hot-path scan elimination (isPreCompactSessionId & world-snapsh
       }
 
       assert.equal(dateSpy.mock.callCount() + nowSpy.mock.callCount(), 0, 'world-snapshot must remain zero-wall-clock');
-      assert.equal(candidateRowCount, 6, `Expected SQL to return only the 6 relevant workers, got ${candidateRowCount}`);
-      assert.equal(withDead.block, baseline.block, '<world> XML block must be byte-identical with 2,200 stale workers present');
-      assert.equal(withDead.digest, baseline.digest, '<world> digest must be byte-identical with 2,200 stale workers present');
+      assert.equal(candidateRowCount, 5, `Expected SQL to return only the 5 relevant workers, got ${candidateRowCount}`);
+      assert.equal(withDead.block, baseline.block, '<world> XML block must be byte-identical with 2,202 stale workers present');
+      assert.equal(withDead.digest, baseline.digest, '<world> digest must be byte-identical with 2,202 stale workers present');
 
-      for (const id of ['w-run', 'w-wt-idle-old', 'w-wt-legacy-old', 'w-killed-recent', 'w-killed-waited', 'w-warm-idle']) {
+      for (const id of ['w-run', 'w-wt-idle-warm', 'w-killed-recent', 'w-killed-waited', 'w-warm-idle']) {
         assert.ok(withDead.block!.includes(`id="${id}"`), `Expected ${id} in <world>`);
       }
-      assert.ok(withDead.block!.includes('branch="leaf/unmerged-idle"'));
-      assert.ok(withDead.block!.includes('branch="leaf/legacy-wt"'));
+      assert.ok(withDead.block!.includes('branch="leaf/warm-idle"'));
       assert.ok(withDead.block!.includes('branch="leaf/killed-recent"'));
       assert.ok(withDead.block!.includes('branch="leaf/killed-waited"'));
+      assert.equal(withDead.block!.includes('w-wt-idle-ancient'), false);
+      assert.equal(withDead.block!.includes('w-wt-legacy-ancient'), false);
     } finally {
       env.cleanup();
     }
@@ -1025,6 +1041,159 @@ describe('SQLite hot-path scan elimination (isPreCompactSessionId & world-snapsh
         nativeOpts: {},
       }).prompt;
       assert.ok(retryPrompt.includes('<recovery-notice reason="turn_retry"'));
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('prevents 500+ historical idle worktrees from evicting running workers, <waits>, <scheduled_messages>, or same-repo <active_peers>, and cleans <active_issues> / <open_owner_requests>', () => {
+    const env = createTestStore('leaf-v6-live-scale-');
+    try {
+      const db = env.db.raw;
+      const now = 2_200_000_000_000;
+      const minMs = 60_000;
+      const hourMs = 3_600_000;
+      const dayMs = 24 * hourMs;
+      const repoMain = '/tmp/example-workspace/repo-main';
+      const repoOther = '/tmp/example-workspace/repo-other';
+
+      db.prepare(`INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', 'Coordinator', 'idle', ?)`).run(now);
+      const insIssue = db.prepare(
+        `INSERT INTO issues (id, num, title, status, priority, assignee_id, lead_actor_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const insActor = db.prepare(
+        `INSERT INTO actors (id, kind, name, parent_id, status, model, work_dir, issue_id, workspace_json, updated_at)
+         VALUES (?, 'worker', ?, 'agent1', ?, ?, ?, ?, ?, ?)`,
+      );
+      const insActorIssue = db.prepare(`INSERT INTO actor_issues (actor_id, issue_id, created_at) VALUES (?, ?, ?)`);
+      const wtJson = (repo: string, id: string) =>
+        JSON.stringify({ kind: 'worktree', id, root: `${repo}-wt-${id}`, repo, branch: `leaf/${id}/head`, writeScope: ['.'] });
+
+      // Seed 9 doing issues (with default assignee='agent1', some with no running workers) and 100 closed issues.
+      insIssue.run('I900', 900, 'Long-lived epic', 'doing', 1, 'agent1', null, now - 10 * dayMs, now - hourMs);
+      insIssue.run('I901', 901, 'Active runtime refactor', 'doing', 1, 'agent1', 'del-z-run-1', now - 2 * hourMs, now - minMs);
+      insIssue.run('I902', 902, 'Active peer audit', 'doing', 1, 'agent1', null, now - 2 * hourMs, now - minMs);
+      insIssue.run('I903', 903, 'Active peer fix', 'doing', 1, 'agent1', null, now - 2 * hourMs, now - minMs);
+      insIssue.run('I904', 904, 'Other repo task', 'doing', 1, 'agent1', null, now - 2 * hourMs, now - minMs);
+      insIssue.run('I905', 905, 'Responder idle task', 'doing', 1, 'agent1', 'del-z-responder', now - 4 * dayMs, now - 3 * dayMs);
+      for (let i = 6; i <= 8; i += 1) {
+        insIssue.run(`I${900 + i}`, 900 + i, `Quiet doing issue ${i}`, 'doing', 2, 'agent1', null, now - dayMs, now - hourMs);
+      }
+
+      db.exec('BEGIN');
+      // 460 historical idle worktrees bound strictly to done/cancelled issues (even with lexicographically early IDs del-000..del-459)
+      for (let i = 0; i < 460; i += 1) {
+        const iid = `I${100 + (i % 100)}`;
+        if (i < 100) {
+          insIssue.run(iid, 100 + i, `Closed historical issue ${i}`, i % 5 === 0 ? 'cancelled' : 'done', 2, 'agent1', null, now - 5 * dayMs, now - dayMs);
+        }
+        const wid = `del-00-hist-${String(i).padStart(3, '0')}`;
+        const ts = i < 10 ? now - 5 * minMs : now - (i + 1) * hourMs;
+        insActor.run(wid, `hist-${i}`, 'idle', 'delegate:codex/gpt-5', `${repoMain}-wt-${wid}`, iid, wtJson(repoMain, wid), ts);
+        insActorIssue.run(wid, iid, ts);
+      }
+      // 75 stale (>6h) idle worktree shards on long-lived doing epic I900
+      for (let i = 0; i < 75; i += 1) {
+        const wid = `del-01-epic-${String(i).padStart(3, '0')}`;
+        const ts = now - (8 + i) * hourMs;
+        insActor.run(wid, `epic-shard-${i}`, 'idle', 'delegate:agy/gemini-4', `${repoMain}-wt-${wid}`, 'I900', wtJson(repoMain, wid), ts);
+        insActorIssue.run(wid, 'I900', ts);
+      }
+      // 3 genuinely warm idle workers on open doing epic I900 within 6h (including 1 newest warm worker)
+      for (let i = 0; i < 3; i += 1) {
+        const wid = `del-m-warm-${i}`;
+        const ts = now - (i + 1) * hourMs;
+        insActor.run(wid, `warm-epic-${i}`, 'idle', 'delegate:codex/gpt-5', `${repoMain}-wt-${wid}`, 'I900', wtJson(repoMain, wid), ts);
+      }
+      // 1 dormant idle responder holding lead_actor_id on open doing issue I905 (3 days old, must stay visible)
+      insActor.run('del-z-responder', 'domain-lead', 'idle', 'delegate:codex/gpt-5', `${repoMain}-wt-lead`, 'I905', wtJson(repoMain, 'del-z-responder'), now - 3 * dayMs);
+
+      // 4 currently running workers (lexicographically late IDs del-z-run-1..4; 3 in repoMain + 1 in repoOther)
+      insActor.run('del-z-run-1', 'run-alpha', 'running', 'delegate:agy/gemini-4', `${repoMain}-wt-r1`, 'I901', wtJson(repoMain, 'del-z-run-1'), now - 30_000);
+      insActor.run('del-z-run-2', 'run-beta', 'running', 'delegate:agy/gemini-4', `${repoMain}-wt-r2`, 'I902', wtJson(repoMain, 'del-z-run-2'), now - 20_000);
+      insActor.run('del-z-run-3', 'run-gamma', 'running', 'delegate:codex/gpt-5', `${repoMain}-wt-r3`, 'I903', wtJson(repoMain, 'del-z-run-3'), now - 10_000);
+      insActor.run('del-z-run-4', 'run-other', 'running', 'delegate:codex/gpt-5', `${repoOther}-wt-r4`, 'I904', wtJson(repoOther, 'del-z-run-4'), now - 5_000);
+
+      // 4 hint-free agent waits for the 4 running workers (should all fold onto <worker waiting="true" />) + 1 timed wait
+      const insWait = db.prepare(
+        `INSERT INTO actor_waits (id, actor_id, wait_kind, target_id, until_at, next_hint, status, created_at)
+         VALUES (?, 'agent1', ?, ?, ?, ?, 'waiting', ?)`,
+      );
+      for (let i = 1; i <= 4; i += 1) {
+        insWait.run(`wait-r${i}`, 'agent', `del-z-run-${i}`, null, '', now - minMs);
+      }
+      insWait.run('wait-until-1', 'until', null, now + 2 * hourMs, 'check canary', now - minMs);
+
+      // 1 future scheduled daily briefing message that must NEVER be evicted by ancient idle worktrees
+      db.prepare(
+        `INSERT INTO inbox (target_actor_id, sender_id, kind, ref_id, payload, read_urgency, deliver_at, drained_at, created_at, dedup_key)
+         VALUES ('agent1', 'agent1', 'message', NULL, ?, 'now', ?, NULL, ?, 'daily-briefing')`,
+      ).run(
+        JSON.stringify({ text: 'Evening briefing trigger', _schedule: { raw: 'daily 23:00' } }),
+        now + 6 * hourMs,
+        now - minMs,
+      );
+
+      // 1 open owner request with standalone + truncated ![[...]] embed directives before real prose
+      db.prepare(
+        `INSERT INTO owner_requests (inbox_seq, issue_id, request_num, sender_id, summary, created_at)
+         VALUES (500, 'I901', 1, 'agent1', ?, ?)`,
+      ).run(
+        '![[deliverables/I901/preview.html]]\n\nShould we roll out the v6 world fix tonight? ![[deliverables/I901/extra.htm',
+        now - minMs,
+      );
+      db.exec('COMMIT');
+
+      // 1. Root snapshot verification
+      const rootSnap = buildWorldSnapshotWithDigest(env.store, env.store.actors.get('agent1')!, { nowMs: now });
+      const rootBlock = rootSnap.block!;
+      assert.ok(rootBlock);
+      assert.ok(
+        estimateTokens(rootBlock) <= MAX_WORLD_SNAPSHOT_TOKENS,
+        `Root <world> must stay <= ${MAX_WORLD_SNAPSHOT_TOKENS} tokens, got ${estimateTokens(rootBlock)}`,
+      );
+      assert.match(rootBlock, /<workers running="4"/);
+      // All 4 running workers MUST appear with waiting="true" and ahead of all idle rows
+      const firstIdleIdx = rootBlock.indexOf('status="idle"');
+      for (const id of ['del-z-run-1', 'del-z-run-2', 'del-z-run-3', 'del-z-run-4']) {
+        assert.ok(rootBlock.includes(`id="${id}"`), `running worker ${id} missing from root <world>`);
+        assert.match(rootBlock, new RegExp(`<worker id="${id}"[^>]*status="running"[^>]*waiting="true"`));
+        assert.ok(rootBlock.indexOf(`id="${id}"`) < firstIdleIdx, `running worker ${id} must rank ahead of idle rows`);
+      }
+      // Dormant responder + recent warm open-issue workers stay visible; ZERO 535 ancient dead worktrees appear
+      assert.ok(rootBlock.includes('id="del-z-responder"'));
+      assert.ok(rootBlock.includes('id="del-m-warm-0"'));
+      assert.equal(rootBlock.includes('del-00-hist-'), false, 'closed-issue historical worktrees must never appear');
+      assert.equal(rootBlock.includes('del-01-epic-'), false, 'stale >6h epic shards must never appear');
+      // All 4 hint-free agent waits folded; timed wait + scheduled_messages intact with zero section eviction
+      assert.equal(rootBlock.includes('target="del-z-run-'), false, 'hint-free waits on shown running workers must fold');
+      assert.ok(rootBlock.includes('check canary'), 'timed wait must remain visible');
+      assert.ok(rootBlock.includes('<scheduled_messages>'), '<scheduled_messages> must NOT be evicted');
+      assert.ok(rootBlock.includes('Evening briefing trigger'));
+      assert.equal(rootBlock.includes('<truncated sections='), false);
+      // <active_issues> omits empty workers="" and redundant assignee="agent1"
+      assert.equal(rootBlock.includes('workers=""'), false);
+      assert.equal(rootBlock.includes('assignee="agent1"'), false);
+      // <open_owner_requests> strips ![[...]] embeds and truncated ![[... tails cleanly
+      assert.ok(rootBlock.includes('Should we roll out the v6 world fix tonight?'));
+      assert.equal(rootBlock.includes('![['), false);
+
+      // 2. Worker <active_peers> verification (from del-z-run-1 in repoMain)
+      const workerBlock = buildWorldSnapshot(env.store, env.store.actors.get('del-z-run-1')!, { nowMs: now })!;
+      assert.match(workerBlock, /<active_peers repo="\/tmp\/example-workspace\/repo-main">/);
+      // Both concurrent running peers in repoMain + active doing responder appear; zero historical worktrees or other-repo workers
+      assert.ok(workerBlock.includes('worker="del-z-run-2"'));
+      assert.ok(workerBlock.includes('worker="del-z-run-3"'));
+      assert.ok(workerBlock.includes('worker="del-z-responder"'));
+      assert.equal(workerBlock.includes('del-z-run-4'), false, 'other-repo worker must not appear');
+      assert.equal(workerBlock.includes('del-00-hist-'), false, 'historical idle worktrees must not flood <active_peers>');
+      assert.equal(workerBlock.includes('del-01-epic-'), false, 'stale idle worktrees must not flood <active_peers>');
+      assert.equal(workerBlock.includes('del-m-warm-'), false, 'non-responder idle worktrees must not flood <active_peers>');
+      assert.equal(workerBlock.includes('truncated='), false, 'all active same-repo peers must fit without truncation');
+      // Running peers rank ahead of idle responder
+      assert.ok(workerBlock.indexOf('worker="del-z-run-2"') < workerBlock.indexOf('worker="del-z-responder"'));
+      assert.ok(workerBlock.indexOf('worker="del-z-run-3"') < workerBlock.indexOf('worker="del-z-responder"'));
     } finally {
       env.cleanup();
     }
