@@ -5,7 +5,7 @@ import {
   EMPTY_BODY_SHA256_HEX,
   isLeafSigAuthorizationHeader,
 } from '../../../../node/src/index.ts';
-import { parseNonNegativeIntEnv, parsePositiveIntEnv, sendError, sendJson } from '../../auth.ts';
+import { parseNonNegativeIntEnv, parsePositiveIntEnv, resolveClientIp, sendError, sendJson } from '../../auth.ts';
 import type { RouteContext, RouteRequest } from '../context.ts';
 import {
   CasConcurrencyGate,
@@ -20,8 +20,80 @@ import {
 
 export const SHA256_LOWER_HEX_RE = /^[0-9a-f]{64}$/;
 const DEFAULT_MAX_CAS_BLOB_BYTES = 32 * 1024 * 1024;
+const DEFAULT_CAS_AUTH_FAIL_RATE_MAX = 20;
+const DEFAULT_CAS_AUTH_FAIL_RATE_WINDOW_MS = 60_000;
+const MAX_CAS_AUTH_FAIL_BUCKETS = 4096;
+
+interface CasAuthFailBucket {
+  count: number;
+  resetAt: number;
+}
 
 const casGateByStore = new WeakMap<object, CasConcurrencyGate>();
+const casAuthFailByStore = new WeakMap<object, Map<string, CasAuthFailBucket>>();
+
+function getCasAuthFailBuckets(store: object): Map<string, CasAuthFailBucket> {
+  let buckets = casAuthFailByStore.get(store);
+  if (!buckets) {
+    buckets = new Map<string, CasAuthFailBucket>();
+    casAuthFailByStore.set(store, buckets);
+  }
+  return buckets;
+}
+
+export function checkCasAuthFailRateLimit(
+  ctx: Pick<RouteContext, 'store' | 'config' | 'env' | 'now'>,
+  req: RouteRequest['req'],
+): { blocked: false } | { blocked: true; retryAfterSec: number } {
+  const max = parsePositiveIntEnv(ctx.env, 'LEAF_NODE_CAS_AUTH_FAIL_RATE_MAX', DEFAULT_CAS_AUTH_FAIL_RATE_MAX);
+  const nowMs = ctx.now ? ctx.now() : Date.now();
+  const clientIp = resolveClientIp(req, ctx.config.trustProxy);
+  const buckets = getCasAuthFailBuckets(ctx.store);
+  const bucket = buckets.get(clientIp);
+  if (!bucket) return { blocked: false };
+  if (nowMs >= bucket.resetAt) {
+    buckets.delete(clientIp);
+    return { blocked: false };
+  }
+  if (bucket.count >= max) {
+    return { blocked: true, retryAfterSec: Math.max(1, Math.ceil((bucket.resetAt - nowMs) / 1000)) };
+  }
+  return { blocked: false };
+}
+
+export function recordCasAuthFailure(
+  ctx: Pick<RouteContext, 'store' | 'config' | 'env' | 'now'>,
+  req: RouteRequest['req'],
+): void {
+  const windowMs = parsePositiveIntEnv(
+    ctx.env,
+    'LEAF_NODE_CAS_AUTH_FAIL_RATE_WINDOW_MS',
+    DEFAULT_CAS_AUTH_FAIL_RATE_WINDOW_MS,
+  );
+  const nowMs = ctx.now ? ctx.now() : Date.now();
+  const clientIp = resolveClientIp(req, ctx.config.trustProxy);
+  const buckets = getCasAuthFailBuckets(ctx.store);
+  const existing = buckets.get(clientIp);
+  if (existing && nowMs < existing.resetAt) {
+    existing.count += 1;
+    buckets.delete(clientIp);
+    buckets.set(clientIp, existing);
+    return;
+  }
+  if (existing) buckets.delete(clientIp);
+  if (buckets.size >= MAX_CAS_AUTH_FAIL_BUCKETS) {
+    for (const [k, b] of buckets) {
+      if (nowMs >= b.resetAt) buckets.delete(k);
+      if (buckets.size < MAX_CAS_AUTH_FAIL_BUCKETS) break;
+    }
+    while (buckets.size >= MAX_CAS_AUTH_FAIL_BUCKETS) {
+      const oldest = buckets.keys().next().value;
+      if (oldest === undefined) break;
+      buckets.delete(oldest);
+    }
+  }
+  buckets.set(clientIp, { count: 1, resetAt: nowMs + windowMs });
+}
 
 export function getCasConcurrencyGate(ctx: RouteContext): CasConcurrencyGate {
   let gate = casGateByStore.get(ctx.store);
@@ -70,9 +142,24 @@ export async function handleNodeCasRoute(r: RouteRequest, rawUrlPath: string): P
     return true;
   }
 
+  // Rate-limit repeated authentication failures per client IP (parity with /ws/node).
+  const authRateLimit = checkCasAuthFailRateLimit(ctx, req);
+  if (authRateLimit.blocked) {
+    if (method === 'PUT') {
+      req.pause();
+      res.setHeader('Connection', 'close');
+    }
+    res.setHeader('Retry-After', String(authRateLimit.retryAfterSec));
+    sendError(res, 429, 'RATE_LIMITED', 'Too many failed node CAS authentication attempts', {
+      retryAfterSec: authRateLimit.retryAfterSec,
+    });
+    return true;
+  }
+
   // Fail closed before reading request body if Authorization header is missing or unknown scheme.
   const authHeader = req.headers.authorization;
   if (!isLeafSigAuthorizationHeader(authHeader) && !isBearerAuthorizationHeader(authHeader)) {
+    recordCasAuthFailure(ctx, req);
     if (method === 'PUT') {
       req.pause();
       res.setHeader('Connection', 'close');
@@ -110,6 +197,7 @@ export async function handleNodeCasRoute(r: RouteRequest, rawUrlPath: string): P
       sendError(res, 503, 'SERVICE_UNAVAILABLE', 'Node authentication backend temporarily unavailable');
       return true;
     }
+    recordCasAuthFailure(ctx, req);
     sendError(res, 401, 'UNAUTHORIZED', 'Invalid or revoked node credentials');
     return true;
   }

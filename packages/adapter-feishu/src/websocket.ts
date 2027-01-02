@@ -1,9 +1,14 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
+  checkResolvedDnsForSsrf,
   createRequestAbortScope,
+  feishuGuardedFetch,
+  findBlockedPublicAddressReason,
+  isOfficialFeishuHost,
   raceWithAbort,
   readJsonWithAbort,
   resolvePositiveTimeoutMs,
+  validateFeishuWsEndpointUrl,
 } from './http-timeout.ts';
 import { DEFAULT_REQUEST_TIMEOUT_MS, type ResolvedFeishuConfig, type FeishuWebhookResult } from './types.ts';
 import {
@@ -85,13 +90,17 @@ async function endpoint(config: ResolvedFeishuConfig, signal: AbortSignal) {
     label: 'WebSocket endpoint', signal, timeoutMs: config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
   });
   try {
-    const res = await raceWithAbort(config.fetchImpl(url.href, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', locale: 'zh' },
-      body: JSON.stringify({ AppID: config.appId, AppSecret: config.appSecret }),
-      signal: scope.signal,
-      redirect: 'error',
-    }), scope.signal, scope.createError);
+    await using guarded = await raceWithAbort(
+      feishuGuardedFetch(config, url.href, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', locale: 'zh' },
+        body: JSON.stringify({ AppID: config.appId, AppSecret: config.appSecret }),
+        signal: scope.signal,
+      }),
+      scope.signal,
+      scope.createError,
+    );
+    const res = guarded.response;
     const { value } = await readJsonWithAbort(res, scope.signal, scope.createError);
     const response = value as EndpointResponse | null;
     if (!res.ok || response?.code !== 0 || !response.data?.URL) {
@@ -113,8 +122,28 @@ async function endpoint(config: ResolvedFeishuConfig, signal: AbortSignal) {
     }
     const address = new URL(response.data.URL);
     const service = address.searchParams.get('service_id');
-    if (address.protocol !== 'wss:' || !service || !/^\d+$/.test(service) || Number(service) > 0x7fffffff) {
+    const requireOfficialHost = config.fetchImpl === globalThis.fetch && isOfficialFeishuHost(url.hostname);
+    const wsUrlCheck = validateFeishuWsEndpointUrl(address, { requireOfficialHost });
+    if (!wsUrlCheck.ok || !service || !/^\d+$/.test(service) || Number(service) > 0x7fffffff) {
+      if (!wsUrlCheck.ok) {
+        logFeishuSecurityWarn(config, 'feishu.ws.endpoint_blocked', { reason: wsUrlCheck.reason });
+      }
       throw new Error('Invalid WebSocket endpoint');
+    }
+    if (requireOfficialHost) {
+      const { shouldProxyUrl } = await import('@leaf/platform/fetch-proxy');
+      if (!shouldProxyUrl(`https://${address.host}`, process.env)) {
+        const dnsCheck = await checkResolvedDnsForSsrf(
+          address.hostname,
+          Date.now() + Math.min(5_000, config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS),
+          undefined,
+          findBlockedPublicAddressReason,
+        );
+        if (dnsCheck.status === 'blocked') {
+          logFeishuSecurityWarn(config, 'feishu.ws.endpoint_dns_blocked', { reason: dnsCheck.reason });
+          throw new Error('Invalid WebSocket endpoint');
+        }
+      }
     }
     return { address, service: Number(service), settings: response.data.ClientConfig };
   } finally {

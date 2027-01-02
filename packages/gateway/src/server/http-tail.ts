@@ -91,6 +91,7 @@ export function setupGatewayTail(this: any, turns: any, opts: any, initialPlugin
       activeSseCloseFns: this.activeSseCloseFns,
       slowRequestThresholdMs: opts.slowRequestThresholdMs,
       slowLog: opts.slowLog,
+      ...(opts.authLog ? { authLog: opts.authLog } : {}),
       latencyTracker: this.latencyTracker,
       eventLoopDelay: this.eventLoopDelay,
       ...(opts.now ? { now: opts.now } : {}),

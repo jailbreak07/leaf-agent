@@ -34,7 +34,7 @@ function expandIpv6Groups(raw: string): number[] | null {
   return groups.length === 8 ? groups : null;
 }
 
-type AddressPolicy = 'probe' | 'provider' | 'pairing';
+type AddressPolicy = 'public' | 'probe' | 'provider' | 'pairing';
 
 function findBlockedIpv4OctetsReason(a: number, b: number, c: number, d: number, policy: AddressPolicy): string | null {
   if (a === 169 && b === 254) {
@@ -49,6 +49,9 @@ function findBlockedIpv4OctetsReason(a: number, b: number, c: number, d: number,
     return 'unspecified IPv4 (0.0.0.0/8) is forbidden';
   }
   if (a === 127) {
+    if (policy === 'public') {
+      return 'loopback IPv4 (127.0.0.0/8) is forbidden';
+    }
     // Allow local loopback (127.0.0.1 / local Ollama & LM Studio services).
     return null;
   }
@@ -81,7 +84,12 @@ function findBlockedIpv4OctetsReason(a: number, b: number, c: number, d: number,
   return null;
 }
 
-/** Strict outbound SSRF check for untrusted/public-only fetches (blocks RFC1918, CGNAT, ULA, metadata). */
+/** Strict outbound SSRF check for public-only fetches (blocks loopback, RFC1918, CGNAT, ULA, metadata). */
+export function findBlockedPublicAddressReason(hostnameOrIp: string): string | null {
+  return findBlockedAddressReason(hostnameOrIp, 'public');
+}
+
+/** Strict outbound SSRF check for untrusted/probe fetches (blocks RFC1918, CGNAT, ULA, metadata; allows loopback). */
 export function findBlockedProbeAddressReason(hostnameOrIp: string): string | null {
   return findBlockedAddressReason(hostnameOrIp, 'probe');
 }
@@ -120,6 +128,9 @@ function findBlockedAddressReason(hostnameOrIp: string, policy: AddressPolicy): 
   ) {
     return `cloud metadata host "${cleaned}" is forbidden`;
   }
+  if (policy === 'public' && (cleaned === 'localhost' || cleaned.endsWith('.localhost'))) {
+    return `loopback host "${cleaned}" is forbidden`;
+  }
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(cleaned);
   if (v4) {
     const a = Number.parseInt(v4[1]!, 10);
@@ -150,10 +161,11 @@ function findBlockedAddressReason(hostnameOrIp: string, policy: AddressPolicy): 
       return 'AWS EC2 metadata IPv6 (fd00:ec2::254) is forbidden';
     }
     // Keep wildcard-to-loopback normalization and IPv6 LAN pairing working.
-    const strictProbe = policy === 'probe';
+    const strictProbe = policy === 'probe' || policy === 'public';
     const enforceSpecialAndTransition = policy !== 'pairing';
     if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && g7 <= 1) {
-      return enforceSpecialAndTransition && g7 === 0 ? 'unspecified IPv6 (::) is forbidden' : null;
+      if (g7 === 0) return enforceSpecialAndTransition ? 'unspecified IPv6 (::) is forbidden' : null;
+      return policy === 'public' ? 'loopback IPv6 (::1) is forbidden' : null;
     }
     if (enforceSpecialAndTransition && (g0 & 0xffc0) === 0xfec0) {
       return 'site-local IPv6 (fec0::/10) is forbidden';
@@ -262,5 +274,270 @@ export async function checkResolvedDnsForSsrf(
     return { status: 'error', reason: code || msg || 'DNS lookup failed' };
   } finally {
     if (dnsTimer) clearTimeout(dnsTimer);
+  }
+}
+
+export type SsrfErrorCode = 'SSRF_BLOCKED' | 'SSRF_REDIRECT_BLOCKED';
+
+export class SsrfBlockedError extends Error {
+  readonly code: SsrfErrorCode;
+  readonly reason: string;
+
+  constructor(code: SsrfErrorCode, reason: string, message?: string) {
+    super(message ?? `Outbound request blocked by SSRF policy: ${reason}`);
+    this.name = 'SsrfBlockedError';
+    this.code = code;
+    this.reason = reason;
+  }
+}
+
+export interface FetchWithSsrfGuardOptions {
+  readonly fetchImpl?: typeof fetch;
+  readonly lookupImpl?: DnsLookupAllFn;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly platform?: NodeJS.Platform;
+  readonly dnsTimeoutMs?: number;
+  readonly addressPolicy?: AddressPolicy;
+  /** Permit loopback on the initial request only (e.g. local test/custom API base). Redirects from non-loopback never permit loopback. */
+  readonly allowInitialLoopback?: boolean;
+  /** Require https: on the initial request. Downgrading https: -> http: on redirects is always blocked. */
+  readonly httpsOnly?: boolean;
+  /** Max 3xx redirect hops to validate and follow (default 0: fail on any redirect). */
+  readonly maxRedirects?: number;
+  /** Optional per-hop URL policy hook; return a reason string to reject. */
+  readonly validateUrl?: (url: URL, hop: number) => string | null | undefined;
+}
+
+export interface GuardedFetchResult extends AsyncDisposable {
+  readonly response: Response;
+  readonly finalUrl: string;
+  readonly redirectCount: number;
+}
+
+const DEFAULT_SSRF_DNS_TIMEOUT_MS = 5_000;
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+
+function isLoopbackHostOrIp(hostname: string): boolean {
+  const cleaned = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0]!.replace(/\.+$/, '');
+  if (!cleaned) return false;
+  if (cleaned === 'localhost' || cleaned.endsWith('.localhost')) return true;
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(cleaned)) return true;
+  const groups = expandIpv6Groups(cleaned);
+  if (!groups) return false;
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [number, number, number, number, number, number, number, number];
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 1) return true;
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0xffff && (g6 >> 8) === 127) return true;
+  return false;
+}
+
+function isLoopbackProxyUrl(proxyUrl: string | undefined): boolean {
+  if (!proxyUrl) return false;
+  try {
+    return isLoopbackHostOrIp(new URL(proxyUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
+function policyChecker(policy: AddressPolicy): (hostOrIp: string) => string | null {
+  switch (policy) {
+    case 'public': return findBlockedPublicAddressReason;
+    case 'probe': return findBlockedProbeAddressReason;
+    case 'provider': return findBlockedProviderAddressReason;
+    case 'pairing': return findBlockedPairingAddressReason;
+  }
+}
+
+function isRedirectResponse(res: Response): boolean {
+  return res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400);
+}
+
+/**
+ * Outbound HTTP(S) fetch with static SSRF checks, DNS rebinding protection via
+ * `checkResolvedDnsForSsrf` + `createPinnedFetch`, and hop-by-hop redirect validation.
+ * Callers MUST dispose the returned handle (`await using`) after consuming `response.body`.
+ */
+export async function fetchWithSsrfGuard(
+  url: string | URL,
+  init: RequestInit = {},
+  opts: FetchWithSsrfGuardOptions = {},
+): Promise<GuardedFetchResult> {
+  let currentUrl: URL;
+  try {
+    currentUrl = typeof url === 'string' ? new URL(url) : new URL(url.toString());
+  } catch {
+    throw new SsrfBlockedError('SSRF_BLOCKED', 'invalid URL');
+  }
+
+  const baseFetch = opts.fetchImpl ?? globalThis.fetch;
+  const env = opts.env ?? process.env;
+  const maxRedirects = Math.max(0, Math.trunc(opts.maxRedirects ?? 0));
+  const dnsTimeoutMs = Math.max(100, Math.trunc(opts.dnsTimeoutMs ?? DEFAULT_SSRF_DNS_TIMEOUT_MS));
+  const basePolicy: AddressPolicy = opts.addressPolicy ?? 'public';
+  const initialWasHttps = currentUrl.protocol === 'https:';
+  const initialWasLoopback = isLoopbackHostOrIp(currentUrl.hostname);
+
+  let currentMethod = (init.method ?? 'GET').toUpperCase();
+  const currentHeaders = new Headers(init.headers);
+  let currentBody = init.body;
+
+  for (let hop = 0; ; hop += 1) {
+    if (currentUrl.protocol !== 'http:' && currentUrl.protocol !== 'https:') {
+      throw new SsrfBlockedError('SSRF_BLOCKED', `unsupported protocol "${currentUrl.protocol}"`);
+    }
+    if ((opts.httpsOnly || (hop > 0 && initialWasHttps)) && currentUrl.protocol !== 'https:') {
+      throw new SsrfBlockedError(
+        hop > 0 ? 'SSRF_REDIRECT_BLOCKED' : 'SSRF_BLOCKED',
+        hop > 0 ? 'HTTPS-to-HTTP redirect downgrade is forbidden' : 'HTTPS protocol is required',
+      );
+    }
+    if (currentUrl.username || currentUrl.password) {
+      throw new SsrfBlockedError('SSRF_BLOCKED', 'embedded URL credentials are forbidden');
+    }
+
+    const customRejection = opts.validateUrl?.(currentUrl, hop);
+    if (customRejection) {
+      throw new SsrfBlockedError(hop > 0 ? 'SSRF_REDIRECT_BLOCKED' : 'SSRF_BLOCKED', customRejection);
+    }
+
+    let hopPolicy: AddressPolicy = basePolicy;
+    if (hop === 0 && opts.allowInitialLoopback && initialWasLoopback && basePolicy === 'public') {
+      hopPolicy = 'probe';
+    } else if (hop > 0 && !initialWasLoopback && basePolicy === 'probe') {
+      hopPolicy = 'public';
+    }
+    const blockedFn = policyChecker(hopPolicy);
+    const host = currentUrl.hostname.toLowerCase();
+    const staticBlocked = blockedFn(host);
+    if (staticBlocked) {
+      throw new SsrfBlockedError(hop > 0 ? 'SSRF_REDIRECT_BLOCKED' : 'SSRF_BLOCKED', staticBlocked);
+    }
+
+    const needsTransport = baseFetch === globalThis.fetch || Boolean(opts.lookupImpl);
+    let response: Response;
+    let disposeTransport: (() => Promise<void>) | null = null;
+
+    if (!needsTransport) {
+      const reqInit: RequestInit = {
+        ...init,
+        method: currentMethod,
+        headers: currentHeaders,
+        redirect: maxRedirects === 0 ? 'error' : 'manual',
+      };
+      if (currentBody !== undefined) {
+        reqInit.body = currentBody;
+      } else {
+        delete reqInit.body;
+      }
+      response = await baseFetch(currentUrl.toString(), reqInit);
+    } else {
+      const { createPinnedFetch, readProxyEnvConfig, shouldProxyUrl } = await import('./fetch-proxy.ts');
+      const isProxied = shouldProxyUrl(currentUrl, env, opts.platform);
+      let skipLiveDns = false;
+      if (isProxied) {
+        const proxyCfg = readProxyEnvConfig(env);
+        const effectiveProxy =
+          currentUrl.protocol === 'https:'
+            ? (proxyCfg.httpsProxy ?? proxyCfg.httpProxy)
+            : proxyCfg.httpProxy;
+        if (!isLoopbackProxyUrl(effectiveProxy)) {
+          skipLiveDns = true;
+        }
+      }
+
+      let pin: DnsPin | undefined;
+      if (!skipLiveDns) {
+        const dnsCheck = await checkResolvedDnsForSsrf(
+          host,
+          Date.now() + dnsTimeoutMs,
+          opts.lookupImpl,
+          blockedFn,
+        );
+        if (dnsCheck.status === 'blocked') {
+          throw new SsrfBlockedError(hop > 0 ? 'SSRF_REDIRECT_BLOCKED' : 'SSRF_BLOCKED', dnsCheck.reason);
+        }
+        if (dnsCheck.status === 'timeout') {
+          throw Object.assign(new Error(`DNS lookup timed out for "${host}"`), { code: 'ETIMEDOUT' });
+        }
+        if (dnsCheck.status === 'error') {
+          throw Object.assign(new Error(`DNS lookup failed for "${host}": ${dnsCheck.reason}`), { code: 'ENOTFOUND' });
+        }
+        if (!isProxied && baseFetch === globalThis.fetch && dnsCheck.pin) {
+          pin = dnsCheck.pin;
+        }
+      }
+
+      const transport = await createPinnedFetch(pin, baseFetch, { env, platform: opts.platform });
+      disposeTransport = async () => {
+        await transport[Symbol.asyncDispose]();
+      };
+      try {
+        const reqInit: RequestInit = {
+          ...init,
+          method: currentMethod,
+          headers: currentHeaders,
+          redirect: maxRedirects === 0 ? 'error' : 'manual',
+        };
+        if (currentBody !== undefined) {
+          reqInit.body = currentBody;
+        } else {
+          delete reqInit.body;
+        }
+        response = await transport.fetchFn(currentUrl.toString(), reqInit);
+      } catch (err) {
+        try { await disposeTransport(); } catch { /* ignore */ }
+        throw err;
+      }
+    }
+
+    if (!isRedirectResponse(response)) {
+      return {
+        response,
+        finalUrl: currentUrl.toString(),
+        redirectCount: hop,
+        async [Symbol.asyncDispose]() {
+          if (disposeTransport) await disposeTransport();
+        },
+      };
+    }
+
+    // Redirect handling: always cancel body and dispose current hop's pinned transport.
+    const location = response.headers.get('location')?.trim() ?? '';
+    const status = response.status;
+    await response.body?.cancel().catch(() => {});
+    if (disposeTransport) {
+      try { await disposeTransport(); } catch { /* ignore */ }
+    }
+
+    if (maxRedirects === 0) {
+      throw new SsrfBlockedError('SSRF_REDIRECT_BLOCKED', `unexpected HTTP ${status} redirect is forbidden`);
+    }
+    if (!REDIRECT_STATUS_CODES.has(status) || !location) {
+      throw new SsrfBlockedError('SSRF_REDIRECT_BLOCKED', `redirect HTTP ${status} missing valid Location header`);
+    }
+    if (hop >= maxRedirects) {
+      throw new SsrfBlockedError('SSRF_REDIRECT_BLOCKED', `redirect limit (${maxRedirects}) exceeded`);
+    }
+
+    let nextUrl: URL;
+    try {
+      nextUrl = new URL(location, currentUrl);
+    } catch {
+      throw new SsrfBlockedError('SSRF_REDIRECT_BLOCKED', 'redirect Location is not a valid URL');
+    }
+
+    // Strip credentials when crossing origin boundaries so tokens never leak to CDN/third-party targets.
+    if (nextUrl.origin !== currentUrl.origin) {
+      currentHeaders.delete('authorization');
+      currentHeaders.delete('proxy-authorization');
+      currentHeaders.delete('cookie');
+    }
+    if (status === 303 || ((status === 301 || status === 302) && currentMethod === 'POST')) {
+      currentMethod = 'GET';
+      currentBody = undefined;
+      currentHeaders.delete('content-length');
+      currentHeaders.delete('content-type');
+    }
+    currentUrl = nextUrl;
   }
 }

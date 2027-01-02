@@ -19,6 +19,11 @@ import {
   type FeishuAdapterConfig,
   type FeishuInboundMode,
 } from './types.ts';
+import {
+  ALLOWED_FEISHU_API_HOST_RE,
+  findBlockedProbeAddressReason,
+  validateFeishuWsEndpointUrl,
+} from './http-timeout.ts';
 
 export {
   DEFAULT_ACK_REACTION_EMOJI,
@@ -101,6 +106,7 @@ export {
 
 export { sweepAttachmentsDirQuota } from './api-media.ts';
 export { MAX_WS_PING_INTERVAL_MS } from './websocket.ts';
+export { validateFeishuWsEndpointUrl };
 
 export {
   buildOwnerRequestDedupKey,
@@ -148,7 +154,6 @@ export type FeishuPluginConfig = Partial<FeishuAdapterConfig>;
 
 const FEISHU_APP_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
 const FEISHU_OWNER_OPEN_ID_RE = /^ou_[a-zA-Z0-9_-]{4,128}$/;
-const ALLOWED_FEISHU_API_HOST_RE = /(?:^|\.)(?:feishu\.cn|larksuite\.com|larkoffice\.com)$/i;
 const VALID_INBOUND_MODES = new Set<FeishuInboundMode>(['ws', 'webhook', 'poll', 'both']);
 
 function trimOptionalString(value: unknown): string {
@@ -179,6 +184,11 @@ function validateFeishuApiBase(
     }
   } else if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return { ok: false, error: 'apiBase 仅支持 http 或 https 协议' };
+  } else {
+    const blocked = findBlockedProbeAddressReason(parsed.hostname);
+    if (blocked) {
+      return { ok: false, error: `apiBase 指向受保护或非法网段（${blocked}）` };
+    }
   }
   return { ok: true, url: parsed.toString().replace(/\/+$/, '') };
 }

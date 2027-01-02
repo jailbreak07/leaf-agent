@@ -67,6 +67,7 @@ export interface RouteContext {
   activeSseCloseFns: Set<() => void>;
   slowRequestThresholdMs?: number;
   slowLog?: (entry: Record<string, unknown>) => void;
+  authLog?: (entry: Record<string, unknown>) => void;
   latencyTracker?: KeyedLatencyTracker;
   eventLoopDelay?: EventLoopDelayTracker;
   now?: () => number;

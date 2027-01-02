@@ -1,3 +1,14 @@
+import {
+  SsrfBlockedError,
+  checkResolvedDnsForSsrf,
+  fetchWithSsrfGuard,
+  findBlockedProbeAddressReason,
+  findBlockedPublicAddressReason,
+  type DnsLookupAllFn,
+  type GuardedFetchResult,
+} from '@leaf/platform/ssrf';
+import type { ResolvedFeishuConfig } from './types.ts';
+
 export class FeishuApiError extends Error {
   readonly code: string;
   readonly httpStatus?: number;
@@ -230,3 +241,65 @@ export async function readJsonWithAbort(
     return { parsedOk: false, value: null };
   }
 }
+
+export const ALLOWED_FEISHU_API_HOST_RE = /(?:^|\.)(?:feishu\.cn|larksuite\.com|larkoffice\.com)$/i;
+
+export function isOfficialFeishuHost(hostname: string): boolean {
+  const cleaned = hostname.trim().toLowerCase().replace(/\.+$/, '');
+  return Boolean(cleaned) && ALLOWED_FEISHU_API_HOST_RE.test(cleaned);
+}
+
+function isSameOrigin(urlA: string, urlB: string | null | undefined): boolean {
+  if (!urlB) return false;
+  try {
+    return new URL(urlA).origin === new URL(urlB).origin;
+  } catch {
+    return false;
+  }
+}
+
+export function feishuGuardedFetch(
+  config: Pick<ResolvedFeishuConfig, 'apiBase' | 'alertWebhookUrl' | 'fetchImpl'>,
+  url: string,
+  init: RequestInit = {},
+  opts: { readonly maxRedirects?: number; readonly lookupImpl?: DnsLookupAllFn } = {},
+): Promise<GuardedFetchResult> {
+  const allowInitialLoopback =
+    isSameOrigin(url, config.apiBase) || isSameOrigin(url, config.alertWebhookUrl);
+  return fetchWithSsrfGuard(url, init, {
+    fetchImpl: config.fetchImpl,
+    addressPolicy: 'public',
+    allowInitialLoopback,
+    maxRedirects: opts.maxRedirects ?? 0,
+    ...(opts.lookupImpl ? { lookupImpl: opts.lookupImpl } : {}),
+  });
+}
+
+export function validateFeishuWsEndpointUrl(
+  address: URL,
+  opts: { readonly requireOfficialHost?: boolean } = {},
+): { ok: true } | { ok: false; reason: string } {
+  if (address.protocol !== 'wss:') {
+    return { ok: false, reason: 'WebSocket endpoint must use wss:' };
+  }
+  if (address.username || address.password) {
+    return { ok: false, reason: 'WebSocket endpoint must not contain credentials' };
+  }
+  const blocked = opts.requireOfficialHost
+    ? findBlockedPublicAddressReason(address.hostname)
+    : findBlockedProbeAddressReason(address.hostname);
+  if (blocked) {
+    return { ok: false, reason: blocked };
+  }
+  if (opts.requireOfficialHost && !isOfficialFeishuHost(address.hostname)) {
+    return { ok: false, reason: `non-official Feishu WebSocket host "${address.hostname}" is forbidden` };
+  }
+  return { ok: true };
+}
+
+export {
+  SsrfBlockedError,
+  checkResolvedDnsForSsrf,
+  findBlockedProbeAddressReason,
+  findBlockedPublicAddressReason,
+};

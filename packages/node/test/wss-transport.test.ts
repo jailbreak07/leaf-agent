@@ -1257,8 +1257,7 @@ describe('transient WSS auth errors map to HTTP 503 instead of 401', () => {
     assert.equal(unsafeReason.headers['Retry-After'], '60');
     assert.equal(unsafeReason.headers['X-Leaf-Auth-Reason'], undefined);
 
-    // Genuinely invalid / revoked credentials -> 401 Unauthorized
-    const explicitRevokedReasons = new Set(['credential_revoked', 'revoked', 'node_revoked', 'invalid_node_token']);
+    // Genuinely invalid / revoked credentials -> uniform bare 401 Unauthorized (never expose credential_revoked on unauthenticated 401)
     for (const reason of [
       'credential_revoked',
       'revoked',
@@ -1280,11 +1279,7 @@ describe('transient WSS auth errors map to HTTP 503 instead of 401', () => {
       assert.equal(res.statusCode, 401, reason);
       assert.equal(res.statusText, 'Unauthorized', reason);
       assert.equal(res.retryable, false, reason);
-      assert.deepEqual(
-        res.headers,
-        explicitRevokedReasons.has(reason) ? { 'X-Leaf-Auth-Reason': reason } : {},
-        reason,
-      );
+      assert.deepEqual(res.headers, {}, reason);
     }
 
     // Recoverable clock skew -> 401 Unauthorized with X-Leaf-Auth-Reason header so clients retry instead of permanent revocation
@@ -1996,6 +1991,64 @@ describe('transient WSS auth errors map to HTTP 503 instead of 401', () => {
       await client.close();
       await wssServer.close();
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
+
+  it('does not leak X-Leaf-Auth-Reason: credential_revoked on unauthenticated /ws/node handshake rejections', async () => {
+    const kpRevoked = generateNodeEd25519Keypair();
+    const kpForged = generateNodeEd25519Keypair();
+    const combined = createCombinedNodeAuthenticator({
+      resolveCredential: (id) =>
+        id === 'revoked-probe-node'
+          ? { publicKeyPem: kpRevoked.publicKeyPem, status: 'revoked' }
+          : null,
+    });
+    const server = new ControlPlaneWssServer({
+      host: '127.0.0.1',
+      port: 0,
+      authenticate: combined.authenticateUpgrade,
+    });
+    const { url } = await server.listen();
+    const parsed = new URL(url);
+
+    const probeUpgrade = (nodeId: string) =>
+      new Promise<{ status: number; headers: http.IncomingHttpHeaders }>((resolve, reject) => {
+        const sig = signLeafSigRequest({
+          method: 'GET',
+          path: '/ws/node',
+          nodeId,
+          privateKeyPem: kpForged.privateKeyPem,
+        });
+        const req = http.request({
+          hostname: parsed.hostname,
+          port: Number(parsed.port),
+          path: '/ws/node',
+          method: 'GET',
+          headers: {
+            Connection: 'Upgrade',
+            Upgrade: 'websocket',
+            'Sec-WebSocket-Key': crypto.randomBytes(16).toString('base64'),
+            'Sec-WebSocket-Version': '13',
+            Authorization: sig.authorization,
+          },
+        });
+        req.on('response', (res) => {
+          res.resume();
+          resolve({ status: res.statusCode ?? 0, headers: res.headers });
+        });
+        req.on('error', reject);
+        req.end();
+      });
+
+    try {
+      const revokedRes = await probeUpgrade('revoked-probe-node');
+      const unknownRes = await probeUpgrade('nonexistent-probe-node');
+      assert.equal(revokedRes.status, 401);
+      assert.equal(unknownRes.status, 401);
+      assert.equal(revokedRes.headers['x-leaf-auth-reason'], undefined);
+      assert.equal(unknownRes.headers['x-leaf-auth-reason'], undefined);
+    } finally {
+      await server.close();
     }
   });
 });

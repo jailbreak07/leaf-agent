@@ -10,6 +10,7 @@ import {
   handleWebhookError,
   handleKernelError,
   isDevCorsRequest,
+  logGatewayAuthRejection,
   parseGatewayRequestUrl,
   type RouteContext,
   type RouteRequest,
@@ -111,12 +112,16 @@ export async function handleGatewayRequest(
       }
     }
   } finally {
+    const normalizedRoute = unmatchedRoute ? '_unknown' : normalizeGatewayLatencyRoute(pathname);
+    if (res.statusCode === 401 || res.statusCode === 403) {
+      logGatewayAuthRejection(ctx, req, res, method, normalizedRoute);
+    }
     observer.finalize({
       storeKey: ctx.store,
       thresholdMs: resolveSlowThresholdMs(ctx.slowRequestThresholdMs, ctx.env),
       slowLog: ctx.slowLog,
       latencyTracker: ctx.latencyTracker,
-      routeOverride: unmatchedRoute ? '_unknown' : normalizeGatewayLatencyRoute(pathname),
+      routeOverride: normalizedRoute,
     });
   }
 }

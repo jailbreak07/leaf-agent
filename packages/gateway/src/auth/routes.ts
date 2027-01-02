@@ -32,11 +32,18 @@ export function isRootTokenScopedRequest(method: string | undefined, rawUrl: str
   }
   return false;
 }
+const responseErrorCodes = new WeakMap<ServerResponse, string>();
+
+export function getRecordedErrorCode(res: ServerResponse): string | undefined {
+  return responseErrorCodes.get(res);
+}
+
 export function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
   res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(payload)});
   res.end(payload);
 }
 export function sendError(res: ServerResponse, status: number, code: string, error: string, extra?: Record<string, unknown>): void {
+  responseErrorCodes.set(res, code);
   sendJson(res, status, { ok: false, error, code, ...(extra ?? {}) });
 }

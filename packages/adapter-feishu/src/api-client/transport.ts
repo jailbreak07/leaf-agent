@@ -1,9 +1,11 @@
 import { parseRetryAfterMs } from '../api-media.ts';
 import {
   FeishuApiError,
+  SsrfBlockedError,
   createFeishuAbortError,
   createFeishuTimeoutError,
   createRequestAbortScope,
+  feishuGuardedFetch,
   isFeishuRateLimitCode,
   normalizePositiveTimeoutMs,
   raceWithAbort,
@@ -108,8 +110,8 @@ export class FeishuTransport {
       const token = await this.getTenantAccessToken(params.forceRefresh, { signal: scope.signal });
       const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
       if (params.body !== undefined) headers['Content-Type'] = 'application/json; charset=utf-8';
-      const res = await raceWithAbort(
-        this.config.fetchImpl(params.url, {
+      await using guarded = await raceWithAbort(
+        feishuGuardedFetch(this.config, params.url, {
           method: params.method,
           headers,
           ...(params.body !== undefined ? { body: JSON.stringify(params.body) } : {}),
@@ -118,11 +120,15 @@ export class FeishuTransport {
         scope.signal,
         () => scope.createError(),
       );
+      const res = guarded.response;
       const json = await readJsonWithAbort(res, scope.signal, () => scope.createError());
       return { res, json };
     } catch (err) {
       if (scope.timedOut || scope.externalAborted) {
         throw scope.createError();
+      }
+      if (err instanceof SsrfBlockedError) {
+        throw new FeishuApiError('FEISHU_SSRF_BLOCKED', err.message, { retryable: false });
       }
       throw err;
     } finally {
@@ -210,8 +216,8 @@ export class FeishuTransport {
         },
         run: async ({ controller, isTimedOut, getAbortError }) => {
           try {
-            const res = await raceWithAbort(
-              this.config.fetchImpl(`${this.config.apiBase}/auth/v3/tenant_access_token/internal`, {
+            await using guarded = await raceWithAbort(
+              feishuGuardedFetch(this.config, `${this.config.apiBase}/auth/v3/tenant_access_token/internal`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json; charset=utf-8' },
                 body: JSON.stringify({
@@ -223,6 +229,7 @@ export class FeishuTransport {
               controller.signal,
               getAbortError,
             );
+            const res = guarded.response;
             const json = await readJsonWithAbort(res, controller.signal, getAbortError);
             const data = (asRecord(json.value) ?? {}) as {
               code?: number;
@@ -259,6 +266,9 @@ export class FeishuTransport {
           } catch (err) {
             if (isTimedOut() || controller.signal.aborted) {
               throw getAbortError();
+            }
+            if (err instanceof SsrfBlockedError) {
+              throw new FeishuApiError('FEISHU_SSRF_BLOCKED', err.message, { retryable: false });
             }
             throw err;
           }

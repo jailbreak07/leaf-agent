@@ -76,8 +76,8 @@ export function isSecureRequest(req?: AuthRequest, trustProxy?: TrustProxySettin
   if (Array.isArray(xfp) && xfp[0]) return xfp[0].split(',')[0]?.trim().toLowerCase() === 'https';
   return false;
 }
-export function parseCookies(header: string | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
+export function parseCookieValues(header: string | undefined): Map<string, string[]> {
+  const out = new Map<string, string[]>();
   if (!header) return out;
   for (const part of header.split(';')) {
     const eq = part.indexOf('=');
@@ -85,7 +85,19 @@ export function parseCookies(header: string | undefined): Record<string, string>
     const key = part.slice(0, eq).trim();
     const val = part.slice(eq + 1).trim();
     if (!key) continue;
-    try { out[key] = decodeURIComponent(val); } catch { /* Ignore malformed percent-encoding. */ }
+    try {
+      const decoded = decodeURIComponent(val);
+      const list = out.get(key);
+      if (list) list.push(decoded);
+      else out.set(key, [decoded]);
+    } catch { /* Ignore malformed percent-encoding. */ }
+  }
+  return out;
+}
+export function parseCookies(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, values] of parseCookieValues(header)) {
+    if (values.length > 0) out[key] = values[values.length - 1]!;
   }
   return out;
 }

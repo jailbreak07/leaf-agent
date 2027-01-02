@@ -405,11 +405,17 @@ export function readDeliverablePageAsset(
   if (!isWithinRoot(candidate, baseDir)) {
     return { ok: false, status: 403, code: 'forbidden', error: 'Asset path escapes deliverable folder' };
   }
+  if (checkSecretRelativePath(path.relative(parentRes.root, candidate))) {
+    return { ok: false, status: 403, code: 'forbidden', error: 'Deliverable asset path is restricted' };
+  }
 
   const preStat = safeLstatBigInt(candidate);
   try {
     const safe = readFileSafelyForUpload(candidate, { allowRoots: [baseDir], maxBytes: DELIVERABLE_RAW_MAX_BYTES, homeDir: opts.home });
     if (!isWithinRoot(safe.realPath, parentRes.root)) return { ok: false, status: 403, code: 'forbidden', error: 'Asset symlink escapes deliverable folder' };
+    if (checkSecretRelativePath(path.relative(parentRes.root, safe.realPath))) {
+      return { ok: false, status: 403, code: 'forbidden', error: 'Deliverable asset path is restricted' };
+    }
     const { buffer, mime } = maskAsset(safe.buffer, inferAssetMime(safe.realPath), safe.realPath);
     const { sha256, etag } = getOrCacheRawSha256(safe.realPath, buffer, safe.buffer.length, mime, preStat);
     return { ok: true, buffer, mime, sha256, etag };

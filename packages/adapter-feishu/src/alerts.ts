@@ -1,6 +1,7 @@
 import type { FeishuApiClient } from './api-client.ts';
 import {
   createRequestAbortScope,
+  feishuGuardedFetch,
   raceWithAbort,
   readJsonWithAbort,
   resolvePositiveTimeoutMs,
@@ -192,8 +193,8 @@ export class FeishuAlertChannel {
           timeoutMs: resolvePositiveTimeoutMs(undefined, this.config.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS),
         });
         try {
-          const res = await raceWithAbort(
-            this.config.fetchImpl(this.config.alertWebhookUrl, {
+          await using guarded = await raceWithAbort(
+            feishuGuardedFetch(this.config, this.config.alertWebhookUrl, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json; charset=utf-8' },
               body: JSON.stringify({ msg_type: 'interactive', card }),
@@ -202,6 +203,7 @@ export class FeishuAlertChannel {
             scope.signal,
             () => scope.createError(),
           );
+          const res = guarded.response;
           const { parsedOk, value } = await readJsonWithAbort(res, scope.signal, () => scope.createError());
           const data = (
             parsedOk && value && typeof value === 'object' && !Array.isArray(value) ? value : null

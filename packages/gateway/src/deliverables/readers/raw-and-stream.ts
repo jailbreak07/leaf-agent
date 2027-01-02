@@ -11,6 +11,7 @@ import {
 } from '../../../../platform/src/index.ts';
 import {
   checkDeliverablePageAssetPath,
+  checkSecretRelativePath,
   inferAssetMime,
   inferFileFormat,
   isActiveDeliverableMime,
@@ -300,6 +301,9 @@ export function openDeliverablePageAssetStream(askedPath: string, relAsset: stri
   if (!pathCheck.ok) return pathCheck;
   const candidate = path.resolve(baseDir, pathCheck.cleanedRel);
   if (!isWithinRoot(candidate, baseDir)) return { ok: false, status: 403, code: 'forbidden', error: 'Asset path escapes deliverable folder' };
+  if (checkSecretRelativePath(path.relative(parentRes.root, candidate))) {
+    return { ok: false, status: 403, code: 'forbidden', error: 'Deliverable asset path is restricted' };
+  }
   const res = openSafeDeliverableBinaryStream(candidate, [baseDir], relAsset, opts, {
     sizeError: `Deliverable asset exceeds maximum streaming size (${DELIVERABLE_BINARY_STREAM_MAX_BYTES} bytes)`,
     notRegularError: 'Invalid deliverable asset',
@@ -308,6 +312,10 @@ export function openDeliverablePageAssetStream(askedPath: string, relAsset: stri
   if (res.ok && !isWithinRoot(res.realPath, parentRes.root)) {
     try { fs.closeSync(res.fd); } catch { /* ignore */ }
     return { ok: false, status: 403, code: 'forbidden', error: 'Asset symlink escapes deliverable folder' };
+  }
+  if (res.ok && checkSecretRelativePath(path.relative(parentRes.root, res.realPath))) {
+    try { fs.closeSync(res.fd); } catch { /* ignore */ }
+    return { ok: false, status: 403, code: 'forbidden', error: 'Deliverable asset path is restricted' };
   }
   return res;
 }
