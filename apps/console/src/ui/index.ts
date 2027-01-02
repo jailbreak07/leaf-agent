@@ -1,4 +1,4 @@
-export { TurnTraceBlock } from "./feedback/TurnTraceBlock.tsx";
+export { TurnTraceView } from "./feedback/TurnTraceView.tsx";
 export { showToast, ToastHost } from "./feedback/Toast.tsx";
 export { copyText, useCopyFeedback, useElementSelection, useUndoActionQueue } from "./feedback/draft-undo-hooks.ts";
 export { CodeDiffView } from "./markdown/CodeDiffView.tsx";

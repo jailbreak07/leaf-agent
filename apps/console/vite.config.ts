@@ -93,11 +93,10 @@ export default defineConfig({
 		rollupOptions: {
 			output: {
 				experimentalMinChunkSize: 2000,
+				onlyExplicitManualChunks: true,
 				manualChunks(id) {
 					const normalizedId = id.replaceAll("\\", "/");
-					// Let the sync client cache independently of the workbench. Its drafts
-					// share a barrel with the iframe script, which belongs to HTML previews.
-					if (normalizedId.endsWith("/src/data/sync-engine.ts") || normalizedId.endsWith("/platform/src/artifact-draft.ts")) return "sync-engine";
+					if (normalizedId.endsWith("/src/data/sync-engine.ts")) return "sync-engine";
 					if (normalizedId.endsWith("/platform/src/artifact-bridge.ts") || normalizedId.endsWith("/src/core/security/artifact-host-inject.ts")) return "artifact-host-inject";
 					if (normalizedId.endsWith("/src/features/chat/ManagedRuntimeWelcome.tsx") || normalizedId.endsWith("/src/features/chat/ManagedOnboardingTour.tsx")) return "managed-onboarding";
 					// Otherwise Rollup coalesces native contract helpers with chat's IME guard.

@@ -11,7 +11,7 @@ import {
 	type TurnTrace,
 	type TurnTraceStep,
 } from "@/core/state/turn-trace.ts";
-import { TurnTraceBlock } from "@/ui/feedback/TurnTraceBlock.tsx";
+import { TurnTraceView } from "@/ui/feedback/TurnTraceView.tsx";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -30,7 +30,7 @@ describe("TurnTraceBlock settled headers and output filtering", () => {
 				id: "trace", issueId: null, live: true, status: "running", startedAt: T0, updatedAt: Date.now(),
 				steps: steps.map((step, i) => ({ ...step, output: i === 54 ? output : "" })), latestSummary: null, streamedTokens: "",
 			};
-			act(() => root.render(<TurnTraceBlock trace={trace} live open onToggleStep={onToggleStep} />));
+			act(() => root.render(<TurnTraceView trace={trace} live open onToggleStep={onToggleStep} />));
 		};
 		try {
 			render("start", vi.fn());
@@ -56,7 +56,7 @@ describe("TurnTraceBlock settled headers and output filtering", () => {
 			turnDurationMs: 250, latestSummary: null, streamedTokens: "",
 		};
 		try {
-			act(() => root.render(<TurnTraceBlock trace={trace} actorId="agent-lazy" loadSteps={loadSteps} hasAnswer />));
+			act(() => root.render(<TurnTraceView trace={trace} actorId="agent-lazy" loadSteps={loadSteps} hasAnswer />));
 			const block = host.querySelector<HTMLElement>("[data-turn-trace]")!;
 			expect(block.getAttribute("data-turn-trace-steps-count")).toBe("1");
 			expect(block.querySelector("[data-turn-trace-steps]")).toBeNull();
@@ -120,7 +120,7 @@ describe("TurnTraceBlock settled headers and output filtering", () => {
 					id: "turn:dom-interrupted", turnId: "t-dom-int", issueId: null, live: false, status: "interrupted",
 					startedAt: T0, updatedAt: T0 + 2_000, steps, latestSummary: null, streamedTokens: "",
 				};
-				act(() => root.render(<TurnTraceBlock trace={deliveredInterrupted} hasAnswer actorId="agent1" />));
+				act(() => root.render(<TurnTraceView trace={deliveredInterrupted} hasAnswer actorId="agent1" />));
 				expect(el.querySelector("[data-turn-phase]")?.getAttribute("data-turn-phase")).toBe("settled");
 				expect(el.querySelector("[data-turn-trace-summary]")?.textContent).not.toContain("已停止");
 			} finally {
@@ -344,10 +344,10 @@ describe("TurnTraceBlock duration formatting", () => {
 			const el = document.createElement("div"); document.body.appendChild(el); const root = createRoot(el);
 			const liveTrace: TurnTrace = { ...trace, live: true, status: "running",
 				latestSummary: "运行命令 · ls -la && head -n 45" };
-			act(() => root.render(<TurnTraceBlock trace={liveTrace} live actorId="agent1" />));
+			act(() => root.render(<TurnTraceView trace={liveTrace} live actorId="agent1" />));
 			expect([el.querySelector("[data-turn-trace-summary]")?.textContent, el.querySelector(
 				"[data-turn-trace-time]")?.textContent]).toEqual(["正在思考…", "2m 52s"]);
-			act(() => root.render(<TurnTraceBlock trace={{ ...liveTrace, steps: [...steps, { id: "step:156",
+			act(() => root.render(<TurnTraceView trace={{ ...liveTrace, steps: [...steps, { id: "step:156",
 				kind: "tool", toolName: "run_command", text: "run_command: npm test", detail: "npm test",
 					status: "running", ts: T0 + 170_900 }] }} live actorId="agent1" />));
 			expect([el.querySelector("[data-turn-trace-summary]")?.textContent, el.querySelector(
@@ -369,13 +369,13 @@ describe("TurnTraceBlock duration formatting", () => {
 					id: "turn:silent-12m", turnId: "t-silent-12m", issueId: null, live: true, status: "running",
 					startedAt: 0, updatedAt: 0, steps: [], latestSummary: null, streamedTokens: "",
 				};
-				act(() => root.render(<TurnTraceBlock trace={silentTrace} live actorId="agent1" fallbackTs={T0} />));
+				act(() => root.render(<TurnTraceView trace={silentTrace} live actorId="agent1" fallbackTs={T0} />));
 				expect(el.querySelector("[data-turn-trace-time]")?.textContent).toBe("12m 00s");
 				expect(el.querySelector("[data-turn-trace-summary]")?.textContent).toBe("长时间无新输出，正在等待模型或工具响应…");
 
 				// Negative: quiet < 10m (4m ago) anchors to 4m 00s and does NOT show the 10m silence copy
 				const recentStart = now - 4 * 60_000;
-				act(() => root.render(<TurnTraceBlock trace={{ ...silentTrace, id: "turn:recent-4m", turnId: "t-recent-4m" }} live actorId="agent1" fallbackTs={recentStart} />));
+				act(() => root.render(<TurnTraceView trace={{ ...silentTrace, id: "turn:recent-4m", turnId: "t-recent-4m" }} live actorId="agent1" fallbackTs={recentStart} />));
 				expect(el.querySelector("[data-turn-trace-time]")?.textContent).toBe("4m 00s");
 				expect(el.querySelector("[data-turn-trace-summary]")?.textContent).not.toBe("长时间无新输出，正在等待模型或工具响应…");
 			} finally {

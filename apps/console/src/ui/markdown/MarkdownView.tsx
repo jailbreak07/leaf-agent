@@ -15,13 +15,24 @@ import { createContext, createElement, isValidElement, memo, useContext, useEffe
 import { createPortal } from "react-dom";
 import { Dialog } from "../primitives/Dialog.tsx";
 import ReactMarkdown, { type Components } from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { gfm } from "micromark-extension-gfm";
 import { remarkBlockCache } from "./remark-block-cache.ts";
 import { MarkdownImageLightbox, parseUploadedFileKind, resolveMarkdownDownloadName, UploadedFileLink } from "./AttachmentPreview.tsx";
 import { VirtualRowContext } from "./VirtualList.tsx";
 import { FootnoteRef, IssueRefLink, type IssueTitleResolver, type RefPreviewLoader } from "./FootnoteRef.tsx";
 import { useCopyFeedback } from "../feedback/draft-undo-hooks.ts";
 import { useMinuteNow } from "../view-memory.ts";
+// ReactMarkdown consumes mdast directly. Register only GFM parsing.
+function remarkGfm(this: { data(): object }) {
+	const data: {
+		micromarkExtensions?: ReturnType<typeof gfm>[];
+		fromMarkdownExtensions?: ReturnType<typeof gfmFromMarkdown>[];
+	} = this.data();
+	(data.micromarkExtensions ??= []).push(gfm());
+	(data.fromMarkdownExtensions ??= []).push(gfmFromMarkdown());
+}
+
 interface MarkdownViewProps {
 	source: string; issueId?: string | null; streaming?: boolean; className?: string; onRefClick?: (refTarget: string) => void;
 	loadRecordPreview?: RefPreviewLoader; resolveIssueTitle?: IssueTitleResolver;

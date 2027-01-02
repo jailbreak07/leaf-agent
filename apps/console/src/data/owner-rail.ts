@@ -4,7 +4,7 @@ import type { ConnectionStatus, OwnerRailProjection, WireIssueSummary, WireOwner
 import { scrubRootName } from "../core/state/actor-label.ts";
 import { isClosedIssueState, normalizeInboxSeq } from "../core/state/issue-classify.ts";
 import { asRecord, createListeners, errorMessage, isAbortError, pickNullableString, pickNumber, pickString, raceWithAbort } from "../core/state/utils.ts";
-import { readResponseBody, resolveApiUrl, throwHttpError } from "./api.ts";
+import { apiFetch, readResponseBody, resolveApiUrl, throwHttpError } from "./api.ts";
 import { syncStore, type SyncStore } from "./sync-store.ts";
 export const OWNER_RAIL_PATH = "/api/issues/owner-rail";
 export const OWNER_RAIL_TIMEOUT_MS = 15_000;
@@ -46,11 +46,11 @@ function normalizeOwnerRailProjection(raw: unknown): OwnerRailProjection | null 
 	const norm = (arr: unknown[], s: "pending" | "recent") => arr.map((it) => normalizeItem(it, s)).filter((x): x is WireOwnerRailItem => x !== null);
 	const pending = norm(rec.pending, "pending"), recent = norm(rec.recent, "recent"), computed = computeCounts(pending, recent), rc = asRecord(rec.counts);
 	const counts = rc ? (Object.fromEntries(COUNT_KEYS.map((k) => [k, Math.trunc(pickNumber(rc[k]) ?? computed[k])])) as unknown as WireOwnerRailCounts) : computed;
-	return { pending, recent, counts };
+	return { pending, recent, counts, ...(rec.hasMoreRecent === true ? { hasMoreRecent: true } : {}) };
 }
 const sameItem = (a: WireOwnerRailItem, b: WireOwnerRailItem): boolean => ITEM_KEYS.every((k) => a[k] === b[k]) && a.openRequests.length === b.openRequests.length && a.openRequests.every((r, i) => r.inboxSeq === b.openRequests[i]?.inboxSeq && r.summary === b.openRequests[i]?.summary);
 const sameProjection = (a: OwnerRailProjection | null, b: OwnerRailProjection | null): boolean =>
-	a === b || Boolean(a && b && a.pending.length === b.pending.length && a.recent.length === b.recent.length && COUNT_KEYS.every((k) => a.counts[k] === b.counts[k]) && a.pending.every((it, i) => sameItem(it, b.pending[i]!)) && a.recent.every((it, i) => sameItem(it, b.recent[i]!)));
+	a === b || Boolean(a && b && a.hasMoreRecent === b.hasMoreRecent && a.pending.length === b.pending.length && a.recent.length === b.recent.length && COUNT_KEYS.every((k) => a.counts[k] === b.counts[k]) && a.pending.every((it, i) => sameItem(it, b.pending[i]!)) && a.recent.every((it, i) => sameItem(it, b.recent[i]!)));
 const cmpPending = (a: WireOwnerRailItem, b: WireOwnerRailItem) => a.priority - b.priority || (a.attentionKind === "needs_reply" ? 0 : 1) - (b.attentionKind === "needs_reply" ? 0 : 1) || b.lastActivityAt - a.lastActivityAt || b.num - a.num;
 const cmpRecent = (a: WireOwnerRailItem, b: WireOwnerRailItem) => b.lastActivityAt - a.lastActivityAt || b.num - a.num;
 function replaceRailItem(rail: OwnerRailProjection, issueId: string, fn: (item: WireOwnerRailItem) => WireOwnerRailItem | null): OwnerRailProjection {
@@ -61,9 +61,13 @@ function replaceRailItem(rail: OwnerRailProjection, issueId: string, fn: (item: 
 	if (next === cur) return rail;
 	const pending = [...rail.pending], recent = [...rail.recent];
 	if (pIdx !== -1) pending.splice(pIdx, 1); else recent.splice(rIdx, 1);
-	if (!next) return { pending, recent, counts: computeCounts(pending, recent) };
-	if (next.section === "pending") { pending.push(next); pending.sort(cmpPending); } else { recent.push(next); recent.sort(cmpRecent); }
-	return { pending, recent, counts: computeCounts(pending, recent) };
+	if (next?.section === "pending") { pending.push(next); pending.sort(cmpPending); }
+	else if (next) { recent.push(next); recent.sort(cmpRecent); }
+	// Server totals also include unloaded rows. Apply just the visible delta.
+	const before = computeCounts(rail.pending, rail.recent), after = computeCounts(pending, recent);
+	const counts = { ...rail.counts };
+	for (const key of COUNT_KEYS) counts[key] = Math.max(0, counts[key] + after[key] - before[key]);
+	return { ...rail, pending, recent, counts };
 }
 export const removeRailIssue = (rail: OwnerRailProjection, id: string) => replaceRailItem(rail, id, () => null);
 export function applyOwnerRailReadOptimistic(rail: OwnerRailProjection, issueId: string, opts: { lastReadSeq?: number; lastReadAt?: number; clearManualUnread?: boolean }): OwnerRailProjection {
@@ -187,6 +191,27 @@ export function refreshOwnerRailIfActive(store: SyncStore = syncStore, opts: { f
 	if ((rt && rt.mounts > 0) || store.getOwnerRail() !== null) void refreshOwnerRail(store, opts);
 	else store.invalidateOwnerRail();
 }
+
+/** Pending is a growing prefix. Recent supports offset paging. Never apply
+ * an old page after a sync invalidation, optimistic write or workspace switch. */
+export async function loadMoreOwnerRail(store: SyncStore = syncStore, opts: { fetchImpl?: typeof fetch; section?: "pending" | "recent" } = {}): Promise<OwnerRailProjection | null> {
+	const current = store.getOwnerRail(), pending = opts.section === "pending";
+	if (!current || (pending ? current.pending.length >= current.counts.pending : !current.hasMoreRecent)) return current;
+	const generation = store.getOwnerRailMutationGen(), dirty = store.getOwnerRailDirtySeq();
+	const query = pending ? `limitPending=${current.pending.length + 40}&limitRecent=0`
+		: `limitPending=0&limitRecent=40&offsetRecent=${current.recent.length}`;
+	const page = normalizeOwnerRailProjection(await apiFetch(`${OWNER_RAIL_PATH}?${query}`, {
+		fetchImpl: opts.fetchImpl ?? getRuntime(store).pref, timeoutMs: OWNER_RAIL_TIMEOUT_MS,
+	}));
+	if (generation !== store.getOwnerRailMutationGen() || dirty !== store.getOwnerRailDirtySeq()) return store.getOwnerRail();
+	if (!page) throw new Error("工单列表数据不完整，请重试");
+	const seen = new Set(current.recent.map(item => item.id));
+	const merged = pending
+		? { ...current, pending: page.pending, counts: page.counts }
+		: { ...current, recent: [...current.recent, ...page.recent.filter(item => !seen.has(item.id))], counts: page.counts, hasMoreRecent: page.hasMoreRecent };
+	if (!sameProjection(current, merged)) store.setOwnerRail(merged, store.getOwnerRailSyncedSeq());
+	return merged;
+}
 /** Always send an explicit snapshot, even when the rail hasn't loaded yet. */
 export const snapshotRequestSeqs = (item: WireOwnerRailItem | undefined, visible?: ReadonlySet<number>): number[] =>
 	item?.openRequests.filter(r => !visible || visible.has(r.inboxSeq)).map(r => r.inboxSeq) ?? [];
@@ -220,7 +245,17 @@ export function useOwnerRail(store: SyncStore = syncStore, opts: { fetchImpl?: t
 		const rt = getRuntime(store);
 		rt.mounts += 1;
 		if (fetchImpl) rt.pref = fetchImpl;
-		if (store.isOwnerRailStale() && (!rt.status.error || rt.gen !== store.getHydrateGen())) void refreshOwnerRail(store, { fetchImpl });
+		// SyncEngine starts one owner-rail request alongside the cold bootstrap and
+		// hands its result to this runtime after hydration. Do not start a second
+		// request while that cold transport is still connecting.
+		// App's default SyncEngine effect starts in the same React commit. Yield
+		// only that default cold fetch until the effect has marked the store
+		// connecting. Embedded and test stores retain immediate behavior.
+		const startInitial = () => {
+			if (store.isOwnerRailStale() && store.getConnectionStatus() !== "connecting" && store.getConnectionStatus() !== "resetting" && (!rt.status.error || rt.gen !== store.getHydrateGen())) void refreshOwnerRail(store, { fetchImpl });
+		};
+		let initialTimer: ReturnType<typeof setTimeout> | null = store === syncStore && !fetchImpl ? setTimeout(() => { initialTimer = null; startInitial(); }, 0) : null;
+		if (initialTimer === null) startInitial();
 		const unsubDirty = store.subscribeOwnerRailDirty(() => {
 			const now = Date.now(), open = store.getConnectionStatus() === "open" && store.getOwnerRail() !== null;
 			if (rt.timer === null) rt.t0 = now;
@@ -244,6 +279,7 @@ export function useOwnerRail(store: SyncStore = syncStore, opts: { fetchImpl?: t
 			rt.detach = () => { unsubConn(); doc?.removeEventListener("visibilitychange", onVis); rt.detach = null; };
 		}
 		return () => {
+			if (initialTimer !== null) { clearTimeout(initialTimer); initialTimer = null; }
 			unsubDirty();
 			rt.mounts = Math.max(0, rt.mounts - 1);
 			if (rt.mounts === 0) { clearTimer(rt); rt.detach?.(); if (rt.pref === fetchImpl) rt.pref = undefined; }

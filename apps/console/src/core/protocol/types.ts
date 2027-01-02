@@ -54,7 +54,7 @@ export interface WireOwnerRailItem {
 	latestClose: WireOwnerRailCloseSummary | null; result: string | null;
 }
 export interface WireOwnerRailCounts { pending: number; pendingNeedsReply: number; pendingUnread: number; recent: number; unread: number; totalExposed: number; }
-export interface OwnerRailProjection { pending: readonly WireOwnerRailItem[]; recent: readonly WireOwnerRailItem[]; counts: WireOwnerRailCounts; }
+export interface OwnerRailProjection { pending: readonly WireOwnerRailItem[]; recent: readonly WireOwnerRailItem[]; counts: WireOwnerRailCounts; hasMoreRecent?: boolean; }
 export interface WireIssueDetail extends WireIssueSummary {
 	body: string; result?: string; latestCloseAt?: number | null; unsyncedReplyArtifacts?: WireUnsyncedReplyArtifact[];
 	replies?: WireMessage[]; history?: WireIssueHistoryItem[]; etag?: string;

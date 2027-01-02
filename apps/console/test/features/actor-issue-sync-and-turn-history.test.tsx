@@ -6,7 +6,7 @@ import { ColdCache } from "@/data/cold-cache.ts";
 import { mergeActorUpsert, SyncStore } from "@/data/sync-store.ts";
 import { IssueDetailPane } from "@/features/issue/IssueDetailPane.tsx";
 import { ChatPane } from "@/features/chat/ChatPane.tsx";
-import { TurnTraceBlock } from "@/ui/feedback/TurnTraceBlock.tsx";
+import { TurnTraceView } from "@/ui/feedback/TurnTraceView.tsx";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -217,7 +217,7 @@ describe("3: TurnTraceBlock rendering", () => {
 
 	it("background history turns stay collapsed with a clean inline-flex heading and no noisy preview", () => {
 		act(() => {
-			root.render(<TurnTraceBlock trace={trace} actorId="agent1" />);
+			root.render(<TurnTraceView trace={trace} actorId="agent1" />);
 		});
 		const block = container.querySelector('[data-turn-trace="history"]')!;
 		expect(block.getAttribute("data-turn-trace-expanded")).toBe("false");
@@ -235,7 +235,7 @@ describe("3: TurnTraceBlock rendering", () => {
 			"reveals unified detail/output with whole-line truncation and zero nested scrollbars",
 		() => {
 		act(() => {
-			root.render(<TurnTraceBlock trace={trace} actorId="agent1" open onToggle={() => {}} />);
+			root.render(<TurnTraceView trace={trace} actorId="agent1" open onToggle={() => {}} />);
 		});
 		const rootEl = container.querySelector('[data-turn-trace="history"]')!;
 		expect(rootEl.hasAttribute("data-touch-compact")).toBe(true);
@@ -293,7 +293,7 @@ describe("3: TurnTraceBlock rendering", () => {
 
 	it("TurnTraceBlock renders expanded multi-step output with zero nested scrollbars or pixel max-h clipping", () => {
 		act(() => {
-			root.render(<TurnTraceBlock trace={trace} actorId="agent1" />);
+			root.render(<TurnTraceView trace={trace} actorId="agent1" />);
 		});
 		const toggle = container.querySelector<HTMLButtonElement>("[data-turn-trace-toggle]")!;
 		act(() => {
@@ -531,7 +531,7 @@ describe("Review fixes: detail-less ToolStepBody keeps step.text", () => {
 			],
 		};
 		act(() => {
-			root.render(<TurnTraceBlock trace={trace} actorId="agent1" open onToggle={() => {}} />);
+			root.render(<TurnTraceView trace={trace} actorId="agent1" open onToggle={() => {}} />);
 		});
 		const names = Array.from(container.querySelectorAll("[data-turn-trace-tool-name]")).map((el) => el.textContent);
 		const targets = Array.from(container.querySelectorAll("[data-turn-trace-tool-target]")).map((el) => el.textContent);

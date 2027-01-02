@@ -26,7 +26,7 @@ import { TopBar } from "@/features/workbench/TopBar.tsx";
 import { WorkbenchShell, type WorkbenchPaneContext } from "@/features/workbench/WorkbenchShell.tsx";
 import { ImageCropDialog } from "@/ui/feedback/ImageCropDialog.tsx";
 import { dismissToast, showToast, showUndoToast, ToastHost } from "@/ui/feedback/Toast.tsx";
-import { TurnTraceBlock } from "@/ui/feedback/TurnTraceBlock.tsx";
+import { TurnTraceView } from "@/ui/feedback/TurnTraceView.tsx";
 import { MobileIssueTabs } from "@/ui/primitives/Badge.tsx";
 import { act, createRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -706,13 +706,13 @@ describe("Console keyboard accessibility, focus traps, Super Input autocomplete/
 			streamedTokens: "",
 			steps: [{ id: "s1", kind: "tool", text: "bash", toolName: "bash", status: "running", ts: 1_000 }],
 		};
-		dom.render(<TurnTraceBlock trace={runningTrace} live />);
+		dom.render(<TurnTraceView trace={runningTrace} live />);
 		const liveSpan = dom.container.querySelector<HTMLElement>(".sr-only")!;
 		expect(liveSpan).not.toBeNull();
 		expect(liveSpan.getAttribute("role")).toBe("status");
 		expect(liveSpan.textContent).toBe("");
 
-		dom.render(<TurnTraceBlock trace={{ ...runningTrace, live: false, status: "failed", steps: [{ ...runningTrace.steps[0]!, status: "error", exitCode: 1 }] }} />);
+		dom.render(<TurnTraceView trace={{ ...runningTrace, live: false, status: "failed", steps: [{ ...runningTrace.steps[0]!, status: "error", exitCode: 1 }] }} />);
 		expect(dom.container.querySelector(".sr-only")?.getAttribute("role")).toBe("alert");
 		expect(dom.container.querySelector(".sr-only")?.textContent).not.toBe("");
 	});

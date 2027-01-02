@@ -23,6 +23,10 @@ export function preloadRoutePanes(location: AppLocation): void {
 	if (location.tab === "artifacts") void loadArtifactsLibraryPageModule().catch(() => undefined);
 	else if (location.tab === "conversations" || (location.tab === "chat" && location.actorId)) void loadBranchConversationModule().catch(() => undefined);
 	else if (chat) {
+		// The main timeline is needed for every non-empty chat, including the
+		// default route without an issue id. Start it with the pane and the data
+		// bootstrap so Suspense cannot introduce a post-bootstrap retry delay.
+		void loadTimeline().catch(() => undefined);
 		void loadChatPaneModule().catch(() => undefined);
 		if (location.tab === "overview" && location.issueId) preloadIssue();
 	}

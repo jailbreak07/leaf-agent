@@ -28,7 +28,7 @@ import { buildTimeline } from "@/features/chat/timeline.ts";
 import { IssueDetailPane } from "@/features/issue/IssueDetailPane.tsx";
 import { SettingsPage } from "@/features/settings/SettingsPage.tsx";
 import { InboxRail, WorkbenchShell } from "@/features/workbench/index.ts";
-import { TurnTraceBlock } from "@/ui/feedback/TurnTraceBlock.tsx";
+import { TurnTraceView } from "@/ui/feedback/TurnTraceView.tsx";
 import { CollaborationTrigger, summarizeCollaborationPresence } from "@/ui/primitives/index.ts";
 import { viewMemory } from "@/ui/view-memory.ts";
 import { setTextareaValue } from "../helpers/dom.ts";
@@ -349,7 +349,7 @@ describe("Console v4 — §11 Verification Invariants", () => {
 			.toBe("> Agent\n> 第一行\n> 第二行\n\n补充说明");
 
 		// TurnTraceBlock auto-expands failed traceA on mount and preserves manual collapse/re-expand across clicks
-		act(() => root.render(<TurnTraceBlock trace={traceA} rowKey="turn:turn-a" />));
+		act(() => root.render(<TurnTraceView trace={traceA} rowKey="turn:turn-a" />));
 		expect(container.querySelector("[data-turn-trace-expanded='true']")).not.toBeNull();
 		expect(container.querySelector("[data-turn-trace-group-label]")?.textContent).toBe("读取 2 个文件");
 		act(() => container.querySelector<HTMLButtonElement>("[data-turn-trace-toggle]")!.click());
@@ -605,7 +605,7 @@ describe("Console v4 — §11 Verification Invariants", () => {
 			id: "t-fail0", turnId: "t-fail0", issueId: null, live: false, status: "failed",
 			startedAt: NOW, updatedAt: NOW + 500, steps: [], latestSummary: null, streamedTokens: "",
 		};
-		act(() => root.render(<TurnTraceBlock trace={emptyFailedTrace} rowKey="turn:t-fail0" />));
+		act(() => root.render(<TurnTraceView trace={emptyFailedTrace} rowKey="turn:t-fail0" />));
 		expect(container.querySelector("[data-turn-trace-summary]")?.textContent).toBe("执行失败");
 
 		// P1-5: Traces missing turnId never cross-merge; attachHistoricalTurnTraces excludes mismatched msg turnId

@@ -20,7 +20,7 @@ import { MessageActionButtons } from "@/features/chat/MessageRow.tsx";
 import { IssueRepliesSection } from "@/features/issue/IssueRepliesSection.tsx";
 import { KanbanBoard } from "@/features/monitor/KanbanBoard.tsx";
 import { QuickDispatchModal } from "@/features/settings/QuickDispatchModal.tsx";
-import { TurnTraceBlock } from "@/ui/feedback/TurnTraceBlock.tsx";
+import { TurnTraceView } from "@/ui/feedback/TurnTraceView.tsx";
 import { parseUploadedFileKind } from "@/ui/markdown/AttachmentPreview.tsx";
 import { MarkdownView } from "@/ui/markdown/MarkdownView.tsx";
 import { act, createRef, useState } from "react";
@@ -342,7 +342,7 @@ describe("Super Input & Video Deliverables UX enhancements (#1–#6)", () => {
 					},
 				],
 			};
-			dom.render(<><div data-issue-detail-pane={trace.issueId}><TurnTraceBlock trace={trace} /></div>
+			dom.render(<><div data-issue-detail-pane={trace.issueId}><TurnTraceView trace={trace} /></div>
 				<div data-chat-composer-bar=""><textarea /></div></>);
 			const quoteBtn = dom.container.querySelector<HTMLButtonElement>("[data-turn-trace-quote]");
 			expect(quoteBtn).not.toBeNull();

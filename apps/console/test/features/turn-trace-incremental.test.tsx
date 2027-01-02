@@ -9,7 +9,7 @@ import { SyncStore } from "@/data/sync-store.ts";
 import { MessageRow } from "@/features/chat/MessageRow.tsx";
 import { LiveLaneStore } from "@/data/live-lane.ts";
 import { IssueRepliesSection } from "@/features/issue/IssueRepliesSection.tsx";
-import { TurnTraceBlock } from "@/ui/feedback/TurnTraceBlock.tsx";
+import { TurnTraceView } from "@/ui/feedback/TurnTraceView.tsx";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -27,7 +27,7 @@ it("only reduces appended events after 120 steps and shares unchanged presentati
 	reads = 0;
 	vi.useFakeTimers();
 	const build = vi.spyOn(presentation, "buildTurnPresentation");
-	const view = render(<TurnTraceBlock live trace={initial} />);
+	const view = render(<TurnTraceView live trace={initial} />);
 	const calls = build.mock.calls.length;
 	for (let i = 121; i <= 150; i++) {
 		events.push(event("token", i, "x"));
@@ -35,7 +35,7 @@ it("only reduces appended events after 120 steps and shares unchanged presentati
 		expect(next.stepsRevision).toBe(initial.stepsRevision);
 		expect(next.steps).toBe(initial.steps);
 		expect(next.streamedTokens.length).toBe(i - 120);
-		view.rerender(<TurnTraceBlock live trace={next} />);
+		view.rerender(<TurnTraceView live trace={next} />);
 	}
 	act(() => { vi.advanceTimersByTime(3000); });
 	expect(build.mock.calls.length).toBe(calls);
@@ -88,7 +88,7 @@ it("keeps head, latest stdout and final diagnostics in a bounded buffer and prev
 	expect(output.startsWith("start")).toBe(true);
 	expect(output.split("… 已省略中间刷屏输出，保留末尾关键日志 …")).toHaveLength(2);
 	expect(output.endsWith("exit failure")).toBe(true);
-	const view = render(<TurnTraceBlock live trace={turn} />);
+	const view = render(<TurnTraceView live trace={turn} />);
 	// Running turns stay calmly folded on a single line even when an intermediate tool step fails.
 	expect(view.container.querySelector("[data-turn-trace-output]")).toBeNull();
 	act(() => { view.container.querySelector<HTMLButtonElement>("[data-turn-trace-toggle]")!.click(); });

@@ -14,7 +14,7 @@ import { useElementSelection } from "@/ui/feedback/draft-undo-hooks.ts";
 import { useTraceExpansion } from "@/ui/feedback/use-trace-expansion.ts";
 import { ReceiptBadge } from "@/ui/feedback/ReceiptBadge.tsx";
 import { IssueEmbedCard } from "@/ui/markdown/FootnoteRef.tsx";
-import { MarkdownView, TurnTraceBlock, useLocalToday } from "@/ui/index.ts";
+import { MarkdownView, TurnTraceView, useLocalToday } from "@/ui/index.ts";
 
 const ReplyIssueCard = ({ issueId, alias, store, onRefClick }: { issueId: string; alias?: string; store: SyncStore; onRefClick?: (refTarget: string) => void }) =>
   <IssueEmbedCard {...useIssueCardMeta(issueId, alias, store)} onRefClick={onRefClick} />;
@@ -58,7 +58,7 @@ function IssueReplyItem({ expansion, today, timeLabel, reply, replyKey, replySeq
         {renderReplyActions?.(reply, name, selectedText ? { text: selectedText, clear: clearSelection } : undefined)}
       </div>
       <div ref={bodyRef} onMouseUp={syncSelection} onKeyUp={syncSelection} className="space-y-1">
-        {replyTrace && (replyTrace.steps.length > 0 || replyTrace.stepSummary) && <TurnTraceBlock {...traceProps(expansion, replyKey)} trace={replyTrace} actorId={liveActorId} hasAnswer={hasReplyText} loadSteps={turnStepsLoader(replyTrace, store.dbEpoch)} />}
+        {replyTrace && (replyTrace.steps.length > 0 || replyTrace.stepSummary) && <TurnTraceView {...traceProps(expansion, replyKey)} trace={replyTrace} actorId={liveActorId} hasAnswer={hasReplyText} loadSteps={turnStepsLoader(replyTrace, store.dbEpoch)} />}
         {hasReplyText && <IssueMarkdown source={reply.text} store={store} {...mdProps} />}
       </div>
     </div>
@@ -132,10 +132,10 @@ export function IssueRepliesSection({
         <section aria-label="思考与工具记录" data-issue-turn-traces="" className={replies.length > 0 ? "space-y-2" : "space-y-2 border-t border-rule pt-4"}>
           {attachedTraces.standaloneTraces.map((trace, idx) => {
             const traceKey = claimUniqueKey(usedTraceKeys, resolveTurnRowKey(trace.turnId, trace.id), usedTraceKeys.has(trace.id) ? `${trace.id}:${idx}` : trace.id);
-            return <TurnTraceBlock key={traceKey} {...traceProps(expansion, traceKey)} trace={trace} actorId={liveActorId} loadSteps={turnStepsLoader(trace, store.dbEpoch)} />;
+            return <TurnTraceView key={traceKey} {...traceProps(expansion, traceKey)} trace={trace} actorId={liveActorId} loadSteps={turnStepsLoader(trace, store.dbEpoch)} />;
           })}
           {liveTurn && <article data-live-stream-tail="" className="space-y-1.5">
-            <TurnTraceBlock {...traceProps(expansion, resolveTurnRowKey(liveTurn.turnId, liveTurn.id))} live trace={liveTurn} actorId={liveActorId} fallbackTs={liveActorId ? store.getActorsMap?.().get(liveActorId)?.activeTurnStartedAt ?? 0 : 0} />
+            <TurnTraceView {...traceProps(expansion, resolveTurnRowKey(liveTurn.turnId, liveTurn.id))} live trace={liveTurn} actorId={liveActorId} fallbackTs={liveActorId ? store.getActorsMap?.().get(liveActorId)?.activeTurnStartedAt ?? 0 : 0} />
           </article>}
         </section>}
     </>
