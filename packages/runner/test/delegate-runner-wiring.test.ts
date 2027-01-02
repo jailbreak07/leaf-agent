@@ -861,7 +861,7 @@ if (reqConvId) {
   }
 }
 
-const newId = prompt.includes("follow-up") ? "conv-turn2-fresh-9999" : "64578384-2e55-4c38-b147-24ada4ec3659";
+const newId = prompt.includes("follow-up check on module X") ? "conv-turn2-fresh-9999" : "64578384-2e55-4c38-b147-24ada4ec3659";
 fs.mkdirSync(convDir, { recursive: true });
 fs.writeFileSync(path.join(convDir, newId + ".json"), JSON.stringify({ id: newId }));
 console.log(JSON.stringify({ event: "init", conversation_id: newId, init: { model: "Gemini 4 Carbon (Low)" } }));
@@ -870,7 +870,7 @@ console.log(JSON.stringify({
   result: {
     conversation_id: newId,
     status: "SUCCESS",
-    response: prompt.includes("follow-up") ? "Turn 2 recovered cleanly" : "Turn 1 finished work on module X",
+    response: prompt.includes("follow-up check on module X") ? "Turn 2 recovered cleanly" : "Turn 1 finished work on module X",
     duration_seconds: 0.5,
     num_turns: 1,
     usage: { input_tokens: 1200, output_tokens: 80, thinking_tokens: 0, cache_read_tokens: 4500, total_tokens: 1280 },

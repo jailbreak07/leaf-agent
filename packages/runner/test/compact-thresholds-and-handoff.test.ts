@@ -76,9 +76,12 @@ describe('Compact thresholds, 6-section handoff schema & factual anchor recall',
     assert.equal(evaluateContextPressure(160_000, 400_000, t400).level, 'hint_80');
     const urgent = evaluateContextPressure(180_000, 400_000, t400);
     assert.equal(urgent.level, 'hint_90');
-    assert.ok(urgent.hintText?.includes('<sys kind="compact_hint" level="90%" used="180k" cap="200k"'));
-    assert.ok(urgent.hintText?.includes('Finish your current atomic step without starting new work and run `ctx compact` now with full evidence fidelity'));
+    assert.ok(urgent.hintText?.includes('<sys kind="compact_hint" urgency="urgent"'));
+    assert.ok(urgent.hintText?.includes('Finish your current atomic delivery step without starting new work, then run `ctx compact` now'));
     assert.equal(urgent.hintText?.includes('STOP new work'), false);
+    assert.doesNotMatch(urgent.hintText ?? '', /\b\d+%|\b\d+k\/|\bused=|\bcap=|\blevel=/);
+    assert.equal(evaluateContextPressure(180_000, 400_000, t400, { isFirstTurn: true }).level, 'none');
+    assert.equal(evaluateContextPressure(200_000, 400_000, t400, { isFirstTurn: true }).level, 'auto_100');
     assert.equal(evaluateContextPressure(200_000, 400_000, t400).level, 'auto_100');
     assert.equal(evaluateContextPressure(200_000, 400_000, t400).hintText, undefined);
 

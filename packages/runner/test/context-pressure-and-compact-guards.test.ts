@@ -182,7 +182,8 @@ describe('Delegate mid-turn ctx compact disconnect fix & runner-loop maxLoopStep
       const r3 = await postAndRun(3, 'Step 3 task');
       assert.equal(r3.status, 'completed');
       assert.equal(seenReqs[2]!.externalSessionId, 'del-sim-old-1');
-      assert.ok(seenReqs[2]!.prompt.includes('<sys kind="compact_hint" level="90%" used="55k" cap="60k"'), 'delegate at 90% compactAtTokens must receive 90% compact_hint');
+      assert.ok(seenReqs[2]!.prompt.includes('<sys kind="compact_hint" urgency="urgent"'), 'delegate at urgent threshold must receive qualitative compact_hint');
+      assert.doesNotMatch(seenReqs[2]!.prompt, /<sys kind="compact_hint"[^>]*(?:level=|used=|cap=)/);
       assert.equal(seenReqs[2]!.prompt.includes('<harness-context-threshold>'), false);
       assert.equal(r3.externalSessionId, undefined, 'compacted delegate turn must NOT return invalidated old externalSessionId');
       assert.equal(r3.usage?.inputTokens, 80_000, 'Wave 1-A1 delta inputTokens must subtract 65k watermark from 145k');
@@ -774,9 +775,10 @@ describe('Delegate mid-turn ctx compact disconnect fix & runner-loop maxLoopStep
       assert.equal(r2.externalSessionId, 'del-recovered-sess');
       assert.equal(seenReqs.length, 3);
 
-      // Attempt 1 (resuming 60k session with 65k cap -> 92% -> 90% compact_hint)
+      // Attempt 1 (resuming 60k session with 65k cap -> urgent qualitative compact_hint)
       assert.equal(seenReqs[1]!.externalSessionId, 'del-expiring-sess');
-      assert.ok(seenReqs[1]!.prompt.includes('<sys kind="compact_hint" level="90%"'));
+      assert.ok(seenReqs[1]!.prompt.includes('<sys kind="compact_hint" urgency="urgent"'));
+      assert.doesNotMatch(seenReqs[1]!.prompt, /<sys kind="compact_hint"[^>]*(?:level=|used=|cap=)/);
 
       // Attempt 2 (fresh session-not-found recovery) MUST have <compact-handoff> + <session-continuity-recovery> and NO <sys kind="compact_hint">
       assert.equal(seenReqs[2]!.externalSessionId, null);
@@ -1007,9 +1009,10 @@ describe('80%/90% soft context-pressure never aborts unresumable turns or trigge
       assert.ok(allCalls[1].argv.includes('--resume'));
       assert.ok(allCalls[1].argv.includes('sid-65-1'));
       assert.ok(
-        allCalls[1].content.includes('<sys kind="compact_hint" level="65%" used="70k" cap="100k"'),
-        'natural between-turn 65% compact_hint must remain intact on Turn 2',
+        allCalls[1].content.includes('<sys kind="compact_hint" ts='),
+        'natural between-turn soft compact_hint must remain intact on Turn 2',
       );
+      assert.doesNotMatch(allCalls[1].content, /<sys kind="compact_hint"[^>]*(?:level=|used=|cap=|urgency=)/);
     } finally {
       clearEmittedCompactHints(`${dbPath}::agent1`);
       await kClient.close();
@@ -1311,7 +1314,8 @@ describe('Live CLI compact hints', () => {
         });
         await turn('one');
         assert.equal(steers.length, 1);
-        assert.match(steers[0], /level="65%"/);
+        assert.match(steers[0], /<sys kind="compact_hint" ts="/);
+        assert.doesNotMatch(steers[0], /level=|used=|cap=|urgency=/);
         const first = () => k.store.messages.get('msg:one:delegate1')?.meta;
         assert.equal(assertRecord(first()?.pendingCompactHint).level, 'hint_65');
         // Even an evicted worker can reload the committed reservation before
@@ -1333,7 +1337,7 @@ describe('Live CLI compact hints', () => {
         clearEmittedCompactHints(scopeKey);
         await turn('three');
         assert.equal(steers.length, 1);
-        assert.deepEqual(prompts.map(p => p.match(/<sys kind="compact_hint" level="65%"/g)?.length ?? 0),
+        assert.deepEqual(prompts.map(p => p.match(/<sys kind="compact_hint" ts="/g)?.length ?? 0),
           [0, outcome === 'accepted' ? 0 : 1, 0]);
       } finally {
         clearEmittedCompactHints(scopeKey);
@@ -1361,8 +1365,8 @@ describe('Live CLI compact hints', () => {
     usage(119_000);
     usage(80_000);
     assert.equal(messages.length, 1);
-    assert.match(messages[0], /level="90%" used="120k"/);
-    assert.doesNotMatch(messages[0], /100%|hard_limit/);
+    assert.match(messages[0], /<sys kind="compact_hint" urgency="urgent" ts="/);
+    assert.doesNotMatch(messages[0], /100%|hard_limit|level=|used=|cap=/);
     assert.equal(compactHintMetadata(scopeKey, compactBoundary).compactHintLevel, undefined);
     guard.resetHintCycle();
     pending.resolve({ ok: true });
@@ -1374,7 +1378,8 @@ describe('Live CLI compact hints', () => {
     usage(2_000, 'm3');
     usage(66_000, 'm4');
     assert.equal(messages.length, 2);
-    assert.match(messages[1], /level="65%"/);
+    assert.match(messages[1], /<sys kind="compact_hint" ts="/);
+    assert.doesNotMatch(messages[1], /level=|used=|cap=|urgency=/);
     ended = true;
     usage(92_000);
     guard.dispose();
@@ -1463,7 +1468,14 @@ readline.createInterface({input:process.stdin}).on('line', line => {
         assert.equal(result.status, 'completed', JSON.stringify([result.reason, result.finalReplyText, records]));
         assert.equal(records.filter(r => r.start).length, 1);
         const steers = records.slice(1);
-        assert.deepEqual(steers.map(r => /level="(\d+)%"/.exec(r.text)?.[1]), ['65','80','90','65','80','90']);
+        assert.deepEqual(
+          steers.map((r) => {
+            const m = /<sys kind="compact_hint"(?: urgency="(high|urgent)")? ts="/.exec(r.text);
+            return m ? (m[1] ?? 'soft') : null;
+          }),
+          ['soft', 'high', 'urgent', 'soft', 'high', 'urgent'],
+        );
+        assert.ok(steers.every((r) => !/(?:level=|used=|cap=|\b\d+%|\b\d+k\/)/.test(r.text)));
         assert.ok(steers.every(r => r.expected === 'turn-a'));
         assert.equal(new Set(steers.map(r => r.inputId)).size, 6);
         const row = k.store.messages.listByActor(actorId).find(m => m.kind === (delegated ? 'delegate' : 'assistant'));

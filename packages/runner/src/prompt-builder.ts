@@ -1,7 +1,7 @@
 // Deterministic FrozenSessionHead-safe system prompt assembly for leaf-runner actors.
-// Reuses ReadOnlyLocalStore (no second DatabaseSync handle) and renders Carbon v11
-// markdown prompt templates (`packages/runner/prompts/{root,worker}-system-prompt.md`
-// + `shared-workspace-guide.md`) with runtime identity/scope, <memory>, and <skills>
+// Reuses ReadOnlyLocalStore (no second DatabaseSync handle) and renders v6
+// markdown prompt templates (`packages/runner/prompts/{root,worker}-system-prompt.md`)
+// with runtime identity/scope, <memory>, and <skills>
 // without wall-clock or per-turn volatile hints.
 
 import fs from 'node:fs';
@@ -173,11 +173,6 @@ export const BUILTIN_FALLBACK_SKILLS: readonly DiscoveredSkill[] = [
     description:
       "Create new skills, modify and improve existing skills, and measure skill performance. Use when users want to create a skill from scratch, edit, or optimize an existing skill, run evals to test a skill, benchmark skill performance with variance analysis, or optimize a skill's description for better triggering accuracy.",
     location: path.join(DEFAULT_BUNDLED_SKILLS_DIR, 'skill-creator', 'SKILL.md'),
-  },
-  {
-    name: 'trace-xray',
-    description: '按证据复盘 Leaf Agent 的 Context 与执行轨迹，并写入可核验的诊断标注。',
-    location: path.join(DEFAULT_BUNDLED_SKILLS_DIR, 'trace-xray', 'SKILL.md'),
   },
 ];
 
@@ -636,14 +631,11 @@ function renderSystemPrompt(
   const template = readPromptTemplate(
     isCoordinator ? 'root-system-prompt.md' : 'worker-system-prompt.md',
   );
-  const sharedWorkspaceGuide = readPromptTemplate('shared-workspace-guide.md');
 
-  return template
-    .replace('{{sharedWorkspaceGuide}}', () => sharedWorkspaceGuide)
-    .replace(
-      /\{\{runtimeIdentityAndScope\}\}\r?\n\{\{memoryBlock\}\}\r?\n\{\{skillsBlock\}\}/,
-      () => tailBlocks,
-    );
+  return template.replace(
+    /\{\{runtimeIdentityAndScope\}\}\r?\n\{\{memoryBlock\}\}\r?\n\{\{skillsBlock\}\}/,
+    () => tailBlocks,
+  );
 }
 
 const modelPolicyStoreCache = new Map<string, PolicyStore>();

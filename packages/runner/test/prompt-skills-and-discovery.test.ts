@@ -118,13 +118,11 @@ describe('Bundled skills, Discovery skill contract & fresh owner discovery windo
     const workerGuide = fs.readFileSync(path.join(DEFAULT_BUNDLED_SKILLS_DIR, 'discovery', 'worker-guide.md'), 'utf8');
 
     assert.match(root, /ctx delegate .*\[--return-read soon\|now\|next\]/);
-    assert.match(root, /`ctx delegate` defaults to `--return-read soon`/);
-    assert.match(root, /`--return-read now`.*`--read now`.*foreground/);
-    for (const text of [worker, workerGuide]) {
-      assert.match(text, /Omitting `--read` inherits .* `return_read`, default `soon`/);
-      assert.match(text, /`--read now`.*immediate wakeup.*hard blocker/);
-      assert.doesNotMatch(text, /`--read now` \(or omit\)|`now` if unspecified/);
-    }
+    assert.match(root, /Defaults to `--return-read soon` adaptive batching/);
+    assert.match(worker, /\[--read now\|soon\|next\]/);
+    assert.match(workerGuide, /Omitting `--read` inherits .* `return_read`, default `soon`/);
+    assert.match(workerGuide, /`--read now`.*immediate wakeup.*hard blocker/);
+    assert.doesNotMatch(workerGuide, /`--read now` \(or omit\)|`now` if unspecified/);
   });
 
   it('packages and discovers skills/discovery/SKILL.md on-demand for root only with zero worker bloat', () => {
@@ -134,7 +132,7 @@ describe('Bundled skills, Discovery skill contract & fresh owner discovery windo
     assert.ok(Array.isArray(pkgJson.files) && pkgJson.files.includes('skills/'));
 
     const discovered = discoverSkills({ env: {}, workDir: null, bundledSkillsDir: DEFAULT_BUNDLED_SKILLS_DIR });
-    assert.deepEqual(discovered.map((s) => s.name), ['compact', 'discovery', 'issue', 'settings', 'skill-creator', 'trace-xray']);
+    assert.deepEqual(discovered.map((s) => s.name), ['compact', 'discovery', 'issue', 'settings', 'skill-creator']);
 
     const diskDiscovery = discovered.find((s) => s.name === 'discovery')!;
     const fallbackDiscovery = BUILTIN_FALLBACK_SKILLS.find((s) => s.name === 'discovery')!;
@@ -151,7 +149,6 @@ describe('Bundled skills, Discovery skill contract & fresh owner discovery windo
 
     assert.ok(rootPrompt.includes('<name>discovery</name>'));
     assert.ok(rootPrompt.includes(`<description>${escapedDesc}</description>`));
-    assert.ok(rootPrompt.includes('On Owner direction, fan out parallel Discovery passes'));
     assert.equal(rootPrompt.includes(autoDiscoveryHint), false);
     assert.equal(rootPrompt.includes('## 1. Vary Entry Lenses'), false);
     assert.equal(rootPrompt.includes('## 2. Dispatch & Triage'), false);
@@ -580,7 +577,7 @@ describe('decoupled skill disk read roots, workspace skill visibility & LEAF_SKI
     const all = discoverSkills(opts);
     assert.deepEqual(
       all.map((s) => s.name),
-      ['compact', 'discovery', 'domain-lint', 'host-ops', 'issue', 'settings', 'skill-creator', 'trace-xray'],
+      ['compact', 'discovery', 'domain-lint', 'host-ops', 'issue', 'settings', 'skill-creator'],
     );
     assert.equal(all.find((s) => s.name === 'issue')?.description, 'Overridden issue skill');
     assert.equal(
@@ -589,7 +586,7 @@ describe('decoupled skill disk read roots, workspace skill visibility & LEAF_SKI
     );
 
     const rootVis = visibleSkills('root', opts).map((s) => s.name);
-    assert.deepEqual(rootVis, ['compact', 'discovery', 'domain-lint', 'host-ops', 'issue', 'settings', 'skill-creator', 'trace-xray']);
+    assert.deepEqual(rootVis, ['compact', 'discovery', 'domain-lint', 'host-ops', 'issue', 'settings', 'skill-creator']);
 
     const workerVis = visibleSkills('worker', opts).map((s) => s.name);
     assert.deepEqual(workerVis, ['compact', 'domain-lint', 'issue']);
@@ -640,7 +637,7 @@ describe('skills resolution priority & BUILTIN_FALLBACK_SKILLS', () => {
         workDir: null,
       });
       const names = bundled.map((s) => s.name);
-      assert.deepEqual(names, ['compact', 'discovery', 'issue', 'settings', 'skill-creator', 'trace-xray'], `expected only bundled skills ["compact","discovery","issue","settings","skill-creator","trace-xray"] in ${JSON.stringify(names)}`);
+      assert.deepEqual(names, ['compact', 'discovery', 'issue', 'settings', 'skill-creator'], `expected only bundled skills ["compact","discovery","issue","settings","skill-creator"] in ${JSON.stringify(names)}`);
       const compactSkill = bundled.find((s) => s.name === 'compact')!;
       assert.equal(compactSkill.location, path.join(DEFAULT_BUNDLED_SKILLS_DIR, 'compact', 'SKILL.md'));
 
@@ -651,7 +648,7 @@ describe('skills resolution priority & BUILTIN_FALLBACK_SKILLS', () => {
       });
       assert.deepEqual(
         discoveredWithLeaf.map((s) => s.name),
-        ['compact', 'discovery', 'issue', 'settings', 'skill-creator', 'trace-xray'],
+        ['compact', 'discovery', 'issue', 'settings', 'skill-creator'],
       );
       assert.equal(discoveredWithLeaf.find((s) => s.name === 'compact')?.description, 'LEAF_SKILLS_DIR COMPACT');
       assert.equal(
@@ -667,7 +664,7 @@ describe('skills resolution priority & BUILTIN_FALLBACK_SKILLS', () => {
       });
       assert.deepEqual(
         discoveredWithExplicit.map((s) => s.name),
-        ['compact', 'discovery', 'issue', 'settings', 'skill-creator', 'trace-xray'],
+        ['compact', 'discovery', 'issue', 'settings', 'skill-creator'],
       );
       assert.equal(discoveredWithExplicit.find((s) => s.name === 'compact')?.description, 'EXPLICIT_OPT COMPACT');
 
@@ -681,7 +678,7 @@ describe('skills resolution priority & BUILTIN_FALLBACK_SKILLS', () => {
 
   it('includes all bundled skills in BUILTIN_FALLBACK_SKILLS, emitting all for coordinators and WORKER_ALLOWED_SKILLS for workers', () => {
     clearSkillDiscoveryCache();
-    const required = ['compact', 'discovery', 'issue', 'settings', 'skill-creator', 'trace-xray'];
+    const required = ['compact', 'discovery', 'issue', 'settings', 'skill-creator'];
     const fallbackNames = BUILTIN_FALLBACK_SKILLS.map((s) => s.name).sort();
     assert.deepEqual(fallbackNames, required, 'BUILTIN_FALLBACK_SKILLS must contain all bundled skills');
     for (const s of BUILTIN_FALLBACK_SKILLS) {
@@ -714,8 +711,8 @@ describe('skills resolution priority & BUILTIN_FALLBACK_SKILLS', () => {
     assert.equal(workerPrompt.includes('<name>skill-creator</name>'), false);
     assert.equal(workerPrompt.includes('<name>trace-xray</name>'), false);
     assert.equal(workerPrompt.includes('<name>artifacts</name>'), false, 'worker system prompt must not expose deleted standalone artifacts skill');
-    assert.ok(workerPrompt.includes('`bg-*`/`bg_*`/`task-*`'), 'shared workspace guide must match actual ctx show prefixes');
-    assert.equal(workerPrompt.includes('`cmd-*`'), false, 'shared workspace guide must not advertise nonexistent cmd-* prefix');
+    assert.ok(workerPrompt.includes('ctx show <Ixxxx> --comments 50'), 'worker prompt must include ctx show guidance');
+    assert.equal(workerPrompt.includes('`cmd-*`'), false, 'worker prompt must not advertise nonexistent cmd-* prefix');
   });
 
   it('excludes trace-xray and git-worktree-merge from workers even when workDir points at the repository or workspace skills', (t) => {
@@ -730,7 +727,7 @@ describe('skills resolution priority & BUILTIN_FALLBACK_SKILLS', () => {
     const repoWorkerSkills = visibleSkills('worker', { workDir: repoRoot, env: {} }).map((s) => s.name);
     assert.deepEqual(repoWorkerSkills, ['compact', 'issue']);
     const repoRootSkills = visibleSkills('root', { workDir: repoRoot, env: {} }).map((s) => s.name);
-    assert.ok(repoRootSkills.includes('trace-xray'));
+    assert.equal(repoRootSkills.includes('trace-xray'), false, 'trace-xray moved to skills/.optional/trace-xray');
 
     writeSkill(path.join(tmp, '.leaf', 'skills'), 'trace-xray', 'Workspace trace-xray override');
     writeSkill(path.join(tmp, '.leaf', 'skills'), 'git-worktree-merge', 'Workspace merge override');
@@ -738,5 +735,7 @@ describe('skills resolution priority & BUILTIN_FALLBACK_SKILLS', () => {
     clearSkillDiscoveryCache();
     const wsWorkerSkills = visibleSkills('worker', { workDir: tmp, env: {} }).map((s) => s.name);
     assert.deepEqual(wsWorkerSkills, ['compact', 'custom-worker-skill', 'issue']);
+    const wsRootSkills = visibleSkills('root', { workDir: tmp, env: {} }).map((s) => s.name);
+    assert.ok(wsRootSkills.includes('trace-xray'), 'opted-in workspace trace-xray remains root-visible');
   });
 });

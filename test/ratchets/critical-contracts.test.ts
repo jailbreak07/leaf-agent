@@ -32,7 +32,6 @@ const REQUIRED_PROTECTED_FILES = [
   'skills/discovery/worker-guide.md',
   'packages/runner/prompts/root-system-prompt.md',
   'packages/runner/prompts/worker-system-prompt.md',
-  'packages/runner/prompts/shared-workspace-guide.md',
   'packages/runner/src/prompt-builder.ts',
   'packages/runner/src/compact-handoff.ts',
   'packages/runner/src/world-snapshot.ts',
@@ -150,11 +149,11 @@ describe('Ratchet: Critical Contracts Manifest & Semantic Invariants', () => {
   it('locks semantic invariants of skills/compact/SKILL.md', () => {
     const doc = readRepoFile('skills/compact/SKILL.md');
 
-    // 1. Calm multi-step 65%/80%/90% identical-fidelity cadence (ctx note -> --keep -> ctx compact; zero panic noise)
-    assert.match(doc, /\b65%/, 'skills/compact/SKILL.md must require calm compaction starting at the 65% notice');
-    assert.match(doc, /\b80%/, 'skills/compact/SKILL.md must cover 80% notice behavior');
-    assert.match(doc, /90%/, 'skills/compact/SKILL.md must warn against waiting until 90% and preserve identical 65%/80%/90% fidelity');
-    assert.match(doc, /cap=/, 'skills/compact/SKILL.md must trust cap= from compact_hint rather than hardcoding 200K');
+    // 1. Calm number-free compaction cadence + multi-issue warm worker tiered compaction (zero panic/percentage anxiety)
+    assert.match(doc, /<sys kind="compact_hint">/, 'skills/compact/SKILL.md must reference <sys kind="compact_hint">');
+    assert.doesNotMatch(doc, /\b(?:65|80|90)%|cap=/, 'skills/compact/SKILL.md must not expose percentage thresholds or cap= numbers');
+    assert.match(doc, /`done` \/ closed issues[\s\S]{0,200}Why-Not/i, 'skills/compact/SKILL.md must document tiered compaction for done issues');
+    assert.match(doc, /`doing` \/ open issues[\s\S]{0,200}--keep/i, 'skills/compact/SKILL.md must preserve full live state and --keep for doing issues');
     assert.doesNotMatch(doc, /handoff quality degrades|STOP new work/i, 'skills/compact/SKILL.md must not use quality-degrading or panic wording');
     assert.match(
       doc,
@@ -602,99 +601,40 @@ describe('Ratchet: Critical Contracts Manifest & Semantic Invariants', () => {
   it('locks system prompt template placeholders and core invariants', () => {
     const rootTpl = readRepoFile('packages/runner/prompts/root-system-prompt.md');
     const workerTpl = readRepoFile('packages/runner/prompts/worker-system-prompt.md');
-    const sharedTpl = readRepoFile('packages/runner/prompts/shared-workspace-guide.md');
     const compactSkill = readRepoFile('skills/compact/SKILL.md');
 
     for (const [name, tpl] of [
       ['root-system-prompt.md', rootTpl],
       ['worker-system-prompt.md', workerTpl],
     ] as const) {
-      for (const ph of ['{{sharedWorkspaceGuide}}', '{{runtimeIdentityAndScope}}', '{{memoryBlock}}', '{{skillsBlock}}']) {
+      for (const ph of ['{{runtimeIdentityAndScope}}', '{{memoryBlock}}', '{{skillsBlock}}']) {
         assert.ok(tpl.includes(ph), `${name} must include template placeholder ${ph}`);
       }
+      assert.equal(tpl.includes('{{sharedWorkspaceGuide}}'), false, `${name} must not concatenate retired shared-workspace-guide`);
       assert.equal(/\bmaster\b/i.test(tpl), false, `${name} must use root (not master)`);
+      assert.doesNotMatch(tpl, /ctx="used\/cap"|ctx%|\b(?:65|80|90)%/, `${name} must not expose ctx token counts or percentages`);
+      assert.match(tpl, /<recovery-notice reason="turn_retry" \/>/, `${name} must scope recovery-notice checks to reason="turn_retry"`);
     }
-    assert.match(
-      rootTpl,
-      /complex or far-reaching design, architecture, or policy questions[\s\S]{0,160}async `worker`s/,
-      'root-system-prompt.md must require delegating complex or far-reaching design/architecture/policy questions to async workers',
-    );
-    assert.match(
-      rootTpl,
-      /Never improvise solutions, dismiss alternatives, or pitch snap trade-off options yourself[\s\S]{0,160}deep-thinking `worker`\(s\)/,
-      'root-system-prompt.md must forbid improvising snap solutions/options inline and require deep-thinking worker dispatch',
-    );
-    assert.match(
-      rootTpl,
-      /challenges a design or complex trade-off[\s\S]{0,120}never invent a replacement plan inline[\s\S]{0,120}dispatch async `worker`\(s\)/,
-      'root-system-prompt.md must guard against inventing replacement plans inline when Owner challenges a design or complex trade-off',
-    );
-    assert.doesNotMatch(
-      rootTpl,
-      /or `--needs-reply` on `issue create\|set`/i,
-      'root-system-prompt.md must not teach --needs-reply on issue create|set',
-    );
-    assert.match(
-      rootTpl,
-      /24,000[\s\S]{0,120}\[ctx show <inbox-id>\]/,
-      'root-system-prompt.md must document >24KB batch worker receipt folding',
-    );
-    assert.match(rootTpl, /git merge <branch>.*test combined edits.*ctx issue close/);
-    assert.match(rootTpl, /Brief the goal[\s\S]{0,500}!\[\[<id>\]\][\s\S]{0,160}lossy handwritten relay/);
-    assert.match(sharedTpl, /!\[\[<id>\]\][\s\S]{0,300}32K-token embed budget/);
-    assert.match(sharedTpl, /!\[\[inbox:<actor>:<seq>\]\][\s\S]{0,120}!\[\[inbox:<seq>\]\]/);
+    assert.match(rootTpl, /Concise `What`, never preset `How`/);
+    assert.match(rootTpl, /do not read repo files or excavate history in your own window/i);
+    assert.match(rootTpl, /<fyi delivered_to="user">/);
+    assert.match(rootTpl, /ctx issue say <Ixxxx> --to user --needs-reply --file -/);
+    assert.doesNotMatch(rootTpl, /or `--needs-reply` on `issue create\|set`/i);
+    assert.match(rootTpl, /--assign/);
+    assert.match(rootTpl, /ctx issue merge/);
+    assert.match(rootTpl, /git merge <branch>[\s\S]{0,120}ctx issue close <Ixxxx>/);
+    assert.match(rootTpl, /!\[\[inbox:<actor>:<seq>\]\][\s\S]{0,160}paraphrase lossily/);
+    assert.match(rootTpl, /ctx eval/);
     assert.match(compactSkill, /!\[\[<id>\]\][\s\S]{0,220}!\[\[<id>#Lstart-Lend\]\][\s\S]{0,220}32K-token budget/);
-    assert.match(workerTpl, /Never run `ctx delegate\|actor` or merge into the parent checkout/);
-    assert.match(rootTpl, /--read interrupt/);
-    assert.match(rootTpl, /--read soon/);
-    assert.match(rootTpl, /--read next/);
-    assert.match(workerTpl, /Named files are leads, not ceilings/);
+
+    assert.match(workerTpl, /<active_peers>/);
+    assert.match(workerTpl, /responder="self"/);
+    assert.match(workerTpl, /ctx issue say <id> --to user --file -/);
+    assert.match(workerTpl, /ctx post --to parent \[--ref <Ixxxx>\] \[--read now\|soon\|next\] \[--end\] --file -/);
     assert.match(workerTpl, /Deliverables dir/);
-    assert.match(workerTpl, /PERMISSION_DENIED/);
-    assert.match(workerTpl, /never address `user` or sibling workers/i);
-    assert.match(workerTpl, /ctx post --to parent[\s\S]{0,120}--end/);
+    assert.match(workerTpl, /never touch or merge into the parent checkout/i);
+    assert.match(workerTpl, /--file - <<'EOF'/);
     assert.doesNotMatch(workerTpl, /silent empty exit/i);
-    assert.match(sharedTpl, /<world>/);
-    assert.match(sharedTpl, /<world-delta>/);
-    assert.match(sharedTpl, /<memory>/);
-    assert.match(sharedTpl, /<sys kind ts>/);
-    assert.match(sharedTpl, /issue\.revisit/);
-    assert.doesNotMatch(
-      sharedTpl,
-      /no standalone `---` inside `ctx compact`/i,
-      'shared-workspace-guide.md must not contradict multi-note --- compact handoff support',
-    );
-    assert.ok(
-      sharedTpl.includes('`ctx inbox --history` (audits deliveries)'),
-      'shared-workspace-guide.md must document ctx inbox --history (audits deliveries)',
-    );
-    assert.equal(
-      sharedTpl.includes('--take'),
-      false,
-      'shared-workspace-guide.md must not advertise ctx inbox --take',
-    );
-    assert.match(sharedTpl, /PowerShell/);
-    assert.match(sharedTpl, /--file - <<'EOF'/);
-    assert.match(
-      sharedTpl,
-      /CLI\/Pi API use `ctx post`; if a `post` tool is exposed, `when`\/`issue_say`\/`replyTo` are native \(`--idempotency-key` via shell\)/,
-      'shared-workspace-guide.md must document CLI/Pi API shell ctx post and conditional native post tool capabilities',
-    );
-    assert.doesNotMatch(
-      sharedTpl,
-      /API runtimes provide the `post` tool|use `ctx post --when` via shell for timers/i,
-      'shared-workspace-guide.md must not claim unconditional API post tool availability or shell-only timers',
-    );
-    for (const [name, tpl] of [
-      ['root-system-prompt.md', rootTpl],
-      ['worker-system-prompt.md', workerTpl],
-    ] as const) {
-      assert.match(tpl, /adaptive batch: 2-16 msgs\/2-25m, 8\/15m prior; early wave-end/i, `${name} must describe adaptive soon batching`);
-      assert.doesNotMatch(tpl, /8 messages or (?:within )?30m|keeps 30m batching/i, `${name} must not hardcode 30m soon batching`);
-      assert.doesNotMatch(tpl, /prefer\s+`?\.html`?\s+by default|preferring\s+`?\.html`?/i, `${name} must not default deliverables to .html`);
-      assert.match(tpl, /UI\/web\/visual prototypes or heavy interactive data views/, `${name} must gate .html strictly on UI/web/visual prototypes or heavy interactive data views`);
-    }
-    assert.match(rootTpl, /Default to plain prose[\s\S]{0,120}zero attachment/i, 'root-system-prompt.md must default to plain prose with zero attachment');
-    assert.match(workerTpl, /Default to plain-language text reports with zero deliverable file/i, 'worker-system-prompt.md must default to plain-language text reports with zero deliverable file');
+    assert.doesNotMatch(workerTpl, /prefer\s+`?\.html`?\s+by default|preferring\s+`?\.html`?/i);
   });
 });

@@ -11,12 +11,13 @@
     },
     {
       "path": "skills/compact/SKILL.md",
-      "why": "Core compaction behavioral contract governing calm multi-step 65%/80%/90% identical-fidelity cadence, 6-tag <world> boundary, cutoff-backward truth & anti-rebound guardrails, verbatim --keep relay, and anti-omission checks.",
+      "why": "Core compaction behavioral contract governing calm number-free compaction, multi-issue warm worker tiered compaction, 6-tag <world> boundary, cutoff-backward truth & anti-rebound guardrails, verbatim --keep relay, and anti-omission checks.",
       "requiredInvariants": [
-        "Calm multi-step compaction starting at 65% (trusting cap= in compact_hint) with identical fidelity across 65%, 80%, and 90% — zero panic/quality-degrading prose and no internal scheduling details",
+        "Calm multi-step compaction on long-history compact_hint or milestones with identical fidelity — zero token/percentage anxiety prose and no internal scheduling details",
+        "Multi-issue warm worker tiered compaction: done issues distilled to 1-2 lines of durable module facts + Why-Not dead ends; doing issues preserve full live state and verbatim --keep quotes",
         "6-item Pre-Commit Anti-Omission Self-Check (Owner Decisions & Redlines, Cutoff Truth & Owed Corrections, Exact Anchors, In-Flight Concurrency, Ruled-Out Dead Ends, Verification Delta)",
         "Complete 6-tag <world> boundary (<issue>, <open_owner_requests>, <workers>, <waits>, <scheduled_messages> without re-scheduling, <background_commands>) plus unresolved-failure verbatim protection and zero static <leaf-system-context>/non-conflicting <memory> duplication",
-        "Core first-principles fidelity & Bad-vs-Good examples: cutoff-backward raw-evidence reconciliation, session-wide Owner correction & SUPERSEDED — DO NOT FOLLOW retention, inline Why-Not/tool-surfaced operational rules, role-true obligation & owed-correction ordering, and <=25%–30% (<35%) single-home deduplication",
+        "Core first-principles fidelity & Bad-vs-Good examples: cutoff-backward raw-evidence reconciliation, session-wide Owner correction & SUPERSEDED — DO NOT FOLLOW retention, inline Why-Not/tool-surfaced operational rules, and role-true obligation & owed-correction ordering",
         "Verbatim preservation & multi-round --keep relay of key <ch:owner id> messages without nesting prior kind=compact or pinned <memory> notes, plus ordered multi-note (---) sibling support",
         "Worker no --pin/--system-pin boundary vs Root system-pin rules"
       ]
@@ -60,30 +61,23 @@
     },
     {
       "path": "packages/runner/prompts/root-system-prompt.md",
-      "why": "Root coordinator system prompt governing deep-thinking worker delegation, autonomy/redlines, Owner delivery channels, worker orchestration, --read urgency, and memory/discovery.",
+      "why": "Root coordinator v6 system prompt governing warm-worker clustering, concise What delegation, autonomy/redlines, single-channel Owner delivery, and merge verification.",
       "requiredInvariants": [
-        "Delegate complex or far-reaching design, architecture, and policy questions to async deep-thinking workers — never improvise snap solutions, dismiss alternatives, or invent replacement plans inline when challenged",
+        "Concise What without presetting How; dispatch repo/history work to workers rather than reading repos in root window",
         "Proactively advance authorized reversible work; pause only unapproved high-risk redlines while continuing independent work",
-        "Single-channel Owner delivery (main chat vs issue FYI vs explicit ctx issue say --to user --needs-reply, never create/set/post), >6KB / >24KB worker receipt inspection, and explicit --read now|soon|next|interrupt semantics",
-        "Review the worker diff, merge with native Git and test combined edits before issue closure",
-        "Deterministic template placeholders ({{sharedWorkspaceGuide}}, {{runtimeIdentityAndScope}}, {{memoryBlock}}, {{skillsBlock}})"
+        "Single-channel Owner delivery (zero-fluff dispatch, main chat vs issue FYI vs explicit ctx issue say --to user --needs-reply, never re-sending <fyi delivered_to=\"user\"> copies)",
+        "Warm worker M:N clustering and two dispatch actions (--assign ownership vs consult/fan-out) plus git merge <branch> verification before issue closure",
+        "Deterministic template placeholders ({{runtimeIdentityAndScope}}, {{memoryBlock}}, {{skillsBlock}}) with zero shared-workspace-guide concatenation"
       ]
     },
     {
       "path": "packages/runner/prompts/worker-system-prompt.md",
-      "why": "Worker system prompt governing deep context exploration, write-scope/Deliverables dir boundaries, real-path verification, and crisp reporting.",
+      "why": "Worker v6 system prompt governing deep workspace context lookup, <active_peers> collision guard, responder-aware delivery, and tiered compact discipline.",
       "requiredInvariants": [
-        "Proactive context gathering (named files are leads, not ceilings) while honoring explicit source limits",
-        "Strict worker boundaries (never run ctx delegate|actor or merge into the parent checkout, never --pin, never --read interrupt, never address user/siblings)",
-        "Explicit Deliverables dir persistence vs repo/worktree separation and ctx post --to parent vs ctx issue say distinction"
-      ]
-    },
-    {
-      "path": "packages/runner/prompts/shared-workspace-guide.md",
-      "why": "Shared workspace protocol and context guide interpolated into both root and worker system prompts.",
-      "requiredInvariants": [
-        "Accurate ctx inspect/issue/search/activity commands, <world> & <world-delta> vs <memory> vs <sys> (including issue.revisit) semantics, and channel trust boundaries",
-        "Both POSIX bash (--file - <<'EOF') and Windows PowerShell 5.1 (--file \"body.txt\" + delete) plus API post tool guidance"
+        "Proactive context gathering while honoring explicit source limits and challenging flawed premises with evidence",
+        "Authorized write scope, <active_peers> same-repo collision guard, real-path verification, and high-risk redline escalation",
+        "Explicit responder=\"self\" direct in-issue delivery vs consulted --to parent reporting, Deliverables dir discipline, and tiered ctx compact guidance",
+        "Deterministic template placeholders ({{runtimeIdentityAndScope}}, {{memoryBlock}}, {{skillsBlock}})"
       ]
     },
     {
@@ -92,7 +86,7 @@
       "requiredInvariants": [
         "Zero wall-clock or locale-volatile calls in frozen system prompt assembly (prefix-cache byte-identity)",
         "Strict root vs worker template & skill filtering boundaries (workers restricted to WORKER_ALLOWED_SKILLS)",
-        "Authoritative template interpolation of shared-workspace-guide, runtime identity/scope, <memory>, and <skills>"
+        "Authoritative template interpolation of runtime identity/scope, <memory>, and <skills>"
       ]
     },
     {

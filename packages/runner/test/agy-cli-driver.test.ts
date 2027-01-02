@@ -239,9 +239,9 @@ describe('Native agy CLI driver & runtime mode selection', () => {
       assert.equal(resolveActorRuntimeMode(projectActor, { settingsPath, env: {} }), 'api');
       assert.equal(resolveActorRuntimeMode(rootActor, { settingsPath, env: {} }), 'api');
 
-      // Enable projectRuntime only
+      // Legacy projectRuntime is ignored; rootRuntime applies only to root
       fs.writeFileSync(settingsPath, JSON.stringify({ projectRuntime: 'agy-cli', rootRuntime: 'api' }));
-      assert.equal(resolveActorRuntimeMode(projectActor, { settingsPath, env: {} }), 'agy-cli');
+      assert.equal(resolveActorRuntimeMode(projectActor, { settingsPath, env: {} }), 'api');
       assert.equal(resolveActorRuntimeMode(rootActor, { settingsPath, env: {} }), 'api');
       assert.equal(resolveActorRuntimeMode(workerActor, { settingsPath, env: {} }), 'api');
 
@@ -263,7 +263,7 @@ describe('Native agy CLI driver & runtime mode selection', () => {
 
       // settings.json role defaults and LEAF_TEST_FORCE_DRIVER override
       fs.writeFileSync(settingsPath, JSON.stringify({ projectRuntime: 'agy-cli' }));
-      assert.equal(resolveActorRuntimeMode(projectActor, { settingsPath, env: {} }), 'agy-cli');
+      assert.equal(resolveActorRuntimeMode(projectActor, { settingsPath, env: {} }), 'api');
       assert.equal(resolveActorRuntimeMode(rootActor, { settingsPath, env: {} }), 'api');
       fs.writeFileSync(settingsPath, JSON.stringify({ rootRuntime: 'agy-cli' }));
       assert.equal(resolveActorRuntimeMode(rootActor, { settingsPath, env: {} }), 'agy-cli');
@@ -842,11 +842,7 @@ describe('Native agy CLI driver & runtime mode selection', () => {
       // Prompt 1 must NOT tell agy-cli actor to use the non-existent `post` tool
       const p1 = seenPrompts[0] ?? '';
       assert.ok(p1.includes('`ctx post --to'), 'agy-cli prompt should specify ctx post');
-      // The shared guide documents CLI/Pi API shell ctx post and conditional native post tool capabilities.
-      const postToolGuidance =
-        'CLI/Pi API use `ctx post`; if a `post` tool is exposed, `when`/`issue_say`/`replyTo` are native (`--idempotency-key` via shell).';
-      assert.ok(p1.includes(postToolGuidance));
-      assert.ok(!p1.replace(postToolGuidance, '').includes('`post` tool'), 'only the conditional post tool guidance may mention the post tool');
+      assert.ok(!p1.includes('`post` tool'), 'agy-cli prompt must not tell actor to use non-existent post tool');
       assert.ok(
         liveReceived.some((e) => e.kind === 'tool_start' && e.toolName === 'run_command' && e.text === 'ls -la /tmp'),
         'tool_start live event must carry CommandLine summary',
@@ -1173,8 +1169,9 @@ describe('Native agy CLI driver & runtime mode selection', () => {
       const r3 = await postAndRun(3, 'msg 3');
       assert.equal(r3.status, 'completed');
       assert.ok(seenCalls[2]!.args.includes('--resume'));
-      assert.ok(seenCalls[2]!.prompt.includes('<sys kind="compact_hint" level="90%" used="55k" cap="60k"'));
-      assert.ok(seenCalls[2]!.prompt.includes('Finish your current atomic step without starting new work and run `ctx compact` now with full evidence fidelity'));
+      assert.ok(seenCalls[2]!.prompt.includes('<sys kind="compact_hint" urgency="urgent"'));
+      assert.ok(seenCalls[2]!.prompt.includes('Finish your current atomic delivery step without starting new work, then run `ctx compact` now'));
+      assert.doesNotMatch(seenCalls[2]!.prompt, /<sys kind="compact_hint"[^>]*(?:level=|used=|cap=)/);
       assert.equal(seenCalls[2]!.prompt.includes('<harness-context-threshold>'), false);
       assert.equal(r3.finalReplyText, 'compacted mid-turn');
       assert.equal(r3.externalSessionId, undefined, 'compacted turn must not return invalidated old externalSessionId');
@@ -1588,8 +1585,8 @@ describe('Native agy CLI driver & runtime mode selection', () => {
       // A driver without steer gets its highest missed notice on the next natural resume.
       const r3 = await runTurn(3, 'turn 3');
       assert.equal(r3.status, 'completed');
-      assert.ok(seenPrompts[2]!.includes('<sys kind="compact_hint" level="90%" used="308k" cap="300k"'));
-      assert.doesNotMatch(seenPrompts[2]!, /hard_limit|level="100%"/);
+      assert.ok(seenPrompts[2]!.includes('<sys kind="compact_hint" urgency="urgent"'));
+      assert.doesNotMatch(seenPrompts[2]!, /hard_limit|level=|used=|cap=/);
     } finally {
       await kClient.close();
       await server.close();

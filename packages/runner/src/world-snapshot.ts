@@ -8,6 +8,7 @@
 //   so high-frequency <world> mutations NEVER invalidate KV prefix cache.
 
 import crypto from 'node:crypto';
+import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   DEFAULT_WORLD_READY_TODO_LIMIT,
@@ -15,9 +16,10 @@ import {
   readEffectiveCapacityFromDb,
   type RootCapacitySnapshot,
 } from '../../kernel/src/scheduler/capacity-snapshot.ts';
+import { estimateTokens } from '../../platform/src/index.ts';
 import {
   activeDiscoveryProject, currentDiscoverySelection, readDiscoveryProjects, AUTOPILOT_CONTINUOUS, activeAutopilotRound, autopilotDirection, readAutopilotDiscovery, readAutopilotUntil,
-  VISIBLE_TIMER_SQL, nonCancelledInboxSqlPredicate, queryRunningRetries, safeParseJson,
+  VISIBLE_TIMER_SQL, hasTableColumn, nonCancelledInboxSqlPredicate, queryRunningRetries, safeParseJson,
 } from '../../store/src/index.ts';
 import { buildCapabilitySections, type WorldRuntimeContext } from './world-capabilities.ts';
 import { escapeXmlAttr } from './pi-core/embed.ts';
@@ -38,9 +40,13 @@ export type WorldBackgroundCommandsState =
   | { status: 'unavailable'; reason?: string };
 
 export const DEFAULT_WORLD_WARM_IDLE_WINDOW_MS = 30 * 60 * 1000;
+export const DEFAULT_WORLD_PRODUCTIVE_WARM_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 export const DEFAULT_WORLD_MAX_WARM_IDLE_WORKERS = 6;
 export const DEFAULT_WORLD_RECENT_FINISHED_WINDOW_MS = 15 * 60 * 1000;
 export const DEFAULT_WORLD_MAX_RECENT_FINISHED_WORKERS = 4;
+export const MAX_WORLD_SNAPSHOT_TOKENS = 2_000;
+export const MAX_RUNTIMES_SECTION_TOKENS = 2_000;
+export const MAX_ACTIVE_PEERS_TOKENS = 120;
 
 export interface BuildWorldSnapshotOptions {
   /** Host environment used when revalidating discovery mounts. */
@@ -50,8 +56,11 @@ export interface BuildWorldSnapshotOptions {
   maxWorkers?: number;
   maxWarmIdleWorkers?: number;
   warmIdleWindowMs?: number;
+  productiveWarmWindowMs?: number;
   maxRecentFinished?: number;
   recentFinishedWindowMs?: number;
+  maxWorldTokens?: number;
+  maxRuntimesTokens?: number;
   maxWaits?: number;
   maxScheduledMessages?: number;
   maxPeriodicCommands?: number;
@@ -210,15 +219,102 @@ function tableExists(db: DatabaseSync, name: string): boolean {
 function parseWorkspaceInfo(rawJson: string | null | undefined): {
   branch: string | null;
   hasActiveWorktree: boolean;
+  dir: string | null;
+  repo: string | null;
 } {
   const parsed = asObj(safeParseJson(rawJson));
-  if (!parsed) return { branch: null, hasActiveWorktree: false };
+  if (!parsed) return { branch: null, hasActiveWorktree: false, dir: null, repo: null };
   const branch =
     typeof parsed.branch === 'string' && parsed.branch.trim() ? parsed.branch.trim() : null;
   const isWorktreeKind = parsed.kind === 'worktree' && !parsed.detachedHead;
   const isLegacyBranch = parsed.kind === undefined && branch !== null;
   const hasActiveWorktree = isWorktreeKind || isLegacyBranch;
-  return { branch: hasActiveWorktree ? branch : null, hasActiveWorktree };
+  const repo =
+    typeof parsed.repo === 'string' && parsed.repo.trim() ? parsed.repo.trim() : null;
+  const root =
+    typeof parsed.root === 'string' && parsed.root.trim() ? parsed.root.trim() : null;
+  const dir = parsed.kind === 'none' ? null : (repo ?? root);
+  return { branch: hasActiveWorktree ? branch : null, hasActiveWorktree, dir, repo };
+}
+
+function normalizeRepoKey(rawDir: string | null | undefined): string | null {
+  if (typeof rawDir !== 'string') return null;
+  const trimmed = rawDir.trim();
+  if (!trimmed) return null;
+  const normalized = path.posix.normalize(trimmed.replace(/\\/g, '/'));
+  if (normalized === '/' || /^[A-Za-z]:\/$/.test(normalized)) return normalized;
+  return normalized.replace(/\/+$/, '') || normalized;
+}
+
+function formatWorkerRuntimeAttr(rawModel: string | null | undefined): string | null {
+  if (typeof rawModel !== 'string') return null;
+  const trimmed = rawModel.trim();
+  if (!trimmed) return null;
+  if (trimmed.toLowerCase().startsWith('delegate:')) {
+    const stripped = trimmed.slice('delegate:'.length).trim();
+    return stripped || null;
+  }
+  return trimmed;
+}
+
+function updateTruncatedOpenTag(openLine: string, extraDropped: number, hintAttr?: string): string {
+  if (extraDropped <= 0) return openLine;
+  let updated = openLine;
+  const existing = /\btruncated="(\d+)"/.exec(updated);
+  if (existing) {
+    const nextCount = Number(existing[1]) + extraDropped;
+    updated = updated.replace(/\btruncated="\d+"/, `truncated="${nextCount}"`);
+  } else {
+    updated = updated.replace(/>$/, ` truncated="${extraDropped}">`);
+  }
+  if (hintAttr && !/\bhint=/.test(updated)) {
+    updated = updated.replace(/>$/, ` ${hintAttr}>`);
+  }
+  return updated;
+}
+
+function trimXmlListSectionToTokenBudget(
+  section: string,
+  maxTokens: number,
+  opts?: { hintAttr?: string },
+): { section: string | null; droppedLines: string[] } {
+  if (estimateTokens(section) <= maxTokens) {
+    return { section, droppedLines: [] };
+  }
+  const lines = section.split('\n');
+  if (lines.length < 3) {
+    return { section: null, droppedLines: [section] };
+  }
+  const openLine = lines[0]!;
+  const closeLine = lines[lines.length - 1]!;
+  const items = lines.slice(1, -1);
+  if (items.length === 0) {
+    return { section: null, droppedLines: [section] };
+  }
+  const renderKept = (keptCount: number): string => {
+    const dropped = items.length - keptCount;
+    const nextOpen = updateTruncatedOpenTag(openLine, dropped, opts?.hintAttr);
+    return [nextOpen, ...items.slice(0, keptCount), closeLine].join('\n');
+  };
+  let lo = 1;
+  let hi = items.length - 1;
+  let best = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (estimateTokens(renderKept(mid)) <= maxTokens) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (best === 0) {
+    return { section: null, droppedLines: [section] };
+  }
+  return {
+    section: renderKept(best),
+    droppedLines: items.slice(best),
+  };
 }
 
 /**
@@ -254,6 +350,10 @@ export function buildWorldSnapshotWithDigest(
     opts.maxWarmIdleWorkers ?? DEFAULT_WORLD_MAX_WARM_IDLE_WORKERS,
   );
   const warmIdleWindowMs = Math.max(0, opts.warmIdleWindowMs ?? DEFAULT_WORLD_WARM_IDLE_WINDOW_MS);
+  const productiveWarmWindowMs = Math.max(
+    warmIdleWindowMs,
+    opts.productiveWarmWindowMs ?? DEFAULT_WORLD_PRODUCTIVE_WARM_WINDOW_MS,
+  );
   const maxRecentFinished = Math.max(
     0,
     opts.maxRecentFinished ?? DEFAULT_WORLD_MAX_RECENT_FINISHED_WORKERS,
@@ -262,6 +362,8 @@ export function buildWorldSnapshotWithDigest(
     0,
     opts.recentFinishedWindowMs ?? DEFAULT_WORLD_RECENT_FINISHED_WINDOW_MS,
   );
+  const maxWorldTokens = Math.max(64, Math.floor(opts.maxWorldTokens ?? MAX_WORLD_SNAPSHOT_TOKENS));
+  const maxRuntimesTokens = Math.max(64, Math.floor(opts.maxRuntimesTokens ?? MAX_RUNTIMES_SECTION_TOKENS));
   const maxWaits = Math.max(1, opts.maxWaits ?? 20);
   const maxScheduledMessages = Math.max(1, opts.maxScheduledMessages ?? 12);
   const maxPeriodicCommands = Math.max(1, opts.maxPeriodicCommands ?? 12);
@@ -357,9 +459,10 @@ export function buildWorldSnapshotWithDigest(
     }
     if (boundIssueIds.length > 0) {
       try {
+        const hasLeadCol = hasTableColumn(db!, 'issues', 'lead_actor_id');
         const stmtSelectBoundIssue = db!.prepare(
           `SELECT id, title, status, assignee_id,
-           ${tableExists(db!, 'issue_session_events') ? 'lead_actor_id,' : ''}
+           ${hasLeadCol ? 'lead_actor_id,' : ''}
            CASE WHEN defer_until=-1 OR defer_until > COALESCE(?,unixepoch('subsec')*1000) THEN defer_until END AS defer_until
            FROM issues
            WHERE id = ?
@@ -378,11 +481,19 @@ export function buildWorldSnapshotWithDigest(
               }
             | undefined;
           if (issueRow) {
-            if (actor.kind === 'worker' && issueRow.lead_actor_id === actor.id) isIssueLead = true;
+            const leadId =
+              typeof issueRow.lead_actor_id === 'string' && issueRow.lead_actor_id.trim()
+                ? issueRow.lead_actor_id.trim()
+                : null;
+            if (actor.kind === 'worker' && leadId === actor.id) isIssueLead = true;
+            const responder =
+              actor.kind === 'worker'
+                ? (leadId === actor.id ? 'self' : (leadId ?? 'root'))
+                : (leadId ?? 'root');
             const attrs = [
               `id="${worldAttr(issueRow.id)}"`,
               `status="${worldAttr(issueRow.status)}"`,
-              ...(issueRow.lead_actor_id ? [`lead="${worldAttr(issueRow.lead_actor_id)}"`] : []),
+              `responder="${worldAttr(responder)}"`,
               ...(issueRow.assignee_id ? [`assignee="${worldAttr(issueRow.assignee_id)}"`] : []),
               ...(issueRow.defer_until !== null && issueRow.defer_until !== undefined
                 ? [`deferred="true"`]
@@ -404,6 +515,187 @@ export function buildWorldSnapshotWithDigest(
       } catch {
         // ignore if issues table unavailable
       }
+    }
+  }
+
+  // 1.5. Worker same-repo active peers (~60-120 tokens) so concurrent writers see collisions at t=0.
+  if (hasDb && actor.kind === 'worker' && tableExists(db!, 'actors')) {
+    try {
+      const hasWorkDirCol = hasTableColumn(db!, 'actors', 'work_dir');
+      const hasWorkspaceCol = hasTableColumn(db!, 'actors', 'workspace_json');
+      const selfRow = db!
+        .prepare(
+          `SELECT parent_id${hasWorkDirCol ? ', work_dir' : ''}${hasWorkspaceCol ? ', workspace_json' : ''}
+           FROM actors WHERE id = ? LIMIT 1`,
+        )
+        .get(actor.id) as
+        | { parent_id?: string | null; work_dir?: string | null; workspace_json?: string | null }
+        | undefined;
+      const selfWs = parseWorkspaceInfo(selfRow?.workspace_json);
+      const selfRepoKey = normalizeRepoKey(selfWs.repo ?? selfWs.dir ?? selfRow?.work_dir ?? actor.workDir);
+      if (selfRepoKey) {
+        const selfParentId =
+          typeof selfRow?.parent_id === 'string' && selfRow.parent_id.trim()
+            ? selfRow.parent_id.trim()
+            : null;
+        const peerParams: Array<string> = [actor.id];
+        const parentFilter = selfParentId ? 'AND parent_id = ?' : '';
+        if (selfParentId) peerParams.push(selfParentId);
+        const activeWtSql = hasWorkspaceCol
+          ? `OR (
+               status = 'idle'
+               AND workspace_json IS NOT NULL
+               AND json_valid(workspace_json)
+               AND (
+                 (json_extract(workspace_json, '$.kind') = 'worktree' AND json_extract(workspace_json, '$.detachedHead') IS NULL)
+                 OR (
+                   json_extract(workspace_json, '$.kind') IS NULL
+                   AND typeof(json_extract(workspace_json, '$.branch')) = 'text'
+                   AND trim(json_extract(workspace_json, '$.branch')) != ''
+                 )
+               )
+             )`
+          : '';
+        const peerRows = db!
+          .prepare(
+            `SELECT id, name, status, issue_id${hasWorkDirCol ? ', work_dir' : ''}${hasWorkspaceCol ? ', workspace_json' : ''}
+             FROM actors
+             WHERE kind = 'worker' AND id != ?
+               ${parentFilter}
+               AND (status IN ('running', 'waiting') ${activeWtSql})
+             ORDER BY id ASC`,
+          )
+          .all(...peerParams) as Array<{
+          id: string;
+          name: string;
+          status: string;
+          issue_id: string | null;
+          work_dir?: string | null;
+          workspace_json?: string | null;
+        }>;
+
+        const sameRepoPeers = peerRows
+          .map((row) => {
+            const ws = parseWorkspaceInfo(row.workspace_json);
+            const repoKey = normalizeRepoKey(ws.repo ?? ws.dir ?? row.work_dir);
+            return { row, ws, repoKey };
+          })
+          .filter((entry) => entry.repoKey === selfRepoKey);
+
+        if (sameRepoPeers.length > 0) {
+          const peerIssueIds = new Map<string, string[]>();
+          const allPeerIssueIdSet = new Set<string>();
+          const addPeerIssue = (peerId: string, rawIssueId: string | null | undefined) => {
+            const trimmed = typeof rawIssueId === 'string' ? rawIssueId.trim() : '';
+            if (!trimmed) return;
+            let list = peerIssueIds.get(peerId);
+            if (!list) {
+              list = [];
+              peerIssueIds.set(peerId, list);
+            }
+            if (!list.includes(trimmed)) {
+              list.push(trimmed);
+              allPeerIssueIdSet.add(trimmed);
+            }
+          };
+          for (const p of sameRepoPeers) addPeerIssue(p.row.id, p.row.issue_id);
+          if (tableExists(db!, 'actor_issues')) {
+            try {
+              const peerIdJson = JSON.stringify(sameRepoPeers.map((p) => p.row.id));
+              const aiRows = db!
+                .prepare(
+                  `SELECT actor_id, issue_id FROM actor_issues
+                   WHERE actor_id IN (SELECT value FROM json_each(?))
+                   ORDER BY created_at ASC, issue_id ASC`,
+                )
+                .all(peerIdJson) as Array<{ actor_id: string; issue_id: string | null }>;
+              for (const r of aiRows) addPeerIssue(r.actor_id, r.issue_id);
+            } catch {
+              // ignore if actor_issues unavailable
+            }
+          }
+          const issueMeta = new Map<string, { title: string; status: string }>();
+          if (allPeerIssueIdSet.size > 0 && tableExists(db!, 'issues')) {
+            try {
+              const issueRows = db!
+                .prepare(
+                  `SELECT id, title, status FROM issues
+                   WHERE id IN (SELECT value FROM json_each(?))`,
+                )
+                .all(JSON.stringify([...allPeerIssueIdSet])) as Array<{
+                id: string;
+                title: string;
+                status: string;
+              }>;
+              for (const ir of issueRows) {
+                issueMeta.set(ir.id, { title: String(ir.title ?? ''), status: String(ir.status ?? '') });
+              }
+            } catch {
+              // ignore if issues unavailable
+            }
+          }
+
+          const peerRank = (status: string): number =>
+            status === 'running' ? 0 : status === 'waiting' ? 1 : 2;
+          const filteredPeers = sameRepoPeers
+            .map((p) => {
+              const rawIds = peerIssueIds.get(p.row.id) ?? [];
+              const openIds = rawIds.filter((iid) => {
+                const st = issueMeta.get(iid)?.status;
+                return !st || (st !== 'done' && st !== 'cancelled');
+              });
+              const primaryTitle = openIds.length > 0 ? (issueMeta.get(openIds[0]!)?.title ?? '') : '';
+              return { ...p, openIds, primaryTitle };
+            })
+            .filter((p) => p.row.status !== 'idle' || Boolean(p.ws.branch) || p.openIds.length > 0)
+            .sort((a, b) => {
+              const r = peerRank(a.row.status) - peerRank(b.row.status);
+              if (r !== 0) return r;
+              return a.row.id < b.row.id ? -1 : a.row.id > b.row.id ? 1 : 0;
+            });
+
+          if (filteredPeers.length > 0) {
+            const peerLines: string[] = [];
+            for (const p of filteredPeers) {
+              const attrs = [
+                `worker="${worldAttr(p.row.id)}"`,
+                `name="${worldAttr(p.row.name)}"`,
+                `status="${worldAttr(p.row.status)}"`,
+                ...(p.openIds.length > 0 ? [`issue="${worldAttr(p.openIds.slice(0, 3).join(','))}"`] : []),
+                ...(p.ws.branch ? [`branch="${worldAttr(p.ws.branch)}"`] : []),
+              ].join(' ');
+              const summary = p.primaryTitle ? escapeXmlText(truncateClean(p.primaryTitle, 48)) : '';
+              const line = summary ? `    <peer ${attrs}>${summary}</peer>` : `    <peer ${attrs} />`;
+              const candidate = [
+                `  <active_peers repo="${worldAttr(selfRepoKey)}">`,
+                ...peerLines,
+                line,
+                '  </active_peers>',
+              ].join('\n');
+              if (peerLines.length > 0 && estimateTokens(candidate) > MAX_ACTIVE_PEERS_TOKENS) {
+                break;
+              }
+              peerLines.push(line);
+            }
+            const truncatedPeers = Math.max(0, filteredPeers.length - peerLines.length);
+            if (truncatedPeers > 0) {
+              overflowDigestParts.push(
+                `peers_overflow:${filteredPeers
+                  .slice(peerLines.length)
+                  .map((p) => `${p.row.id}:${p.row.status}:${p.openIds.join(',')}:${p.ws.branch ?? ''}`)
+                  .join('|')}`,
+              );
+            }
+            const openTag =
+              truncatedPeers > 0
+                ? `  <active_peers repo="${worldAttr(selfRepoKey)}" truncated="${truncatedPeers}">`
+                : `  <active_peers repo="${worldAttr(selfRepoKey)}">`;
+            sections.push([openTag, ...peerLines, '  </active_peers>'].join('\n'));
+          }
+        }
+      }
+    } catch {
+      // ignore if actors schema lacks columns on minimal fixtures
     }
   }
 
@@ -440,7 +732,8 @@ export function buildWorldSnapshotWithDigest(
         let renderedDoingCount = 0;
         for (const row of doingIssues) {
           const title = escapeXmlText(truncateClean(String(row.title), Math.min(maxSummaryChars, 160)));
-          const item = `    <doing id="${worldAttr(row.id)}" priority="${row.priority}" assignee="${worldAttr(row.assigneeId)}"${row.leadActorId ? ` lead="${worldAttr(row.leadActorId)}"` : ''} workers="${worldAttr(row.workers)}">${title}</doing>`;
+          const responder = row.leadActorId?.trim() || 'root';
+          const item = `    <doing id="${worldAttr(row.id)}" priority="${row.priority}" responder="${worldAttr(responder)}" assignee="${worldAttr(row.assigneeId)}" workers="${worldAttr(row.workers)}">${title}</doing>`;
           remaining -= item.length + 1;
           if (remaining < 0 && !row.leadActorId) continue;
           items.push(item);
@@ -548,8 +841,19 @@ export function buildWorldSnapshotWithDigest(
 
   if (db && hasDb && actor.kind === 'root') {
     try {
-      sections.push(...buildCapabilitySections(db, opts.runtime, actor, rootCapacitySnap?.runnerSlots ?? null,
-        worldAttr, explicitNowMs ?? undefined));
+      const capSections = buildCapabilitySections(db, opts.runtime, actor, rootCapacitySnap?.runnerSlots ?? null,
+        worldAttr, explicitNowMs ?? undefined);
+      for (const sec of capSections) {
+        if (sec.startsWith('  <runtimes')) {
+          const trimmed = trimXmlListSectionToTokenBudget(sec, maxRuntimesTokens);
+          if (trimmed.droppedLines.length > 0) {
+            overflowDigestParts.push(`runtimes_overflow:${trimmed.droppedLines.join('|')}`);
+          }
+          if (trimmed.section) sections.push(trimmed.section);
+        } else {
+          sections.push(sec);
+        }
+      }
     } catch { /* Unreadable settings must not imply authorization. */ }
   }
 
@@ -587,6 +891,7 @@ export function buildWorldSnapshotWithDigest(
         .get(explicitNowMs) as { now_ms: number } | undefined;
       const effectiveNowMs = Number(nowRow?.now_ms ?? 0);
       const warmIdleCutoffMs = effectiveNowMs - warmIdleWindowMs;
+      const productiveWarmCutoffMs = effectiveNowMs - productiveWarmWindowMs;
       const recentFinishedCutoffMs = effectiveNowMs - recentFinishedWindowMs;
       const minWindowCutoffMs = Math.min(warmIdleCutoffMs, recentFinishedCutoffMs);
 
@@ -611,23 +916,52 @@ export function buildWorldSnapshotWithDigest(
           sessions.set(String(row.actor_id), String(row.role));
         }
       }
+      const hasMessagesMeta = tableExists(db!, 'messages_meta');
+      const hasActorIssuesTable = tableExists(db!, 'actor_issues');
+      const hasIssuesTable = tableExists(db!, 'issues');
+      const hasModelCol = hasTableColumn(db!, 'actors', 'model');
+      const hasWorkDirCol = hasTableColumn(db!, 'actors', 'work_dir');
+      const productiveClauses: string[] = [];
+      if (hasMessagesMeta) {
+        productiveClauses.push(
+          `EXISTS (SELECT 1 FROM messages_meta m WHERE m.actor_id = actors.id AND m.kind IN ('assistant', 'delegate', 'compact'))`,
+        );
+      }
+      if (hasIssuesTable && hasActorIssuesTable) {
+        productiveClauses.push(
+          `EXISTS (SELECT 1 FROM actor_issues ai JOIN issues i ON i.id = ai.issue_id WHERE ai.actor_id = actors.id AND i.status = 'done')`,
+        );
+      }
+      if (hasIssuesTable) {
+        productiveClauses.push(
+          `EXISTS (SELECT 1 FROM issues i WHERE i.id = actors.issue_id AND i.status = 'done')`,
+        );
+      }
+      const productiveExpr = productiveClauses.length > 0 ? productiveClauses.join(' OR ') : '0';
+      const productiveSqlClause =
+        productiveClauses.length > 0
+          ? `OR (status = 'idle' AND updated_at >= ? AND (${productiveExpr}))`
+          : '';
       const hasWaitedWorkers = waitedWorkerIds.size > 0;
       const waitedExistsSql = hasWaitedWorkers ? `OR id IN (SELECT value FROM json_each(?))` : '';
       const hasBusyDirect = busyDirectWorkerIds.size > 0;
       const busyExistsSql = hasBusyDirect ? `OR id IN (SELECT value FROM json_each(?))` : '';
       const workerQueryParams: Array<string | number> = [actor.id, minWindowCutoffMs, JSON.stringify([...sessions.keys()])];
+      if (productiveClauses.length > 0) workerQueryParams.push(productiveWarmCutoffMs);
       if (hasWaitedWorkers) workerQueryParams.push(JSON.stringify([...waitedWorkerIds]));
       if (hasBusyDirect) workerQueryParams.push(JSON.stringify([...busyDirectWorkerIds]));
 
       const candidateWorkerRows = db!
         .prepare(
-          `SELECT id, name, status, issue_id, workspace_json, updated_at
+          `SELECT id, name, status${hasModelCol ? ', model' : ''}${hasWorkDirCol ? ', work_dir' : ''}, issue_id, workspace_json, updated_at,
+                  CASE WHEN (${productiveExpr}) THEN 1 ELSE 0 END AS is_productive
            FROM actors
            WHERE kind = 'worker' AND parent_id = ?
              AND (
                status IN ('running', 'waiting', 'held')
                OR updated_at >= ?
                OR id IN (SELECT value FROM json_each(?))
+               ${productiveSqlClause}
                OR (
                  status NOT IN ('killed', 'closed')
                  AND workspace_json IS NOT NULL
@@ -650,14 +984,18 @@ export function buildWorldSnapshotWithDigest(
         id: string;
         name: string;
         status: string;
+        model?: string | null;
+        work_dir?: string | null;
         issue_id: string | null;
         workspace_json: string | null;
         updated_at: number;
+        is_productive: number;
       }>;
 
       type RenderWorkerEntry = {
         row: (typeof candidateWorkerRows)[number];
         branch: string | null;
+        dir: string | null;
         waiting: boolean;
       };
       const runningLive: RenderWorkerEntry[] = [];
@@ -667,12 +1005,13 @@ export function buildWorldSnapshotWithDigest(
 
       for (const w of candidateWorkerRows) {
         const ws = parseWorkspaceInfo(w.workspace_json);
+        const effectiveDir = ws.dir || (typeof w.work_dir === 'string' && w.work_dir.trim() ? w.work_dir.trim() : null);
         const isWaited = waitedWorkerIds.has(w.id);
         const isBusy = w.status === 'running' || busyDirectWorkerIds.has(w.id);
         const isUnmergedWorktree =
           ws.hasActiveWorktree && w.status !== 'killed' && w.status !== 'closed';
         if (isBusy && w.status !== 'held') {
-          runningLive.push({ row: w, branch: ws.branch, waiting: isWaited });
+          runningLive.push({ row: w, branch: ws.branch, dir: effectiveDir, waiting: isWaited });
         } else if (
           (w.status === 'idle' && sessions.has(w.id)) ||
           w.status === 'waiting' ||
@@ -680,13 +1019,13 @@ export function buildWorldSnapshotWithDigest(
           isWaited ||
           isUnmergedWorktree
         ) {
-          otherLive.push({ row: w, branch: ws.branch, waiting: isWaited });
+          otherLive.push({ row: w, branch: ws.branch, dir: effectiveDir, waiting: isWaited });
         } else if (w.status === 'idle') {
-          if (w.updated_at >= warmIdleCutoffMs) {
-            warmIdle.push({ row: w, branch: ws.branch, waiting: false });
+          if (w.updated_at >= warmIdleCutoffMs || (w.is_productive === 1 && w.updated_at >= productiveWarmCutoffMs)) {
+            warmIdle.push({ row: w, branch: ws.branch, dir: effectiveDir, waiting: false });
           }
         } else if (w.updated_at >= recentFinishedCutoffMs) {
-          recentFinished.push({ row: w, branch: ws.branch, waiting: false });
+          recentFinished.push({ row: w, branch: ws.branch, dir: effectiveDir, waiting: false });
         }
       }
 
@@ -743,7 +1082,12 @@ export function buildWorldSnapshotWithDigest(
 
       if (shownWorkers.length > 0) {
         const workerBoundIssues = new Map<string, string[]>();
-        if (tableExists(db!, 'actor_issues')) {
+        const allWorkerIssueIds = new Set<string>();
+        for (const e of shownWorkers) {
+          const primary = e.row.issue_id?.trim();
+          if (primary) allWorkerIssueIds.add(primary);
+        }
+        if (hasActorIssuesTable) {
           try {
             const shownIdsJson = JSON.stringify(shownWorkers.map((e) => e.row.id));
             const boundRows = db!
@@ -756,6 +1100,7 @@ export function buildWorldSnapshotWithDigest(
             for (const row of boundRows) {
               const issue = row.issue_id?.trim();
               if (!issue) continue;
+              allWorkerIssueIds.add(issue);
               let list = workerBoundIssues.get(row.actor_id);
               if (!list) {
                 list = [];
@@ -767,32 +1112,72 @@ export function buildWorldSnapshotWithDigest(
             // ignore if actor_issues unavailable
           }
         }
+        const workerIssueStatus = new Map<string, { status: string; updatedAt: number }>();
+        if (hasIssuesTable && allWorkerIssueIds.size > 0) {
+          try {
+            const statusRows = db!
+              .prepare(
+                `SELECT id, status, updated_at FROM issues
+                 WHERE id IN (SELECT value FROM json_each(?))`,
+              )
+              .all(JSON.stringify([...allWorkerIssueIds])) as Array<{
+              id: string;
+              status: string;
+              updated_at: number;
+            }>;
+            for (const sr of statusRows) {
+              workerIssueStatus.set(sr.id, { status: String(sr.status ?? ''), updatedAt: Number(sr.updated_at ?? 0) });
+            }
+          } catch {
+            // ignore if issues unavailable
+          }
+        }
         const retries = queryRunningRetries(db!, runningLive.map(e => e.row.id));
         const lines = [formatWorkersOpenTag()];
         let remaining = 12000;
+        const workerTokenCap = Math.max(256, Math.min(1_200, maxWorldTokens - 128));
+        let workerTokens = estimateTokens(lines[0]!) + 4;
         for (const entry of shownWorkers) {
           const w = entry.row;
           const retry = retries.get(w.id);
-          const issueList: string[] = [];
+          const allIssues: string[] = [];
           const primaryIssue = w.issue_id?.trim();
-          if (primaryIssue) issueList.push(primaryIssue);
+          if (primaryIssue) allIssues.push(primaryIssue);
           for (const extra of workerBoundIssues.get(w.id) ?? []) {
-            if (!issueList.includes(extra)) issueList.push(extra);
+            if (!allIssues.includes(extra)) allIssues.push(extra);
           }
-          const issueAttrValue = issueList.length > 0 ? issueList.join(',') : null;
+          const openIssues: string[] = [];
+          const doneIssues: Array<{ id: string; updatedAt: number }> = [];
+          for (const iid of allIssues) {
+            const info = workerIssueStatus.get(iid);
+            if (info?.status === 'done') {
+              doneIssues.push({ id: iid, updatedAt: info.updatedAt });
+            } else if (info?.status !== 'cancelled') {
+              openIssues.push(iid);
+            }
+          }
+          doneIssues.sort((a, b) => (b.updatedAt - a.updatedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+          const issueAttrValue = openIssues.length > 0 ? openIssues.join(',') : null;
+          const recentDoneAttrValue =
+            doneIssues.length > 0 ? doneIssues.slice(0, 3).map((d) => d.id).join(',') : null;
+          const runtimeAttr = formatWorkerRuntimeAttr(w.model);
           const attrs = [
             `id="${worldAttr(w.id)}"`,
             `name="${worldAttr(w.name)}"`,
             `status="${worldAttr(w.status)}"`,
-            ...(sessions.has(w.id) ? [`role="${sessions.get(w.id)}"`] : []),
+            ...(runtimeAttr ? [`runtime="${worldAttr(runtimeAttr)}"`] : []),
             ...(issueAttrValue ? [`issue="${worldAttr(issueAttrValue)}"`] : []),
+            ...(recentDoneAttrValue ? [`recent_done="${worldAttr(recentDoneAttrValue)}"`] : []),
+            ...(entry.dir ? [`dir="${worldAttr(entry.dir)}"`] : []),
             ...(entry.branch ? [`branch="${worldAttr(entry.branch)}"`] : []),
             ...(retry ? [`retry="${retry.attempt}/${retry.maxAttempts}"`, `last_err="${worldAttr(retry.lastError)}"`] : []),
             ...(entry.waiting ? ['waiting="true"'] : []),
           ].join(' ');
           const line = `    <worker ${attrs} />`;
+          const lineTokens = estimateTokens(line) + 1;
           remaining -= line.length + 1;
-          if (remaining < 0 && !sessions.has(w.id)) {
+          workerTokens += lineTokens;
+          if ((remaining < 0 || workerTokens > workerTokenCap) && !sessions.has(w.id)) {
             lines[0] = formatWorkersOpenTag(shownWorkers.length - lines.length + 1, true, false);
             break;
           }
@@ -1037,19 +1422,65 @@ export function buildWorldSnapshotWithDigest(
       backgroundCommandsUnavailable,
     };
   }
-  // Budget escaped XML, keeping whole sections and recording omitted content in the digest.
+  // Budget escaped XML to <= maxWorldTokens (2,000 tokens by default), trimming overflowing
+  // list sections or dropping trailing sections into overflowDigestParts.
   const visible: string[] = [];
-  let remaining = WORLD_SECTION_BUDGET;
-  for (const section of sections) {
-    if (section.length + 1 > remaining) {
-      overflowDigestParts.push(section);
+  let omittedSections = 0;
+  let remainingChars = WORLD_SECTION_BUDGET;
+  const wrapperBaseTokens = estimateTokens('<world>\n</world>');
+  const truncatedMarkerReserve = estimateTokens('  <truncated sections="99" hint="ctx status" />\n');
+  for (let idx = 0; idx < sections.length; idx += 1) {
+    const section = sections[idx]!;
+    const hasMoreAfter = idx < sections.length - 1;
+    const reserve = omittedSections > 0 || hasMoreAfter ? truncatedMarkerReserve : 0;
+    const candidateBlock = ['<world>', ...visible, section, '</world>'].join('\n');
+    const candidateTokens = estimateTokens(candidateBlock);
+    if (section.length + 1 <= remainingChars && candidateTokens + reserve <= maxWorldTokens) {
+      remainingChars -= section.length + 1;
+      visible.push(section);
       continue;
     }
-    remaining -= section.length + 1;
-    visible.push(section);
+    const usedTokens = visible.length > 0
+      ? estimateTokens(['<world>', ...visible, '</world>'].join('\n'))
+      : wrapperBaseTokens;
+    const sectionTokenBudget = maxWorldTokens - usedTokens - reserve - 2;
+    if (sectionTokenBudget > 16) {
+      const hintAttr = section.startsWith('  <workers') ? 'hint="ctx ps"' : undefined;
+      const trimmed = trimXmlListSectionToTokenBudget(section, sectionTokenBudget, { hintAttr });
+      if (trimmed.section && trimmed.section.length + 1 <= remainingChars) {
+        const trimmedBlock = ['<world>', ...visible, trimmed.section, '</world>'].join('\n');
+        if (estimateTokens(trimmedBlock) + reserve <= maxWorldTokens) {
+          if (trimmed.droppedLines.length > 0) {
+            overflowDigestParts.push(...trimmed.droppedLines);
+            if (section.startsWith('  <workers')) {
+              for (const dropped of trimmed.droppedLines) {
+                const m = /<worker id="([^"]+)"[^>]*status="([^"]+)"/.exec(dropped);
+                if (m && !['closed', 'killed', 'exited'].includes(m[2]!)) {
+                  hiddenWorkerIds.add(m[1]!);
+                }
+              }
+            }
+          }
+          remainingChars -= trimmed.section.length + 1;
+          visible.push(trimmed.section);
+          continue;
+        }
+      }
+    }
+    overflowDigestParts.push(section);
+    omittedSections += 1;
   }
-  if (visible.length < sections.length) {
-    visible.push(`  <truncated sections="${sections.length - visible.length}" hint="ctx status" />`);
+  while (omittedSections > 0 && visible.length > 0) {
+    const marker = `  <truncated sections="${omittedSections}" hint="ctx status" />`;
+    if (estimateTokens(['<world>', ...visible, marker, '</world>'].join('\n')) <= maxWorldTokens) {
+      break;
+    }
+    const popped = visible.pop()!;
+    overflowDigestParts.push(popped);
+    omittedSections += 1;
+  }
+  if (omittedSections > 0) {
+    visible.push(`  <truncated sections="${omittedSections}" hint="ctx status" />`);
   }
   const block = ['<world>', ...visible, '</world>'].join('\n');
   const digestInput =

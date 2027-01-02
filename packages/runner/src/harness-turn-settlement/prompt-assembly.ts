@@ -202,17 +202,8 @@ export function buildHarnessTurnPrompts(opts: {
       opts.trace.compactHandoff = compactHandoff ? `<compact-handoff>\n${compactHandoff}\n</compact-handoff>` : null;
     }
     if (compactHandoff) {
-      const compactMsg =
-        compactBoundary !== 'genesis' && typeof store.messages.get === 'function'
-          ? store.messages.get(compactBoundary)
-          : undefined;
       parts.push(
         '',
-        formatRecoveryNotice({
-          reason: 'compact_handoff',
-          boundary: compactBoundary !== 'genesis' ? compactBoundary : undefined,
-          tsMs: compactMsg?.createdAt,
-        }),
         '<compact-handoff>',
         compactHandoff,
         '</compact-handoff>',

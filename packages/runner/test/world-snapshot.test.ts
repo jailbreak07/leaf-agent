@@ -6,7 +6,14 @@ import { describe, it } from 'node:test';
 import { openKernelDb, RetentionGc, RUNNER_CAPACITY_META_KEY } from '../../kernel/src/index.ts';
 import { findPriorDelegateSession, isPreCompactSessionId } from '../src/harness-session-continuity.ts';
 import { budgetInboxBatch, formatChannelEnvelope } from '../src/harness-inbox-format.ts';
-import { buildWorldSnapshot, buildWorldSnapshotWithDigest } from '../src/world-snapshot.ts';
+import { buildHarnessTurnPrompts } from '../src/harness-turn-settlement/prompt-assembly.ts';
+import {
+  buildWorldSnapshot,
+  buildWorldSnapshotWithDigest,
+  MAX_RUNTIMES_SECTION_TOKENS,
+  MAX_WORLD_SNAPSHOT_TOKENS,
+} from '../src/world-snapshot.ts';
+import { estimateTokens } from '../../platform/src/index.ts';
 import { queryIssueList } from '../../store/src/index.ts';
 import { createTestStore } from './helpers/kernel.ts';
 
@@ -29,9 +36,10 @@ describe('<world> snapshot: W1 worker pruning, wait folding & GC-immune digest s
       `);
       const nowMs = 2_000_000_000_000;
       const world = buildWorldSnapshot(env.store, env.store.actors.get('boss')!, { nowMs, maxWarmIdleWorkers: 0 })!;
-      assert.match(world, /<doing id="I1"[^>]+lead="writer"/);
-      assert.match(world, /<worker id="writer"[^>]+role="lead"/);
-      assert.match(world, /<worker id="artist"[^>]+role="candidate"/);
+      assert.match(world, /<doing id="I1"[^>]+responder="writer"/);
+      assert.match(world, /<worker id="writer"/);
+      assert.match(world, /<worker id="artist"/);
+      assert.doesNotMatch(world, /\brole="lead"|\brole="candidate"|\bctx=/);
       assert.doesNotMatch(world, /id="helper"/);
       assert.equal(findPriorDelegateSession(env.store, 'writer', 'codex')?.sessionId, 'original');
       assert.equal(findPriorDelegateSession(env.store, 'writer', 'claude')?.sessionId, null);
@@ -429,7 +437,7 @@ describe('<world> snapshot: slot capacity, actionable worker ordering & <ready_t
       const { block, digest } = snapshot();
       assert.match(block!, /active_issues doing="31" ready_todo="1" blocked_todo="0" deferred="2" truncated="1"/);
       assert.match(block!, /<ready_todo id="I32" priority="1">due<\/ready_todo>/);
-      assert.match(block!, /<doing id="I31" priority="0" assignee="" workers="w1,w2">&lt;title&gt;/);
+      assert.match(block!, /<doing id="I31" priority="0" responder="root" assignee="" workers="w1,w2">&lt;title&gt;/);
       assert.equal(block!.match(/<doing /g)?.length, 30);
       assert.doesNotMatch(block!, /id="I30"|archived/);
       assert.equal(snapshot().digest, digest);
@@ -765,9 +773,9 @@ describe('SQLite hot-path scan elimination (isPreCompactSessionId & world-snapsh
         { id: 'w-multi', kind: 'worker', projectId: null, issueId: 'I10' },
         { nowMs: now },
       );
-      assert.ok(workerSnap.block!.includes('<issue id="I10" status="doing" assignee="agent1">Primary issue</issue>'), workerSnap.block!);
-      assert.ok(workerSnap.block!.includes('<issue id="I11" status="doing" assignee="agent1">Related issue A</issue>'), workerSnap.block!);
-      assert.ok(workerSnap.block!.includes('<issue id="I12" status="doing" assignee="agent1">Related issue B</issue>'), workerSnap.block!);
+      assert.ok(workerSnap.block!.includes('<issue id="I10" status="doing" responder="root" assignee="agent1">Primary issue</issue>'), workerSnap.block!);
+      assert.ok(workerSnap.block!.includes('<issue id="I11" status="doing" responder="root" assignee="agent1">Related issue A</issue>'), workerSnap.block!);
+      assert.ok(workerSnap.block!.includes('<issue id="I12" status="doing" responder="root" assignee="agent1">Related issue B</issue>'), workerSnap.block!);
 
       const parentEnvelope = formatChannelEnvelope(
         {
@@ -834,8 +842,8 @@ describe('SQLite hot-path scan elimination (isPreCompactSessionId & world-snapsh
         { id: 'w1', kind: 'worker', projectId: null, issueId: 'I11' },
         { nowMs: now + 10 },
       );
-      assert.ok(secondaryOnlySnap.block!.includes('<issue id="I11" status="doing" assignee="agent1">Primary issue</issue>'), secondaryOnlySnap.block!);
-      assert.ok(secondaryOnlySnap.block!.includes('<issue id="I12" status="doing" assignee="agent1">Secondary bound issue</issue>'), secondaryOnlySnap.block!);
+      assert.ok(secondaryOnlySnap.block!.includes('<issue id="I11" status="doing" responder="root" assignee="agent1">Primary issue</issue>'), secondaryOnlySnap.block!);
+      assert.ok(secondaryOnlySnap.block!.includes('<issue id="I12" status="doing" responder="root" assignee="agent1">Secondary bound issue</issue>'), secondaryOnlySnap.block!);
       assert.ok(secondaryOnlySnap.block!.includes('<open_owner_requests>'), secondaryOnlySnap.block!);
       assert.ok(
         secondaryOnlySnap.block!.includes('<request issue="I12" ref="Q1" from="agent1">Choose plan A or B for I12</request>'),
@@ -872,6 +880,151 @@ describe('SQLite hot-path scan elimination (isPreCompactSessionId & world-snapsh
       );
       assert.ok(viaIssueIdsSnap!.includes('issue="I12" ref="Q1"'), viaIssueIdsSnap!);
       assert.equal(viaIssueIdsSnap!.includes('issue="I13"'), false);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('keeps productive warm workers past 30m idle cliff with runtime/dir/recent_done, hides ctx%, enforces 2,000-tok caps, and injects worker <active_peers> + responder', () => {
+    const env = createTestStore('leaf-v6-world-peers-');
+    try {
+      const db = env.db.raw;
+      const now = 2_100_000_000_000;
+      const hourMs = 3_600_000;
+      db.prepare(`INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', 'Coordinator', 'idle', ?)`).run(now);
+      db.prepare(
+        `INSERT INTO issues (id, num, title, status, priority, assignee_id, lead_actor_id, created_at, updated_at)
+         VALUES ('I50', 50, 'Active domain task', 'doing', 1, 'agent1', 'w-warm', ?, ?),
+                ('I51', 51, 'Peer concurrent task', 'doing', 1, 'agent1', 'w-peer', ?, ?),
+                ('I52', 52, 'Recently shipped task', 'done', 1, 'agent1', 'w-warm', ?, ?)`,
+      ).run(now - 2 * hourMs, now - hourMs, now - hourMs, now - 10_000, now - 3 * hourMs, now - 2 * hourMs);
+
+      const repoA = '/tmp/example-workspace/repo-alpha';
+      const repoB = '/tmp/example-workspace/repo-beta';
+      db.prepare(
+        `INSERT INTO actors (id, kind, name, parent_id, status, model, work_dir, issue_id, workspace_json, updated_at)
+         VALUES
+           ('w-warm', 'worker', 'alpha-owner', 'agent1', 'idle', 'delegate:codex/gpt-5', ?, 'I50', ?, ?),
+           ('w-peer', 'worker', 'alpha-peer', 'agent1', 'running', 'delegate:claude/sonnet', ?, 'I51', ?, ?),
+           ('w-other-repo', 'worker', 'beta-worker', 'agent1', 'running', 'delegate:codex/gpt-5', ?, NULL, ?, ?),
+           ('w-stale-zombie', 'worker', 'old-zombie', 'agent1', 'exited', 'delegate:codex/gpt-5', ?, NULL, NULL, ?)`,
+      ).run(
+        repoA, JSON.stringify({ kind: 'dir', root: repoA }), now - 2 * hourMs,
+        `${repoA}-wt`, JSON.stringify({ kind: 'worktree', repo: repoA, root: `${repoA}-wt`, branch: 'leaf/peer-51' }), now - 5_000,
+        repoB, JSON.stringify({ kind: 'dir', root: repoB }), now - 5_000,
+        repoA, now - 4 * hourMs,
+      );
+      db.prepare(`INSERT INTO actor_issues (actor_id, issue_id, created_at) VALUES ('w-warm', 'I50', ?), ('w-warm', 'I52', ?)`).run(now - 2 * hourMs, now - 3 * hourMs);
+      db.prepare(
+        `INSERT INTO messages_meta (id, actor_id, role, kind, summary, token_count, cost_cents, created_at, meta)
+         VALUES ('m-warm-1', 'w-warm', 'assistant', 'delegate', 'shipped', 100, 0, ?, ?)`,
+      ).run(now - 2 * hourMs, JSON.stringify({ contextTokens: 145_000 }));
+
+      // 1. Root view: productive warm worker (2h idle, past old 30m cliff) stays visible with runtime/dir/recent_done and ZERO ctx%
+      const rootWorld = buildWorldSnapshot(env.store, env.store.actors.get('agent1')!, { nowMs: now })!;
+      assert.match(rootWorld, /<doing id="I50"[^>]*responder="w-warm"/);
+      assert.match(rootWorld, /<worker id="w-warm" name="alpha-owner" status="idle" runtime="codex\/gpt-5" issue="I50" recent_done="I52" dir="\/tmp\/example-workspace\/repo-alpha"/);
+      assert.doesNotMatch(rootWorld, /w-stale-zombie/);
+      assert.doesNotMatch(rootWorld, /\bctx=|\bctx%|\b145k\b/);
+
+      // 2. Worker view: responder="self" for owned I50, responder="w-peer" for peer-owned I51, plus same-repo <active_peers>
+      db.prepare(`INSERT INTO actor_issues (actor_id, issue_id, created_at) VALUES ('w-warm', 'I51', ?)`).run(now - 1_000);
+      const workerWorld = buildWorldSnapshot(env.store, env.store.actors.get('w-warm')!, { nowMs: now })!;
+      assert.match(workerWorld, /<issue id="I50" status="doing" responder="self"[^>]*>Active domain task<\/issue>/);
+      assert.match(workerWorld, /<issue id="I51" status="doing" responder="w-peer"[^>]*>Peer concurrent task<\/issue>/);
+      assert.match(workerWorld, /<active_peers repo="\/tmp\/example-workspace\/repo-alpha">/);
+      assert.match(workerWorld, /<peer worker="w-peer" name="alpha-peer" status="running" issue="I51" branch="leaf\/peer-51">Peer concurrent task<\/peer>/);
+      assert.doesNotMatch(workerWorld, /w-other-repo|beta-worker/);
+      assert.doesNotMatch(workerWorld, /<peer worker="w-warm"/);
+
+      // 3. Hard <= 2,000 token budgets for both <runtimes> and overall <world>
+      assert.equal(MAX_WORLD_SNAPSHOT_TOKENS, 2_000);
+      assert.equal(MAX_RUNTIMES_SECTION_TOKENS, 2_000);
+      for (let i = 100; i < 140; i += 1) {
+        db.prepare(
+          `INSERT INTO issues (id, num, title, status, priority, assignee_id, created_at, updated_at)
+           VALUES (?, ?, ?, 'doing', 1, 'agent1', ?, ?)`,
+        ).run(`I${i}`, i, `Verbose issue ${i} ${'context-budget-pressure '.repeat(8)}`, now - i, now - i);
+      }
+      for (let i = 0; i < 20; i += 1) {
+        db.prepare(
+          `INSERT INTO actors (id, kind, name, parent_id, status, model, work_dir, issue_id, updated_at)
+           VALUES (?, 'worker', ?, 'agent1', 'running', 'delegate:codex/gpt-5', ?, ?, ?)`,
+        ).run(`w-flood-${i}`, `flood-worker-${i}`, `/tmp/example-workspace/repo-flood-${i}`, `I${100 + i}`, now - i);
+      }
+      const cappedWorld = buildWorldSnapshot(env.store, env.store.actors.get('agent1')!, { nowMs: now })!;
+      assert.ok(
+        estimateTokens(cappedWorld) <= MAX_WORLD_SNAPSHOT_TOKENS,
+        `expected <= ${MAX_WORLD_SNAPSHOT_TOKENS} tokens, got ${estimateTokens(cappedWorld)}`,
+      );
+      const tightWorld = buildWorldSnapshot(env.store, env.store.actors.get('agent1')!, {
+        nowMs: now,
+        maxWorldTokens: 300,
+      })!;
+      assert.ok(
+        estimateTokens(tightWorld) <= 300,
+        `expected tight <world> <= 300 tokens, got ${estimateTokens(tightWorld)}`,
+      );
+
+      // 4. Normal compact handoff does NOT emit <recovery-notice reason="compact_handoff" />, while retryRecoveryBanner emits turn_retry
+      db.prepare(
+        `INSERT INTO messages_meta (id, actor_id, role, kind, summary, token_count, cost_cents, created_at, meta)
+         VALUES ('note-cmp-1', 'agent1', 'assistant', 'compact', 'Clean handoff summary', 20, 0, ?, '{}')`,
+      ).run(now);
+      db.prepare(
+        `INSERT INTO view_entries (actor_id, entry_id, entry_kind, position, active, token_count, created_at, updated_at)
+         VALUES ('agent1', 'note-cmp-1', 'compact', 1, 1, 20, ?, ?)`,
+      ).run(now, now);
+      const normalCompactPrompt = buildHarnessTurnPrompts({
+        isDelegate: false,
+        actor: env.store.actors.get('agent1')!,
+        resolvedModelRaw: 'mock/v1',
+        effectiveNativeRuntimeMode: 'agy-cli',
+        targetContinuationKey: 'agy',
+        store: env.store,
+        env: {},
+        compactBoundary: 'note-cmp-1',
+        priorNative: null,
+        priorDelegateRuntimeId: null,
+        priorDelegateContinuationKey: null,
+        priorHadSession: false,
+        nativeRuntimeChanged: false,
+        delegateRuntimeChanged: false,
+        resumeSessionId: null,
+        localRuntime: null,
+        pendingInboxIds: new Set(),
+        retryRecoveryBanner: null,
+        userMessageBlock: '<ch:owner id="inbox:agent1:1" ts="01-02 12:00Z">\nHi\n</ch:owner>',
+        suggestCompactHint: false,
+        nativeOpts: {},
+      }).prompt;
+      assert.ok(normalCompactPrompt.includes('<compact-handoff>\nClean handoff summary\n</compact-handoff>'));
+      assert.equal(normalCompactPrompt.includes('reason="compact_handoff"'), false, 'normal compact must NOT inject recovery-notice');
+
+      const retryPrompt = buildHarnessTurnPrompts({
+        isDelegate: false,
+        actor: env.store.actors.get('agent1')!,
+        resolvedModelRaw: 'mock/v1',
+        effectiveNativeRuntimeMode: 'agy-cli',
+        targetContinuationKey: 'agy',
+        store: env.store,
+        env: {},
+        compactBoundary: 'note-cmp-1',
+        priorNative: null,
+        priorDelegateRuntimeId: null,
+        priorDelegateContinuationKey: null,
+        priorHadSession: false,
+        nativeRuntimeChanged: false,
+        delegateRuntimeChanged: false,
+        resumeSessionId: null,
+        localRuntime: null,
+        pendingInboxIds: new Set(),
+        retryRecoveryBanner: '<recovery-notice reason="turn_retry" ts="01-02 12:00Z" />',
+        userMessageBlock: '<ch:owner id="inbox:agent1:1" ts="01-02 12:00Z">\nHi\n</ch:owner>',
+        suggestCompactHint: false,
+        nativeOpts: {},
+      }).prompt;
+      assert.ok(retryPrompt.includes('<recovery-notice reason="turn_retry"'));
     } finally {
       env.cleanup();
     }
