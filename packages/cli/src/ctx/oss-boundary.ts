@@ -107,6 +107,7 @@ export function renderCtxHelpText(): string {
     `Core Collaboration (${OSS_CORE_CTX_VERBS.length} OSS primitives):`,
     '  Inspect (read-only):',
     '    show <id>[#L1-L20]... [-n] [--all|--full]  status [--actor ID]',
+    '    eval [--file <script.ts|->] [--data JSON | --body-file <path>]  (single capability-proxy connection)',
     '    ps [--all] [--timers|--waits|--bg|--pipeline]',
     '    log [--actor ID] [--grep Q] [--limit N]  search <query> [--scope S] [--limit N]',
     '  Communicate & Track:',

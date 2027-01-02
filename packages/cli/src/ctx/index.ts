@@ -180,6 +180,8 @@ async function dispatchCtx(
       return (await import('./commands/work.ts')).cmdDelegate(rest, ctxEnv);
     case 'actor':
       return (await import('./commands/actor.ts')).cmdActor(rest, ctxEnv);
+    case 'eval':
+      return (await import('./commands/eval.ts')).cmdEval(rest, ctxEnv);
     default:
       throw new CliUsageError(`Unknown ctx command: ${cmd}. Run \`ctx --help\` for usage.`);
   }
