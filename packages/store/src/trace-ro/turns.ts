@@ -412,7 +412,7 @@ const TRACE_TURN_SELECT_COLUMNS = `m.rowid AS rowId, m.id AS messageId, m.actor_
       CASE WHEN json_valid(m.meta) THEN json_extract(m.meta,'$.model') END AS metaModel,
       CASE WHEN json_valid(m.meta) THEN json_extract(m.meta,'$.delegateProvider') END AS delegateProvider,
       CASE WHEN json_valid(m.meta) THEN json_extract(m.meta,'$.runtimeMode') END AS runtimeMode,
-      CASE WHEN json_valid(m.meta) THEN COALESCE(json_extract(m.meta,'$.agySessionId'), json_extract(m.meta,'$.externalSessionId'), json_extract(m.meta,'$.conversationId'), json_extract(m.meta,'$.usageOwnerSessionId')) END AS cliSessionId`;
+      CASE WHEN json_valid(m.meta) THEN COALESCE(nullif(trim(json_extract(m.meta,'$.agySessionId')),''), nullif(trim(json_extract(m.meta,'$.externalSessionId')),''), nullif(trim(json_extract(m.meta,'$.conversationId')),''), nullif(trim(json_extract(m.meta,'$.usageOwnerSessionId')),'')) END AS cliSessionId`;
 
 export function buildTraceTurnsQuery(filter: TraceFilter = {}): {
   sql: string;
@@ -618,7 +618,7 @@ export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): 
       parsedSummaryValue && typeof parsedSummaryValue === 'object' && !Array.isArray(parsedSummaryValue)
         ? parsedSummaryValue
         : defaultSummary;
-    const hasContextSummary = typeof summary === 'string' && summary.trim().length > 0;
+    const hasContextSummary = parsedSummary !== defaultSummary;
     const parsedSizesValue = safeParseJson<ContextSizes>(typeof sizes === 'string' ? sizes : null, EMPTY_SIZES);
     const parsedSizes: ContextSizes =
       parsedSizesValue && typeof parsedSizesValue === 'object' && !Array.isArray(parsedSizesValue)
@@ -630,22 +630,29 @@ export function listTraceTurnsPage(db: DatabaseSync, filter: TraceFilter = {}): 
       : (parsedSummary.requestKinds ?? []);
     const contextManifestCasSha256 = typeof row.contextManifestCasSha256 === 'string' ? row.contextManifestCasSha256 : '';
     const historicalRow = !contextManifestCasSha256;
-    const cliRow = typeof delegateProvider === 'string' || typeof runtimeMode === 'string' || typeof cliSessionId === 'string';
-    const fallbackMode = cliRow ? 'cli' : 'api';
+    const hasNonEmpty = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+    const cliRow = hasNonEmpty(delegateProvider)
+      || (hasNonEmpty(runtimeMode) && runtimeMode.trim().toLowerCase() !== 'api')
+      || hasNonEmpty(cliSessionId);
+    const fallbackMode: TraceSummary['mode'] = cliRow ? 'cli' : 'api';
+    const resolvedMode: TraceSummary['mode'] = (hasContextSummary && parsedSummary.mode) || fallbackMode;
+    const requestCount = Number.isFinite(parsedSummary.requestCount) && parsedSummary.requestCount > 0
+      ? parsedSummary.requestCount
+      : (historicalRow ? 1 : 0);
     const actorIssueIds = typeof actorIssueId === 'string' && actorIssueId ? [actorIssueId] : [];
-    const fallbackKind = `${(hasContextSummary ? parsedSummary.mode : (historicalRow ? fallbackMode : messageKind)) || 'request'}${parsedSummary.requestCount > 1 ? ` ×${parsedSummary.requestCount}` : ''}`;
+    const fallbackKind = `${resolvedMode || messageKind || 'request'}${requestCount > 1 ? ` ×${requestCount}` : ''}`;
     const preview = cleanPreview(triggerPreview, cleanPreview(parsedSummary.triggerPreview, cleanPreview(messageSummary, `${parsedSummary.actorName || row.actorId} 的一次模型请求`)));
     const headline = cleanPreview(summaryHeadline, cleanPreview(parsedSummary.headline, cleanPreview(messageSummary, preview)));
     const actorLinks = delegated.get(String(row.actorId)) ?? [];
     const messageId = String(row.messageId);
     return {
       ...parsedSummary,
-      mode: hasContextSummary ? parsedSummary.mode : fallbackMode,
+      mode: resolvedMode,
       model: (hasContextSummary && parsedSummary.model) || (typeof metaModel === 'string' && metaModel) || (typeof actorModel === 'string' && actorModel) || (historicalRow ? 'historical' : ''),
-      requestCount: Number.isFinite(parsedSummary.requestCount) && parsedSummary.requestCount > 0 ? parsedSummary.requestCount : (historicalRow ? 1 : 0),
+      requestCount,
       issueIds: hasContextSummary && parsedSummary.issueIds?.length ? parsedSummary.issueIds : actorIssueIds,
-      actorName: hasContextSummary ? parsedSummary.actorName : ((typeof actorName === 'string' && actorName) || String(row.actorId)),
-      parentId: hasContextSummary ? parsedSummary.parentId : ((typeof parentId === 'string' && parentId) || null),
+      actorName: (hasContextSummary && parsedSummary.actorName) || ((typeof actorName === 'string' && actorName) || String(row.actorId)),
+      parentId: hasContextSummary && parsedSummary.parentId !== undefined ? parsedSummary.parentId : ((typeof parentId === 'string' && parentId) || null),
       actorId: String(row.actorId),
       messageId,
       turnId: String(row.turnId),

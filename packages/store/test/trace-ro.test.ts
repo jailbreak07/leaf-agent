@@ -710,7 +710,31 @@ describe('trace-ro inherited prefix sizing and multi-step overview accounting', 
     assert.equal(historicalHeader.parentId, 'root');
     assert.equal(historicalHeader.model, 'old-model');
     assert.equal(historicalHeader.mode, 'api');
+    assert.deepEqual(historicalHeader.requestKinds, ['api']);
     assert.equal(historicalHeader.requestCount, 1);
+
+    // Manifest-backed rows lacking contextSummary must still derive fallback requestKinds from mode, not messages_meta.kind.
+    const bareManifest = writeTraceBlobAtomic(tracesDir, Buffer.from(JSON.stringify(manifest), 'utf8'));
+    db.raw.prepare(`INSERT INTO trace_index (id, sha256, bytes, compressed_bytes, codec, created_at) VALUES (?, ?, ?, ?, ?, ?)`).run(
+      `context:${bareManifest.sha256}`, bareManifest.sha256, bareManifest.bytes, bareManifest.compressedBytes, bareManifest.codec, 1500,
+    );
+    db.raw.prepare(`INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, created_at, meta)
+      VALUES ('bare-api-turn', 'worker-bare', 'bare-api-turn', 'assistant', 'assistant', 'bare api reply', 1500, ?)`).run(
+      JSON.stringify({ contextManifestCasSha256: bareManifest.sha256, runtimeMode: 'api' }),
+    );
+    db.raw.prepare(`INSERT INTO trace_context_refs (message_id, sha256) VALUES ('bare-api-turn', ?)`).run(bareManifest.sha256);
+    const bareApiHeader = listTraceTurns(db.raw, { messageId: 'bare-api-turn' })[0]!;
+    assert.equal(bareApiHeader.mode, 'api');
+    assert.deepEqual(bareApiHeader.requestKinds, ['api']);
+
+    db.raw.prepare(`INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, created_at, meta)
+      VALUES ('bare-cli-turn', 'worker-bare', 'bare-cli-turn', 'assistant', 'assistant', 'bare cli reply', 1501, ?)`).run(
+      JSON.stringify({ contextManifestCasSha256: bareManifest.sha256, agySessionId: '', usageOwnerSessionId: 'cli-sess-1' }),
+    );
+    db.raw.prepare(`INSERT INTO trace_context_refs (message_id, sha256) VALUES ('bare-cli-turn', ?)`).run(bareManifest.sha256);
+    const bareCliHeader = listTraceTurns(db.raw, { messageId: 'bare-cli-turn' })[0]!;
+    assert.equal(bareCliHeader.mode, 'cli');
+    assert.deepEqual(bareCliHeader.requestKinds, ['cli']);
     const historical = await readTraceTurn(db.raw, tracesDir, historicalHeader);
     assert.equal(historical.manifest.requests[0]!.response, 'historical reply');
     assert.equal(historical.manifest.requests[0]!.historyAndTools.messages[0]!.content, 'historical input');
