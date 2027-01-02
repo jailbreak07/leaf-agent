@@ -371,11 +371,7 @@ export async function handleSyncAndSse(r: RouteRequest): Promise<boolean> {
     if (!checkAuth(ctx, req, res, 'read')) return true;
     const rawIncludeClosed = url.searchParams.get('includeClosed');
     const includeClosed = rawIncludeClosed === '1' || rawIncludeClosed === 'true';
-    // Keep the first bootstrap window small enough for the rail and main chat
-    // to become usable together. Explicit callers can still request a larger
-    // page, while /api/sync remains the lossless incremental continuation.
-    const requestedLimit = parseOptionalInt(url.searchParams.get('limit'));
-    const limit = requestedLimit ?? 100;
+    const limit = parseOptionalInt(url.searchParams.get('limit'));
     const onboardingDone = isOnboardingDone(ctx);
     const managedRuntime = isManagedRuntimeMode(ctx.env ?? process.env);
     if (managedRuntime) enableManagedRuntimeHub(getHub(ctx.store));

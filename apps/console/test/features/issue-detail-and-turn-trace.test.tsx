@@ -19,7 +19,7 @@ import { IssueRelationsPanel } from "@/features/issue/IssueRelationsPanel.tsx";
 import { IssueRepliesSection } from "@/features/issue/IssueRepliesSection.tsx";
 import { normalizeIssueDetail } from "@/features/issue/issue-detail-normalizer.ts";
 import { InboxRail } from "@/features/workbench/InboxRail.tsx";
-import { TurnTraceBlock } from "@/ui/feedback/TurnTraceBlock.tsx";
+import { TurnTraceView } from "@/ui/feedback/TurnTraceView.tsx";
 import { Badge } from "@/ui/index.ts";
 import { allStyleRules, findStyleRule, loadConsoleCss, mountStylesheet, topLevelStyleRules } from "../helpers/cssom.ts";
 import { flushMicrotasks, setTextareaValue } from "../helpers/dom.ts";
@@ -339,7 +339,7 @@ describe("Issue Detail, Header Layout, Replies & Turn Trace Contracts", () => {
 				],
 			};
 
-			dom.render(<TurnTraceBlock trace={trace} actorId="root" open onToggle={() => {}} />);
+			dom.render(<TurnTraceView trace={trace} actorId="root" open onToggle={() => {}} />);
 
 			const body = dom.container.querySelector<HTMLElement>("[data-turn-trace-thinking-body]")!;
 			expect(body.className).toContain("line-clamp-3");
@@ -646,7 +646,7 @@ describe("Issue Detail, Header Layout, Replies & Turn Trace Contracts", () => {
 				streamedTokens: "",
 				steps: thirtySteps,
 			};
-			dom.render(<TurnTraceBlock trace={settled30} live={false} hasAnswer rowKey="turn:t-settled-30" actorId="agent1" />);
+			dom.render(<TurnTraceView trace={settled30} live={false} hasAnswer rowKey="turn:t-settled-30" actorId="agent1" />);
 			const traceEl = dom.container.querySelector("[data-turn-trace]")!;
 			expect(traceEl.getAttribute("data-turn-phase")).toBe("settled");
 			expect(traceEl.getAttribute("data-turn-trace-expanded")).toBe("false");
@@ -676,7 +676,7 @@ describe("Issue Detail, Header Layout, Replies & Turn Trace Contracts", () => {
 					steps: [{ id: "lt1", kind: "thinking", text: "深入分析中", status: "running", ts: base }],
 					stepsRevision: 1,
 				};
-				dom.render(<TurnTraceBlock key="live-3m-fresh" trace={liveTrace} live rowKey="turn:t-live-3m" actorId="agent1" />);
+				dom.render(<TurnTraceView key="live-3m-fresh" trace={liveTrace} live rowKey="turn:t-live-3m" actorId="agent1" />);
 				expect(dom.container.querySelector("[data-turn-trace-summary]")?.textContent).toBe("正在思考…");
 
 				act(() => { vi.advanceTimersByTime(179_000); });
@@ -690,7 +690,7 @@ describe("Issue Detail, Header Layout, Replies & Turn Trace Contracts", () => {
 				const updatedAt = base + 185_000;
 				vi.setSystemTime(updatedAt);
 				dom.render(
-					<TurnTraceBlock
+					<TurnTraceView
 						key="live-3m-fresh"
 						live
 						rowKey="turn:t-live-3m"

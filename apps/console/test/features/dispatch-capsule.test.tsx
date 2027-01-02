@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeOwnerRailItem } from "../helpers/owner-rail.ts";
 
 const state = vi.hoisted(() => ({ rail: null as OwnerRailProjection | null, now: 0 }));
-vi.mock("@/data/owner-rail.ts", () => ({ useOwnerRail: () => state.rail }));
+vi.mock(import("@/data/owner-rail.ts"), async original => ({ ...await original(), useOwnerRail: () => state.rail }));
 vi.mock("@/ui/view-memory.ts", () => ({ useMinuteNow: () => state.now }));
 
 const BASE = Date.UTC(2027, 0, 2, 12, 0, 0);

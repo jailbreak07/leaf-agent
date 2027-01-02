@@ -698,6 +698,25 @@ describe("Console Owner Left-Rail single source of truth via GET /api/issues/own
 		vi.unstubAllGlobals();
 	});
 
+	it("loads pending rows beyond the first window and ignores a page from a previous workspace", async () => {
+		const store = new SyncStore();
+		const pending = Array.from({ length: 41 }, (_, i) => makeOwnerRailItem({ id: `I${i + 1}`, attentionKind: "unread" }));
+		const full = makeOwnerRail({ pending, recent: [makeOwnerRailItem({ id: "I50" })] });
+		store.setOwnerRail({ ...full, pending: full.pending.slice(0, 40), hasMoreRecent: true });
+		const fetchImpl: typeof fetch = async url => {
+			expect(String(url)).toContain("limitPending=80&limitRecent=0");
+			return jsonRes({ ...full, recent: [] });
+		};
+		const next = await loadMoreOwnerRail(store, { section: "pending", fetchImpl });
+		expect(next?.pending.at(-1)?.id).toBe("I41");
+		expect(next?.recent).toEqual(full.recent);
+		const late = loadMoreOwnerRail(store, { fetchImpl: async () => jsonRes(full) });
+		store.hydrate(makeBootstrapBase({ epoch: "another" }), makeOwnerRail());
+		await late;
+		expect(store.getOwnerRail()?.pending).toEqual([]);
+		expect(store.getOwnerRail()?.recent).toEqual([]);
+	});
+
 	it("pages bounded recent owner-rail windows and preserves server counts", async () => {
 		const store = new SyncStore();
 		const first = makeOwnerRail({ recent: [makeOwnerRailItem({ id: "I1", status: "done", ownerExposedAt: NOW - 2_000 })] });
@@ -709,7 +728,7 @@ describe("Console Owner Left-Rail single source of truth via GET /api/issues/own
 			counts: { ...pageBase.counts, recent: 2, totalExposed: 2 },
 		};
 		const fetchImpl = vi.fn(async (url: string | URL | Request) => {
-			expect(String(url)).toContain(`${OWNER_RAIL_PATH}?limitPending=40&limitRecent=40&offsetRecent=1`);
+			expect(String(url)).toContain(`${OWNER_RAIL_PATH}?limitPending=0&limitRecent=40&offsetRecent=1`);
 			return jsonRes(page);
 		}) as unknown as typeof fetch;
 

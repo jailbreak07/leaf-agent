@@ -83,7 +83,8 @@ function syncProgress(actions: readonly SyncAction[], applied: number): [boolean
 export class SyncEngine {
 	readonly #store: SyncStore; readonly #live: LiveLaneStore; readonly #cache: ColdCache;
 	readonly #fetchJson: Required<SyncEngineDeps>["fetchJson"];
-	readonly #coldOwnerRailPath: string;
+	readonly #windowedBootstrap: boolean;
+	#backfill: AbortController | null = null;
 	readonly #probeSession: (signal?: AbortSignal) => Promise<{ signedIn?: boolean }>;
 	readonly #createEventSource: Required<SyncEngineDeps>["createEventSource"];
 	readonly #createChannel: Required<SyncEngineDeps>["createChannel"];
@@ -118,9 +119,8 @@ export class SyncEngine {
 	constructor(deps: SyncEngineDeps = {}) {
 		this.#store = deps.store ?? syncStore; this.#live = deps.live ?? liveLane; this.#cache = deps.cache ?? coldCache;
 		this.#fetchJson = deps.fetchJson ?? ((path, signal) => apiFetch(path, { signal }));
-		// Test and embedded callers often provide a path-keyed fetch stub. Keep
-		// their contract stable while the browser transport uses the windowed URL.
-		this.#coldOwnerRailPath = deps.fetchJson ? OWNER_RAIL_PATH : COLD_OWNER_RAIL_PATH;
+		// Embedded transports own their snapshot size and accept the canonical paths.
+		this.#windowedBootstrap = !deps.fetchJson;
 		this.#probeSession = deps.fetchJson
 			? (signal) => deps.fetchJson!<{ signedIn?: boolean }>("/api/session", signal)
 			: (signal) => apiFetch<{ signedIn?: boolean }>("/api/session", { reauth: false, signal });
@@ -226,13 +226,15 @@ export class SyncEngine {
 			if (!opts?.silent || this.#store.getConnectionStatus() !== "open") this.#store.setConnectionStatus(coldStart ? (keepReconnecting ? "reconnecting" : "connecting") : "resetting");
 			try {
 				const bootT0 = typeof performance !== "undefined" ? performance.now() : 0;
-				let prefetchedOwnerRail: Promise<unknown> | null = this.#fetchJsonWithTimeout<unknown>(this.#coldOwnerRailPath, controller.signal); prefetchedOwnerRail.catch(() => {});
+				let prefetchedOwnerRail: Promise<unknown> | null = this.#fetchJsonWithTimeout<unknown>(this.#windowedBootstrap ? COLD_OWNER_RAIL_PATH : OWNER_RAIL_PATH, controller.signal); prefetchedOwnerRail.catch(() => {});
 				const bootstrapTimeoutMs = Math.min(DEFAULT_BOOTSTRAP_TIMEOUT_MS, this.#requestTimeoutMs);
-				const bootstrap = await this.#fetchJsonWithTimeout<BootstrapResponse>("/api/bootstrap", controller.signal, bootstrapTimeoutMs);
+				const path = this.#windowedBootstrap ? `/api/bootstrap?limit=${coldStart ? 100 : 5000}` : "/api/bootstrap";
+				const bootstrap = await this.#fetchJsonWithTimeout<BootstrapResponse>(path, controller.signal, bootstrapTimeoutMs);
 				if (controller.signal.aborted) return;
 				this.#pendingFullReset = false;
 				this.#store.setAuthState({ authenticated: true, checked: true });
 				this.#store.hydrate(bootstrap); publishActiveRuntimeConfig({ managedRuntime: bootstrap.managedRuntime, managedQuota: bootstrap.managedQuota }); this.#syncUi(bootstrap);
+				if (bootstrap.hasOlderIssues && bootstrap.openIssues.length < 5000) this.#scheduleIssueBackfill(bootstrap.seq);
 				if (bootT0 > 0) recordRumUx("bootstrap", performance.now() - bootT0, coldStart ? "cold" : "resync");
 				void refreshOwnerRail(this.#store, {
 					loadJson: (p, sig) => p === OWNER_RAIL_PATH && prefetchedOwnerRail ? ((hit => (prefetchedOwnerRail = null, hit))(prefetchedOwnerRail)) : this.#fetchJsonWithTimeout<unknown>(p, sig),
@@ -262,6 +264,36 @@ export class SyncEngine {
 		})();
 		if (!settled) this.#resyncPromise = run;
 		return run;
+	}
+
+	// A delta recovery can abort the stream transport without replacing the
+	// hydrated workspace. Keep its issue backfill alive until the next hydrate.
+	#scheduleIssueBackfill(seq: number): void {
+		const controller = this.#backfill = new AbortController();
+		const { signal } = controller, generation = this.#store.getHydrateGen();
+		let attempt = 0;
+		const load = async () => {
+			try {
+				const snapshot = await this.#fetchJsonWithTimeout<BootstrapResponse>("/api/bootstrap?limit=5000", signal);
+				if (signal.aborted || generation !== this.#store.getHydrateGen()) return;
+				if (syncEpoch(snapshot) !== this.#store.epoch || snapshot.seq < seq) {
+					void this.#resetAndResync();
+					return;
+				}
+				this.#store.backfillIssues(snapshot);
+			} catch (error) {
+				if (signal.aborted || generation !== this.#store.getHydrateGen()) return;
+				if (error instanceof ApiError && error.status === 401) {
+					this.onAuthChange(false, error.message, { clearUserData: false });
+					return;
+				}
+				const retryAfter = error instanceof ApiError ? error.retryAfterMs ?? 0 : 0;
+				timer = setTimeout(load, Math.max(retryAfter, this.computeBackoffMs(attempt++)));
+			}
+		};
+		// Yield the first frame before requesting and parsing the large response.
+		let timer = setTimeout(load, 50);
+		signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
 	}
 
 	async catchUpDelta(): Promise<CatchUpResult> {
@@ -878,7 +910,7 @@ export class SyncEngine {
 	async #resetAndResync(): Promise<"reset"> { if (this.#role === "leader") this.#emit("reset"); this.#prepareAtomicReset(); await this.resync(); return "reset"; }
 	#resetFollowerGap(): void { this.#followerGapGen += 1; this.#followerCatchingUp = false; }
 	#abortInflight(): void { this.#abortController?.abort(); this.#abortController = null; this.#resyncPromise = null; this.#catchUpPromise = null; }
-	#teardownTransport(): void { this.#flushLive(); this.#recoverGen += 1; this.#resetFollowerGap(); this.#clearReconnectTimer(); this.#closeStream(); this.#highestSeenSseSeq = 0; this.#gapCatchUpSource = null; this.#abortInflight(); }
+	#teardownTransport(): void { this.#backfill?.abort(); this.#backfill = null; this.#flushLive(); this.#recoverGen += 1; this.#resetFollowerGap(); this.#clearReconnectTimer(); this.#closeStream(); this.#highestSeenSseSeq = 0; this.#gapCatchUpSource = null; this.#abortInflight(); }
 	#closeStream(): void {
 		if (this.#heartbeatTimer !== null) { clearInterval(this.#heartbeatTimer); this.#heartbeatTimer = null; }
 		if (this.#stream) { this.#stream.close(); this.#stream = null; }

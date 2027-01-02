@@ -12,7 +12,7 @@ import { ChatPane } from "@/features/chat/ChatPane.tsx";
 import { MessageList } from "@/features/chat/MessageList.tsx";
 import { SettingsPage } from "@/features/settings/SettingsPage.tsx";
 import { useSyncedDraft } from "@/ui/feedback/draft-undo-hooks.ts";
-import { TurnTraceBlock } from "@/ui/feedback/TurnTraceBlock.tsx";
+import { TurnTraceView } from "@/ui/feedback/TurnTraceView.tsx";
 import { FootnoteRef, type RefRecordPreview } from "@/ui/markdown/FootnoteRef.tsx";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -204,7 +204,7 @@ describe("live stream leak suppression & UI async race hardening", () => {
 		};
 
 		act(() => {
-			root.render(<TurnTraceBlock live trace={liveTrace} actorId="root" actorName="Leaf Agent" />);
+			root.render(<TurnTraceView live trace={liveTrace} actorId="root" actorName="Leaf Agent" />);
 		});
 
 		const summary = container.querySelector("[data-turn-trace-summary]");
@@ -220,7 +220,7 @@ describe("live stream leak suppression & UI async race hardening", () => {
 		// Even with empty steps, legacy "思考: <english>" latestSummary is sanitized in collapsed bar
 		const emptyStepsTrace: TurnTrace = { ...liveTrace, id: "turn-en-2", steps: [] };
 		act(() => {
-			root.render(<TurnTraceBlock live trace={emptyStepsTrace} actorId="root" actorName="Leaf Agent" />);
+			root.render(<TurnTraceView live trace={emptyStepsTrace} actorId="root" actorName="Leaf Agent" />);
 		});
 		expect(container.querySelector("[data-turn-trace-summary]")?.textContent).toBe("正在思考…");
 		expect(container.textContent).not.toContain("Vitest");

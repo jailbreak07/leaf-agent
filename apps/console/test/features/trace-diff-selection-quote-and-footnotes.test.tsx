@@ -9,7 +9,7 @@ import { LiveLaneStore } from "@/data/live-lane.ts";
 import { ChatPane } from "@/features/chat/ChatPane.tsx";
 import { MessageRow } from "@/features/chat/MessageRow.tsx";
 import { IssueCodeDiffPanel } from "@/features/issue/IssueCodeDiffPanel.tsx";
-import { TurnTraceBlock } from "@/ui/feedback/TurnTraceBlock.tsx";
+import { TurnTraceView } from "@/ui/feedback/TurnTraceView.tsx";
 import { flush, flushMicrotasks, flushUntil } from "../helpers/dom.ts";
 import { jsonRes, makeBootstrap, makeIssue, makeStore } from "../helpers/fixtures.ts";
 import { createDomHarness, type DomHarness } from "../helpers/render.ts";
@@ -69,16 +69,16 @@ describe("Error step auto-expand and trace/diff selection quoting", () => {
 				};
 
 				// Running turn with intermediate tool error stays calmly folded to a single line
-				dom.render(<TurnTraceBlock live trace={runningWithErr} rowKey="turn:t-err-live" actorId="root" />);
+				dom.render(<TurnTraceView live trace={runningWithErr} rowKey="turn:t-err-live" actorId="root" />);
 				expect(dom.container.querySelector("[data-turn-trace]")?.getAttribute("data-turn-trace-expanded")).toBe("false");
 
 				// Settled turn with intermediate errors also stays calmly folded to a single line
-				dom.render(<TurnTraceBlock live={false} hasAnswer trace={{ ...runningWithErr, live: false, status: "completed" }} rowKey="turn:t-err-settled" actorId="root" />);
+				dom.render(<TurnTraceView live={false} hasAnswer trace={{ ...runningWithErr, live: false, status: "completed" }} rowKey="turn:t-err-settled" actorId="root" />);
 				expect(dom.container.querySelector("[data-turn-trace]")?.getAttribute("data-turn-trace-expanded")).toBe("false");
 
 				// Truly failed turn (phase === "failed") auto-expands ONLY the last error step (s3), never earlier error step (s1)
 				const failedTrace: TurnTrace = { ...runningWithErr, live: false, status: "failed" };
-				dom.render(<TurnTraceBlock live={false} trace={failedTrace} rowKey="turn:t-err" actorId="root" />);
+				dom.render(<TurnTraceView live={false} trace={failedTrace} rowKey="turn:t-err" actorId="root" />);
 				expect(dom.container.querySelector("[data-turn-trace]")?.getAttribute("data-turn-trace-expanded")).toBe("true");
 				const cards = dom.container.querySelectorAll("[data-turn-trace-step-card]");
 				expect(cards).toHaveLength(1);
@@ -90,14 +90,14 @@ describe("Error step auto-expand and trace/diff selection quoting", () => {
 				act(() => stepToggles[2]!.click());
 				expect(dom.container.querySelectorAll("[data-turn-trace-step-card]")).toHaveLength(0);
 
-				dom.render(<TurnTraceBlock live={false} trace={{ ...failedTrace, updatedAt: T0 + 4_000 }}
+				dom.render(<TurnTraceView live={false} trace={{ ...failedTrace, updatedAt: T0 + 4_000 }}
 					rowKey="turn:t-err" actorId="root" />);
 				expect(dom.container.querySelectorAll("[data-turn-trace-step-card]")).toHaveLength(0);
 
 				// User manually collapses outer trace -> subsequent update must NOT force outer trace back open
 				act(() => dom.container.querySelector<HTMLButtonElement>("[data-turn-trace-toggle]")!.click());
 				expect(dom.container.querySelector("[data-turn-trace]")?.getAttribute("data-turn-trace-expanded")).toBe("false");
-				dom.render(<TurnTraceBlock live={false} trace={{ ...failedTrace, updatedAt: T0 + 5_000 }}
+				dom.render(<TurnTraceView live={false} trace={{ ...failedTrace, updatedAt: T0 + 5_000 }}
 					rowKey="turn:t-err" actorId="root" />);
 				expect(dom.container.querySelector("[data-turn-trace]")?.getAttribute("data-turn-trace-expanded")).toBe("false");
 			});

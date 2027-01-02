@@ -164,6 +164,7 @@ export class SyncStore {
 	private autopilot: AutopilotSnapshot | null = null;
 	private authState: AuthState = { authenticated: false, checked: false }; private hydrateGen = 0;
 	readonly #messageEchoes = new Map<string, () => void>(); readonly #pendingMutations = new Map<string, PendingMutation>(); readonly #cancelledMutations = new BoundedMap<string, true>(256);
+	#backfillDeletes?: Set<string>;
 	private readonly issueWriteGen = new BoundedMap<string, number>(512); readonly #historyMessageIds = new Set<string>();
 	private readonly arrivals = new BoundedMap<number, WireMessage>(256);
 	private arrivalSeq = 0; private maxLiveInboxSeq = 0; private maxLiveCreatedAt = 0;
@@ -331,6 +332,7 @@ export class SyncStore {
 		for (const [cmid, pending] of this.#pendingMutations) { const msg = this.messages.get(pending.tempId); if (msg) preservedOptimistic.push({ clientMutationId: cmid, pending, message: msg }); }
 		const peerMutations = new Set(preservedOptimistic.filter(item => item.pending.sourceTab).map(item => item.clientMutationId));
 		this.hydrateGen += 1; this.clearMaps();
+		this.#backfillDeletes = bootstrap.hasOlderIssues && bootstrap.openIssues.length < 5000 ? new Set() : undefined;
 		this.build = pickString(bootstrap.build); this.initialBuild ??= this.build;
 		this.gatewayEpoch = bootstrap.epoch; this.dbEpoch = bootstrap.dbEpoch; setHintScopeKey(bootstrap.dbEpoch); this.appliedSeq = bootstrap.seq;
 		this.unreadCutoverAt = typeof bootstrap.unreadCutoverAt === "number" && Number.isFinite(bootstrap.unreadCutoverAt) ? Math.trunc(bootstrap.unreadCutoverAt) : 0;
@@ -546,6 +548,28 @@ export class SyncStore {
 			this.#commitEntity("issue", issueId);
 		};
 	}
+	// Only fill gaps from the same bootstrap. The live cursor, owner read
+	// state, optimistic writes and already-delivered sync actions win.
+	backfillIssues(snapshot: Pick<BootstrapResponse, "openIssues" | "issueDeps">): void {
+		const deleted = this.#backfillDeletes;
+		if (!deleted) return;
+		this.#backfillDeletes = undefined;
+		const added: string[] = [], deps: string[] = [];
+		for (const issue of snapshot.openIssues) {
+			if (this.issues.has(issue.id) || deleted.has(issue.id)) continue;
+			this.issues.set(issue.id, normalizeIssue(issue));
+			added.push(issue.id);
+		}
+		for (const dep of snapshot.issueDeps) {
+			if (this.issueDeps.has(dep.id) || deleted.has(dep.id) || deleted.has(dep.blockedId) || deleted.has(dep.blockerId)) continue;
+			this.issueDeps.set(dep.id, dep);
+			deps.push(dep.id);
+		}
+		if (added.length || deps.length) {
+			this.#commitEntity("issue", added, new Set(["issue", "issueDep"]));
+			for (const id of deps) this.#notifyEntity(`issueDep:${id}`);
+		}
+	}
 	upsertIssue(issue: WireIssueSummary, seq?: number): void {
 		if (seq !== undefined && seq > 0 && seq <= this.appliedSeq) return;
 		this.bumpIssueWriteGen(issue.id); this.issues.set(issue.id, mergeIssueUpsert(this.issues.get(issue.id), issue)); this.#commitEntity("issue", issue.id);
@@ -563,7 +587,7 @@ export class SyncStore {
 		this.deletedMessages = nextDel;
 	}
 	removeHistory(type: "issue" | "message", id: string): void {
-		if (type === "issue") { this.issues.delete(id); this.bumpIssueWriteGen(id); } else this.markDeletedId(id);
+		if (type === "issue") { this.#backfillDeletes?.add(id); this.issues.delete(id); this.bumpIssueWriteGen(id); } else this.markDeletedId(id);
 		this.#commitEntity(type, id); this.invalidateOwnerRail();
 	}
 	findUserEcho(cmid: string): WireMessage | undefined {
@@ -623,6 +647,7 @@ export class SyncStore {
 				if (railIssue || railMessage) ownerRailDirty = true;
 			}
 			if (action.op === "delete") {
+				if (action.entityType === "issue" || action.entityType === "issueDep") this.#backfillDeletes?.add(action.entityId);
 				const prevDep = action.entityType === "issueDep" ? this.issueDeps.get(action.entityId) : undefined;
 				if (action.entityType === "actor") this.#cancelTransientSettle(action.entityId);
 				let deleted = table.delete(action.entityId);
@@ -736,7 +761,7 @@ export class SyncStore {
 		clearTimeout(this.#transientSettleTimer);
 		this.#transientSettleTimer = undefined;
 		this.#transientSettles.clear();
-		for (const table of Object.values(this.tables)) table.clear(); this.#pendingMutations.clear(); this.issueWriteGen.clear(); this.#historyMessageIds.clear(); this.#heldActorsSig = ""; this.cachedClassifier = null;
+		for (const table of Object.values(this.tables)) table.clear(); this.#pendingMutations.clear(); this.issueWriteGen.clear(); this.#backfillDeletes = undefined; this.#historyMessageIds.clear(); this.#heldActorsSig = ""; this.cachedClassifier = null;
 	}
 	#trimMessages(trimMain: boolean, settled?: ReadonlySet<string>): void {
 		const drop = (id: string) => this.#historyMessageIds.delete(id);
